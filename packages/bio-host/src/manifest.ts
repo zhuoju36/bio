@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -177,28 +178,52 @@ export function orderManifests(manifests: readonly PluginManifest[]): {
 /**
  * 把清单里的 `entry` 解析成可 `import` 的 URL。
  *
- * 解析基准是**应用根目录**（`pluginRoot`），不是宿主包的位置。
+ * **两锚点解析**（ADR-0012 §六）：按 `pluginRoots` 顺序尝试，
+ * 先命中的胜出。典型顺序是 **profile 目录 → 应用根目录**——
+ * profile 可以带着自己的插件包（院级定制），但同一个包名仍能从应用根解析。
+ *
  * 规则：
  *  - 绝对路径 / `file:` URL → 原样使用；
- *  - `./` 或 `../` 开头 → 相对 `pluginRoot`；
- *  - 其余视为包名 → 用 `createRequire(pluginRoot)` 解析。
+ *  - `./` 或 `../` 开头 → 相对**每个**锚点依次尝试，取第一个存在的；
+ *  - 其余视为包名 → 用 `createRequire(锚点)` 解析。
  *
- * 包名解析失败时给出**可操作的**错误信息，而不是把 Node 的底层报错抛出去。
+ * 全部锚点都失败时给出**可操作的**错误信息（列出试过哪些锚点），
+ * 而不是把 Node 的底层报错抛出去。
  */
-export function resolvePluginEntry(entry: string, pluginRoot: string): string {
+export function resolvePluginEntry(entry: string, pluginRoots: string | readonly string[]): string {
+  const roots = typeof pluginRoots === 'string' ? [pluginRoots] : [...pluginRoots]
+  if (roots.length === 0) throw new Error('解析插件入口时至少需要一个锚点目录')
+
   if (entry.startsWith('file:') || isAbsolute(entry)) return entry
+
+  const attempts: string[] = []
+
   if (entry.startsWith('./') || entry.startsWith('../')) {
-    return pathToFileURL(resolvePath(pluginRoot, entry)).href
-  }
-  try {
-    const require = createRequire(join(pluginRoot, '__bio_plugin_resolver__.cjs'))
-    return pathToFileURL(require.resolve(entry)).href
-  } catch {
+    for (const root of roots) {
+      const candidate = resolvePath(root, entry)
+      if (existsSync(candidate)) return pathToFileURL(candidate).href
+      attempts.push(candidate)
+    }
     throw new Error(
-      `无法从应用根目录解析插件入口 ${JSON.stringify(entry)}（基准 ${pluginRoot}）。` +
-        `请确认该插件已安装在应用根目录的依赖中。`,
+      `无法解析插件入口 ${JSON.stringify(entry)}。已尝试：\n` +
+        attempts.map((path) => `  - ${path}`).join('\n'),
     )
   }
+
+  for (const root of roots) {
+    try {
+      const require = createRequire(join(root, '__bio_plugin_resolver__.cjs'))
+      return pathToFileURL(require.resolve(entry)).href
+    } catch {
+      attempts.push(root)
+    }
+  }
+
+  throw new Error(
+    `无法解析插件入口 ${JSON.stringify(entry)}（两锚点均失败）。已尝试的基准：\n` +
+      attempts.map((path) => `  - ${path}`).join('\n') +
+      `\n请确认该插件已安装在其中之一的依赖中。`,
+  )
 }
 
 /**

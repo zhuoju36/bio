@@ -16,3 +16,5 @@
 export * from './types.ts'
 export { createShell } from './shell.ts'
 export { SHELL_STYLES } from './styles.ts'
+export { renderConfigForm } from './config-form.ts'
+export type { ConfigFormHandle, ConfigFormOptions } from './config-form.ts'

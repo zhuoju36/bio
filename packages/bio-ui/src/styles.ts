@@ -276,14 +276,19 @@ export const SHELL_STYLES = `
   transform: translateY(4px);
 }
 
-/* ── 设置抽屉 ────────────────────────────────────────── */
+/* ── 设置面板（导航 + 内容栏） ───────────────────────────
+ *
+ * 布局参照 DeepSeek Harness：左侧是分区导航，右侧是内容栏，
+ * 一次只看一个分区。每个插件一块分区，表单由 schema 派生。
+ */
 
 .bio-settings {
   position: fixed;
   inset: 0;
   display: none;
-  justify-content: flex-end;
-  background: rgba(8, 11, 15, 0.55);
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 11, 15, 0.62);
   z-index: 30;
 }
 
@@ -292,63 +297,207 @@ export const SHELL_STYLES = `
 }
 
 .bio-settings-panel {
-  width: min(520px, 100%);
-  display: flex;
-  flex-direction: column;
+  width: min(920px, calc(100vw - 64px));
+  height: min(640px, calc(100vh - 64px));
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-rows: 48px minmax(0, 1fr);
   background: var(--bio-panel);
-  border-left: 1px solid var(--bio-line);
+  border: 1px solid var(--bio-line);
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
 }
 
 .bio-settings-header {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--bio-line);
+  background: #131a22;
 }
 
 .bio-settings-header h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
 }
 
 .bio-settings-close {
-  padding: 4px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   border: 1px solid var(--bio-line);
   border-radius: 4px;
   background: #0d1218;
   color: var(--bio-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
+  line-height: 1;
   cursor: pointer;
 }
 
 .bio-settings-close:hover {
   color: var(--bio-text);
+  border-color: var(--bio-accent-dim);
+}
+
+.bio-settings-nav {
+  border-right: 1px solid var(--bio-line);
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bio-settings-nav-item {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bio-settings-nav-item:hover {
+  background: #0d1218;
+  color: var(--bio-text);
+}
+
+.bio-settings-nav-item.is-active {
+  background: var(--bio-accent-dim);
+  border-color: var(--bio-accent);
+  color: var(--bio-text);
 }
 
 .bio-settings-body {
-  flex: 1;
   overflow-y: auto;
-  padding: 8px 18px 24px;
+  padding: 20px 24px 32px;
 }
 
-.bio-settings-section {
-  padding: 14px 0;
-  border-bottom: 1px solid var(--bio-line);
-}
-
-.bio-settings-section:last-child {
-  border-bottom: none;
+.bio-settings-section + .bio-settings-section {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--bio-line);
 }
 
 .bio-settings-section h3 {
-  margin: 0 0 10px;
-  font-size: 11px;
+  margin: 0 0 4px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  color: var(--bio-text);
+}
+
+.bio-settings-section > p {
+  margin: 0 0 14px;
+  font-size: 12px;
   color: var(--bio-muted);
+}
+
+/* ── 配置表单（由 schema 派生，插件不写界面代码） ───────── */
+
+.bio-config-field {
+  display: block;
+  margin-bottom: 16px;
+  max-width: 420px;
+}
+
+.bio-config-field > .bio-config-label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--bio-text);
+}
+
+.bio-config-hint {
+  font-size: 11px;
+  color: var(--bio-muted);
+}
+
+.bio-config-override {
+  font-size: 10px;
+  color: var(--bio-warn);
+  border: 1px solid #4a3a1c;
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+.bio-config-field input[type="text"],
+.bio-config-field input[type="number"],
+.bio-config-field select {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--bio-line);
+  border-radius: 4px;
+  background: #0d1218;
+  color: var(--bio-text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.bio-config-field input:focus,
+.bio-config-field select:focus {
+  outline: none;
+  border-color: var(--bio-accent);
+}
+
+.bio-config-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+/* 布尔字段：复选框与标签同一行 */
+.bio-config-field:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bio-config-field:has(> input[type="checkbox"]) > input[type="checkbox"] {
+  margin: 0;
+  transform: translateY(1px);
+}
+
+.bio-config-field:has(> input[type="checkbox"]) > .bio-config-label {
+  margin-bottom: 0;
+}
+
+.bio-config-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--bio-line);
+}
+
+.bio-config-status {
+  font-size: 11px;
+  color: var(--bio-muted);
+}
+
+.bio-config-status.is-error {
+  color: var(--bio-error);
+}
+
+.bio-config-status.is-ok {
+  color: var(--bio-accent);
 }
 
 .bio-muted {

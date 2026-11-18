@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { dirname } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { createHost } from './host.ts'
-import { orderManifests, validateManifest } from './manifest.ts'
+import { resolvePluginEntry, orderManifests, validateManifest } from './manifest.ts'
 
 const FIXTURE = './fixtures/plugin.ts'
 const FIXTURE_B = './fixtures/plugin-b.ts'
@@ -218,4 +218,40 @@ test('清单校验：recommends 非字符串数组时被拒绝', () => {
   const result = validateManifest({ id: 'x', entry: 'y', recommends: [1] })
   assert.equal(result.ok, false)
   if (!result.ok) assert.match(result.reason, /recommends 必须是字符串数组/)
+})
+
+test('两锚点解析：profile 目录优先于应用根', () => {
+  // 两个锚点都能解析 ./fixtures/plugin.ts 时，取第一个
+  const first = resolvePluginEntry('./fixtures/plugin.ts', [PLUGIN_ROOT, process.cwd()])
+  assert.match(first, /^file:/)
+  assert.ok(first.includes('plugin.ts'))
+})
+
+test('两锚点解析：第一个锚点缺文件时回落到第二个', () => {
+  const bogus = resolve(PLUGIN_ROOT, '不存在的目录')
+  const resolved = resolvePluginEntry('./fixtures/plugin.ts', [bogus, PLUGIN_ROOT])
+  assert.ok(resolved.includes(PLUGIN_ROOT.replace(/\\/g, '/')), '应选用第二个锚点')
+})
+
+test('两锚点解析：全部失败时列出试过的每个锚点', () => {
+  const a = resolve(PLUGIN_ROOT, '不存在A')
+  const b = resolve(PLUGIN_ROOT, '不存在B')
+  assert.throws(
+    () => resolvePluginEntry('./nope.ts', [a, b]),
+    (error: unknown) => {
+      const message = String((error as Error).message)
+      return message.includes(a) && message.includes(b)
+    },
+    '错误信息应列出全部锚点',
+  )
+})
+
+test('两锚点解析：包名解析也按锚点顺序尝试', () => {
+  // @zhuoju36/bio-core 装在仓库根，从宿主包目录应能沿两锚点解析到
+  const resolved = resolvePluginEntry('@zhuoju36/bio-core', [PLUGIN_ROOT])
+  assert.match(resolved, /^file:/)
+})
+
+test('两锚点解析：空锚点列表显式报错', () => {
+  assert.throws(() => resolvePluginEntry('./x.ts', []), /至少需要一个锚点/)
 })

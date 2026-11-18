@@ -11,7 +11,7 @@ import { draftLayersPanel } from './panels/draft-layers.js'
 import { draftViewportPanel } from './panels/draft-viewport.js'
 import { membersPanel } from './panels/members.js'
 import { resultsPanel } from './panels/results.js'
-import { displaySettings, modelSettings } from './panels/settings.js'
+import { createPluginSettingsSections, displaySettings, modelSettings } from './panels/settings.js'
 import { viewportPanel } from './panels/viewport.js'
 
 const shell = createShell({
@@ -35,6 +35,17 @@ shell.registerPanel(draftLayersPanel)
 // ── 设置分区 ──────────────────────────────────────────────────
 shell.registerSettingsSection(displaySettings)
 shell.registerSettingsSection(modelSettings)
+
+// 插件配置：分区由后端给的 schema 自动生成，前端不写界面代码
+const pluginSettings = createPluginSettingsSections()
+pluginSettings
+  .load()
+  .then((sections) => {
+    for (const section of sections) shell.registerSettingsSection(section)
+  })
+  .catch((error) => {
+    shell.notify(`读取插件设置失败：${error.message}`, 'error')
+  })
 
 // ── 状态栏随数据更新 ──────────────────────────────────────────
 store.subscribe((state) => shell.setStatus(state.status || '就绪'))
@@ -67,7 +78,11 @@ store
           shell.notify(`未知面板：${panelId}`, 'error')
         }
       }
-      if (params.get('settings') === '1') shell.openSettings()
+      // ?settings=1 打开设置；?settings=<分区id> 直接定位到某块
+      const settingsParam = params.get('settings')
+      if (settingsParam !== null) {
+        shell.openSettings(settingsParam === '1' ? undefined : settingsParam)
+      }
 
 
       // 便于截图/演示：?demo=edit 模拟"选中一个图元 + 画一条线"。

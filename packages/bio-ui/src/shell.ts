@@ -105,12 +105,15 @@ export function createShell(options: ShellOptions): Shell {
   const settingsPanel = h('div', 'bio-settings-panel')
   const settingsHeader = h('header', 'bio-settings-header')
   const settingsTitle = h('h2', '', '设置')
-  const settingsClose = h('button', 'bio-settings-close', '关闭')
+  const settingsClose = h('button', 'bio-settings-close', '✕')
   settingsClose.type = 'button'
+  settingsClose.title = '关闭（Esc）'
   settingsClose.addEventListener('click', () => closeSettings())
   settingsHeader.append(settingsTitle, settingsClose)
+  // 布局参照 DSH：左侧分区导航，右侧内容栏，一次只看一个分区
+  const settingsNav = h('nav', 'bio-settings-nav')
   const settingsBody = h('div', 'bio-settings-body')
-  settingsPanel.append(settingsHeader, settingsBody)
+  settingsPanel.append(settingsHeader, settingsNav, settingsBody)
   settingsDrawer.append(settingsPanel)
   settingsDrawer.addEventListener('click', (event) => {
     if (event.target === settingsDrawer) closeSettings()
@@ -124,6 +127,8 @@ export function createShell(options: ShellOptions): Shell {
   const settingsSections = new Map<string, SettingsSection>()
   let settingsUnmounts: (() => void)[] = []
   let settingsOpen = false
+  /** 当前选中的设置分区。 */
+  let activeSectionId: string | null = null
 
   // ── 工作区 ──────────────────────────────────────────────────
   const renderWorkspaces = (): void => {
@@ -247,7 +252,8 @@ export function createShell(options: ShellOptions): Shell {
   }
 
   // ── 设置 ────────────────────────────────────────────────────
-  const renderSettings = (): void => {
+  /** 卸载当前分区的内容。 */
+  const unmountActiveSection = (): void => {
     for (const unmount of settingsUnmounts) {
       try {
         unmount()
@@ -256,33 +262,79 @@ export function createShell(options: ShellOptions): Shell {
       }
     }
     settingsUnmounts = []
-    settingsBody.textContent = ''
-    const ordered = [...settingsSections.values()].sort(
+  }
+
+  const orderedSections = (): SettingsSection[] =>
+    [...settingsSections.values()].sort(
       (a, b) => (a.order ?? 100) - (b.order ?? 100) || a.title.localeCompare(b.title),
     )
+
+  /** 只渲染当前选中的分区。 */
+  const renderSettingsContent = (): void => {
+    unmountActiveSection()
+    settingsBody.textContent = ''
+    const ordered = orderedSections()
     if (ordered.length === 0) {
       settingsBody.append(h('p', 'bio-muted', '尚无设置项。'))
       return
     }
-    for (const section of ordered) {
-      const wrapper = h('section', 'bio-settings-section')
-      wrapper.append(h('h3', '', section.title))
-      const content = h('div', 'bio-settings-content')
-      wrapper.append(content)
-      settingsBody.append(wrapper)
-      try {
-        settingsUnmounts.push(section.render(content))
-      } catch (error) {
-        content.textContent = `设置分区渲染失败：${String(error)}`
-      }
+    const section =
+      ordered.find((candidate) => candidate.id === activeSectionId) ?? ordered[0]!
+    activeSectionId = section.id
+    for (const item of settingsNav.querySelectorAll<HTMLElement>('[data-section]')) {
+      item.classList.toggle('is-active', item.dataset['section'] === section.id)
+    }
+
+    const wrapper = h('section', 'bio-settings-section')
+    wrapper.append(h('h3', '', section.title))
+    if (section.description !== undefined) {
+      wrapper.append(h('p', '', section.description))
+    }
+    const content = h('div', 'bio-settings-content')
+    wrapper.append(content)
+    settingsBody.append(wrapper)
+
+    try {
+      settingsUnmounts.push(section.render(content) ?? (() => {}))
+    } catch (error) {
+      content.textContent = `设置分区渲染失败：${String(error)}`
     }
   }
 
-  const openSettings = (): void => {
-    if (settingsOpen) return
-    settingsOpen = true
+  /** 重建导航 + 内容。 */
+  const renderSettings = (): void => {
+    unmountActiveSection()
+    settingsNav.textContent = ''
+    const ordered = orderedSections()
+    if (ordered.length === 0) {
+      settingsBody.textContent = ''
+      settingsBody.append(h('p', 'bio-muted', '尚无设置项。'))
+      return
+    }
+    if (!ordered.some((section) => section.id === activeSectionId)) {
+      activeSectionId = ordered[0]!.id
+    }
+    for (const section of ordered) {
+      const item = h('button', 'bio-settings-nav-item', section.title)
+      item.type = 'button'
+      item.dataset['section'] = section.id
+      if (section.id === activeSectionId) item.classList.add('is-active')
+      item.addEventListener('click', () => {
+        activeSectionId = section.id
+        renderSettingsContent()
+      })
+      settingsNav.append(item)
+    }
+    renderSettingsContent()
+  }
+
+  const openSettings = (sectionId?: string): void => {
+    if (sectionId !== undefined) activeSectionId = sectionId
+    if (!settingsOpen) {
+      settingsOpen = true
+      settingsDrawer.classList.add('is-open')
+    }
     renderSettings()
-    settingsDrawer.classList.add('is-open')
   }
 
   const closeSettings = (): void => {
@@ -393,6 +445,10 @@ export function createShell(options: ShellOptions): Shell {
       style.remove()
     },
   }
+
+  settingsDrawer.addEventListener('keydown', (event) => {
+    if ((event as KeyboardEvent).key === 'Escape') closeSettings()
+  })
 
   renderWorkspaces()
   if (workspaces.length > 0) {

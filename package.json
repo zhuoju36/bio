@@ -12,7 +12,7 @@
     "build": "tsc -b",
     "clean": "tsc -b --clean && rm -rf packages/*/dist packages/*/tsconfig.tsbuildinfo examples/*/dist examples/*/tsconfig.tsbuildinfo",
     "test": "pnpm run build && node --test packages/*/src/*.test.ts && node --test examples/bio-demo-web/test/*.test.js",
-    "typecheck": "tsc --noEmit -p packages/bio-core/tsconfig.test.json && tsc --noEmit -p packages/bio-host/tsconfig.test.json && tsc --noEmit -p packages/bio-sdk/tsconfig.json && tsc --noEmit -p packages/bio-struct-analysis/tsconfig.test.json && tsc --noEmit -p packages/bio-struct-model/tsconfig.test.json && tsc --noEmit -p packages/bio-struct-solver-femrs/tsconfig.test.json && tsc --noEmit -p packages/bio-ui/tsconfig.test.json && tsc --noEmit -p packages/bio-draft/tsconfig.test.json && tsc --noEmit -p packages/bio-struct-from-draft/tsconfig.test.json",
+    "typecheck": "tsc --noEmit -p packages/bio-core/tsconfig.test.json && tsc --noEmit -p packages/bio-host/tsconfig.test.json && tsc --noEmit -p packages/bio-sdk/tsconfig.json && tsc --noEmit -p packages/bio-struct-analysis/tsconfig.test.json && tsc --noEmit -p packages/bio-struct-model/tsconfig.test.json && tsc --noEmit -p packages/bio-struct-solver-femrs/tsconfig.test.json && tsc --noEmit -p packages/bio-ui/tsconfig.test.json && tsc --noEmit -p packages/bio-draft/tsconfig.test.json && tsc --noEmit -p packages/bio-struct-from-draft/tsconfig.test.json && tsc --noEmit -p packages/bio-settings/tsconfig.test.json",
     "demo:plugin": "pnpm --filter @zhuoju36/bio-example-hello-plugin run demo",
     "demo:web": "pnpm --filter @zhuoju36/bio-example-demo-web run start"
   },

@@ -2,7 +2,7 @@
   "name": "@zhuoju36/bio-ui",
   "version": "0.1.0",
   "private": true,
-  "description": "UI 外壳（L5 机制层）：工作区左栏、面板槽位、设置、状态栏",
+  "description": "UI \u5916\u58f3\uff08L5 \u673a\u5236\u5c42\uff09\uff1a\u5de5\u4f5c\u533a\u5de6\u680f\u3001\u9762\u677f\u69fd\u4f4d\u3001\u8bbe\u7f6e\u3001\u72b6\u6001\u680f",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "exports": {
@@ -11,10 +11,15 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test src/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@zhuoju36/bio-core": "workspace:*"
   }
 }

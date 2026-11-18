@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { defineConfig } from '@zhuoju36/bio-core'
+
+import { createMemoryStore, createSettingsService } from './service.ts'
+import type { SettingsSourceEntry } from './types.ts'
+import { SettingsConflictError } from './types.ts'
+
+const STRUCT_SCHEMA = defineConfig({
+  label: '结构提取',
+  description: '从图纸提取梁柱的规则',
+  fields: {
+    beamSection: { kind: 'string', label: '梁截面', default: '300x600', volatile: true },
+    levels: { kind: 'number', label: '层数', default: 3, min: 1, max: 99 },
+    material: { kind: 'select', label: '材料', default: 'C30', values: ['C30', 'C35', 'C40'] },
+    includeGrid: { kind: 'boolean', label: '含轴网', default: false },
+  },
+})
+
+const CAD_SCHEMA = defineConfig({
+  label: '图纸',
+  fields: {
+    inkLayer: { kind: 'string', label: '绘图层', default: '梁' },
+  },
+})
+
+const ENTRIES: SettingsSourceEntry[] = [
+  { ns: 'bio-struct-from-draft', schema: STRUCT_SCHEMA, base: { levels: 5 } },
+  { ns: 'bio-cad', schema: CAD_SCHEMA },
+  // 没有 schema 的插件不应出现在设置页
+  { ns: 'bio-no-config' },
+]
+
+function setup(initial?: Record<string, Record<string, unknown>>) {
+  const applied: { ns: string; config: Record<string, unknown> }[] = []
+  const service = createSettingsService({
+    source: { entries: () => ENTRIES },
+    store: createMemoryStore(initial as never),
+    apply: async (ns, config) => {
+      applied.push({ ns, config })
+    },
+  })
+  return { service, applied }
+}
+
+test('describe：只有声明了 schema 的插件出现在设置页', async () => {
+  const { service } = setup()
+  const views = await service.describe()
+
+  assert.deepEqual(
+    views.map((view) => view.ns),
+    ['bio-cad', 'bio-struct-from-draft'],
+    '按 label 排序，且排除无 schema 的插件',
+  )
+})
+
+test('describe：三层合并——默认值 → profile 基线 → 用户层', async () => {
+  const { service } = setup({ 'bio-struct-from-draft': { material: 'C40' } })
+  const view = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+
+  assert.equal(view.value['beamSection'], '300x600', 'schema 默认值')
+  assert.equal(view.value['levels'], 5, 'profile 基线覆盖默认值')
+  assert.equal(view.value['material'], 'C40', '用户层覆盖前两层')
+  assert.equal(view.value['includeGrid'], false, '未涉及的字段仍是默认值')
+
+  assert.deepEqual(view.base, { levels: 5 }, '基线单独可查')
+  assert.deepEqual(view.user, { material: 'C40' }, '用户层单独可查')
+})
+
+test('describe：user 里键是否存在 = 是否被用户覆盖过', async () => {
+  const { service } = setup({ 'bio-struct-from-draft': { material: 'C40' } })
+  const view = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+
+  assert.ok(Object.hasOwn(view.user!, 'material'), '改过的字段应出现')
+  assert.ok(!Object.hasOwn(view.user!, 'beamSection'), '没改过的字段不应出现')
+})
+
+test('describe：表单描述可直接发给浏览器（JSON 往返不变）', async () => {
+  const { service } = setup()
+  const views = await service.describe()
+  assert.deepEqual(JSON.parse(JSON.stringify(views)), views)
+})
+
+test('update：只写用户层，不污染基线与默认值', async () => {
+  const { service } = setup()
+  const before = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+
+  await service.update('bio-struct-from-draft', { beamSection: '400x800' })
+
+  const after = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+  assert.equal(after.value['beamSection'], '400x800')
+  assert.equal(after.value['levels'], 5, '基线仍在')
+  assert.deepEqual(after.base, before.base, '基线未被写坏')
+  assert.deepEqual(after.user, { beamSection: '400x800' })
+})
+
+test('update：写入后调用 apply，把校验过的有效值交给插件', async () => {
+  const { service, applied } = setup()
+  await service.update('bio-struct-from-draft', { beamSection: '500x900' })
+
+  assert.equal(applied.length, 1)
+  assert.equal(applied[0]!.ns, 'bio-struct-from-draft')
+  assert.deepEqual(applied[0]!.config, {
+    beamSection: '500x900',
+    levels: 5,
+    material: 'C30',
+    includeGrid: false,
+  })
+})
+
+test('update：非法值被拒绝，且不写盘', async () => {
+  const { service } = setup()
+  await assert.rejects(
+    () => service.update('bio-struct-from-draft', { levels: 500 }),
+    /不得大于 99/,
+  )
+  const view = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+  assert.equal(view.user, undefined, '非法写入不应留存')
+})
+
+test('冲突：过期修订号被拒绝而不是静默覆盖', async () => {
+  const { service } = setup()
+  const view = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+
+  // 另一个人先改了
+  await service.update('bio-struct-from-draft', { material: 'C35' })
+
+  await assert.rejects(
+    () => service.update('bio-struct-from-draft', { beamSection: '400x600' }, view.revision),
+    (error: unknown) => {
+      assert.ok(error instanceof SettingsConflictError)
+      assert.equal(error.code, 'SETTINGS_CONFLICT')
+      assert.equal(error.expected, view.revision)
+      return true
+    },
+  )
+})
+
+test('冲突：修订号正确时写入通过', async () => {
+  const { service } = setup()
+  const view = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+  await service.update('bio-struct-from-draft', { beamSection: '400x600' }, view.revision)
+
+  const after = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+  assert.equal(after.value['beamSection'], '400x600')
+})
+
+test('mutate：按路径编辑，不必复述整节', async () => {
+  const { service } = setup({
+    'bio-struct-from-draft': { material: 'C40', beamSection: '250x500' },
+  })
+
+  await service.mutate('bio-struct-from-draft', [
+    { op: 'set', path: ['beamSection'], value: '350x700' },
+  ])
+
+  const view = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+  assert.equal(view.value['beamSection'], '350x700')
+  assert.equal(view.value['material'], 'C40', '同节其它字段不应被复述覆盖掉')
+})
+
+test('mutate：unset 把字段从用户层移除，回落到基线', async () => {
+  const { service } = setup({ 'bio-struct-from-draft': { levels: 9 } })
+  const view = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+  assert.equal(view.value['levels'], 9)
+
+  await service.mutate('bio-struct-from-draft', [{ op: 'unset', path: ['levels'] }])
+
+  const after = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+  assert.equal(after.value['levels'], 5, '应回落到 profile 基线')
+  assert.ok(!Object.hasOwn(after.user ?? {}, 'levels'))
+})
+
+test('reset：清空用户层，回到基线与默认值', async () => {
+  const { service } = setup()
+  await service.update('bio-struct-from-draft', { beamSection: '400x800', material: 'C35' })
+  await service.reset('bio-struct-from-draft')
+
+  const view = (await service.describe()).find((v) => v.ns === 'bio-struct-from-draft')!
+  assert.equal(view.user, undefined, '用户层应被清空')
+  assert.equal(view.value['beamSection'], '300x600')
+  assert.equal(view.value['levels'], 5, '基线仍生效')
+})
+
+test('错误：未知命名空间与无 schema 的插件都显式报错', async () => {
+  const { service } = setup()
+  await assert.rejects(() => service.update('不存在', {}), /没有可配置的命名空间/)
+  await assert.rejects(() => service.update('bio-no-config', {}), /没有声明 Config schema/)
+})
+
+test('JSON 守卫：非 JSON 值被拒绝而不是静默变形', async () => {
+  const { service } = setup()
+  await assert.rejects(
+    () => service.update('bio-struct-from-draft', { beamSection: new Date() as never }),
+    /JSON 无法无损表示/,
+  )
+})

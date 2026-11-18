@@ -30,6 +30,9 @@
     },
     {
       "path": "packages/bio-struct-from-draft"
+    },
+    {
+      "path": "packages/bio-settings"
     }
   ]
 }

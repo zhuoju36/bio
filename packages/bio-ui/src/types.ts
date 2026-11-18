@@ -64,6 +64,8 @@ export interface PanelDescriptor {
 export interface SettingsSection {
   readonly id: string
   readonly title: string
+  /** 分区标题下的一句说明。 */
+  readonly description?: string
   readonly order?: number
   /** 渲染到容器；返回卸载函数。 */
   render(container: HTMLElement): () => void

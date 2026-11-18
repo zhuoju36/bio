@@ -29,6 +29,9 @@ importers:
       '@zhuoju36/bio-sdk':
         specifier: workspace:*
         version: link:../../packages/bio-sdk
+      '@zhuoju36/bio-settings':
+        specifier: workspace:*
+        version: link:../../packages/bio-settings
       '@zhuoju36/bio-struct-from-draft':
         specifier: workspace:*
         version: link:../../packages/bio-struct-from-draft
@@ -92,6 +95,12 @@ importers:
         specifier: 4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
 
+  packages/bio-settings:
+    dependencies:
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
+
   packages/bio-struct-analysis:
     dependencies:
       '@zhuoju36/bio-core':
@@ -125,7 +134,11 @@ importers:
         specifier: workspace:*
         version: link:../bio-struct-model
 
-  packages/bio-ui: {}
+  packages/bio-ui:
+    dependencies:
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
 
 packages:
 

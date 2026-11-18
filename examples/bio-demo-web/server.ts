@@ -20,6 +20,9 @@ import { DEFAULT_RULES, StructModelStore } from '@zhuoju36/bio-struct-model'
 import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
 
 import { buildAnalysisModel, listWorkspaces } from './src/model.ts'
+import { extractionRulesFrom, createDemoSettings } from './src/settings.ts'
+
+const settingsService = createDemoSettings()
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PUBLIC = join(HERE, 'public')
@@ -192,6 +195,50 @@ const server = createServer(async (request, response) => {
       return
     }
 
+    if (url.pathname === '/api/settings') {
+      json(response, 200, { entries: await settingsService.describe() })
+      return
+    }
+
+    if (url.pathname === '/api/settings/update' && request.method === 'POST') {
+      const body = await readBody(request)
+      const payload = body
+        ? (JSON.parse(body) as {
+            ns?: string
+            patch?: Record<string, unknown>
+            expectedRevision?: number
+          })
+        : {}
+      if (typeof payload.ns !== 'string') {
+        json(response, 400, { error: '缺少 ns' })
+        return
+      }
+      try {
+        await settingsService.update(
+          payload.ns,
+          (payload.patch ?? {}) as never,
+          payload.expectedRevision,
+        )
+        json(response, 200, { entries: await settingsService.describe() })
+      } catch (error) {
+        // 校验失败与版本冲突都要如实透出，不能假装保存成功
+        json(response, 422, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    if (url.pathname === '/api/settings/reset' && request.method === 'POST') {
+      const body = await readBody(request)
+      const payload = body ? (JSON.parse(body) as { ns?: string }) : {}
+      if (typeof payload.ns !== 'string') {
+        json(response, 400, { error: '缺少 ns' })
+        return
+      }
+      await settingsService.reset(payload.ns)
+      json(response, 200, { entries: await settingsService.describe() })
+      return
+    }
+
     if (url.pathname === '/api/draft/extract' && request.method === 'POST') {
       if (!draftService) {
         json(response, 503, { error: 'draft-rs 的 wasm 产物不存在' })
@@ -208,8 +255,24 @@ const server = createServer(async (request, response) => {
       const bytes = await readFile(join(HERE, '../../packages/bio-draft/test-fixtures', fixture.file))
       const document = await draftService.open(bytes)
 
-      // 提取规则由**结构专业**决定，平台不知道"梁图层上的线是梁"
-      const result = extractMembers(document)
+      // 提取规则由**结构专业**决定，平台不知道"梁图层上的线是梁"。
+      // 规则的具体取值来自设置页（闭环：改设置 → 提取结果变）。
+      const views = await settingsService.describe()
+      const extractView = views.find((view) => view.ns === 'bio-struct-from-draft')
+      if (extractView === undefined) {
+        json(response, 500, { error: '结构提取的设置未注册' })
+        return
+      }
+      const rules = extractionRulesFrom(extractView.value)
+
+      // 演示「把轴网也算作梁」：扩大梁图层的匹配范围。
+      // 提取规则的 layer 本来就接受正则，因此不需要改文档。
+      const beamMatcher =
+        rules.extraBeamLayer === null ? rules.beams.layer : /梁|轴网/
+      const result = extractMembers(document, {
+        beams: { ...rules.beams, layer: beamMatcher },
+        columns: rules.columns,
+      })
       const store = new StructModelStore(
         { name: `来自图纸：${fixture.title}`, members: [...result.members] },
         {

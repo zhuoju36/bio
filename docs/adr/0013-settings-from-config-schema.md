@@ -135,9 +135,12 @@ bio 有自己的 `composeProfile` + `loadPlugins`，**两套条目模型并列�
 | cordis 接受性验证 | ✅ 已实测（4 个集成测试） |
 | 表单描述 `describe()`（JSON 可序列化） | ✅ 已实现 |
 | `volatile` 查询 `isVolatile()` | ✅ 已实现 |
-| `ctx.settings` 服务（describe/update/mutate/revision） | ⬜ 待做 |
-| 脱敏与按路径编辑 | ⬜ 待做（届时接入密钥类配置） |
-| 用户 profile 持久化 | ⬜ 待做（依赖 ADR-0012 的两锚点解析） |
+| `ctx.settings` 服务（describe/update/mutate/revision） | ✅ 已实现（`@zhuoju36/bio-settings`，20 个测试） |
+| 按路径编辑 `mutate` | ✅ 已实现 |
+| 文件持久化（`~/.bio/settings/<ns>.json`） | ✅ 已实现（临时文件 + 改名，不留半截 JSON） |
+| 设置 UI（导航 + 内容栏，schema 派生表单） | ✅ 已实现（`bio-ui` 的 `renderConfigForm`） |
+| 脱敏（密钥类配置） | ⬜ 待做（届时接入 LLM/外部服务凭据） |
+| 两锚点解析 | ✅ 已实现（ADR-0012 §六 兑现） |
 
 ---
 
