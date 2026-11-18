@@ -66,6 +66,7 @@ building-one/
 │   ├── ids-profile-guide.md     ← IFC profile 指南
 │   ├── terminology.md            ← 中英文术语约定（唯一权威）
 │   ├── ui-layer.md               ← UI 层（L5）设计
+│   ├── ui-shared-components.md   ← UI 共享部分与基础插件
 │   ├── struct-plugins.md         ← 结构专业插件规划
 │   ├── struct-model-layers.md    ← 工程模型 vs 分析模型
 │   └── adr/                     ← 架构决策记录
@@ -85,7 +86,7 @@ building-one/
 
 ## 核心设计决策
 
-八条已接受的 ADR，附完整论证：
+九条已接受的 ADR，附完整论证：
 
 | ADR | 决策 | 一句话理由 |
 |---|---|---|
@@ -97,6 +98,7 @@ building-one/
 | [0006](docs/adr/0006-vertical-recompute-horizontal-reconciliation.md) | 纵向重算，横向核对 | 跨专业没有依赖边，横向只做矛盾核对——协调层因此无状态、无失效逻辑 |
 | [0007](docs/adr/0007-engineering-model-vs-analysis-model.md) | 工程模型与分析模型分层 | 梁≠frame 单元、工程节点≠FEM 结点、轴线无 FEM 对应物；换求解器只重新派生 IR |
 | [0008](docs/adr/0008-ui-layer.md) | UI 独立成 L5 层，与渲染分离 | 核心要能无头运行；渲染是可替换的；UI 撤销是"当前活动专业"的 |
+| [0009](docs/adr/0009-ui-shared-components.md) | L5 内部分三层：机制/共享组件/专业内容 | 共享性由**依赖**决定，不由专业决定；共享组件做基础插件而非库 |
 
 ## 设计原则
 

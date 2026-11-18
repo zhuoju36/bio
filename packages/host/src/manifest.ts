@@ -69,6 +69,14 @@ export function validateManifest(input: unknown): ManifestValidation {
     return { ok: false, reason: `插件 ${id} 的 capabilities 必须是字符串数组` }
   }
 
+  const provides = input['provides']
+  if (
+    provides !== undefined &&
+    (!Array.isArray(provides) || provides.some((p) => typeof p !== 'string'))
+  ) {
+    return { ok: false, reason: `插件 ${id} 的 provides 必须是字符串数组` }
+  }
+
   const config = input['config']
   if (config !== undefined && !isRecord(config)) {
     return { ok: false, reason: `插件 ${id} 的 config 必须是对象` }
@@ -81,6 +89,7 @@ export function validateManifest(input: unknown): ManifestValidation {
     ...(typeof sdkRange === 'string' ? { sdkRange } : {}),
     ...(trust !== undefined ? { trustLevel: trust as TrustLevel } : {}),
     ...(capabilities !== undefined ? { capabilities: capabilities as string[] } : {}),
+    ...(provides !== undefined ? { provides: provides as string[] } : {}),
     ...(requires !== undefined ? { requires: requires as string[] } : {}),
     ...(config !== undefined ? { config: config as Record<string, unknown> } : {}),
     ...(input['disabled'] === true ? { disabled: true } : {}),
@@ -209,6 +218,7 @@ export async function loadPlugins(
         entry: manifest.entry,
         trustLevel,
         capabilities: manifest.capabilities ?? [],
+        provides: manifest.provides ?? [],
         requires: manifest.requires ?? [],
       })
 

@@ -47,8 +47,15 @@ export interface PluginManifest {
   readonly sdkRange?: string
   /** 可信级别。缺省为 `community`。 */
   readonly trustLevel?: TrustLevel
-  /** 声明的能力标识，如 `struct.solver`、`arch.model`。 */
+  /** 声明的能力标识，如 `struct.solver`、`arch.model`。给人看、可索引。 */
   readonly capabilities?: readonly string[]
+  /**
+   * 提供的服务槽位名，如 `ui.components.axis`、`ui.panel.struct`。
+   *
+   * 与 `capabilities` 用途不同：`capabilities` 是**能力标签**（面向人），
+   * `provides` 是**服务槽位**（面向机器），供别的插件与 UI 发现并取用。
+   */
+  readonly provides?: readonly string[]
   /** 依赖的其他插件 id。 */
   readonly requires?: readonly string[]
   /** 传给插件的配置。 */
@@ -64,6 +71,8 @@ export interface LoadedPlugin {
   readonly entry: string
   readonly trustLevel: TrustLevel
   readonly capabilities: readonly string[]
+  /** 提供的服务槽位名。 */
+  readonly provides: readonly string[]
   readonly requires: readonly string[]
 }
 

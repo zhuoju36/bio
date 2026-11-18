@@ -130,3 +130,32 @@ test('装载：清单非法时失败且不影响其他插件', async () => {
 
   await host.stop()
 })
+
+test('装载：插件声明的 provides 被登记，供其它插件与 UI 发现', async () => {
+  const host = createHost()
+  await host.start()
+
+  const outcomes = await host.load([
+    {
+      id: 'ui-base',
+      entry: FIXTURE,
+      trustLevel: 'official',
+      capabilities: ['ui.components'],
+      provides: ['ui.components.axis', 'ui.components.floor'],
+    },
+  ])
+
+  assert.equal(outcomes[0]!.status, 'loaded')
+  const registered = host.buildingOne.plugins.get('ui-base')
+  assert.deepEqual(registered!.provides, ['ui.components.axis', 'ui.components.floor'])
+  // capabilities 是能力标签，provides 是服务槽位，两者分开登记
+  assert.deepEqual(registered!.capabilities, ['ui.components'])
+
+  await host.stop()
+})
+
+test('清单校验：provides 非字符串数组时被拒绝', () => {
+  const result = validateManifest({ id: 'x', entry: 'y', provides: [1, 2] })
+  assert.equal(result.ok, false)
+  if (!result.ok) assert.match(result.reason, /provides 必须是字符串数组/)
+})
