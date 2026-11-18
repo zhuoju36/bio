@@ -70,7 +70,10 @@ export const draftViewportPanel = {
       line.style.cssText = 'width:1px;height:16px;background:#26313d'
       return line
     }
-    toolbar.append(selectButton, lineButton, rule(), deleteButton, undoButton, redoButton, rule(), fitButton, exportButton)
+    toolbar.append(
+      selectButton, lineButton, rule(), deleteButton, undoButton, redoButton,
+      rule(), fitButton, exportButton, extractButton,
+    )
 
     const hud = document.createElement('div')
     hud.style.cssText =
@@ -93,6 +96,8 @@ export const draftViewportPanel = {
     let lineStart = null
     let drawing = null
     let error = null
+    /** 最近一次「提取构件」的结果；由 draw() 统一渲染，避免被重绘覆盖 */
+    let lastExtract = null
 
     const width = () => wrapper.clientWidth || 1
     const height = () => wrapper.clientHeight || 1
@@ -235,7 +240,11 @@ export const draftViewportPanel = {
         `工具 ${{ select: '选择', line: '画线' }[tool] ?? tool}` +
         ` · 图元 ${visible.length}/${editor.entities.length}` +
         ` · 选中 ${editor.selection.size} · 可撤销 ${editor.stack.size}` +
-        (drawing.skipped > 0 ? ` · 未处理 ${drawing.skipped}` : '')
+        (drawing.skipped > 0 ? ` · 未处理 ${drawing.skipped}` : '') +
+        (lastExtract
+          ? `　│ 已提取 ${lastExtract.members} 构件（梁 ${lastExtract.beams}/柱 ${lastExtract.columns}）` +
+            ` → ${lastExtract.nodes} 结点 / ${lastExtract.elements} 单元 · ${lastExtract.elapsedMs} ms`
+          : '')
     }
 
     const syncButtons = () => {
@@ -445,7 +454,7 @@ export const draftViewportPanel = {
       draw()
     })
 
-    extractButton.addEventListener('click', async () => {
+    const doExtract = async () => {
       extractButton.disabled = true
       try {
         const response = await fetch('/api/draft/extract', {
@@ -455,16 +464,20 @@ export const draftViewportPanel = {
         })
         const payload = await response.json()
         if (!response.ok) throw new Error(payload.error ?? '提取失败')
-        status.textContent =
-          `已提取 ${payload.members} 个构件（梁 ${payload.beams} / 柱 ${payload.columns}）` +
-          ` → 派生 ${payload.nodes} 结点 / ${payload.elements} 单元 · ${payload.elapsedMs} ms`
+        lastExtract = payload
+        draw()
         window.dispatchEvent(new CustomEvent('bio:draft-extracted', { detail: payload }))
-      } catch (error) {
-        status.textContent = `提取失败：${error.message}`
+      } catch (failure) {
+        lastExtract = null
+        error = null
+        status.textContent = `提取失败：${failure.message}`
       } finally {
         extractButton.disabled = false
       }
-    })
+    }
+
+    extractButton.addEventListener('click', () => void doExtract())
+    window.addEventListener('bio:auto-extract', () => void doExtract())
 
     exportButton.addEventListener('click', async () => {
       exportButton.disabled = true
@@ -592,6 +605,11 @@ export const draftViewportPanel = {
         fit()
         refresh()
         window.dispatchEvent(new CustomEvent('bio:draft-loaded', { detail: payload }))
+
+        // 演示/截图用：在本面板内部处理，避免跨面板事件竞态
+        if (new URLSearchParams(location.search).get('demo') === 'extract') {
+          void doExtract()
+        }
       })
       .catch((failure) => {
         error = `图纸加载失败：${failure.message}`
