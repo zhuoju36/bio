@@ -41,8 +41,8 @@
 ```ts
 interface AnalysisModel {
   readonly nodes: readonly AnalysisNode[]         // id, 坐标, 自由度
-  readonly elements: readonly AnalysisElement[]   // id, 类型, 节点连接, 材料, 截面
-  readonly restraints: readonly Restraint[]       // 节点, 自由度掩码
+  readonly elements: readonly AnalysisElement[]   // id, 类型, 结点连接, 材料, 截面
+  readonly restraints: readonly Restraint[]       // 结点, 自由度掩码
   readonly loadCases: readonly LoadCase[]         // 工况名 + 荷载条目
   readonly combos: readonly LoadCombination[]     // 组合名 + 各工况系数
 }
@@ -150,7 +150,7 @@ interface AnalysisModel {
 | 柱 / 梁 / 板 / 基础 | `IfcColumn` / `IfcBeam` / `IfcSlab` / `IfcFooting` | 有对应物 |
 | 截面、材料、空间归属 | 原生属性 | 有对应物 |
 | 构件的结构分析属性 | `PSet_Platform_Structural` | 平台扩展属性集 |
-| 节点 / 单元 / 自由度 / 约束 | **无** | 留在专业模型内 |
+| 结点 / 单元 / 自由度 / 约束 | **无** | 留在专业模型内 |
 | 荷载工况 / 组合 / 收敛准则 | **无** | 留在专业模型内 |
 
 > **求解语义不进 IFC。** 这不是缺陷，是 BIM 表达能力的边界（[ADR-0003](adr/0003-ifc-as-exchange-view.md)）。
@@ -175,7 +175,7 @@ interface AnalysisModel {
 | 阶段 | 内容 | 可见成果 |
 |---|---|---|
 | **P2-b** | `struct/analysis` 契约包（IR + 单元类型注册表） | 契约冻结 |
-| **P2-c** | `struct-model` 最小实现（节点/单元/约束/荷载工况，依赖图 + 撤销） | 能建模、能撤销 |
+| **P2-c** | `struct-model` 最小实现（结点/单元/约束/荷载工况，依赖图 + 撤销） | 能建模、能撤销 |
 | **P2-d** | `struct-solver-femrs`（worker 隔离 + provenance） | **能算**：悬臂/门式刚架 |
 | **P3** | `struct-ifc`（IDS + 投影器 + CI 校验） | 能导出 IFC |
 | **P4** | 一个横向核对规则（结构 ↔ 建筑） | **能报矛盾** |

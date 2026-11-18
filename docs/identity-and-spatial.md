@@ -2,6 +2,7 @@
 
 > 对应实现：`packages/core/src/identity.ts`、`packages/core/src/spatial.ts`
 > 状态：**v0.1 草案**
+> 术语（结点 / 节点 / 空间节点 的区分）见 [terminology.md](terminology.md)
 
 ---
 

@@ -8,7 +8,7 @@
 | 示例 | 演示什么 | 阶段 | 状态 |
 |---|---|---|---|
 | `hello-plugin/` | 最小插件：声明依赖、注册服务、响应事件；程序化装载与清单装载 | P1 | ✅ 可运行 |
-| `struct-model/` | 结构专业模型：节点/单元/约束/荷载集的最小实现 | P2 | 计划 |
+| `struct-model/` | 结构专业模型：结点/单元/约束/荷载集的最小实现 | P2 | 计划 |
 | `fem-solver/` | 把 `femrs` 接入 `ctx.solver`：worker 隔离 + provenance | P2 | 计划 |
 | `ifc-profile/` | 结构 profile：IDS + 投影器 + 校验 | P3 | 计划 |
 | `coordination/` | 一个跨专业 checker（管撞梁）+ 协调视图 | P4 | 计划 |

@@ -16,7 +16,7 @@
 
 **building-one 走联邦路线**：
 
-- 各专业持有**自己的**模型，形状贴合本专业语义（结构模型原生就是节点/单元/约束/荷载集）；
+- 各专业持有**自己的**模型，形状贴合本专业语义（结构模型原生就是结点/单元/约束/荷载集）；
 - 跨专业问题在模型**之外**由协调层解决；
 - IFC 只是各专业模型的**有损投影**，随时可重新生成；
 - 核心是**契约**，不是某个具体实现——插件只依赖 `@building-one/core`。
@@ -64,6 +64,7 @@ building-one/
 │   ├── coordination-spi.md      ← 协调服务契约
 │   ├── identity-and-spatial.md  ← 标识与空间契约
 │   ├── ids-profile-guide.md     ← IFC profile 指南
+│   ├── terminology.md            ← 中英文术语约定（唯一权威）
 │   └── adr/                     ← 架构决策记录
 ├── rfcs/                        ← 契约变更流程
 ├── schemas/
@@ -91,7 +92,7 @@ building-one/
 | [0004](docs/adr/0004-license-constraints.md) | 禁用 xeokit（AGPL-3.0） | 核心一旦 AGPL，用户的闭源专业插件就无处可去 |
 | [0005](docs/adr/0005-platform-facade-and-manifest.md) | 单一门面 `ctx.buildingOne` + 平台自有清单层 | 平铺通用名槽位会让撞名风险由全体插件承担；清单要承载 `sdkRange`/`trustLevel` |
 | [0006](docs/adr/0006-vertical-recompute-horizontal-reconciliation.md) | 纵向重算，横向核对 | 跨专业没有依赖边，横向只做矛盾核对——协调层因此无状态、无失效逻辑 |
-| [0007](docs/adr/0007-engineering-model-vs-analysis-model.md) | 工程模型与分析模型分层 | 梁≠frame 单元、节点≠node、轴线无 FEM 对应物；换求解器只重新派生 IR |
+| [0007](docs/adr/0007-engineering-model-vs-analysis-model.md) | 工程模型与分析模型分层 | 梁≠frame 单元、工程节点≠FEM 结点、轴线无 FEM 对应物；换求解器只重新派生 IR |
 
 ## 设计原则
 

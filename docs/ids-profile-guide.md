@@ -14,7 +14,7 @@
 结构专业模型里的这些东西，在 BIM 中**根本没有对应物**：
 
 ```
-节点编号 · 单元类型 · 自由度映射 · 刚度矩阵 · 约束（固结/铰/弹簧）
+结点编号 · 单元类型 · 自由度映射 · 刚度矩阵 · 约束（固结/铰/弹簧）
 荷载工况 · 荷载组合 · 收敛准则 · 残差历史 · 求解器版本
 ```
 
@@ -87,7 +87,7 @@ type ProfileValidator = (ifc: Uint8Array, profile: ProfileDescriptor) => Validat
    │
    │  ① 逐元素问："这个元素在 BIM 里有对应物吗？"
    │     - 梁/柱/板/基础 → IfcBeam / IfcColumn / IfcSlab / IfcFooting
-   │     - 节点、单元、DOF、约束、荷载工况 → 无对应物 → 丢弃 + 计入 dropped
+   │     - 结点、单元、DOF、约束、荷载工况 → 无对应物 → 丢弃 + 计入 dropped
    │
    │  ② 保留 BIM 侧属性（截面、材质、空间归属）
    │
