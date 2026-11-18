@@ -14,6 +14,7 @@ import { createRequire } from 'node:module'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
 import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
 
 import { buildAnalysisModel, listWorkspaces } from './src/model.ts'
@@ -58,6 +59,25 @@ if (!femrsPath) {
   process.exit(1)
 }
 
+// ── 图纸（draft-rs 的 wasm 产物）───────────────────────────────
+const DRAFT_CANDIDATES = [
+  resolve(HERE, '../../../draft-rs/pkg/draft_io.js'),
+  resolve(HERE, '../../../../draft-rs/pkg/draft_io.js'),
+  resolve(process.cwd(), '../draft-rs/pkg/draft_io.js'),
+]
+const draftModulePath =
+  process.env['DRAFT_MODULE'] ?? DRAFT_CANDIDATES.find((p) => existsSync(p))
+
+/** 可打开的图纸。真实产品里来自用户选文件，这里先固定两张夹具。 */
+const DRAFT_FIXTURES = {
+  plan: { file: 'plan.dxf', title: '结构平面图' },
+  minimal: { file: 'minimal.dxf', title: '最小夹具' },
+} as const
+
+const draftService = draftModulePath
+  ? createDraftService(createDraftNodeBackend({ modulePath: draftModulePath }))
+  : null
+
 const solver = new FemrsSolver({
   load: createNodeLoader({ modulePath: femrsPath }),
   standards: ['GB50009-2012', 'GB50010-2010'],
@@ -92,6 +112,47 @@ const server = createServer(async (request, response) => {
     // ── API ──────────────────────────────────────────────────
     if (url.pathname === '/api/workspaces') {
       json(response, 200, { workspaces: listWorkspaces() })
+      return
+    }
+
+    if (url.pathname === '/api/drafts') {
+      json(response, 200, {
+        available: draftService !== null,
+        drafts: Object.entries(DRAFT_FIXTURES).map(([id, spec]) => ({ id, title: spec.title })),
+      })
+      return
+    }
+
+    if (url.pathname === '/api/draft') {
+      if (!draftService) {
+        json(response, 503, {
+          error:
+            'draft-rs 的 wasm 产物不存在。请先在其仓库执行 wasm 构建（约 12 分钟），' +
+            '或用 DRAFT_MODULE 环境变量指定 draft_io.js 的路径。',
+        })
+        return
+      }
+      const name = url.searchParams.get('name') ?? 'plan'
+      const fixture = DRAFT_FIXTURES[name as keyof typeof DRAFT_FIXTURES]
+      if (!fixture) {
+        json(response, 404, { error: `未知图纸：${name}` })
+        return
+      }
+      const bytes = await readFile(join(HERE, '../../packages/bio-draft/test-fixtures', fixture.file))
+      const started = Date.now()
+      const document = await draftService.open(bytes)
+      json(response, 200, {
+        name,
+        title: fixture.title,
+        backend: draftService.backend,
+        version: draftService.version,
+        elapsedMs: Date.now() - started,
+        format: document.format,
+        layers: document.layers,
+        bbox: document.bbox,
+        skipped: document.skipped,
+        entities: document.entities(),
+      })
       return
     }
 

@@ -7,6 +7,8 @@
 import { createShell } from '/vendor/bio-ui/index.js'
 
 import { store } from './store.js'
+import { draftLayersPanel } from './panels/draft-layers.js'
+import { draftViewportPanel } from './panels/draft-viewport.js'
 import { membersPanel } from './panels/members.js'
 import { resultsPanel } from './panels/results.js'
 import { displaySettings, modelSettings } from './panels/settings.js'
@@ -27,6 +29,8 @@ const shell = createShell({
 shell.registerPanel(viewportPanel)
 shell.registerPanel(resultsPanel)
 shell.registerPanel(membersPanel)
+shell.registerPanel(draftViewportPanel)
+shell.registerPanel(draftLayersPanel)
 
 // ── 设置分区 ──────────────────────────────────────────────────
 shell.registerSettingsSection(displaySettings)
@@ -52,9 +56,17 @@ store
     const target = workspaces.find((w) => w.id === requestedWorkspace) ?? workspaces[0]
     shell.selectWorkspace(target.id)
     return store.openWorkspace(target.id).then(() => {
-      // 便于分享/截图：?tab=members 打开指定面板，?settings=1 打开设置抽屉
+      // 便于分享/截图：?tab=<面板id> 打开指定面板（member 为短别名），?settings=1 打开设置
       const tab = params.get('tab')
-      if (tab === 'members') shell.openPanel('struct-members')
+      const aliases = { members: 'struct-members', draft: 'draft-viewport', layers: 'draft-layers' }
+      const panelId = tab ? (aliases[tab] ?? tab) : null
+      if (panelId) {
+        try {
+          shell.openPanel(panelId)
+        } catch (error) {
+          shell.notify(`未知面板：${panelId}`, 'error')
+        }
+      }
       if (params.get('settings') === '1') shell.openSettings()
     })
   })

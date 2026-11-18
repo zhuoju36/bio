@@ -2,10 +2,11 @@
   "name": "@zhuoju36/bio-example-demo-web",
   "version": "0.1.0",
   "private": true,
-  "description": "最小可交互 UI（P3.5）：3D 视口 + 构件列表 + 选择态 + 求解结果",
+  "description": "\u6700\u5c0f\u53ef\u4ea4\u4e92 UI\uff08P3.5\uff09\uff1a3D \u89c6\u53e3 + \u6784\u4ef6\u5217\u8868 + \u9009\u62e9\u6001 + \u6c42\u89e3\u7ed3\u679c",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "dependencies": {
+    "@zhuoju36/bio-draft": "workspace:*",
     "@zhuoju36/bio-sdk": "workspace:*",
     "@zhuoju36/bio-struct-model": "workspace:*",
     "@zhuoju36/bio-struct-solver-femrs": "workspace:*",
