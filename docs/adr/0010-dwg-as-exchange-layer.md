@@ -68,10 +68,12 @@ bio 取了它的**库**，不搬它的应用能力。
 在 `wasm32-unknown-unknown` 上实测：
 
 - `acadrust` **编译通过**（`default-features = false` 去掉 rayon；`memmap2` 已被其 cfg 排除）
-- 但**单 crate 编译 >10 分钟**，wasm 体积显著大于 femrs 的 425 KB
+- **wasm32 release 编译 19 分 05 秒** —— 这是主要代价
+- release wasm **0.5 MB**（探针只触及读函数，LTO 剥掉其余；这是下界不是终值）
 
-这是"能力与体积"的正常交换，不是缺陷。缓解：CI 缓存、懒加载、
-依赖隔离在 `sheet-io` 一个 crate（同 femrs 的 `fem-linalg` 模式）。
+结论：**体积不是主要问题，编译时间才是。** 缓解：CI 缓存 `target/`、
+懒加载、依赖隔离在 `sheet-io` 一个 crate（同 femrs 的 `fem-linalg` 模式，
+隔离层同时是体积控制的第一道闸）。
 
 ---
 
