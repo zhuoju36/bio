@@ -31,6 +31,8 @@ const THREE_JSM = join(THREE_ROOT, 'examples/jsm')
 
 /** UI 外壳：直接取工作区里构建好的产物，演示"外壳是独立机制包"。 */
 const BIO_UI_DIST = join(HERE, '../../packages/bio-ui/dist')
+/** 核心包：浏览器侧复用 core 的 CommandStack，不重写撤销栈。 */
+const BIO_CORE_DIST = join(HERE, '../../packages/bio-core/dist')
 
 /** femrs WASM 产物：构建物，不入库，按多个候选路径探测。 */
 const FEMRS_CANDIDATES = [
@@ -229,6 +231,10 @@ const server = createServer(async (request, response) => {
       if (pathname.startsWith('/vendor/bio-ui/')) {
         const name = safe(pathname.slice('/vendor/bio-ui/'.length))
         return name === null ? null : join(BIO_UI_DIST, name)
+      }
+      if (pathname.startsWith('/vendor/bio-core/')) {
+        const name = safe(pathname.slice('/vendor/bio-core/'.length))
+        return name === null ? null : join(BIO_CORE_DIST, name)
       }
       if (pathname.startsWith('/vendor/')) {
         const name = safe(pathname.slice('/vendor/'.length))

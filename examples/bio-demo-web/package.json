@@ -6,6 +6,7 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "dependencies": {
+    "@zhuoju36/bio-core": "workspace:*",
     "@zhuoju36/bio-draft": "workspace:*",
     "@zhuoju36/bio-sdk": "workspace:*",
     "@zhuoju36/bio-struct-model": "workspace:*",

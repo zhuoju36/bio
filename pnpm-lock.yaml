@@ -20,6 +20,9 @@ importers:
 
   examples/bio-demo-web:
     dependencies:
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../../packages/bio-core
       '@zhuoju36/bio-draft':
         specifier: workspace:*
         version: link:../../packages/bio-draft

@@ -68,6 +68,21 @@ store
         }
       }
       if (params.get('settings') === '1') shell.openSettings()
+
+      // 便于截图/演示：?demo=edit 模拟"选中一个图元 + 画一条线"。
+      // 必须等图纸真正装载完成——过早调用会被 editor.load() 覆盖。
+      if (params.get('demo') === 'edit') {
+        window.addEventListener(
+          'bio:draft-loaded',
+          () => {
+            const api = window.__draftViewportApi
+            if (!api) return
+            api.selectByIndex(21) // 一根梁
+            api.addLine(-1500, -1200, 12500, -1200)
+          },
+          { once: true },
+        )
+      }
     })
   })
   .catch((error) => {
