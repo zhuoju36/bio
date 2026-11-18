@@ -1,3 +1,4 @@
+import { createDisposable } from './disposable.ts'
 import type { Disposable } from './disposable.ts'
 import type { Guid } from './identity.ts'
 import type { Discipline, DisciplineModel } from './model.ts'
@@ -102,12 +103,10 @@ export class ProfileRegistryImpl implements ProfileRegistry {
   register(profile: ProfileDescriptor, validator?: ProfileValidator): Disposable {
     this.#profiles.set(profile.id, profile)
     if (validator) this.#validators.set(profile.id, validator)
-    return {
-      dispose: () => {
-        this.#profiles.delete(profile.id)
-        this.#validators.delete(profile.id)
-      },
-    }
+    return createDisposable(() => {
+      this.#profiles.delete(profile.id)
+      this.#validators.delete(profile.id)
+    })
   }
 
   list(): readonly ProfileDescriptor[] {

@@ -1,0 +1,227 @@
+import { TRUST_LEVELS, satisfies } from '@building-one/core'
+import type { PluginManifest, TrustLevel } from '@building-one/core'
+
+import { CONTRACT_VERSION } from './services.ts'
+import type { Host } from './host.ts'
+
+/** 插件加载结果。 */
+export interface PluginLoadOutcome {
+  readonly id: string
+  readonly status: 'loaded' | 'skipped' | 'failed'
+  /** 未加载或失败的原因。成功时为 `undefined`。 */
+  readonly reason?: string
+  readonly trustLevel: TrustLevel
+}
+
+/** 清单校验结果。 */
+export type ManifestValidation =
+  | { readonly ok: true; readonly manifest: PluginManifest }
+  | { readonly ok: false; readonly reason: string }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 校验一份插件清单。
+ *
+ * 校验失败**必须**显式失败并给出原因——一份写错的清单若被静默接受，
+ * 会在很久之后以"插件行为异常"的形式暴露出来，那已经太晚了。
+ */
+export function validateManifest(input: unknown): ManifestValidation {
+  if (!isRecord(input)) {
+    return { ok: false, reason: '清单必须是对象' }
+  }
+
+  const id = input['id']
+  if (typeof id !== 'string' || id.trim() === '') {
+    return { ok: false, reason: '清单缺少合法的 id' }
+  }
+
+  const entry = input['entry']
+  if (typeof entry !== 'string' || entry.trim() === '') {
+    return { ok: false, reason: `插件 ${id} 缺少合法的 entry` }
+  }
+
+  const trust = input['trustLevel']
+  if (trust !== undefined && !TRUST_LEVELS.includes(trust as TrustLevel)) {
+    return {
+      ok: false,
+      reason: `插件 ${id} 的 trustLevel 非法：${JSON.stringify(trust)}（可选：${TRUST_LEVELS.join(' / ')}）`,
+    }
+  }
+
+  const sdkRange = input['sdkRange']
+  if (sdkRange !== undefined && typeof sdkRange !== 'string') {
+    return { ok: false, reason: `插件 ${id} 的 sdkRange 必须是字符串` }
+  }
+
+  const requires = input['requires']
+  if (requires !== undefined && (!Array.isArray(requires) || requires.some((r) => typeof r !== 'string'))) {
+    return { ok: false, reason: `插件 ${id} 的 requires 必须是字符串数组` }
+  }
+
+  const capabilities = input['capabilities']
+  if (
+    capabilities !== undefined &&
+    (!Array.isArray(capabilities) || capabilities.some((c) => typeof c !== 'string'))
+  ) {
+    return { ok: false, reason: `插件 ${id} 的 capabilities 必须是字符串数组` }
+  }
+
+  const config = input['config']
+  if (config !== undefined && !isRecord(config)) {
+    return { ok: false, reason: `插件 ${id} 的 config 必须是对象` }
+  }
+
+  const manifest: PluginManifest = {
+    id,
+    entry,
+    ...(typeof input['name'] === 'string' ? { name: input['name'] } : {}),
+    ...(typeof sdkRange === 'string' ? { sdkRange } : {}),
+    ...(trust !== undefined ? { trustLevel: trust as TrustLevel } : {}),
+    ...(capabilities !== undefined ? { capabilities: capabilities as string[] } : {}),
+    ...(requires !== undefined ? { requires: requires as string[] } : {}),
+    ...(config !== undefined ? { config: config as Record<string, unknown> } : {}),
+    ...(input['disabled'] === true ? { disabled: true } : {}),
+  }
+
+  return { ok: true, manifest }
+}
+
+/**
+ * 按 `requires` 做拓扑排序。
+ *
+ * 依赖缺失或存在环时**显式失败**——静默改变加载顺序会让插件在
+ * 不可预测的时刻拿到未就绪的依赖。
+ */
+export function orderManifests(manifests: readonly PluginManifest[]): {
+  ordered: PluginManifest[]
+  error?: string
+} {
+  const byId = new Map<string, PluginManifest>()
+  for (const manifest of manifests) {
+    if (byId.has(manifest.id)) {
+      return { ordered: [], error: `插件 id 重复：${manifest.id}` }
+    }
+    byId.set(manifest.id, manifest)
+  }
+
+  const ordered: PluginManifest[] = []
+  const state = new Map<string, 'visiting' | 'done'>()
+
+  const visit = (manifest: PluginManifest, trail: string[]): string | undefined => {
+    const current = state.get(manifest.id)
+    if (current === 'done') return undefined
+    if (current === 'visiting') {
+      return `插件依赖存在环：${[...trail, manifest.id].join(' → ')}`
+    }
+    state.set(manifest.id, 'visiting')
+    for (const dependency of manifest.requires ?? []) {
+      const target = byId.get(dependency)
+      if (!target) {
+        return `插件 ${manifest.id} 依赖的 ${dependency} 不在清单中`
+      }
+      const error = visit(target, [...trail, manifest.id])
+      if (error) return error
+    }
+    state.set(manifest.id, 'done')
+    ordered.push(manifest)
+    return undefined
+  }
+
+  for (const manifest of manifests) {
+    const error = visit(manifest, [])
+    if (error) return { ordered: [], error }
+  }
+
+  return { ordered }
+}
+
+/**
+ * 按清单加载插件。
+ *
+ * 加载顺序由 `requires` 的拓扑序决定；单个插件失败**不**中断其余插件，
+ * 但失败原因会被如实报告——把"某个插件没起来"藏起来比失败更糟。
+ */
+export async function loadPlugins(
+  host: Host,
+  manifests: readonly unknown[],
+): Promise<PluginLoadOutcome[]> {
+  const outcomes: PluginLoadOutcome[] = []
+  const validated: PluginManifest[] = []
+
+  for (const input of manifests) {
+    const result = validateManifest(input)
+    if (!result.ok) {
+      outcomes.push({
+        id: isRecord(input) && typeof input['id'] === 'string' ? input['id'] : '<unknown>',
+        status: 'failed',
+        reason: result.reason,
+        trustLevel: 'experimental',
+      })
+      continue
+    }
+    validated.push(result.manifest)
+  }
+
+  const { ordered, error } = orderManifests(validated)
+  if (error) {
+    for (const manifest of validated) {
+      outcomes.push({
+        id: manifest.id,
+        status: 'failed',
+        reason: error,
+        trustLevel: manifest.trustLevel ?? 'community',
+      })
+    }
+    return outcomes
+  }
+
+  for (const manifest of ordered) {
+    const trustLevel = manifest.trustLevel ?? 'community'
+
+    if (manifest.disabled) {
+      outcomes.push({ id: manifest.id, status: 'skipped', reason: '已被禁用', trustLevel })
+      continue
+    }
+
+    if (manifest.sdkRange && !satisfies(CONTRACT_VERSION, manifest.sdkRange)) {
+      outcomes.push({
+        id: manifest.id,
+        status: 'skipped',
+        reason: `契约版本 ${CONTRACT_VERSION} 不满足 ${manifest.sdkRange}`,
+        trustLevel,
+      })
+      continue
+    }
+
+    try {
+      const module = (await import(manifest.entry)) as Record<string, unknown>
+      const component = (module['default'] ?? module) as never
+      const use = host.use as (c: unknown, config?: unknown) => PromiseLike<unknown>
+      const fiber = use(component, manifest.config)
+      await fiber
+
+      host.buildingOne.plugins.register({
+        id: manifest.id,
+        name: manifest.name ?? manifest.id,
+        entry: manifest.entry,
+        trustLevel,
+        capabilities: manifest.capabilities ?? [],
+        requires: manifest.requires ?? [],
+      })
+
+      outcomes.push({ id: manifest.id, status: 'loaded', trustLevel })
+    } catch (error) {
+      outcomes.push({
+        id: manifest.id,
+        status: 'failed',
+        reason: error instanceof Error ? error.message : String(error),
+        trustLevel,
+      })
+    }
+  }
+
+  return outcomes
+}

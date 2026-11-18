@@ -26,12 +26,12 @@
 
 ## 当前状态
 
-**v0.1 草案。** 契约层已可编译、可测试；运行时与专业模型尚未实现。
+**v0.1 草案。** 契约层与运行时适配层已可编译、可测试；专业模型尚未实现。
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| **P0** | 仓库骨架 + 契约包（标识/空间/模型/协调/profile/事件） | ✅ |
-| P1 | Cordis 宿主适配层 + 插件加载/HMR | ⬜ |
+| **P0** | 仓库骨架 + 契约包（标识/空间/模型/协调/profile/事件/插件清单/版本范围） | ✅ |
+| **P1** | Cordis 宿主适配层 + 插件装载 + 事件桥接 + SDK 边界 | ✅ |
 | P2 | 结构专业模型 + `femrs` 接入 `ctx.solver` | ⬜ |
 | P3 | IFC 交换框架：profile + IDS + 投影器 + CI 校验 | ⬜ |
 | P4 | 协调层落地：空间索引 + 第一个跨专业 checker | ⬜ |
@@ -45,9 +45,11 @@
 git clone <repo-url> building-one && cd building-one
 npm install
 
-npm test          # 7 个契约单元测试
+npm test          # 32 个单元测试（契约 + 宿主 + 清单装载）
 npm run typecheck # 严格模式类型检查
 npm run build     # 产出 dist/
+
+npm run demo -w @building-one-example/hello-plugin   # 最小插件演示
 ```
 
 零运行时依赖：契约包只用 Web 标准 API，
@@ -68,13 +70,18 @@ building-one/
 │   ├── ids/                     ← 各专业的 IDS 声明
 │   └── pset/                    ← 平台扩展属性集的 JSON Schema
 ├── packages/
-│   └── core/                    ← @building-one/core：契约 + 纯内存实现
-└── examples/                    ← 可运行示例
+│   ├── core/                      ← @building-one/core：纯契约，零运行时依赖
+│   ├── host/                      ← @building-one/host：Cordis 适配层 + 清单装载
+│   └── sdk/                       ← @building-one/sdk：插件唯一需要依赖的包
+└── examples/
+    └── hello-plugin/              ← 最小插件示例（可运行）
 ```
+
+依赖方向严格单向：`sdk → host → core`。
 
 ## 核心设计决策
 
-四条已接受的 ADR，附完整论证：
+五条已接受的 ADR，附完整论证：
 
 | ADR | 决策 | 一句话理由 |
 |---|---|---|
@@ -82,6 +89,7 @@ building-one/
 | [0002](docs/adr/0002-cordis-adapter-layer.md) | Cordis 置于适配层之下 | 上游仍是 RC 且明说 API 不稳定；插件不应被上游 breaking change 击穿 |
 | [0003](docs/adr/0003-ifc-as-exchange-view.md) | IFC 是交换视图，不是真相 | IFC 在交换上无与伦比，在建模上力不从心；新增实体类型会终结互操作性 |
 | [0004](docs/adr/0004-license-constraints.md) | 禁用 xeokit（AGPL-3.0） | 核心一旦 AGPL，用户的闭源专业插件就无处可去 |
+| [0005](docs/adr/0005-platform-facade-and-manifest.md) | 单一门面 `ctx.buildingOne` + 平台自有清单层 | 平铺通用名槽位会让撞名风险由全体插件承担；清单要承载 `sdkRange`/`trustLevel` |
 
 ## 设计原则
 

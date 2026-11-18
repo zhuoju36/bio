@@ -9,12 +9,14 @@
     "node": ">=22.6.0"
   },
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "examples/*"
   ],
   "scripts": {
-    "test": "node --test packages/core/src/*.test.ts",
-    "typecheck": "tsc --noEmit -p packages/core/tsconfig.test.json",
-    "build": "tsc -b"
+    "build": "tsc -b",
+    "clean": "tsc -b --clean",
+    "test": "npm run build && node --test packages/*/src/*.test.ts",
+    "typecheck": "tsc --noEmit -p packages/core/tsconfig.test.json && tsc --noEmit -p packages/host/tsconfig.test.json && tsc --noEmit -p packages/sdk/tsconfig.json"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

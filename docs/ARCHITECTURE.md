@@ -90,6 +90,29 @@ IFC 是专业模型的**有损投影**，随时可重新生成。
 └───────────────────────────────────────────────────────────┘
 ```
 
+### 3.0 代码分层
+
+分层在代码上落成三个包，依赖方向严格单向：
+
+```
+@building-one/sdk      ← 插件唯一需要依赖的包（再导出 runtime + core）
+        │
+@building-one/host     ← Cordis 适配层：门面服务、事件桥接、插件装载
+        │
+@building-one/core     ← 纯契约：标识 / 空间 / 模型 / 协调 / profile / 插件清单
+```
+
+| 包 | 依赖 | 职责 |
+|---|---|---|
+| `@building-one/core` | 无 | 纯契约 + 纯内存实现，**零运行时依赖**，浏览器可用 |
+| `@building-one/host` | core + cordis | Cordis 适配层：`ctx.buildingOne` 门面、事件表合并、清单装载 |
+| `@building-one/sdk` | host + core | 插件面向的单一依赖面；`PluginContext` 扩展点 |
+
+> **为什么插件不直接依赖 `@building-one/host`？**
+> 因为 host 是 Cordis 的适配层——它的 API 会随 Cordis 升级而变。
+> SDK 是插件与运行时之间**唯一**的缓冲带，见
+> [ADR-0002](adr/0002-cordis-adapter-layer.md)。
+
 ### 3.1 各层职责
 
 | 层 | 归属 | 核心提供 | 插件提供 |
@@ -163,6 +186,43 @@ L0 被所有层使用，但不反向依赖任何层
 
 > 平台**不使用** `waterfall` 事件做跨专业决策——瀑布式事件意味着"下游影响上游决策"，
 > 那会重新引入中心化协调，与联邦架构冲突。决策类交互一律走**请求-响应**的服务方法。
+
+#### Cordis 的 traceable proxy 语义（务必知晓）
+
+Cordis 的服务是**逐次访问新建的代理对象**：
+
+```ts
+ctx.buildingOne === ctx.buildingOne   // false
+```
+
+这是 Cordis 的既定语义（代理携带当前 fiber 的作用域信息）。
+平台**不**改变它，但必须写明——否则插件作者会把它当成 bug。
+
+宿主侧缓存了一份门面引用，`host.buildingOne` 在多次访问间保持同一对象；
+插件侧请比较**属性**而非引用。
+
+### 5.2.1 平台门面与插件装载
+
+**平台服务收拢到单一门面 `ctx.buildingOne`**，不平铺成 `ctx.coordination` 等——
+通用名撞名的风险由全体插件承担，是最不该承担风险的地方。
+
+**插件装载走平台自有的清单格式**（`PluginManifest`），宿主负责：
+校验 → 契约版本兼容性检查（`sdkRange`）→ 按 `requires` 拓扑排序 → 装载 → 登记可信级别。
+
+清单字段：
+
+| 字段 | 用途 |
+|---|---|
+| `id` / `entry` / `name` | 身份与入口 |
+| `sdkRange` | 兼容的契约版本范围；不匹配则**跳过**并说明原因 |
+| `trustLevel` | `official` / `partner` / `community` / `experimental` |
+| `capabilities` | 能力声明，可被索引与展示 |
+| `requires` | 插件间依赖，决定装载顺序 |
+| `disabled` | 显式禁用 |
+
+装载结果逐条给出 `loaded / skipped / failed` 与原因，**不静默吞掉失败**。
+
+→ 详见 [ADR-0005](adr/0005-platform-facade-and-manifest.md)
 
 ### 5.3 协调
 
@@ -240,23 +300,37 @@ MyProject.dsp/                    ← zip 容器
 
 ## 8. 路线图
 
-| 阶段 | 内容 | 验收 |
-|---|---|---|
-| **P0** ✅ | 仓库骨架 + 契约包（标识/空间/模型/协调/profile/事件）+ 单元测试 | `npm test` 通过、`npm run typecheck` 通过 |
-| **P1** | Cordis 宿主适配层 + 插件加载/HMR；事件总线接入 | 一个 hello-world 插件可加载、声明依赖、注册服务 |
-| **P2** | 结构专业模型 + `femrs` 接入 `ctx.solver`（worker 隔离 + provenance） | 悬臂梁解析解误差 < 1e-10 |
-| **P3** | IFC 交换框架落地：结构/建筑 profile + IDS + 投影器 + CI 校验 | 导出的 IFC 通过本专业 IDS 校验 |
-| **P4** | 协调层落地：空间索引 + 第一个跨专业 checker | 演示"加一个插件即可参与协调" |
-| **P5** | 渲染与出图参考实现；智能体起草计算书 | 端到端演示跑通 |
+| 阶段 | 内容 | 验收 | 状态 |
+|---|---|---|---|
+| **P0** | 仓库骨架 + 契约包（标识/空间/模型/协调/profile/事件/插件清单/版本范围）+ 单元测试 | `npm test` 通过、`npm run typecheck` 通过 | ✅ |
+| **P1** | Cordis 宿主适配层 + 插件装载 + 事件桥接 + SDK 边界 | 插件可加载、声明依赖、注册服务、响应事件；卸载即重载 | ✅ |
+| **P2** | 结构专业模型 + `femrs` 接入 `ctx.solver`（worker 隔离 + provenance） | 悬臂梁解析解误差 < 1e-10 | ⬜ |
+| **P3** | IFC 交换框架落地：结构/建筑 profile + IDS + 投影器 + CI 校验 | 导出的 IFC 通过本专业 IDS 校验 | ⬜ |
+| **P4** | 协调层落地：空间索引 + 第一个跨专业 checker | 演示"加一个插件即可参与协调" | ⬜ |
+| **P5** | 渲染与出图参考实现；智能体起草计算书 | 端到端演示跑通 | ⬜ |
+
+### 8.1 P1 交付说明
+
+| 交付物 | 位置 |
+|---|---|
+| Cordis 适配层与门面服务 | `packages/host/src/services.ts` |
+| 平台事件表并入 Cordis 事件系统 | `packages/host/src/events.ts` |
+| 宿主（`createHost`） | `packages/host/src/host.ts` |
+| 插件清单校验、依赖拓扑排序、装载 | `packages/host/src/manifest.ts` |
+| 插件面向的单一依赖面与 `PluginContext` 扩展点 | `packages/sdk/src/index.ts` |
+| 可运行示例（程序化装载 + 清单装载） | `examples/hello-plugin/` |
+
+依赖版本**精确锁定**：`cordis@4.0.0-rc.13`、`@cordisjs/plugin-loader@1.0.0-rc.9`。
+升级需走 `rfcs/` 流程（见 Q5 的结论）。
 
 ---
 
 ## 9. 未决问题
 
-| # | 问题 | 阻塞什么 |
-|---|---|---|
-| Q1 | 结构模型的存储格式：JSON + 日志，还是引入二进制格式？ | P2 |
-| Q2 | IFC 读写用 `web-ifc`（浏览器）还是 `ifcopenshell`（Node）？是否两者都做？ | P3 |
-| Q3 | 几何 blob 的编码格式（自定义二进制 / glTF / 3MF）？ | P4 |
-| Q4 | 协调层的几何相交判定由谁实现——核心提供，还是各 checker 自带？ | P4 |
-| Q5 | 平台与 Cordis 的版本绑定策略：锁死版本，还是允许跨 minor？ | P1 |
+| # | 问题 | 阻塞什么 | 状态 |
+|---|---|---|---|
+| Q1 | 结构模型的存储格式：JSON + 日志，还是引入二进制格式？ | P2 | 未决 |
+| Q2 | IFC 读写用 `web-ifc`（浏览器）还是 `ifcopenshell`（Node）？是否两者都做？ | P3 | 未决 |
+| Q3 | 几何 blob 的编码格式（自定义二进制 / glTF / 3MF）？ | P4 | 未决 |
+| Q4 | 协调层的几何相交判定由谁实现——核心提供，还是各 checker 自带？ | P4 | 未决 |
+| Q5 | 平台与 Cordis 的版本绑定策略 | P1 | **已决**：精确锁定版本，升级走 RFC |

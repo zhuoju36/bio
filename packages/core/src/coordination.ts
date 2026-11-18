@@ -1,3 +1,4 @@
+import { createDisposable } from './disposable.ts'
 import type { Disposable } from './disposable.ts'
 import type { Guid } from './identity.ts'
 import type { BBox, Discipline, DisciplineModel, DisciplineRef, ElementRecord, GeometryRef } from './model.ts'
@@ -125,24 +126,20 @@ export class CoordinationServiceImpl implements CoordinationService {
 
   registerContributor(contributor: Contributor): Disposable {
     this.#contributors.set(contributor.discipline, contributor)
-    return {
-      dispose: () => {
-        if (this.#contributors.get(contributor.discipline) === contributor) {
-          this.#contributors.delete(contributor.discipline)
-        }
-      },
-    }
+    return createDisposable(() => {
+      if (this.#contributors.get(contributor.discipline) === contributor) {
+        this.#contributors.delete(contributor.discipline)
+      }
+    })
   }
 
   registerChecker(checker: Checker): Disposable {
     this.#checkers.set(checker.rule, checker)
-    return {
-      dispose: () => {
-        if (this.#checkers.get(checker.rule) === checker) {
-          this.#checkers.delete(checker.rule)
-        }
-      },
-    }
+    return createDisposable(() => {
+      if (this.#checkers.get(checker.rule) === checker) {
+        this.#checkers.delete(checker.rule)
+      }
+    })
   }
 
   run(scope: CoordScope): readonly Issue[] {

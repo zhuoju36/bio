@@ -17,6 +17,14 @@ Copyright (c) 2026 building-one contributors
   @thatopen/fragments      MIT            https://github.com/ThatOpen/engine_fragment
   @babylonjs/core          Apache-2.0     https://github.com/BabylonJS/Babylon.js
 
+插件运行时：
+
+  cordis                  MIT            https://github.com/cordiverse/cordis
+  @cordisjs/plugin-loader MIT            https://github.com/cordiverse/cordis
+
+> cordis 尚处 4.0.0-rc 阶段，上游明示 API 可能变动。
+> 本平台以适配层隔离该风险，详见 docs/adr/0002-cordis-adapter-layer.md。
+
 有限元内核 femrs 为本组织的独立实现，
 依据 MIT OR Apache-2.0 分发，与 OpenSees 无代码继承关系。
 

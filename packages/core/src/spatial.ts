@@ -40,26 +40,77 @@ export interface SpatialIndex {
   descendants(guid: Guid): readonly SpatialNode[]
 }
 
+/** 可写的空间索引。宿主用它随模型演进而更新空间结构。 */
+export interface MutableSpatialIndex extends SpatialIndex {
+  /** 新增或替换一个节点。替换时以新节点的 `children` 为准。 */
+  upsert(node: SpatialNode): void
+  /** 移除一个节点（不递归移除其后代）。 */
+  remove(guid: Guid): void
+  /** 节点总数。 */
+  readonly size: number
+}
+
 /**
  * 空间索引的内存实现。
  *
- * 节点在构造时一次性建立父子关系并缓存，`query` 类操作均为 O(1) 或 O(深度)。
+ * 结构上以节点的 `children` 数组为准，`parent` 字段在写入时**归一化**，
+ * 保证对外读到的节点永远自洽。节点记录采用写时复制：
+ * 两次修改之间返回的是同一对象，修改后返回新对象。
  */
-export class SpatialIndexImpl implements SpatialIndex {
+export class SpatialIndexImpl implements MutableSpatialIndex {
   readonly #nodes = new Map<Guid, SpatialNode>()
   readonly #children = new Map<Guid, Guid[]>()
+  readonly #parentOf = new Map<Guid, Guid>()
 
-  constructor(nodes: readonly SpatialNode[]) {
-    for (const node of nodes) {
-      this.#nodes.set(node.guid, node)
-      const bucket = this.#children.get(node.guid) ?? []
-      bucket.push(...node.children)
-      this.#children.set(node.guid, bucket)
-    }
+  constructor(nodes: readonly SpatialNode[] = []) {
+    for (const node of nodes) this.upsert(node)
+  }
+
+  get size(): number {
+    return this.#nodes.size
   }
 
   get(guid: Guid): SpatialNode | undefined {
     return this.#nodes.get(guid)
+  }
+
+  upsert(node: SpatialNode): void {
+    const guid = node.guid
+    const previousParent = this.#parentOf.get(guid)
+
+    if (previousParent && previousParent !== node.parent) {
+      this.#detachFrom(previousParent, guid)
+    }
+
+    const children = [...node.children]
+    this.#children.set(guid, children)
+
+    if (node.parent) {
+      this.#parentOf.set(guid, node.parent)
+      this.#attachTo(node.parent, guid)
+    } else {
+      this.#parentOf.delete(guid)
+    }
+
+    // 归一化：子节点的 parent 指向本节点
+    for (const child of children) {
+      this.#parentOf.set(child, guid)
+      const existing = this.#nodes.get(child)
+      if (existing) {
+        this.#nodes.set(child, { ...existing, parent: guid })
+      }
+    }
+
+    const { parent, ...rest } = node
+    this.#nodes.set(guid, parent ? { ...rest, parent } : rest)
+  }
+
+  remove(guid: Guid): void {
+    const parent = this.#parentOf.get(guid)
+    if (parent) this.#detachFrom(parent, guid)
+    this.#parentOf.delete(guid)
+    this.#children.delete(guid)
+    this.#nodes.delete(guid)
   }
 
   byPath(path: string): SpatialNode | undefined {
@@ -75,7 +126,7 @@ export class SpatialIndexImpl implements SpatialIndex {
       )
       if (!match) return undefined
       current = match
-      pool = this.#children.get(match.guid)?.map((g) => this.#nodes.get(g)!) ?? []
+      pool = this.#childNodes(match.guid)
     }
     return current
   }
@@ -85,9 +136,7 @@ export class SpatialIndexImpl implements SpatialIndex {
   }
 
   spacesIn(storey: Guid): readonly SpatialNode[] {
-    return (this.#children.get(storey) ?? [])
-      .map((g) => this.#nodes.get(g)!)
-      .filter((node) => node.kind === 'space')
+    return this.#childNodes(storey).filter((node) => node.kind === 'space')
   }
 
   ancestors(guid: Guid): readonly SpatialNode[] {
@@ -113,6 +162,28 @@ export class SpatialIndexImpl implements SpatialIndex {
       stack.push(...(this.#children.get(next) ?? []))
     }
     return out
+  }
+
+  #attachTo(parent: Guid, child: Guid): void {
+    const list = this.#children.get(parent) ?? []
+    if (!list.includes(child)) {
+      this.#children.set(parent, [...list, child])
+    }
+  }
+
+  #detachFrom(parent: Guid, child: Guid): void {
+    const list = this.#children.get(parent)
+    if (!list) return
+    this.#children.set(
+      parent,
+      list.filter((g) => g !== child),
+    )
+  }
+
+  #childNodes(guid: Guid): readonly SpatialNode[] {
+    return (this.#children.get(guid) ?? [])
+      .map((g) => this.#nodes.get(g))
+      .filter((node): node is SpatialNode => node !== undefined)
   }
 
   #roots(): readonly SpatialNode[] {

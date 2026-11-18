@@ -1,0 +1,25 @@
+{
+  "name": "@building-one/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "building-one 插件 SDK：插件唯一需要依赖的包",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@building-one/core": "*",
+    "@building-one/host": "*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}
