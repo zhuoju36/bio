@@ -21,7 +21,7 @@ export interface ChangePayload {
  *  - `model.*`     → `emit`
  *  - `coordination.completed` → `emit`
  */
-export interface MarxEvents {
+export interface PlatformEvents {
   'element.changed': (payload: ChangePayload) => void
   'element.added': (payload: ChangePayload) => void
   'element.removed': (payload: ChangePayload) => void
@@ -42,7 +42,7 @@ export interface MarxEvents {
 }
 
 /** 事件名常量，避免散落的字面量拼写错误。 */
-export const MARX_EVENTS = {
+export const PLATFORM_EVENTS = {
   elementChanged: 'element.changed',
   elementAdded: 'element.added',
   elementRemoved: 'element.removed',
@@ -50,4 +50,4 @@ export const MARX_EVENTS = {
   modelRecomputed: 'model.recomputed',
   coordinationCompleted: 'coordination.completed',
   profileExported: 'profile.exported',
-} as const satisfies Record<string, keyof MarxEvents>
+} as const satisfies Record<string, keyof PlatformEvents>

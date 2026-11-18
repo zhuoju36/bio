@@ -1,6 +1,6 @@
 # RFC 流程
 
-marx 的对外契约（`@marx/core` 的类型、服务接口、事件名、profile 机制）
+building-one 的对外契约（`@building-one/core` 的类型、服务接口、事件名、profile 机制）
 一旦发布就可能被第三方插件依赖。因此**改变契约必须走流程**，不能靠直接改代码。
 
 > 原则出自 `docs/ARCHITECTURE.md` 的 P4「契约优先于实现」：
@@ -12,7 +12,7 @@ marx 的对外契约（`@marx/core` 的类型、服务接口、事件名、profi
 
 | 需要 | 不需要 |
 |---|---|
-| 增删改 `ctx.marx.*` 的服务方法 | 修复实现 bug（不改语义） |
+| 增删改 `ctx.buildingOne.*` 的服务方法 | 修复实现 bug（不改语义） |
 | 增删改 `Issue` / `IssueSeverity` / `IssueStatus` 的取值 | 调整内部数据结构 |
 | 增删事件名，或改变事件分发模式 | 优化性能 |
 | 改变 IFC GUID 编码格式 | 新增内部工具函数 |

@@ -1,4 +1,4 @@
-# marx
+# building-one
 
 > 面向建筑工程设计的**联邦式专业插件平台**。
 > 核心只提供运行时、共享契约与协调层；各专业模型由插件各自提供；BIM（IFC）是交换视图，不是真相来源。
@@ -14,12 +14,12 @@
 建筑、结构、水、暖、电——五个专业，五套语义。传统做法是塞进一个通用 BIM 模型，
 结果退化成"最低公分母 + 无类型属性袋"。
 
-**marx 走联邦路线**：
+**building-one 走联邦路线**：
 
 - 各专业持有**自己的**模型，形状贴合本专业语义（结构模型原生就是节点/单元/约束/荷载集）；
 - 跨专业问题在模型**之外**由协调层解决；
 - IFC 只是各专业模型的**有损投影**，随时可重新生成；
-- 核心是**契约**，不是某个具体实现——插件只依赖 `@marx/core`。
+- 核心是**契约**，不是某个具体实现——插件只依赖 `@building-one/core`。
 
 新增一个专业插件，它**立刻**参与跨专业协调，不需要任何中心化集成。
 这就是平台的全部价值主张。
@@ -42,7 +42,7 @@
 ## 快速开始
 
 ```bash
-git clone <repo-url> marx && cd marx
+git clone <repo-url> building-one && cd building-one
 npm install
 
 npm test          # 7 个契约单元测试
@@ -56,7 +56,7 @@ Node 18+ 与浏览器均可直接引用。
 ## 仓库结构
 
 ```
-marx/
+building-one/
 ├── docs/
 │   ├── ARCHITECTURE.md          ← 锚定文档，先读这个
 │   ├── coordination-spi.md      ← 协调服务契约
@@ -68,7 +68,7 @@ marx/
 │   ├── ids/                     ← 各专业的 IDS 声明
 │   └── pset/                    ← 平台扩展属性集的 JSON Schema
 ├── packages/
-│   └── core/                    ← @marx/core：契约 + 纯内存实现
+│   └── core/                    ← @building-one/core：契约 + 纯内存实现
 └── examples/                    ← 可运行示例
 ```
 
@@ -107,11 +107,16 @@ marx/
 
 ## 命名与发布
 
-| 项 | 状态 |
+| 项 | 状态（2026-11-18 实测） |
 |---|---|
-| 仓库名 | `marx` |
-| npm 包 | `@marx/core`（裸名 `marx` 在 npm 上已被占用，2026-11 核查） |
-| GitHub 组织/账号名 | 待定（`marx` 已被占用，且该名称在 GitHub 上已有一个知名 CSS 框架） |
+| 仓库名 | `building-one` |
+| npm 裸名 | `building-one` —— **可用** |
+| npm 包 | `@building-one/core` —— **可用** |
+| GitHub 账号/组织名 | `building-one` —— **未被占用**，可直接注册 |
+| GitHub 仓库名 | `building-one` —— 可用 |
+
+> 提示：npm 上以 `building-` 开头的包很多，建议发布时用 `@building-one/*` 作用域，
+> 避免与他人包名混淆。
 
 ## 参与
 
