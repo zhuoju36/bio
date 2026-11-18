@@ -45,7 +45,7 @@
 git clone <repo-url> building-one && cd building-one
 npm install
 
-npm test          # 51 个单元测试（契约 + 宿主 + 清单装载 + 依赖图/命令栈）
+npm test          # 74 个单元测试（契约 + 宿主 + 清单装载 + 依赖图/命令栈 + 结构 IR）
 npm run typecheck # 严格模式类型检查
 npm run build     # 产出 dist/
 
@@ -77,12 +77,13 @@ building-one/
 ├── packages/
 │   ├── core/                      ← @building-one/core：纯契约，零运行时依赖
 │   ├── host/                      ← @building-one/host：Cordis 适配层 + 清单装载
-│   └── sdk/                       ← @building-one/sdk：插件唯一需要依赖的包
+│   ├── sdk/                       ← @building-one/sdk：插件唯一需要依赖的包
+│   └── struct-analysis/           ← @building-one/struct-analysis：结构域分析模型 IR 契约
 └── examples/
     └── hello-plugin/              ← 最小插件示例（可运行）
 ```
 
-依赖方向严格单向：`sdk → host → core`。
+依赖方向严格单向：`sdk → host → core`；结构域契约包 `struct-analysis → core`（不反向依赖任何具体专业模型）。
 
 ## 核心设计决策
 

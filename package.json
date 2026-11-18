@@ -16,7 +16,7 @@
     "build": "tsc -b",
     "clean": "tsc -b --clean",
     "test": "npm run build && node --test packages/*/src/*.test.ts",
-    "typecheck": "tsc --noEmit -p packages/core/tsconfig.test.json && tsc --noEmit -p packages/host/tsconfig.test.json && tsc --noEmit -p packages/sdk/tsconfig.json"
+    "typecheck": "tsc --noEmit -p packages/core/tsconfig.test.json && tsc --noEmit -p packages/host/tsconfig.test.json && tsc --noEmit -p packages/sdk/tsconfig.json && tsc --noEmit -p packages/struct-analysis/tsconfig.test.json"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
