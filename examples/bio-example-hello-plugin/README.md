@@ -5,8 +5,8 @@
 ## 运行
 
 ```bash
-npm run build          # 在仓库根目录执行
-npm run demo -w @zhuoju36/bio-example-hello-plugin
+pnpm run build          # 在仓库根目录执行
+pnpm run demo:plugin
 ```
 
 输出：

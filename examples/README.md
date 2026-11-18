@@ -24,8 +24,8 @@
 ## 现在能跑什么
 
 ```bash
-npm run build
-npm run demo -w @zhuoju36/bio-example-hello-plugin
+pnpm run build
+pnpm run demo:plugin
 ```
 
 `hello-plugin` 演示：挂载插件 → 触发平台事件 → 观察结果 → 卸载 → 重新挂载，
@@ -34,7 +34,7 @@ npm run demo -w @zhuoju36/bio-example-hello-plugin
 
 ## 测试覆盖
 
-`npm test` 共 51 个单元测试：
+`pnpm test` 共 51 个单元测试：
 
 | 包 | 覆盖内容 |
 |---|---|

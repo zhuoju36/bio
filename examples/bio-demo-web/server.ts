@@ -12,6 +12,7 @@
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -21,8 +22,23 @@ import { DEMO_CASE_NAMES, buildAnalysisModel } from './src/model.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PUBLIC = join(HERE, 'public')
-const THREE_BUILD = join(HERE, '../../node_modules/three/build')
-const THREE_JSM = join(HERE, '../../node_modules/three/examples/jsm')
+/**
+ * 定位 three 的文件目录。
+ *
+ * 通过 `require.resolve` 找，而不是写死 `<repo>/node_modules/three`——
+ * pnpm 把依赖放在 `.pnpm` 里再符号链接，写死的路径会失效。
+ */
+const require = createRequire(import.meta.url)
+// three 的 exports 不暴露 `./package.json`，所以从入口文件反推包根：
+// require.resolve('three') → <pkg>/build/three.cjs，上两级即包根
+const THREE_ROOT = dirname(dirname(require.resolve('three')))
+const THREE_BUILD = join(THREE_ROOT, 'build')
+const THREE_JSM = join(THREE_ROOT, 'examples/jsm')
+
+if (!existsSync(join(THREE_BUILD, 'three.module.js'))) {
+  console.error(`找不到 three 的浏览器构建产物：${THREE_BUILD}`)
+  process.exit(1)
+}
 const PORT = Number(process.env['PORT'] ?? 5199)
 
 /** femrs WASM 产物：构建物，不入库，因此按多个候选路径探测。 */

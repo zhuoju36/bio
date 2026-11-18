@@ -1,3 +1,7 @@
+import { createRequire } from 'node:module'
+import { isAbsolute, join, resolve as resolvePath } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
 import { TRUST_LEVELS, satisfies } from '@zhuoju36/bio-core'
 import type { PluginManifest, TrustLevel } from '@zhuoju36/bio-core'
 
@@ -148,6 +152,33 @@ export function orderManifests(manifests: readonly PluginManifest[]): {
 }
 
 /**
+ * 把清单里的 `entry` 解析成可 `import` 的 URL。
+ *
+ * 解析基准是**应用根目录**（`pluginRoot`），不是宿主包的位置。
+ * 规则：
+ *  - 绝对路径 / `file:` URL → 原样使用；
+ *  - `./` 或 `../` 开头 → 相对 `pluginRoot`；
+ *  - 其余视为包名 → 用 `createRequire(pluginRoot)` 解析。
+ *
+ * 包名解析失败时给出**可操作的**错误信息，而不是把 Node 的底层报错抛出去。
+ */
+export function resolvePluginEntry(entry: string, pluginRoot: string): string {
+  if (entry.startsWith('file:') || isAbsolute(entry)) return entry
+  if (entry.startsWith('./') || entry.startsWith('../')) {
+    return pathToFileURL(resolvePath(pluginRoot, entry)).href
+  }
+  try {
+    const require = createRequire(join(pluginRoot, '__bio_plugin_resolver__.cjs'))
+    return pathToFileURL(require.resolve(entry)).href
+  } catch {
+    throw new Error(
+      `无法从应用根目录解析插件入口 ${JSON.stringify(entry)}（基准 ${pluginRoot}）。` +
+        `请确认该插件已安装在应用根目录的依赖中。`,
+    )
+  }
+}
+
+/**
  * 按清单加载插件。
  *
  * 加载顺序由 `requires` 的拓扑序决定；单个插件失败**不**中断其余插件，
@@ -206,7 +237,8 @@ export async function loadPlugins(
     }
 
     try {
-      const module = (await import(manifest.entry)) as Record<string, unknown>
+      const specifier = resolvePluginEntry(manifest.entry, host.pluginRoot)
+      const module = (await import(specifier)) as Record<string, unknown>
       const component = (module['default'] ?? module) as never
       const use = host.use as (c: unknown, config?: unknown) => PromiseLike<unknown>
       const fiber = use(component, manifest.config)

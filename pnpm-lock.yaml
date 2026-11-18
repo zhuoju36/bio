@@ -1,0 +1,249 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.5
+      '@zhuoju36/bio-example-hello-plugin':
+        specifier: workspace:*
+        version: link:examples/bio-example-hello-plugin
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
+  examples/bio-demo-web:
+    dependencies:
+      '@zhuoju36/bio-sdk':
+        specifier: workspace:*
+        version: link:../../packages/bio-sdk
+      '@zhuoju36/bio-struct-model':
+        specifier: workspace:*
+        version: link:../../packages/bio-struct-model
+      '@zhuoju36/bio-struct-solver-femrs':
+        specifier: workspace:*
+        version: link:../../packages/bio-struct-solver-femrs
+      three:
+        specifier: ^0.187.0
+        version: 0.187.0
+
+  examples/bio-example-hello-plugin:
+    dependencies:
+      '@zhuoju36/bio-sdk':
+        specifier: workspace:*
+        version: link:../../packages/bio-sdk
+
+  packages/bio-core: {}
+
+  packages/bio-host:
+    dependencies:
+      '@cordisjs/plugin-loader':
+        specifier: 1.0.0-rc.9
+        version: 1.0.0-rc.9(cordis@4.0.0-rc.13)
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
+      cordis:
+        specifier: 4.0.0-rc.13
+        version: 4.0.0-rc.13
+    devDependencies:
+      '@cordisjs/plugin-hmr':
+        specifier: 1.1.2
+        version: 1.1.2(@cordisjs/plugin-timer@1.1.4(cordis@4.0.0-rc.13))(cordis@4.0.0-rc.13)
+
+  packages/bio-sdk:
+    dependencies:
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
+      '@zhuoju36/bio-host':
+        specifier: workspace:*
+        version: link:../bio-host
+      cordis:
+        specifier: 4.0.0-rc.13
+        version: 4.0.0-rc.13
+
+  packages/bio-struct-analysis:
+    dependencies:
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
+
+  packages/bio-struct-model:
+    dependencies:
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
+      '@zhuoju36/bio-struct-analysis':
+        specifier: workspace:*
+        version: link:../bio-struct-analysis
+
+  packages/bio-struct-solver-femrs:
+    dependencies:
+      '@zhuoju36/bio-struct-analysis':
+        specifier: workspace:*
+        version: link:../bio-struct-analysis
+      '@zhuoju36/bio-struct-model':
+        specifier: workspace:*
+        version: link:../bio-struct-model
+
+packages:
+
+  '@babel/code-frame@7.29.7':
+    resolution: {integrity: sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw==}
+    engines: {node: '>=6.9.0'}
+
+  '@babel/helper-validator-identifier@7.29.7':
+    resolution: {integrity: sha512-qehxGkRj55h/ff8EMaJ+cYhyaKlHIxqYDn682wQD7RNp9UujOQsHog2uS0r2vzr4pW+sXf90NeeayjcNaX3fFg==}
+    engines: {node: '>=6.9.0'}
+
+  '@cordisjs/plugin-hmr@1.1.2':
+    resolution: {integrity: sha512-4A62W7ZRnh1knBJNfD/8TnQ1M781amxvPkvrh0njQ/IeR6RxHYezGKgpeubYPDXxkb0DgIJD1tuX90Gng3zHbg==}
+    peerDependencies:
+      '@cordisjs/plugin-timer': ^1.1.4
+      cordis: ^4.0.0-rc.12
+
+  '@cordisjs/plugin-loader@1.0.0-rc.9':
+    resolution: {integrity: sha512-KoeRa/o8HEJUy9rnstcS1s2QEdCiV0OEciJQaNr/77f49XB2sy5gq8ykQtCgVBj9WyDUuG9uJYuqb5h1ti0GNQ==}
+    peerDependencies:
+      cordis: ^4.0.0-rc.12
+      node-addon-require-builtin: ^0.1.0
+    peerDependenciesMeta:
+      node-addon-require-builtin:
+        optional: true
+
+  '@cordisjs/plugin-timer@1.1.4':
+    resolution: {integrity: sha512-hxm4MmT0hrNzue05EE30We2WYVTTR6g2Nj5kYDu4EWzM9B7JgrUQg8qfUvG03rzB+59uJJywm8u/9OeJXhYIcg==}
+    peerDependencies:
+      cordis: ^4.0.0-rc.11
+
+  '@standard-schema/spec@1.1.0':
+    resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
+
+  '@types/node@22.20.5':
+    resolution: {integrity: sha512-U2+DNr+wSjpsTS/wZGYHq7GcwfuSmKiKvoPvK22zwTlRhU91yOniN4qRR5KhIjvif7ysw/dz/hKmfDH0Ris4aA==}
+
+  chokidar@4.0.3:
+    resolution: {integrity: sha512-Qgzu8kfBvo+cA4962jnP1KkS6Dop5NS6g7R5LFYJr4b8Ub94PPQXUksCw9PvXoeXPRRddRNC5C1JQUR2SMGtnA==}
+    engines: {node: '>= 14.16.0'}
+
+  cordis@4.0.0-rc.13:
+    resolution: {integrity: sha512-rYsquBfrd1U8HuaDr/1TYpdnHiuy5X2oEWJbfEveIZwysfjg3vTXJWKvTPlaPtt2VeFsAJIrzHZnymONyOr3PA==}
+    hasBin: true
+    peerDependencies:
+      '@cordisjs/fs': ^2.0.0-rc.0
+      '@cordisjs/fs-node': ^0.1.0
+      '@cordisjs/include': ^2.0.0-rc.0
+      '@cordisjs/loader': ^1.0.0-rc.10
+    peerDependenciesMeta:
+      '@cordisjs/fs':
+        optional: true
+      '@cordisjs/fs-node':
+        optional: true
+      '@cordisjs/include':
+        optional: true
+      '@cordisjs/loader':
+        optional: true
+
+  cosmokit@1.8.1:
+    resolution: {integrity: sha512-PDBv4l90xZKrUsZ0vtoycgZpO/j4iFsqJXrAxsyBDsnQRI7ZMJXIjgDJsKNjd5L8jnVnnlrDCdhkFbTncgCVjQ==}
+
+  js-tokens@4.0.0:
+    resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
+
+  picocolors@1.1.1:
+    resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
+
+  picomatch@4.0.7:
+    resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
+    engines: {node: '>=12'}
+
+  readdirp@4.0.1:
+    resolution: {integrity: sha512-GkMg9uOTpIWWKbSsgwb5fA4EavTR+SG/PMPoAY8hkhHfEEY0/vqljY+XHqtDf2cr2IJtoNRDbrrEpZUiZCkYRw==}
+    engines: {node: '>= 14.16.0'}
+
+  schemastery@3.18.0:
+    resolution: {integrity: sha512-Jw2uxjoyyqc/yeurmChUEc/jbi8GsrdXV/KmqRUDZXJAXAmrJiPsz8vKa17l/VckyzljHZ9oGaul443CQiXxtA==}
+
+  three@0.187.0:
+    resolution: {integrity: sha512-Qiu7R+Cmh8CstZsY1uJOSWnVlfo7ZtNLV7mF8Jltk3LB3AtDu9cRZlcnRKkAk8Y4z6KKw35z7Y7Urd7jWY8etA==}
+
+  typescript@6.0.3:
+    resolution: {integrity: sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==}
+    engines: {node: '>=14.17'}
+    hasBin: true
+
+  undici-types@6.21.0:
+    resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
+
+snapshots:
+
+  '@babel/code-frame@7.29.7':
+    dependencies:
+      '@babel/helper-validator-identifier': 7.29.7
+      js-tokens: 4.0.0
+      picocolors: 1.1.1
+
+  '@babel/helper-validator-identifier@7.29.7': {}
+
+  '@cordisjs/plugin-hmr@1.1.2(@cordisjs/plugin-timer@1.1.4(cordis@4.0.0-rc.13))(cordis@4.0.0-rc.13)':
+    dependencies:
+      '@babel/code-frame': 7.29.7
+      '@cordisjs/plugin-timer': 1.1.4(cordis@4.0.0-rc.13)
+      chokidar: 4.0.3
+      cordis: 4.0.0-rc.13
+      cosmokit: 1.8.1
+      picomatch: 4.0.7
+      schemastery: 3.18.0
+
+  '@cordisjs/plugin-loader@1.0.0-rc.9(cordis@4.0.0-rc.13)':
+    dependencies:
+      cordis: 4.0.0-rc.13
+      cosmokit: 1.8.1
+
+  '@cordisjs/plugin-timer@1.1.4(cordis@4.0.0-rc.13)':
+    dependencies:
+      cordis: 4.0.0-rc.13
+      cosmokit: 1.8.1
+
+  '@standard-schema/spec@1.1.0': {}
+
+  '@types/node@22.20.5':
+    dependencies:
+      undici-types: 6.21.0
+
+  chokidar@4.0.3:
+    dependencies:
+      readdirp: 4.0.1
+
+  cordis@4.0.0-rc.13:
+    dependencies:
+      '@standard-schema/spec': 1.1.0
+      cosmokit: 1.8.1
+
+  cosmokit@1.8.1: {}
+
+  js-tokens@4.0.0: {}
+
+  picocolors@1.1.1: {}
+
+  picomatch@4.0.7: {}
+
+  readdirp@4.0.1: {}
+
+  schemastery@3.18.0:
+    dependencies:
+      '@standard-schema/spec': 1.1.0
+      cosmokit: 1.8.1
+
+  three@0.187.0: {}
+
+  typescript@6.0.3: {}
+
+  undici-types@6.21.0: {}

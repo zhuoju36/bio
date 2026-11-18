@@ -12,7 +12,7 @@
     }
   },
   "dependencies": {
-    "@zhuoju36/bio-sdk": "*"
+    "@zhuoju36/bio-sdk": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

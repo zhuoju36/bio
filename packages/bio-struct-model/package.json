@@ -15,8 +15,8 @@
     "dist"
   ],
   "dependencies": {
-    "@zhuoju36/bio-core": "*",
-    "@zhuoju36/bio-struct-analysis": "*"
+    "@zhuoju36/bio-core": "workspace:*",
+    "@zhuoju36/bio-struct-analysis": "workspace:*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

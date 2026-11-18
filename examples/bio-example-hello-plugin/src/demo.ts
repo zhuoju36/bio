@@ -10,6 +10,9 @@
  */
 import { createHost, newGuid, pluginContext } from '@zhuoju36/bio-sdk'
 
+/** 仓库根目录：workspace 包都链接在这里。 */
+const WORKSPACE_ROOT = new URL('../../../', import.meta.url).pathname
+
 import { HelloService } from './index.ts'
 
 // ── 1. 程序化装载 ────────────────────────────────────────────────
@@ -45,7 +48,9 @@ await host.stop()
 
 // ── 4. 清单驱动装载 ──────────────────────────────────────────────
 
-const manifestHost = createHost()
+// 插件入口按包名给出，因此解析基准必须是"应用根目录"。
+// 这个示例的应用就是仓库根（示例本身是 workspace 包，被链接到根 node_modules）。
+const manifestHost = createHost({ pluginRoot: WORKSPACE_ROOT })
 await manifestHost.start()
 
 const outcomes = await manifestHost.load([

@@ -15,8 +15,9 @@
     "dist"
   ],
   "dependencies": {
-    "@zhuoju36/bio-core": "*",
-    "@zhuoju36/bio-host": "*"
+    "@zhuoju36/bio-core": "workspace:*",
+    "@zhuoju36/bio-host": "workspace:*",
+    "cordis": "4.0.0-rc.13"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

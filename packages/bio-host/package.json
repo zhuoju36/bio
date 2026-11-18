@@ -15,7 +15,7 @@
     "dist"
   ],
   "dependencies": {
-    "@zhuoju36/bio-core": "*",
+    "@zhuoju36/bio-core": "workspace:*",
     "@cordisjs/plugin-loader": "1.0.0-rc.9",
     "cordis": "4.0.0-rc.13"
   },

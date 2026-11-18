@@ -8,21 +8,18 @@
   "engines": {
     "node": ">=22.6.0"
   },
-  "workspaces": [
-    "packages/*",
-    "examples/*"
-  ],
   "scripts": {
     "build": "tsc -b",
     "clean": "tsc -b --clean && rm -rf packages/*/dist packages/*/tsconfig.tsbuildinfo examples/*/dist examples/*/tsconfig.tsbuildinfo",
-    "test": "npm run build && node --test packages/*/src/*.test.ts",
-    "typecheck": "tsc --noEmit -p packages/bio-core/tsconfig.test.json && tsc --noEmit -p packages/bio-host/tsconfig.test.json && tsc --noEmit -p packages/bio-sdk/tsconfig.json && tsc --noEmit -p packages/bio-struct-analysis/tsconfig.test.json && tsc --noEmit -p packages/bio-struct-model/tsconfig.test.json && tsc --noEmit -p packages/bio-struct-solver-femrs/tsconfig.test.json"
+    "test": "pnpm run build && node --test packages/*/src/*.test.ts",
+    "typecheck": "tsc --noEmit -p packages/bio-core/tsconfig.test.json && tsc --noEmit -p packages/bio-host/tsconfig.test.json && tsc --noEmit -p packages/bio-sdk/tsconfig.json && tsc --noEmit -p packages/bio-struct-analysis/tsconfig.test.json && tsc --noEmit -p packages/bio-struct-model/tsconfig.test.json && tsc --noEmit -p packages/bio-struct-solver-femrs/tsconfig.test.json",
+    "demo:plugin": "pnpm --filter @zhuoju36/bio-example-hello-plugin run demo",
+    "demo:web": "pnpm --filter @zhuoju36/bio-example-demo-web run start"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@zhuoju36/bio-example-hello-plugin": "workspace:*",
     "typescript": "^6.0.3"
   },
-  "dependencies": {
-    "three": "^0.187.0"
-  }
+  "packageManager": "pnpm@11.17.0"
 }

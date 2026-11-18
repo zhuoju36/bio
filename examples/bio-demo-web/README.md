@@ -11,10 +11,10 @@ wasm-bindgen --target nodejs --out-dir crates/fem-wasm/pkg --out-name femrs \
 
 # 2. 启动
 cd ../bio/examples/bio-demo-web
-npm start           # → http://127.0.0.1:5199
+pnpm run demo:web           # → http://127.0.0.1:5199
 ```
 
-> 若 WASM 不在默认位置，用 `FEMRS_MODULE=/path/to/femrs.js npm start` 指定。
+> 若 WASM 不在默认位置，用 `FEMRS_MODULE=/path/to/femrs.js pnpm run demo:web` 指定。
 
 ## 它演示了什么
 

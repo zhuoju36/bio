@@ -8,7 +8,19 @@ import type { PluginLoadOutcome } from './manifest.ts'
 import './events.ts'
 
 /** 宿主构造选项。 */
-export interface HostOptions extends BioOptions {}
+export interface HostOptions extends BioOptions {
+  /**
+   * **插件入口的解析基准目录**。
+   *
+   * 插件清单里的 `entry` 必须从**应用根目录**解析，而不是从宿主包自己的位置——
+   * 否则 `@scope/some-plugin` 这类包名只有宿主恰好依赖它时才解析得到。
+   * pnpm 的严格 node_modules 布局会立刻暴露这个问题；
+   * npm 的扁平提升只是把它藏起来了。
+   *
+   * 缺省为 `process.cwd()`。
+   */
+  readonly pluginRoot?: string
+}
 
 /**
  * 宿主。
@@ -24,6 +36,8 @@ export interface Host {
   readonly ctx: Context
   /** 平台门面服务。 */
   readonly bio: BioService
+  /** 插件入口的解析基准目录。 */
+  readonly pluginRoot: string
   /** 挂载一个插件。参数与 `ctx.use` 完全一致。 */
   use: Context['use']
   /**
@@ -57,6 +71,7 @@ export function createHost(options: HostOptions = {}): Host {
 
   const host: Host = {
     ctx,
+    pluginRoot: options.pluginRoot ?? process.cwd(),
     get bio() {
       cached ??= ctx.bio
       return cached

@@ -6,9 +6,9 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "dependencies": {
-    "@zhuoju36/bio-sdk": "*",
-    "@zhuoju36/bio-struct-model": "*",
-    "@zhuoju36/bio-struct-solver-femrs": "*",
+    "@zhuoju36/bio-sdk": "workspace:*",
+    "@zhuoju36/bio-struct-model": "workspace:*",
+    "@zhuoju36/bio-struct-solver-femrs": "workspace:*",
     "three": "^0.187.0"
   },
   "scripts": {

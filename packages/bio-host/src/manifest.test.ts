@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict'
+import { dirname } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { createHost } from './host.ts'
 import { orderManifests, validateManifest } from './manifest.ts'
 
 const FIXTURE = './fixtures/plugin.ts'
+/** 夹具相对于宿主包源码目录；显式给出解析基准，避免依赖运行时 cwd。 */
+const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
+
+function makeHost() {
+  return createHost({ pluginRoot: PLUGIN_ROOT })
+}
 
 test('清单校验：缺 id 或 entry 时显式失败', () => {
   assert.equal(validateManifest({ entry: 'x' }).ok, false)
@@ -58,7 +66,7 @@ test('依赖排序：环与缺失依赖都显式失败', () => {
 })
 
 test('装载：插件被加载并登记到插件注册表', async () => {
-  const host = createHost()
+  const host = makeHost()
   await host.start()
 
   const outcomes = await host.load([
@@ -78,7 +86,7 @@ test('装载：插件被加载并登记到插件注册表', async () => {
 })
 
 test('装载：契约版本不匹配的插件被跳过并说明原因', async () => {
-  const host = createHost()
+  const host = makeHost()
   await host.start()
 
   const outcomes = await host.load([
@@ -92,7 +100,7 @@ test('装载：契约版本不匹配的插件被跳过并说明原因', async ()
 })
 
 test('装载：被禁用的插件被跳过', async () => {
-  const host = createHost()
+  const host = makeHost()
   await host.start()
 
   const outcomes = await host.load([{ id: 'off', entry: FIXTURE, disabled: true }])
@@ -104,7 +112,7 @@ test('装载：被禁用的插件被跳过', async () => {
 })
 
 test('装载：入口模块不存在时如实报告失败', async () => {
-  const host = createHost()
+  const host = makeHost()
   await host.start()
 
   const outcomes = await host.load([{ id: 'ghost', entry: './fixtures/does-not-exist.ts' }])
@@ -116,7 +124,7 @@ test('装载：入口模块不存在时如实报告失败', async () => {
 })
 
 test('装载：清单非法时失败且不影响其他插件', async () => {
-  const host = createHost()
+  const host = makeHost()
   await host.start()
 
   const outcomes = await host.load([
@@ -132,7 +140,7 @@ test('装载：清单非法时失败且不影响其他插件', async () => {
 })
 
 test('装载：插件声明的 provides 被登记，供其它插件与 UI 发现', async () => {
-  const host = createHost()
+  const host = makeHost()
   await host.start()
 
   const outcomes = await host.load([

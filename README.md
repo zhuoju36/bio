@@ -43,16 +43,16 @@
 
 ```bash
 git clone <repo-url> bio && cd bio
-npm install
+pnpm install      # 需要 pnpm 11+（仓库用 pnpm workspace，见 pnpm-workspace.yaml）
 
-npm test          # 109 个测试（契约 + 宿主 + 清单 + 依赖图/命令栈 + 结构 IR/模型/求解器）
-npm run typecheck # 严格模式类型检查
-npm run build     # 产出 dist/
+pnpm test          # 109 个测试（契约 + 宿主 + 清单 + 依赖图/命令栈 + 结构 IR/模型/求解器）
+pnpm run typecheck # 严格模式类型检查
+pnpm run build     # 产出 dist/
 
-npm run demo -w @zhuoju36/bio-example-hello-plugin   # 最小插件演示
+pnpm run demo:plugin   # 最小插件演示
 
 # 最小可交互 UI（需先构建 femrs 的 WASM，见该示例 README）
-npm start -w @zhuoju36/bio-example-demo-web          # → http://127.0.0.1:5199
+pnpm run demo:web          # → http://127.0.0.1:5199
 ```
 
 零运行时依赖：契约包只用 Web 标准 API，
@@ -148,7 +148,7 @@ bio/
 - **契约变更** → 走 [`rfcs/`](rfcs/README.md) 流程，不要直接改代码
 - **架构决策** → `docs/adr/`，格式参照现有四则
 - **示例** → `examples/`，必须零配置可跑
-- **任何改动** → `npm test && npm run typecheck` 必须绿
+- **任何改动** → `pnpm test && pnpm run typecheck` 必须绿
 
 ## 相关项目
 
