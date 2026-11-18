@@ -525,7 +525,15 @@ export const draftViewportPanel = {
     canvas.addEventListener('wheel', onWheel, { passive: false })
 
     const observer = new ResizeObserver(() => {
-      const dpr = Math.min(window.devicePixelRatio, 2)
+      // 「提取构件」是结构专业的能力：当前 profile 没装结构插件时不该出现假按钮
+    fetch('/api/profile')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((profile) => {
+        if (profile !== null && profile.capabilities?.struct !== true) extractButton.remove()
+      })
+      .catch(() => {})
+
+    const dpr = Math.min(window.devicePixelRatio, 2)
       canvas.width = Math.round(width() * dpr)
       canvas.height = Math.round(height() * dpr)
       context.setTransform(dpr, 0, 0, dpr, 0, 0)

@@ -26,6 +26,15 @@ importers:
       '@zhuoju36/bio-draft':
         specifier: workspace:*
         version: link:../../packages/bio-draft
+      '@zhuoju36/bio-host':
+        specifier: workspace:*
+        version: link:../../packages/bio-host
+      '@zhuoju36/bio-plugin-cad':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-cad
+      '@zhuoju36/bio-plugin-struct':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-struct
       '@zhuoju36/bio-sdk':
         specifier: workspace:*
         version: link:../../packages/bio-sdk
@@ -75,6 +84,9 @@ importers:
       '@zhuoju36/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+      '@zhuoju36/bio-settings':
+        specifier: workspace:*
+        version: link:../bio-settings
       cordis:
         specifier: 4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
@@ -82,6 +94,48 @@ importers:
       '@cordisjs/plugin-hmr':
         specifier: 1.1.2
         version: 1.1.2(@cordisjs/plugin-timer@1.1.4(cordis@4.0.0-rc.13))(cordis@4.0.0-rc.13)
+
+  packages/bio-plugin-cad:
+    dependencies:
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
+      '@zhuoju36/bio-draft':
+        specifier: workspace:*
+        version: link:../bio-draft
+      '@zhuoju36/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+
+  packages/bio-plugin-struct:
+    dependencies:
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
+      '@zhuoju36/bio-draft':
+        specifier: workspace:*
+        version: link:../bio-draft
+      '@zhuoju36/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      '@zhuoju36/bio-struct-analysis':
+        specifier: workspace:*
+        version: link:../bio-struct-analysis
+      '@zhuoju36/bio-struct-from-draft':
+        specifier: workspace:*
+        version: link:../bio-struct-from-draft
+      '@zhuoju36/bio-struct-model':
+        specifier: workspace:*
+        version: link:../bio-struct-model
+      '@zhuoju36/bio-struct-solver-femrs':
+        specifier: workspace:*
+        version: link:../bio-struct-solver-femrs
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
 
   packages/bio-sdk:
     dependencies:

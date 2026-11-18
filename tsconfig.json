@@ -33,6 +33,12 @@
     },
     {
       "path": "packages/bio-settings"
+    },
+    {
+      "path": "packages/bio-plugin-cad"
+    },
+    {
+      "path": "packages/bio-plugin-struct"
     }
   ]
 }

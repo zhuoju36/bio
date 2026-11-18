@@ -13,20 +13,25 @@ import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { homedir } from 'node:os'
 
-import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
-import { extractMembers } from '@zhuoju36/bio-struct-from-draft'
-import { DEFAULT_RULES, StructModelStore } from '@zhuoju36/bio-struct-model'
-import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
+import type { DraftEntity } from '@zhuoju36/bio-draft'
+import type {} from '@zhuoju36/bio-plugin-cad'
+import type {} from '@zhuoju36/bio-plugin-struct'
+import { createFileStore } from '@zhuoju36/bio-settings'
+import { createHost } from '@zhuoju36/bio-host'
+import { createProfileRuntime, installLoader } from '@zhuoju36/bio-host'
+import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
 
 import { buildAnalysisModel, listWorkspaces } from './src/model.ts'
-import { extractionRulesFrom, createDemoSettings } from './src/settings.ts'
+import { PROFILES, findProfile } from './src/profiles.ts'
 
-const settingsService = createDemoSettings()
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PUBLIC = join(HERE, 'public')
 const PORT = Number(process.env['PORT'] ?? 5199)
+/** 实例数据目录（ADR-0012 §七：设置是实例数据，不在仓库里）。 */
+const DATA_DIR = process.env['BIO_DATA_DIR'] ?? join(homedir(), '.bio')
 const require = createRequire(import.meta.url)
 
 // three 的 exports 不暴露 ./package.json，从入口文件反推包根
@@ -66,29 +71,37 @@ if (!femrsPath) {
   process.exit(1)
 }
 
-// ── 图纸（draft-rs 的 wasm 产物）───────────────────────────────
-const DRAFT_CANDIDATES = [
-  resolve(HERE, '../../../draft-rs/pkg/draft_io.js'),
-  resolve(HERE, '../../../../draft-rs/pkg/draft_io.js'),
-  resolve(process.cwd(), '../draft-rs/pkg/draft_io.js'),
-]
-const draftModulePath =
-  process.env['DRAFT_MODULE'] ?? DRAFT_CANDIDATES.find((p) => existsSync(p))
-
 /** 可打开的图纸。真实产品里来自用户选文件，这里先固定两张夹具。 */
 const DRAFT_FIXTURES = {
   plan: { file: 'plan.dxf', title: '结构平面图' },
   minimal: { file: 'minimal.dxf', title: '最小夹具' },
 } as const
 
-const draftService = draftModulePath
-  ? createDraftService(createDraftNodeBackend({ modulePath: draftModulePath }))
-  : null
 
-const solver = new FemrsSolver({
-  load: createNodeLoader({ modulePath: femrsPath }),
-  standards: ['GB50009-2012', 'GB50010-2010'],
-})
+// ── 从 profile 装配 ───────────────────────────────────────────
+//
+// 这是 ADR-0012 落地的地方：**应用从 profile 装配，而不是硬编码插件**。
+// 换 BIO_PROFILE 就是换一套能力。
+
+const profileId = process.env['BIO_PROFILE'] ?? 'struct'
+const profile = findProfile(profileId)
+
+const host = createHost()
+await host.start()
+
+// baseUrl 必须在挂 Loader 之前设好（ADR-0014：顺序反了条目会静默不挂载）
+installLoader(host, { root: HERE })
+await new Promise((resolve) => setTimeout(resolve, 50))
+const runtime = createProfileRuntime(host, { root: HERE })
+const bootReport = await runtime.apply(profile)
+
+const settings = createSettingsFromRuntime(runtime, createFileStore(DATA_DIR))
+
+/** 已装配的能力：缺哪个，对应接口就明确拒绝，而不是假装能用。 */
+const capabilities = {
+  cad: (host.ctx as unknown as Record<string, unknown>)['cad'] !== undefined,
+  struct: (host.ctx as unknown as Record<string, unknown>)['struct'] !== undefined,
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -122,20 +135,31 @@ const server = createServer(async (request, response) => {
       return
     }
 
+    if (url.pathname === '/api/profile') {
+      json(response, 200, {
+        profile: { id: profile.id, name: profile.name, description: profile.description },
+        availableProfiles: PROFILES.map((item) => ({ id: item.id, name: item.name })),
+        plugins: bootReport.applied.map((entry) => entry.pluginId),
+        degraded: bootReport.degraded,
+        disabled: bootReport.disabled,
+        failed: bootReport.failed,
+        capabilities,
+      })
+      return
+    }
+
     if (url.pathname === '/api/drafts') {
       json(response, 200, {
-        available: draftService !== null,
+        available: capabilities.cad,
         drafts: Object.entries(DRAFT_FIXTURES).map(([id, spec]) => ({ id, title: spec.title })),
       })
       return
     }
 
     if (url.pathname === '/api/draft') {
-      if (!draftService) {
+      if (!capabilities.cad) {
         json(response, 503, {
-          error:
-            'draft-rs 的 wasm 产物不存在。请先在其仓库执行 wasm 构建（约 12 分钟），' +
-            '或用 DRAFT_MODULE 环境变量指定 draft_io.js 的路径。',
+          error: `当前 profile（${profile.id}）没有装配 CAD 插件，无法读取图纸。`,
         })
         return
       }
@@ -147,12 +171,12 @@ const server = createServer(async (request, response) => {
       }
       const bytes = await readFile(join(HERE, '../../packages/bio-draft/test-fixtures', fixture.file))
       const started = Date.now()
-      const document = await draftService.open(bytes)
+      const document = await host.ctx.cad.open(bytes)
       json(response, 200, {
         name,
         title: fixture.title,
-        backend: draftService.backend,
-        version: draftService.version,
+        backend: host.ctx.cad.backend,
+        version: host.ctx.cad.version,
         elapsedMs: Date.now() - started,
         format: document.format,
         layers: document.layers,
@@ -164,8 +188,8 @@ const server = createServer(async (request, response) => {
     }
 
     if (url.pathname === '/api/draft/save' && request.method === 'POST') {
-      if (!draftService) {
-        json(response, 503, { error: 'draft-rs 的 wasm 产物不存在，无法写出' })
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件，无法写出图纸。` })
         return
       }
       const body = await readBody(request)
@@ -178,7 +202,7 @@ const server = createServer(async (request, response) => {
       }
       const started = Date.now()
       try {
-        const bytes = await draftService.save({
+        const bytes = await host.ctx.cad.save({
           layers: payload.layers ?? [],
           entities: payload.entities as never,
         })
@@ -196,7 +220,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (url.pathname === '/api/settings') {
-      json(response, 200, { entries: await settingsService.describe() })
+      json(response, 200, { entries: await settings.describe() })
       return
     }
 
@@ -214,12 +238,12 @@ const server = createServer(async (request, response) => {
         return
       }
       try {
-        await settingsService.update(
+        await settings.update(
           payload.ns,
           (payload.patch ?? {}) as never,
           payload.expectedRevision,
         )
-        json(response, 200, { entries: await settingsService.describe() })
+        json(response, 200, { entries: await settings.describe() })
       } catch (error) {
         // 校验失败与版本冲突都要如实透出，不能假装保存成功
         json(response, 422, { error: error instanceof Error ? error.message : String(error) })
@@ -234,14 +258,16 @@ const server = createServer(async (request, response) => {
         json(response, 400, { error: '缺少 ns' })
         return
       }
-      await settingsService.reset(payload.ns)
-      json(response, 200, { entries: await settingsService.describe() })
+      await settings.reset(payload.ns)
+      json(response, 200, { entries: await settings.describe() })
       return
     }
 
     if (url.pathname === '/api/draft/extract' && request.method === 'POST') {
-      if (!draftService) {
-        json(response, 503, { error: 'draft-rs 的 wasm 产物不存在' })
+      if (!capabilities.cad || !capabilities.struct) {
+        json(response, 503, {
+          error: `当前 profile（${profile.id}）缺少能力：需要 CAD + 结构插件才能提取。`,
+        })
         return
       }
       const body = await readBody(request)
@@ -253,34 +279,19 @@ const server = createServer(async (request, response) => {
       }
       const started = Date.now()
       const bytes = await readFile(join(HERE, '../../packages/bio-draft/test-fixtures', fixture.file))
-      const document = await draftService.open(bytes)
+      const document = await host.ctx.cad.open(bytes)
 
-      // 提取规则由**结构专业**决定，平台不知道"梁图层上的线是梁"。
-      // 规则的具体取值来自设置页（闭环：改设置 → 提取结果变）。
-      const views = await settingsService.describe()
-      const extractView = views.find((view) => view.ns === 'bio-struct-from-draft')
-      if (extractView === undefined) {
-        json(response, 500, { error: '结构提取的设置未注册' })
+      if (!capabilities.struct) {
+        json(response, 503, {
+          error: `当前 profile（${profile.id}）没有装配结构插件，无法提取构件。`,
+        })
         return
       }
-      const rules = extractionRulesFrom(extractView.value)
 
-      // 演示「把轴网也算作梁」：扩大梁图层的匹配范围。
-      // 提取规则的 layer 本来就接受正则，因此不需要改文档。
-      const beamMatcher =
-        rules.extraBeamLayer === null ? rules.beams.layer : /梁|轴网/
-      const result = extractMembers(document, {
-        beams: { ...rules.beams, layer: beamMatcher },
-        columns: rules.columns,
-      })
-      const store = new StructModelStore(
-        { name: `来自图纸：${fixture.title}`, members: [...result.members] },
-        {
-          ...DEFAULT_RULES,
-          materialProps: (material) => (material === 'C30' ? { E: 3.0e10 } : {}),
-        },
-      )
-      const derived = store.derive()
+      // 提取规则由**结构专业插件**决定（ADR-0011 §七），平台不知道
+      // "梁图层上的线是梁"。规则取值来自该插件的设置。
+      const result = host.ctx.struct.extract(document)
+      const derived = host.ctx.struct.derive({ name: `来自图纸：${fixture.title}`, members: [...result.members] })
 
       json(response, 200, {
         documentEntities: document.entities().length,
@@ -340,7 +351,13 @@ const server = createServer(async (request, response) => {
       const { analysis, derived } = buildAnalysisModel(workspaceId, payload.sections ?? {})
 
       const started = Date.now()
-      const result = await solver.solve(analysis)
+      if (!capabilities.struct) {
+        json(response, 503, {
+          error: `当前 profile（${profile.id}）没有装配结构插件，无法求解。`,
+        })
+        return
+      }
+      const result = await host.ctx.struct.solve(analysis)
       const elapsedMs = Date.now() - started
 
       json(response, 200, {
@@ -407,5 +424,18 @@ const server = createServer(async (request, response) => {
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`bio 最小 UI 已启动: http://127.0.0.1:${PORT}`)
-  console.log(`femrs 内核: ${femrsPath}`)
+  console.log(`profile: ${profile.id}（${profile.name}）`)
+  console.log(
+    `装配: ${bootReport.applied.map((entry) => entry.pluginId).join(', ') || '（空）'}`,
+  )
+  if (bootReport.failed.length > 0) {
+    for (const failure of bootReport.failed) {
+      console.error(`  装配失败 ${failure.id}: ${failure.reason}`)
+    }
+  }
+  if (bootReport.degraded.length > 0) {
+    for (const item of bootReport.degraded) {
+      console.warn(`  降级 ${item.id}: 缺 ${item.missing.join(', ')}`)
+    }
+  }
 })

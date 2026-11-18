@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url'
 
-import type { BioProfile, PluginManifest } from '@zhuoju36/bio-core'
+import type { BioConfigSchema, BioProfile, PluginManifest } from '@zhuoju36/bio-core'
 import { composeProfile } from '@zhuoju36/bio-core'
 import Loader from '@cordisjs/plugin-loader'
 
@@ -85,6 +85,23 @@ export interface ProfileRuntime {
   updateConfig(pluginId: string, config: Readonly<Record<string, unknown>>): Promise<void>
   /** 卸载全部已装配条目，恢复装配前的 loader 状态。 */
   dispose(): Promise<void>
+  /**
+   * 已装配条目的配置 schema。
+   *
+   * 设置页的来源就是这个——**只有装了的插件才有设置**，
+   * 因此换 profile 就是换设置页的内容（ADR-0012 + ADR-0013）。
+   */
+  entries(): readonly AppliedEntryInfo[]
+}
+
+/** 一个已装配条目的信息（供设置页等消费）。 */
+export interface AppliedEntryInfo {
+  readonly pluginId: string
+  readonly entryId: string
+  /** profile 层给这个插件的 config（设置的三层合并里的"基线"）。 */
+  readonly base?: Readonly<Record<string, unknown>>
+  /** 插件类上的 `static Config`；没有 schema 的插件不出现在设置页。 */
+  readonly schema?: BioConfigSchema
 }
 
 /** 已装配条目的记录。 */
@@ -132,7 +149,7 @@ export function createProfileRuntime(
           options: { name: string; config?: unknown },
         ): Promise<void>
         remove(id: string): void
-        resolve(id: string): { fiber?: unknown }
+        resolve(id: string): { fiber?: { state?: number } }
         await(): Promise<void>
       }
     }
@@ -193,7 +210,26 @@ export function createProfileRuntime(
 
       await runtime.loader.await()
 
-      return { applied, failed, degraded, disabled: composition.disabled }
+      // 插件构造抛错时 cordis 仍会建出 fiber，只是状态不是 ACTIVE。
+      // 不算这一步就会把"根本没跑起来"报成已装配——正是最该避免的静默失败。
+      const healthy: AppliedEntry[] = []
+      for (const entry of applied) {
+        const raw = runtime.loader.resolve(entry.entryId) as unknown as {
+          fiber?: { state?: number }
+        }
+        // FiberState.ACTIVE === 2
+        if (raw.fiber === undefined || raw.fiber.state === 2) {
+          healthy.push(entry)
+          continue
+        }
+        tracked.delete(entry.pluginId)
+        failed.push({
+          id: entry.pluginId,
+          reason: '插件已装载但构造失败（fiber 未进入 ACTIVE）。请查看 Host 日志。',
+        })
+      }
+
+      return { applied: healthy, failed, degraded, disabled: composition.disabled }
     },
 
     async updateConfig(pluginId, config) {
@@ -205,6 +241,32 @@ export function createProfileRuntime(
         config,
       })
       await runtime.loader.await()
+    },
+
+    entries() {
+      const runtime = loader() as unknown as {
+        loader: { resolve(id: string): { fiber?: { runtime?: { Config?: unknown } } } }
+      }
+      return [...tracked.values()].map((record) => {
+        const entry = runtime.loader.resolve(record.entryId)
+        const candidate = entry.fiber?.runtime?.Config
+        // 只有实现了 StandardSchemaV1 的才算 Config schema
+        const schema =
+          candidate !== null &&
+          typeof candidate === 'object' &&
+          '~standard' in (candidate as object) &&
+          'describe' in (candidate as object)
+            ? (candidate as BioConfigSchema)
+            : undefined
+        return {
+          pluginId: record.manifest.id,
+          entryId: record.entryId,
+          ...(record.manifest.config !== undefined
+            ? { base: record.manifest.config as Readonly<Record<string, unknown>> }
+            : {}),
+          ...(schema !== undefined ? { schema } : {}),
+        }
+      })
     },
 
     async dispose() {

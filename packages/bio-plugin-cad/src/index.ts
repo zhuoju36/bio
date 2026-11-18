@@ -1,0 +1,123 @@
+import { Service } from '@zhuoju36/bio-sdk'
+import type { Context } from '@zhuoju36/bio-sdk'
+import { defineConfig } from '@zhuoju36/bio-core'
+import type { DraftDocument, DraftSaveInput, DraftService } from '@zhuoju36/bio-draft'
+import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
+
+/**
+ * CAD 基础插件。
+ *
+ * 按 [ADR-0011](../../../docs/adr/0011-cad-editing-as-base-profession.md)，
+ * CAD 是**基础专业**：不依赖任何工程专业，但可被所有工程专业依赖。
+ * 在 profile 里它属于**基线 bundle**（ADR-0012），因此每个专业 profile 都含它。
+ *
+ * 它提供的 `ctx.cad` 只做一件事：**把图纸文件读成扁平图元**。
+ * 编辑引擎与 UI 面板不在这里——那是应用层与专业的内容。
+ *
+ * > 热改配置会**重建插件实例**（loader 的 `entry.update` → `refresh`），
+ * > 因此配置在构造函数里读一次即可，不需要在实例上做响应式更新。
+ */
+export const CAD_CONFIG = defineConfig({
+  label: '图纸',
+  description: '2D 图纸读写。所有专业共享的基础能力。',
+  fields: {
+    draftModule: {
+      kind: 'string',
+      label: '读取内核（wasm 路径）',
+      default: '',
+      description: 'draft-rs 的 draft_io.js 路径；留空则读环境变量 DRAFT_MODULE',
+    },
+    inkLayer: {
+      kind: 'string',
+      label: '绘图层',
+      default: '梁',
+      volatile: true,
+      description: '画线工具把新图元放进这个图层',
+    },
+    autoFit: {
+      kind: 'boolean',
+      label: '打开后自动适应窗口',
+      default: true,
+      volatile: true,
+    },
+  },
+})
+
+/** `ctx.cad` 的服务面。 */
+export interface CadService {
+  /** 后端标识（写进溯源）。 */
+  readonly backend: string
+  readonly version: string
+  /** 打开一张图纸。 */
+  open(bytes: Uint8Array, format?: 'auto' | 'dxf' | 'dwg'): Promise<DraftDocument>
+  /** 存回图纸（v0 只保证 DXF）。 */
+  save(input: DraftSaveInput): Promise<Uint8Array>
+  /** 配置里的绘图层。 */
+  readonly inkLayer: string
+  /** 打开后是否自动适应窗口。 */
+  readonly autoFit: boolean
+}
+
+declare module 'cordis' {
+  interface Context {
+    cad: CadService
+  }
+}
+
+interface CadPluginConfig {
+  readonly draftModule?: string
+  readonly inkLayer?: string
+  readonly autoFit?: boolean
+}
+
+/** 插件默认导出：`static Config` 让设置页自动出现，不需要写界面代码。 */
+export default class CadPlugin extends Service implements CadService {
+  static inject = ['bio']
+  static Config = CAD_CONFIG
+
+  /**
+   * ⚠️ 必须是 `private` 而**不是** `#service`。
+   *
+   * cordis 的 `ctx.cad` 是按访问生成的可追踪**代理**；方法在代理上调用时
+   * `this` 是代理而不是实例，JS 原生私有字段（`#x`）在代理下直接抛
+   * "Cannot read private member from an object whose class did not declare it"。
+   * TypeScript 的 `private` 只在编译期检查，运行时是普通属性，不受影响。
+   */
+  private readonly service: DraftService
+  readonly inkLayer: string
+  readonly autoFit: boolean
+
+  constructor(ctx: Context, config: CadPluginConfig = {}) {
+    super(ctx, 'cad')
+
+    // wasm 产物路径由配置或环境给出：平台不硬编码对 Rust 仓库的依赖（同 femrs 的做法）
+    // 用 || 而不是 ??：schema 的默认值是空串，
+    // 空串必须视为「未设置」才能回退到环境变量
+    const modulePath = config.draftModule || process.env['DRAFT_MODULE']
+    if (!modulePath) {
+      throw new Error(
+        '缺少 draft-rs 的 wasm 路径：请在设置里填「读取内核」，' +
+          '或设置 DRAFT_MODULE 环境变量指向 draft_io.js',
+      )
+    }
+    this.service = createDraftService(createDraftNodeBackend({ modulePath }))
+    this.inkLayer = config.inkLayer ?? '梁'
+    this.autoFit = config.autoFit ?? true
+  }
+
+  get backend(): string {
+    return this.service.backend
+  }
+
+  get version(): string {
+    return this.service.version
+  }
+
+  open(bytes: Uint8Array, format: 'auto' | 'dxf' | 'dwg' = 'auto'): Promise<DraftDocument> {
+    return this.service.open(bytes, format)
+  }
+
+  save(input: DraftSaveInput): Promise<Uint8Array> {
+    return this.service.save(input)
+  }
+}
