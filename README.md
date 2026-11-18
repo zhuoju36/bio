@@ -1,0 +1,125 @@
+# marx
+
+> 面向建筑工程设计的**联邦式专业插件平台**。
+> 核心只提供运行时、共享契约与协调层；各专业模型由插件各自提供；BIM（IFC）是交换视图，不是真相来源。
+
+[![status](https://img.shields.io/badge/status-v0.1%20draft-orange)]()
+[![license](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue)]()
+[![test](https://img.shields.io/badge/tests-7%20passing-brightgreen)]()
+
+---
+
+## 这是什么
+
+建筑、结构、水、暖、电——五个专业，五套语义。传统做法是塞进一个通用 BIM 模型，
+结果退化成"最低公分母 + 无类型属性袋"。
+
+**marx 走联邦路线**：
+
+- 各专业持有**自己的**模型，形状贴合本专业语义（结构模型原生就是节点/单元/约束/荷载集）；
+- 跨专业问题在模型**之外**由协调层解决；
+- IFC 只是各专业模型的**有损投影**，随时可重新生成；
+- 核心是**契约**，不是某个具体实现——插件只依赖 `@marx/core`。
+
+新增一个专业插件，它**立刻**参与跨专业协调，不需要任何中心化集成。
+这就是平台的全部价值主张。
+
+## 当前状态
+
+**v0.1 草案。** 契约层已可编译、可测试；运行时与专业模型尚未实现。
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| **P0** | 仓库骨架 + 契约包（标识/空间/模型/协调/profile/事件） | ✅ |
+| P1 | Cordis 宿主适配层 + 插件加载/HMR | ⬜ |
+| P2 | 结构专业模型 + `femrs` 接入 `ctx.solver` | ⬜ |
+| P3 | IFC 交换框架：profile + IDS + 投影器 + CI 校验 | ⬜ |
+| P4 | 协调层落地：空间索引 + 第一个跨专业 checker | ⬜ |
+| P5 | 渲染出图 + 智能体起草计算书 + 端到端演示 | ⬜ |
+
+> 路线图详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8。
+
+## 快速开始
+
+```bash
+git clone <repo-url> marx && cd marx
+npm install
+
+npm test          # 7 个契约单元测试
+npm run typecheck # 严格模式类型检查
+npm run build     # 产出 dist/
+```
+
+零运行时依赖：契约包只用 Web 标准 API，
+Node 18+ 与浏览器均可直接引用。
+
+## 仓库结构
+
+```
+marx/
+├── docs/
+│   ├── ARCHITECTURE.md          ← 锚定文档，先读这个
+│   ├── coordination-spi.md      ← 协调服务契约
+│   ├── identity-and-spatial.md  ← 标识与空间契约
+│   ├── ids-profile-guide.md     ← IFC profile 指南
+│   └── adr/                     ← 架构决策记录
+├── rfcs/                        ← 契约变更流程
+├── schemas/
+│   ├── ids/                     ← 各专业的 IDS 声明
+│   └── pset/                    ← 平台扩展属性集的 JSON Schema
+├── packages/
+│   └── core/                    ← @marx/core：契约 + 纯内存实现
+└── examples/                    ← 可运行示例
+```
+
+## 核心设计决策
+
+四条已接受的 ADR，附完整论证：
+
+| ADR | 决策 | 一句话理由 |
+|---|---|---|
+| [0001](docs/adr/0001-federated-discipline-models.md) | 联邦式专业模型，而非统一 BIM 模型 | 统一模型会退化为最低公分母；结构模型原生就该是分析模型 |
+| [0002](docs/adr/0002-cordis-adapter-layer.md) | Cordis 置于适配层之下 | 上游仍是 RC 且明说 API 不稳定；插件不应被上游 breaking change 击穿 |
+| [0003](docs/adr/0003-ifc-as-exchange-view.md) | IFC 是交换视图，不是真相 | IFC 在交换上无与伦比，在建模上力不从心；新增实体类型会终结互操作性 |
+| [0004](docs/adr/0004-license-constraints.md) | 禁用 xeokit（AGPL-3.0） | 核心一旦 AGPL，用户的闭源专业插件就无处可去 |
+
+## 设计原则
+
+每条原则都附带"因此我们拒绝什么"——不能否决方案的原则不是原则。
+
+1. **联邦优先于统一** —— 拒绝一个试图服务全部专业的通用领域模型
+2. **共享服务，不共享模型** —— 统一标识、空间、单位、材料身份；不统一领域语义
+3. **交换视图，不做真相** —— IFC 随时可重新生成
+4. **契约优先于实现** —— 承诺的是接口与语义，不是某个具体库
+5. **确定性优先于智能** —— 进入计算书的数值必须来自确定性求解器，并带来源标记
+6. **显式失败优先于静默降级** —— 读不懂就说读不懂
+
+## 许可
+
+**MIT OR Apache-2.0**（双许可）。
+
+**核心只依赖宽松许可的组件**（MPL-2.0 / LGPL-3.0 / MIT / Apache-2.0），
+因此**闭源专业插件可以自由使用本平台**。
+新增依赖前必须先查许可证——见 [ADR-0004](docs/adr/0004-license-constraints.md)。
+
+本仓库**不包含**任何标准或规范文本。GB/T、JGJ、CJJ 等可能受著作权保护，
+其内容由用户自行获取；平台只定义 `ctx.norm` 的 SPI。
+
+## 命名与发布
+
+| 项 | 状态 |
+|---|---|
+| 仓库名 | `marx` |
+| npm 包 | `@marx/core`（裸名 `marx` 在 npm 上已被占用，2026-11 核查） |
+| GitHub 组织/账号名 | 待定（`marx` 已被占用，且该名称在 GitHub 上已有一个知名 CSS 框架） |
+
+## 参与
+
+- **契约变更** → 走 [`rfcs/`](rfcs/README.md) 流程，不要直接改代码
+- **架构决策** → `docs/adr/`，格式参照现有四则
+- **示例** → `examples/`，必须零配置可跑
+- **任何改动** → `npm test && npm run typecheck` 必须绿
+
+## 相关项目
+
+- [`femrs`](../femrs) —— Rust 结构有限元内核 → WASM → TS，本项目的求解器内核

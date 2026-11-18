@@ -1,0 +1,23 @@
+{
+  "name": "marx-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "description": "marx —— 面向建筑工程设计的联邦式专业插件平台（框架层）",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "node --test packages/core/src/*.test.ts",
+    "typecheck": "tsc --noEmit -p packages/core/tsconfig.test.json",
+    "build": "tsc -b"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^6.0.3"
+  }
+}

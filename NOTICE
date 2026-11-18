@@ -1,0 +1,37 @@
+marx
+Copyright (c) 2026 marx contributors
+
+本产品依据 MIT OR Apache-2.0 双许可分发。您可以任选其一。
+
+--------------------------------------------------------------------------------
+第三方组件
+--------------------------------------------------------------------------------
+
+本仓库的**代码**不包含任何第三方源码；下列组件在运行时作为独立依赖使用，
+其著作权归各自作者所有。
+
+  web-ifc                 MPL-2.0        https://github.com/ThatOpen/engine_web-ifc
+  ifcopenshell            LGPL-3.0-or-later   https://github.com/IfcOpenShell/IfcOpenShell
+  three                   MIT            https://github.com/mrdoob/three.js
+  @thatopen/components     MIT            https://github.com/ThatOpen/engine_components
+  @thatopen/fragments      MIT            https://github.com/ThatOpen/engine_fragment
+  @babylonjs/core          Apache-2.0     https://github.com/BabylonJS/Babylon.js
+
+有限元内核 femrs 为本组织的独立实现，
+依据 MIT OR Apache-2.0 分发，与 OpenSees 无代码继承关系。
+
+--------------------------------------------------------------------------------
+标准化内容
+--------------------------------------------------------------------------------
+
+本仓库**不包含**任何标准、规范或技术法规的文本。
+规范性文件（如 GB、GB/T、JGJ、CJJ）可能受著作权保护，
+其内容由用户自行获取与使用，详见 docs/ids-profile-guide.md。
+
+--------------------------------------------------------------------------------
+第三方商标
+--------------------------------------------------------------------------------
+
+本项目与上述组件的作者无隶属或背书关系。
+IFC 与 IDS 相关规范由 buildingSMART 发布，
+本项目仅为其标准的实现者之一。
