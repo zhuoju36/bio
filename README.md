@@ -127,14 +127,15 @@ bio/
 
 | 项 | 状态（2026-11-18 实测） |
 |---|---|
-| 仓库名 | `bio` |
-| npm 裸名 | `bio` —— **可用** |
-| npm 包 | `@zhuoju36/bio-core` —— **可用** |
-| GitHub 账号/组织名 | `bio` —— **未被占用**，可直接注册 |
-| GitHub 仓库名 | `bio` —— 可用 |
+| 仓库名 | `bio`（Building-in-One） |
+| npm 裸名 | `bio` —— **已被占用**（bio parser），不可用 |
+| npm 作用域 | `@zhuoju36` —— npm 账号存在，全部包名可用 |
+| npm 包 | `@zhuoju36/bio-core` · `-host` · `-sdk` · `-struct-analysis` |
+| GitHub 账号/组织名 | `bio` —— 待注册 |
 
-> 提示：npm 上以 `building-` 开头的包很多，建议发布时用 `@bio/*` 作用域，
-> 避免与他人包名混淆。
+> 选 `@zhuoju36` 作用域有两个原因：裸名 `bio` 已被占用；
+> 且个人作用域发布零摩擦（不需要先建组织）。
+> 包名带 `bio-` 前缀是为了在 npm 上一眼看出归属。
 
 ## 参与
 
