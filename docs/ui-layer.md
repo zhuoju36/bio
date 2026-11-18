@@ -1,7 +1,8 @@
 # UI 层（L5）设计
 
 > 状态：**v0.1 草案**（2026-11-18）
-> 依据：[ADR-0002](adr/0002-cordis-adapter-layer.md)（契约优先）·
+> 依据：[ui-shared-components.md](ui-shared-components.md)（L5 内部分层）·
+> [ADR-0002](adr/0002-cordis-adapter-layer.md)（契约优先）·
 > [ADR-0005](adr/0005-platform-facade-and-manifest.md)（机制归核心、语义归专业）·
 > [ADR-0006](adr/0006-vertical-recompute-horizontal-reconciliation.md)（纵向重算、横向核对）
 
