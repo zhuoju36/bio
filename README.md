@@ -50,6 +50,9 @@ npm run typecheck # 严格模式类型检查
 npm run build     # 产出 dist/
 
 npm run demo -w @zhuoju36/bio-example-hello-plugin   # 最小插件演示
+
+# 最小可交互 UI（需先构建 femrs 的 WASM，见该示例 README）
+npm start -w @zhuoju36/bio-example-demo-web          # → http://127.0.0.1:5199
 ```
 
 零运行时依赖：契约包只用 Web 标准 API，
@@ -82,7 +85,8 @@ bio/
 │   ├── bio-struct-model/          ← 结构工程模型 + 派生规则 + 依赖图 + 撤销
 │   └── bio-struct-solver-femrs/   ← femrs 求解器适配
 └── examples/
-    └── hello-plugin/              ← 最小插件示例（可运行）
+    ├── bio-example-hello-plugin/  ← 最小插件示例
+    └── bio-demo-web/              ← 最小可交互 UI：3D 视口 + 求解结果（可运行）
 ```
 
 依赖方向严格单向：`sdk → host → core`；结构域契约包 `struct-analysis → core`（不反向依赖任何具体专业模型）。
