@@ -19,3 +19,4 @@
 export * from './model.ts'
 export * from './element-types.ts'
 export * from './validate.ts'
+export * from './solver.ts'

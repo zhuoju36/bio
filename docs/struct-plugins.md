@@ -175,8 +175,8 @@ interface AnalysisModel {
 | 阶段 | 内容 | 可见成果 |
 |---|---|---|
 | **P2-b** | `struct/analysis` 契约包（IR + 单元类型注册表） | ✅ 已落地：`@zhuoju36/bio-struct-analysis` |
-| **P2-c** | `struct-model` 最小实现（结点/单元/约束/荷载工况，依赖图 + 撤销） | 能建模、能撤销 |
-| **P2-d** | `struct-solver-femrs`（worker 隔离 + provenance） | **能算**：悬臂/门式刚架 |
+| **P2-c** | `struct-model` 最小实现（构件 → IR 派生、依赖图 + 撤销） | ✅ `@zhuoju36/bio-struct-model` |
+| **P2-d** | `struct-solver-femrs`（provenance + 逐工况/组合） | ✅ `@zhuoju36/bio-struct-solver-femrs`，悬臂梁真机对拍通过 |
 | **P3** | `struct-ifc`（IDS + 投影器 + CI 校验） | 能导出 IFC |
 | **P4** | 一个横向核对规则（结构 ↔ 建筑） | **能报矛盾** |
 | 后续 | `struct-load` / `check` / `rebar` / `draw`（用户侧） | 完整专业能力 |
@@ -194,5 +194,5 @@ interface AnalysisModel {
 | S1 | 契约包要不要 TypeScript + JSON Schema 双份？ | **已决**：先只给 TS 类型 + 运行时校验器（校验器本身即可执行规格，且能校验引用完整性）；出现非 TS 消费者时再生成 |
 | S2 | 单元类型注册表放契约包还是放模型插件？ | **已决**：放契约包——模型与求解器都要用它 |
 | S3 | `ctx.solver` 的 provenance 字段清单 | 需与 femrs 的 provenance 思路对齐 |
-| S4 | 平台依赖 femrs 的方式：`file:` 路径还是先发 npm？ | P2-d 的工程细节 |
+| S4 | 平台依赖 femrs 的方式？ | **已决**：不走 npm 依赖，由调用方注入加载函数（`createNodeLoader({ modulePath })`）；femrs 发布后再换成 `import('femrs')` |
 | S5 | femrs 的批量接口（`setNodes`/`setElements`）何时补 | 决定大模型可行性 |

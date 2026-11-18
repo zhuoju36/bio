@@ -1,0 +1,365 @@
+import {
+  ElementTypeRegistry,
+  checkTypeSupport,
+  hashAnalysisModel,
+  validateAnalysisModel,
+} from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisElement,
+  AnalysisModel,
+  CaseResult,
+  Provenance,
+  SolveOptions,
+  SolveResult,
+  StructSolverService,
+} from '@zhuoju36/bio-struct-analysis'
+
+import { dot, projectPrincipalMoments, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
+import type { PrincipalMoments, Vector3 } from '@zhuoju36/bio-struct-model'
+
+import type { FemrsModel, FemrsModule } from './module.ts'
+
+/** 适配层选项。 */
+export interface FemrsSolverOptions {
+  /** 加载 femrs WASM 模块。模块形态随构建目标而异，故由调用方注入。 */
+  readonly load: () => FemrsModule | Promise<FemrsModule>
+  /** 派生规则指纹，写进溯源信息。 */
+  readonly derivationFingerprint?: string
+  /** 引用的规范版本。 */
+  readonly standards?: readonly string[]
+  /** 自重加速度（m/s²），默认 9.80665。 */
+  readonly gravity?: number
+  /** 求解器代码哈希（随版本变化）。 */
+  readonly codeHash?: string
+}
+
+/** femrs 支持的单元类型。 */
+export const FEMRS_SUPPORTED_TYPES = ['frame3d'] as const
+
+/**
+ * femrs 求解器适配。
+ *
+ * 它做三件事：
+ *  1. **校验**：单元类型支持性 + 模型自洽性，不通过就**显式失败**；
+ *  2. **换算**：分析模型 IR → femrs 的调用序列，
+ *     包括把截面的主惯性矩**投影**到 femrs 的局部轴上；
+ *  3. **求解**：逐工况求解，线性静力下按叠加原理得到组合结果。
+ */
+export class FemrsSolver implements StructSolverService {
+  readonly solverId = 'femrs'
+  readonly supportedTypes: readonly string[] = FEMRS_SUPPORTED_TYPES
+
+  readonly #types = new ElementTypeRegistry()
+  readonly #options: FemrsSolverOptions
+  #module: FemrsModule | undefined
+  #version = 'unknown'
+
+  /** 求解器版本，加载模块后才有确定值。 */
+  get solverVersion(): string {
+    return this.#version
+  }
+
+  constructor(options: FemrsSolverOptions) {
+    this.#options = options
+    this.#types.register({
+      id: 'frame3d',
+      nodeCount: 2,
+      loadComponents: 6,
+      requiredProps: ['E', 'b', 'h', 'bDir', 'hDir'],
+      description: '空间刚架单元（2 节点，每节点 6 自由度）',
+    })
+  }
+
+  async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
+    const module = await this.#load()
+    this.#version = module.version()
+
+    // ── 1. 校验：单元类型支持性 ────────────────────────────────
+    const support = checkTypeSupport(model, this.#types)
+    if (!support.ok) {
+      throw new Error(
+        `femrs 不支持这些单元类型: ${support.missing.join(', ')}。` +
+          `femrs 当前只提供 ${FEMRS_SUPPORTED_TYPES.join(', ')}。`,
+      )
+    }
+
+    // ── 2. 校验：模型自洽性 ──────────────────────────────────
+    const validation = validateAnalysisModel(model, this.#types)
+    if (!validation.ok) {
+      const detail = validation.issues.map((i) => `${i.code}: ${i.message}`).join('; ')
+      throw new Error(`分析模型不自洽，拒绝求解：${detail}`)
+    }
+
+    const caseNames = this.#caseNames(model, options)
+    const cases: Record<string, CaseResult> = {}
+
+    // ── 3. 逐工况求解 ────────────────────────────────────────
+    for (const name of caseNames) {
+      const loadCase = model.loadCases?.find((c) => c.name === name)
+      if (!loadCase) continue
+      cases[name] = this.#solveCase(module, model, loadCase)
+    }
+
+    // ── 4. 组合：线性叠加 ────────────────────────────────────
+    for (const combination of model.combinations ?? []) {
+      const combined = this.#superpose(cases, combination.factors)
+      if (combined) cases[combination.name] = combined
+    }
+
+    const provenance: Provenance = {
+      solverId: this.solverId,
+      solverVersion: this.solverVersion,
+      kernelVersion: this.solverVersion,
+      inputHash: hashAnalysisModel(model),
+      elementTypes: support.required,
+      timestamp: new Date().toISOString(),
+      ...(this.#options.derivationFingerprint !== undefined
+        ? { derivationFingerprint: this.#options.derivationFingerprint }
+        : {}),
+      ...(this.#options.standards !== undefined ? { standards: this.#options.standards } : {}),
+      ...(this.#options.codeHash !== undefined ? { codeHash: this.#options.codeHash } : {}),
+    }
+
+    return { cases, provenance }
+  }
+
+  /** 本次要解的工况名。 */
+  #caseNames(model: AnalysisModel, options: SolveOptions): readonly string[] {
+    const all = (model.loadCases ?? []).map((c) => c.name)
+    if (options.caseName !== undefined) {
+      if (!all.includes(options.caseName)) {
+        throw new Error(`模型中没有工况 ${options.caseName}`)
+      }
+      return [options.caseName]
+    }
+    return all
+  }
+
+  /** 求解单个工况。 */
+  #solveCase(
+    module: FemrsModule,
+    model: AnalysisModel,
+    loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  ): CaseResult {
+    const femrsModel = new module.FemModel(model.dofs)
+    this.#buildGeometry(femrsModel, model)
+    this.#applyRestraints(femrsModel, model)
+    this.#applyLoads(femrsModel, loadCase)
+
+    const gravity = loadCase.gravity ?? 0
+    const result =
+      gravity !== 0
+        ? femrsModel.solveStaticWithGravity(gravity)
+        : femrsModel.solveStatic()
+
+    return {
+      displacements: result.displacements,
+      reactions: result.reactions,
+      mass: result.mass,
+    } as CaseResult
+  }
+
+  /** 建模：结点与单元。 */
+  #buildGeometry(femrsModel: FemrsModel, model: AnalysisModel): void {
+    const coords = new Map<number, Vector3>()
+    for (const node of model.nodes) {
+      const c: Vector3 = [node.coords[0], node.coords[1], node.coords[2]]
+      coords.set(node.id, c)
+      femrsModel.addNode(node.id, c[0], c[1], c[2])
+    }
+
+    for (const element of model.elements) {
+      if (element.type === 'frame3d') {
+        const [n1, n2] = element.nodes as [number, number]
+        const p1 = coords.get(n1)
+        const p2 = coords.get(n2)
+        if (!p1 || !p2) {
+          throw new Error(`单元 ${element.id} 的结点坐标缺失`)
+        }
+        const properties = this.#sectionProperties(element, p1, p2)
+        femrsModel.addFrame3D(
+          element.id,
+          n1,
+          n2,
+          properties.E,
+          properties.A,
+          properties.Iy,
+          properties.Iz,
+          properties.J,
+        )
+        continue
+      }
+      throw new Error(`femrs 适配层不支持单元类型 ${element.type}（单元 ${element.id}）`)
+    }
+  }
+
+  /**
+   * 把单元的截面属性换算成 femrs 需要的 (E, A, Iy, Iz, J)。
+   *
+   * ⭐ **关键一步**：femrs 的 `iy`/`iz` 是相对它自己的**局部轴**的，
+   * 而截面数据给出的是**主惯性矩**（相对截面自身的 u、v 主轴）。
+   * 两者之间必须做投影，方向搞反会给出"看起来正常、实际完全错误"的结果。
+   */
+  #sectionProperties(
+    element: AnalysisElement,
+    p1: Vector3,
+    p2: Vector3,
+  ): { E: number; A: number; Iy: number; Iz: number; J: number } {
+    const props = element.props ?? {}
+    const E = props['E']
+    const b = props['b']
+    const h = props['h']
+    const bDir = props['bDir']
+    const hDir = props['hDir']
+
+    if (typeof E !== 'number' || typeof b !== 'number' || typeof h !== 'number') {
+      throw new Error(`单元 ${element.id} 缺少 E / b / h`)
+    }
+    if (!isVector3(bDir) || !isVector3(hDir)) {
+      throw new Error(
+        `单元 ${element.id} 缺少截面方向 bDir / hDir。` +
+          `femrs 的 iy/iz 相对其局部轴，必须由派生规则给出截面主轴方向。`,
+      )
+    }
+
+    const moments: PrincipalMoments = rectanglePrincipalMoments({ b, h })
+    const { ey, ez } = femrsLocalAxes(p1, p2)
+
+    return {
+      E,
+      A: moments.A,
+      Iy: projectPrincipalMoments(moments, { u: bDir, v: hDir }, ey),
+      Iz: projectPrincipalMoments(moments, { u: bDir, v: hDir }, ez),
+      J: moments.J,
+    }
+  }
+
+  /** 施加约束。 */
+  #applyRestraints(femrsModel: FemrsModel, model: AnalysisModel): void {
+    for (const restraint of model.restraints ?? []) {
+      const comps: number[] = []
+      for (let dof = 0; dof < model.dofs; dof++) {
+        if ((restraint.fixed >> dof) & 1) comps.push(dof)
+      }
+      if (comps.length > 0) femrsModel.fixNode(restraint.node, comps)
+    }
+  }
+
+  /** 施加荷载。 */
+  #applyLoads(
+    femrsModel: FemrsModel,
+    loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  ): void {
+    for (const force of loadCase.forces ?? []) {
+      femrsModel.addLoad(force.node, force.dof, force.value)
+    }
+    // 单元均布荷载暂不支持——femrs 的 addFrame3D 支持 udl，
+    // 但把它接到 IR 的单元荷载语义需要再定一次局部方向约定，故显式拒绝。
+    if ((loadCase.elementLoads ?? []).length > 0) {
+      throw new Error(
+        '暂不支持单元上的均布荷载：其局部方向约定尚未确定。' +
+          '宁可显式拒绝，也不按错误的局部方向施加荷载。',
+      )
+    }
+  }
+
+  /** 线性叠加：由各工况结果按系数合成组合结果。 */
+  #superpose(
+    cases: Readonly<Record<string, CaseResult>>,
+    factors: Readonly<Record<string, number>>,
+  ): CaseResult | undefined {
+    const entries = Object.entries(factors)
+    if (entries.length === 0) return undefined
+
+    let displacements: Float64Array | undefined
+    let reactions: Float64Array | undefined
+    let mass: Float64Array | undefined
+
+    for (const [caseName, factor] of entries) {
+      const source = cases[caseName]
+      if (!source) {
+        throw new Error(`组合引用了未求解的工况 ${caseName}`)
+      }
+      displacements = accumulate(displacements, source.displacements, factor)
+      reactions = accumulate(reactions, source.reactions, factor)
+      mass = accumulate(mass, source.mass, factor)
+    }
+
+    const result: CaseResult = {}
+    if (displacements) Object.assign(result, { displacements })
+    if (reactions) Object.assign(result, { reactions })
+    if (mass) Object.assign(result, { mass })
+    return result
+  }
+
+  async #load(): Promise<FemrsModule> {
+    this.#module ??= await this.#options.load()
+    return this.#module
+  }
+}
+
+/** 数组按系数累加。 */
+function accumulate(
+  target: Float64Array | undefined,
+  source: Float64Array | undefined,
+  factor: number,
+): Float64Array | undefined {
+  if (!source) return target
+  if (!target) return source.map((v) => v * factor)
+  const result = new Float64Array(target.length)
+  for (let i = 0; i < target.length; i++) {
+    result[i] = target[i]! + source[i]! * factor
+  }
+  return result
+}
+
+/** 判断值是否为三维向量。 */
+function isVector3(value: unknown): value is Vector3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((v) => typeof v === 'number' && Number.isFinite(v))
+  )
+}
+
+/**
+ * femrs `frame3d` 的局部轴约定。
+ *
+ * 复刻 `fem-core/src/element/frame3d.rs` 的 `transform`：
+ *
+ * ```
+ * ex = (p2 - p1) / |p2 - p1|              局部 x = 杆轴
+ * ey = 杆轴在全局 XY 面内的垂线             局部 y
+ *      （杆轴垂直于 XY 面时退化为全局 x）
+ * ez = ex × ey                            局部 z
+ * ```
+ *
+ * ⚠️ 竖杆与水平杆的局部 y 取法不同——这正是惯性矩必须**投影**而不能直接给的原因。
+ */
+export function femrsLocalAxes(
+  p1: Vector3,
+  p2: Vector3,
+): { ex: Vector3; ey: Vector3; ez: Vector3 } {
+  const dx = p2[0] - p1[0]
+  const dy = p2[1] - p1[1]
+  const dz = p2[2] - p1[2]
+  const length = Math.hypot(dx, dy, dz)
+  if (length <= 0) {
+    throw new Error('杆件长度为零，无法确定局部轴')
+  }
+  const ex: Vector3 = [dx / length, dy / length, dz / length]
+
+  const h = Math.hypot(dx, dy)
+  const ey: Vector3 = h > 1e-12 ? [-dy / h, dx / h, 0] : [1, 0, 0]
+
+  const ez: Vector3 = [
+    ex[1] * ey[2] - ex[2] * ey[1],
+    ex[2] * ey[0] - ex[0] * ey[2],
+    ex[0] * ey[1] - ex[1] * ey[0],
+  ]
+
+  return { ex, ey, ez }
+}
+
+/** 两个向量的点积（便于外部核对）。 */
+export { dot }

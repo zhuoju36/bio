@@ -45,7 +45,7 @@
 git clone <repo-url> bio && cd bio
 npm install
 
-npm test          # 74 个单元测试（契约 + 宿主 + 清单装载 + 依赖图/命令栈 + 结构 IR）
+npm test          # 109 个测试（契约 + 宿主 + 清单 + 依赖图/命令栈 + 结构 IR/模型/求解器）
 npm run typecheck # 严格模式类型检查
 npm run build     # 产出 dist/
 
@@ -75,10 +75,12 @@ bio/
 │   ├── ids/                     ← 各专业的 IDS 声明
 │   └── pset/                    ← 平台扩展属性集的 JSON Schema
 ├── packages/
-│   ├── core/                      ← @zhuoju36/bio-core：纯契约，零运行时依赖
-│   ├── host/                      ← @zhuoju36/bio-host：Cordis 适配层 + 清单装载
-│   ├── sdk/                       ← @zhuoju36/bio-sdk：插件唯一需要依赖的包
-│   └── struct-analysis/           ← @zhuoju36/bio-struct-analysis：结构域分析模型 IR 契约
+│   ├── bio-core/                  ← @zhuoju36/bio-core：纯契约，零运行时依赖
+│   ├── bio-host/                  ← @zhuoju36/bio-host：Cordis 适配层 + 清单装载
+│   ├── bio-sdk/                   ← @zhuoju36/bio-sdk：插件唯一需要依赖的包
+│   ├── bio-struct-analysis/       ← IR 契约 + 单元类型注册表 + 求解器契约
+│   ├── bio-struct-model/          ← 结构工程模型 + 派生规则 + 依赖图 + 撤销
+│   └── bio-struct-solver-femrs/   ← femrs 求解器适配
 └── examples/
     └── hello-plugin/              ← 最小插件示例（可运行）
 ```

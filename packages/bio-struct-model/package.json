@@ -1,0 +1,26 @@
+{
+  "name": "@zhuoju36/bio-struct-model",
+  "version": "0.1.0",
+  "private": true,
+  "description": "结构专业模型：构件 → 分析模型 IR 的派生规则、纵向依赖图、撤销栈",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@zhuoju36/bio-core": "*",
+    "@zhuoju36/bio-struct-analysis": "*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}
