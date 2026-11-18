@@ -45,7 +45,7 @@
 git clone <repo-url> building-one && cd building-one
 npm install
 
-npm test          # 32 个单元测试（契约 + 宿主 + 清单装载）
+npm test          # 51 个单元测试（契约 + 宿主 + 清单装载 + 依赖图/命令栈）
 npm run typecheck # 严格模式类型检查
 npm run build     # 产出 dist/
 

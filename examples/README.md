@@ -34,9 +34,9 @@ npm run demo -w @building-one-example/hello-plugin
 
 ## 测试覆盖
 
-`npm test` 共 32 个单元测试：
+`npm test` 共 51 个单元测试：
 
 | 包 | 覆盖内容 |
 |---|---|
-| `packages/core` | IFC GUID 无损编解码、空间索引（路径/楼层/祖先）、协调服务状态迁移与幂等重跑、profile 注册表、版本范围匹配 |
+| `packages/core` | IFC GUID 无损编解码、空间索引（路径/楼层/祖先）、协调服务状态迁移与幂等重跑、profile 注册表、版本范围匹配、依赖图（失效传递/拓扑序/环检测）、命令栈（撤销/重做/原子组合） |
 | `packages/host` | 宿主启动与门面服务、插件 `inject` 依赖顺序、事件响应、卸载即撤销、重新挂载的干净状态、清单校验/拓扑排序/装载/跳过/失败 |
