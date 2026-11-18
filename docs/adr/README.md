@@ -20,3 +20,4 @@
 | [0011](0011-cad-editing-as-base-profession.md) | CAD 编辑是「基础专业」，L2 分两类 | 已接受 | 2026-11-18 |
 | [0012](0012-discipline-profiles.md) | 专业 profile —— 装配层的命名组合 | 已接受 | 2026-11-18 |
 | [0013](0013-settings-from-config-schema.md) | 设置从插件 Config schema 派生 | 已接受 | 2026-11-18 |
+| [0014](0014-loader-as-runtime-engine.md) | cordis loader 作为运行时引擎，而非条目模型 | 已接受 | 2026-11-19 |
