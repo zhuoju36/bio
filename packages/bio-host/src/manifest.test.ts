@@ -7,6 +7,7 @@ import { createHost } from './host.ts'
 import { orderManifests, validateManifest } from './manifest.ts'
 
 const FIXTURE = './fixtures/plugin.ts'
+const FIXTURE_B = './fixtures/plugin-b.ts'
 /** 夹具相对于宿主包源码目录；显式给出解析基准，避免依赖运行时 cwd。 */
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 
@@ -166,4 +167,55 @@ test('清单校验：provides 非字符串数组时被拒绝', () => {
   const result = validateManifest({ id: 'x', entry: 'y', provides: [1, 2] })
   assert.equal(result.ok, false)
   if (!result.ok) assert.match(result.reason, /provides 必须是字符串数组/)
+})
+
+test('软依赖：recommends 缺失时降级装载并如实报告', async () => {
+  const host = makeHost()
+  await host.start()
+
+  const outcomes = await host.load([
+    { id: 'struct-model', entry: FIXTURE, recommends: ['bio-cad'] },
+  ])
+
+  assert.equal(outcomes[0]!.status, 'loaded', '软依赖缺失不应导致装载失败')
+  assert.deepEqual(outcomes[0]!.degraded, ['bio-cad'], '必须如实报告降级')
+
+  await host.stop()
+})
+
+test('软依赖：recommends 满足时不报降级，且被推荐者先装载', async () => {
+  const host = makeHost()
+  await host.start()
+
+  const outcomes = await host.load([
+    { id: 'struct-model', entry: FIXTURE, recommends: ['bio-cad'] },
+    { id: 'bio-cad', entry: FIXTURE_B },
+  ])
+
+  const byId = Object.fromEntries(outcomes.map((o) => [o.id, o]))
+  assert.equal(byId['bio-cad']!.status, 'loaded')
+  assert.equal(byId['struct-model']!.status, 'loaded')
+  assert.equal(byId['struct-model']!.degraded, undefined, '依赖已满足，不应报降级')
+
+  await host.stop()
+})
+
+test('软依赖：硬依赖缺失仍然失败（与 recommends 语义区分）', async () => {
+  const host = makeHost()
+  await host.start()
+
+  const outcomes = await host.load([
+    { id: 'struct-model', entry: FIXTURE, requires: ['bio-cad'] },
+  ])
+
+  assert.equal(outcomes[0]!.status, 'failed')
+  assert.match(outcomes[0]!.reason ?? '', /不在清单中/)
+
+  await host.stop()
+})
+
+test('清单校验：recommends 非字符串数组时被拒绝', () => {
+  const result = validateManifest({ id: 'x', entry: 'y', recommends: [1] })
+  assert.equal(result.ok, false)
+  if (!result.ok) assert.match(result.reason, /recommends 必须是字符串数组/)
 })

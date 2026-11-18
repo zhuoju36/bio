@@ -71,6 +71,7 @@ bio/
 │   ├── ui-layer.md               ← UI 层（L5）设计
 │   ├── ui-shared-components.md   ← UI 共享部分与基础插件
 │   ├── dwg-integration.md        ← DWG/DXF 集成调研与方案
+│   ├── cad-base-plugin.md        ← CAD 编辑作为基础插件
 │   ├── struct-plugins.md         ← 结构专业插件规划
 │   ├── struct-model-layers.md    ← 工程模型 vs 分析模型
 │   └── adr/                     ← 架构决策记录
@@ -95,7 +96,7 @@ bio/
 
 ## 核心设计决策
 
-十条已接受的 ADR，附完整论证：
+十一条已接受的 ADR，附完整论证：
 
 | ADR | 决策 | 一句话理由 |
 |---|---|---|
@@ -109,6 +110,7 @@ bio/
 | [0008](docs/adr/0008-ui-layer.md) | UI 独立成 L5 层，与渲染分离 | 核心要能无头运行；渲染是可替换的；UI 撤销是"当前活动专业"的 |
 | [0009](docs/adr/0009-ui-shared-components.md) | L5 内部分三层：机制/共享组件/专业内容 | 共享性由**依赖**决定，不由专业决定；共享组件做基础插件而非库 |
 | [0010](docs/adr/0010-dwg-as-exchange-layer.md) | DWG/DXF 是 2D 图纸交换层，与 IFC 同级 | 交换格式归 L1x、专业语义归 L2；不采用第三方文档模型当真相 |
+| [0011](docs/adr/0011-cad-editing-as-base-profession.md) | CAD 编辑是「基础专业」，L2 分两类 | 它有持久文档 + 编辑运行时，不是无状态能力；工程专业可软依赖它 |
 
 ## 设计原则
 

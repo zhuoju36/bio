@@ -56,8 +56,22 @@ export interface PluginManifest {
    * `provides` 是**服务槽位**（面向机器），供别的插件与 UI 发现并取用。
    */
   readonly provides?: readonly string[]
-  /** 依赖的其他插件 id。 */
+  /**
+   * **硬依赖**：缺失则装载失败。
+   *
+   * 用于"没有它我就没有意义"的情形。
+   */
   readonly requires?: readonly string[]
+  /**
+   * **软依赖**：缺失则降级装载，并在结果中记录说明。
+   *
+   * 用于"有它更强、没它也能跑"的情形——例如工程专业插件
+   * "装了 CAD 就能从图纸提取构件，没装也能手工建模"。
+   *
+   * 硬依赖会强迫所有专业都装 CAD，破坏"各专业可独立开发"；
+   * 软依赖让这条边界保持可选。
+   */
+  readonly recommends?: readonly string[]
   /** 传给插件的配置。 */
   readonly config?: Readonly<Record<string, unknown>>
   /** 是否禁用。 */
@@ -74,6 +88,7 @@ export interface LoadedPlugin {
   /** 提供的服务槽位名。 */
   readonly provides: readonly string[]
   readonly requires: readonly string[]
+  readonly recommends: readonly string[]
 }
 
 /** 插件注册表。 */

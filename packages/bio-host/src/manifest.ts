@@ -15,6 +15,13 @@ export interface PluginLoadOutcome {
   /** 未加载或失败的原因。成功时为 `undefined`。 */
   readonly reason?: string
   readonly trustLevel: TrustLevel
+  /**
+   * 降级说明：`recommends` 中未能满足的依赖。
+   *
+   * 插件仍然装载成功，但功能是裁剪的。**必须如实报告**——
+   * 静默降级会让用户以为"提取图纸构件"这个功能坏了。
+   */
+  readonly degraded?: readonly string[]
 }
 
 /** 清单校验结果。 */
@@ -65,6 +72,14 @@ export function validateManifest(input: unknown): ManifestValidation {
     return { ok: false, reason: `插件 ${id} 的 requires 必须是字符串数组` }
   }
 
+  const recommends = input['recommends']
+  if (
+    recommends !== undefined &&
+    (!Array.isArray(recommends) || recommends.some((r) => typeof r !== 'string'))
+  ) {
+    return { ok: false, reason: `插件 ${id} 的 recommends 必须是字符串数组` }
+  }
+
   const capabilities = input['capabilities']
   if (
     capabilities !== undefined &&
@@ -95,6 +110,7 @@ export function validateManifest(input: unknown): ManifestValidation {
     ...(capabilities !== undefined ? { capabilities: capabilities as string[] } : {}),
     ...(provides !== undefined ? { provides: provides as string[] } : {}),
     ...(requires !== undefined ? { requires: requires as string[] } : {}),
+    ...(recommends !== undefined ? { recommends: recommends as string[] } : {}),
     ...(config !== undefined ? { config: config as Record<string, unknown> } : {}),
     ...(input['disabled'] === true ? { disabled: true } : {}),
   }
@@ -135,6 +151,13 @@ export function orderManifests(manifests: readonly PluginManifest[]): {
       if (!target) {
         return `插件 ${manifest.id} 依赖的 ${dependency} 不在清单中`
       }
+      const error = visit(target, [...trail, manifest.id])
+      if (error) return error
+    }
+    // 软依赖：存在时也参与排序（保证被推荐者先就绪），缺失不报错
+    for (const recommended of manifest.recommends ?? []) {
+      const target = byId.get(recommended)
+      if (!target) continue
       const error = visit(target, [...trail, manifest.id])
       if (error) return error
     }
@@ -218,6 +241,7 @@ export async function loadPlugins(
     return outcomes
   }
 
+  const loadedIds = new Set<string>()
   for (const manifest of ordered) {
     const trustLevel = manifest.trustLevel ?? 'community'
 
@@ -236,6 +260,10 @@ export async function loadPlugins(
       continue
     }
 
+    const degraded = (manifest.recommends ?? []).filter(
+      (id) => !loadedIds.has(id),
+    )
+
     try {
       const specifier = resolvePluginEntry(manifest.entry, host.pluginRoot)
       const module = (await import(specifier)) as Record<string, unknown>
@@ -252,9 +280,16 @@ export async function loadPlugins(
         capabilities: manifest.capabilities ?? [],
         provides: manifest.provides ?? [],
         requires: manifest.requires ?? [],
+        recommends: manifest.recommends ?? [],
       })
 
-      outcomes.push({ id: manifest.id, status: 'loaded', trustLevel })
+      loadedIds.add(manifest.id)
+      outcomes.push({
+        id: manifest.id,
+        status: 'loaded',
+        trustLevel,
+        ...(degraded.length > 0 ? { degraded } : {}),
+      })
     } catch (error) {
       outcomes.push({
         id: manifest.id,
