@@ -15,6 +15,8 @@ import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
+import { extractMembers } from '@zhuoju36/bio-struct-from-draft'
+import { DEFAULT_RULES, StructModelStore } from '@zhuoju36/bio-struct-model'
 import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
 
 import { buildAnalysisModel, listWorkspaces } from './src/model.ts'
@@ -187,6 +189,48 @@ const server = createServer(async (request, response) => {
         // 未支持的图元类型必须把错误透出去，不能假装成功
         json(response, 422, { error: error instanceof Error ? error.message : String(error) })
       }
+      return
+    }
+
+    if (url.pathname === '/api/draft/extract' && request.method === 'POST') {
+      if (!draftService) {
+        json(response, 503, { error: 'draft-rs 的 wasm 产物不存在' })
+        return
+      }
+      const body = await readBody(request)
+      const payload = body ? (JSON.parse(body) as { name?: string }) : {}
+      const fixture = DRAFT_FIXTURES[(payload.name ?? 'plan') as keyof typeof DRAFT_FIXTURES]
+      if (!fixture) {
+        json(response, 404, { error: `未知图纸：${payload.name}` })
+        return
+      }
+      const started = Date.now()
+      const bytes = await readFile(join(HERE, '../../packages/bio-draft/test-fixtures', fixture.file))
+      const document = await draftService.open(bytes)
+
+      // 提取规则由**结构专业**决定，平台不知道"梁图层上的线是梁"
+      const result = extractMembers(document)
+      const store = new StructModelStore(
+        { name: `来自图纸：${fixture.title}`, members: [...result.members] },
+        {
+          ...DEFAULT_RULES,
+          materialProps: (material) => (material === 'C30' ? { E: 3.0e10 } : {}),
+        },
+      )
+      const derived = store.derive()
+
+      json(response, 200, {
+        documentEntities: document.entities().length,
+        members: result.members.length,
+        beams: result.members.filter((m) => m.kind === 'beam').length,
+        columns: result.members.filter((m) => m.kind === 'column').length,
+        skipped: result.skipped.length,
+        skippedSample: result.skipped.slice(0, 5),
+        nodes: derived.model.nodes.length,
+        elements: derived.model.elements.length,
+        levels: [...new Set(derived.model.nodes.map((n) => n.coords[2]))].sort((a, b) => a - b),
+        elapsedMs: Date.now() - started,
+      })
       return
     }
 

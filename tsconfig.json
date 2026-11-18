@@ -27,6 +27,9 @@
     },
     {
       "path": "packages/bio-draft"
+    },
+    {
+      "path": "packages/bio-struct-from-draft"
     }
   ]
 }

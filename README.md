@@ -84,7 +84,8 @@ bio/
 │   ├── bio-host/                  ← @zhuoju36/bio-host：Cordis 适配层 + 清单装载
 │   ├── bio-sdk/                   ← @zhuoju36/bio-sdk：插件唯一需要依赖的包
 │   ├── bio-ui/                    ← @zhuoju36/bio-ui：UI 外壳（左栏/槽位/设置）
-│   └── bio-draft/                 ← @zhuoju36/bio-draft：图纸契约（L2 基础专业）
+│   ├── bio-draft/                 ← @zhuoju36/bio-draft：图纸契约（L2 基础专业）
+│   └── bio-struct-from-draft/     ← 结构专业：从图纸提取构件
 │   ├── bio-struct-analysis/       ← IR 契约 + 单元类型注册表 + 求解器契约
 │   ├── bio-struct-model/          ← 结构工程模型 + 派生规则 + 依赖图 + 撤销
 │   └── bio-struct-solver-femrs/   ← femrs 求解器适配

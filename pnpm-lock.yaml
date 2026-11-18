@@ -29,6 +29,9 @@ importers:
       '@zhuoju36/bio-sdk':
         specifier: workspace:*
         version: link:../../packages/bio-sdk
+      '@zhuoju36/bio-struct-from-draft':
+        specifier: workspace:*
+        version: link:../../packages/bio-struct-from-draft
       '@zhuoju36/bio-struct-model':
         specifier: workspace:*
         version: link:../../packages/bio-struct-model
@@ -82,6 +85,15 @@ importers:
       '@zhuoju36/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+
+  packages/bio-struct-from-draft:
+    dependencies:
+      '@zhuoju36/bio-draft':
+        specifier: workspace:*
+        version: link:../bio-draft
+      '@zhuoju36/bio-struct-model':
+        specifier: workspace:*
+        version: link:../bio-struct-model
 
   packages/bio-struct-model:
     dependencies:

@@ -64,6 +64,7 @@ export const draftViewportPanel = {
     const redoButton = toolButton('重做', '重做（Ctrl+Shift+Z）')
     const fitButton = toolButton('适应窗口', '缩放到全图')
     const exportButton = toolButton('导出 DXF', '把当前图元存回 DXF（经服务端）')
+    const extractButton = toolButton('提取构件', '结构专业：从图纸提取梁柱（规则归专业）')
     const rule = () => {
       const line = document.createElement('span')
       line.style.cssText = 'width:1px;height:16px;background:#26313d'
@@ -442,6 +443,27 @@ export const draftViewportPanel = {
     fitButton.addEventListener('click', () => {
       fit()
       draw()
+    })
+
+    extractButton.addEventListener('click', async () => {
+      extractButton.disabled = true
+      try {
+        const response = await fetch('/api/draft/extract', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name: 'plan' }),
+        })
+        const payload = await response.json()
+        if (!response.ok) throw new Error(payload.error ?? '提取失败')
+        status.textContent =
+          `已提取 ${payload.members} 个构件（梁 ${payload.beams} / 柱 ${payload.columns}）` +
+          ` → 派生 ${payload.nodes} 结点 / ${payload.elements} 单元 · ${payload.elapsedMs} ms`
+        window.dispatchEvent(new CustomEvent('bio:draft-extracted', { detail: payload }))
+      } catch (error) {
+        status.textContent = `提取失败：${error.message}`
+      } finally {
+        extractButton.disabled = false
+      }
     })
 
     exportButton.addEventListener('click', async () => {

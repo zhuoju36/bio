@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { createDraftService, createMemoryBackend } from '@zhuoju36/bio-draft'
+import type { DraftEntity } from '@zhuoju36/bio-draft'
+
+import { DEFAULT_EXTRACTION_RULES, extractMembers } from './extract.ts'
+
+/** 一张小型结构平面图：两根梁、两根柱、若干非构件图元。 */
+const ENTITIES: DraftEntity[] = [
+  { kind: 'line', rawType: 'LINE', layer: '梁', points: [0, 0, 6, 0] },
+  { kind: 'line', rawType: 'LINE', layer: '梁', points: [6, 0, 6, 4] },
+  { kind: 'circle', rawType: 'CIRCLE', layer: '柱', points: [0, 0, 0.2] },
+  { kind: 'circle', rawType: 'CIRCLE', layer: '柱', points: [6, 4, 0.2] },
+  { kind: 'line', rawType: 'LINE', layer: '轴网', points: [-1, 0, 7, 0] },
+  { kind: 'text', rawType: 'TEXT', layer: '标注', points: [3, 2], text: 'KL1' },
+]
+
+async function document() {
+  return createDraftService(createMemoryBackend({ entities: ENTITIES })).open(new Uint8Array([1]))
+}
+
+test('提取：梁图层上的线 → 梁构件，且抬到指定标高', async () => {
+  const { members } = extractMembers(await document())
+  const beams = members.filter((m) => m.kind === 'beam')
+
+  assert.equal(beams.length, 2)
+  assert.deepEqual(beams[0]!.points, [
+    [0, 0, 4],
+    [6, 0, 4],
+  ])
+  assert.equal(beams[0]!.section, DEFAULT_EXTRACTION_RULES.beams.section)
+})
+
+test('提取：柱图层的圆 → 从柱底到柱顶的竖向构件', async () => {
+  const { members } = extractMembers(await document())
+  const columns = members.filter((m) => m.kind === 'column')
+
+  assert.equal(columns.length, 2)
+  assert.deepEqual(columns[0]!.points, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+})
+
+test('提取：非构件图层与图元如实计入 skipped，附原因', async () => {
+  const { skipped, used } = extractMembers(await document())
+
+  assert.equal(used, 4, '两根梁 + 两根柱')
+  assert.equal(skipped.length, 2)
+  assert.ok(
+    skipped.every((entry) => entry.reason.length > 0),
+    '每条跳过都要有原因',
+  )
+  assert.ok(
+    skipped.some((entry) => entry.layer === '轴网'),
+    '轴网上的线应被跳过',
+  )
+  assert.ok(
+    skipped.some((entry) => entry.layer === '标注'),
+    '标注文字应被跳过',
+  )
+})
+
+test('提取：梁图层上的非线图元无法提取，如实报告', async () => {
+  const doc = await createDraftService(
+    createMemoryBackend({
+      entities: [{ kind: 'circle', rawType: 'CIRCLE', layer: '梁', points: [1, 1, 0.5] }],
+    }),
+  ).open(new Uint8Array([1]))
+
+  const result = extractMembers(doc)
+  assert.equal(result.members.length, 0)
+  assert.equal(result.skipped.length, 1)
+  assert.match(result.skipped[0]!.reason, /不是线或多段线/)
+})
+
+test('提取：零长度的线不构成构件', async () => {
+  const doc = await createDraftService(
+    createMemoryBackend({
+      entities: [{ kind: 'line', rawType: 'LINE', layer: '梁', points: [1, 1, 1, 1] }],
+    }),
+  ).open(new Uint8Array([1]))
+
+  const result = extractMembers(doc)
+  assert.equal(result.members.length, 0)
+  assert.match(result.skipped[0]!.reason, /零长度/)
+})
+
+test('提取：规则可替换（专业自己决定图层与截面）', async () => {
+  const doc = await document()
+  const result = extractMembers(doc, {
+    beams: { layer: '轴网', z: 3, section: '250x500', material: 'C35' },
+    columns: { layer: '柱', baseZ: -1, height: 5, section: '500x500', material: 'C40' },
+  })
+
+  const beams = result.members.filter((m) => m.kind === 'beam')
+  assert.equal(beams.length, 1, '轴网图层上只有一条线')
+  assert.equal(beams[0]!.section, '250x500')
+  assert.equal(beams[0]!.points[0]![2], 3)
+
+  const column = result.members.find((m) => m.kind === 'column')
+  assert.deepEqual(column!.points, [
+    [0, 0, -1],
+    [0, 0, 4],
+  ])
+})
+
+test('提取：构件 id 唯一且递增', async () => {
+  const { members } = extractMembers(await document())
+  const ids = members.map((m) => m.id)
+  assert.equal(new Set(ids).size, ids.length, 'id 不得重复')
+  assert.deepEqual(ids, [...ids].sort((a, b) => a - b), 'id 应递增')
+})

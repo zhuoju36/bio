@@ -9,6 +9,7 @@
     "@zhuoju36/bio-core": "workspace:*",
     "@zhuoju36/bio-draft": "workspace:*",
     "@zhuoju36/bio-sdk": "workspace:*",
+    "@zhuoju36/bio-struct-from-draft": "workspace:*",
     "@zhuoju36/bio-struct-model": "workspace:*",
     "@zhuoju36/bio-struct-solver-femrs": "workspace:*",
     "three": "^0.187.0"
