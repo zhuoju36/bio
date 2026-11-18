@@ -14,3 +14,4 @@
 | [0005](0005-platform-facade-and-manifest.md) | 平台门面服务与平台自有的插件清单层 | 已接受 | 2026-11-18 |
 | [0006](0006-vertical-recompute-horizontal-reconciliation.md) | 纵向重算，横向核对——跨专业没有依赖 | 已接受 | 2026-11-18 |
 | [0007](0007-engineering-model-vs-analysis-model.md) | 工程模型与分析模型分层，轴网归共享基础服务 | 已接受 | 2026-11-18 |
+| [0008](0008-ui-layer.md) | UI 独立成 L5 层，与渲染分离 | 已接受 | 2026-11-18 |
