@@ -33,7 +33,7 @@
 
 ## 2. 契约包（不是插件）
 
-### `@building-one-struct/analysis` —— 分析模型 IR
+### `@building-one/struct-analysis` —— 分析模型 IR
 
 **这是整个结构域最重要的一个契约。** 没有它，模型插件与求解器插件会互相绑死：
 换个求解器就要改模型，或每个求解器配一个模型。
@@ -174,7 +174,7 @@ interface AnalysisModel {
 
 | 阶段 | 内容 | 可见成果 |
 |---|---|---|
-| **P2-b** | `struct/analysis` 契约包（IR + 单元类型注册表） | 契约冻结 |
+| **P2-b** | `struct/analysis` 契约包（IR + 单元类型注册表） | ✅ 已落地：`@building-one/struct-analysis` |
 | **P2-c** | `struct-model` 最小实现（结点/单元/约束/荷载工况，依赖图 + 撤销） | 能建模、能撤销 |
 | **P2-d** | `struct-solver-femrs`（worker 隔离 + provenance） | **能算**：悬臂/门式刚架 |
 | **P3** | `struct-ifc`（IDS + 投影器 + CI 校验） | 能导出 IFC |
@@ -191,8 +191,8 @@ interface AnalysisModel {
 
 | # | 问题 | 影响 |
 |---|---|---|
-| S1 | `struct/analysis` 契约包用不用 TypeScript 类型 + JSON Schema 双份？ | 决定其它语言求解器插件怎么用 |
-| S2 | 单元类型注册表放契约包还是放模型插件？ | 影响第三方求解器插件的依赖 |
+| S1 | 契约包要不要 TypeScript + JSON Schema 双份？ | **已决**：先只给 TS 类型 + 运行时校验器（校验器本身即可执行规格，且能校验引用完整性）；出现非 TS 消费者时再生成 |
+| S2 | 单元类型注册表放契约包还是放模型插件？ | **已决**：放契约包——模型与求解器都要用它 |
 | S3 | `ctx.solver` 的 provenance 字段清单 | 需与 femrs 的 provenance 思路对齐 |
 | S4 | 平台依赖 femrs 的方式：`file:` 路径还是先发 npm？ | P2-d 的工程细节 |
 | S5 | femrs 的批量接口（`setNodes`/`setElements`）何时补 | 决定大模型可行性 |

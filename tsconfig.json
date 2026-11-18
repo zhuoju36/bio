@@ -1,9 +1,20 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/core" },
-    { "path": "packages/host" },
-    { "path": "packages/sdk" },
-    { "path": "examples/hello-plugin" }
+    {
+      "path": "packages/core"
+    },
+    {
+      "path": "packages/host"
+    },
+    {
+      "path": "packages/sdk"
+    },
+    {
+      "path": "examples/hello-plugin"
+    },
+    {
+      "path": "packages/struct-analysis"
+    }
   ]
 }

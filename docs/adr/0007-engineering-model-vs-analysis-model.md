@@ -117,7 +117,7 @@ FEM 里可能是 1 个共享 node，也可能是多个 node + 刚性链；
 | # | 事项 | 状态 |
 |---|---|---|
 | F1 | 空间索引 `SpatialKind` 新增 `grid`（轴线） | ✅ 已实现 |
-| F2 | `struct/analysis` 契约包：IR + 单元类型注册表，**不得出现**梁/墙/柱/轴网/层 | P2-b |
+| F2 | `struct/analysis` 契约包：IR + 单元类型注册表，**不得出现**梁/墙/柱/轴网/层 | ✅ 已落地：`@building-one/struct-analysis` |
 | F3 | 派生规则可配置化 + 规则指纹进 provenance | P2-c |
 | F4 | 命名规范落地（`joint` vs `node`、`member` vs `element`） | 随 F2 |
 
