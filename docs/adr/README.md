@@ -18,3 +18,4 @@
 | [0009](0009-ui-shared-components.md) | L5 内部分三层——机制、共享组件、专业内容 | 已接受 | 2026-11-18 |
 | [0010](0010-dwg-as-exchange-layer.md) | DWG/DXF 作为 2D 图纸交换层，与 IFC 同级 | 已接受 | 2026-11-18 |
 | [0011](0011-cad-editing-as-base-profession.md) | CAD 编辑是「基础专业」，L2 分两类 | 已接受 | 2026-11-18 |
+| [0012](0012-discipline-profiles.md) | 专业 profile —— 装配层的命名组合 | 已接受 | 2026-11-18 |

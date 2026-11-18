@@ -11,7 +11,7 @@ import { SpatialIndexImpl } from './spatial.ts'
 import type { SpatialNode } from './spatial.ts'
 import { CoordinationServiceImpl, makeIssueId } from './coordination.ts'
 import type { Checker, Contributor, Issue } from './coordination.ts'
-import { ProfileRegistryImpl } from './profile.ts'
+import { IfcIfcProfileRegistryImpl } from './ifc-profile.ts'
 import type { DisciplineModel, ElementQuery, ElementRecord } from './model.ts'
 
 const GUID_A = encodeIfcGuid('00000000-0000-4000-8000-000000000001')
@@ -154,7 +154,7 @@ test('协调服务：重复运行保持已确认状态，消失的问题标记�
 })
 
 test('profile 注册表：未注册校验器时给出明确失败原因', () => {
-  const registry = new ProfileRegistryImpl()
+  const registry = new IfcIfcProfileRegistryImpl()
   const handle = registry.register({
     id: 'struct',
     discipline: 'struct',

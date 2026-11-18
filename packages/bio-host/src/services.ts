@@ -1,12 +1,12 @@
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 
-import { CoordinationServiceImpl, PluginRegistryImpl, ProfileRegistryImpl, SpatialIndexImpl } from '@zhuoju36/bio-core'
+import { CoordinationServiceImpl, PluginRegistryImpl, IfcIfcProfileRegistryImpl, SpatialIndexImpl } from '@zhuoju36/bio-core'
 import type {
   CoordinationService,
   MutableSpatialIndex,
   PluginRegistry,
-  ProfileRegistry,
+  IfcProfileRegistry,
   SpatialNode,
 } from '@zhuoju36/bio-core'
 
@@ -55,7 +55,7 @@ export class BioService extends Service {
   /** 协调服务。 */
   readonly coordination: CoordinationService
   /** IFC profile 注册表。 */
-  readonly profiles: ProfileRegistry
+  readonly profiles: IfcProfileRegistry
   /** 已加载插件注册表。 */
   readonly plugins: PluginRegistry
 
@@ -65,7 +65,7 @@ export class BioService extends Service {
     this.capabilities = options.capabilities ?? PLATFORM_CAPABILITIES
     this.spatial = new SpatialIndexImpl(options.spatial ?? [])
     this.coordination = new CoordinationServiceImpl()
-    this.profiles = new ProfileRegistryImpl()
+    this.profiles = new IfcIfcProfileRegistryImpl()
     this.plugins = new PluginRegistryImpl()
   }
 }
