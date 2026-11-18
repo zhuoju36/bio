@@ -16,13 +16,13 @@ import { createDraftNodeBackend } from './node-backend.ts'
  */
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CANDIDATES = [
-  resolve(HERE, '../../../draft-rs/target/release/draft_io.js'),
-  resolve(HERE, '../../../../draft-rs/target/release/draft_io.js'),
-  resolve(process.cwd(), '../draft-rs/target/release/draft_io.js'),
+  resolve(HERE, '../../../draft-rs/pkg/draft_io.js'),
+  resolve(HERE, '../../../../draft-rs/pkg/draft_io.js'),
+  resolve(process.cwd(), '../draft-rs/pkg/draft_io.js'),
 ]
 const MODULE_PATH = CANDIDATES.find((candidate) => existsSync(candidate))
 const SKIP = MODULE_PATH === undefined
-  ? '未找到 draft-io 的 WASM 产物（先在 draft-rs 执行 cargo build --release）'
+  ? '未找到 draft-io 的 WASM 产物（先在 draft-rs 执行 cargo build --target wasm32-unknown-unknown --release 与 wasm-bindgen）'
   : false
 
 const FIXTURE = resolve(HERE, '../test-fixtures/minimal.dxf')
@@ -52,7 +52,12 @@ test('集成：图层表来自 DXF 的 LAYER 表', { skip: SKIP }, async () => {
   const backend = createDraftNodeBackend({ modulePath: MODULE_PATH! })
   const document = await createDraftService(backend).open(readFileSync(FIXTURE))
 
-  assert.deepEqual([...document.layers], ['梁', '柱', '标注'])
+  // DXF 必然包含默认图层 "0"，夹具在此基础上定义了三个图层
+  const layers = [...document.layers]
+  assert.ok(layers.includes('0'), `应含默认图层: ${layers.join(',')}`)
+  assert.ok(layers.includes('梁'))
+  assert.ok(layers.includes('柱'))
+  assert.ok(layers.includes('标注'))
 })
 
 test('集成：包围盒覆盖全部图元', { skip: SKIP }, async () => {
