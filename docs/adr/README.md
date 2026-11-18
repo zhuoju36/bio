@@ -13,3 +13,4 @@
 | [0004](0004-license-constraints.md) | 依赖许可证红线——禁用 xeokit | 已接受 | 2026-11-18 |
 | [0005](0005-platform-facade-and-manifest.md) | 平台门面服务与平台自有的插件清单层 | 已接受 | 2026-11-18 |
 | [0006](0006-vertical-recompute-horizontal-reconciliation.md) | 纵向重算，横向核对——跨专业没有依赖 | 已接受 | 2026-11-18 |
+| [0007](0007-engineering-model-vs-analysis-model.md) | 工程模型与分析模型分层，轴网归共享基础服务 | 已接受 | 2026-11-18 |

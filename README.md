@@ -81,7 +81,7 @@ building-one/
 
 ## 核心设计决策
 
-六条已接受的 ADR，附完整论证：
+七条已接受的 ADR，附完整论证：
 
 | ADR | 决策 | 一句话理由 |
 |---|---|---|
@@ -91,6 +91,7 @@ building-one/
 | [0004](docs/adr/0004-license-constraints.md) | 禁用 xeokit（AGPL-3.0） | 核心一旦 AGPL，用户的闭源专业插件就无处可去 |
 | [0005](docs/adr/0005-platform-facade-and-manifest.md) | 单一门面 `ctx.buildingOne` + 平台自有清单层 | 平铺通用名槽位会让撞名风险由全体插件承担；清单要承载 `sdkRange`/`trustLevel` |
 | [0006](docs/adr/0006-vertical-recompute-horizontal-reconciliation.md) | 纵向重算，横向核对 | 跨专业没有依赖边，横向只做矛盾核对——协调层因此无状态、无失效逻辑 |
+| [0007](docs/adr/0007-engineering-model-vs-analysis-model.md) | 工程模型与分析模型分层 | 梁≠frame 单元、节点≠node、轴线无 FEM 对应物；换求解器只重新派生 IR |
 
 ## 设计原则
 

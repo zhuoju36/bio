@@ -5,9 +5,23 @@ import type { BBox } from './model.ts'
  * 空间节点的种类。
  *
  * 对应 IFC 的空间层级（`IfcProject` → `IfcSite` → `IfcBuilding` →
- * `IfcBuildingStorey` → `IfcSpace`），但平台**只保留定位所需的信息**。
+ * `IfcBuildingStorey` → `IfcSpace`），并额外包含**轴网**。
+ *
+ * `grid` 是一个轴线（一条定位轴），名字是轴号（如 `①`、`A`），
+ * 包围盒是轴线的延伸范围。
+ *
+ * 轴网属于**共享基础服务**而非某个专业：建筑与结构用同一套轴网定位，
+ * 共享的是"这套轴网是同一套"这一身份，不是任何专业语义。
  */
-export type SpatialKind = 'project' | 'site' | 'building' | 'storey' | 'space' | 'zone'
+export type SpatialKind =
+  | 'project'
+  | 'site'
+  | 'building'
+  | 'storey'
+  | 'space'
+  | 'zone'
+  /** 轴线。 */
+  | 'grid'
 
 /**
  * 空间索引中的一个节点。

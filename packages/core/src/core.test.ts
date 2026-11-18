@@ -174,3 +174,19 @@ test('profile 注册表：未注册校验器时给出明确失败原因', () => 
   assert.equal(registry.list().length, 0)
   assert.equal(registry.validate(new Uint8Array(), 'struct').errors[0], '未注册的 profile: struct')
 })
+
+test('空间索引支持轴网（跨专业共享的定位轴）', () => {
+  const nodes: SpatialNode[] = [
+    { guid: GUID_A, kind: 'building', name: '1#楼', children: [GUID_STOREY, GUID_ROOM] },
+    { guid: GUID_STOREY, kind: 'storey', name: 'S-3', parent: GUID_A, children: [] },
+    { guid: GUID_ROOM, kind: 'space', name: 'ROOM-101', parent: GUID_A, children: [] },
+    { guid: GUID_C, kind: 'grid', name: '①', parent: GUID_A, children: [] },
+  ]
+  const index = new SpatialIndexImpl(nodes)
+
+  const axis = index.byPath('1#楼/①')
+  assert.equal(axis?.guid, GUID_C)
+  assert.equal(axis?.kind, 'grid')
+  // 轴网是建筑的孩子，因此建筑的后代里应包含它
+  assert.ok(index.descendants(GUID_A).some((n) => n.kind === 'grid'))
+})

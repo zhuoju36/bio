@@ -123,6 +123,7 @@ interface SpatialNode {
 | `IfcBuildingStorey` | `storey` |
 | `IfcSpace` | `space` |
 | `IfcZone` | `zone` |
+| `IfcGridAxis` | `grid`（轴线） |
 
 导出到 IFC 时，这套层级**恰好就是** IFC 的空间层级，因此**不需要额外的转换**——
 只要 guid 保持不变，导出的 IFC 天然携带同样的空间结构。
