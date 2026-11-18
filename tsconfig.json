@@ -24,6 +24,9 @@
     },
     {
       "path": "packages/bio-ui"
+    },
+    {
+      "path": "packages/bio-draft"
     }
   ]
 }

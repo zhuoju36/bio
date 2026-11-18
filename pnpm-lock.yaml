@@ -41,6 +41,8 @@ importers:
 
   packages/bio-core: {}
 
+  packages/bio-draft: {}
+
   packages/bio-host:
     dependencies:
       '@cordisjs/plugin-loader':
