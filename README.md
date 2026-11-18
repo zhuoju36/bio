@@ -81,6 +81,7 @@ bio/
 │   ├── bio-core/                  ← @zhuoju36/bio-core：纯契约，零运行时依赖
 │   ├── bio-host/                  ← @zhuoju36/bio-host：Cordis 适配层 + 清单装载
 │   ├── bio-sdk/                   ← @zhuoju36/bio-sdk：插件唯一需要依赖的包
+│   ├── bio-ui/                    ← @zhuoju36/bio-ui：UI 外壳（左栏/槽位/设置）
 │   ├── bio-struct-analysis/       ← IR 契约 + 单元类型注册表 + 求解器契约
 │   ├── bio-struct-model/          ← 结构工程模型 + 派生规则 + 依赖图 + 撤销
 │   └── bio-struct-solver-femrs/   ← femrs 求解器适配

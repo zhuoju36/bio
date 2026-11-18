@@ -1,13 +1,11 @@
 /**
- * 最小可交互 UI 的后端（P3.5）。
+ * 最小可交互 UI 的后端。
  *
- * 一个 Node HTTP 服务，两件事：
- *  1. 静态文件：页面 + three.js（从 node_modules 直接取，不依赖 CDN）；
- *  2. 计算 API：`/api/state` 给几何，`/api/solve` 跑真实求解链路
- *     （结构工程模型 → 派生 → femrs WASM → 带溯源的结果）。
- *
- * 前端只负责画和点，**一切数值来自这里**——没有在浏览器里重算，
- * 也没有硬编码的假数据。
+ * 一个 Node HTTP 服务，三件事：
+ *  1. 静态文件：页面、UI 外壳、three.js（都从本地依赖取，不依赖 CDN）；
+ *  2. 计算 API：工作区列表、几何、求解——一切数值来自真实链路
+ *     （工程模型 → 派生 → femrs WASM → 带溯源的结果）；
+ *  3. 前端只负责画和点，不做任何结构计算。
  */
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -18,40 +16,44 @@ import { fileURLToPath } from 'node:url'
 
 import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
 
-import { DEMO_CASE_NAMES, buildAnalysisModel } from './src/model.ts'
+import { buildAnalysisModel, listWorkspaces } from './src/model.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PUBLIC = join(HERE, 'public')
-/**
- * 定位 three 的文件目录。
- *
- * 通过 `require.resolve` 找，而不是写死 `<repo>/node_modules/three`——
- * pnpm 把依赖放在 `.pnpm` 里再符号链接，写死的路径会失效。
- */
+const PORT = Number(process.env['PORT'] ?? 5199)
 const require = createRequire(import.meta.url)
-// three 的 exports 不暴露 `./package.json`，所以从入口文件反推包根：
-// require.resolve('three') → <pkg>/build/three.cjs，上两级即包根
+
+// three 的 exports 不暴露 ./package.json，从入口文件反推包根
 const THREE_ROOT = dirname(dirname(require.resolve('three')))
 const THREE_BUILD = join(THREE_ROOT, 'build')
 const THREE_JSM = join(THREE_ROOT, 'examples/jsm')
 
-if (!existsSync(join(THREE_BUILD, 'three.module.js'))) {
-  console.error(`找不到 three 的浏览器构建产物：${THREE_BUILD}`)
-  process.exit(1)
-}
-const PORT = Number(process.env['PORT'] ?? 5199)
+/** UI 外壳：直接取工作区里构建好的产物，演示"外壳是独立机制包"。 */
+const BIO_UI_DIST = join(HERE, '../../packages/bio-ui/dist')
 
-/** femrs WASM 产物：构建物，不入库，因此按多个候选路径探测。 */
+/** femrs WASM 产物：构建物，不入库，按多个候选路径探测。 */
 const FEMRS_CANDIDATES = [
   resolve(HERE, '../../../femrs/crates/fem-wasm/pkg/femrs.js'),
   resolve(HERE, '../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
   resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
 ]
 
+for (const [label, path] of [
+  ['three 的浏览器构建', join(THREE_BUILD, 'three.module.js')],
+  ['UI 外壳构建产物', join(BIO_UI_DIST, 'index.js')],
+] as const) {
+  if (!existsSync(path)) {
+    console.error(`找不到${label}：${path}\n请先在仓库根目录执行 pnpm run build`)
+    process.exit(1)
+  }
+}
+
 const femrsPath = process.env['FEMRS_MODULE'] ?? FEMRS_CANDIDATES.find((p) => existsSync(p))
 if (!femrsPath) {
   console.error('找不到 femrs WASM 产物。请先在其仓库执行：')
-  console.error('  wasm-pack build crates/fem-wasm --target nodejs --release')
+  console.error('  cargo build -p fem-wasm --target wasm32-unknown-unknown --release')
+  console.error('  wasm-bindgen --target nodejs --out-dir crates/fem-wasm/pkg --out-name femrs \\')
+  console.error('    target/wasm32-unknown-unknown/release/fem_wasm.wasm')
   console.error('或用 FEMRS_MODULE 环境变量指定 femrs.js 的路径。')
   process.exit(1)
 }
@@ -69,21 +71,18 @@ const MIME: Record<string, string> = {
   '.wasm': 'application/wasm',
 }
 
-/** 读请求体。 */
 async function readBody(request: import('node:http').IncomingMessage): Promise<string> {
   const chunks: Buffer[] = []
   for await (const chunk of request) chunks.push(chunk as Buffer)
   return Buffer.concat(chunks).toString('utf8')
 }
 
-/** 响应 JSON。 */
 function json(response: import('node:http').ServerResponse, status: number, payload: unknown): void {
-  const body = JSON.stringify(payload)
   response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
   })
-  response.end(body)
+  response.end(JSON.stringify(payload))
 }
 
 const server = createServer(async (request, response) => {
@@ -91,11 +90,17 @@ const server = createServer(async (request, response) => {
 
   try {
     // ── API ──────────────────────────────────────────────────
+    if (url.pathname === '/api/workspaces') {
+      json(response, 200, { workspaces: listWorkspaces() })
+      return
+    }
+
     if (url.pathname === '/api/state') {
-      const { analysis, derived } = buildAnalysisModel()
-      const members = analysis.elements.map((element, index) => {
-        const member = derived.memberToElement
-        const memberId = [...member.entries()].find(([, e]) => e === element.id)?.[0] ?? index + 1
+      const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
+      const { analysis, derived, info } = buildAnalysisModel(workspaceId)
+      const members = analysis.elements.map((element) => {
+        const memberId =
+          [...derived.memberToElement.entries()].find(([, e]) => e === element.id)?.[0] ?? element.id
         const nodes = element.nodes.map((id) => analysis.nodes.find((n) => n.id === id)!)
         const props = element.props ?? {}
         return {
@@ -107,34 +112,37 @@ const server = createServer(async (request, response) => {
           from: nodes[0]!.coords,
           to: nodes[1]!.coords,
           nodeIds: element.nodes,
-          // 截面尺寸与方向：前端据此把构件画成有厚度的盒体，
-          // 这样"改截面"在视口里是看得见的
           b: props['b'] ?? 0,
           h: props['h'] ?? 0,
           bDir: props['bDir'] ?? [1, 0, 0],
         }
       })
       json(response, 200, {
-        frame: { name: '门式刚架' },
+        workspace: info,
         dofs: analysis.dofs,
         nodes: analysis.nodes,
         members,
         restraints: analysis.restraints,
-        loadCases: [...DEMO_CASE_NAMES],
+        loadCases: (analysis.loadCases ?? []).map((c) => c.name),
+        combinations: (analysis.combinations ?? []).map((c) => c.name),
       })
       return
     }
 
     if (url.pathname === '/api/solve' && request.method === 'POST') {
       const body = await readBody(request)
-      const overrides = body ? (JSON.parse(body) as { sections?: Record<string, string> }) : {}
-      const { analysis, derived } = buildAnalysisModel({ sections: overrides.sections })
+      const payload = body
+        ? (JSON.parse(body) as { workspace?: string; sections?: Record<string, string> })
+        : {}
+      const workspaceId = payload.workspace ?? 'portal-frame'
+      const { analysis, derived } = buildAnalysisModel(workspaceId, payload.sections ?? {})
 
       const started = Date.now()
       const result = await solver.solve(analysis)
       const elapsedMs = Date.now() - started
 
       json(response, 200, {
+        workspaceId,
         dofs: analysis.dofs,
         nodes: analysis.nodes,
         derivationFingerprint: derived.fingerprint,
@@ -150,28 +158,29 @@ const server = createServer(async (request, response) => {
     }
 
     // ── 静态文件 ─────────────────────────────────────────────
-    let filePath: string
-    if (url.pathname.startsWith('/vendor/jsm/')) {
-      const name = normalize(url.pathname.slice('/vendor/jsm/'.length))
-      if (name.includes('..')) {
-        response.writeHead(403).end('forbidden')
-        return
+    const resolveStatic = (pathname: string): string | null => {
+      const safe = (text: string): string | null => (text.includes('..') ? null : normalize(text))
+
+      if (pathname.startsWith('/vendor/jsm/')) {
+        const name = safe(pathname.slice('/vendor/jsm/'.length))
+        return name === null ? null : join(THREE_JSM, name)
       }
-      filePath = join(THREE_JSM, name)
-    } else if (url.pathname.startsWith('/vendor/')) {
-      const name = normalize(url.pathname.slice('/vendor/'.length))
-      if (name.includes('..')) {
-        response.writeHead(403).end('forbidden')
-        return
+      if (pathname.startsWith('/vendor/bio-ui/')) {
+        const name = safe(pathname.slice('/vendor/bio-ui/'.length))
+        return name === null ? null : join(BIO_UI_DIST, name)
       }
-      filePath = join(THREE_BUILD, name)
-    } else {
-      const name = url.pathname === '/' ? 'index.html' : normalize(url.pathname.slice(1))
-      if (name.includes('..')) {
-        response.writeHead(403).end('forbidden')
-        return
+      if (pathname.startsWith('/vendor/')) {
+        const name = safe(pathname.slice('/vendor/'.length))
+        return name === null ? null : join(THREE_BUILD, name)
       }
-      filePath = join(PUBLIC, name)
+      const name = safe(pathname === '/' ? 'index.html' : pathname.slice(1))
+      return name === null ? null : join(PUBLIC, name)
+    }
+
+    const filePath = resolveStatic(url.pathname)
+    if (!filePath) {
+      response.writeHead(403).end('forbidden')
+      return
     }
 
     const content = await readFile(filePath)

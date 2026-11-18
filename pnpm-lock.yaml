@@ -93,6 +93,8 @@ importers:
         specifier: workspace:*
         version: link:../bio-struct-model
 
+  packages/bio-ui: {}
+
 packages:
 
   '@babel/code-frame@7.29.7':

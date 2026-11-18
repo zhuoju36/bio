@@ -21,6 +21,9 @@
     },
     {
       "path": "packages/bio-struct-solver-femrs"
+    },
+    {
+      "path": "packages/bio-ui"
     }
   ]
 }

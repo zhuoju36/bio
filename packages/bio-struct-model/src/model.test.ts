@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { DEFAULT_RULES, deriveAnalysisModel, isSupportedByDefaultRules } from './derive.ts'
+import { DEFAULT_RULES, defaultSectionFrame, deriveAnalysisModel, isSupportedByDefaultRules } from './derive.ts'
 import { parseSection, projectPrincipalMoments, rectanglePrincipalMoments } from './section.ts'
 import type { DerivationRules } from './derive.ts'
 import { NODES, StructModelStore } from './store.ts'
@@ -23,6 +23,13 @@ function portalFrame(): StructModel {
       { id: 2, kind: 'column', section: '400x400', material: 'C30', props: { E: 3.0e10 }, points: [[6, 0, 0], [6, 4, 0]] },
       { id: 3, kind: 'beam', section: '300x600', material: 'C30', props: { E: 3.0e10 }, points: [[0, 4, 0], [6, 4, 0]] },
     ],
+  }
+}
+
+function assertVector(actual, expected, message) {
+  assert.equal(actual.length, expected.length, message)
+  for (let i = 0; i < expected.length; i++) {
+    assert.ok(Math.abs(actual[i] - expected[i]) < 1e-12, message ?? `第 ${i} 个分量不等`)
   }
 }
 
@@ -219,4 +226,37 @@ test('截面：记号解析失败时显式报错', () => {
   assert.throws(() => parseSection('400'), /无法解析截面记号/)
   assert.throws(() => parseSection('0x400'), /必须为正数/)
   assert.deepEqual(parseSection(' 300×600 '), { b: 0.3, h: 0.6 })
+})
+
+test('截面方向：水平梁的宽在水平面内、高沿 Z（Z-up 约定）', () => {
+  // 平台约定右手系、Z 轴向上。一根沿 X 的水平梁：
+  //   宽 b 应在水平的 Y 方向，高 h 应在竖直的 Z 方向。
+  // 若这条错了，深梁的强轴会被当成弱轴，挠度正好差 (h/b)³ 倍，且是静默错误。
+  const frame = defaultSectionFrame({
+    id: 1,
+    kind: 'beam',
+    points: [[0, 0, 4], [6, 0, 4]],
+  })
+  assertVector(frame.u, [0, 1, 0], '宽方向 = 全局 Y（水平横向）')
+  assertVector(frame.v, [0, 0, 1], '高方向 = 全局 Z（竖直）')
+})
+
+test('截面方向：竖向柱的截面在水平面内', () => {
+  const frame = defaultSectionFrame({
+    id: 1,
+    kind: 'column',
+    points: [[0, 0, 0], [0, 0, 4]],
+  })
+  assertVector(frame.u, [1, 0, 0])
+  assertVector(frame.v, [0, 1, 0])
+})
+
+test('截面方向：沿 Y 的水平梁，宽方向转到 -X', () => {
+  const frame = defaultSectionFrame({
+    id: 1,
+    kind: 'beam',
+    points: [[0, 0, 4], [0, 6, 4]],
+  })
+  assertVector(frame.u, [-1, 0, 0])
+  assertVector(frame.v, [0, 0, 1])
 })
