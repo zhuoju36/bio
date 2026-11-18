@@ -1,0 +1,17 @@
+{
+  "name": "@zhuoju36/bio-example-demo-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "最小可交互 UI（P3.5）：3D 视口 + 构件列表 + 选择态 + 求解结果",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@zhuoju36/bio-sdk": "*",
+    "@zhuoju36/bio-struct-model": "*",
+    "@zhuoju36/bio-struct-solver-femrs": "*",
+    "three": "^0.187.0"
+  },
+  "scripts": {
+    "start": "node server.ts"
+  }
+}

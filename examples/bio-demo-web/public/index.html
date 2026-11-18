@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>bio · 门式刚架算例</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/vendor/three.module.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app">
+      <aside id="left">
+        <header>
+          <h1>bio</h1>
+          <p class="sub">Building-in-One · 门式刚架</p>
+        </header>
+
+        <section>
+          <h2>结果显示</h2>
+          <label class="field">
+            <span>工况 / 组合</span>
+            <select id="case"></select>
+          </label>
+          <label class="field">
+            <span>变形放大 <b id="scale-value">150×</b></span>
+            <input id="scale" type="range" min="0" max="600" value="150" step="10" />
+          </label>
+          <label class="field checkbox">
+            <input id="show-undeformed" type="checkbox" checked />
+            <span>显示原始构架</span>
+          </label>
+        </section>
+
+        <section>
+          <h2>构件</h2>
+          <ul id="members" class="list"></ul>
+        </section>
+
+        <section>
+          <h2>改截面并重算</h2>
+          <p class="hint">选中构件后修改，走真实的"派生 → 求解"链路。</p>
+          <label class="field">
+            <span>截面（毫米）</span>
+            <input id="section-input" type="text" placeholder="例如 400x600" />
+          </label>
+          <button id="apply" type="button">重新派生并求解</button>
+          <p id="apply-status" class="hint"></p>
+        </section>
+      </aside>
+
+      <main id="viewport">
+        <div class="legend">
+          <span class="swatch solid"></span>原始构架
+          <span class="swatch deformed"></span>变形后（放大 <b id="legend-scale">150×</b>）
+        </div>
+      </main>
+
+      <aside id="right">
+        <section>
+          <h2>求解结果</h2>
+          <div id="result" class="panel">正在求解…</div>
+        </section>
+        <section>
+          <h2>溯源信息</h2>
+          <div id="provenance" class="panel muted">—</div>
+        </section>
+        <section>
+          <h2>选中构件</h2>
+          <div id="selection" class="panel muted">点击左侧列表或视口中的构件</div>
+        </section>
+      </aside>
+    </div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
