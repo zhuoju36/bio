@@ -45,7 +45,7 @@
 git clone <repo-url> bio && cd bio
 pnpm install      # 需要 pnpm 11+（仓库用 pnpm workspace，见 pnpm-workspace.yaml）
 
-pnpm test          # 109 个测试（契约 + 宿主 + 清单 + 依赖图/命令栈 + 结构 IR/模型/求解器）
+pnpm test          # 127 个测试（契约 + 宿主 + 清单 + 依赖图/命令栈 + 结构 + 图纸）
 pnpm run typecheck # 严格模式类型检查
 pnpm run build     # 产出 dist/
 
@@ -84,6 +84,7 @@ bio/
 │   ├── bio-host/                  ← @zhuoju36/bio-host：Cordis 适配层 + 清单装载
 │   ├── bio-sdk/                   ← @zhuoju36/bio-sdk：插件唯一需要依赖的包
 │   ├── bio-ui/                    ← @zhuoju36/bio-ui：UI 外壳（左栏/槽位/设置）
+│   └── bio-draft/                 ← @zhuoju36/bio-draft：图纸契约（L2 基础专业）
 │   ├── bio-struct-analysis/       ← IR 契约 + 单元类型注册表 + 求解器契约
 │   ├── bio-struct-model/          ← 结构工程模型 + 派生规则 + 依赖图 + 撤销
 │   └── bio-struct-solver-femrs/   ← femrs 求解器适配
@@ -158,3 +159,4 @@ bio/
 ## 相关项目
 
 - [`femrs`](../femrs) —— Rust 结构有限元内核 → WASM → TS，本项目的求解器内核
+- [`draft-rs`](../draft-rs) —— DXF/DWG 读取内核 → WASM，本项目的图纸 I/O
