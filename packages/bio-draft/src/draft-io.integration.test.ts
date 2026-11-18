@@ -70,3 +70,66 @@ test('集成：包围盒覆盖全部图元', { skip: SKIP }, async () => {
   assert.ok(document.bbox!.maxX >= 6, `maxX=${document.bbox!.maxX}`)
   assert.ok(document.bbox!.maxY >= 4, `maxY=${document.bbox!.maxY}`)
 })
+
+test('集成：读 → 写 → 再读，图元与坐标一致', { skip: SKIP }, async () => {
+  const backend = createDraftNodeBackend({ modulePath: MODULE_PATH! })
+  const service = createDraftService(backend)
+  const original = await service.open(readFileSync(FIXTURE))
+
+  const saved = await service.save({
+    layers: original.layers,
+    entities: original.entities(),
+  })
+  assert.ok(saved.length > 0, '应产出 DXF 字节')
+
+  const reloaded = await service.open(saved)
+  assert.equal(reloaded.format, 'dxf')
+  assert.equal(reloaded.skipped, 0, '往返后不应出现未处理图元')
+  assert.equal(
+    reloaded.entities().length,
+    original.entities().length,
+    '往返后图元数量应一致',
+  )
+
+  // 逐条比对坐标（浮点容差）
+  const before = original.entities()
+  const after = reloaded.entities()
+  for (let i = 0; i < before.length; i++) {
+    assert.equal(after[i]!.kind, before[i]!.kind, `第 ${i} 个图元种类不一致`)
+    assert.equal(after[i]!.layer, before[i]!.layer, `第 ${i} 个图元图层不一致`)
+    const a = before[i]!.points
+    const b = after[i]!.points
+    assert.equal(b.length, a.length, `第 ${i} 个图元坐标数量不一致`)
+    for (let j = 0; j < a.length; j++) {
+      assert.ok(
+        Math.abs(a[j]! - b[j]!) < 1e-9,
+        `第 ${i} 个图元第 ${j} 个分量往返后变了：${a[j]} != ${b[j]}`,
+      )
+    }
+  }
+})
+
+test('集成：写出的字节可被 real DXF 解析器接受（含中文图层）', { skip: SKIP }, async () => {
+  const backend = createDraftNodeBackend({ modulePath: MODULE_PATH! })
+  const service = createDraftService(backend)
+  const original = await service.open(readFileSync(FIXTURE))
+
+  const saved = await service.save({ layers: original.layers, entities: original.entities() })
+  const reloaded = await service.open(saved)
+
+  assert.ok(reloaded.layers.includes('梁'), `中文图层名应保留: ${reloaded.layers.join(',')}`)
+})
+
+test('集成：未支持的图元类型必须报错，不能静默丢弃', { skip: SKIP }, async () => {
+  const backend = createDraftNodeBackend({ modulePath: MODULE_PATH! })
+  const service = createDraftService(backend)
+
+  await assert.rejects(
+    () =>
+      service.save({
+        layers: ['0'],
+        entities: [{ kind: 'other', rawType: 'HATCH', layer: '0', points: [] }],
+      }),
+    /不支持写出/,
+  )
+})

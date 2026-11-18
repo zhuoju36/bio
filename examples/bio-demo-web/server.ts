@@ -158,6 +158,38 @@ const server = createServer(async (request, response) => {
       return
     }
 
+    if (url.pathname === '/api/draft/save' && request.method === 'POST') {
+      if (!draftService) {
+        json(response, 503, { error: 'draft-rs 的 wasm 产物不存在，无法写出' })
+        return
+      }
+      const body = await readBody(request)
+      const payload = body
+        ? (JSON.parse(body) as { layers?: string[]; entities?: unknown[] })
+        : {}
+      if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
+        json(response, 400, { error: '没有可写出的图元' })
+        return
+      }
+      const started = Date.now()
+      try {
+        const bytes = await draftService.save({
+          layers: payload.layers ?? [],
+          entities: payload.entities as never,
+        })
+        json(response, 200, {
+          bytes: bytes.length,
+          elapsedMs: Date.now() - started,
+          /** base64：避免在 JSON 里塞二进制数组 */
+          data: Buffer.from(bytes).toString('base64'),
+        })
+      } catch (error) {
+        // 未支持的图元类型必须把错误透出去，不能假装成功
+        json(response, 422, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
     if (url.pathname === '/api/state') {
       const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
       const { analysis, derived, info } = buildAnalysisModel(workspaceId)

@@ -63,12 +63,13 @@ export const draftViewportPanel = {
     const undoButton = toolButton('撤销', '撤销（Ctrl+Z）')
     const redoButton = toolButton('重做', '重做（Ctrl+Shift+Z）')
     const fitButton = toolButton('适应窗口', '缩放到全图')
+    const exportButton = toolButton('导出 DXF', '把当前图元存回 DXF（经服务端）')
     const rule = () => {
       const line = document.createElement('span')
       line.style.cssText = 'width:1px;height:16px;background:#26313d'
       return line
     }
-    toolbar.append(selectButton, lineButton, rule(), deleteButton, undoButton, redoButton, rule(), fitButton)
+    toolbar.append(selectButton, lineButton, rule(), deleteButton, undoButton, redoButton, rule(), fitButton, exportButton)
 
     const hud = document.createElement('div')
     hud.style.cssText =
@@ -443,6 +444,46 @@ export const draftViewportPanel = {
       draw()
     })
 
+    exportButton.addEventListener('click', async () => {
+      exportButton.disabled = true
+      exportButton.style.opacity = '0.5'
+      try {
+        const response = await fetch('/api/draft/save', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            layers: drawing?.layers ?? [],
+            entities: editor.entities.map((entity) => ({
+              kind: entity.kind,
+              layer: entity.layer,
+              points: entity.points,
+              ...(entity.text !== undefined ? { text: entity.text } : {}),
+            })),
+          }),
+        })
+        const payload = await response.json()
+        if (!response.ok) throw new Error(payload.error ?? `导出失败（HTTP ${response.status}）`)
+
+        // 触发下载
+        const binary = atob(payload.data)
+        const bytes = new Uint8Array(binary.length)
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+        const blob = new Blob([bytes], { type: 'application/dxf' })
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(blob)
+        link.download = 'bio-export.dxf'
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+
+        status.textContent = `已导出 ${payload.bytes} 字节 · ${payload.elapsedMs} ms`
+      } catch (error) {
+        status.textContent = `导出失败：${error.message}`
+      } finally {
+        exportButton.disabled = false
+        exportButton.style.opacity = '1'
+      }
+    })
+
     canvas.addEventListener('pointerdown', onPointerDown)
     canvas.addEventListener('pointermove', onPointerMove)
     canvas.addEventListener('pointerup', onPointerUp)
@@ -486,6 +527,25 @@ export const draftViewportPanel = {
       },
       deleteSelected() {
         if (editor.deleteSelected() > 0) refresh()
+      },
+      /** 供外部脚本导出（返回字节数） */
+      async exportDxf() {
+        const response = await fetch('/api/draft/save', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            layers: drawing?.layers ?? [],
+            entities: editor.entities.map((entity) => ({
+              kind: entity.kind,
+              layer: entity.layer,
+              points: entity.points,
+              ...(entity.text !== undefined ? { text: entity.text } : {}),
+            })),
+          }),
+        })
+        const payload = await response.json()
+        if (!response.ok) throw new Error(payload.error ?? '导出失败')
+        return payload
       },
     }
     window.__draftViewportApi = api

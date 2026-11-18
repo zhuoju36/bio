@@ -117,6 +117,20 @@ export function createDraftService(backend: DraftBackend): DraftService {
       const json = backend.read(bytes, format)
       return createDocumentFromJson(json)
     },
+    async save(input, format = 'dxf') {
+      if (format !== 'dxf') throw new Error(`暂不支持写出 ${format}：v0 只保证 DXF`)
+      if (input.entities.length === 0) throw new Error('没有可写出的图元')
+      const json = JSON.stringify({
+        layers: input.layers,
+        entities: input.entities.map((entity) => ({
+          kind: entity.kind,
+          layer: entity.layer,
+          points: entity.points,
+          ...(entity.text !== undefined ? { text: entity.text } : {}),
+        })),
+      })
+      return backend.write(json, 'dxf')
+    },
   }
 }
 
@@ -154,6 +168,10 @@ export function createMemoryBackend(drawing: {
     version: '0.0.0',
     read() {
       return json
+    },
+    write() {
+      // 内存后端不做真实格式转换：只服务契约测试与 UI 联调
+      throw new Error('内存后端不支持写出，请注入真实后端（如 draft-io）')
     },
   }
 }

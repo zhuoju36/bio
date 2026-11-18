@@ -102,6 +102,21 @@ export interface DraftBackend {
    * JSON 接线成本最低。契约稳定后换编码不改接口形状。
    */
   read(bytes: Uint8Array, format: 'auto' | 'dxf' | 'dwg'): string
+  /**
+   * 把扁平 JSON 写成图纸字节。
+   *
+   * **未支持的图元类型必须抛错，不能静默丢弃。**
+   * 静默丢图元比报错危险得多——用户会以为保存成功，实际少了东西。
+   */
+  write(json: string, format: 'dxf'): Uint8Array
+}
+
+/** 写图纸的输入。 */
+export interface DraftSaveInput {
+  /** 图层名。 */
+  readonly layers: readonly string[]
+  /** 要写出的图元。 */
+  readonly entities: readonly DraftEntity[]
 }
 
 /** 图纸服务（挂到 `ctx.draft`）。 */
@@ -110,6 +125,10 @@ export interface DraftService {
   readonly version: string
   /** 打开一张图纸。 */
   open(bytes: Uint8Array, format?: 'auto' | 'dxf' | 'dwg'): Promise<DraftDocument>
+  /**
+   * 存回图纸。v0 只保证 DXF（DWG 写出后置，见 ADR-0010 的阶段 S5）。
+   */
+  save(input: DraftSaveInput, format?: 'dxf'): Promise<Uint8Array>
 }
 
 /** 图纸服务占用的 ctx 槽位名。 */

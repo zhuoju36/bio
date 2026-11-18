@@ -9,6 +9,8 @@ export interface DraftIoModule {
   read_drawing(bytes: Uint8Array, format: string): string
   /** 内核版本。 */
   version(): string
+  /** 把扁平 JSON 写成 DXF，返回字节。 */
+  write_dxf?(json: string): Uint8Array
 }
 
 /**
@@ -49,6 +51,13 @@ export function createDraftNodeBackend(options: {
     },
     read(bytes: Uint8Array, format: 'auto' | 'dxf' | 'dwg') {
       return load().read_drawing(bytes, format)
+    },
+    write(json: string) {
+      const module = load()
+      if (typeof module.write_dxf !== 'function') {
+        throw new Error('draft-io 产物不支持写出（缺少 write_dxf）——请重新生成 wasm')
+      }
+      return module.write_dxf(json)
     },
   }
 }
