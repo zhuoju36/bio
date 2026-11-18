@@ -1,4 +1,4 @@
-# building-one
+# bio
 
 > 面向建筑工程设计的**联邦式专业插件平台**。
 > 核心只提供运行时、共享契约与协调层；各专业模型由插件各自提供；BIM（IFC）是交换视图，不是真相来源。
@@ -14,12 +14,12 @@
 建筑、结构、水、暖、电——五个专业，五套语义。传统做法是塞进一个通用 BIM 模型，
 结果退化成"最低公分母 + 无类型属性袋"。
 
-**building-one 走联邦路线**：
+**bio 走联邦路线**：
 
 - 各专业持有**自己的**模型，形状贴合本专业语义（结构模型原生就是结点/单元/约束/荷载集）；
 - 跨专业问题在模型**之外**由协调层解决；
 - IFC 只是各专业模型的**有损投影**，随时可重新生成；
-- 核心是**契约**，不是某个具体实现——插件只依赖 `@building-one/core`。
+- 核心是**契约**，不是某个具体实现——插件只依赖 `@zhuoju36/bio-core`。
 
 新增一个专业插件，它**立刻**参与跨专业协调，不需要任何中心化集成。
 这就是平台的全部价值主张。
@@ -42,14 +42,14 @@
 ## 快速开始
 
 ```bash
-git clone <repo-url> building-one && cd building-one
+git clone <repo-url> bio && cd bio
 npm install
 
 npm test          # 74 个单元测试（契约 + 宿主 + 清单装载 + 依赖图/命令栈 + 结构 IR）
 npm run typecheck # 严格模式类型检查
 npm run build     # 产出 dist/
 
-npm run demo -w @building-one-example/hello-plugin   # 最小插件演示
+npm run demo -w @zhuoju36/bio-example-hello-plugin   # 最小插件演示
 ```
 
 零运行时依赖：契约包只用 Web 标准 API，
@@ -58,7 +58,7 @@ Node 18+ 与浏览器均可直接引用。
 ## 仓库结构
 
 ```
-building-one/
+bio/
 ├── docs/
 │   ├── ARCHITECTURE.md          ← 锚定文档，先读这个
 │   ├── coordination-spi.md      ← 协调服务契约
@@ -75,10 +75,10 @@ building-one/
 │   ├── ids/                     ← 各专业的 IDS 声明
 │   └── pset/                    ← 平台扩展属性集的 JSON Schema
 ├── packages/
-│   ├── core/                      ← @building-one/core：纯契约，零运行时依赖
-│   ├── host/                      ← @building-one/host：Cordis 适配层 + 清单装载
-│   ├── sdk/                       ← @building-one/sdk：插件唯一需要依赖的包
-│   └── struct-analysis/           ← @building-one/struct-analysis：结构域分析模型 IR 契约
+│   ├── core/                      ← @zhuoju36/bio-core：纯契约，零运行时依赖
+│   ├── host/                      ← @zhuoju36/bio-host：Cordis 适配层 + 清单装载
+│   ├── sdk/                       ← @zhuoju36/bio-sdk：插件唯一需要依赖的包
+│   └── struct-analysis/           ← @zhuoju36/bio-struct-analysis：结构域分析模型 IR 契约
 └── examples/
     └── hello-plugin/              ← 最小插件示例（可运行）
 ```
@@ -95,7 +95,7 @@ building-one/
 | [0002](docs/adr/0002-cordis-adapter-layer.md) | Cordis 置于适配层之下 | 上游仍是 RC 且明说 API 不稳定；插件不应被上游 breaking change 击穿 |
 | [0003](docs/adr/0003-ifc-as-exchange-view.md) | IFC 是交换视图，不是真相 | IFC 在交换上无与伦比，在建模上力不从心；新增实体类型会终结互操作性 |
 | [0004](docs/adr/0004-license-constraints.md) | 禁用 xeokit（AGPL-3.0） | 核心一旦 AGPL，用户的闭源专业插件就无处可去 |
-| [0005](docs/adr/0005-platform-facade-and-manifest.md) | 单一门面 `ctx.buildingOne` + 平台自有清单层 | 平铺通用名槽位会让撞名风险由全体插件承担；清单要承载 `sdkRange`/`trustLevel` |
+| [0005](docs/adr/0005-platform-facade-and-manifest.md) | 单一门面 `ctx.bio` + 平台自有清单层 | 平铺通用名槽位会让撞名风险由全体插件承担；清单要承载 `sdkRange`/`trustLevel` |
 | [0006](docs/adr/0006-vertical-recompute-horizontal-reconciliation.md) | 纵向重算，横向核对 | 跨专业没有依赖边，横向只做矛盾核对——协调层因此无状态、无失效逻辑 |
 | [0007](docs/adr/0007-engineering-model-vs-analysis-model.md) | 工程模型与分析模型分层 | 梁≠frame 单元、工程节点≠FEM 结点、轴线无 FEM 对应物；换求解器只重新派生 IR |
 | [0008](docs/adr/0008-ui-layer.md) | UI 独立成 L5 层，与渲染分离 | 核心要能无头运行；渲染是可替换的；UI 撤销是"当前活动专业"的 |
@@ -127,13 +127,13 @@ building-one/
 
 | 项 | 状态（2026-11-18 实测） |
 |---|---|
-| 仓库名 | `building-one` |
-| npm 裸名 | `building-one` —— **可用** |
-| npm 包 | `@building-one/core` —— **可用** |
-| GitHub 账号/组织名 | `building-one` —— **未被占用**，可直接注册 |
-| GitHub 仓库名 | `building-one` —— 可用 |
+| 仓库名 | `bio` |
+| npm 裸名 | `bio` —— **可用** |
+| npm 包 | `@zhuoju36/bio-core` —— **可用** |
+| GitHub 账号/组织名 | `bio` —— **未被占用**，可直接注册 |
+| GitHub 仓库名 | `bio` —— 可用 |
 
-> 提示：npm 上以 `building-` 开头的包很多，建议发布时用 `@building-one/*` 作用域，
+> 提示：npm 上以 `building-` 开头的包很多，建议发布时用 `@bio/*` 作用域，
 > 避免与他人包名混淆。
 
 ## 参与

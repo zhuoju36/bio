@@ -30,7 +30,7 @@ IFC 兼容承载 →  IfcPropertySet       （IFC 侧，第三方可读）
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://building-one.dev/schemas/pset/PSet_Platform_GeometryRef.v1.json",
+  "$id": "https://bio.dev/schemas/pset/PSet_Platform_GeometryRef.v1.json",
   "title": "PSet_Platform_GeometryRef",
   "type": "object",
   "properties": {

@@ -53,7 +53,7 @@ UI：viewport.camera.set(...); viewport.on('pick', …)
 渲染插件：负责把模型几何推进场景图，按 uid 做拾取
 ```
 
-UI 框架**不绑定**任何渲染库——`@building-one/ui` 不应依赖 three.js。
+UI 框架**不绑定**任何渲染库——`@bio/ui` 不应依赖 three.js。
 
 ---
 
@@ -153,11 +153,11 @@ UI 通过门面统一调用。UI **不**持有任何专业语义。
 
 | 包 | 职责 | 依赖 |
 |---|---|---|
-| `@building-one/ui` | UI 框架：面板容器、视口容器、选择态、命令调度、属性骨架。**不绑定渲染库** | `building-one/core` |
-| `render-three` | L3 渲染插件：实现 `ctx.render3d`，供 UI 挂载视口 | `building-one/core` + three |
-| `<plugin>-panel` | 专业面板（每个专业插件自带，或独立） | `building-one/ui` + `building-one/sdk` |
+| `@bio/ui` | UI 框架：面板容器、视口容器、选择态、命令调度、属性骨架。**不绑定渲染库** | `bio-core` |
+| `render-three` | L3 渲染插件：实现 `ctx.render3d`，供 UI 挂载视口 | `bio-core` + three |
+| `<plugin>-panel` | 专业面板（每个专业插件自带，或独立） | `bio/ui` + `bio-sdk` |
 
-> `@building-one/ui` 是**可选依赖**：核心与插件不依赖它，
+> `@bio/ui` 是**可选依赖**：核心与插件不依赖它，
 > 无头环境根本不装它。
 
 ---
@@ -184,7 +184,7 @@ P3.5 的"最小可交互"是必要的：**它是把"结构模型 → 求解 → 
 
 | # | 问题 | 影响 |
 |---|---|---|
-| U1 | UI 框架用什么技术栈（原生 DOM / 框架无关 / 虚拟 DOM）？ | 决定 `@building-one/ui` 的形态 |
+| U1 | UI 框架用什么技术栈（原生 DOM / 框架无关 / 虚拟 DOM）？ | 决定 `@bio/ui` 的形态 |
 | U2 | UI 扩展点的声明方式：与插件 manifest 合并，还是独立？ | 插件清单格式 |
 | U3 | 选择态是否需要持久化（进操作日志）？ | 撤销栈与日志设计 |
 | U4 | 是否需要多视口（模型视口 + 图纸视口 + 计算书预览）？ | 视口容器是否可多实例 |

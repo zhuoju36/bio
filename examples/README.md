@@ -25,7 +25,7 @@
 
 ```bash
 npm run build
-npm run demo -w @building-one-example/hello-plugin
+npm run demo -w @zhuoju36/bio-example-hello-plugin
 ```
 
 `hello-plugin` 演示：挂载插件 → 触发平台事件 → 观察结果 → 卸载 → 重新挂载，

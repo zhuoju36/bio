@@ -1,0 +1,30 @@
+{
+  "name": "@zhuoju36/bio-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "bio 宿主：Cordis 适配层、平台服务装配、插件加载与热重载",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@zhuoju36/bio-core": "*",
+    "@cordisjs/plugin-loader": "1.0.0-rc.9",
+    "cordis": "4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@cordisjs/plugin-hmr": "1.1.2"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}

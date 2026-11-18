@@ -7,7 +7,7 @@
 **IDS（Information Delivery Specification，ISO 21912-2）** 是 buildingSMART 的正式标准，
 用 XML 定义"某个用途下需要哪些 IFC 类、哪些属性"。
 
-对 building-one：它是"这个专业用 BIM 的哪一部分"的**机器可校验**的声明。
+对 bio：它是"这个专业用 BIM 的哪一部分"的**机器可校验**的声明。
 详见 `docs/ids-profile-guide.md`。
 
 ## 目录约定
@@ -40,7 +40,7 @@ ids/
 ## 校验
 
 ```bash
-building-one validate --profile struct export/ifc/model.ifc
+bio validate --profile struct export/ifc/model.ifc
 ```
 
 `required` 项缺失 → 失败；`recommended` 缺失 → 警告；

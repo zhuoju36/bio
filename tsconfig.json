@@ -2,19 +2,19 @@
   "files": [],
   "references": [
     {
-      "path": "packages/core"
+      "path": "packages/bio-core"
     },
     {
-      "path": "packages/host"
+      "path": "packages/bio-host"
     },
     {
-      "path": "packages/sdk"
+      "path": "packages/bio-sdk"
     },
     {
-      "path": "examples/hello-plugin"
+      "path": "packages/bio-struct-analysis"
     },
     {
-      "path": "packages/struct-analysis"
+      "path": "examples/bio-example-hello-plugin"
     }
   ]
 }

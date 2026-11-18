@@ -46,7 +46,7 @@ profile **不是格式**，而是"这个专业用 BIM 的哪一部分"的声明�
 **IDS（Information Delivery Specification，ISO 21912-2）** 是 buildingSMART 的正式标准，
 用 XML 定义"某个用途下必须有哪些类、哪些属性"。
 
-对 building-one 而言，它的价值在于把"这个专业用 BIM 的哪一部分"从**口头约定**变成
+对 bio 而言，它的价值在于把"这个专业用 BIM 的哪一部分"从**口头约定**变成
 **可被机器校验的声明**。
 
 > 参考：[buildingSMART IDS](https://www.buildingsmart.es/bim/openbim/ids/)
@@ -122,7 +122,7 @@ IFC4 文件（+ PSet_Platform_ProfileRef 标记所用 profile）
 
 | 替代方案 | 否决理由 |
 |---|---|
-| 新增 IFC 实体类型（如 `IfcBuildingOneBeam`） | 破坏互操作，第三方读不了 → 生态归零 |
+| 新增 IFC 实体类型（如 `IfcBioBeam`） | 破坏互操作，第三方读不了 → 生态归零 |
 | 用 IFC4 原生结构分析实体（`IfcStructuralMember` 等） | 现实中几乎无人使用；Revit 导出的是 `IfcBuildingElementProxy` + 属性集 |
 | 不写扩展，全靠几何 | BIM 侧无法承载任何分析语义，协调与校核失去依据 |
 
@@ -135,11 +135,11 @@ IFC4 文件（+ PSet_Platform_ProfileRef 标记所用 profile）
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <ids xmlns="http://www.buildingsmart-tech.org/IDS/1.0">
-  <publication date="2026-11-18" name="building-one 结构交换视图" version="1.0.0"/>
+  <publication date="2026-11-18" name="bio 结构交换视图" version="1.0.0"/>
 
   <context name="结构模型 → IFC 交换视图"/>
 
-  <classification name="building-one" business="building-one" phase="交换"/>
+  <classification name="bio" business="bio" phase="交换"/>
 
   <entities>
     <entity name="IfcBeam"         applicable="required"/>
@@ -211,10 +211,10 @@ profile 校验天然适合进 CI：
 
 ```bash
 # 导出结构交换视图
-building-one export --profile struct --in disciplines/struct/model.json --out export/ifc/model.ifc
+bio export --profile struct --in disciplines/struct/model.json --out export/ifc/model.ifc
 
 # 用本专业 IDS 校验
-building-one validate --profile struct export/ifc/model.ifc
+bio validate --profile struct export/ifc/model.ifc
 ```
 
 CI 门禁建议：

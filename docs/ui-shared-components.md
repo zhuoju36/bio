@@ -94,7 +94,7 @@
 ### 3.1 依赖链与清单
 
 ```
-核心（@building-one/ui 的 SPI 契约）
+核心（@bio/ui 的 SPI 契约）
    │
    ▼
 ui-base 基础插件 ──── 提供共享组件
@@ -107,7 +107,7 @@ ui-base 基础插件 ──── 提供共享组件
 
 ```jsonc
 // ui-base
-{ "id": "ui-base", "entry": "@building-one/ui-base", "sdkRange": "^0.1.0",
+{ "id": "ui-base", "entry": "@bio/ui-base", "sdkRange": "^0.1.0",
   "trustLevel": "official", "provides": ["ui.components.axis", "ui.components.floor"] }
 
 // 结构面板

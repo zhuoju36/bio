@@ -33,7 +33,7 @@
 
 ## 2. 契约包（不是插件）
 
-### `@building-one/struct-analysis` —— 分析模型 IR
+### `@zhuoju36/bio-struct-analysis` —— 分析模型 IR
 
 **这是整个结构域最重要的一个契约。** 没有它，模型插件与求解器插件会互相绑死：
 换个求解器就要改模型，或每个求解器配一个模型。
@@ -71,7 +71,7 @@ interface AnalysisModel {
 |---|---|---|---|---|
 | `struct-model` | L2 | 结构模型：构件、轴网/标高引用、材料引用、荷载工况与组合、**派生分析模型 IR**、纵向依赖图、撤销栈 | `ctx.struct`（模型 + 查询） | `struct/analysis`、`ctx.spatial`、`ctx.material` |
 | `struct-solver-femrs` | L3 | 求解器实现：把 IR 映射到 femrs，worker 内跑 WASM | `ctx.solver` | `struct/analysis`、`femrs`（WASM） |
-| `struct-ifc` | L1x | 结构专业在 IFC 上的投影：IDS + 投影器 + 校验 | `struct` profile | `struct-model`、`building-one/core` |
+| `struct-ifc` | L1x | 结构专业在 IFC 上的投影：IDS + 投影器 + 校验 | `struct` profile | `struct-model`、`bio-core` |
 
 `struct-model` 的内部要点：
 
@@ -174,7 +174,7 @@ interface AnalysisModel {
 
 | 阶段 | 内容 | 可见成果 |
 |---|---|---|
-| **P2-b** | `struct/analysis` 契约包（IR + 单元类型注册表） | ✅ 已落地：`@building-one/struct-analysis` |
+| **P2-b** | `struct/analysis` 契约包（IR + 单元类型注册表） | ✅ 已落地：`@zhuoju36/bio-struct-analysis` |
 | **P2-c** | `struct-model` 最小实现（结点/单元/约束/荷载工况，依赖图 + 撤销） | 能建模、能撤销 |
 | **P2-d** | `struct-solver-femrs`（worker 隔离 + provenance） | **能算**：悬臂/门式刚架 |
 | **P3** | `struct-ifc`（IDS + 投影器 + CI 校验） | 能导出 IFC |

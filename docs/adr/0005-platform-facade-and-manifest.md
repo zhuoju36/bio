@@ -15,16 +15,16 @@ P1 需要回答两个具体问题：
 
 ---
 
-## 决策一：平台服务收拢到单一门面 `ctx.buildingOne`
+## 决策一：平台服务收拢到单一门面 `ctx.bio`
 
 平台服务**不**平铺成 `ctx.coordination` / `ctx.spatial` / `ctx.profiles`，
-而是收拢为一个门面服务 `ctx.buildingOne`，其下挂各能力：
+而是收拢为一个门面服务 `ctx.bio`，其下挂各能力：
 
 ```ts
-ctx.buildingOne.spatial
-ctx.buildingOne.coordination
-ctx.buildingOne.profiles
-ctx.buildingOne.plugins
+ctx.bio.spatial
+ctx.bio.coordination
+ctx.bio.profiles
+ctx.bio.plugins
 ```
 
 ### 理由
@@ -49,7 +49,7 @@ ctx.buildingOne.plugins
 
 ### 后果
 
-- 插件访问平台能力的写法统一为 `ctx.buildingOne.*`
+- 插件访问平台能力的写法统一为 `ctx.bio.*`
 - 平台新增能力时，门面加一个属性即可，不新增 ctx 槽位
 
 ---
@@ -116,13 +116,13 @@ await host.load([
 Cordis 的服务是**逐次访问新建的代理对象**，因此：
 
 ```ts
-ctx.buildingOne === ctx.buildingOne   // false
+ctx.bio === ctx.bio   // false
 ```
 
 这是 Cordis 的既定语义（代理会携带当前 fiber 的作用域信息）。
 平台**不**改变它，但必须在文档中写明，否则插件作者会把它当成 bug。
 
-宿主侧缓存了一份门面引用，使 `host.buildingOne` 在多次访问间保持同一对象；
+宿主侧缓存了一份门面引用，使 `host.bio` 在多次访问间保持同一对象；
 插件侧请比较**属性**而非引用。
 
 ---

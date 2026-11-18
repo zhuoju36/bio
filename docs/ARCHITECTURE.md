@@ -1,4 +1,4 @@
-# building-one 架构说明
+# bio 架构说明
 
 > 状态：**v0.1 草案**（2026-11-18）
 > 本文是平台的**锚定文档**。任何与本文冲突的实现都视为 bug；需要改变本文的决策，走 `rfcs/` 流程。
@@ -8,7 +8,7 @@
 
 ## 0. 一句话
 
-**building-one 是一个联邦式的建筑工程设计插件平台：核心只提供运行时、共享契约与协调层；各专业模型由插件各自提供；BIM（IFC）是交换视图，不是真相来源。**
+**bio 是一个联邦式的建筑工程设计插件平台：核心只提供运行时、共享契约与协调层；各专业模型由插件各自提供；BIM（IFC）是交换视图，不是真相来源。**
 
 ---
 
@@ -98,20 +98,20 @@ IFC 是专业模型的**有损投影**，随时可重新生成。
 分层在代码上落成三个包，依赖方向严格单向：
 
 ```
-@building-one/sdk      ← 插件唯一需要依赖的包（再导出 runtime + core）
+@zhuoju36/bio-sdk      ← 插件唯一需要依赖的包（再导出 runtime + core）
         │
-@building-one/host     ← Cordis 适配层：门面服务、事件桥接、插件装载
+@zhuoju36/bio-host     ← Cordis 适配层：门面服务、事件桥接、插件装载
         │
-@building-one/core     ← 纯契约：标识 / 空间 / 模型 / 协调 / profile / 插件清单
+@zhuoju36/bio-core     ← 纯契约：标识 / 空间 / 模型 / 协调 / profile / 插件清单
 ```
 
 | 包 | 依赖 | 职责 |
 |---|---|---|
-| `@building-one/core` | 无 | 纯契约 + 纯内存实现，**零运行时依赖**，浏览器可用 |
-| `@building-one/host` | core + cordis | Cordis 适配层：`ctx.buildingOne` 门面、事件表合并、清单装载 |
-| `@building-one/sdk` | host + core | 插件面向的单一依赖面；`PluginContext` 扩展点 |
+| `@zhuoju36/bio-core` | 无 | 纯契约 + 纯内存实现，**零运行时依赖**，浏览器可用 |
+| `@zhuoju36/bio-host` | core + cordis | Cordis 适配层：`ctx.bio` 门面、事件表合并、清单装载 |
+| `@zhuoju36/bio-sdk` | host + core | 插件面向的单一依赖面；`PluginContext` 扩展点 |
 
-> **为什么插件不直接依赖 `@building-one/host`？**
+> **为什么插件不直接依赖 `@zhuoju36/bio-host`？**
 > 因为 host 是 Cordis 的适配层——它的 API 会随 Cordis 升级而变。
 > SDK 是插件与运行时之间**唯一**的缓冲带，见
 > [ADR-0002](adr/0002-cordis-adapter-layer.md)。
@@ -261,18 +261,18 @@ L0 被所有层使用，但不反向依赖任何层
 Cordis 的服务是**逐次访问新建的代理对象**：
 
 ```ts
-ctx.buildingOne === ctx.buildingOne   // false
+ctx.bio === ctx.bio   // false
 ```
 
 这是 Cordis 的既定语义（代理携带当前 fiber 的作用域信息）。
 平台**不**改变它，但必须写明——否则插件作者会把它当成 bug。
 
-宿主侧缓存了一份门面引用，`host.buildingOne` 在多次访问间保持同一对象；
+宿主侧缓存了一份门面引用，`host.bio` 在多次访问间保持同一对象；
 插件侧请比较**属性**而非引用。
 
 ### 5.2.1 平台门面与插件装载
 
-**平台服务收拢到单一门面 `ctx.buildingOne`**，不平铺成 `ctx.coordination` 等——
+**平台服务收拢到单一门面 `ctx.bio`**，不平铺成 `ctx.coordination` 等——
 通用名撞名的风险由全体插件承担，是最不该承担风险的地方。
 
 **插件装载走平台自有的清单格式**（`PluginManifest`），宿主负责：

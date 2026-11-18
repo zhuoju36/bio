@@ -1,8 +1,8 @@
 {
-  "name": "building-one-workspace",
+  "name": "bio-workspace",
   "private": true,
   "version": "0.1.0",
-  "description": "building-one —— 面向建筑工程设计的联邦式专业插件平台（框架层）",
+  "description": "bio —— 面向建筑工程设计的联邦式专业插件平台（框架层）",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "engines": {
@@ -14,9 +14,9 @@
   ],
   "scripts": {
     "build": "tsc -b",
-    "clean": "tsc -b --clean",
+    "clean": "tsc -b --clean && rm -rf packages/*/dist packages/*/tsconfig.tsbuildinfo examples/*/dist examples/*/tsconfig.tsbuildinfo",
     "test": "npm run build && node --test packages/*/src/*.test.ts",
-    "typecheck": "tsc --noEmit -p packages/core/tsconfig.test.json && tsc --noEmit -p packages/host/tsconfig.test.json && tsc --noEmit -p packages/sdk/tsconfig.json && tsc --noEmit -p packages/struct-analysis/tsconfig.test.json"
+    "typecheck": "tsc --noEmit -p packages/bio-core/tsconfig.test.json && tsc --noEmit -p packages/bio-host/tsconfig.test.json && tsc --noEmit -p packages/bio-sdk/tsconfig.json && tsc --noEmit -p packages/bio-struct-analysis/tsconfig.test.json"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
