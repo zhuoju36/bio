@@ -15,6 +15,10 @@ export interface DraftGeomModule {
   intersections(json: string): string
   /** 按点批量切分，返回约定的 JSON。 */
   split_at_points(json: string): string
+  /** 批量修剪（剪掉两端伸出边界的部分）。 */
+  trim_outer(json: string): string
+  /** 批量延伸（两端延伸到最近的边界）。 */
+  extend_ends(json: string): string
   /** 内核版本。 */
   version(): string
 }
@@ -38,9 +42,10 @@ export function createGeomNodeBackend(options: { readonly modulePath: string }):
     if (cached) return cached
     const loaded = require(path) as DraftGeomModule & { default?: DraftGeomModule }
     const candidate = loaded.default ?? loaded
-    if (typeof candidate.intersections !== 'function' || typeof candidate.split_at_points !== 'function') {
+    const expected = ['intersections', 'split_at_points', 'trim_outer', 'extend_ends'] as const
+    if (expected.some((name) => typeof candidate[name] !== 'function')) {
       throw new Error(
-        `该模块不是 draft-geom 的 WASM 产物（缺少 intersections / split_at_points）: ${path}`,
+        `该模块不是 draft-geom 的 WASM 产物（缺少 ${expected.join(' / ')}）: ${path}`,
       )
     }
     cached = candidate
@@ -70,6 +75,20 @@ export function createGeomNodeBackend(options: { readonly modulePath: string }):
         tolerance,
       })
       return JSON.parse(load().split_at_points(json)) as DraftSplitResult
+    },
+    trimOuter(
+      targets: readonly DraftGeometryEntity[],
+      boundaries: readonly DraftGeometryEntity[],
+    ): DraftSplitResult {
+      const json = JSON.stringify({ targets, boundaries })
+      return JSON.parse(load().trim_outer(json)) as DraftSplitResult
+    },
+    extendEnds(
+      targets: readonly DraftGeometryEntity[],
+      boundaries: readonly DraftGeometryEntity[],
+    ): DraftSplitResult {
+      const json = JSON.stringify({ targets, boundaries })
+      return JSON.parse(load().extend_ends(json)) as DraftSplitResult
     },
   }
 }

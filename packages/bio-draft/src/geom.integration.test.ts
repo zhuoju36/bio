@@ -106,3 +106,35 @@ test('集成：模块不是 draft-geom 时给出明确错误', { skip: SKIP }, (
     /不是 draft-geom 的 WASM 产物/,
   )
 })
+
+test('集成：批量修剪只保留两端交点之间的一段', { skip: SKIP }, () => {
+  const geom = createGeomNodeBackend({ modulePath: MODULE_PATH! })
+  const result = geom.trimOuter(
+    [line(1, [0, 0, 20, 0])],
+    [line(2, [5, -5, 5, 5]), line(3, [15, -5, 15, 5])],
+  )
+  assert.equal(result.splits.length, 1)
+  assert.deepEqual(result.splits[0]!.pieces[0], {
+    kind: 'line',
+    layer: '梁',
+    points: [5, 0, 15, 0],
+  })
+  assert.equal(result.skipped, 0)
+})
+
+test('集成：批量修剪只切一刀时跳过而不是猜', { skip: SKIP }, () => {
+  const geom = createGeomNodeBackend({ modulePath: MODULE_PATH! })
+  const result = geom.trimOuter([line(1, [0, 0, 20, 0])], [line(2, [5, -5, 5, 5])])
+  assert.deepEqual(result.splits, [])
+  assert.equal(result.skipped, 1)
+})
+
+test('集成：批量延伸把两端都接到最近边界', { skip: SKIP }, () => {
+  const geom = createGeomNodeBackend({ modulePath: MODULE_PATH! })
+  const result = geom.extendEnds(
+    [line(1, [5, 0, 15, 0])],
+    [line(2, [0, -5, 0, 5]), line(3, [20, -5, 20, 5])],
+  )
+  assert.equal(result.splits.length, 1)
+  assert.deepEqual(result.splits[0]!.pieces[0]!.points, [0, 0, 20, 0])
+})

@@ -61,6 +61,12 @@ export const ICONS = {
   trim: svg('<path d="M3 4v16"/><path d="M3 12h8"/><path d="M14 12h7" stroke-dasharray="2 3"/>'),
   /** 延伸：线朝右侧边界伸出箭头 */
   extend: svg('<path d="M21 4v16"/><path d="M3 12h9"/><path d="M10 8l4 4-4 4"/>'),
+  /** 批量修剪：两条线一起剪掉外侧 */
+  batchTrim: svg('<path d="M3 4v16"/><path d="M3 9h8M3 15h8"/>' +
+    '<path d="M14 9h6M14 15h6" stroke-dasharray="2 3"/>'),
+  /** 批量延伸：两条线一起伸向边界 */
+  batchExtend: svg('<path d="M21 4v16"/><path d="M3 9h9M3 15h9"/>' +
+    '<path d="M13 6l3 3-3 3M13 12l3 3-3 3"/>'),
   /** 撤销：左弯箭头 */
   undo: svg('<path d="M9 7H5V3"/><path d="M5 7a9 9 0 1 1 3 15"/>'),
   /** 重做：右弯箭头 */

@@ -221,4 +221,24 @@ export interface DraftGeomBackend {
     points: readonly DraftPoint[],
     tolerance?: number,
   ): DraftSplitResult
+  /**
+   * 批量修剪：剪掉每个目标图元**两端伸出边界**的部分。
+   *
+   * 只保留最外侧两个交点之间的那一段；交点少于两个（含端点上的交点）
+   * 时该图元计入 `skipped`——只切一刀时"该留哪边"没有唯一答案。
+   */
+  trimOuter(
+    targets: readonly DraftGeometryEntity[],
+    boundaries: readonly DraftGeometryEntity[],
+  ): DraftSplitResult
+  /**
+   * 批量延伸：把每个目标图元的**两端**都延伸到最近的边界。
+   *
+   * 没有边界的端保持不动；两端都没有边界时计入 `skipped`。
+   * 圆是闭合图元，没有端点，跳过。
+   */
+  extendEnds(
+    targets: readonly DraftGeometryEntity[],
+    boundaries: readonly DraftGeometryEntity[],
+  ): DraftSplitResult
 }

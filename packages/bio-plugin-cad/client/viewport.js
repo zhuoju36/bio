@@ -68,16 +68,34 @@ const RIBBON_TABS = [
           { id: 'cmd:delete', label: '删除', icon: 'delete', hint: '删除选中（Delete）' },
           { id: 'cmd:explode', label: '炸开', icon: 'explode', hint: '把选中多段线炸成线段' },
           { id: 'tool:break', label: '打断', icon: 'break', hint: '两点打断：同一点只断不删' },
+          { id: 'tool:trim', label: '修剪', icon: 'trim', hint: '点击要删掉的那一段' },
+          { id: 'tool:extend', label: '延伸', icon: 'extend', hint: '点靠近要延长的那一端' },
+          { id: 'cmd:undo', label: '撤销', icon: 'undo', hint: '撤销（Ctrl+Z）' },
+          { id: 'cmd:redo', label: '重做', icon: 'redo', hint: '重做（Ctrl+Shift+Z）' },
+        ],
+      },
+      {
+        id: 'batch',
+        label: '批量',
+        buttons: [
           {
             id: 'cmd:breakIntersections',
             label: '交点打断',
             icon: 'intersectBreak',
             hint: '在全部交点处打断（先选中则只处理选中）',
           },
-          { id: 'tool:trim', label: '修剪', icon: 'trim', hint: '点击要删掉的那一段' },
-          { id: 'tool:extend', label: '延伸', icon: 'extend', hint: '点靠近要延长的那一端' },
-          { id: 'cmd:undo', label: '撤销', icon: 'undo', hint: '撤销（Ctrl+Z）' },
-          { id: 'cmd:redo', label: '重做', icon: 'redo', hint: '重做（Ctrl+Shift+Z）' },
+          {
+            id: 'cmd:batchTrim',
+            label: '批量修剪',
+            icon: 'batchTrim',
+            hint: '剪掉选中图元两端伸出边界的部分',
+          },
+          {
+            id: 'cmd:batchExtend',
+            label: '批量延伸',
+            icon: 'batchExtend',
+            hint: '把选中图元的两端延伸到最近的边界',
+          },
         ],
       },
       {
@@ -225,6 +243,10 @@ export const draftViewportPanel = {
         refresh()
       } else if (command === 'cmd:breakIntersections') {
         void breakAtIntersections()
+      } else if (command === 'cmd:batchTrim') {
+        void batchOperate('trim')
+      } else if (command === 'cmd:batchExtend') {
+        void batchOperate('extend')
       } else if (command === 'cmd:undo') {
         if (editor.undo()) refresh()
       } else if (command === 'cmd:redo') {
@@ -330,6 +352,65 @@ export const draftViewportPanel = {
       return body
     }
 
+    /** 编辑器图元 → 几何内核输入（带 id 的扁平图元）。 */
+    const toGeometryEntity = (entity) => ({
+      id: entity.id,
+      kind: entity.kind,
+      layer: entity.layer,
+      points: entity.points,
+    })
+
+    /**
+     * 批量运算的范围：**选中是目标**，其余可见图元是边界。
+     *
+     * 注意与交互式修剪/延伸相反（那边选中是**边界**）。
+     * 批量操作必须把"要动的"和"当尺子的"分开，否则会拿自己当边界。
+     */
+    function batchScope() {
+      if (editor.selection.size === 0) return null
+      return {
+        targets: editor.entities.filter((entity) => editor.selection.has(entity.id)),
+        boundaries: editor.visibleEntities().filter((entity) => !editor.selection.has(entity.id)),
+      }
+    }
+
+    /**
+     * 批量修剪 / 批量延伸：几何运算在 draft-geom，一次调用处理整批目标。
+     *
+     * 用一条命令替换所有目标——撤销一次就全回来。
+     */
+    async function batchOperate(kind) {
+      const label = kind === 'trim' ? '批量修剪' : '批量延伸'
+      const scope = batchScope()
+      if (scope === null) {
+        flashStatus(`请先选中要${kind === 'trim' ? '修剪' : '延伸'}的图元（其余可见图元作为边界）`)
+        return
+      }
+      if (scope.boundaries.length === 0) {
+        flashStatus('选中之外没有可作边界的图元')
+        return
+      }
+
+      try {
+        const result = await postJson(kind === 'trim' ? '/api/draft/trim' : '/api/draft/extend', {
+          targets: scope.targets.map(toGeometryEntity),
+          boundaries: scope.boundaries.map(toGeometryEntity),
+        })
+        const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
+        const replaced = editor.applyReplacements(result.splits, label)
+        if (replaced === 0) {
+          flashStatus(`${label}没有可处理的图元（跳过 ${result.skipped} 个：交点不足 / 无边界 / 闭合）`)
+        } else if (kind === 'trim') {
+          flashStatus(`${label} ${replaced} 个图元，保留 ${pieces} 段`)
+        } else {
+          flashStatus(`${label} ${replaced} 个图元`)
+        }
+      } catch (failure) {
+        flashStatus(`${label}不可用：${failure.message}`)
+      }
+      refresh()
+    }
+
     /**
      * 在**全部交点**处批量打断。
      *
@@ -349,12 +430,7 @@ export const draftViewportPanel = {
         return
       }
 
-      const entities = scope.map((entity) => ({
-        id: entity.id,
-        kind: entity.kind,
-        layer: entity.layer,
-        points: entity.points,
-      }))
+      const entities = scope.map(toGeometryEntity)
 
       try {
         const found = await postJson('/api/draft/intersections', { entities })
@@ -937,6 +1013,14 @@ export const draftViewportPanel = {
       },
       /** 供测试与外部脚本：全部交点处批量打断（走服务端几何内核）。 */
       breakAtIntersections,
+      /** 供测试与外部脚本：批量修剪（选中是目标，其余可见图元是边界）。 */
+      batchTrim() {
+        return batchOperate('trim')
+      },
+      /** 供测试与外部脚本：批量延伸（选中是目标，其余可见图元是边界）。 */
+      batchExtend() {
+        return batchOperate('extend')
+      },
       /** 供测试与外部脚本：在 (x, y) 处修剪（与工具走同一条代码路径）。 */
       trim(x, y) {
         const result = trimAt(x, y)

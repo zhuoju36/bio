@@ -380,6 +380,43 @@ const server = createServer(async (request, response) => {
       return
     }
 
+    // 批量修剪 / 批量延伸：目标是"要动的图元"，边界是"尺子"
+    for (const [endpoint, label] of [
+      ['/api/draft/trim', '修剪'],
+      ['/api/draft/extend', '延伸'],
+    ] as const) {
+      if (url.pathname !== endpoint || request.method !== 'POST') continue
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
+        return
+      }
+      const body = await readBody(request)
+      const payload = body
+        ? (JSON.parse(body) as { targets?: unknown[]; boundaries?: unknown[] })
+        : {}
+      if (!Array.isArray(payload.targets) || payload.targets.length === 0) {
+        json(response, 400, { error: `没有要${label}的图元（请先选中）` })
+        return
+      }
+      if (!Array.isArray(payload.boundaries) || payload.boundaries.length === 0) {
+        json(response, 400, { error: `没有可作边界的图元（选中之外至少需要一条${label === '修剪' ? '边界线' : '边界'}）` })
+        return
+      }
+      const started = Date.now()
+      try {
+        const targets = payload.targets as DraftGeometryEntity[]
+        const boundaries = payload.boundaries as DraftGeometryEntity[]
+        const result =
+          label === '修剪'
+            ? host.ctx.cad.trimOuter(targets, boundaries)
+            : host.ctx.cad.extendEnds(targets, boundaries)
+        json(response, 200, { ...result, elapsedMs: Date.now() - started })
+      } catch (error) {
+        json(response, 503, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
     if (url.pathname === '/api/draft/extract' && request.method === 'POST') {
       if (!capabilities.cad || !capabilities.struct) {
         json(response, 503, {

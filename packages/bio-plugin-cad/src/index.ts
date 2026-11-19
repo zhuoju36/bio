@@ -84,6 +84,23 @@ export interface CadService {
     points: readonly DraftPoint[],
     tolerance?: number,
   ): DraftSplitResult
+  /**
+   * 批量修剪：剪掉每个目标图元两端伸出边界的部分。
+   *
+   * 「目标」与「边界」由调用方分开给——默认选中是目标、其余可见图元是边界，
+   * 编辑器不替用户决定。
+   */
+  trimOuter(
+    targets: readonly DraftGeometryEntity[],
+    boundaries: readonly DraftGeometryEntity[],
+  ): DraftSplitResult
+  /**
+   * 批量延伸：把每个目标图元的两端延伸到最近的边界。
+   */
+  extendEnds(
+    targets: readonly DraftGeometryEntity[],
+    boundaries: readonly DraftGeometryEntity[],
+  ): DraftSplitResult
   /** 配置里的绘图层。 */
   readonly inkLayer: string
   /** 打开后是否自动适应窗口。 */
@@ -167,6 +184,20 @@ export default class CadPlugin extends Service implements CadService {
     tolerance?: number,
   ): DraftSplitResult {
     return this.geometry().splitAtPoints(entities, points, tolerance)
+  }
+
+  trimOuter(
+    targets: readonly DraftGeometryEntity[],
+    boundaries: readonly DraftGeometryEntity[],
+  ): DraftSplitResult {
+    return this.geometry().trimOuter(targets, boundaries)
+  }
+
+  extendEnds(
+    targets: readonly DraftGeometryEntity[],
+    boundaries: readonly DraftGeometryEntity[],
+  ): DraftSplitResult {
+    return this.geometry().extendEnds(targets, boundaries)
   }
 
   get backend(): string {
