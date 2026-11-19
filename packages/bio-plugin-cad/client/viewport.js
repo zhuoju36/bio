@@ -500,7 +500,9 @@ export const draftViewportPanel = {
           },
         )
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        finish(decodeSplits(await response.arrayBuffer()))
+        const result = decodeSplits(await response.arrayBuffer())
+        finish(result)
+        resyncScene(result)
       } catch (sceneFailure) {
         // 回退：无状态端点（整批图元）
         try {
@@ -515,6 +517,24 @@ export const draftViewportPanel = {
         }
       }
       refresh()
+    }
+
+    /**
+     * 场景结果应用后：服务端已经做了同样的替换，失效键推到当前版本。
+     *
+     * 若结果里有段落没带 id（说明不是场景通道给的），保守起见直接丢弃场景。
+     */
+    function resyncScene(result) {
+      if (scene.handle === null) return
+      const tagged = result.splits.every((split) =>
+        split.pieces.every((piece) => typeof piece.id === 'number'),
+      )
+      if (!tagged) {
+        void postJson('/api/draft/scene/drop', { handle: scene.handle }).catch(() => {})
+        scene = { handle: null, key: '' }
+        return
+      }
+      scene.key = sceneKey()
     }
 
     /** 场景的失效键：图纸版本 + 隐藏图层。 */
@@ -603,7 +623,9 @@ export const draftViewportPanel = {
           body: JSON.stringify({ handle }),
         })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        finish(decodeBreak(await response.arrayBuffer()))
+        const result = decodeBreak(await response.arrayBuffer())
+        finish(result)
+        resyncScene(result)
       } catch (sceneFailure) {
         // 宿主不支持会话时回退无状态通道
         try {

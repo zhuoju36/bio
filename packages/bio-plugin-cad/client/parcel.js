@@ -143,8 +143,9 @@ export function decodeBreak(buffer) {
     const layer = readU32()
     const start = readU32()
     const count = readU32()
+    const id = readU32()
     maxCoordinate = Math.max(maxCoordinate, start + count)
-    records.push({ kind, layer, start, count })
+    records.push({ kind, layer, start, count, id })
   }
 
   const coordinates = new Float64Array(maxCoordinate)
@@ -171,6 +172,7 @@ export function decodeBreak(buffer) {
         kind: KIND_NAMES[record.kind] ?? 'other',
         layer: layers[record.layer] ?? '0',
         points: Array.from(coordinates.subarray(record.start, record.start + record.count)),
+        ...(record.id === 0 ? {} : { id: record.id }),
       })
     }
     splits.push({ sourceId: header.sourceId, pieces })
@@ -225,8 +227,9 @@ export function decodeSplits(buffer) {
     const layer = readU32()
     const start = readU32()
     const count = readU32()
+    const id = readU32()
     maxCoordinate = Math.max(maxCoordinate, start + count)
-    records.push({ kind, layer, start, count })
+    records.push({ kind, layer, start, count, id })
   }
 
   const coordinates = new Float64Array(maxCoordinate)
@@ -253,6 +256,7 @@ export function decodeSplits(buffer) {
         kind: KIND_NAMES[record.kind] ?? 'other',
         layer: layers[record.layer] ?? '0',
         points: Array.from(coordinates.subarray(record.start, record.start + record.count)),
+        ...(record.id === 0 ? {} : { id: record.id }),
       })
     }
     splits.push({ sourceId: header.sourceId, pieces })

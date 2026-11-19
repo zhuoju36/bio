@@ -182,6 +182,13 @@ export interface DraftPiece {
   readonly kind: EntityKind
   readonly layer: string
   readonly points: readonly number[]
+  /**
+   * 场景会话分配的新图元 id（≥ 1e9）。
+   *
+   * 无状态通道不填，由编辑器自己分配；场景通道必须采用它，
+   * 客户端与服务端的图元集合才能保持一致。
+   */
+  readonly id?: number
 }
 
 /** 一个图元被切开的结果。 */

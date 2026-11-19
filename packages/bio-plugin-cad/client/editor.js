@@ -783,6 +783,7 @@ export class DraftEditor {
    */
   applyReplacements(replacements, label = '批量打断') {
     const byId = new Map(this.entities.map((entity) => [entity.id, entity]))
+    const usedIds = new Set(this.entities.map((entity) => entity.id))
     const removed = []
     const created = []
     for (const replacement of replacements) {
@@ -790,8 +791,13 @@ export class DraftEditor {
       if (target === undefined || replacement.pieces.length === 0) continue
       removed.push(target)
       for (const piece of replacement.pieces) {
+        // 场景会话会分配 id：采用它，客户端与服务端的图元集合才对得上。
+        // 万一撞上已有 id（例如服务端重启后计数器回到起点），退回本地分配。
+        let id = piece.id
+        if (id === undefined || usedIds.has(id)) id = this.nextId++
+        usedIds.add(id)
         created.push({
-          id: this.nextId++,
+          id,
           // 空串视为「未带图层」：与插件配置里「空串 = 未设置」的约定一致
           layer: piece.layer || target.layer,
           kind: piece.kind,

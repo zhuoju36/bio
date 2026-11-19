@@ -1104,3 +1104,26 @@ test('定距等分：从起点每隔一段放一个点', () => {
   assert.equal(editor.undo(), true)
   assert.equal(editor.entities.length, 2)
 })
+
+test('批量替换：采用结果里的 id（场景会话分配），并防止撞号', () => {
+  const editor = makeEditor()
+  const target = editor.entities[0]
+  const existing = editor.entities[1].id
+
+  // 正常采用服务端 id
+  editor.applyReplacements([
+    { sourceId: target.id, pieces: [{ id: 1000000001, kind: 'line', layer: '梁', points: [0, 0, 1, 0] }] },
+  ])
+  assert.ok(editor.entities.some((entity) => entity.id === 1000000001))
+
+  // 撞上已有 id 时退回本地分配，不覆盖别的图元
+  const next = editor.entities.find((entity) => entity.id === 1000000001)
+  const before = editor.entities.length
+  editor.applyReplacements([
+    { sourceId: next.id, pieces: [{ id: existing, kind: 'line', layer: '梁', points: [1, 0, 2, 0] }] },
+  ])
+  const created = editor.entities.find((entity) => entity.points.join() === '1,0,2,0')
+  assert.ok(created)
+  assert.notEqual(created.id, existing, '不能复用别的图元 id')
+  assert.equal(editor.entities.length, before)
+})
