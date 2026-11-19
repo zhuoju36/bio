@@ -10,6 +10,7 @@
  */
 import { DraftEditor } from './editor.js'
 import { arcPolyline, angleInArcRange, normalizeAngle } from './geometry.js'
+import { decodeBreak, encodeEntities } from './parcel.js'
 import { createRibbon, RIBBON_STYLES } from './ribbon.js'
 import { rectFromPoints, selectInRect, selectionMode } from './selection.js'
 import { DEFAULT_SNAP_OPTIONS, resolvePoint } from './snap.js'
@@ -503,9 +504,8 @@ export const draftViewportPanel = {
 
       const entities = scope.map(toGeometryEntity)
 
-      try {
-        // 求交与切分合成一次调用：交点不必经过 JSON，实体也只编码一遍
-        const result = await postJson('/api/draft/break-at-intersections', { entities })
+      /** 落结果并提示（两条通道共用）。 */
+      const finish = (result) => {
         if (result.intersections === 0) {
           flashStatus(`已扫描 ${scope.length} 个图元，没有交点`)
           return
@@ -517,8 +517,31 @@ export const draftViewportPanel = {
             ? `${result.intersections} 个交点，但没有图元可打断`
             : `${result.intersections} 个交点 · 打断 ${replaced} 个图元成 ${pieces} 段`,
         )
-      } catch (failure) {
-        flashStatus(`批量求交不可用：${failure.message}`)
+      }
+
+      // 列式二进制省的是"十进制 ↔ f64"的转换：图元少的时候这点转换
+      // 还不够付编解码的固定开销，所以按规模选通道（阈值见 README）。
+      const useBinary = entities.length >= 200
+      const viaBinary = async () => {
+        const response = await fetch('/api/draft/break-at-intersections-bytes', {
+          method: 'POST',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: encodeEntities(entities),
+        })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        return decodeBreak(await response.arrayBuffer())
+      }
+      const viaJson = () => postJson('/api/draft/break-at-intersections', { entities })
+
+      try {
+        finish(await (useBinary ? viaBinary() : viaJson()))
+      } catch (primaryFailure) {
+        // 宿主只支持其中一条通道时回退另一条
+        try {
+          finish(await (useBinary ? viaJson() : viaBinary()))
+        } catch (failure) {
+          flashStatus(`批量求交不可用：${failure.message}`)
+        }
       }
       refresh()
     }

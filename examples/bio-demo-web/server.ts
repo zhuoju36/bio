@@ -171,9 +171,14 @@ const MIME: Record<string, string> = {
 }
 
 async function readBody(request: import('node:http').IncomingMessage): Promise<string> {
+  return (await readBodyBytes(request)).toString('utf8')
+}
+
+/** 原始字节：列式二进制通道用。 */
+async function readBodyBytes(request: import('node:http').IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = []
   for await (const chunk of request) chunks.push(chunk as Buffer)
-  return Buffer.concat(chunks).toString('utf8')
+  return Buffer.concat(chunks)
 }
 
 function json(response: import('node:http').ServerResponse, status: number, payload: unknown): void {
@@ -299,6 +304,30 @@ const server = createServer(async (request, response) => {
         json(response, 200, { ...result, elapsedMs: Date.now() - started })
       } catch (error) {
         // 几何内核未配置 / 加载失败：明确说是"能力不可用"，别让用户以为图纸没交点
+        json(response, 503, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    // 求交 + 切分（列式二进制）：服务端只转发字节，不做任何解析
+    if (url.pathname === '/api/draft/break-at-intersections-bytes' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
+        return
+      }
+      const body = await readBodyBytes(request)
+      if (body.length === 0) {
+        json(response, 400, { error: '没有收到图元数据' })
+        return
+      }
+      try {
+        const result = host.ctx.cad.breakAtIntersectionsBytes(new Uint8Array(body))
+        response.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'cache-control': 'no-store',
+        })
+        response.end(Buffer.from(result))
+      } catch (error) {
         json(response, 503, { error: error instanceof Error ? error.message : String(error) })
       }
       return

@@ -22,6 +22,8 @@ export interface DraftGeomModule {
   extend_ends(json: string): string
   /** 求交并切分（一次调用）。 */
   break_at_intersections(json: string): string
+  /** 求交并切分（列式二进制进出）。 */
+  break_at_intersections_bytes(bytes: Uint8Array): Uint8Array
   /** 内核版本。 */
   version(): string
 }
@@ -51,6 +53,7 @@ export function createGeomNodeBackend(options: { readonly modulePath: string }):
       'trim_outer',
       'extend_ends',
       'break_at_intersections',
+      'break_at_intersections_bytes',
     ] as const
     if (expected.some((name) => typeof candidate[name] !== 'function')) {
       throw new Error(
@@ -102,6 +105,9 @@ export function createGeomNodeBackend(options: { readonly modulePath: string }):
     breakAtIntersections(entities: readonly DraftGeometryEntity[]): DraftBreakResult {
       const json = JSON.stringify({ entities })
       return JSON.parse(load().break_at_intersections(json)) as DraftBreakResult
+    },
+    breakAtIntersectionsBytes(parcel: Uint8Array): Uint8Array {
+      return load().break_at_intersections_bytes(parcel)
     },
   }
 }

@@ -254,4 +254,11 @@ export interface DraftGeomBackend {
    * 客户端不必把同一批图元发两遍，交点也不必经过 JSON。
    */
   breakAtIntersections(entities: readonly DraftGeometryEntity[]): DraftBreakResult
+  /**
+   * 求交 + 切分，**列式二进制**进出（格式见 draft-rs 的 `parcel.rs`）。
+   *
+   * 调用方（浏览器）负责编码图元与解码结果；服务端只把它原样转给 wasm，
+   * 不做任何解析——这正是这条通道省下来的时间。
+   */
+  breakAtIntersectionsBytes(parcel: Uint8Array): Uint8Array
 }

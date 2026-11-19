@@ -182,6 +182,8 @@ export interface CadService {
    * 客户端原先要发两次请求、把同一批图元编码两遍；合并后交点不再经过 JSON。
    */
   breakAtIntersections(entities: readonly DraftGeometryEntity[]): DraftBreakResult
+  /** 求交 + 切分，列式二进制进出（宿主只转发，不解析）。 */
+  breakAtIntersectionsBytes(parcel: Uint8Array): Uint8Array
   /** 配置里的绘图层。 */
   readonly inkLayer: string
   /** 打开后是否自动适应窗口。 */
@@ -283,6 +285,10 @@ export default class CadPlugin extends Service implements CadService {
 
   breakAtIntersections(entities: readonly DraftGeometryEntity[]): DraftBreakResult {
     return this.geometry().breakAtIntersections(entities)
+  }
+
+  breakAtIntersectionsBytes(parcel: Uint8Array): Uint8Array {
+    return this.geometry().breakAtIntersectionsBytes(parcel)
   }
 
   get backend(): string {
