@@ -370,3 +370,68 @@ test('打断：文字与点不可打断', () => {
   assert.equal(missing.changed, false)
   assert.match(missing.reason, /不存在/)
 })
+
+test('批量替换：两条线各切成两段，一次撤销全部还原', () => {
+  const editor = makeEditor()
+  const [first, second] = editor.entities
+  const before = editor.entities.length
+  const beforeIds = editor.entities.map((entity) => entity.id)
+
+  const replaced = editor.applyReplacements([
+    {
+      sourceId: first.id,
+      pieces: [
+        { kind: 'line', layer: '梁', points: [0, 0, 3, 0] },
+        { kind: 'line', layer: '梁', points: [3, 0, 6, 0] },
+      ],
+    },
+    {
+      sourceId: second.id,
+      pieces: [
+        { kind: 'line', layer: '梁', points: [6, 0, 6, 2] },
+        { kind: 'line', layer: '梁', points: [6, 2, 6, 4] },
+      ],
+    },
+  ])
+  assert.equal(replaced, 2)
+  assert.equal(editor.entities.length, before + 2, '两条线变四条')
+  assert.equal(editor.stack.size, 1, '批量替换只压一条命令')
+
+  assert.equal(editor.undo(), true)
+  assert.equal(editor.entities.length, before)
+  assert.deepEqual(
+    editor.entities.map((entity) => entity.id),
+    beforeIds,
+    '撤销后图元顺序与 id 都与原来一致',
+  )
+  assert.deepEqual(editor.entities[0].points, [0, 0, 6, 0])
+})
+
+test('批量替换：未命中或没有段落的条目被忽略，不压栈', () => {
+  const editor = makeEditor()
+  const before = editor.stack.size
+
+  assert.equal(editor.applyReplacements([]), 0)
+  assert.equal(
+    editor.applyReplacements([{ sourceId: 9999, pieces: [{ kind: 'line', layer: '梁', points: [0, 0, 1, 1] }] }]),
+    0,
+  )
+  assert.equal(
+    editor.applyReplacements([{ sourceId: editor.entities[0].id, pieces: [] }]),
+    0,
+  )
+
+  assert.equal(editor.stack.size, before, '没有任何改动就不该压栈')
+  assert.equal(editor.entities.length, 4)
+})
+
+test('批量替换：新图元继承来源图元的图层，即使段落没带图层', () => {
+  const editor = makeEditor()
+  const target = editor.entities.find((entity) => entity.layer === '梁')
+  editor.applyReplacements([
+    { sourceId: target.id, pieces: [{ kind: 'line', layer: '', points: [0, 0, 1, 0] }] },
+  ])
+  const created = editor.entities.find((entity) => entity.points.join() === '0,0,1,0')
+  assert.ok(created)
+  assert.equal(created.layer, '梁')
+})

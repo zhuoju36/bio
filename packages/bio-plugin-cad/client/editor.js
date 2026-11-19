@@ -481,6 +481,59 @@ export class DraftEditor {
     return { pieces: this.#replace(target, pieces, '打断'), changed: true }
   }
 
+  /**
+   * 批量替换图元（批量打断用）：一条命令，一次撤销。
+   *
+   * `replacements` 是几何内核的产出：每个 `sourceId` 换成它的 `pieces`。
+   * 只处理真的被切开的图元；没有任何可替换项时不压栈。
+   *
+   * @returns 被替换的图元数
+   */
+  applyReplacements(replacements, label = '批量打断') {
+    const byId = new Map(this.entities.map((entity) => [entity.id, entity]))
+    const removed = []
+    const created = []
+    for (const replacement of replacements) {
+      const target = byId.get(replacement.sourceId)
+      if (target === undefined || replacement.pieces.length === 0) continue
+      removed.push(target)
+      for (const piece of replacement.pieces) {
+        created.push({
+          id: this.nextId++,
+          // 空串视为「未带图层」：与插件配置里「空串 = 未设置」的约定一致
+          layer: piece.layer || target.layer,
+          kind: piece.kind,
+          points: [...piece.points],
+        })
+      }
+    }
+    if (removed.length === 0) return 0
+
+    const removedIds = new Set(removed.map((entity) => entity.id))
+    const createdIds = new Set(created.map((entity) => entity.id))
+    const previousSelection = new Set(this.selection)
+
+    this.stack.run(
+      defineCommand(label, () => {
+        this.entities = [
+          ...this.entities.filter((entity) => !removedIds.has(entity.id)),
+          ...created,
+        ]
+        for (const id of removedIds) this.selection.delete(id)
+        this.#changed()
+        return () => {
+          this.entities = this.entities.filter((entity) => !createdIds.has(entity.id))
+          // 按 id 顺序插回原位，撤销后图元顺序保持不变
+          this.entities = [...this.entities, ...removed].sort((a, b) => a.id - b.id)
+          const ids = new Set(this.entities.map((entity) => entity.id))
+          this.selection = new Set([...previousSelection].filter((id) => ids.has(id)))
+          this.#changed()
+        }
+      }),
+    )
+    return removed.length
+  }
+
   /** 选中里的多段线数量（ribbon 用它决定「炸开」是否可用）。 */
   selectedPolylines() {
     return this.entities.filter(

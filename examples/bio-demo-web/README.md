@@ -20,6 +20,18 @@ pnpm run demo:web          # → http://127.0.0.1:5199
 
 > 若 WASM 不在默认位置，用 `FEMRS_MODULE=/path/to/femrs.js pnpm run demo:web` 指定。
 
+**可选**：图纸的「交点打断」需要 draft-geom 的几何内核：
+
+```bash
+cd ../draft-rs
+cargo build -p draft-geom --target wasm32-unknown-unknown --release
+wasm-bindgen --target nodejs --out-dir pkg-geom --out-name draft_geom \
+  target/wasm32-unknown-unknown/release/draft_geom.wasm
+```
+
+服务端会自动探测 `../draft-rs/pkg-geom/draft_geom.js`；也可以用
+`DRAFT_GEOM_MODULE=/path/to/draft_geom.js` 指定。没有它，其余功能不受影响。
+
 ## 布局
 
 ![门式刚架](docs/shell-portal-frame.png)

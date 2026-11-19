@@ -133,3 +133,92 @@ export interface DraftService {
 
 /** 图纸服务占用的 ctx 槽位名。 */
 export const DRAFT_SERVICE_SLOT = 'draft'
+
+// ───────────────────────────── 几何运算 ─────────────────────────────
+
+/**
+ * 二维点。
+ *
+ * 几何运算的输入输出用它，而不是扁平数组——求交/切分的接口里
+ * "一对坐标"是个语义单位，用 `{ x, y }` 比 `[x, y]` 更难接错。
+ */
+export interface DraftPoint {
+  readonly x: number
+  readonly y: number
+}
+
+/**
+ * 参与几何运算的图元：扁平图元 + id。
+ *
+ * id 由调用方给（编辑器里就是图元 id），运算结果用它指回原图元；
+ * 契约不规定 id 怎么分配。
+ */
+export interface DraftGeometryEntity extends DraftEntity {
+  readonly id: number
+}
+
+/** 一对图元的交点。 */
+export interface DraftIntersection {
+  readonly x: number
+  readonly y: number
+  /** 参与求交的第一个图元 id */
+  readonly a: number
+  /** 参与求交的第二个图元 id */
+  readonly b: number
+}
+
+/** 批量求交的结果。 */
+export interface DraftIntersectionResult {
+  /** 全部交点（两两求交，跨图元对不去重） */
+  readonly points: readonly DraftIntersection[]
+  /** 包围盒剪枝之后**实际做了精确求交**的图元对数 */
+  readonly testedPairs: number
+  /** 没有可求交几何的图元数（点、文字等） */
+  readonly skipped: number
+}
+
+/** 切分产出的一段图元。 */
+export interface DraftPiece {
+  readonly kind: EntityKind
+  readonly layer: string
+  readonly points: readonly number[]
+}
+
+/** 一个图元被切开的结果。 */
+export interface DraftSplit {
+  readonly sourceId: number
+  readonly pieces: readonly DraftPiece[]
+}
+
+/** 批量切分的结果。 */
+export interface DraftSplitResult {
+  /** 只含**真的被切开**的图元；没切开的图元不出现 */
+  readonly splits: readonly DraftSplit[]
+  /** 没被切成（切点不在其上 / 图元不可切）的图元数 */
+  readonly skipped: number
+}
+
+/**
+ * 几何运算后端（SPI）。
+ *
+ * 实现可以是 Rust→WASM（`draft-geom`）、Node 原生或测试替身。
+ * 与 {@link DraftBackend} 分开：格式解析要用 acadrust（wasm 3.7 MB），
+ * 几何内核只依赖 serde（wasm 196 KB），两者编译成本差两个数量级。
+ */
+export interface DraftGeomBackend {
+  /** 后端标识（写进溯源）。 */
+  readonly name: string
+  readonly version: string
+  /** 批量求交：`n` 个图元两两求交。 */
+  intersections(entities: readonly DraftGeometryEntity[]): DraftIntersectionResult
+  /**
+   * 按点批量切分：把图元在给定点处切开，**不删材料**。
+   *
+   * `tolerance` 是"点落在图元上"的判定半径（世界坐标），默认 1e-6。
+   */
+  splitAtPoints(
+    entities: readonly DraftGeometryEntity[],
+    points: readonly DraftPoint[],
+    tolerance?: number,
+  ): DraftSplitResult
+}

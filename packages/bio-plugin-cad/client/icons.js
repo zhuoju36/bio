@@ -55,6 +55,8 @@ export const ICONS = {
     '<circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/>'),
   /** 打断：一条线中间裂开，两个断口 */
   break: svg('<path d="M3 12h6M15 12h6"/><path d="M9 8v8M15 8v8"/>'),
+  /** 交点打断：交叉处留缺口（X 的四条笔画都不画到中心） */
+  intersectBreak: svg('<path d="M3 3l6 6M15 15l6 6M21 3l-6 6M9 15l-6 6"/>'),
   /** 撤销：左弯箭头 */
   undo: svg('<path d="M9 7H5V3"/><path d="M5 7a9 9 0 1 1 3 15"/>'),
   /** 重做：右弯箭头 */

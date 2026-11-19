@@ -1,0 +1,75 @@
+import { createRequire } from 'node:module'
+import { isAbsolute, resolve } from 'node:path'
+
+import type {
+  DraftGeomBackend,
+  DraftGeometryEntity,
+  DraftIntersectionResult,
+  DraftPoint,
+  DraftSplitResult,
+} from './types.ts'
+
+/** `draft-geom` wasm 模块的结构化类型（只声明用到的那部分）。 */
+export interface DraftGeomModule {
+  /** 批量求交，返回约定的 JSON。 */
+  intersections(json: string): string
+  /** 按点批量切分，返回约定的 JSON。 */
+  split_at_points(json: string): string
+  /** 内核版本。 */
+  version(): string
+}
+
+/**
+ * 从文件路径加载 `draft-geom` 的 **Node 目标** wasm 产物。
+ *
+ * 与 `createDraftNodeBackend` 同一模式：平台不硬编码对 Rust 仓库的
+ * npm 依赖，由调用方给出路径；也没有包名依赖可以产生版本漂移。
+ *
+ * > 仅限 Node 环境。浏览器请用 `--target web` 的产物自行加载。
+ */
+export function createGeomNodeBackend(options: { readonly modulePath: string }): DraftGeomBackend {
+  const path = isAbsolute(options.modulePath)
+    ? options.modulePath
+    : resolve(process.cwd(), options.modulePath)
+  const require = createRequire(import.meta.url)
+
+  let cached: DraftGeomModule | undefined
+  const load = (): DraftGeomModule => {
+    if (cached) return cached
+    const loaded = require(path) as DraftGeomModule & { default?: DraftGeomModule }
+    const candidate = loaded.default ?? loaded
+    if (typeof candidate.intersections !== 'function' || typeof candidate.split_at_points !== 'function') {
+      throw new Error(
+        `该模块不是 draft-geom 的 WASM 产物（缺少 intersections / split_at_points）: ${path}`,
+      )
+    }
+    cached = candidate
+    return candidate
+  }
+
+  return {
+    get name() {
+      return 'draft-geom'
+    },
+    get version() {
+      return load().version()
+    },
+    intersections(entities: readonly DraftGeometryEntity[]): DraftIntersectionResult {
+      const json = JSON.stringify({ entities })
+      return JSON.parse(load().intersections(json)) as DraftIntersectionResult
+    },
+    splitAtPoints(
+      entities: readonly DraftGeometryEntity[],
+      points: readonly DraftPoint[],
+      tolerance = 1e-6,
+    ): DraftSplitResult {
+      // Rust 侧期望 [[x, y], ...]：契约用 {x, y}，跨边界时换成扁平对
+      const json = JSON.stringify({
+        entities,
+        points: points.map((point) => [point.x, point.y]),
+        tolerance,
+      })
+      return JSON.parse(load().split_at_points(json)) as DraftSplitResult
+    },
+  }
+}

@@ -1,8 +1,17 @@
 import { Service } from '@zhuoju36/bio-sdk'
 import type { Context } from '@zhuoju36/bio-sdk'
 import { defineConfig } from '@zhuoju36/bio-core'
-import type { DraftDocument, DraftSaveInput, DraftService } from '@zhuoju36/bio-draft'
-import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
+import type {
+  DraftDocument,
+  DraftGeomBackend,
+  DraftGeometryEntity,
+  DraftIntersectionResult,
+  DraftPoint,
+  DraftSaveInput,
+  DraftService,
+  DraftSplitResult,
+} from '@zhuoju36/bio-draft'
+import { createDraftNodeBackend, createDraftService, createGeomNodeBackend } from '@zhuoju36/bio-draft'
 
 /**
  * CAD 基础插件。
@@ -26,6 +35,12 @@ export const CAD_CONFIG = defineConfig({
       label: '读取内核（wasm 路径）',
       default: '',
       description: 'draft-rs 的 draft_io.js 路径；留空则读环境变量 DRAFT_MODULE',
+    },
+    geomModule: {
+      kind: 'string',
+      label: '几何内核（wasm 路径）',
+      default: '',
+      description: 'draft-geom 的 draft_geom.js 路径；留空则读环境变量 DRAFT_GEOM_MODULE',
     },
     inkLayer: {
       kind: 'string',
@@ -52,6 +67,23 @@ export interface CadService {
   open(bytes: Uint8Array, format?: 'auto' | 'dxf' | 'dwg'): Promise<DraftDocument>
   /** 存回图纸（v0 只保证 DXF）。 */
   save(input: DraftSaveInput): Promise<Uint8Array>
+  /**
+   * 批量求交：`n` 个图元两两求交。
+   *
+   * 与客户端的单点求交**分工不同**：整张图的批量运算有包围盒剪枝，
+   * 也不该为每对图元跨一次边界（见 draft-geom）。
+   */
+  intersections(entities: readonly DraftGeometryEntity[]): DraftIntersectionResult
+  /**
+   * 按点批量切分：把图元在给定点处切开，**不删材料**。
+   *
+   * 两点之间删材料是交互式 BREAK 的事，不该由批量运算替用户决定。
+   */
+  splitAtPoints(
+    entities: readonly DraftGeometryEntity[],
+    points: readonly DraftPoint[],
+    tolerance?: number,
+  ): DraftSplitResult
   /** 配置里的绘图层。 */
   readonly inkLayer: string
   /** 打开后是否自动适应窗口。 */
@@ -66,6 +98,7 @@ declare module 'cordis' {
 
 interface CadPluginConfig {
   readonly draftModule?: string
+  readonly geomModule?: string
   readonly inkLayer?: string
   readonly autoFit?: boolean
 }
@@ -84,6 +117,9 @@ export default class CadPlugin extends Service implements CadService {
    * TypeScript 的 `private` 只在编译期检查，运行时是普通属性，不受影响。
    */
   private readonly service: DraftService
+  /** 几何内核按需加载：没配路径时图纸读写仍然可用。 */
+  private geom: DraftGeomBackend | undefined
+  private readonly geomModule: string | undefined
   readonly inkLayer: string
   readonly autoFit: boolean
 
@@ -101,8 +137,36 @@ export default class CadPlugin extends Service implements CadService {
       )
     }
     this.service = createDraftService(createDraftNodeBackend({ modulePath }))
+    // 几何内核是**可选的**：没有它，图纸读写、编辑、导出全都照常工作
+    this.geomModule = config.geomModule
     this.inkLayer = config.inkLayer ?? '梁'
     this.autoFit = config.autoFit ?? true
+  }
+
+  /** 取几何内核；未配置时给出可操作的错误，而不是笼统的失败。 */
+  private geometry(): DraftGeomBackend {
+    if (this.geom !== undefined) return this.geom
+    const modulePath = this.geomModule || process.env['DRAFT_GEOM_MODULE']
+    if (!modulePath) {
+      throw new Error(
+        '缺少 draft-geom 的 wasm 路径：请在设置里填「几何内核」，' +
+          '或设置 DRAFT_GEOM_MODULE 环境变量指向 draft_geom.js',
+      )
+    }
+    this.geom = createGeomNodeBackend({ modulePath })
+    return this.geom
+  }
+
+  intersections(entities: readonly DraftGeometryEntity[]): DraftIntersectionResult {
+    return this.geometry().intersections(entities)
+  }
+
+  splitAtPoints(
+    entities: readonly DraftGeometryEntity[],
+    points: readonly DraftPoint[],
+    tolerance?: number,
+  ): DraftSplitResult {
+    return this.geometry().splitAtPoints(entities, points, tolerance)
   }
 
   get backend(): string {

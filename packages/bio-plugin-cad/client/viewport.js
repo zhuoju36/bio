@@ -66,6 +66,12 @@ const RIBBON_TABS = [
           { id: 'cmd:delete', label: '删除', icon: 'delete', hint: '删除选中（Delete）' },
           { id: 'cmd:explode', label: '炸开', icon: 'explode', hint: '把选中多段线炸成线段' },
           { id: 'tool:break', label: '打断', icon: 'break', hint: '两点打断：同一点只断不删' },
+          {
+            id: 'cmd:breakIntersections',
+            label: '交点打断',
+            icon: 'intersectBreak',
+            hint: '在全部交点处打断（先选中则只处理选中）',
+          },
           { id: 'cmd:undo', label: '撤销', icon: 'undo', hint: '撤销（Ctrl+Z）' },
           { id: 'cmd:redo', label: '重做', icon: 'redo', hint: '重做（Ctrl+Shift+Z）' },
         ],
@@ -200,6 +206,8 @@ export const draftViewportPanel = {
           flashStatus('请先选中多段线')
         }
         refresh()
+      } else if (command === 'cmd:breakIntersections') {
+        void breakAtIntersections()
       } else if (command === 'cmd:undo') {
         if (editor.undo()) refresh()
       } else if (command === 'cmd:redo') {
@@ -221,6 +229,8 @@ export const draftViewportPanel = {
         statusOverride = null
         draw()
       }, 1800)
+      // 立即可见：调用方不一定紧跟着 refresh（异步命令的分支返回尤其如此）
+      draw()
     }
 
     /**
@@ -251,6 +261,64 @@ export const draftViewportPanel = {
       })
       if (changed) return { pieces, changed }
       return { pieces: 0, changed: false, reason: reason ?? '断点没有落在图元上' }
+    }
+
+    /** 调宿主接口；非 2xx 时把服务端给的错误原样抛出来。 */
+    async function postJson(path, payload) {
+      const response = await fetch(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
+      return body
+    }
+
+    /**
+     * 在**全部交点**处批量打断。
+     *
+     * 有选中就只处理选中（用户选对象就是明确指定了范围），
+     * 没选中才处理当前可见的全部图元。
+     *
+     * 几何运算在 draft-geom（Rust → WASM），客户端不做批量求交：
+     * 整张图的图元对数量是平方级，逐对跨边界不划算。
+     */
+    async function breakAtIntersections() {
+      const scope =
+        editor.selection.size > 0
+          ? editor.entities.filter((entity) => editor.selection.has(entity.id))
+          : editor.visibleEntities()
+      if (scope.length < 2) {
+        flashStatus('至少需要两个图元')
+        return
+      }
+
+      const entities = scope.map((entity) => ({
+        id: entity.id,
+        kind: entity.kind,
+        layer: entity.layer,
+        points: entity.points,
+      }))
+
+      try {
+        const found = await postJson('/api/draft/intersections', { entities })
+        if (found.points.length === 0) {
+          flashStatus(`已扫描 ${scope.length} 个图元，没有交点`)
+          return
+        }
+        const broken = await postJson('/api/draft/break', { entities, points: found.points })
+        const pieces = broken.splits.reduce((sum, split) => sum + split.pieces.length, 0)
+        const replaced = editor.applyReplacements(broken.splits, '交点打断')
+        flashStatus(
+          replaced === 0
+            ? `${found.points.length} 个交点，但没有图元可打断`
+            : `${found.points.length} 个交点 · 打断 ${replaced} 个图元成 ${pieces} 段`,
+        )
+      } catch (failure) {
+        flashStatus(`批量求交不可用：${failure.message}`)
+      }
+      refresh()
     }
 
     /** 把打断结果说成人话。 */
@@ -795,6 +863,8 @@ export const draftViewportPanel = {
         refresh()
         return result
       },
+      /** 供测试与外部脚本：全部交点处批量打断（走服务端几何内核）。 */
+      breakAtIntersections,
       explodeSelected() {
         const targets = editor.entities.filter(
           (entity) => editor.selection.has(entity.id) && entity.kind === 'polyline',

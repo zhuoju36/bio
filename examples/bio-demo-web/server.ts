@@ -15,7 +15,7 @@ import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 
-import type { DraftEntity } from '@zhuoju36/bio-draft'
+import type { DraftEntity, DraftGeometryEntity, DraftPoint } from '@zhuoju36/bio-draft'
 import type {} from '@zhuoju36/bio-plugin-cad'
 import type {} from '@zhuoju36/bio-plugin-struct'
 import { createFileStore } from '@zhuoju36/bio-settings'
@@ -69,6 +69,27 @@ if (!femrsPath) {
   console.error('    target/wasm32-unknown-unknown/release/fem_wasm.wasm')
   console.error('或用 FEMRS_MODULE 环境变量指定 femrs.js 的路径。')
   process.exit(1)
+}
+
+/**
+ * 几何内核（draft-geom）：**可选**。
+ *
+ * 没有它，图纸读写、编辑、导出全都正常，只有「交点打断」不可用——
+ * 因此探测不到只提示，不退出。这与 femrs 这种必需依赖区别对待。
+ */
+const geomPath =
+  process.env['DRAFT_GEOM_MODULE'] ??
+  [
+    resolve(HERE, '../../../draft-rs/pkg-geom/draft_geom.js'),
+    resolve(HERE, '../../../../draft-rs/pkg-geom/draft_geom.js'),
+    resolve(process.cwd(), '../draft-rs/pkg-geom/draft_geom.js'),
+  ].find((candidate) => existsSync(candidate))
+if (geomPath) {
+  process.env['DRAFT_GEOM_MODULE'] = geomPath
+} else {
+  console.warn(
+    '未找到 draft-geom 的 WASM 产物——「交点打断」将不可用（其余功能不受影响）',
+  )
 }
 
 /** 可打开的图纸。真实产品里来自用户选文件，这里先固定两张夹具。 */
@@ -256,6 +277,61 @@ const server = createServer(async (request, response) => {
       } catch (error) {
         // 未支持的图元类型必须把错误透出去，不能假装成功
         json(response, 422, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    // 批量求交：几何运算在 draft-geom（Rust→WASM），服务端不做数值计算
+    if (url.pathname === '/api/draft/intersections' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
+        return
+      }
+      const body = await readBody(request)
+      const payload = body ? (JSON.parse(body) as { entities?: unknown[] }) : {}
+      if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
+        json(response, 400, { error: '没有可求交的图元' })
+        return
+      }
+      const started = Date.now()
+      try {
+        const result = host.ctx.cad.intersections(payload.entities as DraftGeometryEntity[])
+        json(response, 200, { ...result, elapsedMs: Date.now() - started })
+      } catch (error) {
+        // 几何内核未配置 / 加载失败：明确说是"能力不可用"，别让用户以为图纸没交点
+        json(response, 503, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    // 按点批量切分：不删材料，删材料是交互式 BREAK 的事
+    if (url.pathname === '/api/draft/break' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
+        return
+      }
+      const body = await readBody(request)
+      const payload = body
+        ? (JSON.parse(body) as { entities?: unknown[]; points?: DraftPoint[]; tolerance?: number })
+        : {}
+      if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
+        json(response, 400, { error: '没有可打断的图元' })
+        return
+      }
+      if (!Array.isArray(payload.points) || payload.points.length === 0) {
+        json(response, 400, { error: '没有断点' })
+        return
+      }
+      const started = Date.now()
+      try {
+        const result = host.ctx.cad.splitAtPoints(
+          payload.entities as DraftGeometryEntity[],
+          payload.points,
+          payload.tolerance,
+        )
+        json(response, 200, { ...result, elapsedMs: Date.now() - started })
+      } catch (error) {
+        json(response, 503, { error: error instanceof Error ? error.message : String(error) })
       }
       return
     }
