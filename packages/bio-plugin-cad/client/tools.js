@@ -14,6 +14,11 @@
  * | 圆弧 | 起点 → 弧上一点 → 终点（三点弧） |
  * | 矩形 | 对角两点 |
  * | 多段线 | 连续点，回车/双击结束 |
+ * | 打断 | 第一断点 → 第二断点（两点在同一图元上 = 删掉中间那段） |
+ *
+ * 打断是**命令型工具**：它不产出图元，而是把收集到的点交给编辑器的
+ * `breakAt` / `breakBetween`。因此它在 `click` 的结果里返回 `points`
+ * 而不是 `entities`——视口据此分流。
  */
 import { arcFromThreePoints, distance, rectangleCorners } from './geometry.js'
 
@@ -26,6 +31,13 @@ export const TOOLS = {
   arc: { id: 'arc', label: '圆弧', hint: '起点 → 弧上一点 → 终点' },
   rectangle: { id: 'rectangle', label: '矩形', hint: '指定对角两点' },
   polyline: { id: 'polyline', label: '多段线', hint: '连续点击，回车结束' },
+  break: {
+    id: 'break',
+    label: '打断',
+    hint: '第一断点 → 第二断点（同一点 = 只断不删）',
+    /** 命令型工具：不产出图元，点交给编辑器处理 */
+    command: true,
+  },
 }
 
 /** @returns 该工具需要几个点；多段线返回 Infinity。 */
@@ -36,6 +48,7 @@ export function requiredPoints(toolId) {
     case 'line':
     case 'circle':
     case 'rectangle':
+    case 'break':
       return 2
     case 'arc':
       return 3
@@ -119,6 +132,14 @@ export function createToolSession(toolId, layer) {
         return { done: false, entities: [] }
       }
 
+      // 命令型工具：不构造图元，把点原样交回，由调用方执行编辑命令
+      if (toolId === 'break') {
+        if (points.length < 2) return { done: false, entities: [] }
+        const collected = points
+        points = []
+        return { done: true, entities: [], points: collected }
+      }
+
       const need = requiredPoints(toolId)
       if (points.length < need) return { done: false, entities: [] }
 
@@ -134,6 +155,13 @@ export function createToolSession(toolId, layer) {
 
     /** 结束当前绘制（多段线用）。 */
     finish() {
+      if (toolId === 'break') {
+        // 只点了一个断点就回车：单点打断，不删材料
+        const collected = points
+        points = []
+        if (collected.length === 0) return { done: true, entities: [] }
+        return { done: true, entities: [], points: [collected[0]] }
+      }
       if (toolId !== 'polyline') return { done: true, entities: [] }
       const entities = buildEntities(toolId, points)
       const count = points.length
@@ -159,7 +187,7 @@ export function createToolSession(toolId, layer) {
       if (points.length === 0) return []
       const withCursor = [...points, [cursorX, cursorY]]
 
-      if (toolId === 'polyline' || toolId === 'line') {
+      if (toolId === 'polyline' || toolId === 'line' || toolId === 'break') {
         return [{ kind: 'polyline', points: withCursor.flat() }]
       }
       if (toolId === 'point') {

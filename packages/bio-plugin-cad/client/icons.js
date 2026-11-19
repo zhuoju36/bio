@@ -42,6 +42,8 @@ export const ICONS = {
     '<path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>'),
   /** 中点捕捉：三角标记（AutoCAD 的记号） */
   snapMidpoint: svg('<path d="M12 6l7 12H5z"/>'),
+  /** 交点捕捉：叉标记（AutoCAD 的记号） */
+  snapIntersection: svg('<path d="M7 7l10 10M17 7L7 17"/>'),
 
   // ── 编辑 ────────────────────────────────────────────────
   /** 选择：箭头光标 */
@@ -51,6 +53,8 @@ export const ICONS = {
   /** 炸开：一个整体裂成几段 */
   explode: svg('<path d="M12 12 4 5M12 12l9-4M12 12l-6 8"/>' +
     '<circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/>'),
+  /** 打断：一条线中间裂开，两个断口 */
+  break: svg('<path d="M3 12h6M15 12h6"/><path d="M9 8v8M15 8v8"/>'),
   /** 撤销：左弯箭头 */
   undo: svg('<path d="M9 7H5V3"/><path d="M5 7a9 9 0 1 1 3 15"/>'),
   /** 重做：右弯箭头 */

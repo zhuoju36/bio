@@ -138,3 +138,42 @@ test('工具：预览随已有点与光标变化', () => {
   rectangle.click(0, 0)
   assert.equal(rectangle.preview(10, 4).length, 4, '矩形预览四段')
 })
+
+test('工具·打断：要两个点，且不产出图元（命令型）', () => {
+  assert.equal(requiredPoints('break'), 2)
+  assert.equal(TOOLS.break.command, true, '打断是命令型工具，视口据此分流')
+
+  const session = createToolSession('break', '梁')
+  const first = session.click(0, 0)
+  assert.equal(first.done, false)
+  assert.deepEqual(first.entities, [])
+
+  const second = session.click(10, 0)
+  assert.equal(second.done, true)
+  assert.deepEqual(second.entities, [], '打断不生成图元')
+  assert.deepEqual(second.points, [[0, 0], [10, 0]], '两个断点原样交回')
+  assert.equal(session.started, false, '完成后应重置')
+})
+
+test('工具·打断：只点一个断点就回车 = 单点打断', () => {
+  const session = createToolSession('break', '梁')
+  session.click(3, 4)
+  const result = session.finish()
+  assert.deepEqual(result.points, [[3, 4]], '单点打断只回第一个点')
+  assert.deepEqual(result.entities, [])
+  assert.equal(session.started, false)
+})
+
+test('工具·打断：没有点时回车不产生任何动作', () => {
+  const session = createToolSession('break', '梁')
+  const result = session.finish()
+  assert.deepEqual(result.entities, [])
+  assert.equal(result.points, undefined)
+})
+
+test('工具·打断：预览是从第一断点到光标的虚线', () => {
+  const session = createToolSession('break', '梁')
+  assert.deepEqual(session.preview(5, 5), [], '还没点时不预览')
+  session.click(1, 1)
+  assert.deepEqual(session.preview(7, 9), [{ kind: 'polyline', points: [1, 1, 7, 9] }])
+})

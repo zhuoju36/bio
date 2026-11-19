@@ -9,52 +9,195 @@
  */
 import { CommandStack, defineCommand } from '@zhuoju36/bio-core'
 
-/** 点到线段的距离（用于选择命中）。 */
-function distanceToSegment(px, py, x1, y1, x2, y2) {
-  const dx = x2 - x1
-  const dy = y2 - y1
-  const lengthSq = dx * dx + dy * dy
-  if (lengthSq < 1e-12) return Math.hypot(px - x1, py - y1)
-  let t = ((px - x1) * dx + (py - y1) * dy) / lengthSq
-  t = Math.max(0, Math.min(1, t))
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+import { distanceToEntity, normalizeAngle, projectPointOnSegment } from './geometry.js'
+
+/** 角度/参数判定的统一容差。 */
+const BREAK_EPS = 1e-9
+/** 整圆。 */
+const TWO_PI = Math.PI * 2
+
+/** 圆弧的跨度（0 表示整圆，见 `arcPolyline` 的同一约定）。 */
+function arcSpan(startAngle, endAngle) {
+  const span = normalizeAngle(endAngle - startAngle)
+  return span < BREAK_EPS ? TWO_PI : span
 }
 
-/** 图元到某点的距离（世界坐标；用于命中测试）。 */
-function distanceToEntity(entity, x, y) {
-  const p = entity.points
-  switch (entity.kind) {
-    case 'line':
-      if (p.length < 4) return Infinity
-      return distanceToSegment(x, y, p[0], p[1], p[2], p[3])
-    case 'circle':
-      if (p.length < 3) return Infinity
-      return Math.abs(Math.hypot(x - p[0], y - p[1]) - p[2])
-    case 'arc': {
-      if (p.length < 5) return Infinity
-      const radius = p[2]
-      const distance = Math.hypot(x - p[0], y - p[1])
-      let angle = Math.atan2(y - p[1], x - p[0])
-      if (angle < 0) angle += Math.PI * 2
-      const start = ((p[3] % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)
-      const end = ((p[4] % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)
-      const inRange = start <= end ? angle >= start && angle <= end : angle >= start || angle <= end
-      return inRange ? Math.abs(distance - radius) : Math.hypot(distance - radius, radius)
+/** 角度相对起点角的偏移（0..2π）。 */
+function arcOffset(angle, startAngle) {
+  return normalizeAngle(angle - startAngle)
+}
+
+/** 多段线的顶点数。 */
+function vertexCount(points) {
+  return Math.floor(points.length / 2)
+}
+
+/** 多段线第 index 个顶点。 */
+function vertexAt(points, index) {
+  return [points[index * 2], points[index * 2 + 1]]
+}
+
+/**
+ * 多段线上"全局参数 u"处的点。
+ *
+ * `u = 段号 + 段内参数`：u=0 是首顶点，u=n-1 是末顶点，u=1.5 是第 2 段中点。
+ * 有了统一参数，单点打断和两点打断可以共用同一套切分逻辑。
+ */
+function pointAtParam(points, u) {
+  const last = vertexCount(points) - 1
+  if (u <= 0) return vertexAt(points, 0)
+  if (u >= last) return vertexAt(points, last)
+  const segment = Math.floor(u)
+  const t = u - segment
+  const [ax, ay] = vertexAt(points, segment)
+  const [bx, by] = vertexAt(points, segment + 1)
+  return [ax + (bx - ax) * t, ay + (by - ay) * t]
+}
+
+/** 截取多段线 [uFrom, uTo] 的一段（端点落在段中间时插值补点）。 */
+function slicePolyline(points, uFrom, uTo) {
+  const last = vertexCount(points) - 1
+  const lo = Math.max(0, Math.min(uFrom, uTo))
+  const hi = Math.min(last, Math.max(uFrom, uTo))
+  if (hi - lo <= BREAK_EPS) return []
+
+  const out = [...pointAtParam(points, lo)]
+  for (let index = Math.floor(lo) + 1; index <= Math.ceil(hi) - 1; index++) {
+    out.push(...vertexAt(points, index))
+  }
+  out.push(...pointAtParam(points, hi))
+  return out
+}
+
+/** 在多段线上定位一点：返回最近一段的全局参数 u 与距离。 */
+function locateOnPolyline(points, x, y) {
+  let best = null
+  for (let index = 0; index + 3 < points.length; index += 2) {
+    const projection = projectPointOnSegment(
+      x,
+      y,
+      points[index],
+      points[index + 1],
+      points[index + 2],
+      points[index + 3],
+    )
+    const distance = Math.hypot(x - projection.x, y - projection.y)
+    if (best === null || distance < best.distance) {
+      best = { distance, u: index / 2 + projection.t }
+    }
+  }
+  return best
+}
+
+/**
+ * 在一点把图元切开，返回切出的图元（`{ kind, points }[]`）。
+ *
+ * 返回空数组 = 该位置切不了（落在端点、圆只支持两点打断、图元没有几何）。
+ */
+function splitEntityAt(target, x, y) {
+  const p = target.points
+  switch (target.kind) {
+    case 'line': {
+      const projection = projectPointOnSegment(x, y, p[0], p[1], p[2], p[3])
+      if (projection.t <= BREAK_EPS || projection.t >= 1 - BREAK_EPS) return []
+      const point = [projection.x, projection.y]
+      return [
+        { kind: 'line', points: [p[0], p[1], ...point] },
+        { kind: 'line', points: [...point, p[2], p[3]] },
+      ]
     }
     case 'polyline': {
-      if (p.length < 4) return Infinity
-      let best = Infinity
-      for (let i = 0; i + 3 < p.length; i += 2) {
-        best = Math.min(best, distanceToSegment(x, y, p[i], p[i + 1], p[i + 2], p[i + 3]))
-      }
-      return best
+      const located = locateOnPolyline(p, x, y)
+      if (located === null) return []
+      const last = vertexCount(p) - 1
+      if (located.u <= BREAK_EPS || located.u >= last - BREAK_EPS) return []
+      const head = slicePolyline(p, 0, located.u)
+      const tail = slicePolyline(p, located.u, last)
+      if (head.length < 4 || tail.length < 4) return []
+      return [
+        { kind: 'polyline', points: head },
+        { kind: 'polyline', points: tail },
+      ]
     }
-    case 'point':
-    case 'text':
-      if (p.length < 2) return Infinity
-      return Math.hypot(x - p[0], y - p[1])
+    case 'arc': {
+      const span = arcSpan(p[3], p[4])
+      const offset = arcOffset(Math.atan2(y - p[1], x - p[0]), p[3])
+      if (offset <= BREAK_EPS || offset >= span - BREAK_EPS) return []
+      const middle = normalizeAngle(p[3] + offset)
+      return [
+        { kind: 'arc', points: [p[0], p[1], p[2], p[3], middle] },
+        { kind: 'arc', points: [p[0], p[1], p[2], middle, p[4]] },
+      ]
+    }
     default:
-      return Infinity
+      // 圆 / 点 / 文字没有"在一点断开"的语义
+      return []
+  }
+}
+
+/**
+ * 删掉两点之间的部分，返回**剩下的**图元。
+ *
+ * 与 `splitEntityAt` 的差别：这里会丢材料，所以两端都可能为空。
+ * 圆只支持这一种打断——断开一个圆就是把它变成一段弧。
+ */
+function cutEntityBetween(target, ax, ay, bx, by) {
+  const p = target.points
+  switch (target.kind) {
+    case 'line': {
+      const first = projectPointOnSegment(ax, ay, p[0], p[1], p[2], p[3])
+      const second = projectPointOnSegment(bx, by, p[0], p[1], p[2], p[3])
+      const lo = Math.min(first.t, second.t)
+      const hi = Math.max(first.t, second.t)
+      if (hi - lo <= BREAK_EPS) return null
+      const at = (t) => [p[0] + (p[2] - p[0]) * t, p[1] + (p[3] - p[1]) * t]
+      const pieces = []
+      if (lo > BREAK_EPS) pieces.push({ kind: 'line', points: [p[0], p[1], ...at(lo)] })
+      if (hi < 1 - BREAK_EPS) pieces.push({ kind: 'line', points: [...at(hi), p[2], p[3]] })
+      return pieces
+    }
+    case 'polyline': {
+      const first = locateOnPolyline(p, ax, ay)
+      const second = locateOnPolyline(p, bx, by)
+      if (first === null || second === null) return null
+      const lo = Math.min(first.u, second.u)
+      const hi = Math.max(first.u, second.u)
+      if (hi - lo <= BREAK_EPS) return null
+      const last = vertexCount(p) - 1
+      const pieces = []
+      const head = slicePolyline(p, 0, lo)
+      const tail = slicePolyline(p, hi, last)
+      if (head.length >= 4) pieces.push({ kind: 'polyline', points: head })
+      if (tail.length >= 4) pieces.push({ kind: 'polyline', points: tail })
+      return pieces
+    }
+    case 'arc': {
+      const span = arcSpan(p[3], p[4])
+      const first = arcOffset(Math.atan2(ay - p[1], ax - p[0]), p[3])
+      const second = arcOffset(Math.atan2(by - p[1], bx - p[0]), p[3])
+      const lo = Math.min(first, second)
+      const hi = Math.max(first, second)
+      if (hi - lo <= BREAK_EPS) return null
+      const pieces = []
+      if (lo > BREAK_EPS) {
+        pieces.push({ kind: 'arc', points: [p[0], p[1], p[2], p[3], normalizeAngle(p[3] + lo)] })
+      }
+      if (hi < span - BREAK_EPS) {
+        pieces.push({ kind: 'arc', points: [p[0], p[1], p[2], normalizeAngle(p[3] + hi), p[4]] })
+      }
+      return pieces
+    }
+    case 'circle': {
+      // 圆只有"逆时针去掉两点之间那一段"这一种解释，
+      // 剩下的部分是另一个方向的那段弧——正好对应 AutoCAD 把圆打断成弧。
+      const first = normalizeAngle(Math.atan2(ay - p[1], ax - p[0]))
+      const second = normalizeAngle(Math.atan2(by - p[1], bx - p[0]))
+      const removed = normalizeAngle(second - first)
+      if (removed <= BREAK_EPS || removed >= TWO_PI - BREAK_EPS) return null
+      return [{ kind: 'arc', points: [p[0], p[1], p[2], second, first] }]
+    }
+    default:
+      return null
   }
 }
 
@@ -262,6 +405,80 @@ export class DraftEditor {
       }),
     )
     return lines.length
+  }
+
+  /**
+   * 用一组新图元替换一个图元（一条命令，一次撤销）。
+   *
+   * `pieces` 为空表示整条删掉——两点打断正好覆盖整个图元时就是这种结果，
+   * 它与"没打断"必须区分开，所以由调用方先判断再进来。
+   *
+   * @returns 新图元的数量
+   */
+  #replace(target, pieces, label) {
+    const created = pieces.map((piece) => ({
+      id: this.nextId++,
+      layer: target.layer,
+      kind: piece.kind,
+      points: [...piece.points],
+    }))
+    const createdIds = new Set(created.map((entity) => entity.id))
+    const previousSelection = new Set(this.selection)
+
+    this.stack.run(
+      defineCommand(label, () => {
+        this.entities = [...this.entities.filter((entity) => entity.id !== target.id), ...created]
+        this.selection.delete(target.id)
+        this.#changed()
+        return () => {
+          this.entities = this.entities.filter((entity) => !createdIds.has(entity.id))
+          // 按 id 顺序插回原位，撤销后图元顺序保持不变
+          this.entities = [...this.entities, target].sort((a, b) => a.id - b.id)
+          const ids = new Set(this.entities.map((entity) => entity.id))
+          this.selection = new Set([...previousSelection].filter((id) => ids.has(id)))
+          this.#changed()
+        }
+      }),
+    )
+    return created.length
+  }
+
+  /**
+   * 在一点打断图元（BREAK 的「只断不删」）。
+   *
+   * 线段 / 多段线 / 圆弧拆成两段；圆没有单点断开的语义（拆开会得到零长度缺口），
+   * 请用 {@link breakBetween}。
+   *
+   * @returns `{ pieces, changed, reason? }`
+   */
+  breakAt(id, x, y) {
+    const target = this.entities.find((entity) => entity.id === id)
+    if (target === undefined) return { pieces: 0, changed: false, reason: '图元不存在' }
+    if (target.kind === 'circle') {
+      return { pieces: 0, changed: false, reason: '圆请用两点打断（会变成一段弧）' }
+    }
+    const pieces = splitEntityAt(target, x, y)
+    if (pieces.length === 0) {
+      return { pieces: 0, changed: false, reason: '该点落在端点上，无需打断' }
+    }
+    return { pieces: this.#replace(target, pieces, '打断'), changed: true }
+  }
+
+  /**
+   * 删掉两点之间的部分（AutoCAD 的 BREAK 两点）。
+   *
+   * 圆只支持这种打断：逆时针去掉两点之间那一段，剩下的部分变成弧。
+   *
+   * @returns `{ pieces, changed, reason? }`
+   */
+  breakBetween(id, ax, ay, bx, by) {
+    const target = this.entities.find((entity) => entity.id === id)
+    if (target === undefined) return { pieces: 0, changed: false, reason: '图元不存在' }
+    const pieces = cutEntityBetween(target, ax, ay, bx, by)
+    if (pieces === null) {
+      return { pieces: 0, changed: false, reason: '两点之间没有可删除的部分' }
+    }
+    return { pieces: this.#replace(target, pieces, '打断'), changed: true }
   }
 
   /** 选中里的多段线数量（ribbon 用它决定「炸开」是否可用）。 */

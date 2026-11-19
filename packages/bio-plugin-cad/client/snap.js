@@ -1,25 +1,32 @@
 /**
  * 对象捕捉（OSNAP）。
  *
- * 只做两类：**端点**（AutoCAD 画方框）与**中点**（画三角）。
- * 不做垂直/切点/交点——那些需要更完整的几何内核，先不加。
+ * 三类：**端点**（AutoCAD 画方框）、**中点**（画三角）、**交点**（画叉）。
+ * 交点捕捉把两条线的交叉处吸到精确坐标——这是打断/修剪的前提，
+ * 手点的"交点"永远差一点。
  *
  * 捕捉优先于自由输入：光标附近有捕捉点时，取捕捉点而不是原始坐标。
  * 但**捕捉要能关**——关掉之后绘图必须精确落在光标处，
  * 否则用户会得到"差一点"的线而不知道为什么。
+ *
+ * 优先级：端点 / 中点 > 交点。刻意不做"谁离得近谁赢"——
+ * AutoCAD 的捕捉也是按类型定优先级，这样结果可预期。
  */
 import { arcEndpoints, arcMidpoint, distance, midpoint } from './geometry.js'
+import { findIntersectionSnap } from './intersect.js'
 
 /** 捕捉类型。 */
 export const SnapType = {
   endpoint: 'endpoint',
   midpoint: 'midpoint',
+  intersection: 'intersection',
 }
 
 /** 默认开关。 */
 export const DEFAULT_SNAP_OPTIONS = {
   endpoint: true,
   midpoint: true,
+  intersection: true,
 }
 
 /**
@@ -96,6 +103,10 @@ export function findSnap(entities, x, y, tolerance, options = DEFAULT_SNAP_OPTIO
         best = candidate
       }
     }
+  }
+  // 端点/中点没命中才退到交点：交点判定要两两求交，能不算就先不算
+  if (best === null && options[SnapType.intersection] === true) {
+    return findIntersectionSnap(entities, x, y, tolerance)
   }
   return best
 }

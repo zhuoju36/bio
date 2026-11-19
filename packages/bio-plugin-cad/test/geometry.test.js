@@ -10,7 +10,12 @@ import {
   distanceToSegment,
   midpoint,
   normalizeAngle,
+  circleCircleIntersections,
+  distanceToEntity,
+  lineCircleIntersections,
+  projectPointOnSegment,
   rectangleCorners,
+  segmentIntersection,
 } from '../client/geometry.js'
 
 const near = (a, b, tolerance = 1e-9) => Math.abs(a - b) <= tolerance
@@ -94,4 +99,80 @@ test('几何：角度是否落在弧区间内（含跨 0 的情形）', () => {
   // 跨 0：π/2 → 3π/2（经 π）
   assert.ok(angleInArcRange(Math.PI, Math.PI / 2, (3 * Math.PI) / 2))
   assert.ok(!angleInArcRange(0, Math.PI / 2, (3 * Math.PI) / 2))
+})
+
+test('几何：线段 × 线段求交（十字、端点接触、平行、延长才交）', () => {
+  // 十字：两条对角线的中点
+  const cross = segmentIntersection(0, 0, 10, 10, 0, 10, 10, 0)
+  assert.ok(cross)
+  assert.ok(near(cross.x, 5))
+  assert.ok(near(cross.y, 5))
+  assert.ok(near(cross.t, 0.5))
+  assert.ok(near(cross.u, 0.5))
+
+  // T 形：一条的端点落在另一条中间，端点接触算相交
+  const touch = segmentIntersection(0, 5, 10, 5, 5, 5, 5, 15)
+  assert.ok(touch)
+  assert.ok(near(touch.x, 5) && near(touch.y, 5))
+  assert.ok(near(touch.t, 0.5))
+
+  // 平行与共线：没有唯一交点
+  assert.equal(segmentIntersection(0, 0, 10, 0, 0, 1, 10, 1), null, '平行')
+  assert.equal(segmentIntersection(0, 0, 10, 0, 5, 0, 15, 0), null, '共线有无穷多交点')
+
+  // 延长后才交：线段范围外不算相交
+  assert.equal(segmentIntersection(0, 0, 1, 0, 0, 1, 0, 5), null)
+})
+
+test('几何：线段 × 圆求交（穿过、相切、相离、线段够不到）', () => {
+  const through = lineCircleIntersections(-5, 0, 5, 0, 0, 0, 2)
+  assert.equal(through.length, 2)
+  assert.ok(near(Math.abs(through[0].x), 2, 1e-9))
+  assert.ok(near(through[0].y, 0, 1e-9))
+
+  // 切线：只有 1 个交点
+  const tangent = lineCircleIntersections(-5, 2, 5, 2, 0, 0, 2)
+  assert.equal(tangent.length, 1)
+  assert.ok(near(tangent[0].x, 0, 1e-9))
+  assert.ok(near(tangent[0].y, 2, 1e-9))
+
+  assert.equal(lineCircleIntersections(-5, 3, 5, 3, 0, 0, 2).length, 0, '相离')
+  assert.equal(lineCircleIntersections(3, 0, 5, 0, 0, 0, 2).length, 0, '线段在圆外')
+})
+
+test('几何：圆 × 圆求交（两交点、相切、相离、同心）', () => {
+  // 半径 1，圆心 (0,0) 与 (1,0)：交点在 x=0.5，y=±√3/2
+  const pair = circleCircleIntersections(0, 0, 1, 1, 0, 1)
+  assert.equal(pair.length, 2)
+  for (const point of pair) {
+    assert.ok(near(point.x, 0.5, 1e-9))
+    assert.ok(near(Math.abs(point.y), Math.sqrt(3) / 2, 1e-9))
+  }
+
+  const tangent = circleCircleIntersections(0, 0, 1, 2, 0, 1)
+  assert.equal(tangent.length, 1, '外切只有 1 个交点')
+  assert.ok(near(tangent[0].x, 1, 1e-9))
+
+  assert.equal(circleCircleIntersections(0, 0, 1, 5, 0, 1).length, 0, '相离')
+  assert.equal(circleCircleIntersections(0, 0, 1, 0, 0, 1).length, 0, '同心无孤立交点')
+})
+
+test('几何：点到线段的投影参数（含夹取到端点）', () => {
+  const middle = projectPointOnSegment(5, 3, 0, 0, 10, 0)
+  assert.ok(near(middle.t, 0.5))
+  assert.ok(near(middle.y, 0))
+
+  const before = projectPointOnSegment(-4, 0, 0, 0, 10, 0)
+  assert.equal(before.t, 0, '投影落在端点外时夹到 0')
+  assert.equal(before.x, 0)
+
+  const after = projectPointOnSegment(14, 0, 0, 0, 10, 0)
+  assert.equal(after.t, 1)
+})
+
+test('几何：图元到点的距离（命中测试与交点捕捉共用）', () => {
+  assert.ok(near(distanceToEntity({ kind: 'line', points: [0, 0, 10, 0] }, 5, 3), 3))
+  assert.ok(near(distanceToEntity({ kind: 'circle', points: [0, 0, 2] }, 0, 0), 2), '圆心到圆周')
+  assert.equal(distanceToEntity({ kind: 'text', points: [0, 0] }, 3, 4), 5)
+  assert.equal(distanceToEntity({ kind: 'other', points: [] }, 0, 0), Infinity)
 })

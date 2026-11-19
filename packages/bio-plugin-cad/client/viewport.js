@@ -55,6 +55,7 @@ const RIBBON_TABS = [
         buttons: [
           { id: 'snap:endpoint', label: '端点', icon: 'snapEndpoint', hint: '捕捉线段端点、顶点', toggle: true },
           { id: 'snap:midpoint', label: '中点', icon: 'snapMidpoint', hint: '捕捉线段与多段线中点', toggle: true },
+          { id: 'snap:intersection', label: '交点', icon: 'snapIntersection', hint: '捕捉两图元的交点', toggle: true },
         ],
       },
       {
@@ -64,6 +65,7 @@ const RIBBON_TABS = [
           { id: 'tool:select', label: '选择', icon: 'select', hint: '点击或框选图元' },
           { id: 'cmd:delete', label: '删除', icon: 'delete', hint: '删除选中（Delete）' },
           { id: 'cmd:explode', label: '炸开', icon: 'explode', hint: '把选中多段线炸成线段' },
+          { id: 'tool:break', label: '打断', icon: 'break', hint: '两点打断：同一点只断不删' },
           { id: 'cmd:undo', label: '撤销', icon: 'undo', hint: '撤销（Ctrl+Z）' },
           { id: 'cmd:redo', label: '重做', icon: 'redo', hint: '重做（Ctrl+Shift+Z）' },
         ],
@@ -165,7 +167,7 @@ export const draftViewportPanel = {
     function setTool(next) {
       tool = next
       session = next === 'select' ? null : createToolSession(next, editor.inkLayer)
-      for (const id of ['select', 'point', 'line', 'circle', 'arc', 'rectangle', 'polyline']) {
+      for (const id of ['select', 'point', 'line', 'circle', 'arc', 'rectangle', 'polyline', 'break']) {
         ribbon.setToggle(`tool:${id}`, id === next)
       }
       canvas.style.cursor = next === 'select' ? 'default' : 'crosshair'
@@ -219,6 +221,51 @@ export const draftViewportPanel = {
         statusOverride = null
         draw()
       }, 1800)
+    }
+
+    /**
+     * 把断点落到图元上（打断工具的执行端）。
+     *
+     * 语义：两个断点落在**同一图元**上 → 删掉两点之间那段；落在**不同图元**上 →
+     * 各自单点打断。"两条线在交点处各自断开"就是后一种用法。
+     */
+    function applyBreak(points) {
+      const tolerance = 8 / view.scale
+      const ids = points.map(([x, y]) => editor.hitTest(x, y, tolerance))
+
+      if (points.length >= 2 && ids[0] !== null && ids[0] === ids[1]) {
+        const [[ax, ay], [bx, by]] = points
+        return editor.breakBetween(ids[0], ax, ay, bx, by)
+      }
+
+      let pieces = 0
+      let changed = false
+      let reason = null
+      points.forEach(([x, y], index) => {
+        const id = ids[index]
+        if (id === null) return
+        const result = editor.breakAt(id, x, y)
+        pieces += result.pieces
+        changed = changed || result.changed
+        reason = reason ?? result.reason ?? null
+      })
+      if (changed) return { pieces, changed }
+      return { pieces: 0, changed: false, reason: reason ?? '断点没有落在图元上' }
+    }
+
+    /** 把打断结果说成人话。 */
+    function breakMessage(result) {
+      if (!result.changed) return result.reason ?? '此位置无需打断'
+      return result.pieces > 0 ? `已打断，保留 ${result.pieces} 段` : '已删除两点之间的整段'
+    }
+
+    /** 统一处理工具会话的产出：绘制落图元，打断落编辑命令。 */
+    function commit(result) {
+      if (result.discardedReason) flashStatus(result.discardedReason)
+      if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
+      if (result.points !== undefined && result.points.length > 0) {
+        flashStatus(breakMessage(applyBreak(result.points)))
+      }
     }
 
     // ── 视图 ──────────────────────────────────────────────────
@@ -332,6 +379,13 @@ export const draftViewportPanel = {
       if (snap.type === 'endpoint') {
         const arm = 6
         context.rect(x - arm, y - arm, arm * 2, arm * 2)
+      } else if (snap.type === 'intersection') {
+        // 交点：叉（与 AutoCAD 的交叉标记一致）
+        const arm = 7
+        context.moveTo(x - arm, y - arm)
+        context.lineTo(x + arm, y + arm)
+        context.moveTo(x + arm, y - arm)
+        context.lineTo(x - arm, y + arm)
       } else {
         const arm = 7
         context.moveTo(x, y - arm)
@@ -404,7 +458,11 @@ export const draftViewportPanel = {
 
       const toolLabel = TOOLS[tool]?.label ?? tool
       const snapLabel =
-        [snapOptions.endpoint ? '端点' : null, snapOptions.midpoint ? '中点' : null]
+        [
+          snapOptions.endpoint ? '端点' : null,
+          snapOptions.midpoint ? '中点' : null,
+          snapOptions.intersection ? '交点' : null,
+        ]
           .filter(Boolean)
           .join('+') || '关'
       status.textContent =
@@ -468,9 +526,7 @@ export const draftViewportPanel = {
       const { screenX, screenY, worldX, worldY } = syncHover(event)
 
       if (tool !== 'select' && session !== null) {
-        const result = session.click(worldX, worldY)
-        if (result.discardedReason) flashStatus(result.discardedReason)
-        if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
+        commit(session.click(worldX, worldY))
         refresh()
         return
       }
@@ -599,9 +655,7 @@ export const draftViewportPanel = {
 
     const onDoubleClick = () => {
       if (session !== null && session.started) {
-        const result = session.finish()
-        if (result.discardedReason) flashStatus(result.discardedReason)
-        if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
+        commit(session.finish())
         refresh()
       }
     }
@@ -636,9 +690,7 @@ export const draftViewportPanel = {
       }
       if (event.key === 'Enter' && session !== null && session.started) {
         event.preventDefault()
-        const result = session.finish()
-        if (result.discardedReason) flashStatus(result.discardedReason)
-        if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
+        commit(session.finish())
         refresh()
         return
       }
@@ -728,19 +780,20 @@ export const draftViewportPanel = {
       setTool,
       /** 供测试与外部脚本：按工具点几个世界坐标点。 */
       clickWorld(points) {
-        for (const [x, y] of points) {
-          const result = session.click(x, y)
-          if (result.entities.length > 0) {
-            editor.addEntities(result.entities, TOOLS[tool].label)
-          }
-        }
+        for (const [x, y] of points) commit(session.click(x, y))
         refresh()
       },
       finishDrawing() {
         if (session === null) return
-        const result = session.finish()
-        if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
+        commit(session.finish())
         refresh()
+      },
+      /** 供测试与外部脚本：按世界坐标打断（与工具走同一条代码路径）。 */
+      breakPoints(points) {
+        const result = applyBreak(points)
+        flashStatus(breakMessage(result))
+        refresh()
+        return result
       },
       explodeSelected() {
         const targets = editor.entities.filter(
@@ -816,6 +869,7 @@ export const draftViewportPanel = {
     // 捕捉开关的初始视觉状态要与实际开关一致——不然用户以为它关着
     ribbon.setToggle('snap:endpoint', snapOptions.endpoint)
     ribbon.setToggle('snap:midpoint', snapOptions.midpoint)
+    ribbon.setToggle('snap:intersection', snapOptions.intersection)
     setTool('select')
 
     fetch('/api/draft?name=plan')

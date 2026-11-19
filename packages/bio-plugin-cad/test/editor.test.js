@@ -229,3 +229,144 @@ test('命中测试：忽略隐藏图层上的图元', () => {
   editor.hiddenLayers = new Set(['轴网'])
   assert.equal(editor.hitTest(0.3, 4, 0.05), null)
 })
+
+test('打断：线段在中间断开成两段，一次撤销可还原', () => {
+  const editor = makeEditor()
+  const line = editor.entities[0]
+  assert.deepEqual(line.points, [0, 0, 6, 0])
+
+  const result = editor.breakAt(line.id, 3, 0)
+  assert.equal(result.changed, true)
+  assert.equal(result.pieces, 2)
+
+  const lines = editor.entities.filter((entity) => entity.kind === 'line')
+  assert.equal(lines.length, 3, '原来 2 条线，断开后 3 条')
+  assert.ok(lines.some((entity) => entity.points.join() === '0,0,3,0'))
+  assert.ok(lines.some((entity) => entity.points.join() === '3,0,6,0'))
+
+  assert.equal(editor.undo(), true)
+  const restored = editor.entities.filter((entity) => entity.kind === 'line')
+  assert.equal(restored.length, 2)
+  assert.ok(restored.some((entity) => entity.id === line.id))
+  assert.equal(editor.entities.length, 4, '图元总数回到载入时的 4')
+})
+
+test('打断：断点落在端点上不做改动，也不产生撤销记录', () => {
+  const editor = makeEditor()
+  const line = editor.entities[0]
+  const before = editor.stack.size
+  const result = editor.breakAt(line.id, 0, 0)
+  assert.equal(result.changed, false)
+  assert.match(result.reason, /端点/)
+  assert.equal(editor.stack.size, before, '未改动就不该压栈')
+  assert.equal(editor.entities.length, 4)
+})
+
+test('打断：两点之间被删掉，两端各留一段', () => {
+  const editor = makeEditor()
+  const line = editor.entities[0]
+  const result = editor.breakBetween(line.id, 2, 0, 4, 0)
+  assert.equal(result.changed, true)
+  assert.equal(result.pieces, 2)
+
+  const lines = editor.entities.filter((entity) => entity.kind === 'line')
+  assert.ok(lines.some((entity) => entity.points.join() === '0,0,2,0'), '保留前段')
+  assert.ok(lines.some((entity) => entity.points.join() === '4,0,6,0'), '保留后段')
+  assert.ok(!lines.some((entity) => entity.points.join() === '0,0,6,0'), '原图元应被替换')
+})
+
+test('打断：两点覆盖整条图元时整条删除（AutoCAD 的 BREAK 语义）', () => {
+  const editor = makeEditor()
+  const line = editor.entities[0]
+  const result = editor.breakBetween(line.id, 0, 0, 6, 0)
+  assert.equal(result.changed, true)
+  assert.equal(result.pieces, 0, '两端都不剩')
+  assert.equal(editor.entities.length, 3)
+
+  assert.equal(editor.undo(), true)
+  assert.equal(editor.entities.length, 4, '撤销能把整条线还原')
+  assert.ok(editor.entities.some((entity) => entity.id === line.id))
+})
+
+test('打断：多段线在顶点处断成两条', () => {
+  const editor = new DraftEditor()
+  editor.load({
+    layers: ['梁'],
+    entities: [{ kind: 'polyline', layer: '梁', points: [0, 0, 5, 0, 10, 5] }],
+  })
+  const polyline = editor.entities[0]
+  const result = editor.breakAt(polyline.id, 5, 0)
+  assert.equal(result.pieces, 2)
+
+  const pieces = editor.entities.filter((entity) => entity.kind === 'polyline')
+  assert.equal(pieces.length, 2)
+  assert.deepEqual(pieces[0].points, [0, 0, 5, 0])
+  assert.deepEqual(pieces[1].points, [5, 0, 10, 5])
+})
+
+test('打断：多段线在段中间断开时补出插值顶点', () => {
+  const editor = new DraftEditor()
+  editor.load({
+    layers: ['梁'],
+    entities: [{ kind: 'polyline', layer: '梁', points: [0, 0, 10, 0, 10, 10] }],
+  })
+  const polyline = editor.entities[0]
+  editor.breakAt(polyline.id, 4, 0)
+
+  const pieces = editor.entities.filter((entity) => entity.kind === 'polyline')
+  assert.equal(pieces.length, 2)
+  assert.deepEqual(pieces[0].points, [0, 0, 4, 0])
+  assert.deepEqual(pieces[1].points, [4, 0, 10, 0, 10, 10])
+})
+
+test('打断：圆弧按角度断开成两段弧', () => {
+  const editor = new DraftEditor()
+  editor.load({
+    layers: ['梁'],
+    entities: [{ kind: 'arc', layer: '梁', points: [0, 0, 5, 0, Math.PI] }],
+  })
+  const arch = editor.entities[0]
+  const result = editor.breakAt(arch.id, 0, 5)
+  assert.equal(result.pieces, 2)
+
+  const arcs = editor.entities.filter((entity) => entity.kind === 'arc')
+  assert.equal(arcs.length, 2)
+  // 上半圆在 90° 处断开
+  const starts = arcs.map((entity) => entity.points[3]).sort((a, b) => a - b)
+  const ends = arcs.map((entity) => entity.points[4]).sort((a, b) => a - b)
+  assert.ok(Math.abs(starts[0]) < 1e-9, '前段从 0 起')
+  assert.ok(Math.abs(ends[1] - Math.PI) < 1e-9, '后段到 π 止')
+  assert.ok(starts.some((angle) => Math.abs(angle - Math.PI / 2) < 1e-9), '两段在 90° 处相接')
+  assert.ok(ends.some((angle) => Math.abs(angle - Math.PI / 2) < 1e-9))
+})
+
+test('打断：圆只支持两点打断，断开后变成一段弧', () => {
+  const editor = makeEditor()
+  const circle = editor.entities.find((entity) => entity.kind === 'circle')
+  assert.equal(circle.points[2], 0.3)
+
+  const single = editor.breakAt(circle.id, 0.3, 4)
+  assert.equal(single.changed, false)
+  assert.match(single.reason, /圆请用两点打断/)
+
+  // 逆时针去掉 0° → 90° 那一段，剩下 90° → 0° 的弧
+  const result = editor.breakBetween(circle.id, 0.3, 4, 0, 4.3)
+  assert.equal(result.changed, true)
+  assert.equal(editor.entities.some((entity) => entity.kind === 'circle'), false)
+  const arc = editor.entities.find((entity) => entity.kind === 'arc')
+  assert.ok(arc)
+  assert.ok(Math.abs(arc.points[3] - Math.PI / 2) < 1e-9)
+  assert.ok(Math.abs(arc.points[4]) < 1e-9)
+})
+
+test('打断：文字与点不可打断', () => {
+  const editor = makeEditor()
+  const text = editor.entities.find((entity) => entity.kind === 'text')
+  const result = editor.breakAt(text.id, 3, 2)
+  assert.equal(result.changed, false)
+  assert.equal(result.pieces, 0)
+
+  const missing = editor.breakAt(9999, 0, 0)
+  assert.equal(missing.changed, false)
+  assert.match(missing.reason, /不存在/)
+})
