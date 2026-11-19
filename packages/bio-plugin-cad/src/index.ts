@@ -56,10 +56,11 @@ export const CAD_CONFIG = defineConfig({
       default: true,
       volatile: true,
     },
+    // 这组默认值与 client/params.js 的 PARAM_DEFAULTS 保持一致
     filletRadius: {
       kind: 'number',
       label: '圆角半径',
-      default: 0,
+      default: 200,
       min: 0,
       step: 10,
       volatile: true,
@@ -68,7 +69,7 @@ export const CAD_CONFIG = defineConfig({
     chamferDistance: {
       kind: 'number',
       label: '倒角距离',
-      default: 0,
+      default: 200,
       min: 0,
       step: 10,
       volatile: true,
@@ -93,7 +94,7 @@ export const CAD_CONFIG = defineConfig({
     arrayStepX: {
       kind: 'number',
       label: '阵列列距',
-      default: 1000,
+      default: 3000,
       min: 0,
       step: 100,
       volatile: true,
@@ -101,7 +102,7 @@ export const CAD_CONFIG = defineConfig({
     arrayStepY: {
       kind: 'number',
       label: '阵列行距',
-      default: 1000,
+      default: 3000,
       min: 0,
       step: 100,
       volatile: true,

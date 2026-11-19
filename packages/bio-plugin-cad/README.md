@@ -182,15 +182,15 @@ editor.js    breakAt / breakBetween  →  切分图元（一条命令，一次�
 **整批运算**则交给 `draft-geom`（Rust → WASM，196 KB）：
 
 ```
-选中 / 全图图元 ──POST /api/draft/intersections──▶ draft-geom：包围盒剪枝 + 两两求交
-                                                        │
-               ◀── 交点列表 ─────────────────────────────┘
-               ──POST /api/draft/break───────────▶ draft-geom：按点切分
-               ──POST /api/draft/trim────────────▶ draft-geom：剪掉两端伸出边界的部分
-               ──POST /api/draft/extend──────────▶ draft-geom：两端延伸到最近的边界
-               ◀── { sourceId, pieces } ─────────┘
+选中 / 全图图元 ──POST /api/draft/scene──────▶ 内核解码一次，拿句柄
+               ──POST /api/draft/scene/break────────▶ 求交 + 切分（DGR1）
+               ──POST /api/draft/scene/trim|extend──▶ 批量修剪/延伸（DGS1）
+               ◀── { sourceId, pieces } ─────────────┘
                             │
                        applyReplacements（一条命令，撤销一次全回来）
+
+宿主不支持场景会话时回退无状态通道：
+`/api/draft/break-at-intersections(-bytes)`、`/api/draft/trim`、`/api/draft/extend`。
 ```
 
 为什么批量必须下沉到 Rust：

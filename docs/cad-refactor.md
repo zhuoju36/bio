@@ -1,6 +1,6 @@
 # CAD 客户端架构梳理与重构方案
 
-> 状态：**R1 / R2a / R3 已完成**（R4 参数单一来源待做）
+> 状态：**R1 / R2a / R2b / R3 / R4 已完成，并清理了历史遗留**
 > 范围：`packages/bio-plugin-cad/client/`（浏览器侧）与 `src/index.ts`（服务端薄壳）
 > 结论先行：**几何能力没有问题，组织方式有问题**——三个文件承担了七类职责，
 > 新增一个命令要改四处。重构按 R1–R4 分四步，每步测试全绿、可独立提交。
@@ -118,7 +118,7 @@ pointerdown
 |---|---|---|---|
 | 插件 `CAD_CONFIG`（src/index.ts） | 0 | 0 | 1000 |
 | 客户端 `params`（viewport.js） | 0 | 0 | 1000 |
-| Demo 设置页（settings.ts） | **200** | **200** | **3000** |
+| ~~Demo 设置页（settings.ts）~~ | 已删除（改用插件 Config） | | |
 
 后果：同一份代码在不同宿主下行为不同，且没人能从一处看出"默认值是多少"。
 
@@ -387,3 +387,35 @@ COMMANDS['tool:trim'] = {
 - `onPointerDown` 等手势代码仍在 `viewport.js`（约 300 行），可以按同一思路
   抽成 `viewport/gestures.js`——但现在分配置已足够薄，收益递减。
 - R4：参数默认值三处不一致（插件 Config / 客户端 / demo 设置）。
+
+---
+
+## 11. R4 与遗留清理记录
+
+### R4：参数单一来源
+
+- 新增 `client/params.js` 的 `PARAM_DEFAULTS`：浏览器侧默认值的唯一来源
+- 服务端 `CAD_CONFIG` 的数值与它对齐（200 / 200 / 3000…），文件内注明"与 params.js 保持一致"
+- Demo 的 `src/settings.ts` **整个删除**（约 230 行死代码）：
+  设置页实际上一直从插件 Config 派生（`createSettingsFromRuntime`），
+  那份手写的 `CAD_SETTINGS` / `EXTRACT_SETTINGS` 从未被引用
+- 现在 `/api/settings` 的 `bio-plugin-cad` 条目直接来自插件 Config，
+  有效值就是插件声明的默认值
+- 新增 `test/params.test.js` 校验默认值字段齐全且为正数
+
+### 遗留清理
+
+| 项 | 处理 |
+|---|---|
+| `/api/draft/intersections`、`/api/draft/break` | 删除——客户端已改走场景/组合通道，无调用方 |
+| `examples/bio-demo-web/src/settings.ts` | 删除（含重复的 `DATA_DIR`、`createDemoSettings`、`extractionRulesFrom`） |
+| `viewport.js` 的 `lastExtract` | 删除（未使用） |
+| `DraftPoint` 导入 | 随死端点一起删除 |
+
+### 仍保留、但有意为之
+
+- `tools.js` 的 `TOOLS` 仍带 label/hint：会话型工具的元数据在两边各有一份，
+  但 `commands.test.js` 会检查 `points` 不漂移；彻底合并会把
+  `tools.js` 变成"注册表的下游"，收益小于风险。
+- `test/editor.test.js` 仍是单文件（约 1,100 行）。拆它是纯组织问题，
+  不影响运行；等下次改动这块时顺手拆。

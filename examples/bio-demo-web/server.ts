@@ -15,7 +15,7 @@ import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 
-import type { DraftEntity, DraftGeometryEntity, DraftPoint } from '@zhuoju36/bio-draft'
+import type { DraftEntity, DraftGeometryEntity } from '@zhuoju36/bio-draft'
 import type {} from '@zhuoju36/bio-plugin-cad'
 import type {} from '@zhuoju36/bio-plugin-struct'
 import { createFileStore } from '@zhuoju36/bio-settings'
@@ -286,29 +286,6 @@ const server = createServer(async (request, response) => {
       return
     }
 
-    // 批量求交：几何运算在 draft-geom（Rust→WASM），服务端不做数值计算
-    if (url.pathname === '/api/draft/intersections' && request.method === 'POST') {
-      if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
-        return
-      }
-      const body = await readBody(request)
-      const payload = body ? (JSON.parse(body) as { entities?: unknown[] }) : {}
-      if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
-        json(response, 400, { error: '没有可求交的图元' })
-        return
-      }
-      const started = Date.now()
-      try {
-        const result = host.ctx.cad.intersections(payload.entities as DraftGeometryEntity[])
-        json(response, 200, { ...result, elapsedMs: Date.now() - started })
-      } catch (error) {
-        // 几何内核未配置 / 加载失败：明确说是"能力不可用"，别让用户以为图纸没交点
-        json(response, 503, { error: error instanceof Error ? error.message : String(error) })
-      }
-      return
-    }
-
     // 求交 + 切分（列式二进制）：服务端只转发字节，不做任何解析
     if (url.pathname === '/api/draft/break-at-intersections-bytes' && request.method === 'POST') {
       if (!capabilities.cad) {
@@ -440,38 +417,6 @@ const server = createServer(async (request, response) => {
       const started = Date.now()
       try {
         const result = host.ctx.cad.breakAtIntersections(payload.entities as DraftGeometryEntity[])
-        json(response, 200, { ...result, elapsedMs: Date.now() - started })
-      } catch (error) {
-        json(response, 503, { error: error instanceof Error ? error.message : String(error) })
-      }
-      return
-    }
-
-    // 按点批量切分：不删材料，删材料是交互式 BREAK 的事
-    if (url.pathname === '/api/draft/break' && request.method === 'POST') {
-      if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
-        return
-      }
-      const body = await readBody(request)
-      const payload = body
-        ? (JSON.parse(body) as { entities?: unknown[]; points?: DraftPoint[]; tolerance?: number })
-        : {}
-      if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
-        json(response, 400, { error: '没有可打断的图元' })
-        return
-      }
-      if (!Array.isArray(payload.points) || payload.points.length === 0) {
-        json(response, 400, { error: '没有断点' })
-        return
-      }
-      const started = Date.now()
-      try {
-        const result = host.ctx.cad.splitAtPoints(
-          payload.entities as DraftGeometryEntity[],
-          payload.points,
-          payload.tolerance,
-        )
         json(response, 200, { ...result, elapsedMs: Date.now() - started })
       } catch (error) {
         json(response, 503, { error: error instanceof Error ? error.message : String(error) })

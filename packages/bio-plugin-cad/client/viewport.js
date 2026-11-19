@@ -13,6 +13,7 @@ import { DraftEditor } from './editor.js'
 import { drawScene } from './viewport/paint.js'
 import { RIBBON_TABS } from './viewport/tabs.js'
 import { decodeBreak, decodeSplits, encodeEntities } from './parcel.js'
+import { PARAM_DEFAULTS } from './params.js'
 import { createRibbon, RIBBON_STYLES } from './ribbon.js'
 import { rectFromPoints, selectInRect, selectionMode } from './selection.js'
 import { DEFAULT_SNAP_OPTIONS, resolvePoint } from './snap.js'
@@ -82,25 +83,14 @@ export const draftViewportPanel = {
      */
     let scene = { handle: null, key: '' }
 
-    /** 圆角半径 / 倒角距离 / 阵列参数：来自宿主设置，取不到就用默认值。 */
-    const params = {
-      filletRadius: 0,
-      chamferDistance: 0,
-      arrayRows: 2,
-      arrayCols: 2,
-      arrayStepX: 1000,
-      arrayStepY: 1000,
-      scaleFactor: 2,
-      divideSegments: 3,
-      measureDistance: 1000,
-    }
+    /** 圆角半径 / 倒角距离 / 阵列参数：默认值集中在 params.js，宿主设置会覆盖。 */
+    const params = { ...PARAM_DEFAULTS }
     let lastSnap = null
     let drag = null
     /** 框选矩形（世界坐标），拖拽中才非空。 */
     let selectionBox = null
     let drawing = null
     let error = null
-    let lastExtract = null
 
     const width = () => area.clientWidth || 1
     const height = () => area.clientHeight || 1
