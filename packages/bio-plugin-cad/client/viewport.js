@@ -26,6 +26,8 @@ const LAYER_COLORS = {
 const SELECTED_COLOR = '#ffb454'
 const PREVIEW_COLOR = '#4cc2ff'
 const SNAP_COLOR = '#7dffa8'
+/** 修剪时"将被剪掉的图元"的高亮色 */
+const TRIM_COLOR = '#ff8f5a'
 
 function colorOf(layer) {
   return LAYER_COLORS[layer] ?? '#8e9aa8'
@@ -72,6 +74,7 @@ const RIBBON_TABS = [
             icon: 'intersectBreak',
             hint: '在全部交点处打断（先选中则只处理选中）',
           },
+          { id: 'tool:trim', label: '修剪', icon: 'trim', hint: '点击要删掉的那一段' },
           { id: 'cmd:undo', label: '撤销', icon: 'undo', hint: '撤销（Ctrl+Z）' },
           { id: 'cmd:redo', label: '重做', icon: 'redo', hint: '重做（Ctrl+Shift+Z）' },
         ],
@@ -172,8 +175,9 @@ export const draftViewportPanel = {
 
     function setTool(next) {
       tool = next
-      session = next === 'select' ? null : createToolSession(next, editor.inkLayer)
-      for (const id of ['select', 'point', 'line', 'circle', 'arc', 'rectangle', 'polyline', 'break']) {
+      // 选择与修剪是**指针型**工具：不收集点序列，点一次直接作用在模型上
+      session = next === 'select' || next === 'trim' ? null : createToolSession(next, editor.inkLayer)
+      for (const id of ['select', 'point', 'line', 'circle', 'arc', 'rectangle', 'polyline', 'break', 'trim']) {
         ribbon.setToggle(`tool:${id}`, id === next)
       }
       canvas.style.cursor = next === 'select' ? 'default' : 'crosshair'
@@ -261,6 +265,28 @@ export const draftViewportPanel = {
       })
       if (changed) return { pieces, changed }
       return { pieces: 0, changed: false, reason: reason ?? '断点没有落在图元上' }
+    }
+
+    /**
+     * 修剪的边界：有选中就用选中，否则用当前可见的全部图元。
+     *
+     * 让用户先选边界再点被剪段，是 AutoCAD 的 TRIM 流程；
+     * 没选边界时用全图，等于 AutoCAD 的「全选边界」默认行为。
+     */
+    function trimBoundaries(targetId) {
+      const pool =
+        editor.selection.size > 0
+          ? editor.entities.filter((entity) => editor.selection.has(entity.id))
+          : editor.visibleEntities()
+      return pool.filter((entity) => entity.id !== targetId)
+    }
+
+    /** 在一点修剪：点中的图元删除点击所在的那一段。 */
+    function trimAt(worldX, worldY) {
+      const tolerance = 8 / view.scale
+      const id = editor.hitTest(worldX, worldY, tolerance)
+      if (id === null) return { pieces: 0, changed: false, reason: '没点到图元' }
+      return editor.trim(id, worldX, worldY, trimBoundaries(id))
     }
 
     /** 调宿主接口；非 2xx 时把服务端给的错误原样抛出来。 */
@@ -486,10 +512,20 @@ export const draftViewportPanel = {
       }
 
       const visible = editor.visibleEntities()
+      // 修剪时光标下的图元会被高亮：用户点下去之前就能确认"剪的是这条"
+      const trimTarget =
+        tool === 'trim' && hover.worldX !== undefined
+          ? editor.hitTest(hover.worldX, hover.worldY, 8 / view.scale)
+          : null
       for (const entity of visible) {
         const selected = editor.selection.has(entity.id)
-        context.lineWidth = selected ? 2.2 : 1.2
-        strokeEntity(entity, selected ? SELECTED_COLOR : colorOf(entity.layer), false)
+        const trimming = entity.id === trimTarget
+        context.lineWidth = selected || trimming ? 2.2 : 1.2
+        strokeEntity(
+          entity,
+          trimming ? TRIM_COLOR : selected ? SELECTED_COLOR : colorOf(entity.layer),
+          false,
+        )
       }
 
       // 绘制预览
@@ -592,6 +628,17 @@ export const draftViewportPanel = {
       }
 
       const { screenX, screenY, worldX, worldY } = syncHover(event)
+
+      if (tool === 'trim') {
+        const result = trimAt(worldX, worldY)
+        flashStatus(
+          result.changed
+            ? `已修剪，保留 ${result.pieces} 段`
+            : (result.reason ?? '此位置无法修剪'),
+        )
+        refresh()
+        return
+      }
 
       if (tool !== 'select' && session !== null) {
         commit(session.click(worldX, worldY))
@@ -865,6 +912,17 @@ export const draftViewportPanel = {
       },
       /** 供测试与外部脚本：全部交点处批量打断（走服务端几何内核）。 */
       breakAtIntersections,
+      /** 供测试与外部脚本：在 (x, y) 处修剪（与工具走同一条代码路径）。 */
+      trim(x, y) {
+        const result = trimAt(x, y)
+        flashStatus(
+          result.changed
+            ? `已修剪，保留 ${result.pieces} 段`
+            : (result.reason ?? '此位置无法修剪'),
+        )
+        refresh()
+        return result
+      },
       explodeSelected() {
         const targets = editor.entities.filter(
           (entity) => editor.selection.has(entity.id) && entity.kind === 'polyline',

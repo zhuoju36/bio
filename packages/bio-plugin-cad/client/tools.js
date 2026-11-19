@@ -38,6 +38,13 @@ export const TOOLS = {
     /** 命令型工具：不产出图元，点交给编辑器处理 */
     command: true,
   },
+  trim: {
+    id: 'trim',
+    label: '修剪',
+    hint: '点击要删掉的那一段（边界 = 选中；未选中 = 全部可见）',
+    /** 指针型工具：点一次执行一次，不收集点序列，也不产出图元 */
+    pointer: true,
+  },
 }
 
 /** @returns 该工具需要几个点；多段线返回 Infinity。 */

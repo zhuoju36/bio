@@ -177,3 +177,9 @@ test('工具·打断：预览是从第一断点到光标的虚线', () => {
   session.click(1, 1)
   assert.deepEqual(session.preview(7, 9), [{ kind: 'polyline', points: [1, 1, 7, 9] }])
 })
+
+test('工具·修剪：指针型工具，没有点序也不产出图元', () => {
+  assert.equal(TOOLS.trim.label, '修剪')
+  assert.equal(TOOLS.trim.pointer, true)
+  assert.equal(requiredPoints('trim'), 0)
+})

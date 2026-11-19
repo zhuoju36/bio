@@ -10,6 +10,7 @@
 import { CommandStack, defineCommand } from '@zhuoju36/bio-core'
 
 import { distanceToEntity, normalizeAngle, projectPointOnSegment } from './geometry.js'
+import { entityIntersections } from './intersect.js'
 
 /** 角度/参数判定的统一容差。 */
 const BREAK_EPS = 1e-9
@@ -43,7 +44,7 @@ function vertexAt(points, index) {
  * `u = 段号 + 段内参数`：u=0 是首顶点，u=n-1 是末顶点，u=1.5 是第 2 段中点。
  * 有了统一参数，单点打断和两点打断可以共用同一套切分逻辑。
  */
-function pointAtParam(points, u) {
+function pointAtPolylineParam(points, u) {
   const last = vertexCount(points) - 1
   if (u <= 0) return vertexAt(points, 0)
   if (u >= last) return vertexAt(points, last)
@@ -61,11 +62,11 @@ function slicePolyline(points, uFrom, uTo) {
   const hi = Math.min(last, Math.max(uFrom, uTo))
   if (hi - lo <= BREAK_EPS) return []
 
-  const out = [...pointAtParam(points, lo)]
+  const out = [...pointAtPolylineParam(points, lo)]
   for (let index = Math.floor(lo) + 1; index <= Math.ceil(hi) - 1; index++) {
     out.push(...vertexAt(points, index))
   }
-  out.push(...pointAtParam(points, hi))
+  out.push(...pointAtPolylineParam(points, hi))
   return out
 }
 
@@ -198,6 +199,70 @@ function cutEntityBetween(target, ax, ay, bx, by) {
     }
     default:
       return null
+  }
+}
+
+/** 图元的一维参数跨度：线 0..1、多段线 0..n-1、弧/圆按角度。 */
+function paramSpan(target) {
+  const p = target.points
+  switch (target.kind) {
+    case 'line':
+      return 1
+    case 'polyline':
+      return vertexCount(p) - 1
+    case 'arc':
+      return arcSpan(p[3], p[4])
+    case 'circle':
+      return TWO_PI
+    default:
+      return 0
+  }
+}
+
+/**
+ * 点在图元上的参数。
+ *
+ * 修剪要靠它回答"点击落在哪一段"——只比较点的位置是不够的，
+ * 必须换算到同一条参数轴上。
+ */
+function paramAt(target, x, y) {
+  const p = target.points
+  switch (target.kind) {
+    case 'line':
+      return projectPointOnSegment(x, y, p[0], p[1], p[2], p[3]).t
+    case 'polyline': {
+      const located = locateOnPolyline(p, x, y)
+      return located === null ? 0 : located.u
+    }
+    case 'arc':
+      return arcOffset(Math.atan2(y - p[1], x - p[0]), p[3])
+    case 'circle':
+      return normalizeAngle(Math.atan2(y - p[1], x - p[0]))
+    default:
+      return 0
+  }
+}
+
+/** 参数处的点（区间端点没有交点时用它补端点）。 */
+function paramToPoint(target, param) {
+  const p = target.points
+  switch (target.kind) {
+    case 'line': {
+      const t = Math.max(0, Math.min(1, param))
+      return [p[0] + (p[2] - p[0]) * t, p[1] + (p[3] - p[1]) * t]
+    }
+    case 'polyline':
+      return pointAtPolylineParam(p, param)
+    case 'arc': {
+      const angle = p[3] + param
+      return [p[0] + p[2] * Math.cos(angle), p[1] + p[2] * Math.sin(angle)]
+    }
+    case 'circle': {
+      const angle = param
+      return [p[0] + p[2] * Math.cos(angle), p[1] + p[2] * Math.sin(angle)]
+    }
+    default:
+      return [0, 0]
   }
 }
 
@@ -532,6 +597,83 @@ export class DraftEditor {
       }),
     )
     return removed.length
+  }
+
+  /**
+   * 修剪：删掉点击位置所在的那一段（AutoCAD 的 TRIM）。
+   *
+   * 区间由**边界交点**划分，两侧没有交点时用图元端点补上——
+   * 这就是"修剪到端点/边界"的语义。
+   *
+   * 边界由调用方给（`boundaries`），编辑器不替用户决定"拿谁当剪刀"。
+   *
+   * @returns `{ pieces, changed, reason? }`
+   */
+  trim(id, x, y, boundaries = []) {
+    const target = this.entities.find((entity) => entity.id === id)
+    if (target === undefined) return { pieces: 0, changed: false, reason: '图元不存在' }
+    if (paramSpan(target) <= 0) {
+      return { pieces: 0, changed: false, reason: '该类型不支持修剪' }
+    }
+
+    const span = paramSpan(target)
+    const pick = paramAt(target, x, y)
+
+    // 与各边界的交点换算成目标图元上的参数。
+    // 线/多段线/弧的端点上的交点切不出材料；**圆没有端点**，
+    // 角度 0 是合法的切点，不能按端点排除。
+    const ring = target.kind === 'circle'
+    const cuts = []
+    for (const boundary of boundaries) {
+      if (boundary.id === id) continue
+      for (const point of entityIntersections(target, boundary)) {
+        const param = paramAt(target, point.x, point.y)
+        if (!ring && (param <= BREAK_EPS || param >= span - BREAK_EPS)) continue
+        cuts.push({ param: ring ? normalizeAngle(param) : param, x: point.x, y: point.y })
+      }
+    }
+    cuts.sort((left, right) => left.param - right.param)
+    const unique = []
+    for (const cut of cuts) {
+      const previous = unique[unique.length - 1]
+      if (previous === undefined || cut.param - previous.param > BREAK_EPS) unique.push(cut)
+    }
+    // 环形参数：0 与 2π 附近是同一个切点
+    if (ring && unique.length >= 2) {
+      const first = unique[0]
+      const last = unique[unique.length - 1]
+      if (TWO_PI - last.param + first.param <= BREAK_EPS) unique.pop()
+    }
+
+    if (unique.length === 0) {
+      return { pieces: 0, changed: false, reason: '点击处没有边界交点' }
+    }
+    if (target.kind === 'circle' && unique.length < 2) {
+      return { pieces: 0, changed: false, reason: '圆需要至少两个交点才能修剪' }
+    }
+
+    // 找包含点击位置的区间；圆是环形参数，越过 0 要绕回
+    let lower
+    let upper
+    if (target.kind === 'circle') {
+      const before = unique.filter((cut) => cut.param <= pick)
+      const after = unique.filter((cut) => cut.param > pick)
+      lower = before.length > 0 ? before[before.length - 1] : unique[unique.length - 1]
+      upper = after.length > 0 ? after[0] : unique[0]
+    } else {
+      const before = unique.filter((cut) => cut.param <= pick)
+      const after = unique.filter((cut) => cut.param > pick)
+      lower = before.length > 0 ? before[before.length - 1] : null
+      upper = after.length > 0 ? after[0] : null
+    }
+
+    const lowerPoint = lower === null ? paramToPoint(target, 0) : [lower.x, lower.y]
+    const upperPoint = upper === null ? paramToPoint(target, span) : [upper.x, upper.y]
+    const pieces = cutEntityBetween(target, lowerPoint[0], lowerPoint[1], upperPoint[0], upperPoint[1])
+    if (pieces === null) {
+      return { pieces: 0, changed: false, reason: '这一段无需修剪' }
+    }
+    return { pieces: this.#replace(target, pieces, '修剪'), changed: true }
   }
 
   /** 选中里的多段线数量（ribbon 用它决定「炸开」是否可用）。 */
