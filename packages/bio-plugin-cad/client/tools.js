@@ -81,6 +81,30 @@ export const TOOLS = {
     hint: '点镜像轴的两点（先选中对象）',
     command: true,
   },
+  rotate: {
+    id: 'rotate',
+    label: '旋转',
+    hint: '点基点 → 点方向（角度 = 从基点指向该点的方向角）',
+    command: true,
+  },
+  scale: {
+    id: 'scale',
+    label: '缩放',
+    hint: '点基点（比例来自设置）',
+    command: true,
+  },
+  divide: {
+    id: 'divide',
+    label: '定数等分',
+    hint: '点图元，按设置段数放置等分点',
+    pointer: true,
+  },
+  measure: {
+    id: 'measure',
+    label: '定距等分',
+    hint: '点图元，按设置距离放置等分点',
+    pointer: true,
+  },
 }
 
 /** @returns 该工具需要几个点；多段线返回 Infinity。 */
@@ -95,7 +119,10 @@ export function requiredPoints(toolId) {
     case 'move':
     case 'copy':
     case 'mirror':
+    case 'rotate':
       return 2
+    case 'scale':
+      return 1
     case 'arc':
       return 3
     case 'polyline':
@@ -180,7 +207,8 @@ export function createToolSession(toolId, layer) {
 
       // 命令型工具：不构造图元，把点原样交回，由调用方执行编辑命令
       if (TOOLS[toolId]?.command) {
-        if (points.length < 2) return { done: false, entities: [] }
+        const need = requiredPoints(toolId) || 1
+        if (points.length < need) return { done: false, entities: [] }
         const collected = points
         points = []
         return { done: true, entities: [], points: collected }

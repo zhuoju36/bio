@@ -71,6 +71,19 @@ export const ICONS = {
   /** 镜像：形状与它的镜像，中间一条轴 */
   mirror: svg('<path d="M12 3v18" stroke-dasharray="2 3"/>' +
     '<path d="M9 6L4 12l5 6zM15 6l5 6-5 6z"/>'),
+  /** 旋转：环形箭头 */
+  rotate: svg('<path d="M20 12a8 8 0 1 1-2.7-6"/><path d="M20 4v5h-5"/>'),
+  /** 缩放：从角落放大 */
+  scale: svg('<rect x="3" y="3" width="8" height="8"/>' +
+    '<path d="M13 21h8v-8"/><path d="M11 11l10 10"/>'),
+  /** 定数等分：一条线上均匀的点 */
+  divide: svg('<path d="M3 12h18"/>' +
+    '<circle cx="9" cy="12" r="1.6" fill="currentColor" stroke="none"/>' +
+    '<circle cx="15" cy="12" r="1.6" fill="currentColor" stroke="none"/>' +
+    '<path d="M9 8v8M15 8v8" stroke-dasharray="1 2"/>'),
+  /** 定距等分：尺子刻度 */
+  measure: svg('<rect x="3" y="9" width="18" height="6" rx="0.5"/>' +
+    '<path d="M7 9v3M11 9v3M15 9v3M19 9v3"/>'),
   /** 阵列：网格 */
   array: svg('<rect x="4" y="4" width="5" height="5"/><rect x="15" y="4" width="5" height="5"/>' +
     '<rect x="4" y="15" width="5" height="5"/><rect x="15" y="15" width="5" height="5"/>'),

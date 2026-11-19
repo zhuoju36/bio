@@ -105,6 +105,30 @@ export const CAD_CONFIG = defineConfig({
       step: 100,
       volatile: true,
     },
+    scaleFactor: {
+      kind: 'number',
+      label: '缩放比例',
+      default: 2,
+      min: 0.01,
+      step: 0.1,
+      volatile: true,
+    },
+    divideSegments: {
+      kind: 'number',
+      label: '定数等分段数',
+      default: 3,
+      min: 2,
+      step: 1,
+      volatile: true,
+    },
+    measureDistance: {
+      kind: 'number',
+      label: '定距等分距离',
+      default: 1000,
+      min: 1,
+      step: 50,
+      volatile: true,
+    },
   },
 })
 

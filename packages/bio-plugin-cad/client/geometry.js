@@ -495,3 +495,221 @@ export function mirrorEntity(entity, x1, y1, x2, y2) {
       return null
   }
 }
+
+// ───────────────────────────── 旋转 / 缩放 ─────────────────────────────
+
+/** 点绕基点旋转（逆时针为正）。 */
+export function rotatePoint(px, py, cx, cy, angle) {
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const dx = px - cx
+  const dy = py - cy
+  return [cx + dx * cos - dy * sin, cy + dx * sin + dy * cos]
+}
+
+/**
+ * 图元绕基点旋转，返回可直接交给 `addEntities` 的输入。
+ *
+ * 圆弧的起止角同加 `angle`；圆的半径不变。
+ *
+ * @returns `{ kind, layer, points, text? }`，`other` 图元返回 `null`
+ */
+export function rotateEntity(entity, cx, cy, angle) {
+  const p = entity.points ?? []
+  const pairs = () => {
+    const out = []
+    for (let index = 0; index + 1 < p.length; index += 2) {
+      out.push(...rotatePoint(p[index], p[index + 1], cx, cy, angle))
+    }
+    return out
+  }
+
+  switch (entity.kind) {
+    case 'line':
+    case 'polyline':
+      return { kind: entity.kind, layer: entity.layer, points: pairs() }
+    case 'circle':
+    case 'point':
+    case 'text': {
+      const [x, y] = rotatePoint(p[0], p[1], cx, cy, angle)
+      const points = entity.kind === 'circle' ? [x, y, p[2]] : [x, y]
+      return {
+        kind: entity.kind,
+        layer: entity.layer,
+        points,
+        ...(entity.text !== undefined ? { text: entity.text } : {}),
+      }
+    }
+    case 'arc': {
+      const [x, y] = rotatePoint(p[0], p[1], cx, cy, angle)
+      return {
+        kind: 'arc',
+        layer: entity.layer,
+        points: [x, y, p[2], normalizeAngle(p[3] + angle), normalizeAngle(p[4] + angle)],
+      }
+    }
+    default:
+      return null
+  }
+}
+
+/** 点关于基点缩放。 */
+export function scalePoint(px, py, cx, cy, factor) {
+  return [cx + (px - cx) * factor, cy + (py - cy) * factor]
+}
+
+/**
+ * 图元关于基点缩放，返回可直接交给 `addEntities` 的输入。
+ *
+ * 圆弧半径跟着缩放（角度不变）；`factor` 必须为正——
+ * 负数会镜像，那是 MIRROR 的语义，不该混进来。
+ *
+ * @returns `{ kind, layer, points, text? }`，`other` 或非法 `factor` 返回 `null`
+ */
+export function scaleEntity(entity, cx, cy, factor) {
+  if (!Number.isFinite(factor) || factor <= 0) return null
+  const p = entity.points ?? []
+  const pairs = () => {
+    const out = []
+    for (let index = 0; index + 1 < p.length; index += 2) {
+      out.push(...scalePoint(p[index], p[index + 1], cx, cy, factor))
+    }
+    return out
+  }
+
+  switch (entity.kind) {
+    case 'line':
+    case 'polyline':
+      return { kind: entity.kind, layer: entity.layer, points: pairs() }
+    case 'circle':
+    case 'point':
+    case 'text': {
+      const [x, y] = scalePoint(p[0], p[1], cx, cy, factor)
+      const points = entity.kind === 'circle' ? [x, y, p[2] * factor] : [x, y]
+      return {
+        kind: entity.kind,
+        layer: entity.layer,
+        points,
+        ...(entity.text !== undefined ? { text: entity.text } : {}),
+      }
+    }
+    case 'arc': {
+      const [x, y] = scalePoint(p[0], p[1], cx, cy, factor)
+      return { kind: 'arc', layer: entity.layer, points: [x, y, p[2] * factor, p[3], p[4]] }
+    }
+    default:
+      return null
+  }
+}
+
+// ───────────────────────────── 定数 / 定距等分 ─────────────────────────────
+
+/** 圆弧的跨度（与 `arcPolyline` 同一约定：起止角重合按整圆）。 */
+function arcLengthSpan(startAngle, endAngle) {
+  const span = normalizeAngle(endAngle - startAngle)
+  return span < 1e-9 ? Math.PI * 2 : span
+}
+
+/** 图元的弧长；不支持的图元返回 0。 */
+export function entityLength(entity) {
+  const p = entity.points ?? []
+  switch (entity.kind) {
+    case 'line':
+      return p.length >= 4 ? Math.hypot(p[2] - p[0], p[3] - p[1]) : 0
+    case 'polyline': {
+      let total = 0
+      for (let i = 0; i + 3 < p.length; i += 2) {
+        total += Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1])
+      }
+      return total
+    }
+    case 'arc':
+      return p.length >= 5 ? p[2] * arcLengthSpan(p[3], p[4]) : 0
+    case 'circle':
+      return p.length >= 3 ? Math.PI * 2 * p[2] : 0
+    default:
+      return 0
+  }
+}
+
+/** 沿图元走 `distance` 弧长后的点；落在两端之外返回 `null`。 */
+function pointAtDistance(entity, distance) {
+  const p = entity.points
+  if (distance <= 1e-12) return null
+
+  if (entity.kind === 'line') {
+    const length = Math.hypot(p[2] - p[0], p[3] - p[1])
+    if (distance >= length - 1e-9) return null
+    const t = distance / length
+    return [p[0] + (p[2] - p[0]) * t, p[1] + (p[3] - p[1]) * t]
+  }
+  if (entity.kind === 'polyline') {
+    let walked = 0
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const segment = Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1])
+      if (walked + segment >= distance - 1e-9) {
+        const t = segment < 1e-12 ? 0 : (distance - walked) / segment
+        return [p[i] + (p[i + 2] - p[i]) * t, p[i + 1] + (p[i + 3] - p[i + 1]) * t]
+      }
+      walked += segment
+    }
+    return null
+  }
+  if (entity.kind === 'arc') {
+    const span = arcLengthSpan(p[3], p[4])
+    if (distance >= p[2] * span - 1e-9) return null
+    const angle = p[3] + distance / p[2]
+    return [p[0] + p[2] * Math.cos(angle), p[1] + p[2] * Math.sin(angle)]
+  }
+  if (entity.kind === 'circle') {
+    const circumference = Math.PI * 2 * p[2]
+    if (distance >= circumference - 1e-9) return null
+    const angle = distance / p[2]
+    return [p[0] + p[2] * Math.cos(angle), p[1] + p[2] * Math.sin(angle)]
+  }
+  return null
+}
+
+/**
+ * 定数等分（DIVIDE）的点位。
+ *
+ * 开放图元给 N-1 个内部分点；**圆是闭合的**，给 N 个点（首点落在 0°）。
+ */
+export function dividePositions(entity, segments) {
+  const count = Math.max(2, Math.floor(segments))
+  const p = entity.points ?? []
+  if (entity.kind === 'circle' && p.length >= 3) {
+    const out = []
+    for (let index = 0; index < count; index++) {
+      const angle = (Math.PI * 2 * index) / count
+      out.push([p[0] + p[2] * Math.cos(angle), p[1] + p[2] * Math.sin(angle)])
+    }
+    return out
+  }
+
+  const length = entityLength(entity)
+  if (!(length > 0)) return []
+  const out = []
+  for (let index = 1; index < count; index++) {
+    const point = pointAtDistance(entity, (length * index) / count)
+    if (point !== null) out.push(point)
+  }
+  return out
+}
+
+/**
+ * 定距等分（MEASURE）的点位：从起点每走 `distance` 放一个点。
+ *
+ * 圆从 0° 开始量。
+ */
+export function measurePositions(entity, distance) {
+  if (!(distance > 1e-9)) return []
+  const length = entityLength(entity)
+  if (!(length > 0)) return []
+  const out = []
+  for (let offset = distance; offset < length - 1e-9; offset += distance) {
+    const point = pointAtDistance(entity, offset)
+    if (point !== null) out.push(point)
+  }
+  return out
+}

@@ -13,11 +13,17 @@ import {
   chamferLines,
   circleCircleIntersections,
   distanceToEntity,
+  dividePositions,
+  entityLength,
   filletLines,
   lineCircleIntersections,
+  measurePositions,
   mirrorEntity,
   mirrorPoint,
   projectPointOnSegment,
+  rotateEntity,
+  rotatePoint,
+  scaleEntity,
   rectangleCorners,
   segmentIntersection,
 } from '../client/geometry.js'
@@ -269,4 +275,72 @@ test('几何：图元镜像（圆弧要翻转方向）', () => {
     text: 'B1',
   })
   assert.equal(mirrorEntity({ kind: 'other', layer: '0', points: [] }, 0, 0, 1, 1), null)
+})
+
+test('几何：点与图元绕基点旋转', () => {
+  const rotated = rotatePoint(1, 0, 0, 0, Math.PI / 2)
+  assert.ok(near(rotated[0], 0, 1e-9) && near(rotated[1], 1, 1e-9))
+
+  const line = rotateEntity({ kind: 'line', layer: '梁', points: [0, 0, 10, 0] }, 0, 0, Math.PI / 2)
+  assert.ok(near(line.points[2], 0, 1e-9) && near(line.points[3], 10, 1e-9))
+
+  // 圆弧：起止角同加旋转角
+  const arc = rotateEntity(
+    { kind: 'arc', layer: '梁', points: [0, 0, 5, 0, Math.PI / 2] },
+    0,
+    0,
+    Math.PI / 2,
+  )
+  assert.ok(near(arc.points[3], Math.PI / 2, 1e-9))
+  assert.ok(near(arc.points[4], Math.PI, 1e-9))
+
+  assert.equal(rotateEntity({ kind: 'other', layer: '0', points: [] }, 0, 0, 1), null)
+})
+
+test('几何：图元关于基点缩放（半径跟着缩放）', () => {
+  const line = scaleEntity({ kind: 'line', layer: '梁', points: [0, 0, 10, 0] }, 0, 0, 2)
+  assert.ok(near(line.points[2], 20, 1e-9))
+
+  const circle = scaleEntity({ kind: 'circle', layer: '柱', points: [5, 5, 3] }, 0, 0, 2)
+  assert.deepEqual(circle.points, [10, 10, 6])
+
+  const arc = scaleEntity({ kind: 'arc', layer: '梁', points: [0, 0, 5, 0, 1] }, 0, 0, 0.5)
+  assert.ok(near(arc.points[2], 2.5, 1e-9))
+  assert.equal(scaleEntity({ kind: 'line', layer: '梁', points: [0, 0, 1, 1] }, 0, 0, -1), null)
+})
+
+test('几何：定数等分（开放图元 N-1 点，圆 N 点）', () => {
+  const line = { kind: 'line', layer: '梁', points: [0, 0, 10, 0] }
+  const points = dividePositions(line, 5)
+  assert.equal(points.length, 4)
+  assert.deepEqual(points.map((point) => point[0]), [2, 4, 6, 8])
+
+  const circle = { kind: 'circle', layer: '柱', points: [0, 0, 10] }
+  const around = dividePositions(circle, 4)
+  assert.equal(around.length, 4, '闭合图元给 4 个点')
+  assert.ok(near(around[0][0], 10, 1e-9) && near(around[0][1], 0, 1e-9), '首点在 0°')
+  assert.ok(near(around[1][0], 0, 1e-9) && near(around[1][1], 10, 1e-9))
+
+  // 多段线按弧长等分（两段各长 5，共 10）
+  const polyline = { kind: 'polyline', layer: '梁', points: [0, 0, 5, 0, 5, 5] }
+  const along = dividePositions(polyline, 4)
+  assert.deepEqual(along, [
+    [2.5, 0],
+    [5, 0],
+    [5, 2.5],
+  ])
+})
+
+test('几何：定距等分与图元长度', () => {
+  const line = { kind: 'line', layer: '梁', points: [0, 0, 10, 0] }
+  const points = measurePositions(line, 3)
+  assert.deepEqual(points.map((point) => point[0]), [3, 6, 9])
+
+  assert.equal(measurePositions(line, 0).length, 0, '距离必须为正')
+  assert.equal(measurePositions(line, 20).length, 0, '距离超过长度就没有点')
+
+  assert.ok(near(entityLength(line), 10))
+  assert.ok(near(entityLength({ kind: 'circle', layer: '柱', points: [0, 0, 1] }), Math.PI * 2))
+  assert.ok(near(entityLength({ kind: 'polyline', layer: '梁', points: [0, 0, 3, 4] }), 5))
+  assert.equal(entityLength({ kind: 'text', layer: '标注', points: [0, 0] }), 0)
 })

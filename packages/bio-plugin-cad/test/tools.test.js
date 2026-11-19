@@ -208,3 +208,19 @@ test('工具·变换：移动/复制/镜像都是两点命令型工具', () => {
   assert.equal(TOOLS.copy.label, '复制')
   assert.equal(TOOLS.mirror.label, '镜像')
 })
+
+test('工具·旋转 / 缩放：命令型工具，一个要两点、一个只要基点', () => {
+  assert.equal(TOOLS.rotate.command, true)
+  assert.equal(requiredPoints('rotate'), 2)
+  assert.equal(TOOLS.scale.command, true)
+  assert.equal(requiredPoints('scale'), 1)
+})
+
+test('工具·等分：指针型工具，点图元即放置分点', () => {
+  for (const id of ['divide', 'measure']) {
+    assert.equal(TOOLS[id].pointer, true)
+    assert.equal(requiredPoints(id), 0)
+  }
+  assert.equal(TOOLS.divide.label, '定数等分')
+  assert.equal(TOOLS.measure.label, '定距等分')
+})

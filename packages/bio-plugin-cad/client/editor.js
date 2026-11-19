@@ -13,10 +13,14 @@ import {
   chamferLines,
   distance,
   distanceToEntity,
+  dividePositions,
   filletLines,
+  measurePositions,
   mirrorEntity,
   normalizeAngle,
   projectPointOnSegment,
+  rotateEntity,
+  scaleEntity,
 } from './geometry.js'
 import { entityIntersections, rayIntersections } from './intersect.js'
 
@@ -927,6 +931,91 @@ export class DraftEditor {
     if (points === null) return { changed: false, reason: '延伸方向上没有边界' }
     this.#replace(target, [{ kind: target.kind, points }], '延伸')
     return { changed: true }
+  }
+
+  /**
+   * 旋转选中图元（绕基点，逆时针为正）。
+   *
+   * 与复制/镜像不同，旋转**就地修改**选中对象（AutoCAD 的 ROTATE）。
+   *
+   * @returns 被旋转的图元数
+   */
+  rotateSelected(cx, cy, angle) {
+    const targets = this.selectedEntities()
+    if (targets.length === 0 || !Number.isFinite(angle) || Math.abs(angle) < 1e-12) return 0
+    const before = targets.map((entity) => ({ entity, points: [...entity.points] }))
+
+    this.stack.run(
+      defineCommand(`旋转 ${targets.length} 个图元`, () => {
+        for (const target of targets) {
+          const rotated = rotateEntity(target, cx, cy, angle)
+          if (rotated !== null) target.points = rotated.points
+        }
+        this.#changed()
+        return () => {
+          for (const saved of before) saved.entity.points = saved.points
+          this.#changed()
+        }
+      }),
+    )
+    return targets.length
+  }
+
+  /**
+   * 缩放选中图元（以基点为中心，factor 必须为正）。
+   *
+   * @returns 被缩放的图元数
+   */
+  scaleSelected(cx, cy, factor) {
+    const targets = this.selectedEntities()
+    if (targets.length === 0 || !Number.isFinite(factor) || factor <= 0) return 0
+    if (Math.abs(factor - 1) < 1e-12) return 0
+    const before = targets.map((entity) => ({ entity, points: [...entity.points] }))
+
+    this.stack.run(
+      defineCommand(`缩放 ${targets.length} 个图元`, () => {
+        for (const target of targets) {
+          const scaled = scaleEntity(target, cx, cy, factor)
+          if (scaled !== null) target.points = scaled.points
+        }
+        this.#changed()
+        return () => {
+          for (const saved of before) saved.entity.points = saved.points
+          this.#changed()
+        }
+      }),
+    )
+    return targets.length
+  }
+
+  /**
+   * 定数等分：沿图元放 N-1 个内部分点（圆放 N 个点）。
+   *
+   * 分点是**新的点图元**，因此可以撤销；原图元不动。
+   *
+   * @returns 新点图元的 id
+   */
+  divideEntity(id, segments) {
+    const target = this.entities.find((entity) => entity.id === id)
+    if (target === undefined) return []
+    const positions = dividePositions(target, segments)
+    if (positions.length === 0) return []
+    const inputs = positions.map(([x, y]) => ({ kind: 'point', layer: target.layer, points: [x, y] }))
+    return this.addEntities(inputs, `定数等分 ${positions.length} 点`)
+  }
+
+  /**
+   * 定距等分：从起点每走 `distance` 放一个点。
+   *
+   * @returns 新点图元的 id
+   */
+  measureEntity(id, distance) {
+    const target = this.entities.find((entity) => entity.id === id)
+    if (target === undefined) return []
+    const positions = measurePositions(target, distance)
+    if (positions.length === 0) return []
+    const inputs = positions.map(([x, y]) => ({ kind: 'point', layer: target.layer, points: [x, y] }))
+    return this.addEntities(inputs, `定距等分 ${positions.length} 点`)
   }
 
   /** 选中的图元（批量变换的执行对象）。 */

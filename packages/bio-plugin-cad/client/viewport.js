@@ -83,7 +83,17 @@ const RIBBON_TABS = [
           { id: 'tool:move', label: '移动', icon: 'move', hint: '基点 → 目标点（先选中）' },
           { id: 'tool:copy', label: '复制', icon: 'copy', hint: '基点 → 目标点（先选中）' },
           { id: 'tool:mirror', label: '镜像', icon: 'mirror', hint: '点镜像轴的两点（先选中）' },
+          { id: 'tool:rotate', label: '旋转', icon: 'rotate', hint: '点基点 → 点方向（先选中）' },
+          { id: 'tool:scale', label: '缩放', icon: 'scale', hint: '点基点（比例来自设置）' },
           { id: 'cmd:array', label: '阵列', icon: 'array', hint: '按设置的行列与间距阵列（先选中）' },
+        ],
+      },
+      {
+        id: 'divide',
+        label: '等分',
+        buttons: [
+          { id: 'tool:divide', label: '定数等分', icon: 'divide', hint: '按设置段数放等分点' },
+          { id: 'tool:measure', label: '定距等分', icon: 'measure', hint: '按设置距离放等分点' },
         ],
       },
       {
@@ -186,6 +196,9 @@ export const draftViewportPanel = {
       arrayCols: 2,
       arrayStepX: 1000,
       arrayStepY: 1000,
+      scaleFactor: 2,
+      divideSegments: 3,
+      measureDistance: 1000,
     }
     let lastSnap = null
     let drag = null
@@ -223,7 +236,9 @@ export const draftViewportPanel = {
         next === 'trim' ||
         next === 'extend' ||
         next === 'fillet' ||
-        next === 'chamfer'
+        next === 'chamfer' ||
+        next === 'divide' ||
+        next === 'measure'
       session = pointerTool ? null : createToolSession(next, editor.inkLayer)
       // 换工具就丢掉"已选第一条线"
       pendingTarget = null
@@ -243,6 +258,10 @@ export const draftViewportPanel = {
         'move',
         'copy',
         'mirror',
+        'rotate',
+        'scale',
+        'divide',
+        'measure',
       ]) {
         ribbon.setToggle(`tool:${id}`, id === next)
       }
@@ -518,10 +537,27 @@ export const draftViewportPanel = {
      */
     function runCommandTool(name, points) {
       if (name === 'break') return breakMessage(applyBreak(points))
-      if (points.length < 2) return null
       if (editor.selection.size === 0) return '请先选中对象'
 
+      // 缩放只要一个基点，比例来自设置
+      if (name === 'scale') {
+        const [[ax, ay]] = points
+        const scaled = editor.scaleSelected(ax, ay, params.scaleFactor)
+        return scaled > 0
+          ? `已缩放 ${scaled} 个图元（×${params.scaleFactor}）`
+          : '没有可缩放的图元（比例需为正且不等于 1）'
+      }
+
+      if (points.length < 2) return null
       const [[ax, ay], [bx, by]] = points
+
+      if (name === 'rotate') {
+        const angle = Math.atan2(by - ay, bx - ax)
+        const rotated = editor.rotateSelected(ax, ay, angle)
+        return rotated > 0
+          ? `已旋转 ${rotated} 个图元（${((angle * 180) / Math.PI).toFixed(1)}°）`
+          : '没有可旋转的图元'
+      }
       if (name === 'move') {
         const moved = editor.moveSelected(bx - ax, by - ay)
         return moved > 0 ? `已移动 ${moved} 个图元` : '没有可移动的图元'
@@ -699,7 +735,12 @@ export const draftViewportPanel = {
       const visible = editor.visibleEntities()
       // 指针型工具：光标下的图元高亮；圆角/倒角还要把已选的第一条线标出来
       const pointerTool =
-        tool === 'trim' || tool === 'extend' || tool === 'fillet' || tool === 'chamfer'
+        tool === 'trim' ||
+        tool === 'extend' ||
+        tool === 'fillet' ||
+        tool === 'chamfer' ||
+        tool === 'divide' ||
+        tool === 'measure'
       const pointerTarget =
         pointerTool && hover.worldX !== undefined
           ? editor.hitTest(hover.worldX, hover.worldY, 8 / view.scale)
@@ -823,6 +864,26 @@ export const draftViewportPanel = {
       if (tool === 'trim' || tool === 'extend') {
         const result = tool === 'trim' ? trimAt(worldX, worldY) : extendAt(worldX, worldY)
         flashStatus(pointerMessage(tool, result))
+        refresh()
+        return
+      }
+
+      if (tool === 'divide' || tool === 'measure') {
+        const tolerance = 8 / view.scale
+        const id = editor.hitTest(worldX, worldY, tolerance)
+        if (id === null) {
+          flashStatus('请点击要等分的图元')
+          return
+        }
+        const ids =
+          tool === 'divide'
+            ? editor.divideEntity(id, params.divideSegments)
+            : editor.measureEntity(id, params.measureDistance)
+        flashStatus(
+          ids.length > 0
+            ? `已放置 ${ids.length} 个${tool === 'divide' ? '等分' : '定距'}点`
+            : '这个位置没有可等分的长度',
+        )
         refresh()
         return
       }
@@ -1142,6 +1203,18 @@ export const draftViewportPanel = {
       batchExtend() {
         return batchOperate('extend')
       },
+      /** 供测试与外部脚本：旋转选中图元（弧度，逆时针为正）。 */
+      rotateSelection(angle, cx, cy) {
+        const rotated = editor.rotateSelected(cx, cy, angle)
+        refresh()
+        return rotated
+      },
+      /** 供测试与外部脚本：缩放选中图元。 */
+      scaleSelection(factor, cx, cy) {
+        const scaled = editor.scaleSelected(cx, cy, factor)
+        refresh()
+        return scaled
+      },
       /** 供测试与外部脚本：按当前参数阵列选中图元。 */
       arraySelection() {
         return editor.arraySelected(
@@ -1246,6 +1319,11 @@ export const draftViewportPanel = {
           if (typeof value.filletRadius === 'number') params.filletRadius = value.filletRadius
           if (typeof value.chamferDistance === 'number') {
             params.chamferDistance = value.chamferDistance
+          }
+          if (typeof value.scaleFactor === 'number') params.scaleFactor = value.scaleFactor
+          if (typeof value.divideSegments === 'number') params.divideSegments = value.divideSegments
+          if (typeof value.measureDistance === 'number') {
+            params.measureDistance = value.measureDistance
           }
           if (typeof value.arrayRows === 'number') params.arrayRows = value.arrayRows
           if (typeof value.arrayCols === 'number') params.arrayCols = value.arrayCols
