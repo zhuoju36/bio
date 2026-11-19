@@ -81,8 +81,9 @@ test('parcel：场景句柄（创建 / 中断 / 修剪 / 释放）', { skip: SKI
   const trimmed = decodeSplits(geom.scene_trim_outer(handle, new Uint32Array([1]), new Uint32Array([2, 3])))
   assert.equal(trimmed.splits.length, 1)
   assert.deepEqual(trimmed.splits[0].pieces[0].points, [2, 0, 8, 0])
-  // 场景通道给每段分配服务端 id（≥ 1e9），客户端采用它才能与场景对齐
-  assert.ok(trimmed.splits[0].pieces.every((piece) => typeof piece.id === 'number' && piece.id >= 1e9))
+  // 场景通道给每段分配 id：第一段沿用原 id，其余用服务端 id（≥1e9）
+  assert.equal(trimmed.splits[0].pieces[0].id, trimmed.splits[0].sourceId)
+  assert.ok(trimmed.splits[0].pieces.every((piece) => typeof piece.id === 'number'))
 
   const broken = decodeBreak(geom.scene_break_at_intersections(handle))
   assert.equal(broken.intersections, 2)

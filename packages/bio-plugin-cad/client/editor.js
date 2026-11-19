@@ -537,7 +537,8 @@ export class DraftEditor {
     const lines = []
     for (let i = 0; i + 3 < points.length; i += 2) {
       lines.push({
-        id: this.nextId++,
+        // 第一段沿用多段线的 id：炸开后"它"还在（只是变成了线段）
+        id: i === 0 ? target.id : this.nextId++,
         kind: 'line',
         layer: target.layer,
         points: [points[i], points[i + 1], points[i + 2], points[i + 3]],
@@ -549,7 +550,7 @@ export class DraftEditor {
     this.stack.run(
       defineCommand(`炸开 ${lines.length} 段`, () => {
         this.entities = [...this.entities.filter((entity) => entity.id !== target.id), ...lines]
-        this.selection.delete(target.id)
+        // 第一段沿用原 id，选中保留
         this.#changed()
         return () => {
           this.entities = this.entities.filter((entity) => !addedIds.has(entity.id))
@@ -572,8 +573,8 @@ export class DraftEditor {
    * @returns 新图元的数量
    */
   /** 建一个待插入的新图元（id 由编辑器分配）。 */
-  #makeEntity(kind, layer, points) {
-    return { id: this.nextId++, kind, layer, points: [...points] }
+  #makeEntity(kind, layer, points, id = undefined) {
+    return { id: id ?? this.nextId++, kind, layer, points: [...points] }
   }
 
   /**
@@ -596,7 +597,10 @@ export class DraftEditor {
           ...this.entities.filter((entity) => !removedIds.has(entity.id)),
           ...created,
         ]
-        for (const id of removedIds) this.selection.delete(id)
+        for (const id of removedIds) {
+          // 第一段会沿用原 id（见 #replace）：那仍然是"同一个对象"，别把选中丢了
+          if (!createdIds.has(id)) this.selection.delete(id)
+        }
         this.#changed()
         return () => {
           this.entities = this.entities.filter((entity) => !createdIds.has(entity.id))
@@ -613,8 +617,15 @@ export class DraftEditor {
 
   /** 用一个图元替换另一个（打断/修剪/延伸用）。 */
   #replace(target, pieces, label) {
-    const created = pieces.map((piece) =>
-      this.#makeEntity(piece.kind, piece.layer || target.layer, piece.points),
+    const created = pieces.map((piece, index) =>
+      // 第一段沿用原图元 id：修剪/打断之后它仍然是"同一个对象"，
+      // 选择集不会丢，后续变换可以直接接着做。
+      this.#makeEntity(
+        piece.kind,
+        piece.layer || target.layer,
+        piece.points,
+        index === 0 ? target.id : undefined,
+      ),
     )
     return this.#applyBatch([target], created, label)
   }
@@ -648,19 +659,20 @@ export class DraftEditor {
       return { pieces: 0, changed: false, reason: '两线平行，或半径超出线段可延伸范围' }
     }
 
+    // 两条线各自保留原 id：倒完角它们仍然是"同一条线"（只是变短了）
     const created = [
-      this.#makeEntity('line', left.layer, [
-        geometry.tangentA.x,
-        geometry.tangentA.y,
-        geometry.endA.x,
-        geometry.endA.y,
-      ]),
-      this.#makeEntity('line', right.layer, [
-        geometry.tangentB.x,
-        geometry.tangentB.y,
-        geometry.endB.x,
-        geometry.endB.y,
-      ]),
+      this.#makeEntity(
+        'line',
+        left.layer,
+        [geometry.tangentA.x, geometry.tangentA.y, geometry.endA.x, geometry.endA.y],
+        left.id,
+      ),
+      this.#makeEntity(
+        'line',
+        right.layer,
+        [geometry.tangentB.x, geometry.tangentB.y, geometry.endB.x, geometry.endB.y],
+        right.id,
+      ),
     ]
     if (geometry.arc !== null) {
       created.push(
@@ -706,18 +718,18 @@ export class DraftEditor {
     }
 
     const created = [
-      this.#makeEntity('line', left.layer, [
-        geometry.tangentA.x,
-        geometry.tangentA.y,
-        geometry.endA.x,
-        geometry.endA.y,
-      ]),
-      this.#makeEntity('line', right.layer, [
-        geometry.tangentB.x,
-        geometry.tangentB.y,
-        geometry.endB.x,
-        geometry.endB.y,
-      ]),
+      this.#makeEntity(
+        'line',
+        left.layer,
+        [geometry.tangentA.x, geometry.tangentA.y, geometry.endA.x, geometry.endA.y],
+        left.id,
+      ),
+      this.#makeEntity(
+        'line',
+        right.layer,
+        [geometry.tangentB.x, geometry.tangentB.y, geometry.endB.x, geometry.endB.y],
+        right.id,
+      ),
     ]
     // 两条边的退让都为 0 时没有斜线可画，等于"收角"
     if (Math.hypot(geometry.tangentA.x - geometry.tangentB.x, geometry.tangentA.y - geometry.tangentB.y) > 1e-9) {
@@ -783,17 +795,23 @@ export class DraftEditor {
    */
   applyReplacements(replacements, label = '批量打断') {
     const byId = new Map(this.entities.map((entity) => [entity.id, entity]))
-    const usedIds = new Set(this.entities.map((entity) => entity.id))
+    // 被替换的图元马上会消失，它们的 id 可以安全地让第一段继承
+    const replacedIds = new Set(replacements.map((replacement) => replacement.sourceId))
+    const usedIds = new Set(
+      this.entities.filter((entity) => !replacedIds.has(entity.id)).map((entity) => entity.id),
+    )
     const removed = []
     const created = []
     for (const replacement of replacements) {
       const target = byId.get(replacement.sourceId)
       if (target === undefined || replacement.pieces.length === 0) continue
       removed.push(target)
-      for (const piece of replacement.pieces) {
+      for (const [index, piece] of replacement.pieces.entries()) {
         // 场景会话会分配 id：采用它，客户端与服务端的图元集合才对得上。
+        // 没有 id 时第一段沿用原 id（保持"同一个对象"），其余新分配。
         // 万一撞上已有 id（例如服务端重启后计数器回到起点），退回本地分配。
         let id = piece.id
+        if (id === undefined && index === 0) id = replacement.sourceId
         if (id === undefined || usedIds.has(id)) id = this.nextId++
         usedIds.add(id)
         created.push({
@@ -817,7 +835,10 @@ export class DraftEditor {
           ...this.entities.filter((entity) => !removedIds.has(entity.id)),
           ...created,
         ]
-        for (const id of removedIds) this.selection.delete(id)
+        for (const id of removedIds) {
+          // 第一段会沿用原 id（见 #replace）：那仍然是"同一个对象"，别把选中丢了
+          if (!createdIds.has(id)) this.selection.delete(id)
+        }
         this.#changed()
         return () => {
           this.entities = this.entities.filter((entity) => !createdIds.has(entity.id))
