@@ -1,59 +1,13 @@
 /**
- * 设置分区。
+ * 应用级设置分区。
  *
  * 两类：
- *  - **本地界面设置**（显示、单位）——不涉及插件配置；
- *  - **插件配置**（图形、结构提取）——由 `/api/settings` 给出 `ConfigDescribe`，
- *    用 `renderConfigForm` 自动渲染。**加一个插件设置不需要写界面代码。**
+ *  - **模型与单位**：平台级约定，只读；
+ *  - **插件配置**：由 `/api/settings` 给出的 `ConfigDescribe` 自动渲染。
+ *
+ * 插件自己的界面偏好（如变形放大）由插件在客户端模块里注册。
  */
 import { renderConfigForm } from '/vendor/bio-ui/index.js'
-
-import { store } from '../store.js'
-
-/** 显示相关的设置。 */
-export const displaySettings = {
-  id: 'bio.display',
-  title: '显示',
-  description: '只影响本地视图，不改变模型。',
-  order: 10,
-  render(container) {
-    const scaleField = document.createElement('label')
-    scaleField.className = 'bio-config-field'
-    const scaleLabel = document.createElement('span')
-    scaleLabel.className = 'bio-config-label'
-    const scaleInput = document.createElement('input')
-    scaleInput.type = 'range'
-    scaleInput.min = '0'
-    scaleInput.max = '600'
-    scaleInput.step = '10'
-    scaleInput.value = String(store.scale)
-    const syncLabel = () => {
-      scaleLabel.innerHTML = `变形放大 <b style="color:#d8e2ec">${store.scale}×</b>`
-    }
-    syncLabel()
-    scaleInput.addEventListener('input', () => store.setScale(scaleInput.value))
-    scaleField.append(scaleLabel, scaleInput)
-
-    const ghostRow = document.createElement('label')
-    ghostRow.className = 'bio-config-toggle'
-    const ghostInput = document.createElement('input')
-    ghostInput.type = 'checkbox'
-    ghostInput.checked = store.showUndeformed
-    ghostInput.addEventListener('change', () => store.setShowUndeformed(ghostInput.checked))
-    const ghostText = document.createElement('span')
-    ghostText.textContent = '显示原始构架（半透明）'
-    ghostRow.append(ghostInput, ghostText)
-
-    container.append(scaleField, ghostRow)
-
-    const unsubscribe = store.subscribe(() => {
-      syncLabel()
-      if (scaleInput.value !== String(store.scale)) scaleInput.value = String(store.scale)
-      if (ghostInput.checked !== store.showUndeformed) ghostInput.checked = store.showUndeformed
-    })
-    return () => unsubscribe()
-  },
-}
 
 /** 模型与单位（平台级约定，只读）。 */
 export const modelSettings = {

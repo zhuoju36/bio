@@ -98,7 +98,7 @@ bio/
 
 ## 核心设计决策
 
-十四条已接受的 ADR，附完整论证：
+十五条已接受的 ADR，附完整论证：
 
 | ADR | 决策 | 一句话理由 |
 |---|---|---|
@@ -116,6 +116,7 @@ bio/
 | [0012](docs/adr/0012-discipline-profiles.md) | 专业 profile 是装配层的命名组合 | 同一二进制、不同专业得到不同工作环境；CAD 基线自动进入每个 profile |
 | [0013](docs/adr/0013-settings-from-config-schema.md) | 设置从插件 Config schema 派生 | 加设置不写界面代码；cordis 接受 Standard Schema，bio 零依赖自写 schema |
 | [0014](docs/adr/0014-loader-as-runtime-engine.md) | cordis loader 做运行时引擎，条目模型仍归 bio | 要它的热更新，不要丢信任级别与软依赖；`ctx.baseUrl` 顺序错了条目会静默不挂载 |
+| [0015](docs/adr/0015-client-side-plugins.md) | 客户端插件：界面也归插件 | 换 profile 必须同时换掉能力与界面；插件加载失败要持久可见 |
 
 ## 设计原则
 

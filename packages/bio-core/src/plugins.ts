@@ -72,6 +72,13 @@ export interface PluginManifest {
    * 软依赖让这条边界保持可选。
    */
   readonly recommends?: readonly string[]
+  /**
+   * 客户端（浏览器）模块，**相对插件包根**的路径，如 `./client/index.js`。
+   *
+   * 省略表示这个插件不贡献界面。存在时，应用会把它动态 import 进来并
+   * 调用默认导出的 `apply(api)`——见 ADR-0015。
+   */
+  readonly client?: string
   /** 传给插件的配置。 */
   readonly config?: Readonly<Record<string, unknown>>
   /** 是否禁用。 */

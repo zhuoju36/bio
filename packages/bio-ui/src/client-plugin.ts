@@ -1,0 +1,120 @@
+import type { PanelDescriptor, SettingsSection, Shell, WorkspaceInfo } from './types.ts'
+
+/**
+ * 客户端插件契约。
+ *
+ * 服务端插件（`ctx.cad` / `ctx.struct`）提供**能力**；
+ * 客户端插件提供**界面**：面板、设置分区、工作区来源。
+ *
+ * 一个包可以同时提供两者——见 `bio-plugin-cad` 与 `bio-plugin-struct`。
+ *
+ * 之所以要客户端插件：**换 profile 应当换掉界面，而不只是换掉接口**。
+ * 如果面板由应用硬编码注册，那"从 profile 装配"只做了一半。
+ */
+
+/**
+ * 应用提供给客户端插件的服务面。
+ *
+ * 插件**只依赖这个 facade**，不依赖应用的内部模块（store、路由、DOM 布局）。
+ * 这样同一个插件可以被不同的应用加载。
+ */
+export interface ClientPluginApi {
+  /** 外壳：注册面板、开关槽位、提示。 */
+  readonly shell: Shell
+  /** 注册一个面板，返回注销函数。 */
+  registerPanel(panel: PanelDescriptor): () => void
+  /** 注册一块设置分区，返回注销函数。 */
+  registerSettingsSection(section: SettingsSection): () => void
+  /**
+   * 声明本插件管理的工作区列表。
+   *
+   * 交给插件的 loader 之后，外壳左栏会出现工作区选择；
+   * 切换时的处理由 `onWorkspaceChange` 决定。
+   */
+  setWorkspaces(workspaces: readonly WorkspaceInfo[]): void
+  /** 订阅工作区切换，返回注销函数。 */
+  onWorkspaceChange(handler: (workspace: WorkspaceInfo) => void): () => void
+  /** 弹一条提示。 */
+  notify(message: string, kind?: 'info' | 'error'): void
+  /** 设置状态栏文本。 */
+  setStatus(text: string): void
+  /** URL 查询参数（演示与分享用）。 */
+  readonly params: URLSearchParams
+}
+
+/**
+ * 客户端插件模块的默认导出形状。
+ *
+ * ```js
+ * export default {
+ *   id: 'bio-plugin-cad',
+ *   apply(api) {
+ *     const off = api.registerPanel({ ... })
+ *     return () => off()   // 可选：卸载
+ *   },
+ * }
+ * ```
+ */
+export interface ClientPlugin {
+  /** 与插件清单的 id 一致。 */
+  readonly id: string
+  /** 装载：注册面板、分区、工作区。可返回卸载函数。 */
+  apply(api: ClientPluginApi): void | (() => void)
+}
+
+/** 加载失败的一条。 */
+export interface ClientPluginFailure {
+  readonly id: string
+  readonly url: string
+  readonly reason: string
+}
+
+/** 加载结果。 */
+export interface LoadClientPluginsResult {
+  readonly loaded: readonly string[]
+  readonly failed: readonly ClientPluginFailure[]
+}
+
+/** 服务端给的插件条目（`/api/profile` 里的一项）。 */
+export interface ClientPluginDescriptor {
+  readonly id: string
+  /** 客户端模块 URL；没有界面贡献的插件可以省略。 */
+  readonly client?: string
+}
+
+/**
+ * 动态加载并装载客户端插件。
+ *
+ * 每个模块的失败**互不影响**：一个插件加载失败，其余照常装载，
+ * 失败项如实返回——不能因为一个插件炸了就让整个应用白屏。
+ */
+export async function loadClientPlugins(
+  api: ClientPluginApi,
+  descriptors: readonly ClientPluginDescriptor[],
+): Promise<LoadClientPluginsResult> {
+  const loaded: string[] = []
+  const failed: ClientPluginFailure[] = []
+
+  for (const descriptor of descriptors) {
+    if (descriptor.client === undefined) continue
+    try {
+      const module = (await import(/* @vite-ignore */ descriptor.client)) as {
+        default?: ClientPlugin
+      }
+      const plugin = module.default
+      if (plugin === undefined || typeof plugin.apply !== 'function') {
+        throw new Error('客户端模块没有默认导出，或缺少 apply()')
+      }
+      plugin.apply(api)
+      loaded.push(descriptor.id)
+    } catch (error) {
+      failed.push({
+        id: descriptor.id,
+        url: descriptor.client,
+        reason: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  return { loaded, failed }
+}

@@ -4,7 +4,7 @@
  * 显示当前工况/组合的关键数值、整体平衡校核与溯源信息。
  * 数值全部来自 `/api/solve`，面板本身不做任何计算——除了把反力求和做平衡校核。
  */
-import { store } from '../store.js'
+import { store } from './store.js'
 
 function kv(pairs) {
   const dl = document.createElement('dl')

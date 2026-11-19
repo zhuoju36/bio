@@ -81,7 +81,7 @@ export interface ShellOptions {
   readonly subtitle?: string
   /** 初始工作区列表。 */
   readonly workspaces?: readonly WorkspaceInfo[]
-  /** 切换工作区时回调。 */
+  /** 切换工作区时回调（等价于 `shell.onWorkspaceChange`）。 */
   readonly onWorkspaceChange?: (workspace: WorkspaceInfo) => void
 }
 
@@ -93,6 +93,12 @@ export interface Shell {
   setWorkspaces(workspaces: readonly WorkspaceInfo[]): void
   /** 切换到指定工作区。 */
   selectWorkspace(id: string): void
+  /**
+   * 订阅工作区切换，返回注销函数。
+   *
+   * 插件用它拿到"用户换项目了"的通知，不必占用 `createShell` 的选项。
+   */
+  onWorkspaceChange(handler: (workspace: WorkspaceInfo) => void): () => void
 
   /** 注册一个面板，返回注销函数。 */
   registerPanel(panel: PanelDescriptor): () => void

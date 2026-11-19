@@ -9,10 +9,13 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./client": "./client/index.js",
+    "./client/*": "./client/*"
   },
   "files": [
-    "dist"
+    "dist",
+    "client"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

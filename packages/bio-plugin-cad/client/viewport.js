@@ -7,7 +7,7 @@
  *  - 几何来自 `/api/draft`（服务端用 draft-rs 解析，浏览器不解析 DXF）；
  *  - 编辑状态在 `DraftEditor` 里，撤销/重做复用 bio-core 的 `CommandStack`。
  */
-import { DraftEditor } from '../draft/editor.js'
+import { DraftEditor } from './editor.js'
 
 /** 图层配色（按 DXF 颜色索引近似）。 */
 const LAYER_COLORS = {

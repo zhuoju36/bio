@@ -4,7 +4,7 @@
  * 构件列表 + 选中构件属性 + 改截面重算。
  * 改截面会走真实的"派生 → 求解"链路，并把覆写按工作区记住。
  */
-import { store } from '../store.js'
+import { store } from './store.js'
 
 export const membersPanel = {
   id: 'struct-members',

@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { dirname, extname, join, normalize, resolve } from 'node:path'
+import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 
@@ -20,7 +20,7 @@ import type {} from '@zhuoju36/bio-plugin-cad'
 import type {} from '@zhuoju36/bio-plugin-struct'
 import { createFileStore } from '@zhuoju36/bio-settings'
 import { createHost } from '@zhuoju36/bio-host'
-import { createProfileRuntime, installLoader } from '@zhuoju36/bio-host'
+import { createProfileRuntime, installLoader, resolvePluginClient } from '@zhuoju36/bio-host'
 import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
 
 import { buildAnalysisModel, listWorkspaces } from './src/model.ts'
@@ -97,6 +97,44 @@ const bootReport = await runtime.apply(profile)
 
 const settings = createSettingsFromRuntime(runtime, createFileStore(DATA_DIR))
 
+/**
+ * 已装配插件对应的客户端模块 URL。
+ *
+ * 应用不需要知道哪个面板属于哪个插件——它只把这份表交给
+ * `loadClientPlugins`，由各插件的 `apply()` 自己注册。
+ */
+const clientModules: { id: string; client?: string }[] = profile.layers
+  .flatMap((layer) => layer.manifests)
+  .filter((manifest) => manifest.client !== undefined)
+  .map((manifest) => ({
+    id: manifest.id,
+    // URL 必须用**真实文件名**：`/plugins/<id>/client.js` 只在入口恰好叫
+    // client.js 时成立，而入口是 `client/index.js`。写死文件名会让浏览器
+    // 404，而动态 import 的 404 表现为「模块加载失败」+ 空界面。
+    client: `/plugins/${manifest.id}/${basename(manifest.client!)}`,
+  }))
+
+/**
+ * 插件 id → 客户端模块**目录**。
+ *
+ * 存目录而不是单个文件：客户端入口会 import 同目录下的兄弟模块
+ * （`./layers.js` 等），浏览器会按相对路径再发请求，
+ * 只服务入口文件会让这些子模块 404——而 404 在动态 import 里表现为
+ * 「模块加载失败」，界面静默变空。
+ */
+const clientDirs = new Map<string, string>()
+for (const layer of profile.layers) {
+  for (const manifest of layer.manifests) {
+    if (manifest.client === undefined) continue
+    try {
+      const path = resolvePluginClient(manifest, HERE)
+      if (path !== undefined) clientDirs.set(manifest.id, dirname(path))
+    } catch (error) {
+      console.error(`[bio-demo] 解析 ${manifest.id} 的客户端模块失败:`, error)
+    }
+  }
+}
+
 /** 已装配的能力：缺哪个，对应接口就明确拒绝，而不是假装能用。 */
 const capabilities = {
   cad: (host.ctx as unknown as Record<string, unknown>)['cad'] !== undefined,
@@ -140,6 +178,9 @@ const server = createServer(async (request, response) => {
         profile: { id: profile.id, name: profile.name, description: profile.description },
         availableProfiles: PROFILES.map((item) => ({ id: item.id, name: item.name })),
         plugins: bootReport.applied.map((entry) => entry.pluginId),
+        clientModules: clientModules.filter((item) =>
+          bootReport.applied.some((entry) => entry.pluginId === item.id),
+        ),
         degraded: bootReport.degraded,
         disabled: bootReport.disabled,
         failed: bootReport.failed,
@@ -387,6 +428,15 @@ const server = createServer(async (request, response) => {
       if (pathname.startsWith('/vendor/bio-ui/')) {
         const name = safe(pathname.slice('/vendor/bio-ui/'.length))
         return name === null ? null : join(BIO_UI_DIST, name)
+      }
+      if (pathname.startsWith('/plugins/')) {
+        // /plugins/<id>/<任意相对路径> → 该插件客户端目录下的文件
+        const match = /^\/plugins\/([^/]+)\/(.+)$/.exec(pathname)
+        if (match === null) return null
+        const dir = clientDirs.get(decodeURIComponent(match[1]!))
+        if (dir === undefined) return null
+        const relative = safe(decodeURIComponent(match[2]!))
+        return relative === null ? null : join(dir, relative)
       }
       if (pathname.startsWith('/vendor/bio-core/')) {
         const name = safe(pathname.slice('/vendor/bio-core/'.length))

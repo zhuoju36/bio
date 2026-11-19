@@ -21,3 +21,4 @@
 | [0012](0012-discipline-profiles.md) | 专业 profile —— 装配层的命名组合 | 已接受 | 2026-11-18 |
 | [0013](0013-settings-from-config-schema.md) | 设置从插件 Config schema 派生 | 已接受 | 2026-11-18 |
 | [0014](0014-loader-as-runtime-engine.md) | cordis loader 作为运行时引擎，而非条目模型 | 已接受 | 2026-11-19 |
+| [0015](0015-client-side-plugins.md) | 客户端插件——界面也归插件 | 已接受 | 2026-11-19 |

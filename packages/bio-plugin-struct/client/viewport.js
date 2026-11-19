@@ -7,7 +7,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
-import { store } from '../store.js'
+import { store } from './store.js'
 
 const MATERIAL = {
   column: new THREE.MeshStandardMaterial({ color: 0x7aa2c8, metalness: 0.15, roughness: 0.65 }),

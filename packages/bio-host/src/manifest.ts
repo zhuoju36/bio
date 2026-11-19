@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { isAbsolute, join, resolve as resolvePath } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { TRUST_LEVELS, satisfies } from '@zhuoju36/bio-core'
 import type { PluginManifest, TrustLevel } from '@zhuoju36/bio-core'
@@ -326,4 +326,38 @@ export async function loadPlugins(
   }
 
   return outcomes
+}
+
+
+/**
+ * 解析插件的客户端模块到**文件路径**。
+ *
+ * `manifest.client` 相对**插件包根**（不是应用根）——它属于插件自己的产物。
+ * 做法是先按两锚点解析 `entry` 找到插件包，再向上找 `package.json` 确定包根。
+ *
+ * 之所以不直接 join(应用根, client)：插件的客户端文件在它自己的包里，
+ * 应用根下根本没有那个文件。这条与 `resolvePluginEntry` 的两锚点同源。
+ */
+export function resolvePluginClient(
+  manifest: PluginManifest,
+  pluginRoots: string | readonly string[],
+): string | undefined {
+  if (manifest.client === undefined) return undefined
+  const roots = typeof pluginRoots === 'string' ? [pluginRoots] : [...pluginRoots]
+
+  const entryUrl = resolvePluginEntry(manifest.entry, roots)
+  let current = dirname(fileURLToPath(entryUrl))
+  // 向上找包根（最多 6 层，避免异常目录结构下无限上溯）
+  for (let depth = 0; depth < 6; depth++) {
+    if (existsSync(join(current, 'package.json'))) {
+      return resolvePath(current, manifest.client)
+    }
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  throw new Error(
+    `无法定位插件 ${manifest.id} 的包根（entry ${JSON.stringify(manifest.entry)}），` +
+      `因此解析不了客户端模块 ${JSON.stringify(manifest.client)}。`,
+  )
 }

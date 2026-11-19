@@ -19,6 +19,7 @@ const CAD_BASELINE = {
       trustLevel: 'official' as const,
       provides: ['cad'],
       capabilities: ['cad.read', 'cad.write'],
+      client: './client/index.js',
     },
   ],
 }
@@ -40,6 +41,7 @@ export const STRUCT_PROFILE: BioProfile = {
           trustLevel: 'official',
           provides: ['struct'],
           capabilities: ['struct.extract', 'struct.solve'],
+          client: './client/index.js',
           // 软依赖：有 CAD 就从图纸提取，没装也能手工建模
           recommends: ['bio-plugin-cad'],
         },

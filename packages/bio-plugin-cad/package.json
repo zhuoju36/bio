@@ -2,11 +2,21 @@
   "name": "@zhuoju36/bio-plugin-cad",
   "version": "0.1.0",
   "private": true,
-  "description": "CAD 基础插件：图纸读写与文档（L2 基础专业）",
+  "description": "CAD \u57fa\u7840\u63d2\u4ef6\uff1a\u56fe\u7eb8\u8bfb\u5199\u4e0e\u6587\u6863\uff08L2 \u57fa\u7840\u4e13\u4e1a\uff09",
   "license": "MIT OR Apache-2.0",
   "type": "module",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
-  "files": ["dist"],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": "./client/index.js",
+    "./client/*": "./client/*"
+  },
+  "files": [
+    "dist",
+    "client"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test src/*.test.ts",
@@ -17,5 +27,7 @@
     "@zhuoju36/bio-draft": "workspace:*",
     "@zhuoju36/bio-sdk": "workspace:*"
   },
-  "peerDependencies": { "cordis": "^4.0.0-rc.13" }
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
 }

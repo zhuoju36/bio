@@ -14,6 +14,7 @@
  * 共享组件层（`ui-base`）与专业内容层（专业面板）都建立在这层之上。
  */
 export * from './types.ts'
+export * from './client-plugin.ts'
 export { createShell } from './shell.ts'
 export { SHELL_STYLES } from './styles.ts'
 export { renderConfigForm } from './config-form.ts'

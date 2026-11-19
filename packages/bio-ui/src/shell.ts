@@ -127,6 +127,8 @@ export function createShell(options: ShellOptions): Shell {
   const settingsSections = new Map<string, SettingsSection>()
   let settingsUnmounts: (() => void)[] = []
   let settingsOpen = false
+  /** 工作区切换的订阅者（插件用它拿到通知）。 */
+  const workspaceHandlers = new Set<(workspace: WorkspaceInfo) => void>()
   /** 当前选中的设置分区。 */
   let activeSectionId: string | null = null
 
@@ -160,6 +162,13 @@ export function createShell(options: ShellOptions): Shell {
     workspaceSelect.title = workspace.description ?? ''
     for (const slot of Object.values(slots)) remountActive(slot)
     options.onWorkspaceChange?.(workspace)
+    for (const handler of [...workspaceHandlers]) {
+      try {
+        handler(workspace)
+      } catch (error) {
+        console.error('[bio-ui] 工作区切换处理器失败', error)
+      }
+    }
   }
 
   // ── 面板挂载 ────────────────────────────────────────────────
@@ -361,6 +370,11 @@ export function createShell(options: ShellOptions): Shell {
     },
 
     selectWorkspace,
+
+    onWorkspaceChange(handler) {
+      workspaceHandlers.add(handler)
+      return () => workspaceHandlers.delete(handler)
+    },
 
     registerPanel(panel) {
       if (panels.has(panel.id)) {
