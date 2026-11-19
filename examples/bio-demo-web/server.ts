@@ -304,6 +304,28 @@ const server = createServer(async (request, response) => {
       return
     }
 
+    // 求交 + 切分（一次调用）：省掉一整趟实体序列化，客户端少一个往返
+    if (url.pathname === '/api/draft/break-at-intersections' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
+        return
+      }
+      const body = await readBody(request)
+      const payload = body ? (JSON.parse(body) as { entities?: unknown[] }) : {}
+      if (!Array.isArray(payload.entities) || payload.entities.length === 0) {
+        json(response, 400, { error: '没有可求交的图元' })
+        return
+      }
+      const started = Date.now()
+      try {
+        const result = host.ctx.cad.breakAtIntersections(payload.entities as DraftGeometryEntity[])
+        json(response, 200, { ...result, elapsedMs: Date.now() - started })
+      } catch (error) {
+        json(response, 503, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
     // 按点批量切分：不删材料，删材料是交互式 BREAK 的事
     if (url.pathname === '/api/draft/break' && request.method === 'POST') {
       if (!capabilities.cad) {

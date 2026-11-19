@@ -504,18 +504,18 @@ export const draftViewportPanel = {
       const entities = scope.map(toGeometryEntity)
 
       try {
-        const found = await postJson('/api/draft/intersections', { entities })
-        if (found.points.length === 0) {
+        // 求交与切分合成一次调用：交点不必经过 JSON，实体也只编码一遍
+        const result = await postJson('/api/draft/break-at-intersections', { entities })
+        if (result.intersections === 0) {
           flashStatus(`已扫描 ${scope.length} 个图元，没有交点`)
           return
         }
-        const broken = await postJson('/api/draft/break', { entities, points: found.points })
-        const pieces = broken.splits.reduce((sum, split) => sum + split.pieces.length, 0)
-        const replaced = editor.applyReplacements(broken.splits, '交点打断')
+        const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
+        const replaced = editor.applyReplacements(result.splits, '交点打断')
         flashStatus(
           replaced === 0
-            ? `${found.points.length} 个交点，但没有图元可打断`
-            : `${found.points.length} 个交点 · 打断 ${replaced} 个图元成 ${pieces} 段`,
+            ? `${result.intersections} 个交点，但没有图元可打断`
+            : `${result.intersections} 个交点 · 打断 ${replaced} 个图元成 ${pieces} 段`,
         )
       } catch (failure) {
         flashStatus(`批量求交不可用：${failure.message}`)

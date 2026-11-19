@@ -198,6 +198,12 @@ export interface DraftSplitResult {
   readonly skipped: number
 }
 
+/** 求交并切分的结果（组合命令）。 */
+export interface DraftBreakResult extends DraftSplitResult {
+  /** 找到的交点数（**去重后**；三条线交于一点只算一个） */
+  readonly intersections: number
+}
+
 /**
  * 几何运算后端（SPI）。
  *
@@ -241,4 +247,11 @@ export interface DraftGeomBackend {
     targets: readonly DraftGeometryEntity[],
     boundaries: readonly DraftGeometryEntity[],
   ): DraftSplitResult
+  /**
+   * 求交 + 在交点处切分（一次调用）。
+   *
+   * 语义等价于"先求交、再按点切分"，但省掉一整趟实体序列化：
+   * 客户端不必把同一批图元发两遍，交点也不必经过 JSON。
+   */
+  breakAtIntersections(entities: readonly DraftGeometryEntity[]): DraftBreakResult
 }

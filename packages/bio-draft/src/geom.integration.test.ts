@@ -138,3 +138,32 @@ test('集成：批量延伸把两端都接到最近边界', { skip: SKIP }, () =
   assert.equal(result.splits.length, 1)
   assert.deepEqual(result.splits[0]!.pieces[0]!.points, [0, 0, 20, 0])
 })
+
+test('集成：求交+切分一次调用与两步结果一致', { skip: SKIP }, () => {
+  const geom = createGeomNodeBackend({ modulePath: MODULE_PATH! })
+  const entities = [line(1, [0, 0, 10, 10]), line(2, [0, 10, 10, 0])]
+
+  const combined = geom.breakAtIntersections(entities)
+  assert.equal(combined.intersections, 1)
+  assert.equal(combined.splits.length, 2)
+  assert.equal(
+    combined.splits.reduce((sum, split) => sum + split.pieces.length, 0),
+    4,
+  )
+
+  // 与"先求交、再按点切分"等价
+  const { points } = geom.intersections(entities)
+  const twoStep = geom.splitAtPoints(entities, points)
+  assert.deepEqual(combined.splits, twoStep.splits)
+})
+
+test('集成：三条线交于一点时交点去重', { skip: SKIP }, () => {
+  const geom = createGeomNodeBackend({ modulePath: MODULE_PATH! })
+  const result = geom.breakAtIntersections([
+    line(1, [-5, 0, 5, 0]),
+    line(2, [0, -5, 0, 5]),
+    line(3, [-5, -5, 5, 5]),
+  ])
+  assert.equal(result.intersections, 1, '同一交点只算一个')
+  assert.equal(result.splits.length, 3)
+})
