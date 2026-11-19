@@ -1,5 +1,5 @@
 /**
- * 图纸编辑模型的单元测试。
+ * 图纸编辑模型的单元测试（随编辑器一起归 CAD 插件）。
  *
  * 直接在 Node 里跑：`@zhuoju36/bio-core` 是工作区包，按包名解析到同一份实现，
  * 因此测的就是浏览器里跑的那套 CommandStack——不是另写一个替身。
@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { DraftEditor } from '../public/draft/editor.js'
+import { DraftEditor } from '../client/editor.js'
 
 const DRAWING = {
   layers: ['0', '轴网', '梁'],

@@ -163,6 +163,31 @@ ADR-0009 的结论：**只有一个专业面板时抽共享层必然抽错**，
 
 **URL 参数**：`?tab=draft`、`?hide=轴网,梁`、`?demo=edit`、`?demo=extract`
 
+## 界面也归插件（客户端插件）
+
+![客户端插件装配](docs/client-plugins-struct.png)
+
+应用（`public/app.js`）**不 import 任何面板**。它只做四件事：
+创建外壳 → 问 `/api/profile` → 动态 import 各插件的客户端模块 → 调用 `apply(api)`。
+
+| 插件 | 客户端模块 | 贡献 |
+|---|---|---|
+| `bio-plugin-cad` | `client/index.js` | 图纸视口、图纸图层、显示设置 |
+| `bio-plugin-struct` | `client/index.js` | 3D 视口、求解结果、构件与截面、显示设置、**工作区列表** |
+
+换 `BIO_PROFILE=cad-only` 之后：
+
+![cad-only](docs/client-plugins-cad-only.png)
+
+- 结构插件不加载 → 它的三个面板、显示设置、**工作区选择**全部消失
+- 状态栏：`profile cad-only · 客户端插件 1 · 能力 cad`
+
+**工作区由插件提供**：门式刚架/悬臂梁是结构算例，不是应用的通用概念，
+所以左栏工作区选择是结构插件通过 `api.setWorkspaces()` 声明的。
+
+客户端插件加载失败会显示**不会自动消失的横幅**——
+toast 会消失，但"少了半块界面"不该消失。
+
 ## 已知限制
 
 - 尚无撤销/重做 UI（`CommandStack` 在 P2-c 已就绪，未接界面）
