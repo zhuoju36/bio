@@ -18,6 +18,7 @@ import {
   measurePositions,
   mirrorEntity,
   normalizeAngle,
+  translateEntity,
   projectPointOnSegment,
   rotateEntity,
   scaleEntity,
@@ -28,6 +29,51 @@ import { entityIntersections, rayIntersections } from './intersect.js'
 const BREAK_EPS = 1e-9
 /** 整圆。 */
 const TWO_PI = Math.PI * 2
+
+/**
+ * 夹点拉伸后的新 `points`；几何退化时返回 `null`。
+ *
+ * 约定：端点/顶点/象限点直接改坐标；圆心、中点、点对象属于"整体移动"，
+ * 由 `gripPreview` 统一按位移处理。
+ */
+function stretchedPoints(entity, grip, x, y) {
+  const p = entity.points
+  if (entity.kind === 'line' && p.length >= 4) {
+    const next = [...p]
+    if (grip.index === 0) {
+      next[0] = x
+      next[1] = y
+    } else {
+      next[2] = x
+      next[3] = y
+    }
+    return distance(next[0], next[1], next[2], next[3]) > BREAK_EPS ? next : null
+  }
+  if (entity.kind === 'circle' && p.length >= 3) {
+    const r = distance(p[0], p[1], x, y)
+    return r > BREAK_EPS ? [p[0], p[1], r] : null
+  }
+  if (entity.kind === 'arc' && p.length >= 5) {
+    // 端点沿圆周滑动：保留圆心与半径，只改对应角度
+    const angle = normalizeAngle(Math.atan2(y - p[1], x - p[0]))
+    const next = [...p]
+    if (grip.index === 0) next[3] = angle
+    else next[4] = angle
+    return next
+  }
+  if (entity.kind === 'polyline' && p.length >= 4) {
+    const next = [...p]
+    const index = grip.index * 2
+    if (index + 1 >= next.length) return null
+    next[index] = x
+    next[index + 1] = y
+    return next
+  }
+  if (entity.kind === 'point' || entity.kind === 'text') {
+    return [x, y]
+  }
+  return null
+}
 
 /** 圆弧的跨度（0 表示整圆，见 `arcPolyline` 的同一约定）。 */
 function arcSpan(startAngle, endAngle) {
@@ -1059,16 +1105,121 @@ export class DraftEditor {
   }
 
   /** 选中的图元（批量变换的执行对象）。 */
+  /**
+   * 选中图元上的夹点（AutoCAD 的蓝色方块）。
+   *
+   * `role` 决定拖动语义：`move` 移动整个选择集，`stretch` 只改本图元。
+   */
+  grips() {
+    const grips = []
+    for (const entity of this.selectedEntities()) {
+      const p = entity.points
+      if (entity.kind === 'line' && p.length >= 4) {
+        grips.push({ entityId: entity.id, role: 'stretch', kind: 'endpoint', index: 0, x: p[0], y: p[1] })
+        grips.push({
+          entityId: entity.id,
+          role: 'move',
+          kind: 'midpoint',
+          x: (p[0] + p[2]) / 2,
+          y: (p[1] + p[3]) / 2,
+        })
+        grips.push({ entityId: entity.id, role: 'stretch', kind: 'endpoint', index: 1, x: p[2], y: p[3] })
+      } else if (entity.kind === 'circle' && p.length >= 3) {
+        grips.push({ entityId: entity.id, role: 'move', kind: 'center', x: p[0], y: p[1] })
+        for (const [x, y] of [
+          [p[0] + p[2], p[1]],
+          [p[0] - p[2], p[1]],
+          [p[0], p[1] + p[2]],
+          [p[0], p[1] - p[2]],
+        ]) {
+          grips.push({ entityId: entity.id, role: 'stretch', kind: 'quadrant', x, y })
+        }
+      } else if (entity.kind === 'arc' && p.length >= 5) {
+        grips.push({ entityId: entity.id, role: 'move', kind: 'center', x: p[0], y: p[1] })
+        grips.push({
+          entityId: entity.id,
+          role: 'stretch',
+          kind: 'endpoint',
+          index: 0,
+          x: p[0] + p[2] * Math.cos(p[3]),
+          y: p[1] + p[2] * Math.sin(p[3]),
+        })
+        grips.push({
+          entityId: entity.id,
+          role: 'stretch',
+          kind: 'endpoint',
+          index: 1,
+          x: p[0] + p[2] * Math.cos(p[4]),
+          y: p[1] + p[2] * Math.sin(p[4]),
+        })
+      } else if (entity.kind === 'polyline' && p.length >= 4) {
+        for (let i = 0; i + 1 < p.length; i += 2) {
+          grips.push({
+            entityId: entity.id,
+            role: 'stretch',
+            kind: 'vertex',
+            index: i / 2,
+            x: p[i],
+            y: p[i + 1],
+          })
+        }
+      } else if ((entity.kind === 'point' || entity.kind === 'text') && p.length >= 2) {
+        grips.push({ entityId: entity.id, role: 'move', kind: 'point', x: p[0], y: p[1] })
+      }
+    }
+    return grips
+  }
+
+  /**
+   * 夹点拖动到 (x, y) 时的预览几何。
+   *
+   * @returns `[{ id, points }]`；无效几何返回空数组
+   */
+  gripPreview(grip, x, y) {
+    const entity = this.entities.find((candidate) => candidate.id === grip.entityId)
+    if (entity === undefined) return []
+    if (grip.role === 'move') {
+      const dx = x - grip.x
+      const dy = y - grip.y
+      return this.selectedEntities().map((target) => ({
+        id: target.id,
+        points: translateEntity(target, dx, dy).points,
+      }))
+    }
+    const points = stretchedPoints(entity, grip, x, y)
+    return points === null ? [] : [{ id: entity.id, points }]
+  }
+
+  /**
+   * 提交夹点拖动（一条命令，撤销一次回来）。
+   *
+   * @returns 实际改动的图元数量；0 表示几何无效
+   */
+  stretchGrip(grip, x, y) {
+    const preview = this.gripPreview(grip, x, y)
+    if (preview.length === 0) return 0
+    const byId = new Map(this.entities.map((entity) => [entity.id, entity]))
+    const before = preview.map(({ id }) => ({ id, points: [...byId.get(id).points] }))
+    this.stack.run(
+      defineCommand('夹点拉伸', () => {
+        for (const { id, points } of preview) byId.get(id).points = [...points]
+        this.#changed()
+        return () => {
+          for (const { id, points } of before) byId.get(id).points = [...points]
+          this.#changed()
+        }
+      }),
+    )
+    return preview.length
+  }
+
   selectedEntities() {
     return this.entities.filter((entity) => this.selection.has(entity.id))
   }
 
   /** 平移一组输入的坐标（复制/阵列共用）。 */
   #translated(inputs, dx, dy) {
-    return inputs.map((input) => ({
-      ...input,
-      points: input.points.map((value, index) => value + (index % 2 === 0 ? dx : dy)),
-    }))
+    return inputs.map((input) => translateEntity(input, dx, dy))
   }
 
   /** 把图元转成 `addEntities` 的输入（复制/阵列/镜像共用）。 */
@@ -1189,15 +1340,21 @@ export class DraftEditor {
   moveSelected(dx, dy) {
     if (this.selection.size === 0 || (dx === 0 && dy === 0)) return 0
     const moved = this.entities.filter((entity) => this.selection.has(entity.id))
+    // 先算出目标几何（圆/弧不能按 x、y 交替平移），撤消时再按原位移逆变换回去
+    const targets = moved.map((entity) => ({
+      id: entity.id,
+      points: translateEntity(entity, dx, dy).points,
+    }))
     this.stack.run(
       defineCommand(`移动 ${moved.length} 个图元`, () => {
-        for (const entity of moved) {
-          entity.points = entity.points.map((value, index) => value + (index % 2 === 0 ? dx : dy))
+        for (const target of targets) {
+          const entity = moved.find((candidate) => candidate.id === target.id)
+          entity.points = [...target.points]
         }
         this.#changed()
         return () => {
           for (const entity of moved) {
-            entity.points = entity.points.map((value, index) => value - (index % 2 === 0 ? dx : dy))
+            entity.points = translateEntity(entity, -dx, -dy).points
           }
           this.#changed()
         }

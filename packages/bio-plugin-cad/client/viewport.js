@@ -10,6 +10,7 @@
  */
 import { COMMANDS, needsPointSession, noChange, ok, resultText } from './commands.js'
 import { DraftEditor } from './editor.js'
+import { translateEntity } from './geometry.js'
 import { drawScene } from './viewport/paint.js'
 import { RIBBON_TABS } from './viewport/tabs.js'
 import { decodeBreak, decodeSplits, encodeEntities } from './parcel.js'
@@ -96,6 +97,8 @@ export const draftViewportPanel = {
     /** 圆角半径 / 倒角距离 / 阵列参数：默认值集中在 params.js，宿主设置会覆盖。 */
     const params = { ...PARAM_DEFAULTS }
     let lastSnap = null
+    /** 光标下的夹点（悬停高亮 + 点击开始拉伸）。 */
+    let hoverGrip = null
     let drag = null
     /** 框选矩形（世界坐标），拖拽中才非空。 */
     let selectionBox = null
@@ -367,7 +370,7 @@ export const draftViewportPanel = {
       drawScene({
         context, width, height, scale: view.scale, error, drawing, editor, session,
         hover, lastSnap, pendingTarget: pending.id, selectionBox, drag, tool, snapOptions,
-        snapEnabled, gridEnabled, toScreen, hud, status, statusOverride,
+        snapEnabled, gridEnabled, hoverGrip, toScreen, hud, status, statusOverride,
       })
 
     const refresh = () => {
@@ -383,6 +386,21 @@ export const draftViewportPanel = {
     const localPoint = (event) => {
       const rect = canvas.getBoundingClientRect()
       return { screenX: event.clientX - rect.left, screenY: event.clientY - rect.top }
+    }
+
+    /** 光标附近的夹点（屏幕 7px 容差）。 */
+    const gripsAt = (x, y) => {
+      const tolerance = 7 / view.scale
+      let best = null
+      let bestDistance = Infinity
+      for (const grip of editor.grips()) {
+        const distanceToGrip = Math.hypot(grip.x - x, grip.y - y)
+        if (distanceToGrip <= tolerance && distanceToGrip < bestDistance) {
+          best = grip
+          bestDistance = distanceToGrip
+        }
+      }
+      return best
     }
 
     const syncHover = (event) => {
@@ -404,6 +422,8 @@ export const draftViewportPanel = {
         else x = lastX
       }
       lastSnap = resolved.snap
+      hoverGrip =
+        tool === 'select' && drag === null ? gripsAt(x, y) : drag?.mode === 'grip' ? hoverGrip : null
       hover.x = screenX
       hover.y = screenY
       hover.worldX = x
@@ -413,7 +433,18 @@ export const draftViewportPanel = {
 
     const onPointerDown = (event) => {
       if (event.button === 2) {
-        // 右键 = 取消当前绘制
+        // 右键 = 取消当前操作（绘制或夹点拖动）
+        if (drag !== null && drag.mode === 'grip') {
+          const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
+          for (const saved of drag.snapshot) {
+            const entity = byId.get(saved.id)
+            if (entity) entity.points = [...saved.points]
+          }
+          drag = null
+          hoverGrip = null
+          refresh()
+          return
+        }
         session?.cancel()
         draw()
         return
@@ -455,6 +486,31 @@ export const draftViewportPanel = {
         commit(session.click(worldX, worldY))
         refresh()
         return
+      }
+
+      // 夹点优先于普通选择：点中夹点就开始拉伸
+      if (tool === 'select' && !event.shiftKey && drag === null) {
+        const grip = gripsAt(worldX, worldY)
+        if (grip !== null) {
+          drag = {
+            mode: 'grip',
+            grip,
+            snapshot: editor.selectedEntities().map((entity) => ({
+              id: entity.id,
+              points: [...entity.points],
+            })),
+            startX: screenX,
+            startY: screenY,
+            startWorldX: worldX,
+            startWorldY: worldY,
+            endWorldX: worldX,
+            endWorldY: worldY,
+            moved: false,
+          }
+          canvas.setPointerCapture(event.pointerId)
+          refresh()
+          return
+        }
       }
 
       const tolerance = 8 / view.scale
@@ -527,6 +583,23 @@ export const draftViewportPanel = {
         draw()
         return
       }
+      if (drag.mode === 'grip') {
+        if (Math.abs(screenX - drag.startX) + Math.abs(screenY - drag.startY) > 3) drag.moved = true
+        drag.endWorldX = worldX
+        drag.endWorldY = worldY
+        const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
+        for (const saved of drag.snapshot) {
+          const entity = byId.get(saved.id)
+          if (entity) entity.points = [...saved.points]
+        }
+        for (const { id, points } of editor.gripPreview(drag.grip, worldX, worldY)) {
+          const entity = byId.get(id)
+          if (entity) entity.points = [...points]
+        }
+        draw()
+        return
+      }
+
       const dx = (screenX - drag.startX) / view.scale
       const dy = -(screenY - drag.startY) / view.scale
       if (Math.abs(screenX - drag.startX) + Math.abs(screenY - drag.startY) > 3) drag.moved = true
@@ -535,7 +608,7 @@ export const draftViewportPanel = {
       for (const saved of drag.snapshot) {
         const entity = byId.get(saved.id)
         if (!entity) continue
-        entity.points = saved.points.map((value, index) => value + (index % 2 === 0 ? dx : dy))
+        entity.points = translateEntity({ ...entity, points: saved.points }, dx, dy).points
       }
       draw()
     }
@@ -543,6 +616,26 @@ export const draftViewportPanel = {
     const onPointerUp = (event) => {
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId)
       if (drag === null) return
+
+      if (drag.mode === 'grip') {
+        const grip = drag.grip
+        const moved = drag.moved
+        const worldX = drag.endWorldX
+        const worldY = drag.endWorldY
+        const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
+        for (const saved of drag.snapshot) {
+          const entity = byId.get(saved.id)
+          if (entity) entity.points = [...saved.points]
+        }
+        drag = null
+        hoverGrip = null
+        if (moved) {
+          const changed = editor.stretchGrip(grip, worldX, worldY)
+          flashStatus(changed > 0 ? `夹点拉伸 ${changed} 个图元` : '夹点没有产生有效几何')
+        }
+        refresh()
+        return
+      }
 
       if (drag.mode === 'box') {
         const box = { ...drag }
@@ -647,6 +740,18 @@ export const draftViewportPanel = {
       }
 
       if (event.key === 'Escape') {
+        if (drag !== null && drag.mode === 'grip') {
+          // 拖动中按 Esc：还原几何
+          const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
+          for (const saved of drag.snapshot) {
+            const entity = byId.get(saved.id)
+            if (entity) entity.points = [...saved.points]
+          }
+          drag = null
+          hoverGrip = null
+          refresh()
+          return
+        }
         // 第一次 Esc 取消当前命令，再按一次清空选择（AutoCAD 习惯）
         if (tool !== 'select' || session !== null) {
           session?.cancel()
@@ -806,6 +911,10 @@ export const draftViewportPanel = {
         const scaled = editor.scaleSelected(cx, cy, factor)
         refresh()
         return scaled
+      },
+      /** 供测试与外部脚本：当前选中图元的夹点。 */
+      grips() {
+        return editor.grips()
       },
       /** 供测试与外部脚本：全选可见图元（Ctrl+A 的等价物）。 */
       selectAll() {

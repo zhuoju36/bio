@@ -149,6 +149,14 @@ test('视口：挂载、绘制、工具与撤销整条链路不抛错', async ()
     const selectedAll = api.selectAll()
     assert.ok(selectedAll >= 1, 'Ctrl+A 全选')
 
+    // 夹点：选中后应有蓝色方块，拖动前能预览新几何
+    const grips = api.grips()
+    assert.ok(grips.length >= 1, '选中后应显示夹点')
+    const stretchGrip = grips.find((grip) => grip.role === 'stretch')
+    assert.ok(stretchGrip !== undefined, '应有可拖拽的夹点')
+    const preview = api.editor.gripPreview(stretchGrip, stretchGrip.x + 3, stretchGrip.y + 3)
+    assert.ok(preview.length >= 1, '夹点预览返回新几何')
+
     // 框选与撤销
     const selection = api.selectByWorldRect(0, 0, 100, 100)
     assert.equal(selection.mode, 'window')

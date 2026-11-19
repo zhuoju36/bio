@@ -176,3 +176,21 @@ export function scaleEntity(entity, cx, cy, factor) {
       return null
   }
 }
+
+/**
+ * 平移一个图元。
+ *
+ * 圆 / 弧的 `points` 后面跟着半径与角度，不能按 x、y 交替平移
+ * （那样会把半径和角度也加上位移）。
+ */
+export function translateEntity(entity, dx, dy) {
+  const points = [...entity.points]
+  if (entity.kind === 'circle' || entity.kind === 'arc') {
+    const [cx, cy, ...rest] = points
+    return { ...entity, points: [cx + dx, cy + dy, ...rest] }
+  }
+  return {
+    ...entity,
+    points: points.map((value, index) => value + (index % 2 === 0 ? dx : dy)),
+  }
+}

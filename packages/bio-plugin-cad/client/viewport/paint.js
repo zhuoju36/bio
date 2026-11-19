@@ -157,7 +157,7 @@ export function drawScene(deps) {
   const {
     context, width, height, scale, error, drawing, editor, session, hover, lastSnap,
     pendingTarget, selectionBox, drag, tool, snapOptions, snapEnabled, gridEnabled,
-    toScreen, hud, status, statusOverride,
+    hoverGrip, toScreen, hud, status, statusOverride,
   } = deps
 
   const w = width()
@@ -183,6 +183,7 @@ export function drawScene(deps) {
   if (gridEnabled) drawGrid(context, toScreen, w, h, scale)
   // 指针型工具：光标下的图元高亮；圆角/倒角还要把已选的第一条线标出来
   const pointerTool =
+    tool === 'select' ||
     tool === 'trim' ||
     tool === 'extend' ||
     tool === 'fillet' ||
@@ -215,6 +216,32 @@ export function drawScene(deps) {
     context.lineWidth = 1.4
     for (const preview of session.preview(hover.worldX, hover.worldY)) {
       strokeEntity(context, toScreen, scale, preview, PREVIEW_COLOR, true)
+    }
+  }
+
+  // 夹点：选中图元的蓝色方块；悬停变白，拖动时红块跟着光标
+  if (tool === 'select' && (drag === null || drag.mode === 'grip')) {
+    const sameGrip = (left, right) =>
+      left !== null &&
+      left !== undefined &&
+      right !== null &&
+      right !== undefined &&
+      left.entityId === right.entityId &&
+      left.kind === right.kind &&
+      left.index === right.index
+    for (const grip of editor.grips()) {
+      if (sameGrip(drag?.mode === 'grip' ? drag.grip : null, grip)) continue
+      const [gx, gy] = toScreen(grip.x, grip.y)
+      context.fillStyle = sameGrip(hoverGrip, grip) ? '#ffffff' : '#4cc2ff'
+      context.strokeStyle = '#0d1117'
+      context.lineWidth = 1
+      context.fillRect(gx - 4, gy - 4, 8, 8)
+      context.strokeRect(gx - 4, gy - 4, 8, 8)
+    }
+    if (drag?.mode === 'grip') {
+      const [hx, hy] = toScreen(hover.worldX, hover.worldY)
+      context.fillStyle = '#ff5c5c'
+      context.fillRect(hx - 4, hy - 4, 8, 8)
     }
   }
 
