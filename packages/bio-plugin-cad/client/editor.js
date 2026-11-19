@@ -167,26 +167,91 @@ export class DraftEditor {
     return removed.length
   }
 
-  /** 新增一条线（可撤销）。 */
-  addLine(x1, y1, x2, y2, layer = this.inkLayer) {
-    const entity = {
+  /**
+   * 批量新增图元（一条命令，可撤销）。
+   *
+   * 矩形会落成四条线，因此必须是**一次**命令——否则撤销一次只回退一条边。
+   *
+   * @returns 新图元的 id
+   */
+  addEntities(inputs, label = '绘制') {
+    const created = inputs.map((input) => ({
       id: this.nextId++,
-      kind: 'line',
-      layer,
-      points: [x1, y1, x2, y2],
-    }
+      layer: input.layer ?? this.inkLayer,
+      kind: input.kind,
+      points: [...input.points],
+      ...(input.text !== undefined ? { text: input.text } : {}),
+    }))
+    if (created.length === 0) return []
+
+    const ids = new Set(created.map((entity) => entity.id))
     this.stack.run(
-      defineCommand('画线', () => {
-        this.entities = [...this.entities, entity]
+      defineCommand(label, () => {
+        this.entities = [...this.entities, ...created]
         this.#changed()
         return () => {
-          this.entities = this.entities.filter((candidate) => candidate.id !== entity.id)
-          this.selection.delete(entity.id)
+          this.entities = this.entities.filter((candidate) => !ids.has(candidate.id))
+          for (const id of ids) this.selection.delete(id)
           this.#changed()
         }
       }),
     )
-    return entity.id
+    return created.map((entity) => entity.id)
+  }
+
+  /** 新增一条线（可撤销）。 */
+  addLine(x1, y1, x2, y2, layer = this.inkLayer) {
+    return this.addEntities([{ kind: 'line', layer, points: [x1, y1, x2, y2] }], '画线')[0]
+  }
+
+  /**
+   * 炸开一个多段线：相邻顶点之间各生成一条独立线段。
+   *
+   * 与 AutoCAD 的 EXPLODE 一致——原多段线被替换成线段，**一次撤销可还原**。
+   * 非多段线（或点数不足）返回 0，不做任何改动。
+   *
+   * @returns 生成的线段数
+   */
+  explode(id) {
+    const target = this.entities.find((entity) => entity.id === id)
+    if (target === undefined || target.kind !== 'polyline') return 0
+    const points = target.points
+    if (points.length < 4) return 0
+
+    const lines = []
+    for (let i = 0; i + 3 < points.length; i += 2) {
+      lines.push({
+        id: this.nextId++,
+        kind: 'line',
+        layer: target.layer,
+        points: [points[i], points[i + 1], points[i + 2], points[i + 3]],
+      })
+    }
+    if (lines.length === 0) return 0
+
+    const addedIds = new Set(lines.map((line) => line.id))
+    this.stack.run(
+      defineCommand(`炸开 ${lines.length} 段`, () => {
+        this.entities = [...this.entities.filter((entity) => entity.id !== target.id), ...lines]
+        this.selection.delete(target.id)
+        this.#changed()
+        return () => {
+          this.entities = this.entities.filter((entity) => !addedIds.has(entity.id))
+          // 按 id 顺序插回原位，撤销后图元顺序保持不变
+          this.entities = [...this.entities, target].sort((a, b) => a.id - b.id)
+          for (const id of addedIds) this.selection.delete(id)
+          this.#changed()
+        }
+      }),
+    )
+    return lines.length
+  }
+
+  /** 选中里的多段线数量（ribbon 用它决定「炸开」是否可用）。 */
+  selectedPolylines() {
+    return this.entities.filter(
+      (entity) => this.selection.has(entity.id) && entity.kind === 'polyline',
+    ).length
   }
 
   /** 平移选中图元（可撤销）。 */

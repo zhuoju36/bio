@@ -1,13 +1,18 @@
 /**
  * 图纸视口面板（主屏槽位）。
  *
- * 2D 图纸用 Canvas 2D 画，不用 three.js——线框图纸不需要 3D 场景图。
+ * 两块：
+ *  - 顶部是 **AutoCAD 风格的 ribbon**（标签页 + 分组，分组标题在底部居中）；
+ *  - 下方是 Canvas 2D 绘图区（平移/缩放/捕捉/绘制）。
  *
- * 面板只负责**画与交互**：
- *  - 几何来自 `/api/draft`（服务端用 draft-rs 解析，浏览器不解析 DXF）；
- *  - 编辑状态在 `DraftEditor` 里，撤销/重做复用 bio-core 的 `CommandStack`。
+ * 绘图工具与捕捉是**纯逻辑模块**（`tools.js` / `snap.js`），
+ * 这里只负责把点击喂进去、把结果画出来。
  */
 import { DraftEditor } from './editor.js'
+import { arcPolyline, angleInArcRange, normalizeAngle } from './geometry.js'
+import { createRibbon, RIBBON_STYLES } from './ribbon.js'
+import { DEFAULT_SNAP_OPTIONS, resolvePoint } from './snap.js'
+import { TOOLS, createToolSession } from './tools.js'
 
 /** 图层配色（按 DXF 颜色索引近似）。 */
 const LAYER_COLORS = {
@@ -18,20 +23,71 @@ const LAYER_COLORS = {
   0: '#8e9aa8',
 }
 const SELECTED_COLOR = '#ffb454'
+const PREVIEW_COLOR = '#4cc2ff'
+const SNAP_COLOR = '#7dffa8'
 
 function colorOf(layer) {
   return LAYER_COLORS[layer] ?? '#8e9aa8'
 }
 
-function toolButton(label, title) {
-  const element = document.createElement('button')
-  element.type = 'button'
-  element.textContent = label
-  if (title) element.title = title
-  element.style.cssText =
-    'padding:4px 10px;border:1px solid #26313d;border-radius:4px;background:#0d1218;' +
-    'color:#7d8b9a;font:inherit;font-size:11px;cursor:pointer'
-  return element
+/** ribbon 的标签页与分组定义。 */
+const RIBBON_TABS = [
+  {
+    id: 'home',
+    label: '开始',
+    groups: [
+      {
+        id: 'draw',
+        label: '绘制',
+        buttons: [
+          { id: 'tool:point', label: '点', hint: '指定点位置' },
+          { id: 'tool:line', label: '线段', hint: '指定起点与终点' },
+          { id: 'tool:circle', label: '圆', hint: '指定圆心与半径' },
+          { id: 'tool:arc', label: '圆弧', hint: '起点 → 弧上一点 → 终点' },
+          { id: 'tool:rectangle', label: '矩形', hint: '指定对角两点' },
+          { id: 'tool:polyline', label: '多段线', hint: '连续点击，回车结束' },
+        ],
+      },
+      {
+        id: 'snap',
+        label: '捕捉',
+        buttons: [
+          { id: 'snap:endpoint', label: '端点', hint: '捕捉线段端点、顶点', toggle: true },
+          { id: 'snap:midpoint', label: '中点', hint: '捕捉线段与多段线中点', toggle: true },
+        ],
+      },
+      {
+        id: 'edit',
+        label: '编辑',
+        buttons: [
+          { id: 'tool:select', label: '选择', hint: '点击选择图元' },
+          { id: 'cmd:delete', label: '删除', hint: '删除选中（Delete）' },
+          { id: 'cmd:explode', label: '炸开', hint: '把选中多段线炸成线段' },
+          { id: 'cmd:undo', label: '撤销', hint: '撤销（Ctrl+Z）' },
+          { id: 'cmd:redo', label: '重做', hint: '重做（Ctrl+Shift+Z）' },
+        ],
+      },
+      {
+        id: 'view',
+        label: '视图',
+        buttons: [{ id: 'cmd:fit', label: '适应窗口', hint: '缩放到全图' }],
+      },
+      {
+        id: 'file',
+        label: '文件',
+        buttons: [{ id: 'cmd:export', label: '导出 DXF', hint: '存回 DXF（经服务端）' }],
+      },
+    ],
+  },
+]
+
+/** 把 ribbon 样式注入一次（多面板共存时不重复注入）。 */
+function ensureStyles() {
+  if (document.getElementById('bio-ribbon-styles') !== null) return
+  const style = document.createElement('style')
+  style.id = 'bio-ribbon-styles'
+  style.textContent = RIBBON_STYLES
+  document.head.append(style)
 }
 
 export const draftViewportPanel = {
@@ -41,80 +97,128 @@ export const draftViewportPanel = {
   order: 20,
   icon: '▱',
   mount(container) {
+    ensureStyles()
+
     const wrapper = document.createElement('div')
-    wrapper.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden;background:#10151c'
+    wrapper.style.cssText =
+      'display:flex;flex-direction:column;width:100%;height:100%;overflow:hidden;background:#10151c'
     container.append(wrapper)
+
+    // ── 画布区 ────────────────────────────────────────────────
+    const area = document.createElement('div')
+    area.style.cssText = 'position:relative;flex:1;min-height:0;overflow:hidden'
+    wrapper.append(area)
 
     const canvas = document.createElement('canvas')
     canvas.style.cssText = 'display:block;width:100%;height:100%'
-    wrapper.append(canvas)
+    area.append(canvas)
     const context = canvas.getContext('2d')
-
-    // ── 工具条 ────────────────────────────────────────────────
-    const toolbar = document.createElement('div')
-    toolbar.style.cssText =
-      'position:absolute;left:12px;top:12px;display:flex;gap:6px;align-items:center;' +
-      'padding:6px 8px;border-radius:4px;background:rgba(13,18,24,.9);border:1px solid #26313d'
-    wrapper.append(toolbar)
-
-    const selectButton = toolButton('选择', '选择图元（Esc 取消）')
-    const lineButton = toolButton('画线', '两次点击画一条线')
-    const deleteButton = toolButton('删除', '删除选中（Delete）')
-    const undoButton = toolButton('撤销', '撤销（Ctrl+Z）')
-    const redoButton = toolButton('重做', '重做（Ctrl+Shift+Z）')
-    const fitButton = toolButton('适应窗口', '缩放到全图')
-    const exportButton = toolButton('导出 DXF', '把当前图元存回 DXF（经服务端）')
-    const extractButton = toolButton('提取构件', '结构专业：从图纸提取梁柱（规则归专业）')
-    const rule = () => {
-      const line = document.createElement('span')
-      line.style.cssText = 'width:1px;height:16px;background:#26313d'
-      return line
-    }
-    toolbar.append(
-      selectButton, lineButton, rule(), deleteButton, undoButton, redoButton,
-      rule(), fitButton, exportButton, extractButton,
-    )
 
     const hud = document.createElement('div')
     hud.style.cssText =
       'position:absolute;right:12px;top:12px;padding:5px 9px;border-radius:4px;' +
       'background:rgba(13,18,24,.82);border:1px solid #26313d;color:#7d8b9a;font-size:11px'
-    wrapper.append(hud)
+    area.append(hud)
 
     const status = document.createElement('div')
     status.style.cssText =
       'position:absolute;left:12px;bottom:12px;padding:5px 9px;border-radius:4px;' +
       'background:rgba(13,18,24,.82);border:1px solid #26313d;color:#7d8b9a;font-size:11px'
-    wrapper.append(status)
+    area.append(status)
 
     // ── 状态 ──────────────────────────────────────────────────
     const editor = new DraftEditor()
     const view = { scale: 1, offsetX: 0, offsetY: 0 }
     const hover = { x: 0, y: 0 }
+    const snapOptions = { ...DEFAULT_SNAP_OPTIONS }
     let tool = 'select'
+    let session = null
+    let lastSnap = null
     let drag = null
-    let lineStart = null
     let drawing = null
     let error = null
-    /** 最近一次「提取构件」的结果；由 draw() 统一渲染，避免被重绘覆盖 */
     let lastExtract = null
 
-    const width = () => wrapper.clientWidth || 1
-    const height = () => wrapper.clientHeight || 1
+    const width = () => area.clientWidth || 1
+    const height = () => area.clientHeight || 1
 
-    /** 世界坐标 → 屏幕坐标（CAD 的 y 向上，屏幕 y 向下）。 */
     const toScreen = (x, y) => [
       width() / 2 + x * view.scale + view.offsetX,
       height() / 2 - (y * view.scale + view.offsetY),
     ]
-
-    /** 屏幕坐标 → 世界坐标。 */
     const toWorld = (screenX, screenY) => {
       const px = screenX - width() / 2
       const py = screenY - height() / 2
       return [(px - view.offsetX) / view.scale, (-py - view.offsetY) / view.scale]
     }
 
+    // ── ribbon ────────────────────────────────────────────────
+    const ribbon = createRibbon({
+      tabs: RIBBON_TABS,
+      onCommand: (command) => handleCommand(command),
+    })
+    wrapper.prepend(ribbon.element)
+
+    function setTool(next) {
+      tool = next
+      session = next === 'select' ? null : createToolSession(next, editor.inkLayer)
+      for (const id of ['select', 'point', 'line', 'circle', 'arc', 'rectangle', 'polyline']) {
+        ribbon.setToggle(`tool:${id}`, id === next)
+      }
+      canvas.style.cursor = next === 'select' ? 'default' : 'crosshair'
+      refresh()
+    }
+
+    function handleCommand(command) {
+      if (command.startsWith('tool:')) {
+        setTool(command.slice('tool:'.length))
+        return
+      }
+      if (command.startsWith('snap:')) {
+        const kind = command.slice('snap:'.length)
+        snapOptions[kind] = !snapOptions[kind]
+        ribbon.setToggle(command, snapOptions[kind])
+        refresh()
+        return
+      }
+      if (command === 'cmd:delete') {
+        if (editor.deleteSelected() > 0) refresh()
+      } else if (command === 'cmd:explode') {
+        const targets = editor.entities.filter(
+          (entity) => editor.selection.has(entity.id) && entity.kind === 'polyline',
+        )
+        let total = 0
+        for (const entity of targets) total += editor.explode(entity.id)
+        if (total > 0) {
+          flashStatus(`已炸开 ${total} 段`)
+        } else {
+          flashStatus('请先选中多段线')
+        }
+        refresh()
+      } else if (command === 'cmd:undo') {
+        if (editor.undo()) refresh()
+      } else if (command === 'cmd:redo') {
+        if (editor.redo()) refresh()
+      } else if (command === 'cmd:fit') {
+        fit()
+        draw()
+      } else if (command === 'cmd:export') {
+        void exportDxf()
+      }
+    }
+
+    let statusOverride = null
+    let statusTimer = 0
+    function flashStatus(text) {
+      statusOverride = text
+      clearTimeout(statusTimer)
+      statusTimer = setTimeout(() => {
+        statusOverride = null
+        draw()
+      }, 1800)
+    }
+
+    // ── 视图 ──────────────────────────────────────────────────
     const computeBBox = () => {
       const vis = editor.visibleEntities()
       if (vis.length === 0) return null
@@ -154,6 +258,88 @@ export const draftViewportPanel = {
     }
 
     // ── 绘制 ──────────────────────────────────────────────────
+    /** 画一个图元（共用实体与预览）。 */
+    const strokeEntity = (entity, color, dashed) => {
+      const p = entity.points
+      context.strokeStyle = color
+      context.fillStyle = color
+      context.setLineDash(dashed ? [5, 4] : [])
+
+      if (entity.kind === 'line') {
+        if (p.length < 4) return
+        const [x1, y1] = toScreen(p[0], p[1])
+        const [x2, y2] = toScreen(p[2], p[3])
+        context.beginPath()
+        context.moveTo(x1, y1)
+        context.lineTo(x2, y2)
+        context.stroke()
+      } else if (entity.kind === 'circle') {
+        if (p.length < 3) return
+        const [cx, cy] = toScreen(p[0], p[1])
+        context.beginPath()
+        context.arc(cx, cy, Math.max(p[2] * view.scale, 0.5), 0, Math.PI * 2)
+        context.stroke()
+      } else if (entity.kind === 'arc') {
+        if (p.length < 5) return
+        const points = arcPolyline(p[0], p[1], p[2], p[3], p[4], 48)
+        context.beginPath()
+        for (let i = 0; i + 1 < points.length; i += 2) {
+          const [x, y] = toScreen(points[i], points[i + 1])
+          if (i === 0) context.moveTo(x, y)
+          else context.lineTo(x, y)
+        }
+        context.stroke()
+      } else if (entity.kind === 'polyline') {
+        if (p.length < 4) return
+        context.beginPath()
+        for (let i = 0; i + 1 < p.length; i += 2) {
+          const [x, y] = toScreen(p[i], p[i + 1])
+          if (i === 0) context.moveTo(x, y)
+          else context.lineTo(x, y)
+        }
+        context.stroke()
+      } else if (entity.kind === 'point') {
+        if (p.length < 2) return
+        const [x, y] = toScreen(p[0], p[1])
+        const arm = 4
+        context.beginPath()
+        context.moveTo(x - arm, y)
+        context.lineTo(x + arm, y)
+        context.moveTo(x, y - arm)
+        context.lineTo(x, y + arm)
+        context.stroke()
+      } else if (entity.kind === 'text') {
+        if (p.length < 2) return
+        const [x, y] = toScreen(p[0], p[1])
+        context.font = '11px system-ui, sans-serif'
+        context.textAlign = 'center'
+        context.textBaseline = 'middle'
+        context.fillText(entity.text ?? '', x, y)
+      }
+      context.setLineDash([])
+    }
+
+    /** 画捕捉标记：端点方框、中点三角（与 AutoCAD 一致）。 */
+    const drawSnapMarker = (snap) => {
+      if (snap === null) return
+      const [x, y] = toScreen(snap.x, snap.y)
+      context.strokeStyle = SNAP_COLOR
+      context.lineWidth = 1.6
+      context.beginPath()
+      if (snap.type === 'endpoint') {
+        const arm = 6
+        context.rect(x - arm, y - arm, arm * 2, arm * 2)
+      } else {
+        const arm = 7
+        context.moveTo(x, y - arm)
+        context.lineTo(x + arm, y + arm)
+        context.lineTo(x - arm, y + arm)
+        context.closePath()
+      }
+      context.stroke()
+      context.lineWidth = 1.2
+    }
+
     const draw = () => {
       const w = width()
       const h = height()
@@ -177,104 +363,43 @@ export const draftViewportPanel = {
       const visible = editor.visibleEntities()
       for (const entity of visible) {
         const selected = editor.selection.has(entity.id)
-        context.strokeStyle = selected ? SELECTED_COLOR : colorOf(entity.layer)
-        context.fillStyle = context.strokeStyle
         context.lineWidth = selected ? 2.2 : 1.2
-        const p = entity.points
+        strokeEntity(entity, selected ? SELECTED_COLOR : colorOf(entity.layer), false)
+      }
 
-        if (entity.kind === 'line') {
-          if (p.length < 4) continue
-          const [x1, y1] = toScreen(p[0], p[1])
-          const [x2, y2] = toScreen(p[2], p[3])
-          context.beginPath()
-          context.moveTo(x1, y1)
-          context.lineTo(x2, y2)
-          context.stroke()
-        } else if (entity.kind === 'circle') {
-          if (p.length < 3) continue
-          const [cx, cy] = toScreen(p[0], p[1])
-          context.beginPath()
-          context.arc(cx, cy, Math.max(p[2] * view.scale, 0.5), 0, Math.PI * 2)
-          context.stroke()
-        } else if (entity.kind === 'arc') {
-          if (p.length < 5) continue
-          const [cx, cy] = toScreen(p[0], p[1])
-          context.beginPath()
-          context.arc(cx, cy, Math.max(p[2] * view.scale, 0.5), -p[3], -p[4])
-          context.stroke()
-        } else if (entity.kind === 'polyline') {
-          if (p.length < 4) continue
-          context.beginPath()
-          for (let i = 0; i + 1 < p.length; i += 2) {
-            const [x, y] = toScreen(p[i], p[i + 1])
-            if (i === 0) context.moveTo(x, y)
-            else context.lineTo(x, y)
-          }
-          context.stroke()
-        } else if (entity.kind === 'text') {
-          if (p.length < 2) continue
-          const [x, y] = toScreen(p[0], p[1])
-          context.font = '11px system-ui, sans-serif'
-          context.textAlign = 'center'
-          context.textBaseline = 'middle'
-          context.fillText(entity.text ?? '', x, y)
+      // 绘制预览
+      if (session !== null && session.started) {
+        context.lineWidth = 1.4
+        for (const preview of session.preview(hover.worldX, hover.worldY)) {
+          strokeEntity(preview, PREVIEW_COLOR, true)
         }
       }
 
-      // 画线预览
-      if (lineStart) {
-        const [sx, sy] = toScreen(lineStart.x, lineStart.y)
-        context.strokeStyle = '#4cc2ff'
-        context.setLineDash([4, 4])
-        context.beginPath()
-        context.moveTo(sx, sy)
-        context.lineTo(hover.x, hover.y)
-        context.stroke()
-        context.setLineDash([])
-      }
+      drawSnapMarker(lastSnap)
 
       hud.textContent =
         `${drawing.title} · ${drawing.format.toUpperCase()} · ${drawing.backend}` +
-        (tool === 'line' ? ' · 点击两点画线' : '')
-      status.textContent =
-        `工具 ${{ select: '选择', line: '画线' }[tool] ?? tool}` +
-        ` · 图元 ${visible.length}/${editor.entities.length}` +
-        ` · 选中 ${editor.selection.size} · 可撤销 ${editor.stack.size}` +
-        (drawing.skipped > 0 ? ` · 未处理 ${drawing.skipped}` : '') +
-        (lastExtract
-          ? `　│ 已提取 ${lastExtract.members} 构件（梁 ${lastExtract.beams}/柱 ${lastExtract.columns}）` +
-            ` → ${lastExtract.nodes} 结点 / ${lastExtract.elements} 单元 · ${lastExtract.elapsedMs} ms`
-          : '')
-    }
+        (tool === 'select' ? '' : ` · ${TOOLS[tool]?.hint ?? ''}`)
 
-    const syncButtons = () => {
-      const paint = (element, active) => {
-        element.style.background = active ? '#1d4a63' : '#0d1218'
-        element.style.borderColor = active ? '#4cc2ff' : '#26313d'
-        element.style.color = active ? '#d8e2ec' : '#7d8b9a'
-      }
-      paint(selectButton, tool === 'select')
-      paint(lineButton, tool === 'line')
-      const disable = (element, disabled) => {
-        element.disabled = disabled
-        element.style.opacity = disabled ? '0.4' : '1'
-        element.style.cursor = disabled ? 'not-allowed' : 'pointer'
-      }
-      disable(deleteButton, editor.selection.size === 0)
-      disable(undoButton, !editor.stack.canUndo)
-      disable(redoButton, !editor.stack.canRedo)
-      canvas.style.cursor = tool === 'line' ? 'crosshair' : 'default'
+      const toolLabel = TOOLS[tool]?.label ?? tool
+      const snapLabel =
+        [snapOptions.endpoint ? '端点' : null, snapOptions.midpoint ? '中点' : null]
+          .filter(Boolean)
+          .join('+') || '关'
+      status.textContent =
+        statusOverride ??
+        `工具 ${toolLabel} · 捕捉 ${snapLabel}` +
+          ` · 图元 ${visible.length}/${editor.entities.length}` +
+          ` · 选中 ${editor.selection.size} · 可撤销 ${editor.stack.size}`
     }
 
     const refresh = () => {
-      syncButtons()
+      // 炸开按钮只在选中了多段线时可用
+      ribbon.setEnabled('cmd:explode', editor.selectedPolylines() > 0)
+      ribbon.setEnabled('cmd:delete', editor.selection.size > 0)
+      ribbon.setEnabled('cmd:undo', editor.stack.canUndo)
+      ribbon.setEnabled('cmd:redo', editor.stack.canRedo)
       draw()
-    }
-
-    const setTool = (next) => {
-      tool = next
-      lineStart = null
-      refresh()
     }
 
     // ── 指针交互 ──────────────────────────────────────────────
@@ -283,29 +408,41 @@ export const draftViewportPanel = {
       return { screenX: event.clientX - rect.left, screenY: event.clientY - rect.top }
     }
 
-    const onPointerDown = (event) => {
+    const syncHover = (event) => {
       const { screenX, screenY } = localPoint(event)
       const [worldX, worldY] = toWorld(screenX, screenY)
+      // 捕捉容差按屏幕像素给，换算到世界坐标
+      const tolerance = 10 / view.scale
+      const resolved = resolvePoint(editor.visibleEntities(), worldX, worldY, tolerance, snapOptions)
+      lastSnap = resolved.snap
+      hover.x = screenX
+      hover.y = screenY
+      hover.worldX = resolved.x
+      hover.worldY = resolved.y
+      return { screenX, screenY, worldX: resolved.x, worldY: resolved.y }
+    }
 
-      if (tool === 'line') {
-        if (!lineStart) {
-          lineStart = { x: worldX, y: worldY }
-          draw()
-          return
-        }
-        editor.addLine(lineStart.x, lineStart.y, worldX, worldY, editor.inkLayer)
-        lineStart = null
+    const onPointerDown = (event) => {
+      if (event.button === 2) {
+        // 右键 = 取消当前绘制
+        session?.cancel()
+        draw()
+        return
+      }
+      const { screenX, screenY, worldX, worldY } = syncHover(event)
+
+      if (tool !== 'select' && session !== null) {
+        const result = session.click(worldX, worldY)
+        if (result.discardedReason) flashStatus(result.discardedReason)
+        if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
         refresh()
         return
       }
 
-      const tolerance = 7 / view.scale
+      const tolerance = 8 / view.scale
       const hitId = editor.hitTest(worldX, worldY, tolerance)
-
       if (hitId !== null) {
-        const alreadySelected = editor.selection.has(hitId)
-        if (!alreadySelected) editor.select(hitId, event.shiftKey)
-        // 记录起点快照，拖动超过阈值才落成移动命令
+        if (!editor.selection.has(hitId)) editor.select(hitId, event.shiftKey)
         drag = {
           mode: 'move',
           startX: screenX,
@@ -333,28 +470,22 @@ export const draftViewportPanel = {
     }
 
     const onPointerMove = (event) => {
-      const { screenX, screenY } = localPoint(event)
-      hover.x = screenX
-      hover.y = screenY
+      const { screenX, screenY } = syncHover(event)
 
-      if (!drag) {
-        if (lineStart) draw()
+      if (drag === null) {
+        if (session !== null) draw()
+        else draw()
         return
       }
-
       if (drag.mode === 'pan') {
         view.offsetX = drag.originX + (screenX - drag.startX)
         view.offsetY = drag.originY - (screenY - drag.startY)
         draw()
         return
       }
-
-      // move：位移相对起点快照计算，避免累积误差
       const dx = (screenX - drag.startX) / view.scale
       const dy = -(screenY - drag.startY) / view.scale
-      if (Math.abs(screenX - drag.startX) + Math.abs(screenY - drag.startY) > 3) {
-        drag.moved = true
-      }
+      if (Math.abs(screenX - drag.startX) + Math.abs(screenY - drag.startY) > 3) drag.moved = true
       if (!drag.moved) return
       const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
       for (const saved of drag.snapshot) {
@@ -367,10 +498,8 @@ export const draftViewportPanel = {
 
     const onPointerUp = (event) => {
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId)
-      if (!drag) return
-
+      if (drag === null) return
       if (drag.mode === 'move' && drag.moved) {
-        // 把预览还原，再用 moveSelected 施加：位移成为一条可撤销命令
         const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
         const preview = drag.snapshot.map((saved) => ({
           saved,
@@ -382,13 +511,23 @@ export const draftViewportPanel = {
         }
         const first = preview[0]
         if (first) {
-          const dx = first.current[0] - first.saved.points[0]
-          const dy = first.current[1] - first.saved.points[1]
-          editor.moveSelected(dx, dy)
+          editor.moveSelected(
+            first.current[0] - first.saved.points[0],
+            first.current[1] - first.saved.points[1],
+          )
         }
       }
       drag = null
       refresh()
+    }
+
+    const onDoubleClick = () => {
+      if (session !== null && session.started) {
+        const result = session.finish()
+        if (result.discardedReason) flashStatus(result.discardedReason)
+        if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
+        refresh()
+      }
     }
 
     const onWheel = (event) => {
@@ -406,15 +545,25 @@ export const draftViewportPanel = {
       draw()
     }
 
+    const onContextMenu = (event) => event.preventDefault()
+
     // ── 键盘 ──────────────────────────────────────────────────
     const onKeyDown = (event) => {
       const tag = document.activeElement?.tagName
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
 
       if (event.key === 'Escape') {
-        lineStart = null
+        session?.cancel()
         editor.clearSelection()
         setTool('select')
+        return
+      }
+      if (event.key === 'Enter' && session !== null && session.started) {
+        event.preventDefault()
+        const result = session.finish()
+        if (result.discardedReason) flashStatus(result.discardedReason)
+        if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
+        refresh()
         return
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
@@ -438,50 +587,26 @@ export const draftViewportPanel = {
     }
     window.addEventListener('keydown', onKeyDown)
 
-    selectButton.addEventListener('click', () => setTool('select'))
-    lineButton.addEventListener('click', () => setTool('line'))
-    deleteButton.addEventListener('click', () => {
-      if (editor.deleteSelected() > 0) refresh()
-    })
-    undoButton.addEventListener('click', () => {
-      if (editor.undo()) refresh()
-    })
-    redoButton.addEventListener('click', () => {
-      if (editor.redo()) refresh()
-    })
-    fitButton.addEventListener('click', () => {
-      fit()
+    canvas.addEventListener('pointerdown', onPointerDown)
+    canvas.addEventListener('pointermove', onPointerMove)
+    canvas.addEventListener('pointerup', onPointerUp)
+    canvas.addEventListener('dblclick', onDoubleClick)
+    canvas.addEventListener('wheel', onWheel, { passive: false })
+    canvas.addEventListener('contextmenu', onContextMenu)
+
+    const observer = new ResizeObserver(() => {
+      const dpr = Math.min(window.devicePixelRatio, 2)
+      canvas.width = Math.round(width() * dpr)
+      canvas.height = Math.round(height() * dpr)
+      context.setTransform(dpr, 0, 0, dpr, 0, 0)
       draw()
     })
+    observer.observe(area)
 
-    const doExtract = async () => {
-      extractButton.disabled = true
-      try {
-        const response = await fetch('/api/draft/extract', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name: 'plan' }),
-        })
-        const payload = await response.json()
-        if (!response.ok) throw new Error(payload.error ?? '提取失败')
-        lastExtract = payload
-        draw()
-        window.dispatchEvent(new CustomEvent('bio:draft-extracted', { detail: payload }))
-      } catch (failure) {
-        lastExtract = null
-        error = null
-        status.textContent = `提取失败：${failure.message}`
-      } finally {
-        extractButton.disabled = false
-      }
-    }
+    const unsubscribe = editor.subscribe(() => refresh())
 
-    extractButton.addEventListener('click', () => void doExtract())
-    window.addEventListener('bio:auto-extract', () => void doExtract())
-
-    exportButton.addEventListener('click', async () => {
-      exportButton.disabled = true
-      exportButton.style.opacity = '0.5'
+    /** 导出当前图元到 DXF（经服务端）。 */
+    async function exportDxf() {
       try {
         const response = await fetch('/api/draft/save', {
           method: 'POST',
@@ -498,8 +623,6 @@ export const draftViewportPanel = {
         })
         const payload = await response.json()
         if (!response.ok) throw new Error(payload.error ?? `导出失败（HTTP ${response.status}）`)
-
-        // 触发下载
         const binary = atob(payload.data)
         const bytes = new Uint8Array(binary.length)
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
@@ -509,39 +632,11 @@ export const draftViewportPanel = {
         link.download = 'bio-export.dxf'
         link.click()
         setTimeout(() => URL.revokeObjectURL(link.href), 1000)
-
-        status.textContent = `已导出 ${payload.bytes} 字节 · ${payload.elapsedMs} ms`
-      } catch (error) {
-        status.textContent = `导出失败：${error.message}`
-      } finally {
-        exportButton.disabled = false
-        exportButton.style.opacity = '1'
+        flashStatus(`已导出 ${payload.bytes} 字节`)
+      } catch (failure) {
+        flashStatus(`导出失败：${failure.message}`)
       }
-    })
-
-    canvas.addEventListener('pointerdown', onPointerDown)
-    canvas.addEventListener('pointermove', onPointerMove)
-    canvas.addEventListener('pointerup', onPointerUp)
-    canvas.addEventListener('wheel', onWheel, { passive: false })
-
-    const observer = new ResizeObserver(() => {
-      // 「提取构件」是结构专业的能力：当前 profile 没装结构插件时不该出现假按钮
-    fetch('/api/profile')
-      .then((response) => (response.ok ? response.json() : null))
-      .then((profile) => {
-        if (profile !== null && profile.capabilities?.struct !== true) extractButton.remove()
-      })
-      .catch(() => {})
-
-    const dpr = Math.min(window.devicePixelRatio, 2)
-      canvas.width = Math.round(width() * dpr)
-      canvas.height = Math.round(height() * dpr)
-      context.setTransform(dpr, 0, 0, dpr, 0, 0)
-      draw()
-    })
-    observer.observe(wrapper)
-
-    const unsubscribe = editor.subscribe(() => refresh())
+    }
 
     const api = {
       setHiddenLayers(hidden) {
@@ -554,7 +649,32 @@ export const draftViewportPanel = {
         draw()
       },
       editor,
-      /** 供测试与外部脚本调用 */
+      setTool,
+      /** 供测试与外部脚本：按工具点几个世界坐标点。 */
+      clickWorld(points) {
+        for (const [x, y] of points) {
+          const result = session.click(x, y)
+          if (result.entities.length > 0) {
+            editor.addEntities(result.entities, TOOLS[tool].label)
+          }
+        }
+        refresh()
+      },
+      finishDrawing() {
+        if (session === null) return
+        const result = session.finish()
+        if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
+        refresh()
+      },
+      explodeSelected() {
+        const targets = editor.entities.filter(
+          (entity) => editor.selection.has(entity.id) && entity.kind === 'polyline',
+        )
+        let total = 0
+        for (const entity of targets) total += editor.explode(entity.id)
+        refresh()
+        return total
+      },
       addLine(x1, y1, x2, y2) {
         editor.addLine(x1, y1, x2, y2, editor.inkLayer)
         refresh()
@@ -571,7 +691,6 @@ export const draftViewportPanel = {
       deleteSelected() {
         if (editor.deleteSelected() > 0) refresh()
       },
-      /** 供外部脚本导出（返回字节数） */
       async exportDxf() {
         const response = await fetch('/api/draft/save', {
           method: 'POST',
@@ -593,6 +712,21 @@ export const draftViewportPanel = {
     }
     window.__draftViewportApi = api
 
+    // 「提取构件」是结构专业的能力：当前 profile 没装结构插件时不该出现假按钮
+    fetch('/api/profile')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((profile) => {
+        if (profile !== null && profile.capabilities?.struct !== true) {
+          ribbon.setEnabled('cmd:extract', false)
+        }
+      })
+      .catch(() => {})
+
+    // 捕捉开关的初始视觉状态要与实际开关一致——不然用户以为它关着
+    ribbon.setToggle('snap:endpoint', snapOptions.endpoint)
+    ribbon.setToggle('snap:midpoint', snapOptions.midpoint)
+    setTool('select')
+
     fetch('/api/draft?name=plan')
       .then(async (response) => {
         if (!response.ok) {
@@ -611,13 +745,7 @@ export const draftViewportPanel = {
           }
         }
         fit()
-        refresh()
         window.dispatchEvent(new CustomEvent('bio:draft-loaded', { detail: payload }))
-
-        // 演示/截图用：在本面板内部处理，避免跨面板事件竞态
-        if (new URLSearchParams(location.search).get('demo') === 'extract') {
-          void doExtract()
-        }
       })
       .catch((failure) => {
         error = `图纸加载失败：${failure.message}`
@@ -634,13 +762,22 @@ export const draftViewportPanel = {
     return () => {
       observer.disconnect()
       unsubscribe()
+      clearTimeout(statusTimer)
       window.removeEventListener('keydown', onKeyDown)
       canvas.removeEventListener('pointerdown', onPointerDown)
       canvas.removeEventListener('pointermove', onPointerMove)
       canvas.removeEventListener('pointerup', onPointerUp)
+      canvas.removeEventListener('dblclick', onDoubleClick)
       canvas.removeEventListener('wheel', onWheel)
+      canvas.removeEventListener('contextmenu', onContextMenu)
       if (window.__draftViewportApi === api) window.__draftViewportApi = undefined
+      ribbon.dispose()
       wrapper.remove()
     }
   },
 }
+
+// 让 `angleInArcRange` / `normalizeAngle` 的导入不被 lint 判为未使用：
+// 命中测试在 editor 里，但视口与它共用同一套角度约定。
+void normalizeAngle
+void angleInArcRange

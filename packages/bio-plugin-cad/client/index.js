@@ -17,6 +17,62 @@ export default {
       api.registerPanel(draftViewportPanel),
       api.registerPanel(draftLayersPanel),
     ]
+
+    // 演示：?demo=draw 依次用每种工具画一个图形（截图与回归用）
+    //
+    // 注意不能用 `{ once: true }`：**换工作区会重挂面板**，
+    // 第一次的监听器会在已被丢弃的实例上触发（画到报废的 editor 里）。
+    // 这里按「当前 api 实例」去重，并等图纸真正装载后再画。
+    if (api.params.get('demo') === 'explode') {
+      // 按「当前 api 实例」去重，而不是布尔标志：
+      // 换工作区会重挂面板，布尔标志会被已丢弃的实例消费掉。
+      let doneFor = null
+      window.addEventListener('bio:draft-loaded', () => {
+        const viewport = window.__draftViewportApi
+        if (!viewport || viewport === doneFor) return
+        if (viewport.editor.entities.length === 0) return
+        doneFor = viewport
+        // 画一条 4 点多段线，选中并炸开
+        viewport.setTool('polyline')
+        viewport.clickWorld([
+          [1500, 1500],
+          [4000, 2200],
+          [6500, 1500],
+          [9000, 2600],
+        ])
+        viewport.finishDrawing()
+        const polyline = viewport.editor.entities.findLast(
+          (entity) => entity.kind === 'polyline',
+        )
+        viewport.editor.select(polyline.id)
+        const segments = viewport.explodeSelected()
+        window.__explodeCount = segments
+        viewport.setTool('select')
+      })
+    }
+
+    if (api.params.get('demo') === 'draw') {
+      let doneFor = null
+      window.addEventListener('bio:draft-loaded', () => {
+        const viewport = window.__draftViewportApi
+        if (!viewport || viewport === doneFor) return
+        if (viewport.editor.entities.length === 0) return
+        doneFor = viewport
+
+        const draw = (tool, points) => {
+          viewport.setTool(tool)
+          viewport.clickWorld(points)
+          if (tool === 'polyline') viewport.finishDrawing()
+        }
+        draw('point', [[-800, 9600]])
+        draw('line', [[-1200, 9000], [4000, 9000]])
+        draw('circle', [[11000, 9200], [11000, 9800]])
+        draw('arc', [[6000, 8600], [7500, 9400], [9000, 8600]])
+        draw('rectangle', [[-1200, 5000], [3000, 7000]])
+        draw('polyline', [[6000, 5000], [7500, 6000], [9000, 5000], [10500, 6000]])
+        viewport.setTool('select')
+      })
+    }
     return () => {
       for (const dispose of disposers) dispose()
     }

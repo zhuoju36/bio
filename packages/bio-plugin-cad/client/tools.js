@@ -1,0 +1,197 @@
+/**
+ * 绘制工具的状态机。
+ *
+ * 全是纯逻辑（不碰 DOM），因此每个工具的点序、预览、结束条件都能单元测试。
+ * 视口只负责"把点击喂进来、把结果画出去"。
+ *
+ * 工具与 AutoCAD 的点序一致：
+ *
+ * | 工具 | 点序 |
+ * |---|---|
+ * | 点 | 1 点 |
+ * | 线段 | 起点 → 终点 |
+ * | 圆 | 圆心 → 半径点 |
+ * | 圆弧 | 起点 → 弧上一点 → 终点（三点弧） |
+ * | 矩形 | 对角两点 |
+ * | 多段线 | 连续点，回车/双击结束 |
+ */
+import { arcFromThreePoints, distance, rectangleCorners } from './geometry.js'
+
+/** 工具定义。 */
+export const TOOLS = {
+  select: { id: 'select', label: '选择', hint: '点击选择图元' },
+  point: { id: 'point', label: '点', hint: '指定点位置' },
+  line: { id: 'line', label: '线段', hint: '指定起点与终点' },
+  circle: { id: 'circle', label: '圆', hint: '指定圆心与半径' },
+  arc: { id: 'arc', label: '圆弧', hint: '起点 → 弧上一点 → 终点' },
+  rectangle: { id: 'rectangle', label: '矩形', hint: '指定对角两点' },
+  polyline: { id: 'polyline', label: '多段线', hint: '连续点击，回车结束' },
+}
+
+/** @returns 该工具需要几个点；多段线返回 Infinity。 */
+export function requiredPoints(toolId) {
+  switch (toolId) {
+    case 'point':
+      return 1
+    case 'line':
+    case 'circle':
+    case 'rectangle':
+      return 2
+    case 'arc':
+      return 3
+    case 'polyline':
+      return Infinity
+    default:
+      return 0
+  }
+}
+
+/** 由已收集的点构造图元。 */
+function buildEntities(toolId, points) {
+  if (toolId === 'point') {
+    return [{ kind: 'point', points: [points[0][0], points[0][1]] }]
+  }
+  if (toolId === 'line') {
+    const [[x1, y1], [x2, y2]] = points
+    return [{ kind: 'line', points: [x1, y1, x2, y2] }]
+  }
+  if (toolId === 'circle') {
+    const [[cx, cy], [px, py]] = points
+    const r = distance(cx, cy, px, py)
+    return r < 1e-9 ? [] : [{ kind: 'circle', points: [cx, cy, r] }]
+  }
+  if (toolId === 'arc') {
+    // 点序：起点 → 弧上一点 → 终点
+    const [[sx, sy], [tx, ty], [ex, ey]] = points
+    const arc = arcFromThreePoints(sx, sy, ex, ey, tx, ty)
+    if (arc === null) return []
+    return [{ kind: 'arc', points: [arc.cx, arc.cy, arc.r, arc.startAngle, arc.endAngle] }]
+  }
+  if (toolId === 'rectangle') {
+    const [[x1, y1], [x2, y2]] = points
+    if (Math.abs(x2 - x1) < 1e-9 || Math.abs(y2 - y1) < 1e-9) return []
+    const corners = rectangleCorners(x1, y1, x2, y2)
+    // 矩形落成四条线段：与"炸开"的语义一致，也不引入新的图元类型
+    return corners.map((corner, index) => {
+      const next = corners[(index + 1) % 4]
+      return { kind: 'line', points: [corner[0], corner[1], next[0], next[1]] }
+    })
+  }
+  if (toolId === 'polyline') {
+    if (points.length < 2) return []
+    return [{ kind: 'polyline', points: points.flat() }]
+  }
+  return []
+}
+
+/**
+ * 创建一个绘制会话。
+ *
+ * @param toolId 工具 id
+ * @param layer 新图元所属图层
+ */
+export function createToolSession(toolId, layer) {
+  /** 已收集的点。 */
+  let points = []
+
+  return {
+    toolId,
+    layer,
+
+    get pending() {
+      return points.map((point) => [...point])
+    },
+
+    /** 是否已开始（有了第一个点）。 */
+    get started() {
+      return points.length > 0
+    },
+
+    /**
+     * 喂一个点（已做过捕捉解析）。
+     *
+     * @returns `{ done, entities, discardedReason? }`
+     */
+    click(x, y) {
+      points.push([x, y])
+
+      if (toolId === 'polyline') {
+        return { done: false, entities: [] }
+      }
+
+      const need = requiredPoints(toolId)
+      if (points.length < need) return { done: false, entities: [] }
+
+      const entities = buildEntities(toolId, points)
+      const discarded = entities.length === 0
+      points = []
+      return {
+        done: true,
+        entities: entities.map((entity) => ({ ...entity, layer })),
+        ...(discarded ? { discardedReason: '这些点构不成有效图形' } : {}),
+      }
+    },
+
+    /** 结束当前绘制（多段线用）。 */
+    finish() {
+      if (toolId !== 'polyline') return { done: true, entities: [] }
+      const entities = buildEntities(toolId, points)
+      const count = points.length
+      points = []
+      return {
+        done: true,
+        entities: entities.map((entity) => ({ ...entity, layer })),
+        ...(count < 2 ? { discardedReason: '多段线至少要两个点' } : {}),
+      }
+    },
+
+    /** 取消当前绘制，回到"未开始"。 */
+    cancel() {
+      points = []
+    },
+
+    /**
+     * 预览：把"已有点 + 光标位置"渲染成临时图形。
+     *
+     * @returns `{ kind, points }[]`，与图元同构，便于复用绘制代码
+     */
+    preview(cursorX, cursorY) {
+      if (points.length === 0) return []
+      const withCursor = [...points, [cursorX, cursorY]]
+
+      if (toolId === 'polyline' || toolId === 'line') {
+        return [{ kind: 'polyline', points: withCursor.flat() }]
+      }
+      if (toolId === 'point') {
+        return [{ kind: 'polyline', points: withCursor.flat() }]
+      }
+      if (toolId === 'circle') {
+        const [[cx, cy], [px, py]] = withCursor
+        const r = distance(cx, cy, px, py)
+        return r < 1e-9 ? [] : [{ kind: 'circle', points: [cx, cy, r] }]
+      }
+      if (toolId === 'rectangle') {
+        const [[x1, y1], [x2, y2]] = withCursor
+        const corners = rectangleCorners(x1, y1, x2, y2)
+        const preview = []
+        for (let index = 0; index < 4; index++) {
+          const from = corners[index]
+          const to = corners[(index + 1) % 4]
+          preview.push({ kind: 'polyline', points: [from[0], from[1], to[0], to[1]] })
+        }
+        return preview
+      }
+      if (toolId === 'arc') {
+        if (withCursor.length < 3) {
+          return [{ kind: 'polyline', points: withCursor.flat() }]
+        }
+        const [[sx, sy], [tx, ty], [ex, ey]] = withCursor
+        const arc = arcFromThreePoints(sx, sy, ex, ey, tx, ty)
+        return arc === null
+          ? []
+          : [{ kind: 'arc', points: [arc.cx, arc.cy, arc.r, arc.startAngle, arc.endAngle] }]
+      }
+      return []
+    },
+  }
+}

@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { TOOLS, createToolSession, requiredPoints } from '../client/tools.js'
+
+test('工具：点数要求与定义一致', () => {
+  assert.equal(requiredPoints('point'), 1)
+  assert.equal(requiredPoints('line'), 2)
+  assert.equal(requiredPoints('circle'), 2)
+  assert.equal(requiredPoints('arc'), 3)
+  assert.equal(requiredPoints('rectangle'), 2)
+  assert.equal(requiredPoints('polyline'), Infinity)
+  assert.equal(requiredPoints('select'), 0)
+  for (const id of ['point', 'line', 'circle', 'arc', 'rectangle', 'polyline']) {
+    assert.ok(TOOLS[id].label.length > 0, `${id} 应有中文标签`)
+  }
+})
+
+test('工具·点：一次点击生成点图元', () => {
+  const session = createToolSession('point', '梁')
+  const result = session.click(3, 4)
+  assert.equal(result.done, true)
+  assert.deepEqual(result.entities, [{ kind: 'point', layer: '梁', points: [3, 4] }])
+})
+
+test('工具·线段：两点生成线段，图层来自会话', () => {
+  const session = createToolSession('line', '标注')
+  assert.equal(session.click(0, 0).done, false)
+  const result = session.click(10, 5)
+  assert.deepEqual(result.entities, [{ kind: 'line', layer: '标注', points: [0, 0, 10, 5] }])
+  assert.equal(session.started, false, '完成后应重置')
+})
+
+test('工具·圆：圆心 + 半径点算半径', () => {
+  const session = createToolSession('circle', '柱')
+  session.click(10, 10)
+  const result = session.click(13, 14)
+  assert.equal(result.entities.length, 1)
+  const [cx, cy, r] = result.entities[0].points
+  assert.equal(cx, 10)
+  assert.equal(cy, 10)
+  assert.ok(Math.abs(r - 5) < 1e-9)
+})
+
+test('工具·圆：半径为零不生成图元并说明原因', () => {
+  const session = createToolSession('circle', '柱')
+  session.click(1, 1)
+  const result = session.click(1, 1)
+  assert.equal(result.entities.length, 0)
+  assert.match(result.discardedReason, /构不成有效图形/)
+})
+
+test('工具·圆弧：三点弧（起点 → 弧上点 → 终点）', () => {
+  const session = createToolSession('arc', '梁')
+  session.click(-1, 0)
+  session.click(0, 1) // 弧上一点
+  const result = session.click(1, 0) // 终点
+  assert.equal(result.entities.length, 1)
+  const [cx, cy, r] = result.entities[0].points
+  assert.ok(Math.abs(cx) < 1e-9)
+  assert.ok(Math.abs(cy) < 1e-9)
+  assert.ok(Math.abs(r - 1) < 1e-9)
+})
+
+test('工具·圆弧：三点共线不生成图元', () => {
+  const session = createToolSession('arc', '梁')
+  session.click(0, 0)
+  session.click(1, 1)
+  const result = session.click(2, 2)
+  assert.equal(result.entities.length, 0)
+  assert.ok(result.discardedReason)
+})
+
+test('工具·矩形：对角两点落成四条闭合线段', () => {
+  const session = createToolSession('rectangle', '梁')
+  session.click(0, 0)
+  const result = session.click(10, 4)
+  assert.equal(result.entities.length, 4)
+  assert.ok(result.entities.every((entity) => entity.kind === 'line'))
+
+  // 首尾相接，构成闭合回路
+  const segments = result.entities.map((entity) => entity.points)
+  for (let i = 0; i < 4; i++) {
+    const next = segments[(i + 1) % 4]
+    assert.equal(segments[i][2], next[0], `第 ${i} 段终点应接下一段起点`)
+    assert.equal(segments[i][3], next[1])
+  }
+})
+
+test('工具·矩形：退化成线或点时不生成图元', () => {
+  const session = createToolSession('rectangle', '梁')
+  session.click(0, 0)
+  const result = session.click(0, 5)
+  assert.equal(result.entities.length, 0)
+})
+
+test('工具·多段线：连续点击不结束，finish 才出图元', () => {
+  const session = createToolSession('polyline', '梁')
+  assert.equal(session.click(0, 0).done, false)
+  assert.equal(session.click(5, 0).done, false)
+  assert.equal(session.click(5, 5).done, false)
+
+  const result = session.finish()
+  assert.equal(result.entities.length, 1)
+  assert.equal(result.entities[0].kind, 'polyline')
+  assert.deepEqual(result.entities[0].points, [0, 0, 5, 0, 5, 5])
+})
+
+test('工具·多段线：只有一个点时 finish 不生成图元', () => {
+  const session = createToolSession('polyline', '梁')
+  session.click(1, 1)
+  const result = session.finish()
+  assert.equal(result.entities.length, 0)
+  assert.match(result.discardedReason, /至少要两个点/)
+})
+
+test('工具：cancel 清空已收集的点', () => {
+  const session = createToolSession('line', '梁')
+  session.click(1, 1)
+  assert.equal(session.started, true)
+  session.cancel()
+  assert.equal(session.started, false)
+})
+
+test('工具：预览随已有点与光标变化', () => {
+  const line = createToolSession('line', '梁')
+  assert.deepEqual(line.preview(1, 1), [], '未开始时无预览')
+  line.click(0, 0)
+  assert.deepEqual(line.preview(10, 0), [{ kind: 'polyline', points: [0, 0, 10, 0] }])
+
+  const circle = createToolSession('circle', '柱')
+  circle.click(0, 0)
+  const preview = circle.preview(3, 4)
+  assert.equal(preview.length, 1)
+  assert.ok(Math.abs(preview[0].points[2] - 5) < 1e-9)
+
+  const rectangle = createToolSession('rectangle', '梁')
+  rectangle.click(0, 0)
+  assert.equal(rectangle.preview(10, 4).length, 4, '矩形预览四段')
+})
