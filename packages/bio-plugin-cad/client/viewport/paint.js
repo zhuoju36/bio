@@ -20,6 +20,45 @@ const SNAP_COLOR = '#7dffa8'
 /** 修剪时"将被剪掉的图元"的高亮色 */
 const TRIM_COLOR = '#ff8f5a'
 
+/** 选择模式下的悬停预览色（与修剪的橙色区分开）。 */
+const SELECT_PREVIEW_COLOR = '#7fb2ff'
+const GRID_COLOR = 'rgba(130, 150, 170, 0.16)'
+
+/** 选一个"整"间距，让栅格在屏幕上大约 50–80 像素一格。 */
+function gridStep(scale) {
+  const target = 60 / scale
+  const power = Math.pow(10, Math.floor(Math.log10(target)))
+  for (const factor of [1, 2, 5]) {
+    if (power * factor >= target) return power * factor
+  }
+  return power * 10
+}
+
+function drawGrid(context, toScreen, width, height, scale) {
+  const step = gridStep(scale)
+  const [originX, originY] = toScreen(0, 0)
+  const worldLeft = (0 - originX) / scale
+  const worldRight = (width - originX) / scale
+  const worldTop = originY / scale
+  const worldBottom = (originY - height) / scale
+
+  context.strokeStyle = GRID_COLOR
+  context.lineWidth = 1
+  context.setLineDash([])
+  context.beginPath()
+  for (let x = Math.ceil(worldLeft / step) * step; x <= worldRight; x += step) {
+    const [screenX] = toScreen(x, 0)
+    context.moveTo(screenX, 0)
+    context.lineTo(screenX, height)
+  }
+  for (let y = Math.ceil(worldBottom / step) * step; y <= worldTop; y += step) {
+    const [, screenY] = toScreen(0, y)
+    context.moveTo(0, screenY)
+    context.lineTo(width, screenY)
+  }
+  context.stroke()
+}
+
 function colorOf(layer) {
   return LAYER_COLORS[layer] ?? '#8e9aa8'
 }
@@ -117,8 +156,8 @@ export function drawSnapMarker(context, toScreen, snap) {
 export function drawScene(deps) {
   const {
     context, width, height, scale, error, drawing, editor, session, hover, lastSnap,
-    pendingTarget, selectionBox, drag, tool, snapOptions, toScreen, hud, status,
-    statusOverride,
+    pendingTarget, selectionBox, drag, tool, snapOptions, snapEnabled, gridEnabled,
+    toScreen, hud, status, statusOverride,
   } = deps
 
   const w = width()
@@ -141,6 +180,7 @@ export function drawScene(deps) {
   }
 
   const visible = editor.visibleEntities()
+  if (gridEnabled) drawGrid(context, toScreen, w, h, scale)
   // 指针型工具：光标下的图元高亮；圆角/倒角还要把已选的第一条线标出来
   const pointerTool =
     tool === 'trim' ||
@@ -161,7 +201,9 @@ export function drawScene(deps) {
       entity.id === pendingTarget
         ? SELECTED_COLOR
         : entity.id === pointerTarget
-          ? TRIM_COLOR
+          ? tool === 'select'
+            ? SELECT_PREVIEW_COLOR
+            : TRIM_COLOR
           : selected
             ? SELECTED_COLOR
             : colorOf(entity.layer)
@@ -201,14 +243,15 @@ export function drawScene(deps) {
     (tool === 'select' ? '' : ` · ${TOOLS[tool]?.hint ?? ''}`)
 
   const toolLabel = TOOLS[tool]?.label ?? tool
-  const snapLabel =
-    [
-      snapOptions.endpoint ? '端点' : null,
-      snapOptions.midpoint ? '中点' : null,
-      snapOptions.intersection ? '交点' : null,
-    ]
-      .filter(Boolean)
-      .join('+') || '关'
+  const snapLabel = !snapEnabled
+    ? '关（F3）'
+    : [
+        snapOptions.endpoint ? '端点' : null,
+        snapOptions.midpoint ? '中点' : null,
+        snapOptions.intersection ? '交点' : null,
+      ]
+        .filter(Boolean)
+        .join('+') || '关'
   status.textContent =
     statusOverride ??
     `工具 ${toolLabel} · 捕捉 ${snapLabel}` +

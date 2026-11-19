@@ -422,3 +422,12 @@ test('批量替换：新图元继承来源图元的图层，即使段落没带�
   assert.ok(created)
   assert.equal(created.layer, '梁')
 })
+
+test('选择：removeSelection 从选择集移除并触发重绘', () => {
+  const editor = makeEditor()
+  const [first, second] = editor.entities
+  editor.setSelection([first.id, second.id])
+  assert.equal(editor.removeSelection([first.id]), 1)
+  assert.deepEqual([...editor.selection], [second.id])
+  assert.equal(editor.removeSelection([first.id]), 0, '重复移除是空操作')
+})

@@ -134,6 +134,21 @@ test('视口：挂载、绘制、工具与撤销整条链路不抛错', async ()
     assert.ok(polar.length > 0, '环形阵列应生成副本')
     api.undo()
 
+    // AutoCAD 习惯：空格/Enter 重复由键盘驱动；这里用 API 验证开关与全选
+    assert.equal(api.state().snapEnabled, true)
+    api.runCommand('cmd:osnap')
+    assert.equal(api.state().snapEnabled, false, 'F3 关闭捕捉')
+    api.runCommand('cmd:osnap')
+    assert.equal(api.state().snapEnabled, true)
+    api.runCommand('cmd:ortho')
+    assert.equal(api.state().orthoEnabled, true, 'F8 打开正交')
+    api.runCommand('cmd:ortho')
+    api.runCommand('cmd:grid')
+    assert.equal(api.state().gridEnabled, true, 'F7 打开栅格')
+
+    const selectedAll = api.selectAll()
+    assert.ok(selectedAll >= 1, 'Ctrl+A 全选')
+
     // 框选与撤销
     const selection = api.selectByWorldRect(0, 0, 100, 100)
     assert.equal(selection.mode, 'window')

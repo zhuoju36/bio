@@ -73,6 +73,16 @@ export const draftViewportPanel = {
     const view = { scale: 1, offsetX: 0, offsetY: 0 }
     const hover = { x: 0, y: 0 }
     const snapOptions = { ...DEFAULT_SNAP_OPTIONS }
+    /** 对象捕捉总开关（AutoCAD F3）。 */
+    let snapEnabled = true
+    /** 正交模式（AutoCAD F8）：从上一个点起只走水平/垂直。 */
+    let orthoEnabled = false
+    /** 栅格显示（AutoCAD F7）。 */
+    let gridEnabled = false
+    /** 上一个命令：空闲时 Enter / 空格重复（AutoCAD 习惯）。 */
+    let lastCommand = null
+    /** 中键双击（AutoCAD 的"缩放到全图"）。 */
+    let lastMiddleDown = 0
     let tool = 'select'
     let session = null
     /** 圆角/倒角需要先点一条、再点另一条；这里放第一条的 id。 */
@@ -137,11 +147,13 @@ export const draftViewportPanel = {
       if (entry === undefined) return
 
       if (entry.kind === 'toggle') {
-        snapOptions[entry.option] = !snapOptions[entry.option]
-        ribbon.setToggle(command, snapOptions[entry.option])
+        const active = !entry.get(commandContext())
+        entry.set(commandContext(), active)
+        ribbon.setToggle(command, active)
         refresh()
         return
       }
+      lastCommand = command
       if (command.startsWith('tool:')) {
         setTool(command.slice('tool:'.length))
         return
@@ -249,6 +261,25 @@ export const draftViewportPanel = {
       editor,
       params,
       pending,
+      snapOptions,
+      get snapEnabled() {
+        return snapEnabled
+      },
+      set snapEnabled(value) {
+        snapEnabled = value
+      },
+      get orthoEnabled() {
+        return orthoEnabled
+      },
+      set orthoEnabled(value) {
+        orthoEnabled = value
+      },
+      get gridEnabled() {
+        return gridEnabled
+      },
+      set gridEnabled(value) {
+        gridEnabled = value
+      },
       get scale() {
         return view.scale
       },
@@ -336,7 +367,7 @@ export const draftViewportPanel = {
       drawScene({
         context, width, height, scale: view.scale, error, drawing, editor, session,
         hover, lastSnap, pendingTarget: pending.id, selectionBox, drag, tool, snapOptions,
-        toScreen, hud, status, statusOverride,
+        snapEnabled, gridEnabled, toScreen, hud, status, statusOverride,
       })
 
     const refresh = () => {
@@ -359,13 +390,25 @@ export const draftViewportPanel = {
       const [worldX, worldY] = toWorld(screenX, screenY)
       // 捕捉容差按屏幕像素给，换算到世界坐标
       const tolerance = 10 / view.scale
-      const resolved = resolvePoint(editor.visibleEntities(), worldX, worldY, tolerance, snapOptions)
+      const options = snapEnabled
+        ? snapOptions
+        : { endpoint: false, midpoint: false, intersection: false }
+      const resolved = resolvePoint(editor.visibleEntities(), worldX, worldY, tolerance, options)
+      let x = resolved.x
+      let y = resolved.y
+      // 正交：从一个已有点出发时只走水平/垂直（捕捉命中时让捕捉优先）
+      if (orthoEnabled && resolved.snap === null && session !== null && session.started) {
+        const pendingPoints = session.pending
+        const [lastX, lastY] = pendingPoints[pendingPoints.length - 1]
+        if (Math.abs(x - lastX) >= Math.abs(y - lastY)) y = lastY
+        else x = lastX
+      }
       lastSnap = resolved.snap
       hover.x = screenX
       hover.y = screenY
-      hover.worldX = resolved.x
-      hover.worldY = resolved.y
-      return { screenX, screenY, worldX: resolved.x, worldY: resolved.y }
+      hover.worldX = x
+      hover.worldY = y
+      return { screenX, screenY, worldX: x, worldY: y }
     }
 
     const onPointerDown = (event) => {
@@ -378,6 +421,15 @@ export const draftViewportPanel = {
       // 中键平移（与 AutoCAD 一致：左键留给选择，中键留给平移）
       if (event.button === 1) {
         event.preventDefault()
+        // 中键双击 = 缩放到全图（AutoCAD 的默认行为）
+        const now = performance.now()
+        if (now - lastMiddleDown < 350) {
+          lastMiddleDown = 0
+          fit()
+          draw()
+          return
+        }
+        lastMiddleDown = now
         const point = localPoint(event)
         drag = {
           mode: 'pan',
@@ -408,7 +460,17 @@ export const draftViewportPanel = {
       const tolerance = 8 / view.scale
       const hitId = editor.hitTest(worldX, worldY, tolerance)
       if (hitId !== null) {
-        if (!editor.selection.has(hitId)) editor.select(hitId, event.shiftKey)
+        if (event.shiftKey) {
+          // Shift + 点：已选中就移出选择集；未选中则加进来
+          if (editor.selection.has(hitId)) {
+            editor.removeSelection([hitId])
+            refresh()
+            return
+          }
+          editor.select(hitId, true)
+        } else if (!editor.selection.has(hitId)) {
+          editor.select(hitId, false)
+        }
         drag = {
           mode: 'move',
           startX: screenX,
@@ -496,11 +558,16 @@ export const draftViewportPanel = {
         // 从左往右 = 窗口（全包），从右往左 = 交叉（碰到）
         const mode = selectionMode(box.startWorldX, box.endWorldX)
         const ids = selectInRect(editor.visibleEntities(), rect, mode)
-        if (box.additive) editor.addSelection(ids)
-        else editor.setSelection(ids)
-        flashStatus(
-          `${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${ids.length} 个图元`,
-        )
+        if (box.additive) {
+          // Shift + 框选：从选择集里移除（AutoCAD 习惯）
+          const removed = editor.removeSelection(ids)
+          flashStatus(`${mode === 'window' ? '窗口' : '交叉'}移除 · ${removed} 个图元`)
+        } else {
+          editor.setSelection(ids)
+          flashStatus(
+            `${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${ids.length} 个图元`,
+          )
+        }
         refresh()
         return
       }
@@ -517,10 +584,14 @@ export const draftViewportPanel = {
         }
         const first = preview[0]
         if (first) {
-          editor.moveSelected(
-            first.current[0] - first.saved.points[0],
-            first.current[1] - first.saved.points[1],
-          )
+          let dx = first.current[0] - first.saved.points[0]
+          let dy = first.current[1] - first.saved.points[1]
+          // 正交：拖动时只保留位移较大的那个方向（AutoCAD 行为）
+          if (orthoEnabled) {
+            if (Math.abs(dx) >= Math.abs(dy)) dy = 0
+            else dx = 0
+          }
+          editor.moveSelected(dx, dy)
         }
       }
       drag = null
@@ -554,18 +625,64 @@ export const draftViewportPanel = {
     // ── 键盘 ──────────────────────────────────────────────────
     const onKeyDown = (event) => {
       const tag = document.activeElement?.tagName
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
-
-      if (event.key === 'Escape') {
-        session?.cancel()
-        editor.clearSelection()
-        setTool('select')
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || event.target?.isContentEditable) {
         return
       }
-      if (event.key === 'Enter' && session !== null && session.started) {
+
+      // AutoCAD 的功能键：F3 捕捉、F7 栅格、F8 正交
+      if (event.key === 'F3') {
         event.preventDefault()
-        commit(session.finish())
+        handleCommand('cmd:osnap')
+        return
+      }
+      if (event.key === 'F7') {
+        event.preventDefault()
+        handleCommand('cmd:grid')
+        return
+      }
+      if (event.key === 'F8') {
+        event.preventDefault()
+        handleCommand('cmd:ortho')
+        return
+      }
+
+      if (event.key === 'Escape') {
+        // 第一次 Esc 取消当前命令，再按一次清空选择（AutoCAD 习惯）
+        if (tool !== 'select' || session !== null) {
+          session?.cancel()
+          pending.id = null
+          setTool('select')
+        } else {
+          editor.clearSelection()
+          refresh()
+        }
+        return
+      }
+
+      if (event.key === 'Enter' || event.key === ' ') {
+        if (session !== null && session.started) {
+          event.preventDefault()
+          commit(session.finish())
+          refresh()
+          return
+        }
+        // 空闲时 Enter / 空格重复上一个命令（AutoCAD 习惯）
+        if (lastCommand !== null) {
+          event.preventDefault()
+          handleCommand(lastCommand)
+        }
+        return
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+        event.preventDefault()
+        editor.setSelection(editor.visibleEntities().map((entity) => entity.id))
         refresh()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        void runImmediate('cmd:export')
         return
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
@@ -689,6 +806,27 @@ export const draftViewportPanel = {
         const scaled = editor.scaleSelected(cx, cy, factor)
         refresh()
         return scaled
+      },
+      /** 供测试与外部脚本：全选可见图元（Ctrl+A 的等价物）。 */
+      selectAll() {
+        editor.setSelection(editor.visibleEntities().map((entity) => entity.id))
+        refresh()
+        return editor.selection.size
+      },
+      /** 供测试与外部脚本：执行一个注册表命令（含开关）。 */
+      runCommand(commandId) {
+        handleCommand(commandId)
+        return COMMANDS[commandId] === undefined ? null : { commandId }
+      },
+      /** 供测试与外部脚本：当前交互状态快照。 */
+      state() {
+        return {
+          tool,
+          snapEnabled,
+          orthoEnabled,
+          gridEnabled,
+          selected: editor.selection.size,
+        }
       },
       /** 供测试与外部脚本：环形阵列选中图元（绕 (cx, cy)）。 */
       arrayPolarSelection(count, angle, cx, cy) {

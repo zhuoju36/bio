@@ -87,13 +87,27 @@ export const COMMANDS = {
   },
 
   // ── 捕捉开关 ───────────────────────────────────────────────
+  'cmd:osnap': {
+    label: '对象捕捉',
+    hint: 'F3：打开/关闭全部捕捉',
+    icon: 'osnap',
+    group: 'snap',
+    kind: 'toggle',
+    get: (ctx) => ctx.snapEnabled,
+    set: (ctx, value) => {
+      ctx.snapEnabled = value
+    },
+  },
   'snap:endpoint': {
     label: '端点',
     hint: '捕捉线段端点、顶点',
     icon: 'snapEndpoint',
     group: 'snap',
     kind: 'toggle',
-    option: 'endpoint',
+    get: (ctx) => ctx.snapOptions.endpoint,
+    set: (ctx, value) => {
+      ctx.snapOptions.endpoint = value
+    },
   },
   'snap:midpoint': {
     label: '中点',
@@ -101,7 +115,10 @@ export const COMMANDS = {
     icon: 'snapMidpoint',
     group: 'snap',
     kind: 'toggle',
-    option: 'midpoint',
+    get: (ctx) => ctx.snapOptions.midpoint,
+    set: (ctx, value) => {
+      ctx.snapOptions.midpoint = value
+    },
   },
   'snap:intersection': {
     label: '交点',
@@ -109,7 +126,21 @@ export const COMMANDS = {
     icon: 'snapIntersection',
     group: 'snap',
     kind: 'toggle',
-    option: 'intersection',
+    get: (ctx) => ctx.snapOptions.intersection,
+    set: (ctx, value) => {
+      ctx.snapOptions.intersection = value
+    },
+  },
+  'cmd:ortho': {
+    label: '正交',
+    hint: 'F8：从上一个点起只走水平/垂直',
+    icon: 'ortho',
+    group: 'snap',
+    kind: 'toggle',
+    get: (ctx) => ctx.orthoEnabled,
+    set: (ctx, value) => {
+      ctx.orthoEnabled = value
+    },
   },
 
   // ── 编辑 ───────────────────────────────────────────────────
@@ -474,6 +505,17 @@ export const COMMANDS = {
   },
 
   // ── 视图 / 文件 ────────────────────────────────────────────
+  'cmd:grid': {
+    label: '栅格',
+    hint: 'F7：显示/隐藏栅格',
+    icon: 'grid',
+    group: 'view',
+    kind: 'toggle',
+    get: (ctx) => ctx.gridEnabled,
+    set: (ctx, value) => {
+      ctx.gridEnabled = value
+    },
+  },
   'cmd:fit': {
     label: '适应窗口',
     hint: '缩放到全图',

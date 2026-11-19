@@ -42,6 +42,14 @@ test('注册表：执行型条目都有 run，非执行型没有', () => {
   }
 })
 
+test('注册表：开关型条目都有 get/set', () => {
+  for (const [id, entry] of Object.entries(COMMANDS)) {
+    if (entry.kind !== 'toggle') continue
+    assert.equal(typeof entry.get, 'function', `${id} 缺少 get`)
+    assert.equal(typeof entry.set, 'function', `${id} 缺少 set`)
+  }
+})
+
 test('注册表：捕获/选择/会话型工具在 TOOLS 里都有定义', () => {
   for (const id of Object.keys(COMMANDS)) {
     if (!id.startsWith('tool:')) continue

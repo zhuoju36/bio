@@ -84,6 +84,13 @@ export const ICONS = {
   /** 定距等分：尺子刻度 */
   measure: svg('<rect x="3" y="9" width="18" height="6" rx="0.5"/>' +
     '<path d="M7 9v3M11 9v3M15 9v3M19 9v3"/>'),
+  /** 对象捕捉总开关：靶心 + 方点 */
+  osnap: svg('<circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>' +
+    '<path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'),
+  /** 正交：直角 */
+  ortho: svg('<path d="M5 19V6h13"/><path d="M5 13h7v6" stroke-dasharray="2 3"/>'),
+  /** 栅格：点阵 */
+  grid: svg('<path d="M4 9h16M4 15h16M9 4v16M15 4v16"/>'),
   /** 环形阵列：圆心周围一圈副本 */
   arrayPolar: svg('<circle cx="12" cy="12" r="2"/>' +
     '<circle cx="12" cy="4" r="1.6" fill="currentColor" stroke="none"/>' +

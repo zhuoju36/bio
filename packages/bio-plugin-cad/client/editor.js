@@ -445,6 +445,19 @@ export class DraftEditor {
   }
 
   /** 把给定 id 并入选择集（Shift 框选）。 */
+  /** 从选择集中移除（AutoCAD 的 Shift + 选择）。 */
+  removeSelection(ids) {
+    const next = new Set(this.selection)
+    let removed = 0
+    for (const id of ids) {
+      if (next.delete(id)) removed += 1
+    }
+    if (removed === 0) return 0
+    this.selection = next
+    this.#changed()
+    return removed
+  }
+
   addSelection(ids) {
     if (ids.length === 0) return
     for (const id of ids) this.selection.add(id)
