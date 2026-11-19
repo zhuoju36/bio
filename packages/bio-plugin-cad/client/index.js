@@ -23,6 +23,34 @@ export default {
     // 注意不能用 `{ once: true }`：**换工作区会重挂面板**，
     // 第一次的监听器会在已被丢弃的实例上触发（画到报废的 editor 里）。
     // 这里按「当前 api 实例」去重，并等图纸真正装载后再画。
+    // ?demo=window / ?demo=crossing：演示 AutoCAD 两种框选语义
+    const boxDemo = api.params.get('demo')
+    if (boxDemo === 'window' || boxDemo === 'crossing') {
+      let doneFor = null
+      window.addEventListener('bio:draft-loaded', () => {
+        const viewport = window.__draftViewportApi
+        if (!viewport || viewport === doneFor) return
+        if (viewport.editor.entities.length === 0) return
+        doneFor = viewport
+
+        // 同一块区域：
+        //  - 窗口（左→右）只选完全落在框内的
+        //  - 交叉（右→左）还会选到穿过的
+        // 框住的区域横跨 B 轴与 C 轴之间的梁与柱
+        const left = 1000
+        const right = 5200
+        const bottom = 3000
+        const top = 6200
+        const result =
+          boxDemo === 'window'
+            ? viewport.selectByWorldRect(left, bottom, right, top)
+            : viewport.selectByWorldRect(right, bottom, left, top)
+        viewport.setStatus?.(
+          `${result.mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${result.count} 个图元`,
+        )
+      })
+    }
+
     if (api.params.get('demo') === 'explode') {
       // 按「当前 api 实例」去重，而不是布尔标志：
       // 换工作区会重挂面板，布尔标志会被已丢弃的实例消费掉。

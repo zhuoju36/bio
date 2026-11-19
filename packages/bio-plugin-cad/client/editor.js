@@ -135,6 +135,23 @@ export class DraftEditor {
     this.#changed()
   }
 
+  /** 用给定的 id 替换选择集（框选用）。 */
+  setSelection(ids) {
+    const next = new Set(ids)
+    if (next.size === this.selection.size && [...next].every((id) => this.selection.has(id))) {
+      return
+    }
+    this.selection = next
+    this.#changed()
+  }
+
+  /** 把给定 id 并入选择集（Shift 框选）。 */
+  addSelection(ids) {
+    if (ids.length === 0) return
+    for (const id of ids) this.selection.add(id)
+    this.#changed()
+  }
+
   clearSelection() {
     if (this.selection.size === 0) return
     this.selection.clear()

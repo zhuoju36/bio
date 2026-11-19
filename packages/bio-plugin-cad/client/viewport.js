@@ -11,6 +11,7 @@
 import { DraftEditor } from './editor.js'
 import { arcPolyline, angleInArcRange, normalizeAngle } from './geometry.js'
 import { createRibbon, RIBBON_STYLES } from './ribbon.js'
+import { rectFromPoints, selectInRect, selectionMode } from './selection.js'
 import { DEFAULT_SNAP_OPTIONS, resolvePoint } from './snap.js'
 import { TOOLS, createToolSession } from './tools.js'
 
@@ -40,42 +41,42 @@ const RIBBON_TABS = [
         id: 'draw',
         label: '绘制',
         buttons: [
-          { id: 'tool:point', label: '点', hint: '指定点位置' },
-          { id: 'tool:line', label: '线段', hint: '指定起点与终点' },
-          { id: 'tool:circle', label: '圆', hint: '指定圆心与半径' },
-          { id: 'tool:arc', label: '圆弧', hint: '起点 → 弧上一点 → 终点' },
-          { id: 'tool:rectangle', label: '矩形', hint: '指定对角两点' },
-          { id: 'tool:polyline', label: '多段线', hint: '连续点击，回车结束' },
+          { id: 'tool:point', label: '点', icon: 'point', hint: '指定点位置' },
+          { id: 'tool:line', label: '线段', icon: 'line', hint: '指定起点与终点' },
+          { id: 'tool:circle', label: '圆', icon: 'circle', hint: '指定圆心与半径' },
+          { id: 'tool:arc', label: '圆弧', icon: 'arc', hint: '起点 → 弧上一点 → 终点' },
+          { id: 'tool:rectangle', label: '矩形', icon: 'rectangle', hint: '指定对角两点' },
+          { id: 'tool:polyline', label: '多段线', icon: 'polyline', hint: '连续点击，回车结束' },
         ],
       },
       {
         id: 'snap',
         label: '捕捉',
         buttons: [
-          { id: 'snap:endpoint', label: '端点', hint: '捕捉线段端点、顶点', toggle: true },
-          { id: 'snap:midpoint', label: '中点', hint: '捕捉线段与多段线中点', toggle: true },
+          { id: 'snap:endpoint', label: '端点', icon: 'snapEndpoint', hint: '捕捉线段端点、顶点', toggle: true },
+          { id: 'snap:midpoint', label: '中点', icon: 'snapMidpoint', hint: '捕捉线段与多段线中点', toggle: true },
         ],
       },
       {
         id: 'edit',
         label: '编辑',
         buttons: [
-          { id: 'tool:select', label: '选择', hint: '点击选择图元' },
-          { id: 'cmd:delete', label: '删除', hint: '删除选中（Delete）' },
-          { id: 'cmd:explode', label: '炸开', hint: '把选中多段线炸成线段' },
-          { id: 'cmd:undo', label: '撤销', hint: '撤销（Ctrl+Z）' },
-          { id: 'cmd:redo', label: '重做', hint: '重做（Ctrl+Shift+Z）' },
+          { id: 'tool:select', label: '选择', icon: 'select', hint: '点击或框选图元' },
+          { id: 'cmd:delete', label: '删除', icon: 'delete', hint: '删除选中（Delete）' },
+          { id: 'cmd:explode', label: '炸开', icon: 'explode', hint: '把选中多段线炸成线段' },
+          { id: 'cmd:undo', label: '撤销', icon: 'undo', hint: '撤销（Ctrl+Z）' },
+          { id: 'cmd:redo', label: '重做', icon: 'redo', hint: '重做（Ctrl+Shift+Z）' },
         ],
       },
       {
         id: 'view',
         label: '视图',
-        buttons: [{ id: 'cmd:fit', label: '适应窗口', hint: '缩放到全图' }],
+        buttons: [{ id: 'cmd:fit', label: '适应窗口', icon: 'fit', hint: '缩放到全图' }],
       },
       {
         id: 'file',
         label: '文件',
-        buttons: [{ id: 'cmd:export', label: '导出 DXF', hint: '存回 DXF（经服务端）' }],
+        buttons: [{ id: 'cmd:export', label: '导出', icon: 'export', hint: '存回 DXF（经服务端）' }],
       },
     ],
   },
@@ -135,6 +136,8 @@ export const draftViewportPanel = {
     let session = null
     let lastSnap = null
     let drag = null
+    /** 框选矩形（世界坐标），拖拽中才非空。 */
+    let selectionBox = null
     let drawing = null
     let error = null
     let lastExtract = null
@@ -377,6 +380,24 @@ export const draftViewportPanel = {
 
       drawSnapMarker(lastSnap)
 
+      // 框选矩形：窗口（从左往右）= 蓝，交叉（从右往左）= 绿。
+      // 这两个颜色与 AutoCAD 一致，用户靠颜色就能判断"会选中什么"。
+      if (selectionBox !== null) {
+        const toLeft = drag !== null && drag.mode === 'box' && drag.endWorldX < drag.startWorldX
+        const color = toLeft ? '#7dffa8' : '#4cc2ff'
+        const [x1, y1] = toScreen(selectionBox.minX, selectionBox.maxY)
+        const [x2, y2] = toScreen(selectionBox.maxX, selectionBox.minY)
+        context.save()
+        context.fillStyle = toLeft ? 'rgba(125,255,168,0.12)' : 'rgba(76,194,255,0.12)'
+        context.fillRect(x1, y1, x2 - x1, y2 - y1)
+        context.strokeStyle = color
+        context.lineWidth = 1.4
+        context.setLineDash([6, 4])
+        context.strokeRect(x1, y1, x2 - x1, y2 - y1)
+        context.restore()
+        context.setLineDash([])
+      }
+
       hud.textContent =
         `${drawing.title} · ${drawing.format.toUpperCase()} · ${drawing.backend}` +
         (tool === 'select' ? '' : ` · ${TOOLS[tool]?.hint ?? ''}`)
@@ -429,6 +450,21 @@ export const draftViewportPanel = {
         draw()
         return
       }
+      // 中键平移（与 AutoCAD 一致：左键留给选择，中键留给平移）
+      if (event.button === 1) {
+        event.preventDefault()
+        const point = localPoint(event)
+        drag = {
+          mode: 'pan',
+          startX: point.screenX,
+          startY: point.screenY,
+          originX: view.offsetX,
+          originY: view.offsetY,
+        }
+        canvas.setPointerCapture(event.pointerId)
+        return
+      }
+
       const { screenX, screenY, worldX, worldY } = syncHover(event)
 
       if (tool !== 'select' && session !== null) {
@@ -457,14 +493,19 @@ export const draftViewportPanel = {
         return
       }
 
-      editor.clearSelection()
+      // 空白处按下 = 开始框选（AutoCAD：左拖框选，中键平移）
       drag = {
-        mode: 'pan',
+        mode: 'box',
         startX: screenX,
         startY: screenY,
-        originX: view.offsetX,
-        originY: view.offsetY,
+        startWorldX: worldX,
+        startWorldY: worldY,
+        endWorldX: worldX,
+        endWorldY: worldY,
+        additive: event.shiftKey,
+        moved: false,
       }
+      selectionBox = rectFromPoints(worldX, worldY, worldX, worldY)
       canvas.setPointerCapture(event.pointerId)
       refresh()
     }
@@ -480,6 +521,17 @@ export const draftViewportPanel = {
       if (drag.mode === 'pan') {
         view.offsetX = drag.originX + (screenX - drag.startX)
         view.offsetY = drag.originY - (screenY - drag.startY)
+        draw()
+        return
+      }
+      if (drag.mode === 'box') {
+        const [worldX, worldY] = toWorld(screenX, screenY)
+        drag.endWorldX = worldX
+        drag.endWorldY = worldY
+        if (Math.abs(screenX - drag.startX) + Math.abs(screenY - drag.startY) > 3) {
+          drag.moved = true
+        }
+        selectionBox = rectFromPoints(drag.startWorldX, drag.startWorldY, worldX, worldY)
         draw()
         return
       }
@@ -499,6 +551,30 @@ export const draftViewportPanel = {
     const onPointerUp = (event) => {
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId)
       if (drag === null) return
+
+      if (drag.mode === 'box') {
+        const box = { ...drag }
+        selectionBox = null
+        drag = null
+        if (!box.moved) {
+          // 只是点了一下空白处：取消选择
+          if (!box.additive) editor.clearSelection()
+          refresh()
+          return
+        }
+        const rect = rectFromPoints(box.startWorldX, box.startWorldY, box.endWorldX, box.endWorldY)
+        // 从左往右 = 窗口（全包），从右往左 = 交叉（碰到）
+        const mode = selectionMode(box.startWorldX, box.endWorldX)
+        const ids = selectInRect(editor.visibleEntities(), rect, mode)
+        if (box.additive) editor.addSelection(ids)
+        else editor.setSelection(ids)
+        flashStatus(
+          `${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${ids.length} 个图元`,
+        )
+        refresh()
+        return
+      }
+
       if (drag.mode === 'move' && drag.moved) {
         const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
         const preview = drag.snapshot.map((saved) => ({
@@ -674,6 +750,21 @@ export const draftViewportPanel = {
         for (const entity of targets) total += editor.explode(entity.id)
         refresh()
         return total
+      },
+      /**
+       * 按世界坐标矩形选择（与鼠标框选走同一条代码路径）。
+       *
+       * @returns `{ mode, count }`
+       */
+      selectByWorldRect(x1, y1, x2, y2, additive = false) {
+        const rect = rectFromPoints(x1, y1, x2, y2)
+        const mode = selectionMode(x1, x2)
+        const ids = selectInRect(editor.visibleEntities(), rect, mode)
+        if (additive) editor.addSelection(ids)
+        else editor.setSelection(ids)
+        flashStatus(`${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${ids.length} 个图元`)
+        refresh()
+        return { mode, count: ids.length }
       },
       addLine(x1, y1, x2, y2) {
         editor.addLine(x1, y1, x2, y2, editor.inkLayer)

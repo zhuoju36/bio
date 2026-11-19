@@ -18,6 +18,8 @@
  * 分组标题**在底部居中**是 AutoCAD 的显著特征，也是这里刻意保留的视觉记号。
  */
 
+import { iconOf } from './icons.js'
+
 /** 一个 ribbon 按钮。 */
 export class RibbonButton {
   /**
@@ -33,7 +35,15 @@ export class RibbonButton {
     this.element.type = 'button'
     this.element.className = 'bio-ribbon-button'
     this.element.dataset['command'] = spec.id
-    this.element.textContent = spec.label
+    // AutoCAD 的大按钮是「图标在上、小字标题在下」：
+    // 图标承担识别，小字消除歧义（"点"和"端点"光看图分不清）。
+    const icon = document.createElement('span')
+    icon.className = 'bio-ribbon-icon'
+    icon.innerHTML = iconOf(spec.icon ?? spec.id)
+    const caption = document.createElement('span')
+    caption.className = 'bio-ribbon-caption'
+    caption.textContent = spec.label
+    this.element.append(icon, caption)
     if (spec.hint) this.element.title = spec.hint
   }
 
@@ -218,18 +228,36 @@ export const RIBBON_STYLES = `
 
 .bio-ribbon-button {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-width: 52px;
-  padding: 8px 10px;
-  border: 1px solid var(--bio-ribbon-line);
+  justify-content: space-between;
+  gap: 3px;
+  min-width: 54px;
+  padding: 6px 8px 5px;
+  border: 1px solid transparent;
   border-radius: 4px;
-  background: #0d1218;
+  background: transparent;
   color: #c8d4e0;
   font: inherit;
   cursor: pointer;
   white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.bio-ribbon-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: #a9bccd;
+}
+
+.bio-ribbon-caption {
+  font-size: 10px;
+  line-height: 1.1;
+  color: #8494a3;
+  letter-spacing: 0.02em;
 }
 
 .bio-ribbon-button:hover:not(:disabled) {
@@ -240,7 +268,16 @@ export const RIBBON_STYLES = `
 .bio-ribbon-button.is-active {
   background: #1d4a63;
   border-color: #4cc2ff;
+}
+
+.bio-ribbon-button.is-active .bio-ribbon-icon,
+.bio-ribbon-button.is-active .bio-ribbon-caption {
   color: #ffffff;
+}
+
+.bio-ribbon-button:hover:not(:disabled) .bio-ribbon-icon,
+.bio-ribbon-button:hover:not(:disabled) .bio-ribbon-caption {
+  color: #e6eef6;
 }
 
 .bio-ribbon-button:disabled {
