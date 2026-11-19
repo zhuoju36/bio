@@ -122,11 +122,11 @@ test('视口：挂载、绘制、工具与撤销整条链路不抛错', async ()
     api.clickWorld([[10, 20], [80, 60]])
     assert.equal(api.editor.entities.length, 7)
 
-    // 指针工具：修剪
+    // 指针工具：修剪（返回统一的 Result）
     api.setTool('trim')
     const trimmed = api.trim(50, 0)
     assert.equal(trimmed.changed, true)
-    assert.equal(trimmed.pieces, 1)
+    assert.match(trimmed.message, /已修剪/)
 
     // 框选与撤销
     const selection = api.selectByWorldRect(0, 0, 100, 100)

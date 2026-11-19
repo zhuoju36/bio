@@ -268,8 +268,10 @@ editor.js    breakAt / breakBetween  →  切分图元（一条命令，一次�
 
 ```
 client/
-├── geometry.js  纯几何（三点弧、弧离散、中点、矩形角点、求交、投影、圆角/倒角）
+├── commands.js  命令注册表（显示 + 交互模型 + 执行入口）
+├── geometry.js  纯几何的汇总入口（geometry/ 下按主题拆分）
 ├── intersect.js 图元求交、交点捕捉与射线求交（纯函数）
+├── parcel.js    列式二进制编解码
 ├── snap.js      捕捉引擎（端点/中点/交点，纯函数）
 ├── selection.js 框选判定（窗口/交叉，纯函数）
 ├── icons.js     内联 SVG 图标

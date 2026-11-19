@@ -1,6 +1,6 @@
 # CAD 客户端架构梳理与重构方案
 
-> 状态：**R1 已完成；R2a（id 稳定）已完成**（Result 统一与 R3/R4 待做）
+> 状态：**R1 / R2a / R3 已完成**（R4 参数单一来源待做）
 > 范围：`packages/bio-plugin-cad/client/`（浏览器侧）与 `src/index.ts`（服务端薄壳）
 > 结论先行：**几何能力没有问题，组织方式有问题**——三个文件承担了七类职责，
 > 新增一个命令要改四处。重构按 R1–R4 分四步，每步测试全绿、可独立提交。
@@ -338,3 +338,52 @@ try/catch 掉了，界面只表现为"某块不画了"。
 `Result` 形状统一（`{ changed, message, ... }`）尚未做——各命令目前仍返回
 `{ pieces, changed, reason }` / `number` / `ids[]` 三种形状。
 它属于纯整理，等 R3 的命令注册表一起做更划算（注册表本来就要统一调用约定）。
+
+---
+
+## 10. R3 执行记录：命令注册表 + Result 统一
+
+### 结构
+
+新增 `client/commands.js`（562 行），**命令的唯一事实源**：
+
+```js
+COMMANDS['tool:trim'] = {
+  label, hint, icon, group,   // 显示
+  kind: 'pointer',            // 交互模型
+  run(ctx, payload) { ... }   // 执行入口，返回 Result
+}
+```
+
+四种交互模型由 `kind` 显式表达：`select` / `session`（点序造图元）/
+`points`（点序执行命令）/ `pointer`（点一次）/ `immediate`（点按钮）/ `toggle`。
+
+- `viewport/tabs.js` 从注册表**派生** ribbon（8 行）
+- `viewport.js` 的 `handleCommand` 收敛成一个按 `kind` 分发的函数，
+  指针分支也统一走注册表
+- 命令执行上下文 `ctx` 显式传递（editor / params / pending / postJson / scene 等），
+  不再依赖闭包里的隐式状态
+
+### Result 统一（R2b 一起做了）
+
+所有命令返回 `{ changed, message }` / `{ changed: false, reason }` /
+`{ changed: false, hint }`，面板只调 `resultText(result)` 显示，不再每个分支拼文案。
+
+### 效果
+
+- `viewport.js` 1,395 → **870 行**（R1 后 1,216）
+- 新增命令只改 `commands.js` 一处（+ 必要时 editor 方法），ribbon 自动出现
+- 过期分支（批量/打断/修剪/延伸/等分/圆角）从面板里全部消失
+
+### 测试
+
+- `test/commands.test.js`（7 个）：字段完整、kind 合法、执行型都有 run、
+  `points` 与 `tools.js` 不漂移、ribbon 恰好覆盖每个条目、
+  **新增一个假命令只加注册表就出现在 ribbon**
+- 冒烟测试改为断言 Result 文案；168 个客户端测试全过
+
+### 剩余
+
+- `onPointerDown` 等手势代码仍在 `viewport.js`（约 300 行），可以按同一思路
+  抽成 `viewport/gestures.js`——但现在分配置已足够薄，收益递减。
+- R4：参数默认值三处不一致（插件 Config / 客户端 / demo 设置）。

@@ -8,6 +8,7 @@
  * 绘图工具与捕捉是**纯逻辑模块**（`tools.js` / `snap.js`），
  * 这里只负责把点击喂进去、把结果画出来。
  */
+import { COMMANDS, needsPointSession, noChange, ok, resultText } from './commands.js'
 import { DraftEditor } from './editor.js'
 import { drawScene } from './viewport/paint.js'
 import { RIBBON_TABS } from './viewport/tabs.js'
@@ -73,8 +74,8 @@ export const draftViewportPanel = {
     const snapOptions = { ...DEFAULT_SNAP_OPTIONS }
     let tool = 'select'
     let session = null
-    /** 圆角/倒角需要先点一条、再点另一条；这里是第一条。 */
-    let pendingTarget = null
+    /** 圆角/倒角需要先点一条、再点另一条；这里放第一条的 id。 */
+    const pending = { id: null }
     /**
      * 场景会话：图元留在内核内存里，后续调用只传句柄。
      * `key` 是失效依据（图纸版本 + 隐藏图层）。
@@ -123,104 +124,43 @@ export const draftViewportPanel = {
 
     function setTool(next) {
       tool = next
-      // 选择/修剪/延伸/圆角/倒角是**指针型**工具：不收集点序列，点直接作用在模型上
-      const pointerTool =
-        next === 'select' ||
-        next === 'trim' ||
-        next === 'extend' ||
-        next === 'fillet' ||
-        next === 'chamfer' ||
-        next === 'divide' ||
-        next === 'measure'
-      session = pointerTool ? null : createToolSession(next, editor.inkLayer)
+      const commandId = `tool:${next}`
+      // 只有 session / points 型命令需要点序会话；pointer 型点一次立即执行
+      session = needsPointSession(commandId) ? createToolSession(next, editor.inkLayer) : null
       // 换工具就丢掉"已选第一条线"
-      pendingTarget = null
-      for (const id of [
-        'select',
-        'point',
-        'line',
-        'circle',
-        'arc',
-        'rectangle',
-        'polyline',
-        'break',
-        'trim',
-        'extend',
-        'fillet',
-        'chamfer',
-        'move',
-        'copy',
-        'mirror',
-        'rotate',
-        'scale',
-        'divide',
-        'measure',
-      ]) {
-        ribbon.setToggle(`tool:${id}`, id === next)
+      pending.id = null
+      for (const id of Object.keys(COMMANDS)) {
+        if (!id.startsWith('tool:')) continue
+        ribbon.setToggle(id, id === commandId)
       }
       canvas.style.cursor = next === 'select' ? 'default' : 'crosshair'
       refresh()
     }
 
+    /**
+     * 统一分发：注册表里的条目按 `kind` 处理，面板不再写 if 链。
+     *
+     * 新增命令只动 `commands.js`——这里不需要改。
+     */
     function handleCommand(command) {
+      const entry = COMMANDS[command]
+      if (entry === undefined) return
+
+      if (entry.kind === 'toggle') {
+        snapOptions[entry.option] = !snapOptions[entry.option]
+        ribbon.setToggle(command, snapOptions[entry.option])
+        refresh()
+        return
+      }
       if (command.startsWith('tool:')) {
         setTool(command.slice('tool:'.length))
         return
       }
-      if (command.startsWith('snap:')) {
-        const kind = command.slice('snap:'.length)
-        snapOptions[kind] = !snapOptions[kind]
-        ribbon.setToggle(command, snapOptions[kind])
+      void Promise.resolve(entry.run(commandContext())).then((result) => {
+        if (result === undefined) return
+        flashStatus(resultText(result))
         refresh()
-        return
-      }
-      if (command === 'cmd:delete') {
-        if (editor.deleteSelected() > 0) refresh()
-      } else if (command === 'cmd:explode') {
-        const targets = editor.entities.filter(
-          (entity) => editor.selection.has(entity.id) && entity.kind === 'polyline',
-        )
-        let total = 0
-        for (const entity of targets) total += editor.explode(entity.id)
-        if (total > 0) {
-          flashStatus(`已炸开 ${total} 段`)
-        } else {
-          flashStatus('请先选中多段线')
-        }
-        refresh()
-      } else if (command === 'cmd:breakIntersections') {
-        void breakAtIntersections()
-      } else if (command === 'cmd:array') {
-        if (editor.selection.size === 0) {
-          flashStatus('请先选中要阵列的对象')
-        } else {
-          const ids = editor.arraySelected(
-            params.arrayRows,
-            params.arrayCols,
-            params.arrayStepX,
-            params.arrayStepY,
-          )
-          flashStatus(
-            ids.length > 0
-              ? `已阵列 ${params.arrayRows}×${params.arrayCols}，生成 ${ids.length} 个副本`
-              : '阵列参数没有产生副本（行列都是 1）',
-          )
-        }
-        refresh()
-      } else if (command === 'cmd:batchTrim') {
-        void batchOperate('trim')
-      } else if (command === 'cmd:batchExtend') {
-        void batchOperate('extend')
-      } else if (command === 'cmd:undo') {
-        if (editor.undo()) refresh()
-      } else if (command === 'cmd:redo') {
-        if (editor.redo()) refresh()
-      } else if (command === 'cmd:fit') {
-        fit()
-        draw()
-      } else if (command === 'cmd:export') {
-        void exportDxf()
-      }
+      })
     }
 
     let statusOverride = null
@@ -234,74 +174,6 @@ export const draftViewportPanel = {
       }, 1800)
       // 立即可见：调用方不一定紧跟着 refresh（异步命令的分支返回尤其如此）
       draw()
-    }
-
-    /**
-     * 把断点落到图元上（打断工具的执行端）。
-     *
-     * 语义：两个断点落在**同一图元**上 → 删掉两点之间那段；落在**不同图元**上 →
-     * 各自单点打断。"两条线在交点处各自断开"就是后一种用法。
-     */
-    function applyBreak(points) {
-      const tolerance = 8 / view.scale
-      const ids = points.map(([x, y]) => editor.hitTest(x, y, tolerance))
-
-      if (points.length >= 2 && ids[0] !== null && ids[0] === ids[1]) {
-        const [[ax, ay], [bx, by]] = points
-        return editor.breakBetween(ids[0], ax, ay, bx, by)
-      }
-
-      let pieces = 0
-      let changed = false
-      let reason = null
-      points.forEach(([x, y], index) => {
-        const id = ids[index]
-        if (id === null) return
-        const result = editor.breakAt(id, x, y)
-        pieces += result.pieces
-        changed = changed || result.changed
-        reason = reason ?? result.reason ?? null
-      })
-      if (changed) return { pieces, changed }
-      return { pieces: 0, changed: false, reason: reason ?? '断点没有落在图元上' }
-    }
-
-    /**
-     * 修剪/延伸的边界：有选中就用选中，否则用当前可见的全部图元。
-     *
-     * 让用户先选边界再点目标，是 AutoCAD 的 TRIM/EXTEND 流程；
-     * 没选边界时用全图，等于 AutoCAD 的「全选边界」默认行为。
-     */
-    function boundaryEntities(targetId) {
-      const pool =
-        editor.selection.size > 0
-          ? editor.entities.filter((entity) => editor.selection.has(entity.id))
-          : editor.visibleEntities()
-      return pool.filter((entity) => entity.id !== targetId)
-    }
-
-    /** 在一点修剪：点中的图元删除点击所在的那一段。 */
-    function trimAt(worldX, worldY) {
-      const tolerance = 8 / view.scale
-      const id = editor.hitTest(worldX, worldY, tolerance)
-      if (id === null) return { pieces: 0, changed: false, reason: '没点到图元' }
-      return editor.trim(id, worldX, worldY, boundaryEntities(id))
-    }
-
-    /** 在一点延伸：把点靠近的那一端延长到最近的边界。 */
-    function extendAt(worldX, worldY) {
-      const tolerance = 8 / view.scale
-      const id = editor.hitTest(worldX, worldY, tolerance)
-      if (id === null) return { changed: false, reason: '没点到图元' }
-      return editor.extend(id, worldX, worldY, boundaryEntities(id))
-    }
-
-    /** 指针型工具的结果说人话。 */
-    function pointerMessage(name, result) {
-      if (!result.changed) {
-        return result.reason ?? (name === 'trim' ? '此位置无法修剪' : '此位置无法延伸')
-      }
-      return name === 'trim' ? `已修剪，保留 ${result.pieces} 段` : '已延伸到最近的边界'
     }
 
     /** 调宿主接口；非 2xx 时把服务端给的错误原样抛出来。 */
@@ -323,87 +195,6 @@ export const draftViewportPanel = {
       layer: entity.layer,
       points: entity.points,
     })
-
-    /**
-     * 批量运算的范围：**选中是目标**，其余可见图元是边界。
-     *
-     * 注意与交互式修剪/延伸相反（那边选中是**边界**）。
-     * 批量操作必须把"要动的"和"当尺子的"分开，否则会拿自己当边界。
-     */
-    function batchScope() {
-      if (editor.selection.size === 0) return null
-      return {
-        targets: editor.entities.filter((entity) => editor.selection.has(entity.id)),
-        boundaries: editor.visibleEntities().filter((entity) => !editor.selection.has(entity.id)),
-      }
-    }
-
-    /**
-     * 批量修剪 / 批量延伸：几何运算在 draft-geom，一次调用处理整批目标。
-     *
-     * 用一条命令替换所有目标——撤销一次就全回来。
-     */
-    async function batchOperate(kind) {
-      const label = kind === 'trim' ? '批量修剪' : '批量延伸'
-      const scope = batchScope()
-      if (scope === null) {
-        flashStatus(`请先选中要${kind === 'trim' ? '修剪' : '延伸'}的图元（其余可见图元作为边界）`)
-        return
-      }
-      if (scope.boundaries.length === 0) {
-        flashStatus('选中之外没有可作边界的图元')
-        return
-      }
-
-      /** 落结果并提示（两条通道共用）。 */
-      const finish = (result) => {
-        const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
-        const replaced = editor.applyReplacements(result.splits, label)
-        if (replaced === 0) {
-          flashStatus(`${label}没有可处理的图元（跳过 ${result.skipped} 个：交点不足 / 无边界 / 闭合）`)
-        } else if (kind === 'trim') {
-          flashStatus(`${label} ${replaced} 个图元，保留 ${pieces} 段`)
-        } else {
-          flashStatus(`${label} ${replaced} 个图元`)
-        }
-      }
-
-      const targets = scope.targets.map(toGeometryEntity)
-      const boundaries = scope.boundaries.map(toGeometryEntity)
-      try {
-        // 场景里要同时有目标与边界 → 用可见图元建场景，只传 id
-        const handle = await ensureScene(editor.visibleEntities().map(toGeometryEntity))
-        const response = await fetch(
-          kind === 'trim' ? '/api/draft/scene/trim' : '/api/draft/scene/extend',
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              handle,
-              targets: scope.targets.map((entity) => entity.id),
-              boundaries: scope.boundaries.map((entity) => entity.id),
-            }),
-          },
-        )
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const result = decodeSplits(await response.arrayBuffer())
-        finish(result)
-        resyncScene(result)
-      } catch (sceneFailure) {
-        // 回退：无状态端点（整批图元）
-        try {
-          finish(
-            await postJson(kind === 'trim' ? '/api/draft/trim' : '/api/draft/extend', {
-              targets,
-              boundaries,
-            }),
-          )
-        } catch (failure) {
-          flashStatus(`${label}不可用：${failure.message}`)
-        }
-      }
-      refresh()
-    }
 
     /**
      * 场景结果应用后：服务端已经做了同样的替换，失效键推到当前版本。
@@ -459,131 +250,55 @@ export const draftViewportPanel = {
      * 几何运算在 draft-geom（Rust → WASM），客户端不做批量求交：
      * 整张图的图元对数量是平方级，逐对跨边界不划算。
      */
-    async function breakAtIntersections() {
-      const scope =
-        editor.selection.size > 0
-          ? editor.entities.filter((entity) => editor.selection.has(entity.id))
-          : editor.visibleEntities()
-      if (scope.length < 2) {
-        flashStatus('至少需要两个图元')
-        return
-      }
-
-      const entities = scope.map(toGeometryEntity)
-
-      /** 落结果并提示（两条通道共用）。 */
-      const finish = (result) => {
-        if (result.intersections === 0) {
-          flashStatus(`已扫描 ${scope.length} 个图元，没有交点`)
-          return
-        }
-        const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
-        const replaced = editor.applyReplacements(result.splits, '交点打断')
-        flashStatus(
-          replaced === 0
-            ? `${result.intersections} 个交点，但没有图元可打断`
-            : `${result.intersections} 个交点 · 打断 ${replaced} 个图元成 ${pieces} 段`,
-        )
-      }
-
-      // 列式二进制省的是"十进制 ↔ f64"的转换：图元少的时候这点转换
-      // 还不够付编解码的固定开销，所以按规模选通道（阈值见 README）。
-      const useBinary = entities.length >= 200
-      const viaBinary = async () => {
-        const response = await fetch('/api/draft/break-at-intersections-bytes', {
-          method: 'POST',
-          headers: { 'content-type': 'application/octet-stream' },
-          body: encodeEntities(entities),
-        })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        return decodeBreak(await response.arrayBuffer())
-      }
-      const viaJson = () => postJson('/api/draft/break-at-intersections', { entities })
-
-      try {
-        // 优先走场景会话：图元只上传一次，之后只传句柄
-        const handle = await ensureScene(entities)
-        const response = await fetch('/api/draft/scene/break', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ handle }),
-        })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const result = decodeBreak(await response.arrayBuffer())
-        finish(result)
-        resyncScene(result)
-      } catch (sceneFailure) {
-        // 宿主不支持会话时回退无状态通道
-        try {
-          finish(await (useBinary ? viaBinary() : viaJson()))
-        } catch (primaryFailure) {
-          try {
-            finish(await (useBinary ? viaJson() : viaBinary()))
-          } catch (failure) {
-            flashStatus(`批量求交不可用：${failure.message}`)
-          }
-        }
-      }
-      refresh()
-    }
-
-    /** 把打断结果说成人话。 */
-    function breakMessage(result) {
-      if (!result.changed) return result.reason ?? '此位置无需打断'
-      return result.pieces > 0 ? `已打断，保留 ${result.pieces} 段` : '已删除两点之间的整段'
-    }
-
     /**
-     * 命令型工具的执行端：打断 / 移动 / 复制 / 镜像。
+     * 命令执行上下文：注册表里的 run(ctx) 需要的一切都从这里拿。
      *
-     * 它们的共同点是"拿两个点当操作数"，点本身不产生图元；
-     * 变换类工具作用在**当前选中**上。
+     * 上下文按调用时构造（`scale` 是 getter），不缓存视图状态。
      */
-    function runCommandTool(name, points) {
-      if (name === 'break') return breakMessage(applyBreak(points))
-      if (editor.selection.size === 0) return '请先选中对象'
+    const commandContext = () => ({
+      editor,
+      params,
+      pending,
+      get scale() {
+        return view.scale
+      },
+      flashStatus,
+      refresh,
+      fit,
+      draw,
+      exportDxf,
+      postJson,
+      encodeEntities,
+      decodeBreak,
+      decodeSplits,
+      ensureScene,
+      resyncScene,
+      toGeometryEntity,
+    })
 
-      // 缩放只要一个基点，比例来自设置
-      if (name === 'scale') {
-        const [[ax, ay]] = points
-        const scaled = editor.scaleSelected(ax, ay, params.scaleFactor)
-        return scaled > 0
-          ? `已缩放 ${scaled} 个图元（×${params.scaleFactor}）`
-          : '没有可缩放的图元（比例需为正且不等于 1）'
-      }
-
-      if (points.length < 2) return null
-      const [[ax, ay], [bx, by]] = points
-
-      if (name === 'rotate') {
-        const angle = Math.atan2(by - ay, bx - ax)
-        const rotated = editor.rotateSelected(ax, ay, angle)
-        return rotated > 0
-          ? `已旋转 ${rotated} 个图元（${((angle * 180) / Math.PI).toFixed(1)}°）`
-          : '没有可旋转的图元'
-      }
-      if (name === 'move') {
-        const moved = editor.moveSelected(bx - ax, by - ay)
-        return moved > 0 ? `已移动 ${moved} 个图元` : '没有可移动的图元'
-      }
-      if (name === 'copy') {
-        const ids = editor.copySelected(bx - ax, by - ay)
-        return ids.length > 0 ? `已复制 ${ids.length} 个图元` : '没有可复制的图元'
-      }
-      if (name === 'mirror') {
-        const ids = editor.mirrorSelected(ax, ay, bx, by)
-        return ids.length > 0 ? `已镜像 ${ids.length} 个图元` : '镜像轴太短，无法镜像'
-      }
-      return null
+    /** 执行注册表里的命令并显示结果文案。 */
+    const runRegistered = (commandId, payload) => {
+      const result = COMMANDS[commandId].run(commandContext(), payload)
+      flashStatus(resultText(result))
+      refresh()
+      return result
     }
 
-    /** 统一处理工具会话的产出：绘制落图元，命令型工具落编辑命令。 */
+    /** 执行可能异步的命令（批量操作走网络）。 */
+    const runImmediate = async (commandId) => {
+      const result = await COMMANDS[commandId].run(commandContext())
+      flashStatus(resultText(result))
+      refresh()
+      return result
+    }
+
+    /** 统一处理工具会话的产出：绘制落图元，点序命令交给注册表。 */
     function commit(result) {
       if (result.discardedReason) flashStatus(result.discardedReason)
       if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
       if (result.points !== undefined && result.points.length > 0) {
-        const message = runCommandTool(tool, result.points)
-        if (message !== null) flashStatus(message)
+        const commandId = `tool:${tool}`
+        if (COMMANDS[commandId]?.run !== undefined) runRegistered(commandId, result.points)
       }
     }
 
@@ -630,7 +345,7 @@ export const draftViewportPanel = {
     const draw = () =>
       drawScene({
         context, width, height, scale: view.scale, error, drawing, editor, session,
-        hover, lastSnap, pendingTarget, selectionBox, drag, tool, snapOptions,
+        hover, lastSnap, pendingTarget: pending.id, selectionBox, drag, tool, snapOptions,
         toScreen, hud, status, statusOverride,
       })
 
@@ -687,65 +402,10 @@ export const draftViewportPanel = {
 
       const { screenX, screenY, worldX, worldY } = syncHover(event)
 
-      if (tool === 'trim' || tool === 'extend') {
-        const result = tool === 'trim' ? trimAt(worldX, worldY) : extendAt(worldX, worldY)
-        flashStatus(pointerMessage(tool, result))
-        refresh()
-        return
-      }
-
-      if (tool === 'divide' || tool === 'measure') {
-        const tolerance = 8 / view.scale
-        const id = editor.hitTest(worldX, worldY, tolerance)
-        if (id === null) {
-          flashStatus('请点击要等分的图元')
-          return
-        }
-        const ids =
-          tool === 'divide'
-            ? editor.divideEntity(id, params.divideSegments)
-            : editor.measureEntity(id, params.measureDistance)
-        flashStatus(
-          ids.length > 0
-            ? `已放置 ${ids.length} 个${tool === 'divide' ? '等分' : '定距'}点`
-            : '这个位置没有可等分的长度',
-        )
-        refresh()
-        return
-      }
-
-      if (tool === 'fillet' || tool === 'chamfer') {
-        const tolerance = 8 / view.scale
-        const id = editor.hitTest(worldX, worldY, tolerance)
-        if (id === null) {
-          flashStatus('请点击一条线')
-          return
-        }
-        if (pendingTarget === null) {
-          pendingTarget = id
-          flashStatus('已选第一条线，再点第二条')
-          refresh()
-          return
-        }
-        if (pendingTarget === id) {
-          flashStatus('不能选同一条线')
-          return
-        }
-
-        const first = pendingTarget
-        pendingTarget = null
-        const result =
-          tool === 'fillet'
-            ? editor.fillet(first, id, params.filletRadius)
-            : editor.chamfer(first, id, params.chamferDistance)
-        flashStatus(
-          result.changed
-            ? tool === 'fillet'
-              ? `已圆角（R=${params.filletRadius}）`
-              : `已倒角（${params.chamferDistance}）`
-            : (result.reason ?? '无法执行'),
-        )
-        refresh()
+      // 指针型命令（修剪/延伸/圆角/倒角/等分）：点一次执行一次
+      const pointerEntry = COMMANDS[`tool:${tool}`]
+      if (pointerEntry !== undefined && pointerEntry.kind === 'pointer') {
+        runRegistered(`tool:${tool}`, { x: worldX, y: worldY })
         return
       }
 
@@ -984,9 +644,9 @@ export const draftViewportPanel = {
         link.download = 'bio-export.dxf'
         link.click()
         setTimeout(() => URL.revokeObjectURL(link.href), 1000)
-        flashStatus(`已导出 ${payload.bytes} 字节`)
+        return ok(`已导出 ${payload.bytes} 字节`)
       } catch (failure) {
-        flashStatus(`导出失败：${failure.message}`)
+        return noChange(`导出失败：${failure.message}`)
       }
     }
 
@@ -1014,20 +674,19 @@ export const draftViewportPanel = {
       },
       /** 供测试与外部脚本：按世界坐标打断（与工具走同一条代码路径）。 */
       breakPoints(points) {
-        const result = applyBreak(points)
-        flashStatus(breakMessage(result))
-        refresh()
-        return result
+        return runRegistered('tool:break', points)
       },
       /** 供测试与外部脚本：全部交点处批量打断（走服务端几何内核）。 */
-      breakAtIntersections,
+      breakAtIntersections() {
+        return runImmediate('cmd:breakIntersections')
+      },
       /** 供测试与外部脚本：批量修剪（选中是目标，其余可见图元是边界）。 */
       batchTrim() {
-        return batchOperate('trim')
+        return runImmediate('cmd:batchTrim')
       },
       /** 供测试与外部脚本：批量延伸（选中是目标，其余可见图元是边界）。 */
       batchExtend() {
-        return batchOperate('extend')
+        return runImmediate('cmd:batchExtend')
       },
       /** 供测试与外部脚本：旋转选中图元（弧度，逆时针为正）。 */
       rotateSelection(angle, cx, cy) {
@@ -1052,17 +711,11 @@ export const draftViewportPanel = {
       },
       /** 供测试与外部脚本：在 (x, y) 处修剪（与工具走同一条代码路径）。 */
       trim(x, y) {
-        const result = trimAt(x, y)
-        flashStatus(pointerMessage('trim', result))
-        refresh()
-        return result
+        return runRegistered('tool:trim', { x, y })
       },
       /** 供测试与外部脚本：在 (x, y) 处延伸（与工具走同一条代码路径）。 */
       extend(x, y) {
-        const result = extendAt(x, y)
-        flashStatus(pointerMessage('extend', result))
-        refresh()
-        return result
+        return runRegistered('tool:extend', { x, y })
       },
       explodeSelected() {
         const targets = editor.entities.filter(
