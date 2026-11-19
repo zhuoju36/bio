@@ -183,3 +183,9 @@ test('工具·修剪：指针型工具，没有点序也不产出图元', () => 
   assert.equal(TOOLS.trim.pointer, true)
   assert.equal(requiredPoints('trim'), 0)
 })
+
+test('工具·延伸：指针型工具，没有点序也不产出图元', () => {
+  assert.equal(TOOLS.extend.label, '延伸')
+  assert.equal(TOOLS.extend.pointer, true)
+  assert.equal(requiredPoints('extend'), 0)
+})

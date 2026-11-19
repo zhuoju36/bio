@@ -9,8 +9,8 @@
  */
 import { CommandStack, defineCommand } from '@zhuoju36/bio-core'
 
-import { distanceToEntity, normalizeAngle, projectPointOnSegment } from './geometry.js'
-import { entityIntersections } from './intersect.js'
+import { distance, distanceToEntity, normalizeAngle, projectPointOnSegment } from './geometry.js'
+import { entityIntersections, rayIntersections } from './intersect.js'
 
 /** 角度/参数判定的统一容差。 */
 const BREAK_EPS = 1e-9
@@ -264,6 +264,85 @@ function paramToPoint(target, param) {
     default:
       return [0, 0]
   }
+}
+
+/** 沿射线找最近的边界命中点（`null` = 该方向没有边界）。 */
+function firstRayHit(origin, direction, boundaries) {
+  let best = null
+  for (const boundary of boundaries) {
+    const [hit] = rayIntersections(origin, direction, boundary)
+    if (hit !== undefined && (best === null || hit.t < best.t)) best = hit
+  }
+  return best
+}
+
+/** 线段延伸：把点击端沿直线延长到最近的边界。 */
+function extendLinePoints(target, x, y, boundaries) {
+  const [x1, y1, x2, y2] = target.points
+  const nearStart = distance(x, y, x1, y1) <= distance(x, y, x2, y2)
+  const origin = nearStart ? { x: x1, y: y1 } : { x: x2, y: y2 }
+  // 射线朝"外侧"：起点端朝远离终点的方向，终点端反之
+  const direction = nearStart ? { x: x1 - x2, y: y1 - y2 } : { x: x2 - x1, y: y2 - y1 }
+  const hit = firstRayHit(origin, direction, boundaries)
+  if (hit === null) return null
+  return nearStart ? [hit.x, hit.y, x2, y2] : [x1, y1, hit.x, hit.y]
+}
+
+/** 多段线延伸：沿首/末段方向把端点延长到最近的边界。 */
+function extendPolylinePoints(target, x, y, boundaries) {
+  const p = target.points
+  const count = vertexCount(p)
+  if (count < 2) return null
+
+  const first = vertexAt(p, 0)
+  const last = vertexAt(p, count - 1)
+  const nearStart = distance(x, y, first[0], first[1]) <= distance(x, y, last[0], last[1])
+  const origin = nearStart ? first : last
+  const neighbor = nearStart ? vertexAt(p, 1) : vertexAt(p, count - 2)
+  const direction = { x: origin[0] - neighbor[0], y: origin[1] - neighbor[1] }
+  const hit = firstRayHit({ x: origin[0], y: origin[1] }, direction, boundaries)
+  if (hit === null) return null
+
+  const points = [...p]
+  if (nearStart) {
+    points[0] = hit.x
+    points[1] = hit.y
+  } else {
+    points[points.length - 2] = hit.x
+    points[points.length - 1] = hit.y
+  }
+  return points
+}
+
+/**
+ * 圆弧延伸：把点击端沿**同一个圆**延长到最近的边界。
+ *
+ * 弧占的角度区间是 `[0, span]`（相对起点角），延伸方向是补集 `(span, 2π)`：
+ * 终点端取补集里离 span 最近的角度，起点端取离 2π 最近的角度。
+ */
+function extendArcPoints(target, x, y, boundaries) {
+  const [cx, cy, radius, start, end] = target.points
+  const span = arcSpan(start, end)
+  const startPoint = [cx + radius * Math.cos(start), cy + radius * Math.sin(start)]
+  const endPoint = [cx + radius * Math.cos(end), cy + radius * Math.sin(end)]
+  const nearStart = distance(x, y, startPoint[0], startPoint[1]) <= distance(x, y, endPoint[0], endPoint[1])
+
+  // 用"整圆 × 边界"求交，再按角度挑延伸方向上最近的那个
+  const fullCircle = { kind: 'circle', points: [cx, cy, radius] }
+  let best = null
+  for (const boundary of boundaries) {
+    for (const point of entityIntersections(fullCircle, boundary)) {
+      const offset = normalizeAngle(Math.atan2(point.y - cy, point.x - cx) - start)
+      // 落在弧自身区间上的交点不是"延伸目标"
+      if (offset <= span + BREAK_EPS || offset >= TWO_PI - BREAK_EPS) continue
+      const advance = nearStart ? TWO_PI - offset : offset - span
+      if (best === null || advance < best.advance) best = { advance, offset }
+    }
+  }
+  if (best === null) return null
+
+  const targetAngle = normalizeAngle(start + best.offset)
+  return nearStart ? [cx, cy, radius, targetAngle, end] : [cx, cy, radius, start, targetAngle]
 }
 
 /**
@@ -674,6 +753,36 @@ export class DraftEditor {
       return { pieces: 0, changed: false, reason: '这一段无需修剪' }
     }
     return { pieces: this.#replace(target, pieces, '修剪'), changed: true }
+  }
+
+  /**
+   * 延伸：把点击的那一端延长到最近的边界（AutoCAD 的 EXTEND）。
+   *
+   * 点靠近哪一端就延伸哪一端；延伸方向上没有边界时不做改动。
+   *
+   * @returns `{ changed, reason? }`
+   */
+  extend(id, x, y, boundaries = []) {
+    const target = this.entities.find((entity) => entity.id === id)
+    if (target === undefined) return { changed: false, reason: '图元不存在' }
+    const pool = boundaries.filter((boundary) => boundary.id !== id)
+
+    let points = null
+    if (target.kind === 'line') {
+      points = extendLinePoints(target, x, y, pool)
+    } else if (target.kind === 'polyline') {
+      points = extendPolylinePoints(target, x, y, pool)
+    } else if (target.kind === 'arc') {
+      points = extendArcPoints(target, x, y, pool)
+    } else if (target.kind === 'circle') {
+      return { changed: false, reason: '圆是闭合图元，无法延伸' }
+    } else {
+      return { changed: false, reason: '该类型不支持延伸' }
+    }
+
+    if (points === null) return { changed: false, reason: '延伸方向上没有边界' }
+    this.#replace(target, [{ kind: target.kind, points }], '延伸')
+    return { changed: true }
   }
 
   /** 选中里的多段线数量（ribbon 用它决定「炸开」是否可用）。 */

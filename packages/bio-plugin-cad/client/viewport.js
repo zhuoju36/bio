@@ -75,6 +75,7 @@ const RIBBON_TABS = [
             hint: '在全部交点处打断（先选中则只处理选中）',
           },
           { id: 'tool:trim', label: '修剪', icon: 'trim', hint: '点击要删掉的那一段' },
+          { id: 'tool:extend', label: '延伸', icon: 'extend', hint: '点靠近要延长的那一端' },
           { id: 'cmd:undo', label: '撤销', icon: 'undo', hint: '撤销（Ctrl+Z）' },
           { id: 'cmd:redo', label: '重做', icon: 'redo', hint: '重做（Ctrl+Shift+Z）' },
         ],
@@ -175,9 +176,21 @@ export const draftViewportPanel = {
 
     function setTool(next) {
       tool = next
-      // 选择与修剪是**指针型**工具：不收集点序列，点一次直接作用在模型上
-      session = next === 'select' || next === 'trim' ? null : createToolSession(next, editor.inkLayer)
-      for (const id of ['select', 'point', 'line', 'circle', 'arc', 'rectangle', 'polyline', 'break', 'trim']) {
+      // 选择/修剪/延伸是**指针型**工具：不收集点序列，点一次直接作用在模型上
+      const pointerTool = next === 'select' || next === 'trim' || next === 'extend'
+      session = pointerTool ? null : createToolSession(next, editor.inkLayer)
+      for (const id of [
+        'select',
+        'point',
+        'line',
+        'circle',
+        'arc',
+        'rectangle',
+        'polyline',
+        'break',
+        'trim',
+        'extend',
+      ]) {
         ribbon.setToggle(`tool:${id}`, id === next)
       }
       canvas.style.cursor = next === 'select' ? 'default' : 'crosshair'
@@ -268,12 +281,12 @@ export const draftViewportPanel = {
     }
 
     /**
-     * 修剪的边界：有选中就用选中，否则用当前可见的全部图元。
+     * 修剪/延伸的边界：有选中就用选中，否则用当前可见的全部图元。
      *
-     * 让用户先选边界再点被剪段，是 AutoCAD 的 TRIM 流程；
+     * 让用户先选边界再点目标，是 AutoCAD 的 TRIM/EXTEND 流程；
      * 没选边界时用全图，等于 AutoCAD 的「全选边界」默认行为。
      */
-    function trimBoundaries(targetId) {
+    function boundaryEntities(targetId) {
       const pool =
         editor.selection.size > 0
           ? editor.entities.filter((entity) => editor.selection.has(entity.id))
@@ -286,7 +299,23 @@ export const draftViewportPanel = {
       const tolerance = 8 / view.scale
       const id = editor.hitTest(worldX, worldY, tolerance)
       if (id === null) return { pieces: 0, changed: false, reason: '没点到图元' }
-      return editor.trim(id, worldX, worldY, trimBoundaries(id))
+      return editor.trim(id, worldX, worldY, boundaryEntities(id))
+    }
+
+    /** 在一点延伸：把点靠近的那一端延长到最近的边界。 */
+    function extendAt(worldX, worldY) {
+      const tolerance = 8 / view.scale
+      const id = editor.hitTest(worldX, worldY, tolerance)
+      if (id === null) return { changed: false, reason: '没点到图元' }
+      return editor.extend(id, worldX, worldY, boundaryEntities(id))
+    }
+
+    /** 指针型工具的结果说人话。 */
+    function pointerMessage(name, result) {
+      if (!result.changed) {
+        return result.reason ?? (name === 'trim' ? '此位置无法修剪' : '此位置无法延伸')
+      }
+      return name === 'trim' ? `已修剪，保留 ${result.pieces} 段` : '已延伸到最近的边界'
     }
 
     /** 调宿主接口；非 2xx 时把服务端给的错误原样抛出来。 */
@@ -512,14 +541,14 @@ export const draftViewportPanel = {
       }
 
       const visible = editor.visibleEntities()
-      // 修剪时光标下的图元会被高亮：用户点下去之前就能确认"剪的是这条"
-      const trimTarget =
-        tool === 'trim' && hover.worldX !== undefined
+      // 修剪/延伸时光标下的图元会被高亮：用户点下去之前就能确认"动的是这条"
+      const pointerTarget =
+        (tool === 'trim' || tool === 'extend') && hover.worldX !== undefined
           ? editor.hitTest(hover.worldX, hover.worldY, 8 / view.scale)
           : null
       for (const entity of visible) {
         const selected = editor.selection.has(entity.id)
-        const trimming = entity.id === trimTarget
+        const trimming = entity.id === pointerTarget
         context.lineWidth = selected || trimming ? 2.2 : 1.2
         strokeEntity(
           entity,
@@ -629,13 +658,9 @@ export const draftViewportPanel = {
 
       const { screenX, screenY, worldX, worldY } = syncHover(event)
 
-      if (tool === 'trim') {
-        const result = trimAt(worldX, worldY)
-        flashStatus(
-          result.changed
-            ? `已修剪，保留 ${result.pieces} 段`
-            : (result.reason ?? '此位置无法修剪'),
-        )
+      if (tool === 'trim' || tool === 'extend') {
+        const result = tool === 'trim' ? trimAt(worldX, worldY) : extendAt(worldX, worldY)
+        flashStatus(pointerMessage(tool, result))
         refresh()
         return
       }
@@ -915,11 +940,14 @@ export const draftViewportPanel = {
       /** 供测试与外部脚本：在 (x, y) 处修剪（与工具走同一条代码路径）。 */
       trim(x, y) {
         const result = trimAt(x, y)
-        flashStatus(
-          result.changed
-            ? `已修剪，保留 ${result.pieces} 段`
-            : (result.reason ?? '此位置无法修剪'),
-        )
+        flashStatus(pointerMessage('trim', result))
+        refresh()
+        return result
+      },
+      /** 供测试与外部脚本：在 (x, y) 处延伸（与工具走同一条代码路径）。 */
+      extend(x, y) {
+        const result = extendAt(x, y)
+        flashStatus(pointerMessage('extend', result))
         refresh()
         return result
       },

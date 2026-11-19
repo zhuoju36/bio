@@ -157,3 +157,73 @@ export function findIntersectionSnap(entities, x, y, tolerance, maxCandidates = 
   }
   return best
 }
+
+/**
+ * 射线 × 单个基元求交（只返回射线**正方向**上的交点）。
+ *
+ * @param origin 射线起点
+ * @param direction 方向向量（不必单位化）
+ * @returns `{ t, x, y }[]`，`t` 是沿方向向量的参数（> 0）
+ */
+function rayPrimitive(origin, direction, primitive) {
+  const [rX, rY] = [direction.x, direction.y]
+  const lengthR = Math.hypot(rX, rY)
+  if (lengthR < 1e-12) return []
+
+  if (primitive.type === 'segment') {
+    const sX = primitive.x2 - primitive.x1
+    const sY = primitive.y2 - primitive.y1
+    const lengthS = Math.hypot(sX, sY)
+    if (lengthS < 1e-12) return []
+
+    const denom = rX * sY - rY * sX
+    // 平行/共线时没有唯一交点：延伸不能"接上一条重合的线"
+    if (Math.abs(denom) <= 1e-12 * lengthR * lengthS) return []
+
+    const acX = primitive.x1 - origin.x
+    const acY = primitive.y1 - origin.y
+    const t = (acX * sY - acY * sX) / denom
+    const u = (acX * rY - acY * rX) / denom
+    if (t <= 1e-9 || u < -1e-9 || u > 1 + 1e-9) return []
+    return [{ t, x: origin.x + t * rX, y: origin.y + t * rY }]
+  }
+
+  // 圆 / 弧：|origin + t·dir - center|² = r²
+  const fx = origin.x - primitive.cx
+  const fy = origin.y - primitive.cy
+  const a = rX * rX + rY * rY
+  const b = 2 * (fx * rX + fy * rY)
+  const c = fx * fx + fy * fy - primitive.r * primitive.r
+  const disc = b * b - 4 * a * c
+  if (disc < 0) return []
+
+  const root = Math.sqrt(disc)
+  const candidates = root < 1e-12 ? [-b / (2 * a)] : [(-b - root) / (2 * a), (-b + root) / (2 * a)]
+  const out = []
+  for (const t of candidates) {
+    if (t <= 1e-9) continue
+    const point = { t, x: origin.x + t * rX, y: origin.y + t * rY }
+    if (primitive.type === 'arc' && !pointOnCurve(primitive, point)) continue
+    out.push(point)
+  }
+  return out
+}
+
+/**
+ * 射线与图元的交点，按距离由近到远排序。
+ *
+ * 延伸用它找"沿这个方向最近的边界"——求交与延伸共用同一套基元拆分，
+ * 因此多段线、圆、弧都不需要各自特判。
+ */
+export function rayIntersections(origin, direction, entity) {
+  const out = []
+  for (const primitive of primitivesOf(entity)) {
+    for (const hit of rayPrimitive(origin, direction, primitive)) {
+      if (out.some((existing) => Math.hypot(existing.x - hit.x, existing.y - hit.y) <= POINT_EPS)) {
+        continue
+      }
+      out.push(hit)
+    }
+  }
+  return out.sort((left, right) => left.t - right.t)
+}

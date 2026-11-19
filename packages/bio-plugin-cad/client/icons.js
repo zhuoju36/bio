@@ -59,6 +59,8 @@ export const ICONS = {
   intersectBreak: svg('<path d="M3 3l6 6M15 15l6 6M21 3l-6 6M9 15l-6 6"/>'),
   /** 修剪：左侧是保留的实线，右侧是被剪掉的虚线 */
   trim: svg('<path d="M3 4v16"/><path d="M3 12h8"/><path d="M14 12h7" stroke-dasharray="2 3"/>'),
+  /** 延伸：线朝右侧边界伸出箭头 */
+  extend: svg('<path d="M21 4v16"/><path d="M3 12h9"/><path d="M10 8l4 4-4 4"/>'),
   /** 撤销：左弯箭头 */
   undo: svg('<path d="M9 7H5V3"/><path d="M5 7a9 9 0 1 1 3 15"/>'),
   /** 重做：右弯箭头 */

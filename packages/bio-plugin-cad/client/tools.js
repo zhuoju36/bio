@@ -45,6 +45,12 @@ export const TOOLS = {
     /** 指针型工具：点一次执行一次，不收集点序列，也不产出图元 */
     pointer: true,
   },
+  extend: {
+    id: 'extend',
+    label: '延伸',
+    hint: '点靠近要延长的那一端（边界 = 选中；未选中 = 全部可见）',
+    pointer: true,
+  },
 }
 
 /** @returns 该工具需要几个点；多段线返回 Infinity。 */
