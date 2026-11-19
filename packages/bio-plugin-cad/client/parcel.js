@@ -178,3 +178,85 @@ export function decodeBreak(buffer) {
 
   return { splits, skipped, intersections }
 }
+
+/**
+ * 解码"切分结果"（修剪 / 延伸的场景输出，DGS1）。
+ *
+ * @param buffer ArrayBuffer 或 Uint8Array
+ * @returns `{ splits: [{ sourceId, pieces }], skipped }`
+ */
+export function decodeSplits(buffer) {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
+  if (bytes[0] !== 0x44 || bytes[1] !== 0x47 || bytes[2] !== 0x53 || bytes[3] !== 0x31) {
+    throw new Error('不是 DGS1 格式的切分结果')
+  }
+  let offset = 4
+  const readU32 = () => {
+    const value = view.getUint32(offset, true)
+    offset += 4
+    return value
+  }
+  const readU16 = () => {
+    const value = view.getUint16(offset, true)
+    offset += 2
+    return value
+  }
+
+  const skipped = readU32()
+  const splitCount = readU32()
+  const layerCount = readU32()
+
+  const headers = []
+  let totalPieces = 0
+  for (let index = 0; index < splitCount; index++) {
+    const sourceId = readU32()
+    const pieceCount = readU32()
+    totalPieces += pieceCount
+    headers.push({ sourceId, pieceCount })
+  }
+
+  const records = []
+  let maxCoordinate = 0
+  for (let index = 0; index < totalPieces; index++) {
+    const kind = bytes[offset]
+    offset += 1
+    const layer = readU32()
+    const start = readU32()
+    const count = readU32()
+    maxCoordinate = Math.max(maxCoordinate, start + count)
+    records.push({ kind, layer, start, count })
+  }
+
+  const coordinates = new Float64Array(maxCoordinate)
+  for (let index = 0; index < maxCoordinate; index++) {
+    coordinates[index] = view.getFloat64(offset, true)
+    offset += 8
+  }
+
+  const layers = []
+  for (let index = 0; index < layerCount; index++) {
+    const length = readU16()
+    layers.push(decoder.decode(bytes.subarray(offset, offset + length)))
+    offset += length
+  }
+
+  const splits = []
+  let cursor = 0
+  for (const header of headers) {
+    const pieces = []
+    for (let index = 0; index < header.pieceCount; index++) {
+      const record = records[cursor]
+      cursor += 1
+      pieces.push({
+        kind: KIND_NAMES[record.kind] ?? 'other',
+        layer: layers[record.layer] ?? '0',
+        points: Array.from(coordinates.subarray(record.start, record.start + record.count)),
+      })
+    }
+    splits.push({ sourceId: header.sourceId, pieces })
+  }
+
+  return { splits, skipped }
+}

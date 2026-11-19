@@ -261,4 +261,26 @@ export interface DraftGeomBackend {
    * 不做任何解析——这正是这条通道省下来的时间。
    */
   breakAtIntersectionsBytes(parcel: Uint8Array): Uint8Array
+  /**
+   * 建立场景会话：图元留在内核内存里，后续调用只传句柄。
+   *
+   * `parcel` 是列式二进制图元（由调用方编码）；返回的句柄由调用方负责释放。
+   */
+  createScene(parcel: Uint8Array): number
+  /** 释放场景；返回是否真的存在过。 */
+  dropScene(handle: number): boolean
+  /** 在场景上求交 + 切分（返回 DGR1 字节）。 */
+  sceneBreakAtIntersections(handle: number): Uint8Array
+  /** 在场景上批量修剪（返回 DGS1 字节）。 */
+  sceneTrimOuter(
+    handle: number,
+    targetIds: readonly number[],
+    boundaryIds: readonly number[],
+  ): Uint8Array
+  /** 在场景上批量延伸（返回 DGS1 字节）。 */
+  sceneExtendEnds(
+    handle: number,
+    targetIds: readonly number[],
+    boundaryIds: readonly number[],
+  ): Uint8Array
 }

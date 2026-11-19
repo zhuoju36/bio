@@ -184,6 +184,24 @@ export interface CadService {
   breakAtIntersections(entities: readonly DraftGeometryEntity[]): DraftBreakResult
   /** 求交 + 切分，列式二进制进出（宿主只转发，不解析）。 */
   breakAtIntersectionsBytes(parcel: Uint8Array): Uint8Array
+  /** 建立场景会话（parcel 图元），返回句柄。 */
+  createScene(parcel: Uint8Array): number
+  /** 释放场景。 */
+  dropScene(handle: number): boolean
+  /** 场景上求交 + 切分（DGR1）。 */
+  sceneBreakAtIntersections(handle: number): Uint8Array
+  /** 场景上批量修剪（DGS1）。 */
+  sceneTrimOuter(
+    handle: number,
+    targetIds: readonly number[],
+    boundaryIds: readonly number[],
+  ): Uint8Array
+  /** 场景上批量延伸（DGS1）。 */
+  sceneExtendEnds(
+    handle: number,
+    targetIds: readonly number[],
+    boundaryIds: readonly number[],
+  ): Uint8Array
   /** 配置里的绘图层。 */
   readonly inkLayer: string
   /** 打开后是否自动适应窗口。 */
@@ -289,6 +307,34 @@ export default class CadPlugin extends Service implements CadService {
 
   breakAtIntersectionsBytes(parcel: Uint8Array): Uint8Array {
     return this.geometry().breakAtIntersectionsBytes(parcel)
+  }
+
+  createScene(parcel: Uint8Array): number {
+    return this.geometry().createScene(parcel)
+  }
+
+  dropScene(handle: number): boolean {
+    return this.geometry().dropScene(handle)
+  }
+
+  sceneBreakAtIntersections(handle: number): Uint8Array {
+    return this.geometry().sceneBreakAtIntersections(handle)
+  }
+
+  sceneTrimOuter(
+    handle: number,
+    targetIds: readonly number[],
+    boundaryIds: readonly number[],
+  ): Uint8Array {
+    return this.geometry().sceneTrimOuter(handle, targetIds, boundaryIds)
+  }
+
+  sceneExtendEnds(
+    handle: number,
+    targetIds: readonly number[],
+    boundaryIds: readonly number[],
+  ): Uint8Array {
+    return this.geometry().sceneExtendEnds(handle, targetIds, boundaryIds)
   }
 
   get backend(): string {

@@ -10,7 +10,7 @@
  */
 import { DraftEditor } from './editor.js'
 import { arcPolyline, angleInArcRange, normalizeAngle } from './geometry.js'
-import { decodeBreak, encodeEntities } from './parcel.js'
+import { decodeBreak, decodeSplits, encodeEntities } from './parcel.js'
 import { createRibbon, RIBBON_STYLES } from './ribbon.js'
 import { rectFromPoints, selectInRect, selectionMode } from './selection.js'
 import { DEFAULT_SNAP_OPTIONS, resolvePoint } from './snap.js'
@@ -189,6 +189,12 @@ export const draftViewportPanel = {
     let session = null
     /** 圆角/倒角需要先点一条、再点另一条；这里是第一条。 */
     let pendingTarget = null
+    /**
+     * 场景会话：图元留在内核内存里，后续调用只传句柄。
+     * `key` 是失效依据（图纸版本 + 隐藏图层）。
+     */
+    let scene = { handle: null, key: '' }
+
     /** 圆角半径 / 倒角距离 / 阵列参数：来自宿主设置，取不到就用默认值。 */
     const params = {
       filletRadius: 0,
@@ -463,11 +469,8 @@ export const draftViewportPanel = {
         return
       }
 
-      try {
-        const result = await postJson(kind === 'trim' ? '/api/draft/trim' : '/api/draft/extend', {
-          targets: scope.targets.map(toGeometryEntity),
-          boundaries: scope.boundaries.map(toGeometryEntity),
-        })
+      /** 落结果并提示（两条通道共用）。 */
+      const finish = (result) => {
         const pieces = result.splits.reduce((sum, split) => sum + split.pieces.length, 0)
         const replaced = editor.applyReplacements(result.splits, label)
         if (replaced === 0) {
@@ -477,10 +480,68 @@ export const draftViewportPanel = {
         } else {
           flashStatus(`${label} ${replaced} 个图元`)
         }
-      } catch (failure) {
-        flashStatus(`${label}不可用：${failure.message}`)
+      }
+
+      const targets = scope.targets.map(toGeometryEntity)
+      const boundaries = scope.boundaries.map(toGeometryEntity)
+      try {
+        // 场景里要同时有目标与边界 → 用可见图元建场景，只传 id
+        const handle = await ensureScene(editor.visibleEntities().map(toGeometryEntity))
+        const response = await fetch(
+          kind === 'trim' ? '/api/draft/scene/trim' : '/api/draft/scene/extend',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              handle,
+              targets: scope.targets.map((entity) => entity.id),
+              boundaries: scope.boundaries.map((entity) => entity.id),
+            }),
+          },
+        )
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        finish(decodeSplits(await response.arrayBuffer()))
+      } catch (sceneFailure) {
+        // 回退：无状态端点（整批图元）
+        try {
+          finish(
+            await postJson(kind === 'trim' ? '/api/draft/trim' : '/api/draft/extend', {
+              targets,
+              boundaries,
+            }),
+          )
+        } catch (failure) {
+          flashStatus(`${label}不可用：${failure.message}`)
+        }
       }
       refresh()
+    }
+
+    /** 场景的失效键：图纸版本 + 隐藏图层。 */
+    const sceneKey = () => `${editor.version}:${[...editor.hiddenLayers].sort().join(',')}`
+
+    /**
+     * 取（必要时重建）场景句柄。
+     *
+     * 同一份图纸连续做「交点打断 / 批量修剪 / 批量延伸」时只有第一次上传图元，
+     * 之后每次请求体只有一个句柄。任何本地编辑（version 变化）都会让场景失效。
+     */
+    async function ensureScene(entities) {
+      const key = sceneKey()
+      if (scene.handle !== null && scene.key === key) return scene.handle
+      if (scene.handle !== null) {
+        void postJson('/api/draft/scene/drop', { handle: scene.handle }).catch(() => {})
+        scene = { handle: null, key: '' }
+      }
+      const response = await fetch('/api/draft/scene', {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: encodeEntities(entities),
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const payload = await response.json()
+      scene = { handle: payload.handle, key }
+      return scene.handle
     }
 
     /**
@@ -534,13 +595,25 @@ export const draftViewportPanel = {
       const viaJson = () => postJson('/api/draft/break-at-intersections', { entities })
 
       try {
-        finish(await (useBinary ? viaBinary() : viaJson()))
-      } catch (primaryFailure) {
-        // 宿主只支持其中一条通道时回退另一条
+        // 优先走场景会话：图元只上传一次，之后只传句柄
+        const handle = await ensureScene(entities)
+        const response = await fetch('/api/draft/scene/break', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ handle }),
+        })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        finish(decodeBreak(await response.arrayBuffer()))
+      } catch (sceneFailure) {
+        // 宿主不支持会话时回退无状态通道
         try {
-          finish(await (useBinary ? viaJson() : viaBinary()))
-        } catch (failure) {
-          flashStatus(`批量求交不可用：${failure.message}`)
+          finish(await (useBinary ? viaBinary() : viaJson()))
+        } catch (primaryFailure) {
+          try {
+            finish(await (useBinary ? viaJson() : viaBinary()))
+          } catch (failure) {
+            flashStatus(`批量求交不可用：${failure.message}`)
+          }
         }
       }
       refresh()

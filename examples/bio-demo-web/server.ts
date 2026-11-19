@@ -333,6 +333,98 @@ const server = createServer(async (request, response) => {
       return
     }
 
+    // ── 场景会话：图元留在 wasm 内存里，后续调用只传句柄 ──
+    if (url.pathname === '/api/draft/scene' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
+        return
+      }
+      const body = await readBodyBytes(request)
+      if (body.length === 0) {
+        json(response, 400, { error: '没有收到图元数据' })
+        return
+      }
+      try {
+        const handle = host.ctx.cad.createScene(new Uint8Array(body))
+        json(response, 200, { handle })
+      } catch (error) {
+        json(response, 422, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    if (url.pathname === '/api/draft/scene/drop' && request.method === 'POST') {
+      const body = await readBody(request)
+      const payload = body ? (JSON.parse(body) as { handle?: number }) : {}
+      if (typeof payload.handle !== 'number') {
+        json(response, 400, { error: '缺少 handle' })
+        return
+      }
+      json(response, 200, { dropped: host.ctx.cad.dropScene(payload.handle) })
+      return
+    }
+
+    if (url.pathname === '/api/draft/scene/break' && request.method === 'POST') {
+      const body = await readBody(request)
+      const payload = body ? (JSON.parse(body) as { handle?: number }) : {}
+      if (typeof payload.handle !== 'number') {
+        json(response, 400, { error: '缺少 handle' })
+        return
+      }
+      const started = Date.now()
+      try {
+        const result = host.ctx.cad.sceneBreakAtIntersections(payload.handle)
+        response.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'cache-control': 'no-store',
+          'x-elapsed-ms': String(Date.now() - started),
+        })
+        response.end(Buffer.from(result))
+      } catch (error) {
+        json(response, 422, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    for (const [endpoint, kind] of [
+      ['/api/draft/scene/trim', 'trim'],
+      ['/api/draft/scene/extend', 'extend'],
+    ] as const) {
+      if (url.pathname !== endpoint || request.method !== 'POST') continue
+      const body = await readBody(request)
+      const payload = body
+        ? (JSON.parse(body) as { handle?: number; targets?: number[]; boundaries?: number[] })
+        : {}
+      if (typeof payload.handle !== 'number') {
+        json(response, 400, { error: '缺少 handle' })
+        return
+      }
+      if (!Array.isArray(payload.targets) || payload.targets.length === 0) {
+        json(response, 400, { error: '没有目标图元' })
+        return
+      }
+      if (!Array.isArray(payload.boundaries) || payload.boundaries.length === 0) {
+        json(response, 400, { error: '没有边界图元' })
+        return
+      }
+      const started = Date.now()
+      try {
+        const result =
+          kind === 'trim'
+            ? host.ctx.cad.sceneTrimOuter(payload.handle, payload.targets, payload.boundaries)
+            : host.ctx.cad.sceneExtendEnds(payload.handle, payload.targets, payload.boundaries)
+        response.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'cache-control': 'no-store',
+          'x-elapsed-ms': String(Date.now() - started),
+        })
+        response.end(Buffer.from(result))
+      } catch (error) {
+        json(response, 422, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
     // 求交 + 切分（一次调用）：省掉一整趟实体序列化，客户端少一个往返
     if (url.pathname === '/api/draft/break-at-intersections' && request.method === 'POST') {
       if (!capabilities.cad) {

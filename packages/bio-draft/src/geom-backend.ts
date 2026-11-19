@@ -24,6 +24,12 @@ export interface DraftGeomModule {
   break_at_intersections(json: string): string
   /** 求交并切分（列式二进制进出）。 */
   break_at_intersections_bytes(bytes: Uint8Array): Uint8Array
+  /** 建立场景（parcel 图元）。 */
+  scene_create(bytes: Uint8Array): number
+  scene_drop(handle: number): boolean
+  scene_break_at_intersections(handle: number): Uint8Array
+  scene_trim_outer(handle: number, targetIds: Uint32Array, boundaryIds: Uint32Array): Uint8Array
+  scene_extend_ends(handle: number, targetIds: Uint32Array, boundaryIds: Uint32Array): Uint8Array
   /** 内核版本。 */
   version(): string
 }
@@ -54,6 +60,11 @@ export function createGeomNodeBackend(options: { readonly modulePath: string }):
       'extend_ends',
       'break_at_intersections',
       'break_at_intersections_bytes',
+      'scene_create',
+      'scene_drop',
+      'scene_break_at_intersections',
+      'scene_trim_outer',
+      'scene_extend_ends',
     ] as const
     if (expected.some((name) => typeof candidate[name] !== 'function')) {
       throw new Error(
@@ -108,6 +119,29 @@ export function createGeomNodeBackend(options: { readonly modulePath: string }):
     },
     breakAtIntersectionsBytes(parcel: Uint8Array): Uint8Array {
       return load().break_at_intersections_bytes(parcel)
+    },
+    createScene(parcel: Uint8Array): number {
+      return load().scene_create(parcel)
+    },
+    dropScene(handle: number): boolean {
+      return load().scene_drop(handle)
+    },
+    sceneBreakAtIntersections(handle: number): Uint8Array {
+      return load().scene_break_at_intersections(handle)
+    },
+    sceneTrimOuter(
+      handle: number,
+      targetIds: readonly number[],
+      boundaryIds: readonly number[],
+    ): Uint8Array {
+      return load().scene_trim_outer(handle, Uint32Array.from(targetIds), Uint32Array.from(boundaryIds))
+    },
+    sceneExtendEnds(
+      handle: number,
+      targetIds: readonly number[],
+      boundaryIds: readonly number[],
+    ): Uint8Array {
+      return load().scene_extend_ends(handle, Uint32Array.from(targetIds), Uint32Array.from(boundaryIds))
     },
   }
 }

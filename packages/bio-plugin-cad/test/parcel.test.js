@@ -11,7 +11,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { decodeBreak, encodeEntities } from '../client/parcel.js'
+import { decodeBreak, decodeSplits, encodeEntities } from '../client/parcel.js'
 
 const require = createRequire(import.meta.url)
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -65,4 +65,26 @@ test('parcel：与 JSON 通道结果一致', { skip: SKIP }, () => {
 
 test('parcel：错误魔数明确拒绝', () => {
   assert.throws(() => decodeBreak(new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7])), /DGR1/)
+})
+
+test('parcel：场景句柄（创建 / 中断 / 修剪 / 释放）', { skip: SKIP }, () => {
+  const geom = require(MODULE_PATH)
+  // 目标线两端各被一条边界切开
+  const entities = [
+    line(1, [0, 0, 10, 0]),
+    line(2, [2, -5, 2, 5]),
+    line(3, [8, -5, 8, 5]),
+  ]
+  const handle = geom.scene_create(encodeEntities(entities))
+  assert.ok(handle > 0)
+
+  const trimmed = decodeSplits(geom.scene_trim_outer(handle, new Uint32Array([1]), new Uint32Array([2, 3])))
+  assert.equal(trimmed.splits.length, 1)
+  assert.deepEqual(trimmed.splits[0].pieces[0].points, [2, 0, 8, 0])
+
+  const broken = decodeBreak(geom.scene_break_at_intersections(handle))
+  assert.equal(broken.intersections, 2)
+
+  assert.equal(geom.scene_drop(handle), true)
+  assert.throws(() => geom.scene_break_at_intersections(handle), /不存在/)
 })
