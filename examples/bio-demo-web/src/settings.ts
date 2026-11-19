@@ -28,6 +28,26 @@ export const CAD_SETTINGS = defineConfig({
       volatile: true,
       description: '画线工具把新图元放进这个图层',
     },
+    filletRadius: {
+      kind: 'number',
+      label: '圆角半径',
+      default: 200,
+      min: 0,
+      max: 10000,
+      step: 10,
+      volatile: true,
+      description: '「圆角」工具的半径；0 = 只把两条线收到角点',
+    },
+    chamferDistance: {
+      kind: 'number',
+      label: '倒角距离',
+      default: 200,
+      min: 0,
+      max: 10000,
+      step: 10,
+      volatile: true,
+      description: '「倒角」工具每条边退让的距离',
+    },
   },
 })
 

@@ -55,6 +55,24 @@ export const CAD_CONFIG = defineConfig({
       default: true,
       volatile: true,
     },
+    filletRadius: {
+      kind: 'number',
+      label: '圆角半径',
+      default: 0,
+      min: 0,
+      step: 10,
+      volatile: true,
+      description: '「圆角」工具用；0 = 只把两条线收到角点',
+    },
+    chamferDistance: {
+      kind: 'number',
+      label: '倒角距离',
+      default: 0,
+      min: 0,
+      step: 10,
+      volatile: true,
+      description: '「倒角」工具每条边退让的距离',
+    },
   },
 })
 

@@ -51,6 +51,18 @@ export const TOOLS = {
     hint: '点靠近要延长的那一端（边界 = 选中；未选中 = 全部可见）',
     pointer: true,
   },
+  fillet: {
+    id: 'fillet',
+    label: '圆角',
+    hint: '依次点两条线（半径来自设置；0 = 只收角）',
+    pointer: true,
+  },
+  chamfer: {
+    id: 'chamfer',
+    label: '倒角',
+    hint: '依次点两条线（距离来自设置）',
+    pointer: true,
+  },
 }
 
 /** @returns 该工具需要几个点；多段线返回 Infinity。 */

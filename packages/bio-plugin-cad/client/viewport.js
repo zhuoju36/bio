@@ -70,6 +70,8 @@ const RIBBON_TABS = [
           { id: 'tool:break', label: '打断', icon: 'break', hint: '两点打断：同一点只断不删' },
           { id: 'tool:trim', label: '修剪', icon: 'trim', hint: '点击要删掉的那一段' },
           { id: 'tool:extend', label: '延伸', icon: 'extend', hint: '点靠近要延长的那一端' },
+          { id: 'tool:fillet', label: '圆角', icon: 'fillet', hint: '依次点两条线（半径来自设置）' },
+          { id: 'tool:chamfer', label: '倒角', icon: 'chamfer', hint: '依次点两条线（距离来自设置）' },
           { id: 'cmd:undo', label: '撤销', icon: 'undo', hint: '撤销（Ctrl+Z）' },
           { id: 'cmd:redo', label: '重做', icon: 'redo', hint: '重做（Ctrl+Shift+Z）' },
         ],
@@ -164,6 +166,10 @@ export const draftViewportPanel = {
     const snapOptions = { ...DEFAULT_SNAP_OPTIONS }
     let tool = 'select'
     let session = null
+    /** 圆角/倒角需要先点一条、再点另一条；这里是第一条。 */
+    let pendingTarget = null
+    /** 圆角半径 / 倒角距离：来自宿主设置，取不到就按 0（只收角）。 */
+    const params = { filletRadius: 0, chamferDistance: 0 }
     let lastSnap = null
     let drag = null
     /** 框选矩形（世界坐标），拖拽中才非空。 */
@@ -194,9 +200,16 @@ export const draftViewportPanel = {
 
     function setTool(next) {
       tool = next
-      // 选择/修剪/延伸是**指针型**工具：不收集点序列，点一次直接作用在模型上
-      const pointerTool = next === 'select' || next === 'trim' || next === 'extend'
+      // 选择/修剪/延伸/圆角/倒角是**指针型**工具：不收集点序列，点直接作用在模型上
+      const pointerTool =
+        next === 'select' ||
+        next === 'trim' ||
+        next === 'extend' ||
+        next === 'fillet' ||
+        next === 'chamfer'
       session = pointerTool ? null : createToolSession(next, editor.inkLayer)
+      // 换工具就丢掉"已选第一条线"
+      pendingTarget = null
       for (const id of [
         'select',
         'point',
@@ -208,6 +221,8 @@ export const draftViewportPanel = {
         'break',
         'trim',
         'extend',
+        'fillet',
+        'chamfer',
       ]) {
         ribbon.setToggle(`tool:${id}`, id === next)
       }
@@ -617,20 +632,26 @@ export const draftViewportPanel = {
       }
 
       const visible = editor.visibleEntities()
-      // 修剪/延伸时光标下的图元会被高亮：用户点下去之前就能确认"动的是这条"
+      // 指针型工具：光标下的图元高亮；圆角/倒角还要把已选的第一条线标出来
+      const pointerTool =
+        tool === 'trim' || tool === 'extend' || tool === 'fillet' || tool === 'chamfer'
       const pointerTarget =
-        (tool === 'trim' || tool === 'extend') && hover.worldX !== undefined
+        pointerTool && hover.worldX !== undefined
           ? editor.hitTest(hover.worldX, hover.worldY, 8 / view.scale)
           : null
       for (const entity of visible) {
         const selected = editor.selection.has(entity.id)
-        const trimming = entity.id === pointerTarget
-        context.lineWidth = selected || trimming ? 2.2 : 1.2
-        strokeEntity(
-          entity,
-          trimming ? TRIM_COLOR : selected ? SELECTED_COLOR : colorOf(entity.layer),
-          false,
-        )
+        const highlighted = entity.id === pointerTarget || entity.id === pendingTarget
+        context.lineWidth = selected || highlighted ? 2.2 : 1.2
+        const color =
+          entity.id === pendingTarget
+            ? SELECTED_COLOR
+            : entity.id === pointerTarget
+              ? TRIM_COLOR
+              : selected
+                ? SELECTED_COLOR
+                : colorOf(entity.layer)
+        strokeEntity(entity, color, false)
       }
 
       // 绘制预览
@@ -737,6 +758,41 @@ export const draftViewportPanel = {
       if (tool === 'trim' || tool === 'extend') {
         const result = tool === 'trim' ? trimAt(worldX, worldY) : extendAt(worldX, worldY)
         flashStatus(pointerMessage(tool, result))
+        refresh()
+        return
+      }
+
+      if (tool === 'fillet' || tool === 'chamfer') {
+        const tolerance = 8 / view.scale
+        const id = editor.hitTest(worldX, worldY, tolerance)
+        if (id === null) {
+          flashStatus('请点击一条线')
+          return
+        }
+        if (pendingTarget === null) {
+          pendingTarget = id
+          flashStatus('已选第一条线，再点第二条')
+          refresh()
+          return
+        }
+        if (pendingTarget === id) {
+          flashStatus('不能选同一条线')
+          return
+        }
+
+        const first = pendingTarget
+        pendingTarget = null
+        const result =
+          tool === 'fillet'
+            ? editor.fillet(first, id, params.filletRadius)
+            : editor.chamfer(first, id, params.chamferDistance)
+        flashStatus(
+          result.changed
+            ? tool === 'fillet'
+              ? `已圆角（R=${params.filletRadius}）`
+              : `已倒角（${params.chamferDistance}）`
+            : (result.reason ?? '无法执行'),
+        )
         refresh()
         return
       }
@@ -1102,6 +1158,21 @@ export const draftViewportPanel = {
       .then((profile) => {
         if (profile !== null && profile.capabilities?.struct !== true) {
           ribbon.setEnabled('cmd:extract', false)
+        }
+      })
+      .catch(() => {})
+
+    // 圆角半径 / 倒角距离来自宿主设置（可选）：取不到就保持 0（只收角）
+    fetch('/api/settings')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload) => {
+        if (payload === null || !Array.isArray(payload.entries)) return
+        for (const entry of payload.entries) {
+          const value = entry.value ?? {}
+          if (typeof value.filletRadius === 'number') params.filletRadius = value.filletRadius
+          if (typeof value.chamferDistance === 'number') {
+            params.chamferDistance = value.chamferDistance
+          }
         }
       })
       .catch(() => {})

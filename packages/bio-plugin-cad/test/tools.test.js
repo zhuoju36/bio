@@ -189,3 +189,12 @@ test('工具·延伸：指针型工具，没有点序也不产出图元', () => 
   assert.equal(TOOLS.extend.pointer, true)
   assert.equal(requiredPoints('extend'), 0)
 })
+
+test('工具·圆角 / 倒角：指针型工具，两次点击选两条线', () => {
+  for (const id of ['fillet', 'chamfer']) {
+    assert.equal(TOOLS[id].pointer, true)
+    assert.equal(requiredPoints(id), 0)
+  }
+  assert.equal(TOOLS.fillet.label, '圆角')
+  assert.equal(TOOLS.chamfer.label, '倒角')
+})

@@ -9,7 +9,14 @@
  */
 import { CommandStack, defineCommand } from '@zhuoju36/bio-core'
 
-import { distance, distanceToEntity, normalizeAngle, projectPointOnSegment } from './geometry.js'
+import {
+  chamferLines,
+  distance,
+  distanceToEntity,
+  filletLines,
+  normalizeAngle,
+  projectPointOnSegment,
+} from './geometry.js'
 import { entityIntersections, rayIntersections } from './intersect.js'
 
 /** 角度/参数判定的统一容差。 */
@@ -559,25 +566,37 @@ export class DraftEditor {
    *
    * @returns 新图元的数量
    */
-  #replace(target, pieces, label) {
-    const created = pieces.map((piece) => ({
-      id: this.nextId++,
-      layer: target.layer,
-      kind: piece.kind,
-      points: [...piece.points],
-    }))
+  /** 建一个待插入的新图元（id 由编辑器分配）。 */
+  #makeEntity(kind, layer, points) {
+    return { id: this.nextId++, kind, layer, points: [...points] }
+  }
+
+  /**
+   * 用一组新图元替换一组旧图元（一条命令，一次撤销）。
+   *
+   * 打断/修剪/延伸只换一个图元；圆角/倒角要同时换两条并新增一段，
+   * 因此统一走这里，撤销时按 id 顺序把旧图元插回原位。
+   *
+   * @returns 新图元的数量
+   */
+  #applyBatch(removed, created, label) {
+    if (removed.length === 0) return 0
+    const removedIds = new Set(removed.map((entity) => entity.id))
     const createdIds = new Set(created.map((entity) => entity.id))
     const previousSelection = new Set(this.selection)
 
     this.stack.run(
       defineCommand(label, () => {
-        this.entities = [...this.entities.filter((entity) => entity.id !== target.id), ...created]
-        this.selection.delete(target.id)
+        this.entities = [
+          ...this.entities.filter((entity) => !removedIds.has(entity.id)),
+          ...created,
+        ]
+        for (const id of removedIds) this.selection.delete(id)
         this.#changed()
         return () => {
           this.entities = this.entities.filter((entity) => !createdIds.has(entity.id))
           // 按 id 顺序插回原位，撤销后图元顺序保持不变
-          this.entities = [...this.entities, target].sort((a, b) => a.id - b.id)
+          this.entities = [...this.entities, ...removed].sort((a, b) => a.id - b.id)
           const ids = new Set(this.entities.map((entity) => entity.id))
           this.selection = new Set([...previousSelection].filter((id) => ids.has(id)))
           this.#changed()
@@ -585,6 +604,130 @@ export class DraftEditor {
       }),
     )
     return created.length
+  }
+
+  /** 用一个图元替换另一个（打断/修剪/延伸用）。 */
+  #replace(target, pieces, label) {
+    const created = pieces.map((piece) =>
+      this.#makeEntity(piece.kind, piece.layer || target.layer, piece.points),
+    )
+    return this.#applyBatch([target], created, label)
+  }
+
+  /**
+   * 圆角（FILLET）：把两条线在角点处用一段弧接起来。
+   *
+   * 半径 0 时只把两条线收到角点（尖角），不产生弧。
+   * 弧放在绘图层；两条线保留各自的图层。
+   *
+   * @returns `{ pieces, changed, reason? }`
+   */
+  fillet(idA, idB, radius) {
+    const left = this.entities.find((entity) => entity.id === idA)
+    const right = this.entities.find((entity) => entity.id === idB)
+    if (left === undefined || right === undefined || left.id === right.id) {
+      return { pieces: 0, changed: false, reason: '圆角需要两条不同的线' }
+    }
+    if (left.kind !== 'line' || right.kind !== 'line' || left.points.length < 4 || right.points.length < 4) {
+      return { pieces: 0, changed: false, reason: '圆角目前只支持两条直线' }
+    }
+
+    const geometry = filletLines(
+      { x: left.points[0], y: left.points[1] },
+      { x: left.points[2], y: left.points[3] },
+      { x: right.points[0], y: right.points[1] },
+      { x: right.points[2], y: right.points[3] },
+      radius,
+    )
+    if (geometry === null) {
+      return { pieces: 0, changed: false, reason: '两线平行，或半径超出线段可延伸范围' }
+    }
+
+    const created = [
+      this.#makeEntity('line', left.layer, [
+        geometry.tangentA.x,
+        geometry.tangentA.y,
+        geometry.endA.x,
+        geometry.endA.y,
+      ]),
+      this.#makeEntity('line', right.layer, [
+        geometry.tangentB.x,
+        geometry.tangentB.y,
+        geometry.endB.x,
+        geometry.endB.y,
+      ]),
+    ]
+    if (geometry.arc !== null) {
+      created.push(
+        this.#makeEntity('arc', this.inkLayer, [
+          geometry.arc.cx,
+          geometry.arc.cy,
+          geometry.arc.r,
+          geometry.arc.startAngle,
+          geometry.arc.endAngle,
+        ]),
+      )
+    }
+
+    this.#applyBatch([left, right], created, geometry.arc === null ? '收角' : '圆角')
+    return { pieces: created.length, changed: true }
+  }
+
+  /**
+   * 倒角（CHAMFER）：两条边各退一段距离，再用直线相连。
+   *
+   * @returns `{ pieces, changed, reason? }`
+   */
+  chamfer(idA, idB, distanceA, distanceB = distanceA) {
+    const left = this.entities.find((entity) => entity.id === idA)
+    const right = this.entities.find((entity) => entity.id === idB)
+    if (left === undefined || right === undefined || left.id === right.id) {
+      return { pieces: 0, changed: false, reason: '倒角需要两条不同的线' }
+    }
+    if (left.kind !== 'line' || right.kind !== 'line' || left.points.length < 4 || right.points.length < 4) {
+      return { pieces: 0, changed: false, reason: '倒角目前只支持两条直线' }
+    }
+
+    const geometry = chamferLines(
+      { x: left.points[0], y: left.points[1] },
+      { x: left.points[2], y: left.points[3] },
+      { x: right.points[0], y: right.points[1] },
+      { x: right.points[2], y: right.points[3] },
+      distanceA,
+      distanceB,
+    )
+    if (geometry === null) {
+      return { pieces: 0, changed: false, reason: '两线平行，或倒角距离超出线段可延伸范围' }
+    }
+
+    const created = [
+      this.#makeEntity('line', left.layer, [
+        geometry.tangentA.x,
+        geometry.tangentA.y,
+        geometry.endA.x,
+        geometry.endA.y,
+      ]),
+      this.#makeEntity('line', right.layer, [
+        geometry.tangentB.x,
+        geometry.tangentB.y,
+        geometry.endB.x,
+        geometry.endB.y,
+      ]),
+    ]
+    // 两条边的退让都为 0 时没有斜线可画，等于"收角"
+    if (Math.hypot(geometry.tangentA.x - geometry.tangentB.x, geometry.tangentA.y - geometry.tangentB.y) > 1e-9) {
+      created.push(
+        this.#makeEntity('line', this.inkLayer, [
+          geometry.tangentA.x,
+          geometry.tangentA.y,
+          geometry.tangentB.x,
+          geometry.tangentB.y,
+        ]),
+      )
+    }
+
+    this.#applyBatch([left, right], created, '倒角')
+    return { pieces: created.length, changed: true }
   }
 
   /**

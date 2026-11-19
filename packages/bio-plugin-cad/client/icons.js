@@ -64,6 +64,10 @@ export const ICONS = {
   /** 批量修剪：两条线一起剪掉外侧 */
   batchTrim: svg('<path d="M3 4v16"/><path d="M3 9h8M3 15h8"/>' +
     '<path d="M14 9h6M14 15h6" stroke-dasharray="2 3"/>'),
+  /** 圆角：圆角过的角 */
+  fillet: svg('<path d="M4 20V12a8 8 0 0 1 8-8h8"/>'),
+  /** 倒角：切掉一角的斜边 */
+  chamfer: svg('<path d="M4 20V13l9-9h7"/>'),
   /** 批量延伸：两条线一起伸向边界 */
   batchExtend: svg('<path d="M21 4v16"/><path d="M3 9h9M3 15h9"/>' +
     '<path d="M13 6l3 3-3 3M13 12l3 3-3 3"/>'),

@@ -10,8 +10,10 @@ import {
   distanceToSegment,
   midpoint,
   normalizeAngle,
+  chamferLines,
   circleCircleIntersections,
   distanceToEntity,
+  filletLines,
   lineCircleIntersections,
   projectPointOnSegment,
   rectangleCorners,
@@ -175,4 +177,65 @@ test('几何：图元到点的距离（命中测试与交点捕捉共用）', ()
   assert.ok(near(distanceToEntity({ kind: 'circle', points: [0, 0, 2] }, 0, 0), 2), '圆心到圆周')
   assert.equal(distanceToEntity({ kind: 'text', points: [0, 0] }, 3, 4), 5)
   assert.equal(distanceToEntity({ kind: 'other', points: [] }, 0, 0), Infinity)
+})
+
+test('几何：圆角（直角，R=2）的切点、圆心与弧', () => {
+  const a1 = { x: 0, y: 0 }
+  const a2 = { x: 10, y: 0 }
+  const b1 = { x: 0, y: 0 }
+  const b2 = { x: 0, y: 10 }
+  const fillet = filletLines(a1, a2, b1, b2, 2)
+  assert.ok(fillet)
+  assert.ok(near(fillet.tangentA.x, 2) && near(fillet.tangentA.y, 0), '切点在 (2,0)')
+  assert.ok(near(fillet.tangentB.x, 0) && near(fillet.tangentB.y, 2), '切点在 (0,2)')
+  assert.ok(near(fillet.arc.cx, 2) && near(fillet.arc.cy, 2), '圆心在 (2,2)')
+  assert.ok(near(fillet.arc.r, 2))
+  // 圆角弧是短弧：圆心角 π/2
+  const span = normalizeAngle(fillet.arc.endAngle - fillet.arc.startAngle)
+  assert.ok(near(span, Math.PI / 2, 1e-9), `弧的圆心角应是 90°，实际 ${(span * 180) / Math.PI}`)
+  // 弧的两端就是两个切点
+  const ends = arcEndpoints(fillet.arc.cx, fillet.arc.cy, fillet.arc.r, fillet.arc.startAngle, fillet.arc.endAngle)
+  const touches = (point) =>
+    ends.some((end) => near(end[0], point.x, 1e-9) && near(end[1], point.y, 1e-9))
+  assert.ok(touches(fillet.tangentA) && touches(fillet.tangentB))
+})
+
+test('几何：圆角半径 0 = 只收角，不产生弧', () => {
+  const fillet = filletLines({ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 10 }, 0)
+  assert.ok(fillet)
+  assert.equal(fillet.arc, null)
+  assert.deepEqual(fillet.endA, { x: 10, y: 0 })
+  assert.deepEqual(fillet.endB, { x: 0, y: 10 })
+})
+
+test('几何：圆角的两种失败（平行 / 半径超出线段）', () => {
+  assert.equal(
+    filletLines({ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 5 }, { x: 10, y: 5 }, 2),
+    null,
+    '平行线没有角点',
+  )
+  assert.equal(
+    filletLines({ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 10 }, 100),
+    null,
+    '半径 100 的切点落在两条线之外',
+  )
+})
+
+test('几何：倒角的两条边各退一段', () => {
+  const chamfer = chamferLines(
+    { x: 0, y: 0 },
+    { x: 10, y: 0 },
+    { x: 0, y: 0 },
+    { x: 0, y: 10 },
+    3,
+    4,
+  )
+  assert.ok(chamfer)
+  assert.deepEqual(chamfer.tangentA, { x: 3, y: 0 })
+  assert.deepEqual(chamfer.tangentB, { x: 0, y: 4 })
+  assert.equal(
+    chamferLines({ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 10 }, 50),
+    null,
+    '距离超出线段',
+  )
 })
