@@ -77,6 +77,16 @@ const RIBBON_TABS = [
         ],
       },
       {
+        id: 'transform',
+        label: '变换',
+        buttons: [
+          { id: 'tool:move', label: '移动', icon: 'move', hint: '基点 → 目标点（先选中）' },
+          { id: 'tool:copy', label: '复制', icon: 'copy', hint: '基点 → 目标点（先选中）' },
+          { id: 'tool:mirror', label: '镜像', icon: 'mirror', hint: '点镜像轴的两点（先选中）' },
+          { id: 'cmd:array', label: '阵列', icon: 'array', hint: '按设置的行列与间距阵列（先选中）' },
+        ],
+      },
+      {
         id: 'batch',
         label: '批量',
         buttons: [
@@ -168,8 +178,15 @@ export const draftViewportPanel = {
     let session = null
     /** 圆角/倒角需要先点一条、再点另一条；这里是第一条。 */
     let pendingTarget = null
-    /** 圆角半径 / 倒角距离：来自宿主设置，取不到就按 0（只收角）。 */
-    const params = { filletRadius: 0, chamferDistance: 0 }
+    /** 圆角半径 / 倒角距离 / 阵列参数：来自宿主设置，取不到就用默认值。 */
+    const params = {
+      filletRadius: 0,
+      chamferDistance: 0,
+      arrayRows: 2,
+      arrayCols: 2,
+      arrayStepX: 1000,
+      arrayStepY: 1000,
+    }
     let lastSnap = null
     let drag = null
     /** 框选矩形（世界坐标），拖拽中才非空。 */
@@ -223,6 +240,9 @@ export const draftViewportPanel = {
         'extend',
         'fillet',
         'chamfer',
+        'move',
+        'copy',
+        'mirror',
       ]) {
         ribbon.setToggle(`tool:${id}`, id === next)
       }
@@ -258,6 +278,23 @@ export const draftViewportPanel = {
         refresh()
       } else if (command === 'cmd:breakIntersections') {
         void breakAtIntersections()
+      } else if (command === 'cmd:array') {
+        if (editor.selection.size === 0) {
+          flashStatus('请先选中要阵列的对象')
+        } else {
+          const ids = editor.arraySelected(
+            params.arrayRows,
+            params.arrayCols,
+            params.arrayStepX,
+            params.arrayStepY,
+          )
+          flashStatus(
+            ids.length > 0
+              ? `已阵列 ${params.arrayRows}×${params.arrayCols}，生成 ${ids.length} 个副本`
+              : '阵列参数没有产生副本（行列都是 1）',
+          )
+        }
+        refresh()
       } else if (command === 'cmd:batchTrim') {
         void batchOperate('trim')
       } else if (command === 'cmd:batchExtend') {
@@ -473,12 +510,40 @@ export const draftViewportPanel = {
       return result.pieces > 0 ? `已打断，保留 ${result.pieces} 段` : '已删除两点之间的整段'
     }
 
-    /** 统一处理工具会话的产出：绘制落图元，打断落编辑命令。 */
+    /**
+     * 命令型工具的执行端：打断 / 移动 / 复制 / 镜像。
+     *
+     * 它们的共同点是"拿两个点当操作数"，点本身不产生图元；
+     * 变换类工具作用在**当前选中**上。
+     */
+    function runCommandTool(name, points) {
+      if (name === 'break') return breakMessage(applyBreak(points))
+      if (points.length < 2) return null
+      if (editor.selection.size === 0) return '请先选中对象'
+
+      const [[ax, ay], [bx, by]] = points
+      if (name === 'move') {
+        const moved = editor.moveSelected(bx - ax, by - ay)
+        return moved > 0 ? `已移动 ${moved} 个图元` : '没有可移动的图元'
+      }
+      if (name === 'copy') {
+        const ids = editor.copySelected(bx - ax, by - ay)
+        return ids.length > 0 ? `已复制 ${ids.length} 个图元` : '没有可复制的图元'
+      }
+      if (name === 'mirror') {
+        const ids = editor.mirrorSelected(ax, ay, bx, by)
+        return ids.length > 0 ? `已镜像 ${ids.length} 个图元` : '镜像轴太短，无法镜像'
+      }
+      return null
+    }
+
+    /** 统一处理工具会话的产出：绘制落图元，命令型工具落编辑命令。 */
     function commit(result) {
       if (result.discardedReason) flashStatus(result.discardedReason)
       if (result.entities.length > 0) editor.addEntities(result.entities, TOOLS[tool].label)
       if (result.points !== undefined && result.points.length > 0) {
-        flashStatus(breakMessage(applyBreak(result.points)))
+        const message = runCommandTool(tool, result.points)
+        if (message !== null) flashStatus(message)
       }
     }
 
@@ -1077,6 +1142,15 @@ export const draftViewportPanel = {
       batchExtend() {
         return batchOperate('extend')
       },
+      /** 供测试与外部脚本：按当前参数阵列选中图元。 */
+      arraySelection() {
+        return editor.arraySelected(
+          params.arrayRows,
+          params.arrayCols,
+          params.arrayStepX,
+          params.arrayStepY,
+        )
+      },
       /** 供测试与外部脚本：在 (x, y) 处修剪（与工具走同一条代码路径）。 */
       trim(x, y) {
         const result = trimAt(x, y)
@@ -1173,6 +1247,10 @@ export const draftViewportPanel = {
           if (typeof value.chamferDistance === 'number') {
             params.chamferDistance = value.chamferDistance
           }
+          if (typeof value.arrayRows === 'number') params.arrayRows = value.arrayRows
+          if (typeof value.arrayCols === 'number') params.arrayCols = value.arrayCols
+          if (typeof value.arrayStepX === 'number') params.arrayStepX = value.arrayStepX
+          if (typeof value.arrayStepY === 'number') params.arrayStepY = value.arrayStepY
         }
       })
       .catch(() => {})

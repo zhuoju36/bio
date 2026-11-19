@@ -63,6 +63,24 @@ export const TOOLS = {
     hint: '依次点两条线（距离来自设置）',
     pointer: true,
   },
+  move: {
+    id: 'move',
+    label: '移动',
+    hint: '点基点 → 点目标点（先选中对象）',
+    command: true,
+  },
+  copy: {
+    id: 'copy',
+    label: '复制',
+    hint: '点基点 → 点目标点（先选中对象）',
+    command: true,
+  },
+  mirror: {
+    id: 'mirror',
+    label: '镜像',
+    hint: '点镜像轴的两点（先选中对象）',
+    command: true,
+  },
 }
 
 /** @returns 该工具需要几个点；多段线返回 Infinity。 */
@@ -74,6 +92,9 @@ export function requiredPoints(toolId) {
     case 'circle':
     case 'rectangle':
     case 'break':
+    case 'move':
+    case 'copy':
+    case 'mirror':
       return 2
     case 'arc':
       return 3
@@ -158,7 +179,7 @@ export function createToolSession(toolId, layer) {
       }
 
       // 命令型工具：不构造图元，把点原样交回，由调用方执行编辑命令
-      if (toolId === 'break') {
+      if (TOOLS[toolId]?.command) {
         if (points.length < 2) return { done: false, entities: [] }
         const collected = points
         points = []
@@ -187,6 +208,10 @@ export function createToolSession(toolId, layer) {
         if (collected.length === 0) return { done: true, entities: [] }
         return { done: true, entities: [], points: [collected[0]] }
       }
+      if (TOOLS[toolId]?.command) {
+        points = []
+        return { done: true, entities: [] }
+      }
       if (toolId !== 'polyline') return { done: true, entities: [] }
       const entities = buildEntities(toolId, points)
       const count = points.length
@@ -212,7 +237,7 @@ export function createToolSession(toolId, layer) {
       if (points.length === 0) return []
       const withCursor = [...points, [cursorX, cursorY]]
 
-      if (toolId === 'polyline' || toolId === 'line' || toolId === 'break') {
+      if (TOOLS[toolId]?.command || toolId === 'polyline' || toolId === 'line') {
         return [{ kind: 'polyline', points: withCursor.flat() }]
       }
       if (toolId === 'point') {

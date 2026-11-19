@@ -73,6 +73,38 @@ export const CAD_CONFIG = defineConfig({
       volatile: true,
       description: '「倒角」工具每条边退让的距离',
     },
+    arrayRows: {
+      kind: 'number',
+      label: '阵列行数',
+      default: 2,
+      min: 1,
+      step: 1,
+      volatile: true,
+    },
+    arrayCols: {
+      kind: 'number',
+      label: '阵列列数',
+      default: 2,
+      min: 1,
+      step: 1,
+      volatile: true,
+    },
+    arrayStepX: {
+      kind: 'number',
+      label: '阵列列距',
+      default: 1000,
+      min: 0,
+      step: 100,
+      volatile: true,
+    },
+    arrayStepY: {
+      kind: 'number',
+      label: '阵列行距',
+      default: 1000,
+      min: 0,
+      step: 100,
+      volatile: true,
+    },
   },
 })
 

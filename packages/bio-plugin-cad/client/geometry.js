@@ -423,3 +423,75 @@ export function chamferLines(a1, a2, b1, b2, distanceA, distanceB = distanceA) {
     tangentB: { x: corner.x + uB.x * offsetB, y: corner.y + uB.y * offsetB },
   }
 }
+
+// ───────────────────────────── 镜像 ─────────────────────────────
+
+/**
+ * 点关于一条直线的镜像。
+ *
+ * @param axis 由两点给出的镜像轴；两点重合时原样返回
+ */
+export function mirrorPoint(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1
+  const dy = y2 - y1
+  const lengthSq = dx * dx + dy * dy
+  if (lengthSq < 1e-24) return [px, py]
+  const t = ((px - x1) * dx + (py - y1) * dy) / lengthSq
+  const footX = x1 + t * dx
+  const footY = y1 + t * dy
+  return [2 * footX - px, 2 * footY - py]
+}
+
+/**
+ * 图元关于一条直线的镜像，返回可直接交给 `addEntities` 的输入。
+ *
+ * 注意圆弧：镜像会**翻转方向**，因此起止角要交换——
+ * `[2φ - end, 2φ - start]`，否则弧会跑到圆上的另一侧。
+ *
+ * @returns `{ kind, layer, points, text? }`，`other` 图元返回 `null`
+ */
+export function mirrorEntity(entity, x1, y1, x2, y2) {
+  const p = entity.points ?? []
+  const axisAngle = Math.atan2(y2 - y1, x2 - x1)
+  const reflectPairs = () => {
+    const out = []
+    for (let index = 0; index + 1 < p.length; index += 2) {
+      out.push(...mirrorPoint(p[index], p[index + 1], x1, y1, x2, y2))
+    }
+    return out
+  }
+
+  switch (entity.kind) {
+    case 'line':
+    case 'polyline':
+      return { kind: entity.kind, layer: entity.layer, points: reflectPairs() }
+    case 'circle':
+    case 'point':
+    case 'text': {
+      const [cx, cy] = mirrorPoint(p[0], p[1], x1, y1, x2, y2)
+      const points = entity.kind === 'circle' ? [cx, cy, p[2]] : [cx, cy]
+      return {
+        kind: entity.kind,
+        layer: entity.layer,
+        points,
+        ...(entity.text !== undefined ? { text: entity.text } : {}),
+      }
+    }
+    case 'arc': {
+      const [cx, cy] = mirrorPoint(p[0], p[1], x1, y1, x2, y2)
+      return {
+        kind: 'arc',
+        layer: entity.layer,
+        points: [
+          cx,
+          cy,
+          p[2],
+          normalizeAngle(2 * axisAngle - p[4]),
+          normalizeAngle(2 * axisAngle - p[3]),
+        ],
+      }
+    }
+    default:
+      return null
+  }
+}

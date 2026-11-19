@@ -14,6 +14,7 @@ import {
   distance,
   distanceToEntity,
   filletLines,
+  mirrorEntity,
   normalizeAngle,
   projectPointOnSegment,
 } from './geometry.js'
@@ -926,6 +927,89 @@ export class DraftEditor {
     if (points === null) return { changed: false, reason: '延伸方向上没有边界' }
     this.#replace(target, [{ kind: target.kind, points }], '延伸')
     return { changed: true }
+  }
+
+  /** 选中的图元（批量变换的执行对象）。 */
+  selectedEntities() {
+    return this.entities.filter((entity) => this.selection.has(entity.id))
+  }
+
+  /** 平移一组输入的坐标（复制/阵列共用）。 */
+  #translated(inputs, dx, dy) {
+    return inputs.map((input) => ({
+      ...input,
+      points: input.points.map((value, index) => value + (index % 2 === 0 ? dx : dy)),
+    }))
+  }
+
+  /** 把图元转成 `addEntities` 的输入（复制/阵列/镜像共用）。 */
+  #toInputs(entities) {
+    return entities.map((entity) => ({
+      kind: entity.kind,
+      layer: entity.layer,
+      points: [...entity.points],
+      ...(entity.text !== undefined ? { text: entity.text } : {}),
+    }))
+  }
+
+  /**
+   * 复制选中图元（按位移生成副本，原图元保留）。
+   *
+   * @returns 新图元的 id
+   */
+  copySelected(dx, dy) {
+    const targets = this.selectedEntities()
+    if (targets.length === 0) return []
+    const ids = this.addEntities(this.#translated(this.#toInputs(targets), dx, dy), '复制')
+    this.setSelection(ids)
+    return ids
+  }
+
+  /**
+   * 矩形阵列：按行列和间距生成副本（原图元保留）。
+   *
+   * 第 1 行第 1 列就是原对象，因此副本数是 `rows*cols - 1`。
+   *
+   * @returns 新图元的 id
+   */
+  arraySelected(rows, cols, stepX, stepY) {
+    const targets = this.selectedEntities()
+    if (targets.length === 0) return []
+    const rowCount = Math.max(1, Math.floor(rows))
+    const colCount = Math.max(1, Math.floor(cols))
+    if (rowCount === 1 && colCount === 1) return []
+
+    const base = this.#toInputs(targets)
+    const inputs = []
+    for (let row = 0; row < rowCount; row++) {
+      for (let col = 0; col < colCount; col++) {
+        if (row === 0 && col === 0) continue
+        inputs.push(...this.#translated(base, col * stepX, row * stepY))
+      }
+    }
+    const ids = this.addEntities(inputs, `阵列 ${rowCount}×${colCount}`)
+    this.setSelection(ids)
+    return ids
+  }
+
+  /**
+   * 镜像：以两点连线为轴生成镜像副本（原图元保留，AutoCAD 的默认行为）。
+   *
+   * @returns 新图元的 id
+   */
+  mirrorSelected(x1, y1, x2, y2) {
+    const targets = this.selectedEntities()
+    if (targets.length === 0) return []
+    if (Math.hypot(x2 - x1, y2 - y1) < 1e-9) return []
+    const inputs = []
+    for (const entity of targets) {
+      const mirrored = mirrorEntity(entity, x1, y1, x2, y2)
+      if (mirrored !== null) inputs.push(mirrored)
+    }
+    if (inputs.length === 0) return []
+    const ids = this.addEntities(inputs, '镜像')
+    this.setSelection(ids)
+    return ids
   }
 
   /** 选中里的多段线数量（ribbon 用它决定「炸开」是否可用）。 */

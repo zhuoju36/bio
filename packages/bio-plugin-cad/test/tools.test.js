@@ -198,3 +198,13 @@ test('工具·圆角 / 倒角：指针型工具，两次点击选两条线', () 
   assert.equal(TOOLS.fillet.label, '圆角')
   assert.equal(TOOLS.chamfer.label, '倒角')
 })
+
+test('工具·变换：移动/复制/镜像都是两点命令型工具', () => {
+  for (const id of ['move', 'copy', 'mirror']) {
+    assert.equal(TOOLS[id].command, true, `${id} 应是命令型工具`)
+    assert.equal(requiredPoints(id), 2)
+  }
+  assert.equal(TOOLS.move.label, '移动')
+  assert.equal(TOOLS.copy.label, '复制')
+  assert.equal(TOOLS.mirror.label, '镜像')
+})

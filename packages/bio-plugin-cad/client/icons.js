@@ -64,6 +64,16 @@ export const ICONS = {
   /** 批量修剪：两条线一起剪掉外侧 */
   batchTrim: svg('<path d="M3 4v16"/><path d="M3 9h8M3 15h8"/>' +
     '<path d="M14 9h6M14 15h6" stroke-dasharray="2 3"/>'),
+  /** 移动：四向箭头 */
+  move: svg('<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
+  /** 复制：两张叠放的纸 */
+  copy: svg('<rect x="9" y="9" width="11" height="11" rx="1"/><path d="M15 9V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h4"/>'),
+  /** 镜像：形状与它的镜像，中间一条轴 */
+  mirror: svg('<path d="M12 3v18" stroke-dasharray="2 3"/>' +
+    '<path d="M9 6L4 12l5 6zM15 6l5 6-5 6z"/>'),
+  /** 阵列：网格 */
+  array: svg('<rect x="4" y="4" width="5" height="5"/><rect x="15" y="4" width="5" height="5"/>' +
+    '<rect x="4" y="15" width="5" height="5"/><rect x="15" y="15" width="5" height="5"/>'),
   /** 圆角：圆角过的角 */
   fillet: svg('<path d="M4 20V12a8 8 0 0 1 8-8h8"/>'),
   /** 倒角：切掉一角的斜边 */

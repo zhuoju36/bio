@@ -15,6 +15,8 @@ import {
   distanceToEntity,
   filletLines,
   lineCircleIntersections,
+  mirrorEntity,
+  mirrorPoint,
   projectPointOnSegment,
   rectangleCorners,
   segmentIntersection,
@@ -238,4 +240,33 @@ test('几何：倒角的两条边各退一段', () => {
     null,
     '距离超出线段',
   )
+})
+
+test('几何：点关于直线镜像（轴为 y 轴 / 斜轴）', () => {
+  assert.deepEqual(mirrorPoint(3, 4, 0, -10, 0, 10), [-3, 4], 'y 轴镜像翻转 x')
+  // 轴 y=x：点 (3,1) 镜像到 (1,3)
+  const mirrored = mirrorPoint(3, 1, 0, 0, 10, 10)
+  assert.ok(near(mirrored[0], 1, 1e-9) && near(mirrored[1], 3, 1e-9))
+  assert.deepEqual(mirrorPoint(3, 4, 1, 1, 1, 1), [3, 4], '退化轴原样返回')
+})
+
+test('几何：图元镜像（圆弧要翻转方向）', () => {
+  const arc = { kind: 'arc', layer: '梁', points: [0, 0, 5, 0, Math.PI / 2] }
+  const mirrored = mirrorEntity(arc, -10, 0, 10, 0)
+  assert.ok(mirrored)
+  assert.equal(mirrored.points[0], 0)
+  assert.equal(mirrored.points[1], 0)
+  assert.equal(mirrored.points[2], 5)
+  // x 轴镜像：0→0、π/2→-π/2（归一化 3π/2），起止交换
+  assert.ok(near(mirrored.points[3], (3 * Math.PI) / 2, 1e-9))
+  assert.ok(near(mirrored.points[4], 0, 1e-9))
+
+  const text = { kind: 'text', layer: '标注', points: [2, 3], text: 'B1' }
+  assert.deepEqual(mirrorEntity(text, 0, -10, 0, 10), {
+    kind: 'text',
+    layer: '标注',
+    points: [-2, 3],
+    text: 'B1',
+  })
+  assert.equal(mirrorEntity({ kind: 'other', layer: '0', points: [] }, 0, 0, 1, 1), null)
 })
