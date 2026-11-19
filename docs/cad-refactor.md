@@ -1,6 +1,6 @@
 # CAD 客户端架构梳理与重构方案
 
-> 状态：**评审稿**（2026-11-19）
+> 状态：**R1 已完成**（几何拆分 + 绘制/ribbon 数据移出 + 冒烟测试）
 > 范围：`packages/bio-plugin-cad/client/`（浏览器侧）与 `src/index.ts`（服务端薄壳）
 > 结论先行：**几何能力没有问题，组织方式有问题**——三个文件承担了七类职责，
 > 新增一个命令要改四处。重构按 R1–R4 分四步，每步测试全绿、可独立提交。
@@ -259,3 +259,46 @@ client/
 | R2 改 id 语义影响撤销/选中 | 单独提交；新增"撤销后顺序/选中"测试 |
 | R3 迁移期两套入口并存 | 注册表先包一层旧分支，逐个命令迁移，最后删旧分支 |
 | 重构与功能开发冲突 | 每阶段单独分支；R1/R2 完成前不加新命令 |
+
+---
+
+## 8. R1 执行记录（2026-11-19）
+
+### 几何拆分
+
+`geometry.js` 715 行 → 4 个主题模块 + 一个汇总入口：
+
+```
+client/geometry.js          14 行（只做 export *）
+client/geometry/primitives.js 298 行  基元 / 求交 / 投影 / 弧
+client/geometry/fillet.js     129 行  圆角 / 倒角
+client/geometry/transforms.js 178 行  镜像 / 旋转 / 缩放
+client/geometry/measure.js    114 行  弧长 / 定数 / 定距等分
+```
+
+保留 `geometry.js` 作为 barrel，所有既有 import 一行没改。
+
+### 视口拆分（渲染与数据先行）
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `client/viewport.js` | 1,216 | 状态、命令、手势（下一步继续拆） |
+| `client/viewport/paint.js` | 217 | `strokeEntity` / `drawSnapMarker` / `drawScene` |
+| `client/viewport/tabs.js` | 100 | ribbon 标签页与分组（纯数据） |
+
+`drawScene` 现在接收显式的 `deps`（context / 尺寸 / 比例 / 状态），
+不再依赖闭包——拆分过程中正是靠这一点暴露了两处漏传
+（`pendingTarget`、`view.scale`）。
+
+### 冒烟测试
+
+新增 `test/viewport.smoke.test.js`：用最小 DOM 桩跑「挂载 → 加载 → 绘制
+（line/circle/arc/polyline）→ 点序工具 → 修剪 → 框选 → 撤销」，
+并断言监听器没有报错。普通单测抓不到这类错误：面板把监听器异常
+try/catch 掉了，界面只表现为"某块不画了"。
+
+### 还没做
+
+- 手势（`onPointerDown` 等 300 行）与面板装配仍在一起，等 R3 的命令注册表
+  落地后再拆——否则要先把状态提升成一个显式的 controller。
+- 渲染模块还接收 18 个依赖项，R3 之后可以收敛成更小的接口。

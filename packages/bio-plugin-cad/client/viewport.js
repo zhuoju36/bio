@@ -9,7 +9,8 @@
  * 这里只负责把点击喂进去、把结果画出来。
  */
 import { DraftEditor } from './editor.js'
-import { arcPolyline, angleInArcRange, normalizeAngle } from './geometry.js'
+import { drawScene } from './viewport/paint.js'
+import { RIBBON_TABS } from './viewport/tabs.js'
 import { decodeBreak, decodeSplits, encodeEntities } from './parcel.js'
 import { createRibbon, RIBBON_STYLES } from './ribbon.js'
 import { rectFromPoints, selectInRect, selectionMode } from './selection.js'
@@ -17,123 +18,8 @@ import { DEFAULT_SNAP_OPTIONS, resolvePoint } from './snap.js'
 import { TOOLS, createToolSession } from './tools.js'
 
 /** 图层配色（按 DXF 颜色索引近似）。 */
-const LAYER_COLORS = {
-  轴网: '#5f6b78',
-  柱: '#ff8080',
-  梁: '#4cc2ff',
-  标注: '#d8e2ec',
-  0: '#8e9aa8',
-}
-const SELECTED_COLOR = '#ffb454'
-const PREVIEW_COLOR = '#4cc2ff'
-const SNAP_COLOR = '#7dffa8'
-/** 修剪时"将被剪掉的图元"的高亮色 */
-const TRIM_COLOR = '#ff8f5a'
-
-function colorOf(layer) {
-  return LAYER_COLORS[layer] ?? '#8e9aa8'
-}
 
 /** ribbon 的标签页与分组定义。 */
-const RIBBON_TABS = [
-  {
-    id: 'home',
-    label: '开始',
-    groups: [
-      {
-        id: 'draw',
-        label: '绘制',
-        buttons: [
-          { id: 'tool:point', label: '点', icon: 'point', hint: '指定点位置' },
-          { id: 'tool:line', label: '线段', icon: 'line', hint: '指定起点与终点' },
-          { id: 'tool:circle', label: '圆', icon: 'circle', hint: '指定圆心与半径' },
-          { id: 'tool:arc', label: '圆弧', icon: 'arc', hint: '起点 → 弧上一点 → 终点' },
-          { id: 'tool:rectangle', label: '矩形', icon: 'rectangle', hint: '指定对角两点' },
-          { id: 'tool:polyline', label: '多段线', icon: 'polyline', hint: '连续点击，回车结束' },
-        ],
-      },
-      {
-        id: 'snap',
-        label: '捕捉',
-        buttons: [
-          { id: 'snap:endpoint', label: '端点', icon: 'snapEndpoint', hint: '捕捉线段端点、顶点', toggle: true },
-          { id: 'snap:midpoint', label: '中点', icon: 'snapMidpoint', hint: '捕捉线段与多段线中点', toggle: true },
-          { id: 'snap:intersection', label: '交点', icon: 'snapIntersection', hint: '捕捉两图元的交点', toggle: true },
-        ],
-      },
-      {
-        id: 'edit',
-        label: '编辑',
-        buttons: [
-          { id: 'tool:select', label: '选择', icon: 'select', hint: '点击或框选图元' },
-          { id: 'cmd:delete', label: '删除', icon: 'delete', hint: '删除选中（Delete）' },
-          { id: 'cmd:explode', label: '炸开', icon: 'explode', hint: '把选中多段线炸成线段' },
-          { id: 'tool:break', label: '打断', icon: 'break', hint: '两点打断：同一点只断不删' },
-          { id: 'tool:trim', label: '修剪', icon: 'trim', hint: '点击要删掉的那一段' },
-          { id: 'tool:extend', label: '延伸', icon: 'extend', hint: '点靠近要延长的那一端' },
-          { id: 'tool:fillet', label: '圆角', icon: 'fillet', hint: '依次点两条线（半径来自设置）' },
-          { id: 'tool:chamfer', label: '倒角', icon: 'chamfer', hint: '依次点两条线（距离来自设置）' },
-          { id: 'cmd:undo', label: '撤销', icon: 'undo', hint: '撤销（Ctrl+Z）' },
-          { id: 'cmd:redo', label: '重做', icon: 'redo', hint: '重做（Ctrl+Shift+Z）' },
-        ],
-      },
-      {
-        id: 'transform',
-        label: '变换',
-        buttons: [
-          { id: 'tool:move', label: '移动', icon: 'move', hint: '基点 → 目标点（先选中）' },
-          { id: 'tool:copy', label: '复制', icon: 'copy', hint: '基点 → 目标点（先选中）' },
-          { id: 'tool:mirror', label: '镜像', icon: 'mirror', hint: '点镜像轴的两点（先选中）' },
-          { id: 'tool:rotate', label: '旋转', icon: 'rotate', hint: '点基点 → 点方向（先选中）' },
-          { id: 'tool:scale', label: '缩放', icon: 'scale', hint: '点基点（比例来自设置）' },
-          { id: 'cmd:array', label: '阵列', icon: 'array', hint: '按设置的行列与间距阵列（先选中）' },
-        ],
-      },
-      {
-        id: 'divide',
-        label: '等分',
-        buttons: [
-          { id: 'tool:divide', label: '定数等分', icon: 'divide', hint: '按设置段数放等分点' },
-          { id: 'tool:measure', label: '定距等分', icon: 'measure', hint: '按设置距离放等分点' },
-        ],
-      },
-      {
-        id: 'batch',
-        label: '批量',
-        buttons: [
-          {
-            id: 'cmd:breakIntersections',
-            label: '交点打断',
-            icon: 'intersectBreak',
-            hint: '在全部交点处打断（先选中则只处理选中）',
-          },
-          {
-            id: 'cmd:batchTrim',
-            label: '批量修剪',
-            icon: 'batchTrim',
-            hint: '剪掉选中图元两端伸出边界的部分',
-          },
-          {
-            id: 'cmd:batchExtend',
-            label: '批量延伸',
-            icon: 'batchExtend',
-            hint: '把选中图元的两端延伸到最近的边界',
-          },
-        ],
-      },
-      {
-        id: 'view',
-        label: '视图',
-        buttons: [{ id: 'cmd:fit', label: '适应窗口', icon: 'fit', hint: '缩放到全图' }],
-      },
-      {
-        id: 'file',
-        label: '文件',
-        buttons: [{ id: 'cmd:export', label: '导出', icon: 'export', hint: '存回 DXF（经服务端）' }],
-      },
-    ],
-  },
-]
 
 /** 把 ribbon 样式注入一次（多面板共存时不重复注入）。 */
 function ensureStyles() {
@@ -740,191 +626,13 @@ export const draftViewportPanel = {
       view.offsetY = -((bbox.minY + bbox.maxY) / 2) * view.scale
     }
 
-    // ── 绘制 ──────────────────────────────────────────────────
-    /** 画一个图元（共用实体与预览）。 */
-    const strokeEntity = (entity, color, dashed) => {
-      const p = entity.points
-      context.strokeStyle = color
-      context.fillStyle = color
-      context.setLineDash(dashed ? [5, 4] : [])
-
-      if (entity.kind === 'line') {
-        if (p.length < 4) return
-        const [x1, y1] = toScreen(p[0], p[1])
-        const [x2, y2] = toScreen(p[2], p[3])
-        context.beginPath()
-        context.moveTo(x1, y1)
-        context.lineTo(x2, y2)
-        context.stroke()
-      } else if (entity.kind === 'circle') {
-        if (p.length < 3) return
-        const [cx, cy] = toScreen(p[0], p[1])
-        context.beginPath()
-        context.arc(cx, cy, Math.max(p[2] * view.scale, 0.5), 0, Math.PI * 2)
-        context.stroke()
-      } else if (entity.kind === 'arc') {
-        if (p.length < 5) return
-        const points = arcPolyline(p[0], p[1], p[2], p[3], p[4], 48)
-        context.beginPath()
-        for (let i = 0; i + 1 < points.length; i += 2) {
-          const [x, y] = toScreen(points[i], points[i + 1])
-          if (i === 0) context.moveTo(x, y)
-          else context.lineTo(x, y)
-        }
-        context.stroke()
-      } else if (entity.kind === 'polyline') {
-        if (p.length < 4) return
-        context.beginPath()
-        for (let i = 0; i + 1 < p.length; i += 2) {
-          const [x, y] = toScreen(p[i], p[i + 1])
-          if (i === 0) context.moveTo(x, y)
-          else context.lineTo(x, y)
-        }
-        context.stroke()
-      } else if (entity.kind === 'point') {
-        if (p.length < 2) return
-        const [x, y] = toScreen(p[0], p[1])
-        const arm = 4
-        context.beginPath()
-        context.moveTo(x - arm, y)
-        context.lineTo(x + arm, y)
-        context.moveTo(x, y - arm)
-        context.lineTo(x, y + arm)
-        context.stroke()
-      } else if (entity.kind === 'text') {
-        if (p.length < 2) return
-        const [x, y] = toScreen(p[0], p[1])
-        context.font = '11px system-ui, sans-serif'
-        context.textAlign = 'center'
-        context.textBaseline = 'middle'
-        context.fillText(entity.text ?? '', x, y)
-      }
-      context.setLineDash([])
-    }
-
-    /** 画捕捉标记：端点方框、中点三角（与 AutoCAD 一致）。 */
-    const drawSnapMarker = (snap) => {
-      if (snap === null) return
-      const [x, y] = toScreen(snap.x, snap.y)
-      context.strokeStyle = SNAP_COLOR
-      context.lineWidth = 1.6
-      context.beginPath()
-      if (snap.type === 'endpoint') {
-        const arm = 6
-        context.rect(x - arm, y - arm, arm * 2, arm * 2)
-      } else if (snap.type === 'intersection') {
-        // 交点：叉（与 AutoCAD 的交叉标记一致）
-        const arm = 7
-        context.moveTo(x - arm, y - arm)
-        context.lineTo(x + arm, y + arm)
-        context.moveTo(x + arm, y - arm)
-        context.lineTo(x - arm, y + arm)
-      } else {
-        const arm = 7
-        context.moveTo(x, y - arm)
-        context.lineTo(x + arm, y + arm)
-        context.lineTo(x - arm, y + arm)
-        context.closePath()
-      }
-      context.stroke()
-      context.lineWidth = 1.2
-    }
-
-    const draw = () => {
-      const w = width()
-      const h = height()
-      context.clearRect(0, 0, w, h)
-      context.fillStyle = '#10151c'
-      context.fillRect(0, 0, w, h)
-
-      if (error) {
-        context.fillStyle = '#ff6b6b'
-        context.font = '13px system-ui, sans-serif'
-        context.fillText(error, 16, h / 2)
-        return
-      }
-      if (!drawing) {
-        context.fillStyle = '#7d8b9a'
-        context.font = '13px system-ui, sans-serif'
-        context.fillText('正在读取图纸…', 16, h / 2)
-        return
-      }
-
-      const visible = editor.visibleEntities()
-      // 指针型工具：光标下的图元高亮；圆角/倒角还要把已选的第一条线标出来
-      const pointerTool =
-        tool === 'trim' ||
-        tool === 'extend' ||
-        tool === 'fillet' ||
-        tool === 'chamfer' ||
-        tool === 'divide' ||
-        tool === 'measure'
-      const pointerTarget =
-        pointerTool && hover.worldX !== undefined
-          ? editor.hitTest(hover.worldX, hover.worldY, 8 / view.scale)
-          : null
-      for (const entity of visible) {
-        const selected = editor.selection.has(entity.id)
-        const highlighted = entity.id === pointerTarget || entity.id === pendingTarget
-        context.lineWidth = selected || highlighted ? 2.2 : 1.2
-        const color =
-          entity.id === pendingTarget
-            ? SELECTED_COLOR
-            : entity.id === pointerTarget
-              ? TRIM_COLOR
-              : selected
-                ? SELECTED_COLOR
-                : colorOf(entity.layer)
-        strokeEntity(entity, color, false)
-      }
-
-      // 绘制预览
-      if (session !== null && session.started) {
-        context.lineWidth = 1.4
-        for (const preview of session.preview(hover.worldX, hover.worldY)) {
-          strokeEntity(preview, PREVIEW_COLOR, true)
-        }
-      }
-
-      drawSnapMarker(lastSnap)
-
-      // 框选矩形：窗口（从左往右）= 蓝，交叉（从右往左）= 绿。
-      // 这两个颜色与 AutoCAD 一致，用户靠颜色就能判断"会选中什么"。
-      if (selectionBox !== null) {
-        const toLeft = drag !== null && drag.mode === 'box' && drag.endWorldX < drag.startWorldX
-        const color = toLeft ? '#7dffa8' : '#4cc2ff'
-        const [x1, y1] = toScreen(selectionBox.minX, selectionBox.maxY)
-        const [x2, y2] = toScreen(selectionBox.maxX, selectionBox.minY)
-        context.save()
-        context.fillStyle = toLeft ? 'rgba(125,255,168,0.12)' : 'rgba(76,194,255,0.12)'
-        context.fillRect(x1, y1, x2 - x1, y2 - y1)
-        context.strokeStyle = color
-        context.lineWidth = 1.4
-        context.setLineDash([6, 4])
-        context.strokeRect(x1, y1, x2 - x1, y2 - y1)
-        context.restore()
-        context.setLineDash([])
-      }
-
-      hud.textContent =
-        `${drawing.title} · ${drawing.format.toUpperCase()} · ${drawing.backend}` +
-        (tool === 'select' ? '' : ` · ${TOOLS[tool]?.hint ?? ''}`)
-
-      const toolLabel = TOOLS[tool]?.label ?? tool
-      const snapLabel =
-        [
-          snapOptions.endpoint ? '端点' : null,
-          snapOptions.midpoint ? '中点' : null,
-          snapOptions.intersection ? '交点' : null,
-        ]
-          .filter(Boolean)
-          .join('+') || '关'
-      status.textContent =
-        statusOverride ??
-        `工具 ${toolLabel} · 捕捉 ${snapLabel}` +
-          ` · 图元 ${visible.length}/${editor.entities.length}` +
-          ` · 选中 ${editor.selection.size} · 可撤销 ${editor.stack.size}`
-    }
+    /** 把当前状态交给绘制模块（模块只读，不持有状态）。 */
+    const draw = () =>
+      drawScene({
+        context, width, height, scale: view.scale, error, drawing, editor, session,
+        hover, lastSnap, pendingTarget, selectionBox, drag, tool, snapOptions,
+        toScreen, hud, status, statusOverride,
+      })
 
     const refresh = () => {
       // 炸开按钮只在选中了多段线时可用
@@ -1507,7 +1215,3 @@ export const draftViewportPanel = {
   },
 }
 
-// 让 `angleInArcRange` / `normalizeAngle` 的导入不被 lint 判为未使用：
-// 命中测试在 editor 里，但视口与它共用同一套角度约定。
-void normalizeAngle
-void angleInArcRange
