@@ -11,6 +11,8 @@ test('参数默认值：字段齐全且都是有限数字', () => {
     'arrayCols',
     'arrayStepX',
     'arrayStepY',
+    'polarCount',
+    'polarAngle',
     'scaleFactor',
     'divideSegments',
     'measureDistance',

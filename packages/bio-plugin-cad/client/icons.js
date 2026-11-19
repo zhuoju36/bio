@@ -84,6 +84,12 @@ export const ICONS = {
   /** 定距等分：尺子刻度 */
   measure: svg('<rect x="3" y="9" width="18" height="6" rx="0.5"/>' +
     '<path d="M7 9v3M11 9v3M15 9v3M19 9v3"/>'),
+  /** 环形阵列：圆心周围一圈副本 */
+  arrayPolar: svg('<circle cx="12" cy="12" r="2"/>' +
+    '<circle cx="12" cy="4" r="1.6" fill="currentColor" stroke="none"/>' +
+    '<circle cx="19.5" cy="16" r="1.6" fill="currentColor" stroke="none"/>' +
+    '<circle cx="4.5" cy="16" r="1.6" fill="currentColor" stroke="none"/>' +
+    '<path d="M13 7a7 7 0 0 1 5.6 4" stroke-dasharray="2 3"/>'),
   /** 阵列：网格 */
   array: svg('<rect x="4" y="4" width="5" height="5"/><rect x="15" y="4" width="5" height="5"/>' +
     '<rect x="4" y="15" width="5" height="5"/><rect x="15" y="15" width="5" height="5"/>'),

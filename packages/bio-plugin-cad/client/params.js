@@ -14,6 +14,8 @@ export const PARAM_DEFAULTS = {
   arrayCols: 2,
   arrayStepX: 3000,
   arrayStepY: 3000,
+  polarCount: 6,
+  polarAngle: 360,
   scaleFactor: 2,
   divideSegments: 3,
   measureDistance: 1000,

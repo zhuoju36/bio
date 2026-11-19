@@ -336,6 +336,27 @@ export const COMMANDS = {
         : noChange('没有可缩放的图元（比例需为正且不等于 1）')
     },
   },
+  'tool:arrayPolar': {
+    label: '环形阵列',
+    hint: '点圆心（数量与张角来自设置）',
+    icon: 'arrayPolar',
+    group: 'transform',
+    kind: 'points',
+    points: 1,
+    run(ctx, points) {
+      if (ctx.editor.selection.size === 0) return noChange('请先选中要阵列的对象')
+      const [[cx, cy]] = points
+      const ids = ctx.editor.arrayPolarSelected(
+        cx,
+        cy,
+        ctx.params.polarCount,
+        ctx.params.polarAngle,
+      )
+      return ids.length > 0
+        ? ok(`已环形阵列 ${ctx.params.polarCount} 个（${ctx.params.polarAngle}°）`)
+        : noChange('环形阵列参数没有产生副本（数量需 ≥ 2、张角非 0）')
+    },
+  },
   'cmd:array': {
     label: '阵列',
     hint: '按设置的行列与间距阵列（先选中）',

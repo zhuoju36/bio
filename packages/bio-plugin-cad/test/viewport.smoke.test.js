@@ -128,6 +128,12 @@ test('视口：挂载、绘制、工具与撤销整条链路不抛错', async ()
     assert.equal(trimmed.changed, true)
     assert.match(trimmed.message, /已修剪/)
 
+    // 环形阵列：绕图纸中心生成副本
+    api.selectByWorldRect(0, 0, 100, 100)
+    const polar = api.arrayPolarSelection(4, 360, 50, 50)
+    assert.ok(polar.length > 0, '环形阵列应生成副本')
+    api.undo()
+
     // 框选与撤销
     const selection = api.selectByWorldRect(0, 0, 100, 100)
     assert.equal(selection.mode, 'window')

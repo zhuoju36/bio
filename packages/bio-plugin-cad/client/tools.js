@@ -63,6 +63,12 @@ export const TOOLS = {
     hint: '依次点两条线（距离来自设置）',
     pointer: true,
   },
+  arrayPolar: {
+    id: 'arrayPolar',
+    label: '环形阵列',
+    hint: '点圆心（数量与张角来自设置）',
+    command: true,
+  },
   move: {
     id: 'move',
     label: '移动',
@@ -122,6 +128,7 @@ export function requiredPoints(toolId) {
     case 'rotate':
       return 2
     case 'scale':
+    case 'arrayPolar':
       return 1
     case 'arc':
       return 3

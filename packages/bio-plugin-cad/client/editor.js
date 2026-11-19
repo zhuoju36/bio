@@ -1109,6 +1109,43 @@ export class DraftEditor {
   }
 
   /**
+   * 环形阵列：绕圆心按总张角生成副本（原图元保留）。
+   *
+   * 整圆（≥360°）按 `count` 等分——最后一份不会叠回原处；
+   * 非整圆按 `count-1` 等分，首末两份正好落在张角两端（AutoCAD 的约定）。
+   *
+   * @param angleDegrees 总张角；负值表示顺时针
+   * @returns 新图元的 id
+   */
+  arrayPolarSelected(cx, cy, count, angleDegrees = 360) {
+    const targets = this.selectedEntities()
+    if (targets.length === 0) return []
+
+    const total = Math.floor(count)
+    if (total < 2) return []
+    const sweep = Math.min(Math.abs(angleDegrees), 360)
+    if (!(sweep > 0)) return []
+    const full = sweep >= 360 - 1e-9
+    const perStep = (full ? sweep / total : sweep / (total - 1)) * (angleDegrees < 0 ? -1 : 1)
+    if (!Number.isFinite(perStep) || Math.abs(perStep) < 1e-9) return []
+
+    const base = this.#toInputs(targets)
+    const inputs = []
+    for (let index = 1; index < total; index++) {
+      const angle = (perStep * Math.PI * index) / 180
+      for (const input of base) {
+        const rotated = rotateEntity(input, cx, cy, angle)
+        if (rotated !== null) inputs.push(rotated)
+      }
+    }
+    if (inputs.length === 0) return []
+
+    const ids = this.addEntities(inputs, `环形阵列 ${total}`)
+    this.setSelection(ids)
+    return ids
+  }
+
+  /**
    * 镜像：以两点连线为轴生成镜像副本（原图元保留，AutoCAD 的默认行为）。
    *
    * @returns 新图元的 id

@@ -690,6 +690,10 @@ export const draftViewportPanel = {
         refresh()
         return scaled
       },
+      /** 供测试与外部脚本：环形阵列选中图元（绕 (cx, cy)）。 */
+      arrayPolarSelection(count, angle, cx, cy) {
+        return editor.arrayPolarSelected(cx, cy, count, angle)
+      },
       /** 供测试与外部脚本：按当前参数阵列选中图元。 */
       arraySelection() {
         return editor.arraySelected(
