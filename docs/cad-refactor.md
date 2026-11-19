@@ -417,5 +417,6 @@ COMMANDS['tool:trim'] = {
 - `tools.js` 的 `TOOLS` 仍带 label/hint：会话型工具的元数据在两边各有一份，
   但 `commands.test.js` 会检查 `points` 不漂移；彻底合并会把
   `tools.js` 变成"注册表的下游"，收益小于风险。
-- `test/editor.test.js` 仍是单文件（约 1,100 行）。拆它是纯组织问题，
-  不影响运行；等下次改动这块时顺手拆。
+- ~~`test/editor.test.js` 仍是单文件~~：已按主题拆成 7 个文件
+  （base / trim / extend / fillet / transform / rotate-divide / id），
+  共用夹具移到 `test/helpers.js`；原 1,210 行现在最大单文件 424 行。

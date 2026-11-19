@@ -268,24 +268,29 @@ editor.js    breakAt / breakBetween  →  切分图元（一条命令，一次�
 
 ```
 client/
-├── commands.js  命令注册表（显示 + 交互模型 + 执行入口）
-├── geometry.js  纯几何的汇总入口（geometry/ 下按主题拆分）
-├── intersect.js 图元求交、交点捕捉与射线求交（纯函数）
-├── parcel.js    列式二进制编解码
-├── snap.js      捕捉引擎（端点/中点/交点，纯函数）
-├── selection.js 框选判定（窗口/交叉，纯函数）
-├── icons.js     内联 SVG 图标
-├── tools.js     工具状态机（纯逻辑，不碰 DOM）
-├── editor.js    文档模型 + 命令（复用 bio-core 的 CommandStack）
-├── ribbon.js    AutoCAD 风格 ribbon 组件
-├── viewport.js  Canvas 2D 视口（把上面几块接起来）
-├── layers.js    图层面板
-├── settings.js  显示设置
-└── index.js     客户端插件入口
+├── commands.js       命令注册表（显示 + 交互模型 + 执行入口）
+├── params.js         可调参数的默认值（唯一来源）
+├── geometry.js       纯几何的汇总入口
+│   └── geometry/     primitives / fillet / transforms / measure
+├── intersect.js      图元求交、交点捕捉与射线求交（纯函数）
+├── parcel.js         列式二进制编解码（DGP1 / DGR1 / DGS1）
+├── snap.js           捕捉引擎（纯函数）
+├── selection.js      框选判定（纯函数）
+├── editor.js         文档模型 + 命令（复用 bio-core 的 CommandStack）
+├── tools.js          点序状态机（纯逻辑）
+├── icons.js          内联 SVG 图标
+├── ribbon.js         AutoCAD 风格 ribbon 组件
+├── viewport.js       面板：状态、手势、装配
+├── viewport/
+│   ├── paint.js      绘制（只读状态，显式 deps）
+│   └── tabs.js       从注册表派生的 ribbon 数据
+├── layers.js         图层面板
+└── index.js          客户端插件入口
 ```
 
-**前四个文件不碰 DOM**，因此绘图逻辑被 100 多个单元测试覆盖，
-其中几何、求交、捕捉是纯函数，工具是纯状态机。
+除 `viewport*` / `ribbon` / `layers` / `icons` 外都不碰 DOM，因此被 160 多个
+单元测试覆盖；DOM 部分由 `test/viewport.smoke.test.js`（最小 DOM 桩，
+跑「挂载 → 绘制 → 工具 → 撤销」）兜底。
 
 ## 插件重挂的注意事项
 
