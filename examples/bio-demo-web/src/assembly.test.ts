@@ -130,9 +130,9 @@ test('版本门：v1 fixture 升级为 v2，返回 migratedFrom=1 且不丢荷�
   assert.deepEqual(loaded.document.loadCases[0]?.patterns, [
     { patternId: loaded.document.patterns[0]?.id, factor: 1 },
   ])
-  // 样式 id 从 v1 的 nextId=6 续号，迁移后前移。
-  assert.equal(loaded.document.patterns[0]?.id, 6)
-  assert.equal(loaded.document.nextId, 7)
+  // 样式 id 从 v1 的 nextId=13 续号，迁移后前移。
+  assert.equal(loaded.document.patterns[0]?.id, 13)
+  assert.equal(loaded.document.nextId, 14)
 })
 
 test('版本门：不支持的版本显式失败并说明支持范围', () => {
@@ -196,10 +196,10 @@ const BASELINES = [
     },
   },
   {
-    // 旧版文档：几何/荷载与 v2 悬臂梁相同，所以结果必须与它一致；
-    // 差别只在响应带 migratedFrom=1（inputHash 不锁——元素 id 来自 v1 的编号，
-    // 哈希不同是正常的，位移与反力一致才是要证明的事）。
+    // 旧版文档：实体编号与 v2 悬臂梁一致，所以升级后派生出的 IR 逐字节相同——
+    // 连 inputHash 都必须相同；响应额外带 migratedFrom=1。
     workspace: 'cantilever-v1',
+    inputHash: 'ae985e2c',
     migratedFrom: 1,
     cases: {
       端部荷载: { maxU: 8.888889e-3, sumRz: 20_000, sumRx: 0 },

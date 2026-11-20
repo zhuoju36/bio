@@ -111,33 +111,35 @@ export const LEGACY_CANTILEVER_V1: unknown = {
   conventions: CONVENTIONS,
   specializations: [],
   codes: [],
-  // v1 工况 id = 5；迁移从 nextId=6 续号给样式。
-  nextId: 6,
+  // 实体编号与 v2 工作区 `cantilever` 完全一致：成员 1、截面 6、材料 5、支座 8、工况 12。
+  // 这样升级后派生出的 IR 与 v2 逐字节相同（连 inputHash 都一致），
+  // "迁移没动过求解看到的东西"就成了可机器核对的事实，而不只是数值接近。
+  nextId: 13,
   members: [
     {
-      id: 3,
+      id: 1,
       kind: 'beam',
       name: 'B1',
-      sectionId: 2,
-      materialId: 1,
+      sectionId: 6,
+      materialId: 5,
       points: [
         [0, 0, 4],
         [6, 0, 4],
       ],
     },
   ],
-  sections: [{ id: 2, name: '截面 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
-  materials: [{ id: 1, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+  sections: [{ id: 6, name: '截面 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+  materials: [{ id: 5, name: 'C30', kind: 'concrete', E: 3.0e10 }],
   groups: [],
   supports: [
-    { id: 4, target: { kind: 'member-end', member: 3, end: 'i' }, preset: 'fixed' },
+    { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
   ],
   loadCases: [
     {
-      id: 5,
+      id: 12,
       name: '端部荷载',
       kind: 'live',
-      loads: [{ kind: 'nodal', member: 3, end: 'j', components: { fz: -20_000 } }],
+      loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -20_000 } }],
     },
   ],
   loadCombinations: [],
