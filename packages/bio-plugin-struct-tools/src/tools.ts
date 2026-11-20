@@ -22,13 +22,14 @@
  * `check` 只读结果，`query_result` 只读状态。因此**都不需要确认闸门**——
  * 确认只该为"用户拿不回来的操作"而弹（ADR-0016 §八）。
  *
- * ## 一条刻意的取舍：不返回原始数组
+ * ## 一条刻意的取舍：不返回原始数组，但**分平动/转动**
  *
- * `cases[].maxDisplacement` / `maxReaction` 只给"绝对值最大的那个分量"及其下标。
- * 结果数组是**按自由度扁平排列**的（`SolveResult` 只说"全局位移"，没说布局），
- * 工具层拿不到 `model.dofs`，因此不按平动/转动拆开算——那会引入一个
- * 编排层没有承诺的下标假设。`componentIndex` 原样给出，调用方知道自由度时
- * （例如 6 自由度刚架）可自行判断它是平动还是转动分量。
+ * `cases[].maxDisplacement` / `maxReaction` 只给"绝对值最大的那个分量"及其下标，
+ * 并且按 `AnalysisRun.dofs` 拆成 `translation`（m / N）与 `rotation`（rad / N·m）两类。
+ * 结果数组是**按自由度扁平排列**的；平动与转动差着量纲，混成一个数交给调用方
+ * 等于让每个使用方自己再去猜 `dofs`——工具摘要应当自带量纲，否则它就只是
+ * 一条"看起来能用"的原始数据。某一类没有分量（例如 `dofs=3` 的桁架没有转动）时
+ * 该字段省略，而不是补一个 0。
  */
 
 import { defineTool } from '@zhuoju36/bio-sdk'
@@ -52,46 +53,63 @@ export interface StructToolDeps {
 /* ────────────────────────────── 常量 ────────────────────────────── */
 
 /**
- * 结果数组里平动/转动分量混排，单位**随下标变化**。
+ * 四类分量的单位。
  *
- * 不给"m"或"rad"中的某一个：工具层不知道每结点自由度数（见文件头取舍），
- * 硬写一个单位会把转动分量说成米——这比不给单位更危险。
+ * 平动与转动是**不同量纲**，不能混在一个数里报：1.5e-3 米与 1.5e-3 弧度
+ * 差着数量级。`AnalysisRun.dofs` 让工具层能按 `componentIndex % dofs` 把
+ * 分量归到正确的一类，于是每条摘要都自带单位（ADR-0016：摘要要能直接读）。
  */
-const DISPLACEMENT_UNIT = 'm/rad'
-const REACTION_UNIT = 'N/N·m'
+const DISPLACEMENT_TRANSLATION_UNIT = 'm'
+const DISPLACEMENT_ROTATION_UNIT = 'rad'
+const REACTION_TRANSLATION_UNIT = 'N'
+const REACTION_ROTATION_UNIT = 'N·m'
+/** 每个结点前 3 个自由度是平动（`ux/uy/uz`），之后才是转动（`rx/ry/rz`）。 */
+const TRANSLATION_DOF_COUNT = 3
 
 /** 错误消息里"先跑一次"的统一说法；两处提示用同一个词，避免模型对不上。 */
 const RUN_TOOL = 'struct.run'
 
 /* ────────────────────────────── 极值摘要 ────────────────────────────── */
 
-/** 一个分量极值：下标原样给出，单位由调用方按自由度解释。 */
+/** 一个分量极值：下标原样给出（便于回到原始数组核对），单位由分类决定。 */
 interface ComponentExtremum {
   readonly value: number
   readonly componentIndex: number
 }
 
-/** 极值的求取结果：要么给出极值，要么给出**为什么给不出**。 */
+/** 按量纲拆开的极值；某类没有分量时省略（模型没有转动自由度就没有 rotation）。 */
+interface ExtremumPair {
+  readonly translation?: ComponentExtremum
+  readonly rotation?: ComponentExtremum
+}
+
+/** 极值的求取结果：要么给出各类极值，要么给出**为什么给不出**。 */
 interface ExtremumResult {
-  readonly extremum?: ComponentExtremum
-  /** 缺数组 / 空数组 / 含非有限值时的可读原因；正常时缺省。 */
+  readonly extrema?: ExtremumPair
+  /** 缺数组 / 空数组 / 长度与 dofs 不符 / 含非有限值时的可读原因。 */
   readonly problem?: string
 }
 
 /**
- * 求扁平结果数组里绝对值最大的分量。
+ * 求扁平结果数组里**平动与转动各自**绝对值最大的分量。
  *
- * 三条刻意规则：
+ * 结果数组按自由度扁平排列（`values[i * dofs + k]` 是第 i 个结点的第 k 个分量），
+ * 因此要按 `dofs` 取模来分类：`模 < 3` 是平动，`>= 3` 是转动。
+ *
+ * 四条刻意规则：
  *
  *  - **缺数组与空数组都要说明**，不能当成 0：0 是一个合法位移
  *    （完全约束的结点），"没算"与"不动"必须可区分；
+ *  - **长度不是 `dofs` 的整数倍时不猜**：数组被截断或 layout 不同时，
+ *    按下标归类会读到别的结点/别的量纲，宁可整项不给，也不给一个错位的数；
  *  - 出现 `NaN` / `Infinity` 时**不给极值**：数组里混入非有限值说明结果本身
  *    不可信，跳过它再报一个"看起来正常"的最大值，等于把坏结果洗白；
  *  - 越界下标不读（`noUncheckedIndexedAccess` 已要求判 `undefined`），
  *    畸形数组宁可少读一个分量，也不抛 TypeError。
  */
-function maxAbsComponent(
+function splitMaxAbsComponent(
   values: Float64Array | undefined | null,
+  dofs: number,
   label: '位移' | '反力',
 ): ExtremumResult {
   if (values === undefined || values === null) {
@@ -100,9 +118,21 @@ function maxAbsComponent(
   if (values.length === 0) {
     return { problem: `${label}数组为空` }
   }
+  if (!Number.isInteger(dofs) || dofs < 1) {
+    return {
+      problem: `结果的每结点自由度 dofs=${String(dofs)} 非法，无法把${label}分量分成平动/转动`,
+    }
+  }
+  if (values.length % dofs !== 0) {
+    return {
+      problem:
+        `${label}数组长度 ${values.length} 不是每结点自由度 dofs=${dofs} 的整数倍，` +
+        '按下标归类会错位，因此不给出最大值',
+    }
+  }
 
-  let maximum = -1
-  let index = -1
+  let translation: ComponentExtremum | undefined
+  let rotation: ComponentExtremum | undefined
   let nonFinite = 0
   for (let position = 0; position < values.length; position++) {
     const value = values[position]
@@ -112,9 +142,13 @@ function maxAbsComponent(
       continue
     }
     const magnitude = Math.abs(value)
-    if (magnitude > maximum) {
-      maximum = magnitude
-      index = position
+    if (position % dofs < TRANSLATION_DOF_COUNT) {
+      // `>` 而不是 `>=`：同一量级时保留**先出现**的分量，输出稳定、可复现。
+      if (translation === undefined || magnitude > translation.value) {
+        translation = { value: magnitude, componentIndex: position }
+      }
+    } else if (rotation === undefined || magnitude > rotation.value) {
+      rotation = { value: magnitude, componentIndex: position }
     }
   }
 
@@ -123,17 +157,49 @@ function maxAbsComponent(
       problem: `${label}数组含 ${nonFinite} 个非有限值（NaN/Infinity），结果本身不可信，不给出最大值`,
     }
   }
-  if (index < 0) {
+  if (translation === undefined && rotation === undefined) {
     return { problem: `${label}数组没有可用的有限数值` }
   }
-  return { extremum: { value: maximum, componentIndex: index } }
+  return {
+    extrema: {
+      ...(translation === undefined ? {} : { translation }),
+      ...(rotation === undefined ? {} : { rotation }),
+    },
+  }
+}
+
+/** 给极值补上它所属量纲的单位。 */
+function withUnit(extremum: ComponentExtremum, unit: string): { value: number; componentIndex: number; unit: string } {
+  return { value: extremum.value, componentIndex: extremum.componentIndex, unit }
+}
+
+/** 把极值对投影成输出字段；两类都没有时返回 `undefined`（省略该字段 + note 说明原因）。 */
+function toExtremumSummary(
+  result: ExtremumResult,
+  translationUnit: string,
+  rotationUnit: string,
+): { translation?: { value: number; componentIndex: number; unit: string }; rotation?: { value: number; componentIndex: number; unit: string } } | undefined {
+  const extrema = result.extrema
+  if (extrema === undefined) return undefined
+  if (extrema.translation === undefined && extrema.rotation === undefined) return undefined
+  return {
+    ...(extrema.translation === undefined
+      ? {}
+      : { translation: withUnit(extrema.translation, translationUnit) }),
+    ...(extrema.rotation === undefined ? {} : { rotation: withUnit(extrema.rotation, rotationUnit) }),
+  }
 }
 
 /** 一个工况的摘要。字段缺省 = "给不出"，原因写在 `note` 里。 */
+interface ExtremumSummary {
+  translation?: { value: number; componentIndex: number; unit: string }
+  rotation?: { value: number; componentIndex: number; unit: string }
+}
+
 interface CaseSummary {
   caseName: string
-  maxDisplacement?: { value: number; componentIndex: number; unit: string }
-  maxReaction?: { value: number; componentIndex: number; unit: string }
+  maxDisplacement?: ExtremumSummary
+  maxReaction?: ExtremumSummary
   note?: string
 }
 
@@ -150,32 +216,26 @@ function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
   const summaries: CaseSummary[] = []
 
   for (const [caseName, caseResult] of Object.entries(cases)) {
-    const displacement = maxAbsComponent(caseResult.displacements, '位移')
-    const reaction = maxAbsComponent(caseResult.reactions, '反力')
+    const displacement = splitMaxAbsComponent(caseResult.displacements, run.dofs, '位移')
+    const reaction = splitMaxAbsComponent(caseResult.reactions, run.dofs, '反力')
+    const maxDisplacement = toExtremumSummary(
+      displacement,
+      DISPLACEMENT_TRANSLATION_UNIT,
+      DISPLACEMENT_ROTATION_UNIT,
+    )
+    const maxReaction = toExtremumSummary(
+      reaction,
+      REACTION_TRANSLATION_UNIT,
+      REACTION_ROTATION_UNIT,
+    )
     const problems = [displacement.problem, reaction.problem].filter(
       (problem): problem is string => problem !== undefined,
     )
 
     summaries.push({
       caseName,
-      ...(displacement.extremum === undefined
-        ? {}
-        : {
-            maxDisplacement: {
-              value: displacement.extremum.value,
-              componentIndex: displacement.extremum.componentIndex,
-              unit: DISPLACEMENT_UNIT,
-            },
-          }),
-      ...(reaction.extremum === undefined
-        ? {}
-        : {
-            maxReaction: {
-              value: reaction.extremum.value,
-              componentIndex: reaction.extremum.componentIndex,
-              unit: REACTION_UNIT,
-            },
-          }),
+      ...(maxDisplacement === undefined ? {} : { maxDisplacement }),
+      ...(maxReaction === undefined ? {} : { maxReaction }),
       ...(problems.length === 0 ? {} : { note: problems.join('；') }),
     })
   }
@@ -217,6 +277,12 @@ function describeRun(
 
 /* ────────────────────────────── 验算摘要 ────────────────────────────── */
 
+/** 被验算实体的投影：只有种类与 id（`CheckResult.target` 本身就是这两个字段）。 */
+interface CheckTargetSummary {
+  readonly kind: 'group' | 'member'
+  readonly id: number
+}
+
 /** 一条判据的可读投影（只带模型用得上的字段，不复制 inputs/目标树）。 */
 interface CheckItemSummary {
   checkId: string
@@ -227,9 +293,44 @@ interface CheckItemSummary {
   capacity?: number
   unit?: string
   caseName?: string
+  target?: CheckTargetSummary
+  targetName?: string
 }
 
-function toCheckItem(result: CheckResult): CheckItemSummary {
+/**
+ * 分组 id → 名称。
+ *
+ * 只在**真的出现分组目标**时才去取文档：`document()` 返回深副本，代价不小，
+ * 而多数判据没有 target 或只锚在构件上。取不到名字也不影响判据本身，
+ * 因此这里把失败折成 `undefined`，而不是让整次验算失败。
+ */
+function groupNamesOf(
+  analysis: StructAnalysisService,
+  results: readonly CheckResult[],
+): ReadonlyMap<number, string> | undefined {
+  if (!results.some((result) => result.target?.kind === 'group')) return undefined
+  try {
+    const document = analysis.document()
+    return new Map(document.groups.map((group) => [group.id, group.name]))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 把一条判据投影成工具输出。
+ *
+ * `target` 必须带出去：真实多高层里同一条条文会按「楼层 × 工况」各出一条，
+ * 只有 `caseName` + `demand` 时 AI 无法回答"哪一层超限"——而那正是这条判据
+ * 的全部用处。分组名（`targetName`）能查到就补上，查不到只给 id。
+ */
+function toCheckItem(
+  result: CheckResult,
+  groupNames: ReadonlyMap<number, string> | undefined,
+): CheckItemSummary {
+  const target = result.target
+  const targetName =
+    target !== undefined && target.kind === 'group' ? groupNames?.get(target.id) : undefined
   return {
     checkId: result.checkId,
     criterion: result.criterion,
@@ -239,6 +340,8 @@ function toCheckItem(result: CheckResult): CheckItemSummary {
     ...(result.capacity === undefined ? {} : { capacity: result.capacity }),
     ...(result.unit === undefined ? {} : { unit: result.unit }),
     ...(result.caseName === undefined ? {} : { caseName: result.caseName }),
+    ...(target === undefined ? {} : { target: { kind: target.kind, id: target.id } }),
+    ...(targetName === undefined ? {} : { targetName }),
   }
 }
 
@@ -254,7 +357,7 @@ function toCheckItem(result: CheckResult): CheckItemSummary {
 function describeCheckSummary(
   summary: CheckSummary,
   registered: number,
-  results: readonly CheckResult[],
+  checks: readonly CheckItemSummary[],
 ): string {
   if (summary.total === 0) {
     if (registered === 0) {
@@ -273,14 +376,25 @@ function describeCheckSummary(
     `${summary.total} 项判据：${summary.pass} 通过、${summary.fail} 不通过、${summary.skipped} 跳过`
 
   if (summary.verdict === 'fail') {
-    const failed = [...new Set(results.filter((item) => item.verdict === 'fail').map((item) => item.checkId))]
+    // 带出实体：多高层里同一 checkId 会按楼层各出一条，只说 checkId
+    // 回答不了"哪一层超限"（而这是这条判据的全部用处）。
+    const failed = [
+      ...new Set(
+        checks
+          .filter((item) => item.verdict === 'fail')
+          .map((item) => {
+            const target = targetText(item)
+            return target.length === 0 ? item.checkId : `${item.checkId}（${target}）`
+          }),
+      ),
+    ]
     return `${counts}；不通过：${failed.join('、')}。至少一条判据不满足，不能算通过。`
   }
 
   if (summary.verdict === 'none') {
     const reasons = [
       ...new Set(
-        results
+        checks
           .filter((item) => item.verdict === 'skipped')
           .map((item) => item.skipReason ?? '（未说明原因）'),
       ),
@@ -305,32 +419,77 @@ function formatNumber(value: number): string {
   return Number.isFinite(value) ? value.toPrecision(4) : String(value)
 }
 
+/**
+ * 一个工况的极值 → 人话。
+ *
+ * 平动与转动分开写、各带自己的单位；某一类没有分量时只说另一类，
+ * **不补 0**——"没有转动自由度"与"转动为零"是两件事。
+ */
+function describeExtremumPair(summary: ExtremumSummary | undefined, missing: string): string {
+  if (summary === undefined) return missing
+  const parts: string[] = []
+  if (summary.translation !== undefined) {
+    parts.push(
+      `平动 ${formatNumber(summary.translation.value)} ${summary.translation.unit}` +
+        `（分量 ${summary.translation.componentIndex}）`,
+    )
+  }
+  if (summary.rotation !== undefined) {
+    parts.push(
+      `转动 ${formatNumber(summary.rotation.value)} ${summary.rotation.unit}` +
+        `（分量 ${summary.rotation.componentIndex}）`,
+    )
+  }
+  return parts.length === 0 ? missing : parts.join('、')
+}
+
+/** 判据目标的短文本：`3F #11` / `member #1`；没有 target 时是空串。 */
+function targetText(item: CheckItemSummary): string {
+  if (item.target === undefined) return ''
+  const name = item.targetName
+  return name === undefined ? `${item.target.kind} #${item.target.id}` : `${name} #${item.target.id}`
+}
+
 /* ────────────────────────────── 输出 schema ────────────────────────────── */
 
 /**
- * 极值对象的字段。
+ * 一个分量的极值字段。
  *
  * 写成 `as const` 常量而不是返回 `ValueSpec` 的工厂函数：一旦标注成 `ValueSpec`，
  * `InferOutput` 只能看到那个联合类型，`render` 里的 `value` 就退化成大联合。
- * 保字面量，才能保住 `value.cases[0].maxDisplacement.value` 这种字段访问。
+ * 保字面量，才能保住 `value.cases[0].maxDisplacement.translation.value` 这种字段访问。
  */
-const EXTREMUM_PROPERTIES = {
+const COMPONENT_PROPERTIES = {
   value: {
     type: 'number',
     required: true,
-    description: '绝对值最大的分量（结果数组里 |值| 的最大者）',
+    description: '该类分量里绝对值最大者（平动 m 与转动 rad 分别取值）',
   },
   componentIndex: {
     type: 'number',
     integer: true,
     required: true,
     description:
-      '扁平结果数组下标（从 0 起）。`下标 % 每结点自由度数` 得分量号：frame3d（6 自由度）的 0/1/2 是平动、3/4/5 是转动',
+      '扁平结果数组下标（从 0 起）。`下标 % 每结点自由度数` 是分量号：0/1/2 平动、3/4/5 转动（frame3d）',
   },
   unit: {
     type: 'string',
     required: true,
-    description: '分量单位随下标变化：平动分量 m、转动分量 rad（反力则是 N / N·m）',
+    description: '该类的单位：位移平动 m / 转动 rad；反力平动 N / 转动 N·m',
+  },
+} as const
+
+/** 按量纲拆开的极值；某一类不存在时该字段省略（不是补 0）。 */
+const EXTREMUM_PROPERTIES = {
+  translation: {
+    type: 'object',
+    description: '平动分量（`dof % dofs < 3`）里绝对值最大者；没有平动分量时省略',
+    properties: COMPONENT_PROPERTIES,
+  },
+  rotation: {
+    type: 'object',
+    description: '转动分量（`dof % dofs >= 3`）里绝对值最大者；模型没有转动自由度（如 dofs=3）时省略',
+    properties: COMPONENT_PROPERTIES,
   },
 } as const
 
@@ -339,12 +498,13 @@ const CASE_FIELDS = {
   caseName: { type: 'string', required: true, description: '工况/组合名（原样取自求解结果）' },
   maxDisplacement: {
     type: 'object',
-    description: '位移数组里绝对值最大的分量；该工况没有位移数组时省略（原因见 note）',
+    description:
+      '位移的两个量纲各自的最大值；该工况没有位移数组时省略（原因见 note）',
     properties: EXTREMUM_PROPERTIES,
   },
   maxReaction: {
     type: 'object',
-    description: '反力数组里绝对值最大的分量；该工况没有反力数组时省略（原因见 note）',
+    description: '反力的两个量纲各自的最大值；该工况没有反力数组时省略（原因见 note）',
     properties: EXTREMUM_PROPERTIES,
   },
   note: { type: 'string', description: '给不出某项最大值时的原因；正常时省略' },
@@ -365,6 +525,24 @@ const CHECK_ITEM_FIELDS = {
   capacity: { type: 'number', description: '抗力（限值）；与 demand 同单位' },
   unit: { type: 'string', description: 'demand/capacity 的单位' },
   caseName: { type: 'string', description: '观测工况名；与工况无关的判据省略' },
+  target: {
+    type: 'object',
+    description:
+      '被验算的实体（楼层分组 / 构件）；与工况无关的判据省略。同一 checkId 会按实体各出一条，靠它区分是哪一层/哪根构件',
+    properties: {
+      kind: {
+        type: 'string',
+        required: true,
+        enum: ['group', 'member'],
+        description: '实体种类：group = 分组（如楼层），member = 构件',
+      },
+      id: { type: 'number', integer: true, required: true, description: '分组 / 构件 id' },
+    },
+  },
+  targetName: {
+    type: 'string',
+    description: '分组名（如「3F」）；target.kind=group 且能在当前文档里查到名字时出现',
+  },
 } as const
 
 /* ────────────────────────────── struct.run ────────────────────────────── */
@@ -440,16 +618,10 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       render: (_args, value) => {
         const lines: string[] = [value.note]
         for (const item of value.cases) {
-          const displacement =
-            item.maxDisplacement === undefined
-              ? '位移最大值缺失'
-              : `最大位移分量 ${formatNumber(item.maxDisplacement.value)}（分量 ${item.maxDisplacement.componentIndex}，${item.maxDisplacement.unit}）`
-          const reaction =
-            item.maxReaction === undefined
-              ? '反力最大值缺失'
-              : `最大反力分量 ${formatNumber(item.maxReaction.value)}（分量 ${item.maxReaction.componentIndex}，${item.maxReaction.unit}）`
+          const displacement = describeExtremumPair(item.maxDisplacement, '位移最大值缺失')
+          const reaction = describeExtremumPair(item.maxReaction, '反力最大值缺失')
           const note = item.note === undefined ? '' : `（${item.note}）`
-          lines.push(`${item.caseName}：${displacement}；${reaction}${note}`)
+          lines.push(`${item.caseName}：位移 ${displacement}；反力 ${reaction}${note}`)
         }
         return [{ type: 'text', text: lines.join('\n') }]
       },
@@ -538,9 +710,11 @@ function checkTool(deps: StructToolDeps): ToolDescriptor {
       render: (_args, value) => {
         const lines: string[] = [value.summary]
         for (const item of value.checks) {
+          const target = targetText(item)
+          const label = target.length === 0 ? item.checkId : `[${target}] ${item.checkId}`
           if (item.verdict === 'skipped') {
             lines.push(
-              `- 跳过 ${item.checkId}：${item.criterion}（${item.skipReason ?? '未说明原因'}）`,
+              `- 跳过 ${label}：${item.criterion}（${item.skipReason ?? '未说明原因'}）`,
             )
             continue
           }
@@ -550,7 +724,7 @@ function checkTool(deps: StructToolDeps): ToolDescriptor {
                 ? ''
                 : `；作用 ${formatNumber(item.demand)} / 抗力 ${formatNumber(item.capacity)}` +
                   (item.unit === undefined ? '' : ` ${item.unit}`)
-            lines.push(`- 不通过 ${item.checkId}：${item.criterion}${numbers}`)
+            lines.push(`- 不通过 ${label}：${item.criterion}${numbers}`)
           }
         }
         return [{ type: 'text', text: lines.join('\n') }]
@@ -577,6 +751,12 @@ function checkTool(deps: StructToolDeps): ToolDescriptor {
         // 只是"还没有结果"这一种情况需要补工具名换算；并发（"首次求解正在进行，
         // 已 X ms"）、未登记 id、规范插件实现错误都**原样透传**——它们自带修法，
         // 而并发那条里的"已 X ms"只有编排层知道。
+        //
+        // ⚠️ 这里靠 workbench 的错误文案锚定（`还没有成功求解过，无法验算`）。
+        // 若 workbench 将来改了这句话，这段追加的"工具表里对应 struct.run"提示
+        // 会**消失**，但 workbench 的原文仍会原样透传给用户——不会吞错，只是少一句
+        // 工具名换算。解除条件：workbench 导出结构化的错误码（或 `AnalysisRun`
+        // 之外的"是否有结果"查询），届时改判错误码，不再匹配字符串。
         if (message.includes('还没有成功求解过，无法验算')) {
           throw new Error(
             `${message}（工具表里对应的就是 ${RUN_TOOL}：跑完再调用 struct.check。）`,
@@ -586,14 +766,17 @@ function checkTool(deps: StructToolDeps): ToolDescriptor {
       }
 
       const summary = summarizeChecks(results)
+      // 分组名只在确有 group 目标时才查（`document()` 是深副本，代价不小）。
+      const groupNames = groupNamesOf(analysis, results)
+      const checks = results.map((result) => toCheckItem(result, groupNames))
       return {
         verdict: summary.verdict,
         total: summary.total,
         pass: summary.pass,
         fail: summary.fail,
         skipped: summary.skipped,
-        summary: describeCheckSummary(summary, analysis.checkSpecs().length, results),
-        checks: results.map(toCheckItem),
+        summary: describeCheckSummary(summary, analysis.checkSpecs().length, checks),
+        checks,
       }
     },
   })

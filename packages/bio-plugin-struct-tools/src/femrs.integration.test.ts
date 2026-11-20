@@ -10,6 +10,7 @@ import { BioService, newGuid, runTool } from '@zhuoju36/bio-sdk'
 import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@zhuoju36/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type {
+  CaseResult,
   DocumentLoadCase,
   LoadPattern,
   MaterialDef,
@@ -187,10 +188,21 @@ function portalFrameDocument(): ProjectDocument {
 
 const AGENT: ToolExecution = { callId: 'femrs-integration', caller: 'agent' }
 
+interface Extremum {
+  readonly value: number
+  readonly componentIndex: number
+  readonly unit: string
+}
+
+interface ExtremumPair {
+  readonly translation?: Extremum
+  readonly rotation?: Extremum
+}
+
 interface RunCase {
   readonly caseName: string
-  readonly maxDisplacement?: { readonly value: number; readonly componentIndex: number; readonly unit: string }
-  readonly maxReaction?: { readonly value: number; readonly componentIndex: number; readonly unit: string }
+  readonly maxDisplacement?: ExtremumPair
+  readonly maxReaction?: ExtremumPair
 }
 
 interface RunOutput {
@@ -222,23 +234,55 @@ function outcomeValue(outcome: ToolOutcome, label: string): unknown {
   return outcome.value
 }
 
-/** 独立重算"绝对值最大的分量"——与工具实现无关的第二份算法，用来对拍摘要。 */
-function expectedExtremum(
+/**
+ * 独立重算"平动/转动各自绝对值最大的分量"——与工具实现无关的第二份算法，
+ * 用来对拍摘要。`dofs` 来自本次求解的 IR，分类规则与契约一致：`下标 % dofs < 3` 是平动。
+ */
+function expectedExtrema(
   values: Float64Array | undefined,
-): { readonly value: number; readonly componentIndex: number } | undefined {
+  dofs: number,
+): { readonly translation?: { value: number; componentIndex: number }; readonly rotation?: { value: number; componentIndex: number } } | undefined {
   if (values === undefined || values.length === 0) return undefined
-  let maximum = -1
-  let index = -1
+  let translation: { value: number; componentIndex: number } | undefined
+  let rotation: { value: number; componentIndex: number } | undefined
   for (let position = 0; position < values.length; position++) {
     const value = values[position]
     if (value === undefined || !Number.isFinite(value)) continue
     const magnitude = Math.abs(value)
-    if (magnitude > maximum) {
-      maximum = magnitude
-      index = position
+    if (position % dofs < 3) {
+      if (translation === undefined || magnitude > translation.value) {
+        translation = { value: magnitude, componentIndex: position }
+      }
+    } else if (rotation === undefined || magnitude > rotation.value) {
+      rotation = { value: magnitude, componentIndex: position }
     }
   }
-  return index < 0 ? undefined : { value: maximum, componentIndex: index }
+  if (translation === undefined && rotation === undefined) return undefined
+  return {
+    ...(translation === undefined ? {} : { translation }),
+    ...(rotation === undefined ? {} : { rotation }),
+  }
+}
+
+/** 给独立算出的极值补上单位，便于与工具输出直接 deepEqual。 */
+function withUnits(
+  extrema:
+    | {
+        readonly translation?: { value: number; componentIndex: number }
+        readonly rotation?: { value: number; componentIndex: number }
+      }
+    | undefined,
+  units: { readonly translation: string; readonly rotation: string },
+): ExtremumPair | undefined {
+  if (extrema === undefined) return undefined
+  return {
+    ...(extrema.translation === undefined
+      ? {}
+      : { translation: { ...extrema.translation, unit: units.translation } }),
+    ...(extrema.rotation === undefined
+      ? {}
+      : { rotation: { ...extrema.rotation, unit: units.rotation } }),
+  }
 }
 
 /* ─────────────────────────── 真机 ─────────────────────────── */
@@ -279,6 +323,7 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
     assert.match(runValue.inputHash, /^[0-9a-f]{8}$/)
     assert.equal(runValue.inputHash, run.inputHash)
     assert.equal(runValue.stale, false)
+    assert.equal(run.dofs, 6, '门式刚架是 frame3d：每结点 6 自由度，平动/转动都该有')
     assert.deepEqual(
       runValue.cases.map((item) => item.caseName).sort(),
       ['基本组合', '恒载', '风载'].sort(),
@@ -287,26 +332,27 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
 
     // 摘要必须与原始数组一致：工具不得自己造数，也不得错位读取。
     for (const item of runValue.cases) {
-      const raw = run.result.cases[item.caseName]
+      const raw: CaseResult | undefined = run.result.cases[item.caseName]
       assert.ok(raw !== undefined, `原始结果里应有工况 ${item.caseName}`)
-      const displacement = expectedExtremum(raw.displacements)
-      if (displacement === undefined) {
-        assert.equal(item.maxDisplacement, undefined)
-      } else {
-        assert.deepEqual(item.maxDisplacement, { ...displacement, unit: 'm/rad' })
-      }
-      const reaction = expectedExtremum(raw.reactions)
-      if (reaction === undefined) {
-        assert.equal(item.maxReaction, undefined)
-      } else {
-        assert.deepEqual(item.maxReaction, { ...reaction, unit: 'N/N·m' })
-      }
+      assert.deepEqual(
+        item.maxDisplacement,
+        withUnits(expectedExtrema(raw.displacements, run.dofs), { translation: 'm', rotation: 'rad' }),
+      )
+      assert.deepEqual(
+        item.maxReaction,
+        withUnits(expectedExtrema(raw.reactions, run.dofs), { translation: 'N', rotation: 'N·m' }),
+      )
       t.diagnostic(
-        `struct.run/${item.caseName}: max|u|=${item.maxDisplacement?.value ?? '（无）'} ` +
-          `max|R|=${item.maxReaction?.value ?? '（无）'}`,
+        `struct.run/${item.caseName}: ` +
+          `max|u|=${item.maxDisplacement?.translation?.value ?? '（无平动）'} m / ` +
+          `${item.maxDisplacement?.rotation?.value ?? '（无转动）'} rad；` +
+          `max|R|=${item.maxReaction?.translation?.value ?? '（无平动）'} N / ` +
+          `${item.maxReaction?.rotation?.value ?? '（无转动）'} N·m`,
       )
     }
     t.diagnostic(`struct.run: inputHash=${runValue.inputHash} note=${runValue.note}`)
+    // 报告用的真实摘要片段（一条工况的 JSON）。
+    t.diagnostic(`struct.run 摘要片段: ${JSON.stringify(runValue.cases[0])}`)
 
     /* ── struct.query_result：与刚刚的结果同源 ── */
     const query = outcomeValue(

@@ -552,6 +552,9 @@ export class StructWorkbench implements StructAnalysisService {
     const run: AnalysisRun = {
       solverId: solver.solverId,
       inputHash,
+      // 与结果同源：结果数组是按自由度扁平排列的，没有 dofs 就无法把分量
+      // 归成平动/转动（m/rad、N/N·m 是不同量纲，不能混着报）。
+      dofs: model.dofs,
       derivedFingerprint: derived.fingerprint,
       result,
       elapsedMs: finishedAt - startedAt,

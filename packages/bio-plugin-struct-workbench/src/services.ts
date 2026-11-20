@@ -143,6 +143,18 @@ export interface AnalysisRun {
    * 本结果过期（偏保守，安全方向）。
    */
   readonly inputHash: string
+  /**
+   * 派生出的 IR 的**每结点自由度数**（2 = 二维桁架、3 = 三维桁架、6 = 三维刚架）。
+   *
+   * 结果数组按自由度**扁平排列**（`displacements[i * dofs + k]` 是第 i 个结点的
+   * 第 k 个分量），要判断某个分量是平动（m / N）还是转动（rad / N·m）就必须知道
+   * 每结点有几个自由度。这个值来自**同一次派生**的 IR，不是从文档猜的：
+   * 结果与分量解释用同一份输入，才不会出现"按 6 自由度解释一个 3 自由度结果"的错位。
+   *
+   * 工具表与界面据此把最大值拆成平动/转动两类（ADR-0016：摘要必须自带量纲，
+   * 不能把 m 与 rad 混成一个数交给调用方解释）。
+   */
+  readonly dofs: number
   /** 派生规则指纹（规则变了但 IR 未变时，仍能看出结果来自哪套规则）。 */
   readonly derivedFingerprint: string
   /** 求解器的原始结果（含 provenance）。 */

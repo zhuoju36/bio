@@ -17,6 +17,7 @@ import type {
   CaseResult,
   CheckResult,
   CheckSpec,
+  Group,
   MaterialDef,
   ProjectDocument,
   SectionDef,
@@ -24,6 +25,7 @@ import type {
   StructSolverService,
 } from '@zhuoju36/bio-struct-analysis'
 import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { AnalysisRun, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
 
 import { structTools } from './tools.ts'
 
@@ -49,8 +51,23 @@ const SECTION: SectionDef = {
 
 const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
-/** 单跨梁 + 两个工况 + 一个跨工况组合（用于验证 `caseName` 与组合跳过）。 */
-function beamDocument(): ProjectDocument {
+/** 两个楼层分组（id 11/12）：用于验证 check 输出能回答"哪一层超限"。 */
+const STOREY_1: Group = {
+  id: 11,
+  kind: 'storey',
+  name: '1F',
+  attributes: { elevation: 0, height: 3 },
+}
+
+const STOREY_2: Group = {
+  id: 12,
+  kind: 'storey',
+  name: '2F',
+  attributes: { elevation: 3, height: 3 },
+}
+
+/** 单跨梁 + 两个工况 + 一个跨工况组合；可选楼层分组（用于 target 投影）。 */
+function beamDocument(groups: readonly Group[] = []): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -59,7 +76,8 @@ function beamDocument(): ProjectDocument {
     conventions: CONVENTIONS,
     specializations: [],
     codes: [],
-    nextId: 11,
+    // 分组 id 从 11 起（与工作台的实体编号不重叠），nextId 留够水位。
+    nextId: 13,
     members: [
       {
         id: 1,
@@ -75,7 +93,7 @@ function beamDocument(): ProjectDocument {
     ],
     sections: [SECTION],
     materials: [MATERIAL],
-    groups: [],
+    groups,
     supports: [],
     patterns: [
       {
@@ -118,15 +136,25 @@ function beamDocument(): ProjectDocument {
   }
 }
 
-/** 替身结果的工况（下标布局只用于断言摘要，不参与工程判断）。 */
+/**
+ * 替身结果的工况。
+ *
+ * 按 frame3d 的 6 自由度排布 `[ux,uy,uz,rx,ry,rz]`：
+ * 平动（0–2）与转动（3–5）都给了不同量级的数，用来证明摘要**分开**取最大值、
+ * 且各自带单位（m / rad、N / N·m）。
+ */
 const DEAD_CASE: CaseResult = {
-  displacements: new Float64Array([0, 0, -0.001, 0, 0, 0]),
-  reactions: new Float64Array([0, 0, 90_000, 0, 0, 0]),
+  // 平动最大 1e-3（uz），转动最大 4e-4（rx）
+  displacements: new Float64Array([0, 0, -0.001, 0.0004, 0, 0]),
+  // 平动反力最大 90000（uz），转动反力最大 12000（ry）
+  reactions: new Float64Array([0, 0, 90_000, 0, 12_000, 0]),
 }
 
 const WIND_CASE: CaseResult = {
-  displacements: new Float64Array([0.002, 0, 0, 0, 0, 0]),
-  reactions: new Float64Array([-20_000, 0, 0, 0, 0, 0]),
+  // 平动最大 2e-3（ux），转动最大 2e-4（rz）
+  displacements: new Float64Array([0.002, 0, 0, 0, 0, 0.0002]),
+  // 平动反力最大 -20000（ux），转动反力最大 7000（rz）
+  reactions: new Float64Array([-20_000, 0, 0, 0, 0, 7_000]),
 }
 
 const DEFAULT_CASES: Readonly<Record<string, CaseResult>> = {
@@ -160,6 +188,47 @@ function makeResult(cases: Readonly<Record<string, CaseResult>> = DEFAULT_CASES)
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
     },
+  }
+}
+
+/** 手工构造一次成功的 AnalysisRun（用于测演练工作台 open 走不到的形状，如 dofs=3）。 */
+function fakeRun(dofs: number, cases: Readonly<Record<string, CaseResult>>): AnalysisRun {
+  return {
+    solverId: 'fake',
+    inputHash: 'deadbeef',
+    dofs,
+    derivedFingerprint: 'test/v1',
+    result: makeResult(cases),
+    elapsedMs: 1,
+    ranAt: new Date(0).toISOString(),
+  }
+}
+
+/**
+ * 只实现 `struct.run` 用到的那几个方法的服务替身。
+ *
+ * 存在的理由：`StructWorkbench.open` 固定用默认派生规则（dofs=6），
+ * 走不到 dofs=3 的分支；而"dofs=3 时不给 rotation、也不补 0"正是要钉住的决策点。
+ * 替身只回答"结果长这样"，不复制任何编排语义。
+ */
+function fakeAnalysis(run: AnalysisRun): StructAnalysisService {
+  const notUsed =
+    (name: string) =>
+    (): never => {
+      throw new Error(`测试替身未实现 ${name}`)
+    }
+  return {
+    open: notUsed('open'),
+    document: notUsed('document'),
+    check: notUsed('check'),
+    run: async () => run,
+    result: () => run,
+    stale: false,
+    checkSpecs: () => [],
+    runChecks: () => [],
+    importMaterial: notUsed('importMaterial'),
+    importSection: notUsed('importSection'),
+    edit: notUsed('edit'),
   }
 }
 
@@ -232,10 +301,16 @@ interface Extremum {
   readonly unit: string
 }
 
+/** 按量纲拆开的极值；某一类没有分量时省略。 */
+interface ExtremumPair {
+  readonly translation?: Extremum
+  readonly rotation?: Extremum
+}
+
 interface RunCase {
   readonly caseName: string
-  readonly maxDisplacement?: Extremum
-  readonly maxReaction?: Extremum
+  readonly maxDisplacement?: ExtremumPair
+  readonly maxReaction?: ExtremumPair
   readonly note?: string
 }
 
@@ -252,6 +327,11 @@ interface RunOutput {
   readonly cases: readonly RunCase[]
 }
 
+interface CheckTarget {
+  readonly kind: 'group' | 'member'
+  readonly id: number
+}
+
 interface CheckItem {
   readonly checkId: string
   readonly criterion: string
@@ -261,6 +341,8 @@ interface CheckItem {
   readonly capacity?: number
   readonly unit?: string
   readonly caseName?: string
+  readonly target?: CheckTarget
+  readonly targetName?: string
 }
 
 interface CheckOutput {
@@ -405,6 +487,7 @@ test('struct.run：返回 inputHash 与各工况极值摘要，不吐原始数�
   assert.equal(value.solverId, 'fake')
   assert.equal(value.inputHash, run.inputHash, '摘要必须绑定本次结果，不能自己另算一个哈希')
   assert.equal(value.derivedFingerprint, run.derivedFingerprint)
+  assert.equal(run.dofs, 6, '默认派生规则是 frame3d 六自由度；dofs 随结果一起带出')
   assert.equal(value.stale, false)
   assert.ok(Number.isFinite(value.elapsedMs) && value.elapsedMs >= 0)
   assert.ok(Number.isFinite(Date.parse(value.ranAt)), `ranAt 应是可解析的 ISO 时刻：${value.ranAt}`)
@@ -419,19 +502,71 @@ test('struct.run：返回 inputHash 与各工况极值摘要，不吐原始数�
 
   const dead = value.cases[0]
   assert.ok(dead !== undefined)
-  assert.deepEqual(dead.maxDisplacement, { value: 0.001, componentIndex: 2, unit: 'm/rad' })
-  assert.deepEqual(dead.maxReaction, { value: 90_000, componentIndex: 2, unit: 'N/N·m' })
-  assert.equal(dead.note, undefined, '两项都给出了极值时不该有 note')
+  // 平动（0–2）与转动（3–5）分开取最大值、各带自己的单位。
+  assert.deepEqual(dead.maxDisplacement, {
+    translation: { value: 0.001, componentIndex: 2, unit: 'm' },
+    rotation: { value: 0.0004, componentIndex: 3, unit: 'rad' },
+  })
+  assert.deepEqual(dead.maxReaction, {
+    translation: { value: 90_000, componentIndex: 2, unit: 'N' },
+    rotation: { value: 12_000, componentIndex: 4, unit: 'N·m' },
+  })
+  assert.equal(dead.note, undefined, '两类都给出了极值时不该有 note')
 
   const wind = value.cases[1]
   assert.ok(wind !== undefined)
-  assert.deepEqual(wind.maxDisplacement, { value: 0.002, componentIndex: 0, unit: 'm/rad' })
-  assert.deepEqual(wind.maxReaction, { value: 20_000, componentIndex: 0, unit: 'N/N·m' })
+  assert.deepEqual(wind.maxDisplacement, {
+    translation: { value: 0.002, componentIndex: 0, unit: 'm' },
+    rotation: { value: 0.0002, componentIndex: 5, unit: 'rad' },
+  })
+  assert.deepEqual(wind.maxReaction, {
+    translation: { value: 20_000, componentIndex: 0, unit: 'N' },
+    rotation: { value: 7_000, componentIndex: 5, unit: 'N·m' },
+  })
 
   // 摘要是摘要：原始数组一个都不许出现在输出里（否则模型上下文会被撑爆）。
   assert.equal('displacements' in dead, false)
   assert.equal('reactions' in dead, false)
   assert.equal('result' in value, false)
+})
+
+test('struct.run：dofs=3（无转动自由度）时 rotation 省略，不补 0', async () => {
+  // 2 个结点 × 3 自由度：[ux,uy,uz, ux,uy,uz]
+  const run = fakeRun(3, {
+    恒载: {
+      displacements: new Float64Array([0.001, 0, 0, 0, 0.002, 0]),
+      reactions: new Float64Array([100, 0, 0, 0, 0, 0]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  // 先断言"没有转动"：`assert.deepEqual` 会把实际值收窄成字面量类型，
+  // 之后再读 `.rotation` 会变成类型错误（不是数据错误）。
+  assert.equal(item.maxDisplacement?.rotation, undefined, 'dofs=3 没有转动自由度')
+  assert.deepEqual(item.maxDisplacement, {
+    translation: { value: 0.002, componentIndex: 4, unit: 'm' },
+  })
+  assert.equal(item.maxReaction?.rotation, undefined)
+  assert.deepEqual(item.maxReaction, {
+    translation: { value: 100, componentIndex: 0, unit: 'N' },
+  })
+})
+
+test('struct.run：数组长度不是 dofs 的整数倍时不给极值（会错位）', async () => {
+  const run = fakeRun(6, {
+    畸形: { displacements: new Float64Array([0.001, 0, 0, 0]), reactions: new Float64Array([]) },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+  assert.equal(item.maxDisplacement, undefined)
+  assert.match(item.note ?? '', /不是每结点自由度 dofs=6 的整数倍/)
 })
 
 test('struct.run：事故性的缺数组/非有限值给出 note，而不是抛出或假装为 0', async () => {
@@ -614,6 +749,76 @@ test('struct.check：三态计数与逐条字段（checkId/criterion/verdict/dem
 
   assert.match(value.summary, /3 项判据：1 通过、1 不通过、1 跳过/)
   assert.match(value.summary, /不通过：check\.fail/)
+})
+
+test('struct.check：同 checkId 的多条判据带出 target 与楼层名（回答"哪一层超限"）', async () => {
+  const harness = createHarness()
+  const spec: CheckSpec = {
+    id: 'check.storey-drift',
+    label: '层间位移角',
+    code: 'TEST',
+    codeVersion: CODE_VERSION,
+    requiresMetrics: [],
+    evaluate: () => [
+      {
+        ...baseResult('check.storey-drift'),
+        verdict: 'fail',
+        target: { kind: 'group', id: 11 },
+        demand: 0.0025,
+        capacity: 1 / 550,
+        caseName: '风载',
+      },
+      {
+        ...baseResult('check.storey-drift'),
+        verdict: 'pass',
+        target: { kind: 'group', id: 12 },
+        demand: 0.0012,
+        capacity: 1 / 550,
+        caseName: '风载',
+      },
+    ],
+  }
+  harness.checks.register(spec)
+  harness.analysis.open(beamDocument([STOREY_1, STOREY_2]))
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+
+  const value = asCheck(okValue(await call(harness.tools, 'struct.check', {}), 'struct.check'))
+
+  assert.equal(value.total, 2)
+  assert.equal(value.verdict, 'fail')
+  assert.deepEqual(
+    value.checks.map((item) => item.checkId),
+    ['check.storey-drift', 'check.storey-drift'],
+    '同一 checkId 按楼层各一条，不能合并',
+  )
+  assert.deepEqual(
+    value.checks.map((item) => item.target),
+    [
+      { kind: 'group', id: 11 },
+      { kind: 'group', id: 12 },
+    ],
+    'target.id 必须区分开——否则"哪一层超限"无法回答',
+  )
+  assert.deepEqual(
+    value.checks.map((item) => item.targetName),
+    ['1F', '2F'],
+    '分组名从当前文档的 groups 查',
+  )
+  assert.equal(value.checks[0]?.demand, 0.0025)
+  assert.equal(value.checks[1]?.verdict, 'pass')
+  // 汇总也要点名实体，而不只是重复 checkId。
+  assert.match(value.summary, /1F/)
+  assert.match(value.summary, /check\.storey-drift（1F #11）/)
+
+  // 嵌套必填：target 的 kind + id 缺一不可。
+  const schema = toolNamed(harness.tools, 'struct.check').output?.schema
+  assert.ok(schema !== undefined)
+  assert.deepEqual(validateValue(schema, value), { ok: true })
+  const missingTargetId = {
+    ...value,
+    checks: [{ ...value.checks[0], target: { kind: 'group' } }],
+  }
+  assert.equal(validateValue(schema, missingTargetId).ok, false)
 })
 
 test('struct.check：有通过项也有跳过项时 verdict=pass，但跳过数必须显示', async () => {
@@ -822,7 +1027,8 @@ test('输出 schema：真实输出通过校验，删掉任何必填字段都会�
   assert.ok(runSchema !== undefined)
   const missingCaseName = {
     ...(runOutcome.value as Record<string, unknown>),
-    cases: [{ maxDisplacement: { value: 1, componentIndex: 0, unit: 'm/rad' } }],
+    // 极值结构本身合法，只缺 caseName：命中"嵌套必填"而不是别的形状错误。
+    cases: [{ maxDisplacement: { translation: { value: 1, componentIndex: 0, unit: 'm' } } }],
   }
   assert.equal(validateValue(runSchema, missingCaseName).ok, false)
 
