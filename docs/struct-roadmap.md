@@ -38,7 +38,8 @@
 | T7c | 旧 `bio-plugin-struct` 退场：提取规则提升为特化 `extractor` 能力，包内 derive/solve 删除 | 0017 §四 | — | ⏳ 需先定义 extractor 契约 |
 | T6b | workbench 的槽位声明拆出独立类型入口，避免能力插件 type-import 整个插件入口 | 0017 §十 | — | ⏳ 开发者体验，非阻塞 |
 | T4d | 构件 / 支座 的编辑 API（`addMember/updateMember/removeMember` + 支座 CRUD，34 例测试） | 0017 §十 | `feat/struct-edit` | ✅ 已合并 |
-| T4e | **编辑后一致性提示**：`workbench.edit()` 后跑一次文档校验，把 issues 随 `document-changed` 发出（否则"改到非法"要等 derive 才炸、且文档可能无法再打开） | 0017 §十 · 0018 §七 | — | ⏳ 已知缺口 |
+| T4e | 编辑后一致性提示：`edit/open` 后跑文档校验，`document-changed` 载荷带 `issues` | 0017 §十 · 0018 §七 | `feat/struct-edit-guard` | ✅ 已合并 |
+| T4f | 编辑校验的**规模门限**（实测 1000 构件约 23–32 ms 均值、尾部 61 ms；4000 构件约 101 ms） | — | — | ⏳ 待模型变大再优化 |
 | T7 | 多高层特化（已拆为 T7a + T7b） | 0017 §四 | — | 见下 |
 | T8 | 材料/截面库：注册表契约 + `ctx.structLibraries` + 内置 `gb-cn` 库 + 导入即快照 | 0019 全部 | `feat/struct-libraries` | ✅ 已合并 |
 | T9 | 规范验算：`CheckSpec`/`CheckResult`/`summarizeChecks` + `ctx.structChecks` + `bio-plugin-norm-cn`（GB 50011 5.5.1 层间位移角） | 0018 全部 | `feat/struct-checks` | ✅ 已合并 |
