@@ -51,6 +51,9 @@
     },
     {
       "path": "packages/bio-plugin-norm-cn"
+    },
+    {
+      "path": "packages/bio-plugin-library-cn"
     }
   ]
 }

@@ -1,0 +1,32 @@
+{
+  "name": "@zhuoju36/bio-plugin-library-cn",
+  "version": "0.1.0",
+  "private": true,
+  "description": "内置 GB 常用材料/截面库（样板）：只含物理量与几何，导入即快照（ADR-0019）",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@zhuoju36/bio-sdk": "workspace:*",
+    "@zhuoju36/bio-struct-analysis": "workspace:*"
+  },
+  "devDependencies": {
+    "@zhuoju36/bio-plugin-struct-workbench": "workspace:*"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}
