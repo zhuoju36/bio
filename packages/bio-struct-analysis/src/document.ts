@@ -47,6 +47,16 @@ export type JsonValue =
 export type Point3 = readonly [number, number, number]
 
 /**
+ * 结点吸附容差（米）。
+ *
+ * 派生把坐标落在同一容差内的构件端点合并成同一个结点；
+ * 文档校验用**同一个容差**判断"两条结点荷载是不是落在同一物理结点"。
+ * 1e-6 m（1 µm）远小于工程几何尺度，又足够吸收 CAD 导出的浮点尾差，
+ * 与 `DerivationRules.nodeTolerance` 的默认值一致——派生规则若改了容差，这里要同步。
+ */
+export const NODE_SNAP_TOLERANCE = 1e-6
+
+/**
  * 构件种类。
  *
  * 取数据清单 §2① 的目标集合（比现有 `bio-struct-model` 多 `brace` / `truss`）。
@@ -67,6 +77,8 @@ export type MemberKind =
  *
  * 字段与 `bio-struct-model` 的 `StructMember` 同形，但这里必须独立声明：
  * 契约包只能依赖 `@zhuoju36/bio-core`，不能反向依赖实现包。
+ * **合并后 `bio-struct-model` 的 `StructMember` 应废弃、改用本类型**——
+ * 否则将来一定会出现两份构件定义，改一处漏一处。
  *
  * `sectionId` / `materialId` 是**定义引用**而非字面量（ADR-0017 §六）：
  * 改一处截面定义、相关构件一起变；验算与配筋需要的截面属性
@@ -160,39 +172,65 @@ export interface SectionDef {
 export type MaterialKind = 'concrete' | 'steel' | 'composite'
 
 /**
+ * 材料的来源：手填，或从某个材料库导入。
+ *
+ * **导入即快照**：从库选一条后，物理量（`E/nu/density/alphaT`）**完整写入文档**，
+ * 不是引用。库升级不改已有项目——项目要能独立存盘，几年后打开还是同样的数。
+ *
+ * `origin` 只用于溯源与去重，**不驱动任何计算**；计算只读 `E/nu/density/alphaT`。
+ * 省略 `origin` 视为 `{ kind: 'manual' }`。
+ */
+export type MaterialOrigin =
+  | {
+      readonly kind: 'manual'
+      /** 手填来源的说明（如规范表号）；仅溯源。 */
+      readonly note?: string
+    }
+  | {
+      readonly kind: 'library'
+      /** 材料库标识，如 `gb-basic`。 */
+      readonly libraryId: string
+      /** 导入时的库版本，如 `2024-11`；用于回答"这份数据从哪版库来"。 */
+      readonly libraryVersion: string
+      /** 库内条目标识，如 `C30`。 */
+      readonly entryId: string
+    }
+
+/**
  * 材料定义。
  *
- * 强度单位一律 **Pa**，弹性模量 `E` **Pa**，密度 `kg/m³`，线膨胀系数 `1/K`。
- * 各类材料只填自己适用的字段（混凝土用 `fck/fcd/ftk/ftd`，钢材用 `fy/fyd`），
- * 缺项由验算插件按规范判断是否足够，本契约不猜默认值。
+ * 这里只存**材料自身的物理属性**：弹性模量、泊松比、密度、线膨胀系数。
+ * 单位一律 SI：`E` Pa、`density` kg/m³、`alphaT` 1/K。
+ *
+ * **强度不在材料里**（`fck/fcd/ftk/ftd/fy/fyd` 已移除）：
+ * 强度是**规范对材料的解读**，不是材料的属性——同一个 `C30` 在 GB 与 EN 下
+ * `fck`/`fcd` 不同，钢材 `fy` 还随板厚分组变。把强度存进材料定义，
+ * 等于把规范钉进数据，换规范就要改材料表。
+ *
+ * 强度由规范验算插件在验算时按 `codeId` 提供，并连同 `codeVersion` 与
+ * **实际用到的数值**写进验算结果（`CheckResult.inputs`）——计算书照样可复现，
+ * 而材料定义保持与规范无关。
  */
 export interface MaterialDef {
   /** 材料编号，同一类实体中唯一，删除不复用。 */
   readonly id: number
-  /** 材料名，如 `C30`、`Q355`。 */
+  /** 材料名，如 `C30`、`Q355`——用户给的名字，不是对规范的承诺。 */
   readonly name: string
   readonly kind: MaterialKind
-  /** 弹性模量（Pa）。 */
-  readonly E?: number
-  /** 泊松比。 */
+  /** 弹性模量（Pa），必填：没有 E 的材料没有意义。 */
+  readonly E: number
+  /** 泊松比；给出时应在 (0, 0.5)。 */
   readonly nu?: number
-  /** 质量密度（kg/m³）；自重与质量源都要用它。 */
+  /** 质量密度（kg/m³）；有 gravity ≠ 0 的工况且被构件引用时必填。 */
   readonly density?: number
-  /** 线膨胀系数（1/K），温度作用要用。 */
+  /** 线膨胀系数（1/K）；给出时应 > 0。 */
   readonly alphaT?: number
-  /** 混凝土轴心抗压强度标准值（Pa）。 */
-  readonly fck?: number
-  /** 混凝土轴心抗压强度设计值（Pa）。 */
-  readonly fcd?: number
-  /** 混凝土轴心抗拉强度标准值（Pa）。 */
-  readonly ftk?: number
-  /** 混凝土轴心抗拉强度设计值（Pa）。 */
-  readonly ftd?: number
-  /** 钢材屈服强度（Pa）。 */
-  readonly fy?: number
-  /** 钢材强度设计值（Pa）。 */
-  readonly fyd?: number
+  /** 材料来源；省略视为手工填写。只用于溯源/去重，不驱动计算。 */
+  readonly origin?: MaterialOrigin
 }
+
+/** 构件端部标识：`i` = 第一个控制点，`j` = 最后一个控制点。 */
+export type MemberEnd = 'i' | 'j'
 
 /**
  * 支座锚定目标。
@@ -207,7 +245,7 @@ export interface MaterialDef {
 export type SupportTarget = {
   readonly kind: 'member-end'
   readonly member: number
-  readonly end: 'i' | 'j'
+  readonly end: MemberEnd
 }
 
 /** 支座预设。 */
@@ -250,6 +288,13 @@ export interface Support {
  * 数据清单 §2④ 对线荷载只列了 `local-y` / `local-z` / `global-Z`
  * （重力与竖向配重）；面荷载还要表达风压等水平作用，故这里统一给全六个方向。
  * 局部轴取向由派生规则按 ADR-0017 §八 的固定约定确定，不在文档里配置。
+ *
+ * **V1 派生现状（必须与派生层同步）**：
+ *  - 结点荷载：只接通全局坐标分量（→ IR 结点力）；
+ *  - 线荷载：**尚未接通**，数据清单定义的目标组合是 `local-y` / `local-z` / `global-Z`；
+ *  - 面荷载：**尚未接通**，六个方向都还没有映射。
+ * 派生层遇到未接通的方向组合必须**显式拒绝**（报错或 `skipped` + 原因），
+ * 不许静默丢弃——少施加一组荷载的结果会"看起来正常"却偏小。
  */
 export type LoadDirection =
   | 'local-x'
@@ -260,22 +305,44 @@ export type LoadDirection =
   | 'global-Z'
 
 /**
- * 点荷载。
+ * 结点荷载（数据清单里的"点荷载"）。
  *
- * 文档层没有结点（结点是派生产物，ADR-0007），所以锚在构件上，
- * 用归一化位置 `at` 表达"从 i 端到 j 端的哪里"；
- * 派生时再映射到 IR 的结点自由度或单元荷载。
+ * 锚在**构件端点**上：`member + end`，与支座用同一套锚定机制。
+ * 派生时按端点坐标合并到共享结点，再映射成 IR 的结点力。
+ *
+ * 曾经考虑过把荷载锚在世界坐标上（"荷载跟位置、支座跟几何"），这个不对称是错的：
+ * 坐标是**值**，构件一编辑就悬空——那正是坐标锚定支座被否掉的失败模式。
+ * 文档层的引用必须指向**有身份的实体**，所以荷载与支座都锚构件端点，理由相同。
+ *
+ * 同一工况内、合并容差（`NODE_SNAP_TOLERANCE`）内落在同一物理结点的多条声明，
+ * 会被校验器报 `nodal-load-conflict`，message 给出合并后的合力与涉及的
+ * `(member, end)`；派生不静默累加，也不静默取其一。
+ * 跨工况重复（恒载一条、活载一条）是正常用法，不报错。
+ *
+ * 结点上的唯一性靠**创建时规范化**：UI / 工具在结点施荷时应选 `member id`
+ * 最小的那个端点。文档层允许写任意端点，由校验器兜底报冲突。
  */
-export interface PointLoad {
-  readonly kind: 'point'
-  /** 作用构件 id。 */
+export interface NodalLoad {
+  readonly kind: 'nodal'
+  /** 施加所在的构件。 */
   readonly member: number
-  /** 沿构件 i→j 的归一化位置：0 = i 端，1 = j 端。 */
-  readonly at: number
-  /** 力分量（N），全局坐标。 */
-  readonly force: readonly [number, number, number]
-  /** 力矩分量（N·m），全局坐标；IR 的转动自由度需要它。 */
-  readonly moment?: readonly [number, number, number]
+  /** 施加在构件的哪一端；`i` 是第一个控制点，`j` 是最后一个控制点。 */
+  readonly end: MemberEnd
+  /** 全局坐标下的分量（N / N·m）；至少一个非零。 */
+  readonly components: {
+    /** X 向力（N）。 */
+    readonly fx?: number
+    /** Y 向力（N）。 */
+    readonly fy?: number
+    /** Z 向力（N）。 */
+    readonly fz?: number
+    /** 绕 X 轴力矩（N·m）。 */
+    readonly mx?: number
+    /** 绕 Y 轴力矩（N·m）。 */
+    readonly my?: number
+    /** 绕 Z 轴力矩（N·m）。 */
+    readonly mz?: number
+  }
 }
 
 /** 线荷载（梁上均布）。 */
@@ -304,7 +371,7 @@ export interface SurfaceLoad {
  * 每种荷载只携带**施加结果**；取值依据（基本风压、场地类别……）不是荷载条目，
  * 归特化/规范插件，生成时写进 provenance（数据清单 §4.2）。
  */
-export type Load = PointLoad | LineLoad | SurfaceLoad
+export type Load = NodalLoad | LineLoad | SurfaceLoad
 
 /** 荷载工况种类。取数据清单 §2④ 的集合。 */
 export type LoadCaseKind =

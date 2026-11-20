@@ -3,8 +3,17 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@zhuoju36/bio-core'
 
+import type { ValueSpec } from '@zhuoju36/bio-core'
+
 import { CONVENTIONS, FORMAT_VERSION, allocateEntityId } from './document.ts'
-import type { DocumentLoadCase, Group, ProjectDocument, Support } from './document.ts'
+import type {
+  DocumentLoadCase,
+  DocumentMember,
+  Group,
+  MaterialDef,
+  ProjectDocument,
+  Support,
+} from './document.ts'
 import { StructSpecializationRegistry } from './specialization.ts'
 import type { DocumentIssue, DocumentRegistries } from './validate-document.ts'
 import { validateProjectDocument } from './validate-document.ts'
@@ -60,7 +69,7 @@ function baseDocument(): ProjectDocument {
         E: 3e10,
         nu: 0.2,
         density: 2500,
-        fck: 2.01e7,
+        origin: { kind: 'manual', note: 'GB 50010-2010 表 4.1.5（示例，仅溯源）' },
       },
     ],
     groups: [{ id: 1, kind: 'storey', name: '1F', order: 0, attributes: { elevation: 0 } }],
@@ -84,7 +93,8 @@ function baseDocument(): ProjectDocument {
         id: 2,
         name: '活载',
         kind: 'live',
-        loads: [{ kind: 'point', member: 1, at: 0.5, force: [0, -20000, 0] }],
+        // 锚在梁的 j 端；派生时与共享该端点的构件合并到同一结点。
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fy: -20000 } }],
       },
     ],
     loadCombinations: [
@@ -120,6 +130,30 @@ function baseRegistries(): DocumentRegistries {
         resolve: () => [1, 2],
       },
     ],
+  })
+  return { specializations }
+}
+
+/** 一条来自材料库的快照（导入即快照：物理量已完整写入文档）。 */
+function libraryMaterial(id: number, entryId: string, E: number): MaterialDef {
+  return {
+    id,
+    name: entryId,
+    kind: 'concrete',
+    E,
+    nu: 0.2,
+    density: 2500,
+    origin: { kind: 'library', libraryId: 'gb-basic', libraryVersion: '2024-11', entryId },
+  }
+}
+
+/** 装一个带 attributes 声明的楼层种类，用于校验 `Group.attributes`。 */
+function registriesWithAttributes(attributes: Record<string, ValueSpec>): DocumentRegistries {
+  const specializations = new StructSpecializationRegistry()
+  specializations.register({
+    id: 'multistory',
+    label: '多高层',
+    groupKinds: [{ kind: 'storey', label: '楼层', attributes, resolve: () => [] }],
   })
   return { specializations }
 }
@@ -285,22 +319,229 @@ test('荷载引用不存在的构件被检出（subject 指向工况）', () => 
   assert.match(issue?.message ?? '', /99/)
 })
 
-test('点荷载的归一化位置越界被检出', () => {
+test('同一工况里共享结点上的多处结点荷载被检出（给出合力与端点）', () => {
   const doc = baseDocument()
-  const live = doc.loadCases.find((loadCase) => loadCase.id === 2)
-  assert.ok(live)
-  const badCase: DocumentLoadCase = {
-    ...live,
-    loads: [{ kind: 'point', member: 1, at: 1.5, force: [0, -1, 0] }],
+  // 构件 1 的 i 端与构件 2 的 i 端都在 [0,0,0]：按容差合并后是同一物理结点。
+  const live: DocumentLoadCase = {
+    id: 2,
+    name: '活载',
+    kind: 'live',
+    loads: [
+      { kind: 'nodal', member: 1, end: 'i', components: { fy: -20000 } },
+      { kind: 'nodal', member: 2, end: 'i', components: { fy: -10000 } },
+    ],
   }
   const issues = validateProjectDocument(
-    { ...doc, loadCases: [first(doc.loadCases), badCase] },
+    { ...doc, loadCases: [first(doc.loadCases), live] },
     baseRegistries(),
   )
 
-  const issue = issues.find((candidate) => candidate.code === 'point-load-position-out-of-range')
+  const issue = issues.find((candidate) => candidate.code === 'nodal-load-conflict')
+  assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 2)
-  assert.match(issue?.message ?? '', /\[0, 1\]/)
+  assert.match(issue?.message ?? '', /\(构件 1, i 端\)/)
+  assert.match(issue?.message ?? '', /\(构件 2, i 端\)/)
+  assert.match(issue?.message ?? '', /合力/)
+  assert.match(issue?.message ?? '', /-30000/)
+})
+
+test('同一构件端点的重复声明同样报冲突', () => {
+  const doc = baseDocument()
+  const live: DocumentLoadCase = {
+    id: 2,
+    name: '活载',
+    kind: 'live',
+    loads: [
+      { kind: 'nodal', member: 1, end: 'j', components: { fy: -20000 } },
+      { kind: 'nodal', member: 1, end: 'j', components: { fy: -10000 } },
+    ],
+  }
+  const issues = validateProjectDocument(
+    { ...doc, loadCases: [first(doc.loadCases), live] },
+    baseRegistries(),
+  )
+
+  assert.ok(codes(issues).includes('nodal-load-conflict'))
+})
+
+test('不同工况在同一结点声明结点荷载不算冲突', () => {
+  const doc = baseDocument()
+  const deadCase = first(doc.loadCases)
+  const dead: DocumentLoadCase = {
+    ...deadCase,
+    loads: [...deadCase.loads, { kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+  }
+  const issues = validateProjectDocument(
+    { ...doc, loadCases: [dead, ...doc.loadCases.slice(1)] },
+    baseRegistries(),
+  )
+
+  assert.equal(issues.some((candidate) => candidate.code === 'nodal-load-conflict'), false)
+})
+
+test('落在不同物理结点的结点荷载不报冲突', () => {
+  const doc = baseDocument()
+  const live: DocumentLoadCase = {
+    id: 2,
+    name: '活载',
+    kind: 'live',
+    loads: [
+      { kind: 'nodal', member: 1, end: 'j', components: { fy: -20000 } },
+      { kind: 'nodal', member: 2, end: 'j', components: { fz: -10000 } },
+    ],
+  }
+  const issues = validateProjectDocument(
+    { ...doc, loadCases: [first(doc.loadCases), live] },
+    baseRegistries(),
+  )
+
+  assert.equal(issues.some((candidate) => candidate.code === 'nodal-load-conflict'), false)
+})
+
+test('结点荷载引用不存在的构件被检出', () => {
+  const doc = baseDocument()
+  const live: DocumentLoadCase = {
+    id: 2,
+    name: '活载',
+    kind: 'live',
+    loads: [{ kind: 'nodal', member: 99, end: 'i', components: { fy: -1 } }],
+  }
+  const issues = validateProjectDocument(
+    { ...doc, loadCases: [first(doc.loadCases), live] },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'load-member-missing')
+  assert.equal(issue?.subject, 2)
+  assert.match(issue?.message ?? '', /99/)
+})
+
+test('结点荷载锚在没有控制点的构件上被检出', () => {
+  const doc = baseDocument()
+  const member: DocumentMember = { ...first(doc.members), points: [] }
+  const issues = validateProjectDocument(
+    { ...doc, members: [member, ...doc.members.slice(1)] },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'load-endpoint-missing')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+})
+
+test('六个分量全空或全零的结点荷载被检出', () => {
+  const doc = baseDocument()
+  const live: DocumentLoadCase = {
+    id: 2,
+    name: '活载',
+    kind: 'live',
+    loads: [{ kind: 'nodal', member: 1, end: 'j', components: {} }],
+  }
+  const issues = validateProjectDocument(
+    { ...doc, loadCases: [first(doc.loadCases), live] },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'nodal-load-empty')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 2)
+})
+
+test('启用自重但被引用材料缺 density：error（自重会静默变成 0）', () => {
+  const doc = baseDocument()
+  const material = { ...first(doc.materials) }
+  delete material.density
+  const issues = validateProjectDocument({ ...doc, materials: [material] }, baseRegistries())
+
+  const issue = issues.find((candidate) => candidate.code === 'gravity-without-density')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /自重将为 0/)
+  assert.match(issue?.message ?? '', /看起来正常/)
+})
+
+test('density 非正数也按缺密度处理（内核把 <= 0 当零自重）', () => {
+  const doc = baseDocument()
+  const material: MaterialDef = { ...first(doc.materials), density: 0 }
+  const issues = validateProjectDocument({ ...doc, materials: [material] }, baseRegistries())
+
+  assert.ok(codes(issues).includes('gravity-without-density'))
+})
+
+test('没有工况启用自重时不要求 material.density', () => {
+  const doc = baseDocument()
+  const material = { ...first(doc.materials) }
+  delete material.density
+  const dead: DocumentLoadCase = { ...first(doc.loadCases), gravity: 0 }
+  const issues = validateProjectDocument(
+    { ...doc, materials: [material], loadCases: [dead, ...doc.loadCases.slice(1)] },
+    baseRegistries(),
+  )
+
+  assert.equal(issues.some((candidate) => candidate.code === 'gravity-without-density'), false)
+})
+
+test('材料 E 非正被检出（没有 E 的材料无法参与刚度计算）', () => {
+  const doc = baseDocument()
+  const material: MaterialDef = { ...first(doc.materials), E: 0 }
+  const issues = validateProjectDocument({ ...doc, materials: [material] }, baseRegistries())
+
+  const issue = issues.find((candidate) => candidate.code === 'material-E-invalid')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+})
+
+test('材料泊松比越界被检出', () => {
+  const doc = baseDocument()
+  const material: MaterialDef = { ...first(doc.materials), nu: 0.5 }
+  const issues = validateProjectDocument({ ...doc, materials: [material] }, baseRegistries())
+
+  assert.ok(codes(issues).includes('material-poisson-invalid'))
+})
+
+test('材料线膨胀系数非正被检出', () => {
+  const doc = baseDocument()
+  const material: MaterialDef = { ...first(doc.materials), alphaT: 0 }
+  const issues = validateProjectDocument({ ...doc, materials: [material] }, baseRegistries())
+
+  assert.ok(codes(issues).includes('material-alphaT-invalid'))
+})
+
+test('同一材料库条目、物理量一致时视为复用，不报警', () => {
+  const doc = baseDocument()
+  const materials = [
+    libraryMaterial(1, 'C30', 3e10),
+    libraryMaterial(2, 'C30', 3e10),
+  ]
+  const issues = validateProjectDocument({ ...doc, materials }, baseRegistries())
+
+  assert.equal(issues.some((candidate) => candidate.code === 'material-origin-modified'), false)
+})
+
+test('同一材料库条目但物理量被手工改过：warning，指出库与条目', () => {
+  const doc = baseDocument()
+  const materials = [
+    libraryMaterial(1, 'C30', 3e10),
+    libraryMaterial(2, 'C30', 2.9e10),
+  ]
+  const issues = validateProjectDocument({ ...doc, materials }, baseRegistries())
+
+  const issue = issues.find((candidate) => candidate.code === 'material-origin-modified')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(issue?.subject, 2)
+  assert.match(issue?.message ?? '', /手工修改/)
+  assert.match(issue?.message ?? '', /gb-basic/)
+})
+
+test('不同材料库条目互不比较', () => {
+  const doc = baseDocument()
+  const materials = [
+    libraryMaterial(1, 'C30', 3e10),
+    libraryMaterial(2, 'C35', 3.1e10),
+  ]
+  const issues = validateProjectDocument({ ...doc, materials }, baseRegistries())
+
+  assert.equal(issues.some((candidate) => candidate.code === 'material-origin-modified'), false)
 })
 
 test('组合引用不存在的工况被检出', () => {
@@ -377,6 +618,48 @@ test('未注册的分组种类按降级报告：warning、指出要装配哪个�
   assert.match(issue?.message ?? '', /span/)
   assert.match(issue?.message ?? '', /bridge/)
   assert.match(issue?.message ?? '', /装配/)
+  // 未注册种类连字段含义都不知道：只报降级，不拿 attributes 去猜。
+  assert.equal(issues.some((candidate) => candidate.code === 'group-attributes-invalid'), false)
+})
+
+test('已注册种类的 attributes 类型不符被检出', () => {
+  const doc = baseDocument()
+  const groups: Group[] = [{ id: 1, kind: 'storey', name: '1F', attributes: { elevation: '1F' } }]
+  const issues = validateProjectDocument(
+    { ...doc, groups },
+    registriesWithAttributes({ elevation: { type: 'number' } }),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'group-attributes-invalid')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /attributes\.elevation/)
+  assert.match(issue?.message ?? '', /数值/)
+})
+
+test('已注册种类的必填 attributes 缺失被检出', () => {
+  const doc = baseDocument()
+  const groups: Group[] = [{ id: 1, kind: 'storey', name: '1F', attributes: {} }]
+  const issues = validateProjectDocument(
+    { ...doc, groups },
+    registriesWithAttributes({ elevation: { type: 'number', required: true } }),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'group-attributes-invalid')
+  assert.match(issue?.message ?? '', /必填/)
+})
+
+test('未声明的额外 attributes 不拒绝（旧插件读新文档的降级路径）', () => {
+  const doc = baseDocument()
+  const groups: Group[] = [
+    { id: 1, kind: 'storey', name: '1F', attributes: { elevation: 0, futureField: 'x' } },
+  ]
+  const issues = validateProjectDocument(
+    { ...doc, groups },
+    registriesWithAttributes({ elevation: { type: 'number' } }),
+  )
+
+  assert.equal(issues.some((candidate) => candidate.code === 'group-attributes-invalid'), false)
 })
 
 test('项目声明了未装配的特化：warning，并说明可只读打开', () => {
@@ -396,7 +679,8 @@ test('nextId 不大于现有最大 id 被检出（下一次分配会撞号）', 
 
   const issue = issues.find((candidate) => candidate.code === 'next-id-too-small')
   assert.equal(issue?.severity, 'error')
-  assert.match(issue?.message ?? '', /不复用/)
+  assert.match(issue?.message ?? '', /已删除的编号/)
+  assert.match(issue?.message ?? '', /旧引用/)
 })
 
 test('删除最高 id 后 nextId 不回退：已删除的编号不会被重新发出', () => {

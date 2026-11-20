@@ -12,13 +12,19 @@
  *    （约定版本不同、分组种类不认识、项目声明的特化没装）。
  */
 
-import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
+import { validateValue } from '@zhuoju36/bio-core'
+import type { ValueSpec } from '@zhuoju36/bio-core'
+
+import { CONVENTIONS, FORMAT_VERSION, NODE_SNAP_TOLERANCE } from './document.ts'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMember,
   Group,
   MaterialDef,
+  MemberEnd,
+  NodalLoad,
+  Point3,
   ProjectDocument,
   SectionDef,
   Support,
@@ -56,6 +62,25 @@ type AddIssue = (
   severity: DocumentIssueSeverity,
   subject?: string | number,
 ) => void
+
+/**
+ * 同一工况里落在同一物理结点的结点荷载。
+ *
+ * 物理结点的判定键是**端点坐标 + 吸附容差**：文档层没有结点实体，
+ * 两根构件在共享结点上声明的荷载必须能合并到一起判断冲突。
+ */
+interface NodalLoadGroup {
+  readonly point: Point3
+  readonly entries: { readonly member: number; readonly end: MemberEnd }[]
+  readonly total: {
+    fx: number
+    fy: number
+    fz: number
+    mx: number
+    my: number
+    mz: number
+  }
+}
 
 /**
  * 收集一类实体的 id，同时报告重复。
@@ -101,10 +126,67 @@ function maxEntityId(doc: ProjectDocument): number {
 }
 
 /**
+ * 两个坐标是否落在结点吸附容差内。
+ *
+ * 与派生默认的结点合并容差（`DerivationRules.nodeTolerance` 的 1e-6 m）一致：
+ * 校验说"会落到同一结点"时，派生必须真的把它们合并到一起；
+ * 两边容差不一致会得出互相矛盾的结论。
+ */
+function samePoint(a: Point3, b: Point3): boolean {
+  const dx = a[0] - b[0]
+  const dy = a[1] - b[1]
+  const dz = a[2] - b[2]
+  return dx * dx + dy * dy + dz * dz <= NODE_SNAP_TOLERANCE * NODE_SNAP_TOLERANCE
+}
+
+/** 坐标的可读形式（米），用于问题说明。 */
+function formatPoint(point: Point3): string {
+  return `(${point[0]}, ${point[1]}, ${point[2]}) m`
+}
+
+/** 构件端点坐标（米）；构件没有控制点时返回 undefined。 */
+function endpointPoint(member: DocumentMember, end: MemberEnd): Point3 | undefined {
+  return end === 'i' ? member.points[0] : member.points[member.points.length - 1]
+}
+
+/** 数值的紧凑显示；`toPrecision` 用来消掉浮点累加尾差。 */
+function formatNumber(value: number): string {
+  return String(Number(value.toPrecision(6)))
+}
+
+function formatTriple(x: number, y: number, z: number): string {
+  return `(${formatNumber(x)}, ${formatNumber(y)}, ${formatNumber(z)})`
+}
+
+/** 结点荷载是否至少有一个非零分量；六个分量全空/全零的荷载不产生任何作用。 */
+function hasAnyComponent(components: NodalLoad['components']): boolean {
+  return [
+    components.fx,
+    components.fy,
+    components.fz,
+    components.mx,
+    components.my,
+    components.mz,
+  ].some((value) => value !== undefined && value !== 0)
+}
+
+/**
+ * 两条材料快照的物理量是否完全一致。
+ *
+ * 只比 `E/nu/density/alphaT`：`origin` 只用于溯源，`name`/`kind` 是用户描述，
+ * 都不参与"这份快照有没有被改过"的判断。
+ */
+function sameMaterialPhysics(a: MaterialDef, b: MaterialDef): boolean {
+  return a.E === b.E && a.nu === b.nu && a.density === b.density && a.alphaT === b.alphaT
+}
+
+/**
  * 校验结构项目文档的自洽性。
  *
  * 检查范围：格式与约定版本、id 唯一与分配水位、引用完整性（截面 / 材料 / 构件 /
- * 工况 / 父分组）、支座锚点冲突、分组种类是否可解释、声明的特化是否已装配。
+ * 工况 / 父分组）、材料物理参数与库来源、支座锚点冲突、
+ * 结点荷载（按端点坐标合并后）冲突、自重缺材料密度、
+ * 分组 attributes 是否符合种类声明、分组种类是否可解释、声明的特化是否已装配。
  *
  * @param doc 待校验文档
  * @param registries 当前 profile 已装配的特化；未装配不是错误，
@@ -161,12 +243,12 @@ export function validateProjectDocument(
         '它决定下一个实体编号，非法值会让后续分配撞号。',
       'error',
     )
-  } else if (doc.nextId <= maxId) {
+  } else if (maxId > 0 && doc.nextId <= maxId) {
     add(
       'next-id-too-small',
-      `id 计数器 nextId=${doc.nextId} 不大于现有最大实体 id ${maxId}；` +
-        '据此分配会与现有实体重号，并可能复用已删除的 id（违反"删除不复用"约定）。' +
-        `请在加载时把 nextId 提到 ${maxId + 1} 以上。`,
+      `id 计数器 nextId=${doc.nextId} 不大于现有最大实体 id ${maxId}；据此分配可能发出已删除的编号，` +
+        '模型的旧引用（如 member:12）会指向新创建的对象。' +
+        `请把 nextId 提到 ${maxId + 1} 以上；删除实体时不要回退这个计数器。`,
       'error',
     )
   }
@@ -179,6 +261,87 @@ export function validateProjectDocument(
   collectIds<Support>(doc.supports, 'support-duplicate', '支座', add)
   const caseIds = collectIds<DocumentLoadCase>(doc.loadCases, 'loadcase-duplicate', '荷载工况', add)
   collectIds<DocumentLoadCombination>(doc.loadCombinations, 'combination-duplicate', '荷载组合', add)
+
+  const materialById = new Map<number, MaterialDef>()
+  for (const material of doc.materials) materialById.set(material.id, material)
+  const memberById = new Map<number, DocumentMember>()
+  for (const member of doc.members) memberById.set(member.id, member)
+
+  // ── 材料物理参数 ───────────────────────────────────────────────
+  // 材料只存自身物理属性；强度归规范验算插件（见 MaterialDef 的注释）。
+  for (const material of doc.materials) {
+    if (!Number.isFinite(material.E) || material.E <= 0) {
+      add(
+        'material-E-invalid',
+        `材料 ${material.name}（id ${material.id}）的弹性模量 E=${String(material.E)} ` +
+          '必须是正数（Pa）；没有 E 的材料无法参与刚度计算。',
+        'error',
+        material.id,
+      )
+    }
+    if (
+      material.nu !== undefined &&
+      (!Number.isFinite(material.nu) || material.nu <= 0 || material.nu >= 0.5)
+    ) {
+      add(
+        'material-poisson-invalid',
+        `材料 ${material.name}（id ${material.id}）的泊松比 nu=${String(material.nu)} ` +
+          '必须在 (0, 0.5) 内；越界会让刚度矩阵失去物理意义。',
+        'error',
+        material.id,
+      )
+    }
+    if (
+      material.alphaT !== undefined &&
+      (!Number.isFinite(material.alphaT) || material.alphaT <= 0)
+    ) {
+      add(
+        'material-alphaT-invalid',
+        `材料 ${material.name}（id ${material.id}）的线膨胀系数 ` +
+          `alphaT=${String(material.alphaT)} 必须是正数（1/K）；温度作用会用到它。`,
+        'error',
+        material.id,
+      )
+    }
+  }
+
+  // ── 材料库来源去重 / 冲突 ──────────────────────────────────────
+  // 导入即快照：同一库条目、同一套物理量视为正常复用；物理量被改过只报 warning
+  // （可能是有意覆盖，不该阻止打开）。库升级后版本不同也可能导致数值不同。
+  const libraryGroups = new Map<
+    string,
+    { readonly libraryId: string; readonly entryId: string; readonly materials: MaterialDef[] }
+  >()
+  for (const material of doc.materials) {
+    const origin = material.origin
+    if (origin?.kind !== 'library') continue
+    const key = `${origin.libraryId}\u0000${origin.entryId}`
+    const group = libraryGroups.get(key)
+    if (group) group.materials.push(material)
+    else {
+      libraryGroups.set(key, {
+        libraryId: origin.libraryId,
+        entryId: origin.entryId,
+        materials: [material],
+      })
+    }
+  }
+  for (const group of libraryGroups.values()) {
+    const [firstMaterial] = group.materials
+    if (!firstMaterial) continue
+    for (const material of group.materials.slice(1)) {
+      if (sameMaterialPhysics(firstMaterial, material)) continue
+      add(
+        'material-origin-modified',
+        `材料 ${material.name}（id ${material.id}）与材料 ${firstMaterial.name}` +
+          `（id ${firstMaterial.id}）来自同一材料库条目（${group.libraryId} / ${group.entryId}），` +
+          '该材料来自库，但其物理量（E/nu/density/alphaT）已被手工修改（或来自不同库版本）；' +
+          '若是有意覆盖请保留并确认，否则请恢复为库中的值，或重新从该库导入。',
+        'warning',
+        material.id,
+      )
+    }
+  }
 
   // ── 构件 → 截面 / 材料 ─────────────────────────────────────────
   for (const member of doc.members) {
@@ -271,25 +434,121 @@ export function validateProjectDocument(
 
   // ── 荷载 ────────────────────────────────────────────────────────
   for (const loadCase of doc.loadCases) {
+    const nodalGroups: NodalLoadGroup[] = []
     for (const load of loadCase.loads) {
-      if (!memberIds.has(load.member)) {
+      if (load.kind === 'line' || load.kind === 'surface') {
+        if (!memberIds.has(load.member)) {
+          add(
+            'load-member-missing',
+            `荷载工况 ${loadCase.name} 的荷载引用了不存在的构件 ${load.member}；` +
+              '请修正引用，否则这组荷载会被静默丢掉。',
+            'error',
+            loadCase.id,
+          )
+        }
+        continue
+      }
+
+      const member = memberById.get(load.member)
+      if (!member) {
         add(
           'load-member-missing',
-          `荷载工况 ${loadCase.name} 的荷载引用了不存在的构件 ${load.member}；` +
+          `荷载工况 ${loadCase.name} 的结点荷载引用了不存在的构件 ${load.member}；` +
             '请修正引用，否则这组荷载会被静默丢掉。',
           'error',
           loadCase.id,
         )
+        continue
       }
-      if (load.kind === 'point' && (!Number.isFinite(load.at) || load.at < 0 || load.at > 1)) {
+
+      const point = endpointPoint(member, load.end)
+      if (!point) {
         add(
-          'point-load-position-out-of-range',
-          `荷载工况 ${loadCase.name} 的点荷载位置 at=${String(load.at)} 不在 [0, 1] 内；` +
-            'at 是沿构件 i→j 的归一化位置（0 = i 端，1 = j 端），越界会被派生到构件之外。',
+          'load-endpoint-missing',
+          `荷载工况 ${loadCase.name} 的结点荷载锚定在构件 ${member.id} 的 ${load.end} 端，` +
+            '但该构件没有控制点、无法定位端点；请先补上构件几何。',
+          'error',
+          member.id,
+        )
+        continue
+      }
+
+      if (!hasAnyComponent(load.components)) {
+        add(
+          'nodal-load-empty',
+          `荷载工况 ${loadCase.name} 在构件 ${member.id} 的 ${load.end} 端声明了结点荷载，` +
+            '但六个分量全为空或全零；这条荷载不会产生任何作用，请补上分量或删除它。',
           'error',
           loadCase.id,
         )
       }
+
+      // 同一工况里，端点坐标在容差内的多条声明合并为一组；
+      // 跨工况重复（恒载一条、活载一条）是正常用法，不在此列。
+      let group = nodalGroups.find((candidate) => samePoint(candidate.point, point))
+      if (!group) {
+        group = {
+          point,
+          entries: [],
+          total: { fx: 0, fy: 0, fz: 0, mx: 0, my: 0, mz: 0 },
+        }
+        nodalGroups.push(group)
+      }
+      group.entries.push({ member: load.member, end: load.end })
+      group.total.fx += load.components.fx ?? 0
+      group.total.fy += load.components.fy ?? 0
+      group.total.fz += load.components.fz ?? 0
+      group.total.mx += load.components.mx ?? 0
+      group.total.my += load.components.my ?? 0
+      group.total.mz += load.components.mz ?? 0
+    }
+
+    for (const group of nodalGroups) {
+      if (group.entries.length <= 1) continue
+      const endpoints = group.entries
+        .map((entry) => `(构件 ${entry.member}, ${entry.end} 端)`)
+        .join('、')
+      add(
+        'nodal-load-conflict',
+        `荷载工况 ${loadCase.name} 在结点 ${formatPoint(group.point)} 有多处结点荷载声明` +
+          `（${endpoints}）；合并后的合力 ${formatTriple(group.total.fx, group.total.fy, group.total.fz)} N、` +
+          `合力矩 ${formatTriple(group.total.mx, group.total.my, group.total.mz)} N·m。` +
+          '派生会把它们累加，重复是成倍的力；请显式合并成一条，或删除多余的声明。',
+        'error',
+        loadCase.id,
+      )
+    }
+  }
+
+  // ── 自重 → 材料密度 ─────────────────────────────────────────────
+  // 内核在 density 缺失或 <= 0 时把自重当 0（`Frame3D` 的默认密度就是 0），
+  // 结果会"看起来正常"却整体偏小。文档层能查出来，就必须在这里拦下。
+  const gravityCases = doc.loadCases.filter((loadCase) => (loadCase.gravity ?? 0) !== 0)
+  if (gravityCases.length > 0) {
+    const checkedMaterials = new Set<number>()
+    for (const member of doc.members) {
+      if (member.materialId === undefined || checkedMaterials.has(member.materialId)) continue
+      checkedMaterials.add(member.materialId)
+      const material = materialById.get(member.materialId)
+      // 悬空材料引用已由 material-missing 报告，这里不再重复。
+      if (!material) continue
+      if (
+        material.density !== undefined &&
+        Number.isFinite(material.density) &&
+        material.density > 0
+      ) {
+        continue
+      }
+      add(
+        'gravity-without-density',
+        `荷载工况 ${gravityCases.map((loadCase) => loadCase.name).join('、')} 启用了自重（gravity ≠ 0），` +
+          `但被构件引用的材料 ${material.name}（id ${material.id}）` +
+          `${material.density === undefined ? '缺少 density' : `density=${String(material.density)} 不是正数`}；` +
+          '派生后自重将为 0，而结果看起来正常。' +
+          '请补上质量密度（kg/m³），或把不施加自重的工况 gravity 置 0。',
+        'error',
+        material.id,
+      )
     }
   }
 
@@ -355,6 +614,24 @@ export function validateProjectDocument(
         'warning',
         group.id,
       )
+    } else {
+      // 只校验已注册的种类：未注册时连字段含义都不知道，报降级就够（上一分支）。
+      // 不设 `additionalProperties: false`：旧插件读新文档时应保留未声明字段并报告，
+      // 而不是因为多了一个字段就拒绝打开（ADR-0017 §五 的降级语义）。
+      const attributeSpec: ValueSpec = { type: 'object', properties: spec.attributes }
+      const result = validateValue(attributeSpec, group.attributes)
+      if (!result.ok) {
+        // validateValue 的根路径固定叫“参数”；这里根是 attributes，换掉更可读。
+        const details = result.issues.map((issue) => issue.replace(/^参数/, 'attributes'))
+        add(
+          'group-attributes-invalid',
+          `分组 ${group.id}（${group.name}）的 attributes 不符合分组种类` +
+            ` \`${group.kind}\`（${spec.label}）的声明：${details.join('；')}。` +
+            '请修正属性值，或让特化插件补上字段说明。',
+          'error',
+          group.id,
+        )
+      }
     }
   }
 
