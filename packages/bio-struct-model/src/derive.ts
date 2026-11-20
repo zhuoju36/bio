@@ -1,10 +1,30 @@
-import { nodeKey } from '@zhuoju36/bio-struct-analysis'
+import {
+  FRAME3D_LOAD_COMPONENTS,
+  LOAD_DIRECTIONS,
+  SUPPORT_PRESET_FIXED,
+  nodeKey,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
+  DocumentLoadCase,
+  DocumentLoadCombination,
+  ElementLoad,
+  LineLoad,
+  Load,
+  LoadCase,
+  LoadCombination,
+  LoadEntry,
+  LoadFactor,
   MaterialDef,
+  MemberEnd,
+  NodalLoad,
+  Point3,
+  Restraint,
   SectionDef,
+  Support,
+  SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
 
 import type { MemberKind, StructMember, StructModel } from './model.ts'
@@ -36,6 +56,15 @@ export interface DerivationRules {
   ) => Readonly<Record<string, unknown>>
   /** 结点合并容差（米）：坐标相差在容差内的点视为同一结点。 */
   readonly nodeTolerance: number
+  /**
+   * 每结点自由度数（1–6），缺省 6。
+   *
+   * 6 = 三维刚架（3 平动 + 3 转动，`frame3d`）；3 = 只含平动的桁架。
+   * 结点荷载的分量按自由度序号映射（`fx/fy/fz/mx/my/mz` → `0..5`）：
+   * **超出 `dofs` 的非零分量会显式失败**，不做"悄悄丢掉"的截断——少施加一个
+   * 转动荷载的结果会看起来正常却偏小。
+   */
+  readonly dofs?: number
   /** 规则指纹。 */
   readonly fingerprint: string
 }
@@ -217,9 +246,12 @@ export const DEFAULT_RULES: DerivationRules = {
     }
   },
   nodeTolerance: 1e-6,
+  dofs: FRAME3D_DOFS,
   // 契约变更：截面/材料从字面量改为定义引用，派生语义随之变化，指纹必须升级——
-  // 否则旧缓存会被当成"同一套规则算出来的"。
-  fingerprint: 'default/v2',
+  // 否则旧缓存会被当成"同一套规则算出来的"（v1 → v2）。
+  // T4b 把派生从"只有结点/单元"扩到约束、工况与组合：同样的文档现在会派生出
+  // 更多 IR 字段，输入哈希随之改变，旧指纹的结果不能再被当作同一套派生（v2 → v3）。
+  fingerprint: 'default/v3',
 }
 
 /** 派生结果。 */
@@ -329,8 +361,674 @@ function resolveMaterial(
   return { material, E: material.E }
 }
 
+/* ───────────────────────── 文档层锚点 → IR 结点 ───────────────────────── */
+
+/**
+ * 锚点定位上下文。
+ *
+ * 支座与结点荷载在文档层都锚在**构件端点**（ADR-0017 §七），派生时按端点坐标的
+ * `nodeKey` 落到已派生出的结点上；**落不到就失败，不新建结点**——
+ * 新建一个只有约束/荷载的孤立结点会让求解器报奇异，而原因早已离开现场。
+ */
+interface AnchorContext {
+  readonly nodeIndex: ReadonlyMap<string, number>
+  readonly tolerance: number
+}
+
+/** 按 id 找构件；找不到时给出可操作说明（锚点不能悬空）。 */
+function requireMember(
+  members: ReadonlyMap<number, StructMember>,
+  memberId: unknown,
+  label: string,
+): StructMember {
+  if (typeof memberId !== 'number' || !Number.isInteger(memberId) || memberId <= 0) {
+    throw new Error(
+      `${label}：构件引用 ${describeValue(memberId)} 不是正整数 id；` +
+        '支座与荷载都锚在构件端点上，请改成已有构件的编号。',
+    )
+  }
+  const member = members.get(memberId)
+  if (member === undefined) {
+    throw new Error(
+      `${label}：锚定在不存在的构件 ${memberId} 上；` +
+        '支座与荷载锚在构件端点上（ADR-0017 §七），请先补上该构件或修正引用。',
+    )
+  }
+  return member
+}
+
+/** 构件端点坐标：`i` = 第一个控制点，`j` = 最后一个控制点。 */
+function endpointPoint(member: StructMember, end: unknown, label: string): Point3 {
+  if (end !== 'i' && end !== 'j') {
+    throw new Error(
+      `${label}：构件 ${member.id} 的端部 ${describeValue(end)} 不被识别；` +
+        '可用值：i（第一个控制点）/ j（最后一个控制点）。',
+    )
+  }
+  const points = member.points
+  if (!Array.isArray(points) || points.length === 0) {
+    throw new Error(
+      `${label}：构件 ${member.id} 没有控制点，无法定位 ${end} 端；请先修正构件几何。`,
+    )
+  }
+  const point = end === 'i' ? points[0] : points[points.length - 1]
+  if (point === undefined) {
+    throw new Error(
+      `${label}：构件 ${member.id} 的 ${end} 端没有控制点坐标；请先修正构件几何。`,
+    )
+  }
+  return point
+}
+
+/** 按 `nodeKey` 找已派生出的结点；落不到就显式失败（绝不新建孤立结点）。 */
+function locateNode(point: Point3, context: AnchorContext, label: string): number {
+  const node = context.nodeIndex.get(nodeKey(point, context.tolerance))
+  if (node === undefined) {
+    throw new Error(
+      `${label}：端点坐标 (${point.join(', ')}) 在派生出的结点中找不到` +
+        `（合并容差 ${context.tolerance} m）；锚点必须落在已派生的构件端点上，派生不猜结点。`,
+    )
+  }
+  return node
+}
+
+/** 解析一个 `(构件 id, 端)` → `(构件, 端点坐标, 结点 id)`。 */
+function resolveAnchor(
+  members: ReadonlyMap<number, StructMember>,
+  context: AnchorContext,
+  memberId: unknown,
+  end: unknown,
+  label: string,
+): {
+  readonly member: StructMember
+  readonly point: Point3
+  readonly end: MemberEnd
+  readonly node: number
+} {
+  const member = requireMember(members, memberId, label)
+  const point = endpointPoint(member, end, label)
+  const node = locateNode(point, context, label)
+  // endpointPoint 已校验 end 只能是 'i' / 'j'，这里的断言只是把结论带给调用方。
+  return { member, point, end: end as MemberEnd, node }
+}
+
+/* ───────────────────────── 自由度与数值工具 ───────────────────────── */
+
+/** 规则声明的每结点自由度；缺省 6（`frame3d`）。 */
+function resolveDofs(rules: DerivationRules): number {
+  const dofs = rules.dofs ?? FRAME3D_DOFS
+  if (!Number.isInteger(dofs) || dofs < 1 || dofs > FRAME3D_DOFS) {
+    throw new Error(
+      `派生规则的每结点自由度 dofs=${String(dofs)} 非法：必须是 1–${FRAME3D_DOFS} 的整数` +
+        `（${FRAME3D_DOFS} = 三维刚架含转动，3 = 只含平动）。dofs 决定荷载分量与约束掩码的位宽。`,
+    )
+  }
+  return dofs
+}
+
+/** 掩码的有效位宽（`0b111` → 3）。 */
+function maskWidth(mask: number): number {
+  let width = 0
+  let value = mask >>> 0
+  while (value !== 0) {
+    width += 1
+    value >>>= 1
+  }
+  return width
+}
+
+/** 非负有限数（弹簧刚度、荷载集度都要过这一关）。 */
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+/** 数值的紧凑显示，用于错误消息（消除浮点尾差）。 */
+function formatNumber(value: number): string {
+  return String(Number(value.toPrecision(6)))
+}
+
+/** 三分量的紧凑显示。 */
+function formatTriple(x: number, y: number, z: number): string {
+  return `(${formatNumber(x)}, ${formatNumber(y)}, ${formatNumber(z)})`
+}
+
+/** 预设名是否是 `SUPPORT_PRESET_FIXED` 里已登记的键（运行时可能是任意字符串）。 */
+function isSupportPreset(value: unknown): value is SupportPreset {
+  return typeof value === 'string' && Object.hasOwn(SUPPORT_PRESET_FIXED, value)
+}
+
+/* ───────────────────────── 支座 → restraints ───────────────────────── */
+
+/**
+ * 支座 → IR 约束。
+ *
+ * 映射规则（与契约包 `Support` 的注释一致）：
+ *  - `fixed` 给出时以它为准；否则由 `SUPPORT_PRESET_FIXED[preset]` 解析。
+ *    **两者不一致时校验器会报 `support-mask-preset-mismatch`**，派生不重新裁决，
+ *    否则"读到哪一边"会决定结果。
+ *  - `springs` 原样转进 `Restraint.springs`（长度必须等于模型自由度）。
+ *  - `settlement` **没有对应 IR 字段，显式拒绝**：IR 的 `Restraint` 只有 `fixed`
+ *    与 `springs`，把沉降静默丢掉会让模型算出"没有沉降"的结果。
+ *
+ * 同一物理结点上的第二个支座（不论预设是否相同）一律失败：ADR-0017 §七 要求
+ * 冲突必须报告、不能静默取其一。
+ */
+function deriveRestraints(
+  supports: readonly Support[],
+  members: ReadonlyMap<number, StructMember>,
+  context: AnchorContext,
+  dofs: number,
+): readonly Restraint[] {
+  const restraints: Restraint[] = []
+  const byNode = new Map<
+    number,
+    { readonly id: number; readonly member: number; readonly end: MemberEnd }
+  >()
+
+  for (const [index, support] of supports.entries()) {
+    if (!isRecord(support)) {
+      throw new Error(
+        `document-malformed: supports[${index}] 必须是支座对象（实际 ${describeValue(support)}）；` +
+          '请检查文档结构后再派生。',
+      )
+    }
+    const label = `支座 ${describeValue(support.id)}`
+    const target: unknown = support.target
+    if (!isRecord(target)) {
+      throw new Error(
+        `${label} 缺少 target（或不是对象）；请补上 { kind: 'member-end', member, end }。`,
+      )
+    }
+    if (target['kind'] !== 'member-end') {
+      throw new Error(
+        `${label} 的锚定目标种类 ${describeValue(target['kind'])} 不被派生识别；` +
+          '当前只支持 member-end（构件端点）。joint 锚定需要先把结点提升为文档层实体，' +
+          '属于契约的 major 演进（ADR-0017 §七），派生不猜它约束的是哪个结点。',
+      )
+    }
+    const anchor = resolveAnchor(
+      members,
+      context,
+      target['member'],
+      target['end'],
+      label,
+    )
+
+    const rawPreset: unknown = support.preset
+    if (!isSupportPreset(rawPreset)) {
+      throw new Error(
+        `${label} 的预设 ${describeValue(rawPreset)} 不被派生识别；` +
+          `可用值：${Object.keys(SUPPORT_PRESET_FIXED).join(' / ')}。请改正该值或升级程序。`,
+      )
+    }
+
+    if (support.settlement !== undefined) {
+      throw new Error(
+        `${label} 给出了 settlement（支座沉降），但 IR 的 Restraint **没有沉降字段**，` +
+          '派生无法表达它；静默丢掉会算出"没有沉降"的结果，看起来正常却是错的。' +
+          '请先删除该支座的 settlement；若确实需要强制位移，需要同时扩展 IR 的 Restraint ' +
+          '与求解器适配（当前尚未支持）。',
+      )
+    }
+
+    // 给了 fixed 就以 fixed 为准：它是 IR 层面的机械量。
+    // 与 preset 是否一致属于文档校验（support-mask-preset-mismatch），这里不重复裁决。
+    const fixed = support.fixed ?? SUPPORT_PRESET_FIXED[rawPreset]
+    if (!Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
+      throw new Error(
+        `${label} 的固定掩码 fixed=${describeValue(fixed)} 非法：必须是 0–63 的整数` +
+          '（6 个自由度之外没有位可固定，越界掩码会被当作别的自由度解释）。',
+      )
+    }
+    if (maskWidth(fixed) > dofs) {
+      throw new Error(
+        `${label} 的固定掩码 0b${fixed.toString(2).padStart(6, '0')} 位宽超出模型自由度 dofs=${dofs}：` +
+          `该模型没有第 ${dofs} 个之后的自由度。请把规则 dofs 设为 ${FRAME3D_DOFS}，或改用只约束可用自由度的预设（如 pinned）。`,
+      )
+    }
+
+    const springs = support.springs
+    if (springs !== undefined) {
+      const valid =
+        Array.isArray(springs) &&
+        springs.length === dofs &&
+        springs.every(isNonNegativeFinite)
+      if (!valid) {
+        throw new Error(
+          `${label} 的弹簧刚度必须是 ${dofs} 个非负有限数值（N/m、N·m/rad），` +
+            `实际 ${describeValue(springs)}；长度必须与模型自由度一致，非法值会污染刚度矩阵。`,
+        )
+      }
+    } else if (rawPreset === 'spring') {
+      throw new Error(
+        `${label} 的预设是 spring，但没有给出 springs：弹性支座不固定任何自由度，` +
+          '缺刚度等于一个什么都不约束的空支座。请补 6 个分量，或把预设改为不带刚度的形式。',
+      )
+    }
+
+    const previous = byNode.get(anchor.node)
+    if (previous !== undefined) {
+      throw new Error(
+        `support-target-duplicate: 结点 ${anchor.node} 上有多个支座声明：` +
+          `支座 ${previous.id}（构件 ${previous.member}, ${previous.end} 端）与 ` +
+          `支座 ${support.id}（构件 ${anchor.member.id}, ${anchor.end} 端）；` +
+          '派生后它们约束同一结点，必须报冲突，不能静默取其一（ADR-0017 §七）。' +
+          '请删掉多余支座，或把它们的预设合并成一个。',
+      )
+    }
+    byNode.set(anchor.node, { id: support.id, member: anchor.member.id, end: anchor.end })
+
+    restraints.push({
+      node: anchor.node,
+      fixed,
+      ...(springs === undefined ? {} : { springs: [...springs] }),
+    })
+  }
+
+  return restraints
+}
+
+/* ───────────────────────── 荷载 → forces / elementLoads ───────────────────────── */
+
+/** 结点荷载的六个分量键；顺序即 IR 自由度 `0..5`（与契约包的 `NodalLoad` 一致）。 */
+const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
+
+/**
+ * 线荷载的**局部**方向 → `ElementLoad.components` 下标。
+ *
+ * `frame3d` 的前三个分量是 `qx/qy/qz`（局部 x/y/z 向分布力），所以
+ * `local-x/y/z` 直接落到 `0/1/2`。**全局方向不在这里**：把全局向量折算成局部分量
+ * 需要知道单元类型的局部轴，而局部轴由单元类型/求解器适配层定义（IR 不提供），
+ * 派生层不能复制一份适配层的轴约定（迟早会与它漂移）。全局方向显式拒绝。
+ */
+const LOCAL_LOAD_COMPONENT: Readonly<Record<string, number>> = {
+  'local-x': 0,
+  'local-y': 1,
+  'local-z': 2,
+}
+
+/** 同一工况里落在同一物理结点的结点荷载声明（用于冲突检测）。 */
+interface NodalDeclaration {
+  readonly member: number
+  readonly end: MemberEnd
+  readonly total: Float64Array
+}
+
+/** 一个工况里按结点分组的结点荷载声明。 */
+type NodalGroups = Map<number, NodalDeclaration[]>
+
+/** 结点荷载 → `LoadEntry`，并登记到本工况的结点分组。 */
+function appendNodalLoad(
+  nodal: NodalLoad,
+  loadCaseName: string,
+  members: ReadonlyMap<number, StructMember>,
+  context: AnchorContext,
+  dofs: number,
+  forces: LoadEntry[],
+  groups: NodalGroups,
+): void {
+  const label =
+    `荷载工况 ${loadCaseName} 的结点荷载（构件 ${describeValue(nodal.member)}, ` +
+    `${describeValue(nodal.end)} 端）`
+  const anchor = resolveAnchor(members, context, nodal.member, nodal.end, label)
+
+  const components: unknown = nodal.components
+  if (!isRecord(components)) {
+    throw new Error(
+      `${label} 缺少 components（或不是对象）；请按 { fx, fy, fz, mx, my, mz } 给出全局坐标下的分量（N / N·m）。`,
+    )
+  }
+
+  const values: number[] = []
+  let hasNonZero = false
+  for (const [dof, key] of NODAL_COMPONENT_KEYS.entries()) {
+    const value = components[key]
+    if (value === undefined) {
+      values.push(0)
+      continue
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(
+        `${label} 的分量 ${key}=${describeValue(value)} 不是有限数值；` +
+          'NaN / Infinity 会污染整个工况的结果，请修正该分量。',
+      )
+    }
+    if (value !== 0) {
+      hasNonZero = true
+      if (dof >= dofs) {
+        throw new Error(
+          `load-dof-out-of-range: ${label} 的分量 ${key}=${formatNumber(value)} 对应自由度 ${dof}，` +
+            `但模型每结点只有 dofs=${dofs} 个自由度，不存在该分量。` +
+            '请把规则 dofs 设为 6（含平动 + 转动），或删除该分量——派生不做静默截断，' +
+            '少施加一个荷载的结果会看起来正常却偏小。',
+        )
+      }
+    }
+    values.push(value)
+  }
+
+  if (!hasNonZero) {
+    throw new Error(
+      `nodal-load-empty: ${label} 的六个分量全为空或全零；这条荷载不产生任何作用。` +
+        '请补上分量，或删除该条声明。',
+    )
+  }
+
+  for (const [dof, value] of values.entries()) {
+    // 0 表示"该分量不施加"，不需要在 IR 里生成一条 0 荷载。
+    if (value !== 0) forces.push({ node: anchor.node, dof, value })
+  }
+
+  const declaration: NodalDeclaration = {
+    member: anchor.member.id,
+    end: anchor.end,
+    // 只记**这一条声明**的分量；合力在冲突报告里再加总，
+    // 否则第二条起会把自己也算进"上一条"，合力翻倍。
+    total: Float64Array.from(values),
+  }
+  const declarations = groups.get(anchor.node)
+  if (declarations === undefined) {
+    groups.set(anchor.node, [declaration])
+    return
+  }
+  declarations.push(declaration)
+}
+
+/** 本工况的结点荷载冲突：同一物理结点被多处声明 → 显式失败（不静默累加）。 */
+function assertNoNodalConflicts(groups: NodalGroups, loadCaseName: string): void {
+  for (const [node, declarations] of groups) {
+    if (declarations.length <= 1) continue
+    const entries = declarations
+      .map((declaration) => `(构件 ${declaration.member}, ${declaration.end} 端)`)
+      .join('、')
+    // 合力取**全部声明**的和：用户需要看到冲突本身，以及这些声明究竟施加了多大。
+    const total = new Float64Array(NODAL_COMPONENT_KEYS.length)
+    for (const declaration of declarations) {
+      for (let dof = 0; dof < total.length; dof += 1) {
+        total[dof] = (total[dof] ?? 0) + (declaration.total[dof] ?? 0)
+      }
+    }
+    throw new Error(
+      `nodal-load-conflict: 荷载工况 ${loadCaseName} 在结点 ${node} 有多处结点荷载声明（${entries}）；` +
+        `合并后的合力 ${formatTriple(total[0] ?? 0, total[1] ?? 0, total[2] ?? 0)} N、` +
+        `合力矩 ${formatTriple(total[3] ?? 0, total[4] ?? 0, total[5] ?? 0)} N·m。` +
+        '派生必须显式失败，不能静默累加——请显式合并成一条声明，或删除多余的声明。',
+    )
+  }
+}
+
+/** 线荷载 → `ElementLoad`（局部 `[qx,qy,qz,mx,my,mz]`）。 */
+function appendLineLoad(
+  line: LineLoad,
+  loadCaseName: string,
+  memberToElement: ReadonlyMap<number, number>,
+  elementLoads: ElementLoad[],
+): void {
+  const element = memberToElement.get(line.member)
+  if (element === undefined) {
+    throw new Error(
+      `荷载工况 ${loadCaseName} 的线荷载引用了未派生的构件 ${describeValue(line.member)}：` +
+        '文档里没有这个构件，或它没有被默认规则派生为单元（当前只支持梁/柱 → frame3d）。' +
+        '请修正引用，或自定义 DerivationRules。',
+    )
+  }
+
+  const q: unknown = line.q
+  if (typeof q !== 'number' || !Number.isFinite(q)) {
+    throw new Error(
+      `荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载集度 q=${describeValue(q)} 不是有限数值；` +
+        '请给出 N/m 下的有限值。',
+    )
+  }
+
+  const direction: unknown = line.direction
+  if (typeof direction === 'string' && Object.hasOwn(LOCAL_LOAD_COMPONENT, direction)) {
+    const index = LOCAL_LOAD_COMPONENT[direction]!
+    const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
+    components[index] = q
+    elementLoads.push({ element, components })
+    return
+  }
+
+  if (typeof direction === 'string' && direction.startsWith('global-')) {
+    throw new Error(
+      `line-load-direction-unsupported: 荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载方向 ` +
+        `${direction} 是全局方向；派生层拿不到单元类型的局部轴（局部轴由单元类型/适配层定义），` +
+        '无法折算成 ElementLoad 的局部分量 [qx,qy,qz,mx,my,mz]。' +
+        '请改用 local-x / local-y / local-z（局部方向），或把它换算成结点集中力（NodalLoad）。',
+    )
+  }
+
+  throw new Error(
+    `line-load-direction-unknown: 荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载方向 ` +
+      `${describeValue(direction)} 不被识别；可用值：${LOAD_DIRECTIONS.join(' / ')}` +
+      '（当前只接通 local-x / local-y / local-z）。',
+  )
+}
+
+/** 派生出的工况集合，以及组合需要的 `caseId → 工况名` 映射。 */
+interface DerivedLoadCases {
+  readonly cases: readonly LoadCase[]
+  /** 工况 id → 工况名（IR 的组合按**工况名**索引）。 */
+  readonly nameById: ReadonlyMap<number, string>
+}
+
+/**
+ * 荷载工况 → IR `LoadCase`。
+ *
+ * 三件事：
+ *  1. 结点荷载锚点 → 结点，分量 → 自由度（`fx/fy/fz/mx/my/mz` → `0..5`）；
+ *  2. 线荷载 → `ElementLoad`（局部方向直接落到分量下标）；
+ *  3. `gravity` 原样带过。
+ *
+ * **面荷载与全局方向线荷载显式失败**：前者需要壳单元（当前默认规则只产出
+ * `frame3d`），后者需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}）。静默丢弃
+ * 任何一条都会得到"看起来正常、实际偏小"的结果。
+ */
+function deriveLoadCases(
+  input: readonly DocumentLoadCase[],
+  members: ReadonlyMap<number, StructMember>,
+  memberToElement: ReadonlyMap<number, number>,
+  context: AnchorContext,
+  dofs: number,
+): DerivedLoadCases {
+  const cases: LoadCase[] = []
+  const nameById = new Map<number, string>()
+  const seenNames = new Set<string>()
+
+  for (const [index, loadCase] of input.entries()) {
+    if (!isRecord(loadCase)) {
+      throw new Error(
+        `document-malformed: loadCases[${index}] 必须是荷载工况对象（实际 ${describeValue(loadCase)}）。`,
+      )
+    }
+    const name: unknown = loadCase.name
+    if (typeof name !== 'string' || name.length === 0) {
+      throw new Error(
+        `document-malformed: loadCases[${index}].name 必须是非空字符串（实际 ${describeValue(name)}）；` +
+          'IR 与结果都按工况名索引。',
+      )
+    }
+    if (seenNames.has(name)) {
+      throw new Error(
+        `loadcase-duplicate: 荷载工况重名 ${JSON.stringify(name)}；IR 按工况名索引工况与结果，` +
+          '重名会让两条工况在求解与组合中静默合并成一条。请改成不同的名字。',
+      )
+    }
+    seenNames.add(name)
+
+    const caseId: unknown = loadCase.id
+    if (typeof caseId !== 'number' || !Number.isInteger(caseId) || caseId <= 0) {
+      throw new Error(
+        `document-malformed: 荷载工况 ${name} 的 id ${describeValue(caseId)} 不是正整数；` +
+          '组合按 caseId 引用工况，非法 id 会让引用无法解析。',
+      )
+    }
+    if (nameById.has(caseId)) {
+      throw new Error(
+        `loadcase-duplicate: 荷载工况 id ${caseId} 重复（${JSON.stringify(nameById.get(caseId))} 与 ` +
+          `${JSON.stringify(name)}）；组合按 id 绑定工况，重复 id 会让组合指向不确定的一条。`,
+      )
+    }
+
+    const gravity: unknown = loadCase.gravity
+    if (gravity !== undefined && (typeof gravity !== 'number' || !Number.isFinite(gravity))) {
+      throw new Error(
+        `荷载工况 ${name} 的自重系数 gravity=${describeValue(gravity)} 不是有限数值；` +
+          '它会原样传给求解器，NaN / Infinity 会产出一组无法解释的反力。',
+      )
+    }
+
+    // `loads` 在类型上是必填，但运行时可能缺省（手改 JSON）。缺省按空工况处理；
+    // 非数组仍然显式失败——那说明字段类型坏了，不该猜。
+    const rawLoads: unknown = loadCase.loads
+    const loads =
+      rawLoads === undefined
+        ? []
+        : requireCollection<Load>(rawLoads, `loadCases[${String(caseId)}].loads`)
+
+    const forces: LoadEntry[] = []
+    const elementLoads: ElementLoad[] = []
+    const groups: NodalGroups = new Map()
+
+    for (const load of loads) {
+      if (!isRecord(load)) {
+        throw new Error(
+          `document-malformed: 荷载工况 ${name} 里有一条荷载不是对象（实际 ${describeValue(load)}）。`,
+        )
+      }
+      const rawKind: unknown = load.kind
+      switch (load.kind) {
+        case 'nodal':
+          appendNodalLoad(load, name, members, context, dofs, forces, groups)
+          break
+        case 'line':
+          appendLineLoad(load, name, memberToElement, elementLoads)
+          break
+        case 'surface':
+          throw new Error(
+            `surface-load-unsupported: 荷载工况 ${name} 在构件 ${describeValue(load.member)} 上有面荷载` +
+              `（${describeValue(load.direction)}）：IR 的 ElementLoad 只表达 frame3d 的线荷载，` +
+              '面荷载需要壳单元，而当前默认派生规则只产出 frame3d。' +
+              '请改用结点集中力或线荷载；壳单元支持需要先扩展求解器与派生规则。',
+          )
+        default: {
+          // 静态联合已经被上面的分支穷尽；这里处理的是运行时来自新版本的未知 kind。
+          throw new Error(
+            `document-malformed: 荷载工况 ${name} 的荷载种类 ${describeValue(rawKind)} 不被派生识别；` +
+              '可用值：nodal / line / surface（surface 尚不支持）。请升级程序或修正数据。',
+          )
+        }
+      }
+    }
+
+    assertNoNodalConflicts(groups, name)
+
+    cases.push({
+      name,
+      forces,
+      elementLoads,
+      ...(gravity === undefined ? {} : { gravity }),
+    })
+    nameById.set(caseId, name)
+  }
+
+  return { cases, nameById }
+}
+
+/* ───────────────────────── 组合 → combinations ───────────────────────── */
+
+/**
+ * 荷载组合 → IR `LoadCombination`。
+ *
+ * 文档层按 `caseId` 索引、IR 按**工况名**索引，这里做唯一一次映射。
+ * 悬空 `caseId`、非有限系数、同一工况重复给系数都显式失败——IR 的组合是
+ * `Record<string, number>`，重复项只会在写入时静默覆盖。
+ */
+function deriveCombinations(
+  input: readonly DocumentLoadCombination[],
+  nameById: ReadonlyMap<number, string>,
+): readonly LoadCombination[] {
+  const combinations: LoadCombination[] = []
+  const seenNames = new Set<string>()
+
+  for (const [index, combination] of input.entries()) {
+    if (!isRecord(combination)) {
+      throw new Error(
+        `document-malformed: loadCombinations[${index}] 必须是荷载组合对象（实际 ${describeValue(combination)}）。`,
+      )
+    }
+    const name: unknown = combination.name
+    if (typeof name !== 'string' || name.length === 0) {
+      throw new Error(
+        `document-malformed: loadCombinations[${index}].name 必须是非空字符串（实际 ${describeValue(name)}）。`,
+      )
+    }
+    if (seenNames.has(name)) {
+      throw new Error(
+        `combination-duplicate: 荷载组合重名 ${JSON.stringify(name)}；结果与计算书按组合名索引，` +
+          '重名会静默合并成一条。请改成不同的名字。',
+      )
+    }
+    seenNames.add(name)
+
+    const factors = requireCollection<LoadFactor>(
+      combination.factors,
+      `loadCombinations[${index}].factors`,
+    )
+    const seenCaseIds = new Set<number>()
+    const pairs: [string, number][] = []
+
+    for (const factor of factors) {
+      if (!isRecord(factor)) {
+        throw new Error(
+          `document-malformed: 荷载组合 ${name} 里有一条分项不是对象（实际 ${describeValue(factor)}）。`,
+        )
+      }
+      const caseId: unknown = factor.caseId
+      const value: unknown = factor.factor
+      if (typeof caseId !== 'number' || !Number.isInteger(caseId)) {
+        throw new Error(
+          `combination-case-missing: 荷载组合 ${name} 引用了非整数工况 id ${describeValue(caseId)}；` +
+            '组合系数按 caseId 绑定，请给出文档里已有工况的编号。',
+        )
+      }
+      const caseName = nameById.get(caseId)
+      if (caseName === undefined) {
+        throw new Error(
+          `combination-case-missing: 荷载组合 ${name} 引用了不存在的荷载工况 id ${caseId}；` +
+            '组合系数按 caseId 绑定，工况被删掉后组合必须同步修正，否则这一项会被静默忽略。',
+        )
+      }
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new Error(
+          `combination-factor-invalid: 荷载组合 ${name} 对工况 ${caseName}（id ${caseId}）的系数 ` +
+            `${describeValue(value)} 不是有限数值；NaN 会让整条组合结果失效。`,
+        )
+      }
+      if (seenCaseIds.has(caseId)) {
+        throw new Error(
+          `combination-factor-duplicate: 荷载组合 ${name} 对工况 ${caseName}（id ${caseId}）重复给出系数；` +
+            'IR 的组合按工况名索引，后一条会静默覆盖前一条。请只保留一条。',
+        )
+      }
+      seenCaseIds.add(caseId)
+      pairs.push([caseName, value])
+    }
+
+    // Object.fromEntries 用 DefineOwnProperty 写入，工况名恰好是 `__proto__` 时
+    // 也不会改到原型链；普通对象字面量赋值做不到这一点。
+    combinations.push({ name, factors: Object.fromEntries(pairs) })
+  }
+
+  return combinations
+}
+
 /**
  * 由工程模型派生分析模型。
+ *
+ * 这是文档层 → 分析层的**唯一一条链**（ADR-0017 §一）：输入只有文档与规则，
+ * 不读 store、不写回文档，可随时重建。
  *
  * 结点合并规则：**坐标在容差内的点视为同一结点**。
  * 这实现了"工程节点 → 计算结点"的一种常见映射：
@@ -340,17 +1038,20 @@ function resolveMaterial(
  * 自己再写一份 `Math.round(value / tolerance)` 迟早会在边界上和校验器分裂成
  * "校验说同一结点、派生却合并成两个"。
  *
+ * 输出的 IR 覆盖文档层能表达的全部求解语义：`nodes` / `elements` /
+ * `restraints` / `loadCases` / `combinations`。任何**表达不了**的东西
+ * （沉降、面荷载、全局方向线荷载、超出 `dofs` 的分量、未注册预设、冲突声明）
+ * 都显式失败，不静默丢弃——少一个边界条件或一组荷载的结果会"看起来正常"却偏小。
+ *
  * > **已知限制**（[ADR-0007](../../../docs/adr/0007-engineering-model-vs-analysis-model.md)）：
  * > 未处理节点区域的**偏心**——带偏心的梁柱节点需要多个结点 + 刚性约束，
  * > 当前一律按"同心、共结点"处理。需要时应扩展派生规则。
- *
- * ⚠️ 本函数**只产出 `nodes` + `elements`**：约束、荷载、组合属于文档层到 IR 的
- * 另一半接线（T4b），不在这里顺手扩成"派生整个 IR"。
  */
 export function deriveAnalysisModel(
   model: StructModel,
   rules: DerivationRules = DEFAULT_RULES,
 ): DerivationResult {
+  const dofs = resolveDofs(rules)
   const members = requireCollection<StructMember>(model.members, 'members')
   const sections =
     model.sections === undefined
@@ -360,11 +1061,22 @@ export function deriveAnalysisModel(
     model.materials === undefined
       ? []
       : requireCollection<MaterialDef>(model.materials, 'materials')
+  const supports =
+    model.supports === undefined ? [] : requireCollection<Support>(model.supports, 'supports')
+  const loadCasesInput =
+    model.loadCases === undefined
+      ? []
+      : requireCollection<DocumentLoadCase>(model.loadCases, 'loadCases')
+  const combinationsInput =
+    model.loadCombinations === undefined
+      ? []
+      : requireCollection<DocumentLoadCombination>(model.loadCombinations, 'loadCombinations')
 
   const nodes: AnalysisNode[] = []
   const elements: AnalysisElement[] = []
   const memberToElement = new Map<number, number>()
   const memberToNodes = new Map<number, readonly number[]>()
+  const memberById = new Map<number, StructMember>()
 
   const nodeIndex = new Map<string, number>()
   const nodeOf = (point: readonly [number, number, number]): number => {
@@ -402,12 +1114,32 @@ export function deriveAnalysisModel(
     })
     memberToElement.set(member.id, elementId)
     memberToNodes.set(member.id, nodeIds)
+    memberById.set(member.id, member)
   }
 
+  // 锚点只在**已派生出的结点**里找（nodeIndex 的键就是结点合并键），
+  // 不因为一条支座/荷载声明就新建结点。
+  const anchorContext: AnchorContext = {
+    nodeIndex,
+    tolerance: rules.nodeTolerance,
+  }
+  const restraints = deriveRestraints(supports, memberById, anchorContext, dofs)
+  const { cases, nameById } = deriveLoadCases(
+    loadCasesInput,
+    memberById,
+    memberToElement,
+    anchorContext,
+    dofs,
+  )
+  const combinations = deriveCombinations(combinationsInput, nameById)
+
   const analysis: AnalysisModel = {
-    dofs: FRAME3D_DOFS,
+    dofs,
     nodes,
     elements,
+    restraints,
+    loadCases: cases,
+    combinations,
   }
 
   return { model: analysis, memberToElement, memberToNodes, fingerprint: rules.fingerprint }

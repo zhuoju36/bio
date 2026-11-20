@@ -1,8 +1,10 @@
 import type {
   AnalysisModel,
-  AnalysisNode,
+  DocumentLoadCase,
   MaterialDef,
+  NodalLoad,
   SectionDef,
+  Support,
 } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore, parseSection } from '@zhuoju36/bio-struct-model'
 import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
@@ -28,6 +30,13 @@ import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
  * 工作区不再把 `'300x600'` 直接挂在构件上：每个工作区自带 `sections` / `materials`，
  * 构件通过 `sectionId` / `materialId` 引用。演示里的覆写仍然按"毫米记号"输入
  * （界面习惯），在 {@link assemble} 里一次性换算成米的 `SectionDef`。
+ *
+ * ## 支座与荷载也在文档里（ADR-0017 §一/§七）
+ *
+ * 演示**不再事后手工拼 `restraints` / `loadCases`**：支座与结点荷载都按
+ * `{ member, end }` 锚在构件端点上，和构件、截面一样是文档的一部分。
+ * 派生（`StructModelStore.derive()`）按端点坐标把它们落到共享结点上，
+ * 调用方拿到的就是完整 IR——手工拼的那一份必然会和文档漂移。
  */
 
 /** 工作区描述（给左栏用）。 */
@@ -40,24 +49,22 @@ export interface WorkspaceInfo {
 /** 一个演示工作区的定义。 */
 export interface DemoWorkspaceDefinition {
   readonly info: WorkspaceInfo
-  /** 构件定义（可被截面覆写：成员 id → 毫米记号，如 `{ '1': '500x500' }`）。 */
+  /** 构件与边界条件（可被截面覆写：成员 id → 毫米记号，如 `{ '1': '500x500' }`）。 */
   build(sections?: Readonly<Record<string, string>>): StructModel
-  /** 由派生结果补上约束与荷载。 */
-  boundaryConditions(nodes: readonly AnalysisNode[]): {
-    // 这里必须用 NonNullable：`AnalysisModel` 的这几个字段是可选的，
-    // 而演示工作区**总是**给出约束与荷载；保留可选性会让合并后的对象在
-    // `exactOptionalPropertyTypes` 下不可赋值（或不必要地容忍 undefined）。
-    restraints: NonNullable<AnalysisModel['restraints']>
-    loadCases: NonNullable<AnalysisModel['loadCases']>
-    combinations: NonNullable<AnalysisModel['combinations']>
-  }
 }
 
 /** 材料定义固定 id：与构件 id（1–4）错开，文档用单一计数器发号。 */
 const MATERIAL_ID = 5
 
-/** 截面定义 id 从这里开始；每个工作区独立编号。 */
+/** 截面定义 id 从这里开始；每个工作区独立编号（最多 2 个截面 → 6/7）。 */
 const FIRST_SECTION_ID = 6
+
+/** 支座 / 工况 / 组合的固定 id：接在截面 id（≤7）之后。 */
+const SUPPORT_LEFT_ID = 8
+const SUPPORT_RIGHT_ID = 9
+const CASE_DEAD_ID = 10
+const CASE_WIND_ID = 11
+const COMBINATION_ID = 12
 
 /** 演示工作区的混凝土材料：只给物理属性（强度归规范验算插件）。 */
 const CONCRETE_C30: MaterialDef = {
@@ -124,20 +131,30 @@ function assemble(
   return { name, members, sections, materials: [CONCRETE_C30] }
 }
 
-/** 在分析模型中按坐标找结点（容差内）。 */
-function nodeAt(nodes: readonly AnalysisNode[], target: readonly [number, number, number]): number {
-  const [x, y, z] = target
-  const found = nodes.find(
-    (node) =>
-      Math.abs(node.coords[0] - x) < 1e-6 &&
-      Math.abs(node.coords[1] - y) < 1e-6 &&
-      Math.abs(node.coords[2] - z) < 1e-6,
-  )
-  if (!found) throw new Error(`模型中找不到坐标为 ${target.join(', ')} 的结点`)
-  return found.id
+/** 固接支座：锚在构件端点上，派生时落到共享结点（ADR-0017 §七）。 */
+function fixedSupport(id: number, member: number, end: 'i' | 'j'): Support {
+  return { id, target: { kind: 'member-end', member, end }, preset: 'fixed' }
 }
 
-/** 门式刚架：跨中受竖向荷载，顶部受水平风载。 */
+/**
+ * 一个只含单条结点荷载的工况。
+ *
+ * `components` 是**全局**坐标下的分量（N / N·m）——派生按 `fx/fy/fz/mx/my/mz`
+ * → 自由度 `0..5` 映射。同一工况里**一个物理结点只能声明一次**，
+ * 所以演示也按"一结点一条"来写。
+ */
+function nodalCase(
+  id: number,
+  name: string,
+  kind: DocumentLoadCase['kind'],
+  member: number,
+  end: 'i' | 'j',
+  components: NodalLoad['components'],
+): DocumentLoadCase {
+  return { id, name, kind, loads: [{ kind: 'nodal', member, end, components }] }
+}
+
+/** 门式刚架：跨中受竖向恒载，柱顶受水平风载。 */
 const PORTAL_FRAME: DemoWorkspaceDefinition = {
   info: {
     id: 'portal-frame',
@@ -145,64 +162,74 @@ const PORTAL_FRAME: DemoWorkspaceDefinition = {
     description: '6 m 跨、4 m 高；梁分两段以产生跨中结点',
   },
   build(sections = {}) {
-    return assemble(
-      '门式刚架',
-      [
-        {
-          id: 1,
-          kind: 'column',
-          name: 'C1',
-          section: '400x400',
-          points: [
-            [0, 0, 0],
-            [0, 0, 4],
-          ],
-        },
-        {
-          id: 2,
-          kind: 'beam',
-          name: 'B1',
-          section: '300x600',
-          points: [
-            [0, 0, 4],
-            [3, 0, 4],
-          ],
-        },
-        {
-          id: 3,
-          kind: 'beam',
-          name: 'B2',
-          section: '300x600',
-          points: [
-            [3, 0, 4],
-            [6, 0, 4],
-          ],
-        },
-        {
-          id: 4,
-          kind: 'column',
-          name: 'C2',
-          section: '400x400',
-          points: [
-            [6, 0, 0],
-            [6, 0, 4],
-          ],
-        },
-      ],
-      sections,
-    )
-  },
-  boundaryConditions(nodes) {
     return {
-      restraints: [
-        { node: nodeAt(nodes, [0, 0, 0]), fixed: 0b111111 },
-        { node: nodeAt(nodes, [6, 0, 0]), fixed: 0b111111 },
+      ...assemble(
+        '门式刚架',
+        [
+          {
+            id: 1,
+            kind: 'column',
+            name: 'C1',
+            section: '400x400',
+            points: [
+              [0, 0, 0],
+              [0, 0, 4],
+            ],
+          },
+          {
+            id: 2,
+            kind: 'beam',
+            name: 'B1',
+            section: '300x600',
+            points: [
+              [0, 0, 4],
+              [3, 0, 4],
+            ],
+          },
+          {
+            id: 3,
+            kind: 'beam',
+            name: 'B2',
+            section: '300x600',
+            points: [
+              [3, 0, 4],
+              [6, 0, 4],
+            ],
+          },
+          {
+            id: 4,
+            kind: 'column',
+            name: 'C2',
+            section: '400x400',
+            points: [
+              [6, 0, 0],
+              [6, 0, 4],
+            ],
+          },
+        ],
+        sections,
+      ),
+      supports: [
+        fixedSupport(SUPPORT_LEFT_ID, 1, 'i'),
+        fixedSupport(SUPPORT_RIGHT_ID, 4, 'i'),
       ],
       loadCases: [
-        { name: '恒载', forces: [{ node: nodeAt(nodes, [3, 0, 4]), dof: 2, value: -60_000 }] },
-        { name: '风载', forces: [{ node: nodeAt(nodes, [0, 0, 4]), dof: 0, value: 30_000 }] },
+        // 跨中结点 = B1 的 j 端；60 kN 竖向向下。
+        nodalCase(CASE_DEAD_ID, '恒载', 'dead', 2, 'j', { fz: -60_000 }),
+        // 左柱顶 = C1 的 j 端；30 kN 水平向 +X。
+        nodalCase(CASE_WIND_ID, '风载', 'wind', 1, 'j', { fx: 30_000 }),
       ],
-      combinations: [{ name: '基本组合', factors: { 恒载: 1.2, 风载: 1.4 } }],
+      loadCombinations: [
+        {
+          id: COMBINATION_ID,
+          name: '基本组合',
+          kind: 'fundamental',
+          factors: [
+            { caseId: CASE_DEAD_ID, factor: 1.2 },
+            { caseId: CASE_WIND_ID, factor: 1.4 },
+          ],
+        },
+      ],
     }
   },
 }
@@ -215,30 +242,26 @@ const CANTILEVER: DemoWorkspaceDefinition = {
     description: '6 m 悬臂，端部 20 kN；解析解 δ = PL³/3EI',
   },
   build(sections = {}) {
-    return assemble(
-      '悬臂梁',
-      [
-        {
-          id: 1,
-          kind: 'beam',
-          name: 'B1',
-          section: '300x600',
-          points: [
-            [0, 0, 4],
-            [6, 0, 4],
-          ],
-        },
-      ],
-      sections,
-    )
-  },
-  boundaryConditions(nodes) {
     return {
-      restraints: [{ node: nodeAt(nodes, [0, 0, 4]), fixed: 0b111111 }],
-      loadCases: [
-        { name: '端部荷载', forces: [{ node: nodeAt(nodes, [6, 0, 4]), dof: 2, value: -20_000 }] },
-      ],
-      combinations: [],
+      ...assemble(
+        '悬臂梁',
+        [
+          {
+            id: 1,
+            kind: 'beam',
+            name: 'B1',
+            section: '300x600',
+            points: [
+              [0, 0, 4],
+              [6, 0, 4],
+            ],
+          },
+        ],
+        sections,
+      ),
+      supports: [fixedSupport(SUPPORT_LEFT_ID, 1, 'i')],
+      loadCases: [nodalCase(CASE_DEAD_ID, '端部荷载', 'live', 1, 'j', { fz: -20_000 })],
+      loadCombinations: [],
     }
   },
 }
@@ -250,7 +273,12 @@ export function listWorkspaces(): readonly WorkspaceInfo[] {
   return DEFINITIONS.map((d) => d.info)
 }
 
-/** 派生并补上约束与荷载，得到可直接求解的分析模型。 */
+/**
+ * 派生得到可直接求解的分析模型。
+ *
+ * 支座、荷载与组合现在都来自**文档 + 派生规则**：这里不再有第二份"边界条件"
+ * 需要和文档手工同步，`analysis` 就是 `derived.model` 本身。
+ */
 export function buildAnalysisModel(
   workspaceId: string,
   sections: Readonly<Record<string, string>> = {},
@@ -265,14 +293,6 @@ export function buildAnalysisModel(
 
   const store = new StructModelStore(definition.build(sections))
   const derived = store.derive()
-  const extra = definition.boundaryConditions(derived.model.nodes)
 
-  const analysis: AnalysisModel = {
-    ...derived.model,
-    restraints: extra.restraints,
-    loadCases: extra.loadCases,
-    combinations: extra.combinations,
-  }
-
-  return { analysis, store, derived, info: definition.info }
+  return { analysis: derived.model, store, derived, info: definition.info }
 }

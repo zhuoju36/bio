@@ -76,17 +76,18 @@ function portalFrame(): StructModel {
   }
 }
 
-test('派生：构件 → 分析单元，且只产出 nodes + elements', () => {
+test('派生：构件 → 分析单元，且文档没给边界条件时不伪造', () => {
   const result = deriveAnalysisModel(portalFrame())
   assert.equal(result.model.elements.length, 3)
   assert.equal(result.model.dofs, 6, 'frame3d 为 3 平动 + 3 转动')
   assert.equal(result.model.elements[0]!.type, 'frame3d')
   assert.deepEqual(result.memberToElement.get(1), 1)
-  // 约束/荷载/组合是 T4b 的接线，本函数不得顺手扩到 IR 全域。
-  assert.equal('restraints' in result.model, false)
-  assert.equal('loadCases' in result.model, false)
-  assert.equal('combinations' in result.model, false)
-  assert.equal(result.fingerprint, 'default/v2', '截面引用化改变了派生语义，指纹必须升级')
+  // T4b 起派生覆盖 IR 全域：字段总是存在，但文档没给支座/工况/组合时必须是**空**数组，
+  // 不能凭空造一个"全约束"或"零荷载"的边界条件。
+  assert.deepEqual(result.model.restraints, [])
+  assert.deepEqual(result.model.loadCases, [])
+  assert.deepEqual(result.model.combinations, [])
+  assert.equal(result.fingerprint, 'default/v3', '派生扩到 IR 全域后语义变了，指纹必须升级')
 })
 
 test('派生：重合的端点合并为同一结点', () => {
