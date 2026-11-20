@@ -4,9 +4,13 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
 import type { StructModel } from '@zhuoju36/bio-struct-model'
-import type { AnalysisElement, AnalysisModel } from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisElement,
+  AnalysisModel,
+  SectionProperties,
+} from '@zhuoju36/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
@@ -343,4 +347,90 @@ test('集成：局部 +y 对水平杆件 = 全局 +Y（悬臂梁 udlY 端部挠�
     `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computedY} vs 解析 ${analyticY}`,
   )
   assert.ok(Math.abs(computedZ) < 1e-12, `局部 +y 的荷载不应产生全局 Z 向位移，实际 ${computedZ}`)
+})
+
+// ── 截面特性两条来源：与真实内核联调 ─────────────────────────────
+
+/** 300×600 矩形截面的显式特性（与 `cantilever()` 里的 b/h 等价）。 */
+const EQUIVALENT_PROPERTIES = rectanglePrincipalMoments({ b: 0.3, h: 0.6 })
+
+/**
+ * 用显式截面特性描述的悬臂梁文档。
+ *
+ * `shape` 仍写 `'rect'`，但派生层 `sectionProps` 在 properties 存在时只把
+ * `A/Iu/Iv/J` 写进单元 props、**不再输出 b/h**（避免适配层用尺寸覆盖显式特性）。
+ * `params` 留空，证明形状尺寸完全不参与解释——这正是此前被
+ * `element-prop-missing` 拒绝的那条路径。
+ */
+function cantileverWithProperties(properties: SectionProperties): StructModel {
+  const base = cantilever()
+  return {
+    ...base,
+    sections: [{ id: 2, name: '特性截面', shape: 'rect', params: {}, properties }],
+  }
+}
+
+/** 给派生模型补上悬臂梁的约束与端部竖向荷载。 */
+function asLoadedCantilever(model: AnalysisModel): AnalysisModel {
+  return {
+    ...model,
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    loadCases: [{ name: '端部荷载', forces: [{ node: 2, dof: 2, value: -1000 }] }],
+  }
+}
+
+test('集成：properties 路径悬臂梁端部挠度 = PL³/(3EI)，派生层不输出 b/h', { skip: SKIP }, async (t) => {
+  const store = new StructModelStore(cantileverWithProperties(EQUIVALENT_PROPERTIES))
+  const derived = store.derive()
+  const element = derived.model.elements[0]!
+  // 先确认我们真的在测 properties 路径：派生层不应给出 b/h。
+  assert.equal(element.props?.['b'], undefined)
+  assert.equal(element.props?.['h'], undefined)
+  assert.equal(element.props?.['A'], EQUIVALENT_PROPERTIES.A)
+  assert.equal(element.props?.['J'], EQUIVALENT_PROPERTIES.J)
+
+  const solver = new FemrsSolver({
+    load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+    derivationFingerprint: derived.fingerprint,
+  })
+  const result = await solver.solve(asLoadedCantilever(derived.model))
+  const displacements = result.cases['端部荷载']!.displacements!
+  const computed = displacements[nodeDof(2, 2)]!
+
+  // δ = F·L³/(3·E·Iu)：Iu = 0.3×0.6³/12 = 5.4e-3 m⁴，与悬臂梁解析解对拍。
+  const analytic = -(1000 * 6 ** 3) / (3 * 3.0e10 * EQUIVALENT_PROPERTIES.Iu)
+  const relativeError = Math.abs((computed - analytic) / analytic)
+  t.diagnostic(
+    `properties 路径端部挠度：计算 ${computed.toExponential(6)} m，` +
+      `解析 ${analytic.toExponential(6)} m，相对误差 ${relativeError.toExponential(3)}`,
+  )
+  assert.ok(
+    relativeError < 1e-9,
+    `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computed} vs 解析 ${analytic}`,
+  )
+})
+
+test('集成：properties 路径与等价 b/h 矩形截面的位移逐元素一致', { skip: SKIP }, async (t) => {
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+  const viaRect = await solver.solve(
+    asLoadedCantilever(new StructModelStore(cantilever()).derive().model),
+  )
+  const viaProperties = await solver.solve(
+    asLoadedCantilever(
+      new StructModelStore(cantileverWithProperties(EQUIVALENT_PROPERTIES)).derive().model,
+    ),
+  )
+
+  const a = viaRect.cases['端部荷载']!.displacements!
+  const b = viaProperties.cases['端部荷载']!.displacements!
+  assert.equal(a.length, b.length, '两条路径的位移向量长度必须相同')
+
+  let maxDifference = 0
+  for (let i = 0; i < a.length; i++) {
+    maxDifference = Math.max(maxDifference, Math.abs(a[i]! - b[i]!))
+  }
+  t.diagnostic(`两条来源的位移逐元素最大差：${maxDifference.toExponential(3)}`)
+  // 两条路径换算后的刚度参数逐位相同（见单元测试），真实内核的输入相同，
+  // 因此位移应当**逐元素完全相同**——这比"误差小于某个容差"更强。
+  assert.equal(maxDifference, 0, `properties 路径与 b/h 路径位移不一致，最大差 ${maxDifference}`)
 })
