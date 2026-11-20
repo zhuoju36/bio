@@ -197,9 +197,7 @@ function createHarness(
 
   const workbench = new StructWorkbench({
     solvers,
-    ...(options.specializations === undefined
-      ? {}
-      : { specializations: options.specializations }),
+    specializations: options.specializations ?? new StructSpecializationRegistry(),
     emitDocumentChanged: (invalidated) => {
       documentChanged.push({ invalidated })
     },

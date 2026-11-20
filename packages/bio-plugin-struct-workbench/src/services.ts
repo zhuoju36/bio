@@ -1,8 +1,10 @@
 import type {
   DocumentValidationReport,
+  MetricRegistry,
   ProjectDocument,
   SolveResult,
   StructSolverRegistry,
+  StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 
@@ -22,6 +24,32 @@ import type { StructModelStore } from '@zhuoju36/bio-struct-model'
  * 让"这个槽位提供什么"能在插件清单与界面里被引用。
  */
 export interface StructSolversService extends StructSolverRegistry {}
+
+/**
+ * `ctx.structSpecializations` 的服务面：**特化注册表本身**。
+ *
+ * **由 workbench 装配根创建并持有**，特化插件 `inject` 后往里 `register()` 自己。
+ * 这与 `ctx.structSolvers` 是同一个模式：注册表归装配根，能力插件只登记能力。
+ *
+ * 为什么不让特化插件自己创建、workbench 去"消费一个可选槽位"：
+ * 那会让装载顺序变成隐式契约——特化晚装时 workbench 拿不到它，
+ * 表现为"明明装了却报 `specialization-missing`"这种 quietly 说错话的状态。
+ * 三个注册表都由装配根创建之后，顺序由 cordis 的 `inject` 解决，
+ * 后注册的条目对已经持表的编排层**立即可见**（表是活的，不是快照）。
+ *
+ * 用类型别名而不是空接口：注册表是**带私有字段的类**，接口 `extends` 一个类
+ * 会把私有成员也要求出来，转发的服务实现不了；而校验器要的就是这个类的实例。
+ */
+export type StructSpecializationsService = StructSpecializationRegistry
+
+/**
+ * `ctx.structMetrics` 的服务面：**体系指标注册表本身**。
+ *
+ * 特化插件登记指标提供者（层间位移角、跨中挠度…），规范验算插件按**指标 id**
+ * 声明需求（ADR-0018 §四）；workbench 在 T6 只负责把它提供出来，
+ * 验算编排是后续任务的事。
+ */
+export type StructMetricsService = MetricRegistry
 
 /** 一次求解的选项。 */
 export interface RunOptions {

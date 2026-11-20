@@ -4,16 +4,22 @@
 它只做编排，**不含任何 UI 组件**——界面是 T10 的事，同一段编排要被界面、CLI
 与工具表（[ADR-0016](../../../docs/adr/0016-llm-as-caller.md)）三处复用。
 
-一次加载同时提供两个服务槽位（默认导出是组合插件）：
+一次加载提供四个服务槽位（默认导出是组合插件）：
 
 | 槽位 | 类型 | 归属 |
 |---|---|---|
 | `ctx.structSolvers` | `StructSolversService extends StructSolverRegistry` | 本插件创建并持有 |
+| `ctx.structSpecializations` | `StructSpecializationRegistry`（特化注册表） | 本插件创建并持有 |
+| `ctx.structMetrics` | `MetricRegistry`（体系指标注册表） | 本插件创建并持有 |
 | `ctx.structAnalysis` | `StructAnalysisService` | 本插件提供 |
 
-求解器插件（如 `@zhuoju36/bio-struct-solver-femrs` 的 `FemrsSolverPlugin`）
-`inject: ['structSolvers']` 后把自己的实现 `register()` 进去，**不依赖 workbench**：
-依赖方向是 `求解器 → 注册表 ← 编排`。
+**三个注册表都由装配根创建**，能力插件只 `inject` + `register`：
+
+- 求解器插件（如 `FemrsSolverPlugin`）`inject: ['structSolvers']`；
+- 特化插件（T7 起的 `bio-struct-multistory` 等）`inject: ['structSpecializations', 'structMetrics']`。
+
+它们都**不依赖 workbench**：依赖方向是 `能力插件 → 注册表 ← 编排`，
+装载顺序由 cordis 的 `inject` 解决，后登记的能力对已持表的编排层立即可见。
 
 ## 状态机
 
@@ -91,14 +97,15 @@
 
 ## 装配与顺序
 
-- **两个槽位都在装配期校验形状**：`ctx.structSolvers` 必须是 `StructSolverRegistry`
-  （`pick` / `register` / `list` / `get`），`ctx.structSpecializations` 必须是
-  `StructSpecializationRegistry` 的用法。槽位已被人 `provide` 却不符合形状时**显式失败**，
-  而不是等第一次 `run()` 才报 `solvers.pick is not a function`。
-- **特化插件必须在 workbench 之前装载**：槽位只在 workbench 构造时读一次。
-  **反序不会失败**——workbench 照常装配，只是拿不到那个注册表，
-  于是已装的特化被误报成 `specialization-missing` **warning**；
-  看到"明明装了还 warning"首先查清单顺序。
+- **三个注册表槽位都在装配期校验形状**：`ctx.structSolvers` 必须是
+  `StructSolverRegistry`（`pick` / `register` / `list` / `get`），
+  `ctx.structSpecializations` 必须是 `StructSpecializationRegistry` 的用法，
+  `ctx.structMetrics` 必须是 `MetricRegistry`（`register` / `get` / `has` / `list`）。
+  槽位已被人 `provide` 却不符合形状时**显式失败**，而不是等第一次 `run()` 才崩。
+- **装载顺序不是坑**：特化/求解器插件可以在 workbench **之前或之后**装载——
+  注册表归装配根，插件 `inject` 后登记；后登记的能力下一次 `check()` / `run()`
+  立即可见（表是活的，不是装配时的快照）。注销同样立即生效
+  （`dispose` → 该能力消失，缺特化就如实回到 `specialization-missing` warning）。
 - **femrs 装配失败不影响 workbench 装载**：求解器插件是独立清单项，它的构造失败
   （例如缺 wasm 路径）只让注册表里没有 `femrs`；workbench 照常可用，
   `run()` 会以 `no-solver` 失败，消息列出模型需要的类型与已装求解器。
@@ -109,11 +116,9 @@
 - **没有 UI**（T10）：没有"当前选中构件"、没有结果视图；界面订阅上面两个事件自己画。
 - **不自动重算**：一次求解可能几百毫秒到几十秒，自动触发会卡界面，
   也说不清"我刚改的算没算"（ADR-0017 §一）。
-- **特化注册表是可选注入**：装配层若发现 `ctx.structSpecializations`（T7 的特化插件提供）
-  就把它的注册表交给编排层用；没有则按**空注册表**处理，于是"项目声明了 `multistory`
-  但没装插件"会如实报 warning（ADR-0017 §五 的降级）。槽位存在却不符合注册表契约时
-  **显式失败**——静默退回空注册表会把"装配错了"伪装成"插件没装"。
-  槽位在 workbench **构造时读一次**，因此特化插件必须在 workbench 之前装载。
+- **不替用户决定"要不要装特化"**：装配根只提供空的特化注册表；项目声明了
+  `multistory` 而没装对应插件时，`check()` 如实报 `specialization-missing` warning
+  （ADR-0017 §五 的降级），装了就立即消失。
 - **不做规范验算**：验算插件（ADR-0018）由后续任务编排。
 
 ## 测试
@@ -127,7 +132,7 @@ FEMRS_MODULE=/path/to/femrs.js node --test packages/bio-plugin-struct-workbench/
 - `workbench.test.ts`：替身求解器下的状态机与决策点（检查/派生/pick 失败/并发/哈希绑定/
   事件/`caseName` 过滤、`caseName` 与 `skippedCombinations` 记录/特化注册表注入/
   `document()` 深副本）；
-- `plugin.test.ts`：cordis 装配（两个槽位、事件、femrs 注册与 dispose 注销、缺内核路径显式失败、
-  可选 `ctx.structSpecializations` 注入、两个槽位的错误形状都在装配期显式失败）；
+- `plugin.test.ts`：cordis 装配（四个槽位、事件、femrs 注册与 dispose 注销、缺内核路径显式失败、
+  **workbench 之后装载的特化插件立即生效**、三个槽位的错误形状都在装配期显式失败）；
 - `femrs.integration.test.ts`：真机门式刚架 → `run()` → 反力平衡
   （恒载 ΣRz = 180 000 N、风载 ΣRx = −20 000 N、基本组合 216 000 N / −28 000 N）。

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { Context } from 'cordis'
+import { Context, Service } from 'cordis'
 
 import { newGuid } from '@zhuoju36/bio-sdk'
 import {
@@ -99,18 +99,66 @@ function fakeSolver(): StructSolverService {
   }
 }
 
-test('默认插件一次装载就提供 ctx.structSolvers 与 ctx.structAnalysis', async () => {
+/**
+ * 替身特化插件：**后装载**也能生效——它 inject 两个注册表，登记一种分组种类与一个指标。
+ *
+ * 这是给 T7 铺路的用例：如果注册表是"装配根读一次的快照"，
+ * 晚装的特化注册完也不会被 `check()` 看见。
+ */
+class StoreySpecializationsPlugin extends Service {
+  static inject = ['structSpecializations', 'structMetrics']
+
+  constructor(ctx: Context) {
+    super(ctx, 'fakeMultistory')
+
+    const specialization = ctx.structSpecializations.register({
+      id: 'multistory',
+      label: '多高层',
+      groupKinds: [{ kind: 'storey', label: '楼层', attributes: {}, resolve: () => [] }],
+    })
+    ctx.effect(() => () => specialization())
+
+    const metric = ctx.structMetrics.register({
+      id: 'storey.drift-ratio',
+      label: '层间位移角',
+      compute: () => [],
+    })
+    ctx.effect(() => () => metric())
+  }
+}
+
+test('默认插件一次装载就提供 ctx.structSolvers / structSpecializations / structMetrics / structAnalysis', async () => {
   const ctx = new Context()
   const fiber = await ctx.plugin(structWorkbenchPlugin)
 
-  assert.ok(ctx.structSolvers, '装配根必须创建注册表服务')
+  assert.ok(ctx.structSolvers, '装配根必须创建求解器注册表')
+  assert.ok(ctx.structSpecializations, '装配根必须创建特化注册表')
+  assert.ok(ctx.structMetrics, '装配根必须创建指标注册表')
   assert.ok(ctx.structAnalysis, '装配根必须暴露编排服务')
 
-  // 注册表是活的：登记 / 查询 / 注销都要经过它。
-  const handle = ctx.structSolvers.register(fakeSolver())
+  // 三个注册表都是活的：登记 / 查询 / 注销都要经过它们。
+  const solver = ctx.structSolvers.register(fakeSolver())
   assert.equal(ctx.structSolvers.get('fake')?.solverId, 'fake')
-  handle()
+  solver()
   assert.equal(ctx.structSolvers.get('fake'), undefined)
+
+  assert.equal(typeof ctx.structSolvers.pick, 'function', '求解器注册表形状可用')
+  assert.equal(typeof ctx.structSpecializations.findGroupKind, 'function', '特化注册表形状可用')
+  assert.equal(typeof ctx.structMetrics.has, 'function', '指标注册表形状可用')
+
+  const specialization = ctx.structSpecializations.register({ id: 'probe', label: '探针' })
+  assert.equal(ctx.structSpecializations.has('probe'), true)
+  specialization()
+  assert.equal(ctx.structSpecializations.has('probe'), false)
+
+  const metric = ctx.structMetrics.register({
+    id: 'probe.metric',
+    label: '探针指标',
+    compute: () => [],
+  })
+  assert.equal(ctx.structMetrics.has('probe.metric'), true)
+  metric()
+  assert.equal(ctx.structMetrics.has('probe.metric'), false)
 
   await fiber.dispose()
 })
@@ -190,25 +238,40 @@ test('femrs 插件缺内核路径时显式失败，而不是静默登记一个�
   }
 })
 
-test('可选注入点：ctx.structSpecializations 存在时被编排用于文档校验', async () => {
+test('特化后装载也能生效：注册表是活的，装载顺序不再是坑', async () => {
   const ctx = new Context()
-
-  // 槽位由特化插件提供（T7）；这里用 ctx.provide 模拟，验证编排层确实取用了它。
-  await ctx.plugin(function provideSpecializations(pluginCtx: Context) {
-    const registry = new StructSpecializationRegistry()
-    registry.register({ id: 'multistory', label: '多高层' })
-    pluginCtx.provide('structSpecializations', registry)
-  })
-
   const workbench = await ctx.plugin(structWorkbenchPlugin)
-  ctx.structAnalysis.open(beamDocument({ specializations: ['multistory'] }))
 
+  ctx.structAnalysis.open(beamDocument({ specializations: ['multistory'] }))
+  assert.equal(
+    ctx.structAnalysis
+      .check()
+      .issues.some((issue) => issue.code === 'specialization-missing'),
+    true,
+    '没装特化时必须如实报告，而不是静默当成已装',
+  )
+
+  // **后**装载特化插件：它 inject 两个注册表并登记。
+  const specializationFiber = await ctx.plugin(StoreySpecializationsPlugin)
+
+  assert.equal(ctx.structSpecializations.findGroupKind('storey')?.label, '楼层')
+  assert.ok(ctx.structMetrics.has('storey.drift-ratio'))
   assert.equal(
     ctx.structAnalysis
       .check()
       .issues.some((issue) => issue.code === 'specialization-missing'),
     false,
-    '装配的特化必须被 check() 看到，否则"没装"会被误报',
+    '后装载的特化必须立即被 check() 看见（表是活的，不是快照）',
+  )
+
+  // 注销回到 warning：注册表可撤销，不是一次性快照。
+  await specializationFiber.dispose()
+  assert.equal(ctx.structSpecializations.findGroupKind('storey'), undefined)
+  assert.equal(
+    ctx.structAnalysis
+      .check()
+      .issues.some((issue) => issue.code === 'specialization-missing'),
+    true,
   )
 
   await workbench.dispose()
@@ -225,7 +288,21 @@ test('已提供但不像特化注册表的槽位：显式失败，不静默退�
     async () => {
       await ctx.plugin(structWorkbenchPlugin)
     },
-    /structSpecializations 已提供/,
+    /structSpecializations 已提供，但不符合 StructSpecializationRegistry 形状/,
+  )
+})
+
+test('已提供但不符合指标注册表形状的 ctx.structMetrics：装配期显式失败', async () => {
+  const ctx = new Context()
+  await ctx.plugin(function provideWrongMetrics(pluginCtx: Context) {
+    pluginCtx.provide('structMetrics', { has: () => false })
+  })
+
+  await assert.rejects(
+    async () => {
+      await ctx.plugin(structWorkbenchPlugin)
+    },
+    /structMetrics 已提供，但不符合 MetricRegistry 形状/,
   )
 })
 

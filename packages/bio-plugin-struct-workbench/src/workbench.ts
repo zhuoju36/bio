@@ -1,5 +1,4 @@
 import {
-  StructSpecializationRegistry,
   hashAnalysisModel,
   validateAnalysisModel,
   validateProjectDocument,
@@ -11,6 +10,7 @@ import type {
   ProjectDocument,
   SolveResult,
   StructSolverRegistry,
+  StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 import type { DerivationResult } from '@zhuoju36/bio-struct-model'
@@ -37,14 +37,13 @@ export interface WorkbenchDeps {
   /** 发 `struct/result-changed`。 */
   readonly emitResultChanged: (run: AnalysisRun) => void
   /**
-   * 文档校验用的特化注册表（可选）。
+   * 文档校验用的特化注册表。
    *
-   * 由装配层注入：workbench 装配根默认给空注册表，T7 的特化插件接入后
-   * 由 `ctx.structSpecializations` 提供。**未注入时按空注册表处理**，
-   * 于是"项目声明了 `multistory` 但本 profile 没装"会如实报 warning
-   * （ADR-0017 §五 的降级），而不是静默当成已装。
+   * 由装配根创建并注入——是**活的表**，不是快照：特化插件后装载、后登记，
+   * 下一次 `check()` 立刻看得到（ADR-0017 §五 的降级只在真的没装时发生）。
+   * 测试与 CLI 可直接传一个 `StructSpecializationRegistry`。
    */
-  readonly specializations?: StructSpecializationRegistry
+  readonly specializations: StructSpecializationRegistry
   /**
    * 时钟（毫秒）。测试注入它来固定 `elapsedMs` 与 `ranAt`；
    * 生产缺省用 `Date.now`。
@@ -82,11 +81,10 @@ interface SolverInput {
 export class StructWorkbench implements StructAnalysisService {
   readonly #deps: WorkbenchDeps
   /**
-   * 文档校验用的特化注册表。
+   * 文档校验用的特化注册表（装配根提供的活表）。
    *
-   * 构造注入（缺省空注册表）：T7 接 `ctx.structSpecializations` 时只需在装配层
-   * 传进来，本类内部不用改。空注册表下的效果是"项目声明了 `multistory`
-   * 但本 profile 没装"如实报 warning（ADR-0017 §五 的降级），而不是静默当成已装。
+   * 这里只保存引用、不复制内容：特化插件可能在编排服务构造之后才装载，
+   * 复制/快照会让"后装的插件"永远不被 `check()` 看见。
    */
   readonly #specializations: StructSpecializationRegistry
 
@@ -106,7 +104,7 @@ export class StructWorkbench implements StructAnalysisService {
 
   constructor(deps: WorkbenchDeps) {
     this.#deps = deps
-    this.#specializations = deps.specializations ?? new StructSpecializationRegistry()
+    this.#specializations = deps.specializations
   }
 
   open(document: ProjectDocument): void {
