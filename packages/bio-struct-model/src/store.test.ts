@@ -714,6 +714,46 @@ test('荷载样式：整体替换可撤销，改的是同一批荷载的共享�
   assert.deepEqual(store.getPattern(id), before)
 })
 
+test('新建样式：名字为空 / 自重系数非法在入口就拒绝写入', () => {
+  const store = createStore()
+
+  assert.throws(() => store.addPattern(newPattern('')), /缺少名字/)
+  assert.throws(
+    () => store.addPattern({ ...newPattern(), selfWeightMultiplier: -1 }),
+    /必须是有限且 ≥ 0/,
+  )
+  assert.throws(
+    () => store.addPattern({ ...newPattern(), selfWeightMultiplier: Number.NaN }),
+    /必须是有限且 ≥ 0/,
+  )
+  assert.deepEqual(store.patterns(), [], '拒绝的编辑不得留下任何样式')
+})
+
+test('改样式：非法定义拒绝写入，且原定义保持不变', () => {
+  const store = createStore()
+  const id = store.addPattern(newPattern())
+  const before = store.getPattern(id)!
+
+  assert.throws(() => store.updatePattern(id, newPattern('')), /缺少名字/)
+  assert.throws(
+    () => store.updatePattern(id, { ...newPattern(), selfWeightMultiplier: -1 }),
+    /必须是有限且 ≥ 0/,
+  )
+  assert.deepEqual(store.getPattern(id), before, '失败的编辑不得改动样式')
+})
+
+test('未被工况引用的自重样式不阻止打开（自重口径与派生一致）', () => {
+  const store = createStore()
+  // C30 没有 density；这个自重样式没有被任何工况引用，派生不会施加它。
+  const orphanId = store.addPattern({
+    ...newPattern('未引用的自重样式'),
+    selfWeightMultiplier: 1,
+  })
+
+  const reopened = StructModelStore.from(store.snapshot())
+  assert.ok(reopened.getPattern(orphanId), '未被引用的自重样式不该让 from() 拒绝打开')
+})
+
 test('删除守卫：仍被工况引用的样式拒绝删除并列出工况', () => {
   const store = createStore()
   const patternId = store.addPattern(newPattern())

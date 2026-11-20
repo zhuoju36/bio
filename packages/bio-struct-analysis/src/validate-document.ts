@@ -795,6 +795,29 @@ export function validateProjectDocument(
   const memberById = new Map<number, DocumentMember>()
   for (const member of members) memberById.set(member.id, member)
 
+  // ── 被工况引用的样式（自重判定口径） ─────────────────────────────
+  // 派生只展开 `loadCases[].patterns` 引用到的样式（ADR-0020 §三：有效自重 =
+  // Σ 被引用样式 × 系数）。"是否启用自重"必须与派生同口径：一个还没被任何工况
+  // 引用的自重样式不会施加任何自重，若按它的系数去要求 density，就会拒绝打开
+  // 一份派生其实完全正常的文档。
+  const referencedPatternIds = new Set<number>()
+  /** patternId → 引用它的工况名（用于在错误消息里点名，便于用户定位）。 */
+  const referencingCaseNames = new Map<number, string[]>()
+  for (const loadCase of loadCases) {
+    if (!Array.isArray(loadCase.patterns)) continue
+    for (const ref of loadCase.patterns) {
+      if (!isRecord(ref)) continue
+      const patternId: unknown = ref['patternId']
+      // 非正整数的引用由后面的 case-pattern-missing 报告；这里只收集可用的 id。
+      if (typeof patternId !== 'number' || !Number.isInteger(patternId) || patternId <= 0) continue
+      referencedPatternIds.add(patternId)
+      const caseName = formatScalar(loadCase.name)
+      const names = referencingCaseNames.get(patternId)
+      if (names === undefined) referencingCaseNames.set(patternId, [caseName])
+      else names.push(caseName)
+    }
+  }
+
   // ── 荷载样式：种类、自重系数、荷载 ───────────────────────────────
   // 样式的 `loads` 是**唯一**存放荷载的地方（v1 的工况荷载已迁到这里）；
   // 工况只存引用。自重相关的材料检查也以样式为准。
@@ -825,13 +848,14 @@ export function validateProjectDocument(
       if (!isFiniteNumber(multiplier) || multiplier < 0) {
         add(
           'pattern-self-weight-invalid',
-          `${label} 的自重系数 selfWeightMultiplier=${describeValue(multiplier)} ` +
+          `${label} 的自重系数 selfWeightMultiplier=${formatScalar(multiplier)} ` +
             '必须是有限且 ≥ 0 的数值；负值会让自重反向，NaN / Infinity 会让整条工况失去意义。' +
             '不施加自重请删除该字段或置 0。',
           'error',
           pattern.id,
         )
-      } else if (multiplier !== 0) {
+      } else if (multiplier !== 0 && referencedPatternIds.has(pattern.id)) {
+        // 只有被工况引用的样式才真的施加自重（与派生同口径）。
         selfWeightPatterns.push(pattern)
       }
     }
@@ -1365,7 +1389,7 @@ export function validateProjectDocument(
           add(
             'case-pattern-factor-invalid',
             `${caseLabel} 对样式 ${formatScalar(patternId)} 的参与系数 ` +
-              `factor=${describeValue(factor)} 不是有限数值；NaN / Infinity 会污染整条工况的结果。`,
+              `factor=${formatScalar(factor)} 不是有限数值；NaN / Infinity 会污染整条工况的结果。`,
             'error',
             loadCase.id,
           )
@@ -1397,6 +1421,17 @@ export function validateProjectDocument(
   // 内核在 density 缺失时把自重当 0（`Frame3D` 的默认密度就是 0），
   // 结果会"看起来正常"却整体偏小。文档层能查出来，就必须在这里拦下。
   if (selfWeightPatterns.length > 0) {
+    // 消息里同时点名"哪个工况引用了它"：v2 的自重系数在样式上，只说样式名，
+    // 用户还得自己翻工况才能确认它到底参不参与计算。
+    const gravityLabels = selfWeightPatterns
+      .map((pattern) => {
+        const cases = referencingCaseNames.get(pattern.id) ?? []
+        return (
+          `${formatScalar(pattern.name)}（selfWeightMultiplier=${formatScalar(pattern.selfWeightMultiplier)}` +
+          `${cases.length > 0 ? `，被工况 ${cases.join('、')} 引用` : ''}）`
+        )
+      })
+      .join('、')
     const checkedMaterials = new Set<number>()
     for (const member of members) {
       if (member.materialId === undefined || checkedMaterials.has(member.materialId)) continue
@@ -1407,9 +1442,7 @@ export function validateProjectDocument(
       if (!material || material.density !== undefined) continue
       add(
         'gravity-without-density',
-        `荷载样式 ${selfWeightPatterns
-          .map((pattern) => `${formatScalar(pattern.name)}（selfWeightMultiplier=${formatScalar(pattern.selfWeightMultiplier)}）`)
-          .join('、')} 启用了自重（selfWeightMultiplier ≠ 0），` +
+        `荷载样式 ${gravityLabels} 启用了自重（selfWeightMultiplier ≠ 0），` +
           `但被构件引用的材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）缺少 density；` +
           '派生后自重将为 0，而结果看起来正常。' +
           '请补上质量密度（kg/m³），或把不施加自重的样式 selfWeightMultiplier 置 0。',

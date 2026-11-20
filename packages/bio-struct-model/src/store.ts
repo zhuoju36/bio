@@ -117,7 +117,7 @@ function requireCollection<T = unknown>(value: unknown, path: string): readonly 
  *  - 根必须是对象；
  *  - `formatVersion` 必须是本程序支持的版本（不支持就显式拒绝，不猜着读）；
  *  - `units` 必须是 SI（把 mm 文档按 SI 算会静默差 1000 倍）；
- *  - 七个顶层集合必须都是数组。
+ *  - 八个顶层集合必须都是数组。
  *
  * 业务自洽（重复 id、悬空引用、`nextId` 水位）由 `validateProjectDocument` 负责，
  * 两者错误码/文案风格一致。**本函数只抛错，不返回报告**——打开路径需要"要么开、
@@ -724,6 +724,7 @@ export class StructModelStore {
    * 需要再用 `addCase` / `updateCase` 在某条工况里引用它。
    */
   addPattern(definition: Omit<LoadPattern, 'id'>): number {
+    this.#assertPatternDefinition(definition)
     this.#assertNextIdFresh()
     let createdId = 0
     this.commands.run(
@@ -755,6 +756,7 @@ export class StructModelStore {
   updatePattern(id: number, definition: Omit<LoadPattern, 'id'>): void {
     const previous = this.getPattern(id)
     if (!previous) throw new Error(`未知荷载样式: ${id}`)
+    this.#assertPatternDefinition(definition)
     const next: LoadPattern = { ...definition, id }
 
     this.commands.run(
@@ -1049,6 +1051,31 @@ export class StructModelStore {
    */
   #invalidateResult(): void {
     this.graph.invalidate(NODES.result)
+  }
+
+  /**
+   * 样式定义的入口守卫：与校验器同口径，在编辑入口就拦下非法定义。
+   *
+   * `name` 必须非空、`selfWeightMultiplier` 缺省或有限且 ≥ 0。`kind` 未知**不拦**：
+   * 校验器对它只报 warning（不影响派生），新版本写入的枚举不该让编辑失败。
+   * 放在这里是为了让用户在下一次 `from()` 之前就看到问题，与 `addCase` 一致。
+   */
+  #assertPatternDefinition(definition: Omit<LoadPattern, 'id'>): void {
+    const name = definition.name
+    if (typeof name !== 'string' || name.length === 0) {
+      throw new Error(
+        `荷载样式缺少名字（name 必须是非空字符串，实际 ${String(name)}）：` +
+          '名字用于在工况引用与报告里指认样式，请补一个可区分的名字。',
+      )
+    }
+    const multiplier = definition.selfWeightMultiplier
+    if (multiplier !== undefined && (!Number.isFinite(multiplier) || multiplier < 0)) {
+      throw new Error(
+        `荷载样式 ${name} 的自重系数 selfWeightMultiplier=${String(multiplier)} ` +
+          '必须是有限且 ≥ 0 的数值：负值会让自重反向，NaN / Infinity 会让整条工况失去意义。' +
+          '不施加自重请删除该字段或置 0。',
+      )
+    }
   }
 
   /** 工况的样式引用：非空、正整数、存在、系数有限且非零、同一工况不重复。 */

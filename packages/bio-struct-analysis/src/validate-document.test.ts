@@ -1015,6 +1015,33 @@ test('自重系数/材料密度非有限值被检出', () => {
   assert.equal(densityIssue?.subject, 1)
 })
 
+test('NaN 在消息里显示成 NaN，而不是被 JSON.stringify 成 null', () => {
+  const doc = baseDocument()
+  const nanMultiplier = validateProjectIssues(
+    {
+      ...doc,
+      patterns: [
+        { ...first(doc.patterns), selfWeightMultiplier: Number.NaN },
+        ...doc.patterns.slice(1),
+      ],
+    },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'pattern-self-weight-invalid')
+  assert.match(nanMultiplier?.message ?? '', /selfWeightMultiplier=NaN/)
+
+  const nanFactor = validateProjectIssues(
+    {
+      ...doc,
+      loadCases: [
+        { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: Number.NaN }] },
+        ...doc.loadCases.slice(1),
+      ],
+    },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'case-pattern-factor-invalid')
+  assert.match(nanFactor?.message ?? '', /factor=NaN/)
+})
+
 test('分组 order 与收敛 tolerance 非有限值被检出', () => {
   const doc = baseDocument()
   const badGroup: Group = { ...first(doc.groups), order: Number.NaN }
@@ -1074,6 +1101,54 @@ test('没有样式启用自重时不要求 material.density', () => {
   )
 
   assert.equal(issues.some((candidate) => candidate.code === 'gravity-without-density'), false)
+})
+
+test('只有被工况引用的自重样式才要求 density（与派生同口径）', () => {
+  const doc = baseDocument()
+  const material = { ...first(doc.materials) }
+  delete material.density
+
+  // 未被任何工况引用的自重样式：派生不会施加它，校验器也不该因此拒绝打开。
+  // 已引用的样式在这里置 0，确保唯一"启用了自重"的就是那个未引用的样式。
+  const orphan: LoadPattern = {
+    id: 3,
+    name: '未引用的自重样式',
+    kind: 'dead',
+    selfWeightMultiplier: 1,
+    loads: [],
+  }
+  const unreferenced = {
+    ...doc,
+    nextId: 4,
+    materials: [material],
+    patterns: [
+      { ...first(doc.patterns), selfWeightMultiplier: 0 },
+      ...doc.patterns.slice(1),
+      orphan,
+    ],
+  }
+  const report = validateProjectDocument(unreferenced, baseRegistries())
+  assert.equal(report.ok, true, '未被引用的自重样式不该阻止打开文档')
+  assert.equal(
+    report.issues.some((issue) => issue.code === 'gravity-without-density'),
+    false,
+  )
+
+  // 被引用的自重样式：仍然 error，且消息同时点名工况与样式。
+  const referenced = {
+    ...doc,
+    materials: [material],
+    loadCases: [
+      { id: 1, name: '恒载工况甲', patterns: [{ patternId: 1, factor: 1 }] },
+      ...doc.loadCases.slice(1),
+    ],
+  }
+  const issue = validateProjectIssues(referenced, baseRegistries()).find(
+    (candidate) => candidate.code === 'gravity-without-density',
+  )
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /恒载工况甲/)
+  assert.match(issue?.message ?? '', /恒载样式/)
 })
 
 test('材料 E 非正被检出（没有 E 的材料无法参与刚度计算）', () => {
