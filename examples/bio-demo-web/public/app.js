@@ -14,6 +14,7 @@
 import { createShell, loadClientPlugins } from '/vendor/bio-ui/index.js'
 
 import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
+import { createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
 
 const params = new URLSearchParams(location.search)
 
@@ -53,6 +54,23 @@ async function assemble() {
   const subtitle = document.querySelector('.bio-rail-subtitle')
   if (subtitle) subtitle.textContent = `Building-in-One · ${profile.profile.name}`
   document.title = `bio · ${profile.profile.name}`
+
+  // 结构工作台的数据源：**应用宿主负责桥接**（ADR-0017 §十：编排服务不含 UI）。
+  //
+  // 客户端插件按 structWorkbench → structAnalysis → globalThis 找源；这里明确用
+  // 第一条（专为浏览器扩展预留的槽位），不挂全局变量，也不复用服务面方法名。
+  // 首屏快照读完再装载面板：否则面板会先画一帧"尚未载入"再闪一下。
+  if (profile.capabilities?.structAnalysis === true) {
+    const structWorkbench = createHttpStructWorkbenchSource()
+    // facade 的契约是「插件只依赖这些」；structWorkbench 是宿主对它的显式扩展。
+    api.structWorkbench = structWorkbench
+    try {
+      await structWorkbench.ready()
+    } catch (error) {
+      // 数据源仍挂在那里：面板会显示读取失败的原因，而不是假装没有数据。
+      shell.notify(`结构工作台首屏快照读取失败：${error.message}`, 'error')
+    }
+  }
 
   const result = await loadClientPlugins(api, profile.clientModules ?? [])
 

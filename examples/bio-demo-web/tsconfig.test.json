@@ -1,11 +1,13 @@
 {
   "//": "演示应用（含服务端与测试）的类型检查。它不参与 tsc -b 的产物构建：server.ts 由 Node 直接运行（type stripping），没有可发布的 dist。",
+  "//allowJs": "接线测试直接 import 浏览器客户端的 .js 纯函数（store/results）与 public 下的桥接模块，让测试跑的是同一份代码而不是重写的替身；checkJs 保持关闭，.js 不参与类型检查。",
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
     "declaration": false,
     "declarationMap": false,
-    "sourceMap": false
+    "sourceMap": false,
+    "allowJs": true
   },
   "include": ["server.ts", "src/**/*.ts"]
 }
