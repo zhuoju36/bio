@@ -184,7 +184,10 @@ function femrsRegistry(): ElementTypeRegistry {
     nodeCount: 2,
     loadComponents: 6,
     supportedLoadComponents: [1, 2],
-    requiredProps: ['E', 'b', 'h', 'bDir', 'hDir'],
+    // 与 femrs 适配层的真实声明保持一致：截面特性有两条来源
+    // （properties.A/Iu/Iv/J 或矩形 b/h），二选一由适配层判定，
+    // 因此 requiredProps 只声明一定需要的键（T4c）。
+    requiredProps: ['E', 'bDir', 'hDir'],
   })
   return registry
 }
