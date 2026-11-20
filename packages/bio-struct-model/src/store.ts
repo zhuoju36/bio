@@ -3,21 +3,31 @@ import { defineCommand } from '@zhuoju36/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  MEMBER_ENDS,
+  NODE_SNAP_TOLERANCE,
+  SUPPORT_PRESET_FIXED,
   StructSpecializationRegistry,
   allocateEntityId,
+  nodeKey,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisConfig,
   DocumentLoadCase,
   DocumentLoadCombination,
+  DocumentMember,
   Group,
   LoadFactor,
   LoadPattern,
   LoadPatternRef,
   MaterialDef,
+  MemberEnd,
+  Point3,
   ProjectDocument,
   SectionDef,
+  SixDof,
+  Support,
+  SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
@@ -91,6 +101,65 @@ function describeValue(value: unknown): string {
 /** 普通对象守卫（排除 `null` 与数组）——用于文档根。 */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 三维坐标守卫：恰好 3 个有限数值（与校验器的 `isPoint3` 同口径）。
+ *
+ * 编辑入口面对的是运行时参数（类型只约束正确输入），`NaN` / 缺分量 /
+ * `Infinity` 都会污染整张刚度矩阵，必须在写入文档前挡下。
+ */
+function isPoint3(value: unknown): value is Point3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  )
+}
+
+/** 6 个分量的有限数值向量（弹簧刚度 / 沉降，与校验器的 `isSpringVector` 同口径）。 */
+function isSixVector(value: unknown): value is SixDof {
+  return (
+    Array.isArray(value) &&
+    value.length === 6 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  )
+}
+
+/** 预设名是否是 `SUPPORT_PRESET_FIXED` 里已登记的键（运行时可能是任意值）。 */
+function isSupportPreset(value: unknown): value is SupportPreset {
+  return typeof value === 'string' && Object.hasOwn(SUPPORT_PRESET_FIXED, value)
+}
+
+/** 数值的紧凑显示（消掉浮点尾差），用于几何相关的错误消息。 */
+function formatComponent(value: number): string {
+  return String(Number(value.toPrecision(6)))
+}
+
+/** 坐标的可读形式（米），用于错误消息。 */
+function formatPoint(point: Point3): string {
+  return `(${formatComponent(point[0])}, ${formatComponent(point[1])}, ${formatComponent(point[2])}) m`
+}
+
+/** 构件端点坐标：`i` 是第一个控制点、`j` 是最后一个；没有合法控制点时返回 undefined。 */
+function endpointPointOf(member: StructMember, end: MemberEnd): Point3 | undefined {
+  if (!Array.isArray(member.points) || member.points.length === 0) return undefined
+  const point = end === 'i' ? member.points[0] : member.points[member.points.length - 1]
+  return isPoint3(point) ? point : undefined
+}
+
+/** 荷载种类的可读名，用于"谁引用了这个构件"的提示。 */
+function loadKindLabel(kind: unknown): string {
+  switch (kind) {
+    case 'nodal':
+      return '结点荷载'
+    case 'line':
+      return '线荷载'
+    case 'surface':
+      return '面荷载'
+    default:
+      return `种类为 ${describeValue(kind)} 的荷载`
+  }
 }
 
 /**
@@ -426,6 +495,16 @@ export class StructModelStore {
     return findBy(this.#doc.loadCombinations, id)
   }
 
+  /** 全部支座。 */
+  supports(): readonly Support[] {
+    return this.#doc.supports
+  }
+
+  /** 按 id 取支座。 */
+  getSupport(id: number): Support | undefined {
+    return findBy(this.#doc.supports, id)
+  }
+
   /**
    * 修改构件截面引用——**可撤销**。
    *
@@ -474,6 +553,183 @@ export class StructModelStore {
         return () => {
           this.#replaceMember(withMaterial(member, previous))
           this.invalidateMember(id)
+        }
+      }),
+    )
+  }
+
+  /* ─────────────────────────── 构件 CRUD ─────────────────────────── */
+
+  /**
+   * 新建构件，返回分配到的 id。
+   *
+   * id 走契约包的 `allocateEntityId`（单一 `nextId` 高水位），删除不回退；
+   * 一次调用 = 一个撤销步。
+   *
+   * **增删构件必须重建依赖图**：`element` id 按构件在文档里的顺序分配，
+   * 增删一根构件会让后续构件的 `member → element` 边整体挪位。旧边一旦留下，
+   * "改 A 的截面却让 B 的单元失效"这类错误不会有任何提示，所以在命令里立即重建；
+   * 文档当前不可派生时退化为清空边并标脏结果（下一次成功 `derive()` 会重建）。
+   */
+  addMember(definition: Omit<DocumentMember, 'id'>): number {
+    this.#assertMemberDefinition(definition)
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.commands.run(
+      defineCommand(`新建构件 ${definition.name ?? definition.kind}`, () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const member: StructMember = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          members: [...before.members, member],
+        }
+        this.#refreshAfterMemberEdit([allocation.id])
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            members: removeById(this.#doc.members, allocation.id),
+          }
+          this.#refreshAfterMemberEdit([allocation.id])
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /**
+   * 整体替换一个构件——可撤销。
+   *
+   * 几何或截面/材料引用改完后立即重建依赖图（理由同 `addMember`），
+   * 并标记该构件失效；结果通过 `member → element → result` 传递。
+   */
+  updateMember(id: number, definition: Omit<DocumentMember, 'id'>): void {
+    const previous = this.get(id)
+    if (!previous) throw new Error(`未知构件: ${id}`)
+    this.#assertMemberDefinition(definition)
+    const next: StructMember = { ...definition, id }
+
+    this.commands.run(
+      defineCommand(`改构件 ${id}`, () => {
+        this.#doc = { ...this.#doc, members: replaceById(this.#doc.members, next) }
+        this.#refreshAfterMemberEdit([id])
+        return () => {
+          this.#doc = { ...this.#doc, members: replaceById(this.#doc.members, previous) }
+          this.#refreshAfterMemberEdit([id])
+        }
+      }),
+    )
+  }
+
+  /**
+   * 删除构件——可撤销。
+   *
+   * **仍被支座或荷载引用时拒绝删除**并逐条列出引用者：级联清理会让支座/荷载
+   * 悄悄变成悬空引用，下一次显式派生才炸，而报告里看不出是谁删的。
+   * 用户要先删支座、或把荷载改到别的构件，再删构件。
+   */
+  removeMember(id: number): void {
+    const member = this.get(id)
+    if (!member) throw new Error(`未知构件: ${id}`)
+    const references = this.#memberReferences(id)
+    if (references.length > 0) {
+      throw new Error(
+        `构件 ${id}（${member.name ?? member.kind}）仍被 ${references.length} 处引用：` +
+          `${references.join('、')}。请先删除这些支座，或把荷载改到别的构件，再删除该构件。`,
+      )
+    }
+    const before = this.#doc.members
+
+    this.commands.run(
+      defineCommand(`删构件 ${id}`, () => {
+        this.#doc = { ...this.#doc, members: removeById(this.#doc.members, id) }
+        this.#refreshAfterMemberEdit([id])
+        return () => {
+          this.#doc = { ...this.#doc, members: before }
+          this.#refreshAfterMemberEdit([id])
+        }
+      }),
+    )
+  }
+
+  /* ─────────────────────────── 支座 CRUD ─────────────────────────── */
+
+  /**
+   * 新建支座，返回分配到的 id。
+   *
+   * 入口守卫与校验器同口径（预设、掩码一致性、锚点、弹簧、同一物理结点唯一），
+   * 只拦**会让文档不可重开或不可派生**的问题；一次调用 = 一个撤销步。
+   *
+   * 支座改变 IR 的 `restraints`，而支座不是构件，不在 `member → element` 链上，
+   * 所以显式让**结果**失效（理由同荷载层编辑）。
+   */
+  addSupport(definition: Omit<Support, 'id'>): number {
+    this.#assertSupportDefinition(definition)
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.commands.run(
+      defineCommand(`新建支座（${definition.preset}）`, () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const support: Support = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          supports: [...before.supports, support],
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            supports: removeById(this.#doc.supports, allocation.id),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /**
+   * 整体替换一个支座——可撤销；非法定义（未知预设、掩码不一致、锚点悬空、
+   * 与别的支座抢同一结点）在入口就拒绝，失败的编辑不改动文档。
+   */
+  updateSupport(id: number, definition: Omit<Support, 'id'>): void {
+    const previous = this.getSupport(id)
+    if (!previous) throw new Error(`未知支座: ${id}`)
+    this.#assertSupportDefinition(definition, id)
+    const next: Support = { ...definition, id }
+
+    this.commands.run(
+      defineCommand(`改支座 ${id}`, () => {
+        this.#doc = { ...this.#doc, supports: replaceById(this.#doc.supports, next) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, supports: replaceById(this.#doc.supports, previous) }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /** 删除支座——可撤销；支座不被别的实体引用，因此无删除守卫。 */
+  removeSupport(id: number): void {
+    const support = this.getSupport(id)
+    if (!support) throw new Error(`未知支座: ${id}`)
+    const before = this.#doc.supports
+
+    this.commands.run(
+      defineCommand(`删支座 ${id}`, () => {
+        this.#doc = { ...this.#doc, supports: removeById(this.#doc.supports, id) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, supports: before }
+          this.#invalidateResult()
         }
       }),
     )
@@ -1054,6 +1310,305 @@ export class StructModelStore {
   }
 
   /**
+   * 构件增删改之后同步依赖图，并标脏受影响的量。
+   *
+   * 优先立即重建：`derive()` 成功就拿到了当前文档真实的 `member → element` 映射，
+   * 之后的失效链才可信。文档当前**不可派生**（例如缺材料、板墙类构件）时不能让
+   * 派生错误冒到编辑入口——编辑本身可能是为了修好它（先加构件再补材料）；
+   * 此时清空旧边并显式标脏结果：旧边里的 `element` id 可能已经指向别的构件，
+   * 留着比没有更危险。下一次成功 `derive()` 总是先清边再建边，会恢复正确的图。
+   */
+  #refreshAfterMemberEdit(changedIds: readonly number[]): void {
+    try {
+      this.derive()
+    } catch {
+      this.#clearGraphEdges()
+    }
+    // 增删构件改变了单元集合本身；删除的构件在重建后的图里已没有节点，
+    // 只靠 invalidateMember 不足以让结果失效，所以显式标脏结果。
+    this.#invalidateResult()
+    for (const id of changedIds) this.invalidateMember(id)
+  }
+
+  /** 解除全部已登记的依赖边（节点保留，`DependencyGraph` 没有 clear-edges）。 */
+  #clearGraphEdges(): void {
+    for (const [id, dependency] of this.#graphEdges) {
+      this.graph.undepend(id, dependency)
+    }
+    this.#graphEdges = []
+  }
+
+  /**
+   * 构件定义的入口守卫：与校验器同口径，只拦**会让文档不可重开或不可派生**的问题。
+   *
+   *  - 几何：`points` 至少 2 个控制点、每点 3 个有限数值、首末端点不重合
+   *    （用契约包的 `nodeKey`，与派生/校验共用同一容差）；
+   *  - 引用：给出 `sectionId` / `materialId` 时必须指向已存在的定义。
+   *
+   * `kind` 不在这里裁决：校验器对未知种类只报 warning，而"板/墙暂不支持"是派生
+   * 规则的限制，`derive()` 会给出一条明确的错误，编辑入口不替派生规则做决定。
+   * `materialId` 缺省也放行（校验器按是否启用自重给 warning/error），派生会显式报错。
+   */
+  #assertMemberDefinition(definition: Omit<DocumentMember, 'id'>): void {
+    if (!isRecord(definition)) {
+      throw new Error(
+        `构件定义必须是对象（实际 ${describeValue(definition)}）；` +
+          '请传入 { kind, points, … } 形式的构件定义。',
+      )
+    }
+    const rawPoints: unknown = definition.points
+    if (!Array.isArray(rawPoints)) {
+      throw new Error(
+        `构件几何 points 必须是控制点数组（实际 ${describeValue(rawPoints)}）；` +
+          '每点形如 [x, y, z]（米），请修正后再新建或修改构件。',
+      )
+    }
+    if (rawPoints.length < 2) {
+      throw new Error(
+        `构件至少需要 2 个控制点，实际 ${rawPoints.length} 个：` +
+          '一个控制点无法形成单元，派生会失败。请补上另一个端点。',
+      )
+    }
+    const badIndex = rawPoints.findIndex((point) => !isPoint3(point))
+    if (badIndex >= 0) {
+      throw new Error(
+        `构件的第 ${badIndex + 1} 个控制点必须是 3 个有限数值（米），` +
+          `实际 ${describeValue(rawPoints[badIndex])}；` +
+          'NaN / Infinity / 缺分量的坐标会污染整张刚度矩阵，请修正控制点。',
+      )
+    }
+    const firstPoint = definition.points[0]
+    const lastPoint = definition.points[definition.points.length - 1]
+    if (
+      firstPoint !== undefined &&
+      lastPoint !== undefined &&
+      nodeKey(firstPoint, NODE_SNAP_TOLERANCE) === nodeKey(lastPoint, NODE_SNAP_TOLERANCE)
+    ) {
+      throw new Error(
+        `构件的两个端点 ${formatPoint(firstPoint)} 与 ${formatPoint(lastPoint)} ` +
+          `在结点合并容差（${NODE_SNAP_TOLERANCE} m）内重合：派生会得到零长度单元。` +
+          '请修正控制点，让首末端点落在不同位置。',
+      )
+    }
+    if (definition.sectionId !== undefined && this.getSection(definition.sectionId) === undefined) {
+      throw new Error(
+        `构件不能引用不存在的截面 ${definition.sectionId}：请先创建该截面定义，` +
+          '或改引用到已有截面（批量改截面正是引用化的目的）。',
+      )
+    }
+    if (
+      definition.materialId !== undefined &&
+      this.getMaterial(definition.materialId) === undefined
+    ) {
+      throw new Error(
+        `构件不能引用不存在的材料 ${definition.materialId}：请先创建该材料定义，或改引用到已有材料。`,
+      )
+    }
+  }
+
+  /**
+   * 支座定义的入口守卫：预设、掩码一致性、锚点、弹簧/沉降形状、结点唯一性。
+   *
+   * 同一物理结点只允许一个支座（`support-target-duplicate` 同口径）：派生后它们
+   * 约束同一个结点，静默取其一会让支座反力莫名偏小。这里**不提供**逃生口——
+   * 有意的多支座需要先扩展文档契约（合并成一个预设或引入组合支座）。
+   *
+   * @param excludeId 修改支座时排除自身，否则"原地改预设"会被自己判成冲突。
+   */
+  #assertSupportDefinition(definition: Omit<Support, 'id'>, excludeId?: number): void {
+    if (!isRecord(definition)) {
+      throw new Error(
+        `支座定义必须是对象（实际 ${describeValue(definition)}）；` +
+          "请传入 { target: { kind: 'member-end', member, end }, preset, … } 形式的支座定义。",
+      )
+    }
+    const target: unknown = definition.target
+    if (!isRecord(target)) {
+      throw new Error(
+        `支座缺少 target（或不是对象，实际 ${describeValue(target)}）；` +
+          "请补上 { kind: 'member-end', member, end }——支座锚在构件端点上（ADR-0017 §七）。",
+      )
+    }
+    if (target['kind'] !== 'member-end') {
+      throw new Error(
+        `支座的锚定目标种类 ${describeValue(target['kind'])} 不受支持：` +
+          '当前契约只支持 member-end（构件端点）。joint 锚定需要先把结点提升为文档层实体，' +
+          '属于契约的 major 演进（ADR-0017 §七）。',
+      )
+    }
+    const end: unknown = target['end']
+    if (end !== 'i' && end !== 'j') {
+      throw new Error(
+        `支座的构件端部 end=${describeValue(end)} 不被识别；` +
+          `可用值：${MEMBER_ENDS.join(' / ')}（i = 第一个控制点，j = 最后一个控制点）。`,
+      )
+    }
+    const memberId: unknown = target['member']
+    if (typeof memberId !== 'number' || !Number.isInteger(memberId) || memberId <= 0) {
+      throw new Error(
+        `支座的构件引用 ${describeValue(memberId)} 不是正整数 id；` +
+          '请改成已有构件的编号（支座必须锚在构件端点上）。',
+      )
+    }
+    const member = this.get(memberId)
+    if (member === undefined) {
+      throw new Error(
+        `支座锚定在不存在的构件 ${memberId} 的 ${end} 端：支座必须锚在构件端点上` +
+          '（ADR-0017 §七），请先创建该构件或修正引用。',
+      )
+    }
+    const point = endpointPointOf(member, end)
+    if (point === undefined) {
+      throw new Error(
+        `构件 ${memberId} 没有可用的 ${end} 端控制点，无法锚定支座；` +
+          '请先修正该构件的几何（至少 2 个有限数值控制点）。',
+      )
+    }
+
+    const preset: unknown = definition.preset
+    if (!isSupportPreset(preset)) {
+      throw new Error(
+        `支座的预设 ${describeValue(preset)} 不被识别；` +
+          `可用值：${Object.keys(SUPPORT_PRESET_FIXED).join(' / ')}。请改正该值。`,
+      )
+    }
+
+    const fixed = definition.fixed
+    if (fixed !== undefined) {
+      if (!Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
+        throw new Error(
+          `支座的固定掩码 fixed=${String(fixed)} 超出 6 位范围（0–63）：` +
+            '6 个自由度之外没有位可固定，越界掩码会被当作别的自由度解释。',
+        )
+      }
+      const expected = SUPPORT_PRESET_FIXED[preset]
+      if (fixed !== expected) {
+        throw new Error(
+          `支座的预设是 ${preset}，按唯一映射应为 ${expected}` +
+            `（0b${expected.toString(2).padStart(6, '0')}），实际 fixed=${fixed}` +
+            `（0b${fixed.toString(2).padStart(6, '0')}）：两套真相会让派生结果取决于读哪一边。` +
+            '请改正掩码，或改预设。',
+        )
+      }
+    }
+
+    const springs = definition.springs
+    if (springs === undefined) {
+      if (preset === 'spring') {
+        throw new Error(
+          '弹性支座（preset: spring）必须给出弹簧刚度 springs：' +
+            'spring 不固定任何自由度，缺刚度等于一个什么都不约束的空支座（模型可能奇异）。' +
+            '请补 6 个分量（N/m、N·m/rad），或改用固定类预设。',
+        )
+      }
+    } else if (!isSixVector(springs)) {
+      throw new Error(
+        `支座的弹簧刚度必须是 6 个有限数值（N/m、N·m/rad），实际 ${describeValue(springs)}；` +
+          '长度或类型不对会污染刚度矩阵。',
+      )
+    } else if (springs.some((value) => value < 0)) {
+      throw new Error(
+        `支座的弹簧刚度 ${describeValue(springs)} 含负值：` +
+          '负刚度会让结构自激失稳，刚度分量必须 ≥ 0。',
+      )
+    }
+
+    const settlement = definition.settlement
+    if (settlement !== undefined && !isSixVector(settlement)) {
+      throw new Error(
+        `支座的沉降必须是 6 个有限数值（m、rad），实际 ${describeValue(settlement)}；` +
+          '非法值会变成无法解释的强制位移。',
+      )
+    }
+
+    this.#assertNoSupportNodeConflict(
+      nodeKey(point, NODE_SNAP_TOLERANCE),
+      point,
+      { member: memberId, end },
+      excludeId,
+    )
+  }
+
+  /**
+   * 同一物理结点上不允许出现第二个支座（与校验器 `support-target-duplicate` 同口径）。
+   *
+   * 结点用契约包的 `nodeKey` 归一：逐轴量化与欧氏距离在边界上不等价，
+   * 自己再写一份判断迟早会出现"校验说同一结点、派生却合并成两个"的分裂结论。
+   * 已存在的畸形支座（缺 target / 悬空构件）跳过：它们的错误由校验器报告，
+   * 这里不重复制造噪音。
+   */
+  #assertNoSupportNodeConflict(
+    key: string,
+    point: Point3,
+    candidate: { readonly member: number; readonly end: MemberEnd },
+    excludeId: number | undefined,
+  ): void {
+    const conflicts: string[] = []
+    for (const support of this.#doc.supports) {
+      if (support.id === excludeId) continue
+      const anchor = this.#supportAnchor(support)
+      if (anchor === undefined || anchor.key !== key) continue
+      conflicts.push(`支座 ${support.id}（构件 ${anchor.member} 的 ${anchor.end} 端）`)
+    }
+    if (conflicts.length === 0) return
+    throw new Error(
+      `结点 ${formatPoint(point)} 上已有支座：${conflicts.join('、')}；` +
+        `不能再在构件 ${candidate.member} 的 ${candidate.end} 端加支座。` +
+        '同一结点上的多个支座会约束同一个结点，必须报冲突而不是静默取其一' +
+        '（ADR-0017 §七）。请删除多余支座，或把它们的预设合并成一个。',
+    )
+  }
+
+  /** 支座锚点的结点键；畸形支座返回 undefined（只用于冲突检测，不负责报错）。 */
+  #supportAnchor(
+    support: Support,
+  ): { readonly key: string; readonly member: number; readonly end: MemberEnd } | undefined {
+    const target: unknown = support.target
+    if (!isRecord(target) || target['kind'] !== 'member-end') return undefined
+    const end: unknown = target['end']
+    if (end !== 'i' && end !== 'j') return undefined
+    const memberId: unknown = target['member']
+    if (typeof memberId !== 'number' || !Number.isInteger(memberId) || memberId <= 0) {
+      return undefined
+    }
+    const member = this.get(memberId)
+    if (member === undefined) return undefined
+    const point = endpointPointOf(member, end)
+    if (point === undefined) return undefined
+    return { key: nodeKey(point, NODE_SNAP_TOLERANCE), member: memberId, end }
+  }
+
+  /**
+   * 删除构件前收集引用者：支座与荷载（`NodalLoad` / `LineLoad` / `SurfaceLoad`）。
+   *
+   * v2 的荷载挂在荷载样式上，所以提示里给的是**样式名**（工况只是按系数引用样式，
+   * 改荷载要去改样式）。逐条列出而不是只报个数：用户要能直接定位到改哪一个。
+   */
+  #memberReferences(id: number): string[] {
+    const references: string[] = []
+    for (const support of this.#doc.supports) {
+      const target: unknown = support.target
+      if (isRecord(target) && target['kind'] === 'member-end' && target['member'] === id) {
+        references.push(`支座 ${support.id}（构件 ${id} 的 ${describeValue(target['end'])} 端）`)
+      }
+    }
+    for (const pattern of this.#doc.patterns) {
+      const loads: unknown = pattern.loads
+      if (!Array.isArray(loads)) continue
+      for (const load of loads) {
+        if (!isRecord(load) || load['member'] !== id) continue
+        const kind = load['kind']
+        const end = load['end']
+        const endHint = kind === 'nodal' && (end === 'i' || end === 'j') ? `（${end} 端）` : ''
+        references.push(
+          `荷载样式 ${pattern.name}（id ${pattern.id}）的${loadKindLabel(kind)}${endHint}`,
+        )
+      }
+    }
+    return references
+  }
+
+  /**
    * 样式定义的入口守卫：与校验器同口径，在编辑入口就拦下非法定义。
    *
    * `name` 必须非空、`selfWeightMultiplier` 缺省或有限且 ≥ 0。`kind` 未知**不拦**：
@@ -1186,10 +1741,7 @@ export class StructModelStore {
 
   /** 重建依赖图的边（构件 → 单元 → 结果）；先解除上一轮登记的边。 */
   #rebuildGraph(derived: DerivationResult): void {
-    for (const [id, dependency] of this.#graphEdges) {
-      this.graph.undepend(id, dependency)
-    }
-    this.#graphEdges = []
+    this.#clearGraphEdges()
 
     for (const [memberId, elementId] of derived.memberToElement) {
       this.graph.dependOn(NODES.element(elementId), NODES.member(memberId))
