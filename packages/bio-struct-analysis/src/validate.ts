@@ -1,9 +1,5 @@
-import {
-  FRAME3D_LOAD_COMPONENTS,
-  FRAME3D_SUPPORTED_LOAD_COMPONENTS,
-} from './model.ts'
 import type { AnalysisModel, ElementLoad, RotationDof } from './model.ts'
-import type { ElementTypeRegistry } from './element-types.ts'
+import type { ElementTypeRegistry, ElementTypeSpec } from './element-types.ts'
 
 /** 一条校验问题。 */
 export interface ValidationIssue {
@@ -25,18 +21,6 @@ const ROTATION_DOF_ORDER: readonly RotationDof[] = ['rx', 'ry', 'rz']
 
 /** 释放自由度在 `[u, v, w, rx, ry, rz]` 中的下标。 */
 const ROTATION_DOF_INDEX: Readonly<Record<RotationDof, number>> = { rx: 3, ry: 4, rz: 5 }
-
-/**
- * 单元类型 → 首版**实际接通**的均布荷载分量下标。
- *
- * 表里没有的单元类型不检查分量语义（只能检查分量个数，
- * 由 {@link ElementTypeSpec.loadComponents} 给出）——IR 不认识它的局部轴。
- * 表里有却填了不支持的分量时必须显式失败：静默忽略一个非零荷载，
- * 比算不出来更危险。
- */
-const SUPPORTED_LOAD_COMPONENTS: Readonly<Record<string, readonly number[]>> = {
-  frame3d: FRAME3D_SUPPORTED_LOAD_COMPONENTS,
-}
 
 /** 自由度掩码的位宽。 */
 function maskWidth(mask: number): number {
@@ -220,9 +204,9 @@ export function validateAnalysisModel(
           elementLoad.element,
         )
       }
-      // 长度不对时分量语义无从谈起；长度对才逐个检查「有限数 + 已接通」。
+      // 长度不对时分量语义无从谈起；长度对才逐个检查「有限数 + 已声明」。
       if (spec && element && elementLoad.components.length === spec.loadComponents) {
-        checkElementLoadComponents(elementLoad, element.type, loadCase.name, add)
+        checkElementLoadComponents(elementLoad, spec, loadCase.name, add)
       }
     }
   }
@@ -247,18 +231,20 @@ export function validateAnalysisModel(
  * 逐分量检查单元均布荷载。
  *
  * 分量个数已由单元类型的 `loadComponents` 检查；这里检查**语义**：
- * 必须是有限数，且非零分量必须落在该类型已接通的范围内。
+ * 必须是有限数，且非零分量必须落在该类型**自己声明**的支持范围内。
+ * 校验器不认识任何具体单元类型——支持范围来自
+ * {@link ElementTypeSpec.supportedLoadComponents}，缺省视为"未声明、全部支持"。
  *
  * 0 不作限制——它表示「该分量不施加」，是被完整表达的，不是被忽略的荷载。
- * 只有**非零**的不支持分量才是静默错误的风险点。
+ * 只有**非零**的未声明分量才是静默错误的风险点。
  */
 function checkElementLoadComponents(
   load: ElementLoad,
-  elementType: string,
+  spec: ElementTypeSpec,
   caseName: string,
   add: (code: string, message: string, subject?: string | number) => void,
 ): void {
-  const supported = SUPPORTED_LOAD_COMPONENTS[elementType]
+  const supported = spec.supportedLoadComponents
   load.components.forEach((value, index) => {
     if (!Number.isFinite(value)) {
       add(
@@ -268,47 +254,30 @@ function checkElementLoadComponents(
       )
       return
     }
+    // 缺省 = 未声明支持范围 → 按全部支持处理（向后兼容）。
     if (value === 0 || supported === undefined || supported.includes(index)) return
     add(
       'element-load-component-unsupported',
-      unsupportedComponentMessage(elementType, index, load.element, caseName),
+      unsupportedComponentMessage(load, spec, index, caseName),
       load.element,
     )
   })
 }
 
-/** 不支持的分量：说清「支持什么、为什么不行、怎么改」。 */
+/** 不支持的分量：说清「支持哪些下标、怎么改」。 */
 function unsupportedComponentMessage(
-  elementType: string,
+  load: ElementLoad,
+  spec: ElementTypeSpec,
   index: number,
-  elementId: number,
   caseName: string,
 ): string {
-  const name = elementType === 'frame3d' ? FRAME3D_LOAD_COMPONENTS[index] : undefined
-  const label = name === undefined ? `下标 ${index}` : `${name}（下标 ${index}）`
-  const reason =
-    name === 'qx'
-      ? 'qx 是轴向均布力，首版只接通了局部 y/z 两个横向分量。'
-      : name === undefined
-        ? ''
-        : `${name} 是分布力矩，首版的等效节点荷载只实现了横向均布力。`
+  const supported = spec.supportedLoadComponents ?? []
+  const declared =
+    supported.length === 0 ? '未声明任何分量' : `只声明支持下标 ${supported.join('、')}`
   return (
-    `工况 ${caseName} 的单元 ${elementId} 荷载分量 ${label} 暂不支持：` +
-    `${elementType} 目前只支持 ${supportedComponentNames(elementType)}` +
-    `（局部横向均布力，单位 N/m，分量下标 1、2）。` +
-    `${reason}请把该分量置 0（表示不施加），或改用结点集中荷载（forces）；` +
-    `分量约定见 model.ts 的 ElementLoad.components。`
+    `工况 ${caseName} 的单元 ${load.element}（${spec.id}）荷载分量下标 ${index} 非零，` +
+    `但该单元类型${declared}（分量含义见 model.ts 的 ElementLoad.components：` +
+    `分布力 N/m、分布力矩 N·m/m）。` +
+    `请把该分量置 0（表示不施加），或改用结点集中荷载（forces）。`
   )
-}
-
-/** 已接通分量的可读名称（用于错误信息）。 */
-function supportedComponentNames(elementType: string): string {
-  const supported = SUPPORTED_LOAD_COMPONENTS[elementType] ?? []
-  if (elementType === 'frame3d') {
-    return supported
-      .map((index) => FRAME3D_LOAD_COMPONENTS[index])
-      .filter((name) => name !== undefined)
-      .join('、')
-  }
-  return supported.map((index) => `下标 ${index}`).join('、')
 }

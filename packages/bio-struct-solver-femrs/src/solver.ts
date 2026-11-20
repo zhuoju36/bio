@@ -65,6 +65,9 @@ export class FemrsSolver implements StructSolverService {
       id: 'frame3d',
       nodeCount: 2,
       loadComponents: 6,
+      // 内核只有 udlY / udlZ 两个横向入口；qx 与 mx/my/mz 未接通。
+      // 这是**声明方**的能力声明，校验器只做机械判断（见 ElementTypeSpec）。
+      supportedLoadComponents: [1, 2],
       requiredProps: ['E', 'b', 'h', 'bDir', 'hDir'],
       description: '空间刚架单元（2 节点，每节点 6 自由度）',
     })
@@ -331,11 +334,13 @@ interface ElementUdl {
  * （`femrs/crates/fem-wasm/src/lib.rs:294-296`；等效节点荷载的实现见
  * `femrs/crates/fem-core/src/element/frame3d.rs:297-314`，正号沿局部轴正向）。
  *
- * 首版只支持 `qy` / `qz`；`qx` 与 `mx/my/mz` 已由 `validateAnalysisModel`
- * 显式拒绝（见 `bio-struct-analysis/src/validate.ts`），不会走到这里。
+ * `qy` / `qz` 是本适配层在注册单元类型时声明的支持范围
+ * （`supportedLoadComponents: [1, 2]`，见构造函数）；其余分量由校验器
+ * 机械拒绝，不会走到这里。
  *
- * 同一单元在本工况出现多条荷载时按线性叠加求和：femrs 每个单元只有一对 udl，
- * 而线性静力下分布荷载可叠加——这与"每个单元只调一次 addFrame3D"是同一件事。
+ * 同一单元在本工况出现多条荷载时按分量线性叠加求和（IR 契约规定的合并规则）：
+ * femrs 每个单元只有一对 udl，而线性静力下分布荷载可叠加——
+ * 这与"每个单元只调一次 addFrame3D"是同一件事。
  */
 function elementUdlByElement(
   loadCase: NonNullable<AnalysisModel['loadCases']>[number],

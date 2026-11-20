@@ -15,6 +15,16 @@ export interface ElementTypeSpec {
   readonly nodeCount: number
   /** 局部均布荷载的分量个数（frame3d 为 6：3 力 + 3 力矩）。 */
   readonly loadComponents: number
+  /**
+   * 该类型**实际支持**的均布荷载分量下标。
+   *
+   * 由声明方（求解器插件）给出——femrs 的 `frame3d` 为 `[1, 2]`（局部 y/z 两个横向分量）。
+   * 校验器只做机械判断：非零且不在表内的分量一律显式失败，绝不被静默忽略。
+   *
+   * **缺省表示「未声明」，按全部支持处理**——否则已有的自研单元类型
+   * 会因为没补这个字段而被误判。
+   */
+  readonly supportedLoadComponents?: readonly number[]
   /** 该类型必须具备的属性键；缺失则模型校验失败。 */
   readonly requiredProps?: readonly string[]
   readonly description?: string

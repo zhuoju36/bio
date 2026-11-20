@@ -405,7 +405,7 @@ test('单元均布荷载：非零 qx / 分布力矩显式失败，不静默忽�
           elementLoads: [{ element: 1, components: [-1, 0, 0, 0, 0, 0] }],
         }),
       ),
-    /qx/,
+    /下标 0/,
   )
 
   await assert.rejects(
@@ -416,7 +416,7 @@ test('单元均布荷载：非零 qx / 分布力矩显式失败，不静默忽�
           elementLoads: [{ element: 1, components: [0, 0, 0, 0, 0, 1] }],
         }),
       ),
-    /mz/,
+    /下标 5/,
   )
 })
 

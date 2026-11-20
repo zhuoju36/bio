@@ -291,3 +291,54 @@ test('集成：端部释放对照——中间支座两端铰接 vs 刚接', { sk
   // 释放改变了结构体系：挠度必须明显变大（刚接为连续梁、铰接为两跨简支）
   assert.ok(midspan(hinged) / midspan(rigid) > 2, '端部释放未生效：铰接与刚接结果几乎相同')
 })
+
+/** 悬臂梁：1 个单元沿全局 +X，固定端结点 1；用于验证局部 +y 的方向。 */
+function cantileverAlongX(options: {
+  readonly span: number
+  readonly qy: number
+}): AnalysisModel {
+  const { span, qy } = options
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [span, 0, 0] },
+    ],
+    elements: [{ id: 1, type: 'frame3d', nodes: [1, 2], props: SECTION }],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    loadCases: [
+      {
+        name: '局部y均布',
+        elementLoads: [{ element: 1, components: [0, qy, 0, 0, 0, 0] }],
+      },
+    ],
+  }
+}
+
+test('集成：局部 +y 对水平杆件 = 全局 +Y（悬臂梁 udlY 端部挠度 = qL⁴/(8EIz)）', { skip: SKIP }, async (t) => {
+  const span = 6
+  const q = 10_000
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+  // 沿 +X 的水平杆件：femrs 局部 y = 全局 +Y，局部 z = 全局 +Z。
+  // 这是最容易搞反的一处——把 udlY 当成竖向荷载，位移会整体错到另一个平面。
+  const result = await solver.solve(cantileverAlongX({ span, qy: q }))
+  const displacements = result.cases['局部y均布']!.displacements!
+
+  const computedY = displacements[nodeDof(2, 1)]!
+  const computedZ = displacements[nodeDof(2, 2)]!
+  // 绕局部 z（= 全局 Z）弯曲用弱轴 I = h·b³/12
+  const weakInertia = (0.6 * 0.3 ** 3) / 12
+  const analyticY = (q * span ** 4) / (8 * SECTION.E * weakInertia)
+  const relativeError = Math.abs((computedY - analyticY) / analyticY)
+
+  t.diagnostic(
+    `udlY 端部挠度：计算 Y ${computedY.toExponential(6)} m，解析 ${analyticY.toExponential(6)} m，` +
+      `相对误差 ${relativeError.toExponential(3)}；Z 向位移 ${computedZ.toExponential(3)} m`,
+  )
+  assert.ok(
+    relativeError < 1e-9,
+    `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computedY} vs 解析 ${analyticY}`,
+  )
+  assert.ok(Math.abs(computedZ) < 1e-12, `局部 +y 的荷载不应产生全局 Z 向位移，实际 ${computedZ}`)
+})

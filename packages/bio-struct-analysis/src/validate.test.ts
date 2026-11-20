@@ -44,6 +44,8 @@ function types(): ElementTypeRegistry {
     id: 'frame3d',
     nodeCount: 2,
     loadComponents: 6,
+    // 与 femrs 适配层的声明一致：只支持局部 y/z 两个横向分量。
+    supportedLoadComponents: [1, 2],
     requiredProps: ['section'],
   })
   return registry
@@ -255,18 +257,49 @@ test('单元均布荷载：非零 qx 被拒绝，并说明支持什么、怎么�
   assert.equal(report.ok, false)
   const issue = report.issues.find((i) => i.code === 'element-load-component-unsupported')
   assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
-  assert.match(issue.message, /qx/)
-  assert.match(issue.message, /qy、qz/, '必须说明实际支持哪些分量')
+  assert.match(issue.message, /下标 0/, '必须指出是哪个分量')
+  assert.match(issue.message, /下标 1、2/, '必须说明声明方支持哪些分量')
   assert.match(issue.message, /置 0|forces/, '必须给出可操作的改法')
 })
 
 test('单元均布荷载：非零分布力矩（mx/my/mz）被拒绝', () => {
-  const report = validateAnalysisModel(withElementLoad([0, 0, 0, 1, 0, 0]), types())
+  const report = validateAnalysisModel(withElementLoad([0, 0, 0, 0, 0, 1]), types())
   assert.equal(report.ok, false)
   assert.ok(codes(report.issues).includes('element-load-component-unsupported'))
   const issue = report.issues.find((i) => i.code === 'element-load-component-unsupported')!
-  assert.match(issue.message, /mx/)
-  assert.match(issue.message, /分布力矩/)
+  assert.match(issue.message, /下标 5/)
+  assert.match(issue.message, /只声明支持下标 1、2/)
+})
+
+test('单元均布荷载：支持范围取自单元类型声明，而不是靠类型名硬编码', () => {
+  // 同一个 frame3d 类型改成只声明下标 0：校验结果必须随之改变。
+  const registry = new ElementTypeRegistry()
+  registry.register({
+    id: 'frame3d',
+    nodeCount: 2,
+    loadComponents: 6,
+    supportedLoadComponents: [0],
+    requiredProps: ['section'],
+  })
+
+  const axial = validateAnalysisModel(withElementLoad([-5, 0, 0, 0, 0, 0]), registry)
+  assert.equal(axial.ok, true, `声明支持下标 0 时轴向荷载应通过: ${JSON.stringify(axial.issues)}`)
+
+  const transverse = validateAnalysisModel(withElementLoad([0, -5, 0, 0, 0, 0]), registry)
+  assert.equal(transverse.ok, false)
+  assert.ok(codes(transverse.issues).includes('element-load-component-unsupported'))
+})
+
+test('单元均布荷载：类型未声明支持范围时按「全部支持」处理（向后兼容）', () => {
+  const registry = new ElementTypeRegistry()
+  registry.register({
+    id: 'frame3d',
+    nodeCount: 2,
+    loadComponents: 6,
+    requiredProps: ['section'],
+  })
+  const report = validateAnalysisModel(withElementLoad([-5, -5, -5, 1, 1, 1]), registry)
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
 })
 
 test('单元均布荷载：非有限分量被拒绝', () => {

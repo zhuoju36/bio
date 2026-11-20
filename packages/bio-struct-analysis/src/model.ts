@@ -114,15 +114,6 @@ export interface LoadEntry {
  */
 export const FRAME3D_LOAD_COMPONENTS = ['qx', 'qy', 'qz', 'mx', 'my', 'mz'] as const
 
-/**
- * `frame3d` 均布荷载中**首版实际接通**的分量下标：`1` = `qy`、`2` = `qz`。
- *
- * 其余分量（`qx` 轴向力、`mx/my/mz` 分布力矩）的语义已定案，
- * 但内核与适配层尚未接通，因此出现非零值时必须**显式失败**。
- * 这与「把分量填 0」不同：0 表示该分量不施加，是被完整表达了的。
- */
-export const FRAME3D_SUPPORTED_LOAD_COMPONENTS: readonly number[] = [1, 2]
-
 /** 单元上的均布荷载。 */
 export interface ElementLoad {
   readonly element: number
@@ -145,9 +136,13 @@ export interface ElementLoad {
    * （femrs 对水平杆与竖杆取法不同，不能想当然）。
    * 因此对一根沿全局 +X 的水平梁，重力方向（−Z）对应 `qz < 0`。
    *
-   * > **首版支持范围**：只有 `qy`、`qz`（{@link FRAME3D_SUPPORTED_LOAD_COMPONENTS}）。
-   * > `qx` 与 `mx/my/mz` 出现非零值时，`validateAnalysisModel` 会给出
-   * > 「为什么不行、改成什么」的可操作错误；**不静默忽略**。
+   * > **多条荷载的合并规则**：同一单元上的多条 `ElementLoad` 按分量**线性叠加**。
+   * > 这不是实现细节：IR 允许把一个物理荷载拆成多条表达（例如恒载与活载各一条），
+   * > 求解前必须合并——求解器只能看到合并后的分量，不得取其中一条或互相覆盖。
+   *
+   * > **支持范围由单元类型声明**：`ElementTypeSpec.supportedLoadComponents`
+   * > 给出该类型实际支持的分量下标（femrs 的 `frame3d` 当前为 `[1, 2]`，即 qy/qz）。
+   * > 非零且未声明的分量由 `validateAnalysisModel` 显式拒绝，**不静默忽略**。
    */
   readonly components: readonly number[]
 }
