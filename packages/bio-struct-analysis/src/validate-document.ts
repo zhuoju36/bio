@@ -196,9 +196,17 @@ function formatScalar(value: unknown): string {
   return typeof value
 }
 
-/** 一个值的可读形式；`undefined` 直接写出来，避免 JSON.stringify 返回 undefined。 */
+/**
+ * 一个值的可读形式；`undefined` 直接写出来，避免 JSON.stringify 返回 undefined。
+ *
+ * 非有限数值（NaN / ±Infinity）必须单独处理：`JSON.stringify` 把它们都序列化成
+ * 字符串 `"null"`，消息里就成了 `q=null`。用户会去查"是不是字段缺失"，而真正的
+ * 问题是数值非法——诊断信息不能把人引到错误的方向。数值相关的消息一律走这里，
+ * 不要在调用点各修一遍。
+ */
 function describeValue(value: unknown): string {
   if (value === undefined) return 'undefined'
+  if (typeof value === 'number' && !Number.isFinite(value)) return formatScalar(value)
   try {
     const json = JSON.stringify(value)
     if (json !== undefined) return json
@@ -848,7 +856,7 @@ export function validateProjectDocument(
       if (!isFiniteNumber(multiplier) || multiplier < 0) {
         add(
           'pattern-self-weight-invalid',
-          `${label} 的自重系数 selfWeightMultiplier=${formatScalar(multiplier)} ` +
+          `${label} 的自重系数 selfWeightMultiplier=${describeValue(multiplier)} ` +
             '必须是有限且 ≥ 0 的数值；负值会让自重反向，NaN / Infinity 会让整条工况失去意义。' +
             '不施加自重请删除该字段或置 0。',
           'error',
@@ -1389,7 +1397,7 @@ export function validateProjectDocument(
           add(
             'case-pattern-factor-invalid',
             `${caseLabel} 对样式 ${formatScalar(patternId)} 的参与系数 ` +
-              `factor=${formatScalar(factor)} 不是有限数值；NaN / Infinity 会污染整条工况的结果。`,
+              `factor=${describeValue(factor)} 不是有限数值；NaN / Infinity 会污染整条工况的结果。`,
             'error',
             loadCase.id,
           )

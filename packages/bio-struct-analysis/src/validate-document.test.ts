@@ -1042,6 +1042,40 @@ test('NaN 在消息里显示成 NaN，而不是被 JSON.stringify 成 null', () 
   assert.match(nanFactor?.message ?? '', /factor=NaN/)
 })
 
+test('其余非有限数值也在消息里显示成 NaN / Infinity，而不是 null（q / 组合 factor / group.order）', () => {
+  const doc = baseDocument()
+
+  // 线荷载集度 q。
+  const badLine: LoadPattern = {
+    ...first(doc.patterns),
+    loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: Number.NaN }],
+  }
+  const qIssue = validateProjectIssues(
+    { ...doc, patterns: [badLine, ...doc.patterns.slice(1)] },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'load-magnitude-invalid')
+  assert.match(qIssue?.message ?? '', /q=NaN/)
+
+  // 组合系数：顺带覆盖 Infinity（JSON.stringify 同样会变成 null）。
+  const badCombination: DocumentLoadCombination = {
+    ...first(doc.loadCombinations),
+    factors: [{ caseId: 1, factor: Number.POSITIVE_INFINITY }],
+  }
+  const combinationIssue = validateProjectIssues(
+    { ...doc, loadCombinations: [badCombination] },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'combination-factor-invalid')
+  assert.match(combinationIssue?.message ?? '', /Infinity/)
+
+  // 分组排序值。
+  const badGroup: Group = { ...first(doc.groups), order: Number.NaN }
+  const orderIssue = validateProjectIssues(
+    { ...doc, groups: [badGroup] },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'group-order-invalid')
+  assert.match(orderIssue?.message ?? '', /order=NaN/)
+})
+
 test('分组 order 与收敛 tolerance 非有限值被检出', () => {
   const doc = baseDocument()
   const badGroup: Group = { ...first(doc.groups), order: Number.NaN }
