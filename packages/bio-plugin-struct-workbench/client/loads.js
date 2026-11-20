@@ -62,16 +62,23 @@ function finiteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-/** 系数缺省按契约视为 1；非有限值显示破折号，不显示 NaN。 */
+/**
+ * 引用系数：**缺省**按契约视为 1；但给了非法值（NaN/Infinity）时原样保留，
+ * 不能替它改成 1——那会把坏数据洗成"合法的 1 倍荷载"。
+ */
 function factorOf(reference) {
-  return finiteNumber(reference?.factor) ?? 1
+  return reference?.factor === undefined ? 1 : reference.factor
 }
 
-/** 系数文本：缺省按契约 1；非有限值显示破折号。 */
-function factorText(value) {
+/**
+ * 系数文本。`fallback` 区分两类字段：
+ *  - 工况对样式的引用：`factor` 可省略（缺省 1）；
+ *  - 组合对工况的分项系数：`factor` 必填，缺失显示破折号。
+ */
+function factorText(value, fallback) {
   const factor = finiteNumber(value)
   if (factor !== undefined) return String(factor)
-  return value === undefined ? '1' : '—'
+  return value === undefined ? fallback : '—'
 }
 
 /** 一条荷载的可读摘要（单位在 units.js 里换算）。 */
@@ -186,7 +193,7 @@ export function buildLoads(view) {
         factor,
         caseId,
         loadCase: caseId === undefined ? undefined : caseById.get(caseId),
-        value: finiteNumber(factor?.factor),
+        value: factor?.factor,
       }
     }),
   }))
@@ -234,7 +241,7 @@ function renderPatternItem(entry) {
           'p',
           { style: NOTE_STYLE },
           `被 ${reused} 个工况引用：` +
-            entry.reusedBy.map((item) => `${item.caseName} ×${factorText(item.factor)}`).join('、'),
+            entry.reusedBy.map((item) => `${item.caseName} ×${factorText(item.factor, '1')}`).join('、'),
         ),
   )
 }
@@ -255,7 +262,7 @@ function renderCaseItem(entry) {
           item.pattern === undefined
             ? `样式 #${String(item.patternId ?? '?')}（不在文档中）`
             : `${String(item.pattern.name ?? '未命名样式')} #${String(item.pattern.id)}`
-        return h('li', { style: NOTE_STYLE }, `${name} ×${factorText(item.factor)}`)
+        return h('li', { style: NOTE_STYLE }, `${name} ×${factorText(item.factor, '1')}`)
       }),
     ),
   )
@@ -281,8 +288,7 @@ function renderCombinationItem(entry) {
           item.loadCase === undefined
             ? `工况 #${String(item.caseId ?? '?')}（不在文档中）`
             : `${String(item.loadCase.name ?? '未命名工况')} #${String(item.loadCase.id)}`
-        const shownFactor = item.value === undefined ? factorText(undefined) : String(item.value)
-        return h('li', { style: NOTE_STYLE }, `${name} ×${shownFactor}`)
+        return h('li', { style: NOTE_STYLE }, `${name} ×${factorText(item.value, '—')}`)
       }),
     ),
   )

@@ -181,7 +181,10 @@ export function createWorkbenchStore() {
    * 返回解除函数；重复 `connect` 会先解除旧的，避免一个面板收到两份通知。
    */
   function connect(nextSource) {
-    if (nextSource === null || typeof nextSource !== 'object') {
+    if (
+      nextSource === null ||
+      (typeof nextSource !== 'object' && typeof nextSource !== 'function')
+    ) {
       throw new Error('结构工作台数据源无效：需要一个对象（至少提供 document()）')
     }
     if (typeof nextSource.document !== 'function') {

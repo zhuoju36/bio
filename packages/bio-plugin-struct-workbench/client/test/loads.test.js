@@ -172,3 +172,18 @@ test('荷载：每个样式是独立 section，带 dataset 便于定位', () => 
   )
   assert.match(root.textContent, /自重系数 1/)
 })
+
+test('荷载：非法系数显示破折号，不被洗成"合法的 1 倍"', () => {
+  const document = sampleDocument({
+    loadCases: [
+      { id: 50, name: '坏工况', patterns: [{ patternId: 40, factor: Number.NaN }] },
+    ],
+    loadCombinations: [
+      { id: 60, name: '坏组合', kind: 'fundamental', factors: [{ caseId: 50 }] },
+    ],
+  })
+  const text = vnodeText(renderLoads({ document }))
+  assert.match(text, /恒载样式 #40 ×—/, '工况引用里的 NaN 系数不能显示成 ×1')
+  assert.match(text, /坏工况 #50 ×—/, '组合分项系数缺失不能显示成 ×1')
+  assert.doesNotMatch(text, /NaN|undefined/)
+})

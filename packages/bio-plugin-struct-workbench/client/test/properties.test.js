@@ -147,3 +147,28 @@ test('属性：矩形截面尺寸按"宽 × 高"显示，其他形状按键值�
   assert.equal(sectionDimensions({ shape: 'rect', params: {} }), '未给出尺寸')
   assert.equal(sectionDimensions({ shape: 'rect', params: { b: 'x', h: null } }), '未给出尺寸')
 })
+
+test('属性：选择 id 非有限、引用 id 非有限时不显示 #NaN / #undefined', () => {
+  const document = sampleDocument({
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        name: '坏引用',
+        sectionId: Number.NaN,
+        materialId: Number.POSITIVE_INFINITY,
+        points: [],
+      },
+    ],
+  })
+  const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
+  assert.equal(valueOf(properties, '截面'), '未指定')
+  assert.equal(valueOf(properties, '材料'), '未指定')
+
+  const missing = buildProperties({
+    document: sampleDocument(),
+    selection: { kind: 'member', id: Number.NaN },
+  })
+  assert.match(missing.message, /构件 #\?/)
+  assert.doesNotMatch(missing.message, /#NaN|#undefined/)
+})

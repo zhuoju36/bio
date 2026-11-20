@@ -3,7 +3,7 @@
 > **这份界面还没有被真人看过。**
 >
 > 开发环境没有浏览器（`browser_navigate` 报 *No Chrome*），所以本目录只做了两件事：
-> 用 Node + 最小 DOM 替身把渲染与事件订阅测住（83 例），以及提供一个
+> 用 Node + 最小 DOM 替身把渲染与事件订阅测住（85 例），以及提供一个
 > `manual-check.html`，让有浏览器的人打开同一份夹具逐条核对下面 10 条。
 > 页面本身也**未经真人查看**——不要把它当成"已验证"的证据。
 
@@ -159,7 +159,7 @@ Meta 行：`求解器 femrs · 12 ms · dofs=6 · 输入哈希 hash-abc`。
 ```bash
 cd packages/bio-plugin-struct-workbench
 node --test client/test/*.test.js
-# 83 例：units 12 / 模型树 12 / 属性 12 / 荷载 12 / 结果 20 / 面板与事件 15
+# 85 例：units 12 / 模型树 12 / 属性 13 / 荷载 13 / 结果 20 / 面板与事件 15
 ```
 
 其中关键决策点的断言：

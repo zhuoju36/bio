@@ -45,7 +45,10 @@ export function resolveSource(api) {
   ]
   for (const candidate of candidates) {
     if (candidate === null || candidate === undefined) continue
-    if (typeof candidate === 'object' && typeof candidate.document === 'function') {
+    if (
+      (typeof candidate === 'object' || typeof candidate === 'function') &&
+      typeof candidate.document === 'function'
+    ) {
       return candidate
     }
   }

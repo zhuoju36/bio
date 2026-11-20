@@ -170,7 +170,7 @@ export function buildProperties(view) {
     if (member === undefined) {
       return {
         empty: false,
-        message: `选中的构件 #${String(selection.id)} 不在当前文档中（可能已被删除），请重新选择。`,
+        message: `选中的构件 #${String(id ?? '?')} 不在当前文档中（可能已被删除），请重新选择。`,
         title: '属性',
         rows: [],
       }
@@ -184,20 +184,23 @@ export function buildProperties(view) {
       row('种类', labelFor(MEMBER_KIND_LABELS, member.kind)),
     ]
 
-    if (member.sectionId === undefined || member.sectionId === null) {
+    // NaN/Infinity 的引用 id 与"没填"同义：显示"未指定"，不显示 #NaN。
+    const sectionId = finiteNumber(member.sectionId)
+    const materialId = finiteNumber(member.materialId)
+    if (sectionId === undefined) {
       rows.push(row('截面', '未指定'))
     } else if (section === undefined) {
-      rows.push(row('截面', `#${String(member.sectionId)}（不在文档中）`))
+      rows.push(row('截面', `#${String(sectionId)}（不在文档中）`))
     } else {
       rows.push(row('截面', `${String(section.name ?? '未命名截面')} #${String(section.id)}`))
       rows.push(row('尺寸', sectionDimensions(section)))
       rows.push(row('截面来源', formatOrigin(section.origin)))
     }
 
-    if (member.materialId === undefined || member.materialId === null) {
+    if (materialId === undefined) {
       rows.push(row('材料', '未指定'))
     } else if (material === undefined) {
-      rows.push(row('材料', `#${String(member.materialId)}（不在文档中）`))
+      rows.push(row('材料', `#${String(materialId)}（不在文档中）`))
     } else {
       rows.push(row('材料', `${String(material.name ?? '未命名材料')} #${String(material.id)}`))
       rows.push(row('弹性模量 E', toDisplayModulus(material.E)))
@@ -213,7 +216,7 @@ export function buildProperties(view) {
     if (section === undefined) {
       return {
         empty: false,
-        message: `选中的截面 #${String(selection.id)} 不在当前文档中（可能已被删除），请重新选择。`,
+        message: `选中的截面 #${String(id ?? '?')} 不在当前文档中（可能已被删除），请重新选择。`,
         title: '属性',
         rows: [],
       }
@@ -237,7 +240,7 @@ export function buildProperties(view) {
     if (material === undefined) {
       return {
         empty: false,
-        message: `选中的材料 #${String(selection.id)} 不在当前文档中（可能已被删除），请重新选择。`,
+        message: `选中的材料 #${String(id ?? '?')} 不在当前文档中（可能已被删除），请重新选择。`,
         title: '属性',
         rows: [],
       }
@@ -266,7 +269,7 @@ export function buildProperties(view) {
     if (group === undefined) {
       return {
         empty: false,
-        message: `选中的分组 #${String(selection.id)} 不在当前文档中（可能已被删除），请重新选择。`,
+        message: `选中的分组 #${String(id ?? '?')} 不在当前文档中（可能已被删除），请重新选择。`,
         title: '属性',
         rows: [],
       }
