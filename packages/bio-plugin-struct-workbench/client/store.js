@@ -197,14 +197,22 @@ export function createWorkbenchStore() {
 
     if (typeof nextSource.on === 'function') {
       for (const event of [STRUCT_EVENTS.documentChanged, STRUCT_EVENTS.resultChanged]) {
-        const dispose = nextSource.on(event, (payload) => applyEvent(event, payload))
-        if (typeof dispose === 'function') sourceDisposers.push(dispose)
+        try {
+          const dispose = nextSource.on(event, (payload) => applyEvent(event, payload))
+          if (typeof dispose === 'function') sourceDisposers.push(dispose)
+        } catch (error) {
+          // 订阅失败不影响首屏（refresh 仍能读到当前状态），但如实记录：
+          // 没有订阅就没有后续更新，用户会看到"界面不刷新"。
+          console.error(`[bio-workbench-client] 订阅 ${event} 失败`, error)
+        }
       }
     }
 
     refresh()
     emit()
     return () => {
+      // 只解除自己那一次连接：重复 connect 后旧 disposer 不能把新数据源关掉。
+      if (source !== nextSource) return
       disconnect()
       emit()
     }

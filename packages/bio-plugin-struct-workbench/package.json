@@ -2,21 +2,25 @@
   "name": "@zhuoju36/bio-plugin-struct-workbench",
   "version": "0.1.0",
   "private": true,
-  "description": "结构工作台编排：文档打开 / 模型检查 / 派生 / 选求解器 / 求解 / 结果缓存（不含 UI）",
+  "description": "结构工作台：编排（文档打开 / 模型检查 / 派生 / 选求解器 / 求解 / 结果缓存）+ 只读客户端面板",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./client": "./client/index.js",
+    "./client/*": "./client/*"
   },
   "files": [
-    "dist"
+    "dist",
+    "client"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test src/*.test.ts",
+    "test": "node --test src/*.test.ts client/test/*.test.js",
+    "test:client": "node --test client/test/*.test.js",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
