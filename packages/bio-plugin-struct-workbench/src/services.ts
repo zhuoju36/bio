@@ -3,6 +3,7 @@ import type {
   CheckResult,
   CheckSpec,
   DocumentValidationReport,
+  LibraryRegistry,
   MetricRegistry,
   ProjectDocument,
   SolveResult,
@@ -62,6 +63,19 @@ export type StructMetricsService = MetricRegistry
  * 编排层**立即可见**（表是活的，不是快照）。
  */
 export type StructChecksService = CheckRegistry
+
+/**
+ * `ctx.structLibraries` 的服务面：**材料/截面库注册表本身**（ADR-0019）。
+ *
+ * 库插件（`bio-plugin-library-*`）把 `LibrarySpec` 登记进来；workbench 在
+ * `importMaterial()` / `importSection()` 时按 id 查库、按 entryId 查条目，
+ * 把条目**复制**成文档实体并写 `origin`。库只提供数据，不写文档——
+ * "导入"是一次经过撤销栈的编辑，归编排层（ADR-0019 §三）。
+ *
+ * 与其余注册表同一模式：表归装配根，库插件只 `inject` + `register`，
+ * 后登记的库对已经持表的编排层**立即可见**（表是活的，不是快照）。
+ */
+export type StructLibrariesService = LibraryRegistry
 
 /** 跑验算的选项。 */
 export interface RunChecksOptions {
@@ -290,6 +304,53 @@ export interface StructAnalysisService {
    *         或某个 `CheckSpec` 违反契约（见 `runChecks` 的执行边界）。
    */
   runChecks(options?: RunChecksOptions): readonly CheckResult[]
+
+  /**
+   * 从材料库导入一个材料定义，返回文档内的**新实体 id**。
+   *
+   * 导入即快照（ADR-0019 §二）：`E/nu/density/alphaT` 与 `origin` 完整写进
+   * `MaterialDef`，文档里不存"指向库条目"的引用；库之后升级/卸载都影响不到
+   * 已经导入的这份数据（缺库插件时项目照常打开、照常计算）。
+   *
+   * ## 去重规则（ADR-0019 §三，本方法的实现口径）
+   *
+   * 文档里已有**物理量完全相同**（`E/nu/density/alphaT`）**且
+   * `origin.libraryId` / `origin.entryId` 相同**的材料 → 直接复用它的 id，
+   * 不产生重复条目、不改动已有定义（也不写文档，因此计算期间也可以安全调用）。
+   *
+   * 其余情况**一律新建一条，不覆盖、不合并**：
+   *
+   *  - 物理量相同但来源不同（另一个库/另一条条目）→ 新建；
+   *  - 来源相同但物理量不同（用户手工改过这条材料）→ 新建。
+   *    旧条目保留原样：静默覆盖用户手改的 `E` 比多一条重复更危险。
+   *
+   * 导入走 `StructModelStore.addMaterial`，因此**可撤销**，并会发
+   * `struct/document-changed`（新定义尚未被构件引用，失效面通常为空）。
+   *
+   * @throws 未打开文档、正在计算、`libraryId` 未登记、该库不是材料库、
+   *         `entryId` 不存在、或库条目本身不合法（缺字段/非正物理量/带强度字段）。
+   */
+  importMaterial(libraryId: string, entryId: string): number
+
+  /**
+   * 从截面库导入一个截面定义，返回文档内的**新实体 id**。
+   *
+   * 语义与 {@link importMaterial} 完全同构：
+   *
+   *  - `shape/params/properties` 完整复制（`params`/`properties` 不与库共享对象），
+   *    `origin` 写入库 id / 版本 / 条目；
+   *  - 去重：`shape/params/properties` 完全相同 **且** `origin` 的
+   *    `libraryId`/`entryId` 相同 → 复用 id；物理量相同但来源不同、或来源相同
+   *    但被手工改过 → **新建一条**，不覆盖不合并；
+   *  - 走 `StructModelStore.addSection`，可撤销。
+   *
+   * 库条目没有 `properties` 且形状不是 `rect`（派生层算不出特性）时显式失败，
+   * 而不是导入一个算不出来的截面。
+   *
+   * @throws 未打开文档、正在计算、`libraryId` 未登记、该库不是截面库、
+   *         `entryId` 不存在、或库条目本身不合法（未知形状/参数非正/特性不全）。
+   */
+  importSection(libraryId: string, entryId: string): number
 
   /**
    * 触发编辑的**唯一入口**：所有改动都从这里进 `StructModelStore` 的命令栈。

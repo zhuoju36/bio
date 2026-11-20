@@ -128,7 +128,7 @@ class StoreySpecializationsPlugin extends Service {
   }
 }
 
-test('默认插件一次装载就提供 ctx.structSolvers / structSpecializations / structMetrics / structChecks / structAnalysis', async () => {
+test('默认插件一次装载就提供 ctx.structSolvers / structSpecializations / structMetrics / structChecks / structLibraries / structAnalysis', async () => {
   const ctx = new Context()
   const fiber = await ctx.plugin(structWorkbenchPlugin)
 
@@ -136,9 +136,10 @@ test('默认插件一次装载就提供 ctx.structSolvers / structSpecialization
   assert.ok(ctx.structSpecializations, '装配根必须创建特化注册表')
   assert.ok(ctx.structMetrics, '装配根必须创建指标注册表')
   assert.ok(ctx.structChecks, '装配根必须创建验算注册表')
+  assert.ok(ctx.structLibraries, '装配根必须创建材料/截面库注册表')
   assert.ok(ctx.structAnalysis, '装配根必须暴露编排服务')
 
-  // 四个注册表都是活的：登记 / 查询 / 注销都要经过它们。
+  // 五个注册表都是活的：登记 / 查询 / 注销都要经过它们。
   const solver = ctx.structSolvers.register(fakeSolver())
   assert.equal(ctx.structSolvers.get('fake')?.solverId, 'fake')
   solver()
@@ -148,6 +149,7 @@ test('默认插件一次装载就提供 ctx.structSolvers / structSpecialization
   assert.equal(typeof ctx.structSpecializations.findGroupKind, 'function', '特化注册表形状可用')
   assert.equal(typeof ctx.structMetrics.has, 'function', '指标注册表形状可用')
   assert.equal(typeof ctx.structChecks.has, 'function', '验算注册表形状可用')
+  assert.equal(typeof ctx.structLibraries.has, 'function', '库注册表形状可用')
   assert.deepEqual(ctx.structAnalysis.checkSpecs(), [], '没装规范插件时没有已登记的验算')
 
   const specialization = ctx.structSpecializations.register({ id: 'probe', label: '探针' })
@@ -413,5 +415,21 @@ test('已提供但不符合验算注册表形状的 ctx.structChecks：装配期
       await ctx.plugin(structWorkbenchPlugin)
     },
     /structChecks 已提供，但不符合 CheckRegistry 形状/,
+  )
+})
+
+test('已提供但不符合库注册表形状的 ctx.structLibraries：装配期显式失败', async () => {
+  const ctx = new Context()
+  await ctx.plugin(function provideWrongLibraries(pluginCtx: Context) {
+    // 只给 has：不拦的话会装配成功，直到 importMaterial() 时把"装配错了"
+    // 说成"这个 profile 没装库"（未登记），用户会去装一个其实已经装了的插件。
+    pluginCtx.provide('structLibraries', { has: () => false })
+  })
+
+  await assert.rejects(
+    async () => {
+      await ctx.plugin(structWorkbenchPlugin)
+    },
+    /structLibraries 已提供，但不符合 LibraryRegistry 形状/,
   )
 })

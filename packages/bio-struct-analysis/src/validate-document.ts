@@ -48,6 +48,10 @@ import type {
   SectionDef,
   Support,
 } from './document.ts'
+// 库来源去重与导入去重必须是**同一份判定**：两处各写一份，迟早会漂移成
+// "校验器说没改、导入却认为改过"，于是文档里多出一条看不出原因的重复定义。
+// 这两个函数住在 `libraries.ts`（库契约），这里直接复用。
+import { sameMaterialPhysics, sameSectionDefinition } from './libraries.ts'
 import type { StructSpecializationRegistry } from './specialization.ts'
 
 /** 问题级别。 */
@@ -99,20 +103,6 @@ const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
 
 /** 截面特性的必需项：给出 `properties` 时四项必须齐全且为正。 */
 const SECTION_PROPERTY_REQUIRED = ['A', 'Iu', 'Iv', 'J'] as const
-
-/** 截面特性的可选项：来源去重时需要全部比较。 */
-const SECTION_PROPERTY_KEYS = [
-  'A',
-  'Iu',
-  'Iv',
-  'J',
-  'Wu',
-  'Wv',
-  'Asu',
-  'Asv',
-  'gammaU',
-  'gammaV',
-] as const
 
 /** 同一工况里落在同一物理结点的结点荷载。 */
 interface NodalLoadGroup {
@@ -355,34 +345,6 @@ function hasAnyComponent(components: NodalLoad['components']): boolean {
     const value = components[key]
     return isFiniteNumber(value) && value !== 0
   })
-}
-
-/** 两条材料快照的物理量是否完全一致。 */
-function sameMaterialPhysics(a: MaterialDef, b: MaterialDef): boolean {
-  return a.E === b.E && a.nu === b.nu && a.density === b.density && a.alphaT === b.alphaT
-}
-
-/** 两个数值表的键与值是否完全一致（截面参数）；非对象按"不可能一致"处理。 */
-function sameNumberRecord(a: unknown, b: unknown): boolean {
-  if (!isRecord(a) || !isRecord(b)) return a === b
-  const aKeys = Object.keys(a)
-  if (aKeys.length !== Object.keys(b).length) return false
-  return aKeys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
-}
-
-/** 两个截面特性是否完全一致（缺省与数值都算）；非对象按"不可能一致"处理。 */
-function sameSectionProperties(a: unknown, b: unknown): boolean {
-  if (!isRecord(a) || !isRecord(b)) return a === b
-  return SECTION_PROPERTY_KEYS.every((key) => a[key] === b[key])
-}
-
-/** 两条截面快照是否完全一致：形状、参数、特性都要相同。 */
-function sameSectionDefinition(a: SectionDef, b: SectionDef): boolean {
-  return (
-    a.shape === b.shape &&
-    sameNumberRecord(a.params, b.params) &&
-    sameSectionProperties(a.properties, b.properties)
-  )
 }
 
 /**

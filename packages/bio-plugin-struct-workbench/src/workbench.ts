@@ -1,6 +1,10 @@
 import {
   hashAnalysisModel,
+  materialFromLibrary,
   runChecks as evaluateChecks,
+  sameMaterialPhysics,
+  sameSectionDefinition,
+  sectionFromLibrary,
   validateAnalysisModel,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
@@ -10,7 +14,11 @@ import type {
   CheckRegistry,
   CheckResult,
   CheckSpec,
+  DefinitionOrigin,
   DocumentValidationReport,
+  LibraryKind,
+  LibraryRegistry,
+  LibrarySpec,
   LoadCombination,
   MetricRegistry,
   MetricResult,
@@ -66,6 +74,16 @@ export interface WorkbenchDeps {
    * 由 spec 写成 `skipped`（见 `StructAnalysisService.runChecks`）。
    */
   readonly metrics: MetricRegistry
+  /**
+   * 材料/截面库注册表（库插件往里登记，ADR-0019）。
+   *
+   * 同样是**活的表**：库插件后装载、后登记，下一次 `importMaterial()` /
+   * `importSection()` 立刻看得到；库注销后导入立刻显式失败。
+   *
+   * 导入只按 id 现查、**不缓存条目**：缓存一份就等于造了第二个来源，
+   * 库升级后"选择器里的数"与"从库取到的数"会悄悄分叉。
+   */
+  readonly libraries: LibraryRegistry
   /**
    * 时钟（毫秒）。测试注入它来固定 `elapsedMs` 与 `ranAt`；
    * 生产缺省用 `Date.now`。
@@ -297,6 +315,115 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
     return all.filter((spec) => wanted.has(spec.id))
+  }
+
+  /* ─────────────────────── 从库导入（ADR-0019） ─────────────────────── */
+
+  /**
+   * 从材料库导入一个材料定义，返回文档内实体 id。
+   *
+   * 语义见 `StructAnalysisService.importMaterial` 的契约注释：
+   * 物理量完整复制、`origin` 溯源；同来源且物理量相同则复用，否则新建。
+   *
+   * 这里刻意**不**缓存库条目：每次导入现查注册表，库升级（版本与数值都变）
+   * 之后再次导入会得到一条**新**定义，而文档里旧的定义原封不动——
+   * 这正是"库升级不得静默改变历史计算"的落地方式。
+   */
+  importMaterial(libraryId: string, entryId: string): number {
+    this.#assertNotRunning('从材料库导入')
+    const library = this.#requireLibrary(libraryId, 'material')
+    const entry = library.get(entryId)
+    if (entry === undefined) throw unknownEntryError('材料', library, entryId)
+
+    // 转换即校验：条目不合法（E 非正、带 fck…）时在这里失败，
+    // 而不是把一个坏定义写进文档，等 check()/派生时才报——那时已进了撤销栈，
+    // 用户还得先撤销再改库。
+    const definition = materialFromLibrary(library, entry)
+    const store = this.#requireStore()
+
+    // 去重只看"同来源 + 物理量相同"：**不比较 libraryVersion**。
+    // 库升级但数值没变时，再导入复用已有实体即可，不必因为版本号变多一条；
+    // 数值变了则物理量对不上，走下面的新建，旧定义保留。
+    const existing = store
+      .materials()
+      .find(
+        (material) =>
+          isFromLibraryEntry(material.origin, libraryId, entryId) &&
+          sameMaterialPhysics(material, definition),
+      )
+    if (existing !== undefined) return existing.id
+
+    let createdId = 0
+    this.edit((editable) => {
+      createdId = editable.addMaterial(definition)
+    })
+    return createdId
+  }
+
+  /**
+   * 从截面库导入一个截面定义，返回文档内实体 id。
+   *
+   * 与 {@link importMaterial} 同构：`shape/params/properties` 复制 + `origin`；
+   * 去重口径是"形状/参数/特性完全相同且同来源"。
+   */
+  importSection(libraryId: string, entryId: string): number {
+    this.#assertNotRunning('从截面库导入')
+    const library = this.#requireLibrary(libraryId, 'section')
+    const entry = library.get(entryId)
+    if (entry === undefined) throw unknownEntryError('截面', library, entryId)
+
+    const definition = sectionFromLibrary(library, entry)
+    const store = this.#requireStore()
+
+    const existing = store
+      .sections()
+      .find(
+        (section) =>
+          isFromLibraryEntry(section.origin, libraryId, entryId) &&
+          sameSectionDefinition(section, definition),
+      )
+    if (existing !== undefined) return existing.id
+
+    let createdId = 0
+    this.edit((editable) => {
+      createdId = editable.addSection(definition)
+    })
+    return createdId
+  }
+
+  /**
+   * 按 id + 命名空间取库；不存在时给出可操作的错误。
+   *
+   * 错误里列出"已登记的同类库"与"该 id 属于另一个命名空间"两种线索：
+   * 把 `importMaterial('gb-cn', …)` 里的库名拼错、或该 id 其实是截面库，
+   * 是调用方最常撞的两类错误，消息应当直接指向修法。
+   */
+  #requireLibrary<K extends LibraryKind>(libraryId: string, kind: K): LibrarySpec<K> {
+    const kindLabel = kind === 'material' ? '材料' : '截面'
+    const library = this.#deps.libraries.get(libraryId, kind)
+    if (library !== undefined) {
+      // 断言说明：`get(id, kind)` 已按命名空间过滤，返回的库 kind 必为 K；
+      // 但契约接口的 `get` 返回 `LibrarySpec`（条件类型对联合 K 会放宽），
+      // 这里把运行时已经确定的事实还给类型系统，避免调用处再断言两次。
+      return library as LibrarySpec<K>
+    }
+
+    const available = this.#deps.libraries.list(kind)
+    const availableText =
+      available.length === 0
+        ? `当前 profile 没有登记任何${kindLabel}库；请装配提供该库的插件` +
+          '（如 @zhuoju36/bio-plugin-library-cn）'
+        : `已登记的${kindLabel}库：${available.map(describeLibrary).join('、')}`
+    const otherKind: LibraryKind = kind === 'material' ? 'section' : 'material'
+    const kindHint = this.#deps.libraries.has(libraryId, otherKind)
+      ? `注意：${JSON.stringify(libraryId)} 是${otherKind === 'material' ? '材料' : '截面'}库，` +
+        `请改用 ${otherKind === 'material' ? 'importMaterial' : 'importSection'}。`
+      : ''
+
+    throw new Error(
+      `${kindLabel}库 ${JSON.stringify(libraryId)} 未登记。${kindHint}${availableText}。` +
+        '请检查 libraryId 是否拼错，或装配提供该库的插件。',
+    )
   }
 
   edit(mutate: (store: StructModelStore) => void): void {
@@ -585,6 +712,54 @@ function describeError(error: unknown): string {
   } catch {
     return '<无法格式化的错误>'
   }
+}
+
+/**
+ * 定义来源是否就是这条库条目。
+ *
+ * 只比 `libraryId` / `entryId`，**不比 `libraryVersion`**：库升级但物理量没变时
+ * 再次导入应当复用已有实体，而不是因为版本号变了就多造一条重复定义。
+ * 版本号仍留在已有实体的 `origin` 里，回答"它当年从哪一版库来"。
+ */
+function isFromLibraryEntry(
+  origin: DefinitionOrigin | undefined,
+  libraryId: string,
+  entryId: string,
+): boolean {
+  return (
+    origin !== undefined &&
+    origin.kind === 'library' &&
+    origin.libraryId === libraryId &&
+    origin.entryId === entryId
+  )
+}
+
+/** 库的可读描述：`"gb-cn"（GB 常用材料 2024-11）`。 */
+function describeLibrary(library: LibrarySpec): string {
+  return `${JSON.stringify(library.id)}（${library.label} ${library.version}）`
+}
+
+/** 条目不存在的错误；把可用条目列出来，调用方不用翻库源码猜 id。 */
+function unknownEntryError(
+  kindLabel: '材料' | '截面',
+  library: LibrarySpec,
+  entryId: string,
+): Error {
+  const ids = library.list().map((entry) => entry.entryId)
+  // 型钢表动辄几百条，错误消息不能把整个表倒出来；截断并说明总数。
+  const MAX_SHOWN = 20
+  const shown = ids.slice(0, MAX_SHOWN).join('、')
+  const listText =
+    ids.length === 0
+      ? '（该库没有任何条目）'
+      : ids.length > MAX_SHOWN
+        ? `${shown} 等 ${ids.length} 个`
+        : `${shown}（共 ${ids.length} 个）`
+
+  return new Error(
+    `${kindLabel}库 ${describeLibrary(library)} 没有条目 ${JSON.stringify(entryId)}；` +
+      `可用条目：${listText}。请检查 entryId 是否拼错。`,
+  )
 }
 
 /**

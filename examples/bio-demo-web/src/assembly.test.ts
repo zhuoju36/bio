@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import {
   CheckRegistry,
   FORMAT_VERSION,
+  LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
@@ -71,6 +72,9 @@ function createWorkbench(modulePath: string): StructWorkbench {
     // 本测试不跑验算，但装配根的两个注册表仍是必需依赖（缺件应在装配期就报）。
     metrics: new MetricRegistry(),
     checks: new CheckRegistry(),
+    // 材料/截面库注册表也是装配根的必需依赖（ADR-0019）：本测试不导入库，
+    // 但"缺件应在装配期就报"与上面两个注册表同理，给一个空表而不是省略。
+    libraries: new LibraryRegistryImpl(),
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
