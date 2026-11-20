@@ -114,7 +114,10 @@
 
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
-| 验算项 | `target, item(抗弯/抗剪/稳定/裂缝/位移角/轴压比/剪重比), provision(条文号), caseOrCombo, utilization, verdict` | 结论必须是"通过/不通过/跳过"三态，不是布尔 | ❌ |
+| 验算项 | `target, item(抗弯/抗剪/稳定/裂缝/位移角/轴压比/剪重比), provision(条文号), caseOrCombo, utilization` | 结论必须是"通过/不通过/**跳过**"三态，不是布尔 | ❌ |
+| 规范归属 | `codeId, codeVersion` | 多规范并存时不能合并成一个"通过"（[ADR-0018](adr/0018-norm-checks-as-plugins.md)） | ❌ |
+| 跳过原因 | `skipReason: missing-metric / missing-provision / incomplete-model` | "没算"显示成"通过"是最危险的静默错误 | ❌ |
+| 公式输入 | `inputs: Record<string, number>` | 计算书要能复现公式里每个数 | ❌ |
 | 依据 | 规范版本、公式、中间量 | 计算书要用 | ❌ |
 | 配筋（混凝土） | `longitudinal{count, diameter, area, layout}, stirrup{diameter, spacing, legs, zone}` | | ❌ |
 | 连接（钢） | 螺栓/焊缝/节点板/加劲肋 | | ❌ |
@@ -244,7 +247,8 @@ interface DerivedValue<T> {
 | 组合 | IR `LoadCombination` | 组合类型、包络、按 id 索引 |
 | 分析设置 | 无 | 全部 |
 | 结果 | `CaseResult`（位移/反力/质量） | **端力、应力、模态、屈曲** |
-| 验算/配筋 | 无 | 全部 |
+| 验算 | 无 | 全部；由独立的规范验算插件产出（ADR-0018） |
+| 配筋 | 无 | 全部；回写构件，属另一类插件 |
 | 溯源 | `Provenance` + `hashAnalysisModel` | 约定版本、假设记录 |
 
 ---
@@ -258,3 +262,5 @@ interface DerivedValue<T> {
 | Q3 | 施工阶段是"多个模型"还是"一个模型多阶段"？ | 影响文档层与结果层形状 |
 | Q4 | 半刚性节点何时引入？ | 与端部释放的关系需先理清 |
 | Q5 | 组合按 id 还是 name 索引（IR 层）？ | ADR-0017 已定：暂不改，但存历史结果前必须定 |
+| Q6 | 条文文本的许可证：规范插件是用户自带，核心要不要提供"条文元数据"（编号/名称/限值类型的 schema）？ | 提供 schema 不涉著作权，但会把核心拖进规范细节 |
+| Q7 | 多规范对同一构件给出相反结论时怎么呈现？ | 必须并列而非取其一，否则对拍失去意义 |

@@ -106,9 +106,15 @@ interface StructSpecialization {
   readonly groupKinds?: readonly GroupKindSpec[]
   readonly extractor?: (doc: DraftDocument, options: unknown) => ExtractionResult
   readonly loadGenerators?: readonly LoadGeneratorSpec[]
-  readonly checks?: readonly CheckSpec[]
+  readonly checks?: readonly CheckSpec[]   // ⚠️ 见下方修订说明
 }
 ```
+
+> **2026-11-20 修订**：`checks` **不属于特化插件**。特化（结构类型）与规范（设计依据）
+> 是两个正交维度，绑在一起会变成 N×M 个插件；验算改由独立的规范验算插件提供，
+> 特化只提供「体系指标」（层间位移角、跨中挠度…）。
+> 见 [ADR-0018](0018-norm-checks-as-plugins.md)。特化能力因此是
+> `groupKinds / extractor / loadGenerators` 三项 + 指标注册。
 
 注册进 `ctx.structSpecializations`。多高层、桥梁、塔架、光伏、风电**互相并列**，
 由 profile 决定装哪几个——这与 [ADR-0012](0012-discipline-profiles.md) 的装配方式一致。
@@ -275,6 +281,7 @@ interface DerivedValue<T> {
 ## 关联
 
 - [ADR-0001](0001-federated-discipline-models.md)（联邦模型）· [ADR-0003](0003-ifc-as-exchange-view.md)（IFC 是投影）
+  · [ADR-0018](0018-norm-checks-as-plugins.md)（规范验算作为独立插件——修订本文 §四）
   · [ADR-0006](0006-vertical-recompute-horizontal-reconciliation.md)（纵向重算）
   · [ADR-0007](0007-engineering-model-vs-analysis-model.md)（工程模型 vs 分析模型）
   · [ADR-0011](0011-cad-editing-as-base-profession.md)（CAD 是基础专业 / `recommends` 降级）
