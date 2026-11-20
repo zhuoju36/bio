@@ -1,13 +1,20 @@
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 
-import { CoordinationServiceImpl, PluginRegistryImpl, IfcIfcProfileRegistryImpl, SpatialIndexImpl } from '@zhuoju36/bio-core'
+import {
+  CoordinationServiceImpl,
+  PluginRegistryImpl,
+  IfcIfcProfileRegistryImpl,
+  SpatialIndexImpl,
+  ToolRegistryImpl,
+} from '@zhuoju36/bio-core'
 import type {
   CoordinationService,
   MutableSpatialIndex,
   PluginRegistry,
   IfcProfileRegistry,
   SpatialNode,
+  ToolRegistry,
 } from '@zhuoju36/bio-core'
 
 /** 宿主实现版本。 */
@@ -58,6 +65,13 @@ export class BioService extends Service {
   readonly profiles: IfcProfileRegistry
   /** 已加载插件注册表。 */
   readonly plugins: PluginRegistry
+  /**
+   * 工具注册表：插件能力的**声明面**，供模型、脚本与界面共同消费。
+   *
+   * 放在门面上而不是各插件互相 import，理由与 `plugins` 相同——
+   * 见 [ADR-0016](../../../docs/adr/0016-llm-as-caller.md)。
+   */
+  readonly tools: ToolRegistry
 
   constructor(ctx: Context, options: BioOptions = {}) {
     super(ctx, 'bio')
@@ -67,6 +81,7 @@ export class BioService extends Service {
     this.coordination = new CoordinationServiceImpl()
     this.profiles = new IfcIfcProfileRegistryImpl()
     this.plugins = new PluginRegistryImpl()
+    this.tools = new ToolRegistryImpl()
   }
 }
 

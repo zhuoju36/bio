@@ -50,6 +50,30 @@ test('宿主启动后平台门面服务可用', async () => {
   assert.ok(host.bio.spatial)
   assert.ok(host.bio.coordination)
   assert.ok(host.bio.profiles)
+  assert.ok(host.bio.tools)
+
+  await host.stop()
+})
+
+test('工具注册表挂在平台门面上，插件不需要互相 import', async () => {
+  const host = createHost()
+  await host.start()
+
+  const handle = host.bio.tools.register({
+    name: 'probe.echo',
+    description: '回显',
+    parameters: {},
+    execution: 'server',
+    execute: (args: unknown) => args,
+  })
+  assert.equal(host.bio.tools.get('probe.echo')?.name, 'probe.echo')
+  assert.deepEqual(
+    host.bio.tools.list().map((tool) => tool.name),
+    ['probe.echo'],
+  )
+
+  handle()
+  assert.equal(host.bio.tools.get('probe.echo'), undefined)
 
   await host.stop()
 })

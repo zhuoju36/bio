@@ -127,10 +127,22 @@ export type InferValue<S extends ValueSpec> =
           : S extends { readonly type: 'boolean' }
             ? boolean
             : S extends { readonly type: 'array'; readonly items: infer I extends ValueSpec }
-              ? InferValue<I>[]
+              ? readonly InferValue<I>[]
               : S extends { readonly type: 'object'; readonly properties: infer P extends ParamShape }
                 ? InferArgs<P>
                 : never
+
+/**
+ * 由输出声明推导 `execute` 的返回值类型，以及 `render` 收到的 `value` 类型。
+ *
+ * **为什么不从 `execute` 的返回类型反推 R？** 试过，不行：
+ * `execute` 的入参类型 `InferArgs<P>` 也是推导出来的，`P` 又要从 `parameters` 推，
+ * 三者形成环，TypeScript 在环形依赖处直接退化成 `unknown`，
+ * 于是 `render` 里的 `value` 变成 `unknown` 而**没有任何报错指向根因**。
+ * 改成由 `schema` 推反而更对称：参数从 `parameters` 推，返回值从 `output.schema` 推，
+ * 两边都是"声明即类型"，并且 `execute` 的返回值得被 schema 检查。
+ */
+export type InferOutput<S> = S extends ValueSpec ? InferValue<S> : unknown
 
 /**
  * 由参数表推导 `execute` 的入参类型。
@@ -159,10 +171,14 @@ export type ToolExecutionSite =
 /**
  * 工具定义：**写工具时**给 `defineTool` 的形状。
  *
- * 注意 `execute` 的 `args` 是 `InferArgs<P>` 而不是 `unknown`——
- * 类型安全发生在定义处，登记处是已擦除的 {@link ToolDescriptor}。
+ * 类型安全全部发生在定义处，登记处是已擦除的 {@link ToolDescriptor}：
+ *
+ * - `execute` 的 `args` 由 `parameters` 推导（{@link InferArgs}）；
+ * - `execute` 的返回值与 `render` 的 `value` 由 `output.schema` 推导（{@link InferOutput}）。
+ *
+ * 两边都是"声明即类型"，因此不存在"类型对了但声明没更新"的缝隙。
  */
-export interface ToolDefinition<P extends ParamShape, R> {
+export interface ToolDefinition<P extends ParamShape, S extends ValueSpec | undefined = undefined> {
   /** 工具名，按 `<插件>.<动作>` 命名，如 `cad.break_at_intersections`。 */
   readonly name: string
   /** 给**模型**看的说明：什么时候该用我。与状态栏提示是两回事。 */
@@ -171,9 +187,9 @@ export interface ToolDefinition<P extends ParamShape, R> {
   readonly parameters: P
   /** 实现位置。缺省 `server`。 */
   readonly execution?: ToolExecutionSite
-  /** 输出声明：`schema` 用于校验规范值与生成文档，`render` 是给人/模型看的投影。 */
+  /** 输出声明：`schema` 既校验规范值、又推导类型、也用于生成文档；`render` 是给人/模型看的投影。 */
   readonly output?: {
-    readonly schema: ValueSpec
+    readonly schema: S
     /**
      * 规范值 → 内容。
      *
@@ -182,10 +198,10 @@ export interface ToolDefinition<P extends ParamShape, R> {
      * 这条会反过来约束参数设计——入参必须自足（带 ids 与几何参数），
      * 不能写"对选中项操作"。
      */
-    readonly render: (args: InferArgs<P>, value: R) => readonly ToolContent[]
+    readonly render: (args: InferArgs<P>, value: InferOutput<S>) => readonly ToolContent[]
   }
   /** 执行体。只返回规范值，不返回内容、不拼散文。 */
-  readonly execute: (args: InferArgs<P>, execution: ToolExecution) => R | Promise<R>
+  readonly execute: (args: InferArgs<P>, execution: ToolExecution) => InferOutput<S> | Promise<InferOutput<S>>
 }
 
 /** 已登记的工具：类型参数已擦除，因此异构工具可以共处一张表。 */
@@ -210,8 +226,8 @@ const TOOL_NAME = /^[a-z][a-z0-9]*(?:[._][a-z0-9]+)+$/
  * 名字格式在**定义时**就校验并抛错：工具表是模块加载期构建的，
  * 一个拼错的名字若被静默接受，会在很久之后以"模型怎么不调用这个工具"暴露。
  */
-export function defineTool<P extends ParamShape, R>(
-  definition: ToolDefinition<P, R>,
+export function defineTool<P extends ParamShape, S extends ValueSpec | undefined = undefined>(
+  definition: ToolDefinition<P, S>,
 ): ToolDescriptor {
   if (!TOOL_NAME.test(definition.name)) {
     throw new Error(
@@ -228,9 +244,9 @@ export function defineTool<P extends ParamShape, R>(
       ? {}
       : {
           output: {
-            schema: output.schema,
+            schema: output.schema as ValueSpec,
             render: (args: unknown, value: unknown) =>
-              output.render(args as InferArgs<P>, value as R),
+              output.render(args as InferArgs<P>, value as InferOutput<S>),
           },
         }),
     execute: (args: unknown, execution: ToolExecution) =>

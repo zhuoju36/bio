@@ -1,3 +1,5 @@
+import { readFile, writeFile } from 'node:fs/promises'
+
 import { Service } from '@zhuoju36/bio-sdk'
 import type { Context } from '@zhuoju36/bio-sdk'
 import { defineConfig } from '@zhuoju36/bio-core'
@@ -13,6 +15,10 @@ import type {
   DraftSplitResult,
 } from '@zhuoju36/bio-draft'
 import { createDraftNodeBackend, createDraftService, createGeomNodeBackend } from '@zhuoju36/bio-draft'
+
+import { DrawingStore } from './drawings.ts'
+import { cadTools } from './tools.ts'
+import type { CadFiles, CadGeometry } from './tools.ts'
 
 /**
  * CAD 基础插件。
@@ -261,6 +267,8 @@ export default class CadPlugin extends Service implements CadService {
   private readonly geomModule: string | undefined
   readonly inkLayer: string
   readonly autoFit: boolean
+  /** 工具调用方打开的无头图纸（与浏览器里用户正在编辑的图不同步，见 ADR-0016）。 */
+  private readonly drawings = new DrawingStore()
 
   constructor(ctx: Context, config: CadPluginConfig = {}) {
     super(ctx, 'cad')
@@ -280,6 +288,39 @@ export default class CadPlugin extends Service implements CadService {
     this.geomModule = config.geomModule
     this.inkLayer = config.inkLayer ?? '梁'
     this.autoFit = config.autoFit ?? true
+
+    this.registerTools(ctx)
+  }
+
+  /**
+   * 把能力登记到 `ctx.bio.tools`。
+   *
+   * 中间用箭头函数转一层而不是直接传 `this`：cordis 的 `ctx.cad` 是代理，
+   * 方法里的 `this` 是代理而非实例；箭头函数捕的是构造期的真实实例。
+   *
+   * 热改配置会重建插件实例，因此用 `ctx.effect` 保证旧实例的工具被注销——
+   * 否则新实例登记同名工具会直接撞上"工具重名"。
+   */
+  private registerTools(ctx: Context): void {
+    const geometry: CadGeometry = {
+      intersections: (entities) => this.intersections(entities),
+      breakAtIntersections: (entities) => this.breakAtIntersections(entities),
+      trimOuter: (targets, boundaries) => this.trimOuter(targets, boundaries),
+      extendEnds: (targets, boundaries) => this.extendEnds(targets, boundaries),
+    }
+    // 文件进出只做"按给的路径读写"：是否允许这个路径属于策略层（ADR-0016 §二）。
+    const files: CadFiles = {
+      open: (bytes, format) => this.service.open(bytes, format),
+      save: (input) => this.service.save(input),
+      read: (path) => readFile(path),
+      write: (path, bytes) => writeFile(path, bytes),
+    }
+    const handles = cadTools({ store: this.drawings, geometry, files }).map((tool) =>
+      ctx.bio.tools.register(tool),
+    )
+    ctx.effect(() => () => {
+      for (const handle of handles) handle()
+    })
   }
 
   /** 取几何内核；未配置时给出可操作的错误，而不是笼统的失败。 */

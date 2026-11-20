@@ -292,6 +292,35 @@ editor.js    breakAt / breakBetween  →  切分图元（一条命令，一次�
 
 「炸开」「删除」「撤销」「重做」按可用性置灰。
 
+## 工具：给模型与脚本调用的能力表
+
+按 [ADR-0016](../../docs/adr/0016-llm-as-caller.md)，能力登记到 `ctx.bio.tools`。
+**人不是唯一调用方**——界面、脚本、CI 与模型读的是同一张表。
+
+| 工具 | 作用 | 改图 |
+|---|---|---|
+| `cad.create_drawing` | 新建无头图纸并填入图元 | 新图纸 |
+| `cad.list_drawings` | 列出已打开的图纸 | — |
+| `cad.describe_drawing` | 全貌：图元数、包围盒、图层与种类计数 | — |
+| `cad.query` | 按图层 / 种类 / 包围盒分页查图元 | — |
+| `cad.intersections` | 只求交，返回坐标与参与的 id | — |
+| `cad.break_at_intersections` | 在交点处打断（批量） | ✔ |
+| `cad.trim` | 批量修剪到边界之间 | ✔ |
+| `cad.extend` | 批量延伸到边界 | ✔ |
+| `cad.open_dxf` | 从磁盘读入 | — |
+| `cad.save_dxf` | 写出 DXF | — |
+
+三条约定：
+
+- **一切以 id 说话。** 模型看不见画布，所以查不到时错误里必须带上"当前可用 d1、d2"
+  或"现有 id 范围 1–3"——否则它无法自我修正。
+- **改动类工具都有 `dryRun`。** 先报"会删几个、会新增几段"，确认后再提交。
+- **无头图纸与浏览器里那张图不同步。** 工具改的是 `src/drawings.ts` 的容器，
+  不是用户正在编辑的文档；两者要是同步了，就同时出现双写与两套撤销栈。
+
+没有文件能力的宿主不登记 `open_dxf` / `save_dxf`——如实报告能力，
+而不是登记了再在调用时报错。
+
 ## 模块结构
 
 ```
@@ -315,6 +344,16 @@ client/
 │   └── tabs.js       从注册表派生的 ribbon 数据
 ├── layers.js         图层面板
 └── index.js          客户端插件入口
+```
+
+服务端：
+
+```
+src/
+├── index.ts      ctx.cad 服务面 + 工具登记（ctx.bio.tools）
+├── drawings.ts   无头图纸容器：id 分配、版本号、包围盒
+├── tools.ts      CAD 工具表：参数 DSL → 内核调用 → 结果归纳
+└── ...           其余为 bio-draft 的薄封装
 ```
 
 除 `viewport*` / `ribbon` / `layers` / `icons` 外都不碰 DOM，因此被 160 多个

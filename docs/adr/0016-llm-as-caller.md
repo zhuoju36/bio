@@ -48,6 +48,16 @@ interface ToolDescriptor {
   `bio-plugin-cad`，与 [ADR-0002](0002-cordis-adapter-layer.md) 一致。
 - **`parameters` 是 DSL 而非 JSON Schema**，参数类型由它推导。否则"命令注册表一份
   + 工具 schema 一份"，两份漂移只是时间问题。
+- **返回值类型由 `output.schema` 推导**，不由 `execute` 的返回类型反推。
+  试过后者：`execute` 的入参类型来自 `parameters`，`P` 又要从 `parameters` 推，
+  三者成环，TypeScript 在环上退化成 `unknown`，而报错落在 `render` 里、
+  指不出根因。改成"两边都从声明推"之后，`execute` 的返回值得被 schema 检查，
+  参数与输出也就对称了。
+- **返回值类型由 `output.schema` 推导**，不由 `execute` 的返回类型反推。
+  试过后者：`execute` 的入参类型来自 `parameters`，`P` 又要从 `parameters` 推，
+  三者成环，TypeScript 在环上退化成 `unknown`，而报错落在 `render` 里、
+  指不出根因。改成"两边都从声明推"之后，`execute` 的返回值得被 schema 检查，
+  参数与输出也就对称了。
 - **规范值与呈现分离**：`execute` 返回结构化的规范值（`{ created, removed, count }`），
   `render` 只负责生成给模型看的一句话。程序化调用与 UI 卡片都用规范值，不解析散文。
 
@@ -204,8 +214,11 @@ GUI 可以从同一份契约自动生成 ribbon，脚本可以批量调用，CI 
 - [ADR-0001](0001-federated-discipline-models.md)（联邦模型）· [ADR-0002](0002-cordis-adapter-layer.md)（Cordis 适配层）
   · [ADR-0005](0005-platform-facade-and-manifest.md)（平台门面）· [ADR-0006](0006-vertical-recompute-horizontal-reconciliation.md)（横向核对）
   · [ADR-0012](0012-discipline-profiles.md)（profile）· [ADR-0014](0014-loader-as-runtime-engine.md)（loader 引擎）
-- 实现计划：`packages/bio-core/src/tools.ts`（`ToolRegistry` + `defineTool`）、
-  `packages/bio-plugin-cad/src/tools.ts`（`CAD_TOOLS`）、`packages/bio-plugin-ai/`
+- 已落地：`packages/bio-core/src/tools.ts`（`ToolRegistry` + `defineTool`）、
+  `packages/bio-host/src/services.ts` 的 `ctx.bio.tools`、
+  `packages/bio-plugin-cad/src/{drawings,tools}.ts`（10 个 `cad.*` 工具）
+- 未落地：`packages/bio-plugin-ai/`（会话、预算、上下文）、策略层
+  （`pre-execute` / 确认 / 审计）、对外部 host 的 MCP 生成
 - 参考实现（同栈、Cordis）：`deepseek-harness` 的 `docs/cookbook/adding-a-tool.md`、
   `docs/tool-execution-pipeline.md`、`packages/mcp/mcp-client`。仅借模式，不引入依赖——
   它 vendor 的是 `@deepseek-ai/cordis` 4.0.5，本仓库使用上游 `cordis` 4.0.0-rc.13。
