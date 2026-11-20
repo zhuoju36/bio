@@ -74,6 +74,12 @@ export class FemrsSolver implements StructSolverService {
   }
 
   async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
+    // ── 0. 先算输入哈希 ──────────────────────────────────────
+    // 放在加载内核之前：IR 里若混入 Map/Date/类实例等无法规范化的东西，
+    // 这里立刻失败，而不是算完一遍、拼 provenance 时才发现。
+    // 同时避免大模型白算一遍——哈希只算一次，随后直接复用。
+    const inputHash = hashAnalysisModel(model)
+
     const module = await this.#load()
     this.#version = module.version()
 
@@ -113,7 +119,7 @@ export class FemrsSolver implements StructSolverService {
       solverId: this.solverId,
       solverVersion: this.solverVersion,
       kernelVersion: this.solverVersion,
-      inputHash: hashAnalysisModel(model),
+      inputHash,
       elementTypes: support.required,
       timestamp: new Date().toISOString(),
       ...(this.#options.derivationFingerprint !== undefined

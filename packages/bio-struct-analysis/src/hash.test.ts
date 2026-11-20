@@ -181,3 +181,53 @@ test('哈希：数组顺序参与哈希（单元结点顺序定 i/j 端）', () 
   }
   assert.notEqual(hashAnalysisModel(reorderedNodes), hashAnalysisModel(base))
 })
+
+test('哈希：element.material 参与哈希', () => {
+  const base = baseModel()
+  const element = base.elements[0]!
+  const c30: AnalysisModel = { ...base, elements: [{ ...element, material: 'C30' }] }
+  const c40: AnalysisModel = { ...base, elements: [{ ...element, material: 'C40' }] }
+
+  assert.notEqual(hashAnalysisModel(c30), hashAnalysisModel(base), '加 material 后哈希必须变')
+  assert.notEqual(hashAnalysisModel(c40), hashAnalysisModel(c30), '改 material 值后哈希必须变')
+})
+
+test('哈希：非普通对象显式失败，不静默折成 {}', () => {
+  class Section {}
+
+  const values: readonly { label: string; value: unknown }[] = [
+    { label: 'Date', value: new Date(0) },
+    { label: 'Map', value: new Map([['b', 1]]) },
+    { label: 'Set', value: new Set([1]) },
+    { label: '类实例', value: new Section() },
+  ]
+  const base = baseModel()
+  for (const { label, value } of values) {
+    const model: AnalysisModel = {
+      ...base,
+      elements: [{ ...base.elements[0]!, props: { section: value } }],
+    }
+    // Map/Set/类实例的自有可枚举键通常为空，折成 {} 会让两个不同模型同哈希。
+    assert.throws(() => hashAnalysisModel(model), /无法规范化的对象/, label)
+  }
+
+  // 错误信息要能指导修复：指出对象种类
+  const withDate: AnalysisModel = {
+    ...base,
+    elements: [{ ...base.elements[0]!, props: { when: new Date(0) } }],
+  }
+  assert.throws(() => hashAnalysisModel(withDate), /Date/)
+})
+
+test('哈希：-0 与 0 归一为同一值', () => {
+  const base = baseModel()
+  const zero: AnalysisModel = {
+    ...base,
+    loadCases: [{ name: '零', forces: [{ node: 2, dof: 2, value: 0 }] }],
+  }
+  const negativeZero: AnalysisModel = {
+    ...base,
+    loadCases: [{ name: '零', forces: [{ node: 2, dof: 2, value: -0 }] }],
+  }
+  assert.equal(hashAnalysisModel(negativeZero), hashAnalysisModel(zero))
+})

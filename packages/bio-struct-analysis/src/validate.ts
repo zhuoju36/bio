@@ -41,7 +41,10 @@ function maskWidth(mask: number): number {
  * 它们在求解器里会变成更难懂的崩溃或静默错误，所以在此处显式拦下。
  *
  * @param model 待校验模型
- * @param types 单元类型注册表；不提供时跳过与单元类型相关的检查
+ * @param types 单元类型注册表；**不提供时跳过所有与单元类型相关的检查**——
+ *              包括结点个数、必需属性、均布荷载分量个数、分量支持范围
+ *              及其声明合法性。不传注册表就没法知道类型的能力声明，
+ *              这些检查无从谈起（现网调用方都应传）。
  */
 export function validateAnalysisModel(
   model: AnalysisModel,
@@ -72,6 +75,8 @@ export function validateAnalysisModel(
 
   // ── 单元 ────────────────────────────────────────────────────────
   const elementIds = new Set<number>()
+  /** 已检查过能力声明的单元类型（同一类型只报一次）。 */
+  const declaredTypes = new Set<string>()
   for (const element of model.elements) {
     if (elementIds.has(element.id)) {
       add('element-duplicate', `单元编号重复: ${element.id}`, element.id)
@@ -104,6 +109,15 @@ export function validateAnalysisModel(
             `单元 ${element.id}（${element.type}）缺少必需属性 ${key}`,
             element.id,
           )
+        }
+      }
+      // 能力声明本身必须自洽：字段必填、下标必须落在 [0, loadComponents)。
+      // 不合法时后面不再按它做支持性判断（否则会基于垃圾数据继续放行/误报）。
+      if (!declaredTypes.has(spec.id)) {
+        declaredTypes.add(spec.id)
+        const declaration = declarationIssue(spec)
+        if (declaration !== undefined) {
+          add('element-load-component-declaration-invalid', declaration, spec.id)
         }
       }
     }
@@ -233,7 +247,7 @@ export function validateAnalysisModel(
  * 分量个数已由单元类型的 `loadComponents` 检查；这里检查**语义**：
  * 必须是有限数，且非零分量必须落在该类型**自己声明**的支持范围内。
  * 校验器不认识任何具体单元类型——支持范围来自
- * {@link ElementTypeSpec.supportedLoadComponents}，缺省视为"未声明、全部支持"。
+ * {@link ElementTypeSpec.supportedLoadComponents}（**必须显式声明**）。
  *
  * 0 不作限制——它表示「该分量不施加」，是被完整表达的，不是被忽略的荷载。
  * 只有**非零**的未声明分量才是静默错误的风险点。
@@ -244,6 +258,8 @@ function checkElementLoadComponents(
   caseName: string,
   add: (code: string, message: string, subject?: string | number) => void,
 ): void {
+  // 声明本身不合法时，支持性判断没有意义（声明问题已在单元循环里报过）。
+  if (declarationIssue(spec) !== undefined) return
   const supported = spec.supportedLoadComponents
   load.components.forEach((value, index) => {
     if (!Number.isFinite(value)) {
@@ -254,14 +270,45 @@ function checkElementLoadComponents(
       )
       return
     }
-    // 缺省 = 未声明支持范围 → 按全部支持处理（向后兼容）。
-    if (value === 0 || supported === undefined || supported.includes(index)) return
+    if (value === 0 || supported.includes(index)) return
     add(
       'element-load-component-unsupported',
       unsupportedComponentMessage(load, spec, index, caseName),
       load.element,
     )
   })
+}
+
+/**
+ * 检查单元类型的能力声明是否自洽。
+ *
+ * 字段在类型上是必填的，但插件/JSON 仍可能绕开类型检查少传；
+ * 这里不能"缺省就放行"（那是静默降级的洞），必须显式报错。
+ *
+ * @returns 合法返回 `undefined`；否则返回可操作的问题描述
+ */
+function declarationIssue(spec: ElementTypeSpec): string | undefined {
+  const supported: unknown = spec.supportedLoadComponents
+  if (!Array.isArray(supported)) {
+    return (
+      `单元类型 ${spec.id} 缺少 supportedLoadComponents：必须显式声明支持哪些` +
+      `均布荷载分量下标（空数组表示不支持任何分量）。`
+    )
+  }
+  const invalid = supported.filter(
+    (index: unknown) =>
+      typeof index !== 'number' ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= spec.loadComponents,
+  )
+  if (invalid.length > 0) {
+    return (
+      `单元类型 ${spec.id} 的 supportedLoadComponents 含非法下标 ${invalid.join('、')}：` +
+      `必须是 [0, ${spec.loadComponents}) 内的整数（loadComponents = ${spec.loadComponents}）。`
+    )
+  }
+  return undefined
 }
 
 /** 不支持的分量：说清「支持哪些下标、怎么改」。 */
@@ -271,9 +318,9 @@ function unsupportedComponentMessage(
   index: number,
   caseName: string,
 ): string {
-  const supported = spec.supportedLoadComponents ?? []
+  const supported = spec.supportedLoadComponents
   const declared =
-    supported.length === 0 ? '未声明任何分量' : `只声明支持下标 ${supported.join('、')}`
+    supported.length === 0 ? '未声明支持任何分量' : `只声明支持下标 ${supported.join('、')}`
   return (
     `工况 ${caseName} 的单元 ${load.element}（${spec.id}）荷载分量下标 ${index} 非零，` +
     `但该单元类型${declared}（分量含义见 model.ts 的 ElementLoad.components：` +

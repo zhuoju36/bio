@@ -40,6 +40,10 @@ export type RotationDof = 'rx' | 'ry' | 'rz'
  * ⚠️ 释放是**构件端**的语义，与「节点交汇处铰接」不是一回事；
  * 而且不是所有求解器都能表达任意释放组合：femrs 只提供「同时释放 ry 与 rz」
  * 的球铰（`Releases3D::hinge`），表达不了的组合必须由适配层**显式失败**。
+ *
+ * > **顺序约定**：同一端内各自由度的**顺序不构成语义**，但派生侧必须按
+ * > `rx、ry、rz` 的固定顺序输出。理由：`inputHash` 按原样哈希数组（不重排，
+ * > 以免重新引入手维护的规范化清单），固定输出顺序才能让等价模型得到同一哈希。
  */
 export interface ElementReleases {
   /** i 端（{@link AnalysisElement.nodes} 的第一个结点）释放的转动自由度。 */
@@ -73,7 +77,13 @@ export interface AnalysisElement {
   readonly nodes: readonly number[]
   /** 材料标识，引用共享材料身份。 */
   readonly material?: string
-  /** 单元属性（截面等），由单元类型自行解释。 */
+  /**
+   * 单元属性（截面等），由单元类型自行解释。
+   *
+   * ⚠️ 值必须是 **JSON 可序列化的普通数据**（普通对象/数组/数字/字符串/布尔），
+   * 禁止塞 `Map`/`Set`/`Date`/类实例——整个 IR 要参与 `inputHash` 计算，
+   * 非普通对象无法被规范化，会显式失败（而不是静默折成 `{}`）。
+   */
   readonly props?: Readonly<Record<string, unknown>>
   /**
    * 端部释放。
@@ -183,6 +193,11 @@ export interface LoadCombination {
  * 分析模型。
  *
  * 这是工程模型**派生**出来的求解输入，可随时重新生成。
+ *
+ * ⚠️ **必须是 JSON 可序列化的普通数据**：只允许普通对象、数组、数字、字符串、布尔。
+ * 它要参与 `inputHash` 计算（结果按哈希绑定输入）、被缓存、跨进程传输；
+ * 塞入 `Map`/`Set`/`Date`/类实例会在哈希时**显式失败**——不静默折成 `{}`
+ * （那会让两个不同模型得到同一哈希，过期结果被当成有效）。
  */
 export interface AnalysisModel {
   /**

@@ -191,10 +191,21 @@ test('自由度非正被检出', () => {
 
 test('单元类型注册表：重复登记抛错，释放后消失', () => {
   const registry = new ElementTypeRegistry()
-  const handle = registry.register({ id: 'frame3d', nodeCount: 2, loadComponents: 6 })
+  const handle = registry.register({
+    id: 'frame3d',
+    nodeCount: 2,
+    loadComponents: 6,
+    supportedLoadComponents: [1, 2],
+  })
 
   assert.throws(
-    () => registry.register({ id: 'frame3d', nodeCount: 2, loadComponents: 6 }),
+    () =>
+      registry.register({
+        id: 'frame3d',
+        nodeCount: 2,
+        loadComponents: 6,
+        supportedLoadComponents: [1, 2],
+      }),
     /已登记/,
   )
   assert.equal(registry.has('frame3d'), true)
@@ -207,9 +218,9 @@ test('单元类型注册表：重复登记抛错，释放后消失', () => {
 test('单元类型注册表：可登记多个类型', () => {
   const registry = new ElementTypeRegistry()
   const specs: ElementTypeSpec[] = [
-    { id: 'frame3d', nodeCount: 2, loadComponents: 6 },
-    { id: 'truss3d', nodeCount: 2, loadComponents: 3 },
-    { id: 'shell4', nodeCount: 4, loadComponents: 3 },
+    { id: 'frame3d', nodeCount: 2, loadComponents: 6, supportedLoadComponents: [1, 2] },
+    { id: 'truss3d', nodeCount: 2, loadComponents: 3, supportedLoadComponents: [0, 1, 2] },
+    { id: 'shell4', nodeCount: 4, loadComponents: 3, supportedLoadComponents: [0, 1, 2] },
   ]
   for (const spec of specs) registry.register(spec)
   assert.equal(registry.list().length, 3)
@@ -225,7 +236,12 @@ test('收集模型所需的单元类型（去重且保持顺序）', () => {
 test('类型支持性检查：求解器不支持某些类型时显式失败', () => {
   const model = validModel()
   const registry = new ElementTypeRegistry()
-  registry.register({ id: 'truss3d', nodeCount: 2, loadComponents: 3 })
+  registry.register({
+    id: 'truss3d',
+    nodeCount: 2,
+    loadComponents: 3,
+    supportedLoadComponents: [0, 1, 2],
+  })
 
   const report = checkTypeSupport(model, registry)
   assert.equal(report.ok, false)
@@ -290,16 +306,43 @@ test('单元均布荷载：支持范围取自单元类型声明，而不是靠�
   assert.ok(codes(transverse.issues).includes('element-load-component-unsupported'))
 })
 
-test('单元均布荷载：类型未声明支持范围时按「全部支持」处理（向后兼容）', () => {
-  const registry = new ElementTypeRegistry()
-  registry.register({
+test('单元均布荷载：未声明支持范围被拒绝，不 fail-open', () => {
+  // 类型上字段必填，但插件/JSON 仍可能绕开类型检查少传——必须显式报错，
+  // 而不是"未声明=全部支持"（那会把任何非零分量都放过去）。
+  const incomplete = foreign<ElementTypeSpec>({
     id: 'frame3d',
     nodeCount: 2,
     loadComponents: 6,
     requiredProps: ['section'],
   })
+  const registry = new ElementTypeRegistry()
+  registry.register(incomplete)
+
   const report = validateAnalysisModel(withElementLoad([-5, -5, -5, 1, 1, 1]), registry)
-  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.equal(report.ok, false, '缺能力声明时模型不应通过')
+  const issue = report.issues.find((i) => i.code === 'element-load-component-declaration-invalid')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.equal(issue.subject, 'frame3d')
+  assert.match(issue.message, /supportedLoadComponents/)
+})
+
+test('单元均布荷载：支持范围下标越界被拒绝', () => {
+  const registry = new ElementTypeRegistry()
+  registry.register({
+    id: 'frame3d',
+    nodeCount: 2,
+    loadComponents: 6,
+    // 6 越界：合法下标只能是 0..5
+    supportedLoadComponents: [1, 6],
+    requiredProps: ['section'],
+  })
+
+  const report = validateAnalysisModel(withElementLoad([0, -5, 0, 0, 0, 0]), registry)
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'element-load-component-declaration-invalid')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /6/)
+  assert.match(issue.message, /\[0, 6\)/)
 })
 
 test('单元均布荷载：非有限分量被拒绝', () => {

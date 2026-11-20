@@ -470,3 +470,34 @@ test('端部释放：femrs 表达不了的组合显式失败（rx / 单轴铰）
     /无法用 femrs 表达/,
   )
 })
+
+test('求解：无法规范化的 IR 在加载内核前就失败（inputHash 提前计算）', async () => {
+  let loadCalls = 0
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({
+    load: () => {
+      loadCalls += 1
+      return module as never
+    },
+  })
+  const base = beamAlongX()
+  const model: AnalysisModel = {
+    ...base,
+    elements: [
+      {
+        ...base.elements[0]!,
+        props: {
+          E: 3.0e10,
+          b: 0.3,
+          h: 0.6,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+          section: new Date(0),
+        },
+      },
+    ],
+  }
+
+  await assert.rejects(() => solver.solve(model), /无法规范化的对象/)
+  assert.equal(loadCalls, 0, '哈希必须在加载内核之前完成，不能算完才发现模型不能哈希')
+})
