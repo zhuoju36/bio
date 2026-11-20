@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import {
   arcEndpoints,
+  entityBounds,
   arcFromThreePoints,
   arcMidpoint,
   arcPolyline,
@@ -343,4 +344,26 @@ test('几何：定距等分与图元长度', () => {
   assert.ok(near(entityLength({ kind: 'circle', layer: '柱', points: [0, 0, 1] }), Math.PI * 2))
   assert.ok(near(entityLength({ kind: 'polyline', layer: '梁', points: [0, 0, 3, 4] }), 5))
   assert.equal(entityLength({ kind: 'text', layer: '标注', points: [0, 0] }), 0)
+})
+
+test('entityBounds：圆/弧按半径外扩，折线取点范围，无线图元为 null', () => {
+  assert.deepEqual(entityBounds({ kind: 'circle', points: [5, 5, 2] }), {
+    minX: 3,
+    minY: 3,
+    maxX: 7,
+    maxY: 7,
+  })
+  assert.deepEqual(entityBounds({ kind: 'arc', points: [0, 0, 1, 0, 1.5] }), {
+    minX: -1,
+    minY: -1,
+    maxX: 1,
+    maxY: 1,
+  })
+  assert.deepEqual(entityBounds({ kind: 'line', points: [2, 3, -1, 8] }), {
+    minX: -1,
+    minY: 3,
+    maxX: 2,
+    maxY: 8,
+  })
+  assert.equal(entityBounds({ kind: 'text', points: [] }), null)
 })

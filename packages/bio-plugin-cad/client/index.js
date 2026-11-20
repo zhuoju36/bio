@@ -8,6 +8,7 @@
  * 应用不需要知道"图纸视口"这个名字。
  */
 import { draftLayersPanel } from './layers.js'
+import { createToolBridge } from './tool-bridge.js'
 import { draftViewportPanel } from './viewport.js'
 
 export default {
@@ -17,6 +18,27 @@ export default {
       api.registerPanel(draftViewportPanel),
       api.registerPanel(draftLayersPanel),
     ]
+
+    // 工具桥：模型 / 脚本改"用户眼前这张图"的入口（ADR-0016）。
+    //
+    // 按**当前视口实例**惰性重建，而不是在 apply 时固定一个：
+    // 换工作区会重挂面板、换掉 editor，固定住的那个会指向已丢弃的实例
+    // （与下面 demo 逻辑里"不能只做一次"是同一个坑）。
+    let bridge = null
+    let bridgeFor = null
+    Object.defineProperty(window, '__draftTools', {
+      configurable: true,
+      get() {
+        const viewport = window.__draftViewportApi
+        if (!viewport) return null
+        if (bridgeFor !== viewport) {
+          bridge?.dispose()
+          bridge = createToolBridge(viewport)
+          bridgeFor = viewport
+        }
+        return bridge
+      },
+    })
 
     // 演示：?demo=draw 依次用每种工具画一个图形（截图与回归用）
     //
@@ -103,6 +125,9 @@ export default {
     }
     return () => {
       for (const dispose of disposers) dispose()
+      bridge?.dispose()
+      bridge = null
+      bridgeFor = null
     }
   },
 }

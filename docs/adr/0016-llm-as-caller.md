@@ -216,7 +216,9 @@ GUI 可以从同一份契约自动生成 ribbon，脚本可以批量调用，CI 
   · [ADR-0012](0012-discipline-profiles.md)（profile）· [ADR-0014](0014-loader-as-runtime-engine.md)（loader 引擎）
 - 已落地：`packages/bio-core/src/tools.ts`（`ToolRegistry` + `defineTool`）、
   `packages/bio-host/src/services.ts` 的 `ctx.bio.tools`、
-  `packages/bio-plugin-cad/src/{drawings,tools}.ts`（10 个 `cad.*` 工具）
+  `packages/bio-plugin-cad/src/{drawings,tools}.ts`（10 个服务端 `cad.*`）、
+  `packages/bio-plugin-cad/client/{tool-table,tool-bridge}.js`
+  （15 个客户端 `cad.*`，入口 `window.__draftTools`）
 - 未落地：`packages/bio-plugin-ai/`（会话、预算、上下文）、策略层
   （`pre-execute` / 确认 / 审计）、对外部 host 的 MCP 生成
 - 参考实现（同栈、Cordis）：`deepseek-harness` 的 `docs/cookbook/adding-a-tool.md`、

@@ -11,7 +11,7 @@
 import { COMMANDS, needsPointSession, noChange, ok, resultText } from './commands.js'
 import { contextMenuItems, createContextMenu } from './context-menu.js'
 import { DraftEditor } from './editor.js'
-import { translateEntity } from './geometry.js'
+import { entityBounds, translateEntity } from './geometry.js'
 import { drawScene } from './viewport/paint.js'
 import { RIBBON_TABS } from './viewport/tabs.js'
 import { decodeBreak, decodeSplits, encodeEntities } from './parcel.js'
@@ -352,28 +352,21 @@ export const draftViewportPanel = {
     }
 
     // ── 视图 ──────────────────────────────────────────────────
+    /** 整张图的包围盒：逐图元算出再合并（与工具层的范围查询共用一份）。 */
     const computeBBox = () => {
-      const vis = editor.visibleEntities()
-      if (vis.length === 0) return null
+      const visible = editor.visibleEntities()
+      if (visible.length === 0) return null
       let minX = Infinity
       let minY = Infinity
       let maxX = -Infinity
       let maxY = -Infinity
-      for (const entity of vis) {
-        if (entity.kind === 'circle' || entity.kind === 'arc') {
-          const radius = entity.points[2] ?? 0
-          minX = Math.min(minX, entity.points[0] - radius)
-          maxX = Math.max(maxX, entity.points[0] + radius)
-          minY = Math.min(minY, entity.points[1] - radius)
-          maxY = Math.max(maxY, entity.points[1] + radius)
-          continue
-        }
-        for (let i = 0; i + 1 < entity.points.length; i += 2) {
-          minX = Math.min(minX, entity.points[i])
-          maxX = Math.max(maxX, entity.points[i])
-          minY = Math.min(minY, entity.points[i + 1])
-          maxY = Math.max(maxY, entity.points[i + 1])
-        }
+      for (const entity of visible) {
+        const bounds = entityBounds(entity)
+        if (bounds === null) continue
+        minX = Math.min(minX, bounds.minX)
+        minY = Math.min(minY, bounds.minY)
+        maxX = Math.max(maxX, bounds.maxX)
+        maxY = Math.max(maxY, bounds.maxY)
       }
       if (!Number.isFinite(minX)) return null
       return { minX, minY, maxX, maxY }
@@ -907,6 +900,10 @@ export const draftViewportPanel = {
       },
       fit() {
         fit()
+        draw()
+      },
+      /** 供工具调用方：改完图元后统一重绘（工具只碰 editor，不碰绘制）。 */
+      refresh() {
         draw()
       },
       editor,

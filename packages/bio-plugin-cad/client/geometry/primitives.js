@@ -296,3 +296,38 @@ export function angleInArcRange(angle, startAngle, endAngle) {
   const offset = normalizeAngle(value - from)
   return offset <= span || span < 1e-9
 }
+
+/**
+ * 单个图元的包围盒（世界坐标）；没有可算几何时返回 `null`。
+ *
+ * 圆/弧按半径外扩。这份逻辑原先只长在视口的"缩放到全图"里，
+ * 工具调用方按范围查图元时也要用，因此收上来做唯一实现。
+ *
+ * @returns `{ minX, minY, maxX, maxY } | null`
+ */
+export function entityBounds(entity) {
+  const points = entity.points ?? []
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let seen = false
+
+  if (entity.kind === 'circle' || entity.kind === 'arc') {
+    const cx = points[0] ?? 0
+    const cy = points[1] ?? 0
+    const radius = points[2] ?? 0
+    return { minX: cx - radius, minY: cy - radius, maxX: cx + radius, maxY: cy + radius }
+  }
+
+  for (let index = 0; index + 1 < points.length; index += 2) {
+    const x = points[index]
+    const y = points[index + 1]
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+    seen = true
+  }
+  return seen ? { minX, minY, maxX, maxY } : null
+}

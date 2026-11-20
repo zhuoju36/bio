@@ -1,0 +1,384 @@
+/**
+ * 工具桥的测试：**改用户眼前那张图**的能力表。
+ *
+ * 用一个假视口（只有 `editor` / `refresh` / `fit` / `state` 四样），
+ * 因此整条链路——`defineTool` → 参数校验 → `editor.*` → 输出校验 → 渲染——
+ * 都能在 Node 里跑完，不需要 DOM，也不需要浏览器。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { DraftEditor } from '../client/editor.js'
+import { createToolBridge } from '../client/tool-bridge.js'
+
+import { DRAWING } from './helpers.js'
+
+/* ────────────────────────────── 夹具 ────────────────────────────── */
+
+function fakeViewport(drawing = DRAWING) {
+  const editor = new DraftEditor()
+  editor.load(drawing)
+  let draws = 0
+  return {
+    editor,
+    /** 重绘次数：工具改完必须让画面跟上。 */
+    draws: () => draws,
+    refresh() {
+      draws++
+    },
+    fit() {
+      draws++
+    },
+    state() {
+      return {
+        tool: 'select',
+        snapEnabled: true,
+        orthoEnabled: false,
+        gridEnabled: true,
+        selected: editor.selection.size,
+      }
+    },
+  }
+}
+
+function bridgeOver(drawing = DRAWING) {
+  const viewport = fakeViewport(drawing)
+  return { viewport, bridge: createToolBridge(viewport) }
+}
+
+async function ok(bridge, name, args = {}) {
+  const outcome = await bridge.call(name, args)
+  assert.equal(
+    outcome.ok,
+    true,
+    outcome.ok === false ? `${outcome.error} ${JSON.stringify(outcome.issues ?? [])}` : '',
+  )
+  return outcome
+}
+
+async function fail(bridge, name, args = {}) {
+  const outcome = await bridge.call(name, args)
+  assert.equal(outcome.ok, false, `${name} 本应失败却成功了`)
+  return outcome
+}
+
+const ids = (editor) => editor.entities.map((entity) => entity.id)
+const near = (actual, expected, tolerance = 1e-9) =>
+  actual.length === expected.length &&
+  actual.every((value, index) => Math.abs(value - expected[index]) <= tolerance)
+
+/* ────────────────────────────── 工具表 ────────────────────────────── */
+
+test('工具表：15 个客户端工具，全部点分小写并声明在客户端执行', () => {
+  const { bridge } = bridgeOver()
+  const tools = bridge.list()
+  assert.equal(tools.length, 15)
+  for (const tool of tools) {
+    assert.match(tool.name, /^cad\.[a-z_]+$/)
+    assert.equal(tool.execution, 'client')
+  }
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    [
+      'cad.get_state',
+      'cad.query_entities',
+      'cad.select',
+      'cad.move',
+      'cad.copy',
+      'cad.rotate',
+      'cad.scale',
+      'cad.mirror',
+      'cad.delete',
+      'cad.array_rect',
+      'cad.array_polar',
+      'cad.create_line',
+      'cad.undo',
+      'cad.redo',
+      'cad.fit_view',
+    ],
+  )
+})
+
+test('functions() 投影出模型的 function schema', () => {
+  const { bridge } = bridgeOver()
+  const functions = bridge.functions()
+  assert.equal(functions.length, 15)
+  const move = functions.find((fn) => fn.name === 'cad.move')
+  assert.ok(move)
+  assert.equal(move.parameters.type, 'object')
+  assert.deepEqual(move.parameters.required, ['dx', 'dy'])
+  assert.equal(move.parameters.properties.ids.type, 'array')
+  assert.match(move.description, /平移/)
+})
+
+test('未知工具返回可用清单，而不是抛错', async () => {
+  const { bridge } = bridgeOver()
+  const outcome = await bridge.call('cad.explode', {})
+  assert.equal(outcome.ok, false)
+  assert.match(outcome.error, /工具不存在：cad\.explode。可用：cad\.get_state/)
+})
+
+/* ────────────────────────────── 看 ────────────────────────────── */
+
+test('get_state 给出工具、选中、图层与开关', async () => {
+  const { bridge, viewport } = bridgeOver()
+  viewport.editor.setSelection([1, 3])
+  const state = (await ok(bridge, 'cad.get_state')).value
+
+  assert.equal(state.tool, 'select')
+  assert.equal(state.entities, 4)
+  assert.equal(state.selected, 2)
+  assert.deepEqual(state.selection, [1, 3])
+  assert.equal(state.snap, true)
+  assert.equal(state.ortho, false)
+  assert.equal(state.grid, true)
+  assert.deepEqual(
+    state.layers.map((layer) => [layer.name, layer.count, layer.hidden]),
+    [
+      ['0', 0, false],
+      ['轴网', 2, false],
+      ['梁', 2, false],
+    ],
+  )
+})
+
+test('query_entities 按图层/种类筛，并分页', async () => {
+  const { bridge } = bridgeOver()
+
+  const all = (await ok(bridge, 'cad.query_entities')).value
+  assert.equal(all.total, 4)
+  assert.equal(all.returned, 4)
+
+  const beams = (await ok(bridge, 'cad.query_entities', { layers: ['梁'] })).value
+  assert.deepEqual(
+    beams.entities.map((entity) => entity.id),
+    [1, 2],
+  )
+
+  const circles = (await ok(bridge, 'cad.query_entities', { kinds: ['circle'] })).value
+  assert.equal(circles.total, 1)
+
+  const page = (await ok(bridge, 'cad.query_entities', { limit: 2, offset: 3 })).value
+  assert.equal(page.total, 4)
+  assert.equal(page.returned, 1)
+})
+
+test('query_entities 的包围盒是粗筛（相交即命中）', async () => {
+  const { bridge } = bridgeOver()
+  // 竖线 [6,0]-[6,4] 与该矩形相交
+  const hit = (await ok(bridge, 'cad.query_entities', {
+    bbox: { minX: 5, minY: 1, maxX: 7, maxY: 2 },
+  })).value
+  assert.deepEqual(
+    hit.entities.map((entity) => entity.id),
+    [2],
+  )
+})
+
+test('隐藏图层的图元不出现在查询里', async () => {
+  const { bridge, viewport } = bridgeOver()
+  viewport.editor.hiddenLayers.add('梁')
+  const visible = (await ok(bridge, 'cad.query_entities')).value
+  assert.deepEqual(
+    visible.entities.map((entity) => entity.id),
+    [3, 4],
+  )
+})
+
+/* ────────────────────────────── 选 ────────────────────────────── */
+
+test('select 按 ids 选中，additive 追加，clear 清空', async () => {
+  const { bridge, viewport } = bridgeOver()
+
+  assert.equal((await ok(bridge, 'cad.select', { ids: [1, 2] })).value.selected, 2)
+  assert.deepEqual(ids(viewport.editor), [1, 2, 3, 4])
+
+  assert.equal((await ok(bridge, 'cad.select', { ids: [3], additive: true })).value.selected, 3)
+  assert.deepEqual([...viewport.editor.selection].sort((a, b) => a - b), [1, 2, 3])
+
+  assert.equal((await ok(bridge, 'cad.select', { clear: true })).value.selected, 0)
+})
+
+test('select 按图层选，all 全选', async () => {
+  const { bridge } = bridgeOver()
+  const byLayer = (await ok(bridge, 'cad.select', { layers: ['轴网'] })).value
+  assert.deepEqual(byLayer.ids, [3, 4])
+
+  const all = (await ok(bridge, 'cad.select', { all: true })).value
+  assert.equal(all.selected, 4)
+})
+
+test('select 不给定条件时拒绝，而不是默默全选', async () => {
+  const { bridge } = bridgeOver()
+  const outcome = await fail(bridge, 'cad.select', {})
+  assert.match(outcome.error, /至少一个条件/)
+})
+
+test('select 给了不存在的 id 时报错并给出范围', async () => {
+  const { bridge } = bridgeOver()
+  const outcome = await fail(bridge, 'cad.select', { ids: [99] })
+  assert.match(outcome.error, /图元不存在：99/)
+  assert.match(outcome.error, /现有 id 范围 1–4/)
+})
+
+/* ────────────────────────────── 改 ────────────────────────────── */
+
+test('move 平移点名图元，并把它们设为选中', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const value = (await ok(bridge, 'cad.move', { ids: [1], dx: 0, dy: 2 })).value
+
+  assert.equal(value.changed, true)
+  assert.equal(value.touched, 1)
+  assert.equal(value.selected, 1)
+  assert.deepEqual([...viewport.editor.selection], [1])
+  assert.ok(near(viewport.editor.entities[0].points, [0, 2, 6, 2]))
+
+  const outcome = await ok(bridge, 'cad.move', { ids: [1], dx: 0, dy: 2 })
+  assert.deepEqual(outcome.content, [{ type: 'text', text: '平移 1 个图元' }])
+})
+
+test('move 省略 ids 且没有选中时报错，指出该先做什么', async () => {
+  const { bridge } = bridgeOver()
+  const outcome = await fail(bridge, 'cad.move', { dx: 1, dy: 0 })
+  assert.match(outcome.error, /先用 cad\.select/)
+})
+
+test('copy 生成副本，副本成为新的选中集', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const value = (await ok(bridge, 'cad.copy', { ids: [1, 2], dx: 10, dy: 0 })).value
+
+  assert.equal(value.created, 2)
+  assert.equal(value.touched, 2)
+  assert.equal(value.newIds.length, 2)
+  assert.equal(viewport.editor.entities.length, 6)
+  assert.deepEqual([...viewport.editor.selection], value.newIds)
+})
+
+test('rotate 以度为单位、逆时针为正', async () => {
+  const { bridge, viewport } = bridgeOver()
+  await ok(bridge, 'cad.rotate', { ids: [1], angle: 90, cx: 0, cy: 0 })
+  assert.ok(near(viewport.editor.entities[0].points, [0, 0, 0, 6]))
+})
+
+test('scale 以基点为心缩放', async () => {
+  const { bridge, viewport } = bridgeOver()
+  await ok(bridge, 'cad.scale', { ids: [1], factor: 2, cx: 0, cy: 0 })
+  assert.ok(near(viewport.editor.entities[0].points, [0, 0, 12, 0]))
+})
+
+test('mirror 生成镜像副本并保留原对象', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const value = (await ok(bridge, 'cad.mirror', {
+    ids: [1],
+    x1: 0,
+    y1: 0,
+    x2: 0,
+    y2: 1,
+  })).value
+  assert.equal(value.created, 1)
+  assert.equal(viewport.editor.entities.length, 5)
+  assert.ok(near(viewport.editor.entities[4].points, [0, 0, -6, 0]))
+})
+
+test('delete 删除点名图元', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const value = (await ok(bridge, 'cad.delete', { ids: [3, 4] })).value
+  assert.equal(value.removed, 2)
+  assert.equal(value.changed, true)
+  assert.deepEqual(ids(viewport.editor), [1, 2])
+})
+
+test('array_rect 副本数是 rows×cols−1', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const value = (await ok(bridge, 'cad.array_rect', {
+    ids: [1],
+    rows: 2,
+    cols: 3,
+    stepX: 1,
+    stepY: 1,
+  })).value
+  assert.equal(value.created, 5)
+  assert.equal(viewport.editor.entities.length, 9)
+})
+
+test('array_polar 的 count 含原对象', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const value = (await ok(bridge, 'cad.array_polar', {
+    ids: [1],
+    cx: 0,
+    cy: 0,
+    count: 4,
+    angle: 360,
+  })).value
+  assert.equal(value.created, 3)
+  assert.equal(viewport.editor.entities.length, 7)
+})
+
+test('create_line 画线并返回新 id', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const value = (await ok(bridge, 'cad.create_line', {
+    x1: 0,
+    y1: 0,
+    x2: 1,
+    y2: 1,
+  })).value
+  assert.equal(value.created, 1)
+  assert.equal(value.newIds.length, 1)
+  assert.equal(viewport.editor.entities.length, 5)
+})
+
+/* ────────────────────────────── 历史与视图 ────────────────────────────── */
+
+test('一次调用 = 一个撤销步：undo 回退一次，redo 再前进', async () => {
+  const { bridge, viewport } = bridgeOver()
+  await ok(bridge, 'cad.move', { ids: [1], dx: 1, dy: 0 })
+  const moved = [...viewport.editor.entities[0].points]
+
+  const undone = (await ok(bridge, 'cad.undo')).value
+  assert.equal(undone.undone, true)
+  assert.ok(near(viewport.editor.entities[0].points, [0, 0, 6, 0]))
+
+  const redone = (await ok(bridge, 'cad.redo')).value
+  assert.equal(redone.redone, true)
+  assert.ok(near(viewport.editor.entities[0].points, moved))
+})
+
+test('没有可撤销的操作时如实报告', async () => {
+  const { bridge } = bridgeOver()
+  const value = (await ok(bridge, 'cad.undo')).value
+  assert.equal(value.undone, false)
+})
+
+test('fit_view 触发重绘', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const before = viewport.draws()
+  await ok(bridge, 'cad.fit_view')
+  assert.equal(viewport.draws(), before + 1)
+})
+
+/* ────────────────────────────── 校验与呈现 ────────────────────────────── */
+
+test('参数不合法时返回问题清单，且不执行', async () => {
+  const { bridge, viewport } = bridgeOver()
+  const before = viewport.editor.version
+  const outcome = await fail(bridge, 'cad.move', { ids: [1], dx: 'left', dy: 0 })
+  assert.deepEqual(outcome.issues, ['dx: 应为数值，实际是 string'])
+  assert.equal(viewport.editor.version, before)
+})
+
+test('改动类工具的结果都带一条给模型看的人话', async () => {
+  const { bridge } = bridgeOver()
+  const outcome = await ok(bridge, 'cad.delete', { ids: [1, 2] })
+  assert.equal(outcome.content.length, 1)
+  assert.equal(outcome.content[0].type, 'text')
+  assert.match(outcome.content[0].text, /删除 2 个/)
+})
+
+test('换视口时新桥不继承旧桥的工具（dispose 后登记会撞错）', () => {
+  const first = fakeViewport()
+  const bridge = createToolBridge(first)
+  bridge.dispose()
+  assert.equal(bridge.list().length, 0)
+  const second = createToolBridge(fakeViewport())
+  assert.equal(second.list().length, 15)
+})

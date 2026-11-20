@@ -321,11 +321,46 @@ editor.js    breakAt / breakBetween  →  切分图元（一条命令，一次�
 没有文件能力的宿主不登记 `open_dxf` / `save_dxf`——如实报告能力，
 而不是登记了再在调用时报错。
 
+### 客户端：改用户眼前那张图
+
+服务端那 10 个工具操作的是**无头图纸**；用户 90% 的需求是改**眼前这张**，
+所以客户端另有一张表（`client/tool-table.js`，15 个工具），走浏览器里的编辑模型：
+
+| 分组 | 工具 |
+|---|---|
+| 看 | `get_state` · `query_entities` |
+| 选 | `select`（ids / 图层 / 种类 / all / clear / additive） |
+| 改 | `move` · `copy` · `rotate` · `scale` · `mirror` · `delete` · `array_rect` · `array_polar` |
+| 画 | `create_line` |
+| 历史 | `undo` · `redo` |
+| 视图 | `fit_view` |
+
+三条与服务端不同的约定：
+
+- **一次调用 = 一个撤销步**（走 `CommandStack`），所以不做 `dryRun`，安全网是 `cad.undo`。
+- **改图前先 `get_state`**：模型看不见画布，"选中"对它没有意义；每个改动都会把点名的
+  图元设为选中，用户因此看得见模型动到哪。
+- **不需要 `drawingId`**：图纸就是用户正在看的那张；句柄是**选择集 + 图元 id**。
+
+调用入口是 `window.__draftTools`（按当前视口实例惰性重建，换工作区不会指向旧 editor）：
+
+```js
+const tools = window.__draftTools
+tools.functions()                       // 模型的 function schema（由工具表投影）
+await tools.call('cad.get_state')       // { ok: true, value, content }
+await tools.call('cad.move', { ids: [12, 15], dx: 3000, dy: 0 })
+```
+
+失败不抛错，返回 `{ ok: false, error, issues }`——参数填错是正常的领域结果，
+模型需要看到问题清单才能自我修正。
+
 ## 模块结构
 
 ```
 client/
 ├── commands.js       命令注册表（显示 + 交互模型 + 执行入口）
+├── tool-table.js     客户端工具表（15 个 cad.*，改用户眼前那张图）
+├── tool-bridge.js    工具桥：注册表 + 校验执行（复用 bio-core 的 runTool）
 ├── context-menu.js   右键菜单（条目逻辑 + DOM）
 ├── params.js         可调参数的默认值（唯一来源）
 ├── geometry.js       纯几何的汇总入口
