@@ -33,12 +33,15 @@ const sample: ToolDescriptor = defineTool({
   parameters: SAMPLE_PARAMS,
   impact: 'reversible',
   output: {
-    schema: { type: 'object', properties: { kept: { type: 'array', items: { type: 'number' } } } },
+    schema: {
+      type: 'object',
+      properties: { kept: { type: 'array', items: { type: 'number' }, required: true } },
+    },
     render: (_args, value) => [{ type: 'text', text: `保留 ${value.kept.length} 个` }],
   },
   execute(args) {
     const dryRun: boolean = args.dryRun
-    const ids: number[] | undefined = args.ids
+    const ids: readonly number[] | undefined = args.ids
     const mode: 'trim' | 'extend' | undefined = args.mode
     const layer: string | undefined = args.layer
     assert.equal(typeof dryRun, 'boolean')
@@ -97,7 +100,9 @@ test('内联参数表也能正确推导（不依赖 as const）', async () => {
       mode: { type: 'string', enum: ['a', 'b'] },
     },
     execute(args) {
-      const ids: number[] = args.ids
+      const ids: readonly number[] = args.ids
+      // 内联字面量里的 enum 在 const 类型参数下保留字面量，因此能收窄成 'a' | 'b'；
+      // 若 defineTool 的 P 丢了 const，这一行本身就会编译失败（这就是那条防回归）。
       const mode: 'a' | 'b' | undefined = args.mode
       return { count: ids.length, mode }
     },

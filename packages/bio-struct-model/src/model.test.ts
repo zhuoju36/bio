@@ -26,10 +26,19 @@ function portalFrame(): StructModel {
   }
 }
 
-function assertVector(actual, expected, message) {
+function assertVector(
+  actual: readonly number[],
+  expected: readonly number[],
+  message?: string,
+): void {
   assert.equal(actual.length, expected.length, message)
   for (let i = 0; i < expected.length; i++) {
-    assert.ok(Math.abs(actual[i] - expected[i]) < 1e-12, message ?? `第 ${i} 个分量不等`)
+    const a = actual[i]
+    const e = expected[i]
+    // noUncheckedIndexedAccess 下索引结果是 `number | undefined`；长度已断言相等，
+    // 这里只把「取到的确实是数」写成运行期前置条件，而不是用非空断言糊过去。
+    assert.ok(a !== undefined && e !== undefined, `第 ${i} 个分量越界`)
+    assert.ok(Math.abs(a - e) < 1e-12, message ?? `第 ${i} 个分量不等`)
   }
 }
 

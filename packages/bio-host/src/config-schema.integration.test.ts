@@ -4,6 +4,13 @@ import { test } from 'node:test'
 import ConfigurablePlugin, { CONFIG_SPEC } from './fixtures/configurable-plugin.ts'
 import { createHost } from './host.ts'
 
+declare module 'cordis' {
+  interface Context {
+    /** 夹具插件在运行时注册的服务槽位（插件内 `super(ctx, 'configurable')`）。 */
+    configurable?: ConfigurablePlugin
+  }
+}
+
 test('cordis 接受 bio 的零依赖 schema 作为 Component.Config', async () => {
   const host = createHost()
   await host.start()
@@ -12,7 +19,8 @@ test('cordis 接受 bio 的零依赖 schema 作为 Component.Config', async () =
   const fiber = host.use(ConfigurablePlugin, { section: '400x800' })
   await fiber
 
-  const service = host.ctx.configurable as unknown as ConfigurablePlugin
+  const service = host.ctx.configurable
+  assert.ok(service, 'ctx.configurable 应出现')
   assert.deepEqual(service.resolved, {
     section: '400x800',
     levels: 3,

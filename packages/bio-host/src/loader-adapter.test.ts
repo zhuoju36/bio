@@ -3,8 +3,18 @@ import { test } from 'node:test'
 
 import type { BioProfile, ProfileLayer } from '@zhuoju36/bio-core'
 import { defineConfig } from '@zhuoju36/bio-core'
+import type FixturePlugin from './fixtures/plugin.ts'
+import type FixturePluginB from './fixtures/plugin-b.ts'
 import { createHost } from './host.ts'
 import { createProfileRuntime, installLoader } from './loader-adapter.ts'
+
+declare module 'cordis' {
+  interface Context {
+    /** 夹具插件在运行时注册的服务槽位（`super(ctx, 'fixture')` / `'fixtureB'`）。 */
+    fixture?: FixturePlugin
+    fixtureB?: FixturePluginB
+  }
+}
 
 const HERE = import.meta.dirname
 
@@ -172,5 +182,9 @@ test('实现约定：插件可以用 defineConfig 声明配置并被 loader 校�
     fields: { level: { kind: 'number', label: '层级', default: 1, min: 0 } },
   })
   const result = schema['~standard'].validate({ level: 7 })
+  // ConfigResult 是可辨识联合：成功分支才有 value，先用成员检查收窄
+  if (!('value' in result)) {
+    assert.fail(`应校验成功，实际问题：${JSON.stringify(result.issues)}`)
+  }
   assert.deepEqual(result.value, { level: 7 })
 })
