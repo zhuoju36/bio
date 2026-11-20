@@ -1,0 +1,354 @@
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { Context } from 'cordis'
+
+import { BioService, newGuid, runTool } from '@zhuoju36/bio-sdk'
+import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@zhuoju36/bio-sdk'
+import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import type {
+  DocumentLoadCase,
+  LoadPattern,
+  MaterialDef,
+  ProjectDocument,
+  SectionDef,
+  Support,
+} from '@zhuoju36/bio-struct-analysis'
+import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+import { FRAME_DRIFT_RATIO_CHECK_ID, NormCnPlugin } from '@zhuoju36/bio-plugin-norm-cn'
+import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
+
+import StructToolsPlugin from './index.ts'
+
+/**
+ * 真机集成：**真实 femrs 内核 + 真实规范插件**，走完整条工具链
+ *
+ * ```
+ * ctx.bio.tools['struct.run']  → workbench → femrs
+ * ctx.bio.tools['struct.check'] → workbench → norm-cn（缺 multistory 指标）
+ * ```
+ *
+ * 替身测试证明"摘要与错误语义接对了"，证明不了"工具接出来的这份 IR 真能被
+ * 内核算对"。这一条只断言**工具输出与原始结果一致**，以及"全部跳过不许
+ * 冒充通过"在真实插件组合下仍然成立。
+ *
+ * wasm 产物是构建物、不入库：找不到时整条跳过（显式给了却不存在 → 直接失败）。
+ */
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ENV_MODULE = process.env['FEMRS_MODULE']
+const ENV_MODULE_PATH =
+  ENV_MODULE === undefined || ENV_MODULE === '' ? undefined : resolve(process.cwd(), ENV_MODULE)
+if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
+  throw new Error(`FEMRS_MODULE 指向的 femrs 产物不存在: ${ENV_MODULE_PATH}`)
+}
+
+/**
+ * 候选路径：环境变量优先，其次按仓库相对位置探测。
+ *
+ * 显式给了却找不到 → 直接失败（悄悄跳过会让"我明明指定了模块"变成没有测试）；
+ * 完全没给且探测不到 → 跳过。
+ */
+const CANDIDATES = [
+  ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
+  resolve(HERE, '../../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), 'femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
+]
+
+const FEMRS_PATH = CANDIDATES.find((candidate) => existsSync(candidate))
+const SKIP =
+  FEMRS_PATH === undefined
+    ? '未找到 femrs 的 WASM 产物（先在其仓库执行 wasm-pack build --target nodejs，或设 FEMRS_MODULE）'
+    : false
+
+/* ─────────────────────────── 门式刚架文档 ─────────────────────────── */
+
+/** 与 `bio-plugin-struct-workbench/src/femrs.integration.test.ts` 同一份门式刚架。 */
+const COLUMN_SECTION: SectionDef = {
+  id: 4,
+  name: '柱 400×400',
+  shape: 'rect',
+  params: { b: 0.4, h: 0.4 },
+}
+
+const BEAM_SECTION: SectionDef = {
+  id: 5,
+  name: '梁 300×600',
+  shape: 'rect',
+  params: { b: 0.3, h: 0.6 },
+}
+
+/** 带质量密度的 C30：自重工况与质量源都要求 density（kg/m³）。 */
+const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
+
+function support(id: number, member: number, end: 'i' | 'j'): Support {
+  return { id, target: { kind: 'member-end', member, end }, preset: 'fixed' }
+}
+
+/** 两根柱（1/2）+ 一根梁（3），柱脚固接；恒载梁上均布、风载柱顶结点力。 */
+function portalFrameDocument(): ProjectDocument {
+  const loadPatterns: readonly LoadPattern[] = [
+    {
+      id: 10,
+      name: '恒载',
+      kind: 'dead',
+      loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+    },
+    {
+      id: 11,
+      name: '风载',
+      kind: 'wind',
+      loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fx: 20_000 } }],
+    },
+  ]
+  const loadCases: readonly DocumentLoadCase[] = [
+    { id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
+    { id: 11, name: '风载', patterns: [{ patternId: 11, factor: 1 }] },
+  ]
+
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '门式刚架（struct-tools 真机集成）',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 12,
+    members: [
+      {
+        id: 1,
+        kind: 'column',
+        name: 'C1',
+        sectionId: 4,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [0, 0, 4],
+        ],
+      },
+      {
+        id: 2,
+        kind: 'column',
+        name: 'C2',
+        sectionId: 4,
+        materialId: 6,
+        points: [
+          [6, 0, 0],
+          [6, 0, 4],
+        ],
+      },
+      {
+        id: 3,
+        kind: 'beam',
+        name: 'B1',
+        sectionId: 5,
+        materialId: 6,
+        points: [
+          [0, 0, 4],
+          [6, 0, 4],
+        ],
+      },
+    ],
+    sections: [COLUMN_SECTION, BEAM_SECTION],
+    materials: [C30],
+    groups: [],
+    supports: [support(7, 1, 'i'), support(8, 2, 'i')],
+    patterns: loadPatterns,
+    loadCases,
+    loadCombinations: [
+      {
+        id: 9,
+        name: '基本组合',
+        kind: 'fundamental',
+        factors: [
+          { caseId: 10, factor: 1.2 },
+          { caseId: 11, factor: 1.4 },
+        ],
+      },
+    ],
+    analysisConfig: {
+      type: 'linear',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+  }
+}
+
+/* ─────────────────────────── 工具调用 ─────────────────────────── */
+
+const AGENT: ToolExecution = { callId: 'femrs-integration', caller: 'agent' }
+
+interface RunCase {
+  readonly caseName: string
+  readonly maxDisplacement?: { readonly value: number; readonly componentIndex: number; readonly unit: string }
+  readonly maxReaction?: { readonly value: number; readonly componentIndex: number; readonly unit: string }
+}
+
+interface RunOutput {
+  readonly solverId: string
+  readonly inputHash: string
+  readonly stale: boolean
+  readonly note: string
+  readonly cases: readonly RunCase[]
+}
+
+interface CheckOutput {
+  readonly verdict: 'none' | 'pass' | 'fail'
+  readonly total: number
+  readonly pass: number
+  readonly fail: number
+  readonly skipped: number
+  readonly summary: string
+  readonly checks: readonly { readonly checkId: string; readonly skipReason?: string }[]
+}
+
+interface QueryOutput {
+  readonly hasResult: boolean
+  readonly stale: boolean
+  readonly inputHash?: string
+}
+
+function outcomeValue(outcome: ToolOutcome, label: string): unknown {
+  if (!outcome.ok) assert.fail(`${label} 应成功，实际失败：${outcome.error}`)
+  return outcome.value
+}
+
+/** 独立重算"绝对值最大的分量"——与工具实现无关的第二份算法，用来对拍摘要。 */
+function expectedExtremum(
+  values: Float64Array | undefined,
+): { readonly value: number; readonly componentIndex: number } | undefined {
+  if (values === undefined || values.length === 0) return undefined
+  let maximum = -1
+  let index = -1
+  for (let position = 0; position < values.length; position++) {
+    const value = values[position]
+    if (value === undefined || !Number.isFinite(value)) continue
+    const magnitude = Math.abs(value)
+    if (magnitude > maximum) {
+      maximum = magnitude
+      index = position
+    }
+  }
+  return index < 0 ? undefined : { value: maximum, componentIndex: index }
+}
+
+/* ─────────────────────────── 真机 ─────────────────────────── */
+
+test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不冒充通过）', { skip: SKIP }, async (t) => {
+  const modulePath = FEMRS_PATH
+  if (modulePath === undefined) {
+    // 只为类型收窄：SKIP 已经保证走到这里时一定有路径。
+    t.skip('未找到 femrs 产物')
+    return
+  }
+
+  const ctx = new Context()
+  await ctx.plugin(BioService)
+  const workbench = await ctx.plugin(structWorkbenchPlugin)
+  const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: modulePath })
+  const norm = await ctx.plugin(NormCnPlugin)
+  const toolsPlugin = await ctx.plugin(StructToolsPlugin)
+
+  const requireTool = (name: string): ToolDescriptor => {
+    const tool = ctx.bio.tools.get(name)
+    assert.ok(tool !== undefined, `ctx.bio.tools 里应有 ${name}`)
+    return tool
+  }
+
+  try {
+    const document = portalFrameDocument()
+    ctx.structAnalysis.open(document)
+    assert.equal(ctx.structAnalysis.check().ok, true, '门式刚架不应有 error 级问题')
+
+    /* ── struct.run：真实内核 ── */
+    const runOutcome = await runTool(requireTool('struct.run'), {}, AGENT)
+    const runValue = outcomeValue(runOutcome, 'struct.run') as RunOutput
+    const run = ctx.structAnalysis.result()
+    assert.ok(run !== undefined, 'struct.run 之后工作台应有结果')
+
+    assert.equal(runValue.solverId, 'femrs')
+    assert.match(runValue.inputHash, /^[0-9a-f]{8}$/)
+    assert.equal(runValue.inputHash, run.inputHash)
+    assert.equal(runValue.stale, false)
+    assert.deepEqual(
+      runValue.cases.map((item) => item.caseName).sort(),
+      ['基本组合', '恒载', '风载'].sort(),
+      '未指定 caseName 时应覆盖全部工况与组合',
+    )
+
+    // 摘要必须与原始数组一致：工具不得自己造数，也不得错位读取。
+    for (const item of runValue.cases) {
+      const raw = run.result.cases[item.caseName]
+      assert.ok(raw !== undefined, `原始结果里应有工况 ${item.caseName}`)
+      const displacement = expectedExtremum(raw.displacements)
+      if (displacement === undefined) {
+        assert.equal(item.maxDisplacement, undefined)
+      } else {
+        assert.deepEqual(item.maxDisplacement, { ...displacement, unit: 'm/rad' })
+      }
+      const reaction = expectedExtremum(raw.reactions)
+      if (reaction === undefined) {
+        assert.equal(item.maxReaction, undefined)
+      } else {
+        assert.deepEqual(item.maxReaction, { ...reaction, unit: 'N/N·m' })
+      }
+      t.diagnostic(
+        `struct.run/${item.caseName}: max|u|=${item.maxDisplacement?.value ?? '（无）'} ` +
+          `max|R|=${item.maxReaction?.value ?? '（无）'}`,
+      )
+    }
+    t.diagnostic(`struct.run: inputHash=${runValue.inputHash} note=${runValue.note}`)
+
+    /* ── struct.query_result：与刚刚的结果同源 ── */
+    const query = outcomeValue(
+      await runTool(requireTool('struct.query_result'), {}, AGENT),
+      'struct.query_result',
+    ) as QueryOutput
+    assert.equal(query.hasResult, true)
+    assert.equal(query.stale, false)
+    assert.equal(query.inputHash, runValue.inputHash)
+
+    /* ── struct.check：缺 multistory 指标 → 真实规范插件给出全部跳过 ── */
+    const checkOutcome = await runTool(requireTool('struct.check'), {}, AGENT)
+    const checkValue = outcomeValue(checkOutcome, 'struct.check') as CheckOutput
+
+    assert.equal(checkValue.verdict, 'none', '全部跳过不能读成通过')
+    assert.equal(checkValue.total, 1)
+    assert.equal(checkValue.pass, 0)
+    assert.equal(checkValue.fail, 0)
+    assert.equal(checkValue.skipped, 1)
+    assert.match(checkValue.summary, /全部跳过/)
+    assert.equal(checkValue.checks[0]?.checkId, FRAME_DRIFT_RATIO_CHECK_ID)
+    assert.match(
+      checkValue.checks[0]?.skipReason ?? '',
+      /multistory/,
+      '跳过原因要指向缺哪个插件，而不是一条没有解释的"跳过"',
+    )
+    t.diagnostic(`struct.check: verdict=${checkValue.verdict} summary=${checkValue.summary}`)
+
+    /* ── 参数解析到真实工具：未知 checkId 显式失败 ── */
+    const badCheck = await runTool(requireTool('struct.check'), { checkIds: ['不存在'] }, AGENT)
+    assert.equal(badCheck.ok, false)
+    if (!badCheck.ok) {
+      assert.match(badCheck.error, /未登记的验算 id/)
+      assert.ok(
+        badCheck.error.includes(FRAME_DRIFT_RATIO_CHECK_ID),
+        `错误里应列出已登记的验算 id，实际：${badCheck.error}`,
+      )
+    }
+  } finally {
+    await toolsPlugin.dispose()
+    await norm.dispose()
+    await femrs.dispose()
+    await workbench.dispose()
+  }
+})

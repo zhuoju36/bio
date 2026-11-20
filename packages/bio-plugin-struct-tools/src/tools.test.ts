@@ -1,0 +1,898 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { newGuid, runTool, validateValue } from '@zhuoju36/bio-sdk'
+import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@zhuoju36/bio-sdk'
+import {
+  CheckRegistry,
+  CONVENTIONS,
+  FORMAT_VERSION,
+  LibraryRegistryImpl,
+  MetricRegistry,
+  StructSpecializationRegistry,
+  StructSolverRegistryImpl,
+} from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisModel,
+  CaseResult,
+  CheckResult,
+  CheckSpec,
+  MaterialDef,
+  ProjectDocument,
+  SectionDef,
+  SolveResult,
+  StructSolverService,
+} from '@zhuoju36/bio-struct-analysis'
+import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
+
+import { structTools } from './tools.ts'
+
+/**
+ * 工具层测试：**真实的编排实现 + 替身求解器**，不加载 wasm。
+ *
+ * 替身求解器只验证一件事：工具把编排层的结果**如实摘要**、把编排层的错误
+ * **原样透传**。真实内核那一遍在 `femrs.integration.test.ts`（可跳过）。
+ *
+ * 用真实 `StructWorkbench` 而不是再写一个 `StructAnalysisService` 替身：
+ * 过期判定、并发拒绝、零规格/全跳过这些语义全都住在编排层里，
+ * 替身复制一遍只会测到替身自己。
+ */
+
+/* ────────────────────────────── 夹具 ────────────────────────────── */
+
+const SECTION: SectionDef = {
+  id: 2,
+  name: '梁 300×600',
+  shape: 'rect',
+  params: { b: 0.3, h: 0.6 },
+}
+
+const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
+
+/** 单跨梁 + 两个工况 + 一个跨工况组合（用于验证 `caseName` 与组合跳过）。 */
+function beamDocument(): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '悬臂梁（工具表测试）',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 11,
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        name: 'B1',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+      },
+    ],
+    sections: [SECTION],
+    materials: [MATERIAL],
+    groups: [],
+    supports: [],
+    patterns: [
+      {
+        id: 6,
+        name: '恒载',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+      },
+      {
+        id: 8,
+        name: '风载',
+        kind: 'wind',
+        loads: [{ kind: 'nodal', member: 1, end: 'i', components: { fx: 20_000 } }],
+      },
+    ],
+    loadCases: [
+      { id: 7, name: '恒载', patterns: [{ patternId: 6, factor: 1 }] },
+      { id: 9, name: '风载', patterns: [{ patternId: 8, factor: 1 }] },
+    ],
+    loadCombinations: [
+      {
+        id: 10,
+        name: '基本组合',
+        kind: 'fundamental',
+        factors: [
+          { caseId: 7, factor: 1.2 },
+          { caseId: 9, factor: 1.4 },
+        ],
+      },
+    ],
+    analysisConfig: {
+      type: 'linear',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+  }
+}
+
+/** 替身结果的工况（下标布局只用于断言摘要，不参与工程判断）。 */
+const DEAD_CASE: CaseResult = {
+  displacements: new Float64Array([0, 0, -0.001, 0, 0, 0]),
+  reactions: new Float64Array([0, 0, 90_000, 0, 0, 0]),
+}
+
+const WIND_CASE: CaseResult = {
+  displacements: new Float64Array([0.002, 0, 0, 0, 0, 0]),
+  reactions: new Float64Array([-20_000, 0, 0, 0, 0, 0]),
+}
+
+const DEFAULT_CASES: Readonly<Record<string, CaseResult>> = {
+  恒载: DEAD_CASE,
+  风载: WIND_CASE,
+}
+
+/** 可控制的替身求解器：`gate` 非空时 `solve` 挂起，用来制造"并发计算中"。 */
+class FakeSolver implements StructSolverService {
+  readonly solverId = 'fake'
+  readonly solverVersion = '0.0.0-test'
+  readonly supportedTypes = ['frame3d']
+  calls = 0
+  gate: Promise<void> | undefined = undefined
+  result: SolveResult = makeResult()
+
+  async solve(_model: AnalysisModel): Promise<SolveResult> {
+    this.calls += 1
+    if (this.gate !== undefined) await this.gate
+    return this.result
+  }
+}
+
+function makeResult(cases: Readonly<Record<string, CaseResult>> = DEFAULT_CASES): SolveResult {
+  return {
+    cases,
+    provenance: {
+      solverId: 'fake',
+      solverVersion: '0.0.0-test',
+      inputHash: 'fake',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+}
+
+interface Harness {
+  readonly analysis: StructWorkbench
+  readonly checks: CheckRegistry
+  readonly solver: FakeSolver
+  readonly tools: readonly ToolDescriptor[]
+}
+
+/**
+ * 建一套真实编排 + 替身求解器。
+ *
+ * 四张注册表都给真实的空实现：工具层不直接碰它们，但编排服务的依赖缺一件
+ * 就会在装配期报错——那正是我们要保证的"工具表接在真实服务上"。
+ */
+function createHarness(): Harness {
+  const solvers = new StructSolverRegistryImpl()
+  const solver = new FakeSolver()
+  solvers.register(solver)
+  const checks = new CheckRegistry()
+
+  const analysis = new StructWorkbench({
+    solvers,
+    specializations: new StructSpecializationRegistry(),
+    metrics: new MetricRegistry(),
+    checks,
+    libraries: new LibraryRegistryImpl(),
+    emitDocumentChanged: () => {},
+    emitResultChanged: () => {},
+  })
+
+  return { analysis, checks, solver, tools: structTools({ analysis }) }
+}
+
+/* ────────────────────────────── 工具调用 ────────────────────────────── */
+
+const AGENT: ToolExecution = { callId: 'test-call', caller: 'agent' }
+
+function toolNamed(tools: readonly ToolDescriptor[], name: string): ToolDescriptor {
+  const found = tools.find((tool) => tool.name === name)
+  assert.ok(found !== undefined, `工具表里没有 ${name}`)
+  return found
+}
+
+async function call(
+  tools: readonly ToolDescriptor[],
+  name: string,
+  args: unknown,
+  execution: ToolExecution = AGENT,
+): Promise<ToolOutcome> {
+  return runTool(toolNamed(tools, name), args, execution)
+}
+
+/** 取出成功值；失败时把可读原因带进断言消息。 */
+function okValue(outcome: ToolOutcome, label: string): unknown {
+  if (!outcome.ok) assert.fail(`${label} 应成功，实际失败：${outcome.error}`)
+  return outcome.value
+}
+
+/**
+ * 测试侧的字段视图。
+ *
+ * 断言说明：`runTool` 已经用工具的 `output.schema` 校验过 `value`，
+ * 下面这些接口只是让测试能按名字读字段，不是绕过输出校验的另一份真相。
+ */
+interface Extremum {
+  readonly value: number
+  readonly componentIndex: number
+  readonly unit: string
+}
+
+interface RunCase {
+  readonly caseName: string
+  readonly maxDisplacement?: Extremum
+  readonly maxReaction?: Extremum
+  readonly note?: string
+}
+
+interface RunOutput {
+  readonly solverId: string
+  readonly inputHash: string
+  readonly derivedFingerprint: string
+  readonly elapsedMs: number
+  readonly ranAt: string
+  readonly stale: boolean
+  readonly note: string
+  readonly caseName?: string
+  readonly skippedCombinations?: readonly { readonly name: string; readonly reason: string }[]
+  readonly cases: readonly RunCase[]
+}
+
+interface CheckItem {
+  readonly checkId: string
+  readonly criterion: string
+  readonly verdict: 'pass' | 'fail' | 'skipped'
+  readonly skipReason?: string
+  readonly demand?: number
+  readonly capacity?: number
+  readonly unit?: string
+  readonly caseName?: string
+}
+
+interface CheckOutput {
+  readonly verdict: 'none' | 'pass' | 'fail'
+  readonly total: number
+  readonly pass: number
+  readonly fail: number
+  readonly skipped: number
+  readonly summary: string
+  readonly checks: readonly CheckItem[]
+}
+
+interface QueryOutput {
+  readonly hasResult: boolean
+  readonly stale: boolean
+  readonly note: string
+  readonly inputHash?: string
+  readonly elapsedMs?: number
+  readonly solverId?: string
+  readonly ranAt?: string
+  readonly caseName?: string
+}
+
+function asRun(value: unknown): RunOutput {
+  return value as RunOutput
+}
+
+function asCheck(value: unknown): CheckOutput {
+  return value as CheckOutput
+}
+
+function asQuery(value: unknown): QueryOutput {
+  return value as QueryOutput
+}
+
+/* ────────────────────────────── 验算规格 ────────────────────────────── */
+
+const CODE_VERSION = 'test-v1'
+
+function baseResult(id: string): CheckResult {
+  return {
+    checkId: id,
+    verdict: 'skipped',
+    criterion: `判据 ${id}`,
+    inputs: {},
+    codeVersion: CODE_VERSION,
+    unit: 'rad',
+  }
+}
+
+/** 一条恒通过的验算规格。 */
+function passSpec(id: string, demand: number, capacity: number, caseName?: string): CheckSpec {
+  return {
+    id,
+    label: `通过 ${id}`,
+    code: 'TEST',
+    codeVersion: CODE_VERSION,
+    requiresMetrics: [],
+    evaluate: () => [
+      {
+        ...baseResult(id),
+        verdict: 'pass',
+        demand,
+        capacity,
+        ...(caseName === undefined ? {} : { caseName }),
+      },
+    ],
+  }
+}
+
+/** 一条恒不通过的验算规格。 */
+function failSpec(id: string, demand: number, capacity: number, caseName?: string): CheckSpec {
+  return {
+    id,
+    label: `不通过 ${id}`,
+    code: 'TEST',
+    codeVersion: CODE_VERSION,
+    requiresMetrics: [],
+    evaluate: () => [
+      {
+        ...baseResult(id),
+        verdict: 'fail',
+        demand,
+        capacity,
+        ...(caseName === undefined ? {} : { caseName }),
+      },
+    ],
+  }
+}
+
+/** 一条恒跳过的验算规格（缺指标场景的替身）。 */
+function skippedSpec(id: string, reason: string): CheckSpec {
+  return {
+    id,
+    label: `跳过 ${id}`,
+    code: 'TEST',
+    codeVersion: CODE_VERSION,
+    requiresMetrics: ['missing.metric'],
+    evaluate: () => [{ ...baseResult(id), verdict: 'skipped', skipReason: reason }],
+  }
+}
+
+/* ────────────────────────────── 工具表 ────────────────────────────── */
+
+test('工具表：按 id 提供三个服务端只读工具', () => {
+  const { tools } = createHarness()
+
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    ['struct.run', 'struct.check', 'struct.query_result'],
+    '顺序是稳定的：工具定义一变动，模型侧 KV 缓存从第一个变化处失效（ADR-0016 §七）',
+  )
+  for (const tool of tools) {
+    assert.equal(tool.execution, 'server')
+    assert.equal(tool.impact, 'read', `${tool.name} 不改文档，不应触发确认闸门`)
+    assert.ok(tool.output !== undefined, `${tool.name} 应有输出声明`)
+    assert.equal(typeof tool.description, 'string')
+    assert.ok(tool.description.length > 0)
+  }
+  assert.deepEqual(toolNamed(tools, 'struct.query_result').parameters, {}, '查状态不需要参数')
+})
+
+test('工具表：三个工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+
+  // caller=agent 且没有 confirmed：若 impact 是 irreversible，runTool 会在闸门处拒绝。
+  const outcome = await call(harness.tools, 'struct.run', {}, { callId: 'c1', caller: 'agent' })
+  assert.equal(outcome.ok, true)
+})
+
+/* ────────────────────────── struct.run：成功路径 ────────────────────────── */
+
+test('struct.run：返回 inputHash 与各工况极值摘要，不吐原始数组', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+
+  const value = asRun(okValue(await call(harness.tools, 'struct.run', {}), 'struct.run'))
+  const run = harness.analysis.result()
+  assert.ok(run !== undefined, '跑完之后工作台应有结果')
+
+  assert.equal(value.solverId, 'fake')
+  assert.equal(value.inputHash, run.inputHash, '摘要必须绑定本次结果，不能自己另算一个哈希')
+  assert.equal(value.derivedFingerprint, run.derivedFingerprint)
+  assert.equal(value.stale, false)
+  assert.ok(Number.isFinite(value.elapsedMs) && value.elapsedMs >= 0)
+  assert.ok(Number.isFinite(Date.parse(value.ranAt)), `ranAt 应是可解析的 ISO 时刻：${value.ranAt}`)
+  assert.match(value.note, /已求解 2 个工况/)
+  assert.match(value.note, new RegExp(`inputHash ${run.inputHash}`))
+
+  assert.deepEqual(
+    value.cases.map((item) => item.caseName),
+    ['恒载', '风载'],
+    '工况顺序应原样保留求解结果的键序',
+  )
+
+  const dead = value.cases[0]
+  assert.ok(dead !== undefined)
+  assert.deepEqual(dead.maxDisplacement, { value: 0.001, componentIndex: 2, unit: 'm/rad' })
+  assert.deepEqual(dead.maxReaction, { value: 90_000, componentIndex: 2, unit: 'N/N·m' })
+  assert.equal(dead.note, undefined, '两项都给出了极值时不该有 note')
+
+  const wind = value.cases[1]
+  assert.ok(wind !== undefined)
+  assert.deepEqual(wind.maxDisplacement, { value: 0.002, componentIndex: 0, unit: 'm/rad' })
+  assert.deepEqual(wind.maxReaction, { value: 20_000, componentIndex: 0, unit: 'N/N·m' })
+
+  // 摘要是摘要：原始数组一个都不许出现在输出里（否则模型上下文会被撑爆）。
+  assert.equal('displacements' in dead, false)
+  assert.equal('reactions' in dead, false)
+  assert.equal('result' in value, false)
+})
+
+test('struct.run：事故性的缺数组/非有限值给出 note，而不是抛出或假装为 0', async () => {
+  const harness = createHarness()
+  harness.solver.result = makeResult({
+    异常: {
+      displacements: new Float64Array([0, Number.NaN, 0.001, 0, 0, 0]),
+      // 没有 reactions：求解器没返回反力
+    },
+    空数组: { displacements: new Float64Array([]), reactions: new Float64Array([]) },
+  })
+  harness.analysis.open(beamDocument())
+
+  const value = asRun(okValue(await call(harness.tools, 'struct.run', {}), 'struct.run'))
+
+  const abnormal = value.cases.find((item) => item.caseName === '异常')
+  assert.ok(abnormal !== undefined)
+  assert.equal(abnormal.maxDisplacement, undefined, '含 NaN 的数组不给最大值')
+  assert.match(abnormal.note ?? '', /非有限值/)
+  assert.match(abnormal.note ?? '', /没有反力结果/)
+
+  const empty = value.cases.find((item) => item.caseName === '空数组')
+  assert.ok(empty !== undefined)
+  assert.match(empty.note ?? '', /数组为空/)
+})
+
+/* ────────────────────────── struct.run：错误语义 ────────────────────────── */
+
+test('struct.run：未打开文档时返回可操作错误（指向 open）', async () => {
+  const harness = createHarness()
+  const outcome = await call(harness.tools, 'struct.run', {})
+
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /还没有打开文档/)
+  assert.match(outcome.error, /open\(document\)/)
+})
+
+test('struct.run：并发计算时原样透传工作台的拒绝消息', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+
+  const gate = deferred()
+  harness.solver.gate = gate.promise
+
+  // 第一次调用挂起的求解上；第二次必须被编排层拒绝，而不是排队或返回同一 Promise。
+  const first = call(harness.tools, 'struct.run', {})
+  await Promise.resolve()
+  const second = await call(harness.tools, 'struct.run', {})
+
+  assert.equal(second.ok, false)
+  if (second.ok) return
+  // 原文（含"同一时刻只跑一次求解"）必须保留：工具层不改写成"内部错误"。
+  assert.match(second.error, /已有一次计算在进行/)
+  assert.match(second.error, /同一时刻只跑一次求解/)
+  assert.match(second.error, /需要同时算两份模型/)
+
+  gate.resolve()
+  assert.equal((await first).ok, true, '第一次调用应正常完成')
+})
+
+test('struct.run：caseName 不存在时透传可操作错误并列出可用工况', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+
+  const outcome = await call(harness.tools, 'struct.run', { caseName: '雪载' })
+
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /工况 "雪载" 不存在/)
+  assert.match(outcome.error, /恒载/, '错误里要列出可用工况，模型才改得对')
+  assert.match(outcome.error, /风载/)
+  assert.equal(harness.solver.calls, 0, '校验失败不应真的开始求解')
+})
+
+test('struct.run：solverId 未登记时透传求解器注册表的错误', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+
+  const outcome = await call(harness.tools, 'struct.run', { solverId: '不存在' })
+
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /无法选定求解器/)
+  assert.match(outcome.error, /未登记的求解器/)
+  assert.match(outcome.error, /fake/, '列出可用求解器，调用方才改得对')
+})
+
+test('struct.run：只解一个工况时原样记录 caseName，被跳过的组合如实带出', async () => {
+  const harness = createHarness()
+  // 真实求解器在单工况时只返回那一个工况；替身也按这个行为来，避免测到替身的惰性。
+  harness.solver.result = makeResult({ 恒载: DEAD_CASE })
+  harness.analysis.open(beamDocument())
+
+  const value = asRun(okValue(await call(harness.tools, 'struct.run', { caseName: '恒载' }), 'struct.run'))
+
+  assert.equal(value.caseName, '恒载')
+  assert.deepEqual(
+    value.cases.map((item) => item.caseName),
+    ['恒载'],
+  )
+  // 基本组合引用了未解的"风载"：编排层会滤掉它，工具必须原样带出（不静默丢弃）。
+  assert.deepEqual(value.skippedCombinations, [
+    { name: '基本组合', reason: '引用了未求解的工况：风载' },
+  ])
+  assert.match(value.note, /只解了工况「恒载」/)
+  assert.match(value.note, /已跳过 1 个荷载组合/)
+})
+
+/* ────────────────────────── struct.check ────────────────────────── */
+
+test('struct.check：零规格时 verdict=none，并明确写"未配置规范验算"', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+
+  const value = asCheck(okValue(await call(harness.tools, 'struct.check', {}), 'struct.check'))
+
+  assert.equal(value.verdict, 'none', '零规格不是通过')
+  assert.equal(value.total, 0)
+  assert.equal(value.pass, 0)
+  assert.equal(value.fail, 0)
+  assert.equal(value.skipped, 0)
+  assert.deepEqual(value.checks, [])
+  assert.match(value.summary, /未配置规范验算/, '必须说清"没配置"，而不是让模型读成通过')
+  assert.match(value.summary, /不能得出"通过"结论/)
+})
+
+test('struct.check：全部跳过时 verdict=none，并列出原因', async () => {
+  const harness = createHarness()
+  harness.checks.register(skippedSpec('check.only', '缺少指标 storey.drift-ratio，请装配多高层特化插件'))
+  harness.analysis.open(beamDocument())
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+
+  const value = asCheck(okValue(await call(harness.tools, 'struct.check', {}), 'struct.check'))
+
+  assert.equal(value.verdict, 'none', '全部跳过不是通过')
+  assert.equal(value.total, 1)
+  assert.equal(value.skipped, 1)
+  assert.match(value.summary, /全部跳过/)
+  assert.match(value.summary, /缺少指标 storey\.drift-ratio/)
+  assert.equal(value.checks[0]?.skipReason, '缺少指标 storey.drift-ratio，请装配多高层特化插件')
+})
+
+test('struct.check：三态计数与逐条字段（checkId/criterion/verdict/demand/capacity/unit/caseName）', async () => {
+  const harness = createHarness()
+  harness.checks.register(passSpec('check.pass', 0.001, 1 / 550, '恒载'))
+  harness.checks.register(failSpec('check.fail', 0.003, 1 / 550, '风载'))
+  harness.checks.register(skippedSpec('check.skip', '缺少指标'))
+  harness.analysis.open(beamDocument())
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+
+  const value = asCheck(okValue(await call(harness.tools, 'struct.check', {}), 'struct.check'))
+
+  assert.equal(value.verdict, 'fail')
+  assert.equal(value.total, 3)
+  assert.equal(value.pass, 1)
+  assert.equal(value.fail, 1)
+  assert.equal(value.skipped, 1)
+  assert.deepEqual(
+    value.checks.map((item) => item.checkId),
+    ['check.pass', 'check.fail', 'check.skip'],
+    '顺序必须按规格注册顺序（计算书章节顺序）',
+  )
+
+  const passing = value.checks[0]
+  assert.ok(passing !== undefined)
+  assert.equal(passing.criterion, '判据 check.pass')
+  assert.equal(passing.verdict, 'pass')
+  assert.equal(passing.demand, 0.001)
+  assert.equal(passing.capacity, 1 / 550)
+  assert.equal(passing.unit, 'rad')
+  assert.equal(passing.caseName, '恒载')
+  assert.equal(passing.skipReason, undefined)
+
+  const failing = value.checks[1]
+  assert.ok(failing !== undefined)
+  assert.equal(failing.verdict, 'fail')
+  assert.equal(failing.demand, 0.003)
+
+  assert.match(value.summary, /3 项判据：1 通过、1 不通过、1 跳过/)
+  assert.match(value.summary, /不通过：check\.fail/)
+})
+
+test('struct.check：有通过项也有跳过项时 verdict=pass，但跳过数必须显示', async () => {
+  const harness = createHarness()
+  harness.checks.register(passSpec('check.pass', 0.001, 1 / 550))
+  harness.checks.register(skippedSpec('check.skip', '缺少指标'))
+  harness.analysis.open(beamDocument())
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+
+  const value = asCheck(okValue(await call(harness.tools, 'struct.check', {}), 'struct.check'))
+
+  assert.equal(value.verdict, 'pass')
+  assert.equal(value.skipped, 1)
+  assert.match(value.summary, /1 项跳过/)
+  assert.match(value.summary, /跳过不等于通过/)
+})
+
+test('struct.check：结果已过期时显式失败，要求重新 struct.run', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+
+  // 改材料 E：派生出的 IR 变了，inputHash 不再匹配，旧结果必须失效（ADR-0017 §一）。
+  harness.analysis.edit((store) => {
+    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: 3.1e10 })
+  })
+
+  const outcome = await call(harness.tools, 'struct.check', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /结果已过期/)
+  assert.match(outcome.error, /struct\.run/)
+})
+
+test('struct.check：从未求解时给出"先 struct.run"的可操作错误', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+
+  const outcome = await call(harness.tools, 'struct.check', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /还没有成功求解过/)
+  assert.match(outcome.error, /struct\.run/)
+})
+
+test('struct.check：未打开文档时透传可操作的打开提示', async () => {
+  const harness = createHarness()
+
+  const outcome = await call(harness.tools, 'struct.check', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /还没有打开文档/)
+  assert.match(outcome.error, /open\(document\)/)
+})
+
+test('struct.check：checkIds 只跑指定条目，且不改变规格顺序', async () => {
+  const harness = createHarness()
+  harness.checks.register(passSpec('check.first', 0.001, 1 / 550))
+  harness.checks.register(failSpec('check.second', 0.003, 1 / 550))
+  harness.analysis.open(beamDocument())
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+
+  const value = asCheck(
+    okValue(await call(harness.tools, 'struct.check', { checkIds: ['check.second'] }), 'struct.check'),
+  )
+
+  assert.equal(value.total, 1)
+  assert.equal(value.checks[0]?.checkId, 'check.second')
+  assert.equal(value.verdict, 'fail')
+})
+
+test('struct.check：未知 checkIds 显式失败并列出可用 id', async () => {
+  const harness = createHarness()
+  harness.checks.register(passSpec('check.known', 0.001, 1 / 550))
+  harness.analysis.open(beamDocument())
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+
+  const outcome = await call(harness.tools, 'struct.check', { checkIds: ['check.missing'] })
+
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /未登记的验算 id/)
+  assert.match(outcome.error, /check\.known/)
+})
+
+test('struct.check：空 checkIds 表示显式一条都不跑，verdict=none 且不冒充通过', async () => {
+  const harness = createHarness()
+  harness.checks.register(passSpec('check.known', 0.001, 1 / 550))
+  harness.analysis.open(beamDocument())
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+
+  const value = asCheck(okValue(await call(harness.tools, 'struct.check', { checkIds: [] }), 'struct.check'))
+
+  assert.equal(value.verdict, 'none')
+  assert.equal(value.total, 0)
+  assert.deepEqual(value.checks, [])
+  assert.match(value.summary, /没有执行任何验算/)
+  assert.match(value.summary, /不等于"通过"/)
+})
+
+/* ────────────────────────── struct.query_result ────────────────────────── */
+
+test('struct.query_result：没有结果时如实说"还没有"，不抛错', async () => {
+  const harness = createHarness()
+
+  const value = asQuery(
+    okValue(await call(harness.tools, 'struct.query_result', {}), 'struct.query_result'),
+  )
+
+  assert.equal(value.hasResult, false)
+  assert.equal(value.stale, false)
+  assert.match(value.note, /还没有可用结果/)
+  assert.match(value.note, /struct\.run/)
+  assert.equal(value.inputHash, undefined)
+})
+
+test('struct.query_result：有结果时给出 inputHash/elapsedMs/solverId', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+  const run = harness.analysis.result()
+  assert.ok(run !== undefined)
+
+  const value = asQuery(
+    okValue(await call(harness.tools, 'struct.query_result', {}), 'struct.query_result'),
+  )
+
+  assert.equal(value.hasResult, true)
+  assert.equal(value.stale, false)
+  assert.equal(value.inputHash, run.inputHash)
+  assert.equal(value.elapsedMs, run.elapsedMs)
+  assert.equal(value.solverId, run.solverId)
+  assert.equal(value.ranAt, run.ranAt)
+  assert.match(value.note, /有可用结果/)
+})
+
+test('struct.query_result：结果过期时 stale=true，且不给旧数值', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+  assert.equal((await call(harness.tools, 'struct.run', {})).ok, true)
+  harness.analysis.edit((store) => {
+    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: 3.1e10 })
+  })
+
+  const value = asQuery(
+    okValue(await call(harness.tools, 'struct.query_result', {}), 'struct.query_result'),
+  )
+
+  assert.equal(value.stale, true)
+  assert.equal(value.hasResult, false)
+  assert.equal('inputHash' in value, false, '过期时不得给出旧结果的哈希/耗时/求解器')
+  assert.equal('elapsedMs' in value, false)
+  assert.equal('solverId' in value, false)
+  assert.match(value.note, /已过期/)
+  assert.match(value.note, /struct\.run/)
+})
+
+/* ────────────────────────── 输出 schema ────────────────────────── */
+
+test('输出 schema：真实输出通过校验，删掉任何必填字段都会被判为不符合声明', async () => {
+  const harness = createHarness()
+  harness.checks.register(passSpec('check.pass', 0.001, 1 / 550, '恒载'))
+  harness.analysis.open(beamDocument())
+  const runOutcome = await call(harness.tools, 'struct.run', {})
+  const checkOutcome = await call(harness.tools, 'struct.check', {})
+  const queryOutcome = await call(harness.tools, 'struct.query_result', {})
+  assert.equal(runOutcome.ok, true)
+  assert.equal(checkOutcome.ok, true)
+  assert.equal(queryOutcome.ok, true)
+  if (!runOutcome.ok || !checkOutcome.ok || !queryOutcome.ok) return
+
+  const cases: readonly [string, unknown, readonly string[]][] = [
+    [
+      'struct.run',
+      runOutcome.value,
+      ['solverId', 'inputHash', 'derivedFingerprint', 'elapsedMs', 'ranAt', 'stale', 'note', 'cases'],
+    ],
+    [
+      'struct.check',
+      checkOutcome.value,
+      ['verdict', 'total', 'pass', 'fail', 'skipped', 'summary', 'checks'],
+    ],
+    ['struct.query_result', queryOutcome.value, ['hasResult', 'stale', 'note']],
+  ]
+
+  for (const [name, value, requiredKeys] of cases) {
+    const schema = toolNamed(harness.tools, name).output?.schema
+    assert.ok(schema !== undefined, `${name} 应有输出 schema`)
+    assert.deepEqual(validateValue(schema, value), { ok: true }, `${name} 的真实输出应通过自身 schema`)
+
+    for (const key of requiredKeys) {
+      // 断言说明：`value` 已过 schema 校验，是普通对象；展开只为构造"缺这个字段"的反例。
+      const broken = { ...(value as Record<string, unknown>) }
+      delete broken[key]
+      const checked = validateValue(schema, broken)
+      assert.equal(
+        checked.ok,
+        false,
+        `${name}.${key} 必须声明 required，否则缺字段也会被当成合法输出（本仓踩过这个坑）`,
+      )
+    }
+  }
+
+  // 嵌套必填同样要查：工况缺 caseName、判据缺 verdict 都必须被拒。
+  const runSchema = toolNamed(harness.tools, 'struct.run').output?.schema
+  assert.ok(runSchema !== undefined)
+  const missingCaseName = {
+    ...(runOutcome.value as Record<string, unknown>),
+    cases: [{ maxDisplacement: { value: 1, componentIndex: 0, unit: 'm/rad' } }],
+  }
+  assert.equal(validateValue(runSchema, missingCaseName).ok, false)
+
+  const checkSchema = toolNamed(harness.tools, 'struct.check').output?.schema
+  assert.ok(checkSchema !== undefined)
+  const missingCheckId = {
+    ...(checkOutcome.value as Record<string, unknown>),
+    checks: [{ criterion: '判据', verdict: 'pass' }],
+  }
+  assert.equal(validateValue(checkSchema, missingCheckId).ok, false)
+})
+
+test('输出 schema：缺 required 的反例确实被拒绝（参数.verdict: 必填）', () => {
+  const { tools } = createHarness()
+  const schema = toolNamed(tools, 'struct.check').output?.schema
+  assert.ok(schema !== undefined)
+
+  const counterexample = {
+    total: 0,
+    pass: 0,
+    fail: 0,
+    skipped: 0,
+    summary: '未配置规范验算',
+    checks: [],
+    // 故意缺 verdict：若 schema 忘了 required，这里会被判合法。
+  }
+
+  const checked = validateValue(schema, counterexample)
+  assert.equal(checked.ok, false)
+  if (checked.ok) return
+  assert.ok(
+    checked.issues.includes('参数.verdict: 必填'),
+    `实际问题清单：${checked.issues.join('；')}`,
+  )
+})
+
+/* ────────────────────────── 参数校验 ────────────────────────── */
+
+test('参数校验：类型不对时返回问题清单，而不是抛异常或带错执行', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+
+  const badCaseName = await call(harness.tools, 'struct.run', { caseName: 42 })
+  assert.equal(badCaseName.ok, false)
+  if (!badCaseName.ok) {
+    assert.match(badCaseName.error, /参数不合法/)
+    assert.ok(badCaseName.issues?.some((issue) => issue.includes('caseName')))
+  }
+
+  const badCheckIds = await call(harness.tools, 'struct.check', { checkIds: 'check.one' })
+  assert.equal(badCheckIds.ok, false)
+  if (!badCheckIds.ok) {
+    assert.ok(badCheckIds.issues?.some((issue) => issue.includes('checkIds')))
+  }
+
+  assert.equal(harness.solver.calls, 0, '参数不合法时不能真的开始求解')
+})
+
+/* ────────────────────────── 工具 ────────────────────────── */
+
+interface Deferred {
+  readonly promise: Promise<void>
+  readonly resolve: () => void
+}
+
+/** 手控 Promise，用来把一次求解卡在"进行中"。 */
+function deferred(): Deferred {
+  let resolve: () => void = () => {}
+  const promise = new Promise<void>((settle) => {
+    resolve = settle
+  })
+  return { promise, resolve }
+}
