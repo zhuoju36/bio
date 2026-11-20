@@ -25,10 +25,10 @@
 
 | ID | 任务 | 覆盖 ADR | 分支 | 状态 |
 |---|---|---|---|---|
-| T1 | 文档层契约：`ProjectDocument`/`Group`/特化注册表/指标注册表/文档校验器 | 0017 §二§三§五§六§七§八§九 | `feat/struct-contract` | 🔍 复审中（18 项修订已完成） |
+| T1 | 文档层契约：`ProjectDocument`/`Group`/特化注册表/指标注册表/文档校验器 | 0017 §二§三§五§六§七§八§九 | `feat/struct-contract` | ✅ 已合并（`2628b21`，两轮审计 + CTO 定向复核） |
 | T2 | IR 线荷载 + 端部释放 + hash 规范化 | 0017 §一（inputHash 绑定） | `feat/struct-ir-loads` | ✅ 已合并（`3c484a5`） |
-| T3 | **测试类型检查修复**（`tsconfig.test.json` 的 `exclude` 继承缺陷 + 清理历史类型错误） | 质量门（非 ADR） | `fix/test-typecheck` | ⏳ 合并后立刻 |
-| T4 | 存储层：`StructModelStore` ↔ `ProjectDocument` 往返、截面/材料引用、分组 CRUD、`nextId` 持久化 | 0017 §一§六 | `feat/struct-store` | ⏳ |
+| T3 | **测试类型检查修复**（`exclude` 继承缺陷 + 清理类型错误 + `defineTool` 的 `const P`） | 质量门（非 ADR） | `fix/test-typecheck` | ✅ 已合并（`c418ae3`）；**余两个包**待下一轮 |
+| T4 | 存储层：`StructModelStore` ↔ `ProjectDocument` 往返、截面/材料引用、分组 CRUD、`nextId` 持久化 | 0017 §一§六 | `feat/struct-store` | 🔨 开工 |
 | T5 | 求解器注册表（纯契约，`pick` 显式失败） | 0017 §十 | `feat/struct-solvers` | ✅ 已合并（`200e1a7`）· femrs 服务化留给 T6 |
 | T6 | 编排 workbench：`ctx.structAnalysis`（检查→派生→选求解器→求解→缓存→事件），**不含 UI** | 0017 §十 | `feat/struct-analysis` | ⛔ 等 T4/T5 接口 |
 | T7 | 多高层特化：`bio-struct-multistory`（楼层分组 + 提取规则 + 导荷 + 层指标） | 0017 §四 | `feat/struct-multistory` | ⛔ 等 T4 |
@@ -93,7 +93,10 @@ CTO 定接口 → 派开发（worktree + 分支 + 文件所有权）
 | 无浏览器（`browser_navigate` 报 No Chrome） | UI 只能做到"模块可加载 + 纯逻辑有测试" | T10 的验收含"人工在浏览器里过一遍清单" |
 | femrs 只导出位移/反力/质量，**没有单元端力** | 结构分析的核心产出（内力）缺失，T9 的验算没有输入 | 需要 femrs 补 `elementForces`，排在 T6 之后单开 |
 | femrs 的 `hinge` 只释放 ry+rz；同结点部分释放会报错 | 真实铰接节点需要拆结点 + node-tie，IR 没有 | 显式失败（已实现），等 IR 扩展 |
-| `bio-host/tsconfig.json` 缺 `bio-settings` 引用 | 冷构建首跑报 TS2307 | 随 T3 一起修（一行） |
+| `bio-host/tsconfig.json` 缺 `bio-settings` 引用 | 冷构建首跑报 TS2307 | ✅ T3 已修 |
+| **`bio-struct-analysis` 与 `bio-struct-solver-femrs` 的测试仍未进类型检查** | T3 只覆盖了 10 个包 | 下一轮补（两包的 `tsconfig.test.json` 加 `exclude: []`） |
+| **`bio-plugin-struct` 零测试**（179 行，`test` 脚本空跑） | 该包在 T7 会被改写成 `bio-struct-multistory` | T7 补测试 |
+| `derive.ts` 的坐标量化与契约包的 `nodeKey` 是两份实现 | 边界上可能不一致 | T4 把 derive 切到 `nodeKey`，并补 `DEFAULT_RULES.nodeTolerance === NODE_SNAP_TOLERANCE` 断言 |
 
 ---
 
