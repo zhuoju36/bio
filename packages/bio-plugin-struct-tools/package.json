@@ -1,0 +1,34 @@
+{
+  "name": "@zhuoju36/bio-plugin-struct-tools",
+  "version": "0.1.0",
+  "private": true,
+  "description": "结构编排的工具表（ADR-0016）：把 ctx.structAnalysis 暴露成模型/脚本可调用的只读工具",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@zhuoju36/bio-sdk": "workspace:*",
+    "@zhuoju36/bio-struct-analysis": "workspace:*"
+  },
+  "devDependencies": {
+    "@zhuoju36/bio-plugin-norm-cn": "workspace:*",
+    "@zhuoju36/bio-plugin-struct-workbench": "workspace:*",
+    "@zhuoju36/bio-struct-solver-femrs": "workspace:*"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

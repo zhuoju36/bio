@@ -54,6 +54,9 @@
     },
     {
       "path": "packages/bio-plugin-library-cn"
+    },
+    {
+      "path": "packages/bio-plugin-struct-tools"
     }
   ]
 }
