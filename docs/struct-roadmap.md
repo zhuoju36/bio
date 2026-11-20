@@ -30,7 +30,7 @@
 | T3 | **测试类型检查修复**（`exclude` 继承缺陷 + 清理类型错误 + `defineTool` 的 `const P`） | 质量门（非 ADR） | `fix/test-typecheck` | ✅ 已合并（`c418ae3`）；**余两个包**待下一轮 |
 | T4 | 存储层：`StructModelStore` ↔ `ProjectDocument` 往返、截面/材料引用、分组 CRUD、`nextId` 持久化 | 0017 §一§六 | `feat/struct-store` | ✅ 已合并（审计 2 high 修订后） |
 | T4b | **派生补齐 IR 全域** + 自重接通（density 全链路） | 0017 §一 | `feat/struct-derive-ir` | ✅ 已合并（复审 1 blocker 修订后） |
-| T4c | femrs 适配层接受 `properties`（A/Iy/Iz/J，不要求 b/h） | 0017 §六 | — | ⏳ 仍未做（自重已经 T4b 接通） |
+| T4c | femrs 适配层接受显式截面特性 `A/Iu/Iv/J`（与 `b/h` 二选一，绝不混用） | 0017 §六 | `feat/struct-props` | ✅ 已合并 |
 | T5 | 求解器注册表（纯契约，`pick` 显式失败） | 0017 §十 | `feat/struct-solvers` | ✅ 已合并（`200e1a7`）· femrs 服务化留给 T6 |
 | T6 | 编排 workbench：`ctx.structAnalysis` + 三个注册表（solvers / specializations / metrics），**不含 UI** | 0017 §十 | `feat/struct-workbench` | ✅ 已合并（审计 pass + 注册表统一） |
 | T7a | 多高层特化：`bio-plugin-struct-multistory`（`storey` 分组种类 + 层指标） | 0017 §四 | `feat/struct-multistory` | ✅ 已合并（含指标契约扩 IR） |
