@@ -41,8 +41,8 @@
 | T7 | 多高层特化（已拆为 T7a + T7b） | 0017 §四 | — | 见下 |
 | T8 | 材料/截面库：注册表契约 + `ctx.structLibraries` + 内置 `gb-cn` 库 + 导入即快照 | 0019 全部 | `feat/struct-libraries` | ✅ 已合并 |
 | T9 | 规范验算：`CheckSpec`/`CheckResult`/`summarizeChecks` + `ctx.structChecks` + `bio-plugin-norm-cn`（GB 50011 5.5.1 层间位移角） | 0018 全部 | `feat/struct-checks` | ✅ 已合并 |
-| T10 | workbench 界面：模型树 / 属性面板 / 荷载 / 结果视图（含 `summarizeChecks` 的「未配置/全跳过」文案） | 0017 §十（UI 半边） | `feat/struct-workbench-ui` | ⛔ 等 T11 |
-| T11 | 结构工具表：`struct.run` / `struct.check` / `struct.query_result` 登记进工具表 | 0016 + 0017 §十 | `feat/struct-tools` | 🔨 开工 |
+| T10 | workbench 界面：模型树 / 属性面板 / 荷载 / 结果视图（含 `summarizeChecks` 的「未配置/全跳过」文案） | 0017 §十（UI 半边） | `feat/struct-workbench-ui` | 🔨 开工 |
+| T11 | 结构工具表：`struct.run` / `struct.check` / `struct.query_result` | 0016 + 0017 §十 | `feat/struct-tools` | ✅ 已合并 |
 
 ---
 
