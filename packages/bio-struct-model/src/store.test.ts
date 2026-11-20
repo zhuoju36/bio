@@ -9,13 +9,17 @@ import type {
   DocumentMember,
   LoadPattern,
   MaterialDef,
+  MemberEnd,
   Point3,
   ProjectDocument,
+  Restraint,
   SectionDef,
+  SixDof,
   Support,
   SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
 
+import type { DerivationResult } from './derive.ts'
 import type { StructModel } from './model.ts'
 import { NODES, StructModelStore } from './store.ts'
 
@@ -177,6 +181,11 @@ function errorMessage(run: () => void): string {
     return (error as Error).message
   }
   return ''
+}
+
+/** IR 的 `restraints` 是可选字段；派生当前总会给出，这里收窄供断言使用。 */
+function restraintsOf(derived: DerivationResult): readonly Restraint[] {
+  return derived.model.restraints ?? []
 }
 
 test('往返：from(JSON 往返后的 snapshot) 与原仓库等价', () => {
@@ -1275,4 +1284,406 @@ test('新建：构件与支座也走同一条 nextId 高水位守卫', () => {
 
   assert.throws(() => store.addMember(newMember()), expected)
   assert.throws(() => store.addSupport(newSupport()), expected)
+})
+
+/* ───────────────────────────── 支座 CRUD ───────────────────────────── */
+
+test('支座：新建从 nextId 发号，撤销退回计数器，重做复用同一个 id', () => {
+  const store = createStore()
+  const id = store.addSupport(newSupport())
+
+  assert.equal(id, 9)
+  assert.equal(store.getSupport(id)?.preset, 'fixed')
+  assert.deepEqual(store.supports().map((support) => support.id), [9])
+  assert.equal(store.snapshot().nextId, 10)
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.getSupport(id), undefined)
+  assert.equal(store.snapshot().nextId, 9)
+
+  assert.equal(store.redo(), true)
+  assert.equal(store.getSupport(id)?.id, id)
+})
+
+test('支座：未知 preset 拒绝写入，并列出可用值', () => {
+  const store = createStore()
+
+  const message = errorMessage(() =>
+    store.addSupport(newSupport({ preset: 'clamped' as unknown as SupportPreset })),
+  )
+  assert.match(message, /预设 "clamped" 不被识别/)
+  assert.match(message, /可用值：fixed \/ pinned \/ roller/)
+  assert.match(message, /one-way/)
+  assert.equal(store.supports().length, 0, '拒绝的新建不得留下支座')
+})
+
+test('支座：fixed 与 preset 不一致、越界、非整数都拒绝', () => {
+  const store = createStore()
+
+  const mismatch = errorMessage(() =>
+    store.addSupport(newSupport({ preset: 'pinned', fixed: 0b111111 })),
+  )
+  assert.match(mismatch, /按唯一映射应为 7/)
+  assert.match(mismatch, /实际 fixed=63/)
+
+  assert.throws(
+    () => store.addSupport(newSupport({ preset: 'fixed', fixed: 64 })),
+    /超出 6 位范围/,
+  )
+  assert.throws(
+    () => store.addSupport(newSupport({ preset: 'fixed', fixed: 1.5 })),
+    /超出 6 位范围/,
+  )
+  assert.equal(store.supports().length, 0)
+})
+
+test('支座：fixed 与 preset 一致时接受，派生 restraints 用该掩码', () => {
+  const store = createStore()
+  const id = store.addSupport(newSupport({ preset: 'pinned', fixed: 0b111 }))
+
+  assert.equal(store.getSupport(id)?.fixed, 0b111)
+  const restraints = restraintsOf(store.derive())
+  assert.equal(restraints.length, 1)
+  assert.equal(restraints[0]?.fixed, 0b111)
+})
+
+test('支座：target 只接受存在的构件端点，非法 kind / end / member 都拒绝', () => {
+  const store = createStore()
+
+  assert.throws(
+    () =>
+      store.addSupport(
+        newSupport({ target: { kind: 'member-end', member: 999, end: 'i' } }),
+      ),
+    /锚定在不存在的构件 999/,
+  )
+  assert.throws(
+    () =>
+      store.addSupport(
+        newSupport({
+          target: { kind: 'member-end', member: 1, end: 'k' as unknown as MemberEnd },
+        }),
+      ),
+    /端部 end="k"/,
+  )
+  assert.throws(
+    () =>
+      store.addSupport(
+        newSupport({ target: { kind: 'joint' } as unknown as Support['target'] }),
+      ),
+    /只支持 member-end/,
+  )
+  assert.throws(
+    () =>
+      store.addSupport(
+        newSupport({ target: { kind: 'member-end', member: 0, end: 'i' } }),
+      ),
+    /不是正整数 id/,
+  )
+  assert.equal(store.supports().length, 0)
+})
+
+test('支座：弹簧刚度必须 6 个非负有限值，spring 预设必须给出', () => {
+  const store = createStore()
+
+  assert.throws(
+    () =>
+      store.addSupport(
+        newSupport({ springs: [1, 2, 3, 4, 5] as unknown as SixDof }),
+      ),
+    /必须是 6 个有限数值/,
+  )
+  assert.throws(
+    () =>
+      store.addSupport(
+        newSupport({ springs: [1, 2, 3, 4, 5, Number.NaN] as unknown as SixDof }),
+      ),
+    /必须是 6 个有限数值/,
+  )
+  assert.throws(
+    () =>
+      store.addSupport(
+        newSupport({ springs: [-1, 0, 0, 0, 0, 0] as unknown as SixDof }),
+      ),
+    /含负值/,
+  )
+  assert.throws(
+    () => store.addSupport(newSupport({ preset: 'spring' })),
+    /必须给出弹簧刚度 springs/,
+  )
+
+  const id = store.addSupport(
+    newSupport({ preset: 'spring', springs: [1e6, 1e6, 1e6, 0, 0, 0] }),
+  )
+  const restraints = restraintsOf(store.derive())
+  assert.equal(restraints[0]?.fixed, 0)
+  assert.deepEqual(restraints[0]?.springs, [1e6, 1e6, 1e6, 0, 0, 0])
+  assert.ok(store.getSupport(id))
+})
+
+test('支座：不同构件的端点落在同一物理结点时拒绝并列出冲突支座', () => {
+  const store = createStore()
+  // 柱 C1 的 j 端与梁 B1 的 i 端都是 (0, 4, 0)。
+  const first = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: 1, end: 'j' } }),
+  )
+
+  const message = errorMessage(() =>
+    store.addSupport(
+      newSupport({ target: { kind: 'member-end', member: 3, end: 'i' }, preset: 'pinned' }),
+    ),
+  )
+  assert.match(message, new RegExp(`上已有支座：支座 ${first}（构件 1 的 j 端）`))
+  assert.match(message, /不能再在构件 3 的 i 端加支座/)
+  assert.match(message, /ADR-0017 §七/)
+  assert.equal(store.supports().length, 1, '冲突的新建不得写入')
+})
+
+test('支座：同一构件同一端点重复加支座也拒绝', () => {
+  const store = createStore()
+  const first = store.addSupport(newSupport())
+
+  const message = errorMessage(() => store.addSupport(newSupport({ preset: 'pinned' })))
+  assert.match(message, new RegExp(`上已有支座：支座 ${first}（构件 1 的 i 端）`))
+  assert.equal(store.supports().length, 1)
+})
+
+test('支座：容差内不同坐标视为同一结点，同样拒绝', () => {
+  const store = createStore()
+  // 与 C1 的 i 端 (0, 0, 0) 相差 4e-7 m，小于结点合并容差。
+  const added = store.addMember(
+    newMember({
+      points: [
+        [4e-7, 0, 0],
+        [4e-7, 0, 4],
+      ],
+    }),
+  )
+  const first = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: added, end: 'i' } }),
+  )
+
+  const message = errorMessage(() => store.addSupport(newSupport({ preset: 'pinned' })))
+  assert.match(
+    message,
+    new RegExp(`上已有支座：支座 ${first}（构件 ${added} 的 i 端）`),
+  )
+})
+
+test('支座：原地改预设不会与自己冲突，且可撤销', () => {
+  const store = createStore()
+  const id = store.addSupport(newSupport())
+  const before = store.getSupport(id)!
+
+  store.updateSupport(id, newSupport({ preset: 'pinned' }))
+  assert.equal(store.getSupport(id)?.preset, 'pinned')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.getSupport(id), before)
+})
+
+test('支座：改成与已有支座抢同一结点时拒绝，失败不改文档', () => {
+  const store = createStore()
+  const first = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: 1, end: 'j' } }),
+  )
+  const second = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'pinned' }),
+  )
+  const before = store.getSupport(second)!
+
+  const message = errorMessage(() =>
+    store.updateSupport(
+      second,
+      newSupport({ target: { kind: 'member-end', member: 3, end: 'i' }, preset: 'pinned' }),
+    ),
+  )
+  assert.match(message, new RegExp(`上已有支座：支座 ${first}（构件 1 的 j 端）`))
+  assert.deepEqual(store.getSupport(second), before, '失败的修改不得改动支座')
+})
+
+test('支座：删除成功可撤销，删除不回退 nextId，未知 id 显式失败', () => {
+  const store = createStore()
+  const id = store.addSupport(newSupport())
+  const before = store.getSupport(id)!
+
+  store.removeSupport(id)
+  assert.equal(store.getSupport(id), undefined)
+  assert.equal(store.supports().length, 0)
+  assert.equal(store.snapshot().nextId, 10, '删除实体不回退高水位')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.getSupport(id), before)
+
+  assert.throws(() => store.removeSupport(999), /未知支座: 999/)
+  assert.throws(() => store.updateSupport(999, newSupport()), /未知支座: 999/)
+})
+
+test('依赖图：支座增删改都让结果失效（支座不在 member → element 链上）', () => {
+  const store = createStore()
+  store.clearInvalidation()
+
+  const id = store.addSupport(newSupport())
+  assert.deepEqual(store.affected(), [NODES.result])
+
+  store.clearInvalidation()
+  store.updateSupport(id, newSupport({ preset: 'pinned' }))
+  assert.deepEqual(store.affected(), [NODES.result])
+
+  store.clearInvalidation()
+  store.removeSupport(id)
+  assert.deepEqual(store.affected(), [NODES.result])
+})
+
+test('支座：多个不同结点上的支座派生为对应 restraints', () => {
+  const store = createStore()
+  store.addSupport(newSupport({ target: { kind: 'member-end', member: 1, end: 'i' } }))
+  store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'pinned' }),
+  )
+
+  const restraints = restraintsOf(store.derive())
+  assert.equal(restraints.length, 2)
+  assert.deepEqual(
+    restraints.map((restraint) => restraint.fixed),
+    [0b111111, 0b111],
+  )
+})
+
+test('支座：settlement 只校验形状，派生对无法表达的沉降显式失败', () => {
+  const store = createStore()
+
+  assert.throws(
+    () =>
+      store.addSupport(
+        newSupport({ settlement: [1, 2, 3] as unknown as SixDof }),
+      ),
+    /沉降必须是 6 个有限数值/,
+  )
+
+  // 沉降是契约里的合法字段，编辑入口不替派生规则裁决；派生必须显式报"表达不了"，
+  // 而不是静默按"没有沉降"算出一个看起来正常的结果。
+  const id = store.addSupport(newSupport({ settlement: [0, 0, -0.01, 0, 0, 0] }))
+  assert.ok(store.getSupport(id))
+  assert.throws(() => store.derive(), /settlement/)
+})
+
+test('往返：带支座的 snapshot 经 JSON 往返后 from 仍等价且可派生', () => {
+  const store = createStore()
+  store.addSupport(newSupport({ target: { kind: 'member-end', member: 1, end: 'i' } }))
+  store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'pinned' }),
+  )
+
+  const snapshot = store.snapshot()
+  const wire: unknown = JSON.parse(JSON.stringify(snapshot))
+  const reopened = StructModelStore.from(wire)
+
+  assert.deepEqual(reopened.snapshot(), JSON.parse(JSON.stringify(snapshot)))
+  assert.equal(reopened.supports().length, 2)
+  assert.equal(restraintsOf(reopened.derive()).length, 2, '重开后支座仍参与派生')
+})
+
+/* ─────────────────────────── 组合不变式 ─────────────────────────── */
+
+test('不变式：构件/支座混合编辑后 from(JSON 往返 snapshot) 仍等价且可派生', () => {
+  const store = createStore()
+  const sectionId = store.addSection(newSection('新柱截面'))
+  const materialId = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
+  const memberId = store.addMember(
+    newMember({
+      kind: 'column',
+      name: 'C3',
+      sectionId,
+      materialId,
+      points: [
+        [8, 0, 0],
+        [8, 4, 0],
+      ],
+    }),
+  )
+  const supportId = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: memberId, end: 'j' } }),
+  )
+  store.updateMember(memberId, {
+    ...store.get(memberId)!,
+    points: [
+      [8, 0, 0],
+      [8, 5, 0],
+    ],
+  })
+  store.updateSupport(
+    supportId,
+    newSupport({
+      target: { kind: 'member-end', member: memberId, end: 'j' },
+      preset: 'pinned',
+    }),
+  )
+
+  const snapshot = store.snapshot()
+  const wire: unknown = JSON.parse(JSON.stringify(snapshot))
+  const reopened = StructModelStore.from(wire)
+
+  assert.deepEqual(reopened.snapshot(), JSON.parse(JSON.stringify(snapshot)))
+  assert.equal(reopened.members().length, 4)
+  assert.equal(reopened.supports().length, 1)
+  assert.equal(reopened.derive().model.elements.length, 4)
+})
+
+test('不变式：undo 全链回到初始快照，redo 全链回到操作后快照', () => {
+  const store = createStore()
+  const initial = store.snapshot()
+
+  const sectionId = store.addSection(newSection('新柱截面'))
+  const materialId = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
+  const memberId = store.addMember(
+    newMember({ kind: 'column', name: 'C3', sectionId, materialId, points: [[8, 0, 0], [8, 4, 0]] }),
+  )
+  const supportId = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: memberId, end: 'i' } }),
+  )
+  store.updateSupport(
+    supportId,
+    newSupport({ target: { kind: 'member-end', member: memberId, end: 'i' }, preset: 'pinned' }),
+  )
+  store.removeSupport(supportId)
+  store.updateMember(memberId, {
+    ...store.get(memberId)!,
+    points: [
+      [8, 0, 0],
+      [8, 6, 0],
+    ],
+  })
+  store.removeMember(memberId)
+  store.addGroup({ kind: 'storey', name: '三层', parentId: 7, attributes: {} })
+
+  const edited = store.snapshot()
+
+  while (store.undo()) {
+    // 一路撤销到底
+  }
+  assert.deepEqual(store.snapshot(), initial, '全链撤销后必须逐字段回到初始文档')
+
+  while (store.redo()) {
+    // 一路重做到底
+  }
+  assert.deepEqual(store.snapshot(), edited, '全链重做后必须逐字段回到操作后的文档')
+})
+
+test('依赖图：删除构件后不残留已删除构件的节点与失效标记', () => {
+  const store = createStore()
+  store.derive()
+  store.updateMember(3, {
+    ...store.get(3)!,
+    points: [
+      [0, 4, 0],
+      [7, 4, 0],
+    ],
+  })
+
+  store.removeMember(3)
+  const affected = store.affected()
+  assert.ok(!affected.includes(NODES.member(3)), '已删除构件不应出现在受影响集合里')
+  assert.ok(affected.includes(NODES.result))
+  assert.deepEqual(store.graph.dependents(NODES.member(3)), [], '旧边必须随节点一起清掉')
 })

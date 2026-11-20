@@ -1324,10 +1324,13 @@ export class StructModelStore {
     } catch {
       this.#clearGraphEdges()
     }
-    // 增删构件改变了单元集合本身；删除的构件在重建后的图里已没有节点，
-    // 只靠 invalidateMember 不足以让结果失效，所以显式标脏结果。
+    // 增删构件改变了单元集合本身，结果必须重算。被删掉的构件已不在图里，
+    // 不能再为它登记失效（否则 affected() 会指向一个不存在的构件）。
     this.#invalidateResult()
-    for (const id of changedIds) this.invalidateMember(id)
+    for (const id of changedIds) {
+      if (this.get(id) === undefined) continue
+      this.invalidateMember(id)
+    }
   }
 
   /** 解除全部已登记的依赖边（节点保留，`DependencyGraph` 没有 clear-edges）。 */
@@ -1589,7 +1592,9 @@ export class StructModelStore {
     for (const support of this.#doc.supports) {
       const target: unknown = support.target
       if (isRecord(target) && target['kind'] === 'member-end' && target['member'] === id) {
-        references.push(`支座 ${support.id}（构件 ${id} 的 ${describeValue(target['end'])} 端）`)
+        const end = target['end']
+        const endLabel = end === 'i' || end === 'j' ? end : describeValue(end)
+        references.push(`支座 ${support.id}（构件 ${id} 的 ${endLabel} 端）`)
       }
     }
     for (const pattern of this.#doc.patterns) {
@@ -1741,15 +1746,32 @@ export class StructModelStore {
 
   /** 重建依赖图的边（构件 → 单元 → 结果）；先解除上一轮登记的边。 */
   #rebuildGraph(derived: DerivationResult): void {
+    const previous = this.#graphEdges
     this.#clearGraphEdges()
 
+    const liveMembers = new Set<string>()
+    const liveElements = new Set<string>()
     for (const [memberId, elementId] of derived.memberToElement) {
-      this.graph.dependOn(NODES.element(elementId), NODES.member(memberId))
-      this.graph.dependOn(NODES.result, NODES.element(elementId))
-      this.#graphEdges.push(
-        [NODES.element(elementId), NODES.member(memberId)],
-        [NODES.result, NODES.element(elementId)],
-      )
+      const memberNode = NODES.member(memberId)
+      const elementNode = NODES.element(elementId)
+      liveMembers.add(memberNode)
+      liveElements.add(elementNode)
+      this.graph.dependOn(elementNode, memberNode)
+      this.graph.dependOn(NODES.result, elementNode)
+      this.#graphEdges.push([elementNode, memberNode], [NODES.result, elementNode])
+    }
+
+    // 构件与单元编号会随增删整体挪位：上一轮登记过、这一轮不再存在的节点必须移走，
+    // 否则它们残留的失效标记会让 `affected()` 指向已经不存在的构件/单元。
+    // 只按 `NODES` 的命名约定清理构件/单元节点：`result` 是全局唯一的，不能误删。
+    for (const [id, dependency] of previous) {
+      for (const node of [id, dependency]) {
+        if (node.startsWith('member:')) {
+          if (!liveMembers.has(node)) this.graph.remove(node)
+        } else if (node.startsWith('element:')) {
+          if (!liveElements.has(node)) this.graph.remove(node)
+        }
+      }
     }
   }
 
