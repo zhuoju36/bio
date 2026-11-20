@@ -58,6 +58,19 @@ test('两个特化声明同一种分组种类失败（解释权不能取决于�
   assert.equal(registry.findGroupKind('storey')?.label, 'storey')
 })
 
+test('部分种类冲突时不写入任何种类（先查完再写，不留半登记）', () => {
+  const registry = new StructSpecializationRegistry()
+  registry.register(specialization('multistory', ['storey']))
+
+  // span 可登记，storey 冲突：整次登记必须原子失败，span 也不能留下。
+  assert.throws(
+    () => registry.register(specialization('bridge', ['span', 'storey'])),
+    /分组种类已登记/,
+  )
+  assert.equal(registry.has('bridge'), false)
+  assert.equal(registry.findGroupKind('span'), undefined)
+})
+
 test('查询未注册的分组种类返回 undefined，不抛错', () => {
   const registry = new StructSpecializationRegistry()
   registry.register(specialization('multistory', ['storey']))

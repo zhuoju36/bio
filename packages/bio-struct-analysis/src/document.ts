@@ -8,6 +8,15 @@
  *
  * 本文件只描述"文档里有什么"，不含派生规则、不含求解语义、不含界面单位换算。
  * 全部数值一律 **SI**（米 / N / Pa）；工程单位显示（如 mm）只发生在界面层。
+ *
+ * **本分支暂不纳入、已明确延后的字段**（数据清单标 ❌ 的项，按
+ * [struct-roadmap.md](../../../docs/struct-roadmap.md) 排期）：
+ *  - 构件端部释放 / 偏心 / 洞口：T2 已在 IR 落 `releases`；文档层字段随 T4（存储往返）
+ *    与 T6（派生接线）落地；
+ *  - 半刚性节点：数据清单 Q4 未决，等 RFC 后再进文档；
+ *  - 组合包络：属于结果后处理，延后到 T9（规范验算）；
+ *  - 风/地震取值依据：归 T7（特化）与 T8（材料/截面库）；本文件只存施加结果；
+ *  - 自由文本 `assumptions`（数据清单 §2⑨）：延后到 T9/T10。
  */
 
 import type { Guid } from '@zhuoju36/bio-core'
@@ -57,20 +66,45 @@ export type Point3 = readonly [number, number, number]
 export const NODE_SNAP_TOLERANCE = 1e-6
 
 /**
+ * 结点合并键（逐轴量化）。
+ *
+ * 规则必须与 `bio-struct-model` 的 `derive.ts` 中
+ * `quantize(value, tolerance) = Math.round(value / tolerance)` **完全一致**：
+ * 欧氏距离与逐轴量化在边界上不等价，两边不一致会出现"校验说同一结点、
+ * 派生却合并成两个"（或相反）的分裂结论。
+ *
+ * TODO(T4): 派生侧目前自带一份 `quantize`；T4 把 `derive.ts` 切到本函数，
+ * 届时全仓库只剩一个实现。在此之前改这里必须同步 derive.ts。
+ *
+ * @throws 当容差不是正数时抛出——它说明调用方配置错误，继续算会把所有点合并。
+ */
+export function nodeKey(point: Point3, tolerance: number = NODE_SNAP_TOLERANCE): string {
+  if (!Number.isFinite(tolerance) || tolerance <= 0) {
+    throw new Error(`结点合并容差必须是正数，实际 ${String(tolerance)}`)
+  }
+  return [point[0], point[1], point[2]]
+    .map((value) => Math.round(value / tolerance))
+    .join(',')
+}
+
+/**
  * 构件种类。
  *
  * 取数据清单 §2① 的目标集合（比现有 `bio-struct-model` 多 `brace` / `truss`）。
  * 种类决定派生时的离散化方式，但**不是**分析单元类型——
  * 一根深梁可以派生为 frame、shell 或 solid（ADR-0007）。
  */
-export type MemberKind =
-  | 'beam'
-  | 'column'
-  | 'brace'
-  | 'wall'
-  | 'slab'
-  | 'foundation'
-  | 'truss'
+export const MEMBER_KINDS = [
+  'beam',
+  'column',
+  'brace',
+  'wall',
+  'slab',
+  'foundation',
+  'truss',
+] as const
+
+export type MemberKind = (typeof MEMBER_KINDS)[number]
 
 /**
  * 文档层的构件。
@@ -141,6 +175,35 @@ export interface SectionProperties {
 }
 
 /**
+ * 材料与截面的来源：手填，或从某个库导入（ADR-0019 §二）。
+ *
+ * 两者**成对**使用同一个形状：材料库与截面库是并列的两类插件，但"导入即快照"
+ * 的语义完全相同——物理量/截面参数完整写入文档，不是引用。
+ *
+ * **导入即快照**：从库选一条后，`MaterialDef` 的 `E/nu/density/alphaT`、
+ * `SectionDef` 的 `shape/params/properties` **完整写入文档**，不是引用。
+ * 库升级不改已有项目——项目要能独立存盘，几年后打开还是同样的数。
+ *
+ * `origin` 只用于溯源与去重，**不驱动任何计算**。
+ * 省略 `origin` 视为 `{ kind: 'manual' }`。
+ */
+export type DefinitionOrigin =
+  | {
+      readonly kind: 'manual'
+      /** 手填来源的说明（如规范表号）；仅溯源。 */
+      readonly note?: string
+    }
+  | {
+      readonly kind: 'library'
+      /** 库标识，如 `gb-basic`（材料库与截面库各自命名空间）。 */
+      readonly libraryId: string
+      /** 导入时的库版本，如 `2024-11`；用于回答"这份数据从哪版库来"。 */
+      readonly libraryVersion: string
+      /** 库内条目标识，如 `C30` / `HW300x300`。 */
+      readonly entryId: string
+    }
+
+/**
  * 截面定义。
  *
  * ⚠️ **全部尺寸存米（SI）**。界面按工程习惯显示为 mm，但换算只发生在 UI 层：
@@ -163,38 +226,17 @@ export interface SectionDef {
    * 截面特性。
    *
    * 可缺省：只给了形状与尺寸时，由派生层按形状计算。
-   * 一旦给出，`A/Iu/Iv/J` 必须齐全，否则刚度矩阵无据可依。
+   * 一旦给出，`A/Iu/Iv/J` 必须齐全且为正，否则刚度矩阵无据可依。
    */
   readonly properties?: SectionProperties
+  /** 截面来源；省略视为手工填写。只用于溯源/去重，不驱动计算（ADR-0019 §二）。 */
+  readonly origin?: DefinitionOrigin
 }
 
 /** 材料种类。取数据清单 §2② 的集合。 */
-export type MaterialKind = 'concrete' | 'steel' | 'composite'
+export const MATERIAL_KINDS = ['concrete', 'steel', 'composite'] as const
 
-/**
- * 材料的来源：手填，或从某个材料库导入。
- *
- * **导入即快照**：从库选一条后，物理量（`E/nu/density/alphaT`）**完整写入文档**，
- * 不是引用。库升级不改已有项目——项目要能独立存盘，几年后打开还是同样的数。
- *
- * `origin` 只用于溯源与去重，**不驱动任何计算**；计算只读 `E/nu/density/alphaT`。
- * 省略 `origin` 视为 `{ kind: 'manual' }`。
- */
-export type MaterialOrigin =
-  | {
-      readonly kind: 'manual'
-      /** 手填来源的说明（如规范表号）；仅溯源。 */
-      readonly note?: string
-    }
-  | {
-      readonly kind: 'library'
-      /** 材料库标识，如 `gb-basic`。 */
-      readonly libraryId: string
-      /** 导入时的库版本，如 `2024-11`；用于回答"这份数据从哪版库来"。 */
-      readonly libraryVersion: string
-      /** 库内条目标识，如 `C30`。 */
-      readonly entryId: string
-    }
+export type MaterialKind = (typeof MATERIAL_KINDS)[number]
 
 /**
  * 材料定义。
@@ -225,12 +267,14 @@ export interface MaterialDef {
   readonly density?: number
   /** 线膨胀系数（1/K）；给出时应 > 0。 */
   readonly alphaT?: number
-  /** 材料来源；省略视为手工填写。只用于溯源/去重，不驱动计算。 */
-  readonly origin?: MaterialOrigin
+  /** 材料来源；省略视为手工填写。只用于溯源/去重，不驱动计算（ADR-0019 §二）。 */
+  readonly origin?: DefinitionOrigin
 }
 
 /** 构件端部标识：`i` = 第一个控制点，`j` = 最后一个控制点。 */
-export type MemberEnd = 'i' | 'j'
+export const MEMBER_ENDS = ['i', 'j'] as const
+
+export type MemberEnd = (typeof MEMBER_ENDS)[number]
 
 /**
  * 支座锚定目标。
@@ -249,7 +293,32 @@ export type SupportTarget = {
 }
 
 /** 支座预设。 */
-export type SupportPreset = 'fixed' | 'pinned' | 'roller' | 'spring' | 'one-way'
+export const SUPPORT_PRESETS = ['fixed', 'pinned', 'roller', 'spring', 'one-way'] as const
+
+export type SupportPreset = (typeof SUPPORT_PRESETS)[number]
+
+/**
+ * 预设 → 固定自由度掩码的**唯一**映射（文档层与派生层共用）。
+ *
+ * 位序与 IR 一致：`[uX, uY, uZ, rX, rY, rZ]`。V1 只表达全局坐标下的竖向约束：
+ *  - `fixed` 六个自由度全固定；
+ *  - `pinned` 只固定三个平动（转动自由，故掩码是 `0b111` 而非 `0b111111`）；
+ *  - `roller` / `one-way` 只约束全局 Z 平动；
+ *  - `spring` 不固定任何自由度，刚度由 `springs` 表达。
+ *
+ * 方向性支撑（沿局部轴、单向受压、双向滑移）需要额外的方向/符号字段，
+ * 数据清单 §2③ 尚未定义；字段落地前派生只能按本表解释，UI 也只应提供竖向预设。
+ *
+ * TODO(方向性支座): 阻塞原因——`Support` 没有方向/局部轴字段，无法表达非竖向滚动；
+ * 解除条件——用户确认方向表示（局部轴 vs 全局分量）并扩展 `Support`。
+ */
+export const SUPPORT_PRESET_FIXED: Readonly<Record<SupportPreset, number>> = {
+  fixed: 0b111111,
+  pinned: 0b111,
+  roller: 0b100,
+  'one-way': 0b100,
+  spring: 0,
+}
 
 /**
  * 按自由度顺序排列的 6 个分量：`uX, uY, uZ, θX, θY, θZ`。
@@ -262,8 +331,10 @@ export type SixDof = readonly [number, number, number, number, number, number]
  * 支座。
  *
  * `fixed` / `springs` 是 IR 层面的机械量；`preset` 是工程层的意图。
- * 两者都存是因为：预设让用户改得动，掩码让派生无歧义——
- * 派生时若给了 `fixed` 就用它，否则由 `preset` 解析。
+ * 两者都存是因为：预设让用户改得动，掩码让派生无歧义。
+ * 掩码缺省时按 `SUPPORT_PRESET_FIXED` 由 `preset` 解析；**给了就必须与它一致**，
+ * 否则校验器报 `support-mask-preset-mismatch`——两套真相会让派生结果
+ * 取决于实现读了哪一边。
  */
 export interface Support {
   /** 支座编号，同一类实体中唯一，删除不复用。 */
@@ -296,13 +367,16 @@ export interface Support {
  * 派生层遇到未接通的方向组合必须**显式拒绝**（报错或 `skipped` + 原因），
  * 不许静默丢弃——少施加一组荷载的结果会"看起来正常"却偏小。
  */
-export type LoadDirection =
-  | 'local-x'
-  | 'local-y'
-  | 'local-z'
-  | 'global-X'
-  | 'global-Y'
-  | 'global-Z'
+export const LOAD_DIRECTIONS = [
+  'local-x',
+  'local-y',
+  'local-z',
+  'global-X',
+  'global-Y',
+  'global-Z',
+] as const
+
+export type LoadDirection = (typeof LOAD_DIRECTIONS)[number]
 
 /**
  * 结点荷载（数据清单里的"点荷载"）。
@@ -316,8 +390,8 @@ export type LoadDirection =
  *
  * 同一工况内、合并容差（`NODE_SNAP_TOLERANCE`）内落在同一物理结点的多条声明，
  * 会被校验器报 `nodal-load-conflict`，message 给出合并后的合力与涉及的
- * `(member, end)`；派生不静默累加，也不静默取其一。
- * 跨工况重复（恒载一条、活载一条）是正常用法，不报错。
+ * `(member, end)`。**校验器负责在派生前列出冲突；派生遇到冲突必须显式失败**，
+ * 不静默累加、也不静默取其一。跨工况重复（恒载一条、活载一条）是正常用法，不报错。
  *
  * 结点上的唯一性靠**创建时规范化**：UI / 工具在结点施荷时应选 `member id`
  * 最小的那个端点。文档层允许写任意端点，由校验器兜底报冲突。
@@ -400,11 +474,14 @@ export interface DocumentLoadCase {
 }
 
 /** 组合种类：基本 / 标准 / 准永久 / 偶然。 */
-export type LoadCombinationKind =
-  | 'fundamental'
-  | 'characteristic'
-  | 'quasi-permanent'
-  | 'accidental'
+export const LOAD_COMBINATION_KINDS = [
+  'fundamental',
+  'characteristic',
+  'quasi-permanent',
+  'accidental',
+] as const
+
+export type LoadCombinationKind = (typeof LOAD_COMBINATION_KINDS)[number]
 
 /**
  * 组合里的一个分项。
@@ -473,8 +550,13 @@ export interface Group {
 export interface DerivedValue<T> {
   /** 自动计算值；任何情况下都保留。 */
   readonly auto: T
-  /** 人工覆盖值；有它时展示它。 */
-  readonly manual?: T
+  /**
+   * 人工覆盖值；有它时展示它。
+   *
+   * `null` 与省略同义：**未覆盖**。JSON 存盘很自然会把"没有值"写成 `null`；
+   * 若把 `null` 当覆盖，就会出现"展示 auto、却标记为已人工修改"的自相矛盾。
+   */
+  readonly manual?: T | null
   /** 谁、何时覆盖的（写进计算书与审计记录）。 */
   readonly overriddenBy?: string
 }
@@ -483,15 +565,15 @@ export interface DerivedValue<T> {
  * 取展示值：有 `manual` 时用 `manual`，否则用 `auto`。
  *
  * 用 `??` 而非 `||`：`manual` 可能是 `0` 或 `''` 这类合法值，
- * 用真值判断会把它们误当成"没有覆盖"。
+ * 用真值判断会把它们误当成"没有覆盖"；`null` 也被 `??` 正确归入未覆盖。
  */
 export function displayValue<T>(value: DerivedValue<T>): T {
   return value.manual ?? value.auto
 }
 
-/** 是否已被人工覆盖。 */
+/** 是否已被人工覆盖；`undefined` 与 `null` 都算未覆盖。 */
 export function isDerivedValueOverridden<T>(value: DerivedValue<T>): boolean {
-  return value.manual !== undefined
+  return value.manual !== undefined && value.manual !== null
 }
 
 /**
@@ -504,14 +586,17 @@ export function recomputeDerivedValue<T>(value: DerivedValue<T>, auto: T): Deriv
 }
 
 /** 分析类型。取数据清单 §2⑤ 的集合；当前求解器只支持线性静力。 */
-export type AnalysisType =
-  | 'linear'
-  | 'p-delta'
-  | 'modal'
-  | 'response-spectrum'
-  | 'time-history'
-  | 'buckling'
-  | 'pushover'
+export const ANALYSIS_TYPES = [
+  'linear',
+  'p-delta',
+  'modal',
+  'response-spectrum',
+  'time-history',
+  'buckling',
+  'pushover',
+] as const
+
+export type AnalysisType = (typeof ANALYSIS_TYPES)[number]
 
 /** 质量源。模态 / 地震分析要用。 */
 export type MassSource = 'dead' | 'dead+live'
