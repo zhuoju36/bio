@@ -29,10 +29,10 @@
 | T2 | IR 线荷载 + 端部释放 + hash 规范化 | 0017 §一（inputHash 绑定） | `feat/struct-ir-loads` | ✅ 已合并（`3c484a5`） |
 | T3 | **测试类型检查修复**（`exclude` 继承缺陷 + 清理类型错误 + `defineTool` 的 `const P`） | 质量门（非 ADR） | `fix/test-typecheck` | ✅ 已合并（`c418ae3`）；**余两个包**待下一轮 |
 | T4 | 存储层：`StructModelStore` ↔ `ProjectDocument` 往返、截面/材料引用、分组 CRUD、`nextId` 持久化 | 0017 §一§六 | `feat/struct-store` | ✅ 已合并（审计 2 high 修订后） |
-| T4b | **派生补齐 IR 全域**：支座 → restraints、荷载 → forces/elementLoads、组合 → combinations | 0017 §一 | `feat/struct-derive-ir` | ⏳ |
-| T4c | femrs 适配层接受 `properties`（A/Iy/Iz/J，不要求 b/h） | 0017 §六 | `feat/struct-adapter-props` | ⏳ |
+| T4b | **派生补齐 IR 全域** + 自重接通（density 全链路） | 0017 §一 | `feat/struct-derive-ir` | ✅ 已合并（复审 1 blocker 修订后） |
+| T4c | femrs 适配层接受 `properties`（A/Iy/Iz/J，不要求 b/h） | 0017 §六 | — | ⏳ 仍未做（自重已经 T4b 接通） |
 | T5 | 求解器注册表（纯契约，`pick` 显式失败） | 0017 §十 | `feat/struct-solvers` | ✅ 已合并（`200e1a7`）· femrs 服务化留给 T6 |
-| T6 | 编排 workbench：`ctx.structAnalysis`（检查→派生→选求解器→求解→缓存→事件），**不含 UI** | 0017 §十 | `feat/struct-analysis` | ⛔ 等 T4/T5 接口 |
+| T6 | 编排 workbench：`ctx.structAnalysis` + `ctx.structSolvers`（检查→派生→选求解器→求解→缓存→事件），**不含 UI** | 0017 §十 | `feat/struct-workbench` | 🔨 开工 |
 | T7 | 多高层特化：`bio-struct-multistory`（楼层分组 + 提取规则 + 导荷 + 层指标） | 0017 §四 | `feat/struct-multistory` | ⛔ 等 T4 |
 | T8 | 材料/截面库：注册表契约 + 一个内置库 + "从库导入"命令 | 0019 全部 | `feat/struct-libraries` | ⛔ 等 T4 |
 | T9 | 规范验算：`CheckSpec`/`CheckResult` 契约 + 一个参考验算插件骨架 | 0018 全部 | `feat/struct-check` | ⛔ 等 T1 |
