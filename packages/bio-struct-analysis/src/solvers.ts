@@ -1,0 +1,268 @@
+import { createDisposable } from '@zhuoju36/bio-core'
+import type { Disposable } from '@zhuoju36/bio-core'
+
+import { collectRequiredTypes } from './element-types.ts'
+import type { AnalysisModel } from './model.ts'
+import type { StructSolverService } from './solver.ts'
+
+/**
+ * 求解器注册表。
+ *
+ * **生命周期与 cordis 无关**：本包不含 `ctx`、不导出插件，
+ * 注册表由调用方（未来的 workbench）持有并负责装配。
+ * 这样结构域契约可以脱离 cordis 被 CLI、浏览器与测试直接引用；
+ * 将来把注册表挂到 `ctx.structSolvers` 的那层适配属于装配代码，不属于本包。
+ *
+ * 用注册表而不是单槽位，是为了 [ADR-0017 §十](../../../../docs/adr/0017-struct-core-and-specializations.md)
+ * 里的**对拍**：同一模型用 femrs 与另一个实现各算一遍、比较差异。
+ * 单槽位做不到这件事，而且"可替换"会退化成注释里的口号。
+ */
+export interface StructSolverRegistry {
+  /**
+   * 登记一个求解器。
+   *
+   * @throws 当同一 `solverId` 已登记时抛出——两个实现用同一个 id，
+   *         结果会被其中之一静默接管，对拍与溯源都失去意义。
+   *         要用新实现替换旧实现，必须先注销旧的。
+   */
+  register(solver: StructSolverService): Disposable
+
+  /**
+   * 全部已登记求解器，**按登记顺序**。
+   *
+   * 顺序稳定是刻意的：日志、界面列表与对拍报告都按同一顺序展示，
+   * 读者不用来回找；但 {@link pick} **不**用这个顺序做决策（见下）。
+   */
+  list(): readonly StructSolverService[]
+
+  /** 按 `solverId` 查询当前登记的实现。 */
+  get(solverId: string): StructSolverService | undefined
+
+  /**
+   * 选一个能算这个模型的求解器。
+   *
+   * **绝不静默挑一个。** 判定顺序：
+   *
+   *  1. 取模型用到的单元类型（去重，来自 {@link collectRequiredTypes}）；
+   *  2. 若给了 `options.preferredId`：只认它——
+   *     - id 未登记 → `unknown-preferred`（插件没装 / id 拼错）；
+   *     - 登记了但缺类型 → `preferred-unsupported`；
+   *     - 全部支持 → 直接返回它。
+   *  3. 否则算候选：**支持全部所需类型**的求解器（部分支持不算）；
+   *  4. 候选 0 个 → `no-solver`；
+   *  5. 候选恰好 1 个 → 返回它；
+   *  6. 候选多个 → `ambiguous`，**不按登记顺序取第一个**。
+   *     多候选意味着对拍场景，基准必须由调用方明确指定。
+   *
+   * 失败结果都带**可操作**的 message：缺哪些类型、每个已登记求解器支持哪些、
+   * 该装插件还是该换求解器，读消息就能判断。
+   */
+  pick(model: AnalysisModel, options?: PickOptions): PickResult
+}
+
+/** `pick` 的选项。 */
+export interface PickOptions {
+  /**
+   * 首选求解器 id（例如对拍时的基准实现）。
+   *
+   * 给了就只认它：它不支持这个模型时**显式失败**，而不是退回其他候选。
+   * 否则调用方以为结果来自 A、实际却由 B 算出——这是最危险的一类静默错误，
+   * 溯源信息也救不回来（provenance 只能证明"是 B 算的"，不能证明"调用方知情"）。
+   */
+  readonly preferredId?: string
+}
+
+/**
+ * `pick` 失败的原因。
+ *
+ * `unknown-preferred` 与另外三个刻意分开，因为处置方式不同：
+ *
+ *  - `no-solver`：没有任何已登记求解器支持模型所需的全部类型
+ *    → 装求解器插件，或调整模型的单元类型；
+ *  - `ambiguous`：多个求解器都能算，需要调用方指定基准
+ *    → 传 `preferredId`；
+ *  - `preferred-unsupported`：指定的求解器存在，但缺模型用到的类型
+ *    → 换一个求解器，或调整模型；
+ *  - `unknown-preferred`：`preferredId` 指向一个**未登记**的 id
+ *    （插件没装、id 拼错、拼写用了旧名）→ 检查插件装配，而不是改模型。
+ *
+ * 把"未登记"塞进 `no-solver` 或 `preferred-unsupported`，
+ * 会让调用方把"装插件"误当成"模型算不了"，反之亦然。
+ */
+export type PickFailureReason =
+  | 'no-solver'
+  | 'ambiguous'
+  | 'preferred-unsupported'
+  | 'unknown-preferred'
+
+/**
+ * `pick` 的结果。
+ *
+ * 失败时**不**返回求解器——调用方必须显式处理失败，
+ * 不能拿到一个"大概能算"的实现继续求解。
+ */
+export type PickResult =
+  | { readonly ok: true; readonly solver: StructSolverService }
+  | {
+      readonly ok: false
+      readonly reason: PickFailureReason
+      readonly message: string
+      /**
+       * 与本次失败相关的求解器 id，按登记顺序，供界面/日志直接展示。
+       *
+       * | reason | candidates 的内容 |
+       * | --- | --- |
+       * | `ambiguous` | 全部候选（都支持模型所需类型） |
+       * | `preferred-unsupported` | 其他仍能算这个模型的求解器；没有其他候选时字段缺省 |
+       * | `unknown-preferred` | 当前全部已登记 id，**不保证能算本模型**；注册表为空时字段缺省 |
+       * | `no-solver` | 没有可推荐对象，字段缺省 |
+       *
+       * `unknown-preferred` 列全部已登记 id 是刻意的：这一支的失败原因是
+       * "id 不对 / 插件没装"，此时还没到判断"谁能算"的阶段，
+       * 列出的 id 只是换选的可选值——读方不要把它当成能力候选集。
+       */
+      readonly candidates?: readonly string[]
+    }
+
+/** 求解器注册表的纯内存实现。 */
+export class StructSolverRegistryImpl implements StructSolverRegistry {
+  readonly #solvers = new Map<string, StructSolverService>()
+
+  register(solver: StructSolverService): Disposable {
+    if (this.#solvers.has(solver.solverId)) {
+      throw new Error(`求解器已登记: ${solver.solverId}`)
+    }
+    this.#solvers.set(solver.solverId, solver)
+    // 防御性检查：当前公开 API 下不可达——`createDisposable` 只执行一次 release，
+    // 且 `register` 拒绝重名，release 真正执行时槽位里必然是本次登记的实例。
+    // 保留它，以防将来释放器语义变化（例如改成"登记即替换"）时误删新实现。
+    return createDisposable(() => {
+      if (this.#solvers.get(solver.solverId) === solver) this.#solvers.delete(solver.solverId)
+    })
+  }
+
+  list(): readonly StructSolverService[] {
+    return [...this.#solvers.values()]
+  }
+
+  get(solverId: string): StructSolverService | undefined {
+    return this.#solvers.get(solverId)
+  }
+
+  pick(model: AnalysisModel, options?: PickOptions): PickResult {
+    const required = collectRequiredTypes(model)
+    const requiredText = formatRequiredTypes(required)
+    const preferredId = options?.preferredId
+
+    // 首选优先：给了就必须用它，失败也绝不退回候选——否则"用的哪个求解器"
+    // 会与调用方的意图不一致，且没有任何信号说明发生了替换。
+    if (preferredId !== undefined) {
+      const preferred = this.#solvers.get(preferredId)
+      if (preferred === undefined) {
+        const registered = this.list().map((solver) => solver.solverId)
+        const registeredText =
+          registered.length === 0
+            ? '当前没有注册任何求解器'
+            : `当前已注册的求解器：${registered.join('、')}`
+        return {
+          ok: false,
+          reason: 'unknown-preferred',
+          message:
+            `preferredId 指向未登记的求解器：${JSON.stringify(preferredId)}（${registeredText}）。` +
+            `请确认对应插件已安装并登记，或改用已登记的求解器 id。`,
+          ...(registered.length > 0 ? { candidates: registered } : {}),
+        }
+      }
+
+      const missing = missingTypes(preferred, required)
+      if (missing.length > 0) {
+        const alternatives = this.#capableIds(required).filter(
+          (solverId) => solverId !== preferred.solverId,
+        )
+        const alternativesText =
+          alternatives.length > 0
+            ? `能算这个模型的其他求解器：${alternatives.join('、')}。`
+            : '当前没有其他求解器能算这个模型。'
+        return {
+          ok: false,
+          reason: 'preferred-unsupported',
+          message:
+            `preferredId 指定的求解器 ${preferred.solverId} 不支持模型用到的类型：${formatTypes(missing)}。` +
+            `模型需要 ${requiredText}，${describeSupport(preferred)}。` +
+            alternativesText +
+            `请改用能算的求解器，或调整模型的单元类型。`,
+          ...(alternatives.length > 0 ? { candidates: alternatives } : {}),
+        }
+      }
+
+      return { ok: true, solver: preferred }
+    }
+
+    const capable = this.#capableSolvers(required)
+    if (capable.length === 0) {
+      const message =
+        this.#solvers.size === 0
+          ? `没有求解器能算这个模型：模型需要单元类型 ${requiredText}；` +
+            `当前没有注册任何求解器，请先安装并登记求解器插件。`
+          : `没有求解器能算这个模型：模型需要单元类型 ${requiredText}；` +
+            `已登记求解器的支持情况：${this.list().map(describeSupport).join('；')}。` +
+            `请安装支持缺失类型的求解器，或调整模型的单元类型。`
+      return { ok: false, reason: 'no-solver', message }
+    }
+
+    if (capable.length === 1) {
+      const solver = capable[0]
+      if (solver !== undefined) return { ok: true, solver }
+    }
+
+    const candidateIds = capable.map((solver) => solver.solverId)
+    return {
+      ok: false,
+      reason: 'ambiguous',
+      message:
+        `有 ${candidateIds.length} 个求解器都能算这个模型：${candidateIds.join('、')}。` +
+        `请用 options.preferredId 指定一个——注册表不按登记顺序替你选（对拍需要明确基准）。`,
+      candidates: candidateIds,
+    }
+  }
+
+  /** 支持全部所需类型的求解器，按登记顺序。 */
+  #capableSolvers(required: readonly string[]): readonly StructSolverService[] {
+    return this.list().filter((solver) => missingTypes(solver, required).length === 0)
+  }
+
+  #capableIds(required: readonly string[]): readonly string[] {
+    return this.#capableSolvers(required).map((solver) => solver.solverId)
+  }
+}
+
+/** 求解器不支持的那部分所需类型（保持模型里首次出现的顺序）。 */
+function missingTypes(
+  solver: StructSolverService,
+  required: readonly string[],
+): readonly string[] {
+  const supported = new Set(solver.supportedTypes)
+  return required.filter((type) => !supported.has(type))
+}
+
+/** 列表为空时给出明确文本，避免消息里出现 `[]` 这种读不出含义的空列表。 */
+function formatTypes(types: readonly string[]): string {
+  return types.length === 0 ? '（无）' : types.join('、')
+}
+
+/** 模型所需类型的展示文本；没有单元时写成"（无单元）"，而不是空方括号。 */
+function formatRequiredTypes(types: readonly string[]): string {
+  return types.length === 0 ? '（无单元）' : `[${types.join('、')}]`
+}
+
+/** 拼"某求解器支持哪些类型"，用于可操作的失败消息。 */
+function describeSupport(solver: StructSolverService): string {
+  return `${solver.solverId} 支持 ${formatSupport(solver)}`
+}
+
+/** 支持类型列表的展示文本；空列表写成"（无）"而不是空方括号。 */
+function formatSupport(solver: StructSolverService): string {
+  return solver.supportedTypes.length === 0
+    ? '（无）'
+    : `[${solver.supportedTypes.join('、')}]`
+}

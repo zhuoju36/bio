@@ -1,0 +1,306 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { StructSolverRegistryImpl } from './solvers.ts'
+import type { StructSolverService } from './solver.ts'
+import type { AnalysisModel } from './model.ts'
+
+/**
+ * 测试替身：只满足 `StructSolverService` 的读取字段。
+ *
+ * `solve` 一旦被调用就抛错——`pick` 只做匹配，不该触碰求解器实现，
+ * 更不该加载 wasm。断言在这里是安全的：本文件测的就是"选谁"，
+ * 任何求解动作都说明匹配逻辑越界了。
+ */
+function solver(solverId: string, supportedTypes: readonly string[]): StructSolverService {
+  return {
+    solverId,
+    solverVersion: '0.0.0-test',
+    supportedTypes,
+    solve: async () => {
+      throw new Error(`pick 不应调用 solve（${solverId}）`)
+    },
+  }
+}
+
+/** 只按单元类型构造模型：pick 只关心 `elements[].type`。 */
+function modelOfTypes(types: readonly string[]): AnalysisModel {
+  return {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [1, 0, 0] },
+    ],
+    elements: types.map((type, index) => ({ id: index + 1, type, nodes: [1, 2] })),
+  }
+}
+
+function registryWith(...solvers: readonly StructSolverService[]): StructSolverRegistryImpl {
+  const registry = new StructSolverRegistryImpl()
+  for (const item of solvers) registry.register(item)
+  return registry
+}
+
+function solverIds(solvers: readonly StructSolverService[]): string[] {
+  return solvers.map((item) => item.solverId)
+}
+
+test('pick：唯一候选被选中', () => {
+  const femrs = solver('femrs', ['frame3d'])
+  const yjk = solver('yjk', ['shell4'])
+  const result = registryWith(femrs, yjk).pick(modelOfTypes(['frame3d']))
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.solver.solverId, 'femrs')
+})
+
+test('pick：候选多个时报 ambiguous，列出候选且不返回求解器', () => {
+  const result = registryWith(
+    solver('femrs', ['frame3d']),
+    solver('yjk', ['frame3d']),
+  ).pick(modelOfTypes(['frame3d']))
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'ambiguous')
+  assert.deepEqual(result.candidates, ['femrs', 'yjk'])
+  assert.match(result.message, /femrs/)
+  assert.match(result.message, /yjk/)
+  assert.match(result.message, /preferredId/)
+  // 失败结果里没有 solver 字段：调用方不能"拿到一个继续算"。
+  assert.equal('solver' in result, false)
+})
+
+test('pick：候选多个时即使第一个登记的实现能算，也不按登记顺序自动选中', () => {
+  // 先登记的 femrs 单独也能算；若实现里取 candidates[0]，这里会被误选。
+  const result = registryWith(
+    solver('femrs', ['frame3d']),
+    solver('yjk', ['frame3d']),
+  ).pick(modelOfTypes(['frame3d']), undefined)
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'ambiguous')
+})
+
+test('pick：no-solver 的消息列出模型所需类型与每个已登记求解器支持的类型', () => {
+  const result = registryWith(
+    solver('femrs', ['frame3d']),
+    solver('yjk', ['shell4']),
+  ).pick(modelOfTypes(['frame3d', 'shell4']))
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'no-solver')
+  assert.match(result.message, /模型需要单元类型 \[frame3d、shell4\]/)
+  assert.match(result.message, /femrs 支持 \[frame3d\]/)
+  assert.match(result.message, /yjk 支持 \[shell4\]/)
+  assert.equal(result.candidates, undefined)
+})
+
+test('pick：空注册表报 no-solver，并说明当前没有注册任何求解器', () => {
+  const result = registryWith().pick(modelOfTypes(['frame3d']))
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'no-solver')
+  assert.match(result.message, /frame3d/)
+  assert.match(result.message, /没有注册任何求解器/)
+})
+
+test('pick：只有支持全部所需类型的求解器才入选', () => {
+  const frameOnly = solver('frame-only', ['frame3d'])
+  const shellOnly = solver('shell-only', ['shell4'])
+  const both = solver('both', ['frame3d', 'shell4'])
+
+  const result = registryWith(frameOnly, shellOnly, both).pick(
+    modelOfTypes(['frame3d', 'shell4']),
+  )
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.solver.solverId, 'both')
+})
+
+test('pick：部分支持的求解器不入选（只剩 no-solver）', () => {
+  const result = registryWith(
+    solver('frame-only', ['frame3d']),
+    solver('shell-only', ['shell4']),
+  ).pick(modelOfTypes(['frame3d', 'shell4']))
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'no-solver')
+  assert.match(result.message, /frame-only 支持 \[frame3d\]/)
+  assert.match(result.message, /shell-only 支持 \[shell4\]/)
+})
+
+test('pick：preferredId 命中时直接返回它（即使存在多个候选）', () => {
+  const yjk = solver('yjk', ['frame3d'])
+  const result = registryWith(solver('femrs', ['frame3d']), yjk).pick(
+    modelOfTypes(['frame3d']),
+    { preferredId: 'yjk' },
+  )
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.solver, yjk)
+})
+
+test('pick：preferredId 存在但不支持模型时报 preferred-unsupported，并说明缺哪些类型', () => {
+  const result = registryWith(
+    solver('femrs', ['frame3d']),
+    solver('yjk', ['frame3d', 'shell4']),
+  ).pick(modelOfTypes(['frame3d', 'shell4']), { preferredId: 'femrs' })
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'preferred-unsupported')
+  assert.match(result.message, /femrs/)
+  assert.match(result.message, /shell4/)
+  assert.match(result.message, /femrs 支持 \[frame3d\]/)
+  // 其他能算的实现作为可操作的换选建议给出，但不会被自动选中。
+  assert.deepEqual(result.candidates, ['yjk'])
+})
+
+test('pick：preferred-unsupported 的 candidates 只列能算这个模型的求解器', () => {
+  // 第三个实现只支持 shell4，算不了 frame3d + shell4，不能出现在换选建议里。
+  const result = registryWith(
+    solver('femrs', ['frame3d']),
+    solver('yjk', ['frame3d', 'shell4']),
+    solver('shell-only', ['shell4']),
+  ).pick(modelOfTypes(['frame3d', 'shell4']), { preferredId: 'femrs' })
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'preferred-unsupported')
+  assert.deepEqual(result.candidates, ['yjk'])
+})
+
+test('pick：preferredId 不支持且没有其他候选时也报 preferred-unsupported', () => {
+  const result = registryWith(solver('femrs', ['frame3d'])).pick(
+    modelOfTypes(['frame3d', 'shell4']),
+    { preferredId: 'femrs' },
+  )
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'preferred-unsupported')
+  assert.match(result.message, /没有其他求解器能算这个模型/)
+  assert.equal(result.candidates, undefined)
+})
+
+test('pick：preferredId 不存在报 unknown-preferred，与缺类型可区分', () => {
+  const result = registryWith(solver('femrs', ['frame3d'])).pick(
+    modelOfTypes(['frame3d']),
+    { preferredId: 'yjk' },
+  )
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'unknown-preferred')
+  // 与"求解器存在但缺类型"（preferred-unsupported）必须能机器区分。
+  assert.notEqual(result.reason, 'preferred-unsupported')
+  assert.match(result.message, /yjk/)
+  assert.match(result.message, /femrs/)
+  assert.deepEqual(result.candidates, ['femrs'])
+})
+
+test('pick：preferredId 不存在且注册表为空时报 unknown-preferred', () => {
+  const result = registryWith().pick(modelOfTypes(['frame3d']), { preferredId: 'yjk' })
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'unknown-preferred')
+  assert.match(result.message, /没有注册任何求解器/)
+  assert.equal(result.candidates, undefined)
+})
+
+test('pick：模型没有单元时按空类型集匹配（单求解器直接命中）', () => {
+  const femrs = solver('femrs', [])
+  const result = registryWith(femrs).pick(modelOfTypes([]))
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.solver, femrs)
+})
+
+test('pick：模型没有单元且候选多个时报 ambiguous', () => {
+  const result = registryWith(
+    solver('femrs', ['frame3d']),
+    solver('yjk', ['shell4']),
+  ).pick(modelOfTypes([]))
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'ambiguous')
+  assert.deepEqual(result.candidates, ['femrs', 'yjk'])
+})
+
+test('register：重名直接抛错，且原实现不被替换', () => {
+  const original = solver('femrs', ['frame3d'])
+  const replacement = solver('femrs', ['shell4'])
+  const registry = registryWith(original)
+
+  assert.throws(() => registry.register(replacement), /求解器已登记: femrs/)
+  assert.equal(registry.get('femrs'), original)
+  assert.deepEqual(solverIds(registry.list()), ['femrs'])
+})
+
+test('注销幂等：重复释放不抛错，且只移除一次', () => {
+  const registry = registryWith(solver('femrs', ['frame3d']))
+  const handle = registry.register(solver('yjk', ['shell4']))
+
+  handle()
+  handle.dispose()
+
+  assert.equal(registry.get('yjk'), undefined)
+  assert.deepEqual(solverIds(registry.list()), ['femrs'])
+})
+
+test('注销后重登记同 id 生效', () => {
+  const first = solver('femrs', ['frame3d'])
+  const second = solver('femrs', ['frame3d', 'shell4'])
+  const registry = new StructSolverRegistryImpl()
+  const handle = registry.register(first)
+
+  handle.dispose()
+  registry.register(second)
+
+  assert.equal(registry.get('femrs'), second)
+  assert.deepEqual(solverIds(registry.list()), ['femrs'])
+})
+
+test('注销幂等、注销后可重登记，重放旧句柄不影响新实现', () => {
+  const registry = new StructSolverRegistryImpl()
+  const oldHandle = registry.register(solver('femrs', ['frame3d']))
+  oldHandle.dispose()
+
+  const replacement = solver('femrs', ['frame3d', 'shell4'])
+  registry.register(replacement)
+
+  // 验证的是可观察契约：旧句柄重复释放（幂等）后，重登记的新实现仍可用。
+  // 实现里的身份判断在当前公开 API 下不可达（见 register 注释），
+  // 本测试并不单独证明它——改坏那一行也不会红。
+  oldHandle()
+  oldHandle.dispose()
+
+  assert.equal(registry.get('femrs'), replacement)
+  assert.deepEqual(solverIds(registry.list()), ['femrs'])
+})
+
+test('list：保持登记顺序，注销后重登记排到末尾', () => {
+  const registry = new StructSolverRegistryImpl()
+  registry.register(solver('femrs', ['frame3d']))
+  registry.register(solver('yjk', ['frame3d']))
+  const openSeesHandle = registry.register(solver('opensees', ['frame3d']))
+
+  assert.deepEqual(solverIds(registry.list()), ['femrs', 'yjk', 'opensees'])
+
+  openSeesHandle.dispose()
+  assert.deepEqual(solverIds(registry.list()), ['femrs', 'yjk'])
+
+  registry.register(solver('opensees', ['frame3d']))
+  assert.deepEqual(solverIds(registry.list()), ['femrs', 'yjk', 'opensees'])
+})
