@@ -1,0 +1,154 @@
+/**
+ * 单位换算 —— **界面层唯一的换算点**。
+ *
+ * 文档层一律 SI（[ADR-0017](../../../../docs/adr/0017-struct-core-and-specializations.md) §一）：
+ * 长度 m、力 N、力矩 N·m、弹性模量 Pa、密度 kg/m³。
+ * 界面按工程习惯显示：构件尺寸 mm、位移 mm、转角 rad、力 kN、模量 kN/m²。
+ *
+ * 为什么必须集中在这一处：
+ * 同一份文档若在属性面板按 mm、在结果面板按 m 显示，用户会把同一个构件
+ * 读成两个数——而这两个数都"看起来正常"，不会有任何报错。
+ * 面板只允许调用这里的函数，禁止自己乘 1000。
+ *
+ * 全部函数对 `undefined` / `null` / `NaN` / `Infinity` 返回 `'—'`，不抛异常：
+ * 只读打开一份坏文档时，用户需要看到"这个值坏了"，而不是一个崩掉的界面。
+ */
+
+/** 是否是可用于显示的有限数值。 */
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/**
+ * 科学计数法的紧凑写法：去掉尾随零与 `e+` 的加号。
+ *
+ * `3.00000e+7` → `3e7`，`7.60000e-4` → `7.6e-4`。
+ * 不省略指数：大/小量级下固定小数位会把 300 kN 与 300 000 kN 写成同一个数。
+ */
+function trimExponential(text) {
+  const [mantissa, exponent] = text.split('e')
+  const trimmed = mantissa.includes('.')
+    ? mantissa.replace(/0+$/, '').replace(/\.$/, '')
+    : mantissa
+  const normalisedExponent = exponent.startsWith('+') ? exponent.slice(1) : exponent
+  return `${trimmed}e${normalisedExponent}`
+}
+
+/**
+ * 一般数值的紧凑表示（默认 6 位有效数字）。
+ *
+ * - `[1e-3, 1e6)` 用普通写法：工程图上 300、0.075 比 3e2、7.5e-2 好读；
+ * - 越出这个区间改用科学计数法，否则会得到一长串零。
+ */
+export function formatNumber(value, significant = 6) {
+  if (!isFiniteNumber(value)) return '—'
+  const normalised = Object.is(value, -0) ? 0 : value
+  const abs = Math.abs(normalised)
+  if (abs === 0) return '0'
+  if (abs >= 1e6 || abs < 1e-3) {
+    return trimExponential(normalised.toExponential(Math.max(0, significant - 1)))
+  }
+  return String(Number(normalised.toPrecision(significant)))
+}
+
+/** 长度：米 → 毫米（构件尺寸、位移都用它）。`toDisplayLength(0.3) === '300 mm'`。 */
+export function toDisplayLength(metres) {
+  if (!isFiniteNumber(metres)) return '—'
+  return `${formatNumber(metres * 1000)} mm`
+}
+
+/**
+ * 转角 / 层间位移角：rad。
+ *
+ * 小于 0.01 rad 时用科学计数法（`7.6e-4 rad`）：转角常在 1e-4 量级，
+ * 固定小数位会显示成一串 0.0007…，抄进计算书容易多数或少一个零。
+ */
+export function toDisplayRotation(radians) {
+  if (!isFiniteNumber(radians)) return '—'
+  const normalised = Object.is(radians, -0) ? 0 : radians
+  const abs = Math.abs(normalised)
+  if (abs === 0) return '0 rad'
+  if (abs < 1e-2) return `${trimExponential(normalised.toExponential(2))} rad`
+  return `${formatNumber(normalised)} rad`
+}
+
+/** 力：N → kN。 */
+export function toDisplayForce(newtons) {
+  if (!isFiniteNumber(newtons)) return '—'
+  return `${formatNumber(newtons / 1000)} kN`
+}
+
+/** 力矩：N·m → kN·m。 */
+export function toDisplayMoment(newtonMetres) {
+  if (!isFiniteNumber(newtonMetres)) return '—'
+  return `${formatNumber(newtonMetres / 1000)} kN·m`
+}
+
+/** 弹性模量：Pa → kN/m²（工程习惯里也可换算成 N/mm²，二者同一量纲的 1000 倍关系）。 */
+export function toDisplayModulus(pascals) {
+  if (!isFiniteNumber(pascals)) return '—'
+  return `${formatNumber(pascals / 1000)} kN/m²`
+}
+
+/** 质量密度：kg/m³（文档就是这个单位，不做换算）。 */
+export function toDisplayDensity(kilogramsPerCubicMetre) {
+  if (!isFiniteNumber(kilogramsPerCubicMetre)) return '—'
+  return `${formatNumber(kilogramsPerCubicMetre)} kg/m³`
+}
+
+/** 线荷载集度：N/m → kN/m。 */
+export function toDisplayLineLoad(newtonsPerMetre) {
+  if (!isFiniteNumber(newtonsPerMetre)) return '—'
+  return `${formatNumber(newtonsPerMetre / 1000)} kN/m`
+}
+
+/** 面荷载集度：N/m² → kN/m²。 */
+export function toDisplaySurfaceLoad(newtonsPerSquareMetre) {
+  if (!isFiniteNumber(newtonsPerSquareMetre)) return '—'
+  return `${formatNumber(newtonsPerSquareMetre / 1000)} kN/m²`
+}
+
+/**
+ * 楼层标高 / 层高：米 → 米。
+ *
+ * 楼层标高是**工程标高**（3.600 m），不是构件截面尺寸；这里刻意显示 m 而不是 mm，
+ * 但换算仍在同一文件里，面板不许自己拼单位。
+ */
+export function toDisplayElevation(metres) {
+  if (!isFiniteNumber(metres)) return '—'
+  return `${formatNumber(metres)} m`
+}
+
+/**
+ * 按**结果自带的单位**格式化一个量。
+ *
+ * 规范验算的 `demand` / `capacity` 带 `unit`（`rad` / `m` / `N` / …），
+ * 界面不能假定它一定是长度：层间位移角是 rad、反力是 N、位移是 m。
+ * 未知单位原样附在数值后（而不是猜一个换算），
+ * 这样将来新增指标不会因为界面不认识单位而显示错量纲。
+ */
+export function toDisplayMeasure(value, unit) {
+  if (!isFiniteNumber(value)) return '—'
+  switch (unit) {
+    case 'm':
+      return toDisplayLength(value)
+    case 'rad':
+      return toDisplayRotation(value)
+    case 'N':
+      return toDisplayForce(value)
+    case 'N·m':
+      return toDisplayMoment(value)
+    case 'N/m':
+      return toDisplayLineLoad(value)
+    case 'N/m²':
+      return toDisplaySurfaceLoad(value)
+    case 'Pa':
+      return toDisplayModulus(value)
+    case 'kg/m³':
+      return toDisplayDensity(value)
+    default:
+      return unit === undefined || unit === ''
+        ? formatNumber(value)
+        : `${formatNumber(value)} ${unit}`
+  }
+}

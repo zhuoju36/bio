@@ -1,0 +1,340 @@
+/**
+ * 属性面板：当前选中实体的只读字段。
+ *
+ * 支持四类选中：构件、截面、材料、分组。选中构件时**同时展开它引用的截面与材料**
+ * （ADR-0017 §六：截面/材料是定义引用），否则用户要在三个面板之间来回跳
+ * 才能回答"这根梁的 E 是多少"。
+ *
+ * ## 单位只在这里换算一次
+ *
+ * 文档层全部 SI；尺寸通过 `toDisplayLength` 显示为 mm，`E` 通过
+ * `toDisplayModulus` 显示为 kN/m²，密度本来就按 kg/m³ 存。面板自己**不乘 1000**。
+ *
+ * ## 只读
+ *
+ * 这里没有输入框、没有"保存"：编辑走编排层的 `edit()` 命令栈，
+ * 界面的职责是把当前状态说清楚（ADR-0017 §七）。
+ */
+
+import { createPanel } from './panel.js'
+import { store as defaultStore } from './store.js'
+import { HEADING_STYLE, NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
+import {
+  toDisplayDensity,
+  toDisplayElevation,
+  toDisplayLength,
+  toDisplayModulus,
+} from './units.js'
+import { h } from './vdom.js'
+
+const MEMBER_KIND_LABELS = {
+  beam: '梁',
+  column: '柱',
+  brace: '支撑',
+  wall: '墙',
+  slab: '板',
+  foundation: '基础',
+  truss: '桁架杆',
+}
+
+const MATERIAL_KIND_LABELS = {
+  concrete: '混凝土',
+  steel: '钢',
+  composite: '组合',
+}
+
+const GROUP_KIND_LABELS = {
+  storey: '楼层',
+  span: '跨',
+  panel: '节间',
+  array: '阵列',
+}
+
+function labelFor(map, kind) {
+  return map[kind] ?? (typeof kind === 'string' ? kind : '未知')
+}
+
+function asArray(value) {
+  return Array.isArray(value) ? value : []
+}
+
+function finiteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function findById(list, id) {
+  const wanted = finiteNumber(id)
+  if (wanted === undefined) return undefined
+  return asArray(list).find((item) => finiteNumber(item?.id) === wanted)
+}
+
+/**
+ * 来源（`origin`）的可读说明。
+ *
+ * 省略 `origin` 按契约视为手工填写；库来源把库 id / 版本 / 条目一起显示——
+ * "这份数据从哪版库来"是几年后回看计算书时必须能回答的问题（ADR-0019 §二）。
+ * 缺字段时如实写"未知"，不拼一个看起来完整的假来源。
+ */
+export function formatOrigin(origin) {
+  if (origin === undefined || origin === null) return '手工填写（未记录来源）'
+  const kind = origin.kind
+  if (kind === 'manual') {
+    return typeof origin.note === 'string' && origin.note.length > 0
+      ? `手工填写（${origin.note}）`
+      : '手工填写'
+  }
+  if (kind === 'library') {
+    const libraryId =
+      typeof origin.libraryId === 'string' && origin.libraryId.length > 0
+        ? origin.libraryId
+        : '未知库'
+    const libraryVersion =
+      typeof origin.libraryVersion === 'string' && origin.libraryVersion.length > 0
+        ? origin.libraryVersion
+        : '版本未知'
+    const entryId =
+      typeof origin.entryId === 'string' && origin.entryId.length > 0 ? origin.entryId : '未知'
+    return `库 ${libraryId} ${libraryVersion} · 条目 ${entryId}`
+  }
+  return `未知来源（${String(kind)}）`
+}
+
+/**
+ * 截面尺寸的可读写法（米 → mm）。
+ *
+ * 矩形按"宽 × 高"显示，其余形状按键值展开：形状决定 `params` 里有哪些键，
+ * 解释权在派生层，界面不替它猜哪个是"高"。
+ */
+export function sectionDimensions(section) {
+  const params = section?.params ?? {}
+  const entries = Object.entries(params).filter(([, value]) => finiteNumber(value) !== undefined)
+  if (entries.length === 0) return '未给出尺寸'
+
+  const b = finiteNumber(params['b'])
+  const height = finiteNumber(params['h'])
+  if (section?.shape === 'rect' && b !== undefined && height !== undefined) {
+    return `宽 ${toDisplayLength(b)} × 高 ${toDisplayLength(height)}`
+  }
+
+  return entries.map(([key, value]) => `${key} ${toDisplayLength(value)}`).join(' · ')
+}
+
+function row(label, value) {
+  return { label, value }
+}
+
+/** `dl` 行：值可能是很长的字符串，右对齐交给宿主样式。 */
+function renderRows(rows) {
+  return h(
+    'dl',
+    { class: 'bio-kv' },
+    ...rows.flatMap((item) => [
+      h('dt', null, item.label),
+      h('dd', null, item.value),
+    ]),
+  )
+}
+
+/**
+ * 纯函数：视图状态 → 属性表数据。
+ *
+ * @returns {{ empty: boolean, message: string, title: string, rows: readonly
+ *   { label: string, value: string }[] }}
+ */
+export function buildProperties(view) {
+  const document = view?.document
+  if (document === null || document === undefined) {
+    return {
+      empty: true,
+      message: view?.documentError ?? '尚未打开项目文档，无法显示属性。',
+      title: '属性',
+      rows: [],
+    }
+  }
+
+  const selection = view?.selection
+  if (selection === null || selection === undefined) {
+    return {
+      empty: false,
+      message: '未选中实体：在模型树中点击构件，或选择截面/材料。',
+      title: '属性',
+      rows: [],
+    }
+  }
+
+  const kind = selection.kind
+  const id = finiteNumber(selection.id)
+
+  if (kind === 'member') {
+    const member = findById(document.members, id)
+    if (member === undefined) {
+      return {
+        empty: false,
+        message: `选中的构件 #${String(selection.id)} 不在当前文档中（可能已被删除），请重新选择。`,
+        title: '属性',
+        rows: [],
+      }
+    }
+
+    const section = findById(document.sections, member.sectionId)
+    const material = findById(document.materials, member.materialId)
+    const rows = [
+      row('实体', `构件 #${String(member.id)}`),
+      row('名称', typeof member.name === 'string' && member.name.length > 0 ? member.name : '—'),
+      row('种类', labelFor(MEMBER_KIND_LABELS, member.kind)),
+    ]
+
+    if (member.sectionId === undefined || member.sectionId === null) {
+      rows.push(row('截面', '未指定'))
+    } else if (section === undefined) {
+      rows.push(row('截面', `#${String(member.sectionId)}（不在文档中）`))
+    } else {
+      rows.push(row('截面', `${String(section.name ?? '未命名截面')} #${String(section.id)}`))
+      rows.push(row('尺寸', sectionDimensions(section)))
+      rows.push(row('截面来源', formatOrigin(section.origin)))
+    }
+
+    if (member.materialId === undefined || member.materialId === null) {
+      rows.push(row('材料', '未指定'))
+    } else if (material === undefined) {
+      rows.push(row('材料', `#${String(member.materialId)}（不在文档中）`))
+    } else {
+      rows.push(row('材料', `${String(material.name ?? '未命名材料')} #${String(material.id)}`))
+      rows.push(row('弹性模量 E', toDisplayModulus(material.E)))
+      rows.push(row('密度', toDisplayDensity(material.density)))
+      rows.push(row('材料来源', formatOrigin(material.origin)))
+    }
+
+    return { empty: false, message: '', title: `构件 ${String(member.name ?? `#${member.id}`)}`, rows }
+  }
+
+  if (kind === 'section') {
+    const section = findById(document.sections, id)
+    if (section === undefined) {
+      return {
+        empty: false,
+        message: `选中的截面 #${String(selection.id)} 不在当前文档中（可能已被删除），请重新选择。`,
+        title: '属性',
+        rows: [],
+      }
+    }
+    return {
+      empty: false,
+      message: '',
+      title: `截面 ${String(section.name ?? `#${section.id}`)}`,
+      rows: [
+        row('实体', `截面 #${String(section.id)}`),
+        row('名称', String(section.name ?? '—')),
+        row('形状', String(section.shape ?? '未知')),
+        row('尺寸', sectionDimensions(section)),
+        row('来源', formatOrigin(section.origin)),
+      ],
+    }
+  }
+
+  if (kind === 'material') {
+    const material = findById(document.materials, id)
+    if (material === undefined) {
+      return {
+        empty: false,
+        message: `选中的材料 #${String(selection.id)} 不在当前文档中（可能已被删除），请重新选择。`,
+        title: '属性',
+        rows: [],
+      }
+    }
+    const nu = finiteNumber(material.nu)
+    const alphaT = finiteNumber(material.alphaT)
+    return {
+      empty: false,
+      message: '',
+      title: `材料 ${String(material.name ?? `#${material.id}`)}`,
+      rows: [
+        row('实体', `材料 #${String(material.id)}`),
+        row('名称', String(material.name ?? '—')),
+        row('种类', labelFor(MATERIAL_KIND_LABELS, material.kind)),
+        row('弹性模量 E', toDisplayModulus(material.E)),
+        row('密度', toDisplayDensity(material.density)),
+        row('泊松比 ν', nu === undefined ? '未给出' : String(nu)),
+        row('线膨胀系数 αT', alphaT === undefined ? '未给出' : `${alphaT} 1/K`),
+        row('来源', formatOrigin(material.origin)),
+      ],
+    }
+  }
+
+  if (kind === 'group') {
+    const group = findById(document.groups, id)
+    if (group === undefined) {
+      return {
+        empty: false,
+        message: `选中的分组 #${String(selection.id)} 不在当前文档中（可能已被删除），请重新选择。`,
+        title: '属性',
+        rows: [],
+      }
+    }
+    const attributes = group.attributes ?? {}
+    const elevation = finiteNumber(attributes['elevation'])
+    const height = finiteNumber(attributes['height'])
+    const order = finiteNumber(group.order)
+    return {
+      empty: false,
+      message: '',
+      title: `分组 ${String(group.name ?? `#${group.id}`)}`,
+      rows: [
+        row('实体', `分组 #${String(group.id)}`),
+        row('名称', String(group.name ?? '—')),
+        row('种类', labelFor(GROUP_KIND_LABELS, group.kind)),
+        ...(order === undefined ? [] : [row('排序 order', String(order))]),
+        ...(elevation === undefined ? [] : [row('标高', toDisplayElevation(elevation))]),
+        ...(height === undefined ? [] : [row('层高', toDisplayElevation(height))]),
+        row('属性', JSON.stringify(attributes)),
+      ],
+    }
+  }
+
+  return {
+    empty: false,
+    message: `未知的选中类型「${String(kind)}」：界面只认识 member / section / material / group。`,
+    title: '属性',
+    rows: [],
+  }
+}
+
+/** 纯函数：视图状态 → 属性面板 vnode。 */
+export function renderProperties(view) {
+  const properties = buildProperties(view)
+
+  return h(
+    'section',
+    { class: 'bio-properties' },
+    h('h3', { style: HEADING_STYLE }, '属性'),
+    h(
+      'p',
+      { style: NOTE_STYLE },
+      properties.title === '属性' ? '当前选中实体的只读字段' : properties.title,
+    ),
+    properties.message === ''
+      ? null
+      : h(
+          'p',
+          { style: properties.rows.length === 0 ? NOTE_STYLE : SUBHEADING_STYLE },
+          properties.message,
+        ),
+    properties.rows.length === 0 ? null : renderRows(properties.rows),
+  )
+}
+
+/** 造一个绑定指定 store 的属性面板（测试用）。 */
+export function createPropertiesPanel(store) {
+  return createPanel({
+    id: 'struct-workbench-properties',
+    title: '属性',
+    slot: 'right',
+    order: 10,
+    icon: '◧',
+    store,
+    render: renderProperties,
+  })
+}
+
+/** 客户端插件注册的属性面板（右侧槽位）。 */
+export const propertiesPanel = createPropertiesPanel(defaultStore)

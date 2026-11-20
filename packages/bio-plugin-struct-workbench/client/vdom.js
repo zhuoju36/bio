@@ -1,0 +1,76 @@
+/**
+ * 极简虚拟节点 + 真实 DOM 挂载。
+ *
+ * 为什么要一层 vnode、而不是让渲染函数直接 `document.createElement()`：
+ *
+ *  - 渲染函数保持**纯函数**（状态 → 节点树），Node 测试可以不用 DOM 就断言结构；
+ *  - 真正挂载时才接触 `document`，测试用一个最小 DOM 替身即可覆盖"挂载 + 事件"
+ *    这一段（仓库没有浏览器，`browser_navigate` 也起不来 Chrome）；
+ *  - 面板不各自拼字符串 innerHTML——那是最容易把用户数据（构件名、错误消息）
+ *    当 HTML 执行的地方。这里的文本一律走 `textContent`。
+ *
+ * 只实现四个面板需要的标签与属性，不追求通用虚拟 DOM。
+ */
+
+/**
+ * 建一个元素节点。
+ *
+ * `props.class` 用 `className` 而不是 `class`，是为了和 DOM API 同名，
+ * 减少"属性名拼错但页面看起来正常"的坑。
+ */
+export function h(tag, props, ...children) {
+  return {
+    tag,
+    props: props === null || props === undefined ? {} : props,
+    children: children.flat(Infinity),
+  }
+}
+
+/** 建一个文本节点。 */
+export function text(value) {
+  return { text: String(value) }
+}
+
+/** 空节点：条件渲染里 `&&` 会产出 `false` / `null`，挂载时忽略。 */
+export function nothing() {
+  return null
+}
+
+/**
+ * 把 vnode 挂成真实 DOM。
+ *
+ * 属性白名单刻意很短：面板只需要 class / style / title / dataset / click。
+ * 不实现 `innerHTML`——渲染出来的任何字符串都是用户数据，不能被当 HTML 解释。
+ */
+export function renderDom(node, document) {
+  if (node === null || node === undefined || node === false) {
+    return document.createTextNode('')
+  }
+  if (typeof node === 'string' || typeof node === 'number') {
+    return document.createTextNode(String(node))
+  }
+  if (node.text !== undefined) {
+    return document.createTextNode(String(node.text))
+  }
+
+  const element = document.createElement(node.tag)
+  const props = node.props ?? {}
+
+  if (typeof props.class === 'string') element.className = props.class
+  if (typeof props.style === 'string') element.style.cssText = props.style
+  if (typeof props.title === 'string') element.title = props.title
+  if (props.dataset !== undefined && props.dataset !== null) {
+    for (const [key, value] of Object.entries(props.dataset)) {
+      element.dataset[key] = String(value)
+    }
+  }
+  if (typeof props.onClick === 'function') {
+    element.addEventListener('click', props.onClick)
+  }
+
+  for (const child of node.children ?? []) {
+    if (child === null || child === undefined || child === false || child === '') continue
+    element.append(renderDom(child, document))
+  }
+  return element
+}

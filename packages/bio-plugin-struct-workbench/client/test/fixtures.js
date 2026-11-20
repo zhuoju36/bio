@@ -1,0 +1,324 @@
+/**
+ * 测试夹具：一份**刻意覆盖决策点**的文档与结果。
+ *
+ * 覆盖：两个楼层（乱序写入，验证排序）、按标高能归层的柱/梁、
+ * 落在所有楼层带之外的构件（验证"未分组"）、样式被多个工况复用、
+ * 组合引用工况、dofs=6 的平动/转动分量。
+ *
+ * 数值都取工程上可读的量级，测试里同时断言**显示字符串**——
+ * 只断言"渲染成功"测不出单位换算错 1000 倍。
+ */
+
+export const MATERIAL_C30 = {
+  id: 20,
+  name: 'C30',
+  kind: 'concrete',
+  E: 3e10,
+  nu: 0.2,
+  density: 2500,
+  alphaT: 1e-5,
+}
+
+export const SECTION_RECT = {
+  id: 10,
+  name: 'KL-1 300×600',
+  shape: 'rect',
+  params: { b: 0.3, h: 0.6 },
+  origin: { kind: 'manual', note: '结构平面图' },
+}
+
+export const SECTION_LIBRARY = {
+  id: 11,
+  name: 'HW300×300',
+  shape: 'H',
+  params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
+  origin: {
+    kind: 'library',
+    libraryId: 'gb-cn',
+    libraryVersion: '2024-11',
+    entryId: 'HW300x300',
+  },
+}
+
+/** 一份两层的演示文档。 */
+export function sampleDocument(overrides = {}) {
+  return {
+    formatVersion: 2,
+    guid: 'test-guid',
+    name: '两层框架',
+    units: 'SI',
+    conventions: 'bio/v1',
+    specializations: ['multistory'],
+    codes: ['GB50011'],
+    nextId: 100,
+    members: [
+      {
+        id: 1,
+        kind: 'column',
+        name: 'C1',
+        sectionId: 10,
+        materialId: 20,
+        points: [
+          [0, 0, 0],
+          [0, 0, 4],
+        ],
+      },
+      {
+        id: 2,
+        kind: 'column',
+        name: 'C2',
+        sectionId: 10,
+        materialId: 20,
+        points: [
+          [6, 0, 0],
+          [6, 0, 4],
+        ],
+      },
+      {
+        id: 3,
+        kind: 'beam',
+        name: 'B1',
+        sectionId: 10,
+        materialId: 20,
+        points: [
+          [0, 0, 4],
+          [6, 0, 4],
+        ],
+      },
+      {
+        id: 4,
+        kind: 'beam',
+        name: 'B2 悬空',
+        sectionId: 11,
+        materialId: 20,
+        points: [
+          [0, 0, 9],
+          [6, 0, 9],
+        ],
+      },
+    ],
+    sections: [SECTION_RECT, SECTION_LIBRARY],
+    materials: [MATERIAL_C30],
+    groups: [
+      // 刻意把 2 层写在前面：排序错误的实现会让它排到 1 层之前。
+      { id: 30, kind: 'storey', name: '2层', order: 2, attributes: { elevation: 4, height: 3.6 } },
+      { id: 31, kind: 'storey', name: '1层', order: 1, attributes: { elevation: 0, height: 4 } },
+    ],
+    supports: [],
+    patterns: [
+      {
+        id: 40,
+        name: '恒载样式',
+        kind: 'dead',
+        selfWeightMultiplier: 1,
+        loads: [{ kind: 'nodal', member: 3, end: 'i', components: { fz: -60000 } }],
+      },
+      {
+        id: 41,
+        name: '风载样式',
+        kind: 'wind',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fx: 30000 } }],
+      },
+    ],
+    loadCases: [
+      { id: 50, name: '恒载', patterns: [{ patternId: 40, factor: 1 }] },
+      { id: 51, name: '风载', patterns: [{ patternId: 41, factor: 1 }] },
+      {
+        id: 52,
+        name: '恒载+风载',
+        patterns: [
+          { patternId: 40, factor: 1 },
+          { patternId: 41, factor: 0.6 },
+        ],
+      },
+    ],
+    loadCombinations: [
+      {
+        id: 60,
+        name: '基本组合',
+        kind: 'fundamental',
+        factors: [
+          { caseId: 50, factor: 1.2 },
+          { caseId: 51, factor: 1.4 },
+        ],
+      },
+      {
+        id: 61,
+        name: '标准组合',
+        kind: 'characteristic',
+        factors: [
+          { caseId: 50, factor: 1 },
+          { caseId: 52, factor: 0.8 },
+        ],
+      },
+    ],
+    analysisConfig: {
+      type: 'linear',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+    ...overrides,
+  }
+}
+
+/** 24 个数的扁平数组（4 结点 × 6 自由度），按分量下标赋值。 */
+function flat(values) {
+  const array = new Array(24).fill(0)
+  for (const [index, value] of Object.entries(values)) array[Number(index)] = value
+  return array
+}
+
+/**
+ * 一次成功的求解结果。
+ *
+ * 恒载：平动最大 |uz| = 7.5e-5 m（0.075 mm，分量 2），
+ *       转动最大 |rz| = 7.6e-4 rad（分量 5）；
+ * 风载：平动最大 |ux| = 0.0021 m（2.1 mm，分量 0），
+ *       转动最大 |rz| = 1.2e-3 rad（分量 5）。
+ */
+export function sampleRun(overrides = {}) {
+  return {
+    solverId: 'femrs',
+    inputHash: 'hash-abc',
+    dofs: 6,
+    derivedFingerprint: 'rules/1',
+    result: {
+      cases: {
+        恒载: {
+          displacements: flat({ 2: -7.5e-5, 5: 7.6e-4 }),
+          reactions: flat({ 2: 90000, 5: 12000 }),
+        },
+        风载: {
+          displacements: flat({ 0: 0.0021, 5: 1.2e-3 }),
+          reactions: flat({ 0: 30000, 4: 6000 }),
+        },
+      },
+      provenance: {
+        solverId: 'femrs',
+        solverVersion: '0.1.0',
+        inputHash: 'hash-abc',
+        elementTypes: ['frame3d'],
+        timestamp: '2026-11-20T12:00:00.000Z',
+      },
+    },
+    elapsedMs: 12,
+    ranAt: '2026-11-20T12:00:00.000Z',
+    ...overrides,
+  }
+}
+
+/** 三条判据：一条通过、一条不通过、一条跳过（覆盖三态与 target 名称）。 */
+export function sampleChecks() {
+  return [
+    {
+      checkId: 'gb50011-2010.5.5.1',
+      verdict: 'pass',
+      criterion: '框架结构层间位移角 ≤ 1/550',
+      demand: 0.0008,
+      capacity: 0.0018181818,
+      unit: 'rad',
+      target: { kind: 'group', id: 31 },
+      caseName: '恒载',
+      inputs: { inputHash: 'hash-abc' },
+      codeVersion: 'GB 50011-2010（2016 修订版）',
+    },
+    {
+      checkId: 'gb50011-2010.5.5.1',
+      verdict: 'fail',
+      criterion: '框架结构层间位移角 ≤ 1/550',
+      demand: 0.0032,
+      capacity: 0.0018181818,
+      unit: 'rad',
+      target: { kind: 'group', id: 30 },
+      caseName: '风载',
+      inputs: { inputHash: 'hash-abc' },
+      codeVersion: 'GB 50011-2010（2016 修订版）',
+    },
+    {
+      checkId: 'gb50011-2010.5.5.1',
+      verdict: 'skipped',
+      criterion: '框架结构层间位移角 ≤ 1/550',
+      skipReason: '缺少指标提供者 storey.drift-ratio，请装配 bio-plugin-multistory',
+      target: { kind: 'group', id: 31 },
+      caseName: '基本组合',
+      inputs: { inputHash: 'hash-abc' },
+      codeVersion: 'GB 50011-2010（2016 修订版）',
+    },
+  ]
+}
+
+/** 已登记的一条验算规格（用来区分"没装规范插件"与"全部跳过"）。 */
+export function sampleSpecs() {
+  return [
+    {
+      id: 'gb50011-2010.5.5.1',
+      label: '多高层层间位移角限值',
+      code: 'GB 50011-2010',
+      codeVersion: 'GB 50011-2010（2016 修订版）',
+      requiresMetrics: ['storey.drift-ratio'],
+    },
+  ]
+}
+
+/**
+ * 可变的替身数据源：模拟宿主桥接的 `ctx.structAnalysis` + 两条事件订阅。
+ *
+ * 测试通过 `emit()` 走**真实的事件处理路径**（store.connect 里注册的监听器），
+ * 而不是直接调用 store 的内部方法——否则"订阅事件"这件事根本没被测到。
+ */
+export function createFakeSource(options = {}) {
+  let document = options.document ?? null
+  let run = options.run
+  let stale = options.stale === true
+  let checks = options.checks
+  let checkSpecs = options.checkSpecs
+  let checksError = options.checksError ?? null
+  let shouldThrowOnChecks = options.throwOnChecks === true
+  const handlers = new Map()
+
+  return {
+    document: () => document,
+    result: () => run,
+    get stale() {
+      return stale
+    },
+    checkSpecs: () => checkSpecs,
+    runChecks: () => {
+      if (shouldThrowOnChecks) throw new Error(checksError ?? '验算执行失败')
+      return checks ?? []
+    },
+    on(event, handler) {
+      const list = handlers.get(event) ?? []
+      list.push(handler)
+      handlers.set(event, list)
+      return () => {
+        const current = handlers.get(event) ?? []
+        handlers.set(
+          event,
+          current.filter((item) => item !== handler),
+        )
+      }
+    },
+    emit(event, payload) {
+      for (const handler of [...(handlers.get(event) ?? [])]) handler(payload)
+    },
+    listenerCount(event) {
+      return (handlers.get(event) ?? []).length
+    },
+    setDocument(next) {
+      document = next
+    },
+    setResult(nextRun, nextStale = false) {
+      run = nextRun
+      stale = nextStale
+    },
+    setChecks(nextChecks, nextSpecs, nextError = null) {
+      checks = nextChecks
+      checkSpecs = nextSpecs
+      checksError = nextError
+    },
+    setThrowOnChecks(value) {
+      shouldThrowOnChecks = value
+    },
+  }
+}
