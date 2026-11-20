@@ -42,7 +42,7 @@
 | T8 | 材料/截面库：注册表契约 + `ctx.structLibraries` + 内置 `gb-cn` 库 + 导入即快照 | 0019 全部 | `feat/struct-libraries` | ✅ 已合并 |
 | T9 | 规范验算：`CheckSpec`/`CheckResult`/`summarizeChecks` + `ctx.structChecks` + `bio-plugin-norm-cn`（GB 50011 5.5.1 层间位移角） | 0018 全部 | `feat/struct-checks` | ✅ 已合并 |
 | T10 | workbench 界面客户端：模型树 / 属性 / 荷载三级 / 结果（85 例测试，**未经真人视觉验收**） | 0017 §十（UI 半边） | `feat/struct-workbench-ui` | ✅ 已合并 |
-| T10b | 界面接线：profile 的 client 清单项 + `ctx.structAnalysis` → 浏览器的事件桥 + 客户端测试进 `pnpm test` | 0017 §十 | `feat/struct-ui-wiring` | 🔨 开工 |
+| T10b | 界面接线：client 清单项 + `/api/struct/state` + SSE 事件桥 + 客户端测试进 `pnpm test` | 0017 §十 | `feat/struct-ui-wiring` | ✅ 已合并（视觉仍未经真人验收） |
 | T11 | 结构工具表：`struct.run` / `struct.check` / `struct.query_result` | 0016 + 0017 §十 | `feat/struct-tools` | ✅ 已合并 |
 
 ---
