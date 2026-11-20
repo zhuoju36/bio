@@ -101,9 +101,9 @@ test('内联参数表也能正确推导（不依赖 as const）', async () => {
     },
     execute(args) {
       const ids: readonly number[] = args.ids
-      // 内联字面量里的 enum 数组会被上下文拓宽成 string[]，所以这里只能是 string；
-      // 字面量联合的收窄由上面 SAMPLE_PARAMS（`as const`）那条编译期断言保证。
-      const mode: string | undefined = args.mode
+      // 内联字面量里的 enum 在 const 类型参数下保留字面量，因此能收窄成 'a' | 'b'；
+      // 若 defineTool 的 P 丢了 const，这一行本身就会编译失败（这就是那条防回归）。
+      const mode: 'a' | 'b' | undefined = args.mode
       return { count: ids.length, mode }
     },
   })

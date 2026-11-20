@@ -251,8 +251,12 @@ const TOOL_NAME = /^[a-z][a-z0-9]*(?:[._][a-z0-9]+)+$/
  *
  * 名字格式在**定义时**就校验并抛错：工具表是模块加载期构建的，
  * 一个拼错的名字若被静默接受，会在很久之后以"模型怎么不调用这个工具"暴露。
+ *
+ * `P` 用 `const` 类型参数：内联对象字面量里的 `enum` 数组默认会被上下文
+ * 拓宽成 `string[]`，`InferValue` 就收窄不出字面量联合；加 `const` 后内联
+ * 定义与 `as const` 常量拿到同一份类型。`S`（输出 schema）没有这个问题，保持原样。
  */
-export function defineTool<P extends ParamShape, S extends ValueSpec | undefined = undefined>(
+export function defineTool<const P extends ParamShape, S extends ValueSpec | undefined = undefined>(
   definition: ToolDefinition<P, S>,
 ): ToolDescriptor {
   if (!TOOL_NAME.test(definition.name)) {
