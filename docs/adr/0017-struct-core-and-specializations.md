@@ -119,7 +119,7 @@ interface StructSpecialization {
 注册进 `ctx.structSpecializations`。多高层、桥梁、塔架、光伏、风电**互相并列**，
 由 profile 决定装哪几个——这与 [ADR-0012](0012-discipline-profiles.md) 的装配方式一致。
 
-**`bio-plugin-struct` 更名为 `bio-struct-multistory`**：它现有的全部配置项
+**`bio-plugin-struct` 更名为 `bio-plugin-struct-multistory`**（插件统一 `bio-plugin-*` 前缀，`bio-struct-*` 留给库）：它现有的全部配置项
 （梁截面、梁标高、柱高、轴网算不算梁）都是多高层建筑假设，留在通用名字下会持续误导。
 
 ### 五、项目声明自己需要哪些特化，缺失时诚实降级
@@ -137,7 +137,7 @@ interface ProjectDocument {
 ```
 
 打开项目时，若 `specializations` 里有当前 profile 没装的项：
-**显式提示**「该项目需要 `bio-struct-multistory`（多高层）才能完整解析楼层与导荷」，
+**显式提示**「该项目需要 `bio-plugin-struct-multistory`（多高层）才能完整解析楼层与导荷」，
 并允许**只读打开**——让用户能看见数据，而不是打不开或静默丢字段。
 与 [ADR-0011](0011-cad-editing-as-base-profession.md) §四的 `recommends` / `degraded` 同一语义。
 
@@ -292,5 +292,7 @@ interface DerivedValue<T> {
   `packages/bio-struct-solver-femrs`（`frame3d` 适配 + provenance）、
   `packages/bio-struct-from-draft`（图纸提取）
 - 待落地：`ProjectDocument` 与校验器、`ctx.structModel` / `ctx.structSolvers` / `ctx.structAnalysis`、
-  `bio-struct-workbench`、`bio-struct-multistory`（由 `bio-plugin-struct` 改写）、特化注册表类型
+  `bio-plugin-struct-workbench`、`bio-plugin-struct-multistory`（由 `bio-plugin-struct` 改写）、特化注册表类型
+- 已落地：`ProjectDocument` 与校验器、`ctx.structAnalysis` 与三个注册表、
+  `bio-plugin-struct-workbench`、`bio-plugin-struct-multistory`（`storey` 分组种类 + 层指标）
 - 规划背景：[struct-plugins.md](../struct-plugins.md) · [struct-model-layers.md](../struct-model-layers.md)

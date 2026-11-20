@@ -116,8 +116,15 @@ interface NormPlugin {
 ctx.structMetrics.register({
   id: 'storey.drift-ratio',
   label: '层间位移角',
-  compute(doc, result): readonly { groupId: string; value: number }[]
+  // IR 必需：SolveResult 里的位移是按 dof 下标的扁平数组，
+  // 没有结点坐标就无法把位移归到楼层/构件（ADR-0020 之后同步调整，见 §四之一）
+  compute(doc, model, result): readonly MetricResult[]
 })
+
+// MetricResult = MetricValue | MetricSkip
+//   MetricValue { kind:'value';   target; caseName?; value }
+//   MetricSkip  { kind:'skipped'; target; caseName?; reason }
+// caseName 在值上而不在 target 上：target 是实体身份，工况是观测条件。
 
 // 规范插件声明：我需要什么指标
 checks: [{
