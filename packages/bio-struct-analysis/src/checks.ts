@@ -307,6 +307,82 @@ export function runChecks(
   return results
 }
 
+/**
+ * 一次验算的**汇总**。
+ *
+ * 三态 + 计数，而不是一个布尔或一个"最差项"：ADR-0018 §八 要求界面显示
+ * 「12 项验算：9 通过、1 不通过、2 跳过」——只报失败项会让人以为其余都通过了，
+ * 而其中可能有根本没算的。
+ */
+export interface CheckSummary {
+  /** 这次实际跑了多少条判据（0 表示没有任何规范插件产出结论）。 */
+  readonly total: number
+  readonly pass: number
+  readonly fail: number
+  readonly skipped: number
+  /**
+   * 总体结论。
+   *
+   * **`'none'` 不是 `'pass'`**：它表示"没有任何一条判据成立为通过"——
+   * 可能是没装规范插件（`total === 0`），也可能全部跳过（缺指标/缺数据）。
+   * 理由见 {@link summarizeChecks}。
+   */
+  readonly verdict: 'none' | 'pass' | 'fail'
+}
+
+/**
+ * 把一批判据汇总成可展示的结论。
+ *
+ * ## 为什么需要它：`every` 对空数组返回 `true`
+ *
+ * 汇总界面最自然的写法是 `results.every((r) => r.verdict === 'pass')`。
+ * 对空数组它返回 **`true`**，于是"一项验算都没跑"会被渲染成"全部通过"——
+ * 这正是 ADR-0018 §八 要杀的那类静默通过（"没算"与"通过"在界面上长得一样）。
+ * 汇总必须由**知道总数**的函数来做，`verdict` 才有地方表达"没有结论"。
+ *
+ * ## 判定表
+ *
+ * | 情况 | `verdict` | 理由 |
+ * |---|---|---|
+ * | `total === 0` | `'none'` | 没装规范插件/一条条文都没跑，没有结论可言 |
+ * | 任一 `fail` | `'fail'` | 有明确不满足，总体不能算过 |
+ * | 有 `pass`、无 `fail` | `'pass'` | 至少验成了一些；**跳过项不否决通过**，但 `skipped` 计数必须显示出来 |
+ * | 全部 `skipped` | `'none'` | 一条都没验成——"无法判断"不等于"满足" |
+ *
+ * 全部跳过的情形要单独说清楚：`total > 0` 但 `pass === 0 && fail === 0` 时
+ * 返回 `'none'` 而不是 `'pass'`。跳过意味着**缺数据或无法判断**（缺指标、
+ * 楼层为空、模型不完整），工程上"无法判断"绝不能被读成"满足规范"。
+ * 一个项目只因缺插件而全跳过、却显示"通过"，比直接报错危险得多。
+ *
+ * 纯函数：不读注册表，CLI / 工具表 / 界面共用同一段判定，避免每个调用点
+ * 各写一份 `every(...)` 而各自漏掉空数组这个坑。
+ */
+export function summarizeChecks(results: readonly CheckResult[]): CheckSummary {
+  let pass = 0
+  let fail = 0
+  let skipped = 0
+  for (const result of results) {
+    if (result.verdict === 'pass') pass += 1
+    else if (result.verdict === 'fail') fail += 1
+    else skipped += 1
+  }
+
+  const total = results.length
+  let verdict: CheckSummary['verdict']
+  if (total === 0) {
+    verdict = 'none'
+  } else if (fail > 0) {
+    verdict = 'fail'
+  } else if (pass > 0) {
+    verdict = 'pass'
+  } else {
+    // total > 0 且没有任何通过/不通过：全部是 skipped。
+    verdict = 'none'
+  }
+
+  return { total, pass, fail, skipped, verdict }
+}
+
 /** 一条结果的契约一致性；问题一次列全，避免改一个报一个。 */
 function requireConsistentResult(spec: CheckSpec, result: CheckResult, index: number): void {
   const position = `第 ${index + 1} 条结果`

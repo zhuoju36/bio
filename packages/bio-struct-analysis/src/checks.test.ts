@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@zhuoju36/bio-core'
 
-import { CheckRegistry, runChecks } from './checks.ts'
+import { CheckRegistry, runChecks, summarizeChecks } from './checks.ts'
 import type { CheckContext, CheckResult, CheckSpec } from './checks.ts'
 import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
 import type { ProjectDocument } from './document.ts'
@@ -406,4 +406,83 @@ test('CheckRegistry.list 按注册顺序（也是默认验算与展示顺序）'
     ['c.3', 'a.1', 'b.2'],
     '不做字典序重排：条文顺序由插件作者按计算书章节决定',
   )
+})
+
+/* ─────────────────────────── 汇总 ─────────────────────────── */
+
+/**
+ * 汇总的决策点：**"没有结论"必须有自己的取值**。
+ *
+ * 界面很容易写成 `results.every((r) => r.verdict === 'pass')`，而它
+ * 对空数组返回 `true`——"一项没跑"会被渲染成"全部通过"。
+ * 这一节把 `none` / `pass` / `fail` 的边界钉死。
+ */
+
+function resultsOf(verdicts: readonly CheckResult['verdict'][]): readonly CheckResult[] {
+  return verdicts.map((verdict, index) =>
+    resultOf('summary', verdict === 'skipped'
+      ? { verdict, skipReason: `第 ${index + 1} 条算不出来` }
+      : { verdict }),
+  )
+}
+
+test('汇总：空数组是 none（不是 pass）——「一项没跑」不能渲染成「全部通过」', () => {
+  assert.deepEqual(summarizeChecks([]), {
+    total: 0,
+    pass: 0,
+    fail: 0,
+    skipped: 0,
+    verdict: 'none',
+  })
+
+  // 这条断言说明为什么必须有 summarizeChecks：最自然的那行代码会给出 true。
+  assert.equal([].every(() => true), true, '空数组的 every 恒为 true——所以不能拿它当汇总结论')
+})
+
+test('汇总：全部 skipped 是 none（无法判断 ≠ 满足规范）', () => {
+  const summary = summarizeChecks(resultsOf(['skipped', 'skipped', 'skipped']))
+
+  assert.deepEqual(summary, { total: 3, pass: 0, fail: 0, skipped: 3, verdict: 'none' })
+})
+
+test('汇总：任一 fail 即 fail，即使其余全部通过', () => {
+  const summary = summarizeChecks(resultsOf(['pass', 'fail', 'pass', 'skipped']))
+
+  assert.deepEqual(summary, { total: 4, pass: 2, fail: 1, skipped: 1, verdict: 'fail' })
+})
+
+test('汇总：全部通过 → pass，计数完整', () => {
+  assert.deepEqual(summarizeChecks(resultsOf(['pass', 'pass'])), {
+    total: 2,
+    pass: 2,
+    fail: 0,
+    skipped: 0,
+    verdict: 'pass',
+  })
+})
+
+test('汇总：有 pass 时跳过项不否决通过，但 skipped 计数必须保留', () => {
+  // "跳过"是"这条没验成"，不是"整体不通过"；但界面要靠计数把
+  // 「9 通过 / 2 跳过」显示出来，否则用户以为 11 项都验了。
+  assert.deepEqual(summarizeChecks(resultsOf(['pass', 'skipped', 'pass'])), {
+    total: 3,
+    pass: 2,
+    fail: 0,
+    skipped: 1,
+    verdict: 'pass',
+  })
+})
+
+test('汇总：total 恒等于三类计数之和（不会漏算或重复）', () => {
+  for (const verdicts of [
+    [],
+    ['pass'],
+    ['fail'],
+    ['skipped'],
+    ['pass', 'fail', 'skipped', 'pass', 'skipped'],
+  ] as const) {
+    const summary = summarizeChecks(resultsOf(verdicts))
+    assert.equal(summary.total, summary.pass + summary.fail + summary.skipped)
+    assert.equal(summary.total, verdicts.length)
+  }
 })
