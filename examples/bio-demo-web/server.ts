@@ -72,7 +72,8 @@ for (const [label, path] of [
 const femrsPath = process.env['FEMRS_MODULE'] ?? FEMRS_CANDIDATES.find((p) => existsSync(p))
 if (femrsPath) {
   // 探测到的路径要写回环境变量：femrs 求解器插件按约定「配置留空 → 读 FEMRS_MODULE」，
-  // 不写回的话，自动探测只对旧插件的显式构造生效，装配出来的求解器会因缺内核而起不来。
+  // 不写回的话，装配出来的求解器会因缺内核而起不来。
+  // （图纸提取插件不再持有求解器，它不需要这个路径；这里只服务于求解器插件。）
   process.env['FEMRS_MODULE'] = femrsPath
 }
 if (!femrsPath) {
@@ -609,8 +610,8 @@ const server = createServer(async (request, response) => {
       // 提取规则由**结构专业插件**决定（ADR-0011 §七），平台不知道
       // "梁图层上的线是梁"。规则取值来自该插件的设置。
       const result = host.ctx.struct.extract(document)
-      // 派生属于 store（`ctx.struct.derive` 已标废弃）：提取结果只带 `sectionId` /
-      // `materialId` 引用，所以要显式把插件生成的定义一起交给 store。
+      // 派生属于 store（`ctx.struct.derive` 曾经存在，T7c 已删除）：提取结果只带
+      // `sectionId` / `materialId` 引用，所以要显式把插件生成的定义一起交给 store。
       // 这里构造的是**完整 v2 文档**（store 负责补 `patterns` 等集合）；
       // 工况只能引用样式，不能内联荷载。
       const store = new StructModelStore({

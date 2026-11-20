@@ -9,18 +9,20 @@ import StructPlugin from './index.ts'
 import type { StructService } from './index.ts'
 
 /**
- * 结构插件的**配置 → 定义 → 提取 → 派生**链路。
+ * 结构插件的**配置 → 定义 → 提取**链路。
  *
- * 这个包在 T4 之前零测试；这里钉住三件最容易漂移的事：
+ * 这个包在 T4 之前零测试；这里钉住四件最容易漂移的事：
  *  1. 配置的毫米截面生成 `SectionDef`（米），id 与提取出的构件引用一致；
  *  2. 提取可从调用方给的 `firstId` 续号，不会二次提取时重复发号；
- *  3. `derive()` 的 fallback 不会把"调用方截面 + 插件材料"拼成混合文档。
+ *  3. 提取规则只认构件图层，其余图元如实进 `skipped`；
+ *  4. **服务面只剩提取**：`derive` / `solve` 已删除（T7c），不得悄悄长回来。
  */
 
-/** 一张最小结构平面图：一根梁、一根柱。 */
+/** 一张最小结构平面图：一根梁、一根柱，外加一条不参与提取的轴网线。 */
 const ENTITIES: DraftEntity[] = [
   { kind: 'line', rawType: 'LINE', layer: '梁', points: [0, 0, 6, 0] },
   { kind: 'circle', rawType: 'CIRCLE', layer: '柱', points: [0, 0, 0.2] },
+  { kind: 'line', rawType: 'LINE', layer: '轴网', points: [0, 0, 0, 6] },
 ]
 
 async function openDraft(): Promise<DraftDocument> {
@@ -28,14 +30,14 @@ async function openDraft(): Promise<DraftDocument> {
   return service.open(new Uint8Array([1]))
 }
 
-/** 起一个真实宿主并装上结构插件；femrs 只配置路径，不加载。 */
+/** 起一个真实宿主并装上结构插件；提取不需要任何 wasm 内核。 */
 async function startStruct(): Promise<{
   host: ReturnType<typeof createHost>
   struct: StructService
 }> {
   const host = createHost()
   await host.start()
-  await host.use(StructPlugin, { femrsModule: '/nonexistent/femrs.js' })
+  await host.use(StructPlugin, {})
   const struct = host.ctx.struct
   assert.ok(struct, 'ctx.struct 应可用')
   return { host, struct }
@@ -72,6 +74,7 @@ test('插件：提取出的构件引用 definitions 里的 id，没有悬空引�
     const materialIds = new Set(struct.definitions.materials.map((material) => material.id))
 
     assert.equal(result.members.length, 2)
+    assert.equal(result.used, 2, '梁与柱各算一个参与提取的图元')
     for (const member of result.members) {
       assert.ok(member.sectionId !== undefined && sectionIds.has(member.sectionId))
       assert.ok(member.materialId !== undefined && materialIds.has(member.materialId))
@@ -82,6 +85,42 @@ test('插件：提取出的构件引用 definitions 里的 id，没有悬空引�
       '构件从定义之后开始发号',
     )
     assert.deepEqual(result.notes, [], '引用齐全时不应有"缺定义"说明')
+
+    // 梁与柱各自的规则值要真的落进几何：z 取配置、柱高从 baseZ 起算。
+    const [beam, column] = result.members
+    assert.equal(beam?.kind, 'beam')
+    assert.equal(beam?.name, 'KL1')
+    assert.equal(beam?.sectionId, struct.rules.beamSectionId)
+    assert.deepEqual(beam?.points, [
+      [0, 0, struct.rules.beamZ],
+      [6, 0, struct.rules.beamZ],
+    ])
+    assert.equal(column?.kind, 'column')
+    assert.equal(column?.name, 'KZ1')
+    assert.equal(column?.sectionId, struct.rules.columnSectionId)
+    assert.deepEqual(column?.points, [
+      [0, 0, struct.rules.columnBaseZ],
+      [0, 0, struct.rules.columnBaseZ + struct.rules.columnHeight],
+    ])
+
+    // 非构件图层不是"丢弃"，而是进 skipped 并说明原因
+    assert.equal(result.skipped.length, 1)
+    assert.equal(result.skipped[0]?.layer, '轴网')
+    assert.match(result.skipped[0]?.reason ?? '', /不属于构件图层/)
+  } finally {
+    await host.stop()
+  }
+})
+
+test('插件：includeGridAsBeams 打开后轴网线才变成梁', async () => {
+  const host = createHost()
+  await host.start()
+  try {
+    await host.use(StructPlugin, { includeGridAsBeams: true })
+    const result = host.ctx.struct.extract(await openDraft())
+    assert.equal(result.members.length, 3)
+    assert.equal(result.members.filter((member) => member.kind === 'beam').length, 2)
+    assert.deepEqual(result.skipped, [])
   } finally {
     await host.stop()
   }
@@ -117,40 +156,16 @@ test('插件：firstId 小于定义区时显式失败，不覆盖 1–3', async 
   }
 })
 
-test('插件：derive 在调用方完全没给定义时用插件生成的定义', async () => {
+test('插件：服务面只剩提取，derive / solve 已从服务上删除', async () => {
   const { host, struct } = await startStruct()
   try {
-    const { members } = struct.extract(await openDraft())
-    const derived = struct.derive({ name: '来自图纸', members: [...members] })
-
-    assert.equal(derived.model.elements.length, 2)
-    const beam = derived.model.elements.find((element) => element.id === 1)!
-    assert.equal(beam.props?.['E'], 3.0e10)
-    assert.equal(beam.props?.['b'], 0.3)
-    assert.equal(beam.props?.['h'], 0.6)
-  } finally {
-    await host.stop()
-  }
-})
-
-test('插件：derive 不把调用方截面与插件材料拼成混合文档', async () => {
-  const { host, struct } = await startStruct()
-  try {
-    const { members } = struct.extract(await openDraft())
-    // 只给 sections、不给 materials：缺的一边必须留空并显式失败，
-    // 而不是悄悄拿插件的 C30 补上。
-    assert.throws(
-      () =>
-        struct.derive({
-          name: '混合',
-          members: [...members],
-          sections: [
-            { id: 2, name: '调用方梁截面', shape: 'rect', params: { b: 0.5, h: 0.9 } },
-            { id: 3, name: '调用方柱截面', shape: 'rect', params: { b: 0.5, h: 0.5 } },
-          ],
-        }),
-      /不存在的材料 1/,
-    )
+    // 这里刻意的 `as any` 是本仓库唯一允许的用法：要断言的正是"属性不存在"，
+    // 类型系统没有"不存在"的表示；不绕过类型就只能写成永远通过的自证。
+    // 它只读、不参与任何运行逻辑。
+    const legacy = struct as any
+    assert.equal(typeof legacy.derive, 'undefined', 'derive 不应再出现在 ctx.struct 上')
+    assert.equal(typeof legacy.solve, 'undefined', 'solve 不应再出现在 ctx.struct 上')
+    assert.equal(typeof struct.extract, 'function', 'extract 必须保留')
   } finally {
     await host.stop()
   }

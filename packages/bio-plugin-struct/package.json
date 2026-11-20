@@ -2,7 +2,7 @@
   "name": "@zhuoju36/bio-plugin-struct",
   "version": "0.1.0",
   "private": true,
-  "description": "\u7ed3\u6784\u4e13\u4e1a\u63d2\u4ef6\uff1a\u4ece\u56fe\u7eb8\u63d0\u53d6\u6784\u4ef6 + femrs \u6c42\u89e3",
+  "description": "结构专业插件：从图纸提取构件（派生与求解属于 bio-struct-model / workbench）",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "exports": {
@@ -28,8 +28,7 @@
     "@zhuoju36/bio-sdk": "workspace:*",
     "@zhuoju36/bio-struct-analysis": "workspace:*",
     "@zhuoju36/bio-struct-from-draft": "workspace:*",
-    "@zhuoju36/bio-struct-model": "workspace:*",
-    "@zhuoju36/bio-struct-solver-femrs": "workspace:*"
+    "@zhuoju36/bio-struct-model": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

@@ -56,7 +56,8 @@ const AI_LAYER = {
  *
  * 旧 `bio-plugin-struct` **没有消失**，但只剩提取（以及它自带的客户端面板）：
  * 按 ADR-0017 §四，提取规则属于特化能力，其契约（`extractor`）尚未落地，
- * 所以暂时留在旧插件里；`derive` / `solve` 已标废弃，退场见 T7c。
+ * 所以暂时留在旧插件里。它**曾经**还挂着 `derive` / `solve`，
+ * 那两个方法已在 T7c 删除——派生归 `StructModelStore`，求解归 `ctx.structAnalysis`。
  */
 const STRUCT_LAYER = {
   bundle: '@zhuoju36/bio-bundle-struct',

@@ -2,20 +2,25 @@ import { Service } from '@zhuoju36/bio-sdk'
 import type { Context } from '@zhuoju36/bio-sdk'
 import { defineConfig } from '@zhuoju36/bio-core'
 import type { DraftDocument } from '@zhuoju36/bio-draft'
-import type {
-  AnalysisModel,
-  MaterialDef,
-  SectionDef,
-  SolveResult,
-} from '@zhuoju36/bio-struct-analysis'
+import type { MaterialDef, SectionDef } from '@zhuoju36/bio-struct-analysis'
 import { extractMembers } from '@zhuoju36/bio-struct-from-draft'
 import type { ExtractionResult } from '@zhuoju36/bio-struct-from-draft'
-import type { StructModel } from '@zhuoju36/bio-struct-model'
-import { DEFAULT_RULES, StructModelStore, parseSection } from '@zhuoju36/bio-struct-model'
-import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
+import { parseSection } from '@zhuoju36/bio-struct-model'
 
 /**
- * 结构专业插件。
+ * 结构专业的**图纸提取**插件。
+ *
+ * 本插件的职责只有一件：把 Draft 图元按规则转成构件定义
+ * （`extract()` 负责构件，配置负责它引用的截面/材料）。
+ * **派生与求解都不属于它**：派生归 `@zhuoju36/bio-struct-model` 的
+ * `StructModelStore`（纯函数 `(doc) => IR`），求解归
+ * `@zhuoju36/bio-plugin-struct-workbench` 的 `ctx.structAnalysis`
+ * （ADR-0017 §一§四§十）。
+ *
+ * 包名 `bio-plugin-struct` 是**历史遗留**：ADR-0017 §四 曾计划把它更名为
+ * `bio-plugin-struct-multistory`，但实际演进中"多高层特化能力"（`storey`
+ * 分组种类 + 层指标）由新建的同名插件承担，旧插件真正独有的是图纸提取。
+ * 改名的连带成本与收益不成比例，因此名字保留、职责按本文件说明收窄。
  *
  * 按 [ADR-0011](../../../docs/adr/0011-cad-editing-as-base-profession.md) §七，
  * **提取规则属于专业**：平台只给"遍历图纸、按图层查询"的机制，
@@ -34,12 +39,6 @@ export const STRUCT_CONFIG = defineConfig({
   label: '结构提取',
   description: '从图纸提取梁柱的规则。这些是结构专业的判断，平台不知道。',
   fields: {
-    femrsModule: {
-      kind: 'string',
-      label: '求解内核（wasm 路径）',
-      default: '',
-      description: 'femrs 的 femrs.js 路径；留空则读环境变量 FEMRS_MODULE',
-    },
     beamSection: {
       kind: 'string',
       label: '梁截面',
@@ -100,31 +99,16 @@ export interface ExtractOptions {
   readonly firstId?: number
 }
 
-/** `ctx.struct` 的服务面。 */
+/**
+ * `ctx.struct` 的服务面。
+ *
+ * **只有提取**。派生与求解不在本服务上（ADR-0017 §一§四§十）：
+ * 前者用 `@zhuoju36/bio-struct-model` 的 `StructModelStore.derive()`，
+ * 后者用 `@zhuoju36/bio-plugin-struct-workbench` 的 `ctx.structAnalysis`。
+ */
 export interface StructService {
   /** 从图纸提取构件（行内规则来自本插件配置）。 */
   extract(document: DraftDocument, options?: ExtractOptions): ExtractionResult
-  /**
-   * 派生分析模型（模型**完全没给定义**时，用本插件生成的截面/材料补上）。
-   *
-   * @deprecated 派生属于模型仓库/工作台，不属于某个专业插件
-   * （ADR-0017 §一§四：派生是纯函数 `(doc) => IR`，特化插件不参与）。
-   * 请改用 `@zhuoju36/bio-struct-model` 的 `StructModelStore.derive()`，
-   * 或 `@zhuoju36/bio-plugin-struct-workbench` 的 `ctx.structAnalysis`（它会把
-   * 检查 → 派生 → 选求解器 → 求解 → 缓存串起来）。
-   * 本方法只为兼容旧调用方保留，**不要新增调用**；删除它属于 T7c（旧插件退场）。
-   */
-  derive(model: StructModel): ReturnType<StructModelStore['derive']>
-  /**
-   * 求解。
-   *
-   * @deprecated 求解器已改为注册表 + 编排，不再由专业插件直接持有内核
-   * （ADR-0017 §十）。请打开文档后走 `@zhuoju36/bio-plugin-struct-workbench`
-   * 的 `ctx.structAnalysis.open(document)` → `run()`：
-   * 结果按 `inputHash` 绑定输入、过期即失效，这些语义本方法都没有。
-   * 本方法只为兼容旧调用方保留，**不要新增调用**；删除它属于 T7c（旧插件退场）。
-   */
-  solve(model: AnalysisModel): Promise<SolveResult>
   /** 本插件为配置生成的截面/材料定义；调用方用它与提取出的构件组成文档。 */
   readonly definitions: StructDefinitions
   /** 当前生效的提取规则（供界面展示与调试）。 */
@@ -148,7 +132,6 @@ declare module 'cordis' {
 }
 
 interface StructPluginConfig {
-  readonly femrsModule?: string
   readonly beamSection?: string
   readonly columnSection?: string
   readonly beamZ?: number
@@ -188,26 +171,12 @@ export default class StructPlugin extends Service implements StructService {
   static readonly recommends = ['bio-plugin-cad']
   static Config = STRUCT_CONFIG
 
-  private readonly solver: FemrsSolver
   readonly definitions: StructDefinitions
   readonly rules: StructService['rules']
   private readonly includeGridAsBeams: boolean
 
   constructor(ctx: Context, config: StructPluginConfig = {}) {
     super(ctx, 'struct')
-
-    // 用 || 而不是 ??：schema 的默认值是空串，
-    // 空串必须视为「未设置」才能回退到环境变量
-    const modulePath = config.femrsModule || process.env['FEMRS_MODULE']
-    if (!modulePath) {
-      throw new Error(
-        '缺少 femrs 的 wasm 路径：请在设置里填「求解内核」，或设置 FEMRS_MODULE',
-      )
-    }
-    this.solver = new FemrsSolver({
-      load: createNodeLoader({ modulePath }),
-      standards: ['GB50009-2012', 'GB50010-2010'],
-    })
 
     const beamSection = config.beamSection ?? '300x600'
     const columnSection = config.columnSection ?? '400x400'
@@ -270,25 +239,5 @@ export default class StructPlugin extends Service implements StructService {
       },
       { firstId },
     )
-  }
-
-  /** @deprecated 见 {@link StructService.derive}：改用 `StructModelStore.derive()` 或 workbench。 */
-  derive(model: StructModel): ReturnType<StructModelStore['derive']> {
-    // 提取结果只带引用；调用方**完全没给定义**时才用本插件根据配置生成的那份。
-    // 只给一边时不得把"调用方截面 + 插件材料"拼在一起——那会产生一份谁也没配置过的
-    // 混合文档，引用看似成立、物理参数却来自另一套定义。缺的一边留空，让派生显式报错。
-    const providedDefinitions = model.sections !== undefined || model.materials !== undefined
-    const sections = providedDefinitions ? (model.sections ?? []) : this.definitions.sections
-    const materials = providedDefinitions ? (model.materials ?? []) : this.definitions.materials
-    const store = new StructModelStore({ ...model, sections, materials }, DEFAULT_RULES)
-    return store.derive()
-  }
-
-  /**
-   * @deprecated 见 {@link StructService.solve}：改用
-   * `@zhuoju36/bio-plugin-struct-workbench` 的 `ctx.structAnalysis.open()` → `run()`。
-   */
-  solve(model: AnalysisModel): Promise<SolveResult> {
-    return this.solver.solve(model)
   }
 }
