@@ -3,7 +3,9 @@ import { defineCommand } from '@zhuoju36/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  StructSpecializationRegistry,
   allocateEntityId,
+  validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisConfig,
@@ -56,18 +58,136 @@ const DEFAULT_ANALYSIS_CONFIG: AnalysisConfig = {
   },
 }
 
+/** 顶层集合字段（F1 的最小可开性检查与 `maxEntityId` 共用）。 */
+const DOCUMENT_COLLECTIONS = [
+  'members',
+  'sections',
+  'materials',
+  'groups',
+  'supports',
+  'loadCases',
+  'loadCombinations',
+] as const
+
+/** 安全地把未知值写成可读文本：`String`/`JSON.stringify` 对畸形对象都可能抛。 */
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  if (typeof value === 'string') return JSON.stringify(value)
+  try {
+    const json = JSON.stringify(value)
+    if (json !== undefined) return json
+  } catch {
+    // BigInt / 循环引用 / 被破坏的 toJSON：退回类型名。
+  }
+  return `<${typeof value}>`
+}
+
+/** 普通对象守卫（排除 `null` 与数组）——用于文档根。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 读取一个顶层集合；缺字段/类型不对时**抛可操作错误**。
+ *
+ * 这是 `maxEntityId` / `normalizeDocument` / 派生共同的前置守卫：
+ * 对 `{ members: null }` 这类输入直接 `for...of` 会抛原生 TypeError，
+ * 用户看不到"哪个字段坏了"。
+ */
+function requireCollection<T = unknown>(value: unknown, path: string): readonly T[] {
+  if (!Array.isArray(value)) {
+    throw new Error(
+      `document-malformed: 文档字段 ${path} 必须是数组（实际 ${describeValue(value)}）；` +
+        '请修正文档结构后再打开或派生。',
+    )
+  }
+  return value as readonly T[]
+}
+
+/**
+ * 打开文档前的**最小可开性**检查（不做业务校验）。
+ *
+ * 只回答"这份数据像不像我们支持的文档"：
+ *  - 根必须是对象；
+ *  - `formatVersion` 必须是本程序支持的版本（不支持就显式拒绝，不猜着读）；
+ *  - `units` 必须是 SI（把 mm 文档按 SI 算会静默差 1000 倍）；
+ *  - 七个顶层集合必须都是数组。
+ *
+ * 业务自洽（重复 id、悬空引用、`nextId` 水位）由 `validateProjectDocument` 负责，
+ * 两者错误码/文案风格一致。**本函数只抛错，不返回报告**——打开路径需要"要么开、
+ * 要么给出为什么"。
+ */
+export function assertOpenable(document: unknown): asserts document is ProjectDocument {
+  if (!isRecord(document)) {
+    throw new Error(
+      `document-malformed: 文档根必须是对象（实际 ${describeValue(document)}）；` +
+        '无法解释这份数据，已拒绝打开。',
+    )
+  }
+  if (document['formatVersion'] !== FORMAT_VERSION) {
+    throw new Error(
+      `format-version-unsupported: 文档格式版本 ${describeValue(document['formatVersion'])} 不受支持` +
+        `（本程序支持 ${FORMAT_VERSION}）；已拒绝打开，避免按错误结构读取数据后仍然算出结果。` +
+        '请升级程序，或先用对应版本导出为受支持格式。',
+    )
+  }
+  if (document['units'] !== 'SI') {
+    throw new Error(
+      `units-unsupported: 文档单位制为 ${describeValue(document['units'])}，文档层只接受 SI（米 / N / Pa）；` +
+        '混用单位不会报错，只会让刚度与荷载差若干个数量级。已拒绝打开，请先换算或迁移。',
+    )
+  }
+  for (const field of DOCUMENT_COLLECTIONS) {
+    if (!Array.isArray(document[field])) {
+      throw new Error(
+        `document-malformed: 文档字段 ${field} 必须是数组（实际 ${describeValue(document[field])}）；` +
+          '已拒绝打开，请修正文档结构。',
+      )
+    }
+  }
+}
+
+/**
+ * 打开前的**业务自洽**检查：任何 `error` 级问题都拒绝打开。
+ *
+ * `warning`（缺特化插件、旧约定版本）**不**阻止打开——ADR-0017 §五 要求缺插件时
+ * 降级显示而不是打不开；`group-kind-unknown` 就是 warning。
+ *
+ * 将来"只读打开坏文档"走独立入口（见 `StructModelStore.from` 的 JSDoc），
+ * 不要在这里放宽。
+ */
+function assertConsistent(document: ProjectDocument): void {
+  const report = validateProjectDocument(document, {
+    specializations: new StructSpecializationRegistry(),
+  })
+  const errors = report.issues.filter((issue) => issue.severity === 'error')
+  if (errors.length === 0) return
+  throw new Error(
+    `文档不可自洽，拒绝打开（${errors.length} 项 error）：\n` +
+      errors.map((issue) => `- ${issue.code}: ${issue.message}`).join('\n'),
+  )
+}
+
 /** 文档中已发出的最大实体 id（跨全部实体类型；没有实体时为 0）。 */
 function maxEntityId(model: StructModel): number {
   let max = 0
-  const collections: readonly (readonly { readonly id: number }[])[] = [
-    model.members,
-    model.sections ?? [],
-    model.materials ?? [],
-    model.groups ?? [],
-    model.supports ?? [],
-    model.loadCases ?? [],
-    model.loadCombinations ?? [],
-  ]
+  const collections = [
+    requireCollection(model.members, 'members'),
+    model.sections === undefined
+      ? []
+      : requireCollection(model.sections, 'sections'),
+    model.materials === undefined
+      ? []
+      : requireCollection(model.materials, 'materials'),
+    model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
+    model.supports === undefined ? [] : requireCollection(model.supports, 'supports'),
+    model.loadCases === undefined
+      ? []
+      : requireCollection(model.loadCases, 'loadCases'),
+    model.loadCombinations === undefined
+      ? []
+      : requireCollection(model.loadCombinations, 'loadCombinations'),
+  ] as readonly (readonly { readonly id: number }[])[]
   for (const collection of collections) {
     for (const entity of collection) {
       if (Number.isInteger(entity.id) && entity.id > max) max = entity.id
@@ -93,13 +213,18 @@ function normalizeDocument(model: StructModel): ProjectDocument {
     codes: model.codes ?? [],
     // 新建时把高水位顶到"现有最大 id + 1"，避免第一次分配就撞上已有实体。
     nextId: model.nextId ?? maxEntityId(model) + 1,
-    members: model.members,
-    sections: model.sections ?? [],
-    materials: model.materials ?? [],
-    groups: model.groups ?? [],
-    supports: model.supports ?? [],
-    loadCases: model.loadCases ?? [],
-    loadCombinations: model.loadCombinations ?? [],
+    members: requireCollection(model.members, 'members'),
+    sections: model.sections === undefined ? [] : requireCollection(model.sections, 'sections'),
+    materials:
+      model.materials === undefined ? [] : requireCollection(model.materials, 'materials'),
+    groups: model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
+    supports: model.supports === undefined ? [] : requireCollection(model.supports, 'supports'),
+    loadCases:
+      model.loadCases === undefined ? [] : requireCollection(model.loadCases, 'loadCases'),
+    loadCombinations:
+      model.loadCombinations === undefined
+        ? []
+        : requireCollection(model.loadCombinations, 'loadCombinations'),
     analysisConfig: model.analysisConfig ?? DEFAULT_ANALYSIS_CONFIG,
   }
 }
@@ -160,32 +285,67 @@ export class StructModelStore {
 
   #doc: ProjectDocument
   #derived: DerivationResult | undefined
+  /** 已登记的依赖图边，重建前要先按它解除（`DependencyGraph` 没有 clear-edges）。 */
+  #graphEdges: (readonly [id: string, dependency: string])[] = []
 
   constructor(model: StructModel, rules: DerivationRules = DEFAULT_RULES) {
+    // `StructModel` 是类型层的承诺；运行时的入口仍可能来自手改 JSON / 插件。
+    // 先挡掉 `null` 与标量，避免在 `model.members` 上抛原生 TypeError。
+    if (!isRecord(model)) {
+      throw new Error(
+        `document-malformed: 工程模型必须是对象（实际 ${describeValue(model)}）；` +
+          '请传入 { name, members, … } 形式的文档或最小模型。',
+      )
+    }
     this.#doc = isProjectDocument(model) ? model : normalizeDocument(model)
     this.name = this.#doc.name
     this.rules = rules
-    this.#rebuildGraph()
+    // 构造时尝试派生一次，让依赖图立刻可用。
+    // 若文档当前不可派生（例如引用不完整），依赖图**保持零边**，但这不是永久状态：
+    // `derive()` 成功后会先清边再重建（见 `#rebuildGraph`），
+    // 所以修好引用后，下一次成功派生就会恢复 `member → element → result` 的失效链。
+    try {
+      this.derive()
+    } catch {
+      // 失败原因保留给显式调用 `derive()` 时的同一条错误；不要在构造器里吞掉提示。
+    }
   }
 
   /**
    * 打开一份已有文档。
    *
+   * 打开前做两道检查（错误码/文案与 `validateProjectDocument` 一致）：
+   *  1. `assertOpenable`：对象根、`formatVersion`、`units: 'SI'`、顶层集合是数组；
+   *  2. `validateProjectDocument`：**任何 `error` 级问题都拒绝打开**（重复 id、
+   *     悬空引用、`nextId` 水位过小…）。`warning` 不挡——缺特化插件、旧约定版本
+   *     仍应能只读查看（ADR-0017 §五）。
+   *
    * 与构造函数不同：**不做任何补齐**。文档里的 `guid`、`conventions`、
    * `nextId` 原样保留，`from(snapshot(store))` 才能稳定往返。
+   *
+   * **拒绝不可自洽的文档**；将来需要展示降级文档时另开
+   * `openReadOnly()`（ADR-0017 §五 的"只读打开"），不要放宽本入口。
+   *
+   * @throws 文档不可开或存在 error 级问题时抛出，消息列出全部 error 的 code + message。
    */
-  static from(doc: ProjectDocument, rules: DerivationRules = DEFAULT_RULES): StructModelStore {
-    return new StructModelStore(doc, rules)
+  static from(document: unknown, rules: DerivationRules = DEFAULT_RULES): StructModelStore {
+    assertOpenable(document)
+    assertConsistent(document)
+    return new StructModelStore(document, rules)
   }
 
   /**
-   * 当前文档的快照。
+   * 当前文档的快照（**浅拷贝**）。
    *
    * **只含文档层**：没有 IR、没有求解结果、没有派生缓存。
    * 调用方可以把它直接存盘；再 `StructModelStore.from(snapshot)` 打开应得到等价模型。
+   *
+   * ⚠️ 返回的是新对象，但里面的数组与实体对象仍与仓库共享：
+   * 调用方**不得修改**返回对象或其嵌套值（文档层按不可变数据处理）。
+   * 需要独立副本时自行 `structuredClone` / JSON 往返。
    */
   snapshot(): ProjectDocument {
-    return this.#doc
+    return { ...this.#doc }
   }
 
   /** 全部构件。 */
@@ -290,6 +450,7 @@ export class StructModelStore {
    * 一次调用 = 一个撤销步。
    */
   addSection(definition: Omit<SectionDef, 'id'>): number {
+    this.#assertNextIdFresh()
     let createdId = 0
     this.commands.run(
       defineCommand(`新建截面 ${definition.name}`, () => {
@@ -369,6 +530,7 @@ export class StructModelStore {
 
   /** 新建材料定义，返回分配到的 id。 */
   addMaterial(definition: Omit<MaterialDef, 'id'>): number {
+    this.#assertNextIdFresh()
     let createdId = 0
     this.commands.run(
       defineCommand(`新建材料 ${definition.name}`, () => {
@@ -440,6 +602,7 @@ export class StructModelStore {
   /** 新建分组，返回分配到的 id；父分组必须已存在。 */
   addGroup(definition: Omit<Group, 'id'>): number {
     this.#assertParentExists(definition.parentId)
+    this.#assertNextIdFresh()
     let createdId = 0
     this.commands.run(
       defineCommand(`新建分组 ${definition.name}`, () => {
@@ -517,11 +680,14 @@ export class StructModelStore {
   /**
    * 派生分析模型。
    *
-   * 派生是**纯计算**：不改状态，随时可重新生成。
+   * 派生是**纯计算**：不改文档状态，随时可重新生成。
+   * 成功后**重建依赖图**（先清旧边再建新边）：这样"构造时派生失败 → 修好引用 →
+   * 重新派生"也能恢复 `member → element → result` 的失效链，而不是永久零边。
    */
   derive(): DerivationResult {
     const result = deriveAnalysisModel(this.#doc, this.rules)
     this.#derived = result
+    this.#rebuildGraph(result)
     return result
   }
 
@@ -605,20 +771,41 @@ export class StructModelStore {
     }
   }
 
-  /** 重建依赖图的边（构件 → 单元 → 结果）。 */
-  #rebuildGraph(): void {
-    let derived: DerivationResult
-    try {
-      derived = this.derive()
-    } catch {
-      // 派生失败（例如含尚未支持的构件类型、或截面/材料引用不完整）时先不建边；
-      // 真正的失败会在调用 derive() 时显式抛出。
-      return
+  /** 重建依赖图的边（构件 → 单元 → 结果）；先解除上一轮登记的边。 */
+  #rebuildGraph(derived: DerivationResult): void {
+    for (const [id, dependency] of this.#graphEdges) {
+      this.graph.undepend(id, dependency)
     }
+    this.#graphEdges = []
 
     for (const [memberId, elementId] of derived.memberToElement) {
       this.graph.dependOn(NODES.element(elementId), NODES.member(memberId))
       this.graph.dependOn(NODES.result, NODES.element(elementId))
+      this.#graphEdges.push(
+        [NODES.element(elementId), NODES.member(memberId)],
+        [NODES.result, NODES.element(elementId)],
+      )
+    }
+  }
+
+  /**
+   * 发号前检查 `nextId` 高水位。
+   *
+   * 文档里的 `nextId` 若不大于现有最大 id，`allocateEntityId` 会发出已被占用的编号，
+   * 新实体会**不可达**（按 id 查找先命中旧实体）。这里显式拒绝，并告诉用户改到多少。
+   *
+   * `from()` 已由校验器挡住这种文档；构造函数（新建路径）仍可能被显式传入坏水位，
+   * 所以每次 `add*` 都再查一次。
+   */
+  #assertNextIdFresh(): void {
+    const max = maxEntityId(this.#doc)
+    const nextId = this.#doc.nextId
+    if (!Number.isInteger(nextId) || nextId <= max) {
+      throw new Error(
+        `文档的 id 计数器 nextId=${String(nextId)} 不大于现有最大实体 id ${max}；` +
+          `据此分配会发出已占用的编号，新实体会不可达。请把 nextId 提到 ${max + 1} 以上` +
+          '（删除实体时不要回退这个计数器）。',
+      )
     }
   }
 }

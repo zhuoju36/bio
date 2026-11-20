@@ -88,11 +88,23 @@ export interface StructDefinitions {
   readonly materials: readonly MaterialDef[]
 }
 
+/** `extract()` 的可选参数。 */
+export interface ExtractOptions {
+  /**
+   * 第一个构件 id。
+   *
+   * 插件生成的定义占 1–3，所以必须 ≥ 4。调用方把提取结果并进已有文档时，
+   * 用文档的 `nextId` 续号（`extract(doc, { firstId: store.snapshot().nextId })`），
+   * 避免二次提取在同一文档里重复发号。
+   */
+  readonly firstId?: number
+}
+
 /** `ctx.struct` 的服务面。 */
 export interface StructService {
   /** 从图纸提取构件（行内规则来自本插件配置）。 */
-  extract(document: DraftDocument): ExtractionResult
-  /** 派生分析模型（模型缺定义时用本插件生成的截面/材料补上）。 */
+  extract(document: DraftDocument, options?: ExtractOptions): ExtractionResult
+  /** 派生分析模型（模型**完全没给定义**时，用本插件生成的截面/材料补上）。 */
   derive(model: StructModel): ReturnType<StructModelStore['derive']>
   /** 求解。 */
   solve(model: AnalysisModel): Promise<SolveResult>
@@ -214,7 +226,14 @@ export default class StructPlugin extends Service implements StructService {
     this.includeGridAsBeams = config.includeGridAsBeams ?? false
   }
 
-  extract(document: DraftDocument): ExtractionResult {
+  extract(document: DraftDocument, options: ExtractOptions = {}): ExtractionResult {
+    const firstId = options.firstId ?? FIRST_MEMBER_ID
+    if (!Number.isInteger(firstId) || firstId < FIRST_MEMBER_ID) {
+      throw new Error(
+        `提取起始构件 id 必须是 ≥ ${FIRST_MEMBER_ID} 的整数（1–${FIRST_MEMBER_ID - 1} 留给插件生成的` +
+          `截面/材料定义），实际 ${String(firstId)}。`,
+      )
+    }
     return extractMembers(
       document,
       {
@@ -232,19 +251,18 @@ export default class StructPlugin extends Service implements StructService {
           materialId: this.rules.materialId,
         },
       },
-      // 定义占 1–3，构件从 4 开始；文档用单一计数器发号，避免跨类重号。
-      { firstId: FIRST_MEMBER_ID },
+      { firstId },
     )
   }
 
   derive(model: StructModel): ReturnType<StructModelStore['derive']> {
-    // 提取结果只带引用；调用方若没有把定义一起传进来，用本插件根据配置生成的那份。
-    const sections = model.sections ?? this.definitions.sections
-    const materials = model.materials ?? this.definitions.materials
-    const store = new StructModelStore(
-      { ...model, sections, materials },
-      DEFAULT_RULES,
-    )
+    // 提取结果只带引用；调用方**完全没给定义**时才用本插件根据配置生成的那份。
+    // 只给一边时不得把"调用方截面 + 插件材料"拼在一起——那会产生一份谁也没配置过的
+    // 混合文档，引用看似成立、物理参数却来自另一套定义。缺的一边留空，让派生显式报错。
+    const providedDefinitions = model.sections !== undefined || model.materials !== undefined
+    const sections = providedDefinitions ? (model.sections ?? []) : this.definitions.sections
+    const materials = providedDefinitions ? (model.materials ?? []) : this.definitions.materials
+    const store = new StructModelStore({ ...model, sections, materials }, DEFAULT_RULES)
     return store.derive()
   }
 

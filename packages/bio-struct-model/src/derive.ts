@@ -54,6 +54,69 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** 安全地写出未知值，供错误消息使用（不依赖可能抛错的 ToPrimitive）。 */
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  if (typeof value === 'string') return JSON.stringify(value)
+  try {
+    const json = JSON.stringify(value)
+    if (json !== undefined) return json
+  } catch {
+    // BigInt / 循环引用 / 被破坏的 toJSON。
+  }
+  return `<${typeof value}>`
+}
+
+/** 顶层集合守卫：`members: null` 这类输入要报"哪个字段坏了"，而不是原生 TypeError。 */
+function requireCollection<T>(value: unknown, path: string): readonly T[] {
+  if (!Array.isArray(value)) {
+    throw new Error(
+      `document-malformed: 文档字段 ${path} 必须是数组（实际 ${describeValue(value)}）；` +
+        '无法派生，请先修正文档结构。',
+    )
+  }
+  return value as readonly T[]
+}
+
+/**
+ * 一个构件的控制点校验。
+ *
+ *  - 每点必须是 3 个有限数值：`NaN` 会一路污染刚度矩阵，必须在这里挡住；
+ *  - 默认规则产出的 `frame3d` **恰好两个结点**：3/4 个控制点会被切成 3/4 结点，
+ *    IR 校验发现不了，到求解器才拒绝——错误离原因太远。
+ */
+function assertPoints(member: StructMember, type: string): void {
+  if (!Array.isArray(member.points)) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）的 points 必须是数组（实际 ${describeValue(member.points)}）；` +
+        '请先修正控制点。',
+    )
+  }
+  if (member.points.length < 2) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）至少需要两个控制点，实际 ${member.points.length}`,
+    )
+  }
+  if (type === 'frame3d' && member.points.length !== 2) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）派生为 frame3d 需要恰好 2 个控制点，实际 ${member.points.length}；` +
+        '多控制点请拆成多根构件，或改用能表达多结点的单元类型（自定义 DerivationRules.elementTypeFor）。',
+    )
+  }
+  for (const [index, point] of member.points.entries()) {
+    if (
+      !Array.isArray(point) ||
+      point.length !== 3 ||
+      !point.every((component) => typeof component === 'number' && Number.isFinite(component))
+    ) {
+      throw new Error(
+        `构件 ${member.id}（${member.kind}）的第 ${index + 1} 个控制点必须是 3 个有限数值（米），` +
+          `实际 ${describeValue(point)}；NaN / Infinity 会污染整张刚度矩阵。`,
+      )
+    }
+  }
+}
+
 /** 有限正数守卫（刚度/几何量都必须是正数）。 */
 function isPositive(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -214,14 +277,17 @@ export function defaultSectionFrame(member: StructMember): SectionFrame {
  * 缺 `sectionId`、引用悬空都**显式失败**：缺截面时用"默认截面"会让不同构件
  * 悄悄共用同一种刚度，而那正是 ADR-0017 §六要消灭的"字面量语义"。
  */
-function resolveSection(model: StructModel, member: StructMember): SectionDef {
+function resolveSection(
+  member: StructMember,
+  sections: readonly SectionDef[],
+): SectionDef {
   if (member.sectionId === undefined) {
     throw new Error(
       `构件 ${member.id}（${member.kind}）没有 sectionId：派生需要截面属性（b/h 或 A/Iu/Iv/J）。` +
         '请先创建 SectionDef 并在构件上引用它；缺截面时不按"默认截面"静默处理。',
     )
   }
-  const section = model.sections?.find((candidate) => candidate.id === member.sectionId)
+  const section = sections.find((candidate) => candidate.id === member.sectionId)
   if (section === undefined) {
     throw new Error(
       `构件 ${member.id} 引用了不存在的截面 ${member.sectionId}：文档里没有这个截面定义。` +
@@ -238,8 +304,8 @@ function resolveSection(model: StructModel, member: StructMember): SectionDef {
  * 看起来正常、实际完全错误的位移。
  */
 function resolveMaterial(
-  model: StructModel,
   member: StructMember,
+  materials: readonly MaterialDef[],
 ): { readonly material: MaterialDef; readonly E: number } {
   if (member.materialId === undefined) {
     throw new Error(
@@ -247,7 +313,7 @@ function resolveMaterial(
         '请先创建 MaterialDef 并在构件上引用它；绝不猜一个值——猜错的 E 会给出看起来正常、实际完全错误的位移。',
     )
   }
-  const material = model.materials?.find((candidate) => candidate.id === member.materialId)
+  const material = materials.find((candidate) => candidate.id === member.materialId)
   if (material === undefined) {
     throw new Error(
       `构件 ${member.id} 引用了不存在的材料 ${member.materialId}：文档里没有这个材料定义。` +
@@ -285,6 +351,16 @@ export function deriveAnalysisModel(
   model: StructModel,
   rules: DerivationRules = DEFAULT_RULES,
 ): DerivationResult {
+  const members = requireCollection<StructMember>(model.members, 'members')
+  const sections =
+    model.sections === undefined
+      ? []
+      : requireCollection<SectionDef>(model.sections, 'sections')
+  const materials =
+    model.materials === undefined
+      ? []
+      : requireCollection<MaterialDef>(model.materials, 'materials')
+
   const nodes: AnalysisNode[] = []
   const elements: AnalysisElement[] = []
   const memberToElement = new Map<number, number>()
@@ -302,15 +378,11 @@ export function deriveAnalysisModel(
   }
 
   let elementId = 0
-  for (const member of model.members) {
-    if (member.points.length < 2) {
-      throw new Error(
-        `构件 ${member.id}（${member.kind}）至少需要两个控制点，实际 ${member.points.length}`,
-      )
-    }
+  for (const member of members) {
     const type = rules.elementTypeFor(member)
-    const section = resolveSection(model, member)
-    const { material, E } = resolveMaterial(model, member)
+    assertPoints(member, type)
+    const section = resolveSection(member, sections)
+    const { material, E } = resolveMaterial(member, materials)
     const nodeIds = member.points.map(nodeOf)
     const props: Record<string, unknown> = {
       ...rules.propsFor(member, { section, material }),

@@ -68,14 +68,13 @@ export const NODE_SNAP_TOLERANCE = 1e-6
 /**
  * 结点合并键（逐轴量化）。
  *
- * 规则必须与 `bio-struct-model` 的 `derive.ts` 中
- * `quantize(value, tolerance) = Math.round(value / tolerance)` **完全一致**：
- * 欧氏距离与逐轴量化在边界上不等价，两边不一致会出现"校验说同一结点、
- * 派生却合并成两个"（或相反）的分裂结论。
+ * 逐轴量化的规则：欧氏距离与逐轴量化在边界上不等价，两边若各写一份会出现
+ * "校验说同一结点、派生却合并成两个"（或相反）的分裂结论。
  *
- * TODO(T4): 派生侧目前自带一份 `quantize`；T4 把 `derive.ts` 切到本函数，
- * 届时全仓库只剩一个实现。跨包一致性的断言也放在 T4（`DEFAULT_RULES.nodeTolerance
- * === NODE_SNAP_TOLERANCE`），本包不 import `bio-struct-model`。在此之前改这里必须同步 derive.ts。
+ * `bio-struct-model` 的 `derive.ts` **已改用它**（T4），全仓库只剩一个实现；
+ * 跨包一致性由 `derive.test.ts` 的
+ * `DEFAULT_RULES.nodeTolerance === NODE_SNAP_TOLERANCE` 断言保证。
+ * 本包不 import `bio-struct-model`（契约不反向依赖实现）。
  *
  * @throws 当容差不是正数时抛出——它说明调用方配置错误，继续算会把所有点合并。
  */

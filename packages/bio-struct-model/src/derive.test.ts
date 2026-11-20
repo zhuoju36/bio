@@ -331,6 +331,58 @@ test('派生：可自定义规则（例如把板映射到自定义单元类型�
   assert.equal(result.fingerprint, 'custom/v1')
 })
 
+test('派生：frame3d 要求恰好 2 个控制点，3/4 个不再拖到求解器才拒绝', () => {
+  const model: StructModel = {
+    name: '三控制点梁',
+    sections: [BEAM_SECTION],
+    materials: [C30],
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: 5,
+        materialId: 6,
+        points: [
+          [0, 0, 4],
+          [3, 0, 4],
+          [6, 0, 4],
+        ],
+      },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(model), /派生为 frame3d 需要恰好 2 个控制点/)
+})
+
+test('派生：坐标必须是有限数值，NaN 不会静默通过', () => {
+  const model: StructModel = {
+    name: 'NaN 坐标',
+    sections: [BEAM_SECTION],
+    materials: [C30],
+    members: [
+      { id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 4], [Number.NaN, 0, 4]] },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(model), /第 2 个控制点必须是 3 个有限数值/)
+})
+
+test('派生：points 为 null 时抛可操作错误，不是原生 TypeError', () => {
+  const model = {
+    name: '坏 points',
+    sections: [BEAM_SECTION],
+    materials: [C30],
+    members: [{ id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: null }],
+  } as unknown as StructModel
+  assert.throws(() => deriveAnalysisModel(model), /构件 1.*points 必须是数组/)
+})
+
+test('派生：members 为 null 时抛可操作错误，指出字段名', () => {
+  const model = { name: '坏 members', members: null } as unknown as StructModel
+  assert.throws(
+    () => deriveAnalysisModel(model),
+    /document-malformed: 文档字段 members 必须是数组/,
+  )
+})
+
 test('派生：控制点不足时显式失败', () => {
   const model: StructModel = {
     name: '坏构件',

@@ -81,7 +81,13 @@ export interface StructModel {
   readonly nextId?: number
 }
 
-/** 文档是否已经是完整形状（`from(doc)` 要走"原样保留"而不是补默认值）。 */
+/**
+ * 文档是否已经是完整形状（`from(doc)` 要走"原样保留"而不是补默认值）。
+ *
+ * 先挡掉 `null` / 标量：对它们用 `in` 会抛原生 TypeError，而打开路径需要的是
+ * "这份数据不是文档"的可操作说明（见 `assertOpenable`）。
+ */
 export function isProjectDocument(model: StructModel): model is ProjectDocument {
+  if (typeof model !== 'object' || model === null || Array.isArray(model)) return false
   return 'formatVersion' in model && 'units' in model
 }
