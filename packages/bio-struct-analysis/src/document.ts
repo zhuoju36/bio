@@ -74,7 +74,8 @@ export const NODE_SNAP_TOLERANCE = 1e-6
  * 派生却合并成两个"（或相反）的分裂结论。
  *
  * TODO(T4): 派生侧目前自带一份 `quantize`；T4 把 `derive.ts` 切到本函数，
- * 届时全仓库只剩一个实现。在此之前改这里必须同步 derive.ts。
+ * 届时全仓库只剩一个实现。跨包一致性的断言也放在 T4（`DEFAULT_RULES.nodeTolerance
+ * === NODE_SNAP_TOLERANCE`），本包不 import `bio-struct-model`。在此之前改这里必须同步 derive.ts。
  *
  * @throws 当容差不是正数时抛出——它说明调用方配置错误，继续算会把所有点合并。
  */

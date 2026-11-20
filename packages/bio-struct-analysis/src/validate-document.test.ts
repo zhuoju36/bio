@@ -5,7 +5,7 @@ import { encodeIfcGuid } from '@zhuoju36/bio-core'
 
 import type { ValueSpec } from '@zhuoju36/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION, allocateEntityId } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION, NODE_SNAP_TOLERANCE, allocateEntityId } from './document.ts'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
@@ -307,6 +307,59 @@ test('畸形文档不抛异常：缺 loadCases 后仍继续报告组合引用', 
   assert.ok(found.has('document-malformed'))
   // 继续检查的证明：组合仍引用不存在的工况 1/2。
   assert.ok(found.has('combination-case-missing'))
+})
+
+test('F1：JSON 可表示的坏值不会让格式化抛异常', () => {
+  // JSON.parse 的结果是普通对象，但 toString 被显式置为 null：
+  // 模板插值 / String() 会走 ToPrimitive 并抛 TypeError。
+  const badScalar: unknown = JSON.parse('{"toString":null}')
+
+  const early = validateProjectDocument(
+    imported({ formatVersion: badScalar }),
+    baseRegistries(),
+  )
+  assert.equal(early.ok, false)
+  assert.ok(early.issues.some((issue) => issue.code === 'format-version-unsupported'))
+
+  const deep = validateProjectDocument(
+    imported({ loadCases: [{ ...first(baseDocument().loadCases), id: badScalar }] }),
+    baseRegistries(),
+  )
+  assert.equal(deep.ok, false)
+  assert.ok(deep.issues.some((issue) => issue.code === 'loadcase-id-invalid'))
+})
+
+test('F1：Symbol 作为字段值不会让格式化抛异常', () => {
+  const report = validateProjectDocument(
+    imported({ units: Symbol('mm') }),
+    baseRegistries(),
+  )
+
+  assert.equal(report.ok, false)
+  assert.ok(report.issues.some((issue) => issue.code === 'units-unsupported'))
+})
+
+test('F1：Object.create(null) 的自引用对象不会让格式化抛异常', () => {
+  const cyclic: Record<string, unknown> = Object.create(null) as Record<string, unknown>
+  cyclic['self'] = cyclic
+
+  const badMaterial = validateProjectDocument(
+    imported({
+      materials: [{ ...first(baseDocument().materials), E: cyclic }],
+    }),
+    baseRegistries(),
+  )
+  assert.equal(badMaterial.ok, false)
+  assert.ok(badMaterial.issues.some((issue) => issue.code === 'material-E-invalid'))
+
+  const badGravity = validateProjectDocument(
+    imported({
+      loadCases: [{ ...first(baseDocument().loadCases), gravity: cyclic }],
+    }),
+    baseRegistries(),
+  )
+  assert.equal(badGravity.ok, false)
+  assert.ok(badGravity.issues.some((issue) => issue.code === 'loadcase-gravity-invalid'))
 })
 
 test('单位制不是 SI 被拒绝（数值会差若干个数量级）', () => {
@@ -618,6 +671,62 @@ test('preset 与 fixed 掩码不一致被检出（唯一映射）', () => {
   ).find((candidate) => candidate.code === 'support-mask-preset-mismatch')
   assert.equal(pinnedIssue?.severity, 'error')
   assert.match(pinnedIssue?.message ?? '', /0b000111/)
+})
+
+test('F2：支座按 nodeKey 合并，容差边界钉死（4e-7 同 bin / 6e-7 跨 bin）', () => {
+  // 必须与 derive.ts 的 DEFAULT_RULES.nodeTolerance 一致；跨包断言留给 T4。
+  assert.equal(NODE_SNAP_TOLERANCE, 1e-6)
+
+  const doc = baseDocument()
+  const beam = first(doc.members)
+  const column = first(doc.members.filter((member) => member.id === 2))
+  const firstSupport = first(doc.supports)
+  const secondSupport: Support = {
+    id: 3,
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'pinned',
+  }
+
+  // 4e-7 与 0 在同一量化 bin（Math.round(0.4)=0）→ 必须冲突。
+  const sameBinColumn: DocumentMember = {
+    ...column,
+    points: [
+      [4e-7, 0, 0],
+      [0, 4, 0],
+    ],
+  }
+  const sameBin = validateProjectIssues(
+    {
+      ...doc,
+      nextId: 4,
+      members: [beam, sameBinColumn],
+      supports: [firstSupport, secondSupport],
+    },
+    baseRegistries(),
+  )
+  assert.ok(sameBin.some((issue) => issue.code === 'support-target-duplicate'))
+
+  // 6e-7 跨到下一个 bin（Math.round(0.6)=1）→ 不冲突。
+  const crossBinColumn: DocumentMember = {
+    ...column,
+    points: [
+      [6e-7, 0, 0],
+      [0, 4, 0],
+    ],
+  }
+  const crossBin = validateProjectIssues(
+    {
+      ...doc,
+      nextId: 4,
+      members: [beam, crossBinColumn],
+      supports: [firstSupport, secondSupport],
+    },
+    baseRegistries(),
+  )
+  assert.equal(
+    crossBin.some((issue) => issue.code === 'support-target-duplicate'),
+    false,
+  )
 })
 
 test('支座固定掩码超出 6 位范围被检出', () => {
@@ -1063,6 +1172,51 @@ test('同一截面库条目但库版本不同：section-origin-version-mismatch'
   assert.equal(issue?.severity, 'warning')
   assert.equal(issue?.subject, 2)
   assert.equal(issues.some((candidate) => candidate.code === 'section-origin-modified'), false)
+})
+
+test('F3：非法 origin 报 warning，不静默当成无来源', () => {
+  const doc = baseDocument()
+  const section2 = first(doc.sections.filter((section) => section.id === 2))
+  const report = validateProjectDocument(
+    imported({
+      materials: [
+        {
+          id: 1,
+          name: 'C30',
+          kind: 'concrete',
+          E: 3e10,
+          density: 2500,
+          // library 缺 libraryVersion / entryId：形状非法。
+          origin: { kind: 'library', libraryId: 'gb-basic' },
+        },
+      ],
+      sections: [
+        { id: 1, name: 'S1', shape: 'rect', params: { b: 0.3, h: 0.6 }, origin: { kind: 'unknown' } },
+        section2,
+      ],
+    }),
+    baseRegistries(),
+  )
+
+  const materialIssue = report.issues.find((issue) => issue.code === 'material-origin-invalid')
+  assert.equal(materialIssue?.severity, 'warning')
+  assert.equal(materialIssue?.subject, 1)
+  assert.match(materialIssue?.message ?? '', /libraryVersion/)
+
+  const sectionIssue = report.issues.find((issue) => issue.code === 'section-origin-invalid')
+  assert.equal(sectionIssue?.severity, 'warning')
+  assert.equal(sectionIssue?.subject, 1)
+  assert.match(sectionIssue?.message ?? '', /kind/)
+
+  // 只有 warning：仍然可只读打开。
+  assert.equal(report.ok, true)
+  // 合法的最小文档不得被这条守卫误判。
+  assert.equal(
+    validateProjectIssues(baseDocument(), baseRegistries()).some(
+      (issue) => issue.code === 'material-origin-invalid' || issue.code === 'section-origin-invalid',
+    ),
+    false,
+  )
 })
 
 test('SectionDef.properties 缺项或非正被检出，完整正数通过', () => {

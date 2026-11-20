@@ -172,15 +172,37 @@ function includesValue<T extends string>(allowed: readonly T[], value: unknown):
   return typeof value === 'string' && allowed.some((candidate) => candidate === value)
 }
 
+/**
+ * 把不可信的标量安全地变成字符串——**任何情况下都不抛**。
+ *
+ * `String(value)` 与模板插值都会走 `ToPrimitive`；JSON 可表示的
+ * `{"toString":null}`、`Object.create(null)`、循环对象都可能让它抛 TypeError。
+ * 校验器承诺不抛异常，所以所有拼进 message / path 的未知值都必须经过这里。
+ */
+function formatScalar(value: unknown): string {
+  try {
+    return String(value)
+  } catch {
+    // 继续尝试不依赖 ToPrimitive 的形式。
+  }
+  try {
+    return Object.prototype.toString.call(value)
+  } catch {
+    // 极端对象（被 Proxy / getter 破坏）也不能让校验崩掉。
+  }
+  return typeof value
+}
+
 /** 一个值的可读形式；`undefined` 直接写出来，避免 JSON.stringify 返回 undefined。 */
 function describeValue(value: unknown): string {
   if (value === undefined) return 'undefined'
   try {
-    return JSON.stringify(value) ?? String(value)
+    const json = JSON.stringify(value)
+    if (json !== undefined) return json
   } catch {
-    // BigInt / 循环引用会让 JSON.stringify 抛错；校验器不能因此崩掉。
-    return String(value)
+    // BigInt / 循环引用 / toJSON 抛错：退回标量格式化。
   }
+  return formatScalar(value)
 }
 
 /**
@@ -371,6 +393,30 @@ function libraryOrigin(origin: DefinitionOrigin | undefined): {
 }
 
 /**
+ * 检查 origin 的形状；合法返回 undefined，非法返回可操作原因。
+ *
+ * origin 不驱动计算，但把它静默当成"无来源"会让 ADR-0019 的去重与溯源
+ * 被绕过（看起来像手填，其实是从库导入的残损记录）——所以报 warning。
+ */
+function originProblem(origin: unknown): string | undefined {
+  if (origin === undefined) return undefined
+  if (!isRecord(origin)) return 'origin 必须是对象'
+  if (origin['kind'] === 'manual') {
+    const note = origin['note']
+    return note === undefined || typeof note === 'string'
+      ? undefined
+      : 'manual 的 note 必须是字符串'
+  }
+  if (origin['kind'] === 'library') {
+    if (!isString(origin['libraryId'])) return 'library 缺少 libraryId（字符串）'
+    if (!isString(origin['libraryVersion'])) return 'library 缺少 libraryVersion（字符串）'
+    if (!isString(origin['entryId'])) return 'library 缺少 entryId（字符串）'
+    return undefined
+  }
+  return "origin.kind 必须是 'manual' 或 'library'"
+}
+
+/**
  * 校验结构项目文档的自洽性。
  *
  * 检查范围：格式与约定版本、顶层/嵌套形状、id 正整数与分配水位、引用完整性、
@@ -405,7 +451,7 @@ export function validateProjectDocument(
   if (doc.formatVersion !== FORMAT_VERSION) {
     add(
       'format-version-unsupported',
-      `文档格式版本 ${String(doc.formatVersion)} 不受支持（本程序支持 ${FORMAT_VERSION}）；` +
+      `文档格式版本 ${formatScalar(doc.formatVersion)} 不受支持（本程序支持 ${FORMAT_VERSION}）；` +
         '已拒绝解释，避免按错误结构读取数据后仍然算出结果。请升级程序，或先用对应版本导出为受支持格式。',
       'error',
       'formatVersion',
@@ -453,7 +499,7 @@ export function validateProjectDocument(
   if (doc.units !== 'SI') {
     add(
       'units-unsupported',
-      `文档单位制为 ${String(doc.units)}，文档层只接受 SI（米 / N / Pa）；` +
+      `文档单位制为 ${formatScalar(doc.units)}，文档层只接受 SI（米 / N / Pa）；` +
         '混用单位不会报错，只会让刚度与荷载差若干个数量级，必须先换算或迁移。',
       'error',
       'units',
@@ -464,7 +510,7 @@ export function validateProjectDocument(
   if (doc.conventions !== CONVENTIONS) {
     add(
       'conventions-mismatch',
-      `文档约定版本为 ${String(doc.conventions)}，当前为 ${CONVENTIONS}；` +
+      `文档约定版本为 ${formatScalar(doc.conventions)}，当前为 ${CONVENTIONS}；` +
         '坐标系、局部轴与正负号定义可能不同，结果不能与当前版本混用或对比。' +
         '请先按约定升级流程迁移文档，再参与计算。',
       'warning',
@@ -477,7 +523,7 @@ export function validateProjectDocument(
   if (!Number.isInteger(doc.nextId) || doc.nextId < 1) {
     add(
       'next-id-invalid',
-      `id 计数器 nextId=${String(doc.nextId)} 必须是 ≥1 的整数；` +
+      `id 计数器 nextId=${formatScalar(doc.nextId)} 必须是 ≥1 的整数；` +
         '它决定下一个实体编号，非法值会让后续分配撞号。',
       'error',
       'nextId',
@@ -485,7 +531,7 @@ export function validateProjectDocument(
   } else if (maxId > 0 && doc.nextId <= maxId) {
     add(
       'next-id-too-small',
-      `id 计数器 nextId=${doc.nextId} 不大于现有最大实体 id ${maxId}；据此分配可能发出已删除的编号，` +
+      `id 计数器 nextId=${formatScalar(doc.nextId)} 不大于现有最大实体 id ${maxId}；据此分配可能发出已删除的编号，` +
         '模型的旧引用（如 member:12）会指向新创建的对象。' +
         `请把 nextId 提到 ${maxId + 1} 以上；删除实体时不要回退这个计数器。`,
       'error',
@@ -545,7 +591,7 @@ export function validateProjectDocument(
     if (!isFiniteNumber(gravity)) {
       add(
         'loadcase-gravity-invalid',
-        `荷载工况 ${loadCase.name} 的自重系数 gravity=${describeValue(gravity)} 必须是有限数值；` +
+        `荷载工况 ${formatScalar(loadCase.name)} 的自重系数 gravity=${describeValue(gravity)} 必须是有限数值；` +
           'NaN / Infinity 会一路传进求解，产出无法解释的反力。',
         'error',
         loadCase.id,
@@ -561,8 +607,19 @@ export function validateProjectDocument(
     if (!includesValue(MATERIAL_KINDS, material.kind)) {
       add(
         'material-kind-unknown',
-        `材料 ${material.name}（id ${material.id}）的种类 ${describeValue(material.kind)} 不被本程序识别；` +
+        `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）的种类 ${describeValue(material.kind)} 不被本程序识别；` +
           `可用值：${MATERIAL_KINDS.join(' / ')}。请升级程序或修正该值。`,
+        'warning',
+        material.id,
+      )
+    }
+    const originIssue = originProblem(material.origin)
+    if (originIssue !== undefined) {
+      add(
+        'material-origin-invalid',
+        `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）的 origin 不合法：` +
+          `${originIssue}；该来源会被当成无来源，ADR-0019 的溯源与去重会被静默绕过。` +
+          '请改成 { kind: \'manual\' } 或 { kind: \'library\', libraryId, libraryVersion, entryId }。',
         'warning',
         material.id,
       )
@@ -570,7 +627,7 @@ export function validateProjectDocument(
     if (!isFiniteNumber(material.E) || material.E <= 0) {
       add(
         'material-E-invalid',
-        `材料 ${material.name}（id ${material.id}）的弹性模量 E=${String(material.E)} ` +
+        `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）的弹性模量 E=${formatScalar(material.E)} ` +
           '必须是正数（Pa）；没有 E 的材料无法参与刚度计算。',
         'error',
         material.id,
@@ -582,7 +639,7 @@ export function validateProjectDocument(
     ) {
       add(
         'material-poisson-invalid',
-        `材料 ${material.name}（id ${material.id}）的泊松比 nu=${String(material.nu)} ` +
+        `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）的泊松比 nu=${formatScalar(material.nu)} ` +
           '必须在 (0, 0.5) 内；越界会让刚度矩阵失去物理意义。',
         'error',
         material.id,
@@ -592,7 +649,7 @@ export function validateProjectDocument(
       if (!isFiniteNumber(material.density) || material.density <= 0) {
         add(
           'material-density-invalid',
-          `材料 ${material.name}（id ${material.id}）的密度 density=${String(material.density)} ` +
+          `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）的密度 density=${formatScalar(material.density)} ` +
             '必须是正数（kg/m³）；非正密度会让自重与质量源静默变成 0。',
           'error',
           material.id,
@@ -605,8 +662,8 @@ export function validateProjectDocument(
     ) {
       add(
         'material-alphaT-invalid',
-        `材料 ${material.name}（id ${material.id}）的线膨胀系数 ` +
-          `alphaT=${String(material.alphaT)} 必须是正数（1/K）；温度作用会用到它。`,
+        `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）的线膨胀系数 ` +
+          `alphaT=${formatScalar(material.alphaT)} 必须是正数（1/K）；温度作用会用到它。`,
         'error',
         material.id,
       )
@@ -642,9 +699,9 @@ export function validateProjectDocument(
       if (origin.libraryVersion !== firstOrigin.libraryVersion) {
         add(
           'material-origin-version-mismatch',
-          `材料 ${material.name}（id ${material.id}）与材料 ${firstMaterial.name}` +
-            `（id ${firstMaterial.id}）来自同一材料库条目（${group.libraryId} / ${group.entryId}），` +
-            `但库版本不同（${origin.libraryVersion} vs ${firstOrigin.libraryVersion}）。` +
+          `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）与材料 ${formatScalar(firstMaterial.name)}` +
+            `（id ${formatScalar(firstMaterial.id)}）来自同一材料库条目（${formatScalar(group.libraryId)} / ${formatScalar(group.entryId)}），` +
+            `但库版本不同（${formatScalar(origin.libraryVersion)} vs ${formatScalar(firstOrigin.libraryVersion)}）。` +
             '库升级可能改变数值，这不一定是手工修改；请确认以哪一版为准，或从同一版库重新导入。',
           'warning',
           material.id,
@@ -654,8 +711,8 @@ export function validateProjectDocument(
       if (sameMaterialPhysics(firstMaterial, material)) continue
       add(
         'material-origin-modified',
-        `材料 ${material.name}（id ${material.id}）与材料 ${firstMaterial.name}` +
-          `（id ${firstMaterial.id}）来自同一材料库条目（${group.libraryId} / ${group.entryId}），` +
+        `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）与材料 ${formatScalar(firstMaterial.name)}` +
+          `（id ${formatScalar(firstMaterial.id)}）来自同一材料库条目（${formatScalar(group.libraryId)} / ${formatScalar(group.entryId)}），` +
           '该材料来自库，但物理量（E/nu/density/alphaT）已被手工修改；' +
           '若是有意覆盖请保留并确认，否则请恢复为库中的值，或重新从该库导入。',
         'warning',
@@ -666,12 +723,23 @@ export function validateProjectDocument(
 
   // ── 截面特性 ───────────────────────────────────────────────────
   for (const section of sections) {
+    const originIssue = originProblem(section.origin)
+    if (originIssue !== undefined) {
+      add(
+        'section-origin-invalid',
+        `截面 ${formatScalar(section.name)}（id ${formatScalar(section.id)}）的 origin 不合法：` +
+          `${originIssue}；该来源会被当成无来源，ADR-0019 的溯源与去重会被静默绕过。` +
+          '请改成 { kind: \'manual\' } 或 { kind: \'library\', libraryId, libraryVersion, entryId }。',
+        'warning',
+        section.id,
+      )
+    }
     const properties = section.properties
     if (properties === undefined) continue
     if (!isRecord(properties)) {
       add(
         'document-malformed',
-        `截面 ${section.id}（${section.name}）的 properties 必须是对象；已跳过特性检查。`,
+        `截面 ${formatScalar(section.id)}（${formatScalar(section.name)}）的 properties 必须是对象；已跳过特性检查。`,
         'error',
         section.id,
       )
@@ -684,7 +752,7 @@ export function validateProjectDocument(
     if (invalid.length > 0) {
       add(
         'section-properties-invalid',
-        `截面 ${section.id}（${section.name}）的 properties 中 ${invalid.join(' / ')} ` +
+        `截面 ${formatScalar(section.id)}（${formatScalar(section.name)}）的 properties 中 ${invalid.join(' / ')} ` +
           '缺失或不是正数；给出 properties 时 A/Iu/Iv/J 必须齐全且 > 0，' +
           '否则刚度矩阵无据可依。',
         'error',
@@ -720,9 +788,9 @@ export function validateProjectDocument(
       if (origin.libraryVersion !== firstOrigin.libraryVersion) {
         add(
           'section-origin-version-mismatch',
-          `截面 ${section.name}（id ${section.id}）与截面 ${firstSection.name}` +
-            `（id ${firstSection.id}）来自同一截面库条目（${group.libraryId} / ${group.entryId}），` +
-            `但库版本不同（${origin.libraryVersion} vs ${firstOrigin.libraryVersion}）。` +
+          `截面 ${formatScalar(section.name)}（id ${formatScalar(section.id)}）与截面 ${formatScalar(firstSection.name)}` +
+            `（id ${formatScalar(firstSection.id)}）来自同一截面库条目（${formatScalar(group.libraryId)} / ${formatScalar(group.entryId)}），` +
+            `但库版本不同（${formatScalar(origin.libraryVersion)} vs ${formatScalar(firstOrigin.libraryVersion)}）。` +
             '库升级可能改变截面参数，这不一定是手工修改；请确认以哪一版为准，或从同一版库重新导入。',
           'warning',
           section.id,
@@ -732,8 +800,8 @@ export function validateProjectDocument(
       if (sameSectionDefinition(firstSection, section)) continue
       add(
         'section-origin-modified',
-        `截面 ${section.name}（id ${section.id}）与截面 ${firstSection.name}` +
-          `（id ${firstSection.id}）来自同一截面库条目（${group.libraryId} / ${group.entryId}），` +
+        `截面 ${formatScalar(section.name)}（id ${formatScalar(section.id)}）与截面 ${formatScalar(firstSection.name)}` +
+          `（id ${formatScalar(firstSection.id)}）来自同一截面库条目（${formatScalar(group.libraryId)} / ${formatScalar(group.entryId)}），` +
           '该截面来自库，但形状/参数/特性已被手工修改；' +
           '若是有意覆盖请保留并确认，否则请恢复为库中的值，或重新从该库导入。',
         'warning',
@@ -747,7 +815,7 @@ export function validateProjectDocument(
     if (!includesValue(MEMBER_KINDS, member.kind)) {
       add(
         'member-kind-unknown',
-        `构件 ${member.id} 的种类 ${describeValue(member.kind)} 不被本程序识别；` +
+        `构件 ${formatScalar(member.id)} 的种类 ${describeValue(member.kind)} 不被本程序识别；` +
           `可用值：${MEMBER_KINDS.join(' / ')}。请升级程序或修正该值。`,
         'warning',
         member.id,
@@ -759,14 +827,14 @@ export function validateProjectDocument(
     if (!Array.isArray(member.points)) {
       add(
         'document-malformed',
-        `构件 ${member.id} 的 points 必须是数组；已跳过几何检查。`,
+        `构件 ${formatScalar(member.id)} 的 points 必须是数组；已跳过几何检查。`,
         'error',
         member.id,
       )
     } else if (member.points.length < 2) {
       add(
         'member-points-invalid',
-        `构件 ${member.id}（${member.kind}）至少需要 2 个控制点，实际 ${member.points.length}；` +
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）至少需要 2 个控制点，实际 ${formatScalar(member.points.length)}；` +
           '派生时会因无法形成单元而失败。',
         'error',
         member.id,
@@ -776,7 +844,7 @@ export function validateProjectDocument(
       if (badIndex >= 0) {
         add(
           'member-points-invalid',
-          `构件 ${member.id}（${member.kind}）的第 ${badIndex + 1} 个控制点必须是 3 个有限数值（米）；` +
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的第 ${formatScalar(badIndex + 1)} 个控制点必须是 3 个有限数值（米）；` +
             'NaN / 缺分量的坐标会污染整张刚度矩阵。',
           'error',
           member.id,
@@ -791,7 +859,7 @@ export function validateProjectDocument(
         ) {
           add(
             'member-degenerate',
-            `构件 ${member.id}（${member.kind}）的两个端点 ${formatPoint(firstPoint)} 与 ` +
+            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的两个端点 ${formatPoint(firstPoint)} 与 ` +
               `${formatPoint(lastPoint)} 在结点合并容差（${NODE_SNAP_TOLERANCE} m）内重合；` +
               '派生会得到零长度单元。请修正控制点。',
             'error',
@@ -804,7 +872,7 @@ export function validateProjectDocument(
     if (member.sectionId !== undefined && !sectionIds.has(member.sectionId)) {
       add(
         'section-missing',
-        `构件 ${member.id} 引用了不存在的截面 ${member.sectionId}；` +
+        `构件 ${formatScalar(member.id)} 引用了不存在的截面 ${formatScalar(member.sectionId)}；` +
           '请先在截面定义中补上它，或改引用到已有截面（批量改截面正是引用化的目的）。',
         'error',
         member.id,
@@ -814,9 +882,9 @@ export function validateProjectDocument(
       const gravityEnabled = gravityCases.length > 0
       add(
         'member-material-missing',
-        `构件 ${member.id} 没有 materialId；派生时取不到 E，求解会失败。` +
+        `构件 ${formatScalar(member.id)} 没有 materialId；派生时取不到 E，求解会失败。` +
           (gravityEnabled
-            ? `且工况 ${gravityCases.map((loadCase) => loadCase.name).join('、')} 启用了自重，` +
+            ? `且工况 ${gravityCases.map((loadCase) => formatScalar(loadCase.name)).join('、')} 启用了自重，` +
               '缺少材料容重会让自重变成 0。'
             : '请为构件指定材料定义。'),
         gravityEnabled ? 'error' : 'warning',
@@ -825,7 +893,7 @@ export function validateProjectDocument(
     } else if (!materialIds.has(member.materialId)) {
       add(
         'material-missing',
-        `构件 ${member.id} 引用了不存在的材料 ${member.materialId}；` +
+        `构件 ${formatScalar(member.id)} 引用了不存在的材料 ${formatScalar(member.materialId)}；` +
           '请补上材料定义或改引用，否则派生时拿不到 E 与容重。',
         'error',
         member.id,
@@ -840,7 +908,7 @@ export function validateProjectDocument(
     if (!isRecord(target)) {
       add(
         'document-malformed',
-        `支座 ${support.id} 缺少 target 或 target 不是对象；已跳过锚点检查，` +
+        `支座 ${formatScalar(support.id)} 缺少 target 或 target 不是对象；已跳过锚点检查，` +
           '请补上 `{ kind: \'member-end\', member, end }`。',
         'error',
         support.id,
@@ -850,7 +918,7 @@ export function validateProjectDocument(
       if (targetKind !== 'member-end') {
         add(
           'support-target-unknown',
-          `支座 ${support.id} 的锚定目标种类 ${describeValue(targetKind)} 不被本程序识别；` +
+          `支座 ${formatScalar(support.id)} 的锚定目标种类 ${describeValue(targetKind)} 不被本程序识别；` +
             '请升级程序后再解释该支座，当前无法确认它约束的是哪个构件。',
           'warning',
           support.id,
@@ -860,7 +928,7 @@ export function validateProjectDocument(
         if (!endKnown) {
           add(
             'support-end-invalid',
-            `支座 ${support.id} 的构件端部 end=${describeValue(target.end)} 不被本程序识别；` +
+            `支座 ${formatScalar(support.id)} 的构件端部 end=${describeValue(target.end)} 不被本程序识别；` +
               `可用值：${MEMBER_ENDS.join(' / ')}。`,
             'warning',
             support.id,
@@ -869,7 +937,7 @@ export function validateProjectDocument(
         if (!Number.isInteger(target.member) || target.member <= 0) {
           add(
             'support-member-missing',
-            `支座 ${support.id} 的构件引用 ${describeValue(target.member)} 不是正整数 id；` +
+            `支座 ${formatScalar(support.id)} 的构件引用 ${describeValue(target.member)} 不是正整数 id；` +
               `请改成已有构件的编号（${MEMBER_ENDS.join(' / ')} 端）。`,
             'error',
             support.id,
@@ -877,7 +945,7 @@ export function validateProjectDocument(
         } else if (!memberIds.has(target.member)) {
           add(
             'support-member-missing',
-            `支座 ${support.id} 锚定在不存在的构件 ${target.member} 的 ${String(target.end)} 端；` +
+            `支座 ${formatScalar(support.id)} 锚定在不存在的构件 ${formatScalar(target.member)} 的 ${formatScalar(target.end)} 端；` +
               '支座必须锚在构件端点上（ADR-0017 §七），请修正引用。',
             'error',
             support.id,
@@ -908,7 +976,7 @@ export function validateProjectDocument(
     if (!presetKnown) {
       add(
         'support-preset-unknown',
-        `支座 ${support.id} 的预设 ${describeValue(rawPreset)} 不被本程序识别；` +
+        `支座 ${formatScalar(support.id)} 的预设 ${describeValue(rawPreset)} 不被本程序识别；` +
           `可用值：${SUPPORT_PRESETS.join(' / ')}。请升级程序或修正该值。`,
         'warning',
         support.id,
@@ -920,7 +988,7 @@ export function validateProjectDocument(
       if (!Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
         add(
           'support-mask-out-of-range',
-          `支座 ${support.id} 的固定掩码 ${String(fixed)} 超出 6 位范围（0–63）；` +
+          `支座 ${formatScalar(support.id)} 的固定掩码 ${formatScalar(fixed)} 超出 6 位范围（0–63）；` +
             '6 个自由度之外没有位可固定，越界掩码会被当作别的自由度解释。',
           'error',
           support.id,
@@ -930,8 +998,8 @@ export function validateProjectDocument(
         if (fixed !== expected) {
           add(
             'support-mask-preset-mismatch',
-            `支座 ${support.id} 的预设是 ${support.preset}，按唯一映射应为 ${expected}` +
-              `（0b${expected.toString(2).padStart(6, '0')}），实际 fixed=${fixed}` +
+            `支座 ${formatScalar(support.id)} 的预设是 ${formatScalar(support.preset)}，按唯一映射应为 ${expected}` +
+              `（0b${expected.toString(2).padStart(6, '0')}），实际 fixed=${formatScalar(fixed)}` +
               `（0b${fixed.toString(2).padStart(6, '0')}）；两套真相会让派生结果取决于读哪一边，` +
               '请改正掩码或改预设。',
             'error',
@@ -945,7 +1013,7 @@ export function validateProjectDocument(
       if (!isSpringVector(support.springs)) {
         add(
           'support-springs-invalid',
-          `支座 ${support.id} 的弹簧刚度必须是 6 个有限数值（N/m、N·m/rad）；` +
+          `支座 ${formatScalar(support.id)} 的弹簧刚度必须是 6 个有限数值（N/m、N·m/rad）；` +
             '非法值会污染刚度矩阵。',
           'error',
           support.id,
@@ -954,7 +1022,7 @@ export function validateProjectDocument(
     } else if (support.preset === 'spring') {
       add(
         'support-springs-missing',
-        `支座 ${support.id} 的预设是弹性（spring），但没有给出弹簧刚度；` +
+        `支座 ${formatScalar(support.id)} 的预设是弹性（spring），但没有给出弹簧刚度；` +
           '请补 6 个分量，或把预设改为不带刚度的形式。',
         'error',
         support.id,
@@ -964,7 +1032,7 @@ export function validateProjectDocument(
     if (support.settlement !== undefined && !isSpringVector(support.settlement)) {
       add(
         'support-settlement-invalid',
-        `支座 ${support.id} 的沉降必须是 6 个有限数值（m、rad）；非法值会变成无法解释的强制位移。`,
+        `支座 ${formatScalar(support.id)} 的沉降必须是 6 个有限数值（m、rad）；非法值会变成无法解释的强制位移。`,
         'error',
         support.id,
       )
@@ -975,7 +1043,7 @@ export function validateProjectDocument(
   for (const group of supportGroups.values()) {
     if (group.entries.length <= 1) continue
     const entries = group.entries
-      .map((entry) => `(构件 ${entry.member}, ${entry.end} 端 / 支座 ${entry.id})`)
+      .map((entry) => `(构件 ${formatScalar(entry.member)}, ${formatScalar(entry.end)} 端 / 支座 ${formatScalar(entry.id)})`)
       .join('、')
     add(
       'support-target-duplicate',
@@ -989,14 +1057,14 @@ export function validateProjectDocument(
 
   // ── 荷载 ────────────────────────────────────────────────────────
   for (const loadCase of loadCases) {
-    const loads = arrayOf<Load>(loadCase.loads, `loadCases[${loadCase.id}].loads`, add)
+    const loads = arrayOf<Load>(loadCase.loads, `loadCases[${formatScalar(loadCase.id)}].loads`, add)
     const nodalGroups = new Map<string, NodalLoadGroup>()
     for (const load of loads) {
       if (load.kind === 'line' || load.kind === 'surface') {
         if (!memberIds.has(load.member)) {
           add(
             'load-member-missing',
-            `荷载工况 ${loadCase.name} 的荷载引用了不存在的构件 ${String(load.member)}；` +
+            `荷载工况 ${formatScalar(loadCase.name)} 的荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
               '请修正引用，否则这组荷载会被静默丢掉。',
             'error',
             loadCase.id,
@@ -1005,7 +1073,7 @@ export function validateProjectDocument(
         if (!includesValue(LOAD_DIRECTIONS, load.direction)) {
           add(
             'load-direction-unknown',
-            `荷载工况 ${loadCase.name} 的荷载方向 ${describeValue(load.direction)} 不被本程序识别；` +
+            `荷载工况 ${formatScalar(loadCase.name)} 的荷载方向 ${describeValue(load.direction)} 不被本程序识别；` +
               `可用值：${LOAD_DIRECTIONS.join(' / ')}。`,
             'warning',
             loadCase.id,
@@ -1014,7 +1082,7 @@ export function validateProjectDocument(
         if (!isFiniteNumber(load.q)) {
           add(
             'load-magnitude-invalid',
-            `荷载工况 ${loadCase.name} 的荷载集度 q=${describeValue(load.q)} 必须是有限数值；` +
+            `荷载工况 ${formatScalar(loadCase.name)} 的荷载集度 q=${describeValue(load.q)} 必须是有限数值；` +
               'NaN / Infinity 会一路流进求解。',
             'error',
             loadCase.id,
@@ -1028,7 +1096,7 @@ export function validateProjectDocument(
       if (rawKind !== 'nodal') {
         add(
           'document-malformed',
-          `荷载工况 ${loadCase.name} 的荷载种类 ${describeValue(rawKind)} 不被本程序识别；` +
+          `荷载工况 ${formatScalar(loadCase.name)} 的荷载种类 ${describeValue(rawKind)} 不被本程序识别；` +
             '已跳过该条荷载，其余问题仍会列出。',
           'error',
           loadCase.id,
@@ -1039,7 +1107,7 @@ export function validateProjectDocument(
       if (!isRecord(load.components)) {
         add(
           'document-malformed',
-          `荷载工况 ${loadCase.name} 在构件 ${String(load.member)} 的 ${String(load.end)} 端声明了` +
+          `荷载工况 ${formatScalar(loadCase.name)} 在构件 ${formatScalar(load.member)} 的 ${formatScalar(load.end)} 端声明了` +
             '结点荷载，但缺少 components（或不是对象）；已跳过该条荷载。',
           'error',
           loadCase.id,
@@ -1054,7 +1122,7 @@ export function validateProjectDocument(
         if (value !== undefined && !isFiniteNumber(value)) {
           add(
             'nodal-load-component-invalid',
-            `荷载工况 ${loadCase.name} 的结点荷载分量 ${key}=${describeValue(value)} 不是有限数值；` +
+            `荷载工况 ${formatScalar(loadCase.name)} 的结点荷载分量 ${key}=${describeValue(value)} 不是有限数值；` +
               'NaN / Infinity 会污染整个工况的结果。',
             'error',
             loadCase.id,
@@ -1068,7 +1136,7 @@ export function validateProjectDocument(
       if (!member) {
         add(
           'load-member-missing',
-          `荷载工况 ${loadCase.name} 的结点荷载引用了不存在的构件 ${String(load.member)}；` +
+          `荷载工况 ${formatScalar(loadCase.name)} 的结点荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
             '请修正引用，否则这组荷载会被静默丢掉。',
           'error',
           loadCase.id,
@@ -1080,7 +1148,7 @@ export function validateProjectDocument(
       if (!endKnown) {
         add(
           'load-end-invalid',
-          `荷载工况 ${loadCase.name} 的结点荷载端部 ${describeValue(load.end)} 不被本程序识别；` +
+          `荷载工况 ${formatScalar(loadCase.name)} 的结点荷载端部 ${describeValue(load.end)} 不被本程序识别；` +
             `可用值：${MEMBER_ENDS.join(' / ')}。`,
           'warning',
           loadCase.id,
@@ -1092,7 +1160,7 @@ export function validateProjectDocument(
       if (!point) {
         add(
           'load-endpoint-missing',
-          `荷载工况 ${loadCase.name} 的结点荷载锚定在构件 ${member.id} 的 ${load.end} 端，` +
+          `荷载工况 ${formatScalar(loadCase.name)} 的结点荷载锚定在构件 ${formatScalar(member.id)} 的 ${formatScalar(load.end)} 端，` +
             '但该构件没有合法控制点、无法定位端点；请先修正构件几何。',
           'error',
           member.id,
@@ -1103,7 +1171,7 @@ export function validateProjectDocument(
       if (!hasAnyComponent(components)) {
         add(
           'nodal-load-empty',
-          `荷载工况 ${loadCase.name} 在构件 ${member.id} 的 ${load.end} 端声明了结点荷载，` +
+          `荷载工况 ${formatScalar(loadCase.name)} 在构件 ${formatScalar(member.id)} 的 ${formatScalar(load.end)} 端声明了结点荷载，` +
             '但六个分量全为空或全零；这条荷载不会产生任何作用，请补上分量或删除它。',
           'error',
           loadCase.id,
@@ -1141,11 +1209,11 @@ export function validateProjectDocument(
     for (const group of nodalGroups.values()) {
       if (group.entries.length <= 1) continue
       const endpoints = group.entries
-        .map((entry) => `(构件 ${entry.member}, ${entry.end} 端)`)
+        .map((entry) => `(构件 ${formatScalar(entry.member)}, ${formatScalar(entry.end)} 端)`)
         .join('、')
       add(
         'nodal-load-conflict',
-        `荷载工况 ${loadCase.name} 在结点 ${formatPoint(group.point)} 有多处结点荷载声明` +
+        `荷载工况 ${formatScalar(loadCase.name)} 在结点 ${formatPoint(group.point)} 有多处结点荷载声明` +
           `（${endpoints}）；合并后的合力 ${formatTriple(group.total.fx, group.total.fy, group.total.fz)} N、` +
           `合力矩 ${formatTriple(group.total.mx, group.total.my, group.total.mz)} N·m。` +
           '校验器负责在派生前列出冲突；派生遇到冲突必须显式失败，不能静默累加。' +
@@ -1170,8 +1238,8 @@ export function validateProjectDocument(
       if (!material || material.density !== undefined) continue
       add(
         'gravity-without-density',
-        `荷载工况 ${gravityCases.map((loadCase) => loadCase.name).join('、')} 启用了自重（gravity ≠ 0），` +
-          `但被构件引用的材料 ${material.name}（id ${material.id}）缺少 density；` +
+        `荷载工况 ${gravityCases.map((loadCase) => formatScalar(loadCase.name)).join('、')} 启用了自重（gravity ≠ 0），` +
+          `但被构件引用的材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）缺少 density；` +
           '派生后自重将为 0，而结果看起来正常。' +
           '请补上质量密度（kg/m³），或把不施加自重的工况 gravity 置 0。',
         'error',
@@ -1185,7 +1253,7 @@ export function validateProjectDocument(
     if (!includesValue(LOAD_COMBINATION_KINDS, combination.kind)) {
       add(
         'combination-kind-unknown',
-        `荷载组合 ${combination.name}（id ${combination.id}）的种类 ` +
+        `荷载组合 ${formatScalar(combination.name)}（id ${formatScalar(combination.id)}）的种类 ` +
           `${describeValue(combination.kind)} 不被本程序识别；` +
           `可用值：${LOAD_COMBINATION_KINDS.join(' / ')}。请升级程序或修正该值。`,
         'warning',
@@ -1194,7 +1262,7 @@ export function validateProjectDocument(
     }
     const factors = arrayOf<LoadFactor>(
       combination.factors,
-      `loadCombinations[${combination.id}].factors`,
+      `loadCombinations[${formatScalar(combination.id)}].factors`,
       add,
     )
     const seenCases = new Set<number>()
@@ -1202,7 +1270,7 @@ export function validateProjectDocument(
       if (!caseIds.has(factor.caseId)) {
         add(
           'combination-case-missing',
-          `荷载组合 ${combination.name} 引用了不存在的荷载工况 id ${String(factor.caseId)}；` +
+          `荷载组合 ${formatScalar(combination.name)} 引用了不存在的荷载工况 id ${formatScalar(factor.caseId)}；` +
             '组合系数按工况 id 绑定，工况被删掉后组合必须同步修正，否则这一项会被静默忽略。',
           'error',
           combination.id,
@@ -1211,7 +1279,7 @@ export function validateProjectDocument(
       if (!isFiniteNumber(factor.factor)) {
         add(
           'combination-factor-invalid',
-          `荷载组合 ${combination.name} 对工况 ${String(factor.caseId)} 的系数 ` +
+          `荷载组合 ${formatScalar(combination.name)} 对工况 ${formatScalar(factor.caseId)} 的系数 ` +
             `${describeValue(factor.factor)} 不是有限数值；NaN 会让整条组合结果失效。`,
           'error',
           combination.id,
@@ -1220,7 +1288,7 @@ export function validateProjectDocument(
       if (seenCases.has(factor.caseId)) {
         add(
           'combination-factor-duplicate',
-          `荷载组合 ${combination.name} 对工况 ${factor.caseId} 重复给出系数；` +
+          `荷载组合 ${formatScalar(combination.name)} 对工况 ${formatScalar(factor.caseId)} 重复给出系数；` +
             '后一条会静默覆盖前一条，必须只保留一条。',
           'error',
           combination.id,
@@ -1241,7 +1309,7 @@ export function validateProjectDocument(
     if (group.parentId !== undefined && !groupIds.has(group.parentId)) {
       add(
         'group-parent-missing',
-        `分组 ${group.id}（${group.name}）的父分组 ${group.parentId} 不存在；` +
+        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的父分组 ${formatScalar(group.parentId)} 不存在；` +
           '模型树的层级无法建立，请修正 parentId。',
         'error',
         group.id,
@@ -1250,7 +1318,7 @@ export function validateProjectDocument(
     if (group.order !== undefined && !isFiniteNumber(group.order)) {
       add(
         'group-order-invalid',
-        `分组 ${group.id}（${group.name}）的排序值 order=${describeValue(group.order)} 必须是有限数值；` +
+        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的排序值 order=${describeValue(group.order)} 必须是有限数值；` +
           'NaN 会让模型树排序不可预测。',
         'error',
         group.id,
@@ -1262,7 +1330,7 @@ export function validateProjectDocument(
       const known = registries.specializations.groupKinds().map((kind) => kind.kind)
       add(
         'group-kind-unknown',
-        `分组 ${group.id}（${group.name}）的分组种类 \`${group.kind}\` 未在当前 profile 注册；` +
+        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的分组种类 \`${formatScalar(group.kind)}\` 未在当前 profile 注册；` +
           '无法解析它的成员，也无法解释 attributes。' +
           '需要装配提供该种类分组的特化插件' +
           `${
@@ -1286,8 +1354,8 @@ export function validateProjectDocument(
         const details = result.issues.map((issue) => issue.replace(/^参数/, 'attributes'))
         add(
           'group-attributes-invalid',
-          `分组 ${group.id}（${group.name}）的 attributes 不符合分组种类` +
-            ` \`${group.kind}\`（${spec.label}）的声明：${details.join('；')}。` +
+          `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 attributes 不符合分组种类` +
+            ` \`${formatScalar(group.kind)}\`（${formatScalar(spec.label)}）的声明：${details.join('；')}。` +
             '请修正属性值，或让特化插件补上字段说明。',
           'error',
           group.id,
@@ -1310,7 +1378,7 @@ export function validateProjectDocument(
           reportedCycles.add(id)
           add(
             'group-parent-cycle',
-            `分组 ${id} 的 parentId 父链成环（${[...cycle, current.id].join(' → ')}）；` +
+            `分组 ${formatScalar(id)} 的 parentId 父链成环（${[...cycle, current.id].map(formatScalar).join(' → ')}）；` +
               '模型树无法展开，请修正 parentId。',
             'error',
             id,
@@ -1329,7 +1397,7 @@ export function validateProjectDocument(
     if (registries.specializations.has(id)) continue
     add(
       'specialization-missing',
-      `项目声明需要特化 \`${id}\`，当前 profile 未装配；` +
+      `项目声明需要特化 \`${formatScalar(id)}\`，当前 profile 未装配；` +
         '该特化提供的分组种类、荷载生成与指标将不可用。' +
         '项目可按只读方式打开（数据不会丢失）；请装配对应特化插件后重新打开以完整解析。',
       'warning',
