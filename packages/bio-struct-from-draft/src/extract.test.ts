@@ -29,7 +29,47 @@ test('提取：梁图层上的线 → 梁构件，且抬到指定标高', async 
     [0, 0, 4],
     [6, 0, 4],
   ])
-  assert.equal(beams[0]!.section, DEFAULT_EXTRACTION_RULES.beams.section)
+  // 图纸不携带截面定义：默认规则留空，由调用方在文档里指派引用。
+  assert.equal(beams[0]!.sectionId, undefined)
+  assert.equal(beams[0]!.materialId, undefined)
+})
+
+test('提取：未配置截面/材料时在 notes 里如实说明，不编尺寸', async () => {
+  const { notes } = extractMembers(await document())
+
+  assert.equal(notes.length, 1)
+  assert.match(notes[0]!, /图纸不携带梁截面 \/ 梁材料 \/ 柱截面 \/ 柱材料定义/)
+  assert.match(notes[0]!, /SectionDef \/ MaterialDef/)
+})
+
+test('提取：规则给出引用时构件带 sectionId/materialId，notes 不再报缺', async () => {
+  const result = extractMembers(await document(), {
+    beams: { layer: /梁/, z: 4, sectionId: 21, materialId: 22 },
+    columns: { layer: /柱/, baseZ: 0, height: 4, sectionId: 23, materialId: 22 },
+  })
+
+  for (const member of result.members) {
+    assert.ok(member.sectionId, '每个构件都应有截面引用')
+    assert.equal(member.materialId, 22)
+  }
+  assert.equal(result.members.find((m) => m.kind === 'beam')?.sectionId, 21)
+  assert.equal(result.members.find((m) => m.kind === 'column')?.sectionId, 23)
+  assert.deepEqual(result.notes, [])
+})
+
+test('提取：firstId 让构件 id 从定义之后开始（同一文档不跨类重号）', async () => {
+  const { members } = extractMembers(await document(), DEFAULT_EXTRACTION_RULES, { firstId: 4 })
+
+  assert.deepEqual(
+    members.map((member) => member.id),
+    [4, 5, 6, 7],
+  )
+})
+
+test('提取：非法的 firstId 显式失败，不发可能重号的 id', async () => {
+  const doc = await document()
+  assert.throws(() => extractMembers(doc, DEFAULT_EXTRACTION_RULES, { firstId: 0 }), /正整数/)
+  assert.throws(() => extractMembers(doc, DEFAULT_EXTRACTION_RULES, { firstId: 1.5 }), /正整数/)
 })
 
 test('提取：柱图层的圆 → 从柱底到柱顶的竖向构件', async () => {
@@ -87,19 +127,22 @@ test('提取：零长度的线不构成构件', async () => {
   assert.match(result.skipped[0]!.reason, /零长度/)
 })
 
-test('提取：规则可替换（专业自己决定图层与截面）', async () => {
+test('提取：规则可替换（专业自己决定图层与截面引用）', async () => {
   const doc = await document()
   const result = extractMembers(doc, {
-    beams: { layer: '轴网', z: 3, section: '250x500', material: 'C35' },
-    columns: { layer: '柱', baseZ: -1, height: 5, section: '500x500', material: 'C40' },
+    beams: { layer: '轴网', z: 3, sectionId: 31, materialId: 32 },
+    columns: { layer: '柱', baseZ: -1, height: 5, sectionId: 33, materialId: 34 },
   })
 
   const beams = result.members.filter((m) => m.kind === 'beam')
   assert.equal(beams.length, 1, '轴网图层上只有一条线')
-  assert.equal(beams[0]!.section, '250x500')
+  assert.equal(beams[0]!.sectionId, 31)
+  assert.equal(beams[0]!.materialId, 32)
   assert.equal(beams[0]!.points[0]![2], 3)
 
   const column = result.members.find((m) => m.kind === 'column')
+  assert.equal(column!.sectionId, 33)
+  assert.equal(column!.materialId, 34)
   assert.deepEqual(column!.points, [
     [0, 0, -1],
     [0, 0, 4],

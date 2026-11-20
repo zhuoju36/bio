@@ -48,21 +48,26 @@ test('端到端：真实结构平面图 → 结构模型', { skip: SKIP }, async
 })
 
 test('端到端：提取出的构件可被结构模型接受', { skip: SKIP }, async () => {
-  const { StructModelStore, DEFAULT_RULES } = await import('@zhuoju36/bio-struct-model')
+  const { StructModelStore } = await import('@zhuoju36/bio-struct-model')
   const service = createDraftService(createDraftNodeBackend({ modulePath: MODULE_PATH! }))
   const document = await service.open(readFileSync(PLAN))
   const { members } = extractMembers(document)
 
-  // 提取器只给材料**代号**（C30），不给弹性模量 E——
-  // 这是平台的刻意设计：猜一个 E 会给出看起来正常、实际完全错误的位移。
-  // E 来自材料库，由专业在派生规则里提供。
-  const store = new StructModelStore(
-    { name: '来自图纸', members: [...members] },
-    {
-      ...DEFAULT_RULES,
-      materialProps: (material) => (material === 'C30' ? { E: 3.0e10 } : {}),
-    },
-  )
+  // 图纸只给出几何；截面/材料是文档层的定义，由专业建好后让构件引用。
+  // 提取器不猜 E——猜一个 E 会给出看起来正常、实际完全错误的位移。
+  const store = new StructModelStore({
+    name: '来自图纸',
+    members: members.map((member) => ({
+      ...member,
+      sectionId: member.kind === 'beam' ? 100 : 101,
+      materialId: 102,
+    })),
+    sections: [
+      { id: 100, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+      { id: 101, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } },
+    ],
+    materials: [{ id: 102, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+  })
   const derived = store.derive()
 
   assert.equal(derived.model.elements.length, 37, '37 个构件应派生 37 个单元')

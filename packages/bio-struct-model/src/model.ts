@@ -9,57 +9,85 @@
  *
  * 本文件属于前者，**不出现**结点/单元等求解语义。
  *
+ * ## 与文档层合并成一个真相
+ *
+ * 按 [ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md) §一/§六，
+ * 工程模型不再是一套独立形状：`StructMember` 就是文档层的 `DocumentMember`，
+ * 截面与材料是**定义引用**（`sectionId` / `materialId`）而不是 `'300x600'` 字面量。
+ * 字段级定义归契约包 `bio-struct-analysis`；本包只负责派生与编辑，
+ * 反向再声明一份构件类型必然漂移（改一处漏一处），因此这里用类型别名而非接口。
+ *
  * 术语依 [terminology](../../../docs/terminology.md)：
  * 构件 `member`（梁 beam / 柱 column / 板 slab / 墙 wall）、节点 `joint`、结点 `node`。
  */
 
-/** 构件种类。 */
-export type MemberKind = 'beam' | 'column' | 'slab' | 'wall' | 'foundation'
+import type { Guid } from '@zhuoju36/bio-core'
+import type {
+  AnalysisConfig,
+  DocumentLoadCase,
+  DocumentLoadCombination,
+  DocumentMember,
+  Group,
+  MaterialDef,
+  ProjectDocument,
+  SectionDef,
+  Support,
+} from '@zhuoju36/bio-struct-analysis'
+
+export type { MemberKind } from '@zhuoju36/bio-struct-analysis'
 
 /**
  * 一个结构构件。
  *
- * 这里只保留派生所需的最小信息；完整工程模型还会有节点区域、
- * 洞口、支座、施工信息等。
+ * 字段与文档层的 `DocumentMember` 完全同一份定义（ADR-0017 §一）：
+ * 截面、材料都是**定义引用**（`sectionId` / `materialId`），改一处定义二十根梁一起变。
  */
-export interface StructMember {
-  /** 构件编号，模型内唯一。 */
-  readonly id: number
-  readonly kind: MemberKind
-  readonly name?: string
-  /**
-   * 构件的控制点（米）。
-   *
-   * - 梁 / 柱：两个端点；
-   * - 板 / 墙：目前按两个角点处理（只做线状离散）。
-   */
-  readonly points: readonly (readonly [number, number, number])[]
-  /** 截面描述，如 `600x900`。 */
-  readonly section?: string
-  /** 材料标识，引用共享材料身份。 */
-  readonly material?: string
-  /** 所属楼层的空间索引 guid。 */
-  readonly storey?: string
-  /** 其它工程属性。 */
-  readonly props?: Readonly<Record<string, unknown>>
-}
+export type StructMember = DocumentMember
 
-/** 结构工程模型。 */
+/**
+ * 构造 / 打开仓库所需的最小文档形状。
+ *
+ * `StructModelStore.from(doc)` 用于打开完整 `ProjectDocument`；本类型用于**新建**：
+ * 只给构件与用到的定义，其余文档字段按默认值补齐（见 `store.ts` 的 `normalizeDocument`）。
+ *
+ * 之所以把这些字段都做成可选：调用方（图纸提取、演示工作区）通常只知道自己那一块，
+ * 强迫它填 `guid`/`conventions`/`nextId` 只会诱使大家抄一份常量，而那正是会漂移的重复。
+ */
 export interface StructModel {
   readonly name: string
   readonly members: readonly StructMember[]
+  /** 截面定义；构件通过 `sectionId` 引用。 */
+  readonly sections?: readonly SectionDef[]
+  /** 材料定义；构件通过 `materialId` 引用。 */
+  readonly materials?: readonly MaterialDef[]
+  /** 通用分组（ADR-0017 §三）；核心不认识"楼层"。 */
+  readonly groups?: readonly Group[]
+  readonly supports?: readonly Support[]
+  readonly loadCases?: readonly DocumentLoadCase[]
+  readonly loadCombinations?: readonly DocumentLoadCombination[]
+  readonly analysisConfig?: AnalysisConfig
+  /** 文档标识；新建时缺省会生成一个新的。 */
+  readonly guid?: Guid
+  /** 符号约定版本；缺省用契约包的 `CONVENTIONS`。 */
+  readonly conventions?: string
+  readonly specializations?: readonly string[]
+  readonly codes?: readonly string[]
+  /**
+   * 下一个可用实体 id。
+   *
+   * 缺省时取"现有实体最大 id + 1"；**打开已有文档时必须原样保留**
+   * （`from(snapshot(store))` 的往返稳定性依赖这一点）。
+   */
+  readonly nextId?: number
 }
 
-/** 构件分析属性的键名（与 femrs 的 `addFrame2D` / `addFrame3D` 参数对应）。 */
-export const SECTION_PROPS = {
-  /** 弹性模量（Pa） */
-  elasticModulus: 'E',
-  /** 截面面积（m²） */
-  area: 'A',
-  /** 绕 z 轴惯性矩（m⁴） */
-  inertiaY: 'Iy',
-  /** 绕 y 轴惯性矩（m⁴） */
-  inertiaZ: 'Iz',
-  /** 扭转常数（m⁴） */
-  torsion: 'J',
-} as const
+/**
+ * 文档是否已经是完整形状（`from(doc)` 要走"原样保留"而不是补默认值）。
+ *
+ * 先挡掉 `null` / 标量：对它们用 `in` 会抛原生 TypeError，而打开路径需要的是
+ * "这份数据不是文档"的可操作说明（见 `assertOpenable`）。
+ */
+export function isProjectDocument(model: StructModel): model is ProjectDocument {
+  if (typeof model !== 'object' || model === null || Array.isArray(model)) return false
+  return 'formatVersion' in model && 'units' in model
+}
