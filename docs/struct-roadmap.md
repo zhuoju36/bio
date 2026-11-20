@@ -34,7 +34,7 @@
 | T5 | 求解器注册表（纯契约，`pick` 显式失败） | 0017 §十 | `feat/struct-solvers` | ✅ 已合并（`200e1a7`）· femrs 服务化留给 T6 |
 | T6 | 编排 workbench：`ctx.structAnalysis` + 三个注册表（solvers / specializations / metrics），**不含 UI** | 0017 §十 | `feat/struct-workbench` | ✅ 已合并（审计 pass + 注册表统一） |
 | T7a | 多高层特化：`bio-plugin-struct-multistory`（`storey` 分组种类 + 层指标） | 0017 §四 | `feat/struct-multistory` | ✅ 已合并（含指标契约扩 IR） |
-| T7b | 装配迁移：profile/demo 改用 workbench + multistory，旧 `bio-plugin-struct` 退场 | 0017 §四 | — | ⏳ 等 T1b |
+| T7b | 装配迁移：profile/demo 改用 workbench + multistory，旧 `bio-plugin-struct` 退场；v1 文档迁移接线 | 0017 §四 · 0020 §五 | `feat/struct-assembly` | 🔨 开工 |
 | T6b | workbench 的槽位声明拆出独立类型入口，避免能力插件 type-import 整个插件入口 | 0017 §十 | — | ⏳ 开发者体验，非阻塞 |
 | T4d | 构件 / 支座 的编辑 API（工况与组合已随 T1b 补） | 0017 §十 | — | ⏳ 卡住 T10 |
 | T7 | 多高层特化（已拆为 T7a + T7b） | 0017 §四 | — | 见下 |
