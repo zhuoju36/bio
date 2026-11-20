@@ -309,6 +309,17 @@ export function createHttpStructWorkbenchSource(options = {}) {
     for (const event of KNOWN_EVENTS) {
       source.addEventListener(event, onMessage)
     }
+    // EventSource 会在断线后自动重连，但**不重放**断开期间的事件。
+    // 重连成功时主动重读一次快照，否则界面会停在旧状态，直到下一次有人改文档。
+    // 第一次 open 不重复读：`ready()` 已经读过首屏。
+    let openedOnce = false
+    source.addEventListener('open', () => {
+      if (!openedOnce) {
+        openedOnce = true
+        return
+      }
+      handlers.onEvent(STRUCT_EVENT_NAMES.documentChanged, { invalidated: [] })
+    })
     return () => source.close()
   }
 
