@@ -2,11 +2,16 @@ import { Service } from '@zhuoju36/bio-sdk'
 import type { Context } from '@zhuoju36/bio-sdk'
 import { defineConfig } from '@zhuoju36/bio-core'
 import type { DraftDocument } from '@zhuoju36/bio-draft'
-import type { AnalysisModel, SolveResult } from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisModel,
+  MaterialDef,
+  SectionDef,
+  SolveResult,
+} from '@zhuoju36/bio-struct-analysis'
 import { extractMembers } from '@zhuoju36/bio-struct-from-draft'
 import type { ExtractionResult } from '@zhuoju36/bio-struct-from-draft'
-import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
-import { DEFAULT_RULES, StructModelStore } from '@zhuoju36/bio-struct-model'
+import type { StructModel } from '@zhuoju36/bio-struct-model'
+import { DEFAULT_RULES, StructModelStore, parseSection } from '@zhuoju36/bio-struct-model'
 import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
 
 /**
@@ -15,6 +20,12 @@ import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs
  * 按 [ADR-0011](../../../docs/adr/0011-cad-editing-as-base-profession.md) §七，
  * **提取规则属于专业**：平台只给"遍历图纸、按图层查询"的机制，
  * "梁图层上的线是梁"是结构专业的判断。
+ *
+ * 按 [ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md) §六，
+ * 配置里的截面**不再以 `'300x600'` 字面量塞进构件**：插件在加载时把它解析成
+ * `SectionDef`（`params` 存**米**），材料解析成 `MaterialDef`，
+ * 提取出的构件只带 `sectionId` / `materialId` 引用。配置仍然是"毫米记号"，
+ * 但那是**输入格式**，换算一次发生在 {@link sectionDefinition} 里。
  *
  * 它通过 `recommends: ['bio-cad']` **软依赖** CAD 基础插件：
  * 装了就能从图纸提取构件，没装也能手工建模（ADR-0011 §四）。
@@ -35,7 +46,7 @@ export const STRUCT_CONFIG = defineConfig({
       default: '300x600',
       pattern: '^\\d+[x×]\\d+$',
       volatile: true,
-      description: '格式「宽x高」，单位毫米',
+      description: '格式「宽x高」，单位毫米；加载时转成 SectionDef（米）',
     },
     columnSection: {
       kind: 'string',
@@ -43,6 +54,7 @@ export const STRUCT_CONFIG = defineConfig({
       default: '400x400',
       pattern: '^\\d+[x×]\\d+$',
       volatile: true,
+      description: '格式「宽x高」，单位毫米；加载时转成 SectionDef（米）',
     },
     beamZ: { kind: 'number', label: '梁标高（m）', default: 4, min: 0, max: 20, step: 0.5, volatile: true },
     columnBaseZ: { kind: 'number', label: '柱底标高（m）', default: 0, min: -10, max: 10, step: 0.5 },
@@ -58,18 +70,41 @@ export const STRUCT_CONFIG = defineConfig({
   },
 })
 
+/**
+ * 插件生成的截面/材料**固定 id**。
+ *
+ * 固定而不是每次分配，是为了让"提取结果 + 定义"组成文档时引用可预期：
+ * 同一份配置永远得到同一组 id，存盘后再打开不会因为重新发号而变引用。
+ * 构件 id 从 {@link FIRST_MEMBER_ID} 开始，避免与定义撞号。
+ */
+const MATERIAL_ID = 1
+const BEAM_SECTION_ID = 2
+const COLUMN_SECTION_ID = 3
+const FIRST_MEMBER_ID = 4
+
+/** 插件文档里的定义集合（与构件一起组成 `StructModel` / `ProjectDocument`）。 */
+export interface StructDefinitions {
+  readonly sections: readonly SectionDef[]
+  readonly materials: readonly MaterialDef[]
+}
+
 /** `ctx.struct` 的服务面。 */
 export interface StructService {
   /** 从图纸提取构件（行内规则来自本插件配置）。 */
   extract(document: DraftDocument): ExtractionResult
-  /** 派生分析模型。 */
+  /** 派生分析模型（模型缺定义时用本插件生成的截面/材料补上）。 */
   derive(model: StructModel): ReturnType<StructModelStore['derive']>
   /** 求解。 */
   solve(model: AnalysisModel): Promise<SolveResult>
+  /** 本插件为配置生成的截面/材料定义；调用方用它与提取出的构件组成文档。 */
+  readonly definitions: StructDefinitions
   /** 当前生效的提取规则（供界面展示与调试）。 */
   readonly rules: {
     readonly beamSection: string
     readonly columnSection: string
+    readonly beamSectionId: number
+    readonly columnSectionId: number
+    readonly materialId: number
     readonly beamZ: number
     readonly columnBaseZ: number
     readonly columnHeight: number
@@ -102,6 +137,22 @@ const ELASTIC_MODULUS: Readonly<Record<string, number>> = {
   C45: 3.35e10,
 }
 
+/**
+ * 把配置里的"毫米记号"（如 `300x600`）转成 `SectionDef`。
+ *
+ * 文档层一律 SI（米）：换算只在这里发生一次。若把 mm 写进文档，
+ * 一处定义会让二十根梁的刚度差 1000 倍，而且不会有任何报错。
+ */
+function sectionDefinition(id: number, label: string, notation: string): SectionDef {
+  const { b, h } = parseSection(notation)
+  return {
+    id,
+    name: `${label} ${notation.replace(/[xX×]/g, '×')}`,
+    shape: 'rect',
+    params: { b, h },
+  }
+}
+
 export default class StructPlugin extends Service implements StructService {
   static inject = ['bio']
   /** 软依赖：有 CAD 就能从图纸提取，没装也能手工建模。 */
@@ -109,6 +160,7 @@ export default class StructPlugin extends Service implements StructService {
   static Config = STRUCT_CONFIG
 
   private readonly solver: FemrsSolver
+  readonly definitions: StructDefinitions
   readonly rules: StructService['rules']
   private readonly includeGridAsBeams: boolean
 
@@ -128,46 +180,71 @@ export default class StructPlugin extends Service implements StructService {
       standards: ['GB50009-2012', 'GB50010-2010'],
     })
 
+    const beamSection = config.beamSection ?? '300x600'
+    const columnSection = config.columnSection ?? '400x400'
+    const materialName = config.material ?? 'C30'
+    const modulus = ELASTIC_MODULUS[materialName]
+    if (modulus === undefined) {
+      // 猜一个 E 会给出看起来正常、实际完全错误的位移——必须显式失败
+      throw new Error(`材料 ${materialName} 没有弹性模量 E，拒绝猜测。请补进材料表。`)
+    }
+
+    this.definitions = {
+      sections: [
+        sectionDefinition(BEAM_SECTION_ID, '梁', beamSection),
+        sectionDefinition(COLUMN_SECTION_ID, '柱', columnSection),
+      ],
+      materials: [
+        // 材料定义只存物理属性；强度归规范验算插件（ADR-0018）。
+        { id: MATERIAL_ID, name: materialName, kind: 'concrete', E: modulus },
+      ],
+    }
+
     this.rules = {
-      beamSection: config.beamSection ?? '300x600',
-      columnSection: config.columnSection ?? '400x400',
+      beamSection,
+      columnSection,
+      beamSectionId: BEAM_SECTION_ID,
+      columnSectionId: COLUMN_SECTION_ID,
+      materialId: MATERIAL_ID,
       beamZ: config.beamZ ?? 4,
       columnBaseZ: config.columnBaseZ ?? 0,
       columnHeight: config.columnHeight ?? 4,
-      material: config.material ?? 'C30',
+      material: materialName,
     }
     this.includeGridAsBeams = config.includeGridAsBeams ?? false
   }
 
   extract(document: DraftDocument): ExtractionResult {
-    return extractMembers(document, {
-      beams: {
-        layer: this.includeGridAsBeams ? /梁|轴网/ : /梁/,
-        z: this.rules.beamZ,
-        section: this.rules.beamSection,
-        material: this.rules.material,
+    return extractMembers(
+      document,
+      {
+        beams: {
+          layer: this.includeGridAsBeams ? /梁|轴网/ : /梁/,
+          z: this.rules.beamZ,
+          sectionId: this.rules.beamSectionId,
+          materialId: this.rules.materialId,
+        },
+        columns: {
+          layer: /柱/,
+          baseZ: this.rules.columnBaseZ,
+          height: this.rules.columnHeight,
+          sectionId: this.rules.columnSectionId,
+          materialId: this.rules.materialId,
+        },
       },
-      columns: {
-        layer: /柱/,
-        baseZ: this.rules.columnBaseZ,
-        height: this.rules.columnHeight,
-        section: this.rules.columnSection,
-        material: this.rules.material,
-      },
-    })
+      // 定义占 1–3，构件从 4 开始；文档用单一计数器发号，避免跨类重号。
+      { firstId: FIRST_MEMBER_ID },
+    )
   }
 
   derive(model: StructModel): ReturnType<StructModelStore['derive']> {
-    const material = this.rules.material
-    const modulus = ELASTIC_MODULUS[material]
-    if (modulus === undefined) {
-      // 猜一个 E 会给出看起来正常、实际完全错误的位移——必须显式失败
-      throw new Error(`材料 ${material} 没有弹性模量 E，拒绝猜测。请补进材料表。`)
-    }
-    const store = new StructModelStore(model, {
-      ...DEFAULT_RULES,
-      materialProps: (name) => (name === material ? { E: modulus } : {}),
-    })
+    // 提取结果只带引用；调用方若没有把定义一起传进来，用本插件根据配置生成的那份。
+    const sections = model.sections ?? this.definitions.sections
+    const materials = model.materials ?? this.definitions.materials
+    const store = new StructModelStore(
+      { ...model, sections, materials },
+      DEFAULT_RULES,
+    )
     return store.derive()
   }
 
@@ -175,5 +252,3 @@ export default class StructPlugin extends Service implements StructService {
     return this.solver.solve(model)
   }
 }
-
-void ((): StructMember[] => [] as StructMember[])

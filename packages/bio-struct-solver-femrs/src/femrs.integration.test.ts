@@ -43,15 +43,17 @@ const SKIP = FEMRS_PATH === undefined
 
 /** 悬臂梁：6 m 长，端部竖向集中力 1000 N。 */
 function cantilever(): StructModel {
+  // 截面/材料是文档定义引用（ADR-0017 §六），不再是 `section: '300x600'` 字面量。
   return {
     name: '悬臂梁',
+    sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
     members: [
       {
         id: 1,
         kind: 'beam',
-        section: '300x600',
-        material: 'C30',
-        props: { E: 3.0e10 },
+        sectionId: 2,
+        materialId: 3,
         points: [
           [0, 0, 0],
           [6, 0, 0],

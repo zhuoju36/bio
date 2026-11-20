@@ -1,6 +1,12 @@
-import type { AnalysisElement, AnalysisModel, AnalysisNode } from '@zhuoju36/bio-struct-analysis'
+import { nodeKey } from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisElement,
+  AnalysisModel,
+  AnalysisNode,
+  MaterialDef,
+  SectionDef,
+} from '@zhuoju36/bio-struct-analysis'
 
-import { parseSection } from './section.ts'
 import type { MemberKind, StructMember, StructModel } from './model.ts'
 
 /**
@@ -18,23 +24,99 @@ import type { MemberKind, StructMember, StructModel } from './model.ts'
 export interface DerivationRules {
   /** 构件种类 → 分析单元类型。 */
   readonly elementTypeFor: (member: StructMember) => string
-  /** 单元属性构造（截面尺寸、材料等）。 */
-  readonly propsFor: (member: StructMember) => Readonly<Record<string, unknown>>
   /**
-   * 材料属性查询：由材料身份给出弹性模量等。
+   * 单元属性构造（截面尺寸、方向等）。
    *
-   * 未提供时，弹性模量从构件自身的 `props.E` 读取。
-   * 两者都没有则**显式失败**——绝不猜一个值。
+   * 截面与材料已由派生**解析成定义对象**再传进来：规则不需要、也拿不到
+   * 构件上的字面量（ADR-0017 §六把字面量改成了引用）。
    */
-  readonly materialProps?: (material: string) => Readonly<Record<string, unknown>>
+  readonly propsFor: (
+    member: StructMember,
+    definitions: ResolvedDefinitions,
+  ) => Readonly<Record<string, unknown>>
   /** 结点合并容差（米）：坐标相差在容差内的点视为同一结点。 */
   readonly nodeTolerance: number
   /** 规则指纹。 */
   readonly fingerprint: string
 }
 
+/** 派生解析出的定义；规则与属性构造都从它取值，而不是从构件上的原始字段猜。 */
+export interface ResolvedDefinitions {
+  readonly section: SectionDef
+  readonly material: MaterialDef
+}
+
 /** 分析模型结点自由度：frame3d 为 3 平动 + 3 转动。 */
 const FRAME3D_DOFS = 6
+
+/** 普通对象守卫：外部文档的 `params` / `properties` 可能是 `null` 甚至标量。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 有限正数守卫（刚度/几何量都必须是正数）。 */
+function isPositive(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+/** 可操作的截面缺失说明：告诉用户缺的是哪一项、去哪里补。 */
+function missingSectionSource(section: SectionDef): string {
+  return (
+    `截面 ${section.name}（id ${section.id}）既没有可用的 properties，也无法按形状给出尺寸：` +
+    `properties 需要 A/Iu/Iv/J 齐全且 > 0；${section.shape === 'rect' ? '矩形' : `形状 ${section.shape}`}` +
+    '按形状计算需要 params 里对应尺寸（米）为正数。请补其中一种，派生不做猜测。'
+  )
+}
+
+/**
+ * 截面属性 → 单元 props 的**唯一**解释路径。
+ *
+ * 两种来源互斥且优先级固定：
+ *  1. `properties.A/Iu/Iv/J` —— 显式特性，**权威**；
+ *  2. `shape === 'rect'` 的 `params.b/h` —— 尺寸，由求解器适配层自行换算惯性矩。
+ *
+ * 同时给出时以 `properties` 为准，且**不再输出 b/h**：否则适配层可能拿 b/h
+ * 覆盖掉用户明确给出的特性，得到"看起来算对了、其实用了另一套截面"的结果。
+ * 后果是 femrs 适配层会因缺少 b/h 显式拒绝这类截面——那比静默用错截面安全。
+ */
+function sectionProps(section: SectionDef): Readonly<Record<string, unknown>> {
+  const properties = section.properties
+  if (properties !== undefined) {
+    if (!isRecord(properties)) {
+      throw new Error(
+        `截面 ${section.name}（id ${section.id}）的 properties 不是对象；` +
+          '请按 `{ A, Iu, Iv, J }`（m²、m⁴）填写，派生不做猜测。',
+      )
+    }
+    const required = ['A', 'Iu', 'Iv', 'J'] as const
+    const missing = required.filter((key) => !isPositive(properties[key]))
+    if (missing.length > 0) {
+      throw new Error(
+        `截面 ${section.name}（id ${section.id}）的 properties 中 ${missing.join(' / ')} ` +
+          '缺失或不是正数：给出 properties 时 A/Iu/Iv/J 必须齐全且 > 0，否则刚度矩阵无据可依。',
+      )
+    }
+    return {
+      A: properties['A'],
+      Iu: properties['Iu'],
+      Iv: properties['Iv'],
+      J: properties['J'],
+    }
+  }
+
+  if (section.shape === 'rect') {
+    const params = isRecord(section.params) ? section.params : {}
+    const b = params['b']
+    const h = params['h']
+    if (isPositive(b) && isPositive(h)) return { b, h }
+    throw new Error(
+      `截面 ${section.name}（id ${section.id}）是矩形，但 params 缺少正的 b / h（米）；` +
+        '请补上宽和高，或直接给出 properties（A/Iu/Iv/J）。派生绝不猜一个截面尺寸。',
+    )
+  }
+
+  throw new Error(missingSectionSource(section))
+}
 
 /**
  * 默认派生规则。
@@ -57,27 +139,24 @@ export const DEFAULT_RULES: DerivationRules = {
         )
     }
   },
-  propsFor: (member) => {
-    const props: Record<string, unknown> = {}
-    if (member.section !== undefined) {
-      // 截面记号原样保留（人读），尺寸另存——惯性矩由求解器适配层
-      // 按其局部轴约定换算，见 section.ts 的说明
-      props['section'] = member.section
-      const dimensions = parseSection(member.section)
-      props['b'] = dimensions.b
-      props['h'] = dimensions.h
-    }
-    if (member.material !== undefined) props['material'] = member.material
+  propsFor: (member, { section }) => {
     // 截面方向（相对模型坐标系）：宽沿 u、高沿 v。
     // 局部轴是求解器相关的，所以这里给的是**全局方向**，
     // 由求解器适配层投影到它自己的局部轴上。
     const frame = defaultSectionFrame(member)
-    props['bDir'] = frame.u
-    props['hDir'] = frame.v
-    return props
+    return {
+      // 人读的截面名 + 引用 id，保留下来便于结果与计算书追溯。
+      section: section.name,
+      sectionId: section.id,
+      ...sectionProps(section),
+      bDir: frame.u,
+      hDir: frame.v,
+    }
   },
   nodeTolerance: 1e-6,
-  fingerprint: 'default/v1',
+  // 契约变更：截面/材料从字面量改为定义引用，派生语义随之变化，指纹必须升级——
+  // 否则旧缓存会被当成"同一套规则算出来的"。
+  fingerprint: 'default/v2',
 }
 
 /** 派生结果。 */
@@ -129,32 +208,59 @@ export function defaultSectionFrame(member: StructMember): SectionFrame {
   return { u: [1, 0, 0], v: [0, 1, 0] }
 }
 
-/** 坐标量化，用于结点合并。 */
-function quantize(value: number, tolerance: number): number {
-  return Math.round(value / tolerance)
+/**
+ * 解析构件的截面定义。
+ *
+ * 缺 `sectionId`、引用悬空都**显式失败**：缺截面时用"默认截面"会让不同构件
+ * 悄悄共用同一种刚度，而那正是 ADR-0017 §六要消灭的"字面量语义"。
+ */
+function resolveSection(model: StructModel, member: StructMember): SectionDef {
+  if (member.sectionId === undefined) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）没有 sectionId：派生需要截面属性（b/h 或 A/Iu/Iv/J）。` +
+        '请先创建 SectionDef 并在构件上引用它；缺截面时不按"默认截面"静默处理。',
+    )
+  }
+  const section = model.sections?.find((candidate) => candidate.id === member.sectionId)
+  if (section === undefined) {
+    throw new Error(
+      `构件 ${member.id} 引用了不存在的截面 ${member.sectionId}：文档里没有这个截面定义。` +
+        '请补上定义，或把构件改引用到已有截面（批量改截面正是引用化的目的）。',
+    )
+  }
+  return section
 }
 
 /**
- * 解析构件的弹性模量。
+ * 解析构件的材料定义与弹性模量。
  *
- * 优先用规则的 `materialProps`（材料库），其次用构件自身的 `props.E`。
- * 都没有则**显式失败**——猜一个 E 会给出看起来正常、实际完全错误的位移。
+ * 缺 `materialId`、引用悬空、材料缺 E 都**显式失败**——猜一个 E 会给出
+ * 看起来正常、实际完全错误的位移。
  */
-function resolveElasticModulus(member: StructMember, rules: DerivationRules): number {
-  if (member.material !== undefined && rules.materialProps) {
-    const value = rules.materialProps(member.material)['E']
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-      return value
-    }
+function resolveMaterial(
+  model: StructModel,
+  member: StructMember,
+): { readonly material: MaterialDef; readonly E: number } {
+  if (member.materialId === undefined) {
+    throw new Error(
+      `构件 ${member.id} 缺少 materialId：派生取不到弹性模量 E。` +
+        '请先创建 MaterialDef 并在构件上引用它；绝不猜一个值——猜错的 E 会给出看起来正常、实际完全错误的位移。',
+    )
   }
-  const fromMember = member.props?.['E']
-  if (typeof fromMember === 'number' && Number.isFinite(fromMember) && fromMember > 0) {
-    return fromMember
+  const material = model.materials?.find((candidate) => candidate.id === member.materialId)
+  if (material === undefined) {
+    throw new Error(
+      `构件 ${member.id} 引用了不存在的材料 ${member.materialId}：文档里没有这个材料定义。` +
+        '请补上材料定义或改引用，否则派生拿不到 E。',
+    )
   }
-  throw new Error(
-    `构件 ${member.id} 缺少弹性模量 E：请提供 rules.materialProps 或构件的 props.E。` +
-      `绝不猜一个值——猜错的 E 会给出看起来正常、实际完全错误的位移。`,
-  )
+  if (!isPositive(material.E)) {
+    throw new Error(
+      `材料 ${material.name}（id ${material.id}）缺少有效的弹性模量 E（Pa），实际 ${String(material.E)}：` +
+        '没有 E 的材料无法参与刚度计算。请补上 E；绝不猜一个值。',
+    )
+  }
+  return { material, E: material.E }
 }
 
 /**
@@ -164,9 +270,16 @@ function resolveElasticModulus(member: StructMember, rules: DerivationRules): nu
  * 这实现了"工程节点 → 计算结点"的一种常见映射：
  * 柱与梁在同一点相交时共用一个结点。
  *
+ * 坐标量化走契约包的 `nodeKey`，与文档校验器**同一个实现**——
+ * 自己再写一份 `Math.round(value / tolerance)` 迟早会在边界上和校验器分裂成
+ * "校验说同一结点、派生却合并成两个"。
+ *
  * > **已知限制**（[ADR-0007](../../../docs/adr/0007-engineering-model-vs-analysis-model.md)）：
  * > 未处理节点区域的**偏心**——带偏心的梁柱节点需要多个结点 + 刚性约束，
  * > 当前一律按"同心、共结点"处理。需要时应扩展派生规则。
+ *
+ * ⚠️ 本函数**只产出 `nodes` + `elements`**：约束、荷载、组合属于文档层到 IR 的
+ * 另一半接线（T4b），不在这里顺手扩成"派生整个 IR"。
  */
 export function deriveAnalysisModel(
   model: StructModel,
@@ -179,11 +292,7 @@ export function deriveAnalysisModel(
 
   const nodeIndex = new Map<string, number>()
   const nodeOf = (point: readonly [number, number, number]): number => {
-    const key = [
-      quantize(point[0], rules.nodeTolerance),
-      quantize(point[1], rules.nodeTolerance),
-      quantize(point[2], rules.nodeTolerance),
-    ].join(',')
+    const key = nodeKey(point, rules.nodeTolerance)
     const existing = nodeIndex.get(key)
     if (existing !== undefined) return existing
     const id = nodes.length + 1
@@ -200,16 +309,23 @@ export function deriveAnalysisModel(
       )
     }
     const type = rules.elementTypeFor(member)
+    const section = resolveSection(model, member)
+    const { material, E } = resolveMaterial(model, member)
     const nodeIds = member.points.map(nodeOf)
-    const props: Record<string, unknown> = { ...rules.propsFor(member) }
-    props['E'] = resolveElasticModulus(member, rules)
+    const props: Record<string, unknown> = {
+      ...rules.propsFor(member, { section, material }),
+      E,
+      // 保留材料名：IR 的 `element.material` 已是材料标识，但界面与计算书
+      // 直接读 props 时也需要人读的名字（求解器不解释这个键）。
+      material: material.name,
+    }
 
     elementId += 1
     elements.push({
       id: elementId,
       type,
       nodes: nodeIds,
-      ...(member.material !== undefined ? { material: member.material } : {}),
+      material: material.name,
       props,
     })
     memberToElement.set(member.id, elementId)
