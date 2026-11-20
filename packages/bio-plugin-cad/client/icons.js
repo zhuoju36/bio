@@ -84,6 +84,16 @@ export const ICONS = {
   /** 定距等分：尺子刻度 */
   measure: svg('<rect x="3" y="9" width="18" height="6" rx="0.5"/>' +
     '<path d="M7 9v3M11 9v3M15 9v3M19 9v3"/>'),
+  /** 圆心捕捉：圆 + 中心点 */
+  snapCenter: svg('<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/>'),
+  /** 象限点捕捉：菱形 */
+  snapQuadrant: svg('<path d="M12 4l6 8-6 8-6-8z"/>'),
+  /** 垂足捕捉：直角符号 */
+  snapPerpendicular: svg('<path d="M5 6v13h13"/><path d="M5 13h6v6" stroke-dasharray="2 3"/>'),
+  /** 切点捕捉：圆 + 切线 */
+  snapTangent: svg('<circle cx="11" cy="13" r="5"/><path d="M4 5l16 6"/>'),
+  /** 最近点捕捉：沙漏 */
+  snapNearest: svg('<path d="M6 4h12l-6 8 6 8H6l6-8z"/>'),
   /** 对象捕捉总开关：靶心 + 方点 */
   osnap: svg('<circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>' +
     '<path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'),

@@ -9,6 +9,7 @@
  * 这里只负责把点击喂进去、把结果画出来。
  */
 import { COMMANDS, needsPointSession, noChange, ok, resultText } from './commands.js'
+import { contextMenuItems, createContextMenu } from './context-menu.js'
 import { DraftEditor } from './editor.js'
 import { translateEntity } from './geometry.js'
 import { drawScene } from './viewport/paint.js'
@@ -124,6 +125,7 @@ export const draftViewportPanel = {
       onCommand: (command) => handleCommand(command),
     })
     wrapper.prepend(ribbon.element)
+    const contextMenu = createContextMenu()
 
     function setTool(next) {
       tool = next
@@ -308,6 +310,29 @@ export const draftViewportPanel = {
       return result
     }
 
+    /** 右键菜单的动作（与命令注册表同一套执行入口）。 */
+    function runContextAction(item) {
+      if (item.id === 'finish') {
+        if (session !== null && session.started) {
+          commit(session.finish())
+          refresh()
+        }
+        return
+      }
+      if (item.id === 'cancel') {
+        session?.cancel()
+        pending.id = null
+        setTool('select')
+        return
+      }
+      if (item.id === 'selectAll') {
+        editor.setSelection(editor.visibleEntities().map((entity) => entity.id))
+        refresh()
+        return
+      }
+      if (item.command !== undefined) handleCommand(item.command)
+    }
+
     /** 执行可能异步的命令（批量操作走网络）。 */
     const runImmediate = async (commandId) => {
       const result = await COMMANDS[commandId].run(commandContext())
@@ -411,7 +436,13 @@ export const draftViewportPanel = {
       const options = snapEnabled
         ? snapOptions
         : { endpoint: false, midpoint: false, intersection: false }
-      const resolved = resolvePoint(editor.visibleEntities(), worldX, worldY, tolerance, options)
+      // 垂足/切点需要"从哪个点出发"：有已放置点时取最后一个
+      const pendingPoints = session !== null && session.started ? session.pending : []
+      const from =
+        pendingPoints.length > 0
+          ? { x: pendingPoints[pendingPoints.length - 1][0], y: pendingPoints[pendingPoints.length - 1][1] }
+          : null
+      const resolved = resolvePoint(editor.visibleEntities(), worldX, worldY, tolerance, options, from)
       let x = resolved.x
       let y = resolved.y
       // 正交：从一个已有点出发时只走水平/垂直（捕捉命中时让捕捉优先）
@@ -433,7 +464,7 @@ export const draftViewportPanel = {
 
     const onPointerDown = (event) => {
       if (event.button === 2) {
-        // 右键 = 取消当前操作（绘制或夹点拖动）
+        // 夹点拖动中右键 = 取消并还原
         if (drag !== null && drag.mode === 'grip') {
           const byId = new Map(editor.entities.map((entity) => [entity.id, entity]))
           for (const saved of drag.snapshot) {
@@ -445,8 +476,14 @@ export const draftViewportPanel = {
           refresh()
           return
         }
-        session?.cancel()
-        draw()
+        // 右键 = 快捷菜单（AutoCAD 习惯）
+        const items = contextMenuItems({
+          sessionActive: tool !== 'select' || session !== null,
+          hasSelection: editor.selection.size > 0,
+          lastCommand,
+          lastCommandLabel: lastCommand === null ? undefined : COMMANDS[lastCommand]?.label,
+        })
+        contextMenu.open(event.clientX, event.clientY, items, runContextAction)
         return
       }
       // 中键平移（与 AutoCAD 一致：左键留给选择，中键留给平移）
@@ -1102,6 +1139,7 @@ export const draftViewportPanel = {
       canvas.removeEventListener('dblclick', onDoubleClick)
       canvas.removeEventListener('wheel', onWheel)
       canvas.removeEventListener('contextmenu', onContextMenu)
+      contextMenu.dispose()
       if (window.__draftViewportApi === api) window.__draftViewportApi = undefined
       ribbon.dispose()
       wrapper.remove()

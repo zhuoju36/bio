@@ -131,6 +131,61 @@ export const COMMANDS = {
       ctx.snapOptions.intersection = value
     },
   },
+  'snap:center': {
+    label: '圆心',
+    hint: '捕捉圆/弧的圆心',
+    icon: 'snapCenter',
+    group: 'snap',
+    kind: 'toggle',
+    get: (ctx) => ctx.snapOptions.center,
+    set: (ctx, value) => {
+      ctx.snapOptions.center = value
+    },
+  },
+  'snap:quadrant': {
+    label: '象限点',
+    hint: '捕捉圆/弧的 0/90/180/270°',
+    icon: 'snapQuadrant',
+    group: 'snap',
+    kind: 'toggle',
+    get: (ctx) => ctx.snapOptions.quadrant,
+    set: (ctx, value) => {
+      ctx.snapOptions.quadrant = value
+    },
+  },
+  'snap:perpendicular': {
+    label: '垂足',
+    hint: '从上一个点作垂线（需先有一个点）',
+    icon: 'snapPerpendicular',
+    group: 'snap',
+    kind: 'toggle',
+    get: (ctx) => ctx.snapOptions.perpendicular,
+    set: (ctx, value) => {
+      ctx.snapOptions.perpendicular = value
+    },
+  },
+  'snap:tangent': {
+    label: '切点',
+    hint: '从上一个点作切线（圆外一点）',
+    icon: 'snapTangent',
+    group: 'snap',
+    kind: 'toggle',
+    get: (ctx) => ctx.snapOptions.tangent,
+    set: (ctx, value) => {
+      ctx.snapOptions.tangent = value
+    },
+  },
+  'snap:nearest': {
+    label: '最近点',
+    hint: '捕捉图元上离光标最近的点（默认关）',
+    icon: 'snapNearest',
+    group: 'snap',
+    kind: 'toggle',
+    get: (ctx) => ctx.snapOptions.nearest,
+    set: (ctx, value) => {
+      ctx.snapOptions.nearest = value
+    },
+  },
   'cmd:ortho': {
     label: '正交',
     hint: 'F8：从上一个点起只走水平/垂直',

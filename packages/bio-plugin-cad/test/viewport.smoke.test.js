@@ -74,6 +74,7 @@ function installDom() {
     body: new Element('body'),
     activeElement: null,
     addEventListener: noop,
+    removeEventListener: noop,
   }
   globalThis.window = {
     addEventListener: noop,

@@ -57,6 +57,8 @@ CAD 基础专业插件（**基线 bundle**，每个专业 profile 都含它）�
 - **Esc**：第一次取消当前命令，再按一次清空选择。
 - **F3** 对象捕捉总开关、**F7** 栅格、**F8** 正交（从上一个点起只走水平/垂直）。
 - **Ctrl+A** 全选、**Ctrl+S** 导出、**Ctrl+Z / Ctrl+Shift+Z** 撤销/重做。
+- **右键 = 快捷菜单**：命令进行中给「结束 / 取消」，有选中给移动/复制/镜像/
+  旋转/缩放/阵列/删除/炸开，空闲给「重复上一个命令 / 全选 / 缩放 / 导出」。
 
 ### 夹点（grips）
 
@@ -295,6 +297,7 @@ editor.js    breakAt / breakBetween  →  切分图元（一条命令，一次�
 ```
 client/
 ├── commands.js       命令注册表（显示 + 交互模型 + 执行入口）
+├── context-menu.js   右键菜单（条目逻辑 + DOM）
 ├── params.js         可调参数的默认值（唯一来源）
 ├── geometry.js       纯几何的汇总入口
 │   └── geometry/     primitives / fillet / transforms / measure

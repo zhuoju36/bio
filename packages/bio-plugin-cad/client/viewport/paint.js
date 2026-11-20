@@ -135,6 +135,22 @@ export function drawSnapMarker(context, toScreen, snap) {
   if (snap.type === 'endpoint') {
     const arm = 6
     context.rect(x - arm, y - arm, arm * 2, arm * 2)
+  } else if (snap.type === 'midpoint') {
+    const arm = 7
+    context.moveTo(x, y - arm)
+    context.lineTo(x + arm, y + arm)
+    context.lineTo(x - arm, y + arm)
+    context.closePath()
+  } else if (snap.type === 'center') {
+    const arm = 6
+    context.arc(x, y, arm, 0, Math.PI * 2)
+  } else if (snap.type === 'quadrant') {
+    const arm = 7
+    context.moveTo(x, y - arm)
+    context.lineTo(x + arm, y)
+    context.lineTo(x, y + arm)
+    context.lineTo(x - arm, y)
+    context.closePath()
   } else if (snap.type === 'intersection') {
     // 交点：叉（与 AutoCAD 的交叉标记一致）
     const arm = 7
@@ -142,12 +158,35 @@ export function drawSnapMarker(context, toScreen, snap) {
     context.lineTo(x + arm, y + arm)
     context.moveTo(x + arm, y - arm)
     context.lineTo(x - arm, y + arm)
+  } else if (snap.type === 'perpendicular') {
+    // 垂足：直角符号
+    const arm = 7
+    context.moveTo(x - arm, y - arm)
+    context.lineTo(x - arm, y + arm)
+    context.lineTo(x + arm, y + arm)
+    context.moveTo(x - arm, y)
+    context.lineTo(x, y)
+    context.lineTo(x, y + arm)
+  } else if (snap.type === 'tangent') {
+    // 切点：圆 + 切线
+    const arm = 6
+    context.arc(x, y, arm, 0, Math.PI * 2)
+    context.moveTo(x - arm, y - arm)
+    context.lineTo(x + arm, y + arm)
+  } else if (snap.type === 'nearest') {
+    // 最近点：沙漏
+    const arm = 7
+    context.moveTo(x - arm, y - arm)
+    context.lineTo(x + arm, y - arm)
+    context.lineTo(x - arm, y + arm)
+    context.lineTo(x + arm, y + arm)
+    context.closePath()
   } else {
     const arm = 7
-    context.moveTo(x, y - arm)
+    context.moveTo(x - arm, y - arm)
     context.lineTo(x + arm, y + arm)
+    context.moveTo(x + arm, y - arm)
     context.lineTo(x - arm, y + arm)
-    context.closePath()
   }
   context.stroke()
   context.lineWidth = 1.2
@@ -275,7 +314,12 @@ export function drawScene(deps) {
     : [
         snapOptions.endpoint ? '端点' : null,
         snapOptions.midpoint ? '中点' : null,
+        snapOptions.center ? '圆心' : null,
+        snapOptions.quadrant ? '象限' : null,
         snapOptions.intersection ? '交点' : null,
+        snapOptions.perpendicular ? '垂足' : null,
+        snapOptions.tangent ? '切点' : null,
+        snapOptions.nearest ? '最近' : null,
       ]
         .filter(Boolean)
         .join('+') || '关'
