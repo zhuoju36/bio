@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ElementTypeRegistry, validateAnalysisModel } from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentLoadCase,
+  LoadPattern,
   MaterialDef,
   NodalLoad,
   Restraint,
@@ -109,8 +110,54 @@ function support(
   return { id, target: { kind: 'member-end', member, end }, preset, ...extra }
 }
 
-function loadCase(id: number, name: string, loads: DocumentLoadCase['loads']): DocumentLoadCase {
-  return { id, name, kind: 'dead', loads }
+/**
+ * 便捷夹具：一个"单样式工况"。
+ *
+ * 样式 id 与工况 id 相同（不同实体类型可以同号），样式名 = 工况名 + "样式"。
+ * 默认系数 1；需要不同折减时用 `factor` 覆盖。
+ */
+function single(
+  id: number,
+  name: string,
+  loads: LoadPattern['loads'],
+  options: {
+    readonly kind?: LoadPattern['kind']
+    readonly factor?: number
+    readonly selfWeightMultiplier?: number
+  } = {},
+): { readonly patterns: readonly LoadPattern[]; readonly loadCases: readonly DocumentLoadCase[] } {
+  return {
+    patterns: [
+      {
+        id,
+        name: `${name}样式`,
+        kind: options.kind ?? 'dead',
+        loads,
+        ...(options.selfWeightMultiplier === undefined
+          ? {}
+          : { selfWeightMultiplier: options.selfWeightMultiplier }),
+      },
+    ],
+    loadCases: [
+      {
+        id,
+        name,
+        patterns: [
+          { patternId: id, ...(options.factor === undefined ? {} : { factor: options.factor }) },
+        ],
+      },
+    ],
+  }
+}
+
+/** 把多个"单样式工况"夹具拼进同一个模型。 */
+function combined(
+  ...parts: readonly Pick<StructModel, 'patterns' | 'loadCases'>[]
+): Pick<StructModel, 'patterns' | 'loadCases'> {
+  return {
+    patterns: parts.flatMap((part) => part.patterns ?? []),
+    loadCases: parts.flatMap((part) => part.loadCases ?? []),
+  }
 }
 
 function nodal(
@@ -279,13 +326,9 @@ test('支座：掩码位宽超出模型自由度时显式失败（不做静默�
 
 test('结点荷载：fx/fy/fz/mx/my/mz 依次映射到自由度 0..5，符号保留', () => {
   const result = deriveAnalysisModel(
-    frame({
-      loadCases: [
-        loadCase(10, '恒载', [
-          nodal(1, 'j', { fx: 1, fy: -2, fz: 3, mx: -4, my: 5, mz: -6 }),
-        ]),
-      ],
-    }),
+    frame(
+      single(10, '恒载', [nodal(1, 'j', { fx: 1, fy: -2, fz: 3, mx: -4, my: 5, mz: -6 })]),
+    ),
   )
   const forces = result.model.loadCases?.[0]?.forces ?? []
   assert.deepEqual(
@@ -303,11 +346,7 @@ test('结点荷载：fx/fy/fz/mx/my/mz 依次映射到自由度 0..5，符号保
 
 test('结点荷载：同一工况内多个结点的荷载叠加进 forces', () => {
   const result = deriveAnalysisModel(
-    frame({
-      loadCases: [
-        loadCase(10, '恒载', [nodal(1, 'i', { fz: -10_000 }), nodal(2, 'i', { fz: -20_000 })]),
-      ],
-    }),
+    frame(single(10, '恒载', [nodal(1, 'i', { fz: -10_000 }), nodal(2, 'i', { fz: -20_000 })])),
   )
   const forces = result.model.loadCases?.[0]?.forces ?? []
   assert.equal(forces.length, 2)
@@ -318,20 +357,18 @@ test('结点荷载：同一工况内多个结点的荷载叠加进 forces', () =
   assert.notEqual(forces[0]!.node, forces[1]!.node, '两个柱脚是不同的物理结点')
 })
 
-test('结点荷载：同一物理结点重复声明显式失败，消息列出合力与（构件, 端）', () => {
+test('结点荷载：同一物理结点重复声明显式失败，消息列出合力与（样式, 构件, 端）', () => {
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame({
-          loadCases: [
-            loadCase(10, '恒载', [
-              nodal(1, 'j', { fz: -10_000 }),
-              nodal(3, 'i', { fz: -20_000 }),
-            ]),
-          ],
-        }),
+        frame(
+          single(10, '恒载', [
+            nodal(1, 'j', { fz: -10_000 }),
+            nodal(3, 'i', { fz: -20_000 }),
+          ]),
+        ),
       ),
-    /nodal-load-conflict[\s\S]*\(构件 1, j 端\)[\s\S]*\(构件 3, i 端\)[\s\S]*合力[\s\S]*-30000/,
+    /nodal-load-conflict[\s\S]*样式 恒载样式[\s\S]*构件 1, j 端[\s\S]*构件 3, i 端[\s\S]*合力[\s\S]*-30000/,
   )
 })
 
@@ -340,14 +377,14 @@ test('结点荷载：非零分量超出 dofs 时显式拒绝；零分量可以�
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame({ loadCases: [loadCase(10, '恒载', [nodal(1, 'i', { fz: -1, mx: 5 })])] }),
+        frame(single(10, '恒载', [nodal(1, 'i', { fz: -1, mx: 5 })])),
         rules,
       ),
     /load-dof-out-of-range[\s\S]*mx=5[\s\S]*dofs=3/,
   )
 
   const truncated = deriveAnalysisModel(
-    frame({ loadCases: [loadCase(10, '恒载', [nodal(1, 'i', { fz: -1, mx: 0 })])] }),
+    frame(single(10, '恒载', [nodal(1, 'i', { fz: -1, mx: 0 })])),
     rules,
   )
   assert.deepEqual(
@@ -359,21 +396,19 @@ test('结点荷载：非零分量超出 dofs 时显式拒绝；零分量可以�
 
 test('结点荷载：六个分量全为空或全零时显式失败', () => {
   assert.throws(
-    () => deriveAnalysisModel(frame({ loadCases: [loadCase(10, '恒载', [nodal(1, 'i', { fx: 0 })])] })),
+    () => deriveAnalysisModel(frame(single(10, '恒载', [nodal(1, 'i', { fx: 0 })]))),
     /nodal-load-empty/,
   )
 })
 
 test('线荷载：local-z / local-y 映射到正确的单元与局部分量下标', () => {
   const result = deriveAnalysisModel(
-    frame({
-      loadCases: [
-        loadCase(10, '恒载', [
-          { kind: 'line', member: 3, direction: 'local-z', q: -8000 },
-          { kind: 'line', member: 3, direction: 'local-y', q: 2000 },
-        ]),
-      ],
-    }),
+    frame(
+      single(10, '恒载', [
+        { kind: 'line', member: 3, direction: 'local-z', q: -8000 },
+        { kind: 'line', member: 3, direction: 'local-y', q: 2000 },
+      ]),
+    ),
   )
   const elementLoads = result.model.loadCases?.[0]?.elementLoads ?? []
   const element = result.memberToElement.get(3)
@@ -383,15 +418,136 @@ test('线荷载：local-z / local-y 映射到正确的单元与局部分量下�
   assert.deepEqual(elementLoads[1]!.components, [0, 2000, 0, 0, 0, 0])
 })
 
-test('线荷载：全局方向显式失败（派生层拿不到单元局部轴）', () => {
+test('样式系数：线荷载集度按 factor 缩放', () => {
+  const result = deriveAnalysisModel(
+    frame(
+      single(
+        10,
+        '恒载',
+        [{ kind: 'line', member: 3, direction: 'local-z', q: -8000 }],
+        { factor: 0.5 },
+      ),
+    ),
+  )
+  assert.deepEqual(
+    (result.model.loadCases?.[0]?.elementLoads ?? [])[0]?.components,
+    [0, 0, -4000, 0, 0, 0],
+  )
+})
+
+test('样式系数：结点荷载的每个分量都按 factor 缩放', () => {
+  const result = deriveAnalysisModel(
+    frame(
+      single(10, '恒载', [nodal(1, 'j', { fx: 1, fz: -2 })], { factor: 3 }),
+    ),
+  )
+  assert.deepEqual(
+    (result.model.loadCases?.[0]?.forces ?? []).map((force) => force.value),
+    [3, -6],
+  )
+})
+
+test('同一样式被两个工况以不同系数引用：结果各自正确且不同', () => {
+  const pattern: LoadPattern = {
+    id: 10,
+    name: '活载样式',
+    kind: 'live',
+    loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -8000 }],
+  }
+  const result = deriveAnalysisModel(
+    frame({
+      patterns: [pattern],
+      loadCases: [
+        { id: 11, name: '工况 A', patterns: [{ patternId: 10, factor: 1 }] },
+        { id: 12, name: '工况 B', patterns: [{ patternId: 10, factor: 2 }] },
+      ],
+    }),
+  )
+  const cases = result.model.loadCases ?? []
+  const a = cases.find((loadCase) => loadCase.name === '工况 A')
+  const b = cases.find((loadCase) => loadCase.name === '工况 B')
+  assert.equal(a?.elementLoads?.[0]?.components?.[2], -8000, '系数 1：原样')
+  assert.equal(b?.elementLoads?.[0]?.components?.[2], -16000, '系数 2：翻倍')
+  assert.notDeepEqual(a?.elementLoads, b?.elementLoads, '同一批荷载、不同系数必须得到不同结果')
+})
+
+test('工况系数为 0 / 非有限 / 引用悬空 / 重复引用样式时都显式失败', () => {
+  const pattern: LoadPattern = { id: 10, name: '恒载样式', kind: 'dead', loads: [] }
+  const derive = (patterns: readonly LoadPattern[], refs: DocumentLoadCase['patterns']) =>
+    deriveAnalysisModel(
+      frame({ patterns, loadCases: [{ id: 11, name: '工况', patterns: refs }] }),
+    )
+
+  assert.throws(
+    () => derive([pattern], [{ patternId: 10, factor: 0 }]),
+    /case-pattern-factor-invalid[\s\S]*系数是 0/,
+  )
+  assert.throws(
+    () => derive([pattern], [{ patternId: 10, factor: Number.NaN }]),
+    /case-pattern-factor-invalid[\s\S]*不是有限数值/,
+  )
+  assert.throws(
+    () => derive([pattern], [{ patternId: 99, factor: 1 }]),
+    /case-pattern-missing[\s\S]*不存在的荷载样式 id 99/,
+  )
+  assert.throws(
+    () =>
+      derive([pattern], [
+        { patternId: 10, factor: 1 },
+        { patternId: 10, factor: 2 },
+      ]),
+    /case-pattern-duplicate/,
+  )
+})
+
+test('工况 patterns 为空时显式失败（空工况会伪装成"已求解"）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame({ patterns: [], loadCases: [{ id: 10, name: '空工况', patterns: [] }] }),
+      ),
+    /case-patterns-empty/,
+  )
+})
+
+test('两个样式撞在同一结点：冲突消息能看出各自由哪个样式贡献', () => {
+  const dead: LoadPattern = {
+    id: 10,
+    name: '恒载样式',
+    kind: 'dead',
+    loads: [nodal(1, 'j', { fz: -10_000 })],
+  }
+  const wind: LoadPattern = {
+    id: 11,
+    name: '风载样式',
+    kind: 'wind',
+    loads: [nodal(3, 'i', { fz: -20_000 })],
+  }
   assert.throws(
     () =>
       deriveAnalysisModel(
         frame({
+          patterns: [dead, wind],
           loadCases: [
-            loadCase(10, '恒载', [{ kind: 'line', member: 3, direction: 'global-Z', q: -8000 }]),
+            {
+              id: 12,
+              name: '组合工况',
+              patterns: [{ patternId: 10, factor: 1 }, { patternId: 11, factor: 1 }],
+            },
           ],
         }),
+      ),
+    /nodal-load-conflict[\s\S]*样式 恒载样式[\s\S]*样式 风载样式[\s\S]*合力[\s\S]*-30000/,
+  )
+})
+
+test('线荷载：全局方向显式失败（派生层拿不到单元局部轴）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame(
+          single(10, '恒载', [{ kind: 'line', member: 3, direction: 'global-Z', q: -8000 }]),
+        ),
       ),
     /line-load-direction-unsupported[\s\S]*全局方向[\s\S]*local-y \/ local-z/,
   )
@@ -401,11 +557,7 @@ test('线荷载：作用在不存在的构件上时显式失败', () => {
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame({
-          loadCases: [
-            loadCase(10, '恒载', [{ kind: 'line', member: 999, direction: 'local-z', q: -1 }]),
-          ],
-        }),
+        frame(single(10, '恒载', [{ kind: 'line', member: 999, direction: 'local-z', q: -1 }])),
       ),
     /未派生的构件 999/,
   )
@@ -415,13 +567,9 @@ test('线荷载：q=0 显式失败，不产出全零 ElementLoad', () => {
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame({
-          loadCases: [
-            loadCase(10, '恒载', [{ kind: 'line', member: 3, direction: 'local-z', q: 0 }]),
-          ],
-        }),
+        frame(single(10, '恒载', [{ kind: 'line', member: 3, direction: 'local-z', q: 0 }])),
       ),
-    /line-load-empty[\s\S]*q=0/,
+    /line-load-empty[\s\S]*q×系数 = 0/,
   )
 })
 
@@ -429,30 +577,77 @@ test('面荷载：显式失败并说明需要壳单元', () => {
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame({
-          loadCases: [
-            loadCase(10, '恒载', [{ kind: 'surface', member: 3, direction: 'local-z', q: -5 }]),
-          ],
-        }),
+        frame(single(10, '恒载', [{ kind: 'surface', member: 3, direction: 'local-z', q: -5 }])),
       ),
     /surface-load-unsupported[\s\S]*面荷载需要壳单元/,
   )
 })
 
-test('荷载工况：gravity 原样带过，缺省时不写这个键', () => {
+test('荷载工况：样式自重系数 × 工况系数累加进 IR gravity；无自重时不写这个键', () => {
+  const gravityCase = single(10, '恒载', [], { selfWeightMultiplier: 1.2 })
+  const windCase = single(11, '风载', [])
   const result = deriveAnalysisModel(
     frame({
       // 有 gravity ≠ 0 就必须有 density（R1）；这里用带密度的材料。
       materials: [C30_DENSE],
-      loadCases: [
-        { id: 10, name: '恒载', kind: 'dead', gravity: 1.2, loads: [] },
-        loadCase(11, '风载', []),
-      ],
+      ...combined(gravityCase, windCase),
     }),
   )
   const cases = result.model.loadCases ?? []
   assert.equal(cases[0]?.gravity, 1.2)
-  assert.equal('gravity' in (cases[1] ?? {}), false, '未给出 gravity 时不应造一个 0 出来')
+  assert.equal('gravity' in (cases[1] ?? {}), false, '没有自重贡献时不应造一个 0 出来')
+})
+
+test('自重按 Σ(selfWeightMultiplier × factor) 累加，而不是只看其中一个样式', () => {
+  const main: LoadPattern = {
+    id: 10,
+    name: '恒载样式',
+    kind: 'dead',
+    selfWeightMultiplier: 1,
+    loads: [],
+  }
+  const extra: LoadPattern = {
+    id: 11,
+    name: '附加自重样式',
+    kind: 'dead',
+    selfWeightMultiplier: 0.5,
+    loads: [],
+  }
+  const result = deriveAnalysisModel(
+    frame({
+      materials: [C30_DENSE],
+      patterns: [main, extra],
+      loadCases: [
+        {
+          id: 12,
+          name: '施工工况',
+          patterns: [
+            { patternId: 10, factor: 2 },
+            { patternId: 11, factor: 1 },
+          ],
+        },
+      ],
+    }),
+  )
+  // 2×1（恒载样式） + 1×0.5（附加自重样式） = 2.5
+  assert.equal(result.model.loadCases?.[0]?.gravity, 2.5)
+})
+
+test('样式的 selfWeightMultiplier 为负 / NaN 时显式失败', () => {
+  for (const multiplier of [-1, Number.NaN]) {
+    assert.throws(
+      () =>
+        deriveAnalysisModel(
+          frame({
+            patterns: [
+              { id: 10, name: '坏样式', kind: 'dead', selfWeightMultiplier: multiplier, loads: [] },
+            ],
+            loadCases: [],
+          }),
+        ),
+      /pattern-self-weight-invalid/,
+    )
+  }
 })
 
 /* ─────────────────────────── 组合 → combinations ─────────────────────────── */
@@ -460,7 +655,7 @@ test('荷载工况：gravity 原样带过，缺省时不写这个键', () => {
 test('组合：文档层 caseId 映射成 IR 的工况名键', () => {
   const result = deriveAnalysisModel(
     frame({
-      loadCases: [loadCase(10, '恒载', []), loadCase(11, '风载', [])],
+      ...combined(single(10, '恒载', []), single(11, '风载', [])),
       loadCombinations: [
         {
           id: 12,
@@ -484,7 +679,7 @@ test('组合：引用不存在的 caseId 时显式失败', () => {
     () =>
       deriveAnalysisModel(
         frame({
-          loadCases: [loadCase(10, '恒载', [])],
+          ...single(10, '恒载', []),
           loadCombinations: [
             { id: 12, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 99, factor: 1 }] },
           ],
@@ -499,7 +694,7 @@ test('组合：同一工况重复给系数时显式失败（IR 的记录无法�
     () =>
       deriveAnalysisModel(
         frame({
-          loadCases: [loadCase(10, '恒载', [])],
+          ...single(10, '恒载', []),
           loadCombinations: [
             {
               id: 12,
@@ -522,10 +717,8 @@ test('组合：factors 为空时显式失败（空组合会从结果里静默消
     () =>
       deriveAnalysisModel(
         frame({
-          loadCases: [loadCase(10, '恒载', [])],
-          loadCombinations: [
-            { id: 12, name: '基本组合', kind: 'fundamental', factors: [] },
-          ],
+          ...single(10, '恒载', []),
+          loadCombinations: [{ id: 12, name: '基本组合', kind: 'fundamental', factors: [] }],
         }),
       ),
     /combination-factors-empty/,
@@ -539,16 +732,16 @@ test('材料：density 进入单元 props（自重的前提）', () => {
   assert.equal(result.model.elements[0]?.props?.['density'], 2500)
 })
 
-test('自重：gravity ≠ 0 但材料没有 density 时显式失败', () => {
+test('自重：gravity ≠ 0 但材料没有 density 时显式失败，消息带样式名', () => {
   assert.throws(
     () =>
       deriveAnalysisModel(
         frame({
           supports: [support(8, 1, 'i', 'fixed'), support(9, 2, 'i', 'fixed')],
-          loadCases: [{ id: 10, name: '恒载', kind: 'dead', gravity: 1, loads: [] }],
+          ...single(10, '恒载', [], { selfWeightMultiplier: 1 }),
         }),
       ),
-    /工况 恒载 要算自重[\s\S]*材料 C30[\s\S]*没有 density/,
+    /工况 恒载[\s\S]*样式 恒载样式[\s\S]*材料 C30[\s\S]*没有 density/,
   )
 })
 
@@ -570,13 +763,13 @@ test('自检：带支座、荷载与组合的派生结果通过 validateAnalysis
   const result = deriveAnalysisModel(
     frame({
       supports: [support(8, 1, 'i', 'fixed'), support(9, 2, 'i', 'fixed')],
-      loadCases: [
-        loadCase(10, '恒载', [
+      ...combined(
+        single(10, '恒载', [
           { kind: 'line', member: 3, direction: 'local-z', q: -30_000 },
           nodal(1, 'j', { fx: 20_000 }),
         ]),
-        loadCase(11, '活载', [nodal(1, 'i', { fz: -5000 })]),
-      ],
+        single(11, '活载', [nodal(1, 'i', { fz: -5000 })]),
+      ),
       loadCombinations: [
         {
           id: 12,
@@ -750,28 +943,43 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
       },
     ],
     supports: [support(8, 1, 'i', 'fixed'), support(9, 2, 'i', 'fixed')],
-    loadCases: [
+    // 样式层：恒载（梁上线荷载）、风载（柱顶结点荷载）、自重（无显式荷载）。
+    patterns: [
       {
         id: 10,
-        name: '恒载',
+        name: '恒载样式',
         kind: 'dead',
         loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
       },
       {
         id: 11,
-        name: '风载',
+        name: '风载样式',
         kind: 'wind',
         loads: [nodal(1, 'j', { fx: 20_000 })],
       },
-      // 自重工况：gravity 是**系数**（1.0 = 按材料容重施加），没有显式荷载。
-      // 它刻意**不**进基本组合，用来单独验证"自重真的进内核"。
+      // 自重样式的 selfWeightMultiplier 是**系数**（1.0 = 按材料容重施加）。
+      // 自重工况刻意**不**进基本组合，用来单独验证"自重真的进内核"。
+      { id: 13, name: '自重样式', kind: 'dead', selfWeightMultiplier: 1, loads: [] },
+    ],
+    // 工况层：同一批样式以不同系数被引用。
+    //  - 恒载 / 风载：系数 1，给出基准反力；
+    //  - 恒载×1.2：同一样式、不同系数 → 结果必须精确按 1.2 缩放；
+    //  - 设计工况：两个样式各取不同系数（1.2 / 1.4）；
+    //  - 自重×1.5：自重也按 ref.factor 缩放。
+    loadCases: [
+      { id: 20, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
+      { id: 21, name: '恒载×1.2', patterns: [{ patternId: 10, factor: 1.2 }] },
+      { id: 22, name: '风载', patterns: [{ patternId: 11, factor: 1 }] },
       {
-        id: 13,
-        name: '自重',
-        kind: 'dead',
-        gravity: 1,
-        loads: [],
+        id: 23,
+        name: '设计工况',
+        patterns: [
+          { patternId: 10, factor: 1.2 },
+          { patternId: 11, factor: 1.4 },
+        ],
       },
+      { id: 24, name: '自重', patterns: [{ patternId: 13, factor: 1 }] },
+      { id: 25, name: '自重×1.5', patterns: [{ patternId: 13, factor: 1.5 }] },
     ],
     loadCombinations: [
       {
@@ -779,8 +987,8 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
         name: '基本组合',
         kind: 'fundamental',
         factors: [
-          { caseId: 10, factor: 1.2 },
-          { caseId: 11, factor: 1.4 },
+          { caseId: 20, factor: 1.2 },
+          { caseId: 22, factor: 1.4 },
         ],
       },
     ],
@@ -795,7 +1003,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   const report = validateAnalysisModel(model, femrsRegistry())
   assert.deepEqual(report.issues, [])
   assert.equal(model.restraints?.length, 2)
-  assert.equal(model.loadCases?.length, 3)
+  assert.equal(model.loadCases?.length, 6)
   assert.equal(model.combinations?.length, 1)
   assert.equal(model.elements[0]?.props?.['density'], 2500, 'density 必须进入单元 props')
 
@@ -812,13 +1020,19 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   // 5. 平衡校验：Σ支座反力 = −Σ外荷载（femrs 的反力是"支座对结构的作用力"）。
   //    恒载总竖向力 = 30 kN/m × 6 m = 180 kN；风载 = +20 kN（全局 X）。
   const deadReactions = reactionsOf(solved.cases, '恒载')
+  const scaledDeadReactions = reactionsOf(solved.cases, '恒载×1.2')
   const windReactions = reactionsOf(solved.cases, '风载')
+  const designReactions = reactionsOf(solved.cases, '设计工况')
   const comboReactions = reactionsOf(solved.cases, '基本组合')
 
   const deadZ = sumReactions(deadReactions, dofs, 2)
   const deadX = sumReactions(deadReactions, dofs, 0)
+  const scaledDeadZ = sumReactions(scaledDeadReactions, dofs, 2)
+  const scaledDeadX = sumReactions(scaledDeadReactions, dofs, 0)
   const windX = sumReactions(windReactions, dofs, 0)
   const windZ = sumReactions(windReactions, dofs, 2)
+  const designZ = sumReactions(designReactions, dofs, 2)
+  const designX = sumReactions(designReactions, dofs, 0)
   const comboZ = sumReactions(comboReactions, dofs, 2)
   const comboX = sumReactions(comboReactions, dofs, 0)
 
@@ -826,15 +1040,30 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
     Math.abs(actual - expected) <= 1e-8 * Math.max(1, Math.abs(expected))
 
   t.diagnostic(
-    `恒载反力 ΣRz=${deadZ.toFixed(3)} N（外荷载 -180000 N）、ΣRx=${deadX.toExponential(3)} N；` +
+    `恒载 ΣRz=${deadZ.toFixed(3)} N（外荷载 -180000 N）、ΣRx=${deadX.toExponential(3)} N；` +
+      `恒载×1.2 ΣRz=${scaledDeadZ.toFixed(3)} N（期望 216000）、ΣRx=${scaledDeadX.toExponential(3)} N；` +
       `风载 ΣRx=${windX.toFixed(3)} N（外荷载 +20000 N）、ΣRz=${windZ.toExponential(3)} N；` +
-      `组合 ΣRz=${comboZ.toFixed(3)} N（期望 216000）、ΣRx=${comboX.toFixed(3)} N（期望 -28000）`,
+      `设计工况 ΣRz=${designZ.toFixed(3)} N、ΣRx=${designX.toFixed(3)} N；` +
+      `基本组合 ΣRz=${comboZ.toFixed(3)} N、ΣRx=${comboX.toFixed(3)} N`,
   )
 
   assert.ok(close(deadZ, 180_000), `恒载竖向反力应平衡 180000 N，实际 ${deadZ}`)
   assert.ok(close(deadX, 0), `恒载不应产生水平反力，实际 ${deadX}`)
+  assert.ok(
+    close(scaledDeadZ, 216_000),
+    `同一样式取系数 1.2 后竖向反力应为 1.2×180000 = 216000 N，实际 ${scaledDeadZ}`,
+  )
+  assert.ok(close(scaledDeadX, 0), `恒载放大后仍不应产生水平反力，实际 ${scaledDeadX}`)
   assert.ok(close(windX, -20_000), `风载水平反力应平衡 -20000 N，实际 ${windX}`)
   assert.ok(close(windZ, 0), `风载不应产生竖向反力，实际 ${windZ}`)
+  assert.ok(
+    close(designZ, 216_000),
+    `设计工况竖向反力应为 1.2×180000 = 216000 N，实际 ${designZ}`,
+  )
+  assert.ok(
+    close(designX, -28_000),
+    `设计工况水平反力应为 1.4×(-20000) = -28000 N，实际 ${designX}`,
+  )
   assert.ok(close(comboZ, 216_000), `基本组合竖向反力应为 1.2×180000 = 216000 N，实际 ${comboZ}`)
   assert.ok(close(comboX, -28_000), `基本组合水平反力应为 1.4×(-20000) = -28000 N，实际 ${comboX}`)
 
@@ -850,6 +1079,8 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   const gravityX = sumReactions(gravityReactions, dofs, 0)
   const gravityMass = massOf(solved.cases, '自重')
   const totalMass = [...gravityMass].reduce((sum, value) => sum + value, 0)
+  const scaledGravityReactions = reactionsOf(solved.cases, '自重×1.5')
+  const scaledGravityZ = sumReactions(scaledGravityReactions, dofs, 2)
 
   t.diagnostic(
     `自重：ΣRz=${gravityZ.toFixed(3)} N（期望 +${totalSelfWeight.toFixed(3)}，` +
@@ -860,6 +1091,14 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
     `自重竖向反力应等于总自重 ${totalSelfWeight} N（外荷载 −W，故 ΣRz=+W），实际 ${gravityZ}`,
   )
   assert.ok(close(gravityX, 0), `自重不应产生水平反力，实际 ${gravityX}`)
+  // 自重同样按工况对样式的系数缩放：selfWeightMultiplier=1 × ref.factor=1.5。
+  assert.ok(
+    close(scaledGravityZ, totalSelfWeight * 1.5),
+    `自重×1.5 的竖向反力应为 1.5×${totalSelfWeight} N，实际 ${scaledGravityZ}`,
+  )
+  t.diagnostic(
+    `自重×1.5：ΣRz=${scaledGravityZ.toFixed(3)} N（期望 ${(totalSelfWeight * 1.5).toFixed(3)}）`,
+  )
   assert.ok(totalMass > 0, 'Σmass 应 > 0：质量未进内核就说明 density 没接通')
   assert.ok(
     [...gravityMass].every((value) => Number.isFinite(value)),

@@ -17,6 +17,8 @@ import type {
   LoadCombination,
   LoadEntry,
   LoadFactor,
+  LoadPattern,
+  LoadPatternRef,
   MaterialDef,
   MemberEnd,
   NodalLoad,
@@ -251,7 +253,9 @@ export const DEFAULT_RULES: DerivationRules = {
   // 否则旧缓存会被当成"同一套规则算出来的"（v1 → v2）。
   // T4b 把派生从"只有结点/单元"扩到约束、工况与组合：同样的文档现在会派生出
   // 更多 IR 字段，输入哈希随之改变，旧指纹的结果不能再被当作同一套派生（v2 → v3）。
-  fingerprint: 'default/v3',
+  // 荷载层引入样式 + 参与系数后，同样的 IR 可能来自完全不同的工况组合方式
+  // （样式展开、系数缩放、自重累加都变了），旧缓存必须失效（v3 → v4）。
+  fingerprint: 'default/v4',
 }
 
 /** 派生结果。 */
@@ -380,6 +384,7 @@ interface MaterialUsage {
 function assertSelfWeightMaterials(
   usage: ReadonlyMap<number, MaterialUsage>,
   loadCases: readonly LoadCase[],
+  gravityPatternsByCase: ReadonlyMap<string, readonly string[]>,
 ): void {
   const gravityCases = loadCases.filter((loadCase) => (loadCase.gravity ?? 0) !== 0)
   if (gravityCases.length === 0) return
@@ -387,7 +392,16 @@ function assertSelfWeightMaterials(
   const missing = [...usage.values()].filter((entry) => entry.material.density === undefined)
   if (missing.length === 0) return
 
-  const caseNames = gravityCases.map((loadCase) => loadCase.name).join('、')
+  // 消息必须指出**是哪个样式**贡献了自重：v1 时自重系数在工况上，用户看工况名
+  // 就知道去哪改；v2 里系数在样式上，只说工况名会让人找不到真正该补 density 的地方。
+  const caseNames = gravityCases
+    .map((loadCase) => {
+      const sources = gravityPatternsByCase.get(loadCase.name) ?? []
+      return sources.length > 0
+        ? `${loadCase.name}（自重来自 ${sources.join('、')}）`
+        : loadCase.name
+    })
+    .join('、')
   const detail = missing
     .map(
       (entry) =>
@@ -395,9 +409,10 @@ function assertSelfWeightMaterials(
     )
     .join('；')
   throw new Error(
-    `工况 ${caseNames} 要算自重（gravity ≠ 0），但 ${detail} 没有 density（kg/m³）。` +
+    `工况 ${caseNames} 要算自重（Σ 样式的 selfWeightMultiplier × 工况系数 ≠ 0），` +
+      `但 ${detail} 没有 density（kg/m³）。` +
       'femrs 内核在 density 缺失时把自重当 0，结果会看起来正常却整体偏小。' +
-      '请在材料定义里补上质量密度，或把不施加自重的工况 gravity 置 0。',
+      '请在材料定义里补上质量密度，或把不施加自重的样式的 selfWeightMultiplier 置 0。',
   )
 }
 
@@ -705,18 +720,74 @@ const LOCAL_LOAD_COMPONENT: Readonly<Record<string, number>> = {
 
 /** 同一工况里落在同一物理结点的结点荷载声明（用于冲突检测）。 */
 interface NodalDeclaration {
+  /** 这条声明来自哪个样式——冲突报告必须能指出贡献者。 */
+  readonly pattern: string
   readonly member: number
   readonly end: MemberEnd
+  /** 已经乘过样式参与系数的分量。 */
   readonly total: Float64Array
 }
 
 /** 一个工况里按结点分组的结点荷载声明。 */
 type NodalGroups = Map<number, NodalDeclaration[]>
 
-/** 结点荷载 → `LoadEntry`，并登记到本工况的结点分组。 */
+/**
+ * 校验并索引荷载样式。
+ *
+ * 派生只关心影响求解的字段（id / name / selfWeightMultiplier / loads）；
+ * `kind` 不进入 IR，未知种类由文档校验器报 warning，不在这里拒绝——
+ * 拒绝一个不影响力学结果的字段会让"能算的模型算不了"。
+ */
+function indexPatterns(input: readonly LoadPattern[]): ReadonlyMap<number, LoadPattern> {
+  const byId = new Map<number, LoadPattern>()
+  for (const [index, pattern] of input.entries()) {
+    if (!isRecord(pattern)) {
+      throw new Error(
+        `document-malformed: patterns[${index}] 必须是荷载样式对象（实际 ${describeValue(pattern)}）。`,
+      )
+    }
+    const id: unknown = pattern.id
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+      throw new Error(
+        `pattern-id-invalid: patterns[${index}].id=${describeValue(id)} 不是正整数；` +
+          '工况按 patternId 引用样式，非法 id 会让引用无法解析。',
+      )
+    }
+    if (byId.has(id)) {
+      throw new Error(
+        `pattern-duplicate: 荷载样式 id ${id} 重复；工况按 id 引用样式，` +
+          '重复编号会让引用静默指向其中一条。请改成文档内唯一编号。',
+      )
+    }
+    const name: unknown = pattern.name
+    if (typeof name !== 'string' || name.length === 0) {
+      throw new Error(
+        `document-malformed: 荷载样式 ${id} 的 name 必须是非空字符串（实际 ${describeValue(name)}）；` +
+          '派生报告需要用它指认荷载来自哪个样式。',
+      )
+    }
+    const multiplier = pattern.selfWeightMultiplier
+    if (
+      multiplier !== undefined &&
+      (typeof multiplier !== 'number' || !Number.isFinite(multiplier) || multiplier < 0)
+    ) {
+      throw new Error(
+        `pattern-self-weight-invalid: 荷载样式 ${name}（id ${id}）的 selfWeightMultiplier=` +
+          `${describeValue(multiplier)} 必须是有限且 ≥ 0 的数值；` +
+          '负值会让自重反向，NaN / Infinity 会让整条工况失去意义。',
+      )
+    }
+    byId.set(id, pattern)
+  }
+  return byId
+}
+
+/** 结点荷载 → `LoadEntry`（分量已乘系数），并登记到本工况的结点分组。 */
 function appendNodalLoad(
   nodal: NodalLoad,
   loadCaseName: string,
+  patternName: string,
+  factor: number,
   members: ReadonlyMap<number, StructMember>,
   context: AnchorContext,
   dofs: number,
@@ -724,8 +795,8 @@ function appendNodalLoad(
   groups: NodalGroups,
 ): void {
   const label =
-    `荷载工况 ${loadCaseName} 的结点荷载（构件 ${describeValue(nodal.member)}, ` +
-    `${describeValue(nodal.end)} 端）`
+    `荷载工况 ${loadCaseName} 的结点荷载（样式 ${patternName}，系数 ${formatNumber(factor)}，` +
+    `构件 ${describeValue(nodal.member)}, ${describeValue(nodal.end)} 端）`
   const anchor = resolveAnchor(members, context, nodal.member, nodal.end, label)
 
   const components: unknown = nodal.components
@@ -738,15 +809,22 @@ function appendNodalLoad(
   const values: number[] = []
   let hasNonZero = false
   for (const [dof, key] of NODAL_COMPONENT_KEYS.entries()) {
-    const value = components[key]
-    if (value === undefined) {
+    const raw = components[key]
+    if (raw === undefined) {
       values.push(0)
       continue
     }
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
       throw new Error(
-        `${label} 的分量 ${key}=${describeValue(value)} 不是有限数值；` +
+        `${label} 的分量 ${key}=${describeValue(raw)} 不是有限数值；` +
           'NaN / Infinity 会污染整个工况的结果，请修正该分量。',
+      )
+    }
+    const value = raw * factor
+    if (!Number.isFinite(value)) {
+      throw new Error(
+        `load-factor-overflow: ${label} 的分量 ${key} 乘以样式系数后不是有限数值` +
+          `（${formatNumber(raw)} × ${formatNumber(factor)}）；请缩小荷载或系数。`,
       )
     }
     if (value !== 0) {
@@ -776,6 +854,7 @@ function appendNodalLoad(
   }
 
   const declaration: NodalDeclaration = {
+    pattern: patternName,
     member: anchor.member.id,
     end: anchor.end,
     // 只记**这一条声明**的分量；合力在冲突报告里再加总，
@@ -795,7 +874,10 @@ function assertNoNodalConflicts(groups: NodalGroups, loadCaseName: string): void
   for (const [node, declarations] of groups) {
     if (declarations.length <= 1) continue
     const entries = declarations
-      .map((declaration) => `(构件 ${declaration.member}, ${declaration.end} 端)`)
+      .map(
+        (declaration) =>
+          `(样式 ${declaration.pattern}，构件 ${declaration.member}, ${declaration.end} 端)`,
+      )
       .join('、')
     // 合力取**全部声明**的和：用户需要看到冲突本身，以及这些声明究竟施加了多大。
     const total = new Float64Array(NODAL_COMPONENT_KEYS.length)
@@ -808,22 +890,28 @@ function assertNoNodalConflicts(groups: NodalGroups, loadCaseName: string): void
       `nodal-load-conflict: 荷载工况 ${loadCaseName} 在结点 ${node} 有多处结点荷载声明（${entries}）；` +
         `合并后的合力 ${formatTriple(total[0] ?? 0, total[1] ?? 0, total[2] ?? 0)} N、` +
         `合力矩 ${formatTriple(total[3] ?? 0, total[4] ?? 0, total[5] ?? 0)} N·m。` +
-        '派生必须显式失败，不能静默累加——请显式合并成一条声明，或删除多余的声明。',
+        '派生必须显式失败，不能静默累加——请显式合并成一条声明，或删除多余的声明。' +
+        '（不同样式贡献同一个结点也会落进这里：要么在样式层面合并，要么在工况里只引用一个。）',
     )
   }
 }
 
-/** 线荷载 → `ElementLoad`（局部 `[qx,qy,qz,mx,my,mz]`）。 */
+/** 线荷载 → `ElementLoad`（局部 `[qx,qy,qz,mx,my,mz]`，已乘样式系数）。 */
 function appendLineLoad(
   line: LineLoad,
   loadCaseName: string,
+  patternName: string,
+  factor: number,
   memberToElement: ReadonlyMap<number, number>,
   elementLoads: ElementLoad[],
 ): void {
+  const label =
+    `荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载（样式 ${patternName}，` +
+    `系数 ${formatNumber(factor)}）`
   const element = memberToElement.get(line.member)
   if (element === undefined) {
     throw new Error(
-      `荷载工况 ${loadCaseName} 的线荷载引用了未派生的构件 ${describeValue(line.member)}：` +
+      `${label} 引用了未派生的构件 ${describeValue(line.member)}：` +
         '文档里没有这个构件，或它没有被默认规则派生为单元（当前只支持梁/柱 → frame3d）。' +
         '请修正引用，或自定义 DerivationRules。',
     )
@@ -831,14 +919,18 @@ function appendLineLoad(
 
   const q: unknown = line.q
   if (typeof q !== 'number' || !Number.isFinite(q)) {
+    throw new Error(`${label} 的集度 q=${describeValue(q)} 不是有限数值；请给出 N/m 下的有限值。`)
+  }
+  const scaled = q * factor
+  if (!Number.isFinite(scaled)) {
     throw new Error(
-      `荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载集度 q=${describeValue(q)} 不是有限数值；` +
-        '请给出 N/m 下的有限值。',
+      `load-factor-overflow: ${label} 的集度乘以样式系数后不是有限数值` +
+        `（${formatNumber(q)} × ${formatNumber(factor)}）；请缩小荷载或系数。`,
     )
   }
-  if (q === 0) {
+  if (scaled === 0) {
     throw new Error(
-      `line-load-empty: 荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载 q=0；` +
+      `line-load-empty: ${label} 的集度 q×系数 = 0；` +
         '它不会产生任何作用，却会以一条全零 ElementLoad 进入模型。' +
         '请给出非零集度，或删除该条荷载（与 nodal-load-empty 同一规则）。',
     )
@@ -848,23 +940,23 @@ function appendLineLoad(
   if (typeof direction === 'string' && Object.hasOwn(LOCAL_LOAD_COMPONENT, direction)) {
     const index = LOCAL_LOAD_COMPONENT[direction]!
     const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
-    components[index] = q
+    components[index] = scaled
     elementLoads.push({ element, components })
     return
   }
 
   if (typeof direction === 'string' && direction.startsWith('global-')) {
     throw new Error(
-      `line-load-direction-unsupported: 荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载方向 ` +
-        `${direction} 是全局方向；派生层拿不到单元类型的局部轴（局部轴由单元类型/适配层定义），` +
+      `line-load-direction-unsupported: ${label} 的方向 ${direction} 是全局方向；` +
+        '派生层拿不到单元类型的局部轴（局部轴由单元类型/适配层定义），' +
         '无法折算成 ElementLoad 的局部分量 [qx,qy,qz,mx,my,mz]。' +
         '请改用 local-y / local-z（局部横向方向），或把它换算成结点集中力（NodalLoad）。',
     )
   }
 
   throw new Error(
-    `line-load-direction-unknown: 荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载方向 ` +
-      `${describeValue(direction)} 不被识别；可用值：${LOAD_DIRECTIONS.join(' / ')}` +
+    `line-load-direction-unknown: ${label} 的方向 ${describeValue(direction)} 不被识别；` +
+      `可用值：${LOAD_DIRECTIONS.join(' / ')}` +
       '（当前只接通 local-y / local-z；local-x 是轴向均布荷载，femrs 的 frame3d 只声明了 qy/qz）。',
   )
 }
@@ -874,15 +966,19 @@ interface DerivedLoadCases {
   readonly cases: readonly LoadCase[]
   /** 工况 id → 工况名（IR 的组合按**工况名**索引）。 */
   readonly nameById: ReadonlyMap<number, string>
+  /** 工况名 → 贡献自重的样式说明（只含最终 gravity ≠ 0 的工况）。 */
+  readonly gravityPatternsByCase: ReadonlyMap<string, readonly string[]>
 }
 
 /**
- * 荷载工况 → IR `LoadCase`。
+ * 荷载工况 → IR `LoadCase`：把每个引用的样式按系数**展开**成荷载。
  *
- * 三件事：
- *  1. 结点荷载锚点 → 结点，分量 → 自由度（`fx/fy/fz/mx/my/mz` → `0..5`）；
- *  2. 线荷载 → `ElementLoad`（局部方向直接落到分量下标）；
- *  3. `gravity` 原样带过。
+ * 四件事：
+ *  1. 结点荷载锚点 → 结点，分量 × 样式系数后 → 自由度（`fx/fy/fz/mx/my/mz` → `0..5`）；
+ *  2. 线荷载 × 样式系数 → `ElementLoad`（局部方向直接落到分量下标）；
+ *  3. IR `gravity` = Σ(`pattern.selfWeightMultiplier ?? 0` × `ref.factor ?? 1`)；
+ *  4. 冲突检测在**展开之后**做：两个不同样式在同一结点施荷同样要报冲突，
+ *     消息里带样式名，用户才知道该去改哪个样式。
  *
  * **面荷载与全局方向线荷载显式失败**：前者需要壳单元（当前默认规则只产出
  * `frame3d`），后者需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}）。静默丢弃
@@ -890,13 +986,16 @@ interface DerivedLoadCases {
  */
 function deriveLoadCases(
   input: readonly DocumentLoadCase[],
+  patterns: readonly LoadPattern[],
   members: ReadonlyMap<number, StructMember>,
   memberToElement: ReadonlyMap<number, number>,
   context: AnchorContext,
   dofs: number,
 ): DerivedLoadCases {
+  const patternById = indexPatterns(patterns)
   const cases: LoadCase[] = []
   const nameById = new Map<number, string>()
+  const gravityPatternsByCase = new Map<string, readonly string[]>()
   const seenNames = new Set<string>()
 
   for (const [index, loadCase] of input.entries()) {
@@ -934,69 +1033,164 @@ function deriveLoadCases(
       )
     }
 
-    const gravity: unknown = loadCase.gravity
-    if (gravity !== undefined && (typeof gravity !== 'number' || !Number.isFinite(gravity))) {
+    // `patterns` 在类型上是必填；运行时缺省/为空都意味着"这条工况没有任何荷载"，
+    // 必须显式失败——空工况的位移与内力全为零，却会以"已求解"的身份进结果。
+    const refs = requireCollection<LoadPatternRef>(
+      loadCase.patterns,
+      `loadCases[${String(caseId)}].patterns`,
+    )
+    if (refs.length === 0) {
       throw new Error(
-        `荷载工况 ${name} 的自重系数 gravity=${describeValue(gravity)} 不是有限数值；` +
-          '它会原样传给求解器，NaN / Infinity 会产出一组无法解释的反力。',
+        `case-patterns-empty: 荷载工况 ${name} 没有引用任何荷载样式（patterns 为空）；` +
+          '空工况算出来是零，却会以"已求解"的身份出现在结果里。' +
+          '请补上样式引用，或删除该工况。',
       )
     }
-
-    // `loads` 在类型上是必填，但运行时可能缺省（手改 JSON）。缺省按空工况处理；
-    // 非数组仍然显式失败——那说明字段类型坏了，不该猜。
-    const rawLoads: unknown = loadCase.loads
-    const loads =
-      rawLoads === undefined
-        ? []
-        : requireCollection<Load>(rawLoads, `loadCases[${String(caseId)}].loads`)
 
     const forces: LoadEntry[] = []
     const elementLoads: ElementLoad[] = []
     const groups: NodalGroups = new Map()
+    const gravitySources: string[] = []
+    let gravityTotal = 0
+    const seenPatternIds = new Set<number>()
 
-    for (const load of loads) {
-      if (!isRecord(load)) {
+    for (const ref of refs) {
+      if (!isRecord(ref)) {
         throw new Error(
-          `document-malformed: 荷载工况 ${name} 里有一条荷载不是对象（实际 ${describeValue(load)}）。`,
+          `document-malformed: 荷载工况 ${name} 的样式引用不是对象（实际 ${describeValue(ref)}）。`,
         )
       }
-      const rawKind: unknown = load.kind
-      switch (load.kind) {
-        case 'nodal':
-          appendNodalLoad(load, name, members, context, dofs, forces, groups)
-          break
-        case 'line':
-          appendLineLoad(load, name, memberToElement, elementLoads)
-          break
-        case 'surface':
+      const patternId: unknown = ref.patternId
+      if (typeof patternId !== 'number' || !Number.isInteger(patternId)) {
+        throw new Error(
+          `case-pattern-missing: 荷载工况 ${name} 引用了非整数样式 id ${describeValue(patternId)}；` +
+            '请给出文档里已有荷载样式的编号。',
+        )
+      }
+      const pattern = patternById.get(patternId)
+      if (pattern === undefined) {
+        throw new Error(
+          `case-pattern-missing: 荷载工况 ${name} 引用了不存在的荷载样式 id ${patternId}；` +
+            '工况按 id 绑定样式，样式被删掉后工况必须同步修正，否则这项引用会被静默忽略。',
+        )
+      }
+
+      const rawFactor: unknown = ref.factor
+      const factor = rawFactor === undefined ? 1 : rawFactor
+      if (typeof factor !== 'number' || !Number.isFinite(factor)) {
+        throw new Error(
+          `case-pattern-factor-invalid: 荷载工况 ${name} 对样式 ${pattern.name}（id ${patternId}）的系数 ` +
+            `${describeValue(factor)} 不是有限数值；NaN 会让整条工况结果失效。`,
+        )
+      }
+      if (factor === 0) {
+        throw new Error(
+          `case-pattern-factor-invalid: 荷载工况 ${name} 对样式 ${pattern.name}（id ${patternId}）的系数是 0；` +
+            '系数 0 等于不引用该样式，它会在结果里静默消失。要排除该样式请删除这条引用。',
+        )
+      }
+
+      if (seenPatternIds.has(patternId)) {
+        throw new Error(
+          `case-pattern-duplicate: 荷载工况 ${name} 重复引用样式 ${pattern.name}（id ${patternId}）；` +
+            '同一批荷载会被静默相加，请合并成一条引用（系数相加）或删掉多余的一条。',
+        )
+      }
+      seenPatternIds.add(patternId)
+
+      // 自重部分：IR 只有一个标量，所以按 Σ(multiplier × factor) 累加；
+      // 来源单独记下来，供 density 缺失时指出是哪个样式。
+      const multiplier = pattern.selfWeightMultiplier ?? 0
+      const contribution = multiplier * factor
+      if (!Number.isFinite(contribution)) {
+        throw new Error(
+          `pattern-self-weight-invalid: 荷载工况 ${name} 中样式 ${pattern.name} 的自重贡献` +
+            `（${formatNumber(multiplier)} × ${formatNumber(factor)}）不是有限数值；` +
+            '请缩小自重系数或工况系数。',
+        )
+      }
+      if (contribution !== 0) {
+        gravityTotal += contribution
+        gravitySources.push(
+          `样式 ${pattern.name}（selfWeightMultiplier=${formatNumber(multiplier)} × 系数 ${formatNumber(factor)}）`,
+        )
+      }
+
+      // `loads` 在类型上是必填，但运行时可能缺省（手改 JSON）。缺省按空数组处理
+      // （"只有自重、没有显式荷载"是合法样式）；非数组仍然显式失败。
+      const rawLoads: unknown = pattern.loads
+      const loads =
+        rawLoads === undefined
+          ? []
+          : requireCollection<Load>(rawLoads, `patterns[${String(patternId)}].loads`)
+
+      for (const load of loads) {
+        if (!isRecord(load)) {
           throw new Error(
-            `surface-load-unsupported: 荷载工况 ${name} 在构件 ${describeValue(load.member)} 上有面荷载` +
-              `（${describeValue(load.direction)}）：IR 的 ElementLoad 只表达 frame3d 的线荷载，` +
-              '面荷载需要壳单元，而当前默认派生规则只产出 frame3d。' +
-              '请改用结点集中力或线荷载；壳单元支持需要先扩展求解器与派生规则。',
+            `document-malformed: 荷载样式 ${pattern.name} 里有一条荷载不是对象` +
+              `（实际 ${describeValue(load)}）。`,
           )
-        default: {
-          // 静态联合已经被上面的分支穷尽；这里处理的是运行时来自新版本的未知 kind。
-          throw new Error(
-            `document-malformed: 荷载工况 ${name} 的荷载种类 ${describeValue(rawKind)} 不被派生识别；` +
-              '可用值：nodal / line / surface（surface 尚不支持）。请升级程序或修正数据。',
-          )
+        }
+        const rawKind: unknown = load.kind
+        switch (load.kind) {
+          case 'nodal':
+            appendNodalLoad(
+              load,
+              name,
+              pattern.name,
+              factor,
+              members,
+              context,
+              dofs,
+              forces,
+              groups,
+            )
+            break
+          case 'line':
+            appendLineLoad(load, name, pattern.name, factor, memberToElement, elementLoads)
+            break
+          case 'surface':
+            throw new Error(
+              `surface-load-unsupported: 荷载工况 ${name} 引用的样式 ${pattern.name} 在构件 ` +
+                `${describeValue(load.member)} 上有面荷载（${describeValue(load.direction)}）：` +
+                'IR 的 ElementLoad 只表达 frame3d 的线荷载，面荷载需要壳单元，' +
+                '而当前默认派生规则只产出 frame3d。' +
+                '请改用结点集中力或线荷载；壳单元支持需要先扩展求解器与派生规则。',
+            )
+          default:
+            // 静态联合已经被上面的分支穷尽；这里处理的是运行时来自新版本的未知 kind。
+            throw new Error(
+              `document-malformed: 荷载样式 ${pattern.name} 的荷载种类 ${describeValue(rawKind)} 不被派生识别；` +
+                '可用值：nodal / line / surface（surface 尚不支持）。请升级程序或修正数据。',
+            )
         }
       }
     }
 
+    if (!Number.isFinite(gravityTotal)) {
+      throw new Error(
+        `pattern-self-weight-invalid: 荷载工况 ${name} 累加后的自重系数不是有限数值；` +
+          '请检查各样式的 selfWeightMultiplier 与工况系数。',
+      )
+    }
+
+    // 冲突检测必须在**展开之后**：同一样式内的两处声明、两个样式撞在同一结点，
+    // 都会在这里被发现，而且消息里能看到各自的样式名。
     assertNoNodalConflicts(groups, name)
 
     cases.push({
       name,
       forces,
       elementLoads,
-      ...(gravity === undefined ? {} : { gravity }),
+      // gravity 为 0 时不写这个键：IR 的"没有自重"就是缺省，
+      // 造一个 0 出来只会让零贡献的工况看起来也启用了自重。
+      ...(gravityTotal === 0 ? {} : { gravity: gravityTotal }),
     })
     nameById.set(caseId, name)
+    if (gravityTotal !== 0) gravityPatternsByCase.set(name, gravitySources)
   }
 
-  return { cases, nameById }
+  return { cases, nameById, gravityPatternsByCase }
 }
 
 /* ───────────────────────── 组合 → combinations ───────────────────────── */
@@ -1133,6 +1327,8 @@ export function deriveAnalysisModel(
       : requireCollection<MaterialDef>(model.materials, 'materials')
   const supports =
     model.supports === undefined ? [] : requireCollection<Support>(model.supports, 'supports')
+  const patterns =
+    model.patterns === undefined ? [] : requireCollection<LoadPattern>(model.patterns, 'patterns')
   const loadCasesInput =
     model.loadCases === undefined
       ? []
@@ -1222,14 +1418,15 @@ export function deriveAnalysisModel(
     tolerance: rules.nodeTolerance,
   }
   const restraints = deriveRestraints(supports, memberById, anchorContext, dofs)
-  const { cases, nameById } = deriveLoadCases(
+  const { cases, nameById, gravityPatternsByCase } = deriveLoadCases(
     loadCasesInput,
+    patterns,
     memberById,
     memberToElement,
     anchorContext,
     dofs,
   )
-  assertSelfWeightMaterials(materialUse, cases)
+  assertSelfWeightMaterials(materialUse, cases, gravityPatternsByCase)
   const combinations = deriveCombinations(combinationsInput, nameById)
 
   const analysis: AnalysisModel = {

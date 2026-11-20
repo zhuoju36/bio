@@ -65,6 +65,7 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     materials: [MATERIAL],
     groups: [],
     supports: [],
+    patterns: [],
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {

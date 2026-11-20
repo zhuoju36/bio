@@ -11,6 +11,7 @@ import type {
   DocumentLoadCombination,
   DocumentMember,
   Group,
+  LoadPattern,
   MaterialDef,
   ProjectDocument,
   SectionDef,
@@ -23,8 +24,10 @@ import { validateProjectDocument } from './validate-document.ts'
 const GUID = encodeIfcGuid('00000000-0000-4000-8000-000000000001')
 
 /**
- * 一份自洽的最小文档：门式刚架（梁 + 柱），一根梁上有线荷载，一点荷载，
- * 一个基本组合，一个楼层分组，一个固定支座。
+ * 一份自洽的最小文档：门式刚架（梁 + 柱）。
+ *
+ * v2 起荷载分两级：`patterns` 持有实际荷载（一个恒载线荷载样式、一个活载结点荷载样式），
+ * `loadCases` 只按系数引用样式。组合、分组、支座各一个。
  */
 function baseDocument(): ProjectDocument {
   return {
@@ -83,21 +86,25 @@ function baseDocument(): ProjectDocument {
         fixed: 0b111111,
       },
     ],
-    loadCases: [
+    patterns: [
       {
         id: 1,
-        name: '恒载',
+        name: '恒载样式',
         kind: 'dead',
-        gravity: 1,
+        selfWeightMultiplier: 1,
         loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: -10000 }],
       },
       {
         id: 2,
-        name: '活载',
+        name: '活载样式',
         kind: 'live',
         // 锚在梁的 j 端；派生时与共享该端点的构件合并到同一结点。
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fy: -20000 } }],
       },
+    ],
+    loadCases: [
+      { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] },
+      { id: 2, name: '活载', patterns: [{ patternId: 2, factor: 1 }] },
     ],
     loadCombinations: [
       {
@@ -223,9 +230,9 @@ test('返回 { ok, issues }：warning 不阻止打开，有 error 才 ok=false',
   assert.equal(error.issues[0]?.severity, 'error')
 })
 
-test('不支持的格式版本被显式拒绝，且不再解释其余字段', () => {
+test('v1 文档被显式拒绝，message 告诉用户用 migrateDocumentV1ToV2 迁移', () => {
   const doc = imported({
-    formatVersion: 2,
+    formatVersion: 1,
     // 若继续解释，下面这条悬空引用会再报一条；早退意味着它不该出现。
     members: [{ id: 1, kind: 'beam', points: [[0, 0, 0], [1, 0, 0]], sectionId: 99 }],
   })
@@ -236,6 +243,8 @@ test('不支持的格式版本被显式拒绝，且不再解释其余字段', ()
   assert.equal(issues[0]?.severity, 'error')
   assert.equal(issues[0]?.subject, 'formatVersion')
   assert.match(issues[0]?.message ?? '', /不受支持/)
+  assert.match(issues[0]?.message ?? '', /migrateDocumentV1ToV2/)
+  assert.match(issues[0]?.message ?? '', /不兼容|v1/)
 })
 
 test('畸形文档不抛异常：支座缺 target', () => {
@@ -262,9 +271,12 @@ test('畸形文档不抛异常：结点荷载缺 components', () => {
   const base = baseDocument()
   const issues = validateProjectIssues(
     imported({
-      loadCases: [
-        first(base.loadCases),
-        { id: 2, name: '活载', kind: 'live', loads: [{ kind: 'nodal', member: 1, end: 'j' }] },
+      patterns: [
+        first(base.patterns),
+        {
+          ...base.patterns[1]!,
+          loads: [{ kind: 'nodal', member: 1, end: 'j' }],
+        },
       ],
     }),
     baseRegistries(),
@@ -354,12 +366,12 @@ test('F1：Object.create(null) 的自引用对象不会让格式化抛异常', (
 
   const badGravity = validateProjectDocument(
     imported({
-      loadCases: [{ ...first(baseDocument().loadCases), gravity: cyclic }],
+      patterns: [{ ...first(baseDocument().patterns), selfWeightMultiplier: cyclic }],
     }),
     baseRegistries(),
   )
   assert.equal(badGravity.ok, false)
-  assert.ok(badGravity.issues.some((issue) => issue.code === 'loadcase-gravity-invalid'))
+  assert.ok(badGravity.issues.some((issue) => issue.code === 'pattern-self-weight-invalid'))
 })
 
 test('单位制不是 SI 被拒绝（数值会差若干个数量级）', () => {
@@ -390,6 +402,7 @@ test('每类实体的 id 重复都被检出', () => {
     materials: [...doc.materials, { ...first(doc.materials) }],
     groups: [...doc.groups, { ...first(doc.groups) }],
     supports: [...doc.supports, { ...first(doc.supports) }],
+    patterns: [...doc.patterns, { ...first(doc.patterns) }],
     loadCases: [...doc.loadCases, { ...first(doc.loadCases) }],
     loadCombinations: [...doc.loadCombinations, { ...first(doc.loadCombinations) }],
   }
@@ -401,6 +414,7 @@ test('每类实体的 id 重复都被检出', () => {
     'material-duplicate',
     'group-duplicate',
     'support-duplicate',
+    'pattern-duplicate',
     'loadcase-duplicate',
     'combination-duplicate',
   ]) {
@@ -500,12 +514,12 @@ test('构件没有 materialId：无自重时 warning，有自重时 error', () =
   assert.equal(withGravity?.subject, 1)
   assert.match(withGravity?.message ?? '', /求解会失败/)
 
-  const dead = first(doc.loadCases)
+  const deadPattern = first(doc.patterns)
   const noGravity = validateProjectIssues(
     {
       ...doc,
       members,
-      loadCases: [{ ...dead, gravity: 0 }, ...doc.loadCases.slice(1)],
+      patterns: [{ ...deadPattern, selfWeightMultiplier: 0 }, ...doc.patterns.slice(1)],
     },
     baseRegistries(),
   ).find((candidate) => candidate.code === 'member-material-missing')
@@ -521,6 +535,7 @@ test('每类实体 id 必须是正整数', () => {
     materials: [{ ...first(doc.materials), id: 2.5 }],
     groups: [{ ...first(doc.groups), id: Number.NaN }],
     supports: [{ ...first(doc.supports), id: 0 }],
+    patterns: [{ ...first(doc.patterns), id: 0 }, ...doc.patterns.slice(1)],
     loadCases: [{ ...first(doc.loadCases), id: -2 }, ...doc.loadCases.slice(1)],
     loadCombinations: [{ ...first(doc.loadCombinations), id: 1.5 }],
   }
@@ -532,6 +547,7 @@ test('每类实体 id 必须是正整数', () => {
     'material-id-invalid',
     'group-id-invalid',
     'support-id-invalid',
+    'pattern-id-invalid',
     'loadcase-id-invalid',
     'combination-id-invalid',
   ]) {
@@ -541,7 +557,7 @@ test('每类实体 id 必须是正整数', () => {
 
 test('未知枚举值按降级报告，不静默按默认值解释', () => {
   const doc = baseDocument()
-  const live = first(doc.loadCases.filter((loadCase) => loadCase.id === 2))
+  const live = doc.patterns.filter((pattern) => pattern.id === 2).map((pattern) => ({ ...pattern }))
   const bad = imported({
     members: [{ ...first(doc.members), kind: 'cable' }, ...doc.members.slice(1)],
     materials: [{ ...first(doc.materials), kind: 'wood' }, ...doc.materials.slice(1)],
@@ -553,13 +569,14 @@ test('未知枚举值按降级报告，不静默按默认值解释', () => {
         fixed: 0b111111,
       },
     ],
-    loadCases: [
+    patterns: [
       {
-        ...first(doc.loadCases),
+        ...first(doc.patterns),
+        kind: 'blast',
         loads: [{ kind: 'line', member: 1, direction: 'local-w', q: -1 }],
       },
       {
-        ...live,
+        ...first(live),
         loads: [{ kind: 'nodal', member: 1, end: 'k', components: { fy: -1 } }],
       },
     ],
@@ -573,6 +590,7 @@ test('未知枚举值按降级报告，不静默按默认值解释', () => {
     'material-kind-unknown',
     'support-preset-unknown',
     'support-end-invalid',
+    'pattern-kind-unknown',
     'load-direction-unknown',
     'load-end-invalid',
     'combination-kind-unknown',
@@ -751,28 +769,29 @@ test('弹性支座没给弹簧刚度被检出', () => {
   assert.match(issue?.message ?? '', /6 个分量/)
 })
 
-test('荷载引用不存在的构件被检出（subject 指向工况）', () => {
+test('荷载引用不存在的构件被检出（subject 指向荷载样式）', () => {
   const doc = baseDocument()
-  const badCase: DocumentLoadCase = {
-    ...first(doc.loadCases),
+  const badPattern: LoadPattern = {
+    ...first(doc.patterns),
     loads: [{ kind: 'line', member: 99, direction: 'global-Z', q: -1 }],
   }
   const issues = validateProjectIssues(
-    { ...doc, loadCases: [badCase, ...doc.loadCases.slice(1)] },
+    { ...doc, patterns: [badPattern, ...doc.patterns.slice(1)] },
     baseRegistries(),
   )
 
   const issue = issues.find((candidate) => candidate.code === 'load-member-missing')
   assert.equal(issue?.subject, 1)
   assert.match(issue?.message ?? '', /99/)
+  assert.match(issue?.message ?? '', /恒载样式/)
 })
 
-test('同一工况里共享结点上的多处结点荷载被检出（给出合力与端点）', () => {
+test('同一样式里共享结点上的多处结点荷载被检出（给出合力与端点）', () => {
   const doc = baseDocument()
   // 构件 1 的 i 端与构件 2 的 i 端都在 [0,0,0]：按容差合并后是同一物理结点。
-  const live: DocumentLoadCase = {
+  const livePattern: LoadPattern = {
     id: 2,
-    name: '活载',
+    name: '活载样式',
     kind: 'live',
     loads: [
       { kind: 'nodal', member: 1, end: 'i', components: { fy: -20000 } },
@@ -780,7 +799,7 @@ test('同一工况里共享结点上的多处结点荷载被检出（给出合�
     ],
   }
   const issues = validateProjectIssues(
-    { ...doc, loadCases: [first(doc.loadCases), live] },
+    { ...doc, patterns: [first(doc.patterns), livePattern] },
     baseRegistries(),
   )
 
@@ -798,9 +817,9 @@ test('同一工况里共享结点上的多处结点荷载被检出（给出合�
 
 test('同一构件端点的重复声明同样报冲突', () => {
   const doc = baseDocument()
-  const live: DocumentLoadCase = {
+  const livePattern: LoadPattern = {
     id: 2,
-    name: '活载',
+    name: '活载样式',
     kind: 'live',
     loads: [
       { kind: 'nodal', member: 1, end: 'j', components: { fy: -20000 } },
@@ -808,22 +827,30 @@ test('同一构件端点的重复声明同样报冲突', () => {
     ],
   }
   const issues = validateProjectIssues(
-    { ...doc, loadCases: [first(doc.loadCases), live] },
+    { ...doc, patterns: [first(doc.patterns), livePattern] },
     baseRegistries(),
   )
 
   assert.ok(codes(issues).includes('nodal-load-conflict'))
 })
 
-test('不同工况在同一结点声明结点荷载不算冲突', () => {
+test('不同工况在同一结点声明结点荷载不算冲突（校验按样式各自分组）', () => {
   const doc = baseDocument()
-  const deadCase = first(doc.loadCases)
-  const dead: DocumentLoadCase = {
-    ...deadCase,
-    loads: [...deadCase.loads, { kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+  const dead = first(doc.patterns)
+  const live = doc.patterns[1]!
+  // 每个样式内部只有一条结点荷载；两条声明落在同一结点但分属不同样式/工况。
+  const deadWithNodal: LoadPattern = {
+    ...dead,
+    loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
   }
+  const liveWithNodal: LoadPattern = {
+    ...live,
+    loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -2000 } }],
+  }
+  // 工况 1 引用恒载样式、工况 2 引用活载样式；两个样式的声明落在同一结点，
+  // 但分属不同工况，是正常用法（恒载一条、活载一条）。
   const issues = validateProjectIssues(
-    { ...doc, loadCases: [dead, ...doc.loadCases.slice(1)] },
+    { ...doc, patterns: [deadWithNodal, liveWithNodal] },
     baseRegistries(),
   )
 
@@ -832,9 +859,9 @@ test('不同工况在同一结点声明结点荷载不算冲突', () => {
 
 test('落在不同物理结点的结点荷载不报冲突', () => {
   const doc = baseDocument()
-  const live: DocumentLoadCase = {
+  const livePattern: LoadPattern = {
     id: 2,
-    name: '活载',
+    name: '活载样式',
     kind: 'live',
     loads: [
       { kind: 'nodal', member: 1, end: 'j', components: { fy: -20000 } },
@@ -842,7 +869,7 @@ test('落在不同物理结点的结点荷载不报冲突', () => {
     ],
   }
   const issues = validateProjectIssues(
-    { ...doc, loadCases: [first(doc.loadCases), live] },
+    { ...doc, patterns: [first(doc.patterns), livePattern] },
     baseRegistries(),
   )
 
@@ -851,14 +878,14 @@ test('落在不同物理结点的结点荷载不报冲突', () => {
 
 test('结点荷载引用不存在的构件被检出', () => {
   const doc = baseDocument()
-  const live: DocumentLoadCase = {
+  const livePattern: LoadPattern = {
     id: 2,
-    name: '活载',
+    name: '活载样式',
     kind: 'live',
     loads: [{ kind: 'nodal', member: 99, end: 'i', components: { fy: -1 } }],
   }
   const issues = validateProjectIssues(
-    { ...doc, loadCases: [first(doc.loadCases), live] },
+    { ...doc, patterns: [first(doc.patterns), livePattern] },
     baseRegistries(),
   )
 
@@ -882,14 +909,14 @@ test('结点荷载锚在没有控制点的构件上被检出', () => {
 
 test('六个分量全空或全零的结点荷载被检出', () => {
   const doc = baseDocument()
-  const live: DocumentLoadCase = {
+  const livePattern: LoadPattern = {
     id: 2,
-    name: '活载',
+    name: '活载样式',
     kind: 'live',
     loads: [{ kind: 'nodal', member: 1, end: 'j', components: {} }],
   }
   const issues = validateProjectIssues(
-    { ...doc, loadCases: [first(doc.loadCases), live] },
+    { ...doc, patterns: [first(doc.patterns), livePattern] },
     baseRegistries(),
   )
 
@@ -900,25 +927,25 @@ test('六个分量全空或全零的结点荷载被检出', () => {
 
 test('结点荷载分量/线荷载集度非有限值被检出', () => {
   const doc = baseDocument()
-  const live: DocumentLoadCase = {
+  const livePattern: LoadPattern = {
     id: 2,
-    name: '活载',
+    name: '活载样式',
     kind: 'live',
     loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fy: Number.NaN } }],
   }
   const nodalIssue = validateProjectIssues(
-    { ...doc, loadCases: [first(doc.loadCases), live] },
+    { ...doc, patterns: [first(doc.patterns), livePattern] },
     baseRegistries(),
   ).find((candidate) => candidate.code === 'nodal-load-component-invalid')
   assert.equal(nodalIssue?.severity, 'error')
   assert.equal(nodalIssue?.subject, 2)
 
-  const badLine: DocumentLoadCase = {
-    ...first(doc.loadCases),
+  const badLine: LoadPattern = {
+    ...first(doc.patterns),
     loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: Number.NaN }],
   }
   const lineIssue = validateProjectIssues(
-    { ...doc, loadCases: [badLine, ...doc.loadCases.slice(1)] },
+    { ...doc, patterns: [badLine, ...doc.patterns.slice(1)] },
     baseRegistries(),
   ).find((candidate) => candidate.code === 'load-magnitude-invalid')
   assert.equal(lineIssue?.severity, 'error')
@@ -971,11 +998,11 @@ test('弹簧刚度/沉降含非有限值被检出', () => {
 
 test('自重系数/材料密度非有限值被检出', () => {
   const doc = baseDocument()
-  const badCase: DocumentLoadCase = { ...first(doc.loadCases), gravity: Number.NaN }
+  const badPattern: LoadPattern = { ...first(doc.patterns), selfWeightMultiplier: Number.NaN }
   const gravityIssue = validateProjectIssues(
-    { ...doc, loadCases: [badCase, ...doc.loadCases.slice(1)] },
+    { ...doc, patterns: [badPattern, ...doc.patterns.slice(1)] },
     baseRegistries(),
-  ).find((candidate) => candidate.code === 'loadcase-gravity-invalid')
+  ).find((candidate) => candidate.code === 'pattern-self-weight-invalid')
   assert.equal(gravityIssue?.severity, 'error')
   assert.equal(gravityIssue?.subject, 1)
 
@@ -986,6 +1013,67 @@ test('自重系数/材料密度非有限值被检出', () => {
   ).find((candidate) => candidate.code === 'material-density-invalid')
   assert.equal(densityIssue?.severity, 'error')
   assert.equal(densityIssue?.subject, 1)
+})
+
+test('NaN 在消息里显示成 NaN，而不是被 JSON.stringify 成 null', () => {
+  const doc = baseDocument()
+  const nanMultiplier = validateProjectIssues(
+    {
+      ...doc,
+      patterns: [
+        { ...first(doc.patterns), selfWeightMultiplier: Number.NaN },
+        ...doc.patterns.slice(1),
+      ],
+    },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'pattern-self-weight-invalid')
+  assert.match(nanMultiplier?.message ?? '', /selfWeightMultiplier=NaN/)
+
+  const nanFactor = validateProjectIssues(
+    {
+      ...doc,
+      loadCases: [
+        { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: Number.NaN }] },
+        ...doc.loadCases.slice(1),
+      ],
+    },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'case-pattern-factor-invalid')
+  assert.match(nanFactor?.message ?? '', /factor=NaN/)
+})
+
+test('其余非有限数值也在消息里显示成 NaN / Infinity，而不是 null（q / 组合 factor / group.order）', () => {
+  const doc = baseDocument()
+
+  // 线荷载集度 q。
+  const badLine: LoadPattern = {
+    ...first(doc.patterns),
+    loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: Number.NaN }],
+  }
+  const qIssue = validateProjectIssues(
+    { ...doc, patterns: [badLine, ...doc.patterns.slice(1)] },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'load-magnitude-invalid')
+  assert.match(qIssue?.message ?? '', /q=NaN/)
+
+  // 组合系数：顺带覆盖 Infinity（JSON.stringify 同样会变成 null）。
+  const badCombination: DocumentLoadCombination = {
+    ...first(doc.loadCombinations),
+    factors: [{ caseId: 1, factor: Number.POSITIVE_INFINITY }],
+  }
+  const combinationIssue = validateProjectIssues(
+    { ...doc, loadCombinations: [badCombination] },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'combination-factor-invalid')
+  assert.match(combinationIssue?.message ?? '', /Infinity/)
+
+  // 分组排序值。
+  const badGroup: Group = { ...first(doc.groups), order: Number.NaN }
+  const orderIssue = validateProjectIssues(
+    { ...doc, groups: [badGroup] },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'group-order-invalid')
+  assert.match(orderIssue?.message ?? '', /order=NaN/)
 })
 
 test('分组 order 与收敛 tolerance 非有限值被检出', () => {
@@ -1036,17 +1124,65 @@ test('density 非正数被检出（内核把 <= 0 当零自重）', () => {
   assert.match(issue?.message ?? '', /正数/)
 })
 
-test('没有工况启用自重时不要求 material.density', () => {
+test('没有样式启用自重时不要求 material.density', () => {
   const doc = baseDocument()
   const material = { ...first(doc.materials) }
   delete material.density
-  const dead: DocumentLoadCase = { ...first(doc.loadCases), gravity: 0 }
+  const dead: LoadPattern = { ...first(doc.patterns), selfWeightMultiplier: 0 }
   const issues = validateProjectIssues(
-    { ...doc, materials: [material], loadCases: [dead, ...doc.loadCases.slice(1)] },
+    { ...doc, materials: [material], patterns: [dead, ...doc.patterns.slice(1)] },
     baseRegistries(),
   )
 
   assert.equal(issues.some((candidate) => candidate.code === 'gravity-without-density'), false)
+})
+
+test('只有被工况引用的自重样式才要求 density（与派生同口径）', () => {
+  const doc = baseDocument()
+  const material = { ...first(doc.materials) }
+  delete material.density
+
+  // 未被任何工况引用的自重样式：派生不会施加它，校验器也不该因此拒绝打开。
+  // 已引用的样式在这里置 0，确保唯一"启用了自重"的就是那个未引用的样式。
+  const orphan: LoadPattern = {
+    id: 3,
+    name: '未引用的自重样式',
+    kind: 'dead',
+    selfWeightMultiplier: 1,
+    loads: [],
+  }
+  const unreferenced = {
+    ...doc,
+    nextId: 4,
+    materials: [material],
+    patterns: [
+      { ...first(doc.patterns), selfWeightMultiplier: 0 },
+      ...doc.patterns.slice(1),
+      orphan,
+    ],
+  }
+  const report = validateProjectDocument(unreferenced, baseRegistries())
+  assert.equal(report.ok, true, '未被引用的自重样式不该阻止打开文档')
+  assert.equal(
+    report.issues.some((issue) => issue.code === 'gravity-without-density'),
+    false,
+  )
+
+  // 被引用的自重样式：仍然 error，且消息同时点名工况与样式。
+  const referenced = {
+    ...doc,
+    materials: [material],
+    loadCases: [
+      { id: 1, name: '恒载工况甲', patterns: [{ patternId: 1, factor: 1 }] },
+      ...doc.loadCases.slice(1),
+    ],
+  }
+  const issue = validateProjectIssues(referenced, baseRegistries()).find(
+    (candidate) => candidate.code === 'gravity-without-density',
+  )
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /恒载工况甲/)
+  assert.match(issue?.message ?? '', /恒载样式/)
 })
 
 test('材料 E 非正被检出（没有 E 的材料无法参与刚度计算）', () => {
@@ -1497,11 +1633,231 @@ test('空文档是合法的（没有任何实体时 nextId 可以是 1）', () =
     materials: [],
     groups: [],
     supports: [],
+    patterns: [],
     loadCases: [],
     loadCombinations: [],
   }
 
   assert.deepEqual(validateProjectIssues(doc, baseRegistries()), [])
+})
+
+/* ──────────────────── 荷载样式 / 工况引用（v2 新增规则） ──────────────────── */
+
+test('工况 patterns 为空被检出（空工况算出来是零，却会占一个"已求解"位置）', () => {
+  const doc = baseDocument()
+  const issues = validateProjectIssues(
+    {
+      ...doc,
+      loadCases: [
+        { id: 1, name: '恒载', patterns: [] },
+        ...doc.loadCases.slice(1),
+      ],
+    },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'case-patterns-empty')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /删除该工况|补上/)
+})
+
+test('工况引用悬空的 patternId 被检出', () => {
+  const doc = baseDocument()
+  const issues = validateProjectIssues(
+    {
+      ...doc,
+      loadCases: [
+        { id: 1, name: '恒载', patterns: [{ patternId: 99 }] },
+        ...doc.loadCases.slice(1),
+      ],
+    },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'case-pattern-missing')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /99/)
+})
+
+test('工况的 patternId 不是正整数被检出', () => {
+  const doc = baseDocument()
+  const issues = validateProjectIssues(
+    {
+      ...doc,
+      loadCases: [
+        { id: 1, name: '恒载', patterns: [{ patternId: 1.5 }] },
+        ...doc.loadCases.slice(1),
+      ],
+    },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'case-pattern-missing')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /正整数/)
+})
+
+test('工况系数为 NaN / 0 都被检出（0 等于不引用，会在结果里静默消失）', () => {
+  const doc = baseDocument()
+  const nan = validateProjectIssues(
+    {
+      ...doc,
+      loadCases: [
+        { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: Number.NaN }] },
+        ...doc.loadCases.slice(1),
+      ],
+    },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'case-pattern-factor-invalid')
+  assert.equal(nan?.severity, 'error')
+  assert.match(nan?.message ?? '', /有限数值/)
+
+  const zero = validateProjectIssues(
+    {
+      ...doc,
+      loadCases: [
+        { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 0 }] },
+        ...doc.loadCases.slice(1),
+      ],
+    },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'case-pattern-factor-invalid')
+  assert.equal(zero?.severity, 'error')
+  assert.match(zero?.message ?? '', /0/)
+})
+
+test('同一工况重复引用同一样式被检出（重复会被静默相加）', () => {
+  const doc = baseDocument()
+  const issues = validateProjectIssues(
+    {
+      ...doc,
+      loadCases: [
+        {
+          id: 1,
+          name: '恒载',
+          patterns: [
+            { patternId: 1, factor: 1 },
+            { patternId: 1, factor: 2 },
+          ],
+        },
+        ...doc.loadCases.slice(1),
+      ],
+    },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'case-pattern-duplicate')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /相加/)
+})
+
+test('样式的 selfWeightMultiplier 为负被检出；0 与非负有限值通过', () => {
+  const doc = baseDocument()
+  const negative = validateProjectIssues(
+    {
+      ...doc,
+      patterns: [{ ...first(doc.patterns), selfWeightMultiplier: -1 }, ...doc.patterns.slice(1)],
+    },
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'pattern-self-weight-invalid')
+  assert.equal(negative?.severity, 'error')
+  assert.equal(negative?.subject, 1)
+  assert.match(negative?.message ?? '', /≥ 0/)
+
+  for (const value of [0, 1.2]) {
+    const issues = validateProjectIssues(
+      {
+        ...doc,
+        patterns: [{ ...first(doc.patterns), selfWeightMultiplier: value }, ...doc.patterns.slice(1)],
+      },
+      baseRegistries(),
+    )
+    assert.equal(issues.some((candidate) => candidate.code === 'pattern-self-weight-invalid'), false)
+  }
+})
+
+test('样式的 kind 未知只报 warning（不影响派生，但要点出来）', () => {
+  const doc = baseDocument()
+  const issues = validateProjectIssues(
+    {
+      ...doc,
+      patterns: [{ ...first(doc.patterns), kind: 'blast' }, ...doc.patterns.slice(1)],
+    },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'pattern-kind-unknown')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /blast/)
+})
+
+test('样式缺名字被检出', () => {
+  const doc = baseDocument()
+  const issues = validateProjectIssues(
+    {
+      ...doc,
+      patterns: [{ ...first(doc.patterns), name: '' }, ...doc.patterns.slice(1)],
+    },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'pattern-name-invalid')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+})
+
+test('样式的 loads 不是数组被报 document-malformed 而不是崩掉', () => {
+  const doc = baseDocument()
+  const issues = validateProjectIssues(
+    imported({
+      patterns: [
+        { ...first(doc.patterns), loads: 'not-an-array' },
+        ...doc.patterns.slice(1),
+      ],
+    }),
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'document-malformed')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /patterns\[1\]\.loads/)
+})
+
+test('v2 工况里残留 v1 的 kind/gravity/loads：warning 并点名迁移函数（不静默忽略）', () => {
+  const doc = baseDocument()
+  const legacyCase = {
+    id: 1,
+    name: '恒载',
+    kind: 'dead',
+    gravity: 1,
+    loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: -10000 }],
+    patterns: [{ patternId: 1, factor: 1 }],
+  } as unknown as DocumentLoadCase
+  const issues = validateProjectIssues(
+    { ...doc, loadCases: [legacyCase, ...doc.loadCases.slice(1)] },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'loadcase-legacy-field')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /migrateDocumentV1ToV2/)
+  assert.match(issue?.message ?? '', /不会/)
+})
+
+test('启用自重的样式名出现在 density 缺失的 message 里', () => {
+  const doc = baseDocument()
+  const material = { ...first(doc.materials) }
+  delete material.density
+  const issues = validateProjectIssues({ ...doc, materials: [material] }, baseRegistries())
+
+  const issue = issues.find((candidate) => candidate.code === 'gravity-without-density')
+  assert.match(issue?.message ?? '', /恒载样式/)
+  assert.match(issue?.message ?? '', /selfWeightMultiplier/)
 })
 
 test('多个问题一次性全部返回，而不是只报第一个', () => {

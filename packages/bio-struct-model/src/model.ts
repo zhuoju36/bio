@@ -28,6 +28,7 @@ import type {
   DocumentLoadCombination,
   DocumentMember,
   Group,
+  LoadPattern,
   MaterialDef,
   ProjectDocument,
   SectionDef,
@@ -63,6 +64,13 @@ export interface StructModel {
   /** 通用分组（ADR-0017 §三）；核心不认识"楼层"。 */
   readonly groups?: readonly Group[]
   readonly supports?: readonly Support[]
+  /**
+   * 荷载样式：可复用的荷载组（`样式 → 工况 → 组合` 的第一级）。
+   *
+   * 新建最小模型时经常**只给工况不给样式**——那是不自洽的文档，派生会显式报
+   * `case-pattern-missing` / `case-patterns-empty`，而不是猜"工况里的引用大概指什么"。
+   */
+  readonly patterns?: readonly LoadPattern[]
   readonly loadCases?: readonly DocumentLoadCase[]
   readonly loadCombinations?: readonly DocumentLoadCombination[]
   readonly analysisConfig?: AnalysisConfig

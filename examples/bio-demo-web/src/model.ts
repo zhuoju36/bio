@@ -1,6 +1,7 @@
 import type {
   AnalysisModel,
   DocumentLoadCase,
+  LoadPattern,
   MaterialDef,
   NodalLoad,
   SectionDef,
@@ -37,6 +38,11 @@ import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
  * `{ member, end }` 锚在构件端点上，和构件、截面一样是文档的一部分。
  * 派生（`StructModelStore.derive()`）按端点坐标把它们落到共享结点上，
  * 调用方拿到的就是完整 IR——手工拼的那一份必然会和文档漂移。
+ *
+ * ## 荷载分两级（`样式 → 工况 → 组合`）
+ *
+ * 演示把「这组荷载是什么」写进 `patterns`（荷载样式），工况只按系数引用：
+ * 同一批恒载若要在别的工况里折减，改引用系数即可，不必复制荷载。
  */
 
 /** 工作区描述（给左栏用）。 */
@@ -59,12 +65,14 @@ const MATERIAL_ID = 5
 /** 截面定义 id 从这里开始；每个工作区独立编号（最多 2 个截面 → 6/7）。 */
 const FIRST_SECTION_ID = 6
 
-/** 支座 / 工况 / 组合的固定 id：接在截面 id（≤7）之后。 */
+/** 支座 / 荷载样式 / 工况 / 组合的固定 id：接在截面 id（≤7）之后。 */
 const SUPPORT_LEFT_ID = 8
 const SUPPORT_RIGHT_ID = 9
-const CASE_DEAD_ID = 10
-const CASE_WIND_ID = 11
-const COMBINATION_ID = 12
+const PATTERN_DEAD_ID = 10
+const PATTERN_WIND_ID = 11
+const CASE_DEAD_ID = 12
+const CASE_WIND_ID = 13
+const COMBINATION_ID = 14
 
 /** 演示工作区的混凝土材料：只给物理属性（强度归规范验算插件）。 */
 const CONCRETE_C30: MaterialDef = {
@@ -137,21 +145,35 @@ function fixedSupport(id: number, member: number, end: 'i' | 'j'): Support {
 }
 
 /**
- * 一个只含单条结点荷载的工况。
+ * 一个只含单条结点荷载的**荷载样式**。
  *
  * `components` 是**全局**坐标下的分量（N / N·m）——派生按 `fx/fy/fz/mx/my/mz`
- * → 自由度 `0..5` 映射。同一工况里**一个物理结点只能声明一次**，
- * 所以演示也按"一结点一条"来写。
+ * → 自由度 `0..5` 映射，再乘工况引用时的系数。同一工况展开后
+ * **一个物理结点只能声明一次**，所以演示也按"一结点一条"来写。
  */
-function nodalCase(
+function nodalPattern(
   id: number,
   name: string,
-  kind: DocumentLoadCase['kind'],
+  kind: LoadPattern['kind'],
   member: number,
   end: 'i' | 'j',
   components: NodalLoad['components'],
+): LoadPattern {
+  return {
+    id,
+    name,
+    kind,
+    loads: [{ kind: 'nodal', member, end, components }],
+  }
+}
+
+/** 工况 = 对样式的加权引用；`factor` 缺省 1（演示里显式写出来更清楚）。 */
+function patternCase(
+  id: number,
+  name: string,
+  patterns: DocumentLoadCase['patterns'],
 ): DocumentLoadCase {
-  return { id, name, kind, loads: [{ kind: 'nodal', member, end, components }] }
+  return { id, name, patterns }
 }
 
 /** 门式刚架：跨中受竖向恒载，柱顶受水平风载。 */
@@ -213,11 +235,15 @@ const PORTAL_FRAME: DemoWorkspaceDefinition = {
         fixedSupport(SUPPORT_LEFT_ID, 1, 'i'),
         fixedSupport(SUPPORT_RIGHT_ID, 4, 'i'),
       ],
-      loadCases: [
+      patterns: [
         // 跨中结点 = B1 的 j 端；60 kN 竖向向下。
-        nodalCase(CASE_DEAD_ID, '恒载', 'dead', 2, 'j', { fz: -60_000 }),
+        nodalPattern(PATTERN_DEAD_ID, '恒载样式', 'dead', 2, 'j', { fz: -60_000 }),
         // 左柱顶 = C1 的 j 端；30 kN 水平向 +X。
-        nodalCase(CASE_WIND_ID, '风载', 'wind', 1, 'j', { fx: 30_000 }),
+        nodalPattern(PATTERN_WIND_ID, '风载样式', 'wind', 1, 'j', { fx: 30_000 }),
+      ],
+      loadCases: [
+        patternCase(CASE_DEAD_ID, '恒载', [{ patternId: PATTERN_DEAD_ID, factor: 1 }]),
+        patternCase(CASE_WIND_ID, '风载', [{ patternId: PATTERN_WIND_ID, factor: 1 }]),
       ],
       loadCombinations: [
         {
@@ -260,7 +286,10 @@ const CANTILEVER: DemoWorkspaceDefinition = {
         sections,
       ),
       supports: [fixedSupport(SUPPORT_LEFT_ID, 1, 'i')],
-      loadCases: [nodalCase(CASE_DEAD_ID, '端部荷载', 'live', 1, 'j', { fz: -20_000 })],
+      patterns: [
+        nodalPattern(PATTERN_DEAD_ID, '端部荷载样式', 'live', 1, 'j', { fz: -20_000 }),
+      ],
+      loadCases: [patternCase(CASE_DEAD_ID, '端部荷载', [{ patternId: PATTERN_DEAD_ID, factor: 1 }])],
       loadCombinations: [],
     }
   },

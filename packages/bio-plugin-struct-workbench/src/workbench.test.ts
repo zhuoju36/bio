@@ -50,7 +50,7 @@ const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 
 function loadedDocument(): ProjectDocument {
   return beamDocument({
     nextId: 9,
-    loadCases: [
+    patterns: [
       {
         id: 5,
         name: '恒载',
@@ -63,6 +63,10 @@ function loadedDocument(): ProjectDocument {
         kind: 'wind',
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fx: 20_000 } }],
       },
+    ],
+    loadCases: [
+      { id: 5, name: '恒载', patterns: [{ patternId: 5, factor: 1 }] },
+      { id: 6, name: '风载', patterns: [{ patternId: 6, factor: 1 }] },
     ],
     loadCombinations: [
       {
@@ -112,6 +116,7 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     materials: [MATERIAL],
     groups: [],
     supports: [],
+    patterns: [],
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
