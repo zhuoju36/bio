@@ -617,7 +617,7 @@ const server = createServer(async (request, response) => {
 
     if (url.pathname === '/api/state') {
       const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
-      const { analysis, derived, info, document } = buildWorkspace(workspaceId)
+      const { analysis, derived, info, document, migratedFrom } = buildWorkspace(workspaceId)
       const members = analysis.elements.map((element) => {
         const memberId =
           [...derived.memberToElement.entries()].find(([, e]) => e === element.id)?.[0] ?? element.id
@@ -645,6 +645,7 @@ const server = createServer(async (request, response) => {
           formatVersion: document.formatVersion,
           name: document.name,
           guid: document.guid,
+          ...(migratedFrom === undefined ? {} : { migratedFrom }),
         },
         dofs: analysis.dofs,
         nodes: analysis.nodes,
@@ -666,7 +667,7 @@ const server = createServer(async (request, response) => {
         return
       }
       const body = await readBody(request)
-      let payload: { workspace?: string; sections?: Record<string, string> }
+      let payload: { workspace?: string; sections?: Record<string, string>; document?: unknown }
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
       } catch {
@@ -677,9 +678,11 @@ const server = createServer(async (request, response) => {
         // 求解链路的唯一入口：**文档** → 工作台（检查 → 派生 → 选求解器 → 求解 → 缓存）。
         // 这里不再手工拼 IR 交给某个插件，也不缓存"上次算过"——结果是否过期由工作台
         // 按 inputHash 判定（ADR-0017 §一）。
+        // 请求体里的 `document` 走同一道版本门（v1 自动升级，响应带 migratedFrom）。
         const solved = await solveRequest(host.ctx.structAnalysis, {
           ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
           ...(payload.sections === undefined ? {} : { sections: payload.sections }),
+          ...(payload.document === undefined ? {} : { document: payload.document }),
         })
         json(response, 200, solved)
       } catch (error) {
