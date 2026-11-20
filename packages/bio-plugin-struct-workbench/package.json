@@ -1,0 +1,33 @@
+{
+  "name": "@zhuoju36/bio-plugin-struct-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "description": "结构工作台编排：文档打开 / 模型检查 / 派生 / 选求解器 / 求解 / 结果缓存（不含 UI）",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@zhuoju36/bio-sdk": "workspace:*",
+    "@zhuoju36/bio-struct-analysis": "workspace:*",
+    "@zhuoju36/bio-struct-model": "workspace:*"
+  },
+  "devDependencies": {
+    "@zhuoju36/bio-struct-solver-femrs": "workspace:*"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}
