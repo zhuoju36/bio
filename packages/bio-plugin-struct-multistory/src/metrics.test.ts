@@ -58,6 +58,7 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     materials: [],
     groups: [],
     supports: [],
+    patterns: [],
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
