@@ -23,3 +23,4 @@
 | [0014](0014-loader-as-runtime-engine.md) | cordis loader 作为运行时引擎，而非条目模型 | 已接受 | 2026-11-19 |
 | [0015](0015-client-side-plugins.md) | 客户端插件——界面也归插件 | 已接受 | 2026-11-19 |
 | [0016](0016-llm-as-caller.md) | LLM 是一等调用方，不是一等层 | 已接受 | 2026-11-20 |
+| [0017](0017-struct-core-and-specializations.md) | 通用结构核心与特化插件——三层数据与编排 | 已接受 | 2026-11-20 |

@@ -1,0 +1,260 @@
+# 结构设计数据清单
+
+> 状态：**v0.1**（2026-11-20）
+> 依据：[ADR-0017](adr/0017-struct-core-and-specializations.md)（三层数据与特化插件）、
+> [ADR-0007](adr/0007-engineering-model-vs-analysis-model.md)（工程模型 vs 分析模型）
+> 用途：数据层实体的清单来源。**ADR 只放判据与决策，字段级细节放这里。**
+
+---
+
+## 0. 怎么用这份文档
+
+- 每一行都是**一类数据**，标注它属于哪一层、谁产生、能不能手改、现在实现了没有；
+- 做 `ProjectDocument` 或任何插件的契约时，从这里取字段，不要凭印象；
+- 打 ❌ 的条目按需实现，不必一次做全——但**归属层**不能挪（那是 ADR-0017 定的）。
+
+状态图例：✅ 已实现 · 🔶 部分实现 · ❌ 未实现 · ➖ 不属于当前阶段
+
+---
+
+## 1. 总表
+
+| # | 类别 | 归属层 | 产生者 | 可否手改 | 现状 |
+|---|---|---|---|---|---|
+| ① | 几何与拓扑 | 文档 | 人 / 图纸提取 | ✅ | 🔶 |
+| ② | 材料与截面 | 文档 | 人（选库） | ✅ | 🔶 |
+| ③ | 边界与连接 | 文档 | 人 | ✅ | 🔶 |
+| ④ | 荷载与组合 | 文档 | 人 + 规范/特化 | ✅ | 🔶 |
+| ⑤ | 分析设置 | 文档（配置） | 人 + 特化 | ✅ | ❌ |
+| ⑥ | 分析结果 | **结果层** | 求解器 | ❌ | 🔶 |
+| ⑦ | 验算与配筋 | **结果层** | 验算 / 配筋插件 | ⚠️ 见 §5 | ❌ |
+| ⑧ | 交付（计算书/图纸/材料表） | **交付层** | 由前几层生成 | ❌ | ➖ |
+| ⑨ | 元数据（约定/假设/溯源/审计） | 全层 | 系统 | ❌ | 🔶 |
+
+---
+
+## 2. 逐类字段
+
+### ① 几何与拓扑
+
+| 数据 | 字段 | 说明 | 现状 |
+|---|---|---|---|
+| 构件 | `id, kind, points[], sectionId?, materialId?` | `kind`：梁/柱/支撑/墙/板/基础/桁架杆 | ✅ 有 `points`，🔶 截面材料是字面量 |
+| 构件种类 | `beam, column, brace, wall, slab, foundation, truss` | 现有 5 种，缺 `brace` | 🔶 |
+| 端部释放 | `releases: { i: Rotation[], j: Rotation[] }` | 铰接梁、支撑两端铰 | ❌（femrs 已支持 `hinge1/hinge2`） |
+| 偏心 | `eccentricity: { dx, dy, dz }` | 梁柱偏心、节点偏心 | ❌ |
+| 截面朝向 | `orientation` / `bDir` + `hDir` | 局部轴的摆放 | ✅ 派生时按默认规则算 |
+| 洞口 | `hostMember, position, size` | 板/墙开洞 | ❌ |
+| 连接关系 | 谁和谁相连 | 现在隐含在"端点坐标相同"里 | 🔶 由派生合并 |
+| 分组归属 | （不存）由 `GroupKindSpec.resolve()` 算 | 楼层/跨/节间/阵列 | ❌ |
+
+### ② 材料与截面
+
+| 数据 | 字段 | 说明 | 现状 |
+|---|---|---|---|
+| 材料身份 | `id, name('C30'), kind(concrete/steel/composite)` | 引用目标 | 🔶 只有字符串 `material` |
+| 强度 | `fck, fcd, ftk, ftd, fy, fyd` | 验算必需 | ❌ |
+| 弹性 | `E, ν` | `E` 现由构件 `props.E` 或材料表给 | 🔶 |
+| 物理 | `density, alphaT`（线膨胀系数） | 自重、温度作用 | 🔶 密度未落字段 |
+| 截面身份 | `id, name, shape, params` | `shape: rect/circle/H/box/T/composite` | 🔶 只有 `b, h` |
+| 截面特性 | `A, Iu, Iv, J` | 刚度矩阵用 | ✅ `rectanglePrincipalMoments` |
+| 截面模量 | `Wu, Wv` | 抗弯验算用 | ❌ |
+| 剪切面积 | `Asu, Asv` | 抗剪验算用 | ❌ |
+| 塑性发展系数 | `gammaU, gammaV` | 钢结构验算用 | ❌ |
+
+### ③ 边界与连接
+
+| 数据 | 字段 | 说明 | 现状 |
+|---|---|---|---|
+| 支座 | `target(构件端点), preset(fixed/pinned/roller/spring/one-way)` | 见 ADR-0017 §七 | 🔶 IR 有 `Restraint`，工程层无实体 |
+| 固定自由度掩码 | `fixed: number` | 6 位（`0b111111` = 固接） | ✅ |
+| 弹簧刚度 | `springs: number[6]` | 弹性支座 | 🔶 IR 有字段，适配层未用 |
+| 沉降 | `settlement: number[6]` | 支座沉降工况 | ❌ |
+| 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | ❌ |
+| 基础 | `type, size, depth, bearingCapacity, pileType` | 地基基础（后续插件） | ➖ |
+
+### ④ 荷载与组合
+
+| 数据 | 字段 | 说明 | 现状 |
+|---|---|---|---|
+| 工况 | `id, name, kind, gravity?, loads[]` | `kind`：恒/活/风/雪/地震/温度/预应力/移动 | 🔶 IR 有 `name/gravity/forces/elementLoads` |
+| 点荷载 | `node, dof, value` | 结点集中力/力矩 | ✅ |
+| 线荷载 | `member, direction('local-y'/'local-z'/'global-Z'), q` | 梁上均布 | ❌ **显式拒绝**（`#applyLoads` 抛出） |
+| 面荷载 | `face, direction, q` | 楼面/墙面 | ❌ |
+| 自重 | `gravity` 系数 | 按容重自动施加 | ✅ |
+| 取值依据 | 风：`w0, roughness, muS`；地震：`intensity, siteCategory, group, damping, periodReduction` | **不是荷载条目**，是生成荷载的输入 | ❌（应归特化/规范插件） |
+| 组合 | `id, name, type(基本/标准/准永久/偶然), factors(caseId→系数)` | 见 §4.2 | 🔶 IR 有，按 name 索引 |
+| 包络 | `type: 'envelope'` | 结果后处理 | ❌ |
+
+### ⑤ 分析设置
+
+| 数据 | 字段 | 说明 | 现状 |
+|---|---|---|---|
+| 分析类型 | `linear / p-delta / modal / response-spectrum / time-history / buckling / pushover` | 现只有线性静力 | 🔶 |
+| 离散化 | `segmentsPerMember, shellTargetSize` | **影响内力结果，必须进哈希** | ❌ |
+| 假定 | `rigidDiaphragm, planeSection, slabInplaneStiffness` | 每条可勾选、进计算书 | ❌ |
+| 质量源 | `massSource: 'dead' | 'dead+live'` | 模态/地震用 | ❌ |
+| 阻尼 | `dampingRatio, rayleigh` | 动力分析用 | ❌ |
+| 收敛 | `maxIterations, tolerance` | 非线性用 | ❌ |
+
+### ⑥ 分析结果
+
+| 数据 | 字段 | 说明 | 现状 |
+|---|---|---|---|
+| 节点位移 | `displacements: Float64Array`（按 dof） | | ✅ |
+| 支座反力 | `reactions: Float64Array` | 符号约定 `R = f_int − f_ext` | ✅ |
+| 质量 | `mass: Float64Array` | | ✅ |
+| **单元端力** | 梁端 `Mi, Mj, Vi, Vj, N`；杆 `N`；板 `Mx, My, Mxy, Qx, Qy, Nx, Ny` | 结构分析的核心产出 | ❌ **femrs 未导出，bio 也无** |
+| 应力 | `σx, τxy, 主应力, von Mises` | 壳/实体用 | ❌ |
+| 模态 | `T, f, modes[], 有效质量参与系数` | | ❌（内核有，未接） |
+| 屈曲 | `factor, 屈曲模态` | | ❌（内核有，未接） |
+| 特化指标 | 层位移角、层刚度比、层质量、跨中挠度、塔顶位移 | 由特化插件算 | ❌ |
+
+### ⑦ 验算与配筋
+
+| 数据 | 字段 | 说明 | 现状 |
+|---|---|---|---|
+| 验算项 | `target, item(抗弯/抗剪/稳定/裂缝/位移角/轴压比/剪重比), provision(条文号), caseOrCombo, utilization, verdict` | 结论必须是"通过/不通过/跳过"三态，不是布尔 | ❌ |
+| 依据 | 规范版本、公式、中间量 | 计算书要用 | ❌ |
+| 配筋（混凝土） | `longitudinal{count, diameter, area, layout}, stirrup{diameter, spacing, legs, zone}` | | ❌ |
+| 连接（钢） | 螺栓/焊缝/节点板/加劲肋 | | ❌ |
+| 人工覆盖 | 见 §5 | | ❌ |
+
+### ⑧ 交付
+
+| 数据 | 内容 | 现状 |
+|---|---|---|
+| 计算书 | 章节 + 公式 + 数值 + 图表 + 结论 + 溯源 | ➖ |
+| 图纸 | 平面/剖面/详图/节点图/加工图 | ➖ |
+| 材料表 | 构件清单、型号、数量、重量 | ➖ |
+| 修改记录 | 谁改了什么、为什么 | ➖ |
+
+**这类数据全部由前几层生成，不单独维护。** 允许手写计算书，它立刻会和模型脱节。
+
+### ⑨ 元数据
+
+| 数据 | 字段 | 现状 |
+|---|---|---|
+| 约定 | `conventions: 'bio/v1'`（坐标系、局部轴、弯矩与荷载正负号） | ❌ **必须固定，不可配置**（ADR-0017 §八） |
+| 假设 | `assumptions: string[]`，每条可勾选 | ❌ |
+| 溯源 | `solverId, solverVersion, kernelVersion, inputHash, derivationFingerprint, elementTypes, standards, timestamp, codeHash, residual` | ✅ `Provenance` |
+| 审计 | 操作者、时间、命令标签 | 🔶 有 `CommandStack` 的 label |
+
+---
+
+## 3. 三条分界线
+
+```
+输入（人定的）        几何、截面、材料、支座、荷载取值、组合系数
+派生（算出来的）      内力、位移、应力、配筋、验算结论
+```
+
+**判据：能否由其它数据重算出来。** 可重算的都不该让人手改（除 §5 的覆盖规则）。
+
+```
+文档（可 diff、可评审、进版本库，生命周期：项目全程）
+结果（不可 diff、改模型即失效，生命周期：一次求解）
+```
+
+```
+通用（任何结构都有）  构件、节点、截面、材料、支座、工况、组合
+特化（只有某些有）    楼层、跨、节间、阵列；移动荷载、施工阶段
+```
+
+---
+
+## 4. 三个容易漏、漏了后患很大的点
+
+### 4.1 符号约定必须固定
+
+SAP2000 / MIDAS / PKPM 的梁端弯矩正负号与局部轴取向各不相同。
+若做成配置项，同一模型在不同设置下会给出"看起来都正常、结论相反"的结果。
+
+**固定一套 + 文档存约定版本号**，改就走版本升级 + 数据迁移。
+
+### 4.2 取值依据与施加位置必须分开
+
+基本风压、设防烈度、场地类别决定风与地震的大小，但它们**不是荷载条目**。
+混进 `LoadCase.loads` 后，"改基本风压"会变成"改一堆荷载数值"，取值过程不可追溯。
+
+正确做法：`LoadCase` 只存**施加结果**；取值依据归特化/规范插件，
+生成时写入 provenance（"风荷载由 W0=0.55, B 类地貌, μs=1.3 生成"）。
+
+### 4.3 离散化设置影响结果，必须进文档与哈希
+
+同一根梁划 1 段和 4 段，跨中弯矩可能差几个百分点；壳网格密度影响应力集中。
+若"每构件几段"是隐式默认值，半年后重算得不到同样的结果。
+
+**离散化进文档，且进 `inputHash`。**
+
+---
+
+## 5. 派生值的人工覆盖
+
+配筋、截面选型这类数据工艺上必须允许手改（自动配筋是起点，不是终点）。
+统一形状：
+
+```ts
+interface DerivedValue<T> {
+  readonly auto: T
+  readonly manual?: T
+  readonly overriddenBy?: string
+}
+```
+
+| 规则 | 行为 |
+|---|---|
+| 展示 | 有 `manual` 时展示 manual |
+| 保留 | `auto` 永不丢弃 |
+| 提示 | 界面显示"已人工修改（原自动值：…）" |
+| 重算 | **不清除** manual，只更新 auto，并标记"自动值已变，人工值可能已过期" |
+| 出书 | 计算书里两者都出，注明来源 |
+
+价值：一年后有人问"这根梁为什么配 4Φ25"，能回答得出来。
+
+---
+
+## 6. 数据流
+
+```
+图纸 / 交互 ──▶ ① 几何  ② 材料截面  ③ 边界  ④ 荷载  ⑤ 设置      ← 文档层（可撤销）
+                   │
+                   │ 派生（+ 特化：分组解析、导荷）
+                   ▼
+              分析模型 IR ──▶ 求解器 ──▶ ⑥ 结果（+ 特化：层指标）
+                                              │
+                                              ▼
+                                     ⑦ 验算 / 配筋（含人工覆盖）
+                                              │
+                                              ▼
+                                     ⑧ 计算书 / 图纸 / 材料表
+```
+
+---
+
+## 7. 与现有代码的映射
+
+| 数据 | 现在在哪里 | 缺什么 |
+|---|---|---|
+| 构件 | `StructMember`（`bio-struct-model/src/model.ts`） | 截面/材料引用化、端部释放、偏心 |
+| 截面特性 | `section.ts`（`rectanglePrincipalMoments`） | 模量、剪切面积、塑性系数、多形状 |
+| 材料 | 构件 `props.E` 或 `DerivationRules.materialProps` | 独立 `MaterialDef`（强度、ν、密度、α） |
+| 支座 | IR `Restraint` | 工程层实体 + 预设 + 弹簧 + 沉降 |
+| 荷载 | IR `LoadCase`（点荷载 + 自重） | 线荷载、面荷载、取值依据 |
+| 组合 | IR `LoadCombination` | 组合类型、包络、按 id 索引 |
+| 分析设置 | 无 | 全部 |
+| 结果 | `CaseResult`（位移/反力/质量） | **端力、应力、模态、屈曲** |
+| 验算/配筋 | 无 | 全部 |
+| 溯源 | `Provenance` + `hashAnalysisModel` | 约定版本、假设记录 |
+
+---
+
+## 8. 未决
+
+| # | 问题 | 影响 |
+|---|---|---|
+| Q1 | 端力由 femrs 导出，还是 bio 侧按端部刚度重算？ | 内核改动 vs 两份几何实现（漂移风险） |
+| Q2 | 移动荷载 / 影响线是否进 IR，还是留在桥梁特化？ | IR 扩展需 RFC |
+| Q3 | 施工阶段是"多个模型"还是"一个模型多阶段"？ | 影响文档层与结果层形状 |
+| Q4 | 半刚性节点何时引入？ | 与端部释放的关系需先理清 |
+| Q5 | 组合按 id 还是 name 索引（IR 层）？ | ADR-0017 已定：暂不改，但存历史结果前必须定 |
