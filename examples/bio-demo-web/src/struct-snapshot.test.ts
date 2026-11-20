@@ -1,0 +1,513 @@
+/**
+ * 宿主侧快照与事件桥的测试。
+ *
+ * 覆盖的是**传输边界**，不是编排逻辑：
+ *
+ *  - 快照形状能被客户端消费（document / run / stale / checkSpecs / checks）；
+ *  - `Float64Array` 在边界上变成普通数组，JSON 往返后仍是数组、值不变；
+ *  - 过期时结果一个数字都不流出，且不再跑验算；
+ *  - 读失败折成可操作字符串，而不是抛给 HTTP 变成 500；
+ *  - 事件载荷只带元数据，Hub 的扇出与隔离可靠。
+ *
+ * 真机用例（门式刚架）在找不到 femrs 产物时跳过，并如实打印原因。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import type {
+  StructDocumentChangedPayload,
+  StructResultChangedPayload,
+} from '@zhuoju36/bio-plugin-struct-workbench'
+
+import type { StructEventSource } from './struct-events.ts'
+import {
+  STRUCT_EVENT_NAMES,
+  StructEventHub,
+  bridgeStructEvents,
+  serializeDocumentChanged,
+  serializeResultChanged,
+} from './struct-events.ts'
+import type { SerializedAnalysisRun, StructSnapshot } from './struct-snapshot.ts'
+import { buildStructSnapshot, serializeAnalysisRun } from './struct-snapshot.ts'
+import {
+  FEMRS_PATH,
+  FEMRS_SKIP,
+  createTestWorkbench,
+  fakeAnalysisService,
+  portalFrameDocument,
+  sampleCheckResult,
+  sampleCheckSpec,
+  sampleRun,
+} from './struct-wiring-test-helpers.ts'
+
+/* ────────────────────────────── 断言工具 ────────────────────────────── */
+
+/** 递归确认一个值里没有函数、TypedArray、ArrayBuffer——它们都过不了 JSON 边界。 */
+function assertJsonSafe(value: unknown, path = '$'): void {
+  if (value === null || value === undefined) return
+  if (typeof value === 'function') {
+    assert.fail(`${path} 是函数：函数过不了 JSON，客户端会拿到残缺对象`)
+  }
+  if (ArrayBuffer.isView(value)) {
+    assert.fail(`${path} 是 TypedArray/DataView：JSON.stringify 会把它变成 {"0":…}`)
+  }
+  if (value instanceof ArrayBuffer) {
+    assert.fail(`${path} 是 ArrayBuffer`)
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertJsonSafe(item, `${path}[${index}]`))
+    return
+  }
+  if (typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      assertJsonSafe(item, `${path}.${key}`)
+    }
+  }
+}
+
+/** 跑一遍 JSON 往返（服务端 `json()` 实际做的就是这个）。 */
+function throughJson(snapshot: StructSnapshot): StructSnapshot {
+  // 断言依据：`StructSnapshot` 的全部字段都是 JSON 值（本文件的出现就是为了保证这一点），
+  // 所以 `JSON.parse(JSON.stringify(...))` 的形状与类型一致。
+  return JSON.parse(JSON.stringify(snapshot)) as StructSnapshot
+}
+
+/** 取一个工况的位移数组；缺失时让用例显式失败，而不是悄悄读 undefined。 */
+function displacementsOf(run: SerializedAnalysisRun | undefined, caseName: string): readonly number[] {
+  const values = run?.result.cases[caseName]?.displacements
+  assert.ok(values !== undefined, `结果里没有工况 ${JSON.stringify(caseName)} 的位移`)
+  return values
+}
+
+/**
+ * 把 `-0` 归一为 `0` 以比对 JSON 往返结果。
+ *
+ * JSON 没有负零：`JSON.stringify(-0) === "0"`。这是**序列化格式**的既定行为，
+ * 不是数值被改动；比对前显式归一，避免用例把 `Object.is(-0, 0) === false`
+ * 误报成"数值变了"。
+ */
+function withoutNegativeZero(values: readonly number[]): readonly number[] {
+  return values.map((value) => (Object.is(value, -0) ? 0 : value))
+}
+
+/* ───────────────────────────── 快照形状 ───────────────────────────── */
+
+test('快照：文档/结果/规格/判据都在，形状与客户端期望一致', () => {
+  const spec = sampleCheckSpec()
+  const check = sampleCheckResult()
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      result: () => sampleRun(),
+      stale: false,
+      checkSpecs: () => [spec],
+      runChecks: () => [check],
+    }),
+  )
+
+  assert.equal(snapshot.document?.name, '门式刚架')
+  assert.equal(snapshot.documentError, null)
+  assert.equal(snapshot.stale, false)
+  assert.equal(snapshot.run?.dofs, 6)
+  assert.equal(snapshot.run?.solverId, 'stub-solver')
+  assert.equal(snapshot.run?.inputHash, '0123abcd')
+  assert.deepEqual(displacementsOf(snapshot.run, '恒载'), [0.000075, 0, 0, 0, 0, 0.00076])
+  assert.deepEqual(snapshot.run?.result.cases['恒载']?.reactions, [0, 0, 90000, 0, 0, 12000])
+  assert.equal(snapshot.resultError, null)
+
+  // 验算规格只留元数据：`evaluate` 是函数，不能出现在快照里。
+  assert.deepEqual(snapshot.checkSpecs, [
+    {
+      id: 'gb50011-2010.5.5.1',
+      label: '多高层层间位移角限值',
+      code: 'GB 50011-2010',
+      codeVersion: '2016 修订版',
+      requiresMetrics: ['story-drift'],
+    },
+  ])
+  assert.equal(snapshot.checks?.length, 1)
+  assert.equal(snapshot.checks?.[0]?.verdict, 'pass')
+  assert.equal(snapshot.checksError, null)
+})
+
+test('序列化：Float64Array → 普通数组，JSON 往返逐值不变，且不含任何二进制视图', () => {
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      result: () => sampleRun(),
+      stale: false,
+      checkSpecs: () => [sampleCheckSpec()],
+      runChecks: () => [sampleCheckResult()],
+    }),
+  )
+
+  // 原始快照里已经没有任何 TypedArray；这是真正的边界（不是 JSON 之后再补救）。
+  assertJsonSafe(snapshot)
+  // 结果数组必须是 Array：`JSON.parse(JSON.stringify(new Float64Array([1])))` 是对象。
+  assert.ok(Array.isArray(displacementsOf(snapshot.run, '恒载')))
+
+  const restored = throughJson(snapshot)
+  assert.deepEqual(displacementsOf(restored.run, '恒载'), [0.000075, 0, 0, 0, 0, 0.00076])
+  assert.deepEqual(restored.run?.result.cases['恒载']?.reactions, [0, 0, 90000, 0, 0, 12000])
+  assert.deepEqual(restored.checkSpecs, snapshot.checkSpecs)
+  assert.deepEqual(restored.checks, snapshot.checks)
+
+  // 直接检查字符串：TypedArray 被序列化时会带 `"0":` 这种对象键。
+  const text = JSON.stringify(snapshot)
+  assert.doesNotMatch(text, /"0":/)
+  assert.match(text, /"displacements":\[0\.000075,0,0,0,0,0\.00076\]/)
+})
+
+test('序列化：不丢工况/不把缺数组补成空数组（缺与空是两件事）', () => {
+  const run = sampleRun({
+    result: {
+      cases: {
+        恒载: {
+          displacements: new Float64Array([0.001, 0, 0, 0, 0, 0]),
+          // 反力缺省：不能补 `[]`，否则界面会显示"反力为空"而不是"求解器没给"。
+        },
+        风载: {
+          displacements: new Float64Array([0, 0, 0, 0, 0, 0]),
+          reactions: new Float64Array([0, 0, 0, 0, 0, 0]),
+        },
+      },
+      provenance: sampleRun().result.provenance,
+    },
+  })
+
+  const serialized = serializeAnalysisRun(run)
+  assert.deepEqual(Object.keys(serialized.result.cases), ['恒载', '风载'])
+  assert.equal(serialized.result.cases['恒载']?.reactions, undefined)
+  assert.deepEqual(serialized.result.cases['风载']?.reactions, [0, 0, 0, 0, 0, 0])
+  assert.equal('reactions' in (serialized.result.cases['恒载'] ?? {}), false)
+})
+
+/* ───────────────────────────── 过期语义 ───────────────────────────── */
+
+test('过期：stale 时 run 为 undefined，且不再执行验算（不拿旧结果算判据）', () => {
+  let runChecksCalls = 0
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      // 工作台契约：过期时 `result()` 本身已返回 undefined。
+      result: () => undefined,
+      stale: true,
+      checkSpecs: () => [sampleCheckSpec()],
+      runChecks: () => {
+        runChecksCalls += 1
+        return [sampleCheckResult()]
+      },
+    }),
+  )
+
+  assert.equal(snapshot.stale, true)
+  assert.equal(snapshot.run, undefined)
+  assert.equal(snapshot.checks, undefined)
+  assert.equal(snapshot.checksError, null)
+  assert.equal(runChecksCalls, 0, '结果过期时不应调用 runChecks()：判据会与眼前模型对不上')
+  // 文档仍在：过期只影响结果，不能让模型树空白。
+  assert.equal(snapshot.document?.name, '门式刚架')
+})
+
+test('过期：实现同时给出 stale 与 run 时，快照仍清掉结果并给出原因', () => {
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      result: () => sampleRun(),
+      stale: true,
+      checkSpecs: () => [sampleCheckSpec()],
+      runChecks: () => [sampleCheckResult()],
+    }),
+  )
+
+  assert.equal(snapshot.stale, true)
+  assert.equal(snapshot.run, undefined, '过期结果一个数字都不能流到界面')
+  assert.match(snapshot.resultError ?? '', /过期/)
+  assert.equal(snapshot.checks, undefined)
+})
+
+/* ───────────────────────────── 失败折成文本 ───────────────────────────── */
+
+test('失败：读文档抛错 → document 为 null 且原因可操作，其他字段照常', () => {
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => {
+        throw new Error('还没有打开项目文档：请先调用 open()。')
+      },
+      result: () => sampleRun(),
+      stale: false,
+      checkSpecs: () => [sampleCheckSpec()],
+      runChecks: () => [sampleCheckResult()],
+    }),
+  )
+
+  assert.equal(snapshot.document, null)
+  assert.match(snapshot.documentError ?? '', /请先调用 open\(\)/)
+  assert.equal(snapshot.run?.dofs, 6, '读文档失败不应连带丢掉结果')
+  assert.equal(snapshot.checkSpecs?.length, 1)
+  assert.equal(snapshot.checks?.length, 1)
+  assertJsonSafe(snapshot)
+})
+
+test('失败：验算拒绝执行时进 checksError，而不是让快照整体失败', () => {
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      result: () => sampleRun(),
+      stale: false,
+      checkSpecs: () => [sampleCheckSpec()],
+      runChecks: () => {
+        throw new Error('还没有成功求解过，无法验算：请先调用 run()。')
+      },
+    }),
+  )
+
+  assert.equal(snapshot.run?.dofs, 6)
+  assert.equal(snapshot.checks, undefined)
+  assert.match(snapshot.checksError ?? '', /请先调用 run\(\)/)
+  assert.equal(snapshot.stale, false)
+})
+
+test('失败：读规格表抛错时按"未配置"处理，不编造通过', () => {
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      result: () => sampleRun(),
+      stale: false,
+      checkSpecs: () => {
+        throw new Error('注册表不可读')
+      },
+      runChecks: () => [],
+    }),
+  )
+
+  assert.equal(snapshot.checkSpecs, undefined)
+  assert.deepEqual(snapshot.checks, [], '规格读不到不影响"这次验算跑了但一条没产出"的事实')
+})
+
+/* ───────────────────────────── 事件载荷 ───────────────────────────── */
+
+test('事件载荷：document-changed 只有 invalidated 的副本，不带完整文档', () => {
+  const invalidated = ['member:12', 'result']
+  const payload: StructDocumentChangedPayload = { invalidated }
+  const serialized = {
+    event: STRUCT_EVENT_NAMES.documentChanged,
+    data: serializeDocumentChanged(payload),
+  }
+
+  assert.deepEqual(serialized, {
+    event: 'struct/document-changed',
+    data: { invalidated: ['member:12', 'result'] },
+  })
+  // 副本：调用方之后改数组不应改变已投递的事件。
+  invalidated.push('element:3')
+  assert.deepEqual(serialized.data.invalidated, ['member:12', 'result'])
+  assertJsonSafe(serialized)
+
+  // 畸形载荷：缺 invalidated 时给空数组，而不是让下游拿到 undefined。
+  // 断言依据：事件来自外部上下文，运行时形状不受类型系统约束；这里就是测这条边界。
+  const malformed = { invalidated: undefined } as unknown as StructDocumentChangedPayload
+  assert.deepEqual(serializeDocumentChanged(malformed), { invalidated: [] })
+})
+
+test('事件载荷：result-changed 只带元数据，不含 Float64Array 与 result 主体', () => {
+  const payload: StructResultChangedPayload = { run: sampleRun() }
+  const serialized = {
+    event: STRUCT_EVENT_NAMES.resultChanged,
+    data: serializeResultChanged(payload),
+  }
+
+  assert.equal(serialized.event, 'struct/result-changed')
+  assert.deepEqual(serialized.data, {
+    inputHash: '0123abcd',
+    solverId: 'stub-solver',
+    dofs: 6,
+    elapsedMs: 1.5,
+  })
+  assert.equal('result' in serialized.data, false, '事件通道不重复传几百 KB 的位移')
+  assertJsonSafe(serialized)
+})
+
+test('事件 Hub：扇出、单个订阅者抛错不影响其他、解除订阅生效', () => {
+  const hub = new StructEventHub()
+  const received: string[] = []
+  const disposeBroken = hub.subscribe(() => {
+    throw new Error('这个订阅者坏了')
+  })
+  const disposeGood = hub.subscribe((event) => {
+    received.push(event.event)
+  })
+
+  assert.equal(hub.size, 2)
+  // `console.error` 是预期输出（隔离策略），这里不拦截；只看其余订阅者收到没有。
+  assert.equal(
+    hub.publish({
+      event: STRUCT_EVENT_NAMES.documentChanged,
+      data: { invalidated: [] },
+    }),
+    1,
+  )
+  assert.deepEqual(received, ['struct/document-changed'])
+
+  disposeBroken()
+  disposeGood()
+  assert.equal(hub.size, 0)
+  assert.equal(
+    hub.publish({ event: STRUCT_EVENT_NAMES.resultChanged, data: {
+      inputHash: 'x',
+      solverId: 's',
+      dofs: 6,
+      elapsedMs: 1,
+    } }),
+    0,
+  )
+})
+
+/**
+ * 一个最小的 Cordis 风格事件源：只实现 `on`，供事件桥用例驱动。
+ *
+ * 用类而不是对象字面量：`StructEventSource` 的两条重载需要类的方法重载语法；
+ * 对象字面量里写重载会被解析器拒绝。
+ */
+class FakeStructEventSource implements StructEventSource {
+  readonly #documentListeners = new Set<(payload: StructDocumentChangedPayload) => void>()
+  readonly #resultListeners = new Set<(payload: StructResultChangedPayload) => void>()
+
+  on(
+    event: 'struct/document-changed',
+    listener: (payload: StructDocumentChangedPayload) => void,
+  ): () => unknown
+  on(
+    event: 'struct/result-changed',
+    listener: (payload: StructResultChangedPayload) => void,
+  ): () => unknown
+  on(event: string, listener: (payload: never) => void): () => unknown {
+    // 断言依据：`bridgeStructEvents` 只按这两个事件名调用 `on`；命名分支保证
+    // listener 与载荷类型一一对应，重载已把调用侧约束住，这里只做存储。
+    if (event === STRUCT_EVENT_NAMES.documentChanged) {
+      const typed = listener as unknown as (payload: StructDocumentChangedPayload) => void
+      this.#documentListeners.add(typed)
+      return () => this.#documentListeners.delete(typed)
+    }
+    const typed = listener as unknown as (payload: StructResultChangedPayload) => void
+    this.#resultListeners.add(typed)
+    return () => this.#resultListeners.delete(typed)
+  }
+
+  emitDocument(payload: StructDocumentChangedPayload): void {
+    for (const listener of [...this.#documentListeners]) listener(payload)
+  }
+
+  emitResult(payload: StructResultChangedPayload): void {
+    for (const listener of [...this.#resultListeners]) listener(payload)
+  }
+
+  get size(): number {
+    return this.#documentListeners.size + this.#resultListeners.size
+  }
+}
+
+/** 造一个假事件源（与上面的类同义，保留函数形式让用例读起来短）。 */
+function createFakeEventSource(): FakeStructEventSource {
+  return new FakeStructEventSource()
+}
+
+test('事件桥：Cordis 风格事件按名接到 Hub，载荷是序列化元数据；解除后不再投递', () => {
+  const fixture = createFakeEventSource()
+  const hub = new StructEventHub()
+  const events: string[] = []
+  hub.subscribe((event) => {
+    events.push(`${event.event}:${JSON.stringify(event.data)}`)
+  })
+  const detach = bridgeStructEvents(fixture, hub)
+
+  fixture.emitDocument({ invalidated: ['member:12'] })
+  fixture.emitResult({ run: sampleRun() })
+  assert.deepEqual(events, [
+    'struct/document-changed:{"invalidated":["member:12"]}',
+    'struct/result-changed:{"inputHash":"0123abcd","solverId":"stub-solver","dofs":6,"elapsedMs":1.5}',
+  ])
+
+  detach()
+  fixture.emitDocument({ invalidated: ['result'] })
+  fixture.emitResult({ run: sampleRun() })
+  assert.equal(events.length, 2, '解除订阅后不应再收到事件')
+  assert.equal(fixture.size, 0)
+})
+
+/* ───────────────────────────── 真机求解 ───────────────────────────── */
+
+test('真机：门式刚架求解后的快照含普通数组结果，stale=false，数值与装配基准一致', { skip: FEMRS_SKIP }, async (t) => {
+  const modulePath = FEMRS_PATH
+  if (modulePath === undefined) {
+    t.skip('未找到 femrs 产物')
+    return
+  }
+
+  const workbench = createTestWorkbench(modulePath)
+  workbench.open(portalFrameDocument())
+  const run = await workbench.run()
+  const snapshot = buildStructSnapshot(workbench)
+
+  assert.equal(snapshot.stale, false)
+  assert.equal(snapshot.run?.inputHash, run.inputHash)
+  assert.equal(snapshot.run?.dofs, 6)
+  assert.equal(snapshot.documentError, null)
+  assertJsonSafe(snapshot)
+
+  const displacements = displacementsOf(snapshot.run, '恒载')
+  let maxU = 0
+  for (const value of displacements) maxU = Math.max(maxU, Math.abs(value))
+  // 装配基准（src/assembly.test.ts）：portal-frame/恒载 max|u| = 1.015246e-3 m。
+  assert.ok(
+    Math.abs(maxU - 1.015246e-3) <= 1e-9,
+    `位移最大值应与会话基准一致，实际 ${maxU}`,
+  )
+
+  const restored = throughJson(snapshot)
+  assert.deepEqual(displacementsOf(restored.run, '恒载'), withoutNegativeZero(displacements))
+})
+
+test('真机：编辑文档 → stale=true 且结果清空；再 run → stale=false（事件按序发出）', { skip: FEMRS_SKIP }, async (t) => {
+  const modulePath = FEMRS_PATH
+  if (modulePath === undefined) {
+    t.skip('未找到 femrs 产物')
+    return
+  }
+
+  const events: string[] = []
+  const workbench = createTestWorkbench(modulePath, {
+    emitDocumentChanged: (invalidated) => events.push(`document:${invalidated.length}`),
+    emitResultChanged: (result) => events.push(`result:${result.inputHash}`),
+  })
+
+  workbench.open(portalFrameDocument())
+  const firstRun = await workbench.run()
+  events.length = 0
+
+  // 改梁截面（300×600 → 300×650）：派生 IR 变，inputHash 随之变化。
+  workbench.edit((store) => {
+    store.updateSection(7, {
+      name: '截面 300×650',
+      shape: 'rect',
+      params: { b: 0.3, h: 0.65 },
+    })
+  })
+
+  const stale = buildStructSnapshot(workbench)
+  assert.equal(stale.stale, true)
+  assert.equal(stale.run, undefined)
+  assert.match(stale.resultError ?? '', /过期/)
+  assert.equal(stale.checks, undefined)
+  assert.equal(events[0]?.startsWith('document:'), true, `编辑后应先发 document-changed，实际 ${events.join('、')}`)
+
+  const secondRun = await workbench.run()
+  const fresh = buildStructSnapshot(workbench)
+  assert.equal(fresh.stale, false)
+  assert.ok(fresh.run !== undefined)
+  assert.equal(events.some((event) => event.startsWith('result:')), true, '重算后应发 result-changed')
+  assert.notEqual(secondRun.inputHash, firstRun.inputHash, '改了截面，inputHash 必须变')
+  assert.equal(fresh.run?.inputHash, secondRun.inputHash)
+})
+

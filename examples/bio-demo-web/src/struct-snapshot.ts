@@ -1,0 +1,249 @@
+/**
+ * 宿主 → 浏览器的**结构工作台快照**。
+ *
+ * 工作台客户端（`packages/bio-plugin-struct-workbench/client/`）只认识
+ * `{ document(), result(), stale, checkSpecs(), runChecks() }` 这一组只读方法
+ * （见该包 `client/store.js` 文件头）。服务端的 `ctx.structAnalysis` 恰好也是
+ * 这组方法，但它是**进程内的对象**，浏览器拿不到；本文件把它拍成一份 JSON 快照。
+ *
+ * ## 为什么要显式序列化，而不是直接 `JSON.stringify(analysis)`
+ *
+ * 1. **`SolveResult.cases[*].displacements/reactions` 是 `Float64Array`。**
+ *    `JSON.stringify(new Float64Array([1, 2]))` 得到 `{"0":1,"1":2}`——**不是数组**，
+ *    客户端 `splitMaxAbsComponent` 会看到 `length === undefined`，结果是
+ *    "数组形状无法识别"，或者更糟：某天有人把索引键当数组用，读出错误的结点。
+ *    所以在这里逐工况 `Array.from()`，把类型边界收在宿主侧。
+ * 2. **`CheckSpec` 带 `evaluate` 函数。** 函数不是 JSON 数据；直接序列化会丢掉它，
+ *    但更糟的是把一份"看起来像规格表"的残缺对象发给界面。界面只需要知道
+ *    "登记了几条规格"（区分"没装规范插件"与"全跳过"），所以只保留可序列化的元数据。
+ * 3. **失败必须可显示。** `document()` 在尚未打开文档时会抛错，`runChecks()`
+ *    在结果过期时会拒绝——这些是正常装配状态，不是崩溃。把它们折成
+ *    `documentError` / `checksError` 字符串，界面才能说"缺什么、怎么补"。
+ *
+ * ## 过期语义（ADR-0017 §一）
+ *
+ * 结果不入文档，按 `inputHash` 与当前输入绑定。工作台的 `result()` 在过期时
+ * **本来就返回 `undefined`**；本文件再守一道：`stale` 为真时绝不把 run 放进快照。
+ * 只把数字标灰、却留着旧结果，等于换个地方继续展示过期数字。
+ */
+
+import type { CheckResult, CheckSpec, ProjectDocument, Provenance } from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisRun,
+  SkippedCombination,
+  StructAnalysisService,
+} from '@zhuoju36/bio-plugin-struct-workbench'
+
+/** 一个工况的位移/反力，已转成普通数组（`Float64Array` 不能直接进 JSON）。 */
+export interface SerializedCaseResult {
+  readonly displacements?: readonly number[]
+  readonly reactions?: readonly number[]
+  readonly mass?: readonly number[]
+}
+
+/** 可序列化的求解结果。结构与 `SolveResult` 同形，只换了数组表示。 */
+export interface SerializedSolveResult {
+  readonly cases: Readonly<Record<string, SerializedCaseResult>>
+  readonly provenance: Provenance
+}
+
+/**
+ * 可序列化的一次求解记录。
+ *
+ * 字段与 `AnalysisRun` 一一对应；`result.cases[*]` 里的 TypedArray 已换成普通数组。
+ */
+export interface SerializedAnalysisRun {
+  readonly solverId: string
+  readonly inputHash: string
+  readonly dofs: number
+  readonly derivedFingerprint: string
+  readonly result: SerializedSolveResult
+  readonly elapsedMs: number
+  readonly ranAt: string
+  readonly caseName?: string
+  readonly skippedCombinations?: readonly SkippedCombination[]
+}
+
+/**
+ * 一条验算规格的**可序列化摘要**。
+ *
+ * 刻意不含 `evaluate`：函数过不了 JSON，也没有任何界面用途。
+ * 保留的字段足以在 "已登记 N 条规格" 之外说明"是哪几条条文"。
+ */
+export interface SerializedCheckSpec {
+  readonly id: string
+  readonly label: string
+  readonly code: string
+  readonly codeVersion: string
+  readonly requiresMetrics: readonly string[]
+}
+
+/**
+ * 浏览器侧的完整数据快照（`GET /api/struct/state` 的响应体）。
+ *
+ * `undefined` 字段经 `JSON.stringify` 会整个消失，客户端用 `undefined` 区分
+ * "没有结果" 与 "结果为空"，所以这里保留可选而不是填空对象。
+ */
+export interface StructSnapshot {
+  /** 当前文档；`null` 表示尚未打开（原因见 `documentError`）。 */
+  readonly document: ProjectDocument | null
+  /** 读文档失败的原因；`null` = 没有失败。 */
+  readonly documentError: string | null
+  /** 与当前输入绑定的结果；`undefined` = 没有可显示的结果（含过期）。 */
+  readonly run: SerializedAnalysisRun | undefined
+  /** 读结果失败的原因；`null` = 没有失败。 */
+  readonly resultError: string | null
+  /** 结果是否过期。过期时 `run` 一定为 `undefined`。 */
+  readonly stale: boolean
+  /** 已登记的验算规格（元数据）；`undefined` = 读不到。 */
+  readonly checkSpecs: readonly SerializedCheckSpec[] | undefined
+  /** 对最近一次结果跑出的判据；`undefined` = 未执行（没有结果/过期/读取失败）。 */
+  readonly checks: readonly CheckResult[] | undefined
+  /** 验算无法执行的原因；`null` = 没有失败。 */
+  readonly checksError: string | null
+}
+
+/** 把任意异常折成可显示的一行文本。 */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** `Float64Array | undefined` → `number[] | undefined`：缺数组与空数组是两件事。 */
+function numbersOf(values: Float64Array | undefined): readonly number[] | undefined {
+  return values === undefined ? undefined : Array.from(values)
+}
+
+/**
+ * 把一次求解记录转成 JSON 安全的形状。
+ *
+ * `provenance` 原样保留：它是计算书要引用的溯源信息，且本来就是普通数据。
+ */
+export function serializeAnalysisRun(run: AnalysisRun): SerializedAnalysisRun {
+  const cases: Record<string, SerializedCaseResult> = {}
+  for (const [name, caseResult] of Object.entries(run.result.cases)) {
+    const displacements = numbersOf(caseResult.displacements)
+    const reactions = numbersOf(caseResult.reactions)
+    const mass = numbersOf(caseResult.mass)
+    cases[name] = {
+      ...(displacements === undefined ? {} : { displacements }),
+      ...(reactions === undefined ? {} : { reactions }),
+      ...(mass === undefined ? {} : { mass }),
+    }
+  }
+
+  return {
+    solverId: run.solverId,
+    inputHash: run.inputHash,
+    dofs: run.dofs,
+    derivedFingerprint: run.derivedFingerprint,
+    result: { cases, provenance: run.result.provenance },
+    elapsedMs: run.elapsedMs,
+    ranAt: run.ranAt,
+    ...(run.caseName === undefined ? {} : { caseName: run.caseName }),
+    ...(run.skippedCombinations === undefined
+      ? {}
+      : {
+          // 逐项重建：把"是数组"这件事钉在传输边界上，也让缺字段的坏数据在
+          // 这里就变成可读的 `undefined`，而不是让 JSON 猜。
+          skippedCombinations: run.skippedCombinations.map((skipped) => ({
+            name: skipped.name,
+            reason: skipped.reason,
+          })),
+        }),
+  }
+}
+
+/** 验算规格 → 去掉 `evaluate` 的元数据。界面只需要 id/条文/依赖指标。 */
+export function serializeCheckSpecs(specs: readonly CheckSpec[]): readonly SerializedCheckSpec[] {
+  return specs.map((spec) => ({
+    id: spec.id,
+    label: spec.label,
+    code: spec.code,
+    codeVersion: spec.codeVersion,
+    requiresMetrics: [...spec.requiresMetrics],
+  }))
+}
+
+/**
+ * 从编排服务拍一份快照。
+ *
+ * 每一步单独 `try`：读文档失败不应连带丢掉验算规格，结果过期也不应让
+ * 模型树空白。失败折成可操作字符串，由界面决定怎么显示。
+ *
+ * **只读**：不打开文档、不求解、不发事件。`GET` 请求绝不能改变工作台状态
+ * （否则一次轮询就会把用户正在看的结果换成另一份文档的）。
+ */
+export function buildStructSnapshot(service: StructAnalysisService): StructSnapshot {
+  let document: ProjectDocument | null = null
+  let documentError: string | null = null
+  try {
+    document = service.document()
+  } catch (error) {
+    // 尚未打开文档是**正常装配状态**，不是崩溃：客户端据此显示"没有打开"。
+    documentError = messageOf(error)
+  }
+
+  let run: SerializedAnalysisRun | undefined
+  let resultError: string | null = null
+  let rawRun: AnalysisRun | undefined
+  try {
+    rawRun = service.result()
+  } catch (error) {
+    resultError = messageOf(error)
+  }
+  if (rawRun !== undefined) {
+    try {
+      run = serializeAnalysisRun(rawRun)
+    } catch (error) {
+      // 结果存在但形状坏掉：如实报告，不给界面一份半截结果。
+      resultError = messageOf(error)
+      run = undefined
+    }
+  }
+
+  let stale = true
+  try {
+    stale = service.stale === true
+  } catch {
+    // 读不出是否过期时按**过期**处理：宁可让用户重算，也不误信旧结果。
+    stale = true
+  }
+  if (stale) {
+    // 双保险：工作台契约里过期时 `result()` 已返回 undefined；万一实现同时
+    // 给出结果与 stale，这里也不让任何一个数字流出（ADR-0017 §一）。
+    // 过期与"从未求解"必须说清楚：工作台只在**有过结果**时才置 stale，
+    // 所以这里可以如实告诉用户"旧结果已失效"，而不是笼统的"没有结果"。
+    resultError ??= '结果已过期：当前文档派生出的 inputHash 与最近一次求解不一致，界面不显示旧数值。'
+    run = undefined
+  }
+
+  let checkSpecs: readonly SerializedCheckSpec[] | undefined
+  try {
+    checkSpecs = serializeCheckSpecs(service.checkSpecs())
+  } catch {
+    // 规格表读不到不影响模型与结果；按"未配置"处理，不编造通过。
+    checkSpecs = undefined
+  }
+
+  let checks: readonly CheckResult[] | undefined
+  let checksError: string | null = null
+  if (run !== undefined && !stale) {
+    try {
+      checks = service.runChecks()
+    } catch (error) {
+      // 没有结果 / 结果过期时验算会拒绝——这是**正常装配状态**，不是崩溃。
+      checksError = messageOf(error)
+    }
+  }
+
+  return {
+    document,
+    documentError,
+    run,
+    resultError,
+    stale,
+    checkSpecs,
+    checks,
+    checksError,
+  }
+}

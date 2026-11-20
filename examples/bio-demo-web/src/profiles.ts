@@ -69,6 +69,10 @@ const STRUCT_LAYER = {
       // 装配根一次提供四张表/编排服务；能力插件只 inject + register。
       provides: ['structSolvers', 'structSpecializations', 'structMetrics', 'structAnalysis'],
       capabilities: ['struct.analysis'],
+      // 只读工作台面板（模型树 / 荷载 / 属性 / 结果）。数据由应用宿主经
+      // `/api/struct/state` + `/api/struct/events` 桥接，见 server.ts 与
+      // public/struct-workbench-bridge.js。
+      client: './client/index.js',
     },
     {
       id: 'bio-plugin-struct-solver-femrs',
