@@ -39,9 +39,9 @@
 | T6b | workbench 的槽位声明拆出独立类型入口，避免能力插件 type-import 整个插件入口 | 0017 §十 | — | ⏳ 开发者体验，非阻塞 |
 | T4d | 构件 / 支座 的编辑 API（工况与组合已随 T1b 补） | 0017 §十 | — | ⏳ 卡住 T10 |
 | T7 | 多高层特化（已拆为 T7a + T7b） | 0017 §四 | — | 见下 |
-| T8 | 材料/截面库：注册表契约 + 一个内置库 + "从库导入"命令 | 0019 全部 | `feat/struct-libraries` | ⛔ 等 T4 |
-| T9 | 规范验算：`CheckSpec`/`CheckResult` 契约 + 一个参考验算插件骨架 | 0018 全部 | `feat/struct-check` | ⛔ 等 T1 |
-| T10 | workbench 界面：模型树 / 属性面板 / 荷载 / 结果视图 | 0017 §十（UI 半边） | `feat/struct-workbench-ui` | ⛔ 等 T6 |
+| T8 | 材料/截面库：注册表契约 + 一个内置库 + "从库导入"命令 | 0019 全部 | `feat/struct-libraries` | 🔨 开工 |
+| T9 | 规范验算：`CheckSpec`/`CheckResult`/`summarizeChecks` + `ctx.structChecks` + `bio-plugin-norm-cn`（GB 50011 5.5.1 层间位移角） | 0018 全部 | `feat/struct-checks` | ✅ 已合并 |
+| T10 | workbench 界面：模型树 / 属性面板 / 荷载 / 结果视图（含 `summarizeChecks` 的「未配置/全跳过」文案） | 0017 §十（UI 半边） | `feat/struct-workbench-ui` | ⛔ 等 T8 |
 | T11 | 结构工具表：`struct.check` / `struct.run` / `struct.query_result` 登记进 `ctx.bio.tools` | 0016 + 0017 §十 | `feat/struct-tools` | ⛔ 等 T6 |
 
 ---
