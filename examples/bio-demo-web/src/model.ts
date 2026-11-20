@@ -4,11 +4,12 @@ import type {
   LoadPattern,
   MaterialDef,
   NodalLoad,
+  ProjectDocument,
   SectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore, parseSection } from '@zhuoju36/bio-struct-model'
-import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
+import type { DerivationResult, StructMember, StructModel } from '@zhuoju36/bio-struct-model'
 
 /**
  * 演示工作区。
@@ -303,25 +304,44 @@ export function listWorkspaces(): readonly WorkspaceInfo[] {
 }
 
 /**
- * 派生得到可直接求解的分析模型。
+ * 一个工作区装配出来的全部东西。
  *
- * 支座、荷载与组合现在都来自**文档 + 派生规则**：这里不再有第二份"边界条件"
- * 需要和文档手工同步，`analysis` 就是 `derived.model` 本身。
+ * 关键是 `document`：求解链路走 `ctx.structAnalysis.open(document)`，
+ * 而**不是**先派生一份 IR 再交给求解器。IR 只是显式数据（界面要结点/自由度），
+ * 不是求解入口——否则界面拿到的 IR 与工作台自己派生的那份会各走各的。
  */
-export function buildAnalysisModel(
+export interface WorkspaceModel {
+  readonly info: WorkspaceInfo
+  /** 完整的 v2 文档（由 `StructModelStore` 规范化后的快照）。 */
+  readonly document: ProjectDocument
+  readonly store: StructModelStore
+  readonly derived: DerivationResult
+  /** 供界面显示用的 IR（`derived.model` 本身）。 */
+  readonly analysis: AnalysisModel
+}
+
+/**
+ * 按 id 装配一个工作区。
+ *
+ * 支座、荷载与组合都来自**文档 + 派生规则**：这里不再有第二份"边界条件"
+ * 需要和文档手工同步，`analysis` 就是 `derived.model` 本身。
+ * 求解不再经过本函数的返回值——调用方拿到 `document` 后交给工作台打开。
+ */
+export function buildWorkspace(
   workspaceId: string,
   sections: Readonly<Record<string, string>> = {},
-): {
-  analysis: AnalysisModel
-  store: StructModelStore
-  derived: ReturnType<StructModelStore['derive']>
-  info: WorkspaceInfo
-} {
+): WorkspaceModel {
   const definition = DEFINITIONS.find((d) => d.info.id === workspaceId)
   if (!definition) throw new Error(`未知工作区：${workspaceId}`)
 
   const store = new StructModelStore(definition.build(sections))
   const derived = store.derive()
 
-  return { analysis: derived.model, store, derived, info: definition.info }
+  return {
+    info: definition.info,
+    document: store.snapshot(),
+    store,
+    derived,
+    analysis: derived.model,
+  }
 }
