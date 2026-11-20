@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import type { AnalysisModel, ElementReleases } from '@zhuoju36/bio-struct-analysis'
+import { rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
 
 import type { FemrsStaticResult } from './module.ts'
 import { FemrsSolver, femrsLocalAxes } from './solver.ts'
@@ -255,6 +256,276 @@ test('求解：缺截面方向时显式失败，不猜惯性矩', async () => {
   }
   await assert.rejects(() => solver.solve(model), /缺少必需属性 bDir/)
 })
+
+/* ───────────── 截面特性来源：显式 A/Iu/Iv/J 与矩形 b/h 二选一 ───────────── */
+
+const E_MODULUS = 3.0e10
+
+/**
+ * 与 300×600（宽 0.3 沿全局 Y、高 0.6 沿全局 Z）等价的显式截面特性。
+ *
+ * 用 `rectanglePrincipalMoments` 生成而不是手抄十进制常量：
+ * 这里要证明的是"两条来源经过适配层后完全等价"，不是矩形特性公式本身
+ * （公式在 `bio-struct-model` 的 `section.test.ts` 已单独测过）。
+ * 手抄常量会引入 1 ulp 差异，让"逐位一致"的断言变成噪声。
+ */
+const EQUIVALENT_MOMENTS = rectanglePrincipalMoments({ b: 0.3, h: 0.6 })
+
+/** 在 `beamAlongX` 的第一个单元上换一组 props（IR 只读，所以重新构造对象）。 */
+function beamWithProps(props: Readonly<Record<string, unknown>>): AnalysisModel {
+  const base = beamAlongX()
+  return { ...base, elements: [{ ...base.elements[0]!, props }] }
+}
+
+test('截面来源：只给 properties 路径（无 b/h）可求解，J 原样传入、Iy/Iz 由 Iu/Iv 投影', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(
+    beamWithProps({ E: E_MODULUS, ...EQUIVALENT_MOMENTS, bDir: [0, 1, 0], hDir: [0, 0, 1] }),
+  )
+
+  const frame = models[0]!.frames[0]!
+  // 这就是文档层 properties 路径派生出的 props 形状：只有 A/Iu/Iv/J，没有 b/h。
+  assert.equal(frame.a, EQUIVALENT_MOMENTS.A, 'A 直接取 props.A')
+  assert.equal(frame.j, EQUIVALENT_MOMENTS.J, 'J 直接取 props.J，不由 Iu/Iv 重算')
+  // 沿 X 的梁：femrs 局部 y = 全局 Y = bDir，局部 z = 全局 Z = hDir。
+  assert.equal(frame.iy, EQUIVALENT_MOMENTS.Iu, '强轴 Iu 落在局部 y')
+  assert.equal(frame.iz, EQUIVALENT_MOMENTS.Iv, '弱轴 Iv 落在局部 z')
+})
+
+test('截面来源：properties 路径与等价矩形 b/h 路径的 addFrame3D 参数逐位一致', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(beamAlongX())
+  await solver.solve(
+    beamWithProps({ E: E_MODULUS, ...EQUIVALENT_MOMENTS, bDir: [0, 1, 0], hDir: [0, 0, 1] }),
+  )
+
+  const viaRect = models[0]!.frames[0]!
+  const viaProperties = models[1]!.frames[0]!
+  // 核心证据：两条来源必须在几何换算之后落到完全相同的刚度参数上。
+  assert.deepEqual(
+    [viaProperties.e, viaProperties.a, viaProperties.iy, viaProperties.iz, viaProperties.j],
+    [viaRect.e, viaRect.a, viaRect.iy, viaRect.iz, viaRect.j],
+  )
+})
+
+test('截面来源：properties 与 b/h 同时给出时以 properties 为准，故意不一致的 b/h 不参与', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // b=h=0.9 是**故意**与 A/Iu/Iv/J 不一致的尺寸，用来抓"特性被尺寸覆盖"。
+  await solver.solve(
+    beamWithProps({
+      E: E_MODULUS,
+      ...EQUIVALENT_MOMENTS,
+      b: 0.9,
+      h: 0.9,
+      bDir: [0, 1, 0],
+      hDir: [0, 0, 1],
+    }),
+  )
+
+  const frame = models[0]!.frames[0]!
+  const fromWrongDimensions = rectanglePrincipalMoments({ b: 0.9, h: 0.9 })
+  assert.equal(frame.a, EQUIVALENT_MOMENTS.A)
+  assert.equal(frame.iy, EQUIVALENT_MOMENTS.Iu)
+  assert.equal(frame.iz, EQUIVALENT_MOMENTS.Iv)
+  assert.equal(frame.j, EQUIVALENT_MOMENTS.J)
+  assert.notEqual(frame.iy, fromWrongDimensions.Iu, '若用了 b/h，iy 会是另一个值')
+})
+
+test('截面来源：既无 properties 也无 b/h 时显式失败，消息含两类键名与实际键', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(beamWithProps({ E: E_MODULUS, bDir: [0, 1, 0], hDir: [0, 0, 1] })),
+    (error: unknown) => {
+      assert.ok(error instanceof Error, '应抛 Error')
+      assert.match(error.message, /properties\.A\/Iu\/Iv\/J/, '必须点名显式特性这条路')
+      assert.match(error.message, /b\/h/, '必须点名矩形尺寸这条路')
+      assert.match(
+        error.message,
+        /实际 props 键：\[E, bDir, hDir\]/,
+        '必须列出实际拿到的键，用户才知道自己给了什么',
+      )
+      assert.match(error.message, /不猜截面/, '必须说明适配层不做猜测')
+      return true
+    },
+  )
+})
+
+test('截面来源：A 为 0 且 b/h 有效时显式失败，不静默改走 b/h', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithProps({
+          E: E_MODULUS,
+          ...EQUIVALENT_MOMENTS,
+          A: 0,
+          // b/h 有效——如果实现"先看有效性再选路径"，就会静默用它们。
+          b: 0.3,
+          h: 0.6,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+        }),
+      ),
+    /A\/Iu\/Iv\/J 不合法[\s\S]*A=0[\s\S]*不会退回 b\/h/,
+  )
+})
+
+test('截面来源：A 为负数时显式失败', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithProps({
+          E: E_MODULUS,
+          ...EQUIVALENT_MOMENTS,
+          A: -0.18,
+          b: 0.3,
+          h: 0.6,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+        }),
+      ),
+    /A\/Iu\/Iv\/J 不合法[\s\S]*A=-0\.18/,
+  )
+})
+
+test('截面来源：A 为 NaN 时显式失败', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithProps({
+          E: E_MODULUS,
+          ...EQUIVALENT_MOMENTS,
+          A: Number.NaN,
+          b: 0.3,
+          h: 0.6,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+        }),
+      ),
+    /A\/Iu\/Iv\/J 不合法[\s\S]*A=NaN/,
+  )
+})
+
+test('截面来源：J 为 Infinity 时显式失败（任一特性键非法都不放行）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithProps({
+          E: E_MODULUS,
+          ...EQUIVALENT_MOMENTS,
+          J: Number.POSITIVE_INFINITY,
+          b: 0.3,
+          h: 0.6,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+        }),
+      ),
+    /J 缺失或不是正的有限数[\s\S]*J=Infinity/,
+  )
+})
+
+test('截面来源：A/Iu/Iv/J 只给一部分时显式失败并点名缺项，不回退 b/h', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithProps({
+          E: E_MODULUS,
+          A: EQUIVALENT_MOMENTS.A,
+          Iu: EQUIVALENT_MOMENTS.Iu,
+          // 缺 Iv / J；b/h 有效，但特性键已经"认领"了这条路径。
+          b: 0.3,
+          h: 0.6,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+        }),
+      ),
+    /Iv \/ J 缺失或不是正的有限数/,
+  )
+})
+
+test('截面来源：properties 路径缺 bDir / hDir 仍显式失败（方向与特性来源无关）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(beamWithProps({ E: E_MODULUS, ...EQUIVALENT_MOMENTS })),
+    /缺少必需属性 bDir/,
+  )
+})
+
+test('截面来源：矩形路径 b 为 0 时显式失败，不退化成零刚度', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithProps({ E: E_MODULUS, b: 0, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] }),
+      ),
+    /b\/h[\s\S]*b=0/,
+  )
+})
+
+test('截面来源：properties 路径的主轴与 femrs 局部轴不重合时按投影计算', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 绕 X 轴把截面主轴转一个角度（两组方向单位正交）。
+  const bDir = [0, 0.6, 0.8]
+  const hDir = [0, -0.8, 0.6]
+  await solver.solve(beamWithProps({ E: E_MODULUS, ...EQUIVALENT_MOMENTS, bDir, hDir }))
+
+  const frame = models[0]!.frames[0]!
+  // ey = (0,1,0)：Iy = Iu·(ey·u)² + Iv·(ey·v)² = Iu·0.36 + Iv·0.64
+  // ez = (0,0,1)：Iz = Iu·0.64 + Iv·0.36
+  const expectedIy = EQUIVALENT_MOMENTS.Iu * 0.6 * 0.6 + EQUIVALENT_MOMENTS.Iv * 0.8 * 0.8
+  const expectedIz = EQUIVALENT_MOMENTS.Iu * 0.8 * 0.8 + EQUIVALENT_MOMENTS.Iv * 0.6 * 0.6
+  assert.ok(Math.abs(frame.iy - expectedIy) < 1e-15, `iy = ${frame.iy}，期望 ${expectedIy}`)
+  assert.ok(Math.abs(frame.iz - expectedIz) < 1e-15, `iz = ${frame.iz}，期望 ${expectedIz}`)
+  assert.notEqual(frame.iy, EQUIVALENT_MOMENTS.Iu, '投影必须真的发生，不能把 Iu 直接当 iy')
+})
+
+test('截面来源：E 不是数值时显式失败，并列出实际 props 键', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 键存在（能过 IR 校验的 requiredProps），但值不是数字——只能由适配层挡住。
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithProps({
+          E: '3e10',
+          ...EQUIVALENT_MOMENTS,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+        }),
+      ),
+    /缺少弹性模量 E[\s\S]*实际 props 键/,
+  )
+})
+
 
 test('求解：约束掩码正确展开为自由度列表', async () => {
   const { module, models } = makeFakeModule()
