@@ -5,6 +5,7 @@ import { newGuid } from '@zhuoju36/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -40,6 +41,48 @@ const SECTION: SectionDef = {
 }
 
 const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
+
+/**
+ * 带两个工况与两个组合的文档：
+ *  - `基本组合` 同时引用 恒载 + 风载（只解一个工况时必须被跳过并报告）；
+ *  - `恒载组合` 只引用 恒载（单工况求解时仍成立，必须保留）。
+ */
+function loadedDocument(): ProjectDocument {
+  return beamDocument({
+    nextId: 9,
+    loadCases: [
+      {
+        id: 5,
+        name: '恒载',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -30_000 }],
+      },
+      {
+        id: 6,
+        name: '风载',
+        kind: 'wind',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fx: 20_000 } }],
+      },
+    ],
+    loadCombinations: [
+      {
+        id: 7,
+        name: '基本组合',
+        kind: 'fundamental',
+        factors: [
+          { caseId: 5, factor: 1.2 },
+          { caseId: 6, factor: 1.4 },
+        ],
+      },
+      {
+        id: 8,
+        name: '恒载组合',
+        kind: 'fundamental',
+        factors: [{ caseId: 5, factor: 1.0 }],
+      },
+    ],
+  })
+}
 
 /** 一根 6 m 悬臂梁：能派生、能求解，但不含支座/荷载（编排不关心这些）。 */
 function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
@@ -141,7 +184,12 @@ interface Harness {
   advance(ms: number): void
 }
 
-function createHarness(options: { solvers?: StructSolverRegistry } = {}): Harness {
+function createHarness(
+  options: {
+    solvers?: StructSolverRegistry
+    specializations?: StructSpecializationRegistry
+  } = {},
+): Harness {
   const solvers = options.solvers ?? new StructSolverRegistryImpl()
   const documentChanged: { readonly invalidated: readonly string[] }[] = []
   const resultChanged: AnalysisRun[] = []
@@ -149,6 +197,9 @@ function createHarness(options: { solvers?: StructSolverRegistry } = {}): Harnes
 
   const workbench = new StructWorkbench({
     solvers,
+    ...(options.specializations === undefined
+      ? {}
+      : { specializations: options.specializations }),
     emitDocumentChanged: (invalidated) => {
       documentChanged.push({ invalidated })
     },
@@ -388,7 +439,7 @@ test('run 期间 edit 抛可操作错误，结束后恢复可编辑', async () =
   const running = workbench.run()
   assert.throws(
     () => workbench.edit((store) => store.setSection(1, undefined)),
-    /正在计算（已 \d+ ms），请等它结束或取消/,
+    /正在计算（已 \d+ ms），请等它结束/,
   )
   assert.throws(() => workbench.open(beamDocument()), /被拒绝：正在计算/)
 
@@ -582,11 +633,82 @@ test('run 的 caseName 原样透传；未指定时不伪造空选项', async () 
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver()
   solvers.register(solver)
-  workbench.open(beamDocument())
+  // 用带工况的文档：caseName 必须是真实存在的工况，否则编排层会先拒绝。
+  workbench.open(loadedDocument())
 
   await workbench.run({ caseName: '恒载' })
   assert.deepEqual(solver.calls[0]?.options, { caseName: '恒载' })
 
   await workbench.run()
   assert.equal(solver.calls[1]?.options, undefined)
+})
+
+/* ────────────────── 只解部分工况：过滤组合并如实报告 ────────────────── */
+
+test('caseName 只解指定工况：过滤掉引用其他工况的组合并如实记录', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver()
+  solvers.register(solver)
+  workbench.open(loadedDocument())
+
+  const run = await workbench.run({ caseName: '恒载' })
+
+  // 求解器只看到被解的工况与仍然成立的组合——而不是把整份模型丢给内核再让它报错。
+  const input = solver.calls[0]?.model
+  assert.ok(input)
+  assert.deepEqual(
+    input.loadCases?.map((loadCase) => loadCase.name),
+    ['恒载'],
+  )
+  assert.deepEqual(
+    input.combinations?.map((combination) => combination.name),
+    ['恒载组合'],
+  )
+
+  // 跳过的组合必须出现在结果里（不静默丢）。
+  assert.deepEqual(run.skippedCombinations, [
+    { name: '基本组合', reason: '引用了未求解的工况：风载' },
+  ])
+
+  // 未指定 caseName 时行为不变：完整模型、跳过列表缺省。
+  const full = await workbench.run()
+  assert.equal(full.skippedCombinations, undefined, '完整求解不得出现 skippedCombinations')
+  assert.deepEqual(
+    solver.calls[1]?.model.combinations?.map((combination) => combination.name),
+    ['基本组合', '恒载组合'],
+  )
+  // inputHash 绑定**完整**派生 IR：单工况与完整求解是同一份输入的两种算法。
+  assert.equal(full.inputHash, run.inputHash)
+})
+
+test('caseName 不存在时显式失败，列出可用工况且不调用求解器', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver()
+  solvers.register(solver)
+  workbench.open(loadedDocument())
+
+  await assert.rejects(workbench.run({ caseName: '雪载' }), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /工况 "雪载" 不存在/)
+    assert.match(error.message, /恒载/)
+    assert.match(error.message, /风载/)
+    return true
+  })
+  assert.equal(solver.calls.length, 0, '工况名都不对，不该进求解器')
+})
+
+/* ────────────────── 特化注册表：构造注入 ────────────────── */
+
+test('注入特化注册表后，已装配的特化不再报 specialization-missing', () => {
+  const specializations = new StructSpecializationRegistry()
+  specializations.register({ id: 'multistory', label: '多高层' })
+
+  const { workbench } = createHarness({ specializations })
+  workbench.open(beamDocument({ specializations: ['multistory'] }))
+
+  assert.equal(
+    workbench.check().issues.some((issue) => issue.code === 'specialization-missing'),
+    false,
+    '注入了对应特化后不应再声称"没装"',
+  )
 })

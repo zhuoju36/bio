@@ -88,7 +88,7 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
  *  - 风载：ΣRx = −20 000 N，ΣRz = 0；
  *  - 基本组合：ΣRz = 1.2 × 180 000 = 216 000 N，ΣRx = 1.4 × (−20 000) = −28 000 N。
  */
-function portalFrameDocument(options: { readonly combinations?: boolean } = {}): ProjectDocument {
+function portalFrameDocument(): ProjectDocument {
   const loadCases: readonly DocumentLoadCase[] = [
     {
       id: 10,
@@ -153,22 +153,17 @@ function portalFrameDocument(options: { readonly combinations?: boolean } = {}):
     groups: [],
     supports: [support(7, 1, 'i'), support(8, 2, 'i')],
     loadCases,
-    // 组合引用全部工况；单工况求解（`caseName`）时不能带组合，
-    // 否则适配层会在叠加阶段显式报"组合引用了未求解的工况"。
-    loadCombinations:
-      options.combinations === false
-        ? []
-        : [
-            {
-              id: 9,
-              name: '基本组合',
-              kind: 'fundamental',
-              factors: [
-                { caseId: 10, factor: 1.2 },
-                { caseId: 11, factor: 1.4 },
-              ],
-            },
-          ],
+    loadCombinations: [
+      {
+        id: 9,
+        name: '基本组合',
+        kind: 'fundamental',
+        factors: [
+          { caseId: 10, factor: 1.2 },
+          { caseId: 11, factor: 1.4 },
+        ],
+      },
+    ],
     analysisConfig: {
       type: 'linear',
       discretization: { segmentsPerMember: 1 },
@@ -267,18 +262,27 @@ test('真机：门式刚架经 workbench 求解，反力平衡', { skip: SKIP },
     assert.ok(close(comboZ, 216_000), `基本组合竖向反力应为 1.2×180000 = 216000 N，实际 ${comboZ}`)
     assert.ok(close(comboX, -28_000), `基本组合水平反力应为 1.4×(-20000) = -28000 N，实际 ${comboX}`)
 
-    // ── caseName 透传到真内核 ─────────────────────────────────
-    // 单工况求解要换一份**不带组合**的文档：femrs 适配层在当前实现里
-    // 仍会为组合叠加去找未求解的工况，找不到就显式失败（不静默出半份组合结果）。
-    ctx.structAnalysis.open(portalFrameDocument({ combinations: false }))
+    // ── caseName 透传到真内核：引用未解工况的组合被跳过并如实记录 ──
+    // 同一份文档（带组合）直接单工况求解：编排层过滤掉"基本组合"，
+    // 而不是把整份模型交给内核去报"组合引用了未求解的工况"。
     const single = await ctx.structAnalysis.run({ caseName: '恒载' })
     assert.deepEqual(Object.keys(single.result.cases), ['恒载'])
     assert.ok(
       close(sumReactions(reactionsOf(single, '恒载'), 2), 180_000),
       '按工况单解的结果应与全量求解一致',
     )
-    // 文件内容不同（少了组合）→ inputHash 必然不同：绑定的是整份派生 IR，不是子集。
-    assert.notEqual(single.inputHash, run.inputHash)
+    assert.deepEqual(single.skippedCombinations, [
+      { name: '基本组合', reason: '引用了未求解的工况：风载' },
+    ])
+    t.diagnostic(
+      `单工况求解：cases=${JSON.stringify(Object.keys(single.result.cases))}；` +
+        `跳过组合=${JSON.stringify(single.skippedCombinations)}；` +
+        `ΣRz=${sumReactions(reactionsOf(single, '恒载'), 2).toFixed(3)} N`,
+    )
+    // inputHash 绑定**完整**派生 IR（同一文档 → 与全量求解相同）；
+    // 求解器的 provenance 记录的是过滤后子集的哈希，两者刻意不同（用途不同）。
+    assert.equal(single.inputHash, run.inputHash)
+    assert.notEqual(single.result.provenance.inputHash, single.inputHash)
   } finally {
     await femrs.dispose()
     await workbench.dispose()

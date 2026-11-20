@@ -32,8 +32,24 @@ export interface RunOptions {
    * 否则调用方以为结果来自 A、实际由 B 算出（见 `StructSolverRegistry.pick`）。
    */
   readonly solverId?: string
-  /** 只解某个工况；缺省解全部工况与组合。 */
+  /**
+   * 只解某个工况（调试用；缺省解全部工况与组合）。
+   *
+   * 给了 `caseName` 时：
+   *  - 工况名必须存在，否则**显式失败**并列出可用工况；
+   *  - 引用了其他工况的荷载组合**不会**被交给求解器（否则求解器会报
+   *    "组合引用了未求解的工况"）；被跳过的组合如实记录在
+   *    {@link AnalysisRun.skippedCombinations} 里，**不静默丢弃**。
+   */
   readonly caseName?: string
+}
+
+/** 一次部分工况求解中被跳过的荷载组合。 */
+export interface SkippedCombination {
+  /** 组合名。 */
+  readonly name: string
+  /** 为什么跳过（列出缺少哪些工况）。 */
+  readonly reason: string
 }
 
 /**
@@ -46,11 +62,17 @@ export interface AnalysisRun {
   /** 实际使用的求解器 id（不是调用方请求的那个：`pick` 可能替你选了唯一的候选）。 */
   readonly solverId: string
   /**
-   * 派生出的 IR 的 `hashAnalysisModel`。
+   * 派生出的**完整** IR 的 `hashAnalysisModel`。
    *
    * 这是结果与输入的**唯一绑定**：当前文档重新派生出的哈希与它不一致，
    * 这份结果就必须视为过期。不绑定的话，改了模型之后旧结果会继续显示——
    * 工程软件里被误信的旧结果比报错危险得多（ADR-0017 §一）。
+   *
+   * ⚠️ 只解部分工况时它不是"求解器实际收到的输入"的哈希：那种情况下
+   * 求解器收到的是过滤掉无关工况/组合的子集，`result.provenance.inputHash`
+   * 才是那份子集的哈希。两者用途不同——这里判"相对文档是否过期"，
+   * provenance 记"实际算的是哪份输入"；因此改动**被过滤掉的**工况也会让
+   * 本结果过期（偏保守，安全方向）。
    */
   readonly inputHash: string
   /** 派生规则指纹（规则变了但 IR 未变时，仍能看出结果来自哪套规则）。 */
@@ -61,6 +83,15 @@ export interface AnalysisRun {
   readonly elapsedMs: number
   /** 求解完成的时刻（ISO-8601）。 */
   readonly ranAt: string
+  /**
+   * 本次只解部分工况（给了 {@link RunOptions.caseName}）时，被跳过的荷载组合。
+   *
+   * **出现即代表"这次结果不包含这些组合"**：界面上要显示"基本组合已跳过：
+   * 引用了未求解的工况 风载"，而不是让用户以为这只是一次完整结果的排序差异。
+   * 完整求解（未给 `caseName`）时字段缺省，不是空数组——"没有跳过任何东西"
+   * 与"跳过了但列表为空"是两件事。
+   */
+  readonly skippedCombinations?: readonly SkippedCombination[]
 }
 
 /**
@@ -123,13 +154,17 @@ export interface StructAnalysisService {
    * 选不出求解器、求解器抛错，都会以可操作错误拒绝，且**不覆盖上一次成功结果**
    * （旧结果仍由 `result()` 按 inputHash 判定是否可用）。
    *
+   * 给了 `options.caseName` 时只解该工况：引用了其他工况的组合会被编排层
+   * **过滤掉并记录在 {@link AnalysisRun.skippedCombinations}**，而不是交给
+   * 求解器去报错（文档里带组合是正常状态，不该逼用户先删组合）。
+   *
    * **并发策略：显式拒绝。** 本服务同一时刻只允许一次求解：正在计算时再调用
    * `run()` 会立刻以错误拒绝，而不是返回同一个 Promise。理由是对拍场景下
    * 两次调用的 `RunOptions` 可能不同（`solverId` / `caseName`），
    * 把 B 的请求接到 A 的 Promise 上，会让"这份结果是谁算的"变得不可判定——
    * 那正是本层要消灭的静默错误。需要并行对拍时，各自 `open` 一份文档、各用一个实例。
    *
-   * @throws 未打开文档、已有一次计算在跑、或任一编排步骤失败。
+   * @throws 未打开文档、已有一次计算在跑、`caseName` 不存在、或任一编排步骤失败。
    */
   run(options?: RunOptions): Promise<AnalysisRun>
 
@@ -157,7 +192,7 @@ export interface StructAnalysisService {
    *
    * - 改动自动可撤销（命令栈在 store 里）；
    * - 编辑后不自动重算，只发 `struct/document-changed`；
-   * - **运行中拒绝编辑**：`正在计算（已 X ms），请等它结束或取消`。
+   * - **运行中拒绝编辑**：`正在计算（已 X ms），请等它结束`。
    */
   edit(mutate: (store: StructModelStore) => void): void
 }

@@ -5,7 +5,9 @@ import {
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
+  AnalysisModel,
   DocumentValidationReport,
+  LoadCombination,
   ProjectDocument,
   SolveResult,
   StructSolverRegistry,
@@ -13,7 +15,12 @@ import type {
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 import type { DerivationResult } from '@zhuoju36/bio-struct-model'
 
-import type { AnalysisRun, RunOptions, StructAnalysisService } from './services.ts'
+import type {
+  AnalysisRun,
+  RunOptions,
+  SkippedCombination,
+  StructAnalysisService,
+} from './services.ts'
 
 /**
  * 编排服务的依赖。
@@ -30,10 +37,32 @@ export interface WorkbenchDeps {
   /** 发 `struct/result-changed`。 */
   readonly emitResultChanged: (run: AnalysisRun) => void
   /**
+   * 文档校验用的特化注册表（可选）。
+   *
+   * 由装配层注入：workbench 装配根默认给空注册表，T7 的特化插件接入后
+   * 由 `ctx.structSpecializations` 提供。**未注入时按空注册表处理**，
+   * 于是"项目声明了 `multistory` 但本 profile 没装"会如实报 warning
+   * （ADR-0017 §五 的降级），而不是静默当成已装。
+   */
+  readonly specializations?: StructSpecializationRegistry
+  /**
    * 时钟（毫秒）。测试注入它来固定 `elapsedMs` 与 `ranAt`；
    * 生产缺省用 `Date.now`。
    */
   readonly now?: () => number
+}
+
+/**
+ * 交给求解器的输入。
+ *
+ * 与派生出的完整 IR 的区别只在 `caseName` 分支：只解某个工况时，
+ * 无关的工况与引用它们的组合会从这里被滤掉，同时把"滤掉了什么"带出来，
+ * 供 `AnalysisRun.skippedCombinations` 如实记录。
+ */
+interface SolverInput {
+  readonly model: AnalysisModel
+  /** 被跳过的组合（完整求解时为空数组）。 */
+  readonly skippedCombinations: readonly SkippedCombination[]
 }
 
 /**
@@ -55,11 +84,11 @@ export class StructWorkbench implements StructAnalysisService {
   /**
    * 文档校验用的特化注册表。
    *
-   * 目前是**空注册表**：特化插件（T7 多高层等）还没有接进本包。
-   * 效果是"项目声明了 `multistory` 但本 profile 没装"会如实报 warning
-   * （ADR-0017 §五 的诚实降级），而不是静默当成已装。
+   * 构造注入（缺省空注册表）：T7 接 `ctx.structSpecializations` 时只需在装配层
+   * 传进来，本类内部不用改。空注册表下的效果是"项目声明了 `multistory`
+   * 但本 profile 没装"如实报 warning（ADR-0017 §五 的降级），而不是静默当成已装。
    */
-  readonly #specializations = new StructSpecializationRegistry()
+  readonly #specializations: StructSpecializationRegistry
 
   #store: StructModelStore | undefined
   /**
@@ -77,6 +106,7 @@ export class StructWorkbench implements StructAnalysisService {
 
   constructor(deps: WorkbenchDeps) {
     this.#deps = deps
+    this.#specializations = deps.specializations ?? new StructSpecializationRegistry()
   }
 
   open(document: ProjectDocument): void {
@@ -222,9 +252,16 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
 
-    // ── 4. 输入哈希 ────────────────────────────────────────────
+    // ── 4. 只解部分工况时的输入子集 ─────────────────────────────
+    // 文档里带荷载组合是正常状态。只解某个工况时，把引用了未求解工况的组合
+    // 交给求解器只会换来"组合引用了未求解的工况"的报错，等于逼用户先删组合；
+    // 所以这里过滤掉它们，并**如实记进 AnalysisRun.skippedCombinations**（不静默丢）。
+    const solverInput = this.#solverInput(model, options.caseName)
+
+    // ── 5. 输入哈希 ────────────────────────────────────────────
     // 放在求解之前：算不出哈希就没有"结果绑定输入"的依据，
     // 那种情况下缓存结果等于制造一个无法判定的旧值。
+    // 注意哈希的是**完整**派生 IR（结果相对文档的过期判定），不是下面过滤后的子集。
     let inputHash: string
     try {
       inputHash = hashAnalysisModel(model)
@@ -236,10 +273,10 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
 
-    // ── 5. 选求解器 ────────────────────────────────────────────
+    // ── 6. 选求解器 ────────────────────────────────────────────
     const pick = options.solverId === undefined
-      ? this.#deps.solvers.pick(model)
-      : this.#deps.solvers.pick(model, { preferredId: options.solverId })
+      ? this.#deps.solvers.pick(solverInput.model)
+      : this.#deps.solvers.pick(solverInput.model, { preferredId: options.solverId })
     if (!pick.ok) {
       // 不静默换一个能算的：那会让"结果是谁算的"与调用方意图不一致。
       throw new Error(
@@ -248,11 +285,11 @@ export class StructWorkbench implements StructAnalysisService {
     }
     const solver = pick.solver
 
-    // ── 6. 求解 ────────────────────────────────────────────────
+    // ── 7. 求解 ────────────────────────────────────────────────
     let result: SolveResult
     try {
       result = await solver.solve(
-        model,
+        solverInput.model,
         options.caseName === undefined ? undefined : { caseName: options.caseName },
       )
     } catch (error) {
@@ -262,7 +299,7 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
 
-    // ── 7. 缓存 + 通知 ─────────────────────────────────────────
+    // ── 8. 缓存 + 通知 ─────────────────────────────────────────
     const finishedAt = this.#now()
     const run: AnalysisRun = {
       solverId: solver.solverId,
@@ -272,6 +309,11 @@ export class StructWorkbench implements StructAnalysisService {
       elapsedMs: finishedAt - startedAt,
       // 与 elapsedMs 用同一时刻，避免两个时间相差一毫秒而让"算完了"与"耗时"对不上。
       ranAt: new Date(finishedAt).toISOString(),
+      // 完整求解时字段**缺省**（不是空数组）：'没有跳过任何东西'与
+      // '跳过了但列表为空'是两件事。
+      ...(solverInput.skippedCombinations.length > 0
+        ? { skippedCombinations: solverInput.skippedCombinations }
+        : {}),
     }
 
     // 本次求解已经覆盖到当前文档，纵向失效标记可以清了；
@@ -319,6 +361,62 @@ export class StructWorkbench implements StructAnalysisService {
     }
   }
 
+  /**
+   * 构造交给求解器的输入。
+   *
+   * - 未给 `caseName`：原样返回完整 IR，不做任何复制（完整求解行为不变）；
+   * - 给了 `caseName`：只保留该工况，并**滤掉**引用了其他工况的组合——
+   *   它们交出去只会让求解器报"组合引用了未求解的工况"，等于逼用户先删组合。
+   *   滤掉的组合连原因一起返回，由调用方写进 `AnalysisRun.skippedCombinations`。
+   *
+   * `inputHash` 仍然按**完整 IR** 算（见 `#execute`），所以这里的过滤不会影响
+   * "结果相对文档是否过期"的判定。
+   *
+   * @throws `caseName` 不存在时抛出，消息列出可用工况——比等内核报"找不到工况"更早、更可操作。
+   */
+  #solverInput(model: AnalysisModel, caseName: string | undefined): SolverInput {
+    if (caseName === undefined) {
+      return { model, skippedCombinations: [] }
+    }
+
+    const loadCases = model.loadCases ?? []
+    const requested = loadCases.find((loadCase) => loadCase.name === caseName)
+    if (requested === undefined) {
+      const available = loadCases.map((loadCase) => JSON.stringify(loadCase.name))
+      const detail =
+        available.length === 0
+          ? '当前模型没有任何荷载工况；请先添加工况，或省略 caseName 解全部工况。'
+          : `当前模型有 ${available.length} 个工况：${available.join('、')}；` +
+            '请检查工况名是否拼错，或省略 caseName 解全部工况。'
+      throw new Error(`工况 ${JSON.stringify(caseName)} 不存在，无法只解该工况。${detail}`)
+    }
+
+    const skippedCombinations: SkippedCombination[] = []
+    const keptCombinations: LoadCombination[] = []
+    for (const combination of model.combinations ?? []) {
+      const unsolved = Object.keys(combination.factors).filter((name) => name !== caseName)
+      if (unsolved.length === 0) {
+        keptCombinations.push(combination)
+        continue
+      }
+      skippedCombinations.push({
+        name: combination.name,
+        reason: `引用了未求解的工况：${unsolved.join('、')}`,
+      })
+    }
+
+    return {
+      model: {
+        ...model,
+        // 只把要解的工况交给求解器：其余工况与本次输入无关，
+        // 带着它们会让"实际算了什么"变得难以核对。
+        loadCases: [requested],
+        ...(model.combinations === undefined ? {} : { combinations: keptCombinations }),
+      },
+      skippedCombinations,
+    }
+  }
+
   #invalidateDerived(): void {
     this.#derived = undefined
     this.#derivedDirty = true
@@ -333,15 +431,17 @@ export class StructWorkbench implements StructAnalysisService {
   }
 
   /**
-   * 运行中所有写入口的拒绝文案（按编排契约："请等它结束或取消"）。
+   * 运行中所有写入口的拒绝文案。
    *
-   * ⚠️ 当前**没有** `cancel()`：求解期间是同步的 WASM 调用，无法中途中断，
-   * 所以"取消"这句文案指向的是将来的入口，不是现在就能做的事。
-   * 解除条件：求解改由可中断的 Worker 承载（或内核提供中断 API），
-   * 那时才补 `cancel()` 并把结果标记为"已取消、未缓存"。
+   * 只承诺**现在真的能做的事**："等它结束"。当前没有 `cancel()`——
+   * 求解期间是同步的 WASM 调用，无法中途中断，一句指向不存在操作的提示
+   * 比不提示更糟。
+   *
+   * 解除条件：求解改由可中断的 Worker 承载（或内核提供中断 API）后，
+   * 再补 `cancel()`、把文案改成"或取消"，并把被取消的结果标记为未缓存。
    */
   #runningMessage(): string {
-    return `正在计算（已 ${this.#runningElapsed()} ms），请等它结束或取消`
+    return `正在计算（已 ${this.#runningElapsed()} ms），请等它结束`
   }
 
   #assertNotRunning(action: string): void {

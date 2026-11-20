@@ -8,6 +8,7 @@ import type {
   PickResult,
   ProjectDocument,
   StructSolverService,
+  StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 
@@ -67,6 +68,50 @@ export class StructSolversPlugin extends Service implements StructSolversService
 }
 
 /**
+ * 可选依赖：`ctx.structSpecializations`（特化注册表）。
+ *
+ * 槽位由**特化插件**（T7）提供，本包不认识、也不该认识它的服务类：只要求
+ * 它满足 `StructSpecializationRegistry` 的用法（文档校验会调用
+ * `has` / `findGroupKind` / `groupKinds`，将来还可能要 `register` / `list`）。
+ *
+ * 为什么不用 `declare module 'cordis'` 声明这个槽位：本包只是**使用方**，
+ * 声明了反而会和 T7 未来的声明（可选/必选、类型别名）打架。
+ *
+ * ⚠️ 槽位在**构造时读一次**（`StructWorkbench` 持有注册表），所以特化插件必须
+ * 在 workbench 之前装载；cordis 4.0 的 `inject` 没有"可选依赖"形式，
+ * 没法靠框架等一个可能永远不来的服务。T7 的 profile 顺序需要保证这一点。
+ *
+ * 槽位存在却不像注册表时**显式失败**而不是退回空注册表：
+ * 空注册表会把"项目声明了 multistory"报成 warning，把"装配错了"
+ * 伪装成"插件没装"，用户会去装一个其实已经装了的插件。
+ */
+function optionalSpecializations(ctx: Context): StructSpecializationRegistry | undefined {
+  const candidate: unknown = ctx.get('structSpecializations')
+  if (candidate === undefined) return undefined
+  if (!isSpecializationRegistry(candidate)) {
+    throw new Error(
+      'ctx.structSpecializations 已提供，但不符合 StructSpecializationRegistry 的用法' +
+        '（需要 register / has / list / findGroupKind / groupKinds 方法）。' +
+        '它参与文档校验，类型不对会让 warning / error 的判定失真，因此拒绝静默退回空注册表。',
+    )
+  }
+  return candidate
+}
+
+/** 结构守卫：只认做文档校验真正会用到的方法，不认具体类。 */
+function isSpecializationRegistry(value: unknown): value is StructSpecializationRegistry {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as Record<string, unknown>
+  return (
+    typeof candidate['register'] === 'function' &&
+    typeof candidate['has'] === 'function' &&
+    typeof candidate['list'] === 'function' &&
+    typeof candidate['findGroupKind'] === 'function' &&
+    typeof candidate['groupKinds'] === 'function'
+  )
+}
+
+/**
  * `ctx.structAnalysis`——编排服务（检查 → 派生 → 校验 IR → 选求解器 →
  * 求解 → 缓存 → 通知）。
  *
@@ -84,8 +129,11 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
   constructor(ctx: Context) {
     super(ctx, 'structAnalysis')
 
+    const specializations = optionalSpecializations(ctx)
     this.impl = new StructWorkbench({
       solvers: ctx.structSolvers,
+      // 未注入时 StructWorkbench 用空注册表：缺特化插件会如实报 warning（ADR-0017 §五）。
+      ...(specializations === undefined ? {} : { specializations }),
       emitDocumentChanged: (invalidated) => {
         ctx.emit(STRUCT_EVENTS.documentChanged, { invalidated })
       },
@@ -140,12 +188,20 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
  *
  * 若部署方已经单独装过 `StructSolversPlugin`（例如测试里只想要注册表），
  * 这里**不重复装载**：重复装载同一服务在 cordis 里是硬错误。
+ *
+ * ## 为什么是 async 且 `await` 子插件
+ *
+ * cordis 的子插件失败**不会**抛回给装载它的 apply，只会记在子 fiber 上并打日志。
+ * 那样"编排服务没起来"会表现为本插件装配成功、只是少了一个服务——
+ * 调用方直到第一次 `run()` 才发现 `ctx.structAnalysis is undefined`，
+ * 而日志早被刷掉了。`await` 子 fiber 把失败并回本 fiber，
+ * 由 loader 如实报"插件已装载但构造失败"（与 AGENTS §7 不静默降级一致）。
  */
-export default function structWorkbenchPlugin(ctx: Context): void {
+export default async function structWorkbenchPlugin(ctx: Context): Promise<void> {
   if (ctx.get('structSolvers') === undefined) {
-    ctx.plugin(StructSolversPlugin)
+    await ctx.plugin(StructSolversPlugin)
   }
-  ctx.plugin(StructAnalysisPlugin)
+  await ctx.plugin(StructAnalysisPlugin)
 }
 
 declare module 'cordis' {

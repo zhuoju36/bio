@@ -4,7 +4,11 @@ import { test } from 'node:test'
 import { Context } from 'cordis'
 
 import { newGuid } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  StructSpecializationRegistry,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
   MaterialDef,
@@ -34,7 +38,7 @@ const SECTION: SectionDef = {
 
 const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
-function beamDocument(): ProjectDocument {
+function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -72,6 +76,7 @@ function beamDocument(): ProjectDocument {
         slabInplaneStiffness: false,
       },
     },
+    ...overrides,
   }
 }
 
@@ -183,4 +188,43 @@ test('femrs 插件缺内核路径时显式失败，而不是静默登记一个�
   } finally {
     if (saved !== undefined) process.env['FEMRS_MODULE'] = saved
   }
+})
+
+test('可选注入点：ctx.structSpecializations 存在时被编排用于文档校验', async () => {
+  const ctx = new Context()
+
+  // 槽位由特化插件提供（T7）；这里用 ctx.provide 模拟，验证编排层确实取用了它。
+  await ctx.plugin(function provideSpecializations(pluginCtx: Context) {
+    const registry = new StructSpecializationRegistry()
+    registry.register({ id: 'multistory', label: '多高层' })
+    pluginCtx.provide('structSpecializations', registry)
+  })
+
+  const workbench = await ctx.plugin(structWorkbenchPlugin)
+  ctx.structAnalysis.open(beamDocument({ specializations: ['multistory'] }))
+
+  assert.equal(
+    ctx.structAnalysis
+      .check()
+      .issues.some((issue) => issue.code === 'specialization-missing'),
+    false,
+    '装配的特化必须被 check() 看到，否则"没装"会被误报',
+  )
+
+  await workbench.dispose()
+})
+
+test('已提供但不像特化注册表的槽位：显式失败，不静默退回空注册表', async () => {
+  const ctx = new Context()
+  await ctx.plugin(function provideWrongSlot(pluginCtx: Context) {
+    // 一个同名但不符合契约的对象：静默退回空注册表会把"装配错了"伪装成"插件没装"。
+    pluginCtx.provide('structSpecializations', { has: () => false })
+  })
+
+  await assert.rejects(
+    async () => {
+      await ctx.plugin(structWorkbenchPlugin)
+    },
+    /structSpecializations 已提供/,
+  )
 })

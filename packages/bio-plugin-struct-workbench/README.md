@@ -27,7 +27,7 @@
 | 动作 | 空闲 | 计算中 |
 |---|---|---|
 | `open()` | 严格校验，失败即拒绝 | **拒绝**（`正在计算（已 X ms）…`） |
-| `edit()` | 允许，走 store 命令栈 | **拒绝**（同上） |
+| `edit()` | 允许，走 store 命令栈 | **拒绝**（`正在计算（已 X ms），请等它结束`） |
 | `run()` | 允许 | **拒绝**（显式拒绝，不返回同一个 Promise） |
 | `check()` / `result()` / `stale` | 允许（只读） | 允许（只读） |
 
@@ -46,11 +46,24 @@
 3. **校验 IR**（`validateAnalysisModel`，不传单元类型注册表）：
    管与类型无关的自洽性；类型能力由求解器自己声明。
 4. **算输入哈希**（`hashAnalysisModel`）：早失败——算不出哈希就没有"结果绑定输入"的依据。
+   哈希的是**完整**派生 IR（结果相对文档的过期判定）。
 5. **选求解器**（`structSolvers.pick`）：`no-solver` / `ambiguous` /
    `preferred-unsupported` / `unknown-preferred` 一律转成可操作错误，
    **绝不静默换一个能算的**。
 6. **求解**（`solver.solve`）：`caseName` 原样透传。
 7. **缓存 + 通知**：缓存 `AnalysisRun`，发 `struct/result-changed`。
+
+## 只解部分工况（`caseName`）
+
+文档里带荷载组合是正常状态，所以"只解某个工况"不能要求用户先删组合：
+
+- 工况名不存在 → **显式失败**并列出可用工况（不必等内核报"找不到工况"）；
+- 引用了其他工况的组合 → 编排层**过滤掉**，不交给求解器；
+- 跳过的组合写进 `AnalysisRun.skippedCombinations`（`name` + `reason`），
+  **不静默丢**：界面要能显示"基本组合已跳过：引用了未求解的工况 风载"；
+- 完整求解（未给 `caseName`）时该字段**缺省**，不是空数组；
+- `inputHash` 仍绑定完整派生 IR，因此同一文档的单工况与完整求解共享 `inputHash`；
+  求解器 `provenance.inputHash` 记录的是过滤后子集的哈希，两者用途不同。
 
 ## 结果与过期
 
@@ -79,9 +92,11 @@
 - **没有 UI**（T10）：没有"当前选中构件"、没有结果视图；界面订阅上面两个事件自己画。
 - **不自动重算**：一次求解可能几百毫秒到几十秒，自动触发会卡界面，
   也说不清"我刚改的算没算"（ADR-0017 §一）。
-- **不接特化注册表**：`check()` 用的是空的特化注册表，
-  因此"项目声明了 `multistory` 但没装插件"会如实报 warning（ADR-0017 §五 的降级）。
-  特化插件（T7）接入时再把 `ctx.structSpecializations` 接进来。
+- **特化注册表是可选注入**：装配层若发现 `ctx.structSpecializations`（T7 的特化插件提供）
+  就把它的注册表交给编排层用；没有则按**空注册表**处理，于是"项目声明了 `multistory`
+  但没装插件"会如实报 warning（ADR-0017 §五 的降级）。槽位存在却不符合注册表契约时
+  **显式失败**——静默退回空注册表会把"装配错了"伪装成"插件没装"。
+  槽位在 workbench **构造时读一次**，因此特化插件必须在 workbench 之前装载。
 - **不做规范验算**：验算插件（ADR-0018）由后续任务编排。
 
 ## 测试
@@ -92,7 +107,9 @@ node --test packages/bio-plugin-struct-workbench/src/*.test.ts
 FEMRS_MODULE=/path/to/femrs.js node --test packages/bio-plugin-struct-workbench/src/femrs.integration.test.ts
 ```
 
-- `workbench.test.ts`：替身求解器下的状态机与决策点（检查/派生/pick 失败/并发/哈希绑定/事件）；
-- `plugin.test.ts`：cordis 装配（两个槽位、事件、femrs 注册与 dispose 注销、缺内核路径显式失败）；
+- `workbench.test.ts`：替身求解器下的状态机与决策点（检查/派生/pick 失败/并发/哈希绑定/
+  事件/`caseName` 过滤与 `skippedCombinations`/特化注册表注入）；
+- `plugin.test.ts`：cordis 装配（两个槽位、事件、femrs 注册与 dispose 注销、缺内核路径显式失败、
+  可选 `ctx.structSpecializations` 注入与错误槽位显式失败）；
 - `femrs.integration.test.ts`：真机门式刚架 → `run()` → 反力平衡
   （恒载 ΣRz = 180 000 N、风载 ΣRx = −20 000 N、基本组合 216 000 N / −28 000 N）。
