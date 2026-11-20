@@ -282,7 +282,7 @@ test('打开与保存：字节进出、skipped 如实上报', async () => {
   )
   assert.equal(gated.ok, false)
   assert.equal(!gated.ok ? gated.requiresConfirmation : false, true)
-  assert.deepEqual(fake.writes, [])
+  assert.equal(fake.writes.length, 0)
 
   const saved = await call(
     registry,

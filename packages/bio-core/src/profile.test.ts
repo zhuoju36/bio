@@ -87,7 +87,8 @@ test('覆盖：后层的 config 深合并，其余字段替换', () => {
   assert.equal(overrides.length, 1)
   assert.equal(overrides[0]!.id, 'bio-struct-model')
   assert.equal(overrides[0]!.bundle, '院级定制')
-  assert.deepEqual(overrides[0]!.fields.sort(), ['config', 'trustLevel'])
+  // fields 是 readonly（原型一旦装配完就不该被改），排序前先复制
+  assert.deepEqual([...overrides[0]!.fields].sort(), ['config', 'trustLevel'])
 })
 
 test('覆盖：config 深合并而非整体替换', () => {

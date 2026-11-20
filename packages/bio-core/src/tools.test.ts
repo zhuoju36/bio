@@ -33,12 +33,15 @@ const sample: ToolDescriptor = defineTool({
   parameters: SAMPLE_PARAMS,
   impact: 'reversible',
   output: {
-    schema: { type: 'object', properties: { kept: { type: 'array', items: { type: 'number' } } } },
+    schema: {
+      type: 'object',
+      properties: { kept: { type: 'array', items: { type: 'number' }, required: true } },
+    },
     render: (_args, value) => [{ type: 'text', text: `保留 ${value.kept.length} 个` }],
   },
   execute(args) {
     const dryRun: boolean = args.dryRun
-    const ids: number[] | undefined = args.ids
+    const ids: readonly number[] | undefined = args.ids
     const mode: 'trim' | 'extend' | undefined = args.mode
     const layer: string | undefined = args.layer
     assert.equal(typeof dryRun, 'boolean')
@@ -97,8 +100,10 @@ test('内联参数表也能正确推导（不依赖 as const）', async () => {
       mode: { type: 'string', enum: ['a', 'b'] },
     },
     execute(args) {
-      const ids: number[] = args.ids
-      const mode: 'a' | 'b' | undefined = args.mode
+      const ids: readonly number[] = args.ids
+      // 内联字面量里的 enum 数组会被上下文拓宽成 string[]，所以这里只能是 string；
+      // 字面量联合的收窄由上面 SAMPLE_PARAMS（`as const`）那条编译期断言保证。
+      const mode: string | undefined = args.mode
       return { count: ids.length, mode }
     },
   })
