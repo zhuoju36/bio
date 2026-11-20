@@ -15,6 +15,7 @@
     "dist"
   ],
   "dependencies": {
+    "@zhuoju36/bio-sdk": "workspace:*",
     "@zhuoju36/bio-struct-analysis": "workspace:*",
     "@zhuoju36/bio-struct-model": "workspace:*"
   },

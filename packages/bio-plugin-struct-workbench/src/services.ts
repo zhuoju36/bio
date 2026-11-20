@@ -1,0 +1,200 @@
+import type {
+  DocumentValidationReport,
+  ProjectDocument,
+  SolveResult,
+  StructSolverRegistry,
+} from '@zhuoju36/bio-struct-analysis'
+import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+
+/**
+ * `ctx.structSolvers` 的服务面。
+ *
+ * 就是**装配根持有的那张注册表**：求解器插件 `inject: ['structSolvers']` 之后
+ * 往它里面 `register()` 自己，编排服务再从这里 `pick()`。
+ *
+ * 为什么单独成一个服务、而不让 workbench 私下持有一张表：
+ * 求解器插件不该反向依赖 workbench——依赖方向必须是
+ * `求解器 → 注册表 ← 编排`。否则装一个求解器就要装整个工作台。
+ *
+ * 类型上它是 `StructSolverRegistry` 的空扩展：契约住在
+ * `bio-struct-analysis`（那里的注册表与 cordis 无关，CLI / 浏览器 / 测试都能直接用），
+ * 这里只是给 `ctx.structSolvers` 一个**有名字的服务面**，
+ * 让"这个槽位提供什么"能在插件清单与界面里被引用。
+ */
+export interface StructSolversService extends StructSolverRegistry {}
+
+/** 一次求解的选项。 */
+export interface RunOptions {
+  /**
+   * 显式指定求解器（对拍时用作基准）。
+   *
+   * 给了就**只认它**：它不支持这个模型时显式失败，而不是退回别的候选——
+   * 否则调用方以为结果来自 A、实际由 B 算出（见 `StructSolverRegistry.pick`）。
+   */
+  readonly solverId?: string
+  /** 只解某个工况；缺省解全部工况与组合。 */
+  readonly caseName?: string
+}
+
+/**
+ * 一次成功求解的完整记录。
+ *
+ * 它是**结果层的值对象**，不进入文档（ADR-0017 §一）：
+ * 结果一旦写进文档，就会跟着撤销栈"恢复旧结果"，而旧结果看起来永远有效。
+ */
+export interface AnalysisRun {
+  /** 实际使用的求解器 id（不是调用方请求的那个：`pick` 可能替你选了唯一的候选）。 */
+  readonly solverId: string
+  /**
+   * 派生出的 IR 的 `hashAnalysisModel`。
+   *
+   * 这是结果与输入的**唯一绑定**：当前文档重新派生出的哈希与它不一致，
+   * 这份结果就必须视为过期。不绑定的话，改了模型之后旧结果会继续显示——
+   * 工程软件里被误信的旧结果比报错危险得多（ADR-0017 §一）。
+   */
+  readonly inputHash: string
+  /** 派生规则指纹（规则变了但 IR 未变时，仍能看出结果来自哪套规则）。 */
+  readonly derivedFingerprint: string
+  /** 求解器的原始结果（含 provenance）。 */
+  readonly result: SolveResult
+  /** 本步骤耗时（毫秒，含检查/派生/校验/求解；不含调用方排队时间）。 */
+  readonly elapsedMs: number
+  /** 求解完成的时刻（ISO-8601）。 */
+  readonly ranAt: string
+}
+
+/**
+ * `ctx.structAnalysis` 的服务面——**编排，不含 UI**。
+ *
+ * 界面、CLI 与工具表（ADR-0016）三处复用同一段逻辑，靠的就是这一层里
+ * 没有按钮、没有对话框、没有"当前选中构件"这类界面状态。
+ *
+ * ## 状态机
+ *
+ * ```
+ * 未打开 ──open(合法文档)──▶ 空闲 ◀──────────── 一次 run 成功 ───────────┐
+ *    ▲                        │  ▲                                        │
+ *    │                        │  └────────── run 失败（保持上次结果） ─────┘
+ *    │                        │
+ *    └── open(新文档) ─────────┘
+ * ```
+ *
+ * - `open` **严格**：文档存在 `error` 级问题就拒绝（见 `StructModelStore.from`）；
+ *   坏文档的可视化属于"只读打开"，不在本服务里偷偷放宽；
+ * - `run` 期间 `edit()` 与第二次 `run()` 一律**显式拒绝**（见各方法说明）；
+ * - 编辑**绝不**自动重算：一次求解可能几百毫秒到几十秒，
+ *   自动触发会卡界面、也说不清"我刚改的算没算"（ADR-0017 §一）。
+ */
+export interface StructAnalysisService {
+  /**
+   * 打开一份文档（严格）。
+   *
+   * @throws 文档不可开（版本/单位/结构不对）或存在 `error` 级问题时抛出，
+   *         消息列出全部 error 的 code 与修法。`warning` 不阻止打开
+   *         （缺特化插件、旧约定版本仍应能只读查看，ADR-0017 §五）。
+   */
+  open(document: ProjectDocument): void
+
+  /**
+   * 当前文档的只读视图。
+   *
+   * 返回的是**浅拷贝**：外层对象是新的，内部数组与实体仍与仓库共享，
+   * 调用方**不得修改**。需要独立副本时自行做 JSON 往返。
+   *
+   * @throws 从未 `open` 过时抛出。
+   */
+  document(): ProjectDocument
+
+  /**
+   * 模型检查：返回问题清单，**不抛异常**。
+   *
+   * 与 `open` 用的是同一套校验器（`validateProjectDocument`），
+   * 所以刚打开的文档在这里只会剩下 warning；`run` 之前再查一次，
+   * 是为了挡住**打开之后编辑出来的**问题。
+   *
+   * @throws 从未 `open` 过时抛出（"没有文档可查"是可操作错误，不是空报告）。
+   */
+  check(): DocumentValidationReport
+
+  /**
+   * 跑一遍：检查 → 派生 → 校验 IR → pick 求解器 → 求解 → 缓存 → 通知。
+   *
+   * 任何一步失败都**不做降级**：文档有 error、派生失败、IR 不自洽、
+   * 选不出求解器、求解器抛错，都会以可操作错误拒绝，且**不覆盖上一次成功结果**
+   * （旧结果仍由 `result()` 按 inputHash 判定是否可用）。
+   *
+   * **并发策略：显式拒绝。** 本服务同一时刻只允许一次求解：正在计算时再调用
+   * `run()` 会立刻以错误拒绝，而不是返回同一个 Promise。理由是对拍场景下
+   * 两次调用的 `RunOptions` 可能不同（`solverId` / `caseName`），
+   * 把 B 的请求接到 A 的 Promise 上，会让"这份结果是谁算的"变得不可判定——
+   * 那正是本层要消灭的静默错误。需要并行对拍时，各自 `open` 一份文档、各用一个实例。
+   *
+   * @throws 未打开文档、已有一次计算在跑、或任一编排步骤失败。
+   */
+  run(options?: RunOptions): Promise<AnalysisRun>
+
+  /**
+   * 最近一次**成功**的结果；与当前文档不匹配时返回 `undefined`。
+   *
+   * 判定不靠"版本号变了没有"，而是**重新派生并与 `inputHash` 比对**：
+   * 改了再撤销回去，输入哈希与原来一致，结果重新可用（撤销后还要用户再算一遍
+   * 是没必要的）；反过来，哈希不一致时**绝不返回旧结果**。
+   */
+  result(): AnalysisRun | undefined
+
+  /**
+   * 文档是否已变更导致结果过期。
+   *
+   * - 从未成功求解过：`false`（没有"旧结果"这回事）；
+   * - 成功求解过、且当前派生出的 IR 哈希与结果绑定的不一致：`true`；
+   * - 当前派生失败（例如截面被清空）：视为过期 `true`——算不出输入哈希，
+   *   就无法证明那份结果还对应当前模型。
+   */
+  readonly stale: boolean
+
+  /**
+   * 触发编辑的**唯一入口**：所有改动都从这里进 `StructModelStore` 的命令栈。
+   *
+   * - 改动自动可撤销（命令栈在 store 里）；
+   * - 编辑后不自动重算，只发 `struct/document-changed`；
+   * - **运行中拒绝编辑**：`正在计算（已 X ms），请等它结束或取消`。
+   */
+  edit(mutate: (store: StructModelStore) => void): void
+}
+
+/** `struct/document-changed` 的载荷。 */
+export interface StructDocumentChangedPayload {
+  /**
+   * 失效结点，命名直接来自 `StructModelStore` 的依赖图：
+   * `member:12` / `element:3` / `result`。
+   *
+   * 不自造命名是刻意的：这些名字同时被撤销、增量重算与界面定位使用，
+   * 两套命名一旦漂移，"界面标红的那根梁"和"实际重算的那根梁"就会不是同一根。
+   *
+   * 集合是**自上次成功求解（或打开文档）以来累积**的失效面，
+   * 一次编辑的事件可能包含之前几次编辑的影响——它们都还没被重算消除。
+   */
+  readonly invalidated: readonly string[]
+}
+
+/** `struct/result-changed` 的载荷。 */
+export interface StructResultChangedPayload {
+  readonly run: AnalysisRun
+}
+
+/**
+ * 结构编排事件表。
+ *
+ * 纯类型契约；由 `bio-plugin-struct-workbench` 的 `index.ts` 合并进 cordis 的
+ * `Events`（与 `bio-host/src/events.ts` 合并 `PlatformEvents` 是同一个做法）。
+ */
+export interface StructEvents {
+  'struct/document-changed': (payload: StructDocumentChangedPayload) => void
+  'struct/result-changed': (payload: StructResultChangedPayload) => void
+}
+
+/** 事件名常量，避免散落的字面量拼写错误。 */
+export const STRUCT_EVENTS = {
+  documentChanged: 'struct/document-changed',
+  resultChanged: 'struct/result-changed',
+} as const satisfies Record<string, keyof StructEvents>

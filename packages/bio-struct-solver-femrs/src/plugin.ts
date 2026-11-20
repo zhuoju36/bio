@@ -1,0 +1,144 @@
+import { Service, defineConfig } from '@zhuoju36/bio-sdk'
+import type { Context } from '@zhuoju36/bio-sdk'
+import type {
+  AnalysisModel,
+  SolveOptions,
+  SolveResult,
+  StructSolverRegistry,
+  StructSolverService,
+} from '@zhuoju36/bio-struct-analysis'
+
+import { createNodeLoader } from './node-loader.ts'
+import { FEMRS_SUPPORTED_TYPES, FemrsSolver } from './solver.ts'
+
+/**
+ * femrs 求解器插件的配置。
+ *
+ * 这三个字段都直接进 `FemrsSolverOptions` / 内核调用，因此改配置会改变**结果**：
+ *  `femrsModule` 决定加载哪份内核；`standards` 写进 provenance（计算书要引用）；
+ *  `gravity` 决定自重工况的加速度（`LoadCase.gravity` 是系数，要乘上它）。
+ */
+export const FEMRS_CONFIG = defineConfig({
+  label: 'femrs 求解器',
+  description: '把分析模型 IR 交给 femrs WASM 内核求解。求解器以服务形式登记进 ctx.structSolvers。',
+  fields: {
+    femrsModule: {
+      kind: 'string',
+      label: '求解内核（wasm 路径）',
+      default: '',
+      description: 'femrs 的 femrs.js 路径；留空则读环境变量 FEMRS_MODULE',
+    },
+    standards: {
+      kind: 'string',
+      label: '规范版本',
+      default: '',
+      description: '写进溯源供计算书引用，例如「GB 50009-2012, GB 50017-2017」；逗号或分号分隔',
+    },
+    gravity: {
+      kind: 'number',
+      label: '重力加速度（m/s²）',
+      default: 9.80665,
+      min: 0,
+      max: 100,
+      step: 0.00001,
+      description: '自重工况的加速度；IR 里的 gravity 是系数，适配层乘上本值再给内核',
+    },
+  },
+})
+
+/** 插件构造函数收到的配置（cordis 已按 schema 补过默认值）。 */
+export interface FemrsSolverPluginConfig {
+  readonly femrsModule?: string
+  /** 逗号 / 分号分隔的规范版本列表。 */
+  readonly standards?: string
+  readonly gravity?: number
+}
+
+/**
+ * 本插件只要求一个能力：`ctx.structSolvers` 是注册表。
+ *
+ * 不 `declare module 'cordis'` 的原因很实际：本包不直接依赖 cordis
+ * （插件只依赖 `@zhuoju36/bio-sdk`），模块增强会因找不到模块而报 TS2664。
+ * 用局部窄化 + 一次断言，同时把"依赖方向"写在类型上：
+ * 求解器插件依赖的是**注册表契约**，不是 workbench。
+ */
+interface SolversContext extends Context {
+  readonly structSolvers: StructSolverRegistry
+}
+
+/** 把逗号 / 分号分隔的规范字符串拆成列表；空项丢弃，避免 `['', '']` 进 provenance。 */
+function parseStandards(text: string | undefined): readonly string[] {
+  if (text === undefined) return []
+  return text
+    .split(/[,;，；]/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+}
+
+/**
+ * femrs 求解器插件：**只做装配**。
+ *
+ * `FemrsSolver`（适配层）保持原样——它包含投影、逐工况求解、叠加与溯源，
+ * 那些是“怎么算”，不属于插件的职责；“谁来装配、注册到哪、何时注销”才是。
+ *
+ * ## 为什么 `static inject = ['structSolvers']`
+ *
+ * 注册表由 workbench 装配根创建。`inject` 让 cordis 在注册表就绪前不启动本插件，
+ * 从而使“插件加载顺序”不再是部署方的隐式责任——顺序错了应该由框架挡住，
+ * 而不是等用户第一次点【运行分析】才看到 `ctx.structSolvers is undefined`。
+ *
+ * ## 为什么用 `private solver` 而不是 `#solver`
+ *
+ * cordis 的服务是**按访问生成的可追踪代理**：经 `ctx.femrsSolver` 调方法时
+ * `this` 不是实例本身，JS 原生私有字段在代理下会直接抛错。
+ * 但注册进注册表的是构造期的**真实实例**，`pick()` 返回它、方法在它上面调用，
+ * 所以适配层 `FemrsSolver` 自己的 `#` 字段不受影响。
+ */
+export class FemrsSolverPlugin extends Service implements StructSolverService {
+  static inject = ['structSolvers']
+  static Config = FEMRS_CONFIG
+
+  readonly solverId = 'femrs'
+  readonly supportedTypes: readonly string[] = FEMRS_SUPPORTED_TYPES
+
+  private readonly solver: FemrsSolver
+
+  /** 求解器版本要等内核加载后才有确定值，因此透传 getter 而不是缓存。 */
+  get solverVersion(): string {
+    return this.solver.solverVersion
+  }
+
+  constructor(ctx: Context, config: FemrsSolverPluginConfig = {}) {
+    super(ctx, 'femrsSolver')
+
+    // 路径由配置或环境给出：平台不硬编码对 femrs 仓库的依赖（同 CAD 插件的做法）。
+    // 用 || 而不是 ??：schema 的默认值是空串，空串必须视为「未设置」才能回退到环境变量。
+    const modulePath = config.femrsModule || process.env['FEMRS_MODULE']
+    if (modulePath === undefined || modulePath === '') {
+      throw new Error(
+        '缺少 femrs 的 wasm 路径：请在设置里填「求解内核」，' +
+          '或设置 FEMRS_MODULE 环境变量指向 femrs.js。' +
+          '求解器插件没有内核无法登记——静默装载一个算不了的求解器，' +
+          '只会让用户在下一次 run 时收到更难懂的失败。',
+      )
+    }
+
+    const standards = parseStandards(config.standards)
+    this.solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath }),
+      ...(standards.length > 0 ? { standards } : {}),
+      ...(config.gravity === undefined ? {} : { gravity: config.gravity }),
+    })
+
+    // 登记的是**插件自己**（它实现 StructSolverService），而不是内部的适配器实例：
+    // 这样注册表里的 solverId / supportedTypes 与插件对外声明的完全一致。
+    const registration = (ctx as SolversContext).structSolvers.register(this)
+    // 热改配置会重建插件实例：旧实例必须在 dispose 时注销，
+    // 否则新实例登记同一个 `femrs` 会撞上"求解器已登记"。
+    ctx.effect(() => () => registration())
+  }
+
+  solve(model: AnalysisModel, options?: SolveOptions): Promise<SolveResult> {
+    return this.solver.solve(model, options)
+  }
+}

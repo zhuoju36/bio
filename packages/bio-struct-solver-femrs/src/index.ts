@@ -11,7 +11,12 @@
  * ⚠️ 第 2 步是最容易出静默错误的地方：femrs 对水平杆件与竖杆件的局部 y 轴
  * 取法不同，直接把"截面惯性矩"当成 `iy`/`iz` 传进去，会得到
  * 看起来正常、实际完全错误的内力。本包用投影公式解耦两者。
+ *
+ * `plugin.ts` 是它在 cordis 里的**装配层**：`inject: ['structSolvers']` 之后
+ * 把自己登记进 workbench 提供的注册表，dispose 时注销（ADR-0017 §十）。
+ * 装配层与适配层分开：`FemrsSolver` 仍能脱离 cordis 被测试与 CLI 直接使用。
  */
 export * from './module.ts'
 export * from './solver.ts'
 export * from './node-loader.ts'
+export * from './plugin.ts'

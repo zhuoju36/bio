@@ -1,0 +1,592 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { newGuid } from '@zhuoju36/bio-sdk'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  StructSolverRegistryImpl,
+} from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisModel,
+  MaterialDef,
+  ProjectDocument,
+  SectionDef,
+  SolveOptions,
+  SolveResult,
+  StructSolverRegistry,
+  StructSolverService,
+} from '@zhuoju36/bio-struct-analysis'
+
+import type { AnalysisRun } from './services.ts'
+import { StructWorkbench } from './workbench.ts'
+
+/**
+ * 编排服务的状态机与决策点。
+ *
+ * 全部用**替身求解器**：这里验证的是"检查→派生→校验→选→算→缓存→通知"的
+ * 编排语义，不验证 femrs 本身的数值（那是真机集成测试的事）。
+ * 替身让"求解器被调用了几次""什么时候被调用""caseName 有没有透传"成为
+ * 可断言的事实——真内核做不到这么细。
+ */
+
+/* ─────────────────────────── 夹具 ─────────────────────────── */
+
+const SECTION: SectionDef = {
+  id: 2,
+  name: '梁 300×600',
+  shape: 'rect',
+  params: { b: 0.3, h: 0.6 },
+}
+
+const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
+
+/** 一根 6 m 悬臂梁：能派生、能求解，但不含支座/荷载（编排不关心这些）。 */
+function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '悬臂梁',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 4,
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        name: 'B1',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+      },
+    ],
+    sections: [SECTION],
+    materials: [MATERIAL],
+    groups: [],
+    supports: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      type: 'linear',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+    ...overrides,
+  }
+}
+
+/** 求解器收到的调用记录；`options` 存 `undefined` 本身，才能断言"没传"与"传了空对象"的差别。 */
+interface SolverCall {
+  readonly model: AnalysisModel
+  readonly options: SolveOptions | undefined
+}
+
+interface FakeSolver extends StructSolverService {
+  readonly calls: readonly SolverCall[]
+}
+
+interface FakeSolverOptions {
+  readonly solverId?: string
+  readonly supportedTypes?: readonly string[]
+  readonly solve?: (model: AnalysisModel, options?: SolveOptions) => Promise<SolveResult>
+}
+
+/** 替身求解器：记录每次调用，返回值可替换。 */
+function fakeSolver(options: FakeSolverOptions = {}): FakeSolver {
+  const solverId = options.solverId ?? 'fake'
+  const calls: SolverCall[] = []
+  return {
+    solverId,
+    solverVersion: '9.9.9-test',
+    supportedTypes: options.supportedTypes ?? ['frame3d'],
+    solve: async (model, solveOptions) => {
+      calls.push({ model, options: solveOptions })
+      return options.solve === undefined
+        ? fakeResult(solverId)
+        : options.solve(model, solveOptions)
+    },
+    calls,
+  }
+}
+
+/** 最小可用的求解结果：只要求 provenance 字段齐全。 */
+function fakeResult(solverId: string): SolveResult {
+  return {
+    cases: { 恒载: { displacements: new Float64Array([0, 0, 0]) } },
+    provenance: {
+      solverId,
+      solverVersion: '9.9.9-test',
+      inputHash: 'fake-input-hash',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+}
+
+interface Harness {
+  readonly workbench: StructWorkbench
+  readonly solvers: StructSolverRegistry
+  readonly documentChanged: { readonly invalidated: readonly string[] }[]
+  readonly resultChanged: AnalysisRun[]
+  /** 推进注入的时钟。 */
+  advance(ms: number): void
+}
+
+function createHarness(options: { solvers?: StructSolverRegistry } = {}): Harness {
+  const solvers = options.solvers ?? new StructSolverRegistryImpl()
+  const documentChanged: { readonly invalidated: readonly string[] }[] = []
+  const resultChanged: AnalysisRun[] = []
+  let time = 1_000
+
+  const workbench = new StructWorkbench({
+    solvers,
+    emitDocumentChanged: (invalidated) => {
+      documentChanged.push({ invalidated })
+    },
+    emitResultChanged: (run) => {
+      resultChanged.push(run)
+    },
+    now: () => time,
+  })
+
+  return {
+    workbench,
+    solvers,
+    documentChanged,
+    resultChanged,
+    advance: (ms) => {
+      time += ms
+    },
+  }
+}
+
+/**
+ * 运行时边界：`ProjectDocument` 是类型承诺，磁盘/网络来的数据并不保证。
+ *
+ * 这类用例**必须**绕过类型检查直接构造畸形数据——
+ * 用 `as unknown as ProjectDocument` 是有意的（与 `validate-document.test.ts` 同一手法），
+ * 因为要验证的正是"类型承诺不成立时"的行为。
+ */
+function malformed(value: unknown): ProjectDocument {
+  return value as ProjectDocument
+}
+
+/* ─────────────────────────── open：严格打开 ─────────────────────────── */
+
+test('open 拒绝畸形文档并给出 document-malformed', () => {
+  const { workbench } = createHarness()
+  assert.throws(() => workbench.open(malformed(null)), /document-malformed/)
+  assert.throws(
+    () => workbench.open(malformed({ ...beamDocument(), members: null })),
+    /document-malformed/,
+  )
+})
+
+test('open 拒绝不支持的格式版本与单位制', () => {
+  const { workbench } = createHarness()
+  assert.throws(
+    () => workbench.open(malformed({ ...beamDocument(), formatVersion: 99 })),
+    /format-version-unsupported/,
+  )
+  assert.throws(
+    () => workbench.open(malformed({ ...beamDocument(), units: 'mm' })),
+    /units-unsupported/,
+  )
+})
+
+test('open 拒绝自相矛盾的文档（重复 id / nextId 水位过小）', () => {
+  const { workbench } = createHarness()
+  const base = beamDocument()
+  assert.throws(
+    () => workbench.open(malformed({ ...base, members: [base.members[0], base.members[0]] })),
+    /member-duplicate/,
+  )
+  assert.throws(
+    () => workbench.open(malformed({ ...base, nextId: 1 })),
+    /next-id-too-small/,
+  )
+})
+
+test('open 成功后 document() 返回等价快照（每次都是新对象）', () => {
+  const { workbench } = createHarness()
+  const document = beamDocument()
+  workbench.open(document)
+
+  assert.deepEqual(workbench.document(), document)
+  assert.notEqual(workbench.document(), workbench.document(), '每次返回新对象，避免调用方原地改到仓库')
+})
+
+test('open 换文档会作废上一份文档的结果', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+  const first = await workbench.run()
+
+  // 换一份几何不同的文档：即使结果对象长得一样，也不是同一份输入的产物。
+  workbench.open(
+    beamDocument({
+      members: [
+        {
+          id: 1,
+          kind: 'beam',
+          name: 'B1',
+          sectionId: 2,
+          materialId: 3,
+          points: [
+            [0, 0, 0],
+            [8, 0, 0],
+          ],
+        },
+      ],
+    }),
+  )
+  assert.equal(workbench.result(), undefined, '结果属于上一份文档，不应跨 open 生效')
+  assert.equal(workbench.stale, false, '没有可过期的结果')
+
+  const second = await workbench.run()
+  assert.equal(workbench.result(), second)
+  assert.notEqual(second.inputHash, first.inputHash, '新文档必须得到新的输入哈希')
+})
+
+/* ─────────────────────────── 未打开文档 ─────────────────────────── */
+
+test('未打开文档时所有入口都给出可操作错误', async () => {
+  const { workbench } = createHarness()
+
+  assert.throws(() => workbench.document(), /还没有打开文档/)
+  assert.throws(() => workbench.check(), /还没有打开文档/)
+  assert.throws(() => workbench.edit(() => {}), /还没有打开文档/)
+  await assert.rejects(workbench.run(), /还没有打开文档/)
+
+  assert.equal(workbench.result(), undefined)
+  assert.equal(workbench.stale, false, '从未求解过就谈不上过期')
+})
+
+/* ─────────────────────────── check ─────────────────────────── */
+
+test('check 如实报告 warning（缺特化插件）且不阻断打开', () => {
+  const { workbench } = createHarness()
+  workbench.open(beamDocument({ specializations: ['multistory'] }))
+
+  const report = workbench.check()
+  assert.equal(report.ok, true, '缺插件是 warning，不是 error')
+  const warning = report.issues.find((issue) => issue.code === 'specialization-missing')
+  assert.ok(warning, '必须显式报告缺失的特化，而不是静默当成已装')
+  assert.equal(warning.severity, 'warning')
+})
+
+/* ─────────────────────────── run：完整链 ─────────────────────────── */
+
+test('run 走完整链：检查 → 派生 → 校验 IR → pick → 求解 → 缓存', async () => {
+  const { workbench, solvers, advance } = createHarness()
+  const solver = fakeSolver()
+  solvers.register(solver)
+  workbench.open(beamDocument())
+
+  const running = workbench.run()
+  advance(250)
+  const run = await running
+
+  assert.equal(solver.calls.length, 1, '求解器恰好被调用一次')
+  assert.equal(run.solverId, 'fake')
+  assert.match(run.inputHash, /^[0-9a-f]{8}$/, 'inputHash 是 hashAnalysisModel 的 8 位十六进制')
+  assert.ok(run.derivedFingerprint.length > 0, '派生规则指纹必须随结果带出')
+  assert.equal(run.result.provenance.solverId, 'fake')
+  assert.equal(run.elapsedMs, 250, 'elapsedMs 用注入的时钟算，不依赖真实耗时')
+  assert.equal(run.ranAt, new Date(1_250).toISOString())
+  assert.equal(workbench.result(), run)
+  assert.equal(workbench.stale, false)
+})
+
+test('run 在文档有 error 时拒绝，列出全部 error，且不调用求解器', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver()
+  solvers.register(solver)
+  workbench.open(beamDocument())
+
+  // 两条独立的 error：材料 E 为负、截面 properties 非正。
+  // 命令栈不校验物理量，这正是 run 必须重新 check() 的原因。
+  workbench.edit((store) => {
+    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
+    store.updateSection(2, {
+      name: '梁 300×600',
+      shape: 'rect',
+      params: { b: 0.3, h: 0.6 },
+      properties: { A: -1, Iu: 1, Iv: 1, J: 1 },
+    })
+  })
+  assert.equal(workbench.check().ok, false)
+
+  await assert.rejects(workbench.run(), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /2 项 error/)
+    assert.match(error.message, /material-E-invalid/)
+    assert.match(error.message, /section-properties-invalid/)
+    return true
+  })
+  assert.equal(solver.calls.length, 0, '检查没过就不该进入求解')
+})
+
+test('run 在派生失败时拒绝（文档检查通过也要挡住）', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver()
+  solvers.register(solver)
+  workbench.open(beamDocument())
+
+  // 校验器不管截面尺寸；派生层才按形状解释 params。
+  workbench.edit((store) =>
+    store.updateSection(2, { name: '梁', shape: 'rect', params: { b: -0.3, h: 0.6 } }),
+  )
+  assert.equal(workbench.check().ok, true, '文档层面没有 error')
+
+  await assert.rejects(workbench.run(), /派生失败，无法求解：.*params/)
+  assert.equal(solver.calls.length, 0)
+})
+
+/* ─────────────────────────── run：并发与编辑闸门 ─────────────────────────── */
+
+/** 一个可以"卡住"的求解器：第一次求解等门开，之后立即返回。 */
+function gatedSolver(gate: Promise<void>): FakeSolver {
+  let invocations = 0
+  return fakeSolver({
+    solve: async () => {
+      invocations += 1
+      if (invocations === 1) await gate
+      return fakeResult('fake')
+    },
+  })
+}
+
+function deferred(): { readonly promise: Promise<void>; release(): void } {
+  let release: (() => void) | undefined
+  const promise = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return {
+    promise,
+    release: () => {
+      release?.()
+    },
+  }
+}
+
+test('run 期间 edit 抛可操作错误，结束后恢复可编辑', async () => {
+  const { workbench, solvers } = createHarness()
+  const gate = deferred()
+  solvers.register(gatedSolver(gate.promise))
+  workbench.open(beamDocument())
+
+  const running = workbench.run()
+  assert.throws(
+    () => workbench.edit((store) => store.setSection(1, undefined)),
+    /正在计算（已 \d+ ms），请等它结束或取消/,
+  )
+  assert.throws(() => workbench.open(beamDocument()), /被拒绝：正在计算/)
+
+  gate.release()
+  await running
+
+  // 结束后闸门打开：编辑恢复正常。
+  workbench.edit((store) => store.setSection(1, undefined))
+  assert.equal(workbench.document().members[0]?.sectionId, undefined)
+})
+
+test('并发 run 显式拒绝（不返回同一个 Promise）', async () => {
+  const { workbench, solvers } = createHarness()
+  const gate = deferred()
+  const solver = gatedSolver(gate.promise)
+  solvers.register(solver)
+  workbench.open(beamDocument())
+
+  const first = workbench.run()
+  await assert.rejects(workbench.run(), /已有一次计算在进行/)
+
+  gate.release()
+  await first
+
+  // 结束后锁释放：可以再跑一次。
+  const second = await workbench.run()
+  assert.equal(second.solverId, 'fake')
+  assert.equal(solver.calls.length, 2)
+})
+
+test('run 失败后也释放并发锁（失败不能把服务锁死）', async () => {
+  const { workbench, solvers } = createHarness()
+  let invocations = 0
+  solvers.register(
+    fakeSolver({
+      solve: async () => {
+        invocations += 1
+        if (invocations === 1) throw new Error('内核崩了')
+        return fakeResult('fake')
+      },
+    }),
+  )
+  workbench.open(beamDocument())
+
+  await assert.rejects(workbench.run(), /求解失败（求解器 fake）：内核崩了/)
+  assert.equal((await workbench.run()).solverId, 'fake')
+})
+
+/* ─────────────────────────── result / stale 绑定 ─────────────────────────── */
+
+test('result 只在 inputHash 相同时返回；改文档即过期', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+  const run = await workbench.run()
+
+  assert.equal(workbench.result(), run)
+  assert.equal(workbench.stale, false)
+
+  workbench.edit((store) =>
+    store.updateSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
+  )
+  assert.equal(workbench.result(), undefined, '不得返回过期结果')
+  assert.equal(workbench.stale, true)
+})
+
+test('改回原样后旧结果重新可用（按哈希绑定，不按版本号）', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+  const run = await workbench.run()
+
+  workbench.edit((store) =>
+    store.updateSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
+  )
+  assert.equal(workbench.stale, true)
+
+  // 改回与结果绑定的那份输入完全一致：哈希一致，结果无需重算即可复用。
+  workbench.edit((store) =>
+    store.updateSection(2, {
+      name: '梁 300×600',
+      shape: 'rect',
+      params: { b: 0.3, h: 0.6 },
+    }),
+  )
+  assert.equal(workbench.result(), run)
+  assert.equal(workbench.stale, false)
+})
+
+test('当前文档派生失败时视为过期（算不出哈希就不能声称结果有效）', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+  await workbench.run()
+
+  // 清掉截面引用 → 派生失败。
+  workbench.edit((store) => store.setSection(1, undefined))
+  assert.equal(workbench.result(), undefined)
+  assert.equal(workbench.stale, true)
+})
+
+test('run 失败不覆盖上一次成功结果；修回输入后旧结果重新可用', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+  const first = await workbench.run()
+
+  workbench.edit((store) => store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }))
+  await assert.rejects(workbench.run(), /material-E-invalid/)
+  assert.equal(workbench.result(), undefined)
+  assert.equal(workbench.stale, true)
+
+  workbench.edit((store) => store.updateMaterial(3, MATERIAL))
+  assert.equal(workbench.result(), first, '输入修回来了，原结果仍然可用')
+  assert.equal(workbench.stale, false)
+})
+
+/* ─────────────────────────── pick 失败转成可操作错误 ─────────────────────────── */
+
+test('pick 失败 no-solver：run 拒绝并说明装什么', async () => {
+  const { workbench, solvers } = createHarness()
+  workbench.open(beamDocument())
+
+  await assert.rejects(workbench.run(), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /no-solver/)
+    assert.match(error.message, /没有注册任何求解器/)
+    return true
+  })
+})
+
+test('pick 失败 ambiguous：两个求解器都能算时要求显式指定', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver({ solverId: 'a' }))
+  solvers.register(fakeSolver({ solverId: 'b' }))
+  workbench.open(beamDocument())
+
+  await assert.rejects(workbench.run(), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /ambiguous/)
+    assert.match(error.message, /preferredId/)
+    return true
+  })
+
+  // 显式指定后即可求解——对拍场景不该被"多候选"永久挡住。
+  assert.equal((await workbench.run({ solverId: 'b' })).solverId, 'b')
+})
+
+test('pick 失败 preferred-unsupported 与 unknown-preferred 显式区分', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver({ solverId: 'frame', supportedTypes: ['frame3d'] }))
+  solvers.register(fakeSolver({ solverId: 'truss', supportedTypes: ['truss'] }))
+  workbench.open(beamDocument())
+
+  await assert.rejects(workbench.run({ solverId: 'truss' }), /preferred-unsupported/)
+  await assert.rejects(workbench.run({ solverId: 'nope' }), /unknown-preferred/)
+})
+
+/* ─────────────────────────── 事件与选项透传 ─────────────────────────── */
+
+test('编辑后 document-changed 的 invalidated 用依赖图命名且非空', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(beamDocument())
+  assert.deepEqual(
+    documentChanged.at(-1)?.invalidated,
+    [],
+    '刚打开的新文档没有任何已失效的派生/结果',
+  )
+
+  workbench.edit((store) => store.setSection(1, undefined))
+  const payload = documentChanged.at(-1)
+  assert.ok(payload, '编辑必须发 document-changed')
+  assert.ok(payload.invalidated.length > 0, '改了模型必须报告失效面')
+  assert.ok(payload.invalidated.includes('member:1'), '构件级名字来自 store 依赖图')
+  assert.ok(payload.invalidated.includes('result'), '结果结点必须在失效面里')
+})
+
+test('run 后 result-changed 带完整 AnalysisRun（含 inputHash）', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+
+  const run = await workbench.run()
+  assert.equal(resultChanged.length, 1)
+  assert.equal(resultChanged[0], run, '事件里就是缓存的那个对象')
+  assert.match(run.inputHash, /^[0-9a-f]{8}$/)
+  assert.equal(run.ranAt, new Date(1_000).toISOString())
+})
+
+test('run 的 caseName 原样透传；未指定时不伪造空选项', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver()
+  solvers.register(solver)
+  workbench.open(beamDocument())
+
+  await workbench.run({ caseName: '恒载' })
+  assert.deepEqual(solver.calls[0]?.options, { caseName: '恒载' })
+
+  await workbench.run()
+  assert.equal(solver.calls[1]?.options, undefined)
+})
