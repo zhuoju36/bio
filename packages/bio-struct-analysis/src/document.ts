@@ -147,7 +147,7 @@ export type SectionShape = 'rect' | 'circle' | 'H' | 'box' | 'T' | 'composite'
 /**
  * 截面特性。
  *
- * `A/Iu/Iv/J` 是刚度矩阵必需的，给出 `properties` 时四项必须齐全；
+ * `A/Iu/Iv/J` 是刚度矩阵必需的，给出 `properties` 时四项必须齐全且为正；
  * 其余是验算用的（数据清单 §2② 的"截面模量 / 剪切面积 / 塑性发展系数"）。
  * 单位：`A/Asu/Asv` m²，`Iu/Iv/J` m⁴，`Wu/Wv` m³，`gammaU/gammaV` 无量纲。
  */
