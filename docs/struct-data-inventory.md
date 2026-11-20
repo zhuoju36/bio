@@ -53,6 +53,7 @@
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
 | 材料身份 | `id, name('C30'), kind(concrete/steel/composite)` | 引用目标 | 🔶 只有字符串 `material` |
+| 材料来源 | `origin: { kind:'manual', note? } \| { kind:'library', libraryId, libraryVersion, entryId }` | 导入即快照，库升级不影响已有项目（[ADR-0019](adr/0019-material-and-section-libraries.md)） | ❌ |
 | 强度 | `fck, fcd, ftk, ftd, fy, fyd` | 验算必需 | ❌ |
 | 弹性 | `E, ν` | `E` 现由构件 `props.E` 或材料表给 | 🔶 |
 | 物理 | `density, alphaT`（线膨胀系数） | 自重、温度作用 | 🔶 密度未落字段 |

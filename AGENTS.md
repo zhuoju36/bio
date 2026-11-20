@@ -85,6 +85,7 @@ cd ../bio-wt/<task> && pnpm install --offline   # 约 10 秒
   | 契约一致性 | 是否与 ADR-0017/0018、数据清单一致；命名与既有代码是否同风格 |
   | 类型严谨 | 有无 `as any`、`@ts-expect-error`、非空断言滥用、放宽 tsconfig |
   | 边界条件 | 空集合、重复 id、缺失引用、越界值、并发/重入 |
+  | 哈希覆盖 | 新增/修改了影响结果的字段时，`hashAnalysisModel` 是否仍然区分它们 |
   | 可诊断性 | 错误信息是否**可操作**（"缺什么、怎么补"），而不是"出错了" |
   | 测试 | 是否覆盖**决策点**（不只是覆盖行）；断言是否真的能失败 |
   | 越权 | 是否改了所有权之外的文件 |
@@ -127,6 +128,9 @@ cd ../bio-wt/<task> && pnpm install --offline   # 约 10 秒
   分组 `resolve()`、荷载生成器、指标、`analysisConfig` 默认值四条路影响；
 - 平台事件只发**文档级**变更，构件级明细由订阅方自己查；
 - 结果不入文档，按 `inputHash` 绑定，过期即失效；
+- **凡是影响求解结果的字段，`hashAnalysisModel` 必须覆盖**。hash 用**规范化序列化**
+  （递归、键排序、数字 `toPrecision(12)`），**不手维护字段清单**——手动清单必然漂移，
+  已经同时漏过 `element.releases` 与 `restraint.springs`；
 - 派生值可人工覆盖，但必须同时保留 `auto` 与 `manual`。
 
 ---
