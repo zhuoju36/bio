@@ -32,8 +32,10 @@
 | T4b | **派生补齐 IR 全域** + 自重接通（density 全链路） | 0017 §一 | `feat/struct-derive-ir` | ✅ 已合并（复审 1 blocker 修订后） |
 | T4c | femrs 适配层接受 `properties`（A/Iy/Iz/J，不要求 b/h） | 0017 §六 | — | ⏳ 仍未做（自重已经 T4b 接通） |
 | T5 | 求解器注册表（纯契约，`pick` 显式失败） | 0017 §十 | `feat/struct-solvers` | ✅ 已合并（`200e1a7`）· femrs 服务化留给 T6 |
-| T6 | 编排 workbench：`ctx.structAnalysis` + `ctx.structSolvers`（检查→派生→选求解器→求解→缓存→事件），**不含 UI** | 0017 §十 | `feat/struct-workbench` | 🔨 开工 |
-| T7 | 多高层特化：`bio-struct-multistory`（楼层分组 + 提取规则 + 导荷 + 层指标） | 0017 §四 | `feat/struct-multistory` | ⛔ 等 T4 |
+| T6 | 编排 workbench：`ctx.structAnalysis` + 三个注册表（solvers / specializations / metrics），**不含 UI** | 0017 §十 | `feat/struct-workbench` | ✅ 已合并（审计 pass + 注册表统一） |
+| T7a | 多高层特化：`bio-struct-multistory`（`storey` 分组种类 + 层指标 + 提取规则） | 0017 §四 | `feat/struct-multistory` | 🔨 开工 |
+| T7b | 装配迁移：profile/demo 改用 workbench + multistory，旧 `bio-plugin-struct` 退场 | 0017 §四 | — | ⏳ 等 T7a |
+| T7 | 多高层特化（已拆为 T7a + T7b） | 0017 §四 | — | 见下 |
 | T8 | 材料/截面库：注册表契约 + 一个内置库 + "从库导入"命令 | 0019 全部 | `feat/struct-libraries` | ⛔ 等 T4 |
 | T9 | 规范验算：`CheckSpec`/`CheckResult` 契约 + 一个参考验算插件骨架 | 0018 全部 | `feat/struct-check` | ⛔ 等 T1 |
 | T10 | workbench 界面：模型树 / 属性面板 / 荷载 / 结果视图 | 0017 §十（UI 半边） | `feat/struct-workbench-ui` | ⛔ 等 T6 |
