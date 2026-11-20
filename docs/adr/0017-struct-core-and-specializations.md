@@ -119,7 +119,7 @@ interface StructSpecialization {
 注册进 `ctx.structSpecializations`。多高层、桥梁、塔架、光伏、风电**互相并列**，
 由 profile 决定装哪几个——这与 [ADR-0012](0012-discipline-profiles.md) 的装配方式一致。
 
-**`bio-plugin-struct` 更名为 `bio-plugin-struct-multistory`**（插件统一 `bio-plugin-*` 前缀，`bio-struct-*` 留给库）：它现有的全部配置项
+**实际演进修正（T7c）**：原计划是把 `bio-plugin-struct` 更名为多高层插件，实际分叉成两件事——多高层的**特化能力**（`storey` 分组种类 + 层指标）由新建的 `bio-plugin-struct-multistory` 承担；旧插件的 `derive`/`solve` 已删除，**收窄为图纸提取插件**（包名保留，名字是历史遗留）。它现有的全部配置项
 （梁截面、梁标高、柱高、轴网算不算梁）都是多高层建筑假设，留在通用名字下会持续误导。
 
 ### 五、项目声明自己需要哪些特化，缺失时诚实降级

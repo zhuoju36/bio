@@ -35,7 +35,7 @@
 | T6 | 编排 workbench：`ctx.structAnalysis` + 三个注册表（solvers / specializations / metrics），**不含 UI** | 0017 §十 | `feat/struct-workbench` | ✅ 已合并（审计 pass + 注册表统一） |
 | T7a | 多高层特化：`bio-plugin-struct-multistory`（`storey` 分组种类 + 层指标） | 0017 §四 | `feat/struct-multistory` | ✅ 已合并（含指标契约扩 IR） |
 | T7b | 装配迁移：profile/demo 改用 workbench + multistory；v1 文档升级接线 | 0017 §四 · 0020 §五 | `feat/struct-assembly` | ✅ 已合并 |
-| T7c | 旧 `bio-plugin-struct` 退场：提取规则提升为特化 `extractor` 能力，包内 derive/solve 删除 | 0017 §四 | — | ⏳ 需先定义 extractor 契约 |
+| T7c | 旧 `bio-plugin-struct` 收窄为**图纸提取**插件：删除 `derive`/`solve`（包名保留，README 说明职责） | 0017 §四 | `feat/struct-extract-only` | ✅ 已合并 |
 | T6b | workbench 的槽位声明拆出独立类型入口，避免能力插件 type-import 整个插件入口 | 0017 §十 | — | ⏳ 开发者体验，非阻塞 |
 | T4d | 构件 / 支座 的编辑 API（`addMember/updateMember/removeMember` + 支座 CRUD，34 例测试） | 0017 §十 | `feat/struct-edit` | ✅ 已合并 |
 | T4e | 编辑后一致性提示：`edit/open` 后跑文档校验，`document-changed` 载荷带 `issues` | 0017 §十 · 0018 §七 | `feat/struct-edit-guard` | ✅ 已合并 |
