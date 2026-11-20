@@ -104,9 +104,26 @@ export interface ExtractOptions {
 export interface StructService {
   /** 从图纸提取构件（行内规则来自本插件配置）。 */
   extract(document: DraftDocument, options?: ExtractOptions): ExtractionResult
-  /** 派生分析模型（模型**完全没给定义**时，用本插件生成的截面/材料补上）。 */
+  /**
+   * 派生分析模型（模型**完全没给定义**时，用本插件生成的截面/材料补上）。
+   *
+   * @deprecated 派生属于模型仓库/工作台，不属于某个专业插件
+   * （ADR-0017 §一§四：派生是纯函数 `(doc) => IR`，特化插件不参与）。
+   * 请改用 `@zhuoju36/bio-struct-model` 的 `StructModelStore.derive()`，
+   * 或 `@zhuoju36/bio-plugin-struct-workbench` 的 `ctx.structAnalysis`（它会把
+   * 检查 → 派生 → 选求解器 → 求解 → 缓存串起来）。
+   * 本方法只为兼容旧调用方保留，**不要新增调用**；删除它属于 T7c（旧插件退场）。
+   */
   derive(model: StructModel): ReturnType<StructModelStore['derive']>
-  /** 求解。 */
+  /**
+   * 求解。
+   *
+   * @deprecated 求解器已改为注册表 + 编排，不再由专业插件直接持有内核
+   * （ADR-0017 §十）。请打开文档后走 `@zhuoju36/bio-plugin-struct-workbench`
+   * 的 `ctx.structAnalysis.open(document)` → `run()`：
+   * 结果按 `inputHash` 绑定输入、过期即失效，这些语义本方法都没有。
+   * 本方法只为兼容旧调用方保留，**不要新增调用**；删除它属于 T7c（旧插件退场）。
+   */
   solve(model: AnalysisModel): Promise<SolveResult>
   /** 本插件为配置生成的截面/材料定义；调用方用它与提取出的构件组成文档。 */
   readonly definitions: StructDefinitions
@@ -255,6 +272,7 @@ export default class StructPlugin extends Service implements StructService {
     )
   }
 
+  /** @deprecated 见 {@link StructService.derive}：改用 `StructModelStore.derive()` 或 workbench。 */
   derive(model: StructModel): ReturnType<StructModelStore['derive']> {
     // 提取结果只带引用；调用方**完全没给定义**时才用本插件根据配置生成的那份。
     // 只给一边时不得把"调用方截面 + 插件材料"拼在一起——那会产生一份谁也没配置过的
@@ -266,6 +284,10 @@ export default class StructPlugin extends Service implements StructService {
     return store.derive()
   }
 
+  /**
+   * @deprecated 见 {@link StructService.solve}：改用
+   * `@zhuoju36/bio-plugin-struct-workbench` 的 `ctx.structAnalysis.open()` → `run()`。
+   */
   solve(model: AnalysisModel): Promise<SolveResult> {
     return this.solver.solve(model)
   }

@@ -38,12 +38,21 @@ importers:
       '@zhuoju36/bio-plugin-struct':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct
+      '@zhuoju36/bio-plugin-struct-multistory':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-struct-multistory
+      '@zhuoju36/bio-plugin-struct-workbench':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-struct-workbench
       '@zhuoju36/bio-sdk':
         specifier: workspace:*
         version: link:../../packages/bio-sdk
       '@zhuoju36/bio-settings':
         specifier: workspace:*
         version: link:../../packages/bio-settings
+      '@zhuoju36/bio-struct-analysis':
+        specifier: workspace:*
+        version: link:../../packages/bio-struct-analysis
       '@zhuoju36/bio-struct-from-draft':
         specifier: workspace:*
         version: link:../../packages/bio-struct-from-draft

@@ -19,13 +19,18 @@ import type { DraftEntity, DraftGeometryEntity } from '@zhuoju36/bio-draft'
 import type {} from '@zhuoju36/bio-plugin-ai'
 import type {} from '@zhuoju36/bio-plugin-cad'
 import type {} from '@zhuoju36/bio-plugin-struct'
+// 空类型导入：`ctx.structAnalysis` 的类型由 workbench 的 `declare module 'cordis'` 提供，
+// 必须让它进入本文件的作用域；运行时装配由 profile 清单负责。
+import type {} from '@zhuoju36/bio-plugin-struct-workbench'
 import { createFileStore } from '@zhuoju36/bio-settings'
 import { createHost } from '@zhuoju36/bio-host'
 import { createProfileRuntime, installLoader, resolvePluginClient } from '@zhuoju36/bio-host'
 import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
+import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
-import { buildAnalysisModel, listWorkspaces } from './src/model.ts'
+import { buildWorkspace, listWorkspaces } from './src/model.ts'
 import { PROFILES, findProfile } from './src/profiles.ts'
+import { solveRequest } from './src/solve.ts'
 
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -63,6 +68,11 @@ for (const [label, path] of [
 }
 
 const femrsPath = process.env['FEMRS_MODULE'] ?? FEMRS_CANDIDATES.find((p) => existsSync(p))
+if (femrsPath) {
+  // 探测到的路径要写回环境变量：femrs 求解器插件按约定「配置留空 → 读 FEMRS_MODULE」，
+  // 不写回的话，自动探测只对旧插件的显式构造生效，装配出来的求解器会因缺内核而起不来。
+  process.env['FEMRS_MODULE'] = femrsPath
+}
 if (!femrsPath) {
   console.error('找不到 femrs WASM 产物。请先在其仓库执行：')
   console.error('  cargo build -p fem-wasm --target wasm32-unknown-unknown --release')
@@ -161,6 +171,9 @@ for (const layer of profile.layers) {
 const capabilities = {
   cad: (host.ctx as unknown as Record<string, unknown>)['cad'] !== undefined,
   struct: (host.ctx as unknown as Record<string, unknown>)['struct'] !== undefined,
+  /** 求解走工作台；只有它在了才谈得上"能算"（求解器是另一层，选不出来会显式失败）。 */
+  structAnalysis:
+    (host.ctx as unknown as Record<string, unknown>)['structAnalysis'] !== undefined,
   ai: (host.ctx as unknown as Record<string, unknown>)['ai'] !== undefined,
 }
 
@@ -573,9 +586,21 @@ const server = createServer(async (request, response) => {
       // 提取规则由**结构专业插件**决定（ADR-0011 §七），平台不知道
       // "梁图层上的线是梁"。规则取值来自该插件的设置。
       const result = host.ctx.struct.extract(document)
-      const derived = host.ctx.struct.derive({ name: `来自图纸：${fixture.title}`, members: [...result.members] })
+      // 派生属于 store（`ctx.struct.derive` 已标废弃）：提取结果只带 `sectionId` /
+      // `materialId` 引用，所以要显式把插件生成的定义一起交给 store。
+      // 这里构造的是**完整 v2 文档**（store 负责补 `patterns` 等集合）；
+      // 工况只能引用样式，不能内联荷载。
+      const store = new StructModelStore({
+        name: `来自图纸：${fixture.title}`,
+        members: [...result.members],
+        sections: host.ctx.struct.definitions.sections,
+        materials: host.ctx.struct.definitions.materials,
+      })
+      const derived = store.derive()
+      const extracted = store.snapshot()
 
       json(response, 200, {
+        formatVersion: extracted.formatVersion,
         documentEntities: document.entities().length,
         members: result.members.length,
         beams: result.members.filter((m) => m.kind === 'beam').length,
@@ -592,7 +617,7 @@ const server = createServer(async (request, response) => {
 
     if (url.pathname === '/api/state') {
       const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
-      const { analysis, derived, info } = buildAnalysisModel(workspaceId)
+      const { analysis, derived, info, document, migratedFrom } = buildWorkspace(workspaceId)
       const members = analysis.elements.map((element) => {
         const memberId =
           [...derived.memberToElement.entries()].find(([, e]) => e === element.id)?.[0] ?? element.id
@@ -614,6 +639,14 @@ const server = createServer(async (request, response) => {
       })
       json(response, 200, {
         workspace: info,
+        // 文档版本随几何一起下发：客户端拿到 `geometry.document.migratedFrom`
+        // 就能提示"这份文档已升级"，不需要再发一次请求。
+        document: {
+          formatVersion: document.formatVersion,
+          name: document.name,
+          guid: document.guid,
+          ...(migratedFrom === undefined ? {} : { migratedFrom }),
+        },
         dofs: analysis.dofs,
         nodes: analysis.nodes,
         members,
@@ -625,36 +658,38 @@ const server = createServer(async (request, response) => {
     }
 
     if (url.pathname === '/api/solve' && request.method === 'POST') {
-      const body = await readBody(request)
-      const payload = body
-        ? (JSON.parse(body) as { workspace?: string; sections?: Record<string, string> })
-        : {}
-      const workspaceId = payload.workspace ?? 'portal-frame'
-      const { analysis, derived } = buildAnalysisModel(workspaceId, payload.sections ?? {})
-
-      const started = Date.now()
-      if (!capabilities.struct) {
+      if (!capabilities.structAnalysis) {
         json(response, 503, {
-          error: `当前 profile（${profile.id}）没有装配结构插件，无法求解。`,
+          error:
+            `当前 profile（${profile.id}）没有装配结构工作台` +
+            '（bio-plugin-struct-workbench），无法求解。',
         })
         return
       }
-      const result = await host.ctx.struct.solve(analysis)
-      const elapsedMs = Date.now() - started
-
-      json(response, 200, {
-        workspaceId,
-        dofs: analysis.dofs,
-        nodes: analysis.nodes,
-        derivationFingerprint: derived.fingerprint,
-        elapsedMs,
-        cases: Object.entries(result.cases).map(([name, value]) => ({
-          name,
-          displacements: value.displacements ? Array.from(value.displacements) : [],
-          reactions: value.reactions ? Array.from(value.reactions) : [],
-        })),
-        provenance: result.provenance,
-      })
+      const body = await readBody(request)
+      let payload: { workspace?: string; sections?: Record<string, string>; document?: unknown }
+      try {
+        payload = body ? (JSON.parse(body) as typeof payload) : {}
+      } catch {
+        json(response, 400, { error: '请求体不是合法 JSON' })
+        return
+      }
+      try {
+        // 求解链路的唯一入口：**文档** → 工作台（检查 → 派生 → 选求解器 → 求解 → 缓存）。
+        // 这里不再手工拼 IR 交给某个插件，也不缓存"上次算过"——结果是否过期由工作台
+        // 按 inputHash 判定（ADR-0017 §一）。
+        // 请求体里的 `document` 走同一道版本门（v1 自动升级，响应带 migratedFrom）。
+        const solved = await solveRequest(host.ctx.structAnalysis, {
+          ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
+          ...(payload.sections === undefined ? {} : { sections: payload.sections }),
+          ...(payload.document === undefined ? {} : { document: payload.document }),
+        })
+        json(response, 200, solved)
+      } catch (error) {
+        // 文档不自洽 / 选不出求解器 / 求解器报错都是**可操作**的失败，
+        // 用 422 而不是笼统的 500，消息原样透给界面。
+        json(response, 422, { error: error instanceof Error ? error.message : String(error) })
+      }
       return
     }
 

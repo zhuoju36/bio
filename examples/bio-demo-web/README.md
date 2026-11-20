@@ -131,11 +131,16 @@ shell.registerSettingsSection({
 前端只负责画和点。所有数值来自 `/api/solve`：
 
 ```
-构件（工程模型）
-  → 派生规则（结点合并、截面方向）→ 分析模型 IR
-  → femrs WASM 内核（逐工况求解，组合按叠加原理）
-  → 位移 / 支座反力 + provenance
+文档（ProjectDocument v2；v1 在读取时自动升级并回传 migratedFrom）
+  → ctx.structAnalysis.open(document)      ← 编排归工作台，服务端不缓存结果
+  → 模型检查 → 派生规则（结点合并、截面方向）→ 分析模型 IR
+  → 求解器注册表 pick() → femrs WASM 内核（逐工况求解，组合按叠加原理）
+  → 位移 / 支座反力 + provenance（结果按 inputHash 绑定文档）
 ```
+
+装配上，求解链路由三个插件组成：**`bio-plugin-struct-workbench`（装配根与编排）
++ `bio-struct-solver-femrs`（求解器）+ `bio-plugin-struct-multistory`（特化）**。
+旧 `bio-plugin-struct` 仍提供图纸提取与客户端面板，它的 `derive`/`solve` 已标废弃。
 
 ## 为什么不早抽共享组件层
 
@@ -194,8 +199,9 @@ ADR-0009 的结论：**只有一个专业面板时抽共享层必然抽错**，
 - 结构插件不加载 → 它的三个面板、显示设置、**工作区选择**全部消失
 - 状态栏：`profile cad-only · 客户端插件 1 · 能力 cad`
 
-**工作区由插件提供**：门式刚架/悬臂梁是结构算例，不是应用的通用概念，
-所以左栏工作区选择是结构插件通过 `api.setWorkspaces()` 声明的。
+**工作区由插件提供**：门式刚架/悬臂梁（以及用于演示 v1 升级的「悬臂梁（v1 旧版）」）
+是结构算例，不是应用的通用概念，所以左栏工作区选择是结构插件通过
+`api.setWorkspaces()` 声明的。
 
 客户端插件加载失败会显示**不会自动消失的横幅**——
 toast 会消失，但"少了半块界面"不该消失。

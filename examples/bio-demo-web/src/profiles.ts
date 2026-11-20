@@ -46,31 +46,78 @@ const AI_LAYER = {
   ],
 }
 
+/**
+ * 结构专业的装配层（ADR-0017 §四 / §十）。
+ *
+ * 求解链路已经迁到工作台：**装配根（workbench）+ 求解器（femrs）+ 特化（multistory）**
+ * 三者并列，各自只登记自己的能力。装载顺序不是部署方的隐式责任——
+ * 求解器与特化都 `inject` workbench 提供的注册表，由 cordis 等注册表就绪；
+ * 清单里的 `requires` 只让装配报告在缺根时如实失败，而不是装出一个算不了的组合。
+ *
+ * 旧 `bio-plugin-struct` **没有消失**，但只剩提取（以及它自带的客户端面板）：
+ * 按 ADR-0017 §四，提取规则属于特化能力，其契约（`extractor`）尚未落地，
+ * 所以暂时留在旧插件里；`derive` / `solve` 已标废弃，退场见 T7c。
+ */
+const STRUCT_LAYER = {
+  bundle: '@zhuoju36/bio-bundle-struct',
+  manifests: [
+    {
+      id: 'bio-plugin-struct-workbench',
+      entry: '@zhuoju36/bio-plugin-struct-workbench',
+      name: '结构工作台',
+      trustLevel: 'official' as const,
+      // 装配根一次提供四张表/编排服务；能力插件只 inject + register。
+      provides: ['structSolvers', 'structSpecializations', 'structMetrics', 'structAnalysis'],
+      capabilities: ['struct.analysis'],
+    },
+    {
+      id: 'bio-plugin-struct-solver-femrs',
+      // 求解器包没有默认导出，清单 entry 统一要求默认导出组件，
+      // 所以经应用侧的一行适配入口装配（见 src/femrs-plugin.ts）。
+      entry: './src/femrs-plugin.ts',
+      name: 'femrs 求解器',
+      trustLevel: 'official' as const,
+      provides: ['structSolvers'],
+      capabilities: ['struct.solve'],
+      requires: ['bio-plugin-struct-workbench'],
+      config: {
+        // femrsModule 刻意留空：插件约定回退到 FEMRS_MODULE 环境变量，
+        // 由部署环境（或应用启动时探测到的产物路径）给出，平台不硬编码 femrs 仓库位置。
+        // 规范引用会进 provenance，是计算书要引用的东西；这里只写不会随机器变的值。
+        standards: 'GB50009-2012, GB50010-2010',
+      },
+    },
+    {
+      id: 'bio-plugin-struct-multistory',
+      entry: '@zhuoju36/bio-plugin-struct-multistory',
+      name: '多高层特化',
+      trustLevel: 'official' as const,
+      // 特化只登记分组种类与体系指标，不参与派生（ADR-0017 §一§四）。
+      provides: ['structSpecializations', 'structMetrics'],
+      capabilities: ['struct.specialization.multistory'],
+      requires: ['bio-plugin-struct-workbench'],
+    },
+    {
+      id: 'bio-plugin-struct',
+      entry: '@zhuoju36/bio-plugin-struct',
+      name: '结构（提取）',
+      trustLevel: 'official' as const,
+      provides: ['struct'],
+      // 求解能力已迁走；这里只保留图纸提取，避免能力标签继续暗示"它负责求解"。
+      capabilities: ['struct.extract'],
+      client: './client/index.js',
+      // 软依赖：有 CAD 就从图纸提取，没装也能手工建模
+      recommends: ['bio-plugin-cad'],
+    },
+  ],
+}
+
 /** 结构专业。 */
 export const STRUCT_PROFILE: BioProfile = {
   id: 'struct',
   name: '结构设计',
-  description: 'CAD 基线 + 结构提取与求解',
-  layers: [
-    CAD_BASELINE,
-    AI_LAYER,
-    {
-      bundle: '@zhuoju36/bio-bundle-struct',
-      manifests: [
-        {
-          id: 'bio-plugin-struct',
-          entry: '@zhuoju36/bio-plugin-struct',
-          name: '结构',
-          trustLevel: 'official',
-          provides: ['struct'],
-          capabilities: ['struct.extract', 'struct.solve'],
-          client: './client/index.js',
-          // 软依赖：有 CAD 就从图纸提取，没装也能手工建模
-          recommends: ['bio-plugin-cad'],
-        },
-      ],
-    },
-  ],
+  description: 'CAD 基线 + 结构工作台（femrs 求解、多高层特化）+ 图纸提取',
+  layers: [CAD_BASELINE, AI_LAYER, STRUCT_LAYER],
 }
 
 /** 只装 CAD，不装任何专业。 */
