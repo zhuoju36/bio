@@ -65,12 +65,21 @@ export class FemrsSolver implements StructSolverService {
       id: 'frame3d',
       nodeCount: 2,
       loadComponents: 6,
+      // 内核只有 udlY / udlZ 两个横向入口；qx 与 mx/my/mz 未接通。
+      // 这是**声明方**的能力声明，校验器只做机械判断（见 ElementTypeSpec）。
+      supportedLoadComponents: [1, 2],
       requiredProps: ['E', 'b', 'h', 'bDir', 'hDir'],
       description: '空间刚架单元（2 节点，每节点 6 自由度）',
     })
   }
 
   async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
+    // ── 0. 先算输入哈希 ──────────────────────────────────────
+    // 放在加载内核之前：IR 里若混入 Map/Date/类实例等无法规范化的东西，
+    // 这里立刻失败，而不是算完一遍、拼 provenance 时才发现。
+    // 同时避免大模型白算一遍——哈希只算一次，随后直接复用。
+    const inputHash = hashAnalysisModel(model)
+
     const module = await this.#load()
     this.#version = module.version()
 
@@ -110,7 +119,7 @@ export class FemrsSolver implements StructSolverService {
       solverId: this.solverId,
       solverVersion: this.solverVersion,
       kernelVersion: this.solverVersion,
-      inputHash: hashAnalysisModel(model),
+      inputHash,
       elementTypes: support.required,
       timestamp: new Date().toISOString(),
       ...(this.#options.derivationFingerprint !== undefined
@@ -142,7 +151,9 @@ export class FemrsSolver implements StructSolverService {
     loadCase: NonNullable<AnalysisModel['loadCases']>[number],
   ): CaseResult {
     const femrsModel = new module.FemModel(model.dofs)
-    this.#buildGeometry(femrsModel, model)
+    // 均布荷载只能随单元一次性传入（见 #buildGeometry 的说明），
+    // 因此建几何时必须知道本工况的单元荷载。
+    this.#buildGeometry(femrsModel, model, loadCase)
     this.#applyRestraints(femrsModel, model)
     this.#applyLoads(femrsModel, loadCase)
 
@@ -159,14 +170,27 @@ export class FemrsSolver implements StructSolverService {
     } as CaseResult
   }
 
-  /** 建模：结点与单元。 */
-  #buildGeometry(femrsModel: FemrsModel, model: AnalysisModel): void {
+  /**
+   * 建模：结点与单元。
+   *
+   * ⚠️ **单元均布荷载只能在这一步传入**：femrs 的 `addFrame3D` 是唯一接收
+   * `udlY/udlZ` 的入口（`femrs/crates/fem-wasm/src/lib.rs:280-320`），
+   * 单元加入模型后没有第二处可以补加。因此每个单元仍然**只调用一次**
+   * `addFrame3D`，把 udl 与释放作为这一次调用的参数带上。
+   */
+  #buildGeometry(
+    femrsModel: FemrsModel,
+    model: AnalysisModel,
+    loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  ): void {
     const coords = new Map<number, Vector3>()
     for (const node of model.nodes) {
       const c: Vector3 = [node.coords[0], node.coords[1], node.coords[2]]
       coords.set(node.id, c)
       femrsModel.addNode(node.id, c[0], c[1], c[2])
     }
+
+    const udls = elementUdlByElement(loadCase)
 
     for (const element of model.elements) {
       if (element.type === 'frame3d') {
@@ -177,6 +201,8 @@ export class FemrsSolver implements StructSolverService {
           throw new Error(`单元 ${element.id} 的结点坐标缺失`)
         }
         const properties = this.#sectionProperties(element, p1, p2)
+        const { hinge1, hinge2 } = releaseFlags(element)
+        const udl = udls.get(element.id)
         femrsModel.addFrame3D(
           element.id,
           n1,
@@ -186,6 +212,10 @@ export class FemrsSolver implements StructSolverService {
           properties.Iy,
           properties.Iz,
           properties.J,
+          hinge1,
+          hinge2,
+          udl?.udlY,
+          udl?.udlZ,
         )
         continue
       }
@@ -245,21 +275,18 @@ export class FemrsSolver implements StructSolverService {
     }
   }
 
-  /** 施加荷载。 */
+  /**
+   * 施加结点集中荷载。
+   *
+   * 单元均布荷载不在这里——它必须随单元在 {@link FemrsSolver.#buildGeometry}
+   * 的那一次 `addFrame3D` 调用里传入。
+   */
   #applyLoads(
     femrsModel: FemrsModel,
     loadCase: NonNullable<AnalysisModel['loadCases']>[number],
   ): void {
     for (const force of loadCase.forces ?? []) {
       femrsModel.addLoad(force.node, force.dof, force.value)
-    }
-    // 单元均布荷载暂不支持——femrs 的 addFrame3D 支持 udl，
-    // 但把它接到 IR 的单元荷载语义需要再定一次局部方向约定，故显式拒绝。
-    if ((loadCase.elementLoads ?? []).length > 0) {
-      throw new Error(
-        '暂不支持单元上的均布荷载：其局部方向约定尚未确定。' +
-          '宁可显式拒绝，也不按错误的局部方向施加荷载。',
-      )
     }
   }
 
@@ -296,6 +323,83 @@ export class FemrsSolver implements StructSolverService {
     this.#module ??= await this.#options.load()
     return this.#module
   }
+}
+
+/** 一个单元在本工况下的局部横向均布荷载（N/m）。 */
+interface ElementUdl {
+  udlY: number
+  udlZ: number
+}
+
+/**
+ * 把本工况的单元荷载按单元汇总成 femrs 的 `udlY` / `udlZ`。
+ *
+ * IR 的 `ElementLoad.components` 对 frame3d 是
+ * `[qx, qy, qz, mx, my, mz]`（**局部**坐标，力 N/m、力矩 N·m/m），
+ * 而 `addFrame3D` 只有 `udlY` / `udlZ` 两个**横向均布力**入口
+ * （`femrs/crates/fem-wasm/src/lib.rs:294-296`；等效节点荷载的实现见
+ * `femrs/crates/fem-core/src/element/frame3d.rs:297-314`，正号沿局部轴正向）。
+ *
+ * `qy` / `qz` 是本适配层在注册单元类型时声明的支持范围
+ * （`supportedLoadComponents: [1, 2]`，见构造函数）；其余分量由校验器
+ * 机械拒绝，不会走到这里。
+ *
+ * 同一单元在本工况出现多条荷载时按分量线性叠加求和（IR 契约规定的合并规则）：
+ * femrs 每个单元只有一对 udl，而线性静力下分布荷载可叠加——
+ * 这与"每个单元只调一次 addFrame3D"是同一件事。
+ */
+function elementUdlByElement(
+  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+): ReadonlyMap<number, ElementUdl> {
+  const byElement = new Map<number, ElementUdl>()
+  for (const load of loadCase.elementLoads ?? []) {
+    const udlY = load.components[1] ?? 0
+    const udlZ = load.components[2] ?? 0
+    // 两个分量都是 0 时传 undefined，让内核保持"该单元没有分布荷载"。
+    if (udlY === 0 && udlZ === 0) continue
+    const existing = byElement.get(load.element)
+    if (existing) {
+      existing.udlY += udlY
+      existing.udlZ += udlZ
+    } else {
+      byElement.set(load.element, { udlY, udlZ })
+    }
+  }
+  return byElement
+}
+
+/**
+ * IR 端部释放 → femrs 的 `hinge1` / `hinge2`。
+ *
+ * 内核事实（以只读源码为依据）：
+ *  - `addFrame3D` 只接受 `hinge1` / `hinge2` 两个布尔量，分别映射到
+ *    `Releases3D::hinge()` 或 `Releases3D::fixed()`
+ *    （`femrs/crates/fem-wasm/src/lib.rs:298-310`）；
+ *  - `Releases3D::hinge()` **只**释放 `bend_y` 与 `bend_z`，即局部 `ry` 与 `rz`
+ *    （`femrs/crates/fem-core/src/element/frame3d.rs:41-49`），轴力与扭转（`rx`）仍然传递；
+ *  - 因此 `['ry','rz']` 之外的任何组合（仅 ry、仅 rz、含 rx）**无法表达**，
+ *    必须显式失败——否则会给出"看起来铰接了、实际仍传递弯矩"的结果。
+ */
+function releaseFlags(element: AnalysisElement): { hinge1: boolean; hinge2: boolean } {
+  return {
+    hinge1: endIsHinge(element, 'i'),
+    hinge2: endIsHinge(element, 'j'),
+  }
+}
+
+/** 单个端部是否等价于 femrs 的球铰。 */
+function endIsHinge(element: AnalysisElement, end: 'i' | 'j'): boolean {
+  const released = element.releases?.[end]
+  if (released === undefined || released.length === 0) return false
+  const unique = new Set(released)
+  if (unique.size === 2 && unique.has('ry') && unique.has('rz')) return true
+  throw new Error(
+    `单元 ${element.id} 的 ${end} 端释放 [${released.join(', ')}] 无法用 femrs 表达：` +
+      `femrs 的 hinge 只提供「同时释放 ry 与 rz」的球铰（Releases3D::hinge），` +
+      `轴力与扭转 rx 仍传递，也没有只释放 ry 或只释放 rz 的开关。` +
+      `请把该端改成 ['ry', 'rz']（铰接处需要拆分结点），或去掉该端释放；` +
+      `单轴/扭转铰需要内核新增参数，不能在这里悄悄丢掉。`,
+  )
 }
 
 /** 数组按系数累加。 */
@@ -335,6 +439,8 @@ function isVector3(value: unknown): value is Vector3 {
  * ```
  *
  * ⚠️ 竖杆与水平杆的局部 y 取法不同——这正是惯性矩必须**投影**而不能直接给的原因。
+ * 单元均布荷载的 `udlY` / `udlZ` 也沿这组局部轴（正号即 ex/ey/ez 的正向），
+ * 与等效节点荷载 `local_equivalent_load` 使用同一组轴。
  */
 export function femrsLocalAxes(
   p1: Vector3,
