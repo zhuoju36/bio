@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 
 import type { DraftEntity, DraftGeometryEntity } from '@zhuoju36/bio-draft'
+import type {} from '@zhuoju36/bio-plugin-ai'
 import type {} from '@zhuoju36/bio-plugin-cad'
 import type {} from '@zhuoju36/bio-plugin-struct'
 import { createFileStore } from '@zhuoju36/bio-settings'
@@ -160,6 +161,7 @@ for (const layer of profile.layers) {
 const capabilities = {
   cad: (host.ctx as unknown as Record<string, unknown>)['cad'] !== undefined,
   struct: (host.ctx as unknown as Record<string, unknown>)['struct'] !== undefined,
+  ai: (host.ctx as unknown as Record<string, unknown>)['ai'] !== undefined,
 }
 
 const MIME: Record<string, string> = {
@@ -420,6 +422,44 @@ const server = createServer(async (request, response) => {
         json(response, 200, { ...result, elapsedMs: Date.now() - started })
       } catch (error) {
         json(response, 503, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    // ── AI 助手：密钥只在服务端，浏览器拿不到 ──
+    if (url.pathname === '/api/ai/status') {
+      if (!capabilities.ai) {
+        json(response, 200, { configured: false, model: null, reason: `当前 profile（${profile.id}）没有装配 AI 插件。` })
+        return
+      }
+      json(response, 200, { configured: host.ctx.ai.configured, model: host.ctx.ai.model })
+      return
+    }
+
+    if (url.pathname === '/api/ai/chat' && request.method === 'POST') {
+      if (!capabilities.ai) {
+        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 AI 插件。` })
+        return
+      }
+      let payload: { messages?: unknown; tools?: unknown }
+      try {
+        payload = JSON.parse(await readBody(request))
+      } catch {
+        json(response, 400, { error: '请求体不是合法 JSON' })
+        return
+      }
+      if (!Array.isArray(payload.messages) || payload.messages.length === 0) {
+        json(response, 400, { error: 'messages 必须是非空数组' })
+        return
+      }
+      try {
+        const reply = await host.ctx.ai.chat({
+          messages: payload.messages as never,
+          ...(Array.isArray(payload.tools) ? { tools: payload.tools as never } : {}),
+        })
+        json(response, 200, reply)
+      } catch (error) {
+        json(response, 502, { error: error instanceof Error ? error.message : String(error) })
       }
       return
     }

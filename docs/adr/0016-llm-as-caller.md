@@ -219,8 +219,10 @@ GUI 可以从同一份契约自动生成 ribbon，脚本可以批量调用，CI 
   `packages/bio-plugin-cad/src/{drawings,tools}.ts`（10 个服务端 `cad.*`）、
   `packages/bio-plugin-cad/client/{tool-table,tool-bridge}.js`
   （15 个客户端 `cad.*`，入口 `window.__draftTools`）
-- 未落地：`packages/bio-plugin-ai/`（会话、预算、上下文）、策略层
-  （`pre-execute` / 确认 / 审计）、对外部 host 的 MCP 生成
+- 已落地：`packages/bio-plugin-ai/`（`ctx.ai.chat` 服务端代理 +
+  客户端工具调用循环 `client/agent.js` + 面板），密钥留在服务端
+- 未落地：策略层（`pre-execute` / 确认 / 审计）、会话与预算的持久化、
+  对外部 host 的 MCP 生成、结构化预览（`presentCall` 那一形态）
 - 参考实现（同栈、Cordis）：`deepseek-harness` 的 `docs/cookbook/adding-a-tool.md`、
   `docs/tool-execution-pipeline.md`、`packages/mcp/mcp-client`。仅借模式，不引入依赖——
   它 vendor 的是 `@deepseek-ai/cordis` 4.0.5，本仓库使用上游 `cordis` 4.0.0-rc.13。

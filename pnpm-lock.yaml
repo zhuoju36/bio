@@ -29,6 +29,9 @@ importers:
       '@zhuoju36/bio-host':
         specifier: workspace:*
         version: link:../../packages/bio-host
+      '@zhuoju36/bio-plugin-ai':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-ai
       '@zhuoju36/bio-plugin-cad':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-cad
@@ -94,6 +97,18 @@ importers:
       '@cordisjs/plugin-hmr':
         specifier: 1.1.2
         version: 1.1.2(@cordisjs/plugin-timer@1.1.4(cordis@4.0.0-rc.13))(cordis@4.0.0-rc.13)
+
+  packages/bio-plugin-ai:
+    dependencies:
+      '@zhuoju36/bio-core':
+        specifier: workspace:*
+        version: link:../bio-core
+      '@zhuoju36/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
 
   packages/bio-plugin-cad:
     dependencies:

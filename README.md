@@ -85,10 +85,12 @@ bio/
 │   ├── bio-sdk/                   ← @zhuoju36/bio-sdk：插件唯一需要依赖的包
 │   ├── bio-ui/                    ← @zhuoju36/bio-ui：UI 外壳（左栏/槽位/设置）
 │   ├── bio-draft/                 ← @zhuoju36/bio-draft：图纸契约（L2 基础专业）
-│   └── bio-struct-from-draft/     ← 结构专业：从图纸提取构件
+│   ├── bio-plugin-cad/            ← CAD 基础专业：图纸编辑 + 工具表
+│   ├── bio-plugin-ai/             ← AI 助手：把工具表交给模型（消费方，不是层）
 │   ├── bio-struct-analysis/       ← IR 契约 + 单元类型注册表 + 求解器契约
 │   ├── bio-struct-model/          ← 结构工程模型 + 派生规则 + 依赖图 + 撤销
-│   └── bio-struct-solver-femrs/   ← femrs 求解器适配
+│   ├── bio-struct-solver-femrs/   ← femrs 求解器适配
+│   └── bio-struct-from-draft/     ← 结构专业：从图纸提取构件
 └── examples/
     ├── bio-example-hello-plugin/  ← 最小插件示例
     └── bio-demo-web/              ← 最小可交互 UI：3D 视口 + 求解结果（可运行）
@@ -98,7 +100,7 @@ bio/
 
 ## 核心设计决策
 
-十五条已接受的 ADR，附完整论证：
+十六条已接受的 ADR，附完整论证：
 
 | ADR | 决策 | 一句话理由 |
 |---|---|---|
@@ -117,6 +119,7 @@ bio/
 | [0013](docs/adr/0013-settings-from-config-schema.md) | 设置从插件 Config schema 派生 | 加设置不写界面代码；cordis 接受 Standard Schema，bio 零依赖自写 schema |
 | [0014](docs/adr/0014-loader-as-runtime-engine.md) | cordis loader 做运行时引擎，条目模型仍归 bio | 要它的热更新，不要丢信任级别与软依赖；`ctx.baseUrl` 顺序错了条目会静默不挂载 |
 | [0015](docs/adr/0015-client-side-plugins.md) | 客户端插件：界面也归插件 | 换 profile 必须同时换掉能力与界面；插件加载失败要持久可见 |
+| [0016](docs/adr/0016-llm-as-caller.md) | LLM 是一等调用方，不是一等层 | 模型可以选路、不能算数；契约先于模型，MCP 只是外部 host 的一扇门 |
 
 ## 设计原则
 

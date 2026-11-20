@@ -39,6 +39,9 @@
     },
     {
       "path": "packages/bio-plugin-struct"
+    },
+    {
+      "path": "packages/bio-plugin-ai"
     }
   ]
 }

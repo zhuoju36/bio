@@ -24,6 +24,28 @@ const CAD_BASELINE = {
   ],
 }
 
+/**
+ * AI 助手：与 CAD 平行的一层插件。
+ *
+ * 对 CAD 只有**软依赖**（ADR-0016 §六）：没有图纸能力时 AI 插件照常加载，
+ * 只是会说"当前没有图纸能力"，而不是消失或给假按钮。
+ */
+const AI_LAYER = {
+  bundle: '@zhuoju36/bio-bundle-ai',
+  manifests: [
+    {
+      id: 'bio-plugin-ai',
+      entry: '@zhuoju36/bio-plugin-ai',
+      name: 'AI 助手',
+      trustLevel: 'official' as const,
+      provides: ['ai'],
+      capabilities: ['ai.chat'],
+      client: './client/index.js',
+      recommends: ['bio-plugin-cad'],
+    },
+  ],
+}
+
 /** 结构专业。 */
 export const STRUCT_PROFILE: BioProfile = {
   id: 'struct',
@@ -31,6 +53,7 @@ export const STRUCT_PROFILE: BioProfile = {
   description: 'CAD 基线 + 结构提取与求解',
   layers: [
     CAD_BASELINE,
+    AI_LAYER,
     {
       bundle: '@zhuoju36/bio-bundle-struct',
       manifests: [
@@ -55,7 +78,7 @@ export const CAD_ONLY_PROFILE: BioProfile = {
   id: 'cad-only',
   name: '仅 CAD',
   description: '不装专业插件时的 2D 图纸编辑器',
-  layers: [CAD_BASELINE],
+  layers: [CAD_BASELINE, AI_LAYER],
 }
 
 /** 全部内置 profile。 */
