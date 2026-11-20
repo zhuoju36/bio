@@ -7,6 +7,7 @@ import type {
   PickOptions,
   PickResult,
   ProjectDocument,
+  StructSolverRegistry,
   StructSolverService,
   StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
@@ -65,6 +66,41 @@ export class StructSolversPlugin extends Service implements StructSolversService
   pick(model: AnalysisModel, options?: PickOptions): PickResult {
     return this.registry.pick(model, options)
   }
+}
+
+/**
+ * `StructSolverRegistry` 需要的方法。
+ *
+ * 单独列出来是为了错误消息能说清"缺哪个"，而不是笼统的"形状不对"。
+ */
+const SOLVER_REGISTRY_METHODS = ['pick', 'register', 'list', 'get'] as const
+
+/** 结构守卫：只认注册表真正会被调用的方法，不认具体类。 */
+function isSolverRegistry(value: unknown): value is StructSolverRegistry {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as Record<string, unknown>
+  return SOLVER_REGISTRY_METHODS.every((key) => typeof candidate[key] === 'function')
+}
+
+/**
+ * 校验 `ctx.structSolvers` 的运行时形状，**在装配期**失败。
+ *
+ * 槽位可能是部署方自己 `provide` 的（装配根只在它缺省时才创建注册表）。
+ * 不在这里拦的话，形状不对会一直潜伏到第一次 `run()`，报的是
+ * `solvers.pick is not a function`——那时已经很难看出是装错了什么。
+ */
+function requireSolverRegistry(candidate: unknown): StructSolverRegistry {
+  if (isSolverRegistry(candidate)) return candidate
+  const present: Record<string, unknown> =
+    typeof candidate === 'object' && candidate !== null
+      ? (candidate as Record<string, unknown>)
+      : {}
+  const missing = SOLVER_REGISTRY_METHODS.filter((key) => typeof present[key] !== 'function')
+  throw new Error(
+    `ctx.structSolvers 已提供，但不符合 StructSolverRegistry 形状：缺少 ${missing.join(' / ')} 方法。` +
+      '它负责选求解器，形状不对会让 run() 在求解阶段才崩溃（solvers.pick is not a function）；' +
+      '请检查提供该槽位的装配代码，或不要预先 provide 该槽位、让 workbench 自己创建注册表。',
+  )
 }
 
 /**
@@ -131,7 +167,8 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
 
     const specializations = optionalSpecializations(ctx)
     this.impl = new StructWorkbench({
-      solvers: ctx.structSolvers,
+      // 与特化槽位对称：形状不对就在装配期失败，而不是等 run() 才崩。
+      solvers: requireSolverRegistry(ctx.structSolvers),
       // 未注入时 StructWorkbench 用空注册表：缺特化插件会如实报 warning（ADR-0017 §五）。
       ...(specializations === undefined ? {} : { specializations }),
       emitDocumentChanged: (invalidated) => {

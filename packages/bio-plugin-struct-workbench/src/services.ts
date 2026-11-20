@@ -84,6 +84,13 @@ export interface AnalysisRun {
   /** 求解完成的时刻（ISO-8601）。 */
   readonly ranAt: string
   /**
+   * 本次只解了这个工况（`RunOptions.caseName` 原样记录）。
+   *
+   * 完整求解时**缺省**。不能省：单工况求解且没有组合被跳过时，其余字段
+   * 与完整求解完全一致，界面就无法如实标注"这次只解了恒载"。
+   */
+  readonly caseName?: string
+  /**
    * 本次只解部分工况（给了 {@link RunOptions.caseName}）时，被跳过的荷载组合。
    *
    * **出现即代表"这次结果不包含这些组合"**：界面上要显示"基本组合已跳过：
@@ -127,10 +134,12 @@ export interface StructAnalysisService {
   open(document: ProjectDocument): void
 
   /**
-   * 当前文档的只读视图。
+   * 当前文档的视图（**深副本**）。
    *
-   * 返回的是**浅拷贝**：外层对象是新的，内部数组与实体仍与仓库共享，
-   * 调用方**不得修改**。需要独立副本时自行做 JSON 往返。
+   * 返回 `structuredClone` 的完整副本：调用方怎么改都碰不到仓库状态。
+   * 这一点是硬要求，不是风格——浅拷贝的后门能让调用方改掉嵌套实体却绕过
+   * 编辑入口的失效标记，于是 `stale` 仍为 false、`result()` 继续返回
+   * 基于旧输入的结果，正是 ADR-0017 §一 禁止的"过期结果冒充有效"。
    *
    * @throws 从未 `open` 过时抛出。
    */

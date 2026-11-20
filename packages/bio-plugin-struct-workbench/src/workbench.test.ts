@@ -276,6 +276,33 @@ test('open 成功后 document() 返回等价快照（每次都是新对象）', 
   assert.notEqual(workbench.document(), workbench.document(), '每次返回新对象，避免调用方原地改到仓库')
 })
 
+test('document() 返回深副本：改返回值不影响 stale / result / store', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+  const run = await workbench.run()
+
+  // 契约上的只读挡不住运行时的越界写法：按"调用方故意改坏返回值"来验。
+  // 浅拷贝的话，这里改的就是仓库里的同一个实体——文档变了但失效标记没置，
+  // stale 仍为 false、result() 继续返回基于旧输入的结果。
+  const forged = workbench.document() as unknown as {
+    sections: { params: Record<string, number> }[]
+    members: unknown[]
+  }
+  const section = forged.sections[0]
+  assert.ok(section)
+  section.params['b'] = 0.5
+  forged.members.length = 0
+
+  assert.equal(workbench.stale, false, '改返回值不能让结果变过期')
+  assert.equal(workbench.result(), run, '改返回值不能作废或换掉旧结果')
+
+  // store 里的值必须原样（用新的副本核对，否则"没变"也可能是同一个共享对象）。
+  const stored = workbench.document()
+  assert.equal(stored.sections[0]?.params['b'], 0.3)
+  assert.equal(stored.members.length, 1)
+})
+
 test('open 换文档会作废上一份文档的结果', async () => {
   const { workbench, solvers } = createHarness()
   solvers.register(fakeSolver())
@@ -669,6 +696,8 @@ test('caseName 只解指定工况：过滤掉引用其他工况的组合并如�
   assert.deepEqual(run.skippedCombinations, [
     { name: '基本组合', reason: '引用了未求解的工况：风载' },
   ])
+  // 单工况求解必须自报"只解了哪个"：仅仅看其余字段区分不出来。
+  assert.equal(run.caseName, '恒载')
 
   // 未指定 caseName 时行为不变：完整模型、跳过列表缺省。
   const full = await workbench.run()
@@ -679,6 +708,7 @@ test('caseName 只解指定工况：过滤掉引用其他工况的组合并如�
   )
   // inputHash 绑定**完整**派生 IR：单工况与完整求解是同一份输入的两种算法。
   assert.equal(full.inputHash, run.inputHash)
+  assert.equal(full.caseName, undefined, '完整求解不记 caseName')
 })
 
 test('caseName 不存在时显式失败，列出可用工况且不调用求解器', async () => {

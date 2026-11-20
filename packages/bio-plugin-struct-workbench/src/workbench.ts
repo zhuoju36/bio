@@ -125,7 +125,12 @@ export class StructWorkbench implements StructAnalysisService {
   }
 
   document(): ProjectDocument {
-    return this.#requireStore().snapshot()
+    // **深副本**，不是浅拷贝：`snapshot()` 的嵌套数组/实体仍与仓库共享，
+    // 调用方改一下 `document().sections[0].params` 就会绕过 `#derivedDirty`，
+    // 让过期结果冒充有效结果——ADR-0017 §一 明令禁止的静默错误。
+    // 用 `structuredClone` 而不是深冻结：仓库靠结构共享做"替换实体"，
+    // 冻结嵌套值会和内部替换冲突。
+    return structuredClone(this.#requireStore().snapshot())
   }
 
   check(): DocumentValidationReport {
@@ -309,6 +314,9 @@ export class StructWorkbench implements StructAnalysisService {
       elapsedMs: finishedAt - startedAt,
       // 与 elapsedMs 用同一时刻，避免两个时间相差一毫秒而让"算完了"与"耗时"对不上。
       ranAt: new Date(finishedAt).toISOString(),
+      // 记录了 caseName 才分得清"完整求解"与"只解了某个工况但没有组合可跳过"——
+      // 后者的字段集合否则与完整求解完全一致，界面无法如实标注。
+      ...(options.caseName === undefined ? {} : { caseName: options.caseName }),
       // 完整求解时字段**缺省**（不是空数组）：'没有跳过任何东西'与
       // '跳过了但列表为空'是两件事。
       ...(solverInput.skippedCombinations.length > 0

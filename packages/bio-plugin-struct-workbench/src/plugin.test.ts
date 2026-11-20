@@ -228,3 +228,19 @@ test('已提供但不像特化注册表的槽位：显式失败，不静默退�
     /structSpecializations 已提供/,
   )
 })
+
+test('已提供但不符合求解器注册表形状的 ctx.structSolvers：装配期显式失败', async () => {
+  const ctx = new Context()
+  await ctx.plugin(function provideWrongSolvers(pluginCtx: Context) {
+    // 只给 list，缺 pick / register / get：不拦的话会装配成功，
+    // 直到第一次 run() 才抛 `solvers.pick is not a function`。
+    pluginCtx.provide('structSolvers', { list: () => [] })
+  })
+
+  await assert.rejects(
+    async () => {
+      await ctx.plugin(structWorkbenchPlugin)
+    },
+    /不符合 StructSolverRegistry 形状：缺少 pick \/ register \/ get 方法/,
+  )
+})

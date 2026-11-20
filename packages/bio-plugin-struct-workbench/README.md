@@ -62,6 +62,8 @@
 - 跳过的组合写进 `AnalysisRun.skippedCombinations`（`name` + `reason`），
   **不静默丢**：界面要能显示"基本组合已跳过：引用了未求解的工况 风载"；
 - 完整求解（未给 `caseName`）时该字段**缺省**，不是空数组；
+- `AnalysisRun.caseName` 记录本次只解了哪个工况（完整求解时缺省）——
+  否则"单工况且没有组合被跳过"的结果与完整求解字段完全一致，界面没法如实标注；
 - `inputHash` 仍绑定完整派生 IR，因此同一文档的单工况与完整求解共享 `inputHash`；
   求解器 `provenance.inputHash` 记录的是过滤后子集的哈希，两者用途不同。
 
@@ -87,6 +89,21 @@
 用的是同一批名字，两套命名一旦漂移，"界面标红的那根梁"和"实际重算的那根梁"
 就会不是同一根。集合是自上次成功求解（或打开文档）以来累积的失效面。
 
+## 装配与顺序
+
+- **两个槽位都在装配期校验形状**：`ctx.structSolvers` 必须是 `StructSolverRegistry`
+  （`pick` / `register` / `list` / `get`），`ctx.structSpecializations` 必须是
+  `StructSpecializationRegistry` 的用法。槽位已被人 `provide` 却不符合形状时**显式失败**，
+  而不是等第一次 `run()` 才报 `solvers.pick is not a function`。
+- **特化插件必须在 workbench 之前装载**：槽位只在 workbench 构造时读一次。
+  **反序不会失败**——workbench 照常装配，只是拿不到那个注册表，
+  于是已装的特化被误报成 `specialization-missing` **warning**；
+  看到"明明装了还 warning"首先查清单顺序。
+- **femrs 装配失败不影响 workbench 装载**：求解器插件是独立清单项，它的构造失败
+  （例如缺 wasm 路径）只让注册表里没有 `femrs`；workbench 照常可用，
+  `run()` 会以 `no-solver` 失败，消息列出模型需要的类型与已装求解器。
+  编排不该因为没有求解器就整体装不上——只查看模型仍然有价值。
+
 ## 不含什么
 
 - **没有 UI**（T10）：没有"当前选中构件"、没有结果视图；界面订阅上面两个事件自己画。
@@ -108,8 +125,9 @@ FEMRS_MODULE=/path/to/femrs.js node --test packages/bio-plugin-struct-workbench/
 ```
 
 - `workbench.test.ts`：替身求解器下的状态机与决策点（检查/派生/pick 失败/并发/哈希绑定/
-  事件/`caseName` 过滤与 `skippedCombinations`/特化注册表注入）；
+  事件/`caseName` 过滤、`caseName` 与 `skippedCombinations` 记录/特化注册表注入/
+  `document()` 深副本）；
 - `plugin.test.ts`：cordis 装配（两个槽位、事件、femrs 注册与 dispose 注销、缺内核路径显式失败、
-  可选 `ctx.structSpecializations` 注入与错误槽位显式失败）；
+  可选 `ctx.structSpecializations` 注入、两个槽位的错误形状都在装配期显式失败）；
 - `femrs.integration.test.ts`：真机门式刚架 → `run()` → 反力平衡
   （恒载 ΣRz = 180 000 N、风载 ΣRx = −20 000 N、基本组合 216 000 N / −28 000 N）。
