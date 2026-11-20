@@ -39,7 +39,7 @@ function scriptedChat(replies) {
   }
 }
 
-/** 假工具入口：记录调用，结果由 `handler` 决定。 */
+/** 假工具入口：记录调用（含执行选项），结果由 `handler` 决定。 */
 function fakeTools({ names = ['cad.move'], handler } = {}) {
   const calls = []
   return {
@@ -50,9 +50,9 @@ function fakeTools({ names = ['cad.move'], handler } = {}) {
         description: `说明：${name}`,
         parameters: { type: 'object', properties: { dx: { type: 'number' } } },
       })),
-    call: async (name, args) => {
-      calls.push({ name, args })
-      if (handler !== undefined) return handler(name, args)
+    call: async (name, args, options) => {
+      calls.push({ name, args, options })
+      if (handler !== undefined) return handler(name, args, options)
       return { ok: true, value: { changed: true }, content: [{ type: 'text', text: `${name} 完成` }] }
     },
   }
@@ -84,7 +84,7 @@ test('一次工具调用后给出结论，并把调用与结果配对写回历�
   const result = await agent.run('右移 10')
   assert.equal(result.status, 'done')
   assert.equal(result.text, '已经把选中图元右移 10。')
-  assert.deepEqual(tools.calls, [{ name: 'cad.move', args: { dx: 10, dy: 0 } }])
+  assert.deepEqual(tools.calls, [{ name: 'cad.move', args: { dx: 10, dy: 0 }, options: undefined }])
 
   // 第二次请求必须带上工具调用与结果，否则供应商会判非法
   const second = requests[1].messages
@@ -171,6 +171,136 @@ test('工具入口自己抛错也不会炸掉循环', async () => {
   const result = await agent.run('右移')
   assert.equal(result.status, 'done')
   assert.equal(result.text, '工具坏了，先跳过。')
+})
+
+/* ────────────────────────── 不可恢复操作要问用户 ────────────────────────── */
+
+/**
+ * 一个"写盘"型工具：未确认时返回 requiresConfirmation 且不执行，
+ * 带 confirmed 重试才真的执行。
+ */
+function needsConfirmation(handler) {
+  const calls = []
+  return {
+    calls,
+    functions: () => [
+      { name: 'cad.save_dxf', description: '写盘', parameters: { type: 'object', properties: {} } },
+    ],
+    call: async (name, args, options) => {
+      calls.push({ name, args, options })
+      if (options?.confirmed !== true) {
+        return {
+          ok: false,
+          error: 'cad.save_dxf: 这个操作不可恢复，需要用户确认后才能执行',
+          requiresConfirmation: true,
+          impact: 'irreversible',
+        }
+      }
+      return { ok: true, value: { bytes: 12 }, content: [{ type: 'text', text: '已写出 12 字节' }] }
+    },
+    handler,
+  }
+}
+
+test('用户确认后带 confirmed 重试，模型看到成功', async () => {
+  const { chat } = scriptedChat([
+    callReply(call('c1', 'cad.save_dxf', { path: '/tmp/a.dxf' })),
+    textReply('已保存到 /tmp/a.dxf。'),
+  ])
+  const tools = needsConfirmation()
+  const asked = []
+  const agent = createAgent({
+    chat,
+    tools,
+    onConfirm: async (request) => {
+      asked.push(request)
+      return true
+    },
+  })
+
+  const result = await agent.run('存一下')
+  assert.equal(result.status, 'done')
+  assert.equal(asked.length, 1)
+  assert.equal(asked[0].name, 'cad.save_dxf')
+  assert.equal(asked[0].impact, 'irreversible')
+  assert.deepEqual(asked[0].arguments, { path: '/tmp/a.dxf' })
+
+  // 第一次不带 confirmed，第二次带
+  assert.deepEqual(
+    tools.calls.map((entry) => entry.options),
+    [undefined, { confirmed: true }],
+  )
+})
+
+test('用户拒绝时把"取消"回给模型，不再重试', async () => {
+  const { chat, requests } = scriptedChat([
+    callReply(call('c1', 'cad.save_dxf', { path: '/tmp/a.dxf' })),
+    textReply('好的，不保存。'),
+  ])
+  const tools = needsConfirmation()
+  const agent = createAgent({ chat, tools, onConfirm: async () => false })
+
+  const result = await agent.run('存一下')
+  assert.equal(result.status, 'done')
+  assert.equal(tools.calls.length, 1)
+
+  const [tool] = toolMessages(requests[1].messages)
+  const payload = JSON.parse(tool.content)
+  assert.equal(payload.ok, false)
+  assert.match(payload.error, /用户取消/)
+})
+
+test('没有确认回调时把 requiresConfirmation 原样交给模型', async () => {
+  const { chat, requests } = scriptedChat([
+    callReply(call('c1', 'cad.save_dxf', { path: '/tmp/a.dxf' })),
+    textReply('这次保存需要你手动确认。'),
+  ])
+  const tools = needsConfirmation()
+  const agent = createAgent({ chat, tools })
+
+  await agent.run('存一下')
+  assert.equal(tools.calls.length, 1)
+  const [tool] = toolMessages(requests[1].messages)
+  const payload = JSON.parse(tool.content)
+  assert.equal(payload.requiresConfirmation, true)
+})
+
+test('普通失败不会惊动用户：只有 requiresConfirmation 才问', async () => {
+  const { chat } = scriptedChat([
+    callReply(call('c1', 'cad.move', { dx: 1, dy: 0 })),
+    textReply('那个 id 不存在。'),
+  ])
+  const tools = fakeTools({ handler: () => ({ ok: false, error: '图元不存在：99' }) })
+  let asked = 0
+  const agent = createAgent({
+    chat,
+    tools,
+    onConfirm: async () => {
+      asked++
+      return true
+    },
+  })
+
+  await agent.run('挪 99 号')
+  assert.equal(asked, 0)
+})
+
+test('确认事件会出现在进度回调里（界面据此弹确认）', async () => {
+  const { chat } = scriptedChat([
+    callReply(call('c1', 'cad.save_dxf', { path: '/tmp/a.dxf' })),
+    textReply('好了'),
+  ])
+  const events = []
+  const agent = createAgent({
+    chat,
+    tools: needsConfirmation(),
+    onConfirm: async () => true,
+  })
+
+  await agent.run('存一下', { onEvent: (event) => events.push(event) })
+  const kinds = events.map((event) => event.type)
+  assert.deepEqual(kinds, ['step', 'confirm', 'tool', 'step', 'assistant'])
+  assert.equal(events[1].name, 'cad.save_dxf')
 })
 
 /* ────────────────────────────── 上限 ────────────────────────────── */

@@ -34,6 +34,22 @@ tools.call(name, args)   ← window.__draftTools（由另一个插件提供）
 - **工具失败不中断循环。** 模型看到 `{ ok: false, error, issues }` 才能自我修正。
 - **有上限**（缺省 8 次）。没有上限的循环会烧额度，也会让"它到底在干什么"变得不可解释。
 
+## 什么时候会问用户
+
+只有**不可恢复**的操作会问——判据是"用户能不能把数据拿回来"，不是"听起来危不危险"：
+
+| `impact` | 例子 | 行为 |
+|---|---|---|
+| `read` | `get_state` · `query_entities` | 直接做 |
+| `reversible` | `move` · `delete` · `array_*` | 直接做（能撤销就是安全的） |
+| `irreversible` | `save_dxf` | **面板里点"确认执行"才做** |
+
+实现上分三层，各管一件：
+
+- 工具声明 `impact`（缺省 `irreversible`，漏标只会多问一次）；
+- `runTool` 在参数校验之后拦下，返回 `requiresConfirmation` 且**不执行**；
+- 面板把确认渲染成一行，"确认执行 / 取消"——模型没有资格替用户点头。
+
 ## 软依赖 CAD
 
 清单里对 CAD 只有 `recommends`：没有图纸能力时这个插件照常加载，

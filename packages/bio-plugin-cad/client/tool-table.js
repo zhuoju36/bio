@@ -20,6 +20,10 @@
  * 3. **只碰 `editor` 与 `api.refresh()`。** 不碰绘制、不碰 DOM，所以可以在 Node
  *    里用一个假 api 完整测（见 `test/tool-bridge.test.js`）。
  *
+ * 影响面（`impact`）在这里全是 `read` 或 `reversible`：改的都是内存，
+ * 撤销或重新读入就能恢复，因此**不该打扰用户**。会写盘的操作在服务端那半边
+ * （`save_dxf`），那里才需要确认。
+ *
  * 契约本身来自 `bio-core` 的 `defineTool`——与服务端同一份，不是平行实现。
  */
 
@@ -175,6 +179,7 @@ export function cadClientTools(api) {
     /* ────────────────────────── 看 ────────────────────────── */
     defineTool({
       name: 'cad.get_state',
+      impact: 'read',
       description:
         '看用户眼前这张图：当前工具、选中的图元 id、图元总数、图层与隐藏状态、正交/捕捉/网格开关。' +
         '**改图前先调它**——之后省略 ids 的工具都作用在"选中"上。只读，不改图。',
@@ -257,6 +262,7 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.query_entities',
+      impact: 'read',
       description:
         '按图层 / 种类 / 包围盒筛图元，分页返回 id 与坐标。' +
         'total 与 returned 不等说明还有下一页（用 offset）。' +
@@ -346,6 +352,7 @@ export function cadClientTools(api) {
     /* ────────────────────────── 选 ────────────────────────── */
     defineTool({
       name: 'cad.select',
+      impact: 'reversible',
       description:
         '选中图元：按 ids 选，或按图层 / 种类筛，或 all 全选；additive 表示追加。' +
         'clear 清空选择。**必须至少给一个条件**（ids / layers / kinds / all / clear），' +
@@ -417,6 +424,7 @@ export function cadClientTools(api) {
     /* ────────────────────────── 改 ────────────────────────── */
     defineTool({
       name: 'cad.move',
+      impact: 'reversible',
       description: '平移图元（相对位移，不新建对象）。省略 ids 时移动当前选中的图元。',
       execution: 'client',
       parameters: {
@@ -436,6 +444,7 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.copy',
+      impact: 'reversible',
       description:
         '按位移复制图元（原对象保留）。副本会成为新的选中集，副本 id 在 newIds 里返回。',
       execution: 'client',
@@ -456,6 +465,7 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.rotate',
+      impact: 'reversible',
       description:
         '绕基点旋转图元（原地旋转，不新建对象）。角度用**度**、逆时针为正；要顺时针给负数。',
       execution: 'client',
@@ -477,6 +487,7 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.scale',
+      impact: 'reversible',
       description: '以基点为心缩放图元（原地缩放）。factor 必须为正：2 放大一倍，0.5 缩小一半。',
       execution: 'client',
       parameters: {
@@ -502,6 +513,7 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.mirror',
+      impact: 'reversible',
       description:
         '以两点连线为轴生成**镜像副本**，原对象保留。' +
         '要"镜像并删原件"，就先镜像再删除原 id。',
@@ -525,6 +537,7 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.delete',
+      impact: 'reversible',
       description: '删除图元（可撤销）。省略 ids 时删除当前选中的图元。',
       execution: 'client',
       parameters: { ids: IDS },
@@ -540,6 +553,7 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.array_rect',
+      impact: 'reversible',
       description:
         '矩形阵列：按行列与间距生成副本（原对象保留；第 1 行第 1 列就是原对象本身，' +
         '所以副本数是 rows×cols−1）。',
@@ -563,6 +577,7 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.array_polar',
+      impact: 'reversible',
       description:
         '环形阵列：绕 (cx,cy) 均布生成副本（原对象保留）。count 是**含原对象**的总个数；' +
         'angle 是总张角（度），360 表示整圈。',
@@ -592,6 +607,7 @@ export function cadClientTools(api) {
     /* ────────────────────────── 画 ────────────────────────── */
     defineTool({
       name: 'cad.create_line',
+      impact: 'reversible',
       description:
         '直接按坐标画一条线段（世界坐标）。省略 layer 时画到当前绘图层。' +
         '圆 / 弧 / 多段线请用界面工具——顶点一多，让模型拼参数反而更容易错。',
@@ -618,6 +634,7 @@ export function cadClientTools(api) {
     /* ────────────────────────── 历史与视图 ────────────────────────── */
     defineTool({
       name: 'cad.undo',
+      impact: 'reversible',
       description: '撤销一步。每次工具调用都是**一个**撤销步，所以"刚才那次改错了"就撤销一次。',
       execution: 'client',
       parameters: {},
@@ -645,6 +662,7 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.redo',
+      impact: 'reversible',
       description: '重做一步（撤销的反向操作）。',
       execution: 'client',
       parameters: {},
@@ -672,6 +690,7 @@ export function cadClientTools(api) {
 
     defineTool({
       name: 'cad.fit_view',
+      impact: 'reversible',
       description: '把所有可见图元缩放到视口里（相当于"缩放到全图"）。改完图后可调一次。',
       execution: 'client',
       parameters: {},

@@ -64,6 +64,7 @@ test('工具注册表挂在平台门面上，插件不需要互相 import', asyn
     description: '回显',
     parameters: {},
     execution: 'server',
+    impact: 'reversible',
     execute: (args: unknown) => args,
   })
   assert.equal(host.bio.tools.get('probe.echo')?.name, 'probe.echo')

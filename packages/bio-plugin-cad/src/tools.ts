@@ -235,6 +235,7 @@ function toEntityInput(entity: DraftEntity): DrawingEntityInput {
 function createDrawingTool(deps: CadToolDeps): ToolDescriptor {
   return defineTool({
     name: 'cad.create_drawing',
+    impact: 'reversible',
     description:
       '新建一张无头图纸，可同时填入图元。返回的 drawingId 是后续所有工具引用这张图的唯一凭据。' +
       '坐标为世界坐标（与你的图纸单位一致）。省略 entities 得到空图。',
@@ -283,6 +284,7 @@ function createDrawingTool(deps: CadToolDeps): ToolDescriptor {
 function listDrawingsTool(deps: CadToolDeps): ToolDescriptor {
   return defineTool({
     name: 'cad.list_drawings',
+    impact: 'read',
     description: '列出当前打开的所有无头图纸（id、名称、图元数、版本号）。不知道 drawingId 时先调这个。',
     parameters: {},
     output: {
@@ -332,6 +334,7 @@ function listDrawingsTool(deps: CadToolDeps): ToolDescriptor {
 function describeDrawingTool(deps: CadToolDeps): ToolDescriptor {
   return defineTool({
     name: 'cad.describe_drawing',
+    impact: 'read',
     description:
       '看一张图的全貌：图元总数、包围盒、各图层与各图元种类的数量。' +
       '比 query 便宜得多，**先用它决定要不要继续查具体图元**。',
@@ -433,6 +436,7 @@ function describeDrawingTool(deps: CadToolDeps): ToolDescriptor {
 function queryTool(deps: CadToolDeps): ToolDescriptor {
   return defineTool({
     name: 'cad.query',
+    impact: 'read',
     description:
       '按图层 / 种类 / 包围盒筛选图元，分页返回 id 与坐标。' +
       '返回 total 与 returned：两者不等说明还有下一页，用 offset 继续。' +
@@ -524,6 +528,7 @@ function queryTool(deps: CadToolDeps): ToolDescriptor {
 function intersectionsTool(deps: CadToolDeps): ToolDescriptor {
   return defineTool({
     name: 'cad.intersections',
+    impact: 'read',
     description:
       '只求交、不改图：返回交点坐标以及参与的两个图元 id。' +
       '想知道"这些线在哪里交叉"或"交叉几次"用它；要真的在交点处断开用 cad.break_at_intersections。',
@@ -618,6 +623,7 @@ function commitSplits(
 function breakAtIntersectionsTool(deps: CadToolDeps): ToolDescriptor {
   return defineTool({
     name: 'cad.break_at_intersections',
+    impact: 'reversible',
     description:
       '在交点处把图元切断（批量打断）。给 ids 时只在这些图元之间求交并切断，省略则整张图两两求交。' +
       '第一段沿用原 id，其余段分配新 id 并在 newIds 里返回。' +
@@ -669,6 +675,7 @@ function breakAtIntersectionsTool(deps: CadToolDeps): ToolDescriptor {
 function trimTool(deps: CadToolDeps): ToolDescriptor {
   return defineTool({
     name: 'cad.trim',
+    impact: 'reversible',
     description:
       '批量修剪：剪掉每个目标图元两端伸出边界的部分，只保留最外侧两个交点之间的一段。' +
       'targets 必填（要剪的图元）；boundaries 省略时用整张图里除目标之外的全部图元。' +
@@ -714,6 +721,7 @@ function trimTool(deps: CadToolDeps): ToolDescriptor {
 function extendTool(deps: CadToolDeps): ToolDescriptor {
   return defineTool({
     name: 'cad.extend',
+    impact: 'reversible',
     description:
       '批量延伸：把每个目标图元的两端延伸到最近的边界上。' +
       '两条边界之间足够近时两端会同时延伸，把目标"接"到两边。' +
@@ -759,6 +767,7 @@ function extendTool(deps: CadToolDeps): ToolDescriptor {
 function openDxfTool(deps: CadToolDeps & { readonly files: CadFiles }): ToolDescriptor {
   return defineTool({
     name: 'cad.open_dxf',
+    impact: 'reversible',
     description:
       '读取磁盘上的 DXF/DWG，成为一张无头图纸。返回值里的 skipped 是后端无法解析的图元数——' +
       '**它不为零时必须如实告诉用户**，否则会被误认为"图读全了"。',
@@ -814,6 +823,7 @@ function openDxfTool(deps: CadToolDeps & { readonly files: CadFiles }): ToolDesc
 function saveDxfTool(deps: CadToolDeps & { readonly files: CadFiles }): ToolDescriptor {
   return defineTool({
     name: 'cad.save_dxf',
+    impact: 'irreversible',
     description:
       '把一张无头图纸写成 DXF 文件。写出前请确认用户要写到哪个路径——' +
       '覆盖同名文件不会征求第二次确认。',

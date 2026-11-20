@@ -24,7 +24,7 @@ export const DEFAULT_SYSTEM_PROMPT = [
   '1. 改图前先调 cad.get_state，看清当前选中了什么；要定位图元就用 cad.query_entities 拿 id。',
   '2. **不要编造图元 id 或坐标。** 工具报"图元不存在"时，用 query 重新定位，不要把同一个 id 再试一遍。',
   '3. 一次工具调用就是一个撤销步；改错了用 cad.undo 回退。',
-  '4. 删除、批量覆盖这类影响面大的操作，先向用户确认再动手。',
+  '4. 不可恢复的操作（例如写盘）会返回 requiresConfirmation：把它转告用户并等确认，不要自己重试。',
   '5. 做完用一两句中文说明改了什么、涉及几个图元；不要复述坐标，也不要贴工具返回的原始 JSON。',
 ].join('\n')
 
@@ -42,7 +42,10 @@ function toModelPayload(outcome) {
   return {
     ok: false,
     error: outcome.error,
+    // 这两个标记必须带给模型：否则它既不知道"差一个确认"，也不知道"用户拒了"
     ...(outcome.issues === undefined ? {} : { issues: outcome.issues }),
+    ...(outcome.requiresConfirmation === true ? { requiresConfirmation: true } : {}),
+    ...(outcome.cancelled === true ? { cancelled: true } : {}),
   }
 }
 
@@ -61,6 +64,8 @@ function toHumanText(outcome) {
  * @param options.tools 工具入口（`window.__draftTools`）：需要 `functions()` 与 `call()`。
  * @param options.maxSteps 单轮最多几次工具调用，缺省 8。
  * @param options.systemPrompt 覆盖默认系统提示词。
+ * @param options.onConfirm 需要用户确认时调用：`(request) => Promise<boolean>`。
+ *   不给的话，`requiresConfirmation` 会原样回给模型，由它转告用户。
  */
 export function createAgent(options) {
   const { chat, tools } = options ?? {}
@@ -72,6 +77,7 @@ export function createAgent(options) {
   }
   const maxSteps = options.maxSteps ?? 8
   const systemPrompt = options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
+  const onConfirm = options.onConfirm
 
   /** 执行一次模型给的工具调用；任何失败都变成结果，不抛出。 */
   const invoke = async (call, onEvent) => {
@@ -96,6 +102,31 @@ export function createAgent(options) {
       // 工具桥本身不抛错；这里兜的是它内部意外（例如渲染函数炸了）
       result = { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
+
+    // 不可恢复的操作：由**调用方**去问用户（模型没有资格替用户点头）
+    if (result.ok === false && result.requiresConfirmation === true) {
+      if (typeof onConfirm !== 'function') {
+        onEvent({ type: 'tool', name, ok: false, message: `${toHumanText(result)}（需要用户确认）` })
+        return result
+      }
+      onEvent({ type: 'confirm', name, message: result.error, arguments: args })
+      const allowed = await onConfirm({
+        name,
+        arguments: args,
+        impact: result.impact,
+        message: result.error,
+      })
+      if (allowed !== true) {
+        result = { ok: false, error: '用户取消了这次操作', cancelled: true }
+      } else {
+        try {
+          result = await tools.call(name, args, { confirmed: true })
+        } catch (error) {
+          result = { ok: false, error: error instanceof Error ? error.message : String(error) }
+        }
+      }
+    }
+
     onEvent({ type: 'tool', name, ok: result.ok, message: toHumanText(result) })
     return result
   }

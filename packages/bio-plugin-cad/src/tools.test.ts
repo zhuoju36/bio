@@ -116,8 +116,12 @@ async function call(
   registry: ToolRegistryImpl,
   name: string,
   args: unknown = {},
+  options: { readonly confirmed?: boolean } = {},
 ): Promise<Record<string, any>> {
-  const outcome = await runTool(toolOf(registry, name), args, execution)
+  const outcome = await runTool(toolOf(registry, name), args, {
+    ...execution,
+    ...(options.confirmed === true ? { confirmed: true } : {}),
+  })
   if (!outcome.ok) {
     throw new Error(`${name} 失败：${outcome.error} ${JSON.stringify(outcome.issues ?? [])}`)
   }
@@ -190,6 +194,25 @@ test('每个工具都能投影成模型的 function schema', async () => {
   }
 })
 
+test('影响面分类：只有写盘是不可恢复的', () => {
+  const { registry } = makeRegistry({ files: true })
+  const impacts = Object.fromEntries(
+    registry.list().map((tool) => [tool.name, tool.impact]),
+  )
+  assert.deepEqual(impacts, {
+    'cad.create_drawing': 'reversible',
+    'cad.list_drawings': 'read',
+    'cad.describe_drawing': 'read',
+    'cad.query': 'read',
+    'cad.intersections': 'read',
+    'cad.break_at_intersections': 'reversible',
+    'cad.trim': 'reversible',
+    'cad.extend': 'reversible',
+    'cad.open_dxf': 'reversible',
+    'cad.save_dxf': 'irreversible',
+  })
+})
+
 /* ────────────────────────────── 生命周期 ────────────────────────────── */
 
 test('create_drawing 返回 id 与统计，list_drawings 能列出', async () => {
@@ -251,10 +274,22 @@ test('打开与保存：字节进出、skipped 如实上报', async () => {
   const outcome = await runTool(tool, { path: '/tmp/a.dxf' }, execution)
   assert.equal(outcome.ok, true)
 
-  const saved = await call(registry, 'cad.save_dxf', {
-    drawingId: opened['drawingId'],
-    path: '/tmp/out.dxf',
-  })
+  // 写盘不可恢复：未确认时必须被拦下
+  const gated = await runTool(
+    toolOf(registry, 'cad.save_dxf'),
+    { drawingId: opened['drawingId'], path: '/tmp/out.dxf' },
+    execution,
+  )
+  assert.equal(gated.ok, false)
+  assert.equal(!gated.ok ? gated.requiresConfirmation : false, true)
+  assert.deepEqual(fake.writes, [])
+
+  const saved = await call(
+    registry,
+    'cad.save_dxf',
+    { drawingId: opened['drawingId'], path: '/tmp/out.dxf' },
+    { confirmed: true },
+  )
   assert.equal(saved['bytes'], 4)
   assert.equal(saved['entities'], 2)
   assert.deepEqual(

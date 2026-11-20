@@ -55,7 +55,30 @@ export interface ToolExecution {
   readonly callId: string
   /** 调用方类别。 */
   readonly caller: ToolCaller
+  /**
+   * 用户已经确认过不可恢复的操作。
+   *
+   * **只能由"问过用户"的一方置真**：它是能力，不是参数——
+   * 放进 `args` 里，模型就能自己把自己放行。
+   */
+  readonly confirmed?: boolean
 }
+
+/**
+ * 工具的影响面：**决定要不要先问用户**。
+ *
+ * 判据是"用户能不能把数据拿回来"，不是"听起来危不危险"：
+ *
+ * | 值 | 含义 | 例子 |
+ * |---|---|---|
+ * | `read` | 不改任何东西 | 查询、求交 |
+ * | `reversible` | 只改内存，撤销或重新读入即可恢复 | 改图元、改容器 |
+ * | `irreversible` | 会写盘或删除，用户拿不回来 | 存盘、删文件 |
+ *
+ * 缺省是 `irreversible`——**故意不安全的方向**：漏标只会多问一次，
+ * 不会静默写掉用户的文件。
+ */
+export type ToolImpact = 'read' | 'reversible' | 'irreversible'
 
 /* ────────────────────────────── 参数 / 值 DSL ────────────────────────────── */
 
@@ -187,6 +210,8 @@ export interface ToolDefinition<P extends ParamShape, S extends ValueSpec | unde
   readonly parameters: P
   /** 实现位置。缺省 `server`。 */
   readonly execution?: ToolExecutionSite
+  /** 影响面。缺省 `irreversible`（漏标只会多问一次，不会静默丢数据）。 */
+  readonly impact?: ToolImpact
   /** 输出声明：`schema` 既校验规范值、又推导类型、也用于生成文档；`render` 是给人/模型看的投影。 */
   readonly output?: {
     readonly schema: S
@@ -210,6 +235,7 @@ export interface ToolDescriptor {
   readonly description: string
   readonly parameters: ParamShape
   readonly execution: ToolExecutionSite
+  readonly impact: ToolImpact
   readonly output?: {
     readonly schema: ValueSpec
     readonly render: (args: unknown, value: unknown) => readonly ToolContent[]
@@ -240,6 +266,7 @@ export function defineTool<P extends ParamShape, S extends ValueSpec | undefined
     description: definition.description,
     parameters: definition.parameters,
     execution: definition.execution ?? 'server',
+    impact: definition.impact ?? 'irreversible',
     ...(output === undefined
       ? {}
       : {
@@ -503,6 +530,15 @@ export interface ToolFailure {
   readonly ok: false
   readonly error: string
   readonly issues?: readonly string[]
+  /**
+   * 这个操作不可恢复，需要用户确认。
+   *
+   * 调用方问过用户之后，带 `execution.confirmed = true` 重试同一次调用。
+   * 工具本身不弹窗——服务端没有用户可问。
+   */
+  readonly requiresConfirmation?: true
+  /** 触发确认的原因，用来拼给用户看的那句话。 */
+  readonly impact?: ToolImpact
 }
 
 /** 一次工具调用的结果。*/
@@ -535,6 +571,16 @@ export async function runTool(
   const checked = validateArgs(tool.parameters, args)
   if (!checked.ok) {
     return { ok: false, error: `${tool.name}: 参数不合法`, issues: checked.issues }
+  }
+
+  // 闸门放在参数校验之后：一次格式就不对的调用不该惊动用户。
+  if (tool.impact === 'irreversible' && execution.confirmed !== true) {
+    return {
+      ok: false,
+      error: `${tool.name}: 这个操作不可恢复，需要用户确认后才能执行`,
+      requiresConfirmation: true,
+      impact: tool.impact,
+    }
   }
 
   let value: unknown

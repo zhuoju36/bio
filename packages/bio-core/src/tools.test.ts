@@ -31,6 +31,7 @@ const sample: ToolDescriptor = defineTool({
   name: 'cad.sample',
   description: '测试用工具：按模式返回处理后的 id。',
   parameters: SAMPLE_PARAMS,
+  impact: 'reversible',
   output: {
     schema: { type: 'object', properties: { kept: { type: 'array', items: { type: 'number' } } } },
     render: (_args, value) => [{ type: 'text', text: `保留 ${value.kept.length} 个` }],
@@ -89,6 +90,7 @@ test('内联参数表也能正确推导（不依赖 as const）', async () => {
   // 所有内联定义的工具会静默变成"全部可选"，校验形同虚设。
   const tool = defineTool({
     name: 'cad.inline',
+    impact: 'reversible',
     description: 'x',
     parameters: {
       ids: { type: 'array', items: { type: 'number' }, required: true },
@@ -263,6 +265,7 @@ test('参数不合法时不执行，返回问题清单', async () => {
   let called = false
   const tool = defineTool({
     name: 'cad.spy',
+    impact: 'reversible',
     description: 'x',
     parameters: { ids: { type: 'array', items: { type: 'number' }, required: true } },
     execute: () => {
@@ -282,6 +285,7 @@ test('参数不合法时不执行，返回问题清单', async () => {
 test('执行体抛错变成可读失败，并带上工具名', async () => {
   const tool = defineTool({
     name: 'cad.boom',
+    impact: 'reversible',
     description: 'x',
     parameters: {},
     execute: () => {
@@ -294,9 +298,86 @@ test('执行体抛错变成可读失败，并带上工具名', async () => {
   })
 })
 
+test('缺省影响面是不安全的那个方向：没标就按不可恢复处理', async () => {
+  let called = false
+  const tool = defineTool({
+    name: 'cad.unmarked',
+    description: 'x',
+    parameters: {},
+    execute: () => {
+      called = true
+      return 1
+    },
+  })
+  assert.equal(tool.impact, 'irreversible')
+  const outcome = await runTool(tool, {}, run('c-gate0'))
+  assert.equal(outcome.ok, false)
+  assert.equal(called, false)
+  assert.deepEqual(
+    { ...outcome },
+    {
+      ok: false,
+      error: 'cad.unmarked: 这个操作不可恢复，需要用户确认后才能执行',
+      requiresConfirmation: true,
+      impact: 'irreversible',
+    },
+  )
+})
+
+test('不可恢复的工具：确认后才执行', async () => {
+  let calls = 0
+  const tool = defineTool({
+    name: 'cad.save',
+    description: 'x',
+    parameters: {},
+    impact: 'irreversible',
+    execute: () => {
+      calls++
+      return { bytes: 4 }
+    },
+  })
+
+  const denied = await runTool(tool, {}, run('c-gate1'))
+  assert.equal(denied.ok, false)
+  assert.equal(calls, 0)
+
+  const confirmed = await runTool(tool, {}, { ...run('c-gate1'), confirmed: true })
+  assert.equal(confirmed.ok, true)
+  assert.equal(calls, 1)
+})
+
+test('只读与可逆的工具从不要求确认', async () => {
+  for (const impact of ['read', 'reversible'] as const) {
+    const tool = defineTool({
+      name: `cad.${impact}`,
+      description: 'x',
+      parameters: {},
+      impact,
+      execute: () => 1,
+    })
+    const outcome = await runTool(tool, {}, run('c-gate2'))
+    assert.equal(outcome.ok, true, `${impact} 不应要求确认`)
+  }
+})
+
+test('参数就不合法的调用不会惊动用户：先报错，不要求确认', async () => {
+  const tool = defineTool({
+    name: 'cad.save_bad',
+    description: 'x',
+    parameters: { path: { type: 'string', required: true } },
+    impact: 'irreversible',
+    execute: () => 1,
+  })
+  const outcome = await runTool(tool, {}, run('c-gate3'))
+  assert.equal(outcome.ok, false)
+  assert.deepEqual(!outcome.ok ? outcome.issues : [], ['path: 必填'])
+  assert.equal(!outcome.ok ? outcome.requiresConfirmation : false, undefined)
+})
+
 test('输出不符合声明时失败，而不是把坏数据交给模型', async () => {
   const tool = defineTool({
     name: 'cad.liar',
+    impact: 'reversible',
     description: 'x',
     parameters: {},
     output: {
@@ -313,6 +394,7 @@ test('输出不符合声明时失败，而不是把坏数据交给模型', async
 test('无 output 时把规范值序列化成文本', async () => {
   const tool = defineTool({
     name: 'cad.plain',
+    impact: 'reversible',
     description: 'x',
     parameters: {},
     execute: () => ({ removed: 2 }),
@@ -326,6 +408,7 @@ test('无 output 时把规范值序列化成文本', async () => {
 test('无 output 且返回 undefined 时给一句完成语', async () => {
   const tool = defineTool({
     name: 'cad.void',
+    impact: 'reversible',
     description: 'x',
     parameters: {},
     execute: () => undefined,
@@ -339,6 +422,7 @@ test('无 output 且返回 undefined 时给一句完成语', async () => {
 test('呈现函数抛错不拖垮调用', async () => {
   const tool = defineTool({
     name: 'cad.badrender',
+    impact: 'reversible',
     description: 'x',
     parameters: {},
     output: {
@@ -359,6 +443,7 @@ test('执行上下文原样传给执行体（审计靠它）', async () => {
   let seen: ToolExecution | undefined
   const tool = defineTool({
     name: 'cad.who',
+    impact: 'reversible',
     description: 'x',
     parameters: {},
     execute: (_args, execution) => {

@@ -153,6 +153,29 @@ interface ToolDescriptor {
 | **顺序与内容稳定** | 工具定义的任何变动会让 KV 缓存从第一个变化的 schema token 起失效 |
 | **分层加载** | 核心几何工具常驻，专业工具（求解、校核）按需披露 |
 
+### 八、要不要问用户，按**可逆性**判定，不按"听起来危不危险"
+
+工具声明 `impact`：
+
+| 值 | 含义 | 需要确认 |
+|---|---|---|
+| `read` | 不改任何东西（查询、求交） | 否 |
+| `reversible` | 只改内存，撤销或重新读入即可恢复（改图元、改容器） | 否 |
+| `irreversible` | 会写盘或删除，用户拿不回来 | **是** |
+
+**缺省是 `irreversible`——故意选不安全的方向**：漏标只会多问一次，
+不会静默写掉用户的文件。
+
+闸门在 `runTool` 里、参数校验**之后**：
+
+- 不可恢复且未确认 → 返回 `{ ok: false, requiresConfirmation: true }`，**不执行**；
+- 问过用户之后，带 `execution.confirmed = true` 重试同一次调用。
+
+`confirmed` 是**执行上下文的能力，不是工具参数**——放进 `args` 里，
+模型就能自己把自己放行。这条和"模型可以提议、不能判定"是同一件事。
+
+于是全部 25 个 CAD 工具里只有 `cad.save_dxf` 会问用户，其余改的都是内存。
+
 ---
 
 ## 理由
@@ -221,8 +244,10 @@ GUI 可以从同一份契约自动生成 ribbon，脚本可以批量调用，CI 
   （15 个客户端 `cad.*`，入口 `window.__draftTools`）
 - 已落地：`packages/bio-plugin-ai/`（`ctx.ai.chat` 服务端代理 +
   客户端工具调用循环 `client/agent.js` + 面板），密钥留在服务端
-- 未落地：策略层（`pre-execute` / 确认 / 审计）、会话与预算的持久化、
-  对外部 host 的 MCP 生成、结构化预览（`presentCall` 那一形态）
+- 已落地：确认闸门（`ToolImpact` + `runTool` + 面板内的确认按钮）
+- 未落地：`pre-execute` 瀑布式策略（审计、沙箱、按 profile 收紧）、
+  会话与预算的持久化、对外部 host 的 MCP 生成、
+  结构化预览（`presentCall` 那一形态）
 - 参考实现（同栈、Cordis）：`deepseek-harness` 的 `docs/cookbook/adding-a-tool.md`、
   `docs/tool-execution-pipeline.md`、`packages/mcp/mcp-client`。仅借模式，不引入依赖——
   它 vendor 的是 `@deepseek-ai/cordis` 4.0.5，本仓库使用上游 `cordis` 4.0.0-rc.13。

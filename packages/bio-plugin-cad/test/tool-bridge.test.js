@@ -8,6 +8,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { defineTool } from '@zhuoju36/bio-core'
+
 import { DraftEditor } from '../client/editor.js'
 import { createToolBridge } from '../client/tool-bridge.js'
 
@@ -116,6 +118,49 @@ test('未知工具返回可用清单，而不是抛错', async () => {
   const outcome = await bridge.call('cad.explode', {})
   assert.equal(outcome.ok, false)
   assert.match(outcome.error, /工具不存在：cad\.explode。可用：cad\.get_state/)
+})
+
+/* ────────────────────────── 不可恢复的操作要确认 ────────────────────────── */
+
+test('客户端工具里没有不可恢复的操作：只读或可撤销', () => {
+  const { bridge } = bridgeOver()
+  const impacts = bridge.list().map((tool) => tool.impact)
+  assert.equal(impacts.filter((impact) => impact === 'irreversible').length, 0)
+  assert.deepEqual(
+    bridge
+      .list()
+      .filter((tool) => tool.impact === 'read')
+      .map((tool) => tool.name),
+    ['cad.get_state', 'cad.query_entities'],
+  )
+})
+
+test('不可恢复的工具：未确认时被拦下，确认后才执行', async () => {
+  const { bridge } = bridgeOver()
+  let ran = 0
+  bridge.registry.register(
+    defineTool({
+      name: 'cad.write_file',
+      description: '写盘',
+      parameters: { path: { type: 'string', required: true } },
+      execution: 'client',
+      impact: 'irreversible',
+      execute: () => {
+        ran++
+        return { bytes: 1 }
+      },
+    }),
+  )
+
+  const gated = await bridge.call('cad.write_file', { path: '/tmp/a.dxf' })
+  assert.equal(gated.ok, false)
+  assert.equal(gated.requiresConfirmation, true)
+  assert.equal(gated.impact, 'irreversible')
+  assert.equal(ran, 0)
+
+  const done = await bridge.call('cad.write_file', { path: '/tmp/a.dxf' }, { confirmed: true })
+  assert.equal(done.ok, true)
+  assert.equal(ran, 1)
 })
 
 /* ────────────────────────────── 看 ────────────────────────────── */

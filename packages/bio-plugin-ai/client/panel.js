@@ -2,6 +2,8 @@
  * AI 助手面板。
  *
  * 面板只做三件事：显示对话、发请求、把工具调用过程**如实**列出来。
+ * 另加一件：**不可恢复的操作要在这里问用户**——图元级的改动可以撤销，
+ * 直接做；写盘不行，必须点一次"确认执行"。
  * 决策逻辑全在 `agent.js`——这里不判断"该调哪个工具"，也不编造结果。
  *
  * 工具来自 `window.__draftTools`（另一个插件提供的），所以这个面板
@@ -80,6 +82,52 @@ export const aiChatPanel = {
       transcript.scrollTop = transcript.scrollHeight
     }
 
+    /**
+     * 问用户"要不要执行这个不可恢复的操作"。
+     *
+     * 返回 Promise 而不是直接改界面：确认是**调用方**（也就是这里）的职责，
+     * 模型只有提议权。
+     */
+    const askConfirm = (request) =>
+      new Promise((resolve) => {
+        const row = document.createElement('div')
+        row.style.cssText =
+          'border:1px solid rgba(255,208,143,.45);border-radius:6px;padding:8px;display:flex;flex-direction:column;gap:6px'
+
+        const text = document.createElement('div')
+        text.style.cssText = 'font-size:11px;color:#ffd08f;white-space:pre-wrap'
+        text.textContent = `${request.message}\n参数：${JSON.stringify(request.arguments)}`
+
+        const actions = document.createElement('div')
+        actions.style.cssText = 'display:flex;gap:6px'
+        const yes = document.createElement('button')
+        yes.textContent = '确认执行'
+        const no = document.createElement('button')
+        no.textContent = '取消'
+        for (const button of [yes, no]) {
+          button.type = 'button'
+          button.style.cssText =
+            'padding:3px 10px;border:1px solid rgba(255,255,255,.18);border-radius:6px;background:rgba(255,255,255,.08);color:inherit;font:inherit;cursor:pointer'
+        }
+        actions.append(yes, no)
+        row.append(text, actions)
+        transcript.append(row)
+        transcript.scrollTop = transcript.scrollHeight
+
+        let settled = false
+        const finish = (allowed) => {
+          if (settled) return
+          settled = true
+          abort.signal.removeEventListener('abort', onAbort)
+          row.remove()
+          resolve(allowed)
+        }
+        const onAbort = () => finish(false)
+        abort.signal.addEventListener('abort', onAbort)
+        yes.addEventListener('click', () => finish(true))
+        no.addEventListener('click', () => finish(false))
+      })
+
     const refreshStatus = async () => {
       try {
         const response = await fetch('/api/ai/status', { signal: abort.signal })
@@ -116,7 +164,11 @@ export const aiChatPanel = {
       status.textContent = '思考中…'
 
       try {
-        const agent = createAgent({ chat: (request) => postChat(request, abort.signal), tools })
+        const agent = createAgent({
+          chat: (request) => postChat(request, abort.signal),
+          tools,
+          onConfirm: askConfirm,
+        })
         const result = await agent.run(text, {
           history,
           onEvent: (progress) => {

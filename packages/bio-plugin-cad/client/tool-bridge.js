@@ -42,8 +42,13 @@ export function createToolBridge(api, options = {}) {
      *
      * **不抛错**：失败以 `{ ok: false, error, issues }` 返回。
      * 参数填错是正常的领域结果，模型需要看到问题清单才能自我修正。
+     *
+     * 不可恢复的操作（`impact: 'irreversible'`）会返回
+     * `requiresConfirmation: true` 且**不执行**；问过用户之后带
+     * `{ confirmed: true }` 重试同一次调用。
+     * 确认是调用方的事——它才是那个有用户的角色。
      */
-    call(name, args = {}) {
+    call(name, args = {}, options = {}) {
       const tool = registry.get(name)
       if (tool === undefined) {
         const available = registry
@@ -52,7 +57,11 @@ export function createToolBridge(api, options = {}) {
           .join('、')
         return Promise.resolve({ ok: false, error: `工具不存在：${name}。可用：${available}` })
       }
-      return runTool(tool, args, { callId: `client-${++sequence}`, caller })
+      return runTool(tool, args, {
+        callId: `client-${++sequence}`,
+        caller,
+        ...(options.confirmed === true ? { confirmed: true } : {}),
+      })
     },
     /** 释放：换视口时旧桥必须注销，否则同名工具登记会直接撞错。 */
     dispose() {
