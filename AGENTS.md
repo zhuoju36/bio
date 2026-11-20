@@ -62,14 +62,18 @@ cd ../bio-wt/<task> && pnpm install --offline   # 约 10 秒
      `verbatimModuleSyntax` / `erasableSyntaxOnly` / `noUncheckedIndexedAccess`，
      **不要为通过类型检查而放宽容**（禁止 `as any` 兜底、禁止关开关）；
    - 类型只在必要处断言，断言必须附注释说明为什么安全。
-3. **自己跑通验证**，失败不得提交：
+3. **"检查/校验"类函数必须对畸形输入也不抛异常**：契约里凡是返回问题清单的函数
+   （`validate*`），面对缺字段、`null`、`NaN`、未知枚举时都要**报问题并继续**，
+   而不是 TypeError。这条不是风格偏好——只读打开一个坏文档时，用户需要看到
+   "哪里坏了"，而不是一个崩掉的界面。
+4. **自己跑通验证**，失败不得提交：
    ```bash
    ./node_modules/.bin/tsc -b                 # 全仓构建
    node --test packages/<pkg>/src/*.test.ts   # 单包测试
    ./node_modules/.bin/tsc --noEmit -p packages/<pkg>/tsconfig.test.json
    ```
-4. **提交**：按仓库风格写中文提交信息，说明决策依据（引用 ADR 编号）。
-5. **报告**（给 CTO）：
+5. **提交**：按仓库风格写中文提交信息，说明决策依据（引用 ADR 编号）。
+6. **报告**（给 CTO）：
    - 改了什么、为什么这么改；
    - 验证命令与**实际输出**（不要只说"通过"）；
    - 没做的事 / 发现的坑 / 与 ADR 不一致之处（要主动报，不要藏）。
@@ -85,6 +89,7 @@ cd ../bio-wt/<task> && pnpm install --offline   # 约 10 秒
   | 契约一致性 | 是否与 ADR-0017/0018、数据清单一致；命名与既有代码是否同风格 |
   | 类型严谨 | 有无 `as any`、`@ts-expect-error`、非空断言滥用、放宽 tsconfig |
   | 边界条件 | 空集合、重复 id、缺失引用、越界值、并发/重入 |
+  | **畸形输入** | 缺字段 / `null` / `NaN` / `Infinity` / 未知枚举 / 非正整数 id：校验器是否**报问题并继续**，而不是抛 TypeError（用 `{...} as unknown` 直接构造坏文档来验） |
   | 哈希覆盖 | 新增/修改了影响结果的字段时，`hashAnalysisModel` 是否仍然区分它们 |
   | 可诊断性 | 错误信息是否**可操作**（"缺什么、怎么补"），而不是"出错了" |
   | 测试 | 是否覆盖**决策点**（不只是覆盖行）；断言是否真的能失败 |
