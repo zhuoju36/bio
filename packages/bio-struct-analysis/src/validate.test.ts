@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { ElementTypeRegistry, checkTypeSupport, collectRequiredTypes } from './element-types.ts'
 import type { ElementTypeSpec } from './element-types.ts'
 import { validateAnalysisModel } from './validate.ts'
-import type { AnalysisModel } from './model.ts'
+import type { AnalysisModel, ElementReleases } from './model.ts'
 
 /** 一个两结点单单元的有效模型（门式刚架的最小形态）。 */
 function validModel(): AnalysisModel {
@@ -51,6 +51,34 @@ function types(): ElementTypeRegistry {
 
 function codes(issues: readonly { code: string }[]): string[] {
   return issues.map((i) => i.code)
+}
+
+/** 在第一个单元上加端部释放；默认用 6 自由度模型（释放只对含转动的模型有意义）。 */
+function withReleases(releases: ElementReleases, dofs = 6): AnalysisModel {
+  const base: AnalysisModel = { ...validModel(), dofs }
+  const first = base.elements[0]!
+  return { ...base, elements: [{ ...first, releases }, ...base.elements.slice(1)] }
+}
+
+/** 把「恒载」换成单个单元的均布荷载，保留其余工况与组合（避免误报组合缺工况）。 */
+function withElementLoad(components: readonly number[]): AnalysisModel {
+  const base = validModel()
+  return {
+    ...base,
+    loadCases: [
+      { name: '恒载', elementLoads: [{ element: 1, components }] },
+      base.loadCases![1]!,
+    ],
+  }
+}
+
+/**
+ * 构造类型系统之外的数据，模拟 JSON / 插件的坏数据。
+ *
+ * 断言在这里是安全的：校验函数的职责就是拦住类型检查覆盖不到的运行时数据。
+ */
+function foreign<T>(value: unknown): T {
+  return value as T
 }
 
 test('有效的模型通过校验', () => {
@@ -207,4 +235,83 @@ test('类型支持性检查：全部支持时通过', () => {
   const report = checkTypeSupport(validModel(), types())
   assert.equal(report.ok, true)
   assert.deepEqual(report.missing, [])
+})
+
+// ── 单元均布荷载：分量语义 ──────────────────────────────────────
+
+test('单元均布荷载：qy / qz 通过校验', () => {
+  for (const components of [
+    [0, -8000, 0, 0, 0, 0],
+    [0, 0, -8000, 0, 0, 0],
+    [0, -800, -9000, 0, 0, 0],
+  ]) {
+    const report = validateAnalysisModel(withElementLoad(components), types())
+    assert.equal(report.ok, true, `${JSON.stringify(components)}: ${JSON.stringify(report.issues)}`)
+  }
+})
+
+test('单元均布荷载：非零 qx 被拒绝，并说明支持什么、怎么改', () => {
+  const report = validateAnalysisModel(withElementLoad([-5, 0, 0, 0, 0, 0]), types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'element-load-component-unsupported')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /qx/)
+  assert.match(issue.message, /qy、qz/, '必须说明实际支持哪些分量')
+  assert.match(issue.message, /置 0|forces/, '必须给出可操作的改法')
+})
+
+test('单元均布荷载：非零分布力矩（mx/my/mz）被拒绝', () => {
+  const report = validateAnalysisModel(withElementLoad([0, 0, 0, 1, 0, 0]), types())
+  assert.equal(report.ok, false)
+  assert.ok(codes(report.issues).includes('element-load-component-unsupported'))
+  const issue = report.issues.find((i) => i.code === 'element-load-component-unsupported')!
+  assert.match(issue.message, /mx/)
+  assert.match(issue.message, /分布力矩/)
+})
+
+test('单元均布荷载：非有限分量被拒绝', () => {
+  const report = validateAnalysisModel(
+    withElementLoad([0, Number.NaN, 0, 0, 0, 0]),
+    types(),
+  )
+  assert.equal(report.ok, false)
+  assert.ok(codes(report.issues).includes('element-load-component-invalid'))
+})
+
+// ── 端部释放 ────────────────────────────────────────────────────
+
+test('端部释放：i/j 端合法组合通过校验', () => {
+  const cases: readonly ElementReleases[] = [
+    { i: ['ry', 'rz'] },
+    { j: ['ry', 'rz'] },
+    { i: ['ry', 'rz'], j: ['ry', 'rz'] },
+    // rx（扭转）在 IR 层合法——femrs 表达不了是适配层的事，不在这里拦
+    { i: ['rx'] },
+    { i: [] },
+  ]
+  for (const releases of cases) {
+    const report = validateAnalysisModel(withReleases(releases), types())
+    assert.equal(report.ok, true, `${JSON.stringify(releases)}: ${JSON.stringify(report.issues)}`)
+  }
+})
+
+test('端部释放：未知转动自由度被拒绝', () => {
+  const releases = foreign<ElementReleases>({ i: ['rw'] })
+  const report = validateAnalysisModel(withReleases(releases), types())
+  assert.equal(report.ok, false)
+  assert.ok(codes(report.issues).includes('element-release-invalid'))
+})
+
+test('端部释放：同一端重复释放被拒绝', () => {
+  const report = validateAnalysisModel(withReleases({ i: ['ry', 'ry'] }), types())
+  assert.equal(report.ok, false)
+  assert.ok(codes(report.issues).includes('element-release-duplicate'))
+})
+
+test('端部释放：模型没有转动自由度时被拒绝', () => {
+  const report = validateAnalysisModel(withReleases({ i: ['ry'] }, 3), types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'element-release-dof-unavailable')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /dofs/)
 })

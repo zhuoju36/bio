@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { AnalysisModel } from '@zhuoju36/bio-struct-analysis'
+import type { AnalysisModel, ElementReleases } from '@zhuoju36/bio-struct-analysis'
 
 import type { FemrsStaticResult } from './module.ts'
 import { FemrsSolver, femrsLocalAxes } from './solver.ts'
@@ -24,6 +24,10 @@ interface RecordedFrame {
   iy: number
   iz: number
   j: number
+  hinge1: boolean | undefined
+  hinge2: boolean | undefined
+  udlY: number | undefined
+  udlZ: number | undefined
 }
 
 interface RecordedModel {
@@ -66,8 +70,12 @@ function makeFakeModule(): {
       iy: number,
       iz: number,
       j: number,
+      hinge1?: boolean,
+      hinge2?: boolean,
+      udlY?: number,
+      udlZ?: number,
     ): void {
-      this.frames.push({ id, n1, n2, e, a, iy, iz, j })
+      this.frames.push({ id, n1, n2, e, a, iy, iz, j, hinge1, hinge2, udlY, udlZ })
     }
     fixNode(node: number, comps: number[]): void {
       this.fixed.set(node, comps)
@@ -302,12 +310,163 @@ test('求解：指定不存在的工况时显式失败', async () => {
   await assert.rejects(() => solver.solve(beamAlongX(), { caseName: '幽灵' }), /没有工况/)
 })
 
-test('求解：单元均布荷载暂不支持时显式拒绝', async () => {
+/** 在 beamAlongX 上换一个工况（IR 字段只读，所以重新构造对象）。 */
+function beamWithLoadCase(
+  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+): AnalysisModel {
+  return { ...beamAlongX(), loadCases: [loadCase] }
+}
+
+/** 在 beamAlongX 的第一个单元上加端部释放。 */
+function beamWithReleases(releases: ElementReleases): AnalysisModel {
+  const base = beamAlongX()
+  return { ...base, elements: [{ ...base.elements[0]!, releases }] }
+}
+
+test('单元均布荷载：qy 映射到 udlY，qz 传 0', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    beamWithLoadCase({
+      name: '恒载',
+      elementLoads: [{ element: 1, components: [0, -8000, 0, 0, 0, 0] }],
+    }),
+  )
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.udlY, -8000, 'qy 应原样映射到 udlY')
+  assert.equal(frame.udlZ, 0, '未施加的 qz 应显式传 0，而不是留下未定义的方向')
+})
+
+test('单元均布荷载：qz 映射到 udlZ，qy 传 0', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    beamWithLoadCase({
+      name: '恒载',
+      elementLoads: [{ element: 1, components: [0, 0, -9000, 0, 0, 0] }],
+    }),
+  )
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.udlY, 0)
+  assert.equal(frame.udlZ, -9000)
+})
+
+test('单元均布荷载：qy 与 qz 同时施加', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    beamWithLoadCase({
+      name: '恒载',
+      elementLoads: [{ element: 1, components: [0, -1250, -2500, 0, 0, 0] }],
+    }),
+  )
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.udlY, -1250)
+  assert.equal(frame.udlZ, -2500)
+})
+
+test('单元均布荷载：同一单元多条荷载按分量求和，仍只调一次 addFrame3D', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    beamWithLoadCase({
+      name: '恒载',
+      elementLoads: [
+        { element: 1, components: [0, -3000, 0, 0, 0, 0] },
+        { element: 1, components: [0, 0, -4000, 0, 0, 0] },
+        { element: 1, components: [0, -500, 0, 0, 0, 0] },
+      ],
+    }),
+  )
+  assert.equal(models[0]!.frames.length, 1, '一个单元只应调用一次 addFrame3D')
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.udlY, -3500)
+  assert.equal(frame.udlZ, -4000)
+})
+
+test('单元均布荷载：没有单元荷载时 udl 保持未定义', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(beamAlongX())
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.udlY, undefined)
+  assert.equal(frame.udlZ, undefined)
+})
+
+test('单元均布荷载：非零 qx / 分布力矩显式失败，不静默忽略', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
-  model.loadCases = [
-    { name: '恒载', elementLoads: [{ element: 1, components: [0, 0, 0, 0, 0, 0] }] },
-  ]
-  await assert.rejects(() => solver.solve(model), /暂不支持单元上的均布荷载/)
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithLoadCase({
+          name: '恒载',
+          elementLoads: [{ element: 1, components: [-1, 0, 0, 0, 0, 0] }],
+        }),
+      ),
+    /qx/,
+  )
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithLoadCase({
+          name: '恒载',
+          elementLoads: [{ element: 1, components: [0, 0, 0, 0, 0, 1] }],
+        }),
+      ),
+    /mz/,
+  )
+})
+
+test('端部释放：i 端 ["ry", "rz"] 映射为 hinge1', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(beamWithReleases({ i: ['ry', 'rz'] }))
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.hinge1, true)
+  assert.equal(frame.hinge2, false)
+})
+
+test('端部释放：j 端映射为 hinge2，两端都释放则两个都为 true', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(beamWithReleases({ j: ['ry', 'rz'] }))
+  assert.deepEqual(
+    [models[0]!.frames[0]!.hinge1, models[0]!.frames[0]!.hinge2],
+    [false, true],
+  )
+
+  await solver.solve(beamWithReleases({ i: ['ry', 'rz'], j: ['rz', 'ry'] }))
+  assert.deepEqual(
+    [models[1]!.frames[0]!.hinge1, models[1]!.frames[0]!.hinge2],
+    [true, true],
+  )
+})
+
+test('端部释放：没有 releases 时两端都是刚接', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(beamAlongX())
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.hinge1, false)
+  assert.equal(frame.hinge2, false)
+})
+
+test('端部释放：femrs 表达不了的组合显式失败（rx / 单轴铰）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 扭转释放：femrs 的 hinge 不释放 rx
+  await assert.rejects(
+    () => solver.solve(beamWithReleases({ i: ['rx'] })),
+    /无法用 femrs 表达/,
+  )
+  // 只释放一个弯曲方向：femrs 只有"同时释放 ry+rz"的球铰
+  await assert.rejects(
+    () => solver.solve(beamWithReleases({ i: ['ry'] })),
+    /无法用 femrs 表达/,
+  )
 })

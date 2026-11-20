@@ -103,38 +103,54 @@ export interface StructSolverService {
  * 同样的模型必然得到同样的哈希——它是 provenance 的基础，
  * 让"这次结果对应的是哪一份输入"可被机器核对。
  *
- * 用 FNV-1a 32 位：不是密码学哈希，但足够做变更检测与溯源标识。
+ * **覆盖整个 IR，而不是一份手维护的字段清单。**
+ * IR 按 [ADR-0007](../../../docs/adr/0007-engineering-model-vs-analysis-model.md)
+ * 只含求解语义、不含展示数据或时间戳，所以"整个 IR 参与哈希"是正确的默认；
+ * 将来给 IR 加任何**影响结果**的字段，本函数都无需改动。
+ * 反过来，手维护清单一定会漂移：`releases`、`restraint.springs`
+ * 就曾漏在哈希之外，导致"不同输入、相同 inputHash"——
+ * 错误的结果会被当成没过期，这是最危险的一类静默错误。
+ *
+ * 规范化规则（见 {@link canonicalizeIr}）：对象键排序、数字 `toPrecision(12)`、
+ * 数组保持顺序。输出再过 FNV-1a 32 位，得到 8 位十六进制。
  */
 export function hashAnalysisModel(model: AnalysisModel): string {
-  const parts: string[] = [`dofs=${model.dofs}`]
-  for (const node of model.nodes) {
-    parts.push(`n:${node.id}:${node.coords.map((c) => c.toPrecision(12)).join(',')}`)
-  }
-  for (const element of model.elements) {
-    const props = element.props
-      ? Object.keys(element.props)
-          .sort()
-          .map((k) => `${k}=${JSON.stringify(element.props![k])}`)
-          .join(';')
-      : ''
-    parts.push(`e:${element.id}:${element.type}:${element.nodes.join('-')}:${props}`)
-  }
-  for (const restraint of model.restraints ?? []) {
-    parts.push(`r:${restraint.node}:${restraint.fixed}`)
-  }
-  for (const loadCase of model.loadCases ?? []) {
-    parts.push(`c:${loadCase.name}:${loadCase.gravity ?? 0}`)
-    for (const force of loadCase.forces ?? []) {
-      parts.push(`f:${loadCase.name}:${force.node}:${force.dof}:${force.value}`)
+  return fnv1a(canonicalizeIr(model))
+}
+
+/**
+ * 把 IR 规范化成稳定的字符串。
+ *
+ * - **对象键排序**：字面量、JSON、插件产出的键顺序可能不同，但语义相同；
+ * - **数字 `toPrecision(12)`**：沿用坐标的既有精度，消除浮点末位噪声；
+ * - **数组保持顺序**：结点/单元/荷载的顺序在 IR 里是有意义的（如单元结点顺序定 i/j 端）；
+ * - **值为 `undefined` 的键视为不存在的键**：IR 的可选字段"缺省"与"显式 undefined"
+ *   语义相同，不应算出两个哈希。
+ */
+function canonicalizeIr(value: unknown): string {
+  if (value === null) return 'null'
+  switch (typeof value) {
+    case 'number':
+      // 非有限数（NaN/Infinity）不合法，但哈希函数不该因此崩溃：给稳定文本。
+      return Number.isFinite(value) ? value.toPrecision(12) : String(value)
+    case 'string':
+      return JSON.stringify(value)
+    case 'boolean':
+      return value ? 'true' : 'false'
+    case 'undefined':
+      return 'undefined'
+    case 'object': {
+      if (Array.isArray(value)) return `[${value.map(canonicalizeIr).join(',')}]`
+      const record = value as Readonly<Record<string, unknown>>
+      const entries = Object.keys(record)
+        .sort()
+        .filter((key) => record[key] !== undefined)
+        .map((key) => `${JSON.stringify(key)}:${canonicalizeIr(record[key])}`)
+      return `{${entries.join(',')}}`
     }
-    for (const elementLoad of loadCase.elementLoads ?? []) {
-      parts.push(`el:${loadCase.name}:${elementLoad.element}:${elementLoad.components.join(',')}`)
-    }
+    default:
+      return String(value)
   }
-  for (const combination of model.combinations ?? []) {
-    parts.push(`k:${combination.name}:${JSON.stringify(combination.factors)}`)
-  }
-  return fnv1a(parts.join('\n'))
 }
 
 /** FNV-1a 32 位哈希。 */

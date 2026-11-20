@@ -24,6 +24,31 @@ export interface AnalysisNode {
 }
 
 /**
+ * 端部可释放的转动自由度。
+ *
+ * 名称对应 `frame3d` 局部自由度顺序 `[u, v, w, rx, ry, rz]` 中的后三个：
+ * `rx` 为扭转，`ry` / `rz` 为绕局部 y / z 轴的弯曲转动。
+ */
+export type RotationDof = 'rx' | 'ry' | 'rz'
+
+/**
+ * 单元两端的释放。
+ *
+ * 「释放」= 该端在该转动自由度上**不传递**弯矩/扭矩，即该自由度上的端内力为 0。
+ * 只列需要释放的自由度，未列出的按刚接处理。
+ *
+ * ⚠️ 释放是**构件端**的语义，与「节点交汇处铰接」不是一回事；
+ * 而且不是所有求解器都能表达任意释放组合：femrs 只提供「同时释放 ry 与 rz」
+ * 的球铰（`Releases3D::hinge`），表达不了的组合必须由适配层**显式失败**。
+ */
+export interface ElementReleases {
+  /** i 端（{@link AnalysisElement.nodes} 的第一个结点）释放的转动自由度。 */
+  readonly i?: readonly RotationDof[]
+  /** j 端（{@link AnalysisElement.nodes} 的第二个结点）释放的转动自由度。 */
+  readonly j?: readonly RotationDof[]
+}
+
+/**
  * 分析单元。
  *
  * 一个单元是**离散化的选择**，不是物理构件。
@@ -50,6 +75,13 @@ export interface AnalysisElement {
   readonly material?: string
   /** 单元属性（截面等），由单元类型自行解释。 */
   readonly props?: Readonly<Record<string, unknown>>
+  /**
+   * 端部释放。
+   *
+   * 不提供表示两端刚接。语义见 {@link ElementReleases}；
+   * 求解器表达不了某个释放组合时**必须显式失败**，不得部分忽略。
+   */
+  readonly releases?: ElementReleases
 }
 
 /** 自由度约束。 */
@@ -75,14 +107,47 @@ export interface LoadEntry {
   readonly value: number
 }
 
+/**
+ * `frame3d` 均布荷载的分量名，下标与 {@link ElementLoad.components} 一一对应。
+ *
+ * 前三个是分布力（N/m），后三个是分布力矩（N·m/m）。
+ */
+export const FRAME3D_LOAD_COMPONENTS = ['qx', 'qy', 'qz', 'mx', 'my', 'mz'] as const
+
+/**
+ * `frame3d` 均布荷载中**首版实际接通**的分量下标：`1` = `qy`、`2` = `qz`。
+ *
+ * 其余分量（`qx` 轴向力、`mx/my/mz` 分布力矩）的语义已定案，
+ * 但内核与适配层尚未接通，因此出现非零值时必须**显式失败**。
+ * 这与「把分量填 0」不同：0 表示该分量不施加，是被完整表达了的。
+ */
+export const FRAME3D_SUPPORTED_LOAD_COMPONENTS: readonly number[] = [1, 2]
+
 /** 单元上的均布荷载。 */
 export interface ElementLoad {
   readonly element: number
   /**
-   * 局部坐标系下的分量。
+   * 局部坐标系下的分量，**个数与顺序由单元类型定死**。
    *
-   * 个数由单元类型的 `loadComponents` 决定
-   * （如 frame3d 为 6：3 力 + 3 力矩）。
+   * 对 `frame3d` 固定为 6 个分量：
+   *
+   * ```text
+   * 下标：  0    1    2    3    4    5
+   * 名称： qx   qy   qz   mx   my   mz
+   * 单位： N/m  N/m  N/m  N·m/m N·m/m N·m/m
+   * ```
+   *
+   * - `qx/qy/qz`：沿单元局部 x/y/z 轴的均布力；
+   * - `mx/my/mz`：绕单元局部 x/y/z 轴的分布力矩。
+   *
+   * **正号即局部轴正方向**。局部轴由单元类型定义；`frame3d` 的 x 轴由
+   * `nodes[0]` 指向 `nodes[1]`，y/z 轴的取法见适配层注释
+   * （femrs 对水平杆与竖杆取法不同，不能想当然）。
+   * 因此对一根沿全局 +X 的水平梁，重力方向（−Z）对应 `qz < 0`。
+   *
+   * > **首版支持范围**：只有 `qy`、`qz`（{@link FRAME3D_SUPPORTED_LOAD_COMPONENTS}）。
+   * > `qx` 与 `mx/my/mz` 出现非零值时，`validateAnalysisModel` 会给出
+   * > 「为什么不行、改成什么」的可操作错误；**不静默忽略**。
    */
   readonly components: readonly number[]
 }
