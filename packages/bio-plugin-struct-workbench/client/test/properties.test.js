@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  buildProperties,
+  formatOrigin,
+  renderProperties,
+  sectionDimensions,
+} from '../properties.js'
+import { vnodeText } from './dom-stub.js'
+import {
+  MATERIAL_C30,
+  SECTION_LIBRARY,
+  SECTION_RECT,
+  sampleDocument,
+} from './fixtures.js'
+
+/** 取一行字段值；没有该行返回 undefined（让"少一行"也能被断言出来）。 */
+function valueOf(properties, label) {
+  return properties.rows.find((row) => row.label === label)?.value
+}
+
+test('属性：选中构件时展开截面尺寸（m → mm）与材料 E、密度、来源', () => {
+  const properties = buildProperties({
+    document: sampleDocument(),
+    selection: { kind: 'member', id: 1 },
+  })
+  assert.equal(properties.empty, false)
+  assert.match(properties.title, /C1/)
+  assert.equal(valueOf(properties, '截面'), 'KL-1 300×600 #10')
+  assert.equal(valueOf(properties, '尺寸'), '宽 300 mm × 高 600 mm')
+  assert.equal(valueOf(properties, '弹性模量 E'), '3e7 kN/m²')
+  assert.equal(valueOf(properties, '密度'), '2500 kg/m³')
+  assert.equal(valueOf(properties, '材料来源'), '手工填写（未记录来源）')
+})
+
+test('属性：截面来源按手填备注显示，库来源显示库 id/版本/条目', () => {
+  assert.equal(formatOrigin(SECTION_RECT.origin), '手工填写（结构平面图）')
+  assert.equal(formatOrigin(SECTION_LIBRARY.origin), '库 gb-cn 2024-11 · 条目 HW300x300')
+  assert.equal(formatOrigin(undefined), '手工填写（未记录来源）')
+  assert.equal(formatOrigin({ kind: 'library' }), '库 未知库 版本未知 · 条目 未知')
+  assert.equal(formatOrigin({ kind: '外星来源' }), '未知来源（外星来源）')
+})
+
+test('属性：选中截面显示名称、形状、mm 尺寸与来源', () => {
+  const properties = buildProperties({
+    document: sampleDocument(),
+    selection: { kind: 'section', id: 11 },
+  })
+  assert.equal(valueOf(properties, '名称'), 'HW300×300')
+  assert.equal(valueOf(properties, '形状'), 'H')
+  assert.match(valueOf(properties, '尺寸'), /h 300 mm/)
+  assert.match(valueOf(properties, '尺寸'), /tw 10 mm/)
+  assert.equal(valueOf(properties, '来源'), '库 gb-cn 2024-11 · 条目 HW300x300')
+})
+
+test('属性：选中材料显示 E、密度、泊松比、线膨胀系数', () => {
+  const properties = buildProperties({
+    document: sampleDocument(),
+    selection: { kind: 'material', id: 20 },
+  })
+  assert.equal(valueOf(properties, '弹性模量 E'), '3e7 kN/m²')
+  assert.equal(valueOf(properties, '密度'), '2500 kg/m³')
+  assert.equal(valueOf(properties, '泊松比 ν'), '0.2')
+  assert.equal(valueOf(properties, '线膨胀系数 αT'), '0.00001 1/K')
+})
+
+test('属性：未选中时给出操作提示，而不是空白', () => {
+  const properties = buildProperties({ document: sampleDocument(), selection: null })
+  assert.equal(properties.rows.length, 0)
+  assert.match(properties.message, /未选中实体/)
+})
+
+test('属性：选中实体已被删除时明确说"不在当前文档中"', () => {
+  const properties = buildProperties({
+    document: sampleDocument(),
+    selection: { kind: 'member', id: 999 },
+  })
+  assert.match(properties.message, /构件 #999 不在当前文档中/)
+})
+
+test('属性：构件引用的截面/材料缺失时如实显示，不回退到默认值', () => {
+  const document = sampleDocument({
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        name: '孤儿构件',
+        sectionId: 999,
+        materialId: 888,
+        points: [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+      },
+    ],
+    sections: [],
+    materials: [],
+  })
+  const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
+  assert.match(valueOf(properties, '截面'), /#999（不在文档中）/)
+  assert.match(valueOf(properties, '材料'), /#888（不在文档中）/)
+})
+
+test('属性：未指定截面/材料是显式状态，不是"#undefined"', () => {
+  const document = sampleDocument({
+    members: [{ id: 1, kind: 'beam', name: '裸构件', points: [[0, 0, 0]] }],
+  })
+  const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
+  assert.equal(valueOf(properties, '截面'), '未指定')
+  assert.equal(valueOf(properties, '材料'), '未指定')
+})
+
+test('属性：材料 E 为 NaN 时显示破折号，不抛异常、不显示 NaN', () => {
+  const document = sampleDocument({
+    materials: [{ ...MATERIAL_C30, E: Number.NaN }],
+  })
+  assert.doesNotThrow(() => renderProperties({ document, selection: { kind: 'material', id: 20 } }))
+  const properties = buildProperties({ document, selection: { kind: 'material', id: 20 } })
+  assert.equal(valueOf(properties, '弹性模量 E'), '—')
+  assert.doesNotMatch(vnodeText(renderProperties({ document })), /NaN/)
+})
+
+test('属性：分组显示标高与层高，属性 JSON 原样可见', () => {
+  const properties = buildProperties({
+    document: sampleDocument(),
+    selection: { kind: 'group', id: 30 },
+  })
+  assert.equal(valueOf(properties, '名称'), '2层')
+  assert.equal(valueOf(properties, '种类'), '楼层')
+  assert.equal(valueOf(properties, '标高'), '4 m')
+  assert.equal(valueOf(properties, '层高'), '3.6 m')
+  assert.match(valueOf(properties, '属性'), /"elevation":4/)
+})
+
+test('属性：未知选中类型给出可读消息，不静默空白', () => {
+  const properties = buildProperties({
+    document: sampleDocument(),
+    selection: { kind: 'element', id: 1 },
+  })
+  assert.match(properties.message, /未知的选中类型「element」/)
+})
+
+test('属性：矩形截面尺寸按"宽 × 高"显示，其他形状按键值展开', () => {
+  assert.equal(sectionDimensions(SECTION_RECT), '宽 300 mm × 高 600 mm')
+  assert.match(sectionDimensions(SECTION_LIBRARY), /^h 300 mm · b 300 mm · tw 10 mm · tf 15 mm$/)
+  assert.equal(sectionDimensions({ shape: 'rect', params: {} }), '未给出尺寸')
+  assert.equal(sectionDimensions({ shape: 'rect', params: { b: 'x', h: null } }), '未给出尺寸')
+})
+
+test('属性：选择 id 非有限、引用 id 非有限时不显示 #NaN / #undefined', () => {
+  const document = sampleDocument({
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        name: '坏引用',
+        sectionId: Number.NaN,
+        materialId: Number.POSITIVE_INFINITY,
+        points: [],
+      },
+    ],
+  })
+  const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
+  assert.equal(valueOf(properties, '截面'), '未指定')
+  assert.equal(valueOf(properties, '材料'), '未指定')
+
+  const missing = buildProperties({
+    document: sampleDocument(),
+    selection: { kind: 'member', id: Number.NaN },
+  })
+  assert.match(missing.message, /构件 #\?/)
+  assert.doesNotMatch(missing.message, /#NaN|#undefined/)
+})

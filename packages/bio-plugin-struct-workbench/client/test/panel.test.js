@@ -1,0 +1,316 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import plugin, { resolveSource } from '../index.js'
+import { createModelTreePanel } from '../model-tree.js'
+import { createPanel } from '../panel.js'
+import { createPropertiesPanel } from '../properties.js'
+import { createResultsPanel } from '../results.js'
+import { createWorkbenchStore, store, STRUCT_EVENTS } from '../store.js'
+import { collectElements, createStubDocument } from './dom-stub.js'
+import {
+  createFakeSource,
+  sampleChecks,
+  sampleDocument,
+  sampleRun,
+  sampleSpecs,
+} from './fixtures.js'
+
+/** 客户端插件加载器会传进来的 facade 的替身。 */
+function makeApi(extra = {}) {
+  const panels = []
+  const notifications = []
+  const statuses = []
+  const api = {
+    shell: {},
+    registerPanel(panel) {
+      panels.push(panel)
+      return () => {}
+    },
+    registerSettingsSection() {
+      return () => {}
+    },
+    setWorkspaces() {},
+    onWorkspaceChange() {
+      return () => {}
+    },
+    notify(message, kind) {
+      notifications.push({ message, kind })
+    },
+    setStatus(text) {
+      statuses.push(text)
+    },
+    params: new URLSearchParams(),
+    ...extra,
+  }
+  return { api, panels, notifications, statuses }
+}
+
+function mountPanel(panel) {
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  let flushes = 0
+  const unmount = panel.mount(container, {
+    workspaceId: null,
+    flash: () => {
+      flushes += 1
+    },
+  })
+  return { container, unmount, flushes: () => flushes }
+}
+
+test('客户端模块：默认导出 id/apply，apply 注册四个面板并返回卸载函数', () => {
+  assert.equal(plugin.id, 'bio-plugin-struct-workbench')
+  assert.equal(typeof plugin.apply, 'function')
+
+  const { api, panels } = makeApi()
+  const dispose = plugin.apply(api)
+  assert.deepEqual(
+    panels.map((panel) => panel.id),
+    [
+      'struct-workbench-model-tree',
+      'struct-workbench-properties',
+      'struct-workbench-loads',
+      'struct-workbench-results',
+    ],
+  )
+  assert.deepEqual(
+    panels.map((panel) => panel.slot),
+    ['main', 'right', 'main', 'right'],
+  )
+  assert.equal(typeof dispose, 'function')
+  dispose()
+})
+
+test('客户端模块：没有数据源时如实提示，不假装已加载', () => {
+  const { api, panels, notifications, statuses } = makeApi()
+  const dispose = plugin.apply(api)
+  assert.equal(panels.length, 4)
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].message, /未连接数据源/)
+  assert.match(statuses[0], /未连接数据源/)
+  dispose()
+})
+
+test('resolveSource：优先 api.structWorkbench，其次全局桥', () => {
+  const source = { document: () => sampleDocument() }
+  assert.equal(resolveSource({ structWorkbench: source }), source)
+  assert.equal(resolveSource({ structAnalysis: source }), source)
+  assert.equal(resolveSource({}), undefined)
+
+  globalThis.__BIO_STRUCT_WORKBENCH__ = source
+  try {
+    assert.equal(resolveSource({}), source)
+  } finally {
+    delete globalThis.__BIO_STRUCT_WORKBENCH__
+  }
+})
+
+test('面板：模型树挂载后显示楼层、构件与未分组构件', () => {
+  const state = createWorkbenchStore()
+  state.setDocument(sampleDocument())
+  const { container, unmount, flushes } = mountPanel(createModelTreePanel(state))
+
+  const text = container.textContent
+  assert.match(text, /1层/)
+  assert.match(text, /2层/)
+  assert.match(text, /C1/)
+  assert.match(text, /未分组构件（1）/)
+  assert.match(text, /B2 悬空/)
+  assert.equal(flushes(), 1, '首次挂载闪一下标签页')
+
+  unmount()
+  assert.equal(container.childNodes.length, 0, '卸载必须移除自己创建的 DOM')
+})
+
+test('面板：点击模型树构件 → 属性面板显示该构件的 mm 尺寸与 E', () => {
+  const state = createWorkbenchStore()
+  state.setDocument(sampleDocument())
+
+  const tree = mountPanel(createModelTreePanel(state))
+  const properties = mountPanel(createPropertiesPanel(state))
+  assert.match(properties.container.textContent, /未选中实体/)
+
+  const memberRow = collectElements(
+    tree.container,
+    (element) => element.dataset.memberId === '1',
+  )[0]
+  assert.ok(memberRow, '应能找到构件 #1 的行')
+  memberRow.dispatch('click')
+
+  const text = properties.container.textContent
+  assert.match(text, /构件 #1/)
+  assert.match(text, /C1/)
+  assert.match(text, /宽 300 mm × 高 600 mm/)
+  assert.match(text, /3e7 kN\/m²/)
+})
+
+test('面板：切换选中构件后属性面板重画（不是只在首次渲染时算一次）', () => {
+  const state = createWorkbenchStore()
+  state.setDocument(sampleDocument())
+  const properties = mountPanel(createPropertiesPanel(state))
+
+  state.select({ kind: 'member', id: 1 })
+  assert.match(properties.container.textContent, /KL-1 300×600/)
+  state.select({ kind: 'member', id: 3 })
+  assert.match(properties.container.textContent, /构件 #3/)
+  state.select({ kind: 'material', id: 20 })
+  assert.match(properties.container.textContent, /材料 C30/)
+})
+
+test('事件：struct/document-changed 后模型树重渲染（重新读源）', () => {
+  const state = createWorkbenchStore()
+  const source = createFakeSource({ document: sampleDocument() })
+  state.connect(source)
+  const { container } = mountPanel(createModelTreePanel(state))
+  assert.match(container.textContent, /1层/)
+
+  source.setDocument(
+    sampleDocument({
+      groups: [{ id: 90, kind: 'storey', name: '屋面层', order: 1, attributes: { elevation: 0, height: 20 } }],
+    }),
+  )
+  source.emit(STRUCT_EVENTS.documentChanged, { invalidated: ['member:1'] })
+
+  assert.match(container.textContent, /屋面层/)
+  assert.doesNotMatch(container.textContent, /1层/)
+})
+
+test('事件：struct/result-changed 后结果面板显示新数值', () => {
+  const state = createWorkbenchStore()
+  const source = createFakeSource({ document: sampleDocument(), run: sampleRun() })
+  state.connect(source)
+  const { container } = mountPanel(createResultsPanel(state))
+  assert.match(container.textContent, /0\.075 mm/)
+  assert.match(container.textContent, /90 kN/)
+
+  const nextRun = sampleRun()
+  nextRun.result.cases.恒载.displacements[2] = -2.1e-4 // 0.21 mm
+  source.setResult(nextRun, false)
+  source.emit(STRUCT_EVENTS.resultChanged, { run: nextRun })
+
+  assert.match(container.textContent, /0\.21 mm/)
+  assert.doesNotMatch(container.textContent, /0\.075 mm/)
+})
+
+test('事件：文档变更导致结果过期后，结果面板只显示过期提示且没有旧数字', () => {
+  const state = createWorkbenchStore()
+  const run = sampleRun()
+  const source = createFakeSource({
+    document: sampleDocument(),
+    run,
+    checks: sampleChecks(),
+    checkSpecs: sampleSpecs(),
+  })
+  state.connect(source)
+  const { container } = mountPanel(createResultsPanel(state))
+  assert.match(container.textContent, /0\.075 mm/)
+
+  source.setResult(run, true)
+  source.emit(STRUCT_EVENTS.documentChanged, { invalidated: ['member:1'] })
+
+  const text = container.textContent
+  assert.match(text, /结果已过期，请重新计算/)
+  assert.equal(/\d/.test(text), false, `过期面板不能出现任何数字：${text}`)
+})
+
+test('事件：store.connect 同时订阅两条事件，卸载后解除订阅', () => {
+  const state = createWorkbenchStore()
+  const source = createFakeSource({ document: sampleDocument(), run: sampleRun() })
+  const disconnect = state.connect(source)
+  assert.equal(source.listenerCount(STRUCT_EVENTS.documentChanged), 1)
+  assert.equal(source.listenerCount(STRUCT_EVENTS.resultChanged), 1)
+
+  disconnect()
+  assert.equal(source.listenerCount(STRUCT_EVENTS.documentChanged), 0)
+  assert.equal(source.listenerCount(STRUCT_EVENTS.resultChanged), 0)
+})
+
+test('事件：没有事件桥时宿主可直接 applyEvent（同一套处理）', () => {
+  const state = createWorkbenchStore()
+  state.setDocument(sampleDocument())
+  state.setResult(sampleRun(), { stale: false })
+  const { container } = mountPanel(createResultsPanel(state))
+  assert.match(container.textContent, /0\.075 mm/)
+
+  state.applyEvent(STRUCT_EVENTS.documentChanged, { invalidated: ['result'] })
+  assert.match(container.textContent, /结果已过期，请重新计算/)
+  assert.equal(/\d/.test(container.textContent), false)
+})
+
+test('面板：卸载后事件不再触发重渲染（不会操作已移除的 DOM）', () => {
+  const state = createWorkbenchStore()
+  const source = createFakeSource({ document: sampleDocument() })
+  state.connect(source)
+  const { container, unmount } = mountPanel(createModelTreePanel(state))
+  assert.ok(container.textContent.length > 0)
+
+  unmount()
+  assert.equal(container.childNodes.length, 0)
+  assert.doesNotThrow(() => source.emit(STRUCT_EVENTS.documentChanged, { invalidated: [] }))
+  assert.equal(container.childNodes.length, 0)
+})
+
+test('面板：渲染函数抛错时把错误显示出来，不静默空屏', () => {
+  const state = createWorkbenchStore()
+  state.setDocument(sampleDocument())
+  const panel = createPanel({
+    id: 'boom',
+    title: 'boom',
+    slot: 'main',
+    order: 1,
+    icon: '!',
+    store: state,
+    render() {
+      throw new Error('故意的渲染错误')
+    },
+  })
+  const { container } = mountPanel(panel)
+  assert.match(container.textContent, /面板渲染失败：故意的渲染错误/)
+})
+
+test('装配：apply(api) 拿到数据源后，注册的面板能显示文档并订阅事件', () => {
+  const document = sampleDocument()
+  const source = createFakeSource({ document, run: sampleRun() })
+  const { api, panels } = makeApi({ structWorkbench: source })
+
+  const dispose = plugin.apply(api)
+  const treePanel = panels.find((panel) => panel.id === 'struct-workbench-model-tree')
+  const { container } = mountPanel(treePanel)
+  assert.match(container.textContent, /1层/)
+  assert.equal(source.listenerCount(STRUCT_EVENTS.documentChanged), 1)
+
+  source.setDocument(sampleDocument({ groups: [] }))
+  source.emit(STRUCT_EVENTS.documentChanged, { invalidated: [] })
+  assert.match(container.textContent, /未分组构件（4）/)
+
+  dispose()
+  assert.equal(source.listenerCount(STRUCT_EVENTS.documentChanged), 0)
+  // 收尾：单例 store 不把状态留给同一进程里的后续用例。
+  store.setDocument(null)
+  store.setResult(undefined, { stale: false })
+})
+
+test('装配：现有加载器（bio-ui loadClientPlugins）能动态挂载本客户端模块', async () => {
+  // 用真实加载器而不是自己调用 apply：证明入口形状（默认导出 + apply）
+  // 与 bio-plugin-struct/client 一样能被 shell 装载，而不是只在本测试里成立。
+  const { loadClientPlugins } = await import('../../../bio-ui/src/client-plugin.ts')
+  const { api, panels } = makeApi()
+  const url = new URL('../index.js', import.meta.url).href
+
+  const result = await loadClientPlugins(api, [
+    { id: 'bio-plugin-struct-workbench', client: url },
+  ])
+
+  assert.deepEqual(result.loaded, ['bio-plugin-struct-workbench'])
+  assert.deepEqual(result.failed, [])
+  assert.deepEqual(
+    panels.map((panel) => panel.id),
+    [
+      'struct-workbench-model-tree',
+      'struct-workbench-properties',
+      'struct-workbench-loads',
+      'struct-workbench-results',
+    ],
+  )
+})
