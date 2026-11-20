@@ -27,6 +27,10 @@
  * 另加一条**与特化正交**的机制：规范验算（`checks.ts`）。规范插件登记 `CheckSpec`，
  * 只按**指标 id** 声明需求，不 import 特化插件；核心不含任何条文
  * （[ADR-0018](../../../docs/adr/0018-norm-checks-as-plugins.md)）。
+ *
+ * 材料/截面库（`libraries.ts`）是另一类**数据插件**：库只提供条目，
+ * "从库导入"由编排层执行、导入即快照
+ * （[ADR-0019](../../../docs/adr/0019-material-and-section-libraries.md)）。
  */
 export * from './model.ts'
 export * from './element-types.ts'
@@ -37,4 +41,5 @@ export * from './document.ts'
 export * from './specialization.ts'
 export * from './metrics.ts'
 export * from './checks.ts'
+export * from './libraries.ts'
 export * from './validate-document.ts'
