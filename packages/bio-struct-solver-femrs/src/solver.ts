@@ -77,7 +77,15 @@ export class FemrsSolver implements StructSolverService {
       // 内核只有 udlY / udlZ 两个横向入口；qx 与 mx/my/mz 未接通。
       // 这是**声明方**的能力声明，校验器只做机械判断（见 ElementTypeSpec）。
       supportedLoadComponents: [1, 2],
-      requiredProps: ['E', 'b', 'h', 'bDir', 'hDir'],
+      // ⚠️ 这里**故意不声明 `b`/`h`**：截面特性有两条互斥来源（显式
+      // `A/Iu/Iv/J` 或矩形尺寸 `b/h`），而 `requiredProps` 是**扁平字符串数组**，
+      // 只能表达"这些键都必须有"，表达不了"二选一"。把它扩成组合语义要为
+      // 一个适配层的实现细节修改 `ElementTypeSpec` 契约（还要牵动 IR 校验器），
+      // 而"二选一 + 两条都不成立就失败"本来就是这个适配层对属性的解释权
+      // （`#sectionProperties`）。所以契约只声明**两条路径都一定需要**的键：
+      // 材料模量 E（算刚度）与截面主轴方向 bDir/hDir（定局部轴方向，
+      // 与特性来源无关）。缺 b/h 且缺 A/Iu/Iv/J 的情形由适配层显式拒绝。
+      requiredProps: ['E', 'bDir', 'hDir'],
       description: '空间刚架单元（2 节点，每节点 6 自由度）',
     })
   }
@@ -250,6 +258,10 @@ export class FemrsSolver implements StructSolverService {
    * ⭐ **关键一步**：femrs 的 `iy`/`iz` 是相对它自己的**局部轴**的，
    * 而截面数据给出的是**主惯性矩**（相对截面自身的 u、v 主轴）。
    * 两者之间必须做投影，方向搞反会给出"看起来正常、实际完全错误"的结果。
+   *
+   * 截面特性的**来源二选一**，由 {@link sectionMoments} 判定，绝不混用：
+   * 显式 `A/Iu/Iv/J` 优先且**完全忽略** `b/h`；只有四个特性键一个都没有时
+   * 才退回矩形尺寸。`E` 与 `bDir`/`hDir` 在任何路径下都必需。
    */
   #sectionProperties(
     element: AnalysisElement,
@@ -258,13 +270,14 @@ export class FemrsSolver implements StructSolverService {
   ): { E: number; A: number; Iy: number; Iz: number; J: number } {
     const props = element.props ?? {}
     const E = props['E']
-    const b = props['b']
-    const h = props['h']
     const bDir = props['bDir']
     const hDir = props['hDir']
 
-    if (typeof E !== 'number' || typeof b !== 'number' || typeof h !== 'number') {
-      throw new Error(`单元 ${element.id} 缺少 E / b / h`)
+    if (typeof E !== 'number') {
+      throw new Error(
+        `单元 ${element.id} 缺少弹性模量 E（Pa）；刚度矩阵没有 E 无据可依，` +
+          `请由派生规则从材料定义写入。实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
+      )
     }
     if (!isVector3(bDir) || !isVector3(hDir)) {
       throw new Error(
@@ -273,7 +286,7 @@ export class FemrsSolver implements StructSolverService {
       )
     }
 
-    const moments: PrincipalMoments = rectanglePrincipalMoments({ b, h })
+    const moments = sectionMoments(element, props)
     const { ey, ez } = femrsLocalAxes(p1, p2)
 
     return {
@@ -492,6 +505,97 @@ function isVector3(value: unknown): value is Vector3 {
     value.length === 3 &&
     value.every((v) => typeof v === 'number' && Number.isFinite(v))
   )
+}
+
+/** 有限正数守卫：刚度/几何量非正或非有限都会让结果失去意义。 */
+function isPositive(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+/**
+ * 显式截面特性键（A 用 m²，Iu/Iv/J 用 m⁴）。
+ *
+ * 只要 props 里出现**其中任何一个**，就认定走"显式特性"路径——
+ * 不按"哪些键有效"来选路径，正是为了不把用户明确给出的特性悄悄换成 `b/h`。
+ */
+const EXPLICIT_SECTION_PROPERTY_KEYS = ['A', 'Iu', 'Iv', 'J'] as const
+
+/**
+ * 错误消息里安全地呈现未知值。
+ *
+ * `String()` 对 `Object.create(null)` 这类无原型对象会抛 TypeError；
+ * 诊断消息本身不该再制造异常（IR 可能来自外部文档，值不一定是数字）。
+ */
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  if (typeof value === 'number') return String(value)
+  if (typeof value === 'string') return JSON.stringify(value)
+  try {
+    const json = JSON.stringify(value)
+    if (json !== undefined) return json
+  } catch {
+    // BigInt / 循环引用 / 被破坏的 toJSON。
+  }
+  return `<${typeof value}>`
+}
+
+/**
+ * 从单元 props 解析**主惯性矩**（相对截面自身 u、v 主轴）。
+ *
+ * 判定顺序固定，两条来源互斥：
+ *  1. `A/Iu/Iv/J` 出现任一 → 四项必须**全部**是正的有限数，用它们并把 `J` 原样带上；
+ *     **完全不看 `b/h`**（同时给出也不许覆盖）。
+ *  2. 四项一个都没有 → 退回矩形 `b/h`（现状行为）；`b`/`h` 必须是正的有限数。
+ *  3. 两条都不成立 → 显式失败，消息列出两类键名与实际拿到的键。
+ *
+ * ⚠️ 第 1 步"出现即认领"是刻意的：若 `A=0` 时退回 `b/h`，用户明确给出的特性
+ * 会被静默替换成按尺寸算的另一套截面——比报错危险得多（派生层 `sectionProps`
+ * 同时给出 properties 时不再输出 b/h，就是为了在同一处堵住这种混用）。
+ *
+ * 这里只决定"特性从哪来"；把 Iu/Iv 投影到求解器局部轴仍由调用方
+ * 用 `projectPrincipalMoments` 完成，两条路径共用同一套几何。
+ */
+function sectionMoments(
+  element: AnalysisElement,
+  props: Readonly<Record<string, unknown>>,
+): PrincipalMoments {
+  const claimedExplicit = EXPLICIT_SECTION_PROPERTY_KEYS.some((key) => key in props)
+  if (claimedExplicit) {
+    const invalid = EXPLICIT_SECTION_PROPERTY_KEYS.filter((key) => !isPositive(props[key]))
+    if (invalid.length > 0) {
+      const actual = EXPLICIT_SECTION_PROPERTY_KEYS.map(
+        (key) => `${key}=${describeValue(props[key])}`,
+      ).join('、')
+      throw new Error(
+        `单元 ${element.id} 的截面特性 A/Iu/Iv/J 不合法：` +
+          `${invalid.join(' / ')} 缺失或不是正的有限数（A 用 m²，Iu/Iv/J 用 m⁴；实际 ${actual}）。` +
+          '给出截面特性时四项必须齐全且 > 0——不会退回 b/h，' +
+          '否则用户明确给出的特性会被悄悄换成按尺寸算的另一套截面。',
+      )
+    }
+    // 类型守卫已确认四个键都是 number；断言只为把 unknown 收窄到 PrincipalMoments。
+    return {
+      A: props['A'] as number,
+      Iu: props['Iu'] as number,
+      Iv: props['Iv'] as number,
+      J: props['J'] as number,
+    }
+  }
+
+  const b = props['b']
+  const h = props['h']
+  if (!isPositive(b) || !isPositive(h)) {
+    throw new Error(
+      `单元 ${element.id} 无法确定截面特性：要么给截面特性 properties.A/Iu/Iv/J` +
+        `（A 用 m²，Iu/Iv/J 用 m⁴，均须为正的有限数），` +
+        `要么给矩形截面尺寸 b/h（米，均须为正的有限数）；` +
+        `实际 props 键：[${Object.keys(props).sort().join(', ')}]` +
+        `（b=${describeValue(b)}、h=${describeValue(h)}）。` +
+        '两条都不成立就拼不出刚度矩阵，适配层不猜截面。',
+    )
+  }
+
+  return rectanglePrincipalMoments({ b, h })
 }
 
 /**
