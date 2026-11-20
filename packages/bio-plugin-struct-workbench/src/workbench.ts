@@ -15,6 +15,7 @@ import type {
   CheckResult,
   CheckSpec,
   DefinitionOrigin,
+  DocumentIssue,
   DocumentValidationReport,
   LibraryKind,
   LibraryRegistry,
@@ -36,6 +37,7 @@ import type {
   RunOptions,
   SkippedCombination,
   StructAnalysisService,
+  StructDocumentChangedPayload,
 } from './services.ts'
 
 /**
@@ -49,7 +51,7 @@ export interface WorkbenchDeps {
   /** 求解器注册表（workbench 装配根创建，求解器插件往里登记）。 */
   readonly solvers: StructSolverRegistry
   /** 发 `struct/document-changed`。 */
-  readonly emitDocumentChanged: (invalidated: readonly string[]) => void
+  readonly emitDocumentChanged: (payload: StructDocumentChangedPayload) => void
   /** 发 `struct/result-changed`。 */
   readonly emitResultChanged: (run: AnalysisRun) => void
   /**
@@ -141,6 +143,13 @@ export class StructWorkbench implements StructAnalysisService {
   /** 派生的惰性缓存：编辑后置脏，`run`/`result`/`stale` 需要时再算。 */
   #derived: DerivationResult | undefined
   #derivedDirty = true
+  /**
+   * 最近一次 `open` / `edit` 之后的文档问题。
+   *
+   * 与事件载荷里那份**是同一个值**：`documentIssues()` 要回答的正是
+   * "我刚收到的事件说的是不是当前文档"，另算一遍迟早会出现两套结论。
+   */
+  #documentIssues: readonly DocumentIssue[] = []
 
   constructor(deps: WorkbenchDeps) {
     this.#deps = deps
@@ -153,13 +162,26 @@ export class StructWorkbench implements StructAnalysisService {
     // 只读打开坏文档属于另一个入口，不在编排里放宽。
     const store = StructModelStore.from(document)
 
+    // 先在**新** store 上算出 issues，再整体替换状态：事件里的 issues 与
+    // `documentIssues()` 必须描述同一份文档，不能一份是新的、一份还没算。
+    const issues = this.#collectIssues(store)
+
     this.#store = store
     this.#lastRun = undefined
     this.#invalidateDerived()
+    this.#documentIssues = issues
 
     // 换文档是**整体替换**：上一份文档的结果已无归属，所以 invalidated 不是
     // 新文档的失效面，而是空集——旧文档的 `member:12` 对新文档没有意义。
-    this.#deps.emitDocumentChanged([])
+    // `issues` 用打开后校验的结果：严格打开保证其中只可能剩 warning（缺特化插件等），
+    // 但形状与编辑事件一致，订阅方不必分两种事件处理。
+    this.#deps.emitDocumentChanged({ invalidated: [], issues })
+  }
+
+  documentIssues(): readonly DocumentIssue[] {
+    // 没有文档时返回空数组等于谎称"文档没问题"；与 check()/document() 一样显式失败。
+    this.#requireStore()
+    return this.#documentIssues
   }
 
   document(): ProjectDocument {
@@ -438,9 +460,14 @@ export class StructWorkbench implements StructAnalysisService {
       // 即使 mutate 中途抛错，文档也可能已经改了一半：派生缓存必须作废，
       // 订阅方也必须收到通知，否则界面会继续显示基于旧文档的结果。
       this.#invalidateDerived()
+      // 编辑生效后跑一次文档校验，把"改成了什么状态"随事件带出去。
+      // 校验失败**不回滚**：编辑已经写进命令栈，回滚会让"编辑"不可预测，
+      // 也可能与用户刚看到的中间状态对不上；撤销仍是一条命令的事。
+      const issues = this.#collectIssues(store)
+      this.#documentIssues = issues
       // 失效面直接取 store 的依赖图命名（member:12 / element:3 / result），
       // 不另造一套：撤销、增量重算与界面定位用的是同一批名字。
-      this.#deps.emitDocumentChanged(store.affected())
+      this.#deps.emitDocumentChanged({ invalidated: store.affected(), issues })
     }
   }
 
@@ -588,6 +615,34 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
     return this.#store
+  }
+
+  /**
+   * 一次文档校验，只取问题清单。
+   *
+   * `open` / `edit` 用它给事件与 `documentIssues()` 提供**同一份**结果；
+   * `check()` 仍走完整报告，因为那里还要 `ok`。校验器契约上不抛异常，
+   * 但这条路径在 `edit()` 的 `finally` 里，真抛了会盖掉 mutate 的原始错误——
+   * 所以这里兜住并把"校验器自己坏了"折叠成一条可操作的问题，而不是让编辑看起来失败。
+   */
+  #collectIssues(store: StructModelStore): readonly DocumentIssue[] {
+    try {
+      return validateProjectDocument(store.snapshot(), {
+        specializations: this.#specializations,
+      }).issues
+    } catch (error) {
+      // 走到这里说明 validateProjectDocument 违反了自己的"不抛异常"契约。
+      // 不静默当成"文档没问题"：那会让损坏的校验器伪装成自洽文档。
+      return [
+        {
+          code: 'document-validation-failed',
+          message:
+            `文档校验器自身抛错，本次无法判断文档是否自洽：${describeError(error)}；` +
+            '这是程序缺陷（校验器承诺不抛异常），请记录并报告。',
+          severity: 'error',
+        },
+      ]
+    }
   }
 
   /** 当前文档派生的结果；缓存有效时直接返回。 */

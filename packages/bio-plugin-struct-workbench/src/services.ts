@@ -2,6 +2,7 @@ import type {
   CheckRegistry,
   CheckResult,
   CheckSpec,
+  DocumentIssue,
   DocumentValidationReport,
   LibraryRegistry,
   MetricRegistry,
@@ -210,8 +211,27 @@ export interface StructAnalysisService {
    * @throws 文档不可开（版本/单位/结构不对）或存在 `error` 级问题时抛出，
    *         消息列出全部 error 的 code 与修法。`warning` 不阻止打开
    *         （缺特化插件、旧约定版本仍应能只读查看，ADR-0017 §五）。
+   *
+   * 打开成功后同样发 `struct/document-changed`：`invalidated` 为空集
+   * （换文档是整体替换，旧文档的失效名对新文档没有意义），
+   * `issues` 是**打开后**的校验结果——严格打开保证了它只可能含 warning，
+   * 但载荷仍按同一形状给出，订阅方不需要区分"打开"与"编辑"两种事件。
    */
   open(document: ProjectDocument): void
+
+  /**
+   * 当前文档的问题（**最近一次 `open` / `edit` 后的校验结果**）。
+   *
+   * `check()` 是**现算**的诊断入口；本方法回答的是另一个问题：订阅方刚收到的
+   * `struct/document-changed` 里那份 `issues` 是不是当前文档的最新结论。
+   * 两者平时一致，但特化插件在 `open` 之后才装载时，`check()` 可能立刻不一样
+   * （注册表是活表），而本方法仍返回上次事件对应的那一次结果。
+   *
+   * 返回的是只读数组：调用方**不得修改**（与 `checkSpecs()` 一样是内部状态）。
+   *
+   * @throws 从未 `open` 过时抛出——没有文档时"没有问题"是错误答案。
+   */
+  documentIssues(): readonly DocumentIssue[]
 
   /**
    * 当前文档的视图（**深副本**）。
@@ -370,6 +390,19 @@ export interface StructAnalysisService {
    * - 改动自动可撤销（命令栈在 store 里）；
    * - 编辑后不自动重算，只发 `struct/document-changed`；
    * - **运行中拒绝编辑**：`正在计算（已 X ms），请等它结束`。
+   *
+   * ## 编辑后跑一次文档校验，但**不回滚**
+   *
+   * 命令栈只保证"引用不悬空"，不保证"物理量合法"或"拓扑仍自洽"：
+   * `updateMember` 挪动端点后，两个原本分处不同结点的支座可能落进同一个结点容差，
+   * 于是 `derive()` 报 `support-target-duplicate`、`from(snapshot())` 拒绝重开——
+   * 而用户看到的顺序会是"编辑成功 → 计算失败 → 文档存不下来"，中间的因果完全隐形。
+   *
+   * 所以编辑生效后立刻校验一次，把 `issues`（error + warning）随
+   * `struct/document-changed` 发出去（见 {@link StructDocumentChangedPayload.issues}）。
+   *
+   * **不因 error 回滚**：回滚会让"编辑"变得不可预测（用户改了一半才发现整步被吞掉），
+   * 也会把命令栈与文档状态割裂。文档已经变了就如实告知，撤销仍是一条命令的事。
    */
   edit(mutate: (store: StructModelStore) => void): void
 }
@@ -387,6 +420,19 @@ export interface StructDocumentChangedPayload {
    * 一次编辑的事件可能包含之前几次编辑的影响——它们都还没被重算消除。
    */
   readonly invalidated: readonly string[]
+  /**
+   * 这次编辑（或打开）**之后**的文档问题，error 与 warning 都在里面；
+   * 空数组表示文档仍自洽。
+   *
+   * 它与 `invalidated` 回答两个不同的问题：`invalidated` 是"哪些结果过期了"，
+   * 这里是"文档本身有没有被改坏"。没有 `issues`，用户只能等到下一次
+   * `run()` 失败（或文档存不下来）才知道刚才那步编辑制造了什么，
+   * 因果链在界面上完全断掉。
+   *
+   * `edit()` 的语义**不因这里的 error 而改变**：编辑已经生效，本字段只是告知。
+   * 编辑器不替用户回滚——回滚会让"编辑"变得不可预测，撤销才是可预期的动作。
+   */
+  readonly issues: readonly DocumentIssue[]
 }
 
 /** `struct/result-changed` 的载荷。 */

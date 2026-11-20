@@ -26,7 +26,9 @@ import type {
   StructSolverService,
 } from '@zhuoju36/bio-struct-analysis'
 
-import type { AnalysisRun } from './services.ts'
+import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+
+import type { AnalysisRun, StructDocumentChangedPayload } from './services.ts'
 import { StructWorkbench } from './workbench.ts'
 
 /**
@@ -192,7 +194,7 @@ interface Harness {
   readonly solvers: StructSolverRegistry
   readonly checks: CheckRegistry
   readonly metrics: MetricRegistry
-  readonly documentChanged: { readonly invalidated: readonly string[] }[]
+  readonly documentChanged: StructDocumentChangedPayload[]
   readonly resultChanged: AnalysisRun[]
   /** 推进注入的时钟。 */
   advance(ms: number): void
@@ -209,7 +211,7 @@ function createHarness(
   const solvers = options.solvers ?? new StructSolverRegistryImpl()
   const checks = options.checks ?? new CheckRegistry()
   const metrics = options.metrics ?? new MetricRegistry()
-  const documentChanged: { readonly invalidated: readonly string[] }[] = []
+  const documentChanged: StructDocumentChangedPayload[] = []
   const resultChanged: AnalysisRun[] = []
   let time = 1_000
 
@@ -219,8 +221,8 @@ function createHarness(
     metrics,
     checks,
     libraries: new LibraryRegistryImpl(),
-    emitDocumentChanged: (invalidated) => {
-      documentChanged.push({ invalidated })
+    emitDocumentChanged: (payload) => {
+      documentChanged.push(payload)
     },
     emitResultChanged: (run) => {
       resultChanged.push(run)
@@ -648,21 +650,342 @@ test('pick 失败 preferred-unsupported 与 unknown-preferred 显式区分', asy
 
 /* ─────────────────────────── 事件与选项透传 ─────────────────────────── */
 
-test('编辑后 document-changed 的 invalidated 用依赖图命名且非空', () => {
+test('编辑后 document-changed 的 invalidated 用依赖图命名且非空，且带编辑后的 issues', () => {
   const { workbench, documentChanged } = createHarness()
   workbench.open(beamDocument())
   assert.deepEqual(
-    documentChanged.at(-1)?.invalidated,
-    [],
-    '刚打开的新文档没有任何已失效的派生/结果',
+    documentChanged.at(-1),
+    { invalidated: [], issues: [] },
+    '刚打开的新文档没有任何已失效的派生/结果，且本身就是自洽的',
   )
 
-  workbench.edit((store) => store.setSection(1, undefined))
+  // 把材料 E 改成负数：命令栈允许（入口守卫管的是引用不悬空），
+  // 但文档随之出现 material-E-invalid error——这正是要即时暴露的。
+  workbench.edit((store) => store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }))
   const payload = documentChanged.at(-1)
   assert.ok(payload, '编辑必须发 document-changed')
   assert.ok(payload.invalidated.length > 0, '改了模型必须报告失效面')
   assert.ok(payload.invalidated.includes('member:1'), '构件级名字来自 store 依赖图')
   assert.ok(payload.invalidated.includes('result'), '结果结点必须在失效面里')
+  assert.ok(
+    payload.issues.some((issue) => issue.code === 'material-E-invalid'),
+    '编辑制造的文档问题必须随事件发出，而不是等 run() 才暴露',
+  )
+})
+
+/* ────────────────── 文档校验结果随事件发出（T4e） ────────────────── */
+
+/**
+ * 两个平行构件：支座与结点荷载"编辑后撞进同一结点"用例的底座。
+ *
+ * 支座/荷载都锚在**构件端点**上，所以移动构件端点就能在不调用支座/荷载入口
+ * （它们各自有结点唯一性守卫）的情况下制造出同一物理结点上的冲突。
+ */
+function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+  return beamDocument({
+    nextId: 20,
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        name: 'B1',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+      },
+      {
+        id: 2,
+        kind: 'beam',
+        name: 'B2',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 1],
+          [6, 0, 1],
+        ],
+      },
+    ],
+    ...overrides,
+  })
+}
+
+/** 把构件 2 的 j 端从 (6, 0, 1) 挪到 (6, 0, 0)——与构件 1 的 j 端落在同一结点容差内。 */
+function moveSecondMemberEndOntoFirst(editable: StructModelStore): void {
+  editable.updateMember(2, {
+    kind: 'beam',
+    name: 'B2',
+    sectionId: 2,
+    materialId: 3,
+    points: [
+      [0, 0, 1],
+      [6, 0, 0],
+    ],
+  })
+}
+
+test('open 事件载荷：invalidated 为空集，issues 是打开后的校验结果', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(beamDocument())
+
+  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [] })
+  assert.deepEqual(workbench.documentIssues(), [], '打开的文档是自洽的')
+})
+
+test('open 的 issues 保留 warning：缺特化插件在打开时就可见', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(beamDocument({ specializations: ['multistory'] }))
+
+  const payload = documentChanged.at(-1)
+  assert.ok(payload)
+  assert.deepEqual(payload.invalidated, [], '换文档是整体替换，失效面为空集')
+  const missing = payload.issues.find((issue) => issue.code === 'specialization-missing')
+  assert.ok(missing, 'warning 也要出现在事件里，不能只给 error')
+  assert.equal(missing.severity, 'warning')
+  assert.deepEqual(workbench.documentIssues(), payload.issues)
+})
+
+test('干净的编辑 → issues 为空数组', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(beamDocument())
+
+  workbench.edit((store) =>
+    store.updateSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
+  )
+
+  assert.deepEqual(
+    documentChanged.at(-1)?.issues,
+    [],
+    '改截面参数不会让文档不自洽，事件必须如实说"没问题"',
+  )
+  assert.deepEqual(workbench.documentIssues(), [])
+})
+
+test('核心缺口：编辑把两个支座挪进同一结点 → issues 含 support-target-duplicate，但编辑不回滚', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(
+    parallelMembersDocument({
+      supports: [
+        // 两个支座锚在两根构件的 j 端：初始分别落在 (6,0,0) 与 (6,0,1)。
+        { id: 4, target: { kind: 'member-end', member: 1, end: 'j' }, preset: 'pinned' },
+        { id: 5, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'pinned' },
+      ],
+    }),
+  )
+  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [] }, '打开时文档自洽')
+
+  let store: StructModelStore | undefined
+  workbench.edit((editable) => {
+    store = editable
+    moveSecondMemberEndOntoFirst(editable)
+  })
+
+  const payload = documentChanged.at(-1)
+  assert.ok(payload)
+  const duplicate = payload.issues.find((issue) => issue.code === 'support-target-duplicate')
+  assert.ok(
+    duplicate,
+    '编辑制造的重复支座必须随事件发出（用户不该等到 derive/存盘才知道），实际：' +
+      (payload.issues.map((issue) => issue.code).join('、') || '(空)'),
+  )
+  assert.equal(duplicate.severity, 'error')
+  assert.ok(payload.invalidated.length > 0, '失效面照常报告')
+
+  // edit 的成功语义不变：文档确实被改了、命令栈 +1、可撤销。
+  assert.deepEqual(workbench.document().members[1]?.points.at(-1), [6, 0, 0], '端点确实被移动')
+  assert.equal(store?.commands.size, 1, '这次编辑进了一次命令栈')
+  assert.equal(workbench.check().ok, false, 'check() 与事件给出同一结论')
+  store?.undo()
+  assert.deepEqual(workbench.document().members[1]?.points.at(-1), [6, 0, 1], '撤销能恢复')
+})
+
+test('编辑把两处结点荷载挪进同一结点 → issues 含 nodal-load-conflict', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(
+    parallelMembersDocument({
+      patterns: [
+        {
+          id: 6,
+          name: '活载',
+          kind: 'live',
+          loads: [
+            { kind: 'nodal', member: 1, end: 'j', components: { fy: -1_000 } },
+            { kind: 'nodal', member: 2, end: 'j', components: { fy: -1_000 } },
+          ],
+        },
+      ],
+    }),
+  )
+  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [] }, '打开时两处荷载仍在不同结点')
+
+  workbench.edit(moveSecondMemberEndOntoFirst)
+
+  const conflict = documentChanged.at(-1)?.issues.find((issue) => issue.code === 'nodal-load-conflict')
+  assert.ok(conflict, '同一结点上的两条结点荷载会让派生静默相加，必须在编辑后立刻报出来')
+  assert.equal(conflict.severity, 'error')
+})
+
+test('编辑产生的 warning 也在 issues 里，severity 原样保留', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(beamDocument())
+
+  // 去掉 materialId：没有启用自重的样式时校验器只报 warning（派生仍会失败，
+  // 但那是 run() 的事；这里要钉住的是"warning 也随事件发出，且级别不被抹平"）。
+  workbench.edit((store) =>
+    store.updateMember(1, {
+      kind: 'beam',
+      name: 'B1',
+      sectionId: 2,
+      points: [
+        [0, 0, 0],
+        [6, 0, 0],
+      ],
+    }),
+  )
+
+  const payload = documentChanged.at(-1)
+  assert.ok(payload)
+  const warning = payload.issues.find((issue) => issue.code === 'member-material-missing')
+  assert.ok(warning, 'warning 同样是"用户应该知道"的结论')
+  assert.equal(warning.severity, 'warning')
+  assert.ok(
+    payload.issues.every((issue) => issue.severity === 'warning'),
+    '这条编辑没有制造 error，不该把 warning 升格',
+  )
+})
+
+/**
+ * 只破坏 `findGroupKind` 的特化注册表；其余方法转发真实实例。
+ *
+ * 断言说明：`StructSpecializationRegistry` 带原生私有字段，结构替身无法在类型上
+ * 满足它；这里要验的恰恰是"校验器违约抛错"这条防御路径，只能显式构造。
+ */
+function brokenSpecializationRegistry(): StructSpecializationRegistry {
+  const real = new StructSpecializationRegistry()
+  return {
+    register: real.register.bind(real),
+    get: real.get.bind(real),
+    has: real.has.bind(real),
+    list: real.list.bind(real),
+    findGroupKind: () => {
+      throw new Error('注册表计算失败')
+    },
+    groupKinds: real.groupKinds.bind(real),
+  } as unknown as StructSpecializationRegistry
+}
+
+test('校验器自身抛错时：编辑仍成功，事件如实报"无法判断"，不冒充文档没问题', () => {
+  // 带一个分组才会走到 findGroupKind；打开时 store 用的是自己的空注册表，
+  // 所以 open 本身仍能成功（group-kind-unknown 只是 warning）。
+  const { workbench, documentChanged } = createHarness({
+    specializations: brokenSpecializationRegistry(),
+  })
+  workbench.open(
+    beamDocument({
+      nextId: 5,
+      groups: [{ id: 4, name: '一层', kind: 'storey', attributes: {} }],
+    }),
+  )
+
+  const opened = documentChanged.at(-1)
+  assert.equal(opened?.issues[0]?.code, 'document-validation-failed')
+  assert.equal(opened?.issues[0]?.severity, 'error')
+
+  // 校验器坏了不能让"编辑成功"变成"编辑失败"：改动已经写进命令栈。
+  assert.doesNotThrow(() => {
+    workbench.edit((store) =>
+      store.updateSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
+    )
+  })
+  assert.deepEqual(
+    workbench.documentIssues().map((issue) => issue.code),
+    ['document-validation-failed'],
+    '返回 [] 会被界面当成绿色"没有问题"——不知道必须说成不知道',
+  )
+  // check() 是显式诊断入口：校验器违约在那里以异常暴露，而不是折成一条问题。
+  assert.throws(() => workbench.check(), /注册表计算失败/)
+})
+
+test('一次编辑同时产生 error 与 warning：两条都在 issues 里', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(beamDocument())
+
+  workbench.edit((store) => {
+    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
+    store.updateMember(1, {
+      kind: 'beam',
+      name: 'B1',
+      sectionId: 2,
+      points: [
+        [0, 0, 0],
+        [6, 0, 0],
+      ],
+    })
+  })
+
+  const issues = documentChanged.at(-1)?.issues ?? []
+  const codes = issues.map((issue) => issue.code)
+  assert.ok(codes.includes('material-E-invalid'), `实际 issues：${codes.join('、')}`)
+  assert.ok(codes.includes('member-material-missing'), `实际 issues：${codes.join('、')}`)
+  assert.equal(issues.find((issue) => issue.code === 'material-E-invalid')?.severity, 'error')
+  assert.equal(issues.find((issue) => issue.code === 'member-material-missing')?.severity, 'warning')
+})
+
+test('edit 在出现 error 时仍然成功：文档确实被改、命令栈 +1、可撤销、不回滚', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(beamDocument())
+
+  let store: StructModelStore | undefined
+  assert.doesNotThrow(() => {
+    workbench.edit((editable) => {
+      store = editable
+      editable.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
+    })
+  }, '文档校验出 error 不能反过来让 edit 失败或回滚')
+
+  assert.equal(workbench.document().materials[0]?.E, -1, '编辑已经生效，不许被静默回滚')
+  assert.equal(store?.commands.size, 1, '命令栈 +1：撤销仍是可预期的动作')
+  assert.equal(workbench.check().ok, false, '文档确实不合法了')
+  assert.ok(
+    documentChanged.at(-1)?.issues.some((issue) => issue.code === 'material-E-invalid'),
+    '不合法这件事要由事件说清楚',
+  )
+
+  store?.undo()
+  assert.equal(workbench.document().materials[0]?.E, 3.0e10, '撤销能回到编辑前')
+})
+
+test('documentIssues() 与最近一次事件一致，并随每次编辑更新', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(beamDocument({ specializations: ['multistory'] }))
+
+  assert.deepEqual(workbench.documentIssues(), documentChanged.at(-1)?.issues)
+  assert.equal(workbench.documentIssues()[0]?.code, 'specialization-missing')
+
+  workbench.edit((store) =>
+    store.updateSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
+  )
+  assert.deepEqual(workbench.documentIssues(), documentChanged.at(-1)?.issues)
+  assert.equal(
+    workbench.documentIssues().length,
+    1,
+    '改截面不会消掉"缺特化插件"这条 warning：缓存不能被无关编辑清空',
+  )
+
+  workbench.edit((store) => store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }))
+  assert.deepEqual(workbench.documentIssues(), documentChanged.at(-1)?.issues)
+  assert.ok(workbench.documentIssues().some((issue) => issue.code === 'material-E-invalid'))
+})
+
+test('未打开文档时 documentIssues() 给出可操作错误，而不是空数组', () => {
+  const { workbench } = createHarness()
+  assert.throws(
+    () => workbench.documentIssues(),
+    /还没有打开文档/,
+    '没有文档时返回 [] 会被误读成"文档没问题"',
+  )
 })
 
 test('run 后 result-changed 带完整 AnalysisRun（含 inputHash）', async () => {

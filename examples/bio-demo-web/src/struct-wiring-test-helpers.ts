@@ -20,7 +20,11 @@ import {
   StructSolverRegistryImpl,
 } from '@zhuoju36/bio-struct-analysis'
 import type { CheckResult, CheckSpec, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisRun, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import type {
+  AnalysisRun,
+  StructAnalysisService,
+  StructDocumentChangedPayload,
+} from '@zhuoju36/bio-plugin-struct-workbench'
 import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
 import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
 
@@ -63,7 +67,7 @@ export const FEMRS_SKIP =
 export function createTestWorkbench(
   modulePath: string,
   hooks: {
-    readonly emitDocumentChanged?: (invalidated: readonly string[]) => void
+    readonly emitDocumentChanged?: (payload: StructDocumentChangedPayload) => void
     readonly emitResultChanged?: (run: AnalysisRun) => void
   } = {},
 ): StructWorkbench {
@@ -165,6 +169,7 @@ export function fakeAnalysisService(
       throw new Error('还没有打开项目文档：请先调用 open()。')
     },
     check: unused('check'),
+    documentIssues: unused('documentIssues'),
     run: async () => {
       throw new Error('测试夹具未实现 run()')
     },

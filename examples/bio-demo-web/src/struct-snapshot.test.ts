@@ -15,6 +15,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import type { DocumentIssue } from '@zhuoju36/bio-struct-analysis'
 import type {
   StructDocumentChangedPayload,
   StructResultChangedPayload,
@@ -99,6 +100,7 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
   const snapshot = buildStructSnapshot(
     fakeAnalysisService({
       document: () => portalFrameDocument(),
+      documentIssues: () => [],
       result: () => sampleRun(),
       stale: false,
       checkSpecs: () => [spec],
@@ -108,6 +110,7 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
 
   assert.equal(snapshot.document?.name, '门式刚架')
   assert.equal(snapshot.documentError, null)
+  assert.deepEqual(snapshot.documentIssues, [], '假服务的 documentIssues 缺省给空数组（文档自洽）')
   assert.equal(snapshot.stale, false)
   assert.equal(snapshot.run?.dofs, 6)
   assert.equal(snapshot.run?.solverId, 'stub-solver')
@@ -129,6 +132,48 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
   assert.equal(snapshot.checks?.length, 1)
   assert.equal(snapshot.checks?.[0]?.verdict, 'pass')
   assert.equal(snapshot.checksError, null)
+})
+
+test('快照：documentIssues 原样带上（error 与 warning 都在），JSON 安全', () => {
+  const issues = [
+    {
+      code: 'support-target-duplicate',
+      message: '结点 (6, 0, 0) m 上有多个支座声明',
+      severity: 'error' as const,
+      subject: 5,
+    },
+    {
+      code: 'specialization-missing',
+      message: '项目声明需要特化 `multistory`，当前 profile 未装配',
+      severity: 'warning' as const,
+      subject: 'multistory',
+    },
+  ]
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      documentIssues: () => issues,
+    }),
+  )
+
+  assert.deepEqual(snapshot.documentIssues, issues)
+  assertJsonSafe(snapshot)
+  // JSON 往返不丢字段：界面将来直接读这份快照就够了，不需要再开一条通道。
+  assert.deepEqual(throughJson(snapshot).documentIssues, issues)
+})
+
+test('快照：documentIssues 读不到时为 undefined，不冒充"文档没问题"', () => {
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      documentIssues: () => {
+        throw new Error('还没有打开文档')
+      },
+    }),
+  )
+
+  assert.equal(snapshot.documentIssues, undefined)
+  assert.equal(snapshot.document?.name, '门式刚架', '问题清单读不到不影响文档本身')
 })
 
 test('序列化：Float64Array → 普通数组，JSON 往返逐值不变，且不含任何二进制视图', () => {
@@ -244,6 +289,7 @@ test('失败：读文档抛错 → document 为 null 且原因可操作，其他
 
   assert.equal(snapshot.document, null)
   assert.match(snapshot.documentError ?? '', /请先调用 open\(\)/)
+  assert.equal(snapshot.documentIssues, undefined, '读不到问题清单时用 undefined，不能冒充"没有问题"')
   assert.equal(snapshot.run?.dofs, 6, '读文档失败不应连带丢掉结果')
   assert.equal(snapshot.checkSpecs?.length, 1)
   assert.equal(snapshot.checks?.length, 1)
@@ -288,9 +334,12 @@ test('失败：读规格表抛错时按"未配置"处理，不编造通过', () 
 
 /* ───────────────────────────── 事件载荷 ───────────────────────────── */
 
-test('事件载荷：document-changed 只有 invalidated 的副本，不带完整文档', () => {
+test('事件载荷：document-changed 带 invalidated 与 issues 的副本，不带完整文档', () => {
   const invalidated = ['member:12', 'result']
-  const payload: StructDocumentChangedPayload = { invalidated }
+  const issues: DocumentIssue[] = [
+    { code: 'support-target-duplicate', message: '同一结点上有多个支座', severity: 'error', subject: 5 },
+  ]
+  const payload: StructDocumentChangedPayload = { invalidated, issues }
   const serialized = {
     event: STRUCT_EVENT_NAMES.documentChanged,
     data: serializeDocumentChanged(payload),
@@ -298,17 +347,41 @@ test('事件载荷：document-changed 只有 invalidated 的副本，不带完�
 
   assert.deepEqual(serialized, {
     event: 'struct/document-changed',
-    data: { invalidated: ['member:12', 'result'] },
+    data: {
+      invalidated: ['member:12', 'result'],
+      issues: [{ code: 'support-target-duplicate', message: '同一结点上有多个支座', severity: 'error', subject: 5 }],
+    },
   })
   // 副本：调用方之后改数组不应改变已投递的事件。
   invalidated.push('element:3')
+  issues.push({ code: 'nodal-load-conflict', message: '同结点重复施荷', severity: 'error' })
   assert.deepEqual(serialized.data.invalidated, ['member:12', 'result'])
+  assert.equal(serialized.data.issues.length, 1)
   assertJsonSafe(serialized)
 
-  // 畸形载荷：缺 invalidated 时给空数组，而不是让下游拿到 undefined。
+  // 畸形载荷：缺 invalidated / issues 时给空数组，而不是让下游拿到 undefined。
   // 断言依据：事件来自外部上下文，运行时形状不受类型系统约束；这里就是测这条边界。
-  const malformed = { invalidated: undefined } as unknown as StructDocumentChangedPayload
-  assert.deepEqual(serializeDocumentChanged(malformed), { invalidated: [] })
+  const malformed = { invalidated: undefined, issues: undefined } as unknown as StructDocumentChangedPayload
+  assert.deepEqual(serializeDocumentChanged(malformed), { invalidated: [], issues: [] })
+})
+
+test('事件载荷：issues 逐条校验，形状不对的条目丢弃而不是伪造成一条问题', () => {
+  // 运行时形状不受类型约束：null、缺 code、未知 severity 都无法表示成 DocumentIssue，
+  // 宁可少一条也不能造出一个下游会当成稳定错误码的假条目。
+  const payload = {
+    invalidated: [],
+    issues: [
+      { code: 'a', message: '好的', severity: 'warning', subject: 'member:1' },
+      null,
+      { code: 'b', message: '缺 severity' },
+      { code: 3, message: '坏 code', severity: 'error' },
+      { code: 'c', message: '未知级别', severity: 'fatal' },
+    ],
+  } as unknown as StructDocumentChangedPayload
+
+  assert.deepEqual(serializeDocumentChanged(payload).issues, [
+    { code: 'a', message: '好的', severity: 'warning', subject: 'member:1' },
+  ])
 })
 
 test('事件载荷：result-changed 只带元数据，不含 Float64Array 与 result 主体', () => {
@@ -344,7 +417,7 @@ test('事件 Hub：扇出、单个订阅者抛错不影响其他、解除订阅�
   assert.equal(
     hub.publish({
       event: STRUCT_EVENT_NAMES.documentChanged,
-      data: { invalidated: [] },
+      data: { invalidated: [], issues: [] },
     }),
     1,
   )
@@ -422,15 +495,15 @@ test('事件桥：Cordis 风格事件按名接到 Hub，载荷是序列化元数
   })
   const detach = bridgeStructEvents(fixture, hub)
 
-  fixture.emitDocument({ invalidated: ['member:12'] })
+  fixture.emitDocument({ invalidated: ['member:12'], issues: [] })
   fixture.emitResult({ run: sampleRun() })
   assert.deepEqual(events, [
-    'struct/document-changed:{"invalidated":["member:12"]}',
+    'struct/document-changed:{"invalidated":["member:12"],"issues":[]}',
     'struct/result-changed:{"inputHash":"0123abcd","solverId":"stub-solver","dofs":6,"elapsedMs":1.5}',
   ])
 
   detach()
-  fixture.emitDocument({ invalidated: ['result'] })
+  fixture.emitDocument({ invalidated: ['result'], issues: [] })
   fixture.emitResult({ run: sampleRun() })
   assert.equal(events.length, 2, '解除订阅后不应再收到事件')
   assert.equal(fixture.size, 0)
@@ -478,7 +551,7 @@ test('真机：编辑文档 → stale=true 且结果清空；再 run → stale=f
 
   const events: string[] = []
   const workbench = createTestWorkbench(modulePath, {
-    emitDocumentChanged: (invalidated) => events.push(`document:${invalidated.length}`),
+    emitDocumentChanged: (payload) => events.push(`document:${payload.invalidated.length}`),
     emitResultChanged: (result) => events.push(`result:${result.inputHash}`),
   })
 
@@ -500,6 +573,7 @@ test('真机：编辑文档 → stale=true 且结果清空；再 run → stale=f
   assert.equal(stale.run, undefined)
   assert.match(stale.resultError ?? '', /过期/)
   assert.equal(stale.checks, undefined)
+  assert.deepEqual(stale.documentIssues, [], '改截面参数没把文档改坏，快照里的问题清单应为空')
   assert.equal(events[0]?.startsWith('document:'), true, `编辑后应先发 document-changed，实际 ${events.join('、')}`)
 
   const secondRun = await workbench.run()

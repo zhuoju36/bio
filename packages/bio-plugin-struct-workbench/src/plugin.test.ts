@@ -20,7 +20,7 @@ import type {
 import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
 
 import structWorkbenchPlugin from './index.ts'
-import type { AnalysisRun } from './services.ts'
+import type { AnalysisRun, StructDocumentChangedPayload } from './services.ts'
 
 /**
  * cordis 装配：两个服务槽位、事件通道、femrs 插件的注册与注销。
@@ -186,24 +186,39 @@ test('经 ctx 的编排可用，并按契约发 document-changed / result-change
   const fiber = await ctx.plugin(structWorkbenchPlugin)
   ctx.structSolvers.register(fakeSolver())
 
-  const invalidatedEvents: (readonly string[])[] = []
+  const documentEvents: StructDocumentChangedPayload[] = []
   const runs: AnalysisRun[] = []
   ctx.on('struct/document-changed', (payload) => {
-    invalidatedEvents.push(payload.invalidated)
+    documentEvents.push(payload)
   })
   ctx.on('struct/result-changed', (payload) => {
     runs.push(payload.run)
   })
 
   ctx.structAnalysis.open(beamDocument())
-  ctx.structAnalysis.edit((store) => store.setSection(1, undefined))
+  assert.deepEqual(
+    documentEvents.at(-1),
+    { invalidated: [], issues: [] },
+    '打开也要发同一形状的事件，issues 是打开后的校验结果',
+  )
+  ctx.structAnalysis.edit((store) =>
+    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }),
+  )
+  const edited = documentEvents.at(-1)
+  assert.ok((edited?.invalidated ?? []).length > 0, '编辑后必须经 cordis 发 document-changed，且带失效面')
   assert.ok(
-    (invalidatedEvents.at(-1) ?? []).length > 0,
-    '编辑后必须经 cordis 发 document-changed，且带失效面',
+    edited?.issues.some((issue) => issue.code === 'material-E-invalid'),
+    '经 ctx 的事件同样要带上编辑后的文档问题',
+  )
+  assert.deepEqual(
+    ctx.structAnalysis.documentIssues(),
+    edited?.issues,
+    '服务面 documentIssues() 与最近一次事件同源',
   )
 
-  // 改回可派生状态后再求解。
-  ctx.structAnalysis.edit((store) => store.setSection(1, SECTION.id))
+  // 修回来再求解：错误级问题会拦住 run()，这也是"编辑成功 ≠ 能算"的实证。
+  ctx.structAnalysis.edit((store) => store.updateMaterial(3, MATERIAL))
+  assert.deepEqual(documentEvents.at(-1)?.issues, [], '修回后事件应恢复"文档自洽"')
   const run = await ctx.structAnalysis.run()
   assert.equal(runs.length, 1)
   assert.equal(runs[0]?.inputHash, run.inputHash)
