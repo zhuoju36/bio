@@ -1,0 +1,461 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { newGuid } from '@zhuoju36/bio-sdk'
+import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisModel,
+  DocumentMember,
+  Group,
+  MetricResult,
+  MetricSkip,
+  MetricValue,
+  Point3,
+  ProjectDocument,
+  Provenance,
+  SolveResult,
+} from '@zhuoju36/bio-struct-analysis'
+
+import {
+  STOREY_DRIFT_RATIO_METRIC_ID,
+  STOREY_MEMBER_COUNT_METRIC_ID,
+  storeyDriftRatioMetric,
+  storeyDriftRatios,
+  storeyMemberCountMetric,
+} from './metrics.ts'
+import { STOREY_ELEVATION_TOLERANCE } from './storey.ts'
+
+/**
+ * 两个层指标的决策点：归属（楼层构件数）与 dof→结点→楼层的映射
+ * （层间位移角），以及"算不出来必须 skipped、不许省略"。
+ *
+ * 位移数组全部**手工构造**：这里验证的是指标口径与边界，不是求解器。
+ * 下标约定：结点 i 的分量从 `i * dofs` 开始，`[uX, uY, uZ, rX, rY, rZ]`。
+ */
+
+/* ─────────────────────────── 夹具 ─────────────────────────── */
+
+const PROVENANCE: Provenance = {
+  solverId: 'test-solver',
+  solverVersion: '0.0.0',
+  inputHash: 'deadbeef',
+  elementTypes: ['frame3d'],
+  timestamp: '2026-11-20T00:00:00+08:00',
+}
+
+function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '层指标测试',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: ['multistory'],
+    codes: [],
+    nextId: 100,
+    members: [],
+    sections: [],
+    materials: [],
+    groups: [],
+    supports: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      type: 'linear',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+    ...overrides,
+  }
+}
+
+function member(id: number, kind: DocumentMember['kind'], points: readonly Point3[]): DocumentMember {
+  return { id, kind, points }
+}
+
+function storey(id: number, elevation: number, height: number): Group {
+  return { id, kind: 'storey', name: `${id}层`, order: elevation, attributes: { elevation, height } }
+}
+
+/** 只含结点、无单元的 IR：指标不需要单元。 */
+function analysisModel(dofs: number, coords: readonly Point3[]): AnalysisModel {
+  return {
+    dofs,
+    nodes: coords.map((nodeCoords, index) => ({ id: index + 1, coords: nodeCoords })),
+    elements: [],
+  }
+}
+
+/** 按"工况名 → 扁平位移数组"造结果。 */
+function solveResult(cases: Readonly<Record<string, readonly number[]>>): SolveResult {
+  const entries = Object.entries(cases).map(
+    ([name, values]) => [name, { displacements: new Float64Array(values) }] as const,
+  )
+  return { cases: Object.fromEntries(entries), provenance: PROVENANCE }
+}
+
+function valuesOf(results: readonly MetricResult[]): readonly MetricValue[] {
+  return results.filter((result): result is MetricValue => result.kind === 'value')
+}
+
+function skipsOf(results: readonly MetricResult[]): readonly MetricSkip[] {
+  return results.filter((result): result is MetricSkip => result.kind === 'skipped')
+}
+
+const EMPTY_MODEL: AnalysisModel = { dofs: 6, nodes: [], elements: [] }
+const EMPTY_RESULT: SolveResult = solveResult({})
+
+/** 6 自由度、两层（0–4 / 4–8）的最小模型与文档。 */
+function twoStoreyDoc(members: readonly DocumentMember[], groups: readonly Group[] = [storey(11, 0, 4), storey(12, 4, 4)]): ProjectDocument {
+  return blankDocument({ members, groups })
+}
+
+/* ─────────────────────────── 楼层构件数 ─────────────────────────── */
+
+test('member-count：每层一条 value，指向楼层分组、不填 caseName', () => {
+  const doc = twoStoreyDoc([
+    member(1, 'column', [[0, 0, 0], [0, 0, 4]]),
+    member(2, 'column', [[0, 0, 4], [0, 0, 8]]),
+    member(3, 'beam', [[0, 0, 4], [6, 0, 4]]),
+  ])
+
+  assert.deepEqual(storeyMemberCountMetric.compute(doc, EMPTY_MODEL, EMPTY_RESULT), [
+    { kind: 'value', target: { kind: 'group', id: 11 }, value: 1 },
+    { kind: 'value', target: { kind: 'group', id: 12 }, value: 2 },
+  ])
+})
+
+test('member-count：无构件的楼层给 value 0，而不是省略', () => {
+  const doc = twoStoreyDoc([member(1, 'column', [[0, 0, 0], [0, 0, 4]])])
+
+  assert.deepEqual(
+    valuesOf(storeyMemberCountMetric.compute(doc, EMPTY_MODEL, EMPTY_RESULT)).map(
+      (value) => value.value,
+    ),
+    [1, 0],
+    '0 表示"这一层确实没有构件"，与"这层没算"是两件事',
+  )
+})
+
+test('member-count：只统计 storey 分组，别的分组种类不混进来', () => {
+  const doc = twoStoreyDoc(
+    [member(1, 'column', [[0, 0, 0], [0, 0, 4]])],
+    [storey(11, 0, 4), { id: 99, kind: 'span', name: '跨', attributes: {} }],
+  )
+
+  assert.deepEqual(
+    storeyMemberCountMetric.compute(doc, EMPTY_MODEL, EMPTY_RESULT).map((result) => result.target.id),
+    [11],
+  )
+})
+
+test('member-count：attributes 非法时给 skipped，不把 0 伪装成"这层没构件"', () => {
+  const doc = twoStoreyDoc(
+    [member(1, 'column', [[0, 0, 0], [0, 0, 4]])],
+    [{ ...storey(11, 0, 4), attributes: { height: 4 } }],
+  )
+
+  assert.deepEqual(storeyMemberCountMetric.compute(doc, EMPTY_MODEL, EMPTY_RESULT), [
+    {
+      kind: 'skipped',
+      target: { kind: 'group', id: 11 },
+      reason:
+        '楼层 attributes 非法：缺 elevation/height、不是有限数值，或层高为负；无法判断该层包含哪些构件',
+    },
+  ])
+})
+
+test('member-count：不依赖求解结果，空文档返回空数组', () => {
+  assert.deepEqual(storeyMemberCountMetric.compute(blankDocument(), EMPTY_MODEL, EMPTY_RESULT), [])
+})
+
+/* ─────────────────────────── 层间位移角 ─────────────────────────── */
+
+test('drift-ratio：单层手算 = 顶底水平合位移模长之差 / 层高', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  // 底结点 0；顶结点 uX = 0.01、uY = 0.02，其余分量非零也必须被忽略。
+  const result = solveResult({
+    恒载: [0, 0, 0, 0.9, 0.8, 0.7, 0.01, 0.02, 0.5, 0.4, 0.3, 0.2],
+  })
+
+  const [value] = valuesOf(storeyDriftRatios(doc, model, result))
+  assert.ok(value)
+  assert.deepEqual(value.target, { kind: 'group', id: 11 })
+  assert.equal(value.caseName, '恒载')
+  assert.equal(value.value, Math.hypot(0.01, 0.02) / 4)
+})
+
+test('drift-ratio：同一楼层在风载/地震下是两个观测值，target 不变、caseName 区分', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  const result = solveResult({
+    风载: [0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0],
+    地震: [0, 0, 0, 0, 0, 0, 0.04, 0, 0, 0, 0, 0],
+  })
+
+  const values = valuesOf(storeyDriftRatios(doc, model, result))
+  assert.deepEqual(
+    values.map((value) => ({ target: value.target, caseName: value.caseName, value: value.value })),
+    [
+      { target: { kind: 'group', id: 11 }, caseName: '风载', value: 0.005 },
+      { target: { kind: 'group', id: 11 }, caseName: '地震', value: 0.01 },
+    ],
+  )
+  assert.deepEqual(values[0]?.target, values[1]?.target, '两维不是两个楼层实体')
+})
+
+test('drift-ratio：层顶没有结点 → 该层 skipped，其它层照常给值', () => {
+  const doc = twoStoreyDoc(
+    [],
+    [storey(11, 0, 4), storey(12, 4, 4)],
+  )
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  const result = solveResult({
+    恒载: [0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0],
+  })
+
+  const results = storeyDriftRatios(doc, model, result)
+  assert.equal(results.length, 2)
+  const [value] = valuesOf(results)
+  assert.equal(value?.target.id, 11)
+  const [skip] = skipsOf(results)
+  assert.equal(skip?.target.id, 12)
+  assert.match(skip?.reason ?? '', /层顶标高 8 m 附近/)
+  assert.equal(skip?.caseName, '恒载')
+})
+
+test('drift-ratio：层底没有结点 → skipped 说明缺的是层底', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [[0, 0, 4]])
+  const result = solveResult({ 恒载: [0.02, 0, 0, 0, 0, 0] })
+
+  const [skip] = skipsOf(storeyDriftRatios(doc, model, result))
+  assert.match(skip?.reason ?? '', /层底标高 0 m 附近/)
+  assert.equal(skip?.caseName, '恒载')
+})
+
+test('drift-ratio：某工况没有位移结果 → 每层一条 skipped，带工况名', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4), storey(12, 4, 4)])
+  const model = analysisModel(6, [[0, 0, 0]])
+  const result: SolveResult = { cases: { 风载: {} }, provenance: PROVENANCE }
+
+  const results = storeyDriftRatios(doc, model, result)
+  assert.equal(valuesOf(results).length, 0)
+  assert.deepEqual(
+    skipsOf(results).map((skip) => ({ id: skip.target.id, caseName: skip.caseName, reason: skip.reason })),
+    [
+      { id: 11, caseName: '风载', reason: '该工况没有位移结果' },
+      { id: 12, caseName: '风载', reason: '该工况没有位移结果' },
+    ],
+  )
+})
+
+test('drift-ratio：位移数组长度与 IR 不符 → 整工况 skipped，不错位读别的结点', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  // 长度 6 不够 2 × 6 = 12；若按 dof 下标硬读，会把不存在的数据当位移。
+  const result = solveResult({ 恒载: [0, 0, 0, 0, 0, 0] })
+
+  const [skip] = skipsOf(storeyDriftRatios(doc, model, result))
+  assert.equal(skip?.caseName, '恒载')
+  assert.match(skip?.reason ?? '', /位移数组长度 6 与 IR 不符（结点数 2 × 自由度 6 = 12）/)
+})
+
+test('drift-ratio：二维模型（dofs < 3）没有水平/竖向划分 → skipped，不带工况名', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(2, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  const result = solveResult({ 恒载: [0, 0, 0, 0] })
+
+  const results = storeyDriftRatios(doc, model, result)
+  assert.equal(valuesOf(results).length, 0)
+  const [skip] = skipsOf(results)
+  assert.match(skip?.reason ?? '', /dofs=2/)
+  assert.equal(skip !== undefined && 'caseName' in skip, false)
+})
+
+test('drift-ratio：零高度层没有层间带 → skipped', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 0)])
+  const model = analysisModel(6, [[0, 0, 0]])
+  const result = solveResult({ 恒载: [0, 0, 0, 0, 0, 0] })
+
+  const [skip] = skipsOf(storeyDriftRatios(doc, model, result))
+  assert.match(skip?.reason ?? '', /层高 0 m 不为正/)
+})
+
+test('drift-ratio：负层高视为非法 attributes → skipped', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, -1)])
+  const model = analysisModel(6, [[0, 0, 0]])
+  const result = solveResult({ 恒载: [0, 0, 0, 0, 0, 0] })
+
+  const [skip] = skipsOf(storeyDriftRatios(doc, model, result))
+  assert.match(skip?.reason ?? '', /attributes 非法/)
+})
+
+test('drift-ratio：楼层标高匹配带 ±tol（0.5 mm 内算，2 mm 外算空层）', () => {
+  const tol = STOREY_ELEVATION_TOLERANCE
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+
+  const near = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4 - tol / 2],
+  ])
+  const nearResult = solveResult({ 恒载: [0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0] })
+  assert.equal(valuesOf(storeyDriftRatios(doc, near, nearResult)).length, 1, '差 0.5 mm 仍算同一楼面')
+
+  const far = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4 - 2 * tol],
+  ])
+  const farResult = solveResult({ 恒载: [0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0] })
+  const [skip] = skipsOf(storeyDriftRatios(doc, far, farResult))
+  assert.match(skip?.reason ?? '', /层顶标高 4 m 附近/)
+})
+
+test('drift-ratio：同层多结点取最大水平合位移，不取平均（安全方向）', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+    [5, 0, 4],
+  ])
+  const result = solveResult({
+    恒载: [
+      0, 0, 0, 0, 0, 0,
+      0.01, 0, 0, 0, 0, 0,
+      0.03, 0, 0, 0, 0, 0,
+    ],
+  })
+
+  const [value] = valuesOf(storeyDriftRatios(doc, model, result))
+  assert.equal(value?.value, 0.03 / 4, '角点 0.03 控制，不是 (0.01+0.03)/2')
+})
+
+test('drift-ratio：结果里没有任何工况 → 每层 skipped，且不带工况名', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const results = storeyDriftRatios(doc, EMPTY_MODEL, EMPTY_RESULT)
+
+  assert.equal(valuesOf(results).length, 0)
+  const [skip] = skipsOf(results)
+  assert.match(skip?.reason ?? '', /没有任何工况/)
+  assert.equal(skip !== undefined && 'caseName' in skip, false)
+})
+
+test('drift-ratio：空文档/无楼层分组 → 空数组', () => {
+  assert.deepEqual(storeyDriftRatios(blankDocument(), EMPTY_MODEL, EMPTY_RESULT), [])
+})
+
+test('drift-ratio：caseName 原样保留（不改名、不翻译、不去空格）', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  const result = solveResult({
+    '风载 0.5kN/m²': [0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0],
+  })
+
+  assert.equal(valuesOf(storeyDriftRatios(doc, model, result))[0]?.caseName, '风载 0.5kN/m²')
+})
+
+test('drift-ratio：dofs = 3 的模型按 3 个分量排下标', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 3)])
+  const model = analysisModel(3, [
+    [0, 0, 0],
+    [0, 0, 3],
+  ])
+  const result = solveResult({ 恒载: [0, 0, 0, 0.003, 0.004, 0] })
+
+  const [value] = valuesOf(storeyDriftRatios(doc, model, result))
+  assert.equal(value?.value, 0.005 / 3)
+})
+
+/* ─────────────────────────── 畸形结果 / 畸形 IR ─────────────────────────── */
+
+/** 运行时边界：`SolveResult`/`AnalysisModel` 是类型承诺，第三方适配层的数据不保证。 */
+function malformed<T>(value: unknown): T {
+  return value as T
+}
+
+test('drift-ratio：标高为 NaN 的结点不参与任何楼层（否则会污染每一层的最大值）', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      // NaN 标高：`NaN > tol` 为 false，不挡就会被算进每一层。
+      { id: 2, coords: [0, 0, Number.NaN] },
+      { id: 3, coords: [0, 0, 4] },
+    ],
+    elements: [],
+  }
+  const result = solveResult({
+    恒载: [
+      0, 0, 0, 0, 0, 0,
+      100, 0, 0, 0, 0, 0,
+      0.02, 0, 0, 0, 0, 0,
+    ],
+  })
+
+  const [value] = valuesOf(storeyDriftRatios(doc, model, result))
+  assert.equal(value?.value, 0.02 / 4, 'NaN 结点的 100 m 位移必须被忽略')
+})
+
+test('drift-ratio：cases 为 null（畸形结果）不抛，按"没有工况"给 skipped', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const result = malformed<SolveResult>({ cases: null, provenance: PROVENANCE })
+
+  const [skip] = skipsOf(storeyDriftRatios(doc, EMPTY_MODEL, result))
+  assert.match(skip?.reason ?? '', /没有任何工况/)
+})
+
+test('drift-ratio：某工况 displacements 为 null 不抛，按"没有位移结果"给 skipped', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const result = malformed<SolveResult>({
+    cases: { 恒载: { displacements: null } },
+    provenance: PROVENANCE,
+  })
+
+  const [skip] = skipsOf(storeyDriftRatios(doc, EMPTY_MODEL, result))
+  assert.equal(skip?.reason, '该工况没有位移结果')
+})
+
+/* ─────────────────────────── 指标身份 ─────────────────────────── */
+
+test('指标 id / label 是跨插件匹配的稳定契约（不能随手改名）', () => {
+  assert.equal(storeyMemberCountMetric.id, 'storey.member-count')
+  assert.equal(storeyMemberCountMetric.label, '楼层构件数')
+  assert.equal(storeyDriftRatioMetric.id, 'storey.drift-ratio')
+  assert.equal(storeyDriftRatioMetric.label, '层间位移角')
+  assert.equal(STOREY_MEMBER_COUNT_METRIC_ID, 'storey.member-count')
+  assert.equal(STOREY_DRIFT_RATIO_METRIC_ID, 'storey.drift-ratio')
+})
+
+test('drift-ratio 的 MetricSpec 与纯函数同一口径（注册表里拿到的就是它）', () => {
+  const doc = twoStoreyDoc([], [storey(11, 0, 4)])
+  const model = analysisModel(6, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+  const result = solveResult({ 恒载: [0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0] })
+
+  assert.deepEqual(
+    storeyDriftRatioMetric.compute(doc, model, result),
+    storeyDriftRatios(doc, model, result),
+  )
+})

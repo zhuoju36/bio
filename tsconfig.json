@@ -45,6 +45,9 @@
     },
     {
       "path": "packages/bio-plugin-struct-workbench"
+    },
+    {
+      "path": "packages/bio-plugin-struct-multistory"
     }
   ]
 }
