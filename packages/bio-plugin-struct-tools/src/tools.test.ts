@@ -221,6 +221,8 @@ function fakeAnalysis(run: AnalysisRun): StructAnalysisService {
     open: notUsed('open'),
     document: notUsed('document'),
     check: notUsed('check'),
+    // 服务面新增 documentIssues()（T4e）：本替身只服务 struct.run，不读文档问题。
+    documentIssues: notUsed('documentIssues'),
     run: async () => run,
     result: () => run,
     stale: false,

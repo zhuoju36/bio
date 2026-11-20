@@ -22,6 +22,7 @@ import type {
   StructSolverService,
 } from '@zhuoju36/bio-struct-analysis'
 
+import type { StructDocumentChangedPayload } from './services.ts'
 import { StructWorkbench } from './workbench.ts'
 
 /**
@@ -159,11 +160,11 @@ interface Harness {
   readonly workbench: StructWorkbench
   readonly libraries: LibraryRegistryImpl
   readonly solvers: StructSolverRegistryImpl
-  readonly invalidatedEvents: (readonly string[])[]
+  readonly documentChanged: StructDocumentChangedPayload[]
 }
 
 function harness(libraries: LibraryRegistryImpl = new LibraryRegistryImpl()): Harness {
-  const invalidatedEvents: (readonly string[])[] = []
+  const documentChanged: StructDocumentChangedPayload[] = []
   const solvers = new StructSolverRegistryImpl()
   const workbench = new StructWorkbench({
     solvers,
@@ -171,22 +172,22 @@ function harness(libraries: LibraryRegistryImpl = new LibraryRegistryImpl()): Ha
     metrics: new MetricRegistry(),
     checks: new CheckRegistry(),
     libraries,
-    emitDocumentChanged: (invalidated) => {
-      invalidatedEvents.push(invalidated)
+    emitDocumentChanged: (payload) => {
+      documentChanged.push(payload)
     },
     emitResultChanged: () => {},
   })
-  return { workbench, libraries, solvers, invalidatedEvents }
+  return { workbench, libraries, solvers, documentChanged }
 }
 
 /* ─────────────────────────── 材料导入 ─────────────────────────── */
 
 test('importMaterial：返回实体 id，物理量全量复制并写 origin', () => {
-  const { workbench, libraries, invalidatedEvents } = harness()
+  const { workbench, libraries, documentChanged } = harness()
   libraries.register(mutableMaterialLibrary().library)
   workbench.open(blankDocument())
 
-  const eventsAfterOpen = invalidatedEvents.length
+  const eventsAfterOpen = documentChanged.length
   const id = workbench.importMaterial('gb-cn', 'C30')
 
   const document = workbench.document()
@@ -207,27 +208,32 @@ test('importMaterial：返回实体 id，物理量全量复制并写 origin', ()
   })
   assert.equal(document.nextId, 2, 'id 走文档高水位，删除不复用')
   assert.equal(
-    invalidatedEvents.length,
+    documentChanged.length,
     eventsAfterOpen + 1,
     '导入必须发 document-changed（可订阅、可审计）',
+  )
+  assert.deepEqual(
+    documentChanged.at(-1)?.issues,
+    [],
+    '导入走的是同一个编辑入口，事件载荷同样带编辑后的校验结果（这份定义合法 → 空）',
   )
 })
 
 test('importMaterial：同来源 + 物理量相同 → 复用同一 id，不产生重复条目', () => {
-  const { workbench, libraries, invalidatedEvents } = harness()
+  const { workbench, libraries, documentChanged } = harness()
   libraries.register(mutableMaterialLibrary().library)
   workbench.open(blankDocument())
 
-  const eventsAfterOpen = invalidatedEvents.length
+  const eventsAfterOpen = documentChanged.length
   const first = workbench.importMaterial('gb-cn', 'C30')
-  const eventsAfterFirstImport = invalidatedEvents.length
+  const eventsAfterFirstImport = documentChanged.length
   const second = workbench.importMaterial('gb-cn', 'C30')
 
   assert.equal(second, first)
   assert.equal(workbench.document().materials.length, 1)
   assert.equal(eventsAfterFirstImport, eventsAfterOpen + 1)
   assert.equal(
-    invalidatedEvents.length,
+    documentChanged.length,
     eventsAfterFirstImport,
     '复用不写文档，因此不该再发一次编辑事件',
   )

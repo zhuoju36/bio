@@ -11,6 +11,7 @@ import type {
   AnalysisModel,
   CheckResult,
   CheckSpec,
+  DocumentIssue,
   DocumentValidationReport,
   LibraryRegistry,
   PickOptions,
@@ -280,8 +281,8 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
       metrics: requireMetricRegistry(ctx.structMetrics),
       checks: requireCheckRegistry(ctx.structChecks),
       libraries: requireLibraryRegistry(ctx.structLibraries),
-      emitDocumentChanged: (invalidated) => {
-        ctx.emit(STRUCT_EVENTS.documentChanged, { invalidated })
+      emitDocumentChanged: (payload) => {
+        ctx.emit(STRUCT_EVENTS.documentChanged, payload)
       },
       emitResultChanged: (run) => {
         ctx.emit(STRUCT_EVENTS.resultChanged, { run })
@@ -291,6 +292,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
 
   open(document: ProjectDocument): void {
     this.impl.open(document)
+  }
+
+  documentIssues(): readonly DocumentIssue[] {
+    return this.impl.documentIssues()
   }
 
   document(): ProjectDocument {
