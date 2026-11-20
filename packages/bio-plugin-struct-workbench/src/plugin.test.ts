@@ -128,16 +128,17 @@ class StoreySpecializationsPlugin extends Service {
   }
 }
 
-test('默认插件一次装载就提供 ctx.structSolvers / structSpecializations / structMetrics / structAnalysis', async () => {
+test('默认插件一次装载就提供 ctx.structSolvers / structSpecializations / structMetrics / structChecks / structAnalysis', async () => {
   const ctx = new Context()
   const fiber = await ctx.plugin(structWorkbenchPlugin)
 
   assert.ok(ctx.structSolvers, '装配根必须创建求解器注册表')
   assert.ok(ctx.structSpecializations, '装配根必须创建特化注册表')
   assert.ok(ctx.structMetrics, '装配根必须创建指标注册表')
+  assert.ok(ctx.structChecks, '装配根必须创建验算注册表')
   assert.ok(ctx.structAnalysis, '装配根必须暴露编排服务')
 
-  // 三个注册表都是活的：登记 / 查询 / 注销都要经过它们。
+  // 四个注册表都是活的：登记 / 查询 / 注销都要经过它们。
   const solver = ctx.structSolvers.register(fakeSolver())
   assert.equal(ctx.structSolvers.get('fake')?.solverId, 'fake')
   solver()
@@ -146,6 +147,8 @@ test('默认插件一次装载就提供 ctx.structSolvers / structSpecialization
   assert.equal(typeof ctx.structSolvers.pick, 'function', '求解器注册表形状可用')
   assert.equal(typeof ctx.structSpecializations.findGroupKind, 'function', '特化注册表形状可用')
   assert.equal(typeof ctx.structMetrics.has, 'function', '指标注册表形状可用')
+  assert.equal(typeof ctx.structChecks.has, 'function', '验算注册表形状可用')
+  assert.deepEqual(ctx.structAnalysis.checkSpecs(), [], '没装规范插件时没有已登记的验算')
 
   const specialization = ctx.structSpecializations.register({ id: 'probe', label: '探针' })
   assert.equal(ctx.structSpecializations.has('probe'), true)
@@ -160,6 +163,18 @@ test('默认插件一次装载就提供 ctx.structSolvers / structSpecialization
   assert.equal(ctx.structMetrics.has('probe.metric'), true)
   metric()
   assert.equal(ctx.structMetrics.has('probe.metric'), false)
+
+  const check = ctx.structChecks.register({
+    id: 'probe.check',
+    label: '探针验算',
+    code: 'TEST',
+    codeVersion: 'v1',
+    requiresMetrics: [],
+    evaluate: () => [],
+  })
+  assert.equal(ctx.structChecks.has('probe.check'), true)
+  check()
+  assert.equal(ctx.structChecks.has('probe.check'), false)
 
   await fiber.dispose()
 })
@@ -320,5 +335,83 @@ test('已提供但不符合求解器注册表形状的 ctx.structSolvers：装�
       await ctx.plugin(structWorkbenchPlugin)
     },
     /不符合 StructSolverRegistry 形状：缺少 pick \/ register \/ get 方法/,
+  )
+})
+
+/**
+ * 替身规范插件：**只** inject `structChecks`。
+ *
+ * 指标是运行时按 id 取的，规范插件不需要注入指标注册表——这正是 ADR-0018 §四
+ * 要的"依赖是数据而不是代码"：本替身完全不认识提供指标的插件。
+ */
+class ProbeNormPlugin extends Service {
+  static inject = ['structChecks']
+
+  constructor(ctx: Context) {
+    super(ctx, 'probeNorm')
+
+    const check = ctx.structChecks.register({
+      id: 'probe.1',
+      label: '探针条文',
+      code: 'TEST-CODE',
+      codeVersion: 'v1',
+      requiresMetrics: [],
+      evaluate: () => [
+        {
+          checkId: 'probe.1',
+          verdict: 'pass',
+          criterion: '探针判据',
+          inputs: { probe: true },
+          codeVersion: 'v1',
+        },
+      ],
+    })
+    ctx.effect(() => () => check())
+  }
+}
+
+test('规范插件后装载也生效：checkSpecs 立即可见，runChecks 经 ctx 产出带 inputHash 的判据', async () => {
+  const ctx = new Context()
+  const workbench = await ctx.plugin(structWorkbenchPlugin)
+  ctx.structSolvers.register(fakeSolver())
+  ctx.structAnalysis.open(beamDocument())
+
+  assert.deepEqual(ctx.structAnalysis.checkSpecs(), [], '没装规范插件时没有已登记的验算')
+
+  // **后**装载规范插件：编排服务先构造，也必须看得到它。
+  const norm = await ctx.plugin(ProbeNormPlugin)
+  assert.deepEqual(
+    ctx.structAnalysis.checkSpecs().map((spec) => spec.id),
+    ['probe.1'],
+  )
+
+  const run = await ctx.structAnalysis.run()
+  const results = ctx.structAnalysis.runChecks()
+  assert.equal(results.length, 1)
+  assert.equal(results[0]?.checkId, 'probe.1')
+  assert.equal(results[0]?.inputs['inputHash'], run.inputHash, '判据绑定到这一次求解')
+  assert.equal(results[0]?.inputs['probe'], true, 'spec 自己的输入保留')
+
+  // 注销回到"一条验算都没有"（不是静默通过：checkSpecs 会如实为空）。
+  await norm.dispose()
+  assert.deepEqual(ctx.structAnalysis.checkSpecs(), [])
+  assert.deepEqual(ctx.structAnalysis.runChecks(), [])
+
+  await workbench.dispose()
+})
+
+test('已提供但不符合验算注册表形状的 ctx.structChecks：装配期显式失败', async () => {
+  const ctx = new Context()
+  await ctx.plugin(function provideWrongChecks(pluginCtx: Context) {
+    // 只给 has：不拦的话会装配成功，直到第一次 runChecks() 才因为找不到规格而
+    // 表现为"一条判据都没有"——把装配错误伪装成"这个项目不需要验算"。
+    pluginCtx.provide('structChecks', { has: () => false })
+  })
+
+  await assert.rejects(
+    async () => {
+      await ctx.plugin(structWorkbenchPlugin)
+    },
+    /structChecks 已提供，但不符合 CheckRegistry 形状/,
   )
 })

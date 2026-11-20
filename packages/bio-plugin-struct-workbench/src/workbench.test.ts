@@ -3,14 +3,20 @@ import { test } from 'node:test'
 
 import { newGuid } from '@zhuoju36/bio-sdk'
 import {
+  CheckRegistry,
   CONVENTIONS,
   FORMAT_VERSION,
+  MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  CheckResult,
+  CheckSpec,
   MaterialDef,
+  MetricResult,
+  MetricValue,
   ProjectDocument,
   SectionDef,
   SolveOptions,
@@ -183,6 +189,8 @@ function fakeResult(solverId: string): SolveResult {
 interface Harness {
   readonly workbench: StructWorkbench
   readonly solvers: StructSolverRegistry
+  readonly checks: CheckRegistry
+  readonly metrics: MetricRegistry
   readonly documentChanged: { readonly invalidated: readonly string[] }[]
   readonly resultChanged: AnalysisRun[]
   /** 推进注入的时钟。 */
@@ -193,9 +201,13 @@ function createHarness(
   options: {
     solvers?: StructSolverRegistry
     specializations?: StructSpecializationRegistry
+    checks?: CheckRegistry
+    metrics?: MetricRegistry
   } = {},
 ): Harness {
   const solvers = options.solvers ?? new StructSolverRegistryImpl()
+  const checks = options.checks ?? new CheckRegistry()
+  const metrics = options.metrics ?? new MetricRegistry()
   const documentChanged: { readonly invalidated: readonly string[] }[] = []
   const resultChanged: AnalysisRun[] = []
   let time = 1_000
@@ -203,6 +215,8 @@ function createHarness(
   const workbench = new StructWorkbench({
     solvers,
     specializations: options.specializations ?? new StructSpecializationRegistry(),
+    metrics,
+    checks,
     emitDocumentChanged: (invalidated) => {
       documentChanged.push({ invalidated })
     },
@@ -215,6 +229,8 @@ function createHarness(
   return {
     workbench,
     solvers,
+    checks,
+    metrics,
     documentChanged,
     resultChanged,
     advance: (ms) => {
@@ -744,4 +760,245 @@ test('注入特化注册表后，已装配的特化不再报 specialization-miss
     false,
     '注入了对应特化后不应再声称"没装"',
   )
+})
+
+/* ────────────────── 规范验算：checkSpecs / runChecks ────────────────── */
+
+/** 一条契约合规的验算规格；只覆盖要验的那个字段。 */
+function checkSpec(
+  id: string,
+  evaluate: CheckSpec['evaluate'],
+  overrides: Partial<CheckSpec> = {},
+): CheckSpec {
+  return {
+    id,
+    label: id,
+    code: 'TEST-CODE',
+    codeVersion: 'v1',
+    requiresMetrics: [],
+    evaluate,
+    ...overrides,
+  }
+}
+
+function checkResult(checkId: string, overrides: Partial<CheckResult> = {}): CheckResult {
+  return {
+    checkId,
+    verdict: 'pass',
+    criterion: '层间位移角 ≤ 1/550',
+    inputs: { limit: 1 / 550 },
+    codeVersion: 'v1',
+    ...overrides,
+  }
+}
+
+/** 取指标结果里第一条有值的（跳过 skipped）；没有就 undefined。 */
+function firstMetricValue(results: readonly MetricResult[]): MetricValue | undefined {
+  for (const result of results) {
+    if (result.kind === 'value') return result
+  }
+  return undefined
+}
+
+test('checkSpecs 反映后登记的规格：注册表是活的，不是快照', () => {
+  const { workbench, checks } = createHarness()
+  assert.deepEqual(workbench.checkSpecs(), [], '未装规范插件时一条验算都没有')
+
+  const first = checks.register(checkSpec('b.2', () => [checkResult('b.2')]))
+  checks.register(checkSpec('a.1', () => [checkResult('a.1')]))
+
+  assert.deepEqual(
+    workbench.checkSpecs().map((spec) => spec.id),
+    ['b.2', 'a.1'],
+    '编排服务构造之后登记的规格必须立刻可见，且保持注册顺序',
+  )
+
+  first.dispose()
+  assert.deepEqual(workbench.checkSpecs().map((spec) => spec.id), ['a.1'], '注销也要立刻可见')
+})
+
+test('runChecks 在没有成功结果时显式拒绝，并说明先 run()', () => {
+  const { workbench, checks } = createHarness()
+  checks.register(checkSpec('a.1', () => [checkResult('a.1')]))
+  workbench.open(beamDocument())
+
+  assert.throws(() => workbench.runChecks(), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /还没有成功求解过，无法验算/)
+    assert.match(error.message, /先调用 run\(\)/)
+    return true
+  })
+})
+
+test('runChecks 在结果过期后拒绝：不许用旧结果算新模型的判据', async () => {
+  const { workbench, solvers, checks } = createHarness()
+  solvers.register(fakeSolver())
+  checks.register(checkSpec('a.1', () => [checkResult('a.1')]))
+  workbench.open(beamDocument())
+  await workbench.run()
+
+  // 改模型 → inputHash 不再匹配，result() 返回 undefined。
+  workbench.edit((store) =>
+    store.updateSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
+  )
+
+  assert.throws(() => workbench.runChecks(), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /已过期/)
+    assert.match(error.message, /重新 run\(\)/)
+    return true
+  })
+})
+
+test('runChecks 把 inputHash 补进每条结果的 inputs，且保留 spec 自己的输入', async () => {
+  const { workbench, solvers, checks } = createHarness()
+  solvers.register(fakeSolver())
+  checks.register(
+    checkSpec('a.1', () => [
+      checkResult('a.1', {
+        target: { kind: 'group', id: 1 },
+        caseName: '恒载',
+        demand: 1 / 600,
+        capacity: 1 / 550,
+        unit: 'rad',
+      }),
+      checkResult('a.1', {
+        verdict: 'skipped',
+        skipReason: '该层顶部没有结点',
+      }),
+    ]),
+  )
+  workbench.open(beamDocument())
+  const run = await workbench.run()
+
+  const results = workbench.runChecks()
+
+  assert.equal(results.length, 2)
+  for (const result of results) {
+    assert.equal(
+      result.inputs['inputHash'],
+      run.inputHash,
+      '每条判据都要绑定到具体那一次求解（模型一变即失效）',
+    )
+    assert.equal(result.inputs['limit'], 1 / 550, 'spec 自己的输入不能被覆盖掉')
+    assert.equal(result.codeVersion, 'v1')
+  }
+  assert.equal(results[0]?.demand, 1 / 600)
+  assert.equal(results[1]?.skipReason, '该层顶部没有结点')
+})
+
+test('checkIds 过滤按注册顺序输出，与清单顺序无关', async () => {
+  const { workbench, solvers, checks } = createHarness()
+  solvers.register(fakeSolver())
+  checks.register(checkSpec('b.2', () => [checkResult('b.2')]))
+  checks.register(checkSpec('a.1', () => [checkResult('a.1')]))
+  checks.register(checkSpec('c.3', () => [checkResult('c.3')]))
+  workbench.open(beamDocument())
+  await workbench.run()
+
+  assert.deepEqual(
+    workbench.runChecks({ checkIds: ['a.1', 'b.2'] }).map((result) => result.checkId),
+    ['b.2', 'a.1'],
+    '过滤不改变条文顺序：计算书条目顺序不能随查询顺序漂移',
+  )
+  assert.deepEqual(workbench.runChecks({ checkIds: ['c.3'] }).map((r) => r.checkId), ['c.3'])
+})
+
+test('checkIds 有未登记 id 时显式失败，并列出已登记的条文', async () => {
+  const { workbench, solvers, checks } = createHarness()
+  solvers.register(fakeSolver())
+  checks.register(checkSpec('a.1', () => [checkResult('a.1')]))
+  workbench.open(beamDocument())
+  await workbench.run()
+
+  assert.throws(() => workbench.runChecks({ checkIds: ['a.1', 'a.2'] }), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /未登记的验算 id："a\.2"/)
+    assert.match(error.message, /已登记的验算：a\.1/)
+    return true
+  })
+})
+
+test('checkIds 给空数组表示一条都不跑（不解释成跑全部）', async () => {
+  const { workbench, solvers, checks } = createHarness()
+  solvers.register(fakeSolver())
+  checks.register(checkSpec('a.1', () => [checkResult('a.1')]))
+  workbench.open(beamDocument())
+  await workbench.run()
+
+  assert.deepEqual(workbench.runChecks({ checkIds: [] }), [])
+})
+
+test('runChecks 把已登记指标按 id 交给 spec，同一 id 只算一次', async () => {
+  const { workbench, solvers, checks, metrics } = createHarness()
+  solvers.register(fakeSolver())
+  checks.register(
+    checkSpec('a.1', (ctx) => [
+      checkResult('a.1', {
+        demand: firstMetricValue(ctx.metric('storey.drift-ratio'))?.value ?? 0,
+      }),
+    ]),
+  )
+  checks.register(
+    checkSpec('b.2', (ctx) => [
+      checkResult('b.2', {
+        demand: firstMetricValue(ctx.metric('storey.drift-ratio'))?.value ?? 0,
+      }),
+    ]),
+  )
+
+  let computes = 0
+  metrics.register({
+    id: 'storey.drift-ratio',
+    label: '层间位移角',
+    compute(doc, model, result) {
+      computes += 1
+      // 断言编排层交进来的是"同一次求解"的三件套，而不是随便一个模型。
+      assert.equal(doc.name, '悬臂梁')
+      assert.ok(model.nodes.length > 0)
+      assert.equal(result.provenance.solverId, 'fake')
+      return [
+        { kind: 'value', target: { kind: 'group', id: 1 }, caseName: '恒载', value: 1 / 600 },
+      ]
+    },
+  })
+
+  workbench.open(beamDocument())
+  await workbench.run()
+
+  const results = workbench.runChecks()
+  assert.equal(computes, 1, '两条条文依赖同一个指标时不该重复计算')
+  assert.deepEqual(results.map((result) => result.demand), [1 / 600, 1 / 600])
+})
+
+test('未登记的指标给空数组，由 spec 自己写成 skipped（编排层不代造原因）', async () => {
+  const { workbench, solvers, checks } = createHarness()
+  solvers.register(fakeSolver())
+  checks.register(
+    checkSpec(
+      'a.1',
+      (ctx) => [
+        ctx.metric('storey.drift-ratio').length === 0
+          ? checkResult('a.1', {
+              verdict: 'skipped',
+              skipReason: '缺少指标提供者 storey.drift-ratio，请装配 bio-plugin-struct-multistory',
+            })
+          : checkResult('a.1'),
+      ],
+      { requiresMetrics: ['storey.drift-ratio'] },
+    ),
+  )
+  workbench.open(beamDocument())
+  await workbench.run()
+
+  const [only] = workbench.runChecks()
+  assert.equal(only?.verdict, 'skipped')
+  assert.match(only?.skipReason ?? '', /bio-plugin-struct-multistory/)
+})
+
+test('未打开文档时 runChecks / checkSpecs 都给出可操作错误或空清单', () => {
+  const { workbench } = createHarness()
+  assert.throws(() => workbench.runChecks(), /还没有打开文档/)
+  // 注册表归装配根，不依赖是否打开了文档：列出已装条文是纯查询。
+  assert.deepEqual(workbench.checkSpecs(), [])
 })

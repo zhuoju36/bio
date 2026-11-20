@@ -1,12 +1,19 @@
 import {
   hashAnalysisModel,
+  runChecks as evaluateChecks,
   validateAnalysisModel,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  CheckContext,
+  CheckRegistry,
+  CheckResult,
+  CheckSpec,
   DocumentValidationReport,
   LoadCombination,
+  MetricRegistry,
+  MetricResult,
   ProjectDocument,
   SolveResult,
   StructSolverRegistry,
@@ -17,6 +24,7 @@ import type { DerivationResult } from '@zhuoju36/bio-struct-model'
 
 import type {
   AnalysisRun,
+  RunChecksOptions,
   RunOptions,
   SkippedCombination,
   StructAnalysisService,
@@ -44,6 +52,20 @@ export interface WorkbenchDeps {
    * 测试与 CLI 可直接传一个 `StructSpecializationRegistry`。
    */
   readonly specializations: StructSpecializationRegistry
+  /**
+   * 验算规格注册表（规范插件往里登记）。
+   *
+   * 同样是**活的表**：`checkSpecs()` / `runChecks()` 每次现查，
+   * 后装载的规范插件立刻参与验算，不会因为编排服务先构造而看不到。
+   */
+  readonly checks: CheckRegistry
+  /**
+   * 体系指标注册表：验算按**指标 id** 从这里取值（ADR-0018 §四）。
+   *
+   * 编排层只按 id 转发 `compute()`，不认识具体指标；缺失时交空数组给 spec，
+   * 由 spec 写成 `skipped`（见 `StructAnalysisService.runChecks`）。
+   */
+  readonly metrics: MetricRegistry
   /**
    * 时钟（毫秒）。测试注入它来固定 `elapsedMs` 与 `ranAt`；
    * 生产缺省用 `Date.now`。
@@ -179,6 +201,102 @@ export class StructWorkbench implements StructAnalysisService {
     // 当前文档派生失败时 `#currentInputHash()` 是 undefined，同样判为过期：
     // 证明不了那份结果还对应当前模型，就必须当作过期。
     return this.#currentInputHash() !== run.inputHash
+  }
+
+  /* ─────────────────────────── 规范验算 ─────────────────────────── */
+
+  checkSpecs(): readonly CheckSpec[] {
+    // 每次现查注册表：规范插件可能在编排服务构造之后才装载。
+    return this.#deps.checks.list()
+  }
+
+  /**
+   * 对最近一次成功结果跑验算。
+   *
+   * 只读：不派生新 IR、不求解、不发事件。`document/model` 都取**当前**状态，
+   * 但前提是 `result()` 已经证明当前 inputHash 与结果一致——否则下面的
+   * 过期检查会先拒绝，不会出现"拿新模型的 IR 配旧结果的位移"这种错配
+   * （层间位移角的结点下标就依赖 IR 的结点顺序）。
+   */
+  runChecks(options: RunChecksOptions = {}): readonly CheckResult[] {
+    const store = this.#requireStore()
+    const run = this.#lastRun
+    if (run === undefined) {
+      // 首次求解正在进行时也要说清楚：它马上会有结果，与"从未调用 run()"不同。
+      const inFlight =
+        this.#pending === undefined ? '' : `（首次求解正在进行，已 ${this.#runningElapsed()} ms，请等它结束）`
+      throw new Error(
+        '还没有成功求解过，无法验算：请先调用 run() 完成一次求解，再执行 runChecks()。' +
+          '判据是按某一次求解的位移/内力算出来的，没有结果就没有可验算的对象。' +
+          inFlight,
+      )
+    }
+    if (this.result() === undefined) {
+      throw new Error(
+        '最近一次求解结果已过期（当前文档派生出的 inputHash 与它不一致），拒绝验算：' +
+          '请先重新 run()，或把文档改回与结果一致的状态。' +
+          '用过期结果算出的判据会和眼前的模型对不上，而"通过"二字恰恰最容易被当真。',
+      )
+    }
+
+    const document = store.snapshot()
+    // `result()` 刚刚确认过 inputHash 与当前派生一致，所以这份 model 就是
+    // 结果对应的输入；下面把它连同结果一起交给 spec。
+    const model = this.#currentDerived().model
+    const specs = this.#selectCheckSpecs(options.checkIds)
+
+    // 同一 id 在一次验算里只算一遍：多条条文常常依赖同一个指标（层间位移角），
+    // 重复算会让验算耗时随条文数线性增长。缓存只活在本方法内，不会跨结果留存。
+    const metrics = new Map<string, readonly MetricResult[]>()
+    const ctx: CheckContext = {
+      document,
+      model,
+      result: run.result,
+      metric: (id) => {
+        const cached = metrics.get(id)
+        if (cached !== undefined) return cached
+        const metricSpec = this.#deps.metrics.get(id)
+        // 未登记 → 空数组（不是异常）：spec 自己决定怎么写 skipped，见契约。
+        const computed = metricSpec === undefined
+          ? []
+          : metricSpec.compute(document, model, run.result)
+        metrics.set(id, computed)
+        return computed
+      },
+    }
+
+    return evaluateChecks(specs, ctx).map((result) => ({
+      ...result,
+      // 判据与**这一次**求解绑定：结果不入文档，模型一变这条结论即失效
+      // （ADR-0018 §六 要求每条结论可追溯到具体输入）。
+      inputs: { ...result.inputs, inputHash: run.inputHash },
+    }))
+  }
+
+  /**
+   * 按 `checkIds` 过滤规格；不改变注册顺序（计算书章节顺序）。
+   *
+   * 给了清单就要求全部已登记：拼错的 id 若被静默忽略，调用方会看到"0 项判据"
+   * 却以为过滤生效了。空数组是合法的"一条都不跑"，不解释成"跑全部"。
+   */
+  #selectCheckSpecs(checkIds: readonly string[] | undefined): readonly CheckSpec[] {
+    const all = this.#deps.checks.list()
+    if (checkIds === undefined) return all
+
+    const wanted = new Set(checkIds)
+    const registered = all.map((spec) => spec.id)
+    const unknown = [...wanted].filter((id) => !registered.includes(id))
+    if (unknown.length > 0) {
+      const available =
+        registered.length === 0
+          ? '当前 profile 没有登记任何验算规格；请装配规范插件（如 @zhuoju36/bio-plugin-norm-cn）。'
+          : `已登记的验算：${registered.join('、')}；请检查拼写，或装配提供该条文的规范插件。`
+      throw new Error(
+        `checkIds 里有未登记的验算 id：${unknown.map((id) => JSON.stringify(id)).join('、')}。` +
+          available,
+      )
+    }
+    return all.filter((spec) => wanted.has(spec.id))
   }
 
   edit(mutate: (store: StructModelStore) => void): void {

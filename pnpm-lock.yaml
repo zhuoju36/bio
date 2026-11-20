@@ -134,6 +134,28 @@ importers:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
 
+  packages/bio-plugin-norm-cn:
+    dependencies:
+      '@zhuoju36/bio-sdk':
+        specifier: workspace:*
+        version: link:../bio-sdk
+      '@zhuoju36/bio-struct-analysis':
+        specifier: workspace:*
+        version: link:../bio-struct-analysis
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+    devDependencies:
+      '@zhuoju36/bio-plugin-struct-multistory':
+        specifier: workspace:*
+        version: link:../bio-plugin-struct-multistory
+      '@zhuoju36/bio-plugin-struct-workbench':
+        specifier: workspace:*
+        version: link:../bio-plugin-struct-workbench
+      '@zhuoju36/bio-struct-solver-femrs':
+        specifier: workspace:*
+        version: link:../bio-struct-solver-femrs
+
   packages/bio-plugin-struct:
     dependencies:
       '@zhuoju36/bio-core':

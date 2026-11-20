@@ -23,6 +23,10 @@
  *    按"能不能算"机器可判定地选一个，选不出就显式失败（不按登记顺序碰运气）；
  *  - 特化（多高层/桥梁/塔架…）通过 `StructSpecializationRegistry` 注册分组种类与指标，
  *    核心不认识"楼层"这类概念（ADR-0017 §三）。
+ *
+ * 另加一条**与特化正交**的机制：规范验算（`checks.ts`）。规范插件登记 `CheckSpec`，
+ * 只按**指标 id** 声明需求，不 import 特化插件；核心不含任何条文
+ * （[ADR-0018](../../../docs/adr/0018-norm-checks-as-plugins.md)）。
  */
 export * from './model.ts'
 export * from './element-types.ts'
@@ -32,4 +36,5 @@ export * from './solvers.ts'
 export * from './document.ts'
 export * from './specialization.ts'
 export * from './metrics.ts'
+export * from './checks.ts'
 export * from './validate-document.ts'
