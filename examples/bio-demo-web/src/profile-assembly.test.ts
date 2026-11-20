@@ -1,0 +1,138 @@
+/**
+ * 装配层测试：**demo 的 struct profile 真的装出"提取 + 编排"两件事**。
+ *
+ * 旧插件收窄为"图纸提取"后最容易漏掉的回归是：装配清单还装着它，
+ * 但它的服务面或依赖在改写中坏了——单包测试（自己 `host.use`）发现不了，
+ * 因为它们不经过 profile 的清单、能力声明与装载顺序。
+ *
+ * 这里走的是 server.ts 的同一条路：
+ *
+ * ```
+ * STRUCT_PROFILE → installLoader → createProfileRuntime.apply → ctx.struct / ctx.structAnalysis
+ * ```
+ */
+
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import type { BioProfile } from '@zhuoju36/bio-core'
+import { createMemoryBackend, createDraftService } from '@zhuoju36/bio-draft'
+import type { DraftDocument, DraftEntity } from '@zhuoju36/bio-draft'
+import { createHost, createProfileRuntime, installLoader } from '@zhuoju36/bio-host'
+// 只为把插件的 `declare module 'cordis'` 带进本文件作用域（`import type` 运行时被擦除）：
+// `ctx.struct` 来自旧插件，`ctx.structAnalysis` 来自工作台。
+import type { StructService } from '@zhuoju36/bio-plugin-struct'
+import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+
+import { STRUCT_PROFILE } from './profiles.ts'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+/** 清单里的相对入口（`./src/femrs-plugin.ts`）与包名都按 app 根解析，与 server.ts 一致。 */
+const APP_ROOT = resolve(HERE, '..')
+
+/** 一张最小结构平面图：一根梁、一根柱。 */
+const ENTITIES: DraftEntity[] = [
+  { kind: 'line', rawType: 'LINE', layer: '梁', points: [0, 0, 6, 0] },
+  { kind: 'circle', rawType: 'CIRCLE', layer: '柱', points: [0, 0, 0.2] },
+]
+
+/**
+ * 造一个 draft-io 的最小替身，满足 CAD 插件**构造期**的唯一一次内核读取。
+ *
+ * CAD 插件在构造器里读 `version()`（写进工具描述），所以只给不存在的路径会在
+ * 装配期就失败。真实 wasm 是构建物、不入库；替身只在构造期被问一次版本，
+ * 本测试不读图——`read_drawing` 被调用即抛错，保证它不会把问题藏起来。
+ */
+function createDraftStub(): { readonly modulePath: string; readonly cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-profile-assembly-'))
+  const modulePath = join(dir, 'draft_io.js')
+  writeFileSync(
+    modulePath,
+    [
+      '// profile-assembly.test.ts 的最小替身，不是真实 wasm 产物。',
+      'module.exports = {',
+      "  version: () => 'stub-draft-io',",
+      "  read_drawing() { throw new Error('profile-assembly 测试不读真实图纸') },",
+      "  write_dxf() { throw new Error('profile-assembly 测试不写真实图纸') },",
+      '}',
+    ].join('\n'),
+  )
+  return { modulePath, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
+}
+
+/**
+ * 把 profile 里两个 wasm 内核的路径换成本测试可用的值。
+ *
+ * 只替换路径、不改清单结构：
+ *  - CAD 的构造器会读一次 `version()`，因此给一个最小替身（见上）；
+ *  - femrs 的加载器是**纯惰性**的（构造期只保存路径），给占位路径即可，
+ *    本测试不求解。
+ */
+function withTestKernels(profile: BioProfile, draftModule: string): BioProfile {
+  return {
+    ...profile,
+    layers: profile.layers.map((layer) => ({
+      ...layer,
+      manifests: layer.manifests.map((manifest) => {
+        const config =
+          manifest.id === 'bio-plugin-cad'
+            ? { draftModule }
+            : manifest.id === 'bio-plugin-struct-solver-femrs'
+              ? { femrsModule: '/nonexistent/femrs.js' }
+              : undefined
+        if (config === undefined) return manifest
+        return { ...manifest, config: { ...(manifest.config ?? {}), ...config } }
+      }),
+    })),
+  }
+}
+
+test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structAnalysis', async () => {
+  const host = createHost()
+  await host.start()
+  installLoader(host, { root: APP_ROOT })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const runtime = createProfileRuntime(host, { root: APP_ROOT })
+
+  const draftStub = createDraftStub()
+  try {
+    const report = await runtime.apply(withTestKernels(STRUCT_PROFILE, draftStub.modulePath))
+    assert.deepEqual(report.failed, [], 'profile 的清单应全部装配成功（失败要写明原因）')
+    const applied = report.applied.map((entry) => entry.pluginId)
+    for (const id of [
+      'bio-plugin-struct',
+      'bio-plugin-struct-workbench',
+      'bio-plugin-struct-multistory',
+      'bio-plugin-struct-solver-femrs',
+    ]) {
+      assert.ok(applied.includes(id), `${id} 应已装配；实际：${applied.join(', ')}`)
+    }
+
+    // 提取：不是"方法存在"，而是真的能提取一次（定义引用齐全）。
+    const struct: StructService = host.ctx.struct
+    assert.equal(typeof struct.extract, 'function', 'ctx.struct.extract 仍可用')
+    const document: DraftDocument = await createDraftService(
+      createMemoryBackend({ entities: ENTITIES }),
+    ).open(new Uint8Array([1]))
+    const result = struct.extract(document)
+    assert.equal(result.members.length, 2)
+    assert.deepEqual(result.notes, [], '插件给出了截面/材料引用，不应有"缺定义"说明')
+    assert.deepEqual(
+      result.members.map((member) => member.id),
+      [4, 5],
+      '装配后仍从定义之后的 id 开始发号',
+    )
+
+    // 编排：工作台的入口也要在同一个 profile 里可用（提取之后要走它派生/求解）。
+    assert.equal(typeof host.ctx.structAnalysis.open, 'function', 'ctx.structAnalysis.open 应可用')
+    assert.equal(typeof host.ctx.structAnalysis.run, 'function', 'ctx.structAnalysis.run 应可用')
+  } finally {
+    await runtime.dispose()
+    await host.stop()
+    draftStub.cleanup()
+  }
+})

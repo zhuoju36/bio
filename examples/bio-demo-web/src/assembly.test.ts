@@ -183,8 +183,9 @@ test('工作区列表包含旧版文档工作区（它是可点开的演示事�
 /**
  * 迁移前基准（集成分支实测，真机 femrs）。
  *
- * 数值必须**逐位一致**：装配迁移只换入口（ctx.struct.solve → ctx.structAnalysis），
- * 不该改变任何一牛顿或一毫米；`inputHash` 也一并锁住，防止 IR 悄悄变化。
+ * 数值必须**逐位一致**：装配迁移只换入口（`ctx.struct.solve` 曾经存在、T7c 已删除 →
+ * `ctx.structAnalysis`），不该改变任何一牛顿或一毫米；`inputHash` 也一并锁住，
+ * 防止 IR 悄悄变化。
  */
 const BASELINES = [
   {
