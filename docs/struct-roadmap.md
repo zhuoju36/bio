@@ -1,0 +1,107 @@
+# 结构设计 ADR 落地路线图
+
+> 状态：**执行中**（2026-11-20 起）
+> 依据：[ADR-0017](adr/0017-struct-core-and-specializations.md)（三层数据与编排）、
+> [ADR-0018](adr/0018-norm-checks-as-plugins.md)（规范验算插件）、
+> [ADR-0019](adr/0019-material-and-section-libraries.md)（材料/截面库）
+> 协作规则见 [AGENTS.md](../AGENTS.md)。本文件只写**做完了没有**与**谁在做**。
+
+---
+
+## 0. "完成"的判据
+
+一个 ADR 只有同时满足下面四条才算完成，否则只能是"部分落地"：
+
+1. **契约存在**：ADR 里写的类型/服务/注册表在代码里有对应物，且有中文注释解释"为什么"；
+2. **有实现**：至少一条真实链路跑通，不是只有接口；
+3. **有测试**：覆盖 ADR 里的**决策点**（不是行覆盖），且断言能真的失败；
+4. **有引用**：文档（数据清单/README/ADR 关联）指向实际代码，不指向计划。
+
+---
+
+## 1. 任务清单与状态
+
+图例：✅ 完成 · 🔍 审计中 · 🔨 进行中 · ⏳ 待开工 · ⛔ 被依赖阻塞
+
+| ID | 任务 | 覆盖 ADR | 分支 | 状态 |
+|---|---|---|---|---|
+| T1 | 文档层契约：`ProjectDocument`/`Group`/特化注册表/指标注册表/文档校验器 | 0017 §二§三§五§六§七§八§九 | `feat/struct-contract` | 🔨 修订中 |
+| T2 | IR 线荷载 + 端部释放 + hash 规范化 | 0017 §一（inputHash 绑定） | `feat/struct-ir-loads` | 🔍 审计中 |
+| T3 | **测试类型检查修复**（`tsconfig.test.json` 的 `exclude` 继承缺陷 + 清理历史类型错误） | 质量门（非 ADR） | `fix/test-typecheck` | ⏳ 合并后立刻 |
+| T4 | 存储层：`StructModelStore` ↔ `ProjectDocument` 往返、截面/材料引用、分组 CRUD、`nextId` 持久化 | 0017 §一§六 | `feat/struct-store` | ⏳ |
+| T5 | 求解器注册表 + femrs 服务化（`ctx.structSolvers`） | 0017 §十 | `feat/struct-solvers` | ⏳ |
+| T6 | 编排 workbench：`ctx.structAnalysis`（检查→派生→选求解器→求解→缓存→事件），**不含 UI** | 0017 §十 | `feat/struct-analysis` | ⛔ 等 T4/T5 接口 |
+| T7 | 多高层特化：`bio-struct-multistory`（楼层分组 + 提取规则 + 导荷 + 层指标） | 0017 §四 | `feat/struct-multistory` | ⛔ 等 T4 |
+| T8 | 材料/截面库：注册表契约 + 一个内置库 + "从库导入"命令 | 0019 全部 | `feat/struct-libraries` | ⛔ 等 T4 |
+| T9 | 规范验算：`CheckSpec`/`CheckResult` 契约 + 一个参考验算插件骨架 | 0018 全部 | `feat/struct-check` | ⛔ 等 T1 |
+| T10 | workbench 界面：模型树 / 属性面板 / 荷载 / 结果视图 | 0017 §十（UI 半边） | `feat/struct-workbench-ui` | ⛔ 等 T6 |
+| T11 | 结构工具表：`struct.check` / `struct.run` / `struct.query_result` 登记进 `ctx.bio.tools` | 0016 + 0017 §十 | `feat/struct-tools` | ⛔ 等 T6 |
+
+---
+
+## 2. 波次
+
+并行只在**文件所有权不重叠**时才成立。每波结束必须：审计 pass → CTO 全仓验证 → 合并 → 清理 worktree。
+
+### 波 1（进行中）
+- T1 修订完成 → 审计
+- T2 审计中
+- **两者都 pass 后合并**；`index.ts` 的 export 行冲突由 CTO 解决
+
+### 波 2（合并后立刻）
+```
+T3  测试类型检查修复      ← 优先级最高，它是后续所有验证的前提
+T4  存储层               ← 关键路径，后面一切都依赖它
+T5  求解器注册表
+```
+T3 与 T4/T5 不重叠（T3 只动 `tsconfig.test.json` 与测试文件；T4/T5 动实现）。
+但 **T3 会碰 T1/T2 刚写过的测试文件**，所以必须排在合并之后。
+
+### 波 3
+```
+T6  编排（依赖 T4/T5 的接口）
+T7  多高层特化（依赖 T4 的分组）
+T8  材料/截面库（依赖 T4 的导入命令 + T1 的 origin）
+T9  规范验算契约（只依赖 T1，可与上三者并行）
+```
+
+### 波 4
+```
+T10 界面      T11 工具表
+```
+
+---
+
+## 3. 每波的固定流程
+
+```
+CTO 定接口 → 派开发（worktree + 分支 + 文件所有权）
+          → 开发自验（tsc -b + 测试，贴真实输出）
+          → 独立审计（不继承开发上下文；临时改坏实现验证测试真能失败）
+          → needs_revision 退回原代理 → 再审计
+          → CTO 全仓验证 + 看 diff + 处理冲突 + 合并
+          → 清理 worktree + 更新数据清单的「现状」列
+```
+
+---
+
+## 4. 已知障碍
+
+| 障碍 | 影响 | 处理 |
+|---|---|---|
+| `tsconfig.test.json` 的 `exclude` 继承，**测试文件从不被类型检查** | 所有测试里的编译期断言都是假的 | T3 修；修之前禁止在测试里写 `@ts-expect-error` |
+| 无浏览器（`browser_navigate` 报 No Chrome） | UI 只能做到"模块可加载 + 纯逻辑有测试" | T10 的验收含"人工在浏览器里过一遍清单" |
+| femrs 只导出位移/反力/质量，**没有单元端力** | 结构分析的核心产出（内力）缺失，T9 的验算没有输入 | 需要 femrs 补 `elementForces`，排在 T6 之后单开 |
+| femrs 的 `hinge` 只释放 ry+rz；同结点部分释放会报错 | 真实铰接节点需要拆结点 + node-tie，IR 没有 | 显式失败（已实现），等 IR 扩展 |
+| `bio-host/tsconfig.json` 缺 `bio-settings` 引用 | 冷构建首跑报 TS2307 | 随 T3 一起修（一行） |
+
+---
+
+## 5. ADR 完成度（当前）
+
+| ADR | 契约 | 实现 | 测试 | 状态 |
+|---|---|---|---|---|
+| 0017 三层数据与特化 | 🔨 T1 | 🔨 T1/T4 | 🔨 T1/T2 | 部分 |
+| 0018 规范验算插件 | ⛔ T9 | ⛔ | ⛔ | 契约缺 `CheckSpec`/`CheckResult` |
+| 0019 材料/截面库 | 🔨 T1（`origin`） | ⛔ T8 | ⛔ | 部分 |
+| 0016 LLM 调用方 | ✅ | ✅（工具契约/桥/AI 插件/确认闸门） | ✅ | 余项：MCP 生成、`pre-execute` 瀑布、会话预算（非结构域必需） |
