@@ -48,6 +48,9 @@
     },
     {
       "path": "packages/bio-plugin-struct-multistory"
+    },
+    {
+      "path": "packages/bio-plugin-norm-cn"
     }
   ]
 }
