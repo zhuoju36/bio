@@ -337,6 +337,46 @@ stack.undo()
 
 → 详见 [ADR-0006](adr/0006-vertical-recompute-horizontal-reconciliation.md)
 
+### 5.2.3 工具契约：能力对调用方的唯一出口
+
+插件把能力登记到 `ctx.bio.tools`（契约在 `bio-core/src/tools.ts`，
+经 `bio-sdk` 转出）。**模型不是这个设计的理由，只是最新的受益者**——
+人（界面）、脚本、CI 与外部 agent 读的是同一张表。
+
+```ts
+ctx.bio.tools.register(defineTool({
+  name: 'cad.break_at_intersections',       // 点分层，重名直接失败
+  description: '在交点处切断图元。',           // 给模型看：什么时候用我
+  parameters: {                             // DSL，不是手写 JSON Schema
+    ids: { type: 'array', items: { type: 'number' } },
+    mode: { type: 'string', enum: ['trim', 'extend'] },
+    dryRun: { type: 'boolean', required: true },
+  },
+  output: {
+    schema: { type: 'object', properties: { count: { type: 'number' } } },
+    render: (_args, value) => [{ type: 'text', text: `已打断 ${value.count} 处` }],
+  },
+  execute: (args) => service.breakAtIntersections(args.ids),
+}))
+```
+
+四个刻意的取舍：
+
+| 取舍 | 原因 |
+|---|---|
+| 参数用 DSL，`execute` 的入参类型从它**推导** | 与命令注册表只有一份真相；`enum` 收窄到字面量，拼错字段编译期就报错 |
+| 规范值与呈现分离（`output.schema` / `render`） | 程序化调用取 `{ created, removed }` 而不是解析散文 |
+| 校验失败返回问题清单，不抛异常 | 模型填错参数是**领域结果**；它需要"ids: 应为数组"才能自我修正 |
+| 不复制定义、重名抛错、保持登记顺序 | 热替换靠 dispose 再 register；顺序决定模型侧 KV 缓存能否命中 |
+
+**`render` 必须是纯函数。** 它在回放时会重新执行，因此只能依赖 `args` 与 `value`。
+这条会反过来约束参数设计：入参必须自足（带 `ids`），不能写"对选中项操作"。
+
+平台**不做**权限、确认与沙箱——那是装载方在调用 `runTool` 之前的事。
+工具只在 `execute` 里干活，于是"谁被允许做什么"只有一处答案。
+
+→ 详见 [ADR-0016](adr/0016-llm-as-caller.md)
+
 ### 5.3 协调
 
 协调服务是核心提供的**唯一跨专业汇聚点**。它本身不含任何专业规则，只提供机制：
