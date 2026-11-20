@@ -23,6 +23,7 @@
  * 单测可以直接向 Hub 投递事件，不需要起 HTTP 服务。
  */
 
+import type { DocumentIssue } from '@zhuoju36/bio-struct-analysis'
 import type {
   StructDocumentChangedPayload,
   StructEvents,
@@ -43,9 +44,14 @@ export type StructEventName = (typeof STRUCT_EVENT_NAMES)[keyof typeof STRUCT_EV
  *
  * `invalidated` 是**自上次成功求解/打开文档以来累积**的失效面（`member:12`、
  * `result` 等）。它的价值是给未来增量更新用；当前客户端收到事件后仍会重读快照。
+ *
+ * `issues` 是这次打开/编辑**之后**的文档问题（error + warning）。它必须在事件里：
+ * 文档被改到非法状态时，用户看到的顺序否则会是"编辑成功 → 计算失败 → 存不下来"，
+ * 中间的因果完全隐形。客户端可以不消费它，但传输层不能扣下。
  */
 export interface SerializedDocumentChangedPayload {
   readonly invalidated: readonly string[]
+  readonly issues: readonly DocumentIssue[]
 }
 
 /**
@@ -67,13 +73,46 @@ export interface StructBridgeEvent {
   readonly data: SerializedDocumentChangedPayload | SerializedResultChangedPayload
 }
 
+/**
+ * 文档问题 → JSON 安全的形状。
+ *
+ * `DocumentIssue` 本来就是普通数据，但事件可能来自外部上下文（测试、其它宿主），
+ * 运行时形状不受类型系统约束。这里逐条检查必要字段：形状不对的条目**不能**
+ * 伪造成一条像样的问题（`code` 为空会被下游当成稳定错误码），只能丢弃——
+ * 丢弃发生在 JSON 边界，宿主侧的 `workbench` 只会产出合规条目。
+ */
+export function serializeDocumentIssues(value: unknown): readonly DocumentIssue[] {
+  if (!Array.isArray(value)) return []
+  const issues: DocumentIssue[] = []
+  for (const candidate of value) {
+    if (typeof candidate !== 'object' || candidate === null) continue
+    const record = candidate as Record<string, unknown>
+    const code = record['code']
+    const message = record['message']
+    const severity = record['severity']
+    if (typeof code !== 'string' || typeof message !== 'string') continue
+    if (severity !== 'error' && severity !== 'warning') continue
+    const subject = record['subject']
+    issues.push({
+      code,
+      message,
+      severity,
+      ...(typeof subject === 'string' || typeof subject === 'number' ? { subject } : {}),
+    })
+  }
+  return issues
+}
+
 /** 把宿主事件载荷折成 JSON 安全、可经 SSE 传输的形状。 */
 export function serializeDocumentChanged(
   payload: StructDocumentChangedPayload,
 ): SerializedDocumentChangedPayload {
   // 对畸形载荷也给出数组：下游 `Array.isArray` 的判断不该由传输层制造 false。
   const invalidated = Array.isArray(payload?.invalidated) ? payload.invalidated : []
-  return { invalidated: [...invalidated] }
+  return {
+    invalidated: [...invalidated],
+    issues: serializeDocumentIssues(payload?.issues),
+  }
 }
 
 /** 把宿主结果事件折成元数据（不含 `Float64Array`）。 */

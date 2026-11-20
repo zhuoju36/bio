@@ -27,12 +27,20 @@
  * 只把数字标灰、却留着旧结果，等于换个地方继续展示过期数字。
  */
 
-import type { CheckResult, CheckSpec, ProjectDocument, Provenance } from '@zhuoju36/bio-struct-analysis'
+import type {
+  CheckResult,
+  CheckSpec,
+  DocumentIssue,
+  ProjectDocument,
+  Provenance,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisRun,
   SkippedCombination,
   StructAnalysisService,
 } from '@zhuoju36/bio-plugin-struct-workbench'
+
+import { serializeDocumentIssues } from './struct-events.ts'
 
 /** 一个工况的位移/反力，已转成普通数组（`Float64Array` 不能直接进 JSON）。 */
 export interface SerializedCaseResult {
@@ -89,6 +97,13 @@ export interface StructSnapshot {
   readonly document: ProjectDocument | null
   /** 读文档失败的原因；`null` = 没有失败。 */
   readonly documentError: string | null
+  /**
+   * 当前文档的问题（最近一次 open/edit 后的校验结果）。
+   *
+   * `undefined` = 读不到（尚未打开文档，或服务实现异常）——不能补成空数组：
+   * "不知道"与"文档自洽"是两件事，后者会被界面显示成绿色的"没有问题"。
+   */
+  readonly documentIssues: readonly DocumentIssue[] | undefined
   /** 与当前输入绑定的结果；`undefined` = 没有可显示的结果（含过期）。 */
   readonly run: SerializedAnalysisRun | undefined
   /** 读结果失败的原因；`null` = 没有失败。 */
@@ -183,6 +198,15 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
     documentError = messageOf(error)
   }
 
+  let documentIssues: readonly DocumentIssue[] | undefined
+  try {
+    documentIssues = serializeDocumentIssues(service.documentIssues())
+  } catch {
+    // 与 document() 同因：尚未打开是正常装配状态；读不到就如实给 undefined，
+    // 绝不补一个空数组冒充"文档没问题"。
+    documentIssues = undefined
+  }
+
   let run: SerializedAnalysisRun | undefined
   let resultError: string | null = null
   let rawRun: AnalysisRun | undefined
@@ -239,6 +263,7 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
   return {
     document,
     documentError,
+    documentIssues,
     run,
     resultError,
     stale,
