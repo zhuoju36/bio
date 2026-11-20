@@ -1,4 +1,7 @@
 import type {
+  CheckRegistry,
+  CheckResult,
+  CheckSpec,
   DocumentValidationReport,
   MetricRegistry,
   ProjectDocument,
@@ -46,10 +49,33 @@ export type StructSpecializationsService = StructSpecializationRegistry
  * `ctx.structMetrics` 的服务面：**体系指标注册表本身**。
  *
  * 特化插件登记指标提供者（层间位移角、跨中挠度…），规范验算插件按**指标 id**
- * 声明需求（ADR-0018 §四）；workbench 在 T6 只负责把它提供出来，
- * 验算编排是后续任务的事。
+ * 声明需求（ADR-0018 §四）；workbench 在验算时按 id 从这里取指标值。
  */
 export type StructMetricsService = MetricRegistry
+
+/**
+ * `ctx.structChecks` 的服务面：**验算规格注册表本身**。
+ *
+ * 规范插件（`bio-plugin-norm-*`）把 `CheckSpec` 登记进来；workbench 在
+ * `runChecks()` 时按注册顺序调用它们。与 `ctx.structMetrics` 同一个模式：
+ * 注册表归装配根，规范插件只 `inject` + `register`，后登记的规格对已经持表的
+ * 编排层**立即可见**（表是活的，不是快照）。
+ */
+export type StructChecksService = CheckRegistry
+
+/** 跑验算的选项。 */
+export interface RunChecksOptions {
+  /**
+   * 只跑指定的验算 id（缺省跑全部已登记的）。
+   *
+   * 顺序**不随本参数变化**：结果始终按注册顺序（即计算书章节顺序）排列，
+   * 否则同一个项目每次导出的条目顺序都不同，diff 与审查都没法做。
+   *
+   * 给了清单就必须全部是已登记的 id：拼错的 id 若被静默忽略，调用方会看到
+   * "0 项判据"却以为过滤生效了。给空数组表示**显式地一条都不跑**。
+   */
+  readonly checkIds?: readonly string[]
+}
 
 /** 一次求解的选项。 */
 export interface RunOptions {
@@ -223,6 +249,47 @@ export interface StructAnalysisService {
    *   就无法证明那份结果还对应当前模型。
    */
   readonly stale: boolean
+
+  /**
+   * 已登记的验算规格（按注册顺序，即计算书章节顺序）。
+   *
+   * 与 `stale` / `result()` 一样是**活表**：规范插件后装载、后登记，
+   * 这里下次调用就能看见；注销后也会消失。返回的是注册表本身的引用（不复制），
+   * 调用方只应读取。
+   */
+  checkSpecs(): readonly CheckSpec[]
+
+  /**
+   * 对**最近一次成功结果**跑验算，产出三态判据。
+   *
+   * 与 `run()` 的关系：验算是**判断**，不是求解（ADR-0018 §七）。
+   * 本方法不派生、不求解、不发事件，只读当前文档与前一次结果。
+   *
+   * ## 没有结果时显式失败，而不是返回空数组
+   *
+   * - 从未成功求解：拒绝，消息指明"先 run() 再验算"；
+   * - 求解过但结果已过期（`result()` 为 `undefined`，即 inputHash 不再匹配）：
+   *   拒绝，消息指明"请重新 run()"。
+   *
+   * 为什么不用旧结果凑合：判据是拿"某个模型"的位移/内力算出来的，
+   * 模型变了之后用旧结果算出的"通过"会与用户眼前的模型对不上——这正是
+   * ADR-0017 §一 禁止的"过期结果冒充有效"。也不返回空数组：空数组会被界面
+   * 显示成"没有需要验算的内容"，而真相是"还没算"。
+   *
+   * ## 指标只给已登记的
+   *
+   * 交给 spec 的 `ctx.metric(id)` 只在本 profile 已登记该指标时才返回结果，
+   * 否则返回空数组；**编排层不按 `requiresMetrics` 预先造 skipped**：
+   * 缺指标如何表述（提示装哪个特化插件、还是模型里没有楼层）属于条文实现的措辞，
+   * 核心替它短路会让 `skipReason` 失去可操作性。
+   *
+   * 返回的每条结果 `inputs` 里都会补上本次求解的 `inputHash`：
+   * 判据与"哪一次求解"绑定，模型一变即失效（ADR-0018 §六）。
+   *
+   * @throws 未打开文档、无成功结果、结果过期、`checkIds` 里有未登记的 id，
+   *         或某个 `CheckSpec` 违反契约（见 `runChecks` 的执行边界）。
+   */
+  runChecks(options?: RunChecksOptions): readonly CheckResult[]
 
   /**
    * 触发编辑的**唯一入口**：所有改动都从这里进 `StructModelStore` 的命令栈。

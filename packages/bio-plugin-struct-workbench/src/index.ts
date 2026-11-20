@@ -1,12 +1,15 @@
 import { Service } from '@zhuoju36/bio-sdk'
 import type { Context, Disposable } from '@zhuoju36/bio-sdk'
 import {
+  CheckRegistry,
   MetricRegistry,
   StructSolverRegistryImpl,
   StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  CheckResult,
+  CheckSpec,
   DocumentValidationReport,
   PickOptions,
   PickResult,
@@ -19,8 +22,10 @@ import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 import { STRUCT_EVENTS } from './services.ts'
 import type {
   AnalysisRun,
+  RunChecksOptions,
   RunOptions,
   StructAnalysisService,
+  StructChecksService,
   StructEvents,
   StructMetricsService,
   StructSolversService,
@@ -95,6 +100,17 @@ export function provideStructMetrics(ctx: Context): void {
   ctx.provide('structMetrics', new MetricRegistry())
 }
 
+/**
+ * 在 `ctx` 上 provide 一个验算规格注册表（理由同 {@link provideStructSpecializations}）。
+ *
+ * 规范插件（`bio-plugin-norm-*`）`inject: ['structChecks']` 之后往里 `register()`；
+ * 同样**只**需要这个槽位——指标是运行时按 id 取的，规范插件不必注入指标注册表，
+ * 也就不可能反向依赖某个特化插件（ADR-0018 §四）。
+ */
+export function provideStructChecks(ctx: Context): void {
+  ctx.provide('structChecks', new CheckRegistry())
+}
+
 /* ─────────────────────────── 槽位形状守卫 ─────────────────────────── */
 
 /**
@@ -137,6 +153,7 @@ const SPECIALIZATION_REGISTRY_METHODS = [
   'groupKinds',
 ] as const
 const METRIC_REGISTRY_METHODS = ['register', 'get', 'has', 'list'] as const
+const CHECK_REGISTRY_METHODS = ['register', 'get', 'has', 'list'] as const
 
 function isSolverRegistry(value: unknown): value is StructSolverRegistry {
   return missingMethods(value, SOLVER_REGISTRY_METHODS).length === 0
@@ -183,6 +200,22 @@ function requireMetricRegistry(candidate: unknown): MetricRegistry {
   )
 }
 
+function isCheckRegistry(value: unknown): value is CheckRegistry {
+  return missingMethods(value, CHECK_REGISTRY_METHODS).length === 0
+}
+
+function requireCheckRegistry(candidate: unknown): CheckRegistry {
+  if (isCheckRegistry(candidate)) return candidate
+  throw slotShapeError(
+    'ctx.structChecks',
+    'CheckRegistry',
+    CHECK_REGISTRY_METHODS,
+    candidate,
+    '它承载规范条文，形状不对会在验算时表现为"一条判据都没有"（静默通过），' +
+      '而不是报"装配错了"；',
+  )
+}
+
 /**
  * `ctx.structAnalysis`——编排服务（检查 → 派生 → 校验 IR → 选求解器 →
  * 求解 → 缓存 → 通知）。
@@ -194,7 +227,7 @@ function requireMetricRegistry(candidate: unknown): MetricRegistry {
  * 同样用 `private impl` 而不是 `#impl`，理由见 `StructSolversPlugin`。
  */
 export class StructAnalysisPlugin extends Service implements StructAnalysisService {
-  static inject = ['structSolvers', 'structSpecializations']
+  static inject = ['structSolvers', 'structSpecializations', 'structMetrics', 'structChecks']
 
   private readonly impl: StructWorkbench
 
@@ -202,9 +235,13 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     super(ctx, 'structAnalysis')
 
     // 本类也被单独导出了：直接 ctx.plugin(StructAnalysisPlugin) 时也要在装配期挡住坏槽位。
+    // 指标与验算两个注册表在验算时都要用（按 id 取指标、按注册顺序跑条文），
+    // 所以这里一并注入并校验形状。
     this.impl = new StructWorkbench({
       solvers: requireSolverRegistry(ctx.structSolvers),
       specializations: requireSpecializationRegistry(ctx.structSpecializations),
+      metrics: requireMetricRegistry(ctx.structMetrics),
+      checks: requireCheckRegistry(ctx.structChecks),
       emitDocumentChanged: (invalidated) => {
         ctx.emit(STRUCT_EVENTS.documentChanged, { invalidated })
       },
@@ -238,6 +275,14 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.stale
   }
 
+  checkSpecs(): readonly CheckSpec[] {
+    return this.impl.checkSpecs()
+  }
+
+  runChecks(options?: RunChecksOptions): readonly CheckResult[] {
+    return this.impl.runChecks(options)
+  }
+
   edit(mutate: (store: StructModelStore) => void): void {
     this.impl.edit(mutate)
   }
@@ -246,20 +291,21 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
 /**
  * workbench 插件本体：**装配根**。
  *
- * 一次加载提供四个槽位：
+ * 一次加载提供五个槽位：
  *
  *  - `ctx.structSolvers`：求解器注册表；
  *  - `ctx.structSpecializations`：特化注册表（T7 起往这里登记）；
  *  - `ctx.structMetrics`：体系指标注册表（T7/T9 起往这里登记）；
+ *  - `ctx.structChecks`：验算规格注册表（规范插件往这里登记，ADR-0018）；
  *  - `ctx.structAnalysis`：编排。
  *
- * **三个注册表都由装配根创建**，能力插件只 `inject` + `register`。
+ * **四个注册表都由装配根创建**，能力插件只 `inject` + `register`。
  * 这是刻意的：若让特化插件自己创建、workbench 去"消费一个可选槽位"，
  * 装载顺序就会变成隐式契约——特化晚装时 workbench 拿不到它，
  * 表现为"明明装了却报 specialization-missing"这种 quietly 说错话的状态。
  * 注册表归装配根之后，后登记的条目对已经持表的编排层**立即可见**。
  *
- * cordis 一个 `Service` 只占一个槽位，所以默认导出用**函数组件**把四个
+ * cordis 一个 `Service` 只占一个槽位，所以默认导出用**函数组件**把五个
  * `Service` 组合起来：装一个包就得到完整的装配根。
  * 若部署方已经单独装过某个注册表插件（例如测试里只想要一张表），
  * 这里**不重复装载**（重复提供同一服务在 cordis 里是硬错误）。
@@ -286,13 +332,17 @@ export default async function structWorkbenchPlugin(ctx: Context): Promise<void>
   if (ctx.get('structMetrics') === undefined) {
     await ctx.plugin(provideStructMetrics)
   }
+  if (ctx.get('structChecks') === undefined) {
+    await ctx.plugin(provideStructChecks)
+  }
 
-  // 外部预先 provide 的槽位也要在**装配期**校验形状：三个都查，不留不对称的洞。
+  // 外部预先 provide 的槽位也要在**装配期**校验形状：四个都查，不留不对称的洞。
   // 这里用 `ctx.get` 而不是 `ctx.structXxx`：组件自己没有 inject 这些服务，
   // 直接取属性会被 cordis 以 "cannot get property ... without inject" 拒绝。
   requireSolverRegistry(ctx.get('structSolvers'))
   requireSpecializationRegistry(ctx.get('structSpecializations'))
   requireMetricRegistry(ctx.get('structMetrics'))
+  requireCheckRegistry(ctx.get('structChecks'))
 
   await ctx.plugin(StructAnalysisPlugin)
 }
@@ -305,6 +355,8 @@ declare module 'cordis' {
     structSpecializations: StructSpecializationsService
     /** 体系指标注册表（由 workbench 装配根提供）。 */
     structMetrics: StructMetricsService
+    /** 验算规格注册表（由 workbench 装配根提供）。 */
+    structChecks: StructChecksService
     /** 结构编排（由 workbench 装配根提供）。 */
     structAnalysis: StructAnalysisService
   }

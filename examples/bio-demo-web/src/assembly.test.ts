@@ -5,7 +5,9 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
+  CheckRegistry,
   FORMAT_VERSION,
+  MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
 } from '@zhuoju36/bio-struct-analysis'
@@ -65,6 +67,10 @@ function createWorkbench(modulePath: string): StructWorkbench {
   return new StructWorkbench({
     solvers,
     specializations: new StructSpecializationRegistry(),
+    // 编排的验算入口（checkSpecs / runChecks）要按 id 取指标、按注册顺序跑条文；
+    // 本测试不跑验算，但装配根的两个注册表仍是必需依赖（缺件应在装配期就报）。
+    metrics: new MetricRegistry(),
+    checks: new CheckRegistry(),
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
