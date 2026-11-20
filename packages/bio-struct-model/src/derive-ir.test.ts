@@ -49,6 +49,9 @@ const BEAM_SECTION: SectionDef = {
 
 const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
+/** 带质量密度的同一材料：自重要求 density（kg/m³）。 */
+const C30_DENSE: MaterialDef = { ...C30, density: 2500 }
+
 /**
  * 门式刚架：两根柱（id 1/2）+ 一根梁（id 3）。
  *
@@ -186,6 +189,23 @@ test('支座：spring 预设缺少 springs 时显式失败', () => {
   assert.throws(
     () => deriveAnalysisModel(frame({ supports: [support(8, 1, 'i', 'spring')] })),
     /没有给出 springs/,
+  )
+})
+
+test('支座：fixed=0 且没有 springs 的空支座显式失败', () => {
+  assert.throws(
+    () => deriveAnalysisModel(frame({ supports: [support(8, 1, 'i', 'fixed', { fixed: 0 })] })),
+    /support-empty[\s\S]*fixed=0[\s\S]*不约束任何自由度/,
+  )
+})
+
+test('支座：spring 预设但 springs 全为 0 也是空支座，显式失败', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame({ supports: [support(8, 1, 'i', 'spring', { springs: [0, 0, 0, 0, 0, 0] })] }),
+      ),
+    /support-empty[\s\S]*没有有效的 springs/,
   )
 })
 
@@ -373,7 +393,7 @@ test('线荷载：全局方向显式失败（派生层拿不到单元局部轴�
           ],
         }),
       ),
-    /line-load-direction-unsupported[\s\S]*全局方向[\s\S]*local-x \/ local-y \/ local-z/,
+    /line-load-direction-unsupported[\s\S]*全局方向[\s\S]*local-y \/ local-z/,
   )
 })
 
@@ -388,6 +408,20 @@ test('线荷载：作用在不存在的构件上时显式失败', () => {
         }),
       ),
     /未派生的构件 999/,
+  )
+})
+
+test('线荷载：q=0 显式失败，不产出全零 ElementLoad', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame({
+          loadCases: [
+            loadCase(10, '恒载', [{ kind: 'line', member: 3, direction: 'local-z', q: 0 }]),
+          ],
+        }),
+      ),
+    /line-load-empty[\s\S]*q=0/,
   )
 })
 
@@ -408,6 +442,8 @@ test('面荷载：显式失败并说明需要壳单元', () => {
 test('荷载工况：gravity 原样带过，缺省时不写这个键', () => {
   const result = deriveAnalysisModel(
     frame({
+      // 有 gravity ≠ 0 就必须有 density（R1）；这里用带密度的材料。
+      materials: [C30_DENSE],
       loadCases: [
         { id: 10, name: '恒载', kind: 'dead', gravity: 1.2, loads: [] },
         loadCase(11, '风载', []),
@@ -479,6 +515,53 @@ test('组合：同一工况重复给系数时显式失败（IR 的记录无法�
       ),
     /combination-factor-duplicate/,
   )
+})
+
+test('组合：factors 为空时显式失败（空组合会从结果里静默消失）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame({
+          loadCases: [loadCase(10, '恒载', [])],
+          loadCombinations: [
+            { id: 12, name: '基本组合', kind: 'fundamental', factors: [] },
+          ],
+        }),
+      ),
+    /combination-factors-empty/,
+  )
+})
+
+/* ─────────────────────────── 自重与密度（R1） ─────────────────────────── */
+
+test('材料：density 进入单元 props（自重的前提）', () => {
+  const result = deriveAnalysisModel(frame({ materials: [C30_DENSE] }))
+  assert.equal(result.model.elements[0]?.props?.['density'], 2500)
+})
+
+test('自重：gravity ≠ 0 但材料没有 density 时显式失败', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame({
+          supports: [support(8, 1, 'i', 'fixed'), support(9, 2, 'i', 'fixed')],
+          loadCases: [{ id: 10, name: '恒载', kind: 'dead', gravity: 1, loads: [] }],
+        }),
+      ),
+    /工况 恒载 要算自重[\s\S]*材料 C30[\s\S]*没有 density/,
+  )
+})
+
+test('派生：构件 id 重复时显式失败（锚点不会静默指向后一个构件）', () => {
+  const base = frame()
+  const duplicate: StructModel = {
+    ...base,
+    members: [
+      ...base.members,
+      { id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(duplicate), /member-duplicate[\s\S]*构件 id 1 重复/)
 })
 
 /* ─────────────────────────── 自检与端到端 ─────────────────────────── */
@@ -569,6 +652,7 @@ interface FemrsSolverModule {
           {
             readonly displacements?: Float64Array
             readonly reactions?: Float64Array
+            readonly mass?: Float64Array
           }
         >
       >
@@ -600,6 +684,16 @@ function displacementsOf(
   return displacements
 }
 
+/** 某工况的（集中）质量数组。 */
+function massOf(
+  cases: Readonly<Record<string, { readonly mass?: Float64Array }>>,
+  name: string,
+): Float64Array {
+  const mass = cases[name]?.mass
+  if (mass === undefined) throw new Error(`工况 ${name} 没有质量结果`)
+  return mass
+}
+
 /** 按自由度累加反力（`dof` = 0/1/2/3/4/5）。 */
 function sumReactions(reactions: Float64Array, dofs: number, dof: number): number {
   let total = 0
@@ -609,7 +703,7 @@ function sumReactions(reactions: Float64Array, dofs: number, dof: number): numbe
   return total
 }
 
-test('端到端：门式刚架走 from(doc) → derive → validate → femrs，支座反力与外荷载平衡', { skip: SKIP_E2E }, async (t) => {
+test('端到端：门式刚架走 from(doc) → derive → validate → femrs，反力平衡 + 自重进内核', { skip: SKIP_E2E }, async (t) => {
   const femrsPath = FEMRS_PATH
   if (femrsPath === undefined) {
     t.skip('未找到 femrs 产物')
@@ -621,7 +715,8 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   const document: StructModel = {
     name: '门式刚架（端到端）',
     sections: [COLUMN_SECTION, BEAM_SECTION],
-    materials: [C30],
+    // 自重工况要求材料有质量密度；C30_DENSE = 2500 kg/m³。
+    materials: [C30_DENSE],
     members: [
       {
         id: 1,
@@ -668,6 +763,15 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
         kind: 'wind',
         loads: [nodal(1, 'j', { fx: 20_000 })],
       },
+      // 自重工况：gravity 是**系数**（1.0 = 按材料容重施加），没有显式荷载。
+      // 它刻意**不**进基本组合，用来单独验证"自重真的进内核"。
+      {
+        id: 13,
+        name: '自重',
+        kind: 'dead',
+        gravity: 1,
+        loads: [],
+      },
     ],
     loadCombinations: [
       {
@@ -691,8 +795,9 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   const report = validateAnalysisModel(model, femrsRegistry())
   assert.deepEqual(report.issues, [])
   assert.equal(model.restraints?.length, 2)
-  assert.equal(model.loadCases?.length, 2)
+  assert.equal(model.loadCases?.length, 3)
   assert.equal(model.combinations?.length, 1)
+  assert.equal(model.elements[0]?.props?.['density'], 2500, 'density 必须进入单元 props')
 
   // 4. 真内核求解。动态 import 的是构建产物，见 SOLVER_DIST 的说明。
   const solverModule: FemrsSolverModule = await import(pathToFileURL(SOLVER_PATH).href)
@@ -732,6 +837,34 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   assert.ok(close(windZ, 0), `风载不应产生竖向反力，实际 ${windZ}`)
   assert.ok(close(comboZ, 216_000), `基本组合竖向反力应为 1.2×180000 = 216000 N，实际 ${comboZ}`)
   assert.ok(close(comboX, -28_000), `基本组合水平反力应为 1.4×(-20000) = -28000 N，实际 ${comboX}`)
+
+  // 5b. 自重（R1 的核心验收）：重力沿全局 −Z，外荷载 ΣFz = −W，
+  //     按 femrs 的"反力 = 支座对结构的作用力"约定，ΣRz = +W。
+  //     W = Σ(截面面积 × 长度) × density × g，由测试独立算一遍。
+  const columnVolume = 0.4 * 0.4 * 4 // 两根柱各 0.64 m³
+  const beamVolume = 0.3 * 0.6 * 6 // 梁 1.08 m³
+  const totalVolume = 2 * columnVolume + beamVolume // 2.36 m³
+  const totalSelfWeight = totalVolume * 2500 * 9.80665 // 57859.235 N
+  const gravityReactions = reactionsOf(solved.cases, '自重')
+  const gravityZ = sumReactions(gravityReactions, dofs, 2)
+  const gravityX = sumReactions(gravityReactions, dofs, 0)
+  const gravityMass = massOf(solved.cases, '自重')
+  const totalMass = [...gravityMass].reduce((sum, value) => sum + value, 0)
+
+  t.diagnostic(
+    `自重：ΣRz=${gravityZ.toFixed(3)} N（期望 +${totalSelfWeight.toFixed(3)}，` +
+      `即 −ΣFz）、ΣRx=${gravityX.toExponential(3)} N、Σmass=${totalMass.toFixed(3)} kg`,
+  )
+  assert.ok(
+    close(gravityZ, totalSelfWeight),
+    `自重竖向反力应等于总自重 ${totalSelfWeight} N（外荷载 −W，故 ΣRz=+W），实际 ${gravityZ}`,
+  )
+  assert.ok(close(gravityX, 0), `自重不应产生水平反力，实际 ${gravityX}`)
+  assert.ok(totalMass > 0, 'Σmass 应 > 0：质量未进内核就说明 density 没接通')
+  assert.ok(
+    [...gravityMass].every((value) => Number.isFinite(value)),
+    '质量数组不得出现 NaN / Infinity',
+  )
 
   // 6. 位移量级：柱顶在 20 kN 风载下应产生毫米级侧移。
   //    组合侧移按线性叠加校验（恒载虽竖向对称，但梁端弯矩会让柱顶产生极小的

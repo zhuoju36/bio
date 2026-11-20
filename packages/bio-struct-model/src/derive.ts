@@ -361,6 +361,46 @@ function resolveMaterial(
   return { material, E: material.E }
 }
 
+/** 派生过程中某个材料被哪些构件引用（自重缺密度检查用）。 */
+interface MaterialUsage {
+  readonly material: MaterialDef
+  readonly members: number[]
+}
+
+/**
+ * 自重工况要求所有被构件引用的材料都有 `density`。
+ *
+ * 为什么在派生层检查、而不是只靠文档校验器：`deriveAnalysisModel` 是公开入口，
+ * 文档校验器并不一定在每个调用路径上跑（演示就是直接 `new StructModelStore`）。
+ * 而 "gravity ≠ 0 但 density 缺失" 在 femrs 内核里会静默按 0 算自重——
+ * 结果看起来正常却整体偏小，是典型的静默错误。这里必须在派生阶段拦下。
+ *
+ * 只检查**被派生构件引用的材料**：未被引用的材料定义不参与自重，缺密度不影响结果。
+ */
+function assertSelfWeightMaterials(
+  usage: ReadonlyMap<number, MaterialUsage>,
+  loadCases: readonly LoadCase[],
+): void {
+  const gravityCases = loadCases.filter((loadCase) => (loadCase.gravity ?? 0) !== 0)
+  if (gravityCases.length === 0) return
+
+  const missing = [...usage.values()].filter((entry) => entry.material.density === undefined)
+  if (missing.length === 0) return
+
+  const caseNames = gravityCases.map((loadCase) => loadCase.name).join('、')
+  const detail = missing
+    .map(
+      (entry) =>
+        `材料 ${entry.material.name}（id ${entry.material.id}，用于构件 ${entry.members.join('、')}）`,
+    )
+    .join('；')
+  throw new Error(
+    `工况 ${caseNames} 要算自重（gravity ≠ 0），但 ${detail} 没有 density（kg/m³）。` +
+      'femrs 内核在 density 缺失时把自重当 0，结果会看起来正常却整体偏小。' +
+      '请在材料定义里补上质量密度，或把不施加自重的工况 gravity 置 0。',
+  )
+}
+
 /* ───────────────────────── 文档层锚点 → IR 结点 ───────────────────────── */
 
 /**
@@ -507,6 +547,8 @@ function isSupportPreset(value: unknown): value is SupportPreset {
  *    **两者不一致时校验器会报 `support-mask-preset-mismatch`**，派生不重新裁决，
  *    否则"读到哪一边"会决定结果。
  *  - `springs` 原样转进 `Restraint.springs`（长度必须等于模型自由度）。
+ *    派生是求解器无关的：femrs 适配层当前对非零弹簧**显式拒绝**（内核没有弹簧单元），
+ *    但 IR/派生仍保留 spring 语义，换支持弹簧的求解器即可用。
  *  - `settlement` **没有对应 IR 字段，显式拒绝**：IR 的 `Restraint` 只有 `fixed`
  *    与 `springs`，把沉降静默丢掉会让模型算出"没有沉降"的结果。
  *
@@ -606,6 +648,18 @@ function deriveRestraints(
       )
     }
 
+    // 空支座不会约束任何自由度：它在派生结果里"看起来有个支座"，求解时却等于没有，
+    // 模型可能直接奇异。`springs` 缺省、或全为 0，都不构成约束——同样必须失败。
+    const noEffectiveSpring =
+      springs === undefined || springs.every((value) => value === 0)
+    if (fixed === 0 && noEffectiveSpring) {
+      throw new Error(
+        `support-empty: ${label} 的固定掩码 fixed=0 且没有有效的 springs（缺省或全为 0），` +
+          '不约束任何自由度；派生后它是一个"空支座"，求解时会被当成没有约束（模型可能奇异）。' +
+          '请给出 fixed > 0 的预设（fixed/pinned/roller），或补上非零弹簧刚度。',
+      )
+    }
+
     const previous = byNode.get(anchor.node)
     if (previous !== undefined) {
       throw new Error(
@@ -637,7 +691,9 @@ const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
  * 线荷载的**局部**方向 → `ElementLoad.components` 下标。
  *
  * `frame3d` 的前三个分量是 `qx/qy/qz`（局部 x/y/z 向分布力），所以
- * `local-x/y/z` 直接落到 `0/1/2`。**全局方向不在这里**：把全局向量折算成局部分量
+ * `local-x/y/z` 直接落到 `0/1/2`。注意：**当前 femrs 内核只声明支持 qy/qz**
+ * （`frame3d` 的 `supportedLoadComponents = [1, 2]`），因此 `local-x` 派生出
+ * 合法 IR 后会被模型校验/适配层显式拒绝——不是这里静默丢掉。**全局方向不在这里**：把全局向量折算成局部分量
  * 需要知道单元类型的局部轴，而局部轴由单元类型/求解器适配层定义（IR 不提供），
  * 派生层不能复制一份适配层的轴约定（迟早会与它漂移）。全局方向显式拒绝。
  */
@@ -780,6 +836,13 @@ function appendLineLoad(
         '请给出 N/m 下的有限值。',
     )
   }
+  if (q === 0) {
+    throw new Error(
+      `line-load-empty: 荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载 q=0；` +
+        '它不会产生任何作用，却会以一条全零 ElementLoad 进入模型。' +
+        '请给出非零集度，或删除该条荷载（与 nodal-load-empty 同一规则）。',
+    )
+  }
 
   const direction: unknown = line.direction
   if (typeof direction === 'string' && Object.hasOwn(LOCAL_LOAD_COMPONENT, direction)) {
@@ -795,14 +858,14 @@ function appendLineLoad(
       `line-load-direction-unsupported: 荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载方向 ` +
         `${direction} 是全局方向；派生层拿不到单元类型的局部轴（局部轴由单元类型/适配层定义），` +
         '无法折算成 ElementLoad 的局部分量 [qx,qy,qz,mx,my,mz]。' +
-        '请改用 local-x / local-y / local-z（局部方向），或把它换算成结点集中力（NodalLoad）。',
+        '请改用 local-y / local-z（局部横向方向），或把它换算成结点集中力（NodalLoad）。',
     )
   }
 
   throw new Error(
     `line-load-direction-unknown: 荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载方向 ` +
       `${describeValue(direction)} 不被识别；可用值：${LOAD_DIRECTIONS.join(' / ')}` +
-      '（当前只接通 local-x / local-y / local-z）。',
+      '（当前只接通 local-y / local-z；local-x 是轴向均布荷载，femrs 的 frame3d 只声明了 qy/qz）。',
   )
 }
 
@@ -976,6 +1039,13 @@ function deriveCombinations(
       combination.factors,
       `loadCombinations[${index}].factors`,
     )
+    if (factors.length === 0) {
+      throw new Error(
+        `combination-factors-empty: 荷载组合 ${name} 没有任何分项（factors 为空）；` +
+          'IR 的组合至少要有一个工况系数，空组合在求解时不会产出结果、从结果里静默消失。' +
+          '请补上参与组合的工况与系数，或删除该组合。',
+      )
+    }
     const seenCaseIds = new Set<number>()
     const pairs: [string, number][] = []
 
@@ -1077,6 +1147,7 @@ export function deriveAnalysisModel(
   const memberToElement = new Map<number, number>()
   const memberToNodes = new Map<number, readonly number[]>()
   const memberById = new Map<number, StructMember>()
+  const materialUse = new Map<number, MaterialUsage>()
 
   const nodeIndex = new Map<string, number>()
   const nodeOf = (point: readonly [number, number, number]): number => {
@@ -1091,17 +1162,44 @@ export function deriveAnalysisModel(
 
   let elementId = 0
   for (const member of members) {
+    if (memberById.has(member.id)) {
+      throw new Error(
+        `member-duplicate: 构件 id ${member.id} 重复；支座与荷载都按构件 id 锚定，` +
+          '重复编号会让锚点/线荷载静默指向其中一个构件，而不是报错。' +
+          '请把构件改成文档内唯一编号（删除不回收编号，`nextId` 只增不减）。',
+      )
+    }
     const type = rules.elementTypeFor(member)
     assertPoints(member, type)
     const section = resolveSection(member, sections)
     const { material, E } = resolveMaterial(member, materials)
+
+    // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
+    const density = material.density
+    if (density !== undefined && !isPositive(density)) {
+      throw new Error(
+        `材料 ${material.name}（id ${material.id}）的密度 density=${String(density)} 不是正数（kg/m³）；` +
+          '非正值会让自重变成 0 或反向，必须修正该材料定义。',
+      )
+    }
+
     const nodeIds = member.points.map(nodeOf)
     const props: Record<string, unknown> = {
       ...rules.propsFor(member, { section, material }),
       E,
+      // 质量密度进 props：自重由求解器按 density × A × L × g 施加，
+      // 只写 gravity 系数而没有 density 会让内核把自重当 0（静默偏小）。
+      ...(density === undefined ? {} : { density }),
       // 保留材料名：IR 的 `element.material` 已是材料标识，但界面与计算书
       // 直接读 props 时也需要人读的名字（求解器不解释这个键）。
       material: material.name,
+    }
+
+    const usage = materialUse.get(material.id)
+    if (usage === undefined) {
+      materialUse.set(material.id, { material, members: [member.id] })
+    } else {
+      usage.members.push(member.id)
     }
 
     elementId += 1
@@ -1131,6 +1229,7 @@ export function deriveAnalysisModel(
     anchorContext,
     dofs,
   )
+  assertSelfWeightMaterials(materialUse, cases)
   const combinations = deriveCombinations(combinationsInput, nameById)
 
   const analysis: AnalysisModel = {

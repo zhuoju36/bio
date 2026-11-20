@@ -56,7 +56,7 @@
 | 材料来源 | `origin: { kind:'manual', note? } \| { kind:'library', libraryId, libraryVersion, entryId }` | 导入即快照，库升级不影响已有项目（[ADR-0019](adr/0019-material-and-section-libraries.md)） | ❌ |
 | 强度 | `fck, fcd, ftk, ftd, fy, fyd` | 验算必需 | ❌ |
 | 弹性 | `E, ν` | `E` 现由构件 `props.E` 或材料表给 | 🔶 |
-| 物理 | `density, alphaT`（线膨胀系数） | 自重、温度作用 | 🔶 密度未落字段 |
+| 物理 | `density, alphaT`（线膨胀系数） | 自重、温度作用 | ✅ `density` 由派生写进单元 props，适配层传给内核 |
 | 截面身份 | `id, name, shape, params` | `shape: rect/circle/H/box/T/composite` | 🔶 只有 `b, h` |
 | 截面特性 | `A, Iu, Iv, J` | 刚度矩阵用 | ✅ `rectanglePrincipalMoments` |
 | 截面模量 | `Wu, Wv` | 抗弯验算用 | ❌ |
@@ -69,7 +69,7 @@
 |---|---|---|---|
 | 支座 | `target(构件端点), preset(fixed/pinned/roller/spring/one-way)` | 见 ADR-0017 §七 | 🔶 IR 有 `Restraint`，工程层无实体 |
 | 固定自由度掩码 | `fixed: number` | 6 位（`0b111111` = 固接） | ✅ |
-| 弹簧刚度 | `springs: number[6]` | 弹性支座 | 🔶 IR 有字段，适配层未用 |
+| 弹簧刚度 | `springs: number[6]` | 弹性支座 | ❌ IR 有字段，但 femrs 适配层显式拒绝（内核无弹簧单元） |
 | 沉降 | `settlement: number[6]` | 支座沉降工况 | ❌ |
 | 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | ❌ |
 | 基础 | `type, size, depth, bearingCapacity, pileType` | 地基基础（后续插件） | ➖ |
@@ -80,9 +80,9 @@
 |---|---|---|---|
 | 工况 | `id, name, kind, gravity?, loads[]` | `kind`：恒/活/风/雪/地震/温度/预应力/移动 | 🔶 IR 有 `name/gravity/forces/elementLoads` |
 | 点荷载 | `node, dof, value` | 结点集中力/力矩 | ✅ |
-| 线荷载 | `member, direction('local-y'/'local-z'/'global-Z'), q` | 梁上均布 | ❌ **显式拒绝**（`#applyLoads` 抛出） |
+| 线荷载 | `member, direction('local-y'/'local-z'/'global-Z'), q` | 梁上均布 | 🔶 `local-y`/`local-z` 已接通；`global-*` 与 `local-x` 显式拒绝（femrs 只声明 qy/qz） |
 | 面荷载 | `face, direction, q` | 楼面/墙面 | ❌ |
-| 自重 | `gravity` 系数 | 按容重自动施加 | ✅ |
+| 自重 | `gravity` 系数 | 按容重自动施加 | ✅ 派生写入 `density`，适配层按 `gravity × g` 传给内核 |
 | 取值依据 | 风：`w0, roughness, muS`；地震：`intensity, siteCategory, group, damping, periodReduction` | **不是荷载条目**，是生成荷载的输入 | ❌（应归特化/规范插件） |
 | 组合 | `id, name, type(基本/标准/准永久/偶然), factors(caseId→系数)` | 见 §4.2 | 🔶 IR 有，按 name 索引 |
 | 包络 | `type: 'envelope'` | 结果后处理 | ❌ |

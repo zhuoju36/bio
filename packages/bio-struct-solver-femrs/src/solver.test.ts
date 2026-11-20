@@ -28,6 +28,7 @@ interface RecordedFrame {
   hinge2: boolean | undefined
   udlY: number | undefined
   udlZ: number | undefined
+  density: number | undefined
 }
 
 interface RecordedModel {
@@ -74,8 +75,9 @@ function makeFakeModule(): {
       hinge2?: boolean,
       udlY?: number,
       udlZ?: number,
+      density?: number,
     ): void {
-      this.frames.push({ id, n1, n2, e, a, iy, iz, j, hinge1, hinge2, udlY, udlZ })
+      this.frames.push({ id, n1, n2, e, a, iy, iz, j, hinge1, hinge2, udlY, udlZ, density })
     }
     fixNode(node: number, comps: number[]): void {
       this.fixed.set(node, comps)
@@ -263,13 +265,60 @@ test('求解：约束掩码正确展开为自由度列表', async () => {
   assert.deepEqual(models[0]!.fixed.get(1), [0, 1, 2])
 })
 
-test('求解：自重系数传给内核', async () => {
+test('求解：自重系数乘默认 g 后传给内核（内核要加速度，不是系数）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   const model = beamAlongX()
   model.loadCases = [{ name: '恒载', gravity: 1 }]
   await solver.solve(model)
-  assert.equal(models[0]!.gravity, 1)
+  // IR 的 gravity 是系数；内核 solveStaticWithGravity 要的是 m/s²。
+  // 直接传系数会让 gravity: 1 的自重偏小约 9.8 倍，而且不会报错。
+  assert.equal(models[0]!.gravity, 9.80665)
+})
+
+test('求解：自重加速度可由选项覆盖（系数 × 自定义 g）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never, gravity: 10 })
+  const model = beamAlongX()
+  model.loadCases = [{ name: '恒载', gravity: 1.2 }]
+  await solver.solve(model)
+  assert.equal(models[0]!.gravity, 12)
+})
+
+test('求解：单元 density 作为 addFrame3D 第 13 参传给内核', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = beamAlongX()
+  const model: AnalysisModel = {
+    ...base,
+    elements: [
+      { ...base.elements[0]!, props: { ...base.elements[0]!.props, density: 2500 } },
+    ],
+  }
+  await solver.solve(model)
+  assert.equal(models[0]!.frames[0]!.density, 2500, '缺这一参时内核把自重当 0')
+})
+
+test('求解：非零弹簧支座显式失败，不静默忽略', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = beamAlongX()
+  model.restraints = [{ node: 1, fixed: 0, springs: [1e6, 0, 0, 0, 0, 0] }]
+  await assert.rejects(() => solver.solve(model), /弹簧支座尚未支持|尚未支持弹簧支座/)
+})
+
+test('求解：工况名 __proto__ 不会污染结果对象', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = beamAlongX()
+  model.loadCases = [{ name: '__proto__', forces: [{ node: 2, dof: 2, value: -1 }] }]
+  model.combinations = [{ name: '含 __proto__ 的组合', factors: { ['__proto__']: 1.5 } }]
+
+  const result = await solver.solve(model)
+
+  assert.ok(Object.hasOwn(result.cases, '__proto__'), '工况名必须作为自有键存在')
+  assert.ok(Object.hasOwn(result.cases, '含 __proto__ 的组合'), '组合结果也必须存在')
+  assert.deepEqual(Object.keys(result.cases).sort(), ['__proto__', '含 __proto__ 的组合'].sort())
 })
 
 test('求解：荷载组合按线性叠加', async () => {

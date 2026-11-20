@@ -27,7 +27,13 @@ export interface FemrsSolverOptions {
   readonly derivationFingerprint?: string
   /** 引用的规范版本。 */
   readonly standards?: readonly string[]
-  /** 自重加速度（m/s²），默认 9.80665。 */
+  /**
+   * 重力加速度（m/s²），默认 9.80665。
+   *
+   * IR 的 `LoadCase.gravity` 是**自重系数**（1.0 = 按材料容重施加），
+   * 适配层把它乘以本值再传给内核的 `solveStaticWithGravity`（内核要的是加速度，
+   * 不是系数）。材料缺 `density` 时内核仍按 0 算——那条由派生层显式拒绝。
+   */
   readonly gravity?: number
   /** 求解器代码哈希（随版本变化）。 */
   readonly codeHash?: string
@@ -35,6 +41,9 @@ export interface FemrsSolverOptions {
 
 /** femrs 支持的单元类型。 */
 export const FEMRS_SUPPORTED_TYPES = ['frame3d'] as const
+
+/** 默认重力加速度（m/s²）；`LoadCase.gravity` 是系数，必须乘上它才是内核要的量。 */
+const DEFAULT_GRAVITY_ACCELERATION = 9.80665
 
 /**
  * femrs 求解器适配。
@@ -99,8 +108,15 @@ export class FemrsSolver implements StructSolverService {
       throw new Error(`分析模型不自洽，拒绝求解：${detail}`)
     }
 
+    // ── 2b. 求解器能力：弹簧支座 ─────────────────────────────
+    // femrs 只有 `fixNode`（把自由度固定住），没有弹簧单元/刚度入口。
+    // 非零 springs 会被静默忽略，结果与"没有弹簧"完全一样——必须显式失败。
+    this.#assertNoSpringRestraints(model)
+
     const caseNames = this.#caseNames(model, options)
-    const cases: Record<string, CaseResult> = {}
+    // null 原型：工况名来自文档字符串，`__proto__` 这类键用普通对象赋值会改原型，
+    // 让工况从 `Object.keys` / 组合查找里静默消失。结果对象只当字典用，不需要原型。
+    const cases: Record<string, CaseResult> = Object.create(null) as Record<string, CaseResult>
 
     // ── 3. 逐工况求解 ────────────────────────────────────────
     for (const name of caseNames) {
@@ -157,10 +173,13 @@ export class FemrsSolver implements StructSolverService {
     this.#applyRestraints(femrsModel, model)
     this.#applyLoads(femrsModel, loadCase)
 
-    const gravity = loadCase.gravity ?? 0
+    const gravityFactor = loadCase.gravity ?? 0
+    // IR 的 gravity 是**系数**（1.0 = 按容重施加）；内核要的是重力加速度。
+    // 不乘 g 会让 gravity: 1.0 只施加 1 m/s² 的自重（偏小约 9.8 倍）且不报错。
+    const gravityAcceleration = gravityFactor * (this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION)
     const result =
-      gravity !== 0
-        ? femrsModel.solveStaticWithGravity(gravity)
+      gravityFactor !== 0
+        ? femrsModel.solveStaticWithGravity(gravityAcceleration)
         : femrsModel.solveStatic()
 
     return {
@@ -203,6 +222,7 @@ export class FemrsSolver implements StructSolverService {
         const properties = this.#sectionProperties(element, p1, p2)
         const { hinge1, hinge2 } = releaseFlags(element)
         const udl = udls.get(element.id)
+        const density = this.#density(element)
         femrsModel.addFrame3D(
           element.id,
           n1,
@@ -216,6 +236,7 @@ export class FemrsSolver implements StructSolverService {
           hinge2,
           udl?.udlY,
           udl?.udlZ,
+          density,
         )
         continue
       }
@@ -261,6 +282,53 @@ export class FemrsSolver implements StructSolverService {
       Iy: projectPrincipalMoments(moments, { u: bDir, v: hDir }, ey),
       Iz: projectPrincipalMoments(moments, { u: bDir, v: hDir }, ez),
       J: moments.J,
+    }
+  }
+
+  /**
+   * 单元的质量密度（kg/m³），用于自重。
+   *
+   * 缺省返回 `undefined`，让内核保持"密度 0 → 没有自重"；**不会**在这里猜一个
+   * 密度——缺密度 + gravity ≠ 0 的组合已由派生层显式拒绝。这里只校验给出值合法。
+   */
+  #density(element: AnalysisElement): number | undefined {
+    const density = element.props?.['density']
+    if (density === undefined) return undefined
+    if (typeof density !== 'number' || !Number.isFinite(density) || density <= 0) {
+      throw new Error(
+        `单元 ${element.id} 的 density=${String(density)} 非法：质量密度必须是正数（kg/m³）；` +
+          '非正/非有限值会让自重变成 0、反向或 NaN。',
+      )
+    }
+    return density
+  }
+
+  /**
+   * 弹簧支座的明确拒绝。
+   *
+   * femrs 没有弹簧单元，`#applyRestraints` 只能固定自由度；非零 `springs`
+   * 在这里被丢掉的话，"有弹簧 vs 无弹簧"会得到逐元素完全相同的结果——
+   * 静默错误里最危险的一类。全零 `springs` 不构成约束，按无弹簧处理。
+   */
+  #assertNoSpringRestraints(model: AnalysisModel): void {
+    for (const restraint of model.restraints ?? []) {
+      const springs = restraint.springs
+      if (springs === undefined) continue
+      if (!Array.isArray(springs)) {
+        throw new Error(
+          `结点 ${restraint.node} 的弹簧刚度不是数组（实际 ${String(springs)}）；` +
+            'IR 的 Restraint.springs 应是每个自由度一个刚度值。',
+        )
+      }
+      const active = springs
+        .map((value, dof) => (value === 0 ? undefined : `dof ${dof}=${value}`))
+        .filter((entry): entry is string => entry !== undefined)
+      if (active.length === 0) continue
+      throw new Error(
+        `结点 ${restraint.node} 的弹簧支座刚度非零（${active.join('、')}），` +
+          '但 femrs 适配层尚未支持弹簧支座（内核只有 fixNode，没有弹簧单元/刚度入口）。' +
+          '静默忽略会让结果与"没有弹簧"完全一样。请改用固定/铰接支座，或换支持弹簧的求解器。',
+      )
     }
   }
 
