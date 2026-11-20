@@ -6,6 +6,7 @@ import {
   CheckRegistry,
   CONVENTIONS,
   FORMAT_VERSION,
+  LibraryRegistryImpl,
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
@@ -217,6 +218,7 @@ function createHarness(
     specializations: options.specializations ?? new StructSpecializationRegistry(),
     metrics,
     checks,
+    libraries: new LibraryRegistryImpl(),
     emitDocumentChanged: (invalidated) => {
       documentChanged.push({ invalidated })
     },
