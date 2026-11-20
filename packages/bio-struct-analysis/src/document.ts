@@ -26,8 +26,13 @@ import type { Guid } from '@zhuoju36/bio-core'
  *
  * 版本号只增不减：读取到不支持的版本时显式拒绝，而不是按当前结构"猜着读"。
  * 猜错的代价是字段错位后仍然能算出数——这种错误没有任何地方会报警。
+ *
+ * `1 → 2`：荷载从「工况直接持有 `loads` / `kind` / `gravity`」改为
+ * 「荷载样式持有荷载与自重系数，工况只按系数引用样式」。这是**不兼容变更**：
+ * 旧文档不会被当作新结构解释，必须经 {@link migrateDocumentV1ToV2} 迁移。
+ * 迁移只做结构搬运、不猜数据——任何荷载都不会被静默丢掉。
  */
-export const FORMAT_VERSION = 1
+export const FORMAT_VERSION = 2
 
 /**
  * 当前符号约定版本（坐标系、局部轴、弯矩与荷载正负号）。
@@ -263,7 +268,7 @@ export interface MaterialDef {
   readonly E: number
   /** 泊松比；给出时应在 (0, 0.5)。 */
   readonly nu?: number
-  /** 质量密度（kg/m³）；有 gravity ≠ 0 的工况且被构件引用时必填。 */
+  /** 质量密度（kg/m³）；有 selfWeightMultiplier ≠ 0 的荷载样式且被构件引用时必填。 */
   readonly density?: number
   /** 线膨胀系数（1/K）；给出时应 > 0。 */
   readonly alphaT?: number
@@ -388,10 +393,11 @@ export type LoadDirection = (typeof LOAD_DIRECTIONS)[number]
  * 坐标是**值**，构件一编辑就悬空——那正是坐标锚定支座被否掉的失败模式。
  * 文档层的引用必须指向**有身份的实体**，所以荷载与支座都锚构件端点，理由相同。
  *
- * 同一工况内、合并容差（`NODE_SNAP_TOLERANCE`）内落在同一物理结点的多条声明，
+ * 同一样式内、合并容差（`NODE_SNAP_TOLERANCE`）内落在同一物理结点的多条声明，
  * 会被校验器报 `nodal-load-conflict`，message 给出合并后的合力与涉及的
  * `(member, end)`。**校验器负责在派生前列出冲突；派生遇到冲突必须显式失败**，
- * 不静默累加、也不静默取其一。跨工况重复（恒载一条、活载一条）是正常用法，不报错。
+ * 不静默累加、也不静默取其一。跨样式/跨工况重复（恒载一条、活载一条）是正常用法；
+ * 但同一工况展开后若两个样式撞在同一结点，派生同样会显式失败——那是真实的重复施荷。
  *
  * 结点上的唯一性靠**创建时规范化**：UI / 工具在结点施荷时应选 `member id`
  * 最小的那个端点。文档层允许写任意端点，由校验器兜底报冲突。
@@ -447,30 +453,95 @@ export interface SurfaceLoad {
  */
 export type Load = NodalLoad | LineLoad | SurfaceLoad
 
-/** 荷载工况种类。取数据清单 §2④ 的集合。 */
-export type LoadCaseKind =
-  | 'dead'
-  | 'live'
-  | 'wind'
-  | 'snow'
-  | 'seismic'
-  | 'temperature'
-  | 'prestress'
-  | 'moving'
+/**
+ * 荷载种类。取数据清单 §2④ 的集合。
+ *
+ * 种类属于**荷载样式**而不是工况：`dead` / `live` / `wind` 描述的是
+ * "这组荷载本身是什么"，同一组恒载样式可以在恒载工况、标准组合工况里
+ * 按不同系数复用（SAP2000/ETABS 的 `Load Pattern → Load Case → Combination`）。
+ */
+export const LOAD_CASE_KINDS = [
+  'dead',
+  'live',
+  'wind',
+  'snow',
+  'seismic',
+  'temperature',
+  'prestress',
+  'moving',
+] as const
 
-/** 荷载工况。 */
+export type LoadCaseKind = (typeof LOAD_CASE_KINDS)[number]
+
+/**
+ * 荷载样式：**一组可复用的荷载**。
+ *
+ * 样式是文档层的第三级：`样式 → 工况 → 组合`。
+ *  - 样式持有实际荷载（`loads`）与自重系数（`selfWeightMultiplier`）以及种类；
+ *  - 工况只表达"引用哪些样式、各乘多少系数"；
+ *  - 组合仍是"工况的线性加权"。
+ *
+ * 为什么必须拆出这一层：同一批风荷载要在「风载工况」「标准组合」「施工工况」
+ * 里以不同折减系数出现。把荷载写在工况里，就只能复制多份工况，
+ * 改一处漏一处；复制出来的几份迟早会漂移成不同的荷载。
+ *
+ * `loads` 与 v1 的 `DocumentLoadCase.loads` 完全同形、同语义；
+ * 派生时按工况的 {@link LoadPatternRef.factor} 缩放后展开到 IR。
+ */
+export interface LoadPattern {
+  /** 样式编号，同一类实体中唯一，删除不复用。 */
+  readonly id: number
+  readonly name: string
+  /** 这组荷载是恒载 / 活载 / 风载……（v1 里这个字段在工况上）。 */
+  readonly kind: LoadCaseKind
+  /**
+   * 自重系数（v1 里是工况的 `gravity`）。
+   *
+   * `1` = 按材料容重自动施加；`0` / 缺省 = 不施加。
+   * 派生到 IR 的 `LoadCase.gravity` 时按
+   * `Σ(selfWeightMultiplier × ref.factor)` 累加——同一个自重样式
+   * 在不同工况里可以取不同系数（例如恒载工况 1.0、施工工况 0.5）。
+   *
+   * **必须 ≥ 0 且有限**：负值会让自重反向，NaN 会产出一组无法解释的反力。
+   */
+  readonly selfWeightMultiplier?: number
+  readonly loads: readonly Load[]
+}
+
+/**
+ * 工况对样式的引用。
+ *
+ * 用数组而不是 `Record<number, number>`，理由与 {@link LoadFactor} 相同：
+ * JSON 对象键只能是字符串，数组还能让"同一工况重复引用同一样式"
+ * 被校验出来（重复会被静默相加）。
+ */
+export interface LoadPatternRef {
+  /** 引用的样式 id。 */
+  readonly patternId: number
+  /**
+   * 参与系数，缺省 `1`。
+   *
+   * 用于"同一批荷载在不同工况里取不同折减"。
+   * **必须有限且非零**：`0` 等于不引用，会在结果里静默消失；
+   * NaN / Infinity 会污染整条工况。
+   */
+  readonly factor?: number
+}
+
+/**
+ * 荷载工况：样式的**线性组合**。
+ *
+ * v1 的 `kind` / `gravity` / `loads` 已全部移到 {@link LoadPattern}：
+ * "这组荷载是风还是活载"本来就是样式的属性，工况只决定"哪些样式、各取多少系数"。
+ *
+ * `patterns` **不得为空**：没有荷载的工况算出来是零，却会在结果里占据一个
+ * "已求解"的位置——要么删掉该工况，要么补上参与的样式。
+ */
 export interface DocumentLoadCase {
   /** 工况编号，同一类实体中唯一，删除不复用。 */
   readonly id: number
   readonly name: string
-  readonly kind: LoadCaseKind
-  /**
-   * 自重系数。`1` = 按材料容重自动施加，`0` / 缺省 = 不施加。
-   *
-   * 与 IR 的 `LoadCase.gravity` 同语义（派生时原样带过去）。
-   */
-  readonly gravity?: number
-  readonly loads: readonly Load[]
+  readonly patterns: readonly LoadPatternRef[]
 }
 
 /** 组合种类：基本 / 标准 / 准永久 / 偶然。 */
@@ -703,6 +774,14 @@ export interface ProjectDocument {
   readonly materials: readonly MaterialDef[]
   readonly groups: readonly Group[]
   readonly supports: readonly Support[]
+  /**
+   * 荷载样式（可复用的荷载组）。
+   *
+   * 与 `loadCases` 是**两类**实体：样式存"施加什么"，工况存"用哪些样式、系数多少"。
+   * 同一批荷载可以被多个工况引用，改样式即改所有引用它的工况——
+   * 这正是把它从工况里拆出来的目的。
+   */
+  readonly patterns: readonly LoadPattern[]
   readonly loadCases: readonly DocumentLoadCase[]
   readonly loadCombinations: readonly DocumentLoadCombination[]
   readonly analysisConfig: AnalysisConfig
@@ -734,4 +813,208 @@ export function allocateEntityId(document: Pick<ProjectDocument, 'nextId'>): IdA
     throw new Error(`文档的 id 计数器非法: ${String(id)}`)
   }
   return { id, nextId: id + 1 }
+}
+
+/* ───────────────────────── v1 → v2 文档迁移 ───────────────────────── */
+
+/** v1 工况里迁移**解释**的字段；其余字段原样结转（不猜、不丢）。 */
+interface LoadCaseV1 {
+  readonly id: number
+  readonly name: string
+  readonly kind: LoadCaseKind
+  readonly gravity?: number
+  readonly loads: readonly Load[]
+}
+
+/** 普通对象守卫（迁移入口的 doc 来自磁盘，运行时不可信）。 */
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 安全地写出未知值（`String` / 模板插值对畸形对象可能抛）。 */
+function describeUnknown(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  try {
+    const json = JSON.stringify(value)
+    if (json !== undefined) return json
+  } catch {
+    // BigInt / 循环引用 / 被破坏的 toJSON：退回类型名。
+  }
+  return `<${typeof value}>`
+}
+
+/** 枚举守卫：运行时值不在白名单里就拒绝，而不是按默认值猜。 */
+function isLoadCaseKind(value: unknown): value is LoadCaseKind {
+  return typeof value === 'string' && LOAD_CASE_KINDS.some((kind) => kind === value)
+}
+
+/**
+ * 读取 v1 的 `loadCases`。
+ *
+ * 只检查**迁移需要用到**的字段：`id` / `name` / `kind` / `gravity` / `loads`。
+ * `loads` 的每一条原样搬进样式、逐条校验交给 `validateProjectDocument`——
+ * 迁移的职责是搬运，不是裁决；在这里过滤掉"看起来不对"的荷载，
+ * 等于静默丢荷载，那正是本函数明确承诺不做的事。
+ */
+function readLoadCasesV1(value: unknown): readonly LoadCaseV1[] {
+  if (!Array.isArray(value)) {
+    throw new Error(
+      `migrateDocumentV1ToV2: v1 文档的 loadCases 必须是数组（实际 ${describeUnknown(value)}）；` +
+        '无法迁移，请先修正文档结构。',
+    )
+  }
+  return value.map((item, index) => {
+    if (!isRecordValue(item)) {
+      throw new Error(
+        `migrateDocumentV1ToV2: loadCases[${index}] 必须是工况对象（实际 ${describeUnknown(item)}）；` +
+          '无法迁移。',
+      )
+    }
+    const id = item['id']
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+      throw new Error(
+        `migrateDocumentV1ToV2: loadCases[${index}].id=${describeUnknown(id)} 不是正整数；` +
+          '工况 id 是组合引用的依据，无法安全迁移。',
+      )
+    }
+    const name = item['name']
+    if (typeof name !== 'string' || name.length === 0) {
+      throw new Error(
+        `migrateDocumentV1ToV2: loadCases[${index}].name 必须是非空字符串（实际 ${describeUnknown(name)}）；` +
+          '迁移会用工况名生成样式名，缺名字无法迁移。',
+      )
+    }
+    const kind = item['kind']
+    if (!isLoadCaseKind(kind)) {
+      throw new Error(
+        `migrateDocumentV1ToV2: 工况 ${JSON.stringify(name)} 的种类 ${describeUnknown(kind)} 不被本程序识别；` +
+          `可用值：${LOAD_CASE_KINDS.join(' / ')}。迁移不猜一个种类，请先修正该字段。`,
+      )
+    }
+    const gravity = item['gravity']
+    if (
+      gravity !== undefined &&
+      (typeof gravity !== 'number' || !Number.isFinite(gravity))
+    ) {
+      throw new Error(
+        `migrateDocumentV1ToV2: 工况 ${JSON.stringify(name)} 的 gravity=${describeUnknown(gravity)} ` +
+          '不是有限数值；它会成为样式的 selfWeightMultiplier，无法安全迁移。',
+      )
+    }
+    const loads = item['loads']
+    if (!Array.isArray(loads)) {
+      throw new Error(
+        `migrateDocumentV1ToV2: 工况 ${JSON.stringify(name)} 的 loads 必须是数组` +
+          `（实际 ${describeUnknown(loads)}）；迁移不丢荷载，因此不允许按空数组猜。`,
+      )
+    }
+    return {
+      id,
+      name,
+      kind,
+      ...(gravity === undefined ? {} : { gravity }),
+      // 元素级合法性由 validateProjectDocument 负责；这里只搬移，不筛选。
+      loads: loads as readonly Load[],
+    }
+  })
+}
+
+/**
+ * 生成迁移后的样式名：与已有名字冲突时加 ` (2)` / ` (3)` 后缀。
+ *
+ * v1 允许两个工况重名（校验器当时不查工况名），迁移后每个工况都会变成
+ * 一个同名样式。若直接沿用名字，就会出现两个同名样式，用户无法区分
+ * 哪个对应哪个工况。加后缀是**可逆的信息保留**：原名仍在前缀里，
+ * 同时保证每个样式名在文档内唯一。
+ */
+function uniquePatternName(base: string, used: Set<string>): string {
+  if (!used.has(base)) {
+    used.add(base)
+    return base
+  }
+  let suffix = 2
+  while (used.has(`${base} (${suffix})`)) suffix += 1
+  const name = `${base} (${suffix})`
+  used.add(name)
+  return name
+}
+
+/**
+ * 把 v1 文档迁移成 v2：**每个工况生成一个同名、同 `kind`、同 `gravity`、
+ * 同 `loads` 的荷载样式**，工况改为按 `factor: 1` 引用它。
+ *
+ * 迁移策略（"迁移不猜"）：
+ *  - **不猜数据**：`kind` / `gravity` / `loads` 原样搬进样式；`loads` 的每一条
+ *    都保留，哪怕它看起来不合法——合法性是 `validateProjectDocument` 的事，
+ *    迁移把问题带到新结构里，用户才会看见它，而不是在这里被悄悄删掉。
+ *  - **不猜名字**：工况名直接成为样式名；若多个工况重名（v1 允许），
+ *    后出现的样式加 ` (2)` / ` (3)` 后缀，**任何荷载都不丢**。
+ *  - **不猜 id**：样式的 id 从文档的 `nextId` 续号，迁移后 `nextId` 前移
+ *    `工况数`。删除不复用、已删除编号不再发出的约定照旧。
+ *  - **不装作兼容**：`formatVersion !== 1` 或文档里已经带了 `patterns`
+ *    都显式拒绝——那说明版本号与实际结构已经不一致，继续迁移只会猜错。
+ *
+ * 迁移结果**仍需**经过 `validateProjectDocument`：v1 文档里本来就不自洽的
+ * 部分（悬空引用、重复 id……）会被原样带到 v2，并在校验时报出来。
+ *
+ * @throws 文档不是对象、版本不是 1、已含 `patterns`、`nextId` 非法，
+ *         或任一工况缺少迁移必需的字段时抛出（消息指出具体字段）。
+ */
+export function migrateDocumentV1ToV2(doc: unknown): ProjectDocument {
+  if (!isRecordValue(doc)) {
+    throw new Error(
+      `migrateDocumentV1ToV2: 文档根必须是对象（实际 ${describeUnknown(doc)}）；无法迁移。`,
+    )
+  }
+  if (doc['formatVersion'] !== 1) {
+    throw new Error(
+      `migrateDocumentV1ToV2: 只能迁移 formatVersion=1 的文档，实际 ${describeUnknown(doc['formatVersion'])}；` +
+        'v2 文档不需要迁移，其它版本请先升级程序。',
+    )
+  }
+  if (doc['patterns'] !== undefined) {
+    throw new Error(
+      'migrateDocumentV1ToV2: formatVersion=1 的文档不应已有 patterns；' +
+        '版本号与实际结构不一致，无法确定该保留哪一份样式。请先确认文档版本。',
+    )
+  }
+  const rawNextId = doc['nextId']
+  if (typeof rawNextId !== 'number' || !Number.isInteger(rawNextId) || rawNextId < 1) {
+    throw new Error(
+      `migrateDocumentV1ToV2: nextId=${describeUnknown(rawNextId)} 必须是 ≥1 的整数；` +
+        '样式 id 从这个计数器续号，非法值会让迁移后的引用不可靠。',
+    )
+  }
+
+  const loadCases = readLoadCasesV1(doc['loadCases'])
+  const patterns: LoadPattern[] = []
+  const migratedCases: DocumentLoadCase[] = []
+  const usedNames = new Set<string>()
+
+  for (const [offset, loadCase] of loadCases.entries()) {
+    const patternId = rawNextId + offset
+    patterns.push({
+      id: patternId,
+      name: uniquePatternName(loadCase.name, usedNames),
+      kind: loadCase.kind,
+      ...(loadCase.gravity === undefined ? {} : { selfWeightMultiplier: loadCase.gravity }),
+      loads: [...loadCase.loads],
+    })
+    migratedCases.push({
+      id: loadCase.id,
+      name: loadCase.name,
+      patterns: [{ patternId, factor: 1 }],
+    })
+  }
+
+  // 断言说明：本函数只改写 formatVersion / nextId / patterns / loadCases 四个字段，
+  // 且已逐一校验它们；其余字段（members、sections……）原样结转。完整自洽性由
+  // validateProjectDocument 负责，这里不做、也不假装做了业务校验。
+  return {
+    ...doc,
+    formatVersion: FORMAT_VERSION,
+    nextId: rawNextId + loadCases.length,
+    patterns,
+    loadCases: migratedCases,
+  } as unknown as ProjectDocument
 }

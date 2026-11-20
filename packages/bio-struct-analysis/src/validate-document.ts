@@ -19,6 +19,7 @@ import {
   ANALYSIS_TYPES,
   CONVENTIONS,
   FORMAT_VERSION,
+  LOAD_CASE_KINDS,
   LOAD_COMBINATION_KINDS,
   LOAD_DIRECTIONS,
   MATERIAL_KINDS,
@@ -37,6 +38,8 @@ import type {
   Group,
   Load,
   LoadFactor,
+  LoadPattern,
+  LoadPatternRef,
   MaterialDef,
   MemberEnd,
   NodalLoad,
@@ -417,11 +420,197 @@ function originProblem(origin: unknown): string | undefined {
 }
 
 /**
+ * 校验一组荷载（荷载样式持有的那一组）。
+ *
+ * v1 的荷载挂在工况上，v2 挂在样式上；**校验规则完全不变**，只是
+ * 报告的"主人"从工况换成样式。同一 `loads` 数组只在这里校验一次，
+ * 不随引用它的工况数量重复报同一处问题。
+ *
+ * 冲突检测的范围是**一个样式内**：同一物理结点上两条声明会被派生静默相加，
+ * 必须在派生前列出。跨样式/跨工况在同一结点施荷是正常用法（恒载一条、风载一条），
+ * 不在此列——但同一工况展开后若两个样式撞在同一结点，派生会显式失败。
+ */
+function checkLoads(
+  owner: string,
+  loads: readonly Load[],
+  memberIds: ReadonlySet<number>,
+  memberById: ReadonlyMap<number, DocumentMember>,
+  subject: number,
+  add: AddIssue,
+): void {
+  const nodalGroups = new Map<string, NodalLoadGroup>()
+  for (const load of loads) {
+    if (load.kind === 'line' || load.kind === 'surface') {
+      if (!memberIds.has(load.member)) {
+        add(
+          'load-member-missing',
+          `${owner} 的荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
+            '请修正引用，否则这组荷载会被静默丢掉。',
+          'error',
+          subject,
+        )
+      }
+      if (!includesValue(LOAD_DIRECTIONS, load.direction)) {
+        add(
+          'load-direction-unknown',
+          `${owner} 的荷载方向 ${describeValue(load.direction)} 不被本程序识别；` +
+            `可用值：${LOAD_DIRECTIONS.join(' / ')}。`,
+          'warning',
+          subject,
+        )
+      }
+      if (!isFiniteNumber(load.q)) {
+        add(
+          'load-magnitude-invalid',
+          `${owner} 的荷载集度 q=${describeValue(load.q)} 必须是有限数值；` +
+            'NaN / Infinity 会一路流进求解。',
+          'error',
+          subject,
+        )
+      }
+      continue
+    }
+
+    // 静态类型这里只剩 NodalLoad，但运行时可能来自更新版本的未知 kind。
+    const rawKind: unknown = load.kind
+    if (rawKind !== 'nodal') {
+      add(
+        'document-malformed',
+        `${owner} 的荷载种类 ${describeValue(rawKind)} 不被本程序识别；` +
+          '已跳过该条荷载，其余问题仍会列出。',
+        'error',
+        subject,
+      )
+      continue
+    }
+
+    if (!isRecord(load.components)) {
+      add(
+        'document-malformed',
+        `${owner} 在构件 ${formatScalar(load.member)} 的 ${formatScalar(load.end)} 端声明了` +
+          '结点荷载，但缺少 components（或不是对象）；已跳过该条荷载。',
+        'error',
+        subject,
+      )
+      continue
+    }
+    const components = load.components
+
+    let componentsInvalid = false
+    for (const key of NODAL_COMPONENT_KEYS) {
+      const value = components[key]
+      if (value !== undefined && !isFiniteNumber(value)) {
+        add(
+          'nodal-load-component-invalid',
+          `${owner} 的结点荷载分量 ${key}=${describeValue(value)} 不是有限数值；` +
+            'NaN / Infinity 会污染整个工况的结果。',
+          'error',
+          subject,
+        )
+        componentsInvalid = true
+      }
+    }
+    if (componentsInvalid) continue
+
+    const member = memberById.get(load.member)
+    if (!member) {
+      add(
+        'load-member-missing',
+        `${owner} 的结点荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
+          '请修正引用，否则这组荷载会被静默丢掉。',
+        'error',
+        subject,
+      )
+      continue
+    }
+
+    const endKnown = includesValue(MEMBER_ENDS, load.end)
+    if (!endKnown) {
+      add(
+        'load-end-invalid',
+        `${owner} 的结点荷载端部 ${describeValue(load.end)} 不被本程序识别；` +
+          `可用值：${MEMBER_ENDS.join(' / ')}。`,
+        'warning',
+        subject,
+      )
+      continue
+    }
+
+    const point = endpointPoint(member, load.end)
+    if (!point) {
+      add(
+        'load-endpoint-missing',
+        `${owner} 的结点荷载锚定在构件 ${formatScalar(member.id)} 的 ${formatScalar(load.end)} 端，` +
+          '但该构件没有合法控制点、无法定位端点；请先修正构件几何。',
+        'error',
+        member.id,
+      )
+      continue
+    }
+
+    if (!hasAnyComponent(components)) {
+      add(
+        'nodal-load-empty',
+        `${owner} 在构件 ${formatScalar(member.id)} 的 ${formatScalar(load.end)} 端声明了结点荷载，` +
+          '但六个分量全为空或全零；这条荷载不会产生任何作用，请补上分量或删除它。',
+        'error',
+        subject,
+      )
+    }
+
+    // 同一样式里，端点坐标量化到同一结点键的多条声明合并为一组；
+    // 跨样式/跨工况重复（恒载一条、活载一条）是正常用法，不在此列。
+    const key = nodeKey(point)
+    const existing = nodalGroups.get(key)
+    if (existing) {
+      existing.entries.push({ member: load.member, end: load.end })
+      existing.total.fx += finiteOrZero(components.fx)
+      existing.total.fy += finiteOrZero(components.fy)
+      existing.total.fz += finiteOrZero(components.fz)
+      existing.total.mx += finiteOrZero(components.mx)
+      existing.total.my += finiteOrZero(components.my)
+      existing.total.mz += finiteOrZero(components.mz)
+    } else {
+      nodalGroups.set(key, {
+        point,
+        entries: [{ member: load.member, end: load.end }],
+        total: {
+          fx: finiteOrZero(components.fx),
+          fy: finiteOrZero(components.fy),
+          fz: finiteOrZero(components.fz),
+          mx: finiteOrZero(components.mx),
+          my: finiteOrZero(components.my),
+          mz: finiteOrZero(components.mz),
+        },
+      })
+    }
+  }
+
+  for (const group of nodalGroups.values()) {
+    if (group.entries.length <= 1) continue
+    const endpoints = group.entries
+      .map((entry) => `(构件 ${formatScalar(entry.member)}, ${formatScalar(entry.end)} 端)`)
+      .join('、')
+    add(
+      'nodal-load-conflict',
+      `${owner} 在结点 ${formatPoint(group.point)} 有多处结点荷载声明` +
+        `（${endpoints}）；合并后的合力 ${formatTriple(group.total.fx, group.total.fy, group.total.fz)} N、` +
+        `合力矩 ${formatTriple(group.total.mx, group.total.my, group.total.mz)} N·m。` +
+        '校验器负责在派生前列出冲突；派生遇到冲突必须显式失败，不能静默累加。' +
+        '请显式合并成一条，或删除多余的声明。',
+      'error',
+      subject,
+    )
+  }
+}
+
+/**
  * 校验结构项目文档的自洽性。
  *
  * 检查范围：格式与约定版本、顶层/嵌套形状、id 正整数与分配水位、引用完整性、
- * 材料物理参数与库来源、截面特性、构件几何、支座锚点/预设/掩码、结点荷载冲突、
- * 数值有限性、未知枚举、自重缺材料参数、分组 attributes、特化装配。
+ * 材料物理参数与库来源、截面特性、构件几何、支座锚点/预设/掩码、
+ * 荷载样式的种类/自重系数/荷载、工况的样式引用（非空/悬空/系数/重复）、
+ * 结点荷载冲突、数值有限性、未知枚举、自重缺材料参数、分组 attributes、特化装配。
  *
  * @param doc 待校验文档；可以是运行时读入的、类型系统之外的畸形对象
  * @param registries 当前 profile 已装配的特化；未装配不是错误，
@@ -449,10 +638,16 @@ export function validateProjectDocument(
 
   // ── 格式版本：支持不了就立即拒绝，不按当前结构猜着读 ────────────────
   if (doc.formatVersion !== FORMAT_VERSION) {
+    const isLegacyV1 = doc.formatVersion === 1
     add(
       'format-version-unsupported',
       `文档格式版本 ${formatScalar(doc.formatVersion)} 不受支持（本程序支持 ${FORMAT_VERSION}）；` +
-        '已拒绝解释，避免按错误结构读取数据后仍然算出结果。请升级程序，或先用对应版本导出为受支持格式。',
+        '已拒绝解释，避免按错误结构读取数据后仍然算出结果。' +
+        (isLegacyV1
+          ? '这是 v1 文档：荷载工况直接持有 kind / gravity / loads。' +
+            '请用 `migrateDocumentV1ToV2(doc)` 迁移——它会为每个工况生成同名、同 kind、' +
+            '同自重系数、同荷载的荷载样式，工况改为按系数引用；迁移不会丢掉任何荷载。'
+          : '请升级程序，或先用对应版本导出为受支持格式（v1 → v2 用 `migrateDocumentV1ToV2`）。'),
       'error',
       'formatVersion',
     )
@@ -465,6 +660,7 @@ export function validateProjectDocument(
   const materials = arrayOf<MaterialDef>(doc.materials, 'materials', add)
   const groups = arrayOf<Group>(doc.groups, 'groups', add)
   const supports = arrayOf<Support>(doc.supports, 'supports', add)
+  const patterns = arrayOf<LoadPattern>(doc.patterns, 'patterns', add)
   const loadCases = arrayOf<DocumentLoadCase>(doc.loadCases, 'loadCases', add)
   const loadCombinations = arrayOf<DocumentLoadCombination>(
     doc.loadCombinations,
@@ -519,7 +715,16 @@ export function validateProjectDocument(
   }
 
   // ── id 高水位线 ─────────────────────────────────────────────────
-  const maxId = maxEntityId([members, sections, materials, groups, supports, loadCases, loadCombinations])
+  const maxId = maxEntityId([
+    members,
+    sections,
+    materials,
+    groups,
+    supports,
+    patterns,
+    loadCases,
+    loadCombinations,
+  ])
   if (!Number.isInteger(doc.nextId) || doc.nextId < 1) {
     add(
       'next-id-invalid',
@@ -563,6 +768,13 @@ export function validateProjectDocument(
   )
   const groupIds = collectIds<Group>(groups, 'group-duplicate', 'group-id-invalid', '分组', add)
   collectIds<Support>(supports, 'support-duplicate', 'support-id-invalid', '支座', add)
+  const patternIds = collectIds<LoadPattern>(
+    patterns,
+    'pattern-duplicate',
+    'pattern-id-invalid',
+    '荷载样式',
+    add,
+  )
   const caseIds = collectIds<DocumentLoadCase>(
     loadCases,
     'loadcase-duplicate',
@@ -583,22 +795,54 @@ export function validateProjectDocument(
   const memberById = new Map<number, DocumentMember>()
   for (const member of members) memberById.set(member.id, member)
 
-  // ── 自重工况：后续材料/构件检查共用；非法 gravity 在这里先拦 ─────────
-  const gravityCases: DocumentLoadCase[] = []
-  for (const loadCase of loadCases) {
-    const gravity = loadCase.gravity
-    if (gravity === undefined) continue
-    if (!isFiniteNumber(gravity)) {
+  // ── 荷载样式：种类、自重系数、荷载 ───────────────────────────────
+  // 样式的 `loads` 是**唯一**存放荷载的地方（v1 的工况荷载已迁到这里）；
+  // 工况只存引用。自重相关的材料检查也以样式为准。
+  const selfWeightPatterns: LoadPattern[] = []
+  for (const pattern of patterns) {
+    const label = `荷载样式 ${formatScalar(pattern.name)}（id ${formatScalar(pattern.id)}）`
+    if (!isString(pattern.name) || pattern.name.length === 0) {
       add(
-        'loadcase-gravity-invalid',
-        `荷载工况 ${formatScalar(loadCase.name)} 的自重系数 gravity=${describeValue(gravity)} 必须是有限数值；` +
-          'NaN / Infinity 会一路传进求解，产出无法解释的反力。',
+        'pattern-name-invalid',
+        `${label} 缺少名字（name 必须是非空字符串）；名字用于在工况引用与报告里指认样式，` +
+          '请补一个可区分的名字。',
         'error',
-        loadCase.id,
+        pattern.id,
       )
-      continue
     }
-    if (gravity !== 0) gravityCases.push(loadCase)
+    if (!includesValue(LOAD_CASE_KINDS, pattern.kind)) {
+      add(
+        'pattern-kind-unknown',
+        `${label} 的种类 ${describeValue(pattern.kind)} 不被本程序识别；` +
+          `可用值：${LOAD_CASE_KINDS.join(' / ')}。请升级程序或修正该值。`,
+        'warning',
+        pattern.id,
+      )
+    }
+
+    const multiplier = pattern.selfWeightMultiplier
+    if (multiplier !== undefined) {
+      if (!isFiniteNumber(multiplier) || multiplier < 0) {
+        add(
+          'pattern-self-weight-invalid',
+          `${label} 的自重系数 selfWeightMultiplier=${describeValue(multiplier)} ` +
+            '必须是有限且 ≥ 0 的数值；负值会让自重反向，NaN / Infinity 会让整条工况失去意义。' +
+            '不施加自重请删除该字段或置 0。',
+          'error',
+          pattern.id,
+        )
+      } else if (multiplier !== 0) {
+        selfWeightPatterns.push(pattern)
+      }
+    }
+
+    // loads 是数组的形状检查放在这里：它不是"可选集合"，缺了就是文档坏了。
+    const loads = arrayOf<Load>(
+      pattern.loads,
+      `patterns[${formatScalar(pattern.id)}].loads`,
+      add,
+    )
+    checkLoads(label, loads, memberIds, memberById, pattern.id, add)
   }
 
   // ── 材料物理参数 ───────────────────────────────────────────────
@@ -879,13 +1123,13 @@ export function validateProjectDocument(
       )
     }
     if (member.materialId === undefined) {
-      const gravityEnabled = gravityCases.length > 0
+      const gravityEnabled = selfWeightPatterns.length > 0
       add(
         'member-material-missing',
         `构件 ${formatScalar(member.id)} 没有 materialId；派生时取不到 E，求解会失败。` +
           (gravityEnabled
-            ? `且工况 ${gravityCases.map((loadCase) => formatScalar(loadCase.name)).join('、')} 启用了自重，` +
-              '缺少材料容重会让自重变成 0。'
+            ? `且样式 ${selfWeightPatterns.map((pattern) => formatScalar(pattern.name)).join('、')} ` +
+              '启用了自重（selfWeightMultiplier ≠ 0），缺少材料密度会让自重变成 0。'
             : '请为构件指定材料定义。'),
         gravityEnabled ? 'error' : 'warning',
         member.id,
@@ -1055,179 +1299,104 @@ export function validateProjectDocument(
     )
   }
 
-  // ── 荷载 ────────────────────────────────────────────────────────
+  // ── 工况：样式引用 ───────────────────────────────────────────────
   for (const loadCase of loadCases) {
-    const loads = arrayOf<Load>(loadCase.loads, `loadCases[${formatScalar(loadCase.id)}].loads`, add)
-    const nodalGroups = new Map<string, NodalLoadGroup>()
-    for (const load of loads) {
-      if (load.kind === 'line' || load.kind === 'surface') {
-        if (!memberIds.has(load.member)) {
-          add(
-            'load-member-missing',
-            `荷载工况 ${formatScalar(loadCase.name)} 的荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
-              '请修正引用，否则这组荷载会被静默丢掉。',
-            'error',
-            loadCase.id,
-          )
-        }
-        if (!includesValue(LOAD_DIRECTIONS, load.direction)) {
-          add(
-            'load-direction-unknown',
-            `荷载工况 ${formatScalar(loadCase.name)} 的荷载方向 ${describeValue(load.direction)} 不被本程序识别；` +
-              `可用值：${LOAD_DIRECTIONS.join(' / ')}。`,
-            'warning',
-            loadCase.id,
-          )
-        }
-        if (!isFiniteNumber(load.q)) {
-          add(
-            'load-magnitude-invalid',
-            `荷载工况 ${formatScalar(loadCase.name)} 的荷载集度 q=${describeValue(load.q)} 必须是有限数值；` +
-              'NaN / Infinity 会一路流进求解。',
-            'error',
-            loadCase.id,
-          )
-        }
-        continue
-      }
+    const caseLabel = `荷载工况 ${formatScalar(loadCase.name)}（id ${formatScalar(loadCase.id)}）`
 
-      // 静态类型这里只剩 NodalLoad，但运行时可能来自更新版本的未知 kind。
-      const rawKind: unknown = load.kind
-      if (rawKind !== 'nodal') {
-        add(
-          'document-malformed',
-          `荷载工况 ${formatScalar(loadCase.name)} 的荷载种类 ${describeValue(rawKind)} 不被本程序识别；` +
-            '已跳过该条荷载，其余问题仍会列出。',
-          'error',
-          loadCase.id,
-        )
-        continue
-      }
-
-      if (!isRecord(load.components)) {
-        add(
-          'document-malformed',
-          `荷载工况 ${formatScalar(loadCase.name)} 在构件 ${formatScalar(load.member)} 的 ${formatScalar(load.end)} 端声明了` +
-            '结点荷载，但缺少 components（或不是对象）；已跳过该条荷载。',
-          'error',
-          loadCase.id,
-        )
-        continue
-      }
-      const components = load.components
-
-      let componentsInvalid = false
-      for (const key of NODAL_COMPONENT_KEYS) {
-        const value = components[key]
-        if (value !== undefined && !isFiniteNumber(value)) {
-          add(
-            'nodal-load-component-invalid',
-            `荷载工况 ${formatScalar(loadCase.name)} 的结点荷载分量 ${key}=${describeValue(value)} 不是有限数值；` +
-              'NaN / Infinity 会污染整个工况的结果。',
-            'error',
-            loadCase.id,
-          )
-          componentsInvalid = true
-        }
-      }
-      if (componentsInvalid) continue
-
-      const member = memberById.get(load.member)
-      if (!member) {
-        add(
-          'load-member-missing',
-          `荷载工况 ${formatScalar(loadCase.name)} 的结点荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
-            '请修正引用，否则这组荷载会被静默丢掉。',
-          'error',
-          loadCase.id,
-        )
-        continue
-      }
-
-      const endKnown = includesValue(MEMBER_ENDS, load.end)
-      if (!endKnown) {
-        add(
-          'load-end-invalid',
-          `荷载工况 ${formatScalar(loadCase.name)} 的结点荷载端部 ${describeValue(load.end)} 不被本程序识别；` +
-            `可用值：${MEMBER_ENDS.join(' / ')}。`,
-          'warning',
-          loadCase.id,
-        )
-        continue
-      }
-
-      const point = endpointPoint(member, load.end)
-      if (!point) {
-        add(
-          'load-endpoint-missing',
-          `荷载工况 ${formatScalar(loadCase.name)} 的结点荷载锚定在构件 ${formatScalar(member.id)} 的 ${formatScalar(load.end)} 端，` +
-            '但该构件没有合法控制点、无法定位端点；请先修正构件几何。',
-          'error',
-          member.id,
-        )
-        continue
-      }
-
-      if (!hasAnyComponent(components)) {
-        add(
-          'nodal-load-empty',
-          `荷载工况 ${formatScalar(loadCase.name)} 在构件 ${formatScalar(member.id)} 的 ${formatScalar(load.end)} 端声明了结点荷载，` +
-            '但六个分量全为空或全零；这条荷载不会产生任何作用，请补上分量或删除它。',
-          'error',
-          loadCase.id,
-        )
-      }
-
-      // 同一工况里，端点坐标量化到同一结点键的多条声明合并为一组；
-      // 跨工况重复（恒载一条、活载一条）是正常用法，不在此列。
-      const key = nodeKey(point)
-      const existing = nodalGroups.get(key)
-      if (existing) {
-        existing.entries.push({ member: load.member, end: load.end })
-        existing.total.fx += finiteOrZero(components.fx)
-        existing.total.fy += finiteOrZero(components.fy)
-        existing.total.fz += finiteOrZero(components.fz)
-        existing.total.mx += finiteOrZero(components.mx)
-        existing.total.my += finiteOrZero(components.my)
-        existing.total.mz += finiteOrZero(components.mz)
-      } else {
-        nodalGroups.set(key, {
-          point,
-          entries: [{ member: load.member, end: load.end }],
-          total: {
-            fx: finiteOrZero(components.fx),
-            fy: finiteOrZero(components.fy),
-            fz: finiteOrZero(components.fz),
-            mx: finiteOrZero(components.mx),
-            my: finiteOrZero(components.my),
-            mz: finiteOrZero(components.mz),
-          },
-        })
-      }
+    // v1 的字段出现在 v2 文档里：既不当作"没填"，也不静默忽略——
+    // 静默忽略会让用户以为荷载还在，而派生只看 patterns。报 warning 并点名迁移函数。
+    const legacyFields = ['loads', 'kind', 'gravity'].filter((field) => field in loadCase)
+    if (legacyFields.length > 0) {
+      add(
+        'loadcase-legacy-field',
+        `${caseLabel} 仍带有 v1 的 ${legacyFields.join(' / ')} 字段；` +
+          'v2 里荷载、种类与自重系数属于荷载样式，工况只引用样式。' +
+          '这些旧字段**不会**参与派生；请用 `migrateDocumentV1ToV2` 把工况迁移成样式。',
+        'warning',
+        loadCase.id,
+      )
     }
 
-    for (const group of nodalGroups.values()) {
-      if (group.entries.length <= 1) continue
-      const endpoints = group.entries
-        .map((entry) => `(构件 ${formatScalar(entry.member)}, ${formatScalar(entry.end)} 端)`)
-        .join('、')
+    const refs = arrayOf<LoadPatternRef>(
+      loadCase.patterns,
+      `loadCases[${formatScalar(loadCase.id)}].patterns`,
+      add,
+    )
+    if (refs.length === 0) {
       add(
-        'nodal-load-conflict',
-        `荷载工况 ${formatScalar(loadCase.name)} 在结点 ${formatPoint(group.point)} 有多处结点荷载声明` +
-          `（${endpoints}）；合并后的合力 ${formatTriple(group.total.fx, group.total.fy, group.total.fz)} N、` +
-          `合力矩 ${formatTriple(group.total.mx, group.total.my, group.total.mz)} N·m。` +
-          '校验器负责在派生前列出冲突；派生遇到冲突必须显式失败，不能静默累加。' +
-          '请显式合并成一条，或删除多余的声明。',
+        'case-patterns-empty',
+        `${caseLabel} 没有引用任何荷载样式（patterns 为空）；空工况算出来是零，` +
+          '却会以"已求解"的身份出现在结果里。要么删除该工况，要么补上参与计算的样式。',
         'error',
         loadCase.id,
       )
+    }
+
+    const seenPatterns = new Set<number>()
+    for (const ref of refs) {
+      const patternId = ref.patternId
+      if (!Number.isInteger(patternId) || patternId <= 0) {
+        add(
+          'case-pattern-missing',
+          `${caseLabel} 的样式引用 patternId=${describeValue(patternId)} 不是正整数；` +
+            '请改成已有样式的编号' +
+            (patterns.length > 0
+              ? `（当前样式：${patterns
+                  .map((pattern) => `${formatScalar(pattern.id)} ${formatScalar(pattern.name)}`)
+                  .join('、')}）`
+              : '（文档里还没有任何样式）') +
+            '。',
+          'error',
+          loadCase.id,
+        )
+      } else if (!patternIds.has(patternId)) {
+        add(
+          'case-pattern-missing',
+          `${caseLabel} 引用了不存在的荷载样式 id ${patternId}；` +
+            '工况按 id 绑定样式，样式被删掉后工况必须同步修正，否则这项引用会被静默忽略。',
+          'error',
+          loadCase.id,
+        )
+      }
+
+      const factor = ref.factor
+      if (factor !== undefined) {
+        if (!isFiniteNumber(factor)) {
+          add(
+            'case-pattern-factor-invalid',
+            `${caseLabel} 对样式 ${formatScalar(patternId)} 的参与系数 ` +
+              `factor=${describeValue(factor)} 不是有限数值；NaN / Infinity 会污染整条工况的结果。`,
+            'error',
+            loadCase.id,
+          )
+        } else if (factor === 0) {
+          add(
+            'case-pattern-factor-invalid',
+            `${caseLabel} 对样式 ${formatScalar(patternId)} 的参与系数是 0；系数 0 等于不引用该样式，` +
+              '它会在结果里静默消失。要排除该样式请删除这条引用。',
+            'error',
+            loadCase.id,
+          )
+        }
+      }
+
+      if (seenPatterns.has(patternId)) {
+        add(
+          'case-pattern-duplicate',
+          `${caseLabel} 重复引用样式 ${formatScalar(patternId)}；同一工况里同一批荷载会被**静默相加**，` +
+            '请合并成一条引用（系数相加）或删掉多余的一条。',
+          'error',
+          loadCase.id,
+        )
+      }
+      seenPatterns.add(patternId)
     }
   }
 
   // ── 自重 → 材料密度 ─────────────────────────────────────────────
   // 内核在 density 缺失时把自重当 0（`Frame3D` 的默认密度就是 0），
   // 结果会"看起来正常"却整体偏小。文档层能查出来，就必须在这里拦下。
-  if (gravityCases.length > 0) {
+  if (selfWeightPatterns.length > 0) {
     const checkedMaterials = new Set<number>()
     for (const member of members) {
       if (member.materialId === undefined || checkedMaterials.has(member.materialId)) continue
@@ -1238,10 +1407,12 @@ export function validateProjectDocument(
       if (!material || material.density !== undefined) continue
       add(
         'gravity-without-density',
-        `荷载工况 ${gravityCases.map((loadCase) => formatScalar(loadCase.name)).join('、')} 启用了自重（gravity ≠ 0），` +
+        `荷载样式 ${selfWeightPatterns
+          .map((pattern) => `${formatScalar(pattern.name)}（selfWeightMultiplier=${formatScalar(pattern.selfWeightMultiplier)}）`)
+          .join('、')} 启用了自重（selfWeightMultiplier ≠ 0），` +
           `但被构件引用的材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）缺少 density；` +
           '派生后自重将为 0，而结果看起来正常。' +
-          '请补上质量密度（kg/m³），或把不施加自重的工况 gravity 置 0。',
+          '请补上质量密度（kg/m³），或把不施加自重的样式 selfWeightMultiplier 置 0。',
         'error',
         material.id,
       )

@@ -9,7 +9,12 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisConfig,
+  DocumentLoadCase,
+  DocumentLoadCombination,
   Group,
+  LoadFactor,
+  LoadPattern,
+  LoadPatternRef,
   MaterialDef,
   ProjectDocument,
   SectionDef,
@@ -65,6 +70,7 @@ const DOCUMENT_COLLECTIONS = [
   'materials',
   'groups',
   'supports',
+  'patterns',
   'loadCases',
   'loadCombinations',
 ] as const
@@ -181,6 +187,7 @@ function maxEntityId(model: StructModel): number {
       : requireCollection(model.materials, 'materials'),
     model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
     model.supports === undefined ? [] : requireCollection(model.supports, 'supports'),
+    model.patterns === undefined ? [] : requireCollection(model.patterns, 'patterns'),
     model.loadCases === undefined
       ? []
       : requireCollection(model.loadCases, 'loadCases'),
@@ -219,6 +226,7 @@ function normalizeDocument(model: StructModel): ProjectDocument {
       model.materials === undefined ? [] : requireCollection(model.materials, 'materials'),
     groups: model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
     supports: model.supports === undefined ? [] : requireCollection(model.supports, 'supports'),
+    patterns: model.patterns === undefined ? [] : requireCollection(model.patterns, 'patterns'),
     loadCases:
       model.loadCases === undefined ? [] : requireCollection(model.loadCases, 'loadCases'),
     loadCombinations:
@@ -268,8 +276,8 @@ function findBy<T extends { readonly id: number }>(
  *
  * ## 文档是唯一真相
  *
- * 仓库内部只保存一份 `ProjectDocument`；构件、截面、材料、分组、`nextId`
- * 都从它读、往它写。派生结果（IR）与求解结果**不进文档**（ADR-0017 §一）：
+ * 仓库内部只保存一份 `ProjectDocument`；构件、截面、材料、分组、
+ * 荷载样式/工况/组合、`nextId` 都从它读、往它写。派生结果（IR）与求解结果**不进文档**（ADR-0017 §一）：
  * 结果过期后仍然"看起来有效"是工程软件里最危险的一类静默错误。
  *
  * 注意依赖图是**纵向**的（同专业内部）：改一根梁的截面，
@@ -386,6 +394,36 @@ export class StructModelStore {
   /** 按 id 取分组。 */
   getGroup(id: number): Group | undefined {
     return findBy(this.#doc.groups, id)
+  }
+
+  /** 全部荷载样式（`样式 → 工况 → 组合` 的第一级）。 */
+  patterns(): readonly LoadPattern[] {
+    return this.#doc.patterns
+  }
+
+  /** 按 id 取荷载样式。 */
+  getPattern(id: number): LoadPattern | undefined {
+    return findBy(this.#doc.patterns, id)
+  }
+
+  /** 全部荷载工况（只引用样式，不持有荷载）。 */
+  cases(): readonly DocumentLoadCase[] {
+    return this.#doc.loadCases
+  }
+
+  /** 按 id 取荷载工况。 */
+  getCase(id: number): DocumentLoadCase | undefined {
+    return findBy(this.#doc.loadCases, id)
+  }
+
+  /** 全部荷载组合。 */
+  combinations(): readonly DocumentLoadCombination[] {
+    return this.#doc.loadCombinations
+  }
+
+  /** 按 id 取荷载组合。 */
+  getCombination(id: number): DocumentLoadCombination | undefined {
+    return findBy(this.#doc.loadCombinations, id)
   }
 
   /**
@@ -677,6 +715,264 @@ export class StructModelStore {
     )
   }
 
+  /* ─────────────────────────── 荷载样式 CRUD ─────────────────────────── */
+
+  /**
+   * 新建荷载样式，返回分配到的 id。
+   *
+   * 样式是**可复用**的：新建本身不改变任何工况；要让它参与计算，
+   * 需要再用 `addCase` / `updateCase` 在某条工况里引用它。
+   */
+  addPattern(definition: Omit<LoadPattern, 'id'>): number {
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.commands.run(
+      defineCommand(`新建荷载样式 ${definition.name}`, () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const pattern: LoadPattern = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          patterns: [...before.patterns, pattern],
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            patterns: removeById(this.#doc.patterns, allocation.id),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /** 整体替换一个荷载样式——可撤销；引用它的工况会一起受到新的荷载。 */
+  updatePattern(id: number, definition: Omit<LoadPattern, 'id'>): void {
+    const previous = this.getPattern(id)
+    if (!previous) throw new Error(`未知荷载样式: ${id}`)
+    const next: LoadPattern = { ...definition, id }
+
+    this.commands.run(
+      defineCommand(`改荷载样式 ${id}`, () => {
+        this.#doc = { ...this.#doc, patterns: replaceById(this.#doc.patterns, next) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, patterns: replaceById(this.#doc.patterns, previous) }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /**
+   * 删除荷载样式——可撤销。
+   *
+   * **仍被工况引用时拒绝删除**并列出这些工况：级联删掉引用会让工况悄悄少一组
+   * 荷载，算出来的结果偏小却没有任何提示；列出来由用户先改引用再删。
+   */
+  removePattern(id: number): void {
+    const pattern = this.getPattern(id)
+    if (!pattern) throw new Error(`未知荷载样式: ${id}`)
+    const references = this.#doc.loadCases.filter((loadCase) =>
+      loadCase.patterns.some((ref) => ref.patternId === id),
+    )
+    if (references.length > 0) {
+      const names = references
+        .map((loadCase) => `${loadCase.id}（${loadCase.name}）`)
+        .join('、')
+      throw new Error(
+        `荷载样式 ${pattern.name}（id ${id}）仍被 ${references.length} 个荷载工况引用：${names}。` +
+          '请先把这些工况的 patterns 改到别的样式或删除该引用，再删除这个样式。',
+      )
+    }
+    const before = this.#doc.patterns
+
+    this.commands.run(
+      defineCommand(`删荷载样式 ${id}`, () => {
+        this.#doc = { ...this.#doc, patterns: removeById(this.#doc.patterns, id) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, patterns: before }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /* ─────────────────────────── 荷载工况 CRUD ─────────────────────────── */
+
+  /**
+   * 新建荷载工况，返回分配到的 id。
+   *
+   * 工况**必须引用至少一个样式**，且同一样式只能出现一次（重复会被静默相加）：
+   * 这两条与校验器同口径，在编辑入口就拦下，用户不必等"运行分析"才看到问题。
+   */
+  addCase(definition: Omit<DocumentLoadCase, 'id'>): number {
+    this.#assertPatternRefs(definition.patterns)
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.commands.run(
+      defineCommand(`新建荷载工况 ${definition.name}`, () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const loadCase: DocumentLoadCase = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          loadCases: [...before.loadCases, loadCase],
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            loadCases: removeById(this.#doc.loadCases, allocation.id),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /** 整体替换一个荷载工况——可撤销；样式引用非法时显式失败。 */
+  updateCase(id: number, definition: Omit<DocumentLoadCase, 'id'>): void {
+    const previous = this.getCase(id)
+    if (!previous) throw new Error(`未知荷载工况: ${id}`)
+    this.#assertPatternRefs(definition.patterns)
+    const next: DocumentLoadCase = { ...definition, id }
+
+    this.commands.run(
+      defineCommand(`改荷载工况 ${id}`, () => {
+        this.#doc = { ...this.#doc, loadCases: replaceById(this.#doc.loadCases, next) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, loadCases: replaceById(this.#doc.loadCases, previous) }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /**
+   * 删除荷载工况——可撤销。
+   *
+   * **仍被组合引用时拒绝删除**并列出这些组合：组合按 `caseId` 绑定工况，
+   * 级联清理会让组合悄悄少一项分项，结果偏小却没有提示。
+   */
+  removeCase(id: number): void {
+    const loadCase = this.getCase(id)
+    if (!loadCase) throw new Error(`未知荷载工况: ${id}`)
+    const references = this.#doc.loadCombinations.filter((combination) =>
+      combination.factors.some((factor) => factor.caseId === id),
+    )
+    if (references.length > 0) {
+      const names = references
+        .map((combination) => `${combination.id}（${combination.name}）`)
+        .join('、')
+      throw new Error(
+        `荷载工况 ${loadCase.name}（id ${id}）仍被 ${references.length} 个荷载组合引用：${names}。` +
+          '请先把这些组合的 factors 改到别的工况或删除该项，再删除这个工况。',
+      )
+    }
+    const before = this.#doc.loadCases
+
+    this.commands.run(
+      defineCommand(`删荷载工况 ${id}`, () => {
+        this.#doc = { ...this.#doc, loadCases: removeById(this.#doc.loadCases, id) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, loadCases: before }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /* ─────────────────────────── 荷载组合 CRUD ─────────────────────────── */
+
+  /** 新建荷载组合，返回分配到的 id；工况引用与系数先校验再入栈。 */
+  addCombination(definition: Omit<DocumentLoadCombination, 'id'>): number {
+    this.#assertCombinationFactors(definition.factors)
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.commands.run(
+      defineCommand(`新建荷载组合 ${definition.name}`, () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const combination: DocumentLoadCombination = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          loadCombinations: [...before.loadCombinations, combination],
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            loadCombinations: removeById(this.#doc.loadCombinations, allocation.id),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /** 整体替换一个荷载组合——可撤销；工况引用非法时显式失败。 */
+  updateCombination(id: number, definition: Omit<DocumentLoadCombination, 'id'>): void {
+    const previous = this.getCombination(id)
+    if (!previous) throw new Error(`未知荷载组合: ${id}`)
+    this.#assertCombinationFactors(definition.factors)
+    const next: DocumentLoadCombination = { ...definition, id }
+
+    this.commands.run(
+      defineCommand(`改荷载组合 ${id}`, () => {
+        this.#doc = {
+          ...this.#doc,
+          loadCombinations: replaceById(this.#doc.loadCombinations, next),
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            loadCombinations: replaceById(this.#doc.loadCombinations, previous),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /** 删除荷载组合——可撤销；没有别的实体引用组合，因此无删除守卫。 */
+  removeCombination(id: number): void {
+    const combination = this.getCombination(id)
+    if (!combination) throw new Error(`未知荷载组合: ${id}`)
+    const before = this.#doc.loadCombinations
+
+    this.commands.run(
+      defineCommand(`删荷载组合 ${id}`, () => {
+        this.#doc = {
+          ...this.#doc,
+          loadCombinations: removeById(this.#doc.loadCombinations, id),
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, loadCombinations: before }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
   /**
    * 派生分析模型。
    *
@@ -741,6 +1037,96 @@ export class StructModelStore {
   #invalidateMaterialUsers(materialId: number): void {
     for (const member of this.#doc.members) {
       if (member.materialId === materialId) this.invalidateMember(member.id)
+    }
+  }
+
+  /**
+   * 荷载层的编辑一律让**结果**失效。
+   *
+   * 分析对工况/样式/组合的依赖不经过 `member → element` 那条链（它们不是构件），
+   * 所以不能靠 `invalidateMember` 传递到这里；显式标记结果失效，
+   * 比"漏标一次、结果过期却仍显示有效"安全。
+   */
+  #invalidateResult(): void {
+    this.graph.invalidate(NODES.result)
+  }
+
+  /** 工况的样式引用：非空、正整数、存在、系数有限且非零、同一工况不重复。 */
+  #assertPatternRefs(refs: readonly LoadPatternRef[]): void {
+    if (!Array.isArray(refs) || refs.length === 0) {
+      throw new Error(
+        '荷载工况必须至少引用一个荷载样式（patterns 不能为空）：' +
+          '空工况算出来是零，却会以"已求解"的身份出现在结果里。',
+      )
+    }
+    const seen = new Set<number>()
+    for (const ref of refs) {
+      if (
+        typeof ref.patternId !== 'number' ||
+        !Number.isInteger(ref.patternId) ||
+        ref.patternId <= 0
+      ) {
+        throw new Error(
+          `样式引用 patternId=${String(ref.patternId)} 不是正整数；请改成已有荷载样式的编号。`,
+        )
+      }
+      if (this.getPattern(ref.patternId) === undefined) {
+        throw new Error(
+          `工况不能引用不存在的荷载样式 ${ref.patternId}：请先创建该样式，或改引用到已有样式。`,
+        )
+      }
+      const factor = ref.factor ?? 1
+      if (!Number.isFinite(factor)) {
+        throw new Error(
+          `样式 ${ref.patternId} 的参与系数 ${String(ref.factor)} 不是有限数值；` +
+            'NaN / Infinity 会污染整条工况。',
+        )
+      }
+      if (factor === 0) {
+        throw new Error(
+          `样式 ${ref.patternId} 的参与系数是 0：系数 0 等于不引用该样式，` +
+            '它会在结果里静默消失。要排除该样式请删除这条引用。',
+        )
+      }
+      if (seen.has(ref.patternId)) {
+        throw new Error(
+          `工况重复引用样式 ${ref.patternId}：同一批荷载会被静默相加，` +
+            '请合并成一条引用（系数相加）或删掉多余的一条。',
+        )
+      }
+      seen.add(ref.patternId)
+    }
+  }
+
+  /** 组合的工况系数：非空、工况存在、系数有限、同一工况不重复。 */
+  #assertCombinationFactors(factors: readonly LoadFactor[]): void {
+    if (!Array.isArray(factors) || factors.length === 0) {
+      throw new Error(
+        '荷载组合必须至少有一个工况分项（factors 不能为空）：' +
+          '空组合在求解时不会产出结果、会从结果里静默消失。',
+      )
+    }
+    const seen = new Set<number>()
+    for (const factor of factors) {
+      if (this.getCase(factor.caseId) === undefined) {
+        throw new Error(
+          `荷载组合引用了不存在的荷载工况 ${String(factor.caseId)}：` +
+            '请先创建该工况，或改引用到已有工况。',
+        )
+      }
+      if (!Number.isFinite(factor.factor)) {
+        throw new Error(
+          `荷载组合对工况 ${factor.caseId} 的系数 ${String(factor.factor)} 不是有限数值；` +
+            'NaN 会让整条组合结果失效。',
+        )
+      }
+      if (seen.has(factor.caseId)) {
+        throw new Error(
+          `荷载组合对工况 ${factor.caseId} 重复给出系数：IR 的组合按工况名索引，` +
+            '后一条会静默覆盖前一条。请只保留一条。',
+        )
+      }
+      seen.add(factor.caseId)
     }
   }
 

@@ -3,7 +3,14 @@ import { test } from 'node:test'
 
 import { newGuid } from '@zhuoju36/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import type { MaterialDef, ProjectDocument, SectionDef } from '@zhuoju36/bio-struct-analysis'
+import type {
+  DocumentLoadCase,
+  DocumentLoadCombination,
+  LoadPattern,
+  MaterialDef,
+  ProjectDocument,
+  SectionDef,
+} from '@zhuoju36/bio-struct-analysis'
 
 import type { StructModel } from './model.ts'
 import { NODES, StructModelStore } from './store.ts'
@@ -84,6 +91,7 @@ function baseDocument(): ProjectDocument {
       { id: 8, kind: 'storey', name: '二层', parentId: 7, order: 4, attributes: {} },
     ],
     supports: [],
+    patterns: [],
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
@@ -100,6 +108,30 @@ function baseDocument(): ProjectDocument {
 
 function createStore(): StructModelStore {
   return StructModelStore.from(baseDocument())
+}
+
+/** 一个只有单条线荷载的样式（id 由仓库分配）。 */
+function newPattern(name = '恒载样式'): Omit<LoadPattern, 'id'> {
+  return {
+    name,
+    kind: 'dead',
+    loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+  }
+}
+
+/** 引用给定样式的工况（id 由仓库分配）。 */
+function newCase(
+  name: string,
+  patternIds: readonly number[],
+  factors: readonly number[] = [],
+): Omit<DocumentLoadCase, 'id'> {
+  return {
+    name,
+    patterns: patternIds.map((patternId, index) => ({
+      patternId,
+      ...(factors[index] === undefined ? {} : { factor: factors[index] }),
+    })),
+  }
 }
 
 /** 一份与文档无关的新截面定义（id 由仓库分配）。 */
@@ -149,6 +181,7 @@ test('往返：snapshot 只含文档字段，不含 IR / 结果 / 派生缓存',
     'members',
     'name',
     'nextId',
+    'patterns',
     'sections',
     'specializations',
     'supports',
@@ -463,7 +496,7 @@ test('往返：编辑之后 from(snapshot) 仍等价，nextId 继续生效', () 
 
 test('打开：拒绝不支持的 formatVersion（带实际值与期望值）', () => {
   const source = baseDocument()
-  for (const bad of [2, 999, '1']) {
+  for (const bad of [1, 999, '2']) {
     assert.throws(
       () => StructModelStore.from({ ...source, formatVersion: bad }),
       new RegExp(`format-version-unsupported: 文档格式版本 .*${String(bad)}.*不受支持`),
@@ -642,4 +675,244 @@ test('仓库：未知构件与未知定义都显式失败', () => {
   assert.throws(() => store.updateSection(999, newSection('x')), /未知截面: 999/)
   assert.throws(() => store.updateMaterial(999, C30), /未知材料: 999/)
   assert.throws(() => store.removeGroup(999), /未知分组: 999/)
+})
+
+
+/* ─────────────────── 荷载样式 / 工况 / 组合 CRUD（v2） ─────────────────── */
+
+test('荷载样式：新建从 nextId 发号，snapshot 带 patterns，撤销时 id 一并退回', () => {
+  const store = createStore()
+  const patternId = store.addPattern(newPattern())
+
+  assert.equal(patternId, 9)
+  assert.equal(store.getPattern(9)?.name, '恒载样式')
+  assert.deepEqual(store.patterns().map((pattern) => pattern.id), [9])
+  assert.equal(store.snapshot().nextId, 10)
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.getPattern(9), undefined)
+  assert.equal(store.snapshot().nextId, 9)
+
+  assert.equal(store.redo(), true)
+  assert.equal(store.getPattern(9)?.id, 9)
+})
+
+test('荷载样式：整体替换可撤销，改的是同一批荷载的共享定义', () => {
+  const store = createStore()
+  const id = store.addPattern(newPattern())
+  const before = store.getPattern(id)!
+  const q = (before.loads[0] as { q: number }).q
+
+  store.updatePattern(id, {
+    ...newPattern('恒载样式（改）'),
+    loads: [{ kind: 'line', member: 3, direction: 'local-z', q: q * 2 }],
+  })
+  assert.equal(store.getPattern(id)?.name, '恒载样式（改）')
+  assert.equal((store.getPattern(id)?.loads[0] as { q: number }).q, q * 2)
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.getPattern(id), before)
+})
+
+test('删除守卫：仍被工况引用的样式拒绝删除并列出工况', () => {
+  const store = createStore()
+  const patternId = store.addPattern(newPattern())
+  const caseId = store.addCase(newCase('恒载', [patternId]))
+
+  assert.throws(
+    () => store.removePattern(patternId),
+    new RegExp(`仍被 1 个荷载工况引用：${caseId}（恒载）`),
+  )
+  assert.ok(store.getPattern(patternId), '拒绝删除后样式必须原样保留')
+
+  // 先把工况删掉，才能删样式；删除后撤销要能恢复全部内容。
+  store.removeCase(caseId)
+  store.removePattern(patternId)
+  assert.equal(store.getPattern(patternId), undefined)
+
+  store.undo()
+  assert.ok(store.getPattern(patternId), '撤销删除样式必须恢复定义')
+  store.undo()
+  assert.ok(store.getCase(caseId), '再撤销一次应恢复工况')
+})
+
+test('工况：新建引用样式，id 从 nextId 发号，可撤销', () => {
+  const store = createStore()
+  const patternId = store.addPattern(newPattern())
+  const caseId = store.addCase(newCase('恒载', [patternId], [1.2]))
+
+  assert.equal(caseId, 10)
+  assert.deepEqual(store.getCase(caseId)?.patterns, [{ patternId, factor: 1.2 }])
+  assert.equal(store.snapshot().nextId, 11)
+
+  store.undo()
+  assert.equal(store.getCase(caseId), undefined)
+})
+
+test('工况：引用不存在的样式 / 系数为 0 / 重复引用都拒绝写入', () => {
+  const store = createStore()
+  const patternId = store.addPattern(newPattern())
+
+  assert.throws(
+    () => store.addCase(newCase('坏工况', [999])),
+    /不能引用不存在的荷载样式 999/,
+  )
+  assert.throws(
+    () => store.addCase(newCase('零系数', [patternId], [0])),
+    /参与系数是 0/,
+  )
+  assert.throws(
+    () => store.addCase(newCase('重复引用', [patternId, patternId])),
+    /重复引用样式/,
+  )
+  assert.throws(() => store.addCase(newCase('空工况', [])), /patterns 不能为空/)
+  assert.deepEqual(store.cases(), [], '拒绝的编辑不得留下任何工况')
+})
+
+test('工况：整体替换可撤销；改成悬空样式引用时拒绝', () => {
+  const store = createStore()
+  const patternId = store.addPattern(newPattern())
+  const caseId = store.addCase(newCase('恒载', [patternId]))
+  const before = store.getCase(caseId)!
+
+  store.updateCase(caseId, newCase('恒载（改）', [patternId], [2]))
+  assert.equal(store.getCase(caseId)?.name, '恒载（改）')
+  assert.deepEqual(store.getCase(caseId)?.patterns, [{ patternId, factor: 2 }])
+
+  assert.throws(() => store.updateCase(caseId, newCase('坏', [999])), /不存在的荷载样式 999/)
+  assert.deepEqual(
+    store.getCase(caseId),
+    { id: caseId, name: '恒载（改）', patterns: [{ patternId, factor: 2 }] },
+    '失败的编辑不得改动工况',
+  )
+
+  store.undo()
+  assert.deepEqual(store.getCase(caseId), before)
+})
+
+test('删除守卫：仍被组合引用的工况拒绝删除并列出组合', () => {
+  const store = createStore()
+  const patternId = store.addPattern(newPattern())
+  const caseId = store.addCase(newCase('恒载', [patternId]))
+  const combinationId = store.addCombination({
+    name: '基本组合',
+    kind: 'fundamental',
+    factors: [{ caseId, factor: 1.2 }],
+  })
+
+  assert.throws(
+    () => store.removeCase(caseId),
+    new RegExp(`仍被 1 个荷载组合引用：${combinationId}（基本组合）`),
+  )
+  assert.ok(store.getCase(caseId))
+
+  store.removeCombination(combinationId)
+  store.removeCase(caseId)
+  assert.equal(store.getCase(caseId), undefined)
+
+  store.undo()
+  assert.ok(store.getCase(caseId), '撤销删除工况必须恢复它')
+  store.undo()
+  assert.ok(store.getCombination(combinationId), '再撤销一次应恢复组合')
+})
+
+test('组合：增删改都可撤销，引用悬空工况 / 重复系数 / 空分项都拒绝', () => {
+  const store = createStore()
+  const patternId = store.addPattern(newPattern())
+  const caseId = store.addCase(newCase('恒载', [patternId]))
+
+  assert.throws(
+    () => store.addCombination({ name: '坏组合', kind: 'fundamental', factors: [{ caseId: 999, factor: 1 }] }),
+    /不存在的荷载工况 999/,
+  )
+  assert.throws(
+    () =>
+      store.addCombination({
+        name: '坏组合',
+        kind: 'fundamental',
+        factors: [{ caseId, factor: Number.NaN }],
+      }),
+    /不是有限数值/,
+  )
+  assert.throws(
+    () => store.addCombination({ name: '空组合', kind: 'fundamental', factors: [] }),
+    /factors 不能为空/,
+  )
+
+  const combinationId = store.addCombination({
+    name: '基本组合',
+    kind: 'fundamental',
+    factors: [{ caseId, factor: 1.2 }],
+  })
+  assert.equal(store.getCombination(combinationId)?.factors.length, 1)
+
+  store.updateCombination(combinationId, {
+    name: '标准组合',
+    kind: 'characteristic',
+    factors: [{ caseId, factor: 1 }],
+  })
+  assert.equal(store.getCombination(combinationId)?.kind, 'characteristic')
+
+  store.undo()
+  assert.equal(store.getCombination(combinationId)?.kind, 'fundamental')
+
+  store.removeCombination(combinationId)
+  assert.equal(store.getCombination(combinationId), undefined)
+  store.undo()
+  assert.ok(store.getCombination(combinationId))
+})
+
+test('依赖图：样式/工况/组合的编辑让结果失效（荷载层不在 member → element 链上）', () => {
+  const store = createStore()
+  const patternId = store.addPattern(newPattern())
+  const caseId = store.addCase(newCase('恒载', [patternId]))
+  store.clearInvalidation()
+  store.addCombination({ name: '基本组合', kind: 'fundamental', factors: [{ caseId, factor: 1.2 }] })
+  assert.deepEqual(store.affected(), [NODES.result], '组合变化必须让结果失效')
+
+  store.clearInvalidation()
+  store.updatePattern(patternId, newPattern('改名样式'))
+  assert.deepEqual(store.affected(), [NODES.result])
+
+  store.clearInvalidation()
+  store.updateCase(caseId, newCase('改名工况', [patternId], [2]))
+  assert.deepEqual(store.affected(), [NODES.result])
+})
+
+test('往返：带 patterns / cases / combinations 的 snapshot 经 JSON 往返后 from 仍等价', () => {
+  const store = createStore()
+  const patternId = store.addPattern(newPattern())
+  const caseId = store.addCase(newCase('恒载', [patternId], [1.2]))
+  store.addCombination({
+    name: '基本组合',
+    kind: 'fundamental',
+    factors: [{ caseId, factor: 1.35 }],
+  })
+
+  const snapshot = store.snapshot()
+  assert.equal(snapshot.patterns.length, 1)
+  assert.equal(snapshot.loadCases.length, 1)
+
+  const wire: unknown = JSON.parse(JSON.stringify(snapshot))
+  const reopened = StructModelStore.from(wire)
+
+  assert.deepEqual(reopened.snapshot(), JSON.parse(JSON.stringify(snapshot)))
+  assert.deepEqual(reopened.patterns(), snapshot.patterns)
+  assert.deepEqual(reopened.cases(), snapshot.loadCases)
+  assert.deepEqual(reopened.combinations(), snapshot.loadCombinations)
+})
+
+test('往返：改样式后重新派生，工况展开出的 IR 荷载随之变化', () => {
+  const store = createStore()
+  const patternId = store.addPattern(newPattern())
+  store.addCase(newCase('恒载', [patternId]))
+  const before = store.derive().model.loadCases?.[0]?.elementLoads?.[0]?.components?.[2]
+  assert.equal(before, -30_000)
+
+  store.updatePattern(patternId, {
+    ...newPattern(),
+    loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -60_000 }],
+  })
+  const after = store.derive().model.loadCases?.[0]?.elementLoads?.[0]?.components?.[2]
+  assert.equal(after, -60_000, '改样式必须改变引用它的工况派生结果')
 })

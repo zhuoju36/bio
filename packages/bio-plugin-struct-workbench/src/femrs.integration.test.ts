@@ -10,6 +10,7 @@ import { newGuid } from '@zhuoju36/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentLoadCase,
+  LoadPattern,
   MaterialDef,
   ProjectDocument,
   SectionDef,
@@ -89,7 +90,7 @@ function support(id: number, member: number, end: 'i' | 'j'): Support {
  *  - 基本组合：ΣRz = 1.2 × 180 000 = 216 000 N，ΣRx = 1.4 × (−20 000) = −28 000 N。
  */
 function portalFrameDocument(): ProjectDocument {
-  const loadCases: readonly DocumentLoadCase[] = [
+  const loadPatterns: readonly LoadPattern[] = [
     {
       id: 10,
       name: '恒载',
@@ -102,6 +103,10 @@ function portalFrameDocument(): ProjectDocument {
       kind: 'wind',
       loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fx: 20_000 } }],
     },
+  ]
+  const loadCases: readonly DocumentLoadCase[] = [
+    { id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
+    { id: 11, name: '风载', patterns: [{ patternId: 11, factor: 1 }] },
   ]
 
   return {
@@ -152,6 +157,7 @@ function portalFrameDocument(): ProjectDocument {
     materials: [C30],
     groups: [],
     supports: [support(7, 1, 'i'), support(8, 2, 'i')],
+    patterns: loadPatterns,
     loadCases,
     loadCombinations: [
       {
