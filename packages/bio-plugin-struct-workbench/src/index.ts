@@ -305,8 +305,8 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
  * 表现为"明明装了却报 specialization-missing"这种 quietly 说错话的状态。
  * 注册表归装配根之后，后登记的条目对已经持表的编排层**立即可见**。
  *
- * cordis 一个 `Service` 只占一个槽位，所以默认导出用**函数组件**把五个
- * `Service` 组合起来：装一个包就得到完整的装配根。
+ * cordis 一个 `Service` 只占一个槽位，所以默认导出用**函数组件**把四个注册表
+ * 与一个编排 `Service` 组装起来：装一个包就得到完整的装配根。
  * 若部署方已经单独装过某个注册表插件（例如测试里只想要一张表），
  * 这里**不重复装载**（重复提供同一服务在 cordis 里是硬错误）。
  *

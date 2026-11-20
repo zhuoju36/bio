@@ -142,7 +142,12 @@ export interface CheckResult {
   readonly demand?: number
   /** 抗力（能力），如限值 1/550。 */
   readonly capacity?: number
-  /** `demand/capacity` 的单位说明，如 `rad`、`m`、`N`。两者同单位时才省略说明。 */
+  /**
+   * 作用与抗力的单位说明，如 `rad`、`m`、`N`。
+   *
+   * 两者必须同单位（否则 demand/capacity 根本不能比较），所以一个字段同时说明两者；
+   * 纯定性判据没有这对数值时省略。
+   */
   readonly unit?: string
   /** 被验算的实体（楼层分组 / 构件）。与工况无关，工况在 {@link caseName}。 */
   readonly target?: MetricTarget
