@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>结构工作台客户端 · 人工验收夹具</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0f14;
+        --panel: #121923;
+        --line: #24303c;
+        --text: #d6e2ee;
+        --muted: #7d8b9a;
+        --accent: #4cc2ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.55 system-ui, -apple-system, 'Segoe UI', sans-serif;
+      }
+      header {
+        margin-bottom: 12px;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 16px;
+      }
+      .warn {
+        margin: 8px 0 12px;
+        padding: 8px 10px;
+        border: 1px solid #8a6d2f;
+        border-radius: 4px;
+        background: #241f12;
+        color: #f0d79a;
+        font-size: 12px;
+      }
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      button {
+        padding: 6px 10px;
+        border: 1px solid var(--accent);
+        border-radius: 4px;
+        background: #14283a;
+        color: var(--accent);
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #1a3348;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr);
+        gap: 12px;
+      }
+      .column {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .panel {
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--panel);
+        min-height: 160px;
+      }
+      .status {
+        margin-top: 12px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>结构工作台客户端 · 人工验收夹具</h1>
+      <p class="status">
+        本页用与测试相同的夹具（两层框架、dofs=6、三条判据）驱动四个只读面板；
+        按钮会经数据源发出真实的
+        <code>struct/document-changed</code> / <code>struct/result-changed</code>
+        事件，面板应同步重画。
+      </p>
+    </header>
+
+    <div class="warn">
+      这份页面在开发环境里**没有浏览器可跑**（browser_navigate 报 No Chrome），
+      因此它本身也未经真人查看；它只是让后续的人打开同一个夹具逐条核对
+      <code>MANUAL-CHECK.md</code>。ES module 需要 http 服务（file:// 会被 CORS 拦），
+      见 MANUAL-CHECK.md 的启动命令。
+    </div>
+
+    <div class="toolbar">
+      <button id="btn-doc-change" type="button">① 文档变更（改层名 + 结果过期）</button>
+      <button id="btn-result-change" type="button">② 新结果（恒载 0.21 mm）</button>
+      <button id="btn-all-skipped" type="button">③ 全部跳过（none）</button>
+      <button id="btn-unconfigured" type="button">④ 未配置规范验算</button>
+      <button id="btn-reset" type="button">↺ 重置夹具</button>
+    </div>
+
+    <div class="grid">
+      <div class="column">
+        <div class="panel" id="model-tree"></div>
+        <div class="panel" id="loads"></div>
+      </div>
+      <div class="column">
+        <div class="panel" id="properties"></div>
+        <div class="panel" id="results"></div>
+      </div>
+    </div>
+
+    <p class="status" id="status">等待操作…</p>
+
+    <script type="module">
+      import { createLoadsPanel } from './loads.js'
+      import { createModelTreePanel } from './model-tree.js'
+      import { createPropertiesPanel } from './properties.js'
+      import { createResultsPanel } from './results.js'
+      import { createWorkbenchStore, STRUCT_EVENTS } from './store.js'
+      import {
+        createFakeSource,
+        sampleChecks,
+        sampleDocument,
+        sampleRun,
+        sampleSpecs,
+      } from './test/fixtures.js'
+
+      const store = createWorkbenchStore()
+      let currentRun = sampleRun()
+      const source = createFakeSource({
+        document: sampleDocument(),
+        run: currentRun,
+        checks: sampleChecks(),
+        checkSpecs: sampleSpecs(),
+      })
+      store.connect(source)
+
+      const mounts = [
+        ['model-tree', createModelTreePanel(store)],
+        ['properties', createPropertiesPanel(store)],
+        ['loads', createLoadsPanel(store)],
+        ['results', createResultsPanel(store)],
+      ]
+      for (const [id, panel] of mounts) {
+        panel.mount(document.getElementById(id), { workspaceId: null, flash() {} })
+      }
+
+      const status = document.getElementById('status')
+      const setStatus = (text) => {
+        status.textContent = text
+      }
+
+      const emit = (event, payload) => {
+        source.emit(event, payload)
+        setStatus(`已发 ${event}；lastEvent=${store.state.lastEvent ?? '—'}`)
+      }
+
+      document.getElementById('btn-doc-change').addEventListener('click', () => {
+        source.setDocument(
+          sampleDocument({
+            groups: [
+              {
+                id: 31,
+                kind: 'storey',
+                name: '1层（修改后）',
+                order: 1,
+                attributes: { elevation: 0, height: 4 },
+              },
+              { id: 30, kind: 'storey', name: '2层', order: 2, attributes: { elevation: 4, height: 3.6 } },
+            ],
+          }),
+        )
+        source.setResult(currentRun, true)
+        emit(STRUCT_EVENTS.documentChanged, { invalidated: ['member:1'] })
+      })
+
+      document.getElementById('btn-result-change').addEventListener('click', () => {
+        currentRun = sampleRun()
+        currentRun.result.cases.恒载.displacements[2] = -2.1e-4 // 0.21 mm
+        source.setResult(currentRun, false)
+        source.setChecks(sampleChecks(), sampleSpecs())
+        emit(STRUCT_EVENTS.resultChanged, { run: currentRun })
+      })
+
+      document.getElementById('btn-all-skipped').addEventListener('click', () => {
+        const skipped = sampleChecks().map((check) => ({
+          ...check,
+          verdict: 'skipped',
+          skipReason: '缺少指标提供者 storey.drift-ratio，请装配 bio-plugin-multistory',
+        }))
+        source.setResult(currentRun, false)
+        source.setChecks(skipped, sampleSpecs())
+        emit(STRUCT_EVENTS.resultChanged, { run: currentRun })
+        setStatus('已切到全部跳过：结果面板应显示「全部跳过——无法判断，不等于通过」')
+      })
+
+      document.getElementById('btn-unconfigured').addEventListener('click', () => {
+        source.setResult(currentRun, false)
+        source.setChecks([], [])
+        emit(STRUCT_EVENTS.resultChanged, { run: currentRun })
+        setStatus('已清空规格与判据：结果面板应显示「未配置规范验算」，不得显示通过')
+      })
+
+      document.getElementById('btn-reset').addEventListener('click', () => {
+        currentRun = sampleRun()
+        source.setDocument(sampleDocument())
+        source.setResult(currentRun, false)
+        source.setChecks(sampleChecks(), sampleSpecs())
+        store.select(null)
+        emit(STRUCT_EVENTS.resultChanged, { run: currentRun })
+        setStatus('已重置夹具')
+      })
+    </script>
+  </body>
+</html>
