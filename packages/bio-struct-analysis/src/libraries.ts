@@ -95,13 +95,14 @@ export const SECTION_SHAPES = [
 /**
  * 一条材料库条目：**只有物理量**，没有任何规范强度（见文件头决定二）。
  *
- * `entryId` 是稳定标识（`'C30'`、`'Q235'`），会原样写进 `origin.entryId`；
- * `name` 是给人看的显示名，允许与 `entryId` 不同（例如 `'C30 混凝土'`）。
+ * `entryId` 是稳定标识（`'C30'`、`'Q235'`），会原样写进 `origin.entryId`，
+ * **同时成为文档里的 `MaterialDef.name`**（导入即快照，见 {@link materialFromLibrary}）。
+ * `name` 只是给**库选择列表**的显示名（例如 `'C30 混凝土'`），不进文档。
  */
 export interface MaterialLibraryEntry {
-  /** 库内唯一、稳定的标识，如 `'C30'`。写进 `origin.entryId`。 */
+  /** 库内唯一、稳定的标识，如 `'C30'`；写进 `origin.entryId`，也是文档实体名。 */
   readonly entryId: string
-  /** 显示名（选择器/界面用），允许与 `entryId` 不同。 */
+  /** 显示名（**只用于库选择列表**），允许与 `entryId` 不同；不写进文档实体。 */
   readonly name: string
   /** 材料种类。 */
   readonly kind: MaterialKind
@@ -118,13 +119,15 @@ export interface MaterialLibraryEntry {
 /**
  * 一条截面库条目：几何与特性，**不含材料、不含强度**。
  *
+ * `entryId` 是稳定标识（`'HW300x300'`），会原样写进 `origin.entryId`，
+ * **同时成为文档里的 `SectionDef.name`**；`name` 只是库选择列表的显示名。
  * `params` 与 `SectionDef.params` 同形（单位**米**，界面显示 mm 是 UI 的事）；
  * `properties` 给出时 `A/Iu/Iv/J` 必须齐全且为正。
  */
 export interface SectionLibraryEntry {
-  /** 库内唯一、稳定的标识，如 `'HW300x300'`。写进 `origin.entryId`。 */
+  /** 库内唯一、稳定的标识，如 `'HW300x300'`；写进 `origin.entryId`，也是文档实体名。 */
   readonly entryId: string
-  /** 显示名（选择器/界面用）。 */
+  /** 显示名（**只用于库选择列表**）；不写进文档实体。 */
   readonly name: string
   readonly shape: SectionShape
   /** 形状参数（米）；键名由 `shape` 决定。 */
@@ -337,7 +340,12 @@ export type SectionGeometry = Pick<SectionDef, 'shape' | 'params' | 'properties'
  * （ADR-0019 §四）。出现即显式失败，而不是悄悄丢掉——静默丢弃会让库作者
  * 以为强度已经进了文档。
  *
- * `name` 原样取条目的显示名；`origin` 只用于溯源与去重，**不驱动任何计算**。
+ * `name` 取 `entry.entryId`（牌号本身就是工程师对材料的称呼，如 `'C30'`）：
+ * 文档实体名必须是**稳定标识**，而不是可被库作者随手改的显示字符串——
+ * 规范插件短期按 `MaterialDef.name` 认牌号、计算书与材料表也按它列项。
+ * 条目的显示名 `entry.name`（`'C30 混凝土'`）只留给库选择列表。
+ * 若将来需要"显示名 ≠ 牌号"，加 `grade` 字段，而不是把两者揉进 `name`。
+ * `origin` 只用于溯源与去重，**不驱动任何计算**。
  *
  * @throws 库不是材料库、条目缺字段/数值非正/泊松比越界/带强度字段时抛出，
  *         消息列出全部问题与来源库，便于库作者一次改完。
@@ -358,7 +366,7 @@ export function materialFromLibrary(
   }
 
   return {
-    name: entry.name,
+    name: entry.entryId,
     kind: entry.kind,
     E: entry.E,
     // 逐字段条件展开：`exactOptionalPropertyTypes` 下不能把 `undefined` 写进可选字段，
@@ -376,6 +384,9 @@ export function materialFromLibrary(
  * `params` 与 `properties` 做一层复制：库的条目对象通常被多个调用方共享，
  * 不复制的话，任何一处改动库数据都会改到已导入的文档实体，
  * 等于绕过撤销栈修改历史输入。数值本身是原始类型，浅复制已经足够。
+ *
+ * `name` 同样取 `entry.entryId`（`'HW300x300'` 就是工程上的型号写法）：
+ * 文档实体名是稳定标识，显示名 `entry.name`（`'HW300×300 H 型钢'`）只给选择列表。
  *
  * 条目缺 `properties` 时只接受 `shape === 'rect'` 且 `params.b/h` 为正：
  * 派生层只有这一条"按尺寸算"的路径，其它形状没有特性就算不出刚度矩阵，
@@ -399,7 +410,7 @@ export function sectionFromLibrary(
   }
 
   return {
-    name: entry.name,
+    name: entry.entryId,
     shape: entry.shape,
     params: { ...entry.params },
     ...(entry.properties === undefined ? {} : { properties: { ...entry.properties } }),
@@ -410,9 +421,10 @@ export function sectionFromLibrary(
 /**
  * 两条材料定义的**物理量**是否完全相同（`E / ν / ρ / αT`）。
  *
- * 与 `validate-document.ts` 里"该材料来自库，但已被手工修改"的判定同一口径；
- * 改一处必须同步改另一处，否则"校验器说没改、导入却认为改过"会分裂出两条定义。
- * 不比较 `name`（显示名被用户改过不算改物理量）与 `id`（同一实体的不同代号）。
+ * **唯一实现**：`validate-document.ts` 的"该材料来自库，但已被手工修改"判定
+ * 直接 import 本函数，不再有第二份副本——两边漂移会让"校验器说没改、导入却认为
+ * 改过"分裂出两条定义，排查成本极高。
+ * 不比较 `name`（名字被用户改过不算改物理量）与 `id`（同一实体的不同代号）。
  */
 export function sameMaterialPhysics(a: MaterialPhysics, b: MaterialPhysics): boolean {
   return a.E === b.E && a.nu === b.nu && a.density === b.density && a.alphaT === b.alphaT
@@ -421,7 +433,7 @@ export function sameMaterialPhysics(a: MaterialPhysics, b: MaterialPhysics): boo
 /**
  * 两条截面定义的**形状/参数/特性**是否完全相同。
  *
- * 与 `validate-document.ts` 的 `sameSectionDefinition` 同一口径（理由同上）。
+ * **唯一实现**（理由同上）：`validate-document.ts` 直接 import 本函数。
  * 参数按"键集合 + 逐值"比较，特性按 `SectionProperties` 的已知键比较。
  */
 export function sameSectionDefinition(a: SectionGeometry, b: SectionGeometry): boolean {

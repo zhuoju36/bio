@@ -193,7 +193,7 @@ test('importMaterial：返回实体 id，物理量全量复制并写 origin', ()
   assert.equal(document.materials.length, 1)
   const material = document.materials[0]
   assert.equal(material?.id, id)
-  assert.equal(material?.name, 'C30 混凝土')
+  assert.equal(material?.name, 'C30', '文档实体名取 entryId，不是库显示名')
   assert.equal(material?.kind, 'concrete')
   assert.equal(material?.E, 3.0e10)
   assert.equal(material?.nu, 0.2)
@@ -346,7 +346,7 @@ test('importSection：返回 id，shape/params/properties 全量复制并写 ori
   const id = workbench.importSection('gb-cn', 'HW300x300')
   const section = workbench.document().sections[0]
   assert.equal(section?.id, id)
-  assert.equal(section?.name, 'HW300×300 H 型钢')
+  assert.equal(section?.name, 'HW300x300', '截面实体名同样取 entryId')
   assert.equal(section?.shape, 'H')
   assert.deepEqual(section?.params, { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 })
   assert.deepEqual(section?.properties, HW300.properties)

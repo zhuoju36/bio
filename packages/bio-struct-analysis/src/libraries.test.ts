@@ -83,7 +83,7 @@ test('materialFromLibrary：物理量全量复制，origin 记录库 id / 版本
   const library = materialLibrary()
   const definition = materialFromLibrary(library, MATERIAL_ENTRY)
 
-  assert.equal(definition.name, 'C30 混凝土')
+  assert.equal(definition.name, 'C30', '文档实体名取 entryId（稳定标识），不是库显示名')
   assert.equal(definition.kind, 'concrete')
   assert.equal(definition.E, 3.0e10)
   assert.equal(definition.nu, 0.2)
@@ -96,6 +96,23 @@ test('materialFromLibrary：物理量全量复制，origin 记录库 id / 版本
     entryId: 'C30',
   })
   assert.equal('id' in definition, false, 'id 由文档发号，转换函数不产生')
+})
+
+test('导入后的实体名取 entryId：库显示名只留给选择列表（ADR-0019 裁决）', () => {
+  const material = materialFromLibrary(materialLibrary(), MATERIAL_ENTRY)
+  const section = sectionFromLibrary(sectionLibrary(), SECTION_ENTRY)
+
+  // 库条目的显示名保持原样（选择器要好看），但文档实体名必须是稳定标识：
+  // 规范插件短期按 MaterialDef.name 认牌号，名字可改会让语义匹配静默失效。
+  assert.equal(MATERIAL_ENTRY.name, 'C30 混凝土')
+  assert.equal(SECTION_ENTRY.name, 'HW300×300 H 型钢')
+  assert.equal(material.name, 'C30')
+  assert.equal(section.name, 'HW300x300')
+  assert.equal(
+    material.origin.kind === 'library' ? material.origin.entryId : undefined,
+    material.name,
+    'origin.entryId 与实体名同值：溯源与去重读的是同一个标识',
+  )
 })
 
 test('materialFromLibrary：没给的可选物理量不写进定义（不出现 undefined 键）', () => {
@@ -194,7 +211,7 @@ test('sameMaterialPhysics：只比物理量，name 不影响；E 改变则不同
 test('sectionFromLibrary：shape / params / properties 全量复制，origin 正确', () => {
   const definition = sectionFromLibrary(sectionLibrary(), SECTION_ENTRY)
 
-  assert.equal(definition.name, 'HW300×300 H 型钢')
+  assert.equal(definition.name, 'HW300x300', '截面实体名同样取 entryId')
   assert.equal(definition.shape, 'H')
   assert.deepEqual(definition.params, SECTION_ENTRY.params)
   assert.deepEqual(definition.properties, SECTION_ENTRY.properties)

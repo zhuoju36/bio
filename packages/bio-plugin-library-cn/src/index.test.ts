@@ -274,6 +274,7 @@ test('端到端：从内置库导入 C30 与 HW300×300，文档实体带 origin
   const document = ctx.structAnalysis.document()
   const material = document.materials.find((candidate) => candidate.id === materialId)
   const section = document.sections.find((candidate) => candidate.id === sectionId)
+  assert.equal(material?.name, 'C30', '文档实体名取 entryId；库显示名只给选择列表')
   assert.equal(material?.E, 3.0e10)
   assert.deepEqual(material?.origin, {
     kind: 'library',
@@ -281,6 +282,7 @@ test('端到端：从内置库导入 C30 与 HW300×300，文档实体带 origin
     libraryVersion: '2024-11',
     entryId: 'C30',
   })
+  assert.equal(section?.name, 'HW300x300')
   assert.equal(section?.shape, 'H')
   assert.deepEqual(section?.params, { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 })
   assert.deepEqual(section?.origin, {
@@ -320,7 +322,7 @@ test('缺库不影响可算性：没装库插件的环境也能打开并检查�
   assert.equal(report.ok, true, '物理量已在文档里，缺库插件不该产生 error')
   assert.deepEqual(
     withoutLibrary.structAnalysis.document().materials.map((material) => material.name),
-    ['C30 混凝土'],
+    ['C30'],
   )
 
   await secondWorkbench.dispose()
