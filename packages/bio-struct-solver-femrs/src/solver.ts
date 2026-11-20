@@ -273,10 +273,14 @@ export class FemrsSolver implements StructSolverService {
     const bDir = props['bDir']
     const hDir = props['hDir']
 
-    if (typeof E !== 'number') {
+    if (!isPositive(E)) {
+      // 键的**存在性**已由 IR 校验的 requiredProps 保证；能走到这里通常是值非法
+      // （字符串、0、NaN、Infinity）。这些值会让刚度矩阵退化或整片变成 NaN，
+      // 而内核不会报错——只能是适配层显式拒绝。
       throw new Error(
-        `单元 ${element.id} 缺少弹性模量 E（Pa）；刚度矩阵没有 E 无据可依，` +
-          `请由派生规则从材料定义写入。实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
+        `单元 ${element.id} 的弹性模量 E=${describeValue(E)} 非法：必须是正的有限数（Pa）；` +
+          '零/非有限值会让刚度矩阵退化或变成 NaN。' +
+          `实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
       )
     }
     if (!isVector3(bDir) || !isVector3(hDir)) {

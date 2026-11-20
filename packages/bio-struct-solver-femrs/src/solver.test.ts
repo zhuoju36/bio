@@ -507,7 +507,7 @@ test('截面来源：properties 路径的主轴与 femrs 局部轴不重合时�
   assert.notEqual(frame.iy, EQUIVALENT_MOMENTS.Iu, '投影必须真的发生，不能把 Iu 直接当 iy')
 })
 
-test('截面来源：E 不是数值时显式失败，并列出实际 props 键', async () => {
+test('截面来源：E 不是正的有限数时显式失败，并列出实际 props 键', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
@@ -522,7 +522,21 @@ test('截面来源：E 不是数值时显式失败，并列出实际 props 键',
           hDir: [0, 0, 1],
         }),
       ),
-    /缺少弹性模量 E[\s\S]*实际 props 键/,
+    /弹性模量 E="3e10" 非法[\s\S]*实际 props 键/,
+  )
+
+  // NaN E 同样必须挡住：否则刚度矩阵整片 NaN，内核不会报错。
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithProps({
+          E: Number.NaN,
+          ...EQUIVALENT_MOMENTS,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+        }),
+      ),
+    /弹性模量 E=NaN 非法/,
   )
 })
 
