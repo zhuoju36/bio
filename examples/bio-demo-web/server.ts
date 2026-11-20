@@ -31,6 +31,8 @@ import { StructModelStore } from '@zhuoju36/bio-struct-model'
 import { buildWorkspace, listWorkspaces } from './src/model.ts'
 import { PROFILES, findProfile } from './src/profiles.ts'
 import { solveRequest } from './src/solve.ts'
+import { buildStructSnapshot } from './src/struct-snapshot.ts'
+import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
 
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -176,6 +178,27 @@ const capabilities = {
     (host.ctx as unknown as Record<string, unknown>)['structAnalysis'] !== undefined,
   ai: (host.ctx as unknown as Record<string, unknown>)['ai'] !== undefined,
 }
+
+/**
+ * 结构工作台的事件桥。
+ *
+ * `ctx.structAnalysis` 的两条事件是**服务端 Cordis 事件**，浏览器收不到。
+ * 这里接一个扇出 Hub，HTTP 层再把它写成 SSE。事件载荷只带元数据
+ * （见 `src/struct-events.ts`），完整数据仍由 `/api/struct/state` 提供。
+ */
+const structEvents = new StructEventHub()
+const detachStructEvents = capabilities.structAnalysis
+  ? bridgeStructEvents(host.ctx, structEvents)
+  : () => {}
+
+/** 进程退出时解除事件订阅（对长时间运行的演示进程是整洁，对测试是防泄漏）。 */
+function shutdown(): void {
+  detachStructEvents()
+  structEvents.close()
+  server.close()
+}
+process.once('SIGINT', shutdown)
+process.once('SIGTERM', shutdown)
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -611,6 +634,72 @@ const server = createServer(async (request, response) => {
         elements: derived.model.elements.length,
         levels: [...new Set(derived.model.nodes.map((n) => n.coords[2]))].sort((a, b) => a - b),
         elapsedMs: Date.now() - started,
+      })
+      return
+    }
+
+    // ── 结构工作台：浏览器只读快照 + 事件流 ─────────────────────
+    //
+    // `GET` 只读：不打开文档、不求解、不发事件。若在这里"顺手打开默认工作区"，
+    // 一次轮询就会把用户正在看的结果换成另一份文档的结果。
+    if (url.pathname === '/api/struct/state') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error:
+            `当前 profile（${profile.id}）没有装配结构工作台` +
+            '（bio-plugin-struct-workbench），没有可显示的结构文档与结果。',
+        })
+        return
+      }
+      json(response, 200, buildStructSnapshot(host.ctx.structAnalysis))
+      return
+    }
+
+    // SSE：`event:` 直接用 Cordis 的事件名，浏览器 EventSource 按同名监听。
+    // 载荷只有元数据（见 src/struct-events.ts），完整快照仍走 /api/struct/state。
+    if (url.pathname === '/api/struct/events') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: `当前 profile（${profile.id}）没有装配结构工作台，没有事件可推。`,
+        })
+        return
+      }
+      response.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+      })
+      // 先写一行注释：让浏览器立刻把连接视为已建立，而不是等第一条事件。
+      response.write(': connected\n\n')
+      const unsubscribe = structEvents.subscribe((event) => {
+        try {
+          response.write(`event: ${event.event}\ndata: ${JSON.stringify(event.data)}\n\n`)
+        } catch (error) {
+          // 单个连接写失败（浏览器已关标签页等）不应影响其他连接。
+          console.error('[bio-demo] 结构事件推送失败', error)
+          cleanup()
+        }
+      })
+      // 心跳：代理会掐掉长时间无数据的连接；注释行不触发浏览器事件。
+      const heartbeat = setInterval(() => {
+        response.write(': ping\n\n')
+      }, 15_000)
+      heartbeat.unref()
+
+      let closed = false
+      /** 关闭清理可重入：request close 与 response error 可能都触发。 */
+      function cleanup(): void {
+        if (closed) return
+        closed = true
+        clearInterval(heartbeat)
+        unsubscribe()
+      }
+      request.once('close', cleanup)
+      // 已断开的 socket 上写数据会触发 response 的 'error'（如 EPIPE）；
+      // 不监听会让整个演示进程因一个关掉的标签页而崩掉。
+      response.once('error', (error) => {
+        console.error('[bio-demo] 结构事件连接出错，已关闭', error)
+        cleanup()
       })
       return
     }

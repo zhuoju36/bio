@@ -1,0 +1,327 @@
+/**
+ * 宿主侧的**结构工作台数据源适配器**。
+ *
+ * 工作台客户端插件（`packages/bio-plugin-struct-workbench/client/`）不 import
+ * 服务端包，它只认一组只读方法（契约见该包 `client/store.js` 文件头）：
+ *
+ * ```js
+ * {
+ *   document(), result(), stale, checkSpecs(), runChecks(),
+ *   on(event, handler),   // 可选
+ * }
+ * ```
+ *
+ * 服务端的 `ctx.structAnalysis` 恰好也是这组方法，但它活在 Node 进程里。
+ * 本文件把浏览器能拿到的两个通道拼成同一个形状：
+ *
+ * | 客户端要的 | 浏览器里的来源 |
+ * |---|---|
+ * | `document()` / `result()` / `stale` / `checkSpecs()` / `runChecks()` | `GET /api/struct/state`（快照） |
+ * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
+ *
+ * ## 为什么事件到达时要**先重读快照、再通知面板**
+ *
+ * 客户端 `store.applyEvent` 收到事件后会立刻 `refresh()` 重读数据源；
+ * 如果本适配器还没把新快照装进来，`refresh()` 读到的就是旧数据，
+ * 界面会"收到变更却显示旧结果"——这是最危险的一类静默错误。
+ * 因此事件处理是串行的：`load()` 成功后才调用面板的 handler。
+ * 若 `load()` 失败，**清空快照**再通知：让界面显示"读不到"，
+ * 而不是继续展示可能已经过期的数字。
+ *
+ * ## 为什么不用 `api.structAnalysis` / `globalThis.__BIO_STRUCT_WORKBENCH__`
+ *
+ * 客户端按 `structWorkbench → structAnalysis → globalThis` 三条优先级找源。
+ * 应用宿主明确选**第一条**（`api.structWorkbench`，专为浏览器扩展预留的槽位），
+ * 不挂全局变量、也不复用服务面方法名——否则同一份界面会有两个可能的来源，
+ * 排查"为什么面板是空的"时要猜是哪一条生效了。
+ */
+
+/** 两条结构事件名。与 `STRUCT_EVENTS` / 客户端 `store.js` 同名。 */
+export const STRUCT_EVENT_NAMES = {
+  documentChanged: 'struct/document-changed',
+  resultChanged: 'struct/result-changed',
+}
+
+const KNOWN_EVENTS = [STRUCT_EVENT_NAMES.documentChanged, STRUCT_EVENT_NAMES.resultChanged]
+
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 用两个可注入的通道造一个数据源（浏览器与 Node 测试共用）。
+ *
+ * @param {{
+ *   load: () => Promise<object>,             // 读一份 `/api/struct/state` 快照
+ *   subscribe?: (handlers: {
+ *     onEvent: (event: string, payload: object) => void,
+ *     onError?: (error: Error) => void,
+ *   }) => (() => void) | undefined,          // 订阅两条事件；返回解除函数
+ * }} options
+ */
+export function createStructWorkbenchSource(options) {
+  if (options === null || typeof options !== 'object' || typeof options.load !== 'function') {
+    throw new Error('createStructWorkbenchSource 需要 load()：它负责读取 /api/struct/state')
+  }
+
+  const load = options.load
+  const subscribe = typeof options.subscribe === 'function' ? options.subscribe : undefined
+
+  /** event → Set<handler>。 */
+  const handlers = new Map(KNOWN_EVENTS.map((event) => [event, new Set()]))
+
+  let snapshot = null
+  let loadError = null
+  let started = false
+  let disposed = false
+  let unsubscribeTransport = () => {}
+  /** 首屏读取只做一次：`ready()` 与第一次订阅共用同一个 promise。 */
+  let initialLoad = null
+  /** 串行队列：保证"先装快照、再通知"，且多次事件不会乱序覆盖。 */
+  let queue = Promise.resolve()
+
+  function requireSnapshot() {
+    if (loadError !== null) {
+      throw new Error(`读取结构工作台快照失败：${messageOf(loadError)}`)
+    }
+    if (snapshot === null) {
+      throw new Error('结构工作台快照尚未载入（宿主正在读取 /api/struct/state）。')
+    }
+    return snapshot
+  }
+
+  function dispatch(event, payload) {
+    const set = handlers.get(event)
+    if (set === undefined) return
+    for (const handler of [...set]) {
+      try {
+        handler(payload ?? {})
+      } catch (error) {
+        // 一个面板的订阅者炸了，不该让其他面板收不到更新（与客户端 store 同策略）。
+        console.error(`[bio-demo] 结构工作台事件 ${event} 的订阅者执行失败`, error)
+      }
+    }
+  }
+
+  /** 排队读一次快照；返回本次读取的 promise（失败会 reject，由调用方决定怎么报）。 */
+  function enqueueLoad() {
+    const run = queue.then(async () => {
+      if (disposed) return
+      try {
+        const next = await load()
+        snapshot = next
+        loadError = null
+      } catch (error) {
+        // 读失败时清空快照：继续用上一份会让"改过的模型"配上"没变的数字"。
+        snapshot = null
+        loadError = error
+        throw error
+      }
+    })
+    // 队列本身不因一次失败而断掉：下一次事件仍要能重新读取。
+    queue = run.catch(() => {})
+    return run
+  }
+
+  function handleEvent(event, payload) {
+    if (disposed || !handlers.has(event)) return
+    enqueueLoad()
+      .then(
+        () => dispatch(event, payload),
+        // 读取失败也要通知：面板要显示"读不到快照"，不能继续画旧数字。
+        () => dispatch(event, payload),
+      )
+      .catch(() => {})
+  }
+
+  function start() {
+    if (started || disposed) return
+    started = true
+    if (subscribe !== undefined) {
+      try {
+        const dispose = subscribe({
+          onEvent: handleEvent,
+          onError: (error) => {
+            console.error('[bio-demo] 结构工作台事件通道异常', error)
+          },
+        })
+        if (typeof dispose === 'function') unsubscribeTransport = dispose
+      } catch (error) {
+        // 订阅失败不阻塞首屏：没有事件就只剩首屏快照，用户会看到界面不刷新。
+        console.error('[bio-demo] 订阅结构工作台事件失败', error)
+      }
+    }
+  }
+
+  /**
+   * 开始订阅并读取首屏快照。
+   *
+   * 若客户端在 `ready()` 之前就 `on()` 了（手工夹具 / 宿主忘了 await），
+   * 首屏读完后补发一条 `document-changed`：store 会重新读源并重画，
+   * 而不是停在"快照尚未载入"。
+   */
+  function ensureStarted() {
+    start()
+    if (initialLoad === null) {
+      initialLoad = enqueueLoad()
+      initialLoad.then(
+        () => {
+          if (!disposed) dispatch(STRUCT_EVENT_NAMES.documentChanged, { invalidated: [] })
+        },
+        () => {},
+      )
+    }
+    return initialLoad
+  }
+
+  /** 首屏快照读取完成；失败时 reject（数据源仍可订阅，但界面会显示读取错误）。 */
+  function ready() {
+    return ensureStarted()
+  }
+
+  function document() {
+    const current = requireSnapshot()
+    if (current.document === null || current.document === undefined) {
+      throw new Error(
+        typeof current.documentError === 'string' && current.documentError.length > 0
+          ? current.documentError
+          : '尚未打开项目文档。',
+      )
+    }
+    return current.document
+  }
+
+  function result() {
+    return requireSnapshot().run ?? undefined
+  }
+
+  function checkSpecs() {
+    return requireSnapshot().checkSpecs ?? []
+  }
+
+  function runChecks() {
+    const current = requireSnapshot()
+    if (typeof current.checksError === 'string' && current.checksError.length > 0) {
+      throw new Error(current.checksError)
+    }
+    return current.checks
+  }
+
+  function on(event, handler) {
+    const set = handlers.get(event)
+    if (set === undefined) {
+      // 客户端只订阅结构领域的两条；其他平台事件一律忽略。
+      return () => {}
+    }
+    if (typeof handler !== 'function') {
+      throw new Error(`on(${JSON.stringify(event)}) 需要一个函数处理器`)
+    }
+    set.add(handler)
+    // 先订阅、后读快照：两次操作之间产生的变更不会丢。
+    ensureStarted()
+    return () => {
+      set.delete(handler)
+    }
+  }
+
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    try {
+      unsubscribeTransport()
+    } catch (error) {
+      console.error('[bio-demo] 解除结构工作台事件订阅失败', error)
+    }
+    unsubscribeTransport = () => {}
+    handlers.clear()
+    snapshot = null
+  }
+
+  return {
+    document,
+    result,
+    checkSpecs,
+    runChecks,
+    on,
+    ready,
+    dispose,
+    get stale() {
+      // 没有快照时按过期处理：宁可显示"结果不可用"，也不让界面误信旧值。
+      return snapshot === null ? true : snapshot.stale === true
+    },
+  }
+}
+
+/**
+ * 面向本演示应用的数据源：`fetch` + `EventSource`。
+ *
+ * @param {{
+ *   baseUrl?: string,
+ *   fetch?: typeof fetch,
+ *   EventSource?: typeof EventSource,
+ * }} [options]
+ */
+export function createHttpStructWorkbenchSource(options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const EventSourceImpl = options.EventSource ?? globalThis.EventSource
+
+  async function load() {
+    if (typeof fetchImpl !== 'function') {
+      throw new Error('当前环境没有 fetch，无法读取结构工作台快照')
+    }
+    const response = await fetchImpl(`${baseUrl}/api/struct/state`, {
+      headers: { accept: 'application/json' },
+    })
+    if (!response.ok) {
+      let reason = `HTTP ${response.status}`
+      try {
+        const payload = await response.json()
+        if (typeof payload?.error === 'string') reason = payload.error
+      } catch {
+        // 响应体不是 JSON：保留状态码作为原因，不吞掉失败。
+      }
+      throw new Error(reason)
+    }
+    return response.json()
+  }
+
+  function subscribe(handlers) {
+    if (typeof EventSourceImpl !== 'function') {
+      handlers.onError?.(
+        new Error('浏览器不支持 EventSource：只能显示首屏快照，收不到结构变更事件。'),
+      )
+      return () => {}
+    }
+    const source = new EventSourceImpl(`${baseUrl}/api/struct/events`)
+    const onMessage = (event) => {
+      let payload = {}
+      if (typeof event.data === 'string' && event.data.length > 0) {
+        try {
+          payload = JSON.parse(event.data)
+        } catch {
+          // 事件载荷坏掉时仍按"变了"处理：客户端会重读快照，数据以快照为准。
+          payload = {}
+        }
+      }
+      handlers.onEvent(event.type, payload)
+    }
+    for (const event of KNOWN_EVENTS) {
+      source.addEventListener(event, onMessage)
+    }
+    // EventSource 会在断线后自动重连，但**不重放**断开期间的事件。
+    // 重连成功时主动重读一次快照，否则界面会停在旧状态，直到下一次有人改文档。
+    // 第一次 open 不重复读：`ready()` 已经读过首屏。
+    let openedOnce = false
+    source.addEventListener('open', () => {
+      if (!openedOnce) {
+        openedOnce = true
+        return
+      }
+      handlers.onEvent(STRUCT_EVENT_NAMES.documentChanged, { invalidated: [] })
+    })
+    return () => source.close()
+  }
+
+  return createStructWorkbenchSource({ load, subscribe })
+}
