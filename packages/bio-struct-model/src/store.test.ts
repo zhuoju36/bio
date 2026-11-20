@@ -6,10 +6,14 @@ import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
+  DocumentMember,
   LoadPattern,
   MaterialDef,
+  Point3,
   ProjectDocument,
   SectionDef,
+  Support,
+  SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
 
 import type { StructModel } from './model.ts'
@@ -137,6 +141,42 @@ function newCase(
 /** 一份与文档无关的新截面定义（id 由仓库分配）。 */
 function newSection(name = '新截面'): Omit<SectionDef, 'id'> {
   return { name, shape: 'rect', params: { b: 0.2, h: 0.4 } }
+}
+
+/** 一份与文档无关的新构件定义（id 由仓库分配）；默认一根落在屋面层的新梁。 */
+function newMember(
+  overrides: Partial<Omit<DocumentMember, 'id'>> = {},
+): Omit<DocumentMember, 'id'> {
+  return {
+    kind: 'beam',
+    name: '新梁',
+    sectionId: 5,
+    materialId: 6,
+    points: [
+      [0, 0, 4],
+      [6, 0, 4],
+    ],
+    ...overrides,
+  }
+}
+
+/** 一份与文档无关的新支座定义（id 由仓库分配）；默认固定端。 */
+function newSupport(overrides: Partial<Omit<Support, 'id'>> = {}): Omit<Support, 'id'> {
+  return {
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'fixed',
+    ...overrides,
+  }
+}
+
+/** 取出一次调用的错误消息；没有抛错时返回空串（用于断言消息内容）。 */
+function errorMessage(run: () => void): string {
+  try {
+    run()
+  } catch (error) {
+    return (error as Error).message
+  }
+  return ''
 }
 
 test('往返：from(JSON 往返后的 snapshot) 与原仓库等价', () => {
@@ -955,4 +995,284 @@ test('往返：改样式后重新派生，工况展开出的 IR 荷载随之变�
   })
   const after = store.derive().model.loadCases?.[0]?.elementLoads?.[0]?.components?.[2]
   assert.equal(after, -60_000, '改样式必须改变引用它的工况派生结果')
+})
+
+/* ───────────────────────────── 构件 CRUD ───────────────────────────── */
+
+test('构件：新建从 nextId 发号，撤销退回计数器，重做复用同一个 id', () => {
+  const store = createStore()
+  const id = store.addMember(newMember())
+
+  assert.equal(id, 9)
+  assert.equal(store.get(id)?.name, '新梁')
+  assert.equal(store.members().length, 4)
+  assert.equal(store.snapshot().nextId, 10)
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.get(id), undefined)
+  assert.equal(store.snapshot().nextId, 9, '撤销一次创建应恢复创建前的计数器')
+
+  assert.equal(store.redo(), true)
+  assert.equal(store.get(id)?.id, id, '重做必须恢复同一个 id，而不是重新发号')
+  assert.equal(store.snapshot().nextId, 10)
+})
+
+test('构件：整体替换几何可撤销，撤销后逐字段恢复', () => {
+  const store = createStore()
+  const before = store.get(1)!
+
+  store.updateMember(1, {
+    ...before,
+    name: 'C1 加高',
+    points: [
+      [0, 0, 0],
+      [0, 5, 0],
+    ],
+  })
+  assert.equal(store.get(1)?.name, 'C1 加高')
+  assert.deepEqual(store.get(1)?.points, [
+    [0, 0, 0],
+    [0, 5, 0],
+  ])
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.get(1), before)
+})
+
+test('构件：引用的截面/材料不存在时拒绝写入，失败不改文档', () => {
+  const store = createStore()
+  const before = store.get(1)!
+
+  assert.throws(() => store.addMember(newMember({ sectionId: 999 })), /不存在的截面 999/)
+  assert.throws(() => store.addMember(newMember({ materialId: 999 })), /不存在的材料 999/)
+  assert.throws(
+    () => store.updateMember(1, { ...before, sectionId: 999 }),
+    /不存在的截面 999/,
+  )
+  assert.equal(store.members().length, 3, '拒绝的新建不得留下构件')
+  assert.deepEqual(store.get(1), before, '拒绝的修改不得改动构件')
+})
+
+test('构件几何：控制点不足 / 非 3 分量 / NaN / Infinity 都拒绝', () => {
+  const store = createStore()
+
+  assert.throws(
+    () => store.addMember(newMember({ points: [[0, 0, 0]] })),
+    /至少需要 2 个控制点/,
+  )
+  assert.throws(
+    () =>
+      store.addMember(
+        newMember({ points: [[0, 0, 0], [1, 0]] as unknown as readonly Point3[] }),
+      ),
+    /第 2 个控制点必须是 3 个有限数值/,
+  )
+  assert.throws(
+    () =>
+      store.addMember(
+        newMember({ points: [[0, 0, Number.NaN], [1, 0, 0]] }),
+      ),
+    /第 1 个控制点必须是 3 个有限数值/,
+  )
+  assert.throws(
+    () =>
+      store.addMember(
+        newMember({ points: [[0, 0, 0], [Number.POSITIVE_INFINITY, 0, 0]] }),
+      ),
+    /第 2 个控制点必须是 3 个有限数值/,
+  )
+  assert.throws(
+    () => store.addMember(newMember({ points: null as unknown as readonly Point3[] })),
+    /points 必须是控制点数组/,
+  )
+  assert.equal(store.members().length, 3, '几何非法的新建不得写入')
+})
+
+test('构件几何：首尾重合（精确或容差内）拒绝，超过容差才接受', () => {
+  const store = createStore()
+
+  assert.throws(
+    () =>
+      store.addMember(
+        newMember({ points: [[1, 2, 3], [1, 2, 3]] }),
+      ),
+    /在结点合并容差/,
+  )
+  assert.throws(
+    () =>
+      store.addMember(
+        // 4e-7 m 小于 NODE_SNAP_TOLERANCE（1e-6 m）：派生会把它合并成同一个结点。
+        newMember({ points: [[0, 0, 0], [4e-7, 0, 0]] }),
+      ),
+    /在结点合并容差/,
+  )
+
+  const accepted = store.addMember(newMember({ points: [[0, 0, 0], [1e-3, 0, 0]] }))
+  assert.ok(store.get(accepted), '超过合并容差的两端点必须允许')
+  assert.equal(store.members().length, 4)
+})
+
+test('构件：sectionId / materialId 可缺省，派生显式说明缺什么', () => {
+  const store = createStore()
+  // exactOptionalPropertyTypes 下不能显式传 undefined，用解构真正"省略"这两个键。
+  const { sectionId: _sectionId, materialId: _materialId, ...withoutRefs } = newMember()
+  const id = store.addMember(withoutRefs)
+
+  assert.ok(store.get(id), '编辑入口只拦引用悬空，不替派生规则要求必须给出截面/材料')
+  assert.equal(store.get(id)?.sectionId, undefined)
+  assert.throws(() => store.derive(), /构件 9（beam）没有 sectionId/)
+})
+
+test('构件：删除未被引用的构件成功可撤销，且不回退 nextId', () => {
+  const store = createStore()
+  const before = store.get(3)!
+
+  store.removeMember(3)
+  assert.equal(store.get(3), undefined)
+  assert.equal(store.members().length, 2)
+  assert.equal(store.snapshot().nextId, 9, '删除实体不得回退高水位')
+  assert.equal(store.derive().model.elements.length, 2, '删构件后派生单元数应减少')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.get(3), before, '撤销删除必须恢复构件的全部字段')
+  assert.equal(store.members().length, 3)
+})
+
+test('删除构件：被支座引用时拒绝并列出支座 id 与端点', () => {
+  const store = createStore()
+  const supportId = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: 1, end: 'i' } }),
+  )
+
+  const message = errorMessage(() => store.removeMember(1))
+  assert.match(message, new RegExp(`仍被 1 处引用：支座 ${supportId}（构件 1 的 i 端）`))
+  assert.match(message, /请先删除这些支座/)
+  assert.ok(store.get(1), '拒绝删除后构件必须原样保留')
+
+  // 先删支座再删构件：走得通，且两者都能撤销恢复。
+  store.removeSupport(supportId)
+  store.removeMember(1)
+  assert.equal(store.get(1), undefined)
+  store.undo()
+  assert.ok(store.get(1))
+})
+
+test('删除构件：被结点/线/面荷载引用时拒绝，消息给出样式名与荷载类型', () => {
+  const store = createStore()
+  const patternId = store.addPattern({
+    name: '恒载样式',
+    kind: 'dead',
+    loads: [
+      { kind: 'nodal', member: 3, end: 'i', components: { fz: -1000 } },
+      { kind: 'line', member: 3, direction: 'local-z', q: -30_000 },
+      { kind: 'surface', member: 3, direction: 'global-Z', q: -5000 },
+    ],
+  })
+
+  const message = errorMessage(() => store.removeMember(3))
+  assert.match(message, /仍被 3 处引用/)
+  assert.match(
+    message,
+    new RegExp(`荷载样式 恒载样式（id ${patternId}）的结点荷载（i 端）`),
+  )
+  assert.match(message, /的线荷载/)
+  assert.match(message, /的面荷载/)
+  assert.ok(store.get(3))
+})
+
+test('删除构件：支座与荷载同时引用时一次列全，不只报第一个', () => {
+  const store = createStore()
+  const supportId = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: 3, end: 'j' }, preset: 'pinned' }),
+  )
+  const patternId = store.addPattern({
+    name: '恒载样式',
+    kind: 'dead',
+    loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -1 }],
+  })
+
+  const message = errorMessage(() => store.removeMember(3))
+  assert.match(message, /仍被 2 处引用/)
+  assert.match(message, new RegExp(`支座 ${supportId}（构件 3 的 j 端）`))
+  assert.match(message, new RegExp(`荷载样式 恒载样式（id ${patternId}）的线荷载`))
+})
+
+test('依赖图：新建构件后 member → element 边与派生结点/单元数正确', () => {
+  const store = createStore()
+  const beforeNodes = store.derive().model.nodes.length
+
+  const id = store.addMember(
+    newMember({
+      points: [
+        [0, 0, 4],
+        [6, 0, 4],
+      ],
+    }),
+  )
+
+  // 增删构件会让 element id 整体挪位，命令内部必须已经按新映射重建边。
+  assert.deepEqual(store.graph.dependents(NODES.member(id)), [NODES.element(4)])
+
+  const derived = store.derive()
+  assert.equal(derived.model.nodes.length, beforeNodes + 2, '新构件带来两个新结点')
+  assert.equal(derived.model.elements.length, 4)
+  assert.equal(derived.memberToElement.get(id), 4)
+})
+
+test('依赖图：删除构件后 element 编号重排，图跟着重排而不是指向旧单元', () => {
+  const store = createStore()
+  store.derive()
+
+  store.removeMember(2)
+  // 旧图会留下 member:3 → element:3；删掉 C2 后 B1 实际是 element:2。
+  assert.deepEqual(store.graph.dependents(NODES.member(3)), [NODES.element(2)])
+  assert.equal(store.derive().memberToElement.get(3), 2)
+})
+
+test('依赖图：改构件几何后结果失效，且不波及别的构件', () => {
+  const store = createStore()
+  store.derive()
+  store.clearInvalidation()
+
+  store.updateMember(1, {
+    ...store.get(1)!,
+    points: [
+      [0, 0, 0],
+      [0, 3, 0],
+    ],
+  })
+
+  const affected = store.affected()
+  assert.ok(affected.includes(NODES.member(1)))
+  assert.ok(affected.includes(NODES.element(1)))
+  assert.equal(affected.at(-1), NODES.result, '结果必须排在最后（拓扑序）')
+  assert.ok(!affected.includes(NODES.member(3)), '未改动的梁不应失效')
+})
+
+test('依赖图：新建与删除构件都会让结果失效', () => {
+  const store = createStore()
+  store.derive()
+  store.clearInvalidation()
+
+  const added = store.addMember(newMember())
+  assert.ok(store.affected().includes(NODES.result), '新增构件必须让结果过期')
+
+  store.clearInvalidation()
+  store.removeMember(added)
+  assert.ok(store.affected().includes(NODES.result), '删除构件必须让结果过期')
+})
+
+test('新建：构件与支座也走同一条 nextId 高水位守卫', () => {
+  const source = baseDocument()
+  const store = new StructModelStore({
+    name: '坏水位',
+    members: source.members,
+    sections: source.sections,
+    materials: source.materials,
+    nextId: 1,
+  })
+  const expected = /nextId=1 不大于现有最大实体 id 6.*nextId 提到 7 以上/
+
+  assert.throws(() => store.addMember(newMember()), expected)
+  assert.throws(() => store.addSupport(newSupport()), expected)
 })
