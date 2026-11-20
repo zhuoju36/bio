@@ -1,0 +1,738 @@
+/**
+ * 结构**文档层**契约 —— 文档是唯一真相。
+ *
+ * 三层数据的划分见 [ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md) §一：
+ * 文档（本文件）→ 派生 → 分析模型 IR（`model.ts`）→ 求解 → 结果。
+ * **结果不进本文件**：旧结果一旦存进文档，改完模型之后它仍然"看起来有效"，
+ * 那是比报错危险得多的静默错误。
+ *
+ * 本文件只描述"文档里有什么"，不含派生规则、不含求解语义、不含界面单位换算。
+ * 全部数值一律 **SI**（米 / N / Pa）；工程单位显示（如 mm）只发生在界面层。
+ *
+ * **本分支暂不纳入、已明确延后的字段**（数据清单标 ❌ 的项，按
+ * [struct-roadmap.md](../../../docs/struct-roadmap.md) 排期）：
+ *  - 构件端部释放 / 偏心 / 洞口：T2 已在 IR 落 `releases`；文档层字段随 T4（存储往返）
+ *    与 T6（派生接线）落地；
+ *  - 半刚性节点：数据清单 Q4 未决，等 RFC 后再进文档；
+ *  - 组合包络：属于结果后处理，延后到 T9（规范验算）；
+ *  - 风/地震取值依据：归 T7（特化）与 T8（材料/截面库）；本文件只存施加结果；
+ *  - 自由文本 `assumptions`（数据清单 §2⑨）：延后到 T9/T10。
+ */
+
+import type { Guid } from '@zhuoju36/bio-core'
+
+/**
+ * 文档格式版本。
+ *
+ * 版本号只增不减：读取到不支持的版本时显式拒绝，而不是按当前结构"猜着读"。
+ * 猜错的代价是字段错位后仍然能算出数——这种错误没有任何地方会报警。
+ */
+export const FORMAT_VERSION = 1
+
+/**
+ * 当前符号约定版本（坐标系、局部轴、弯矩与荷载正负号）。
+ *
+ * **不是配置项**（ADR-0017 §八）：可配置的符号约定会让同一份模型算出
+ * "看起来都正常、结论相反"的结果，计算书也就无法复现。
+ * 要改就升级版本号并迁移数据。
+ */
+export const CONVENTIONS = 'bio/v1'
+
+/**
+ * 文档里允许出现的最小 JSON 值形状。
+ *
+ * 刻意自行声明而不引第三方 JSON 类型：本包必须零外部运行时依赖、能进浏览器，
+ * 而 `Group.attributes` 的解释权属于特化插件，核心只需要装得下、存得住。
+ */
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly JsonValue[]
+  | { readonly [key: string]: JsonValue }
+
+/** 三维坐标（米）。 */
+export type Point3 = readonly [number, number, number]
+
+/**
+ * 结点吸附容差（米）。
+ *
+ * 派生把坐标落在同一容差内的构件端点合并成同一个结点；
+ * 文档校验用**同一个容差**判断"两条结点荷载是不是落在同一物理结点"。
+ * 1e-6 m（1 µm）远小于工程几何尺度，又足够吸收 CAD 导出的浮点尾差，
+ * 与 `DerivationRules.nodeTolerance` 的默认值一致——派生规则若改了容差，这里要同步。
+ */
+export const NODE_SNAP_TOLERANCE = 1e-6
+
+/**
+ * 结点合并键（逐轴量化）。
+ *
+ * 规则必须与 `bio-struct-model` 的 `derive.ts` 中
+ * `quantize(value, tolerance) = Math.round(value / tolerance)` **完全一致**：
+ * 欧氏距离与逐轴量化在边界上不等价，两边不一致会出现"校验说同一结点、
+ * 派生却合并成两个"（或相反）的分裂结论。
+ *
+ * TODO(T4): 派生侧目前自带一份 `quantize`；T4 把 `derive.ts` 切到本函数，
+ * 届时全仓库只剩一个实现。跨包一致性的断言也放在 T4（`DEFAULT_RULES.nodeTolerance
+ * === NODE_SNAP_TOLERANCE`），本包不 import `bio-struct-model`。在此之前改这里必须同步 derive.ts。
+ *
+ * @throws 当容差不是正数时抛出——它说明调用方配置错误，继续算会把所有点合并。
+ */
+export function nodeKey(point: Point3, tolerance: number = NODE_SNAP_TOLERANCE): string {
+  if (!Number.isFinite(tolerance) || tolerance <= 0) {
+    throw new Error(`结点合并容差必须是正数，实际 ${String(tolerance)}`)
+  }
+  return [point[0], point[1], point[2]]
+    .map((value) => Math.round(value / tolerance))
+    .join(',')
+}
+
+/**
+ * 构件种类。
+ *
+ * 取数据清单 §2① 的目标集合（比现有 `bio-struct-model` 多 `brace` / `truss`）。
+ * 种类决定派生时的离散化方式，但**不是**分析单元类型——
+ * 一根深梁可以派生为 frame、shell 或 solid（ADR-0007）。
+ */
+export const MEMBER_KINDS = [
+  'beam',
+  'column',
+  'brace',
+  'wall',
+  'slab',
+  'foundation',
+  'truss',
+] as const
+
+export type MemberKind = (typeof MEMBER_KINDS)[number]
+
+/**
+ * 文档层的构件。
+ *
+ * 字段与 `bio-struct-model` 的 `StructMember` 同形，但这里必须独立声明：
+ * 契约包只能依赖 `@zhuoju36/bio-core`，不能反向依赖实现包。
+ * **合并后 `bio-struct-model` 的 `StructMember` 应废弃、改用本类型**——
+ * 否则将来一定会出现两份构件定义，改一处漏一处。
+ *
+ * `sectionId` / `materialId` 是**定义引用**而非字面量（ADR-0017 §六）：
+ * 改一处截面定义、相关构件一起变；验算与配筋需要的截面属性
+ * （`W`、剪切面积等）也只能挂在定义上，字面量无处安放。
+ */
+export interface DocumentMember {
+  /** 构件编号，文档内（同一类实体中）唯一，删除不复用。 */
+  readonly id: number
+  readonly kind: MemberKind
+  readonly name?: string
+  /**
+   * 控制点（米）。
+   *
+   * 梁 / 柱 / 支撑 / 桁架杆：两个端点；板 / 墙：按两个角点处理
+   * （与现有派生的线状离散一致）。
+   */
+  readonly points: readonly Point3[]
+  /** 截面定义 id；缺省表示尚未指定，派生时按默认截面处理。 */
+  readonly sectionId?: number
+  /** 材料定义 id；缺省表示尚未指定。 */
+  readonly materialId?: number
+}
+
+/**
+ * 截面形状。
+ *
+ * 取数据清单 §2② 的集合。形状决定 `params` 里有哪些键，
+ * 但解释权在派生/验算层，本契约只负责存。
+ */
+export type SectionShape = 'rect' | 'circle' | 'H' | 'box' | 'T' | 'composite'
+
+/**
+ * 截面特性。
+ *
+ * `A/Iu/Iv/J` 是刚度矩阵必需的，给出 `properties` 时四项必须齐全且为正；
+ * 其余是验算用的（数据清单 §2② 的"截面模量 / 剪切面积 / 塑性发展系数"）。
+ * 单位：`A/Asu/Asv` m²，`Iu/Iv/J` m⁴，`Wu/Wv` m³，`gammaU/gammaV` 无量纲。
+ */
+export interface SectionProperties {
+  /** 截面面积（m²）。 */
+  readonly A: number
+  /** 绕 u 轴惯性矩（m⁴）。 */
+  readonly Iu: number
+  /** 绕 v 轴惯性矩（m⁴）。 */
+  readonly Iv: number
+  /** 扭转常数（m⁴）。 */
+  readonly J: number
+  /** 绕 u 轴截面模量（m³）。 */
+  readonly Wu?: number
+  /** 绕 v 轴截面模量（m³）。 */
+  readonly Wv?: number
+  /** u 向剪切面积（m²）。 */
+  readonly Asu?: number
+  /** v 向剪切面积（m²）。 */
+  readonly Asv?: number
+  /** u 向塑性发展系数。 */
+  readonly gammaU?: number
+  /** v 向塑性发展系数。 */
+  readonly gammaV?: number
+}
+
+/**
+ * 材料与截面的来源：手填，或从某个库导入（ADR-0019 §二）。
+ *
+ * 两者**成对**使用同一个形状：材料库与截面库是并列的两类插件，但"导入即快照"
+ * 的语义完全相同——物理量/截面参数完整写入文档，不是引用。
+ *
+ * **导入即快照**：从库选一条后，`MaterialDef` 的 `E/nu/density/alphaT`、
+ * `SectionDef` 的 `shape/params/properties` **完整写入文档**，不是引用。
+ * 库升级不改已有项目——项目要能独立存盘，几年后打开还是同样的数。
+ *
+ * `origin` 只用于溯源与去重，**不驱动任何计算**。
+ * 省略 `origin` 视为 `{ kind: 'manual' }`。
+ */
+export type DefinitionOrigin =
+  | {
+      readonly kind: 'manual'
+      /** 手填来源的说明（如规范表号）；仅溯源。 */
+      readonly note?: string
+    }
+  | {
+      readonly kind: 'library'
+      /** 库标识，如 `gb-basic`（材料库与截面库各自命名空间）。 */
+      readonly libraryId: string
+      /** 导入时的库版本，如 `2024-11`；用于回答"这份数据从哪版库来"。 */
+      readonly libraryVersion: string
+      /** 库内条目标识，如 `C30` / `HW300x300`。 */
+      readonly entryId: string
+    }
+
+/**
+ * 截面定义。
+ *
+ * ⚠️ **全部尺寸存米（SI）**。界面按工程习惯显示为 mm，但换算只发生在 UI 层：
+ * 文档里若混进 mm，一处定义会让二十根梁的刚度差 1000 倍，而且不会有任何报错。
+ */
+export interface SectionDef {
+  /** 截面编号，同一类实体中唯一，删除不复用。 */
+  readonly id: number
+  /** 显示名，如 `KL-1 300×600`。 */
+  readonly name: string
+  readonly shape: SectionShape
+  /**
+   * 形状参数（米）。
+   *
+   * 键名由 `shape` 决定，例如 `rect`: `b`/`h`，`circle`: `d`，
+   * `H`: `h`/`b`/`tw`/`tf`。派生层按形状解释；本契约不替它做校验。
+   */
+  readonly params: Readonly<Record<string, number>>
+  /**
+   * 截面特性。
+   *
+   * 可缺省：只给了形状与尺寸时，由派生层按形状计算。
+   * 一旦给出，`A/Iu/Iv/J` 必须齐全且为正，否则刚度矩阵无据可依。
+   */
+  readonly properties?: SectionProperties
+  /** 截面来源；省略视为手工填写。只用于溯源/去重，不驱动计算（ADR-0019 §二）。 */
+  readonly origin?: DefinitionOrigin
+}
+
+/** 材料种类。取数据清单 §2② 的集合。 */
+export const MATERIAL_KINDS = ['concrete', 'steel', 'composite'] as const
+
+export type MaterialKind = (typeof MATERIAL_KINDS)[number]
+
+/**
+ * 材料定义。
+ *
+ * 这里只存**材料自身的物理属性**：弹性模量、泊松比、密度、线膨胀系数。
+ * 单位一律 SI：`E` Pa、`density` kg/m³、`alphaT` 1/K。
+ *
+ * **强度不在材料里**（`fck/fcd/ftk/ftd/fy/fyd` 已移除）：
+ * 强度是**规范对材料的解读**，不是材料的属性——同一个 `C30` 在 GB 与 EN 下
+ * `fck`/`fcd` 不同，钢材 `fy` 还随板厚分组变。把强度存进材料定义，
+ * 等于把规范钉进数据，换规范就要改材料表。
+ *
+ * 强度由规范验算插件在验算时按 `codeId` 提供，并连同 `codeVersion` 与
+ * **实际用到的数值**写进验算结果（`CheckResult.inputs`）——计算书照样可复现，
+ * 而材料定义保持与规范无关。
+ */
+export interface MaterialDef {
+  /** 材料编号，同一类实体中唯一，删除不复用。 */
+  readonly id: number
+  /** 材料名，如 `C30`、`Q355`——用户给的名字，不是对规范的承诺。 */
+  readonly name: string
+  readonly kind: MaterialKind
+  /** 弹性模量（Pa），必填：没有 E 的材料没有意义。 */
+  readonly E: number
+  /** 泊松比；给出时应在 (0, 0.5)。 */
+  readonly nu?: number
+  /** 质量密度（kg/m³）；有 gravity ≠ 0 的工况且被构件引用时必填。 */
+  readonly density?: number
+  /** 线膨胀系数（1/K）；给出时应 > 0。 */
+  readonly alphaT?: number
+  /** 材料来源；省略视为手工填写。只用于溯源/去重，不驱动计算（ADR-0019 §二）。 */
+  readonly origin?: DefinitionOrigin
+}
+
+/** 构件端部标识：`i` = 第一个控制点，`j` = 最后一个控制点。 */
+export const MEMBER_ENDS = ['i', 'j'] as const
+
+export type MemberEnd = (typeof MEMBER_ENDS)[number]
+
+/**
+ * 支座锚定目标。
+ *
+ * 支座在力学上作用于**结点**，但结点是派生产物、编号随几何变化，
+ * 工程层不能直接引用它。改用构件端点做锚，派生时自然落到共享结点上——
+ * 语义等价于引入 joint 实体，成本低一个量级（ADR-0017 §七）。
+ *
+ * 将来可加 `{ readonly kind: 'joint'; readonly joint: number }`：
+ * 那需要先让节点成为文档层一等实体，属于契约的 major 演进。
+ */
+export type SupportTarget = {
+  readonly kind: 'member-end'
+  readonly member: number
+  readonly end: MemberEnd
+}
+
+/** 支座预设。 */
+export const SUPPORT_PRESETS = ['fixed', 'pinned', 'roller', 'spring', 'one-way'] as const
+
+export type SupportPreset = (typeof SUPPORT_PRESETS)[number]
+
+/**
+ * 预设 → 固定自由度掩码的**唯一**映射（文档层与派生层共用）。
+ *
+ * 位序与 IR 一致：`[uX, uY, uZ, rX, rY, rZ]`。V1 只表达全局坐标下的竖向约束：
+ *  - `fixed` 六个自由度全固定；
+ *  - `pinned` 只固定三个平动（转动自由，故掩码是 `0b111` 而非 `0b111111`）；
+ *  - `roller` / `one-way` 只约束全局 Z 平动；
+ *  - `spring` 不固定任何自由度，刚度由 `springs` 表达。
+ *
+ * 方向性支撑（沿局部轴、单向受压、双向滑移）需要额外的方向/符号字段，
+ * 数据清单 §2③ 尚未定义；字段落地前派生只能按本表解释，UI 也只应提供竖向预设。
+ *
+ * TODO(方向性支座): 阻塞原因——`Support` 没有方向/局部轴字段，无法表达非竖向滚动；
+ * 解除条件——用户确认方向表示（局部轴 vs 全局分量）并扩展 `Support`。
+ */
+export const SUPPORT_PRESET_FIXED: Readonly<Record<SupportPreset, number>> = {
+  fixed: 0b111111,
+  pinned: 0b111,
+  roller: 0b100,
+  'one-way': 0b100,
+  spring: 0,
+}
+
+/**
+ * 按自由度顺序排列的 6 个分量：`uX, uY, uZ, θX, θY, θZ`。
+ *
+ * 给弹簧刚度（N/m、N·m/rad）与沉降（m、rad）共用。
+ */
+export type SixDof = readonly [number, number, number, number, number, number]
+
+/**
+ * 支座。
+ *
+ * `fixed` / `springs` 是 IR 层面的机械量；`preset` 是工程层的意图。
+ * 两者都存是因为：预设让用户改得动，掩码让派生无歧义。
+ * 掩码缺省时按 `SUPPORT_PRESET_FIXED` 由 `preset` 解析；**给了就必须与它一致**，
+ * 否则校验器报 `support-mask-preset-mismatch`——两套真相会让派生结果
+ * 取决于实现读了哪一边。
+ */
+export interface Support {
+  /** 支座编号，同一类实体中唯一，删除不复用。 */
+  readonly id: number
+  readonly target: SupportTarget
+  readonly preset: SupportPreset
+  /**
+   * 固定自由度掩码（6 位，`0b111111` = 固接）。
+   *
+   * 缺省时由 `preset` 决定；给出时必须是 0–63 的整数。
+   */
+  readonly fixed?: number
+  /** 弹簧刚度，6 个分量；`preset: 'spring'` 时必须给出。 */
+  readonly springs?: SixDof
+  /** 支座沉降，6 个分量（m / rad）。 */
+  readonly settlement?: SixDof
+}
+
+/**
+ * 荷载方向。
+ *
+ * 数据清单 §2④ 对线荷载只列了 `local-y` / `local-z` / `global-Z`
+ * （重力与竖向配重）；面荷载还要表达风压等水平作用，故这里统一给全六个方向。
+ * 局部轴取向由派生规则按 ADR-0017 §八 的固定约定确定，不在文档里配置。
+ *
+ * **V1 派生现状（必须与派生层同步）**：
+ *  - 结点荷载：只接通全局坐标分量（→ IR 结点力）；
+ *  - 线荷载：**尚未接通**，数据清单定义的目标组合是 `local-y` / `local-z` / `global-Z`；
+ *  - 面荷载：**尚未接通**，六个方向都还没有映射。
+ * 派生层遇到未接通的方向组合必须**显式拒绝**（报错或 `skipped` + 原因），
+ * 不许静默丢弃——少施加一组荷载的结果会"看起来正常"却偏小。
+ */
+export const LOAD_DIRECTIONS = [
+  'local-x',
+  'local-y',
+  'local-z',
+  'global-X',
+  'global-Y',
+  'global-Z',
+] as const
+
+export type LoadDirection = (typeof LOAD_DIRECTIONS)[number]
+
+/**
+ * 结点荷载（数据清单里的"点荷载"）。
+ *
+ * 锚在**构件端点**上：`member + end`，与支座用同一套锚定机制。
+ * 派生时按端点坐标合并到共享结点，再映射成 IR 的结点力。
+ *
+ * 曾经考虑过把荷载锚在世界坐标上（"荷载跟位置、支座跟几何"），这个不对称是错的：
+ * 坐标是**值**，构件一编辑就悬空——那正是坐标锚定支座被否掉的失败模式。
+ * 文档层的引用必须指向**有身份的实体**，所以荷载与支座都锚构件端点，理由相同。
+ *
+ * 同一工况内、合并容差（`NODE_SNAP_TOLERANCE`）内落在同一物理结点的多条声明，
+ * 会被校验器报 `nodal-load-conflict`，message 给出合并后的合力与涉及的
+ * `(member, end)`。**校验器负责在派生前列出冲突；派生遇到冲突必须显式失败**，
+ * 不静默累加、也不静默取其一。跨工况重复（恒载一条、活载一条）是正常用法，不报错。
+ *
+ * 结点上的唯一性靠**创建时规范化**：UI / 工具在结点施荷时应选 `member id`
+ * 最小的那个端点。文档层允许写任意端点，由校验器兜底报冲突。
+ */
+export interface NodalLoad {
+  readonly kind: 'nodal'
+  /** 施加所在的构件。 */
+  readonly member: number
+  /** 施加在构件的哪一端；`i` 是第一个控制点，`j` 是最后一个控制点。 */
+  readonly end: MemberEnd
+  /** 全局坐标下的分量（N / N·m）；至少一个非零。 */
+  readonly components: {
+    /** X 向力（N）。 */
+    readonly fx?: number
+    /** Y 向力（N）。 */
+    readonly fy?: number
+    /** Z 向力（N）。 */
+    readonly fz?: number
+    /** 绕 X 轴力矩（N·m）。 */
+    readonly mx?: number
+    /** 绕 Y 轴力矩（N·m）。 */
+    readonly my?: number
+    /** 绕 Z 轴力矩（N·m）。 */
+    readonly mz?: number
+  }
+}
+
+/** 线荷载（梁上均布）。 */
+export interface LineLoad {
+  readonly kind: 'line'
+  /** 作用构件 id。 */
+  readonly member: number
+  readonly direction: LoadDirection
+  /** 线荷载集度（N/m），沿 `direction` 正向为正。 */
+  readonly q: number
+}
+
+/** 面荷载（楼面 / 墙面）。 */
+export interface SurfaceLoad {
+  readonly kind: 'surface'
+  /** 作用构件 id（板 / 墙）。 */
+  readonly member: number
+  readonly direction: LoadDirection
+  /** 面荷载集度（N/m²），沿 `direction` 正向为正。 */
+  readonly q: number
+}
+
+/**
+ * 荷载条目的可辨识联合。
+ *
+ * 每种荷载只携带**施加结果**；取值依据（基本风压、场地类别……）不是荷载条目，
+ * 归特化/规范插件，生成时写进 provenance（数据清单 §4.2）。
+ */
+export type Load = NodalLoad | LineLoad | SurfaceLoad
+
+/** 荷载工况种类。取数据清单 §2④ 的集合。 */
+export type LoadCaseKind =
+  | 'dead'
+  | 'live'
+  | 'wind'
+  | 'snow'
+  | 'seismic'
+  | 'temperature'
+  | 'prestress'
+  | 'moving'
+
+/** 荷载工况。 */
+export interface DocumentLoadCase {
+  /** 工况编号，同一类实体中唯一，删除不复用。 */
+  readonly id: number
+  readonly name: string
+  readonly kind: LoadCaseKind
+  /**
+   * 自重系数。`1` = 按材料容重自动施加，`0` / 缺省 = 不施加。
+   *
+   * 与 IR 的 `LoadCase.gravity` 同语义（派生时原样带过去）。
+   */
+  readonly gravity?: number
+  readonly loads: readonly Load[]
+}
+
+/** 组合种类：基本 / 标准 / 准永久 / 偶然。 */
+export const LOAD_COMBINATION_KINDS = [
+  'fundamental',
+  'characteristic',
+  'quasi-permanent',
+  'accidental',
+] as const
+
+export type LoadCombinationKind = (typeof LOAD_COMBINATION_KINDS)[number]
+
+/**
+ * 组合里的一个分项。
+ *
+ * 用数组而不是 `Record<number, number>` 是刻意的：JSON 的对象键只能是字符串，
+ * 数字键会被静默 `String()` 化，`1` 与 `'1'` 的比较、键序、重复键都会出问题。
+ * 数组既保住顺序，也让"同一工况给了两次系数"可以被校验出来。
+ */
+export interface LoadFactor {
+  /** 参与组合的工况 id。 */
+  readonly caseId: number
+  /** 组合系数。 */
+  readonly factor: number
+}
+
+/**
+ * 荷载组合。
+ *
+ * 组合规则（哪些工况参与、系数多少）来自规范插件；文档只表达
+ * "组合 = 工况的线性加权"这一结果，生成过程可撤销。
+ */
+export interface DocumentLoadCombination {
+  /** 组合编号，同一类实体中唯一，删除不复用。 */
+  readonly id: number
+  readonly name: string
+  readonly kind: LoadCombinationKind
+  readonly factors: readonly LoadFactor[]
+}
+
+/**
+ * 通用分组。
+ *
+ * 核心不定义"楼层"：只定义分组，`kind` 与 `attributes` 的解释权归特化插件
+ * （ADR-0017 §三）。这样新增桥梁的"跨"、塔架的"节间"不需要动通用文档结构。
+ *
+ * **成员归属不存**，由特化在查询时用 `GroupKindSpec.resolve()` 算：
+ * 楼层归属是几何派生的，存下来在几何一改之后就过期了。
+ */
+export interface Group {
+  /** 分组编号，同一类实体中唯一，删除不复用。 */
+  readonly id: number
+  /** 分组种类标识，如 `storey`、`span`、`panel`、`array`。 */
+  readonly kind: string
+  readonly name: string
+  /** 父分组 id（层级：阵列 → 支架）。 */
+  readonly parentId?: number
+  /** 排序值（楼层按标高、跨按里程）。 */
+  readonly order?: number
+  /** 特化自己的属性；核心只负责存与显示。 */
+  readonly attributes: Readonly<Record<string, JsonValue>>
+}
+
+/**
+ * 派生值：自动值与人工覆盖并存。
+ *
+ * 配筋、截面选型这类数据工艺上必须允许设计师手改，但直接改会破坏"可重算"前提，
+ * 所以统一成这个形状（ADR-0017 §九、数据清单 §5）。
+ *
+ * 规则：
+ *  - **展示** `manual`（有则用），没有则展示 `auto`；
+ *  - **保留** `auto` 永不丢弃；
+ *  - **重算**只更新 `auto`，**不清除** `manual`；若自动值已变，
+ *    界面必须提示"自动值已变，人工值可能已过期"；
+ *  - **出书**两者都出并注明来源，这样一年后能回答"这根梁为什么配 4Φ25"。
+ */
+export interface DerivedValue<T> {
+  /** 自动计算值；任何情况下都保留。 */
+  readonly auto: T
+  /**
+   * 人工覆盖值；有它时展示它。
+   *
+   * `null` 与省略同义：**未覆盖**。JSON 存盘很自然会把"没有值"写成 `null`；
+   * 若把 `null` 当覆盖，就会出现"展示 auto、却标记为已人工修改"的自相矛盾。
+   */
+  readonly manual?: T | null
+  /** 谁、何时覆盖的（写进计算书与审计记录）。 */
+  readonly overriddenBy?: string
+}
+
+/**
+ * 取展示值：有 `manual` 时用 `manual`，否则用 `auto`。
+ *
+ * 用 `??` 而非 `||`：`manual` 可能是 `0` 或 `''` 这类合法值，
+ * 用真值判断会把它们误当成"没有覆盖"；`null` 也被 `??` 正确归入未覆盖。
+ */
+export function displayValue<T>(value: DerivedValue<T>): T {
+  return value.manual ?? value.auto
+}
+
+/** 是否已被人工覆盖；`undefined` 与 `null` 都算未覆盖。 */
+export function isDerivedValueOverridden<T>(value: DerivedValue<T>): boolean {
+  return value.manual !== undefined && value.manual !== null
+}
+
+/**
+ * 重算：只替换 `auto`，`manual` 与 `overriddenBy` 原样保留。
+ *
+ * 这里返回新对象而不是原地改，是因为文档层是不可变数据（要能进撤销栈与 diff）。
+ */
+export function recomputeDerivedValue<T>(value: DerivedValue<T>, auto: T): DerivedValue<T> {
+  return { ...value, auto }
+}
+
+/** 分析类型。取数据清单 §2⑤ 的集合；当前求解器只支持线性静力。 */
+export const ANALYSIS_TYPES = [
+  'linear',
+  'p-delta',
+  'modal',
+  'response-spectrum',
+  'time-history',
+  'buckling',
+  'pushover',
+] as const
+
+export type AnalysisType = (typeof ANALYSIS_TYPES)[number]
+
+/** 质量源。模态 / 地震分析要用。 */
+export type MassSource = 'dead' | 'dead+live'
+
+/**
+ * 离散化设置。
+ *
+ * **必须进文档、必须进 `inputHash`**（数据清单 §4.3）：同一根梁划 1 段与 4 段，
+ * 跨中弯矩会差几个百分点。若"每构件几段"是隐式默认值，
+ * 半年后重算得不到同样的结果。
+ */
+export interface DiscretizationSettings {
+  /** 每构件划分段数，≥1 的整数。 */
+  readonly segmentsPerMember: number
+  /** 壳单元的目标边长（米）；不适用时缺省。 */
+  readonly shellTargetSize?: number
+}
+
+/**
+ * 分析假定。
+ *
+ * 每条都要能勾选、能进计算书：假定是结论的一部分，不能藏在代码默认值里。
+ */
+export interface AnalysisAssumptions {
+  readonly rigidDiaphragm: boolean
+  readonly planeSection: boolean
+  readonly slabInplaneStiffness: boolean
+}
+
+/** 阻尼设置（动力分析用）。 */
+export interface DampingSettings {
+  /** 阻尼比。 */
+  readonly ratio: number
+  /** Rayleigh 阻尼系数（α, β）。 */
+  readonly rayleigh?: readonly [number, number]
+}
+
+/** 收敛设置（非线性用）。 */
+export interface ConvergenceSettings {
+  /** 最大迭代次数。 */
+  readonly maxIterations: number
+  /** 收敛容差。 */
+  readonly tolerance: number
+}
+
+/**
+ * 分析设置。
+ *
+ * 这是特化插件可以给默认值的四项能力之一（ADR-0017 §四），但默认值一旦落进文档
+ * 就是文档的一部分，改它等于改输入、必须重算。
+ */
+export interface AnalysisConfig {
+  readonly type: AnalysisType
+  readonly discretization: DiscretizationSettings
+  readonly assumptions: AnalysisAssumptions
+  readonly massSource?: MassSource
+  readonly damping?: DampingSettings
+  readonly convergence?: ConvergenceSettings
+}
+
+/**
+ * 结构项目文档。
+ *
+ * 这是**唯一可信的存储形态**：可存盘、可撤销、可 diff。
+ * 分析模型 IR、求解结果都由它派生，不反过来写回。
+ */
+export interface ProjectDocument {
+  /** 格式版本；不支持时读取方必须显式拒绝（见 `validateProjectDocument`）。 */
+  readonly formatVersion: typeof FORMAT_VERSION
+  /** 文档标识；跨专业引用用 `{ docGuid, entityId }` 复合键，不给每个实体发 Guid。 */
+  readonly guid: Guid
+  readonly name: string
+  /** 单位制。文档层固定 SI，界面负责显示换算。 */
+  readonly units: 'SI'
+  /**
+   * 符号约定版本。
+   *
+   * 类型是 `string` 而不是字面量 `typeof CONVENTIONS`，因为要能**读入**旧版本文档
+   * 并如实报告不一致；这不是让用户选约定，计算只接受当前版本。
+   */
+  readonly conventions: string
+  /**
+   * 本项目用到的特化插件 id。
+   *
+   * 缺插件时降级而不是失败：显式提示"需要装配哪个插件"，并允许只读打开，
+   * 让用户能看见数据（ADR-0017 §五）。
+   */
+  readonly specializations: readonly string[]
+  /** 本项目按哪些规范设计（ADR-0018 §五）；多规范可并存。 */
+  readonly codes: readonly string[]
+  /**
+   * 下一个可用实体 id（持久化的高水位线）。
+   *
+   * 删除实体**不回退**这个计数器，所以已删除的 id 不会被重新发出——
+   * 撤销、外部引用与计算结果里的 `member:12` 才能始终指向同一根构件。
+   *
+   * 单一计数器给所有实体类型发号，实际分配不会跨类重号；
+   * 校验按集合分别查重复，因为引用字段本身带类型（`member` / `sectionId` …），
+   * 跨类同号不会造成引用歧义。
+   */
+  readonly nextId: number
+  readonly members: readonly DocumentMember[]
+  readonly sections: readonly SectionDef[]
+  readonly materials: readonly MaterialDef[]
+  readonly groups: readonly Group[]
+  readonly supports: readonly Support[]
+  readonly loadCases: readonly DocumentLoadCase[]
+  readonly loadCombinations: readonly DocumentLoadCombination[]
+  readonly analysisConfig: AnalysisConfig
+}
+
+/** 一次实体 id 分配的结果。 */
+export interface IdAllocation {
+  /** 本次发出的 id。 */
+  readonly id: number
+  /** 分配之后的计数器值；调用方必须把它写回文档。 */
+  readonly nextId: number
+}
+
+/**
+ * 从文档计数器里取出下一个实体 id。
+ *
+ * 只依赖 `nextId`，因为**删除实体不参与分配**：已删除的编号永远不再出现。
+ * 这是 `member:12` 能长期指向同一根构件、撤销与外部引用不会串号的前提。
+ *
+ * 返回新的 `nextId` 而不是原地修改：文档是可变数据的不可变视图，
+ * 写回由调用方（模型 store）在同一个可撤销命令里完成。
+ *
+ * @throws 当文档的计数器不是正整数时抛出——它说明文档已被破坏，
+ *         继续分配只会制造重复编号，不如立刻失败。
+ */
+export function allocateEntityId(document: Pick<ProjectDocument, 'nextId'>): IdAllocation {
+  const id = document.nextId
+  if (!Number.isInteger(id) || id < 1) {
+    throw new Error(`文档的 id 计数器非法: ${String(id)}`)
+  }
+  return { id, nextId: id + 1 }
+}

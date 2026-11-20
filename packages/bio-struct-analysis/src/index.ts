@@ -1,23 +1,35 @@
 /**
- * `@zhuoju36/bio-struct-analysis` —— 结构域分析模型 IR 契约。
+ * `@zhuoju36/bio-struct-analysis` —— 结构域契约包（**文档层 + 分析层**）。
  *
  * 这是**结构域的契约包**，不是平台核心：
  * 平台核心（`@zhuoju36/bio-core`）不认识结点、单元、约束是什么，
  * 那是结构专业的事（[ADR-0001](../../../docs/adr/0001-federated-discipline-models.md)）。
  *
- * 用途：
+ * 包名带 `analysis`，但按 [ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md)
+ * 它承载**两层契约**：
  *
- *  - **模型插件**产出 `AnalysisModel`，交给求解器；
- *  - **求解器插件**把支持的单元类型登记进 `ElementTypeRegistry`，
- *    消费 `AnalysisModel`；
- *  - 两侧都用 `validateAnalysisModel` 在求解前拦下不自洽的模型。
+ * | 层 | 内容 | 谁产出 / 谁消费 |
+ * |---|---|---|
+ * | 文档层 | `ProjectDocument`：构件、截面、材料、支座、工况、组合、分组 | 模型插件产出；界面与校验器消费 |
+ * | 分析层 | `AnalysisModel`：结点、单元、约束、荷载 | 派生产出；求解器消费 |
  *
- * ⚠️ 本包**只**含求解语义。梁、墙、柱、洞口、轴网、层**不得**出现在这里——
- * 那些属于工程模型（L2），通过派生规则映射过来
- * （[ADR-0007](../../../docs/adr/0007-engineering-model-vs-analysis-model.md)）。
+ * 两层的边界见 [ADR-0007](../../../docs/adr/0007-engineering-model-vs-analysis-model.md)：
+ * **梁、墙、柱、洞口、层不得出现在分析层**，它们通过派生规则映射成单元。
+ *
+ * 三条核心机制：
+ *
+ *  - 模型与求解器都通过 `validate*` 在计算前拦下不自洽的输入（返回问题清单，不抛异常）；
+ *  - 求解器把支持的单元类型登记进 `ElementTypeRegistry`，`StructSolverRegistry.pick()`
+ *    按"能不能算"机器可判定地选一个，选不出就显式失败（不按登记顺序碰运气）；
+ *  - 特化（多高层/桥梁/塔架…）通过 `StructSpecializationRegistry` 注册分组种类与指标，
+ *    核心不认识"楼层"这类概念（ADR-0017 §三）。
  */
 export * from './model.ts'
 export * from './element-types.ts'
 export * from './validate.ts'
 export * from './solver.ts'
 export * from './solvers.ts'
+export * from './document.ts'
+export * from './specialization.ts'
+export * from './metrics.ts'
+export * from './validate-document.ts'
