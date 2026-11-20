@@ -25,11 +25,11 @@
 
 | ID | 任务 | 覆盖 ADR | 分支 | 状态 |
 |---|---|---|---|---|
-| T1 | 文档层契约：`ProjectDocument`/`Group`/特化注册表/指标注册表/文档校验器 | 0017 §二§三§五§六§七§八§九 | `feat/struct-contract` | 🔨 修订中 |
+| T1 | 文档层契约：`ProjectDocument`/`Group`/特化注册表/指标注册表/文档校验器 | 0017 §二§三§五§六§七§八§九 | `feat/struct-contract` | 🔍 复审中（18 项修订已完成） |
 | T2 | IR 线荷载 + 端部释放 + hash 规范化 | 0017 §一（inputHash 绑定） | `feat/struct-ir-loads` | ✅ 已合并（`3c484a5`） |
 | T3 | **测试类型检查修复**（`tsconfig.test.json` 的 `exclude` 继承缺陷 + 清理历史类型错误） | 质量门（非 ADR） | `fix/test-typecheck` | ⏳ 合并后立刻 |
 | T4 | 存储层：`StructModelStore` ↔ `ProjectDocument` 往返、截面/材料引用、分组 CRUD、`nextId` 持久化 | 0017 §一§六 | `feat/struct-store` | ⏳ |
-| T5 | 求解器注册表（纯契约，`pickSolver`）+ femrs 服务化 | 0017 §十 | `feat/struct-solvers` | 🔨 进行中 |
+| T5 | 求解器注册表（纯契约，`pick` 显式失败） | 0017 §十 | `feat/struct-solvers` | ✅ 已合并（`200e1a7`）· femrs 服务化留给 T6 |
 | T6 | 编排 workbench：`ctx.structAnalysis`（检查→派生→选求解器→求解→缓存→事件），**不含 UI** | 0017 §十 | `feat/struct-analysis` | ⛔ 等 T4/T5 接口 |
 | T7 | 多高层特化：`bio-struct-multistory`（楼层分组 + 提取规则 + 导荷 + 层指标） | 0017 §四 | `feat/struct-multistory` | ⛔ 等 T4 |
 | T8 | 材料/截面库：注册表契约 + 一个内置库 + "从库导入"命令 | 0019 全部 | `feat/struct-libraries` | ⛔ 等 T4 |
