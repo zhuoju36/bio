@@ -16,7 +16,7 @@
 | 组合截面（CFST/SRC） | 🔨 | T15 | `SectionDef.parts` + 换算截面 |
 | 框架单元 | ✅ | `femrs` frame3d | Timoshenko 默认 |
 | 桁架/索单元 | ⚠️ | `femrs` truss | 内核有，bio 未接 |
-| 壳单元（板/墙） | ⚠️ | `femrs` shell4/quad4/tri3 | **内核有，bio 适配层未接** |
+| 壳单元（板/墙） | ✅ | `femrs` shell4 | 板/墙→shell4 已接通（`corners` 四角点 + `params.thickness`）；quad4/tri3 未接 |
 | 实体单元 | ⚠️ | `femrs` hex8/tet4 | 内核有，bio 未接 |
 | 支座：固定/铰/滚动 | ✅ | `SUPPORT_PRESET_FIXED` | |
 | 支座：弹簧 | ❌ | 内核缺口 | 只有 `fixNode` |
@@ -27,9 +27,9 @@
 | 变截面构件 | ❌ | — | |
 | 楼层（Story） | ✅ | `bio-plugin-struct-multistory` | 分组种类 + 层指标 |
 | 荷载样式 / 工况 / 组合 | ✅ | ADR-0020 | 三级 + v1→v2 迁移 |
-| 楼面导荷（单向/双向板） | ❌ | 需 `loadGenerators` 契约 | **建筑设计最大缺口** |
+| 楼面导荷（单向/双向板） | ❌ | 需 `loadGenerators` 契约 + 内核 pressure API | **建筑设计最大缺口** |
 | 自动组合生成 | ❌ | 规范插件接口 | |
-| 面荷载 | ⚠️ | 契约有、派生拒绝 | 依赖壳单元接通 |
+| 面荷载 | ❌ | **内核缺口**：`Shell4` 未实现 `equivalent_nodal_loads`，wasm 无 pressure API | 派生显式拒绝；四边简支方板对拍用了测试侧等效结点力 |
 | 温度荷载 | ❌ | `LoadCaseKind.temperature` 有词无实现 | |
 | 预应力 | ❌ | 同上 | |
 | 风荷载自动生成 | ❌ | 规范插件 | |
@@ -85,7 +85,7 @@
 ## 六、当前优先级（CTO 排定）
 
 1. **内核端力导出**（进行中）—— 解锁杆件验算与复合材料应力
-2. **壳单元接通**（bio 适配层）—— 内核已有，解锁面荷载与板墙
+2. **壳单元面荷载 API**（内核）—— 壳已接通（刚度+自重），但 `Shell4` 没有压力/等效节点荷载入口，面荷载仍拒绝
 3. **包络（结果层）** —— 验算前置
 4. **导荷（`loadGenerators`）** —— 建筑设计可用性
 5. **自动组合生成** —— 规范配套
