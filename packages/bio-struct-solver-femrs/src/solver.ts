@@ -381,6 +381,14 @@ export class FemrsSolver implements StructSolverService {
     this.#buildGeometry(femrsModel, model, undefined)
     this.#applyRestraints(femrsModel, model)
     for (const load of timeSeries) {
+      // trig 的周期是除数量：0 / 负数会让内核算出 NaN 时程且不报错。
+      // IR 校验已拦，这里再兜一层（`solve` 可能被绕过校验直接调用）。
+      if (load.kind === 'trig' && (load.b === undefined || !Number.isFinite(load.b) || load.b <= 0)) {
+        throw new Error(
+          `时程工况「${loadCase.name}」的 trig 荷载周期 b=${String(load.b)} 非法：` +
+            '必须是正的有限数（单位 s），否则 a·sin(2πt/b + c) 没有定义。',
+        )
+      }
       // `addPattern` 是内核 `add_pattern` 的 JS 名；b / c 在内核里是必传 f64。
       femrsModel.addPattern(
         load.node,
