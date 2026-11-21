@@ -3409,6 +3409,107 @@ function cantileverIr(options: {
   }
 }
 
+/* ────────── 真机：Williams 翻转架（稳定性诊断的关键算例） ────────── */
+
+/**
+ * Williams 翻转架几何（抄自 femrs `nonlinear_benchmarks.rs` 的同名基准）：
+ * 半跨 1.5 m、矢高 0.15 m、矩形截面 80 mm × 30 mm、E = 200 GPa。
+ *
+ * 与内核基准的差别只有一处：内核 2D 模型用 `Frame2DCorotational`，bio 的
+ * 适配层只接 3D 共旋单元，所以这里用 `frame3d-corotational` + 平面外约束
+ * （顶点 uX 对称固定、各中间结点 uZ/rX/rY 固定）。二者在平面内是同一问题。
+ */
+const WIL_HALF_SPAN = 1.5
+const WIL_RISE = 0.15
+const WIL_E = 200e9
+const WIL_B = 0.08
+const WIL_D = 0.03
+const WIL_AREA = WIL_B * WIL_D
+const WIL_I = (WIL_B * WIL_D ** 3) / 12
+/** 半跨 4 段 → 全跨 8 个单元（与内核基准的 2D 细网格一致）。 */
+const WIL_SEGMENTS_PER_HALF = 4
+/**
+ * 首个极限荷载（本仓真机实测，位移控制扫掠：P–u 峰值在 u ≈ 0.040 m）。
+ *
+ * 它只用于构造"1.5 × 极限荷载"的载荷控制工况；断言不依赖它的精确值——
+ * 只要荷载确实超过极限点，内核就应置位 `snapThroughSuspected`。
+ */
+const WIL_P_FIRST = 136_618
+
+/**
+ * Williams 翻转架的生物 IR（8 个共旋单元、顶点竖向载荷控制）。
+ *
+ * 截面特性直接给出 `A/Iu/Iv/J/Iy/Iz`：内核基准令 `Iy = Iz = J = b·d³/12`
+ * （弱轴惯性矩），以保证 2D/3D 两个模型在平面内完全一致。
+ */
+function williamsToggleIr(options: { readonly load: number }): {
+  readonly model: AnalysisModel
+  readonly apexNode: number
+} {
+  const nodes: AnalysisNode[] = []
+  let id = 1
+  for (let k = 0; k <= WIL_SEGMENTS_PER_HALF; k++) {
+    const f = k / WIL_SEGMENTS_PER_HALF
+    nodes.push({ id: id++, coords: [-WIL_HALF_SPAN * (1 - f), WIL_RISE * f, 0] })
+  }
+  const apexNode = nodes[nodes.length - 1]!.id
+  for (let k = 1; k <= WIL_SEGMENTS_PER_HALF; k++) {
+    const f = k / WIL_SEGMENTS_PER_HALF
+    nodes.push({ id: id++, coords: [WIL_HALF_SPAN * f, WIL_RISE * (1 - f), 0] })
+  }
+  const rightNode = nodes[nodes.length - 1]!.id
+
+  const elements: AnalysisElement[] = []
+  for (let i = 0; i < nodes.length - 1; i++) {
+    elements.push({
+      id: i + 1,
+      type: 'frame3d-corotational',
+      nodes: [nodes[i]!.id, nodes[i + 1]!.id],
+      props: {
+        E: WIL_E,
+        A: WIL_AREA,
+        Iu: WIL_I,
+        Iv: WIL_I,
+        J: WIL_I,
+        Iy: WIL_I,
+        Iz: WIL_I,
+        bDir: [0, 0, 1],
+        hDir: [0, 1, 0],
+      },
+    })
+  }
+
+  // 平面外与对称约束：与内核 `build_toggle_3d` 同一套（顶点固定 uX/uZ/rX/rY，
+  // 中间结点固定 uZ/rX/rY）。只保留平面内 uY 可动，避免三维模型出现面外分支。
+  const planeOutMask = 0b011100
+  const restraints = [
+    { node: 1, fixed: 0b111111 },
+    ...nodes
+      .filter((node) => node.id !== 1 && node.id !== apexNode && node.id !== rightNode)
+      .map((node) => ({ node: node.id, fixed: planeOutMask })),
+    // 顶点：uX 对称 + uZ/rX/rY（0、2、3、4 位 = 0b011101）。
+    { node: apexNode, fixed: 0b011101 },
+    { node: rightNode, fixed: 0b111111 },
+  ]
+
+  return {
+    apexNode,
+    model: {
+      dofs: 6,
+      nodes,
+      elements,
+      restraints,
+      loadCases: [
+        { name: '顶点荷载', forces: [{ node: apexNode, dof: 1, value: -options.load }] },
+      ],
+      analysisType: 'nonlinear-static',
+      analysisOptions: {
+        nonlinear: { loadSteps: 50, maxIter: 50, tolerance: 1e-10 },
+      },
+    },
+  }
+}
+
 /**
  * **Bisshopp–Drucker 悬臂 elastica**（1945）的无量纲解。
  *
@@ -3594,5 +3695,98 @@ test(
         `参考 ${reference.delta.toFixed(6)}，相对误差 ${relative.toExponential(3)}`,
     )
     assert.ok(relative < 2e-2, `对称截面相对误差 ${relative.toExponential(3)} > 2%`)
+  },
+)
+
+test(
+  '真机：Williams 翻转架 1.5×P_first → converged=true 但 snapThroughSuspected=true，位移落在远分支',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }),
+    })
+    const { model, apexNode } = williamsToggleIr({ load: 1.5 * WIL_P_FIRST })
+    const result = await solver.solve(model)
+    const outcome = result.nonlinear
+    assert.ok(outcome !== undefined, '非线性分析必须返回 nonlinear 结果')
+
+    // 内核仍返回 Ok（向后兼容），但稳定性诊断必须把"这不是该荷载下的静力解"标出来。
+    assert.equal(outcome.converged, true, '工况本身就是收敛的（问题不在收敛性）')
+    assert.ok(
+      Math.abs(outcome.loadFactor - 1) < 1e-12,
+      `载荷因子应达到 1，实际 ${outcome.loadFactor}`,
+    )
+    assert.equal(outcome.instabilityDetected, true, '加载过程中应检测到负主元增加')
+    assert.equal(
+      outcome.snapThroughSuspected,
+      true,
+      '载荷控制越过极限点后必须标记疑似跳支，不能把结果当静力设计解返回',
+    )
+    assert.match(outcome.instabilityWarning ?? '', /跳跃后的分支/)
+    assert.match(outcome.instabilityWarning ?? '', /位移控制|弧长法/)
+
+    // 负主元逐增量步给出，长度 = 实际步数；首个 ≥1 的步号就是失稳步。
+    const pivots = outcome.negativePivots
+    assert.ok(pivots !== undefined, '新内核必须提供 negativePivots')
+    assert.equal(pivots.length, outcome.loadSteps)
+    const firstUnstable = pivots.findIndex((count) => count >= 1)
+    assert.ok(firstUnstable >= 0, '应能从负主元序列定位失稳发生的增量步')
+
+    // 位移落在远分支：远大于首个极限点位移（实测约 0.040 m，按 3 倍留裕量）。
+    const apexIndex = (apexNode - 1) * 6 + 1
+    const apexDisplacement = -outcome.displacements[apexIndex]!
+    t.diagnostic(
+      `Williams 翻转架 8 单元，载荷 ${(1.5 * WIL_P_FIRST).toExponential(4)} N ` +
+        `（≈1.5×P_first，实测 P_first≈${WIL_P_FIRST.toExponential(4)} N @ u≈0.040 m）：\n` +
+        `  收敛=${String(outcome.converged)}，λ=${outcome.loadFactor}，` +
+        `顶点位移=${apexDisplacement.toFixed(6)} m，` +
+        `首次失稳步=${firstUnstable + 1}/${outcome.loadSteps}，` +
+        `instabilityDetected=${String(outcome.instabilityDetected)}，` +
+        `snapThroughSuspected=${String(outcome.snapThroughSuspected)}。`,
+    )
+    assert.ok(
+      apexDisplacement > 3 * 0.04,
+      `位移应落在跳跃后的远分支（>0.12 m），实际 ${apexDisplacement.toFixed(6)} m；` +
+        '若只回到极限点附近，说明内核把跳支算成了普通解',
+    )
+    assert.ok(apexDisplacement > 0.2, `位移量级应接近完整翻转（实际 ${apexDisplacement.toFixed(6)} m）`)
+  },
+)
+
+test(
+  '真机：稳定的大位移悬臂 → 三个稳定性标志全 false、负主元全 0，结果正常返回',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    const alpha = 0.75
+    const segments = 10
+    const p = (alpha * NL_E * NL_IY) / NL_SPAN ** 2
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }),
+    })
+    const result = await solver.solve(
+      cantileverIr({ segments, type: 'frame3d-corotational', b: NL_B, h: NL_H, loadDof: 2, load: -p }),
+    )
+    const outcome = result.nonlinear
+    assert.ok(outcome !== undefined)
+
+    const tip = Math.abs(outcome.displacements[segments * 6 + 2] ?? Number.NaN) / NL_SPAN
+    t.diagnostic(
+      `稳定大位移悬臂（δ/L=${tip.toFixed(6)}）：instabilityDetected=${String(outcome.instabilityDetected)}，` +
+        `snapThroughSuspected=${String(outcome.snapThroughSuspected)}，` +
+        `negativePivots 全 0=${String(outcome.negativePivots?.every((count) => count === 0))}`,
+    )
+
+    assert.equal(outcome.converged, true)
+    assert.equal(outcome.instabilityDetected, false, '全程正主元，不应报失稳')
+    assert.equal(outcome.snapThroughSuspected, false, '路径连续，不应报跳支')
+    assert.equal(outcome.instabilityWarning, undefined, '稳定路径内核不给稳定性警告')
+    assert.ok(outcome.negativePivots !== undefined)
+    assert.equal(outcome.negativePivots.length, outcome.loadSteps)
+    assert.ok(
+      outcome.negativePivots.every((count) => count === 0),
+      '稳定算例的每一步负主元数都必须是 0',
+    )
+    // 正常返回：位移仍是有限、量级正确的大位移解。
+    assert.ok(tip > 0.2 && tip < 0.3, `端部 δ/L=${tip} 不在 20–30%`)
   },
 )
