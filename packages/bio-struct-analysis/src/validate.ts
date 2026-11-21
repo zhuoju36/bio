@@ -547,7 +547,7 @@ export function validateAnalysisModel(
       add(
         'combination-factor-empty',
         `荷载组合 ${describeValue(name)} 没有任何分项（factors 为空）：空组合在求解时不会产出结果、` +
-          '会从结果里静默消失（与文档层 / 派生层的判定同口径）。' +
+          '会从结果里静默消失（与派生层 / 组合生成校验的判定同口径）。' +
           '请补上参与组合的工况与系数，或删除该组合。',
         name,
       )
