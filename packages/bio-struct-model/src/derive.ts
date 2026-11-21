@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MODAL_COUNT,
   FRAME3D_LOAD_COMPONENTS,
   LOAD_DIRECTIONS,
   PRINCIPAL_ANGLE_RANGE,
@@ -695,7 +696,10 @@ export const DEFAULT_RULES: DerivationRules = {
   // v8 → v9：**面荷载接通壳单元**：同一份文档现在会为板/墙派生出
   // `elementLoads`（壳的局部 z 分量 = 法向压力 q），而此前一律显式拒绝——
   // "同一套规则"的旧结果不能再被当成新结果，指纹必须升级。
-  fingerprint: 'default/v9',
+  // v9 → v10：**IR 携带分析类型**。同一份文档把 analysisConfig.type 从 linear 改成
+  // modal 后，派生出的 IR（及其 inputHash）必须不同——否则旧静力结果会被判为"没过期"，
+  // 正是要消灭的静默降级。modal / buckling 还会写入缺省模态数。
+  fingerprint: 'default/v10',
 }
 
 /** 派生结果。 */
@@ -2147,6 +2151,22 @@ export function deriveAnalysisModel(
   assertSelfWeightMaterials(materialUse, cases, gravityPatternsByCase)
   const combinations = deriveCombinations(combinationsInput, nameById)
 
+  // ── 分析类型 ──────────────────────────────────────────────────
+  // 必须写进 IR（而不是只留在文档层）：IR 是结果绑定的依据，分析类型会改变结果；
+  // 若 IR 不带它，把文档从 linear 改成 modal 后 inputHash 不变，旧静力结果
+  // 会被 `result()` 判为"仍然有效"——这就是要消灭的静默降级。
+  //
+  // 文档没给 analysisConfig（直接以最小 StructModel 调派生）时不写这个键：
+  // 缺省即 linear，与引入本字段之前的 IR 逐位一致（向后兼容）。
+  const analysisType = model.analysisConfig?.type
+  // 模态数：文档层 `AnalysisConfig` 目前没有模数字段（数据清单 §2⑤ 未列），
+  // 因此这里写缺省值。等文档层补上字段后改为从文档读取——JSDoc 见
+  // `AnalysisOptions.numModes` 与 `DEFAULT_MODAL_COUNT`。
+  const analysisOptions =
+    analysisType === 'modal' || analysisType === 'buckling'
+      ? { numModes: DEFAULT_MODAL_COUNT }
+      : undefined
+
   const analysis: AnalysisModel = {
     dofs,
     nodes,
@@ -2154,6 +2174,8 @@ export function deriveAnalysisModel(
     restraints,
     loadCases: cases,
     combinations,
+    ...(analysisType === undefined ? {} : { analysisType }),
+    ...(analysisOptions === undefined ? {} : { analysisOptions }),
   }
 
   return { model: analysis, memberToElement, memberToNodes, fingerprint: rules.fingerprint }
