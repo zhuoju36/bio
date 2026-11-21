@@ -2489,3 +2489,134 @@ test('板/墙：params.thickness 非正时报 section-thickness-invalid（error�
   assert.equal(issue?.severity, 'error')
   assert.match(issue?.message ?? '', /正的有限数/)
 })
+
+/* ─────────────── 构件刚度行为（behavior）：structural / load-only ─────────────── */
+
+test('behavior：未知值报 error，不静默当成 structural（派生会拒绝它）', () => {
+  // 运行时来自更新版本文档 / 手改 JSON：类型系统之外的值也必须被点到名。
+  const doc = imported({
+    members: [
+      { ...first(baseDocument().members), behavior: 'no-stiffness' },
+      ...baseDocument().members.slice(1),
+    ],
+  })
+  const issue = validateProjectIssues(doc, baseRegistries()).find(
+    (candidate) => candidate.code === 'member-behavior-unknown',
+  )
+
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /structural \/ load-only/)
+  assert.match(issue?.message ?? '', /no-stiffness/)
+})
+
+test('behavior：null / 数字等畸形值只报问题、不抛异常', () => {
+  for (const behavior of [null, 7, {}, []]) {
+    const doc = imported({
+      members: [
+        { ...first(baseDocument().members), behavior },
+        ...baseDocument().members.slice(1),
+      ],
+    })
+    const issues = validateProjectIssues(doc, baseRegistries())
+    assert.ok(codes(issues).includes('member-behavior-unknown'), `behavior=${String(behavior)}`)
+  }
+})
+
+test('behavior：load-only 用在杆件上报 error（杆件没有“虚面”概念）', () => {
+  const doc = imported({
+    members: [
+      { ...first(baseDocument().members), behavior: 'load-only' },
+      ...baseDocument().members.slice(1),
+    ],
+  })
+  const issue = validateProjectIssues(doc, baseRegistries()).find(
+    (candidate) => candidate.code === 'member-behavior-not-applicable',
+  )
+
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /只对板 \/ 墙/)
+  assert.match(issue?.message ?? '', /slab \/ wall/)
+  assert.match(issue?.message ?? '', /静默忽略/)
+})
+
+test('behavior：load-only 缺 corners 报 member-corners-missing，文案说明导荷需要四角点', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({ behavior: 'load-only', corners: undefined }),
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'member-corners-missing')
+
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 3)
+  assert.match(issue?.message ?? '', /load-only/)
+  assert.match(issue?.message ?? '', /四条边/)
+  assert.match(issue?.message ?? '', /导荷/)
+})
+
+test('behavior：load-only 的截面不要求 params.thickness，结构板仍要求', () => {
+  // 同一个只被板引用的截面：虚面能通过，结构板必须补壳厚。
+  const loadOnly = validateProjectDocument(
+    docWithSlab({ behavior: 'load-only' }, { params: {} }),
+    baseRegistries(),
+  )
+  assert.equal(
+    codes(loadOnly.issues).includes('section-thickness-missing'),
+    false,
+    'load-only 不派生壳，壳厚无意义',
+  )
+  assert.equal(
+    codes(loadOnly.issues).includes('section-params-missing'),
+    false,
+    '只被板/墙引用的截面本来就不要求形状 b/h',
+  )
+  assert.equal(loadOnly.ok, true)
+
+  const structural = validateProjectDocument(
+    docWithSlab({ behavior: 'structural' }, { params: {} }),
+    baseRegistries(),
+  )
+  const issue = structural.issues.find(
+    (candidate) => candidate.code === 'section-thickness-missing',
+  )
+  assert.equal(issue?.severity, 'error', '显式 structural 与省略 behavior 同口径')
+  assert.match(issue?.message ?? '', /load-only/)
+})
+
+test('behavior：同一截面同时被结构板与虚面引用时仍要求壳厚（结构板的需求）', () => {
+  const base = baseDocument()
+  const doc = imported({
+    nextId: 5,
+    sections: [
+      ...base.sections,
+      { id: 3, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } },
+      { id: 4, name: '虚面（同截面）', shape: 'rect', params: {} },
+    ],
+    members: [
+      ...base.members,
+      {
+        id: 3,
+        kind: 'slab',
+        behavior: 'structural',
+        sectionId: 4,
+        materialId: 1,
+        points: [[0, 0, 0], [6, 4, 0]],
+        corners: [[0, 0, 0], [6, 0, 0], [6, 4, 0], [0, 4, 0]],
+      },
+      {
+        id: 4,
+        kind: 'slab',
+        behavior: 'load-only',
+        sectionId: 4,
+        materialId: 1,
+        points: [[0, 0, 0], [6, 4, 0]],
+        corners: [[0, 0, 0], [6, 0, 0], [6, 4, 0], [0, 4, 0]],
+      },
+    ],
+  })
+  const issue = validateProjectIssues(doc, baseRegistries()).find(
+    (candidate) => candidate.code === 'section-thickness-missing',
+  )
+  assert.equal(issue?.severity, 'error', '截面被 structural 板引用，壳厚仍是必需项')
+})

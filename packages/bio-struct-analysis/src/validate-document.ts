@@ -23,6 +23,7 @@ import {
   LOAD_COMBINATION_KINDS,
   LOAD_DIRECTIONS,
   MATERIAL_KINDS,
+  MEMBER_BEHAVIORS,
   MEMBER_ENDS,
   MEMBER_KINDS,
   NODE_SNAP_TOLERANCE,
@@ -1263,12 +1264,24 @@ export function validateProjectDocument(
   //  - 梁/柱等（杆件）：需要形状参数（或 properties）算 A/Iu/Iv/J。
   // 用途来自构件引用而不是截面自身字段：截面定义里没有"我是板截面"这种话，
   // 硬造一个字段就等于让用户维护两份真相。
+  //
+  // `behavior: 'load-only'` 的虚面不派生壳，所以**不要求**壳厚；但它仍按"板/墙
+  // 截面"对待（不要求形状 b/h）——虚面不参与刚度，截面只是溯源信息。因此这里
+  // 分成两个集合：`shellSectionIds` 用于"形状参数豁免"的口径，
+  // `structuralShellSectionIds` 只装真正要派生 shell4 的板/墙，用于壳厚检查。
   const shellSectionIds = new Set<number>()
+  const structuralShellSectionIds = new Set<number>()
   const frameSectionIds = new Set<number>()
   for (const member of members) {
     if (typeof member.sectionId !== 'number') continue
-    if (isShellMemberKind(member.kind)) shellSectionIds.add(member.sectionId)
-    else frameSectionIds.add(member.sectionId)
+    if (isShellMemberKind(member.kind)) {
+      shellSectionIds.add(member.sectionId)
+      // 未知 behavior 会在构件循环里报 error；这里保守地按 structural 要求壳厚，
+      // 免得"坏 behavior 恰好绕过了只有壳才需要的检查"。
+      if (member.behavior !== 'load-only') structuralShellSectionIds.add(member.sectionId)
+    } else {
+      frameSectionIds.add(member.sectionId)
+    }
   }
 
   // ── 截面：形状 / 参数 / 主轴转角 / 特性 ────────────────────────
@@ -1294,6 +1307,9 @@ export function validateProjectDocument(
     const spec = typeof shape === 'string' ? BUILTIN_SECTION_SHAPES.get(shape) : undefined
     const usesShell = shellSectionIds.has(section.id)
     const usesFrame = frameSectionIds.has(section.id)
+    // 只有**参与刚度**的板/墙才派生 shell4、才需要壳厚；load-only 虚面不派生单元，
+    // 壳厚对它没有意义（它只按 corners 定边导荷）。
+    const needsShellThickness = structuralShellSectionIds.has(section.id)
     // 只被板/墙引用的截面按**壳口径**检查：需要 params.thickness，
     // 不需要形状的 b/h（壳不按形状算 A/Iu/Iv/J，也不看 properties）。
     // 被杆件引用、或谁都没引用时，保持原有形状参数检查——那两种情形下
@@ -1356,16 +1372,21 @@ export function validateProjectDocument(
     // 板 / 墙截面的壳厚度：与 properties 无关（壳不用 A/Iu/Iv/J），必须显式给出。
     // 口径与 `derive.ts` 的 `shellThickness` 一致——缺失就在打开文档时报出来，
     // 而不是等点了"运行分析"才炸。
-    if (usesShell) {
+    //
+    // **只对 behavior !== 'load-only' 的板/墙要求**：虚面不派生壳，按 task 的
+    // 语义它"只做荷载传递"，没有壳厚可言。同一个截面同时被结构板与虚面引用时
+    // （structuralShellSectionIds 命中）仍要求壳厚——那是结构板的真实需求。
+    if (needsShellThickness) {
       const params: unknown = section.params
       if (isRecord(params)) {
         const thickness = params[SHELL_THICKNESS_PARAM]
         if (thickness === undefined) {
           add(
             'section-thickness-missing',
-            `${label} 被板/墙构件引用，但 params 缺少 ${SHELL_THICKNESS_PARAM}；` +
+            `${label} 被行为为 structural 的板/墙构件引用（参与刚度、派生 shell4），但 params 缺少 ${SHELL_THICKNESS_PARAM}；` +
               '壳单元需要显式壳厚度（米）。' +
-              '不要用形状的 b/h 推厚度——那隐含"板/墙必为矩形"的假设，对梯形墙/带洞口板就错了。',
+              '不要用形状的 b/h 推厚度——那隐含"板/墙必为矩形"的假设，对梯形墙/带洞口板就错了。' +
+              '若该板只做导荷（不参与刚度），请把构件的 behavior 改成 load-only，它就不需要壳厚。',
             'error',
             section.id,
           )
@@ -1384,7 +1405,7 @@ export function validateProjectDocument(
         add(
           'section-thickness-missing',
           `${label} 的 params 不是对象（实际 ${describeValue(section.params)}），取不到壳厚度；` +
-            `板/墙截面需要 params.${SHELL_THICKNESS_PARAM}（米）。`,
+            `行为为 structural 的板/墙截面需要 params.${SHELL_THICKNESS_PARAM}（米）。`,
           'error',
           section.id,
         )
@@ -1599,6 +1620,34 @@ export function validateProjectDocument(
       )
     }
 
+    // ── 构件的刚度行为（behavior）─────────────────────────────────
+    // 缺省 = structural；未知值必须是 error：派生会把未知值显式拒绝，
+    // 而"只读打开"时用户需要先看到是哪条字段坏了。
+    // 注意用 undefined 判定而不是 `??`：运行时可能来自新版本文档。
+    if (member.behavior !== undefined && !includesValue(MEMBER_BEHAVIORS, member.behavior)) {
+      add(
+        'member-behavior-unknown',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 behavior=` +
+          `${describeValue(member.behavior)} 不被本程序识别；可用值：${MEMBER_BEHAVIORS.join(' / ')}` +
+          '（省略 = structural）。behavior 决定构件是否参与刚度，未知值不能被静默当成默认值。',
+        'error',
+        member.id,
+      )
+    }
+    // 杆件没有"虚面"概念：静默忽略会让用户以为这块"板"的荷载已经传给周边梁，
+    // 实际它仍会派生为 frame3d，结果看起来正常却少了一整块导荷。
+    if (member.behavior === 'load-only' && !isShellMemberKind(member.kind)) {
+      add(
+        'member-behavior-not-applicable',
+        `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明 behavior='load-only'；` +
+          'load-only（虚面）只对板 / 墙（slab / wall）有意义——杆件没有"面"，' +
+          '静默忽略这个字段会让用户以为它的荷载已经按导荷规则传下去了。' +
+          '请把 kind 改成 slab / wall，或删除 behavior（省略 = structural）。',
+        'error',
+        member.id,
+      )
+    }
+
     // 几何：至少两个控制点、每点 3 个有限分量、端点不重合。
     // 这些条件派生层会直接抛错，文档层不该放行——否则用户点了"运行分析"才炸。
     if (!Array.isArray(member.points)) {
@@ -1646,17 +1695,21 @@ export function validateProjectDocument(
       }
     }
 
-    // ── 板 / 墙的四角点（壳单元 4 个结点）────────────────────────────
+    // ── 板 / 墙的四角点（壳单元 4 个结点 / 虚面导荷的四条边）─────────
     // 壳需要 4 个结点，而 points 契约只有两个角点；corners 是唯一几何来源
     // （不用"宽度方向"推——那隐含矩形假设）。这里的检查口径与 `derive.ts` 的
     // `shellCorners` 保持一致：文档层先报出来，用户不必等点"运行分析"才看到。
+    //
+    // load-only 虚面同样需要 corners：它不派生壳，但导荷要由四个角点定义四条边，
+    // 才能把面荷载换算到周边梁上。所以检查保留，只是文案不同。
     if (isShellMemberKind(member.kind)) {
+      const loadOnly = member.behavior === 'load-only'
       if (Array.isArray(member.points) && member.points.length >= 2 && member.points.length !== 2) {
         add(
           'member-points-invalid',
           `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 points 表示两个**对角角点**，` +
-            `派生为 shell4 时必须恰好 2 个，实际 ${formatScalar(member.points.length)}；` +
-            '壳的四个结点请写在 corners 上（沿周边顺序），不要塞进 points。',
+            `${loadOnly ? '虚面导荷也要求' : '派生为 shell4 时也要求'}恰好 2 个，实际 ${formatScalar(member.points.length)}；` +
+            `四个角点请写在 corners 上（沿周边顺序），不要塞进 points。`,
           'error',
           member.id,
         )
@@ -1666,9 +1719,14 @@ export function validateProjectDocument(
       if (!isCorners4(corners)) {
         add(
           'member-corners-missing',
-          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）派生为 shell4 需要 4 个角点 corners` +
-            `（沿周边顺序的 4 个三维点，米；实际 ${describeValue(corners)}）；` +
-            'points 只有两个角点，不能靠"宽度方向"推出另外两个——那会隐含板/墙必为矩形的假设。',
+          loadOnly
+            ? `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）声明了 behavior='load-only'（虚面导荷），` +
+                `但缺少 4 个角点 corners（沿周边顺序的 4 个三维点，米；实际 ${describeValue(corners)}）；` +
+                '导荷需要用四个角点定义四条边、把面荷载换算成周边梁的线荷载，' +
+                'points 只有两个对角点推不出另外两个。请显式给出 corners，或把 behavior 改回 structural。'
+            : `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）派生为 shell4 需要 4 个角点 corners` +
+                `（沿周边顺序的 4 个三维点，米；实际 ${describeValue(corners)}）；` +
+                'points 只有两个角点，不能靠"宽度方向"推出另外两个——那会隐含板/墙必为矩形的假设。',
           'error',
           member.id,
         )
@@ -1686,8 +1744,11 @@ export function validateProjectDocument(
             `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 points 与 corners 不一致：` +
               `points 首点 ${formatPoint(firstPoint)} 应等于 corners[0] ${formatPoint(corners[0])}，` +
               `points 末点 ${formatPoint(lastPoint)} 应等于 corners[2] ${formatPoint(corners[2])}` +
-              `（结点容差 ${NODE_SNAP_TOLERANCE} m）。壳结点来自 corners，而构件端点锚点按 points 找结点，` +
-              '两份几何各说各话时支座/荷载会锚到不存在的结点上。请把 points 改成对角角点。',
+              `（结点容差 ${NODE_SNAP_TOLERANCE} m）。` +
+              (loadOnly
+                ? '虚面导荷的边来自 corners，而构件端点锚点按 points 找结点；两份几何各说各话时锚点会落空。'
+                : '壳结点来自 corners，而构件端点锚点按 points 找结点；两份几何各说各话时支座/荷载会锚到不存在的结点上。') +
+              '请把 points 改成对角角点。',
             'error',
             member.id,
           )
