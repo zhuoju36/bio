@@ -996,3 +996,91 @@ test('求解：无法规范化的 IR 在加载内核前就失败（inputHash 提
   await assert.rejects(() => solver.solve(model), /无法规范化的对象/)
   assert.equal(loadCalls, 0, '哈希必须在加载内核之前完成，不能算完才发现模型不能哈希')
 })
+
+/* ───────────── 主轴转角的安全闸：非零 → 显式拒绝，绝不当 0 ───────────── */
+
+test('主轴转角：缺省 / 0 / ±1e-10 都照常求解（对称截面与浮点噪声）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 缺省：矩形/H/箱形/圆管/槽钢/T 形等对称截面的派生形状本来就不写这个键。
+  await solver.solve(beamAlongX())
+  // 派生层实际会写 0（"缺字段是不是 0"不用适配层猜）。
+  await solver.solve(withElementProps(beamAlongX(), { principalAngle: 0 }))
+  // 浮点噪声：atan2 半角可能给出 1e-17 量级的值，不能因此拒绝正常截面。
+  await solver.solve(withElementProps(beamAlongX(), { principalAngle: 1e-10 }))
+  await solver.solve(withElementProps(beamAlongX(), { principalAngle: -1e-10 }))
+
+  assert.equal(models.length, 4, '四条模型都应真的求解（闸不能误伤零转角截面）')
+  for (const model of models) {
+    assert.equal(model.frames.length, 1)
+    // 零转角时仍走原来的投影：强轴 Iu 落在局部 y 上。
+    assert.ok(Math.abs(model.frames[0]!.iy - 5.4e-3) < 1e-12, `iy = ${model.frames[0]!.iy}`)
+  }
+})
+
+test('主轴转角：Z 檩条 0.243 rad 显式失败，消息含角度、原因与绕过办法', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const angle = 0.243 // 冷弯 Z 檩条的典型主轴转角量级
+  const degrees = (angle * 180) / Math.PI
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        withElementProps(beamAlongX(), {
+          principalAngle: angle,
+          section: 'Z200 檩条',
+          sectionId: 9,
+        }),
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error, '应抛 Error')
+      assert.match(error.message, /单元 1/, '必须点名是哪个单元')
+      assert.match(error.message, /Z200 檩条/, '有截面名时应一并给出')
+      assert.match(error.message, /截面 id 9/, '有截面 id 时应一并给出')
+      assert.ok(error.message.includes(String(angle)), `必须给出弧度值 ${angle}`)
+      assert.ok(error.message.includes(String(degrees)), `必须给出角度值 ${degrees}`)
+      assert.match(error.message, /frame3d/, '必须说明内核限制')
+      assert.match(error.message, /局部轴由杆件几何决定/, '必须说明为什么不能旋转')
+      assert.match(error.message, /弯曲刚度落到错误方向/, '必须说明忽略转角的后果')
+      assert.match(error.message, /Iyz/, '必须说明丢掉惯性积耦合项')
+      assert.match(error.message, /properties/, '必须给出 properties 绕过办法')
+      assert.match(error.message, /T16/, '必须指出完整支持的排期')
+      return true
+    },
+  )
+})
+
+test('主轴转角：等边角钢 π/4 显式失败（不同量级都拦）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const angle = Math.PI / 4
+  const degrees = (angle * 180) / Math.PI
+
+  await assert.rejects(
+    () => solver.solve(withElementProps(beamAlongX(), { principalAngle: angle })),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.ok(error.message.includes(String(angle)), `必须给出弧度值 ${angle}`)
+      assert.ok(error.message.includes(String(degrees)), `必须给出角度值 ${degrees}`)
+      return true
+    },
+  )
+})
+
+test('主轴转角：NaN / 非数值时显式失败，不当作 0 放行', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(withElementProps(beamAlongX(), { principalAngle: Number.NaN })),
+    /principalAngle=NaN 非法/,
+  )
+  await assert.rejects(
+    () => solver.solve(withElementProps(beamAlongX(), { principalAngle: '0' })),
+    /principalAngle="0" 非法/,
+  )
+})
