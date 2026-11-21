@@ -1491,6 +1491,31 @@ const TIME_HISTORY_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
   type: 'time-history',
   discretization: { segmentsPerMember: 1 },
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+  // 时程分析必须由文档显式给出积分参数（派生不再有代码里的权宜缺省）。
+  timeHistory: { dt: 0.01, steps: 100 },
+}
+
+/**
+ * 时程文档：类型 + 积分参数 + 一条带 `timeSeries` 的工况。
+ *
+ * 文档校验要求 time-history 必须给出 `timeHistory` 参数、且至少一条工况带
+ * `timeSeries`；workbench 是**严格打开**（有 error 就抛），所以夹具必须满足契约。
+ * 恒载工况同时保留 patterns 只是让"静态部分被忽略"这条 warning 有来源。
+ */
+function timeHistoryDocument(): ProjectDocument {
+  const base = loadedDocument()
+  return {
+    ...base,
+    analysisConfig: TIME_HISTORY_ANALYSIS_CONFIG,
+    loadCases: base.loadCases.map((loadCase) =>
+      loadCase.id === 5
+        ? {
+            ...loadCase,
+            timeSeries: [{ node: 2, dof: 2, kind: 'const' as const, a: -30_000 }],
+          }
+        : loadCase,
+    ),
+  }
 }
 
 /** 时程结果替身：时程不按工况叠加，cases 为空。 */
@@ -1530,7 +1555,7 @@ test('run：time-history 模型走同一条管线，返回时程结果、cases �
     solve: async () => timeHistoryResult('time-history-solver'),
   })
   solvers.register(solver)
-  workbench.open({ ...loadedDocument(), analysisConfig: TIME_HISTORY_ANALYSIS_CONFIG })
+  workbench.open(timeHistoryDocument())
 
   const run = await workbench.run()
 
@@ -1558,7 +1583,7 @@ test('run：time-history 传 caseName 只把该工况交给求解器，组合如
     solve: async () => timeHistoryResult('time-history-solver'),
   })
   solvers.register(solver)
-  workbench.open({ ...loadedDocument(), analysisConfig: TIME_HISTORY_ANALYSIS_CONFIG })
+  workbench.open(timeHistoryDocument())
 
   const run = await workbench.run({ caseName: '恒载' })
 
@@ -1579,7 +1604,7 @@ test('run：time-history 传 caseName 只把该工况交给求解器，组合如
 test('run：只支持 linear 的求解器遇到 time-history 模型显式失败（no-solver，消息含分析类型）', async () => {
   const { workbench, solvers } = createHarness()
   solvers.register(fakeSolver({ solverId: 'static-only', supportedTypes: ['frame3d'] }))
-  workbench.open({ ...loadedDocument(), analysisConfig: TIME_HISTORY_ANALYSIS_CONFIG })
+  workbench.open(timeHistoryDocument())
 
   await assert.rejects(workbench.run(), (error: unknown) => {
     assert.match(String(error), /no-solver/)
@@ -1713,8 +1738,8 @@ test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只�
     ['frame3d-corotational'],
     'nonlinear-static 必须派生共旋单元（线性 frame3d 会把大位移算成线性解）',
   )
-  // 指纹已升到 v13：单元类型随分析类型变化，旧缓存必须失效。
-  assert.equal(run.derivedFingerprint, 'default/v14')
+  // 指纹已升到 v15：单元类型随分析类型变化、时程输入进 IR，旧缓存必须失效。
+  assert.equal(run.derivedFingerprint, 'default/v15')
 })
 
 test('run：nonlinear-static 带 2 条组合且不传 caseName → skippedCombinations 两条、不交给求解器', async () => {

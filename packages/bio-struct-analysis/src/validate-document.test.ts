@@ -3061,3 +3061,229 @@ test('变截面：畸形输入（null / 非数组 / 非对象桩号）只报问�
     )
   }
 })
+
+/* ──────────────── 变截面总段数上限（桩号数 / 总段数）─────────────── */
+
+/** 生成 `count` 个升序桩号（0..1 均分），截面在 1 / 3 之间交替。 */
+function taperStations(count: number): { at: number; sectionId: number }[] {
+  return Array.from({ length: count }, (_, index) => ({
+    at: index / (count - 1),
+    sectionId: index % 2 === 0 ? 1 : 3,
+  }))
+}
+
+test('变截面：桩号数上限 64 —— 64 个合法，65 个报 error（只限份数挡不住总段数）', () => {
+  const atLimit = validateProjectDocument(
+    docWithTaper({ taper: { kind: 'linear', stations: taperStations(64) } }),
+    baseRegistries(),
+  )
+  assert.deepEqual(atLimit.issues, [], '64 个桩号 × 缺省 4 份 = 252 段，应在两道上限之内')
+
+  const overLimit = validateProjectDocument(
+    docWithTaper({ taper: { kind: 'linear', stations: taperStations(65) } }),
+    baseRegistries(),
+  )
+  const issue = overLimit.issues.find(
+    (candidate) => candidate.code === 'member-taper-stations-too-many',
+  )
+  assert.equal(issue?.severity, 'error', '桩号数超限必须显式失败，而不是派生出上千单元')
+  assert.ok(issue?.message.includes('65'), '文案要给出实际桩号数')
+  assert.equal(overLimit.ok, false)
+})
+
+test('变截面：单构件总段数上限 256 —— 256 段合法，超出报 error', () => {
+  // 5 桩号 × 64 份 = 256，正好在上限上。
+  const atLimit = validateProjectDocument(
+    docWithTaper({ taper: { kind: 'linear', stations: taperStations(5) }, taperSegments: 64 }),
+    baseRegistries(),
+  )
+  assert.deepEqual(atLimit.issues, [], '正好 256 段是允许的边界')
+
+  // 6 桩号 × 64 份 = 320 > 256：桩号与每段份数各自都合法，只有总段数超限。
+  const overLimit = validateProjectDocument(
+    docWithTaper({ taper: { kind: 'linear', stations: taperStations(6) }, taperSegments: 64 }),
+    baseRegistries(),
+  )
+  const issue = overLimit.issues.find(
+    (candidate) => candidate.code === 'member-taper-total-segments-exceeded',
+  )
+  assert.equal(issue?.severity, 'error')
+  assert.ok(issue?.message.includes('320'), '文案要给出实际总段数')
+  assert.equal(overLimit.ok, false)
+})
+
+/* ───────────────── 文档层时程分析：timeHistory + timeSeries ───────────────── */
+
+/** 时程文档：默认给一组合法积分参数，并只留一条带 timeSeries 的工况。 */
+function timeHistoryDocument(patch: {
+  readonly settings?: Record<string, unknown> | undefined
+  readonly loadCases?: unknown
+  readonly analysisType?: string
+} = {}): ProjectDocument {
+  const base = baseDocument()
+  return imported({
+    loadCases:
+      patch.loadCases ??
+      [
+        {
+          id: 1,
+          name: '时程',
+          patterns: [],
+          timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -10000 }],
+        },
+      ],
+    // 时程分析不按组合叠加，组合清空以免引用被删掉的工况。
+    loadCombinations: [],
+    analysisConfig: {
+      ...base.analysisConfig,
+      type: patch.analysisType ?? 'time-history',
+      ...(patch.settings === undefined ? { timeHistory: { dt: 0.01, steps: 100 } } : patch.settings === null ? {} : { timeHistory: patch.settings }),
+    },
+  })
+}
+
+test('时程文档：timeHistory 参数 + 一条带 timeSeries 的工况 → 无问题', () => {
+  const report = validateProjectDocument(timeHistoryDocument(), baseRegistries())
+  assert.deepEqual(report.issues, [], '时程文档的最小合法形态不应报问题')
+  assert.equal(report.ok, true)
+})
+
+test('时程文档：缺 timeHistory 积分参数 → error（不替你猜默认值）', () => {
+  const report = validateProjectDocument(
+    timeHistoryDocument({ settings: null }),
+    baseRegistries(),
+  )
+  const issue = report.issues.find((candidate) => candidate.code === 'analysis-time-history-missing')
+  assert.equal(issue?.severity, 'error')
+  assert.ok(issue?.message.includes('dt'), '文案要说明缺的是哪组参数')
+  assert.equal(report.ok, false)
+})
+
+test('时程文档：dt 必须 > 0、steps 必须是正整数', () => {
+  for (const settings of [
+    { dt: 0, steps: 100 },
+    { dt: -0.01, steps: 100 },
+    { dt: Number.NaN, steps: 100 },
+    { dt: 0.01, steps: 0 },
+    { dt: 0.01, steps: 2.5 },
+    { dt: 0.01, steps: -1 },
+  ]) {
+    const report = validateProjectDocument(
+      timeHistoryDocument({ settings }),
+      baseRegistries(),
+    )
+    assert.equal(report.ok, false, `settings=${JSON.stringify(settings)} 必须报 error`)
+    assert.ok(
+      codes(report.issues).some((code) => code.startsWith('analysis-time-history-')),
+      `settings=${JSON.stringify(settings)} 要给出时程参数问题码`,
+    )
+  }
+})
+
+test('时程文档：没有任何工况带 timeSeries → error（时程分析需要时间序列荷载）', () => {
+  const report = validateProjectDocument(
+    timeHistoryDocument({
+      loadCases: [{ id: 1, name: '静力', patterns: [{ patternId: 1, factor: 1 }] }],
+    }),
+    baseRegistries(),
+  )
+  const issue = report.issues.find((candidate) => candidate.code === 'time-history-without-timeseries')
+  assert.equal(issue?.severity, 'error')
+  assert.ok(issue?.message.includes('时间序列荷载'), '文案要说明时程分析需要时间序列荷载')
+  assert.equal(report.ok, false)
+})
+
+test('时程工况：patterns 为空但给了 timeSeries → 合法（不报 case-patterns-empty）', () => {
+  const report = validateProjectDocument(timeHistoryDocument(), baseRegistries())
+  assert.ok(
+    !codes(report.issues).includes('case-patterns-empty'),
+    '时程工况用 timeSeries 表达外载时，patterns 允许为空',
+  )
+})
+
+test('非时程类型给了 timeHistory / timeSeries → warning（无意义，不阻断）', () => {
+  const unusedSettings = validateProjectDocument(
+    timeHistoryDocument({ analysisType: 'linear' }),
+    baseRegistries(),
+  )
+  const settingsIssue = unusedSettings.issues.find(
+    (candidate) => candidate.code === 'analysis-time-history-unused',
+  )
+  assert.equal(settingsIssue?.severity, 'warning', '参数不生效要提示，但不阻止打开')
+  const seriesIssue = unusedSettings.issues.find(
+    (candidate) => candidate.code === 'loadcase-timeseries-unused',
+  )
+  assert.equal(seriesIssue?.severity, 'warning', '非时程类型下 timeSeries 不会施加，只 warning')
+  assert.ok(
+    !codes(unusedSettings.issues).includes('case-patterns-empty'),
+    '有 timeSeries 时 patterns 为空仍合法',
+  )
+})
+
+test('时程工况同时给了 patterns 与 timeSeries → warning（静态荷载会被忽略）', () => {
+  const report = validateProjectDocument(
+    timeHistoryDocument({
+      loadCases: [
+        {
+          id: 1,
+          name: '时程 + 静力',
+          patterns: [{ patternId: 1, factor: 1 }],
+          timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -10000 }],
+        },
+      ],
+    }),
+    baseRegistries(),
+  )
+  const issue = report.issues.find(
+    (candidate) => candidate.code === 'loadcase-patterns-in-time-history',
+  )
+  assert.equal(issue?.severity, 'warning', '静态部分被忽略必须说清，但结果仍可解释')
+  assert.ok(issue?.message.includes('忽略'))
+})
+
+test('时间序列荷载：每种非法字段都有可操作的问题码，且不抛异常', () => {
+  const cases: { label: string; entry: unknown; code: string }[] = [
+    { label: 'node 非正整数', entry: { node: 0, dof: 2, kind: 'const', a: 1 }, code: 'timeseries-node-invalid' },
+    { label: 'dof 越界', entry: { node: 2, dof: 6, kind: 'const', a: 1 }, code: 'timeseries-dof-invalid' },
+    { label: '未知 kind', entry: { node: 2, dof: 2, kind: 'impulse', a: 1 }, code: 'timeseries-kind-invalid' },
+    { label: 'a 为 NaN', entry: { node: 2, dof: 2, kind: 'const', a: Number.NaN }, code: 'timeseries-a-invalid' },
+    {
+      label: 'trig 周期非正',
+      entry: { node: 2, dof: 2, kind: 'trig', a: 1, b: 0 },
+      code: 'timeseries-period-invalid',
+    },
+    {
+      label: 'linear 斜率非有限',
+      entry: { node: 2, dof: 2, kind: 'linear', a: 1, b: Number.POSITIVE_INFINITY },
+      code: 'timeseries-slope-invalid',
+    },
+    {
+      label: '相位非有限',
+      entry: { node: 2, dof: 2, kind: 'trig', a: 1, b: 1, c: Number.NaN },
+      code: 'timeseries-phase-invalid',
+    },
+    { label: '条目是标量', entry: 42, code: 'document-malformed' },
+  ]
+  for (const item of cases) {
+    const report = validateProjectDocument(
+      timeHistoryDocument({
+        loadCases: [{ id: 1, name: '时程', patterns: [], timeSeries: [item.entry] }],
+      }),
+      baseRegistries(),
+    )
+    assert.equal(report.ok, false, `${item.label}：必须报 error`)
+    assert.ok(
+      codes(report.issues).includes(item.code),
+      `${item.label}：应报 ${item.code}，实际 ${codes(report.issues).join(', ')}`,
+    )
+  }
+
+  // timeSeries 不是数组：报 document-malformed，不抛异常。
+  const notArray = validateProjectDocument(
+    timeHistoryDocument({
+      loadCases: [{ id: 1, name: '时程', patterns: [], timeSeries: { node: 2 } }],
+    }),
+    baseRegistries(),
+  )
+  assert.ok(codes(notArray.issues).includes('document-malformed'))
+})

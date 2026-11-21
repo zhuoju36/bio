@@ -30,10 +30,14 @@ import {
   SHELL_THICKNESS_PARAM,
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
+  TAPER_DEFAULT_SEGMENTS,
   TAPER_KINDS,
   TAPER_MAX_SEGMENTS,
   TAPER_MIN_SEGMENTS,
+  TAPER_STATION_MAX,
+  TAPER_TOTAL_SEGMENTS_MAX,
   isShellMemberKind,
+  isTimeSeriesKind,
   nodeKey,
 } from './document.ts'
 import type {
@@ -1727,6 +1731,18 @@ export function validateProjectDocument(
               'error',
               member.id,
             )
+          } else if (stations.length > TAPER_STATION_MAX) {
+            // 只限"每两桩号之间的份数"挡不住总段数：桩号数本身无上限时，
+            // 64 × 64 份的组合照样能把一根构件推到上千个单元。桩号数单独设一道上限。
+            add(
+              'member-taper-stations-too-many',
+              `构件 ${formatScalar(member.id)} 的 taper.stations 有 ${formatScalar(stations.length)} 个桩号，` +
+                `超过上限 ${formatScalar(TAPER_STATION_MAX)} 个；总段数 =（桩号数 − 1）× 每两桩号份数，` +
+                '桩号过多会让单元数与自由度失去工程意义。' +
+                '变截面只需要在截面变化处给桩号，桩号之间本来就是线性插值 / 阶梯化。',
+              'error',
+              member.id,
+            )
           }
 
           // 逐桩号检查。任一桩号坏掉时把 `previousAt` 清空：拿一个非法值与
@@ -1849,7 +1865,9 @@ export function validateProjectDocument(
           'member-taper-segments-invalid',
           `构件 ${formatScalar(member.id)} 的 taperSegments=${describeValue(member.taperSegments)} 非法：` +
             `必须是 ${TAPER_MIN_SEGMENTS}–${TAPER_MAX_SEGMENTS} 的整数（每两个桩号之间的细分份数）。` +
-            '0 / 负数 / 小数会让段数失去意义；上限防止一份坏文档把单元数推到内存问题级别。',
+            '0 / 负数 / 小数会让段数失去意义；它是**每两桩号之间**的份数，' +
+            '总段数还受桩号数与总段数上限（' +
+            `${formatScalar(TAPER_STATION_MAX)} 桩号 / ${formatScalar(TAPER_TOTAL_SEGMENTS_MAX)} 段）约束。`,
           'error',
           member.id,
         )
@@ -1864,6 +1882,40 @@ export function validateProjectDocument(
           'warning',
           member.id,
         )
+      }
+    }
+
+    // 总段数上限：总段数 =（桩号数 − 1）× 每两桩号份数。两条分项上限的乘积
+    // （64 桩号 × 64 份 = 4096 段）仍可把一根构件推到数千单元，所以总段数单独
+    // 再挡一道。桩号 / 份数自身非法时上面的用例已报错，这里不重复级联。
+    if (member.taper !== undefined && isRecord(member.taper)) {
+      const stations: unknown = member.taper['stations']
+      if (Array.isArray(stations) && stations.length >= 2) {
+        const rawSegments: unknown = member.taperSegments
+        const segmentsPerInterval =
+          rawSegments === undefined
+            ? TAPER_DEFAULT_SEGMENTS
+            : typeof rawSegments === 'number' &&
+                Number.isInteger(rawSegments) &&
+                rawSegments >= TAPER_MIN_SEGMENTS &&
+                rawSegments <= TAPER_MAX_SEGMENTS
+              ? rawSegments
+              : undefined
+        // 份数非法 → undefined：上面已报 member-taper-segments-invalid，不再派生一条噪音。
+        const totalSegments =
+          segmentsPerInterval === undefined ? undefined : (stations.length - 1) * segmentsPerInterval
+        if (totalSegments !== undefined && totalSegments > TAPER_TOTAL_SEGMENTS_MAX) {
+          add(
+            'member-taper-total-segments-exceeded',
+            `构件 ${formatScalar(member.id)} 的变截面细分总段数 ${formatScalar(totalSegments)}` +
+              `（（${formatScalar(stations.length)} 桩号 − 1）× ${formatScalar(segmentsPerInterval)} 份）` +
+              `超过上限 ${formatScalar(TAPER_TOTAL_SEGMENTS_MAX)} 段；每段都会派生一个单元与结点，` +
+              '总段数失控会把"能不能算"退化成内存问题。' +
+              '请在截面变化处给桩号并降低 taperSegments，而不是靠堆桩号 / 份数提高精度。',
+            'error',
+            member.id,
+          )
+        }
       }
     }
 
@@ -2338,11 +2390,42 @@ export function validateProjectDocument(
       `loadCases[${formatScalar(loadCase.id)}].patterns`,
       add,
     )
-    if (refs.length === 0) {
+    // 时程荷载：先收集，再决定"patterns 为空"是不是错误。
+    const timeSeriesCount = checkDocumentTimeSeries(loadCase, caseLabel, add)
+    const declaredType = analysisConfig?.['type']
+    if (timeSeriesCount > 0) {
+      if (declaredType !== 'time-history') {
+        // 与 IR 校验同口径：这份荷载不会被施加，但文档本身仍能按原类型求解，
+        // 所以是 warning——用户需要看到的是"它没生效"，而不是"打不开"。
+        add(
+          'loadcase-timeseries-unused',
+          `${caseLabel} 给了 timeSeries，但分析类型是 ` +
+            `${typeof declaredType === 'string' ? declaredType : 'linear（缺省）'}：` +
+            '时间序列荷载只在 time-history 分析中施加，本次分析不会用到它。' +
+            '若要做时程分析，请把 analysisConfig.type 改成 time-history 并补上 timeHistory 积分参数。',
+          'warning',
+          loadCase.id,
+        )
+      } else if (refs.length > 0) {
+        // 时程分析只按 timeSeries 施加外载：patterns 展开出的静态 forces /
+        // elementLoads 会被求解器忽略。结果仍然可解释（用户知道静态值被忽略），
+        // 所以不拦，但绝不静默。
+        add(
+          'loadcase-patterns-in-time-history',
+          `${caseLabel} 同时给了 patterns 与 timeSeries：时程分析只按时间序列荷载施加，` +
+            'patterns 展开出的静态荷载（IR 的 forces / elementLoads）会被**忽略**（不叠加、也不报错）。' +
+            '请删除 patterns（这一工况可以只给 timeSeries），或把静态荷载改写成 const 类型的时间序列荷载。',
+          'warning',
+          loadCase.id,
+        )
+      }
+    }
+    if (refs.length === 0 && timeSeriesCount === 0) {
       add(
         'case-patterns-empty',
         `${caseLabel} 没有引用任何荷载样式（patterns 为空）；空工况算出来是零，` +
-          '却会以"已求解"的身份出现在结果里。要么删除该工况，要么补上参与计算的样式。',
+          '却会以"已求解"的身份出现在结果里。要么删除该工况，要么补上参与计算的样式；' +
+          '时程工况也可以用 timeSeries 直接给出时间序列荷载（此时 patterns 允许为空）。',
         'error',
         loadCase.id,
       )
@@ -2665,7 +2748,219 @@ export function validateProjectDocument(
     }
   }
 
+  // ── 时程分析：积分参数 + 时间序列荷载 ──────────────────────────
+  // 时程分析没有"缺省参数"可退：步长与步数决定结果，必须由文档显式给出；
+  // 也没有"缺省荷载"可退：至少要有一条工况带 timeSeries，否则内核的瞬态
+  // 求解没有外载入口（模型级 addPattern 一个都没有）。两条都报 error——
+  // 少了任何一条，"运行分析"只会得到一条静力题的暂态过程或一个空载荷解。
+  if (analysisConfig !== undefined) {
+    const declaredType = analysisConfig['type']
+    const timeHistory = analysisConfig['timeHistory']
+    if (declaredType === 'time-history') {
+      if (timeHistory === undefined) {
+        add(
+          'analysis-time-history-missing',
+          '分析类型是 time-history，但 analysisConfig.timeHistory 缺失：时程分析必须给出时间步长与步数' +
+            '（{ dt（s，> 0）, steps（≥ 1 的整数）, rayleighMass?, rayleighStiffness? }）。' +
+            '没有积分参数就没有可执行的积分，不会替你猜一组默认值后继续算。',
+          'error',
+          'analysisConfig.timeHistory',
+        )
+      } else if (!isRecord(timeHistory)) {
+        add(
+          'document-malformed',
+          '文档的 analysisConfig.timeHistory 必须是对象；已跳过积分参数检查。',
+          'error',
+          'analysisConfig.timeHistory',
+        )
+      } else {
+        const dt = timeHistory['dt']
+        if (!isFiniteNumber(dt) || dt <= 0) {
+          add(
+            'analysis-time-history-dt-invalid',
+            `时程积分参数 dt=${describeValue(dt)} 非法：必须是正的有限数（单位 s）；` +
+              '步长为 0 / 负数 / NaN 时积分没有定义。',
+            'error',
+            'analysisConfig.timeHistory.dt',
+          )
+        }
+        const steps = timeHistory['steps']
+        if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1) {
+          add(
+            'analysis-time-history-steps-invalid',
+            `时程积分参数 steps=${describeValue(steps)} 非法：必须是 ≥ 1 的整数；` +
+              '步数决定总时长（dt × steps），0 / 小数 / NaN 会让时程长度失去意义。',
+            'error',
+            'analysisConfig.timeHistory.steps',
+          )
+        }
+        // Rayleigh 系数直接乘进阻尼矩阵：非有限或负系数会让整条历史变成 NaN / 自激。
+        for (const key of ['rayleighMass', 'rayleighStiffness'] as const) {
+          const value = timeHistory[key]
+          if (value !== undefined && (!isFiniteNumber(value) || value < 0)) {
+            add(
+              'analysis-time-history-rayleigh-invalid',
+              `时程积分参数 ${key}=${describeValue(value)} 非法：必须是有限且 ≥ 0 的 Rayleigh 阻尼系数` +
+                '（C = αM + βK）；非有限值会让位移历史变成 NaN，负阻尼会自激放大。',
+              'error',
+              `analysisConfig.timeHistory.${key}`,
+            )
+          }
+        }
+      }
+      if (!loadCases.some((loadCase) => hasTimeSeriesLoads(loadCase))) {
+        add(
+          'time-history-without-timeseries',
+          '分析类型是 time-history，但没有任何荷载工况带时间序列荷载（timeSeries）：' +
+            '时程分析需要时间序列荷载，内核的瞬态求解只接受 addPattern 的结点时程，' +
+            '没有 timeSeries 就没有外载（解出来是自由振动或全零）。' +
+            '请在至少一条工况上给出 timeSeries = [{ node, dof, kind, a, b?, c? }]。',
+          'error',
+          'analysisConfig.type',
+        )
+      }
+    } else if (timeHistory !== undefined && includesValue(ANALYSIS_TYPES, declaredType)) {
+      // 类型是已知的、但不是时程：这些参数不会被任何求解路径读取。
+      // warning 而不是 error：文档仍可打开与求解，只是参数无意义。
+      add(
+        'analysis-time-history-unused',
+        `分析类型是 ${String(declaredType)}，但仍给出了 analysisConfig.timeHistory；` +
+          '时程积分参数只在 time-history 分析中使用，本次分析会忽略它们。' +
+          '请删除该字段，或把分析类型改成 time-history。',
+        'warning',
+        'analysisConfig.timeHistory',
+      )
+    }
+  }
+
   return report()
+}
+
+/**
+ * 文档层的时间序列荷载校验。
+ *
+ * 返回**有效的条目数**，供"patterns 为空是否合法"与"至少一条工况带时程荷载"判定。
+ * 与 IR 校验同口径（`validate.ts` 的 `checkTimeSeriesEntry`），但文案面向文档作者：
+ * 这里查不出"结点是否存在"——文档层没有结点实体，结点号由派生合并几何得到，
+ * 存在性由派生（`deriveLoadCases`）在落到 IR 时再校验。
+ *
+ * 任何坏条目都只报问题并继续，不抛异常（本文件的整体承诺）。
+ */
+function checkDocumentTimeSeries(
+  loadCase: DocumentLoadCase,
+  caseLabel: string,
+  add: AddIssue,
+): number {
+  const raw: unknown = loadCase.timeSeries
+  if (raw === undefined) return 0
+  if (!Array.isArray(raw)) {
+    add(
+      'document-malformed',
+      `${caseLabel} 的 timeSeries 必须是数组（实际 ${describeValue(raw)}）：` +
+        '每一项是 { node, dof, kind: "const" | "linear" | "trig", a, b?, c? }；已跳过时程荷载检查。',
+      'error',
+      loadCase.id,
+    )
+    return 0
+  }
+  raw.forEach((entry, index) => {
+    checkDocumentTimeSeriesEntry(entry, index, caseLabel, loadCase.id, add)
+  })
+  return raw.length
+}
+
+/** 单条时间序列荷载的字段校验；`entry` 来自外部 JSON，必须按 unknown 处理。 */
+function checkDocumentTimeSeriesEntry(
+  entry: unknown,
+  index: number,
+  caseLabel: string,
+  caseId: number,
+  add: AddIssue,
+): void {
+  const label = `${caseLabel} 的 timeSeries 第 ${index} 项`
+  if (!isRecord(entry)) {
+    add(
+      'document-malformed',
+      `${label} 必须是对象（实际 ${describeValue(entry)}）：` +
+        '每项应为 { node, dof, kind, a, b?, c? }。',
+      'error',
+      caseId,
+    )
+    return
+  }
+  const node = entry['node']
+  if (typeof node !== 'number' || !Number.isInteger(node) || node <= 0) {
+    add(
+      'timeseries-node-invalid',
+      `${label} 的 node=${describeValue(node)} 非法：必须是正整数（派生后分析模型的结点编号，从 1 开始）。`,
+      'error',
+      caseId,
+    )
+  }
+  const dof = entry['dof']
+  if (typeof dof !== 'number' || !Number.isInteger(dof) || dof < 0 || dof > 5) {
+    add(
+      'timeseries-dof-invalid',
+      `${label} 的 dof=${describeValue(dof)} 非法：必须是 0…5 的整数（uX/uY/uZ/θX/θY/θZ）。` +
+        '超过模型每结点自由度数时，派生会再显式失败一次。',
+      'error',
+      caseId,
+    )
+  }
+  const kind = entry['kind']
+  if (!isTimeSeriesKind(kind)) {
+    add(
+      'timeseries-kind-invalid',
+      `${label} 的 kind=${describeValue(kind)} 非法：可用值 const（常量）、` +
+        'linear（a + b·t）、trig（a·sin(2πt/b + c)）。',
+      'error',
+      caseId,
+    )
+  }
+  const a = entry['a']
+  if (!isFiniteNumber(a)) {
+    add(
+      'timeseries-a-invalid',
+      `${label} 的 a=${describeValue(a)} 必须是有限数（N 或 N·m，随自由度）：` +
+        '它是常量值 / 线性初值 / 简谐幅值；NaN / Infinity 会让整条位移历史变成 NaN。',
+      'error',
+      caseId,
+    )
+  }
+  const b = entry['b']
+  if (kind === 'trig') {
+    if (!isFiniteNumber(b) || b <= 0) {
+      add(
+        'timeseries-period-invalid',
+        `${label} 是 trig（简谐）荷载，但周期 b=${describeValue(b)} 不是正数：` +
+          '简谐时程 a·sin(2πt/b + c) 的周期必须 > 0（单位 s），否则没有定义的时程。',
+        'error',
+        caseId,
+      )
+    }
+  } else if (b !== undefined && !isFiniteNumber(b)) {
+    add(
+      'timeseries-slope-invalid',
+      `${label} 是 linear（线性）荷载，但斜率 b=${describeValue(b)} 不是有限数；缺省为 0。`,
+      'error',
+      caseId,
+    )
+  }
+  const c = entry['c']
+  if (c !== undefined && !isFiniteNumber(c)) {
+    add(
+      'timeseries-phase-invalid',
+      `${label} 的相位 c=${describeValue(c)} 不是有限数（单位 rad）；缺省为 0。`,
+      'error',
+      caseId,
+    )
+  }
+}
+
+/** 工况是否声明了**非空**时间序列荷载（空数组不算"带时程荷载"）。 */
+function hasTimeSeriesLoads(loadCase: DocumentLoadCase): boolean {
+  const raw: unknown = loadCase.timeSeries
+  return Array.isArray(raw) && raw.length > 0
 }
 
 /** 6 个有限分量的向量（弹簧刚度 / 沉降共用）。 */
