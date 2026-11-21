@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
-import type { StructModel } from '@zhuoju36/bio-struct-model'
+import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
 import type {
   AnalysisElement,
   AnalysisModel,
@@ -712,9 +712,9 @@ test('集成：显式 As=∞ 与 Euler–Bernoulli 闭式解位级一致（旧�
   )
 })
 
-// ── 主轴转角的安全闸：真实派生 + 真实内核 ────────────────────────
+// ── 截面朝向（beta / principalAngle → Iyz）：真实派生 + 真实内核 ──────
 
-test('集成：zed 截面派生后带非零主轴转角，求解器显式失败而不是按几何轴算错', { skip: SKIP }, async () => {
+test('集成：zed 截面派生后带 Iyz 并成功求解（主轴转角不再被安全闸拒绝）', { skip: SKIP }, async (t) => {
   const derived = new StructModelStore(
     cantileverWithSection({
       id: 2,
@@ -728,23 +728,27 @@ test('集成：zed 截面派生后带非零主轴转角，求解器显式失败�
   if (typeof angle !== 'number') {
     throw new Error(`zed 派生结果缺少 principalAngle：${String(angle)}`)
   }
-  // 先确认夹具真的落在闸的另一侧：形状注册表算出的主轴转角不是 0，
+  // 先确认夹具真的落在"斜主轴"这一侧：形状注册表算出的主轴转角不是 0，
   // 否则这条测试会因为"截面本来就对称"而永远绿。
   assert.ok(Math.abs(angle) > 1e-9, `zed 夹具必须带非零主轴转角，实际 ${angle}`)
+
+  const Iyz = props['Iyz']
+  const Iy = props['Iy']
+  const sectionAngle = props['sectionAngle']
+  assert.ok(typeof Iy === 'number' && Iy > 0, `派生必须写出 Iy，实际 ${String(Iy)}`)
+  assert.ok(typeof Iyz === 'number' && Number.isFinite(Iyz), `派生必须写出 Iyz，实际 ${String(Iyz)}`)
+  assert.ok(typeof sectionAngle === 'number', '派生必须写出可追溯的 sectionAngle')
+  assert.ok(Math.abs(Iyz) > 0, 'zed 的 Iu≠Iv 且 principalAngle≠0 ⇒ Iyz 应非零')
 
   const solver = new FemrsSolver({
     load: createNodeLoader({ modulePath: FEMRS_PATH! }),
     derivationFingerprint: derived.fingerprint,
   })
-  await assert.rejects(
-    () => solver.solve(asLoadedCantilever(derived.model)),
-    (error: unknown) => {
-      assert.ok(error instanceof Error, '应抛 Error')
-      assert.match(error.message, /principalAngle/, '必须点名主轴转角')
-      assert.ok(error.message.includes(String(angle)), `消息必须复现实际转角 ${angle}`)
-      assert.match(error.message, /T16/, '必须指出完整支持的排期')
-      return true
-    },
+  const result = await solver.solve(asLoadedCantilever(derived.model))
+  const tip = result.cases['端部荷载']!.displacements![nodeDof(2, 2)]!
+  assert.ok(Number.isFinite(tip), '位移必须是有限数')
+  t.diagnostic(
+    `zed：principalAngle=${angle}，sectionAngle=${sectionAngle}，Iyz=${Iyz}，端部挠度 ${tip}`,
   )
 })
 
@@ -1241,3 +1245,157 @@ test('集成：多个工况带 timeSeries → 显式失败（一次只跑一条�
     /一次只跑一条工况/,
   )
 })
+
+/* ─────────── 真机：截面朝向（Iyz 耦合）与端部刚臂偏移（Iyz/offset）─────────── */
+
+/**
+ * 沿 +X 的悬臂、矩形截面 400×200（u=局部 y、v=局部 z）、钢材 E=200 GPa。
+ *
+ * `L=4 m`、端部竖向力 `P=1000 N`。`Iu=2.6667e-4 < Iv=1.0667e-3`，所以
+ * `beta=30°` 派生出的 `Iyz` 是**负**的 `−3.464e-4`（与内核 `rotated_rect` 同号）。
+ */
+function orientationCantilever(memberPatch: Record<string, unknown> = {}): StructModel {
+  return {
+    name: '截面朝向悬臂 400×200',
+    sections: [{ id: 2, name: '梁 400×200', shape: 'rect', params: { b: 0.4, h: 0.2 } }],
+    materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.0e11, nu: 0.3 }],
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [4, 0, 0],
+        ],
+        ...memberPatch,
+      } as unknown as StructMember,
+    ],
+  }
+}
+
+test(
+  '真机：beta=30° 悬臂端部竖向力 → 侧向位移与解析 2×2 耦合系统对拍（< 1e-9）',
+  { skip: SKIP },
+  async (t) => {
+    const derived = new StructModelStore(orientationCantilever({ beta: Math.PI / 6 })).derive()
+    const props = derived.model.elements[0]!.props ?? {}
+    const Iy = numberProp(props, 'Iy')
+    const Iz = numberProp(props, 'Iz')
+    const Iyz = numberProp(props, 'Iyz')
+    const sectionAngle = numberProp(props, 'sectionAngle')
+    assert.ok(Math.abs(sectionAngle - Math.PI / 6) < 1e-15, 'sectionAngle 应等于 beta')
+
+    const E = 2.0e11
+    const nu = 0.3
+    const L = 4
+    const P = 1000
+    const b = 0.4
+    const h = 0.2
+    const A = b * h
+    const Asy = (5 / 6) * A
+    const Asz = (5 / 6) * A
+    const G = E / (2 * (1 + nu))
+
+    // 解析 2×2：femrs 的 d = (v,w) 与 s = (s_y,s_z) 满足
+    //   d = (L³/3)·C′⁻¹·s + L·S⁻¹·s，  C′ = E·[[Iz,Iyz],[Iyz,Iy]]（ψ′=(ψ_z,ψ_y)）。
+    // 端部只受竖向力 −P（局部 z），所以 s = [0, −P]ᵀ。
+    const det = Iy * Iz - Iyz * Iyz
+    const inverse = [
+      [Iy / (E * det), -Iyz / (E * det)],
+      [-Iyz / (E * det), Iz / (E * det)],
+    ] as const
+    const s = [0, -P] as const
+    const vAnalytic =
+      ((L ** 3) / 3) * (inverse[0][0] * s[0] + inverse[0][1] * s[1]) + (L / (G * Asy)) * s[0]
+    const wAnalytic =
+      ((L ** 3) / 3) * (inverse[1][0] * s[0] + inverse[1][1] * s[1]) + (L / (G * Asz)) * s[1]
+
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const result = await solver.solve(asLoadedCantilever(derived.model))
+    const displacements = result.cases['端部荷载']!.displacements!
+    const v = displacements[nodeDof(2, 1)]! // 局部 y = 全局 Y（侧向）
+    const w = displacements[nodeDof(2, 2)]! // 局部 z = 全局 Z（加载方向）
+
+    // 侧向位移完全由 Iyz 耦合产生：无耦合时它必须是 0。
+    assert.ok(Math.abs(v) > 0, 'Iyz 耦合应产生非零侧向位移（这条测试要有区分度）')
+    assert.ok(v * Iyz > 0, '侧向位移方向必须与 Iyz 同号（v = P·Iyz·L³/(3·E·det)）')
+
+    const vError = Math.abs((v - vAnalytic) / vAnalytic)
+    const wError = Math.abs((w - wAnalytic) / wAnalytic)
+    t.diagnostic(
+      `beta=30°：Iy=${Iy.toExponential(9)}、Iz=${Iz.toExponential(9)}、Iyz=${Iyz.toExponential(9)}；` +
+        `v 计算 ${v.toExponential(12)} / 解析 ${vAnalytic.toExponential(12)}（误差 ${vError.toExponential(3)}）、` +
+        `w 计算 ${w.toExponential(12)} / 解析 ${wAnalytic.toExponential(12)}（误差 ${wError.toExponential(3)}）`,
+    )
+    assert.ok(vError < 1e-9, `侧向位移相对误差 ${vError.toExponential(3)} 超过 1e-9`)
+    assert.ok(wError < 1e-9, `竖向位移相对误差 ${wError.toExponential(3)} 超过 1e-9`)
+
+    // 反向校核：beta=0 时没有 Iyz，侧向位移必须精确为 0（耦合确实来自朝向）。
+    const plain = new StructModelStore(orientationCantilever()).derive()
+    const plainSolver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: plain.fingerprint,
+    })
+    const plainResult = await plainSolver.solve(asLoadedCantilever(plain.model))
+    const plainV = plainResult.cases['端部荷载']!.displacements![nodeDof(2, 1)]!
+    assert.ok(Math.abs(plainV) < 1e-18, `beta=0 时侧向位移应为 0，实际 ${plainV}`)
+  },
+)
+
+test(
+  '真机：i 端轴向刚臂 e → 构件端面弯矩 P·L、节点弯矩 P·(L+e)（< 1e-9）',
+  { skip: SKIP },
+  async (t) => {
+    const E = 2.0e11
+    const L = 4
+    const P = 1000
+    const ecc = 0.25
+    const derived = new StructModelStore(
+      orientationCantilever({ offsets: { i: [ecc, 0, 0] } }),
+    ).derive()
+    const props = derived.model.elements[0]!.props ?? {}
+    assert.deepEqual(props['offI'], [ecc, 0, 0], '派生应把刚臂偏移写进 props.offI')
+    assert.equal(props['offJ'], undefined, '只给 i 端时 j 端无刚臂')
+
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const result = await solver.solve(asLoadedCantilever(derived.model))
+    const caseResult = result.cases['端部荷载']!
+    const endForces = caseResult.localEndForces
+    assert.ok(endForces !== undefined, '应有局部端力')
+
+    // 局部 12 元组 [u,v,w,rx,ry,rz]×2：i 端 My = 下标 4、j 端 My = 下标 10。
+    const start = endForces.offsets[0]! // CSR 按单元顺序（0-based），不是按单元 id
+    const memberMyI = endForces.values[start + 4]!
+    const memberMyJ = endForces.values[start + 10]!
+    const reactions = caseResult.reactions!
+    const nodeMy = reactions[nodeDof(1, 4)]!
+
+    // 端力报的是**构件端面**的力：刚臂不改变构件弹性长度 L。
+    assert.ok(
+      Math.abs(memberMyI - -P * L) < 1e-9,
+      `构件端面 i 弯矩应 = −P·L = ${-P * L}，实际 ${memberMyI}`,
+    )
+    assert.ok(Math.abs(memberMyJ) < 1e-9, `构件端面 j 弯矩应为 0，实际 ${memberMyJ}`)
+    // 节点弯矩 = 构件端面弯矩 + r×F：偏心 e 带来 −P·e 的附加弯矩。
+    assert.ok(
+      Math.abs(nodeMy - -P * (L + ecc)) < 1e-9,
+      `节点 i 弯矩应 = −P·(L+e) = ${-P * (L + ecc)}，实际 ${nodeMy}`,
+    )
+    assert.ok(
+      Math.abs(nodeMy - -P * L - -P * ecc) < 1e-9,
+      `附加节点弯矩应 = −P·e = ${-P * ecc}，实际 ${nodeMy - -P * L}`,
+    )
+    t.diagnostic(
+      `刚臂 e=${ecc}：构件端面 Mi=${memberMyI}（=−PL=${-P * L}）、` +
+        `节点 Mi=${nodeMy}（=−P(L+e)=${-P * (L + ecc)}）`,
+    )
+  },
+)
