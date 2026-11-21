@@ -1450,11 +1450,16 @@ test('run：buckling 的 caseName 作为参考工况，其余工况被过滤且�
   assert.equal(Object.keys(run.result.cases).length, 0, '屈曲不按工况叠加')
   assert.deepEqual([...run.result.buckling!.factors], [12.5, 40])
   assert.equal(run.caseName, '恒载')
-  // 交给求解器的输入只含参考工况；组合只保留不引用其他工况的那条。
+  // 交给求解器的输入只含参考工况；屈曲**不按组合叠加**，所以组合一条都不交给
+  // 求解器——包括只引用参考工况的「恒载组合」，它同样不会被计算。
   const passed = solver.calls[0]!.model
   assert.deepEqual(passed.loadCases?.map((loadCase) => loadCase.name), ['恒载'])
-  assert.deepEqual(passed.combinations?.map((combination) => combination.name), ['恒载组合'])
-  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合'])
+  assert.deepEqual(passed.combinations, [])
+  // 两条组合都必须如实报告跳过，且原因是"分析类型不叠加"，不是"引用了未求解的工况"。
+  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合', '恒载组合'])
+  for (const skipped of run.skippedCombinations ?? []) {
+    assert.match(skipped.reason, /不按荷载组合叠加/)
+  }
 })
 
 test('run：buckling 不给 caseName 时把完整模型交给求解器（由求解器决定参考工况）', async () => {
@@ -1560,11 +1565,15 @@ test('run：time-history 传 caseName 只把该工况交给求解器，组合如
   assert.equal(run.analysisType, 'time-history')
   assert.equal(run.caseName, '恒载')
   assert.equal(Object.keys(run.result.cases).length, 0)
-  // 只解一条工况：其余工况与引用它的组合都不交给求解器（与屈曲同一条过滤规则）。
+  // 时程不按组合叠加：组合一条都不交给求解器；两条组合都必须如实报告跳过
+  //（包括只引用被解工况的那条——时程同样不会计算组合）。
   const passed = solver.calls[0]!.model
   assert.deepEqual(passed.loadCases?.map((loadCase) => loadCase.name), ['恒载'])
-  assert.deepEqual(passed.combinations?.map((combination) => combination.name), ['恒载组合'])
-  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合'])
+  assert.deepEqual(passed.combinations, [])
+  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合', '恒载组合'])
+  for (const skipped of run.skippedCombinations ?? []) {
+    assert.match(skipped.reason, /不按荷载组合叠加/)
+  }
 })
 
 test('run：只支持 linear 的求解器遇到 time-history 模型显式失败（no-solver，消息含分析类型）', async () => {
@@ -1609,6 +1618,24 @@ function nonlinearDocument(): ProjectDocument {
     loadCombinations: [],
     analysisConfig: NONLINEAR_ANALYSIS_CONFIG,
   })
+}
+
+/**
+ * 同一份非线性文档，但带**两条**荷载组合。
+ *
+ * 组合只是文档里的正常内容：非线性静力不按组合叠加，所以它们既不能交给
+ * 求解器算出一个"看起来有组合"的结果，也不能静默消失——必须出现在
+ * `AnalysisRun.skippedCombinations` 里。
+ */
+function nonlinearDocumentWithCombinations(): ProjectDocument {
+  return {
+    ...nonlinearDocument(),
+    nextId: 8,
+    loadCombinations: [
+      { id: 6, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 5, factor: 1.2 }] },
+      { id: 7, name: '标准组合', kind: 'characteristic', factors: [{ caseId: 5, factor: 1.0 }] },
+    ],
+  }
 }
 
 /** 非线性结果替身：一条参考工况 + 增量/收敛信息。 */
@@ -1688,6 +1715,35 @@ test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只�
   )
   // 指纹已升到 v13：单元类型随分析类型变化，旧缓存必须失效。
   assert.equal(run.derivedFingerprint, 'default/v14')
+})
+
+test('run：nonlinear-static 带 2 条组合且不传 caseName → skippedCombinations 两条、不交给求解器', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'nonlinear-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'nonlinear-static'],
+    solve: async () => nonlinearResult('nonlinear-solver'),
+  })
+  solvers.register(solver)
+  workbench.open(nonlinearDocumentWithCombinations())
+
+  const run = await workbench.run()
+
+  assert.equal(run.analysisType, 'nonlinear-static')
+  assert.equal(run.caseName, undefined, '完整求解不写 caseName')
+  // 审计发现 3 的回归用例：非线性模型带组合、不传 caseName 时，组合既没有被计算，
+  // 也必须**不再是静默的**——每一条都要带原因出现在结果里。
+  assert.equal(run.skippedCombinations?.length, 2)
+  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合', '标准组合'])
+  for (const skipped of run.skippedCombinations ?? []) {
+    assert.match(skipped.reason, /不按荷载组合叠加/)
+    assert.match(skipped.reason, /非线性/)
+  }
+  // 组合对非线性没有入口：不交给求解器，避免"组合看起来参与了计算"。
+  assert.deepEqual(solver.calls[0]!.model.combinations, [])
+  // 参考工况本身仍然照常计算。
+  assert.deepEqual(Object.keys(run.result.cases), ['端部力'])
 })
 
 test('run：nonlinear-static 不收敛 → 显式失败（消息含残差与迭代数，不缓存结果）', async () => {

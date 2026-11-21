@@ -1,5 +1,11 @@
 import { ANALYSIS_TYPES } from './document.ts'
-import type { AnalysisElement, AnalysisModel, ElementLoad, RotationDof } from './model.ts'
+import type {
+  AnalysisElement,
+  AnalysisModel,
+  ElementLoad,
+  Restraint,
+  RotationDof,
+} from './model.ts'
 import type { ElementTypeRegistry, ElementTypeSpec } from './element-types.ts'
 /** 一条校验问题。 */
 export interface ValidationIssue {
@@ -63,6 +69,29 @@ function isRotationDof(value: unknown): value is RotationDof {
   return typeof value === 'string' && (ROTATION_DOF_ORDER as readonly string[]).includes(value)
 }
 
+/**
+ * 时程结果的内存预算（**经验上限，不是物理限制**）。
+ *
+ * 适配层（`bio-struct-solver-femrs`）对时程结果保留**三条全长历史**：
+ * 位移 / 速度 / 加速度，每条 `(steps + 1) × ndof` 个 f64。因此调用方至少要
+ * 为结果准备 `3 × (steps + 1) × ndof × 8 B`，而内核在积分过程中还持有
+ * 自己的状态向量。1000 结点、dofs=6（ndof=6000）× 10000 步约为 **1.44 GB**
+ * （单是位移历史就有 480 MB）。
+ *
+ * - `128 MB` = "该提醒用户了"：普通笔记本尚可承受，但已经明显拖慢交互；
+ * - `512 MB` = "多半会 OOM"：wasm 线性内存上限 4 GB，同一份数据还被内核与 JS
+ *   各持有一份，超过这个量级基本没有余量。
+ *
+ * 阈值取整数 MB 便于用户理解，不是任何标准或内核的硬限制；真正需要更大规模时
+ * 应分段积分或改用离线求解器，而不是简单调高这个常量。
+ */
+const TIME_HISTORY_MEMORY_WARNING_BYTES = 128 * 1024 * 1024
+const TIME_HISTORY_MEMORY_ERROR_BYTES = 512 * 1024 * 1024
+/** 适配层保留的全长历史条数（位移 / 速度 / 加速度）。 */
+const TIME_HISTORY_HISTORY_COUNT = 3
+/** f64 的字节数。 */
+const TIME_HISTORY_BYTES_PER_VALUE = 8
+
 /** 自由度掩码的位宽。 */
 function maskWidth(mask: number): number {
   let width = 0
@@ -87,8 +116,17 @@ function maskWidth(mask: number): number {
  * `nonlinear` 是无意义的配置，只报 `warning`（不阻断）。时程分析还要求每个工况的
  * `timeSeries` 数据合法（结点存在、自由度在界内、时程类型与参数合法）——坏数据在内核里
  * 会变成整条 NaN 的历史，且不报错。几何非线性静力（`nonlinear-static`）额外要求：
- * 工况不带 `gravity`、不带单元均布荷载、单元没有端部释放——内核这三条都没有入口，
- * 静默忽略会比报错危险得多（见 `checkNonlinearLoadCase` / `checkNonlinearReleases`）。
+ * 工况不带 `gravity`、不带单元均布荷载、单元没有端部释放、约束没有非零弹簧
+ * ——内核这几条都没有入口，静默忽略会比报错危险得多
+ * （见 `checkNonlinearLoadCase` / `checkNonlinearReleases` / `checkNonlinearSprings`）。
+ *
+ * 约束与组合的**取值**也在这一层查：弹簧的有限性 / 负刚度、沉降的长度与有限性、
+ * 同一自由度"约束 + 弹簧"的物理矛盾，以及组合的系数 / 重名 / 空组合。
+ * 文档层与派生层已经查过同类问题，但 IR 是求解器的权威输入、可被调用方直接构造，
+ * 所以这里按同一套判定再查一遍（见注释里的逐条对照）。
+ *
+ * 时程分析还按 `3 × (steps + 1) × ndof × 8 B` 估算结果内存：超过 128 MB 提示、
+ * 超过 512 MB 报 error。这两个是**经验阈值**，见 `TIME_HISTORY_MEMORY_*`。
  *
  * @param model 待校验模型
  * @param types 单元类型注册表；**不提供时跳过所有与单元类型相关的检查**——
@@ -243,6 +281,12 @@ export function validateAnalysisModel(
   }
 
   // ── 约束 ────────────────────────────────────────────────────────
+  // 弹簧与沉降的**取值**必须在这里查，不能只依赖文档层：
+  //  - 弹簧向量长度不对 / 含 NaN / 负刚度会让刚度矩阵静默错位或非正定；
+  //  - 沉降长度不对 / 含非有限值会变成无法解释的强制位移（整条位移向量 NaN）。
+  // 文档层（`validate-document.ts` 的 `support-springs-*` / `support-settlement-*`）
+  // 已逐项查过；派生虽然原样转写，但 IR 也可以由调用方直接构造（IR 是求解器的
+  // 权威输入），所以这里按**同一套判定**再查一遍，而不是假设"文档查过就没事"。
   for (const restraint of model.restraints ?? []) {
     if (!nodeIds.has(restraint.node)) {
       add('node-missing', `约束引用了不存在的结点 ${restraint.node}`, restraint.node)
@@ -254,13 +298,152 @@ export function validateAnalysisModel(
         restraint.node,
       )
     }
-    if (restraint.springs && dofs > 0 && restraint.springs.length !== dofs) {
-      add(
-        'restraint-springs-length',
-        `结点 ${restraint.node} 的弹簧刚度个数应为 ${dofs}，实际 ${restraint.springs.length}`,
-        restraint.node,
-      )
+
+    // ── 弹簧刚度：长度 / 有限性 / 负刚度 ──
+    // 外部 JSON 可能把数组写成 null / 标量 / 字符串。先做数组守卫：直接对未知值
+    // 调用 `.length` / `.findIndex` 会在"只读打开坏文档"时抛 TypeError，
+    // 而校验器的契约是**报问题并继续**。
+    const springRaw: unknown = restraint.springs
+    const springValues = Array.isArray(springRaw) ? (springRaw as readonly unknown[]) : undefined
+    let springsUsable = false
+    if (springRaw !== undefined && springRaw !== null) {
+      if (springValues === undefined) {
+        add(
+          'restraint-springs-invalid',
+          `结点 ${restraint.node} 的弹簧刚度 springs 必须是数组（实际 ${describeValue(springRaw)}）：` +
+            '按自由度逐一给出刚度（平动 N/m、转动 N·m/rad），0 表示该自由度没有弹簧。',
+          restraint.node,
+        )
+      } else {
+        if (dofs > 0 && springValues.length !== dofs) {
+          add(
+            'restraint-springs-length',
+            `结点 ${restraint.node} 的弹簧刚度个数应为 ${dofs}，实际 ${springValues.length}`,
+            restraint.node,
+          )
+        }
+        const nonFiniteIndex = springValues.findIndex(
+          (stiffness) => typeof stiffness !== 'number' || !Number.isFinite(stiffness),
+        )
+        const negativeIndex = springValues.findIndex(
+          (stiffness) =>
+            typeof stiffness === 'number' && Number.isFinite(stiffness) && stiffness < 0,
+        )
+        if (nonFiniteIndex >= 0) {
+          add(
+            'restraint-springs-invalid',
+            `结点 ${restraint.node} 的弹簧刚度第 ${nonFiniteIndex} 个分量不是有限数` +
+              `（${describeValue(springValues[nonFiniteIndex])}）：NaN / Infinity 会污染刚度矩阵、` +
+              '让整条结果变成 NaN。0 表示该自由度不连接（不是无穷大刚度）。',
+            restraint.node,
+          )
+        } else if (negativeIndex >= 0) {
+          add(
+            'restraint-springs-invalid',
+            `结点 ${restraint.node} 的弹簧刚度第 ${negativeIndex} 个分量为负` +
+              `（${describeValue(springValues[negativeIndex])}）：负刚度会让结构自激失稳、` +
+              '刚度矩阵非正定，刚度分量必须 ≥ 0。若本意是让该自由度自由，请填 0。',
+            restraint.node,
+          )
+        } else {
+          springsUsable = true
+        }
+      }
     }
+
+    // ── 指定位移（支座沉降）：长度 / 有限性 ──
+    const settlementRaw: unknown = restraint.settlement
+    const settlementValues = Array.isArray(settlementRaw)
+      ? (settlementRaw as readonly unknown[])
+      : undefined
+    let settlementUsable = false
+    if (settlementRaw !== undefined && settlementRaw !== null) {
+      if (settlementValues === undefined) {
+        add(
+          'restraint-settlement-invalid',
+          `结点 ${restraint.node} 的沉降 settlement 必须是数组（实际 ${describeValue(settlementRaw)}）：` +
+            '按自由度逐一给出指定位移（平动 m、转动 rad），0 表示该分量没有指定沉降。',
+          restraint.node,
+        )
+      } else {
+        if (dofs > 0 && settlementValues.length !== dofs) {
+          add(
+            'restraint-settlement-length',
+            `结点 ${restraint.node} 的沉降分量个数应为 ${dofs}（每个自由度一个分量：平动 m、转动 rad），` +
+              `实际 ${settlementValues.length}。长度不符意味着分量对不齐，` +
+              '内核会把沉降施加到错误的自由度上；请补齐或删去多余分量（0 表示该分量无沉降）。',
+            restraint.node,
+          )
+        }
+        const nonFiniteIndex = settlementValues.findIndex(
+          (value) => typeof value !== 'number' || !Number.isFinite(value),
+        )
+        if (nonFiniteIndex >= 0) {
+          add(
+            'restraint-settlement-invalid',
+            `结点 ${restraint.node} 的沉降第 ${nonFiniteIndex} 个分量不是有限数` +
+              `（${describeValue(settlementValues[nonFiniteIndex])}）：NaN / Infinity 会让整条位移向量` +
+              '变成 NaN，结果看起来"算了"却完全不可用。',
+            restraint.node,
+          )
+        } else {
+          settlementUsable = true
+        }
+      }
+    }
+
+    // ── 同一自由度「约束 + 弹簧」→ 物理矛盾 ──
+    // 与 femrs 内核同口径（内核会报 `INVALID_MODEL`），但必须**在 IR 校验期就报**：
+    // 等到求解才失败会把"模型写错"表现成"软件算不了"。
+    // 掩码非法（非整数 / 负数）时不用它做判断：那种模型已有其它 error，
+    // 在这里按位取反只会报出一条误导性的冲突。
+    if (springsUsable) {
+      const fixedMask =
+        typeof restraint.fixed === 'number' &&
+        Number.isInteger(restraint.fixed) &&
+        restraint.fixed >= 0
+          ? restraint.fixed
+          : undefined
+      const conflicts: string[] = []
+      // 长度不对时两边都只比较重叠的部分：长度问题已单独报过，
+      // 这里不因为少一个分量就漏掉其它自由度上真实存在的冲突。
+      const limit = Math.min(dofs, springValues?.length ?? 0)
+      for (let dof = 0; dof < limit; dof++) {
+        const stiffness = springValues?.[dof]
+        if (typeof stiffness !== 'number' || !Number.isFinite(stiffness) || stiffness === 0) {
+          continue
+        }
+        const constrainedByMask =
+          fixedMask !== undefined && ((fixedMask >> dof) & 1) === 1
+        const settlementValue = settlementValues?.[dof]
+        const constrainedBySettlement =
+          settlementUsable && typeof settlementValue === 'number' && settlementValue !== 0
+        if (!constrainedByMask && !constrainedBySettlement) continue
+        const sources: string[] = []
+        if (constrainedByMask) sources.push('固定掩码')
+        if (constrainedBySettlement) sources.push('非零沉降')
+        conflicts.push(
+          `自由度 ${dof}（同时被${sources.join(' + ')}约束，弹簧 k=${describeValue(stiffness)}）`,
+        )
+      }
+      if (conflicts.length > 0) {
+        add(
+          'restraint-springs-conflict',
+          `结点 ${restraint.node} 在${conflicts.join('、')}上既约束又加弹簧：` +
+            '被强制的自由度再挂弹簧在物理上矛盾（内核会报 INVALID_MODEL），请二选一。' +
+            '同一结点的不同自由度可以分别固定 / 加弹簧，' +
+            '例如 pinned + 转动弹簧（半刚性支座）是允许的。',
+          restraint.node,
+        )
+      }
+    }
+  }
+
+  // ── 几何非线性静力：节点弹簧的能力边界 ─────────────────────────
+  // 与 `checkNonlinearReleases` 同一立场：内核表达不了的东西必须在 IR 校验期报，
+  // 不能等适配层在求解中途拒绝（更不能静默按"没有弹簧"算）。
+  if (declaredType === 'nonlinear-static') {
+    checkNonlinearSprings(model.restraints ?? [], add)
   }
 
   // ── 荷载工况 ────────────────────────────────────────────────────
@@ -312,14 +495,86 @@ export function validateAnalysisModel(
     checkNonlinearLoadCase(loadCase, declaredType, add)
   }
 
+  // ── 时程结果的内存预算 ──────────────────────────────────────────
+  // 放在荷载校验之后单独算：它同时依赖积分步数（分析参数）、结点数与 dofs，
+  // 三者都只在各自那一段里被确认过。**不阻断"能算"**是 warning 的职责，
+  // 但超过经验上限时报 error——那多半是 OOM，而不是"慢一点"。
+  checkTimeHistoryMemory(model, declaredType, dofs, add)
+
   // ── 荷载组合 ────────────────────────────────────────────────────
+  // **IR 层与文档层同一套判定**：判定口径对齐 `validate-document.ts` 的
+  // `combination-*` 与 `combinations.ts` 的 `validateCombinationGeneration`
+  // ——引用工况必须存在、系数必须有限、同一工况不能重复给系数；
+  // `validateCombinationGeneration` 还要求系数**非零**、`factors` **非空**，
+  // 本函数与它完全对齐（那两条在文档校验器里仍是缺口，见交付报告）。
+  // IR 没有组合 id、按**组合名**索引结果，所以同一套判定在 IR 这一侧表现为：
+  //  - 引用不存在的工况 → `loadcase-missing`；
+  //  - 组合名重复 → `combination-duplicate`（结果键会静默覆盖，只剩一条）；
+  //  - 系数 NaN / ±Infinity → `combination-factor-invalid`；
+  //  - 系数 0 → `combination-factor-invalid`（等于该项不参与组合，会静默少算一项；
+  //    与 `validateCombinationGeneration` 的 "factor=0 等于不参与组合" 同口径）；
+  //  - `factors` 为空 → `combination-factor-empty`（空组合在结果里静默消失）。
+  // 派生层（`derive.ts`）对这几条都显式抛错，但 IR 是求解器的权威输入、
+  // 可以由调用方直接构造，所以校验器不能假设"经过派生就一定干净"。
+  const combinationNames = new Set<string>()
   for (const combination of model.combinations ?? []) {
-    for (const caseName of Object.keys(combination.factors)) {
+    const name = combination.name
+    if (combinationNames.has(name)) {
+      add(
+        'combination-duplicate',
+        `荷载组合重名 ${describeValue(name)}：结果与计算书按组合名索引，` +
+          '后一条会静默覆盖前一条（只剩一份结果，且无法判断是哪一份）。请改成不同的名字。',
+        name,
+      )
+    }
+    combinationNames.add(name)
+
+    // 外部 JSON 可能把 factors 写成 null / 数组 / 标量。先做对象守卫：
+    // 直接 `Object.keys(null)` 会抛 TypeError，而校验器承诺"报问题并继续"。
+    const rawFactors: unknown = combination.factors
+    if (typeof rawFactors !== 'object' || rawFactors === null || Array.isArray(rawFactors)) {
+      add(
+        'combination-factors-invalid',
+        `荷载组合 ${describeValue(name)} 的 factors 必须是「工况名 → 系数」对象（实际 ${describeValue(rawFactors)}）：` +
+          '每个键是一个荷载工况名，值是该工况的组合系数。',
+        name,
+      )
+      continue
+    }
+    const factors = rawFactors as Readonly<Record<string, unknown>>
+    const factorCaseNames = Object.keys(factors)
+    if (factorCaseNames.length === 0) {
+      add(
+        'combination-factor-empty',
+        `荷载组合 ${describeValue(name)} 没有任何分项（factors 为空）：空组合在求解时不会产出结果、` +
+          '会从结果里静默消失（与派生层 / 组合生成校验的判定同口径）。' +
+          '请补上参与组合的工况与系数，或删除该组合。',
+        name,
+      )
+      continue
+    }
+    for (const [caseName, factor] of Object.entries(factors)) {
       if (!caseNames.has(caseName)) {
         add(
           'loadcase-missing',
-          `荷载组合 ${combination.name} 引用了不存在的工况 ${caseName}`,
-          combination.name,
+          `荷载组合 ${name} 引用了不存在的工况 ${caseName}`,
+          name,
+        )
+      }
+      if (typeof factor !== 'number' || !Number.isFinite(factor)) {
+        add(
+          'combination-factor-invalid',
+          `荷载组合 ${name} 对工况 ${caseName} 的系数 ${describeValue(factor)} 不是有限数值：` +
+            'NaN / Infinity 会让整条组合结果失效（位移与端力全变成 NaN，且不报错）。',
+          name,
+        )
+      } else if (factor === 0) {
+        add(
+          'combination-factor-invalid',
+          `荷载组合 ${name} 对工况 ${caseName} 的系数是 0：0 系数等于该项不参与组合，` +
+            '会让组合静默少算一项。不参与的工况请从 factors 里删掉；' +
+            '若只是暂时不组合，也请移除该分项后重新生成组合。',
+          name,
         )
       }
     }
@@ -629,6 +884,79 @@ function addTimeHistoryMissing(add: AddIssue): void {
 }
 
 /**
+ * 时程结果的**内存预算**估算：`bytes ≈ 3 × (steps + 1) × ndof × 8`。
+ *
+ * 适配层（`bio-struct-solver-femrs` 的 `timeHistoryOutcomeOf`）会把内核返回的
+ * 位移 / 速度 / 加速度**三条全长历史**都转成 JS 侧的 f64 数组，每条
+ * `(steps + 1) × ndof` 个元素；内核自己也持有同一批数据。因此步数 × 自由度
+ * 一旦放大，内存是线性膨胀的：1000 结点 × dofs=6 × 10000 步 ≈ 1.44 GB
+ * （仅位移 480 MB）。这类输入不会让内核报错，只会在真实机器上 OOM 或拖死界面，
+ * 所以必须在 IR 校验期给出估算。
+ *
+ * 只对 `time-history` 生效：其它分析类型下 `steps` 本来就不参与计算
+ * （只报 `analysis-options-time-history-ignored` warning）。
+ *
+ * 阈值见 {@link TIME_HISTORY_MEMORY_WARNING_BYTES} / {@link TIME_HISTORY_MEMORY_ERROR_BYTES}。
+ */
+function checkTimeHistoryMemory(
+  model: AnalysisModel,
+  declaredType: string | undefined,
+  dofs: number,
+  add: AddIssue,
+): void {
+  if (declaredType !== 'time-history' || dofs <= 0) return
+  const options: unknown = model.analysisOptions
+  if (typeof options !== 'object' || options === null) return
+  const timeHistory: unknown = (options as Readonly<Record<string, unknown>>)['timeHistory']
+  if (typeof timeHistory !== 'object' || timeHistory === null) return
+  const steps = (timeHistory as Readonly<Record<string, unknown>>)['steps']
+  // steps 非法已由 checkTimeHistoryOptions 报过，这里不重复估算：
+  // 没有合法步数就没有可执行的内存预算。
+  if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1) return
+
+  const nodeCount = model.nodes.length
+  if (nodeCount === 0) return
+  const ndof = nodeCount * dofs
+  const frames = steps + 1
+  const bytes = TIME_HISTORY_HISTORY_COUNT * frames * ndof * TIME_HISTORY_BYTES_PER_VALUE
+  // 128 MB 以下不提示：小模型的内存占用是噪声，不该每次都弹一条问题。
+  if (bytes <= TIME_HISTORY_MEMORY_WARNING_BYTES) return
+
+  const estimation =
+    `${TIME_HISTORY_HISTORY_COUNT} 条全长历史 × ${frames} 帧 × ${ndof} 自由度` +
+    `（${nodeCount} 结点 × dofs=${dofs}）× ${TIME_HISTORY_BYTES_PER_VALUE} B`
+  if (bytes > TIME_HISTORY_MEMORY_ERROR_BYTES) {
+    add(
+      'time-history-memory-exceeded',
+      `时程分析预计占用约 ${formatBytes(bytes)} 内存（${estimation}），` +
+        `超过经验上限 ${formatBytes(TIME_HISTORY_MEMORY_ERROR_BYTES)}：` +
+        '适配层会同时保留位移 / 速度 / 加速度三条全长 f64 历史，内存随 steps × 结点数 × dofs 线性增长，' +
+        '继续求解很可能直接耗尽内存（wasm 线性内存上限 4 GB，且内核与 JS 各持有一份）。' +
+        '请减小 analysisOptions.timeHistory.steps、减少模型自由度（合并结点 / 降低 dofs），' +
+        '或只保留位移历史后重算（当前适配层固定保留三条，需要改求解器）。' +
+        '该上限是经验值（普通机器的可用内存），不是物理限制。',
+      'analysisOptions',
+    )
+    return
+  }
+  add(
+    'time-history-memory-warning',
+    `时程分析预计占用约 ${formatBytes(bytes)} 内存（${estimation}），` +
+      `超过 ${formatBytes(TIME_HISTORY_MEMORY_WARNING_BYTES)} 的提示阈值：` +
+      '输入仍然合法，但大内存会拖慢交互、也更容易在低配机器上失败。' +
+      '建议减小 analysisOptions.timeHistory.steps、合并结点，或只保留位移历史。',
+    'analysisOptions',
+    'warning',
+  )
+}
+
+/** 把字节数写成 GB / MB（1 KB = 1024 B），仅用于内存预算提示。 */
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`
+  return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+}
+
+/**
  * 校验工况上的**时间序列荷载**（时程分析）。
  *
  * 严重程度的分工（每一条都写清"为什么不是另一种"）：
@@ -817,6 +1145,42 @@ function checkTimeSeriesEntry(
 }
 
 /**
+ * 几何非线性静力下**节点弹簧**的能力边界。
+ *
+ * 内核非线性路径（`solveNonlinear`）的 Newton 装配只遍历单元，**不含节点弹簧**
+ * （femrs 适配层的 `#applyRestraints` 在 `path === 'nonlinear'` 时显式拒绝）。
+ * IR 校验必须更早给出同口径的问题：弹簧被静默忽略时，结果与"没有弹簧"完全一样，
+ * 是这类错误里最难被发现的（位移看起来正常，只是支座刚度为 0）。
+ *
+ * 不去重、不合并：每个非零弹簧分量各报一条，用户按**自由度**逐个改。
+ */
+function checkNonlinearSprings(
+  restraints: readonly Restraint[],
+  add: AddIssue,
+): void {
+  for (const restraint of restraints) {
+    const springs: unknown = restraint.springs
+    // 非数组 / 长度不符已由约束校验报过；这里只挑出**真的非零**的分量。
+    if (!Array.isArray(springs)) continue
+    for (const [dof, stiffness] of springs.entries()) {
+      if (typeof stiffness !== 'number' || !Number.isFinite(stiffness) || stiffness === 0) {
+        continue
+      }
+      add(
+        'restraint-springs-in-nonlinear',
+        `结点 ${restraint.node} 的自由度 ${dof} 有非零弹簧支座刚度` +
+          `（k=${describeValue(stiffness)}），但几何非线性静力（nonlinear-static）走的是` +
+          'femrs 的 solveNonlinear：Newton 装配只遍历单元、**不包含节点弹簧**，' +
+          '弹簧会被静默忽略，结果与"没有弹簧"完全一样。' +
+          '请改用 Link 单元把弹簧显式建成单元，或改用 linear 分析' +
+          '（solveStatic 的装配包含节点弹簧）。',
+        restraint.node,
+      )
+    }
+  }
+}
+
+/**
  * 几何非线性静力下**载荷工况**的能力边界：自重与单元均布荷载。
  *
  * 内核的非线性路径（`solveNonlinear`）没有重力项、共旋单元的 `addFrame3DCorotational`
@@ -867,7 +1231,11 @@ function checkNonlinearLoadCase(
  *
  * 内核共旋单元没有做静力凝聚，`addFrame3DCorotational` 收到 `hinge1/hinge2 = true`
  * 时直接报 `NOT_IMPLEMENTED`。所以任何非空的端部释放都必须在这里拦下，
- * 并给出可执行的改法（拆结点），而不是等求解器在中途抛一个内核错误。
+ * 并给出**真的可行**的改法，而不是等求解器在中途抛一个内核错误。
+ *
+ * 注意文案里的"拆成两个结点"不能写成"同一坐标的两个结点"：派生按 `nodeKey`
+ * （坐标容差 1e-6）合并结点，同坐标会被并回一个结点，铰仍然表达不出来。
+ * 必须让两个结点坐标**错开**，再用 Link 单元连接。
  */
 function checkNonlinearReleases(
   elements: readonly AnalysisElement[],
@@ -884,8 +1252,10 @@ function checkNonlinearReleases(
         'element-release-in-nonlinear',
         `单元 ${element.id} 的 ${end} 端有端部释放 [${released.join(', ')}]，但几何非线性静力` +
           '走的是共旋单元，内核共旋单元不支持端部释放（hinge1/hinge2 会报 NOT_IMPLEMENTED）。' +
-          '请在铰接处**拆成两个结点**（各自建模后用同一坐标的结点相连），' +
-          '或改用 linear 分析；不会静默按刚接计算——那会多出本不存在的弯矩。',
+          '若必须铰接：在铰的位置新增两个结点，坐标**错开大于结点容差**' +
+          '（默认 1e-6 m，建议 1 mm 量级），两结点间用 Link 单元连接（只释放相应方向）；' +
+          '或用刚域 / 等效杆件模拟。注意：**同坐标的两个结点会被派生合并**，不能表达铰。' +
+          '也可以改用 linear 分析；不会静默按刚接计算——那会多出本不存在的弯矩。',
         element.id,
       )
     }
