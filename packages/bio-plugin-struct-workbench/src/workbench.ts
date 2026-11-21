@@ -117,15 +117,42 @@ export interface WorkbenchDeps {
 /**
  * 交给求解器的输入。
  *
- * 与派生出的完整 IR 的区别只在 `caseName` 分支：只解某个工况时，
- * 无关的工况与引用它们的组合会从这里被滤掉，同时把"滤掉了什么"带出来，
- * 供 `AnalysisRun.skippedCombinations` 如实记录。
+ * 与派生出的完整 IR 有两处区别，两处都会把"少算了什么"带出来，
+ * 供 `AnalysisRun.skippedCombinations` 如实记录：
+ *
+ *  - 只解某个工况时，无关的工况与引用它们的组合会被滤掉；
+ *  - **不可按组合叠加的分析类型**（{@link NON_STACKING_ANALYSIS_TYPES}）：
+ *    组合一律不交给求解器——不管有没有给 `caseName`。
  */
 interface SolverInput {
   readonly model: AnalysisModel
-  /** 被跳过的组合（完整求解时为空数组）。 */
+  /** 被跳过的组合（完整求解且可按组合叠加时为空数组）。 */
   readonly skippedCombinations: readonly SkippedCombination[]
 }
+
+/**
+ * **不按荷载组合叠加**的分析类型。
+ *
+ * 线性静力由求解器逐工况求解后按系数叠加；其余几类不是"工况的线性组合"：
+ *  - `modal`：整体特征值问题，质量来自材料密度，与荷载工况无关；
+ *  - `buckling`：用**一条参考工况**作参考荷载（临界荷载 ÷ 该工况荷载）；
+ *  - `time-history`：一次只跑**一条**工况的时间序列；
+ *  - `nonlinear-static`：一次只跑**一条**参考荷载工况，非线性不可叠加。
+ *
+ * 这些类型下组合不会被计算。组合是文档里的正常内容，**不能要求用户先删组合**，
+ * 所以编排层把组合从求解输入里摘掉并逐条写进 `skippedCombinations`——
+ * 宁可报告"跳过了什么"，也不让结果里少了几条组合却看起来完整。
+ */
+const NON_STACKING_ANALYSIS_TYPES: readonly AnalysisType[] = [
+  'modal',
+  'buckling',
+  'time-history',
+  'nonlinear-static',
+]
+
+/** 组合因为"分析类型不叠加"被跳过时的统一原因（记录给界面 / 工具表）。 */
+const NON_STACKING_COMBINATION_REASON =
+  '该分析类型不按荷载组合叠加（模态/屈曲用参考工况、时程用单条工况、非线性用参考荷载）'
 
 /**
  * 编排实现。
@@ -703,11 +730,14 @@ export class StructWorkbench implements StructAnalysisService {
     // 交给求解器只会换来"组合引用了未求解的工况"的报错，等于逼用户先删组合；
     // 所以这里过滤掉它们，并**如实记进 AnalysisRun.skippedCombinations**（不静默丢）。
     //
-    // 模态 / 屈曲 / 时程 / 几何非线性静力由求解器**跳过组合叠加**
-    // （整体特征值分析不按工况线性相加，时程与非线性一次只跑一条工况）；
+    // 模态 / 屈曲 / 时程 / 几何非线性静力根本**不按组合叠加**（见
+    // NON_STACKING_ANALYSIS_TYPES）：它们的 `cases` 里不会出现组合，所以无论
+    // 有没有 `caseName`，模型里的每条组合都必须记进 skippedCombinations。
+    // 只在这一句里报告是不够的——漏报会让"组合少算了"表现成"结果完整"。
+    //
     // 屈曲的 caseName 含义是"参考荷载工况"，时程与非线性静力的 caseName 含义是
     // "选这一条工况"（后者的参考荷载只允许一个工况），过滤后正好只把它交给求解器。
-    const solverInput = this.#solverInput(model, options.caseName)
+    const solverInput = this.#solverInput(model, options.caseName, analysisType)
 
     // ── 5. 输入哈希 ────────────────────────────────────────────
     // 放在求解之前：算不出哈希就没有"结果绑定输入"的依据，
@@ -882,19 +912,50 @@ export class StructWorkbench implements StructAnalysisService {
   /**
    * 构造交给求解器的输入。
    *
-   * - 未给 `caseName`：原样返回完整 IR，不做任何复制（完整求解行为不变）；
-   * - 给了 `caseName`：只保留该工况，并**滤掉**引用了其他工况的组合——
-   *   它们交出去只会让求解器报"组合引用了未求解的工况"，等于逼用户先删组合。
-   *   滤掉的组合连原因一起返回，由调用方写进 `AnalysisRun.skippedCombinations`。
+   * 规则按分析类型分两类（**判定只在这里做一次**，别处不要重复推断）：
+   *
+   *  - **按组合叠加的类型**（线性静力）：
+   *    - 未给 `caseName`：原样返回完整 IR，不做任何复制（完整求解行为不变）；
+   *    - 给了 `caseName`：只保留该工况，并**滤掉**引用了其他工况的组合——
+   *      它们交出去只会让求解器报"组合引用了未求解的工况"，等于逼用户先删组合。
+   *      滤掉的组合连原因一起返回，由调用方写进 `AnalysisRun.skippedCombinations`。
+   *  - **不按组合叠加的类型**（{@link NON_STACKING_ANALYSIS_TYPES}）：
+   *    组合一律不交给求解器，**无论是否给 `caseName`**；模型里的每条组合都带
+   *    {@link NON_STACKING_COMBINATION_REASON} 记进 `skippedCombinations`。
+   *    这类分析的结果里本来就不会出现组合，不报告就等于"组合静默消失"。
    *
    * `inputHash` 仍然按**完整 IR** 算（见 `#execute`），所以这里的过滤不会影响
    * "结果相对文档是否过期"的判定。
    *
+   * @param analysisType 本次求解的分析类型（调用方已归一化：缺省即 linear）。
    * @throws `caseName` 不存在时抛出，消息列出可用工况——比等内核报"找不到工况"更早、更可操作。
    */
-  #solverInput(model: AnalysisModel, caseName: string | undefined): SolverInput {
+  #solverInput(
+    model: AnalysisModel,
+    caseName: string | undefined,
+    analysisType: AnalysisType,
+  ): SolverInput {
+    const combinations = model.combinations ?? []
+    const nonStacking = NON_STACKING_ANALYSIS_TYPES.includes(analysisType)
+    // 不叠加的组合：先全部记成"分析类型不叠加"，再按 caseName 分支补充工况过滤。
+    const skippedCombinations: SkippedCombination[] = nonStacking
+      ? combinations.map((combination) => ({
+          name: combination.name,
+          reason: NON_STACKING_COMBINATION_REASON,
+        }))
+      : []
+
     if (caseName === undefined) {
-      return { model, skippedCombinations: [] }
+      if (!nonStacking) return { model, skippedCombinations }
+      // 组合对这些分析类型没有作用，摘掉它们再交给求解器：
+      // 保留在输入里只会让"实际算了什么"更难核对（求解器反正会忽略）。
+      return {
+        model: {
+          ...model,
+          ...(model.combinations === undefined ? {} : { combinations: [] }),
+        },
+        skippedCombinations,
+      }
     }
 
     const loadCases = model.loadCases ?? []
@@ -909,18 +970,19 @@ export class StructWorkbench implements StructAnalysisService {
       throw new Error(`工况 ${JSON.stringify(caseName)} 不存在，无法只解该工况。${detail}`)
     }
 
-    const skippedCombinations: SkippedCombination[] = []
     const keptCombinations: LoadCombination[] = []
-    for (const combination of model.combinations ?? []) {
-      const unsolved = Object.keys(combination.factors).filter((name) => name !== caseName)
-      if (unsolved.length === 0) {
-        keptCombinations.push(combination)
-        continue
+    if (!nonStacking) {
+      for (const combination of combinations) {
+        const unsolved = Object.keys(combination.factors).filter((name) => name !== caseName)
+        if (unsolved.length === 0) {
+          keptCombinations.push(combination)
+          continue
+        }
+        skippedCombinations.push({
+          name: combination.name,
+          reason: `引用了未求解的工况：${unsolved.join('、')}`,
+        })
       }
-      skippedCombinations.push({
-        name: combination.name,
-        reason: `引用了未求解的工况：${unsolved.join('、')}`,
-      })
     }
 
     return {
