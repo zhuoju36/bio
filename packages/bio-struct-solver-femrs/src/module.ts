@@ -141,6 +141,39 @@ export interface FemrsNonlinearResult {
   readonly loadFactor: number
   /** 是否收敛到 `loadFactor = 1`。 */
   readonly converged: boolean
+  /**
+   * **每个成功增量步的切线刚度负主元数**（长度 = {@link steps}）。
+   *
+   * 0 = 稳定；由 0 变 ≥ 1 表示加载路径跨过极限点/失稳。由内核
+   * `NonlinearResult::negative_pivots` 导出，可定位失稳发生在第几步。
+   *
+   * **可选**：稳定性诊断加入之前的旧内核产物没有这个字段；缺了就当作
+   * "该内核不提供稳定性诊断"（未知），而不是补一组 0。
+   */
+  readonly negativePivots?: Uint32Array
+  /**
+   * **是否检测到失稳**：负主元数在加载过程中增加过（跨过极限点）。
+   *
+   * 载荷控制与位移控制都会置位，不区分"是否落在跳跃后的分支"。
+   * **可选**：旧内核没有该字段（未知），不是 `false`。
+   */
+  readonly instabilityDetected?: boolean
+  /**
+   * **是否疑似跳支**：结果可能落在跳跃后的平衡分支上。
+   *
+   * 载荷控制下越过极限点时为 `true`；纯位移控制下只有位移增量突跳才置位。
+   * `true` 时 bio 侧应把结果判为不可用。
+   *
+   * **可选**：旧内核没有该字段（未知），不是 `false`。
+   */
+  readonly snapThroughSuspected?: boolean
+  /**
+   * 载荷因子达到 1、但加载过程中检测到失稳时的可操作警告；
+   * `undefined` = 内核没有给（不代表没有失稳）。
+   *
+   * **可选**：旧内核没有该字段。
+   */
+  readonly warning?: string
 }
 
 /** femrs 的模型对象。 */

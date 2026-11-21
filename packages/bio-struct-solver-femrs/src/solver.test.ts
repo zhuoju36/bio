@@ -3020,6 +3020,10 @@ function fakeNonlinearResult(
     steps: 2,
     loadFactor: 1,
     converged: true,
+    // 缺省是"稳定"：要测旧内核缺字段时必须显式删掉（见下方旧内核用例）。
+    negativePivots: Uint32Array.from([0, 0]),
+    instabilityDetected: false,
+    snapThroughSuspected: false,
     ...overrides,
   }
 }
@@ -3113,6 +3117,61 @@ test('非线性静力：结果映射到 NonlinearOutcome，cases 只放一条且
   assert.equal(result.modal, undefined)
   assert.equal(result.buckling, undefined)
   assert.equal(result.timeHistory, undefined)
+})
+
+test('非线性静力：稳定性四字段原样透传（负主元 / 失稳 / 跳支 / 内核警告）', async () => {
+  const { module } = makeFakeModule({
+    nonlinear: fakeNonlinearResult({
+      negativePivots: Uint32Array.from([0, 3]),
+      instabilityDetected: true,
+      snapThroughSuspected: true,
+      warning: '载荷因子已达 1，但第 2 个成功增量步起切线刚度出现负主元',
+    }),
+  })
+  const result = await new FemrsSolver({ load: () => module as never }).solve(
+    nonlinearCantileverModel(),
+  )
+
+  const nonlinear = result.nonlinear
+  assert.ok(nonlinear !== undefined)
+  assert.deepEqual(nonlinear.negativePivots, [0, 3], '负主元数按步原样映射为普通数组')
+  assert.equal(nonlinear.instabilityDetected, true)
+  assert.equal(nonlinear.snapThroughSuspected, true)
+  assert.match(
+    nonlinear.instabilityWarning ?? '',
+    /第 2 个成功增量步/,
+    '内核 warning 映射到 instabilityWarning，不丢文案',
+  )
+})
+
+test('非线性静力：旧内核缺稳定性字段时保持缺省（不是 false，更不是"稳定"）', async () => {
+  // 模拟稳定性诊断加入之前的 pkg：四个字段都不存在。
+  const { negativePivots: _pivots, instabilityDetected: _detected, snapThroughSuspected: _snap, ...legacy } =
+    fakeNonlinearResult()
+  const { module } = makeFakeModule({ nonlinear: legacy })
+  const result = await new FemrsSolver({ load: () => module as never }).solve(
+    nonlinearCantileverModel(),
+  )
+
+  const nonlinear = result.nonlinear
+  assert.ok(nonlinear !== undefined)
+  assert.equal(nonlinear.negativePivots, undefined, '缺字段 = 未知，不能补成全 0')
+  assert.equal(nonlinear.instabilityDetected, undefined, '缺字段 = 未知，不能折成 false')
+  assert.equal(nonlinear.snapThroughSuspected, undefined, '缺字段 = 未知，不能折成 false')
+  assert.equal(nonlinear.instabilityWarning, undefined)
+  // 关键区分：undefined 与"内核明确报告稳定"（false）是两件事。
+  assert.notEqual(nonlinear.snapThroughSuspected, false)
+})
+
+test('非线性静力：negativePivots 长度与步数不符时显式失败（不能用错位步号定位失稳）', async () => {
+  const bad = fakeNonlinearResult({ negativePivots: Uint32Array.from([0, 0, 1]) })
+  await assert.rejects(
+    () =>
+      new FemrsSolver({ load: () => makeFakeModule({ nonlinear: bad }).module as never }).solve(
+        nonlinearCantileverModel(),
+      ),
+    /negativePivots 长度 3 与步数 2 不符/,
+  )
 })
 
 test('非线性静力：缺 analysisOptions.nonlinear 时用缺省 10 / 50 / 1e-8', async () => {

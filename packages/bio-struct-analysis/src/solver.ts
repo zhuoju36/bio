@@ -362,6 +362,59 @@ export interface NonlinearOutcome {
   readonly displacements: Float64Array
   /** 支座反力；求解器不导出时缺省（缺省 ≠ 全为 0）。 */
   readonly reactions?: Float64Array
+  /**
+   * 每个增量步收敛后的**切线刚度负主元数**（长度 = {@link loadSteps}）。
+   *
+   * 对每个收敛构型做 `LDLᵀ` 分解、统计 `D` 的负元素个数，即切线刚度的
+   * 负特征值个数（口径抄自 femrs 内核 `NonlinearResult::negative_pivots`）：
+   *
+   *  - 全 `0`：加载全程稳定；
+   *  - 由 `0` 变为 `≥ 1`：路径跨过了极限点/失稳；
+   *  - 跳支步可能只在某一个步点上非零（求解器一步跨过了整个不稳定区间）。
+   *
+   * 从 `0` 变 `≥ 1` 的步号（下标 + 1）就是失稳发生的增量步。它是**诊断**数据，
+   * 用来定位"哪一步开始失稳"，不能单独用来判定结果可用性——那要看
+   * {@link snapThroughSuspected} 与 {@link instabilityDetected}。
+   *
+   * **缺省 = 求解器没有提供稳定性诊断**（旧内核 / 替身模块），**不是**"全程稳定"。
+   */
+  readonly negativePivots?: readonly number[]
+  /**
+   * 加载过程中**负主元数增加过** → 跨过了切线刚度奇异点（极限点/失稳）。
+   *
+   * 载荷控制与位移控制都会置位；它本身**不区分**"结果是否落在跳跃后的分支"
+   * （那看 {@link snapThroughSuspected}）。
+   *
+   * **缺省 = 未知**（旧内核不提供稳定性诊断），不是 `false`、更不能当成"稳定"。
+   */
+  readonly instabilityDetected?: boolean
+  /**
+   * **疑似跳支**：结果可能落在跳跃后的平衡分支上。
+   *
+   * 载荷控制下给定荷载超过结构极限荷载时，主平衡路径上不存在解；Newton 可能
+   * 静默收敛到**跳跃后**的另一条分支并返回 `converged === true`。此时本字段为
+   * `true`，结果**不是**该荷载下的静力设计结果：
+   *
+   *  1. **不得**把位移 / 内力 / 应力当作有效的静力设计结果（不出云图、
+   *     不用于配筋、不进计算书）；
+   *  2. 必须明确提示用户"结果落在跳跃后的分支"，并建议改用位移控制 / 弧长法
+   *     复核，或先做屈曲分析确认临界荷载、减小荷载后重算；
+   *  3. 工作台 `run()` 对 `true` 直接抛错，不缓存、不发 `result-changed`。
+   *
+   * 位移控制下路径连续、没有换支，因此只有"位移增量突跳"才会置位。
+   *
+   * **缺省 = 未知**（旧内核不提供稳定性诊断）。未知时必须显式提示"无法确认
+   * 结果是否落在跳跃后分支"，**不得**静默当成安全。
+   */
+  readonly snapThroughSuspected?: boolean
+  /**
+   * 内核给出的人读稳定性警告（首次失稳步号等）；`undefined` = 内核没有给。
+   *
+   * 它是**补充说明**，不能替代上面三个机器可读标志——调用方必须先按
+   * `snapThroughSuspected` / `instabilityDetected` 做判定，再决定是否把这段
+   * 文案展示给用户。缺省不代表"没有失稳"，只代表"内核没写文案"。
+   */
+  readonly instabilityWarning?: string
 }
 
 /**
