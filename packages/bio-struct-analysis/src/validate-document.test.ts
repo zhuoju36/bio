@@ -769,6 +769,161 @@ test('弹性支座没给弹簧刚度被检出', () => {
   assert.match(issue?.message ?? '', /6 个分量/)
 })
 
+test('弹簧刚度含负值被检出（负刚度会自激失稳）', () => {
+  const doc = baseDocument()
+  const bad: Support = {
+    id: 1,
+    target: first(doc.supports).target,
+    preset: 'spring',
+    springs: [0, -1000, 0, 0, 0, 0],
+  }
+  const issues = validateProjectIssues({ ...doc, supports: [bad] }, baseRegistries())
+
+  const issue = issues.find((candidate) => candidate.code === 'support-springs-negative')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /负刚度/)
+  assert.match(issue?.message ?? '', /≥ 0/)
+})
+
+test('弹簧刚度非有限 / 长度不足被检出，且不抛异常', () => {
+  const doc = baseDocument()
+  const badNaN: Support = {
+    id: 1,
+    target: first(doc.supports).target,
+    preset: 'spring',
+    springs: [0, 0, Number.NaN, 0, 0, 0],
+  }
+  const nanIssue = validateProjectIssues({ ...doc, supports: [badNaN] }, baseRegistries()).find(
+    (candidate) => candidate.code === 'support-springs-invalid',
+  )
+  assert.equal(nanIssue?.severity, 'error')
+
+  // 类型之外的输入：null / 短数组都必须报问题并继续，而不是 TypeError。
+  const malformed = {
+    ...doc,
+    supports: [
+      {
+        id: 1,
+        target: first(doc.supports).target,
+        preset: 'spring',
+        springs: null,
+      },
+    ],
+  } as unknown as ProjectDocument
+  const issues = validateProjectIssues(malformed, baseRegistries())
+  assert.equal(
+    issues.find((candidate) => candidate.code === 'support-springs-invalid')?.severity,
+    'error',
+  )
+})
+
+test('spring 预设的弹簧刚度全为 0 被检出（六向不连接 = 空支座）', () => {
+  const doc = baseDocument()
+  const bad: Support = {
+    id: 1,
+    target: first(doc.supports).target,
+    preset: 'spring',
+    springs: [0, 0, 0, 0, 0, 0],
+  }
+  const issues = validateProjectIssues({ ...doc, supports: [bad] }, baseRegistries())
+
+  const issue = issues.find((candidate) => candidate.code === 'support-springs-missing')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /全为 0/)
+})
+
+test('沉降非有限被检出，消息说明"沿全局正方向、向下沉降写负值"', () => {
+  const doc = baseDocument()
+  const bad: Support = {
+    ...first(doc.supports),
+    settlement: [0, 0, Number.POSITIVE_INFINITY, 0, 0, 0],
+  }
+  const issues = validateProjectIssues({ ...doc, supports: [bad] }, baseRegistries())
+
+  const issue = issues.find((candidate) => candidate.code === 'support-settlement-invalid')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /全局正方向/)
+  assert.match(issue?.message ?? '', /-δ/)
+})
+
+test('沉降落在固定自由度上被允许（指定位移覆盖 0 值约束，内核同上）', () => {
+  const doc = baseDocument()
+  // fixed 预设 0b111111 与沉降 z 重叠：允许，内核 setConstraint 会覆盖 0。
+  const allowed: Support = {
+    ...first(doc.supports),
+    settlement: [0, 0, -0.01, 0, 0, 0],
+  }
+  const issues = validateProjectIssues({ ...doc, supports: [allowed] }, baseRegistries())
+  assert.deepEqual(
+    issues.filter((issue) => issue.severity === 'error'),
+    [],
+    '指定位移优先于 0 值固定：不能把它当成冲突',
+  )
+  assert.equal(
+    issues.some((issue) => issue.code === 'support-springs-conflict'),
+    false,
+  )
+})
+
+test('同一自由度既固定又有非零弹簧 → 打开文档即报 error（不等求解）', () => {
+  const doc = baseDocument()
+  const bad: Support = {
+    ...first(doc.supports),
+    springs: [0, 0, 0, 1e7, 0, 0],
+  }
+  const issues = validateProjectIssues({ ...doc, supports: [bad] }, baseRegistries())
+
+  const issue = issues.find((candidate) => candidate.code === 'support-springs-conflict')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /自由度 3/)
+  assert.match(issue?.message ?? '', /INVALID_MODEL/)
+  assert.match(issue?.message ?? '', /二选一/)
+})
+
+test('同一自由度既有非零沉降又有非零弹簧 → error（与内核同口径）', () => {
+  const doc = baseDocument()
+  const bad: Support = {
+    id: 1,
+    target: first(doc.supports).target,
+    preset: 'spring',
+    springs: [0, 0, 5e6, 0, 0, 0],
+    settlement: [0, 0, -0.01, 0, 0, 0],
+  }
+  const issues = validateProjectIssues({ ...doc, supports: [bad] }, baseRegistries())
+
+  const issue = issues.find((candidate) => candidate.code === 'support-springs-conflict')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /沉降/)
+  assert.match(issue?.message ?? '', /自由度 2/)
+})
+
+test('非 spring 预设 + 弹簧落在未固定自由度 → 只 warning（半刚性支座是允许的）', () => {
+  const doc = baseDocument()
+  // pinned 固定三个平动；绕 z 的转动自由度给弹簧 = 半刚性，内核支持。
+  const semiRigid: Support = {
+    id: 1,
+    target: first(doc.supports).target,
+    preset: 'pinned',
+    springs: [0, 0, 0, 0, 0, 1e7],
+  }
+  const issues = validateProjectIssues({ ...doc, supports: [semiRigid] }, baseRegistries())
+
+  assert.deepEqual(
+    issues.filter((issue) => issue.severity === 'error'),
+    [],
+    '未固定自由度上的弹簧不与约束冲突，不应报 error',
+  )
+  const warning = issues.find(
+    (candidate) => candidate.code === 'support-springs-with-fixed-preset',
+  )
+  assert.equal(warning?.severity, 'warning')
+  assert.match(warning?.message ?? '', /预设是 pinned/)
+  assert.match(warning?.message ?? '', /support-springs-conflict/)
+})
+
 test('荷载引用不存在的构件被检出（subject 指向荷载样式）', () => {
   const doc = baseDocument()
   const badPattern: LoadPattern = {

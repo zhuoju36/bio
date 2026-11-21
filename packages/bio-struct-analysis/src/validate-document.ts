@@ -2177,12 +2177,43 @@ export function validateProjectDocument(
       }
     }
 
-    if (support.springs !== undefined) {
-      if (!isSpringVector(support.springs)) {
+    // 有效固定掩码：给了 fixed 以它为准，否则按预设的唯一映射解析。
+    // 下面的"约束 + 弹簧"冲突检查要用它——`preset: 'pinned'` 本身就意味着
+    // 三个平动被固定，只看 `support.fixed` 会漏掉未显式写掩码的支座。
+    const effectiveFixed =
+      fixed !== undefined
+        ? Number.isInteger(fixed) && fixed >= 0 && fixed <= 0b111111
+          ? fixed
+          : undefined
+        : presetKnown
+          ? SUPPORT_PRESET_FIXED[support.preset]
+          : undefined
+
+    const springs = support.springs
+    if (springs !== undefined) {
+      if (!isSpringVector(springs)) {
         add(
           'support-springs-invalid',
           `支座 ${formatScalar(support.id)} 的弹簧刚度必须是 6 个有限数值（N/m、N·m/rad）；` +
             '非法值会污染刚度矩阵。',
+          'error',
+          support.id,
+        )
+      } else if (springs.some((stiffness) => stiffness < 0)) {
+        add(
+          'support-springs-negative',
+          `支座 ${formatScalar(support.id)} 的弹簧刚度 ${describeValue(springs)} 含负值：` +
+            '负刚度会让结构自激失稳、刚度矩阵非正定，刚度分量必须 ≥ 0。' +
+            '若本意是让该自由度自由，请填 0（0 = 不连接，不是无穷大刚度）。',
+          'error',
+          support.id,
+        )
+      } else if (support.preset === 'spring' && springs.every((stiffness) => stiffness === 0)) {
+        add(
+          'support-springs-missing',
+          `支座 ${formatScalar(support.id)} 的预设是弹性（spring），但 springs 的 6 个分量全为 0：` +
+            '六向都不连接等于一个什么都不约束的空支座（模型可能奇异）。' +
+            '请给至少一个有刚度的分量，或把预设改为固定类。',
           'error',
           support.id,
         )
@@ -2197,11 +2228,72 @@ export function validateProjectDocument(
       )
     }
 
-    if (support.settlement !== undefined && !isSpringVector(support.settlement)) {
+    const settlement = support.settlement
+    const settlementValid = settlement !== undefined && isSpringVector(settlement)
+    if (settlement !== undefined && !settlementValid) {
       add(
         'support-settlement-invalid',
-        `支座 ${formatScalar(support.id)} 的沉降必须是 6 个有限数值（m、rad）；非法值会变成无法解释的强制位移。`,
+        `支座 ${formatScalar(support.id)} 的沉降必须是 6 个有限数值（平动 m、转动 rad）；` +
+          '非法值会变成无法解释的强制位移。' +
+          '注意符号：值沿该分量的**全局正方向**——向下沉降 δ（全局 Z 向上）请写 -δ，' +
+          '派生不会替用户翻转符号。',
         'error',
+        support.id,
+      )
+    }
+
+    // 同一自由度既约束（fixed 位为 1，或非零沉降）又带非零弹簧 → 物理矛盾。
+    // 与 femrs 内核同口径（`INVALID_MODEL`），但必须**打开文档就报**：
+    // 等到求解才失败会把"文档写错"表现成"软件算不了"。
+    if (springs !== undefined && isSpringVector(springs) && effectiveFixed !== undefined) {
+      const conflicts: string[] = []
+      for (let dof = 0; dof < 6; dof++) {
+        const constrainedByMask = ((effectiveFixed >> dof) & 1) === 1
+        const constrainedBySettlement =
+          settlement !== undefined &&
+          isSpringVector(settlement) &&
+          (settlement[dof] ?? 0) !== 0
+        const stiffness = springs[dof] ?? 0
+        if ((constrainedByMask || constrainedBySettlement) && stiffness !== 0) {
+          const sources: string[] = []
+          if (constrainedByMask) sources.push('固定掩码')
+          if (constrainedBySettlement) sources.push('沉降')
+          conflicts.push(
+            `自由度 ${dof}（被${sources.join(' + ')}约束，弹簧 k=${formatScalar(stiffness)}）`,
+          )
+        }
+      }
+      if (conflicts.length > 0) {
+        add(
+          'support-springs-conflict',
+          `支座 ${formatScalar(support.id)} 在${conflicts.join('、')}上既约束又加弹簧：` +
+            '被强制的自由度再挂弹簧在物理上矛盾（内核会报 INVALID_MODEL），' +
+            '请二选一。同一结点的不同自由度可以分别固定 / 加弹簧，' +
+            '例如 pinned + 转动弹簧（半刚性支座）是允许的。',
+          'error',
+          support.id,
+        )
+      }
+    }
+
+    // 非 spring 预设给了非零弹簧：**warning 而不是 error**。
+    // 理由：约束与弹簧可以落在同一结点的**不同自由度**上（如 pinned 固定三个平动、
+    // 转动自由度给弹簧 = 半刚性支座），这是内核支持且工程上常见的组合，
+    // 一刀切报错会把它禁掉。真正矛盾的情况（同一自由度两者都有）已由上面的
+    // `support-springs-conflict` 报 error。这里只提示"预设与刚度可能意图不一致"。
+    if (
+      support.preset !== 'spring' &&
+      springs !== undefined &&
+      isSpringVector(springs) &&
+      springs.some((stiffness) => stiffness !== 0)
+    ) {
+      add(
+        'support-springs-with-fixed-preset',
+        `支座 ${formatScalar(support.id)} 的预设是 ${formatScalar(support.preset)}（固定类），` +
+          '却又给了非零弹簧刚度：未被固定掩码约束的自由度上弹簧会生效；' +
+          '若本意是固定支座，请删除 springs；若本意是半刚性支座，可保留，' +
+          '但请确认弹簧只落在未固定的自由度上（同一自由度两者都有会报 support-springs-conflict）。',
+        'warning',
         support.id,
       )
     }
