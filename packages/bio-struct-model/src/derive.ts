@@ -301,6 +301,35 @@ function isPositive(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
+/**
+ * 构件是否声明为 `load-only`（虚面：不参与刚度，只做导荷）。
+ *
+ * 派生**不依赖校验器一定跑过**：外部文档可以直接进派生。所以这里对未知
+ * `behavior` 与"load-only 用在杆件上"都显式失败，而不是静默按 structural 处理——
+ * 后者会让用户以为荷载已经传到周边梁，实际仍派生了一根 frame3d。
+ */
+function isLoadOnlyMember(member: StructMember): boolean {
+  const behavior: unknown = member.behavior
+  if (behavior === undefined) return false
+  if (behavior === 'structural') return false
+  if (behavior === 'load-only') {
+    if (!isShellMemberKind(member.kind)) {
+      throw new Error(
+        `member-behavior-not-applicable: 构件 ${member.id} 的种类是 ${member.kind}，却声明 behavior='load-only'；` +
+          'load-only（虚面）只对板 / 墙（slab / wall）有意义——杆件没有"面"，' +
+          '静默忽略这个字段会让用户以为它的荷载已经按导荷规则传下去了。' +
+          '请把 kind 改成 slab / wall，或删除 behavior（省略 = structural）。',
+      )
+    }
+    return true
+  }
+  throw new Error(
+    `member-behavior-unknown: 构件 ${member.id}（${member.kind}）的 behavior=` +
+      `${describeValue(behavior)} 不被派生识别；可用值：structural / load-only（省略 = structural）。` +
+      'behavior 决定构件是否参与刚度，未知值不能被静默当成默认值。',
+  )
+}
+
 /** 内置截面形状注册表：`sectionProps` 的"按形状算"路径只认它。 */
 const SECTION_SHAPE_REGISTRY = createBuiltinSectionShapeRegistry()
 
@@ -2052,6 +2081,13 @@ export function deriveAnalysisModel(
   const memberToNodes = new Map<number, readonly number[]>()
   const memberById = new Map<number, StructMember>()
   const materialUse = new Map<number, MaterialUsage>()
+  /**
+   * `load-only` 虚面的四角点：不派生单元，但导荷要用它定义四条边。
+   *
+   * 它**不是**分析模型的一部分（IR 里没有"虚面"），只在本函数内、派生荷载时使用。
+   * 键是构件 id，值为沿周边顺序的四角点。
+   */
+  const loadOnlyCorners = new Map<number, readonly [Point3, Point3, Point3, Point3]>()
 
   const nodeIndex = new Map<string, number>()
   const nodeOf = (point: readonly [number, number, number]): number => {
@@ -2073,6 +2109,22 @@ export function deriveAnalysisModel(
           '请把构件改成文档内唯一编号（删除不回收编号，`nextId` 只增不减）。',
       )
     }
+
+    // 虚面：不派生单元（不参与刚度），但四角点仍落结点——它们若与周边梁端点
+    // 重合会复用同一结点；只属于虚面的孤立结点在下面统一剔除（见 pruneUnusedNodes）。
+    if (isLoadOnlyMember(member)) {
+      // 与板/墙派生 shell4 共用同一份几何/points 校验：虚面同样用两个对角角点
+      // 作为构件端点锚点、用 corners 定义四条边。错误文案仍来自 shellCorners。
+      assertPoints(member, SHELL4_ELEMENT_TYPE.id)
+      const corners = shellCorners(member, rules.nodeTolerance)
+      loadOnlyCorners.set(member.id, corners)
+      memberToNodes.set(member.id, corners.map(nodeOf))
+      memberById.set(member.id, member)
+      // 不 resolveSection / resolveMaterial：没有单元就没有 E / 截面特性；
+      // 虚面的荷载传递也不需要壳厚。材料密度也不参与（自重不会自动施加）。
+      continue
+    }
+
     const type = rules.elementTypeFor(member)
     assertPoints(member, type)
     // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
@@ -2122,6 +2174,53 @@ export function deriveAnalysisModel(
     memberToElement.set(member.id, elementId)
     memberToNodes.set(member.id, nodeIds)
     memberById.set(member.id, member)
+  }
+
+  // ── 剔除孤立结点 ──────────────────────────────────────────────
+  // `load-only` 虚面会落下四角点结点，但只有"边上确实有梁/柱经过"的角点才会被
+  // 单元用到。只属于虚面的孤立结点没有任何刚度（对角元为 0），带进 femrs 会让
+  // 整体刚度矩阵奇异；它们也不承载任何结果，所以这里统一剔除并重排结点 id。
+  //
+  // 旧模型没有 `load-only` 时每个结点都至少属于一个单元，这段是 no-op，
+  // 既有结点编号与 IR 保持不变。
+  const usedNodeIds = new Set<number>()
+  for (const element of elements) {
+    for (const node of element.nodes) usedNodeIds.add(node)
+  }
+  if (usedNodeIds.size !== nodes.length) {
+    const remap = new Map<number, number>()
+    const kept: AnalysisNode[] = []
+    for (const node of nodes) {
+      if (!usedNodeIds.has(node.id)) continue
+      const id = kept.length + 1
+      remap.set(node.id, id)
+      kept.push(id === node.id ? node : { ...node, id })
+    }
+    // 单元结点与 memberToNodes 必须与结点表**同时**改号，否则会指向不存在的结点。
+    for (const [index, element] of elements.entries()) {
+      elements[index] = {
+        ...element,
+        nodes: element.nodes.map((node) => {
+          const next = remap.get(node)
+          if (next === undefined) {
+            throw new Error(
+              `派生内部不一致：剔除孤立结点后，单元 ${element.id} 引用的结点 ${node} 不在保留集合中；` +
+                '请报告这个缺陷。',
+            )
+          }
+          return next
+        }),
+      }
+    }
+    for (const [member, ids] of memberToNodes) {
+      memberToNodes.set(
+        member,
+        ids.map((node) => remap.get(node)).filter((node): node is number => node !== undefined),
+      )
+    }
+    nodes.splice(0, nodes.length, ...kept)
+    nodeIndex.clear()
+    for (const node of nodes) nodeIndex.set(nodeKey(node.coords, rules.nodeTolerance), node.id)
   }
 
   // 面荷载投影需要"单元 → 结点 → 坐标"与"构件 → 单元"两条链：

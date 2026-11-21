@@ -7,9 +7,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { NODE_SNAP_TOLERANCE, hashAnalysisModel } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  DocumentMember,
+  LoadPattern,
   MaterialDef,
   SectionDef,
   SectionProperties,
+  SurfaceLoad,
 } from '@zhuoju36/bio-struct-analysis'
 
 import {
@@ -607,6 +610,191 @@ test('派生：shell4 的 points 必须恰好是两个对角角点（4 个会被
     ],
   })
   assert.throws(() => deriveAnalysisModel(model), /points 表示两个\*\*对角角点\*\*/)
+})
+
+/* ─────────── behavior='load-only'：虚面不参与刚度，只做导荷 ─────────── */
+
+/**
+ * 虚面的截面：**故意没有 params.thickness**。
+ *
+ * load-only 不派生 `shell4`，壳厚对它没有意义；文档校验也按 behavior 区分
+ * （见 validate-document.test.ts）。这里用它钉住"派生真的没读截面"。
+ */
+const VIRTUAL_SECTION: SectionDef = {
+  id: 8,
+  name: '虚面（不参刚，无壳厚）',
+  shape: 'rect',
+  params: {},
+}
+
+/** 6 m × 4 m 矩形楼面的四角点（沿周边 1→2→3→4）。 */
+const VIRTUAL_CORNERS = [
+  [0, 0, 0],
+  [6, 0, 0],
+  [6, 4, 0],
+  [0, 4, 0],
+] as const
+
+/**
+ * 一块 load-only 虚面 + 沿四边的四根梁（member 1 是虚面，2..5 是梁）。
+ *
+ * 四根梁的端点恰好落在虚面四角上，所以导荷时每条边都能找到"与边重合"的构件；
+ * 结点也全部复用（不应产生只属于虚面的孤立结点）。
+ */
+function virtualSlabModel(patch: Partial<StructModel> = {}): StructModel {
+  return {
+    name: '虚面导荷',
+    sections: [BEAM_SECTION, VIRTUAL_SECTION],
+    materials: [C30],
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        behavior: 'load-only',
+        sectionId: 8,
+        materialId: 6,
+        points: [VIRTUAL_CORNERS[0], VIRTUAL_CORNERS[2]],
+        corners: VIRTUAL_CORNERS,
+      },
+      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[0], VIRTUAL_CORNERS[1]] },
+      { id: 3, kind: 'beam', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[1], VIRTUAL_CORNERS[2]] },
+      { id: 4, kind: 'beam', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[2], VIRTUAL_CORNERS[3]] },
+      { id: 5, kind: 'beam', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[3], VIRTUAL_CORNERS[0]] },
+    ],
+    ...patch,
+  }
+}
+
+/** 一个"单样式、单工况"的面荷载夹具（默认作用在虚面 1 上、global-Z）。 */
+function surfaceCase(
+  q: number,
+  options: {
+    readonly member?: number
+    readonly direction?: SurfaceLoad['direction']
+    readonly factor?: number
+    readonly kind?: LoadPattern['kind']
+  } = {},
+): Pick<StructModel, 'patterns' | 'loadCases'> {
+  const load: SurfaceLoad = {
+    kind: 'surface',
+    member: options.member ?? 1,
+    direction: options.direction ?? 'global-Z',
+    q,
+  }
+  return {
+    patterns: [
+      {
+        id: 10,
+        name: '楼面荷载样式',
+        kind: options.kind ?? 'live',
+        loads: [load],
+      },
+    ],
+    loadCases: [
+      {
+        id: 10,
+        name: '楼面荷载',
+        patterns: [{ patternId: 10, factor: options.factor ?? 1 }],
+      },
+    ],
+  }
+}
+
+/** 某单元在本工况内各条 ElementLoad 的分量之和（IR 允许多条荷载线性叠加）。 */
+function summedComponents(result: ReturnType<typeof deriveAnalysisModel>, element: number): number[] {
+  const loads = result.model.loadCases?.[0]?.elementLoads ?? []
+  const total = [0, 0, 0, 0, 0, 0]
+  for (const load of loads) {
+    if (load.element !== element) continue
+    for (const [index, value] of load.components.entries()) {
+      total[index] = (total[index] ?? 0) + value
+    }
+  }
+  return total
+}
+
+test('load-only：不派生单元（不进 elements / memberToElement），但四角点仍落结点', () => {
+  const result = deriveAnalysisModel(virtualSlabModel())
+
+  assert.equal(result.model.elements.length, 4, '只有四根梁派生单元，虚面不参与刚度')
+  assert.ok(result.model.elements.every((element) => element.type === 'frame3d'))
+  assert.equal(result.memberToElement.get(1), undefined, '虚面没有单元可映射')
+  assert.deepEqual(result.memberToNodes.get(1)?.length, 4, '虚面的四角点仍是结点（供导荷/锚点定位）')
+  assert.equal(result.model.nodes.length, 4, '虚面角点与梁端点重合，结点全部复用')
+  assert.equal(result.model.dofs, 6)
+})
+
+test('load-only：只被虚面用到的孤立结点被剔除（不带进刚度矩阵）', () => {
+  // 只有一根下边梁：其余三个角点没有构件使用。虚面本身不派生单元，所以它们
+  // 若保留就是零刚度孤立结点，femrs 会得到奇异矩阵。
+  const model: StructModel = {
+    name: '孤立结点',
+    sections: [BEAM_SECTION, VIRTUAL_SECTION],
+    materials: [C30],
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        behavior: 'load-only',
+        sectionId: 8,
+        materialId: 6,
+        points: [VIRTUAL_CORNERS[0], VIRTUAL_CORNERS[2]],
+        corners: VIRTUAL_CORNERS,
+      },
+      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[0], VIRTUAL_CORNERS[1]] },
+    ],
+  }
+  const result = deriveAnalysisModel(model)
+  assert.equal(result.model.nodes.length, 2, '只保留梁用到的两个结点，并重排为 1/2')
+  assert.deepEqual(
+    result.model.elements[0]?.nodes.length,
+    2,
+    '单元结点必须跟着重排，不能指向被剔除的 id',
+  )
+  assert.deepEqual(
+    result.memberToNodes.get(1),
+    [1, 2],
+    '虚面的 memberToNodes 只保留仍然存在的角点结点',
+  )
+})
+
+test('load-only：用在杆件上 / behavior 未知时派生层显式失败（不静默按 structural）', () => {
+  const base = virtualSlabModel()
+  const loadOnlyBeam: StructModel = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 2 ? { ...member, behavior: 'load-only' } : member,
+    ),
+  }
+  assert.throws(() => deriveAnalysisModel(loadOnlyBeam), /member-behavior-not-applicable[\s\S]*只对板 \/ 墙/)
+
+  const unknown = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 2 ? { ...member, behavior: 'no-stiffness' } : member,
+    ),
+  } as unknown as StructModel
+  assert.throws(() => deriveAnalysisModel(unknown), /member-behavior-unknown[\s\S]*structural \/ load-only/)
+})
+
+test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（行为切换语义明确）', () => {
+  const base = virtualSlabModel()
+  const structural: StructModel = {
+    ...base,
+    sections: [BEAM_SECTION, SLAB_SECTION],
+    members: base.members.map((member) =>
+      member.id === 1 ? { ...member, behavior: 'structural', sectionId: 7 } : member,
+    ),
+  }
+  const shell = deriveAnalysisModel(structural)
+  const virtual = deriveAnalysisModel(base)
+
+  assert.equal(shell.model.elements.length, 5, '结构板派生 shell4，四梁仍有 frame3d')
+  assert.equal(shell.model.elements[0]?.type, 'shell4')
+  assert.equal(virtual.model.elements.length, 4, '虚面不派生单元')
+  assert.ok(virtual.model.elements.every((element) => element.type === 'frame3d'))
+  assert.equal(shell.memberToElement.get(1), 1)
+  assert.equal(virtual.memberToElement.get(1), undefined)
 })
 
 test('派生：支撑 / 桁架杆 / 基础仍显式拒绝（不按 frame3d / shell4 偷算）', () => {
