@@ -1,6 +1,7 @@
 import {
   ElementTypeRegistry,
   SHELL4_ELEMENT_TYPE,
+  SHELL4_PRESSURE_COMPONENT,
   checkTypeSupport,
   hashAnalysisModel,
   validateAnalysisModel,
@@ -46,8 +47,8 @@ export interface FemrsSolverOptions {
  * femrs 适配层支持的单元类型。
  *
  * `shell4` 自本任务起接通（内核 `addShell4` 早已存在，此前 bio 侧没接）。
- * 注意：**面荷载还没接通**——内核没有壳单元的压力入口，原因与路由见
- * `derive.ts` 的 `rejectSurfaceLoad` 与本文件的 {@link FemrsSolver.#buildGeometry}。
+ * 壳的**面荷载**也一并接通：内核 `addShell4(..., pressure?)` 收一个沿单元法向的
+ * 标量压力（`Shell4::pressure`），路由见本文件的 {@link FemrsSolver.#buildGeometry}。
  */
 export const FEMRS_SUPPORTED_TYPES = ['frame3d', 'shell4'] as const
 
@@ -82,9 +83,11 @@ const DEFAULT_GRAVITY_ACCELERATION = 9.80665
  *
  * `shell4` 直接映射到内核的 4 结点平壳（膜 Q4 + MITC4 板弯曲 + 钻孔弹簧），
  * 每结点 6 自由度。IR props 只需 `E` / `nu` / `thickness`（可选 `density` 供自重）。
- * **面荷载没有接线**：内核 `addShell4` 没有 `q` 参数、`Shell4` 没有实现
- * `equivalent_nodal_loads`，所以 `shell4` 在能力声明里 `loadComponents = 0`，
- * 任何非空 `ElementLoad` 都会被 IR 校验拒绝（见 `SHELL4_ELEMENT_TYPE`）。
+ *
+ * 壳的**面荷载**走 IR 的 `ElementLoad.components[2]`（局部 z = 法向，单位 N/m²），
+ * 映射到 `addShell4` 尾部的 `pressure` 参数。这不是"借用梁的 qz"：壳的局部 z
+ * 本来就是法向，分量语义由 `SHELL4_LOAD_COMPONENTS` / `ElementTypeSpec` 声明。
+ * 同一单元的多条 `ElementLoad` 仍按 IR 契约线性叠加（派生层通常已合并成一条）。
  */
 export class FemrsSolver implements StructSolverService {
   readonly solverId = 'femrs'
@@ -121,8 +124,9 @@ export class FemrsSolver implements StructSolverService {
       description: '空间刚架单元（2 节点，每节点 6 自由度）',
     })
     // 壳的能力声明只有一份，放在契约包里（`SHELL4_ELEMENT_TYPE`）：
-    // 派生层据此产出 props，这里据此做 IR 校验。`loadComponents = 0` 是内核
-    // 没有面荷载入口的如实表达，不是"暂时留空"。
+    // 派生层据此产出 props 与面荷载分量，这里据此做 IR 校验。
+    // `loadComponents = 3` / `supportedLoadComponents = [2]` 是内核
+    // "只收法向压力标量"的如实表达，不是"暂时多声明几个"。
     this.#types.register(SHELL4_ELEMENT_TYPE)
   }
 
@@ -247,9 +251,10 @@ export class FemrsSolver implements StructSolverService {
    * 单元加入模型后没有第二处可以补加。因此每个 frame3d 仍然**只调用一次**
    * `addFrame3D`，把 udl 与释放作为这一次调用的参数带上。
    *
-   * 壳单元（`shell4`）没有对应的面荷载入口，所以这里只传刚度参数与密度：
-   * `addShell4(id, nodes, e, nu, thickness, density)`。这是内核缺口，
-   * 不是本适配层忘了接线（详见 solver.ts 文件头与 `SHELL4_ELEMENT_TYPE`）。
+   * 壳单元（`shell4`）的**面荷载也只在这里传入**：`addShell4` 尾部有 `pressure`
+   * 参数（`Shell4::pressure`），单元加入模型后没有第二处可以补加。同一壳在本工况
+   * 的多条 `ElementLoad` 先按分量叠加成一个标量（见 {@link elementShellPressureByElement}），
+   * 再传给内核——内核只认沿单元法向的标量 `q`。
    */
   #buildGeometry(
     femrsModel: FemrsModel,
@@ -264,6 +269,7 @@ export class FemrsSolver implements StructSolverService {
     }
 
     const udls = elementUdlByElement(loadCase)
+    const shellPressures = elementShellPressureByElement(loadCase)
 
     for (const element of model.elements) {
       if (element.type === 'frame3d') {
@@ -313,6 +319,9 @@ export class FemrsSolver implements StructSolverService {
         // `addShell4` 的 density 是必传的 f64（不像 addFrame3D 是 Option）：
         // 缺省传 0 = 内核不产生自重。派生层已保证"自重工况 + 缺 density"显式失败。
         const density = this.#density(element) ?? 0
+        // 本工况没有面荷载时传 undefined：内核压力保持 None，
+        // 与"施加了一个 q = 0 的压力"在结果上一致，但语义更明确。
+        const pressure = shellPressures.get(element.id)
         asShellCapable(femrsModel).addShell4(
           element.id,
           [n1, n2, n3, n4],
@@ -320,6 +329,7 @@ export class FemrsSolver implements StructSolverService {
           shell.nu,
           shell.thickness,
           density,
+          pressure,
         )
         continue
       }
@@ -730,6 +740,34 @@ function elementUdlByElement(
 }
 
 /**
+ * 把本工况的壳单元荷载汇总成每个单元**一个法向压力标量**（N/m²）。
+ *
+ * IR 对 `shell4` 的分量是局部 `[qx, qy, qz]`（见 `SHELL4_LOAD_COMPONENTS`），
+ * 只有下标 `SHELL4_PRESSURE_COMPONENT`（局部 z = 壳法向）是内核 `addShell4`
+ * 的 `pressure` 参数承载的量；qx/qy 是面内牵引，内核没有入口，IR 校验会按
+ * `supportedLoadComponents: [2]` 机械拒绝，不会走到这里。
+ *
+ * 同一单元出现多条 `ElementLoad` 时按**线性叠加**求和（IR 契约规定的合并规则）。
+ * 派生层通常已把同一工况内的多条面荷载合并成一条；这里仍然累加，是为了让
+ * 外部构造/缓存回放的 IR 也按同一契约被正确解释，而不是静默只取其中一条。
+ *
+ * 映射按**单元 id** 分开存放，因此同一个 Index 里也会出现 frame3d 单元的条目
+ * （它的 `components[2]` 是 qz）；调用方只在 `shell4` 分支取值，
+ * 不会把梁的 qz 当成壳压力。
+ */
+function elementShellPressureByElement(
+  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+): ReadonlyMap<number, number> {
+  const byElement = new Map<number, number>()
+  for (const load of loadCase.elementLoads ?? []) {
+    const pressure = load.components[SHELL4_PRESSURE_COMPONENT] ?? 0
+    if (pressure === 0) continue
+    byElement.set(load.element, (byElement.get(load.element) ?? 0) + pressure)
+  }
+  return byElement
+}
+
+/**
  * IR 端部释放 → femrs 的 `hinge1` / `hinge2`。
  *
  * 内核事实（以只读源码为依据）：
@@ -1023,10 +1061,10 @@ interface ShellSectionParameters {
  *
  * ## 为什么这里有一份"局部扩展"
  *
- * 内核侧 `addShell4(id, nodes[4], e, nu, thickness, density)` 确实存在
- * （`femrs/crates/fem-wasm/src/lib.rs`，femrs 395f5e0 起；见 `femrs.d.ts` 的
- * `addShell4`）。但本任务的文件所有权只到 `solver.ts`，`module.ts` 的
- * `FemrsModel` 声明不在可改范围内——直接改它属于跨范围修改。
+ * 内核侧 `addShell4(id, nodes[4], e, nu, thickness, density, pressure?)` 确实存在
+ * （`femrs/crates/fem-wasm/src/lib.rs`，femrs 1c7916e 起补上 pressure；见
+ * `femrs.d.ts` 的 `addShell4`）。但本任务的文件所有权只到 `solver.ts`，
+ * `module.ts` 的 `FemrsModel` 声明不在可改范围内——直接改它属于跨范围修改。
  *
  * 因此先用结构化扩展表达"内核有这个方法"，并在唯一的调用点用
  * {@link asShellCapable} 收窄；合并时把本接口并进 `module.ts` 的 `FemrsModel`
@@ -1040,6 +1078,11 @@ interface ShellCapableModel extends FemrsModel {
     nu: number,
     thickness: number,
     density: number,
+    /**
+     * 沿单元法向的均布压力 `q`（N/m²，正 `q` 沿 +n；`n` 由节点 1→2→3→4
+     * 右手定则 `normalize((p3−p1)×(p4−p2))` 定）。省略 = 不受面荷载。
+     */
+    pressure?: number | null,
   ): void
 }
 

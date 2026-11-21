@@ -4,12 +4,18 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { ElementTypeRegistry, validateAnalysisModel } from '@zhuoju36/bio-struct-analysis'
+import {
+  ElementTypeRegistry,
+  SHELL4_ELEMENT_TYPE,
+  validateAnalysisModel,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentLoadCase,
+  ElementLoad,
   LoadPattern,
   MaterialDef,
   NodalLoad,
+  Point3,
   Restraint,
   SectionDef,
   Support,
@@ -610,50 +616,289 @@ test('线荷载：q=0 显式失败，不产出全零 ElementLoad', () => {
   )
 })
 
-test('面荷载：local-z / global-Z 显式失败，消息指向内核缺口（addShell4 无 q、等效荷载为零）', () => {
-  for (const direction of ['global-Z', 'local-z'] as const) {
-    assert.throws(
-      () =>
-        deriveAnalysisModel(
-          frame(single(10, '恒载', [{ kind: 'surface', member: 3, direction, q: -5 }])),
-        ),
-      /surface-load-unsupported[\s\S]*addShell4[\s\S]*equivalent_nodal_loads[\s\S]*q·A\/4/,
-      `方向 ${direction} 必须显式拒绝并说明内核缺口`,
-    )
+/* ───────────────────── 面荷载 → 壳单元法向压力（T19） ───────────────────── */
+
+/** 板截面：壳派生只读 params.thickness（与 derive.test.ts 的板截面同一约定）。 */
+const SURFACE_SLAB_SECTION: SectionDef = {
+  id: 7,
+  name: '板 t=200',
+  shape: 'rect',
+  params: { thickness: 0.2 },
+}
+
+/** 水平板四角点（沿周边 1→2→3→4，从 +Z 看逆时针）：法向 n = +Z，n_z = 1。 */
+const HORIZONTAL_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
+  [0, 0, 0],
+  [6, 0, 0],
+  [6, 4, 0],
+  [0, 4, 0],
+]
+
+/** 竖向墙四角点：X–Z 平面、厚度沿 Y；法向 n = −Y，n_z = 0（全局 Z 压在墙面上）。 */
+const VERTICAL_WALL_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
+  [0, 0, 0],
+  [4, 0, 0],
+  [4, 0, 3],
+  [0, 0, 3],
+]
+
+/**
+ * 绕 X 轴抬起 60° 的板：法向 `n = (0, −sin60°, cos60°)`，`n_z = 0.5`。
+ * 用来钉死 `q = p_z·n_z`——不能把 global-Z 当成"q 就等于 p_z"。
+ */
+const TILTED_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
+  [0, 0, 0],
+  [6, 0, 0],
+  [6, 2, 4 * Math.sin(Math.PI / 3)],
+  [0, 2, 4 * Math.sin(Math.PI / 3)],
+]
+
+/** 一块板：corners 沿周边 1→2→3→4；points 只是两个对角角点（构件端点锚点身份）。 */
+function plateModel(
+  corners: readonly [Point3, Point3, Point3, Point3] = HORIZONTAL_CORNERS,
+  patch: Partial<StructModel> = {},
+): StructModel {
+  return {
+    name: '板',
+    sections: [SURFACE_SLAB_SECTION],
+    materials: [C30],
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 7,
+        materialId: 6,
+        points: [corners[0], corners[2]],
+        corners,
+      },
+    ],
+    ...patch,
   }
+}
+
+/** 某工况的单元荷载（缺省第一个工况）；没有则空数组。 */
+function elementLoadsOf(result: DerivationResult, index = 0): readonly ElementLoad[] {
+  return result.model.loadCases?.[index]?.elementLoads ?? []
+}
+
+test('面荷载：水平板 + global-Z 向下压 → components[2] = p_z（n_z = 1）', () => {
+  const result = deriveAnalysisModel(
+    plateModel(
+      HORIZONTAL_CORNERS,
+      single(10, '楼面活载', [{ kind: 'surface', member: 1, direction: 'global-Z', q: -5000 }]),
+    ),
+  )
+  const loads = elementLoadsOf(result)
+  assert.equal(loads.length, 1, '一块板只产出一条壳面荷载')
+  assert.equal(loads[0]?.element, 1)
+  assert.equal(loads[0]?.components.length, 3, 'shell4 的分量是局部 [qx,qy,qz]')
+  assert.deepEqual([...loads[0]!.components], [0, 0, -5000], 'n_z = 1 时 q = p_z；向下压取负')
 })
 
-test('面荷载：global-X / local-x 等方向显式拒绝（壳只承受法向压力）', () => {
-  for (const direction of ['global-X', 'local-x', 'global-Y', 'local-y'] as const) {
-    assert.throws(
-      () =>
-        deriveAnalysisModel(
-          frame(single(10, '恒载', [{ kind: 'surface', member: 3, direction, q: -5 }])),
-        ),
-      /surface-load-direction-unsupported[\s\S]*global-Z \/ local-z/,
-      `方向 ${direction} 不是壳能表达的面荷载`,
-    )
-  }
+test('面荷载：local-z 直接就是法向压力（沿 +n 为正，风压场景）', () => {
+  const result = deriveAnalysisModel(
+    plateModel(
+      HORIZONTAL_CORNERS,
+      single(10, '风压', [{ kind: 'surface', member: 1, direction: 'local-z', q: 3200 }]),
+    ),
+  )
+  assert.deepEqual([...elementLoadsOf(result)[0]!.components], [0, 0, 3200])
 })
 
-test('面荷载：悬空构件 / 非有限集度也被显式拒绝（错误可操作）', () => {
+test('面荷载：反转向序翻转壳法向，global-Z 的压力符号随之翻转', () => {
+  // [p1,p2,p3,p4] 反转成 [p4,p3,p2,p1]：n 由 +Z 变成 −Z（n_z = −1）。
+  // 这不是"几何等价所以结果相同"——内核的 +n 方向确实跟着结点顺序走。
+  const reversed: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 4, 0],
+    [6, 4, 0],
+    [6, 0, 0],
+    [0, 0, 0],
+  ]
+  const result = deriveAnalysisModel(
+    plateModel(
+      reversed,
+      single(10, '楼面活载', [{ kind: 'surface', member: 1, direction: 'global-Z', q: -5000 }]),
+    ),
+  )
+  assert.deepEqual(
+    [...elementLoadsOf(result)[0]!.components],
+    [0, 0, 5000],
+    'n_z = −1 时 q = p_z·n_z = +5000（沿新的 +n 方向）',
+  )
+})
+
+test('面荷载：global-Z 投影到倾斜板 → q = p_z·n_z（n_z = 0.5，不是 p_z）', () => {
+  const result = deriveAnalysisModel(
+    plateModel(
+      TILTED_CORNERS,
+      single(10, '楼面活载', [{ kind: 'surface', member: 1, direction: 'global-Z', q: -1000 }]),
+    ),
+  )
+  const q = elementLoadsOf(result)[0]?.components[2]
+  assert.ok(q !== undefined)
+  assert.ok(
+    Math.abs(q - -500) < 1e-9,
+    `60° 斜板 n_z = 0.5，q 应为 −500，实际 ${q}（把 global-Z 直接当 q 会得到 −1000）`,
+  )
+})
+
+test('面荷载：竖直墙 + global-Z → 显式失败并给可操作出路（投影约为 0）', () => {
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame(single(10, '恒载', [{ kind: 'surface', member: 999, direction: 'local-z', q: -5 }])),
+        plateModel(
+          VERTICAL_WALL_CORNERS,
+          single(10, '风压', [{ kind: 'surface', member: 1, direction: 'global-Z', q: -1000 }]),
+        ),
+      ),
+    /surface-load-projection-degenerate[\s\S]*竖向墙面约为 0[\s\S]*local-z[\s\S]*墙法向/,
+  )
+})
+
+test('面荷载：竖直墙 + local-z 可以表达（沿墙法向的侧压力）', () => {
+  const result = deriveAnalysisModel(
+    plateModel(
+      VERTICAL_WALL_CORNERS,
+      single(10, '侧压力', [{ kind: 'surface', member: 1, direction: 'local-z', q: -2500 }]),
+    ),
+  )
+  assert.deepEqual(
+    [...elementLoadsOf(result)[0]!.components],
+    [0, 0, -2500],
+    '墙的法向是局部 z，侧压力直接就是 q；不需要 n_z 投影',
+  )
+})
+
+test('面荷载：local-x / local-y / global-X / global-Y 显式失败（面内需膜荷载）', () => {
+  for (const direction of ['global-X', 'global-Y', 'local-x', 'local-y'] as const) {
+    assert.throws(
+      () =>
+        deriveAnalysisModel(
+          plateModel(
+            HORIZONTAL_CORNERS,
+            single(10, '面内', [{ kind: 'surface', member: 1, direction, q: -800 }]),
+          ),
+        ),
+      /surface-load-direction-unsupported[\s\S]*只承载[\s\S]*膜荷载[\s\S]*global-Z \/ local-z/,
+      `方向 ${direction} 是面内牵引，内核没有入口`,
+    )
+  }
+})
+
+test('面荷载：作用在杆件上显式失败，消息说清"面荷载只能作用于板/墙"', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame(single(10, '恒载', [{ kind: 'surface', member: 3, direction: 'local-z', q: -5 }])),
+      ),
+    /surface-load-element-unsupported[\s\S]*面荷载只能作用于板\/墙[\s\S]*frame3d[\s\S]*LineLoad/,
+  )
+})
+
+test('面荷载：同一壳同一样式的多条声明在派生层累加成一条 ElementLoad', () => {
+  const result = deriveAnalysisModel(
+    plateModel(
+      HORIZONTAL_CORNERS,
+      single(10, '恒载', [
+        { kind: 'surface', member: 1, direction: 'global-Z', q: -800 },
+        // 水平板 n_z = 1，local-z 与 global-Z 落在同一个法向标量上，应直接相加。
+        { kind: 'surface', member: 1, direction: 'local-z', q: -300 },
+      ]),
+    ),
+  )
+  const loads = elementLoadsOf(result)
+  assert.equal(loads.length, 1, '内核 pressure 是单元属性：一个壳只能有一条合并后的荷载')
+  assert.deepEqual([...loads[0]!.components], [0, 0, -1100], '−800 + (−300) = −1100')
+})
+
+test('面荷载：跨样式按工况系数累加（Φ 参与系数作用于面荷载）', () => {
+  const result = deriveAnalysisModel(
+    plateModel(HORIZONTAL_CORNERS, {
+      patterns: [
+        {
+          id: 10,
+          name: '恒载样式',
+          kind: 'dead',
+          loads: [{ kind: 'surface', member: 1, direction: 'local-z', q: -5000 }],
+        },
+        {
+          id: 11,
+          name: '活载样式',
+          kind: 'live',
+          loads: [{ kind: 'surface', member: 1, direction: 'global-Z', q: -2000 }],
+        },
+      ],
+      loadCases: [
+        {
+          id: 12,
+          name: '基本组合',
+          patterns: [
+            { patternId: 10, factor: 1 },
+            { patternId: 11, factor: 2 },
+          ],
+        },
+      ],
+    }),
+  )
+  assert.deepEqual(
+    [...elementLoadsOf(result)[0]!.components],
+    [0, 0, -9000],
+    '−5000 × 1 + (−2000) × 2 = −9000',
+  )
+})
+
+test('面荷载：q×系数 = 0 显式失败（不写入全零荷载）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        plateModel(
+          HORIZONTAL_CORNERS,
+          single(10, '空荷载', [{ kind: 'surface', member: 1, direction: 'local-z', q: 0 }]),
+        ),
+      ),
+    /surface-load-empty[\s\S]*q×系数 = 0/,
+  )
+})
+
+test('面荷载：悬空构件 / 非有限集度显式失败，错误可操作', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        plateModel(
+          HORIZONTAL_CORNERS,
+          single(10, '恒载', [{ kind: 'surface', member: 999, direction: 'local-z', q: -5 }]),
+        ),
       ),
     /不存在的构件 999/,
   )
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame(
+        plateModel(
+          HORIZONTAL_CORNERS,
           single(10, '恒载', [
-            { kind: 'surface', member: 3, direction: 'local-z', q: Number.NaN },
+            { kind: 'surface', member: 1, direction: 'local-z', q: Number.NaN },
           ]),
         ),
       ),
     /surface-load-magnitude-invalid/,
+  )
+})
+
+test('面荷载：派生出的 shell4 ElementLoad 通过 IR 校验（分量个数与支持范围自洽）', () => {
+  const result = deriveAnalysisModel(
+    plateModel(
+      HORIZONTAL_CORNERS,
+      single(10, '楼面活载', [{ kind: 'surface', member: 1, direction: 'global-Z', q: -5000 }]),
+    ),
+  )
+  const registry = new ElementTypeRegistry()
+  registry.register(SHELL4_ELEMENT_TYPE)
+  const report = validateAnalysisModel(result.model, registry)
+  assert.equal(
+    report.ok,
+    true,
+    report.issues.map((issue) => `${issue.code}: ${issue.message}`).join('; '),
   )
 })
 

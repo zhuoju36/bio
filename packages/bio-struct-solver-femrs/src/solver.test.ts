@@ -9,9 +9,12 @@ import type {
   AnalysisModel,
   AnalysisNode,
   ElementReleases,
+  Point3,
   Restraint,
+  SurfaceLoad,
 } from '@zhuoju36/bio-struct-analysis'
-import { rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
+import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
+import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
 
 import type { FemrsStaticResult } from './module.ts'
 import { createNodeLoader } from './node-loader.ts'
@@ -53,6 +56,8 @@ interface RecordedShell {
   nu: number
   thickness: number
   density: number
+  /** 内核尾部的法向压力（N/m²）；`undefined` = 本工况没有面荷载。 */
+  pressure: number | null | undefined
 }
 
 interface RecordedModel {
@@ -145,8 +150,9 @@ function makeFakeModule(options: { readonly endForces?: FakeEndForceSource } = {
       nu: number,
       thickness: number,
       density: number,
+      pressure?: number | null,
     ): void {
-      this.shells.push({ id, nodes: [...nodes], e, nu, thickness, density })
+      this.shells.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
     }
     fixNode(node: number, comps: number[]): void {
       this.fixed.set(node, comps)
@@ -1226,16 +1232,69 @@ test('求解：shell4 的 ν 越界 / 非有限时显式失败（D 与 G 都要�
   }
 })
 
-test('求解：shell4 上的非空单元荷载显式失败（内核没有面荷载入口）', async () => {
-  const { module } = makeFakeModule()
+test('求解：shell4 的 components[2] 作为 pressure 逐位传给 addShell4', async () => {
+  const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   const withLoad: AnalysisModel = {
     ...shellModel(),
     loadCases: [
-      { name: '面荷载', elementLoads: [{ element: 1, components: [0, 0, -1000] }] },
+      { name: '面荷载', elementLoads: [{ element: 1, components: [0, 0, -5000] }] },
     ],
   }
-  await assert.rejects(() => solver.solve(withLoad), /应为 0 个，实际 3/)
+  await solver.solve(withLoad)
+  assert.equal(
+    models[0]!.shells[0]!.pressure,
+    -5000,
+    'IR 的局部 z 分量就是壳的法向压力，必须原样传给内核（负 = 沿 −n 压）',
+  )
+})
+
+test('求解：没有单元荷载时 shell4 的 pressure 是 undefined（内核保持 None）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(shellModel())
+  assert.equal(
+    models[0]!.shells[0]!.pressure,
+    undefined,
+    '没有面荷载不应编一个 q = 0 传给内核',
+  )
+})
+
+test('求解：同一壳多条 ElementLoad 按分量线性叠加成一个 pressure', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const withLoad: AnalysisModel = {
+    ...shellModel(),
+    loadCases: [
+      {
+        name: '面荷载',
+        elementLoads: [
+          { element: 1, components: [0, 0, -5000] },
+          { element: 1, components: [0, 0, 2000] },
+        ],
+      },
+    ],
+  }
+  await solver.solve(withLoad)
+  assert.equal(models[0]!.shells[0]!.pressure, -3000, '-5000 + 2000 = -3000')
+})
+
+test('求解：shell4 的面内分量（下标 0/1）由 IR 校验显式拒绝', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  for (const index of [0, 1] as const) {
+    const components = [0, 0, 0]
+    components[index] = 1000
+    const withLoad: AnalysisModel = {
+      ...shellModel(),
+      loadCases: [{ name: '面内荷载', elementLoads: [{ element: 1, components }] }],
+    }
+    await assert.rejects(
+      () => solver.solve(withLoad),
+      /element-load-component-unsupported/,
+      `下标 ${index} 是面内牵引，内核没有膜荷载入口`,
+    )
+  }
 })
 
 /* ─────────────── 真机对拍：壳单元（需 femrs 的 WASM 产物） ─────────────── */
@@ -1295,9 +1354,10 @@ interface PlateOptions {
 /**
  * 四边简支方板 + 均布压力。
  *
- * ⚠️ 内核**没有**壳单元的面荷载入口，因此这里用**一致结点荷载**模拟均布压力：
- * 均布压力 `q` 在双线性四边形上的虚功 `∫q·δw dA` 积分后，正是四个角点各 `q·A/4`。
- * 这是测试侧的等效荷载，**不是**适配层已经支持面荷载——适配层仍显式拒绝。
+ * 压力走**真实的面荷载路径**：每个壳单元的 `ElementLoad.components[2] = -q`
+ * （局部 z = 法向，向下压为负），由派生/适配层传给内核 `addShell4` 的 `pressure`。
+ * 内核用 2×2 Gauss 积分折算一致节点力；矩形单元上恰好是四角点各 `q·A/4`。
+ * 因此它同时验证了"压力路径本身"与"等价节点力与手工 q·A/4 逐位一致"。
  */
 function simplySupportedPlate(options: PlateOptions): AnalysisModel {
   const { n, side, thickness, E, nu, q } = options
@@ -1340,28 +1400,20 @@ function simplySupportedPlate(options: PlateOptions): AnalysisModel {
     }
   }
 
-  const forceByNode = new Map<number, number>()
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const share = (-q * cell * cell) / 4
-      for (const node of [
-        gridId(i, j, n),
-        gridId(i + 1, j, n),
-        gridId(i + 1, j + 1, n),
-        gridId(i, j + 1, n),
-      ]) {
-        forceByNode.set(node, (forceByNode.get(node) ?? 0) + share)
-      }
-    }
-  }
-  const forces = [...forceByNode.entries()].map(([node, value]) => ({ node, dof: 2, value }))
+  // 面荷载：每个壳单元一条 ElementLoad，局部 z 分量 = -q（沿 −n 压）。
+  // 派生层通常还会把同一壳的多条面荷载合并成一条；这里的 IR 由测试直接构造，
+  // 适配层仍按 IR 契约把多条叠加成一个 pressure。
+  const elementLoads = elements.map((element) => ({
+    element: element.id,
+    components: [0, 0, -q],
+  }))
 
   return {
     dofs: 6,
     nodes,
     elements,
     restraints,
-    loadCases: [{ name: '均布压力', forces }],
+    loadCases: [{ name: '均布压力', elementLoads }],
   }
 }
 
@@ -1405,6 +1457,202 @@ test(
     assert.ok(
       Math.abs(mirroredA - mirroredB) <= Math.abs(mirroredA) * 1e-9,
       `对称点挠度不一致：${mirroredA} vs ${mirroredB}`,
+    )
+  },
+)
+
+/**
+ * **文档层**方板：36 块 `slab` 构件 + 一个 `global-Z` 面荷载样式。
+ *
+ * 与 {@link simplySupportedPlate}（直接构造 IR）互补：这条路径走
+ * 文档 → `deriveAnalysisModel`（global-Z 投影到壳法向）→ `FemrsSolver`
+ * （pressure 传给内核）**整条链**，验证的是"接通"而不是"适配层能读一个标量"。
+ */
+function surfacePlateDocument(options: PlateOptions): StructModel {
+  const { n, side, thickness, E, nu, q } = options
+  const cell = side / n
+  const members: StructMember[] = []
+  const loads: SurfaceLoad[] = []
+  for (let j = 0; j < n; j += 1) {
+    for (let i = 0; i < n; i += 1) {
+      // 从 +Z 看逆时针：法向 n = +Z、n_z = 1，于是 global-Z 的 q = p_z·1 = −q。
+      const corners: [Point3, Point3, Point3, Point3] = [
+        [i * cell, j * cell, 0],
+        [(i + 1) * cell, j * cell, 0],
+        [(i + 1) * cell, (j + 1) * cell, 0],
+        [i * cell, (j + 1) * cell, 0],
+      ]
+      const id = j * n + i + 1
+      members.push({
+        id,
+        kind: 'slab',
+        sectionId: 1,
+        materialId: 2,
+        points: [corners[0], corners[2]],
+        corners,
+      })
+      loads.push({ kind: 'surface', member: id, direction: 'global-Z', q: -q })
+    }
+  }
+  return {
+    name: '方板（文档层）',
+    sections: [{ id: 1, name: `板 t=${thickness}`, shape: 'rect', params: { thickness } }],
+    materials: [{ id: 2, name: '钢', kind: 'steel', E, nu }],
+    members,
+    patterns: [{ id: 10, name: '均布压力', kind: 'live', loads }],
+    loadCases: [{ id: 20, name: '均布压力', patterns: [{ patternId: 10 }] }],
+  }
+}
+
+test(
+  '真机端到端：文档层 global-Z 面荷载 → 派生 → 求解，中心挠度与 Navier 对拍',
+  { skip: SHELL_SKIP },
+  async (t) => {
+    const options: PlateOptions = {
+      n: 6,
+      side: 1,
+      thickness: 0.01,
+      E: 2.0e11,
+      nu: 0.3,
+      q: 1000,
+    }
+    const derived = new StructModelStore(surfacePlateDocument(options)).derive()
+    const cell = options.side / options.n
+
+    // 派生检查：水平板 n_z = 1，因此每条面荷载都化成 components[2] = −q。
+    const elementLoads = derived.model.loadCases?.[0]?.elementLoads ?? []
+    assert.equal(elementLoads.length, options.n ** 2, '每块板一条合并后的面荷载')
+    for (const load of elementLoads) {
+      assert.equal(load.components.length, 3, 'shell4 分量是局部 [qx,qy,qz]')
+      assert.ok(
+        Math.abs((load.components[2] ?? 0) + options.q) < 1e-9,
+        `水平板 n_z = 1，q 应为 −${options.q}，实际 ${load.components[2]}`,
+      )
+    }
+
+    // 四边简支：边界结点只约束 w，一个角点再约束 u/v 消除面内刚体位移。
+    const nodeIdAt = (x: number, y: number): number => {
+      const node = derived.model.nodes.find(
+        (candidate) =>
+          Math.abs(candidate.coords[0] - x) < 1e-9 && Math.abs(candidate.coords[1] - y) < 1e-9,
+      )
+      if (node === undefined) throw new Error(`找不到坐标 (${x}, ${y}) 的派生结点`)
+      return node.id
+    }
+    const restraints: Restraint[] = []
+    for (let j = 0; j <= options.n; j += 1) {
+      for (let i = 0; i <= options.n; i += 1) {
+        const boundary = i === 0 || j === 0 || i === options.n || j === options.n
+        if (!boundary) continue
+        const corner = i === 0 && j === 0
+        restraints.push({ node: nodeIdAt(i * cell, j * cell), fixed: corner ? 0b111 : 0b100 })
+      }
+    }
+
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const result = await solver.solve({ ...derived.model, restraints })
+    const caseResult = result.cases['均布压力']
+    assert.ok(caseResult !== undefined, '应有"均布压力"工况结果')
+
+    const center = nodeIdAt(options.side / 2, options.side / 2)
+    const computed = displacement(caseResult, center, 2)
+    const D = (options.E * options.thickness ** 3) / (12 * (1 - options.nu ** 2))
+    const analytic = (-0.00406 * options.q * options.side ** 4) / D
+    const relativeError = Math.abs((computed - analytic) / analytic)
+    t.diagnostic(
+      `文档层 global-Z 面荷载端到端：计算 ${computed.toExponential(6)} m，` +
+        `Navier ${analytic.toExponential(6)} m，相对误差 ${(relativeError * 100).toFixed(3)}%`,
+    )
+    assert.ok(computed < 0, '压力向下，中心挠度应为负')
+    assert.ok(
+      relativeError < 0.02,
+      `相对误差 ${(relativeError * 100).toFixed(2)}% 超出 2%（${options.n}×${options.n} 网格）`,
+    )
+  },
+)
+
+test(
+  '真机：面荷载压力路径的反力平衡 ΣR = q·A（相对误差 < 1e-9）',
+  { skip: SHELL_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }) })
+    const options: PlateOptions = {
+      n: 6,
+      side: 1,
+      thickness: 0.01,
+      E: 2.0e11,
+      nu: 0.3,
+      q: 1000,
+    }
+    const model = simplySupportedPlate(options)
+    const caseResult = (await solver.solve(model)).cases['均布压力']
+    assert.ok(caseResult !== undefined, '应有"均布压力"工况结果')
+    const reactions = caseResult.reactions
+    assert.ok(reactions !== undefined, '应有支座反力')
+
+    // 压力 q_local = -q（沿 −n = 向下），结构受到的合力 = −q·A；
+    // 支座反力是结构对支座的向上力，故 ΣR_z = +q·A。
+    let total = 0
+    for (const node of model.nodes) {
+      total += reactions[(node.id - 1) * 6 + 2] ?? 0
+    }
+    const applied = options.q * options.side ** 2
+    const relativeError = Math.abs((total - applied) / applied)
+    t.diagnostic(
+      `压力路径反力平衡：ΣR_z = ${total.toExponential(9)} N，q·A = ${applied.toExponential(9)} N，` +
+        `相对误差 ${relativeError.toExponential(3)}`,
+    )
+    assert.ok(
+      relativeError < 1e-9,
+      `反力失衡：ΣR_z = ${total}，q·A = ${applied}（相对误差 ${relativeError}）——` +
+        '面荷载没有被完整装配进 RHS。',
+    )
+  },
+)
+
+test(
+  '真机：压力作用下壳的端力之和与反力一致（内核已扣掉 pressure 的等效节点力）',
+  { skip: SHELL_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }) })
+    const options: PlateOptions = {
+      n: 6,
+      side: 1,
+      thickness: 0.01,
+      E: 2.0e11,
+      nu: 0.3,
+      q: 1000,
+    }
+    const caseResult = (await solver.solve(simplySupportedPlate(options))).cases['均布压力']
+    assert.ok(caseResult !== undefined, '应有"均布压力"工况结果')
+    const endForces = caseResult.localEndForces
+    assert.ok(endForces !== undefined, '应有局部端力（壳的端力是全局节点分量，每结点 6 个）')
+
+    // 壳的端力没有局部转角坐标：每个结点 6 个**全局**分量，故第 2 个分量（z 平动）
+    // 就是竖向节点力。f_int = K·u − f_equiv，所有单元求和后支撑处正好等于反力，
+    // 因此 Σ 端力_z = ΣR_z = +q·A。若内核在 tangent 里漏扣 pressure 的 f_equiv，
+    // 这个和会趋近 0——位移仍"看起来正常"，是典型静默错误。
+    let total = 0
+    for (let e = 0; e < endForces.elementIds.length; e += 1) {
+      const start = endForces.offsets[e]!
+      const end = endForces.offsets[e + 1]!
+      assert.equal(end - start, 24, '每个 shell4 有 4 结点 × 6 分量 = 24 个端力')
+      for (let k = start; k < end; k += 6) {
+        total += endForces.values[k + 2] ?? 0
+      }
+    }
+    const applied = options.q * options.side ** 2
+    const relativeError = Math.abs((total - applied) / applied)
+    t.diagnostic(
+      `压力路径端力平衡：Σ端力_z = ${total.toExponential(9)} N，q·A = ${applied.toExponential(9)} N，` +
+        `相对误差 ${relativeError.toExponential(3)}`,
+    )
+    assert.ok(
+      relativeError < 1e-9,
+      `端力与反力不一致：Σ端力_z = ${total}，q·A = ${applied}`,
     )
   },
 )

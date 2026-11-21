@@ -13,7 +13,10 @@ export interface ElementTypeSpec {
   readonly id: string
   /** 单元连接的结点个数。 */
   readonly nodeCount: number
-  /** 局部均布荷载的分量个数（frame3d 为 6：3 力 + 3 力矩）。 */
+  /**
+   * 局部均布荷载的分量个数（`frame3d` 为 6：3 力 + 3 力矩；`shell4` 为 3：
+   * 局部 `[qx, qy, qz]`，单位 N/m²，见 {@link SHELL4_LOAD_COMPONENTS}）。
+   */
   readonly loadComponents: number
   /**
    * 该类型**实际支持**的均布荷载分量下标——**必须显式声明**。
@@ -35,13 +38,44 @@ export interface ElementTypeSpec {
 }
 
 /**
+ * femrs 的 `shell4` 局部均布荷载分量（N/m²）。
+ *
+ * 顺序与 `ElementLoad.components` 一致，分量个数即 `loadComponents`：
+ *
+ * ```text
+ * 下标：   0     1     2
+ * 名称：  qx    qy    qz
+ * 单位： N/m²  N/m²  N/m²
+ * ```
+ *
+ * 局部轴由内核 `Shell4::local_frame` 定：`e1` 沿 1-2 边、`e3` 为法向
+ * （`n = normalize((p3−p1)×(p4−p2))`，节点 1→2→3→4 右手定则）、`e2 = e3×e1`。
+ * 因此**下标 2 不是"梁的横向 qz"，而是壳的法向压力**；下标 0/1 是壳面内的牵引
+ * （膜荷载），femrs 内核没有对应入口。
+ *
+ * 为什么复用 `ElementLoad.components` 而不是给 IR 加一个 `pressure` 字段：
+ * `components` 的语义本来就是"该单元局部坐标下的均布荷载分量"，壳的局部 z 就是
+ * 法向——契约已经能完整表达这件事。为一个求解器的标量属性扩 IR 结构，会逼所有
+ * 单元类型都解释一个对自己无意义的 `pressure`（见 `derive.ts` 的面荷载分支）。
+ */
+export const SHELL4_LOAD_COMPONENTS = ['qx', 'qy', 'qz'] as const
+
+/**
+ * `shell4` 法向压力在 `ElementLoad.components` 中的下标（局部 z = 壳法向）。
+ *
+ * 派生层把面荷载折算到这个分量，适配层取它传给 `addShell4` 的 `pressure` 参数。
+ * 两处共用同一个常量：否则"派生写 2、适配层读 3"这类漂移不会报错，只会静默丢荷载。
+ */
+export const SHELL4_PRESSURE_COMPONENT = 2
+
+/**
  * femrs 的 `shell4`（4 结点平壳）能力声明。
  *
  * ## 签名反推
  *
- * 内核入口是 `addShell4(id, nodes[4], e, nu, thickness, density)`
+ * 内核入口是 `addShell4(id, nodes[4], e, nu, thickness, density, pressure?)`
  * （`femrs/crates/fem-wasm/src/lib.rs`，映射到 `Shell4::new(id, nodes, e, nu, thickness)`
- * 与 `.with_density(density)`）。因此：
+ * 与 `.with_density(density)` / `.with_pressure(q)`）。因此：
  *  - `nodeCount = 4`：四边形壳，结点按 1→2→3→4 沿周边顺序排列；
  *  - `requiredProps = ['E', 'nu', 'thickness']`：板弯曲刚度
  *    `D = E·t³/(12(1−ν²))` 与剪切模量 `G = E/(2(1+ν))` 都要求这三项必填
@@ -50,22 +84,28 @@ export interface ElementTypeSpec {
  *    （= 不产生自重）；"自重工况 + 材料缺 density"由派生层显式拒绝（见 `derive.ts`
  *    的 `assertSelfWeightMaterials`），不在类型声明里重复裁决。
  *
- * ## 为什么 `loadComponents` 是 0
+ * ## 面荷载：局部法向压力（下标 2）
  *
- * 内核**没有**壳单元的面荷载入口：`addShell4` 签名里没有 `q`，
- * `Shell4` 没有实现 `Element::equivalent_nodal_loads`（trait 缺省返回零向量），
- * wasm 侧只有结点集中力 `addLoad`。所以 shell4 没有可声明的"局部均布荷载分量"——
- * 声明成任何数字都会制造"面荷载已经接通"的假象。`loadComponents: 0` 配空支持表，
- * 让任何长度不对的 `ElementLoad` 在 IR 校验里被机械拒绝；派生层则更早地用
- * `surface-load-unsupported` 说明内核缺口（见 `derive.ts`）。
+ * 内核自 femrs `1c7916e`（`Shell4::pressure` + wasm 尾部 `pressure` 参数）起支持
+ * **沿单元法向的标量压力** `q`（N/m²，正 `q` 沿 +n）。一致节点力由内核 2×2 Gauss
+ * 积分 `∫ N_i·q·n dA` 算出；矩形/平行四边形退化为 `q·A/4`。
+ *
+ * 所以 `loadComponents = SHELL4_LOAD_COMPONENTS.length = 3`（局部 `[qx,qy,qz]`），
+ * 但只声明 `supportedLoadComponents = [2]`：只有局部 z（法向）有内核入口，
+ * qx/qy 是面内牵引，需要膜荷载（未支持）。把 [0,1] 也声明进来会让面内荷载
+ * "看起来接进来了"，实际内核根本不吃。
+ *
+ * 全局方向由**调用方投影**（内核只收标量）：`q = p_vec·n`。派生层对 `global-Z`
+ * 用该壳四角点算 `n_z` 后取 `q = p_z·n_z`，对 `local-z` 直接取 `q = p`
+ * （见 `derive.ts` 的 `appendSurfaceLoad`）。
  */
 export const SHELL4_ELEMENT_TYPE: ElementTypeSpec = {
   id: 'shell4',
   nodeCount: 4,
-  loadComponents: 0,
-  supportedLoadComponents: [],
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  supportedLoadComponents: [SHELL4_PRESSURE_COMPONENT],
   requiredProps: ['E', 'nu', 'thickness'],
-  description: '4 结点平壳（膜 Q4 + MITC4 板弯曲，每结点 6 自由度；内核无面荷载入口）',
+  description: '4 结点平壳（膜 Q4 + MITC4 板弯曲，每结点 6 自由度；面荷载 = 局部法向压力 qz）',
 }
 
 /**
