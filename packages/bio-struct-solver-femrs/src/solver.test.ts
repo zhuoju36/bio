@@ -30,6 +30,9 @@ interface RecordedFrame {
   udlY: number | undefined
   udlZ: number | undefined
   density: number | undefined
+  nu: number | undefined
+  asY: number | undefined
+  asZ: number | undefined
 }
 
 interface RecordedModel {
@@ -77,8 +80,28 @@ function makeFakeModule(): {
       udlY?: number,
       udlZ?: number,
       density?: number,
+      nu?: number,
+      asY?: number,
+      asZ?: number,
     ): void {
-      this.frames.push({ id, n1, n2, e, a, iy, iz, j, hinge1, hinge2, udlY, udlZ, density })
+      this.frames.push({
+        id,
+        n1,
+        n2,
+        e,
+        a,
+        iy,
+        iz,
+        j,
+        hinge1,
+        hinge2,
+        udlY,
+        udlZ,
+        density,
+        nu,
+        asY,
+        asZ,
+      })
     }
     fixNode(node: number, comps: number[]): void {
       this.fixed.set(node, comps)
@@ -540,6 +563,144 @@ test('截面来源：E 不是正的有限数时显式失败，并列出实际 pr
   )
 })
 
+
+/* ───────────── Timoshenko：ν 与主方向剪切面积 Asu/Asv 的接线 ───────────── */
+
+/** 在给定模型的第一个单元 props 上补几个键（IR 只读，重新构造对象）。 */
+function withElementProps(
+  base: AnalysisModel,
+  extra: Readonly<Record<string, unknown>>,
+): AnalysisModel {
+  return {
+    ...base,
+    elements: [{ ...base.elements[0]!, props: { ...base.elements[0]!.props, ...extra } }],
+  }
+}
+
+test('材料 ν：作为 addFrame3D 尾部参数传给内核；没给时传 undefined', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(withElementProps(beamAlongX(), { nu: 0.2 }))
+  await solver.solve(beamAlongX())
+
+  assert.equal(models[0]!.frames[0]!.nu, 0.2)
+  // 缺省必须原样交给 wasm（它的兼容缺省是 0.3）；适配层补 0.3 会让
+  // "材料没给 ν"与"材料给了 0.3"在结果里再也分不开。
+  assert.equal(models[1]!.frames[0]!.nu, undefined)
+})
+
+test('剪切面积：水平梁 Asu→as_y、Asv→as_z（与 Iu→iy、Iv→iz 同一投影）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 沿 +X 的梁：bDir = 全局 Y = 局部 y，hDir = 全局 Z = 局部 z。
+  await solver.solve(withElementProps(beamAlongX(), { Asu: 0.12, Asv: 0.2 }))
+
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.asY, 0.12, 'Asu 是剪力沿 u 的剪切面积，落在局部 y')
+  assert.equal(frame.asZ, 0.2, 'Asv 是剪力沿 v 的剪切面积，落在局部 z')
+})
+
+test('剪切面积：竖向柱 u→局部 y、v→局部 z（两种杆件的局部轴退化不同）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 竖杆：局部 y = 全局 x = bDir，局部 z = 全局 y = hDir。
+  await solver.solve(withElementProps(columnAlongZ(), { Asu: 0.3, Asv: 0.4 }))
+
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.asY, 0.3)
+  assert.equal(frame.asZ, 0.4)
+})
+
+test('剪切面积：截面主轴旋转时按平方权重投影（与 Iu/Iv 同一公式）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const bDir = [0, 0.6, 0.8]
+  const hDir = [0, -0.8, 0.6]
+  await solver.solve(withElementProps(beamAlongX(), { bDir, hDir, Asu: 1, Asv: 4 }))
+
+  const frame = models[0]!.frames[0]!
+  // ey = (0,1,0)：as_y = Asu·(ey·u)² + Asv·(ey·v)² = 1×0.36 + 4×0.64
+  // ez = (0,0,1)：as_z = Asu·(ez·u)² + Asv·(ez·v)² = 1×0.64 + 4×0.36
+  const expectedAsY = 1 * 0.6 * 0.6 + 4 * 0.8 * 0.8
+  const expectedAsZ = 1 * 0.8 * 0.8 + 4 * 0.6 * 0.6
+  assert.ok(Math.abs(frame.asY - expectedAsY) < 1e-15, `asY = ${frame.asY}`)
+  assert.ok(Math.abs(frame.asZ - expectedAsZ) < 1e-15, `asZ = ${frame.asZ}`)
+  assert.notEqual(frame.asY, frame.asZ, '投影必须真的发生，不能把 Asu 直接当 as_y')
+})
+
+test('剪切面积：都不给时 as_y/as_z 传 undefined（内核按 κ·A）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(beamAlongX())
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.asY, undefined)
+  assert.equal(frame.asZ, undefined)
+})
+
+test('剪切面积：Infinity 表示该方向忽略剪切，且不会变成 NaN', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 两向都 Infinity：退化 Euler–Bernoulli（内核 φ = 0）。
+  await solver.solve(
+    withElementProps(beamAlongX(), {
+      Asu: Number.POSITIVE_INFINITY,
+      Asv: Number.POSITIVE_INFINITY,
+    }),
+  )
+  // 只给一向 Infinity：另一方向的有限值不能被 Infinity×0 污染成 NaN。
+  await solver.solve(
+    withElementProps(beamAlongX(), { Asu: Number.POSITIVE_INFINITY, Asv: 0.15 }),
+  )
+
+  const both = models[0]!.frames[0]!
+  assert.equal(both.asY, Number.POSITIVE_INFINITY)
+  assert.equal(both.asZ, Number.POSITIVE_INFINITY)
+
+  const mixed = models[1]!.frames[0]!
+  assert.equal(mixed.asY, Number.POSITIVE_INFINITY)
+  assert.equal(mixed.asZ, 0.15, '权重为 0 的方向必须跳过 Infinity，而不是 Infinity×0=NaN')
+})
+
+test('剪切面积：只给一个主方向时显式失败（同一对主轴缺一不可）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(withElementProps(beamAlongX(), { Asu: 0.15 })),
+    /只给出了一个主方向剪切面积[\s\S]*必须成对给出/,
+  )
+})
+
+test('剪切面积：非正 / NaN 时显式失败，不静默退化成零刚度', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  for (const bad of [0, -0.15, Number.NaN]) {
+    await assert.rejects(
+      () => solver.solve(withElementProps(beamAlongX(), { Asu: bad, Asv: 0.15 })),
+      /Asu=.*非法[\s\S]*剪切面积必须是正的有限数/,
+      `Asu=${String(bad)} 应被拒绝`,
+    )
+  }
+})
+
+test('材料 ν：≤ −1 或非有限时显式失败（G 会变负 / NaN）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  for (const bad of [-1, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+    await assert.rejects(
+      () => solver.solve(withElementProps(beamAlongX(), { nu: bad })),
+      /泊松比 nu=.*非法[\s\S]*G = E\/\(2\(1\+ν\)\)/,
+      `nu=${String(bad)} 应被拒绝`,
+    )
+  }
+})
 
 test('求解：约束掩码正确展开为自由度列表', async () => {
   const { module, models } = makeFakeModule()

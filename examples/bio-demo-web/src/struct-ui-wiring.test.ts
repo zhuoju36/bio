@@ -154,13 +154,15 @@ test('客户端接线：真机门式刚架快照经 store 渲染出平动位移�
 
     const dead = view.cases.find((item) => item.name === '恒载')
     assert.ok(dead !== undefined)
-    // 恒载平动极值 = 1.0152457325e-3 m → 1.01525 mm；分量下标 14（14 % 6 = 2，z 平动）。
-    assert.equal(dead.displacement.translation, '1.01525 mm（分量下标 14）')
+    // 恒载平动极值 = 1.0743182448e-3 m → 1.07432 mm；分量下标 14（14 % 6 = 2，z 平动）。
+    // Timoshenko 时代值（Euler–Bernoulli 时代是 1.0152457325e-3 m → 1.01525 mm）：
+    // 内核默认含剪切变形，位移大 5.82%；反力不变（见 assembly.test.ts 基准注释）。
+    assert.equal(dead.displacement.translation, '1.07432 mm（分量下标 14）')
     assert.notEqual(dead.displacement.rotation, undefined, 'dofs=6 时应同时给出转动极值')
 
     const text = vnodeText(renderResults(state))
     assert.match(text, /平动最大值/)
-    assert.match(text, /1\.01525 mm/)
+    assert.match(text, /1\.07432 mm/)
     assert.match(text, /工况「恒载」/)
     assert.match(text, /规范验算/)
     // 演示 profile 没装规范插件：如实说"未配置"，绝不说"通过"。

@@ -163,6 +163,49 @@ function missingSectionSource(section: SectionDef): string {
 }
 
 /**
+ * 矩形截面的剪切修正系数 `κ = 5/6`。
+ *
+ * 与 femrs 内核的 `SHEAR_FACTOR_RECT`（`fem-core/src/element/frame3d.rs`）取同一数值。
+ * 派生显式写出 `Asu/Asv` 时，必须与"内核缺省"给出同一个数：
+ * 否则同一种截面会因"派生给了 / 内核缺省"而得到两套剪切刚度。
+ *
+ * 非矩形截面（H、箱形、圆管）也用它兜底——这是**近似**：H 型钢的真实剪切面积
+ * 主要由腹板承担（`≈ tw·h`），与 `κ·A` 可能差数倍。见 {@link sectionShearArea}。
+ */
+const RECT_SHEAR_FACTOR = 5 / 6
+
+/**
+ * 单个主方向的剪切面积（m²）。
+ *
+ * 优先用 `SectionProperties.Asu/Asv`（显式特性，权威）；缺省按 `κ·A` 兜底。
+ * 键一旦出现就必须是正的有限数：给 `0` / 负数 / `NaN` 时**显式失败**，
+ * 不静默退回 `κ·A`——那会把用户明确给出的值悄悄换成另一套截面。
+ *
+ * ⚠️ **未给剪切面积时的 `κ·A` 是近似**：矩形截面准确；H / 箱形 / 圆管的
+ * 真实剪切面积由腹板或管壁承担，与 `κ·A` 差别可能很大。这类截面**建议显式给
+ * `Asu/Asv`**。近似值仍然写进 IR，而不是留给求解器缺省——这样"结果用了近似"
+ * 在分析模型里是可查的，换求解器也不会悄悄换成另一套假设。
+ */
+function sectionShearArea(
+  section: SectionDef,
+  properties: Readonly<Record<string, unknown>>,
+  key: 'Asu' | 'Asv',
+  area: number,
+): number {
+  const raw = properties[key]
+  if (raw === undefined) return RECT_SHEAR_FACTOR * area
+  if (!isPositive(raw)) {
+    throw new Error(
+      `截面 ${section.name}（id ${section.id}）的 properties.${key}=${describeValue(raw)} 非法：` +
+        '剪切面积必须是正的有限数（m²）。给出该键时必须有效——' +
+        '静默退回 κ·A 会把用户明确给出的剪切面积悄悄换成另一套假设。' +
+        '要使用 κ·A 近似，请删除该键。',
+    )
+  }
+  return raw
+}
+
+/**
  * 截面属性 → 单元 props 的**唯一**解释路径。
  *
  * 两种来源互斥且优先级固定：
@@ -172,6 +215,12 @@ function missingSectionSource(section: SectionDef): string {
  * 同时给出时以 `properties` 为准，且**不再输出 b/h**：否则适配层可能拿 b/h
  * 覆盖掉用户明确给出的特性，得到"看起来算对了、其实用了另一套截面"的结果。
  * 后果是 femrs 适配层会因缺少 b/h 显式拒绝这类截面——那比静默用错截面安全。
+ *
+ * 两条路径都写 **剪切面积 `Asu` / `Asv`**（m²，单元局部剪切刚度用）：
+ * `Asu` 是剪力沿截面 u（宽 b）方向时的剪切面积，`Asv` 沿 v（高 h）方向。
+ * 适配层按与 `Iu/Iv` **相同**的方式把它们投影到 femrs 的局部轴：
+ * `as_y = As(局部 y)`、`as_z = As(局部 z)`。这个映射是本次接线的关键约定，
+ * 由 `bio-struct-solver-femrs` 的测试钉住。
  */
 function sectionProps(section: SectionDef): Readonly<Record<string, unknown>> {
   const properties = section.properties
@@ -190,11 +239,15 @@ function sectionProps(section: SectionDef): Readonly<Record<string, unknown>> {
           '缺失或不是正数：给出 properties 时 A/Iu/Iv/J 必须齐全且 > 0，否则刚度矩阵无据可依。',
       )
     }
+    const A = properties['A']
     return {
-      A: properties['A'],
+      A,
       Iu: properties['Iu'],
       Iv: properties['Iv'],
       J: properties['J'],
+      // 剪切面积两项可各自缺省（各自按 κ·A 兜底）；只要给出就必须有效。
+      Asu: sectionShearArea(section, properties, 'Asu', A),
+      Asv: sectionShearArea(section, properties, 'Asv', A),
     }
   }
 
@@ -202,7 +255,11 @@ function sectionProps(section: SectionDef): Readonly<Record<string, unknown>> {
     const params = isRecord(section.params) ? section.params : {}
     const b = params['b']
     const h = params['h']
-    if (isPositive(b) && isPositive(h)) return { b, h }
+    if (isPositive(b) && isPositive(h)) {
+      // 矩形是 κ·A 的精确适用场合（κ = 5/6），不需要用户再填 Asu/Asv。
+      const shearArea = RECT_SHEAR_FACTOR * b * h
+      return { b, h, Asu: shearArea, Asv: shearArea }
+    }
     throw new Error(
       `截面 ${section.name}（id ${section.id}）是矩形，但 params 缺少正的 b / h（米）；` +
         '请补上宽和高，或直接给出 properties（A/Iu/Iv/J）。派生绝不猜一个截面尺寸。',
@@ -233,7 +290,7 @@ export const DEFAULT_RULES: DerivationRules = {
         )
     }
   },
-  propsFor: (member, { section }) => {
+  propsFor: (member, { section, material }) => {
     // 截面方向（相对模型坐标系）：宽沿 u、高沿 v。
     // 局部轴是求解器相关的，所以这里给的是**全局方向**，
     // 由求解器适配层投影到它自己的局部轴上。
@@ -245,6 +302,15 @@ export const DEFAULT_RULES: DerivationRules = {
       ...sectionProps(section),
       bDir: frame.u,
       hDir: frame.v,
+      // 泊松比 ν 决定剪切模量 `G = E/(2(1+ν))`，同时用于剪切变形与扭转刚度 `GJ`。
+      //
+      // ⚠️ 缺省链（**材料没给就不写这个键**，不是派生替它编一个值）：
+      //   材料没给 ν → props 里没有 `nu` → femrs 的 `addFrame3D` 用它自己的
+      //   兼容缺省 0.3（`nu.unwrap_or(0.3)`，仅 wasm 绑定层有）→ `G = E/(2·1.3)`。
+      //   内核 `Frame3D::new` 本身要求调用方必填 ν，它没有缺省。
+      //   派生不写 0.3 是为了让"这条结果用了缺省 ν"留在分析模型之外——
+      //   一旦写进 IR，就再也分不清它是材料给的还是派生猜的。
+      ...(material.nu === undefined ? {} : { nu: material.nu }),
     }
   },
   nodeTolerance: 1e-6,
@@ -255,7 +321,9 @@ export const DEFAULT_RULES: DerivationRules = {
   // 更多 IR 字段，输入哈希随之改变，旧指纹的结果不能再被当作同一套派生（v2 → v3）。
   // 荷载层引入样式 + 参与系数后，同样的 IR 可能来自完全不同的工况组合方式
   // （样式展开、系数缩放、自重累加都变了），旧缓存必须失效（v3 → v4）。
-  fingerprint: 'default/v4',
+  // T7：内核默认改为 Timoshenko 后，单元 props 新增 ν 与主方向剪切面积 Asu/Asv——
+  // 同一份文档现在会派生出不同的 IR，"同一套规则"的旧结果不能再被当成新结果（v4 → v5）。
+  fingerprint: 'default/v5',
 }
 
 /** 派生结果。 */
@@ -360,6 +428,20 @@ function resolveMaterial(
     throw new Error(
       `材料 ${material.name}（id ${material.id}）缺少有效的弹性模量 E（Pa），实际 ${String(material.E)}：` +
         '没有 E 的材料无法参与刚度计算。请补上 E；绝不猜一个值。',
+    )
+  }
+  // ν 决定 G = E/(2(1+ν))，同时进入剪切刚度与扭转刚度 GJ。只在给出时检查：
+  // 没给时派生**不写这个键**，由 wasm 绑定层用兼容缺省 0.3（见 DEFAULT_RULES.propsFor）。
+  // 数学上稳定的前提是 ν > −1（否则 G ≤ 0，刚度矩阵退化）；契约建议的取值范围是 (0, 0.5)，
+  // 但这里不把 0 也判死——那是工程判断，不是"能不能算"的问题。
+  if (
+    material.nu !== undefined &&
+    !(typeof material.nu === 'number' && Number.isFinite(material.nu) && material.nu > -1)
+  ) {
+    throw new Error(
+      `材料 ${material.name}（id ${material.id}）的泊松比 nu=${describeValue(material.nu)} 非法：` +
+        '必须是有限数且 > -1（G = E/(2(1+ν)) 必须为正）。' +
+        '契约建议取值范围 (0, 0.5)。要使用 wasm 的兼容缺省 0.3，请删除该字段。',
     )
   }
   return { material, E: material.E }
