@@ -65,7 +65,17 @@ interface RecordedModel {
   gravity: number | undefined
 }
 
-function makeFakeModule(): {
+/** 端力三件套：要么全给，要么全不给（模拟旧内核产物）。 */
+interface FakeEndForces {
+  readonly elementForces: Float64Array
+  readonly elementForceOffsets: Uint32Array
+  readonly elementIds: Uint32Array
+}
+
+/** 第 `caseIndex` 个求解的工况返回哪组端力；`undefined` = 旧内核没有端力字段。 */
+type FakeEndForceSource = (caseIndex: number) => FakeEndForces | undefined
+
+function makeFakeModule(options: { readonly endForces?: FakeEndForceSource } = {}): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
   models: RecordedModel[]
 } {
@@ -79,9 +89,12 @@ function makeFakeModule(): {
     fixed = new Map<number, number[]>()
     loads: { node: number; comp: number; value: number }[] = []
     gravity: number | undefined
+    /** 本模型在 `models` 里的位置 = 第几个求解的工况（构建顺序即求解顺序）。 */
+    readonly caseIndex: number
 
     constructor(ndf: number) {
       this.ndf = ndf
+      this.caseIndex = models.length
       models.push(this)
     }
     addNode(id: number): void {
@@ -143,12 +156,14 @@ function makeFakeModule(): {
     }
     #result(): FemrsStaticResult {
       const n = this.ndf * this.nodes.length
+      const endForces = options.endForces?.(this.caseIndex)
       return {
         displacements: new Float64Array(n),
         reactions: new Float64Array(n),
         mass: new Float64Array(n),
         nDofs: n,
         nSystemDofs: n,
+        ...(endForces === undefined ? {} : endForces),
       }
     }
     solveStatic(): FemrsStaticResult {
@@ -1509,3 +1524,162 @@ test(
     )
   },
 )
+
+/* ───────────── 端力：透传、组合叠加、缺端力的显式标记 ───────────── */
+
+/** 单单元（id=1）的端力三件套，`values` 按 frame3d 的 12 元组排布。 */
+function singleElementEndForces(values: readonly number[]): FakeEndForces {
+  return {
+    elementForces: Float64Array.from(values),
+    elementForceOffsets: new Uint32Array([0, values.length]),
+    elementIds: new Uint32Array([1]),
+  }
+}
+
+/** 两个工况 + 一个组合（1×恒载 + 2×风载）的模型。 */
+function twoCaseModel(): AnalysisModel {
+  return {
+    ...beamAlongX(),
+    loadCases: [
+      { name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }] },
+      { name: '风载', forces: [{ node: 2, dof: 1, value: 500 }] },
+    ],
+    combinations: [{ name: '基本组合', factors: { 恒载: 1, 风载: 2 } }],
+  }
+}
+
+test('端力：内核的三个数组原样搬进结果（values / offsets / elementIds）', async () => {
+  const values = [0, 0, 1000, 0, -6000, 0, 0, 0, -1000, 0, 0, 0]
+  const { module } = makeFakeModule({ endForces: () => singleElementEndForces(values) })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(beamAlongX())
+  const endForces = result.cases['恒载']!.localEndForces
+
+  assert.ok(endForces !== undefined, '内核给了端力，结果里就该有')
+  assert.deepEqual(Array.from(endForces.elementIds), [1], '单元 id 必须与切段对应')
+  assert.deepEqual(Array.from(endForces.offsets), [0, 12], 'CSR 偏移应原样透传')
+  assert.deepEqual(Array.from(endForces.values), values, '端力分量不应被改写或排序')
+})
+
+test('端力：旧内核没有端力字段时结果里没有端力（不崩、也不补 0）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(beamAlongX())
+
+  assert.equal(result.cases['恒载']!.localEndForces, undefined, '缺省就是没有端力')
+  assert.equal(
+    result.cases['恒载']!.localEndForcesOmission,
+    undefined,
+    '单个工况没有端力不需要标记（缺省已经表达）；标记只用于"组合被迫整条跳过"',
+  )
+  assert.ok(result.cases['恒载']!.displacements instanceof Float64Array, '其余结果照常返回')
+})
+
+test('端力：三个字段只出现一部分时显式失败（不静默当成"没有端力"）', async () => {
+  const { module } = makeFakeModule({
+    // 故意只给两个字段：模拟绑定层/替身模块不一致。断言说明：这是刻意的坏输入，
+    // 用断言绕过编译期必填，验的是运行期防线。
+    endForces: () =>
+      ({
+        elementForces: new Float64Array(0),
+        elementIds: new Uint32Array([]),
+      }) as unknown as FakeEndForces,
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(() => solver.solve(beamAlongX()), /端力字段不完整/)
+})
+
+test('端力：CSR 偏移不自洽时显式失败', async () => {
+  const badOffsets = makeFakeModule({
+    // 两个单元却只有一个偏移项：CSR 长度必须是 单元数 + 1。
+    endForces: () => ({
+      elementForces: new Float64Array(12),
+      elementForceOffsets: new Uint32Array([0]),
+      elementIds: new Uint32Array([1]),
+    }),
+  })
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => badOffsets.module as never }).solve(beamAlongX()),
+    /端力偏移长度 1 与单元数 1 不符/,
+  )
+
+  const badEnd = makeFakeModule({
+    // 末元素比端力数组长：会有单元读到数组之外。
+    endForces: () => ({
+      elementForces: new Float64Array(6),
+      elementForceOffsets: new Uint32Array([0, 12]),
+      elementIds: new Uint32Array([1]),
+    }),
+  })
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => badEnd.module as never }).solve(beamAlongX()),
+    /端力在单元 1 处越界/,
+  )
+})
+
+test('组合：端力按系数逐分量叠加（1×恒载 + 2×风载）', async () => {
+  const dead = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  const wind = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
+  const { module } = makeFakeModule({
+    endForces: (caseIndex) => singleElementEndForces(caseIndex === 0 ? dead : wind),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(twoCaseModel())
+  const combined = result.cases['基本组合']!.localEndForces
+
+  assert.ok(combined !== undefined, '两个来源都有端力时组合就该有端力')
+  assert.deepEqual(Array.from(combined.elementIds), [1])
+  assert.deepEqual(Array.from(combined.offsets), [0, 12])
+  for (let i = 0; i < 12; i++) {
+    assert.ok(
+      Math.abs(combined.values[i]! - (dead[i]! + 2 * wind[i]!)) < 1e-12,
+      `分量 ${i} 应为 ${dead[i]! + 2 * wind[i]!}，实际 ${combined.values[i]!}`,
+    )
+  }
+  assert.equal(
+    result.cases['基本组合']!.localEndForcesOmission,
+    undefined,
+    '端力齐全时不该出现缺失标记',
+  )
+})
+
+test('组合：某工况缺端力时整条组合没有端力，并留下来源标记（不是全 0）', async () => {
+  const dead = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  const { module } = makeFakeModule({
+    // 风载工况模拟"旧求解器/替身没返回端力"。
+    endForces: (caseIndex) => (caseIndex === 0 ? singleElementEndForces(dead) : undefined),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(twoCaseModel())
+  const combined = result.cases['基本组合']!
+
+  assert.equal(
+    combined.localEndForces,
+    undefined,
+    '缺端力时宁可整条不给，绝不产出"部分真实 + 部分为零"的假端力',
+  )
+  const omission = combined.localEndForcesOmission
+  assert.ok(omission !== undefined, '必须留下可查询的标记')
+  assert.deepEqual(omission.sourceCases, ['风载'], '要指出是哪个来源工况缺端力')
+  assert.match(omission.reason, /风载/)
+  assert.match(omission.reason, /不能按 0/)
+  assert.ok(combined.displacements instanceof Float64Array, '位移叠加不受端力缺失影响')
+})
+
+test('组合：各工况端力布局不一致时显式失败，不按下标硬加', async () => {
+  const { module } = makeFakeModule({
+    endForces: (caseIndex) =>
+      caseIndex === 0
+        ? singleElementEndForces([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        : { ...singleElementEndForces([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), elementIds: new Uint32Array([2]) },
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(() => solver.solve(twoCaseModel()), /端力布局不一致/)
+})
+

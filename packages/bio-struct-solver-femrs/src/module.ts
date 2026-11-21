@@ -15,6 +15,28 @@ export interface FemrsStaticResult {
   readonly mass: Float64Array
   readonly nDofs: number
   readonly nSystemDofs: number
+  /**
+   * **逐单元局部端力**（按单元顺序拼接的 `Float64Array`，与 {@link elementIds} 一一对应）。
+   *
+   * 第 `i` 个单元的端力 = `elementForces.slice(offsets[i], offsets[i+1])`。
+   * 符号约定抄自内核 rustdoc（`fem-core/src/analysis.rs` 的 `ElementForces`）：
+   * 局部端力 = **节点作用在单元上的力**（`local = T · f_int`，`f_int = K·u − f_equiv`），
+   * 单元作用在节点上的力取其相反数。frame3d 是 12 元组 `[u,v,w,rx,ry,rz]×2`，
+   * 轴力 `N = −local[0] = +local[6]`（拉正），扭矩 `T = −local[3] = +local[9]`。
+   *
+   * **可选**：内核在导出端力之前构建的产物、以及单元测试里的替身模块都没有这个字段。
+   * 三者（本字段、`elementForceOffsets`、`elementIds`）要么全有、要么全无。
+   */
+  readonly elementForces?: Float64Array
+  /**
+   * 端力偏移量（`Uint32Array`，长度 = 单元数 + 1，首元素恒为 0）。
+   *
+   * 第 `i` 个单元的端力区间为 `[offsets[i], offsets[i+1])`。
+   * 与 {@link elementForces} 同时出现或同时缺省。
+   */
+  readonly elementForceOffsets?: Uint32Array
+  /** 单元编号（`Uint32Array`，顺序与内核 `Model::elements` 一致）。与端力同时出现或同时缺省。 */
+  readonly elementIds?: Uint32Array
 }
 
 /** femrs 的模型对象。 */

@@ -12,6 +12,7 @@ import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type {
   CaseResult,
   DocumentLoadCase,
+  ElementLocalEndForces,
   LoadPattern,
   MaterialDef,
   ProjectDocument,
@@ -203,6 +204,16 @@ interface RunCase {
   readonly caseName: string
   readonly maxDisplacement?: ExtremumPair
   readonly maxReaction?: ExtremumPair
+  readonly maxBendingMoment?: EndForceExtremum
+  readonly maxAxialForce?: EndForceExtremum
+}
+
+/** 工具输出的端力极值：值 + 12 元组下标 + 单元 id + 单位。 */
+interface EndForceExtremum {
+  readonly value: number
+  readonly componentIndex: number
+  readonly elementId: number
+  readonly unit: string
 }
 
 interface RunOutput {
@@ -285,6 +296,44 @@ function withUnits(
   }
 }
 
+/**
+ * 独立重算"端力里绝对值最大的端弯矩/轴力"——与工具实现无关的第二份算法。
+ *
+ * frame3d 的 12 元组里：端弯矩在 4/5/10/11，轴力取 6（内核约定 `+local[6]` 为拉力）。
+ * 跨单元、跨分量都按 |值| 取最大，`>` 保留先出现者（与工具规则一致）。
+ */
+function expectedEndForceExtrema(endForces: ElementLocalEndForces | undefined): {
+  readonly maxBendingMoment?: EndForceExtremum
+  readonly maxAxialForce?: EndForceExtremum
+} {
+  if (endForces === undefined) return {}
+  const { values, offsets, elementIds } = endForces
+  let maxBendingMoment: EndForceExtremum | undefined
+  let maxAxialForce: EndForceExtremum | undefined
+
+  for (let elementIndex = 0; elementIndex < elementIds.length; elementIndex++) {
+    const start = offsets[elementIndex]!
+    const end = offsets[elementIndex + 1]!
+    if (end - start !== 12) continue
+    const elementId = elementIds[elementIndex]!
+    for (const componentIndex of [4, 5, 10, 11]) {
+      const value = values[start + componentIndex]!
+      if (maxBendingMoment === undefined || Math.abs(value) > Math.abs(maxBendingMoment.value)) {
+        maxBendingMoment = { value, componentIndex, elementId, unit: 'N·m' }
+      }
+    }
+    const axial = values[start + 6]!
+    if (maxAxialForce === undefined || Math.abs(axial) > Math.abs(maxAxialForce.value)) {
+      maxAxialForce = { value: axial, componentIndex: 6, elementId, unit: 'N' }
+    }
+  }
+
+  return {
+    ...(maxBendingMoment === undefined ? {} : { maxBendingMoment }),
+    ...(maxAxialForce === undefined ? {} : { maxAxialForce }),
+  }
+}
+
 /* ─────────────────────────── 真机 ─────────────────────────── */
 
 test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不冒充通过）', { skip: SKIP }, async (t) => {
@@ -341,6 +390,17 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
       assert.deepEqual(
         item.maxReaction,
         withUnits(expectedExtrema(raw.reactions, run.dofs), { translation: 'N', rotation: 'N·m' }),
+      )
+
+      // 端力摘要同样必须与原始端力数组一致（工具不得自己造数或错位读取）。
+      const expectedEndForces = expectedEndForceExtrema(raw.localEndForces)
+      assert.ok(raw.localEndForces !== undefined, `真机结果应带端力（${item.caseName}）`)
+      assert.deepEqual(item.maxBendingMoment, expectedEndForces.maxBendingMoment)
+      assert.deepEqual(item.maxAxialForce, expectedEndForces.maxAxialForce)
+      t.diagnostic(
+        `struct.run/${item.caseName}: ` +
+          `端弯矩 ${item.maxBendingMoment?.value ?? '（无）'} N·m（单元 ${item.maxBendingMoment?.elementId ?? '-'} 分量 ${item.maxBendingMoment?.componentIndex ?? '-'}），` +
+          `轴力 ${item.maxAxialForce?.value ?? '（无）'} N（拉正）`,
       )
       t.diagnostic(
         `struct.run/${item.caseName}: ` +

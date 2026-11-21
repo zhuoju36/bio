@@ -57,6 +57,59 @@ export interface Provenance {
   readonly standards?: readonly string[]
 }
 
+/**
+ * 逐单元**局部端力**表（CSR 式，切段与单元 id 一一对应）。
+ *
+ * 端力是**结果**，不进文档层、也不参与 `inputHash`：它与位移/反力一样，
+ * 按 `Provenance.inputHash` 绑定到那一次输入。
+ *
+ * ## 符号约定（抄自 femrs 内核 rustdoc，不是本仓自创）
+ *
+ * 内核的约定是 `local = T · f_int`，其中 `f_int = K·u − f_equiv`，
+ * 即 **节点作用在单元上的力/力矩**；单元作用在节点上的力取其相反数。
+ *
+ * 单元的自由度排布是 `[u, v, w, rx, ry, rz] × 2`（i 端在前、j 端在后），
+ * 所以 frame3d 的元组长度是 12。各物理量的取法：
+ *
+ *  - 轴力 `N = −local[0] = +local[6]`（**拉为正**）；
+ *  - 扭矩 `T = −local[3] = +local[9]`；
+ *  - `local[1]/[2]`：i 端沿**局部 y / z** 的剪力（分别对应绕 z / y 弯曲）；
+ *  - `local[4]/[5]`：i 端绕**局部 y / z** 的端力矩，j 端对应 `local[10]/[11]`。
+ *
+ * ⚠️ 端弯矩按**局部坐标轴右手定则**理解：不同弯曲平面内"正负"的物理含义不同，
+ * 因此本仓的端弯矩摘要按**绝对值**取最大（见工具表），验算时请取绝对值并配合轴力符号。
+ * 另外，i / j 两端的**力**分量等值反号（单元力平衡），但两端的**端弯矩**是各自截面的
+ * 弯矩值，一般不相等（差一个剪力 × 跨度），不要当成"同一对数取反"。
+ *
+ * > 桁架 / 共旋 / 壳 / 实体单元的端力是**全局节点分量**下的（没有局部转角坐标），
+ * > 元组长度等于该单元的自由度数。当前 femrs 适配层只支持 frame3d，
+ * > 因此本仓现有结果一律是局部分量；将来接入其它单元时，分量含义要靠单元类型判定，
+ * > 不能对任意长度都按 12 元组硬套。
+ */
+export interface ElementLocalEndForces {
+  /** 局部端力按单元顺序拼接；第 `i` 段 = `values[offsets[i]..offsets[i+1])`。 */
+  readonly values: Float64Array
+  /** CSR 偏移，长度 = 单元数 + 1，首元素恒为 0、末元素 = `values.length`。 */
+  readonly offsets: Uint32Array
+  /** 第 `i` 段对应的单元 id（顺序与求解器模型中的单元顺序一致）。 */
+  readonly elementIds: Uint32Array
+}
+
+/**
+ * 组合端力被**整条**跳过的标记。
+ *
+ * 它不是"端力为零"：出现它意味着这条组合结果**没有** `localEndForces`，
+ * 而且原因是某些来源工况根本没有端力。缺端力时按 0 参与叠加会得到
+ * "部分真实 + 部分为零"的假端力，看起来完整、实际把"没算"当成了"内力为零"——
+ * 因此宁可整条不给，并在这里留下可查询的原因。
+ */
+export interface LocalEndForcesOmission {
+  /** 可操作的原因：缺什么、为什么不能按 0 叠加、下一步该做什么。 */
+  readonly reason: string
+  /** 缺少局部端力的来源工况名（即组合 `factors` 的键）。 */
+  readonly sourceCases: readonly string[]
+}
+
 /** 单个工况或组合的求解结果。 */
 export interface CaseResult {
   /** 全局位移。 */
@@ -65,6 +118,20 @@ export interface CaseResult {
   readonly reactions?: Float64Array
   /** 质量。 */
   readonly mass?: Float64Array
+  /**
+   * 逐单元**局部端力**（与单元 id 一一对应）。
+   *
+   * **缺省 = 没有端力，不是端力为零**。旧求解器（或早于端力导出的缓存）不会返回它；
+   * 组合结果若因来源缺端力而整条跳过，会同时带 {@link CaseResult.localEndForcesOmission}。
+   */
+  readonly localEndForces?: ElementLocalEndForces
+  /**
+   * 组合叠加时端力被整条跳过的可查询标记；只有"该有端力却没给成"时出现。
+   *
+   * 单独看一个工况时不会出现它（那个工况压根没有端力，缺省就够表达了）；
+   * 它存在的意义是让"组合没有端力"与"组合端力恰好全为 0"可被机器区分。
+   */
+  readonly localEndForcesOmission?: LocalEndForcesOmission
 }
 
 /**

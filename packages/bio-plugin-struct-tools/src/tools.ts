@@ -30,12 +30,31 @@
  * 等于让每个使用方自己再去猜 `dofs`——工具摘要应当自带量纲，否则它就只是
  * 一条"看起来能用"的原始数据。某一类没有分量（例如 `dofs=3` 的桁架没有转动）时
  * 该字段省略，而不是补一个 0。
+ *
+ * ## 端力也走同一原则：只给"绝对值最大"的弯矩/轴力，并注明分量下标
+ *
+ * 端力是**逐单元、逐分量**的数组（即使只有一个单元，frame3d 也有 12 个分量），
+ * 原样吐出来同样塞不下、也没法读。因此每个工况只带：
+ *
+ *  - `maxBendingMoment`：局部端弯矩（frame3d 分量 4/5/10/11）里**绝对值最大**者；
+ *  - `maxAxialForce`：局部轴力（分量 6，内核约定 `+local[6]` 为拉力）里绝对值最大者。
+ *
+ * 两者都带 `componentIndex` 与 `elementId`：摘要要能回到原始数组核对，也要能说清
+ * "是哪根构件"。**具体的分量含义不在这里猜**：当前唯一支持的单元类型是 frame3d
+ * （12 元组），段长不是 12 时工具层不给端力极值并说明原因（见 `elementForcesNote`），
+ * 而不是把别的单元类型的分量硬标成弯矩/轴力。
  */
 
 import { defineTool } from '@zhuoju36/bio-sdk'
 import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
 import { summarizeChecks } from '@zhuoju36/bio-struct-analysis'
-import type { CheckResult, CheckSummary, CaseResult } from '@zhuoju36/bio-struct-analysis'
+import type {
+  CheckResult,
+  CheckSummary,
+  CaseResult,
+  ElementLocalEndForces,
+  LocalEndForcesOmission,
+} from '@zhuoju36/bio-struct-analysis'
 import type { AnalysisRun, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
 
 /* ────────────────────────────── 依赖 ────────────────────────────── */
@@ -190,7 +209,144 @@ function toExtremumSummary(
   }
 }
 
-/** 一个工况的摘要。字段缺省 = "给不出"，原因写在 `note` 里。 */
+/* ────────────────────────────── 端力极值摘要 ────────────────────────────── */
+
+/**
+ * frame3d 的局部端力元组长度：每端 `[u, v, w, rx, ry, rz]`，共 12。
+ *
+ * 工具层**不**对其它长度硬套这组下标：段长不是 12 时给不出端力极值并说明原因
+ * （宁可缺一项，也不把别的单元类型的分量标成弯矩/轴力）。
+ */
+const FRAME3D_END_FORCE_COMPONENTS = 12
+
+/** frame3d 的端弯矩分量下标：i 端绕局部 y/z（4/5）、j 端绕局部 y/z（10/11）。 */
+const FRAME3D_BENDING_COMPONENT_INDICES = [4, 5, 10, 11] as const
+
+/**
+ * frame3d 的轴力分量下标取 **6**（j 端）。
+ *
+ * 内核约定 `N = −local[0] = +local[6]`（拉正）；`|local[6]| === |local[0]|`，
+ * 按绝对值取最大时两者等价，取 6 是为了让摘要直接给出**拉正**的符号。
+ */
+const FRAME3D_AXIAL_COMPONENT_INDEX = 6
+
+/** 弯矩与轴力的单位（工具摘要自带量纲，不让调用方猜）。 */
+const BENDING_MOMENT_UNIT = 'N·m'
+const AXIAL_FORCE_UNIT = 'N'
+
+/** 一个端力分量的极值：值 + 它在 12 元组里的下标 + 所属单元。 */
+interface EndForceExtremum {
+  readonly value: number
+  readonly componentIndex: number
+  readonly elementId: number
+  readonly unit: string
+}
+
+/** 端力极值的求取结果：要么给出两项极值（可能只有其中一项），要么给出原因。 */
+interface EndForceSummary {
+  readonly maxBendingMoment?: EndForceExtremum
+  readonly maxAxialForce?: EndForceExtremum
+  /** 给不出端力极值时的可读原因（求解器没给、组合整条跳过、分量长度不认得……）。 */
+  readonly problem?: string
+}
+
+/**
+ * 端力数组里"绝对值最大的端弯矩 / 轴力"。
+ *
+ * 与位移/反力的摘要同一套原则（见文件头）：只给一个分量 + 下标，不吐整条数组。
+ * 三条刻意规则：
+ *
+ *  - **缺端力与端力为零要分开**：没有 `localEndForces` 时不给极值并说明原因，
+ *    绝不补 0（0 是一个合法的内力值）；
+ *  - **畸形 CSR 不猜**：偏移与单元 id 对不上时不按下标硬读——读错的量纲比缺一项更糟；
+ *  - **段长不是 12 时不做分量推断**：分量含义由单元类型决定，工具层不能凭 4/5/10/11
+ *    这几个下标去猜别的单元类型。
+ *
+ * 选取规则是 `>`（不是 `>=`）：并列时保留**先出现**的分量，输出稳定可复现。
+ */
+function summarizeEndForces(
+  endForces: ElementLocalEndForces | undefined,
+  omission: LocalEndForcesOmission | undefined,
+): EndForceSummary {
+  if (endForces === undefined) {
+    return {
+      problem:
+        omission === undefined
+          ? '该工况没有局部端力（求解器未返回），给不出最大端弯矩/最大轴力'
+          : `该组合没有局部端力：${omission.reason}`,
+    }
+  }
+
+  const { values, offsets, elementIds } = endForces
+  const elementCount = elementIds.length
+  if (offsets.length !== elementCount + 1) {
+    return { problem: `端力偏移长度 ${offsets.length} 与单元数 ${elementCount} 不符（应为单元数 + 1），不给出端力极值` }
+  }
+  if (offsets[0] !== 0) {
+    return { problem: `端力偏移首元素为 ${String(offsets[0])}（应为 0），不给出端力极值` }
+  }
+  if (offsets[elementCount] !== values.length) {
+    return {
+      problem:
+        `端力数组长度 ${values.length} 与偏移末元素 ${String(offsets[elementCount])} 不符，` +
+        '不给出端力极值',
+    }
+  }
+
+  let maxBendingMoment: EndForceExtremum | undefined
+  let maxAxialForce: EndForceExtremum | undefined
+
+  for (let elementIndex = 0; elementIndex < elementCount; elementIndex++) {
+    // 已确认 offsets.length === elementCount + 1 且末元素 = values.length，
+    // 下面的下标都在界内；`!` 只为收窄 noUncheckedIndexedAccess。
+    const start = offsets[elementIndex]!
+    const end = offsets[elementIndex + 1]!
+    if (start > end || end > values.length) {
+      return { problem: `端力偏移在单元 ${String(elementIds[elementIndex])} 处不自洽，不给出端力极值` }
+    }
+    if (end - start !== FRAME3D_END_FORCE_COMPONENTS) {
+      return {
+        problem:
+          `单元 ${String(elementIds[elementIndex])} 的端力有 ${end - start} 个分量，` +
+          `不是 frame3d 的 ${FRAME3D_END_FORCE_COMPONENTS} 个；分量含义无法确定，` +
+          '因此不给出最大端弯矩/最大轴力（不按下标硬猜）',
+      }
+    }
+    const elementId = elementIds[elementIndex]!
+
+    for (const componentIndex of FRAME3D_BENDING_COMPONENT_INDICES) {
+      const value = values[start + componentIndex]!
+      if (!Number.isFinite(value)) {
+        return { problem: `端力含非有限值（单元 ${String(elementId)} 分量 ${componentIndex}），不给出端力极值` }
+      }
+      if (maxBendingMoment === undefined || Math.abs(value) > Math.abs(maxBendingMoment.value)) {
+        maxBendingMoment = { value, componentIndex, elementId, unit: BENDING_MOMENT_UNIT }
+      }
+    }
+
+    const axial = values[start + FRAME3D_AXIAL_COMPONENT_INDEX]!
+    if (!Number.isFinite(axial)) {
+      return {
+        problem: `端力含非有限值（单元 ${String(elementId)} 分量 ${FRAME3D_AXIAL_COMPONENT_INDEX}），不给出端力极值`,
+      }
+    }
+    if (maxAxialForce === undefined || Math.abs(axial) > Math.abs(maxAxialForce.value)) {
+      maxAxialForce = {
+        value: axial,
+        componentIndex: FRAME3D_AXIAL_COMPONENT_INDEX,
+        elementId,
+        unit: AXIAL_FORCE_UNIT,
+      }
+    }
+  }
+
+  return {
+    ...(maxBendingMoment === undefined ? {} : { maxBendingMoment }),
+    ...(maxAxialForce === undefined ? {} : { maxAxialForce }),
+  }
+}
+
+/** 一个工况的摘要。字段缺省 = "给不出"，原因写在 `note` / `elementForcesNote` 里。 */
 interface ExtremumSummary {
   translation?: { value: number; componentIndex: number; unit: string }
   rotation?: { value: number; componentIndex: number; unit: string }
@@ -200,7 +356,11 @@ interface CaseSummary {
   caseName: string
   maxDisplacement?: ExtremumSummary
   maxReaction?: ExtremumSummary
+  maxBendingMoment?: EndForceExtremum
+  maxAxialForce?: EndForceExtremum
   note?: string
+  /** 给不出端力极值的原因。与位移/反力的 `note` 分开：两类结论互不掩盖。 */
+  elementForcesNote?: string
 }
 
 /**
@@ -231,12 +391,21 @@ function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
     const problems = [displacement.problem, reaction.problem].filter(
       (problem): problem is string => problem !== undefined,
     )
+    const endForces = summarizeEndForces(
+      caseResult.localEndForces,
+      caseResult.localEndForcesOmission,
+    )
 
     summaries.push({
       caseName,
       ...(maxDisplacement === undefined ? {} : { maxDisplacement }),
       ...(maxReaction === undefined ? {} : { maxReaction }),
+      ...(endForces.maxBendingMoment === undefined
+        ? {}
+        : { maxBendingMoment: endForces.maxBendingMoment }),
+      ...(endForces.maxAxialForce === undefined ? {} : { maxAxialForce: endForces.maxAxialForce }),
       ...(problems.length === 0 ? {} : { note: problems.join('；') }),
+      ...(endForces.problem === undefined ? {} : { elementForcesNote: endForces.problem }),
     })
   }
 
@@ -443,6 +612,29 @@ function describeExtremumPair(summary: ExtremumSummary | undefined, missing: str
   return parts.length === 0 ? missing : parts.join('、')
 }
 
+/**
+ * 端力极值 → 人话。
+ *
+ * 只有一项时只说一项；两项都没有时返回空串（原因走 `elementForcesNote`）。
+ * 带出分量下标与单元 id：摘要要能回到原始数组核对。
+ */
+function describeEndForceExtrema(item: CaseSummary): string {
+  const parts: string[] = []
+  if (item.maxBendingMoment !== undefined) {
+    parts.push(
+      `最大弯矩 ${formatNumber(item.maxBendingMoment.value)} ${item.maxBendingMoment.unit}` +
+        `（分量 ${item.maxBendingMoment.componentIndex}，单元 ${item.maxBendingMoment.elementId}）`,
+    )
+  }
+  if (item.maxAxialForce !== undefined) {
+    parts.push(
+      `最大轴力 ${formatNumber(item.maxAxialForce.value)} ${item.maxAxialForce.unit}` +
+        `（分量 ${item.maxAxialForce.componentIndex}，单元 ${item.maxAxialForce.elementId}）`,
+    )
+  }
+  return parts.length === 0 ? '' : `；${parts.join('、')}`
+}
+
 /** 判据目标的短文本：`3F #11` / `member #1`；没有 target 时是空串。 */
 function targetText(item: CheckItemSummary): string {
   if (item.target === undefined) return ''
@@ -493,6 +685,25 @@ const EXTREMUM_PROPERTIES = {
   },
 } as const
 
+/** 端力极值的字段：值、分量下标、所属单元、单位（量纲由字段带出，不让调用方猜）。 */
+const END_FORCE_EXTREMUM_PROPERTIES = {
+  value: {
+    type: 'number',
+    required: true,
+    description:
+      '该分量的端力值（弯矩 N·m；轴力 N，内核约定 +local[6] 为拉力）。按绝对值取最大，符号保留原值',
+  },
+  componentIndex: {
+    type: 'number',
+    integer: true,
+    required: true,
+    description:
+      'frame3d 局部端力 12 元组内的下标：端弯矩 4/5/10/11，轴力 6（拉正）',
+  },
+  elementId: { type: 'number', integer: true, required: true, description: '所属单元 id' },
+  unit: { type: 'string', required: true, description: '单位：端弯矩 N·m / 轴力 N' },
+} as const
+
 /** 一个工况的摘要字段。 */
 const CASE_FIELDS = {
   caseName: { type: 'string', required: true, description: '工况/组合名（原样取自求解结果）' },
@@ -506,6 +717,23 @@ const CASE_FIELDS = {
     type: 'object',
     description: '反力的两个量纲各自的最大值；该工况没有反力数组时省略（原因见 note）',
     properties: EXTREMUM_PROPERTIES,
+  },
+  maxBendingMoment: {
+    type: 'object',
+    description:
+      '局部端弯矩（frame3d 分量 4/5/10/11）里绝对值最大者；没有端力、组合端力被整条跳过、' +
+      '或分量长度不是 frame3d 的 12 时省略（原因见 elementForcesNote）',
+    properties: END_FORCE_EXTREMUM_PROPERTIES,
+  },
+  maxAxialForce: {
+    type: 'object',
+    description:
+      '局部轴力（frame3d 分量 6，拉正）里绝对值最大者；缺端力时省略（原因见 elementForcesNote）',
+    properties: END_FORCE_EXTREMUM_PROPERTIES,
+  },
+  elementForcesNote: {
+    type: 'string',
+    description: '给不出端力极值的原因（求解器未返回端力 / 组合端力被整条跳过 / 分量长度不是 12 等）；正常时省略',
   },
   note: { type: 'string', description: '给不出某项最大值时的原因；正常时省略' },
 } as const
@@ -553,7 +781,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
     impact: 'read',
     description:
       '对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），' +
-      '返回 inputHash、派生指纹与各工况的最大位移/最大反力分量（摘要，不含原始数组）。' +
+      '返回 inputHash、派生指纹与各工况的最大位移/最大反力/最大端弯矩/最大轴力分量' +
+      '（摘要，不含原始数组）。' +
       '改了模型之后旧结果即过期，必须重新调用它；本工具不修改文档，可安全重试。',
     parameters: {
       solverId: {
@@ -620,8 +849,12 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
         for (const item of value.cases) {
           const displacement = describeExtremumPair(item.maxDisplacement, '位移最大值缺失')
           const reaction = describeExtremumPair(item.maxReaction, '反力最大值缺失')
-          const note = item.note === undefined ? '' : `（${item.note}）`
-          lines.push(`${item.caseName}：位移 ${displacement}；反力 ${reaction}${note}`)
+          const endForces = describeEndForceExtrema(item)
+          const notes = [item.note, item.elementForcesNote].filter(
+            (note): note is string => note !== undefined,
+          )
+          const note = notes.length === 0 ? '' : `（${notes.join('；')}）`
+          lines.push(`${item.caseName}：位移 ${displacement}；反力 ${reaction}${endForces}${note}`)
         }
         return [{ type: 'text', text: lines.join('\n') }]
       },
