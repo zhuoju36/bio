@@ -36,6 +36,7 @@ import type {} from '@zhuoju36/bio-plugin-struct-workbench'
 import { storeyDriftRatioLimitCheck } from './checks.ts'
 
 export * from './checks.ts'
+export * from './combinations.ts'
 
 /**
  * 本插件提供的全部验算规格（按计算书顺序）。

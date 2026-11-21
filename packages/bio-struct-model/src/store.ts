@@ -3,6 +3,7 @@ import { defineCommand } from '@zhuoju36/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  LOAD_COMBINATION_KINDS,
   MEMBER_ENDS,
   NODE_SNAP_TOLERANCE,
   SUPPORT_PRESET_FIXED,
@@ -1183,6 +1184,195 @@ export class StructModelStore {
       }),
     )
     return createdId
+  }
+
+  /**
+   * 批量新建荷载组合——**一条命令、一次撤销步**。
+   *
+   * 与逐条 {@link addCombination} 的区别不只是省循环：
+   *
+   *  - **先全量校验、再写入**：任何一条非法（名字空、`kind` 未知、分项为空、
+   *    工况悬空、系数非有限/为零/重复、批内重名、与文档已有组合重名）都
+   *    **一条都不写**，`commands.size` 不变，错误一次列全；
+   *    逐条调用时第 2 条失败会在文档里留下第 1 条，调用方无法判断"现在处于什么状态"；
+   *  - **一次撤销全撤**：N 条组合共用一个撤销步，撤销后 `nextId` 与
+   *    `loadCombinations` 逐字段回到调用前；
+   *  - 返回的 id 数组**与入参顺序一致**，调用方可以直接拿它回填引用。
+   *
+   * 为什么重名在这里是 error：荷载组合在 IR 里按**名字**进结果（`LoadCombination.name`
+   * 是结果 `cases` 的键），两条同名组合会在结果里互相覆盖——文档层却看起来
+   * 有两条。单条 {@link addCombination} 为了不改变既有语义没有加这条检查，
+   * 批量入口是新增 API，从第一天就收紧。
+   *
+   * 这个原语是为**自动组合生成**补的；后续导荷（楼面荷载 → 多条线荷载/多个样式）
+   * 需要同一模式（一次校验、一条命令、失败整体回滚），届时复用它，不再各自造一份。
+   *
+   * @throws 任意一条非法时抛出（消息列出全部问题）；此时文档与命令栈都没有变化。
+   */
+  addCombinations(definitions: readonly Omit<DocumentLoadCombination, 'id'>[]): readonly number[] {
+    if (!Array.isArray(definitions) || definitions.length === 0) {
+      throw new Error(
+        '批量新建荷载组合必须至少给出一条组合（definitions 不能是空数组）；' +
+          '没有要建的东西就不该占用一个撤销步。',
+      )
+    }
+
+    // ── 1. 全量校验：**先收集全部问题**，不在第一条就抛 ──────────────
+    // 逐条 addCombination 的错误是"遇到第一条就停"；批量入口如果也这样，
+    // 用户修完第 2 条还要再撞第 3 条，而每一次都拿不到完整清单。
+    const problems: string[] = []
+    const existingNames = new Map<string, number>()
+    for (const combination of this.#doc.loadCombinations) {
+      existingNames.set(combination.name, combination.id)
+    }
+    const batchNames = new Map<string, number>()
+
+    for (const [index, definition] of definitions.entries()) {
+      const position = `definitions[${index}]`
+      if (!isRecord(definition)) {
+        problems.push(`${position} 必须是荷载组合对象（实际 ${describeValue(definition)}）。`)
+        continue
+      }
+
+      const name = definition.name
+      if (typeof name !== 'string' || name.trim().length === 0) {
+        problems.push(`${position}.name 必须是非空字符串（实际 ${describeValue(name)}）。`)
+      } else {
+        const existingId = existingNames.get(name)
+        if (existingId !== undefined) {
+          problems.push(
+            `${position}.name=${JSON.stringify(name)} 与文档已有组合（id ${existingId}）重名；` +
+              '同名组合在结果里按名字索引，后写入的会静默覆盖前一条。',
+          )
+        }
+        const previous = batchNames.get(name)
+        if (previous !== undefined) {
+          problems.push(
+            `${position}.name=${JSON.stringify(name)} 与本次的 ${previous} 条重名；` +
+              '同一批里不允许两条同名组合。',
+          )
+        }
+        batchNames.set(name, index)
+      }
+
+      if (!LOAD_COMBINATION_KINDS.some((candidate) => candidate === definition.kind)) {
+        problems.push(
+          `${position}.kind=${describeValue(definition.kind)} 不被本程序识别；` +
+            `可用值：${LOAD_COMBINATION_KINDS.join(' / ')}。`,
+        )
+      }
+
+      problems.push(...this.#combinationFactorProblems(definition.factors, position))
+    }
+
+    // id 高水位：nextId 必须大于全部现有实体 id，否则这一批会发出已占用的编号。
+    const max = maxEntityId(this.#doc)
+    const nextId = this.#doc.nextId
+    if (!Number.isInteger(nextId) || nextId <= max) {
+      problems.push(
+        `文档的 id 计数器 nextId=${String(nextId)} 不大于现有最大实体 id ${max}；` +
+          `据此分配会发出已占用的编号。请把 nextId 提到 ${max + 1} 以上。`,
+      )
+    }
+
+    if (problems.length > 0) {
+      throw new Error(
+        `批量新建荷载组合被拒绝（${problems.length} 项问题，一条都没有写入）：\n` +
+          problems.map((problem) => `- ${problem}`).join('\n') +
+          '\n请修正上述定义后重试；文档与撤销栈都没有变化。',
+      )
+    }
+
+    // ── 2. 一次命令写入：id 顺序分配、nextId 前移 N、撤销整批回滚 ──────
+    let createdIds: readonly number[] = []
+    this.commands.run(
+      defineCommand(`批量新建 ${definitions.length} 条荷载组合`, () => {
+        const before = this.#doc
+        const ids: number[] = []
+        const added: DocumentLoadCombination[] = []
+        let cursor = before.nextId
+        for (const definition of definitions) {
+          // 用与单条入口同一个发号函数：编号规则只能有一份实现。
+          const allocation = allocateEntityId({ nextId: cursor })
+          ids.push(allocation.id)
+          added.push({
+            ...definition,
+            // 运行时对象可能残留一个 `id` 字段（调用方从文档里复制出来时很常见）；
+            // 展开顺序保证发号结果覆盖它，而不是把旧 id 写进来。
+            id: allocation.id,
+          })
+          cursor = allocation.nextId
+        }
+        this.#doc = {
+          ...before,
+          nextId: cursor,
+          loadCombinations: [...before.loadCombinations, ...added],
+        }
+        this.#invalidateResult()
+        createdIds = ids
+        return () => {
+          // 整体恢复而不是逐条 removeById：撤销后的文档必须与调用前**逐字段一致**
+          // （包括 nextId），逐条删除会留下编号空洞。
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            loadCombinations: before.loadCombinations,
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdIds
+  }
+
+  /** 组合分项的问题清单（批量入口用；单条入口仍走 `#assertCombinationFactors`）。 */
+  #combinationFactorProblems(factors: unknown, position: string): readonly string[] {
+    if (!Array.isArray(factors) || factors.length === 0) {
+      return [
+        `${position}.factors 必须是至少一个分项的数组；空组合会在结果里静默消失。`,
+      ]
+    }
+    const problems: string[] = []
+    const seen = new Set<number>()
+    for (const [index, factor] of factors.entries()) {
+      const factorPosition = `${position}.factors[${index}]`
+      if (!isRecord(factor)) {
+        problems.push(
+          `${factorPosition} 必须是 { caseId, factor } 对象（实际 ${describeValue(factor)}）。`,
+        )
+        continue
+      }
+      const caseId = factor['caseId']
+      if (typeof caseId !== 'number' || !Number.isInteger(caseId)) {
+        problems.push(`${factorPosition}.caseId 必须是整数（实际 ${describeValue(caseId)}）。`)
+      } else if (this.getCase(caseId) === undefined) {
+        problems.push(
+          `${factorPosition}.caseId=${caseId} 引用了不存在的荷载工况；` +
+            '请先创建该工况，或改引用到已有工况。',
+        )
+      } else if (seen.has(caseId)) {
+        problems.push(
+          `${factorPosition}.caseId=${caseId} 在同一组合里重复出现；` +
+            'IR 的组合按工况名索引，后一条会静默覆盖前一条。',
+        );
+      } else {
+        seen.add(caseId)
+      }
+
+      const coefficient = factor['factor']
+      if (typeof coefficient !== 'number' || !Number.isFinite(coefficient)) {
+        problems.push(
+          `${factorPosition}.factor 必须是有限数值（实际 ${describeValue(coefficient)}）；` +
+            'NaN 会让整条组合结果失效。',
+        )
+      } else if (coefficient === 0) {
+        problems.push(
+          `${factorPosition}.factor=0 等于不参与组合，会在结果里静默消失；` +
+            '不参与的工况应当从 factors 里删掉。',
+        )
+      }
+    }
+    return problems
   }
 
   /** 整体替换一个荷载组合——可撤销；工况引用非法时显式失败。 */

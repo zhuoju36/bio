@@ -179,6 +179,9 @@ export function fakeAnalysisService(
     runChecks: () => [],
     importMaterial: unused('importMaterial'),
     importSection: unused('importSection'),
+    // 服务面新增自动组合生成：本替身不涉及，保持"调用即抛错"的可诊断默认值。
+    combinationGenerators: () => [],
+    generateCombinations: unused('generateCombinations'),
     edit: unused('edit'),
   }
   return { ...base, ...overrides }

@@ -2,6 +2,8 @@ import type {
   CheckRegistry,
   CheckResult,
   CheckSpec,
+  CombinationGeneratorRegistry,
+  CombinationGeneratorSpec,
   DocumentIssue,
   DocumentValidationReport,
   LibraryRegistry,
@@ -78,6 +80,20 @@ export type StructChecksService = CheckRegistry
  */
 export type StructLibrariesService = LibraryRegistry
 
+/**
+ * `ctx.structCombinationGenerators` 的服务面：**自动组合生成器注册表本身**。
+ *
+ * 规范插件（`bio-plugin-norm-*`）把 `CombinationGeneratorSpec` 登记进来；
+ * workbench 在 `generateCombinations()` 时按 id 取生成器、调用它的**纯函数**
+ * `generate(doc)`，再把结果整理成一次可撤销编辑。与其余注册表同一模式：
+ * 表归装配根，能力插件只 `inject` + `register`，后登记的生成器对已经持表的
+ * 编排层**立即可见**（表是活的，不是快照）。
+ *
+ * 为什么生成器不能自己写文档：写文档必须经过撤销栈与失效标记（ADR-0017 §一），
+ * 那两件事归编排层；生成器只回答"该有哪些组合"（见 `bio-struct-analysis/combinations.ts`）。
+ */
+export type StructCombinationGeneratorsService = CombinationGeneratorRegistry
+
 /** 跑验算的选项。 */
 export interface RunChecksOptions {
   /**
@@ -119,6 +135,37 @@ export interface SkippedCombination {
   readonly name: string
   /** 为什么跳过（列出缺少哪些工况）。 */
   readonly reason: string
+}
+
+/** 自动组合生成时被跳过的一条组合。 */
+export interface CombinationSkip {
+  /** 生成器建议的组合名（原样保留，便于用户核对"少的是哪一条"）。 */
+  readonly name: string
+  /** 跳过原因：与已有组合重名、同一批里重名…… */
+  readonly reason: string
+}
+
+/**
+ * 一次自动组合生成的结果。
+ *
+ * 三个字段回答三个不同的问题，**不能互相代替**：
+ *
+ * | 字段 | 回答 |
+ * |---|---|
+ * | `added` | 实际写进文档的是哪几条（id 按写入顺序） |
+ * | `skipped` | 生成器建议了、但**没有写**的是哪几条、为什么 |
+ * | `notes` | 生成器整体上少生成了什么（缺单样式工况、某类系数本期没有） |
+ *
+ * `added` 为空不一定是错误：生成器可能因为"没有与样式一一对应的工况"而
+ * 一条都没生成，这时 `notes` 会说明原因（见 `generateCombinations` 的契约）。
+ */
+export interface CombinationGenerationResult {
+  /** 新写入文档的组合 id，**按写入顺序**（= 生成器返回的组合顺序）。 */
+  readonly added: readonly number[]
+  /** 被跳过（没有写入）的组合及原因。 */
+  readonly skipped: readonly CombinationSkip[]
+  /** 生成器返回的说明（缺少什么、用了哪组系数）；原样转述，不改写。 */
+  readonly notes: readonly string[]
 }
 
 /**
@@ -383,6 +430,50 @@ export interface StructAnalysisService {
    *         `entryId` 不存在、或库条目本身不合法（未知形状/参数非正/特性不全）。
    */
   importSection(libraryId: string, entryId: string): number
+
+  /**
+   * 已登记的自动组合生成器（按注册顺序，即界面列出的顺序）。
+   *
+   * 与 `checkSpecs()` 一样是**活表**：规范插件后装载、后登记，这里下次调用
+   * 就能看见；注销后也会消失。返回注册表内部的引用（不复制），调用方只应读取。
+   */
+  combinationGenerators(): readonly CombinationGeneratorSpec[]
+
+  /**
+   * 用指定生成器生成荷载组合并写入文档（**一次可撤销编辑**）。
+   *
+   * ## 原子性：要么整套，要么一条都没有
+   *
+   * 生成器返回的 `problems` 非空（例如"一条恒载样式都没有"）时**拒绝写入**并抛出，
+   * 消息列出全部原因——不允许写进去半套组合让用户去判断"哪几条是刚才生成的"。
+   * 生成器返回值本身不合契约（名字空、`kind` 未知、工况悬空、系数 `NaN`/`0`/重复）
+   * 同样整体拒绝：那是插件实现的错误，宁可一条不写也不能污染文档。
+   *
+   * 通过校验的组合在**一次** `edit()` 里写入：命令栈只 +1，一次撤销全撤。
+   *
+   * ## 重名跳过，而不是覆盖
+   *
+   * 组合在结果里按**名字**索引，同名会互相覆盖却看不出来。所以：
+   *
+   *  - 与文档已有组合同名 → 跳过并记进 `skipped`（附已有组合 id）；
+   *  - 同一批里两条同名 → 保留第一条，后续跳过并记进 `skipped`。
+   *
+   * 跳过的是"这一条"，不是整批：已经能确定答案的组合照常写入，
+   * 少掉的那几条连同原因如实返回——这正是 `skipped` 与 `problems` 的分工。
+   *
+   * ## 生成器是纯函数
+   *
+   * 本方法把**当前文档**交给 `spec.generate(doc)`，不把 store、`ctx` 或注册表
+   * 递给它；生成器也承诺不改文档。因此同一次生成在 CLI / 工具表 / 界面里
+   * 结果一致，且可以脱离运行时单独测试。
+   *
+   * 写入走 `StructModelStore.addCombinations`（一次校验、一条命令、失败整体回滚），
+   * 并与其他编辑一样：不自动重算，只发 `struct/document-changed`。
+   *
+   * @throws 未打开文档、正在计算、`generatorId` 未登记、`problems` 非空、
+   *         或生成器返回值违反契约。`problems` 非空时文档**没有任何变化**。
+   */
+  generateCombinations(generatorId: string): CombinationGenerationResult
 
   /**
    * 触发编辑的**唯一入口**：所有改动都从这里进 `StructModelStore` 的命令栈。
