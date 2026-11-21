@@ -735,6 +735,114 @@ test('材料：density 进入单元 props（自重的前提）', () => {
   assert.equal(result.model.elements[0]?.props?.['density'], 2500)
 })
 
+/* ────────────── 材料 ν 与截面剪切面积 → props（Timoshenko 接线） ────────────── */
+
+/**
+ * 内核默认 Timoshenko 之后，派生必须把「决定剪切刚度」的两个量写进 IR：
+ *  - 材料侧 `nu`（可以缺省，缺省链交给 wasm 的 0.3）；
+ *  - 截面侧 `Asu/Asv`（主方向剪切面积，缺省按 κ·A 兜底）。
+ *
+ * 这里钉住"写不写、写哪个值"；"怎么投影到单元局部轴"由
+ * `bio-struct-solver-femrs` 适配层的测试钉住（那是适配层的解释权）。
+ */
+
+/** 单根梁夹具：只给一个截面定义，构件引用它。 */
+function singleBeam(section: SectionDef): StructModel {
+  return {
+    name: '单梁',
+    sections: [section],
+    materials: [C30],
+    members: [
+      { id: 1, kind: 'beam', sectionId: section.id, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+    ],
+  }
+}
+
+test('材料：ν 进入单元 props；材料没给就不写这个键（缺省链交给 wasm）', () => {
+  const withNu = deriveAnalysisModel(
+    frame({ materials: [{ ...C30, nu: 0.2 }] }),
+  )
+  assert.equal(withNu.model.elements[0]?.props?.['nu'], 0.2)
+
+  // 没给 ν 时**不能写一个派生猜的值**：不写键，wasm 才会用它的兼容缺省 0.3。
+  const withoutNu = deriveAnalysisModel(frame())
+  assert.equal(withoutNu.model.elements[0]?.props?.['nu'], undefined)
+})
+
+test('材料：ν 非有限或 ≤ −1 时显式失败（G = E/(2(1+ν)) 会退化）', () => {
+  for (const nu of [Number.NaN, Number.POSITIVE_INFINITY, -1, -2]) {
+    assert.throws(
+      () => deriveAnalysisModel(frame({ materials: [{ ...C30, nu }] })),
+      /泊松比 nu=.*非法[\s\S]*G = E\/\(2\(1\+ν\)\)/,
+      `nu=${String(nu)} 应被拒绝`,
+    )
+  }
+})
+
+test('截面：矩形 b/h 路径按 κ·A 输出 Asu/Asv（κ = 5/6，与内核缺省同值）', () => {
+  const result = deriveAnalysisModel(frame())
+  // 柱 400×400：A = 0.16，As = 5/6 × 0.16
+  assert.equal(result.model.elements[0]?.props?.['Asu'], (5 / 6) * 0.4 * 0.4)
+  assert.equal(result.model.elements[0]?.props?.['Asv'], (5 / 6) * 0.4 * 0.4)
+  // 梁 300×600：A = 0.18，As = 5/6 × 0.18
+  assert.equal(result.model.elements[2]?.props?.['Asu'], (5 / 6) * 0.3 * 0.6)
+  assert.equal(result.model.elements[2]?.props?.['Asv'], (5 / 6) * 0.3 * 0.6)
+})
+
+test('截面：properties 给了 Asu/Asv 时原样使用（不当成 κ·A 近似）', () => {
+  const section: SectionDef = {
+    id: 9,
+    name: 'HW300 近似',
+    shape: 'H',
+    params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
+    properties: {
+      A: 0.01194,
+      Iu: 0.000204,
+      Iv: 0.0000675,
+      J: 0.0000003,
+      // H 型钢的真实剪切面积接近腹板面积，与 κ·A ≈ 0.00995 差别很大。
+      Asu: 0.003,
+      Asv: 0.003,
+    },
+  }
+  const element = deriveAnalysisModel(singleBeam(section)).model.elements[0]!
+  assert.equal(element.props?.['Asu'], 0.003)
+  assert.equal(element.props?.['Asv'], 0.003)
+})
+
+test('截面：properties 没给剪切面积时按 κ·A 兜底（矩形精确、H/箱形是近似）', () => {
+  const section: SectionDef = {
+    id: 9,
+    name: '特性截面',
+    shape: 'circle',
+    params: { d: 0.5 },
+    properties: { A: 0.196, Iu: 0.00307, Iv: 0.00307, J: 0.00614 },
+  }
+  const element = deriveAnalysisModel(singleBeam(section)).model.elements[0]!
+  assert.equal(element.props?.['Asu'], (5 / 6) * 0.196)
+  assert.equal(element.props?.['Asv'], (5 / 6) * 0.196)
+})
+
+test('截面：Asu/Asv 给出但非法时显式失败，不静默退回 κ·A', () => {
+  const base = {
+    id: 9,
+    name: '坏剪切面积',
+    shape: 'rect' as const,
+    params: { b: 0.3, h: 0.6 },
+    properties: { A: 0.18, Iu: 1, Iv: 1, J: 1 },
+  }
+  for (const key of ['Asu', 'Asv'] as const) {
+    assert.throws(
+      () =>
+        deriveAnalysisModel(
+          singleBeam({ ...base, properties: { ...base.properties, [key]: 0 } }),
+        ),
+      new RegExp(`properties\\.${key}=0 非法[\\s\\S]*剪切面积必须是正的有限数`),
+      `${key}=0 应被拒绝`,
+    )
+  }
+})
+
 test('自重：gravity ≠ 0 但材料没有 density 时显式失败，消息带样式名', () => {
   assert.throws(
     () =>
