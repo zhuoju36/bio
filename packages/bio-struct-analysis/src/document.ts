@@ -166,6 +166,93 @@ export function isMemberBehavior(value: unknown): value is MemberBehavior {
 }
 
 /**
+ * 变截面构件的桩号插值方式。
+ *
+ *  - `linear`：桩号之间**线性插值**截面参数（真实变截面，SAP2000 nonprismatic 的
+ *    `Linear` / MIDAS 变截面组的常见用法）；
+ *  - `stepped`：取**下侧桩号**的截面（阶梯柱 / 分段变截面），桩号之间截面不变。
+ *
+ * `kind` 只决定"相邻桩号之间怎么取截面"，不决定细分策略：细分的份数由
+ * {@link DocumentMember.taperSegments} 决定，两种插值方式都要细分——这样两种
+ * 插值方式的离散方式一致，收敛性可以直接对比。
+ */
+export const TAPER_KINDS = ['linear', 'stepped'] as const
+
+export type TaperKind = (typeof TAPER_KINDS)[number]
+
+/** 运行时值是否是已登记的变截面插值方式（外部文档的 `kind` 不受类型约束）。 */
+export function isTaperKind(value: unknown): value is TaperKind {
+  return typeof value === 'string' && (TAPER_KINDS as readonly string[]).includes(value)
+}
+
+/** 变截面构件每两个桩号之间的缺省细分份数。 */
+export const TAPER_DEFAULT_SEGMENTS = 4
+
+/** `taperSegments` 的最小值。 */
+export const TAPER_MIN_SEGMENTS = 1
+
+/**
+ * `taperSegments` 的最大值。
+ *
+ * 64 是**保护性上限**，不是物理限制：总段数 = (桩号数 − 1) × taperSegments。
+ * 上限防止一份手改/生成错误的文档把单元数与自由度推到百万级，把"能不能算"
+ * 变成一个内存问题而不是收敛问题。需要更细的离散时，应增加桩号（用桩号表达
+ * "哪里要细"），而不是无限拉高份数。
+ */
+export const TAPER_MAX_SEGMENTS = 64
+
+/**
+ * 变截面的一个桩号：沿杆长某个归一化位置上的截面。
+ *
+ * 位置用**归一化参数** `at ∈ [0, 1]`（0 = i 端，1 = j 端），而不是"距 i 端的米数"：
+ * 构件长度是几何量、会随控制点改动而变；归一化桩号在"改长度"时保持相对位置，
+ * 这正是设计者表达"根部 600、端部 300"的方式。
+ */
+export interface TaperStation {
+  /** 沿杆长的归一化位置，0 = i 端，1 = j 端。 */
+  readonly at: number
+  /** 该位置处的截面定义 id（必须指向文档中存在的 `SectionDef`）。 */
+  readonly sectionId: number
+}
+
+/**
+ * 构件的变截面定义（nonprismatic member）。
+ *
+ * ## 为什么放在文档层、而不是派生规则里
+ *
+ * 变截面是**设计意图**（这根梁根部 600、跨中 400），不是离散化策略；派生规则
+ * 只决定"怎么把它切成单元"。把它放进文档，才能被保存、被计算书引用、被
+ * `inputHash` 覆盖（改桩号必须让旧结果过期）。
+ *
+ * ## 与 `sectionId` 的关系
+ *
+ * `taper` 与构件的 `sectionId` **互斥**：同时给出时以 `taper` 为准，
+ * `sectionId` 被忽略——文档校验器报 warning 提醒用户删掉那个不生效的引用。
+ * 一个构件若只有 `taper` 没有 `sectionId`，是完全合法的（它的截面来自桩号）。
+ *
+ * ## 只对梁 / 柱有意义
+ *
+ * 板 / 墙派生为 `shell4`，不存在"沿杆长变截面"；支撑 / 桁架杆的变截面还涉及
+ * 只受轴力的单元，本期不支持。对其它构件种类写 `taper` 会被校验器报 error，
+ * 派生层也会显式拒绝——静默忽略会让用户以为变截面已经生效，实际用的是常截面。
+ */
+export interface MemberTaper {
+  /** linear：桩号之间线性插值；stepped：取下侧桩号的截面。 */
+  readonly kind: 'linear' | 'stepped'
+  /**
+   * 至少 2 个桩号，按 `at` **严格升序**，必须包含 `at=0` 与 `at=1`。
+   *
+   * 为什么必须含两端：不含 `at=0` / `at=1` 时，i / j 端的截面只能靠外推或
+   * "取最近桩号"决定，两种都合理、但都不该由程序悄悄替用户选——那会让一根
+   * 端部截面靠猜的梁看起来完全正常。显式写出两端桩号即可，没有额外成本。
+   *
+   * 为什么严格升序（不含重复 `at`）：同一位置两个截面是不确定的（取哪个？），
+   * 而"取后一个"这类规则一旦写进派生，用户就再也无法从文档看出实际用了哪个。
+   */
+  readonly stations: readonly TaperStation[]
+}
+
+/**
  * 文档层的构件。
  *
  * 字段与 `bio-struct-model` 的 `StructMember` 同形，但这里必须独立声明：
@@ -251,6 +338,34 @@ export interface DocumentMember {
   readonly sectionId?: number
   /** 材料定义 id；缺省表示尚未指定。 */
   readonly materialId?: number
+  /**
+   * 变截面定义（nonprismatic）；省略 = 常截面。
+   *
+   * 给出时 `sectionId` 被忽略（校验器报 warning）。派生层按
+   * {@link taperSegments} 把杆件切成若干**常截面** `frame3d` 单元，每段取段
+   * 中点处的截面——这是"派生细分 + 阶梯化截面"方案：自重（体积）、端力、应力、
+   * 模态质量都由常截面单元自动算对，且将来有了常截面塑性单元即可免费获得
+   * 材料非线性（原生变截面单元在集中塑性铰前提下走不通）。
+   *
+   * 只对 `beam` / `column` 有意义；派生层与校验器都会显式拒绝其它种类。
+   */
+  readonly taper?: MemberTaper
+  /**
+   * 变截面构件**每两个桩号之间**的细分份数；缺省
+   * {@link TAPER_DEFAULT_SEGMENTS}（4）。
+   *
+   * 总段数 = (桩号数 − 1) × taperSegments。必须同时给出 `taper` 才有意义：
+   * 没有变截面定义时这个字段不参与任何计算（校验器报 warning 提醒）。
+   * 取值范围是 `[TAPER_MIN_SEGMENTS, TAPER_MAX_SEGMENTS]` 的整数。
+   *
+   * ## 为什么需要用户控制
+   *
+   * 阶梯化截面的刚度误差随份数单调收敛，但收敛速度取决于截面变化的剧烈程度：
+   * 一根根部 800、端部 300 的柱，4 份误差约 1%，16 份约 0.05%。份数写进文档
+   * 而不是由派生层按"看起来差不多"自动定，是为了让"这个结果用了多细的离散"
+   * 可追溯、可复算——也是收敛性验收（2/4/8/16 份对参照解）能成立的前提。
+   */
+  readonly taperSegments?: number
 }
 
 /**

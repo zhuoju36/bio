@@ -709,8 +709,11 @@ const server = createServer(async (request, response) => {
       const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
       const { analysis, derived, info, document, migratedFrom } = buildWorkspace(workspaceId)
       const members = analysis.elements.map((element) => {
+        // 变截面构件按段派生：一根构件对应多个单元，这里反查"这个单元属于哪根构件"。
         const memberId =
-          [...derived.memberToElement.entries()].find(([, e]) => e === element.id)?.[0] ?? element.id
+          [...derived.memberToElements.entries()].find(([, elementIds]) =>
+            elementIds.includes(element.id),
+          )?.[0] ?? element.id
         const nodes = element.nodes.map((id) => analysis.nodes.find((n) => n.id === id)!)
         const props = element.props ?? {}
         return {

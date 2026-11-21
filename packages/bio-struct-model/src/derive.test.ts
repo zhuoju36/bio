@@ -20,9 +20,10 @@ import {
   defaultSectionFrame,
   deriveAnalysisModel,
   isSupportedByDefaultRules,
+  soleElementOf,
 } from './derive.ts'
 import type { DerivationRules } from './derive.ts'
-import type { StructModel } from './model.ts'
+import type { StructMember, StructModel } from './model.ts'
 
 /**
  * 派生：`ProjectDocument` 形状的工程模型 → `AnalysisModel`（只有 nodes + elements）。
@@ -92,7 +93,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.elements.length, 3)
   assert.equal(result.model.dofs, 6, 'frame3d 为 3 平动 + 3 转动')
   assert.equal(result.model.elements[0]!.type, 'frame3d')
-  assert.deepEqual(result.memberToElement.get(1), 1)
+  assert.deepEqual(result.memberToElements.get(1), [1], '单截面构件是一个单元素数组')
   // T4b 起派生覆盖 IR 全域：字段总是存在，但文档没给支座/工况/组合时必须是**空**数组，
   // 不能凭空造一个"全约束"或"零荷载"的边界条件。
   assert.deepEqual(result.model.restraints, [])
@@ -103,12 +104,12 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v12',
+    'default/v13',
     'v6 = 截面改按形状注册表算特性；v7 = 复合截面换算；v8 = 板/墙开始派生成 shell4；' +
       'v9 = 面荷载接通壳单元（楼面/墙面压力进 IR）；v10 = IR 携带分析类型（linear/modal/buckling）；' +
-      'v11 = load-only 虚面不派生单元（面荷载换算成周边梁线荷载）；' +
-      'v11 同时包含时程分析写进 analysisOptions.timeHistory；' +
-      'v12 = 上述两条同时落地后的合并规则集',
+      'v11 = load-only 虚面不派生单元（面荷载换算成周边梁线荷载）且时程分析写进 analysisOptions；' +
+      'v12 = 变截面构件按桩号 + taperSegments 细分派生（每段取段中点截面）；' +
+      'v13 = 上述两条同时落地后的合并规则集',
   )
 })
 
@@ -726,12 +727,12 @@ function summedComponents(result: ReturnType<typeof deriveAnalysisModel>, elemen
   return total
 }
 
-test('load-only：不派生单元（不进 elements / memberToElement），但四角点仍落结点', () => {
+test('load-only：不派生单元（不进 elements / memberToElements），但四角点仍落结点', () => {
   const result = deriveAnalysisModel(virtualSlabModel())
 
   assert.equal(result.model.elements.length, 4, '只有四根梁派生单元，虚面不参与刚度')
   assert.ok(result.model.elements.every((element) => element.type === 'frame3d'))
-  assert.equal(result.memberToElement.get(1), undefined, '虚面没有单元可映射')
+  assert.equal(result.memberToElements.get(1), undefined, '虚面没有单元可映射')
   assert.deepEqual(result.memberToNodes.get(1)?.length, 4, '虚面的四角点仍是结点（供导荷/锚点定位）')
   assert.equal(result.model.nodes.length, 4, '虚面角点与梁端点重合，结点全部复用')
   assert.equal(result.model.dofs, 6)
@@ -806,8 +807,8 @@ test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（
   assert.equal(shell.model.elements[0]?.type, 'shell4')
   assert.equal(virtual.model.elements.length, 4, '虚面不派生单元')
   assert.ok(virtual.model.elements.every((element) => element.type === 'frame3d'))
-  assert.equal(shell.memberToElement.get(1), 1)
-  assert.equal(virtual.memberToElement.get(1), undefined)
+  assert.deepEqual(shell.memberToElements.get(1), [1])
+  assert.equal(virtual.memberToElements.get(1), undefined)
 
   // 荷载位置也随之切换：结构板的面荷载落在 shell4（单元 1）上；虚面换算成四条边梁。
   const shellLoaded = deriveAnalysisModel({ ...structural, ...surfaceCase(-10_000) })
@@ -863,18 +864,17 @@ function globalResultant(
 ): number {
   let total = 0
   for (const member of model.members) {
-    const element = result.memberToElement.get(member.id)
-    if (element === undefined) continue
-    const [qy = 0, qz = 0] = [
-      summedComponents(result, element)[1],
-      summedComponents(result, element)[2],
-    ]
+    const elements = result.memberToElements.get(member.id)
+    if (elements === undefined || elements.length === 0) continue
     const frame = defaultSectionFrame(member)
-    const first = member.points[0]
-    const last = member.points[member.points.length - 1]
-    if (first === undefined || last === undefined) continue
-    const length = Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2])
-    total += (qy * frame.u[direction] + qz * frame.v[direction]) * length
+    // 变截面细分后每段各有一条荷载，逐段按该段长度累加（单段构件即原口径）。
+    for (const element of elements) {
+      const [qy = 0, qz = 0] = [
+        summedComponents(result, element)[1],
+        summedComponents(result, element)[2],
+      ]
+      total += (qy * frame.u[direction] + qz * frame.v[direction]) * elementLength(result, element)
+    }
   }
   return total
 }
@@ -885,9 +885,24 @@ function localComponent(
   memberId: number,
   component: 1 | 2,
 ): number {
-  const element = result.memberToElement.get(memberId)
-  if (element === undefined) throw new Error(`构件 ${memberId} 没有派生单元`)
-  return summedComponents(result, element)[component] ?? 0
+  const elements = result.memberToElements.get(memberId)
+  if (elements === undefined || elements.length === 0) {
+    throw new Error(`构件 ${memberId} 没有派生单元`)
+  }
+  // 变截面细分后每段施加同一集度（N/m），首段即代表整根构件的集度。
+  return summedComponents(result, elements[0]!)[component] ?? 0
+}
+
+/** 单元长度（由 IR 结点坐标算，不回头读文档层）。 */
+function elementLength(result: ReturnType<typeof deriveAnalysisModel>, elementId: number): number {
+  const element = result.model.elements.find((candidate) => candidate.id === elementId)
+  if (element === undefined) throw new Error(`单元 ${elementId} 不在派生结果里`)
+  const [first, last] = [element.nodes[0], element.nodes[element.nodes.length - 1]]
+  if (first === undefined || last === undefined) throw new Error(`单元 ${elementId} 没有结点`)
+  const from = result.model.nodes.find((node) => node.id === first)?.coords
+  const to = result.model.nodes.find((node) => node.id === last)?.coords
+  if (from === undefined || to === undefined) throw new Error(`单元 ${elementId} 的结点坐标缺失`)
+  return Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])
 }
 
 test('导荷（单向板 b/a=3）：只加载两条长边，每条 q·a/2，合力 = q·A', () => {
@@ -1883,3 +1898,408 @@ test(
     t.diagnostic(`四根梁的端力量级：${[1, 2, 3, 4].map((id) => Math.max(...(byElement.get(id) ?? [0]).map((value) => Math.abs(value))).toExponential(3)).join(' / ')} N`)
   },
 )
+
+/* ───────────────────────── 变截面：派生细分 ───────────────────────── */
+
+const TAPER_ROOT_SECTION: SectionDef = {
+  id: 11,
+  name: '变截面根部 300×600',
+  shape: 'rect',
+  params: { b: 0.3, h: 0.6 },
+}
+
+const TAPER_TIP_SECTION: SectionDef = {
+  id: 12,
+  name: '变截面端部 300×300',
+  shape: 'rect',
+  params: { b: 0.3, h: 0.3 },
+}
+
+const TAPER_MID_SECTION: SectionDef = {
+  id: 13,
+  name: '变截面中部 300×450',
+  shape: 'rect',
+  params: { b: 0.3, h: 0.45 },
+}
+
+const TAPER_CIRCLE_SECTION: SectionDef = {
+  id: 14,
+  name: '圆截面 D300',
+  shape: 'circle',
+  params: { d: 0.3 },
+}
+
+const TAPER_MATERIAL: MaterialDef = {
+  id: 21,
+  name: 'C40',
+  kind: 'concrete',
+  E: 3.25e10,
+  nu: 0.2,
+  density: 2500,
+}
+
+/** 沿 X 的 6 m 变截面梁：默认桩号 at=0 → 根部（300×600）、at=1 → 端部（300×300）。 */
+function taperedCantilever(
+  memberPatch: Record<string, unknown> = {},
+): StructModel {
+  return {
+    name: '变截面悬臂',
+    sections: [
+      TAPER_ROOT_SECTION,
+      TAPER_TIP_SECTION,
+      TAPER_MID_SECTION,
+      TAPER_CIRCLE_SECTION,
+    ],
+    materials: [TAPER_MATERIAL],
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        materialId: 21,
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 11 },
+            { at: 1, sectionId: 12 },
+          ],
+        },
+        ...memberPatch,
+      } as unknown as StructMember,
+    ],
+  }
+}
+
+/** 段 i（共 segments 段，等分 [0,1]）的中点归一化位置。 */
+function midRatio(index: number, segments: number): number {
+  return (index + 0.5) / segments
+}
+
+test('变截面（linear 同形状）：按 taperSegments 细分，每段取段中点截面尺寸算特性', () => {
+  const result = deriveAnalysisModel(taperedCantilever({ taperSegments: 4 }))
+  assert.equal(result.model.elements.length, 4, '两端桩号 × 每区间 4 份 = 4 段')
+  assert.deepEqual(
+    result.memberToElements.get(1),
+    [1, 2, 3, 4],
+    'memberToElements 按沿杆长顺序给出全部分段',
+  )
+  const nodes = result.memberToNodes.get(1)
+  assert.deepEqual(nodes, [1, 2, 3, 4, 5], '段数 + 1 个结点，顺序 i → j')
+  // 结点坐标按几何比例插值：6 m 等分 4 段 → x = 0, 1.5, 3, 4.5, 6。
+  const xs = (nodes ?? []).map(
+    (id) => result.model.nodes.find((node) => node.id === id)?.coords[0] ?? Number.NaN,
+  )
+  assert.deepEqual(xs, [0, 1.5, 3, 4.5, 6])
+
+  // 截面尺寸插值后由形状公式算 A：b 恒 0.3，h 在段中点线性插值。
+  for (const [index, element] of result.model.elements.entries()) {
+    const at = midRatio(index, 4)
+    const h = 0.6 + (0.3 - 0.6) * at
+    const props = element.props ?? {}
+    assert.ok(
+      Math.abs(Number(props['A']) - 0.3 * h) < 1e-15,
+      `第 ${index + 1} 段 A 应为 0.3×${h}（段中点 at=${at}）`,
+    )
+    assert.ok(String(props['section']).includes('→'), '插值截面名应保留两端来源')
+    assert.equal(props['sectionId'], 11, '引用来源取区间下侧桩号的截面 id')
+  }
+})
+
+test('变截面：缺省 taperSegments = 4；显式 sectionId 与 taper 并存时以 taper 为准', () => {
+  // 同时给 sectionId（常截面）也不影响：taper 优先，派生不读 sectionId。
+  const result = deriveAnalysisModel(taperedCantilever({ sectionId: 12 }))
+  assert.equal(result.model.elements.length, 4, '缺省每区间 4 份')
+  assert.equal(Number(result.model.elements[0]?.props?.['A']), 0.3 * (0.6 + (0.3 - 0.6) / 8))
+})
+
+test('变截面（stepped）：每段取下侧桩号的截面，不插值', () => {
+  const model = taperedCantilever({
+    taperSegments: 4,
+    taper: {
+      kind: 'stepped',
+      stations: [
+        { at: 0, sectionId: 11 },
+        { at: 0.5, sectionId: 13 },
+        { at: 1, sectionId: 12 },
+      ],
+    },
+  })
+  const result = deriveAnalysisModel(model)
+  assert.equal(result.model.elements.length, 8, '两个区间 × 4 份 = 8 段')
+  const area = (index: number): number => Number(result.model.elements[index]?.props?.['A'])
+  for (const index of [0, 1, 2, 3]) {
+    assert.ok(Math.abs(area(index) - 0.3 * 0.6) < 1e-15, `at<0.5 的段用下侧截面（h=0.6），第 ${index + 1} 段`)
+  }
+  for (const index of [4, 5, 6, 7]) {
+    assert.ok(Math.abs(area(index) - 0.3 * 0.45) < 1e-15, `0.5≤at<1 的段用下侧截面（h=0.45），第 ${index + 1} 段`)
+  }
+})
+
+test('变截面：两端形状不同 → 插值截面特性（近似），每根构件只报一条 warning', () => {
+  const model = taperedCantilever({
+    taperSegments: 4,
+    taper: {
+      kind: 'linear',
+      stations: [
+        { at: 0, sectionId: 11 },
+        { at: 1, sectionId: 14 },
+      ],
+    },
+  })
+  const result = deriveAnalysisModel(model)
+
+  assert.equal(result.warnings.length, 1, '同一形状对只报一次，不随段数刷屏')
+  const warning = result.warnings[0]
+  assert.equal(warning?.code, 'taper-section-property-interpolation')
+  assert.equal(warning?.member, 1)
+  assert.match(warning?.message ?? '', /线性插值截面特性/)
+  assert.match(warning?.message ?? '', /近似/)
+
+  // rect A = 0.3×0.6 = 0.18；circle A = π×0.15² ≈ 0.0706858。特性线性插值。
+  const rootArea = 0.3 * 0.6
+  const tipArea = (Math.PI * 0.15 * 0.15)
+  let previous = Number.POSITIVE_INFINITY
+  for (const [index, element] of result.model.elements.entries()) {
+    const at = midRatio(index, 4)
+    const expected = rootArea + (tipArea - rootArea) * at
+    const actual = Number(element.props?.['A'])
+    assert.ok(
+      Math.abs(actual - expected) < 1e-12,
+      `第 ${index + 1} 段 A=${actual}，按特性线性插值应为 ${expected}`,
+    )
+    assert.ok(actual < previous, '截面连续缩小时 A 应逐段递减')
+    previous = actual
+  }
+  // 同形状时不应出现 warning：上面的用例已经覆盖线性插值的精确路径。
+  assert.deepEqual(deriveAnalysisModel(taperedCantilever({ taperSegments: 2 })).warnings, [])
+})
+
+test('变截面：中间结点走 nodeKey 合并（与其它构件端点重合时复用，不新建）', () => {
+  const base = taperedCantilever({ taperSegments: 2 })
+  // at=0.5 → x=3 处加一根柱，端点与变截面梁的中间结点重合。
+  const model: StructModel = {
+    ...base,
+    sections: [...(base.sections ?? []), COLUMN_SECTION],
+    members: [
+      ...base.members,
+      {
+        id: 2,
+        kind: 'column',
+        sectionId: 4,
+        materialId: 21,
+        points: [
+          [3, 0, 0],
+          [3, 0, -3],
+        ],
+      },
+    ],
+  }
+  const result = deriveAnalysisModel(model)
+  const beamNodes = result.memberToNodes.get(1) ?? []
+  const columnNodes = result.memberToNodes.get(2) ?? []
+  assert.equal(beamNodes.length, 3, '2 段 → 3 个结点')
+  assert.equal(columnNodes[0], beamNodes[1], '重合点必须复用同一个结点 id')
+  assert.equal(
+    result.model.nodes.filter(
+      (node) => node.coords[0] === 3 && node.coords[1] === 0 && node.coords[2] === 0,
+    ).length,
+    1,
+    '同一坐标不应出现第二个结点',
+  )
+})
+
+test('变截面：同一文档两次派生得到逐位相同的结点/单元 id（确定性）', () => {
+  const model = taperedCantilever({ taperSegments: 3 })
+  const first = deriveAnalysisModel(model)
+  const second = deriveAnalysisModel(model)
+  assert.deepEqual(first.model.nodes, second.model.nodes)
+  assert.deepEqual(first.model.elements, second.model.elements)
+  assert.deepEqual([...first.memberToElements], [...second.memberToElements])
+  assert.deepEqual([...first.memberToNodes], [...second.memberToNodes])
+  assert.equal(hashAnalysisModel(first.model), hashAnalysisModel(second.model))
+})
+
+test('变截面：线荷载施加到每一段（集度不变，总荷载 = q·L 守恒）', () => {
+  const base = taperedCantilever({ taperSegments: 4 })
+  const model: StructModel = {
+    ...base,
+    patterns: [
+      {
+        id: 1,
+        name: '恒载样式',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+      },
+    ],
+    loadCases: [{ id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] }],
+  }
+  const result = deriveAnalysisModel(model)
+  const loads = result.model.loadCases?.[0]?.elementLoads ?? []
+  assert.equal(loads.length, 4, '每段一条线荷载')
+  assert.deepEqual(
+    loads.map((load) => load.element),
+    [1, 2, 3, 4],
+  )
+  for (const load of loads) {
+    assert.deepEqual(load.components, [0, 0, -10_000, 0, 0, 0], '每段集度与全长构件一致（N/m）')
+  }
+  // 独立核算：Σ(q × 段长) = q × 6 m = −60000 N。
+  let total = 0
+  for (const load of loads) total += (load.components[2] ?? 0) * 1.5
+  assert.equal(total, -60_000)
+})
+
+test('变截面：支座与结点荷载仍锚在首段/末段端结点', () => {
+  const base = taperedCantilever({ taperSegments: 3 })
+  const model: StructModel = {
+    ...base,
+    supports: [
+      { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+    ],
+    patterns: [
+      {
+        id: 1,
+        name: '端荷载',
+        kind: 'live',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+      },
+    ],
+    loadCases: [{ id: 1, name: '端荷载', patterns: [{ patternId: 1, factor: 1 }] }],
+  }
+  const result = deriveAnalysisModel(model)
+  const nodeIds = result.memberToNodes.get(1) ?? []
+  assert.equal(result.model.restraints?.[0]?.node, nodeIds[0], 'i 端支座锚在首段起点结点')
+  assert.equal(
+    result.model.loadCases?.[0]?.forces?.[0]?.node,
+    nodeIds[nodeIds.length - 1],
+    'j 端结点荷载锚在末段终点结点',
+  )
+})
+
+test('变截面：不支持的输入显式失败，不静默按常截面算', () => {
+  const cases: { label: string; patch: Record<string, unknown>; pattern: RegExp }[] = [
+    { label: '板/墙没有沿杆长', patch: { kind: 'slab' }, pattern: /taper-member-kind-unsupported/ },
+    { label: 'taperSegments=0', patch: { taperSegments: 0 }, pattern: /taper-segments-invalid/ },
+    { label: 'taperSegments=65', patch: { taperSegments: 65 }, pattern: /taper-segments-invalid/ },
+    { label: 'taperSegments=2.5', patch: { taperSegments: 2.5 }, pattern: /taper-segments-invalid/ },
+    { label: 'taper=null', patch: { taper: null }, pattern: /document-malformed/ },
+    {
+      label: 'stations 只有一个',
+      patch: { taper: { kind: 'linear', stations: [{ at: 0, sectionId: 11 }] } },
+      pattern: /taper-stations-invalid/,
+    },
+    {
+      label: '缺 at=1',
+      patch: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 11 },
+            { at: 0.5, sectionId: 12 },
+          ],
+        },
+      },
+      pattern: /taper-stations-endpoints/,
+    },
+    {
+      label: '重复 at',
+      patch: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 11 },
+            { at: 1, sectionId: 12 },
+            { at: 1, sectionId: 13 },
+          ],
+        },
+      },
+      pattern: /taper-stations-order/,
+    },
+    {
+      label: 'at 非有限',
+      patch: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: Number.NaN, sectionId: 11 },
+            { at: 1, sectionId: 12 },
+          ],
+        },
+      },
+      pattern: /taper-station-at-invalid/,
+    },
+    {
+      label: '未知 kind',
+      patch: {
+        taper: {
+          kind: 'cubic',
+          stations: [
+            { at: 0, sectionId: 11 },
+            { at: 1, sectionId: 12 },
+          ],
+        },
+      },
+      pattern: /taper-kind-unknown/,
+    },
+    {
+      label: '桩号截面悬空',
+      patch: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 11 },
+            { at: 1, sectionId: 99 },
+          ],
+        },
+      },
+      pattern: /taper-section-missing/,
+    },
+    {
+      label: '桩号 sectionId 非正整数',
+      patch: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 0 },
+            { at: 1, sectionId: 12 },
+          ],
+        },
+      },
+      pattern: /taper-station-section-invalid/,
+    },
+  ]
+  for (const item of cases) {
+    assert.throws(
+      () => deriveAnalysisModel(taperedCantilever(item.patch)),
+      item.pattern,
+      `${item.label} 必须显式失败`,
+    )
+  }
+
+  // 自定义规则把梁派生为 shell4 时，变截面细分没有实现，也必须显式失败。
+  assert.throws(
+    () =>
+      deriveAnalysisModel(taperedCantilever({ taperSegments: 2 }), {
+        ...DEFAULT_RULES,
+        elementTypeFor: () => 'shell4',
+      }),
+    /taper-element-type-unsupported/,
+  )
+})
+
+test('soleElementOf：单段构件返回唯一单元，变截面构件显式抛错（不静默取第一段）', () => {
+  const single = deriveAnalysisModel(portalFrame())
+  assert.equal(soleElementOf(single, 1), 1)
+  // 板/墙（shell4）也是单元素数组；只有 load-only 虚面没有映射。
+  assert.throws(() => soleElementOf(single, 999), /没有派生任何单元/)
+
+  const tapered = deriveAnalysisModel(taperedCantilever({ taperSegments: 3 }))
+  assert.throws(
+    () => soleElementOf(tapered, 1),
+    /派生为 3 个单元.*memberToElements/s,
+    '多段时不能静默只取第一段',
+  )
+})

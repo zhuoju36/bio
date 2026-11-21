@@ -8,8 +8,12 @@ import {
   SHELL4_PRESSURE_COMPONENT,
   SHELL_THICKNESS_PARAM,
   SUPPORT_PRESET_FIXED,
+  TAPER_DEFAULT_SEGMENTS,
+  TAPER_MAX_SEGMENTS,
+  TAPER_MIN_SEGMENTS,
   createBuiltinSectionShapeRegistry,
   isShellMemberKind,
+  isTaperKind,
   isValidPrincipalAngle,
   nodeKey,
 } from '@zhuoju36/bio-struct-analysis'
@@ -35,9 +39,11 @@ import type {
   Point3,
   Restraint,
   SectionDef,
+  SectionProperties,
   Support,
   SupportPreset,
   SurfaceLoad,
+  TaperKind,
 } from '@zhuoju36/bio-struct-analysis'
 
 import type { MemberKind, StructMember, StructModel } from './model.ts'
@@ -638,6 +644,426 @@ function shellProps(
   }
 }
 
+/* ─────────────── 变截面：桩号 → 分段截面（阶梯化）─────────────── */
+
+/** 已解析的桩号：归一化位置 + 截面定义。 */
+interface ResolvedTaperStation {
+  readonly at: number
+  readonly section: SectionDef
+}
+
+/** 一个计划好的分段：参数区间与**段中点**处的截面。 */
+interface TaperSegmentPlan {
+  readonly startAt: number
+  readonly endAt: number
+  readonly section: SectionDef
+}
+
+/** 一个变截面构件的离散计划。 */
+interface TaperPlan {
+  /** 沿杆长从 i 端到 j 端的结点参数（长度 = 段数 + 1，首 0 末 1）。 */
+  readonly ats: readonly number[]
+  readonly segments: readonly TaperSegmentPlan[]
+}
+
+/**
+ * 校验并解析变截面桩号。
+ *
+ * 派生是公开入口（文档校验器不一定在每个路径上跑），所以这里把校验器的口径
+ * **再挡一次**并给出与派生相关的可操作文案：缺桩号、乱序、端部缺失、截面悬空
+ * 都会让细分失去依据，必须显式失败而不是猜一种外推。
+ */
+function resolveTaperStations(
+  member: StructMember,
+  taper: unknown,
+  sections: readonly SectionDef[],
+): { readonly kind: TaperKind; readonly stations: readonly ResolvedTaperStation[] } {
+  const label = `构件 ${member.id}（${member.kind}）的 taper`
+  // 板 / 墙派生 shell4、支撑 / 桁架杆需要只受轴力的单元：它们没有"沿杆长变截面"
+  // 的细分语义，硬按梁柱切开会让用户以为变截面生效。
+  if (member.kind !== 'beam' && member.kind !== 'column') {
+    throw new Error(
+      `taper-member-kind-unsupported: ${label}：变截面只对梁 / 柱（beam / column）有意义；` +
+        '板 / 墙派生 shell4（没有沿杆长），支撑 / 桁架杆的变截面本期未接通。' +
+        '请把 kind 改成 beam / column，或删除 taper。',
+    )
+  }
+  if (!isRecord(taper)) {
+    throw new Error(
+      `document-malformed: ${label} 必须是对象（实际 ${describeValue(taper)}）；` +
+        '请按 `{ kind, stations }` 给出变截面定义。',
+    )
+  }
+  const kind: unknown = taper['kind']
+  if (!isTaperKind(kind)) {
+    throw new Error(
+      `taper-kind-unknown: ${label} 的 kind=${describeValue(kind)} 不被识别；` +
+        '可用值：linear（桩号间线性插值截面参数）/ stepped（取下侧桩号的截面）。',
+    )
+  }
+
+  const rawStations: unknown = taper['stations']
+  if (!Array.isArray(rawStations) || rawStations.length < 2) {
+    throw new Error(
+      `taper-stations-invalid: ${label}.stations 必须是至少 2 个桩号的数组（实际 ${describeValue(rawStations)}）；` +
+        '变截面至少需要两端（at=0 与 at=1）的截面。',
+    )
+  }
+
+  const stations: ResolvedTaperStation[] = []
+  let previousAt: number | undefined
+  for (const [index, entry] of rawStations.entries()) {
+    const stationLabel = `${label}.stations[${index}]`
+    if (!isRecord(entry)) {
+      throw new Error(
+        `document-malformed: ${stationLabel} 必须是桩号对象（实际 ${describeValue(entry)}）；` +
+          '请按 `{ at, sectionId }` 给出。',
+      )
+    }
+    const at: unknown = entry['at']
+    if (typeof at !== 'number' || !Number.isFinite(at) || at < 0 || at > 1) {
+      throw new Error(
+        `taper-station-at-invalid: ${stationLabel} 的 at=${describeValue(at)} 非法：` +
+          '必须是 [0, 1] 内的有限数（0 = i 端，1 = j 端）。',
+      )
+    }
+    if (previousAt !== undefined && !(at > previousAt)) {
+      throw new Error(
+        `taper-stations-order: ${stationLabel} 的 at=${formatNumber(at)} 未严格大于前一个桩号 ` +
+          `at=${formatNumber(previousAt)}；桩号必须按 at 严格升序（重复或倒序会让分段重叠/倒序）。`,
+      )
+    }
+    const sectionId: unknown = entry['sectionId']
+    if (typeof sectionId !== 'number' || !Number.isInteger(sectionId) || sectionId <= 0) {
+      throw new Error(
+        `taper-station-section-invalid: ${stationLabel} 的 sectionId=${describeValue(sectionId)} 不是正整数；` +
+          '桩号必须引用文档里已有的截面定义编号。',
+      )
+    }
+    const section = sections.find((candidate) => candidate.id === sectionId)
+    if (section === undefined) {
+      throw new Error(
+        `taper-section-missing: ${stationLabel} 引用了不存在的截面 ${sectionId}；` +
+          '请先补上截面定义，或把该桩号改引用到已有截面。',
+      )
+    }
+    stations.push({ at, section })
+    previousAt = at
+  }
+
+  // 端点必须精确是 0 / 1：允许近似会派生出长度 ~1e-9·L 的退化单元，刚度矩阵病态
+  // 而结果"看起来正常"。
+  const firstStation = stations[0]
+  const lastStation = stations[stations.length - 1]
+  // 上面的长度检查保证至少 2 个桩号，首末元素一定存在。
+  if (firstStation === undefined || lastStation === undefined) {
+    throw new Error(`派生内部不一致：${label} 解析后不足 2 个桩号；请报告这个缺陷。`)
+  }
+  if (firstStation.at !== 0 || lastStation.at !== 1) {
+    throw new Error(
+      `taper-stations-endpoints: ${label}.stations 必须包含 at=0 与 at=1（实际首 ${formatNumber(firstStation.at)}、` +
+        `末 ${formatNumber(lastStation.at)}）；缺端部桩号时端部截面只能靠外推猜，派生不替用户选外推规则。`,
+    )
+  }
+
+  return { kind, stations }
+}
+
+/** 每两个桩号之间的细分份数（缺省 4；必须是 1–64 的整数）。 */
+function resolveTaperSegments(member: StructMember, rawSegments: unknown): number {
+  if (rawSegments === undefined) return TAPER_DEFAULT_SEGMENTS
+  if (
+    typeof rawSegments !== 'number' ||
+    !Number.isInteger(rawSegments) ||
+    rawSegments < TAPER_MIN_SEGMENTS ||
+    rawSegments > TAPER_MAX_SEGMENTS
+  ) {
+    throw new Error(
+      `taper-segments-invalid: 构件 ${member.id} 的 taperSegments=${describeValue(rawSegments)} 非法：` +
+        `必须是 ${TAPER_MIN_SEGMENTS}–${TAPER_MAX_SEGMENTS} 的整数（每两个桩号之间的细分份数）。`,
+    )
+  }
+  return rawSegments
+}
+
+/**
+ * 两端截面的主轴转角是否一致（可沿杆长共用）。
+ *
+ * 只有"两端都没写"或"写的是同一个角"才是明确的：一端写了、另一端没写时，
+ * 另一端的几何主轴由形状公式按插值尺寸算出，未必等于这个角；把一端的角套到
+ * 整根构件上会悄悄改变弯曲刚度的分配方向。这种情况直接显式失败，让用户两端
+ * 都写（或都不写）。
+ */
+function sharedPrincipalAngle(a: SectionDef, b: SectionDef, label: string): number | undefined {
+  if (a.principalAngle === undefined && b.principalAngle === undefined) return undefined
+  if (a.principalAngle === undefined || b.principalAngle === undefined) {
+    throw new Error(
+      `taper-principal-angle-incomplete: ${label}：截面「${a.name}」与「${b.name}」只有一个写了 principalAngle；` +
+        '沿杆长变截面时主轴转角不做插值，一端有一端没有会让整根构件的弯曲方向悄悄偏转。' +
+        '请两端都写同一个 principalAngle，或两端都省略（由形状公式按插值后的尺寸算）。',
+    )
+  }
+  if (a.principalAngle !== b.principalAngle) {
+    throw new Error(
+      `taper-principal-angle-mismatch: ${label}：截面「${a.name}」的 principalAngle=${formatNumber(a.principalAngle)}` +
+        `与「${b.name}」的 ${formatNumber(b.principalAngle)} 不同；变截面不支持主轴转角沿杆长插值` +
+        '（跨 ±π/2 的插值没有唯一含义）。请统一两端转角，或用 SectionDef.properties 显式给出折算后的特性。',
+    )
+  }
+  return a.principalAngle
+}
+
+/**
+ * 两端**同形状**且没有显式 `properties` 时，逐键线性插值尺寸参数。
+ *
+ * 这是物理意义正确的做法：先插值尺寸、再由形状公式 `compute()` 算特性。直接
+ * 插值 A/Iu/Iv/J 在数学上更好看，但截面特性对尺寸是非线性的（矩形 I = b·h³/12，
+ * h 线性变化时 I 是三次曲线），插值特性会在每一段都引入与"真实变截面"的偏差。
+ */
+function interpolateParams(
+  a: SectionDef,
+  b: SectionDef,
+  t: number,
+  memberId: number,
+): Record<string, number> {
+  const keysA = Object.keys(a.params).sort()
+  const keysB = Object.keys(b.params).sort()
+  if (keysA.length !== keysB.length || keysA.some((key, index) => key !== keysB[index])) {
+    throw new Error(
+      `taper-section-params-mismatch: 构件 ${memberId} 的相邻桩号截面「${a.name}」（id ${a.id}）` +
+        `与「${b.name}」（id ${b.id}）同为形状 ${a.shape}，但 params 的键不同` +
+        `（${keysA.join(' / ') || '空'} vs ${keysB.join(' / ') || '空'}）；` +
+        '同形状插值要求两端给出同一组尺寸键。请补齐缺失的尺寸（如翼缘 bb/tb），' +
+        '或改用 SectionDef.properties 直接给出两端特性（派生改为插值特性并给出近似警告）。',
+    )
+  }
+  const params: Record<string, number> = {}
+  for (const key of keysA) {
+    const start: unknown = a.params[key]
+    const end: unknown = b.params[key]
+    if (
+      typeof start !== 'number' ||
+      !Number.isFinite(start) ||
+      typeof end !== 'number' ||
+      !Number.isFinite(end)
+    ) {
+      throw new Error(
+        `taper-section-params-invalid: 构件 ${memberId} 的截面「${a.name}」/「${b.name}」的 params.${key} ` +
+          `不是有限数值（${describeValue(start)} / ${describeValue(end)}）；尺寸必须是米制有限数。`,
+      )
+    }
+    params[key] = start + (end - start) * t
+  }
+  return params
+}
+
+/** 从 `sectionProps` 的结果里取一个必定存在的数值特性；缺失说明内部实现坏了。 */
+function numericProperty(
+  props: Readonly<Record<string, unknown>>,
+  key: string,
+  label: string,
+): number {
+  const value = props[key]
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(
+      `派生内部不一致：${label} 的截面特性 ${key} 不是有限数（实际 ${describeValue(value)}）；` +
+        '请报告这个缺陷。',
+    )
+  }
+  return value
+}
+
+/**
+ * 两端截面**形状不同**（或含 composite / polygon / 显式 properties）时，改为
+ * 线性插值截面特性 A/Iu/Iv/J（Asu/Asv 两端都有时一并插值）。
+ *
+ * 这是**近似**：A、I 对尺寸是非线性的，两端形状不同又没有共同的尺寸参数可比，
+ * 线性插值特性是唯一可行的做法。调用方必须同时产生一条 warning（见
+ * {@link planTaperedMember}），让"这段构件的截面是插值近似"留在结果里。
+ */
+function interpolateSectionProperties(
+  a: SectionDef,
+  b: SectionDef,
+  t: number,
+  inputs: SectionComputeInputs,
+  label: string,
+): SectionDef {
+  const propsA = sectionProps(a, inputs)
+  const propsB = sectionProps(b, inputs)
+  const lerp = (key: string): number =>
+    numericProperty(propsA, key, label) +
+    (numericProperty(propsB, key, label) - numericProperty(propsA, key, label)) * t
+  // 剪切面积两端都有才算"可插值"：只有一端有时插值会凭空造出一个数；
+  // 省略它则按 properties 路径的既定口径用 κ·A 兜底（已在 JSDoc 里写明是近似）。
+  const asu = [propsA['Asu'], propsB['Asu']]
+  const asv = [propsA['Asv'], propsB['Asv']]
+  const properties: SectionProperties = {
+    A: lerp('A'),
+    Iu: lerp('Iu'),
+    Iv: lerp('Iv'),
+    J: lerp('J'),
+    ...(typeof asu[0] === 'number' && typeof asu[1] === 'number'
+      ? { Asu: asu[0] + (asu[1] - asu[0]) * t }
+      : {}),
+    ...(typeof asv[0] === 'number' && typeof asv[1] === 'number'
+      ? { Asv: asv[0] + (asv[1] - asv[0]) * t }
+      : {}),
+  }
+  const angle = sharedPrincipalAngle(a, b, label)
+  return {
+    id: a.id,
+    name: `${a.name} → ${b.name}`,
+    shape: a.shape,
+    params: {},
+    properties,
+    ...(angle === undefined ? {} : { principalAngle: angle }),
+  }
+}
+
+/** 相邻两截面能否走"插值尺寸参数"这条路（同形状、无显式特性、无外部几何）。 */
+function canInterpolateParams(a: SectionDef, b: SectionDef): boolean {
+  if (a.shape !== b.shape) return false
+  // composite 的构成在 parts、polygon 的构成在 outline：都不在 params 里，
+  // 插值 params 得到的是"只有形状名、没有构成"的空截面，会算出错误的特性。
+  if (a.shape === 'composite' || a.shape === 'polygon') return false
+  // 显式 properties 是权威值，派生不再按 params 重算；两端都给了 properties 时
+  // 应插值特性而不是尺寸（尺寸可能只是遗留的、与 properties 并不对应）。
+  if (a.properties !== undefined || b.properties !== undefined) return false
+  return true
+}
+
+/**
+ * 段中点处的截面。
+ *
+ * - `stepped`：取下侧桩号的截面（阶梯化）；
+ * - `linear`：同形状走尺寸插值 + 形状公式；否则走特性插值并记一条 warning。
+ */
+function taperSectionAtMidpoint(
+  member: StructMember,
+  kind: TaperKind,
+  a: SectionDef,
+  b: SectionDef,
+  localT: number,
+  inputs: SectionComputeInputs,
+  warnings: DerivationWarning[],
+  warnedPairs: Set<string>,
+): SectionDef {
+  if (kind === 'stepped') return a
+  const label =
+    `构件 ${member.id} 的变截面桩号区间（截面「${a.name}」→「${b.name}」）`
+  if (canInterpolateParams(a, b)) {
+    const angle = sharedPrincipalAngle(a, b, label)
+    return {
+      id: a.id,
+      // 名字写明是插值得到的截面：结果与计算书里能一眼看出"这一段不是文档里的某个截面"。
+      name: `${a.name} → ${b.name}`,
+      shape: a.shape,
+      params: interpolateParams(a, b, localT, member.id),
+      ...(angle === undefined ? {} : { principalAngle: angle }),
+    }
+  }
+  const section = interpolateSectionProperties(a, b, localT, inputs, label)
+  const code = 'taper-section-property-interpolation'
+  const pairKey = `${a.shape}→${b.shape}`
+  if (!warnedPairs.has(pairKey)) {
+    warnedPairs.add(pairKey)
+    warnings.push({
+      code,
+      member: member.id,
+      message:
+        `${label}：两端截面的形状/构成不同（${a.shape} / ${b.shape}），无法插值尺寸参数，` +
+        '派生改为**线性插值截面特性**（A/Iu/Iv/J）。这是近似：截面特性对尺寸是非线性的，' +
+        '插值特性在两端之间会与"真实变截面"有偏差；' +
+        '若两端其实同形状，请把缺失的尺寸补齐以走上尺寸插值的精确路径。',
+    })
+  }
+  return section
+}
+
+/**
+ * 变截面构件的离散计划：沿杆长切段、每段取段中点截面。
+ *
+ * ## 分段方式
+ *
+ * 相邻桩号之间切 `taperSegments` 段（总段数 =（桩号数−1）× `taperSegments`），
+ * 段中点的截面决定该段刚度。结点参数在桩号处**精确取桩号值**（而不是浮点累加），
+ * 相邻桩号两侧不会出现差 1e-16 的两个近重合结点。
+ *
+ * ## 为什么取段中点
+ *
+ * 阶梯化后每段是常截面：取段中点截面让该段刚度在"中点误差为零"，两端各偏
+ * 半个段长且符号相反——这是二阶精度的近似（中心取点），比取段首/段末（一阶）
+ * 收敛更快，也是"同一份文档两次派生逐位一致"的确定性来源。
+ */
+function planTaperedMember(
+  member: StructMember,
+  taper: unknown,
+  rawSegments: unknown,
+  sections: readonly SectionDef[],
+  inputs: SectionComputeInputs,
+  warnings: DerivationWarning[],
+): TaperPlan {
+  const { kind, stations } = resolveTaperStations(member, taper, sections)
+  const segmentsPerInterval = resolveTaperSegments(member, rawSegments)
+
+  const first = stations[0]
+  const last = stations[stations.length - 1]
+  if (first === undefined || last === undefined) {
+    throw new Error(`派生内部不一致：构件 ${member.id} 的桩号解析结果为空；请报告这个缺陷。`)
+  }
+  // 结点参数从 i 端（at=0）开始，每段追加它自己的末端参数；桩号处精确取桩号值。
+  const ats: number[] = [first.at]
+  const segments: TaperSegmentPlan[] = []
+  // 同一形状对在整根构件上只报一次警告（不随段数刷屏）。
+  const warnedPairs = new Set<string>()
+
+  for (let index = 0; index + 1 < stations.length; index += 1) {
+    const a = stations[index]
+    const b = stations[index + 1]
+    if (a === undefined || b === undefined) {
+      throw new Error(`派生内部不一致：构件 ${member.id} 的桩号列表有空洞；请报告这个缺陷。`)
+    }
+    const span = b.at - a.at
+    for (let step = 0; step < segmentsPerInterval; step += 1) {
+      // 桩号处精确取端点值：`a.at + span` 的浮点结果可能不是 `b.at`，直接用 `b.at`
+      // 保证相邻桩号两侧共享同一个参数、同一个结点。
+      const startAt = step === 0 ? a.at : a.at + (span * step) / segmentsPerInterval
+      const endAt =
+        step === segmentsPerInterval - 1 ? b.at : a.at + (span * (step + 1)) / segmentsPerInterval
+      const midAt = (startAt + endAt) / 2
+      const localT = span === 0 ? 0 : (midAt - a.at) / span
+      const section = taperSectionAtMidpoint(
+        member,
+        kind,
+        a.section,
+        b.section,
+        localT,
+        inputs,
+        warnings,
+        warnedPairs,
+      )
+      segments.push({ startAt, endAt, section })
+      ats.push(endAt)
+    }
+  }
+
+  return { ats, segments }
+}
+
+/** 构件轴线（i → j 直线）上归一化参数 `at` 处的坐标。 */
+function pointAtRatio(member: StructMember, at: number): Point3 {
+  const first = member.points[0]
+  const last = member.points[member.points.length - 1]
+  if (first === undefined || last === undefined) {
+    throw new Error(`派生内部不一致：构件 ${member.id} 缺少端点坐标；请报告这个缺陷。`)
+  }
+  return [
+    first[0] + (last[0] - first[0]) * at,
+    first[1] + (last[1] - first[1]) * at,
+    first[2] + (last[2] - first[2]) * at,
+  ]
+}
+
 /**
  * 默认派生规则。
  *
@@ -740,24 +1166,96 @@ export const DEFAULT_RULES: DerivationRules = {
   // v11 → v12：两条改动同时落地（导荷虚面 + 时程分析进 IR）。两条分支各自把
   // v10 升到 v11，合并后规则集是第三个版本，必须再升一版——否则两份不同的派生
   // 规则会共享同一个指纹，缓存失效判断失效。
-  fingerprint: 'default/v12',
+  // v11 → v12：**变截面构件进入派生语义**。带 `taper` 的梁/柱不再派生 1 个常截面
+  // 单元，而是按桩号 + `taperSegments` 细分、每段取段中点截面；elements 数量、
+  // 结点数量、elementLoads 条数与 props 全都变了。同一份文档现在能派生出与
+  // v11（直接拒绝）完全不同的 IR，旧指纹的结果不能再被当作同一套派生。
+  // v12 → v13：两条改动同时落地（时程进 IR / 变截面细分）。两条分支各自把 v11 升到
+  // v12，合并后规则集是第三个版本，必须再升一版——否则两份不同的派生规则会共享
+  // 同一个指纹，缓存失效判断失效。
+  fingerprint: 'default/v13',
 }
 
 /** 派生结果。 */
 export interface DerivationResult {
   readonly model: AnalysisModel
-  /** 构件 id → 分析单元 id。 */
-  readonly memberToElement: ReadonlyMap<number, number>
+  /**
+   * 构件 id → 它派生出的单元 id 列表（**按沿杆长顺序**，从 i 端到 j 端）。
+   *
+   * 常截面构件只有一个单元，数组长度为 1；变截面构件（`taper`）按桩号细分后
+   * 每一段一个 `frame3d` 单元，数组长度为段数。板 / 墙派生 `shell4` 时同样是
+   * 单元素数组；只有 `load-only` 虚面（不派生单元）没有这个键。
+   *
+   * 为什么是列表而不是单值：变截面构件必须切成多根常截面单元，才能让自重（体积）、
+   * 端力、应力与模态质量同时正确（派生细分 + 阶梯化截面的既定架构决策，
+   * 不做原生非棱柱单元），单值映射会逼调用方静默只取第一段。
+   */
+  readonly memberToElements: ReadonlyMap<number, readonly number[]>
   /**
    * 构件 id → 其分析结点 id。
    *
    * 梁 / 柱是两端；板 / 墙是 `corners` 的周边顺序；`load-only` 虚面同样记录角点，
    * 但只属于它、不被任何单元使用的孤立结点会在派生末尾剔除，因此虚面的数组
-   * 可能少于 4 个。
+   * 可能少于 4 个。变截面构件是沿杆长从 i 端到 j 端的全部结点（段数 + 1 个）。
    */
   readonly memberToNodes: ReadonlyMap<number, readonly number[]>
+  /**
+   * 派生过程中产生的**非阻断**警告。
+   *
+   * 这些问题不改变"能不能算"，但会改变"结果是不是用户以为的那一份"——典型是
+   * 变截面两端形状不同、只能退而插值截面特性（近似）。放在结果里而不是打日志：
+   * 调用方（工作台、计算书、审计）才能展示或记录它，也不会因为日志被忽略而
+   * 把近似当成精确。
+   */
+  readonly warnings: readonly DerivationWarning[]
   /** 本次使用的规则指纹。 */
   readonly fingerprint: string
+}
+
+/**
+ * 派生警告。
+ *
+ * `code` 稳定、可分派；`message` 必须可操作（说清哪根构件、为什么、下一步）。
+ * 警告绝不替代显式失败：能用结果但不可靠才叫警告，算不出来一律抛错。
+ */
+export interface DerivationWarning {
+  /** 稳定问题码；调用方按它分派，不要解析 message。 */
+  readonly code: string
+  /** 可操作说明：哪根构件、为什么有这个警告、可以怎么消除。 */
+  readonly message: string
+  /** 相关构件 id（若警告来自某个构件的派生）。 */
+  readonly member?: number
+}
+
+/**
+ * 单段构件的**唯一**单元 id。
+ *
+ * 供外部调用方从旧的"构件 → 单个单元"语义平滑迁移：常截面构件（包括板 / 墙的
+ * `shell4`）恰好派生一个单元，返回它。
+ *
+ * 变截面构件会派生多个单元，这时这里**显式抛错**而不是返回第一段——
+ * 静默取第一段会让调用方（结果标注、计算书、可视化）把整根变截面构件的内力
+ * 或位移都标到一段上，而且不会有任何提示。多段情形请直接用
+ * {@link DerivationResult.memberToElements}。
+ */
+export function soleElementOf(result: DerivationResult, memberId: number): number {
+  const elements = result.memberToElements.get(memberId)
+  if (elements === undefined) {
+    throw new Error(
+      `构件 ${memberId} 没有派生任何单元：它是 load-only 虚面（不参与刚度、只做荷载传递）。` +
+        '请改查 memberToNodes / 虚面导荷结果，或确认该构件是否应有刚度。',
+    )
+  }
+  if (elements.length !== 1) {
+    const first = elements[0]
+    throw new Error(
+      `构件 ${memberId} 派生为 ${elements.length} 个单元（变截面构件按桩号细分），` +
+        `不存在"唯一单元"${first === undefined ? '' : `（第一段是单元 ${first}）`}；` +
+        '请改用 DerivationResult.memberToElements 逐段取用，不要静默只取第一段。',
+    )
+  }
+  // 上面的长度检查保证下标 0 存在；noUncheckedIndexedAccess 下仍需断言。
+  return elements[0]!
 }
 
 /** 截面主轴方向（模型坐标系下的单位向量）。 */
@@ -868,6 +1366,58 @@ function resolveMaterial(
     )
   }
   return { material, E: material.E }
+}
+
+/** 材料密度校验（只影响自重；非法值会在 gravity ≠ 0 时污染结果）。 */
+function resolveDensity(material: MaterialDef): number | undefined {
+  const density = material.density
+  if (density !== undefined && !isPositive(density)) {
+    throw new Error(
+      `材料 ${material.name}（id ${material.id}）的密度 density=${String(density)} 不是正数（kg/m³）；` +
+        '非正值会让自重变成 0 或反向，必须修正该材料定义。',
+    )
+  }
+  return density
+}
+
+/**
+ * 单元 props：截面特性 + E + 密度 + 材料名。
+ *
+ * 常截面单元与变截面的每一段共用这条路径：分段只是"换一个截面定义"，
+ * bDir/hDir、材料、密度都不该在两处各拼一次（迟早漂移成"分段少了 density"）。
+ */
+function elementPropsFor(
+  member: StructMember,
+  section: SectionDef,
+  material: MaterialDef,
+  materials: ReadonlyMap<number, MaterialDef>,
+  density: number | undefined,
+  rules: DerivationRules,
+): Record<string, unknown> {
+  return {
+    ...rules.propsFor(member, { section, material, materials }),
+    E: material.E,
+    // 质量密度进 props：自重由求解器按 density × A × L × g 施加，
+    // 只写 gravity 系数而没有 density 会让内核把自重当 0（静默偏小）。
+    ...(density === undefined ? {} : { density }),
+    // 保留材料名：IR 的 `element.material` 已是材料标识，但界面与计算书
+    // 直接读 props 时也需要人读的名字（求解器不解释这个键）。
+    material: material.name,
+  }
+}
+
+/** 登记材料使用（自重缺密度检查用）；同一材料被多根构件引用时追加构件 id。 */
+function registerMaterialUse(
+  use: Map<number, MaterialUsage>,
+  material: MaterialDef,
+  memberId: number,
+): void {
+  const usage = use.get(material.id)
+  if (usage === undefined) {
+    use.set(material.id, { material, members: [memberId] })
+  } else {
+    usage.members.push(memberId)
+  }
 }
 
 /** 派生过程中某个材料被哪些构件引用（自重缺密度检查用）。 */
@@ -1407,14 +1957,14 @@ function appendLineLoad(
   loadCaseName: string,
   patternName: string,
   factor: number,
-  memberToElement: ReadonlyMap<number, number>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
   elementLoads: ElementLoad[],
 ): void {
   const label =
     `荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载（样式 ${patternName}，` +
     `系数 ${formatNumber(factor)}）`
-  const element = memberToElement.get(line.member)
-  if (element === undefined) {
+  const elements = memberToElements.get(line.member)
+  if (elements === undefined || elements.length === 0) {
     throw new Error(
       `${label} 引用了未派生的构件 ${describeValue(line.member)}：` +
         '文档里没有这个构件，或它没有被默认规则派生为单元（当前只支持梁/柱 → frame3d）。' +
@@ -1441,12 +1991,25 @@ function appendLineLoad(
     )
   }
 
+  /**
+   * 施加到该构件的**每一段**。
+   *
+   * 线荷载是沿杆长的分布荷载（N/m），不是"整根构件的总力"：变截面构件细分后
+   * 各段长度之和等于杆长，逐段施加同一集度才能让总荷载 `q·ΣL = q·L` 守恒。
+   * 若只加到第一段，总荷载会按段长比例静默缩水，而结果看起来完全正常。
+   */
+  const pushToAllSegments = (components: readonly number[]): void => {
+    for (const element of elements) {
+      elementLoads.push({ element, components: [...components] })
+    }
+  }
+
   const direction: unknown = line.direction
   if (typeof direction === 'string' && Object.hasOwn(LOCAL_LOAD_COMPONENT, direction)) {
     const index = LOCAL_LOAD_COMPONENT[direction]!
     const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
     components[index] = scaled
-    elementLoads.push({ element, components })
+    pushToAllSegments(components)
     return
   }
 
@@ -1565,7 +2128,7 @@ function appendSurfaceLoad(
   patternName: string,
   factor: number,
   members: ReadonlyMap<number, StructMember>,
-  memberToElement: ReadonlyMap<number, number>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
   coords: NodeCoordinateMap,
   pressures: Map<number, number>,
@@ -1575,17 +2138,28 @@ function appendSurfaceLoad(
     `系数 ${formatNumber(factor)}）`
   // 悬空构件引用比"方向/单元类型"更基础：先让用户看到最该修的那处。
   const member = requireMember(members, load.member, label)
-  const elementId = memberToElement.get(member.id)
-  if (elementId === undefined) {
+  const elementIds = memberToElements.get(member.id)
+  if (elementIds === undefined || elementIds.length === 0) {
     throw new Error(
       `${label} 引用了未派生的构件 ${describeValue(load.member)}：` +
         '文档里没有这个构件，或它没有被默认规则派生为单元。' +
         '面荷载只能作用于板/墙（shell4），请修正引用或自定义 DerivationRules。',
     )
   }
+  // 面荷载是作用在一整块壳上的；壳不细分（变截面只对梁/柱有意义），所以这里
+  // 必须是唯一单元。多于一个说明派生/校验漏掉了"变截面不能用于板墙"，
+  // 不能静默把面荷载只加到第一块壳上。
+  if (elementIds.length !== 1) {
+    throw new Error(
+      `${label}：构件 ${member.id} 派生为 ${elementIds.length} 个单元；` +
+        '面荷载只能作用于单块板/墙（shell4）。变截面（taper）不支持板 / 墙构件，' +
+        '请改用常截面，或把面荷载施加到真正的板上。',
+    )
+  }
+  const elementId = elementIds[0]!
   const element = elementById.get(elementId)
   if (element === undefined) {
-    // 派生内部一致性：memberToElement 指到的单元必须真的在 elements 里。
+    // 派生内部一致性：memberToElements 指到的单元必须真的在 elements 里。
     throw new Error(
       `${label}：派生内部不一致——构件 ${member.id} 映射到单元 ${elementId}，` +
         '但该单元不在派生结果中。请报告这个缺陷。',
@@ -1856,7 +2430,7 @@ function faceShortLongAxes(
 function coveringMembersOnEdge(
   edge: FaceEdge,
   members: ReadonlyMap<number, StructMember>,
-  memberToElement: ReadonlyMap<number, number>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
   face: StructMember,
   tolerance: number,
   label: string,
@@ -1868,7 +2442,7 @@ function coveringMembersOnEdge(
   for (const candidate of members.values()) {
     if (candidate.kind !== 'beam' && candidate.kind !== 'column') continue
     // 只有已派生为单元的构件才能承受 ElementLoad；load-only 只允许板/墙，这里不会命中。
-    if (!memberToElement.has(candidate.id)) continue
+    if (!memberToElements.has(candidate.id)) continue
     if (candidate.points.length !== 2) continue
     const first = candidate.points[0]
     const last = candidate.points[1]
@@ -2006,7 +2580,7 @@ function appendLoadOnlySurfaceLoad(
   patternName: string,
   factor: number,
   members: ReadonlyMap<number, StructMember>,
-  memberToElement: ReadonlyMap<number, number>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
   frameUdl: Map<number, FrameUdl>,
   corners: readonly [Point3, Point3, Point3, Point3],
   tolerance: number,
@@ -2117,7 +2691,7 @@ function appendLoadOnlySurfaceLoad(
     const covers = coveringMembersOnEdge(
       edge,
       members,
-      memberToElement,
+      memberToElements,
       face,
       tolerance,
       label,
@@ -2129,8 +2703,8 @@ function appendLoadOnlySurfaceLoad(
     ]
     const magnitude = Math.hypot(force[0], force[1], force[2])
     for (const cover of covers) {
-      const element = memberToElement.get(cover.member.id)
-      if (element === undefined) {
+      const coveredElements = memberToElements.get(cover.member.id)
+      if (coveredElements === undefined || coveredElements.length === 0) {
         throw new Error(
           `派生内部不一致：虚面 ${face.id} 的边覆盖构件 ${cover.member.id} 没有派生单元；` +
             '请报告这个缺陷。',
@@ -2165,16 +2739,20 @@ function appendLoadOnlySurfaceLoad(
       const frame = defaultSectionFrame(cover.member)
       const qy = dot3(force, frame.u)
       const qz = dot3(force, frame.v)
-      const current = frameUdl.get(element) ?? { qy: 0, qz: 0 }
-      const summed: FrameUdl = { qy: current.qy + qy, qz: current.qz + qz }
-      if (!Number.isFinite(summed.qy) || !Number.isFinite(summed.qz)) {
-        throw new Error(
-          `load-factor-overflow: ${label} 累加到构件 ${cover.member.id} 的线荷载不是有限数值` +
-            `（累计 ${formatNumber(current.qy)} / ${formatNumber(current.qz)}，` +
-            `本条 ${formatNumber(qy)} / ${formatNumber(qz)}）；请缩小荷载或系数。`,
-        )
+      // 与显式 LineLoad 同一口径：等效线荷载按 **N/m** 施加到该构件的每一段，
+      // 细分后总荷载 = q̄·ΣL 守恒；只加到第一段会按段长比例静默缩水。
+      for (const element of coveredElements) {
+        const current = frameUdl.get(element) ?? { qy: 0, qz: 0 }
+        const summed: FrameUdl = { qy: current.qy + qy, qz: current.qz + qz }
+        if (!Number.isFinite(summed.qy) || !Number.isFinite(summed.qz)) {
+          throw new Error(
+            `load-factor-overflow: ${label} 累加到构件 ${cover.member.id} 的线荷载不是有限数值` +
+              `（累计 ${formatNumber(current.qy)} / ${formatNumber(current.qz)}，` +
+              `本条 ${formatNumber(qy)} / ${formatNumber(qz)}）；请缩小荷载或系数。`,
+          )
+        }
+        frameUdl.set(element, summed)
       }
-      frameUdl.set(element, summed)
     }
   }
 }
@@ -2211,7 +2789,7 @@ function deriveLoadCases(
   input: readonly DocumentLoadCase[],
   patterns: readonly LoadPattern[],
   members: ReadonlyMap<number, StructMember>,
-  memberToElement: ReadonlyMap<number, number>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
   nodeCoords: NodeCoordinateMap,
   loadOnlyCorners: ReadonlyMap<number, readonly [Point3, Point3, Point3, Point3]>,
@@ -2380,7 +2958,7 @@ function deriveLoadCases(
             )
             break
           case 'line':
-            appendLineLoad(load, name, pattern.name, factor, memberToElement, elementLoads)
+            appendLineLoad(load, name, pattern.name, factor, memberToElements, elementLoads)
             break
           case 'surface': {
             const loadOnly = loadOnlyCorners.get(load.member)
@@ -2391,7 +2969,7 @@ function deriveLoadCases(
                 pattern.name,
                 factor,
                 members,
-                memberToElement,
+                memberToElements,
                 elementById,
                 nodeCoords,
                 shellPressures,
@@ -2403,7 +2981,7 @@ function deriveLoadCases(
                 pattern.name,
                 factor,
                 members,
-                memberToElement,
+                memberToElements,
                 frameUdl,
                 loadOnly,
                 context.tolerance,
@@ -2632,7 +3210,9 @@ export function deriveAnalysisModel(
 
   const nodes: AnalysisNode[] = []
   const elements: AnalysisElement[] = []
-  const memberToElement = new Map<number, number>()
+  /** 非阻断警告（变截面特性插值等）；随结果返回，不打日志。 */
+  const warnings: DerivationWarning[] = []
+  const memberToElements = new Map<number, readonly number[]>()
   const memberToNodes = new Map<number, readonly number[]>()
   const memberById = new Map<number, StructMember>()
   const materialUse = new Map<number, MaterialUsage>()
@@ -2668,6 +3248,15 @@ export function deriveAnalysisModel(
     // 虚面：不派生单元（不参与刚度），但四角点仍落结点——它们若与周边梁端点
     // 重合会复用同一结点；只属于虚面的孤立结点在下面统一剔除（见 pruneUnusedNodes）。
     if (isLoadOnlyMember(member)) {
+      // 虚面不派生单元，"沿杆长变截面"没有细分语义；静默忽略 taper 会让用户
+      // 以为变截面生效，实际这块面既没有刚度、也没有按变截面导荷。
+      if (member.taper !== undefined) {
+        throw new Error(
+          `taper-member-kind-unsupported: 构件 ${member.id}（${member.kind}）是 load-only 虚面，` +
+            '却声明了 taper；虚面不派生单元，没有"沿杆长变截面"的细分语义。' +
+            '请删除 taper，或把构件改成参与刚度的梁 / 柱。',
+        )
+      }
       // 与板/墙派生 shell4 共用同一份几何/points 校验：虚面同样用两个对角角点
       // 作为构件端点锚点、用 corners 定义四条边。错误文案仍来自 shellCorners。
       assertPoints(member, SHELL4_ELEMENT_TYPE.id)
@@ -2684,39 +3273,88 @@ export function deriveAnalysisModel(
     assertPoints(member, type)
     // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
     // 在这里一次性取出并校验，后面的 props 与结点都从同一份角点来。
+    // ── 变截面：派生细分 + 阶梯化截面 ────────────────────────────
+    // 一根构件切成若干**常截面** frame3d 单元，每段取段中点截面。这样自重
+    // （体积）、端力、应力与模态质量都由常截面单元自动算对，而**不需要**内核
+    // 支持原生非棱柱单元（后者在集中塑性铰前提下走不通）。
+    //
+    // 注意分支位置：必须在 `resolveSection` 之前——变截面构件可以没有 sectionId
+    // （截面全部来自桩号），走常截面路径会因为缺 sectionId 而误报失败。
+    if (member.taper !== undefined) {
+      const { material } = resolveMaterial(member, materials)
+      // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
+      const density = resolveDensity(material)
+      registerMaterialUse(materialUse, material, member.id)
+      // 先解析桩号（顺带校验"变截面只对梁/柱有意义"），再检查规则给出的单元类型：
+      // 板/墙上写 taper 要报"变截面不适用"，而不是一条只讲 shell4 的类型错误。
+      const plan = planTaperedMember(
+        member,
+        member.taper,
+        member.taperSegments,
+        sections,
+        { materials: materialById, referenceModulus: material.E },
+        warnings,
+      )
+      if (type !== 'frame3d') {
+        throw new Error(
+          `taper-element-type-unsupported: 构件 ${member.id}（${member.kind}）声明了 taper，` +
+            `但派生规则把它派生为 ${type}；变截面细分目前只实现为 frame3d` +
+            '（每段一个常截面梁单元）。请改用默认规则，或删除 taper。',
+        )
+      }
+      // 沿杆长从 i 到 j 落结点：坐标按几何比例插值，再走 nodeKey 合并——
+      // 与其它构件端点重合时复用同一结点（不新建），顺序即 i→j。
+      const nodeIds = plan.ats.map((at) => nodeOf(pointAtRatio(member, at)))
+      const segmentElementIds: number[] = []
+      for (const [index, segment] of plan.segments.entries()) {
+        const from = nodeIds[index]
+        const to = nodeIds[index + 1]
+        if (from === undefined || to === undefined) {
+          throw new Error(
+            `派生内部不一致：构件 ${member.id} 的第 ${index + 1} 段结点越界；请报告这个缺陷。`,
+          )
+        }
+        if (from === to) {
+          throw new Error(
+            `taper-segment-degenerate: 构件 ${member.id} 的第 ${index + 1} 段` +
+              `（at=${formatNumber(segment.startAt)}→${formatNumber(segment.endAt)}）两端落在同一结点 ${from}：` +
+              `段长小于结点合并容差（${rules.nodeTolerance} m），会产生零长度单元。` +
+              '请减少 taperSegments，或检查构件长度与桩号（段长必须明显大于结点容差）。',
+          )
+        }
+        elementId += 1
+        elements.push({
+          id: elementId,
+          type,
+          nodes: [from, to],
+          material: material.name,
+          props: elementPropsFor(
+            member,
+            segment.section,
+            material,
+            materialById,
+            density,
+            rules,
+          ),
+        })
+        segmentElementIds.push(elementId)
+      }
+      memberToElements.set(member.id, segmentElementIds)
+      memberToNodes.set(member.id, nodeIds)
+      memberById.set(member.id, member)
+      continue
+    }
+
+    // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
     const corners =
       type === SHELL4_ELEMENT_TYPE.id ? shellCorners(member, rules.nodeTolerance) : undefined
     const section = resolveSection(member, sections)
-    const { material, E } = resolveMaterial(member, materials)
-
+    const { material } = resolveMaterial(member, materials)
     // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
-    const density = material.density
-    if (density !== undefined && !isPositive(density)) {
-      throw new Error(
-        `材料 ${material.name}（id ${material.id}）的密度 density=${String(density)} 不是正数（kg/m³）；` +
-          '非正值会让自重变成 0 或反向，必须修正该材料定义。',
-      )
-    }
-
+    const density = resolveDensity(material)
+    registerMaterialUse(materialUse, material, member.id)
     // 壳结点按 corners 的周边顺序落结点；frame3d 仍是 points 的 i/j 两端。
     const nodeIds = (corners === undefined ? member.points : corners).map(nodeOf)
-    const props: Record<string, unknown> = {
-      ...rules.propsFor(member, { section, material, materials: materialById }),
-      E,
-      // 质量密度进 props：自重由求解器按 density × A × L × g 施加，
-      // 只写 gravity 系数而没有 density 会让内核把自重当 0（静默偏小）。
-      ...(density === undefined ? {} : { density }),
-      // 保留材料名：IR 的 `element.material` 已是材料标识，但界面与计算书
-      // 直接读 props 时也需要人读的名字（求解器不解释这个键）。
-      material: material.name,
-    }
-
-    const usage = materialUse.get(material.id)
-    if (usage === undefined) {
-      materialUse.set(material.id, { material, members: [member.id] })
-    } else {
-      usage.members.push(member.id)
-    }
 
     elementId += 1
     elements.push({
@@ -2724,9 +3362,10 @@ export function deriveAnalysisModel(
       type,
       nodes: nodeIds,
       material: material.name,
-      props,
+      props: elementPropsFor(member, section, material, materialById, density, rules),
     })
-    memberToElement.set(member.id, elementId)
+    // 常截面构件恒为单段；变截面细分见上面的 taper 分支。
+    memberToElements.set(member.id, [elementId])
     memberToNodes.set(member.id, nodeIds)
     memberById.set(member.id, member)
   }
@@ -2797,7 +3436,7 @@ export function deriveAnalysisModel(
     loadCasesInput,
     patterns,
     memberById,
-    memberToElement,
+    memberToElements,
     elementById,
     nodeCoords,
     loadOnlyCorners,
@@ -2843,7 +3482,13 @@ export function deriveAnalysisModel(
     ...(analysisOptions === undefined ? {} : { analysisOptions }),
   }
 
-  return { model: analysis, memberToElement, memberToNodes, fingerprint: rules.fingerprint }
+  return {
+    model: analysis,
+    memberToElements,
+    memberToNodes,
+    warnings,
+    fingerprint: rules.fingerprint,
+  }
 }
 
 /**
