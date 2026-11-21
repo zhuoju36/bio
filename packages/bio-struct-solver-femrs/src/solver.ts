@@ -322,7 +322,7 @@ export class FemrsSolver implements StructSolverService {
         // 本工况没有面荷载时传 undefined：内核压力保持 None，
         // 与"施加了一个 q = 0 的压力"在结果上一致，但语义更明确。
         const pressure = shellPressures.get(element.id)
-        asShellCapable(femrsModel).addShell4(
+        femrsModel.addShell4(
           element.id,
           [n1, n2, n3, n4],
           shell.E,
@@ -1054,47 +1054,6 @@ interface ShellSectionParameters {
   readonly E: number
   readonly nu: number
   readonly thickness: number
-}
-
-/**
- * 内核 `addShell4` 的调用签名。
- *
- * ## 为什么这里有一份"局部扩展"
- *
- * 内核侧 `addShell4(id, nodes[4], e, nu, thickness, density, pressure?)` 确实存在
- * （`femrs/crates/fem-wasm/src/lib.rs`，femrs 1c7916e 起补上 pressure；见
- * `femrs.d.ts` 的 `addShell4`）。但本任务的文件所有权只到 `solver.ts`，
- * `module.ts` 的 `FemrsModel` 声明不在可改范围内——直接改它属于跨范围修改。
- *
- * 因此先用结构化扩展表达"内核有这个方法"，并在唯一的调用点用
- * {@link asShellCapable} 收窄；合并时把本接口并进 `module.ts` 的 `FemrsModel`
- * 即可删掉这两段（类型完全同构，不会改变运行时行为）。
- */
-interface ShellCapableModel extends FemrsModel {
-  addShell4(
-    id: number,
-    nodes: readonly number[],
-    e: number,
-    nu: number,
-    thickness: number,
-    density: number,
-    /**
-     * 沿单元法向的均布压力 `q`（N/m²，正 `q` 沿 +n；`n` 由节点 1→2→3→4
-     * 右手定则 `normalize((p3−p1)×(p4−p2))` 定）。省略 = 不受面荷载。
-     */
-    pressure?: number | null,
-  ): void
-}
-
-/**
- * 把内核模型收窄成"带 addShell4"的形态。
- *
- * 断言安全：模型来自内核的 `FemModel`，其 `addShell4` 自 femrs 395f5e0 起存在，
- * 且适配层与内核使用同一份构建产物（集成测试通过同一个 FEMRS_MODULE 加载）。
- * 这是所有权边界下的临时接法，不是对未知对象的猜测（见 {@link ShellCapableModel}）。
- */
-function asShellCapable(model: FemrsModel): ShellCapableModel {
-  return model as ShellCapableModel
 }
 
 /** 一个 `frame3d` 单元传给内核的全部刚度参数（含 Timoshenko 的 ν 与剪切面积）。 */

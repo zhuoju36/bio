@@ -86,6 +86,24 @@ export interface FemrsModel {
     asY?: number,
     asZ?: number,
   ): void
+  /**
+   * 加一个 4 节点壳单元（节点按 1→2→3→4 周边顺序）。
+   *
+   * - `thickness`：壳厚（米）；
+   * - `pressure`：沿单元法向的均布压力（N/m²，正 `q` 沿 +n；`n` 由节点
+   *   1→2→3→4 右手定则 `normalize((p3−p1)×(p4−p2))` 定）。省略 = 不受面荷载。
+   *
+   * 内核用 2×2 Gauss 积分把它化成一致节点力；矩形/平行四边形退化为 `q·A/4`。
+   */
+  addShell4(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+    pressure?: number | null,
+  ): void
   fixNode(node: number, comps: number[]): void
   addLoad(node: number, comp: number, value: number): void
   solveStatic(): FemrsStaticResult
