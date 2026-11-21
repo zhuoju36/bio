@@ -1647,6 +1647,9 @@ export function validateProjectDocument(
         member.id,
       )
     }
+    // 虚面不派生单元：不需要 E / 材料密度 / 壳厚。后面的材料与自重检查要按它区分，
+    // 否则"只做导荷的板"会被要求补一个参与不了任何计算的 materialId。
+    const loadOnly = member.behavior === 'load-only'
 
     // 几何：至少两个控制点、每点 3 个有限分量、端点不重合。
     // 这些条件派生层会直接抛错，文档层不该放行——否则用户点了"运行分析"才炸。
@@ -1703,7 +1706,6 @@ export function validateProjectDocument(
     // load-only 虚面同样需要 corners：它不派生壳，但导荷要由四个角点定义四条边，
     // 才能把面荷载换算到周边梁上。所以检查保留，只是文案不同。
     if (isShellMemberKind(member.kind)) {
-      const loadOnly = member.behavior === 'load-only'
       if (Array.isArray(member.points) && member.points.length >= 2 && member.points.length !== 2) {
         add(
           'member-points-invalid',
@@ -1827,6 +1829,8 @@ export function validateProjectDocument(
       )
     }
     if (member.materialId === undefined) {
+      // 虚面不派生单元，不需要 E / 密度——没有 materialId 不是问题。
+      if (loadOnly) continue
       const gravityEnabled = selfWeightPatterns.length > 0
       add(
         'member-material-missing',
@@ -2114,6 +2118,8 @@ export function validateProjectDocument(
       .join('、')
     const checkedMaterials = new Set<number>()
     for (const member of members) {
+      // 虚面不派生单元、不产生自重，不需要 density（它的自重若需要请显式写面荷载）。
+      if (member.behavior === 'load-only') continue
       if (member.materialId === undefined || checkedMaterials.has(member.materialId)) continue
       checkedMaterials.add(member.materialId)
       const material = materialById.get(member.materialId)

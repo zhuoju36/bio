@@ -2620,3 +2620,27 @@ test('behavior：同一截面同时被结构板与虚面引用时仍要求壳厚
   )
   assert.equal(issue?.severity, 'error', '截面被 structural 板引用，壳厚仍是必需项')
 })
+
+test('behavior：load-only 虚面不要求 materialId（不派生单元、不自重），结构板仍要求', () => {
+  // baseDocument 的恒载样式 selfWeightMultiplier=1，缺 materialId 对结构构件是
+  // error（自重会变成 0）；虚面不产生自重，不应被这条口径误伤。
+  const loadOnly = validateProjectDocument(
+    docWithSlab({ behavior: 'load-only', materialId: undefined }),
+    baseRegistries(),
+  )
+  assert.equal(
+    codes(loadOnly.issues).includes('member-material-missing'),
+    false,
+    '虚面没有 E / 密度需求，不该要求 materialId',
+  )
+  assert.equal(loadOnly.ok, true)
+
+  const structural = validateProjectDocument(
+    docWithSlab({ materialId: undefined }),
+    baseRegistries(),
+  )
+  const issue = structural.issues.find(
+    (candidate) => candidate.code === 'member-material-missing',
+  )
+  assert.equal(issue?.severity, 'error', '结构板缺 materialId 仍会取不到 E / 密度')
+})

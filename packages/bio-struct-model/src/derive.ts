@@ -729,7 +729,11 @@ export const DEFAULT_RULES: DerivationRules = {
   // linear 改成 modal/buckling 后，派生出的 IR（及其 inputHash）必须不同——否则
   // 旧静力结果会被判为"没过期"，正是要消灭的静默降级。linear 仍是缺省语义，
   // 不写进 IR（写出来会让所有既有文档的缓存无谓失效）。
-  fingerprint: 'default/v10',
+  // v10 → v11：**构件 behavior 进入派生语义**。`load-only` 板/墙不再派生单元，
+  // 它的面荷载改为换算成周边梁的线荷载。同一份文档把 behavior 从 structural 改成
+  // load-only，IR 的 elements / elementLoads 都会不同——旧缓存必须失效，否则
+  // "板仍按壳承担面荷载"的旧结果会被误判为仍然有效。
+  fingerprint: 'default/v11',
 }
 
 /** 派生结果。 */
@@ -737,7 +741,13 @@ export interface DerivationResult {
   readonly model: AnalysisModel
   /** 构件 id → 分析单元 id。 */
   readonly memberToElement: ReadonlyMap<number, number>
-  /** 构件 id → 其端点对应的分析结点 id。 */
+  /**
+   * 构件 id → 其分析结点 id。
+   *
+   * 梁 / 柱是两端；板 / 墙是 `corners` 的周边顺序；`load-only` 虚面同样记录角点，
+   * 但只属于它、不被任何单元使用的孤立结点会在派生末尾剔除，因此虚面的数组
+   * 可能少于 4 个。
+   */
   readonly memberToNodes: ReadonlyMap<number, readonly number[]>
   /** 本次使用的规则指纹。 */
   readonly fingerprint: string
@@ -1660,6 +1670,508 @@ function appendSurfaceLoad(
   pressures.set(elementId, total)
 }
 
+/* ─────────────── load-only 虚面：面荷载 → 周边梁线荷载 ─────────────── */
+
+/** `load-only` 虚面导荷到 `frame3d` 的局部横向均布荷载（N/m）。 */
+interface FrameUdl {
+  qy: number
+  qz: number
+}
+
+/** 虚面的一条边。 */
+interface FaceEdge {
+  readonly start: Point3
+  readonly end: Point3
+  readonly length: number
+}
+
+/** 一条边上的一个覆盖段（参数区间 `[start, end]` ⊂ [0,1]）。 */
+interface EdgeCover {
+  readonly member: StructMember
+  readonly start: number
+  readonly end: number
+}
+
+/** 三维向量减法。 */
+function subtract3(a: Point3, b: Point3): [number, number, number] {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/** 三维向量点积。 */
+function dot3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/** 点 / 向量格式化（错误消息用）。 */
+function formatPoint(point: Point3): string {
+  return `(${formatNumber(point[0])}, ${formatNumber(point[1])}, ${formatNumber(point[2])})`
+}
+
+/** 两点连线的单位向量；零长度显式失败（shellCorners 已挡相邻角点重合）。 */
+function unitVector(from: Point3, to: Point3): [number, number, number] {
+  const delta = subtract3(to, from)
+  const length = Math.hypot(delta[0], delta[1], delta[2])
+  if (!Number.isFinite(length) || length <= 0) {
+    throw new Error(
+      `load-only-edge-degenerate: 虚面边 ${formatPoint(from)} → ${formatPoint(to)} 长度为零；` +
+        '请修正 corners（导荷需要四条非零长度的边）。',
+    )
+  }
+  return [delta[0] / length, delta[1] / length, delta[2] / length]
+}
+
+/** 虚面的四条边（沿 corners 的周边顺序 1→2→3→4→1）。 */
+function faceEdges(
+  corners: readonly [Point3, Point3, Point3, Point3],
+): readonly [FaceEdge, FaceEdge, FaceEdge, FaceEdge] {
+  const make = (start: Point3, end: Point3): FaceEdge => {
+    const delta = subtract3(end, start)
+    return { start, end, length: Math.hypot(delta[0], delta[1], delta[2]) }
+  }
+  return [
+    make(corners[0], corners[1]),
+    make(corners[1], corners[2]),
+    make(corners[2], corners[3]),
+    make(corners[3], corners[0]),
+  ]
+}
+
+/**
+ * 虚面的单位法向（Newell 公式，与 {@link shellCorners} 的算法一致）。
+ *
+ * `local-z` 面荷载沿 +n 为正：正反角点顺序会翻转 n，与结构板派生 shell4 时
+ * 内核的 +n 约定相同。`shellCorners` 已保证面积非零，这里仍防一手非有限值。
+ */
+function faceUnitNormal(
+  corners: readonly [Point3, Point3, Point3, Point3],
+  memberId: number,
+): [number, number, number] {
+  const origin = corners[0]
+  const pairs = [
+    [corners[0], corners[1]],
+    [corners[1], corners[2]],
+    [corners[2], corners[3]],
+    [corners[3], corners[0]],
+  ] as const
+  let nx = 0
+  let ny = 0
+  let nz = 0
+  for (const [corner, next] of pairs) {
+    const ax = corner[0] - origin[0]
+    const ay = corner[1] - origin[1]
+    const az = corner[2] - origin[2]
+    const bx = next[0] - origin[0]
+    const by = next[1] - origin[1]
+    const bz = next[2] - origin[2]
+    nx += ay * bz - az * by
+    ny += az * bx - ax * bz
+    nz += ax * by - ay * bx
+  }
+  const length = Math.hypot(nx, ny, nz)
+  if (!Number.isFinite(length) || length <= 0) {
+    throw new Error(
+      `load-only-face-degenerate: 构件 ${memberId} 的虚面法向长度为零（corners 共线或重合）；` +
+        '请修正角的顺序与坐标。',
+    )
+  }
+  return [nx / length, ny / length, nz / length]
+}
+
+/**
+ * 判断虚面是否为**矩形**，并给出短边 `a` / 长边 `b` 与两组边的下标。
+ *
+ * 为什么要求矩形：导荷公式（单向板 `q·a/2`、双向板的三角形 / 梯形面积）都是从
+ * **矩形板**的 45° 屈服线推导出来的。对非矩形虚面套用会算错每条边分担的面积，
+ * 而且总量可能仍然"看起来对"——这是最危险的静默错误。所以非矩形显式失败，
+ * 让用户拆成矩形虚面或改用其它规则。
+ *
+ * 容差用结点合并容差（米）：对边长度差、相邻边方向余弦都要在容差内。
+ */
+function faceShortLongAxes(
+  edges: readonly [FaceEdge, FaceEdge, FaceEdge, FaceEdge],
+  member: StructMember,
+  tolerance: number,
+): {
+  readonly a: number
+  readonly b: number
+  readonly shortEdges: readonly number[]
+  readonly longEdges: readonly number[]
+} {
+  const [e0, e1, e2, e3] = edges
+  const vectors = edges.map((edge) => unitVector(edge.start, edge.end))
+  // 对边相等（允许结点容差内的 CAD 尾差）。
+  if (
+    Math.abs(e0.length - e2.length) > tolerance ||
+    Math.abs(e1.length - e3.length) > tolerance
+  ) {
+    throw new Error(
+      `load-only-face-not-rectangular: 构件 ${member.id}（${member.kind}）的四角点围不成矩形：` +
+        `对边长度差 ${formatNumber(Math.abs(e0.length - e2.length))} / ` +
+        `${formatNumber(Math.abs(e1.length - e3.length))} m 超过结点容差 ${tolerance} m；` +
+        '虚面导荷按矩形板的屈服线分布推导，非矩形套公式会算错每条边分担的荷载。' +
+        '请把虚面调整成矩形，或拆成多个矩形虚面。',
+    )
+  }
+  // 相邻边垂直：单位方向向量的点积 = cos 夹角，垂直时为 0；接近 90° 时
+  // 它约等于与 90° 的偏差（弧度），所以用 容差/边长 作为阈值是有长度量纲依据的。
+  const perpendicular = Math.abs(dot3(vectors[0]!, vectors[1]!))
+  const angleTolerance = tolerance / Math.max(e0.length, e1.length)
+  if (perpendicular > angleTolerance) {
+    throw new Error(
+      `load-only-face-not-rectangular: 构件 ${member.id}（${member.kind}）的相邻边不垂直` +
+        `（方向余弦 ${formatNumber(perpendicular)}，容差 ${formatNumber(angleTolerance)}）；` +
+        '虚面导荷按矩形板的 45° 屈服线分布推导，斜交四边形需要按真实形状做屈服线分析。' +
+        '请把虚面调整成矩形，或拆成多个矩形虚面。',
+    )
+  }
+
+  const pairA = (e0.length + e2.length) / 2
+  const pairB = (e1.length + e3.length) / 2
+  const a = Math.min(pairA, pairB)
+  const b = Math.max(pairA, pairB)
+  // 短边所在的“方向”对应边 0/2 或 1/3；正方形两者相等，取哪一组都不影响 q·a/4。
+  const shortEdges = pairA <= pairB ? [0, 2] : [1, 3]
+  const longEdges = pairA <= pairB ? [1, 3] : [0, 2]
+  return { a, b, shortEdges, longEdges }
+}
+
+/**
+ * 一条虚面边上**与边重合且覆盖整条边**的梁 / 柱。
+ *
+ * 判定用 `nodeKey` 容差 + 点到线段距离：
+ *  - 构件的两端都必须落在边所在直线上（点到直线距离 ≤ 结点容差）；
+ *  - 投影参数都必须落在 [0, 1]（允许容差），即梁段完全在边的范围内；
+ *  - 所有覆盖段按参数排序后必须**首尾相接、无重叠**地覆盖整条边。
+ *
+ * 找不到 / 有缺口 / 有重叠都显式失败，并把边的两个端点坐标写进消息——
+ * 导荷算错的根源通常是"这条边下面根本没有梁"，而不是某个抽象编号。
+ */
+function coveringMembersOnEdge(
+  edge: FaceEdge,
+  members: ReadonlyMap<number, StructMember>,
+  memberToElement: ReadonlyMap<number, number>,
+  face: StructMember,
+  tolerance: number,
+  label: string,
+): readonly EdgeCover[] {
+  const axis = unitVector(edge.start, edge.end)
+  const tTolerance = tolerance / edge.length
+  const covers: EdgeCover[] = []
+
+  for (const candidate of members.values()) {
+    if (candidate.kind !== 'beam' && candidate.kind !== 'column') continue
+    // 只有已派生为单元的构件才能承受 ElementLoad；load-only 只允许板/墙，这里不会命中。
+    if (!memberToElement.has(candidate.id)) continue
+    if (candidate.points.length !== 2) continue
+    const first = candidate.points[0]
+    const last = candidate.points[1]
+    if (first === undefined || last === undefined) continue
+    const firstParam = projectOnEdge(first, edge, axis, tolerance, tTolerance)
+    const lastParam = projectOnEdge(last, edge, axis, tolerance, tTolerance)
+    if (firstParam === undefined || lastParam === undefined) continue
+    // 端点投影可能因容差略越界，钳到 [0,1] 后参与覆盖检查。
+    const start = Math.max(0, Math.min(firstParam, lastParam))
+    const end = Math.min(1, Math.max(firstParam, lastParam))
+    if (end - start <= 0) continue
+    covers.push({ member: candidate, start, end })
+  }
+
+  covers.sort((left, right) => left.start - right.start)
+  const edgeLabel = `${formatPoint(edge.start)} → ${formatPoint(edge.end)}`
+  const fail = (reason: string): never => {
+    throw new Error(
+      `load-only-edge-unsupported: ${label}：虚面构件 ${face.id}（${face.kind}）的边 ${edgeLabel} ` +
+        `${reason}。该边没有承重构件，请补梁或调整虚面——` +
+        '梁轴线必须与该边共线、两端落在边的两个角点上（或由多根首尾相接的梁覆盖整条边）。',
+    )
+  }
+
+  if (covers.length === 0) {
+    return fail('上没有与边重合的梁 / 柱构件')
+  }
+  let covered = 0
+  for (const cover of covers) {
+    if (cover.start > covered + tTolerance) {
+      const gapStart = pointOnEdge(edge, covered)
+      const gapEnd = pointOnEdge(edge, cover.start)
+      return fail(
+        `在 ${formatPoint(gapStart)} 到 ${formatPoint(gapEnd)} 之间没有梁 / 柱构件（覆盖不连续）`,
+      )
+    }
+    if (cover.start < covered - tTolerance) {
+      return fail(
+        `被梁 / 柱构件 ${cover.member.id} 与另一根构件重叠覆盖（同一段边会被重复导荷）`,
+      )
+    }
+    covered = Math.max(covered, cover.end)
+  }
+  if (covered < 1 - tTolerance) {
+    const gapStart = pointOnEdge(edge, covered)
+    return fail(`从 ${formatPoint(gapStart)} 到 ${formatPoint(edge.end)} 没有梁 / 柱构件覆盖`)
+  }
+  return covers
+}
+
+/** 点在线段上的投影参数（0 = start，1 = end）；不在容差内返回 `undefined`。 */
+function projectOnEdge(
+  point: Point3,
+  edge: FaceEdge,
+  axis: readonly [number, number, number],
+  tolerance: number,
+  tTolerance: number,
+): number | undefined {
+  const delta = subtract3(point, edge.start)
+  const along = dot3(delta, axis)
+  const perpendicular = Math.hypot(
+    delta[0] - along * axis[0],
+    delta[1] - along * axis[1],
+    delta[2] - along * axis[2],
+  )
+  if (perpendicular > tolerance) return undefined
+  const t = along / edge.length
+  if (t < -tTolerance || t > 1 + tTolerance) return undefined
+  return t
+}
+
+/** 边上参数 `t` 处的点。 */
+function pointOnEdge(edge: FaceEdge, t: number): Point3 {
+  const clamped = Math.max(0, Math.min(1, t))
+  return [
+    edge.start[0] + (edge.end[0] - edge.start[0]) * clamped,
+    edge.start[1] + (edge.end[1] - edge.start[1]) * clamped,
+    edge.start[2] + (edge.end[2] - edge.start[2]) * clamped,
+  ]
+}
+
+/** 杆件轴线单位向量（构件已通过 `assertPoints`，这里只防一手）。 */
+function memberAxis(member: StructMember): [number, number, number] {
+  const first = member.points[0]
+  const last = member.points[member.points.length - 1]
+  if (first === undefined || last === undefined) {
+    throw new Error(
+      `派生内部不一致：导荷目标构件 ${member.id} 没有控制点；请报告这个缺陷。`,
+    )
+  }
+  return unitVector(first, last)
+}
+
+/**
+ * `load-only` 虚面的面荷载 → 周边梁 / 柱的**等效均布线荷载**（N/m）。
+ *
+ * ## 分配规则（矩形板，a = 短边、b = 长边、q = 面荷载 N/m²）
+ *
+ * **单向板**（`b/a ≥ 2`）：荷载沿短边方向传给两条长边，每条长边分担总荷载的一半：
+ * `q_line = q·a/2`；两条短边为 0。
+ *
+ * **双向板**（`b/a < 2`）：按 45° 屈服线分成 4 块，每条边按它承担的面积折算：
+ *  - 长边：该边分到梯形面积 `a·(2b−a)/4`（两侧各半）→ `q_line = q·a·(2b−a)/(4b)`；
+ *  - 短边：三角形面积 `a²/4` → `q_line = q·a/4`。
+ *
+ * 合力恒等式：`Σ(q_line,边 × 边长) = q·a·b`（下面有 1e-12 的数值自检）。
+ *
+ * ## 这是**近似的等效均布**
+ *
+ * IR 的 `ElementLoad` 只有**均布**荷载（`frame3d` 的 qy/qz 是常数）。双向板的
+ * 真实反力是三角形 / 梯形分布，这里按"**总量相等**"折成均布线荷载：
+ *  - 支座反力与总荷载正确；
+ *  - 梁的**弯矩 / 挠度分布**与真实梯形荷载不同（偏 conservative 还是偏不安全
+ *    取决于位置，不能一概而论）。
+ * 需要精确分布时，应把梁细分（每段一个均布荷载近似），或等 IR / 内核支持
+ * 非均布（梯形）荷载。这个限制写在 JSDoc 与测试注释里，不做静默处理。
+ *
+ * ## 方向与边接收者
+ *
+ * 面荷载方向按**全局力向量**处理：`global-Z` → `(0,0,1)`；`local-z` → 虚面法向。
+ * 每条边把线荷载投影到目标杆件的局部横向轴（`defaultSectionFrame` 的 u/v，
+ * 与默认规则 frame3d 的局部 y/z 一致）。若合力在杆轴方向有分量（例如把
+ * `global-Z` 压到竖墙的竖向边上），显式失败——`frame3d` 的均布荷载入口只有
+ * 横向 qy/qz，轴向分量会被静默丢掉。
+ *
+ * ## 累加
+ *
+ * 同一根梁被本虚面多条荷载、或被相邻虚面同时加载时，逐条**代数累加**到
+ * `frameUdl`（IR 允许同一单元多条 ElementLoad 线性叠加，适配层也会按分量求和）。
+ * 与用户显式 `LineLoad` 共存时同样相加——那是用户明确要的两份荷载，不报冲突。
+ */
+function appendLoadOnlySurfaceLoad(
+  load: SurfaceLoad,
+  loadCaseName: string,
+  patternName: string,
+  factor: number,
+  members: ReadonlyMap<number, StructMember>,
+  memberToElement: ReadonlyMap<number, number>,
+  frameUdl: Map<number, FrameUdl>,
+  corners: readonly [Point3, Point3, Point3, Point3],
+  tolerance: number,
+): void {
+  const label =
+    `荷载工况 ${loadCaseName} 在虚面构件 ${load.member} 上的面荷载（样式 ${patternName}，` +
+    `系数 ${formatNumber(factor)}）`
+  const face = requireMember(members, load.member, label)
+
+  const q: unknown = load.q
+  if (typeof q !== 'number' || !Number.isFinite(q)) {
+    throw new Error(
+      `surface-load-magnitude-invalid: ${label} 的集度 q=${describeValue(q)} 不是有限数值；` +
+        '虚面导荷同样需要 N/m² 下的有限值。',
+    )
+  }
+
+  // 方向先折算成**全局单位力向量**。与结构板同一口径只支持 global-Z / local-z：
+  // 面内牵引在 IR 里没有入口，静默投影掉会让一整片面荷载消失。
+  const direction: unknown = load.direction
+  let forceDirection: [number, number, number]
+  switch (direction) {
+    case 'global-Z':
+      forceDirection = [0, 0, 1]
+      break
+    case 'local-z':
+      forceDirection = faceUnitNormal(corners, face.id)
+      break
+    case 'local-x':
+    case 'local-y':
+    case 'global-X':
+    case 'global-Y':
+      throw new Error(
+        `surface-load-direction-unsupported: ${label} 的方向 ${direction} 不能用于虚面导荷：` +
+          '当前只把面荷载换算成梁的横向均布线荷载，面内分量没有对应的杆件荷载入口。' +
+          `可用方向：${SURFACE_LOAD_SUPPORTED_DIRECTIONS.join(' / ')}` +
+          '（global-Z：竖向作用；local-z：沿虚面法向）。',
+      )
+    default:
+      throw new Error(
+        `surface-load-direction-unknown: ${label} 的方向 ${describeValue(direction)} 不被识别；` +
+          `可用值：${LOAD_DIRECTIONS.join(' / ')}` +
+          `（虚面导荷当前只支持 ${SURFACE_LOAD_SUPPORTED_DIRECTIONS.join(' / ')}）。`,
+      )
+  }
+
+  const scaled = q * factor
+  if (!Number.isFinite(scaled)) {
+    throw new Error(
+      `load-factor-overflow: ${label} 的集度乘以样式系数后不是有限数值` +
+        `（${formatNumber(q)} × ${formatNumber(factor)}）；请缩小荷载或系数。`,
+    )
+  }
+  if (scaled === 0) {
+    throw new Error(
+      `surface-load-empty: ${label} 的集度 q×系数 = 0；` +
+        '它不会产生任何作用，却会以一条全零荷载进入模型。' +
+        '请给出非零集度，或删除该条荷载（与 line-load-empty / nodal-load-empty 同一规则）。',
+    )
+  }
+
+  const edges = faceEdges(corners)
+  const { a, b, shortEdges, longEdges } = faceShortLongAxes(edges, face, tolerance)
+  if (!(a > 0) || !Number.isFinite(a) || !Number.isFinite(b)) {
+    throw new Error(
+      `load-only-face-degenerate: 构件 ${face.id}（${face.kind}）的虚面短边 a=${formatNumber(a)}、` +
+        `长边 b=${formatNumber(b)} 非法；请检查四角点。`,
+    )
+  }
+
+  // 每条边的均布线集度（N/m，沿 forceDirection 正向为正）。
+  const intensities = [0, 0, 0, 0]
+  if (b >= 2 * a) {
+    // 单向板：两条长边各承担总荷载的一半。
+    for (const index of longEdges) intensities[index] = (scaled * a) / 2
+  } else {
+    // 双向板：45° 屈服线，长边梯形、短边三角形。
+    const longIntensity = (scaled * a * (2 * b - a)) / (4 * b)
+    const shortIntensity = (scaled * a) / 4
+    for (const index of longEdges) intensities[index] = longIntensity
+    for (const index of shortEdges) intensities[index] = shortIntensity
+  }
+
+  // 数值自检：四条边的合力必须严格等于 q·A（A = a·b）。这条恒等式是导荷公式的
+  // 正确性依据；若它不成立，说明上面的分配公式被改坏了，必须在派生阶段炸掉，
+  // 而不是把一份合不上的荷载送进求解器。
+  const representativeLengths = edges.map((edge, index) =>
+    longEdges.includes(index) ? b : a,
+  )
+  let total = 0
+  for (const [index, intensity] of intensities.entries()) {
+    total += intensity * (representativeLengths[index] ?? 0)
+  }
+  const expected = scaled * a * b
+  const scale = Math.max(1, Math.abs(expected))
+  if (!Number.isFinite(total) || Math.abs(total - expected) > 1e-12 * scale) {
+    throw new Error(
+      `load-only-distribution-invariant: 构件 ${face.id} 的虚面导荷合力 ` +
+        `${formatNumber(total)} N 与 q·A=${formatNumber(expected)} N 不符` +
+        `（a=${formatNumber(a)} m，b=${formatNumber(b)} m，q=${formatNumber(scaled)} N/m²）；` +
+        '这是派生内部的分配公式错误，请报告。',
+    )
+  }
+
+  for (const [index, edge] of edges.entries()) {
+    const intensity = intensities[index] ?? 0
+    if (intensity === 0) continue
+    const covers = coveringMembersOnEdge(
+      edge,
+      members,
+      memberToElement,
+      face,
+      tolerance,
+      label,
+    )
+    const force: [number, number, number] = [
+      intensity * forceDirection[0],
+      intensity * forceDirection[1],
+      intensity * forceDirection[2],
+    ]
+    const magnitude = Math.hypot(force[0], force[1], force[2])
+    for (const cover of covers) {
+      const element = memberToElement.get(cover.member.id)
+      if (element === undefined) {
+        throw new Error(
+          `派生内部不一致：虚面 ${face.id} 的边覆盖构件 ${cover.member.id} 没有派生单元；` +
+            '请报告这个缺陷。',
+        )
+      }
+      const axis = memberAxis(cover.member)
+      // 派生层没有"单元类型的局部轴"这个概念（那由适配层定义），这里只能沿用默认
+      // 规则的截面方向 `defaultSectionFrame`。它与 femrs frame3d 的局部 y/z 只在
+      // **水平 / 竖向**杆件上一致；斜杆的 v=(0,0,1) 并不与杆轴垂直，投影会算错。
+      // 与其静默给出错的 qy/qz，不如显式让用户拆成水平/竖向构件或改用壳。
+      const horizontal = Math.hypot(axis[0], axis[1])
+      if (horizontal > 1e-9 && Math.abs(axis[2]) > 1e-9) {
+        throw new Error(
+          `load-only-edge-oblique-unsupported: ${label}：虚面边 ` +
+            `${formatPoint(edge.start)} → ${formatPoint(edge.end)} 的承重构件 ` +
+            `${cover.member.id}（${cover.member.kind}）是斜杆；` +
+            '派生层只能按默认截面方向把面荷载投影成杆件局部横向均布荷载，' +
+            '而该约定只在水平 / 竖向杆件上与 frame3d 的局部轴一致，斜杆会投影错。' +
+            '请把该边拆成水平 / 竖向杆件，或改用参与刚度的结构板（behavior=structural）。',
+        )
+      }
+      const axial = dot3(force, axis)
+      if (Math.abs(axial) > 1e-9 * magnitude) {
+        throw new Error(
+          `load-only-edge-axial-unsupported: ${label}：虚面边 ` +
+            `${formatPoint(edge.start)} → ${formatPoint(edge.end)} 上的等效线荷载在构件 ` +
+            `${cover.member.id}（${cover.member.kind}）的轴线上有分量 ${formatNumber(axial)} N/m；` +
+            'IR 的 frame3d 均布荷载只有局部横向 qy/qz，轴向分量会被静默丢掉。' +
+            '请改用沿构件横向的面荷载方向（local-z），或把该边拆成能承受该方向的面 / 杆件。',
+        )
+      }
+      const frame = defaultSectionFrame(cover.member)
+      const qy = dot3(force, frame.u)
+      const qz = dot3(force, frame.v)
+      const current = frameUdl.get(element) ?? { qy: 0, qz: 0 }
+      const summed: FrameUdl = { qy: current.qy + qy, qz: current.qz + qz }
+      if (!Number.isFinite(summed.qy) || !Number.isFinite(summed.qz)) {
+        throw new Error(
+          `load-factor-overflow: ${label} 累加到构件 ${cover.member.id} 的线荷载不是有限数值` +
+            `（累计 ${formatNumber(current.qy)} / ${formatNumber(current.qz)}，` +
+            `本条 ${formatNumber(qy)} / ${formatNumber(qz)}）；请缩小荷载或系数。`,
+        )
+      }
+      frameUdl.set(element, summed)
+    }
+  }
+}
+
 /** 派生出的工况集合，以及组合需要的 `caseId → 工况名` 映射。 */
 interface DerivedLoadCases {
   readonly cases: readonly LoadCase[]
@@ -1682,6 +2194,9 @@ interface DerivedLoadCases {
  * **面荷载**在本层折算成壳单元的法向压力标量（`global-Z` 投影到单元法向、
  * `local-z` 直接取），同一壳的多条声明在**一个工况内逐条累加**，最后每个壳单元
  * 只产出一条 `ElementLoad`（见 {@link appendSurfaceLoad}）。
+ * **`behavior: 'load-only'` 的虚面**不派生壳：它的面荷载按单向 / 双向板规则
+ * 换算成周边梁 / 柱的均布线荷载（见 {@link appendLoadOnlySurfaceLoad}），
+ * 同一根梁被多条声明加载时按分量累加。
  * **全局方向线荷载仍然显式失败**：它需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}），
  * 而派生层拿不到适配层的轴约定。静默丢弃任何一条都会得到"看起来正常、实际偏小"的结果。
  */
@@ -1692,6 +2207,7 @@ function deriveLoadCases(
   memberToElement: ReadonlyMap<number, number>,
   elementById: ReadonlyMap<number, AnalysisElement>,
   nodeCoords: NodeCoordinateMap,
+  loadOnlyCorners: ReadonlyMap<number, readonly [Point3, Point3, Point3, Point3]>,
   context: AnchorContext,
   dofs: number,
 ): DerivedLoadCases {
@@ -1755,6 +2271,10 @@ function deriveLoadCases(
     // 壳单元 id → 本工况累计的法向压力（N/m²）。内核的 pressure 是单元属性、
     // 一个单元只有一个标量，所以先按单元累加，循环结束后再一次性写进 elementLoads。
     const shellPressures = new Map<number, number>()
+    // 杆件单元 id → 本工况累计的局部横向均布线荷载（qy/qz）：
+    // 同一根梁可能被同一虚面的多条面荷载、相邻虚面、或用户显式 LineLoad 同时作用，
+    // 这里按分量代数累加，线性静力下与多条 ElementLoad 相加等价。
+    const frameUdl = new Map<number, FrameUdl>()
     const groups: NodalGroups = new Map()
     const gravitySources: string[] = []
     let gravityTotal = 0
@@ -1855,19 +2375,35 @@ function deriveLoadCases(
           case 'line':
             appendLineLoad(load, name, pattern.name, factor, memberToElement, elementLoads)
             break
-          case 'surface':
-            appendSurfaceLoad(
-              load,
-              name,
-              pattern.name,
-              factor,
-              members,
-              memberToElement,
-              elementById,
-              nodeCoords,
-              shellPressures,
-            )
+          case 'surface': {
+            const loadOnly = loadOnlyCorners.get(load.member)
+            if (loadOnly === undefined) {
+              appendSurfaceLoad(
+                load,
+                name,
+                pattern.name,
+                factor,
+                members,
+                memberToElement,
+                elementById,
+                nodeCoords,
+                shellPressures,
+              )
+            } else {
+              appendLoadOnlySurfaceLoad(
+                load,
+                name,
+                pattern.name,
+                factor,
+                members,
+                memberToElement,
+                frameUdl,
+                loadOnly,
+                context.tolerance,
+              )
+            }
             break
+          }
           default:
             // 静态联合已经被上面的分支穷尽；这里处理的是运行时来自新版本的未知 kind。
             throw new Error(
@@ -1895,6 +2431,18 @@ function deriveLoadCases(
       if (pressure === 0) continue
       const components = Array.from({ length: SHELL4_LOAD_COMPONENTS.length }, () => 0)
       components[SHELL4_PRESSURE_COMPONENT] = pressure
+      elementLoads.push({ element, components })
+    }
+
+    // 虚面导荷：每个被加载的杆件写**一条**合并后的 ElementLoad（qy/qz 已按本工况
+    // 全部面荷载累加）。两个分量都为 0 时不写——它对结果没有任何作用。
+    // 这与用户显式 LineLoad 是两条独立记录，适配层按分量求和；用户的两份荷载
+    // （显式线荷载 + 虚面导荷）本就该同时存在，不构成冲突。
+    for (const [element, udl] of frameUdl) {
+      if (udl.qy === 0 && udl.qz === 0) continue
+      const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
+      components[1] = udl.qy
+      components[2] = udl.qz
       elementLoads.push({ element, components })
     }
 
@@ -2245,6 +2793,7 @@ export function deriveAnalysisModel(
     memberToElement,
     elementById,
     nodeCoords,
+    loadOnlyCorners,
     anchorContext,
     dofs,
   )

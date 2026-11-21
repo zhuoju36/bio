@@ -7,9 +7,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { NODE_SNAP_TOLERANCE, hashAnalysisModel } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
-  DocumentMember,
   LoadPattern,
   MaterialDef,
+  Point3,
   SectionDef,
   SectionProperties,
   SurfaceLoad,
@@ -103,9 +103,10 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v10',
+    'default/v11',
     'v6 = 截面改按形状注册表算特性；v7 = 复合截面换算；v8 = 板/墙开始派生成 shell4；' +
-      'v9 = 面荷载接通壳单元（楼面/墙面压力进 IR）；v10 = IR 携带分析类型（linear/modal/buckling）',
+      'v9 = 面荷载接通壳单元（楼面/墙面压力进 IR）；v10 = IR 携带分析类型（linear/modal/buckling）；' +
+      'v11 = load-only 虚面不派生单元、面荷载换算成周边梁线荷载',
   )
 })
 
@@ -641,7 +642,13 @@ const VIRTUAL_CORNERS = [
  * 四根梁的端点恰好落在虚面四角上，所以导荷时每条边都能找到"与边重合"的构件；
  * 结点也全部复用（不应产生只属于虚面的孤立结点）。
  */
-function virtualSlabModel(patch: Partial<StructModel> = {}): StructModel {
+function rectangularVirtualModel(width: number, height: number, patch: Partial<StructModel> = {}): StructModel {
+  const corners: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [width, 0, 0],
+    [width, height, 0],
+    [0, height, 0],
+  ]
   return {
     name: '虚面导荷',
     sections: [BEAM_SECTION, VIRTUAL_SECTION],
@@ -653,16 +660,20 @@ function virtualSlabModel(patch: Partial<StructModel> = {}): StructModel {
         behavior: 'load-only',
         sectionId: 8,
         materialId: 6,
-        points: [VIRTUAL_CORNERS[0], VIRTUAL_CORNERS[2]],
-        corners: VIRTUAL_CORNERS,
+        points: [corners[0], corners[2]],
+        corners,
       },
-      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[0], VIRTUAL_CORNERS[1]] },
-      { id: 3, kind: 'beam', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[1], VIRTUAL_CORNERS[2]] },
-      { id: 4, kind: 'beam', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[2], VIRTUAL_CORNERS[3]] },
-      { id: 5, kind: 'beam', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[3], VIRTUAL_CORNERS[0]] },
+      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[0], corners[1]] },
+      { id: 3, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[1], corners[2]] },
+      { id: 4, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[2], corners[3]] },
+      { id: 5, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[3], corners[0]] },
     ],
     ...patch,
   }
+}
+
+function virtualSlabModel(patch: Partial<StructModel> = {}): StructModel {
+  return rectangularVirtualModel(6, 4, patch)
 }
 
 /** 一个"单样式、单工况"的面荷载夹具（默认作用在虚面 1 上、global-Z）。 */
@@ -795,6 +806,329 @@ test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（
   assert.ok(virtual.model.elements.every((element) => element.type === 'frame3d'))
   assert.equal(shell.memberToElement.get(1), 1)
   assert.equal(virtual.memberToElement.get(1), undefined)
+
+  // 荷载位置也随之切换：结构板的面荷载落在 shell4（单元 1）上；虚面换算成四条边梁。
+  const shellLoaded = deriveAnalysisModel({ ...structural, ...surfaceCase(-10_000) })
+  const virtualLoaded = deriveAnalysisModel({ ...base, ...surfaceCase(-10_000) })
+  const shellLoads = shellLoaded.model.loadCases?.[0]?.elementLoads ?? []
+  const virtualLoads = virtualLoaded.model.loadCases?.[0]?.elementLoads ?? []
+  assert.equal(shellLoads.length, 1, '结构板：一条壳面荷载')
+  assert.equal(shellLoads[0]?.element, 1)
+  assert.deepEqual([...shellLoads[0]!.components], [0, 0, -10_000], '壳法向压力（水平板 n_z=1）')
+  assert.equal(virtualLoads.length, 4, '虚面：四条边梁各一条线荷载')
+  assert.deepEqual(
+    virtualLoads.map((load) => load.element).sort((a, b) => a - b),
+    [1, 2, 3, 4],
+    '虚面不再有壳单元荷载，四根梁各有一条',
+  )
+
+  // 显式 behavior='structural' 与省略 behavior 必须派生出逐位相同的 IR——
+  // 缺省语义不能因为字段的写法不同而改变结果。
+  const omitted: StructModel = {
+    ...structural,
+    members: structural.members.map((member) =>
+      member.id === 1
+        ? {
+            id: 1,
+            kind: 'slab',
+            sectionId: 7,
+            materialId: 6,
+            points: [SLAB_CORNERS[0], SLAB_CORNERS[2]],
+            corners: SLAB_CORNERS,
+          }
+        : member,
+    ),
+  }
+  assert.equal(
+    hashAnalysisModel(deriveAnalysisModel(omitted).model),
+    hashAnalysisModel(shell.model),
+    '省略 behavior 与显式 structural 必须等价',
+  )
+})
+
+/**
+ * 某构件在本工况内导出的**全局方向合力**（N）：Σ(q̄·长度)，q̄ 由局部 qy/qz
+ * 按 `defaultSectionFrame` 的横向轴还原。
+ *
+ * 默认规则下 frame3d 的局部 y/z 就是 `defaultSectionFrame` 的 u/v（与 femrs
+ * `local_axes` 一致），所以这个和就是荷载的真实合力；它也是"导荷总量守恒"的
+ * 独立验算口径——不是把派生代码里的中间量抄回来。
+ */
+function globalResultant(
+  result: ReturnType<typeof deriveAnalysisModel>,
+  model: StructModel,
+  direction: 0 | 1 | 2,
+): number {
+  let total = 0
+  for (const member of model.members) {
+    const element = result.memberToElement.get(member.id)
+    if (element === undefined) continue
+    const [qy = 0, qz = 0] = [
+      summedComponents(result, element)[1],
+      summedComponents(result, element)[2],
+    ]
+    const frame = defaultSectionFrame(member)
+    const first = member.points[0]
+    const last = member.points[member.points.length - 1]
+    if (first === undefined || last === undefined) continue
+    const length = Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2])
+    total += (qy * frame.u[direction] + qz * frame.v[direction]) * length
+  }
+  return total
+}
+
+/** 某构件在本工况内某个局部分量之和（IR 允许多条 ElementLoad 叠加）。 */
+function localComponent(
+  result: ReturnType<typeof deriveAnalysisModel>,
+  memberId: number,
+  component: 1 | 2,
+): number {
+  const element = result.memberToElement.get(memberId)
+  if (element === undefined) throw new Error(`构件 ${memberId} 没有派生单元`)
+  return summedComponents(result, element)[component] ?? 0
+}
+
+test('导荷（单向板 b/a=3）：只加载两条长边，每条 q·a/2，合力 = q·A', () => {
+  // 9 m × 3 m：a = 3（短边），b = 9（长边），b/a = 3 ≥ 2 → 单向板。
+  // 长边 = 边 1-2（member 2，底）与边 3-4（member 4，顶），各分到总荷载一半。
+  const model = rectangularVirtualModel(9, 3)
+  const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
+  const q = -10_000
+  const a = 3
+  const b = 9
+
+  const expectedLong = (q * a) / 2 // −15000 N/m
+  assert.equal(localComponent(result, 2, 2), expectedLong)
+  assert.equal(localComponent(result, 4, 2), expectedLong)
+  assert.equal(localComponent(result, 3, 1), 0, '短边不承担单向板荷载')
+  assert.equal(localComponent(result, 3, 2), 0)
+  assert.equal(localComponent(result, 5, 1), 0)
+  assert.equal(localComponent(result, 5, 2), 0)
+
+  // 合力 = 2 × (−15000 × 9) = −270000 = q·A（A = 27 m²）。
+  relative(globalResultant(result, model, 2), q * a * b, 1e-12, '单向板导荷合力')
+})
+
+test('导荷（双向板正方形）：4 条边各 q·a/4，合力 = q·A（1e-12）', () => {
+  const model = rectangularVirtualModel(4, 4)
+  const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
+  const q = -10_000
+  const a = 4
+
+  for (const memberId of [2, 3, 4, 5]) {
+    assert.equal(
+      localComponent(result, memberId, 2),
+      (q * a) / 4,
+      `正方形板每条边的均布线荷载应为 q·a/4，构件 ${memberId}`,
+    )
+  }
+  relative(globalResultant(result, model, 2), q * a * a, 1e-12, '正方形双向板合力')
+})
+
+test('导荷（双向板 b/a=1.5）：长边 q·a·(2b−a)/(4b)、短边 q·a/4，合力 = q·A（1e-12）', () => {
+  // 6 m × 4 m：a = 4（短边），b = 6（长边），b/a = 1.5 < 2 → 双向板。
+  const model = rectangularVirtualModel(6, 4)
+  const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
+  const q = -10_000
+  const a = 4
+  const b = 6
+
+  const expectedLong = (q * a * (2 * b - a)) / (4 * b) // −13333.33… N/m（长边 2、4）
+  const expectedShort = (q * a) / 4 // −10000 N/m（短边 3、5）
+  assert.equal(localComponent(result, 2, 2), expectedLong)
+  assert.equal(localComponent(result, 4, 2), expectedLong)
+  assert.equal(localComponent(result, 3, 2), expectedShort)
+  assert.equal(localComponent(result, 5, 2), expectedShort)
+
+  // 手算合力：2×(−13333.33×6) + 2×(−10000×4) = −240000 = q·A（A = 24）。
+  const handTotal = 2 * expectedLong * b + 2 * expectedShort * a
+  relative(handTotal, q * a * b, 1e-12, '手算长边/短边合力')
+  relative(globalResultant(result, model, 2), q * a * b, 1e-12, '双向板导荷合力')
+})
+
+test('导荷：荷载按工况对样式的系数缩放（factor = 0.5 时线荷载减半）', () => {
+  const model = rectangularVirtualModel(4, 4)
+  const result = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(-10_000, { factor: 0.5 }),
+  })
+  for (const memberId of [2, 3, 4, 5]) {
+    assert.equal(localComponent(result, memberId, 2), -5000)
+  }
+})
+
+test('导荷：边上没有梁 → 显式失败，消息给出该边两个端点坐标与可操作建议', () => {
+  const base = rectangularVirtualModel(6, 4)
+  // 去掉右边那根梁（member 3）：边 (6,0,0) → (6,4,0) 失去承重构件。
+  const model: StructModel = {
+    ...base,
+    members: base.members.filter((member) => member.id !== 3),
+  }
+  assert.throws(
+    () => deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) }),
+    /load-only-edge-unsupported[\s\S]*\(6, 0, 0\) → \(6, 4, 0\)[\s\S]*该边没有承重构件，请补梁或调整虚面/,
+  )
+})
+
+test('导荷：相邻两块虚面共享一根梁时逐条累加（同一梁上两份导荷相加）', () => {
+  // 两块 6×4 的虚面并排：A 的右边与 B 的左边重合于 x=6 的中间梁（member 9）。
+  const cornersA: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [6, 0, 0],
+    [6, 4, 0],
+    [0, 4, 0],
+  ]
+  const cornersB: readonly [Point3, Point3, Point3, Point3] = [
+    [6, 0, 0],
+    [12, 0, 0],
+    [12, 4, 0],
+    [6, 4, 0],
+  ]
+  const model: StructModel = {
+    name: '两块虚面共享梁',
+    sections: [BEAM_SECTION, VIRTUAL_SECTION],
+    materials: [C30],
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        behavior: 'load-only',
+        sectionId: 8,
+        materialId: 6,
+        points: [cornersA[0], cornersA[2]],
+        corners: cornersA,
+      },
+      {
+        id: 2,
+        kind: 'slab',
+        behavior: 'load-only',
+        sectionId: 8,
+        materialId: 6,
+        points: [cornersB[0], cornersB[2]],
+        corners: cornersB,
+      },
+      { id: 3, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
+      { id: 4, kind: 'beam', sectionId: 5, materialId: 6, points: [[6, 0, 0], [12, 0, 0]] },
+      { id: 5, kind: 'beam', sectionId: 5, materialId: 6, points: [[12, 0, 0], [12, 4, 0]] },
+      { id: 6, kind: 'beam', sectionId: 5, materialId: 6, points: [[12, 4, 0], [6, 4, 0]] },
+      { id: 7, kind: 'beam', sectionId: 5, materialId: 6, points: [[6, 4, 0], [0, 4, 0]] },
+      { id: 8, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 4, 0], [0, 0, 0]] },
+      // 共享的中间梁：A 的右边、B 的左边。
+      { id: 9, kind: 'beam', sectionId: 5, materialId: 6, points: [[6, 0, 0], [6, 4, 0]] },
+    ],
+    patterns: [
+      {
+        id: 10,
+        name: '楼面荷载样式',
+        kind: 'live',
+        loads: [
+          { kind: 'surface', member: 1, direction: 'global-Z', q: -10_000 },
+          { kind: 'surface', member: 2, direction: 'global-Z', q: -10_000 },
+        ],
+      },
+    ],
+    loadCases: [{ id: 10, name: '楼面荷载', patterns: [{ patternId: 10, factor: 1 }] }],
+  }
+  const result = deriveAnalysisModel(model)
+
+  // 每块板都是 6×4 的双向板：共享边是短边，各分到 q·a/4 = −10000 N/m。
+  assert.equal(
+    localComponent(result, 9, 2),
+    -20_000,
+    '同一根梁被两块虚面加载：−10000 + (−10000) = −20000 N/m',
+  )
+  relative(globalResultant(result, model, 2), -10_000 * 48, 1e-12, '两块虚面的总合力')
+})
+
+test('导荷：与用户显式 LineLoad 共存时按分量累加，不报冲突', () => {
+  const model = rectangularVirtualModel(4, 4)
+  const result = deriveAnalysisModel({
+    ...model,
+    patterns: [
+      {
+        id: 10,
+        name: '恒载样式',
+        kind: 'dead',
+        loads: [
+          { kind: 'surface', member: 1, direction: 'global-Z', q: -10_000 },
+          // 用户显式在底边梁上再加一路 local-z 线荷载：应相加，不是二选一。
+          { kind: 'line', member: 2, direction: 'local-z', q: -2000 },
+        ],
+      },
+    ],
+    loadCases: [{ id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] }],
+  })
+  assert.equal(localComponent(result, 2, 2), -12_000, '虚面 −10000 + 显式 −2000')
+  assert.equal(localComponent(result, 3, 2), -10_000, '其他边只有虚面荷载')
+})
+
+test('导荷（虚墙 local-z）：法向面荷载按边投影到梁/柱，合力 = q·A 且方向正确', () => {
+  // x-z 平面内的竖墙，宽 4 m、高 3 m；corners 顺序使 +n = −Y。
+  const corners: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [4, 0, 0],
+    [4, 0, 3],
+    [0, 0, 3],
+  ]
+  const model: StructModel = {
+    name: '虚墙导荷',
+    sections: [BEAM_SECTION, VIRTUAL_SECTION],
+    materials: [C30],
+    members: [
+      {
+        id: 1,
+        kind: 'wall',
+        behavior: 'load-only',
+        sectionId: 8,
+        materialId: 6,
+        points: [corners[0], corners[2]],
+        corners,
+      },
+      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[0], corners[1]] },
+      { id: 3, kind: 'column', sectionId: 5, materialId: 6, points: [corners[1], corners[2]] },
+      { id: 4, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[2], corners[3]] },
+      { id: 5, kind: 'column', sectionId: 5, materialId: 6, points: [corners[3], corners[0]] },
+    ],
+  }
+  const q = -2500
+  const result = deriveAnalysisModel({
+    ...model,
+    ...surfaceCase(q, { direction: 'local-z' }),
+  })
+
+  // a = 3（竖向短边），b = 4（水平长边）：双向板。
+  // 合力方向 = q × (+n) = (−2500)×(0,−1,0) = (0, +2500 N/m²)，总 +Y 30000 N。
+  relative(globalResultant(result, model, 1), -q * 4 * 3, 1e-12, '虚墙导荷合力')
+  // 底边梁的局部 y 轴 = +Y；force = intensity·n，n = −Y，所以 qy = −intensity。
+  const longIntensity = (q * 3 * (2 * 4 - 3)) / (4 * 4)
+  const shortIntensity = (q * 3) / 4
+  assert.equal(localComponent(result, 2, 1), -longIntensity, '底边长边的 qy')
+  assert.equal(localComponent(result, 3, 2), -shortIntensity, '右柱短边的 qz')
+  assert.ok(
+    Math.abs(localComponent(result, 2, 2)) < 1e-12,
+    '竖墙的 Y 向面荷载在水平梁上没有 qz 分量',
+  )
+})
+
+test('导荷：非矩形虚面显式失败（矩形公式不能套到斜四边形上）', () => {
+  // 把右上角点往 x 向拉 1 m：对边不再相等、相邻边不再垂直。
+  const trapezoid: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [6, 0, 0],
+    [5, 4, 0],
+    [0, 4, 0],
+  ]
+  const base = virtualSlabModel()
+  const model: StructModel = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 1 ? { ...member, points: [trapezoid[0], trapezoid[2]], corners: trapezoid } : member,
+    ),
+  }
+  assert.throws(
+    () => deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) }),
+    /load-only-face-not-rectangular[\s\S]*矩形/,
+  )
 })
 
 test('派生：支撑 / 桁架杆 / 基础仍显式拒绝（不按 frame3d / shell4 偷算）', () => {
@@ -1235,10 +1569,22 @@ const E2E_SKIP =
       ? '未找到 bio-struct-solver-femrs 的构建产物（先执行 tsc -b）'
       : false
 
-/** 适配层的最小结构类型：只声明本用例用到的两个导出。 */
+/** 适配层的最小结构类型：只声明本文件用到的导出。 */
+interface E2EEndForces {
+  readonly values: Float64Array
+  readonly offsets: Uint32Array
+  readonly elementIds: Uint32Array
+}
+
+interface E2ECaseResult {
+  readonly displacements?: readonly number[]
+  readonly reactions?: Float64Array
+  readonly localEndForces?: E2EEndForces
+}
+
 interface E2ESolver {
   solve(model: AnalysisModel): Promise<{
-    readonly cases: Record<string, { readonly displacements?: readonly number[] }>
+    readonly cases: Readonly<Record<string, E2ECaseResult>>
   }>
 }
 
@@ -1410,3 +1756,73 @@ test('派生：modal → linear 切换改变 inputHash（旧模态结果不会�
     'modal 的 IR 带 analysisType/模态数，linear 不带——切换必然失效',
   )
 })
+
+/* ───────── 真机端到端：load-only 虚面导荷 → femrs 反力平衡 ───────── */
+
+test(
+  '真机端到端：load-only 虚面 + 四边梁（简支）→ Σ反力 = q·A（1e-9），四根梁都有端力',
+  { skip: E2E_SKIP },
+  async (t) => {
+    // 6 m × 4 m 楼面：虚面不参与刚度，四周四根梁组成简支网格（四角 pinned）。
+    const base = virtualSlabModel()
+    const model: StructModel = {
+      ...base,
+      ...surfaceCase(-10_000),
+      supports: [
+        { id: 1, target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'pinned' },
+        { id: 2, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'pinned' },
+        { id: 3, target: { kind: 'member-end', member: 3, end: 'j' }, preset: 'pinned' },
+        { id: 4, target: { kind: 'member-end', member: 5, end: 'i' }, preset: 'pinned' },
+      ],
+    }
+    const derived = deriveAnalysisModel(model)
+    assert.equal(derived.model.elements.length, 4, '虚面不派生单元，只有四根梁')
+    assert.equal(derived.model.restraints?.length, 4)
+
+    const adapter = await loadFemrsAdapter()
+    const modulePath = FEMRS_PATH
+    assert.ok(modulePath !== undefined, 'E2E_SKIP 为 false 时 femrs 产物必须存在')
+    const solver = new adapter.FemrsSolver({
+      load: adapter.createNodeLoader({ modulePath }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const solved = await solver.solve(derived.model)
+    const result = solved.cases['楼面荷载']
+    assert.ok(result !== undefined, '单工况静力求解必须给出结果')
+
+    // ① 总反力 = q·A：q = −10000 N/m²、A = 24 m² → 外荷载 −240000 N，
+    //    支座对结构的作用力为 +240000 N。虚面导荷若漏边/漏荷载，这里会立刻偏小。
+    const reactions = result.reactions
+    assert.ok(reactions !== undefined, '静力求解必须给出反力')
+    const dofs = derived.model.dofs ?? 6
+    let sumZ = 0
+    for (let index = 2; index < reactions.length; index += dofs) {
+      sumZ += reactions[index] ?? 0
+    }
+    const expected = 10_000 * 24
+    const error = Math.abs((sumZ - expected) / expected)
+    t.diagnostic(
+      `虚面导荷反力：ΣRz=${sumZ.toFixed(6)} N（期望 ${expected}），相对误差 ${error.toExponential(3)}`,
+    )
+    assert.ok(error < 1e-9, `总反力 ${sumZ} 与 q·A=${expected} 不符（相对误差 ${error}）`)
+
+    // ② 四根梁都真的分担了荷载（能读到端力，且不是全零）。
+    const endForces = result.localEndForces
+    assert.ok(endForces !== undefined, 'femrs 必须返回局部端力')
+    const byElement = new Map<number, number[]>()
+    for (let index = 0; index < endForces.elementIds.length; index += 1) {
+      const start = endForces.offsets[index]
+      const end = endForces.offsets[index + 1]
+      const elementId = endForces.elementIds[index]
+      if (start === undefined || end === undefined || elementId === undefined) continue
+      byElement.set(elementId, Array.from(endForces.values.slice(start, end)))
+    }
+    for (const elementId of [1, 2, 3, 4]) {
+      const values = byElement.get(elementId)
+      assert.ok(values !== undefined, `单元 ${elementId}（梁）必须有端力`)
+      const peak = Math.max(...values.map((value) => Math.abs(value)))
+      assert.ok(peak > 1, `单元 ${elementId}（梁）端力全为零，说明它没有分担导荷`)
+    }
+    t.diagnostic(`四根梁的端力量级：${[1, 2, 3, 4].map((id) => Math.max(...(byElement.get(id) ?? [0]).map((value) => Math.abs(value))).toExponential(3)).join(' / ')} N`)
+  },
+)
