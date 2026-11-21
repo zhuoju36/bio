@@ -97,8 +97,8 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.deepEqual(result.model.combinations, [])
   assert.equal(
     result.fingerprint,
-    'default/v7',
-    'v6 = 截面改按形状注册表算特性；v7 = 复合截面换算（props 加 composite 明细、多材料按 n 折算）',
+    'default/v8',
+    'v6 = 截面改按形状注册表算特性；v7 = 复合截面换算；v8 = 板/墙开始派生成 shell4',
   )
 })
 
@@ -341,16 +341,283 @@ test('派生：材料缺 E 或 E 非法时显式失败，绝不猜一个值', ()
   assert.throws(() => deriveAnalysisModel(modelWithNaN), /缺少有效的弹性模量 E/)
 })
 
-test('派生：板与墙在默认规则下显式失败，不静默降级', () => {
-  const model: StructModel = {
-    name: '带板',
-    sections: [BEAM_SECTION],
+/* ─────────────── 板 / 墙 → shell4（显式四角点 + 显式厚度） ─────────────── */
+
+/**
+ * 板截面：`params.thickness` 是壳厚的**唯一**来源。
+ *
+ * 形状名仍写 `rect` 只是标识：壳派生只读 `thickness`，不按形状算 A/Iu/Iv/J
+ * （文档校验器对"只被板/墙引用"的截面不要求 b/h，见 validate-document.ts）。
+ */
+const SLAB_SECTION: SectionDef = {
+  id: 7,
+  name: '板 t=200',
+  shape: 'rect',
+  params: { thickness: 0.2 },
+}
+
+/** 水平板四角点（沿周边顺序 1→2→3→4）；points 用其对角 corners[0] / corners[2]。 */
+const SLAB_CORNERS = [
+  [0, 0, 0],
+  [6, 0, 0],
+  [6, 4, 0],
+  [0, 4, 0],
+] as const
+
+/** 一块水平板：corners 给出 4 个结点，points 只是两个对角角点。 */
+function slabModel(patch: Partial<StructModel> = {}): StructModel {
+  return {
+    name: '板',
+    sections: [SLAB_SECTION],
     materials: [C30],
-    members: [{ id: 1, kind: 'slab', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] }],
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 7,
+        materialId: 6,
+        points: [SLAB_CORNERS[0], SLAB_CORNERS[2]],
+        corners: SLAB_CORNERS,
+      },
+    ],
+    ...patch,
   }
-  assert.throws(() => deriveAnalysisModel(model), /不支持构件类型 slab/)
-  assert.equal(isSupportedByDefaultRules('slab'), false)
+}
+
+test('派生：板 → shell4，4 个结点来自显式 corners，props 为 E / thickness / nu', () => {
+  const result = deriveAnalysisModel(slabModel())
+  const element = result.model.elements[0]
+  assert.equal(element?.type, 'shell4')
+  assert.equal(element?.nodes.length, 4, '平壳是 4 结点单元')
+  assert.equal(result.model.dofs, 6, '平壳每结点 6 自由度（u,v,w,θx,θy,θz）')
+
+  const coords = element?.nodes.map((id) =>
+    result.model.nodes.find((node) => node.id === id)?.coords,
+  )
+  assert.deepEqual(
+    coords,
+    [
+      [0, 0, 0],
+      [6, 0, 0],
+      [6, 4, 0],
+      [0, 4, 0],
+    ],
+    '结点坐标必须就是 corners 的顺序',
+  )
+  assert.equal(result.memberToNodes.get(1)?.length, 4)
+
+  assert.equal(element?.props?.['E'], 3.0e10, 'E 由材料统一补进 props')
+  assert.equal(element?.props?.['thickness'], 0.2)
+  assert.equal(
+    element?.props?.['nu'],
+    0.2,
+    '材料没给 ν 时派生显式写 0.2——壳内核没有缺省 ν，不能留给适配层编',
+  )
+  assert.equal(element?.props?.['bDir'], undefined, '壳不写截面方向 bDir/hDir')
+
+  assert.equal(isSupportedByDefaultRules('slab'), true)
+  assert.equal(isSupportedByDefaultRules('wall'), true)
   assert.equal(isSupportedByDefaultRules('beam'), true)
+})
+
+test('派生：墙 → shell4，材料给了 ν 时用材料值，不被 0.2 覆盖', () => {
+  const model: StructModel = {
+    name: '墙',
+    sections: [{ id: 8, name: '墙 t=300', shape: 'rect', params: { thickness: 0.3 } }],
+    materials: [{ ...C30, nu: 0.25 }],
+    members: [
+      {
+        id: 1,
+        kind: 'wall',
+        sectionId: 8,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [4, 0, 3],
+        ],
+        corners: [
+          [0, 0, 0],
+          [4, 0, 0],
+          [4, 0, 3],
+          [0, 0, 3],
+        ],
+      },
+    ],
+  }
+  const result = deriveAnalysisModel(model)
+  const element = result.model.elements[0]
+  assert.equal(element?.type, 'shell4')
+  assert.equal(element?.props?.['nu'], 0.25)
+  assert.equal(element?.props?.['thickness'], 0.3)
+})
+
+test('派生：板/墙缺 corners 时显式失败，不用 points + 宽度方向猜', () => {
+  const model = slabModel({
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 7,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [6, 4, 0],
+        ],
+      },
+    ],
+  })
+  assert.throws(
+    () => deriveAnalysisModel(model),
+    /shell-corners-missing[\s\S]*宽度方向[\s\S]*矩形/,
+  )
+})
+
+test('派生：points 与 corners 不一致时显式失败（壳结点与端点锚点不能各说各话）', () => {
+  const model = slabModel({
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 7,
+        materialId: 6,
+        // 相邻角点（应为对角 corners[0] / corners[2]）：壳结点与 points 锚点会错位。
+        points: [
+          [0, 0, 0],
+          [0, 4, 0],
+        ],
+        corners: SLAB_CORNERS,
+      },
+    ],
+  })
+  assert.throws(
+    () => deriveAnalysisModel(model),
+    /shell-corners-inconsistent[\s\S]*points 首点/,
+  )
+})
+
+test('派生：corners 相邻点重合 / 共线时显式失败（不退化成零面积单元）', () => {
+  const duplicate = slabModel({
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 7,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [6, 4, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [0, 0, 0],
+          [6, 4, 0],
+          [0, 4, 0],
+        ],
+      },
+    ],
+  })
+  assert.throws(() => deriveAnalysisModel(duplicate), /member-corners-degenerate/)
+
+  const collinear = slabModel({
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 7,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [2, 0, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [2, 0, 0],
+          [3, 0, 0],
+        ],
+      },
+    ],
+  })
+  assert.throws(
+    () => deriveAnalysisModel(collinear),
+    /member-corners-degenerate[\s\S]*面积为零/,
+  )
+})
+
+test('派生：板/墙截面缺 params.thickness 时显式失败，不按 b/h 猜', () => {
+  const model = slabModel({
+    sections: [BEAM_SECTION],
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 5,
+        materialId: 6,
+        points: [SLAB_CORNERS[0], SLAB_CORNERS[2]],
+        corners: SLAB_CORNERS,
+      },
+    ],
+  })
+  assert.throws(
+    () => deriveAnalysisModel(model),
+    /shell-section-thickness-missing[\s\S]*params\.thickness/,
+  )
+})
+
+test('派生：板/墙截面厚度非正 / NaN 时显式失败', () => {
+  for (const thickness of [0, -0.2, Number.NaN]) {
+    const model = slabModel({
+      sections: [
+        { id: 9, name: '坏板截面', shape: 'rect', params: { thickness } },
+      ],
+      members: [
+        {
+          id: 1,
+          kind: 'slab',
+          sectionId: 9,
+          materialId: 6,
+          points: [SLAB_CORNERS[0], SLAB_CORNERS[2]],
+          corners: SLAB_CORNERS,
+        },
+      ],
+    })
+    assert.throws(
+      () => deriveAnalysisModel(model),
+      /shell-section-thickness-invalid[\s\S]*正的有限数/,
+      `厚度 ${String(thickness)} 必须被拒绝`,
+    )
+  }
+})
+
+test('派生：shell4 的 points 必须恰好是两个对角角点（4 个会被误当成壳结点）', () => {
+  const model = slabModel({
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 7,
+        materialId: 6,
+        points: SLAB_CORNERS,
+        corners: SLAB_CORNERS,
+      },
+    ],
+  })
+  assert.throws(() => deriveAnalysisModel(model), /points 表示两个\*\*对角角点\*\*/)
+})
+
+test('派生：支撑 / 桁架杆 / 基础仍显式拒绝（不按 frame3d / shell4 偷算）', () => {
+  for (const kind of ['brace', 'truss', 'foundation'] as const) {
+    const model: StructModel = {
+      name: kind,
+      sections: [BEAM_SECTION],
+      materials: [C30],
+      members: [
+        { id: 1, kind, sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
+      ],
+    }
+    assert.throws(() => deriveAnalysisModel(model), /不支持构件类型/, `${kind} 必须被拒绝`)
+    assert.equal(isSupportedByDefaultRules(kind), false)
+  }
 })
 
 test('派生：可自定义规则（例如把板映射到自定义单元类型与属性）', () => {
@@ -366,17 +633,11 @@ test('派生：可自定义规则（例如把板映射到自定义单元类型�
     }),
     fingerprint: 'custom/v1',
   }
-  const model: StructModel = {
-    name: '带板',
-    sections: [BEAM_SECTION],
-    materials: [C30],
-    members: [
-      { id: 1, kind: 'slab', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
-    ],
-  }
+  const model = slabModel()
   const result = deriveAnalysisModel(model, rules)
   assert.equal(result.model.elements[0]!.type, 'shell4')
   assert.equal(result.model.elements[0]!.props?.['b'], 0.2)
+  assert.equal(result.model.elements[0]!.nodes.length, 4, '结点数仍由 corners 决定')
   assert.equal(result.fingerprint, 'custom/v1')
 })
 

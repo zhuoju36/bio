@@ -35,6 +35,40 @@ export interface ElementTypeSpec {
 }
 
 /**
+ * femrs 的 `shell4`（4 结点平壳）能力声明。
+ *
+ * ## 签名反推
+ *
+ * 内核入口是 `addShell4(id, nodes[4], e, nu, thickness, density)`
+ * （`femrs/crates/fem-wasm/src/lib.rs`，映射到 `Shell4::new(id, nodes, e, nu, thickness)`
+ * 与 `.with_density(density)`）。因此：
+ *  - `nodeCount = 4`：四边形壳，结点按 1→2→3→4 沿周边顺序排列；
+ *  - `requiredProps = ['E', 'nu', 'thickness']`：板弯曲刚度
+ *    `D = E·t³/(12(1−ν²))` 与剪切模量 `G = E/(2(1+ν))` 都要求这三项必填
+ *    （内核 `Shell4::new` 没有缺省 ν，与 `addFrame3D` 不同）；
+ *  - `density` **故意不进 `requiredProps`**：它只影响自重，缺省时适配层给内核传 0
+ *    （= 不产生自重）；"自重工况 + 材料缺 density"由派生层显式拒绝（见 `derive.ts`
+ *    的 `assertSelfWeightMaterials`），不在类型声明里重复裁决。
+ *
+ * ## 为什么 `loadComponents` 是 0
+ *
+ * 内核**没有**壳单元的面荷载入口：`addShell4` 签名里没有 `q`，
+ * `Shell4` 没有实现 `Element::equivalent_nodal_loads`（trait 缺省返回零向量），
+ * wasm 侧只有结点集中力 `addLoad`。所以 shell4 没有可声明的"局部均布荷载分量"——
+ * 声明成任何数字都会制造"面荷载已经接通"的假象。`loadComponents: 0` 配空支持表，
+ * 让任何长度不对的 `ElementLoad` 在 IR 校验里被机械拒绝；派生层则更早地用
+ * `surface-load-unsupported` 说明内核缺口（见 `derive.ts`）。
+ */
+export const SHELL4_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'shell4',
+  nodeCount: 4,
+  loadComponents: 0,
+  supportedLoadComponents: [],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description: '4 结点平壳（膜 Q4 + MITC4 板弯曲，每结点 6 自由度；内核无面荷载入口）',
+}
+
+/**
  * 单元类型注册表。
  *
  * **模型声明"我需要什么"，求解器声明"我支持什么"**，

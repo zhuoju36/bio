@@ -450,6 +450,40 @@ test('样式系数：结点荷载的每个分量都按 factor 缩放', () => {
   )
 })
 
+test('样式系数：负系数把荷载反向，且模与同值正系数相同（ADR-0020 §七）', () => {
+  // 负系数是表达"反向荷载"（风吸、反向土压力、卸载）的自然方式，
+  // 不需要额外的方向取反字段；派生按 荷载 × factor 缩放，负号应原样进分量。
+  const deriveWith = (factor: number) =>
+    deriveAnalysisModel(
+      frame(
+        single(
+          10,
+          '恒载',
+          [{ kind: 'line', member: 3, direction: 'local-z', q: -8000 }],
+          { factor },
+        ),
+      ),
+    )
+  const positive = deriveWith(1.5)
+  const negative = deriveWith(-1.5)
+  const positiveComponents =
+    (positive.model.loadCases?.[0]?.elementLoads ?? [])[0]?.components ?? []
+  const negativeComponents =
+    (negative.model.loadCases?.[0]?.elementLoads ?? [])[0]?.components ?? []
+
+  assert.deepEqual(
+    negativeComponents,
+    positiveComponents.map((value) => (value === 0 ? 0 : -value)),
+    '负系数必须逐分量取反（0 保持 +0，不产生 -0）',
+  )
+  assert.equal(
+    Math.abs(negativeComponents[2] ?? 0),
+    Math.abs(positiveComponents[2] ?? 0),
+    '取反不改变模',
+  )
+  assert.ok((positiveComponents[2] ?? 0) < 0 && (negativeComponents[2] ?? 0) > 0, '方向相反')
+})
+
 test('同一样式被两个工况以不同系数引用：结果各自正确且不同', () => {
   const pattern: LoadPattern = {
     id: 10,
@@ -576,13 +610,50 @@ test('线荷载：q=0 显式失败，不产出全零 ElementLoad', () => {
   )
 })
 
-test('面荷载：显式失败并说明需要壳单元', () => {
+test('面荷载：local-z / global-Z 显式失败，消息指向内核缺口（addShell4 无 q、等效荷载为零）', () => {
+  for (const direction of ['global-Z', 'local-z'] as const) {
+    assert.throws(
+      () =>
+        deriveAnalysisModel(
+          frame(single(10, '恒载', [{ kind: 'surface', member: 3, direction, q: -5 }])),
+        ),
+      /surface-load-unsupported[\s\S]*addShell4[\s\S]*equivalent_nodal_loads[\s\S]*q·A\/4/,
+      `方向 ${direction} 必须显式拒绝并说明内核缺口`,
+    )
+  }
+})
+
+test('面荷载：global-X / local-x 等方向显式拒绝（壳只承受法向压力）', () => {
+  for (const direction of ['global-X', 'local-x', 'global-Y', 'local-y'] as const) {
+    assert.throws(
+      () =>
+        deriveAnalysisModel(
+          frame(single(10, '恒载', [{ kind: 'surface', member: 3, direction, q: -5 }])),
+        ),
+      /surface-load-direction-unsupported[\s\S]*global-Z \/ local-z/,
+      `方向 ${direction} 不是壳能表达的面荷载`,
+    )
+  }
+})
+
+test('面荷载：悬空构件 / 非有限集度也被显式拒绝（错误可操作）', () => {
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame(single(10, '恒载', [{ kind: 'surface', member: 3, direction: 'local-z', q: -5 }])),
+        frame(single(10, '恒载', [{ kind: 'surface', member: 999, direction: 'local-z', q: -5 }])),
       ),
-    /surface-load-unsupported[\s\S]*面荷载需要壳单元/,
+    /不存在的构件 999/,
+  )
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame(
+          single(10, '恒载', [
+            { kind: 'surface', member: 3, direction: 'local-z', q: Number.NaN },
+          ]),
+        ),
+      ),
+    /surface-load-magnitude-invalid/,
   )
 })
 
@@ -689,6 +760,30 @@ test('组合：引用不存在的 caseId 时显式失败', () => {
         }),
       ),
     /combination-case-missing[\s\S]*不存在的荷载工况 id 99/,
+  )
+})
+
+test('组合：factors 里的 caseId 指向组合 id 时报悬空 caseId（组合不能引用组合，ADR-0020 §八）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame({
+          ...combined(single(10, '恒载', []), single(11, '风载', [])),
+          loadCombinations: [
+            { id: 20, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 10, factor: 1.2 }] },
+            // 20 是**组合** id，不是工况 id：IR 的组合只按工况名索引，
+            // 这里必须报"悬空的 caseId"，而不是把组合当工况静默展开。
+            { id: 21, name: '嵌套组合', kind: 'fundamental', factors: [{ caseId: 20, factor: 1 }] },
+          ],
+        }),
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /combination-case-missing/)
+      assert.match(error.message, /不存在的荷载工况 id 20/)
+      assert.match(error.message, /嵌套组合/, '消息必须点名是哪条组合引用了它')
+      return true
+    },
   )
 })
 
