@@ -7,10 +7,15 @@ import { newGuid } from '@zhuoju36/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
+  createBuiltinSectionShapeRegistry,
   materialFromLibrary,
   sectionFromLibrary,
 } from '@zhuoju36/bio-struct-analysis'
-import type { LibrarySpec, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type {
+  LibrarySpec,
+  ProjectDocument,
+  SectionLibraryEntry,
+} from '@zhuoju36/bio-struct-analysis'
 import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
 
 import {
@@ -76,6 +81,15 @@ function sectionEntry(entryId: string) {
   return entry
 }
 
+/** 内置形状注册表：库条目的特性由公式算，测试按同一条路径取数（不是另写一份公式）。 */
+const SHAPES = createBuiltinSectionShapeRegistry()
+
+function computeEntry(entry: SectionLibraryEntry) {
+  const spec = SHAPES.get(entry.shape)
+  if (spec === undefined) throw new Error(`夹具错误：形状 ${entry.shape} 没有内置公式`)
+  return spec.compute(entry.params, entry.outline === undefined ? {} : { outline: entry.outline })
+}
+
 /* ─────────────────────────── 数据质量 ─────────────────────────── */
 
 test('材料库：id / kind / version 正确，材料条目覆盖 C20–C50 与 Q235/Q355', () => {
@@ -135,12 +149,18 @@ test('材料库条目不含任何规范强度字段（ADR-0019 §二/§四）', 
   }
 })
 
-test('截面库：四类型号齐全、尺寸用米、特性 A/Iu/Iv/J 均为正', () => {
+test('截面库：八条型号齐全、尺寸用米、只给 params（特性由形状公式算）', () => {
   assert.deepEqual(
     GB_CN_SECTION_ENTRIES.map((entry) => entry.entryId),
-    ['HW200x200', 'HW300x300', 'HM294x200', 'BOX200x200x12'],
+    ['HW200x200', 'HW300x300', 'HM294x200', 'BOX200x200x12', 'CHS400x12', 'C20a', 'L100x10', 'Z200x70x2.5'],
   )
   for (const entry of GB_CN_SECTION_ENTRIES) {
+    assert.equal(
+      entry.properties,
+      undefined,
+      `${entry.entryId} 不应写死 properties：特性由形状公式算，写死就成了第二套真相`,
+    )
+    assert.equal(SHAPES.has(entry.shape), true, `${entry.entryId} 的形状 ${entry.shape} 必须有内置公式`)
     for (const [key, value] of Object.entries(entry.params)) {
       assert.ok(
         Number.isFinite(value) && value > 0,
@@ -148,38 +168,120 @@ test('截面库：四类型号齐全、尺寸用米、特性 A/Iu/Iv/J 均为正
       )
       assert.ok(value < 1, `${entry.entryId}.params.${key}=${value} 看着像毫米：文档层一律米`)
     }
-    assert.ok(entry.properties !== undefined, `${entry.entryId} 必须给出 properties`)
+    const computed = computeEntry(entry)
     for (const key of ['A', 'Iu', 'Iv', 'J'] as const) {
-      const value = entry.properties[key]
-      assert.ok(Number.isFinite(value) && value > 0, `${entry.entryId}.properties.${key} 必须为正`)
+      const value = computed[key]
+      assert.ok(
+        Number.isFinite(value) && value > 0,
+        `${entry.entryId} 算出的 ${key} 必须为正的有限数，实际 ${String(value)}`,
+      )
     }
   }
 })
 
-test('截面库：HW300×300 特性与名义尺寸公式一致（与规格表的差异只在圆角）', () => {
-  const properties = sectionEntry('HW300x300').properties
-  if (properties === undefined) throw new Error('夹具错误：HW300x300 缺 properties')
+/** 旧 `hSectionProperties` 的公式（改造前库里写死特性的来源），用于回归对拍。 */
+function legacyHSection(h: number, b: number, tw: number, tf: number) {
+  const hw = h - 2 * tf
+  return {
+    A: 2 * b * tf + hw * tw,
+    Iu: (b * h ** 3 - (b - tw) * hw ** 3) / 12,
+    Iv: (2 * tf * b ** 3 + hw * tw ** 3) / 12,
+    J: (2 * b * tf ** 3 + hw * tw ** 3) / 3,
+  }
+}
 
-  // 手算值（h=0.3, b=0.3, tw=0.01, tf=0.015，不含圆角）：
-  //   A  = 2×0.3×0.015 + 0.27×0.01            = 0.0117 m²
-  //   Iu = [0.3×0.3³ − 0.29×0.27³]/12         = 1.9933e-4 m⁴
-  //   Iv = [2×0.015×0.3³ + 0.27×0.01³]/12     = 6.752e-5 m⁴
-  assert.ok(Math.abs(properties.A - 0.0117) < 1e-9, `A=${properties.A}`)
-  assert.ok(Math.abs(properties.Iu - 1.9933e-4) < 1e-8, `Iu=${properties.Iu}`)
-  assert.ok(Math.abs(properties.Iv - 6.752e-5) < 1e-8, `Iv=${properties.Iv}`)
-  assert.ok(properties.Iu > properties.Iv, 'H 型钢的强轴必须是 Iu')
+test('截面库：HW/HM 三型号与改造前 hSectionProperties 的旧值逐位相同（<2% 回归门槛）', () => {
+  for (const entryId of ['HW200x200', 'HW300x300', 'HM294x200']) {
+    const entry = sectionEntry(entryId)
+    const { h, b, tw, tf } = entry.params as Record<string, number>
+    const expected = legacyHSection(h!, b!, tw!, tf!)
+    const computed = computeEntry(entry)
+    for (const key of ['A', 'Iu', 'Iv', 'J'] as const) {
+      const relative = Math.abs(computed[key] - expected[key]) / Math.max(Math.abs(expected[key]), 1)
+      assert.ok(
+        relative < 0.02,
+        `${entryId}.${key} 与旧值偏差 ${(relative * 100).toFixed(3)}% 超过 2%：` +
+          `新 ${computed[key]} vs 旧 ${expected[key]}`,
+      )
+      // 实际上同一套公式，差别只来自浮点结合顺序，远小于 1e-12。
+      assert.ok(relative < 1e-12, `${entryId}.${key} 应与旧公式逐位一致（相对 ${relative}）`)
+    }
+  }
+
+  // 手算（HW300×300×10×15，不含圆角）：
+  //   A  = 2×0.3×0.015 + 0.27×0.01        = 0.0117 m²
+  //   Iu = [0.3×0.3³ − 0.29×0.27³]/12     = 1.9932749e-4 m⁴
+  //   Iv = [2×0.015×0.3³ + 0.27×0.01³]/12 = 6.75225e-5 m⁴
+  const hw300 = computeEntry(sectionEntry('HW300x300'))
+  assert.ok(Math.abs(hw300.A - 0.0117) < 1e-12, `A=${hw300.A}`)
+  assert.ok(Math.abs(hw300.Iu - 1.9932749999999996e-4) < 1e-12, `Iu=${hw300.Iu}`)
+  assert.ok(Math.abs(hw300.Iv - 6.752249999999999e-5) < 1e-12, `Iv=${hw300.Iv}`)
+  assert.ok(hw300.Iu > hw300.Iv, 'H 型钢的强轴必须是 Iu')
+})
+
+test('截面库：与 GB/T 11263 规格表（含圆角）的偏差来自圆角，A/Iu 偏小 2%–5%', () => {
+  // 规格表值（GB/T 11263-2017，单位换算成 m² / m⁴；含圆角、含工艺偏差）。
+  // 注意：**不是**把规格表值当权威——本库按名义尺寸算（无圆角），
+  // 需要逐位对照的项目应自建规格表库并显式给 properties。
+  const specTable = {
+    HW200x200: { A: 6.353e-3, Iu: 4.72e-5, Iv: 1.6e-5 },
+    HW300x300: { A: 1.198e-2, Iu: 2.04e-4, Iv: 6.75e-5 },
+    HM294x200: { A: 7.303e-3, Iu: 1.14e-4, Iv: 1.6e-5 },
+  } as const
+  for (const [entryId, expected] of Object.entries(specTable)) {
+    const computed = computeEntry(sectionEntry(entryId))
+    const deviation = (actual: number, reference: number) => (actual - reference) / reference
+    const aDev = deviation(computed.A, expected.A)
+    const iuDev = deviation(computed.Iu, expected.Iu)
+    const ivDev = deviation(computed.Iv, expected.Iv)
+    // 圆角材料加在翼缘与腹板交界处，对 Iu 的贡献大于对 A 的贡献；因此 A、Iu 一律偏小
+    // （偏保守），Iv 几乎不受影响。整个偏差必须落在 5% 以内，否则说明公式或尺寸抄错了。
+    assert.ok(aDev > -0.05 && aDev < 0.02, `${entryId} A 偏差 ${(aDev * 100).toFixed(2)}% 超限`)
+    assert.ok(iuDev > -0.05 && iuDev < 0.02, `${entryId} Iu 偏差 ${(iuDev * 100).toFixed(2)}% 超限`)
+    assert.ok(Math.abs(ivDev) < 0.02, `${entryId} Iv 偏差 ${(ivDev * 100).toFixed(2)}% 应小于 2%`)
+  }
 })
 
 test('截面库：方箱 Iu≈Iv（正方形）、扭转常数按闭口薄壁近似为正', () => {
-  const properties = sectionEntry('BOX200x200x12').properties
-  if (properties === undefined) throw new Error('夹具错误：BOX 缺 properties')
-
-  assert.ok(Math.abs(properties.Iu - properties.Iv) < 1e-12, '正方形箱形的两个主轴惯性矩必须相等')
+  const computed = computeEntry(sectionEntry('BOX200x200x12'))
+  assert.ok(Math.abs(computed.Iu - computed.Iv) < 1e-12, '正方形箱形的两个主轴惯性矩必须相等')
   // A = 0.2² − 0.176² = 0.009024 m²；I = (0.2⁴ − 0.176⁴)/12 = 5.3373952e-5 m⁴。
-  assert.ok(Math.abs(properties.A - 0.009024) < 1e-12, `A=${properties.A}`)
-  assert.ok(Math.abs(properties.Iu - 5.3373952e-5) < 1e-15, `Iu=${properties.Iu}`)
-  // J = 4·Am²·t/sm ≈ 7.974e-5 m⁴（近似值，误差来源见 sections.ts 文件头）。
-  assert.ok(Math.abs(properties.J - 7.974e-5) < 1e-8, `J=${properties.J}`)
+  assert.ok(Math.abs(computed.A - 0.009024) < 1e-12, `A=${computed.A}`)
+  assert.ok(Math.abs(computed.Iu - 5.3373952e-5) < 1e-15, `Iu=${computed.Iu}`)
+  // J = 4·Am²·t/sm = 7.9736064e-5 m⁴（近似值，误差来源见 sections.ts 文件头）。
+  assert.ok(Math.abs(computed.J - 7.9736064e-5) < 1e-14, `J=${computed.J}`)
+})
+
+test('截面库：新增的圆管/槽钢/角钢/Z 形条目能算且量级正确', () => {
+  // 圆管 Φ400×12（示例值）：A = π(0.4² − 0.376²)/4 = 0.0146272554 m²，J = 2I。
+  const pipe = computeEntry(sectionEntry('CHS400x12'))
+  assert.ok(Math.abs(pipe.A - 0.0146272553951141) < 1e-12, `A=${pipe.A}`)
+  assert.ok(Math.abs(pipe.J - 2 * pipe.Iu) < 1e-15, '圆管 J = 2I')
+  assert.equal(pipe.principalAngle, undefined, '圆管双轴对称，主轴不斜')
+
+  // 槽钢 [20a（GB/T 706 名义尺寸，忽略圆角）：
+  //   A  = 0.178×0.007 + 2×0.073×0.011 = 0.002852 m²（规格表 28.83 cm²，偏小 1.1%）
+  //   Iu = 1.76480307e-5 m⁴（规格表 1780 cm⁴，偏小 0.9%）
+  const channel = computeEntry(sectionEntry('C20a'))
+  assert.ok(Math.abs(channel.A - 0.002852) < 1e-12, `A=${channel.A}`)
+  assert.ok(Math.abs(channel.A - 2.883e-3) / 2.883e-3 < 0.02, 'A 与规格表偏差应 < 2%')
+  assert.ok(Math.abs(channel.Iu - 1.78e-5) / 1.78e-5 < 0.02, 'Iu 与规格表偏差应 < 2%')
+  assert.ok(channel.Iu > channel.Iv, '槽钢强轴是 Iu')
+  assert.ok((channel.centroidOffset?.[0] ?? 0) < 0, '槽钢形心偏向腹板')
+
+  // 等边角钢 L100×10（GB/T 706 名义尺寸）：
+  //   A  = 0.01×(0.1+0.1−0.01) = 0.0019 m²（规格表 19.261 cm²，偏小 1.4%）
+  //   Iu = 1.8000438596e-6 m⁴（规格表 179.51 cm⁴，偏大 0.3%）
+  const angle = computeEntry(sectionEntry('L100x10'))
+  assert.ok(Math.abs(angle.A - 0.0019) < 1e-12, `A=${angle.A}`)
+  assert.ok(Math.abs(angle.Iu - 1.7951e-6) / 1.7951e-6 < 0.02, 'Iu 与规格表偏差应 < 2%')
+  assert.ok(Math.abs((angle.principalAngle ?? 0) - Math.PI / 4) < 1e-12, '等边角钢主轴 45°')
+
+  // 冷弯 Z 形 Z200×70×2.5（示例值，不含卷边）：点对称、形心在中心、主轴斜。
+  const zed = computeEntry(sectionEntry('Z200x70x2.5'))
+  assert.ok(Math.abs(zed.A - 8.375e-4) < 1e-12, `A=${zed.A}`)
+  assert.equal(zed.centroidOffset, undefined, '点对称 → 形心在轮廓中心')
+  assert.ok(Math.abs(zed.principalAngle ?? 0) > 0.1, 'Z 形主轴必须斜（约 −13.9°）')
 })
 
 test('每一条材料/截面条目都能通过契约转换（库数据必须自身可导入）', () => {
@@ -199,7 +301,8 @@ test('每一条材料/截面条目都能通过契约转换（库数据必须自�
     const definition = sectionFromLibrary(GB_CN_SECTIONS, entry)
     assert.equal(definition.shape, entry.shape)
     assert.deepEqual(definition.params, entry.params)
-    assert.deepEqual(definition.properties, entry.properties)
+    // 库条目不带 properties：派生层按形状公式算，导入时不需要（也不应该）复制一份。
+    assert.equal(definition.properties, undefined)
   }
 })
 
@@ -283,7 +386,7 @@ test('端到端：从内置库导入 C30 与 HW300×300，文档实体带 origin
     entryId: 'C30',
   })
   assert.equal(section?.name, 'HW300x300')
-  assert.equal(section?.shape, 'H')
+  assert.equal(section?.shape, 'h')
   assert.deepEqual(section?.params, { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 })
   assert.deepEqual(section?.origin, {
     kind: 'library',
