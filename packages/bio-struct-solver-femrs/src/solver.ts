@@ -902,29 +902,19 @@ export class FemrsSolver implements StructSolverService {
         // 剪切面积：共旋局部刚度是 Euler–Bernoulli，只接受省略/Infinity；
         // 省略即"无剪切变形"，正是它的模型假定。
         //
-        // ⚠️ **iy / iz 交叉传参**（针对 femrs 7629e2a 的内核缺陷，详见守卫测试
-        // `非线性真机：大位移悬臂双向与 Bisshopp–Drucker 对拍`）：
-        //
-        // 1. **缺陷位置**：`femrs/crates/fem-core/src/element/frame3d_corotational.rs`
-        //    的 `strain_energy` 把 `ky = E·iz/l` 配给 `tbi[1]`（绕局部 y 的转动）、
-        //    把 `kz = E·iy/l` 配给 `tbi[2]`（绕局部 z 的转动），与线性
-        //    `frame3d.rs::local_stiffness`（绕 y 用 iy、绕 z 用 iz）**恰好相反**。
-        // 2. **为什么以前没暴露**：只有 `Iy ≠ Iz` 的截面才看得出；内核自己的
-        //    Bisshopp–Drucker 验收用的是 `I = I` 对称截面，互换后恒等。
-        //    对矩形 / I 形截面，原样传参会让强弱轴静默互换——结果看起来正常、
-        //    不报错，挠度却差 `Iu/Iv` 倍。
-        // 3. **解除条件**：femrs 修复合并后，**删除这里的交叉传参并重跑守卫测试**。
-        //    守卫测试（矩形 `Iu≠Iv` + 双向加载 + 真机大位移对拍）是唯一判定器：
-        //    修复方向若弄反（两处都换 / 都不换），它会立刻从通过变成显著超差。
+        // 共旋单元的 Iy/Iz 口径已与线性单元一致（femrs `1ff1c74` 修复了此前的
+        // `strain_energy` 互换缺陷）。守卫测试：`非线性真机：大位移悬臂双向与
+        // Bisshopp–Drucker 对拍`——它用 `Iy ≠ Iz` 的矩形截面双向加载，若口径再次
+        // 反掉（或有人把交叉传参加回来），两个方向的挠度会立刻相差 `Iy/Iz` 倍。
         femrsModel.addFrame3DCorotational(
           element.id,
           endpoints.n1,
           endpoints.n2,
           properties.E,
           properties.A,
-          // 交叉：当前内核共旋的 iy 槽位实际对应「绕局部 z」的惯性矩。
-          properties.Iz,
+          // 内核已修复（femrs `1ff1c74`）：共旋单元与线性单元同口径——绕 y 用 Iy、绕 z 用 Iz。
           properties.Iy,
+          properties.Iz,
           properties.J,
           false,
           false,

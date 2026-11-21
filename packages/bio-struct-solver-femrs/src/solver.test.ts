@@ -2657,16 +2657,18 @@ test('非线性静力：用 addFrame3DCorotational 建模型，不传 udl / hing
   assert.equal(result.cases['恒载']?.displacements, result.nonlinear?.displacements)
 })
 
-test('非线性静力：共旋单元的 iy/iz 交叉传参（内核缺陷守卫）', async () => {
+test('非线性静力：共旋单元的 iy/iz 与线性同口径（内核缺陷已修复的守卫）', async () => {
   // 截面 0.3(Y) × 0.6(Z)：绕局部 y 的惯性矩 = 5.4e-3，绕局部 z = 1.35e-3。
-  // 适配层按线性同口径算出 Iy=5.4e-3 / Iz=1.35e-3；当前内核共旋单元把
-  // 「绕 y」配给 iz 槽位，所以必须交叉传：iy 槽 = 1.35e-3、iz 槽 = 5.4e-3。
-  // 详见 solver.ts 交叉传参处的三条注释；解除条件 = femrs 修复 `strain_energy`。
+  // femrs `1ff1c74` 修复了共旋 `strain_energy` 的 iy/iz 互换缺陷后，适配层不再交叉传参：
+  // iy 槽收 Iy=5.4e-3、iz 槽收 Iz=1.35e-3，与线性 `addFrame3D` 完全一致。
+  //
+  // 这条替身断言只是快速哨兵；真正的判定器是下面那条真机大位移双向对拍——
+  // 若有人把交叉传参加回来（或内核再次反掉口径），两个方向的挠度会相差 Iy/Iz 倍。
   const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
   await new FemrsSolver({ load: () => module as never }).solve(nonlinearCantileverModel())
   const frame = models[0]!.corotationalFrames[0]!
-  assert.ok(Math.abs(frame.iy - (0.6 * 0.3 ** 3) / 12) < 1e-15, `iy 槽应收到 Iz，实际 ${frame.iy}`)
-  assert.ok(Math.abs(frame.iz - (0.3 * 0.6 ** 3) / 12) < 1e-15, `iz 槽应收到 Iy，实际 ${frame.iz}`)
+  assert.ok(Math.abs(frame.iy - (0.3 * 0.6 ** 3) / 12) < 1e-15, `iy 槽应收到 Iy，实际 ${frame.iy}`)
+  assert.ok(Math.abs(frame.iz - (0.6 * 0.3 ** 3) / 12) < 1e-15, `iz 槽应收到 Iz，实际 ${frame.iz}`)
 })
 
 test('非线性静力：结果映射到 NonlinearOutcome，cases 只放一条且端力进 globalEndForces', async () => {
