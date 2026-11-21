@@ -1289,19 +1289,20 @@ export class StructModelStore {
       defineCommand(`批量新建 ${definitions.length} 条荷载组合`, () => {
         const before = this.#doc
         const ids: number[] = []
+        const added: DocumentLoadCombination[] = []
         let cursor = before.nextId
-        for (let index = 0; index < definitions.length; index += 1) {
+        for (const definition of definitions) {
           // 用与单条入口同一个发号函数：编号规则只能有一份实现。
           const allocation = allocateEntityId({ nextId: cursor })
           ids.push(allocation.id)
+          added.push({
+            ...definition,
+            // 运行时对象可能残留一个 `id` 字段（调用方从文档里复制出来时很常见）；
+            // 展开顺序保证发号结果覆盖它，而不是把旧 id 写进来。
+            id: allocation.id,
+          })
           cursor = allocation.nextId
         }
-        const added: DocumentLoadCombination[] = definitions.map((definition, index) => ({
-          ...definition,
-          // 运行时对象可能残留一个 `id` 字段（调用方从文档里复制出来时很常见）；
-          // 展开顺序保证发号结果覆盖它，而不是把旧 id 写进来。
-          id: ids[index] ?? 0,
-        }))
         this.#doc = {
           ...before,
           nextId: cursor,

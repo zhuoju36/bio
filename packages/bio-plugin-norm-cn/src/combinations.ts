@@ -81,13 +81,6 @@ export const GB50068_AUTO_GENERATOR_ID = 'gb50068-auto'
 const VARIABLE_KINDS = ['live', 'wind', 'snow'] as const
 type VariableKind = (typeof VARIABLE_KINDS)[number]
 
-/** 可变荷载种类的中文名（错误消息与组合名用）。 */
-const VARIABLE_LABELS: Readonly<Record<VariableKind, string>> = {
-  live: '活载',
-  wind: '风载',
-  snow: '雪载',
-}
-
 /**
  * 基本组合里**伴随**可变荷载的系数：`γQ × ψc`。
  *
