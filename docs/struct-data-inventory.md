@@ -105,7 +105,7 @@
 | 节点位移 | `displacements: Float64Array`（按 dof） | | ✅ |
 | 支座反力 | `reactions: Float64Array` | 符号约定 `R = f_int − f_ext` | ✅ |
 | 质量 | `mass: Float64Array` | | ✅ |
-| **单元端力** | 梁端 `Mi, Mj, Vi, Vj, N`；杆 `N`；板 `Mx, My, Mxy, Qx, Qy, Nx, Ny` | 结构分析的核心产出 | ❌ **femrs 未导出，bio 也无** |
+| **单元端力** | 梁端 `Mi, Mj, Vi, Vj, N`；杆 `N`；板（壳给 24 个全局节点分量） | 结构分析的核心产出 | ✅ 内核导出 → `CaseResult.localEndForces`（逐单元 `bases/types` 标口径）→ 包络/应力/工具摘要 |
 | 应力 | `σx, τxy, 主应力, von Mises` | 壳/实体用 | ❌ |
 | 模态 | `T, f, modes[], 有效质量参与系数` | | ❌（内核有，未接） |
 | 屈曲 | `factor, 屈曲模态` | | ❌（内核有，未接） |
@@ -247,7 +247,7 @@ interface DerivedValue<T> {
 | 荷载 | IR `LoadCase`（点荷载 + 自重） | 线荷载、面荷载、取值依据 |
 | 组合 | IR `LoadCombination` | 组合类型、包络、按 id 索引 |
 | 分析设置 | 无 | 全部 |
-| 结果 | `CaseResult`（位移/反力/质量） | **端力、应力、模态、屈曲** |
+| 结果 | `CaseResult`（位移/反力/质量/springForces/localEndForces/globalEndForces） | 应力（库可用未接工具）、包络（库可用无调用方）、模态/屈曲/时程/非线性（已接） |
 | 验算 | 无 | 全部；由独立的规范验算插件产出（ADR-0018） |
 | 配筋 | 无 | 全部；回写构件，属另一类插件 |
 | 溯源 | `Provenance` + `hashAnalysisModel` | 约定版本、假设记录 |
@@ -258,7 +258,7 @@ interface DerivedValue<T> {
 
 | # | 问题 | 影响 |
 |---|---|---|
-| Q1 | 端力由 femrs 导出，还是 bio 侧按端部刚度重算？ | 内核改动 vs 两份几何实现（漂移风险） |
+| Q1 | ~~端力由 femrs 导出，还是 bio 侧重算？~~ | ✅ 已定：内核导出（`40474fb`），bio 只做口径标记与后处理 |
 | Q2 | 移动荷载 / 影响线是否进 IR，还是留在桥梁特化？ | IR 扩展需 RFC |
 | Q3 | 施工阶段是"多个模型"还是"一个模型多阶段"？ | 影响文档层与结果层形状 |
 | Q4 | 半刚性节点何时引入？ | 与端部释放的关系需先理清 |
