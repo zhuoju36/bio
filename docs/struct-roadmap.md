@@ -118,3 +118,9 @@ CTO 定接口 → 派开发（worktree + 分支 + 文件所有权）
 | 0018 规范验算插件 | ⛔ T9 | ⛔ | ⛔ | 契约缺 `CheckSpec`/`CheckResult` |
 | 0019 材料/截面库 | 🔨 T1（`origin`） | ⛔ T8 | ⛔ | 部分 |
 | 0016 LLM 调用方 | ✅ | ✅（工具契约/桥/AI 插件/确认闸门） | ✅ | 余项：MCP 生成、`pre-execute` 瀑布、会话预算（非结构域必需） |
+
+| T12 | 截面形状族：10 种形状（rect/circle/ring/h/box/tee/channel/angle/zed/polygon）+ `SectionShapeRegistry` + `principalAngle` | 0017 §六 | `feat/struct-shapes` | ✅ 已合并（派生指纹 v6） |
+| T13 | **主轴转角的安全闸**：适配层遇到 `principalAngle ≠ 0` 显式拒绝（现在会静默按几何轴取惯性矩） | 0017 §六 | — | ⏳ 安全项，优先 |
+| T14 | 圆角修正：`h`/`channel`/`tee`/`angle` 增加可选 `r`，缩小与 GB 规格表 2–5% 的系统偏差 | 0019 | — | ⏳ |
+| T15 | 复合材料截面（期 1）：`SectionDef.parts` + 换算截面（钢管混凝土/钢骨混凝土） | 0019 | — | ⏳ 需契约演进 |
+| T16 | 派生指纹 v5→v6 已做；`principalAngle` 在适配层的**完整**应用（需内核支持任意截面轴） | 0017 §六 | — | ⏳ 等内核 |
