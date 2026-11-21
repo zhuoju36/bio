@@ -19,15 +19,16 @@
 | 壳单元（板/墙） | ✅ | `femrs` shell4 | 板/墙→shell4 已接通（`corners` 四角点 + `params.thickness`）；quad4/tri3 未接 |
 | 实体单元 | ⚠️ | `femrs` hex8/tet4 | 内核有，bio 未接 |
 | 支座：固定/铰/滚动 | ✅ | `SUPPORT_PRESET_FIXED` | |
-| 支座：弹簧 | ❌ | 内核缺口 | 只有 `fixNode` |
-| 支座：沉降 | ❌ | 内核缺口 | IR 无字段 |
+| 支座：弹簧 | 🔨 | 内核 `feat/springs-links`（弹簧支座 + 零长度 Link） | 内核侧进行中 |
+| 支座：沉降 | 🔨 | 内核**已支持非零指定位移**，缺 wasm 暴露（`feat/springs-links`） | IR 已有 `Support.settlement` 字段 |
 | 单元端部释放 | ⚠️ | `hinge1/2` | 只支持球铰（释放 ry+rz） |
 | 单元偏心（刚域） | ❌ | 内核缺口 | 影响组合截面形心偏移 |
+| 线性 Link（零长度 6 自由度弹簧） | 🔨 | 内核 `feat/springs-links` | Gap/Hook 等非线性 Link 等 Newton 暴露 |
 | 刚性楼板/隔板 | ❌ | `AnalysisAssumptions.rigidDiaphragm` 有字段无实现 | |
 | 变截面构件 | ❌ | — | |
 | 楼层（Story） | ✅ | `bio-plugin-struct-multistory` | 分组种类 + 层指标 |
 | 荷载样式 / 工况 / 组合 | ✅ | ADR-0020 | 三级 + v1→v2 迁移 |
-| 楼面导荷（单向/双向板） | ❌ | 需 `loadGenerators` 契约（内核 pressure API 已具备） | **建筑设计最大缺口** |
+| 楼面导荷（单向/双向板） | ✅ | `behavior: 'load-only'`（对标 SAP2000 Area=None / 3D3S 虚面）：虚面不派生单元，面荷载按单/双向板折成周边梁线荷载；仅支持矩形/平行四边形，等效均布 |
 | 自动组合生成 | ✅ | `CombinationGeneratorSpec` + `gb50068-auto`（常用值，非规范表） | |
 | 面荷载 | ✅ | `global-Z` 按单元法向投影 + `local-z` 局部法向；竖墙投影为零时显式失败 |
 | 温度荷载 | ❌ | `LoadCaseKind.temperature` 有词无实现 | |
