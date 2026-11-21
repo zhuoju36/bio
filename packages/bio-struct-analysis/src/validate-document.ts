@@ -30,6 +30,9 @@ import {
   SHELL_THICKNESS_PARAM,
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
+  TAPER_KINDS,
+  TAPER_MAX_SEGMENTS,
+  TAPER_MIN_SEGMENTS,
   isShellMemberKind,
   nodeKey,
 } from './document.ts'
@@ -1650,6 +1653,219 @@ export function validateProjectDocument(
     // 虚面不派生单元：不需要 E / 材料密度 / 壳厚。后面的材料与自重检查要按它区分，
     // 否则"只做导荷的板"会被要求补一个参与不了任何计算的 materialId。
     const loadOnly = member.behavior === 'load-only'
+
+    // ── 变截面（taper）──────────────────────────────────────────
+    // 与 behavior 同一口径：字段一旦给出就必须能被完整解释。未知 kind、坏桩号
+    // 一律报出来——"变截面没生效、实际按常截面算"是最危险的一类静默降级：
+    // 结果看起来正常，却整根构件刚度都不对。
+    if (member.taper !== undefined) {
+      // 只有梁 / 柱有"沿杆长变截面"的语义：板 / 墙派生 shell4（面没有杆长），
+      // 支撑 / 桁架杆需要只受轴力的单元（变截面还涉及轴向刚度的阶梯化，本期未接）。
+      if (member.kind !== 'beam' && member.kind !== 'column') {
+        add(
+          'member-taper-not-applicable',
+          `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明了 taper（变截面）；` +
+            '变截面只对梁 / 柱（beam / column）有意义——板 / 墙派生 shell4，' +
+            '没有"沿杆长变截面"，支撑 / 桁架杆的变截面本期不支持。' +
+            '静默忽略这个字段会让用户以为变截面已经生效，实际整根构件仍按常截面算。' +
+            '请把 kind 改成 beam / column，或删除 taper。',
+          'error',
+          member.id,
+        )
+      }
+      // taper 优先：sectionId 在派生时被完全忽略。这是 warning 而不是 error，
+      // 因为"变截面 + 一个默认截面"是过渡期（刚从常截面改过来）的常见写法，
+      // 结果并不错；但必须让用户知道那个引用没有生效。
+      if (member.sectionId !== undefined) {
+        add(
+          'member-taper-section-conflict',
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）同时给出了 taper 与 sectionId=${formatScalar(member.sectionId)}；` +
+            '派生以 taper 为准，sectionId 被**忽略**。若那是有意保留的默认截面，请确认；' +
+            '否则请删除 sectionId——留着一个不生效的引用，会让"改这个截面为什么没变化"变成一个隐形问题。',
+          'warning',
+          member.id,
+        )
+      }
+
+      const taper: unknown = member.taper
+      if (!isRecord(taper)) {
+        add(
+          'document-malformed',
+          `构件 ${formatScalar(member.id)} 的 taper 必须是对象（实际 ${describeValue(taper)}）；` +
+            '已跳过变截面检查，请按 `{ kind, stations }` 补上。',
+          'error',
+          member.id,
+        )
+      } else {
+        const taperKind: unknown = taper['kind']
+        if (!includesValue(TAPER_KINDS, taperKind)) {
+          add(
+            'member-taper-kind-unknown',
+            `构件 ${formatScalar(member.id)} 的 taper.kind=${describeValue(taperKind)} 不被本程序识别；` +
+              `可用值：${TAPER_KINDS.join(' / ')}（linear：桩号间线性插值；stepped：取下侧桩号的截面）。` +
+              '未知插值方式不能被静默当成 linear——那会把阶梯截面算成渐变截面。',
+            'error',
+            member.id,
+          )
+        }
+
+        const stations: unknown = taper['stations']
+        if (!Array.isArray(stations)) {
+          add(
+            'member-taper-stations-invalid',
+            `构件 ${formatScalar(member.id)} 的 taper.stations 必须是数组（实际 ${describeValue(stations)}）；` +
+              '变截面至少需要 2 个桩号（含 at=0 与 at=1）。',
+            'error',
+            member.id,
+          )
+        } else {
+          if (stations.length < 2) {
+            add(
+              'member-taper-stations-invalid',
+              `构件 ${formatScalar(member.id)} 的 taper.stations 只有 ${formatScalar(stations.length)} 个桩号，` +
+                '少于 2 个；变截面至少要给出两端（at=0 与 at=1）的截面。',
+              'error',
+              member.id,
+            )
+          }
+
+          // 逐桩号检查。任一桩号坏掉时把 `previousAt` 清空：拿一个非法值与
+          // 后一个合法值比大小只会产生一串派生的噪音错误。
+          let previousAt: number | undefined
+          for (const [index, station] of stations.entries()) {
+            const label =
+              `构件 ${formatScalar(member.id)} 的 taper.stations[${formatScalar(index)}]`
+            if (!isRecord(station)) {
+              add(
+                'document-malformed',
+                `${label} 必须是桩号对象（实际 ${describeValue(station)}）；` +
+                  '已跳过该桩号，请按 `{ at, sectionId }` 补上。',
+                'error',
+                member.id,
+              )
+              previousAt = undefined
+              continue
+            }
+            const at: unknown = station['at']
+            // at 必须是 [0,1] 内的有限归一化位置：非有限值会污染后续插值，
+            // 越界值只能靠外推得到截面——外推在端部没有物理依据。
+            if (!isFiniteNumber(at) || at < 0 || at > 1) {
+              add(
+                'member-taper-station-at-invalid',
+                `${label} 的 at=${describeValue(at)} 非法：必须是 [0, 1] 内的有限数` +
+                  '（0 = i 端，1 = j 端）。NaN / Infinity 会让整根构件的截面失去意义，' +
+                  '越界值则只能靠外推取截面，端部没有这种依据。',
+                'error',
+                member.id,
+              )
+              previousAt = undefined
+            } else {
+              if (previousAt !== undefined) {
+                if (at === previousAt) {
+                  add(
+                    'member-taper-station-at-duplicate',
+                    `${label} 的 at=${formatScalar(at)} 与前一个桩号重复；同一位置有两个截面时` +
+                      '"用哪一个"不确定，派生不做"取后一个"这类隐式规则。请合并成一个桩号。',
+                    'error',
+                    member.id,
+                  )
+                } else if (at < previousAt) {
+                  add(
+                    'member-taper-stations-order',
+                    `${label} 的 at=${formatScalar(at)} 小于前一个桩号 at=${formatScalar(previousAt)}；` +
+                      'stations 必须按 at 严格升序（沿 i→j 方向），否则分段会重叠或倒序。',
+                    'error',
+                    member.id,
+                  )
+                }
+              }
+              previousAt = at
+            }
+
+            const stationSectionId: unknown = station['sectionId']
+            if (
+              typeof stationSectionId !== 'number' ||
+              !Number.isInteger(stationSectionId) ||
+              stationSectionId <= 0
+            ) {
+              add(
+                'member-taper-station-section-invalid',
+                `${label} 的 sectionId=${describeValue(stationSectionId)} 不是正整数；` +
+                  '桩号必须引用文档里已有的截面定义编号。',
+                'error',
+                member.id,
+              )
+            } else if (!sectionIds.has(stationSectionId)) {
+              // 复用既有的 `section-missing`：外部按 code 分派时不必新增一个分支，
+              // 文案里点明是"哪个桩号"引用悬空。
+              add(
+                'section-missing',
+                `${label} 引用了不存在的截面 ${formatScalar(stationSectionId)}；` +
+                  '请先在截面定义中补上它，或把该桩号改引用到已有截面。',
+                'error',
+                member.id,
+              )
+            }
+          }
+
+          // 两端桩号必须**精确**是 0 / 1。不允许近似：at=1e-9 会派生出一段
+          // 长度 ~1e-9·L 的退化单元，刚度矩阵病态而结果"看起来正常"。
+          const firstStation = stations[0]
+          const lastStation = stations[stations.length - 1]
+          const firstAt = isRecord(firstStation) ? firstStation['at'] : undefined
+          const lastAt = isRecord(lastStation) ? lastStation['at'] : undefined
+          if (isFiniteNumber(firstAt) && firstAt !== 0) {
+            add(
+              'member-taper-stations-endpoints',
+              `构件 ${formatScalar(member.id)} 的 taper.stations 未包含 at=0（i 端）的桩号：` +
+                `首个桩号 at=${formatScalar(firstAt)}。缺端部桩号时 i 端截面只能靠外推猜测，` +
+                '派生不替用户选一种外推规则；请补上 at=0 的桩号。',
+              'error',
+              member.id,
+            )
+          }
+          if (isFiniteNumber(lastAt) && lastAt !== 1) {
+            add(
+              'member-taper-stations-endpoints',
+              `构件 ${formatScalar(member.id)} 的 taper.stations 未包含 at=1（j 端）的桩号：` +
+                `末个桩号 at=${formatScalar(lastAt)}。缺端部桩号时 j 端截面只能靠外推猜测，` +
+                '派生不替用户选一种外推规则；请补上 at=1 的桩号。',
+              'error',
+              member.id,
+            )
+          }
+        }
+      }
+    }
+
+    if (member.taperSegments !== undefined) {
+      if (
+        typeof member.taperSegments !== 'number' ||
+        !Number.isInteger(member.taperSegments) ||
+        member.taperSegments < TAPER_MIN_SEGMENTS ||
+        member.taperSegments > TAPER_MAX_SEGMENTS
+      ) {
+        add(
+          'member-taper-segments-invalid',
+          `构件 ${formatScalar(member.id)} 的 taperSegments=${describeValue(member.taperSegments)} 非法：` +
+            `必须是 ${TAPER_MIN_SEGMENTS}–${TAPER_MAX_SEGMENTS} 的整数（每两个桩号之间的细分份数）。` +
+            '0 / 负数 / 小数会让段数失去意义；上限防止一份坏文档把单元数推到内存问题级别。',
+          'error',
+          member.id,
+        )
+      } else if (member.taper === undefined) {
+        // 没有 taper 时它不参与任何计算：报 warning 而不是静默忽略，
+        // 否则"我明明设了 16 份，结果却没变"会无从排查。
+        add(
+          'member-taper-segments-without-taper',
+          `构件 ${formatScalar(member.id)} 给出了 taperSegments=${formatScalar(member.taperSegments)}，` +
+            '但没有 taper（变截面定义）：该字段只在变截面构件的细分上生效，当前不参与任何计算。' +
+            '请补上 taper，或删除这个不生效的字段。',
+          'warning',
+          member.id,
+        )
+      }
+    }
 
     // 几何：至少两个控制点、每点 3 个有限分量、端点不重合。
     // 这些条件派生层会直接抛错，文档层不该放行——否则用户点了"运行分析"才炸。

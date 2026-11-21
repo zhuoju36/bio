@@ -2644,3 +2644,265 @@ test('behavior：load-only 虚面不要求 materialId（不派生单元、不自
   )
   assert.equal(issue?.severity, 'error', '结构板缺 materialId 仍会取不到 E / 密度')
 })
+
+/* ───────────────────────── 变截面（taper）───────────────────────── */
+
+/**
+ * 给梁（构件 1）加一份变截面定义，并**默认去掉 sectionId**（两者互斥，同时给出
+ * 只会得到一条 warning）。截面表补一个 `KL-2 300×300`（id 3）供端部桩号引用。
+ */
+function docWithTaper(
+  memberPatch: Record<string, unknown> = {},
+  documentPatch: Record<string, unknown> = {},
+): ProjectDocument {
+  const base = baseDocument()
+  const beam = base.members[0]
+  if (beam === undefined) throw new Error('测试夹具缺梁')
+  return imported({
+    nextId: 4,
+    sections: [
+      ...base.sections,
+      { id: 3, name: 'KL-2 300×300', shape: 'rect', params: { b: 0.3, h: 0.3 } },
+    ],
+    members: [
+      {
+        ...beam,
+        sectionId: undefined,
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 1 },
+            { at: 1, sectionId: 3 },
+          ],
+        },
+        ...memberPatch,
+      },
+      base.members[1]!,
+    ],
+    ...documentPatch,
+  })
+}
+
+/** 变截面桩号（at=0 → 截面 1，at=1 → 截面 3）；测试按需替换。 */
+const TAPER_STATIONS = [
+  { at: 0, sectionId: 1 },
+  { at: 1, sectionId: 3 },
+] as const
+
+test('变截面：合法 taper（含两端、升序、引用存在的截面）不产生任何问题', () => {
+  const report = validateProjectDocument(docWithTaper(), baseRegistries())
+  assert.deepEqual(report.issues, [])
+  assert.equal(report.ok, true)
+
+  // taperSegments 合法（1 / 64 两个端点）同样不应产生问题。
+  for (const segments of [1, 4, 64]) {
+    const withSegments = validateProjectDocument(
+      docWithTaper({ taperSegments: segments }),
+      baseRegistries(),
+    )
+    assert.deepEqual(withSegments.issues, [], `taperSegments=${segments} 应当合法`)
+  }
+})
+
+test('变截面：taper 与 sectionId 同时给出只报 warning（taper 优先），不阻止计算', () => {
+  const report = validateProjectDocument(docWithTaper({ sectionId: 1 }), baseRegistries())
+  const issue = report.issues.find((candidate) => candidate.code === 'member-taper-section-conflict')
+  assert.equal(issue?.severity, 'warning', '过渡期写法不该阻断计算')
+  assert.ok(issue?.message.includes('sectionId 被**忽略**'), '文案必须说清哪个字段不生效')
+  assert.equal(report.ok, true)
+  assert.equal(report.issues.length, 1, '不应再产生别的 error')
+})
+
+test('变截面：stations 少于 2 / 未含 0 与 1 / 非升序 / 重复 at 都报 error', () => {
+  const cases: { label: string; stations: unknown; code: string }[] = [
+    { label: '只有一个桩号', stations: [{ at: 0, sectionId: 1 }], code: 'member-taper-stations-invalid' },
+    {
+      label: '缺少 at=1',
+      stations: [
+        { at: 0, sectionId: 1 },
+        { at: 0.5, sectionId: 3 },
+      ],
+      code: 'member-taper-stations-endpoints',
+    },
+    {
+      label: '缺少 at=0',
+      stations: [
+        { at: 0.5, sectionId: 1 },
+        { at: 1, sectionId: 3 },
+      ],
+      code: 'member-taper-stations-endpoints',
+    },
+    {
+      label: '倒序',
+      stations: [
+        { at: 0, sectionId: 1 },
+        { at: 0.8, sectionId: 3 },
+        { at: 0.4, sectionId: 1 },
+        { at: 1, sectionId: 3 },
+      ],
+      code: 'member-taper-stations-order',
+    },
+    {
+      label: '重复 at',
+      stations: [
+        { at: 0, sectionId: 1 },
+        { at: 0.5, sectionId: 3 },
+        { at: 0.5, sectionId: 1 },
+        { at: 1, sectionId: 3 },
+      ],
+      code: 'member-taper-station-at-duplicate',
+    },
+  ]
+  for (const item of cases) {
+    const report = validateProjectDocument(
+      docWithTaper({ taper: { kind: 'linear', stations: item.stations } }),
+      baseRegistries(),
+    )
+    const issue = report.issues.find((candidate) => candidate.code === item.code)
+    assert.equal(issue?.severity, 'error', `${item.label}：应报 ${item.code}`)
+    assert.equal(report.ok, false)
+  }
+})
+
+test('变截面：at 非有限 / 越界报 error，且不因一个坏桩号漏掉后面的检查', () => {
+  const invalidAt: unknown[] = [-0.1, 1.1, Number.NaN, Number.POSITIVE_INFINITY, '0.5']
+  for (const at of invalidAt) {
+    const report = validateProjectDocument(
+      docWithTaper({
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at, sectionId: 1 },
+            { at: 1, sectionId: 3 },
+          ],
+        },
+      }),
+      baseRegistries(),
+    )
+    const issue = report.issues.find(
+      (candidate) => candidate.code === 'member-taper-station-at-invalid',
+    )
+    assert.equal(issue?.severity, 'error', `at=${String(at)} 必须报 at-invalid`)
+    assert.equal(report.ok, false)
+  }
+
+  // 桩号截面引用悬空是**另一条**独立问题，不能被 at 的错误掩盖。
+  const dangling = validateProjectDocument(
+    docWithTaper({
+      taper: {
+        kind: 'linear',
+        stations: [
+          { at: 0, sectionId: 1 },
+          { at: 1, sectionId: 99 },
+        ],
+      },
+    }),
+    baseRegistries(),
+  )
+  const missing = dangling.issues.find((candidate) => candidate.code === 'section-missing')
+  assert.equal(missing?.severity, 'error')
+  assert.ok(missing?.message.includes('taper.stations[1]'), '文案必须指出是哪个桩号悬空')
+})
+
+test('变截面：未知 kind / 桩号 sectionId 非正整数都报 error', () => {
+  const unknownKind = validateProjectDocument(
+    docWithTaper({ taper: { kind: 'cubic', stations: TAPER_STATIONS } }),
+    baseRegistries(),
+  )
+  const kindIssue = unknownKind.issues.find(
+    (candidate) => candidate.code === 'member-taper-kind-unknown',
+  )
+  assert.equal(kindIssue?.severity, 'error', '未知插值方式不能被静默当成 linear')
+
+  for (const sectionId of [0, -1, 1.5, '1']) {
+    const report = validateProjectDocument(
+      docWithTaper({
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId },
+            { at: 1, sectionId: 3 },
+          ],
+        },
+      }),
+      baseRegistries(),
+    )
+    assert.ok(
+      codes(report.issues).includes('member-taper-station-section-invalid'),
+      `sectionId=${String(sectionId)} 必须报桩号截面非法`,
+    )
+  }
+})
+
+test('变截面：taperSegments 必须是 1–64 的整数；没有 taper 时给出 warning', () => {
+  for (const segments of [0, -1, 65, 2.5, Number.NaN, '4']) {
+    const report = validateProjectDocument(
+      docWithTaper({ taperSegments: segments }),
+      baseRegistries(),
+    )
+    const issue = report.issues.find(
+      (candidate) => candidate.code === 'member-taper-segments-invalid',
+    )
+    assert.equal(issue?.severity, 'error', `taperSegments=${String(segments)} 必须报 error`)
+  }
+
+  const withoutTaper = validateProjectDocument(
+    docWithTaper({ taper: undefined, taperSegments: 8 }),
+    baseRegistries(),
+  )
+  const issue = withoutTaper.issues.find(
+    (candidate) => candidate.code === 'member-taper-segments-without-taper',
+  )
+  assert.equal(issue?.severity, 'warning', '字段不生效要显式提示，而不是静默忽略')
+  assert.equal(withoutTaper.ok, true)
+})
+
+test('变截面：只对梁 / 柱有意义，板 / 墙上报 error', () => {
+  const report = validateProjectDocument(
+    docWithSlab({
+      taper: { kind: 'linear', stations: TAPER_STATIONS },
+    }),
+    baseRegistries(),
+  )
+  const issue = report.issues.find(
+    (candidate) => candidate.code === 'member-taper-not-applicable',
+  )
+  assert.equal(issue?.severity, 'error', '板 / 墙没有"沿杆长变截面"，必须显式拒绝')
+  assert.equal(report.ok, false)
+})
+
+test('变截面：畸形输入（null / 非数组 / 非对象桩号）只报问题、不抛异常', () => {
+  const malformed: { label: string; taper: unknown }[] = [
+    { label: 'taper=null', taper: null },
+    { label: 'taper=字符串', taper: 'linear' },
+    { label: 'stations=null', taper: { kind: 'linear', stations: null } },
+    { label: 'stations=对象', taper: { kind: 'linear', stations: { at: 0 } } },
+    {
+      label: '桩号是 null',
+      taper: { kind: 'linear', stations: [null, { at: 1, sectionId: 3 }] },
+    },
+    {
+      label: '桩号是标量',
+      taper: { kind: 'linear', stations: [0.5, { at: 1, sectionId: 3 }] },
+    },
+    {
+      label: 'at 是字符串',
+      taper: {
+        kind: 'linear',
+        stations: [
+          { at: '0', sectionId: 1 },
+          { at: 1, sectionId: 3 },
+        ],
+      },
+    },
+  ]
+  for (const item of malformed) {
+    const report = validateProjectDocument(docWithTaper({ taper: item.taper }), baseRegistries())
+    assert.equal(report.ok, false, `${item.label}：必须报 error`)
+    assert.ok(
+      report.issues.some((candidate) => candidate.code === 'document-malformed') ||
+        report.issues.some((candidate) => candidate.code.startsWith('member-taper')),
+      `${item.label}：必须给出可诊断的问题码`,
+    )
+  }
+})
