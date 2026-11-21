@@ -149,6 +149,102 @@ test('弹簧刚度个数与自由度不符被检出', () => {
   assert.ok(codes(report.issues).includes('restraint-springs-length'))
 })
 
+/* ────────────── 约束：弹簧 / 沉降的取值与"约束 + 弹簧"冲突 ────────────── */
+
+test('弹簧刚度含非有限值报 restraint-springs-invalid', () => {
+  for (const springs of [
+    [100, Number.NaN, 0],
+    [100, Number.POSITIVE_INFINITY, 0],
+    [100, 'stiff' as unknown as number, 0],
+  ]) {
+    const model = validModel()
+    model.restraints = [{ node: 1, fixed: 0, springs }]
+    const report = validateAnalysisModel(model, types())
+    assert.equal(report.ok, false, `springs=${JSON.stringify(springs)} 不应通过`)
+    assert.ok(
+      codes(report.issues).includes('restraint-springs-invalid'),
+      `springs=${JSON.stringify(springs)}: ${JSON.stringify(codes(report.issues))}`,
+    )
+  }
+})
+
+test('弹簧刚度为负报 restraint-springs-invalid（自激失稳，不是 warning）', () => {
+  const model = validModel()
+  model.restraints = [{ node: 1, fixed: 0, springs: [100, -5, 0] }]
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'restraint-springs-invalid')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /负刚度/)
+  assert.match(issue.message, /自激失稳/)
+})
+
+test('弹簧刚度不是数组时报问题而不是抛 TypeError', () => {
+  const model = foreign<AnalysisModel>({
+    ...validModel(),
+    restraints: [{ node: 1, fixed: 0, springs: 100 }],
+  })
+  assert.doesNotThrow(() => validateAnalysisModel(model, types()))
+  const report = validateAnalysisModel(model, types())
+  assert.ok(codes(report.issues).includes('restraint-springs-invalid'))
+})
+
+test('沉降长度与自由度不符报 restraint-settlement-length', () => {
+  const model = validModel()
+  // dofs=3，只给两个分量：分量对不齐，内核会把沉降施加到错误的自由度上。
+  model.restraints = [{ node: 1, fixed: 0, settlement: [0, 0] }]
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'restraint-settlement-length')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /3/)
+})
+
+test('沉降含非有限值报 restraint-settlement-invalid，不是等适配层报错', () => {
+  for (const settlement of [
+    [0, Number.NaN, 0],
+    [0, Number.POSITIVE_INFINITY, 0],
+  ]) {
+    const model = validModel()
+    model.restraints = [{ node: 1, fixed: 0, settlement }]
+    const report = validateAnalysisModel(model, types())
+    assert.equal(report.ok, false, `settlement=${JSON.stringify(settlement)} 不应通过`)
+    const issue = report.issues.find((item) => item.code === 'restraint-settlement-invalid')
+    assert.ok(issue, JSON.stringify(codes(report.issues)))
+    assert.match(issue.message, /NaN|Infinity/)
+  }
+})
+
+test('同一自由度既在固定掩码里又有非零弹簧报 restraint-springs-conflict', () => {
+  const model = validModel()
+  // 第 0 个自由度被固定（0b001），同时给了 100 N/m 弹簧——物理矛盾。
+  model.restraints = [{ node: 1, fixed: 0b001, springs: [100, 0, 0] }]
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'restraint-springs-conflict')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /INVALID_MODEL/)
+  assert.match(issue.message, /自由度 0/)
+})
+
+test('同一自由度既有非零沉降又有非零弹簧也报 restraint-springs-conflict', () => {
+  const model = validModel()
+  model.restraints = [{ node: 1, fixed: 0, settlement: [0, 0, -0.01], springs: [0, 0, 5000] }]
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'restraint-springs-conflict')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /沉降/)
+})
+
+test('约束落在固定自由度、弹簧落在其它自由度是允许的（半刚性支座）', () => {
+  const model = validModel()
+  model.restraints = [{ node: 1, fixed: 0b001, springs: [0, 250, 0] }]
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.ok(!codes(report.issues).includes('restraint-springs-conflict'))
+})
+
 test('荷载自由度越界被检出', () => {
   const model = validModel()
   model.loadCases = [{ name: '恒载', forces: [{ node: 3, dof: 5, value: -1 }] }]
@@ -185,6 +281,64 @@ test('荷载组合引用不存在的工况被检出', () => {
   model.combinations = [{ name: '基本组合', factors: { 恒载: 1.2, 幽灵工况: 1.4 } }]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('loadcase-missing'))
+})
+
+/* ────────────────── 荷载组合：系数 / 重名 / 空组合 ────────────────── */
+
+test('组合系数为 NaN / ±Infinity 报 combination-factor-invalid', () => {
+  for (const factor of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const model = validModel()
+    model.combinations = [{ name: '基本组合', factors: { 恒载: factor, 活载: 1.4 } }]
+    const report = validateAnalysisModel(model, types())
+    assert.equal(report.ok, false, `factor=${String(factor)} 不应通过`)
+    const issue = report.issues.find((item) => item.code === 'combination-factor-invalid')
+    assert.ok(issue, JSON.stringify(codes(report.issues)))
+    assert.match(issue.message, /不是有限数值/)
+  }
+})
+
+test('组合系数为 0 报 combination-factor-invalid（等于静默少算一项）', () => {
+  const model = validModel()
+  model.combinations = [{ name: '基本组合', factors: { 恒载: 1.2, 活载: 0 } }]
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'combination-factor-invalid')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /系数是 0/)
+  assert.match(issue.message, /少算一项/)
+})
+
+test('组合名重复报 combination-duplicate（结果键会静默覆盖）', () => {
+  const model = validModel()
+  model.combinations = [
+    { name: '基本组合', factors: { 恒载: 1.2, 活载: 1.4 } },
+    { name: '基本组合', factors: { 恒载: 1.0, 活载: 0.7 } },
+  ]
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'combination-duplicate')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /静默覆盖/)
+})
+
+test('空组合（factors 为空对象）报 combination-factor-empty', () => {
+  const model = validModel()
+  model.combinations = [{ name: '空组合', factors: {} }]
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'combination-factor-empty')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /空组合/)
+})
+
+test('组合的 factors 不是对象时报问题而不是抛 TypeError', () => {
+  const model = foreign<AnalysisModel>({
+    ...validModel(),
+    combinations: [{ name: '坏组合', factors: null }],
+  })
+  assert.doesNotThrow(() => validateAnalysisModel(model, types()))
+  const report = validateAnalysisModel(model, types())
+  assert.ok(codes(report.issues).includes('combination-factors-invalid'))
 })
 
 test('自由度非正被检出', () => {
@@ -594,6 +748,46 @@ test('时程参数：非时程类型给 timeHistory 只报 warning，不阻断',
   assert.match(issue.message, /time-history/)
 })
 
+/* ──────────────── 时程内存预算：3 × (steps + 1) × ndof × 8 B ──────────────── */
+
+test('时程内存预算：超过 128 MB 报 warning（不阻断），文案给出估算与建议', () => {
+  // dofs=3、4 结点 → ndof=12；500000 步 ≈ 3 × 500001 × 12 × 8 B ≈ 137 MB。
+  const model = timeHistoryModel({
+    analysisOptions: { timeHistory: { dt: 0.01, steps: 500_000 } },
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, true, 'warning 不应让 ok 变成 false')
+  const issue = report.issues.find((item) => item.code === 'time-history-memory-warning')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.equal(issue.severity, 'warning')
+  assert.match(issue.message, /137\.3 MB/, '必须给出实际估算值')
+  assert.match(issue.message, /steps/, '必须给出可操作建议')
+})
+
+test('时程内存预算：超过 512 MB 报 error 并说明估算值', () => {
+  // 2000000 步 ≈ 3 × 2000001 × 12 × 8 B ≈ 549 MB。
+  const model = timeHistoryModel({
+    analysisOptions: { timeHistory: { dt: 0.01, steps: 2_000_000 } },
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'time-history-memory-exceeded')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.equal(issue.severity, undefined, '超过 512 MB 必须是 error')
+  assert.match(issue.message, /549\.3 MB/, '必须给出实际估算值')
+  assert.match(issue.message, /512\.0 MB/, '必须说明超了哪个阈值')
+})
+
+test('时程内存预算：小模型不提示（128 MB 以下不产生噪声）', () => {
+  // 默认 100 步 ≈ 29 KB。
+  const report = validateAnalysisModel(timeHistoryModel(), types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.ok(
+    !codes(report.issues).some((code) => code.startsWith('time-history-memory')),
+    JSON.stringify(codes(report.issues)),
+  )
+})
+
 test('时间序列荷载：非时程类型给了 timeSeries 只报 warning（不施加，但不阻断）', () => {
   const report = validateAnalysisModel(
     {
@@ -908,7 +1102,7 @@ test('几何非线性静力：空 elementLoads 数组不算"有均布荷载"', (
   assert.equal(report.ok, true, JSON.stringify(report.issues))
 })
 
-test('几何非线性静力：端部释放报 error（共旋单元不支持 hinge，需拆结点）', () => {
+test('几何非线性静力：端部释放报 error，给出可行的铰接做法（不是"同坐标拆结点"）', () => {
   const model = nonlinearModel()
   model.elements[0] = {
     ...model.elements[0]!,
@@ -918,7 +1112,34 @@ test('几何非线性静力：端部释放报 error（共旋单元不支持 hing
   assert.equal(report.ok, false)
   const issue = report.issues.find((item) => item.code === 'element-release-in-nonlinear')
   assert.ok(issue, JSON.stringify(codes(report.issues)))
-  assert.match(issue.message, /拆成两个结点/)
+  // 同坐标的两个结点会被派生按 nodeKey 容差合并，不能表达铰——文案必须
+  // 要求坐标错开，并说明用 Link 单元连接，否则用户按提示做仍然失败。
+  assert.match(issue.message, /错开大于结点容差/)
+  assert.match(issue.message, /Link 单元/)
+  assert.match(issue.message, /会被派生合并/)
+  assert.doesNotMatch(issue.message, /同一坐标的结点相连/)
+})
+
+test('几何非线性静力：非零弹簧报 error（Newton 装配不含节点弹簧）', () => {
+  const model = nonlinearModel({
+    restraints: [{ node: 1, fixed: 0b111111, springs: [0, 0, 5e6, 0, 0, 0] }],
+  })
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'restraint-springs-in-nonlinear')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  // 文案要能让用户直接换做法，而不是只知道"算不了"。
+  assert.match(issue.message, /Newton 装配/)
+  assert.match(issue.message, /不包含节点弹簧/)
+  assert.match(issue.message, /Link 单元/)
+})
+
+test('几何非线性静力：全 0 弹簧等价于没有弹簧，不报能力问题', () => {
+  const model = nonlinearModel({
+    restraints: [{ node: 1, fixed: 0b111111, springs: [0, 0, 0, 0, 0, 0] }],
+  })
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
 })
 
 test('几何非线性静力：空释放数组不报 error（等价于没有释放）', () => {
