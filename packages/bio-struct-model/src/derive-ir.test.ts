@@ -793,7 +793,7 @@ test('截面：properties 给了 Asu/Asv 时原样使用（不当成 κ·A 近�
   const section: SectionDef = {
     id: 9,
     name: 'HW300 近似',
-    shape: 'H',
+    shape: 'h',
     params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
     properties: {
       A: 0.01194,
