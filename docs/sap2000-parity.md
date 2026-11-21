@@ -46,9 +46,9 @@
 | 自重 | ✅ | `solve_static_with_gravity` + `selfWeightMultiplier` |
 | 模态 | ✅ | `solve_modal_js` 已接通：IR `analysisType` + `supportedAnalysisTypes` + `pick` 双重匹配 |
 | 屈曲 | ✅ | `solve_buckling_js` 已接通（单工况参考荷载；gravity≠0 显式拒绝） |
-| 时程 | ⚠️ 内核有 `solve_transient_js` | bio 未接（IR 显式 error 拒绝，不静默降级） |
+| 时程 | ✅ | 文档层已可表达 `timeSeries`（`DocumentLoadCase.timeSeries` + `AnalysisConfig.timeHistory`）→ 派生进 IR → 内核 `solve_transient_js`；真机端到端：常值力 + 临界阻尼末态位移 = Timoshenko 静力解（相对误差 1.1e-9） |
 | 反应谱 | ❌ | 需内核 |
-| 几何非线性（大位移） | ✅ | `nonlinear-static`：派生共旋单元 + Newton；小位移一致性 6.1e-8、大位移双向误差 1.8e-4/3.1e-4（Bisshopp–Drucker） |
+| 几何非线性（大位移） | ✅ | `nonlinear-static`：**仅梁柱共旋**（`frame3d-corotational`）+ Newton；小位移一致性 6.1e-8、大位移双向误差 1.8e-4/3.1e-4（Bisshopp–Drucker）。**板/墙仍是线性壳**（内核 Newton 只调 tangent，`geometric_stiffness` 仅用于屈曲），派生会给 `shell-linear-in-nonlinear-static` warning |
 | 材料非线性 | ⚠️ 内核有 hex8_j2/truss_plastic | bio 未接 |
 | 施工阶段分析 | ❌ | 内核无阶段 |
 
@@ -58,9 +58,9 @@
 |---|---|---|
 | 位移 / 反力 / 质量 | ✅ | `SolveResult` |
 | 单元端力（N/V/M/T） | ✅ | 内核导出 + bio 透传/组合叠加 + `envelopeElementForces` 包络 |
-| 单元应力 | ❌ | 端力 + 截面特性可反算（派生侧） |
+| 单元应力 | ⚠️ 库可用、未接工具 | `stress.ts` 的 `elementStressExtremes` / `maxNormalStressByCase` 已实现（端力 + 截面特性反算），但尚未接进工具表 / 编排，生产代码无调用方 |
 | 组合截面各材料应力 | ❌ | 端力 + `n` 可反算（T15 已留 `ERef/n`） |
-| 包络（Envelope） | ✅ | `envelopeElementForces`（逐分量 max/min + 来源名） |
+| 包络（Envelope） | ⚠️ 库可用 | `envelopeElementForces`（逐分量 max/min + 来源名）已实现，**生产代码尚无调用方**（未接结果层 / 工具） |
 | 影响线 | ❌ | |
 
 ## 四、设计与验算
@@ -85,14 +85,16 @@
 
 ## 六、当前优先级（CTO 排定）
 
-1. **内核端力导出**（进行中）—— 解锁杆件验算与复合材料应力
-2. **面荷载接通（bio 侧）**—— 内核 pressure API 已具备，接线后解锁楼面/墙面压力，也是导荷的前置
-3. **包络（结果层）** —— 验算前置
-4. **导荷（`loadGenerators`）** —— 建筑设计可用性
-5. **自动组合生成** —— 规范配套
-6. 任意截面轴 / 偏心 / 弹簧 / 沉降 —— 建模完整性
-7. 模态/屈曲/时程接通 —— 分析能力
-8. 施工阶段 —— 桥梁专用
+原有 1–7 项已全部完成（内核端力导出、面荷载接线、包络、导荷、自动组合、截面轴/偏心/弹簧/沉降、模态/屈曲/时程）。新的待办：
+
+1. **框架塑性**（集中塑性铰 / 材料非线性）—— 内核 `truss_plastic`/`hex8_j2` 之外，梁柱塑性尚未接
+2. **弧长法 / 跳支跟踪** —— 越过极值点的后屈曲路径；现有 Newton 只能跟到失稳点
+3. **P-Δ 二阶效应** —— 内核无 P-Δ 入口（`geometric_stiffness` 仅屈曲用），需新增线性二阶路径
+4. **壳共旋（板墙大位移）** —— 当前板/墙在 `nonlinear-static` 下仍是线性壳
+5. **Link 文档字段** —— 内核 `addLink` 已具备 6 自由度线性弹簧，bio 侧缺文档字段与派生
+6. **导荷非均布** —— 面荷载→周边梁目前只折算等效均布（单/双向板），非均布/三角形分布未接
+7. **MPC / 刚性楼板** —— `AnalysisAssumptions.rigidDiaphragm` 有字段无实现
+8. **施工阶段** —— 内核无阶段概念；桥梁必需
 
 > 判断标准：**每项都要有可对拍的数值验证**（解析解、标准算例或商业软件结果），
 > 没有对拍的"功能"不算完成——这是本项目一路坚持的口径。
