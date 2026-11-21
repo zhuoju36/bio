@@ -131,8 +131,39 @@ export function isShellMemberKind(kind: unknown): boolean {
  * 按 `rect` 的较小尺寸猜厚度会隐含"板是矩形、且薄的边就是厚度"的假设
  * （见 `derive.ts` 的 `shellThickness`）。约定是**显式**的：
  * 板/墙引用的截面必须有 `params.thickness`，缺了就报错，不猜。
+ *
+ * **`behavior: 'load-only'` 的虚面不需要这个键**：它不派生 `shell4`，没有壳厚
+ * 可言，它的面荷载按导荷规则换算成周边梁的线荷载（见 {@link DocumentMember.behavior}）。
  */
 export const SHELL_THICKNESS_PARAM = 'thickness'
+
+/**
+ * 构件参与**刚度分析**的方式。
+ *
+ *  - `structural`（缺省）：构件参与刚度。板 / 墙派生为 `shell4`，面荷载由壳自己
+ *    承担；
+ *  - `load-only`：构件**不参与刚度**，只做荷载传递（"虚面"）。
+ *
+ * `load-only` 对标 SAP2000 的 `Area property = None`（无刚度的面，荷载仍然存在并
+ * 传给周边杆件）与 3D3S 的"导荷载虚面"：楼面本身不建壳，但恒 / 活载按导荷规则
+ * 落到周边梁上。
+ *
+ * **只对 `slab` / `wall` 有意义**：杆件没有"面"、更没有"虚面"的概念。对其它种类
+ * 写 `load-only` 会被文档校验器报 error——静默忽略会让用户以为荷载已经传下去了，
+ * 实际它仍然派生为 `frame3d`，结果"看起来正常、实际少了一块导荷"。
+ *
+ * `structural` 与 `load-only` **互斥**：同一块板若既派生壳、又把面荷载换算成梁线
+ * 荷载，同一份荷载会在结构里被算两次。需要真实壳刚度时用 `structural`；需要
+ * "壳不参与刚度、荷载走周边梁"时用 `load-only`。
+ */
+export const MEMBER_BEHAVIORS = ['structural', 'load-only'] as const
+
+export type MemberBehavior = (typeof MEMBER_BEHAVIORS)[number]
+
+/** 运行时值是否是已登记的构件行为（外部文档的 `behavior` 不受类型约束）。 */
+export function isMemberBehavior(value: unknown): value is MemberBehavior {
+  return typeof value === 'string' && (MEMBER_BEHAVIORS as readonly string[]).includes(value)
+}
 
 /**
  * 文档层的构件。
@@ -187,6 +218,35 @@ export interface DocumentMember {
    * 让一根梁带着无关的角点静默通过，等于给"它可能是板"留下歧义。
    */
   readonly corners?: readonly [Point3, Point3, Point3, Point3]
+  /**
+   * 构件是否参与**刚度**；省略 = `structural`。
+   *
+   * - `structural`：照旧。板 / 墙 → `shell4`，面荷载由壳承担；
+   * - `load-only`：**不派生单元**（不参与刚度），面荷载按导荷规则换算成周边
+   *   `beam` / `column` 上的线荷载——即"虚面"。
+   *
+   * ## 为什么需要这个字段
+   *
+   * 楼面导荷是建筑结构设计的关键能力（恒载 / 活载从楼面传到梁）。如果板既派生
+   * `shell4` 又把面荷载换算成梁线荷载，同一份荷载会被算两次；所以两种用法必须
+   * **互斥且显式**。`load-only` 表达"这块板不参与刚度，只做荷载传递"，
+   * 对标 SAP2000 的 `Area property = None` 与 3D3S 的"导荷载虚面"。
+   *
+   * ## 约束
+   *
+   * - 只对 `slab` / `wall` 有意义。杆件没有"虚面"概念，校验器对其它种类报
+   *   `member-behavior-not-applicable`（error）；
+   * - `load-only` 需要四角点 {@link corners} 来定义四条边（导荷必须知道每条边在
+   *   哪里），但**不要求**截面 `params.thickness`：它不派生壳，不需要壳厚；
+   * - 导荷只支持矩形虚面（45° 屈服线分布按矩形板推导），非矩形会在派生阶段
+   *   显式失败，而不是套一个错的面积公式。
+   *
+   * ## 与自重
+   *
+   * `load-only` 不派生单元，因此求解器不会自动施加它的**自重**（没有 `density`
+   * 进入 IR）。若需要把板自重计入，请在荷载样式里以显式面荷载给出。
+   */
+  readonly behavior?: MemberBehavior
   /** 截面定义 id；缺省表示尚未指定，派生时按默认截面处理。 */
   readonly sectionId?: number
   /** 材料定义 id；缺省表示尚未指定。 */
