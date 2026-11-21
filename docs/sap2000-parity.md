@@ -25,7 +25,7 @@
 | 单元偏心（刚域） | ❌ | 内核缺口 | 影响组合截面形心偏移 |
 | 线性 Link（零长度 6 自由度弹簧） | 🔨 | 内核 `feat/springs-links` | Gap/Hook 等非线性 Link 等 Newton 暴露 |
 | 刚性楼板/隔板 | ❌ | `AnalysisAssumptions.rigidDiaphragm` 有字段无实现 | |
-| 变截面构件 | ❌ | — | |
+| 变截面构件 | ✅ | 派生细分（`taper` 桩号 + `taperSegments`）：同形状插值尺寸后按形状公式算特性；跨形状插值特性并 warning；16 段误差 0.16% |
 | 楼层（Story） | ✅ | `bio-plugin-struct-multistory` | 分组种类 + 层指标 |
 | 荷载样式 / 工况 / 组合 | ✅ | ADR-0020 | 三级 + v1→v2 迁移 |
 | 楼面导荷（单向/双向板） | ✅ | `behavior: 'load-only'`（对标 SAP2000 Area=None / 3D3S 虚面）：虚面不派生单元，面荷载按单/双向板折成周边梁线荷载；仅支持矩形/平行四边形，等效均布 |
