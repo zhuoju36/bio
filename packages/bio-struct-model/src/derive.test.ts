@@ -2237,7 +2237,7 @@ test('变截面：不支持的输入显式失败，不静默按常截面算', ()
 test('soleElementOf：单段构件返回唯一单元，变截面构件显式抛错（不静默取第一段）', () => {
   const single = deriveAnalysisModel(portalFrame())
   assert.equal(soleElementOf(single, 1), 1)
-  // 板/墙（shell4）在构件 → 单元映射里，变量命名不同但仍是唯一单元。
+  // 板/墙（shell4）也是单元素数组；只有 load-only 虚面没有映射。
   assert.throws(() => soleElementOf(single, 999), /没有派生任何单元/)
 
   const tapered = deriveAnalysisModel(taperedCantilever({ taperSegments: 3 }))

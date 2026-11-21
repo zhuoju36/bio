@@ -1173,8 +1173,8 @@ export interface DerivationResult {
    * 构件 id → 它派生出的单元 id 列表（**按沿杆长顺序**，从 i 端到 j 端）。
    *
    * 常截面构件只有一个单元，数组长度为 1；变截面构件（`taper`）按桩号细分后
-   * 每一段一个 `frame3d` 单元，数组长度为段数。板 / 墙派生 `shell4`、以及
-   * `load-only` 虚面（不派生单元）没有对应关系，因此键不存在。
+   * 每一段一个 `frame3d` 单元，数组长度为段数。板 / 墙派生 `shell4` 时同样是
+   * 单元素数组；只有 `load-only` 虚面（不派生单元）没有这个键。
    *
    * 为什么是列表而不是单值：变截面构件必须切成多根常截面单元，才能让自重（体积）、
    * 端力、应力与模态质量同时正确（派生细分 + 阶梯化截面的既定架构决策，
@@ -1220,7 +1220,7 @@ export interface DerivationWarning {
 /**
  * 单段构件的**唯一**单元 id。
  *
- * 供外部调用方从旧的"构件 → 单个单元"语义平滑迁移：单截面构件（包括板 / 墙的
+ * 供外部调用方从旧的"构件 → 单个单元"语义平滑迁移：常截面构件（包括板 / 墙的
  * `shell4`）恰好派生一个单元，返回它。
  *
  * 变截面构件会派生多个单元，这时这里**显式抛错**而不是返回第一段——
@@ -1232,8 +1232,8 @@ export function soleElementOf(result: DerivationResult, memberId: number): numbe
   const elements = result.memberToElements.get(memberId)
   if (elements === undefined) {
     throw new Error(
-      `构件 ${memberId} 没有派生任何单元：它可能是板/墙（派生 shell4，不在构件→单元映射里）` +
-        '或 load-only 虚面（不参与刚度）。请改查 memberToNodes / 单元表，或确认该构件是否应派生单元。',
+      `构件 ${memberId} 没有派生任何单元：它是 load-only 虚面（不参与刚度、只做荷载传递）。` +
+        '请改查 memberToNodes / 虚面导荷结果，或确认该构件是否应有刚度。',
     )
   }
   if (elements.length !== 1) {
