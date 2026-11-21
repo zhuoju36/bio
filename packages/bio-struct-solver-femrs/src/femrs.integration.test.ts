@@ -1241,3 +1241,235 @@ test('集成：多个工况带 timeSeries → 显式失败（一次只跑一条�
     /一次只跑一条工况/,
   )
 })
+
+// ── 支座：沉降与节点弹簧（真实内核，文档 → 派生 → 求解全链路）─────────
+
+/**
+ * 两跨连续梁文档（每跨 L = 6 m），中支座 roller + 向下沉降 δ。
+ *
+ * 端点 pinned（只约束平动），中支座是 roller：固定掩码只含全局 Z 平动，
+ * 再给该自由度一个**非零**沉降——这正是"沉降落在 fixed 位上、指定位移覆盖 0"
+ * 的合法组合（派生与文档校验都允许）。
+ *
+ * 全局 Z 向上：向下沉降 δ 在文档层就是 -δ，派生原样转写，适配层原样传给
+ * 内核 `setConstraint`。任何一层翻转符号都会让中支座反力变成 +6EIδ/L³。
+ */
+function twoSpanSettlementDocument(delta: number): StructModel {
+  return {
+    name: '两跨连续梁（中支座沉降）',
+    sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+      },
+      {
+        id: 2,
+        kind: 'beam',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [6, 0, 0],
+          [12, 0, 0],
+        ],
+      },
+    ],
+    supports: [
+      { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'pinned' },
+      {
+        id: 2,
+        target: { kind: 'member-end', member: 1, end: 'j' },
+        preset: 'roller',
+        settlement: [0, 0, -delta, 0, 0, 0],
+      },
+      { id: 3, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'pinned' },
+    ],
+  }
+}
+
+/**
+ * 给派生模型补一条**扭转约束**，并把剪切面积设为 ∞（Euler–Bernoulli）。
+ *
+ * 两个都是为了对拍解析解，且都不改变被检验的沉降/弹簧语义：
+ *
+ *  - **扭转**：结点都落在杆轴上时，"整体绕杆轴刚转"不产生任何节点平动，
+ *    是梁单元刚度的零能量模态 —— 只在两端约束平动的梁会因此矩阵奇异。
+ *    真实连续梁必须有抗扭边界，既有夹具 `twoSpanBeam` 也是在端部约束 rx。
+ *    这里在首端约束 rx（`0b1000`），与沉降约束（Z 平动）完全解耦。
+ *  - **As = ∞**：闭式解 −6EIδ/L³ 是 Euler–Bernoulli 结果；Timoshenko 的剪切
+ *    变形会改变中支座反力，连续梁没有干净的两项相加式。
+ */
+function withTorsionGuard(
+  derived: { readonly model: AnalysisModel; readonly memberToNodes: ReadonlyMap<number, readonly number[]> },
+  _midNode: number,
+): AnalysisModel {
+  const endNode = derived.memberToNodes.get(1)?.[0]
+  return {
+    ...derived.model,
+    restraints: (derived.model.restraints ?? []).map((restraint) =>
+      restraint.node === endNode ? { ...restraint, fixed: restraint.fixed | 0b1000 } : restraint,
+    ),
+    elements: derived.model.elements.map((element) => ({
+      ...element,
+      props: { ...SECTION_EB },
+    })),
+    // 只有沉降、没有外荷载：反力完全由指定位移产生。
+    loadCases: [{ name: '沉降', forces: [] }],
+  }
+}
+
+test('集成（真机）：两跨连续梁中支座沉降 δ → 反力 = −6EIδ/L³（1e-9）且随 δ 线性', { skip: SKIP }, async (t) => {
+  const span = 6
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+  const reactionOf = async (delta: number): Promise<number> => {
+    const derived = new StructModelStore(twoSpanSettlementDocument(delta)).derive()
+    const midNode = derived.memberToNodes.get(1)?.[1]
+    assert.ok(midNode !== undefined, '派生必须给出中支座结点')
+
+    // 先钉住派生层：文档层的 -δ 必须原样进入 IR（不翻转符号）。
+    const restraint = derived.model.restraints?.find((item) => item.node === midNode)
+    assert.deepEqual(restraint?.settlement, [0, 0, -delta, 0, 0, 0])
+    assert.equal(restraint?.fixed, 0b100, 'roller 仍固定全局 Z（沉降覆盖它的 0 值）')
+
+    // 闭式解 −6EIδ/L³ 对应 Euler–Bernoulli 梁；派生默认给 κ·A（Timoshenko），
+    // 剪切变形会改变这个反力（连续梁没有干净的两项相加式）。这里显式 As=∞
+    // 退回 EB 与闭式解对拍——这是刻意的取值，不是放宽容差。
+    const model: AnalysisModel = withTorsionGuard(derived, midNode)
+    const result = await solver.solve(model)
+    const reactions = result.cases['沉降']?.reactions
+    assert.ok(reactions !== undefined, '静力求解必须给出反力')
+    return reactions[nodeDof(midNode, 2)] ?? Number.NaN
+  }
+
+  const I = INERTIA
+  const delta = 0.01
+  const expected = (-6 * SECTION.E * I * delta) / span ** 3
+  const computed = await reactionOf(delta)
+  const error = Math.abs((computed - expected) / expected)
+  t.diagnostic(
+    `中支座沉降 δ=${delta} m：计算反力 ${computed.toFixed(6)} N，` +
+      `−6EIδ/L³ = ${expected.toFixed(6)} N，相对误差 ${error.toExponential(3)}`,
+  )
+  assert.ok(
+    error < 1e-9,
+    `中支座反力 ${computed} 与 −6EIδ/L³=${expected} 不符（相对误差 ${error}）`,
+  )
+
+  // 反力随 δ 线性：double 后反力必须精确加倍（线性问题的硬性质）。
+  const doubled = await reactionOf(2 * delta)
+  const ratio = doubled / computed
+  t.diagnostic(`δ 加倍后反力比 ${ratio}（期望 2）`)
+  assert.ok(Math.abs(ratio - 2) < 1e-12, `反力不随 δ 线性：比值 ${ratio}`)
+
+  // 无外荷载时三处支座反力之和必须为 0（端支座各 +22500 N 的量级）。
+  const derived = new StructModelStore(twoSpanSettlementDocument(delta)).derive()
+  const midNode = derived.memberToNodes.get(1)?.[1]
+  assert.ok(midNode !== undefined)
+  const model = withTorsionGuard(derived, midNode)
+  const result = await solver.solve(model)
+  const reactions = result.cases['沉降']!.reactions!
+  const endNode = derived.memberToNodes.get(1)?.[0]
+  assert.ok(endNode !== undefined)
+  let sumZ = 0
+  for (let node = 1; node * 6 <= reactions.length; node++) sumZ += reactions[nodeDof(node, 2)] ?? 0
+  t.diagnostic(`ΣRz = ${sumZ.toExponential(3)} N（应为 0）`)
+  assert.ok(Math.abs(sumZ) < 1e-9 * Math.abs(expected), `ΣRz=${sumZ} 不为 0`)
+})
+
+/**
+ * 悬臂梁 + 端部竖向弹簧支座 k（文档层 `preset: 'spring'`）。
+ *
+ * 端部竖向刚度 = 串联：弹簧 k 与悬臂 `3EI/L³` 串联，`u = P/(k + 3EI/L³)`。
+ * 弹簧反力 `springForces[dof] = k·u`（结构→地面，与 `reactions` 反号）。
+ */
+function springCantileverDocument(k: number): StructModel {
+  return {
+    ...cantilever(),
+    supports: [
+      { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+      {
+        id: 2,
+        target: { kind: 'member-end', member: 1, end: 'j' },
+        preset: 'spring',
+        springs: [0, 0, k, 0, 0, 0],
+      },
+    ],
+  }
+}
+
+test('集成（真机）：悬臂梁端部竖向弹簧 k → 端部位移 P/(k+3EI/L³)（1e-9），弹簧反力 = k·u', { skip: SKIP }, async (t) => {
+  const P = 1000
+  const L = 6
+  const k = 2e5
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+  const derived = new StructModelStore(springCantileverDocument(k)).derive()
+  const tipNode = derived.memberToNodes.get(1)?.[1]
+  assert.ok(tipNode !== undefined, '派生必须给出端部结点')
+  const restraint = derived.model.restraints?.find((item) => item.node === tipNode)
+  assert.equal(restraint?.fixed, 0, 'spring 预设不固定任何自由度')
+  assert.deepEqual(restraint?.springs, [0, 0, k, 0, 0, 0])
+
+  const model: AnalysisModel = {
+    ...derived.model,
+    elements: derived.model.elements.map((element) => ({
+      ...element,
+      props: { ...SECTION_EB },
+    })),
+    loadCases: [
+      { name: '端部荷载', forces: [{ node: tipNode, dof: 2, value: -P }] },
+    ],
+  }
+
+  const result = await solver.solve(model)
+  const caseResult = result.cases['端部荷载']
+  assert.ok(caseResult?.displacements, '应有位移结果')
+  const stiffness = (3 * SECTION.E * INERTIA) / L ** 3
+  const analytic = -P / (k + stiffness)
+  const computed = caseResult.displacements[nodeDof(tipNode, 2)] ?? Number.NaN
+  const displacementError = Math.abs((computed - analytic) / analytic)
+  t.diagnostic(
+    `端部位移：计算 ${computed.toExponential(9)} m，P/(k+3EI/L³) = ` +
+      `${analytic.toExponential(9)} m，相对误差 ${displacementError.toExponential(3)}`,
+  )
+  assert.ok(
+    displacementError < 1e-9,
+    `端部位移 ${computed} 与 P/(k+3EI/L³)=${analytic} 不符（相对误差 ${displacementError}）`,
+  )
+
+  const springForces = caseResult.springForces
+  assert.ok(springForces !== undefined, '必须透出弹簧反力')
+  const computedSpring = springForces[nodeDof(tipNode, 2)] ?? Number.NaN
+  const expectedSpring = k * analytic
+  const springError = Math.abs((computedSpring - expectedSpring) / expectedSpring)
+  t.diagnostic(
+    `弹簧反力：计算 ${computedSpring.toFixed(6)} N，k·u = ${expectedSpring.toFixed(6)} N，` +
+      `相对误差 ${springError.toExponential(3)}`,
+  )
+  assert.ok(
+    springError < 1e-9,
+    `弹簧反力 ${computedSpring} 与 k·u=${expectedSpring} 不符（相对误差 ${springError}）`,
+  )
+
+  // 反力口径：springForces = k·u（结构→地面），reactions 同位置 = −k·u。
+  const reaction = caseResult.reactions?.[nodeDof(tipNode, 2)] ?? Number.NaN
+  assert.ok(
+    Math.abs(reaction + computedSpring) < 1e-6 * Math.abs(computedSpring),
+    `reactions(${reaction}) 应与 springForces(${computedSpring}) 反号`,
+  )
+  // 端部荷载由弹簧与固定端一起平衡：ΣRz（含弹簧反力）应等于 P。
+  let sumZ = 0
+  for (let node = 1; node * 6 <= (caseResult.reactions?.length ?? 0); node++) {
+    sumZ += caseResult.reactions?.[nodeDof(node, 2)] ?? 0
+  }
+  t.diagnostic(`ΣRz(含弹簧) = ${sumZ.toFixed(6)} N（期望 ${P}）`)
+  assert.ok(Math.abs(sumZ - P) < 1e-6 * P, `ΣRz=${sumZ} 与外荷载 P=${P} 不平衡`)
+})
