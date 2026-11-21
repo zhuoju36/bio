@@ -103,12 +103,13 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v12',
+    'default/v13',
     'v6 = 截面改按形状注册表算特性；v7 = 复合截面换算；v8 = 板/墙开始派生成 shell4；' +
       'v9 = 面荷载接通壳单元（楼面/墙面压力进 IR）；v10 = IR 携带分析类型（linear/modal/buckling）；' +
       'v11 = load-only 虚面不派生单元（面荷载换算成周边梁线荷载）；' +
       'v11 同时包含时程分析写进 analysisOptions.timeHistory；' +
-      'v12 = 上述两条同时落地后的合并规则集',
+      'v12 = 上述两条同时落地后的合并规则集；' +
+      'v13 = analysisConfig.type=nonlinear-static 时梁/柱派生成共旋单元 frame3d-corotational',
   )
 })
 
@@ -1695,7 +1696,7 @@ test(
 
 /** 在门式刚架夹具上挂一份分析设置；只关心 `type`，其余字段取缺省。 */
 function withAnalysisType(
-  type: 'linear' | 'modal' | 'buckling' | 'p-delta' | 'time-history',
+  type: 'linear' | 'nonlinear-static' | 'modal' | 'buckling' | 'p-delta' | 'time-history',
   damping?: { ratio: number; rayleigh?: readonly [number, number] },
 ): StructModel {
   return {
@@ -1792,6 +1793,95 @@ test('派生：尚未实现的类型照样写进 IR，由 IR 校验显式拒绝�
   // 派生是纯映射，不替校验器做决定；p-delta 必须一路上报，否则会在某处被静默降级。
   const result = deriveAnalysisModel(withAnalysisType('p-delta'))
   assert.equal(result.model.analysisType, 'p-delta')
+})
+
+/* ────────────── 分析类型决定单元类型：nonlinear-static ────────────── */
+
+test('派生：linear 下梁/柱仍是 frame3d（小位移线性单元）', () => {
+  const result = deriveAnalysisModel(withAnalysisType('linear'))
+  assert.ok(result.model.elements.length > 0)
+  for (const element of result.model.elements) {
+    assert.equal(element.type, 'frame3d')
+  }
+})
+
+test('派生：nonlinear-static 下梁/柱改为 frame3d-corotational（大位移必须用共旋单元）', () => {
+  const result = deriveAnalysisModel(withAnalysisType('nonlinear-static'))
+  assert.ok(result.model.elements.length > 0)
+  for (const element of result.model.elements) {
+    assert.equal(
+      element.type,
+      'frame3d-corotational',
+      '用线性 frame3d 跑非线性求解等价于一根线性梁，大位移下结果无意义',
+    )
+  }
+})
+
+test('派生：换分析类型只换单元类型，props 形状不变（共旋与线性共用梁属性）', () => {
+  const linear = deriveAnalysisModel(withAnalysisType('linear'))
+  const nonlinear = deriveAnalysisModel(withAnalysisType('nonlinear-static'))
+  assert.deepEqual(
+    Object.keys(nonlinear.model.elements[0]!.props ?? {}).sort(),
+    Object.keys(linear.model.elements[0]!.props ?? {}).sort(),
+    'E/A/Iu/Iv/J/bDir/hDir/nu/density 是两种单元共用的；多出/少一个键说明派生分叉了',
+  )
+  assert.deepEqual(nonlinear.model.elements[0]!.nodes, linear.model.elements[0]!.nodes)
+})
+
+test('派生：nonlinear-static 不写 analysisOptions.nonlinear（用 IR 契约缺省值）', () => {
+  const result = deriveAnalysisModel(withAnalysisType('nonlinear-static'))
+  assert.equal(result.model.analysisType, 'nonlinear-static')
+  assert.equal(
+    result.model.analysisOptions,
+    undefined,
+    '缺省值由 DEFAULT_NONLINEAR 给出；写一组等于缺省的显式值只会让 IR 无谓变大',
+  )
+})
+
+test('派生：板/墙在 nonlinear-static 下仍是 shell4（共旋只替换梁柱）', () => {
+  // 默认规则对板/墙的映射与分析类型无关；内核允许线性壳与共旋梁柱混用。
+  const slab = {
+    id: 1,
+    kind: 'slab' as const,
+    sectionId: 1,
+    materialId: 1,
+    points: [
+      [0, 0, 0],
+      [4, 4, 0],
+    ] as const,
+  }
+  assert.equal(DEFAULT_RULES.elementTypeFor(slab, 'linear'), 'shell4')
+  assert.equal(DEFAULT_RULES.elementTypeFor(slab, 'nonlinear-static'), 'shell4')
+})
+
+test('派生：linear → nonlinear-static 改变 inputHash（同一文档是不同分析模型）', () => {
+  const linear = deriveAnalysisModel(withAnalysisType('linear'))
+  const nonlinear = deriveAnalysisModel(withAnalysisType('nonlinear-static'))
+  assert.notEqual(
+    hashAnalysisModel(linear.model),
+    hashAnalysisModel(nonlinear.model),
+    '单元类型变了 IR 就变了：若哈希相同，旧线性结果会被当成大位移分析的有效结果',
+  )
+})
+
+test('派生：nonlinear-static 且 3 个控制点 → 与 frame3d 同样显式拒绝', () => {
+  const model: StructModel = {
+    ...withAnalysisType('nonlinear-static'),
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: 5,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [3, 0, 0],
+          [6, 0, 0],
+        ],
+      },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(model), /frame3d-corotational[\s\S]*恰好 2 个控制点/)
 })
 
 test('派生：linear → modal 改变 inputHash（旧静力结果必须失效）', () => {

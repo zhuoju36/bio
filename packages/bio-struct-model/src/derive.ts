@@ -1,5 +1,6 @@
 import {
   DEFAULT_MODAL_COUNT,
+  FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_LOAD_COMPONENTS,
   LOAD_DIRECTIONS,
   PRINCIPAL_ANGLE_RANGE,
@@ -18,6 +19,7 @@ import type {
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
+  AnalysisType,
   DocumentLoadCase,
   DocumentLoadCombination,
   ElementLoad,
@@ -55,8 +57,18 @@ import type { MemberKind, StructMember, StructModel } from './model.ts'
  *  - **不成立时显式失败**（不静默降级到别的单元类型）。
  */
 export interface DerivationRules {
-  /** 构件种类 → 分析单元类型。 */
-  readonly elementTypeFor: (member: StructMember) => string
+  /**
+   * 构件种类 → 分析单元类型。
+   *
+   * `analysisType` 是**本次派生声明的分析类型**（文档没写时缺省 `'linear'`）。
+   * 它必须参与选型：同一根梁在线性静力与几何非线性静力下是不同的单元类型
+   * （`frame3d` vs `frame3d-corotational`）。忽略它会让 nonlinear-static 的文档
+   * 静默派生出线性单元——非线性分析"算完了"、实际没有几何非线性，是最危险的一类静默降级。
+   *
+   * 自定义规则可以忽略该参数（只按构件种类选型），但那样就等于声明
+   * "我的规则不支持按分析类型切换单元"，非线性文档需要换用支持它的规则。
+   */
+  readonly elementTypeFor: (member: StructMember, analysisType: AnalysisType) => string
   /**
    * 单元属性构造（截面尺寸、方向等）。
    *
@@ -141,8 +153,8 @@ function isPoint3(value: unknown): value is Point3 {
  * 一个构件的控制点校验。
  *
  *  - 每点必须是 3 个有限数值：`NaN` 会一路污染刚度矩阵，必须在这里挡住；
- *  - 默认规则产出的 `frame3d` **恰好两个结点**：3/4 个控制点会被切成 3/4 结点，
- *    IR 校验发现不了，到求解器才拒绝——错误离原因太远；
+ *  - 默认规则产出的两结点杆单元（`frame3d` 与共旋 `frame3d-corotational`）**恰好两个结点**：
+ *    3/4 个控制点会被切成 3/4 结点，IR 校验发现不了，到求解器才拒绝——错误离原因太远；
  *  - `shell4` 的 `points` 是**两个对角角点**（壳的 4 个结点在 `corners` 上，
  *    见 {@link shellCorners}）：多于/少于两个都意味着"用户以为 points 就是壳结点"，
  *    必须显式说清。
@@ -159,9 +171,12 @@ function assertPoints(member: StructMember, type: string): void {
       `构件 ${member.id}（${member.kind}）至少需要两个控制点，实际 ${member.points.length}`,
     )
   }
-  if (type === 'frame3d' && member.points.length !== 2) {
+  if (
+    (type === 'frame3d' || type === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id) &&
+    member.points.length !== 2
+  ) {
     throw new Error(
-      `构件 ${member.id}（${member.kind}）派生为 frame3d 需要恰好 2 个控制点，实际 ${member.points.length}；` +
+      `构件 ${member.id}（${member.kind}）派生为 ${type} 需要恰好 2 个控制点，实际 ${member.points.length}；` +
         '多控制点请拆成多根构件，或改用能表达多结点的单元类型（自定义 DerivationRules.elementTypeFor）。',
     )
   }
@@ -642,6 +657,8 @@ function shellProps(
  * 默认派生规则。
  *
  *  - **梁 / 柱 → `frame3d`**（两结点空间刚架，Timoshenko 默认）；
+ *    分析类型是 `nonlinear-static` 时改用 **`frame3d-corotational`**（共旋单元，
+ *    几何非线性：平衡在变形后构形上迭代）；
  *  - **板 / 墙 → `shell4`**（femrs 内核有 4 结点平壳：Q4 膜 + MITC4 板弯曲，
  *    每结点 6 自由度）。壳需要 4 个结点，所以板/墙构件必须给 `corners`
  *    四角点（见 {@link shellCorners}）与带 `params.thickness` 的截面；
@@ -649,16 +666,23 @@ function shellProps(
  *    本适配层尚未接通），基础需要弹簧/实体；按 `frame3d` 算会多出不存在弯矩，
  *    "看起来能算、实际错了"，所以不猜。
  *
- * ⚠️ `elementTypeFor` 与 `propsFor` 是**一对**：默认规则按构件种类决定单元类型，
- * `propsFor` 也按构件种类决定属性分支。自定义规则只改其中一个，
+ * ⚠️ `elementTypeFor` 与 `propsFor` 是**一对**：默认规则按构件种类（梁柱再叠加分析类型）
+ * 决定单元类型，`propsFor` 也按构件种类决定属性分支。自定义规则只改其中一个，
  * 会得到"单元类型要 shell4、属性却按梁算"的模型——适配层会在缺 `thickness` 时显式失败。
+ * 共旋梁柱与线性 frame3d 共用梁属性分支（`E/A/Iu/Iv/J/bDir/hDir/nu`），
+ * 因此"换分析类型只换类型"不会改变 props 形状。
  */
 export const DEFAULT_RULES: DerivationRules = {
-  elementTypeFor: (member) => {
+  elementTypeFor: (member, analysisType) => {
     switch (member.kind) {
       case 'beam':
       case 'column':
-        return 'frame3d'
+        // 大位移必须用共旋单元：线性 frame3d 的切线在零构形上取一次就固定，
+        // 用它跑非线性求解等价于一根线性 Euler–Bernoulli 梁，大位移下结果无意义。
+        // 两种单元共用同一套 props（E/A/Iu/Iv/J/bDir/hDir/nu），所以只换类型即可。
+        return analysisType === 'nonlinear-static'
+          ? FRAME3D_COROTATIONAL_ELEMENT_TYPE.id
+          : 'frame3d'
       case 'wall':
       case 'slab':
         return SHELL4_ELEMENT_TYPE.id
@@ -666,8 +690,9 @@ export const DEFAULT_RULES: DerivationRules = {
         throw new Error(
           `默认派生规则不支持构件类型 ${member.kind}（构件 ${member.id}）：` +
             '支撑 / 桁架杆需要只受轴力的单元，基础需要弹簧或实体单元，' +
-            '当前默认规则不把它们偷偷按 frame3d / shell4 算（那会多出或错配刚度）。' +
-            '请自定义 DerivationRules 或换求解器。',
+            '当前默认规则不把它们偷偷按 frame3d / shell4 算（那会多出或错配刚度）；' +
+            '几何非线性下也没有把它们映射到 truss-corotational——' +
+            '"什么时候该用只受轴力的杆件"是工程判断。请自定义 DerivationRules 或换求解器。',
         )
     }
   },
@@ -740,7 +765,11 @@ export const DEFAULT_RULES: DerivationRules = {
   // v11 → v12：两条改动同时落地（导荷虚面 + 时程分析进 IR）。两条分支各自把
   // v10 升到 v11，合并后规则集是第三个版本，必须再升一版——否则两份不同的派生
   // 规则会共享同一个指纹，缓存失效判断失效。
-  fingerprint: 'default/v12',
+  // v12 → v13：**分析类型开始决定单元类型**。`analysisConfig.type = nonlinear-static`
+  // 的文档现在把梁/柱派生为 `frame3d-corotational`（此前一律 frame3d），
+  // 单元类型集合与 inputHash 都变了；同一份文档在 linear 与 nonlinear-static 下
+  // 是**不同分析模型**。旧缓存必须失效，否则"按线性单元算的大位移结果"会被当成有效。
+  fingerprint: 'default/v13',
 }
 
 /** 派生结果。 */
@@ -2630,6 +2659,11 @@ export function deriveAnalysisModel(
       ? []
       : requireCollection<DocumentLoadCombination>(model.loadCombinations, 'loadCombinations')
 
+  // 分析类型必须在**选单元类型之前**确定：梁/柱在 nonlinear-static 下要换成共旋单元。
+  // 缺省 `linear`：文档层没有 analysisConfig（旧文档 / 最小模型）就是线性静力，
+  // 写进 IR 的规则见本函数末尾（linear 不写，避免所有旧文档的 inputHash 无谓失效）。
+  const declaredAnalysisType: AnalysisType = model.analysisConfig?.type ?? 'linear'
+
   const nodes: AnalysisNode[] = []
   const elements: AnalysisElement[] = []
   const memberToElement = new Map<number, number>()
@@ -2680,7 +2714,7 @@ export function deriveAnalysisModel(
       continue
     }
 
-    const type = rules.elementTypeFor(member)
+    const type = rules.elementTypeFor(member, declaredAnalysisType)
     assertPoints(member, type)
     // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
     // 在这里一次性取出并校验，后面的 props 与结点都从同一份角点来。
@@ -2816,19 +2850,23 @@ export function deriveAnalysisModel(
   // 若把显式 linear 也写进去，所有既有文档的 inputHash 都会变、缓存全部失效，
   // 却没有换来任何语义差异。关键性质仍然成立——linear ↔ modal/buckling 切换
   // 必然改变 IR 与输入哈希，旧静力结果不会被误判为"没过期"。
-  const declaredType = model.analysisConfig?.type
   const analysisType =
-    declaredType === undefined || declaredType === 'linear' ? undefined : declaredType
+    declaredAnalysisType === 'linear' ? undefined : declaredAnalysisType
   // 模态数：文档层 `AnalysisConfig` 目前没有模数字段（数据清单 §2⑤ 未列），
   // 因此这里写缺省值。等文档层补上字段后改为从文档读取——JSDoc 见
   // `AnalysisOptions.numModes` 与 `DEFAULT_MODAL_COUNT`。
   // 时程积分参数同理：文档层没有 dt / steps 字段，先用内核 `TransientOptions`
   // 的缺省（0.01 s × 100 步 = 1 s）；阻尼只能从文档的 Rayleigh 系数读，
   // 阻尼比 → Rayleigh 的换算需要频率，派生阶段没有，故显式拒绝而不是猜。
+  //
+  // nonlinear-static **不写** `analysisOptions.nonlinear`：三项都有 IR 契约里的
+  // 缺省值（`DEFAULT_NONLINEAR`），而文档层 `AnalysisConfig` 没有对应字段。
+  // 写一组等于缺省的显式值不会改变求解结果，只会让每个非线性文档的 IR 多出三个字段。
+  // 等文档层补上"载荷步数/迭代上限/容差"后，这里改为从文档读取。
   const analysisOptions =
-    declaredType === 'modal' || declaredType === 'buckling'
+    declaredAnalysisType === 'modal' || declaredAnalysisType === 'buckling'
       ? { numModes: DEFAULT_MODAL_COUNT }
-      : declaredType === 'time-history'
+      : declaredAnalysisType === 'time-history'
         ? { timeHistory: defaultTimeHistoryOptions(model.analysisConfig?.damping) }
         : undefined
 
