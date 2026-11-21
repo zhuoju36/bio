@@ -793,3 +793,209 @@ test('集成：tee 截面（principalAngle=0 但 centroidOffset≠0）能求解�
     `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computed} vs 解析 ${analytic}`,
   )
 })
+
+/* ─────────────────── 模态 / 屈曲数值对拍 ─────────────────── */
+
+/** 钢：E = 210 GPa、ρ = 7850 kg/m³、ν = 0.3（Timoshenko 剪切变形计入）。 */
+const STEEL = {
+  E: 2.1e11,
+  density: 7850,
+  nu: 0.3,
+} as const
+
+/**
+ * 竖向弯曲的简支梁（N 个 frame3d 单元），横向平动**全跨约束**。
+ *
+ * 为什么约束横向（Y）：矩形截面两个方向的弯曲频率不同（Iu ≠ Iv），若放开横向，
+ * 最低阶会是弱轴弯曲，`f_n = n²·f₁` 就不再成立。这里的模型是"板带/梁格中
+ * 横向被约束的梁"，是工程上明确的边界条件，而不是为了凑解析解藏掉一个自由度。
+ */
+function bendingSimplySupportedBeam(options: {
+  readonly span: number
+  readonly b: number
+  readonly h: number
+  readonly elements: number
+  readonly numModes: number
+}): AnalysisModel {
+  const { span, b, h, elements, numModes } = options
+  const nodeCount = elements + 1
+  const step = span / elements
+  const nodes = Array.from({ length: nodeCount }, (_, index) => ({
+    id: index + 1,
+    coords: [index * step, 0, 0] as const,
+  }))
+  const analysisElements = Array.from({ length: elements }, (_, index) => ({
+    id: index + 1,
+    type: 'frame3d',
+    nodes: [index + 1, index + 2],
+    props: {
+      E: STEEL.E,
+      b,
+      h,
+      bDir: [0, 1, 0],
+      hDir: [0, 0, 1],
+      density: STEEL.density,
+      nu: STEEL.nu,
+      material: '钢',
+    },
+  }))
+  return {
+    dofs: 6,
+    nodes,
+    elements: analysisElements,
+    restraints: [
+      // 两端铰支（平动全约束，弯曲转动自由）；左端另固定绕杆轴的扭转 rx
+      // （单跨直梁的自由扭转是零刚度刚体模式，不加约束会让刚度矩阵奇异）。
+      { node: 1, fixed: 0b001111 },
+      { node: nodeCount, fixed: 0b111 },
+      // 中间结点只约束横向平动 Y（局部 y），保留竖向 Z 弯曲
+      ...Array.from({ length: nodeCount - 2 }, (_, index) => ({
+        node: index + 2,
+        fixed: 0b010,
+      })),
+    ],
+    analysisType: 'modal',
+    analysisOptions: { numModes },
+  }
+}
+
+/**
+ * 两端铰接的轴压柱（N 个 frame3d 单元）。
+ *
+ * 边界：柱底约束三个平动（转动自由 = 铰）；柱顶约束 X/Y 平动、**放开 Z**，
+ * 这样轴向荷载才能让柱子压缩、产生轴力 N = −P（几何刚度的来源）。
+ * 若柱顶 Z 也固定，轴力为零，屈曲因子会变成无意义的大数。
+ */
+function pinnedColumn(options: {
+  readonly length: number
+  readonly b: number
+  readonly h: number
+  readonly elements: number
+  readonly axialLoad: number
+  readonly numModes: number
+}): AnalysisModel {
+  const { length, b, h, elements, axialLoad, numModes } = options
+  const nodeCount = elements + 1
+  const step = length / elements
+  const nodes = Array.from({ length: nodeCount }, (_, index) => ({
+    id: index + 1,
+    coords: [0, 0, index * step] as const,
+  }))
+  const analysisElements = Array.from({ length: elements }, (_, index) => ({
+    id: index + 1,
+    type: 'frame3d',
+    nodes: [index + 1, index + 2],
+    props: {
+      E: STEEL.E,
+      b,
+      h,
+      bDir: [1, 0, 0],
+      hDir: [0, 1, 0],
+      density: STEEL.density,
+      nu: STEEL.nu,
+      material: '钢',
+    },
+  }))
+  return {
+    dofs: 6,
+    nodes,
+    elements: analysisElements,
+    restraints: [
+      // 柱底：约束平动（铰）+ 绕柱轴扭转 rz（否则整根柱绕自身轴转动是零刚度刚体模式）。
+      // 弯曲转动 rx/ry 保持自由 → 铰接。
+      { node: 1, fixed: 0b100111 },
+      // 柱顶：约束 X/Y（铰），放开 Z（轴向可压缩）；rz 也放开（固定-自由扭转有刚度）。
+      { node: nodeCount, fixed: 0b000011 },
+    ],
+    loadCases: [
+      {
+        name: '轴压',
+        forces: [{ node: nodeCount, dof: 2, value: -axialLoad }],
+      },
+    ],
+    analysisType: 'buckling',
+    analysisOptions: { numModes },
+  }
+}
+
+test('集成：简支梁模态频率与 Euler–Bernoulli 解析解对拍（f₁ < 2%，n² 比例 < 2%）', { skip: SKIP }, async (t) => {
+  const span = 6
+  const b = 0.15
+  const h = 0.15
+  const elements = 10
+  const model = bendingSimplySupportedBeam({ span, b, h, elements, numModes: 3 })
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+  const result = await solver.solve(model)
+  const modal = result.modal
+  assert.ok(modal, '应返回模态结果')
+  assert.equal(Object.keys(result.cases).length, 0, '模态分析不按工况叠加')
+
+  // Euler–Bernoulli 细长梁：f_n = (n²π/(2L²))·√(EI/(ρA))，I = b·h³/12。
+  const area = b * h
+  const inertia = (b * h ** 3) / 12
+  const f1Analytic = (Math.PI / (2 * span ** 2)) * Math.sqrt((STEEL.E * inertia) / (STEEL.density * area))
+
+  const frequencies = [...modal.frequencies]
+  t.diagnostic(
+    `模态频率：${frequencies.map((f) => f.toFixed(4)).join(', ')} Hz；` +
+      `解析 f₁ = ${f1Analytic.toFixed(4)} Hz`,
+  )
+  assert.ok(frequencies.length >= 3, `应至少提取 3 阶，实际 ${frequencies.length}`)
+  assert.equal(modal.converged, true)
+  assert.equal(modal.modes.length, frequencies.length)
+
+  const f1 = frequencies[0]!
+  const f1Error = Math.abs(f1 - f1Analytic) / f1Analytic
+  // 与解析解的差异来自两处，都是如实计入的：Timoshenko 剪切变形（使频率偏低）
+  // 与集中质量离散（与单元数有关）。细长梁上两者都在千分量级。
+  assert.ok(
+    f1Error < 0.02,
+    `f₁ 相对误差 ${(f1Error * 100).toFixed(3)}% 超 2%：计算 ${f1} vs 解析 ${f1Analytic}`,
+  )
+
+  for (const n of [2, 3]) {
+    const computed = frequencies[n - 1]!
+    const expected = n * n * f1Analytic
+    const error = Math.abs(computed - expected) / expected
+    t.diagnostic(`第 ${n} 阶：计算 ${computed.toFixed(4)} Hz，n² 期望 ${expected.toFixed(4)} Hz，误差 ${(error * 100).toFixed(3)}%`)
+    assert.ok(
+      error < 0.02,
+      `第 ${n} 阶与 n² 比例的相对误差 ${(error * 100).toFixed(3)}% 超 2%：` +
+        `计算 ${computed} vs ${expected}`,
+    )
+  }
+})
+
+test('集成：两端铰接柱的临界力与 P_cr = π²EI/L² 对拍（< 1%）', { skip: SKIP }, async (t) => {
+  const length = 6
+  const b = 0.2
+  const h = 0.2
+  const elements = 8
+  const axialLoad = 1000
+  const model = pinnedColumn({ length, b, h, elements, axialLoad, numModes: 2 })
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+  const result = await solver.solve(model)
+  const buckling = result.buckling
+  assert.ok(buckling, '应返回屈曲结果')
+  assert.equal(Object.keys(result.cases).length, 0, '屈曲分析不按工况叠加')
+  assert.ok(buckling.factors.length >= 1, '应至少给出一个屈曲因子')
+
+  const inertia = (b * h ** 3) / 12
+  const criticalAnalytic = (Math.PI ** 2 * STEEL.E * inertia) / length ** 2
+  // 屈曲因子的定义：临界荷载 = 因子 × 参考荷载 → 反推临界力。
+  const factor = buckling.factors[0]!
+  const criticalComputed = factor * axialLoad
+  const error = Math.abs(criticalComputed - criticalAnalytic) / criticalAnalytic
+  t.diagnostic(
+    `屈曲因子 λ₁ = ${factor.toFixed(3)}；反推临界力 ${(criticalComputed / 1e6).toFixed(4)} MN，` +
+      `解析 π²EI/L² = ${(criticalAnalytic / 1e6).toFixed(4)} MN，相对误差 ${(error * 100).toFixed(4)}%`,
+  )
+  // 两端铰接、轴力均匀的柱，8 个单元下屈曲因子对解析解的误差远小于 1%
+  // （1 个单元时约 +21%，这里用 8 个单元就是要让离散误差退居次要）。
+  assert.ok(
+    error < 0.01,
+    `临界力相对误差 ${(error * 100).toFixed(4)}% 超 1%：计算 ${criticalComputed} vs 解析 ${criticalAnalytic}`,
+  )
+})

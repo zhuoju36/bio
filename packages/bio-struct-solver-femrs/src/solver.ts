@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MODAL_COUNT,
   ElementTypeRegistry,
   SHELL4_ELEMENT_TYPE,
   SHELL4_PRESSURE_COMPONENT,
@@ -9,9 +10,12 @@ import {
 import type {
   AnalysisElement,
   AnalysisModel,
+  AnalysisType,
+  BucklingOutcome,
   CaseResult,
   ElementLocalEndForces,
   LocalEndForcesOmission,
+  ModalOutcome,
   Provenance,
   SolveOptions,
   SolveResult,
@@ -21,7 +25,13 @@ import type {
 import { dot, projectPrincipalMoments, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
 import type { PrincipalMoments, Vector3 } from '@zhuoju36/bio-struct-model'
 
-import type { FemrsModel, FemrsModule, FemrsStaticResult } from './module.ts'
+import type {
+  FemrsBucklingResult,
+  FemrsModalResult,
+  FemrsModel,
+  FemrsModule,
+  FemrsStaticResult,
+} from './module.ts'
 
 /** 适配层选项。 */
 export interface FemrsSolverOptions {
@@ -51,6 +61,17 @@ export interface FemrsSolverOptions {
  * 标量压力（`Shell4::pressure`），路由见本文件的 {@link FemrsSolver.#buildGeometry}。
  */
 export const FEMRS_SUPPORTED_TYPES = ['frame3d', 'shell4'] as const
+
+/**
+ * femrs 适配层支持的分析类型。
+ *
+ * 三条路径都已接通：`solveStatic` / `solveStaticWithGravity`（linear）、
+ * `solveModal`（modal）、`solveBuckling`（buckling）。
+ *
+ * 时程 / P-Delta / 反应谱 / pushover 不在这里声明：内核纵有入口，
+ * 派生层与结果层还没接，声明了就会被 `pick` 选中、把未完成的链路暴露成"能算"。
+ */
+export const FEMRS_SUPPORTED_ANALYSIS_TYPES = ['linear', 'modal', 'buckling'] as const
 
 /** 默认重力加速度（m/s²）；`LoadCase.gravity` 是系数，必须乘上它才是内核要的量。 */
 const DEFAULT_GRAVITY_ACCELERATION = 9.80665
@@ -92,6 +113,7 @@ const DEFAULT_GRAVITY_ACCELERATION = 9.80665
 export class FemrsSolver implements StructSolverService {
   readonly solverId = 'femrs'
   readonly supportedTypes: readonly string[] = FEMRS_SUPPORTED_TYPES
+  readonly supportedAnalysisTypes: readonly AnalysisType[] = FEMRS_SUPPORTED_ANALYSIS_TYPES
 
   readonly #types = new ElementTypeRegistry()
   readonly #options: FemrsSolverOptions
@@ -136,6 +158,8 @@ export class FemrsSolver implements StructSolverService {
     // 这里立刻失败，而不是算完一遍、拼 provenance 时才发现。
     // 同时避免大模型白算一遍——哈希只算一次，随后直接复用。
     const inputHash = hashAnalysisModel(model)
+    // 缺省 linear：本字段引入之前的 IR 都是静力模型。
+    const analysisType: AnalysisType = model.analysisType ?? 'linear'
 
     const module = await this.#load()
     this.#version = module.version()
@@ -164,30 +188,43 @@ export class FemrsSolver implements StructSolverService {
     // 非零 springs 会被静默忽略，结果与"没有弹簧"完全一样——必须显式失败。
     this.#assertNoSpringRestraints(model)
 
-    const caseNames = this.#caseNames(model, options)
-    // null 原型：工况名来自文档字符串，`__proto__` 这类键用普通对象赋值会改原型，
-    // 让工况从 `Object.keys` / 组合查找里静默消失。结果对象只当字典用，不需要原型。
-    const cases: Record<string, CaseResult> = Object.create(null) as Record<string, CaseResult>
+    const provenance = this.#provenance(inputHash, support.required)
 
-    // ── 3. 逐工况求解 ────────────────────────────────────────
-    for (const name of caseNames) {
-      const loadCase = model.loadCases?.find((c) => c.name === name)
-      if (!loadCase) continue
-      cases[name] = this.#solveCase(module, model, loadCase)
+    // ── 3. 按分析类型分派 ────────────────────────────────────
+    // 未实现的类型已由 IR 校验拒绝；这里再兜一层，防止调用方绕过校验直接解 IR。
+    // 绝不在 default 里退回静力：那正是"选了 modal、实际做静力"的静默降级。
+    switch (analysisType) {
+      case 'linear':
+        return { cases: this.#solveLinear(module, model, options), provenance }
+      case 'modal':
+        return {
+          cases: emptyCases(),
+          modal: this.#solveModal(module, model, options),
+          provenance,
+        }
+      case 'buckling':
+        return {
+          cases: emptyCases(),
+          buckling: this.#solveBuckling(module, model, options),
+          provenance,
+        }
+      default:
+        throw new Error(
+          `femrs 适配层不支持分析类型 ${String(analysisType)}：` +
+            `只支持 ${FEMRS_SUPPORTED_ANALYSIS_TYPES.join(' / ')}。` +
+            '请把文档的分析类型改成这三者之一（不会按线性静力凑合算）。',
+        )
     }
+  }
 
-    // ── 4. 组合：线性叠加 ────────────────────────────────────
-    for (const combination of model.combinations ?? []) {
-      const combined = this.#superpose(cases, combination.factors, combination.name)
-      if (combined) cases[combination.name] = combined
-    }
-
-    const provenance: Provenance = {
+  /** 拼溯源信息。 */
+  #provenance(inputHash: string, elementTypes: readonly string[]): Provenance {
+    return {
       solverId: this.solverId,
       solverVersion: this.solverVersion,
       kernelVersion: this.solverVersion,
       inputHash,
-      elementTypes: support.required,
+      elementTypes,
       timestamp: new Date().toISOString(),
       ...(this.#options.derivationFingerprint !== undefined
         ? { derivationFingerprint: this.#options.derivationFingerprint }
@@ -195,8 +232,91 @@ export class FemrsSolver implements StructSolverService {
       ...(this.#options.standards !== undefined ? { standards: this.#options.standards } : {}),
       ...(this.#options.codeHash !== undefined ? { codeHash: this.#options.codeHash } : {}),
     }
+  }
 
-    return { cases, provenance }
+  /** 线性静力：逐工况求解 + 按叠加原理得到组合结果（行为与分派之前逐位一致）。 */
+  #solveLinear(
+    module: FemrsModule,
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): Record<string, CaseResult> {
+    const caseNames = this.#caseNames(model, options)
+    // null 原型：工况名来自文档字符串，`__proto__` 这类键用普通对象赋值会改原型，
+    // 让工况从 `Object.keys` / 组合查找里静默消失。结果对象只当字典用，不需要原型。
+    const cases = emptyCases()
+
+    // ── 逐工况求解 ────────────────────────────────────────────
+    for (const name of caseNames) {
+      const loadCase = model.loadCases?.find((c) => c.name === name)
+      if (!loadCase) continue
+      cases[name] = this.#solveCase(module, model, loadCase)
+    }
+
+    // ── 组合：线性叠加 ────────────────────────────────────────
+    for (const combination of model.combinations ?? []) {
+      const combined = this.#superpose(cases, combination.factors, combination.name)
+      if (combined) cases[combination.name] = combined
+    }
+
+    return cases
+  }
+
+  /**
+   * 模态分析：整体特征值问题，**不按工况叠加**。
+   *
+   * - 荷载不参与特征值问题，`options.caseName` 没有意义 → 显式拒绝，不静默忽略；
+   * - 质量来自材料密度（内核用 lumped mass），缺密度 → 显式失败（见 `#assertModalMass`）；
+   * - 频率 / 特征值 / 振型三者同源同序，直接取自内核。
+   */
+  #solveModal(
+    module: FemrsModule,
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): ModalOutcome {
+    if (options.caseName !== undefined) {
+      throw new Error(
+        `模态分析不使用荷载工况，不能传 caseName=${JSON.stringify(options.caseName)}：` +
+          '质量来自材料密度，模态与施加了哪些荷载无关。请去掉 caseName 后重试。',
+      )
+    }
+    this.#assertModalMass(model)
+    const numModes = this.#numModes(model)
+
+    const femrsModel = new module.FemModel(model.dofs)
+    // 模态不需要荷载（传 undefined 表示不施加任何单元荷载）。
+    this.#buildGeometry(femrsModel, model, undefined)
+    this.#applyRestraints(femrsModel, model)
+
+    const result = femrsModel.solveModal(numModes)
+    return modalOutcomeOf(result)
+  }
+
+  /**
+   * 线性特征值屈曲：在**参考工况**的应力状态上解 `(K + λK_g)φ = 0`。
+   *
+   * 参考工况的确定规则（全部显式，绝不挑一个算）：
+   *  - 给了 `options.caseName` → 用它（名字不存在则失败）；
+   *  - 否则模型必须**恰好有一个**荷载工况；0 个或多个都显式失败并说明怎么改。
+   *
+   * ⚠️ 内核 `solveBuckling` 只用 `solve_linear` 的内力，不施加重力：
+   * 参考工况带 `gravity ≠ 0` 时自重轴力会缺失，因此显式拒绝而不是悄悄少算。
+   */
+  #solveBuckling(
+    module: FemrsModule,
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): BucklingOutcome {
+    const reference = this.#referenceCase(model, options)
+    this.#assertNoGravityForBuckling(reference)
+    const numModes = this.#numModes(model)
+
+    const femrsModel = new module.FemModel(model.dofs)
+    this.#buildGeometry(femrsModel, model, reference)
+    this.#applyRestraints(femrsModel, model)
+    this.#applyLoads(femrsModel, reference)
+
+    const result = femrsModel.solveBuckling(numModes)
+    return bucklingOutcomeOf(result)
   }
 
   /** 本次要解的工况名。 */
@@ -209,6 +329,117 @@ export class FemrsSolver implements StructSolverService {
       return [options.caseName]
     }
     return all
+  }
+
+  /**
+   * 模态数：`analysisOptions.numModes`，缺省 {@link DEFAULT_MODAL_COUNT}。
+   *
+   * IR 校验已拦非法值；这里再兜一层，因为 `solve` 可能被绕开校验直接调用
+   * （契约允许外部自己解 IR），而内核收到 0/负数会静默返回空结果。
+   */
+  #numModes(model: AnalysisModel): number {
+    const raw = model.analysisOptions?.numModes
+    if (raw === undefined) return DEFAULT_MODAL_COUNT
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1) {
+      throw new Error(
+        `analysisOptions.numModes=${String(raw)} 非法：必须是 ≥ 1 的整数` +
+          `（缺省 ${DEFAULT_MODAL_COUNT} 阶）。`,
+      )
+    }
+    return raw
+  }
+
+  /**
+   * 模态分析必须有质量。
+   *
+   * femrs 的质量来自单元的 **lumped mass**（材料密度 × 体积）。缺 `density` 时
+   * 模型没有质量，内核会返回全零/退化频率而**不报错**——那种"算出来了"的结果
+   * 比报错危险得多，所以在这里逐单元显式检查。
+   */
+  #assertModalMass(model: AnalysisModel): void {
+    for (const element of model.elements) {
+      if (this.#density(element) !== undefined) continue
+      const fromProps = element.props?.['material']
+      const materialName =
+        typeof fromProps === 'string' && fromProps.length > 0
+          ? fromProps
+          : element.material
+      const label =
+        materialName === undefined || materialName.length === 0
+          ? `单元 ${element.id}`
+          : `材料「${materialName}」（单元 ${element.id}，${element.type}）`
+      throw new Error(
+        `模态分析需要质量，但${label}没有 density（kg/m³）：` +
+          'femrs 的质量来自材料密度（lumped mass），没有密度就没有质量，固有频率无意义。' +
+          '请在材料定义里补上 density（kg/m³），或改用线性静力分析。',
+      )
+    }
+  }
+
+  /**
+   * 屈曲分析的**参考荷载工况**。
+   *
+   * 规则全部显式：给了 `caseName` 就用它；否则模型必须恰好只有一个工况。
+   * 多个工况时**绝不替调用方挑一个**——屈曲因子是"参考工况荷载的放大倍数"，
+   * 参考错一条工况，结论会看起来完整却答非所问。
+   */
+  #referenceCase(
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): NonNullable<AnalysisModel['loadCases']>[number] {
+    const cases = model.loadCases ?? []
+    if (options.caseName !== undefined) {
+      const found = cases.find((candidate) => candidate.name === options.caseName)
+      if (found === undefined) {
+        const available = cases.map((candidate) => JSON.stringify(candidate.name))
+        throw new Error(
+          `模型中没有工况 ${JSON.stringify(options.caseName)}，无法作为屈曲参考工况。` +
+            (available.length === 0
+              ? '当前模型没有任何荷载工况；屈曲分析至少需要一个参考工况。'
+              : `当前模型有：${available.join('、')}。请检查工况名是否拼错。`),
+        )
+      }
+      return found
+    }
+    if (cases.length === 0) {
+      throw new Error(
+        '屈曲分析需要一个参考荷载工况，但模型没有荷载工况：' +
+          '屈曲因子是"该工况荷载的放大倍数"，没有参考荷载就无从定义。请先添加一个荷载工况。',
+      )
+    }
+    if (cases.length > 1) {
+      const names = cases.map((candidate) => JSON.stringify(candidate.name))
+      throw new Error(
+        `屈曲分析需要唯一的参考荷载工况：模型有 ${cases.length} 个（${names.join('、')}）。` +
+          '请用 options.caseName 指定参考工况，或只保留一个工况——' +
+          '求解器不会替你挑一个："参考的是哪个工况"必须由调用方决定。',
+      )
+    }
+    const only = cases[0]
+    if (only === undefined) {
+      throw new Error('屈曲分析需要参考荷载工况，但取不到第一个工况（模型数据异常）。')
+    }
+    return only
+  }
+
+  /**
+   * 屈曲参考工况不能带自重。
+   *
+   * 内核 `solveBuckling` 的内力来自 `solve_linear`（没有 gravity 参数），
+   * 自重轴力会**静默缺失**。把重力折算成结点力是工程上可解释的做法，
+   * 但必须由调用方显式完成，不能由适配层假装做了。
+   */
+  #assertNoGravityForBuckling(
+    reference: NonNullable<AnalysisModel['loadCases']>[number],
+  ): void {
+    const factor = reference.gravity ?? 0
+    if (factor === 0) return
+    throw new Error(
+      `屈曲参考工况「${reference.name}」带 gravity=${factor}：` +
+        'femrs 的 solveBuckling 只用 solve_linear 的内力状态，不施加重力，' +
+        '自重产生的轴力会缺失且不报错。请把自重折算成结点力并入该工况，' +
+        '或把该工况的 gravity 置 0 后重算。',
+    )
   }
 
   /** 求解单个工况。 */
@@ -258,11 +489,14 @@ export class FemrsSolver implements StructSolverService {
    * 参数（`Shell4::pressure`），单元加入模型后没有第二处可以补加。同一壳在本工况
    * 的多条 `ElementLoad` 先按分量叠加成一个标量（见 {@link elementShellPressureByElement}），
    * 再传给内核——内核只认沿单元法向的标量 `q`。
+   *
+   * `loadCase` 为 `undefined` 时表示**不施加任何单元荷载**（模态分析）：
+   * 不是"施加了一个 0 荷载"，而是根本不传 udl / pressure。
    */
   #buildGeometry(
     femrsModel: FemrsModel,
     model: AnalysisModel,
-    loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+    loadCase: NonNullable<AnalysisModel['loadCases']>[number] | undefined,
   ): void {
     const coords = new Map<number, Vector3>()
     for (const node of model.nodes) {
@@ -645,6 +879,36 @@ interface ElementUdl {
   udlZ: number
 }
 
+/** 空工况表：null 原型（与静力路径一致，防止 `__proto__` 工况名改写原型）。 */
+function emptyCases(): Record<string, CaseResult> {
+  return Object.create(null) as Record<string, CaseResult>
+}
+
+/**
+ * 内核模态结果 → 分析层契约。
+ *
+ * `Array.from` 把 `Float64Array` 转成普通数组、把 `js_sys::Array` 转成数组；
+ * 不做逐振型深拷贝：振型很大，且结果层只读（`ModalOutcome.modes` 是只读数组）。
+ * `converged === true` 而不是布尔强转：缺失该字段的旧产物按"未收敛"对待，
+ * 不能把 undefined 说成"收敛"。
+ */
+function modalOutcomeOf(result: FemrsModalResult): ModalOutcome {
+  return {
+    frequencies: Array.from(result.frequencies),
+    eigenvalues: Array.from(result.eigenvalues),
+    modes: Array.from(result.modes),
+    converged: result.converged === true,
+  }
+}
+
+/** 内核屈曲结果 → 分析层契约（因子升序，只含正值，内核保证）。 */
+function bucklingOutcomeOf(result: FemrsBucklingResult): BucklingOutcome {
+  return {
+    factors: Array.from(result.factors),
+    modes: Array.from(result.modes),
+  }
+}
+
 /**
  * 内核结果 → 分析层契约的局部端力表。
  *
@@ -723,9 +987,11 @@ function elementLocalEndForcesOf(result: FemrsStaticResult): ElementLocalEndForc
  * 这与"每个单元只调一次 addFrame3D"是同一件事。
  */
 function elementUdlByElement(
-  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  loadCase: NonNullable<AnalysisModel['loadCases']>[number] | undefined,
 ): ReadonlyMap<number, ElementUdl> {
   const byElement = new Map<number, ElementUdl>()
+  // undefined = 本分析不施加任何荷载（模态），不是"荷载为零"的工况。
+  if (loadCase === undefined) return byElement
   for (const load of loadCase.elementLoads ?? []) {
     const udlY = load.components[1] ?? 0
     const udlZ = load.components[2] ?? 0
@@ -759,9 +1025,11 @@ function elementUdlByElement(
  * 不会把梁的 qz 当成壳压力。
  */
 function elementShellPressureByElement(
-  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  loadCase: NonNullable<AnalysisModel['loadCases']>[number] | undefined,
 ): ReadonlyMap<number, number> {
   const byElement = new Map<number, number>()
+  // undefined = 本分析不施加任何荷载（模态）。
+  if (loadCase === undefined) return byElement
   for (const load of loadCase.elementLoads ?? []) {
     const pressure = load.components[SHELL4_PRESSURE_COMPONENT] ?? 0
     if (pressure === 0) continue
