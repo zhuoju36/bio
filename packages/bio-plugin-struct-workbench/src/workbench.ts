@@ -11,6 +11,7 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  AnalysisType,
   CheckContext,
   CheckRegistry,
   CheckResult,
@@ -685,10 +686,25 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
 
+    // ── 3b. 分析类型 ───────────────────────────────────────────
+    // 缺省 linear（旧 IR）。分派与"不要按工况叠加"由求解器执行；编排层只做
+    // 一件求解器不该替它决定的事：modal 与 caseName 的语义冲突。
+    // 模态不是"某工况的模态"，静默忽略 caseName 会让调用方以为它生效了。
+    const analysisType: AnalysisType = model.analysisType ?? 'linear'
+    if (analysisType === 'modal' && options.caseName !== undefined) {
+      throw new Error(
+        `模态分析不按荷载工况求解，不能传 caseName=${JSON.stringify(options.caseName)}：` +
+          '模态的质量来自材料密度，与施加了哪些荷载无关。请省略 caseName 后重新调用。',
+      )
+    }
+
     // ── 4. 只解部分工况时的输入子集 ─────────────────────────────
     // 文档里带荷载组合是正常状态。只解某个工况时，把引用了未求解工况的组合
     // 交给求解器只会换来"组合引用了未求解的工况"的报错，等于逼用户先删组合；
     // 所以这里过滤掉它们，并**如实记进 AnalysisRun.skippedCombinations**（不静默丢）。
+    //
+    // 模态 / 屈曲由求解器**跳过组合叠加**（整体特征值分析不按工况线性相加）；
+    // 屈曲的 caseName 含义是"参考荷载工况"，过滤后正好只把它交给求解器。
     const solverInput = this.#solverInput(model, options.caseName)
 
     // ── 5. 输入哈希 ────────────────────────────────────────────
@@ -740,6 +756,8 @@ export class StructWorkbench implements StructAnalysisService {
       // 与结果同源：结果数组是按自由度扁平排列的，没有 dofs 就无法把分量
       // 归成平动/转动（m/rad、N/N·m 是不同量纲，不能混着报）。
       dofs: model.dofs,
+      // 分析类型与 dofs 同源：工具表据此决定摘要形状（频率 / 屈曲因子 / 位移）。
+      analysisType,
       derivedFingerprint: derived.fingerprint,
       result,
       elapsedMs: finishedAt - startedAt,

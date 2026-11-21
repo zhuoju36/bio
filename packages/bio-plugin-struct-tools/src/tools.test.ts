@@ -168,6 +168,8 @@ class FakeSolver implements StructSolverService {
   readonly solverId = 'fake'
   readonly solverVersion = '0.0.0-test'
   readonly supportedTypes = ['frame3d']
+  // 三类都声明：本文件的替身既服务静力用例，也服务模态/屈曲摘要用例。
+  readonly supportedAnalysisTypes = ['linear', 'modal', 'buckling'] as const
   calls = 0
   gate: Promise<void> | undefined = undefined
   result: SolveResult = makeResult()
@@ -331,6 +333,12 @@ interface RunCase {
   readonly elementForcesNote?: string
 }
 
+interface ModalSummary {
+  readonly frequencies: readonly number[]
+  readonly numModes: number
+  readonly converged: boolean
+}
+
 interface RunOutput {
   readonly solverId: string
   readonly inputHash: string
@@ -339,9 +347,12 @@ interface RunOutput {
   readonly ranAt: string
   readonly stale: boolean
   readonly note: string
+  readonly analysisType: 'linear' | 'modal' | 'buckling'
   readonly caseName?: string
   readonly skippedCombinations?: readonly { readonly name: string; readonly reason: string }[]
   readonly cases: readonly RunCase[]
+  readonly modal?: ModalSummary
+  readonly buckling?: { readonly factors: readonly number[] }
 }
 
 interface CheckTarget {
@@ -1143,7 +1154,17 @@ test('输出 schema：真实输出通过校验，删掉任何必填字段都会�
     [
       'struct.run',
       runOutcome.value,
-      ['solverId', 'inputHash', 'derivedFingerprint', 'elapsedMs', 'ranAt', 'stale', 'note', 'cases'],
+      [
+        'solverId',
+        'inputHash',
+        'derivedFingerprint',
+        'elapsedMs',
+        'ranAt',
+        'stale',
+        'note',
+        'analysisType',
+        'cases',
+      ],
     ],
     [
       'struct.check',
@@ -1251,3 +1272,109 @@ function deferred(): Deferred {
   })
   return { promise, resolve }
 }
+
+/* ────────────────────── 模态 / 屈曲摘要（T-modal） ────────────────────── */
+
+/** 分析类型不同的同一份梁文档。 */
+function documentWithAnalysisType(
+  type: ProjectDocument['analysisConfig']['type'],
+): ProjectDocument {
+  return {
+    ...beamDocument(),
+    analysisConfig: {
+      type,
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+}
+
+test('struct.run：modal 只给频率/模态数/收敛，不吐振型数组', async () => {
+  const harness = createHarness()
+  harness.solver.result = {
+    cases: {},
+    modal: {
+      frequencies: [1.25, 5, 11.25],
+      eigenvalues: [1.25, 5, 11.25].map((frequency) => (2 * Math.PI * frequency) ** 2),
+      // 振型给「长度 = 总自由度数」的真实形状；摘要里绝不能出现它。
+      modes: [
+        new Float64Array([1, 0, 0, 0, 0, 0]),
+        new Float64Array([0, 1, 0, 0, 0, 0]),
+        new Float64Array([0, 0, 1, 0, 0, 0]),
+      ],
+      converged: true,
+    },
+    provenance: {
+      solverId: 'fake',
+      solverVersion: '0.0.0-test',
+      inputHash: 'modal-input',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+  harness.analysis.open(documentWithAnalysisType('modal'))
+
+  const outcome = await call(harness.tools, 'struct.run', {})
+  assert.equal(outcome.ok, true)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.analysisType, 'modal')
+  assert.deepEqual(value.cases, [], '模态不按工况出结果')
+  assert.ok(value.modal, '应给出模态摘要')
+  assert.deepEqual([...value.modal.frequencies], [1.25, 5, 11.25])
+  assert.equal(value.modal.numModes, 3)
+  assert.equal(value.modal.converged, true)
+  // 关键：不生吞振型数组（每阶长度 = 总自由度数，既塞不下也读不了）。
+  assert.equal('modes' in value.modal, false)
+  assert.equal('eigenvalues' in value.modal, false)
+  assert.equal(value.buckling, undefined)
+  assert.match(value.note, /模态分析/)
+  assert.match(value.note, /1\.25/)
+})
+
+test('struct.run：buckling 给屈曲因子（临界荷载 = 因子 × 参考工况荷载）', async () => {
+  const harness = createHarness()
+  harness.solver.result = {
+    cases: {},
+    buckling: {
+      factors: [12.5, 40],
+      modes: [new Float64Array([1, 0, 0, 0, 0, 0]), new Float64Array([0, 1, 0, 0, 0, 0])],
+    },
+    provenance: {
+      solverId: 'fake',
+      solverVersion: '0.0.0-test',
+      inputHash: 'buckling-input',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+  harness.analysis.open(documentWithAnalysisType('buckling'))
+
+  const outcome = await call(harness.tools, 'struct.run', {})
+  assert.equal(outcome.ok, true)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.analysisType, 'buckling')
+  assert.deepEqual(value.cases, [])
+  assert.deepEqual([...value.buckling!.factors], [12.5, 40])
+  assert.equal('modes' in value.buckling!, false)
+  assert.equal(value.modal, undefined)
+  assert.match(value.note, /屈曲/)
+  assert.match(value.note, /12\.5/)
+})
+
+test('struct.run：静力路径仍然 analysisType=linear、cases 有内容（形状与以前一致）', async () => {
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+  const outcome = await call(harness.tools, 'struct.run', {})
+  assert.equal(outcome.ok, true)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.analysisType, 'linear')
+  assert.ok(value.cases.length > 0, '静力路径仍按工况给摘要')
+  assert.equal(value.modal, undefined)
+  assert.equal(value.buckling, undefined)
+})

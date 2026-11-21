@@ -1173,10 +1173,16 @@ function withAnalysisType(type: 'linear' | 'modal' | 'buckling' | 'p-delta'): St
   }
 }
 
-test('派生：analysisConfig.type=linear 写进 IR，且不带模态参数', () => {
-  const result = deriveAnalysisModel(withAnalysisType('linear'))
-  assert.equal(result.model.analysisType, 'linear')
-  assert.equal(result.model.analysisOptions, undefined, '线性静力没有类型参数')
+test('派生：analysisConfig.type=linear 不写进 IR（缺省语义，旧 IR 逐位不变）', () => {
+  const explicitLinear = deriveAnalysisModel(withAnalysisType('linear'))
+  const implicit = deriveAnalysisModel(portalFrame())
+  assert.equal(explicitLinear.model.analysisType, undefined, 'linear 是缺省，不写进 IR')
+  assert.equal(explicitLinear.model.analysisOptions, undefined, '线性静力没有类型参数')
+  assert.equal(
+    hashAnalysisModel(explicitLinear.model),
+    hashAnalysisModel(implicit.model),
+    '显式 linear 与不写分析配置等价：不能为同一语义制造两份哈希（会让全部缓存无谓失效）',
+  )
 })
 
 test('派生：modal 写进 IR 并带缺省模态数（文档层目前没有模数字段）', () => {
@@ -1207,11 +1213,12 @@ test('派生：linear → modal 改变 inputHash（旧静力结果必须失效�
   )
 })
 
-test('派生：缺省与显式 linear 的 IR 哈希不同（缺省是"没有声明"，不是"声明了 linear"）', () => {
-  // 这两份输入在**结果上**等价（都按静力算），但 IR 字面不同：
-  // 显式 linear 的文档带 analysisType，缺省的不带。哈希按字面区分是安全方向
-  // （多一次失效，不会把不同输入当成同一份）。
-  const implicit = deriveAnalysisModel(portalFrame())
-  const explicit = deriveAnalysisModel(withAnalysisType('linear'))
-  assert.notEqual(hashAnalysisModel(implicit.model), hashAnalysisModel(explicit.model))
+test('派生：modal → linear 切换改变 inputHash（旧模态结果不会被当成仍有效）', () => {
+  const modal = deriveAnalysisModel(withAnalysisType('modal'))
+  const linear = deriveAnalysisModel(withAnalysisType('linear'))
+  assert.notEqual(
+    hashAnalysisModel(modal.model),
+    hashAnalysisModel(linear.model),
+    'modal 的 IR 带 analysisType/模态数，linear 不带——切换必然失效',
+  )
 })

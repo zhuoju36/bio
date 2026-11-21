@@ -13,6 +13,7 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  AnalysisType,
   CheckResult,
   CheckSpec,
   MaterialDef,
@@ -154,6 +155,8 @@ interface FakeSolver extends StructSolverService {
 interface FakeSolverOptions {
   readonly solverId?: string
   readonly supportedTypes?: readonly string[]
+  /** 不传 = 不声明，契约按"只支持 linear"处理。 */
+  readonly supportedAnalysisTypes?: readonly AnalysisType[]
   readonly solve?: (model: AnalysisModel, options?: SolveOptions) => Promise<SolveResult>
 }
 
@@ -165,6 +168,9 @@ function fakeSolver(options: FakeSolverOptions = {}): FakeSolver {
     solverId,
     solverVersion: '9.9.9-test',
     supportedTypes: options.supportedTypes ?? ['frame3d'],
+    ...(options.supportedAnalysisTypes === undefined
+      ? {}
+      : { supportedAnalysisTypes: options.supportedAnalysisTypes }),
     solve: async (model, solveOptions) => {
       calls.push({ model, options: solveOptions })
       return options.solve === undefined
@@ -1331,4 +1337,145 @@ test('未打开文档时 runChecks / checkSpecs 都给出可操作错误或空�
   assert.throws(() => workbench.runChecks(), /还没有打开文档/)
   // 注册表归装配根，不依赖是否打开了文档：列出已装条文是纯查询。
   assert.deepEqual(workbench.checkSpecs(), [])
+})
+
+/* ────────────────────── 模态 / 屈曲编排（T-modal） ────────────────────── */
+
+const MODAL_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+  type: 'modal',
+  discretization: { segmentsPerMember: 1 },
+  assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+}
+
+/** 模态结果替身：模态/屈曲是整体分析，cases 为空。 */
+function modalResult(solverId: string): SolveResult {
+  return {
+    cases: {},
+    modal: {
+      frequencies: [1.25, 5, 11.25],
+      eigenvalues: [1.25, 5, 11.25].map((frequency) => (2 * Math.PI * frequency) ** 2),
+      modes: [new Float64Array([1, 0, 0]), new Float64Array([0, 1, 0]), new Float64Array([0, 0, 1])],
+      converged: true,
+    },
+    provenance: {
+      solverId,
+      solverVersion: '9.9.9-test',
+      inputHash: 'modal-input',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+}
+
+function bucklingResult(solverId: string): SolveResult {
+  return {
+    cases: {},
+    buckling: {
+      factors: [12.5, 40],
+      modes: [new Float64Array([1, 0, 0]), new Float64Array([0, 1, 0])],
+    },
+    provenance: {
+      solverId,
+      solverVersion: '9.9.9-test',
+      inputHash: 'buckling-input',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+}
+
+test('run：modal 模型走同一条管线，返回模态结果、cases 为空、analysisType=modal', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'modal-solver',
+    supportedAnalysisTypes: ['linear', 'modal'],
+    solve: async () => modalResult('modal-solver'),
+  })
+  solvers.register(solver)
+  workbench.open(beamDocument({ analysisConfig: MODAL_ANALYSIS_CONFIG }))
+
+  const run = await workbench.run()
+
+  assert.equal(run.analysisType, 'modal')
+  assert.equal(Object.keys(run.result.cases).length, 0, '模态不按工况叠加')
+  assert.ok(run.result.modal, '应缓存模态结果')
+  assert.deepEqual([...run.result.modal.frequencies], [1.25, 5, 11.25])
+  assert.equal(run.result.buckling, undefined)
+  // 派生出的 IR 必须带分析类型：否则 linear → modal 的输入哈希不变，旧结果不会过期。
+  assert.equal(solver.calls[0]!.model.analysisType, 'modal')
+})
+
+test('run：只支持 linear 的求解器遇到 modal 模型显式失败（no-solver，消息含 modal）', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver({ solverId: 'static-only', supportedTypes: ['frame3d'] }))
+  workbench.open(beamDocument({ analysisConfig: MODAL_ANALYSIS_CONFIG }))
+
+  await assert.rejects(workbench.run(), (error: unknown) => {
+    assert.match(String(error), /no-solver/)
+    assert.match(String(error), /modal/)
+    return true
+  })
+})
+
+test('run：modal 传 caseName 显式失败（模态与荷载工况无关）', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'modal-solver',
+    supportedAnalysisTypes: ['linear', 'modal'],
+    solve: async () => modalResult('modal-solver'),
+  })
+  solvers.register(solver)
+  workbench.open(beamDocument({ analysisConfig: MODAL_ANALYSIS_CONFIG }))
+
+  await assert.rejects(workbench.run({ caseName: '恒载' }), /不按荷载工况求解/)
+  assert.equal(solver.calls.length, 0, '语义冲突必须在调用求解器之前拒绝')
+})
+
+test('run：buckling 的 caseName 作为参考工况，其余工况被过滤且组合如实报告跳过', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'buckling-solver',
+    supportedAnalysisTypes: ['linear', 'buckling'],
+    solve: async () => bucklingResult('buckling-solver'),
+  })
+  solvers.register(solver)
+  workbench.open({
+    ...loadedDocument(),
+    analysisConfig: { ...MODAL_ANALYSIS_CONFIG, type: 'buckling' },
+  })
+
+  const run = await workbench.run({ caseName: '恒载' })
+
+  assert.equal(run.analysisType, 'buckling')
+  assert.equal(Object.keys(run.result.cases).length, 0, '屈曲不按工况叠加')
+  assert.deepEqual([...run.result.buckling!.factors], [12.5, 40])
+  assert.equal(run.caseName, '恒载')
+  // 交给求解器的输入只含参考工况；组合只保留不引用其他工况的那条。
+  const passed = solver.calls[0]!.model
+  assert.deepEqual(passed.loadCases?.map((loadCase) => loadCase.name), ['恒载'])
+  assert.deepEqual(passed.combinations?.map((combination) => combination.name), ['恒载组合'])
+  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合'])
+})
+
+test('run：buckling 不给 caseName 时把完整模型交给求解器（由求解器决定参考工况）', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'buckling-solver',
+    supportedAnalysisTypes: ['linear', 'buckling'],
+    solve: async () => bucklingResult('buckling-solver'),
+  })
+  solvers.register(solver)
+  workbench.open({
+    ...loadedDocument(),
+    analysisConfig: { ...MODAL_ANALYSIS_CONFIG, type: 'buckling' },
+  })
+
+  const run = await workbench.run()
+  assert.equal(run.analysisType, 'buckling')
+  assert.equal(run.caseName, undefined, '完整求解不写 caseName')
+  assert.deepEqual(
+    solver.calls[0]!.model.loadCases?.map((loadCase) => loadCase.name),
+    ['恒载', '风载'],
+    '参考工况由求解器按自己的规则确定（多工况未指定时会显式失败）',
+  )
 })
