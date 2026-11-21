@@ -70,8 +70,9 @@
  *    "惯性矩 ÷ 最远纤维距离"，对斜主轴截面（angle/zed）它**不是**主轴截面模量，
  *    验算要用主轴时须先按 `principalAngle` 旋转（适配层的事，本期不做）。
  *  - **复合截面**（`composite`）的 `I_eq` 是换算截面的精确平行轴结果，但
- *    `J_eq = Σ n_i·J_i` 是近似（见 {@link COMPOSITE_SHAPE}），且**含开口分区时
- *    直接失败**——那条不是精度问题，而是"没有可靠近似，宁可拒绝"。
+ *    `J_eq = Σ n_i·J_i` 是近似（见 {@link COMPOSITE_SHAPE}）。**整体开口截面**
+ *    （含开口且没有任何闭口/实心分区）直接失败——那条不是精度问题，而是
+ *    "没有可靠近似，宁可拒绝"；混合截面按同一近似计算并标记 `jApproximation`。
  *
  * ## 本期**没有**进求解器的东西
  *
@@ -179,6 +180,17 @@ export interface ComputedSection {
   readonly composite?: CompositeSectionTrace
 }
 
+/** 复合截面扭转常数的来源标记（`composite.jApproximation`）。 */
+export type CompositeTorsionApproximation =
+  /** 全部分区都是闭口/实心：`J_eq = Σ n_i·J_i` 是标准的换算截面近似。 */
+  | 'transformed'
+  /**
+   * 含开口分区，但**至少有一块闭口/实心分区**：扭转主要由闭口/实心块承担，
+   * 开口块的 `n_i·J_i` 只是小量（例如埋在混凝土里的 H 型钢）。
+   * `J_eq` 仍按 `Σ n_i·J_i` 计算，但这个标记告诉下游"J 含开口分区的贡献"。
+   */
+  | 'includes-open'
+
 /** 一个分区的换算明细（`composite` 形状专用）。 */
 export interface CompositePartTrace {
   readonly materialId: number
@@ -198,6 +210,14 @@ export interface CompositePartTrace {
 export interface CompositeSectionTrace {
   /** 参考材料弹性模量（Pa）。 */
   readonly eRef: number
+  /**
+   * 扭转常数 `J_eq` 的来源标记，见 {@link CompositeTorsionApproximation}。
+   *
+   * 下游（验算/计算书）据此判断这个 J 是"全闭口/实心的标准换算近似"
+   * 还是"含开口分区的混合截面近似"——后者对扭转敏感的验算应更谨慎，
+   * 或改用 `properties` 直接给 J。
+   */
+  readonly jApproximation: CompositeTorsionApproximation
   readonly parts: readonly CompositePartTrace[]
 }
 
@@ -1280,6 +1300,13 @@ interface CompositePartContribution {
   readonly role: CompositePartRole
   /** 分区形状；用于开口分区的扭转口径判定。 */
   readonly shape: SectionShape
+  /**
+   * 该分区能否作为"由它承担扭转"的锚点（闭口/实心）。
+   *
+   * 判据是 `rect`/`circle`/`ring`/`box`/带壁厚 `t` 的 `polygon`；
+   * `polygon` 没给 `t` 时虽然自身 J 也是实心近似，但**不算锚点**（保守）。
+   */
+  readonly isTorsionAnchor: boolean
   /** 模量比 `n = E_i / E_ref`。 */
   readonly n: number
   readonly A: number
@@ -1292,6 +1319,9 @@ interface CompositePartContribution {
   readonly Asu: number | undefined
   readonly Asv: number | undefined
 }
+
+/** 闭口/实心的单材料形状：它们是"承担扭转"的锚点（`polygon` 另看壁厚 `t`）。 */
+const CLOSED_OR_SOLID_SHAPES: ReadonlySet<string> = new Set(['rect', 'circle', 'ring', 'box'])
 
 /** 组合截面换算用的分区形状查找：只认单材料内置形状（拒绝嵌套复合）。 */
 function singleMaterialShapeSpec(kind: string): SectionShapeSpec | undefined {
@@ -1312,7 +1342,7 @@ function singleMaterialShapeSpec(kind: string): SectionShapeSpec | undefined {
  * A_eq  = Σ n_i·A_i
  * 组合形心：x̄ = Σ n_i·A_i·x_i / A_eq（面积矩加权；y 同理）
  * I_eq  = Σ n_i·(I_i + A_i·d_i²)      // d_i = 分区形心到组合形心距离（平行轴）
- * J_eq  = Σ n_i·J_i                   // 口径见下，含开口分区时**直接失败**
+ * J_eq  = Σ n_i·J_i                   // 口径见下：纯开口才拒绝，混合截面标记为近似
  * As_eq = Σ n_i·As_i                  // 各分区自身的剪切面积按同一比例折算
  * ```
  *
@@ -1322,17 +1352,29 @@ function singleMaterialShapeSpec(kind: string): SectionShapeSpec | undefined {
  *
  * ## 扭转 `J_eq` 的口径（**必须按这一节理解，不要当成精确解**）
  *
- * - **所有分区都是闭口（`ring`/`box`/`polygon` 有壁厚 `t`）或实心（`rect`/`circle`）**：
- *   用 `Σ n_i·J_i` 的**换算近似**。这是近似而不是精确解：CFST 的钢壳蒙皮扭转会被
- *   混凝土芯增强，`Σ n_i·J_i` 相当于把各块**各自自由扭转**的刚度直接相加，
- *   忽略了两者之间的约束，结果通常**偏刚**（J 偏大）。工程上可接受，但不要拿它
- *   做精确对照。`polygon` **没给 `t`** 时，它自身的 J 本来就是实心近似
- *   （见 `POLYGON_SHAPE`），复合口径不额外降低精度要求。
- * - **包含开口分区（`h`/`channel`/`tee`/`angle`/`zed`）**：**直接显式失败**。
- *   开口薄壁的 J 按 `Σ(b·t³)/3` 算，把它与闭口/实心分区直接相加得到的复合扭转常数
- *   没有可靠近似（量级都可能差一个数量级），**宁可拒绝，不给错数**。
- *   此时请在 `SectionDef.properties` 里直接给出 `A/Iu/Iv/J`（权威值），
- *   派生会走显式特性路径、不做换算。
+ * 判定表（"闭口/实心"指 `rect`/`circle`/`ring`/`box`/带壁厚 `t` 的 `polygon`）：
+ *
+ * | 分区构成 | `J_eq` 处理 | `composite.jApproximation` |
+ * |---|---|---|
+ * | 全部闭口/实心 | `Σ n_i·J_i` 换算近似 | `'transformed'` |
+ * | 含开口 **且** 有闭口/实心 | `Σ n_i·J_i`（开口块的贡献是小量） | `'includes-open'` |
+ * | 含开口 **且没有任何**闭口/实心（整体开口截面） | **显式失败** | — |
+ *
+ * 为什么混合截面放行：**"整体开口"才有量级错误**。空心 H 型钢受扭时 J 小、
+ * 翘曲主导，薄壁近似会差一个数量级；但 SRC 里 H 型钢埋在混凝土里，扭转主要由
+ * 闭合/实心的混凝土承担，`n_s·J_H` 只是 `Σ n_i·J_i` 里的小量（测试实测钢的贡献
+ * 占比 < 0.1%）。此时把开口块的自由扭转刚度直接相加，误差可忽略；纯开口组合
+ * （例如两块 H 拼成十字）则没有"承担扭转的闭合/实心块"，必须拒绝。
+ *
+ * 所有 `Σ n_i·J_i` 都是**近似**而不是精确解：CFST 的钢壳蒙皮扭转会被混凝土芯增强，
+ * `Σ n_i·J_i` 相当于把各块各自自由扭转的刚度直接相加、忽略两者之间的约束，
+ * 结果通常**偏刚**（J 偏大）。工程上可接受，但不要拿它做精确对照。
+ * `polygon` **没给 `t`** 时，它自身的 J 本来就是实心近似（见 `POLYGON_SHAPE`），
+ * 复合口径不额外降低精度要求；但它**不算**判定表里的"闭口/实心"锚点
+ * （保守：宁可多拒绝，不给错数）。
+ *
+ * 纯开口组合被拒绝时，请在 `SectionDef.properties` 里直接给出 `A/Iu/Iv/J`
+ * （权威值），派生会走显式特性路径、不做换算。
  *
  * ## 主轴转角：本期假定**双轴对称**
  *
@@ -1453,10 +1495,20 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
         )
       }
 
+      // 扭转锚点：闭口/实心形状，或**带壁厚 t** 的 polygon。
+      // 没给 t 的 polygon 自身 J 是实心近似，但不作为锚点（保守，见 JSDoc 判定表）。
+      const isTorsionAnchor =
+        CLOSED_OR_SOLID_SHAPES.has(spec.kind) ||
+        (spec.kind === 'polygon' &&
+          typeof part.params['t'] === 'number' &&
+          Number.isFinite(part.params['t']) &&
+          part.params['t'] > 0)
+
       contributions.push({
         materialId: material.id,
         role: isCompositePartRole(part.role) ? part.role : 'other',
         shape: spec.kind,
+        isTorsionAnchor,
         n: material.E / eRef,
         A: computed.A,
         Iu: computed.Iu,
@@ -1469,23 +1521,30 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
       })
     }
 
-    // J 口径先于求和判断：含开口分区时**整条截面**不应给出（错误的 J 会静默改变
-    // 扭转刚度 GJ，而弯曲结果看起来完全正常，是最难发现的那类错）。
+    // J 口径判定表（见 COMPOSITE_SHAPE JSDoc）：
+    //  - 含开口分区且**没有任何**闭口/实心分区（整体开口截面）→ 拒绝：
+    //    空心 H/槽钢受扭时 J 小、翘曲主导，薄壁近似会差一个数量级，没有可靠近似；
+    //  - 混合截面（有闭口/实心块承担扭转）→ Σ n_i·J_i 可接受，开口块贡献是小量，
+    //    用 `jApproximation = 'includes-open'` 把"J 含开口分区贡献"标出来；
+    //  - 全闭口/实心 → 标准换算近似，`jApproximation = 'transformed'`。
     const openParts = contributions
       .map((contribution, index) => ({ contribution, index }))
       .filter(({ contribution }) => OPEN_SECTION_SHAPES.has(contribution.shape))
-    if (openParts.length > 0) {
+    const hasTorsionAnchor = contributions.some((contribution) => contribution.isTorsionAnchor)
+    if (openParts.length > 0 && !hasTorsionAnchor) {
       const names = openParts
         .map(({ contribution, index }) => `${index + 1}（${contribution.shape}）`)
         .join('、')
       throw new Error(
-        `截面形状 ${shape} 含开口分区（${names}），无法给出可靠的复合扭转常数：` +
-          '开口分区的自由扭转常数按 Σ(b·t³)/3 算，与闭口/实心分区直接相加得到的' +
-          '复合截面 J 没有可靠近似（量级可能差一个数量级）——' +
+        `截面形状 ${shape} 是**整体开口截面**（开口分区：${names}），没有任何闭口/实心分区` +
+          '承担扭转，无法给出可靠的复合扭转常数：' +
+          '开口薄壁的 J 按 Σ(b·t³)/3 算、翘曲主导，量级可能差一个数量级——' +
           '**宁可拒绝，不给错数**。请改用闭口/实心分区，或直接在 SectionDef.properties ' +
           '给出 A/Iu/Iv/J（权威值），派生会走显式特性路径、不做换算。',
       )
     }
+    const jApproximation: CompositeTorsionApproximation =
+      openParts.length > 0 ? 'includes-open' : 'transformed'
 
     // 组合形心用**换算面积矩**求：n 是同一比例因子，换参考材料时形心不变。
     let transformedArea = 0
@@ -1542,6 +1601,7 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
       ...(centroidOffset === undefined ? {} : { centroidOffset }),
       composite: {
         eRef,
+        jApproximation,
         parts: contributions.map((contribution) => ({
           materialId: contribution.materialId,
           role: contribution.role,

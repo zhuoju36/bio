@@ -571,6 +571,7 @@ test('composite：CFST Φ400×12 钢管 + C40 核心，手算对拍 A_eq/I_eq/J_
   const trace = section.composite
   assert.ok(trace !== undefined, 'composite 形状必须给出 composite 明细')
   relative(trace.eRef, C40.E, 0, 'eRef 是参考材料 E')
+  assert.equal(trace.jApproximation, 'transformed', '全闭口/实心 → 标准换算近似')
   assert.deepEqual(
     trace.parts.map((part) => [part.materialId, part.role]),
     [
@@ -633,25 +634,78 @@ test('composite：SRC（矩形混凝土 + 居中闭口箱形钢骨），手算�
   assert.equal(section.centroidOffset, undefined)
 })
 
-test('composite：含开口分区（H/槽钢…）扭转常数没有可靠近似——显式失败并提示用 properties', () => {
-  const srcWithH: readonly CompositePart[] = [
-    { materialId: C40.id, shape: 'rect', params: { b: 0.6, h: 0.8 } },
-    { materialId: Q355.id, shape: 'h', params: { h: 0.4, b: 0.4, tw: 0.013, tf: 0.021 } },
-  ]
-  assert.throws(() => computedComposite(srcWithH, C40.E), /含开口分区/u)
-  // 消息必须可操作：说清"为什么"和"怎么补"（properties 直接给 J）。
-  assert.throws(() => computedComposite(srcWithH, C40.E), /properties/u)
-  assert.throws(() => computedComposite(srcWithH, C40.E), /宁可拒绝/u)
-
-  const withChannel: readonly CompositePart[] = [
-    { materialId: C40.id, shape: 'rect', params: { b: 0.6, h: 0.8 } },
+test('composite：SRC 用居中 H 型钢（矩形混凝土 600×800 + H400×400）——手算 A/I，J 由混凝土主导', () => {
+  // 裁决后的 J 口径：H 是开口分区，但埋在混凝土里时扭转主要由闭合/实心的混凝土
+  // 承担，Σ n_i·J_i 里钢的贡献是小量，因此允许计算并标记 `includes-open`。
+  const parts: readonly CompositePart[] = [
+    { materialId: C40.id, shape: 'rect', params: { b: 0.6, h: 0.8 }, role: 'concrete' },
     {
       materialId: Q355.id,
-      shape: 'channel',
-      params: { h: 0.2, b: 0.073, tw: 0.007, tf: 0.011 },
+      shape: 'h',
+      params: { h: 0.4, b: 0.4, tw: 0.013, tf: 0.021 },
+      role: 'steel',
     },
   ]
-  assert.throws(() => computedComposite(withChannel, C40.E), /含开口分区/u)
+  const section = computedComposite(parts, C40.E)
+
+  const n = Q355.E / C40.E
+  const concreteA = 0.6 * 0.8
+  const concreteIu = (0.6 * 0.8 ** 3) / 12
+  const concreteIv = (0.8 * 0.6 ** 3) / 12
+  // H400×400×13×21：双轴对称、形心在 h/2，手写面积/惯性矩/自由扭转常数。
+  const h = 0.4
+  const b = 0.4
+  const tw = 0.013
+  const tf = 0.021
+  const hw = h - 2 * tf
+  const steelA = 2 * b * tf + hw * tw
+  const steelIu = 2 * ((b * tf ** 3) / 12 + b * tf * ((h - tf) / 2) ** 2) + (tw * hw ** 3) / 12
+  const steelIv = (2 * tf * b ** 3 + hw * tw ** 3) / 12
+  const steelJ = (2 * b * tf ** 3 + hw * tw ** 3) / 3
+  // 混凝土矩形 J：Saint-Venant 近似，a = 长边 0.8、b = 短边 0.6。
+  const long = 0.8
+  const short = 0.6
+  const concreteJ = ((long * short ** 3) / 3) * (1 - 0.63 * (short / long))
+
+  relative(section.A, concreteA + n * steelA, 1e-12, 'SRC-H A_eq')
+  relative(section.Iu, concreteIu + n * steelIu, 1e-12, 'SRC-H Iu_eq')
+  relative(section.Iv, concreteIv + n * steelIv, 1e-12, 'SRC-H Iv_eq')
+
+  // J_eq = Σ n_i·J_i，与手算逐项一致；标记为"含开口分区"的混合近似。
+  const steelContribution = n * steelJ
+  relative(section.J, concreteJ + steelContribution, 1e-12, 'SRC-H J_eq = n_c·J_c + n_s·J_H')
+  assert.equal(section.composite?.jApproximation, 'includes-open')
+
+  // 物理直觉的可验证证据：埋入的 H 对扭转几乎无影响（钢的 J 贡献占比 < 5%）。
+  const steelShare = steelContribution / (concreteJ + steelContribution)
+  assert.ok(
+    steelShare < 0.05,
+    `钢的扭转贡献占比 ${(steelShare * 100).toFixed(4)}% 应远小于 5%` +
+      `（混凝土 J=${concreteJ.toExponential(6)}，钢 n·J=${steelContribution.toExponential(6)}）`,
+  )
+})
+
+test('composite：整体开口截面（没有闭口/实心分区）仍显式失败并提示用 properties', () => {
+  // 两块 H 拼在一起：没有任何闭口/实心分区承担扭转 → 空心截面受扭，薄壁近似
+  // 会差一个数量级，必须拒绝。
+  const pureOpen: readonly CompositePart[] = [
+    {
+      materialId: Q355.id,
+      shape: 'h',
+      params: { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012 },
+      offset: [0, 0],
+    },
+    {
+      materialId: Q355.id,
+      shape: 'h',
+      params: { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012 },
+      offset: [0.25, 0],
+    },
+  ]
+  assert.throws(() => computedComposite(pureOpen, C40.E), /整体开口截面/u)
+  // 消息必须可操作：说清"为什么"和"怎么补"（properties 直接给 J）。
+  assert.throws(() => computedComposite(pureOpen, C40.E), /properties/u)
+  assert.throws(() => computedComposite(pureOpen, C40.E), /宁可拒绝/u)
 })
 
 test('composite：分区带偏心时用换算面积矩求组合形心，I 的平行轴项与手算一致', () => {

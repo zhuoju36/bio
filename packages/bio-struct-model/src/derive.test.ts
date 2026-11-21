@@ -503,6 +503,7 @@ function propertyOf(props: Readonly<Record<string, unknown>>, key: string): numb
 /** `props.composite` 的形状（派生固定结构；测试只读）。 */
 interface CompositeTraceInProps {
   readonly eRef: number
+  readonly jApproximation: string
   readonly parts: readonly {
     readonly materialId: number
     readonly role: string
@@ -589,6 +590,7 @@ test('派生（复合截面）：等效 A/I/As 与手算换算截面一致，pro
 
   const trace = compositeTraceOf(props)
   assert.equal(trace.eRef, CFST_CONCRETE.E)
+  assert.equal(trace.jApproximation, 'transformed', '全闭口/实心 → 标准换算近似')
   assert.deepEqual(
     trace.parts.map((part) => [part.materialId, part.role]),
     [
@@ -659,7 +661,7 @@ test('派生（复合截面）：给 properties 时走权威值，不做换算�
   assert.equal(props['composite'], undefined, 'properties 是权威值，不按 parts 重算')
 })
 
-test('派生（复合截面）：含开口分区的 SRC（矩形混凝土 + H 型钢）显式失败，不猜扭转常数', () => {
+test('派生（复合截面）：SRC 用居中 H 型钢可算，J 标记 includes-open 且钢的扭转贡献 < 5%', () => {
   const srcSection: SectionDef = {
     id: CFST_SECTION.id,
     name: 'SRC 600×800 + H400×400',
@@ -678,7 +680,65 @@ test('派生（复合截面）：含开口分区的 SRC（矩形混凝土 + H �
     ...cfstModel(CFST_CONCRETE.id),
     sections: [srcSection],
   }
-  assert.throws(() => deriveAnalysisModel(model), /含开口分区/u)
+  const props = deriveAnalysisModel(model).model.elements[0]!.props ?? {}
+
+  // 手算换算截面：混凝土 600×800 + 居中 H400×400×13×21（参考材料 = 混凝土）。
+  const n = CFST_STEEL.E / CFST_CONCRETE.E
+  const concreteA = 0.6 * 0.8
+  const concreteIu = (0.6 * 0.8 ** 3) / 12
+  const concreteIv = (0.8 * 0.6 ** 3) / 12
+  const h = 0.4
+  const b = 0.4
+  const tw = 0.013
+  const tf = 0.021
+  const hw = h - 2 * tf
+  const steelA = 2 * b * tf + hw * tw
+  const steelIu = 2 * ((b * tf ** 3) / 12 + b * tf * ((h - tf) / 2) ** 2) + (tw * hw ** 3) / 12
+  const steelIv = (2 * tf * b ** 3 + hw * tw ** 3) / 12
+  const steelJ = (2 * b * tf ** 3 + hw * tw ** 3) / 3
+  const concreteJ = ((0.8 * 0.6 ** 3) / 3) * (1 - 0.63 * (0.6 / 0.8))
+  const steelContribution = n * steelJ
+
+  relative(propertyOf(props, 'A'), concreteA + n * steelA, 1e-12, 'SRC-H 派生 A_eq')
+  relative(propertyOf(props, 'Iu'), concreteIu + n * steelIu, 1e-12, 'SRC-H 派生 Iu_eq')
+  relative(propertyOf(props, 'Iv'), concreteIv + n * steelIv, 1e-12, 'SRC-H 派生 Iv_eq')
+  relative(propertyOf(props, 'J'), concreteJ + steelContribution, 1e-12, 'SRC-H 派生 J_eq')
+
+  const trace = compositeTraceOf(props)
+  assert.equal(trace.jApproximation, 'includes-open', '含开口分区的混合截面必须打标记')
+  const steelShare = steelContribution / (concreteJ + steelContribution)
+  assert.ok(
+    steelShare < 0.05,
+    `钢的扭转贡献占比 ${(steelShare * 100).toFixed(4)}% 应远小于 5%`,
+  )
+})
+
+test('派生（复合截面）：整体开口组合（两块 H，无闭口/实心分区）显式失败', () => {
+  const pureOpen: SectionDef = {
+    id: CFST_SECTION.id,
+    name: '整体开口组合',
+    shape: 'composite',
+    params: {},
+    parts: [
+      {
+        materialId: CFST_STEEL.id,
+        shape: 'h',
+        params: { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012 },
+        offset: [0, 0],
+      },
+      {
+        materialId: CFST_STEEL.id,
+        shape: 'h',
+        params: { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012 },
+        offset: [0.25, 0],
+      },
+    ],
+  }
+  const model: StructModel = {
+    ...cfstModel(CFST_CONCRETE.id),
+    sections: [pureOpen],
+  }
+  assert.throws(() => deriveAnalysisModel(model), /整体开口截面/u)
   assert.throws(() => deriveAnalysisModel(model), /properties/u)
 })
 

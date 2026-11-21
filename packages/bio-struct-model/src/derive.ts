@@ -279,10 +279,13 @@ interface SectionComputeInputs {
  * 一起传进 context。各分区按 `n_i = E_i / E_ref` 折算成参考材料的等效截面，
  * 求解器只看到单材料的 `E_ref` 与等效 `A/Iu/Iv/J/As`。
  *
- * 派生结果额外写一个**可追溯**的 `props.composite = { eRef, parts: [...] }`：
- * 每块给 `materialId / role / n / A / Iu / Iv`（`A/Iu/Iv` 是**未折算**的自身特性）。
+ * 派生结果额外写一个**可追溯**的 `props.composite = { eRef, jApproximation, parts }`：
+ * 每块给 `materialId / role / n / A / Iu / Iv`（`A/Iu/Iv` 是**未折算**的自身特性），
+ * `jApproximation` 标记 J 的来源（`'transformed'` = 全闭口/实心；
+ * `'includes-open'` = 含开口分区但由闭口/实心块承担扭转的混合截面）。
  * 它不影响求解，但让计算书能回答"这个等效刚度是怎么折出来的"，
  * 也让"改一块的材料 E"必然改变 `inputHash`（props 参与规范化哈希）。
+ * 纯开口组合（整体开口截面）在 compute 里直接失败，不会走到这里。
  *
  * `principalAngle` 两条路径都写：它描述的是截面**方向**，与特性来源无关。
  * 显式给出时以用户值为准，否则用形状公式的几何值，再否则写 0。
@@ -371,6 +374,9 @@ function sectionProps(
   if (computed.composite !== undefined) {
     props['composite'] = {
       eRef: computed.composite.eRef,
+      // J 的来源标记：'transformed'（全闭口/实心）或 'includes-open'（含开口、
+      // 但由闭口/实心块承担扭转的混合截面）。下游据此判断 J 可否直接用于扭转敏感验算。
+      jApproximation: computed.composite.jApproximation,
       parts: computed.composite.parts.map((part) => ({
         materialId: part.materialId,
         role: part.role,

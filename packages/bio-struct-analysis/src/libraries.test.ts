@@ -336,6 +336,23 @@ test('sectionFromLibrary：未知形状显式拒绝（形状枚举来自运行�
   )
 })
 
+test('sectionFromLibrary：composite 一律拒绝（库条目没有 parts，导入会是空壳）', () => {
+  const compositeEntry = {
+    entryId: 'CFST-400',
+    name: '组合截面',
+    shape: 'composite',
+    params: {},
+  } as unknown as SectionLibraryEntry
+  assert.throws(
+    () => sectionFromLibrary(sectionLibrary([compositeEntry]), compositeEntry),
+    (error: unknown) =>
+      error instanceof Error &&
+      /组合截面不能来自截面库/u.test(error.message) &&
+      /parts/u.test(error.message) &&
+      /SectionDef/u.test(error.message),
+  )
+})
+
 test('sameSectionDefinition：参数键集合/数值变化都算不同，name 不影响', () => {
   const base = sectionFromLibrary(sectionLibrary(), SECTION_ENTRY)
   const renamed = { ...base, name: '改名' }

@@ -418,7 +418,8 @@ export function materialFromLibrary(
  * 算不出来的条目仍然显式失败（导入一个派生不出来的截面没有意义）。
  *
  * @throws 库不是截面库、条目缺字段/形状未知/参数缺失或非正/特性不全/
- *         `principalAngle` 越界/多边形缺轮廓时抛出。
+ *         `principalAngle` 越界/多边形缺轮廓、或形状是 `composite`（组合截面
+ *         需要 `parts`，库条目表达不了，导入会是空壳）时抛出。
  */
 export function sectionFromLibrary(
   library: LibrarySpec<'section'>,
@@ -557,6 +558,9 @@ function materialEntryProblems(entry: MaterialLibraryEntry): readonly string[] {
  * 与文档校验器的级别不同：这里是**导入前**的质量门，拼错的参数键直接算错误
  * （导入一条算不出来的截面没有意义）；文档校验器对"未知参数键"只报 warning，
  * 因为已存在文档不能因为多了个字段就打不开。
+ *
+ * `composite` 一律拒绝：组合截面是"几何构成（parts） + 材料"的组合，不是一种
+ * 可复用的标准型号；库条目没有 `parts`，导入只会得到一张空壳。
  */
 function sectionEntryProblems(entry: SectionLibraryEntry): readonly string[] {
   if (!isRecord(entry)) return ['条目必须是对象']
@@ -567,7 +571,16 @@ function sectionEntryProblems(entry: SectionLibraryEntry): readonly string[] {
 
   const shape = entry['shape']
   const spec = includesValue(SECTION_SHAPES, shape) ? BUILTIN_SHAPES.get(shape) : undefined
-  if (!includesValue(SECTION_SHAPES, shape)) {
+  if (shape === 'composite') {
+    // 组合截面需要 `parts`，而库条目（`SectionLibraryEntry`）没有这个字段：
+    // 导入后只会得到一张没有分区的空壳，派生时才发现"算不出来"。
+    // 这里**显式拒绝**，并指向正确的构造方式（直接在文档里建 SectionDef）。
+    problems.push(
+      '组合截面不能来自截面库：库条目没有 parts 字段，导入只会得到没有分区的空壳；' +
+        '请直接在文档里创建 shape = composite 的 SectionDef 并给出 parts' +
+        '（复合截面是"几何构成 + 材料"的组合，不是一种可复用的标准型号）',
+    )
+  } else if (!includesValue(SECTION_SHAPES, shape)) {
     problems.push(`shape 必须是 ${SECTION_SHAPES.join(' / ')}（实际 ${describeValue(shape)}）`)
   } else if (spec === undefined) {
     problems.push(`形状 ${describeValue(shape)} 在运行时清单里，但没有登记计算公式（内置形状表缺项）`)
