@@ -87,7 +87,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.deepEqual(result.model.restraints, [])
   assert.deepEqual(result.model.loadCases, [])
   assert.deepEqual(result.model.combinations, [])
-  assert.equal(result.fingerprint, 'default/v4', '荷载样式层改变了展开语义，指纹必须升级')
+  assert.equal(result.fingerprint, 'default/v5', '截面改为按形状公式计算，指纹必须升级')
 })
 
 test('派生：重合的端点合并为同一结点', () => {
@@ -114,18 +114,25 @@ test('派生：容差内的坐标视为同一点', () => {
   assert.equal(result.model.nodes.length, 3, '1e-9 的偏差在 1e-6 容差内')
 })
 
-test('派生：截面来自 params（rect 的 b/h），方向由 defaultSectionFrame 给出', () => {
+test('派生：截面来自 params（按形状公式算 A/Iu/Iv/J），方向由 defaultSectionFrame 给出', () => {
   const result = deriveAnalysisModel(portalFrame())
   const element = result.model.elements[0]!
-  assert.equal(element.props?.['section'], '柱 400×400')
-  assert.equal(element.props?.['sectionId'], 4)
-  assert.equal(element.props?.['b'], 0.4)
-  assert.equal(element.props?.['h'], 0.4)
-  assert.deepEqual(element.props?.['bDir'], [1, 0, 0])
-  assert.deepEqual(element.props?.['hDir'], [0, 1, 0])
-  assert.equal(element.props?.['E'], 3.0e10, 'E 来自 MaterialDef，不是构件上的字面量')
+  const props = element.props ?? {}
+  assert.equal(props['section'], '柱 400×400')
+  assert.equal(props['sectionId'], 4)
+  // 400×400：A = 0.16 m²；Iu = Iv = 0.4×0.4³/12 = 2.1333e-3 m⁴。
+  assert.ok(Math.abs(Number(props['A']) - 0.16) < 1e-15, `A=${String(props['A'])}`)
+  const inertia = (0.4 * 0.4 ** 3) / 12
+  assert.ok(Math.abs(Number(props['Iu']) - inertia) < 1e-15, `Iu=${String(props['Iu'])}`)
+  assert.ok(Math.abs(Number(props['Iv']) - inertia) < 1e-15, `Iv=${String(props['Iv'])}`)
+  assert.equal(props['b'], undefined, '按形状算时不再输出 b/h：适配层只认 A/Iu/Iv/J')
+  assert.equal(props['h'], undefined)
+  assert.equal(props['principalAngle'], 0, '双轴对称矩形的主轴转角是 0')
+  assert.deepEqual(props['bDir'], [1, 0, 0])
+  assert.deepEqual(props['hDir'], [0, 1, 0])
+  assert.equal(props['E'], 3.0e10, 'E 来自 MaterialDef，不是构件上的字面量')
   assert.equal(element.material, 'C30', 'IR 的材料标识是材料名')
-  assert.equal(element.props?.['material'], 'C30')
+  assert.equal(props['material'], 'C30')
 })
 
 test('派生：截面直接给 properties 时输出 A/Iu/Iv/J，且不被 params 覆盖', () => {
@@ -204,20 +211,49 @@ test('派生：矩形截面缺 b/h 时显式失败并说明补什么', () => {
       { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
-  assert.throws(() => deriveAnalysisModel(model), /缺少正的 b \/ h/)
+  // 消息必须点名缺的是"高（h）"，而不是只丢一句 TypeError。
+  assert.throws(() => deriveAnalysisModel(model), /params\.h（高）/)
 })
 
-test('派生：非矩形截面既无 properties 也无尺寸时显式失败', () => {
-  const section: SectionDef = { id: 9, name: '圆形 500', shape: 'circle', params: { d: 0.5 } }
+test('派生：形状未知且没有 properties 时显式失败，并列出可用形状', () => {
+  // 旧拼写 'H' 已从 SectionShape 移除：类型外构造，验证运行时不会把它当合法形状。
+  const section = {
+    id: 9,
+    name: '旧形状名',
+    shape: 'H',
+    params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
+  } as unknown as SectionDef
   const model: StructModel = {
-    name: '无特性',
+    name: '未知形状',
     sections: [section],
     materials: [C30],
     members: [
       { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
-  assert.throws(() => deriveAnalysisModel(model), /既没有可用的 properties/)
+  assert.throws(
+    () => deriveAnalysisModel(model),
+    (error: unknown) =>
+      error instanceof Error &&
+      /没有可用的计算公式/u.test(error.message) &&
+      /rect \/ circle \/ ring \/ h/u.test(error.message),
+  )
+})
+
+test('派生：circle 只给 params 也能算（不再要求写死 properties）', () => {
+  const section: SectionDef = { id: 9, name: '圆形 500', shape: 'circle', params: { d: 0.5 } }
+  const model: StructModel = {
+    name: '圆形',
+    sections: [section],
+    materials: [C30],
+    members: [
+      { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+    ],
+  }
+  const props = deriveAnalysisModel(model).model.elements[0]!.props ?? {}
+  assert.ok(Math.abs(Number(props['A']) - (Math.PI * 0.25) / 4) < 1e-15)
+  assert.ok(Math.abs(Number(props['Iu']) - (Math.PI * 0.5 ** 4) / 64) < 1e-15)
+  assert.ok(Math.abs(Number(props['J']) - (Math.PI * 0.5 ** 4) / 32) < 1e-15)
 })
 
 test('派生：构件缺 sectionId 时显式失败，不按默认截面处理', () => {

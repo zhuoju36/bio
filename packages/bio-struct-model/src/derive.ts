@@ -1,7 +1,10 @@
 import {
   FRAME3D_LOAD_COMPONENTS,
   LOAD_DIRECTIONS,
+  PRINCIPAL_ANGLE_RANGE,
   SUPPORT_PRESET_FIXED,
+  createBuiltinSectionShapeRegistry,
+  isValidPrincipalAngle,
   nodeKey,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -153,13 +156,40 @@ function isPositive(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
+/** 内置截面形状注册表：`sectionProps` 的"按形状算"路径只认它。 */
+const SECTION_SHAPE_REGISTRY = createBuiltinSectionShapeRegistry()
+
 /** 可操作的截面缺失说明：告诉用户缺的是哪一项、去哪里补。 */
 function missingSectionSource(section: SectionDef): string {
   return (
-    `截面 ${section.name}（id ${section.id}）既没有可用的 properties，也无法按形状给出尺寸：` +
-    `properties 需要 A/Iu/Iv/J 齐全且 > 0；${section.shape === 'rect' ? '矩形' : `形状 ${section.shape}`}` +
-    '按形状计算需要 params 里对应尺寸（米）为正数。请补其中一种，派生不做猜测。'
+    `截面 ${section.name}（id ${section.id}）既没有可用的 properties，也无法按形状计算特性：` +
+    'properties 需要 A/Iu/Iv/J 齐全且 > 0；' +
+    `形状 ${describeValue(section.shape)} 没有可用的计算公式` +
+    `（可用形状：${SECTION_SHAPE_REGISTRY.list()
+      .map((spec) => spec.kind)
+      .join(' / ')}）。` +
+    '请改正 shape、补齐 params 里对应尺寸（米），或直接给出 properties（A/Iu/Iv/J）。派生不做猜测。'
   )
+}
+
+/**
+ * 解析并校验截面主轴转角（弧度）。
+ *
+ * 缺省返回 `undefined`（由形状公式给几何值、都没有时按 0 处理）；
+ * 显式给出时必须是 `(−π/2, π/2]` 内的有限数——填错**不会报错、只会让弯曲刚度
+ * 分配到错误方向**，所以必须在这里显式拒绝，而不是把 NaN/越界值传进刚度矩阵。
+ */
+function sectionPrincipalAngle(section: SectionDef): number | undefined {
+  const value = section.principalAngle
+  if (value === undefined) return undefined
+  if (!isValidPrincipalAngle(value)) {
+    throw new Error(
+      `截面 ${section.name}（id ${section.id}）的 principalAngle=${describeValue(value)} 非法：` +
+        `必须是有限数且在 ${PRINCIPAL_ANGLE_RANGE} 内（弧度，主轴相对 b 轴的转角）。` +
+        '常见错法是把角度当弧度填；错值不会报错，只会让弯曲刚度静默分配到错误方向。',
+    )
+  }
+  return value
 }
 
 /**
@@ -167,13 +197,21 @@ function missingSectionSource(section: SectionDef): string {
  *
  * 两种来源互斥且优先级固定：
  *  1. `properties.A/Iu/Iv/J` —— 显式特性，**权威**；
- *  2. `shape === 'rect'` 的 `params.b/h` —— 尺寸，由求解器适配层自行换算惯性矩。
+ *  2. `shape` 对应的内置形状公式（`section-shapes.ts`）—— `compute(params)`。
  *
- * 同时给出时以 `properties` 为准，且**不再输出 b/h**：否则适配层可能拿 b/h
+ * 同时给出时以 `properties` 为准，且**不再输出 b/h**：否则适配层可能拿尺寸
  * 覆盖掉用户明确给出的特性，得到"看起来算对了、其实用了另一套截面"的结果。
- * 后果是 femrs 适配层会因缺少 b/h 显式拒绝这类截面——那比静默用错截面安全。
+ *
+ * `principalAngle` 两条路径都写：它描述的是截面**方向**，与特性来源无关。
+ * 显式给出时以用户值为准，否则用形状公式的几何值，再否则写 0。
+ * **本期只把它写进 props，不叠加到 `bDir/hDir`**——主轴在适配层的应用是下一步任务
+ * （`bDir/hDir` 仍是几何轴方向，`frame3d` 当前按几何轴取惯性矩）。
+ *
+ * `centroidOffset`（tee/channel 等形心偏移）同样只进 props：本期约定"控制点即形心轴"，
+ * 内核没有单元偏心，传过去也无处安放。
  */
 function sectionProps(section: SectionDef): Readonly<Record<string, unknown>> {
+  const explicitAngle = sectionPrincipalAngle(section)
   const properties = section.properties
   if (properties !== undefined) {
     if (!isRecord(properties)) {
@@ -195,21 +233,49 @@ function sectionProps(section: SectionDef): Readonly<Record<string, unknown>> {
       Iu: properties['Iu'],
       Iv: properties['Iv'],
       J: properties['J'],
+      // 显式特性路径没有几何形状可参照，主轴转角只能来自文档字段；缺省 0。
+      principalAngle: explicitAngle ?? 0,
     }
   }
 
-  if (section.shape === 'rect') {
-    const params = isRecord(section.params) ? section.params : {}
-    const b = params['b']
-    const h = params['h']
-    if (isPositive(b) && isPositive(h)) return { b, h }
-    throw new Error(
-      `截面 ${section.name}（id ${section.id}）是矩形，但 params 缺少正的 b / h（米）；` +
-        '请补上宽和高，或直接给出 properties（A/Iu/Iv/J）。派生绝不猜一个截面尺寸。',
-    )
+  const spec =
+    typeof section.shape === 'string' ? SECTION_SHAPE_REGISTRY.get(section.shape) : undefined
+  if (spec === undefined) throw new Error(missingSectionSource(section))
+
+  // 参数来自外部文档：非有限数必须在进入公式前挡住，NaN 会一路污染刚度矩阵。
+  const rawParams = isRecord(section.params) ? section.params : {}
+  const params: Record<string, number> = {}
+  for (const [key, value] of Object.entries(rawParams)) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(
+        `截面 ${section.name}（id ${section.id}）的 params.${key}=${describeValue(value)} ` +
+          '不是有限数值（米）；尺寸为 NaN / Infinity 会让刚度矩阵失去物理意义。',
+      )
+    }
+    params[key] = value
   }
 
-  throw new Error(missingSectionSource(section))
+  const computed = spec.compute(
+    params,
+    section.outline === undefined ? {} : { outline: section.outline },
+  )
+  const props: Record<string, unknown> = {
+    A: computed.A,
+    Iu: computed.Iu,
+    Iv: computed.Iv,
+    J: computed.J,
+  }
+  for (const key of ['Wu', 'Wv', 'Asu', 'Asv'] as const) {
+    const value = computed[key]
+    if (value !== undefined) props[key] = value
+  }
+  // 显式 principalAngle 覆盖形状公式的几何值；都没有时写 0（省略等同 0，
+  // 但写出来让适配层拿到一个确定的数，不必再猜"缺字段是不是意味着 0"）。
+  props['principalAngle'] = explicitAngle ?? computed.principalAngle ?? 0
+  if (computed.centroidOffset !== undefined) {
+    props['centroidOffset'] = [computed.centroidOffset[0], computed.centroidOffset[1]]
+  }
+  return props
 }
 
 /**
@@ -237,6 +303,9 @@ export const DEFAULT_RULES: DerivationRules = {
     // 截面方向（相对模型坐标系）：宽沿 u、高沿 v。
     // 局部轴是求解器相关的，所以这里给的是**全局方向**，
     // 由求解器适配层投影到它自己的局部轴上。
+    //
+    // `sectionProps` 已把 `principalAngle` 写进 props，但**没有**改 bDir/hDir：
+    // 主轴转角叠加到方向上属于适配层（下一步任务），本期 bDir/hDir 仍是几何轴。
     const frame = defaultSectionFrame(member)
     return {
       // 人读的截面名 + 引用 id，保留下来便于结果与计算书追溯。
@@ -255,7 +324,10 @@ export const DEFAULT_RULES: DerivationRules = {
   // 更多 IR 字段，输入哈希随之改变，旧指纹的结果不能再被当作同一套派生（v2 → v3）。
   // 荷载层引入样式 + 参与系数后，同样的 IR 可能来自完全不同的工况组合方式
   // （样式展开、系数缩放、自重累加都变了），旧缓存必须失效（v3 → v4）。
-  fingerprint: 'default/v4',
+  // 截面从"矩形给 b/h、其它形状只能靠 properties"改为"按形状注册表算 A/Iu/Iv/J"：
+  // 单元 props 的形状变了（不再有 b/h，多了 Wu/Asu/principalAngle/centroidOffset），
+  // 同一个矩形截面的 J 也从适配层近似换成 Saint-Venant 公式，旧缓存必须失效（v4 → v5）。
+  fingerprint: 'default/v5',
 }
 
 /** 派生结果。 */
