@@ -3,6 +3,8 @@ import {
   LOAD_DIRECTIONS,
   PRINCIPAL_ANGLE_RANGE,
   SHELL4_ELEMENT_TYPE,
+  SHELL4_LOAD_COMPONENTS,
+  SHELL4_PRESSURE_COMPONENT,
   SHELL_THICKNESS_PARAM,
   SUPPORT_PRESET_FIXED,
   createBuiltinSectionShapeRegistry,
@@ -690,7 +692,10 @@ export const DEFAULT_RULES: DerivationRules = {
   // A/Iu/Iv/J/As，并新增 `props.composite = { eRef, parts: [...] }`。
   // v7 → v8：**板/墙开始派生成 shell4**（此前显式拒绝），单元类型集合、props 形状
   // （thickness/nu、无 bDir/hDir）与"面荷载"的失败口径都变了。
-  fingerprint: 'default/v8',
+  // v8 → v9：**面荷载接通壳单元**：同一份文档现在会为板/墙派生出
+  // `elementLoads`（壳的局部 z 分量 = 法向压力 q），而此前一律显式拒绝——
+  // "同一套规则"的旧结果不能再被当成新结果，指纹必须升级。
+  fingerprint: 'default/v9',
 }
 
 /** 派生结果。 */
@@ -1411,46 +1416,138 @@ function appendLineLoad(
 }
 
 /**
- * 面荷载在**概念上**可以表达为壳表面压力（沿法向）的两个方向。
+ * 面荷载当前能表达为壳法向压力的方向。
  *
- *  - `global-Z`：竖向作用（楼面恒载/活载的合力方向）——适配层需要把它投影到壳法向，
- *    对水平板就是法向、对竖墙则是**面内**方向（不是压力），投影规则要按单元几何判；
- *  - `local-z`：沿壳单元局部 z（法向）的压力（风压最自然的形式）。
+ *  - `global-Z`：竖向作用（楼面恒载/活载）——它**不是**壳的局部方向，必须先投影到
+ *    每个壳单元的法向：`q = p_z · n_z`。对水平板 `n_z = ±1`，对竖墙 `n_z ≈ 0`；
+ *  - `local-z`：沿壳单元局部 z（= 法向）的压力（风压最自然的形式），直接就是 `q = p`。
  *
- * 其余方向（`global-X/Y`、`local-x/y`）不是壳能表达的面荷载：壳只承受法向压力，
- * 折算需要每个单元的局部轴，而局部轴由求解器适配层定义、派生层拿不到。
+ * 其余四个方向（`global-X/Y`、`local-x/y`）**不是壳能表达的面荷载**：壳只承受法向
+ * 压力，面内牵引需要膜荷载入口，femrs 内核还没有。派生层显式拒绝，不把面内分量
+ * 静默投影掉。
  */
-const SURFACE_LOAD_DIRECTIONS = ['global-Z', 'local-z'] as const
+const SURFACE_LOAD_SUPPORTED_DIRECTIONS = ['global-Z', 'local-z'] as const
 
 /**
- * 面荷载：**本期一律显式拒绝**，并说明这是内核缺口。
+ * `global-Z` 投影到壳法向的**退化阈值**。
  *
- * ## 核查结论（femrs 395f5e0）
- *
- *  - `addShell4(id, nodes[4], e, nu, thickness, density)` **没有** `q` 参数
- *    （`femrs/crates/fem-wasm/src/lib.rs`）；
- *  - `Shell4` 没有实现 `Element::equivalent_nodal_loads`：trait 缺省返回零向量
- *    （`femrs/crates/fem-core/src/element/mod.rs`），单元荷载无处安放；
- *  - wasm 侧只有 `addLoad(node, comp, value)` —— 结点集中力，没有 per-element pressure。
- *
- * 所以"把面荷载接进壳单元"在内核里**没有落点**。如果派生把它写成 `ElementLoad`，
- * 内核会让它变成零向量：结果看起来正常，却整整少了一片面荷载——本仓库最反对的
- * 静默错误。本期 shell4 只接通**刚度 + 自重**（自重走单元的 `self_weight`，内核已实现）。
- *
- * 消息给出两条出路：改成等效结点荷载（`NodalLoad`；均匀压力在矩形单元上的
- * 一致结点力正是四个角点各 `q·A/4`），或等内核补 surface / pressure API。
+ * `|n_z| < 1e-6` 时视为"该面荷载在法向上没有分量"（典型就是全局 Z 荷载压在竖向
+ * 墙面上）。这不是可以忽略的舍入误差：它会把一整片面荷载变成零，却不报任何错，
+ * 所以必须显式失败并告诉用户改用 `local-z`（沿墙法向）。
  */
-function rejectSurfaceLoad(
+const SHELL_MIN_NORMAL_Z = 1e-6
+
+/** 结点 id → 坐标；面荷载投影用（IR 结点坐标就是内核拿到的坐标）。 */
+type NodeCoordinateMap = ReadonlyMap<number, Point3>
+
+/**
+ * 壳单元法向的**全局 Z 分量** `n_z`。
+ *
+ * 与内核 `Shell4::local_frame` 用**同一算法**：
+ * `d1 = p3 − p1`、`d2 = p4 − p2`，`e3 = normalize(d1 × d2)`，取 `e3[2]`。
+ * 结点顺序取 IR 的 `element.nodes`（= 派生时 `corners` 的周边顺序 1→2→3→4）：
+ * 换序会翻转法向，`global-Z` 面荷载的符号随之翻转——所以这里绝不能改用
+ * `shellCorners` 的 Newell 面积向量（公式不同，只有同向性一致）。
+ *
+ * 退化（零长度叉积）在派生阶段本不该出现（`shellCorners` 已挡零面积），但这里
+ * 仍显式失败：`NaN` 会顺着 `q` 污染整条工况的荷载。
+ */
+function shellNormalZ(element: AnalysisElement, coords: NodeCoordinateMap): number {
+  const [n1, n2, n3, n4] = element.nodes
+  const p1 = n1 === undefined ? undefined : coords.get(n1)
+  const p2 = n2 === undefined ? undefined : coords.get(n2)
+  const p3 = n3 === undefined ? undefined : coords.get(n3)
+  const p4 = n4 === undefined ? undefined : coords.get(n4)
+  if (p1 === undefined || p2 === undefined || p3 === undefined || p4 === undefined) {
+    throw new Error(
+      `单元 ${element.id}（shell4）的结点坐标缺失，无法计算法向；` +
+        '面荷载的 global-Z 投影需要四个角点的坐标。请检查派生结果中的 nodes。',
+    )
+  }
+  const d1x = p3[0] - p1[0]
+  const d1y = p3[1] - p1[1]
+  const d1z = p3[2] - p1[2]
+  const d2x = p4[0] - p2[0]
+  const d2y = p4[1] - p2[1]
+  const d2z = p4[2] - p2[2]
+  const nx = d1y * d2z - d1z * d2y
+  const ny = d1z * d2x - d1x * d2z
+  const nz = d1x * d2y - d1y * d2x
+  const length = Math.hypot(nx, ny, nz)
+  if (!Number.isFinite(length) || length <= 0) {
+    throw new Error(
+      `单元 ${element.id}（shell4）的法向长度为 ${String(length)}：四个角点共线或重合，` +
+        '无法确定面荷载方向。请修正构件几何。',
+    )
+  }
+  return nz / length
+}
+
+/**
+ * 面荷载 → 壳单元的**法向压力标量** `q`（N/m²），并在本工况内**逐条累加**。
+ *
+ * ## 方向映射与失败条件
+ *
+ * | 方向 | 处理 | 失败条件 |
+ * |---|---|---|
+ * | `global-Z` | `q = p_z · n_z`（`n_z` 由该壳四角点算） | `|n_z| < 1e-6`（竖向墙面）显式失败 |
+ * | `local-z` | `q = p`（局部法向压力） | — |
+ * | `global-X/Y`、`local-x/y` | 面内牵引，需要膜荷载 | 显式失败（内核只承载法向压力） |
+ *
+ * ## 只接受壳单元
+ *
+ * 面荷载是"作用在**面**上的压力"：杆件没有面，硬按某个方向折算成线荷载会得到
+ * 一个看起来正常、实际不是用户想要的结果。所以构件必须已被派生为 `shell4`，
+ * 否则显式失败并说明"面荷载只能作用于板/墙"。
+ *
+ * ## 为什么在派生层累加
+ *
+ * 内核的 `pressure` 是**单元属性**，一个单元只有一个 `q`。同一壳在本工况内被多条
+ * 面荷载作用（恒载 + 活载、内外风压……）时，线性静力下压力可以直接代数相加；
+ * 在这里合并成一个标量，适配层就不必再实现一遍合并规则（少一处会漂移的约定）。
+ * IR 里因此每条 `ElementLoad` 代表"本工况该壳的净法向压力"，`components` 的
+ * 其余分量保持 0。
+ */
+function appendSurfaceLoad(
   load: SurfaceLoad,
   loadCaseName: string,
   patternName: string,
+  factor: number,
   members: ReadonlyMap<number, StructMember>,
-): never {
+  memberToElement: ReadonlyMap<number, number>,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  coords: NodeCoordinateMap,
+  pressures: Map<number, number>,
+): void {
   const label =
-    `荷载工况 ${loadCaseName} 引用的样式 ${patternName} 在构件 ` +
-    `${describeValue(load.member)} 上的面荷载`
-  // 悬空构件引用比"方向不支持"更基础：先让用户看到最该修的那处。
-  requireMember(members, load.member, label)
+    `荷载工况 ${loadCaseName} 在构件 ${load.member} 上的面荷载（样式 ${patternName}，` +
+    `系数 ${formatNumber(factor)}）`
+  // 悬空构件引用比"方向/单元类型"更基础：先让用户看到最该修的那处。
+  const member = requireMember(members, load.member, label)
+  const elementId = memberToElement.get(member.id)
+  if (elementId === undefined) {
+    throw new Error(
+      `${label} 引用了未派生的构件 ${describeValue(load.member)}：` +
+        '文档里没有这个构件，或它没有被默认规则派生为单元。' +
+        '面荷载只能作用于板/墙（shell4），请修正引用或自定义 DerivationRules。',
+    )
+  }
+  const element = elementById.get(elementId)
+  if (element === undefined) {
+    // 派生内部一致性：memberToElement 指到的单元必须真的在 elements 里。
+    throw new Error(
+      `${label}：派生内部不一致——构件 ${member.id} 映射到单元 ${elementId}，` +
+        '但该单元不在派生结果中。请报告这个缺陷。',
+    )
+  }
+  if (element.type !== SHELL4_ELEMENT_TYPE.id) {
+    throw new Error(
+      `surface-load-element-unsupported: ${label}：面荷载只能作用于板/墙` +
+        `（派生为 ${SHELL4_ELEMENT_TYPE.id} 的单元），而构件 ${member.id}（${member.kind}）` +
+        `派生为 ${element.type}。杆件没有可以承受法向压力的面；` +
+        '请把这条荷载施加到板上，或改用线荷载（LineLoad，沿杆轴每米集度）。',
+    )
+  }
 
   const q: unknown = load.q
   if (typeof q !== 'number' || !Number.isFinite(q)) {
@@ -1461,30 +1558,72 @@ function rejectSurfaceLoad(
   }
 
   const direction: unknown = load.direction
-  if (
-    typeof direction !== 'string' ||
-    !(SURFACE_LOAD_DIRECTIONS as readonly string[]).includes(direction)
-  ) {
+  let localPressure: number
+  switch (direction) {
+    case 'local-z':
+      // 局部 z 就是壳法向：直接就是内核要的标量。
+      localPressure = q
+      break
+    case 'global-Z': {
+      const nz = shellNormalZ(element, coords)
+      if (Math.abs(nz) < SHELL_MIN_NORMAL_Z) {
+        throw new Error(
+          `surface-load-projection-degenerate: ${label} 的方向 global-Z 投影到该壳单元法向后约为 0` +
+            `（n_z=${formatNumber(nz)}，|n_z| < ${SHELL_MIN_NORMAL_Z}）：` +
+            '全局 Z 荷载投影到竖向墙面约为 0，请改用局部方向（local-z，沿墙法向）' +
+            '或按墙法向输入面荷载。' +
+            '若这里静默按 0 处理，整片墙的面荷载会消失，而结果看起来完全正常。',
+        )
+      }
+      // 内核只收法向标量：全局 Z 荷载在法向上的分量 = p_z · n_z。
+      // 水平板（n_z = ±1）退化为 q = ±p_z；竖墙（n_z ≈ 0）已在上面显式失败。
+      localPressure = q * nz
+      break
+    }
+    case 'local-x':
+    case 'local-y':
+    case 'global-X':
+    case 'global-Y':
+      throw new Error(
+        `surface-load-direction-unsupported: ${label} 的方向 ${direction} 不能表达为壳的面荷载：` +
+          'femrs 内核只承载**沿单元法向的压力**（标量 q = p·n）；' +
+          '面内分量需要膜荷载（面内牵引）入口，内核还没有。' +
+          `可用方向：${SURFACE_LOAD_SUPPORTED_DIRECTIONS.join(' / ')}` +
+          '（global-Z：竖向作用，派生层投影到法向；local-z：沿壳法向）。' +
+          '把面内分量静默丢掉会得到"看起来正常、实际偏小"的结果。',
+      )
+    default:
+      throw new Error(
+        `surface-load-direction-unknown: ${label} 的方向 ${describeValue(direction)} 不被识别；` +
+          `可用值：${LOAD_DIRECTIONS.join(' / ')}` +
+          `（面荷载当前只支持 ${SURFACE_LOAD_SUPPORTED_DIRECTIONS.join(' / ')}）。`,
+      )
+  }
+
+  const scaled = localPressure * factor
+  if (!Number.isFinite(scaled)) {
     throw new Error(
-      `surface-load-direction-unsupported: ${label} 的方向 ${describeValue(direction)} ` +
-        '不能表达为壳的面荷载；壳只承受沿法向的压力，' +
-        `概念上可接受的方向：${SURFACE_LOAD_DIRECTIONS.join(' / ')}` +
-        '（global-Z：竖向作用；local-z：沿壳法向）。' +
-        'global-X/Y 与 local-x/y 需要把方向投影到每个单元的局部轴上，' +
-        '而局部轴由求解器适配层定义，派生层拿不到——不在这里复制一份会漂移的轴约定。',
+      `load-factor-overflow: ${label} 的集度乘以样式系数后不是有限数值` +
+        `（${formatNumber(localPressure)} × ${formatNumber(factor)}）；请缩小荷载或系数。`,
+    )
+  }
+  if (scaled === 0) {
+    throw new Error(
+      `surface-load-empty: ${label} 的集度 q×系数 = 0；` +
+        '它不会产生任何作用，却会以一条全零荷载进入模型。' +
+        '请给出非零集度，或删除该条荷载（与 line-load-empty / nodal-load-empty 同一规则）。',
     )
   }
 
-  throw new Error(
-    `surface-load-unsupported: ${label}（方向 ${direction}，q=${formatNumber(q)} N/m²）。` +
-      '方向本身可以表达为壳的表面压力，但 **femrs 内核没有壳单元的面荷载入口**：' +
-      'addShell4 签名里没有 q，Shell4 未实现 equivalent_nodal_loads（trait 缺省返回零向量），' +
-      'wasm 侧只有结点集中力 addLoad。' +
-      '本期 shell4 只接通刚度与自重；把面荷载静默丢掉会得到"看起来正常、实际偏小"的结果，' +
-      '所以派生显式拒绝。' +
-      '绕过办法：改成等效结点荷载（NodalLoad）——均匀压力在矩形单元上的一致结点力正是' +
-      '四个角点各 q·A/4；或等内核补 surface / pressure API 后再接线。',
-  )
+  const accumulated = pressures.get(elementId) ?? 0
+  const total = accumulated + scaled
+  if (!Number.isFinite(total)) {
+    throw new Error(
+      `load-factor-overflow: ${label} 累加后同一壳单元的 pressure 不是有限数值` +
+        `（累计 ${formatNumber(accumulated)} + ${formatNumber(scaled)}）；请缩小荷载或系数。`,
+    )
+  }
+  pressures.set(elementId, total)
 }
 
 /** 派生出的工况集合，以及组合需要的 `caseId → 工况名` 映射。 */
@@ -1506,16 +1645,19 @@ interface DerivedLoadCases {
  *  4. 冲突检测在**展开之后**做：两个不同样式在同一结点施荷同样要报冲突，
  *     消息里带样式名，用户才知道该去改哪个样式。
  *
- * **面荷载与全局方向线荷载显式失败**：前者是**内核缺口**（femrs 的 `Shell4`
- * 没有 pressure / `equivalent_nodal_loads` 入口，见 {@link rejectSurfaceLoad}），
- * 后者需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}）。静默丢弃任何一条都会得到
- * "看起来正常、实际偏小"的结果。
+ * **面荷载**在本层折算成壳单元的法向压力标量（`global-Z` 投影到单元法向、
+ * `local-z` 直接取），同一壳的多条声明在**一个工况内逐条累加**，最后每个壳单元
+ * 只产出一条 `ElementLoad`（见 {@link appendSurfaceLoad}）。
+ * **全局方向线荷载仍然显式失败**：它需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}），
+ * 而派生层拿不到适配层的轴约定。静默丢弃任何一条都会得到"看起来正常、实际偏小"的结果。
  */
 function deriveLoadCases(
   input: readonly DocumentLoadCase[],
   patterns: readonly LoadPattern[],
   members: ReadonlyMap<number, StructMember>,
   memberToElement: ReadonlyMap<number, number>,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  nodeCoords: NodeCoordinateMap,
   context: AnchorContext,
   dofs: number,
 ): DerivedLoadCases {
@@ -1576,6 +1718,9 @@ function deriveLoadCases(
 
     const forces: LoadEntry[] = []
     const elementLoads: ElementLoad[] = []
+    // 壳单元 id → 本工况累计的法向压力（N/m²）。内核的 pressure 是单元属性、
+    // 一个单元只有一个标量，所以先按单元累加，循环结束后再一次性写进 elementLoads。
+    const shellPressures = new Map<number, number>()
     const groups: NodalGroups = new Map()
     const gravitySources: string[] = []
     let gravityTotal = 0
@@ -1677,7 +1822,17 @@ function deriveLoadCases(
             appendLineLoad(load, name, pattern.name, factor, memberToElement, elementLoads)
             break
           case 'surface':
-            rejectSurfaceLoad(load, name, pattern.name, members)
+            appendSurfaceLoad(
+              load,
+              name,
+              pattern.name,
+              factor,
+              members,
+              memberToElement,
+              elementById,
+              nodeCoords,
+              shellPressures,
+            )
             break
           default:
             // 静态联合已经被上面的分支穷尽；这里处理的是运行时来自新版本的未知 kind。
@@ -1694,6 +1849,19 @@ function deriveLoadCases(
         `pattern-self-weight-invalid: 荷载工况 ${name} 累加后的自重系数不是有限数值；` +
           '请检查各样式的 selfWeightMultiplier 与工况系数。',
       )
+    }
+
+    // 面荷载：同一壳单元在本工况内可能被多条声明作用（恒载 + 活载、内外风压……），
+    // 已由 appendSurfaceLoad 逐条累加成一个标量。这里每个壳只写**一条** ElementLoad，
+    // 其余分量保持 0——`components` 的顺序/含义由 SHELL4_LOAD_COMPONENTS 定死
+    // （下标 2 = 局部 z = 法向压力），适配层取它传给 addShell4 的 pressure。
+    // 累加结果恰为 0（正负压互相抵消）时不写这条荷载：它对结果没有任何作用，
+    // 而写一条全零 ElementLoad 只会让"净压力为零"看起来像"施加了一份荷载"。
+    for (const [element, pressure] of shellPressures) {
+      if (pressure === 0) continue
+      const components = Array.from({ length: SHELL4_LOAD_COMPONENTS.length }, () => 0)
+      components[SHELL4_PRESSURE_COMPONENT] = pressure
+      elementLoads.push({ element, components })
     }
 
     // 冲突检测必须在**展开之后**：同一样式内的两处声明、两个样式撞在同一结点，
@@ -1826,10 +1994,14 @@ function deriveCombinations(
  *
  * 输出的 IR 覆盖文档层能表达的全部求解语义：`nodes` / `elements` /
  * `restraints` / `loadCases` / `combinations`。任何**表达不了**的东西
- * （沉降、面荷载、全局方向线荷载、超出 `dofs` 的分量、未注册预设、冲突声明）
- * 都显式失败，不静默丢弃——少一个边界条件或一组荷载的结果会"看起来正常"却偏小。
- * 其中**面荷载**的失败原因是内核缺口（femrs 的 `Shell4` 没有 pressure /
- * `equivalent_nodal_loads` 入口），不是文档层缺失：见 {@link rejectSurfaceLoad}。
+ * （沉降、作用在杆件上的面荷载、面内方向面荷载、全局方向线荷载、超出 `dofs` 的
+ * 分量、未注册预设、冲突声明）都显式失败，不静默丢弃——少一个边界条件或一组
+ * 荷载的结果会"看起来正常"却偏小。
+ *
+ * **面荷载**对板/墙（`shell4`）已接通：`global-Z` 投影到单元法向、`local-z`
+ * 直接取法向压力，同一壳的多条声明在一个工况内累加成一个标量（见
+ * {@link appendSurfaceLoad}）。它之所以能接通，是因为 femrs 内核补了
+ * `Shell4::pressure` + `addShell4(..., pressure?)`——内核只收法向标量。
  *
  * > **已知限制**（[ADR-0007](../../../docs/adr/0007-engineering-model-vs-analysis-model.md)）：
  * > 未处理节点区域的**偏心**——带偏心的梁柱节点需要多个结点 + 刚性约束，
@@ -1947,6 +2119,14 @@ export function deriveAnalysisModel(
     memberById.set(member.id, member)
   }
 
+  // 面荷载投影需要"单元 → 结点 → 坐标"与"构件 → 单元"两条链：
+  // 看的是**派生出的 IR**（而不是文档层的 corners），这样法向与内核拿到的
+  // 结点顺序/坐标是同一份，不会因为两条路径各算一次而符号翻转。
+  const elementById = new Map<number, AnalysisElement>()
+  for (const element of elements) elementById.set(element.id, element)
+  const nodeCoords = new Map<number, Point3>()
+  for (const node of nodes) nodeCoords.set(node.id, node.coords)
+
   // 锚点只在**已派生出的结点**里找（nodeIndex 的键就是结点合并键），
   // 不因为一条支座/荷载声明就新建结点。
   const anchorContext: AnchorContext = {
@@ -1959,6 +2139,8 @@ export function deriveAnalysisModel(
     patterns,
     memberById,
     memberToElement,
+    elementById,
+    nodeCoords,
     anchorContext,
     dofs,
   )

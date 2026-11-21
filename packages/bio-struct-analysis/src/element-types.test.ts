@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { SHELL4_ELEMENT_TYPE, ElementTypeRegistry, checkTypeSupport, collectRequiredTypes } from './element-types.ts'
+import {
+  SHELL4_ELEMENT_TYPE,
+  SHELL4_LOAD_COMPONENTS,
+  SHELL4_PRESSURE_COMPONENT,
+  ElementTypeRegistry,
+  checkTypeSupport,
+  collectRequiredTypes,
+} from './element-types.ts'
 import type { AnalysisModel } from './model.ts'
 import { validateAnalysisModel } from './validate.ts'
 
@@ -80,11 +87,16 @@ test('单元类型：shell4 的 density 不进 requiredProps（只影响自重�
   assert.equal(required.includes('density'), false)
 })
 
-test('单元类型：内核没有壳单元面荷载入口，因此不声明任何均布分量', () => {
-  // 内核事实：addShell4 没有 q 参数，Shell4 未实现 equivalent_nodal_loads，
-  // wasm 侧只有 addLoad（结点集中力）。声明非 0 分量会让面荷载看起来"能接进来"。
-  assert.equal(SHELL4_ELEMENT_TYPE.loadComponents, 0)
-  assert.deepEqual(SHELL4_ELEMENT_TYPE.supportedLoadComponents, [])
+test('单元类型：shell4 的分量是局部 [qx,qy,qz]，只声明法向压力（下标 2）', () => {
+  // 内核事实（femrs 1c7916e）：addShell4 尾部有 pressure（Shell4::pressure），
+  // 它是**沿单元法向的标量**（局部 z = 法向）。qx/qy 是面内牵引，
+  // 内核没有膜荷载入口，所以只能声明下标 2——把 [0,1] 也声明进来会制造
+  // "面内荷载已接通"的假象，而内核根本不吃。
+  assert.equal(SHELL4_ELEMENT_TYPE.loadComponents, SHELL4_LOAD_COMPONENTS.length)
+  assert.equal(SHELL4_ELEMENT_TYPE.loadComponents, 3, '局部 [qx,qy,qz]')
+  assert.deepEqual(SHELL4_ELEMENT_TYPE.supportedLoadComponents, [2])
+  assert.equal(SHELL4_PRESSURE_COMPONENT, 2, '局部 z 就是壳法向')
+  assert.deepEqual([...SHELL4_LOAD_COMPONENTS], ['qx', 'qy', 'qz'])
 })
 
 test('单元类型：checkTypeSupport 能判定模型是否需要 shell4', () => {
@@ -120,22 +132,39 @@ test('单元类型：shell4 缺 thickness 时校验器报 element-prop-missing �
   assert.equal(issue?.subject, 1)
 })
 
-test('单元类型：shell4 上的非空 ElementLoad 被机械拒绝（loadComponents = 0）', () => {
+test('单元类型：shell4 的 components[2]（法向压力）通过校验', () => {
   const model: AnalysisModel = {
     ...shellModel(),
     loadCases: [{ name: '面荷载', elementLoads: [{ element: 1, components: [0, 0, -1000] }] }],
+  }
+  assert.deepEqual(validateAnalysisModel(model, registryWithShell4()), { ok: true, issues: [] })
+})
+
+test('单元类型：shell4 的面内分量（0/1）被 supportedLoadComponents 拒绝', () => {
+  for (const index of [0, 1] as const) {
+    const components = [0, 0, 0]
+    components[index] = 1000
+    const model: AnalysisModel = {
+      ...shellModel(),
+      loadCases: [{ name: '面内', elementLoads: [{ element: 1, components }] }],
+    }
+    const report = validateAnalysisModel(model, registryWithShell4())
+    assert.equal(report.ok, false)
+    const issue = report.issues.find(
+      (candidate) => candidate.code === 'element-load-component-unsupported',
+    )
+    assert.match(issue?.message ?? '', /下标 2|supportedLoadComponents|未声明支持/)
+  }
+})
+
+test('单元类型：shell4 的分量个数不对时校验器报 element-load-components', () => {
+  const model: AnalysisModel = {
+    ...shellModel(),
+    loadCases: [{ name: '长度不对', elementLoads: [{ element: 1, components: [0, 0] }] }],
   }
   const report = validateAnalysisModel(model, registryWithShell4())
 
   assert.equal(report.ok, false)
   const issue = report.issues.find((candidate) => candidate.code === 'element-load-components')
-  assert.match(issue?.message ?? '', /应为 0 个，实际 3/)
-})
-
-test('单元类型：shell4 的零长度分量数组是合法空荷载（不施加任何分量）', () => {
-  const model: AnalysisModel = {
-    ...shellModel(),
-    loadCases: [{ name: '空', elementLoads: [{ element: 1, components: [] }] }],
-  }
-  assert.deepEqual(validateAnalysisModel(model, registryWithShell4()), { ok: true, issues: [] })
+  assert.match(issue?.message ?? '', /应为 3 个，实际 2/)
 })
