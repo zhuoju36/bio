@@ -1,7 +1,6 @@
 import { ANALYSIS_TYPES } from './document.ts'
 import type { AnalysisModel, ElementLoad, RotationDof } from './model.ts'
 import type { ElementTypeRegistry, ElementTypeSpec } from './element-types.ts'
-
 /** 一条校验问题。 */
 export interface ValidationIssue {
   /** 稳定的机器可读错误码。 */
@@ -29,11 +28,18 @@ export interface ValidationReport {
 /**
  * 当前**真的实现了**的分析类型。
  *
- * `ANALYSIS_TYPES` 是文档层能表达的集合（P-Delta / 反应谱 / 时程 / pushover
+ * `ANALYSIS_TYPES` 是文档层能表达的集合（P-Delta / 反应谱 / pushover
  * 在数据清单里已登记，但内核与派生都还没接）。IR 校验必须把"能表达"与"能算"
  * 分开：未实现的类型在这里**显式报错**，绝不降级成静力。
+ *
+ * 时程分析（`time-history`）自本期起接通：IR 带积分参数 + 时间序列荷载，
+ * femrs 适配层调用内核 `solveTransient`。接通 ≠ 什么都能算：多点地震输入、
+ * 反应谱、非线性时程仍未实现，它们不在 `ANALYSIS_TYPES` 里，不会走到这里。
  */
-export const IMPLEMENTED_ANALYSIS_TYPES = ['linear', 'modal', 'buckling'] as const
+export const IMPLEMENTED_ANALYSIS_TYPES = ['linear', 'modal', 'buckling', 'time-history'] as const
+
+/** 合法的时间序列荷载类型（与内核 `TimeSeries` 一一对应）。 */
+const TIME_SERIES_KINDS = ['const', 'linear', 'trig'] as const
 
 /** 合法的端部释放自由度。 */
 const ROTATION_DOF_ORDER: readonly RotationDof[] = ['rx', 'ry', 'rz']
@@ -60,8 +66,11 @@ function maskWidth(mask: number): number {
  * 它们在求解器里会变成更难懂的崩溃或静默错误，所以在此处显式拦下。
  *
  * 还包括**分析类型**：未知类型、以及本程序尚未实现的类型（P-Delta / 反应谱 /
- * 时程 / pushover）都是 `error`——宁可算不了，也不把模态请求静默降级成静力。
- * 给非模态 / 屈曲类型配 `numModes` 是无意义的配置，只报 `warning`（不阻断）。
+ * pushover）都是 `error`——宁可算不了，也不把模态请求静默降级成静力。
+ * 给非模态 / 屈曲类型配 `numModes`、给非时程类型配 `timeHistory` 是无意义的配置，
+ * 只报 `warning`（不阻断）。时程分析还要求每个工况的 `timeSeries` 数据合法
+ * （结点存在、自由度在界内、时程类型与参数合法）——坏数据在内核里会变成
+ * 整条 NaN 的历史，且不报错。
  *
  * @param model 待校验模型
  * @param types 单元类型注册表；**不提供时跳过所有与单元类型相关的检查**——
@@ -259,6 +268,8 @@ export function validateAnalysisModel(
         checkElementLoadComponents(elementLoad, spec, loadCase.name, add)
       }
     }
+
+    checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
   }
 
   // ── 荷载组合 ────────────────────────────────────────────────────
@@ -293,8 +304,8 @@ type AddIssue = (
  * 校验 `analysisType` 声明，返回**参与后续判断**的类型名。
  *
  * 返回的是原样声明（已确认是已知字符串），而不是收窄后的
- * {@link AnalysisType}：未实现的类型（p-delta / 反应谱 / 时程 / pushover）
- * 已经报过错，但后面判断"模态数是否有意义"时还需要知道用户声明的是哪一个，
+ * {@link AnalysisType}：未实现的类型（p-delta / 反应谱 / pushover）
+ * 已经报过错，但后面判断"模态数 / 时程参数是否有意义"时还需要知道用户声明的是哪一个，
  * 才能把 warning 写成"分析类型是 p-delta，numModes 无意义"而不是误称 linear。
  */
 function analysisTypeDeclaration(
@@ -315,7 +326,7 @@ function analysisTypeDeclaration(
     add(
       'analysis-type-unimplemented',
       `分析类型 ${raw} 当前求解器与派生都未实现：本版只支持 linear（线性静力）、` +
-        'modal（模态）、buckling（屈曲）。请把分析类型改为这三者之一；' +
+        'modal（模态）、buckling（屈曲）、time-history（时程）。请把分析类型改为这四者之一；' +
         '不会按线性静力"凑合算"——那会把答非所问的结果当成有效结果。',
       'analysisType',
     )
@@ -326,24 +337,41 @@ function analysisTypeDeclaration(
 /**
  * 校验 `analysisOptions`。
  *
- * 两条不同的结论：
+ * 三条不同的结论：
  *  - `numModes` 本身不合法（0 / 负数 / 小数 / NaN / 非数字）→ **error**：
  *    求解器无法提取负阶模态，继续只会以更难懂的方式失败；
  *  - 类型不是 modal / buckling 却给了 `numModes` → **warning**：输入能算，
- *    但这个参数没有任何作用，多半是分析类型配错了。
+ *    但这个参数没有任何作用，多半是分析类型配错了；
+ *  - `timeHistory` 同理：类型是 `time-history` 却缺参数或参数非法 → **error**
+ *    （没有 dt / steps 就没有可执行的积分）；类型不是时程却给了 → **warning**。
  */
 function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, add: AddIssue): void {
-  if (raw === undefined || raw === null) return
+  const isTimeHistory = declaredType === 'time-history'
+  if (raw === undefined || raw === null) {
+    if (isTimeHistory) addTimeHistoryMissing(add)
+    return
+  }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     add(
       'analysis-options-invalid',
-      `analysisOptions 必须是对象（实际 ${describeValue(raw)}）；目前只支持 { numModes?: number }。`,
+      `analysisOptions 必须是对象（实际 ${describeValue(raw)}）；` +
+        '支持 { numModes?: number, timeHistory?: { dt, steps, rayleighMass?, rayleighStiffness? } }。' +
+        (isTimeHistory ? '时程分析必须给出 timeHistory 积分参数。' : ''),
       'analysisOptions',
     )
     return
   }
   const record = raw as Readonly<Record<string, unknown>>
-  const numModes = record['numModes']
+  checkNumModes(record['numModes'], declaredType, add)
+  checkTimeHistoryOptions(record['timeHistory'], declaredType, add)
+}
+
+/** `numModes` 的存在性与合法性。 */
+function checkNumModes(
+  numModes: unknown,
+  declaredType: string | undefined,
+  add: AddIssue,
+): void {
   if (numModes === undefined) return
   if (typeof numModes !== 'number' || !Number.isInteger(numModes) || numModes < 1) {
     add(
@@ -365,6 +393,282 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
       'warning',
     )
   }
+}
+
+/** `timeHistory` 的存在性、类型与参数合法性。 */
+function checkTimeHistoryOptions(
+  raw: unknown,
+  declaredType: string | undefined,
+  add: AddIssue,
+): void {
+  const isTimeHistory = declaredType === 'time-history'
+  if (raw === undefined || raw === null) {
+    if (isTimeHistory) addTimeHistoryMissing(add)
+    return
+  }
+  if (!isTimeHistory) {
+    // 参数对本次求解没有任何作用。**只报 warning、不按 error 拦下**：
+    // 一份从 modal 改成 linear 的模型可以带着无用的时程参数继续算，
+    // 用户需要看到的是"这参数没生效"，而不是"整份模型算不了"。
+    add(
+      'analysis-options-time-history-ignored',
+      `分析类型是 ${declaredType ?? 'linear（缺省）'}，但给了 analysisOptions.timeHistory：` +
+        '积分参数只对 time-history 生效，在这份输入里没有任何作用。' +
+        '若不是配置错了分析类型，请删掉该字段。',
+      'analysisOptions',
+      'warning',
+    )
+    return
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    add(
+      'analysis-options-time-history-invalid',
+      `analysisOptions.timeHistory 必须是对象（实际 ${describeValue(raw)}）：` +
+        '时程分析需要 { dt: number, steps: number, rayleighMass?: number, rayleighStiffness?: number }。',
+      'analysisOptions',
+    )
+    return
+  }
+  const record = raw as Readonly<Record<string, unknown>>
+  const dt = record['dt']
+  if (typeof dt !== 'number' || !Number.isFinite(dt) || dt <= 0) {
+    add(
+      'analysis-options-time-history-dt-invalid',
+      `analysisOptions.timeHistory.dt 必须是正的有限数（实际 ${describeValue(dt)}，单位 s）：` +
+        '它同时决定积分精度与总时长；0 / 负数 / NaN / Infinity 都无法求解。',
+      'analysisOptions',
+    )
+  }
+  const steps = record['steps']
+  if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1) {
+    add(
+      'analysis-options-time-history-steps-invalid',
+      `analysisOptions.timeHistory.steps 必须是 ≥ 1 的整数（实际 ${describeValue(steps)}）：` +
+        '它是积分步数，总时长 = dt × steps；0 / 负数 / 小数 / NaN 都无法求解。',
+      'analysisOptions',
+    )
+  }
+  checkRayleigh(record, 'rayleighMass', add)
+  checkRayleigh(record, 'rayleighStiffness', add)
+}
+
+/** Rayleigh 系数：缺省 0；给出时必须有限且 ≥ 0（负阻尼会向系统注入能量）。 */
+function checkRayleigh(
+  record: Readonly<Record<string, unknown>>,
+  key: 'rayleighMass' | 'rayleighStiffness',
+  add: AddIssue,
+): void {
+  const value = record[key]
+  if (value === undefined) return
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    add(
+      'analysis-options-time-history-rayleigh-invalid',
+      `analysisOptions.timeHistory.${key} 必须是有限且 ≥ 0 的数（实际 ${describeValue(value)}）：` +
+        '它是 C = αM + βK 中的 Rayleigh 阻尼系数；负值会给系统注入能量（结果发散），' +
+        'NaN / Infinity 会让整条历史变成 NaN。',
+      'analysisOptions',
+    )
+  }
+}
+
+/** "时程分析缺 timeHistory 参数"的统一错误文案（可操作）。 */
+function addTimeHistoryMissing(add: AddIssue): void {
+  add(
+    'analysis-options-time-history-missing',
+    '分析类型是 time-history，但没有给出 analysisOptions.timeHistory 积分参数：' +
+      '时程分析必须指定时间步长与步数（{ dt: number（s，> 0）, steps: number（≥ 1 的整数）, ' +
+      'rayleighMass?, rayleighStiffness? }）。没有它们就没有可执行的积分，' +
+      '不会替你猜一组默认值后继续算。',
+    'analysisOptions',
+  )
+}
+
+/**
+ * 校验工况上的**时间序列荷载**（时程分析）。
+ *
+ * 严重程度的分工（每一条都写清"为什么不是另一种"）：
+ *
+ *  - 非时程类型给了 `timeSeries` → **warning**：这份荷载不会被施加，
+ *    但模型逐位仍能按原类型求解；用户需要看到的是"它没生效"，而不是"算不了"。
+ *  - 时程类型下 `forces` / `elementLoads` 与 `timeSeries` 并存 → **warning**：
+ *    时程分析只按时间序列荷载施加，静态值是同一工况里的残留。结果仍然正确可解释
+ *    （只要用户知道静态值被忽略），所以不拦；但**绝不静默**——消息里明说被忽略。
+ *  - 时程类型下带 `gravity ≠ 0` → **error**：内核瞬态分析没有重力入口
+ *    （`solveTransient` 只接受 `addPattern` 的时间序列荷载），自重会被**悄悄丢掉**。
+ *    自重在时程分析里往往是主要荷载，折算成 `const` 时程必须由调用方显式完成，
+ *    不能让适配层假装做了；因此这里拦下并要求改写。
+ *  - 时间序列自身的字段（结点 / 自由度 / 类型 / 参数）在任何时程模型里都必须合法：
+ *    坏数据在内核里会变成整条 NaN 历史，而且**不会报错**（`a=NaN` 时载荷恒为 NaN）。
+ *
+ * 空数组不在这里判：`timeSeries: []` 是"声明了时程工况但没有荷载"，
+ * 由求解器在挑工况时显式失败（"一次只跑一条工况"的判定也在求解器）。
+ */
+function checkTimeSeriesLoads(
+  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  declaredType: string | undefined,
+  nodeIds: ReadonlySet<number>,
+  dofs: number,
+  add: AddIssue,
+): void {
+  const raw: unknown = loadCase.timeSeries
+  if (raw === undefined) return
+  const isTimeHistory = declaredType === 'time-history'
+  if (!isTimeHistory) {
+    add(
+      'loadcase-timeseries-ignored',
+      `工况「${loadCase.name}」给了 timeSeries，但分析类型是 ` +
+        `${declaredType ?? 'linear（缺省）'}：时间序列荷载只在 time-history 分析中施加，` +
+        '本次求解不会用到它。若要做时程分析，请把分析类型改成 time-history。',
+      loadCase.name,
+      'warning',
+    )
+    return
+  }
+  if (!Array.isArray(raw)) {
+    add(
+      'loadcase-timeseries-invalid',
+      `工况「${loadCase.name}」的 timeSeries 必须是数组（实际 ${describeValue(raw)}）：` +
+        '每一项是 { node, dof, kind: "const" | "linear" | "trig", a, b?, c? }。',
+      loadCase.name,
+    )
+    return
+  }
+
+  if ((loadCase.forces?.length ?? 0) > 0) {
+    add(
+      'loadcase-forces-in-time-history',
+      `工况「${loadCase.name}」同时给了静态 forces 与 timeSeries：时程分析只按时间序列荷载` +
+        '施加，静态 forces 会被**忽略**（不叠加、也不会让结果报错）。' +
+        '请删除 forces，或把它们改写成 const 类型的时间序列荷载。',
+      loadCase.name,
+      'warning',
+    )
+  }
+  if ((loadCase.elementLoads?.length ?? 0) > 0) {
+    add(
+      'loadcase-element-loads-in-time-history',
+      `工况「${loadCase.name}」给了单元均布荷载 elementLoads，但时程分析只支持结点时间序列荷载：` +
+        '内核瞬态分析没有单元荷载入口，这些均布荷载会被**忽略**。' +
+        '请把单元荷载折算成等效结点时程荷载（timeSeries）。',
+      loadCase.name,
+      'warning',
+    )
+  }
+  const gravity = loadCase.gravity ?? 0
+  if (gravity !== 0) {
+    add(
+      'loadcase-gravity-in-time-history',
+      `工况「${loadCase.name}」在时程分析中带 gravity=${gravity}：内核瞬态分析没有重力入口，` +
+        '自重会被**静默丢失**（结果看起来完整、实际少了这部分荷载）。' +
+        '请把自重折算成 const 类型的时间序列荷载（乘以 density × 体积的等效结点力），' +
+        '或把 gravity 置 0 后重算。',
+      loadCase.name,
+    )
+  }
+
+  raw.forEach((entry, index) => {
+    checkTimeSeriesEntry(entry, index, loadCase.name, nodeIds, dofs, add)
+  })
+}
+
+/** 单条时间序列荷载的字段校验；`entry` 来自外部 JSON，必须按 unknown 处理。 */
+function checkTimeSeriesEntry(
+  entry: unknown,
+  index: number,
+  caseName: string,
+  nodeIds: ReadonlySet<number>,
+  dofs: number,
+  add: AddIssue,
+): void {
+  const label = `工况「${caseName}」的 timeSeries 第 ${index} 项`
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    add(
+      'timeseries-invalid',
+      `${label} 不是对象（实际 ${describeValue(entry)}）：` +
+        '每项应为 { node, dof, kind, a, b?, c? }。',
+      caseName,
+    )
+    return
+  }
+  const record = entry as Readonly<Record<string, unknown>>
+
+  const node = record['node']
+  if (typeof node !== 'number' || !Number.isInteger(node)) {
+    add('timeseries-node-invalid', `${label} 的 node 必须是整数（实际 ${describeValue(node)}）。`, caseName)
+  } else if (!nodeIds.has(node)) {
+    add(
+      'node-missing',
+      `${label} 引用了不存在的结点 ${node}；请检查结点编号，或先在模型里建立该结点。`,
+      caseName,
+    )
+  }
+
+  const dof = record['dof']
+  if (typeof dof !== 'number' || !Number.isInteger(dof) || dof < 0) {
+    add(
+      'timeseries-dof-invalid',
+      `${label} 的 dof 必须是 ≥ 0 的整数（实际 ${describeValue(dof)}）。`,
+      caseName,
+    )
+  } else if (dofs > 0 && dof >= dofs) {
+    add(
+      'load-dof-out-of-range',
+      `${label} 的自由度 ${dof} 超出模型每结点自由度 ${dofs}：` +
+        '请改用 0…' + String(dofs - 1) + ' 之间的分量。',
+      caseName,
+    )
+  }
+
+  const kind = record['kind']
+  const validKind = typeof kind === 'string' && (TIME_SERIES_KINDS as readonly string[]).includes(kind)
+  if (!validKind) {
+    add(
+      'timeseries-kind-invalid',
+      `${label} 的 kind 非法（实际 ${describeValue(kind)}）：可用值 const（常量）、` +
+        'linear（a + b·t）、trig（a·sin(2πt/b + c)）。',
+      caseName,
+    )
+  }
+
+  const a = record['a']
+  if (typeof a !== 'number' || !Number.isFinite(a)) {
+    add(
+      'timeseries-a-invalid',
+      `${label} 的 a 必须是有限数（实际 ${describeValue(a)}）：` +
+        '它是常量值 / 线性初值 / 简谐幅值；NaN / Infinity 会让整条位移历史变成 NaN。',
+      caseName,
+    )
+  }
+
+  const b = record['b']
+  if (kind === 'trig') {
+    if (typeof b !== 'number' || !Number.isFinite(b) || b <= 0) {
+      add(
+        'timeseries-period-invalid',
+        `${label} 是 trig（简谐）荷载，但周期 b=${describeValue(b)} 不是正数：` +
+          '简谐时程 a·sin(2πt/b + c) 的周期必须 > 0（单位 s），否则没有定义的时程。',
+        caseName,
+      )
+    }
+    const c = record['c']
+    if (c !== undefined && (typeof c !== 'number' || !Number.isFinite(c))) {
+      add(
+        'timeseries-phase-invalid',
+        `${label} 的相位 c=${describeValue(c)} 不是有限数（单位 rad）；缺省为 0。`,
+        caseName,
+      )
+    }
+  } else if (kind === 'linear') {
+    if (b !== undefined && (typeof b !== 'number' || !Number.isFinite(b))) {
+      add(
+        'timeseries-slope-invalid',
+        `${label} 是 linear（线性）荷载，但斜率 b=${describeValue(b)} 不是有限数；缺省为 0。`,
+        caseName,
+      )
+    }
+  }
+  // const 不使用 b / c：给了也不参与计算，不报错（与"两种荷载同时存在"不同，
+  // 这里没有"被丢掉的值会改变结果"的问题——常量时程本来就没有斜率/相位）。
 }
 
 /** 把未知值写成可读文本：`JSON.stringify` 对循环引用/大整数可能抛，必须兜住。 */

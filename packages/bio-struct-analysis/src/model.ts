@@ -120,6 +120,43 @@ export interface LoadEntry {
 }
 
 /**
+ * 结点上的**时间序列荷载**（时程分析用）。
+ *
+ * 与 {@link LoadEntry} 的区别是"值随时间变化"：`LoadEntry` 是静力分析的常量值，
+ * 时程分析的荷载必须给出时间历程，否则"动力分析"只剩一个常量外载，
+ * 解出来的是静力题的暂态过程。
+ *
+ * 三种时程由内核 `TimeSeries` 原样定义（`femrs/crates/fem-core/src/transient.rs`）：
+ *
+ * | `kind` | 含义 | 用到哪些字段 |
+ * |---|---|---|
+ * | `const` | 常量 `a` | `a` |
+ * | `linear` | `a + b·t` | `a`、`b`（缺省 0） |
+ * | `trig` | `a·sin(2πt/b + c)` | `a`、`b`（周期，必须 > 0）、`c`（相位，缺省 0） |
+ *
+ * 正负号沿用 {@link LoadEntry}：沿自由度正向为正。
+ * 单位随自由度：平动为 N、转动为 N·m。
+ */
+export interface TimeSeriesLoad {
+  /** 作用的结点编号。 */
+  readonly node: number
+  /** 作用的自由度序号，从 0 开始。 */
+  readonly dof: number
+  /** 时程类型。 */
+  readonly kind: 'const' | 'linear' | 'trig'
+  /**
+   * `const` 的值 / `linear` 的初值 / `trig` 的幅值。
+   *
+   * 必须有限；`NaN` / `Infinity` 会让整条时程结果变成 NaN，内核不会报错。
+   */
+  readonly a: number
+  /** `linear` 的斜率（1/s）或 `trig` 的周期（s）。`trig` 时必须 > 0。 */
+  readonly b?: number
+  /** `trig` 的相位（rad）；缺省 0。 */
+  readonly c?: number
+}
+
+/**
  * `frame3d` 均布荷载的分量名，下标与 {@link ElementLoad.components} 一一对应。
  *
  * 前三个是分布力（N/m），后三个是分布力矩（N·m/m）。
@@ -172,6 +209,14 @@ export interface LoadCase {
   /** 单元均布荷载。 */
   readonly elementLoads?: readonly ElementLoad[]
   /**
+   * 结点**时间序列荷载**；只在 `analysisType: 'time-history'` 时使用。
+   *
+   * ⚠️ 时程分析**一次只跑一个工况**：多条工况带 `timeSeries` 时求解器显式失败，
+   * 不会替调用方挑一条。同时给出静态 {@link forces} 时校验报 warning
+   * （时程分析只认时程序列，静态值被忽略）——绝不静默把两者相加。
+   */
+  readonly timeSeries?: readonly TimeSeriesLoad[]
+  /**
    * 自重系数。
    *
    * `1.0` 表示按材料容重施加；`0` 表示不施加自重。
@@ -197,11 +242,11 @@ export const DEFAULT_MODAL_COUNT = 10
 /**
  * 分析类型相关的参数。
  *
- * 目前只有模态 / 屈曲用得到模态数；线性静力没有参数。
+ * 目前只有模态 / 屈曲用得到模态数、时程分析用得到积分参数；线性静力没有参数。
  *
- * ⚠️ 它必须进 **IR**（而不是只存在文档层）：模态阶数会改变结果，
- * 按 `hashAnalysisModel` 的口径它就该改变输入哈希，否则"多算两阶"与"少算两阶"
- * 会被当成同一份输入，旧结果被误认为没过期。
+ * ⚠️ 它必须进 **IR**（而不是只存在文档层）：模态阶数与积分步长会改变结果，
+ * 按 `hashAnalysisModel` 的口径它们就该改变输入哈希，否则"多算两阶 / 少算两阶"、
+ * "步长 0.01 / 0.02"会被当成同一份输入，旧结果被误认为没过期。
  */
 export interface AnalysisOptions {
   /**
@@ -214,6 +259,32 @@ export interface AnalysisOptions {
    * 在那之前调用方仍可直接构造 IR 并给出不同的 `numModes`——IR 是求解器的权威输入。
    */
   readonly numModes?: number
+  /**
+   * 时程分析的积分参数；`analysisType: 'time-history'` 时**必填**。
+   *
+   * 给出但分析类型不是 time-history 时，校验报 warning（无意义，不阻断）。
+   *
+   * ⚠️ 参数直接决定结果（步长影响精度、步数影响总时长），因此必须进 IR、进哈希；
+   * "用哪组积分参数"不能是藏在代码里的默认值，否则同一份文档半年后算不出同样的结果。
+   */
+  readonly timeHistory?: {
+    /** 时间步长（s），必须 > 0。 */
+    readonly dt: number
+    /** 步数，必须是 ≥ 1 的整数；总时长 = `dt × steps`。 */
+    readonly steps: number
+    /**
+     * Rayleigh 质量阻尼系数 α（N·s/m 量纲随自由度；`C = αM + βK`）。
+     *
+     * 缺省 0 = 无质量比例阻尼。必须有限且 ≥ 0。
+     */
+    readonly rayleighMass?: number
+    /**
+     * Rayleigh 刚度阻尼系数 β（s）。
+     *
+     * 缺省 0 = 无刚度比例阻尼。必须有限且 ≥ 0。
+     */
+    readonly rayleighStiffness?: number
+  }
 }
 
 /**
@@ -254,9 +325,9 @@ export interface AnalysisModel {
    */
   readonly analysisType?: AnalysisType
   /**
-   * 分析类型相关参数；目前只用于 `modal` / `buckling` 的模态数。
+   * 分析类型相关参数；模态数用于 `modal` / `buckling`，积分参数用于 `time-history`。
    *
-   * 非模态 / 屈曲类型给出时会被校验成 warning（无意义，但不阻断求解）。
+   * 与声明类型无关的参数给出时会被校验成 warning（无意义，但不阻断求解）。
    */
   readonly analysisOptions?: AnalysisOptions
 }
