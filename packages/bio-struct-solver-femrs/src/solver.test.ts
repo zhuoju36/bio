@@ -111,6 +111,10 @@ interface RecordedModel {
   shells: RecordedShell[]
   nodes: number[]
   fixed: Map<number, number[]>
+  /** `setConstraint` 收到的指定位移（按调用顺序）。 */
+  constraints: { node: number; comp: number; value: number }[]
+  /** `addSpring` 收到的节点弹簧（按调用顺序）。 */
+  springs: { node: number; comp: number; k: number }[]
   loads: { node: number; comp: number; value: number }[]
   gravity: number | undefined
   /** `solveModal` 收到的模态数（按调用顺序）。 */
@@ -151,6 +155,8 @@ function makeFakeModule(
     readonly transient?: FemrsTransientResult
     /** `solveNonlinear` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
     readonly nonlinear?: FemrsNonlinearResult
+    /** 静力结果的弹簧反力；缺省 = 旧产物没有该字段。 */
+    readonly springForces?: Float64Array
   } = {},
 ): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
@@ -166,6 +172,8 @@ function makeFakeModule(
     shells: RecordedShell[] = []
     nodes: number[] = []
     fixed = new Map<number, number[]>()
+    constraints: { node: number; comp: number; value: number }[] = []
+    springs: { node: number; comp: number; k: number }[] = []
     loads: { node: number; comp: number; value: number }[] = []
     gravity: number | undefined
     modalCalls: number[] = []
@@ -288,6 +296,12 @@ function makeFakeModule(
     fixNode(node: number, comps: number[]): void {
       this.fixed.set(node, comps)
     }
+    setConstraint(node: number, comp: number, value: number): void {
+      this.constraints.push({ node, comp, value })
+    }
+    addSpring(node: number, comp: number, k: number): void {
+      this.springs.push({ node, comp, k })
+    }
     addLoad(node: number, comp: number, value: number): void {
       this.loads.push({ node, comp, value })
     }
@@ -300,6 +314,7 @@ function makeFakeModule(
         mass: new Float64Array(n),
         nDofs: n,
         nSystemDofs: n,
+        ...(options.springForces === undefined ? {} : { springForces: options.springForces }),
         ...(endForces === undefined ? {} : endForces),
       }
     }
@@ -974,12 +989,134 @@ test('求解：单元 density 作为 addFrame3D 第 13 参传给内核', async (
   assert.equal(models[0]!.frames[0]!.density, 2500, '缺这一参时内核把自重当 0')
 })
 
-test('求解：非零弹簧支座显式失败，不静默忽略', async () => {
+test('求解：指定位移走 setConstraint，值原样传给内核（不翻转符号）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = beamAlongX()
+  // 全局 Z 向上：向下沉降 0.01 m 在 IR 里就是 -0.01（派生不翻转，适配层也不翻转）。
+  model.restraints = [{ node: 1, fixed: 0b111, settlement: [0, 0, -0.01, 0, 0, 0] }]
+  await solver.solve(model)
+
+  const fake = models[0]!
+  assert.deepEqual(fake.fixed.get(1), [0, 1, 2], '固定掩码仍展开给 fixNode')
+  assert.deepEqual(
+    fake.constraints,
+    [{ node: 1, comp: 2, value: -0.01 }],
+    '只有非零沉降分量调用 setConstraint，且符号不变',
+  )
+  assert.deepEqual(fake.springs, [], '没给弹簧时不应调用 addSpring')
+})
+
+test('求解：弹簧刚度逐分量走 addSpring，0 分量跳过', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = beamAlongX()
+  model.restraints = [
+    { node: 1, fixed: 0, springs: [0, 0, 5e6, 0, 0, 1e5] },
+  ]
+  await solver.solve(model)
+
+  assert.deepEqual(
+    models[0]!.springs,
+    [
+      { node: 1, comp: 2, k: 5e6 },
+      { node: 1, comp: 5, k: 1e5 },
+    ],
+    '0 = 不连接（不是无穷大刚度），必须跳过',
+  )
+})
+
+test('求解：非线性 + 非零弹簧显式拒绝（内核 Newton 装配不含节点弹簧）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = nonlinearCantileverModel({
+    restraints: [{ node: 1, fixed: 0b111111, springs: [0, 0, 5e6, 0, 0, 0] }],
+  })
+  await assert.rejects(
+    () => solver.solve(model),
+    /Newton 装配[\s\S]*不包含节点弹簧[\s\S]*Link 单元|solveNonlinear[\s\S]*不包含节点弹簧/,
+    '静默忽略弹簧会让结果与"没有弹簧"完全一样',
+  )
+})
+
+test('求解：非线性下的指定位移允许（内核把指定位移与荷载一起按 λ 路径加载）', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = nonlinearCantileverModel({
+    restraints: [{ node: 1, fixed: 0b111111, settlement: [0, 0, -0.01, 0, 0, 0] }],
+  })
+  await solver.solve(model)
+  assert.deepEqual(models[0]!.constraints, [{ node: 1, comp: 2, value: -0.01 }])
+})
+
+test('求解：时程分析 + 指定位移显式拒绝（零初始构形会静默丢掉非零值）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = beamAlongX()
+  const element = base.elements[0]!
+  const model: AnalysisModel = {
+    ...base,
+    analysisType: 'time-history',
+    analysisOptions: { timeHistory: { dt: 0.01, steps: 2 } },
+    // 时程需要质量（缺密度会在更早的 #assertMass 失败，走不到约束检查）。
+    elements: [{ ...element, props: { ...element.props, density: 2500 } }],
+    restraints: [{ node: 1, fixed: 0b111, settlement: [0, 0, -0.01, 0, 0, 0] }],
+    loadCases: [
+      { name: '地震', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: 1000 }] },
+    ],
+  }
+  await assert.rejects(
+    () => solver.solve(model),
+    /指定位移[\s\S]*无法在时程分析里施加|solveTransient[\s\S]*零初始构形/,
+    '静默把非零沉降当成固定 0 是错误的结果',
+  )
+})
+
+test('求解：弹簧反力透出到 CaseResult，并按组合系数叠加', async () => {
+  const springForces = new Float64Array([0, 0, -1234, 0, 0, 0])
+  const { module } = makeFakeModule({ springForces })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = beamAlongX()
+  // 只有弹簧支座（不固定任何自由度）：fake 模块不真的解方程，只验证接线。
+  model.restraints = [{ node: 1, fixed: 0, springs: [0, 0, 5e6, 0, 0, 0] }]
+  model.combinations = [{ name: '组合', factors: { 恒载: 2 } }]
+
+  const result = await solver.solve(model)
+  assert.deepEqual(
+    Array.from(result.cases['恒载']!.springForces ?? []),
+    Array.from(springForces),
+    '弹簧反力（结构→地面，与 reactions 反号）必须透出',
+  )
+  assert.deepEqual(
+    Array.from(result.cases['组合']!.springForces ?? []),
+    Array.from(springForces).map((value) => value * 2),
+    '弹簧反力是位移的线性函数，组合按系数叠加',
+  )
+})
+
+test('求解：IR 里同一自由度既有固定掩码又有非零弹簧 → 适配层显式失败', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   const model = beamAlongX()
-  model.restraints = [{ node: 1, fixed: 0, springs: [1e6, 0, 0, 0, 0, 0] }]
-  await assert.rejects(() => solver.solve(model), /弹簧支座尚未支持|尚未支持弹簧支座/)
+  // 绕过文档校验直接解 IR 的情形：内核会报 INVALID_MODEL，适配层先给可操作说明。
+  model.restraints = [{ node: 1, fixed: 0b100, springs: [0, 0, 5e6, 0, 0, 0] }]
+  await assert.rejects(
+    () => solver.solve(model),
+    /自由度 2[\s\S]*同时被固定[\s\S]*弹簧/,
+  )
+})
+
+test('求解：IR 里沉降与弹簧落在同一自由度 → 适配层显式失败', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = beamAlongX()
+  model.restraints = [
+    { node: 1, fixed: 0b111, springs: [0, 0, 5e6, 0, 0, 0], settlement: [0, 0, -0.01, 0, 0, 0] },
+  ]
+  await assert.rejects(
+    () => solver.solve(model),
+    /自由度 2[\s\S]*非零沉降[\s\S]*弹簧/,
+  )
 })
 
 test('求解：工况名 __proto__ 不会污染结果对象', async () => {

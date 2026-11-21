@@ -101,6 +101,22 @@ export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
 const DEFAULT_GRAVITY_ACCELERATION = 9.80665
 
 /**
+ * 施加约束时所处的分析路径。
+ *
+ * 它决定哪些**约束来源**在这条路径上真的会被内核使用——不是"顺手换个分支"：
+ *
+ *  - `'linear'`：静力 / 自重 / 模态 / 屈曲。内核装配（`analysis::assemble`）
+ *    同时包含节点弹簧与指定位移，三者都原样传给内核；
+ *  - `'nonlinear'`：几何非线性静力。内核 Newton 装配**只遍历单元**，不含节点
+ *    弹簧（会静默忽略），所以非零 `springs` 必须显式拒绝；指定位移则与荷载
+ *    一起走 λ 路径，可以传；
+ *  - `'transient'`：时程分析。内核以**零初始构形**积分，指定位移只被当成
+ *    "该自由度固定"、非零值会被静默丢掉，所以非零 `settlement` 必须显式拒绝；
+ *    弹簧在瞬态装配里是包含的，可以传。
+ */
+type RestraintPath = 'linear' | 'nonlinear' | 'transient'
+
+/**
  * femrs 求解器适配。
  *
  * 它做三件事：
@@ -212,10 +228,11 @@ export class FemrsSolver implements StructSolverService {
       throw new Error(`分析模型不自洽，拒绝求解：${detail}`)
     }
 
-    // ── 2b. 求解器能力：弹簧支座 ─────────────────────────────
-    // femrs 只有 `fixNode`（把自由度固定住），没有弹簧单元/刚度入口。
-    // 非零 springs 会被静默忽略，结果与"没有弹簧"完全一样——必须显式失败。
-    this.#assertNoSpringRestraints(model)
+    // ── 2b. 求解器能力：弹簧支座与沉降的路径差异 ───────────────
+    // 约束在**求解时**才展开（`#applyRestraints`），但能力边界在分派前就要判：
+    //  - 节点弹簧：线性/模态/屈曲/时程装配包含它，非线性 Newton 装配不包含；
+    //  - 指定位移：线性/屈曲/非线性会用它的值，时程以零初始构形积分、只当固定。
+    // 这两条都由 `#applyRestraints` 按路径显式拒绝，不会静默忽略。
 
     const provenance = this.#provenance(inputHash, support.required)
 
@@ -329,7 +346,7 @@ export class FemrsSolver implements StructSolverService {
     const femrsModel = new module.FemModel(model.dofs)
     // 模态不需要荷载（传 undefined 表示不施加任何单元荷载）。
     this.#buildGeometry(femrsModel, model, undefined)
-    this.#applyRestraints(femrsModel, model)
+    this.#applyRestraints(femrsModel, model, 'linear')
 
     const result = femrsModel.solveModal(numModes)
     return modalOutcomeOf(result)
@@ -356,7 +373,7 @@ export class FemrsSolver implements StructSolverService {
 
     const femrsModel = new module.FemModel(model.dofs)
     this.#buildGeometry(femrsModel, model, reference)
-    this.#applyRestraints(femrsModel, model)
+    this.#applyRestraints(femrsModel, model, 'linear')
     this.#applyLoads(femrsModel, reference)
 
     const result = femrsModel.solveBuckling(numModes)
@@ -415,7 +432,7 @@ export class FemrsSolver implements StructSolverService {
     const femrsModel = new module.FemModel(model.dofs)
     // 不施加静力荷载（单元 udl / 静力结点力都不进入瞬态分析）。
     this.#buildGeometry(femrsModel, model, undefined)
-    this.#applyRestraints(femrsModel, model)
+    this.#applyRestraints(femrsModel, model, 'transient')
     for (const load of timeSeries) {
       // trig 的周期是除数量：0 / 负数会让内核算出 NaN 时程且不报错。
       // IR 校验已拦，这里再兜一层（`solve` 可能被绕过校验直接调用）。
@@ -474,7 +491,7 @@ export class FemrsSolver implements StructSolverService {
     const femrsModel = new module.FemModel(model.dofs)
     // `undefined` 载荷工况 = 不施加任何单元荷载；共旋单元也不接受 udl。
     this.#buildGeometry(femrsModel, model, undefined, 'nonlinear')
-    this.#applyRestraints(femrsModel, model)
+    this.#applyRestraints(femrsModel, model, 'nonlinear')
     this.#applyLoads(femrsModel, loadCase)
 
     const result = femrsModel.solveNonlinear(
@@ -819,7 +836,7 @@ export class FemrsSolver implements StructSolverService {
     // 均布荷载只能随单元一次性传入（见 #buildGeometry 的说明），
     // 因此建几何时必须知道本工况的单元荷载。
     this.#buildGeometry(femrsModel, model, loadCase)
-    this.#applyRestraints(femrsModel, model)
+    this.#applyRestraints(femrsModel, model, 'linear')
     this.#applyLoads(femrsModel, loadCase)
 
     const gravityFactor = loadCase.gravity ?? 0
@@ -841,6 +858,9 @@ export class FemrsSolver implements StructSolverService {
       reactions: result.reactions,
       mass: result.mass,
       ...(localEndForces === undefined ? {} : { localEndForces }),
+      // 弹簧反力（结构 → 地面，与 reactions 反号）：设计要读"弹簧支座反力"。
+      // 旧内核产物没有该字段 → 缺省，而不是补一组 0。
+      ...(result.springForces === undefined ? {} : { springForces: result.springForces }),
     }
   }
 
@@ -1204,42 +1224,126 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 弹簧支座的明确拒绝。
+   * 施加约束：固定掩码 → `fixNode`、指定位移 → `setConstraint`、弹簧 → `addSpring`。
    *
-   * femrs 没有弹簧单元，`#applyRestraints` 只能固定自由度；非零 `springs`
-   * 在这里被丢掉的话，"有弹簧 vs 无弹簧"会得到逐元素完全相同的结果——
-   * 静默错误里最危险的一类。全零 `springs` 不构成约束，按无弹簧处理。
+   * ## 顺序与覆盖
+   *
+   * 先 `fixNode`（把掩码里的自由度约束到 0），再 `setConstraint`（把非零沉降
+   * 写到同一自由度上）。内核 `setConstraint` **覆盖**旧值（不叠加），所以
+   * "沉降落在 fixed 位上"是允许的：指定位移优先，文档校验也不拦这种组合。
+   *
+   * ## 路径差异（不静默忽略）
+   *
+   * - `'nonlinear'`：内核 Newton 装配只遍历单元，**不包含节点弹簧**；
+   *   非零 `springs` 在这里静默丢掉会让结果与"没有弹簧"完全相同，必须显式失败
+   *   （消息给出替代做法：改用 Link 单元或线性分析）。
+   * - `'transient'`：内核瞬态以零初始构形积分，指定位移只被当作"固定 0"，
+   *   非零 `settlement` 会静默丢失，同样显式失败。
+   *
+   * ## 冲突
+   *
+   * 同一自由度既约束（`fixed` 位或非零沉降）又带非零弹簧 → 与内核同口径的物理
+   * 矛盾。文档校验已在打开文档时拦截；这里再兜一层（`solve` 允许直接解 IR），
+   * 给出比内核 `INVALID_MODEL` 更可操作的说明。
    */
-  #assertNoSpringRestraints(model: AnalysisModel): void {
+  #applyRestraints(
+    femrsModel: FemrsModel,
+    model: AnalysisModel,
+    path: RestraintPath,
+  ): void {
     for (const restraint of model.restraints ?? []) {
+      const node = restraint.node
+      const fixed = restraint.fixed
       const springs = restraint.springs
-      if (springs === undefined) continue
-      if (!Array.isArray(springs)) {
-        throw new Error(
-          `结点 ${restraint.node} 的弹簧刚度不是数组（实际 ${String(springs)}）；` +
-            'IR 的 Restraint.springs 应是每个自由度一个刚度值。',
-        )
-      }
-      const active = springs
-        .map((value, dof) => (value === 0 ? undefined : `dof ${dof}=${value}`))
-        .filter((entry): entry is string => entry !== undefined)
-      if (active.length === 0) continue
-      throw new Error(
-        `结点 ${restraint.node} 的弹簧支座刚度非零（${active.join('、')}），` +
-          '但 femrs 适配层尚未支持弹簧支座（内核只有 fixNode，没有弹簧单元/刚度入口）。' +
-          '静默忽略会让结果与"没有弹簧"完全一样。请改用固定/铰接支座，或换支持弹簧的求解器。',
-      )
-    }
-  }
+      const settlement = restraint.settlement
 
-  /** 施加约束。 */
-  #applyRestraints(femrsModel: FemrsModel, model: AnalysisModel): void {
-    for (const restraint of model.restraints ?? []) {
+      const springAt = (dof: number): number => {
+        const value = springs?.[dof]
+        return value ?? 0
+      }
+
+      // ① 固定掩码 → fixNode。
       const comps: number[] = []
       for (let dof = 0; dof < model.dofs; dof++) {
-        if ((restraint.fixed >> dof) & 1) comps.push(dof)
+        if (((fixed >> dof) & 1) === 1) comps.push(dof)
       }
-      if (comps.length > 0) femrsModel.fixNode(restraint.node, comps)
+      if (comps.length > 0) femrsModel.fixNode(node, comps)
+
+      if (springs !== undefined) {
+        if (!Array.isArray(springs) || springs.length !== model.dofs) {
+          throw new Error(
+            `结点 ${node} 的弹簧刚度必须是 ${model.dofs} 个数值（实际 ${describeValue(springs)}）；` +
+              '长度必须与模型自由度一致——IR 的 Restraint.springs 是"每个自由度一个刚度"。',
+          )
+        }
+      }
+
+      // ② 指定位移 → setConstraint（非零分量才调用：0 等价于 fixNode，已由掩码处理）。
+      if (settlement !== undefined) {
+        if (!Array.isArray(settlement) || settlement.length !== model.dofs) {
+          throw new Error(
+            `结点 ${node} 的沉降 settlement 必须是 ${model.dofs} 个数值（实际 ${describeValue(settlement)}）；` +
+              '长度必须与模型自由度一致。',
+          )
+        }
+        for (let dof = 0; dof < model.dofs; dof++) {
+          const value = settlement[dof]
+          if (value === undefined || value === 0) continue
+          if (!Number.isFinite(value)) {
+            throw new Error(
+              `结点 ${node} 自由度 ${dof} 的指定位移 ${describeValue(value)} 不是有限数：` +
+                'NaN / Infinity 会让整条位移向量变成 NaN。',
+            )
+          }
+          if (path === 'transient') {
+            throw new Error(
+              `结点 ${node} 的指定位移（dof ${dof} = ${String(value)}）无法在时程分析里施加：` +
+                'femrs 的 solveTransient 以零初始构形积分，指定位移只被当作"该自由度固定"，' +
+                '非零值会被静默丢掉。请改用线性静力/非线性静力分析沉降，' +
+                '或把沉降折算成等效荷载后另行叠加。',
+            )
+          }
+          // 沉降落在 fixed 位上是允许的：setConstraint 覆盖 fixNode 写入的 0。
+          if (springAt(dof) !== 0) {
+            throw new Error(
+              `结点 ${node} 的自由度 ${dof} 同时有非零沉降（${String(value)}）与弹簧刚度` +
+                `（${String(springAt(dof))}）：被强制的自由度再挂弹簧在物理上是矛盾的` +
+                '（内核会报 INVALID_MODEL）。请二选一。',
+            )
+          }
+          femrsModel.setConstraint(node, dof, value)
+        }
+      }
+
+      // ③ 弹簧 → addSpring（0 = 不连接，逐分量跳过；内核约束冲突由上面的检查兜住）。
+      if (springs !== undefined) {
+        for (let dof = 0; dof < model.dofs; dof++) {
+          const stiffness = springAt(dof)
+          if (stiffness === 0) continue
+          if (!Number.isFinite(stiffness) || stiffness < 0) {
+            throw new Error(
+              `结点 ${node} 自由度 ${dof} 的弹簧刚度 ${describeValue(stiffness)} 非法：` +
+                '必须是有限非负数（N/m 或 N·m/rad）；负刚度会让结构自激失稳。',
+            )
+          }
+          if (path === 'nonlinear') {
+            throw new Error(
+              `结点 ${node} 的自由度 ${dof} 有非零弹簧支座刚度（k=${String(stiffness)}），` +
+                '但 femrs 的几何非线性静力（solveNonlinear）Newton 装配**只遍历单元、' +
+                '不包含节点弹簧**，弹簧会被静默忽略、结果与"没有弹簧"完全一样。' +
+                '请改用 Link 单元把弹簧显式建成单元，或改用线性分析（solveStatic 包含节点弹簧）。',
+            )
+          }
+          if (((fixed >> dof) & 1) === 1) {
+            throw new Error(
+              `结点 ${node} 的自由度 ${dof} 同时被固定（fixed 掩码）又挂了弹簧刚度` +
+                `（k=${String(stiffness)}）：物理上矛盾（内核会报 INVALID_MODEL）。` +
+                '请二选一。',
+            )
+          }
+          femrsModel.addSpring(node, dof, stiffness)
+        }
+      }
     }
   }
 
@@ -1282,6 +1386,8 @@ export class FemrsSolver implements StructSolverService {
     let displacements: Float64Array | undefined
     let reactions: Float64Array | undefined
     let mass: Float64Array | undefined
+    let springForces: Float64Array | undefined
+    let springForcesMissing = false
     let endForceValues: Float64Array | undefined
     let endForceOffsets: Uint32Array | undefined
     let endForceElementIds: Uint32Array | undefined
@@ -1295,6 +1401,10 @@ export class FemrsSolver implements StructSolverService {
       displacements = accumulate(displacements, source.displacements, factor)
       reactions = accumulate(reactions, source.reactions, factor)
       mass = accumulate(mass, source.mass, factor)
+      // 弹簧反力同样是位移的线性函数（springForces = k·u），可按组合系数叠加。
+      // 但**缺字段不按 0 叠加**：那会把"该工况没导出弹簧反力"写成"弹簧力为零"。
+      if (source.springForces === undefined) springForcesMissing = true
+      else springForces = accumulate(springForces, source.springForces, factor)
 
       const sourceEndForces = source.localEndForces
       if (sourceEndForces === undefined) {
@@ -1327,6 +1437,8 @@ export class FemrsSolver implements StructSolverService {
     if (displacements) Object.assign(result, { displacements })
     if (reactions) Object.assign(result, { reactions })
     if (mass) Object.assign(result, { mass })
+    // 任一来源缺弹簧反力就不给组合的：部分真实 + 部分为零的"弹簧反力"比缺省更危险。
+    if (springForces && !springForcesMissing) Object.assign(result, { springForces })
 
     if (endForceMissingCases.length > 0) {
       const omission: LocalEndForcesOmission = {
