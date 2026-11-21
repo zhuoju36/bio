@@ -2,9 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { ElementTypeRegistry, checkTypeSupport, collectRequiredTypes } from './element-types.ts'
+import {
+  FRAME3D_COROTATIONAL_ELEMENT_TYPE,
+  TRUSS_COROTATIONAL_ELEMENT_TYPE,
+} from './element-types.ts'
 import type { ElementTypeSpec } from './element-types.ts'
 import { validateAnalysisModel } from './validate.ts'
-import type { AnalysisModel, ElementReleases } from './model.ts'
+import type { AnalysisElement, AnalysisModel, ElementReleases } from './model.ts'
 
 /** 一个两结点单单元的有效模型（门式刚架的最小形态）。 */
 function validModel(): AnalysisModel {
@@ -727,4 +731,214 @@ test('时间序列荷载：畸形输入不抛异常，报问题并继续', () =>
   assert.doesNotThrow(() => validateAnalysisModel(nullEntry, types()))
   const report = validateAnalysisModel(nullEntry, types())
   assert.ok(codes(report.issues).includes('timeseries-invalid'))
+})
+
+/* ────────────────── 几何非线性静力（nonlinear-static） ────────────────── */
+
+/** 带共旋单元类型登记的注册表：非线性模型派生出的就是 `frame3d-corotational`。 */
+function corotationalTypes(): ElementTypeRegistry {
+  const registry = types()
+  registry.register(FRAME3D_COROTATIONAL_ELEMENT_TYPE)
+  registry.register(TRUSS_COROTATIONAL_ELEMENT_TYPE)
+  return registry
+}
+
+/**
+ * 一份合法的几何非线性静力模型（6 自由度、共旋单元、端部集中力）。
+ *
+ * 不用 `validModel()`：它带 `gravity: 1` 与小位移假设下的门架荷载，
+ * 恰好会撞上"非线性静力不支持自重"这条规则，掩盖掉要测的那一条。
+ */
+function nonlinearModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d-corotational',
+        nodes: [1, 2],
+        material: 'C30',
+        props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+      },
+    ],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    loadCases: [{ name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }] }],
+    analysisType: 'nonlinear-static',
+    ...overrides,
+  }
+}
+
+test('分析类型：p-delta 仍显式报 error，并指明用 nonlinear-static 或 linear', () => {
+  // P-Δ 与几何非线性静力是两个不同假定，不能互相替代：把 p-delta 当成
+  // nonlinear-static 会静默改写分析模型；把它当成 linear 会漏掉二阶效应。
+  const report = validateAnalysisModel(
+    foreign<AnalysisModel>({ ...nonlinearModel(), analysisType: 'p-delta' }),
+    corotationalTypes(),
+  )
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'analysis-type-unimplemented')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /P-Δ/)
+  assert.match(issue.message, /尚未实现/)
+  assert.match(issue.message, /nonlinear-static/)
+  assert.match(issue.message, /linear/)
+})
+
+test('几何非线性静力：缺 analysisOptions.nonlinear 合法（用缺省值），不报 error', () => {
+  const report = validateAnalysisModel(nonlinearModel(), corotationalTypes())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.deepEqual(
+    report.issues.filter((item) => item.severity !== 'warning'),
+    [],
+    '缺省参数不是配置错误：缺省值由 DEFAULT_NONLINEAR 给出',
+  )
+})
+
+test('几何非线性静力：loadSteps / maxIter / tolerance 非法各报 error', () => {
+  const cases: readonly [Readonly<Record<string, unknown>>, string][] = [
+    [{ loadSteps: 0 }, 'analysis-options-nonlinear-load-steps-invalid'],
+    [{ loadSteps: -3 }, 'analysis-options-nonlinear-load-steps-invalid'],
+    [{ loadSteps: 2.5 }, 'analysis-options-nonlinear-load-steps-invalid'],
+    [{ loadSteps: Number.NaN }, 'analysis-options-nonlinear-load-steps-invalid'],
+    [{ maxIter: 0 }, 'analysis-options-nonlinear-max-iter-invalid'],
+    [{ maxIter: -5 }, 'analysis-options-nonlinear-max-iter-invalid'],
+    [{ maxIter: 1.5 }, 'analysis-options-nonlinear-max-iter-invalid'],
+    [{ tolerance: 0 }, 'analysis-options-nonlinear-tolerance-invalid'],
+    [{ tolerance: -1e-8 }, 'analysis-options-nonlinear-tolerance-invalid'],
+    [{ tolerance: Number.NaN }, 'analysis-options-nonlinear-tolerance-invalid'],
+    [{ tolerance: Number.POSITIVE_INFINITY }, 'analysis-options-nonlinear-tolerance-invalid'],
+    [42, 'analysis-options-nonlinear-invalid'],
+    [[], 'analysis-options-nonlinear-invalid'],
+    ['loadSteps=10', 'analysis-options-nonlinear-invalid'],
+  ]
+  for (const [nonlinear, code] of cases) {
+    const model = foreign<AnalysisModel>({
+      ...nonlinearModel(),
+      analysisOptions: { nonlinear },
+    })
+    const report = validateAnalysisModel(model, corotationalTypes())
+    assert.equal(report.ok, false, `${JSON.stringify(nonlinear)} 不应通过`)
+    assert.ok(
+      codes(report.issues).includes(code),
+      `${JSON.stringify(nonlinear)}: ${JSON.stringify(codes(report.issues))}`,
+    )
+  }
+})
+
+test('几何非线性静力：nonlinear=null 视为"未指定"（与 undefined 同义，用缺省值）', () => {
+  // JSON 存盘很自然会把"没有值"写成 null；把 null 当"配置非法"会逼调用方
+  // 为"没特别要求"编一个值。与 DerivedValue.manual 的 null 语义保持一致。
+  const model = foreign<AnalysisModel>({
+    ...nonlinearModel(),
+    analysisOptions: { nonlinear: null },
+  })
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+})
+
+test('几何非线性静力：合法的非线性参数通过校验', () => {
+  const report = validateAnalysisModel(
+    {
+      ...nonlinearModel(),
+      analysisOptions: { nonlinear: { loadSteps: 20, maxIter: 80, tolerance: 1e-10 } },
+    },
+    corotationalTypes(),
+  )
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+})
+
+test('几何非线性静力：非本类型却给 nonlinear 参数只报 warning（不阻断）', () => {
+  const report = validateAnalysisModel(
+    {
+      ...nonlinearModel({ analysisType: 'linear' }),
+      analysisOptions: { nonlinear: { loadSteps: 3 } },
+    },
+    corotationalTypes(),
+  )
+  assert.equal(report.ok, true, '参数不会被用到，但模型仍可求解')
+  const warning = report.issues.find((item) => item.code === 'analysis-options-nonlinear-ignored')
+  assert.ok(warning, JSON.stringify(codes(report.issues)))
+  assert.equal(warning.severity, 'warning')
+})
+
+test('几何非线性静力：工况带 gravity ≠ 0 报 error（内核非线性路径没有重力项）', () => {
+  const model = nonlinearModel({
+    loadCases: [
+      { name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }], gravity: 1 },
+    ],
+  })
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'loadcase-gravity-in-nonlinear')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /静默丢弃|静默/)
+  assert.match(issue.message, /等效结点力/)
+})
+
+test('几何非线性静力：工况带单元均布荷载报 error（共旋单元不支持 udl）', () => {
+  const model = nonlinearModel({
+    loadCases: [
+      {
+        name: '恒载',
+        elementLoads: [{ element: 1, components: [0, -1000, 0, 0, 0, 0] }],
+      },
+    ],
+  })
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find(
+    (item) => item.code === 'loadcase-element-loads-in-nonlinear',
+  )
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /NOT_IMPLEMENTED|均布/)
+  assert.match(issue.message, /等效结点力/)
+})
+
+test('几何非线性静力：空 elementLoads 数组不算"有均布荷载"', () => {
+  const model = nonlinearModel({
+    loadCases: [
+      { name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }], elementLoads: [] },
+    ],
+  })
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+})
+
+test('几何非线性静力：端部释放报 error（共旋单元不支持 hinge，需拆结点）', () => {
+  const model = nonlinearModel()
+  model.elements[0] = {
+    ...model.elements[0]!,
+    releases: { j: ['ry', 'rz'] },
+  }
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'element-release-in-nonlinear')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /拆成两个结点/)
+})
+
+test('几何非线性静力：空释放数组不报 error（等价于没有释放）', () => {
+  const model = nonlinearModel()
+  model.elements[0] = { ...model.elements[0]!, releases: { i: [], j: [] } }
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+})
+
+test('几何非线性静力：畸形输入不抛异常（loadCases 缺字段 / 释放不是数组）', () => {
+  const badCases = foreign<AnalysisModel>({
+    ...nonlinearModel(),
+    loadCases: [{ name: '恒载', gravity: 'self' }],
+  })
+  assert.doesNotThrow(() => validateAnalysisModel(badCases, corotationalTypes()))
+
+  const badRelease = nonlinearModel()
+  badRelease.elements[0] = foreign<AnalysisElement>({
+    ...badRelease.elements[0],
+    releases: { i: 'ry' },
+  })
+  assert.doesNotThrow(() => validateAnalysisModel(badRelease, corotationalTypes()))
 })

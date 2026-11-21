@@ -1,6 +1,7 @@
 import { createDisposable } from '@zhuoju36/bio-core'
 import type { Disposable } from '@zhuoju36/bio-core'
 
+import { FRAME3D_LOAD_COMPONENTS } from './model.ts'
 import type { AnalysisModel } from './model.ts'
 
 /**
@@ -106,6 +107,75 @@ export const SHELL4_ELEMENT_TYPE: ElementTypeSpec = {
   supportedLoadComponents: [SHELL4_PRESSURE_COMPONENT],
   requiredProps: ['E', 'nu', 'thickness'],
   description: '4 结点平壳（膜 Q4 + MITC4 板弯曲，每结点 6 自由度；面荷载 = 局部法向压力 qz）',
+}
+
+/**
+ * femrs **共旋 3D 梁柱单元**（几何非线性：大位移 / 大转动、小应变）的能力声明。
+ *
+ * ## 与线性 `frame3d` 的差异（内核 `addFrame3DCorotational` 的签名事实）
+ *
+ * 签名与 `addFrame3D` 逐位一致（`id, n1, n2, e, a, iy, iz, j, hinge1, hinge2,
+ * udl_y, udl_z, density, nu, as_y, as_z`），但**能力不同**：
+ *
+ * | 参数 | 共旋 | 本声明的处理 |
+ * |---|---|---|
+ * | `nu` | ✅（只进扭转刚度 `G`） | 与 frame3d 一样从 props 读 |
+ * | `hinge1/2` | ❌ 非 false 报 `NOT_IMPLEMENTED` | `IR` 校验对 nonlinear-static 显式拒绝端部释放 |
+ * | `udl_y/z` | ❌ 非零报 `NOT_IMPLEMENTED` | `IR` 校验对 nonlinear-static 显式拒绝 elementLoads |
+ * | `density` | ❌ 非零报 `NOT_IMPLEMENTED` | `IR` 校验对 nonlinear-static 显式拒绝 gravity |
+ * | `as_y/z` | ⚠️ 只接受省略 / `Infinity`（局部刚度是 Euler–Bernoulli） | 适配层**不传** `Asu/Asv` |
+ *
+ * ## 为什么 `supportedLoadComponents` 仍声明 `[1, 2]`
+ *
+ * 这个字段的语义是"**该单元类型的 IR 均布荷载分量语义**"：共旋单元的分量定义
+ * 与 frame3d 完全相同（局部 `[qx,qy,qz,mx,my,mz]`），派生与 IR 校验据此判断
+ * 分量个数。**能不能在非线性分析里施加 udl** 由**分析类型**决定，
+ * 不由单元类型声明决定——非线性路径在 `validateAnalysisModel` 里
+ * 对任何 `elementLoads` 都报 error（`loadcase-element-loads-in-nonlinear`）。
+ *
+ * 如果这里声明 `[]`，一份 nonlinear-static 的 IR 会在"分量个数/分量下标"层面
+ * 报 `element-load-component-unsupported`，把用户引向"换分量"这个错误方向，
+ * 而真正的原因是"非线性静力根本不支持 udl"。职责分开：类型声明表达分量语义，
+ * 分析类型表达能力边界。
+ */
+export const FRAME3D_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'frame3d-corotational',
+  nodeCount: 2,
+  // 与 frame3d 共用同一套 6 分量语义（局部 [qx,qy,qz,mx,my,mz]）。
+  loadComponents: FRAME3D_LOAD_COMPONENTS.length,
+  supportedLoadComponents: [1, 2],
+  requiredProps: ['E', 'bDir', 'hDir'],
+  description:
+    '共旋空间梁柱单元（2 节点，每节点 6 自由度；几何非线性：大位移/大转动、Euler–Bernoulli。' +
+    '不支持 udl / 端部释放 / 自重，需要在非线性分析里用等效结点力或拆结点）',
+}
+
+/**
+ * femrs **共旋桁架单元**（几何非线性：大位移、小应变）的能力声明。
+ *
+ * 内核入口 `addTrussCorotational(id, n1, n2, e, a, density?)`：
+ *  - `nodeCount = 2`：两结点杆；
+ *  - 自由度取 `min(模型 dofs, 3)` 个**平动**分量——6 自由度模型里也能与共旋梁柱混用；
+ *  - `loadComponents = 3`：与 3 自由度杆件一致（`[qx, qy, qz]`，沿局部坐标的分布力），
+ *    但 `supportedLoadComponents = []`：内核共旋桁架**没有**任何分布荷载入口
+ *    （连报 `NOT_IMPLEMENTED` 的机会都没有，它压根没有 udl 参数）；
+ *  - `density` 不支持（非零报 `NOT_IMPLEMENTED`），与共旋梁柱同一个原因：
+ *    非线性求解没有重力项。
+ *
+ * `requiredProps` 只要求 `E`（弹性模量）与 `A`（截面积）：桁架不传递弯矩，
+ * 不需要 `Iu/Iv/J`，也不需要 `bDir/hDir` 定弯曲方向。派生层当前**不**把
+ * 支撑 / 桁架杆映射到它（默认规则对 `brace`/`truss` 仍显式拒绝，因为
+ * "什么时候该用只受轴力的杆件"是工程判断）；本声明供自定义派生规则或手写 IR 使用。
+ */
+export const TRUSS_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'truss-corotational',
+  nodeCount: 2,
+  loadComponents: 3,
+  supportedLoadComponents: [],
+  requiredProps: ['E', 'A'],
+  description:
+    '共旋桁架单元（2 节点，只受轴力；几何非线性：大位移、小应变。' +
+    '不支持 udl / 自重，节点数由模型 dofs 决定平动分量）',
 }
 
 /**
