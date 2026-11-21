@@ -370,6 +370,12 @@ interface NonlinearSummary {
   readonly iterations: number
   readonly loadSteps: number
   readonly residualTail: readonly number[]
+  readonly instability?: {
+    readonly detected: boolean
+    readonly snapThrough: boolean
+    readonly firstUnstableStep?: number
+    readonly warning?: string
+  }
 }
 
 interface TimeHistorySummary {
@@ -1731,6 +1737,11 @@ test('struct.run：nonlinear-static 只给载荷因子/收敛/迭代数与末 3 
   assert.equal('stepIterations' in value.nonlinear, false)
   assert.equal('residualHistory' in value.nonlinear, false)
 
+  // 旧内核（缺稳定性字段）：摘要里不能给出 instability，也不能在 note 里
+  // 把它说成"稳定"——只能如实说"未提供、无法确认"。
+  assert.equal(value.nonlinear.instability, undefined)
+  assert.match(value.note, /当前内核未提供 snapThroughSuspected/)
+
   // cases 只有一条参考工况（非线性不按工况叠加）。
   assert.deepEqual(
     value.cases.map((item) => item.caseName),
@@ -1774,6 +1785,111 @@ test('struct.run：nonlinear-static 不收敛时如实返回标记（是否失�
   assert.equal(value.nonlinear?.loadFactor, 0.5)
   assert.deepEqual(value.nonlinear?.residualTail, [1e-1, 5e-2])
   assert.match(value.note, /未收敛/)
+})
+
+test('struct.run：nonlinear-static 摘要给稳定性结论，firstUnstableStep 由负主元首个 ≥1 的下标 +1', async () => {
+  const run: AnalysisRun = {
+    ...fakeRun(6, {
+      端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) },
+    }),
+    analysisType: 'nonlinear-static',
+    result: {
+      ...makeResult({ 端部力: { displacements: new Float64Array(6) } }),
+      nonlinear: {
+        loadSteps: 5,
+        iterations: 20,
+        converged: true,
+        loadFactor: 1,
+        residualHistory: [[1e-1, 1e-6], [1e-1, 1e-6], [1e-1, 1e-6], [1e-1, 1e-6], [1e-1, 1e-6]],
+        stepIterations: [2, 2, 2, 2, 2],
+        displacements: new Float64Array(6),
+        // 第 1–3 步稳定、第 4 步起出现负主元：失稳发生在第 4 步。
+        negativePivots: [0, 0, 0, 1, 1],
+        instabilityDetected: true,
+        snapThroughSuspected: true,
+        instabilityWarning: '第 4 个成功增量步起切线刚度出现负主元',
+      },
+    },
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+
+  assert.deepEqual(value.nonlinear?.instability, {
+    detected: true,
+    snapThrough: true,
+    firstUnstableStep: 4,
+    warning: '第 4 个成功增量步起切线刚度出现负主元',
+  })
+  // 不吐整条 negativePivots 数组，也不吐完整残差历史。
+  assert.equal(JSON.stringify(value).includes('negativePivots'), false)
+  assert.equal('negativePivots' in (value.nonlinear ?? {}), false)
+  assert.match(value.note, /疑似落在跳跃后的分支/)
+})
+
+test('struct.run：nonlinear-static 稳定结果给 detected=false / snapThrough=false，不编 firstUnstableStep', async () => {
+  const run: AnalysisRun = {
+    ...fakeRun(6, {
+      端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) },
+    }),
+    analysisType: 'nonlinear-static',
+    result: {
+      ...makeResult({ 端部力: { displacements: new Float64Array(6) } }),
+      nonlinear: {
+        loadSteps: 3,
+        iterations: 9,
+        converged: true,
+        loadFactor: 1,
+        residualHistory: [[1e-1, 1e-6], [1e-1, 1e-6], [1e-1, 1e-6]],
+        stepIterations: [3, 3, 3],
+        displacements: new Float64Array(6),
+        negativePivots: [0, 0, 0],
+        instabilityDetected: false,
+        snapThroughSuspected: false,
+      },
+    },
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+
+  assert.deepEqual(value.nonlinear?.instability, { detected: false, snapThrough: false })
+  assert.equal('firstUnstableStep' in (value.nonlinear?.instability ?? {}), false)
+  assert.equal('warning' in (value.nonlinear?.instability ?? {}), false)
+  // 明确诊断过稳定时，note 不应出现任何失稳/未知提示。
+  assert.doesNotMatch(value.note, /跳跃后|已越过极限点|未提供 snapThroughSuspected/)
+})
+
+test('struct.run：nonlinear-static 峰后段（失稳但未跳支）在摘要与 note 中说明', async () => {
+  const run: AnalysisRun = {
+    ...fakeRun(6, {
+      端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) },
+    }),
+    analysisType: 'nonlinear-static',
+    result: {
+      ...makeResult({ 端部力: { displacements: new Float64Array(6) } }),
+      nonlinear: {
+        loadSteps: 4,
+        iterations: 12,
+        converged: true,
+        loadFactor: 1,
+        residualHistory: [[1e-1, 1e-6], [1e-1, 1e-6], [1e-1, 1e-6], [1e-1, 1e-6]],
+        stepIterations: [3, 3, 3, 3],
+        displacements: new Float64Array(6),
+        negativePivots: [0, 0, 1, 1],
+        instabilityDetected: true,
+        snapThroughSuspected: false,
+      },
+    },
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+
+  assert.deepEqual(value.nonlinear?.instability, {
+    detected: true,
+    snapThrough: false,
+    firstUnstableStep: 3,
+  })
+  assert.match(value.note, /已越过极限点/)
+  assert.match(value.note, /峰后段/)
 })
 
 test('struct.run：nonlinear-static 结果缺 nonlinear 字段时显式失败（不编收敛标记）', async () => {

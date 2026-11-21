@@ -570,6 +570,23 @@ function describeRun(
             '需要局部内力请等内核按变形后构形给局部坐标',
         )
       }
+      // 稳定性诊断是"能算但算错"的关键标记：摘要里必须与收敛性并列出现，
+      // 不能因为 `converged=true` 就让读摘要的人以为结果一定可用。
+      if (nonlinear.snapThroughSuspected === true) {
+        parts.push(
+          '稳定性诊断：**疑似落在跳跃后的分支**（snapThroughSuspected=true），' +
+            '位移/内力不能作为该荷载下的静力设计结果',
+        )
+      } else if (nonlinear.instabilityDetected === true) {
+        parts.push(
+          '稳定性诊断：已越过极限点、当前为峰后段（位移控制下路径连续），' +
+            '设计使用前应复核承载力与稳定性',
+        )
+      } else if (nonlinear.snapThroughSuspected === undefined) {
+        parts.push(
+          '稳定性诊断：当前内核未提供 snapThroughSuspected，无法确认结果是否落在跳跃后分支',
+        )
+      }
     }
   } else {
     parts.push(`已求解 ${cases.length} 个工况/组合（${runtime}）`)
@@ -597,6 +614,9 @@ function describeRun(
   if (cases.some((item) => item.maxDisplacement === undefined || item.maxReaction === undefined)) {
     parts.push('部分工况给不出位移/反力最大值，原因见各工况的 note')
   }
+  // 编排层的非致命警告（峰后段 / 旧内核无法确认稳定性）必须随摘要一起读出，
+  // 否则"结果可用"的人读描述会盖过"前提已被突破"这个更重要的信息。
+  for (const warning of run.warnings ?? []) parts.push(`警告：${warning}`)
   if (stale) {
     // 正常不可能发生（run 刚成功、期间文档不可编辑）；真发生时如实报告，
     // 不假装结果有效——这正是 ADR-0017 §一 要守的那条线。
@@ -1022,7 +1042,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
             type: 'object',
             description:
               '几何非线性静力摘要（仅 analysisType=nonlinear-static）：只给载荷因子、收敛性、' +
-              '迭代数与末 3 个残差，**不吐完整残差序列**（逐步逐迭代是几千个数，塞不进上下文）',
+              '迭代数、末 3 个残差与稳定性诊断，**不吐完整残差序列 / 整条 negativePivots**' +
+              '（逐步逐迭代是几千个数，塞不进上下文）',
             properties: {
               loadFactor: {
                 type: 'number',
@@ -1052,6 +1073,37 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
                 items: { type: 'number' },
                 description:
                   '末步残差序列的最后至多 3 个相对残差 ‖R‖/‖λF‖（收敛诊断用，不是完整历史）',
+              },
+              instability: {
+                type: 'object',
+                description:
+                  '稳定性诊断（内核提供时才出现；缺省 = 旧内核未提供，**不是**"稳定"）。' +
+                  'snapThrough=true 时结果落在跳跃后的分支，不能作为静力设计结果',
+                properties: {
+                  detected: {
+                    type: 'boolean',
+                    required: true,
+                    description: '加载过程中负主元数增加过（跨过极限点/失稳）',
+                  },
+                  snapThrough: {
+                    type: 'boolean',
+                    required: true,
+                    description:
+                      '疑似跳支：载荷控制越过极限点时 Newton 可能收敛到跳跃后的分支；' +
+                      'true 时结果不可用（工作台 run 会直接失败）',
+                  },
+                  firstUnstableStep: {
+                    type: 'number',
+                    integer: true,
+                    description:
+                      '失稳发生的增量步号（negativePivots 首个 ≥1 的下标 + 1）；' +
+                      '全程稳定 / 未提供 negativePivots 时缺省。不吐整条数组',
+                  },
+                  warning: {
+                    type: 'string',
+                    description: '内核给出的人读警告（首次失稳步号等）；缺省 = 内核没写文案',
+                  },
+                },
               },
             },
           },
@@ -1337,12 +1389,17 @@ function timeHistorySummaryOf(
 const NONLINEAR_RESIDUAL_TAIL_LIMIT = 3
 
 /**
- * 几何非线性静力摘要；**只给载荷因子 / 收敛 / 迭代数 / 末 3 个残差**。
+ * 几何非线性静力摘要；**只给载荷因子 / 收敛 / 迭代数 / 末 3 个残差 / 稳定性诊断**。
  *
  * 完整残差历史是「增量步 × 每步迭代」的二维数组（几千个点数），塞不进上下文，
  * 也读不出结论；收敛诊断真正需要的是**末步最后几个残差**（看它是不是降到目标量级）。
  * `loadSteps` 是内核**实际完成**的增量步数（折半重试时会多于请求值），
  * `stepIterations` / `residualHistory` 的长度与它一致。
+ *
+ * 稳定性诊断只给**结论**：`detected` / `snapThrough`，以及由 `negativePivots`
+ * 首个 ≥1 的下标 +1 得到的 `firstUnstableStep`；**不吐整条 `negativePivots`**
+ * （长度 = 增量步数，摘要里读不出更多结论）。`instability` 缺省有且只有一种含义：
+ * 内核没提供诊断（旧内核），**不是**"诊断过且稳定"——那种情况 `detected=false`。
  *
  * `converged=false` 时**仍然如实返回**摘要（不抛错）：工具层的职责是报告求解器
  * 给出的真实标记，是否把不收敛当失败由编排层决定（`run()` 会直接抛错）。
@@ -1356,6 +1413,12 @@ function nonlinearSummaryOf(
   iterations: number
   loadSteps: number
   residualTail: number[]
+  instability?: {
+    detected: boolean
+    snapThrough: boolean
+    firstUnstableStep?: number
+    warning?: string
+  }
 } | undefined {
   if (analysisType !== 'nonlinear-static') return undefined
   const nonlinear = run.result.nonlinear
@@ -1368,12 +1431,28 @@ function nonlinearSummaryOf(
   }
   // 末步的残差序列（不是把所有步拼成一条）：最后 3 个是收敛诊断的关键。
   const lastSeries = nonlinear.residualHistory.at(-1) ?? []
+  // 只有两个布尔标志都存在才给 instability：缺一个就说"稳定/不稳定"是编数据。
+  // 旧内核的"未知"由编排层 warnings（会进入 note）显式报告。
+  const hasStability =
+    nonlinear.instabilityDetected !== undefined && nonlinear.snapThroughSuspected !== undefined
+  const firstUnstableIndex = nonlinear.negativePivots?.findIndex((count) => count >= 1) ?? -1
+  const instability = hasStability
+    ? {
+        detected: nonlinear.instabilityDetected === true,
+        snapThrough: nonlinear.snapThroughSuspected === true,
+        ...(firstUnstableIndex < 0 ? {} : { firstUnstableStep: firstUnstableIndex + 1 }),
+        ...(nonlinear.instabilityWarning === undefined
+          ? {}
+          : { warning: nonlinear.instabilityWarning }),
+      }
+    : undefined
   return {
     loadFactor: nonlinear.loadFactor,
     converged: nonlinear.converged,
     iterations: nonlinear.iterations,
     loadSteps: nonlinear.loadSteps,
     residualTail: [...lastSeries.slice(-NONLINEAR_RESIDUAL_TAIL_LIMIT)],
+    ...(instability === undefined ? {} : { instability }),
   }
 }
 
