@@ -1624,6 +1624,11 @@ function isNonNegativeFinite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
 
+/** 有限数（沉降可正可负，只要求有限）。 */
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
 /** 数值的紧凑显示，用于错误消息（消除浮点尾差）。 */
 function formatNumber(value: number): string {
   return String(Number(value.toPrecision(6)))
@@ -1644,18 +1649,23 @@ function isSupportPreset(value: unknown): value is SupportPreset {
 /**
  * 支座 → IR 约束。
  *
- * 映射规则（与契约包 `Support` 的注释一致）：
+ * 映射规则（与契约包 `Support` / `Restraint` 的注释一致）：
  *  - `fixed` 给出时以它为准；否则由 `SUPPORT_PRESET_FIXED[preset]` 解析。
  *    **两者不一致时校验器会报 `support-mask-preset-mismatch`**，派生不重新裁决，
  *    否则"读到哪一边"会决定结果。
  *  - `springs` 原样转进 `Restraint.springs`（长度必须等于模型自由度）。
- *    派生是求解器无关的：femrs 适配层当前对非零弹簧**显式拒绝**（内核没有弹簧单元），
- *    但 IR/派生仍保留 spring 语义，换支持弹簧的求解器即可用。
- *  - `settlement` **没有对应 IR 字段，显式拒绝**：IR 的 `Restraint` 只有 `fixed`
- *    与 `springs`，把沉降静默丢掉会让模型算出"没有沉降"的结果。
+ *    弹簧是**机械量**，派生是求解器无关的：适配层能把 6 个分量逐分量交给内核
+ *    `addSpring`（0 = 不连接），换求解器也能复用同一份 IR。
+ *  - `settlement` 原样转进 `Restraint.settlement`（长度必须等于模型自由度）。
+ *    **符号不翻转**：文档层与 IR 都约定"沿该分量的全局正方向"，
+ *    向下沉降 δ（全局 Z 向上）由用户写成 `-δ`。派生替用户翻转会让同一份文档
+ *    在"改过派生规则"前后得到相反方向的沉降，且不报错。
  *
  * 同一物理结点上的第二个支座（不论预设是否相同）一律失败：ADR-0017 §七 要求
  * 冲突必须报告、不能静默取其一。
+ *
+ * `settlement` 非零分量本身就是约束（等价于带值的固定），因此
+ * 即使 `fixed === 0` 也不构成"空支座"——见下面的 `support-empty` 判断。
  */
 function deriveRestraints(
   supports: readonly Support[],
@@ -1706,15 +1716,6 @@ function deriveRestraints(
       )
     }
 
-    if (support.settlement !== undefined) {
-      throw new Error(
-        `${label} 给出了 settlement（支座沉降），但 IR 的 Restraint **没有沉降字段**，` +
-          '派生无法表达它；静默丢掉会算出"没有沉降"的结果，看起来正常却是错的。' +
-          '请先删除该支座的 settlement；若确实需要强制位移，需要同时扩展 IR 的 Restraint ' +
-          '与求解器适配（当前尚未支持）。',
-      )
-    }
-
     // 给了 fixed 就以 fixed 为准：它是 IR 层面的机械量。
     // 与 preset 是否一致属于文档校验（support-mask-preset-mismatch），这里不重复裁决。
     const fixed = support.fixed ?? SUPPORT_PRESET_FIXED[rawPreset]
@@ -1750,15 +1751,44 @@ function deriveRestraints(
       )
     }
 
+    const settlement = support.settlement
+    if (settlement !== undefined) {
+      const valid =
+        Array.isArray(settlement) && settlement.length === dofs && settlement.every(isFiniteNumber)
+      if (!valid) {
+        throw new Error(
+          `${label} 的沉降 settlement 必须是 ${dofs} 个有限数值（平动 m、转动 rad），` +
+            `实际 ${describeValue(settlement)}；长度必须与模型自由度一致，` +
+            'NaN / Infinity 会让整条位移向量变成 NaN。' +
+            '注意符号约定：值沿该分量的**全局正方向**，向下沉降 δ（全局 Z 向上）请写 -δ——' +
+            '派生不会替你翻转符号。',
+        )
+      }
+      for (let dof = 0; dof < settlement.length; dof++) {
+        const value = settlement[dof]
+        const spring = springs?.[dof]
+        if (value !== 0 && spring !== undefined && spring !== 0) {
+          throw new Error(
+            `${label} 的第 ${dof} 个自由度同时给出了非零沉降（${formatNumber(value)}）与` +
+              `弹簧刚度（${formatNumber(spring)}）：被强制的自由度再挂弹簧在物理上矛盾，` +
+              '内核会报 INVALID_MODEL。请二选一（同一结点的其它自由度可以分别处理）。',
+          )
+        }
+      }
+    }
+
     // 空支座不会约束任何自由度：它在派生结果里"看起来有个支座"，求解时却等于没有，
-    // 模型可能直接奇异。`springs` 缺省、或全为 0，都不构成约束——同样必须失败。
+    // 模型可能直接奇异。`springs` 缺省、或全为 0，都不构成约束；
+    // 但非零 `settlement` 本身就是约束（指定位移），这类支座不是空的。
     const noEffectiveSpring =
       springs === undefined || springs.every((value) => value === 0)
-    if (fixed === 0 && noEffectiveSpring) {
+    const hasEffectiveSettlement =
+      settlement !== undefined && settlement.some((value) => value !== 0)
+    if (fixed === 0 && noEffectiveSpring && !hasEffectiveSettlement) {
       throw new Error(
-        `support-empty: ${label} 的固定掩码 fixed=0 且没有有效的 springs（缺省或全为 0），` +
+        `support-empty: ${label} 的固定掩码 fixed=0 且没有有效的 springs（缺省或全为 0）或 settlement，` +
           '不约束任何自由度；派生后它是一个"空支座"，求解时会被当成没有约束（模型可能奇异）。' +
-          '请给出 fixed > 0 的预设（fixed/pinned/roller），或补上非零弹簧刚度。',
+          '请给出 fixed > 0 的预设（fixed/pinned/roller），或补上非零弹簧刚度 / 沉降。',
       )
     }
 
@@ -1778,6 +1808,7 @@ function deriveRestraints(
       node: anchor.node,
       fixed,
       ...(springs === undefined ? {} : { springs: [...springs] }),
+      ...(settlement === undefined ? {} : { settlement: [...settlement] }),
     })
   }
 

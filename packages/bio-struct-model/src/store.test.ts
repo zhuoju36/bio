@@ -1550,7 +1550,7 @@ test('支座：多个不同结点上的支座派生为对应 restraints', () => 
   )
 })
 
-test('支座：settlement 只校验形状，派生对无法表达的沉降显式失败', () => {
+test('支座：settlement 校验形状，派生原样写进 IR 的 Restraint（符号不翻转）', () => {
   const store = createStore()
 
   assert.throws(
@@ -1561,11 +1561,13 @@ test('支座：settlement 只校验形状，派生对无法表达的沉降显式
     /沉降必须是 6 个有限数值/,
   )
 
-  // 沉降是契约里的合法字段，编辑入口不替派生规则裁决；派生必须显式报"表达不了"，
-  // 而不是静默按"没有沉降"算出一个看起来正常的结果。
+  // 沉降是契约里的合法字段；派生把它写进 `Restraint.settlement`，
+  // 且不替用户翻转符号（向下沉降 δ → 文档层 -δ，IR 也是 -δ）。
   const id = store.addSupport(newSupport({ settlement: [0, 0, -0.01, 0, 0, 0] }))
   assert.ok(store.getSupport(id))
-  assert.throws(() => store.derive(), /settlement/)
+  const restraint = restraintsOf(store.derive())[0]
+  assert.ok(restraint)
+  assert.deepEqual(restraint.settlement, [0, 0, -0.01, 0, 0, 0])
 })
 
 test('往返：带支座的 snapshot 经 JSON 往返后 from 仍等价且可派生', () => {
