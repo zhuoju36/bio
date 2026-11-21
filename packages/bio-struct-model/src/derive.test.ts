@@ -2497,7 +2497,7 @@ test('派生：settlement / springs 的非法值显式失败，不污染刚度�
     () =>
       deriveAnalysisModel(
         restraintCantilever(
-          base({ settlement: [0, 0, -0.01] as unknown as Support['settlement'] }),
+          base({ settlement: [0, 0, -0.01] as unknown as NonNullable<Support['settlement']> }),
         ),
       ),
     /长度必须与模型自由度一致/,
