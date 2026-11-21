@@ -59,12 +59,47 @@ export interface Provenance {
 }
 
 /**
- * 逐单元**局部端力**表（CSR 式，切段与单元 id 一一对应）。
+ * 一个单元端力分量的坐标口径。
+ *
+ *  - `'local'`：**单元局部坐标**下的端力/端力矩（frame3d 的 12 元组，
+ *    可直接用于应力恢复）；
+ *  - `'global'`：**全局节点分量**（壳 / 共旋梁柱 / 共旋桁架等没有"局部转角
+ *    坐标系"的单元，内核只导出全局分量；元组长度 = 该单元的自由度数）。
+ *
+ * 口径是**逐单元**的属性，不是整张表的属性——同一份线性结果里可以两种都有。
+ */
+export type ElementEndForceBasis = 'local' | 'global'
+
+/**
+ * 逐单元**端力表**（CSR 式，切段与单元 id 一一对应）。
  *
  * 端力是**结果**，不进文档层、也不参与 `inputHash`：它与位移/反力一样，
  * 按 `Provenance.inputHash` 绑定到那一次输入。
  *
- * ## 符号约定（抄自 femrs 内核 rustdoc，不是本仓自创）
+ * ## 每个单元的口径可能不同（**不要假设全表同一口径**）
+ *
+ * 这张表按单元类型存放各自的内核输出，线性模型里最常见的就是**梁 + 板混合**：
+ *
+ *  - `frame3d` → `bases[i] = 'local'`，12 元组 `[u,v,w,rx,ry,rz] × 2`；
+ *  - `shell4` → `bases[i] = 'global'`，24 元组（4 结点 × 6 全局分量）。
+ *
+ * 因此**必须逐单元读 {@link bases} 与 {@link types} 再解释数值**；按"整表都是
+ * 局部 12 元组"去读壳的段，会得到完全错误的应力且不会报错。这也是消费者
+ * （包络 / 应力 / 工具摘要）要显式跳过或拒绝异口径单元、而不是静默按局部读的原因。
+ *
+ * ## 一致性不变量（由**求解器产出点**保证；消费方仍须校验）
+ *
+ *  - `offsets.length === elementIds.length + 1`，首元素恒为 0、末元素 = `values.length`；
+ *  - `bases.length === elementIds.length` 且 `types.length === elementIds.length`
+ *    （四者逐单元一一对应，`bases[i]` / `types[i]` 描述 `elementIds[i]` 那一段）；
+ *  - `types[i]` 是该单元的单元类型标识（如 `'frame3d'` / `'shell4'`），
+ *    与 `AnalysisElement.type` 一致。
+ *
+ * 这些不变量由生产端负责（femrs 适配层在拼表时按模型单元逐个填 `bases/types`，
+ * 并拒绝内核返回未知单元 id）。消费方仍要校验长度：结果也可能来自外部缓存或
+ * 第三方求解器，长度错位的表会把 A 单元的口径标到 B 单元上。
+ *
+ * ## 符号约定（仅对 `bases[i] === 'local'` 的 frame3d 段成立）
  *
  * 内核的约定是 `local = T · f_int`，其中 `f_int = K·u − f_equiv`，
  * 即 **节点作用在单元上的力/力矩**；单元作用在节点上的力取其相反数。
@@ -82,18 +117,20 @@ export interface Provenance {
  * 另外，i / j 两端的**力**分量等值反号（单元力平衡），但两端的**端弯矩**是各自截面的
  * 弯矩值，一般不相等（差一个剪力 × 跨度），不要当成"同一对数取反"。
  *
- * > 桁架 / 共旋 / 壳 / 实体单元的端力是**全局节点分量**下的（没有局部转角坐标），
- * > 元组长度等于该单元的自由度数。当前 femrs 适配层只支持 frame3d，
- * > 因此本仓现有结果一律是局部分量；将来接入其它单元时，分量含义要靠单元类型判定，
- * > 不能对任意长度都按 12 元组硬套。
+ * > `bases[i] === 'global'` 的段**没有局部转角坐标**：分量是全局节点力/力矩
+ * > （`Σ相邻单元端力 = 外荷载`），不能套用上面的 frame3d 分量表。
  */
 export interface ElementLocalEndForces {
-  /** 局部端力按单元顺序拼接；第 `i` 段 = `values[offsets[i]..offsets[i+1])`。 */
+  /** 端力按单元顺序拼接；第 `i` 段 = `values[offsets[i]..offsets[i+1])`。 */
   readonly values: Float64Array
   /** CSR 偏移，长度 = 单元数 + 1，首元素恒为 0、末元素 = `values.length`。 */
   readonly offsets: Uint32Array
   /** 第 `i` 段对应的单元 id（顺序与求解器模型中的单元顺序一致）。 */
   readonly elementIds: Uint32Array
+  /** 每个单元的端力口径；长度 = `elementIds.length`（与切段一一对应）。 */
+  readonly bases: readonly ElementEndForceBasis[]
+  /** 每个单元的单元类型（`'frame3d'` / `'shell4'` / …）；长度 = `elementIds.length`。 */
+  readonly types: readonly string[]
 }
 
 /**
@@ -137,25 +174,42 @@ export interface CaseResult {
   /** 质量。 */
   readonly mass?: Float64Array
   /**
-   * 逐单元**局部端力**（与单元 id 一一对应）。
+   * 逐单元**端力表**（与单元 id 一一对应；名字里的"local"是历史命名）。
+   *
+   * ⚠️ 表内**逐单元**带口径：每段用 `bases[i]` / `types[i]` 判断，
+   * **禁止假设整表都是局部 12 元组**。线性模型里梁 + 板混合时：
+   *  - `frame3d` 段 = 局部坐标（`bases[i] = 'local'`，12 元组）；
+   *  - `shell4` 段 = **全局节点分量**（`bases[i] = 'global'`，24 元组）。
+   *
+   * 壳端力仍留在这张表内（而不是挪进 {@link CaseResult.globalEndForces}），
+   * 是因为它们属于**同一次线性求解、同一套可叠加的工况结果**；区分它们是
+   * **单元口径**问题，由 `bases/types` 表达，消费者按单元跳过即可。
+   * 这与非线性参考工况的 `globalEndForces` 不是同一个概念——后者的整条结果
+   * 都产生在另一条分析路径上，不能按工况叠加（见该字段的说明）。
    *
    * **缺省 = 没有端力，不是端力为零**。旧求解器（或早于端力导出的缓存）不会返回它；
    * 组合结果若因来源缺端力而整条跳过，会同时带 {@link CaseResult.localEndForcesOmission}。
    */
   readonly localEndForces?: ElementLocalEndForces
   /**
-   * 逐单元**全局节点分量**端力（与单元 id 一一对应）。
+   * **几何非线性参考工况**的逐单元端力（整表都是全局节点分量）。
    *
-   * ⚠️ **口径与 {@link CaseResult.localEndForces} 不同，不能互相混用**：
-   *  - `localEndForces` 是**局部坐标**下的端力（线性 `frame3d` 的 12 元组，
-   *    可直接用于应力恢复）；
-   *  - 本字段是**全局节点分量**：共旋梁柱 / 共旋桁架 / 壳等没有"局部转角坐标"
-   *    的单元，内核只导出全局分量（`Σ相邻单元端力 = 外荷载`）。
+   * 为什么它必须是**另一套字段**，而不是并进 {@link CaseResult.localEndForces}：
    *
-   * 因此**不要**把它塞进 `localEndForces`：应力恢复按局部 12 元组解释数值，
-   * 把全局分量当局部端力会给出完全错误的应力，且不会报错。
-   * 当前只在 `analysisType: 'nonlinear-static'` 的结果里出现，
-   * **非线性结果的应力恢复暂不支持**（需要内核按变形后构形给出局部坐标）。
+   *  1. **非线性不按工况叠加**：结果是"参考荷载从 0 加载到 1"的终态，没有
+   *     "逐工况线性组合"这回事；混进线性端力表会让组合叠加按错误的语义使用它；
+   *  2. **共旋局部系随构形变**：共旋梁柱/桁架的局部坐标系在变形后的构形上，
+   *     内核只导出**全局节点分量**（`Σ相邻单元端力 = 外荷载`）。用未变形的局部轴
+   *     去解释这些分量会给出错误的应力；要局部内力，需要内核按变形后构形给坐标。
+   *
+   * 因此本字段的 `bases` 全部是 `'global'`（`types` 仍逐单元给出内核实际类型），
+   * 它的存在本身就是"这条结果不能做应力恢复/局部元组解释"的机器可读标记。
+   * **缺省 = 求解器没有导出非线性端力**（旧产物/替身），不是"端力为零"。
+   *
+   * ⚠️ 与线性结果里的壳端力区分清楚：线性的壳端力是
+   * `localEndForces` 表内 `bases[i] = 'global'` 的**段**（同一次可叠加的求解），
+   * 本字段是**整条非线性参考工况**的端力。二者都叫"全局分量"，但所属分析路径、
+   * 能否叠加、能否做组合都不同，不要合并成一个概念。
    */
   readonly globalEndForces?: ElementLocalEndForces
   /**
