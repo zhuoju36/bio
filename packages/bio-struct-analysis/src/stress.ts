@@ -88,17 +88,20 @@ import type { CaseResult, ElementLocalEndForces, LocalEndForcesOmission } from '
  * ## `skipped` 触发条件（一律可读、可操作，**不产出数值、不当成 0**）
  *
  *  1. `CaseResult.localEndForces` 缺省（求解器没给端力 / 组合因缺端力整条跳过）；
- *  2. 单元类型不是 `frame3d`（壳/实体等的端力是全局分量，应力恢复是另一套算法）；
- *  3. 端力 CSR 自相矛盾（偏移长度、越界、非有限值等）；
- *  4. 端力表里没有该单元，或 frame3d 的段长不是 12；
- *  5. 单元两端结点缺失/坐标非法/长度为零（定不出局部轴）；
- *  6. `props` 缺 `A/Iu/Iv`，或 `bDir/hDir` 缺失/不是单位正交基/不与杆轴垂直；
- *  7. 截面主轴转角 `principalAngle ≠ 0`（端力按几何轴投影会错，见下）；
- *  8. 缺最外纤维距离（`Wu/Wv` 与 `b/h` 都没有）；
- *  9. `Asu/Asv` 只给一个或值非法（零/负/NaN）；`Infinity` 合法（该方向忽略剪切，τ 取 0）；
- * 10. 计算过程出现非有限值（端力 × 投影的数值爆炸，宁可跳过也不给假数）。
+ *  2. **该段的端力口径是全局分量**（`bases[i] === 'global'`）：全局节点力/力矩
+ *     没有局部转角坐标，不能套 frame3d 的 12 元组公式；
+ *  3. 单元类型不是 `frame3d`（壳/实体等的应力恢复是另一套算法）；
+ *  4. 端力 CSR / `bases` / `types` 自相矛盾（偏移长度、越界、非有限值、口径或
+ *     类型标记长度与 `elementIds` 不一致等）；
+ *  5. 端力表里没有该单元，或 frame3d 的段长不是 12；
+ *  6. 单元两端结点缺失/坐标非法/长度为零（定不出局部轴）；
+ *  7. `props` 缺 `A/Iu/Iv`，或 `bDir/hDir` 缺失/不是单位正交基/不与杆轴垂直；
+ *  8. 截面主轴转角 `principalAngle ≠ 0`（端力按几何轴投影会错，见下）；
+ *  9. 缺最外纤维距离（`Wu/Wv` 与 `b/h` 都没有）；
+ * 10. `Asu/Asv` 只给一个或值非法（零/负/NaN）；`Infinity` 合法（该方向忽略剪切，τ 取 0）；
+ * 11. 计算过程出现非有限值（端力 × 投影的数值爆炸，宁可跳过也不给假数）。
  *
- * 第 7 条与 femrs 适配层一致：适配层对 `principalAngle ≠ 0` 的截面**本就拒绝求解**，
+ * 第 8 条与 femrs 适配层一致：适配层对 `principalAngle ≠ 0` 的截面**本就拒绝求解**，
  * 所以正常路径下这种结果不存在；这里再挡一次，防止拿别的求解器的端力套这一套几何。
  */
 
@@ -325,16 +328,6 @@ function elementStress(
   segmentByElementId: ReadonlyMap<number, number>,
   nodeById: ReadonlyMap<number, Vector3>,
 ): ElementStressExtremes {
-  if (element.type !== FRAME3D_TYPE) {
-    return skipped(
-      element.id,
-      `未支持该单元类型的应力恢复：单元 ${element.id} 的类型是「${element.type}」，` +
-        '当前只支持 frame3d（12 元组局部端力）。壳/实体等单元的端力是全局节点分量，' +
-        '应力恢复需要各自的形函数与材料矩阵，是另一套算法；' +
-        '不要用杆件的 12 元组公式硬套。',
-    )
-  }
-
   const segment = segmentByElementId.get(element.id)
   if (segment === undefined) {
     return skipped(
@@ -344,6 +337,33 @@ function elementStress(
         '按下标读会读到别的单元的端力。请用同一模型重算，或检查结果缓存是否过期。',
     )
   }
+
+  // 口径由**端力表自己**说了算（不是从模型单元类型反推）：线性梁板混合时，
+  // 同一张表里 frame3d 段是局部元组、shell4 段是全局节点分量。
+  // 布局自洽性已在 elementStressExtremes 里整表校验，这里的下标都在界内。
+  const basis = endForces.bases[segment]!
+  const tableType = endForces.types[segment]!
+  if (basis === 'global') {
+    return skipped(
+      element.id,
+      `单元 ${element.id} 的端力是**全局节点分量**（端力表 bases='global'，类型「${tableType}」）：` +
+        '应力恢复的 12 元组公式要求局部转角坐标，全局节点力/力矩没有这层坐标。' +
+        '直接按局部 12 元组读会得到完全错误的应力且不会报错。' +
+        '要恢复该单元的应力，需要内核按变形后构形给出局部坐标（或另写按单元类型的恢复算法）。',
+    )
+  }
+  if (tableType !== FRAME3D_TYPE || element.type !== FRAME3D_TYPE) {
+    const modelHint =
+      element.type === tableType ? '' : `（模型单元类型是「${element.type}」，与端力表不一致）`
+    return skipped(
+      element.id,
+      `未支持该单元类型的应力恢复：单元 ${element.id} 的类型是「${element.type}」，` +
+        `端力表标注为「${tableType}」${modelHint}；当前只支持 frame3d（12 元组局部端力）。` +
+        '壳/实体等单元的应力恢复需要各自的形函数与材料矩阵，是另一套算法；' +
+        '不要用杆件的 12 元组公式硬套。',
+    )
+  }
+
   const start = endForces.offsets[segment]!
   const end = endForces.offsets[segment + 1]!
   const length = end - start
@@ -744,8 +764,39 @@ function describeMissingEndForces(omission: LocalEndForcesOmission | undefined):
  * （结果层要能带着原因继续），且额外查非有限值。
  */
 function describeEndForceLayoutProblem(endForces: ElementLocalEndForces): string | undefined {
-  const { values, offsets, elementIds } = endForces
+  const { values, offsets, elementIds, bases, types } = endForces
   const elementCount = elementIds.length
+
+  // 口径/类型是逐单元的权威解释：长度错位会让"这一段的 basis"标到别的单元上，
+  // 从而按错误口径解释数值。整表不可信，逐单元报同一原因。
+  if (bases.length !== elementCount) {
+    return (
+      `端力表的口径标记与单元数不符：bases 长度 ${bases.length}、elementIds 长度 ` +
+      `${elementCount}。每个单元必须恰好有一个 'local' / 'global' 标记；` +
+      '长度错位无法判断哪一段是局部坐标，整表都不能用于应力恢复。'
+    )
+  }
+  if (types.length !== elementCount) {
+    return (
+      `端力表的类型标记与单元数不符：types 长度 ${types.length}、elementIds 长度 ` +
+      `${elementCount}。每个单元必须恰好有一个类型标记；长度错位时无法套用任何一套公式。`
+    )
+  }
+  for (let i = 0; i < elementCount; i++) {
+    const basis: unknown = bases[i]
+    if (basis !== 'local' && basis !== 'global') {
+      return (
+        `端力表在单元 ${String(elementIds[i])} 处的 bases[${i}] = ${String(basis)} 非法：` +
+        "只允许 'local' / 'global'。口径不可判定时不出应力——猜一个会把全局分量当局部元组读。"
+      )
+    }
+    if (typeof types[i] !== 'string' || types[i]!.length === 0) {
+      return (
+        `端力表在单元 ${String(elementIds[i])} 处的 types[${i}] 不是非空字符串` +
+        `（实际 ${String(types[i])}）：没有单元类型就无法判断该套端力公式是否适用。`
+      )
+    }
+  }
 
   if (offsets.length !== elementCount + 1) {
     return (

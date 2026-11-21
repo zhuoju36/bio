@@ -1,4 +1,4 @@
-import type { CaseResult, ElementLocalEndForces } from './solver.ts'
+import type { CaseResult, ElementEndForceBasis, ElementLocalEndForces } from './solver.ts'
 
 /**
  * 端力包络（结果层）。
@@ -24,13 +24,30 @@ import type { CaseResult, ElementLocalEndForces } from './solver.ts'
  *
  *  - 每个来源都必须带 `localEndForces`。缺一个就把"没算"当成了"内力为零"，
  *    包络会看起来完整而实际偏低；因此整条失败，并说明缺的是哪个来源；
- *  - 各来源的单元 `elementIds` 与 CSR `offsets` 必须逐项相同（同一模型的各工况
- *    本来就该相同）。不一致说明输入不是同一份模型的解，按下标取最大/最小会张冠李戴。
+ *  - 各来源的单元 `elementIds`、CSR `offsets`、`bases`、`types` 必须逐项相同
+ *    （同一模型的各工况本来就该相同）。不一致说明输入不是同一份模型的解，
+ *    按下标取最大/最小会张冠李戴；
+ *  - `bases` / `types` 长度必须等于 `elementIds` 长度、取值合法；错位说明口径
+ *    标记本身不可信，整表失败（不是"跳过"能兜住的）。
+ *
+ * ## 只包络"局部、frame3d"的单元（其余**跳过并列出原因**）
+ *
+ * 端力表是**逐单元带口径**的（见 {@link ElementLocalEndForces}）：线性梁 + 板
+ * 混合时，`frame3d` 段是局部 12 元组，`shell4` 段是**全局** 24 元组。包络按
+ * 分量下标取 max/min，只有在"同一套局部元组下标含义"下才有意义。
+ *
+ * 因此这里**逐单元只对 `bases[i] === 'local' && types[i] === 'frame3d'` 出包络**，
+ * 其余单元跳过，并在返回值的 `skipped` 里给出 `{ elementId, reason }`。
+ *
+ * **为什么选"跳过"而不是"整表拒绝"**：梁板混合是常态（楼板 + 梁 + 柱），
+ * 整表拒绝会让包络在这种模型上直接不可用；而"跳过 + 明示原因"既保住了能算的部分，
+ * 又不会把不同口径的分量硬凑成一条包络。畸形输入（CSR 错位、`bases/types`
+ * 长度与 `elementIds` 不一致）仍然**整表抛错**——那不是口径不同，而是表本身不可信。
  *
  * ## 分量与符号
  *
- * `index` 是**单元局部端力元组**的下标，含义见
- * {@link ElementLocalEndForces}（frame3d：`N = −local[0] = +local[6]`，
+ * `index` 是**frame3d 局部端力元组**的下标，含义见
+ * {@link ElementLocalEndForces}（`N = −local[0] = +local[6]`，
  * 端弯矩按局部坐标轴右手定则）。包络原样保留各分量的符号，
  * **不**在这里把轴力翻成拉正、也不对弯矩取绝对值——那是消费方（计算书/验算）的选择。
  */
@@ -56,26 +73,46 @@ export interface ElementForceEnvelope {
   /**
    * 每个分量的 max / min 及其来源。
    *
-   * 顺序 = 该单元端力元组的自然顺序（frame3d 为 0–11）；
-   * 两端单元的分量长度不同时各按自己长度给出（不同单元类型可以不同）。
+   * 顺序 = 该单元端力元组的自然顺序（frame3d 局部 12 元组为 0–11）。
+   * 只有 `basis === 'local' && type === 'frame3d'` 的单元会出现在这里，
+   * 所以固定是 12 个分量。
    */
   readonly components: readonly ElementForceEnvelopeComponent[]
+}
+
+/** 一个因口径/类型不适用而被跳过的单元。 */
+export interface ElementForceEnvelopeSkip {
+  /** 单元 id。 */
+  readonly elementId: number
+  /** 可读原因：口径是什么、类型是什么、为什么不能进局部包络。 */
+  readonly reason: string
+}
+
+/**
+ * 端力包络的结果：能包络的单元 + 被跳过的单元（**跳过不等于通过**，原因必须可读）。
+ */
+export interface ElementForceEnvelopeSet {
+  /** 按**首个来源的单元顺序**排列的包络（只含本地坐标下的 frame3d 单元）。 */
+  readonly envelopes: readonly ElementForceEnvelope[]
+  /** 因端力口径/单元类型不适用而跳过的单元。 */
+  readonly skipped: readonly ElementForceEnvelopeSkip[]
 }
 
 /**
  * 按分量求端力包络。
  *
  * 输入是"来源名 → 求解结果"的字典（通常包含各工况与各组合）；返回按
- * **首个来源的单元顺序**排列的逐单元包络。
+ * **首个来源的单元顺序**排列的逐单元包络，以及被跳过的单元及原因
+ * （跳过策略与理由见文件头）。
  *
- * 空输入返回空数组；其余前置条件见文件头，不满足时抛 `Error`，
- * 消息里点明缺的是哪个来源、哪一项布局不一致。
+ * 空输入返回空结果；前置条件（缺端力、布局不一致、`bases/types` 畸形）
+ * 不满足时抛 `Error`，消息里点明缺的是哪个来源、哪一项布局不一致。
  */
 export function envelopeElementForces(
   cases: Readonly<Record<string, CaseResult>>,
-): readonly ElementForceEnvelope[] {
+): ElementForceEnvelopeSet {
   const entries = Object.entries(cases)
-  if (entries.length === 0) return []
+  if (entries.length === 0) return { envelopes: [], skipped: [] }
 
   // 1. 每个来源都必须带端力，且自身的 CSR 结构自洽。
   const tables: { readonly source: string; readonly endForces: ElementLocalEndForces }[] = []
@@ -97,7 +134,7 @@ export function envelopeElementForces(
 
   // 2. 各来源的单元切段必须逐项一致。
   const reference = tables[0]
-  if (reference === undefined) return []
+  if (reference === undefined) return { envelopes: [], skipped: [] }
   for (let i = 1; i < tables.length; i++) {
     const other = tables[i]
     if (other !== undefined) assertSameLayout(reference, other)
@@ -107,11 +144,20 @@ export function envelopeElementForces(
   const referenceEndForces = reference.endForces
   const elementCount = referenceEndForces.elementIds.length
   const envelopes: ElementForceEnvelope[] = []
+  const skipped: ElementForceEnvelopeSkip[] = []
   for (let elementIndex = 0; elementIndex < elementCount; elementIndex++) {
     // 布局自洽性已校验：offsets.length === elementCount + 1，两次下标都在界内。
     // `!` 只为把 noUncheckedIndexedAccess 下的 `number | undefined` 收窄。
     const start = referenceEndForces.offsets[elementIndex]!
     const end = referenceEndForces.offsets[elementIndex + 1]!
+    const elementId = referenceEndForces.elementIds[elementIndex]!
+    // 口径与类型来自同一张表（不是从模型猜）：它们才是数值的权威解释。
+    const basis = referenceEndForces.bases[elementIndex]!
+    const elementType = referenceEndForces.types[elementIndex]!
+    if (basis !== 'local' || elementType !== 'frame3d') {
+      skipped.push({ elementId, reason: describeSkipReason(elementId, basis, elementType) })
+      continue
+    }
     const components: ElementForceEnvelopeComponent[] = []
     for (let index = 0; index < end - start; index++) {
       let max = Number.NEGATIVE_INFINITY
@@ -134,12 +180,30 @@ export function envelopeElementForces(
       }
       components.push({ index, max, maxFrom, min, minFrom })
     }
-    envelopes.push({
-      elementId: referenceEndForces.elementIds[elementIndex]!,
-      components,
-    })
+    envelopes.push({ elementId, components })
   }
-  return envelopes
+  return { envelopes, skipped }
+}
+
+/** 异口径单元的可读跳过原因。 */
+function describeSkipReason(
+  elementId: number,
+  basis: ElementEndForceBasis,
+  elementType: string,
+): string {
+  const label = `单元 ${elementId}（类型「${elementType}」，端力口径「${basis}」）`
+  if (basis === 'global') {
+    return (
+      `${label}：端力是**全局节点分量**，不是局部端力元组。` +
+      '包络按下标取 max/min 只在"同一套局部分量含义"下成立；' +
+      '把全局分量当局部元组包络会给出错误结论且不会报错。' +
+      '如需要壳/共旋单元的内力包络，应另做按全局分量的包络，不能混进这一张。'
+    )
+  }
+  return (
+    `${label}：包络只定义在 frame3d 的局部 12 元组上（分量 0–11 的含义由 frame3d 决定）。` +
+    `该单元类型为「${elementType}」，分量含义与 frame3d 不同，不能按同一组下标取极值。`
+  )
 }
 
 /**
@@ -149,8 +213,39 @@ export function envelopeElementForces(
  * 存储或第三方实现，而错位的 offsets 会静默读出**别的单元**的端力。
  */
 function assertSelfConsistent(source: string, endForces: ElementLocalEndForces): void {
-  const { values, offsets, elementIds } = endForces
+  const { values, offsets, elementIds, bases, types } = endForces
   const elementCount = elementIds.length
+
+  // 口径/类型是**逐单元**的权威解释，长度错位等于把 A 单元的口径标到 B 单元上。
+  // 这是表本身不可信（不是"口径不同"），因此整表失败而不是跳过。
+  if (bases.length !== elementCount) {
+    throw new Error(
+      `无法生成端力包络：来源「${source}」的端力表 bases 长度 ${bases.length} 与 ` +
+        `elementIds 长度 ${elementCount} 不符。每个单元必须恰好有一个口径标记，` +
+        '否则无法判断哪一段是局部坐标、哪一段是全局节点分量。',
+    )
+  }
+  if (types.length !== elementCount) {
+    throw new Error(
+      `无法生成端力包络：来源「${source}」的端力表 types 长度 ${types.length} 与 ` +
+        `elementIds 长度 ${elementCount} 不符。每个单元必须恰好有一个类型标记。`,
+    )
+  }
+  for (let i = 0; i < elementCount; i++) {
+    const basis: unknown = bases[i]
+    if (basis !== 'local' && basis !== 'global') {
+      throw new Error(
+        `无法生成端力包络：来源「${source}」的端力表在单元 ${String(elementIds[i])} 处的 ` +
+          `bases[${i}] = ${String(basis)} 非法：只允许 'local' / 'global'。`,
+      )
+    }
+    if (typeof types[i] !== 'string' || types[i]!.length === 0) {
+      throw new Error(
+        `无法生成端力包络：来源「${source}」的端力表在单元 ${String(elementIds[i])} 处的 ` +
+          `types[${i}] 不是非空字符串（实际 ${String(types[i])}）。`,
+      )
+    }
+  }
 
   if (offsets.length !== elementCount + 1) {
     throw new Error(
@@ -206,6 +301,10 @@ function assertSameLayout(
   const otherIds = other.endForces.elementIds
   const referenceOffsets = reference.endForces.offsets
   const otherOffsets = other.endForces.offsets
+  const referenceBases = reference.endForces.bases
+  const otherBases = other.endForces.bases
+  const referenceTypes = reference.endForces.types
+  const otherTypes = other.endForces.types
 
   const prefix =
     `无法生成端力包络：来源「${other.source}」与「${reference.source}」的单元布局不一致。` +
@@ -235,6 +334,20 @@ function assertSameLayout(
       throw new Error(
         `${prefix}第 ${i} 个单元的结束偏移 ${String(otherOffsets[i + 1])} ≠ ` +
           `${String(referenceOffsets[i + 1])}。`,
+      )
+    }
+    // 口径/类型也必须逐项相同：同一模型的各工况由同一套单元求解，不会一部分标
+    // 'local'、另一部分标 'global'。不同说明输入不是同一份模型的解/同一次配置。
+    if (referenceBases[i] !== otherBases[i]) {
+      throw new Error(
+        `${prefix}第 ${i} 个单元的端力口径 ${String(otherBases[i])} ≠ ` +
+          `${String(referenceBases[i])}。`,
+      )
+    }
+    if (referenceTypes[i] !== otherTypes[i]) {
+      throw new Error(
+        `${prefix}第 ${i} 个单元的类型 ${String(otherTypes[i])} ≠ ` +
+          `${String(referenceTypes[i])}。`,
       )
     }
   }
