@@ -651,10 +651,18 @@ test('struct.run：事故性的缺数组/非有限值给出 note，而不是抛�
 
 /* ────────────────────────── struct.run：端力摘要 ────────────────────────── */
 
+/** 端力夹具的一个切段；缺省是 frame3d 局部 12 元组的正常情形。 */
+interface EndForceFixture {
+  readonly id: number
+  readonly values: readonly number[]
+  /** 单元类型，缺省 `'frame3d'`。 */
+  readonly type?: string
+  /** 端力口径，缺省 `'local'`。 */
+  readonly basis?: 'local' | 'global'
+}
+
 /** 由单元夹具生成 CSR 端力表（工具摘要测试用，不依赖求解器）。 */
-function endForceTable(
-  elements: readonly { readonly id: number; readonly values: readonly number[] }[],
-): ElementLocalEndForces {
+function endForceTable(elements: readonly EndForceFixture[]): ElementLocalEndForces {
   const values: number[] = []
   const offsets: number[] = [0]
   for (const element of elements) {
@@ -665,6 +673,8 @@ function endForceTable(
     values: Float64Array.from(values),
     offsets: Uint32Array.from(offsets),
     elementIds: Uint32Array.from(elements.map((element) => element.id)),
+    bases: elements.map((element) => element.basis ?? 'local'),
+    types: elements.map((element) => element.type ?? 'frame3d'),
   }
 }
 
@@ -779,6 +789,143 @@ test('struct.run：端力含非有限值时不给极值，也不把它当 0', as
   assert.equal(item.maxBendingMoment, undefined)
   assert.equal(item.maxAxialForce, undefined)
   assert.match(item.elementForcesNote ?? '', /非有限值/)
+})
+
+test('struct.run：梁 + 板混合端力表只摘要局部 frame3d，板的全局分量跳过并写进 note', async () => {
+  const run = fakeRun(6, {
+    恒载: {
+      localEndForces: endForceTable([
+        { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0] },
+        // shell4 的 24 个全局节点分量：数字故意比梁的弯矩大得多，若被误当局部
+        // 12 元组读，会把"最大端弯矩"错误地报成板的值。
+        { id: 5, values: new Array<number>(24).fill(9e9), type: 'shell4', basis: 'global' },
+      ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.deepEqual(item.maxBendingMoment, {
+    value: -6000,
+    componentIndex: 4,
+    elementId: 1,
+    unit: 'N·m',
+  })
+  assert.match(item.elementForcesNote ?? '', /已跳过 1 个非 frame3d 局部端力单元/)
+  assert.match(item.elementForcesNote ?? '', /shell4/)
+  assert.match(item.elementForcesNote ?? '', /global/)
+  assert.match(item.elementForcesNote ?? '', /只统计局部坐标下的 frame3d/)
+})
+
+test('struct.run：端力表的 bases 长度与 elementIds 不一致时显式给原因（不静默按错口径读）', async () => {
+  const broken: ElementLocalEndForces = {
+    values: Float64Array.from([0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 0, 0]),
+    offsets: Uint32Array.from([0, 12]),
+    elementIds: Uint32Array.from([1, 2]),
+    // 刻意坏：两个单元只给一个口径标记。
+    bases: ['local'],
+    types: ['frame3d', 'frame3d'],
+  }
+  const run = fakeRun(6, { 坏: { localEndForces: broken } })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.maxBendingMoment, undefined, '口径不可判定时不能给极值')
+  assert.equal(item.maxAxialForce, undefined)
+  assert.match(item.elementForcesNote ?? '', /bases 长度 1 与单元数 2 不符/)
+  assert.match(item.elementForcesNote ?? '', /无法判断各段坐标/)
+})
+
+test('struct.run：端力表没有 bases/types（旧缓存形状）时给可读原因，不抛 TypeError', async () => {
+  // 刻意构造"新契约之前的形状"：外部缓存/第三方求解器可能只给三件套。
+  const legacy = {
+    values: Float64Array.from([0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 0, 0]),
+    offsets: Uint32Array.from([0, 12]),
+    elementIds: Uint32Array.from([1]),
+  } as unknown as ElementLocalEndForces
+  const run = fakeRun(6, { 旧: { localEndForces: legacy } })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.maxBendingMoment, undefined, '口径未知时不能按局部元组取极值')
+  assert.match(item.elementForcesNote ?? '', /bases 长度 undefined/)
+  assert.match(item.elementForcesNote ?? '', /无法判断各段坐标/)
+})
+
+test('struct.run：只有 globalEndForces 时明说"全局节点分量、当前不摘要"，不说"求解器未返回"', async () => {
+  const caseResult: CaseResult = {
+    displacements: new Float64Array(6),
+    globalEndForces: endForceTable([
+      {
+        id: 1,
+        values: Array.from({ length: 12 }, (_, index) => index + 1),
+        type: 'frame3d-corotational',
+        basis: 'global',
+      },
+    ]),
+  }
+  const run: AnalysisRun = {
+    ...fakeRun(6, { 端部力: caseResult }),
+    analysisType: 'nonlinear-static',
+    result: {
+      ...makeResult({ 端部力: caseResult }),
+      nonlinear: {
+        loadSteps: 1,
+        iterations: 3,
+        converged: true,
+        loadFactor: 1,
+        residualHistory: [[1e-6]],
+        stepIterations: [3],
+        displacements: new Float64Array(6),
+      },
+    },
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.maxBendingMoment, undefined)
+  assert.match(item.elementForcesNote ?? '', /全局节点分量/)
+  assert.match(item.elementForcesNote ?? '', /当前不摘要/)
+  assert.match(item.elementForcesNote ?? '', /变形后构形/)
+  assert.equal(
+    /求解器未返回/.test(item.elementForcesNote ?? ''),
+    false,
+    '求解器确实返回了端力（globalEndForces），不能说"未返回"',
+  )
+  // 顶层 note 也要说清，避免读摘要的人以为这个工况根本没算端力。
+  assert.match(value.note, /端力为全局节点分量/)
+  assert.match(value.note, /当前不摘要/)
+})
+
+test('struct.run：渲染文本写明"最大端弯矩（按绝对值取最大，符号保留）"', async () => {
+  const run = fakeRun(6, {
+    恒载: {
+      localEndForces: endForceTable([
+        { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0] },
+      ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, true)
+  if (!outcome.ok) return
+  const text = outcome.content
+    .map((content) => (content.type === 'text' ? content.text : ''))
+    .join('\n')
+  assert.match(text, /最大端弯矩（按绝对值取最大，符号保留）/)
 })
 
 /* ────────────────────────── struct.run：错误语义 ────────────────────────── */

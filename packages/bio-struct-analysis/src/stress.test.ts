@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import type { AnalysisModel } from './model.ts'
-import type { CaseResult, SolveResult } from './solver.ts'
+import type { CaseResult, ElementEndForceBasis, SolveResult } from './solver.ts'
 import { elementStressExtremes, maxNormalStressByCase } from './stress.ts'
 import type { ElementStressComplete, ElementStressExtremes, ElementStressSkipped } from './stress.ts'
 
@@ -72,10 +72,18 @@ function force12(components: Partial<Record<number, number>>): number[] {
   return values
 }
 
+/** 端力夹具的一个切段；缺省是 frame3d 局部 12 元组的正常情形。 */
+interface EndForceFixture {
+  readonly id: number
+  readonly values: readonly number[]
+  /** 单元类型，缺省 `'frame3d'`。 */
+  readonly type?: string
+  /** 端力口径，缺省 `'local'`。 */
+  readonly basis?: ElementEndForceBasis
+}
+
 /** 把（单元 id, 端力）组装成 CSR 端力结果。 */
-function caseFrom(
-  elements: readonly { readonly id: number; readonly values: readonly number[] }[],
-): CaseResult {
+function caseFrom(elements: readonly EndForceFixture[]): CaseResult {
   const values: number[] = []
   const offsets: number[] = [0]
   for (const element of elements) {
@@ -87,6 +95,8 @@ function caseFrom(
       values: Float64Array.from(values),
       offsets: Uint32Array.from(offsets),
       elementIds: Uint32Array.from(elements.map((element) => element.id)),
+      bases: elements.map((element) => element.basis ?? 'local'),
+      types: elements.map((element) => element.type ?? 'frame3d'),
     },
   }
 }
@@ -342,7 +352,7 @@ test('组合缺端力：skipped 原因带上求解器给的 omission 说明', ()
   assert.match(item.skipped, /恒载/, '要能看出缺的是哪个来源工况')
 })
 
-test('shell4 单元：未支持该单元类型的应力恢复', () => {
+test('shell4 单元（bases=global）：skipped 并说明端力是全局节点分量', () => {
   const model: AnalysisModel = {
     dofs: 6,
     nodes: [
@@ -353,11 +363,96 @@ test('shell4 单元：未支持该单元类型的应力恢复', () => {
     ],
     elements: [{ id: 7, type: 'shell4', nodes: [1, 2, 3, 4], props: { thickness: 0.2 } }],
   }
-  const items = elementStressExtremes(model, caseFrom([{ id: 7, values: new Array(24).fill(0) }]))
+  const items = elementStressExtremes(
+    model,
+    caseFrom([{ id: 7, values: new Array(24).fill(0), type: 'shell4', basis: 'global' }]),
+  )
   const item = expectSkipped(items[0])
   assert.equal(item.elementId, 7)
+  assert.match(item.skipped, /全局节点分量/, '要说明为什么不能恢复应力')
+  assert.match(item.skipped, /bases='global'/, '要指出判据来自端力表的口径标记')
+  assert.match(item.skipped, /shell4/, '要点名单元类型')
+  assert.match(item.skipped, /局部 12 元组/, '要说清直接按局部元组读的后果')
+})
+
+test('非 frame3d 但 bases=local：按单元类型 skipped（不套 12 元组公式）', () => {
+  const model: AnalysisModel = {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+    ],
+    elements: [{ id: 3, type: 'truss3d', nodes: [1, 2], props: { A: 0.01, E: 2e11 } }],
+  }
+  const item = expectSkipped(
+    elementStressExtremes(model, caseFrom([{ id: 3, values: new Array(6).fill(0), type: 'truss3d' }]))[0],
+  )
   assert.match(item.skipped, /未支持该单元类型的应力恢复/)
-  assert.match(item.skipped, /shell4/)
+  assert.match(item.skipped, /truss3d/)
+})
+
+test('端力表的 bases 长度与 elementIds 不一致：整表 skipped（不静默按 local 读）', () => {
+  const broken: CaseResult = {
+    localEndForces: {
+      values: Float64Array.from([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+      offsets: Uint32Array.from([0, 6, 12]),
+      elementIds: Uint32Array.from([1, 2]),
+      // 刻意坏：两个单元只给一个口径标记，无法判断哪一段是什么坐标。
+      bases: ['local'],
+      types: ['frame3d', 'frame3d'],
+    },
+  }
+  const item = expectSkipped(elementStressExtremes(beamAlongX(), broken)[0])
+  assert.match(item.skipped, /bases 长度 1/)
+  assert.match(item.skipped, /elementIds 长度 2/)
+  assert.match(item.skipped, /整表都不能用于应力恢复/)
+})
+
+test('端力表没有 bases/types（旧缓存形状）：整表 skipped，不抛 TypeError', () => {
+  // 刻意用断言构造"新契约之前的形状"：外部缓存/第三方求解器可能只给三件套。
+  // 断言说明：这是刻意的坏输入，验的是结果层对畸形输入的防线（不崩、给原因）。
+  const legacy = {
+    localEndForces: {
+      values: Float64Array.from(force12({})),
+      offsets: Uint32Array.from([0, 12]),
+      elementIds: Uint32Array.from([1]),
+    },
+  } as unknown as CaseResult
+
+  const item = expectSkipped(elementStressExtremes(beamAlongX(), legacy)[0])
+  assert.match(item.skipped, /口径标记与单元数不符|bases 长度 undefined/)
+  assert.match(item.skipped, /整表都不能用于应力恢复/)
+})
+
+test('梁 + 板混合端力表：梁照常恢复应力，板按全局分量 skipped（逐单元判口径）', () => {
+  const P = 180e3
+  // 单元 1：正常 frame3d 局部 12 元组（纯轴拉）；单元 2：shell4 的全局 24 元组。
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+      { id: 3, coords: [6, 1, 0] },
+      { id: 4, coords: [0, 1, 0] },
+    ],
+    elements: [
+      { id: 1, type: 'frame3d', nodes: [1, 2], props: BASE_PROPS },
+      { id: 2, type: 'shell4', nodes: [1, 2, 3, 4], props: { thickness: 0.2 } },
+    ],
+  }
+  const result = caseFrom([
+    { id: 1, values: force12({ 0: -P, 6: P }) },
+    { id: 2, values: new Array<number>(24).fill(7), type: 'shell4', basis: 'global' },
+  ])
+  const items = elementStressExtremes(model, result)
+
+  const beam = expectComplete(items[0])
+  assert.equal(beam.elementId, 1)
+  checkClose(beam.axialMax, P / AREA, '梁的轴力应力')
+
+  const plate = expectSkipped(items[1])
+  assert.equal(plate.elementId, 2)
+  assert.match(plate.skipped, /全局节点分量/)
 })
 
 test('props 缺 A：skipped 并点名缺什么', () => {

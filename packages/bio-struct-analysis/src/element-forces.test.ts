@@ -2,19 +2,26 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { envelopeElementForces } from './element-forces.ts'
-import type { CaseResult } from './solver.ts'
+import type { CaseResult, ElementEndForceBasis } from './solver.ts'
 
 /**
  * 端力包络测试。
  *
  * 全部是**纯函数**用例：包络只认 `CaseResult.localEndForces`，与求解器无关。
  * 真机端力透传在 `bio-struct-solver-femrs` 的集成测试里单独钉住。
+ *
+ * 夹具默认给出 `frame3d` / `'local'`；需要混合口径时显式写 `type` / `basis`——
+ * 这正是新契约要区分的东西，不能靠"整表都当局部"的隐含假设。
  */
 
 /** 一个单元及其端力分量（长度任意，包络不假设 12）。 */
 interface ElementFixture {
   readonly id: number
   readonly values: readonly number[]
+  /** 单元类型，缺省 `'frame3d'`。 */
+  readonly type?: string
+  /** 端力口径，缺省 `'local'`。 */
+  readonly basis?: ElementEndForceBasis
 }
 
 /** 把夹具组装成一份带端力的求解结果（CSR 由夹具顺序生成）。 */
@@ -30,6 +37,8 @@ function caseWith(elements: readonly ElementFixture[]): CaseResult {
       values: Float64Array.from(values),
       offsets: Uint32Array.from(offsets),
       elementIds: Uint32Array.from(elements.map((element) => element.id)),
+      bases: elements.map((element) => element.basis ?? 'local'),
+      types: elements.map((element) => element.type ?? 'frame3d'),
     },
   }
 }
@@ -43,9 +52,10 @@ test('包络：两工况逐分量取 max/min，并记录各自来源名', () => 
   const dead = single([1, -5, 3, 0, -6000, 0, 7, 0, 0, 0, 0, 0])
   const wind = single([2, 4, -6, 0, -9000, 0, -3, 0, 0, 0, 0, 0])
 
-  const envelopes = envelopeElementForces({ 恒载: dead, 风载: wind })
+  const { envelopes, skipped } = envelopeElementForces({ 恒载: dead, 风载: wind })
 
   assert.equal(envelopes.length, 1)
+  assert.deepEqual(skipped, [], '两个来源都是 frame3d 局部端力，不该有跳过项')
   const envelope = envelopes[0]
   assert.ok(envelope !== undefined)
   assert.equal(envelope.elementId, 1)
@@ -70,7 +80,7 @@ test('包络：两工况逐分量取 max/min，并记录各自来源名', () => 
 })
 
 test('包络：来源可以是组合名（结果键原样记录，不改写）', () => {
-  const envelopes = envelopeElementForces({
+  const { envelopes } = envelopeElementForces({
     恒载: single([10, 0, 0]),
     基本组合: single([12, 0, 0]),
   })
@@ -81,7 +91,7 @@ test('包络：来源可以是组合名（结果键原样记录，不改写）',
 })
 
 test('包络：多单元按单元 id 保留原始顺序，切段逐段对应', () => {
-  const envelopes = envelopeElementForces({
+  const { envelopes } = envelopeElementForces({
     A: caseWith([
       { id: 7, values: [1, 2] },
       { id: 3, values: [-1, -2] },
@@ -108,7 +118,7 @@ test('包络：多单元按单元 id 保留原始顺序，切段逐段对应', (
 })
 
 test('包络：并列时保留先出现的来源（输出可复现）', () => {
-  const envelopes = envelopeElementForces({
+  const { envelopes } = envelopeElementForces({
     先: single([5, 1]),
     后: single([5, 1]),
   })
@@ -118,6 +128,148 @@ test('包络：并列时保留先出现的来源（输出可复现）', () => {
   }
 })
 
+/* ─────────────────── 混合口径：只包络局部 frame3d ─────────────────── */
+
+test('包络：梁 + 板混合模型只包络 frame3d，板被跳过并给出原因', () => {
+  // 两个 frame3d（局部 12 元组）+ 一个 shell4（全局 24 元组）——审计发现 2 的模型形状。
+  const dead = caseWith([
+    { id: 1, values: [1, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0] },
+    { id: 2, values: [2, 0, 0, 0, -9000, 0, 0, 0, 0, 0, 200, 0] },
+    { id: 5, values: new Array<number>(24).fill(1), type: 'shell4', basis: 'global' },
+  ])
+  const wind = caseWith([
+    { id: 1, values: [0, 0, 0, 0, -3000, 0, 0, 0, 0, 0, 50, 0] },
+    { id: 2, values: [0, 0, 0, 0, -4000, 0, 0, 0, 0, 0, 20, 0] },
+    { id: 5, values: new Array<number>(24).fill(2), type: 'shell4', basis: 'global' },
+  ])
+
+  const { envelopes, skipped } = envelopeElementForces({ 恒载: dead, 风载: wind })
+
+  assert.deepEqual(
+    envelopes.map((envelope) => envelope.elementId),
+    [1, 2],
+    '只对 frame3d 出包络，板不能混进来',
+  )
+  assert.equal(skipped.length, 1)
+  const skip = skipped[0]
+  assert.ok(skip !== undefined)
+  assert.equal(skip.elementId, 5)
+  assert.match(skip.reason, /shell4/, '原因要点名单元类型')
+  assert.match(skip.reason, /global/, '原因要点名口径标记')
+  assert.match(skip.reason, /全局节点分量/, '原因要用可读的说法说清为什么不能包络')
+  // 板段有 24 个分量，若按局部 12 元组硬读会越界/读错——跳过必须发生在读取之前。
+  assert.equal(envelopes.some((envelope) => envelope.elementId === 5), false)
+})
+
+test('包络：全部单元都不是"局部 frame3d"时 envelopes 为空、skipped 全列（不抛错）', () => {
+  const first = caseWith([
+    { id: 5, values: [1, 2, 3], type: 'shell4', basis: 'global' },
+    { id: 6, values: [4, 5], type: 'truss', basis: 'local' },
+  ])
+  const second = caseWith([
+    { id: 5, values: [2, 2, 3], type: 'shell4', basis: 'global' },
+    { id: 6, values: [8, 5], type: 'truss', basis: 'local' },
+  ])
+
+  const result = envelopeElementForces({ A: first, B: second })
+  assert.deepEqual(result.envelopes, [])
+  assert.deepEqual(
+    result.skipped.map((item) => item.elementId),
+    [5, 6],
+    '跳过不等于通过：每个被跳过的单元都要出现',
+  )
+  assert.match(result.skipped[0]?.reason ?? '', /全局节点分量/)
+  assert.match(result.skipped[1]?.reason ?? '', /frame3d/, '局部但非 frame3d 也要说清类型')
+})
+
+test('包络：bases 长度与 elementIds 不一致时显式失败（不静默按局部读）', () => {
+  const broken: CaseResult = {
+    localEndForces: {
+      values: Float64Array.from([1, 2]),
+      offsets: Uint32Array.from([0, 1, 2]),
+      elementIds: Uint32Array.from([1, 2]),
+      // 刻意坏：两个单元却只给一个口径标记。
+      bases: ['local'],
+      types: ['frame3d', 'frame3d'],
+    },
+  }
+
+  assert.throws(
+    () => envelopeElementForces({ 坏: broken }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /bases 长度 1 与 elementIds 长度 2 不符/)
+      assert.match(error.message, /每个单元必须恰好有一个口径标记/)
+      return true
+    },
+  )
+})
+
+test('包络：types 长度与 elementIds 不一致时显式失败', () => {
+  const broken: CaseResult = {
+    localEndForces: {
+      values: Float64Array.from([1, 2]),
+      offsets: Uint32Array.from([0, 1, 2]),
+      elementIds: Uint32Array.from([1, 2]),
+      bases: ['local', 'local'],
+      types: ['frame3d'],
+    },
+  }
+
+  assert.throws(
+    () => envelopeElementForces({ 坏: broken }),
+    /types 长度 1 与 elementIds 长度 2 不符/,
+  )
+})
+
+test('包络：端力表没有 bases/types（旧缓存形状）时显式失败，而不是 TypeError', () => {
+  // 刻意构造"新契约之前的形状"：长度检查必须先判数组，否则读 `.length` 会 TypeError。
+  const legacy = {
+    localEndForces: {
+      values: Float64Array.from([1, 2]),
+      offsets: Uint32Array.from([0, 2]),
+      elementIds: Uint32Array.from([1]),
+    },
+  } as unknown as CaseResult
+
+  assert.throws(
+    () => envelopeElementForces({ 旧: legacy }),
+    /bases 长度 undefined 与 elementIds 长度 1 不符/,
+  )
+})
+
+test('包络：bases 出现未知口径时显式失败（不把它当 local 继续）', () => {
+  const broken: CaseResult = {
+    localEndForces: {
+      values: Float64Array.from([1]),
+      offsets: Uint32Array.from([0, 1]),
+      elementIds: Uint32Array.from([1]),
+      // 刻意绕过类型：契约只允许 local / global，运行期可能来自外部缓存。
+      bases: ['element-local'] as unknown as readonly ElementEndForceBasis[],
+      types: ['frame3d'],
+    },
+  }
+
+  assert.throws(() => envelopeElementForces({ 坏: broken }), /bases\[0\].*非法.*'local' \/ 'global'/)
+})
+
+test('包络：各来源的口径标记不一致时显式失败（不是同一份模型）', () => {
+  const local = caseWith([{ id: 1, values: [1, 2] }])
+  const global = caseWith([{ id: 1, values: [1, 2], basis: 'global', type: 'shell4' }])
+
+  assert.throws(
+    () => envelopeElementForces({ A: local, B: global }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /布局不一致/)
+      assert.match(error.message, /口径/)
+      return true
+    },
+  )
+})
+
+/* ─────────────────────── 畸形 CSR（不静默） ─────────────────────── */
+
 test('包络：offsets 不一致时显式失败（不按下标硬读）', () => {
   // 两个来源单元数相同，但切段长度不同（单元 1 分别为 2 / 3 个分量）。
   const narrow: CaseResult = {
@@ -125,6 +277,8 @@ test('包络：offsets 不一致时显式失败（不按下标硬读）', () => 
       values: Float64Array.from([1, 2, 3, 4]),
       offsets: Uint32Array.from([0, 2, 4]),
       elementIds: Uint32Array.from([1, 2]),
+      bases: ['local', 'local'],
+      types: ['frame3d', 'frame3d'],
     },
   }
   const wide: CaseResult = {
@@ -132,6 +286,8 @@ test('包络：offsets 不一致时显式失败（不按下标硬读）', () => 
       values: Float64Array.from([1, 2, 3, 4, 5]),
       offsets: Uint32Array.from([0, 3, 5]),
       elementIds: Uint32Array.from([1, 2]),
+      bases: ['local', 'local'],
+      types: ['frame3d', 'frame3d'],
     },
   }
 
@@ -169,6 +325,8 @@ test('包络：坏 CSR（偏移长度不为 单元数+1）显式失败', () => {
       values: Float64Array.from([1, 2]),
       offsets: Uint32Array.from([0]),
       elementIds: Uint32Array.from([1]),
+      bases: ['local'],
+      types: ['frame3d'],
     },
   }
 
@@ -181,6 +339,8 @@ test('包络：端力数组长度与偏移末元素不符时显式失败', () =>
       values: Float64Array.from([1, 2, 3]),
       offsets: Uint32Array.from([0, 2]),
       elementIds: Uint32Array.from([1]),
+      bases: ['local'],
+      types: ['frame3d'],
     },
   }
 
@@ -230,6 +390,6 @@ test('包络：端力含 NaN / Infinity 时显式失败（不给"看起来正常
   )
 })
 
-test('包络：空输入返回空数组（没有来源就没有包络，不是错误）', () => {
-  assert.deepEqual(envelopeElementForces({}), [])
+test('包络：空输入返回空结果（没有来源就没有包络，不是错误）', () => {
+  assert.deepEqual(envelopeElementForces({}), { envelopes: [], skipped: [] })
 })

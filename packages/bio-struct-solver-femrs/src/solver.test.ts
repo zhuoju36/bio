@@ -2111,7 +2111,7 @@ function twoCaseModel(): AnalysisModel {
   }
 }
 
-test('端力：内核的三个数组原样搬进结果（values / offsets / elementIds）', async () => {
+test('端力：内核的三个数组原样搬进结果，并逐单元标好口径/类型', async () => {
   const values = [0, 0, 1000, 0, -6000, 0, 0, 0, -1000, 0, 0, 0]
   const { module } = makeFakeModule({ endForces: () => singleElementEndForces(values) })
   const solver = new FemrsSolver({ load: () => module as never })
@@ -2123,6 +2123,111 @@ test('端力：内核的三个数组原样搬进结果（values / offsets / elem
   assert.deepEqual(Array.from(endForces.elementIds), [1], '单元 id 必须与切段对应')
   assert.deepEqual(Array.from(endForces.offsets), [0, 12], 'CSR 偏移应原样透传')
   assert.deepEqual(Array.from(endForces.values), values, '端力分量不应被改写或排序')
+  assert.deepEqual(endForces.bases, ['local'], '线性 frame3d 的端力口径是局部坐标')
+  assert.deepEqual(endForces.types, ['frame3d'], '类型来自模型，不是猜出来的')
+  assert.equal(endForces.bases.length, endForces.elementIds.length)
+  assert.equal(endForces.types.length, endForces.elementIds.length)
+})
+
+test('端力：梁 + 板混合模型逐单元给出 bases/types（frame3d=local、shell4=global）', async () => {
+  // 两个 frame3d + 一个 shell4；内核按单元顺序返回 12 / 12 / 24 个分量。
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [3, 0, 0] },
+      { id: 3, coords: [6, 0, 0] },
+      { id: 4, coords: [6, 1, 0] },
+      { id: 5, coords: [3, 1, 0] },
+      { id: 6, coords: [0, 1, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d',
+        nodes: [1, 2],
+        props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+      },
+      {
+        id: 2,
+        type: 'frame3d',
+        nodes: [2, 3],
+        props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+      },
+      {
+        id: 5,
+        type: 'shell4',
+        nodes: [1, 2, 5, 6],
+        props: { E: 3.0e10, nu: 0.3, thickness: 0.01 },
+      },
+    ],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    loadCases: [{ name: '恒载', forces: [{ node: 3, dof: 2, value: -1000 }] }],
+  }
+  const { module } = makeFakeModule({
+    endForces: () => ({
+      elementForces: Float64Array.from([
+        ...new Array<number>(12).fill(1),
+        ...new Array<number>(12).fill(2),
+        ...new Array<number>(24).fill(3),
+      ]),
+      elementForceOffsets: Uint32Array.from([0, 12, 24, 48]),
+      elementIds: Uint32Array.from([1, 2, 5]),
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const endForces = (await solver.solve(model)).cases['恒载']!.localEndForces
+  assert.ok(endForces !== undefined)
+  assert.deepEqual(Array.from(endForces.elementIds), [1, 2, 5])
+  assert.deepEqual(endForces.bases, ['local', 'local', 'global'], '板的端力是全局节点分量')
+  assert.deepEqual(endForces.types, ['frame3d', 'frame3d', 'shell4'])
+  assert.equal(endForces.bases.length, endForces.elementIds.length)
+  assert.equal(endForces.types.length, endForces.elementIds.length)
+})
+
+test('端力：内核返回模型里不存在的单元 id 时显式失败（不能标口径）', async () => {
+  const { module } = makeFakeModule({
+    endForces: () => ({
+      elementForces: new Float64Array(12),
+      elementForceOffsets: Uint32Array.from([0, 12]),
+      elementIds: Uint32Array.from([99]),
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(beamAlongX()),
+    /端力表引用了模型里不存在的单元 99/,
+  )
+})
+
+test('端力：端力表漏掉模型单元时显式失败（不能静默少一段）', async () => {
+  // 模型有 2 个单元，内核只返回 1 段：结构上 CSR 自洽，但覆盖不完整。
+  const model: AnalysisModel = {
+    ...beamAlongX(),
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [3, 0, 0] },
+      { id: 3, coords: [6, 0, 0] },
+    ],
+    elements: [
+      ...beamAlongX().elements,
+      {
+        id: 2,
+        type: 'frame3d',
+        nodes: [2, 3],
+        props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+      },
+    ],
+  }
+  const { module } = makeFakeModule({ endForces: () => singleElementEndForces(new Array(12).fill(0)) })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(model),
+    /端力表覆盖 1 个单元，与模型单元数 2 不符/,
+  )
 })
 
 test('端力：旧内核没有端力字段时结果里没有端力（不崩、也不补 0）', async () => {
@@ -2197,6 +2302,8 @@ test('组合：端力按系数逐分量叠加（1×恒载 + 2×风载）', async
   assert.ok(combined !== undefined, '两个来源都有端力时组合就该有端力')
   assert.deepEqual(Array.from(combined.elementIds), [1])
   assert.deepEqual(Array.from(combined.offsets), [0, 12])
+  assert.deepEqual(combined.bases, ['local'], '组合结果必须带上来源的口径标记')
+  assert.deepEqual(combined.types, ['frame3d'], '组合结果必须带上来源的单元类型')
   for (let i = 0; i < 12; i++) {
     assert.ok(
       Math.abs(combined.values[i]! - (dead[i]! + 2 * wind[i]!)) < 1e-12,
@@ -2235,11 +2342,12 @@ test('组合：某工况缺端力时整条组合没有端力，并留下来源�
 })
 
 test('组合：各工况端力布局不一致时显式失败，不按下标硬加', async () => {
+  // 同一单元 id，但两个工况的切段长度不同（12 vs 13）：布局不一致。
   const { module } = makeFakeModule({
     endForces: (caseIndex) =>
       caseIndex === 0
         ? singleElementEndForces([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-        : { ...singleElementEndForces([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), elementIds: new Uint32Array([2]) },
+        : singleElementEndForces([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
   })
   const solver = new FemrsSolver({ load: () => module as never })
 
@@ -2843,6 +2951,17 @@ test('非线性静力：结果映射到 NonlinearOutcome，cases 只放一条且
     Array.from({ length: 12 }, (_, i) => i + 1),
   )
   assert.equal(caseResult.globalEndForces?.elementIds[0], 1)
+  // 非线性参考工况的整表都是全局节点分量；类型逐单元来自模型。
+  assert.deepEqual(caseResult.globalEndForces?.bases, ['global'])
+  assert.deepEqual(caseResult.globalEndForces?.types, ['frame3d-corotational'])
+  assert.equal(
+    caseResult.globalEndForces?.bases.length,
+    caseResult.globalEndForces?.elementIds.length,
+  )
+  assert.equal(
+    caseResult.globalEndForces?.types.length,
+    caseResult.globalEndForces?.elementIds.length,
+  )
   assert.equal(result.modal, undefined)
   assert.equal(result.buckling, undefined)
   assert.equal(result.timeHistory, undefined)

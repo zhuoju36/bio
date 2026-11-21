@@ -16,6 +16,7 @@ import type {
   AnalysisType,
   BucklingOutcome,
   CaseResult,
+  ElementEndForceBasis,
   ElementLocalEndForces,
   LocalEndForcesOmission,
   ModalOutcome,
@@ -476,7 +477,10 @@ export class FemrsSolver implements StructSolverService {
    *
    *  - `cases` 里只放**一条**参考工况（非线性不按工况叠加），位移/反力与非线性结果同源；
    *  - 端力放进 `globalEndForces`，**不放** `localEndForces`：共旋单元给的是
-   *    **全局节点分量**，混进局部端力表会污染应力恢复（见 `CaseResult.globalEndForces`）；
+   *    **全局节点分量**，混进"逐工况可叠加"的局部端力表会污染应力恢复与组合
+   *    （见 `CaseResult.globalEndForces`）。该表的 `bases` 全部是 `'global'`，
+   *    `types` 逐单元给出内核实际类型；长度一致性由 {@link elementEndForcesOf}
+   *    在产出点保证；
    *  - `converged === false` 时**照常返回**结果（残差/迭代数有诊断价值），
    *    由编排层决定是否当作失败——求解器不替调用方吞掉"没收敛"这个事实。
    */
@@ -500,7 +504,7 @@ export class FemrsSolver implements StructSolverService {
       parameters.tolerance,
     )
     const nonlinear = nonlinearOutcomeOf(result)
-    const globalEndForces = elementEndForcesOf(result)
+    const globalEndForces = elementEndForcesOf(result, model, 'nonlinear')
 
     const cases = emptyCases()
     cases[loadCase.name] = {
@@ -851,7 +855,8 @@ export class FemrsSolver implements StructSolverService {
     // 端力是**可选**的：端力导出晚于本适配层，旧产物（以及单元测试里的替身模块）
     // 没有这三个字段。缺了就当作"该求解器不提供端力"，而不是补一组 0——
     // 后者会把"没算"写成"内力为零"（见 CaseResult.localEndForces 的说明）。
-    const localEndForces = elementEndForcesOf(result)
+    // 线性表里逐单元带口径：frame3d 是局部 12 元组、shell4 是全局 24 元组。
+    const localEndForces = elementEndForcesOf(result, model, 'linear')
 
     return {
       displacements: result.displacements,
@@ -1391,6 +1396,8 @@ export class FemrsSolver implements StructSolverService {
     let endForceValues: Float64Array | undefined
     let endForceOffsets: Uint32Array | undefined
     let endForceElementIds: Uint32Array | undefined
+    let endForceBases: readonly ElementEndForceBasis[] | undefined
+    let endForceTypes: readonly string[] | undefined
     const endForceMissingCases: string[] = []
 
     for (const [caseName, factor] of entries) {
@@ -1414,10 +1421,16 @@ export class FemrsSolver implements StructSolverService {
       if (
         endForceValues === undefined ||
         endForceOffsets === undefined ||
-        endForceElementIds === undefined
+        endForceElementIds === undefined ||
+        endForceBases === undefined ||
+        endForceTypes === undefined
       ) {
         endForceOffsets = sourceEndForces.offsets
         endForceElementIds = sourceEndForces.elementIds
+        // 口径/类型只取决于模型与单元类型，各工况必然相同；从首个来源原样带出，
+        // 后续来源由 assertSameEndForceLayout 逐项核对，绝不"顺手取后者"。
+        endForceBases = sourceEndForces.bases
+        endForceTypes = sourceEndForces.types
         endForceValues = sourceEndForces.values.map((value) => value * factor)
         continue
       }
@@ -1425,6 +1438,8 @@ export class FemrsSolver implements StructSolverService {
         offsets: endForceOffsets,
         elementIds: endForceElementIds,
         values: endForceValues,
+        bases: endForceBases,
+        types: endForceTypes,
       }, sourceEndForces)
       for (let i = 0; i < endForceValues.length; i++) {
         // 两端数组长度已由 assertSameEndForceLayout 逐项确认一致；
@@ -1444,19 +1459,27 @@ export class FemrsSolver implements StructSolverService {
       const omission: LocalEndForcesOmission = {
         reason:
           `组合「${combinationName}」的端力被整条跳过：工况「` +
-          `${endForceMissingCases.join('」「')}」没有局部端力（求解器未返回）。` +
+          `${endForceMissingCases.join('」「')}」没有端力（求解器未返回）。` +
           '缺端力不能按 0 参与叠加——那会把“没算”写成“内力为零”，' +
           '再被当成一条完整的组合端力使用。请用提供端力的求解器重算这些工况，' +
           '或只单独查看有端力的工况结果。',
         sourceCases: endForceMissingCases,
       }
       Object.assign(result, { localEndForcesOmission: omission })
-    } else if (endForceValues && endForceOffsets && endForceElementIds) {
+    } else if (
+      endForceValues &&
+      endForceOffsets &&
+      endForceElementIds &&
+      endForceBases &&
+      endForceTypes
+    ) {
       Object.assign(result, {
         localEndForces: {
           values: endForceValues,
           offsets: endForceOffsets,
           elementIds: endForceElementIds,
+          bases: endForceBases,
+          types: endForceTypes,
         },
       })
     }
@@ -1684,25 +1707,38 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
 }
 
 /**
- * 内核结果的端力三件套 → 分析层契约的 CSR 端力表。
+ * 内核结果的端力三件套 → 分析层契约的 CSR 端力表（**逐单元填好口径与类型**）。
  *
  * 线性静力与几何非线性静力的结果**形状相同**（都是 `elementForces` +
- * `elementForceOffsets` + `elementIds`），所以共用本函数；**分量口径不同**
- * 由调用方决定放进 `localEndForces`（线性 frame3d，局部 12 元组）还是
- * `globalEndForces`（共旋/壳，全局节点分量）——这个区别不能靠本函数猜。
+ * `elementForceOffsets` + `elementIds`），所以共用本函数；但**分量口径不同**：
+ *
+ *  - 线性：`frame3d` 给局部 12 元组、`shell4` 给全局 24 元组，两者都在同一张
+ *    表里，靠 `bases/types` 逐单元区分（口径不同不是"整表同一套"，不能靠猜）；
+ *  - 非线性：整表都是全局节点分量（`#buildGeometry` 已拒绝线性 frame3d），
+ *    由调用方放进 `globalEndForces`。
+ *
+ * `bases/types` 的**长度一致性由本产出点保证**：按模型单元的 id→type 表逐个填，
+ * 并在下面显式拒绝三类不可解释的情形——
+ *  1. 内核返回的单元 id 在模型里不存在（不知道类型与口径）；
+ *  2. 端力表漏掉了模型里的单元（下游会把"没算"当"没有这一段"）；
+ *  3. 模型里出现重复单元 id（同一 id 会有两个类型答案）。
  *
  * 旧内核产物没有端力字段：三者**同时**缺省时返回 `undefined`，保持向后兼容。
  * 只出现一部分则是绑定层/替身模块不一致，显式失败——静默当成"没有端力"
  * 会把一次接线错误藏成"求解器不支持端力"，排查时连方向都没有。
  *
- * 这里只校验 CSR 的基本不变量：数组不是适配层拼的，一旦内核回归出坏偏移，
+ * 这里还校验 CSR 的基本不变量：数组不是适配层拼的，一旦内核回归出坏偏移，
  * 早失败远好过让组合/包络按错位下标读出**别的单元**的端力。
  */
-function elementEndForcesOf(result: {
-  readonly elementForces?: Float64Array
-  readonly elementForceOffsets?: Uint32Array
-  readonly elementIds?: Uint32Array
-}): ElementLocalEndForces | undefined {
+function elementEndForcesOf(
+  result: {
+    readonly elementForces?: Float64Array
+    readonly elementForceOffsets?: Uint32Array
+    readonly elementIds?: Uint32Array
+  },
+  model: AnalysisModel,
+  path: 'linear' | 'nonlinear',
+): ElementLocalEndForces | undefined {
   const values = result.elementForces
   const offsets = result.elementForceOffsets
   const elementIds = result.elementIds
@@ -1749,7 +1785,70 @@ function elementEndForcesOf(result: {
     )
   }
 
-  return { values, offsets, elementIds }
+  // ── 逐单元填口径 / 类型 ─────────────────────────────────────
+  // 类型只能来自模型（内核结果只带 id）。重复 id 会让"这一段是什么类型"出现
+  // 两个答案：IR 校验已拒绝，这里再兜一层，因为 `solve` 可以被绕过校验直接调用。
+  const typeByElementId = new Map<number, string>()
+  for (const element of model.elements) {
+    if (typeByElementId.has(element.id)) {
+      throw new Error(
+        `分析模型里单元 id ${element.id} 重复：无法确定该 id 的端力口径与类型。` +
+          '请先修正模型（单元 id 必须唯一）。',
+      )
+    }
+    typeByElementId.set(element.id, element.type)
+  }
+
+  // 端力表必须覆盖模型的**全部**单元：漏掉一个就等于让下游把"没算"当成
+  // "这一段不存在"（应力/包络会显式跳过它，但那时已经丢失了原因）。
+  if (elementCount !== model.elements.length) {
+    throw new Error(
+      `femrs 结果的端力表覆盖 ${elementCount} 个单元，与模型单元数 ${model.elements.length} 不符：` +
+        '端力表必须逐单元覆盖整个模型，否则无法为每段标注口径。请检查内核导出或模型是否被改过。',
+    )
+  }
+
+  const bases: ElementEndForceBasis[] = []
+  const types: string[] = []
+  for (let i = 0; i < elementCount; i++) {
+    const elementId = elementIds[i]!
+    const elementType = typeByElementId.get(elementId)
+    if (elementType === undefined) {
+      throw new Error(
+        `femrs 结果的端力表引用了模型里不存在的单元 ${String(elementId)}：` +
+          '无法判断该段的单元类型与端力口径，拒绝把没有口径标记的数值交给下游。',
+      )
+    }
+    bases.push(endForceBasisOf(elementId, elementType, path))
+    types.push(elementType)
+  }
+
+  return { values, offsets, elementIds, bases, types }
+}
+
+/**
+ * 一个单元的端力口径（由**单元类型 + 分析路径**决定，不是猜出来的）。
+ *
+ *  - 非线性路径：共旋梁柱/共旋桁架/壳都只导出全局节点分量（内核事实），
+ *    且线性 frame3d 已被 `#buildGeometry` 显式拒绝，所以整表是 `'global'`；
+ *  - 线性路径：`frame3d` 是局部 12 元组；`shell4` 是全局 24 元组。
+ *
+ * 其它单元类型出现在这里说明 `#buildGeometry` 的支持性检查被绕过：显式失败，
+ * 绝不默认成 `'local'`（那会让下游按局部分量读全局数）。
+ */
+function endForceBasisOf(
+  elementId: number,
+  elementType: string,
+  path: 'linear' | 'nonlinear',
+): ElementEndForceBasis {
+  if (path === 'nonlinear') return 'global'
+  if (elementType === 'frame3d') return 'local'
+  if (elementType === SHELL4_ELEMENT_TYPE.id) return 'global'
+  throw new Error(
+    `无法判断单元 ${elementId}（类型「${elementType}」）的端力口径：` +
+      'femrs 适配层只为 frame3d（局部）与 shell4（全局）定义了口径；' +
+      '未知类型的端力不能被默认标成局部，否则下游会按错误坐标解释数值。',
+  )
 }
 
 /**
@@ -1858,20 +1957,28 @@ function endIsHinge(element: AnalysisElement, end: 'i' | 'j'): boolean {
 /**
  * 组合端力的布局一致性检查。
  *
- * 同一模型各工况由**同一套单元**求解，`elementIds` 与 `offsets` 本应逐项相同。
- * 不一致只可能来自"结果不是同一份模型"（替身/外部拼装）——此时按下标累加会把
- * 不同单元的端力加到一起，而且不报任何错。宁可显式失败。
+ * 同一模型各工况由**同一套单元**求解，`elementIds`、`offsets`、`bases`、`types`
+ * 本应逐项相同。不一致只可能来自"结果不是同一份模型"（替身/外部拼装）——此时
+ * 按下标累加会把不同单元的端力加到一起、或把不同口径的分量混成一段，
+ * 而且不报任何错。宁可显式失败。
  */
 function assertSameEndForceLayout(
   combinationName: string,
   caseName: string,
-  reference: ElementLocalEndForces,
+  reference: {
+    readonly offsets: Uint32Array
+    readonly elementIds: Uint32Array
+    readonly values: Float64Array
+    readonly bases: readonly ElementEndForceBasis[]
+    readonly types: readonly string[]
+  },
   other: ElementLocalEndForces,
 ): void {
   const layoutHint =
     `组合「${combinationName}」里的工况「${caseName}」与首个参与叠加的工况端力布局不一致。` +
-    '同一模型各工况必须给出逐项相同的单元 id 与 CSR 偏移；' +
-    '否则按下标叠加会把不同单元的端力加到一起。请确认这些结果来自同一次模型求解。'
+    '同一模型各工况必须给出逐项相同的单元 id、CSR 偏移、端力口径与单元类型；' +
+    '否则按下标叠加会把不同单元/不同口径的端力加到一起。' +
+    '请确认这些结果来自同一次模型求解。'
 
   if (other.elementIds.length !== reference.elementIds.length) {
     throw new Error(
@@ -1902,6 +2009,19 @@ function assertSameEndForceLayout(
       throw new Error(
         `${layoutHint}第 ${i} 个单元的结束偏移 ${String(other.offsets[i + 1])} ≠ ` +
           `${String(reference.offsets[i + 1])}。`,
+      )
+    }
+    // 口径/类型不一致 = 同一段在不同来源里被解释成不同坐标，叠加结果没有物理意义。
+    if (reference.bases[i] !== other.bases[i]) {
+      throw new Error(
+        `${layoutHint}第 ${i} 个单元的端力口径 ${String(other.bases[i])} ≠ ` +
+          `${String(reference.bases[i])}。`,
+      )
+    }
+    if (reference.types[i] !== other.types[i]) {
+      throw new Error(
+        `${layoutHint}第 ${i} 个单元的类型 ${String(other.types[i])} ≠ ` +
+          `${String(reference.types[i])}。`,
       )
     }
   }

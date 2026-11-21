@@ -1473,3 +1473,94 @@ test('集成（真机）：悬臂梁端部竖向弹簧 k → 端部位移 P/(k+3
   t.diagnostic(`ΣRz(含弹簧) = ${sumZ.toFixed(6)} N（期望 ${P}）`)
   assert.ok(Math.abs(sumZ - P) < 1e-6 * P, `ΣRz=${sumZ} 与外荷载 P=${P} 不平衡`)
 })
+
+/* ───────────── 真机：4 梁 + 1 板的端力口径表（审计发现 2） ───────────── */
+
+/**
+ * 一块 1 m × 1 m 的四角点板 + 沿四条边的四根梁（梁与板共用角点）。
+ *
+ * 这是审计发现 2 的模型形状：线性求解后内核返回
+ * `elementIds = [1, 2, 3, 4, 5]`、各段长度 `12 / 12 / 12 / 12 / 24`，
+ * 其中前四段是 frame3d 的**局部**端力、最后一段是 shell4 的**全局**节点分量。
+ * 适配层必须为每段标出 `bases` / `types`，否则下游无从判断该怎么读。
+ */
+function beamAndPlateModel(): AnalysisModel {
+  const nodes: AnalysisModel['nodes'] = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [1, 0, 0] },
+    { id: 3, coords: [1, 1, 0] },
+    { id: 4, coords: [0, 1, 0] },
+  ]
+  // 每根梁的截面主轴方向必须与杆轴垂直；沿 X 的梁取局部 y=Y，沿 Y 的梁取局部 y=X。
+  const xBeamProps = { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] }
+  const yBeamProps = { E: 3.0e10, b: 0.3, h: 0.6, bDir: [1, 0, 0], hDir: [0, 0, 1] }
+  const elements: AnalysisModel['elements'] = [
+    { id: 1, type: 'frame3d', nodes: [1, 2], props: xBeamProps },
+    { id: 2, type: 'frame3d', nodes: [2, 3], props: yBeamProps },
+    { id: 3, type: 'frame3d', nodes: [3, 4], props: xBeamProps },
+    { id: 4, type: 'frame3d', nodes: [4, 1], props: yBeamProps },
+    { id: 5, type: 'shell4', nodes: [1, 2, 3, 4], props: { E: 3.0e10, nu: 0.3, thickness: 0.02 } },
+  ]
+  return {
+    dofs: 6,
+    nodes,
+    elements,
+    // 两个角点全固定；另外两个角点靠梁/板自身的刚度稳定（不额外加约束）。
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+    ],
+    loadCases: [{ name: '节点荷载', forces: [{ node: 3, dof: 2, value: -1000 }] }],
+  }
+}
+
+test(
+  '真机：4 梁 + 1 板混合模型的端力表逐单元给出 bases/types，与内核实际返回一致',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const result = await solver.solve(beamAndPlateModel())
+    const caseResult = result.cases['节点荷载']
+    assert.ok(caseResult !== undefined, '应有"节点荷载"工况结果')
+
+    const endForces = caseResult.localEndForces
+    assert.ok(endForces !== undefined, '真机内核应返回端力（旧产物没有这三个字段）')
+
+    // 单元顺序与模型一致（内核按 Model::elements 顺序导出）。
+    assert.deepEqual(Array.from(endForces.elementIds), [1, 2, 3, 4, 5])
+    assert.deepEqual(
+      endForces.bases,
+      ['local', 'local', 'local', 'local', 'global'],
+      '线性模型里梁是局部端力、板是全局节点分量——同一张表内逐单元不同口径',
+    )
+    assert.deepEqual(
+      endForces.types,
+      ['frame3d', 'frame3d', 'frame3d', 'frame3d', 'shell4'],
+      '类型必须来自模型单元，不能按段长猜',
+    )
+    assert.equal(endForces.bases.length, endForces.elementIds.length)
+    assert.equal(endForces.types.length, endForces.elementIds.length)
+
+    // 段长与口径自洽：局部 frame3d 12、全局 shell4 24。
+    const segmentLengths: number[] = []
+    for (let i = 0; i < endForces.elementIds.length; i++) {
+      const start = endForces.offsets[i]!
+      const end = endForces.offsets[i + 1]!
+      segmentLengths.push(end - start)
+      const expected = endForces.types[i] === 'frame3d' ? 12 : 24
+      assert.equal(
+        end - start,
+        expected,
+        `单元 ${endForces.elementIds[i]}（${endForces.types[i]}）的端力段长应为 ${expected}`,
+      )
+    }
+    t.diagnostic(
+      `端力表：elementIds=[${Array.from(endForces.elementIds).join(', ')}]，` +
+        `bases=[${endForces.bases.join(', ')}]，types=[${endForces.types.join(', ')}]，` +
+        `段长=[${segmentLengths.join(', ')}]`,
+    )
+
+    // 组合叠加不改变口径（组合结果同样带 bases/types）。
+    assert.deepEqual(caseResult.globalEndForces, undefined, '线性结果不应出现 globalEndForces')
+  },
+)
