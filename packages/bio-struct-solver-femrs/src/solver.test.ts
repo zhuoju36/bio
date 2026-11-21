@@ -52,6 +52,12 @@ interface RecordedFrame {
   nu: number | undefined
   asY: number | undefined
   asZ: number | undefined
+  /** 惯性积（`undefined` = 没传，内核走解耦旧路径）。 */
+  iyz: number | undefined
+  /** i 端刚臂偏移（全局坐标；`undefined` = 没传）。 */
+  offI: readonly [number, number, number] | undefined
+  /** j 端刚臂偏移（全局坐标；`undefined` = 没传）。 */
+  offJ: readonly [number, number, number] | undefined
 }
 
 /** 一次 `addShell4` 调用的记录。 */
@@ -84,6 +90,10 @@ interface RecordedCorotationalFrame {
   nu: number | undefined
   asY: number | undefined
   asZ: number | undefined
+  /** 共旋单元若被误传惯性积/偏移，记录在这里供守卫测试断言。 */
+  iyz: number | undefined
+  offI: readonly [number, number, number] | undefined
+  offJ: readonly [number, number, number] | undefined
 }
 
 /** 一次 `addTrussCorotational` 调用的记录（共旋桁架）。 */
@@ -207,6 +217,13 @@ function makeFakeModule(
       nu?: number,
       asY?: number,
       asZ?: number,
+      iyz?: number,
+      oiX?: number,
+      oiY?: number,
+      oiZ?: number,
+      ojX?: number,
+      ojY?: number,
+      ojZ?: number,
     ): void {
       this.frames.push({
         id,
@@ -225,6 +242,9 @@ function makeFakeModule(
         nu,
         asY,
         asZ,
+        iyz,
+        offI: oiX === undefined ? undefined : [oiX, oiY ?? 0, oiZ ?? 0],
+        offJ: ojX === undefined ? undefined : [ojX, ojY ?? 0, ojZ ?? 0],
       })
     }
     addFrame3DCorotational(
@@ -244,6 +264,13 @@ function makeFakeModule(
       nu?: number,
       asY?: number,
       asZ?: number,
+      iyz?: number,
+      oiX?: number,
+      oiY?: number,
+      oiZ?: number,
+      ojX?: number,
+      ojY?: number,
+      ojZ?: number,
     ): void {
       this.corotationalFrames.push({
         id,
@@ -262,6 +289,9 @@ function makeFakeModule(
         nu,
         asY,
         asZ,
+        iyz,
+        offI: oiX === undefined ? undefined : [oiX, oiY ?? 0, oiZ ?? 0],
+        offJ: ojX === undefined ? undefined : [ojX, ojY ?? 0, ojZ ?? 0],
       })
     }
     addTrussCorotational(
@@ -1248,7 +1278,7 @@ test('主轴转角：缺省 / 0 / ±1e-10 都照常求解（对称截面与浮�
   }
 })
 
-test('主轴转角：Z 檩条 0.243 rad 显式失败，消息含角度、原因与绕过办法', async () => {
+test('主轴转角：旧 IR 缺 Iy/Iz/Iyz 时 0.243 rad 仍显式失败（不把角度当 0）', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
@@ -1271,14 +1301,132 @@ test('主轴转角：Z 檩条 0.243 rad 显式失败，消息含角度、原因�
       assert.match(error.message, /截面 id 9/, '有截面 id 时应一并给出')
       assert.ok(error.message.includes(String(angle)), `必须给出弧度值 ${angle}`)
       assert.ok(error.message.includes(String(degrees)), `必须给出角度值 ${degrees}`)
-      assert.match(error.message, /frame3d/, '必须说明内核限制')
-      assert.match(error.message, /局部轴由杆件几何决定/, '必须说明为什么不能旋转')
-      assert.match(error.message, /弯曲刚度落到错误方向/, '必须说明忽略转角的后果')
+      assert.match(error.message, /没有局部系的 Iy\/Iz\/Iyz/, '必须说明缺哪组键')
       assert.match(error.message, /Iyz/, '必须说明丢掉惯性积耦合项')
-      assert.match(error.message, /properties/, '必须给出 properties 绕过办法')
-      assert.match(error.message, /T16/, '必须指出完整支持的排期')
+      assert.match(error.message, /重新派生/, '必须给出重新派生这条修法')
       return true
     },
+  )
+})
+
+test('主轴转角：v15 IR 带 Iy/Iz/Iyz 时照常求解，并把 Iyz 传给内核', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const angle = 0.243
+  const Iu = 5.4e-3
+  const Iv = 1.35e-3
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const Iy = Iu * cos * cos + Iv * sin * sin
+  const Iz = Iu * sin * sin + Iv * cos * cos
+  const Iyz = (Iu - Iv) * sin * cos
+
+  await solver.solve(
+    withElementProps(beamAlongX(), {
+      principalAngle: angle,
+      sectionAngle: angle,
+      Iy,
+      Iz,
+      Iyz,
+    }),
+  )
+
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.iy, Iy, '有局部系 Iy 时直接使用，不再按 bDir/hDir 投影')
+  assert.equal(frame.iz, Iz)
+  assert.equal(frame.iyz, Iyz, '惯性积必须原样传给内核（符号是内核约定 +∫y·z dA）')
+})
+
+test('惯性积：旧 IR 与新 IR 的 Iyz=0 都不传（缺省 0 = 内核走解耦旧路径，逐位兼容）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 旧 IR：没有 Iy/Iz/Iyz，适配层不能凭空补一个 0 进去。
+  await solver.solve(beamAlongX())
+  // 新 IR：显式 Iyz = 0（例如 beta = 0 / 90° 的派生结果）。
+  await solver.solve(withElementProps(beamAlongX(), { Iy: 5.4e-3, Iz: 1.35e-3, Iyz: 0 }))
+
+  for (const [index, model] of models.entries()) {
+    assert.equal(model.frames[0]!.iyz, undefined, `第 ${index + 1} 个模型不应传 iyz`)
+  }
+  // 新 IR 的 Iy/Iz 仍要直接用（不是"有 Iyz 才用新路径"）。
+  assert.equal(models[1]!.frames[0]!.iy, 5.4e-3)
+  assert.equal(models[1]!.frames[0]!.iz, 1.35e-3)
+})
+
+test('惯性积：90° 的浮点残差（~1e-20）按 0 处理，不让内核误入耦合分支', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const Iu = 5.4e-3
+  const Iv = 1.35e-3
+  const angle = Math.PI / 2
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const iyz = (Iu - Iv) * sin * cos // ≈ 8e-19，不是精确 0
+  assert.notEqual(iyz, 0, '测试前提：90° 的 cos(π/2) 带浮点残差')
+
+  await solver.solve(
+    withElementProps(beamAlongX(), {
+      Iy: Iu * cos * cos + Iv * sin * sin,
+      Iz: Iu * sin * sin + Iv * cos * cos,
+      Iyz: iyz,
+    }),
+  )
+
+  assert.equal(models[0]!.frames[0]!.iyz, undefined, '相对量级低于阈值时按 0 传')
+})
+
+test('端部刚臂：offI/offJ 按全局坐标逐分量传给内核的 oi_* / oj_*', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(withElementProps(beamAlongX(), { offI: [0.25, 0, 0], offJ: [-0.1, 0.2, -0.3] }))
+
+  const frame = models[0]!.frames[0]!
+  assert.deepEqual(frame.offI, [0.25, 0, 0], 'offI 必须原样（全局坐标，不是局部）')
+  assert.deepEqual(frame.offJ, [-0.1, 0.2, -0.3])
+})
+
+test('端部刚臂：显式零偏移与省略都传 undefined（内核走改造前逐位一致的分支）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(withElementProps(beamAlongX(), { offI: [0, 0, 0], offJ: [0, 0, 0] }))
+  await solver.solve(beamAlongX())
+
+  for (const model of models) {
+    assert.equal(model.frames[0]!.offI, undefined)
+    assert.equal(model.frames[0]!.offJ, undefined)
+  }
+})
+
+test('惯性积：非正定截面（Iy·Iz ≤ Iyz²）显式失败，不把可疑数值交给内核', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(withElementProps(beamAlongX(), { Iy: 1e-3, Iz: 1e-3, Iyz: 2e-3 })),
+    /惯性矩矩阵非正定/,
+  )
+})
+
+test('共旋单元：IR 给了非零 Iyz / 偏移时在适配层显式拒绝（内核会报 NOT_IMPLEMENTED）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const nonlinearModel = nonlinearCantileverModel()
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        withElementProps(nonlinearModel, { Iy: 5.4e-3, Iz: 1.35e-3, Iyz: 1e-4 }),
+      ),
+    /共旋单元.*非零惯性积 Iyz/su,
+  )
+  await assert.rejects(
+    () => solver.solve(withElementProps(nonlinearModel, { offI: [0.1, 0, 0] })),
+    /共旋单元.*刚臂偏移/su,
   )
 })
 

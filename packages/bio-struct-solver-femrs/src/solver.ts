@@ -896,12 +896,32 @@ export class FemrsSolver implements StructSolverService {
         }
         const endpoints = frameEndpoints(element, coords)
         const properties = this.#sectionProperties(element, endpoints.p1, endpoints.p2)
+        const offsets = frameOffsets(element)
         // 共旋单元只接受几何/材料参数：udl、hinge、density、有限剪切面积都会被
         // 内核报 NOT_IMPLEMENTED。IR 校验已按分析类型拦下前三项，这里也不传，
         // 让"共旋单元的能力边界"只有一个版本（而不是校验器一套、适配层又一套）。
         // 剪切面积：共旋局部刚度是 Euler–Bernoulli，只接受省略/Infinity；
         // 省略即"无剪切变形"，正是它的模型假定。
         //
+        // `Iyz` 与端部刚臂同样**没有共旋实现**：派生层/IR 校验已按分析类型
+        // 拒绝，这里再显式挡一次——把非零值传进内核只会得到一条 NOT_IMPLEMENTED，
+        // 不如在适配层点名是哪一项（诊断信息可定位到单元与截面）。
+        if (properties.iyz !== undefined) {
+          throw new Error(
+            `${describeUnit(element, element.props ?? {})} 是共旋单元，` +
+              `但 props 给出非零惯性积 Iyz=${describeValue(properties.iyz)}：` +
+              '共旋弯曲刚度是对角的 EIy/EIz，没有 Iyz 耦合项，内核报 NOT_IMPLEMENTED。' +
+              '请改用 linear 分析，或把构件 beta 取 0 / 换用主轴与几何轴重合的截面。',
+          )
+        }
+        if (offsets.i !== undefined || offsets.j !== undefined) {
+          throw new Error(
+            `${describeUnit(element, element.props ?? {})} 是共旋单元，` +
+              '但 props 给出端部刚臂偏移 offI/offJ：共旋构形下刚臂运动学没有定义，' +
+              '内核报 NOT_IMPLEMENTED。请在偏移点建节点（此时偏移为 0，模型完全精确），' +
+              '或改用 linear 分析。',
+          )
+        }
         // 共旋单元的 Iy/Iz 口径已与线性单元一致（femrs `1ff1c74` 修复了此前的
         // `strain_energy` 互换缺陷）。守卫测试：`非线性真机：大位移悬臂双向与
         // Bisshopp–Drucker 对拍`——它用 `Iy ≠ Iz` 的矩形截面双向加载，若口径再次
@@ -963,6 +983,7 @@ export class FemrsSolver implements StructSolverService {
           throw new Error(`单元 ${element.id} 的结点坐标缺失`)
         }
         const properties = this.#sectionProperties(element, p1, p2)
+        const offsets = frameOffsets(element)
         const { hinge1, hinge2 } = releaseFlags(element)
         const udl = udls.get(element.id)
         const density = this.#density(element)
@@ -985,6 +1006,16 @@ export class FemrsSolver implements StructSolverService {
           properties.nu,
           properties.asY,
           properties.asZ,
+          // Iyz：`undefined`（= 0）与端部刚臂全零都让内核走改造前的独立分支，
+          // 与旧结果**逐位一致**（femrs 的 `zero_iyz_is_bit_identical_to_legacy`
+          // 与 `zero_offset_is_bit_identical_to_legacy`）。
+          properties.iyz,
+          offsets.i?.[0],
+          offsets.i?.[1],
+          offsets.i?.[2],
+          offsets.j?.[0],
+          offsets.j?.[1],
+          offsets.j?.[2],
         )
         continue
       }
@@ -1101,24 +1132,20 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 把单元属性换算成 femrs 需要的 (E, A, Iy, Iz, J, ν, as_y, as_z)。
+   * 把单元属性换算成 femrs 需要的 (E, A, Iy, Iz, Iyz, J, ν, as_y, as_z)。
    *
-   * ⭐ **关键一步**：femrs 的 `iy`/`iz`/`as_y`/`as_z` 都是相对它自己的**局部轴**的，
-   * 而截面数据给出的是**主方向**的量（相对截面自身的 u、v 主轴）。
-   * 两组量都必须投影，方向搞反会给出"看起来正常、实际完全错误"的结果
-   * （剪切面积搞反不报错，只会让两个方向的剪切刚度悄悄互换）。
+   * ⭐ **关键一步**：femrs 的 `iy`/`iz`/`iyz`/`as_y`/`as_z` 都是相对它自己的
+   * **局部轴**的。派生层（fingerprint v15 起）在 `props` 里直接给出局部系的
+   * `Iy/Iz/Iyz`，适配层**直接用**它们，不再做投影；`bDir/hDir` 只用于把
+   * 主方向剪切面积 `Asu/Asv` 投到局部轴。
    *
-   * 截面特性的**来源二选一**，由 {@link sectionMoments} 判定，绝不混用：
-   * 显式 `A/Iu/Iv/J` 优先且**完全忽略** `b/h`；只有四个特性键一个都没有时
-   * 才退回矩形尺寸。`E` 与 `bDir`/`hDir` 在任何路径下都必需。
+   * 旧 IR / 自定义派生规则没有 `Iy/Iz/Iyz`（fingerprint < v15）：走原来的
+   * 投影路径——把 `Iu/Iv` 按 `bDir/hDir` 投到局部轴，`Iyz` 缺省 0。这条路径
+   * 只接受 `principalAngle ≈ 0`；主轴斜而 `Iyz` 无处安放时必须显式失败，
+   * 绝不能按几何轴"照常"算（见 {@link assertLegacySectionNotTilted}）。
    *
    * 剪切面积与 ν 都**允许缺省**：缺省时传 `undefined`，由内核/wasm 层决定
    * （`κ·A` 与 0.3），适配层不替它们编值。见 {@link sectionShearAreas}。
-   *
-   * ⭐ 进入换算前先过**主轴转角的安全闸**（{@link assertNoPrincipalAxisTilt}）：
-   * `angle` / `zed` 的主轴相对几何轴是斜的，而 `frame3d` 的局部轴只由杆件几何
-   * 决定，无法按截面主轴旋转。忽略 `principalAngle` 会让弯曲刚度落到错误方向，
-   * 且不报任何错——必须显式拒绝，绝不在这里把它当 0。
    */
   #sectionProperties(
     element: AnalysisElement,
@@ -1147,18 +1174,16 @@ export class FemrsSolver implements StructSolverService {
       )
     }
 
-    // 主轴转角必须在进入刚度换算前挡住：后面的投影只认得"主轴与几何轴重合"
-    // 这条假设（Iu/Iv 直接按 bDir/hDir 投影），转角非零时投影出来的刚度是错的。
-    assertNoPrincipalAxisTilt(element, props)
-
-    const moments = sectionMoments(element, props)
     const { ey, ez } = femrsLocalAxes(p1, p2)
+    const moments = sectionMoments(element, props)
+    const local = localFrameMoments(element, props, moments, { u: bDir, v: hDir }, ey, ez)
 
     return {
       E,
       A: moments.A,
-      Iy: projectPrincipalMoments(moments, { u: bDir, v: hDir }, ey),
-      Iz: projectPrincipalMoments(moments, { u: bDir, v: hDir }, ez),
+      Iy: local.Iy,
+      Iz: local.Iz,
+      iyz: local.iyz,
       J: moments.J,
       nu: this.#poissonRatio(element),
       ...sectionShearAreas(element, props, { u: bDir, v: hDir }, ey, ez),
@@ -1579,6 +1604,17 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
  * 由调用方决定放进 `localEndForces`（线性 frame3d，局部 12 元组）还是
  * `globalEndForces`（共旋/壳，全局节点分量）——这个区别不能靠本函数猜。
  *
+ * ## “局部端力”是**构件端面**的力，不是节点处的力
+ *
+ * femrs `frame3d` 的端力按构件端面输出（内核 `local_end_forces`）；有端部刚臂
+ * 偏移（`offI/offJ`）时节点侧还要叠加 `M_node = M_member + r × F_member`：
+ *  - **刚臂内部不输出内力**（刚体没有内力），所以端力表里看不到刚臂本身的剪力/弯矩；
+ *  - 节点弯矩 = 构件端面弯矩 + `r × F`，偏心越大附加节点弯矩越大；
+ *  - 端部释放作用在**构件端面**（凝聚先于刚臂），铰端构件弯矩为 0，而节点处
+ *    仍可能有 `r × F` 的偏心弯矩。
+ * 本适配层不"翻译"这层关系：表里就是构件端面的力，节点反力请看 `reactions`。
+ * （没有偏移时构件端面 = 节点，二者一致。）
+ *
  * 旧内核产物没有端力字段：三者**同时**缺省时返回 `undefined`，保持向后兼容。
  * 只出现一部分则是绑定层/替身模块不一致，显式失败——静默当成"没有端力"
  * 会把一次接线错误藏成"求解器不支持端力"，排查时连方向都没有。
@@ -1907,26 +1943,23 @@ function describeUnit(
 }
 
 /**
- * 截面主轴转角的安全闸（T13）。
+ * 旧 IR（没有局部系 `Iy/Iz/Iyz`）里的主轴转角安全闸。
  *
- * ## 为什么必须拒绝，而不是把角度当 0
+ * ## 为什么只剩旧 IR 需要它
  *
- * `frame3d` 的局部轴**只由杆件两端坐标决定**（{@link femrsLocalAxes}：局部 x 沿
- * 杆轴、局部 y 取全局 XY 面内的垂线），内核没有"把截面绕杆轴按主轴旋转"的入口。
- * 截面数据里的 `Iu/Iv` 是**主轴**下的惯性矩，而适配层只能把它们投影到几何轴
- * `bDir/hDir`。一旦 `principalAngle ≠ 0`（`angle` 角钢、`zed` 冷弯 Z 等），主轴与
- * 几何轴不再重合：忽略转角等于强行把 `Iu/Iv` 放到错误方向，弯曲刚度分配错误，
- * 斜主轴截面在几何轴下本应有的惯性积（`Iuv`，几何轴下即 `Iyz` 耦合项）也无处安放。
- * 结果**看起来完全正常、不会报任何错**——这是最危险的一类静默错误，所以必须
- * 在这里显式失败。
+ * fingerprint v15 起，派生层把 `beta + principalAngle` 合成为 `sectionAngle`，
+ * 并按旋转公式写出局部系的 `Iy/Iz/Iyz`；有这组键时适配层直接使用，主轴转角
+ * 已经被"折进"惯性积耦合项，不需要也不应该再拒绝（T13 的闸门因此被取代）。
  *
- * 本期只关闸、不做完整支持：完整应用需要内核支持任意截面轴（T16）。
+ * 但外部 IR / 自定义派生规则可能只给 `Iu/Iv`，没有 `Iyz`。这时适配层只能把
+ * `Iu/Iv` 按 `bDir/hDir` 投影到几何轴——这条路径只认得"主轴与几何轴重合"。
+ * 若 `principalAngle ≠ 0`，忽略它等于把强度轴放到错误方向、并丢掉 `Iyz` 耦合，
+ * 结果看起来正常却算错。此时**必须显式失败**，而不是把角度当 0。
  *
- * 缺省（省略键）或 `|angle| <= 1e-9` 放行——矩形/H/箱形/圆管/槽钢/T 形等对称
- * 截面的派生值就是精确 0。非有限数 / 非数值则显式失败：无法确认它是 0 时，
- * 绝不能按几何轴"照常"算下去。
+ * 缺省（省略键）或 `|angle| <= 1e-9` 放行——对称截面的派生值就是精确 0。
+ * 非有限数 / 非数值也显式失败：无法确认它是 0 时不能按几何轴"照常"算。
  */
-function assertNoPrincipalAxisTilt(
+function assertLegacySectionNotTilted(
   element: AnalysisElement,
   props: Readonly<Record<string, unknown>>,
 ): void {
@@ -1944,19 +1977,100 @@ function assertNoPrincipalAxisTilt(
   const degrees = (angle * 180) / Math.PI
   throw new Error(
     `${describeUnit(element, props)}：截面主轴相对几何轴有转角 ` +
-      `principalAngle=${angle} rad（${degrees}°），femrs 适配层无法表达，拒绝求解。` +
-      '原因：femrs 的 frame3d 局部轴由杆件几何决定（局部 x 沿杆轴、' +
-      '局部 y 取全局 XY 面内的垂线），内核没有“把截面绕杆轴按主轴旋转”的入口。' +
-      '忽略这个转角会让 Iu/Iv 按几何轴 bDir/hDir 分配，弯曲刚度落到错误方向，' +
-      '并丢掉斜主轴截面在几何轴下的惯性积 Iuv（即 Iyz 耦合项）——' +
-      '结果看起来正常、实际算错，而且不会报任何错。' +
-      '绕过办法（三选一）：' +
-      '（1）在该截面的 properties 里直接给出“按几何轴折算后”的 A/Iu/Iv/J（m²、m⁴），' +
-      '适配层会按几何轴使用它们；注意这等于丢掉 Iuv（Iyz）耦合项；' +
-      '（2）改用主轴与几何轴重合的截面（矩形、H 形、箱形、圆管、槽钢、T 形等' +
-      'principalAngle=0 的截面）；' +
-      '（3）等 T16（内核支持任意截面轴）后再使用 angle / zed。',
+      `principalAngle=${angle} rad（${degrees}°），但本单元 props 没有局部系的 Iy/Iz/Iyz，` +
+      '适配层无法表达惯性积耦合，拒绝求解。' +
+      '原因：只给 Iu/Iv 时适配层按几何轴 bDir/hDir 投影，斜主轴截面会被强行摆正，' +
+      '并丢掉 Iuv（即内核的 Iyz 耦合项）——结果看起来正常、实际算错，且不会报错。' +
+      '修法：重新派生（fingerprint v15 起会自动输出 Iy/Iz/Iyz/sectionAngle），' +
+      '或在该截面的 properties 里直接给出“按几何轴折算后”的 A/Iu/Iv/J 且把 principalAngle 取 0。',
   )
+}
+
+/** 局部 y/z 系下的弯曲惯性矩（`iyz` 省略 = 0 = 两向解耦）。 */
+interface LocalFrameMoments {
+  readonly Iy: number
+  readonly Iz: number
+  /** 惯性积 `+∫y·z dA`；`undefined` 表示按 0 处理（内核走解耦旧路径）。 */
+  readonly iyz: number | undefined
+}
+
+/**
+ * `Iyz` 相对量级的判定阈值：`|Iyz| <= 1e-12·√(Iy·Iz)` 视为 0。
+ *
+ * 为什么需要它：`beta = 90°` 在数学上无耦合，但 `cos(π/2) = 6.1e-17` 会让
+ * `Iyz` 带 ~1e-20 的浮点残差。若把它传给内核，内核会从"解耦"分支切到
+ * "耦合"分支，结果数值上几乎相同却**不再逐位一致**。1e-12 的相对量级
+ * 远低于这层换算能分辨的刚度差异，也远高于单次三角运算的舍入。
+ */
+const IYZ_ZERO_TOLERANCE = 1e-12
+
+/**
+ * 解析局部 y/z 系的弯曲惯性矩，两条来源互斥：
+ *
+ *  1. **新 IR（v15 起）**：props 有 `Iy`/`Iz`（可带 `Iyz`）。直接使用；
+ *     `Iy`、`Iz` 必须是正的有限数，`Iyz` 必须有限且满足 `Iy·Iz > Iyz²`。
+ *     `|Iyz|` 低于 {@link IYZ_ZERO_TOLERANCE} 时返回 `undefined`，让内核走
+ *     与改造前逐位一致的解耦路径（`beta=90°` 这类理论无耦合的角度）。
+ *  2. **旧 IR / 自定义规则**：没有这组键，退回"把 `Iu/Iv` 按 `bDir/hDir`
+ *     投影到局部轴"的老路径，`Iyz = 0`；此时`principalAngle` 必须为 0
+ *     （{@link assertLegacySectionNotTilted}）。
+ *
+ * 混用（只给 `Iy` 或只给 `Iz`）显式失败：两项是同一组局部轴上的对角量，
+ * 缺一个就无法判断另一个该用什么，静默补一个等于混进两套假设。
+ */
+function localFrameMoments(
+  element: AnalysisElement,
+  props: Readonly<Record<string, unknown>>,
+  moments: PrincipalMoments,
+  axes: { readonly u: Vector3; readonly v: Vector3 },
+  ey: Vector3,
+  ez: Vector3,
+): LocalFrameMoments {
+  const hasIy = props['Iy'] !== undefined
+  const hasIz = props['Iz'] !== undefined
+  const hasIyz = props['Iyz'] !== undefined
+  if (!hasIy && !hasIz && !hasIyz) {
+    assertLegacySectionNotTilted(element, props)
+    return {
+      Iy: projectPrincipalMoments(moments, axes, ey),
+      Iz: projectPrincipalMoments(moments, axes, ez),
+      iyz: undefined,
+    }
+  }
+
+  const Iy = props['Iy']
+  const Iz = props['Iz']
+  const Iyz = props['Iyz']
+  if (!isPositive(Iy) || !isPositive(Iz)) {
+    throw new Error(
+      `${describeUnit(element, props)}：局部系截面特性 Iy/Iz 不合法` +
+        `（Iy=${describeValue(Iy)}、Iz=${describeValue(Iz)}）。` +
+        '派生层写出的 Iy/Iz 必须是正的有限数（m⁴）；它们由 Iu/Iv 与 sectionAngle ' +
+        '按旋转公式算出，出现 0 / 负数 / NaN 说明派生或外部 IR 已经坏了。',
+    )
+  }
+  if (Iyz !== undefined && (typeof Iyz !== 'number' || !Number.isFinite(Iyz))) {
+    throw new Error(
+      `${describeUnit(element, props)}：惯性积 Iyz=${describeValue(Iyz)} 非法：` +
+        '必须是有限数（m⁴，内核约定 +∫y·z dA）；NaN / Infinity 会让弯曲刚度矩阵失效。',
+    )
+  }
+  const iyz = typeof Iyz === 'number' ? Iyz : 0
+  if (!(Iy * Iz > iyz * iyz)) {
+    throw new Error(
+      `${describeUnit(element, props)}：截面惯性矩矩阵非正定（Iy=${describeValue(Iy)}、` +
+        `Iz=${describeValue(Iz)}、Iyz=${describeValue(iyz)}，` +
+        `Iy·Iz − Iyz² = ${describeValue(Iy * Iz - iyz * iyz)} ≤ 0）。` +
+        '物理上必须 Iy·Iz > Iyz²，否则弯曲刚度矩阵退化或不定；' +
+        '请检查派生出的 sectionAngle 与 Iu/Iv 是否自洽。',
+    )
+  }
+  const scale = Math.sqrt(Iy * Iz)
+  return {
+    Iy,
+    Iz,
+    iyz: Math.abs(iyz) <= IYZ_ZERO_TOLERANCE * scale ? undefined : iyz,
+  }
 }
 
 /**
@@ -2029,8 +2143,12 @@ interface ShellSectionParameters {
 interface FrameSectionParameters {
   readonly E: number
   readonly A: number
+  /** 局部 y 轴惯性矩（绕 y 弯曲）。 */
   readonly Iy: number
+  /** 局部 z 轴惯性矩（绕 z 弯曲）。 */
   readonly Iz: number
+  /** 惯性积 `+∫y·z dA`；`undefined` = 0（内核走解耦旧路径，逐位兼容）。 */
+  readonly iyz: number | undefined
   readonly J: number
   /** 泊松比；`undefined` → wasm 层的兼容缺省 0.3。 */
   readonly nu: number | undefined
@@ -2038,6 +2156,43 @@ interface FrameSectionParameters {
   readonly asY: number | undefined
   /** 局部 z 向剪切面积（m²，用于绕 y 弯曲）；`undefined` → 内核缺省 κ·A。 */
   readonly asZ: number | undefined
+}
+
+/** 单元端部刚臂偏移（全局坐标，米）；缺省端 = `undefined`。 */
+interface FrameOffsets {
+  readonly i: Vector3 | undefined
+  readonly j: Vector3 | undefined
+}
+
+/**
+ * 从单元 props 读端部刚臂偏移 `offI/offJ`（全局坐标，米）。
+ *
+ * 两端独立、可各自缺省；给出时必须是 3 个有限数值。**零向量按缺省处理**
+ * （返回 `undefined`），让显式写 `[0,0,0]` 与省略在结果上逐位等价——
+ * 内核的 `Iyz == 0` / `offset == [0,0,0]` 走独立分支。
+ */
+function frameOffsets(element: AnalysisElement): FrameOffsets {
+  const read = (key: 'offI' | 'offJ'): Vector3 | undefined => {
+    const value = element.props?.[key]
+    if (value === undefined) return undefined
+    if (!Array.isArray(value) || value.length !== 3) {
+      throw new Error(
+        `单元 ${element.id} 的 ${key}=${describeValue(value)} 非法：` +
+          '端部刚臂偏移必须是 3 个有限数值（米，全局坐标）。',
+      )
+    }
+    for (const component of value) {
+      if (typeof component !== 'number' || !Number.isFinite(component)) {
+        throw new Error(
+          `单元 ${element.id} 的 ${key}=${describeValue(value)} 含非有限分量：` +
+            '刚臂偏移必须是 3 个有限数值（米，全局坐标）；NaN / Infinity 会污染刚度矩阵。',
+        )
+      }
+    }
+    if (value[0] === 0 && value[1] === 0 && value[2] === 0) return undefined
+    return [value[0] as number, value[1] as number, value[2] as number]
+  }
+  return { i: read('offI'), j: read('offJ') }
 }
 
 /**
