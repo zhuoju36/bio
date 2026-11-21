@@ -24,7 +24,9 @@
     "@zhuoju36/bio-struct-analysis": "workspace:*"
   },
   "devDependencies": {
-    "@zhuoju36/bio-plugin-struct-workbench": "workspace:*"
+    "@zhuoju36/bio-plugin-struct-workbench": "workspace:*",
+    "@zhuoju36/bio-struct-model": "workspace:*",
+    "@zhuoju36/bio-struct-solver-femrs": "workspace:*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

@@ -443,9 +443,14 @@ test('run 在派生失败时拒绝（文档检查通过也要挡住）', async (
   solvers.register(solver)
   workbench.open(beamDocument())
 
-  // 校验器不管截面尺寸；派生层才按形状解释 params。
+  // 校验器只查"参数在不在、是不是正数"；几何自相矛盾（翼缘厚 > 截面高）
+  // 要到形状公式里才暴露——文档检查通过，派生仍然必须挡住。
   workbench.edit((store) =>
-    store.updateSection(2, { name: '梁', shape: 'rect', params: { b: -0.3, h: 0.6 } }),
+    store.updateSection(2, {
+      name: '梁',
+      shape: 'tee',
+      params: { bf: 0.2, tf: 0.35, h: 0.3, tw: 0.01 },
+    }),
   )
   assert.equal(workbench.check().ok, true, '文档层面没有 error')
 
