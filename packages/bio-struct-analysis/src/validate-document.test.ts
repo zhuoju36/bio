@@ -170,7 +170,7 @@ function librarySection(
   return {
     id,
     name: entryId,
-    shape: 'H',
+    shape: 'h',
     params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
     origin: { kind: 'library', libraryId: 'gb-steel', libraryVersion, entryId },
   }
@@ -1395,6 +1395,185 @@ test('SectionDef.properties 缺项或非正被检出，完整正数通过', () =
     ),
     false,
   )
+})
+
+test('截面形状：已知形状的完整参数通过校验（不需要 properties）', () => {
+  const doc = imported({
+    sections: [
+      // 十个形状各来一条合法参数：校验不能把"有公式可算"的形状误报成缺特性。
+      { id: 1, name: 'S1', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+      { id: 2, name: 'S2', shape: 'circle', params: { d: 0.5 } },
+      { id: 3, name: 'S3', shape: 'ring', params: { d: 0.4, t: 0.012 } },
+      { id: 4, name: 'S4', shape: 'h', params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 } },
+      { id: 5, name: 'S5', shape: 'box', params: { b: 0.2, h: 0.2, t: 0.012 } },
+      { id: 6, name: 'S6', shape: 'tee', params: { bf: 0.2, tf: 0.015, h: 0.3, tw: 0.01 } },
+      { id: 7, name: 'S7', shape: 'channel', params: { h: 0.2, b: 0.073, tw: 0.007, tf: 0.011 } },
+      { id: 8, name: 'S8', shape: 'angle', params: { a: 0.1, b: 0.1, t: 0.01 } },
+      { id: 9, name: 'S9', shape: 'zed', params: { h: 0.2, b: 0.07, tw: 0.0025, tf: 0.0025 } },
+      {
+        id: 10,
+        name: 'S10',
+        shape: 'polygon',
+        params: {},
+        outline: [
+          [0, 0],
+          [0.3, 0],
+          [0.3, 0.6],
+          [0, 0.6],
+        ],
+      },
+    ],
+  })
+  const sectionIssues = validateProjectIssues(doc, baseRegistries()).filter((issue) =>
+    issue.code.startsWith('section-'),
+  )
+  assert.deepEqual(sectionIssues, [], '十个内置形状的合法参数都不应产生问题')
+})
+
+test('截面形状：缺必备参数、参数非正、未知参数键分别报 error / error / warning', () => {
+  const doc = imported({
+    sections: [
+      // 缺 tw / tf（形状 h 的腹板厚与翼缘厚）
+      { id: 1, name: '缺腹板', shape: 'h', params: { h: 0.3, b: 0.3 } },
+      // 尺寸填成负数
+      { id: 2, name: '负尺寸', shape: 'rect', params: { b: 0.3, h: -0.6 } },
+      // 拼错的键（bf 应是 b 在 rect 里，或 t 在 box 里）
+      { id: 3, name: '拼错键', shape: 'box', params: { b: 0.2, h: 0.2, t: 0.012, thickness: 0.01 } },
+    ],
+  })
+  const issues = validateProjectIssues(doc, baseRegistries())
+  const missing = issues.find((issue) => issue.code === 'section-params-missing')
+  assert.equal(missing?.severity, 'error')
+  assert.equal(missing?.subject, 1)
+  assert.match(missing?.message ?? '', /tw/u)
+  assert.match(missing?.message ?? '', /tf/u)
+  assert.match(missing?.message ?? '', /腹板厚/u, '消息必须点名中文参数名，而不是只给键名')
+
+  const invalid = issues.find((issue) => issue.code === 'section-params-invalid')
+  assert.equal(invalid?.severity, 'error')
+  assert.equal(invalid?.subject, 2)
+  assert.match(invalid?.message ?? '', /h/u)
+
+  const unknown = issues.find((issue) => issue.code === 'section-params-unknown')
+  assert.equal(unknown?.severity, 'warning', '未知键只警告：不影响计算，但要点出拼写问题')
+  assert.equal(unknown?.subject, 3)
+  assert.match(unknown?.message ?? '', /thickness/u)
+})
+
+test('截面形状：未知形状在"没有 properties"时是 error、"有 properties"时降级为 warning', () => {
+  const computableByProperties = imported({
+    sections: [
+      {
+        id: 1,
+        name: '旧形状名',
+        shape: 'H' as unknown as SectionDef['shape'],
+        params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
+        properties: { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 7.65e-7 },
+      },
+      // 构件 2 引用的截面，保持文档其余部分自洽（否则会混进 section-missing）。
+      { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 } },
+    ],
+  })
+  const withProperties = validateProjectIssues(computableByProperties, baseRegistries())
+  const warning = withProperties.find((issue) => issue.code === 'section-shape-unknown')
+  assert.equal(warning?.severity, 'warning', '有显式特性时仍能算，不该拒绝打开')
+  assert.equal(withProperties.some((issue) => issue.severity === 'error'), false)
+  assert.match(warning?.message ?? '', /rect \/ circle \/ ring/u, '消息给出可用形状清单')
+
+  const withoutProperties = imported({
+    sections: [
+      {
+        id: 1,
+        name: '算不出的形状',
+        shape: 'I-beam' as unknown as SectionDef['shape'],
+        params: { h: 0.3, b: 0.2 },
+      },
+      { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 } },
+    ],
+  })
+  const error = validateProjectIssues(withoutProperties, baseRegistries()).find(
+    (issue) => issue.code === 'section-shape-unknown',
+  )
+  assert.equal(error?.severity, 'error')
+  assert.match(error?.message ?? '', /properties/u, '消息说明补 properties 也能算')
+})
+
+test('截面主轴转角：非有限数或越界被检出，π/2 合法、−π/2 不合法', () => {
+  const doc = imported({
+    sections: [
+      { id: 1, name: '越界', shape: 'rect', params: { b: 0.3, h: 0.6 }, principalAngle: 1.6 },
+      { id: 2, name: 'NaN', shape: 'rect', params: { b: 0.3, h: 0.6 }, principalAngle: Number.NaN },
+      { id: 3, name: '上边界', shape: 'angle', params: { a: 0.1, b: 0.1, t: 0.01 }, principalAngle: Math.PI / 2 },
+      { id: 4, name: '下边界', shape: 'angle', params: { a: 0.1, b: 0.1, t: 0.01 }, principalAngle: -Math.PI / 2 },
+    ],
+  })
+  const issues = validateProjectIssues(doc, baseRegistries()).filter(
+    (issue) => issue.code === 'section-principal-angle-invalid',
+  )
+  assert.deepEqual(
+    issues.map((issue) => issue.subject),
+    [1, 2, 4],
+    'π/2 属于 (−π/2, π/2]，−π/2 不属于',
+  )
+  assert.equal(issues[0]?.severity, 'error')
+  assert.match(issues[0]?.message ?? '', /\(−π\/2, π\/2\]/u)
+})
+
+test('截面形状：多边形缺轮廓或轮廓点非法被检出', () => {
+  const doc = imported({
+    sections: [
+      { id: 1, name: '缺轮廓', shape: 'polygon', params: {} },
+      {
+        id: 2,
+        name: '点非法',
+        shape: 'polygon',
+        params: {},
+        outline: [
+          [0, 0],
+          [0.3, 0],
+          [0.3, Number.NaN],
+        ],
+      },
+      {
+        id: 3,
+        name: '点太少',
+        shape: 'polygon',
+        params: {},
+        outline: [
+          [0, 0],
+          [0.3, 0],
+        ],
+      },
+    ],
+  })
+  const issues = validateProjectIssues(doc, baseRegistries()).filter(
+    (issue) => issue.code === 'section-outline-invalid',
+  )
+  assert.deepEqual(
+    issues.map((issue) => issue.subject),
+    [1, 2, 3],
+  )
+  assert.equal(issues[0]?.severity, 'error')
+  assert.match(issues[0]?.message ?? '', /outline/u)
+})
+
+test('截面形状：给了 properties 时不再要求 params 齐全（显式特性是权威值）', () => {
+  const doc = imported({
+    sections: [
+      {
+        id: 1,
+        name: '只有特性',
+        shape: 'h',
+        params: {},
+        properties: { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 7.65e-7 },
+      },
+      { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 } },
+    ],
+  })
+  const issues = validateProjectIssues(doc, baseRegistries()).filter((issue) =>
+    issue.code.startsWith('section-'),
+  )
+  assert.deepEqual(issues, [], 'properties 已给出 A/Iu/Iv/J，缺 params 不影响计算，不该拒绝打开')
 })
 
 test('组合引用不存在的工况被检出', () => {

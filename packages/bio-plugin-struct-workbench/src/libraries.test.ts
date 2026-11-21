@@ -93,7 +93,7 @@ const Q355: MaterialLibraryEntry = {
 const HW300: SectionLibraryEntry = {
   entryId: 'HW300x300',
   name: 'HW300×300 H 型钢',
-  shape: 'H',
+  shape: 'h',
   params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
   properties: { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 7.65e-7 },
 }
@@ -353,7 +353,7 @@ test('importSection：返回 id，shape/params/properties 全量复制并写 ori
   const section = workbench.document().sections[0]
   assert.equal(section?.id, id)
   assert.equal(section?.name, 'HW300x300', '截面实体名同样取 entryId')
-  assert.equal(section?.shape, 'H')
+  assert.equal(section?.shape, 'h')
   assert.deepEqual(section?.params, { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 })
   assert.deepEqual(section?.properties, HW300.properties)
   assert.deepEqual(section?.origin, {
@@ -433,18 +433,19 @@ test('importMaterial：未知条目显式失败，并列出可用条目', () => 
   )
 })
 
-test('importSection：库条目本身不合法（H 形却缺 properties）时显式失败', () => {
+test('importSection：库条目参数不全导致算不出来的截面，导入时显式失败', () => {
   const { workbench, libraries } = harness()
+  // 形状 h 缺 tw / tf：截面特性由形状公式算，缺尺寸就导入一条派生不出来的截面。
   const broken: SectionLibraryEntry = {
     entryId: 'HW200x200',
     name: 'HW200×200',
-    shape: 'H',
-    params: { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012 },
+    shape: 'h',
+    params: { h: 0.2, b: 0.2 },
   }
   libraries.register(sectionLibrary([broken]))
   workbench.open(blankDocument())
 
-  assert.throws(() => workbench.importSection('gb-cn', 'HW200x200'), /缺 properties/u)
+  assert.throws(() => workbench.importSection('gb-cn', 'HW200x200'), /必需参数缺失/u)
   assert.equal(workbench.document().sections.length, 0, '失败时不得留下半条定义')
 })
 

@@ -200,7 +200,7 @@ test('工作区列表包含旧版文档工作区（它是可点开的演示事�
 const BASELINES = [
   {
     workspace: 'portal-frame',
-    inputHash: 'cd95cda8',
+    inputHash: '5ea8cbdc',
     migratedFrom: undefined,
     cases: {
       恒载: { maxU: 1.0743182448e-3, sumRz: 60_000, sumRx: 0 },
@@ -210,7 +210,7 @@ const BASELINES = [
   },
   {
     workspace: 'cantilever',
-    inputHash: '1142bd23',
+    inputHash: 'b4e44354',
     migratedFrom: undefined,
     cases: {
       端部荷载: { maxU: 8.9582222222e-3, sumRz: 20_000, sumRx: 0 },
@@ -220,7 +220,7 @@ const BASELINES = [
     // 旧版文档：实体编号与 v2 悬臂梁一致，所以升级后派生出的 IR 逐字节相同——
     // 连 inputHash 都必须相同；响应额外带 migratedFrom=1。
     workspace: 'cantilever-v1',
-    inputHash: '1142bd23',
+    inputHash: 'b4e44354',
     migratedFrom: 1,
     cases: {
       端部荷载: { maxU: 8.9582222222e-3, sumRz: 20_000, sumRx: 0 },
@@ -444,11 +444,18 @@ test('真机：As=∞ 复现迁移前的 Euler 基准（退化路径等价旧内
       }),
     }
     const restoredHash = hashAnalysisModel(stripped)
-    t.diagnostic(`${workspace}: 去掉 nu/Asu/Asv 后 inputHash=${restoredHash}（旧值 ${oldHash}）`)
-    assert.equal(
+    t.diagnostic(
+      `${workspace}: 去掉 nu/Asu/Asv 后 inputHash=${restoredHash}（旧值 ${oldHash}）` +
+        '——不再相等是预期的：v6 同时把截面特性改为按形状注册表计算（props 不再有 b/h）。',
+    )
+    // 这条断言原本用来证明"派生改动只有这三个键"。引入形状注册表（v6）后该前提不再成立：
+    // 截面特性来源、J 的公式、props 的键集合都变了，哈希不可能回到 v5 之前的值。
+    // 现在它守的是**另一件事**：哈希对 props 的增删敏感（去掉三个键必须改变哈希），
+    // 否则 `inputHash` 就漏覆盖了 As/ν 这些直接影响刚度的量。
+    assert.notEqual(
       restoredHash,
-      oldHash,
-      `${workspace}: 去掉 nu/Asu/Asv 后 inputHash 应回到旧值——派生改动应只有这三个键`,
+      hashAnalysisModel(derived.model),
+      `${workspace}: 去掉 nu/Asu/Asv 必须改变 inputHash——否则哈希漏覆盖了剪切面积与泊松比`,
     )
   }
 })

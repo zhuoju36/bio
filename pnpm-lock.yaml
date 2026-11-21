@@ -149,6 +149,12 @@ importers:
       '@zhuoju36/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../bio-plugin-struct-workbench
+      '@zhuoju36/bio-struct-model':
+        specifier: workspace:*
+        version: link:../bio-struct-model
+      '@zhuoju36/bio-struct-solver-femrs':
+        specifier: workspace:*
+        version: link:../bio-struct-solver-femrs
 
   packages/bio-plugin-norm-cn:
     dependencies:

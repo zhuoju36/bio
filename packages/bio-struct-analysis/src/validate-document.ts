@@ -52,7 +52,22 @@ import type {
 // "校验器说没改、导入却认为改过"，于是文档里多出一条看不出原因的重复定义。
 // 这两个函数住在 `libraries.ts`（库契约），这里直接复用。
 import { sameMaterialPhysics, sameSectionDefinition } from './libraries.ts'
+// 形状参数表、主轴转角区间与"能不能算"的判定必须与派生层**同一份实现**：
+// 校验器说"参数齐全"、派生却算不出来（或反过来），用户会看到自相矛盾的报告。
+import {
+  PRINCIPAL_ANGLE_RANGE,
+  createBuiltinSectionShapeRegistry,
+  isValidPrincipalAngle,
+} from './section-shapes.ts'
 import type { StructSpecializationRegistry } from './specialization.ts'
+
+/**
+ * 内置形状注册表（只用于校验）。
+ *
+ * 参数表从 `section-shapes.ts` 来，不在这里另写一份——
+ * 校验口径与派生公式漂移的代价是"文档检查通过、求解时才报缺参数"。
+ */
+const BUILTIN_SECTION_SHAPES = createBuiltinSectionShapeRegistry()
 
 /** 问题级别。 */
 export type DocumentIssueSeverity = 'error' | 'warning'
@@ -959,25 +974,146 @@ export function validateProjectDocument(
     }
   }
 
-  // ── 截面特性 ───────────────────────────────────────────────────
+  // ── 截面：形状 / 参数 / 主轴转角 / 特性 ────────────────────────
+  // 校验器**不调用** compute：compute 遇到几何矛盾会抛错，而本函数承诺不抛异常。
+  // 这里只查"公式能不能拿到参数"（形状已知、必填项齐全且为正），
+  // 几何自相矛盾（如腹板净高 ≤ 0）留给派生显式失败——那时才知道具体是什么形状。
   for (const section of sections) {
+    const label = `截面 ${formatScalar(section.name)}（id ${formatScalar(section.id)}）`
     const originIssue = originProblem(section.origin)
     if (originIssue !== undefined) {
       add(
         'section-origin-invalid',
-        `截面 ${formatScalar(section.name)}（id ${formatScalar(section.id)}）的 origin 不合法：` +
+        `${label} 的 origin 不合法：` +
           `${originIssue}；该来源会被当成无来源，ADR-0019 的溯源与去重会被静默绕过。` +
           '请改成 { kind: \'manual\' } 或 { kind: \'library\', libraryId, libraryVersion, entryId }。',
         'warning',
         section.id,
       )
     }
+
     const properties = section.properties
+    const shape = section.shape
+    const spec = typeof shape === 'string' ? BUILTIN_SECTION_SHAPES.get(shape) : undefined
+    // 有 properties 时形状只是个标签：派生走显式特性、不看参数。这种文档仍然能算，
+    // 所以未知形状只报 warning；没有 properties 时未知形状等于"这条截面算不出来"，
+    // 必须是 error，否则用户拿着一个"校验通过"的文档在求解时才炸。
+    if (spec === undefined) {
+      const computable = properties !== undefined && isRecord(properties)
+      add(
+        'section-shape-unknown',
+        `${label} 的形状 ${describeValue(shape)} 不被本程序识别；` +
+          `可用形状：${BUILTIN_SECTION_SHAPES.list()
+            .map((candidate) => candidate.kind)
+            .join(' / ')}。` +
+          (computable
+            ? '该截面给出了 properties，仍可按显式特性计算；但形状名可能来自更新版本的文档，请升级程序或改正该值。'
+            : '没有 properties 时无法按形状计算截面特性（A/Iu/Iv/J），派生会失败；请改正形状或直接给出 properties。'),
+        computable ? 'warning' : 'error',
+        section.id,
+      )
+    }
+
+    // 参数校验只在"按形状算"（没有 properties）时做：properties 是权威值，
+    // 参数不参与计算；一份给了 properties 的老文档不该因为 params 缺键就打不开。
+    if (spec !== undefined && properties === undefined) {
+      const params = section.params
+      if (!isRecord(params)) {
+        add(
+          'section-params-invalid',
+          `${label} 的 params 必须是对象（键名由形状 ${spec.kind} 决定，单位米）；` +
+            '没有 properties 时派生只能按 params 计算，缺参数就算不出截面特性。',
+          'error',
+          section.id,
+        )
+      } else {
+        const missing = Object.entries(spec.params)
+          .filter(([key, meta]) => meta.required && !isFiniteNumber(params[key]))
+          .map(([key, meta]) => `${key}（${meta.label}）`)
+        if (missing.length > 0) {
+          add(
+            'section-params-missing',
+            `${label} 是形状 ${spec.kind}（${spec.label}），但 params 缺少必需参数：${missing.join(' / ')}。` +
+              `单位是米；请补上这些尺寸，或直接给出 properties（A/Iu/Iv/J）。` +
+              '派生不猜截面尺寸。',
+            'error',
+            section.id,
+          )
+        }
+        const nonPositive = Object.entries(spec.params)
+          .filter(([key]) => params[key] !== undefined && !(isFiniteNumber(params[key]) && params[key] > 0))
+          .map(([key]) => key)
+        if (nonPositive.length > 0) {
+          add(
+            'section-params-invalid',
+            `${label} 的 params 中 ${nonPositive.join(' / ')} 不是正的有限数；` +
+              '尺寸为 0/负/NaN 会让刚度矩阵失去物理意义。请改正这些参数（米）。',
+            'error',
+            section.id,
+          )
+        }
+        const unknown = Object.keys(params).filter((key) => !Object.hasOwn(spec.params, key))
+        if (unknown.length > 0) {
+          add(
+            'section-params-unknown',
+            `${label} 的 params 里有形状 ${spec.kind} 不认识的键：${unknown.join(' / ')}；` +
+              `该形状可用参数：${Object.keys(spec.params).join(' / ')}。` +
+              '拼错的键会被公式忽略（然后以"缺必需参数"报出来），请对照参数表改正。',
+            'warning',
+            section.id,
+          )
+        }
+      }
+
+      if (spec.kind === 'polygon') {
+        const outline = section.outline
+        if (!Array.isArray(outline) || outline.length < 3) {
+          add(
+            'section-outline-invalid',
+            `${label} 是形状 polygon，但 outline 不是至少 3 个点的数组（米，逆时针）；` +
+              '轮廓点放在顶层 outline 字段，`params` 放不下点列。没有轮廓就算不出面积与惯性矩。',
+            'error',
+            section.id,
+          )
+        } else {
+          const badIndex = outline.findIndex(
+            (point: unknown) =>
+              !Array.isArray(point) ||
+              point.length !== 2 ||
+              !point.every((value) => isFiniteNumber(value)),
+          )
+          if (badIndex >= 0) {
+            add(
+              'section-outline-invalid',
+              `${label} 的 outline 第 ${badIndex + 1} 个点不是 2 个有限数值（米）；` +
+                'NaN / Infinity 会污染整张刚度矩阵。',
+              'error',
+              section.id,
+            )
+          }
+        }
+      }
+    }
+
+    // 主轴转角与 properties 无关：它描述的是"截面相对几何轴转了多少"，
+    // 显式特性路径同样要把它带进求解（否则弯曲刚度分配到错误方向）。
+    if (section.principalAngle !== undefined && !isValidPrincipalAngle(section.principalAngle)) {
+      add(
+        'section-principal-angle-invalid',
+        `${label} 的 principalAngle=${formatScalar(section.principalAngle)} 非法：` +
+          `必须是有限数且在 ${PRINCIPAL_ANGLE_RANGE} 内（弧度，主轴相对 b 轴的转角）。` +
+          '常见的两种错法是把角度当弧度填，和把 −π/2、π/2 之外的值当成合法区间；' +
+          '角钢/冷弯 Z 形的主轴确实是斜的，填错会让弯曲刚度静默分配到错误方向。',
+        'error',
+        section.id,
+      )
+    }
+
     if (properties === undefined) continue
     if (!isRecord(properties)) {
       add(
         'document-malformed',
-        `截面 ${formatScalar(section.id)}（${formatScalar(section.name)}）的 properties 必须是对象；已跳过特性检查。`,
+        `${label} 的 properties 必须是对象；已跳过特性检查。`,
         'error',
         section.id,
       )
@@ -990,7 +1126,7 @@ export function validateProjectDocument(
     if (invalid.length > 0) {
       add(
         'section-properties-invalid',
-        `截面 ${formatScalar(section.id)}（${formatScalar(section.name)}）的 properties 中 ${invalid.join(' / ')} ` +
+        `${label} 的 properties 中 ${invalid.join(' / ')} ` +
           '缺失或不是正数；给出 properties 时 A/Iu/Iv/J 必须齐全且 > 0，' +
           '否则刚度矩阵无据可依。',
         'error',
