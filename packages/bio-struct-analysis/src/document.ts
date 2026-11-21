@@ -192,14 +192,38 @@ export const TAPER_DEFAULT_SEGMENTS = 4
 export const TAPER_MIN_SEGMENTS = 1
 
 /**
- * `taperSegments` 的最大值。
+ * `taperSegments` 的最大值（**每两个桩号之间**的细分份数）。
  *
- * 64 是**保护性上限**，不是物理限制：总段数 = (桩号数 − 1) × taperSegments。
- * 上限防止一份手改/生成错误的文档把单元数与自由度推到百万级，把"能不能算"
- * 变成一个内存问题而不是收敛问题。需要更细的离散时，应增加桩号（用桩号表达
- * "哪里要细"），而不是无限拉高份数。
+ * 它单独**不能**限制总段数：总段数 =（桩号数 − 1）× `taperSegments`，
+ * 只限份数时桩号数一多，总段数照样可以到任意大（桩号数本身无上限）。
+ * 因此保护性上限拆成三条（都只是保护性上限，不是物理限制）：
+ *
+ *  - {@link TAPER_STATION_MAX}：桩号数上限；
+ *  - {@link TAPER_MAX_SEGMENTS}：每两个桩号之间的份数上限（本常量）；
+ *  - {@link TAPER_TOTAL_SEGMENTS_MAX}：单构件总段数上限。
+ *
+ * 目的是防止一份手改 / 生成错误的文档把单元数与自由度推到内存问题级别，
+ * 让"能不能算"退化成资源问题而不是收敛问题。需要更细的离散时，应增加桩号
+ * （用桩号表达"哪里要细"），而不是无限拉高份数。
  */
 export const TAPER_MAX_SEGMENTS = 64
+
+/**
+ * 变截面构件**桩号数**的上限。
+ *
+ * 与 {@link TAPER_MAX_SEGMENTS} 一起决定总段数上界；只限份数不限桩号数时，
+ * "64 上限"可以被"很多桩号 × 64 份"绕过。
+ */
+export const TAPER_STATION_MAX = 64
+
+/**
+ * 单根变截面构件**总段数**的上限（= 结点数 − 1）。
+ *
+ * 总段数 =（桩号数 − 1）× 每两桩号之间的份数（缺省
+ * {@link TAPER_DEFAULT_SEGMENTS}）。两条分项上限的乘积（64 × 64 = 4096）
+ * 本身仍可能让一根构件产出数千个单元，所以总段数单独再设一道 256 的上限。
+ */
+export const TAPER_TOTAL_SEGMENTS_MAX = 256
 
 /**
  * 变截面的一个桩号：沿杆长某个归一化位置上的截面。
@@ -699,7 +723,13 @@ export interface Support {
   readonly fixed?: number
   /** 弹簧刚度，6 个分量；`preset: 'spring'` 时必须给出。 */
   readonly springs?: SixDof
-  /** 支座沉降，6 个分量（m / rad）。 */
+  /**
+   * 支座沉降，6 个分量（m / rad），按 `uX, uY, uZ, θX, θY, θZ` 顺序。
+   *
+   * 值沿该分量的**全局正方向**；向下沉降（全局 Z 向上时）请写 `-δ`。
+   * 派生原样转写进 IR 的 `Restraint.settlement`，适配层再原样交给内核
+   * `setConstraint`——任何一层翻转符号，反力都会变成反号。
+   */
   readonly settlement?: SixDof
 }
 
@@ -874,6 +904,58 @@ export interface LoadPatternRef {
 }
 
 /**
+ * 时间序列荷载的时程类型。
+ *
+ * 三种时程由内核 `TimeSeries` 原样定义（`femrs/crates/fem-core/src/transient.rs`）：
+ *
+ * | `kind` | 含义 | 用到哪些字段 |
+ * |---|---|---|
+ * | `const` | 常量 `a` | `a` |
+ * | `linear` | `a + b·t` | `a`、`b`（缺省 0） |
+ * | `trig` | `a·sin(2πt/b + c)` | `a`、`b`（周期，必须 > 0）、`c`（相位，缺省 0） |
+ */
+export const TIME_SERIES_KINDS = ['const', 'linear', 'trig'] as const
+
+export type TimeSeriesKind = (typeof TIME_SERIES_KINDS)[number]
+
+/**
+ * 运行时值是否是已登记的时程类型（外部文档的 `kind` 不受类型约束）。
+ */
+export function isTimeSeriesKind(value: unknown): value is TimeSeriesKind {
+  return typeof value === 'string' && (TIME_SERIES_KINDS as readonly string[]).includes(value)
+}
+
+/**
+ * 文档层的**结点时间序列荷载**（时程分析用）。
+ *
+ * 与 IR 的 `TimeSeriesLoad` 同形，`kind` 的语义见 {@link TIME_SERIES_KINDS}。
+ *
+ * ⚠️ `node` / `dof` 是**派生后分析模型**的结点号与自由度序号（0..5），
+ * 不是文档实体的 id：文档层没有"结点"实体，结点由构件几何合并得到。
+ * 这是时程荷载与其它荷载（锚在构件端点上）的不同之处，原因是内核的时程荷载
+ * 是模型级 `addPattern(node, dof, ...)`，需要落到具体自由度上。派生把这两个字段
+ * 原样转写进 IR；增删构件可能改变结点合并顺序，此时应重新核对结点号。
+ */
+export interface DocumentTimeSeriesLoad {
+  /** 派生后分析模型的结点编号。 */
+  readonly node: number
+  /** 作用的自由度序号，0..5（与 IR 一致）。 */
+  readonly dof: number
+  /** 时程类型；语义见 {@link TIME_SERIES_KINDS}。 */
+  readonly kind: TimeSeriesKind
+  /**
+   * `const` 的值 / `linear` 的初值 / `trig` 的幅值（N 或 N·m，随自由度）。
+   *
+   * 必须有限；`NaN` / `Infinity` 会让整条时程历史变成 NaN，内核不会报错。
+   */
+  readonly a: number
+  /** `linear` 的斜率（1/s）或 `trig` 的周期（s）。`trig` 时必须 > 0。 */
+  readonly b?: number
+  /** `trig` 的相位（rad）；缺省 0。 */
+  readonly c?: number
+}
+
+/**
  * 荷载工况：样式的**线性组合**。
  *
  * v1 的 `kind` / `gravity` / `loads` 已全部移到 {@link LoadPattern}：
@@ -881,12 +963,23 @@ export interface LoadPatternRef {
  *
  * `patterns` **不得为空**：没有荷载的工况算出来是零，却会在结果里占据一个
  * "已求解"的位置——要么删掉该工况，要么补上参与的样式。
+ *
+ * 例外是**时程工况**：它可以用 {@link DocumentLoadCase.timeSeries} 表达外载，
+ * 此时 `patterns` 可以为空（时程分析只施加时间序列荷载，静态样式展开值会被忽略）。
  */
 export interface DocumentLoadCase {
   /** 工况编号，同一类实体中唯一，删除不复用。 */
   readonly id: number
   readonly name: string
   readonly patterns: readonly LoadPatternRef[]
+  /**
+   * 结点**时间序列荷载**；只在 `analysisConfig.type === 'time-history'` 时生效。
+   *
+   * ⚠️ 时程分析一次只跑一条带 `timeSeries` 的工况，多条时求解器显式失败。
+   * 与 `patterns` 同时给出时，样式展开出的静态荷载（IR 的 `forces` /
+   * `elementLoads`）会被**忽略**——校验器对此报 warning，绝不静默相加。
+   */
+  readonly timeSeries?: readonly DocumentTimeSeriesLoad[]
 }
 
 /** 组合种类：基本 / 标准 / 准永久 / 偶然。 */
@@ -1072,6 +1165,36 @@ export interface ConvergenceSettings {
 }
 
 /**
+ * 时程分析的积分参数（文档层）。
+ *
+ * 参数直接决定结果（步长影响精度、步数影响总时长），所以必须存在文档里、
+ * 进 `inputHash`；"用哪组积分参数"不能是藏在代码里的默认值，否则同一份文档
+ * 半年后算不出同样的结果。`analysisConfig.type === 'time-history'` 时必填。
+ *
+ * Rayleigh 系数在这里与 {@link DampingSettings.rayleigh} 是**两处来源**：
+ * 前者是时程分析的直接输入（优先），后者是通用阻尼设置（缺省时才用）。
+ * 单给阻尼比 `ratio` 仍无法用于时程——ζ → (α, β) 需要频率，派生阶段拿不到。
+ */
+export interface TimeHistorySettings {
+  /** 时间步长（s），必须 > 0。 */
+  readonly dt: number
+  /** 步数，必须是 ≥ 1 的整数；总时长 = `dt × steps`。 */
+  readonly steps: number
+  /**
+   * Rayleigh 质量阻尼系数 α（`C = αM + βK`）。
+   *
+   * 给出时优先于 `damping.rayleigh[0]`；必须有限且 ≥ 0，缺省 0 = 无质量比例阻尼。
+   */
+  readonly rayleighMass?: number
+  /**
+   * Rayleigh 刚度阻尼系数 β（`C = αM + βK`）。
+   *
+   * 给出时优先于 `damping.rayleigh[1]`；必须有限且 ≥ 0，缺省 0 = 无刚度比例阻尼。
+   */
+  readonly rayleighStiffness?: number
+}
+
+/**
  * 分析设置。
  *
  * 这是特化插件可以给默认值的四项能力之一（ADR-0017 §四），但默认值一旦落进文档
@@ -1084,6 +1207,8 @@ export interface AnalysisConfig {
   readonly massSource?: MassSource
   readonly damping?: DampingSettings
   readonly convergence?: ConvergenceSettings
+  /** 时程积分参数；`type: 'time-history'` 时**必填**（校验器报 error）。 */
+  readonly timeHistory?: TimeHistorySettings
 }
 
 /**
