@@ -1479,3 +1479,102 @@ test('run：buckling 不给 caseName 时把完整模型交给求解器（由求�
     '参考工况由求解器按自己的规则确定（多工况未指定时会显式失败）',
   )
 })
+
+/* ────────────────────── 时程分析编排（T-timehistory） ────────────────────── */
+
+const TIME_HISTORY_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+  type: 'time-history',
+  discretization: { segmentsPerMember: 1 },
+  assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+}
+
+/** 时程结果替身：时程不按工况叠加，cases 为空。 */
+function timeHistoryResult(solverId: string): SolveResult {
+  return {
+    cases: {},
+    timeHistory: {
+      dt: 0.01,
+      steps: 2,
+      times: [0, 0.01, 0.02],
+      displacements: [
+        new Float64Array(12),
+        Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.003 : 0)),
+        Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? 0.001 : 0)),
+      ],
+      peak: Array.from({ length: 12 }, (_, dof) => ({
+        dof,
+        value: dof === 8 ? -0.003 : 0,
+        time: dof === 8 ? 0.01 : 0,
+      })),
+    },
+    provenance: {
+      solverId,
+      solverVersion: '9.9.9-test',
+      inputHash: 'time-history-input',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+}
+
+test('run：time-history 模型走同一条管线，返回时程结果、cases 为空、analysisType=time-history', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'time-history-solver',
+    supportedAnalysisTypes: ['linear', 'time-history'],
+    solve: async () => timeHistoryResult('time-history-solver'),
+  })
+  solvers.register(solver)
+  workbench.open({ ...loadedDocument(), analysisConfig: TIME_HISTORY_ANALYSIS_CONFIG })
+
+  const run = await workbench.run()
+
+  assert.equal(run.analysisType, 'time-history')
+  assert.equal(Object.keys(run.result.cases).length, 0, '时程不按工况叠加')
+  assert.ok(run.result.timeHistory, '应缓存时程结果')
+  assert.equal(run.result.timeHistory.dt, 0.01)
+  assert.equal(run.result.timeHistory.steps, 2)
+  assert.equal(run.result.timeHistory.peak[8]!.value, -0.003)
+  assert.equal(run.result.modal, undefined)
+  assert.equal(run.result.buckling, undefined)
+
+  // 派生出的 IR 必须带分析类型与积分参数：否则 linear → time-history 的输入哈希
+  // 可能不变，旧结果不会被判为过期（静默降级）。
+  const passed = solver.calls[0]!.model
+  assert.equal(passed.analysisType, 'time-history')
+  assert.deepEqual(passed.analysisOptions, { timeHistory: { dt: 0.01, steps: 100 } })
+})
+
+test('run：time-history 传 caseName 只把该工况交给求解器，组合如实报告跳过', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'time-history-solver',
+    supportedAnalysisTypes: ['linear', 'time-history'],
+    solve: async () => timeHistoryResult('time-history-solver'),
+  })
+  solvers.register(solver)
+  workbench.open({ ...loadedDocument(), analysisConfig: TIME_HISTORY_ANALYSIS_CONFIG })
+
+  const run = await workbench.run({ caseName: '恒载' })
+
+  assert.equal(run.analysisType, 'time-history')
+  assert.equal(run.caseName, '恒载')
+  assert.equal(Object.keys(run.result.cases).length, 0)
+  // 只解一条工况：其余工况与引用它的组合都不交给求解器（与屈曲同一条过滤规则）。
+  const passed = solver.calls[0]!.model
+  assert.deepEqual(passed.loadCases?.map((loadCase) => loadCase.name), ['恒载'])
+  assert.deepEqual(passed.combinations?.map((combination) => combination.name), ['恒载组合'])
+  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合'])
+})
+
+test('run：只支持 linear 的求解器遇到 time-history 模型显式失败（no-solver，消息含分析类型）', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver({ solverId: 'static-only', supportedTypes: ['frame3d'] }))
+  workbench.open({ ...loadedDocument(), analysisConfig: TIME_HISTORY_ANALYSIS_CONFIG })
+
+  await assert.rejects(workbench.run(), (error: unknown) => {
+    assert.match(String(error), /no-solver/)
+    assert.match(String(error), /time-history/)
+    return true
+  })
+})
