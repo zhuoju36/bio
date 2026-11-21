@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
   SHELL4_PRESSURE_COMPONENT,
+  TRUSS_COROTATIONAL_ELEMENT_TYPE,
   ElementTypeRegistry,
   checkTypeSupport,
   collectRequiredTypes,
@@ -167,4 +169,74 @@ test('单元类型：shell4 的分量个数不对时校验器报 element-load-co
   assert.equal(report.ok, false)
   const issue = report.issues.find((candidate) => candidate.code === 'element-load-components')
   assert.match(issue?.message ?? '', /应为 3 个，实际 2/)
+})
+
+/* ────────────────── 共旋单元类型（几何非线性静力） ────────────────── */
+
+test('单元类型：共旋梁柱声明与线性 frame3d 的分量语义一致（6 分量、支持 1/2）', () => {
+  // 分量语义必须一致：非线性派生只换单元类型，不换 IR 的荷载分量约定；
+  // 能不能施加 udl 由**分析类型**（nonlinear-static）决定，不由类型声明决定。
+  assert.equal(FRAME3D_COROTATIONAL_ELEMENT_TYPE.id, 'frame3d-corotational')
+  assert.equal(FRAME3D_COROTATIONAL_ELEMENT_TYPE.nodeCount, 2)
+  assert.equal(FRAME3D_COROTATIONAL_ELEMENT_TYPE.loadComponents, 6)
+  assert.deepEqual(FRAME3D_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents, [1, 2])
+  assert.deepEqual(FRAME3D_COROTATIONAL_ELEMENT_TYPE.requiredProps, ['E', 'bDir', 'hDir'])
+})
+
+test('单元类型：共旋桁架声明 2 结点 / 3 分量 / 不支持任何分布荷载', () => {
+  assert.equal(TRUSS_COROTATIONAL_ELEMENT_TYPE.id, 'truss-corotational')
+  assert.equal(TRUSS_COROTATIONAL_ELEMENT_TYPE.nodeCount, 2)
+  assert.equal(TRUSS_COROTATIONAL_ELEMENT_TYPE.loadComponents, 3)
+  assert.deepEqual(
+    TRUSS_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents,
+    [],
+    '内核 addTrussCorotational 没有 udl 入口，声明为空才是如实表达',
+  )
+  assert.deepEqual(TRUSS_COROTATIONAL_ELEMENT_TYPE.requiredProps, ['E', 'A'])
+})
+
+test('单元类型：共旋类型可登记进注册表，且能力声明本身合法', () => {
+  const registry = new ElementTypeRegistry()
+  registry.register(FRAME3D_COROTATIONAL_ELEMENT_TYPE)
+  registry.register(TRUSS_COROTATIONAL_ELEMENT_TYPE)
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [1, 0, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d-corotational',
+        nodes: [1, 2],
+        props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+      },
+      { id: 2, type: 'truss-corotational', nodes: [1, 2], props: { E: 3.0e10, A: 0.01 } },
+    ],
+    analysisType: 'nonlinear-static',
+  }
+  const report = validateAnalysisModel(model, registry)
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  const support = checkTypeSupport(model, registry)
+  assert.deepEqual(support.required, ['frame3d-corotational', 'truss-corotational'])
+  assert.equal(support.ok, true)
+})
+
+test('单元类型：共旋梁柱缺 bDir 时报 element-prop-missing（与 frame3d 同一套属性要求）', () => {
+  const registry = new ElementTypeRegistry()
+  registry.register(FRAME3D_COROTATIONAL_ELEMENT_TYPE)
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [1, 0, 0] },
+    ],
+    elements: [{ id: 1, type: 'frame3d-corotational', nodes: [1, 2], props: { E: 3.0e10 } }],
+    analysisType: 'nonlinear-static',
+  }
+  const report = validateAnalysisModel(model, registry)
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((candidate) => candidate.code === 'element-prop-missing')
+  assert.match(issue?.message ?? '', /缺少必需属性 bDir/)
 })

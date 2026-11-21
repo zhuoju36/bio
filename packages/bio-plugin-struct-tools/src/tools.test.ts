@@ -167,9 +167,16 @@ const DEFAULT_CASES: Readonly<Record<string, CaseResult>> = {
 class FakeSolver implements StructSolverService {
   readonly solverId = 'fake'
   readonly solverVersion = '0.0.0-test'
-  readonly supportedTypes = ['frame3d']
-  // 三类都声明：本文件的替身既服务静力用例，也服务模态/屈曲摘要用例。
-  readonly supportedAnalysisTypes = ['linear', 'modal', 'buckling', 'time-history'] as const
+  // 共旋单元也声明：本文件的替身要服务 nonlinear-static 的派生模型。
+  readonly supportedTypes = ['frame3d', 'frame3d-corotational']
+  // 五类都声明：本文件的替身既服务静力用例，也服务模态/屈曲/时程/非线性摘要用例。
+  readonly supportedAnalysisTypes = [
+    'linear',
+    'nonlinear-static',
+    'modal',
+    'buckling',
+    'time-history',
+  ] as const
   calls = 0
   gate: Promise<void> | undefined = undefined
   result: SolveResult = makeResult()
@@ -347,13 +354,22 @@ interface RunOutput {
   readonly ranAt: string
   readonly stale: boolean
   readonly note: string
-  readonly analysisType: 'linear' | 'modal' | 'buckling' | 'time-history'
+  readonly analysisType: 'linear' | 'nonlinear-static' | 'modal' | 'buckling' | 'time-history'
   readonly caseName?: string
   readonly skippedCombinations?: readonly { readonly name: string; readonly reason: string }[]
   readonly cases: readonly RunCase[]
   readonly modal?: ModalSummary
   readonly buckling?: { readonly factors: readonly number[] }
   readonly timeHistory?: TimeHistorySummary
+  readonly nonlinear?: NonlinearSummary
+}
+
+interface NonlinearSummary {
+  readonly loadFactor: number
+  readonly converged: boolean
+  readonly iterations: number
+  readonly loadSteps: number
+  readonly residualTail: readonly number[]
 }
 
 interface TimeHistorySummary {
@@ -1301,6 +1317,35 @@ function documentWithAnalysisType(
   }
 }
 
+/**
+ * 几何非线性静力可解的文档：**一条工况 + 只有结点集中力**。
+ *
+ * `beamDocument()` 的恒载是 line load → 派生成 `elementLoads`，而 nonlinear-static
+ * 明确拒绝单元均布荷载（内核共旋单元没有 udl 入口）；另有两条工况也会被
+ * "一次只跑一条工况"拦下。这里换成一份满足非线性前提的最小文档。
+ */
+function nonlinearDocument(): ProjectDocument {
+  const base = beamDocument()
+  return {
+    ...base,
+    patterns: [
+      {
+        id: 6,
+        name: '端部力',
+        kind: 'dead',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+      },
+    ],
+    loadCases: [{ id: 7, name: '端部力', patterns: [{ patternId: 6, factor: 1 }] }],
+    loadCombinations: [],
+    analysisConfig: {
+      type: 'nonlinear-static',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+}
+
 test('struct.run：modal 只给频率/模态数/收敛，不吐振型数组', async () => {
   const harness = createHarness()
   harness.solver.result = {
@@ -1462,4 +1507,119 @@ test('struct.run：time-history 结果缺 timeHistory 字段时显式失败（�
   assert.equal(outcome.ok, false)
   if (outcome.ok) return
   assert.match(outcome.error, /没有 timeHistory/)
+})
+
+/* ───────────── 非线性摘要（nonlinear-static） ───────────── */
+
+test('struct.run：nonlinear-static 只给载荷因子/收敛/迭代数与末 3 个残差', async () => {
+  const harness = createHarness()
+  harness.solver.result = {
+    cases: {
+      端部力: {
+        displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.05 : 0)),
+      },
+    },
+    nonlinear: {
+      loadSteps: 4,
+      iterations: 23,
+      converged: true,
+      loadFactor: 1,
+      residualHistory: [
+        [1e-1, 1e-3, 1e-7],
+        [1e-2, 1e-5],
+        [1e-2, 1e-6],
+        // 末步：只有最后 3 个应进摘要。
+        [1e-1, 5e-2, 1e-4, 3e-8],
+      ],
+      stepIterations: [3, 2, 2, 4],
+      displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.05 : 0)),
+      reactions: new Float64Array(12),
+    },
+    provenance: {
+      solverId: 'fake',
+      solverVersion: '0.0.0-test',
+      inputHash: 'nonlinear-input',
+      elementTypes: ['frame3d-corotational'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+  harness.analysis.open(nonlinearDocument())
+
+  const outcome = await call(harness.tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.analysisType, 'nonlinear-static')
+  assert.ok(value.nonlinear, '应给出非线性摘要')
+  assert.deepEqual(value.nonlinear, {
+    loadFactor: 1,
+    converged: true,
+    iterations: 23,
+    loadSteps: 4,
+    // 末步序列的最后 3 个（不是全部步拼起来、也不是全部点）。
+    residualTail: [5e-2, 1e-4, 3e-8],
+  })
+
+  // 关键：完整残差历史（每步每迭代）与整条位移数组都不得进摘要。
+  assert.equal(JSON.stringify(value).includes('residualHistory'), false)
+  assert.equal(JSON.stringify(value).includes('displacements'), false)
+  assert.equal('stepIterations' in value.nonlinear, false)
+  assert.equal('residualHistory' in value.nonlinear, false)
+
+  // cases 只有一条参考工况（非线性不按工况叠加）。
+  assert.deepEqual(
+    value.cases.map((item) => item.caseName),
+    ['端部力'],
+  )
+  assert.match(value.note, /几何非线性静力/)
+  assert.match(value.note, /23/)
+})
+
+test('struct.run：nonlinear-static 不收敛时如实返回标记（是否失败由编排层决定）', async () => {
+  // 工作台 run() 会直接抛错，但工具层面对一份"已经是结果"的对象要如实报告，
+  // 不能把 converged=false 改写成 true，也不能假装没给这个字段。
+  const run: AnalysisRun = {
+    ...fakeRun(6, {
+      端部力: {
+        displacements: Float64Array.from({ length: 6 }, () => 0),
+      },
+    }),
+    analysisType: 'nonlinear-static',
+    result: {
+      ...makeResult({
+        端部力: { displacements: new Float64Array(6) },
+      }),
+      nonlinear: {
+        loadSteps: 2,
+        iterations: 30,
+        converged: false,
+        loadFactor: 0.5,
+        residualHistory: [[1e-1, 1e-2], [1e-1, 5e-2]],
+        stepIterations: [2, 2],
+        displacements: new Float64Array(6),
+      },
+    },
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+  assert.equal(value.nonlinear?.converged, false)
+  assert.equal(value.nonlinear?.loadFactor, 0.5)
+  assert.deepEqual(value.nonlinear?.residualTail, [1e-1, 5e-2])
+  assert.match(value.note, /未收敛/)
+})
+
+test('struct.run：nonlinear-static 结果缺 nonlinear 字段时显式失败（不编收敛标记）', async () => {
+  const run: AnalysisRun = {
+    ...fakeRun(6, DEFAULT_CASES),
+    analysisType: 'nonlinear-static',
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /没有 nonlinear/)
 })

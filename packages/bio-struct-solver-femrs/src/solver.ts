@@ -1,8 +1,11 @@
 import {
   DEFAULT_MODAL_COUNT,
+  DEFAULT_NONLINEAR,
   ElementTypeRegistry,
+  FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_PRESSURE_COMPONENT,
+  TRUSS_COROTATIONAL_ELEMENT_TYPE,
   checkTypeSupport,
   hashAnalysisModel,
   validateAnalysisModel,
@@ -16,6 +19,7 @@ import type {
   ElementLocalEndForces,
   LocalEndForcesOmission,
   ModalOutcome,
+  NonlinearOutcome,
   Provenance,
   SolveOptions,
   SolveResult,
@@ -31,7 +35,7 @@ import type {
   FemrsModalResult,
   FemrsModel,
   FemrsModule,
-  FemrsStaticResult,
+  FemrsNonlinearResult,
   FemrsTransientResult,
 } from './module.ts'
 
@@ -61,19 +65,37 @@ export interface FemrsSolverOptions {
  * `shell4` 自本任务起接通（内核 `addShell4` 早已存在，此前 bio 侧没接）。
  * 壳的**面荷载**也一并接通：内核 `addShell4(..., pressure?)` 收一个沿单元法向的
  * 标量压力（`Shell4::pressure`），路由见本文件的 {@link FemrsSolver.#buildGeometry}。
+ *
+ * 共旋梁柱 / 共旋桁架自几何非线性任务起接通：它们**只能**在
+ * `analysisType: 'nonlinear-static'` 下使用（线性分析里出现会被显式拒绝，
+ * 见 {@link FemrsSolver.#buildGeometry}），避免"共旋单元按线性求解"的静默降级。
  */
-export const FEMRS_SUPPORTED_TYPES = ['frame3d', 'shell4'] as const
+export const FEMRS_SUPPORTED_TYPES = [
+  'frame3d',
+  FRAME3D_COROTATIONAL_ELEMENT_TYPE.id,
+  TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
+  'shell4',
+] as const
 
 /**
  * femrs 适配层支持的分析类型。
  *
- * 四条路径都已接通：`solveStatic` / `solveStaticWithGravity`（linear）、
- * `solveModal`（modal）、`solveBuckling`（buckling）、`solveTransient`（time-history）。
+ * 五条路径都已接通：`solveStatic` / `solveStaticWithGravity`（linear）、
+ * `solveModal`（modal）、`solveBuckling`（buckling）、`solveTransient`（time-history）、
+ * `solveNonlinear`（nonlinear-static，共旋单元 + Newton 增量加载）。
  *
  * P-Delta / 反应谱 / pushover 不在这里声明：内核没有对应入口，派生层与结果层也没接，
- * 声明了就会被 `pick` 选中、把未完成的链路暴露成"能算"。
+ * 声明了就会被 `pick` 选中、把未完成的链路暴露成"能算"。P-Δ **不**用
+ * nonlinear-static 冒充：两者是不同的分析假定（一次切线近似 vs. 变形后构形上的
+ * 平衡迭代），由 IR 校验显式拒绝（见 `validate.ts` 的 `analysis-type-unimplemented`）。
  */
-export const FEMRS_SUPPORTED_ANALYSIS_TYPES = ['linear', 'modal', 'buckling', 'time-history'] as const
+export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
+  'linear',
+  'nonlinear-static',
+  'modal',
+  'buckling',
+  'time-history',
+] as const
 
 /** 默认重力加速度（m/s²）；`LoadCase.gravity` 是系数，必须乘上它才是内核要的量。 */
 const DEFAULT_GRAVITY_ACCELERATION = 9.80665
@@ -152,6 +174,11 @@ export class FemrsSolver implements StructSolverService {
     // `loadComponents = 3` / `supportedLoadComponents = [2]` 是内核
     // "只收法向压力标量"的如实表达，不是"暂时多声明几个"。
     this.#types.register(SHELL4_ELEMENT_TYPE)
+    // 共旋单元的能力声明同样只有一份（契约包）。它们只在 nonlinear-static 下可用：
+    // 用在哪条分析路径由本适配层的 `#buildGeometry` 把关，类型声明只表达
+    // 分量语义与必需属性。
+    this.#types.register(FRAME3D_COROTATIONAL_ELEMENT_TYPE)
+    this.#types.register(TRUSS_COROTATIONAL_ELEMENT_TYPE)
   }
 
   async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
@@ -216,11 +243,20 @@ export class FemrsSolver implements StructSolverService {
           timeHistory: this.#solveTimeHistory(module, model, options),
           provenance,
         }
+      case 'nonlinear-static': {
+        const outcome = this.#solveNonlinearStatic(module, model, options)
+        return {
+          // 非线性不按工况叠加，但**保留一条参考工况**，让工具/结果统一读取位移与反力。
+          cases: outcome.cases,
+          nonlinear: outcome.nonlinear,
+          provenance,
+        }
+      }
       default:
         throw new Error(
           `femrs 适配层不支持分析类型 ${String(analysisType)}：` +
             `只支持 ${FEMRS_SUPPORTED_ANALYSIS_TYPES.join(' / ')}。` +
-            '请把文档的分析类型改成这四者之一（不会按线性静力凑合算）。',
+            '请把文档的分析类型改成这五者之一（不会按线性静力凑合算）。',
         )
     }
   }
@@ -407,6 +443,148 @@ export class FemrsSolver implements StructSolverService {
       parameters.rayleighStiffness,
     )
     return timeHistoryOutcomeOf(result, parameters, model.dofs, model.nodes.length)
+  }
+
+  /**
+   * 几何非线性静力：共旋单元 + Newton–Raphson 增量加载（内核 `solveNonlinear`）。
+   *
+   * ## 载荷路径
+   *
+   * 参考荷载只来自**一条**工况的结点集中力（`addLoad`），按
+   * `λ = 1/loadSteps … 1` 线性加载。自重与单元均布荷载由 IR 校验显式拒绝
+   * （内核非线性路径没有重力项、共旋单元不接受 udl），所以这里不施加它们——
+   * 也不会"顺手"把 gravity 折算成结点力：那是由调用方显式完成的工程判断。
+   *
+   * ## 结果口径
+   *
+   *  - `cases` 里只放**一条**参考工况（非线性不按工况叠加），位移/反力与非线性结果同源；
+   *  - 端力放进 `globalEndForces`，**不放** `localEndForces`：共旋单元给的是
+   *    **全局节点分量**，混进局部端力表会污染应力恢复（见 `CaseResult.globalEndForces`）；
+   *  - `converged === false` 时**照常返回**结果（残差/迭代数有诊断价值），
+   *    由编排层决定是否当作失败——求解器不替调用方吞掉"没收敛"这个事实。
+   */
+  #solveNonlinearStatic(
+    module: FemrsModule,
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): { cases: Record<string, CaseResult>; nonlinear: NonlinearOutcome } {
+    const loadCase = this.#nonlinearCase(model, options)
+    const parameters = this.#nonlinearParameters(model)
+
+    const femrsModel = new module.FemModel(model.dofs)
+    // `undefined` 载荷工况 = 不施加任何单元荷载；共旋单元也不接受 udl。
+    this.#buildGeometry(femrsModel, model, undefined, 'nonlinear')
+    this.#applyRestraints(femrsModel, model)
+    this.#applyLoads(femrsModel, loadCase)
+
+    const result = femrsModel.solveNonlinear(
+      parameters.loadSteps,
+      parameters.maxIter,
+      parameters.tolerance,
+    )
+    const nonlinear = nonlinearOutcomeOf(result)
+    const globalEndForces = elementEndForcesOf(result)
+
+    const cases = emptyCases()
+    cases[loadCase.name] = {
+      displacements: nonlinear.displacements,
+      reactions: result.reactions,
+      ...(globalEndForces === undefined ? {} : { globalEndForces }),
+    }
+    return { cases, nonlinear }
+  }
+
+  /**
+   * 几何非线性静力的**唯一**参考荷载工况。
+   *
+   * 规则与屈曲一致：给了 `options.caseName` 就用它；否则模型必须恰好一个工况。
+   * 多个工况时**绝不替调用方挑一条**——非线性结果对应的是"哪条工况加载到 1"，
+   * 挑错一条的结论看起来完整却答非所问。
+   */
+  #nonlinearCase(
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): NonNullable<AnalysisModel['loadCases']>[number] {
+    const cases = model.loadCases ?? []
+    if (options.caseName !== undefined) {
+      const found = cases.find((candidate) => candidate.name === options.caseName)
+      if (found === undefined) {
+        const available = cases.map((candidate) => JSON.stringify(candidate.name))
+        throw new Error(
+          `模型中没有工况 ${JSON.stringify(options.caseName)}，无法作为非线性静力的参考工况。` +
+            (available.length === 0
+              ? '当前模型没有任何荷载工况；几何非线性静力至少需要一个参考荷载工况。'
+              : `当前模型有：${available.join('、')}。请检查工况名是否拼错。`),
+        )
+      }
+      return found
+    }
+    if (cases.length === 0) {
+      throw new Error(
+        '几何非线性静力需要一个参考荷载工况，但模型没有荷载工况：' +
+          '求解的是"该工况的参考荷载从 0 加载到 1"的路径，没有参考荷载就无从定义。' +
+          '请先添加一个工况，并把荷载写成结点集中力（forces）。',
+      )
+    }
+    if (cases.length > 1) {
+      const names = cases.map((candidate) => JSON.stringify(candidate.name))
+      throw new Error(
+        `非线性静力一次只跑一条工况：模型有 ${cases.length} 个工况（${names.join('、')}）。` +
+          '请用 options.caseName 指定要跑的那条工况，或只保留一个工况——' +
+          '求解器不会替你挑一条："加载的是哪条工况"必须由调用方决定。',
+      )
+    }
+    const only = cases[0]
+    if (only === undefined) {
+      throw new Error('几何非线性静力需要参考荷载工况，但取不到第一个工况（模型数据异常）。')
+    }
+    return only
+  }
+
+  /**
+   * 非线性增量 / 收敛参数：`analysisOptions.nonlinear`，缺省 {@link DEFAULT_NONLINEAR}。
+   *
+   * 缺省**合法**（IR 校验也是这么判的）；给出时再兜一层合法性——
+   * `solve` 已先跑 IR 校验，但契约允许外部直接解 IR，且这些值直接决定
+   * "能不能收敛"，错值会变成长时间空转或一份假的收敛结果。
+   */
+  #nonlinearParameters(model: AnalysisModel): {
+    loadSteps: number
+    maxIter: number
+    tolerance: number
+  } {
+    const raw: unknown = model.analysisOptions?.nonlinear
+    // null 与 undefined 同义：JSON 存盘把"没有值"写成 null，按"未指定"处理。
+    if (raw === undefined || raw === null) return { ...DEFAULT_NONLINEAR }
+    if (typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error(
+        `analysisOptions.nonlinear=${describeValue(raw)} 非法：必须是对象 ` +
+          '{ loadSteps?, maxIter?, tolerance? }，或整个省略以使用缺省值。',
+      )
+    }
+    const record = raw as Readonly<Record<string, unknown>>
+    const loadSteps = record['loadSteps'] ?? DEFAULT_NONLINEAR.loadSteps
+    if (typeof loadSteps !== 'number' || !Number.isInteger(loadSteps) || loadSteps < 1) {
+      throw new Error(
+        `analysisOptions.nonlinear.loadSteps=${describeValue(loadSteps)} 非法：` +
+          '必须是 ≥ 1 的整数（载荷增量步数）。',
+      )
+    }
+    const maxIter = record['maxIter'] ?? DEFAULT_NONLINEAR.maxIter
+    if (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1) {
+      throw new Error(
+        `analysisOptions.nonlinear.maxIter=${describeValue(maxIter)} 非法：` +
+          '必须是 ≥ 1 的整数（每个增量步的 Newton 迭代上限）。',
+      )
+    }
+    const tolerance = record['tolerance'] ?? DEFAULT_NONLINEAR.tolerance
+    if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0) {
+      throw new Error(
+        `analysisOptions.nonlinear.tolerance=${describeValue(tolerance)} 非法：` +
+          '必须是正的有限数（残差相对容差）。',
+      )
+    }
+    return { loadSteps, maxIter, tolerance }
   }
 
   /**
@@ -656,7 +834,7 @@ export class FemrsSolver implements StructSolverService {
     // 端力是**可选**的：端力导出晚于本适配层，旧产物（以及单元测试里的替身模块）
     // 没有这三个字段。缺了就当作"该求解器不提供端力"，而不是补一组 0——
     // 后者会把"没算"写成"内力为零"（见 CaseResult.localEndForces 的说明）。
-    const localEndForces = elementLocalEndForcesOf(result)
+    const localEndForces = elementEndForcesOf(result)
 
     return {
       displacements: result.displacements,
@@ -681,11 +859,20 @@ export class FemrsSolver implements StructSolverService {
    *
    * `loadCase` 为 `undefined` 时表示**不施加任何单元荷载**（模态分析）：
    * 不是"施加了一个 0 荷载"，而是根本不传 udl / pressure。
+   *
+   * `mode` 决定**单元类型与分析的匹配**（不是"顺手换个分支"）：
+   *  - `'linear'`：`frame3d` 按线性求解；共旋单元出现在线性分析里**显式失败**
+   *    （共旋单元的切线只对非线性求解有意义）；
+   *  - `'nonlinear'`：共旋梁柱/桁架走内核非线性入口；线性 `frame3d` **显式失败**
+   *    （共旋与线性单元的端力口径不同——前者全局分量、后者局部 12 元组，
+   *    混在一张表里会让结果无法解释）。
+   * 壳单元两种模式都允许：内核允许线性单元与共旋单元混用，壳的端力本就是全局分量。
    */
   #buildGeometry(
     femrsModel: FemrsModel,
     model: AnalysisModel,
     loadCase: NonNullable<AnalysisModel['loadCases']>[number] | undefined,
+    mode: 'linear' | 'nonlinear' = 'linear',
   ): void {
     const coords = new Map<number, Vector3>()
     for (const node of model.nodes) {
@@ -698,7 +885,87 @@ export class FemrsSolver implements StructSolverService {
     const shellPressures = elementShellPressureByElement(loadCase)
 
     for (const element of model.elements) {
+      if (element.type === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id) {
+        if (mode !== 'nonlinear') {
+          throw new Error(
+            `单元 ${element.id} 是共旋单元（${FRAME3D_COROTATIONAL_ELEMENT_TYPE.id}），` +
+              '但本次分析不是 nonlinear-static：共旋单元的切线只对非线性求解有意义，' +
+              '在线性分析里使用它不会得到线性解，也不会得到大位移解。' +
+              '请把分析类型改为 nonlinear-static，或把该单元派生回 frame3d。',
+          )
+        }
+        const endpoints = frameEndpoints(element, coords)
+        const properties = this.#sectionProperties(element, endpoints.p1, endpoints.p2)
+        // 共旋单元只接受几何/材料参数：udl、hinge、density、有限剪切面积都会被
+        // 内核报 NOT_IMPLEMENTED。IR 校验已按分析类型拦下前三项，这里也不传，
+        // 让"共旋单元的能力边界"只有一个版本（而不是校验器一套、适配层又一套）。
+        // 剪切面积：共旋局部刚度是 Euler–Bernoulli，只接受省略/Infinity；
+        // 省略即"无剪切变形"，正是它的模型假定。
+        //
+        // ⚠️ **iy / iz 交叉传参**（针对 femrs 7629e2a 的内核缺陷，详见守卫测试
+        // `非线性真机：大位移悬臂双向与 Bisshopp–Drucker 对拍`）：
+        //
+        // 1. **缺陷位置**：`femrs/crates/fem-core/src/element/frame3d_corotational.rs`
+        //    的 `strain_energy` 把 `ky = E·iz/l` 配给 `tbi[1]`（绕局部 y 的转动）、
+        //    把 `kz = E·iy/l` 配给 `tbi[2]`（绕局部 z 的转动），与线性
+        //    `frame3d.rs::local_stiffness`（绕 y 用 iy、绕 z 用 iz）**恰好相反**。
+        // 2. **为什么以前没暴露**：只有 `Iy ≠ Iz` 的截面才看得出；内核自己的
+        //    Bisshopp–Drucker 验收用的是 `I = I` 对称截面，互换后恒等。
+        //    对矩形 / I 形截面，原样传参会让强弱轴静默互换——结果看起来正常、
+        //    不报错，挠度却差 `Iu/Iv` 倍。
+        // 3. **解除条件**：femrs 修复合并后，**删除这里的交叉传参并重跑守卫测试**。
+        //    守卫测试（矩形 `Iu≠Iv` + 双向加载 + 真机大位移对拍）是唯一判定器：
+        //    修复方向若弄反（两处都换 / 都不换），它会立刻从通过变成显著超差。
+        femrsModel.addFrame3DCorotational(
+          element.id,
+          endpoints.n1,
+          endpoints.n2,
+          properties.E,
+          properties.A,
+          // 交叉：当前内核共旋的 iy 槽位实际对应「绕局部 z」的惯性矩。
+          properties.Iz,
+          properties.Iy,
+          properties.J,
+          false,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          properties.nu,
+          undefined,
+          undefined,
+        )
+        continue
+      }
+      if (element.type === TRUSS_COROTATIONAL_ELEMENT_TYPE.id) {
+        if (mode !== 'nonlinear') {
+          throw new Error(
+            `单元 ${element.id} 是共旋桁架（${TRUSS_COROTATIONAL_ELEMENT_TYPE.id}），` +
+              '但本次分析不是 nonlinear-static：共旋桁架没有线性小位移入口。' +
+              '请把分析类型改为 nonlinear-static，或改用支持线性桁架的求解器。',
+          )
+        }
+        const endpoints = frameEndpoints(element, coords)
+        const truss = this.#trussProperties(element)
+        femrsModel.addTrussCorotational(
+          element.id,
+          endpoints.n1,
+          endpoints.n2,
+          truss.E,
+          truss.A,
+        )
+        continue
+      }
       if (element.type === 'frame3d') {
+        if (mode === 'nonlinear') {
+          throw new Error(
+            `单元 ${element.id} 是线性 frame3d，但本次分析是 nonlinear-static：` +
+              '非线性静力要求梁柱用共旋单元（frame3d-corotational）。' +
+              '混用两种单元的端力口径不同（线性 frame3d 给局部 12 元组、' +
+              '共旋单元给全局节点分量），放在同一张端力表里无法解释。' +
+              '请重新派生（把文档分析类型设为 nonlinear-static），或改用 linear 分析。',
+          )
+        }
         const [n1, n2] = element.nodes as [number, number]
         const p1 = coords.get(n1)
         const p2 = coords.get(n2)
@@ -761,6 +1028,45 @@ export class FemrsSolver implements StructSolverService {
       }
       throw new Error(`femrs 适配层不支持单元类型 ${element.type}（单元 ${element.id}）`)
     }
+  }
+
+  /**
+   * 共旋桁架的刚度参数（`E` / `A`）。
+   *
+   * 桁架不传递弯矩，只需要弹性模量与截面积：`A` 优先取 props 的显式 `A`，
+   * 没有时退回矩形 `b·h`（与 `frame3d` 的截面来源规则一致）。
+   * `bDir`/`hDir`/`Iu`/`Iv`/`J` 即使给了也不参与——不要为了"和梁一致"编造刚度。
+   */
+  #trussProperties(element: AnalysisElement): { E: number; A: number } {
+    const props = element.props ?? {}
+    const E = props['E']
+    if (!isPositive(E)) {
+      throw new Error(
+        `单元 ${element.id}（truss-corotational）的弹性模量 E=${describeValue(E)} 非法：` +
+          '必须是正的有限数（Pa）；零/非有限值会让轴向刚度退化或变成 NaN。' +
+          `实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
+      )
+    }
+    const explicitA = props['A']
+    if (explicitA !== undefined) {
+      if (!isPositive(explicitA)) {
+        throw new Error(
+          `单元 ${element.id}（truss-corotational）的截面积 A=${describeValue(explicitA)} 非法：` +
+            '必须是正的有限数（m²）。',
+        )
+      }
+      return { E, A: explicitA }
+    }
+    const b = props['b']
+    const h = props['h']
+    if (!isPositive(b) || !isPositive(h)) {
+      throw new Error(
+        `单元 ${element.id}（truss-corotational）无法确定截面积：` +
+          '要么给 props.A（m²，正数），要么给矩形尺寸 b/h（米，正数）；' +
+          `实际 A=${describeValue(explicitA)}、b=${describeValue(b)}、h=${describeValue(h)}。`,
+      )
+    }
+    return { E, A: b * h }
   }
 
   /**
@@ -1207,7 +1513,81 @@ function timeHistoryHistoryOf(
 }
 
 /**
- * 内核结果 → 分析层契约的局部端力表。
+ * 内核非线性结果 → 分析层契约的 {@link NonlinearOutcome}。
+ *
+ * 做两件事：
+ *  1. **形状校验**：CSR 残差偏移必须是「步数 + 1」、每步迭代数个数必须等于步数；
+ *     长度不符说明绑定层/替身与请求不一致，继续后处理会按错位下标读出**别的步**的残差；
+ *  2. **原样保留数值**：不把非有限残差折成 0，也不因 `converged=false` 丢结果——
+ *     发散时的残差序列正是诊断"为什么没收敛"的唯一线索。是否把不收敛当失败
+ *     由编排层决定（工作台 `run()` 会抛错），求解器只如实返回。
+ */
+function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
+  const steps = result.steps
+  if (!Number.isInteger(steps) || steps < 1) {
+    throw new Error(
+      `femrs 非线性结果的成功增量步数 steps=${String(steps)} 非法：应为 ≥ 1 的整数。`,
+    )
+  }
+  const stepIterations = Array.from(result.stepIterations)
+  if (stepIterations.length !== steps) {
+    throw new Error(
+      `femrs 非线性结果的 stepIterations 长度 ${stepIterations.length} 与步数 ${steps} 不符：` +
+        '每步必须有且只有一个迭代次数。',
+    )
+  }
+  const offsets = result.residualOffsets
+  if (offsets.length !== steps + 1) {
+    throw new Error(
+      `femrs 非线性结果的残差偏移长度 ${offsets.length} 与步数 ${steps} 不符：` +
+        'CSR 偏移长度必须是「步数 + 1」。',
+    )
+  }
+  if (offsets[0] !== 0) {
+    throw new Error(`femrs 非线性结果的残差偏移首元素为 ${String(offsets[0])}，应恒为 0。`)
+  }
+  if (offsets[steps] !== result.residualHistory.length) {
+    throw new Error(
+      `femrs 非线性结果的残差数组长度 ${result.residualHistory.length} 与偏移末元素 ` +
+        `${String(offsets[steps])} 不符：会有步读不到残差或尾部多余数据。`,
+    )
+  }
+
+  const residualHistory: number[][] = []
+  for (let step = 0; step < steps; step++) {
+    // offsets.length === steps + 1 已确认，两次下标都在界内；
+    // `!` 只为收窄 noUncheckedIndexedAccess。
+    const start = offsets[step]!
+    const end = offsets[step + 1]!
+    if (start > end || end > result.residualHistory.length) {
+      throw new Error(
+        `femrs 非线性结果的残差偏移在第 ${step} 步不自洽：${start} → ${end}。`,
+      )
+    }
+    residualHistory.push(Array.from(result.residualHistory.slice(start, end)))
+  }
+
+  return {
+    // 报告**实际完成**的增量步数（折半重试时会多于请求值），与下面两个数组同长。
+    loadSteps: steps,
+    iterations: result.iterations,
+    // 显式比较 true：缺字段的旧产物按"未收敛"对待，不能把 undefined 说成收敛。
+    converged: result.converged === true,
+    loadFactor: result.loadFactor,
+    residualHistory,
+    stepIterations,
+    displacements: result.displacements,
+    reactions: result.reactions,
+  }
+}
+
+/**
+ * 内核结果的端力三件套 → 分析层契约的 CSR 端力表。
+ *
+ * 线性静力与几何非线性静力的结果**形状相同**（都是 `elementForces` +
+ * `elementForceOffsets` + `elementIds`），所以共用本函数；**分量口径不同**
+ * 由调用方决定放进 `localEndForces`（线性 frame3d，局部 12 元组）还是
+ * `globalEndForces`（共旋/壳，全局节点分量）——这个区别不能靠本函数猜。
  *
  * 旧内核产物没有端力字段：三者**同时**缺省时返回 `undefined`，保持向后兼容。
  * 只出现一部分则是绑定层/替身模块不一致，显式失败——静默当成"没有端力"
@@ -1216,7 +1596,11 @@ function timeHistoryHistoryOf(
  * 这里只校验 CSR 的基本不变量：数组不是适配层拼的，一旦内核回归出坏偏移，
  * 早失败远好过让组合/包络按错位下标读出**别的单元**的端力。
  */
-function elementLocalEndForcesOf(result: FemrsStaticResult): ElementLocalEndForces | undefined {
+function elementEndForcesOf(result: {
+  readonly elementForces?: Float64Array
+  readonly elementForceOffsets?: Uint32Array
+  readonly elementIds?: Uint32Array
+}): ElementLocalEndForces | undefined {
   const values = result.elementForces
   const offsets = result.elementForceOffsets
   const elementIds = result.elementIds
@@ -1434,6 +1818,33 @@ function accumulate(
     result[i] = target[i]! + source[i]! * factor
   }
   return result
+}
+
+/**
+ * 两结点杆单元的端点与坐标（共旋梁柱 / 共旋桁架共用）。
+ *
+ * 结点个数已由 IR 校验按 `nodeCount = 2` 检查；这里仍逐个取，
+ * 避免对数组长度做类型断言（`as [number, number]`），也让"绕过校验直接解 IR"
+ * 的调用方得到一条可读错误，而不是 `undefined` 传到内核。
+ */
+function frameEndpoints(
+  element: AnalysisElement,
+  coords: ReadonlyMap<number, Vector3>,
+): { n1: number; n2: number; p1: Vector3; p2: Vector3 } {
+  const n1 = element.nodes[0]
+  const n2 = element.nodes[1]
+  if (n1 === undefined || n2 === undefined) {
+    throw new Error(
+      `单元 ${element.id}（${element.type}）的结点不足 2 个，无法构造杆单元；` +
+        'IR 校验本应拦下，请检查是否绕过了 validateAnalysisModel。',
+    )
+  }
+  const p1 = coords.get(n1)
+  const p2 = coords.get(n2)
+  if (!p1 || !p2) {
+    throw new Error(`单元 ${element.id} 的结点坐标缺失`)
+  }
+  return { n1, n2, p1, p2 }
 }
 
 /** 判断值是否为三维向量。 */

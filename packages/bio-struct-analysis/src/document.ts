@@ -1001,9 +1001,22 @@ export function recomputeDerivedValue<T>(value: DerivedValue<T>, auto: T): Deriv
   return { ...value, auto }
 }
 
-/** 分析类型。取数据清单 §2⑤ 的集合；当前求解器只支持线性静力。 */
+/**
+ * 分析类型。取数据清单 §2⑤ 的集合。
+ *
+ * 各类型的**实现状态**不在这里表达：文档层只记录"用户声明了什么"，
+ * 能不能算由 IR 校验（`IMPLEMENTED_ANALYSIS_TYPES`）与求解器声明决定。
+ * 这样读到一份用了新类型、但本程序还没实现的文档时，能如实报告"未实现"，
+ * 而不是在解析期就把数据判为非法。
+ *
+ * `nonlinear-static` = **几何非线性静力**（共旋单元 + Newton 增量加载），
+ * 与 `p-delta` 是两件事：前者是真大位移（平衡在变形后构形上迭代），
+ * 后者是"线性刚度 + 几何刚度"的一次特征值式近似。内核没有 P-Δ 入口，
+ * 所以 `p-delta` 仍被显式拒绝，不会被偷换成 `nonlinear-static`。
+ */
 export const ANALYSIS_TYPES = [
   'linear',
+  'nonlinear-static',
   'p-delta',
   'modal',
   'response-spectrum',

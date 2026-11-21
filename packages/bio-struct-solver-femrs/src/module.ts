@@ -82,6 +82,56 @@ export interface FemrsTransientResult {
   readonly energy: Float64Array
 }
 
+/**
+ * **几何非线性静力结果**（`solveNonlinear`；对应内核 `solve_nonlinear_js`）。
+ *
+ * 字段命名与线性 {@link FemrsStaticResult} 对齐，便于 bio 侧共用结果读取代码；
+ * 增量 / 收敛信息是本结果独有的。
+ */
+export interface FemrsNonlinearResult {
+  /** 最终构形下的全局位移（长度 = 总自由度）。转动自由度是旋转向量（弧度）。 */
+  readonly displacements: Float64Array
+  /** 约束反力（自由自由度上为 0）。 */
+  readonly reactions: Float64Array
+  /**
+   * **最终构形下的逐单元端力**（CSR values，与 {@link elementIds} 一一对应）。
+   *
+   * ⚠️ 分量口径与线性结果**不同**：
+   *  - 共旋梁柱 / 共旋桁架 / 壳等没有"局部转角坐标"的单元 → **全局节点分量**
+   *    （`Σ相邻单元端力 = 外荷载`）；
+   *  - 若模型里混用了线性 `addFrame3D`，该单元仍是**局部** 12 元组。
+   *
+   * 因此 bio 适配层把整张表放进 `CaseResult.globalEndForces`，而**不是**
+   * `localEndForces`——后者会被应力恢复按局部 12 元组解释。非线性模型里
+   * 混用线性 frame3d 会被适配层显式拒绝（见 `#buildGeometry`），所以这张表
+   * 在 `SolveResult` 里确实全是全局分量。
+   */
+  readonly elementForces?: Float64Array
+  /** 端力偏移量（长度 = 单元数 + 1，首元素恒为 0）。 */
+  readonly elementForceOffsets?: Uint32Array
+  /** 单元编号（顺序 = 内核 `Model::elements`）。 */
+  readonly elementIds?: Uint32Array
+  /** **每步** Newton 迭代次数（长度 = {@link steps}）。 */
+  readonly stepIterations: Uint32Array
+  /**
+   * **残差历史**（CSR：`residualHistory[residualOffsets[i] .. residualOffsets[i+1]]`
+   * = 第 i 个增量步的相对残差序列 `‖R‖/‖λF‖`）。
+   *
+   * 首项是该步未做任何修正前的残差，末项是最后一次迭代开始时的残差。
+   */
+  readonly residualHistory: Float64Array
+  /** 残差历史偏移量（长度 = {@link steps} + 1，首元素 0）。 */
+  readonly residualOffsets: Uint32Array
+  /** Newton 迭代总次数。 */
+  readonly iterations: number
+  /** 成功完成的增量步数（正常 = 请求的 loadSteps；折半重试时会更多）。 */
+  readonly steps: number
+  /** 最终达到的载荷因子（力控制下收敛时恒为 1）。 */
+  readonly loadFactor: number
+  /** 是否收敛到 `loadFactor = 1`。 */
+  readonly converged: boolean
+}
+
 /** femrs 的模型对象。 */
 export interface FemrsModel {
   addNode(id: number, x: number, y: number, z: number): void
@@ -130,6 +180,55 @@ export interface FemrsModel {
     asZ?: number,
   ): void
   /**
+   * 添加**共旋 3D 梁柱单元**（几何非线性：大位移 / 大转动、小应变）。
+   *
+   * 参数表与 {@link addFrame3D} 逐位一致，便于两套单元共用同一个单元定义对象；
+   * 但能力不同（以 `femrs/crates/fem-wasm/src/lib.rs` 的 `add_frame3d_corotational` 为准）：
+   *
+   *  - `hinge1`/`hinge2`：**必须为 false**，true 报 `NOT_IMPLEMENTED`（共旋局部刚度没有
+   *    做静力凝聚；铰接处拆节点建模）；
+   *  - `udlY`/`udlZ`：**必须省略或 0**，非零报 `NOT_IMPLEMENTED`（随动/死荷载的
+   *    分布力在共旋构形下要单独定义；改用 `addLoad` 施加等效节点力）；
+   *  - `density`：**必须省略或 0**，非零报 `NOT_IMPLEMENTED`（非线性求解没有重力项）；
+   *  - `nu`：只进扭转刚度 `G = E/(2(1+ν))`；`undefined` → wasm 层兼容缺省 0.3；
+   *  - `asY`/`asZ`：共旋局部刚度是 **Euler–Bernoulli**（无剪切变形），只接受
+   *    省略或 `Number.POSITIVE_INFINITY`；有限值报 `NOT_IMPLEMENTED`。
+   *
+   * 适配层在非线性路径里只传几何/材料参数（不传 udl / hinge / density / 剪切面积）。
+   */
+  addFrame3DCorotational(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    iy: number,
+    iz: number,
+    j: number,
+    hinge1: boolean,
+    hinge2: boolean,
+    udlY?: number,
+    udlZ?: number,
+    density?: number,
+    nu?: number,
+    asY?: number,
+    asZ?: number,
+  ): void
+  /**
+   * 添加**共旋桁架单元**（几何非线性：大位移、小应变）。
+   *
+   * 自由度取 `min(模型 dofs, 3)` 个平动分量——6 自由度模型里也能与共旋梁柱混用。
+   * `density` 不支持（非零报 `NOT_IMPLEMENTED`）：非线性求解没有重力项。
+   */
+  addTrussCorotational(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    density?: number,
+  ): void
+  /**
    * 加一个 4 节点壳单元（节点按 1→2→3→4 周边顺序）。
    *
    * - `thickness`：壳厚（米）；
@@ -169,6 +268,25 @@ export interface FemrsModel {
    * 进入参考状态，本适配层遇到底稿工况带 gravity 时显式拒绝而不是悄悄少算。
    */
   solveBuckling(numModes: number): FemrsBucklingResult
+  /**
+   * **几何非线性静力分析**（Newton–Raphson + 载荷增量 + 自动折半）；
+   * 对应内核 `solve_nonlinear_js`（JS 名 `solveNonlinear`）。
+   *
+   * 荷载来自先前 `addLoad` / `prescribeNode` 的**参考荷载**，按
+   * `λ = 1/loadSteps, …, 1` 线性加载；荷载方向在加载中不变（死荷载）。
+   *
+   *  - `loadSteps`：载荷增量步数，`0` → 内核缺省 10；
+   *  - `maxIter`：每个增量步的 Newton 迭代上限，`0` → 缺省 50；
+   *  - `tolerance`：残差**相对**容差，`0` → 缺省 1e-8。
+   *
+   * 力控制下 `loadFactor` 只会是 1（收敛）或函数报错；`converged === false`
+   * 表示内核用尽折半重试仍未收敛，结果仍有诊断价值（见 {@link FemrsNonlinearResult}）。
+   */
+  solveNonlinear(
+    loadSteps: number,
+    maxIter: number,
+    tolerance: number,
+  ): FemrsNonlinearResult
   /**
    * 添加**时程荷载模式**（瞬态分析用）；对应内核 `add_pattern`（JS 名 `addPattern`）。
    *

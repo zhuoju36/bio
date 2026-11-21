@@ -1,5 +1,5 @@
 import { ANALYSIS_TYPES } from './document.ts'
-import type { AnalysisModel, ElementLoad, RotationDof } from './model.ts'
+import type { AnalysisElement, AnalysisModel, ElementLoad, RotationDof } from './model.ts'
 import type { ElementTypeRegistry, ElementTypeSpec } from './element-types.ts'
 /** 一条校验问题。 */
 export interface ValidationIssue {
@@ -35,8 +35,19 @@ export interface ValidationReport {
  * 时程分析（`time-history`）自本期起接通：IR 带积分参数 + 时间序列荷载，
  * femrs 适配层调用内核 `solveTransient`。接通 ≠ 什么都能算：多点地震输入、
  * 反应谱、非线性时程仍未实现，它们不在 `ANALYSIS_TYPES` 里，不会走到这里。
+ *
+ * 几何非线性静力（`nonlinear-static`）自本期接通：派生改为共旋单元，
+ * 适配层调用内核 `addFrame3DCorotational` + `solveNonlinear`。
+ * **P-Δ 不在此列**：内核没有 P-Δ 入口，把 p-delta 当作非线性静力算是偷换分析假定
+ * （一次切线近似 vs. 变形后构形上的平衡迭代），必须保持显式拒绝。
  */
-export const IMPLEMENTED_ANALYSIS_TYPES = ['linear', 'modal', 'buckling', 'time-history'] as const
+export const IMPLEMENTED_ANALYSIS_TYPES = [
+  'linear',
+  'nonlinear-static',
+  'modal',
+  'buckling',
+  'time-history',
+] as const
 
 /** 合法的时间序列荷载类型（与内核 `TimeSeries` 一一对应）。 */
 const TIME_SERIES_KINDS = ['const', 'linear', 'trig'] as const
@@ -46,6 +57,11 @@ const ROTATION_DOF_ORDER: readonly RotationDof[] = ['rx', 'ry', 'rz']
 
 /** 释放自由度在 `[u, v, w, rx, ry, rz]` 中的下标。 */
 const ROTATION_DOF_INDEX: Readonly<Record<RotationDof, number>> = { rx: 3, ry: 4, rz: 5 }
+
+/** 运行期类型守卫：外部 JSON 里可能是任意值，不能直接喂给下标表。 */
+function isRotationDof(value: unknown): value is RotationDof {
+  return typeof value === 'string' && (ROTATION_DOF_ORDER as readonly string[]).includes(value)
+}
 
 /** 自由度掩码的位宽。 */
 function maskWidth(mask: number): number {
@@ -67,10 +83,12 @@ function maskWidth(mask: number): number {
  *
  * 还包括**分析类型**：未知类型、以及本程序尚未实现的类型（P-Delta / 反应谱 /
  * pushover）都是 `error`——宁可算不了，也不把模态请求静默降级成静力。
- * 给非模态 / 屈曲类型配 `numModes`、给非时程类型配 `timeHistory` 是无意义的配置，
- * 只报 `warning`（不阻断）。时程分析还要求每个工况的 `timeSeries` 数据合法
- * （结点存在、自由度在界内、时程类型与参数合法）——坏数据在内核里会变成
- * 整条 NaN 的历史，且不报错。
+ * 给非模态 / 屈曲类型配 `numModes`、给非时程类型配 `timeHistory`、给非非线性类型配
+ * `nonlinear` 是无意义的配置，只报 `warning`（不阻断）。时程分析还要求每个工况的
+ * `timeSeries` 数据合法（结点存在、自由度在界内、时程类型与参数合法）——坏数据在内核里
+ * 会变成整条 NaN 的历史，且不报错。几何非线性静力（`nonlinear-static`）额外要求：
+ * 工况不带 `gravity`、不带单元均布荷载、单元没有端部释放——内核这三条都没有入口，
+ * 静默忽略会比报错危险得多（见 `checkNonlinearLoadCase` / `checkNonlinearReleases`）。
  *
  * @param model 待校验模型
  * @param types 单元类型注册表；**不提供时跳过所有与单元类型相关的检查**——
@@ -169,14 +187,28 @@ export function validateAnalysisModel(
 
     // ── 端部释放：只检查 IR 层的合法性；「求解器能不能表达」归适配层 ──
     for (const end of ['i', 'j'] as const) {
-      const released = element.releases?.[end]
+      const released: unknown = element.releases?.[end]
       if (released === undefined) continue
+      // 外部 JSON 可能把数组写成字符串 / null / 标量。校验器承诺"报问题并继续"，
+      // 不能在这里 `for...of` 一个非可迭代值而抛 TypeError（那会让只读打开直接崩掉）。
+      if (!Array.isArray(released)) {
+        add(
+          'element-release-invalid',
+          `单元 ${element.id} 的 ${end} 端释放必须是数组（实际 ${describeValue(released)}）：` +
+            '可用值 rx（扭转）、ry（绕局部 y 弯曲）、rz（绕局部 z 弯曲），' +
+            '例如 ["ry", "rz"]。',
+          element.id,
+        )
+        continue
+      }
       const seen = new Set<RotationDof>()
-      for (const dof of released) {
-        if (!ROTATION_DOF_ORDER.includes(dof)) {
+      // `Array.isArray` 只把未知值收窄到 `any[]`；显式转成 `unknown[]`，
+      // 让下面逐个做类型守卫，而不是让 `any` 一路流进 ROTATION_DOF_INDEX 的下标。
+      for (const dof of released as readonly unknown[]) {
+        if (!isRotationDof(dof)) {
           add(
             'element-release-invalid',
-            `单元 ${element.id} 的 ${end} 端释放了未知转动自由度 ${JSON.stringify(dof)}；` +
+            `单元 ${element.id} 的 ${end} 端释放了未知转动自由度 ${describeValue(dof)}；` +
               `可用值：rx（扭转）、ry（绕局部 y 弯曲）、rz（绕局部 z 弯曲）`,
             element.id,
           )
@@ -201,6 +233,13 @@ export function validateAnalysisModel(
         }
       }
     }
+  }
+
+  // ── 几何非线性静力：共旋单元的能力边界 ─────────────────────────
+  // 放在单元循环之后单独判断，是为了让"释放写法本身是否合法"（上面的检查）
+  // 与"共旋单元能不能表达释放"分开报：两者都坏时一次列全，而不是只报一个。
+  if (declaredType === 'nonlinear-static') {
+    checkNonlinearReleases(model.elements, add)
   }
 
   // ── 约束 ────────────────────────────────────────────────────────
@@ -270,6 +309,7 @@ export function validateAnalysisModel(
     }
 
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
+    checkNonlinearLoadCase(loadCase, declaredType, add)
   }
 
   // ── 荷载组合 ────────────────────────────────────────────────────
@@ -323,13 +363,33 @@ function analysisTypeDeclaration(
     return undefined
   }
   if (!(IMPLEMENTED_ANALYSIS_TYPES as readonly string[]).includes(raw)) {
-    add(
-      'analysis-type-unimplemented',
-      `分析类型 ${raw} 当前求解器与派生都未实现：本版只支持 linear（线性静力）、` +
-        'modal（模态）、buckling（屈曲）、time-history（时程）。请把分析类型改为这四者之一；' +
-        '不会按线性静力"凑合算"——那会把答非所问的结果当成有效结果。',
-      'analysisType',
-    )
+    // P-Δ 与"反应谱 / pushover"分开写：P-Δ 在工程上最容易被误当成"这个非线性入口"，
+    // 但两者是不同假定（P-Δ 是线性刚度 + 几何刚度的一次近似；nonlinear-static 是
+    // 在变形后构形上做平衡迭代）。把它折成 nonlinear-static 会静默改变分析假定，
+    // 所以这里必须明确说"没有实现、该用哪个"，而不是一句泛泛的"未实现"。
+    if (raw === 'p-delta') {
+      add(
+        'analysis-type-unimplemented',
+        '分析类型 p-delta（P-Δ）尚未实现：内核没有 P-Δ 入口（既没有"线性刚度 + 几何刚度"的' +
+          '特征值式求解，也没有把 p-delta 折算成 nonlinear-static 的规则）。' +
+          '请改用 nonlinear-static（几何非线性静力：共旋单元 + Newton 增量加载，' +
+          '算的是真大位移）或 linear（小位移线性静力）。' +
+          '两者不能互相替代：P-Δ 是忽略变形后几何变化的一次近似，' +
+          'nonlinear-static 在变形后构形上迭代，大位移下结果不同。' +
+          '本版支持 linear（线性静力）、nonlinear-static（几何非线性静力）、modal（模态）、' +
+          'buckling（屈曲）、time-history（时程）。',
+        'analysisType',
+      )
+    } else {
+      add(
+        'analysis-type-unimplemented',
+        `分析类型 ${raw} 当前求解器与派生都未实现：本版只支持 linear（线性静力）、` +
+          'nonlinear-static（几何非线性静力）、modal（模态）、buckling（屈曲）、' +
+          'time-history（时程）。请把分析类型改为这五者之一；' +
+          '不会按线性静力"凑合算"——那会把答非所问的结果当成有效结果。',
+        'analysisType',
+      )
+    }
   }
   return raw
 }
@@ -349,13 +409,16 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
   const isTimeHistory = declaredType === 'time-history'
   if (raw === undefined || raw === null) {
     if (isTimeHistory) addTimeHistoryMissing(add)
+    // nonlinear-static **允许**不给参数：缺省值在 IR 契约里写死（DEFAULT_NONLINEAR），
+    // 求解器读它。为缺省值报错会把"没特别要求"误判成"配置坏了"。
     return
   }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     add(
       'analysis-options-invalid',
       `analysisOptions 必须是对象（实际 ${describeValue(raw)}）；` +
-        '支持 { numModes?: number, timeHistory?: { dt, steps, rayleighMass?, rayleighStiffness? } }。' +
+        '支持 { numModes?: number, nonlinear?: { loadSteps?, maxIter?, tolerance? }, ' +
+        'timeHistory?: { dt, steps, rayleighMass?, rayleighStiffness? } }。' +
         (isTimeHistory ? '时程分析必须给出 timeHistory 积分参数。' : ''),
       'analysisOptions',
     )
@@ -363,7 +426,89 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
   }
   const record = raw as Readonly<Record<string, unknown>>
   checkNumModes(record['numModes'], declaredType, add)
+  checkNonlinearOptions(record['nonlinear'], declaredType, add)
   checkTimeHistoryOptions(record['timeHistory'], declaredType, add)
+}
+
+/**
+ * `analysisOptions.nonlinear` 的合法性（几何非线性静力）。
+ *
+ * 三条不同的结论：
+ *  - 整个字段缺省 → **合法**（用 {@link DEFAULT_NONLINEAR} 的缺省值）：
+ *    "没特别要求"不是"配置坏了"，为它报错会逼调用方抄一遍缺省值；
+ *  - 字段存在但不是对象、或某个参数非法 → **error**：loadSteps / maxIter
+ *    非正整数、tolerance 非正，会让内核少走步、提前放弃或按 NaN 判收敛，
+ *    而返回的仍可能是一份"看起来跑完了"的结果；
+ *  - 类型不是 nonlinear-static 却给了 → **warning**：这份参数不会生效，
+ *    用户需要看到的是"它没作用"，而不是"整份模型算不了"。
+ */
+function checkNonlinearOptions(
+  raw: unknown,
+  declaredType: string | undefined,
+  add: AddIssue,
+): void {
+  if (raw === undefined || raw === null) return
+  if (declaredType !== 'nonlinear-static') {
+    add(
+      'analysis-options-nonlinear-ignored',
+      `分析类型是 ${declaredType ?? 'linear（缺省）'}，但给了 analysisOptions.nonlinear：` +
+        '增量 / 收敛参数只对 nonlinear-static 生效，在这份输入里没有任何作用。' +
+        '若不是配置错了分析类型，请删掉该字段。',
+      'analysisOptions',
+      'warning',
+    )
+    return
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    add(
+      'analysis-options-nonlinear-invalid',
+      `analysisOptions.nonlinear 必须是对象（实际 ${describeValue(raw)}）：` +
+        '几何非线性静力需要 { loadSteps?: number（≥ 1 的整数）, maxIter?: number（≥ 1 的整数）, ' +
+        'tolerance?: number（正的有限数） }；整个字段省略表示用缺省值。',
+      'analysisOptions',
+    )
+    return
+  }
+  const record = raw as Readonly<Record<string, unknown>>
+  const loadSteps = record['loadSteps']
+  if (
+    loadSteps !== undefined &&
+    (typeof loadSteps !== 'number' || !Number.isInteger(loadSteps) || loadSteps < 1)
+  ) {
+    add(
+      'analysis-options-nonlinear-load-steps-invalid',
+      `analysisOptions.nonlinear.loadSteps 必须是 ≥ 1 的整数（实际 ${describeValue(loadSteps)}）：` +
+        '它是载荷增量步数，荷载按 λ = 1/loadSteps … 1 加载；0 / 负数 / 小数 / NaN ' +
+        '都没有可执行的加载路径。',
+      'analysisOptions',
+    )
+  }
+  const maxIter = record['maxIter']
+  if (
+    maxIter !== undefined &&
+    (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1)
+  ) {
+    add(
+      'analysis-options-nonlinear-max-iter-invalid',
+      `analysisOptions.nonlinear.maxIter 必须是 ≥ 1 的整数（实际 ${describeValue(maxIter)}）：` +
+        '它是每个增量步的 Newton 迭代上限，0 / 负数 / 小数 / NaN 会让内核' +
+        '要么一次都不迭代、要么无法判定何时停止。',
+      'analysisOptions',
+    )
+  }
+  const tolerance = record['tolerance']
+  if (
+    tolerance !== undefined &&
+    (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0)
+  ) {
+    add(
+      'analysis-options-nonlinear-tolerance-invalid',
+      `analysisOptions.nonlinear.tolerance 必须是正的有限数（实际 ${describeValue(tolerance)}）：` +
+        '它是残差相对容差；0 / 负数 / NaN / Infinity 会让收敛判据失效' +
+        '（永远不收敛，或第一次迭代就被判成收敛）。',
+      'analysisOptions',
+    )
+  }
 }
 
 /** `numModes` 的存在性与合法性。 */
@@ -669,6 +814,82 @@ function checkTimeSeriesEntry(
   }
   // const 不使用 b / c：给了也不参与计算，不报错（与"两种荷载同时存在"不同，
   // 这里没有"被丢掉的值会改变结果"的问题——常量时程本来就没有斜率/相位）。
+}
+
+/**
+ * 几何非线性静力下**载荷工况**的能力边界：自重与单元均布荷载。
+ *
+ * 内核的非线性路径（`solveNonlinear`）没有重力项、共旋单元的 `addFrame3DCorotational`
+ * 对非零 udl 直接报 `NOT_IMPLEMENTED`。两条都必须在这里拦下：
+ *
+ *  - `gravity ≠ 0` → **error**：自重会被**静默丢掉**（结果看起来完整、实际少了
+ *    这部分荷载），而自重往往是非线性分析的主要荷载。折算成等效结点力是
+ *    工程上可解释的做法，但必须由调用方显式完成，不能让适配层假装做了；
+ *  - `elementLoads` 非空 → **error**：共旋单元没有分布荷载入口。派生层在
+ *    nonlinear-static 下不会产出 `elementLoads`，所以走到这里说明 IR 是手写/外部
+ *    拼装的；静默忽略会让"施加了均布荷载"与"没施加"结果一样。
+ *
+ * 空数组不算：`elementLoads: []` 是"声明了这个字段但没有荷载"，
+ * 与"没有该字段"语义相同，不拦。
+ */
+function checkNonlinearLoadCase(
+  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  declaredType: string | undefined,
+  add: AddIssue,
+): void {
+  if (declaredType !== 'nonlinear-static') return
+  const gravity = loadCase.gravity ?? 0
+  if (gravity !== 0) {
+    add(
+      'loadcase-gravity-in-nonlinear',
+      `工况「${loadCase.name}」在几何非线性静力分析中带 gravity=${gravity}：` +
+        '内核的非线性求解（solveNonlinear）没有重力项，共旋单元也不接受 density，' +
+        '自重会被**静默丢弃**（结果看起来完整、实际少了这部分荷载）。' +
+        '请把自重折算成等效结点力（用 addLoad 的集中力写入工况的 forces），' +
+        '或把 gravity 置 0 后重算。',
+      loadCase.name,
+    )
+  }
+  if ((loadCase.elementLoads?.length ?? 0) > 0) {
+    add(
+      'loadcase-element-loads-in-nonlinear',
+      `工况「${loadCase.name}」给了单元均布荷载 elementLoads，但几何非线性静力只支持结点集中荷载：` +
+        '内核的共旋单元（addFrame3DCorotational）对非零 udl 直接报 NOT_IMPLEMENTED，' +
+        '非线性求解也没有 udl 的等效节点荷载入口。这些均布荷载会被**忽略**（不会报错）。' +
+        '请把均布荷载折算成等效结点力（两端剪力 + 端弯矩）写入 forces，或改用 linear 分析。',
+      loadCase.name,
+    )
+  }
+}
+
+/**
+ * 几何非线性静力下**端部释放**的能力边界。
+ *
+ * 内核共旋单元没有做静力凝聚，`addFrame3DCorotational` 收到 `hinge1/hinge2 = true`
+ * 时直接报 `NOT_IMPLEMENTED`。所以任何非空的端部释放都必须在这里拦下，
+ * 并给出可执行的改法（拆结点），而不是等求解器在中途抛一个内核错误。
+ */
+function checkNonlinearReleases(
+  elements: readonly AnalysisElement[],
+  add: AddIssue,
+): void {
+  for (const element of elements) {
+    for (const end of ['i', 'j'] as const) {
+      const released: unknown = element.releases?.[end]
+      if (released === undefined) continue
+      // 非数组的释放已由上面的合法性检查报 `element-release-invalid`；
+      // 这里跳过，避免对不可迭代值调用 join / length 而抛异常。
+      if (!Array.isArray(released) || released.length === 0) continue
+      add(
+        'element-release-in-nonlinear',
+        `单元 ${element.id} 的 ${end} 端有端部释放 [${released.join(', ')}]，但几何非线性静力` +
+          '走的是共旋单元，内核共旋单元不支持端部释放（hinge1/hinge2 会报 NOT_IMPLEMENTED）。' +
+          '请在铰接处**拆成两个结点**（各自建模后用同一坐标的结点相连），' +
+          '或改用 linear 分析；不会静默按刚接计算——那会多出本不存在的弯矩。',
+        element.id,
+      )
+    }
+  }
 }
 
 /** 把未知值写成可读文本：`JSON.stringify` 对循环引用/大整数可能抛，必须兜住。 */

@@ -127,6 +127,21 @@ export interface CaseResult {
    */
   readonly localEndForces?: ElementLocalEndForces
   /**
+   * 逐单元**全局节点分量**端力（与单元 id 一一对应）。
+   *
+   * ⚠️ **口径与 {@link CaseResult.localEndForces} 不同，不能互相混用**：
+   *  - `localEndForces` 是**局部坐标**下的端力（线性 `frame3d` 的 12 元组，
+   *    可直接用于应力恢复）；
+   *  - 本字段是**全局节点分量**：共旋梁柱 / 共旋桁架 / 壳等没有"局部转角坐标"
+   *    的单元，内核只导出全局分量（`Σ相邻单元端力 = 外荷载`）。
+   *
+   * 因此**不要**把它塞进 `localEndForces`：应力恢复按局部 12 元组解释数值，
+   * 把全局分量当局部端力会给出完全错误的应力，且不会报错。
+   * 当前只在 `analysisType: 'nonlinear-static'` 的结果里出现，
+   * **非线性结果的应力恢复暂不支持**（需要内核按变形后构形给出局部坐标）。
+   */
+  readonly globalEndForces?: ElementLocalEndForces
+  /**
    * 组合叠加时端力被整条跳过的可查询标记；只有"该有端力却没给成"时出现。
    *
    * 单独看一个工况时不会出现它（那个工况压根没有端力，缺省就够表达了）；
@@ -230,6 +245,55 @@ export interface TimeHistoryOutcome {
 }
 
 /**
+ * 几何非线性静力结果（`analysisType: 'nonlinear-static'`）。
+ *
+ * 非线性求解是**加载路径**问题：结果对应的是"参考荷载从 0 按 λ 加载到 1"的
+ * 终态，而不是一次线性叠加。因此它**不按工况叠加**：`cases` 里只放一条
+ * （参考工况），组合与叠加原理在这里不成立。
+ *
+ * 位移的物理含义：**最终构形**下的全局位移（`loadFactor = 1` 时就是完整荷载下的解）。
+ * ⚠️ 转动自由度是**旋转向量**（弧度，不是小角度线性化量），大转动下可达 O(1)；
+ * 共旋单元还有"向支座方向内缩"的轴向位移——这两点由内核约定，不是本适配层自创。
+ *
+ * 收敛标记 `converged === false` 时结果**仍然返回**（有位移与残差可供诊断），
+ * 但调用方不得把它当成有效解：工作台 `run()` 会因此抛错，工具表如实返回标记。
+ */
+export interface NonlinearOutcome {
+  /**
+   * **实际完成**的载荷增量步数（= 内核 `steps`）。
+   *
+   * 正常情况下等于请求的 `loadSteps`；内核发生载荷增量折半重试时会**更多**。
+   * 与 {@link stepIterations} / {@link residualHistory} 的条数一一对应。
+   */
+  readonly loadSteps: number
+  /** Newton 迭代总次数（所有增量步之和）。 */
+  readonly iterations: number
+  /** 是否收敛到 `loadFactor = 1`。 */
+  readonly converged: boolean
+  /**
+   * 最终达到的载荷因子。
+   *
+   * 力控制下收敛时恒为 1（内核约定：不足 1 时求解器先报错）；
+   * 出现其它值说明结果来自不收敛的替身/异常路径，应结合 `converged` 判断。
+   */
+  readonly loadFactor: number
+  /**
+   * 每个增量步的**相对残差序列** `‖R‖/‖λF‖`（长度 = `loadSteps`）。
+   *
+   * 第 i 个序列的长度 = `stepIterations[i] + 1`：首项是该步加载后的初始残差，
+   * 末项是最后一次迭代开始时的残差（残差判据触发时即收敛残差）。
+   * 它是**诊断**数据：`Math.log10` 相邻两项之差就是每步的下降量级。
+   */
+  readonly residualHistory: readonly (readonly number[])[]
+  /** 每个增量步的 Newton 迭代次数（长度 = {@link loadSteps}）。 */
+  readonly stepIterations: readonly number[]
+  /** 最终构型的位移；载荷因子达到 1 时就是完整荷载下的解。 */
+  readonly displacements: Float64Array
+  /** 支座反力；求解器不导出时缺省（缺省 ≠ 全为 0）。 */
+  readonly reactions?: Float64Array
+}
+
+/**
  * 求解结果。
  *
  * 按**工况名 / 组合名**索引。线性静力下，组合结果由各工况结果**叠加**得到
@@ -239,6 +303,8 @@ export interface TimeHistoryOutcome {
  * 结果分别放在 {@link modal} / {@link buckling}。缺省（undefined）表示
  * "这次没有做该类分析"，**不是**"做了但结果为空"——后者会是空数组。
  * 时程分析同理：`cases` 为空、结果在 {@link timeHistory}。
+ * 几何非线性静力不按工况叠加，但**保留一条参考工况**在 `cases` 里
+ * （便于工具/结果统一读取位移与反力），诊断信息在 {@link nonlinear}。
  */
 export interface SolveResult {
   readonly cases: Readonly<Record<string, CaseResult>>
@@ -252,6 +318,14 @@ export interface SolveResult {
    * 时程**不按工况叠加**：一次只跑一个带时间序列荷载的工况，`cases` 为空。
    */
   readonly timeHistory?: TimeHistoryOutcome
+  /**
+   * 几何非线性静力结果；仅当模型 `analysisType === 'nonlinear-static'` 时给出。
+   *
+   * `cases` 里同时给一条参考工况的位移 / 反力（以及**全局分量**端力，
+   * 见 {@link CaseResult.globalEndForces}），便于结果层统一读取；
+   * `nonlinear` 补充增量步、迭代数、收敛标记与残差历史。
+   */
+  readonly nonlinear?: NonlinearOutcome
   /** 溯源信息。 */
   readonly provenance: Provenance
 }

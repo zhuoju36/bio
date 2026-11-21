@@ -240,9 +240,53 @@ export interface LoadCombination {
 export const DEFAULT_MODAL_COUNT = 10
 
 /**
+ * 几何非线性静力的增量 / 收敛参数（`analysisType: 'nonlinear-static'`）。
+ *
+ * 三项都**决定结果**（载荷步数影响是否跨过失稳点、迭代上限与容差影响是否收敛、
+ * 收敛到什么程度），因此必须进 IR、进 `inputHash`：否则"用哪组参数算的"会
+ * 变成藏在代码里的默认值，同一份文档半年后算不出同样的结果。
+ *
+ * 三项**全部可缺省**，缺省值抄自内核 `NonlinearOptions`（见 {@link DEFAULT_NONLINEAR}）：
+ * 派生层目前不往 IR 里写它们（文档层 `AnalysisConfig` 尚无对应字段），
+ * 求解器读缺省值——这与"调用方显式给一组默认值"在语义上等价，
+ * 但不会让所有非线性文档的 IR 无谓地多出三个字段。
+ */
+export interface NonlinearSettings {
+  /**
+   * 载荷增量步数，必须是 ≥ 1 的整数；缺省 {@link DEFAULT_NONLINEAR}.loadSteps（10）。
+   *
+   * 荷载按 `λ = 1/loadSteps, 2/loadSteps, …, 1` 线性加载。步数太少时
+   * Newton 可能跨过极值点而不收敛（内核会折半重试，重试也失败则报不收敛）。
+   */
+  readonly loadSteps?: number
+  /** 每个增量步的 Newton 迭代上限，必须是 ≥ 1 的整数；缺省 50。 */
+  readonly maxIter?: number
+  /**
+   * 残差**相对**容差，必须是正的有限数；缺省 1e-8。
+   *
+   * 基准是当前载荷水平 `‖λF‖`；实际门槛还会抬高到内核估算的机器精度地板。
+   */
+  readonly tolerance?: number
+}
+
+/**
+ * 几何非线性静力参数的缺省值。
+ *
+ * 与内核 `fem-core/src/nonlinear.rs` 的 `NonlinearOptions::default()` 对齐；
+ * 例外是 `maxIter` 取 50（wasm 入口 `solveNonlinear` 的 `max_iter = 0 → 50` 约定），
+ * 目的是让"bio 缺省"与"直接调内核缺省"给出同一条加载路径。
+ */
+export const DEFAULT_NONLINEAR = {
+  loadSteps: 10,
+  maxIter: 50,
+  tolerance: 1e-8,
+} as const
+
+/**
  * 分析类型相关的参数。
  *
- * 目前只有模态 / 屈曲用得到模态数、时程分析用得到积分参数；线性静力没有参数。
+ * 模态 / 屈曲用得到模态数、时程分析用得到积分参数、几何非线性静力用得到
+ * 增量与收敛参数；线性静力没有参数。
  *
  * ⚠️ 它必须进 **IR**（而不是只存在文档层）：模态阶数与积分步长会改变结果，
  * 按 `hashAnalysisModel` 的口径它们就该改变输入哈希，否则"多算两阶 / 少算两阶"、
@@ -259,6 +303,15 @@ export interface AnalysisOptions {
    * 在那之前调用方仍可直接构造 IR 并给出不同的 `numModes`——IR 是求解器的权威输入。
    */
   readonly numModes?: number
+  /**
+   * 几何非线性静力的增量 / 收敛参数；只在 `analysisType: 'nonlinear-static'` 时生效。
+   *
+   * 给出但分析类型不是 nonlinear-static 时，校验报 warning（无意义，不阻断）。
+   * 类型是 nonlinear-static 却整个缺省时**合法**：用 {@link DEFAULT_NONLINEAR} 的缺省值，
+   * 但**参数本身非法**（步数非正整数、容差非正）是 error——那会让内核迭代出
+   * 看起来"跑完了"的结果，实际没有收敛到应有精度。
+   */
+  readonly nonlinear?: NonlinearSettings
   /**
    * 时程分析的积分参数；`analysisType: 'time-history'` 时**必填**。
    *
@@ -325,7 +378,8 @@ export interface AnalysisModel {
    */
   readonly analysisType?: AnalysisType
   /**
-   * 分析类型相关参数；模态数用于 `modal` / `buckling`，积分参数用于 `time-history`。
+   * 分析类型相关参数；模态数用于 `modal` / `buckling`，增量与收敛参数用于
+   * `nonlinear-static`，积分参数用于 `time-history`。
    *
    * 与声明类型无关的参数给出时会被校验成 warning（无意义，但不阻断求解）。
    */

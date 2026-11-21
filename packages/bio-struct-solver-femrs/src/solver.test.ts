@@ -19,6 +19,7 @@ import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
 import type {
   FemrsBucklingResult,
   FemrsModalResult,
+  FemrsNonlinearResult,
   FemrsStaticResult,
   FemrsTransientResult,
 } from './module.ts'
@@ -65,9 +66,48 @@ interface RecordedShell {
   pressure: number | null | undefined
 }
 
+/** 一次 `addFrame3DCorotational` 调用的记录（共旋梁柱）。 */
+interface RecordedCorotationalFrame {
+  id: number
+  n1: number
+  n2: number
+  e: number
+  a: number
+  iy: number
+  iz: number
+  j: number
+  hinge1: boolean
+  hinge2: boolean
+  udlY: number | undefined
+  udlZ: number | undefined
+  density: number | undefined
+  nu: number | undefined
+  asY: number | undefined
+  asZ: number | undefined
+}
+
+/** 一次 `addTrussCorotational` 调用的记录（共旋桁架）。 */
+interface RecordedCorotationalTruss {
+  id: number
+  n1: number
+  n2: number
+  e: number
+  a: number
+  density: number | undefined
+}
+
+/** 一次 `solveNonlinear` 调用的参数记录。 */
+interface RecordedNonlinearCall {
+  loadSteps: number
+  maxIter: number
+  tolerance: number
+}
+
 interface RecordedModel {
   ndf: number
   frames: RecordedFrame[]
+  corotationalFrames: RecordedCorotationalFrame[]
+  corotationalTrusses: RecordedCorotationalTruss[]
   shells: RecordedShell[]
   nodes: number[]
   fixed: Map<number, number[]>
@@ -77,6 +117,8 @@ interface RecordedModel {
   modalCalls: number[]
   /** `solveBuckling` 收到的模态数（按调用顺序）。 */
   bucklingCalls: number[]
+  /** `solveNonlinear` 收到的参数（按调用顺序）。 */
+  nonlinearCalls: RecordedNonlinearCall[]
   /** `addPattern` 收到的时程荷载（按调用顺序）。 */
   patterns: { node: number; comp: number; kind: string; a: number; b: number; c: number }[]
   /** `solveTransient` 收到的参数（按调用顺序）。 */
@@ -107,6 +149,8 @@ function makeFakeModule(
     readonly buckling?: FemrsBucklingResult
     /** `solveTransient` 的返回值；缺省时调用会抛。 */
     readonly transient?: FemrsTransientResult
+    /** `solveNonlinear` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
+    readonly nonlinear?: FemrsNonlinearResult
   } = {},
 ): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
@@ -117,6 +161,8 @@ function makeFakeModule(
   class FakeModel implements RecordedModel {
     ndf: number
     frames: RecordedFrame[] = []
+    corotationalFrames: RecordedCorotationalFrame[] = []
+    corotationalTrusses: RecordedCorotationalTruss[] = []
     shells: RecordedShell[] = []
     nodes: number[] = []
     fixed = new Map<number, number[]>()
@@ -124,6 +170,7 @@ function makeFakeModule(
     gravity: number | undefined
     modalCalls: number[] = []
     bucklingCalls: number[] = []
+    nonlinearCalls: RecordedNonlinearCall[] = []
     patterns: { node: number; comp: number; kind: string; a: number; b: number; c: number }[] = []
     transientCalls: {
       dt: number
@@ -179,6 +226,53 @@ function makeFakeModule(
         asY,
         asZ,
       })
+    }
+    addFrame3DCorotational(
+      id: number,
+      n1: number,
+      n2: number,
+      e: number,
+      a: number,
+      iy: number,
+      iz: number,
+      j: number,
+      hinge1: boolean,
+      hinge2: boolean,
+      udlY?: number,
+      udlZ?: number,
+      density?: number,
+      nu?: number,
+      asY?: number,
+      asZ?: number,
+    ): void {
+      this.corotationalFrames.push({
+        id,
+        n1,
+        n2,
+        e,
+        a,
+        iy,
+        iz,
+        j,
+        hinge1,
+        hinge2,
+        udlY,
+        udlZ,
+        density,
+        nu,
+        asY,
+        asZ,
+      })
+    }
+    addTrussCorotational(
+      id: number,
+      n1: number,
+      n2: number,
+      e: number,
+      a: number,
+      density?: number,
+    ): void {
+      this.corotationalTrusses.push({ id, n1, n2, e, a, density })
     }
     addShell4(
       id: number,
@@ -246,6 +340,19 @@ function makeFakeModule(
         )
       }
       return options.transient
+    }
+    solveNonlinear(
+      loadSteps: number,
+      maxIter: number,
+      tolerance: number,
+    ): FemrsNonlinearResult {
+      this.nonlinearCalls.push({ loadSteps, maxIter, tolerance })
+      if (options.nonlinear === undefined) {
+        throw new Error(
+          '替身模块没有配置非线性结果：适配层不应在非 nonlinear-static 模型上调用 solveNonlinear',
+        )
+      }
+      return options.nonlinear
     }
   }
 
@@ -1231,10 +1338,13 @@ function shellModel(
   }
 }
 
-test('求解：supportedTypes 同时声明 frame3d 与 shell4', () => {
+test('求解：supportedTypes 声明线性/共旋梁柱、共旋桁架与壳', () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  assert.deepEqual([...solver.supportedTypes], ['frame3d', 'shell4'])
+  assert.deepEqual(
+    [...solver.supportedTypes],
+    ['frame3d', 'frame3d-corotational', 'truss-corotational', 'shell4'],
+  )
 })
 
 test('求解：shell4 调用 addShell4（E / ν / 厚度 / 密度逐位正确），不调 addFrame3D', async () => {
@@ -2187,11 +2297,11 @@ test('求解：buckling 的参考工况带 gravity 时显式失败（内核不�
   )
 })
 
-test('求解：supportedAnalysisTypes 声明 linear / modal / buckling / time-history', () => {
+test('求解：supportedAnalysisTypes 声明 linear / nonlinear-static / modal / buckling / time-history', () => {
   const solver = new FemrsSolver({ load: () => Promise.reject(new Error('不加载')) })
   assert.deepEqual(
     [...solver.supportedAnalysisTypes!],
-    ['linear', 'modal', 'buckling', 'time-history'],
+    ['linear', 'nonlinear-static', 'modal', 'buckling', 'time-history'],
   )
 })
 
@@ -2465,3 +2575,559 @@ test('求解：瞬态结果形状不符 / 含 NaN 时显式失败（不把坏历
     /不是有限数/,
   )
 })
+
+/* ─────────────────── 几何非线性静力（nonlinear-static） ─────────────────── */
+
+/**
+ * 一根共旋悬臂梁（门式最小形态）：6 自由度，端部集中力。
+ *
+ * 截面 300×600（宽沿 Y、高沿 Z），与 `beamAlongX` 同一套属性；
+ * 只把单元类型换成 `frame3d-corotational`、分析类型换成 nonlinear-static。
+ */
+function nonlinearCantileverModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d-corotational',
+        nodes: [1, 2],
+        props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+      },
+    ],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    loadCases: [{ name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }] }],
+    analysisType: 'nonlinear-static',
+    ...overrides,
+  }
+}
+
+/** 替身的非线性结果：两步、每步若干迭代、残差逐级下降。 */
+function fakeNonlinearResult(
+  overrides: Partial<FemrsNonlinearResult> = {},
+): FemrsNonlinearResult {
+  const displacements = new Float64Array(12)
+  displacements[2] = -0.5 // 结点 2 的 Z 向位移
+  return {
+    displacements,
+    // 反力只用来验证"原样映射"：数值本身没有物理意义。
+    reactions: Float64Array.from([0, 0, 0, 0, 0, 0, 0, 0, 1000, 0, 0, 0]),
+    // 共旋单元给的是**全局节点分量**（12 个）；这里放一对可辨认的数。
+    elementForces: Float64Array.from(Array.from({ length: 12 }, (_, i) => i + 1)),
+    elementForceOffsets: Uint32Array.from([0, 12]),
+    elementIds: Uint32Array.from([1]),
+    stepIterations: Uint32Array.from([3, 4]),
+    residualHistory: Float64Array.from([1e-1, 1e-3, 1e-6, 1e-2, 1e-5]),
+    residualOffsets: Uint32Array.from([0, 3, 5]),
+    iterations: 7,
+    steps: 2,
+    loadFactor: 1,
+    converged: true,
+    ...overrides,
+  }
+}
+
+test('非线性静力：用 addFrame3DCorotational 建模型，不传 udl / hinge / density / 剪切面积', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(nonlinearCantileverModel())
+
+  const model = models[0]!
+  assert.equal(model.frames.length, 0, '非线性路径不应调用线性 addFrame3D')
+  assert.equal(model.corotationalFrames.length, 1)
+  const frame = model.corotationalFrames[0]!
+  assert.equal(frame.hinge1, false)
+  assert.equal(frame.hinge2, false)
+  assert.equal(frame.udlY, undefined, '共旋单元不支持 udl（内核报 NOT_IMPLEMENTED）')
+  assert.equal(frame.udlZ, undefined)
+  assert.equal(frame.density, undefined, '非线性求解没有重力项，不能传 density')
+  assert.equal(frame.asY, undefined, '共旋局部刚度是 Euler–Bernoulli，不传剪切面积')
+  assert.equal(frame.asZ, undefined)
+
+  // 参考荷载必须施加到内核（取唯一工况的结点集中力）。
+  assert.deepEqual(
+    model.loads.map((load) => [load.node, load.comp, load.value]),
+    [[2, 2, -1000]],
+    '参考荷载应通过 addLoad 施加',
+  )
+  assert.equal(result.cases['恒载']?.displacements, result.nonlinear?.displacements)
+})
+
+test('非线性静力：共旋单元的 iy/iz 交叉传参（内核缺陷守卫）', async () => {
+  // 截面 0.3(Y) × 0.6(Z)：绕局部 y 的惯性矩 = 5.4e-3，绕局部 z = 1.35e-3。
+  // 适配层按线性同口径算出 Iy=5.4e-3 / Iz=1.35e-3；当前内核共旋单元把
+  // 「绕 y」配给 iz 槽位，所以必须交叉传：iy 槽 = 1.35e-3、iz 槽 = 5.4e-3。
+  // 详见 solver.ts 交叉传参处的三条注释；解除条件 = femrs 修复 `strain_energy`。
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  await new FemrsSolver({ load: () => module as never }).solve(nonlinearCantileverModel())
+  const frame = models[0]!.corotationalFrames[0]!
+  assert.ok(Math.abs(frame.iy - (0.6 * 0.3 ** 3) / 12) < 1e-15, `iy 槽应收到 Iz，实际 ${frame.iy}`)
+  assert.ok(Math.abs(frame.iz - (0.3 * 0.6 ** 3) / 12) < 1e-15, `iz 槽应收到 Iy，实际 ${frame.iz}`)
+})
+
+test('非线性静力：结果映射到 NonlinearOutcome，cases 只放一条且端力进 globalEndForces', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(nonlinearCantileverModel())
+
+  const nonlinear = result.nonlinear
+  assert.ok(nonlinear !== undefined, '必须返回 NonlinearOutcome')
+  assert.equal(nonlinear.loadSteps, 2)
+  assert.equal(nonlinear.iterations, 7)
+  assert.equal(nonlinear.converged, true)
+  assert.equal(nonlinear.loadFactor, 1)
+  assert.deepEqual(
+    nonlinear.stepIterations,
+    [3, 4],
+    '每步迭代数原样映射（长度 = 实际增量步数）',
+  )
+  assert.deepEqual(
+    nonlinear.residualHistory,
+    [
+      [1e-1, 1e-3, 1e-6],
+      [1e-2, 1e-5],
+    ],
+    'CSR 残差按步切开，不是拼成一条',
+  )
+  assert.equal(nonlinear.displacements, result.cases['恒载']!.displacements)
+  assert.equal(nonlinear.reactions?.length, 12)
+
+  assert.deepEqual(Object.keys(result.cases), ['恒载'], '非线性不按工况叠加，只保留参考工况')
+  const caseResult = result.cases['恒载']!
+  assert.equal(caseResult.localEndForces, undefined, '共旋端力是全局分量，不能塞进 localEndForces')
+  assert.deepEqual(
+    Array.from(caseResult.globalEndForces!.values),
+    Array.from({ length: 12 }, (_, i) => i + 1),
+  )
+  assert.equal(caseResult.globalEndForces?.elementIds[0], 1)
+  assert.equal(result.modal, undefined)
+  assert.equal(result.buckling, undefined)
+  assert.equal(result.timeHistory, undefined)
+})
+
+test('非线性静力：缺 analysisOptions.nonlinear 时用缺省 10 / 50 / 1e-8', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  await new FemrsSolver({ load: () => module as never }).solve(nonlinearCantileverModel())
+  assert.deepEqual(models[0]!.nonlinearCalls[0], {
+    loadSteps: 10,
+    maxIter: 50,
+    tolerance: 1e-8,
+  })
+})
+
+test('非线性静力：显式增量/收敛参数原样传给内核', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    nonlinearCantileverModel({
+      analysisOptions: { nonlinear: { loadSteps: 30, maxIter: 80, tolerance: 1e-10 } },
+    }),
+  )
+  assert.deepEqual(models[0]!.nonlinearCalls[0], {
+    loadSteps: 30,
+    maxIter: 80,
+    tolerance: 1e-10,
+  })
+})
+
+test('非线性静力：非法增量/收敛参数显式失败（不替调用方猜）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () =>
+      solver.solve(
+        nonlinearCantileverModel({
+          analysisOptions: { nonlinear: { loadSteps: 0 } },
+        }),
+      ),
+    /loadSteps/,
+  )
+})
+
+test('非线性静力：多个工况 → 显式失败（一次只跑一条工况，请用 caseName）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = nonlinearCantileverModel({
+    loadCases: [
+      { name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }] },
+      { name: '风载', forces: [{ node: 2, dof: 1, value: 500 }] },
+    ],
+  })
+  await assert.rejects(
+    () => solver.solve(model),
+    (error: unknown) => {
+      const message = String(error)
+      assert.match(message, /一次只跑一条工况/)
+      assert.match(message, /caseName/)
+      assert.match(message, /恒载/)
+      assert.match(message, /风载/)
+      return true
+    },
+  )
+})
+
+test('非线性静力：多工况时 caseName 指定参考工况', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = nonlinearCantileverModel({
+    loadCases: [
+      { name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }] },
+      { name: '风载', forces: [{ node: 2, dof: 1, value: 500 }] },
+    ],
+  })
+  const result = await solver.solve(model, { caseName: '风载' })
+  assert.deepEqual(
+    models[0]!.loads.map((load) => [load.node, load.comp, load.value]),
+    [[2, 1, 500]],
+    '只施加被选中工况的参考荷载',
+  )
+  assert.deepEqual(Object.keys(result.cases), ['风载'])
+})
+
+test('非线性静力：converged=false 时结果仍然返回并带标记（交编排层判失败）', async () => {
+  const { module } = makeFakeModule({
+    nonlinear: fakeNonlinearResult({
+      converged: false,
+      loadFactor: 0.6,
+      steps: 2,
+      // 末步残差没有降下去：结果有诊断价值，不能被当成"算完了"。
+      residualHistory: Float64Array.from([1e-1, 1e-1, 1e-1, 1e-1, 3e-2]),
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(nonlinearCantileverModel())
+
+  assert.equal(result.nonlinear?.converged, false)
+  assert.equal(result.nonlinear?.loadFactor, 0.6)
+  assert.ok((result.nonlinear?.displacements.length ?? 0) > 0, '不收敛也要返回位移供诊断')
+  assert.deepEqual(result.nonlinear?.residualHistory.at(-1), [1e-1, 3e-2])
+})
+
+test('非线性静力：模型里混入线性 frame3d → 显式失败（端力口径不同，不静默混算）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = nonlinearCantileverModel()
+  model.elements[0] = { ...model.elements[0]!, type: 'frame3d' }
+  await assert.rejects(() => solver.solve(model), /frame3d-corotational|线性 frame3d/)
+})
+
+test('非线性静力：共旋单元出现在线性分析里 → 显式失败（不按线性解偷算）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = nonlinearCantileverModel()
+  // 分析类型改回 linear，但单元仍是共旋：校验不会拦（类型已登记），
+  // 由建几何的分派显式拒绝。
+  const { analysisType: _analysisType, ...linearDeclared } = model
+  await assert.rejects(() => solver.solve(linearDeclared), /共旋单元/)
+})
+
+test('非线性静力：替身结果的 CSR 形状不符时显式失败（不按错位下标读残差）', async () => {
+  const missing = fakeNonlinearResult({
+    stepIterations: Uint32Array.from([3]),
+  })
+  await assert.rejects(
+    () =>
+      new FemrsSolver({ load: () => makeFakeModule({ nonlinear: missing }).module as never }).solve(
+        nonlinearCantileverModel(),
+      ),
+    /stepIterations/,
+  )
+
+  const badOffsets = fakeNonlinearResult({
+    residualOffsets: Uint32Array.from([0, 3]),
+  })
+  await assert.rejects(
+    () =>
+      new FemrsSolver({
+        load: () => makeFakeModule({ nonlinear: badOffsets }).module as never,
+      }).solve(nonlinearCantileverModel()),
+    /残差偏移/,
+  )
+})
+
+test('非线性静力：内核没导出端力时 cases 不给 globalEndForces（缺省 ≠ 零）', async () => {
+  const base = fakeNonlinearResult()
+  const withoutEndForces: FemrsNonlinearResult = {
+    displacements: base.displacements,
+    reactions: base.reactions,
+    stepIterations: base.stepIterations,
+    residualHistory: base.residualHistory,
+    residualOffsets: base.residualOffsets,
+    iterations: base.iterations,
+    steps: base.steps,
+    loadFactor: base.loadFactor,
+    converged: base.converged,
+  }
+  const { module } = makeFakeModule({ nonlinear: withoutEndForces })
+  const solved = await new FemrsSolver({ load: () => module as never }).solve(
+    nonlinearCantileverModel(),
+  )
+  assert.equal(solved.cases['恒载']!.globalEndForces, undefined)
+})
+
+/* ────────── 真机对拍：几何非线性静力（需 femrs 的 WASM 产物） ────────── */
+
+/**
+ * 真机非线性测试的内核产物探测：与壳单元那组共用同一份候选路径。
+ *
+ * 这里验证的仍是 `solver.ts` 的接线（单元类型、载荷路径、结果映射）与
+ * **内核物理正确性**（小位移极限、大位移 elastica），所以放在本文件。
+ */
+const NONLINEAR_FEMRS_PATH = SHELL_FEMRS_PATH
+const NONLINEAR_SKIP = SHELL_SKIP
+
+/** 悬臂梁几何/材料：沿 +X、跨度 1 m、矩形截面（宽沿 Y = b，高沿 Z = h）。 */
+const NL_E = 2.1e11
+const NL_SPAN = 1
+const NL_B = 0.02
+const NL_H = 0.05
+/** 绕局部 y 的惯性矩（z 向弯曲用）= b·h³/12。 */
+const NL_IY = (NL_B * NL_H ** 3) / 12
+/** 绕局部 z 的惯性矩（y 向弯曲用）= h·b³/12。 */
+const NL_IZ = (NL_H * NL_B ** 3) / 12
+
+/**
+ * 一根沿 +X 的悬臂梁 IR。
+ *
+ * - `type = 'frame3d'` 时附 `Asu/Asv = Infinity`，把 Timoshenko 退化为
+ *   **Euler–Bernoulli**——与共旋单元的模型假定一致，小位移对拍才只差几何非线性；
+ * - `type = 'frame3d-corotational'` 时分析类型设为 nonlinear-static。
+ */
+function cantileverIr(options: {
+  readonly segments: number
+  readonly type: 'frame3d' | 'frame3d-corotational'
+  readonly b: number
+  readonly h: number
+  readonly loadDof: 1 | 2
+  readonly load: number
+}): AnalysisModel {
+  const { segments, type, b, h, loadDof, load } = options
+  const nodes: AnalysisNode[] = []
+  for (let i = 0; i <= segments; i++) {
+    nodes.push({ id: i + 1, coords: [(NL_SPAN * i) / segments, 0, 0] })
+  }
+  const elements: AnalysisElement[] = []
+  for (let i = 0; i < segments; i++) {
+    elements.push({
+      id: i + 1,
+      type,
+      nodes: [i + 1, i + 2],
+      material: 'Q355',
+      props: {
+        E: NL_E,
+        b,
+        h,
+        bDir: [0, 1, 0],
+        hDir: [0, 0, 1],
+        // 平面弯曲不激发扭转；J 由矩形形状公式给出。显式给 J 会触发
+        // "A/Iu/Iv/J 四项必须齐全"的显式特性路径，这里不需要。
+        ...(type === 'frame3d' ? { Asu: Number.POSITIVE_INFINITY, Asv: Number.POSITIVE_INFINITY } : {}),
+      },
+    })
+  }
+  return {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    loadCases: [
+      {
+        name: '端部集中力',
+        forces: [{ node: segments + 1, dof: loadDof, value: load }],
+      },
+    ],
+    ...(type === 'frame3d-corotational' ? { analysisType: 'nonlinear-static' } : {}),
+  }
+}
+
+/**
+ * **Bisshopp–Drucker 悬臂 elastica**（1945）的无量纲解。
+ *
+ * 控制方程（ψ = 切线下挠角，ξ = s/L）：
+ *
+ * ```text
+ * ψ'' = −α·cos ψ,   ψ(0) = 0（固定端）,   ψ'(1) = 0（自由端弯矩为 0）
+ * α = P·L²/(E·I)
+ * ```
+ *
+ * 打靶 θ'(0) 后积分，得端部挠度 `δ/L = ∫sinψ dξ` 与水平投影 `x/L = ∫cosψ dξ`。
+ * 这是与内核 `corotational_nonlinear_api.rs` 里 Bisshopp–Drucker 验收同一问题的
+ * 独立数值实现（本轮另用 α=3 → δ/L≈0.6033、α=10 → δ/L≈0.8106 的Published 表值自检）。
+ */
+function elasticaCantilever(alpha: number): { delta: number; x: number } {
+  const n = 4000
+  const h = 1 / n
+  const integrate = (c: number): { endSlope: number; delta: number; x: number } => {
+    let psi = 0
+    let dpsi = c
+    let delta = 0
+    let x = 0
+    const f = (t: number, d: number): [number, number] => [d, -alpha * Math.cos(t)]
+    for (let i = 0; i < n; i++) {
+      const k1 = f(psi, dpsi)
+      const k2 = f(psi + 0.5 * h * k1[0], dpsi + 0.5 * h * k1[1])
+      const k3 = f(psi + 0.5 * h * k2[0], dpsi + 0.5 * h * k2[1])
+      const k4 = f(psi + h * k3[0], dpsi + h * k3[1])
+      const nextPsi = psi + (h / 6) * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0])
+      const nextDpsi = dpsi + (h / 6) * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])
+      delta += 0.5 * h * (Math.sin(psi) + Math.sin(nextPsi))
+      x += 0.5 * h * (Math.cos(psi) + Math.cos(nextPsi))
+      psi = nextPsi
+      dpsi = nextDpsi
+    }
+    return { endSlope: dpsi, delta, x }
+  }
+  // 打靶：endSlope 随 θ'(0) 单调增；两端夹住后二分。
+  let lo = 0
+  let hi = alpha * 1.2 + 0.1
+  for (let i = 0; i < 200; i++) {
+    const mid = 0.5 * (lo + hi)
+    if (integrate(mid).endSlope > 0) hi = mid
+    else lo = mid
+  }
+  const solved = integrate(0.5 * (lo + hi))
+  return { delta: solved.delta, x: solved.x }
+}
+
+test('Bisshopp–Drucker 参考解自检：α=3 / α=10 与已发表表值一致', () => {
+  // 这条测试证明上面的参考实现算的是**经典 elastica**，而不是一段自定义公式：
+  // 两个特征点与 Bisshopp & Drucker (1945) 的表值一致（相对误差 < 1e-3）。
+  const three = elasticaCantilever(3)
+  assert.ok(Math.abs(three.delta - 0.6033) < 6e-4, `α=3 时 δ/L=${three.delta}`)
+  assert.ok(Math.abs(three.x - 0.7456) < 1e-3, `α=3 时 x/L=${three.x}`)
+  const ten = elasticaCantilever(10)
+  assert.ok(Math.abs(ten.delta - 0.8106) < 6e-4, `α=10 时 δ/L=${ten.delta}`)
+  assert.ok(Math.abs(ten.x - 0.4450) < 1e-3, `α=10 时 x/L=${ten.x}`)
+})
+
+test(
+  '真机：极小荷载下非线性位移与线性解相对误差 < 1e-6',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    const segments = 10
+    // 取大位移算例荷载的 1e-3：端部挠度 ≈ 2.5e-4·L，二阶几何效应 O((δ/L)²) ≈ 6e-8。
+    const alpha = 0.75
+    const pLarge = (alpha * NL_E * NL_IY) / NL_SPAN ** 2
+    const p = pLarge * 1e-3
+
+    const solverFor = () =>
+      new FemrsSolver({ load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }) })
+    const nonlinear = await solverFor().solve(
+      cantileverIr({ segments, type: 'frame3d-corotational', b: NL_B, h: NL_H, loadDof: 2, load: -p }),
+    )
+    const linear = await solverFor().solve(
+      cantileverIr({ segments, type: 'frame3d', b: NL_B, h: NL_H, loadDof: 2, load: -p }),
+    )
+
+    const tipIndex = segments * 6 + 2
+    const nonlinearTip = nonlinear.nonlinear?.displacements[tipIndex] ?? Number.NaN
+    const linearTip = linear.cases['端部集中力']?.displacements?.[tipIndex] ?? Number.NaN
+    assert.ok(Number.isFinite(nonlinearTip) && Number.isFinite(linearTip))
+
+    const relative = Math.abs((nonlinearTip - linearTip) / linearTip)
+    t.diagnostic(
+      `极小荷载（P=${p.toExponential(4)} N，δ/L≈${Math.abs(nonlinearTip / NL_SPAN).toExponential(3)}）：` +
+        `非线性 ${nonlinearTip.toExponential(9)} m，线性 ${linearTip.toExponential(9)} m，` +
+        `相对误差 ${relative.toExponential(3)}。` +
+        '残余差异来自真实的二阶几何效应 O((δ/L)²)，不是求解误差。',
+    )
+    assert.ok(relative < 1e-6, `相对误差 ${relative.toExponential(3)} 超过 1e-6`)
+    // 非线性结果必须是收敛的完整载荷解；否则"小位移一致"没有意义。
+    assert.equal(nonlinear.nonlinear?.converged, true)
+    // 内核的载荷因子由 CFG 累加得到，收敛值是 0.9999999999999999 而不是逐位 1。
+    assert.ok(Math.abs((nonlinear.nonlinear?.loadFactor ?? 0) - 1) < 1e-12)
+  },
+)
+
+test(
+  '真机：大位移悬臂双向与 Bisshopp–Drucker 对拍（δ/L 20–30%，误差 < 2%）',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    const alpha = 0.75
+    const segments = 10
+    const reference = elasticaCantilever(alpha)
+    // 目标挠度 20–30% 跨度：α=0.75 时 δ/L≈0.2356（先确认参考值落在区间内）。
+    assert.ok(reference.delta > 0.2 && reference.delta < 0.3, `参考 δ/L=${reference.delta}`)
+
+    const solverFor = () =>
+      new FemrsSolver({ load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }) })
+
+    /** 沿某一个方向加载，返回 (端部挠度/L, 相对误差)。 */
+    const solveDirection = async (
+      direction: 'y' | 'z',
+    ): Promise<{ ratio: number; relative: number; outcome: NonNullable<Awaited<ReturnType<FemrsSolver['solve']>>['nonlinear']> }> => {
+      // y 向弯曲绕局部 z（用 Iz），z 向弯曲绕局部 y（用 Iy）。
+      const inertia = direction === 'y' ? NL_IZ : NL_IY
+      const p = (alpha * NL_E * inertia) / NL_SPAN ** 2
+      const loadDof = direction === 'y' ? 1 : 2
+      const result = await solverFor().solve(
+        cantileverIr({ segments, type: 'frame3d-corotational', b: NL_B, h: NL_H, loadDof, load: -p }),
+      )
+      const outcome = result.nonlinear
+      assert.ok(outcome !== undefined, '非线性分析必须返回 nonlinear 结果')
+      const tipIndex = segments * 6 + loadDof
+      const tip = Math.abs(outcome.displacements[tipIndex] ?? Number.NaN)
+      return { ratio: tip / NL_SPAN, relative: Math.abs(tip / NL_SPAN - reference.delta) / reference.delta, outcome }
+    }
+
+    const z = await solveDirection('z')
+    const y = await solveDirection('y')
+
+    t.diagnostic(
+      `Bisshopp–Drucker（α=${alpha}）参考 δ/L=${reference.delta.toFixed(6)}：\n` +
+        `  z 向（绕局部 y，I=b·h³/12=${NL_IY.toExponential(3)}）：δ/L=${z.ratio.toFixed(6)}，` +
+        `相对误差 ${z.relative.toExponential(3)}，${z.outcome.loadSteps} 步 / ${z.outcome.iterations} 次迭代；\n` +
+        `  y 向（绕局部 z，I=h·b³/12=${NL_IZ.toExponential(3)}）：δ/L=${y.ratio.toFixed(6)}，` +
+        `相对误差 ${y.relative.toExponential(3)}，${y.outcome.loadSteps} 步 / ${y.outcome.iterations} 次迭代。\n` +
+        '差异来源：(1) 10 段折线离散（连续 elastica 是微分方程解），' +
+        '(2) 共旋单元局部刚度是 Euler–Bernoulli（无剪切变形，elastica 同假定），' +
+        '(3) Newton 收敛容差 1e-10。',
+    )
+
+    for (const [direction, item] of [['z', z], ['y', y]] as const) {
+      assert.ok(item.ratio > 0.2 && item.ratio < 0.3, `${direction} 向 δ/L=${item.ratio} 不在 20–30%`)
+      assert.ok(item.relative < 2e-2, `${direction} 向相对误差 ${item.relative.toExponential(3)} > 2%`)
+      assert.equal(item.outcome.converged, true, `${direction} 向未收敛`)
+      assert.ok(Math.abs(item.outcome.loadFactor - 1) < 1e-12, `${direction} 向载荷因子未到 1`)
+      // 残差历史形状：每条序列的首项应大于末项（Newton 确实在下降）。
+      assert.equal(item.outcome.residualHistory.length, item.outcome.loadSteps)
+      const lastSeries = item.outcome.residualHistory.at(-1) ?? []
+      assert.ok(lastSeries.length >= 1)
+      assert.ok((lastSeries[0] ?? 0) > (lastSeries.at(-1) ?? 0), `${direction} 向末步残差未下降`)
+    }
+  },
+)
+
+test(
+  '真机：对称截面（Iy=Iz）在交叉传参下同样与 elastica 一致（交叉只针对非对称）',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    // 正方形截面 Iy=Iz：交叉传参与原样传参在数学上等价。
+    // 这条与上面的矩形双向对拍合起来，证明"交叉"针对的是内核 iy/iz 互换，
+    // 而不是掩盖别的问题（否则对称截面也会对不上）。
+    const alpha = 0.75
+    const segments = 8
+    const side = 0.03
+    const inertia = (side * side ** 3) / 12
+    const p = (alpha * NL_E * inertia) / NL_SPAN ** 2
+    const reference = elasticaCantilever(alpha)
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }),
+    })
+    const result = await solver.solve(
+      cantileverIr({ segments, type: 'frame3d-corotational', b: side, h: side, loadDof: 2, load: -p }),
+    )
+    const tipIndex = segments * 6 + 2
+    const ratio = Math.abs(result.nonlinear?.displacements[tipIndex] ?? Number.NaN) / NL_SPAN
+    const relative = Math.abs(ratio - reference.delta) / reference.delta
+    t.diagnostic(
+      `正方形 ${side}×${side} m（Iy=Iz=${inertia.toExponential(3)}）：δ/L=${ratio.toFixed(6)}，` +
+        `参考 ${reference.delta.toFixed(6)}，相对误差 ${relative.toExponential(3)}`,
+    )
+    assert.ok(relative < 2e-2, `对称截面相对误差 ${relative.toExponential(3)} > 2%`)
+  },
+)
