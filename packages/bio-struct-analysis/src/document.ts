@@ -144,10 +144,29 @@ export interface DocumentMember {
 /**
  * 截面形状。
  *
- * 取数据清单 §2② 的集合。形状决定 `params` 里有哪些键，
- * 但解释权在派生/验算层，本契约只负责存。
+ * 形状决定 `params` 里有哪些键、以及由哪条公式算截面特性
+ * （见 `section-shapes.ts` 的 `SectionShapeSpec`）。本契约只负责存，
+ * 参数解释权在派生/验算层。
+ *
+ * 命名约定（**全词、避免与参数名撞车**）：
+ *  - 一律小写：`h` 不再写 `H`——参数 `h` 就是截面高，形状再叫 `H`
+ *    会在 `shape: 'H'` 与 `params.h` 之间制造"大小写靠人记"的隐性错误；
+ *  - `T` → `tee`：`T` 与厚度 `t` 在视觉与输入上无法区分；
+ *  - 删掉 `composite`：单材料 `SectionDef` 表达不了"钢-混组合截面"，
+ *    占位符只会让用户以为能算，实际派生只会报错。组合截面需要的是
+ *    "多材料 + 各材料分块"的契约，属于将来的 major 演进。
  */
-export type SectionShape = 'rect' | 'circle' | 'H' | 'box' | 'T' | 'composite'
+export type SectionShape =
+  | 'rect'
+  | 'circle'
+  | 'ring'
+  | 'h'
+  | 'box'
+  | 'tee'
+  | 'channel'
+  | 'angle'
+  | 'zed'
+  | 'polygon'
 
 /**
  * 截面特性。
@@ -224,16 +243,46 @@ export interface SectionDef {
    * 形状参数（米）。
    *
    * 键名由 `shape` 决定，例如 `rect`: `b`/`h`，`circle`: `d`，
-   * `H`: `h`/`b`/`tw`/`tf`。派生层按形状解释；本契约不替它做校验。
+   * `h`: `h`/`b`/`tw`/`tf`（不等翼缘另给 `bb`/`tb`）。
+   * **参数表与校验口径的唯一来源**是 `section-shapes.ts` 的 `SectionShapeSpec.params`，
+   * 这里不重复列清单（两处手维护必然漂移）。
    */
   readonly params: Readonly<Record<string, number>>
   /**
    * 截面特性。
    *
-   * 可缺省：只给了形状与尺寸时，由派生层按形状计算。
+   * 可缺省：只给了形状与尺寸时，由派生层按形状公式计算
+   * （`section-shapes.ts` 的内置形状）。
    * 一旦给出，`A/Iu/Iv/J` 必须齐全且为正，否则刚度矩阵无据可依。
+   * 给定时它是**权威值**：派生不再按 `params` 重算，也不再输出尺寸。
    */
   readonly properties?: SectionProperties
+  /**
+   * 主轴转角（弧度）：截面主 u 轴相对轮廓 b 轴的转角。缺省 0。
+   *
+   * 角钢 / 冷弯 Z 形这类**无对称轴**的截面，主轴是斜的；不写这个字段会让
+   * 弯曲刚度被分配到错误的方向，**而且不会有任何报错**——这正是它必须
+   * 进文档、进 `inputHash` 的原因（哈希用规范化序列化，自动覆盖本字段）。
+   *
+   * 符号约定见 `section-shapes.ts` 文件头：从轮廓 b 轴量到主 u 轴、
+   * **逆时针为正**（等价于把坐标轴逆时针转该角后惯性积为 0）。
+   * 给出时必须是有限数且在 `(−π/2, π/2]` 内。
+   *
+   * 仅对缺少该信息的形状有意义（`angle`/`zed`/`polygon`）：
+   * 缺省时派生采用形状公式算出的几何转角；显式给出时以用户值为准。
+   */
+  readonly principalAngle?: number
+  /**
+   * 轮廓点列（米，逆时针，首尾不必重复）。
+   *
+   * 只对 `shape: 'polygon'` 有意义：点列放不进
+   * `params: Record<string, number>`（键数随点数变化、每个点两个坐标），
+   * 所以单列一个字段。其它形状忽略本字段。
+   *
+   * 选它而不是"把点序列化成 params 里的一串数字"：后者既无法表达点数变化，
+   * 也无法给出"第几个点错了"的可操作报错，界面还得自己反序列化。
+   */
+  readonly outline?: readonly (readonly [number, number])[]
   /** 截面来源；省略视为手工填写。只用于溯源/去重，不驱动计算（ADR-0019 §二）。 */
   readonly origin?: DefinitionOrigin
 }

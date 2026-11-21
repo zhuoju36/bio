@@ -1,0 +1,1298 @@
+/**
+ * 截面形状族 —— 参数契约、注册表与内置形状的**几何公式**。
+ *
+ * 背景：`SectionDef` 曾经只能表达 `rect` 的 `b/h`，其余形状（`circle`/`H`/`box`/`T`）
+ * 只是名字占位——派生层遇到它们只会报"无法按形状给出尺寸"，库里只好写死
+ * `properties` 绕过。本文件把"形状 → 截面特性"变成**可算的、可注册的纯函数**：
+ *  - 内置十个形状（`rect/circle/ring/h/box/tee/channel/angle/zed/polygon`）由
+ *    {@link createBuiltinSectionShapeRegistry} 一次性登记；
+ *  - 派生层只认 `SectionShapeRegistry.get(shape)?.compute(params)`，
+ *    不再有 `shape === 'rect'` 之类的硬编码分支。
+ *
+ * ## 坐标约定（全部公式都按这一节推导，改约定必须同步改这里）
+ *
+ * 截面平面内取 `x` 沿 **b（宽）方向**、`y` 沿 **h（高）方向**，单位米。
+ * `x → y` 为**逆时针**（右手系）。与 `SectionProperties` 的轴约定一致：
+ *
+ *  - `Iu = ∫ y² dA`：绕 u 轴的惯性矩（u 轴沿 b，弯曲发生在 h 方向）；
+ *  - `Iv = ∫ x² dA`：绕 v 轴的惯性矩（v 轴沿 h）；
+ *  - `Iuv = ∫ x y dA`：惯性积（关于形心轴）。
+ *
+ * 对 `rect`：`b` 沿 u、`h` 沿 v，于是 `Iu = b·h³/12`（强轴）、`Iv = h·b³/12`。
+ * 这与仓库既有约定（`bio-struct-model` 的 `rectanglePrincipalMoments`、
+ * 库文件 `hSectionProperties`）完全一致，换了就与前一步的求解结果无法对比。
+ *
+ * ## 主轴转角 `principalAngle` 的符号约定（**必须看**）
+ *
+ * 定义：
+ *
+ * ```
+ * principalAngle = 0.5 · atan2(−2·Iuv, Iu − Iv)
+ * ```
+ *
+ * 推导：把**坐标轴**绕形心逆时针转 θ（同一点在新坐标下的坐标为
+ * `x' = x·cosθ + y·sinθ`、`y' = −x·sinθ + y·cosθ`），惯性积变为
+ *
+ * ```
+ * Iuv(θ) = (Iu − Iv)/2 · sin2θ + Iuv · cos2θ
+ * ```
+ *
+ * 令 `Iuv(θ) = 0` 得 `tan2θ = −2·Iuv/(Iu − Iv)`，即上式的 θ。所以：
+ *
+ * > **principalAngle 是从轮廓 b 轴量到主 u 轴、逆时针为正的转角。**
+ * > 等价地：把**坐标轴**逆时针转 `principalAngle` 后，惯性积为 0，
+ * > 新的 `Iu/Iv` 就是主惯性矩。
+ *
+ * ⚠️ 若直接拿**轮廓点**去转，方向相反：把轮廓绕形心**顺时针**转
+ * `principalAngle`（即逆时针转 `−principalAngle`）才与上面的坐标轴旋转等价。
+ * 这是本约定最容易写反的一步——测试里两种转法必须只选一种并写明。
+ *
+ * 符号约定只影响适配层把转角叠加到 `bDir/hDir` 的方向；`Iuv ≈ 0` 这个可验证事实
+ * 与转法无关，测试就是按"坐标轴逆时针转 `principalAngle`"验证的。
+ *
+ * 双轴对称截面 `Iuv = 0` 且 `Iu ≠ Iv` → 转角 0；单轴对称（tee/channel/h 不等翼缘）
+ * 的对称轴本身就是主轴 → 转角 0；`angle`/`zed` 才真的斜。
+ *
+ * ## 近似口径（不要当成精确解）
+ *
+ *  - `J`：开口薄壁 `Σ(b·t³)/3`、闭口 `4·Am²·t/s_m`、矩形 Saint-Venant 级数首项；
+ *    全部**不含圆角、不计翘曲约束**。扭转常数在工程上本就按近似值用，
+ *    但不要拿它做精确对照。
+ *  - `h`/`channel`/`zed` 等**忽略圆角（r）**：`A`、`Iu` 比规格表（含圆角）系统性偏小
+ *    约 1%–5%，见内置库 `sections.ts` 的对拍说明。
+ *  - `Asu/Asv`（Timoshenko 剪切面积）按薄壁/矩形近似；`W` 按几何轴取
+ *    "惯性矩 ÷ 最远纤维距离"，对斜主轴截面（angle/zed）它**不是**主轴截面模量，
+ *    验算要用主轴时须先按 `principalAngle` 旋转（适配层的事，本期不做）。
+ *
+ * ## 本期**没有**进求解器的东西
+ *
+ *  - `centroidOffset`：`tee`/`channel` 的形心不在轮廓包围盒中心。本期约定
+ *    "控制点即形心轴"，派生只把偏移写进 `props` 供将来使用，**不传给求解器**
+ *    （内核没有单元偏心）。
+ *  - 主轴转角的应用：派生把 `principalAngle` 写进 `props`，由**适配层**把它叠加到
+ *    `bDir/hDir` 上。本期不改适配层，`frame3d` 仍按几何轴取惯性矩。
+ */
+
+import { createDisposable } from '@zhuoju36/bio-core'
+import type { Disposable } from '@zhuoju36/bio-core'
+
+import type { SectionShape } from './document.ts'
+
+/**
+ * 主轴转角的合法区间：`(−π/2, π/2]`。
+ *
+ * 主轴是无向的，转角超出半圈没有额外含义；而 `(−π/2, π/2]` 恰好覆盖
+ * `atan2` 半角能给出的全部值，所以超出这个范围的数一定是填错（或单位错）。
+ */
+export const PRINCIPAL_ANGLE_RANGE = '(−π/2, π/2]'
+
+/**
+ * 校验 `principalAngle` 是否合法（有限数且在 {@link PRINCIPAL_ANGLE_RANGE} 内）。
+ *
+ * 校验器与库导入共用**同一份判断**：两处各写一份，迟早出现
+ * "校验说合法、导入说非法"的分裂结论。
+ */
+export function isValidPrincipalAngle(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value > -Math.PI / 2 &&
+    value <= Math.PI / 2
+  )
+}
+
+/** 参数单位：米 / 弧度。 */
+export type SectionParamUnit = 'm' | 'rad'
+
+/**
+ * 一个形状参数的元数据。
+ *
+ * 它同时服务三处：界面按 `label`/`description` 生成输入框与提示、
+ * 文档校验按 `required`/`unit` 校验缺参与单位、计算书按 `description` 写口径。
+ * **不要**把尺寸写死在这里（例如"腹板厚（典型 8mm）"）——工程尺度随截面型号变化，
+ * 写死会误导用户以为那是默认值。
+ */
+export interface SectionParamSpec {
+  /** 界面显示名，如 `'腹板厚'`。 */
+  readonly label: string
+  /** 参数单位（米 / 弧度）。 */
+  readonly unit: SectionParamUnit
+  /** 是否必填；可选参数缺省时由形状公式取派生默认值（如 `h` 的 `bb` 缺省 = `b`）。 */
+  readonly required: boolean
+  /** 界面提示与人读文档：这个参数是什么、量的是哪一段。 */
+  readonly description: string
+}
+
+/**
+ * 形状计算的结果（**不可变**，单位 SI）。
+ *
+ * 必填四项（`A/Iu/Iv/J`）是刚度矩阵的输入；其余按形状能算多少给多少，
+ * 算不出来的**省略**而不是填 0——0 会被下游当成"算过且为零"。
+ */
+export interface ComputedSection {
+  /** 面积（m²）。 */
+  readonly A: number
+  /** 绕 u 轴（沿 b 方向）的惯性矩（m⁴）。 */
+  readonly Iu: number
+  /** 绕 v 轴（沿 h 方向）的惯性矩（m⁴）。 */
+  readonly Iv: number
+  /** 扭转常数（m⁴，近似值，口径见文件头）。 */
+  readonly J: number
+  /** 绕 u 轴的截面模量（m³）。 */
+  readonly Wu?: number
+  /** 绕 v 轴的截面模量（m³）。 */
+  readonly Wv?: number
+  /** u 向（沿 b）剪切面积（m²）。 */
+  readonly Asu?: number
+  /** v 向（沿 h）剪切面积（m²）。 */
+  readonly Asv?: number
+  /**
+   * 主轴相对轮廓 b 轴的转角（弧度）。
+   *
+   * 符号约定见文件头：**从 b 轴量到主 u 轴、逆时针为正**；
+   * 等价于把坐标轴逆时针转该角后惯性积为 0。
+   * 双轴对称/单轴对称截面为 0，省略等同 0。
+   */
+  readonly principalAngle?: number
+  /**
+   * 形心相对**轮廓包围盒中心**的偏移（米），`[Δb, Δh]`。
+   *
+   * 仅在形心不在包围盒中心时给出（`tee`/`channel`/不等翼缘 H/角钢/多边形）。
+   * 本期**不传给求解器**（内核无单元偏心），只写进派生 `props` 备将来使用。
+   */
+  readonly centroidOffset?: readonly [number, number]
+}
+
+/**
+ * `compute` 的附加输入：放不进 `Record<string, number>` 的几何。
+ *
+ * 目前只有 `polygon` 的轮廓点列（`SectionDef.outline`）。参数表刻意保持
+ * "名字 → 数值"，点列单独放在 `SectionDef.outline` 上——把点列塞进
+ * `params` 的若干 `p0x/p0y/...` 键既难校验、也无法表达点数的变化。
+ */
+export interface SectionComputeContext {
+  /** 轮廓点列（米，逆时针），`polygon` 使用；其它形状忽略。 */
+  readonly outline?: readonly (readonly [number, number])[]
+}
+
+/**
+ * 一个可注册的截面形状。
+ *
+ * `params` 是**数据**（驱动界面与校验），`compute` 是**纯函数**（驱动派生）。
+ * 两者写在同一个 spec 里，是为了让"界面上能填的参数"与"公式真正用到的参数"
+ * 不可能漂移成两套。
+ */
+export interface SectionShapeSpec {
+  /** 形状标识；与 `SectionShape` 联合类型逐一对应。 */
+  readonly kind: SectionShape
+  /** 人读的显示名，如 `'H 型钢'`。 */
+  readonly label: string
+  /** 参数表：键名即 `SectionDef.params` 的键。 */
+  readonly params: Readonly<Record<string, SectionParamSpec>>
+  /**
+   * 由参数计算截面特性（纯函数，单位米 → 米、m²、m⁴）。
+   *
+   * @param params 形状参数；必填项缺失/非正时**抛错**（消息指出缺哪个、怎么补），
+   *               不做默认值猜测。
+   * @param context 放不进参数表的几何（`polygon` 的轮廓点列）。
+   * @throws 参数缺失/非正、几何自相矛盾（如腹板净高 ≤ 0、多边形少于 3 点）时抛出。
+   */
+  compute(
+    params: Readonly<Record<string, number>>,
+    context?: SectionComputeContext,
+  ): ComputedSection
+}
+
+/**
+ * 形状注册表。
+ *
+ * 与 `LibraryRegistry` / `CheckRegistry` 同构：注册返回 `Disposable`，
+ * `list()` 按登记顺序（界面展示顺序），`get()` 查不到返回 `undefined`（查询不是断言）。
+ */
+export interface SectionShapeRegistry {
+  /**
+   * 登记一个形状。
+   *
+   * @throws 同一 `kind` 已登记、或 spec 的形状不合法（缺 label、`params` 不是对象、
+   *         `compute` 不是函数、参数元数据不完整）时抛出——那是插件实现错误，
+   *         装配期就该失败，而不是等到派生一根梁时才炸。
+   */
+  register(spec: SectionShapeSpec): Disposable
+  /** 全部已登记形状，**按登记顺序**。 */
+  list(): readonly SectionShapeSpec[]
+  /** 按 `kind` 取形状；不存在返回 `undefined`。 */
+  get(kind: string): SectionShapeSpec | undefined
+  /** 是否登记了该 `kind`。 */
+  has(kind: string): boolean
+}
+
+/* ─────────────────────────── 参数与数值工具 ─────────────────────────── */
+
+/** 安全地写出未知值，供错误消息使用（不依赖可能抛错的 ToPrimitive）。 */
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  if (typeof value === 'string') return JSON.stringify(value)
+  try {
+    const json = JSON.stringify(value)
+    if (json !== undefined) return json
+  } catch {
+    // BigInt / 循环引用 / 被破坏的 toJSON。
+  }
+  return `<${typeof value}>`
+}
+
+/**
+ * 取一个**必填**的正数参数。
+ *
+ * 消息里带上形状名、参数键与参数表里的中文名：派生报错时用户需要知道
+ * "缺的是腹板厚还是翼缘厚"，只说 `params.tw` 等于让他去翻代码。
+ */
+function requireParam(
+  shape: string,
+  params: Readonly<Record<string, number>>,
+  paramsMeta: Readonly<Record<string, SectionParamSpec>>,
+  key: string,
+): number {
+  const value = params[key]
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    const meta = paramsMeta[key]
+    // 消息里同时给 params 键与中文名：下游（workbench 的"派生失败"包装）按 `params`
+    // 定位字段，人按"腹板厚"定位；只给其中一种，总有一边要翻代码。
+    const label = meta === undefined ? `params.${key}` : `params.${key}（${meta.label}）`
+    throw new Error(
+      `截面形状 ${shape} 的参数 ${label} 缺失或不是正的有限数（${meta?.unit ?? 'm'}），` +
+        `实际 ${describeValue(value)}；` +
+        '请补上该尺寸，或直接给出 properties（A/Iu/Iv/J）。派生不猜截面尺寸。',
+    )
+  }
+  return value
+}
+
+/** 取一个**可选**的正数参数；给了就必须是正的有限数，没给返回 `undefined`。 */
+function optionalParam(
+  shape: string,
+  params: Readonly<Record<string, number>>,
+  paramsMeta: Readonly<Record<string, SectionParamSpec>>,
+  key: string,
+): number | undefined {
+  const value = params[key]
+  if (value === undefined) return undefined
+  return requireParam(shape, params, paramsMeta, key)
+}
+
+/** 几何自相矛盾时的统一报错（例如腹板净高算出来 ≤ 0）。 */
+function invalidGeometry(shape: string, detail: string): Error {
+  return new Error(
+    `截面形状 ${shape} 的尺寸自相矛盾：${detail}；` +
+      '请检查 params 是否填岔（例如把高填进了厚），或直接给出 properties（A/Iu/Iv/J）。',
+  )
+}
+
+/**
+ * 由惯性矩/惯性积求主轴转角（弧度）。
+ *
+ * 公式与符号约定见文件头。两个数值边界在这里显式处理：
+ *  - `Iuv` 相对量级可忽略 → 转角 0，避免 `atan2` 把 1e-20 的噪声放大成 90°；
+ *  - `Iu ≈ Iv` → 主轴与 b 轴成 ±45°，此时 `atan2` 的符号由浮点噪声决定
+ *    （等边角钢就是这种情况），直接用 `Iuv` 的符号给出稳定结果。
+ */
+function principalAngleFrom(Iu: number, Iv: number, Iuv: number): number {
+  const scale = Math.max(Math.abs(Iu), Math.abs(Iv), Number.MIN_VALUE)
+  if (Math.abs(Iuv) <= 1e-15 * scale) return 0
+  const delta = Iu - Iv
+  if (Math.abs(delta) <= 1e-12 * scale) {
+    // 2θ = ±π/2；按定义 θ = 0.5·atan2(−2·Iuv, 0)，Iuv > 0 时为 −π/4。
+    return Iuv > 0 ? -Math.PI / 4 : Math.PI / 4
+  }
+  const halfPi = Math.PI / 2
+  let angle = 0.5 * Math.atan2(-2 * Iuv, delta)
+  // 理论上半角落在 (−π/2, π/2]，这里只做一次边界归一，保证契约区间。
+  if (angle <= -halfPi) angle += Math.PI
+  if (angle > halfPi) angle -= Math.PI
+  return angle
+}
+
+/** 只有真的偏离包围盒中心才给出偏移；居中形状省略该字段（省略等同 0）。 */
+function offsetOrUndefined(
+  du: number,
+  dv: number,
+  scale: number,
+): readonly [number, number] | undefined {
+  if (Math.abs(du) <= 1e-12 * scale && Math.abs(dv) <= 1e-12 * scale) return undefined
+  return [du, dv]
+}
+
+/** 矩形绕自身水平轴的惯性矩（局部小工具，供多个形状复用）。 */
+function rectMomentOfInertia(width: number, height: number): number {
+  return (width * height ** 3) / 12
+}
+
+/**
+ * 矩形 Saint-Venant 扭转常数（近似）。
+ *
+ * 标准近似 `J = a·b³/3·(1 − 0.63·b/a)` 里 `a` 必须是**长边**、`b` 是短边。
+ * 直接照抄 `b·h³/3·(1 − 0.63b/h)` 在 `h < b`（扁梁）时会把长边当短边，
+ * 扭转刚度偏小一半以上，所以这里先排序。
+ */
+function rectTorsionConstant(b: number, h: number): number {
+  const long = Math.max(b, h)
+  const short = Math.min(b, h)
+  return (long * short ** 3 / 3) * (1 - 0.63 * (short / long))
+}
+
+/** 开口薄壁自由扭转：`J ≈ Σ(b_i·t_i³)/3`。 */
+function openSectionTorsionConstant(segments: readonly (readonly [number, number])[]): number {
+  let sum = 0
+  for (const [length, thickness] of segments) sum += length * thickness ** 3
+  return sum / 3
+}
+
+/* ─────────────────────────── 内置形状 ─────────────────────────── */
+
+const RECT_PARAMS = {
+  b: {
+    label: '宽',
+    unit: 'm',
+    required: true,
+    description: '截面宽（b 方向，即局部 u 轴）',
+  },
+  h: {
+    label: '高',
+    unit: 'm',
+    required: true,
+    description: '截面高（h 方向，即局部 v 轴）',
+  },
+} as const satisfies Record<string, SectionParamSpec>
+
+/** 矩形截面：双轴对称，形心 = 轮廓中心。 */
+const RECT_SHAPE: SectionShapeSpec = {
+  kind: 'rect',
+  label: '矩形',
+  params: RECT_PARAMS,
+  compute(params) {
+    const b = requireParam('rect（矩形）', params, RECT_PARAMS, 'b')
+    const h = requireParam('rect（矩形）', params, RECT_PARAMS, 'h')
+    const A = b * h
+    const Iu = rectMomentOfInertia(b, h)
+    const Iv = rectMomentOfInertia(h, b)
+    return {
+      A,
+      Iu,
+      Iv,
+      J: rectTorsionConstant(b, h),
+      Wu: Iu / (h / 2),
+      Wv: Iv / (b / 2),
+      // 矩形截面的 Timoshenko 剪切修正系数 5/6（与 femrs/常见梁理论口径一致）。
+      Asu: (5 / 6) * A,
+      Asv: (5 / 6) * A,
+    }
+  },
+}
+
+const CIRCLE_PARAMS = {
+  d: {
+    label: '直径',
+    unit: 'm',
+    required: true,
+    description: '圆直径 d',
+  },
+} as const satisfies Record<string, SectionParamSpec>
+
+/** 实心圆：双轴对称，`J = 2·I`（极惯性矩）。 */
+const CIRCLE_SHAPE: SectionShapeSpec = {
+  kind: 'circle',
+  label: '实心圆',
+  params: CIRCLE_PARAMS,
+  compute(params) {
+    const d = requireParam('circle（实心圆）', params, CIRCLE_PARAMS, 'd')
+    const A = (Math.PI * d ** 2) / 4
+    const I = (Math.PI * d ** 4) / 64
+    return {
+      A,
+      Iu: I,
+      Iv: I,
+      J: (Math.PI * d ** 4) / 32,
+      Wu: (Math.PI * d ** 3) / 32,
+      Wv: (Math.PI * d ** 3) / 32,
+      // 实心圆 Timoshenko 剪切系数约 0.9（教材常用值）；薄壁圆管另算。
+      Asu: 0.9 * A,
+      Asv: 0.9 * A,
+    }
+  },
+}
+
+const RING_PARAMS = {
+  d: {
+    label: '外径',
+    unit: 'm',
+    required: true,
+    description: '圆管外径 d',
+  },
+  t: {
+    label: '壁厚',
+    unit: 'm',
+    required: true,
+    description: '圆管壁厚 t（内径 = d − 2t）',
+  },
+} as const satisfies Record<string, SectionParamSpec>
+
+/** 圆管（环形）：双轴对称，闭口截面 `J = 2·Iu`（圆管扭转是精确的极惯性矩）。 */
+const RING_SHAPE: SectionShapeSpec = {
+  kind: 'ring',
+  label: '圆管（环形）',
+  params: RING_PARAMS,
+  compute(params) {
+    const d = requireParam('ring（圆管）', params, RING_PARAMS, 'd')
+    const t = requireParam('ring（圆管）', params, RING_PARAMS, 't')
+    const di = d - 2 * t
+    if (di < 0) {
+      throw invalidGeometry('ring（圆管）', `内径 d − 2t = ${di.toFixed(6)} m < 0，壁厚超过半径`)
+    }
+    const A = (Math.PI * (d ** 2 - di ** 2)) / 4
+    const I = (Math.PI * (d ** 4 - di ** 4)) / 64
+    return {
+      A,
+      Iu: I,
+      Iv: I,
+      // 圆管的极惯性矩 Ip = 2I，闭口圆管 J = Ip（不受翘曲影响）。
+      J: (Math.PI * (d ** 4 - di ** 4)) / 32,
+      Wu: I / (d / 2),
+      Wv: I / (d / 2),
+      // 薄壁闭口截面的 Timoshenko 剪切面积 ≈ A/2（剪切沿壁厚方向近似均匀）。
+      Asu: 0.5 * A,
+      Asv: 0.5 * A,
+    }
+  },
+}
+
+const H_PARAMS = {
+  h: {
+    label: '截面高',
+    unit: 'm',
+    required: true,
+    description: 'H 型钢总高 h（含上下翼缘）',
+  },
+  b: {
+    label: '上翼缘宽',
+    unit: 'm',
+    required: true,
+    description: '上翼缘宽 b；下翼缘宽默认相同（不等翼缘见 bb）',
+  },
+  tw: {
+    label: '腹板厚',
+    unit: 'm',
+    required: true,
+    description: '腹板厚 tw',
+  },
+  tf: {
+    label: '上翼缘厚',
+    unit: 'm',
+    required: true,
+    description: '上翼缘厚 tf；下翼缘厚默认相同（不等翼缘见 tb）',
+  },
+  bb: {
+    label: '下翼缘宽',
+    unit: 'm',
+    required: false,
+    description: '下翼缘宽 bb（可选，缺省 = b）；用于不等翼缘 H 型钢',
+  },
+  tb: {
+    label: '下翼缘厚',
+    unit: 'm',
+    required: false,
+    description: '下翼缘厚 tb（可选，缺省 = tf）；用于不等翼缘 H 型钢',
+  },
+} as const satisfies Record<string, SectionParamSpec>
+
+/**
+ * H 型钢（可不等翼缘）。
+ *
+ * 轴约定沿用库文件 `hSectionProperties`：`u` 沿翼缘宽 `b`（强轴）、`v` 沿高 `h`。
+ *
+ * 推导（名义尺寸、**忽略圆角**，与规格表的差异见 `sections.ts` 文件头）：
+ *
+ * - 腹板净高 `hw = h − tf − tb`
+ * - `A = b·tf + bb·tb + hw·tw`
+ * - 形心（自底边）`yc = [b·tf·(h − tf/2) + bb·tb·(tb/2) + hw·tw·(tb + hw/2)] / A`
+ * - `Iu = Σ[自惯性矩 + 面积·(形心距)²]`（平行轴定理）
+ * - `Iv = [tf·b³ + tb·bb³ + hw·tw³]/12`（两翼缘与腹板都关于竖向中心线对称）
+ * - `J ≈ [b·tf³ + bb·tb³ + hw·tw³]/3`（开口薄壁自由扭转）
+ * - `Asu ≈ b·tf + bb·tb`（翼缘受 u 向剪）、`Asv ≈ hw·tw`（腹板受 v 向剪）
+ *
+ * 翼缘宽度不同时形心沿 v 偏移，但截面仍关于竖向轴对称（翼缘居中），
+ * 所以 `Iuv = 0`、主轴不斜；偏移只影响 `centroidOffset`。
+ */
+const H_SHAPE: SectionShapeSpec = {
+  kind: 'h',
+  label: 'H 型钢',
+  params: H_PARAMS,
+  compute(params) {
+    const shape = 'h（H 型钢）'
+    const h = requireParam(shape, params, H_PARAMS, 'h')
+    const b = requireParam(shape, params, H_PARAMS, 'b')
+    const tw = requireParam(shape, params, H_PARAMS, 'tw')
+    const tf = requireParam(shape, params, H_PARAMS, 'tf')
+    const bb = optionalParam(shape, params, H_PARAMS, 'bb') ?? b
+    const tb = optionalParam(shape, params, H_PARAMS, 'tb') ?? tf
+    const hw = h - tf - tb
+    if (hw <= 0) {
+      throw invalidGeometry(shape, `腹板净高 h − tf − tb = ${hw.toFixed(6)} m ≤ 0，翼缘厚超过截面高`)
+    }
+
+    const topFlange = b * tf
+    const bottomFlange = bb * tb
+    const web = hw * tw
+    const A = topFlange + bottomFlange + web
+
+    const yTop = h - tf / 2
+    const yBottom = tb / 2
+    const yWeb = tb + hw / 2
+    const yc = (topFlange * yTop + bottomFlange * yBottom + web * yWeb) / A
+
+    const Iu =
+      rectMomentOfInertia(b, tf) +
+      topFlange * (yTop - yc) ** 2 +
+      rectMomentOfInertia(bb, tb) +
+      bottomFlange * (yBottom - yc) ** 2 +
+      rectMomentOfInertia(tw, hw) +
+      web * (yWeb - yc) ** 2
+    const Iv = (tf * b ** 3 + tb * bb ** 3 + hw * tw ** 3) / 12
+    const J = openSectionTorsionConstant([
+      [b, tf],
+      [bb, tb],
+      [hw, tw],
+    ])
+
+    const maxY = Math.max(yc, h - yc)
+    const maxX = Math.max(b, bb) / 2
+    const centroidOffset = offsetOrUndefined(0, yc - h / 2, Math.max(h, b))
+    return {
+      A,
+      Iu,
+      Iv,
+      J,
+      Wu: Iu / maxY,
+      Wv: Iv / maxX,
+      Asu: topFlange + bottomFlange,
+      Asv: web,
+      ...(centroidOffset === undefined ? {} : { centroidOffset }),
+    }
+  },
+}
+
+const BOX_PARAMS = {
+  b: {
+    label: '外廓宽',
+    unit: 'm',
+    required: true,
+    description: '箱形外廓宽 b（b 方向）',
+  },
+  h: {
+    label: '外廓高',
+    unit: 'm',
+    required: true,
+    description: '箱形外廓高 h（h 方向）',
+  },
+  t: {
+    label: '壁厚',
+    unit: 'm',
+    required: true,
+    description: '四周壁厚 t（内外轮廓同心）',
+  },
+} as const satisfies Record<string, SectionParamSpec>
+
+/**
+ * 箱形（闭口空心矩形）。
+ *
+ * - 内净 `bi = b − 2t`、`hi = h − 2t`；
+ * - `A = b·h − bi·hi`，`Iu = [b·h³ − bi·hi³]/12`，`Iv = [h·b³ − hi·bi³]/12`；
+ * - 闭口薄壁扭转 `J = 4·Am²·t/s_m`，`Am = (b−t)(h−t)`（中线围成面积）、
+ *   `s_m = 2[(b−t) + (h−t)]`（中线周长）；
+ * - `Asu ≈ 2·b·t`（上下翼缘受 u 向剪）、`Asv ≈ 2·h·t`（两侧腹板受 v 向剪）。
+ */
+const BOX_SHAPE: SectionShapeSpec = {
+  kind: 'box',
+  label: '箱形（空心矩形）',
+  params: BOX_PARAMS,
+  compute(params) {
+    const shape = 'box（箱形）'
+    const b = requireParam(shape, params, BOX_PARAMS, 'b')
+    const h = requireParam(shape, params, BOX_PARAMS, 'h')
+    const t = requireParam(shape, params, BOX_PARAMS, 't')
+    const innerB = b - 2 * t
+    const innerH = h - 2 * t
+    if (innerB <= 0 || innerH <= 0) {
+      throw invalidGeometry(
+        shape,
+        `内净尺寸 b−2t = ${innerB.toFixed(6)}、h−2t = ${innerH.toFixed(6)} m 必须 > 0`,
+      )
+    }
+    const meanB = b - t
+    const meanH = h - t
+    const meanArea = meanB * meanH
+    const meanPerimeter = 2 * (meanB + meanH)
+    return {
+      A: b * h - innerB * innerH,
+      Iu: (b * h ** 3 - innerB * innerH ** 3) / 12,
+      Iv: (h * b ** 3 - innerH * innerB ** 3) / 12,
+      J: (4 * meanArea ** 2 * t) / meanPerimeter,
+      Wu: ((b * h ** 3 - innerB * innerH ** 3) / 12) / (h / 2),
+      Wv: ((h * b ** 3 - innerH * innerB ** 3) / 12) / (b / 2),
+      Asu: 2 * b * t,
+      Asv: 2 * h * t,
+    }
+  },
+}
+
+const TEE_PARAMS = {
+  bf: {
+    label: '翼缘宽',
+    unit: 'm',
+    required: true,
+    description: '上翼缘宽 bf（沿 b 方向）',
+  },
+  tf: {
+    label: '翼缘厚',
+    unit: 'm',
+    required: true,
+    description: '上翼缘厚 tf',
+  },
+  h: {
+    label: '截面总高',
+    unit: 'm',
+    required: true,
+    description: 'T 形总高 h（含翼缘）',
+  },
+  tw: {
+    label: '腹板厚',
+    unit: 'm',
+    required: true,
+    description: '腹板厚 tw',
+  },
+} as const satisfies Record<string, SectionParamSpec>
+
+/**
+ * T 形（单轴对称，翼缘在上）。
+ *
+ * 形心不在轮廓中心：自底边 `yc = [bf·tf·(h − tf/2) + hw·tw·(hw/2)] / A`，
+ * `hw = h − tf`。`Iu`/`Iv` 用平行轴定理；`Iuv = 0`（关于竖向轴对称），
+ * 所以主轴不斜、`principalAngle = 0`，但 `centroidOffset` 沿 v 非零。
+ *
+ * - `Iu = bf·tf³/12 + bf·tf·(h − tf/2 − yc)² + tw·hw³/12 + hw·tw·(hw/2 − yc)²`
+ * - `Iv = [tf·bf³ + hw·tw³]/12`
+ * - `J ≈ [bf·tf³ + hw·tw³]/3`
+ */
+const TEE_SHAPE: SectionShapeSpec = {
+  kind: 'tee',
+  label: 'T 形',
+  params: TEE_PARAMS,
+  compute(params) {
+    const shape = 'tee（T 形）'
+    const bf = requireParam(shape, params, TEE_PARAMS, 'bf')
+    const tf = requireParam(shape, params, TEE_PARAMS, 'tf')
+    const h = requireParam(shape, params, TEE_PARAMS, 'h')
+    const tw = requireParam(shape, params, TEE_PARAMS, 'tw')
+    const hw = h - tf
+    if (hw <= 0) {
+      throw invalidGeometry(shape, `腹板净高 h − tf = ${hw.toFixed(6)} m ≤ 0，翼缘厚超过截面高`)
+    }
+    const flange = bf * tf
+    const web = hw * tw
+    const A = flange + web
+    const yFlange = h - tf / 2
+    const yWeb = hw / 2
+    const yc = (flange * yFlange + web * yWeb) / A
+
+    const Iu =
+      rectMomentOfInertia(bf, tf) +
+      flange * (yFlange - yc) ** 2 +
+      rectMomentOfInertia(tw, hw) +
+      web * (yWeb - yc) ** 2
+    const Iv = (tf * bf ** 3 + hw * tw ** 3) / 12
+    const J = openSectionTorsionConstant([
+      [bf, tf],
+      [hw, tw],
+    ])
+    return {
+      A,
+      Iu,
+      Iv,
+      J,
+      Wu: Iu / Math.max(yc, h - yc),
+      Wv: Iv / (bf / 2),
+      Asu: flange,
+      Asv: web,
+      centroidOffset: [0, yc - h / 2],
+    }
+  },
+}
+
+const CHANNEL_PARAMS = {
+  h: {
+    label: '截面高',
+    unit: 'm',
+    required: true,
+    description: '槽钢总高 h',
+  },
+  b: {
+    label: '翼缘宽',
+    unit: 'm',
+    required: true,
+    description: '翼缘宽 b（自腹板外表面量起）',
+  },
+  tw: {
+    label: '腹板厚',
+    unit: 'm',
+    required: true,
+    description: '腹板厚 tw',
+  },
+  tf: {
+    label: '翼缘厚',
+    unit: 'm',
+    required: true,
+    description: '上下翼缘厚 tf',
+  },
+} as const satisfies Record<string, SectionParamSpec>
+
+/**
+ * 槽钢（C 形，单轴对称：关于水平轴）。
+ *
+ * 取腹板在左、翼缘向 +x 伸出：腹板 `x ∈ [0, tw]`、翼缘 `x ∈ [0, b]`。
+ * 形心 `xc = [tw·hw·(tw/2) + 2·b·tf·(b/2)] / A`，`hw = h − 2tf`；
+ * 偏移方向沿 u（指向腹板），`Iuv = 0`（关于水平轴对称）→ 主轴不斜。
+ *
+ * - `Iu = tw·hw³/12 + 2·[b·tf³/12 + b·tf·(h/2 − tf/2)²]`
+ * - `Iv = hw·tw³/12 + hw·tw·(tw/2 − xc)² + 2·[tf·b³/12 + b·tf·(b/2 − xc)²]`
+ * - `J ≈ [2·b·tf³ + hw·tw³]/3`
+ */
+const CHANNEL_SHAPE: SectionShapeSpec = {
+  kind: 'channel',
+  label: '槽钢（C 形）',
+  params: CHANNEL_PARAMS,
+  compute(params) {
+    const shape = 'channel（槽钢）'
+    const h = requireParam(shape, params, CHANNEL_PARAMS, 'h')
+    const b = requireParam(shape, params, CHANNEL_PARAMS, 'b')
+    const tw = requireParam(shape, params, CHANNEL_PARAMS, 'tw')
+    const tf = requireParam(shape, params, CHANNEL_PARAMS, 'tf')
+    const hw = h - 2 * tf
+    if (hw <= 0) {
+      throw invalidGeometry(shape, `腹板净高 h − 2tf = ${hw.toFixed(6)} m ≤ 0，翼缘厚过大`)
+    }
+    const web = hw * tw
+    const flanges = b * tf
+    const A = web + 2 * flanges
+    const xc = (web * (tw / 2) + 2 * flanges * (b / 2)) / A
+
+    const flangeArm = h / 2 - tf / 2
+    const Iu = rectMomentOfInertia(tw, hw) + 2 * (rectMomentOfInertia(b, tf) + flanges * flangeArm ** 2)
+    const Iv =
+      rectMomentOfInertia(hw, tw) +
+      web * (tw / 2 - xc) ** 2 +
+      2 * (rectMomentOfInertia(tf, b) + flanges * (b / 2 - xc) ** 2)
+    const J = openSectionTorsionConstant([
+      [b, tf],
+      [b, tf],
+      [hw, tw],
+    ])
+    return {
+      A,
+      Iu,
+      Iv,
+      J,
+      Wu: Iu / (h / 2),
+      Wv: Iv / Math.max(xc, b - xc),
+      Asu: 2 * flanges,
+      Asv: web,
+      centroidOffset: [xc - b / 2, 0],
+    }
+  },
+}
+
+const ANGLE_PARAMS = {
+  a: {
+    label: '竖肢长',
+    unit: 'm',
+    required: true,
+    description: '竖肢（沿 h 方向）的外伸长度 a',
+  },
+  b: {
+    label: '水平肢长',
+    unit: 'm',
+    required: true,
+    description: '水平肢（沿 b 方向）的外伸长度 b；等边角钢取 a = b',
+  },
+  t: {
+    label: '肢厚',
+    unit: 'm',
+    required: true,
+    description: '两肢的共同厚度 t',
+  },
+} as const satisfies Record<string, SectionParamSpec>
+
+/**
+ * 角钢（L 形，**无对称轴**，主轴斜）。
+ *
+ * 轮廓：`(0,0) → (b,0) → (b,t) → (t,t) → (t,a) → (0,a)`，原点在两肢外角。
+ * 关于**外角轴**（x=0、y=0）的积分：
+ *
+ * - `A = t·(a + b − t)`
+ * - `∫y² = t·a³/3 + (b−t)·t³/3`、`∫x² = t·b³/3 + (a−t)·t³/3`
+ * - `∫xy = t²·(a² + b² − t²)/4`
+ *
+ * 再用平行轴定理移到形心：`Iu = ∫y² − A·yc²`、`Iv = ∫x² − A·xc²`、
+ * `Iuv = ∫xy − A·xc·yc`。`principalAngle` 由 `Iuv` 按文件头公式求；
+ * 等边角钢恒为 −45°（`Iu = Iv`，数值边界在 {@link principalAngleFrom} 里处理）。
+ */
+const ANGLE_SHAPE: SectionShapeSpec = {
+  kind: 'angle',
+  label: '角钢（L 形）',
+  params: ANGLE_PARAMS,
+  compute(params) {
+    const shape = 'angle（角钢）'
+    const a = requireParam(shape, params, ANGLE_PARAMS, 'a')
+    const b = requireParam(shape, params, ANGLE_PARAMS, 'b')
+    const t = requireParam(shape, params, ANGLE_PARAMS, 't')
+    if (a < t || b < t) {
+      throw invalidGeometry(shape, `肢长 a=${a}、b=${b} 必须不小于肢厚 t=${t}`)
+    }
+    const A = t * (a + b - t)
+    const xc = (a * t * (t / 2) + (b - t) * t * ((b + t) / 2)) / A
+    const yc = (a * t * (a / 2) + (b - t) * t * (t / 2)) / A
+
+    const IuAboutCorner = (t * a ** 3) / 3 + ((b - t) * t ** 3) / 3
+    const IvAboutCorner = (t * b ** 3) / 3 + ((a - t) * t ** 3) / 3
+    const IuvAboutCorner = (t ** 2 * (a ** 2 + b ** 2 - t ** 2)) / 4
+
+    const Iu = IuAboutCorner - A * yc ** 2
+    const Iv = IvAboutCorner - A * xc ** 2
+    const Iuv = IuvAboutCorner - A * xc * yc
+    return {
+      A,
+      Iu,
+      Iv,
+      // 开口薄壁：两肢各 b_i·t³/3，外角重叠部分忽略（薄壁近似本就这样用）。
+      J: openSectionTorsionConstant([
+        [a, t],
+        [b, t],
+      ]),
+      Wu: Iu / Math.max(yc, a - yc),
+      Wv: Iv / Math.max(xc, b - xc),
+      // u 向（水平）剪力由水平肢承担；v 向剪力由竖肢承担。
+      Asu: b * t,
+      Asv: a * t,
+      principalAngle: principalAngleFrom(Iu, Iv, Iuv),
+      centroidOffset: [xc - b / 2, yc - a / 2],
+    }
+  },
+}
+
+const ZED_PARAMS = {
+  h: {
+    label: '截面高',
+    unit: 'm',
+    required: true,
+    description: 'Z 形总高 h',
+  },
+  b: {
+    label: '翼缘宽',
+    unit: 'm',
+    required: true,
+    description: '翼缘宽 b（自腹板外表面量起）',
+  },
+  tw: {
+    label: '腹板厚',
+    unit: 'm',
+    required: true,
+    description: '腹板厚 tw',
+  },
+  tf: {
+    label: '翼缘厚',
+    unit: 'm',
+    required: true,
+    description: '上下翼缘厚 tf',
+  },
+} as const satisfies Record<string, SectionParamSpec>
+
+/**
+ * Z 形（冷弯檩条常用，**点对称**，形心在中心但主轴斜）。
+ *
+ * 几何：腹板居中（`x ∈ [−tw/2, tw/2]`、高 `hw = h − 2tf`），
+ * 上翼缘向 +x（`x ∈ [−tw/2, b − tw/2]`），下翼缘向 −x（点对称）。
+ * 形心与轮廓中心重合（180° 旋转对称），所以**没有** `centroidOffset`；但
+ * 上下翼缘对惯性积的贡献同号叠加，`Iuv ≠ 0` → 主轴斜。
+ *
+ * - `Iu = tw·hw³/12 + 2·[b·tf³/12 + b·tf·(h/2 − tf/2)²]`
+ * - 翼缘形心距腹板中心 `(b − tw)/2`：
+ *   `Iv = hw·tw³/12 + 2·[tf·b³/12 + b·tf·((b − tw)/2)²]`
+ * - 腹板关于两轴对称，`∫xy = 0`；上翼缘 `∫x` 为 `(b² − b·tw)/2`、
+ *   `∫y` 为 `tf·(h − tf)/2`，下翼缘两者同号，故
+ *   `Iuv = b·tf·(h − tf)·(b − tw)/2`
+ *
+ * 本库的 `zed` **不含卷边（lip）**：带卷边的冷弯 Z 型钢截面特性会略高，
+ * 需要精确值请直接给 `properties`。
+ */
+const ZED_SHAPE: SectionShapeSpec = {
+  kind: 'zed',
+  label: 'Z 形（冷弯）',
+  params: ZED_PARAMS,
+  compute(params) {
+    const shape = 'zed（Z 形）'
+    const h = requireParam(shape, params, ZED_PARAMS, 'h')
+    const b = requireParam(shape, params, ZED_PARAMS, 'b')
+    const tw = requireParam(shape, params, ZED_PARAMS, 'tw')
+    const tf = requireParam(shape, params, ZED_PARAMS, 'tf')
+    const hw = h - 2 * tf
+    if (hw <= 0) {
+      throw invalidGeometry(shape, `腹板净高 h − 2tf = ${hw.toFixed(6)} m ≤ 0，翼缘厚过大`)
+    }
+    if (b < tw) {
+      throw invalidGeometry(shape, `翼缘宽 b=${b} 小于腹板厚 tw=${tw}，翼缘伸不出腹板`)
+    }
+    const web = hw * tw
+    const flanges = b * tf
+    const A = 2 * flanges + web
+    const flangeArm = h / 2 - tf / 2
+    const Iu = rectMomentOfInertia(tw, hw) + 2 * (rectMomentOfInertia(b, tf) + flanges * flangeArm ** 2)
+    const flangeCentroidX = (b - tw) / 2
+    const Iv =
+      rectMomentOfInertia(hw, tw) + 2 * (rectMomentOfInertia(tf, b) + flanges * flangeCentroidX ** 2)
+    // 上下翼缘的 ∫xy 同号（上翼缘在 +x/+y，下翼缘在 −x/−y），直接相加。
+    const Iuv = (b * tf * (h - tf) * (b - tw)) / 2
+    return {
+      A,
+      Iu,
+      Iv,
+      J: openSectionTorsionConstant([
+        [b, tf],
+        [b, tf],
+        [hw, tw],
+      ]),
+      Wu: Iu / (h / 2),
+      Wv: Iv / Math.max(tw / 2, b - tw / 2),
+      Asu: 2 * flanges,
+      Asv: web,
+      principalAngle: principalAngleFrom(Iu, Iv, Iuv),
+    }
+  },
+}
+
+const POLYGON_PARAMS = {
+  t: {
+    label: '壁厚',
+    unit: 'm',
+    required: false,
+    description:
+      '薄壁闭口截面的壁厚（可选）：给出时按闭口薄壁公式算 J；' +
+      '缺省时按实心截面近似 J。任意多边形的 J 都是近似值，精确值请直接给 properties',
+  },
+} as const satisfies Record<string, SectionParamSpec>
+
+/** 多边形轮廓的几何积分结果（形心轴）。 */
+interface PolygonGeometry {
+  readonly area: number
+  readonly centroid: readonly [number, number]
+  readonly Iu: number
+  readonly Iv: number
+  readonly Iuv: number
+  readonly perimeter: number
+  readonly bounds: readonly [number, number, number, number]
+  /** 形心到轮廓最远点的 |x| / |y| 距离（截面模量用）。 */
+  readonly maxDx: number
+  readonly maxDy: number
+}
+
+/**
+ * 用格林公式对多边形做精确的一次/二次矩积分。
+ *
+ * 公式（对逆时针轮廓；顺时针会先反向）：
+ *
+ * - `A = ½·Σ cross_i`，`cross_i = x_i·y_{i+1} − x_{i+1}·y_i`
+ * - `Sx = ∫x dA = ⅙·Σ (x_i + x_{i+1})·cross_i`（`Sy` 同理）
+ * - `∫y² dA = 1/12·Σ (y_i² + y_i·y_{i+1} + y_{i+1}²)·cross_i`
+ * - `∫xy dA = 1/24·Σ (2x_i·y_i + x_i·y_{i+1} + x_{i+1}·y_i + 2x_{i+1}·y_{i+1})·cross_i`
+ *
+ * 方向无关：顺时针时所有 `cross_i` 反号，先反转点序即可复用同一组公式。
+ * 退化（面积为 0、点少于 3 个、含非有限数）显式失败——静默算出一组 0 会
+ * 让刚度矩阵奇异，而原因早已离开现场。
+ */
+function polygonGeometry(
+  outline: readonly (readonly [number, number])[] | undefined,
+): PolygonGeometry {
+  const shape = 'polygon（多边形）'
+  if (!Array.isArray(outline) || outline.length < 3) {
+    throw new Error(
+      `截面形状 ${shape} 需要至少 3 个轮廓点（SectionDef.outline，单位米），` +
+        `实际 ${describeValue(outline)}；` +
+        '多边形放不进 params（参数表是"名字 → 数值"），轮廓点请写在 outline 上。',
+    )
+  }
+  for (const [index, point] of outline.entries()) {
+    if (
+      !Array.isArray(point) ||
+      point.length !== 2 ||
+      !point.every((value) => typeof value === 'number' && Number.isFinite(value))
+    ) {
+      throw new Error(
+        `截面形状 ${shape} 的第 ${index + 1} 个轮廓点必须是 2 个有限数值（米），` +
+          `实际 ${describeValue(point)}；NaN / Infinity 会污染整张刚度矩阵。`,
+      )
+    }
+  }
+
+  let signedDoubleArea = 0
+  for (const [index, point] of outline.entries()) {
+    const next = outline[(index + 1) % outline.length]!
+    signedDoubleArea += point[0] * next[1] - next[0] * point[1]
+  }
+  if (signedDoubleArea === 0) {
+    throw invalidGeometry(shape, '轮廓面积为 0（点共线或重复），无法定义截面')
+  }
+  // 顺时针时反转点序，使所有 cross_i 为正，公式只写一份。
+  const points = signedDoubleArea > 0 ? outline : [...outline].reverse()
+
+  let cxSum = 0
+  let cySum = 0
+  let ixSum = 0
+  let iySum = 0
+  let ixySum = 0
+  let perimeter = 0
+  let minX = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+
+  for (const [index, point] of points.entries()) {
+    const next = points[(index + 1) % points.length]!
+    const cross = point[0] * next[1] - next[0] * point[1]
+    cxSum += (point[0] + next[0]) * cross
+    cySum += (point[1] + next[1]) * cross
+    ixSum += (point[1] ** 2 + point[1] * next[1] + next[1] ** 2) * cross
+    iySum += (point[0] ** 2 + point[0] * next[0] + next[0] ** 2) * cross
+    ixySum +=
+      (2 * point[0] * point[1] +
+        point[0] * next[1] +
+        next[0] * point[1] +
+        2 * next[0] * next[1]) *
+      cross
+    perimeter += Math.hypot(next[0] - point[0], next[1] - point[1])
+    minX = Math.min(minX, point[0])
+    maxX = Math.max(maxX, point[0])
+    minY = Math.min(minY, point[1])
+    maxY = Math.max(maxY, point[1])
+  }
+
+  const area = Math.abs(signedDoubleArea) / 2
+  const cx = cxSum / (6 * area)
+  const cy = cySum / (6 * area)
+  // 关于原点的二次矩，再用平行轴定理移到形心。
+  const Iu = ixSum / 12 - area * cy ** 2
+  const Iv = iySum / 12 - area * cx ** 2
+  const Iuv = ixySum / 24 - area * cx * cy
+
+  let maxDx = 0
+  let maxDy = 0
+  for (const point of points) {
+    maxDx = Math.max(maxDx, Math.abs(point[0] - cx))
+    maxDy = Math.max(maxDy, Math.abs(point[1] - cy))
+  }
+  return {
+    area,
+    centroid: [cx, cy],
+    Iu,
+    Iv,
+    Iuv,
+    perimeter,
+    bounds: [minX, maxX, minY, maxY],
+    maxDx,
+    maxDy,
+  }
+}
+
+/**
+ * 任意多边形（轮廓点列在 `SectionDef.outline`）。
+ *
+ * - `A/Iu/Iv/Iuv` 用格林公式**精确积分**（见 {@link polygonGeometry}）；
+ * - `J`：给出壁厚 `t` 时按闭口薄壁 `4·Am²·t/s_m`（`Am` 取轮廓面积、`s_m` 取周长）；
+ *   否则按实心截面近似 `A⁴/(40·(Iu+Iv))`（对紧凑截面约 1%–5% 误差，
+ *   **对薄壁轮廓没有意义**——薄壁请给 `t` 或直接给 properties）。
+ *   任意形状的扭转常数本来就没有闭式解，这是工程上常用的量级近似。
+ * - `Asu/Asv` 省略：任意多边形的 Timoshenko 剪切面积没有可靠近似，
+ *   填个"5/6A"只会让下游以为算过。
+ */
+const POLYGON_SHAPE: SectionShapeSpec = {
+  kind: 'polygon',
+  label: '任意多边形',
+  params: POLYGON_PARAMS,
+  compute(params, context) {
+    const shape = 'polygon（多边形）'
+    const geometry = polygonGeometry(context?.outline)
+    const thickness = optionalParam(shape, params, POLYGON_PARAMS, 't')
+    const [minX, maxX, minY, maxY] = geometry.bounds
+    const polarMoment = geometry.Iu + geometry.Iv
+    const J =
+      thickness !== undefined
+        ? (4 * geometry.area ** 2 * thickness) / geometry.perimeter
+        : geometry.area ** 4 / (40 * polarMoment)
+    const centroidOffset = offsetOrUndefined(
+      geometry.centroid[0] - (minX + maxX) / 2,
+      geometry.centroid[1] - (minY + maxY) / 2,
+      Math.max(maxX - minX, maxY - minY, Number.MIN_VALUE),
+    )
+    return {
+      A: geometry.area,
+      Iu: geometry.Iu,
+      Iv: geometry.Iv,
+      J,
+      Wu: geometry.Iu / geometry.maxDy,
+      Wv: geometry.Iv / geometry.maxDx,
+      principalAngle: principalAngleFrom(geometry.Iu, geometry.Iv, geometry.Iuv),
+      ...(centroidOffset === undefined ? {} : { centroidOffset }),
+    }
+  },
+}
+
+/**
+ * 内置形状清单（**顺序即 `list()` 与界面展示顺序**）。
+ *
+ * 增删形状时必须同步：
+ *  - `document.ts` 的 `SectionShape` 联合类型；
+ *  - `libraries.ts` 的 `SECTION_SHAPES` 运行时清单（由这里导出，见下）；
+ *  - 派生层与适配层的轴约定注释。
+ */
+export const BUILTIN_SECTION_SHAPES: readonly SectionShapeSpec[] = [
+  RECT_SHAPE,
+  CIRCLE_SHAPE,
+  RING_SHAPE,
+  H_SHAPE,
+  BOX_SHAPE,
+  TEE_SHAPE,
+  CHANNEL_SHAPE,
+  ANGLE_SHAPE,
+  ZED_SHAPE,
+  POLYGON_SHAPE,
+]
+
+/**
+ * 形状标识的运行时清单（与 `SectionShape` 联合类型逐项对应）。
+ *
+ * 类型在运行时不存在，而库条目/文档可能来自插件或手改 JSON，
+ * 因此校验必须有一份**运行时**清单。它由内置形状表派生，避免两处手维护漂移。
+ */
+export const SECTION_SHAPE_KINDS: readonly SectionShape[] = BUILTIN_SECTION_SHAPES.map(
+  (shape) => shape.kind,
+)
+
+/* ─────────────────────────── 注册表实现 ─────────────────────────── */
+
+/** 参数元数据守卫：缺 `label`/`unit`/`description` 是插件错误，装配期就该失败。 */
+function assertParamSpec(kind: string, key: string, spec: unknown): void {
+  if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) {
+    throw new Error(`截面形状 ${kind} 的参数 ${key} 元数据必须是对象（实际 ${describeValue(spec)}）`)
+  }
+  const record = spec as Record<string, unknown>
+  const problems: string[] = []
+  if (typeof record['label'] !== 'string' || record['label'].length === 0) {
+    problems.push('label 必须是非空字符串')
+  }
+  if (record['unit'] !== 'm' && record['unit'] !== 'rad') {
+    problems.push(`unit 必须是 m 或 rad（实际 ${describeValue(record['unit'])}）`)
+  }
+  if (typeof record['required'] !== 'boolean') problems.push('required 必须是布尔值')
+  if (typeof record['description'] !== 'string' || record['description'].length === 0) {
+    problems.push('description 必须是非空字符串（界面提示与人读文档都靠它）')
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `截面形状 ${kind} 的参数 ${key} 元数据不符合 SectionParamSpec：` +
+        problems.join('；') +
+        '。请修正形状插件的登记数据。',
+    )
+  }
+}
+
+/** 形状 spec 的守卫：缺什么一次说清，而不是派生时才 `spec.compute is not a function`。 */
+function assertSectionShapeSpec(spec: unknown): asserts spec is SectionShapeSpec {
+  if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) {
+    throw new Error(`截面形状必须是对象（实际 ${describeValue(spec)}）；请检查形状插件的登记代码。`)
+  }
+  const record = spec as Record<string, unknown>
+  const problems: string[] = []
+  const kind = record['kind']
+  if (typeof kind !== 'string' || kind.length === 0) {
+    problems.push('kind 必须是非空字符串')
+  }
+  if (typeof record['label'] !== 'string' || record['label'].length === 0) {
+    problems.push('label 必须是非空字符串')
+  }
+  const params = record['params']
+  if (typeof params !== 'object' || params === null || Array.isArray(params)) {
+    problems.push('params 必须是参数表对象（键名即 SectionDef.params 的键）')
+  } else {
+    for (const [key, value] of Object.entries(params)) assertParamSpec(String(kind), key, value)
+  }
+  if (typeof record['compute'] !== 'function') problems.push('compute 必须是函数')
+  if (problems.length > 0) {
+    throw new Error(
+      `截面形状 ${describeValue(kind)} 不符合 SectionShapeSpec 契约：\n` +
+        problems.map((problem) => `- ${problem}`).join('\n'),
+    )
+  }
+}
+
+/**
+ * 形状注册表实现。
+ *
+ * 用普通类而不是 cordis `Service`：注册表是**纯数据 + 纯函数**的容器，
+ * 不依赖 cordis，浏览器/CLI/Node 都能直接 new（与 `LibraryRegistryImpl` 同一做法）。
+ */
+class SectionShapeRegistryImpl implements SectionShapeRegistry {
+  readonly #specs = new Map<string, SectionShapeSpec>()
+
+  register(spec: SectionShapeSpec): Disposable {
+    assertSectionShapeSpec(spec)
+    if (this.#specs.has(spec.kind)) {
+      throw new Error(
+        `截面形状已登记：${JSON.stringify(spec.kind)}（${spec.label}）。` +
+          '同一 kind 只能有一份公式：两份会让"同一份文档换台机器算出不同截面特性"，' +
+          '而且不会有任何报错。热重载时请先注销旧形状（沿用 register 返回的 Disposable），' +
+          '或换一个 kind。',
+      )
+    }
+    this.#specs.set(spec.kind, spec)
+    return createDisposable(() => {
+      // 幂等由 createDisposable 保证；这里再比一次，防止"注销旧句柄删掉新形状"。
+      if (this.#specs.get(spec.kind) === spec) this.#specs.delete(spec.kind)
+    })
+  }
+
+  list(): readonly SectionShapeSpec[] {
+    return [...this.#specs.values()]
+  }
+
+  get(kind: string): SectionShapeSpec | undefined {
+    return this.#specs.get(kind)
+  }
+
+  has(kind: string): boolean {
+    return this.#specs.has(kind)
+  }
+}
+
+/** 创建**空**注册表（测试与自定义形状装配用）。 */
+export function createSectionShapeRegistry(): SectionShapeRegistry {
+  return new SectionShapeRegistryImpl()
+}
+
+/**
+ * 创建装好全部内置形状的注册表。
+ *
+ * 每次调用返回独立实例：派生/校验各自持有一份，互不影响；
+ * 内置形状是纯数据，重复创建没有成本。**不导出共享单例**——
+ * 共享单例一旦被某个调用方 `register` 覆盖，全进程的派生结果都会跟着变。
+ */
+export function createBuiltinSectionShapeRegistry(): SectionShapeRegistry {
+  const registry = createSectionShapeRegistry()
+  for (const spec of BUILTIN_SECTION_SHAPES) registry.register(spec)
+  return registry
+}

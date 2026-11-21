@@ -62,6 +62,12 @@ import { createDisposable } from '@zhuoju36/bio-core'
 import type { Disposable } from '@zhuoju36/bio-core'
 
 import { MATERIAL_KINDS } from './document.ts'
+import {
+  PRINCIPAL_ANGLE_RANGE,
+  SECTION_SHAPE_KINDS,
+  createBuiltinSectionShapeRegistry,
+  isValidPrincipalAngle,
+} from './section-shapes.ts'
 import type {
   DefinitionOrigin,
   MaterialDef,
@@ -79,18 +85,21 @@ export type LibraryKind = (typeof LIBRARY_KINDS)[number]
 /**
  * 截面形状的运行时清单。
  *
- * 必须与 `document.ts` 的 `SectionShape` 一致：类型在运行时不存在，
- * 而库条目来自插件（可能是 JS 写的），导入时必须能拦住拼错的形状。
- * 一致性由 `SECTION_SHAPES` 的类型约束（`satisfies`）与测试共同保证。
+ * **单一来源**是 `section-shapes.ts` 的内置形状表（{@link SECTION_SHAPE_KINDS}）：
+ * 类型在运行时不存在，而库条目来自插件（可能是 JS 写的），
+ * 导入时必须能拦住拼错的形状；两处各手写一份清单迟早会漂移成
+ * "类型里有、运行时清单没有"——那种缺口只在导入时才暴露。
  */
-export const SECTION_SHAPES = [
-  'rect',
-  'circle',
-  'H',
-  'box',
-  'T',
-  'composite',
-] as const satisfies readonly SectionShape[]
+export const SECTION_SHAPES: readonly SectionShape[] = SECTION_SHAPE_KINDS
+
+/**
+ * 内置形状注册表：库条目校验与报错用（纯数据 + 纯函数，创建成本可忽略）。
+ *
+ * 库条目不再自带 `properties`，其 `params` 必须能被某个形状公式算出来，
+ * 所以"导入即快照"的前置检查必须落在这里：导入一条派生层算不出来的截面，
+ * 价值是零，还不如当场说清楚。
+ */
+const BUILTIN_SHAPES = createBuiltinSectionShapeRegistry()
 
 /**
  * 一条材料库条目：**只有物理量**，没有任何规范强度（见文件头决定二）。
@@ -130,16 +139,28 @@ export interface SectionLibraryEntry {
   /** 显示名（**只用于库选择列表**）；不写进文档实体。 */
   readonly name: string
   readonly shape: SectionShape
-  /** 形状参数（米）；键名由 `shape` 决定。 */
+  /** 形状参数（米）；键名由 `shape` 决定（见 `section-shapes.ts` 的参数表）。 */
   readonly params: Readonly<Record<string, number>>
   /**
    * 截面特性。给出时 `A/Iu/Iv/J` 必须齐全且为正（刚度矩阵的输入）。
    *
-   * 缺省时派生层只能按 `shape === 'rect'` 的 `params.b/h` 计算；
-   * 其它形状（`H`/`box`/…）的库条目必须给 `properties`，否则导入时会显式失败——
-   * 导入一个派生层算不出来的截面，价值是零，还不如当场说清楚。
+   * **可以不给**：`params` 齐全时由内置形状公式（`section-shapes.ts`）计算，
+   * 所以库条目通常只给 `params`——写死一份特性等于把公式结果冻结进库数据，
+   * 公式修正后库里的旧值就成了第二套真相。
+   *
+   * 保留该字段是为了表达"公式覆盖不了的规格表精确值"（例如含圆角的型钢表值、
+   * 带卷边的冷弯截面）：给出时它是**权威值**，派生不再按参数重算。
    */
   readonly properties?: SectionProperties
+  /**
+   * 主轴转角（弧度）；符号约定见 `section-shapes.ts` 文件头。
+   *
+   * 一般由形状公式给出（`angle`/`zed`/`polygon`）；库条目显式给出时以它为准，
+   * 用于"规格表给的主轴角与理想几何略有差异"的情况。
+   */
+  readonly principalAngle?: number
+  /** 轮廓点列（米，逆时针）；只对 `shape: 'polygon'` 有意义。 */
+  readonly outline?: readonly (readonly [number, number])[]
 }
 
 /**
@@ -328,7 +349,10 @@ export type SectionSnapshot = Omit<SectionDef, 'id' | 'origin'>
 export type MaterialPhysics = Pick<MaterialDef, 'E' | 'nu' | 'density' | 'alphaT'>
 
 /** 截面定义参与"是否同一条定义"比较的字段（与文档校验器同一口径）。 */
-export type SectionGeometry = Pick<SectionDef, 'shape' | 'params' | 'properties'>
+export type SectionGeometry = Pick<
+  SectionDef,
+  'shape' | 'params' | 'properties' | 'principalAngle' | 'outline'
+>
 
 /**
  * 把材料库条目**复制**成 `MaterialDef`（不含 `id`，由文档发号）并写 `origin`。
@@ -381,18 +405,20 @@ export function materialFromLibrary(
 /**
  * 把截面库条目**复制**成 `SectionDef`（不含 `id`）并写 `origin`。
  *
- * `params` 与 `properties` 做一层复制：库的条目对象通常被多个调用方共享，
+ * `params`、`properties` 与 `outline` 做一层复制：库的条目对象通常被多个调用方共享，
  * 不复制的话，任何一处改动库数据都会改到已导入的文档实体，
- * 等于绕过撤销栈修改历史输入。数值本身是原始类型，浅复制已经足够。
+ * 等于绕过撤销栈修改历史输入。数值本身是原始类型，浅复制已经足够
+ * （`outline` 的每个点也要复制，否则外部改数组仍会串到文档）。
  *
  * `name` 同样取 `entry.entryId`（`'HW300x300'` 就是工程上的型号写法）：
  * 文档实体名是稳定标识，显示名 `entry.name`（`'HW300×300 H 型钢'`）只给选择列表。
  *
- * 条目缺 `properties` 时只接受 `shape === 'rect'` 且 `params.b/h` 为正：
- * 派生层只有这一条"按尺寸算"的路径，其它形状没有特性就算不出刚度矩阵，
- * 导入一个派生不出来的截面没有意义。
+ * 条目允许**只给 `params`**：截面特性由 `section-shapes.ts` 的形状公式算。
+ * 因此导入前的检查是"这个形状的参数齐不齐、能不能算"，而不是"有没有写死特性"；
+ * 算不出来的条目仍然显式失败（导入一个派生不出来的截面没有意义）。
  *
- * @throws 库不是截面库、条目缺字段/形状未知/参数非正/特性不全时抛出。
+ * @throws 库不是截面库、条目缺字段/形状未知/参数缺失或非正/特性不全/
+ *         `principalAngle` 越界/多边形缺轮廓时抛出。
  */
 export function sectionFromLibrary(
   library: LibrarySpec<'section'>,
@@ -414,6 +440,10 @@ export function sectionFromLibrary(
     shape: entry.shape,
     params: { ...entry.params },
     ...(entry.properties === undefined ? {} : { properties: { ...entry.properties } }),
+    ...(entry.principalAngle === undefined ? {} : { principalAngle: entry.principalAngle }),
+    ...(entry.outline === undefined
+      ? {}
+      : { outline: entry.outline.map(([x, y]) => [x, y] as const) }),
     origin: libraryOriginOf(library, entry.entryId),
   }
 }
@@ -431,16 +461,23 @@ export function sameMaterialPhysics(a: MaterialPhysics, b: MaterialPhysics): boo
 }
 
 /**
- * 两条截面定义的**形状/参数/特性**是否完全相同。
+ * 两条截面定义的**形状/参数/特性/主轴方向**是否完全相同。
  *
  * **唯一实现**（理由同上）：`validate-document.ts` 直接 import 本函数。
- * 参数按"键集合 + 逐值"比较，特性按 `SectionProperties` 的已知键比较。
+ * 参数按"键集合 + 逐值"比较，特性按 `SectionProperties` 的已知键比较，
+ * 轮廓按点列逐个比较。
+ *
+ * `principalAngle` 与 `outline` 必须参与比较：它们**影响求解结果**
+ * （主轴方向决定弯曲刚度分配到哪个方向、轮廓决定多边形截面），
+ * 漏比会把"手工改过主轴角/轮廓"误判成"没改过"，导入去重就失效了。
  */
 export function sameSectionDefinition(a: SectionGeometry, b: SectionGeometry): boolean {
   return (
     a.shape === b.shape &&
     sameNumberRecord(a.params, b.params) &&
-    sameSectionProperties(a.properties, b.properties)
+    sameSectionProperties(a.properties, b.properties) &&
+    a.principalAngle === b.principalAngle &&
+    sameOutline(a.outline, b.outline)
   )
 }
 
@@ -510,14 +547,30 @@ function materialEntryProblems(entry: MaterialLibraryEntry): readonly string[] {
   return problems
 }
 
+/**
+ * 截面库条目自检。
+ *
+ * 检查口径与文档校验器一致：**形状必须能被内置公式解释**，`params` 按形状的
+ * 参数表校验（必需项齐全、数值为正、没有拼错的键）；`properties` 给出时
+ * `A/Iu/Iv/J` 必须齐全；`principalAngle` 必须落在合法区间；多边形必须有轮廓。
+ *
+ * 与文档校验器的级别不同：这里是**导入前**的质量门，拼错的参数键直接算错误
+ * （导入一条算不出来的截面没有意义）；文档校验器对"未知参数键"只报 warning，
+ * 因为已存在文档不能因为多了个字段就打不开。
+ */
 function sectionEntryProblems(entry: SectionLibraryEntry): readonly string[] {
   if (!isRecord(entry)) return ['条目必须是对象']
   const problems: string[] = []
 
   if (!isNonEmptyString(entry['entryId'])) problems.push('entryId 必须是非空字符串（写进 origin，用于溯源）')
   if (!isNonEmptyString(entry['name'])) problems.push('name 必须是非空字符串（显示名）')
-  if (!includesValue(SECTION_SHAPES, entry['shape'])) {
-    problems.push(`shape 必须是 ${SECTION_SHAPES.join(' / ')}（实际 ${describeValue(entry['shape'])}）`)
+
+  const shape = entry['shape']
+  const spec = includesValue(SECTION_SHAPES, shape) ? BUILTIN_SHAPES.get(shape) : undefined
+  if (!includesValue(SECTION_SHAPES, shape)) {
+    problems.push(`shape 必须是 ${SECTION_SHAPES.join(' / ')}（实际 ${describeValue(shape)}）`)
+  } else if (spec === undefined) {
+    problems.push(`形状 ${describeValue(shape)} 在运行时清单里，但没有登记计算公式（内置形状表缺项）`)
   }
 
   const params = entry['params']
@@ -532,6 +585,52 @@ function sectionEntryProblems(entry: SectionLibraryEntry): readonly string[] {
           '；尺寸为 0/负/NaN 会让刚度矩阵失去物理意义',
       )
     }
+    if (spec !== undefined) {
+      const missing = Object.entries(spec.params)
+        .filter(([key, meta]) => meta.required && !isPositiveNumber(params[key]))
+        .map(([key, meta]) => `${key}（${meta.label}）`)
+      if (missing.length > 0) {
+        problems.push(
+          `形状 ${shape} 的必需参数缺失或不是正数：${missing.join(' / ')}；` +
+            '缺尺寸就算不出 A/Iu/Iv/J，请补上这些参数（米），或改为直接给出 properties',
+        )
+      }
+      const unknown = Object.keys(params).filter((key) => !Object.hasOwn(spec.params, key))
+      if (unknown.length > 0) {
+        problems.push(
+          `形状 ${shape} 不认识这些参数键：${unknown.join(' / ')}；` +
+            `可用参数：${Object.keys(spec.params).join(' / ')}。` +
+            '拼错的键会被公式忽略，然后以"缺必填参数"的形式报出来——不如在这里直接点名',
+        )
+      }
+    }
+  }
+
+  if (spec?.kind === 'polygon') {
+    const outline = entry['outline']
+    if (!Array.isArray(outline) || outline.length < 3) {
+      problems.push(
+        '多边形截面必须给出至少 3 个轮廓点：轮廓点写在条目顶层 outline 字段' +
+          '（米、逆时针的 [x, y] 数组），而不是塞进 params——参数表是"名字 → 数值"，放不下点列',
+      )
+    } else {
+      const bad = outline.findIndex(
+        (point) =>
+          !Array.isArray(point) ||
+          point.length !== 2 ||
+          !point.every((value) => typeof value === 'number' && Number.isFinite(value)),
+      )
+      if (bad >= 0) {
+        problems.push(`outline 第 ${bad + 1} 个点必须是 2 个有限数值（米）`)
+      }
+    }
+  }
+
+  if (entry['principalAngle'] !== undefined && !isValidPrincipalAngle(entry['principalAngle'])) {
+    problems.push(
+      `principalAngle=${describeValue(entry['principalAngle'])} 必须是有限数且在 ${PRINCIPAL_ANGLE_RANGE} 内` +
+        '（弧度，主轴转角）；单位写成角度或超出半圈都会让弯曲刚度分配到错误方向',
+    )
   }
 
   const properties = entry['properties']
@@ -555,18 +654,6 @@ function sectionEntryProblems(entry: SectionLibraryEntry): readonly string[] {
         problems.push(`properties 中 ${badOptional.join(' / ')} 给出时必须为正的有限数值`)
       }
     }
-  } else if (entry['shape'] === 'rect') {
-    if (!isRecord(params) || !isPositiveNumber(params['b']) || !isPositiveNumber(params['h'])) {
-      problems.push(
-        '矩形截面缺 properties 时必须给出正的 params.b 与 params.h（米）：' +
-          '派生层据此计算 A/Iu/Iv/J',
-      )
-    }
-  } else if (includesValue(SECTION_SHAPES, entry['shape'])) {
-    problems.push(
-      `形状 ${entry['shape']} 缺 properties：派生层目前只有 rect 能按尺寸算特性，` +
-        '其它形状必须给出 A/Iu/Iv/J，否则导入后无法派生',
-    )
   }
 
   return problems
@@ -600,4 +687,27 @@ const SECTION_PROPERTY_KEYS = [
 function sameSectionProperties(a: unknown, b: unknown): boolean {
   if (!isRecord(a) || !isRecord(b)) return a === b
   return SECTION_PROPERTY_KEYS.every((key) => a[key] === b[key])
+}
+
+/**
+ * 两条截面轮廓是否**逐点**相同（含"都没给"与"只有一个给了"两种情形）。
+ *
+ * 必须逐点比：轮廓决定多边形截面的 A/Iu/Iv/J，改一个点就换了一个截面。
+ * 比较前先做形状守卫——运行时数据可能是 `null`/标量，`JSON.stringify` 比较
+ * 在键序上不稳，而这里数组顺序本身就是语义。
+ */
+function sameOutline(a: unknown, b: unknown): boolean {
+  if (a === undefined || b === undefined) return a === b
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  return a.every((point, index) => {
+    const other = b[index]
+    return (
+      Array.isArray(point) &&
+      Array.isArray(other) &&
+      point.length === 2 &&
+      other.length === 2 &&
+      point[0] === other[0] &&
+      point[1] === other[1]
+    )
+  })
 }

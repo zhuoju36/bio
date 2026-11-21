@@ -41,7 +41,7 @@ const MATERIAL_ENTRY: MaterialLibraryEntry = {
 const SECTION_ENTRY: SectionLibraryEntry = {
   entryId: 'HW300x300',
   name: 'HW300×300 H 型钢',
-  shape: 'H',
+  shape: 'h',
   params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
   properties: { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 7.65e-7 },
 }
@@ -212,7 +212,7 @@ test('sectionFromLibrary：shape / params / properties 全量复制，origin 正
   const definition = sectionFromLibrary(sectionLibrary(), SECTION_ENTRY)
 
   assert.equal(definition.name, 'HW300x300', '截面实体名同样取 entryId')
-  assert.equal(definition.shape, 'H')
+  assert.equal(definition.shape, 'h')
   assert.deepEqual(definition.params, SECTION_ENTRY.params)
   assert.deepEqual(definition.properties, SECTION_ENTRY.properties)
   assert.deepEqual(definition.origin, {
@@ -242,17 +242,41 @@ test('sectionFromLibrary：params / properties 是复制，改库条目不影响
   assert.equal(definition.properties?.['A'], 0.0117)
 })
 
-test('sectionFromLibrary：非 rect 形状缺 properties 时显式拒绝（派生层算不出特性）', () => {
+test('sectionFromLibrary：形状参数齐全即可导入，库条目不再必须写死 properties', () => {
+  // 库条目只给 params，特性由派生层按形状公式算（section-shapes.ts）。
   const noProperties: SectionLibraryEntry = {
     entryId: 'HW200x200',
     name: 'HW200×200',
-    shape: 'H',
+    shape: 'h',
     params: { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012 },
   }
+  const definition = sectionFromLibrary(sectionLibrary([noProperties]), noProperties)
+  assert.equal(definition.properties, undefined, '没给 properties 就不要凭空造一份')
+  assert.deepEqual(definition.params, { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012 })
 
+  // 缺必需参数仍然显式拒绝：导入一条派生层算不出来的截面没有意义。
+  const missing = {
+    entryId: 'HW',
+    name: '缺腹板厚',
+    shape: 'h',
+    params: { h: 0.2, b: 0.2, tf: 0.012 },
+  } as SectionLibraryEntry
   assert.throws(
-    () => sectionFromLibrary(sectionLibrary([noProperties]), noProperties),
-    /形状 H 缺 properties/u,
+    () => sectionFromLibrary(sectionLibrary([missing]), missing),
+    (error: unknown) =>
+      error instanceof Error && /必需参数缺失或不是正数/u.test(error.message) && /tw/u.test(error.message),
+  )
+
+  // 拼错的参数键也显式拒绝（拼错的键会被公式忽略，不如导入时点名）。
+  const typo = {
+    entryId: 'HW',
+    name: '拼错键',
+    shape: 'h',
+    params: { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012, web: 0.008 },
+  } as unknown as SectionLibraryEntry
+  assert.throws(
+    () => sectionFromLibrary(sectionLibrary([typo]), typo),
+    /不认识这些参数键/u,
   )
 })
 
@@ -265,7 +289,12 @@ test('sectionFromLibrary：rect 缺 b/h、特性不全、参数非正都显式�
   } as SectionLibraryEntry
   assert.throws(
     () => sectionFromLibrary(sectionLibrary([rectMissingHeight]), rectMissingHeight),
-    /params\.b 与 params\.h/u,
+    (error: unknown) =>
+      error instanceof Error &&
+      /必需参数缺失或不是正数/u.test(error.message) &&
+      /h（高）/u.test(error.message) &&
+      // 已经给了的 b 不该被列进"缺失"里。
+      !/b（宽）/u.test(error.message),
   )
 
   const badProperties = {
@@ -293,7 +322,7 @@ test('sectionFromLibrary：rect 缺 b/h、特性不全、参数非正都显式�
 test('sectionFromLibrary：未知形状显式拒绝（形状枚举来自运行时清单）', () => {
   assert.deepEqual(
     [...SECTION_SHAPES].sort(),
-    ['H', 'T', 'box', 'circle', 'composite', 'rect'],
+    ['angle', 'box', 'channel', 'circle', 'h', 'polygon', 'rect', 'ring', 'tee', 'zed'],
     '形状清单必须与 document.ts 的 SectionShape 一致',
   )
 
@@ -318,6 +347,86 @@ test('sameSectionDefinition：参数键集合/数值变化都算不同，name �
   assert.equal(sameSectionDefinition(base, wider), false)
   assert.equal(sameSectionDefinition(base, extraKey), false)
   assert.equal(sameSectionDefinition(base, droppedJ), false)
+})
+
+test('sectionFromLibrary：principalAngle 与 outline 一并复制，且参与 sameSectionDefinition 比较', () => {
+  const zedEntry: SectionLibraryEntry = {
+    entryId: 'Z200x70x2.5',
+    name: 'Z 形',
+    shape: 'zed',
+    params: { h: 0.2, b: 0.07, tw: 0.0025, tf: 0.0025 },
+    principalAngle: -0.24300774453482768,
+    outline: [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+    ],
+  }
+  const zed = sectionFromLibrary(sectionLibrary([zedEntry]), zedEntry)
+  assert.equal(zed.principalAngle, -0.24300774453482768)
+  assert.deepEqual(zed.outline, [
+    [0, 0],
+    [1, 0],
+    [1, 1],
+  ])
+
+  // 主轴转角与轮廓都影响求解结果，改任何一个都必须算"不同定义"——
+  // 漏比会让"手工改过主轴角/轮廓"被误判成没改过，导入去重就失效了。
+  assert.equal(sameSectionDefinition(zed, { ...zed, principalAngle: 0 }), false)
+  assert.equal(
+    sameSectionDefinition(zed, {
+      ...zed,
+      outline: [
+        [0, 0],
+        [1, 0],
+        [2, 1],
+      ],
+    }),
+    false,
+  )
+  // "有一个给了轮廓、另一个没给"同样算不同定义。
+  const { outline: _outline, ...withoutOutline } = zed
+  assert.equal(sameSectionDefinition(zed, withoutOutline), false)
+})
+
+test('sectionFromLibrary：principalAngle 越界与多边形缺轮廓都显式拒绝', () => {
+  const badAngle = { ...SECTION_ENTRY, principalAngle: 2 } as SectionLibraryEntry
+  assert.throws(
+    () => sectionFromLibrary(sectionLibrary([badAngle]), badAngle),
+    (error: unknown) =>
+      error instanceof Error && /principalAngle/u.test(error.message) && /\(−π\/2, π\/2\]/u.test(error.message),
+  )
+
+  const polygonNoOutline = {
+    entryId: 'PG',
+    name: '多边形',
+    shape: 'polygon',
+    params: {},
+  } as SectionLibraryEntry
+  assert.throws(
+    () => sectionFromLibrary(sectionLibrary([polygonNoOutline]), polygonNoOutline),
+    /至少 3 个轮廓点/u,
+  )
+
+  const polygonEntry: SectionLibraryEntry = {
+    entryId: 'PG',
+    name: '多边形',
+    shape: 'polygon',
+    params: {/* 无参数：点列在 outline */},
+    outline: [
+      [0, 0],
+      [0.2, 0],
+      [0.2, 0.3],
+      [0, 0.3],
+    ],
+  }
+  const definition = sectionFromLibrary(sectionLibrary([polygonEntry]), polygonEntry)
+  assert.deepEqual(definition.outline, [
+    [0, 0],
+    [0.2, 0],
+    [0.2, 0.3],
+    [0, 0.3],
+  ])
 })
 
 /* ─────────────────────── 注册表 ─────────────────────── */
