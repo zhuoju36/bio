@@ -28,8 +28,8 @@
 | 楼层（Story） | ✅ | `bio-plugin-struct-multistory` | 分组种类 + 层指标 |
 | 荷载样式 / 工况 / 组合 | ✅ | ADR-0020 | 三级 + v1→v2 迁移 |
 | 楼面导荷（单向/双向板） | ❌ | 需 `loadGenerators` 契约（内核 pressure API 已具备） | **建筑设计最大缺口** |
-| 自动组合生成 | ❌ | 规范插件接口 | |
-| 面荷载 | ⚠️ | 内核已有 `Shell4.with_pressure` + `addShell4(..., pressure)`（含 2×2 Gauss 一致节点力） | **bio 侧接线进行中**；投影约定 `q = p·n`（全局 Z 面荷载需按单元法向投影） |
+| 自动组合生成 | ✅ | `CombinationGeneratorSpec` + `gb50068-auto`（常用值，非规范表） | |
+| 面荷载 | ✅ | `global-Z` 按单元法向投影 + `local-z` 局部法向；竖墙投影为零时显式失败 |
 | 温度荷载 | ❌ | `LoadCaseKind.temperature` 有词无实现 | |
 | 预应力 | ❌ | 同上 | |
 | 风荷载自动生成 | ❌ | 规范插件 | |
@@ -43,9 +43,9 @@
 |---|---|---|
 | 线性静力 | ✅ | `femrs::solve_linear` |
 | 自重 | ✅ | `solve_static_with_gravity` + `selfWeightMultiplier` |
-| 模态 | ⚠️ 内核有 `solve_modal_js` | bio 未接 |
-| 屈曲 | ⚠️ 内核有 `solve_buckling_js` | bio 未接 |
-| 时程 | ⚠️ 内核有 `solve_transient_js` | bio 未接 |
+| 模态 | ✅ | `solve_modal_js` 已接通：IR `analysisType` + `supportedAnalysisTypes` + `pick` 双重匹配 |
+| 屈曲 | ✅ | `solve_buckling_js` 已接通（单工况参考荷载；gravity≠0 显式拒绝） |
+| 时程 | ⚠️ 内核有 `solve_transient_js` | bio 未接（IR 显式 error 拒绝，不静默降级） |
 | 反应谱 | ❌ | 需内核 |
 | 几何非线性（P-Delta/大位移） | ⚠️ 内核有 corotational + geometric stiffness | bio 未接 |
 | 材料非线性 | ⚠️ 内核有 hex8_j2/truss_plastic | bio 未接 |
@@ -56,10 +56,10 @@
 | SAP2000 能力 | 我们 | 归属 |
 |---|---|---|
 | 位移 / 反力 / 质量 | ✅ | `SolveResult` |
-| 单元端力（N/V/M/T） | 🔨 | 内核 `feat/element-forces` |
+| 单元端力（N/V/M/T） | ✅ | 内核导出 + bio 透传/组合叠加 + `envelopeElementForces` 包络 |
 | 单元应力 | ❌ | 端力 + 截面特性可反算（派生侧） |
 | 组合截面各材料应力 | ❌ | 端力 + `n` 可反算（T15 已留 `ERef/n`） |
-| 包络（Envelope） | ❌ | 结果层（ADR-0020 §九） |
+| 包络（Envelope） | ✅ | `envelopeElementForces`（逐分量 max/min + 来源名） |
 | 影响线 | ❌ | |
 
 ## 四、设计与验算
