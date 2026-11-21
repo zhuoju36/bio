@@ -299,21 +299,24 @@ function withUnits(
 /**
  * 独立重算"端力里绝对值最大的端弯矩/轴力"——与工具实现无关的第二份算法。
  *
- * frame3d 的 12 元组里：端弯矩在 4/5/10/11，轴力取 6（内核约定 `+local[6]` 为拉力）。
- * 跨单元、跨分量都按 |值| 取最大，`>` 保留先出现者（与工具规则一致）。
+ * 只统计 `bases[i] === 'local' && types[i] === 'frame3d'` 的段：frame3d 的
+ * 12 元组里端弯矩在 4/5/10/11、轴力取 6（内核约定 `+local[6]` 为拉力）；
+ * 其它口径/类型的段跳过（与工具规则一致）。跨单元、跨分量都按 |值| 取最大，
+ * `>` 保留先出现者。
  */
 function expectedEndForceExtrema(endForces: ElementLocalEndForces | undefined): {
   readonly maxBendingMoment?: EndForceExtremum
   readonly maxAxialForce?: EndForceExtremum
 } {
   if (endForces === undefined) return {}
-  const { values, offsets, elementIds } = endForces
+  const { values, offsets, elementIds, bases, types } = endForces
   let maxBendingMoment: EndForceExtremum | undefined
   let maxAxialForce: EndForceExtremum | undefined
 
   for (let elementIndex = 0; elementIndex < elementIds.length; elementIndex++) {
     const start = offsets[elementIndex]!
     const end = offsets[elementIndex + 1]!
+    if (bases[elementIndex] !== 'local' || types[elementIndex] !== 'frame3d') continue
     if (end - start !== 12) continue
     const elementId = elementIds[elementIndex]!
     for (const componentIndex of [4, 5, 10, 11]) {

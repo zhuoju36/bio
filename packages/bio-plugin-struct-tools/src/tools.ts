@@ -40,9 +40,10 @@
  *  - `maxAxialForce`：局部轴力（分量 6，内核约定 `+local[6]` 为拉力）里绝对值最大者。
  *
  * 两者都带 `componentIndex` 与 `elementId`：摘要要能回到原始数组核对，也要能说清
- * "是哪根构件"。**具体的分量含义不在这里猜**：当前唯一支持的单元类型是 frame3d
- * （12 元组），段长不是 12 时工具层不给端力极值并说明原因（见 `elementForcesNote`），
- * 而不是把别的单元类型的分量硬标成弯矩/轴力。
+ * "是哪根构件"。**具体的分量含义不在这里猜**：端力表是逐单元带口径的
+ * （`bases` / `types`），摘要只对 `basis === 'local' && type === 'frame3d'` 的单元
+ * 按 4/5/10/11 与 6 号分量取极值；其余单元（如 shell4 的全局 24 元组）跳过并在
+ * `elementForcesNote` 里列出，**不把别的口径/单元类型的分量硬标成弯矩/轴力**。
  */
 
 import { defineTool } from '@zhuoju36/bio-sdk'
@@ -211,6 +212,9 @@ function toExtremumSummary(
 
 /* ────────────────────────────── 端力极值摘要 ────────────────────────────── */
 
+/** frame3d 的单元类型标识（摘要只对它按 4/5/10/11 与 6 号分量取端力极值）。 */
+const FRAME3D_TYPE = 'frame3d'
+
 /**
  * frame3d 的局部端力元组长度：每端 `[u, v, w, rx, ry, rz]`，共 12。
  *
@@ -248,27 +252,42 @@ interface EndForceSummary {
   readonly maxAxialForce?: EndForceExtremum
   /** 给不出端力极值时的可读原因（求解器没给、组合整条跳过、分量长度不认得……）。 */
   readonly problem?: string
+  /** 给得出极值、但有单元因口径/类型被跳过时的说明（跳过不等于通过）。 */
+  readonly note?: string
 }
 
 /**
  * 端力数组里"绝对值最大的端弯矩 / 轴力"。
  *
  * 与位移/反力的摘要同一套原则（见文件头）：只给一个分量 + 下标，不吐整条数组。
- * 三条刻意规则：
+ * 四条刻意规则：
  *
  *  - **缺端力与端力为零要分开**：没有 `localEndForces` 时不给极值并说明原因，
  *    绝不补 0（0 是一个合法的内力值）；
- *  - **畸形 CSR 不猜**：偏移与单元 id 对不上时不按下标硬读——读错的量纲比缺一项更糟；
- *  - **段长不是 12 时不做分量推断**：分量含义由单元类型决定，工具层不能凭 4/5/10/11
- *    这几个下标去猜别的单元类型。
+ *  - **全局分量不是局部端力**：只有 `globalEndForces`（非线性参考工况）时，
+ *    明说"端力是全局节点分量、当前不摘要"，不能写成"求解器未返回"——后者是错的；
+ *  - **逐单元看口径/类型**：只对 `bases[i] === 'local' && types[i] === 'frame3d'`
+ *    的单元按 4/5/10/11 与 6 号分量取极值；其余单元（如 shell4 的全局 24 元组）
+ *    跳过并在 `note` 里列出来。**不假设整表都是局部 12 元组**；
+ *  - **畸形 CSR / 口径标记不猜**：偏移、`bases/types` 与单元 id 对不上时不按下标硬读——
+ *    读错的量纲比缺一项更糟；段长不是 12 时也不做分量推断。
  *
  * 选取规则是 `>`（不是 `>=`）：并列时保留**先出现**的分量，输出稳定可复现。
  */
 function summarizeEndForces(
   endForces: ElementLocalEndForces | undefined,
   omission: LocalEndForcesOmission | undefined,
+  globalEndForces: ElementLocalEndForces | undefined,
 ): EndForceSummary {
   if (endForces === undefined) {
+    if (globalEndForces !== undefined) {
+      return {
+        problem:
+          '端力为**全局节点分量**（CaseResult.globalEndForces），当前不摘要：' +
+          '工具摘要的端弯矩/轴力按下标读局部 frame3d 元组，全局分量没有这层含义；' +
+          '需要局部内力请等内核按变形后构形给出局部坐标后再总结',
+      }
+    }
     return {
       problem:
         omission === undefined
@@ -277,8 +296,25 @@ function summarizeEndForces(
     }
   }
 
-  const { values, offsets, elementIds } = endForces
+  const { values, offsets, elementIds, bases, types } = endForces
   const elementCount = elementIds.length
+
+  // 口径/类型是逐单元的权威解释：长度错位等于把 A 单元的口径标到 B 单元上。
+  // 这属于"表不可信"，不是"跳过某个异口径单元"能兜住的，因此整表不给极值。
+  if (bases.length !== elementCount) {
+    return {
+      problem:
+        `端力表的 bases 长度 ${bases.length} 与单元数 ${elementCount} 不符` +
+        '（契约要求逐单元一个口径标记），无法判断各段坐标，不给出端力极值',
+    }
+  }
+  if (types.length !== elementCount) {
+    return {
+      problem:
+        `端力表的 types 长度 ${types.length} 与单元数 ${elementCount} 不符` +
+        '（契约要求逐单元一个类型标记），无法判断分量含义，不给出端力极值',
+    }
+  }
   if (offsets.length !== elementCount + 1) {
     return { problem: `端力偏移长度 ${offsets.length} 与单元数 ${elementCount} 不符（应为单元数 + 1），不给出端力极值` }
   }
@@ -295,24 +331,47 @@ function summarizeEndForces(
 
   let maxBendingMoment: EndForceExtremum | undefined
   let maxAxialForce: EndForceExtremum | undefined
+  const skipped: string[] = []
 
   for (let elementIndex = 0; elementIndex < elementCount; elementIndex++) {
     // 已确认 offsets.length === elementCount + 1 且末元素 = values.length，
     // 下面的下标都在界内；`!` 只为收窄 noUncheckedIndexedAccess。
     const start = offsets[elementIndex]!
     const end = offsets[elementIndex + 1]!
+    const elementId = elementIds[elementIndex]!
+    const basis: unknown = bases[elementIndex]
+    const elementType: unknown = types[elementIndex]
+    if (basis !== 'local' && basis !== 'global') {
+      return {
+        problem:
+          `端力表在单元 ${String(elementId)} 处的 bases[${elementIndex}] = ${String(basis)} 非法` +
+          "（只允许 'local' / 'global'），口径不可判定，不给出端力极值",
+      }
+    }
+    if (typeof elementType !== 'string' || elementType.length === 0) {
+      return {
+        problem:
+          `端力表在单元 ${String(elementId)} 处的 types[${elementIndex}] 不是非空字符串` +
+          '（没有单元类型就无法判断分量含义），不给出端力极值',
+      }
+    }
     if (start > end || end > values.length) {
-      return { problem: `端力偏移在单元 ${String(elementIds[elementIndex])} 处不自洽，不给出端力极值` }
+      return { problem: `端力偏移在单元 ${String(elementId)} 处不自洽，不给出端力极值` }
+    }
+    if (basis !== 'local' || elementType !== FRAME3D_TYPE) {
+      // 跳过是**有意的**：梁板混合是常态，整表拒绝会让端力摘要不可用；
+      // 但跳过必须可见（见 `note`），不能悄悄把板的分量当成梁的弯矩。
+      skipped.push(`单元 ${String(elementId)}（类型「${elementType}」、口径「${basis}」）`)
+      continue
     }
     if (end - start !== FRAME3D_END_FORCE_COMPONENTS) {
       return {
         problem:
-          `单元 ${String(elementIds[elementIndex])} 的端力有 ${end - start} 个分量，` +
+          `单元 ${String(elementId)} 是 frame3d / 局部端力，但有 ${end - start} 个分量，` +
           `不是 frame3d 的 ${FRAME3D_END_FORCE_COMPONENTS} 个；分量含义无法确定，` +
           '因此不给出最大端弯矩/最大轴力（不按下标硬猜）',
       }
     }
-    const elementId = elementIds[elementIndex]!
 
     for (const componentIndex of FRAME3D_BENDING_COMPONENT_INDICES) {
       const value = values[start + componentIndex]!
@@ -340,9 +399,25 @@ function summarizeEndForces(
     }
   }
 
+  if (maxBendingMoment === undefined && maxAxialForce === undefined) {
+    return {
+      problem:
+        '端力表里没有可摘要的 frame3d 局部端力单元，给不出最大端弯矩/最大轴力：' +
+        `已跳过 ${skipped.length} 个异口径/异类型单元（${skipped.join('、')}）。` +
+        '全局节点分量或其它单元类型不能用 frame3d 的分量下标解释。',
+    }
+  }
+
   return {
     ...(maxBendingMoment === undefined ? {} : { maxBendingMoment }),
     ...(maxAxialForce === undefined ? {} : { maxAxialForce }),
+    ...(skipped.length === 0
+      ? {}
+      : {
+          note:
+            `已跳过 ${skipped.length} 个非 frame3d 局部端力单元（${skipped.join('、')}）：` +
+            '端弯矩/轴力极值只统计局部坐标下的 frame3d 分量',
+        }),
   }
 }
 
@@ -394,7 +469,9 @@ function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
     const endForces = summarizeEndForces(
       caseResult.localEndForces,
       caseResult.localEndForcesOmission,
+      caseResult.globalEndForces,
     )
+    const endForcesNote = endForces.problem ?? endForces.note
 
     summaries.push({
       caseName,
@@ -405,7 +482,7 @@ function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
         : { maxBendingMoment: endForces.maxBendingMoment }),
       ...(endForces.maxAxialForce === undefined ? {} : { maxAxialForce: endForces.maxAxialForce }),
       ...(problems.length === 0 ? {} : { note: problems.join('；') }),
-      ...(endForces.problem === undefined ? {} : { elementForcesNote: endForces.problem }),
+      ...(endForcesNote === undefined ? {} : { elementForcesNote: endForcesNote }),
     })
   }
 
@@ -476,6 +553,18 @@ function describeRun(
           (lastResidual === undefined ? '' : `，末步残差 ${formatNumber(lastResidual)}`) +
           `（${runtime}）`,
       )
+      // 非线性参考工况的端力是**全局节点分量**：求解器确实返回了，只是不在
+      // localEndForces 里。这里必须说清"没摘要"与"没返回"的区别，否则会被误读成
+      // "求解器不支持端力"（审计发现 5）。
+      const hasGlobalEndForces = Object.values(run.result.cases ?? {}).some(
+        (caseResult) => caseResult.globalEndForces !== undefined,
+      )
+      if (hasGlobalEndForces) {
+        parts.push(
+          '端力为全局节点分量（globalEndForces），当前不摘要；' +
+            '需要局部内力请等内核按变形后构形给局部坐标',
+        )
+      }
     }
   } else {
     parts.push(`已求解 ${cases.length} 个工况/组合（${runtime}）`)
@@ -689,7 +778,8 @@ function describeEndForceExtrema(item: CaseSummary): string {
   const parts: string[] = []
   if (item.maxBendingMoment !== undefined) {
     parts.push(
-      `最大弯矩 ${formatNumber(item.maxBendingMoment.value)} ${item.maxBendingMoment.unit}` +
+      `最大端弯矩（按绝对值取最大，符号保留）` +
+        ` ${formatNumber(item.maxBendingMoment.value)} ${item.maxBendingMoment.unit}` +
         `（分量 ${item.maxBendingMoment.componentIndex}，单元 ${item.maxBendingMoment.elementId}）`,
     )
   }
@@ -788,19 +878,23 @@ const CASE_FIELDS = {
   maxBendingMoment: {
     type: 'object',
     description:
-      '局部端弯矩（frame3d 分量 4/5/10/11）里绝对值最大者；没有端力、组合端力被整条跳过、' +
-      '或分量长度不是 frame3d 的 12 时省略（原因见 elementForcesNote）',
+      '局部端弯矩（frame3d 分量 4/5/10/11）里**按绝对值取最大、符号保留**者；只统计 ' +
+      "basis='local' 且 type='frame3d' 的单元。没有端力、端力是全局节点分量、组合被整条跳过、" +
+      '或分量长度不是 12 时省略（原因见 elementForcesNote）',
     properties: END_FORCE_EXTREMUM_PROPERTIES,
   },
   maxAxialForce: {
     type: 'object',
     description:
-      '局部轴力（frame3d 分量 6，拉正）里绝对值最大者；缺端力时省略（原因见 elementForcesNote）',
+      '局部轴力（frame3d 分量 6，拉正）里绝对值最大者；只统计 basis=\'local\' 且 type=\'frame3d\' 的单元；' +
+      '缺端力时省略（原因见 elementForcesNote）',
     properties: END_FORCE_EXTREMUM_PROPERTIES,
   },
   elementForcesNote: {
     type: 'string',
-    description: '给不出端力极值的原因（求解器未返回端力 / 组合端力被整条跳过 / 分量长度不是 12 等）；正常时省略',
+    description:
+      '端力摘要的说明：给不出极值的原因（求解器未返回 / 端力是全局节点分量 / 组合被整条跳过 / ' +
+      '口径或类型标记畸形等），或"有单元因口径/类型被跳过"的提示；正常全部可摘要时省略',
   },
   note: { type: 'string', description: '给不出某项最大值时的原因；正常时省略' },
 } as const
