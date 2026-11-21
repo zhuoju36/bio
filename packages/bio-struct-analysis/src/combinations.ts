@@ -232,7 +232,7 @@ export function validateCombinationGeneration(
     }
   }
 
-  const cases = Array.isArray(document.loadCases) ? document.loadCases : []
+  const cases = Array.isArray(document?.loadCases) ? document.loadCases : []
   const caseIds = new Set(cases.map((loadCase) => loadCase.id))
 
   if (Array.isArray(combinations)) {

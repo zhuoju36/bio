@@ -156,6 +156,33 @@ test('校验：畸形输入报问题并继续，不抛 TypeError', () => {
   }
 })
 
+test('校验：document 本身畸形（null / 缺 loadCases）也不抛，按"没有工况"报悬空', () => {
+  const generationWithCase = generation({
+    combinations: [
+      { name: '组合', kind: 'fundamental', factors: [{ caseId: 10, factor: 1 }] },
+    ],
+  })
+
+  assert.doesNotThrow(() => {
+    // 校验器是只读诊断入口：外部文档可能来自磁盘/网络，畸形时也要给出问题清单。
+    const noDocument = null as unknown as Pick<ProjectDocument, 'loadCases'>
+    assert.ok(
+      validateCombinationGeneration(generationWithCase, noDocument).some((problem) =>
+        /caseId=10 不是文档里的荷载工况/.test(problem),
+      ),
+    )
+  })
+
+  assert.doesNotThrow(() => {
+    const noCases = {} as unknown as Pick<ProjectDocument, 'loadCases'>
+    assert.ok(
+      validateCombinationGeneration(generationWithCase, noCases).some((problem) =>
+        /caseId=10 不是文档里的荷载工况/.test(problem),
+      ),
+    )
+  })
+})
+
 test('校验：顶层三个字段不是数组 → 报问题且不崩', () => {
   const problems = validateCombinationGeneration(
     { combinations: null, notes: 'x', problems: {} },
