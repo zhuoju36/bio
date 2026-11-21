@@ -48,7 +48,7 @@
 | 屈曲 | ✅ | `solve_buckling_js` 已接通（单工况参考荷载；gravity≠0 显式拒绝） |
 | 时程 | ⚠️ 内核有 `solve_transient_js` | bio 未接（IR 显式 error 拒绝，不静默降级） |
 | 反应谱 | ❌ | 需内核 |
-| 几何非线性（P-Delta/大位移） | ⚠️ 内核有 corotational + geometric stiffness | bio 未接 |
+| 几何非线性（大位移） | ✅ | `nonlinear-static`：派生共旋单元 + Newton；小位移一致性 6.1e-8、大位移双向误差 1.8e-4/3.1e-4（Bisshopp–Drucker） |
 | 材料非线性 | ⚠️ 内核有 hex8_j2/truss_plastic | bio 未接 |
 | 施工阶段分析 | ❌ | 内核无阶段 |
 
