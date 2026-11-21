@@ -418,11 +418,37 @@ function describeRun(
   cases: readonly CaseSummary[],
   stale: boolean,
 ): string {
-  const parts: string[] = [
-    `已求解 ${cases.length} 个工况/组合（求解器 ${run.solverId}，耗时 ${run.elapsedMs} ms，inputHash ${run.inputHash}）`,
-  ]
+  const analysisType = runAnalysisType(run)
+  const runtime = `求解器 ${run.solverId}，耗时 ${run.elapsedMs} ms，inputHash ${run.inputHash}`
+  const parts: string[] = []
+
+  if (analysisType === 'modal' && run.result.modal !== undefined) {
+    const modal = run.result.modal
+    const lowest = modal.frequencies[0]
+    parts.push(
+      `模态分析：提取 ${modal.frequencies.length} 阶` +
+        (lowest === undefined ? '（没有返回频率）' : `，最低频率 ${formatNumber(lowest)} Hz`) +
+        (modal.converged ? '（已收敛）' : '（未收敛，频率只能作为参考）') +
+        `（${runtime}）`,
+    )
+  } else if (analysisType === 'buckling' && run.result.buckling !== undefined) {
+    const factors = run.result.buckling.factors
+    const lowest = factors[0]
+    parts.push(
+      '屈曲分析：' +
+        (lowest === undefined ? '没有返回屈曲因子' : `最低屈曲因子 ${formatNumber(lowest)}`) +
+        `（临界荷载 = 因子 × 参考工况荷载；${runtime}）`,
+    )
+  } else {
+    parts.push(`已求解 ${cases.length} 个工况/组合（${runtime}）`)
+  }
+
   if (run.caseName !== undefined) {
-    parts.push(`本次只解了工况「${run.caseName}」`)
+    parts.push(
+      analysisType === 'buckling'
+        ? `参考荷载工况「${run.caseName}」`
+        : `本次只解了工况「${run.caseName}」`,
+    )
   }
   if (run.skippedCombinations !== undefined) {
     parts.push(
@@ -430,7 +456,8 @@ function describeRun(
         '明细见 skippedCombinations，不是静默丢弃）',
     )
   }
-  if (cases.length === 0) {
+  // "没有工况"只对静力是一句告警：模态/屈曲本来就不按工况出结果，cases 为空是契约。
+  if (analysisType === 'linear' && cases.length === 0) {
     parts.push('结果里没有任何工况：求解器没有返回工况结果，不能据此认为"没有位移/反力"')
   }
   if (cases.some((item) => item.maxDisplacement === undefined || item.maxReaction === undefined)) {
@@ -781,8 +808,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
     impact: 'read',
     description:
       '对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），' +
-      '返回 inputHash、派生指纹与各工况的最大位移/最大反力/最大端弯矩/最大轴力分量' +
-      '（摘要，不含原始数组）。' +
+      '返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/最大端弯矩/最大轴力' +
+      '（摘要，不含原始数组），模态给各阶固有频率，屈曲给屈曲因子。' +
       '改了模型之后旧结果即过期，必须重新调用它；本工具不修改文档，可安全重试。',
     parameters: {
       solverId: {
@@ -839,13 +866,72 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           cases: {
             type: 'array',
             required: true,
-            description: '每个工况/组合一条摘要；不含原始位移/反力数组',
+            description: '每个工况/组合一条摘要；不含原始位移/反力数组。模态/屈曲时为空数组',
             items: { type: 'object', properties: CASE_FIELDS },
+          },
+          analysisType: {
+            type: 'string',
+            required: true,
+            enum: ['linear', 'modal', 'buckling'],
+            description:
+              '本次求解的分析类型。linear 时其余字段与以前完全一致；' +
+              'modal/buckling 时 cases 为空、结果在 modal/buckling 字段里',
+          },
+          modal: {
+            type: 'object',
+            description:
+              '模态摘要（仅 analysisType=modal）：只给频率与收敛性，**不给振型数组**' +
+              '（每阶振型长度 = 模型总自由度数，塞不进上下文，也不便于阅读）',
+            properties: {
+              frequencies: {
+                type: 'array',
+                required: true,
+                items: { type: 'number' },
+                description: '固有频率（Hz，按特征值升序）',
+              },
+              numModes: {
+                type: 'number',
+                integer: true,
+                required: true,
+                description: '实际提取的模态数（= frequencies.length；受自由度数限制可能少于请求值）',
+              },
+              converged: {
+                type: 'boolean',
+                required: true,
+                description: '子空间迭代是否收敛；false 时频率只能当参考、不能写进计算书',
+              },
+            },
+          },
+          buckling: {
+            type: 'object',
+            description:
+              '屈曲摘要（仅 analysisType=buckling）：临界荷载 = 因子 × 参考工况荷载；不给振型数组',
+            properties: {
+              factors: {
+                type: 'array',
+                required: true,
+                items: { type: 'number' },
+                description: '屈曲因子（升序，只含正值）',
+              },
+            },
           },
         },
       },
       render: (_args, value) => {
         const lines: string[] = [value.note]
+        if (value.modal !== undefined) {
+          const frequencies = value.modal.frequencies.map(formatNumber).join('、')
+          lines.push(
+            `模态：${frequencies} Hz（${value.modal.numModes} 阶，` +
+              `${value.modal.converged ? '已收敛' : '未收敛'}；振型数组不在摘要里）`,
+          )
+        }
+        if (value.buckling !== undefined) {
+          lines.push(
+            `屈曲因子：${value.buckling.factors.map(formatNumber).join('、')}` +
+              '（临界荷载 = 因子 × 参考工况荷载）',
+          )
+        }
         for (const item of value.cases) {
           const displacement = describeExtremumPair(item.maxDisplacement, '位移最大值缺失')
           const reaction = describeExtremumPair(item.maxReaction, '反力最大值缺失')
@@ -865,6 +951,9 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       const run = await deps.analysis.run(args)
       const cases = summarizeCases(run)
       const stale = deps.analysis.stale
+      const analysisType = runAnalysisType(run)
+      const modal = modalSummaryOf(run, analysisType)
+      const buckling = bucklingSummaryOf(run, analysisType)
       return {
         solverId: run.solverId,
         inputHash: run.inputHash,
@@ -872,15 +961,69 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
         elapsedMs: run.elapsedMs,
         ranAt: run.ranAt,
         stale,
+        analysisType,
         note: describeRun(run, cases, stale),
         ...(run.caseName === undefined ? {} : { caseName: run.caseName }),
         ...(run.skippedCombinations === undefined
           ? {}
           : { skippedCombinations: run.skippedCombinations }),
+        ...(modal === undefined ? {} : { modal }),
+        ...(buckling === undefined ? {} : { buckling }),
         cases,
       }
     },
   })
+}
+
+/**
+ * 工具输出里的分析类型。
+ *
+ * 只接受已实现的三类：结果由成功求解产生，理论上不可能出现别的值；
+ * 真出现时**显式失败**而不是折成 linear——把 modal 结果标成静力会误导调用方。
+ */
+function runAnalysisType(run: AnalysisRun): 'linear' | 'modal' | 'buckling' {
+  const type = run.analysisType ?? 'linear'
+  if (type === 'linear' || type === 'modal' || type === 'buckling') return type
+  throw new Error(
+    `求解结果的分析类型 ${type} 超出本工具的输出契约（只支持 linear / modal / buckling）：` +
+      '这是求解器与工具表不一致，请先更新工具表。',
+  )
+}
+
+/** 模态摘要；只保留频率与收敛性，**不吐振型数组**。 */
+function modalSummaryOf(
+  run: AnalysisRun,
+  analysisType: 'linear' | 'modal' | 'buckling',
+): { frequencies: number[]; numModes: number; converged: boolean } | undefined {
+  if (analysisType !== 'modal') return undefined
+  const modal = run.result.modal
+  if (modal === undefined) {
+    throw new Error(
+      '分析类型是 modal，但求解结果没有 modal 字段：求解器没有按契约返回模态结果，' +
+        '请检查求解器实现；这里不会用空数组假装"算了 0 阶"。',
+    )
+  }
+  return {
+    frequencies: [...modal.frequencies],
+    numModes: modal.frequencies.length,
+    converged: modal.converged,
+  }
+}
+
+/** 屈曲摘要；只保留屈曲因子（临界荷载 = 因子 × 参考工况荷载）。 */
+function bucklingSummaryOf(
+  run: AnalysisRun,
+  analysisType: 'linear' | 'modal' | 'buckling',
+): { factors: number[] } | undefined {
+  if (analysisType !== 'buckling') return undefined
+  const buckling = run.result.buckling
+  if (buckling === undefined) {
+    throw new Error(
+      '分析类型是 buckling，但求解结果没有 buckling 字段：求解器没有按契约返回屈曲结果，' +
+        '请检查求解器实现；这里不会用空数组假装"算了 0 阶"。',
+    )
+  }
+  return { factors: [...buckling.factors] }
 }
 
 /* ────────────────────────────── struct.check ────────────────────────────── */

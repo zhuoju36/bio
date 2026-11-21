@@ -39,6 +39,29 @@ export interface FemrsStaticResult {
   readonly elementIds?: Uint32Array
 }
 
+/** 模态分析结果（`solveModal`；对应内核 `solve_modal_js`）。 */
+export interface FemrsModalResult {
+  /** 固有频率（Hz，升序）。 */
+  readonly frequencies: Float64Array
+  /** 特征值 `λ = ω²`（rad²/s²），与频率一一对应。 */
+  readonly eigenvalues: Float64Array
+  /** 振型：每个长度 = 总自由度数（被约束自由度为 0，质量归一化）。 */
+  readonly modes: readonly Float64Array[]
+  /** 子空间迭代次数。 */
+  readonly iterations: number
+  readonly converged: boolean
+}
+
+/** 线性特征值屈曲结果（`solveBuckling`；对应内核 `solve_buckling_js`）。 */
+export interface FemrsBucklingResult {
+  /** 屈曲因子（升序，只含正值）：临界荷载 = 因子 × 参考工况荷载。 */
+  readonly factors: Float64Array
+  /** 屈曲模态：每个长度 = 总自由度数。 */
+  readonly modes: readonly Float64Array[]
+  readonly iterations: number
+  readonly converged: boolean
+}
+
 /** femrs 的模型对象。 */
 export interface FemrsModel {
   addNode(id: number, x: number, y: number, z: number): void
@@ -108,6 +131,24 @@ export interface FemrsModel {
   addLoad(node: number, comp: number, value: number): void
   solveStatic(): FemrsStaticResult
   solveStaticWithGravity(gravity: number): FemrsStaticResult
+  /**
+   * 模态分析：返回前 `numModes` 阶频率与振型。
+   *
+   * 质量来自单元的 **lumped mass**（材料密度 × 体积，只分配到平动自由度），
+   * 转动自由度质量为零，由内核用静力凝聚处理（见 fem-core `modal.rs`）。
+   * 因此**材料没有密度时模型没有质量**，频率无意义——本适配层在调用前显式拒绝。
+   *
+   * 只用到模型几何、材料与约束；荷载不参与特征值问题。
+   */
+  solveModal(numModes: number): FemrsModalResult
+  /**
+   * 线性特征值屈曲：在**当前已加到模型上的荷载**（`addLoad` 与单元 udl）
+   * 形成的应力状态上解 `(K + λK_g)φ = 0`，返回屈曲因子与模态。
+   *
+   * ⚠️ 内核这条路径的内力来自 `solve_linear`（不含自重）：`gravity` 不会自动
+   * 进入参考状态，本适配层遇到底稿工况带 gravity 时显式拒绝而不是悄悄少算。
+   */
+  solveBuckling(numModes: number): FemrsBucklingResult
 }
 
 /** femrs 的 WASM 模块。 */

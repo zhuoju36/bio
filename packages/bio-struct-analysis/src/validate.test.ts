@@ -391,3 +391,97 @@ test('端部释放：模型没有转动自由度时被拒绝', () => {
   assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
   assert.match(issue.message, /dofs/)
 })
+
+// ── 分析类型（IR 层） ──────────────────────────────────────────
+
+test('分析类型：缺省（不写 analysisType）按线性静力，校验通过', () => {
+  const report = validateAnalysisModel(validModel(), types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+})
+
+test('分析类型：linear / modal / buckling 通过校验', () => {
+  for (const analysisType of ['linear', 'modal', 'buckling'] as const) {
+    const report = validateAnalysisModel({ ...validModel(), analysisType }, types())
+    assert.equal(report.ok, true, `${analysisType}: ${JSON.stringify(report.issues)}`)
+  }
+})
+
+test('分析类型：未知类型报 error 并列出可用值', () => {
+  const model = foreign<AnalysisModel>({ ...validModel(), analysisType: 'eigen' })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'analysis-type-unknown')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /linear/)
+  assert.match(issue.message, /modal/)
+})
+
+test('分析类型：尚未实现的类型报 error，不静默降级成静力', () => {
+  // p-delta / response-spectrum / time-history / pushover 都在 ANALYSIS_TYPES 里，
+  // 但内核与派生都没接；IR 校验必须明确拒绝，而不是按 linear 算出一个"看起来正常"的结果。
+  for (const analysisType of ['p-delta', 'response-spectrum', 'time-history', 'pushover'] as const) {
+    const report = validateAnalysisModel({ ...validModel(), analysisType }, types())
+    assert.equal(report.ok, false, `${analysisType} 不应通过`)
+    const issue = report.issues.find((i) => i.code === 'analysis-type-unimplemented')
+    assert.ok(issue, `${analysisType}: ${JSON.stringify(codes(report.issues))}`)
+    assert.match(issue.message, /未实现/)
+    assert.match(issue.message, /modal/)
+  }
+})
+
+test('分析选项：非对象 / numModes 非正整数报 error', () => {
+  const badOptions = foreign<AnalysisModel>({ ...validModel(), analysisOptions: 'numModes=3' })
+  const badReport = validateAnalysisModel(badOptions, types())
+  assert.equal(badReport.ok, false)
+  assert.ok(codes(badReport.issues).includes('analysis-options-invalid'))
+
+  for (const numModes of [0, -2, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const model = foreign<AnalysisModel>({
+      ...validModel(),
+      analysisType: 'modal',
+      analysisOptions: { numModes },
+    })
+    const report = validateAnalysisModel(model, types())
+    assert.equal(report.ok, false, `numModes=${String(numModes)} 不应通过`)
+    assert.ok(
+      codes(report.issues).includes('analysis-options-num-modes-invalid'),
+      `numModes=${String(numModes)}: ${JSON.stringify(codes(report.issues))}`,
+    )
+  }
+})
+
+test('分析选项：模态 / 屈曲的 numModes 合法时通过', () => {
+  for (const analysisType of ['modal', 'buckling'] as const) {
+    const report = validateAnalysisModel(
+      { ...validModel(), analysisType, analysisOptions: { numModes: 3 } },
+      types(),
+    )
+    assert.equal(report.ok, true, `${analysisType}: ${JSON.stringify(report.issues)}`)
+  }
+})
+
+test('分析选项：linear 给了 numModes 只报 warning，不阻断', () => {
+  const report = validateAnalysisModel(
+    { ...validModel(), analysisType: 'linear', analysisOptions: { numModes: 3 } },
+    types(),
+  )
+  assert.equal(report.ok, true, 'warning 不应让 ok 变成 false')
+  const issue = report.issues.find((i) => i.code === 'analysis-options-num-modes-ignored')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.equal(issue.severity, 'warning')
+  assert.match(issue.message, /linear/)
+  assert.match(issue.message, /modal/)
+})
+
+test('分析选项：error 与 warning 并存时 ok 仍为 false（error 优先）', () => {
+  const model = foreign<AnalysisModel>({
+    ...validModel(),
+    analysisType: 'linear',
+    analysisOptions: { numModes: 3 },
+    dofs: 0,
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  assert.ok(codes(report.issues).includes('dofs-invalid'))
+  assert.ok(report.issues.some((i) => i.severity === 'warning'))
+})

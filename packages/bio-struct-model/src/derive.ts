@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MODAL_COUNT,
   FRAME3D_LOAD_COMPONENTS,
   LOAD_DIRECTIONS,
   PRINCIPAL_ANGLE_RANGE,
@@ -695,7 +696,11 @@ export const DEFAULT_RULES: DerivationRules = {
   // v8 → v9：**面荷载接通壳单元**：同一份文档现在会为板/墙派生出
   // `elementLoads`（壳的局部 z 分量 = 法向压力 q），而此前一律显式拒绝——
   // "同一套规则"的旧结果不能再被当成新结果，指纹必须升级。
-  fingerprint: 'default/v9',
+  // v9 → v10：**非线性分析类型进入 IR**。同一份文档把 analysisConfig.type 从
+  // linear 改成 modal/buckling 后，派生出的 IR（及其 inputHash）必须不同——否则
+  // 旧静力结果会被判为"没过期"，正是要消灭的静默降级。linear 仍是缺省语义，
+  // 不写进 IR（写出来会让所有既有文档的缓存无谓失效）。
+  fingerprint: 'default/v10',
 }
 
 /** 派生结果。 */
@@ -2147,6 +2152,26 @@ export function deriveAnalysisModel(
   assertSelfWeightMaterials(materialUse, cases, gravityPatternsByCase)
   const combinations = deriveCombinations(combinationsInput, nameById)
 
+  // ── 分析类型 ──────────────────────────────────────────────────
+  // 必须写进 IR（而不是只留在文档层）：IR 是结果绑定的依据，分析类型会改变结果；
+  // 若 IR 不带它，把文档从 linear 改成 modal 后 inputHash 不变，旧静力结果
+  // 会被 `result()` 判为"仍然有效"——这就是要消灭的静默降级。
+  //
+  // 只有**非 linear** 才写进 IR：linear 就是缺省语义，写与不写对求解完全等价；
+  // 若把显式 linear 也写进去，所有既有文档的 inputHash 都会变、缓存全部失效，
+  // 却没有换来任何语义差异。关键性质仍然成立——linear ↔ modal/buckling 切换
+  // 必然改变 IR 与输入哈希，旧静力结果不会被误判为"没过期"。
+  const declaredType = model.analysisConfig?.type
+  const analysisType =
+    declaredType === undefined || declaredType === 'linear' ? undefined : declaredType
+  // 模态数：文档层 `AnalysisConfig` 目前没有模数字段（数据清单 §2⑤ 未列），
+  // 因此这里写缺省值。等文档层补上字段后改为从文档读取——JSDoc 见
+  // `AnalysisOptions.numModes` 与 `DEFAULT_MODAL_COUNT`。
+  const analysisOptions =
+    declaredType === 'modal' || declaredType === 'buckling'
+      ? { numModes: DEFAULT_MODAL_COUNT }
+      : undefined
+
   const analysis: AnalysisModel = {
     dofs,
     nodes,
@@ -2154,6 +2179,8 @@ export function deriveAnalysisModel(
     restraints,
     loadCases: cases,
     combinations,
+    ...(analysisType === undefined ? {} : { analysisType }),
+    ...(analysisOptions === undefined ? {} : { analysisOptions }),
   }
 
   return { model: analysis, memberToElement, memberToNodes, fingerprint: rules.fingerprint }

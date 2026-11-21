@@ -1,3 +1,4 @@
+import type { AnalysisType } from './document.ts'
 import type { AnalysisModel } from './model.ts'
 
 /**
@@ -135,13 +136,66 @@ export interface CaseResult {
 }
 
 /**
+ * 模态分析结果。
+ *
+ * 频率与特征值、振型**同源同序**（第 k 阶一一对应，按特征值升序）。
+ * 振型长度 = 模型总自由度数（`sum(nodes × dofs)`；被约束自由度为 0），
+ * 每个振型已按质量归一化（`φᵀMφ = 1`，内核约定）。
+ *
+ * 这些是**结果**，不进文档、不参与 `inputHash`（与位移/反力一样按 provenance 绑定）。
+ */
+export interface ModalOutcome {
+  /** 固有频率（Hz），升序。 */
+  readonly frequencies: readonly number[]
+  /** 特征值 `λ = ω²`（rad²/s²），与 {@link frequencies} 一一对应。 */
+  readonly eigenvalues: readonly number[]
+  /** 每阶振型（长度 = 总自由度数）。 */
+  readonly modes: readonly Float64Array[]
+  /**
+   * 质量参与系数（各方向 `ratios` 与模态一一对应）。
+   *
+   * ⚠️ 当前**不提供**：femrs 内核没有导出它，本版也不自行拼一个近似口径——
+   * 质量参与系数的"该不该包含转动质量、以哪一版规范口径为准"尚未定，
+   * 编一个数比缺省更危险。缺省 = 求解器没有给出，不是"全为 0"。
+   */
+  readonly massParticipation?: readonly {
+    readonly direction: 0 | 1 | 2
+    readonly ratios: readonly number[]
+  }[]
+  /** 是否收敛。 */
+  readonly converged: boolean
+}
+
+/**
+ * 线性特征值屈曲结果。
+ *
+ * `factors[k]` 是第 k 阶屈曲因子：临界荷载 = 因子 × **参考工况**荷载。
+ * 参考工况由求解器按 `SolveOptions.caseName`（或模型里唯一的工况）确定；
+ * 多工况又没指定参考工况时必须显式失败，不能挑一个算。
+ */
+export interface BucklingOutcome {
+  /** 屈曲因子（升序，只含正值）。 */
+  readonly factors: readonly number[]
+  /** 屈曲模态（长度 = 总自由度数；被约束自由度为 0）。 */
+  readonly modes: readonly Float64Array[]
+}
+
+/**
  * 求解结果。
  *
  * 按**工况名 / 组合名**索引。线性静力下，组合结果由各工况结果**叠加**得到
  * （叠加原理对线性问题成立）。
+ *
+ * 模态 / 屈曲是**整体特征值分析**，不按工况叠加：此时 `cases` 为空对象，
+ * 结果分别放在 {@link modal} / {@link buckling}。缺省（undefined）表示
+ * "这次没有做该类分析"，**不是**"做了但结果为空"——后者会是空数组。
  */
 export interface SolveResult {
   readonly cases: Readonly<Record<string, CaseResult>>
+  /** 模态结果；仅当模型 `analysisType === 'modal'` 时给出。 */
+  readonly modal?: ModalOutcome
+  /** 屈曲结果；仅当模型 `analysisType === 'buckling'` 时给出。 */
+  readonly buckling?: BucklingOutcome
   /** 溯源信息。 */
   readonly provenance: Provenance
 }
@@ -155,9 +209,21 @@ export interface StructSolverService {
   /** 支持的单元类型标识。 */
   readonly supportedTypes: readonly string[]
   /**
+   * 支持的**分析类型**。
+   *
+   * **缺省（不声明）= 只支持 `['linear']`**：本字段引入之前，求解器契约只有静力。
+   * 写"缺省支持全部"会让本字段出现之前登记的静力求解器被选中去算模态，
+   * 而它只能返回静力结果或抛错——那正是静默降级/难以理解的失败。
+   *
+   * `pick` 只把模型交给声明支持 `model.analysisType`（缺省 linear）的求解器；
+   * 求解器自己仍必须在 `solve` 里对不支持的模型**显式失败**（`pick` 可能被绕过）。
+   */
+  readonly supportedAnalysisTypes?: readonly AnalysisType[]
+  /**
    * 求解。
    *
    * 实现必须：
+   *  - 按 `model.analysisType`（缺省 `'linear'`）分派；不认识的类型显式失败；
    *  - 在求解前检查模型用到的单元类型是否全部被支持，不支持则**显式失败**；
    *  - 返回带完整 {@link Provenance} 的结果。
    */

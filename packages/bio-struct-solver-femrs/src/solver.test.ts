@@ -16,7 +16,11 @@ import type {
 import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
 import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
 
-import type { FemrsStaticResult } from './module.ts'
+import type {
+  FemrsBucklingResult,
+  FemrsModalResult,
+  FemrsStaticResult,
+} from './module.ts'
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver, femrsLocalAxes } from './solver.ts'
 
@@ -68,6 +72,10 @@ interface RecordedModel {
   fixed: Map<number, number[]>
   loads: { node: number; comp: number; value: number }[]
   gravity: number | undefined
+  /** `solveModal` 收到的模态数（按调用顺序）。 */
+  modalCalls: number[]
+  /** `solveBuckling` 收到的模态数（按调用顺序）。 */
+  bucklingCalls: number[]
 }
 
 /** 端力三件套：要么全给，要么全不给（模拟旧内核产物）。 */
@@ -80,7 +88,15 @@ interface FakeEndForces {
 /** 第 `caseIndex` 个求解的工况返回哪组端力；`undefined` = 旧内核没有端力字段。 */
 type FakeEndForceSource = (caseIndex: number) => FakeEndForces | undefined
 
-function makeFakeModule(options: { readonly endForces?: FakeEndForceSource } = {}): {
+function makeFakeModule(
+  options: {
+    readonly endForces?: FakeEndForceSource
+    /** `solveModal` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
+    readonly modal?: FemrsModalResult
+    /** `solveBuckling` 的返回值；缺省时调用会抛。 */
+    readonly buckling?: FemrsBucklingResult
+  } = {},
+): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
   models: RecordedModel[]
 } {
@@ -94,6 +110,8 @@ function makeFakeModule(options: { readonly endForces?: FakeEndForceSource } = {
     fixed = new Map<number, number[]>()
     loads: { node: number; comp: number; value: number }[] = []
     gravity: number | undefined
+    modalCalls: number[] = []
+    bucklingCalls: number[] = []
     /** 本模型在 `models` 里的位置 = 第几个求解的工况（构建顺序即求解顺序）。 */
     readonly caseIndex: number
 
@@ -178,6 +196,20 @@ function makeFakeModule(options: { readonly endForces?: FakeEndForceSource } = {
     solveStaticWithGravity(gravity: number): FemrsStaticResult {
       this.gravity = gravity
       return this.#result()
+    }
+    solveModal(numModes: number): FemrsModalResult {
+      this.modalCalls.push(numModes)
+      if (options.modal === undefined) {
+        throw new Error('替身模块没有配置模态结果：适配层不应在静力模型上调用 solveModal')
+      }
+      return options.modal
+    }
+    solveBuckling(numModes: number): FemrsBucklingResult {
+      this.bucklingCalls.push(numModes)
+      if (options.buckling === undefined) {
+        throw new Error('替身模块没有配置屈曲结果：适配层不应在静力模型上调用 solveBuckling')
+      }
+      return options.buckling
     }
   }
 
@@ -1931,3 +1963,195 @@ test('组合：各工况端力布局不一致时显式失败，不按下标硬�
   await assert.rejects(() => solver.solve(twoCaseModel()), /端力布局不一致/)
 })
 
+
+/* ────────────────── 模态 / 屈曲分派（替身模块） ────────────────── */
+
+const FAKE_FREQUENCIES = [1.5, 6, 13.5] as const
+/** 与频率自洽的特征值 λ = (2πf)²。 */
+const FAKE_EIGENVALUES = FAKE_FREQUENCIES.map((frequency) => (2 * Math.PI * frequency) ** 2)
+
+function fakeModalResult(): FemrsModalResult {
+  return {
+    frequencies: Float64Array.from(FAKE_FREQUENCIES),
+    eigenvalues: Float64Array.from(FAKE_EIGENVALUES),
+    modes: [
+      new Float64Array([1, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0]),
+      new Float64Array([0, 1, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0]),
+      new Float64Array([0, 0, 1, 0, 0, 0, 0, 0, 0.5, 0, 0, 0]),
+    ],
+    iterations: 9,
+    converged: true,
+  }
+}
+
+function fakeBucklingResult(): FemrsBucklingResult {
+  return {
+    factors: Float64Array.from([2.5, 7.25]),
+    modes: [
+      new Float64Array([1, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0]),
+      new Float64Array([0, 1, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0]),
+    ],
+    iterations: 4,
+    converged: true,
+  }
+}
+
+/** 在梁夹具上补质量密度（模态必需），并切换分析类型。 */
+function modalModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  const base = beamAlongX()
+  return {
+    ...base,
+    analysisType: 'modal',
+    analysisOptions: { numModes: 3 },
+    elements: base.elements.map((element) => ({
+      ...element,
+      props: { ...element.props, density: 7850, material: '钢' },
+    })),
+    ...overrides,
+  }
+}
+
+/** 在柱夹具上切换为屈曲分析。 */
+function bucklingModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  return {
+    ...columnAlongZ(),
+    analysisType: 'buckling',
+    analysisOptions: { numModes: 2 },
+    ...overrides,
+  }
+}
+
+test('求解：modal 分派到 solveModal，cases 为空，频率/特征值/振型/收敛如实映射', async () => {
+  const { module, models } = makeFakeModule({ modal: fakeModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(modalModel())
+
+  assert.deepEqual(Object.keys(result.cases), [], '模态不按工况叠加，cases 必须为空')
+  assert.equal(result.buckling, undefined)
+  assert.ok(result.modal, '应返回模态结果')
+  assert.deepEqual([...result.modal.frequencies], [...FAKE_FREQUENCIES])
+  assert.deepEqual([...result.modal.eigenvalues], FAKE_EIGENVALUES)
+  assert.equal(result.modal.modes.length, 3)
+  assert.equal(result.modal.converged, true)
+  // 模态不施加荷载：addLoad 一次都不该被调用。
+  assert.deepEqual(models[0]!.loads, [], '模态分析不应施加荷载')
+  assert.ok(models[0]!.fixed.has(1), '模态分析仍要施加约束')
+  assert.deepEqual(models[0]!.modalCalls, [3], 'numModes 应传给内核')
+})
+
+test('求解：modal 缺 density 显式失败（说明哪个材料没有密度）', async () => {
+  const { module } = makeFakeModule({ modal: fakeModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = modalModel()
+  const model: AnalysisModel = {
+    ...base,
+    elements: base.elements.map((element) => ({
+      ...element,
+      props: { E: element.props!['E'], b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1], material: '钢' },
+    })),
+  }
+
+  await assert.rejects(
+    () => solver.solve(model),
+    (error: unknown) =>
+      /模态分析需要质量/.test(String(error)) &&
+      /钢/.test(String(error)) &&
+      /density/.test(String(error)),
+  )
+})
+
+test('求解：modal 传 caseName 显式失败（不静默忽略一个无意义的参数）', async () => {
+  const { module } = makeFakeModule({ modal: fakeModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solve(modalModel(), { caseName: '恒载' }),
+    /不使用荷载工况/,
+  )
+})
+
+test('求解：modal 缺省模态数为 10', async () => {
+  const { module, models } = makeFakeModule({ modal: fakeModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = modalModel()
+  const model: AnalysisModel = { ...base, analysisOptions: undefined }
+
+  await solver.solve(model)
+  assert.deepEqual(models[0]!.modalCalls, [10])
+})
+
+test('求解：buckling 单工况作为参考荷载，因子/模态如实映射', async () => {
+  const { module, models } = makeFakeModule({ buckling: fakeBucklingResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(bucklingModel())
+
+  assert.deepEqual(Object.keys(result.cases), [], '屈曲不按工况叠加，cases 必须为空')
+  assert.equal(result.modal, undefined)
+  assert.ok(result.buckling)
+  assert.deepEqual([...result.buckling.factors], [2.5, 7.25])
+  assert.equal(result.buckling.modes.length, 2)
+  // 参考工况的结点力必须被施加：屈曲的 K_g 来自这份荷载的内力状态。
+  assert.deepEqual(models[0]!.loads, [{ node: 2, comp: 0, value: 100 }])
+  assert.deepEqual(models[0]!.bucklingCalls, [2])
+})
+
+test('求解：buckling 多工况且未指定参考工况时显式失败并列出工况', async () => {
+  const { module } = makeFakeModule({ buckling: fakeBucklingResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = bucklingModel()
+  const model: AnalysisModel = {
+    ...base,
+    loadCases: [
+      ...(base.loadCases ?? []),
+      { name: '风载', forces: [{ node: 2, dof: 1, value: 50 }] },
+    ],
+  }
+
+  await assert.rejects(
+    () => solver.solve(model),
+    (error: unknown) =>
+      /唯一的参考荷载工况/.test(String(error)) &&
+      /恒载/.test(String(error)) &&
+      /风载/.test(String(error)),
+  )
+})
+
+test('求解：buckling 用 caseName 指定参考工况，只施加该工况的荷载', async () => {
+  const { module, models } = makeFakeModule({ buckling: fakeBucklingResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = bucklingModel()
+
+  await solver.solve(
+    {
+      ...base,
+      loadCases: [
+        ...(base.loadCases ?? []),
+        { name: '风载', forces: [{ node: 2, dof: 1, value: 50 }] },
+      ],
+    },
+    { caseName: '风载' },
+  )
+
+  assert.deepEqual(models[0]!.loads, [{ node: 2, comp: 1, value: 50 }])
+})
+
+test('求解：buckling 的参考工况带 gravity 时显式失败（内核不施加重力）', async () => {
+  const { module } = makeFakeModule({ buckling: fakeBucklingResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = bucklingModel()
+
+  await assert.rejects(
+    () =>
+      solver.solve({
+        ...base,
+        loadCases: [{ name: '恒载', gravity: 1, forces: [{ node: 2, dof: 2, value: -1000 }] }],
+      }),
+    /不施加重力/,
+  )
+})
+
+test('求解：supportedAnalysisTypes 声明 linear / modal / buckling', () => {
+  const solver = new FemrsSolver({ load: () => Promise.reject(new Error('不加载')) })
+  assert.deepEqual([...solver.supportedAnalysisTypes!], ['linear', 'modal', 'buckling'])
+})

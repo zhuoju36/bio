@@ -1,3 +1,4 @@
+import { ANALYSIS_TYPES } from './document.ts'
 import type { AnalysisModel, ElementLoad, RotationDof } from './model.ts'
 import type { ElementTypeRegistry, ElementTypeSpec } from './element-types.ts'
 
@@ -8,13 +9,31 @@ export interface ValidationIssue {
   readonly message: string
   /** 相关对象：结点/单元/工况 id。 */
   readonly subject?: string | number
+  /**
+   * 严重程度；**缺省 = `error`**。
+   *
+   * `warning` 表示"输入合法但多半不是本意"（例如给线性静力配了模态数）：
+   * 它**不**让 `ValidationReport.ok` 变成 false，也不阻断求解。
+   * 旧问题一律不写这个字段，语义与引入前逐位一致。
+   */
+  readonly severity?: 'error' | 'warning'
 }
 
 /** 校验报告。 */
 export interface ValidationReport {
+  /** 是否没有 **error** 级问题。`warning` 不影响它。 */
   readonly ok: boolean
   readonly issues: readonly ValidationIssue[]
 }
+
+/**
+ * 当前**真的实现了**的分析类型。
+ *
+ * `ANALYSIS_TYPES` 是文档层能表达的集合（P-Delta / 反应谱 / 时程 / pushover
+ * 在数据清单里已登记，但内核与派生都还没接）。IR 校验必须把"能表达"与"能算"
+ * 分开：未实现的类型在这里**显式报错**，绝不降级成静力。
+ */
+export const IMPLEMENTED_ANALYSIS_TYPES = ['linear', 'modal', 'buckling'] as const
 
 /** 合法的端部释放自由度。 */
 const ROTATION_DOF_ORDER: readonly RotationDof[] = ['rx', 'ry', 'rz']
@@ -40,6 +59,10 @@ function maskWidth(mask: number): number {
  * 悬空引用、重复 id、自由度越界、单元类型未登记……
  * 它们在求解器里会变成更难懂的崩溃或静默错误，所以在此处显式拦下。
  *
+ * 还包括**分析类型**：未知类型、以及本程序尚未实现的类型（P-Delta / 反应谱 /
+ * 时程 / pushover）都是 `error`——宁可算不了，也不把模态请求静默降级成静力。
+ * 给非模态 / 屈曲类型配 `numModes` 是无意义的配置，只报 `warning`（不阻断）。
+ *
  * @param model 待校验模型
  * @param types 单元类型注册表；**不提供时跳过所有与单元类型相关的检查**——
  *              包括结点个数、必需属性、均布荷载分量个数、分量支持范围
@@ -51,9 +74,22 @@ export function validateAnalysisModel(
   types?: ElementTypeRegistry,
 ): ValidationReport {
   const issues: ValidationIssue[] = []
-  const add = (code: string, message: string, subject?: string | number): void => {
-    issues.push(subject === undefined ? { code, message } : { code, message, subject })
+  const add = (
+    code: string,
+    message: string,
+    subject?: string | number,
+    severity: 'error' | 'warning' = 'error',
+  ): void => {
+    // 默认 error 时不写 severity，保证旧问题的对象形状逐位不变（快照/断言不受影响）。
+    const issue = subject === undefined ? { code, message } : { code, message, subject }
+    issues.push(severity === 'warning' ? { ...issue, severity } : issue)
   }
+
+  // ── 分析类型 ────────────────────────────────────────────────────
+  // 放在最前面：类型不成立时后面的检查仍然要跑（校验器承诺"报问题并继续"），
+  // 但"未实现的分析类型"必须在进入任何求解之前被看见。
+  const declaredType = analysisTypeDeclaration(model.analysisType, add)
+  checkAnalysisOptions(model.analysisOptions, declaredType, add)
 
   // ── 自由度 ──────────────────────────────────────────────────────
   if (!Number.isInteger(model.dofs) || model.dofs <= 0) {
@@ -238,7 +274,112 @@ export function validateAnalysisModel(
     }
   }
 
-  return { ok: issues.length === 0, issues }
+  return {
+    // warning 不阻断：`ok` 只回答"有没有 error"。旧问题不带 severity，全部按 error 计。
+    ok: !issues.some((issue) => issue.severity !== 'warning'),
+    issues,
+  }
+}
+
+/** `add` 的签名，供拆分出去的检查函数复用。 */
+type AddIssue = (
+  code: string,
+  message: string,
+  subject?: string | number,
+  severity?: 'error' | 'warning',
+) => void
+
+/**
+ * 校验 `analysisType` 声明，返回**参与后续判断**的类型名。
+ *
+ * 返回的是原样声明（已确认是已知字符串），而不是收窄后的
+ * {@link AnalysisType}：未实现的类型（p-delta / 反应谱 / 时程 / pushover）
+ * 已经报过错，但后面判断"模态数是否有意义"时还需要知道用户声明的是哪一个，
+ * 才能把 warning 写成"分析类型是 p-delta，numModes 无意义"而不是误称 linear。
+ */
+function analysisTypeDeclaration(
+  raw: unknown,
+  add: AddIssue,
+): string | undefined {
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'string' || !(ANALYSIS_TYPES as readonly string[]).includes(raw)) {
+    add(
+      'analysis-type-unknown',
+      `分析类型 ${describeValue(raw)} 不被本程序识别；可用值：${ANALYSIS_TYPES.join('、')}` +
+        '（缺省按 linear 求解）。请修正 analysisConfig.type / IR 的 analysisType。',
+      'analysisType',
+    )
+    return undefined
+  }
+  if (!(IMPLEMENTED_ANALYSIS_TYPES as readonly string[]).includes(raw)) {
+    add(
+      'analysis-type-unimplemented',
+      `分析类型 ${raw} 当前求解器与派生都未实现：本版只支持 linear（线性静力）、` +
+        'modal（模态）、buckling（屈曲）。请把分析类型改为这三者之一；' +
+        '不会按线性静力"凑合算"——那会把答非所问的结果当成有效结果。',
+      'analysisType',
+    )
+  }
+  return raw
+}
+
+/**
+ * 校验 `analysisOptions`。
+ *
+ * 两条不同的结论：
+ *  - `numModes` 本身不合法（0 / 负数 / 小数 / NaN / 非数字）→ **error**：
+ *    求解器无法提取负阶模态，继续只会以更难懂的方式失败；
+ *  - 类型不是 modal / buckling 却给了 `numModes` → **warning**：输入能算，
+ *    但这个参数没有任何作用，多半是分析类型配错了。
+ */
+function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, add: AddIssue): void {
+  if (raw === undefined || raw === null) return
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    add(
+      'analysis-options-invalid',
+      `analysisOptions 必须是对象（实际 ${describeValue(raw)}）；目前只支持 { numModes?: number }。`,
+      'analysisOptions',
+    )
+    return
+  }
+  const record = raw as Readonly<Record<string, unknown>>
+  const numModes = record['numModes']
+  if (numModes === undefined) return
+  if (typeof numModes !== 'number' || !Number.isInteger(numModes) || numModes < 1) {
+    add(
+      'analysis-options-num-modes-invalid',
+      `analysisOptions.numModes 必须是 ≥ 1 的整数（实际 ${describeValue(numModes)}）：` +
+        '它是要提取的模态数，0 / 负数 / 小数 / NaN 都无法求解。',
+      'analysisOptions',
+    )
+    return
+  }
+  const typeLabel = declaredType ?? 'linear（缺省）'
+  if (declaredType !== 'modal' && declaredType !== 'buckling') {
+    add(
+      'analysis-options-num-modes-ignored',
+      `分析类型是 ${typeLabel}，但给了 analysisOptions.numModes=${numModes}：` +
+        '模态数只对 modal / buckling 生效，在这份输入里没有任何作用。' +
+        '若不是配置错了分析类型，请删掉该字段。',
+      'analysisOptions',
+      'warning',
+    )
+  }
+}
+
+/** 把未知值写成可读文本：`JSON.stringify` 对循环引用/大整数可能抛，必须兜住。 */
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  if (value === null) return 'null'
+  if (typeof value === 'string') return JSON.stringify(value)
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value)
+  }
+  try {
+    return JSON.stringify(value) ?? String(value)
+  } catch {
+    return '<无法格式化的值>'
+  }
 }
 
 /**

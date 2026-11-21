@@ -1,4 +1,5 @@
 import type {
+  AnalysisType,
   CheckRegistry,
   CheckResult,
   CheckSpec,
@@ -125,6 +126,11 @@ export interface RunOptions {
    *  - 引用了其他工况的荷载组合**不会**被交给求解器（否则求解器会报
    *    "组合引用了未求解的工况"）；被跳过的组合如实记录在
    *    {@link AnalysisRun.skippedCombinations} 里，**不静默丢弃**。
+   *
+   * 对非静力分析：
+   *  - `modal` **不接受** `caseName`（质量来自材料密度，与荷载工况无关）→ 显式失败；
+   *  - `buckling` **接受** `caseName`，含义是"用哪个工况作参考荷载"
+   *    （屈曲因子 = 临界荷载 ÷ 该工况荷载）。不给时模型必须恰好有一个工况。
    */
   readonly caseName?: string
 }
@@ -203,6 +209,14 @@ export interface AnalysisRun {
    * 不能把 m 与 rad 混成一个数交给调用方解释）。
    */
   readonly dofs: number
+  /**
+   * 本次求解的**分析类型**。
+   *
+   * 缺省视为 `linear`：本字段引入之前的记录（以及测试替身）没有它。
+   * 工具表据此决定摘要形状——模态给频率、屈曲给屈曲因子，两者都**不吐振型数组**；
+   * 静力路径的输出形状完全不变。
+   */
+  readonly analysisType?: AnalysisType
   /** 派生规则指纹（规则变了但 IR 未变时，仍能看出结果来自哪套规则）。 */
   readonly derivedFingerprint: string
   /** 求解器的原始结果（含 provenance）。 */

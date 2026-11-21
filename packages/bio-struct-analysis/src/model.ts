@@ -10,6 +10,8 @@
  * 结点 `node`、单元 `element`、约束 `constraint`、荷载工况 `load case`。
  */
 
+import type { AnalysisType } from './document.ts'
+
 /**
  * 分析结点。
  *
@@ -189,6 +191,31 @@ export interface LoadCombination {
   readonly factors: Readonly<Record<string, number>>
 }
 
+/** 模态数缺省值（`modal` / `buckling`）。内核 `ModalOptions::default()` 也是 10。 */
+export const DEFAULT_MODAL_COUNT = 10
+
+/**
+ * 分析类型相关的参数。
+ *
+ * 目前只有模态 / 屈曲用得到模态数；线性静力没有参数。
+ *
+ * ⚠️ 它必须进 **IR**（而不是只存在文档层）：模态阶数会改变结果，
+ * 按 `hashAnalysisModel` 的口径它就该改变输入哈希，否则"多算两阶"与"少算两阶"
+ * 会被当成同一份输入，旧结果被误认为没过期。
+ */
+export interface AnalysisOptions {
+  /**
+   * 要提取的模态数（`modal` / `buckling`）。
+   *
+   * 缺省 {@link DEFAULT_MODAL_COUNT}（10）。给出时必须是 ≥ 1 的整数。
+   *
+   * ⚠️ 文档层的 `AnalysisConfig` 目前**没有**模态数字段（数据清单 §2⑤ 未列），
+   * 所以派生暂时写入缺省值 10；等文档层补上字段后，派生改为从文档读取。
+   * 在那之前调用方仍可直接构造 IR 并给出不同的 `numModes`——IR 是求解器的权威输入。
+   */
+  readonly numModes?: number
+}
+
 /**
  * 分析模型。
  *
@@ -215,4 +242,21 @@ export interface AnalysisModel {
   readonly restraints?: readonly Restraint[]
   readonly loadCases?: readonly LoadCase[]
   readonly combinations?: readonly LoadCombination[]
+  /**
+   * 分析类型。
+   *
+   * **缺省 `'linear'`**：本字段引入之前的 IR 仍是线性静力（向后兼容）。
+   *
+   * 求解器按它分派；`pick` 只把模型交给**声明支持该类型**的求解器。
+   * 不认识或尚未实现的类型必须**显式失败**（见 `validateAnalysisModel`），
+   * 绝不允许降级成静力——"文档选了 modal、实际只做了静力"是最危险的一类静默错误：
+   * 结果看起来完整，却答非所问。
+   */
+  readonly analysisType?: AnalysisType
+  /**
+   * 分析类型相关参数；目前只用于 `modal` / `buckling` 的模态数。
+   *
+   * 非模态 / 屈曲类型给出时会被校验成 warning（无意义，但不阻断求解）。
+   */
+  readonly analysisOptions?: AnalysisOptions
 }

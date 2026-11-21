@@ -95,11 +95,14 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.deepEqual(result.model.restraints, [])
   assert.deepEqual(result.model.loadCases, [])
   assert.deepEqual(result.model.combinations, [])
+  // 最小 StructModel 没有 analysisConfig：IR 不写 analysisType，缺省即静力（向后兼容）。
+  assert.equal(result.model.analysisType, undefined)
+  assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v9',
+    'default/v10',
     'v6 = 截面改按形状注册表算特性；v7 = 复合截面换算；v8 = 板/墙开始派生成 shell4；' +
-      'v9 = 面荷载接通壳单元（楼面/墙面压力进 IR）',
+      'v9 = 面荷载接通壳单元（楼面/墙面压力进 IR）；v10 = IR 携带分析类型（linear/modal/buckling）',
   )
 })
 
@@ -1151,3 +1154,71 @@ test(
   },
 )
 
+
+// ── 分析类型进 IR（v10） ──────────────────────────────────────────
+
+/** 在门式刚架夹具上挂一份分析设置；只关心 `type`，其余字段取缺省。 */
+function withAnalysisType(type: 'linear' | 'modal' | 'buckling' | 'p-delta'): StructModel {
+  return {
+    ...portalFrame(),
+    analysisConfig: {
+      type,
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+  }
+}
+
+test('派生：analysisConfig.type=linear 不写进 IR（缺省语义，旧 IR 逐位不变）', () => {
+  const explicitLinear = deriveAnalysisModel(withAnalysisType('linear'))
+  const implicit = deriveAnalysisModel(portalFrame())
+  assert.equal(explicitLinear.model.analysisType, undefined, 'linear 是缺省，不写进 IR')
+  assert.equal(explicitLinear.model.analysisOptions, undefined, '线性静力没有类型参数')
+  assert.equal(
+    hashAnalysisModel(explicitLinear.model),
+    hashAnalysisModel(implicit.model),
+    '显式 linear 与不写分析配置等价：不能为同一语义制造两份哈希（会让全部缓存无谓失效）',
+  )
+})
+
+test('派生：modal 写进 IR 并带缺省模态数（文档层目前没有模数字段）', () => {
+  const result = deriveAnalysisModel(withAnalysisType('modal'))
+  assert.equal(result.model.analysisType, 'modal')
+  assert.deepEqual(result.model.analysisOptions, { numModes: 10 })
+})
+
+test('派生：buckling 写进 IR 并带缺省模态数', () => {
+  const result = deriveAnalysisModel(withAnalysisType('buckling'))
+  assert.equal(result.model.analysisType, 'buckling')
+  assert.deepEqual(result.model.analysisOptions, { numModes: 10 })
+})
+
+test('派生：尚未实现的类型照样写进 IR，由 IR 校验显式拒绝（不在这里吞掉）', () => {
+  // 派生是纯映射，不替校验器做决定；p-delta 必须一路上报，否则会在某处被静默降级。
+  const result = deriveAnalysisModel(withAnalysisType('p-delta'))
+  assert.equal(result.model.analysisType, 'p-delta')
+})
+
+test('派生：linear → modal 改变 inputHash（旧静力结果必须失效）', () => {
+  const linear = deriveAnalysisModel(withAnalysisType('linear'))
+  const modal = deriveAnalysisModel(withAnalysisType('modal'))
+  assert.notEqual(
+    hashAnalysisModel(linear.model),
+    hashAnalysisModel(modal.model),
+    '分析类型是求解输入的一部分：换了类型却同哈希，旧结果会被误认为没过期',
+  )
+})
+
+test('派生：modal → linear 切换改变 inputHash（旧模态结果不会被当成仍有效）', () => {
+  const modal = deriveAnalysisModel(withAnalysisType('modal'))
+  const linear = deriveAnalysisModel(withAnalysisType('linear'))
+  assert.notEqual(
+    hashAnalysisModel(modal.model),
+    hashAnalysisModel(linear.model),
+    'modal 的 IR 带 analysisType/模态数，linear 不带——切换必然失效',
+  )
+})

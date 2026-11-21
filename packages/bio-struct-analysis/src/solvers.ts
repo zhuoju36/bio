@@ -1,6 +1,7 @@
 import { createDisposable } from '@zhuoju36/bio-core'
 import type { Disposable } from '@zhuoju36/bio-core'
 
+import type { AnalysisType } from './document.ts'
 import { collectRequiredTypes } from './element-types.ts'
 import type { AnalysisModel } from './model.ts'
 import type { StructSolverService } from './solver.ts'
@@ -43,19 +44,24 @@ export interface StructSolverRegistry {
    *
    * **绝不静默挑一个。** 判定顺序：
    *
-   *  1. 取模型用到的单元类型（去重，来自 {@link collectRequiredTypes}）；
+   *  1. 取模型用到的单元类型（去重，来自 {@link collectRequiredTypes}）
+   *     与**分析类型**（`model.analysisType ?? 'linear'`）；
    *  2. 若给了 `options.preferredId`：只认它——
    *     - id 未登记 → `unknown-preferred`（插件没装 / id 拼错）；
-   *     - 登记了但缺类型 → `preferred-unsupported`；
+   *     - 登记了但缺类型、或不支持该分析类型 → `preferred-unsupported`；
    *     - 全部支持 → 直接返回它。
-   *  3. 否则算候选：**支持全部所需类型**的求解器（部分支持不算）；
+   *  3. 否则算候选：**支持全部所需类型、且声明支持该分析类型**的求解器
+   *     （部分支持不算；没声明 `supportedAnalysisTypes` 的一律只算 linear）；
    *  4. 候选 0 个 → `no-solver`；
    *  5. 候选恰好 1 个 → 返回它；
    *  6. 候选多个 → `ambiguous`，**不按登记顺序取第一个**。
    *     多候选意味着对拍场景，基准必须由调用方明确指定。
    *
-   * 失败结果都带**可操作**的 message：缺哪些类型、每个已登记求解器支持哪些、
-   * 该装插件还是该换求解器，读消息就能判断。
+   * 分析类型必须参与筛选：只支持 linear 的静力求解器若被挑去算模态，
+   * 它只能返回静力结果或抛一个难懂的错——前者就是静默降级。
+   *
+   * 失败结果都带**可操作**的 message：缺哪些类型、分析类型是什么、
+   * 每个已登记求解器支持哪些，该装插件还是该换求解器/改分析类型，读消息就能判断。
    */
   pick(model: AnalysisModel, options?: PickOptions): PickResult
 }
@@ -77,12 +83,13 @@ export interface PickOptions {
  *
  * `unknown-preferred` 与另外三个刻意分开，因为处置方式不同：
  *
- *  - `no-solver`：没有任何已登记求解器支持模型所需的全部类型
- *    → 装求解器插件，或调整模型的单元类型；
+ *  - `no-solver`：没有任何已登记求解器同时支持模型所需的单元类型**与**分析类型
+ *    → 装求解器插件，或调整模型的单元类型 / 文档的分析类型；
  *  - `ambiguous`：多个求解器都能算，需要调用方指定基准
  *    → 传 `preferredId`；
- *  - `preferred-unsupported`：指定的求解器存在，但缺模型用到的类型
- *    → 换一个求解器，或调整模型；
+ *  - `preferred-unsupported`：指定的求解器存在，但缺模型用到的类型、
+ *    或不支持该分析类型（例如只声明 linear 却被要求算 modal）
+ *    → 换一个求解器，或调整模型 / 分析类型；
  *  - `unknown-preferred`：`preferredId` 指向一个**未登记**的 id
  *    （插件没装、id 拼错、拼写用了旧名）→ 检查插件装配，而不是改模型。
  *
@@ -152,6 +159,9 @@ export class StructSolverRegistryImpl implements StructSolverRegistry {
   pick(model: AnalysisModel, options?: PickOptions): PickResult {
     const required = collectRequiredTypes(model)
     const requiredText = formatRequiredTypes(required)
+    // 缺省 = linear：本字段引入之前的模型都是静力模型。
+    const analysisType: AnalysisType = model.analysisType ?? 'linear'
+    const analysisHint = analysisTypeHint(analysisType)
     const preferredId = options?.preferredId
 
     // 首选优先：给了就必须用它，失败也绝不退回候选——否则"用的哪个求解器"
@@ -175,22 +185,33 @@ export class StructSolverRegistryImpl implements StructSolverRegistry {
       }
 
       const missing = missingTypes(preferred, required)
-      if (missing.length > 0) {
-        const alternatives = this.#capableIds(required).filter(
+      const supportsAnalysis = supportsAnalysisType(preferred, analysisType)
+      if (missing.length > 0 || !supportsAnalysis) {
+        const alternatives = this.#capableIds(required, analysisType).filter(
           (solverId) => solverId !== preferred.solverId,
         )
         const alternativesText =
           alternatives.length > 0
             ? `能算这个模型的其他求解器：${alternatives.join('、')}。`
             : '当前没有其他求解器能算这个模型。'
+        const problems: string[] = []
+        if (missing.length > 0) {
+          problems.push(`不支持模型用到的类型：${formatTypes(missing)}`)
+        }
+        if (!supportsAnalysis) {
+          problems.push(
+            `不支持分析类型 ${analysisType}（它声明支持 ${formatAnalysisTypes(preferred)}）`,
+          )
+        }
         return {
           ok: false,
           reason: 'preferred-unsupported',
           message:
-            `preferredId 指定的求解器 ${preferred.solverId} 不支持模型用到的类型：${formatTypes(missing)}。` +
-            `模型需要 ${requiredText}，${describeSupport(preferred)}。` +
+            `preferredId 指定的求解器 ${preferred.solverId} 不能算这个模型：${problems.join('；')}。` +
+            `模型分析类型 ${analysisType}，需要单元类型 ${requiredText}；` +
+            `${describeSupport(preferred)}。` +
             alternativesText +
-            `请改用能算的求解器，或调整模型的单元类型。`,
+            `请改用能算的求解器，或调整模型的单元类型 / 文档的分析类型。`,
           ...(alternatives.length > 0 ? { candidates: alternatives } : {}),
         }
       }
@@ -198,15 +219,16 @@ export class StructSolverRegistryImpl implements StructSolverRegistry {
       return { ok: true, solver: preferred }
     }
 
-    const capable = this.#capableSolvers(required)
+    const capable = this.#capableSolvers(required, analysisType)
     if (capable.length === 0) {
       const message =
         this.#solvers.size === 0
-          ? `没有求解器能算这个模型：模型需要单元类型 ${requiredText}；` +
-            `当前没有注册任何求解器，请先安装并登记求解器插件。`
-          : `没有求解器能算这个模型：模型需要单元类型 ${requiredText}；` +
+          ? `没有求解器能算这个模型：分析类型 ${analysisType}${analysisHint}，` +
+            `模型需要单元类型 ${requiredText}；当前没有注册任何求解器，请先安装并登记求解器插件。`
+          : `没有求解器能算这个模型：分析类型 ${analysisType}${analysisHint}，` +
+            `模型需要单元类型 ${requiredText}；` +
             `已登记求解器的支持情况：${this.list().map(describeSupport).join('；')}。` +
-            `请安装支持缺失类型的求解器，或调整模型的单元类型。`
+            `请安装支持缺失类型 / 分析类型的求解器，或调整模型的单元类型与文档的分析类型。`
       return { ok: false, reason: 'no-solver', message }
     }
 
@@ -226,14 +248,31 @@ export class StructSolverRegistryImpl implements StructSolverRegistry {
     }
   }
 
-  /** 支持全部所需类型的求解器，按登记顺序。 */
-  #capableSolvers(required: readonly string[]): readonly StructSolverService[] {
-    return this.list().filter((solver) => missingTypes(solver, required).length === 0)
+  /** 支持全部所需类型、且支持该分析类型的求解器，按登记顺序。 */
+  #capableSolvers(
+    required: readonly string[],
+    analysisType: AnalysisType,
+  ): readonly StructSolverService[] {
+    return this.list().filter(
+      (solver) =>
+        missingTypes(solver, required).length === 0 &&
+        supportsAnalysisType(solver, analysisType),
+    )
   }
 
-  #capableIds(required: readonly string[]): readonly string[] {
-    return this.#capableSolvers(required).map((solver) => solver.solverId)
+  #capableIds(required: readonly string[], analysisType: AnalysisType): readonly string[] {
+    return this.#capableSolvers(required, analysisType).map((solver) => solver.solverId)
   }
+}
+
+/** 求解器声明的分析类型；**未声明 = 只支持 linear**（字段引入前只有静力契约）。 */
+function supportedAnalysisTypesOf(solver: StructSolverService): readonly AnalysisType[] {
+  return solver.supportedAnalysisTypes ?? ['linear']
+}
+
+/** 求解器是否声明支持某分析类型。 */
+function supportsAnalysisType(solver: StructSolverService, type: AnalysisType): boolean {
+  return supportedAnalysisTypesOf(solver).includes(type)
 }
 
 /** 求解器不支持的那部分所需类型（保持模型里首次出现的顺序）。 */
@@ -255,9 +294,14 @@ function formatRequiredTypes(types: readonly string[]): string {
   return types.length === 0 ? '（无单元）' : `[${types.join('、')}]`
 }
 
-/** 拼"某求解器支持哪些类型"，用于可操作的失败消息。 */
+/** 拼"某求解器支持哪些类型与哪些分析类型"，用于可操作的失败消息。 */
 function describeSupport(solver: StructSolverService): string {
-  return `${solver.solverId} 支持 ${formatSupport(solver)}`
+  // 保留"`${id} 支持 ${类型列表}`"前缀：类型部分的读法与引入分析类型之前一致，
+  // 只在其后追加分析类型，现有日志/断言不用重写。
+  return (
+    `${solver.solverId} 支持 ${formatSupport(solver)}，` +
+    `分析类型 ${formatAnalysisTypes(solver)}`
+  )
 }
 
 /** 支持类型列表的展示文本；空列表写成"（无）"而不是空方括号。 */
@@ -265,4 +309,15 @@ function formatSupport(solver: StructSolverService): string {
   return solver.supportedTypes.length === 0
     ? '（无）'
     : `[${solver.supportedTypes.join('、')}]`
+}
+
+/** 求解器声明的分析类型列表的展示文本。 */
+function formatAnalysisTypes(solver: StructSolverService): string {
+  const types = supportedAnalysisTypesOf(solver)
+  return types.length === 0 ? '（无）' : `[${types.join('、')}]`
+}
+
+/** 非 linear 时给分析类型补一句"需要什么求解器"，让失败消息直接告诉调用方怎么修。 */
+function analysisTypeHint(type: AnalysisType): string {
+  return type === 'linear' ? '' : `（需要支持 ${type} 的求解器）`
 }

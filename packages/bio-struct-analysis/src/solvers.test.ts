@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { StructSolverRegistryImpl } from './solvers.ts'
-import type { StructSolverService } from './solver.ts'
+import type { AnalysisType } from './document.ts'
 import type { AnalysisModel } from './model.ts'
+import { hashAnalysisModel } from './solver.ts'
+import type { StructSolverService } from './solver.ts'
+import { StructSolverRegistryImpl } from './solvers.ts'
 
 /**
  * 测试替身：只满足 `StructSolverService` 的读取字段。
@@ -12,19 +14,25 @@ import type { AnalysisModel } from './model.ts'
  * 更不该加载 wasm。断言在这里是安全的：本文件测的就是"选谁"，
  * 任何求解动作都说明匹配逻辑越界了。
  */
-function solver(solverId: string, supportedTypes: readonly string[]): StructSolverService {
+function solver(
+  solverId: string,
+  supportedTypes: readonly string[],
+  supportedAnalysisTypes?: readonly AnalysisType[],
+): StructSolverService {
   return {
     solverId,
     solverVersion: '0.0.0-test',
     supportedTypes,
+    // 不传就**不声明**：契约规定缺省只支持 linear，不是"支持全部"。
+    ...(supportedAnalysisTypes === undefined ? {} : { supportedAnalysisTypes }),
     solve: async () => {
       throw new Error(`pick 不应调用 solve（${solverId}）`)
     },
   }
 }
 
-/** 只按单元类型构造模型：pick 只关心 `elements[].type`。 */
-function modelOfTypes(types: readonly string[]): AnalysisModel {
+/** 只按单元类型 / 分析类型构造模型：pick 只看这两样东西。 */
+function modelOfTypes(types: readonly string[], analysisType?: AnalysisType): AnalysisModel {
   return {
     dofs: 3,
     nodes: [
@@ -32,6 +40,7 @@ function modelOfTypes(types: readonly string[]): AnalysisModel {
       { id: 2, coords: [1, 0, 0] },
     ],
     elements: types.map((type, index) => ({ id: index + 1, type, nodes: [1, 2] })),
+    ...(analysisType === undefined ? {} : { analysisType }),
   }
 }
 
@@ -303,4 +312,108 @@ test('list：保持登记顺序，注销后重登记排到末尾', () => {
 
   registry.register(solver('opensees', ['frame3d']))
   assert.deepEqual(solverIds(registry.list()), ['femrs', 'yjk', 'opensees'])
+})
+
+// ── 分析类型匹配 ──────────────────────────────────────────────
+
+test('pick：只支持 linear 的求解器不会入选 modal 模型（no-solver，消息含 modal）', () => {
+  // 未声明 supportedAnalysisTypes 的求解器按契约只支持 linear。
+  const result = registryWith(solver('femrs', ['frame3d'])).pick(
+    modelOfTypes(['frame3d'], 'modal'),
+  )
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'no-solver')
+  assert.match(result.message, /modal/)
+  assert.match(result.message, /需要支持 modal 的求解器/)
+  assert.match(result.message, /分析类型 \[linear\]/)
+  assert.equal(result.candidates, undefined)
+})
+
+test('pick：声明支持 modal 的求解器才会被选中', () => {
+  const staticOnly = solver('static', ['frame3d'])
+  const modalCapable = solver('modal-capable', ['frame3d'], ['linear', 'modal'])
+
+  const result = registryWith(staticOnly, modalCapable).pick(
+    modelOfTypes(['frame3d'], 'modal'),
+  )
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.solver.solverId, 'modal-capable')
+})
+
+test('pick：两个求解器都支持 modal 时报 ambiguous（仍不按登记顺序取第一个）', () => {
+  const result = registryWith(
+    solver('a', ['frame3d'], ['linear', 'modal']),
+    solver('b', ['frame3d'], ['linear', 'modal']),
+  ).pick(modelOfTypes(['frame3d'], 'modal'))
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'ambiguous')
+  assert.deepEqual(result.candidates, ['a', 'b'])
+})
+
+test('pick：只声明 modal 的求解器不能算 linear 模型（声明即全集，不做超集推断）', () => {
+  const result = registryWith(
+    solver('modal-only', ['frame3d'], ['modal']),
+  ).pick(modelOfTypes(['frame3d']))
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'no-solver')
+  assert.match(result.message, /分析类型 linear/)
+})
+
+test('pick：preferredId 只支持 linear 却被要求算 modal → preferred-unsupported', () => {
+  const result = registryWith(
+    solver('femrs', ['frame3d']),
+    solver('modal-capable', ['frame3d'], ['linear', 'modal']),
+  ).pick(modelOfTypes(['frame3d'], 'modal'), { preferredId: 'femrs' })
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'preferred-unsupported')
+  assert.match(result.message, /不支持分析类型 modal/)
+  assert.match(result.message, /femrs 支持 \[frame3d\]，分析类型 \[linear\]/)
+  // 求解器存在、类型也够，只是分析类型不够：不能说成"缺类型"。
+  assert.doesNotMatch(result.message, /不支持模型用到的类型/)
+  assert.deepEqual(result.candidates, ['modal-capable'])
+})
+
+test('pick：preferredId 支持 modal 时直接命中（即使还有别的候选）', () => {
+  const preferred = solver('femrs', ['frame3d'], ['linear', 'modal'])
+  const result = registryWith(
+    preferred,
+    solver('modal-capable', ['frame3d'], ['linear', 'modal']),
+  ).pick(modelOfTypes(['frame3d'], 'modal'), { preferredId: 'femrs' })
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.solver, preferred)
+})
+
+test('pick：屈曲模型同样按分析类型筛选', () => {
+  const result = registryWith(
+    solver('femrs', ['frame3d'], ['linear', 'buckling']),
+  ).pick(modelOfTypes(['frame3d'], 'buckling'))
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.solver.solverId, 'femrs')
+})
+
+// ── 分析类型进 inputHash ──────────────────────────────────────
+
+test('hash：analysisType 与 numModes 都参与 inputHash', () => {
+  const line = modelOfTypes(['frame3d'])
+  const modal10 = { ...modelOfTypes(['frame3d'], 'modal'), analysisOptions: { numModes: 10 } }
+  const modal3 = { ...modelOfTypes(['frame3d'], 'modal'), analysisOptions: { numModes: 3 } }
+
+  assert.notEqual(hashAnalysisModel(line), hashAnalysisModel(modal10))
+  assert.notEqual(hashAnalysisModel(modal10), hashAnalysisModel(modal3))
+  // 同样输入必然同样哈希：结果才能稳定地绑定输入。
+  assert.equal(hashAnalysisModel(modal3), hashAnalysisModel({ ...modal3 }))
 })
