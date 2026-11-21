@@ -53,6 +53,21 @@ const DEFAULT_GRAVITY_ACCELERATION = 9.80665
  *  2. **换算**：分析模型 IR → femrs 的调用序列，
  *     包括把截面的主惯性矩**投影**到 femrs 的局部轴上；
  *  3. **求解**：逐工况求解，线性静力下按叠加原理得到组合结果。
+ *
+ * ## 默认已是 Timoshenko（含剪切变形）
+ *
+ * 内核的 `Frame3D` 默认 `φ = 12·E·I/(G·A_s·L²)`，刚度块整体带 `1/(1+φ)`；
+ * `G = E/(2(1+ν))` **同时**决定剪切刚度与扭转刚度 `GJ`。适配层的接线是：
+ *  - `nu`：IR props 给了就传；没给传 `undefined` → wasm 绑定层的兼容缺省
+ *    **0.3**（内核本身要求 ν 必填）。适配层**不自己补 0.3**，
+ *    否则"材料没给"与"材料给了 0.3"在结果里再也分不开。
+ *  - `as_y` / `as_z`：IR props 的 `Asu`/`Asv` 按与 `Iu`/`Iv` **相同**的方式
+ *    投影到局部轴；两项都没给时传 `undefined` → 内核按 **κ·A** 缺省。
+ *    ⚠️ 非矩形截面（H / 箱形）的 κ·A 只是**近似**（真实剪切面积主要由腹板承担），
+ *    这类截面建议在文档层显式给出 `Asu/Asv`。
+ *
+ * 要让某个方向退回 Euler–Bernoulli，在 IR props 里给 `Asu`/`Asv = Infinity`：
+ * 内核把 `A_s = ∞` 解释为 `φ = 0`，刚度块逐位退化为经典梁理论。
  */
 export class FemrsSolver implements StructSolverService {
   readonly solverId = 'femrs'
@@ -245,6 +260,11 @@ export class FemrsSolver implements StructSolverService {
           udl?.udlY,
           udl?.udlZ,
           density,
+          // 尾部是向后兼容的新参数：缺省一律传 undefined，让内核用它自己的
+          // 缺省（ν=0.3 由 wasm 层、A_s=κ·A 由内核），适配层不编一个值。
+          properties.nu,
+          properties.asY,
+          properties.asZ,
         )
         continue
       }
@@ -253,21 +273,25 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 把单元的截面属性换算成 femrs 需要的 (E, A, Iy, Iz, J)。
+   * 把单元属性换算成 femrs 需要的 (E, A, Iy, Iz, J, ν, as_y, as_z)。
    *
-   * ⭐ **关键一步**：femrs 的 `iy`/`iz` 是相对它自己的**局部轴**的，
-   * 而截面数据给出的是**主惯性矩**（相对截面自身的 u、v 主轴）。
-   * 两者之间必须做投影，方向搞反会给出"看起来正常、实际完全错误"的结果。
+   * ⭐ **关键一步**：femrs 的 `iy`/`iz`/`as_y`/`as_z` 都是相对它自己的**局部轴**的，
+   * 而截面数据给出的是**主方向**的量（相对截面自身的 u、v 主轴）。
+   * 两组量都必须投影，方向搞反会给出"看起来正常、实际完全错误"的结果
+   * （剪切面积搞反不报错，只会让两个方向的剪切刚度悄悄互换）。
    *
    * 截面特性的**来源二选一**，由 {@link sectionMoments} 判定，绝不混用：
    * 显式 `A/Iu/Iv/J` 优先且**完全忽略** `b/h`；只有四个特性键一个都没有时
    * 才退回矩形尺寸。`E` 与 `bDir`/`hDir` 在任何路径下都必需。
+   *
+   * 剪切面积与 ν 都**允许缺省**：缺省时传 `undefined`，由内核/wasm 层决定
+   * （`κ·A` 与 0.3），适配层不替它们编值。见 {@link sectionShearAreas}。
    */
   #sectionProperties(
     element: AnalysisElement,
     p1: Vector3,
     p2: Vector3,
-  ): { E: number; A: number; Iy: number; Iz: number; J: number } {
+  ): FrameSectionParameters {
     const props = element.props ?? {}
     const E = props['E']
     const bDir = props['bDir']
@@ -299,7 +323,29 @@ export class FemrsSolver implements StructSolverService {
       Iy: projectPrincipalMoments(moments, { u: bDir, v: hDir }, ey),
       Iz: projectPrincipalMoments(moments, { u: bDir, v: hDir }, ez),
       J: moments.J,
+      nu: this.#poissonRatio(element),
+      ...sectionShearAreas(element, props, { u: bDir, v: hDir }, ey, ez),
     }
+  }
+
+  /**
+   * 材料的泊松比 ν（决定 `G = E/(2(1+ν))` 与剪切/扭转刚度）。
+   *
+   * 缺省返回 `undefined`，把缺省交给 wasm 绑定层（0.3）——适配层**不**补，
+   * 否则"材料没给 ν"与"材料给了 0.3"在结果里再也分不开。
+   * 给出时必须 `> −1`：否则 G ≤ 0，刚度矩阵会退化或变号。
+   */
+  #poissonRatio(element: AnalysisElement): number | undefined {
+    const nu = element.props?.['nu']
+    if (nu === undefined) return undefined
+    if (typeof nu !== 'number' || !Number.isFinite(nu) || nu <= -1) {
+      throw new Error(
+        `单元 ${element.id} 的泊松比 nu=${describeValue(nu)} 非法：` +
+          '必须是有限数且 > -1（G = E/(2(1+ν)) 必须为正；契约建议 (0, 0.5)）。' +
+          '要使用 wasm 的兼容缺省 0.3，请删除该键。',
+      )
+    }
+    return nu
   }
 
   /**
@@ -600,6 +646,143 @@ function sectionMoments(
   }
 
   return rectanglePrincipalMoments({ b, h })
+}
+
+/** 一个 `frame3d` 单元传给内核的全部刚度参数（含 Timoshenko 的 ν 与剪切面积）。 */
+interface FrameSectionParameters {
+  readonly E: number
+  readonly A: number
+  readonly Iy: number
+  readonly Iz: number
+  readonly J: number
+  /** 泊松比；`undefined` → wasm 层的兼容缺省 0.3。 */
+  readonly nu: number | undefined
+  /** 局部 y 向剪切面积（m²，用于绕 z 弯曲）；`undefined` → 内核缺省 κ·A。 */
+  readonly asY: number | undefined
+  /** 局部 z 向剪切面积（m²，用于绕 y 弯曲）；`undefined` → 内核缺省 κ·A。 */
+  readonly asZ: number | undefined
+}
+
+/**
+ * IR props 的主方向剪切面积 `Asu/Asv` → femrs 局部 y / z 向的 `as_y` / `as_z`。
+ *
+ * ## 坐标映射（本次接线的关键约定）
+ *
+ * 文档层给的是**截面主方向**的剪切面积：`Asu` 是剪力沿 u（宽 b）方向时的有效
+ * 面积，`Asv` 沿 v（高 h）方向。femrs 要的是**单元局部方向**的：
+ *
+ *  - `as_y`：横向剪力沿局部 y 时的剪切面积 → 用于**绕 z** 弯曲；
+ *  - `as_z`：横向剪力沿局部 z 时的剪切面积 → 用于**绕 y** 弯曲。
+ *
+ * 换算方式与 `Iu/Iv → Iy/Iz` **完全相同**（见 {@link projectShearArea}）：
+ * 先把 `bDir/hDir` 当作主方向、把局部 `ey/ez` 当作目标轴做投影。
+ * 默认截面方向下 u 恒对应局部 y、v 恒对应局部 z，于是 `as_y = Asu`、`as_z = Asv`：
+ * 水平梁（沿 +X）的 `bDir = 全局 Y`、`hDir = 全局 Z`；竖杆的局部 y/z 退化为
+ * 全局 x/y，但 u→y、v→z 的对应关系不变。截面主轴任意旋转时按平方权重混合
+ * （见 {@link projectShearArea}）。这层映射由 `solver.test.ts` 的三条投影测试钉住——
+ * 方向搞反不会报错，只会让两个方向的剪切刚度悄悄互换。
+ *
+ * ## 缺省链（一律传 `undefined`，不在这里编值）
+ *
+ *  - 两项都不给 → `as_y/as_z` 都传 `undefined`，内核按 `κ·A` 缺省；
+ *  - 只给一项 → **显式失败**：同一对主轴上的两个剪切面积，缺一个就无从判断
+ *    另一个方向该用什么，静默补 `κ·A` 等于把两套假设混进同一个截面。
+ *
+ * `Infinity` 是合法值：表示该主方向忽略剪切变形（退化 Euler–Bernoulli），
+ * 内核据此令 `φ = 0`。
+ */
+function sectionShearAreas(
+  element: AnalysisElement,
+  props: Readonly<Record<string, unknown>>,
+  axes: { readonly u: Vector3; readonly v: Vector3 },
+  ey: Vector3,
+  ez: Vector3,
+): { asY: number | undefined; asZ: number | undefined } {
+  const Asu = props['Asu']
+  const Asv = props['Asv']
+  if (Asu === undefined && Asv === undefined) return { asY: undefined, asZ: undefined }
+  if (Asu === undefined || Asv === undefined) {
+    throw new Error(
+      `单元 ${element.id} 只给出了一个主方向剪切面积（Asu=${describeValue(Asu)}、` +
+        `Asv=${describeValue(Asv)}）：两者是同一对主轴上的剪切面积，必须成对给出` +
+        '（m²，可为 Infinity 表示该方向忽略剪切）。两项都不给则由内核按 κ·A 缺省。',
+    )
+  }
+  const principal = {
+    Asu: requireShearArea(element, 'Asu', Asu),
+    Asv: requireShearArea(element, 'Asv', Asv),
+  }
+  return {
+    asY: checkedShearArea(element, 'as_y', projectShearArea(principal, axes, ey)),
+    asZ: checkedShearArea(element, 'as_z', projectShearArea(principal, axes, ez)),
+  }
+}
+
+/**
+ * 单个主方向剪切面积的合法性：正的有限数（m²），或 `Infinity`（该方向忽略剪切）。
+ *
+ * 零 / 负 / NaN 都必须挡住：内核不会对 `A_s ≤ 0` 报错，只会给出 `φ = ∞` 或
+ * 负刚度——前者让弯曲刚度整块变 0，后者让矩阵非正定，结果看起来像是"软件坏了"。
+ */
+function requireShearArea(
+  element: AnalysisElement,
+  key: 'Asu' | 'Asv',
+  value: unknown,
+): number {
+  if (value === Number.POSITIVE_INFINITY) return value
+  if (!isPositive(value)) {
+    throw new Error(
+      `单元 ${element.id} 的 ${key}=${describeValue(value)} 非法：` +
+        '剪切面积必须是正的有限数（m²），或 Infinity 表示该方向忽略剪切变形。' +
+        '零/负/NaN 会让剪切刚度退化为 0 或变号，内核不会报错。',
+    )
+  }
+  return value
+}
+
+/**
+ * 投影后的剪切面积再检查一次：投影把"主轴上的两个数"变成"沿某个局部轴的数"。
+ *
+ * 正常情形一定为正或 `Infinity`；为 0 说明 `bDir/hDir` 与杆轴的关系不成立
+ * （两个主方向都垂直于目标轴），那时内核会把弯曲刚度算成 0，必须在这里失败。
+ */
+function checkedShearArea(
+  element: AnalysisElement,
+  name: string,
+  value: number,
+): number {
+  if (value === Number.POSITIVE_INFINITY) return value
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(
+      `单元 ${element.id} 投影后的 ${name}=${describeValue(value)} 非法：` +
+        '截面主方向 bDir/hDir 必须与杆轴垂直、并张成垂直于杆轴的平面，' +
+        '否则 Asu/Asv 投影不出任何有效剪切面积（内核会得到 φ = ∞ 的零弯曲刚度）。',
+    )
+  }
+  return value
+}
+
+/**
+ * 主方向剪切面积 → 沿任意正交轴的剪切面积。
+ *
+ * 形式与 `projectPrincipalMoments` 相同：`As(n) = Asu·(n·u)² + Asv·(n·v)²`。
+ * 剪切面积是"剪力沿 n 时的有效面积"：n 转到 u 时取 Asu、转到 v 时取 Asv，
+ * 平方权重保证这一点；与绕哪个轴弯曲无关（弯曲方向由 φ 里的 I 决定）。
+ *
+ * `Infinity`（忽略该方向剪切的开关）不能直接参与乘法：`Infinity × 0 = NaN`。
+ * 权重为 0 的项直接跳过；两项权重都是 0 时返回 0，由调用方判为非法。
+ */
+function projectShearArea(
+  areas: { readonly Asu: number; readonly Asv: number },
+  axes: { readonly u: Vector3; readonly v: Vector3 },
+  target: Vector3,
+): number {
+  const cu = dot(target, axes.u)
+  const cv = dot(target, axes.v)
+  // 权重就是投影分量的平方；0 权重项跳过，避免 Infinity × 0 = NaN。
+  const fromU = cu === 0 ? 0 : areas.Asu * cu * cu
+  const fromV = cv === 0 ? 0 : areas.Asv * cv * cv
+  return fromU + fromV
 }
 
 /**

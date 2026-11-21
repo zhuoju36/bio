@@ -24,17 +24,27 @@ export interface FemrsModel {
   /**
    * 添加空间刚架单元（2 结点，每结点 6 自由度）。
    *
-   * 语义以 `femrs/crates/fem-wasm/src/lib.rs:280-320` 的 `add_frame3d` 为准：
+   * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `add_frame3d` 为准：
    *
+   *  - **默认 Timoshenko（含剪切变形）**：剪切面积缺省 `A_s = κ·A`
+   *    （矩形 κ = 5/6），剪切模量 `G = E/(2(1+ν))`；扭转刚度 `GJ/L` 用**同一个** G。
    *  - `hinge1` / `hinge2`：i / j 端是否**球铰**。内核只有
    *    `Releases3D::hinge()` 一种端部释放形式，它释放 `ry` 与 `rz`
    *    （绕局部 y / z 的弯曲转动），轴力与扭转仍传递
-   *    （`femrs/crates/fem-core/src/element/frame3d.rs:41-49`）。
+   *    （`femrs/crates/fem-core/src/element/frame3d.rs`）。
    *    没有"只释放 ry / 只释放 rz / 释放 rx"的开关。
    *  - `udlY` / `udlZ`：沿**局部 y / z** 方向的横向均布荷载，单位 **N/m**，
    *    正号沿局部轴正向。等效节点荷载见
-   *    `femrs/crates/fem-core/src/element/frame3d.rs:297-314`。
+   *    `femrs/crates/fem-core/src/element/frame3d.rs` 的 `local_equivalent_load`。
    *  - `density`：材料密度（kg/m³），只在 `solveStaticWithGravity` 中产生自重。
+   *  - `nu`：泊松比。`undefined` → **0.3**（⚠️ 这只是 wasm 绑定层的兼容缺省；
+   *    内核 `Frame3D::new` 要求 ν 必填，不再写死 0.3）。
+   *  - `asY` / `asZ`：局部 y / z 向剪切面积（m²）。`undefined` → 内核按 `κ·A`。
+   *    `asY` 用于**绕 z** 弯曲（横向剪力沿局部 y），`asZ` 用于**绕 y** 弯曲。
+   *    传 `Number.POSITIVE_INFINITY` 让该方向退化为 Euler–Bernoulli。
+   *
+   * > 尾部参数是**向后兼容的追加**：只传前 13 个参数时行为与旧签名一致
+   * > （只是内核现在默认 Timoshenko，ν 取 0.3、A_s 取 κ·A）。
    */
   addFrame3D(
     id: number,
@@ -50,6 +60,9 @@ export interface FemrsModel {
     udlY?: number,
     udlZ?: number,
     density?: number,
+    nu?: number,
+    asY?: number,
+    asZ?: number,
   ): void
   fixNode(node: number, comps: number[]): void
   addLoad(node: number, comp: number, value: number): void

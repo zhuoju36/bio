@@ -67,7 +67,7 @@ function cantilever(): StructModel {
   }
 }
 
-test('集成：悬臂梁端部挠度与解析解一致（δ = FL³/3EI）', { skip: SKIP }, async () => {
+test('集成：悬臂梁端部挠度与 Timoshenko 解析解一致（δ = PL³/3EI + PL/(G·As)）', { skip: SKIP }, async (t) => {
   const store = new StructModelStore(cantilever())
   const derived = store.derive()
 
@@ -92,11 +92,16 @@ test('集成：悬臂梁端部挠度与解析解一致（δ = FL³/3EI）', { sk
   const caseResult = result.cases['端部荷载']!
   assert.ok(caseResult.displacements, '应有位移结果')
 
-  // 解析解：δ = F·L³ / (3·E·I)
-  //   F = 1000 N, L = 6 m, E = 3.0e10 Pa
+  // Timoshenko 悬臂梁（端部集中力，一个单元）的闭式解：
+  //   δ = P·L³/(3EI) + P·L/(G·A_s)
+  //   P = 1000 N, L = 6 m, E = 3.0e10 Pa
   //   强轴 I = b·h³/12 = 0.3 × 0.6³ / 12 = 5.4e-3 m⁴
+  //   G = E/(2(1+0.3))（材料没给 ν → wasm 缺省 0.3）
+  //   A_s = κ·A = 5/6 × 0.3 × 0.6 = 0.15 m²
   const I = (0.3 * 0.6 ** 3) / 12
-  const analytic = -(1000 * 6 ** 3) / (3 * 3.0e10 * I)
+  const bending = -(1000 * 6 ** 3) / (3 * 3.0e10 * I)
+  const shear = -(1000 * 6) / (SHEAR_MODULUS * SHEAR_AREA)
+  const analytic = bending + shear
 
   // 结点 2 的第 2 自由度（竖向，z 平动）：
   // femrs 的位移数组按结点依次排列，每结点 dofs 个
@@ -105,9 +110,21 @@ test('集成：悬臂梁端部挠度与解析解一致（δ = FL³/3EI）', { sk
   const computed = caseResult.displacements![index]!
 
   const relativeError = Math.abs((computed - analytic) / analytic)
+  t.diagnostic(
+    `端部挠度：计算 ${computed.toExponential(6)} m，Timoshenko ${analytic.toExponential(6)} m` +
+      `（弯曲 ${bending.toExponential(6)} + 剪切 ${shear.toExponential(6)}），` +
+      `相对误差 ${relativeError.toExponential(3)}`,
+  )
   assert.ok(
     relativeError < 1e-9,
     `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computed} vs 解析 ${analytic}`,
+  )
+
+  // 剪切贡献 = φ/4：3EI/(G·A_s·L²) = 0.78%。内核退回 Euler 时它会变成 0。
+  assertShearFraction(
+    Math.abs((computed - bending) / bending),
+    (3 * 3.0e10 * I) / (SHEAR_MODULUS * SHEAR_AREA * 6 ** 2),
+    '悬臂端部集中力',
   )
 })
 
@@ -143,6 +160,58 @@ const SECTION = {
   hDir: [0, 0, 1],
 }
 const INERTIA = (0.3 * 0.6 ** 3) / 12
+
+/**
+ * 剪切模量 `G = E/(2(1+ν))`。
+ *
+ * ν 取 **0.3**：这些夹具的材料没有给 `nu`，派生层也就不写这个键，
+ * 由 wasm 绑定层的兼容缺省 0.3 补上（内核本身要求 ν 必填）。
+ */
+const SHEAR_MODULUS = 3.0e10 / (2 * (1 + 0.3))
+
+/**
+ * 矩形截面的剪切面积 `A_s = κ·A`，`κ = 5/6`（内核 `SHEAR_FACTOR_RECT`）。
+ *
+ * 夹具没有在 IR props 里写 `Asu/Asv`，所以由内核按 κ·A 缺省；
+ * 值与派生层为矩形兜底时写的 κ·A 相同。
+ */
+const SHEAR_AREA = (5 / 6) * 0.3 * 0.6
+
+/**
+ * Euler–Bernoulli 退化变体：显式 `As = ∞`（IR props 的主方向剪切面积）。
+ *
+ * 内核把 `A_s = ∞` 解释为 `φ = 0`，弯曲刚度块逐位退回经典梁理论。
+ * 用于"连续梁只检验分配、不检验剪切变形"的用例——**不是**放宽容差。
+ */
+const SECTION_EB = {
+  ...SECTION,
+  Asu: Number.POSITIVE_INFINITY,
+  Asv: Number.POSITIVE_INFINITY,
+}
+
+/**
+ * 断言"与 Euler–Bernoulli 闭式解的偏差 = 剪切挠度占比"符合解析量级。
+ *
+ * 内核对 Timoshenko 单元用的是 Euler–Bernoulli 的等效节点荷载，但刚度块带
+ * `1/(1+φ)`；对本文件的这些规则网格，节点位移恰好等于 Timoshenko 闭式解
+ * （推导见各用例注释）。因此"偏离 EB 闭式解多少"是一个可独立预测的数：
+ *  - 悬臂端部集中力：`PL/(G·A_s) ÷ (PL³/3EI) = 3EI/(G·A_s·L²)`（≈0.78%）；
+ *  - 简支满跨均布：   `qL²/(8G·A_s) ÷ (5qL⁴/384EI) = 48EI/(5G·A_s·L²)`（≈2.5%）；
+ *  - 悬臂满跨均布：   `qL²/(2G·A_s) ÷ (qL⁴/8EI) = 4EI/(G·A_s·L²)`（≈0.26%）。
+ *
+ * 若内核退回 Euler–Bernoulli，观测值会变成 0 → 这条断言会红。
+ */
+function assertShearFraction(observed: number, expected: number, label: string): void {
+  assert.ok(
+    observed > 0,
+    `${label}：剪切贡献为 0——内核退化成了 Euler–Bernoulli（Timoshenko 默认失效）。`,
+  )
+  assert.ok(
+    Math.abs(observed - expected) <= expected * 0.01,
+    `${label}：实测剪切贡献 ${(observed * 100).toFixed(4)}%，` +
+      `解析预期 ${(expected * 100).toFixed(4)}%（允许 1% 相对偏差）。`,
+  )
+}
 
 /** 全局自由度数组下标：结点号从 1 开始，每结点 6 个自由度。 */
 function nodeDof(nodeId: number, dof: number): number {
@@ -195,14 +264,23 @@ function twoSpanBeam(options: {
   readonly span: number
   readonly q: number
   readonly hingeAtMiddle: boolean
+  /**
+   * 用 `As = ∞` 的 Euler–Bernoulli 变体（不检验剪切变形）。
+   *
+   * 连续梁没有干净的 Timoshenko 闭式解：中间支座反力与弯矩分配都随剪切刚度
+   * 变化，给不出像简支梁那样的两项相加式。这个用例的目的是**检验跨中/支座间
+   * 的弯矩分配与端部释放**，不是检验剪切变形，所以显式设 `As = ∞` 退回
+   * Euler–Bernoulli —— 这是刻意的例外，理由写在这里，而不是靠调容差蒙过去。
+   */
+  readonly eulerBernoulli?: boolean
 }): AnalysisModel {
-  const { span, q, hingeAtMiddle } = options
+  const { span, q, hingeAtMiddle, eulerBernoulli = false } = options
   const segment = span / 2
   const elements: AnalysisElement[] = [1, 2, 3, 4].map((id) => ({
     id,
     type: 'frame3d',
     nodes: [id, id + 1],
-    props: SECTION,
+    props: eulerBernoulli ? SECTION_EB : SECTION,
   }))
   if (hingeAtMiddle) {
     elements[1] = { ...elements[1]!, releases: { j: ['ry', 'rz'] } }
@@ -232,7 +310,7 @@ function twoSpanBeam(options: {
   }
 }
 
-test('集成：简支梁均布荷载跨中挠度 = 5qL⁴/(384EI)', { skip: SKIP }, async (t) => {
+test('集成：简支梁均布荷载跨中挠度 = 5qL⁴/(384EI) + qL²/(8G·As)', { skip: SKIP }, async (t) => {
   const span = 6
   const q = 10_000
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
@@ -240,25 +318,53 @@ test('集成：简支梁均布荷载跨中挠度 = 5qL⁴/(384EI)', { skip: SKIP
   const result = await solver.solve(simplySupportedBeam({ span, q }))
   const computed = result.cases['均布恒载']!.displacements![nodeDof(2, 2)]!
 
-  const analytic = (-5 * q * span ** 4) / (384 * SECTION.E * INERTIA)
+  // Timoshenko 简支梁（满跨均布）闭式解：δ = 5qL⁴/(384EI) + qL²/(8G·A_s)。
+  //
+  // 与单元自身解的一致性（为什么不只是"经典公式"）：两单元、等效节点荷载用
+  // EB 的 (qL/2, ±qL²/12)，刚度块带 1/(1+φ)。对称消去跨中转角后，
+  // 跨中挠度 = (5+φ)·q·a⁴/(24EI)（a = L/2 为单元长，φ = 12EI/(G·A_s·a²)），
+  // 代回 a = L/2 恰好等于 (5qL⁴/384EI) + (qL²/8G·A_s) —— 与闭式解逐项相同，
+  // 因此这里用 1e-9 的紧容差，而不是旧版为 EB 偏差留的 1%。
+  // 竖向荷载（局部 z）→ 绕局部 y 弯曲 → 用 as_z = κ·A。
+  const bending = (-5 * q * span ** 4) / (384 * SECTION.E * INERTIA)
+  const shear = (-q * span ** 2) / (8 * SHEAR_MODULUS * SHEAR_AREA)
+  const analytic = bending + shear
+
   const relativeError = Math.abs((computed - analytic) / analytic)
   t.diagnostic(
-    `跨中挠度：计算 ${computed.toExponential(6)} m，解析 ${analytic.toExponential(6)} m，` +
+    `跨中挠度：计算 ${computed.toExponential(6)} m，Timoshenko ${analytic.toExponential(6)} m` +
+      `（弯曲 ${bending.toExponential(6)} + 剪切 ${shear.toExponential(6)}），` +
       `相对误差 ${relativeError.toExponential(3)}`,
   )
   assert.ok(
-    relativeError < 0.01,
-    `相对误差 ${relativeError.toExponential(3)} 超限 1%：计算 ${computed} vs 解析 ${analytic}`,
+    relativeError < 1e-9,
+    `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computed} vs 解析 ${analytic}`,
+  )
+
+  // 剪切贡献：48EI/(5G·A_s·L²) ≈ 2.5%（旧版 1% 容差正是被这 2.5% 撞破的）。
+  assertShearFraction(
+    Math.abs((computed - bending) / bending),
+    (48 * SECTION.E * INERTIA) / (5 * SHEAR_MODULUS * SHEAR_AREA * span ** 2),
+    '简支梁满跨均布',
   )
 })
 
-test('集成：端部释放对照——中间支座两端铰接 vs 刚接', { skip: SKIP }, async (t) => {
+test('集成：端部释放对照——中间支座两端铰接 vs 刚接（As=∞，只检验弯矩分配）', { skip: SKIP }, async (t) => {
   const span = 6
   const q = 10_000
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
-  const rigid = await solver.solve(twoSpanBeam({ span, q, hingeAtMiddle: false }))
-  const hinged = await solver.solve(twoSpanBeam({ span, q, hingeAtMiddle: true }))
+  // ⚠️ 两个对照都用 As=∞：连续梁没有干净的 Timoshenko 闭式解，
+  // 本用例检验的是"端部释放改变了结构体系与弯矩分配"，不是剪切变形。
+  const rigid = await solver.solve(
+    twoSpanBeam({ span, q, hingeAtMiddle: false, eulerBernoulli: true }),
+  )
+  const hinged = await solver.solve(
+    twoSpanBeam({ span, q, hingeAtMiddle: true, eulerBernoulli: true }),
+  )
+  // 同一刚接模型改用内核默认的 κ·A 再解一次：只为量化剪切变形的影响，
+  // 证明"用 As=∞"是刻意的，而不是把容差放宽到能过。
+  const rigidTimoshenko = await solver.solve(twoSpanBeam({ span, q, hingeAtMiddle: false }))
 
   const midspan = (r: typeof rigid): number =>
     r.cases['均布恒载']!.displacements![nodeDof(2, 2)]!
@@ -280,14 +386,21 @@ test('集成：端部释放对照——中间支座两端铰接 vs 刚接', { sk
   const rigidReactionError = error(middleReaction(rigid), analyticRigidReaction)
   const hingedReactionError = error(middleReaction(hinged), analyticHingedReaction)
 
+  // 剪切变形对这个连续梁跨中挠度的影响（κ·A 默认 vs As=∞）。
+  const shearEffect = Math.abs((midspan(rigidTimoshenko) - midspan(rigid)) / midspan(rigid))
+
   t.diagnostic(
-    `跨中挠度：刚接 ${midspan(rigid).toExponential(6)} m（解析 ${analyticRigid.toExponential(6)}），` +
-      `两端铰接 ${midspan(hinged).toExponential(6)} m（解析 ${analyticHinged.toExponential(6)}），` +
+    `跨中挠度：刚接 ${midspan(rigid).toExponential(6)} m（EB 解析 ${analyticRigid.toExponential(6)}），` +
+      `两端铰接 ${midspan(hinged).toExponential(6)} m（EB 解析 ${analyticHinged.toExponential(6)}），` +
       `铰接/刚接 = ${(midspan(hinged) / midspan(rigid)).toFixed(3)}`,
   )
   t.diagnostic(
-    `中支座反力：刚接 ${middleReaction(rigid).toFixed(1)} N（解析 ${analyticRigidReaction.toFixed(1)}），` +
-      `两端铰接 ${middleReaction(hinged).toFixed(1)} N（解析 ${analyticHingedReaction.toFixed(1)}）`,
+    `中支座反力：刚接 ${middleReaction(rigid).toFixed(1)} N（EB 解析 ${analyticRigidReaction.toFixed(1)}），` +
+      `两端铰接 ${middleReaction(hinged).toFixed(1)} N（EB 解析 ${analyticHingedReaction.toFixed(1)}）`,
+  )
+  t.diagnostic(
+    `同模型改用 κ·A（Timoshenko）跨中挠度 ${midspan(rigidTimoshenko).toExponential(6)} m，` +
+      `相对 EB 大 ${(shearEffect * 100).toFixed(2)}%——这是本用例用 As=∞ 的理由`,
   )
 
   assert.ok(rigidError < 1e-6, `刚接跨中挠度误差 ${rigidError.toExponential(3)}`)
@@ -296,6 +409,13 @@ test('集成：端部释放对照——中间支座两端铰接 vs 刚接', { sk
   assert.ok(hingedReactionError < 1e-6, `铰接中支座反力误差 ${hingedReactionError.toExponential(3)}`)
   // 释放改变了结构体系：挠度必须明显变大（刚接为连续梁、铰接为两跨简支）
   assert.ok(midspan(hinged) / midspan(rigid) > 2, '端部释放未生效：铰接与刚接结果几乎相同')
+  // 剪切变形确实存在且量级可预期（实测约 7.4%）。若内核退回 Euler，
+  // 这一项会变成 0——本用例虽然只检验分配，但能借此发现内核退化。
+  assert.ok(
+    shearEffect > 0.05 && shearEffect < 0.1,
+    `默认剪切变形对连续梁跨中挠度的影响 ${(shearEffect * 100).toFixed(2)}% 不在预期量级（约 7.4%）：` +
+      '内核可能退回了 Euler–Bernoulli（剪切贡献变成 0）。',
+  )
 })
 
 /** 悬臂梁：1 个单元沿全局 +X，固定端结点 1；用于验证局部 +y 的方向。 */
@@ -321,7 +441,7 @@ function cantileverAlongX(options: {
   }
 }
 
-test('集成：局部 +y 对水平杆件 = 全局 +Y（悬臂梁 udlY 端部挠度 = qL⁴/(8EIz)）', { skip: SKIP }, async (t) => {
+test('集成：局部 +y 对水平杆件 = 全局 +Y（悬臂梁 udlY 端部挠度 = qL⁴/(8EIz) + qL²/(2G·Asy)）', { skip: SKIP }, async (t) => {
   const span = 6
   const q = 10_000
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
@@ -333,13 +453,17 @@ test('集成：局部 +y 对水平杆件 = 全局 +Y（悬臂梁 udlY 端部挠�
 
   const computedY = displacements[nodeDof(2, 1)]!
   const computedZ = displacements[nodeDof(2, 2)]!
-  // 绕局部 z（= 全局 Z）弯曲用弱轴 I = h·b³/12
+  // 绕局部 z（= 全局 Z）弯曲用弱轴 I = h·b³/12；
+  // 横向剪力沿局部 y → 用 as_y = κ·A（与派生层矩形兜底同值）。
   const weakInertia = (0.6 * 0.3 ** 3) / 12
-  const analyticY = (q * span ** 4) / (8 * SECTION.E * weakInertia)
+  const bending = (q * span ** 4) / (8 * SECTION.E * weakInertia)
+  const shear = (q * span ** 2) / (2 * SHEAR_MODULUS * SHEAR_AREA)
+  const analyticY = bending + shear
   const relativeError = Math.abs((computedY - analyticY) / analyticY)
 
   t.diagnostic(
-    `udlY 端部挠度：计算 Y ${computedY.toExponential(6)} m，解析 ${analyticY.toExponential(6)} m，` +
+    `udlY 端部挠度：计算 Y ${computedY.toExponential(6)} m，Timoshenko ${analyticY.toExponential(6)} m` +
+      `（弯曲 ${bending.toExponential(6)} + 剪切 ${shear.toExponential(6)}），` +
       `相对误差 ${relativeError.toExponential(3)}；Z 向位移 ${computedZ.toExponential(3)} m`,
   )
   assert.ok(
@@ -347,6 +471,13 @@ test('集成：局部 +y 对水平杆件 = 全局 +Y（悬臂梁 udlY 端部挠�
     `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computedY} vs 解析 ${analyticY}`,
   )
   assert.ok(Math.abs(computedZ) < 1e-12, `局部 +y 的荷载不应产生全局 Z 向位移，实际 ${computedZ}`)
+
+  // 剪切贡献：4EI/(G·A_s·L²) ≈ 0.26%（弱轴惯性矩小，占比比强轴悬臂低）。
+  assertShearFraction(
+    Math.abs((computedY - bending) / bending),
+    (4 * SECTION.E * weakInertia) / (SHEAR_MODULUS * SHEAR_AREA * span ** 2),
+    '悬臂满跨均布（局部 y / 弱轴）',
+  )
 })
 
 // ── 截面特性两条来源：与真实内核联调 ─────────────────────────────
@@ -379,7 +510,7 @@ function asLoadedCantilever(model: AnalysisModel): AnalysisModel {
   }
 }
 
-test('集成：properties 路径悬臂梁端部挠度 = PL³/(3EI)，派生层不输出 b/h', { skip: SKIP }, async (t) => {
+test('集成：properties 路径悬臂梁端部挠度 = PL³/(3EI) + PL/(G·As)，派生层不输出 b/h', { skip: SKIP }, async (t) => {
   const store = new StructModelStore(cantileverWithProperties(EQUIVALENT_PROPERTIES))
   const derived = store.derive()
   const element = derived.model.elements[0]!
@@ -397,16 +528,27 @@ test('集成：properties 路径悬臂梁端部挠度 = PL³/(3EI)，派生层�
   const displacements = result.cases['端部荷载']!.displacements!
   const computed = displacements[nodeDof(2, 2)]!
 
-  // δ = F·L³/(3·E·Iu)：Iu = 0.3×0.6³/12 = 5.4e-3 m⁴，与悬臂梁解析解对拍。
-  const analytic = -(1000 * 6 ** 3) / (3 * 3.0e10 * EQUIVALENT_PROPERTIES.Iu)
+  // Timoshenko：δ = P·L³/(3·E·Iu) + P·L/(G·A_s)，
+  // Iu = 0.3×0.6³/12 = 5.4e-3 m⁴；该截面没给 Asu/Asv，派生层按 κ·A 兜底，
+  // A = EQUIVALENT_PROPERTIES.A = 0.18 → A_s = 5/6 × 0.18 = 0.15 m²。
+  const bending = -(1000 * 6 ** 3) / (3 * 3.0e10 * EQUIVALENT_PROPERTIES.Iu)
+  const shearArea = (5 / 6) * EQUIVALENT_PROPERTIES.A
+  const shear = -(1000 * 6) / (SHEAR_MODULUS * shearArea)
+  const analytic = bending + shear
   const relativeError = Math.abs((computed - analytic) / analytic)
   t.diagnostic(
     `properties 路径端部挠度：计算 ${computed.toExponential(6)} m，` +
-      `解析 ${analytic.toExponential(6)} m，相对误差 ${relativeError.toExponential(3)}`,
+      `Timoshenko ${analytic.toExponential(6)} m（弯曲 ${bending.toExponential(6)} + ` +
+      `剪切 ${shear.toExponential(6)}），相对误差 ${relativeError.toExponential(3)}`,
   )
   assert.ok(
     relativeError < 1e-9,
     `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computed} vs 解析 ${analytic}`,
+  )
+  assertShearFraction(
+    Math.abs((computed - bending) / bending),
+    (3 * 3.0e10 * EQUIVALENT_PROPERTIES.Iu) / (SHEAR_MODULUS * shearArea * 6 ** 2),
+    'properties 路径悬臂端部集中力',
   )
 })
 
@@ -433,4 +575,74 @@ test('集成：properties 路径与等价 b/h 矩形截面的位移逐元素一�
   // 两条路径换算后的刚度参数逐位相同（见单元测试），真实内核的输入相同，
   // 因此位移应当**逐元素完全相同**——这比"误差小于某个容差"更强。
   assert.equal(maxDifference, 0, `properties 路径与 b/h 路径位移不一致，最大差 ${maxDifference}`)
+})
+
+// ── Euler–Bernoulli 等价回归：As = ∞ 的退化路径 ──────────────────
+
+/**
+ * 退化路径回归：**同一个模型**把主方向剪切面积显式设为 `Infinity`，
+ * 结果必须与旧内核（Euler–Bernoulli）的经典闭式解位级一致。
+ *
+ * 为什么这等价于"旧内核的 Euler 值"：内核在 `A_s = ∞` 时令 `φ = 0`，
+ * 弯曲刚度块 `EI/(L³(1+φ))` 与转动项 `(4+φ)L² / (2−φ)L²` 逐项退化为
+ * `EI/L³, 4L², 2L²`；扭转仍用 `G = E/(2(1+ν))`，而这些夹具没有给 ν，
+ * wasm 层缺省 0.3 与旧内核写死的 0.3 是同一个数。于是新内核在这条路径上
+ * 与旧内核给出**逐位相同**的刚度矩阵与荷载向量。
+ *
+ * 容差取 1e-12（相对）：闭式解本身是精确的，残差只来自线性方程组的舍入。
+ * 旧版测试用 1e-9 对拍同一个 EB 闭式解；这里比它更紧。
+ */
+test('集成：显式 As=∞ 与 Euler–Bernoulli 闭式解位级一致（旧内核等价回归）', { skip: SKIP }, async (t) => {
+  const derived = new StructModelStore(cantilever()).derive()
+  const solver = new FemrsSolver({
+    load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+    derivationFingerprint: derived.fingerprint,
+  })
+
+  // 同一模型、同一截面：只把 IR props 的主方向剪切面积改成 Infinity。
+  const eulerModel: AnalysisModel = {
+    ...asLoadedCantilever(derived.model),
+    elements: derived.model.elements.map((element) => ({
+      ...element,
+      props: {
+        ...element.props,
+        Asu: Number.POSITIVE_INFINITY,
+        Asv: Number.POSITIVE_INFINITY,
+      },
+    })),
+  }
+  const euler = await solver.solve(eulerModel)
+  const eulerDisplacements = euler.cases['端部荷载']!.displacements!
+
+  // Euler–Bernoulli 悬臂梁（端部集中力）闭式解：
+  //   w(L) = −P·L³/(3EI)，  w'(L) = −P·L²/(2EI) ⇒ ry = +P·L²/(2EI)
+  //   femrs 的 w–ry 约定：θ = −ry（见 frame3d 的 add_bending_block 注释）。
+  const I = (0.3 * 0.6 ** 3) / 12
+  const analyticTip = -(1000 * 6 ** 3) / (3 * 3.0e10 * I)
+  const analyticRotation = (1000 * 6 ** 2) / (2 * 3.0e10 * I)
+  const computedTip = eulerDisplacements[nodeDof(2, 2)]!
+  const computedRotation = eulerDisplacements[nodeDof(2, 4)]!
+
+  const tipError = Math.abs((computedTip - analyticTip) / analyticTip)
+  const rotationError = Math.abs((computedRotation - analyticRotation) / analyticRotation)
+  t.diagnostic(
+    `As=∞ 端部挠度：计算 ${computedTip.toExponential(15)} m，EB 解析 ` +
+      `${analyticTip.toExponential(15)} m，相对差 ${tipError.toExponential(3)}`,
+  )
+  t.diagnostic(
+    `As=∞ 端部转角 ry：计算 ${computedRotation.toExponential(15)} rad，EB 解析 ` +
+      `${analyticRotation.toExponential(15)} rad，相对差 ${rotationError.toExponential(3)}`,
+  )
+  assert.ok(tipError < 1e-12, `端部挠度相对差 ${tipError.toExponential(3)} 超过 1e-12`)
+  assert.ok(rotationError < 1e-12, `端部转角相对差 ${rotationError.toExponential(3)} 超过 1e-12`)
+
+  // 同一模型走默认 κ·A（Timoshenko）时，偏差应恰为剪切项 PL/(G·A_s) ≈ 0.78%。
+  // 两条路径在这个数上分岔，说明"差异确实来自剪切变形"，不是别的改动。
+  const timoshenko = await solver.solve(asLoadedCantilever(derived.model))
+  const timoshenkoTip = timoshenko.cases['端部荷载']!.displacements![nodeDof(2, 2)]!
+  assertShearFraction(
+    Math.abs((timoshenkoTip - computedTip) / computedTip),
+    (3 * 3.0e10 * I) / (SHEAR_MODULUS * SHEAR_AREA * 6 ** 2),
+    'As=∞ vs 默认 κ·A',
+  )
 })
