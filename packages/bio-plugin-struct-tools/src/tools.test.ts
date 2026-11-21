@@ -17,6 +17,7 @@ import type {
   CaseResult,
   CheckResult,
   CheckSpec,
+  ElementLocalEndForces,
   Group,
   MaterialDef,
   ProjectDocument,
@@ -309,11 +310,22 @@ interface ExtremumPair {
   readonly rotation?: Extremum
 }
 
+/** 端力极值：值 + 12 元组下标 + 所属单元 + 单位。 */
+interface EndForceExtremum {
+  readonly value: number
+  readonly componentIndex: number
+  readonly elementId: number
+  readonly unit: string
+}
+
 interface RunCase {
   readonly caseName: string
   readonly maxDisplacement?: ExtremumPair
   readonly maxReaction?: ExtremumPair
+  readonly maxBendingMoment?: EndForceExtremum
+  readonly maxAxialForce?: EndForceExtremum
   readonly note?: string
+  readonly elementForcesNote?: string
 }
 
 interface RunOutput {
@@ -593,6 +605,138 @@ test('struct.run：事故性的缺数组/非有限值给出 note，而不是抛�
   const empty = value.cases.find((item) => item.caseName === '空数组')
   assert.ok(empty !== undefined)
   assert.match(empty.note ?? '', /数组为空/)
+})
+
+/* ────────────────────────── struct.run：端力摘要 ────────────────────────── */
+
+/** 由单元夹具生成 CSR 端力表（工具摘要测试用，不依赖求解器）。 */
+function endForceTable(
+  elements: readonly { readonly id: number; readonly values: readonly number[] }[],
+): ElementLocalEndForces {
+  const values: number[] = []
+  const offsets: number[] = [0]
+  for (const element of elements) {
+    values.push(...element.values)
+    offsets.push(values.length)
+  }
+  return {
+    values: Float64Array.from(values),
+    offsets: Uint32Array.from(offsets),
+    elementIds: Uint32Array.from(elements.map((element) => element.id)),
+  }
+}
+
+test('struct.run：端力摘要按 |值| 取最大端弯矩/轴力，带单元 id 与分量下标', async () => {
+  const run = fakeRun(6, {
+    恒载: {
+      displacements: new Float64Array(6),
+      reactions: new Float64Array(6),
+      localEndForces: endForceTable([
+        // 单元 1：i 端绕局部 y 弯矩 −6000（|值| 最大）、j 端绕局部 y 弯矩 100。
+        { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0] },
+        // 单元 2：j 端轴力 250000（拉正）、j 端绕局部 z 弯矩 900。
+        { id: 2, values: [0, 0, 0, 0, 0, 0, 250_000, 0, 0, 0, 0, 900] },
+      ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  // 弯矩取 4/5/10/11 里绝对值最大者，符号保留原值；跨单元比较。
+  assert.deepEqual(item.maxBendingMoment, {
+    value: -6000,
+    componentIndex: 4,
+    elementId: 1,
+    unit: 'N·m',
+  })
+  // 轴力取分量 6（内核约定 +local[6] 为拉力），带出单元 id。
+  assert.deepEqual(item.maxAxialForce, {
+    value: 250_000,
+    componentIndex: 6,
+    elementId: 2,
+    unit: 'N',
+  })
+  assert.equal(item.elementForcesNote, undefined, '给出了端力极值时不该有原因说明')
+  assert.equal('localEndForces' in item, false, '摘要是摘要：原始端力数组一个都不许出现')
+})
+
+test('struct.run：求解器不返回端力时省略端力极值并说明原因（不补 0）', async () => {
+  const run = fakeRun(6, {
+    恒载: { displacements: new Float64Array(6), reactions: new Float64Array(6) },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.maxBendingMoment, undefined)
+  assert.equal(item.maxAxialForce, undefined)
+  assert.match(item.elementForcesNote ?? '', /没有局部端力/)
+  assert.equal(item.note, undefined, '端力缺失不该污染位移/反力的 note')
+})
+
+test('struct.run：组合端力被整条跳过时，把组合级原因带进 elementForcesNote', async () => {
+  const run = fakeRun(6, {
+    基本组合: {
+      displacements: new Float64Array(6),
+      reactions: new Float64Array(6),
+      localEndForcesOmission: {
+        reason: '组合「基本组合」的端力被整条跳过：工况「风载」没有局部端力。',
+        sourceCases: ['风载'],
+      },
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.maxBendingMoment, undefined)
+  assert.equal(item.maxAxialForce, undefined)
+  assert.match(item.elementForcesNote ?? '', /风载/, '要指出是哪个来源工况缺端力')
+  assert.match(item.elementForcesNote ?? '', /整条跳过/)
+})
+
+test('struct.run：端力段长不是 frame3d 的 12 时不给端力极值（不按下标硬猜）', async () => {
+  const run = fakeRun(6, {
+    桁架: {
+      localEndForces: endForceTable([{ id: 1, values: [1, 2, 3, 4, 5, 6] }]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.maxBendingMoment, undefined, '6 元组不能按 frame3d 的 4/5/10/11 读')
+  assert.equal(item.maxAxialForce, undefined)
+  assert.match(item.elementForcesNote ?? '', /6 个分量/)
+  assert.match(item.elementForcesNote ?? '', /12/)
+})
+
+test('struct.run：端力含非有限值时不给极值，也不把它当 0', async () => {
+  const run = fakeRun(6, {
+    坏: {
+      localEndForces: endForceTable([
+        { id: 1, values: [0, 0, 0, 0, Number.NaN, 0, 0, 0, 0, 0, 0, 0] },
+      ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.maxBendingMoment, undefined)
+  assert.equal(item.maxAxialForce, undefined)
+  assert.match(item.elementForcesNote ?? '', /非有限值/)
 })
 
 /* ────────────────────────── struct.run：错误语义 ────────────────────────── */
