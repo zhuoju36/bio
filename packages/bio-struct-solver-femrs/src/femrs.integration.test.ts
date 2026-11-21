@@ -9,6 +9,7 @@ import type { StructModel } from '@zhuoju36/bio-struct-model'
 import type {
   AnalysisElement,
   AnalysisModel,
+  SectionDef,
   SectionProperties,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -501,6 +502,20 @@ function cantileverWithProperties(properties: SectionProperties): StructModel {
   }
 }
 
+/** 把悬臂梁文档的截面换成给定形状（构件仍引用 id 2，材料不变）。 */
+function cantileverWithSection(section: SectionDef): StructModel {
+  return { ...cantilever(), sections: [section] }
+}
+
+/** 派生 props 里的数值键；缺了或不是有限数就让测试直接失败，而不是断言 NaN。 */
+function numberProp(props: Readonly<Record<string, unknown>>, key: string): number {
+  const value = props[key]
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`派生 props.${key} 不是有限数：${String(value)}`)
+  }
+  return value
+}
+
 /** 给派生模型补上悬臂梁的约束与端部竖向荷载。 */
 function asLoadedCantilever(model: AnalysisModel): AnalysisModel {
   return {
@@ -644,5 +659,87 @@ test('集成：显式 As=∞ 与 Euler–Bernoulli 闭式解位级一致（旧�
     Math.abs((timoshenkoTip - computedTip) / computedTip),
     (3 * 3.0e10 * I) / (SHEAR_MODULUS * SHEAR_AREA * 6 ** 2),
     'As=∞ vs 默认 κ·A',
+  )
+})
+
+// ── 主轴转角的安全闸：真实派生 + 真实内核 ────────────────────────
+
+test('集成：zed 截面派生后带非零主轴转角，求解器显式失败而不是按几何轴算错', { skip: SKIP }, async () => {
+  const derived = new StructModelStore(
+    cantileverWithSection({
+      id: 2,
+      name: 'Z 檩条 Z200',
+      shape: 'zed',
+      params: { h: 0.2, b: 0.07, tw: 0.0025, tf: 0.0025 },
+    }),
+  ).derive()
+  const props = derived.model.elements[0]!.props ?? {}
+  const angle = props['principalAngle']
+  if (typeof angle !== 'number') {
+    throw new Error(`zed 派生结果缺少 principalAngle：${String(angle)}`)
+  }
+  // 先确认夹具真的落在闸的另一侧：形状注册表算出的主轴转角不是 0，
+  // 否则这条测试会因为"截面本来就对称"而永远绿。
+  assert.ok(Math.abs(angle) > 1e-9, `zed 夹具必须带非零主轴转角，实际 ${angle}`)
+
+  const solver = new FemrsSolver({
+    load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+    derivationFingerprint: derived.fingerprint,
+  })
+  await assert.rejects(
+    () => solver.solve(asLoadedCantilever(derived.model)),
+    (error: unknown) => {
+      assert.ok(error instanceof Error, '应抛 Error')
+      assert.match(error.message, /principalAngle/, '必须点名主轴转角')
+      assert.ok(error.message.includes(String(angle)), `消息必须复现实际转角 ${angle}`)
+      assert.match(error.message, /T16/, '必须指出完整支持的排期')
+      return true
+    },
+  )
+})
+
+test('集成：tee 截面（principalAngle=0 但 centroidOffset≠0）能求解，形心偏移本期不拦', { skip: SKIP }, async (t) => {
+  const derived = new StructModelStore(
+    cantileverWithSection({
+      id: 2,
+      name: 'T 形 T200',
+      shape: 'tee',
+      params: { bf: 0.2, tf: 0.015, h: 0.3, tw: 0.01 },
+    }),
+  ).derive()
+  const props = derived.model.elements[0]!.props ?? {}
+  assert.equal(props['principalAngle'], 0, 'T 形单轴对称：主轴不斜，闸必须放行')
+  const offset = props['centroidOffset']
+  assert.ok(
+    Array.isArray(offset) && offset.length === 2,
+    'tee 夹具必须带形心偏移，否则测不到"不拦"',
+  )
+  assert.ok(Number(offset[1]) > 0, '翼缘在上 → 形心高于轮廓中心')
+
+  const solver = new FemrsSolver({
+    load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+    derivationFingerprint: derived.fingerprint,
+  })
+  const result = await solver.solve(asLoadedCantilever(derived.model))
+  const computed = result.cases['端部荷载']!.displacements![nodeDof(2, 2)]!
+
+  // 本期约定"控制点即形心轴"：竖向荷载绕局部 y（= 主 u 轴）弯曲，用派生的 Iu；
+  // 横向剪力沿局部 z（= 主 v 轴）→ as_z = Asv。材料没给 ν → wasm 缺省 0.3。
+  // 注意：**不**加形心偏移引起的附加弯矩——内核没有单元偏心，本期就是不加。
+  const Iu = numberProp(props, 'Iu')
+  const Asv = numberProp(props, 'Asv')
+  const shearModulus = 3.0e10 / (2 * (1 + 0.3))
+  const bending = -(1000 * 6 ** 3) / (3 * 3.0e10 * Iu)
+  const shear = -(1000 * 6) / (shearModulus * Asv)
+  const analytic = bending + shear
+  const relativeError = Math.abs((computed - analytic) / analytic)
+  t.diagnostic(
+    `tee 端部挠度：计算 ${computed.toExponential(6)} m，Timoshenko ${analytic.toExponential(6)} m` +
+      `（弯曲 ${bending.toExponential(6)} + 剪切 ${shear.toExponential(6)}），` +
+      `相对误差 ${relativeError.toExponential(3)}；centroidOffset=[${offset.join(', ')}] 按约定忽略。`,
+  )
+  assert.ok(
+    relativeError < 1e-9,
+    `相对误差 ${relativeError.toExponential(3)} 超限：计算 ${computed} vs 解析 ${analytic}`,
   )
 })

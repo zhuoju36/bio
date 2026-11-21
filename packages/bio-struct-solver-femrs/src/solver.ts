@@ -286,6 +286,11 @@ export class FemrsSolver implements StructSolverService {
    *
    * 剪切面积与 ν 都**允许缺省**：缺省时传 `undefined`，由内核/wasm 层决定
    * （`κ·A` 与 0.3），适配层不替它们编值。见 {@link sectionShearAreas}。
+   *
+   * ⭐ 进入换算前先过**主轴转角的安全闸**（{@link assertNoPrincipalAxisTilt}）：
+   * `angle` / `zed` 的主轴相对几何轴是斜的，而 `frame3d` 的局部轴只由杆件几何
+   * 决定，无法按截面主轴旋转。忽略 `principalAngle` 会让弯曲刚度落到错误方向，
+   * 且不报任何错——必须显式拒绝，绝不在这里把它当 0。
    */
   #sectionProperties(
     element: AnalysisElement,
@@ -313,6 +318,10 @@ export class FemrsSolver implements StructSolverService {
           `femrs 的 iy/iz 相对其局部轴，必须由派生规则给出截面主轴方向。`,
       )
     }
+
+    // 主轴转角必须在进入刚度换算前挡住：后面的投影只认得"主轴与几何轴重合"
+    // 这条假设（Iu/Iv 直接按 bDir/hDir 投影），转角非零时投影出来的刚度是错的。
+    assertNoPrincipalAxisTilt(element, props)
 
     const moments = sectionMoments(element, props)
     const { ey, ez } = femrsLocalAxes(p1, p2)
@@ -587,6 +596,87 @@ function describeValue(value: unknown): string {
     // BigInt / 循环引用 / 被破坏的 toJSON。
   }
   return `<${typeof value}>`
+}
+
+/**
+ * 主轴转角 `principalAngle` 的容忍阈值（弧度）。
+ *
+ * 低于它就按 0 处理：派生层对对称截面写的是精确 0，但外部 IR 可能带浮点噪声
+ * （例如 `atan2` 半角算出的 1e-17）。1e-9 rad ≈ 5.7e-8°，对惯性矩的影响是
+ * 平方量级（约 1e-18 相对量），远低于这层换算本身能分辨的刚度差异。
+ */
+const PRINCIPAL_ANGLE_TOLERANCE = 1e-9
+
+/**
+ * 诊断消息里的单元标识（可诊断性用）。
+ *
+ * 派生层会在单元 props 里写人读的 `section` 名与 `sectionId`；有就附上，
+ * 让用户从"单元 3"进一步定位到文档里的哪个截面。props 来自外部文档，
+ * 所以对两个字段都先验类型，畸形值只是不显示，绝不让诊断消息再抛异常。
+ */
+function describeUnit(
+  element: AnalysisElement,
+  props: Readonly<Record<string, unknown>>,
+): string {
+  const parts: string[] = []
+  const name = props['section']
+  if (typeof name === 'string' && name.length > 0) parts.push(`截面「${name}」`)
+  const id = props['sectionId']
+  if (typeof id === 'number' && Number.isFinite(id)) parts.push(`截面 id ${id}`)
+  return parts.length === 0 ? `单元 ${element.id}` : `单元 ${element.id}（${parts.join('，')}）`
+}
+
+/**
+ * 截面主轴转角的安全闸（T13）。
+ *
+ * ## 为什么必须拒绝，而不是把角度当 0
+ *
+ * `frame3d` 的局部轴**只由杆件两端坐标决定**（{@link femrsLocalAxes}：局部 x 沿
+ * 杆轴、局部 y 取全局 XY 面内的垂线），内核没有"把截面绕杆轴按主轴旋转"的入口。
+ * 截面数据里的 `Iu/Iv` 是**主轴**下的惯性矩，而适配层只能把它们投影到几何轴
+ * `bDir/hDir`。一旦 `principalAngle ≠ 0`（`angle` 角钢、`zed` 冷弯 Z 等），主轴与
+ * 几何轴不再重合：忽略转角等于强行把 `Iu/Iv` 放到错误方向，弯曲刚度分配错误，
+ * 斜主轴截面在几何轴下本应有的惯性积（`Iuv`，几何轴下即 `Iyz` 耦合项）也无处安放。
+ * 结果**看起来完全正常、不会报任何错**——这是最危险的一类静默错误，所以必须
+ * 在这里显式失败。
+ *
+ * 本期只关闸、不做完整支持：完整应用需要内核支持任意截面轴（T16）。
+ *
+ * 缺省（省略键）或 `|angle| <= 1e-9` 放行——矩形/H/箱形/圆管/槽钢/T 形等对称
+ * 截面的派生值就是精确 0。非有限数 / 非数值则显式失败：无法确认它是 0 时，
+ * 绝不能按几何轴"照常"算下去。
+ */
+function assertNoPrincipalAxisTilt(
+  element: AnalysisElement,
+  props: Readonly<Record<string, unknown>>,
+): void {
+  const angle = props['principalAngle']
+  if (angle === undefined) return
+  if (typeof angle !== 'number' || !Number.isFinite(angle)) {
+    throw new Error(
+      `${describeUnit(element, props)}：principalAngle=${describeValue(angle)} 非法：` +
+        '主轴转角必须是有限数（弧度）。无法确认它是 0 时，适配层不能按几何轴取惯性矩；' +
+        '请删除该键（缺省等同 0），或给出正确的有限数值。',
+    )
+  }
+  if (Math.abs(angle) <= PRINCIPAL_ANGLE_TOLERANCE) return
+
+  const degrees = (angle * 180) / Math.PI
+  throw new Error(
+    `${describeUnit(element, props)}：截面主轴相对几何轴有转角 ` +
+      `principalAngle=${angle} rad（${degrees}°），femrs 适配层无法表达，拒绝求解。` +
+      '原因：femrs 的 frame3d 局部轴由杆件几何决定（局部 x 沿杆轴、' +
+      '局部 y 取全局 XY 面内的垂线），内核没有“把截面绕杆轴按主轴旋转”的入口。' +
+      '忽略这个转角会让 Iu/Iv 按几何轴 bDir/hDir 分配，弯曲刚度落到错误方向，' +
+      '并丢掉斜主轴截面在几何轴下的惯性积 Iuv（即 Iyz 耦合项）——' +
+      '结果看起来正常、实际算错，而且不会报任何错。' +
+      '绕过办法（三选一）：' +
+      '（1）在该截面的 properties 里直接给出“按几何轴折算后”的 A/Iu/Iv/J（m²、m⁴），' +
+      '适配层会按几何轴使用它们；注意这等于丢掉 Iuv（Iyz）耦合项；' +
+      '（2）改用主轴与几何轴重合的截面（矩形、H 形、箱形、圆管、槽钢、T 形等' +
+      'principalAngle=0 的截面）；' +
+      '（3）等 T16（内核支持任意截面轴）后再使用 angle / zed。',
+  )
 }
 
 /**
