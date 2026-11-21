@@ -222,6 +222,22 @@ test('包络：types 长度与 elementIds 不一致时显式失败', () => {
   )
 })
 
+test('包络：端力表没有 bases/types（旧缓存形状）时显式失败，而不是 TypeError', () => {
+  // 刻意构造"新契约之前的形状"：长度检查必须先判数组，否则读 `.length` 会 TypeError。
+  const legacy = {
+    localEndForces: {
+      values: Float64Array.from([1, 2]),
+      offsets: Uint32Array.from([0, 2]),
+      elementIds: Uint32Array.from([1]),
+    },
+  } as unknown as CaseResult
+
+  assert.throws(
+    () => envelopeElementForces({ 旧: legacy }),
+    /bases 长度 undefined 与 elementIds 长度 1 不符/,
+  )
+})
+
 test('包络：bases 出现未知口径时显式失败（不把它当 local 继续）', () => {
   const broken: CaseResult = {
     localEndForces: {

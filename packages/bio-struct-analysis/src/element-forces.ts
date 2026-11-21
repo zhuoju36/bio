@@ -218,17 +218,22 @@ function assertSelfConsistent(source: string, endForces: ElementLocalEndForces):
 
   // 口径/类型是**逐单元**的权威解释，长度错位等于把 A 单元的口径标到 B 单元上。
   // 这是表本身不可信（不是"口径不同"），因此整表失败而不是跳过。
-  if (bases.length !== elementCount) {
+  // 先判"是不是数组"：旧缓存/第三方结果可能没有这两个字段，报可读错误而不是 TypeError。
+  const basesLength = Array.isArray(bases) ? bases.length : undefined
+  const typesLength = Array.isArray(types) ? types.length : undefined
+  if (basesLength !== elementCount) {
     throw new Error(
-      `无法生成端力包络：来源「${source}」的端力表 bases 长度 ${bases.length} 与 ` +
-        `elementIds 长度 ${elementCount} 不符。每个单元必须恰好有一个口径标记，` +
+      `无法生成端力包络：来源「${source}」的端力表 bases 长度 ${String(basesLength)} 与 ` +
+        `elementIds 长度 ${elementCount} 不符（字段缺失也按不符处理）。` +
+        '每个单元必须恰好有一个口径标记，' +
         '否则无法判断哪一段是局部坐标、哪一段是全局节点分量。',
     )
   }
-  if (types.length !== elementCount) {
+  if (typesLength !== elementCount) {
     throw new Error(
-      `无法生成端力包络：来源「${source}」的端力表 types 长度 ${types.length} 与 ` +
-        `elementIds 长度 ${elementCount} 不符。每个单元必须恰好有一个类型标记。`,
+      `无法生成端力包络：来源「${source}」的端力表 types 长度 ${String(typesLength)} 与 ` +
+        `elementIds 长度 ${elementCount} 不符（字段缺失也按不符处理）。` +
+        '每个单元必须恰好有一个类型标记。',
     )
   }
   for (let i = 0; i < elementCount; i++) {

@@ -842,6 +842,25 @@ test('struct.run：端力表的 bases 长度与 elementIds 不一致时显式给
   assert.match(item.elementForcesNote ?? '', /无法判断各段坐标/)
 })
 
+test('struct.run：端力表没有 bases/types（旧缓存形状）时给可读原因，不抛 TypeError', async () => {
+  // 刻意构造"新契约之前的形状"：外部缓存/第三方求解器可能只给三件套。
+  const legacy = {
+    values: Float64Array.from([0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 0, 0]),
+    offsets: Uint32Array.from([0, 12]),
+    elementIds: Uint32Array.from([1]),
+  } as unknown as ElementLocalEndForces
+  const run = fakeRun(6, { 旧: { localEndForces: legacy } })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.maxBendingMoment, undefined, '口径未知时不能按局部元组取极值')
+  assert.match(item.elementForcesNote ?? '', /bases 长度 undefined/)
+  assert.match(item.elementForcesNote ?? '', /无法判断各段坐标/)
+})
+
 test('struct.run：只有 globalEndForces 时明说"全局节点分量、当前不摘要"，不说"求解器未返回"', async () => {
   const caseResult: CaseResult = {
     displacements: new Float64Array(6),

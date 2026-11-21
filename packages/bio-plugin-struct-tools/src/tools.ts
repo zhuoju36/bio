@@ -301,18 +301,23 @@ function summarizeEndForces(
 
   // 口径/类型是逐单元的权威解释：长度错位等于把 A 单元的口径标到 B 单元上。
   // 这属于"表不可信"，不是"跳过某个异口径单元"能兜住的，因此整表不给极值。
-  if (bases.length !== elementCount) {
+  // 旧缓存/第三方结果可能没有这两个字段：先判数组，给出可读原因而不是 TypeError。
+  const basesLength = Array.isArray(bases) ? bases.length : undefined
+  const typesLength = Array.isArray(types) ? types.length : undefined
+  if (basesLength !== elementCount) {
     return {
       problem:
-        `端力表的 bases 长度 ${bases.length} 与单元数 ${elementCount} 不符` +
-        '（契约要求逐单元一个口径标记），无法判断各段坐标，不给出端力极值',
+        `端力表的 bases 长度 ${String(basesLength)} 与单元数 ${elementCount} 不符` +
+        '（字段缺失也按不符处理；契约要求逐单元一个口径标记），' +
+        '无法判断各段坐标，不给出端力极值',
     }
   }
-  if (types.length !== elementCount) {
+  if (typesLength !== elementCount) {
     return {
       problem:
-        `端力表的 types 长度 ${types.length} 与单元数 ${elementCount} 不符` +
-        '（契约要求逐单元一个类型标记），无法判断分量含义，不给出端力极值',
+        `端力表的 types 长度 ${String(typesLength)} 与单元数 ${elementCount} 不符` +
+        '（字段缺失也按不符处理；契约要求逐单元一个类型标记），' +
+        '无法判断分量含义，不给出端力极值',
     }
   }
   if (offsets.length !== elementCount + 1) {

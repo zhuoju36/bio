@@ -769,17 +769,23 @@ function describeEndForceLayoutProblem(endForces: ElementLocalEndForces): string
 
   // 口径/类型是逐单元的权威解释：长度错位会让"这一段的 basis"标到别的单元上，
   // 从而按错误口径解释数值。整表不可信，逐单元报同一原因。
-  if (bases.length !== elementCount) {
+  // 先判"是不是数组"：旧缓存/第三方结果可能根本没有这两个字段（契约是新加的），
+  // 结果层不能在读 `.length` 时抛 TypeError，而要给出可读原因。
+  const basesLength = Array.isArray(bases) ? bases.length : undefined
+  const typesLength = Array.isArray(types) ? types.length : undefined
+  if (basesLength !== elementCount) {
     return (
-      `端力表的口径标记与单元数不符：bases 长度 ${bases.length}、elementIds 长度 ` +
-      `${elementCount}。每个单元必须恰好有一个 'local' / 'global' 标记；` +
-      '长度错位无法判断哪一段是局部坐标，整表都不能用于应力恢复。'
+      `端力表的口径标记与单元数不符：bases 长度 ${String(basesLength)}、` +
+      `elementIds 长度 ${elementCount}（字段缺失也按不符处理）。` +
+      "每个单元必须恰好有一个 'local' / 'global' 标记；" +
+      '无法判断哪一段是局部坐标时，整表都不能用于应力恢复。'
     )
   }
-  if (types.length !== elementCount) {
+  if (typesLength !== elementCount) {
     return (
-      `端力表的类型标记与单元数不符：types 长度 ${types.length}、elementIds 长度 ` +
-      `${elementCount}。每个单元必须恰好有一个类型标记；长度错位时无法套用任何一套公式。`
+      `端力表的类型标记与单元数不符：types 长度 ${String(typesLength)}、` +
+      `elementIds 长度 ${elementCount}（字段缺失也按不符处理）。` +
+      '每个单元必须恰好有一个类型标记；缺类型时无法套用任何一套公式。'
     )
   }
   for (let i = 0; i < elementCount; i++) {

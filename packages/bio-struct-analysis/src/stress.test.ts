@@ -408,6 +408,22 @@ test('端力表的 bases 长度与 elementIds 不一致：整表 skipped（不�
   assert.match(item.skipped, /整表都不能用于应力恢复/)
 })
 
+test('端力表没有 bases/types（旧缓存形状）：整表 skipped，不抛 TypeError', () => {
+  // 刻意用断言构造"新契约之前的形状"：外部缓存/第三方求解器可能只给三件套。
+  // 断言说明：这是刻意的坏输入，验的是结果层对畸形输入的防线（不崩、给原因）。
+  const legacy = {
+    localEndForces: {
+      values: Float64Array.from(force12({})),
+      offsets: Uint32Array.from([0, 12]),
+      elementIds: Uint32Array.from([1]),
+    },
+  } as unknown as CaseResult
+
+  const item = expectSkipped(elementStressExtremes(beamAlongX(), legacy)[0])
+  assert.match(item.skipped, /口径标记与单元数不符|bases 长度 undefined/)
+  assert.match(item.skipped, /整表都不能用于应力恢复/)
+})
+
 test('梁 + 板混合端力表：梁照常恢复应力，板按全局分量 skipped（逐单元判口径）', () => {
   const P = 180e3
   // 单元 1：正常 frame3d 局部 12 元组（纯轴拉）；单元 2：shell4 的全局 24 元组。
