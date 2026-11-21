@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { NODE_SNAP_TOLERANCE } from '@zhuoju36/bio-struct-analysis'
-import type { MaterialDef, SectionDef, SectionProperties } from '@zhuoju36/bio-struct-analysis'
+import { NODE_SNAP_TOLERANCE, hashAnalysisModel } from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisModel,
+  MaterialDef,
+  SectionDef,
+  SectionProperties,
+} from '@zhuoju36/bio-struct-analysis'
 
 import {
   DEFAULT_RULES,
@@ -89,8 +97,8 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.deepEqual(result.model.combinations, [])
   assert.equal(
     result.fingerprint,
-    'default/v6',
-    'v5 = Timoshenko 接通（props 加 ν/Asu/Asv）；v6 = 截面改按形状注册表算特性',
+    'default/v7',
+    'v6 = 截面改按形状注册表算特性；v7 = 复合截面换算（props 加 composite 明细、多材料按 n 折算）',
   )
 })
 
@@ -475,3 +483,409 @@ test('坐标量化：跨量化边界的两点不合并，即使欧氏距离小�
     '跨边界的两点必须保持为两个结点',
   )
 })
+
+/* ─────────────────── 复合截面：换算截面 → 单元 props ─────────────────── */
+
+/** 纯相对误差断言（截面特性是 1e-3 量级，不能把分母兜到 1）。 */
+function relative(actual: number, expected: number, tolerance: number, what: string): void {
+  const error = Math.abs(actual - expected) / Math.abs(expected)
+  assert.ok(error <= tolerance, `${what}: 实际 ${actual}，期望 ${expected}，相对误差 ${error}`)
+}
+
+/** 从单元 props 取一个数值键；缺键说明派生没写出该量，测试直接失败。 */
+function propertyOf(props: Readonly<Record<string, unknown>>, key: string): number {
+  const value = props[key]
+  assert.equal(typeof value, 'number', `props.${key} 必须是数值，实际 ${String(value)}`)
+  // 断言说明：上一行的 typeof 检查已经在运行时保证它是 number（assert.equal 不参与类型收窄）。
+  return value as number
+}
+
+/** `props.composite` 的形状（派生固定结构；测试只读）。 */
+interface CompositeTraceInProps {
+  readonly eRef: number
+  readonly jApproximation: string
+  readonly parts: readonly {
+    readonly materialId: number
+    readonly role: string
+    readonly n: number
+    readonly A: number
+    readonly Iu: number
+    readonly Iv: number
+  }[]
+}
+
+function compositeTraceOf(
+  props: Readonly<Record<string, unknown>>,
+): CompositeTraceInProps {
+  const value = props['composite']
+  assert.ok(value !== undefined, '复合截面的 props 必须带可追溯的 composite 明细')
+  // 断言说明：结构由 derive 的固定写法保证（只含下面读的字段），这里只读不写。
+  return value as unknown as CompositeTraceInProps
+}
+
+const CFST_CONCRETE: MaterialDef = { id: 21, name: 'C40', kind: 'concrete', E: 3.25e10 }
+const CFST_STEEL: MaterialDef = { id: 22, name: 'Q355', kind: 'steel', E: 2.06e11 }
+
+// CFST Φ400×12（Q355）+ C40 核心；参考材料取混凝土。
+const CFST_D = 0.4
+const CFST_T = 0.012
+const CFST_DI = CFST_D - 2 * CFST_T
+const CFST_N = CFST_STEEL.E / CFST_CONCRETE.E
+const CFST_A_STEEL = (Math.PI / 4) * (CFST_D ** 2 - CFST_DI ** 2)
+const CFST_I_STEEL = (Math.PI / 64) * (CFST_D ** 4 - CFST_DI ** 4)
+const CFST_A_CORE = (Math.PI / 4) * CFST_DI ** 2
+const CFST_I_CORE = (Math.PI / 64) * CFST_DI ** 4
+const CFST_A_EQ = CFST_N * CFST_A_STEEL + CFST_A_CORE
+const CFST_I_EQ = CFST_N * CFST_I_STEEL + CFST_I_CORE
+const CFST_AS_EQ = CFST_N * 0.5 * CFST_A_STEEL + 0.9 * CFST_A_CORE
+
+const CFST_SECTION: SectionDef = {
+  id: 20,
+  name: 'CFST Φ400×12',
+  shape: 'composite',
+  params: {},
+  parts: [
+    { materialId: CFST_STEEL.id, shape: 'ring', params: { d: CFST_D, t: CFST_T }, role: 'steel' },
+    {
+      materialId: CFST_CONCRETE.id,
+      shape: 'circle',
+      params: { d: CFST_DI },
+      role: 'concrete',
+    },
+  ],
+}
+
+/** 一根 4 m 的 CFST 柱；`memberMaterialId` 决定参考材料（21 = 混凝土、22 = 钢）。 */
+function cfstModel(memberMaterialId: number, steelE = CFST_STEEL.E): StructModel {
+  return {
+    name: 'CFST 柱',
+    sections: [CFST_SECTION],
+    materials: [CFST_CONCRETE, { ...CFST_STEEL, E: steelE }],
+    members: [
+      {
+        id: 1,
+        kind: 'column',
+        sectionId: CFST_SECTION.id,
+        materialId: memberMaterialId,
+        points: [
+          [0, 0, 0],
+          [0, 0, 4],
+        ],
+      },
+    ],
+  }
+}
+
+test('派生（复合截面）：等效 A/I/As 与手算换算截面一致，props.composite 记下每块的 n', () => {
+  const result = deriveAnalysisModel(cfstModel(CFST_CONCRETE.id))
+  const props = result.model.elements[0]!.props ?? {}
+
+  assert.equal(propertyOf(props, 'E'), CFST_CONCRETE.E, '参考材料 E 进刚度矩阵')
+  relative(propertyOf(props, 'A'), CFST_A_EQ, 1e-12, '派生 A_eq')
+  relative(propertyOf(props, 'Iu'), CFST_I_EQ, 1e-12, '派生 Iu_eq')
+  relative(propertyOf(props, 'Iv'), CFST_I_EQ, 1e-12, '派生 Iv_eq')
+  relative(propertyOf(props, 'Asu'), CFST_AS_EQ, 1e-12, '派生 Asu_eq')
+  relative(propertyOf(props, 'Asv'), CFST_AS_EQ, 1e-12, '派生 Asv_eq')
+  assert.equal(propertyOf(props, 'principalAngle'), 0, '复合截面本期假定双轴对称')
+
+  const trace = compositeTraceOf(props)
+  assert.equal(trace.eRef, CFST_CONCRETE.E)
+  assert.equal(trace.jApproximation, 'transformed', '全闭口/实心 → 标准换算近似')
+  assert.deepEqual(
+    trace.parts.map((part) => [part.materialId, part.role]),
+    [
+      [CFST_STEEL.id, 'steel'],
+      [CFST_CONCRETE.id, 'concrete'],
+    ],
+  )
+  relative(trace.parts[0]!.n, CFST_N, 1e-15, '钢的模量比 n')
+  assert.equal(trace.parts[1]!.n, 1, '参考材料自身的 n 恒为 1')
+  relative(trace.parts[0]!.A, CFST_A_STEEL, 1e-15, '明细里的分区 A 是未折算值')
+  relative(trace.parts[1]!.Iu, CFST_I_CORE, 1e-15, '明细里的分区 Iu 是未折算值')
+})
+
+test('派生（复合截面）：换参考材料（构件引用钢）不改变 E_ref·A_eq / E_ref·I_eq / E_ref·J_eq', () => {
+  const asConcrete = deriveAnalysisModel(cfstModel(CFST_CONCRETE.id)).model.elements[0]!.props ?? {}
+  const asSteel = deriveAnalysisModel(cfstModel(CFST_STEEL.id)).model.elements[0]!.props ?? {}
+
+  const eConcrete = propertyOf(asConcrete, 'E')
+  const eSteel = propertyOf(asSteel, 'E')
+  assert.equal(eConcrete, CFST_CONCRETE.E)
+  assert.equal(eSteel, CFST_STEEL.E)
+
+  relative(
+    eSteel * propertyOf(asSteel, 'A'),
+    eConcrete * propertyOf(asConcrete, 'A'),
+    1e-12,
+    'E_ref·A_eq 与参考材料无关',
+  )
+  relative(
+    eSteel * propertyOf(asSteel, 'Iu'),
+    eConcrete * propertyOf(asConcrete, 'Iu'),
+    1e-12,
+    'E_ref·Iu_eq 与参考材料无关',
+  )
+  relative(
+    eSteel * propertyOf(asSteel, 'J'),
+    eConcrete * propertyOf(asConcrete, 'J'),
+    1e-12,
+    'E_ref·J_eq 与参考材料无关',
+  )
+  assert.equal(compositeTraceOf(asSteel).eRef, CFST_STEEL.E)
+})
+
+test('派生（复合截面）：改一块分区的材料 E 会改变 inputHash（props.composite 被规范化哈希覆盖）', () => {
+  const base = deriveAnalysisModel(cfstModel(CFST_CONCRETE.id))
+  const stifferSteel = deriveAnalysisModel(
+    cfstModel(CFST_CONCRETE.id, CFST_STEEL.E * 1.01),
+  )
+  assert.notEqual(
+    hashAnalysisModel(stifferSteel.model),
+    hashAnalysisModel(base.model),
+    '钢的 E 变了 → 模量比 n 与等效 A/I 都会变，inputHash 必须不同',
+  )
+})
+
+test('派生（复合截面）：给 properties 时走权威值，不做换算也不写 composite 明细', () => {
+  const section: SectionDef = {
+    ...CFST_SECTION,
+    properties: { A: 0.2, Iu: 0.003, Iv: 0.003, J: 0.006 },
+  }
+  const model: StructModel = {
+    ...cfstModel(CFST_CONCRETE.id),
+    sections: [section],
+  }
+  const props = deriveAnalysisModel(model).model.elements[0]!.props ?? {}
+  assert.equal(propertyOf(props, 'A'), 0.2)
+  assert.equal(propertyOf(props, 'J'), 0.006)
+  assert.equal(props['composite'], undefined, 'properties 是权威值，不按 parts 重算')
+})
+
+test('派生（复合截面）：SRC 用居中 H 型钢可算，J 标记 includes-open 且钢的扭转贡献 < 5%', () => {
+  const srcSection: SectionDef = {
+    id: CFST_SECTION.id,
+    name: 'SRC 600×800 + H400×400',
+    shape: 'composite',
+    params: {},
+    parts: [
+      { materialId: CFST_CONCRETE.id, shape: 'rect', params: { b: 0.6, h: 0.8 } },
+      {
+        materialId: CFST_STEEL.id,
+        shape: 'h',
+        params: { h: 0.4, b: 0.4, tw: 0.013, tf: 0.021 },
+      },
+    ],
+  }
+  const model: StructModel = {
+    ...cfstModel(CFST_CONCRETE.id),
+    sections: [srcSection],
+  }
+  const props = deriveAnalysisModel(model).model.elements[0]!.props ?? {}
+
+  // 手算换算截面：混凝土 600×800 + 居中 H400×400×13×21（参考材料 = 混凝土）。
+  const n = CFST_STEEL.E / CFST_CONCRETE.E
+  const concreteA = 0.6 * 0.8
+  const concreteIu = (0.6 * 0.8 ** 3) / 12
+  const concreteIv = (0.8 * 0.6 ** 3) / 12
+  const h = 0.4
+  const b = 0.4
+  const tw = 0.013
+  const tf = 0.021
+  const hw = h - 2 * tf
+  const steelA = 2 * b * tf + hw * tw
+  const steelIu = 2 * ((b * tf ** 3) / 12 + b * tf * ((h - tf) / 2) ** 2) + (tw * hw ** 3) / 12
+  const steelIv = (2 * tf * b ** 3 + hw * tw ** 3) / 12
+  const steelJ = (2 * b * tf ** 3 + hw * tw ** 3) / 3
+  const concreteJ = ((0.8 * 0.6 ** 3) / 3) * (1 - 0.63 * (0.6 / 0.8))
+  const steelContribution = n * steelJ
+
+  relative(propertyOf(props, 'A'), concreteA + n * steelA, 1e-12, 'SRC-H 派生 A_eq')
+  relative(propertyOf(props, 'Iu'), concreteIu + n * steelIu, 1e-12, 'SRC-H 派生 Iu_eq')
+  relative(propertyOf(props, 'Iv'), concreteIv + n * steelIv, 1e-12, 'SRC-H 派生 Iv_eq')
+  relative(propertyOf(props, 'J'), concreteJ + steelContribution, 1e-12, 'SRC-H 派生 J_eq')
+
+  const trace = compositeTraceOf(props)
+  assert.equal(trace.jApproximation, 'includes-open', '含开口分区的混合截面必须打标记')
+  const steelShare = steelContribution / (concreteJ + steelContribution)
+  assert.ok(
+    steelShare < 0.05,
+    `钢的扭转贡献占比 ${(steelShare * 100).toFixed(4)}% 应远小于 5%`,
+  )
+})
+
+test('派生（复合截面）：整体开口组合（两块 H，无闭口/实心分区）显式失败', () => {
+  const pureOpen: SectionDef = {
+    id: CFST_SECTION.id,
+    name: '整体开口组合',
+    shape: 'composite',
+    params: {},
+    parts: [
+      {
+        materialId: CFST_STEEL.id,
+        shape: 'h',
+        params: { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012 },
+        offset: [0, 0],
+      },
+      {
+        materialId: CFST_STEEL.id,
+        shape: 'h',
+        params: { h: 0.2, b: 0.2, tw: 0.008, tf: 0.012 },
+        offset: [0.25, 0],
+      },
+    ],
+  }
+  const model: StructModel = {
+    ...cfstModel(CFST_CONCRETE.id),
+    sections: [pureOpen],
+  }
+  assert.throws(() => deriveAnalysisModel(model), /整体开口截面/u)
+  assert.throws(() => deriveAnalysisModel(model), /properties/u)
+})
+
+/* ───────── 真机端到端：CFST 悬臂柱 vs 等效 Timoshenko 闭式解 ───────── */
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+
+/** `FEMRS_MODULE` 显式给了却不存在时直接失败，不悄悄跳过。 */
+const ENV_MODULE = process.env['FEMRS_MODULE']
+const ENV_MODULE_PATH =
+  ENV_MODULE === undefined || ENV_MODULE === '' ? undefined : resolve(process.cwd(), ENV_MODULE)
+if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
+  throw new Error(`FEMRS_MODULE 指向的 femrs 产物不存在: ${ENV_MODULE_PATH}`)
+}
+
+/**
+ * femrs WASM 产物候选路径。
+ *
+ * 产物不入库，找不到就**跳过**真机用例而不是让整套单元测试失败；
+ * 候选覆盖"从 worktree 根跑"与"从包子目录跑"两种 cwd，再加一个相对
+ * `derive.test.ts` 的固定深度（`packages/bio-struct-model/src` → 仓库外的 `femrs`）。
+ */
+const FEMRS_PATH = [
+  ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
+  resolve(process.cwd(), 'femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
+].find((candidate) => existsSync(candidate))
+
+/** 求解器适配层**构建产物**（`tsc -b` 的产物；用 dist 而不是源码，避免跨包加载 TS）。 */
+const FEMRS_ADAPTER_ENTRY = resolve(
+  HERE,
+  '../../bio-struct-solver-femrs/dist/index.js',
+)
+
+const E2E_SKIP =
+  FEMRS_PATH === undefined
+    ? '未找到 femrs 的 WASM 产物（先在其仓库 wasm-pack build --target nodejs，或设 FEMRS_MODULE）'
+    : !existsSync(FEMRS_ADAPTER_ENTRY)
+      ? '未找到 bio-struct-solver-femrs 的构建产物（先执行 tsc -b）'
+      : false
+
+/** 适配层的最小结构类型：只声明本用例用到的两个导出。 */
+interface E2ESolver {
+  solve(model: AnalysisModel): Promise<{
+    readonly cases: Record<string, { readonly displacements?: readonly number[] }>
+  }>
+}
+
+interface E2ESolverModule {
+  readonly FemrsSolver: new (options: {
+    readonly load: () => unknown
+    readonly derivationFingerprint?: string
+  }) => E2ESolver
+  readonly createNodeLoader: (options: { readonly modulePath: string }) => () => unknown
+}
+
+/**
+ * 动态加载求解器适配层。
+ *
+ * 为什么跨包用相对路径动态 import：本任务的文件所有权只覆盖 `bio-struct-model`，
+ * 不能往 `bio-struct-solver-femrs` 里加集成测试；但"真机端到端"必须跑真实内核。
+ * 动态 import 的路径是**构建产物**，与包导出完全等价。
+ */
+async function loadFemrsAdapter(): Promise<E2ESolverModule> {
+  const loaded: unknown = await import(pathToFileURL(FEMRS_ADAPTER_ENTRY).href)
+  if (typeof loaded !== 'object' || loaded === null) {
+    throw new Error('bio-struct-solver-femrs 的模块导出不是对象')
+  }
+  // 断言说明：ESM 命名空间对象；两个键下面逐个用 typeof 检查后才放进结果。
+  const record = loaded as Record<string, unknown>
+  const solver = record['FemrsSolver']
+  const loader = record['createNodeLoader']
+  if (typeof solver !== 'function' || typeof loader !== 'function') {
+    throw new Error(
+      'bio-struct-solver-femrs 的导出不符合预期：缺 FemrsSolver / createNodeLoader',
+    )
+  }
+  return {
+    // 断言说明：上面已确认两者是函数；构造函数在 typeof 下与普通函数无法区分，
+    // 这是 JS 的固有局限，运行时会立刻暴露而不是静默。
+    FemrsSolver: solver as E2ESolverModule['FemrsSolver'],
+    createNodeLoader: loader as E2ESolverModule['createNodeLoader'],
+  }
+}
+
+test(
+  '真机端到端：CFST 悬臂柱（4 m，端部 1000 N）与等效 Timoshenko 闭式解对拍，相对误差 < 1e-9',
+  { skip: E2E_SKIP },
+  async (t) => {
+    const derived = deriveAnalysisModel(cfstModel(CFST_CONCRETE.id))
+    const props = derived.model.elements[0]!.props ?? {}
+    const E = propertyOf(props, 'E')
+    const I = propertyOf(props, 'Iu')
+    const As = propertyOf(props, 'Asu')
+
+    // ① 派生出的等效截面必须与手算换算截面一致：E_ref·A_eq、E_ref·I_eq 与参考材料无关。
+    relative(E * propertyOf(props, 'A'), CFST_CONCRETE.E * CFST_A_EQ, 1e-12, 'E_ref·A_eq')
+    relative(E * I, CFST_CONCRETE.E * CFST_I_EQ, 1e-12, 'E_ref·I_eq')
+
+    // ② 真机求解：4 m 悬臂柱，柱底全约束，柱顶 +X 方向 1000 N。
+    const P = 1000
+    const L = 4
+    const model: AnalysisModel = {
+      ...derived.model,
+      restraints: [{ node: 1, fixed: 0b111111 }],
+      loadCases: [
+        {
+          name: '端部集中力',
+          forces: [{ node: 2, dof: 0, value: P }],
+        },
+      ],
+    }
+    const adapter = await loadFemrsAdapter()
+    const modulePath = FEMRS_PATH
+    assert.ok(modulePath !== undefined, 'E2E_SKIP 为 false 时 femrs 产物必须存在')
+    const solver = new adapter.FemrsSolver({
+      load: adapter.createNodeLoader({ modulePath }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const result = await solver.solve(model)
+    const displacements = result.cases['端部集中力']?.displacements
+    assert.ok(displacements !== undefined, '单工况静力求解必须给出位移')
+
+    // ③ 等效匀质悬臂梁 + Timoshenko：δ = P·L³/(3·E·I) + P·L/(G·A_s)。
+    // 材料都没给 ν → 派生不写 nu → wasm 绑定层用兼容缺省 0.3（与 femrs 集成测试同一口径）。
+    const nu = 0.3
+    const G = E / (2 * (1 + nu))
+    const analytic = (P * L ** 3) / (3 * E * I) + (P * L) / (G * As)
+    const dofs = derived.model.dofs ?? 6
+    const index = (2 - 1) * dofs + 0 // 结点 2、自由度 0（X 平动）
+    const computed = displacements[index]
+    assert.ok(computed !== undefined, '端部位移必须存在')
+
+    const error = Math.abs((computed - analytic) / analytic)
+    t.diagnostic(
+      `CFST 悬臂柱端部位移：计算 ${computed.toExponential(6)} m，` +
+        `Timoshenko ${analytic.toExponential(6)} m（弯曲 ${(
+          (P * L ** 3) / (3 * E * I)
+        ).toExponential(6)} + 剪切 ${((P * L) / (G * As)).toExponential(6)}），` +
+        `相对误差 ${error.toExponential(3)}`,
+    )
+    assert.ok(
+      error < 1e-9,
+      `相对误差 ${error.toExponential(3)} 超限：计算 ${computed} vs 解析 ${analytic}`,
+    )
+  },
+)
+

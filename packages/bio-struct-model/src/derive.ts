@@ -78,6 +78,14 @@ export interface DerivationRules {
 export interface ResolvedDefinitions {
   readonly section: SectionDef
   readonly material: MaterialDef
+  /**
+   * 文档里的材料表（id → `MaterialDef`）。
+   *
+   * 复合截面的分区各自引用一种材料，换算截面要按 `n_i = E_i / E_ref` 折算，
+   * 所以 `propsFor` 必须能把整张材料表传给形状公式。`material` 是**参考材料**
+   * （构件 `materialId` 指向的那一个），`materials` 用来查各分区的 E。
+   */
+  readonly materials: ReadonlyMap<number, MaterialDef>
 }
 
 /** 分析模型结点自由度：frame3d 为 3 平动 + 3 转动。 */
@@ -236,11 +244,23 @@ function sectionPrincipalAngle(section: SectionDef): number | undefined {
 }
 
 /**
+ * `sectionProps` 的换算输入：材料表 + 参考材料 E。
+ *
+ * 复合截面按 `n_i = E_i / E_ref` 把各分区折成参考材料，所以形状公式需要
+ * **整张材料表**与**参考材料 E**；单材料形状忽略这两项。
+ */
+interface SectionComputeInputs {
+  readonly materials: ReadonlyMap<number, MaterialDef>
+  /** 参考材料 E（Pa）= 构件 `materialId` 指向材料的 E。 */
+  readonly referenceModulus: number
+}
+
+/**
  * 截面属性 → 单元 props 的**唯一**解释路径。
  *
  * 两种来源互斥且优先级固定：
  *  1. `properties.A/Iu/Iv/J` —— 显式特性，**权威**；
- *  2. `shape` 对应的内置形状公式（`section-shapes.ts`）—— `compute(params)`。
+ *  2. `shape` 对应的内置形状公式（`section-shapes.ts`）—— `compute(params, context)`。
  *
  * 同时给出时以 `properties` 为准，且**不再输出 b/h**：否则适配层可能拿尺寸
  * 覆盖掉用户明确给出的特性，得到"看起来算对了、其实用了另一套截面"的结果。
@@ -252,6 +272,21 @@ function sectionPrincipalAngle(section: SectionDef): number | undefined {
  * `as_y = As(局部 y)`、`as_z = As(局部 z)`。这个映射是本次接线的关键约定，
  * 由 `bio-struct-solver-femrs` 的测试钉住。
  *
+ * ## 复合截面（`shape === 'composite'`）
+ *
+ * `compute` 拿不到 `member`（形状公式只认几何），所以**参考材料**在这里解析：
+ * `referenceModulus = 构件 materialId 指向材料的 E`，连同整张 `materials` 表
+ * 一起传进 context。各分区按 `n_i = E_i / E_ref` 折算成参考材料的等效截面，
+ * 求解器只看到单材料的 `E_ref` 与等效 `A/Iu/Iv/J/As`。
+ *
+ * 派生结果额外写一个**可追溯**的 `props.composite = { eRef, jApproximation, parts }`：
+ * 每块给 `materialId / role / n / A / Iu / Iv`（`A/Iu/Iv` 是**未折算**的自身特性），
+ * `jApproximation` 标记 J 的来源（`'transformed'` = 全闭口/实心；
+ * `'includes-open'` = 含开口分区但由闭口/实心块承担扭转的混合截面）。
+ * 它不影响求解，但让计算书能回答"这个等效刚度是怎么折出来的"，
+ * 也让"改一块的材料 E"必然改变 `inputHash`（props 参与规范化哈希）。
+ * 纯开口组合（整体开口截面）在 compute 里直接失败，不会走到这里。
+ *
  * `principalAngle` 两条路径都写：它描述的是截面**方向**，与特性来源无关。
  * 显式给出时以用户值为准，否则用形状公式的几何值，再否则写 0。
  * **本期只把它写进 props，不叠加到 `bDir/hDir`**——主轴在适配层的应用是下一步任务
@@ -260,7 +295,10 @@ function sectionPrincipalAngle(section: SectionDef): number | undefined {
  * `centroidOffset`（tee/channel 等形心偏移）同样只进 props：本期约定"控制点即形心轴"，
  * 内核没有单元偏心，传过去也无处安放。
  */
-function sectionProps(section: SectionDef): Readonly<Record<string, unknown>> {
+function sectionProps(
+  section: SectionDef,
+  inputs: SectionComputeInputs,
+): Readonly<Record<string, unknown>> {
   const explicitAngle = sectionPrincipalAngle(section)
   const properties = section.properties
   if (properties !== undefined) {
@@ -309,10 +347,12 @@ function sectionProps(section: SectionDef): Readonly<Record<string, unknown>> {
     params[key] = value
   }
 
-  const computed = spec.compute(
-    params,
-    section.outline === undefined ? {} : { outline: section.outline },
-  )
+  const computed = spec.compute(params, {
+    materials: inputs.materials,
+    referenceModulus: inputs.referenceModulus,
+    ...(section.outline === undefined ? {} : { outline: section.outline }),
+    ...(section.parts === undefined ? {} : { parts: section.parts }),
+  })
   const props: Record<string, unknown> = {
     A: computed.A,
     Iu: computed.Iu,
@@ -328,6 +368,24 @@ function sectionProps(section: SectionDef): Readonly<Record<string, unknown>> {
   props['principalAngle'] = explicitAngle ?? computed.principalAngle ?? 0
   if (computed.centroidOffset !== undefined) {
     props['centroidOffset'] = [computed.centroidOffset[0], computed.centroidOffset[1]]
+  }
+  // 复合截面的换算明细：只进 props 供追溯（求解器不读它）。逐项复制成普通对象，
+  // 不让 props 引用形状公式的返回值——IR 要能被规范化哈希，引用内部结构容易出事。
+  if (computed.composite !== undefined) {
+    props['composite'] = {
+      eRef: computed.composite.eRef,
+      // J 的来源标记：'transformed'（全闭口/实心）或 'includes-open'（含开口、
+      // 但由闭口/实心块承担扭转的混合截面）。下游据此判断 J 可否直接用于扭转敏感验算。
+      jApproximation: computed.composite.jApproximation,
+      parts: computed.composite.parts.map((part) => ({
+        materialId: part.materialId,
+        role: part.role,
+        n: part.n,
+        A: part.A,
+        Iu: part.Iu,
+        Iv: part.Iv,
+      })),
+    }
   }
   return props
 }
@@ -353,7 +411,7 @@ export const DEFAULT_RULES: DerivationRules = {
         )
     }
   },
-  propsFor: (member, { section, material }) => {
+  propsFor: (member, { section, material, materials }) => {
     // 截面方向（相对模型坐标系）：宽沿 u、高沿 v。
     // 局部轴是求解器相关的，所以这里给的是**全局方向**，
     // 由求解器适配层投影到它自己的局部轴上。
@@ -365,7 +423,9 @@ export const DEFAULT_RULES: DerivationRules = {
       // 人读的截面名 + 引用 id，保留下来便于结果与计算书追溯。
       section: section.name,
       sectionId: section.id,
-      ...sectionProps(section),
+      // 参考材料就是构件 materialId 指向的材料（`material`）：复合截面按它折算，
+      // 单材料截面也用它——两条路径共用同一个 E 来源，不会出现"截面说钢、构件是混凝土"。
+      ...sectionProps(section, { materials, referenceModulus: material.E }),
       bDir: frame.u,
       hDir: frame.v,
       // 泊松比 ν 决定剪切模量 `G = E/(2(1+ν))`，同时用于剪切变形与扭转刚度 `GJ`。
@@ -394,9 +454,13 @@ export const DEFAULT_RULES: DerivationRules = {
   // 同一个矩形截面的 J 也从适配层近似换成 Saint-Venant 公式，旧缓存必须失效（v4 → v5）。
   // v4 → v5：内核默认改为 Timoshenko，单元 props 新增 ν 与主方向剪切面积 Asu/Asv。
   // v5 → v6：截面改为"按形状注册表算 A/Iu/Iv/J/W/As"，props 形状再次变化
-  // （不再有 b/h、多了 Wu/principalAngle/centroidOffset，矩形 J 换成 Saint-Venant），
-  // 同一条 v5 已经不足以标识合并后的规则集，必须再升一版。
-  fingerprint: 'default/v6',
+  // （不再有 b/h、多了 Wu/principalAngle/centroidOffset，矩形 J 换成 Saint-Venant）。
+  // v6 → v7：**复合截面换算**。`composite` 形状按分区材料折算成参考材料的等效
+  // A/Iu/Iv/J/As，并新增 `props.composite = { eRef, parts: [...] }`。
+  // 同一份文档现在可能派生出与 v6 完全不同的单元刚度（多材料按 n 折算），
+  // 旧缓存必须失效；同时"改一块分区的材料 E"会改动 props.composite 与等效量，
+  // 因此 `inputHash` 自动覆盖，不需要额外的手维护字段清单。
+  fingerprint: 'default/v7',
 }
 
 /** 派生结果。 */
@@ -1480,6 +1544,13 @@ export function deriveAnalysisModel(
     model.materials === undefined
       ? []
       : requireCollection<MaterialDef>(model.materials, 'materials')
+  // 材料表供复合截面按分区 materialId 查 E。**首个同名 id 生效**，与
+  // `resolveMaterial` 的 `find` 语义一致——重复 id 由文档校验器报错，
+  // 但派生也不能因为"map 用后来者覆盖"而与显式材料解析分裂。
+  const materialById = new Map<number, MaterialDef>()
+  for (const material of materials) {
+    if (!materialById.has(material.id)) materialById.set(material.id, material)
+  }
   const supports =
     model.supports === undefined ? [] : requireCollection<Support>(model.supports, 'supports')
   const patterns =
@@ -1536,7 +1607,7 @@ export function deriveAnalysisModel(
 
     const nodeIds = member.points.map(nodeOf)
     const props: Record<string, unknown> = {
-      ...rules.propsFor(member, { section, material }),
+      ...rules.propsFor(member, { section, material, materials: materialById }),
       E,
       // 质量密度进 props：自重由求解器按 density × A × L × g 施加，
       // 只写 gravity 系数而没有 density 会让内核把自重当 0（静默偏小）。

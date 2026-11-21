@@ -152,9 +152,10 @@ export interface DocumentMember {
  *  - 一律小写：`h` 不再写 `H`——参数 `h` 就是截面高，形状再叫 `H`
  *    会在 `shape: 'H'` 与 `params.h` 之间制造"大小写靠人记"的隐性错误；
  *  - `T` → `tee`：`T` 与厚度 `t` 在视觉与输入上无法区分；
- *  - 删掉 `composite`：单材料 `SectionDef` 表达不了"钢-混组合截面"，
- *    占位符只会让用户以为能算，实际派生只会报错。组合截面需要的是
- *    "多材料 + 各材料分块"的契约，属于将来的 major 演进。
+ *  - `composite` 是**唯一一个不描述单一几何、而描述"多个分区"**的形状：
+ *    它的构成不放在 `params`，而是放在 `SectionDef.parts`（见 {@link CompositePart}）。
+ *    它不进截面库的 `SECTION_SHAPES` 清单——库条目没有 `parts` 字段，
+ *    导入一条没有分区的组合截面等于一张空壳。
  */
 export type SectionShape =
   | 'rect'
@@ -167,6 +168,7 @@ export type SectionShape =
   | 'angle'
   | 'zed'
   | 'polygon'
+  | 'composite'
 
 /**
  * 截面特性。
@@ -227,6 +229,45 @@ export type DefinitionOrigin =
       readonly entryId: string
     }
 
+/** 组合截面分区的角色。只用于验算取用与计算书表述，**不参与刚度折算**。 */
+export type CompositePartRole = 'steel' | 'concrete' | 'liner' | 'other'
+
+/**
+ * 复合截面的一个分区：一块几何 + 一种材料。
+ *
+ * 这是 SAP2000 Section Designer / MIDAS 组合截面模板的同一套架构：
+ * **几何构成（分区）与力学折算（换算截面）分开**。求解器内核每个单元只吃一个
+ * `E`，所以派生层把各分区按模量比 `n_i = E_i / E_ref` 折算成参考材料的等效截面
+ * （`A_eq / I_eq / J_eq / As_eq`），内核看到的是单材料的 `E_ref`。
+ *
+ * 分区的几何与材料都**引用文档里的定义**（ADR-0017 §六），不是字面量：
+ *  - `materialId` 必须指向文档中的 `MaterialDef`；
+ *  - `shape` 必须是**非 composite** 的已注册形状——不允许嵌套复合截面：
+ *    嵌套会让"参考材料"的语义套娃（内层换算用哪个 E_ref？）且换算截面
+ *    不再满足"一次性折算"的不变式，本期直接禁止。
+ */
+export interface CompositePart {
+  /** 分区材料 id；必须指向文档中存在的 `MaterialDef`（E 决定模量比）。 */
+  readonly materialId: number
+  /** 分区形状；必须是**非 composite** 的已注册形状（不允许嵌套复合）。 */
+  readonly shape: SectionShape
+  /** 形状参数（米），语义与该形状 `params` 完全一致（见 `section-shapes.ts` 参数表）。 */
+  readonly params: Readonly<Record<string, number>>
+  /**
+   * 分区**形心**相对截面参考点（构件控制点所在的点）的偏移（米），`[Δb, Δh]`：
+   * 第一项沿 b（局部 u）方向、第二项沿 h（局部 v）方向。缺省 `[0, 0]`。
+   *
+   * 注意它是**形心**偏移，不是"轮廓包围盒中心"偏移：钢骨偏心、多腔钢管的分腔
+   * 都是直接给形心位置，形状自身的形心偏移（如 T 形）由该形状的公式内部处理，
+   * 这里不必也不该再加一次。
+   */
+  readonly offset?: readonly [number, number]
+  /** 分区角色，用于验算取用与计算书表述；缺省按 `'other'` 处理。 */
+  readonly role?: CompositePartRole
+  /** 轮廓点列（米，逆时针，首尾不必重复）；`shape: 'polygon'` 时用，语义同 `SectionDef.outline`。 */
+  readonly outline?: readonly (readonly [number, number])[]
+}
+
 /**
  * 截面定义。
  *
@@ -283,6 +324,23 @@ export interface SectionDef {
    * 也无法给出"第几个点错了"的可操作报错，界面还得自己反序列化。
    */
   readonly outline?: readonly (readonly [number, number])[]
+  /**
+   * 组合截面的分区（`shape === 'composite'` 时**必填**，至少 2 个）。
+   *
+   * **参考材料**就是 `DocumentMember.materialId` 指向的那个材料——不是这里某个分区
+   * 的材料，也不是新加的字段。CFST 里通常引用混凝土：钢壳按 `n = E_steel / E_concrete`
+   * 折算成混凝土，等效截面用混凝土的 `E_ref` 进刚度矩阵；把参考材料换成钢
+   * （构件引用钢）会得到另一组 `n` 与 `A_eq/I_eq`，但 `E_ref·A_eq`、`E_ref·I_eq`
+   * **不变**——这是换算截面的核心不变式，也是换参考材料不会改结构响应的保证。
+   *
+   * 为什么参考材料挂在**构件**而不是截面上：同一个组合截面定义可以被不同材料的
+   * 构件引用，而"用哪种材料作基准"对同一根构件是唯一的（它的 `E` 由 `materialId`
+   * 决定）。把参考材料放进截面，会出现"截面说用钢、构件材料是混凝土"的分裂。
+   *
+   * 非 `composite` 形状给出 `parts` 是**错误**（校验器报 error）：那会让用户以为
+   * 分区参与了计算，实际派生只按单材料形状算，分区被静默忽略。
+   */
+  readonly parts?: readonly CompositePart[]
   /** 截面来源；省略视为手工填写。只用于溯源/去重，不驱动计算（ADR-0019 §二）。 */
   readonly origin?: DefinitionOrigin
 }
