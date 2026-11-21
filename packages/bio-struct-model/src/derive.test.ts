@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { NODE_SNAP_TOLERANCE, hashAnalysisModel } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  DocumentLoadCase,
   LoadPattern,
   MaterialDef,
   Point3,
@@ -14,6 +15,7 @@ import type {
   SectionProperties,
   Support,
   SurfaceLoad,
+  TimeHistorySettings,
 } from '@zhuoju36/bio-struct-analysis'
 
 import {
@@ -105,12 +107,10 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v14',
-    'v6 = 截面改按形状注册表算特性；v7 = 复合截面换算；v8 = 板/墙开始派生成 shell4；' +
-      'v9 = 面荷载接通壳单元（楼面/墙面压力进 IR）；v10 = IR 携带分析类型（linear/modal/buckling）；' +
-      'v11 = load-only 虚面无单元 + 时程进 analysisOptions；' +
-      'v12 = 变截面按桩号细分派生；v13 = 上述两条合并；' +
-      'v13 亦含 nonlinear-static 派生共旋单元；v14 = 变截面细分与非线性单元类型同时落地的合并规则集',
+    'default/v15',
+    'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
+      'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
+      'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告',
   )
 })
 
@@ -1709,10 +1709,11 @@ test(
 
 // ── 分析类型进 IR（v10） ──────────────────────────────────────────
 
-/** 在门式刚架夹具上挂一份分析设置；只关心 `type`，其余字段取缺省。 */
+/** 在门式刚架夹具上挂一份分析设置；只关心 `type` / 阻尼 / 时程积分参数。 */
 function withAnalysisType(
   type: 'linear' | 'nonlinear-static' | 'modal' | 'buckling' | 'p-delta' | 'time-history',
   damping?: { ratio: number; rayleigh?: readonly [number, number] },
+  timeHistory?: { dt: number; steps: number; rayleighMass?: number; rayleighStiffness?: number },
 ): StructModel {
   return {
     ...portalFrame(),
@@ -1732,9 +1733,13 @@ function withAnalysisType(
               ...(damping.rayleigh === undefined ? {} : { rayleigh: damping.rayleigh }),
             },
           }),
+      ...(timeHistory === undefined ? {} : { timeHistory }),
     },
   }
 }
+
+/** 合法的时程积分参数（2 s 总时长）：时程文档必须显式给出。 */
+const TIME_HISTORY_SETTINGS = { dt: 0.01, steps: 200 } as const
 
 test('派生：analysisConfig.type=linear 不写进 IR（缺省语义，旧 IR 逐位不变）', () => {
   const explicitLinear = deriveAnalysisModel(withAnalysisType('linear'))
@@ -1760,26 +1765,68 @@ test('派生：buckling 写进 IR 并带缺省模态数', () => {
   assert.deepEqual(result.model.analysisOptions, { numModes: 10 })
 })
 
-test('派生：time-history 写进 IR 并带缺省积分参数（文档层目前没有 dt/steps 字段）', () => {
-  const result = deriveAnalysisModel(withAnalysisType('time-history'))
+test('派生：time-history 的 dt/steps 从文档读（不再有代码里的权宜缺省）', () => {
+  const result = deriveAnalysisModel(
+    withAnalysisType('time-history', undefined, TIME_HISTORY_SETTINGS),
+  )
   assert.equal(result.model.analysisType, 'time-history')
   assert.deepEqual(result.model.analysisOptions, {
-    timeHistory: { dt: 0.01, steps: 100 },
+    timeHistory: { dt: 0.01, steps: 200 },
   })
 })
 
-test('派生：time-history 从文档读 Rayleigh 系数 [α, β]', () => {
+test('派生：time-history 缺 analysisConfig.timeHistory → 显式失败（不替你猜一组默认值）', () => {
+  assert.throws(
+    () => deriveAnalysisModel(withAnalysisType('time-history')),
+    /analysis-time-history-missing/,
+  )
+  // 坏值同样显式失败：不是"退回缺省"。
+  for (const settings of [
+    { dt: 0, steps: 100 },
+    { dt: Number.NaN, steps: 100 },
+    { dt: 0.01, steps: 0 },
+    { dt: 0.01, steps: 2.5 },
+  ]) {
+    assert.throws(
+      () => deriveAnalysisModel(withAnalysisType('time-history', undefined, settings)),
+      /analysis-time-history-(dt|steps)-invalid/,
+      `timeHistory=${JSON.stringify(settings)} 必须显式失败`,
+    )
+  }
+})
+
+test('派生：time-history 从文档读 timeHistory 的 Rayleigh 系数（优先于通用阻尼设置）', () => {
   const result = deriveAnalysisModel(
-    withAnalysisType('time-history', { ratio: 0, rayleigh: [0.5, 0.002] }),
+    withAnalysisType(
+      'time-history',
+      { ratio: 0, rayleigh: [0.9, 0.009] },
+      { ...TIME_HISTORY_SETTINGS, rayleighMass: 0.5, rayleighStiffness: 0.002 },
+    ),
   )
   assert.deepEqual(result.model.analysisOptions, {
-    timeHistory: { dt: 0.01, steps: 100, rayleighMass: 0.5, rayleighStiffness: 0.002 },
+    timeHistory: { dt: 0.01, steps: 200, rayleighMass: 0.5, rayleighStiffness: 0.002 },
+  })
+})
+
+test('派生：time-history 未给 timeHistory 的 Rayleigh 时回落到 damping.rayleigh', () => {
+  const result = deriveAnalysisModel(
+    withAnalysisType(
+      'time-history',
+      { ratio: 0, rayleigh: [0.5, 0.002] },
+      TIME_HISTORY_SETTINGS,
+    ),
+  )
+  assert.deepEqual(result.model.analysisOptions, {
+    timeHistory: { dt: 0.01, steps: 200, rayleighMass: 0.5, rayleighStiffness: 0.002 },
   })
 })
 
 test('派生：time-history 只给阻尼比 ratio → 显式失败（ζ→Rayleigh 需要频率，派生阶段没有）', () => {
   assert.throws(
-    () => deriveAnalysisModel(withAnalysisType('time-history', { ratio: 0.05 })),
+    () =>
+      deriveAnalysisModel(
+        withAnalysisType('time-history', { ratio: 0.05 }, TIME_HISTORY_SETTINGS),
+      ),
     /阻尼比/,
   )
 })
@@ -1788,15 +1835,32 @@ test('派生：time-history 的 Rayleigh 系数非法 → 显式失败（不当�
   assert.throws(
     () =>
       deriveAnalysisModel(
-        withAnalysisType('time-history', { ratio: 0, rayleigh: [Number.NaN, 0] }),
+        withAnalysisType(
+          'time-history',
+          { ratio: 0, rayleigh: [Number.NaN, 0] },
+          TIME_HISTORY_SETTINGS,
+        ),
       ),
     /非法/,
+  )
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        withAnalysisType(
+          'time-history',
+          undefined,
+          { ...TIME_HISTORY_SETTINGS, rayleighMass: -1 },
+        ),
+      ),
+    /analysis-time-history-rayleigh-invalid/,
   )
 })
 
 test('派生：linear → time-history 改变 inputHash（旧静力结果必须失效）', () => {
   const linear = deriveAnalysisModel(withAnalysisType('linear'))
-  const timeHistory = deriveAnalysisModel(withAnalysisType('time-history'))
+  const timeHistory = deriveAnalysisModel(
+    withAnalysisType('time-history', undefined, TIME_HISTORY_SETTINGS),
+  )
   assert.notEqual(
     hashAnalysisModel(linear.model),
     hashAnalysisModel(timeHistory.model),
@@ -2560,4 +2624,216 @@ test('派生：settlement / springs 参与 inputHash（换沉降必须让旧结�
     hashAnalysisModel(derived.model),
   )
   assert.equal(new Set(hashes).size, 3, '沉降值不同 → 三个不同的 inputHash')
+})
+
+/* ─────────── 文档层时程输入（timeSeries）→ IR（v15）─────────── */
+
+/** 在门式刚架夹具上挂一条时程工况；`patterns` 为空（时程分析只按 timeSeries 施加）。 */
+function timeSeriesDocument(
+  timeSeries: unknown,
+  patch: {
+    readonly patterns?: unknown
+    readonly settings?: TimeHistorySettings
+  } = {},
+): StructModel {
+  return {
+    ...portalFrame(),
+    ...(patch.patterns === undefined ? {} : { patterns: patch.patterns as readonly LoadPattern[] }),
+    loadCases: [
+      { id: 1, name: '时程', patterns: [], timeSeries } as unknown as DocumentLoadCase,
+    ],
+    analysisConfig: {
+      type: 'time-history',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+      timeHistory: patch.settings ?? { dt: 0.01, steps: 200 },
+    },
+  }
+}
+
+test('派生：timeSeries 原样转写进 IR 的 loadCases[].timeSeries（文档 → IR）', () => {
+  const result = deriveAnalysisModel(
+    timeSeriesDocument([
+      { node: 2, dof: 2, kind: 'const', a: -1000 },
+      { node: 1, dof: 3, kind: 'linear', a: 0, b: 50 },
+      { node: 2, dof: 1, kind: 'trig', a: 200, b: 0.5, c: 0.25 },
+    ]),
+  )
+  const loadCase = result.model.loadCases?.[0]
+  assert.ok(loadCase?.timeSeries, 'IR 必须带 timeSeries')
+  assert.deepEqual(loadCase.timeSeries, [
+    { node: 2, dof: 2, kind: 'const', a: -1000 },
+    { node: 1, dof: 3, kind: 'linear', a: 0, b: 50 },
+    { node: 2, dof: 1, kind: 'trig', a: 200, b: 0.5, c: 0.25 },
+  ])
+  // 时程荷载不经过样式展开：forces / elementLoads 为空数组。
+  assert.deepEqual(loadCase.forces, [])
+  assert.deepEqual(loadCase.elementLoads, [])
+  // 积分参数从文档读，不是代码缺省。
+  assert.deepEqual(result.model.analysisOptions, {
+    timeHistory: { dt: 0.01, steps: 200 },
+  })
+})
+
+test('派生：inputHash 覆盖 timeSeries 的每个字段（改任一项旧结果必须过期）', () => {
+  const base = [
+    { node: 2, dof: 2, kind: 'const', a: -1000 },
+  ]
+  const variants: unknown[][] = [
+    [{ node: 2, dof: 2, kind: 'const', a: -2000 }],
+    [{ node: 2, dof: 1, kind: 'const', a: -1000 }],
+    [{ node: 1, dof: 2, kind: 'const', a: -1000 }],
+    [{ node: 2, dof: 2, kind: 'linear', a: -1000 }],
+  ]
+  const baseHash = hashAnalysisModel(deriveAnalysisModel(timeSeriesDocument(base)).model)
+  for (const variant of variants) {
+    const hash = hashAnalysisModel(deriveAnalysisModel(timeSeriesDocument(variant)).model)
+    assert.notEqual(hash, baseHash, `timeSeries=${JSON.stringify(variant)} 必须改变 inputHash`)
+  }
+})
+
+test('派生：时程工况 patterns 为空但给了 timeSeries → 合法；两者都空 → 显式失败', () => {
+  // 空 patterns + timeSeries：时程荷载就是外载。
+  assert.doesNotThrow(() =>
+    deriveAnalysisModel(timeSeriesDocument([{ node: 2, dof: 2, kind: 'const', a: -1 }])),
+  )
+  // 两者都空：工况没有任何荷载却会以"已求解"进结果，必须显式失败。
+  assert.throws(
+    () => deriveAnalysisModel(timeSeriesDocument([])),
+    /case-patterns-empty/,
+  )
+})
+
+test('派生：时程荷载引用不存在的结点 / 越界 dof / 非法参数 → 显式失败', () => {
+  const cases: { label: string; timeSeries: unknown; pattern: RegExp }[] = [
+    {
+      label: '结点不存在',
+      timeSeries: [{ node: 99, dof: 2, kind: 'const', a: 1 }],
+      pattern: /timeseries-node-missing/,
+    },
+    {
+      label: 'dof 越界',
+      timeSeries: [{ node: 2, dof: 6, kind: 'const', a: 1 }],
+      pattern: /timeseries-dof-invalid/,
+    },
+    {
+      label: '未知 kind',
+      timeSeries: [{ node: 2, dof: 2, kind: 'impulse', a: 1 }],
+      pattern: /timeseries-kind-invalid/,
+    },
+    {
+      label: 'a 非有限',
+      timeSeries: [{ node: 2, dof: 2, kind: 'const', a: Number.NaN }],
+      pattern: /timeseries-a-invalid/,
+    },
+    {
+      label: 'trig 周期非正',
+      timeSeries: [{ node: 2, dof: 2, kind: 'trig', a: 1, b: 0 }],
+      pattern: /timeseries-period-invalid/,
+    },
+    {
+      label: '条目不是对象',
+      timeSeries: [42],
+      pattern: /document-malformed/,
+    },
+    {
+      label: 'timeSeries 不是数组',
+      timeSeries: { node: 2 },
+      pattern: /document-malformed/,
+    },
+  ]
+  for (const item of cases) {
+    assert.throws(
+      () => deriveAnalysisModel(timeSeriesDocument(item.timeSeries)),
+      item.pattern,
+      `${item.label} 必须显式失败`,
+    )
+  }
+})
+
+/* ────────── 几何非线性 + 板/墙：板墙仍是线性壳（v15 警告）────────── */
+
+test('派生：nonlinear-static 且模型含板/墙 → 给出"板墙仍是线性壳"的警告', () => {
+  const result = deriveAnalysisModel(
+    slabModel({
+      analysisConfig: {
+        type: 'nonlinear-static',
+        discretization: { segmentsPerMember: 1 },
+        assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+      },
+    }),
+  )
+  assert.ok(
+    result.model.elements.some((element) => element.type === 'shell4'),
+    '夹具必须真的派生出壳单元，否则这条警告测不到',
+  )
+  const warning = result.warnings.find(
+    (candidate) => candidate.code === 'shell-linear-in-nonlinear-static',
+  )
+  assert.ok(warning, 'warnings=[] 会让用户以为是全模型大位移')
+  assert.ok(warning.message.includes('几何非线性只作用于梁柱（共旋单元）'))
+  assert.ok(warning.message.includes('板/墙仍按小位移线性壳计算'))
+  assert.ok(warning.message.includes('共旋壳'), '文案要给出解除条件（内核新增共旋壳）')
+})
+
+test('派生：linear 或纯梁柱非线性 → 不产生板墙线性壳警告（只在真有问题时报）', () => {
+  const linear = deriveAnalysisModel(
+    slabModel({
+      analysisConfig: {
+        type: 'linear',
+        discretization: { segmentsPerMember: 1 },
+        assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+      },
+    }),
+  )
+  assert.equal(
+    linear.warnings.some((warning) => warning.code === 'shell-linear-in-nonlinear-static'),
+    false,
+    '线性分析下"板墙是线性壳"本来就是正确模型',
+  )
+
+  const framesOnly = deriveAnalysisModel(
+    withAnalysisType('nonlinear-static'),
+  )
+  assert.equal(
+    framesOnly.warnings.some((warning) => warning.code === 'shell-linear-in-nonlinear-static'),
+    false,
+    '没有板/墙时不该报',
+  )
+})
+
+/* ────────────── 变截面总段数上限：派生层独立再校验 ────────────── */
+
+test('变截面：桩号数 > 64 → 派生显式失败（不依赖文档校验器）', () => {
+  const stations = Array.from({ length: 65 }, (_, index) => ({
+    at: index / 64,
+    sectionId: index % 2 === 0 ? 11 : 12,
+  }))
+  assert.throws(
+    () => deriveAnalysisModel(taperedCantilever({ taper: { kind: 'linear', stations } })),
+    /taper-stations-too-many/,
+  )
+})
+
+test('变截面：单构件总段数 > 256 → 派生显式失败（桩号与份数各自合法也拦）', () => {
+  const stations = Array.from({ length: 6 }, (_, index) => ({
+    at: index / 5,
+    sectionId: index % 2 === 0 ? 11 : 12,
+  }))
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        taperedCantilever({ taper: { kind: 'linear', stations }, taperSegments: 64 }),
+      ),
+    /taper-total-segments-exceeded/,
+  )
+  // 256 段正好是上限：应当算得出来（边界允许）。
+  const atLimit = Array.from({ length: 5 }, (_, index) => ({
+    at: index / 4,
+    sectionId: index % 2 === 0 ? 11 : 12,
+  }))
+  const result = deriveAnalysisModel(
+    taperedCantilever({ taper: { kind: 'linear', stations: atLimit }, taperSegments: 64 }),
+  )
+  assert.equal(result.model.elements.length, 256, '5 桩号 × 64 份 = 256 段，允许')
 })

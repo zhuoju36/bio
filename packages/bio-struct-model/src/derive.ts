@@ -12,9 +12,12 @@ import {
   TAPER_DEFAULT_SEGMENTS,
   TAPER_MAX_SEGMENTS,
   TAPER_MIN_SEGMENTS,
+  TAPER_STATION_MAX,
+  TAPER_TOTAL_SEGMENTS_MAX,
   createBuiltinSectionShapeRegistry,
   isShellMemberKind,
   isTaperKind,
+  isTimeSeriesKind,
   isValidPrincipalAngle,
   nodeKey,
 } from '@zhuoju36/bio-struct-analysis'
@@ -46,6 +49,7 @@ import type {
   SupportPreset,
   SurfaceLoad,
   TaperKind,
+  TimeSeriesLoad,
 } from '@zhuoju36/bio-struct-analysis'
 
 import type { MemberKind, StructMember, StructModel } from './model.ts'
@@ -724,6 +728,17 @@ function resolveTaperStations(
         '变截面至少需要两端（at=0 与 at=1）的截面。',
     )
   }
+  // 派生不依赖文档校验器：桩号数上限必须在这里**独立**再挡一次。只限
+  // `taperSegments`（每两桩号份数）挡不住总段数——桩号数本身无上限时，
+  // "64 份"的帽子可以被"很多桩号 × 64 份"绕过。
+  if (rawStations.length > TAPER_STATION_MAX) {
+    throw new Error(
+      `taper-stations-too-many: ${label}.stations 有 ${String(rawStations.length)} 个桩号，` +
+        `超过上限 ${String(TAPER_STATION_MAX)} 个；总段数 =（桩号数 − 1）× 每两桩号份数，` +
+        '桩号过多会让单元数与自由度失去工程意义。' +
+        '变截面只需要在截面变化处给桩号，桩号之间本来就是线性插值 / 阶梯化。',
+    )
+  }
 
   const stations: ResolvedTaperStation[] = []
   let previousAt: number | undefined
@@ -1020,6 +1035,19 @@ function planTaperedMember(
 ): TaperPlan {
   const { kind, stations } = resolveTaperStations(member, taper, sections)
   const segmentsPerInterval = resolveTaperSegments(member, rawSegments)
+  // 总段数上限：桩号数与份数各自都在上限内时，乘积仍可把一根构件推到数千单元
+  // （64 × 64 = 4096），所以总段数单独再挡一次。与文档校验器各自独立——
+  // 派生是公开入口，文档校验不一定在每条路径上都跑过。
+  const totalSegments = (stations.length - 1) * segmentsPerInterval
+  if (totalSegments > TAPER_TOTAL_SEGMENTS_MAX) {
+    throw new Error(
+      `taper-total-segments-exceeded: 构件 ${member.id} 的变截面细分总段数 ${String(totalSegments)}` +
+        `（（${String(stations.length)} 桩号 − 1）× ${String(segmentsPerInterval)} 份）` +
+        `超过上限 ${String(TAPER_TOTAL_SEGMENTS_MAX)} 段；每段都会派生一个单元与结点，` +
+        '总段数失控会把"能不能算"退化成内存问题。' +
+        '请在截面变化处给桩号并降低 taperSegments，而不是靠堆桩号 / 份数提高精度。',
+    )
+  }
 
   const first = stations[0]
   const last = stations[stations.length - 1]
@@ -1156,56 +1184,30 @@ export const DEFAULT_RULES: DerivationRules = {
   },
   nodeTolerance: 1e-6,
   dofs: FRAME3D_DOFS,
-  // 契约变更：截面/材料从字面量改为定义引用，派生语义随之变化，指纹必须升级——
-  // 否则旧缓存会被当成"同一套规则算出来的"（v1 → v2）。
-  // T4b 把派生从"只有结点/单元"扩到约束、工况与组合：同样的文档现在会派生出
-  // 更多 IR 字段，输入哈希随之改变，旧指纹的结果不能再被当作同一套派生（v2 → v3）。
-  // 荷载层引入样式 + 参与系数后，同样的 IR 可能来自完全不同的工况组合方式
-  // （样式展开、系数缩放、自重累加都变了），旧缓存必须失效（v3 → v4）。
-  // T7：内核默认改为 Timoshenko 后，单元 props 新增 ν 与主方向剪切面积 Asu/Asv——
-  // 同一份文档现在会派生出不同的 IR，"同一套规则"的旧结果不能再被当成新结果（v4 → v5）。
-  // 截面从"矩形给 b/h、其它形状只能靠 properties"改为"按形状注册表算 A/Iu/Iv/J"：
-  // 单元 props 的形状变了（不再有 b/h，多了 Wu/Asu/principalAngle/centroidOffset），
-  // 同一个矩形截面的 J 也从适配层近似换成 Saint-Venant 公式，旧缓存必须失效（v4 → v5）。
-  // v4 → v5：内核默认改为 Timoshenko，单元 props 新增 ν 与主方向剪切面积 Asu/Asv。
-  // v5 → v6：截面改为"按形状注册表算 A/Iu/Iv/J/W/As"，props 形状再次变化
-  // （不再有 b/h、多了 Wu/principalAngle/centroidOffset，矩形 J 换成 Saint-Venant）。
-  // v6 → v7：**复合截面换算**：`composite` 按分区材料折算成参考材料的等效
-  // A/Iu/Iv/J/As，并新增 `props.composite = { eRef, parts: [...] }`。
-  // v7 → v8：**板/墙开始派生成 shell4**（此前显式拒绝），单元类型集合、props 形状
-  // （thickness/nu、无 bDir/hDir）与"面荷载"的失败口径都变了。
-  // v8 → v9：**面荷载接通壳单元**：同一份文档现在会为板/墙派生出
-  // `elementLoads`（壳的局部 z 分量 = 法向压力 q），而此前一律显式拒绝——
-  // "同一套规则"的旧结果不能再被当成新结果，指纹必须升级。
-  // v9 → v10：**非线性分析类型进入 IR**。同一份文档把 analysisConfig.type 从
-  // linear 改成 modal/buckling 后，派生出的 IR（及其 inputHash）必须不同——否则
-  // 旧静力结果会被判为"没过期"，正是要消灭的静默降级。linear 仍是缺省语义，
-  // 不写进 IR（写出来会让所有既有文档的缓存无谓失效）。
-  // v10 → v11：**构件 behavior 进入派生语义**。`load-only` 板/墙不再派生单元，
-  // 它的面荷载改为换算成周边梁的线荷载。同一份文档把 behavior 从 structural 改成
-  // load-only，IR 的 elements / elementLoads 都会不同——旧缓存必须失效，否则
-  // "板仍按壳承担面荷载"的旧结果会被误判为仍然有效。
-  // v10 → v11：**时程分析进入 IR**。analysisConfig.type=time-history 的文档现在会
-  // 派生 `analysisOptions.timeHistory`（dt/steps + 文档里的 Rayleigh 系数），
-  // 派生口径变了；同一份文档在新旧规则下会得到不同的 IR，旧缓存必须失效。
-  // v11 → v12：两条改动同时落地（导荷虚面 + 时程分析进 IR）。两条分支各自把
-  // v10 升到 v11，合并后规则集是第三个版本，必须再升一版——否则两份不同的派生
-  // 规则会共享同一个指纹，缓存失效判断失效。
-  // v11 → v12：**变截面构件进入派生语义**。带 `taper` 的梁/柱不再派生 1 个常截面
-  // 单元，而是按桩号 + `taperSegments` 细分、每段取段中点截面；elements 数量、
-  // 结点数量、elementLoads 条数与 props 全都变了。同一份文档现在能派生出与
-  // v11（直接拒绝）完全不同的 IR，旧指纹的结果不能再被当作同一套派生。
-  // v12 → v13：两条改动同时落地（时程进 IR / 变截面细分）。两条分支各自把 v11 升到
-  // v12，合并后规则集是第三个版本，必须再升一版——否则两份不同的派生规则会共享
-  // 同一个指纹，缓存失效判断失效。
-  // v12 → v13：**分析类型开始决定单元类型**。`analysisConfig.type = nonlinear-static`
-  // 的文档现在把梁/柱派生为 `frame3d-corotational`（此前一律 frame3d），
-  // 单元类型集合与 inputHash 都变了；同一份文档在 linear 与 nonlinear-static 下
-  // 是**不同分析模型**。旧缓存必须失效，否则"按线性单元算的大位移结果"会被当成有效。
-  // v13 → v14：两条改动同时落地（变截面细分进派生 / 分析类型决定单元类型）。两条分支
-  // 各自把 v12 升到 v13，合并后规则集是第三个版本，必须再升一版——否则两份不同的
-  // 派生规则会共享同一个指纹，缓存失效判断失效。
-  fingerprint: 'default/v14',
+  // 指纹按"派生规则集"递增：任何改变 IR 形状或数值的规则变更都必须升一版，
+  // 否则旧缓存会被当作"同一套规则算出来的"（结果按 inputHash 绑定输入，
+  // 规则变了旧结果必须过期）。**只保留单一时间线**，每条只出现一次：
+  //
+  //  v1 → v2：截面 / 材料从字面量改为定义引用。
+  //  v2 → v3：派生从"只有结点/单元"扩到约束、工况与组合。
+  //  v3 → v4：荷载层引入样式 + 参与系数（样式展开、系数缩放、自重累加）。
+  //  v4 → v5：单元 props 改按形状注册表算 A/Iu/Iv/J/W/As（Timoshenko 缺省，
+  //           新增 ν 与主方向剪切面积 Asu/Asv，矩形 J 换 Saint-Venant 公式）。
+  //  v5 → v6：截面 props 形状再变（不再有 b/h，多了 Wu/principalAngle/centroidOffset）。
+  //  v6 → v7：复合截面按分区材料折算，新增 props.composite = { eRef, parts }。
+  //  v7 → v8：板/墙开始派生成 shell4（单元类型集合、props 形状与面荷载口径都变了）。
+  //  v8 → v9：面荷载接通壳单元（为板/墙派生 elementLoads 的局部 z 分量）。
+  //  v9 → v10：分析类型进入 IR（linear 仍是缺省语义，不写进 IR）。
+  //  v10 → v11：load-only 虚面不派生单元（面荷载改折成周边梁线荷载）；
+  //             同版并入时程分析写进 IR（analysisOptions.timeHistory）。
+  //  v11 → v12：变截面构件按桩号 + taperSegments 细分派生（elements /
+  //             结点 / elementLoads / props 全变）。
+  //  v12 → v13：analysisConfig.type = nonlinear-static 时梁/柱派生共旋单元
+  //             （frame3d-corotational），单元类型集合与 inputHash 都变了。
+  //  v13 → v14：上述三条合并后的规则集（v11 虚面/时程 + v12 变截面 + v13 共旋单元）。
+  //  v14 → v15：文档层时程输入进入 IR（DocumentLoadCase.timeSeries 原样转写）
+  //             + 非线性分析含板/墙时给出"板/墙仍是线性壳"的警告。
+  fingerprint: 'default/v15',
 }
 
 /** 派生结果。 */
@@ -2847,6 +2849,10 @@ interface DerivedLoadCases {
  * 同一根梁被多条声明加载时按分量累加。
  * **全局方向线荷载仍然显式失败**：它需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}），
  * 而派生层拿不到适配层的轴约定。静默丢弃任何一条都会得到"看起来正常、实际偏小"的结果。
+ *
+ * **时程荷载**（`loadCase.timeSeries`）原样转写进 IR 的同名字段（见
+ * {@link deriveTimeSeries}）：时程分析的荷载不走样式展开，它是直接作用在
+ * 结点自由度上的时间函数。带 timeSeries 的工况允许 `patterns` 为空。
  */
 function deriveLoadCases(
   input: readonly DocumentLoadCase[],
@@ -2900,17 +2906,23 @@ function deriveLoadCases(
       )
     }
 
+    // 时程荷载先解析：它决定"patterns 为空"是不是错误。
+    const timeSeries = deriveTimeSeries(loadCase, name, nodeCoords, dofs)
     // `patterns` 在类型上是必填；运行时缺省/为空都意味着"这条工况没有任何荷载"，
     // 必须显式失败——空工况的位移与内力全为零，却会以"已求解"的身份进结果。
-    const refs = requireCollection<LoadPatternRef>(
-      loadCase.patterns,
-      `loadCases[${String(caseId)}].patterns`,
-    )
-    if (refs.length === 0) {
+    // 例外：工况给了 timeSeries 时，外载来自时间序列，patterns 允许为空（缺省也按空处理）。
+    const refs =
+      loadCase.patterns === undefined && timeSeries !== undefined
+        ? []
+        : requireCollection<LoadPatternRef>(
+            loadCase.patterns,
+            `loadCases[${String(caseId)}].patterns`,
+          )
+    if (refs.length === 0 && timeSeries === undefined) {
       throw new Error(
-        `case-patterns-empty: 荷载工况 ${name} 没有引用任何荷载样式（patterns 为空）；` +
+        `case-patterns-empty: 荷载工况 ${name} 没有引用任何荷载样式（patterns 为空）也没有时间序列荷载；` +
           '空工况算出来是零，却会以"已求解"的身份出现在结果里。' +
-          '请补上样式引用，或删除该工况。',
+          '请补上样式引用、给出 timeSeries，或删除该工况。',
       )
     }
 
@@ -3102,6 +3114,8 @@ function deriveLoadCases(
       name,
       forces,
       elementLoads,
+      // timeSeries 为 undefined 时不写这个键：IR 的"没有时程荷载"就是缺省。
+      ...(timeSeries === undefined ? {} : { timeSeries }),
       // gravity 为 0 时不写这个键：IR 的"没有自重"就是缺省，
       // 造一个 0 出来只会让零贡献的工况看起来也启用了自重。
       ...(gravityTotal === 0 ? {} : { gravity: gravityTotal }),
@@ -3111,6 +3125,114 @@ function deriveLoadCases(
   }
 
   return { cases, nameById, gravityPatternsByCase }
+}
+
+/**
+ * 文档工况的 `timeSeries` → IR 的 `TimeSeriesLoad[]`（**原样转写**，不做缩放）。
+ *
+ * 时程荷载与静态荷载的来路不同：静态荷载按"样式 × 系数"展开，时程荷载是
+ * 直接作用在结点自由度上的时间函数，没有样式、也没有系数。文档层与 IR 同形，
+ * 所以这里只做校验 + 转写。
+ *
+ * 校验口径与文档校验器一致（派生不依赖它），但**结点存在性只能在这里查**：
+ * 文档层没有结点实体，`node` 指的是派生后分析模型的结点号，`nodeCoords`
+ * 正是派生出的结点集合。坏结点号在内核里会变成一条指向不存在结点的荷载。
+ *
+ * `timeSeries: []` 返回 `undefined`：空数组等于"声明了但没有荷载"，与没有该字段
+ * 同义（时程分析会因整份模型没有可跑的时间序列而显式失败，而不是静默算 0）。
+ */
+function deriveTimeSeries(
+  loadCase: DocumentLoadCase,
+  caseName: string,
+  nodeCoords: NodeCoordinateMap,
+  dofs: number,
+): readonly TimeSeriesLoad[] | undefined {
+  // 文档类型标了 `readonly DocumentTimeSeriesLoad[]`，但文档来自磁盘 / 手改 JSON，
+  // 运行时形状不受 TS 约束，所以按 unknown 逐项检查。
+  const raw: unknown = loadCase.timeSeries
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `document-malformed: 荷载工况 ${caseName} 的 timeSeries 必须是数组（实际 ${describeValue(raw)}）；` +
+        '每一项是 { node, dof, kind: "const" | "linear" | "trig", a, b?, c? }。',
+    )
+  }
+  if (raw.length === 0) return undefined
+
+  const loads: TimeSeriesLoad[] = []
+  raw.forEach((entry, index) => {
+    const label = `荷载工况 ${caseName} 的 timeSeries 第 ${index} 项`
+    if (!isRecord(entry)) {
+      throw new Error(
+        `document-malformed: ${label} 必须是对象（实际 ${describeValue(entry)}）；` +
+          '请按 { node, dof, kind, a, b?, c? } 给出。',
+      )
+    }
+    const node: unknown = entry['node']
+    if (typeof node !== 'number' || !Number.isInteger(node) || node <= 0) {
+      throw new Error(
+        `timeseries-node-invalid: ${label} 的 node=${describeValue(node)} 非法：` +
+          '必须是正整数（派生后分析模型的结点编号，从 1 开始）。',
+      )
+    }
+    if (!nodeCoords.has(node)) {
+      throw new Error(
+        `timeseries-node-missing: ${label} 引用了不存在的结点 ${String(node)}；` +
+          '文档层没有结点实体，这里的 node 是**派生后**的分析结点号（由构件几何合并得到）。' +
+          '请核对构件端点坐标与结点合并顺序。',
+      )
+    }
+    const dof: unknown = entry['dof']
+    if (typeof dof !== 'number' || !Number.isInteger(dof) || dof < 0 || dof >= dofs) {
+      throw new Error(
+        `timeseries-dof-invalid: ${label} 的 dof=${describeValue(dof)} 超出模型每结点自由度 ` +
+          `${String(dofs)}（可用 0…${String(dofs - 1)}：uX/uY/uZ/θX/θY/θZ）；` +
+          '内核会按自由度下标直接取荷载，越界会静默落在别的分量上。',
+      )
+    }
+    const kind: unknown = entry['kind']
+    if (!isTimeSeriesKind(kind)) {
+      throw new Error(
+        `timeseries-kind-invalid: ${label} 的 kind=${describeValue(kind)} 不被识别；` +
+          '可用值：const（常量 a）/ linear（a + b·t）/ trig（a·sin(2πt/b + c)）。',
+      )
+    }
+    const a: unknown = entry['a']
+    if (typeof a !== 'number' || !Number.isFinite(a)) {
+      throw new Error(
+        `timeseries-a-invalid: ${label} 的 a=${describeValue(a)} 必须是有限数；` +
+          'NaN / Infinity 会让整条位移历史变成 NaN，内核不会报错。',
+      )
+    }
+    const b: unknown = entry['b']
+    if (kind === 'trig') {
+      if (typeof b !== 'number' || !Number.isFinite(b) || b <= 0) {
+        throw new Error(
+          `timeseries-period-invalid: ${label} 是 trig（简谐）荷载，但周期 b=${describeValue(b)} 不是正数；` +
+            '简谐时程 a·sin(2πt/b + c) 的周期必须 > 0（单位 s）。',
+        )
+      }
+    } else if (b !== undefined && (typeof b !== 'number' || !Number.isFinite(b))) {
+      throw new Error(
+        `timeseries-slope-invalid: ${label} 是 linear（线性）荷载，但斜率 b=${describeValue(b)} 不是有限数；缺省为 0。`,
+      )
+    }
+    const c: unknown = entry['c']
+    if (c !== undefined && (typeof c !== 'number' || !Number.isFinite(c))) {
+      throw new Error(
+        `timeseries-phase-invalid: ${label} 的相位 c=${describeValue(c)} 不是有限数（单位 rad）；缺省为 0。`,
+      )
+    }
+    loads.push({
+      node,
+      dof,
+      kind,
+      a,
+      ...(b === undefined ? {} : { b }),
+      ...(c === undefined ? {} : { c }),
+    })
+  })
+  return loads
 }
 
 /* ───────────────────────── 组合 → combinations ───────────────────────── */
@@ -3528,9 +3650,8 @@ export function deriveAnalysisModel(
   // 模态数：文档层 `AnalysisConfig` 目前没有模数字段（数据清单 §2⑤ 未列），
   // 因此这里写缺省值。等文档层补上字段后改为从文档读取——JSDoc 见
   // `AnalysisOptions.numModes` 与 `DEFAULT_MODAL_COUNT`。
-  // 时程积分参数同理：文档层没有 dt / steps 字段，先用内核 `TransientOptions`
-  // 的缺省（0.01 s × 100 步 = 1 s）；阻尼只能从文档的 Rayleigh 系数读，
-  // 阻尼比 → Rayleigh 的换算需要频率，派生阶段没有，故显式拒绝而不是猜。
+  // 时程积分参数**从文档读**（`analysisConfig.timeHistory`）：步长与步数决定结果，
+  // 文档没给就是显式失败，不再用"权宜缺省"顶替。阻尼来源见 `timeHistoryOptions`。
   //
   // nonlinear-static **不写** `analysisOptions.nonlinear`：三项都有 IR 契约里的
   // 缺省值（`DEFAULT_NONLINEAR`），而文档层 `AnalysisConfig` 没有对应字段。
@@ -3540,8 +3661,26 @@ export function deriveAnalysisModel(
     declaredAnalysisType === 'modal' || declaredAnalysisType === 'buckling'
       ? { numModes: DEFAULT_MODAL_COUNT }
       : declaredAnalysisType === 'time-history'
-        ? { timeHistory: defaultTimeHistoryOptions(model.analysisConfig?.damping) }
+        ? { timeHistory: timeHistoryOptions(model.analysisConfig) }
         : undefined
+
+  // ── 几何非线性下的板 / 墙：仍然是线性壳 ────────────────────────
+  // 内核的 Newton 路径只调 `tangent`，`geometric_stiffness` 仅用于屈曲；
+  // 板/墙派生的是 `shell4`（小位移线性壳），它不会随非线性步更新几何刚度。
+  // 也就是说 nonlinear-static 下"梁柱是大位移、板墙仍是小位移"——
+  // 这是一个能力边界，不能让 warnings=[] 让用户以为是全模型大位移。
+  // 不升级为 error：线性壳 + 共旋梁柱的组合结果仍然可解释（只要用户知道边界）。
+  if (
+    declaredAnalysisType === 'nonlinear-static' &&
+    elements.some((element) => element.type === SHELL4_ELEMENT_TYPE.id)
+  ) {
+    warnings.push({
+      code: 'shell-linear-in-nonlinear-static',
+      message:
+        '几何非线性只作用于梁柱（共旋单元）；板/墙仍按小位移线性壳计算（内核 Newton 路径只调 tangent，geometric_stiffness 仅用于屈曲）。' +
+        '若要板墙大位移，需内核新增共旋壳。',
+    })
+  }
 
   const analysis: AnalysisModel = {
     dofs,
@@ -3575,38 +3714,68 @@ export function isSupportedByDefaultRules(kind: MemberKind): boolean {
 }
 
 /**
- * 时程分析积分参数的缺省值。
+ * 派生时程分析的积分参数：**从文档读取**，不再有代码里的"权宜缺省"。
  *
- * ⚠️ 这是**权宜之计**，不是工程默认值：文档层 `AnalysisConfig` 还没有
- * `timeHistory` 字段（数据清单 §2⑤ 未列）。取值照抄内核 `TransientOptions::default()`
- * （`dt = 0.01 s`、`steps = 100`，总时长 1 s），让"文档 + 当前代码版本"
- * 仍能得到一份**确定**的 IR；参数一旦补进文档，这里改为从文档读取。
+ * 步长与步数直接决定结果（精度 / 总时长），必须由文档显式给出；文档没给
+ * （或给的是坏值）一律显式失败——"替你猜一组默认值"正是要消灭的静默降级。
+ * 文档校验器也会报同一类问题，但派生层独立再挡一次（派生是公开入口）。
  *
- * 阻塞原因：`AnalysisConfig` 属于文档层契约（`document.ts`），本期任务的文件
- * 所有权不含它。解除条件：文档层补上 `dt` / `steps` 字段后删除这两个常量。
+ * 阻尼的取值顺序：
+ *  1. `analysisConfig.timeHistory.rayleighMass / rayleighStiffness`：只要给了
+ *     其中一个，就按"显式 Rayleigh 对"整体解读——缺的那个按 0（无该比例项）。
+ *     这是时程分析的直接输入，优先级高于通用阻尼设置。
+ *  2. 否则回落到 `damping.rayleigh = [α, β]`（通用阻尼设置），原样写进 IR。
+ *  3. 只给了 `damping.ratio`（阻尼比 ζ）且非 0 且没有上两条 → **显式失败**：
+ *     Rayleigh 系数要从 `ζ = α/(2ω) + βω/2` 反算，而 ω 要在派生之后由模态
+ *     分析给出，派生阶段拿不到。静默按 0 阻尼算会得到一条"看起来正常、实际
+ *     偏大"的位移历史，比报错危险得多。
+ *  4. 都没给 → 无阻尼（IR 里不写 Rayleigh 键，缺省即 0）。
  */
-const DEFAULT_TIME_HISTORY_DT = 0.01
-const DEFAULT_TIME_HISTORY_STEPS = 100
-
-/**
- * 派生时程分析的积分参数。
- *
- * 阻尼的两条来源：
- *  - 文档给了 `damping.rayleigh = [α, β]` → 原样写进 IR（时程分析用的就是它）；
- *  - 只给了 `damping.ratio`（阻尼比 ζ）→ **显式失败**：Rayleigh 系数要从
- *    `ζ = α/(2ω) + βω/2` 反算，而 ω 要在派生之后由模态分析给出，派生阶段没有。
- *    静默按 0 阻尼算会得到一条"看起来正常、实际偏大"的位移历史，比报错危险得多。
- *  - 两者都没给 → 无阻尼（IR 里不写 Rayleigh 键，缺省即 0）。
- */
-function defaultTimeHistoryOptions(
-  damping: AnalysisConfig['damping'],
+function timeHistoryOptions(
+  config: AnalysisConfig | undefined,
 ): { dt: number; steps: number; rayleighMass?: number; rayleighStiffness?: number } {
-  const rayleigh = damping?.rayleigh
+  // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束，按 unknown 逐项检查。
+  const settings: unknown = config?.timeHistory
+  if (!isRecord(settings)) {
+    throw new Error(
+      'analysis-time-history-missing: 分析类型是 time-history，但文档没有给出 ' +
+        'analysisConfig.timeHistory 积分参数（{ dt（s，> 0）, steps（≥ 1 的整数）, ' +
+        'rayleighMass?, rayleighStiffness? }）。时程分析必须显式给出步长与步数：' +
+        '没有它们就没有可执行的积分，派生不会替你猜一组默认值后继续算。',
+    )
+  }
+  const dt: unknown = settings['dt']
+  if (typeof dt !== 'number' || !Number.isFinite(dt) || dt <= 0) {
+    throw new Error(
+      `analysis-time-history-dt-invalid: analysisConfig.timeHistory.dt=${describeValue(dt)} 非法：` +
+        '必须是正的有限数（单位 s）。步长为 0 / 负数 / NaN 时积分没有定义。',
+    )
+  }
+  const steps: unknown = settings['steps']
+  if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1) {
+    throw new Error(
+      `analysis-time-history-steps-invalid: analysisConfig.timeHistory.steps=${describeValue(steps)} 非法：` +
+        '必须是 ≥ 1 的整数；步数决定总时长（dt × steps），0 / 小数 / NaN 会让时程长度失去意义。',
+    )
+  }
+
+  const massOverride: unknown = settings['rayleighMass']
+  const stiffnessOverride: unknown = settings['rayleighStiffness']
+  if (massOverride !== undefined || stiffnessOverride !== undefined) {
+    return {
+      dt,
+      steps,
+      rayleighMass: rayleighCoefficient(massOverride, 'rayleighMass'),
+      rayleighStiffness: rayleighCoefficient(stiffnessOverride, 'rayleighStiffness'),
+    }
+  }
+
+  const rayleigh = config?.damping?.rayleigh
   if (rayleigh !== undefined) {
     // `DampingSettings.rayleigh` 的类型是 `readonly [number, number]`，但文档来自
     // JSON，运行时可能是短数组 / 非数字；这里逐项验，避免把 undefined 写进 IR
     // 后被当成"没有阻尼"（那正是静默降级）。
-    const [mass, stiffness] = rayleigh ?? []
+    const [mass, stiffness] = rayleigh
     if (!Number.isFinite(mass) || !Number.isFinite(stiffness) || mass < 0 || stiffness < 0) {
       throw new Error(
         `分析设置 damping.rayleigh=[${String(mass)}, ${String(stiffness)}] 非法：` +
@@ -3614,21 +3783,30 @@ function defaultTimeHistoryOptions(
           '时程分析不会把非法系数当作"无阻尼"继续算。',
       )
     }
-    return {
-      dt: DEFAULT_TIME_HISTORY_DT,
-      steps: DEFAULT_TIME_HISTORY_STEPS,
-      rayleighMass: mass,
-      rayleighStiffness: stiffness,
-    }
+    return { dt, steps, rayleighMass: mass, rayleighStiffness: stiffness }
   }
-  const ratio = damping?.ratio
+  const ratio = config?.damping?.ratio
   if (ratio !== undefined && ratio !== 0) {
     throw new Error(
       `分析设置给了阻尼比 damping.ratio=${String(ratio)}，但时程分析需要 Rayleigh 系数：` +
         'ζ → (α, β) 的换算依赖结构频率，派生阶段拿不到（ω 要由模态分析给出）。' +
-        '请改用 damping.rayleigh = [α, β]（单位：α 为 1/s、β 为 s），' +
+        '请改用 analysisConfig.timeHistory.rayleighMass / rayleighStiffness，' +
+        '或 damping.rayleigh = [α, β]（单位：α 为 1/s、β 为 s），' +
         '或把 ratio 置 0 表示无阻尼；不会替你猜一个频率后按近似阻尼继续算。',
     )
   }
-  return { dt: DEFAULT_TIME_HISTORY_DT, steps: DEFAULT_TIME_HISTORY_STEPS }
+  return { dt, steps }
+}
+
+/** 单个 Rayleigh 系数：缺省 0；给出时必须有限且 ≥ 0。 */
+function rayleighCoefficient(value: unknown, field: string): number {
+  if (value === undefined) return 0
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new Error(
+      `analysis-time-history-rayleigh-invalid: analysisConfig.timeHistory.${field}=` +
+        `${describeValue(value)} 非法：必须是有限且 ≥ 0 的 Rayleigh 阻尼系数（C = αM + βK）；` +
+        '非有限值会让位移历史变成 NaN，负阻尼会自激放大。',
+    )
+  }
+  return value
 }
