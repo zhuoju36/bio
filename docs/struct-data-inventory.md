@@ -85,7 +85,7 @@
 | 自重 | `gravity` 系数 | 按容重自动施加 | ✅ 派生写入 `density`，适配层按 `gravity × g` 传给内核 |
 | 取值依据 | 风：`w0, roughness, muS`；地震：`intensity, siteCategory, group, damping, periodReduction` | **不是荷载条目**，是生成荷载的输入 | ❌（应归特化/规范插件） |
 | 组合 | `id, name, type(基本/标准/准永久/偶然), factors(caseId→系数)` | 见 §4.2 | 🔶 IR 有，按 name 索引 |
-| 包络 | `type: 'envelope'` | 结果后处理 | ❌ |
+| 包络 | `envelopeElementForces(cases)` | 结果层纯函数（库可用；工作台/计算书尚无调用方） | ⚠️ |
 
 ### ⑤ 分析设置
 

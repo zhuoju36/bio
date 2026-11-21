@@ -27,13 +27,18 @@ export interface FemrsStaticResult {
    */
   readonly springForces?: Float64Array
   /**
-   * **逐单元局部端力**（按单元顺序拼接的 `Float64Array`，与 {@link elementIds} 一一对应）。
+   * **逐单元端力**（按单元顺序拼接的 `Float64Array`，与 {@link elementIds} 一一对应）。
    *
    * 第 `i` 个单元的端力 = `elementForces.slice(offsets[i], offsets[i+1])`。
-   * 符号约定抄自内核 rustdoc（`fem-core/src/analysis.rs` 的 `ElementForces`）：
-   * 局部端力 = **节点作用在单元上的力**（`local = T · f_int`，`f_int = K·u − f_equiv`），
-   * 单元作用在节点上的力取其相反数。frame3d 是 12 元组 `[u,v,w,rx,ry,rz]×2`，
-   * 轴力 `N = −local[0] = +local[6]`（拉正），扭矩 `T = −local[3] = +local[9]`。
+   *
+   * ⚠️ **口径随单元类型变**，不是一个统一的"局部端力"：
+   * - `frame3d` / `frame2d`：**局部**坐标 12 元组（`local = T · f_int`，节点作用在单元上的力）；
+   * - `shell4` / `link` / 共旋单元：**全局**节点分量（元组长度也不同，壳是 24）。
+   *
+   * bio 适配层会逐单元标 `bases/types`（`ElementLocalEndForces`），下游**必须**读这两个字段，
+   * 禁止假设全表同一口径。符号约定抄自内核 rustdoc（`fem-core/src/analysis.rs`）：
+   * 端力 = **节点作用在单元上的力**（`f_int = K·u − f_equiv`），单元作用在节点上取其相反数；
+   * frame3d 轴力 `N = −local[0] = +local[6]`（拉正），扭矩 `T = −local[3] = +local[9]`。
    *
    * **可选**：内核在导出端力之前构建的产物、以及单元测试里的替身模块都没有这个字段。
    * 三者（本字段、`elementForceOffsets`、`elementIds`）要么全有、要么全无。
