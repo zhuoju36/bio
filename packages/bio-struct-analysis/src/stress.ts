@@ -94,10 +94,12 @@ import type { CaseResult, ElementLocalEndForces, LocalEndForcesOmission } from '
  * 耦合方向镜像翻转——`bio-struct-model` 的纤维积分对拍与
  * `bio-struct-solver-femrs` 的真机侧移测试共同钉住它。
  *
- * > 任务书里那条公式把 `M_y/M_z` 当作本文件口径的**相反数**、并把 `Iyz` 当作
- * > `−∫yz` 来写；直接照抄会连 `Iyz = 0` 的退化都整体差一个符号。这里按
- * > "先与既有公式对齐"的原则统一到本文件口径，真机对拍见 `stress.test.ts`
- * > 的「斜交悬臂」用例（与 2×2 耦合系统反解对拍）。
+ * > 任务书里那条公式如果直接代入本文件的 `M_y/M_z`，在 `Iyz = 0` 时会给出
+ * > 既有公式的**相反数**（`M_z` 项、`M_y` 项都反号）——那是另一套截面内力矩 /
+ * > 坐标符号约定下的写法。本文件按"`Iyz = 0` 必须逐位退化为既有公式"这条
+ * > 硬约束重写为上面的形式（推导直接来自三条应力合力定义，不引入新约定）。
+ * > 符号是否正确由 `stress.test.ts` 的「斜交悬臂」真机用例对拍：用内核实际
+ * > 位移/端力反解 2×2 耦合系统，交叉项符号一错就会立刻失败。
  *
  * `I_y·I_z − I_yz² ≤ 0` 在物理上不可能：惯性矩矩阵非正定，弯曲刚度矩阵退化
  * 或不定，解出来的位移/应力没有意义。出现它说明 props 自相矛盾，**跳过并报
@@ -124,8 +126,12 @@ import type { CaseResult, ElementLocalEndForces, LocalEndForcesOmission } from '
  * ⚠️ **纤维位置与 `Iyz` 无关**：`c_u/c_v` 用的是截面**几何轴**下的最远距离
  * （`Iu/Wu`、`Iv/Wv` 或 `b/h`），描述的是"截面外轮廓伸到哪"；惯性积只影响
  * 应力随 `y/z` 的分布，不改变外轮廓。两者混用会把纤维坐标也"转"一遍，
- * 斜交梁的应力极值于是落在错误的点上。`beta = 0` 时 `bDir/hDir` 就是主轴方向，
- * 两者恰好重合；`beta ≠ 0` 时 `bDir/hDir` 已转到设计者摆放的位置，仍按它取角点。
+ * 斜交梁的应力极值于是落在错误的点上。
+ *
+ * `bDir/hDir` 是**设计者摆放后的截面几何基**（`b`/`h` 轴，已叠加 `beta`），
+ * 不是主轴方向：`principalAngle = 0` 时两者才重合；`principalAngle ≠ 0` 的
+ * 斜主轴截面，其主轴相对几何基的转角已经折进 `Iy/Iz/Iyz`，纤维仍按几何基取。
+ * `beta ≠ 0` 时 `bDir/hDir` 随之旋转，角点也跟着转到设计者摆放的位置。
  *
  * ## 输出里的几组数
  *
@@ -561,11 +567,11 @@ function elementStress(
   if (!(det > 0) || !Number.isFinite(det)) {
     return skipped(
       element.id,
-      `单元 ${element.id} 的截面惯性矩矩阵非正定：Iy·Iz − Iyz² = ${formatNumber(det)} ≤ 0` +
+      `单元 ${element.id} 的截面惯性矩矩阵退化或非正定：Iy·Iz − Iyz² = ${formatNumber(det)}` +
         `（Iy=${formatNumber(iy)}、Iz=${formatNumber(iz)}、Iyz=${formatNumber(iyz)}）。` +
-        '物理上必须 Iy·Iz > Iyz²，否则两个弯曲平面耦合后的刚度矩阵退化或不定，' +
-        '解出来的位移与应力都没有意义。出现它说明 props 的 Iy/Iz/Iyz（或 Iu/Iv 与 sectionAngle）' +
-        '自相矛盾，请检查派生结果或外部 IR。',
+        '物理上必须 Iy·Iz > Iyz² 且两者都是正的有限数，否则两个弯曲平面耦合后的' +
+        '刚度矩阵退化或不定，解出来的位移与应力都没有意义。出现它说明 props 的 ' +
+        'Iy/Iz/Iyz（或 Iu/Iv 与 sectionAngle）自相矛盾，请检查派生结果或外部 IR。',
     )
   }
 
@@ -733,7 +739,12 @@ interface StressSection {
   readonly Asu: number
   /** v 向剪切面积（可为 Infinity）。 */
   readonly Asv: number
-  /** 截面主轴方向（单位、与杆轴垂直、互相正交）。 */
+  /**
+   * 截面几何基方向（`bDir/hDir`，单位、与杆轴垂直、互相正交、已叠加 `beta`）。
+   *
+   * 它不是主轴方向：主轴相对几何基的转角（`principalAngle`）已经折进
+   * `Iy/Iz/Iyz`。这里用它取四角纤维坐标与投影剪切面积。
+   */
   readonly u: Vector3
   readonly v: Vector3
   /** 本次用到的近似说明（空 = 全是确切值）。 */
