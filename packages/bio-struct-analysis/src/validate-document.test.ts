@@ -2053,3 +2053,183 @@ test('多个问题一次性全部返回，而不是只报第一个', () => {
   assert.ok(found.has('section-missing'))
   assert.ok(found.has('group-kind-unknown'))
 })
+
+/* ─────────────── 板 / 墙：四角点（corners）与壳厚度 ─────────────── */
+
+/**
+ * 在自洽文档上追加一块水平板（id 3）。
+ *
+ * 板的 `points` 是两个**对角角点**（corners[0] / corners[2]），壳的 4 个结点
+ * 在 `corners` 上；截面用 `params.thickness`（壳厚），只被板引用时不要求 b/h。
+ */
+function docWithSlab(
+  memberOverrides: Record<string, unknown> = {},
+  sectionOverrides: Record<string, unknown> = {},
+): ProjectDocument {
+  const base = baseDocument()
+  return imported({
+    nextId: 4,
+    sections: [
+      ...base.sections,
+      { id: 3, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 }, ...sectionOverrides },
+    ],
+    members: [
+      ...base.members,
+      {
+        id: 3,
+        kind: 'slab',
+        sectionId: 3,
+        materialId: 1,
+        points: [
+          [0, 0, 0],
+          [6, 4, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [6, 4, 0],
+          [0, 4, 0],
+        ],
+        ...memberOverrides,
+      },
+    ],
+  })
+}
+
+test('板/墙：合法四角点 + params.thickness 的文档自洽，壳截面不要求形状 b/h', () => {
+  // 该截面只被板引用：壳只用厚度，不按形状算 A/Iu/Iv/J，所以 params 可以只有 thickness。
+  const report = validateProjectDocument(docWithSlab(), baseRegistries())
+  assert.deepEqual(report.issues, [], '不应出现 section-params-missing / corners 问题')
+  assert.equal(report.ok, true)
+})
+
+test('板/墙：缺 corners 时报 member-corners-missing（error），不拿 points 猜', () => {
+  const issues = validateProjectIssues(docWithSlab({ corners: undefined }), baseRegistries())
+  const issue = issues.find((candidate) => candidate.code === 'member-corners-missing')
+
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 3)
+  assert.match(issue?.message ?? '', /4 个角点/)
+  assert.match(issue?.message ?? '', /矩形/)
+})
+
+test('板/墙：corners 不是 4 个合法点时也报 member-corners-missing', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({
+      corners: [
+        [0, 0, 0],
+        [6, 0, 0],
+        [6, 4, 0],
+      ],
+    }),
+    baseRegistries(),
+  )
+  assert.ok(codes(issues).includes('member-corners-missing'))
+})
+
+test('板/墙：corners 与 points 不一致时报 member-corners-inconsistent（error）', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({
+      // 相邻角点（应为对角 corners[0] / corners[2]）。
+      points: [
+        [0, 0, 0],
+        [0, 4, 0],
+      ],
+    }),
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'member-corners-inconsistent')
+
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /corners\[0\]/)
+  assert.match(issue?.message ?? '', /corners\[2\]/)
+})
+
+test('板/墙：四角点不共面时给 warning（内核会投影到局部平面，是近似）', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({
+      corners: [
+        [0, 0, 0],
+        [6, 0, 0],
+        [6, 4, 0],
+        [0, 4, 0.5],
+      ],
+    }),
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'member-corners-non-planar')
+
+  assert.equal(issue?.severity, 'warning', '不阻断派生，但必须让用户看到这不是精确曲面壳')
+  assert.match(issue?.message ?? '', /不共面/)
+  assert.match(issue?.message ?? '', /投影/)
+  assert.equal(
+    issues.some((candidate) => candidate.code === 'member-corners-inconsistent'),
+    false,
+  )
+})
+
+test('板/墙：corners 相邻点重合报 member-corners-degenerate（error）', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({
+      corners: [
+        [0, 0, 0],
+        [0, 0, 0],
+        [6, 4, 0],
+        [0, 4, 0],
+      ],
+    }),
+    baseRegistries(),
+  )
+  assert.ok(codes(issues).includes('member-corners-degenerate'))
+})
+
+test('板/墙：points 不是两个对角角点时报 member-points-invalid', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({
+      points: [
+        [0, 0, 0],
+        [6, 0, 0],
+        [6, 4, 0],
+        [0, 4, 0],
+      ],
+    }),
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'member-points-invalid')
+  assert.match(issue?.message ?? '', /两个\*\*对角角点\*\*/)
+})
+
+test('板/墙：非板/墙构件带 corners 时给 warning（不静默接受歧义）', () => {
+  const base = baseDocument()
+  const beam = { ...first(base.members), corners: [[0, 0, 0], [6, 0, 0], [6, 1, 0], [0, 1, 0]] }
+  const issues = validateProjectIssues(
+    { ...base, members: [beam, ...base.members.slice(1)] },
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'member-corners-ignored')
+
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /只对板\/墙/)
+})
+
+test('板/墙：截面缺 params.thickness 时报 section-thickness-missing（error）', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({}, { params: { b: 0.3, h: 0.6 } }),
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'section-thickness-missing')
+
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /params 缺少 thickness/)
+})
+
+test('板/墙：params.thickness 非正时报 section-thickness-invalid（error）', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({}, { params: { thickness: 0 } }),
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'section-thickness-invalid')
+
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /正的有限数/)
+})

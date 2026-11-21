@@ -112,6 +112,29 @@ export const MEMBER_KINDS = [
 export type MemberKind = (typeof MEMBER_KINDS)[number]
 
 /**
+ * 需要**壳单元**的构件种类：板（`slab`）与墙（`wall`）。
+ *
+ * 默认派生规则把它们离散成 `shell4`（4 结点平壳）。这是唯一一处"种类 → 需要
+ * 四个角点"的判定，派生层与文档校验器共用，避免两处各写一份而漂移。
+ */
+export const SHELL_MEMBER_KINDS = ['wall', 'slab'] as const
+
+/** 运行时值是否是需要壳单元的构件种类（外部文档的 `kind` 不受类型约束）。 */
+export function isShellMemberKind(kind: unknown): boolean {
+  return typeof kind === 'string' && (SHELL_MEMBER_KINDS as readonly string[]).includes(kind)
+}
+
+/**
+ * 板 / 墙截面在 `SectionDef.params` 里表示**壳厚度**的键（米）。
+ *
+ * 为什么单列一个参数键而不是复用形状尺寸：板的厚度与"截面 b/h"不是同一件事，
+ * 按 `rect` 的较小尺寸猜厚度会隐含"板是矩形、且薄的边就是厚度"的假设
+ * （见 `derive.ts` 的 `shellThickness`）。约定是**显式**的：
+ * 板/墙引用的截面必须有 `params.thickness`，缺了就报错，不猜。
+ */
+export const SHELL_THICKNESS_PARAM = 'thickness'
+
+/**
  * 文档层的构件。
  *
  * 字段与 `bio-struct-model` 的 `StructMember` 同形，但这里必须独立声明：
@@ -131,10 +154,39 @@ export interface DocumentMember {
   /**
    * 控制点（米）。
    *
-   * 梁 / 柱 / 支撑 / 桁架杆：两个端点；板 / 墙：按两个角点处理
-   * （与现有派生的线状离散一致）。
+   * 梁 / 柱 / 支撑 / 桁架杆：**恰好两个**端点（`frame3d` 的 i / j 结点）。
+   * 板 / 墙：两个**对角角点**——`points[0]` 必须与 `corners[0]` 重合、
+   * `points[last]` 必须与 `corners[2]` 重合（结点合并容差内）。
+   * 壳的四个结点来自 {@link corners}，`points` 只为"构件端点"这类文档层锚点
+   * （支座 / 结点荷载，ADR-0017 §七）保留可引用的身份，并保证这些锚点落在
+   * **真实存在的壳结点**上，而不是悬空坐标。
    */
   readonly points: readonly Point3[]
+  /**
+   * 板 / 墙的**四角点**（米，沿周边顺序 1→2→3→4，不重复首点）。
+   *
+   * ## 为什么是显式四角点（而不是两个角点 + 宽度方向）
+   *
+   * 壳单元需要 4 个结点，而构件的 `points` 契约只有两个角点。备选方案是用
+   * "两个角点 + 一个宽度方向 / 宽度值"推出另外两点——那会**隐含矩形假设**，
+   * 并且把"宽度方向"变成一个新的文档字段；一旦板/墙不是矩形（梯形墙、
+   * 缺口处的小板），推出来的角点是错的，而且没有任何地方会报错。
+   * 所以这里选**显式四角点**：几何由用户（或图纸提取）给出，派生不做猜测。
+   *
+   * ## 顺序与几何要求
+   *
+   *  - 顺序沿四边形周边（`1→2→3→4`）。正反（逆时针/顺时针）都接受：
+   *    内核按"对角线叉积"定法向，方向只影响局部 z 的正负，不影响刚度；
+   *  - 四个点必须两两不同、相邻边非零、面积非零（共线会被内核当退化单元拒绝，
+   *    文档校验提前报 `member-corners-degenerate`）；
+   *  - **共面**是要求而非承诺：内核把翘曲四边形投影到它自己的局部平面上
+   *    （取对角线叉积为法向），翘曲被抹平——这是近似，不是曲面壳。
+   *    文档校验对非共面给 `member-corners-non-planar` warning，派生不阻断。
+   *
+   * 非板/墙构件**忽略**本字段（校验器报 `member-corners-ignored` warning）：
+   * 让一根梁带着无关的角点静默通过，等于给"它可能是板"留下歧义。
+   */
+  readonly corners?: readonly [Point3, Point3, Point3, Point3]
   /** 截面定义 id；缺省表示尚未指定，派生时按默认截面处理。 */
   readonly sectionId?: number
   /** 材料定义 id；缺省表示尚未指定。 */
@@ -246,6 +298,17 @@ export interface SectionDef {
    * `h`: `h`/`b`/`tw`/`tf`（不等翼缘另给 `bb`/`tb`）。
    * **参数表与校验口径的唯一来源**是 `section-shapes.ts` 的 `SectionShapeSpec.params`，
    * 这里不重复列清单（两处手维护必然漂移）。
+   *
+   * ## 板 / 墙截面：`params.thickness`（米）
+   *
+   * 被板/墙构件引用的截面**必须**给出 `thickness`（{@link SHELL_THICKNESS_PARAM}）：
+   * 壳单元只用厚度（膜刚度 `E·t`、弯曲刚度 `E·t³/(12(1−ν²))`），不用 `A/Iu/Iv/J`，
+   * 也不需要形状的 `b/h`。派生层从 `params.thickness` 取壳厚，缺失或非正一律显式失败，
+   * **不按形状尺寸猜**（见 `derive.ts` 的 `shellThickness`）。
+   *
+   * `thickness` 是**附加**在形状参数表之外的契约键：文档校验器只在"该截面被板/墙引用"
+   * 时不把它当未知键，也不同时要求形状的必填尺寸。一个只被板/墙引用的截面可以只有
+   * `{ thickness: 0.2 }`；同一截面若同时被梁柱引用，则仍需形状参数（两种用途各自可算）。
    */
   readonly params: Readonly<Record<string, number>>
   /**

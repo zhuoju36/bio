@@ -26,8 +26,10 @@ import {
   MEMBER_ENDS,
   MEMBER_KINDS,
   NODE_SNAP_TOLERANCE,
+  SHELL_THICKNESS_PARAM,
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
+  isShellMemberKind,
   nodeKey,
 } from './document.ts'
 import type {
@@ -338,6 +340,50 @@ function endpointPoint(member: DocumentMember, end: MemberEnd): Point3 | undefin
   if (!Array.isArray(member.points)) return undefined
   const point = end === 'i' ? member.points[0] : member.points[member.points.length - 1]
   return isPoint3(point) ? point : undefined
+}
+
+/** 四角点的运行时守卫：恰好 4 个合法三维点。 */
+function isCorners4(value: unknown): value is readonly [Point3, Point3, Point3, Point3] {
+  return Array.isArray(value) && value.length === 4 && value.every((point) => isPoint3(point))
+}
+
+/** 向量差（`a − b`）。 */
+function sub3(a: Point3, b: Point3): [number, number, number] {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/** 叉积。 */
+function cross3(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): [number, number, number] {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/**
+ * 四边形的 Newell 法向量（未归一化，`|N| = 2×面积`）。
+ *
+ * 以首点为原点做差：大坐标下直接算 `Σ p_i × p_{i+1}` 会有相消误差，
+ * 而平移不改变闭合多边形的 Newell 和。
+ */
+function quadNormal(
+  corners: readonly [Point3, Point3, Point3, Point3],
+): [number, number, number] {
+  const origin = corners[0]
+  let nx = 0
+  let ny = 0
+  let nz = 0
+  for (const [index, corner] of corners.entries()) {
+    const next = corners[(index + 1) % corners.length]
+    if (next === undefined) continue
+    const a = sub3(corner, origin)
+    const b = sub3(next, origin)
+    const c = cross3(a, b)
+    nx += c[0]
+    ny += c[1]
+    nz += c[2]
+  }
+  return [nx, ny, nz]
 }
 
 /** 数值的紧凑显示；`toPrecision` 用来消掉浮点累加尾差。 */
@@ -974,6 +1020,21 @@ export function validateProjectDocument(
     }
   }
 
+  // ── 截面用途：壳（板/墙）还是杆件 ───────────────────────────────
+  // 同一个截面被两种用途引用时，参数要求不同：
+  //  - 板/墙（壳）：需要 `params.thickness`（壳厚）；**不需要**形状的 b/h——
+  //    壳只用厚度，不按形状算 A/Iu/Iv/J；
+  //  - 梁/柱等（杆件）：需要形状参数（或 properties）算 A/Iu/Iv/J。
+  // 用途来自构件引用而不是截面自身字段：截面定义里没有"我是板截面"这种话，
+  // 硬造一个字段就等于让用户维护两份真相。
+  const shellSectionIds = new Set<number>()
+  const frameSectionIds = new Set<number>()
+  for (const member of members) {
+    if (typeof member.sectionId !== 'number') continue
+    if (isShellMemberKind(member.kind)) shellSectionIds.add(member.sectionId)
+    else frameSectionIds.add(member.sectionId)
+  }
+
   // ── 截面：形状 / 参数 / 主轴转角 / 特性 ────────────────────────
   // 校验器**不调用** compute：compute 遇到几何矛盾会抛错，而本函数承诺不抛异常。
   // 这里只查"公式能不能拿到参数"（形状已知、必填项齐全且为正），
@@ -995,9 +1056,18 @@ export function validateProjectDocument(
     const properties = section.properties
     const shape = section.shape
     const spec = typeof shape === 'string' ? BUILTIN_SECTION_SHAPES.get(shape) : undefined
+    const usesShell = shellSectionIds.has(section.id)
+    const usesFrame = frameSectionIds.has(section.id)
+    // 只被板/墙引用的截面按**壳口径**检查：需要 params.thickness，
+    // 不需要形状的 b/h（壳不按形状算 A/Iu/Iv/J，也不看 properties）。
+    // 被杆件引用、或谁都没引用时，保持原有形状参数检查——那两种情形下
+    // 文档作者仍可能拿它去算杆件截面，不能因为"暂时没人用"放宽。
+    const needsShapeParams = usesFrame || !usesShell
+    const shellOnly = usesShell && !usesFrame
     // 有 properties 时形状只是个标签：派生走显式特性、不看参数。这种文档仍然能算，
     // 所以未知形状只报 warning；没有 properties 时未知形状等于"这条截面算不出来"，
     // 必须是 error，否则用户拿着一个"校验通过"的文档在求解时才炸。
+    // 例外：只被板/墙引用的截面——壳只用 params.thickness，形状名不影响能不能算。
     if (spec === undefined) {
       const computable = properties !== undefined && isRecord(properties)
       add(
@@ -1008,10 +1078,51 @@ export function validateProjectDocument(
             .join(' / ')}。` +
           (computable
             ? '该截面给出了 properties，仍可按显式特性计算；但形状名可能来自更新版本的文档，请升级程序或改正该值。'
-            : '没有 properties 时无法按形状计算截面特性（A/Iu/Iv/J），派生会失败；请改正形状或直接给出 properties。'),
-        computable ? 'warning' : 'error',
+            : shellOnly
+              ? '该截面只被板/墙引用，壳派生只用 params.thickness、不按形状算特性，所以仍可计算；' +
+                '但形状名可能来自更新版本的文档，请升级程序或改正该值。'
+              : '没有 properties 时无法按形状计算截面特性（A/Iu/Iv/J），派生会失败；请改正形状或直接给出 properties。'),
+        computable || shellOnly ? 'warning' : 'error',
         section.id,
       )
+    }
+
+    // 板 / 墙截面的壳厚度：与 properties 无关（壳不用 A/Iu/Iv/J），必须显式给出。
+    // 口径与 `derive.ts` 的 `shellThickness` 一致——缺失就在打开文档时报出来，
+    // 而不是等点了"运行分析"才炸。
+    if (usesShell) {
+      const params: unknown = section.params
+      if (isRecord(params)) {
+        const thickness = params[SHELL_THICKNESS_PARAM]
+        if (thickness === undefined) {
+          add(
+            'section-thickness-missing',
+            `${label} 被板/墙构件引用，但 params 缺少 ${SHELL_THICKNESS_PARAM}；` +
+              '壳单元需要显式壳厚度（米）。' +
+              '不要用形状的 b/h 推厚度——那隐含"板/墙必为矩形"的假设，对梯形墙/带洞口板就错了。',
+            'error',
+            section.id,
+          )
+        } else if (!isFiniteNumber(thickness) || thickness <= 0) {
+          add(
+            'section-thickness-invalid',
+            `${label} 的 params.${SHELL_THICKNESS_PARAM}=${describeValue(thickness)} 非法：` +
+              '壳厚度必须是正的有限数（米）；零/负/NaN 会让膜刚度与弯曲刚度退化或变号。',
+            'error',
+            section.id,
+          )
+        }
+      } else if (properties !== undefined) {
+        // params 不是对象、且没有 properties 时，下面的 section-params-invalid 已报；
+        // 有 properties（跳过形状参数检查）时这里补一条壳厚度缺失。
+        add(
+          'section-thickness-missing',
+          `${label} 的 params 不是对象（实际 ${describeValue(section.params)}），取不到壳厚度；` +
+            `板/墙截面需要 params.${SHELL_THICKNESS_PARAM}（米）。`,
+          'error',
+          section.id,
+        )
+      }
     }
 
     // 参数校验只在"按形状算"（没有 properties）时做：properties 是权威值，
@@ -1027,9 +1138,12 @@ export function validateProjectDocument(
           section.id,
         )
       } else {
-        const missing = Object.entries(spec.params)
-          .filter(([key, meta]) => meta.required && !isFiniteNumber(params[key]))
-          .map(([key, meta]) => `${key}（${meta.label}）`)
+        // 只被板/墙引用的截面不要求形状尺寸：壳只用厚度。
+        const missing = !needsShapeParams
+          ? []
+          : Object.entries(spec.params)
+              .filter(([key, meta]) => meta.required && !isFiniteNumber(params[key]))
+              .map(([key, meta]) => `${key}（${meta.label}）`)
         if (missing.length > 0) {
           add(
             'section-params-missing',
@@ -1052,7 +1166,11 @@ export function validateProjectDocument(
             section.id,
           )
         }
-        const unknown = Object.keys(params).filter((key) => !Object.hasOwn(spec.params, key))
+        // `thickness` 是壳的附加契约键（见 document.ts 的 SHELL_THICKNESS_PARAM），
+        // 被板/墙引用的截面允许它；其它形状不认识的键仍是"拼错"信号。
+        const unknown = Object.keys(params).filter(
+          (key) => !Object.hasOwn(spec.params, key) && !(usesShell && key === SHELL_THICKNESS_PARAM),
+        )
         if (unknown.length > 0) {
           add(
             'section-params-unknown',
@@ -1065,7 +1183,8 @@ export function validateProjectDocument(
         }
       }
 
-      if (spec.kind === 'polygon') {
+      // 轮廓只对"按形状算特性"有意义：壳只用厚度，不需要 polygon 的轮廓点。
+      if (spec.kind === 'polygon' && needsShapeParams) {
         const outline = section.outline
         if (!Array.isArray(outline) || outline.length < 3) {
           add(
@@ -1241,6 +1360,116 @@ export function validateProjectDocument(
           )
         }
       }
+    }
+
+    // ── 板 / 墙的四角点（壳单元 4 个结点）────────────────────────────
+    // 壳需要 4 个结点，而 points 契约只有两个角点；corners 是唯一几何来源
+    // （不用"宽度方向"推——那隐含矩形假设）。这里的检查口径与 `derive.ts` 的
+    // `shellCorners` 保持一致：文档层先报出来，用户不必等点"运行分析"才看到。
+    if (isShellMemberKind(member.kind)) {
+      if (Array.isArray(member.points) && member.points.length >= 2 && member.points.length !== 2) {
+        add(
+          'member-points-invalid',
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 points 表示两个**对角角点**，` +
+            `派生为 shell4 时必须恰好 2 个，实际 ${formatScalar(member.points.length)}；` +
+            '壳的四个结点请写在 corners 上（沿周边顺序），不要塞进 points。',
+          'error',
+          member.id,
+        )
+      }
+
+      const corners = member.corners
+      if (!isCorners4(corners)) {
+        add(
+          'member-corners-missing',
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）派生为 shell4 需要 4 个角点 corners` +
+            `（沿周边顺序的 4 个三维点，米；实际 ${describeValue(corners)}）；` +
+            'points 只有两个角点，不能靠"宽度方向"推出另外两个——那会隐含板/墙必为矩形的假设。',
+          'error',
+          member.id,
+        )
+      } else {
+        const firstPoint = endpointPoint(member, 'i')
+        const lastPoint = endpointPoint(member, 'j')
+        if (
+          firstPoint !== undefined &&
+          lastPoint !== undefined &&
+          (nodeKey(firstPoint) !== nodeKey(corners[0]) ||
+            nodeKey(lastPoint) !== nodeKey(corners[2]))
+        ) {
+          add(
+            'member-corners-inconsistent',
+            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 points 与 corners 不一致：` +
+              `points 首点 ${formatPoint(firstPoint)} 应等于 corners[0] ${formatPoint(corners[0])}，` +
+              `points 末点 ${formatPoint(lastPoint)} 应等于 corners[2] ${formatPoint(corners[2])}` +
+              `（结点容差 ${NODE_SNAP_TOLERANCE} m）。壳结点来自 corners，而构件端点锚点按 points 找结点，` +
+              '两份几何各说各话时支座/荷载会锚到不存在的结点上。请把 points 改成对角角点。',
+            'error',
+            member.id,
+          )
+        }
+
+        const duplicateEdge = corners.findIndex((corner, index) => {
+          const next = corners[(index + 1) % corners.length]
+          return next !== undefined && nodeKey(corner) === nodeKey(next)
+        })
+        const normal = quadNormal(corners)
+        const doubleArea = Math.hypot(normal[0], normal[1], normal[2])
+        if (duplicateEdge >= 0) {
+          add(
+            'member-corners-degenerate',
+            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 corners 第 ` +
+              `${formatScalar(duplicateEdge + 1)} 个与第 ${formatScalar(((duplicateEdge + 1) % 4) + 1)} 个角点` +
+              `在结点容差（${NODE_SNAP_TOLERANCE} m）内重合；派生会把它们合并成同一结点，壳单元退化。`,
+            'error',
+            member.id,
+          )
+        } else if (!Number.isFinite(doubleArea) || doubleArea === 0) {
+          add(
+            'member-corners-degenerate',
+            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的四个 corners 共线或面积为零` +
+              `（2×面积 = ${formatScalar(doubleArea)}）；壳单元的雅可比会为零，内核必然拒绝。`,
+            'error',
+            member.id,
+          )
+        } else {
+          // 共面性：四个角点到平面（过 corners[0]、法向为 Newell 法向）的距离。
+          // 容差取"结点容差"与"面积的 1e-6 平方根"的较大者——大板上 CAD 尾差
+          // 不应被当成翘曲，而小板上 1 µm 的翘曲也不该放过。
+          const planeTolerance = Math.max(NODE_SNAP_TOLERANCE, 1e-6 * Math.sqrt(doubleArea))
+          const offPlane = corners
+            .map((corner, index) => {
+              const delta = sub3(corner, corners[0])
+              const distance = Math.abs(
+                (delta[0] * normal[0] + delta[1] * normal[1] + delta[2] * normal[2]) / doubleArea,
+              )
+              return { index, distance }
+            })
+            .filter((entry) => entry.distance > planeTolerance)
+          if (offPlane.length > 0) {
+            const farthest = offPlane.reduce((a, b) => (a.distance >= b.distance ? a : b))
+            add(
+              'member-corners-non-planar',
+              `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的四个 corners 不共面：` +
+                `第 ${formatScalar(farthest.index + 1)} 个角点离平面 ${formatScalar(farthest.distance)} m` +
+                `（容差 ${formatScalar(planeTolerance)} m）。` +
+                'femrs 的平壳按对角线叉积定法向、把结点投影到自己的局部平面，翘曲会被抹平；' +
+                '这是近似，不是曲面壳。若有意为之请确认建模假定，否则修正角点。',
+              'warning',
+              member.id,
+            )
+          }
+        }
+      }
+    } else if (member.corners !== undefined) {
+      add(
+        'member-corners-ignored',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）带了 corners，但它只对板/墙` +
+          '（派生为 shell4）有意义，派生不会使用这组角点；' +
+          '若它其实是块板，请把 kind 改成 slab / wall，否则请删除 corners。',
+        'warning',
+        member.id,
+      )
     }
 
     if (member.sectionId !== undefined && !sectionIds.has(member.sectionId)) {

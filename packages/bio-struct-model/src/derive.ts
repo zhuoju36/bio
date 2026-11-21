@@ -2,8 +2,11 @@ import {
   FRAME3D_LOAD_COMPONENTS,
   LOAD_DIRECTIONS,
   PRINCIPAL_ANGLE_RANGE,
+  SHELL4_ELEMENT_TYPE,
+  SHELL_THICKNESS_PARAM,
   SUPPORT_PRESET_FIXED,
   createBuiltinSectionShapeRegistry,
+  isShellMemberKind,
   isValidPrincipalAngle,
   nodeKey,
 } from '@zhuoju36/bio-struct-analysis'
@@ -30,6 +33,7 @@ import type {
   SectionDef,
   Support,
   SupportPreset,
+  SurfaceLoad,
 } from '@zhuoju36/bio-struct-analysis'
 
 import type { MemberKind, StructMember, StructModel } from './model.ts'
@@ -112,12 +116,24 @@ function requireCollection<T>(value: unknown, path: string): readonly T[] {
   return value as readonly T[]
 }
 
+/** 三维点守卫：3 个有限数值（米）。 */
+function isPoint3(value: unknown): value is Point3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  )
+}
+
 /**
  * 一个构件的控制点校验。
  *
  *  - 每点必须是 3 个有限数值：`NaN` 会一路污染刚度矩阵，必须在这里挡住；
  *  - 默认规则产出的 `frame3d` **恰好两个结点**：3/4 个控制点会被切成 3/4 结点，
- *    IR 校验发现不了，到求解器才拒绝——错误离原因太远。
+ *    IR 校验发现不了，到求解器才拒绝——错误离原因太远；
+ *  - `shell4` 的 `points` 是**两个对角角点**（壳的 4 个结点在 `corners` 上，
+ *    见 {@link shellCorners}）：多于/少于两个都意味着"用户以为 points 就是壳结点"，
+ *    必须显式说清。
  */
 function assertPoints(member: StructMember, type: string): void {
   if (!Array.isArray(member.points)) {
@@ -137,18 +153,136 @@ function assertPoints(member: StructMember, type: string): void {
         '多控制点请拆成多根构件，或改用能表达多结点的单元类型（自定义 DerivationRules.elementTypeFor）。',
     )
   }
+  if (type === SHELL4_ELEMENT_TYPE.id && member.points.length !== 2) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）派生为 shell4 时 points 表示两个**对角角点**，必须恰好 2 个，` +
+        `实际 ${member.points.length}；壳的四个结点请写在 corners 上（沿周边顺序），` +
+        '不要把它们塞进 points——那会让"构件端点"锚点与壳结点各说各话。',
+    )
+  }
   for (const [index, point] of member.points.entries()) {
-    if (
-      !Array.isArray(point) ||
-      point.length !== 3 ||
-      !point.every((component) => typeof component === 'number' && Number.isFinite(component))
-    ) {
+    if (!isPoint3(point)) {
       throw new Error(
         `构件 ${member.id}（${member.kind}）的第 ${index + 1} 个控制点必须是 3 个有限数值（米），` +
           `实际 ${describeValue(point)}；NaN / Infinity 会污染整张刚度矩阵。`,
       )
     }
   }
+}
+
+/**
+ * 板 / 墙的四个角点 —— `shell4` 的 4 个结点。
+ *
+ * ## 为什么这里是"硬要求"而不是回退到 `points`
+ *
+ * `points` 契约只有两个角点，而壳需要 4 个结点。用两个角点 + 宽度方向推导其余两点
+ * 会**隐含矩形假设**并引入新的方向字段（见 `DocumentMember.corners` 的完整取舍）；
+ * 这里选择显式四角点：缺 `corners` 就报错，绝不按"大概是个矩形"猜。
+ *
+ * ## 校验内容
+ *
+ *  - 恰好 4 个合法三维点（米）；
+ *  - **与 `points` 一致**：`points[0]` ↔ `corners[0]`、`points[last]` ↔ `corners[2]`
+ *    （结点容差内）。壳结点来自 `corners`，而构件端点锚点（支座 / 结点荷载）
+ *    按 `points` 落结点——两者不一致时锚点会落在不存在的坐标上，
+ *    或（更糟）被当成另一根构件的结点。必须在派生阶段显式失败。
+ *  - 相邻角点在结点容差内不重合、四边形面积非零：否则 `nodeOf` 会把两个角点合并
+ *    成同一结点，内核收到退化单元才报错，错误离原因太远。
+ *
+ * 共面性**不**在这里阻断：内核 `Shell4` 用对角线叉积定法向，会把翘曲四边形投影到
+ * 自己的局部平面（近似）；文档校验对非共面给 warning（`member-corners-non-planar`）。
+ */
+function shellCorners(
+  member: StructMember,
+  tolerance: number,
+): readonly [Point3, Point3, Point3, Point3] {
+  const raw: unknown = member.corners
+  if (!Array.isArray(raw) || raw.length !== 4) {
+    throw new Error(
+      `shell-corners-missing: 构件 ${member.id}（${member.kind}）派生为 shell4 需要 4 个角点 corners，` +
+        `实际 ${describeValue(raw)}。points 只有两个角点，不能靠"宽度方向"推出另外两个——` +
+        '那会隐含板/墙必为矩形的假设，非矩形时算出来的角点是错的且不会报错。' +
+        '请显式给出 corners（沿周边顺序的 4 个点，米）。',
+    )
+  }
+  const items: readonly unknown[] = raw
+  for (const [index, point] of items.entries()) {
+    if (!isPoint3(point)) {
+      throw new Error(
+        `构件 ${member.id}（${member.kind}）的 corners 第 ${index + 1} 个角点必须是 3 个有限数值（米），` +
+          `实际 ${describeValue(point)}；NaN / Infinity 会污染整张刚度矩阵。`,
+      )
+    }
+  }
+  // 断言说明：长度已确认是 4、且逐点用 isPoint3 校验过；顺序就是文档给出的顺序。
+  const corners = items as readonly [Point3, Point3, Point3, Point3]
+
+  const first = member.points[0]
+  const last = member.points[member.points.length - 1]
+  if (first === undefined || last === undefined) {
+    // assertPoints 已保证 ≥2 个合法控制点；这里只是把类型收窄到可比较的值。
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）缺少可用的控制点，无法核对 points 与 corners 是否一致。`,
+    )
+  }
+  const sameNode = (a: Point3, b: Point3): boolean => nodeKey(a, tolerance) === nodeKey(b, tolerance)
+  if (!sameNode(first, corners[0]) || !sameNode(last, corners[2])) {
+    throw new Error(
+      `shell-corners-inconsistent: 构件 ${member.id}（${member.kind}）的 points 与 corners 不一致：` +
+        `points 首点 (${first.join(', ')}) 应等于 corners[0] (${corners[0].join(', ')})，` +
+        `points 末点 (${last.join(', ')}) 应等于 corners[2] (${corners[2].join(', ')})` +
+        `（结点容差 ${tolerance} m）。壳结点来自 corners，而构件端点锚点按 points 找结点；` +
+        '两份几何各说各话时，支座/荷载会锚到不存在的结点上。请把 points 改成对角角点。',
+    )
+  }
+
+  for (const [index, corner] of corners.entries()) {
+    const next = corners[(index + 1) % corners.length]
+    if (next === undefined) continue
+    if (sameNode(corner, next)) {
+      throw new Error(
+        `member-corners-degenerate: 构件 ${member.id}（${member.kind}）的 corners 第 ${index + 1} 个与第 ` +
+          `${((index + 1) % 4) + 1} 个角点在结点容差（${tolerance} m）内重合；` +
+          '两个角点会被合并成同一结点，壳单元退化成三角形/零面积。请修正几何。',
+      )
+    }
+  }
+
+  // Newell 法向量（以 corners[0] 为原点，避免大坐标的相消误差）：|N| = 2×面积。
+  const origin = corners[0]
+  let nx = 0
+  let ny = 0
+  let nz = 0
+  let edgeScale = 0
+  for (const [index, corner] of corners.entries()) {
+    const next = corners[(index + 1) % corners.length]
+    if (next === undefined) continue
+    const ax = corner[0] - origin[0]
+    const ay = corner[1] - origin[1]
+    const az = corner[2] - origin[2]
+    const bx = next[0] - origin[0]
+    const by = next[1] - origin[1]
+    const bz = next[2] - origin[2]
+    nx += ay * bz - az * by
+    ny += az * bx - ax * bz
+    nz += ax * by - ay * bx
+    edgeScale = Math.max(edgeScale, Math.hypot(bx - ax, by - ay, bz - az))
+  }
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）的 corners 面积计算出非有限值；请检查坐标是否溢出。`,
+    )
+  }
+  const doubleArea = Math.hypot(nx, ny, nz)
+  // 相对阈值：面积量级是 edgeScale²；零面积/共线在这里就挡住，不留给内核。
+  if (edgeScale <= 0 || doubleArea <= 1e-12 * edgeScale * edgeScale) {
+    throw new Error(
+      `member-corners-degenerate: 构件 ${member.id}（${member.kind}）的四个 corners 共线或面积为零` +
+        `（2×面积 = ${doubleArea}，最长边 ${edgeScale} m）；壳单元的雅可比会为零，内核必然拒绝。` +
+        '请检查角点顺序与坐标。',
+    )
+  }
+  return corners
 }
 
 /** 有限正数守卫（刚度/几何量都必须是正数）。 */
@@ -333,12 +467,100 @@ function sectionProps(section: SectionDef): Readonly<Record<string, unknown>> {
 }
 
 /**
+ * 材料没给泊松比时，**壳单元**使用的默认 ν。
+ *
+ * ## 为什么壳必须给一个值，而梁可以不给
+ *
+ * 梁的缺省链是"派生不写 `nu`，由 wasm 绑定层的兼容缺省 0.3 兜底"
+ * （见 {@link DEFAULT_RULES} 的 `propsFor`）。壳不行：`addShell4` 的 `nu` 是必填参数，
+ * 内核 `Shell4::new` 没有缺省，适配层若也不给就只能自己编一个——那样"材料没给 ν"
+ * 与"材料给了 0.2"在结果里再也分不开。所以派生**显式写进 props**，让它进
+ * `inputHash` 与计算书，至少可追溯。
+ *
+ * 取 0.2 的理由：板/墙绝大多数是混凝土（ν ≈ 0.2），这是最接近常见情形的值；
+ * 且与 0.3 的差异是**有界**的——`D = E·t³/(12(1−ν²))` 只差
+ * `(1−0.09)/(1−0.04) ≈ 0.948`（约 5%），不会改变量级。
+ * 钢材板壳请显式在材料里给 `nu: 0.3`：派生不做"按材料种类猜 ν"的事
+ * （那会把规范习惯钉进派生规则）。
+ */
+const SHELL_DEFAULT_POISSON = 0.2
+
+/**
+ * 板 / 墙截面的**壳厚度**（米）。
+ *
+ * 唯一来源是 `SectionDef.params.thickness`（见 `document.ts` 的 `SHELL_THICKNESS_PARAM`）。
+ * 缺失或非法一律显式失败——**不**按形状尺寸猜：
+ * "取矩形截面的较小尺寸当厚度"隐含"板/墙是矩形、且薄的一边就是厚度"的假设，
+ * 对梯形墙、带洞口的板、以及竖向墙（b/h 与厚度无关）都是错的，而且不会报错。
+ *
+ * 错误码 `shell-section-thickness-missing` / `shell-section-thickness-invalid`
+ * 稳定可检索，消息直接告诉用户该补哪个键。
+ */
+function shellThickness(member: StructMember, section: SectionDef): number {
+  const params: unknown = section.params
+  if (!isRecord(params)) {
+    throw new Error(
+      `shell-section-thickness-missing: 构件 ${member.id}（${member.kind}）引用的截面 ` +
+        `${section.name}（id ${section.id}）没有 params 对象（实际 ${describeValue(section.params)}）；` +
+        `板/墙截面需要 ${SHELL_THICKNESS_PARAM}（米）。派生不按形状尺寸猜厚度。`,
+    )
+  }
+  const raw = params[SHELL_THICKNESS_PARAM]
+  if (raw === undefined) {
+    throw new Error(
+      `shell-section-thickness-missing: 构件 ${member.id}（${member.kind}）引用的截面 ` +
+        `${section.name}（id ${section.id}）缺少 params.${SHELL_THICKNESS_PARAM}；` +
+        '板/墙截面需要显式给出壳厚度（米）。' +
+        '不要用形状的 b/h 推厚度——那隐含"板/墙必为矩形"的假设，换到梯形墙/带洞口板就错了。',
+    )
+  }
+  if (!isPositive(raw)) {
+    throw new Error(
+      `shell-section-thickness-invalid: 构件 ${member.id}（${member.kind}）引用的截面 ` +
+        `${section.name}（id ${section.id}）的 params.${SHELL_THICKNESS_PARAM}=` +
+        `${describeValue(raw)} 非法：壳厚度必须是正的有限数（米）；` +
+        '零/负/NaN 会让膜刚度与弯曲刚度退化或变号，内核不会报错。',
+    )
+  }
+  return raw
+}
+
+/**
+ * 板 / 墙 → `shell4` 的单元属性。
+ *
+ * 只给壳需要的东西：`E`（由 `deriveAnalysisModel` 统一补）、`nu`、`thickness`。
+ * **不**输出 `A/Iu/Iv/J`、`bDir/hDir`：壳的刚度只由 `E/ν/t` 与几何决定，
+ * 塞进去的截面特性不会被任何地方使用，只会让"这条结果用了什么"更难判断。
+ */
+function shellProps(
+  member: StructMember,
+  section: SectionDef,
+  material: MaterialDef,
+): Readonly<Record<string, unknown>> {
+  return {
+    // 人读的截面名 + 引用 id，保留下来便于结果与计算书追溯。
+    section: section.name,
+    sectionId: section.id,
+    thickness: shellThickness(member, section),
+    // 见 SHELL_DEFAULT_POISSON：壳必须有一个 ν，材料没给时写 0.2 并留痕。
+    nu: material.nu ?? SHELL_DEFAULT_POISSON,
+  }
+}
+
+/**
  * 默认派生规则。
  *
- * ⚠️ **只支持梁与柱**（→ `frame3d`）。
- * 板与墙需要壳单元，而 femrs 明确不做壳单元（见其 ROADMAP 的 Non-Goals）。
- * 因此遇到板/墙会**显式失败**，而不是悄悄按杆件算——
- * 后者会给出看起来正常、实际完全错误的内力。
+ *  - **梁 / 柱 → `frame3d`**（两结点空间刚架，Timoshenko 默认）；
+ *  - **板 / 墙 → `shell4`**（femrs 内核有 4 结点平壳：Q4 膜 + MITC4 板弯曲，
+ *    每结点 6 自由度）。壳需要 4 个结点，所以板/墙构件必须给 `corners`
+ *    四角点（见 {@link shellCorners}）与带 `params.thickness` 的截面；
+ *  - **其余种类显式失败**：支撑 / 桁架杆需要只受轴力的单元（femrs 有 `truss`，
+ *    本适配层尚未接通），基础需要弹簧/实体；按 `frame3d` 算会多出不存在弯矩，
+ *    "看起来能算、实际错了"，所以不猜。
+ *
+ * ⚠️ `elementTypeFor` 与 `propsFor` 是**一对**：默认规则按构件种类决定单元类型，
+ * `propsFor` 也按构件种类决定属性分支。自定义规则只改其中一个，
+ * 会得到"单元类型要 shell4、属性却按梁算"的模型——适配层会在缺 `thickness` 时显式失败。
  */
 export const DEFAULT_RULES: DerivationRules = {
   elementTypeFor: (member) => {
@@ -346,14 +568,23 @@ export const DEFAULT_RULES: DerivationRules = {
       case 'beam':
       case 'column':
         return 'frame3d'
+      case 'wall':
+      case 'slab':
+        return SHELL4_ELEMENT_TYPE.id
       default:
         throw new Error(
           `默认派生规则不支持构件类型 ${member.kind}（构件 ${member.id}）：` +
-            `板与墙需要壳单元，当前求解器内核不提供。请自定义 DerivationRules 或换求解器。`,
+            '支撑 / 桁架杆需要只受轴力的单元，基础需要弹簧或实体单元，' +
+            '当前默认规则不把它们偷偷按 frame3d / shell4 算（那会多出或错配刚度）。' +
+            '请自定义 DerivationRules 或换求解器。',
         )
     }
   },
   propsFor: (member, { section, material }) => {
+    // 板/墙走壳分支：只给 E/ν/t，不碰截面特性（壳用不上 A/Iu/Iv/J）。
+    if (isShellMemberKind(member.kind)) {
+      return shellProps(member, section, material)
+    }
     // 截面方向（相对模型坐标系）：宽沿 u、高沿 v。
     // 局部轴是求解器相关的，所以这里给的是**全局方向**，
     // 由求解器适配层投影到它自己的局部轴上。
@@ -396,7 +627,10 @@ export const DEFAULT_RULES: DerivationRules = {
   // v5 → v6：截面改为"按形状注册表算 A/Iu/Iv/J/W/As"，props 形状再次变化
   // （不再有 b/h、多了 Wu/principalAngle/centroidOffset，矩形 J 换成 Saint-Venant），
   // 同一条 v5 已经不足以标识合并后的规则集，必须再升一版。
-  fingerprint: 'default/v6',
+  // v6 → v7：板/墙开始派生成 shell4（此前显式拒绝），单元类型集合、props 形状
+  // （thickness/nu、无 bDir/hDir）与"面荷载"的失败口径都变了；同一份板/墙文档
+  // 现在会得到与前不同的 IR，旧缓存不能再被当成"同一套规则算出来的"。
+  fingerprint: 'default/v7',
 }
 
 /** 派生结果。 */
@@ -1116,6 +1350,83 @@ function appendLineLoad(
   )
 }
 
+/**
+ * 面荷载在**概念上**可以表达为壳表面压力（沿法向）的两个方向。
+ *
+ *  - `global-Z`：竖向作用（楼面恒载/活载的合力方向）——适配层需要把它投影到壳法向，
+ *    对水平板就是法向、对竖墙则是**面内**方向（不是压力），投影规则要按单元几何判；
+ *  - `local-z`：沿壳单元局部 z（法向）的压力（风压最自然的形式）。
+ *
+ * 其余方向（`global-X/Y`、`local-x/y`）不是壳能表达的面荷载：壳只承受法向压力，
+ * 折算需要每个单元的局部轴，而局部轴由求解器适配层定义、派生层拿不到。
+ */
+const SURFACE_LOAD_DIRECTIONS = ['global-Z', 'local-z'] as const
+
+/**
+ * 面荷载：**本期一律显式拒绝**，并说明这是内核缺口。
+ *
+ * ## 核查结论（femrs 395f5e0）
+ *
+ *  - `addShell4(id, nodes[4], e, nu, thickness, density)` **没有** `q` 参数
+ *    （`femrs/crates/fem-wasm/src/lib.rs`）；
+ *  - `Shell4` 没有实现 `Element::equivalent_nodal_loads`：trait 缺省返回零向量
+ *    （`femrs/crates/fem-core/src/element/mod.rs`），单元荷载无处安放；
+ *  - wasm 侧只有 `addLoad(node, comp, value)` —— 结点集中力，没有 per-element pressure。
+ *
+ * 所以"把面荷载接进壳单元"在内核里**没有落点**。如果派生把它写成 `ElementLoad`，
+ * 内核会让它变成零向量：结果看起来正常，却整整少了一片面荷载——本仓库最反对的
+ * 静默错误。本期 shell4 只接通**刚度 + 自重**（自重走单元的 `self_weight`，内核已实现）。
+ *
+ * 消息给出两条出路：改成等效结点荷载（`NodalLoad`；均匀压力在矩形单元上的
+ * 一致结点力正是四个角点各 `q·A/4`），或等内核补 surface / pressure API。
+ */
+function rejectSurfaceLoad(
+  load: SurfaceLoad,
+  loadCaseName: string,
+  patternName: string,
+  members: ReadonlyMap<number, StructMember>,
+): never {
+  const label =
+    `荷载工况 ${loadCaseName} 引用的样式 ${patternName} 在构件 ` +
+    `${describeValue(load.member)} 上的面荷载`
+  // 悬空构件引用比"方向不支持"更基础：先让用户看到最该修的那处。
+  requireMember(members, load.member, label)
+
+  const q: unknown = load.q
+  if (typeof q !== 'number' || !Number.isFinite(q)) {
+    throw new Error(
+      `surface-load-magnitude-invalid: ${label} 的集度 q=${describeValue(q)} 不是有限数值；` +
+        '请给出 N/m² 下的有限值。',
+    )
+  }
+
+  const direction: unknown = load.direction
+  if (
+    typeof direction !== 'string' ||
+    !(SURFACE_LOAD_DIRECTIONS as readonly string[]).includes(direction)
+  ) {
+    throw new Error(
+      `surface-load-direction-unsupported: ${label} 的方向 ${describeValue(direction)} ` +
+        '不能表达为壳的面荷载；壳只承受沿法向的压力，' +
+        `概念上可接受的方向：${SURFACE_LOAD_DIRECTIONS.join(' / ')}` +
+        '（global-Z：竖向作用；local-z：沿壳法向）。' +
+        'global-X/Y 与 local-x/y 需要把方向投影到每个单元的局部轴上，' +
+        '而局部轴由求解器适配层定义，派生层拿不到——不在这里复制一份会漂移的轴约定。',
+    )
+  }
+
+  throw new Error(
+    `surface-load-unsupported: ${label}（方向 ${direction}，q=${formatNumber(q)} N/m²）。` +
+      '方向本身可以表达为壳的表面压力，但 **femrs 内核没有壳单元的面荷载入口**：' +
+      'addShell4 签名里没有 q，Shell4 未实现 equivalent_nodal_loads（trait 缺省返回零向量），' +
+      'wasm 侧只有结点集中力 addLoad。' +
+      '本期 shell4 只接通刚度与自重；把面荷载静默丢掉会得到"看起来正常、实际偏小"的结果，' +
+      '所以派生显式拒绝。' +
+      '绕过办法：改成等效结点荷载（NodalLoad）——均匀压力在矩形单元上的一致结点力正是' +
+      '四个角点各 q·A/4；或等内核补 surface / pressure API 后再接线。',
+  )
+}
+
 /** 派生出的工况集合，以及组合需要的 `caseId → 工况名` 映射。 */
 interface DerivedLoadCases {
   readonly cases: readonly LoadCase[]
@@ -1135,9 +1446,10 @@ interface DerivedLoadCases {
  *  4. 冲突检测在**展开之后**做：两个不同样式在同一结点施荷同样要报冲突，
  *     消息里带样式名，用户才知道该去改哪个样式。
  *
- * **面荷载与全局方向线荷载显式失败**：前者需要壳单元（当前默认规则只产出
- * `frame3d`），后者需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}）。静默丢弃
- * 任何一条都会得到"看起来正常、实际偏小"的结果。
+ * **面荷载与全局方向线荷载显式失败**：前者是**内核缺口**（femrs 的 `Shell4`
+ * 没有 pressure / `equivalent_nodal_loads` 入口，见 {@link rejectSurfaceLoad}），
+ * 后者需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}）。静默丢弃任何一条都会得到
+ * "看起来正常、实际偏小"的结果。
  */
 function deriveLoadCases(
   input: readonly DocumentLoadCase[],
@@ -1305,13 +1617,8 @@ function deriveLoadCases(
             appendLineLoad(load, name, pattern.name, factor, memberToElement, elementLoads)
             break
           case 'surface':
-            throw new Error(
-              `surface-load-unsupported: 荷载工况 ${name} 引用的样式 ${pattern.name} 在构件 ` +
-                `${describeValue(load.member)} 上有面荷载（${describeValue(load.direction)}）：` +
-                'IR 的 ElementLoad 只表达 frame3d 的线荷载，面荷载需要壳单元，' +
-                '而当前默认派生规则只产出 frame3d。' +
-                '请改用结点集中力或线荷载；壳单元支持需要先扩展求解器与派生规则。',
-            )
+            rejectSurfaceLoad(load, name, pattern.name, members)
+            break
           default:
             // 静态联合已经被上面的分支穷尽；这里处理的是运行时来自新版本的未知 kind。
             throw new Error(
@@ -1461,6 +1768,8 @@ function deriveCombinations(
  * `restraints` / `loadCases` / `combinations`。任何**表达不了**的东西
  * （沉降、面荷载、全局方向线荷载、超出 `dofs` 的分量、未注册预设、冲突声明）
  * 都显式失败，不静默丢弃——少一个边界条件或一组荷载的结果会"看起来正常"却偏小。
+ * 其中**面荷载**的失败原因是内核缺口（femrs 的 `Shell4` 没有 pressure /
+ * `equivalent_nodal_loads` 入口），不是文档层缺失：见 {@link rejectSurfaceLoad}。
  *
  * > **已知限制**（[ADR-0007](../../../docs/adr/0007-engineering-model-vs-analysis-model.md)）：
  * > 未处理节点区域的**偏心**——带偏心的梁柱节点需要多个结点 + 刚性约束，
@@ -1522,6 +1831,10 @@ export function deriveAnalysisModel(
     }
     const type = rules.elementTypeFor(member)
     assertPoints(member, type)
+    // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
+    // 在这里一次性取出并校验，后面的 props 与结点都从同一份角点来。
+    const corners =
+      type === SHELL4_ELEMENT_TYPE.id ? shellCorners(member, rules.nodeTolerance) : undefined
     const section = resolveSection(member, sections)
     const { material, E } = resolveMaterial(member, materials)
 
@@ -1534,7 +1847,8 @@ export function deriveAnalysisModel(
       )
     }
 
-    const nodeIds = member.points.map(nodeOf)
+    // 壳结点按 corners 的周边顺序落结点；frame3d 仍是 points 的 i/j 两端。
+    const nodeIds = (corners === undefined ? member.points : corners).map(nodeOf)
     const props: Record<string, unknown> = {
       ...rules.propsFor(member, { section, material }),
       E,
@@ -1596,7 +1910,13 @@ export function deriveAnalysisModel(
   return { model: analysis, memberToElement, memberToNodes, fingerprint: rules.fingerprint }
 }
 
-/** 构件种类是否被默认规则支持。 */
+/**
+ * 构件种类是否被默认规则支持。
+ *
+ * 支持 = 能派生出**可用**的单元：梁/柱 → `frame3d`，板/墙 → `shell4`。
+ * 板/墙还要求构件带 `corners`、截面带 `params.thickness`——那些是派生时才检查的
+ * 数据条件，不影响"这种构件有没有默认离散化路径"这个问题的答案。
+ */
 export function isSupportedByDefaultRules(kind: MemberKind): boolean {
-  return kind === 'beam' || kind === 'column'
+  return kind === 'beam' || kind === 'column' || isShellMemberKind(kind)
 }
