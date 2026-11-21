@@ -265,16 +265,17 @@ test('支座：spring 预设但 springs 全为 0 也是空支座，显式失败'
   )
 })
 
-test('支座：settlement 显式拒绝，并说明 IR 没有对应字段', () => {
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        frame({
-          supports: [support(8, 1, 'i', 'fixed', { settlement: [0, 0, -0.01, 0, 0, 0] })],
-        }),
-      ),
-    /settlement[\s\S]*IR 的 Restraint \*\*没有沉降字段\*\*/,
+test('支座：settlement 进 IR 的 Restraint，符号原样转写', () => {
+  // 全局 Z 向上：向下沉降 0.01 m 在文档层写成 -0.01，派生不得翻转。
+  const derived = deriveAnalysisModel(
+    frame({
+      supports: [support(8, 1, 'i', 'fixed', { settlement: [0, 0, -0.01, 0, 0, 0] })],
+    }),
   )
+  const restraint = restraintsOf(derived)[0]
+  assert.ok(restraint)
+  assert.deepEqual(restraint.settlement, [0, 0, -0.01, 0, 0, 0])
+  assert.equal(restraint.fixed, 0b111111)
 })
 
 test('支座：锚定在不存在的构件上时显式失败', () => {

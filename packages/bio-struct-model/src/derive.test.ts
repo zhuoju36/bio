@@ -12,6 +12,7 @@ import type {
   Point3,
   SectionDef,
   SectionProperties,
+  Support,
   SurfaceLoad,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -2391,4 +2392,172 @@ test('soleElementOf：单段构件返回唯一单元，变截面构件显式抛�
     /派生为 3 个单元.*memberToElements/s,
     '多段时不能静默只取第一段',
   )
+})
+
+/* ───────── 支座：弹簧与沉降 → IR 的 Restraint ───────── */
+
+/**
+ * 一根 6 m 悬臂梁 + 单个可覆写的支座，用于"支座 → IR 约束"的派生测试。
+ *
+ * 支座锚在梁的 i 端（固定端）；`preset` / `springs` / `settlement` 由用例给出。
+ */
+function restraintCantilever(support: Support): StructModel {
+  return {
+    name: '支座派生',
+    sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+      },
+    ],
+    supports: [support],
+  }
+}
+
+test('派生：settlement 原样进 IR，且不替用户翻转符号（向下沉降写负值）', () => {
+  // 全局 Z 向上：向下沉降 0.02 m 在文档层就应写成 -0.02。
+  const result = deriveAnalysisModel(
+    restraintCantilever({
+      id: 1,
+      target: { kind: 'member-end', member: 1, end: 'i' },
+      preset: 'roller',
+      settlement: [0, 0, -0.02, 0, 0, 0],
+    }),
+  )
+  const restraint = result.model.restraints?.[0]
+  assert.ok(restraint, '应派生出唯一约束')
+  assert.equal(restraint.fixed, 0b100, 'roller 仍固定全局 Z 平动')
+  assert.deepEqual(
+    restraint.settlement,
+    [0, 0, -0.02, 0, 0, 0],
+    '派生必须原样转写：符号翻转会让"向下沉降"变成"向上顶升"且不报错',
+  )
+  assert.equal(restraint.springs, undefined, '没给弹簧时不应补出 springs')
+})
+
+test('派生：springs 原样进 IR（平动 N/m、转动 N·m/rad，0 = 不连接）', () => {
+  const result = deriveAnalysisModel(
+    restraintCantilever({
+      id: 1,
+      target: { kind: 'member-end', member: 1, end: 'i' },
+      preset: 'spring',
+      springs: [0, 0, 5e6, 0, 0, 1e5],
+    }),
+  )
+  const restraint = result.model.restraints?.[0]
+  assert.ok(restraint)
+  assert.equal(restraint.fixed, 0, 'spring 预设不固定任何自由度')
+  assert.deepEqual(restraint.springs, [0, 0, 5e6, 0, 0, 1e5])
+  assert.equal(restraint.settlement, undefined)
+})
+
+test('派生：settlement 落在 fixed 位上时允许（指定位移覆盖 0 值固定）', () => {
+  // pinned 的映射固定三个平动；再给全局 Z 一个非零沉降 = z 被强制到该值。
+  // 内核 setConstraint 直接覆盖 0 值约束，派生不需要也不应该报冲突。
+  const result = deriveAnalysisModel(
+    restraintCantilever({
+      id: 1,
+      target: { kind: 'member-end', member: 1, end: 'i' },
+      preset: 'pinned',
+      settlement: [0, 0, -0.01, 0, 0, 0],
+    }),
+  )
+  const restraint = result.model.restraints?.[0]
+  assert.ok(restraint)
+  assert.equal(restraint.fixed, 0b111)
+  assert.deepEqual(restraint.settlement, [0, 0, -0.01, 0, 0, 0])
+})
+
+test('派生：settlement / springs 的非法值显式失败，不污染刚度矩阵与位移向量', () => {
+  const base = (overrides: Partial<Support>): Support => ({
+    id: 1,
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'spring',
+    springs: [0, 0, 1e6, 0, 0, 0],
+    ...overrides,
+  })
+
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        restraintCantilever(base({ settlement: [0, 0, Number.NaN, 0, 0, 0] })),
+      ),
+    /沉降 settlement 必须是 6 个有限数值/,
+    'NaN 沉降必须显式失败',
+  )
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        restraintCantilever(
+          base({ settlement: [0, 0, -0.01] as unknown as NonNullable<Support['settlement']> }),
+        ),
+      ),
+    /长度必须与模型自由度一致/,
+    '长度不足 6 必须显式失败（不能补 0 代替缺失分量）',
+  )
+  assert.throws(
+    () => deriveAnalysisModel(restraintCantilever(base({ springs: [-1, 0, 0, 0, 0, 0] }))),
+    /非负有限数值/,
+    '负弹簧刚度会自激失稳，必须显式失败',
+  )
+})
+
+test('派生：同一自由度既有非零沉降又有弹簧 → 显式失败（内核会报 INVALID_MODEL）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        restraintCantilever({
+          id: 1,
+          target: { kind: 'member-end', member: 1, end: 'i' },
+          preset: 'spring',
+          springs: [0, 0, 1e6, 0, 0, 0],
+          settlement: [0, 0, -0.01, 0, 0, 0],
+        }),
+      ),
+    /同时给出了非零沉降.*弹簧刚度/,
+    '约束与弹簧落在同一自由度上物理矛盾，派生阶段就要拦住',
+  )
+})
+
+test('派生：spring 预设缺 springs 仍然显式失败（空支座会让模型奇异）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        restraintCantilever({
+          id: 1,
+          target: { kind: 'member-end', member: 1, end: 'i' },
+          preset: 'spring',
+        }),
+      ),
+    /预设是 spring，但没有给出 springs/,
+  )
+})
+
+test('派生：settlement / springs 参与 inputHash（换沉降必须让旧结果失效）', () => {
+  const base: Support = {
+    id: 1,
+    target: { kind: 'member-end', member: 1, end: 'i' },
+    preset: 'spring',
+    // 弹簧落在转动自由度上，沉降落在竖向平动上：两者不冲突。
+    springs: [0, 0, 0, 0, 0, 1e6],
+  }
+  const noSettlement = deriveAnalysisModel(restraintCantilever(base))
+  const small = deriveAnalysisModel(
+    restraintCantilever({ ...base, settlement: [0, 0, -0.01, 0, 0, 0] }),
+  )
+  const large = deriveAnalysisModel(
+    restraintCantilever({ ...base, settlement: [0, 0, -0.02, 0, 0, 0] }),
+  )
+  const hashes = [noSettlement, small, large].map((derived) =>
+    hashAnalysisModel(derived.model),
+  )
+  assert.equal(new Set(hashes).size, 3, '沉降值不同 → 三个不同的 inputHash')
 })

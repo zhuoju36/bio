@@ -117,6 +117,23 @@ export interface CaseResult {
   readonly displacements?: Float64Array
   /** 支座反力。 */
   readonly reactions?: Float64Array
+  /**
+   * **弹簧支座反力**（按模型自由度排列的全局数组）。
+   *
+   * 口径（抄自 femrs 内核 rustdoc，不是本仓自创）：
+   *  - `springForces[d] = k·u`：**结构作用在弹簧/地面上的力**，与位移同号；
+   *  - 它出现在 `reactions` 里时是 `−k·u`（地面经弹簧作用在结构上的力，
+   *    与固定支座反力同口径）；两者**反号**，设计上取哪个必须写明；
+   *  - 只有挂了弹簧的自由度非零，其余分量恒为 0。
+   *
+   * 单位随自由度：平动 N、转动 N·m。
+   *
+   * **缺省 = 求解器没有导出该字段**（旧产物 / 替身模块），不是"弹簧力为零"。
+   * 当前只在能返回静力结果的分析里出现（线性静力与它的组合结果）；
+   * 几何非线性结果不提供它——本适配层对"非线性 + 节点弹簧"显式拒绝
+   * （内核 Newton 装配不遍历节点弹簧）。
+   */
+  readonly springForces?: Float64Array
   /** 质量。 */
   readonly mass?: Float64Array
   /**

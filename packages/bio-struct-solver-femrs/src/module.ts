@@ -16,6 +16,17 @@ export interface FemrsStaticResult {
   readonly nDofs: number
   readonly nSystemDofs: number
   /**
+   * **弹簧支座反力**（长度 = 总自由度数）。
+   *
+   * 内核约定（`fem-core/src/analysis.rs` 的 `LinearResult::spring_forces`）：
+   * `springForces[d] = k·u`，即**结构作用在弹簧/地面上的力**（与位移同号）；
+   * 它出现在 {@link reactions} 里时是 `−k·u`，两者反号。只有挂了弹簧的自由度非零。
+   *
+   * **可选**：早于弹簧支座的 femrs 产物没有这个字段；缺了就当作"该求解器不导出
+   * 弹簧反力"，而不是补一组 0（那会把"没算"写成"弹簧力为零"）。
+   */
+  readonly springForces?: Float64Array
+  /**
    * **逐单元局部端力**（按单元顺序拼接的 `Float64Array`，与 {@link elementIds} 一一对应）。
    *
    * 第 `i` 个单元的端力 = `elementForces.slice(offsets[i], offsets[i+1])`。
@@ -247,6 +258,39 @@ export interface FemrsModel {
     pressure?: number | null,
   ): void
   fixNode(node: number, comps: number[]): void
+  /**
+   * 施加**非零指定位移**（支座沉降 / 强制位移 / 给定位形）。
+   *
+   * 与 {@link fixNode} 的区别只是"约束值非零"：`value = 0` 与 `fixNode` 完全等价
+   * （`fixNode` 就是按分量调 `setConstraint(.., 0)`）。语义以
+   * `femrs/crates/fem-wasm/src/lib.rs` 的 `set_constraint` 为准：
+   *
+   *  - 方向沿该分量的**全局正方向**。全局 Z 向上时，向下沉降 `δ` 传 `-δ`；
+   *    转动分量单位是 **rad**；
+   *  - 同一自由度重复调用**覆盖**旧值（不叠加）；
+   *  - 指定位移端的反力同样出现在 `solveStatic().reactions` 中
+   *    （节点平衡未被破坏）；
+   *  - 同一自由度既约束又加弹簧 → 内核抛 `INVALID_MODEL`（物理矛盾）；
+   *  - 非线性入口 `solveNonlinear` 会把指定位移与荷载一起按 λ 路径加载。
+   */
+  setConstraint(node: number, comp: number, value: number): void
+  /**
+   * 添加**弹簧支座**：把节点 `node` 的分量 `comp` 用刚度 `k` 连到地面。
+   *
+   *  - `comp = 0/1/2`（平动）：`k` 单位 **N/m**；`comp = 3/4/5`（转动）：**N·m/rad**；
+   *  - `k = 0`：**不连接**（不是无穷大刚度），调用无副作用——`Restraint.springs`
+   *    的 6 分量向量可以逐分量原样传入；
+   *  - 同一自由度多次调用按**并联**累加；
+   *  - 弹簧只给该自由度的刚度对角加项，不影响质量；静力/自重/模态/时程/屈曲
+   *    都会自动包含它。
+   *
+   * ⚠️ `solveNonlinear` 的 Newton 装配**只遍历单元、不包含节点弹簧**（当前内核），
+   * 含弹簧的模型做非线性静力会静默忽略弹簧——适配层因此显式拒绝这条组合，
+   * 要求改用 Link 单元或线性分析。
+   *
+   * 同一自由度已被约束 → 抛 `INVALID_MODEL`；`k < 0` / 非有限值同样抛错。
+   */
+  addSpring(node: number, comp: number, k: number): void
   addLoad(node: number, comp: number, value: number): void
   solveStatic(): FemrsStaticResult
   solveStaticWithGravity(gravity: number): FemrsStaticResult
