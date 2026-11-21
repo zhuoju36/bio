@@ -131,15 +131,25 @@ export interface RunOptions {
    *  - `modal` **不接受** `caseName`（质量来自材料密度，与荷载工况无关）→ 显式失败；
    *  - `buckling` **接受** `caseName`，含义是"用哪个工况作参考荷载"
    *    （屈曲因子 = 临界荷载 ÷ 该工况荷载）。不给时模型必须恰好有一个工况。
+   *
+   * 无论是否给 `caseName`，`modal` / `buckling` / `time-history` /
+   * `nonlinear-static` 都**不按组合叠加**：模型里的组合一律记进
+   * {@link AnalysisRun.skippedCombinations}（原因写明分析类型不叠加），
+   * 不会出现"组合没算、结果里也没有提示"。
    */
   readonly caseName?: string
 }
 
-/** 一次部分工况求解中被跳过的荷载组合。 */
+/** 一次求解中被跳过的荷载组合。 */
 export interface SkippedCombination {
   /** 组合名。 */
   readonly name: string
-  /** 为什么跳过（列出缺少哪些工况）。 */
+  /**
+   * 为什么跳过。
+   *
+   * 两类原因：引用了未求解的工况（只解部分工况时），或该分析类型不按组合叠加
+   * （modal / buckling / time-history / nonlinear-static）。
+   */
   readonly reason: string
 }
 
@@ -234,12 +244,16 @@ export interface AnalysisRun {
    */
   readonly caseName?: string
   /**
-   * 本次只解部分工况（给了 {@link RunOptions.caseName}）时，被跳过的荷载组合。
+   * 本次求解中被跳过的荷载组合。
    *
-   * **出现即代表"这次结果不包含这些组合"**：界面上要显示"基本组合已跳过：
-   * 引用了未求解的工况 风载"，而不是让用户以为这只是一次完整结果的排序差异。
-   * 完整求解（未给 `caseName`）时字段缺省，不是空数组——"没有跳过任何东西"
-   * 与"跳过了但列表为空"是两件事。
+   * 出现即代表"这次结果不包含这些组合"，两种来源：
+   *  - 只解部分工况（给了 {@link RunOptions.caseName}）时，引用了未求解工况的组合；
+   *  - **不可按组合叠加的分析类型**（modal / buckling / time-history /
+   *    nonlinear-static）：模型里的组合本来就不会被计算，与是否给 `caseName` 无关。
+   *
+   * 界面上要显示"基本组合已跳过：<原因>"，而不是让用户以为这只是一次完整结果的
+   * 排序差异。完整求解**且**分析类型按组合叠加时字段缺省，不是空数组——
+   * "没有跳过任何东西"与"跳过了但列表为空"是两件事。
    */
   readonly skippedCombinations?: readonly SkippedCombination[]
 }
@@ -328,6 +342,11 @@ export interface StructAnalysisService {
    * 给了 `options.caseName` 时只解该工况：引用了其他工况的组合会被编排层
    * **过滤掉并记录在 {@link AnalysisRun.skippedCombinations}**，而不是交给
    * 求解器去报错（文档里带组合是正常状态，不该逼用户先删组合）。
+   *
+   * 分析类型本身不按组合叠加时（modal / buckling / time-history /
+   * nonlinear-static），模型里的组合**无论有没有 `caseName`** 都会被记录在
+   * `skippedCombinations` 里；这类分析的结果里不会出现组合，不记录就等于
+   * "组合静默消失"。
    *
    * **并发策略：显式拒绝。** 本服务同一时刻只允许一次求解：正在计算时再调用
    * `run()` 会立刻以错误拒绝，而不是返回同一个 Promise。理由是对拍场景下
