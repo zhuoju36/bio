@@ -87,7 +87,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.deepEqual(result.model.restraints, [])
   assert.deepEqual(result.model.loadCases, [])
   assert.deepEqual(result.model.combinations, [])
-  assert.equal(result.fingerprint, 'default/v4', '荷载样式层改变了展开语义，指纹必须升级')
+  assert.equal(result.fingerprint, 'default/v5', '荷载样式层改变了展开语义，指纹必须升级')
 })
 
 test('派生：重合的端点合并为同一结点', () => {

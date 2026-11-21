@@ -321,7 +321,9 @@ export const DEFAULT_RULES: DerivationRules = {
   // 更多 IR 字段，输入哈希随之改变，旧指纹的结果不能再被当作同一套派生（v2 → v3）。
   // 荷载层引入样式 + 参与系数后，同样的 IR 可能来自完全不同的工况组合方式
   // （样式展开、系数缩放、自重累加都变了），旧缓存必须失效（v3 → v4）。
-  fingerprint: 'default/v4',
+  // T7：内核默认改为 Timoshenko 后，单元 props 新增 ν 与主方向剪切面积 Asu/Asv——
+  // 同一份文档现在会派生出不同的 IR，"同一套规则"的旧结果不能再被当成新结果（v4 → v5）。
+  fingerprint: 'default/v5',
 }
 
 /** 派生结果。 */

@@ -532,9 +532,11 @@ test('真机：门式刚架求解后的快照含普通数组结果，stale=false
   const displacements = displacementsOf(snapshot.run, '恒载')
   let maxU = 0
   for (const value of displacements) maxU = Math.max(maxU, Math.abs(value))
-  // 装配基准（src/assembly.test.ts）：portal-frame/恒载 max|u| = 1.015246e-3 m。
+  // 装配基准（src/assembly.test.ts，Timoshenko 时代）：portal-frame/恒载 max|u| = 1.0743182448e-3 m。
+  // 比 Euler–Bernoulli 时代（1.015246e-3）大 5.82%：内核默认含剪切变形（φ = 12EI/(G·As·L²)）。
+  // 反力不变（见 assembly.test.ts 的基准注释）：剪切只加柔度，不改静力平衡。
   assert.ok(
-    Math.abs(maxU - 1.015246e-3) <= 1e-9,
+    Math.abs(maxU - 1.0743182448e-3) <= 1e-9,
     `位移最大值应与会话基准一致，实际 ${maxU}`,
   )
 
