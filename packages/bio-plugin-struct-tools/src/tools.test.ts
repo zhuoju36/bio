@@ -230,6 +230,9 @@ function fakeAnalysis(run: AnalysisRun): StructAnalysisService {
     runChecks: () => [],
     importMaterial: notUsed('importMaterial'),
     importSection: notUsed('importSection'),
+    // 服务面新增自动组合生成（T-auto）：本替身只服务 struct.run，不生成组合。
+    combinationGenerators: () => [],
+    generateCombinations: notUsed('generateCombinations'),
     edit: notUsed('edit'),
   }
 }

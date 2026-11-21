@@ -6,6 +6,7 @@ import {
   sameSectionDefinition,
   sectionFromLibrary,
   validateAnalysisModel,
+  validateCombinationGeneration,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -14,8 +15,12 @@ import type {
   CheckRegistry,
   CheckResult,
   CheckSpec,
+  CombinationGeneration,
+  CombinationGeneratorRegistry,
+  CombinationGeneratorSpec,
   DefinitionOrigin,
   DocumentIssue,
+  DocumentLoadCombination,
   DocumentValidationReport,
   LibraryKind,
   LibraryRegistry,
@@ -33,6 +38,8 @@ import type { DerivationResult } from '@zhuoju36/bio-struct-model'
 
 import type {
   AnalysisRun,
+  CombinationGenerationResult,
+  CombinationSkip,
   RunChecksOptions,
   RunOptions,
   SkippedCombination,
@@ -86,6 +93,19 @@ export interface WorkbenchDeps {
    * 库升级后"选择器里的数"与"从库取到的数"会悄悄分叉。
    */
   readonly libraries: LibraryRegistry
+  /**
+   * 自动组合生成器注册表（规范插件往里登记）。
+   *
+   * 同样是**活的表**：后装载的规范插件登记生成器之后，下一次
+   * `combinationGenerators()` / `generateCombinations()` 立刻看得到。
+   *
+   * 可选：只有需要"自动组合"的装配才提供它。直接构造本类的测试/CLI
+   * （例如只关心求解的 `bio-plugin-struct-tools`）可以省略，此时
+   * `combinationGenerators()` 返回空表、`generateCombinations()` 显式失败并说明
+   * "本次装配没有提供生成器注册表"。**不是静默降级**：调用方拿到的是一句
+   * 指向装配缺失的可操作错误，而不是"0 个生成器"这种看起来正常的空结果。
+   */
+  readonly combinationGenerators?: CombinationGeneratorRegistry
   /**
    * 时钟（毫秒）。测试注入它来固定 `elapsedMs` 与 `ranAt`；
    * 生产缺省用 `Date.now`。
@@ -411,6 +431,141 @@ export class StructWorkbench implements StructAnalysisService {
       createdId = editable.addSection(definition)
     })
     return createdId
+  }
+
+  /* ─────────────────────── 自动组合生成（ADR-0020） ─────────────────────── */
+
+  /**
+   * 已登记的自动组合生成器（**活表**）。
+   *
+   * 每次现查注册表：规范插件可能在编排服务构造之后才装载。
+   */
+  combinationGenerators(): readonly CombinationGeneratorSpec[] {
+    return this.#deps.combinationGenerators?.list() ?? []
+  }
+
+  /**
+   * 用指定生成器生成组合并写入文档（一次可撤销编辑）。
+   *
+   * 契约见 `StructAnalysisService.generateCombinations`；这里的实现顺序是刻意的：
+   *
+   *  1. 先取**深副本**交给生成器——生成器承诺不改文档，但它是插件代码；
+   *     传仓库内部快照（浅拷贝、数组共享）等于把"一个 bug 直接改坏命令栈里的文档"
+   *     这条路径留着；
+   *  2. 生成器返回值当运行时不可信输入校验（`validateCombinationGeneration`）；
+   *  3. `problems` 非空 → 抛出，**一条都不写**；
+   *  4. 重名过滤（已有 + 批内）→ `skipped`，不覆盖；
+   *  5. 通过之后才在**一次** `edit()` 里写入，命令栈只 +1。
+   */
+  generateCombinations(generatorId: string): CombinationGenerationResult {
+    this.#assertNotRunning('生成荷载组合')
+    const spec = this.#requireCombinationGenerator(generatorId)
+    const store = this.#requireStore()
+
+    // 深副本：生成器拿到的是普通 `ProjectDocument`，改它碰不到仓库。
+    const document = structuredClone(store.snapshot())
+
+    let generation: CombinationGeneration
+    try {
+      generation = spec.generate(document)
+    } catch (error) {
+      throw new Error(
+        `组合生成器 ${JSON.stringify(spec.id)}（${spec.label}）在 generate 中抛错：${describeError(error)}。` +
+          '生成器的契约是**纯函数、不抛业务异常**：没有恒载/缺工况/系数无法确定时' +
+          '应写进 problems / notes 并照常返回。一条生成器的实现问题不该表现为一次莫名其妙的失败。',
+        { cause: error },
+      )
+    }
+
+    // 生成器是插件代码：它的返回值在边界上就是运行时不可信输入。
+    const contractProblems = validateCombinationGeneration(generation, document)
+    if (contractProblems.length > 0) {
+      throw new Error(
+        `组合生成器 ${JSON.stringify(spec.id)}（${spec.label}）返回的结果不符合契约` +
+          `（${contractProblems.length} 项，未写入任何组合）：\n` +
+          contractProblems.map((problem) => `- ${problem}`).join('\n') +
+          '\n这是规范插件实现的错误（不是数据问题），请修正该生成器的返回值。',
+      )
+    }
+
+    if (generation.problems.length > 0) {
+      throw new Error(
+        `组合生成器 ${JSON.stringify(spec.id)}（${spec.label}）无法生成组合` +
+          `（${generation.problems.length} 项问题，未写入任何组合）：\n` +
+          generation.problems.map((problem) => `- ${problem}`).join('\n'),
+      )
+    }
+
+    // 重名：组合在结果里按名字索引，同名会静默覆盖。跳过的是"这一条"，不是整批。
+    const existingNames = new Map<string, number>()
+    for (const combination of document.loadCombinations) {
+      existingNames.set(combination.name, combination.id)
+    }
+    const skipped: CombinationSkip[] = []
+    const accepted: Omit<DocumentLoadCombination, 'id'>[] = []
+    const batchNames = new Set<string>()
+    for (const combination of generation.combinations) {
+      const existingId = existingNames.get(combination.name)
+      if (existingId !== undefined) {
+        skipped.push({
+          name: combination.name,
+          reason:
+            `文档已有同名组合（id ${existingId}）：结果按组合名索引，` +
+            '同名会互相覆盖。要重建请先删除或改名已有组合。',
+        })
+        continue
+      }
+      if (batchNames.has(combination.name)) {
+        skipped.push({
+          name: combination.name,
+          reason: '生成器在本次结果里给出了两条同名组合；只保留第一条，其余跳过。',
+        })
+        continue
+      }
+      batchNames.add(combination.name)
+      accepted.push(combination)
+    }
+
+    if (accepted.length === 0) {
+      // 没有可写的东西就不占用撤销步，也不发编辑事件（文档确实没变）。
+      return { added: [], skipped, notes: generation.notes }
+    }
+
+    let added: readonly number[] = []
+    this.edit((editable) => {
+      added = editable.addCombinations(accepted)
+    })
+    return { added, skipped, notes: generation.notes }
+  }
+
+  /**
+   * 按 id 取生成器；未登记时给出可操作的错误。
+   *
+   * 与 `#requireLibrary` 同一口径：消息里列出已登记的 id 与"该装哪个插件"，
+   * 而不是让调用方从"undefined 上没有 generate"去猜。
+   */
+  #requireCombinationGenerator(generatorId: string): CombinationGeneratorSpec {
+    const registry = this.#deps.combinationGenerators
+    if (registry === undefined) {
+      throw new Error(
+        '本次装配没有提供自动组合生成器注册表（ctx.structCombinationGenerators）：' +
+          'generateCombinations() 无处取生成器。请通过 workbench 装配根装载，并装配一个' +
+          '规范插件（如 @zhuoju36/bio-plugin-norm-cn）来登记生成器。',
+      )
+    }
+    const spec = registry.get(generatorId)
+    if (spec !== undefined) return spec
+
+    const available = registry.list()
+    const availableText =
+      available.length === 0
+        ? '当前 profile 没有登记任何组合生成器。'
+        : `已登记的生成器：${available.map(describeGenerator).join('、')}。`
+    throw new Error(
+      `组合生成器 ${JSON.stringify(generatorId)} 未登记。${availableText}` +
+        '请检查 id 是否拼错；若确实需要该生成器，请装配提供它的规范插件' +
+        '（如 @zhuoju36/bio-plugin-norm-cn）。',
+    )
   }
 
   /**
@@ -795,6 +950,11 @@ function isFromLibraryEntry(
 /** 库的可读描述：`"gb-cn"（GB 常用材料 2024-11）`。 */
 function describeLibrary(library: LibrarySpec): string {
   return `${JSON.stringify(library.id)}（${library.label} ${library.version}）`
+}
+
+/** 生成器的可读描述：`"gb50068-auto"（GB 50068 自动组合，GB 50068-2018）`。 */
+function describeGenerator(spec: CombinationGeneratorSpec): string {
+  return `${JSON.stringify(spec.id)}（${spec.label}，${spec.code}）`
 }
 
 /** 条目不存在的错误；把可用条目列出来，调用方不用翻库源码猜 id。 */

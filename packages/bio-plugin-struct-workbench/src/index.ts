@@ -2,6 +2,7 @@ import { Service } from '@zhuoju36/bio-sdk'
 import type { Context, Disposable } from '@zhuoju36/bio-sdk'
 import {
   CheckRegistry,
+  CombinationGeneratorRegistryImpl,
   LibraryRegistryImpl,
   MetricRegistry,
   StructSolverRegistryImpl,
@@ -11,6 +12,8 @@ import type {
   AnalysisModel,
   CheckResult,
   CheckSpec,
+  CombinationGeneratorRegistry,
+  CombinationGeneratorSpec,
   DocumentIssue,
   DocumentValidationReport,
   LibraryRegistry,
@@ -25,10 +28,12 @@ import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 import { STRUCT_EVENTS } from './services.ts'
 import type {
   AnalysisRun,
+  CombinationGenerationResult,
   RunChecksOptions,
   RunOptions,
   StructAnalysisService,
   StructChecksService,
+  StructCombinationGeneratorsService,
   StructEvents,
   StructLibrariesService,
   StructMetricsService,
@@ -126,6 +131,18 @@ export function provideStructLibraries(ctx: Context): void {
   ctx.provide('structLibraries', new LibraryRegistryImpl())
 }
 
+/**
+ * 在 `ctx` 上 provide 一个自动组合生成器注册表（理由同 {@link provideStructSpecializations}）。
+ *
+ * 规范插件（`bio-plugin-norm-*`）`inject: ['structCombinationGenerators']` 之后往里
+ * `register()` 自己的 `CombinationGeneratorSpec`。生成器是**纯函数**：
+ * 只吃 `ProjectDocument`、只回答"该有哪些组合"；写入文档由编排层的一次
+ * 可撤销编辑完成（见 `StructAnalysisService.generateCombinations`）。
+ */
+export function provideStructCombinationGenerators(ctx: Context): void {
+  ctx.provide('structCombinationGenerators', new CombinationGeneratorRegistryImpl())
+}
+
 /* ─────────────────────────── 槽位形状守卫 ─────────────────────────── */
 
 /**
@@ -170,6 +187,7 @@ const SPECIALIZATION_REGISTRY_METHODS = [
 const METRIC_REGISTRY_METHODS = ['register', 'get', 'has', 'list'] as const
 const CHECK_REGISTRY_METHODS = ['register', 'get', 'has', 'list'] as const
 const LIBRARY_REGISTRY_METHODS = ['register', 'get', 'has', 'list'] as const
+const COMBINATION_GENERATOR_REGISTRY_METHODS = ['register', 'get', 'has', 'list'] as const
 
 function isSolverRegistry(value: unknown): value is StructSolverRegistry {
   return missingMethods(value, SOLVER_REGISTRY_METHODS).length === 0
@@ -248,6 +266,26 @@ function requireLibraryRegistry(candidate: unknown): LibraryRegistry {
   )
 }
 
+function isCombinationGeneratorRegistry(
+  value: unknown,
+): value is CombinationGeneratorRegistry {
+  return missingMethods(value, COMBINATION_GENERATOR_REGISTRY_METHODS).length === 0
+}
+
+function requireCombinationGeneratorRegistry(
+  candidate: unknown,
+): CombinationGeneratorRegistry {
+  if (isCombinationGeneratorRegistry(candidate)) return candidate
+  throw slotShapeError(
+    'ctx.structCombinationGenerators',
+    'CombinationGeneratorRegistry',
+    COMBINATION_GENERATOR_REGISTRY_METHODS,
+    candidate,
+    '它承载自动组合生成器，"按规范生成组合"只认它；形状不对会让 generateCombinations() ' +
+      '在取生成器时才崩溃（registry.get is not a function），而不是在装配期报"槽位坏了"；',
+  )
+}
+
 /**
  * `ctx.structAnalysis`——编排服务（检查 → 派生 → 校验 IR → 选求解器 →
  * 求解 → 缓存 → 通知）。
@@ -265,6 +303,7 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     'structMetrics',
     'structChecks',
     'structLibraries',
+    'structCombinationGenerators',
   ]
 
   private readonly impl: StructWorkbench
@@ -281,6 +320,7 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
       metrics: requireMetricRegistry(ctx.structMetrics),
       checks: requireCheckRegistry(ctx.structChecks),
       libraries: requireLibraryRegistry(ctx.structLibraries),
+      combinationGenerators: requireCombinationGeneratorRegistry(ctx.structCombinationGenerators),
       emitDocumentChanged: (payload) => {
         ctx.emit(STRUCT_EVENTS.documentChanged, payload)
       },
@@ -334,6 +374,14 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.importSection(libraryId, entryId)
   }
 
+  combinationGenerators(): readonly CombinationGeneratorSpec[] {
+    return this.impl.combinationGenerators()
+  }
+
+  generateCombinations(generatorId: string): CombinationGenerationResult {
+    return this.impl.generateCombinations(generatorId)
+  }
+
   edit(mutate: (store: StructModelStore) => void): void {
     this.impl.edit(mutate)
   }
@@ -342,22 +390,23 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
 /**
  * workbench 插件本体：**装配根**。
  *
- * 一次加载提供六个槽位：
+ * 一次加载提供七个槽位：
  *
  *  - `ctx.structSolvers`：求解器注册表；
  *  - `ctx.structSpecializations`：特化注册表（T7 起往这里登记）；
  *  - `ctx.structMetrics`：体系指标注册表（T7/T9 起往这里登记）；
  *  - `ctx.structChecks`：验算规格注册表（规范插件往这里登记，ADR-0018）；
  *  - `ctx.structLibraries`：材料/截面库注册表（库插件往这里登记，ADR-0019）；
+ *  - `ctx.structCombinationGenerators`：自动组合生成器注册表（规范插件往这里登记，ADR-0020）；
  *  - `ctx.structAnalysis`：编排。
  *
- * **五个注册表都由装配根创建**，能力插件只 `inject` + `register`。
+ * **六个注册表都由装配根创建**，能力插件只 `inject` + `register`。
  * 这是刻意的：若让特化插件自己创建、workbench 去"消费一个可选槽位"，
  * 装载顺序就会变成隐式契约——特化晚装时 workbench 拿不到它，
  * 表现为"明明装了却报 specialization-missing"这种 quietly 说错话的状态。
  * 注册表归装配根之后，后登记的条目对已经持表的编排层**立即可见**。
  *
- * cordis 一个 `Service` 只占一个槽位，所以默认导出用**函数组件**把五个注册表
+ * cordis 一个 `Service` 只占一个槽位，所以默认导出用**函数组件**把六个注册表
  * 与一个编排 `Service` 组装起来：装一个包就得到完整的装配根。
  * 若部署方已经单独装过某个注册表插件（例如测试里只想要一张表），
  * 这里**不重复装载**（重复提供同一服务在 cordis 里是硬错误）。
@@ -392,8 +441,13 @@ export default async function structWorkbenchPlugin(ctx: Context): Promise<void>
   if (ctx.get('structLibraries') === undefined) {
     await ctx.plugin(provideStructLibraries)
   }
+  // 组合生成器注册表同理：装没装规范插件不该影响 workbench 起来，
+  // 只影响"有没有可用的生成器"（可用性在 generateCombinations 时显式报）。
+  if (ctx.get('structCombinationGenerators') === undefined) {
+    await ctx.plugin(provideStructCombinationGenerators)
+  }
 
-  // 外部预先 provide 的槽位也要在**装配期**校验形状：五个都查，不留不对称的洞。
+  // 外部预先 provide 的槽位也要在**装配期**校验形状：六个都查，不留不对称的洞。
   // 这里用 `ctx.get` 而不是 `ctx.structXxx`：组件自己没有 inject 这些服务，
   // 直接取属性会被 cordis 以 "cannot get property ... without inject" 拒绝。
   requireSolverRegistry(ctx.get('structSolvers'))
@@ -401,6 +455,7 @@ export default async function structWorkbenchPlugin(ctx: Context): Promise<void>
   requireMetricRegistry(ctx.get('structMetrics'))
   requireCheckRegistry(ctx.get('structChecks'))
   requireLibraryRegistry(ctx.get('structLibraries'))
+  requireCombinationGeneratorRegistry(ctx.get('structCombinationGenerators'))
 
   await ctx.plugin(StructAnalysisPlugin)
 }
@@ -417,6 +472,8 @@ declare module 'cordis' {
     structChecks: StructChecksService
     /** 材料/截面库注册表（由 workbench 装配根提供）。 */
     structLibraries: StructLibrariesService
+    /** 自动组合生成器注册表（由 workbench 装配根提供）。 */
+    structCombinationGenerators: StructCombinationGeneratorsService
     /** 结构编排（由 workbench 装配根提供）。 */
     structAnalysis: StructAnalysisService
   }
