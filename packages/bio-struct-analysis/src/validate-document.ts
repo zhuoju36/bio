@@ -953,6 +953,9 @@ export function validateProjectDocument(
     analysisConfig !== undefined && isRecord(analysisConfig['discretization'])
       ? analysisConfig['discretization']
       : undefined
+  // 分析类型在构件循环里就要用（`beta` / `offsets` 与共旋单元不兼容），
+  // 所以在循环之前取出；类型本身是否合法由后面的专项检查负责，这里只读不判。
+  const analysisType = analysisConfig?.['type']
   if (analysisConfig !== undefined && discretization === undefined) {
     add(
       'document-malformed',
@@ -1864,6 +1867,102 @@ export function validateProjectDocument(
           'warning',
           member.id,
         )
+      }
+    }
+
+    // ── 截面朝向（beta）与端部刚臂偏移（offsets）────────────────────
+    // 两者都**影响求解结果**（beta 改变强轴方向、offsets 改变传力位置），
+    // 所以运行时值一旦给出就必须能被完整解释；坏值与"用在板/墙上"都是 error。
+    // 与几何非线性不兼容的原因见字段 JSDoc：共旋单元没有 Iyz 耦合、也没有刚臂。
+    const nonlinearAnalysis = analysisType === 'nonlinear-static'
+    if (member.beta !== undefined) {
+      if (isShellMemberKind(member.kind)) {
+        add(
+          'member-beta-on-shell',
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）给出了 beta（绕自身轴转角），` +
+            '但板 / 墙的朝向由四个角点的顺序决定，没有"绕杆轴转"的自由度；' +
+            '静默忽略会让用户以为板已经转过。请改用 corners 的顺序表达朝向，或删除 beta。',
+          'error',
+          member.id,
+        )
+      } else if (!isFiniteNumber(member.beta)) {
+        add(
+          'member-beta-invalid',
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 beta=${describeValue(member.beta)} 非法：` +
+            '必须是有限数（弧度，右手定则、正方向 i→j）；NaN / Infinity 会让截面刚度变成 NaN。' +
+            '常见错法是把角度当弧度填（90° 应写 1.5707963267948966）。',
+          'error',
+          member.id,
+        )
+      } else if (member.beta !== 0 && nonlinearAnalysis) {
+        add(
+          'member-beta-nonlinear',
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在几何非线性分析（nonlinear-static）下给出了 beta=${formatScalar(member.beta)}；` +
+            '共旋单元不支持惯性积耦合：beta ≠ 0 会派生出台 Iyz ≠ 0，内核会报 NOT_IMPLEMENTED。' +
+            '请改用 linear 分析，或把 beta 取 0（不要指望它被静默忽略——那会改变强轴方向）。',
+          'error',
+          member.id,
+        )
+      }
+    }
+    if (member.offsets !== undefined) {
+      const offsets: unknown = member.offsets
+      if (isShellMemberKind(member.kind)) {
+        add(
+          'member-offsets-on-shell',
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）给出了 offsets（端部刚臂偏移），` +
+            '但板 / 墙没有"构件端面相对节点"的刚臂语义；静默忽略会让用户以为偏心已经生效。' +
+            '请删除 offsets（板 / 墙的几何与偏心由 corners 表达）。',
+          'error',
+          member.id,
+        )
+      } else if (!isRecord(offsets)) {
+        add(
+          'member-offsets-invalid',
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 offsets 必须是对象 ` +
+            '`{ i?: [x,y,z], j?: [x,y,z] }`（米，全局坐标）；' +
+            `实际 ${describeValue(offsets)}。请修正该字段，或删除它（缺省 = 控制点即端面）。`,
+          'error',
+          member.id,
+        )
+      } else {
+        let invalidEnd: 'i' | 'j' | undefined
+        let invalidValue: unknown
+        for (const end of ['i', 'j'] as const) {
+          const value: unknown = offsets[end]
+          if (value === undefined) continue
+          if (!isPoint3(value)) {
+            invalidEnd = end
+            invalidValue = value
+            break
+          }
+        }
+        if (invalidEnd !== undefined) {
+          add(
+            'member-offsets-invalid',
+            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 offsets.${invalidEnd}=` +
+              `${describeValue(invalidValue)} 非法：必须是 3 个有限数值（米，全局坐标）；` +
+              '缺分量 / NaN / Infinity 会让刚臂变换矩阵变成 NaN。' +
+              '请补齐该端偏移，或删除该端（缺省 = 该端控制点即端面）。',
+            'error',
+            member.id,
+          )
+        } else {
+          const nonzero = (['i', 'j'] as const).some((end) => {
+            const point: unknown = offsets[end]
+            return isPoint3(point) && point.some((component) => component !== 0)
+          })
+          if (nonzero && nonlinearAnalysis) {
+            add(
+              'member-offsets-nonlinear',
+              `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在几何非线性分析（nonlinear-static）下给出了非零 offsets；` +
+                '共旋单元不支持端部刚臂偏移（内核报 NOT_IMPLEMENTED），且刚臂运动学与共旋构形叠加没有定义。' +
+                '请在偏移点建节点（此时 offsets 为 0，模型完全精确），或改用 linear 分析。',
+              'error',
+              member.id,
+            )
+          }
+        }
       }
     }
 
