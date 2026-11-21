@@ -739,18 +739,59 @@ export const DEFAULT_RULES: DerivationRules = {
 /** 派生结果。 */
 export interface DerivationResult {
   readonly model: AnalysisModel
-  /** 构件 id → 分析单元 id。 */
-  readonly memberToElement: ReadonlyMap<number, number>
+  /**
+   * 构件 id → 它派生出的单元 id 列表（**按沿杆长顺序**，从 i 端到 j 端）。
+   *
+   * 常截面构件只有一个单元，数组长度为 1；变截面构件（`taper`）按桩号细分后
+   * 每一段一个 `frame3d` 单元，数组长度为段数。板 / 墙派生 `shell4`、以及
+   * `load-only` 虚面（不派生单元）没有对应关系，因此键不存在。
+   *
+   * 为什么是列表而不是单值：变截面构件必须切成多根常截面单元，才能让自重（体积）、
+   * 端力、应力与模态质量同时正确（派生细分 + 阶梯化截面的既定架构决策，
+   * 不做原生非棱柱单元），单值映射会逼调用方静默只取第一段。
+   */
+  readonly memberToElements: ReadonlyMap<number, readonly number[]>
   /**
    * 构件 id → 其分析结点 id。
    *
    * 梁 / 柱是两端；板 / 墙是 `corners` 的周边顺序；`load-only` 虚面同样记录角点，
    * 但只属于它、不被任何单元使用的孤立结点会在派生末尾剔除，因此虚面的数组
-   * 可能少于 4 个。
+   * 可能少于 4 个。变截面构件是沿杆长从 i 端到 j 端的全部结点（段数 + 1 个）。
    */
   readonly memberToNodes: ReadonlyMap<number, readonly number[]>
   /** 本次使用的规则指纹。 */
   readonly fingerprint: string
+}
+
+/**
+ * 单段构件的**唯一**单元 id。
+ *
+ * 供外部调用方从旧的"构件 → 单个单元"语义平滑迁移：单截面构件（包括板 / 墙的
+ * `shell4`）恰好派生一个单元，返回它。
+ *
+ * 变截面构件会派生多个单元，这时这里**显式抛错**而不是返回第一段——
+ * 静默取第一段会让调用方（结果标注、计算书、可视化）把整根变截面构件的内力
+ * 或位移都标到一段上，而且不会有任何提示。多段情形请直接用
+ * {@link DerivationResult.memberToElements}。
+ */
+export function soleElementOf(result: DerivationResult, memberId: number): number {
+  const elements = result.memberToElements.get(memberId)
+  if (elements === undefined) {
+    throw new Error(
+      `构件 ${memberId} 没有派生任何单元：它可能是板/墙（派生 shell4，不在构件→单元映射里）` +
+        '或 load-only 虚面（不参与刚度）。请改查 memberToNodes / 单元表，或确认该构件是否应派生单元。',
+    )
+  }
+  if (elements.length !== 1) {
+    const first = elements[0]
+    throw new Error(
+      `构件 ${memberId} 派生为 ${elements.length} 个单元（变截面构件按桩号细分），` +
+        `不存在"唯一单元"${first === undefined ? '' : `（第一段是单元 ${first}）`}；` +
+        '请改用 DerivationResult.memberToElements 逐段取用，不要静默只取第一段。',
+    )
+  }
+  // 上面的长度检查保证下标 0 存在；noUncheckedIndexedAccess 下仍需断言。
+  return elements[0]!
 }
 
 /** 截面主轴方向（模型坐标系下的单位向量）。 */
@@ -1400,14 +1441,14 @@ function appendLineLoad(
   loadCaseName: string,
   patternName: string,
   factor: number,
-  memberToElement: ReadonlyMap<number, number>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
   elementLoads: ElementLoad[],
 ): void {
   const label =
     `荷载工况 ${loadCaseName} 在构件 ${line.member} 上的线荷载（样式 ${patternName}，` +
     `系数 ${formatNumber(factor)}）`
-  const element = memberToElement.get(line.member)
-  if (element === undefined) {
+  const elements = memberToElements.get(line.member)
+  if (elements === undefined || elements.length === 0) {
     throw new Error(
       `${label} 引用了未派生的构件 ${describeValue(line.member)}：` +
         '文档里没有这个构件，或它没有被默认规则派生为单元（当前只支持梁/柱 → frame3d）。' +
@@ -1434,12 +1475,25 @@ function appendLineLoad(
     )
   }
 
+  /**
+   * 施加到该构件的**每一段**。
+   *
+   * 线荷载是沿杆长的分布荷载（N/m），不是"整根构件的总力"：变截面构件细分后
+   * 各段长度之和等于杆长，逐段施加同一集度才能让总荷载 `q·ΣL = q·L` 守恒。
+   * 若只加到第一段，总荷载会按段长比例静默缩水，而结果看起来完全正常。
+   */
+  const pushToAllSegments = (components: readonly number[]): void => {
+    for (const element of elements) {
+      elementLoads.push({ element, components: [...components] })
+    }
+  }
+
   const direction: unknown = line.direction
   if (typeof direction === 'string' && Object.hasOwn(LOCAL_LOAD_COMPONENT, direction)) {
     const index = LOCAL_LOAD_COMPONENT[direction]!
     const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
     components[index] = scaled
-    elementLoads.push({ element, components })
+    pushToAllSegments(components)
     return
   }
 
@@ -1558,7 +1612,7 @@ function appendSurfaceLoad(
   patternName: string,
   factor: number,
   members: ReadonlyMap<number, StructMember>,
-  memberToElement: ReadonlyMap<number, number>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
   coords: NodeCoordinateMap,
   pressures: Map<number, number>,
@@ -1568,17 +1622,28 @@ function appendSurfaceLoad(
     `系数 ${formatNumber(factor)}）`
   // 悬空构件引用比"方向/单元类型"更基础：先让用户看到最该修的那处。
   const member = requireMember(members, load.member, label)
-  const elementId = memberToElement.get(member.id)
-  if (elementId === undefined) {
+  const elementIds = memberToElements.get(member.id)
+  if (elementIds === undefined || elementIds.length === 0) {
     throw new Error(
       `${label} 引用了未派生的构件 ${describeValue(load.member)}：` +
         '文档里没有这个构件，或它没有被默认规则派生为单元。' +
         '面荷载只能作用于板/墙（shell4），请修正引用或自定义 DerivationRules。',
     )
   }
+  // 面荷载是作用在一整块壳上的；壳不细分（变截面只对梁/柱有意义），所以这里
+  // 必须是唯一单元。多于一个说明派生/校验漏掉了"变截面不能用于板墙"，
+  // 不能静默把面荷载只加到第一块壳上。
+  if (elementIds.length !== 1) {
+    throw new Error(
+      `${label}：构件 ${member.id} 派生为 ${elementIds.length} 个单元；` +
+        '面荷载只能作用于单块板/墙（shell4）。变截面（taper）不支持板 / 墙构件，' +
+        '请改用常截面，或把面荷载施加到真正的板上。',
+    )
+  }
+  const elementId = elementIds[0]!
   const element = elementById.get(elementId)
   if (element === undefined) {
-    // 派生内部一致性：memberToElement 指到的单元必须真的在 elements 里。
+    // 派生内部一致性：memberToElements 指到的单元必须真的在 elements 里。
     throw new Error(
       `${label}：派生内部不一致——构件 ${member.id} 映射到单元 ${elementId}，` +
         '但该单元不在派生结果中。请报告这个缺陷。',
@@ -1849,7 +1914,7 @@ function faceShortLongAxes(
 function coveringMembersOnEdge(
   edge: FaceEdge,
   members: ReadonlyMap<number, StructMember>,
-  memberToElement: ReadonlyMap<number, number>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
   face: StructMember,
   tolerance: number,
   label: string,
@@ -1861,7 +1926,7 @@ function coveringMembersOnEdge(
   for (const candidate of members.values()) {
     if (candidate.kind !== 'beam' && candidate.kind !== 'column') continue
     // 只有已派生为单元的构件才能承受 ElementLoad；load-only 只允许板/墙，这里不会命中。
-    if (!memberToElement.has(candidate.id)) continue
+    if (!memberToElements.has(candidate.id)) continue
     if (candidate.points.length !== 2) continue
     const first = candidate.points[0]
     const last = candidate.points[1]
@@ -1999,7 +2064,7 @@ function appendLoadOnlySurfaceLoad(
   patternName: string,
   factor: number,
   members: ReadonlyMap<number, StructMember>,
-  memberToElement: ReadonlyMap<number, number>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
   frameUdl: Map<number, FrameUdl>,
   corners: readonly [Point3, Point3, Point3, Point3],
   tolerance: number,
@@ -2110,7 +2175,7 @@ function appendLoadOnlySurfaceLoad(
     const covers = coveringMembersOnEdge(
       edge,
       members,
-      memberToElement,
+      memberToElements,
       face,
       tolerance,
       label,
@@ -2122,8 +2187,8 @@ function appendLoadOnlySurfaceLoad(
     ]
     const magnitude = Math.hypot(force[0], force[1], force[2])
     for (const cover of covers) {
-      const element = memberToElement.get(cover.member.id)
-      if (element === undefined) {
+      const coveredElements = memberToElements.get(cover.member.id)
+      if (coveredElements === undefined || coveredElements.length === 0) {
         throw new Error(
           `派生内部不一致：虚面 ${face.id} 的边覆盖构件 ${cover.member.id} 没有派生单元；` +
             '请报告这个缺陷。',
@@ -2158,16 +2223,20 @@ function appendLoadOnlySurfaceLoad(
       const frame = defaultSectionFrame(cover.member)
       const qy = dot3(force, frame.u)
       const qz = dot3(force, frame.v)
-      const current = frameUdl.get(element) ?? { qy: 0, qz: 0 }
-      const summed: FrameUdl = { qy: current.qy + qy, qz: current.qz + qz }
-      if (!Number.isFinite(summed.qy) || !Number.isFinite(summed.qz)) {
-        throw new Error(
-          `load-factor-overflow: ${label} 累加到构件 ${cover.member.id} 的线荷载不是有限数值` +
-            `（累计 ${formatNumber(current.qy)} / ${formatNumber(current.qz)}，` +
-            `本条 ${formatNumber(qy)} / ${formatNumber(qz)}）；请缩小荷载或系数。`,
-        )
+      // 与显式 LineLoad 同一口径：等效线荷载按 **N/m** 施加到该构件的每一段，
+      // 细分后总荷载 = q̄·ΣL 守恒；只加到第一段会按段长比例静默缩水。
+      for (const element of coveredElements) {
+        const current = frameUdl.get(element) ?? { qy: 0, qz: 0 }
+        const summed: FrameUdl = { qy: current.qy + qy, qz: current.qz + qz }
+        if (!Number.isFinite(summed.qy) || !Number.isFinite(summed.qz)) {
+          throw new Error(
+            `load-factor-overflow: ${label} 累加到构件 ${cover.member.id} 的线荷载不是有限数值` +
+              `（累计 ${formatNumber(current.qy)} / ${formatNumber(current.qz)}，` +
+              `本条 ${formatNumber(qy)} / ${formatNumber(qz)}）；请缩小荷载或系数。`,
+          )
+        }
+        frameUdl.set(element, summed)
       }
-      frameUdl.set(element, summed)
     }
   }
 }
@@ -2204,7 +2273,7 @@ function deriveLoadCases(
   input: readonly DocumentLoadCase[],
   patterns: readonly LoadPattern[],
   members: ReadonlyMap<number, StructMember>,
-  memberToElement: ReadonlyMap<number, number>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
   nodeCoords: NodeCoordinateMap,
   loadOnlyCorners: ReadonlyMap<number, readonly [Point3, Point3, Point3, Point3]>,
@@ -2373,7 +2442,7 @@ function deriveLoadCases(
             )
             break
           case 'line':
-            appendLineLoad(load, name, pattern.name, factor, memberToElement, elementLoads)
+            appendLineLoad(load, name, pattern.name, factor, memberToElements, elementLoads)
             break
           case 'surface': {
             const loadOnly = loadOnlyCorners.get(load.member)
@@ -2384,7 +2453,7 @@ function deriveLoadCases(
                 pattern.name,
                 factor,
                 members,
-                memberToElement,
+                memberToElements,
                 elementById,
                 nodeCoords,
                 shellPressures,
@@ -2396,7 +2465,7 @@ function deriveLoadCases(
                 pattern.name,
                 factor,
                 members,
-                memberToElement,
+                memberToElements,
                 frameUdl,
                 loadOnly,
                 context.tolerance,
@@ -2625,7 +2694,7 @@ export function deriveAnalysisModel(
 
   const nodes: AnalysisNode[] = []
   const elements: AnalysisElement[] = []
-  const memberToElement = new Map<number, number>()
+  const memberToElements = new Map<number, readonly number[]>()
   const memberToNodes = new Map<number, readonly number[]>()
   const memberById = new Map<number, StructMember>()
   const materialUse = new Map<number, MaterialUsage>()
@@ -2719,7 +2788,8 @@ export function deriveAnalysisModel(
       material: material.name,
       props,
     })
-    memberToElement.set(member.id, elementId)
+    // 常截面构件恒为单段；变截面细分见下方 taper 分支（v12 起）。
+    memberToElements.set(member.id, [elementId])
     memberToNodes.set(member.id, nodeIds)
     memberById.set(member.id, member)
   }
@@ -2790,7 +2860,7 @@ export function deriveAnalysisModel(
     loadCasesInput,
     patterns,
     memberById,
-    memberToElement,
+    memberToElements,
     elementById,
     nodeCoords,
     loadOnlyCorners,
@@ -2831,7 +2901,12 @@ export function deriveAnalysisModel(
     ...(analysisOptions === undefined ? {} : { analysisOptions }),
   }
 
-  return { model: analysis, memberToElement, memberToNodes, fingerprint: rules.fingerprint }
+  return {
+    model: analysis,
+    memberToElements,
+    memberToNodes,
+    fingerprint: rules.fingerprint,
+  }
 }
 
 /**

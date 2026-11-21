@@ -92,7 +92,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.elements.length, 3)
   assert.equal(result.model.dofs, 6, 'frame3d 为 3 平动 + 3 转动')
   assert.equal(result.model.elements[0]!.type, 'frame3d')
-  assert.deepEqual(result.memberToElement.get(1), 1)
+  assert.deepEqual(result.memberToElements.get(1), [1], '单截面构件是一个单元素数组')
   // T4b 起派生覆盖 IR 全域：字段总是存在，但文档没给支座/工况/组合时必须是**空**数组，
   // 不能凭空造一个"全约束"或"零荷载"的边界条件。
   assert.deepEqual(result.model.restraints, [])
@@ -724,12 +724,12 @@ function summedComponents(result: ReturnType<typeof deriveAnalysisModel>, elemen
   return total
 }
 
-test('load-only：不派生单元（不进 elements / memberToElement），但四角点仍落结点', () => {
+test('load-only：不派生单元（不进 elements / memberToElements），但四角点仍落结点', () => {
   const result = deriveAnalysisModel(virtualSlabModel())
 
   assert.equal(result.model.elements.length, 4, '只有四根梁派生单元，虚面不参与刚度')
   assert.ok(result.model.elements.every((element) => element.type === 'frame3d'))
-  assert.equal(result.memberToElement.get(1), undefined, '虚面没有单元可映射')
+  assert.equal(result.memberToElements.get(1), undefined, '虚面没有单元可映射')
   assert.deepEqual(result.memberToNodes.get(1)?.length, 4, '虚面的四角点仍是结点（供导荷/锚点定位）')
   assert.equal(result.model.nodes.length, 4, '虚面角点与梁端点重合，结点全部复用')
   assert.equal(result.model.dofs, 6)
@@ -804,8 +804,8 @@ test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（
   assert.equal(shell.model.elements[0]?.type, 'shell4')
   assert.equal(virtual.model.elements.length, 4, '虚面不派生单元')
   assert.ok(virtual.model.elements.every((element) => element.type === 'frame3d'))
-  assert.equal(shell.memberToElement.get(1), 1)
-  assert.equal(virtual.memberToElement.get(1), undefined)
+  assert.deepEqual(shell.memberToElements.get(1), [1])
+  assert.equal(virtual.memberToElements.get(1), undefined)
 
   // 荷载位置也随之切换：结构板的面荷载落在 shell4（单元 1）上；虚面换算成四条边梁。
   const shellLoaded = deriveAnalysisModel({ ...structural, ...surfaceCase(-10_000) })
@@ -861,18 +861,17 @@ function globalResultant(
 ): number {
   let total = 0
   for (const member of model.members) {
-    const element = result.memberToElement.get(member.id)
-    if (element === undefined) continue
-    const [qy = 0, qz = 0] = [
-      summedComponents(result, element)[1],
-      summedComponents(result, element)[2],
-    ]
+    const elements = result.memberToElements.get(member.id)
+    if (elements === undefined || elements.length === 0) continue
     const frame = defaultSectionFrame(member)
-    const first = member.points[0]
-    const last = member.points[member.points.length - 1]
-    if (first === undefined || last === undefined) continue
-    const length = Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2])
-    total += (qy * frame.u[direction] + qz * frame.v[direction]) * length
+    // 变截面细分后每段各有一条荷载，逐段按该段长度累加（单段构件即原口径）。
+    for (const element of elements) {
+      const [qy = 0, qz = 0] = [
+        summedComponents(result, element)[1],
+        summedComponents(result, element)[2],
+      ]
+      total += (qy * frame.u[direction] + qz * frame.v[direction]) * elementLength(result, element)
+    }
   }
   return total
 }
@@ -883,9 +882,24 @@ function localComponent(
   memberId: number,
   component: 1 | 2,
 ): number {
-  const element = result.memberToElement.get(memberId)
-  if (element === undefined) throw new Error(`构件 ${memberId} 没有派生单元`)
-  return summedComponents(result, element)[component] ?? 0
+  const elements = result.memberToElements.get(memberId)
+  if (elements === undefined || elements.length === 0) {
+    throw new Error(`构件 ${memberId} 没有派生单元`)
+  }
+  // 变截面细分后每段施加同一集度（N/m），首段即代表整根构件的集度。
+  return summedComponents(result, elements[0]!)[component] ?? 0
+}
+
+/** 单元长度（由 IR 结点坐标算，不回头读文档层）。 */
+function elementLength(result: ReturnType<typeof deriveAnalysisModel>, elementId: number): number {
+  const element = result.model.elements.find((candidate) => candidate.id === elementId)
+  if (element === undefined) throw new Error(`单元 ${elementId} 不在派生结果里`)
+  const [first, last] = [element.nodes[0], element.nodes[element.nodes.length - 1]]
+  if (first === undefined || last === undefined) throw new Error(`单元 ${elementId} 没有结点`)
+  const from = result.model.nodes.find((node) => node.id === first)?.coords
+  const to = result.model.nodes.find((node) => node.id === last)?.coords
+  if (from === undefined || to === undefined) throw new Error(`单元 ${elementId} 的结点坐标缺失`)
+  return Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])
 }
 
 test('导荷（单向板 b/a=3）：只加载两条长边，每条 q·a/2，合力 = q·A', () => {

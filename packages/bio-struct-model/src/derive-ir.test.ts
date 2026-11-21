@@ -420,7 +420,9 @@ test('线荷载：local-z / local-y 映射到正确的单元与局部分量下�
     ),
   )
   const elementLoads = result.model.loadCases?.[0]?.elementLoads ?? []
-  const element = result.memberToElement.get(3)
+  const elements = result.memberToElements.get(3)
+  assert.deepEqual(elements, [3], '单截面构件派生一个单元')
+  const element = elements[0]!
   assert.equal(elementLoads.length, 2)
   assert.ok(elementLoads.every((load) => load.element === element))
   assert.deepEqual(elementLoads[0]!.components, [0, 0, -8000, 0, 0, 0])

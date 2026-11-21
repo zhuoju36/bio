@@ -1941,14 +1941,18 @@ export class StructModelStore {
 
     const liveMembers = new Set<string>()
     const liveElements = new Set<string>()
-    for (const [memberId, elementId] of derived.memberToElement) {
+    for (const [memberId, elementIds] of derived.memberToElements) {
       const memberNode = NODES.member(memberId)
-      const elementNode = NODES.element(elementId)
       liveMembers.add(memberNode)
-      liveElements.add(elementNode)
-      this.graph.dependOn(elementNode, memberNode)
-      this.graph.dependOn(NODES.result, elementNode)
-      this.#graphEdges.push([elementNode, memberNode], [NODES.result, elementNode])
+      // 变截面构件派生多段：每段都是独立单元，依赖边逐段登记，
+      // 构件失效时整根构件的所有分段结果都必须一起失效。
+      for (const elementId of elementIds) {
+        const elementNode = NODES.element(elementId)
+        liveElements.add(elementNode)
+        this.graph.dependOn(elementNode, memberNode)
+        this.graph.dependOn(NODES.result, elementNode)
+        this.#graphEdges.push([elementNode, memberNode], [NODES.result, elementNode])
+      }
     }
 
     // 构件与单元编号会随增删整体挪位：上一轮登记过、这一轮不再存在的节点必须移走，

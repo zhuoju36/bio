@@ -1225,7 +1225,7 @@ test('依赖图：新建构件后 member → element 边与派生结点/单元�
   const derived = store.derive()
   assert.equal(derived.model.nodes.length, beforeNodes + 2, '新构件带来两个新结点')
   assert.equal(derived.model.elements.length, 4)
-  assert.equal(derived.memberToElement.get(id), 4)
+  assert.deepEqual(derived.memberToElements.get(id), [4])
 })
 
 test('依赖图：删除构件后 element 编号重排，图跟着重排而不是指向旧单元', () => {
@@ -1235,7 +1235,7 @@ test('依赖图：删除构件后 element 编号重排，图跟着重排而不�
   store.removeMember(2)
   // 旧图会留下 member:3 → element:3；删掉 C2 后 B1 实际是 element:2。
   assert.deepEqual(store.graph.dependents(NODES.member(3)), [NODES.element(2)])
-  assert.equal(store.derive().memberToElement.get(3), 2)
+  assert.deepEqual(store.derive().memberToElements.get(3), [2])
 })
 
 test('依赖图：改构件几何后结果失效，且不波及别的构件', () => {
