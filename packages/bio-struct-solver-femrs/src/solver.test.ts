@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-import type { AnalysisModel, ElementReleases } from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisElement,
+  AnalysisModel,
+  AnalysisNode,
+  ElementReleases,
+  Restraint,
+} from '@zhuoju36/bio-struct-analysis'
 import { rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
 
 import type { FemrsStaticResult } from './module.ts'
+import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver, femrsLocalAxes } from './solver.ts'
 
 /** 容差比较向量（避免 -0 与 0 的深比较差异）。 */
@@ -35,9 +45,20 @@ interface RecordedFrame {
   asZ: number | undefined
 }
 
+/** 一次 `addShell4` 调用的记录。 */
+interface RecordedShell {
+  id: number
+  nodes: readonly number[]
+  e: number
+  nu: number
+  thickness: number
+  density: number
+}
+
 interface RecordedModel {
   ndf: number
   frames: RecordedFrame[]
+  shells: RecordedShell[]
   nodes: number[]
   fixed: Map<number, number[]>
   loads: { node: number; comp: number; value: number }[]
@@ -53,6 +74,7 @@ function makeFakeModule(): {
   class FakeModel implements RecordedModel {
     ndf: number
     frames: RecordedFrame[] = []
+    shells: RecordedShell[] = []
     nodes: number[] = []
     fixed = new Map<number, number[]>()
     loads: { node: number; comp: number; value: number }[] = []
@@ -102,6 +124,16 @@ function makeFakeModule(): {
         asY,
         asZ,
       })
+    }
+    addShell4(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      thickness: number,
+      density: number,
+    ): void {
+      this.shells.push({ id, nodes: [...nodes], e, nu, thickness, density })
     }
     fixNode(node: number, comps: number[]): void {
       this.fixed.set(node, comps)
@@ -257,7 +289,8 @@ test('求解：不支持的单元类型显式失败', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   const model = beamAlongX()
-  model.elements[0] = { id: 1, type: 'shell4', nodes: [1, 2], props: {} }
+  // shell4 自本任务起已支持，这里用内核有、适配层还没接的 hex8 验证同一道闸门。
+  model.elements[0] = { id: 1, type: 'hex8', nodes: [1, 2], props: {} }
   await assert.rejects(() => solver.solve(model), /不支持这些单元类型/)
 })
 
@@ -1084,3 +1117,395 @@ test('主轴转角：NaN / 非数值时显式失败，不当作 0 放行', async
     /principalAngle="0" 非法/,
   )
 })
+
+/* ───────────────────── 壳单元（shell4）：适配层接线 ───────────────────── */
+
+/** 一块水平壳（4 结点，XY 平面）；props 可按用例覆盖。 */
+function shellModel(
+  props: Readonly<Record<string, unknown>> = { E: 3.0e10, nu: 0.2, thickness: 0.2 },
+): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [4, 3, 0] },
+      { id: 4, coords: [0, 3, 0] },
+    ],
+    elements: [{ id: 1, type: 'shell4', nodes: [1, 2, 3, 4], props }],
+    // 两个角点固接：接线测试不关心位移数值，只要模型不是奇异的。
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+    ],
+    loadCases: [{ name: '恒载', forces: [{ node: 3, dof: 2, value: -1000 }] }],
+  }
+}
+
+test('求解：supportedTypes 同时声明 frame3d 与 shell4', () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  assert.deepEqual([...solver.supportedTypes], ['frame3d', 'shell4'])
+})
+
+test('求解：shell4 调用 addShell4（E / ν / 厚度 / 密度逐位正确），不调 addFrame3D', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(shellModel())
+
+  const model = models[0]!
+  assert.equal(model.shells.length, 1)
+  assert.equal(model.frames.length, 0, '壳不应走 frame3d 分支')
+  const shell = model.shells[0]!
+  assert.deepEqual(shell.nodes, [1, 2, 3, 4], '结点顺序必须原样传给内核')
+  assert.equal(shell.e, 3.0e10)
+  assert.equal(shell.nu, 0.2)
+  assert.equal(shell.thickness, 0.2)
+  assert.equal(shell.density, 0, 'IR 没给 density 时传 0（内核语义 = 不产生自重）')
+})
+
+test('求解：shell4 的 density 原样传给内核（自重要求密度）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(shellModel({ E: 3.0e10, nu: 0.2, thickness: 0.2, density: 2500 }))
+  assert.equal(models[0]!.shells[0]!.density, 2500)
+})
+
+test('求解：shell4 缺 thickness 时由 IR 校验拒绝（requiredProps）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solve(shellModel({ E: 3.0e10, nu: 0.2 })),
+    /缺少必需属性 thickness/,
+  )
+})
+
+test('求解：shell4 的 E / 厚度非法时显式失败（不让 NaN 进刚度矩阵）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solve(shellModel({ E: '3e10', nu: 0.2, thickness: 0.2 })),
+    /弹性模量 E="3e10" 非法/,
+  )
+  await assert.rejects(
+    () => solver.solve(shellModel({ E: 3.0e10, nu: 0.2, thickness: 0 })),
+    /壳厚 thickness=0 非法/,
+  )
+  await assert.rejects(
+    () => solver.solve(shellModel({ E: 3.0e10, nu: 0.2, thickness: Number.NaN })),
+    /壳厚 thickness=NaN 非法/,
+  )
+})
+
+test('求解：shell4 的 ν 越界 / 非有限时显式失败（D 与 G 都要为正）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  for (const nu of [1, -1, Number.NaN, '0.2'] as const) {
+    await assert.rejects(
+      () => solver.solve(shellModel({ E: 3.0e10, nu, thickness: 0.2 })),
+      /泊松比 nu=/,
+      `ν=${String(nu)} 必须被拒绝`,
+    )
+  }
+})
+
+test('求解：shell4 上的非空单元荷载显式失败（内核没有面荷载入口）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const withLoad: AnalysisModel = {
+    ...shellModel(),
+    loadCases: [
+      { name: '面荷载', elementLoads: [{ element: 1, components: [0, 0, -1000] }] },
+    ],
+  }
+  await assert.rejects(() => solver.solve(withLoad), /应为 0 个，实际 3/)
+})
+
+/* ─────────────── 真机对拍：壳单元（需 femrs 的 WASM 产物） ─────────────── */
+
+/**
+ * 真机测试放在本文件而不是 `femrs.integration.test.ts`：本任务的文件所有权
+ * 只到 `solver.test.ts`，而这里验证的正是 `solver.ts` 的 shell4 接线。
+ * 内核产物探测逻辑与集成测试相同（`FEMRS_MODULE` 优先，否则试常见相对路径）。
+ */
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ENV_MODULE = process.env['FEMRS_MODULE']
+const ENV_MODULE_PATH =
+  ENV_MODULE === undefined || ENV_MODULE === '' ? undefined : resolve(process.cwd(), ENV_MODULE)
+if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
+  throw new Error(`FEMRS_MODULE 指向的 femrs 产物不存在: ${ENV_MODULE_PATH}`)
+}
+const SHELL_FEMRS_CANDIDATES = [
+  ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
+  resolve(HERE, '../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), 'femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
+]
+const SHELL_FEMRS_PATH = SHELL_FEMRS_CANDIDATES.find((candidate) => existsSync(candidate))
+const SHELL_SKIP =
+  SHELL_FEMRS_PATH === undefined
+    ? '未找到 femrs 的 WASM 产物（先 wasm-pack build --target nodejs，或设 FEMRS_MODULE）'
+    : false
+
+/** 网格结点号：i 沿 X、j 沿 Y（或 Z），列数 `columns`；1 基编号。 */
+function gridId(i: number, j: number, columns: number): number {
+  return j * (columns + 1) + i + 1
+}
+
+/** 取某结点某自由度的位移；IC 结果缺失时显式失败而不是读出 undefined。 */
+function displacement(
+  caseResult: { readonly displacements?: Float64Array },
+  node: number,
+  dof: number,
+): number {
+  const value = caseResult.displacements?.[(node - 1) * 6 + dof]
+  if (value === undefined) {
+    throw new Error(`结点 ${node} 的自由度 ${dof} 位移缺失；内核结果长度与模型不一致`)
+  }
+  return value
+}
+
+interface PlateOptions {
+  readonly n: number
+  readonly side: number
+  readonly thickness: number
+  readonly E: number
+  readonly nu: number
+  readonly q: number
+}
+
+/**
+ * 四边简支方板 + 均布压力。
+ *
+ * ⚠️ 内核**没有**壳单元的面荷载入口，因此这里用**一致结点荷载**模拟均布压力：
+ * 均布压力 `q` 在双线性四边形上的虚功 `∫q·δw dA` 积分后，正是四个角点各 `q·A/4`。
+ * 这是测试侧的等效荷载，**不是**适配层已经支持面荷载——适配层仍显式拒绝。
+ */
+function simplySupportedPlate(options: PlateOptions): AnalysisModel {
+  const { n, side, thickness, E, nu, q } = options
+  const cell = side / n
+  const nodes: AnalysisNode[] = []
+  for (let j = 0; j <= n; j++) {
+    for (let i = 0; i <= n; i++) {
+      nodes.push({ id: gridId(i, j, n), coords: [i * cell, j * cell, 0] })
+    }
+  }
+
+  const elements: AnalysisElement[] = []
+  let elementId = 0
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      elementId += 1
+      elements.push({
+        id: elementId,
+        type: 'shell4',
+        nodes: [
+          gridId(i, j, n),
+          gridId(i + 1, j, n),
+          gridId(i + 1, j + 1, n),
+          gridId(i, j + 1, n),
+        ],
+        props: { E, nu, thickness },
+      })
+    }
+  }
+
+  // 四边简支：边结点只约束 w（转动自由，等价于 M_n = 0）；
+  // 再在一个角点约束 u/v，消除面内刚体位移（否则膜刚度块奇异）。
+  const restraints: Restraint[] = []
+  for (let j = 0; j <= n; j++) {
+    for (let i = 0; i <= n; i++) {
+      const boundary = i === 0 || j === 0 || i === n || j === n
+      if (!boundary) continue
+      const corner = i === 0 && j === 0
+      restraints.push({ node: gridId(i, j, n), fixed: corner ? 0b111 : 0b100 })
+    }
+  }
+
+  const forceByNode = new Map<number, number>()
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const share = (-q * cell * cell) / 4
+      for (const node of [
+        gridId(i, j, n),
+        gridId(i + 1, j, n),
+        gridId(i + 1, j + 1, n),
+        gridId(i, j + 1, n),
+      ]) {
+        forceByNode.set(node, (forceByNode.get(node) ?? 0) + share)
+      }
+    }
+  }
+  const forces = [...forceByNode.entries()].map(([node, value]) => ({ node, dof: 2, value }))
+
+  return {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints,
+    loadCases: [{ name: '均布压力', forces }],
+  }
+}
+
+test(
+  '真机：四边简支方板受均布压力的中心挠度与 Navier 解 0.00406·q·a⁴/D 对拍',
+  { skip: SHELL_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }) })
+    const options: PlateOptions = {
+      // 6×6 实测约低 0.8%（4×4 约低 2.1%）。MITC4 是位移元，网格越粗越刚。
+      n: 6,
+      side: 1,
+      thickness: 0.01,
+      E: 2.0e11,
+      nu: 0.3,
+      q: 1000,
+    }
+    const result = await solver.solve(simplySupportedPlate(options))
+    const caseResult = result.cases['均布压力']
+    assert.ok(caseResult !== undefined, '应有"均布压力"工况结果')
+
+    const center = gridId(options.n / 2, options.n / 2, options.n)
+    const computed = displacement(caseResult, center, 2)
+    const D = (options.E * options.thickness ** 3) / (12 * (1 - options.nu ** 2))
+    const analytic = (-0.00406 * options.q * options.side ** 4) / D
+    const relativeError = Math.abs((computed - analytic) / analytic)
+    t.diagnostic(
+      `方板中心挠度：计算 ${computed.toExponential(6)} m，Navier ${analytic.toExponential(6)} m，` +
+        `相对误差 ${(relativeError * 100).toFixed(3)}%（${options.n}×${options.n} 网格）`,
+    )
+
+    assert.ok(computed < 0, '压力向下，中心挠度应为负')
+    assert.ok(
+      relativeError < 0.02,
+      `相对误差 ${(relativeError * 100).toFixed(2)}% 超出 2%（${options.n}×${options.n} 网格）`,
+    )
+
+    // 对称性：关于 x=y 对角对称的两个结点挠度必须一致（检验网格与边界条件对称）。
+    const mirroredA = displacement(caseResult, gridId(2, 3, options.n), 2)
+    const mirroredB = displacement(caseResult, gridId(3, 2, options.n), 2)
+    assert.ok(
+      Math.abs(mirroredA - mirroredB) <= Math.abs(mirroredA) * 1e-9,
+      `对称点挠度不一致：${mirroredA} vs ${mirroredB}`,
+    )
+  },
+)
+
+interface WallOptions {
+  readonly nx: number
+  readonly nz: number
+  readonly width: number
+  readonly height: number
+  readonly thickness: number
+  readonly E: number
+  readonly nu: number
+  readonly totalLoad: number
+}
+
+/** 悬臂剪力墙：墙平面 X–Z、厚度沿 Y；底边固接，顶边沿 X 侧推。 */
+function shearWall(options: WallOptions): AnalysisModel {
+  const { nx, nz, width, height, thickness, E, nu, totalLoad } = options
+  const nodes: AnalysisNode[] = []
+  for (let j = 0; j <= nz; j++) {
+    for (let i = 0; i <= nx; i++) {
+      nodes.push({
+        id: gridId(i, j, nx),
+        coords: [(i * width) / nx, 0, (j * height) / nz],
+      })
+    }
+  }
+
+  const elements: AnalysisElement[] = []
+  let elementId = 0
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      elementId += 1
+      elements.push({
+        id: elementId,
+        type: 'shell4',
+        nodes: [
+          gridId(i, j, nx),
+          gridId(i + 1, j, nx),
+          gridId(i + 1, j + 1, nx),
+          gridId(i, j + 1, nx),
+        ],
+        props: { E, nu, thickness },
+      })
+    }
+  }
+
+  const restraints: Restraint[] = []
+  for (let i = 0; i <= nx; i++) {
+    restraints.push({ node: gridId(i, 0, nx), fixed: 0b111111 })
+  }
+  const forces = []
+  for (let i = 0; i <= nx; i++) {
+    forces.push({ node: gridId(i, nz, nx), dof: 0, value: totalLoad / (nx + 1) })
+  }
+
+  return { dofs: 6, nodes, elements, restraints, loadCases: [{ name: '侧推', forces }] }
+}
+
+test(
+  '真机：悬臂剪力墙侧推的顶点位移与 Timoshenko 梁近似对拍（8×32 网格）',
+  { skip: SHELL_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }) })
+    const options: WallOptions = {
+      nx: 8,
+      nz: 32,
+      width: 2,
+      height: 6,
+      thickness: 0.2,
+      E: 3.0e10,
+      nu: 0.2,
+      totalLoad: 10000,
+    }
+    const result = await solver.solve(shearWall(options))
+    const caseResult = result.cases['侧推']
+    assert.ok(caseResult !== undefined, '应有"侧推"工况结果')
+
+    const topId = (i: number): number => gridId(i, options.nz, options.nx)
+    let sum = 0
+    for (let i = 0; i <= options.nx; i += 1) sum += displacement(caseResult, topId(i), 0)
+    const tip = sum / (options.nx + 1)
+
+    // 面内受弯的墙等价于"深梁"：绕出平面轴（Y）的惯性矩 I = t·b³/12。
+    // Q4 平面应力收敛到**含剪切变形**的梁（不是 Euler–Bernoulli），
+    // 剪切面积取与内核 frame3d 相同的 κ·A（κ = 5/6），否则会系统性高估约 7%。
+    const I = (options.thickness * options.width ** 3) / 12
+    const G = options.E / (2 * (1 + options.nu))
+    const As = (5 / 6) * options.width * options.thickness
+    const analytic =
+      (options.totalLoad * options.height ** 3) / (3 * options.E * I) +
+      (options.totalLoad * options.height) / (G * As)
+    const relativeError = Math.abs((tip - analytic) / analytic)
+    t.diagnostic(
+      `剪力墙顶点位移：计算 ${tip.toExponential(6)} m，Timoshenko ${analytic.toExponential(6)} m，` +
+        `相对误差 ${(relativeError * 100).toFixed(3)}%（${options.nx}×${options.nz} 网格）`,
+    )
+
+    assert.ok(tip > 0, '侧推沿 +X，顶点位移应为正')
+    assert.ok(
+      relativeError < 0.05,
+      `相对误差 ${(relativeError * 100).toFixed(2)}% 超出 5%（${options.nx}×${options.nz} 网格）`,
+    )
+
+    // 对称性：关于墙宽中线对称的结点横向位移必须相同。
+    const left = displacement(caseResult, topId(1), 0)
+    const right = displacement(caseResult, topId(options.nx - 1), 0)
+    assert.ok(
+      Math.abs(left - right) <= Math.abs(tip) * 1e-9,
+      `对称点位移不一致：${left} vs ${right}`,
+    )
+    // 纯面内推覆不产生面外挠度（弯曲块无荷载）。
+    const outOfPlane = displacement(caseResult, topId(options.nx / 2), 2)
+    assert.ok(
+      Math.abs(outOfPlane) <= Math.abs(tip) * 1e-9,
+      `纯面内推覆出现面外位移 ${outOfPlane}，说明膜/弯曲自由度被错误耦合`,
+    )
+  },
+)

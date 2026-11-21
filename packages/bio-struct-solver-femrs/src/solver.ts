@@ -1,5 +1,6 @@
 import {
   ElementTypeRegistry,
+  SHELL4_ELEMENT_TYPE,
   checkTypeSupport,
   hashAnalysisModel,
   validateAnalysisModel,
@@ -39,8 +40,14 @@ export interface FemrsSolverOptions {
   readonly codeHash?: string
 }
 
-/** femrs 支持的单元类型。 */
-export const FEMRS_SUPPORTED_TYPES = ['frame3d'] as const
+/**
+ * femrs 适配层支持的单元类型。
+ *
+ * `shell4` 自本任务起接通（内核 `addShell4` 早已存在，此前 bio 侧没接）。
+ * 注意：**面荷载还没接通**——内核没有壳单元的压力入口，原因与路由见
+ * `derive.ts` 的 `rejectSurfaceLoad` 与本文件的 {@link FemrsSolver.#buildGeometry}。
+ */
+export const FEMRS_SUPPORTED_TYPES = ['frame3d', 'shell4'] as const
 
 /** 默认重力加速度（m/s²）；`LoadCase.gravity` 是系数，必须乘上它才是内核要的量。 */
 const DEFAULT_GRAVITY_ACCELERATION = 9.80665
@@ -68,6 +75,14 @@ const DEFAULT_GRAVITY_ACCELERATION = 9.80665
  *
  * 要让某个方向退回 Euler–Bernoulli，在 IR props 里给 `Asu`/`Asv = Infinity`：
  * 内核把 `A_s = ∞` 解释为 `φ = 0`，刚度块逐位退化为经典梁理论。
+ *
+ * ## 壳单元（`shell4`）
+ *
+ * `shell4` 直接映射到内核的 4 结点平壳（膜 Q4 + MITC4 板弯曲 + 钻孔弹簧），
+ * 每结点 6 自由度。IR props 只需 `E` / `nu` / `thickness`（可选 `density` 供自重）。
+ * **面荷载没有接线**：内核 `addShell4` 没有 `q` 参数、`Shell4` 没有实现
+ * `equivalent_nodal_loads`，所以 `shell4` 在能力声明里 `loadComponents = 0`，
+ * 任何非空 `ElementLoad` 都会被 IR 校验拒绝（见 `SHELL4_ELEMENT_TYPE`）。
  */
 export class FemrsSolver implements StructSolverService {
   readonly solverId = 'femrs'
@@ -103,6 +118,10 @@ export class FemrsSolver implements StructSolverService {
       requiredProps: ['E', 'bDir', 'hDir'],
       description: '空间刚架单元（2 节点，每节点 6 自由度）',
     })
+    // 壳的能力声明只有一份，放在契约包里（`SHELL4_ELEMENT_TYPE`）：
+    // 派生层据此产出 props，这里据此做 IR 校验。`loadComponents = 0` 是内核
+    // 没有面荷载入口的如实表达，不是"暂时留空"。
+    this.#types.register(SHELL4_ELEMENT_TYPE)
   }
 
   async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
@@ -215,10 +234,14 @@ export class FemrsSolver implements StructSolverService {
   /**
    * 建模：结点与单元。
    *
-   * ⚠️ **单元均布荷载只能在这一步传入**：femrs 的 `addFrame3D` 是唯一接收
-   * `udlY/udlZ` 的入口（`femrs/crates/fem-wasm/src/lib.rs:280-320`），
-   * 单元加入模型后没有第二处可以补加。因此每个单元仍然**只调用一次**
+   * ⚠️ **frame3d 的单元均布荷载只能在这一步传入**：femrs 的 `addFrame3D` 是唯一
+   * 接收 `udlY/udlZ` 的入口（`femrs/crates/fem-wasm/src/lib.rs`），
+   * 单元加入模型后没有第二处可以补加。因此每个 frame3d 仍然**只调用一次**
    * `addFrame3D`，把 udl 与释放作为这一次调用的参数带上。
+   *
+   * 壳单元（`shell4`）没有对应的面荷载入口，所以这里只传刚度参数与密度：
+   * `addShell4(id, nodes, e, nu, thickness, density)`。这是内核缺口，
+   * 不是本适配层忘了接线（详见 solver.ts 文件头与 `SHELL4_ELEMENT_TYPE`）。
    */
   #buildGeometry(
     femrsModel: FemrsModel,
@@ -268,8 +291,73 @@ export class FemrsSolver implements StructSolverService {
         )
         continue
       }
+      if (element.type === SHELL4_ELEMENT_TYPE.id) {
+        // 结点顺序由派生保证（corners 沿周边 1→2→3→4）；IR 校验已按
+        // nodeCount = 4 检查过个数，这里仍逐个取，避免对数组长度做断言。
+        const [n1, n2, n3, n4] = element.nodes
+        if (n1 === undefined || n2 === undefined || n3 === undefined || n4 === undefined) {
+          throw new Error(
+            `单元 ${element.id}（shell4）的结点不足 4 个，无法构造壳单元；` +
+              'IR 校验本应拦下，请检查是否绕过了 validateAnalysisModel。',
+          )
+        }
+        const shell = this.#shellProperties(element)
+        // `addShell4` 的 density 是必传的 f64（不像 addFrame3D 是 Option）：
+        // 缺省传 0 = 内核不产生自重。派生层已保证"自重工况 + 缺 density"显式失败。
+        const density = this.#density(element) ?? 0
+        asShellCapable(femrsModel).addShell4(
+          element.id,
+          [n1, n2, n3, n4],
+          shell.E,
+          shell.nu,
+          shell.thickness,
+          density,
+        )
+        continue
+      }
       throw new Error(`femrs 适配层不支持单元类型 ${element.type}（单元 ${element.id}）`)
     }
+  }
+
+  /**
+   * 壳单元的刚度参数（`E` / `ν` / `t`）。
+   *
+   * 键的**存在性**由 IR 校验的 `requiredProps` 保证（`E`/`nu`/`thickness`），
+   * 这里校验**值的合法性**——非有限数会让膜/弯曲刚度整片 NaN，而内核不会报错。
+   *
+   * ν 的范围取 `(−1, 1)`：板弯曲刚度 `D = E·t³/(12(1−ν²))` 要求 `|ν| < 1`，
+   * 剪切模量 `G = E/(2(1+ν))` 要求 `ν > −1`；契约建议的工程范围是 `(0, 0.5)`
+   * （文档校验器对材料 ν 就按这个范围检查），这里只挡数学上会退化的值，
+   * 不把工程习惯当硬约束。
+   */
+  #shellProperties(element: AnalysisElement): ShellSectionParameters {
+    const props = element.props ?? {}
+    const E = props['E']
+    if (!isPositive(E)) {
+      throw new Error(
+        `单元 ${element.id}（shell4）的弹性模量 E=${describeValue(E)} 非法：` +
+          '必须是正的有限数（Pa）；零/非有限值会让刚度矩阵退化或变成 NaN。' +
+          `实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
+      )
+    }
+    const thickness = props['thickness']
+    if (!isPositive(thickness)) {
+      throw new Error(
+        `单元 ${element.id}（shell4）的壳厚 thickness=${describeValue(thickness)} 非法：` +
+          '必须是正的有限数（米）；零/负/NaN 会让膜刚度与弯曲刚度退化或变号。' +
+          `实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
+      )
+    }
+    const nu = props['nu']
+    if (typeof nu !== 'number' || !Number.isFinite(nu) || nu <= -1 || nu >= 1) {
+      throw new Error(
+        `单元 ${element.id}（shell4）的泊松比 nu=${describeValue(nu)} 非法：` +
+          '必须是有限数且 −1 < ν < 1（D = E·t³/(12(1−ν²)) 与 G = E/(2(1+ν)) 都要为正；' +
+          '契约建议工程范围 (0, 0.5)）。' +
+          '壳没有 wasm 兼容缺省可退——派生层必须显式写一个 ν（材料没给时写 0.2）。',
+      )
+    }
+    return { E, nu, thickness }
   }
 
   /**
@@ -736,6 +824,49 @@ function sectionMoments(
   }
 
   return rectanglePrincipalMoments({ b, h })
+}
+
+/** 一个 `shell4` 单元传给内核的全部刚度参数。 */
+interface ShellSectionParameters {
+  readonly E: number
+  readonly nu: number
+  readonly thickness: number
+}
+
+/**
+ * 内核 `addShell4` 的调用签名。
+ *
+ * ## 为什么这里有一份"局部扩展"
+ *
+ * 内核侧 `addShell4(id, nodes[4], e, nu, thickness, density)` 确实存在
+ * （`femrs/crates/fem-wasm/src/lib.rs`，femrs 395f5e0 起；见 `femrs.d.ts` 的
+ * `addShell4`）。但本任务的文件所有权只到 `solver.ts`，`module.ts` 的
+ * `FemrsModel` 声明不在可改范围内——直接改它属于跨范围修改。
+ *
+ * 因此先用结构化扩展表达"内核有这个方法"，并在唯一的调用点用
+ * {@link asShellCapable} 收窄；合并时把本接口并进 `module.ts` 的 `FemrsModel`
+ * 即可删掉这两段（类型完全同构，不会改变运行时行为）。
+ */
+interface ShellCapableModel extends FemrsModel {
+  addShell4(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+  ): void
+}
+
+/**
+ * 把内核模型收窄成"带 addShell4"的形态。
+ *
+ * 断言安全：模型来自内核的 `FemModel`，其 `addShell4` 自 femrs 395f5e0 起存在，
+ * 且适配层与内核使用同一份构建产物（集成测试通过同一个 FEMRS_MODULE 加载）。
+ * 这是所有权边界下的临时接法，不是对未知对象的猜测（见 {@link ShellCapableModel}）。
+ */
+function asShellCapable(model: FemrsModel): ShellCapableModel {
+  return model as ShellCapableModel
 }
 
 /** 一个 `frame3d` 单元传给内核的全部刚度参数（含 Timoshenko 的 ν 与剪切面积）。 */
