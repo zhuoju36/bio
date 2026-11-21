@@ -1307,12 +1307,29 @@ function deferred(): Deferred {
 function documentWithAnalysisType(
   type: ProjectDocument['analysisConfig']['type'],
 ): ProjectDocument {
+  const base = beamDocument()
+  // 时程文档必须满足新契约：给 timeHistory 积分参数，且至少一条工况带 timeSeries；
+  // 否则严格打开（StructModelStore.from）会直接拒绝它。
+  const isTimeHistory = type === 'time-history'
   return {
-    ...beamDocument(),
+    ...base,
+    ...(isTimeHistory
+      ? {
+          loadCases: base.loadCases.map((loadCase) =>
+            loadCase.id === 7
+              ? {
+                  ...loadCase,
+                  timeSeries: [{ node: 2, dof: 2, kind: 'const' as const, a: -1000 }],
+                }
+              : loadCase,
+          ),
+        }
+      : {}),
     analysisConfig: {
       type,
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+      ...(isTimeHistory ? { timeHistory: { dt: 0.01, steps: 2 } } : {}),
     },
   }
 }
