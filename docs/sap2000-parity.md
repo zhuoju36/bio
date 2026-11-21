@@ -19,11 +19,11 @@
 | 壳单元（板/墙） | ✅ | `femrs` shell4 | 板/墙→shell4 已接通（`corners` 四角点 + `params.thickness`）；quad4/tri3 未接 |
 | 实体单元 | ⚠️ | `femrs` hex8/tet4 | 内核有，bio 未接 |
 | 支座：固定/铰/滚动 | ✅ | `SUPPORT_PRESET_FIXED` | |
-| 支座：弹簧 | 🔨 | 内核 `feat/springs-links`（弹簧支座 + 零长度 Link） | 内核侧进行中 |
-| 支座：沉降 | 🔨 | 内核**已支持非零指定位移**，缺 wasm 暴露（`feat/springs-links`） | IR 已有 `Support.settlement` 字段 |
+| 支座：弹簧 | ✅ | 文档 `Support.springs` → `addSpring`；反力含 `springForces`；同自由度约束+弹簧在打开文档时即报错 |
+| 支座：沉降 | ✅ | `Support.settlement` → `setConstraint`；两跨梁中支座沉降反力 `−6EIδ/L³` 误差 `1.6e-16`；时程分析下显式拒绝 |
 | 单元端部释放 | ⚠️ | `hinge1/2` | 只支持球铰（释放 ry+rz） |
 | 单元偏心（刚域） | ❌ | 内核缺口 | 影响组合截面形心偏移 |
-| 线性 Link（零长度 6 自由度弹簧） | 🔨 | 内核 `feat/springs-links` | Gap/Hook 等非线性 Link 等 Newton 暴露 |
+| 线性 Link（零长度 6 自由度弹簧） | ✅ 内核 | `addLink(id,n1,n2,k1..k6)` 全局坐标；bio 侧尚未接文档字段 | Gap/Hook 等非线性 Link 另行 |
 | 刚性楼板/隔板 | ❌ | `AnalysisAssumptions.rigidDiaphragm` 有字段无实现 | |
 | 变截面构件 | ✅ | 派生细分（`taper` 桩号 + `taperSegments`）：同形状插值尺寸后按形状公式算特性；跨形状插值特性并 warning；16 段误差 0.16% |
 | 楼层（Story） | ✅ | `bio-plugin-struct-multistory` | 分组种类 + 层指标 |
