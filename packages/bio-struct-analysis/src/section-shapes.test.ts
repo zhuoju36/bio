@@ -9,6 +9,7 @@ import {
   isValidPrincipalAngle,
 } from './section-shapes.ts'
 import type { SectionShapeSpec } from './section-shapes.ts'
+import type { CompositePart, MaterialDef } from './document.ts'
 import { SECTION_SHAPES } from './libraries.ts'
 
 /**
@@ -499,21 +500,295 @@ test('polygon：轮廓缺失/点太少/退化时显式失败', () => {
   )
 })
 
+/* ─────────────────────── 复合截面（换算截面） ─────────────────────── */
+
+/**
+ * **纯相对**误差断言。
+ *
+ * 不用上面的 `close`：它把分母兜到 1，而截面特性常小于 1（`I` 是 1e-3 量级），
+ * 那会把 "相对 1e-12" 悄悄放松成 "绝对 1e-12"（相当于相对 1e-9）。
+ * 换算截面的不变式必须按真正的相对误差断言。
+ */
+function relative(actual: number, expected: number, tolerance: number, what: string): void {
+  const error = Math.abs(actual - expected) / Math.abs(expected)
+  assert.ok(error <= tolerance, `${what}: 实际 ${actual}，期望 ${expected}，相对误差 ${error}`)
+}
+
+/** 材料夹具：CFST 的钢与混凝土（E 取常用值，量级与规范表一致）。 */
+const C40: MaterialDef = { id: 1, name: 'C40', kind: 'concrete', E: 3.25e10 }
+const Q355: MaterialDef = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11 }
+const MATERIALS = new Map<number, MaterialDef>([
+  [C40.id, C40],
+  [Q355.id, Q355],
+])
+
+/** 调 composite 的 compute；形状名查不到时直接失败，避免测试在空断言上"通过"。 */
+function computedComposite(
+  parts: readonly CompositePart[],
+  referenceModulus: number,
+  materials: ReadonlyMap<number, MaterialDef> = MATERIALS,
+) {
+  const spec = registry.get('composite')
+  if (spec === undefined) throw new Error('夹具错误：没有 composite 形状')
+  return spec.compute({}, { parts, materials, referenceModulus })
+}
+
+// CFST：钢管 Φ400×12（Q355）+ C40 核心。参考材料取混凝土（构件 materialId 指向 C40）。
+const CFST_D = 0.4
+const CFST_T = 0.012
+const CFST_DI = CFST_D - 2 * CFST_T
+const CFST_PARTS: readonly CompositePart[] = [
+  { materialId: Q355.id, shape: 'ring', params: { d: CFST_D, t: CFST_T }, role: 'steel' },
+  { materialId: C40.id, shape: 'circle', params: { d: CFST_DI }, role: 'concrete' },
+]
+
+// 手算：n = E_s/E_c；A_eq = n·A_s + A_c；I_eq = n·I_s + I_c（两形心都在参考点）；
+// J_eq = n·J_ring + J_core（圆管/实心圆的 J 都是精确的 2I，不会引入额外近似）。
+const N_STEEL = Q355.E / C40.E
+const A_STEEL = (Math.PI / 4) * (CFST_D ** 2 - CFST_DI ** 2)
+const I_STEEL = (Math.PI / 64) * (CFST_D ** 4 - CFST_DI ** 4)
+const A_CORE = (Math.PI / 4) * CFST_DI ** 2
+const I_CORE = (Math.PI / 64) * CFST_DI ** 4
+const A_EQ = N_STEEL * A_STEEL + A_CORE
+const I_EQ = N_STEEL * I_STEEL + I_CORE
+const J_RING = (Math.PI / 32) * (CFST_D ** 4 - CFST_DI ** 4)
+const J_CORE = (Math.PI / 32) * CFST_DI ** 4
+
+test('composite：CFST Φ400×12 钢管 + C40 核心，手算对拍 A_eq/I_eq/J_eq/As_eq（相对误差 < 1e-12）', () => {
+  const section = computedComposite(CFST_PARTS, C40.E)
+
+  relative(section.A, A_EQ, 1e-12, 'A_eq')
+  relative(section.Iu, I_EQ, 1e-12, 'Iu_eq')
+  relative(section.Iv, I_EQ, 1e-12, 'Iv_eq（圆管+圆芯双轴对称）')
+  relative(section.J, N_STEEL * J_RING + J_CORE, 1e-12, 'J_eq = Σ n·J（闭口/实心的换算近似）')
+  // Asu = n·(0.5·A_s) + 0.9·A_c（圆管 κ≈0.5、实心圆 κ≈0.9，见内置形状公式）。
+  const AsEq = N_STEEL * 0.5 * A_STEEL + 0.9 * A_CORE
+  relative(section.Asu ?? Number.NaN, AsEq, 1e-12, 'Asu_eq')
+  relative(section.Asv ?? Number.NaN, AsEq, 1e-12, 'Asv_eq')
+  assert.equal(section.principalAngle, 0, '本期假定组合截面双轴对称，主轴转角恒为 0')
+
+  // 可追溯明细：每块的模量比与自身特性（未折算）。
+  const trace = section.composite
+  assert.ok(trace !== undefined, 'composite 形状必须给出 composite 明细')
+  relative(trace.eRef, C40.E, 0, 'eRef 是参考材料 E')
+  assert.deepEqual(
+    trace.parts.map((part) => [part.materialId, part.role]),
+    [
+      [Q355.id, 'steel'],
+      [C40.id, 'concrete'],
+    ],
+  )
+  relative(trace.parts[0]!.n, N_STEEL, 1e-15, '钢的 n = E_s/E_c')
+  relative(trace.parts[1]!.n, 1, 0, '参考材料自身的 n 恒为 1')
+  relative(trace.parts[0]!.A, A_STEEL, 1e-15, '分区自身 A（未折算）')
+  relative(trace.parts[1]!.Iu, I_CORE, 1e-15, '分区自身 Iu（未折算）')
+})
+
+test('composite：参考材料无关性——换成钢作参考后 E_ref·A_eq / E_ref·I_eq / E_ref·J_eq 不变', () => {
+  const asConcrete = computedComposite(CFST_PARTS, C40.E)
+  const asSteel = computedComposite(CFST_PARTS, Q355.E)
+
+  // 这是换算截面的核心不变式：n 的刻度变了，物理刚度 E_ref·(等效量) 不能变。
+  relative(Q355.E * asSteel.A, C40.E * asConcrete.A, 1e-12, 'E_ref·A_eq 与参考材料无关')
+  relative(Q355.E * asSteel.Iu, C40.E * asConcrete.Iu, 1e-12, 'E_ref·Iu_eq 与参考材料无关')
+  relative(Q355.E * asSteel.Iv, C40.E * asConcrete.Iv, 1e-12, 'E_ref·Iv_eq 与参考材料无关')
+  relative(Q355.E * asSteel.J, C40.E * asConcrete.J, 1e-12, 'E_ref·J_eq 与参考材料无关')
+  relative(Q355.E * (asSteel.Asu ?? Number.NaN), C40.E * (asConcrete.Asu ?? Number.NaN), 1e-12, 'E_ref·As_eq 与参考材料无关')
+
+  // n 反过来：钢作参考时 n_steel = 1、n_concrete = E_c/E_s。
+  assert.equal(asSteel.composite?.eRef, Q355.E)
+  relative(asSteel.composite!.parts[0]!.n, 1, 0, '钢作参考时 n_steel = 1')
+  relative(asSteel.composite!.parts[1]!.n, C40.E / Q355.E, 1e-15, '混凝土的 n 反比')
+})
+
+test('composite：SRC（矩形混凝土 + 居中闭口箱形钢骨），手算对拍 A_eq/I_eq', () => {
+  // 钢骨用**闭口箱形**而不是 H 型钢：H 是开口分区，按 J 口径会被显式拒绝
+  // （见下一条用例）。闭口钢骨的 A/I 折算公式与 H 完全同一套，正好验证 SRC 的
+  // 平行轴/模量比数学；真实 SRC 的 H 型钢用法见"拒绝开口分区"用例与报告说明。
+  const parts: readonly CompositePart[] = [
+    { materialId: C40.id, shape: 'rect', params: { b: 0.6, h: 0.8 }, role: 'concrete' },
+    {
+      materialId: Q355.id,
+      shape: 'box',
+      params: { b: 0.3, h: 0.4, t: 0.02 },
+      role: 'steel',
+    },
+  ]
+  const section = computedComposite(parts, C40.E)
+
+  const n = Q355.E / C40.E
+  const concreteA = 0.6 * 0.8
+  const concreteIu = (0.6 * 0.8 ** 3) / 12
+  const concreteIv = (0.8 * 0.6 ** 3) / 12
+  const innerB = 0.3 - 2 * 0.02
+  const innerH = 0.4 - 2 * 0.02
+  const steelA = 0.3 * 0.4 - innerB * innerH
+  const steelIu = (0.3 * 0.4 ** 3 - innerB * innerH ** 3) / 12
+  const steelIv = (0.4 * 0.3 ** 3 - innerH * innerB ** 3) / 12
+
+  relative(section.A, concreteA + n * steelA, 1e-12, 'SRC A_eq')
+  relative(section.Iu, concreteIu + n * steelIu, 1e-12, 'SRC Iu_eq')
+  relative(section.Iv, concreteIv + n * steelIv, 1e-12, 'SRC Iv_eq')
+  // 两块都居中 → 组合形心就在参考点，不输出 centroidOffset。
+  assert.equal(section.centroidOffset, undefined)
+})
+
+test('composite：含开口分区（H/槽钢…）扭转常数没有可靠近似——显式失败并提示用 properties', () => {
+  const srcWithH: readonly CompositePart[] = [
+    { materialId: C40.id, shape: 'rect', params: { b: 0.6, h: 0.8 } },
+    { materialId: Q355.id, shape: 'h', params: { h: 0.4, b: 0.4, tw: 0.013, tf: 0.021 } },
+  ]
+  assert.throws(() => computedComposite(srcWithH, C40.E), /含开口分区/u)
+  // 消息必须可操作：说清"为什么"和"怎么补"（properties 直接给 J）。
+  assert.throws(() => computedComposite(srcWithH, C40.E), /properties/u)
+  assert.throws(() => computedComposite(srcWithH, C40.E), /宁可拒绝/u)
+
+  const withChannel: readonly CompositePart[] = [
+    { materialId: C40.id, shape: 'rect', params: { b: 0.6, h: 0.8 } },
+    {
+      materialId: Q355.id,
+      shape: 'channel',
+      params: { h: 0.2, b: 0.073, tw: 0.007, tf: 0.011 },
+    },
+  ]
+  assert.throws(() => computedComposite(withChannel, C40.E), /含开口分区/u)
+})
+
+test('composite：分区带偏心时用换算面积矩求组合形心，I 的平行轴项与手算一致', () => {
+  const parts: readonly CompositePart[] = [
+    { materialId: C40.id, shape: 'rect', params: { b: 0.4, h: 0.4 }, offset: [0, 0] },
+    { materialId: Q355.id, shape: 'circle', params: { d: 0.2 }, offset: [0.3, 0] },
+  ]
+  const section = computedComposite(parts, C40.E)
+
+  const n = Q355.E / C40.E
+  const A1 = 0.4 * 0.4
+  const I1 = (0.4 * 0.4 ** 3) / 12
+  const A2 = (Math.PI * 0.2 ** 2) / 4
+  const I2 = (Math.PI * 0.2 ** 4) / 64
+  const Aeq = A1 + n * A2
+  const xc = (n * A2 * 0.3) / Aeq
+
+  relative(section.A, Aeq, 1e-12, '偏心组合 A_eq')
+  // 两块的 y 偏移都是 0 → Iu 没有平行轴项；Iv 有 ±xc 的平行轴项。
+  relative(section.Iu, I1 + n * I2, 1e-12, '偏心组合 Iu_eq')
+  relative(
+    section.Iv,
+    I1 + A1 * xc ** 2 + n * (I2 + A2 * (0.3 - xc) ** 2),
+    1e-12,
+    '偏心组合 Iv_eq（平行轴）',
+  )
+  const offset = section.centroidOffset
+  assert.ok(offset !== undefined, '组合形心偏离参考点时必须给出 centroidOffset')
+  relative(offset[0], xc, 1e-12, '组合形心 x')
+  assert.equal(offset[1], 0, 'y 方向没有偏移')
+})
+
+test('composite：缺参考材料 E / 分区材料不存在 / 分区少于 2 块时显式失败', () => {
+  const spec = registry.get('composite')
+  assert.ok(spec !== undefined)
+  assert.throws(
+    () => spec.compute({}, { parts: CFST_PARTS, materials: MATERIALS }),
+    /需要参考材料 E/u,
+  )
+  assert.throws(
+    () =>
+      computedComposite(
+        [
+          { materialId: 99, shape: 'rect', params: { b: 0.2, h: 0.2 } },
+          { materialId: C40.id, shape: 'rect', params: { b: 0.3, h: 0.3 } },
+        ],
+        C40.E,
+      ),
+    /材料 99 在材料表里不存在/u,
+  )
+  assert.throws(() => computedComposite([CFST_PARTS[0]!], C40.E), /至少需要 2 个分区/u)
+})
+
+test('composite：嵌套 composite / 未知分区形状 / 分区参数非法时显式失败', () => {
+  const nested: readonly CompositePart[] = [
+    { materialId: C40.id, shape: 'composite', params: {} },
+    { materialId: Q355.id, shape: 'circle', params: { d: 0.2 } },
+  ]
+  assert.throws(() => computedComposite(nested, C40.E), /不允许嵌套复合截面/u)
+
+  const unknownShape: readonly CompositePart[] = [
+    {
+      materialId: C40.id,
+      shape: 'I-beam' as unknown as CompositePart['shape'],
+      params: { b: 0.2, h: 0.2 },
+    },
+    { materialId: Q355.id, shape: 'circle', params: { d: 0.2 } },
+  ]
+  assert.throws(() => computedComposite(unknownShape, C40.E), /没有内置计算公式/u)
+
+  const badParams: readonly CompositePart[] = [
+    { materialId: C40.id, shape: 'rect', params: { b: 0.2, h: 0.2 } },
+    // ring 缺 t
+    { materialId: Q355.id, shape: 'ring', params: { d: 0.2 } },
+  ]
+  assert.throws(() => computedComposite(badParams, C40.E), /params\.t/u)
+
+  const badOffset: readonly CompositePart[] = [
+    { materialId: C40.id, shape: 'rect', params: { b: 0.2, h: 0.2 }, offset: [0.1, Number.NaN] },
+    { materialId: Q355.id, shape: 'circle', params: { d: 0.2 } },
+  ]
+  assert.throws(() => computedComposite(badOffset, C40.E), /offset 必须是 2 个有限数值/u)
+})
+
+test('composite：有分区算不出剪切面积（polygon）时整项省略，不把部分和冒充总剪切面积', () => {
+  const parts: readonly CompositePart[] = [
+    { materialId: C40.id, shape: 'rect', params: { b: 0.6, h: 0.8 } },
+    {
+      materialId: Q355.id,
+      shape: 'polygon',
+      params: {},
+      outline: [
+        [0, 0],
+        [0.2, 0],
+        [0.2, 0.2],
+        [0, 0.2],
+      ],
+    },
+  ]
+  const section = computedComposite(parts, C40.E)
+  assert.equal(section.Asu, undefined, '有分区不给 As 时 Asu 必须整项省略')
+  assert.equal(section.Asv, undefined)
+  assert.ok(section.A > 0 && section.Iu > 0 && section.J > 0, '其余特性仍应算出')
+})
+
+
+
 /* ─────────────────────────── 注册表 ─────────────────────────── */
 
-test('注册表：内置十个形状、list 按登记顺序、get/has 行为一致', () => {
+test('注册表：内置十一个形状（单材料 10 + composite）、list 按登记顺序、get/has 行为一致', () => {
+  const allKinds = [
+    'rect',
+    'circle',
+    'ring',
+    'h',
+    'box',
+    'tee',
+    'channel',
+    'angle',
+    'zed',
+    'polygon',
+    'composite',
+  ]
   assert.deepEqual(
     registry.list().map((spec) => spec.kind),
-    ['rect', 'circle', 'ring', 'h', 'box', 'tee', 'channel', 'angle', 'zed', 'polygon'],
+    allKinds,
   )
   assert.deepEqual(
     BUILTIN_SECTION_SHAPES.map((spec) => spec.kind),
     registry.list().map((spec) => spec.kind),
   )
-  // 运行时清单与注册表必须逐项一致：库导入按清单拦形状，派生按注册表找公式，
-  // 两边不在同一集合里就会出现"清单里有、公式没有"的缺口。
-  assert.deepEqual([...SECTION_SHAPE_KINDS], registry.list().map((spec) => spec.kind))
+  // 运行时清单只管**单材料**形状：库条目没有 parts，导入一条没有分区的
+  // 组合截面等于空壳，所以 `composite` 刻意不在库形状清单里。
+  assert.deepEqual([...SECTION_SHAPE_KINDS], allKinds.slice(0, 10))
   assert.deepEqual([...SECTION_SHAPES], [...SECTION_SHAPE_KINDS])
+  assert.equal(SECTION_SHAPE_KINDS.includes('composite'), false, '库清单不得包含 composite')
+  assert.equal(registry.has('composite'), true, '派生注册表必须能查到 composite 公式')
   assert.equal(registry.has('tee'), true)
   assert.equal(registry.has('T'), false, '旧的 T 拼写必须不再被识别')
   assert.equal(registry.get('T'), undefined)
@@ -566,7 +841,8 @@ test('compute：缺参数/非正参数一律抛错（消息点名参数与单位
   for (const spec of BUILTIN_SECTION_SHAPES) {
     assert.throws(
       () => spec.compute({}),
-      /缺失或不是正的有限数|至少 3 个轮廓点/u,
+      // composite 没有标量参数，缺的是"至少 2 个分区 + 参考材料 E"。
+      /缺失或不是正的有限数|至少 3 个轮廓点|至少需要 2 个分区|需要参考材料 E/u,
       `${spec.kind} 缺参数时必须显式失败`,
     )
   }

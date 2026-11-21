@@ -1498,6 +1498,262 @@ test('截面形状：未知形状在"没有 properties"时是 error、"有 prope
   assert.match(error?.message ?? '', /properties/u, '消息说明补 properties 也能算')
 })
 
+/* ─────────────────────── 组合截面（parts） ─────────────────────── */
+
+/** 材料夹具：Q355（id 2）。baseDocument 只有 C30（id 1）。 */
+const STEEL_MATERIAL: MaterialDef = {
+  id: 2,
+  name: 'Q355',
+  kind: 'steel',
+  E: 2.06e11,
+  nu: 0.3,
+  density: 7850,
+}
+
+/** 一条合法的 CFST 截面：钢管 Φ400×12（钢，id 2）+ C40 核心（混凝土，id 1）。 */
+function cfstSection(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 1,
+    name: 'CFST Φ400×12',
+    shape: 'composite',
+    params: {},
+    parts: [
+      { materialId: 2, shape: 'ring', params: { d: 0.4, t: 0.012 }, role: 'steel' },
+      {
+        materialId: 1,
+        shape: 'circle',
+        params: { d: 0.376 },
+        role: 'concrete',
+        offset: [0, 0],
+      },
+    ],
+    ...overrides,
+  }
+}
+
+/** 把文档的截面 1 换成给定 composite（截面 2 保持矩形，构件 2 引用它）。 */
+function compositeDocument(section: Record<string, unknown>): ProjectDocument {
+  const doc = baseDocument()
+  return {
+    ...doc,
+    sections: [section as unknown as SectionDef, doc.sections[1]!],
+    materials: [...doc.materials, STEEL_MATERIAL],
+  }
+}
+
+test('组合截面：合法的 parts 通过校验（校验器不调用 compute、也不误报 params）', () => {
+  const issues = validateProjectIssues(compositeDocument(cfstSection()), baseRegistries()).filter(
+    (issue) => issue.code.startsWith('section-'),
+  )
+  assert.deepEqual(issues, [])
+})
+
+test('组合截面：parts 缺失、少于 2 块都被检出（error，且给出怎么补）', () => {
+  const missing = validateProjectIssues(
+    compositeDocument(cfstSection({ parts: undefined })),
+    baseRegistries(),
+  ).find((issue) => issue.code === 'section-parts-missing')
+  assert.equal(missing?.severity, 'error')
+  assert.equal(missing?.subject, 1)
+  assert.match(missing?.message ?? '', /parts/u)
+  assert.match(missing?.message ?? '', /至少 2 个分区/u)
+
+  // 只有一块：组合截面没有"多材料"可言，直接用该形状的单材料截面即可。
+  const single = validateProjectIssues(
+    compositeDocument(
+      cfstSection({ parts: [{ materialId: 2, shape: 'ring', params: { d: 0.4, t: 0.012 } }] }),
+    ),
+    baseRegistries(),
+  ).find((issue) => issue.code === 'section-parts-too-few')
+  assert.equal(single?.severity, 'error')
+  assert.match(single?.message ?? '', /只有 1 个分区/u)
+
+  // 给了 properties 也照样要求 parts：契约把"有构成"当作 composite 的定义。
+  const withProperties = validateProjectIssues(
+    compositeDocument(
+      cfstSection({
+        parts: undefined,
+        properties: { A: 0.2, Iu: 1e-3, Iv: 1e-3, J: 2e-3 },
+      }),
+    ),
+    baseRegistries(),
+  ).find((issue) => issue.code === 'section-parts-missing')
+  assert.equal(withProperties?.severity, 'error')
+})
+
+test('组合截面：分区材料缺失 / 材料 id 非法被检出', () => {
+  const issues = validateProjectIssues(
+    compositeDocument(
+      cfstSection({
+        parts: [
+          { materialId: 99, shape: 'ring', params: { d: 0.4, t: 0.012 } },
+          { materialId: 0, shape: 'circle', params: { d: 0.376 } },
+        ],
+      }),
+    ),
+    baseRegistries(),
+  )
+  const missing = issues.find((issue) => issue.code === 'section-part-material-missing')
+  assert.equal(missing?.severity, 'error')
+  assert.match(missing?.message ?? '', /不存在的材料 99/u)
+  assert.match(missing?.message ?? '', /MaterialDef/u, '消息要说明去哪里补')
+  const invalid = issues.find((issue) => issue.code === 'section-part-material-invalid')
+  assert.equal(invalid?.severity, 'error')
+  assert.match(invalid?.message ?? '', /正整数/u)
+})
+
+test('组合截面：分区形状不允许嵌套 composite', () => {
+  const issues = validateProjectIssues(
+    compositeDocument(
+      cfstSection({
+        parts: [
+          { materialId: 2, shape: 'composite', params: {} },
+          { materialId: 1, shape: 'circle', params: { d: 0.376 } },
+        ],
+      }),
+    ),
+    baseRegistries(),
+  )
+  const nested = issues.find((issue) => issue.code === 'section-part-nested-composite')
+  assert.equal(nested?.severity, 'error')
+  assert.match(nested?.message ?? '', /嵌套/u)
+  assert.match(nested?.message ?? '', /摊平/u, '消息要给出具体修法')
+})
+
+test('组合截面：分区形状未知、分区参数缺失/非正/拼错分别报 error / error / warning', () => {
+  const issues = validateProjectIssues(
+    compositeDocument(
+      cfstSection({
+        parts: [
+          // 未知形状
+          { materialId: 2, shape: 'I-beam', params: { h: 0.3 } },
+          // 参数缺失（ring 缺 t）+ 非正 + 拼错键
+          { materialId: 1, shape: 'ring', params: { d: 0.4, tk: 0.01 } },
+          { materialId: 2, shape: 'box', params: { b: 0.3, h: 0.4, t: -0.02 } },
+        ],
+      }),
+    ),
+    baseRegistries(),
+  )
+  const unknownShape = issues.find((issue) => issue.code === 'section-part-shape-unknown')
+  assert.equal(unknownShape?.severity, 'error')
+  assert.match(unknownShape?.message ?? '', /rect \/ circle \/ ring/u, '给出可用分区形状')
+  assert.match(unknownShape?.message ?? '', /不允许嵌套/u)
+
+  const missingParams = issues.find((issue) => issue.code === 'section-part-params-missing')
+  assert.equal(missingParams?.severity, 'error')
+  assert.match(missingParams?.message ?? '', /t（壁厚）/u)
+
+  const invalidParams = issues.find((issue) => issue.code === 'section-part-params-invalid')
+  assert.equal(invalidParams?.severity, 'error')
+  assert.match(invalidParams?.message ?? '', /t/u)
+
+  const unknownParam = issues.find((issue) => issue.code === 'section-part-params-unknown')
+  assert.equal(unknownParam?.severity, 'warning', '拼错的键只警告：不影响按形状计算')
+  assert.match(unknownParam?.message ?? '', /tk/u)
+})
+
+test('组合截面：offset 必须是两个有限数；polygon 分区要有合法 outline', () => {
+  const issues = validateProjectIssues(
+    compositeDocument(
+      cfstSection({
+        parts: [
+          { materialId: 2, shape: 'ring', params: { d: 0.4, t: 0.012 }, offset: [0.1] },
+          {
+            materialId: 1,
+            shape: 'circle',
+            params: { d: 0.376 },
+            offset: [0.1, Number.NaN],
+          },
+          { materialId: 2, shape: 'polygon', params: {}, outline: [[0, 0], [0.2, 0]] },
+        ],
+      }),
+    ),
+    baseRegistries(),
+  )
+  const offsets = issues.filter((issue) => issue.code === 'section-part-offset-invalid')
+  assert.equal(offsets.length, 2, '长度不是 2 与含 NaN 都要检出')
+  assert.equal(offsets[0]?.severity, 'error')
+  assert.match(offsets[0]?.message ?? '', /\[Δb, Δh\]/u)
+
+  const outline = issues.find((issue) => issue.code === 'section-part-outline-invalid')
+  assert.equal(outline?.severity, 'error')
+  assert.match(outline?.message ?? '', /至少 3 个点/u)
+})
+
+test('组合截面：非 composite 却给了 parts 报 error（避免分区被静默忽略）', () => {
+  const doc = imported({
+    sections: [
+      {
+        id: 1,
+        name: '矩形误给分区',
+        shape: 'rect',
+        params: { b: 0.3, h: 0.6 },
+        parts: [{ materialId: 1, shape: 'rect', params: { b: 0.1, h: 0.1 } }],
+      },
+      { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 } },
+    ],
+  })
+  const issue = validateProjectIssues(doc, baseRegistries()).find(
+    (candidate) => candidate.code === 'section-parts-unexpected',
+  )
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /静默忽略/u)
+  assert.match(issue?.message ?? '', /composite/u)
+})
+
+test('组合截面：principalAngle 必须为 0（本期假定双轴对称）', () => {
+  const issues = validateProjectIssues(
+    compositeDocument(cfstSection({ principalAngle: 0.2 })),
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'section-composite-principal-angle')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /双轴对称/u)
+  assert.match(issue?.message ?? '', /properties/u, '给出替代方案')
+
+  // 显式 0 是合法的，不应被这条守卫误伤。
+  const ok = validateProjectIssues(
+    compositeDocument(cfstSection({ principalAngle: 0 })),
+    baseRegistries(),
+  ).filter((candidate) => candidate.code.startsWith('section-'))
+  assert.deepEqual(ok, [])
+})
+
+test('组合截面：顶层 params 给尺寸时报 warning（尺寸在分区 params，不在顶层）', () => {
+  const issues = validateProjectIssues(
+    compositeDocument(cfstSection({ params: { d: 0.4 } })),
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'section-composite-params-ignored')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /parts/u)
+})
+
+test('组合截面：畸形 parts（不是数组 / 分区是 null）只报问题、不抛异常', () => {
+  const notArray = validateProjectIssues(
+    compositeDocument(cfstSection({ parts: 'nope' })),
+    baseRegistries(),
+  ).find((issue) => issue.code === 'section-parts-missing')
+  assert.equal(notArray?.severity, 'error')
+
+  let issues: readonly DocumentIssue[] = []
+  assert.doesNotThrow(() => {
+    issues = validateProjectIssues(
+      compositeDocument(
+        cfstSection({
+          parts: [null, { materialId: 1, shape: 'circle', params: { d: 0.376 } }],
+        }),
+      ),
+      baseRegistries(),
+    )
+  }, '校验器面对畸形输入不能抛 TypeError')
+  const invalidPart = issues.find((issue) => issue.code === 'section-part-invalid')
+  assert.equal(invalidPart?.severity, 'error')
+  assert.match(invalidPart?.message ?? '', /必须是对象/u)
+})
+
 test('截面主轴转角：非有限数或越界被检出，π/2 合法、−π/2 不合法', () => {
   const doc = imported({
     sections: [

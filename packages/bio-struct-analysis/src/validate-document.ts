@@ -56,9 +56,11 @@ import { sameMaterialPhysics, sameSectionDefinition } from './libraries.ts'
 // 校验器说"参数齐全"、派生却算不出来（或反过来），用户会看到自相矛盾的报告。
 import {
   PRINCIPAL_ANGLE_RANGE,
+  SINGLE_MATERIAL_SHAPE_KINDS,
   createBuiltinSectionShapeRegistry,
   isValidPrincipalAngle,
 } from './section-shapes.ts'
+import type { SectionParamSpec } from './section-shapes.ts'
 import type { StructSpecializationRegistry } from './specialization.ts'
 
 /**
@@ -118,6 +120,9 @@ const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
 
 /** 截面特性的必需项：给出 `properties` 时四项必须齐全且为正。 */
 const SECTION_PROPERTY_REQUIRED = ['A', 'Iu', 'Iv', 'J'] as const
+
+/** 组合截面分区角色的运行时清单（与 `CompositePartRole` 对应；拼错只影响表述）。 */
+const COMPOSITE_PART_ROLES = ['steel', 'concrete', 'liner', 'other'] as const
 
 /** 同一工况里落在同一物理结点的结点荷载。 */
 interface NodalLoadGroup {
@@ -402,6 +407,237 @@ function originProblem(origin: unknown): string | undefined {
     return undefined
   }
   return "origin.kind 必须是 'manual' 或 'library'"
+}
+
+/**
+ * 组合截面**分区**的参数校验。
+ *
+ * 与单材料截面的参数校验同一口径（形状参数表来自 `section-shapes.ts`），
+ * 但**必须单独走一遍**：分区的参数在 `part.params` 里，主循环那套只校验
+ * `section.params`。这里同样**不调用** `compute`（校验器承诺不抛异常），
+ * 只查"分区形状公式能不能拿到参数"。
+ */
+function checkCompositePartParams(
+  partLabel: string,
+  spec: { readonly kind: string; readonly params: Readonly<Record<string, SectionParamSpec>> },
+  params: unknown,
+  subject: number,
+  add: AddIssue,
+): void {
+  if (!isRecord(params)) {
+    add(
+      'section-part-params-invalid',
+      `${partLabel} 的 params 必须是对象（键名由形状 ${spec.kind} 决定，单位米）；` +
+        '分区没有尺寸就算不出 A/Iu/Iv，组合截面也无从折算。',
+      'error',
+      subject,
+    )
+    return
+  }
+  const missing = Object.entries(spec.params)
+    .filter(([key, meta]) => meta.required && !isFiniteNumber(params[key]))
+    .map(([key, meta]) => `${key}（${meta.label}）`)
+  if (missing.length > 0) {
+    add(
+      'section-part-params-missing',
+      `${partLabel} 是形状 ${spec.kind}，但 params 缺少必需参数：${missing.join(' / ')}。` +
+        '单位是米；请补上这些尺寸，分区特性由该形状自己的公式算。',
+      'error',
+      subject,
+    )
+  }
+  const nonPositive = Object.entries(spec.params)
+    .filter(
+      ([key]) =>
+        params[key] !== undefined && !(isFiniteNumber(params[key]) && params[key] > 0),
+    )
+    .map(([key]) => key)
+  if (nonPositive.length > 0) {
+    add(
+      'section-part-params-invalid',
+      `${partLabel} 的 params 中 ${nonPositive.join(' / ')} 不是正的有限数；` +
+        '尺寸为 0/负/NaN 会让分区特性（乃至整张刚度矩阵）失去物理意义。请改正这些参数（米）。',
+      'error',
+      subject,
+    )
+  }
+  const unknown = Object.keys(params).filter((key) => !Object.hasOwn(spec.params, key))
+  if (unknown.length > 0) {
+    add(
+      'section-part-params-unknown',
+      `${partLabel} 的 params 里有形状 ${spec.kind} 不认识的键：${unknown.join(' / ')}；` +
+        `该形状可用参数：${Object.keys(spec.params).join(' / ')}。拼错的键会被公式忽略。`,
+      'warning',
+      subject,
+    )
+  }
+}
+
+/**
+ * 组合截面分区校验（`shape === 'composite'`）。
+ *
+ * 契约（任务 T15 期 1）：
+ *  - `parts` 必须存在、是数组、至少 2 个分区；
+ *  - 每个分区的 `materialId` 必须指向文档里存在的材料；
+ *  - 分区形状必须是**非 composite** 的已注册单材料形状（不允许嵌套）；
+ *  - 分区的 `params` 按该形状的参数表校验（缺失/非正/拼错键）；
+ *  - `offset` 给出时必须是两个有限数（米）。
+ *
+ * 级别口径与单材料截面一致：**结构性问题**（缺分区、材料悬空、嵌套）一律 error
+ * ——它们会让派生算不出来或算出另一套截面；拼错的参数键只 warning
+ * （分区可能本来就不需要该键，且已打开的老文档不应该因为多个字段就打不开）。
+ *
+ * 本函数**不调用 compute**：compute 遇到几何自相矛盾会抛错，而 `validateProjectDocument`
+ * 承诺面对畸形文档只报问题、不抛异常。几何矛盾留给派生显式失败。
+ */
+function checkCompositeParts(
+  section: SectionDef,
+  materialIds: ReadonlySet<number>,
+  add: AddIssue,
+): void {
+  const label = `截面 ${formatScalar(section.name)}（id ${formatScalar(section.id)}）`
+  const parts: unknown = section.parts
+  if (!Array.isArray(parts)) {
+    add(
+      'section-parts-missing',
+      `${label} 的形状是 composite，但 parts ` +
+        `${parts === undefined ? '缺失' : `不是数组（实际 ${describeValue(parts)}）`}；` +
+        '组合截面必须给出至少 2 个分区（每块：materialId / shape / params，单位米），' +
+        '否则派生拿不到任何几何。单块截面请直接用对应形状（rect / ring / h …）。',
+      'error',
+      section.id,
+    )
+    return
+  }
+  if (parts.length < 2) {
+    add(
+      'section-parts-too-few',
+      `${label} 的形状是 composite，但只有 ${parts.length} 个分区；` +
+        '组合截面至少要 2 块不同几何/材料的分区。只有一块时请直接用该形状的单材料截面' +
+        '（单材料形状已经能算 A/Iu/Iv/J，不需要换算）。',
+      'error',
+      section.id,
+    )
+  }
+
+  for (const [index, part] of parts.entries()) {
+    const partLabel = `${label} 的第 ${index + 1} 个分区`
+    if (!isRecord(part)) {
+      add(
+        'section-part-invalid',
+        `${partLabel} 必须是对象（含 materialId / shape / params），实际 ${describeValue(part)}；` +
+          '分区来自外部文档，不能假设它一定符合 SectionDef.parts 的类型。',
+        'error',
+        section.id,
+      )
+      continue
+    }
+
+    const materialId = part['materialId']
+    if (!Number.isInteger(materialId) || !isFiniteNumber(materialId) || materialId <= 0) {
+      add(
+        'section-part-material-invalid',
+        `${partLabel} 的 materialId=${describeValue(materialId)} 必须是正整数；` +
+          '分区靠它查材料 E 算模量比 n = E_i / E_ref，id 非法时整条组合截面无从折算。',
+        'error',
+        section.id,
+      )
+    } else if (!materialIds.has(materialId)) {
+      add(
+        'section-part-material-missing',
+        `${partLabel} 引用了不存在的材料 ${describeValue(materialId)}：文档里没有这个材料定义。` +
+          '请补上 MaterialDef（或在材料库里导入一条）并让分区引用它，' +
+          '否则派生取不到 E、算不出模量比 n。',
+        'error',
+        section.id,
+      )
+    }
+
+    const role = part['role']
+    if (role !== undefined && !includesValue(COMPOSITE_PART_ROLES, role)) {
+      add(
+        'section-part-role-invalid',
+        `${partLabel} 的 role=${describeValue(role)} 无法识别；` +
+          `可用角色：${COMPOSITE_PART_ROLES.join(' / ')}。` +
+          '角色只影响验算取用与计算书表述（不参与刚度），派生会按 other 处理。',
+        'warning',
+        section.id,
+      )
+    }
+
+    const offset = part['offset']
+    if (offset !== undefined) {
+      const validOffset =
+        Array.isArray(offset) && offset.length === 2 && offset.every((value) => isFiniteNumber(value))
+      if (!validOffset) {
+        add(
+          'section-part-offset-invalid',
+          `${partLabel} 的 offset 必须是 2 个有限数值 [Δb, Δh]（米，分区形心相对截面参考点），` +
+            `实际 ${describeValue(offset)}；偏移为 NaN / Infinity 会让组合形心与平行轴项一起失去意义。`,
+          'error',
+          section.id,
+        )
+      }
+    }
+
+    const partShape = part['shape']
+    if (partShape === 'composite') {
+      add(
+        'section-part-nested-composite',
+        `${partLabel} 的 shape 是 composite：**不允许嵌套复合截面**。` +
+          '嵌套会让"参考材料"套娃（内层按哪个 E_ref 折算？），换算截面的一次性折算不变式也不再成立。' +
+          '请把内层分区摊平到外层 parts 里。',
+        'error',
+        section.id,
+      )
+      continue
+    }
+    const partSpec =
+      typeof partShape === 'string' ? BUILTIN_SECTION_SHAPES.get(partShape) : undefined
+    if (partSpec === undefined) {
+      add(
+        'section-part-shape-unknown',
+        `${partLabel} 的形状 ${describeValue(partShape)} 没有内置计算公式；` +
+          `分区只能使用单材料形状：${SINGLE_MATERIAL_SHAPE_KINDS.join(' / ')}。` +
+          '组合截面不允许嵌套（不要再用 composite），也不允许引用未登记的自定义形状。',
+        'error',
+        section.id,
+      )
+      continue
+    }
+
+    checkCompositePartParams(partLabel, partSpec, part['params'], section.id, add)
+
+    // polygon 分区的轮廓与顶层 `outline` 同一口径：点列放不进 params。
+    if (partSpec.kind === 'polygon') {
+      const outline = part['outline']
+      if (!Array.isArray(outline) || outline.length < 3) {
+        add(
+          'section-part-outline-invalid',
+          `${partLabel} 是形状 polygon，但 outline 不是至少 3 个点的数组（米，逆时针）；` +
+            '轮廓点写在分区的 outline 字段，`params` 放不下点列。没有轮廓就算不出分区面积与惯性矩。',
+          'error',
+          section.id,
+        )
+      } else {
+        const badIndex = outline.findIndex(
+          (point: unknown) =>
+            !Array.isArray(point) ||
+            point.length !== 2 ||
+            !point.every((value) => isFiniteNumber(value)),
+        )
+        if (badIndex >= 0) {
+          add(
+            'section-part-outline-invalid',
+            `${partLabel} 的 outline 第 ${badIndex + 1} 个点不是 2 个有限数值（米）；` +
+              'NaN / Infinity 会污染整张刚度矩阵。',
+            'error',
+            section.id,
+          )
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -1014,9 +1250,39 @@ export function validateProjectDocument(
       )
     }
 
+    // 组合截面：几何在 `parts` 里，不在 `params`。校验**与 properties 无关**——
+    // 契约要求 composite 必有 parts（否则"看起来像组合截面"却没有构成），
+    // 哪怕用户另给了 properties 也要把分区结构查一遍。
+    if (spec?.kind === 'composite') {
+      checkCompositeParts(section, materialIds, add)
+
+      // composite 没有任何标量参数：把尺寸填进 params 是最常见的误用。
+      const compositeParams = section.params
+      if (isRecord(compositeParams) && Object.keys(compositeParams).length > 0) {
+        add(
+          'section-composite-params-ignored',
+          `${label} 是组合截面，但 params 里有 ${Object.keys(compositeParams).join(' / ')}：` +
+            '组合截面的尺寸在 parts（每个分区各自的 params），顶层 params 不参与计算。' +
+            '把尺寸填在顶层会被静默忽略——请移到对应分区的 params 里。',
+          'warning',
+          section.id,
+        )
+      }
+    } else if (section.parts !== undefined) {
+      // 非 composite 却给了 parts：分区不会被派生使用，用户却以为它在算。
+      add(
+        'section-parts-unexpected',
+        `${label} 的形状是 ${describeValue(shape)}，却给出了 parts；` +
+          'parts 只用于 shape === \'composite\'，其它形状的派生只按单材料公式计算，' +
+          '这些分区会被**静默忽略**。要算组合截面请把 shape 改成 composite，否则请删除 parts。',
+        'error',
+        section.id,
+      )
+    }
+
     // 参数校验只在"按形状算"（没有 properties）时做：properties 是权威值，
     // 参数不参与计算；一份给了 properties 的老文档不该因为 params 缺键就打不开。
-    if (spec !== undefined && properties === undefined) {
+    if (spec !== undefined && spec.kind !== 'composite' && properties === undefined) {
       const params = section.params
       if (!isRecord(params)) {
         add(
@@ -1104,6 +1370,24 @@ export function validateProjectDocument(
           `必须是有限数且在 ${PRINCIPAL_ANGLE_RANGE} 内（弧度，主轴相对 b 轴的转角）。` +
           '常见的两种错法是把角度当弧度填，和把 −π/2、π/2 之外的值当成合法区间；' +
           '角钢/冷弯 Z 形的主轴确实是斜的，填错会让弯曲刚度静默分配到错误方向。',
+        'error',
+        section.id,
+      )
+    }
+
+    // 组合截面本期假定双轴对称：换算公式按"主轴与几何轴重合"推导，
+    // 斜主轴（Iuv ≠ 0）既没有输出位置、适配层也只接受 principalAngle = 0。
+    if (
+      spec?.kind === 'composite' &&
+      section.principalAngle !== undefined &&
+      section.principalAngle !== 0
+    ) {
+      add(
+        'section-composite-principal-angle',
+        `${label} 是组合截面，本期假定双轴对称，principalAngle 必须为 0（实际 ` +
+          `${formatScalar(section.principalAngle)} 弧度）。` +
+          '斜主轴组合截面（例如非对称 SRC）的换算需要同时给惯性积 Iuv，本期不支持；' +
+          '请改用 SectionDef.properties 直接给出按几何轴折算后的 A/Iu/Iv/J。',
         'error',
         section.id,
       )

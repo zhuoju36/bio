@@ -4,10 +4,16 @@
  * 背景：`SectionDef` 曾经只能表达 `rect` 的 `b/h`，其余形状（`circle`/`H`/`box`/`T`）
  * 只是名字占位——派生层遇到它们只会报"无法按形状给出尺寸"，库里只好写死
  * `properties` 绕过。本文件把"形状 → 截面特性"变成**可算的、可注册的纯函数**：
- *  - 内置十个形状（`rect/circle/ring/h/box/tee/channel/angle/zed/polygon`）由
+ *  - 十个单材料形状（`rect/circle/ring/h/box/tee/channel/angle/zed/polygon`）与
+ *    一个多材料形状 `composite`（换算截面法，见 {@link COMPOSITE_SHAPE}）由
  *    {@link createBuiltinSectionShapeRegistry} 一次性登记；
- *  - 派生层只认 `SectionShapeRegistry.get(shape)?.compute(params)`，
+ *  - 派生层只认 `SectionShapeRegistry.get(shape)?.compute(params, context)`，
  *    不再有 `shape === 'rect'` 之类的硬编码分支。
+ *
+ * 单材料形状与 `composite` 的差别不在"公式难易"，而在**输入与输出**：
+ * 单材料形状的输入是 `params`、输出是一种材料的特性；`composite` 的输入是
+ * `context.parts`（每块带自己的材料）+ 参考材料 `E_ref`，输出是折算成参考材料的
+ * 等效特性。求解器内核仍只吃一个 `E` —— 多材料的能力止步于派生层。
  *
  * ## 坐标约定（全部公式都按这一节推导，改约定必须同步改这里）
  *
@@ -63,6 +69,9 @@
  *  - `Asu/Asv`（Timoshenko 剪切面积）按薄壁/矩形近似；`W` 按几何轴取
  *    "惯性矩 ÷ 最远纤维距离"，对斜主轴截面（angle/zed）它**不是**主轴截面模量，
  *    验算要用主轴时须先按 `principalAngle` 旋转（适配层的事，本期不做）。
+ *  - **复合截面**（`composite`）的 `I_eq` 是换算截面的精确平行轴结果，但
+ *    `J_eq = Σ n_i·J_i` 是近似（见 {@link COMPOSITE_SHAPE}），且**含开口分区时
+ *    直接失败**——那条不是精度问题，而是"没有可靠近似，宁可拒绝"。
  *
  * ## 本期**没有**进求解器的东西
  *
@@ -76,7 +85,7 @@
 import { createDisposable } from '@zhuoju36/bio-core'
 import type { Disposable } from '@zhuoju36/bio-core'
 
-import type { SectionShape } from './document.ts'
+import type { CompositePart, CompositePartRole, MaterialDef, SectionShape } from './document.ts'
 
 /**
  * 主轴转角的合法区间：`(−π/2, π/2]`。
@@ -158,21 +167,68 @@ export interface ComputedSection {
    * 形心相对**轮廓包围盒中心**的偏移（米），`[Δb, Δh]`。
    *
    * 仅在形心不在包围盒中心时给出（`tee`/`channel`/不等翼缘 H/角钢/多边形）。
+   * 复合截面给出的则是"组合形心相对**截面参考点**"的偏移（参考点 = 构件控制点，
+   * 不一定是包围盒中心）。
    * 本期**不传给求解器**（内核无单元偏心），只写进派生 `props` 备将来使用。
    */
   readonly centroidOffset?: readonly [number, number]
+  /**
+   * 复合截面的换算明细（仅 `composite` 形状给出），用于追溯每一块的模量比与
+   * 自身特性。求解器只吃折算后的 `A/Iu/Iv/J/As`，这份明细只进派生 `props`。
+   */
+  readonly composite?: CompositeSectionTrace
+}
+
+/** 一个分区的换算明细（`composite` 形状专用）。 */
+export interface CompositePartTrace {
+  readonly materialId: number
+  /** 分区角色；未给 `role` 时按 `'other'`。 */
+  readonly role: CompositePartRole
+  /** 模量比 `n = E_i / E_ref`。 */
+  readonly n: number
+  /** 分区自身面积（m²，未折算）。 */
+  readonly A: number
+  /** 分区自身绕形心 u 轴的惯性矩（m⁴，未折算）。 */
+  readonly Iu: number
+  /** 分区自身绕形心 v 轴的惯性矩（m⁴，未折算）。 */
+  readonly Iv: number
+}
+
+/** 复合截面的换算明细：参考材料 E 与各分区的模量比/自身特性。 */
+export interface CompositeSectionTrace {
+  /** 参考材料弹性模量（Pa）。 */
+  readonly eRef: number
+  readonly parts: readonly CompositePartTrace[]
 }
 
 /**
- * `compute` 的附加输入：放不进 `Record<string, number>` 的几何。
+ * `compute` 的附加输入：放不进 `Record<string, number>` 的几何与材料。
  *
- * 目前只有 `polygon` 的轮廓点列（`SectionDef.outline`）。参数表刻意保持
- * "名字 → 数值"，点列单独放在 `SectionDef.outline` 上——把点列塞进
- * `params` 的若干 `p0x/p0y/...` 键既难校验、也无法表达点数的变化。
+ *  - `outline`：`polygon` 的轮廓点列（`SectionDef.outline`）。参数表刻意保持
+ *    "名字 → 数值"，点列单独放在 `SectionDef.outline` 上——把点列塞进
+ *    `params` 的若干 `p0x/p0y/...` 键既难校验、也无法表达点数的变化。
+ *  - `parts` / `materials` / `referenceModulus`：`composite` 的分区、材料表与
+ *    参考材料 E。单材料形状一律忽略这三项。
  */
 export interface SectionComputeContext {
   /** 轮廓点列（米，逆时针），`polygon` 使用；其它形状忽略。 */
   readonly outline?: readonly (readonly [number, number])[]
+  /**
+   * 文档的材料表（id → `MaterialDef`），`composite` 按分区的 `materialId` 查 `E`。
+   * 单材料形状忽略。
+   */
+  readonly materials?: ReadonlyMap<number, MaterialDef>
+  /** 组合截面的分区（`SectionDef.parts`）；单材料形状忽略。 */
+  readonly parts?: readonly CompositePart[]
+  /**
+   * 参考材料弹性模量 `E_ref`（Pa），组合截面换算的基准。
+   *
+   * `compute` 拿不到 `member`（形状公式只认参数，这是刻意的：公式不该知道
+   * 构件、约束和荷载），所以由派生层用 `member.materialId` 解析出参考材料后
+   * 传进来。**复合截面缺它必须显式失败**——没有基准就不知道该把钢折成几倍混凝土，
+   * 猜一个只会在刚度上错一个量级且不报错。
+   */
+  readonly referenceModulus?: number
 }
 
 /**
@@ -320,6 +376,27 @@ function offsetOrUndefined(
 ): readonly [number, number] | undefined {
   if (Math.abs(du) <= 1e-12 * scale && Math.abs(dv) <= 1e-12 * scale) return undefined
   return [du, dv]
+}
+
+/** 正的有限数守卫（换算截面的内部检查用）。 */
+function isPositiveNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+/**
+ * 分区特性的正值守卫。
+ *
+ * 分区特性来自分区形状公式；公式本身有参数守卫，但组合截面还要拿它们做
+ * 模量比与平行轴运算——一旦某个公式返回 NaN，会在 `A_eq/I_eq` 里被放大成
+ * 整张刚度矩阵的 NaN，而那时已经离开出错的分区很远。在这里挡住并点名分区。
+ */
+function assertPositivePartProperty(partLabel: string, key: string, value: unknown): void {
+  if (!isPositiveNumber(value)) {
+    throw new Error(
+      `${partLabel} 的形状公式给出的 ${key}=${describeValue(value)} 不是正的有限数；` +
+        '分区特性必须为正，否则组合截面的刚度矩阵会退化或变成 NaN。请检查该分区的 params（米）。',
+    )
+  }
 }
 
 /** 矩形绕自身水平轴的惯性矩（局部小工具，供多个形状复用）。 */
@@ -1154,14 +1231,13 @@ const POLYGON_SHAPE: SectionShapeSpec = {
 }
 
 /**
- * 内置形状清单（**顺序即 `list()` 与界面展示顺序**）。
+ * 内置**单材料几何形状**清单（**顺序即库清单与界面展示顺序**）。
  *
- * 增删形状时必须同步：
- *  - `document.ts` 的 `SectionShape` 联合类型；
- *  - `libraries.ts` 的 `SECTION_SHAPES` 运行时清单（由这里导出，见下）；
- *  - 派生层与适配层的轴约定注释。
+ * 组合截面 `composite` 不在其中：库条目（`SectionLibraryEntry`）没有 `parts`
+ * 字段，导入一条没有分区的组合截面等于一张空壳，只会让用户以为能算。
+ * 复合截面走 `SectionDef`（构造在文档里，不从库导入），见 {@link COMPOSITE_SHAPE}。
  */
-export const BUILTIN_SECTION_SHAPES: readonly SectionShapeSpec[] = [
+export const SINGLE_MATERIAL_SECTION_SHAPES: readonly SectionShapeSpec[] = [
   RECT_SHAPE,
   CIRCLE_SHAPE,
   RING_SHAPE,
@@ -1174,15 +1250,345 @@ export const BUILTIN_SECTION_SHAPES: readonly SectionShapeSpec[] = [
   POLYGON_SHAPE,
 ]
 
+/* ─────────────────────────── 复合（换算）截面 ─────────────────────────── */
+
+/** 分区角色的运行时清单（角色只影响表述，未知值一律按 `other`，不让脏数据进 props）。 */
+const COMPOSITE_PART_ROLES: readonly CompositePartRole[] = ['steel', 'concrete', 'liner', 'other']
+
+/** 角色守卫：TS 类型在运行时不存在，文档又可能来自手改 JSON。 */
+function isCompositePartRole(value: unknown): value is CompositePartRole {
+  return (
+    value === 'steel' || value === 'concrete' || value === 'liner' || value === 'other'
+  )
+}
+
 /**
- * 形状标识的运行时清单（与 `SectionShape` 联合类型逐项对应）。
+ * **开口**薄壁形状：它们的自由扭转常数按 `Σ(b·t³)/3` 算，折算到复合截面里
+ * 没有可靠近似（见 {@link COMPOSITE_SHAPE} 的 J 口径）。
+ */
+const OPEN_SECTION_SHAPES: ReadonlySet<string> = new Set([
+  'h',
+  'channel',
+  'tee',
+  'angle',
+  'zed',
+])
+
+/** 单个分区折算后的贡献量（内部结构，不导出）。 */
+interface CompositePartContribution {
+  readonly materialId: number
+  readonly role: CompositePartRole
+  /** 分区形状；用于开口分区的扭转口径判定。 */
+  readonly shape: SectionShape
+  /** 模量比 `n = E_i / E_ref`。 */
+  readonly n: number
+  readonly A: number
+  readonly Iu: number
+  readonly Iv: number
+  /** 分区形心相对参考点的坐标（米），`x` 沿 b、`y` 沿 h。 */
+  readonly x: number
+  readonly y: number
+  readonly J: number
+  readonly Asu: number | undefined
+  readonly Asv: number | undefined
+}
+
+/** 组合截面换算用的分区形状查找：只认单材料内置形状（拒绝嵌套复合）。 */
+function singleMaterialShapeSpec(kind: string): SectionShapeSpec | undefined {
+  return SINGLE_MATERIAL_SECTION_SHAPES.find((spec) => spec.kind === kind)
+}
+
+/**
+ * 组合截面（**换算截面法**）—— `shape: 'composite'`。
+ *
+ * 这是 SAP2000 Section Designer / MIDAS 组合截面模板的同一套架构：
+ * **几何构成（`parts`，每块带自己的材料）与力学折算（换算截面 → 单材料等效刚度）
+ * 分开**。求解器内核每个单元只吃一个 `E`，所以这里把各分区折算成
+ * **参考材料**（`SectionDef` 所在构件的 `member.materialId`）的等效截面：
+ *
+ * ```
+ * E_ref = 参考材料 E（context.referenceModulus）
+ * n_i   = E_i / E_ref
+ * A_eq  = Σ n_i·A_i
+ * 组合形心：x̄ = Σ n_i·A_i·x_i / A_eq（面积矩加权；y 同理）
+ * I_eq  = Σ n_i·(I_i + A_i·d_i²)      // d_i = 分区形心到组合形心距离（平行轴）
+ * J_eq  = Σ n_i·J_i                   // 口径见下，含开口分区时**直接失败**
+ * As_eq = Σ n_i·As_i                  // 各分区自身的剪切面积按同一比例折算
+ * ```
+ *
+ * 核心不变式：**`E_ref·A_eq` 与 `E_ref·I_eq` 与参考材料的选择无关**
+ * （都等于 `Σ E_i·A_i`、`Σ E_i·(I_i + A_i·d_i²)`）。换参考材料只改变 `n` 与
+ * 等效量的刻度，不改变结构响应——这是换算截面法成立的前提，测试里两个方向都锁定。
+ *
+ * ## 扭转 `J_eq` 的口径（**必须按这一节理解，不要当成精确解**）
+ *
+ * - **所有分区都是闭口（`ring`/`box`/`polygon` 有壁厚 `t`）或实心（`rect`/`circle`）**：
+ *   用 `Σ n_i·J_i` 的**换算近似**。这是近似而不是精确解：CFST 的钢壳蒙皮扭转会被
+ *   混凝土芯增强，`Σ n_i·J_i` 相当于把各块**各自自由扭转**的刚度直接相加，
+ *   忽略了两者之间的约束，结果通常**偏刚**（J 偏大）。工程上可接受，但不要拿它
+ *   做精确对照。`polygon` **没给 `t`** 时，它自身的 J 本来就是实心近似
+ *   （见 `POLYGON_SHAPE`），复合口径不额外降低精度要求。
+ * - **包含开口分区（`h`/`channel`/`tee`/`angle`/`zed`）**：**直接显式失败**。
+ *   开口薄壁的 J 按 `Σ(b·t³)/3` 算，把它与闭口/实心分区直接相加得到的复合扭转常数
+ *   没有可靠近似（量级都可能差一个数量级），**宁可拒绝，不给错数**。
+ *   此时请在 `SectionDef.properties` 里直接给出 `A/Iu/Iv/J`（权威值），
+ *   派生会走显式特性路径、不做换算。
+ *
+ * ## 主轴转角：本期假定**双轴对称**
+ *
+ * 组合截面本期要求主轴不斜（`principalAngle = 0`）：公式按"组合形心即参考点、
+ * 弯扭解耦"推导，斜主轴需要同时给惯性积 `Iuv`，而求解器适配层本期只接受
+ * `principalAngle = 0`（见 `bio-struct-solver-femrs` 的安全闸）。
+ *
+ * **本期不检测**分区布局是否真的双轴对称（几何判定复杂，且典型 CFST/SRC 都是
+ * 双轴对称）：**非对称组合请自行用 `properties` 给特性**，不要指望这里报错。
+ *
+ * ## 其它口径
+ *
+ * - `Wu/Wv` **不给**：组合截面的最远纤维距离取决于各分区的轮廓位置，而
+ *   `ComputedSection` 只有形心量、没有轮廓包围盒；编一个数会让验算拿到假的截面模量。
+ * - `Asu/Asv`：只要有一个分区算不出剪切面积（`polygon` 就不给），**整项省略**，
+ *   由派生层退回 `κ·A_eq` 近似——不把"部分分区的和"冒充成总剪切面积。
+ * - `centroidOffset`：组合形心相对**截面参考点**的偏移（不是包围盒中心）；
+ *   双轴对称时省略。本期不传给求解器，只进派生 `props` 供追溯。
+ */
+const COMPOSITE_SHAPE: SectionShapeSpec = {
+  kind: 'composite',
+  label: '组合截面（多材料分区）',
+  // 组合截面的"尺寸"不在 params，而在 SectionDef.parts：每块有各自的形状与参数。
+  params: {},
+  compute(_params, context) {
+    const shape = 'composite（组合截面）'
+
+    const parts = context?.parts
+    if (!Array.isArray(parts) || parts.length < 2) {
+      const actual = Array.isArray(parts) ? `${parts.length} 个` : describeValue(parts)
+      throw new Error(
+        `截面形状 ${shape} 至少需要 2 个分区（SectionDef.parts），实际 ${actual}；` +
+          '每个分区要给出 materialId / shape / params（米），几何与特性由分区自身的形状公式算。' +
+          '组合截面的尺寸不放 params；单块截面请直接用对应形状（rect / ring / h …）。',
+      )
+    }
+
+    const eRef = context?.referenceModulus
+    if (typeof eRef !== 'number' || !Number.isFinite(eRef) || eRef <= 0) {
+      throw new Error(
+        `截面形状 ${shape} 需要参考材料 E（context.referenceModulus，Pa），实际 ${describeValue(eRef)}；` +
+          '参考材料就是构件 materialId 指向的那个材料（CFST 通常是混凝土），' +
+          '各分区按 n = E_i / E_ref 折算成它。没有基准就不知道该把钢折成几倍混凝土，派生不猜。',
+      )
+    }
+
+    const materials = context?.materials
+    const contributions: CompositePartContribution[] = []
+    for (const [index, part] of parts.entries()) {
+      const partLabel = `${shape} 的第 ${index + 1} 个分区`
+
+      if (typeof part !== 'object' || part === null || Array.isArray(part)) {
+        throw new Error(
+          `${partLabel} 必须是对象（含 materialId / shape / params），实际 ${describeValue(part)}；` +
+            '分区来自外部文档，不能假设它一定是 SectionDef.parts 的类型。',
+        )
+      }
+      if (part.shape === 'composite') {
+        throw new Error(
+          `${partLabel} 的形状不能是 composite：**不允许嵌套复合截面**。` +
+            '嵌套会让"参考材料"的语义套娃（内层按哪个 E_ref 折算？），' +
+            '换算截面的一次性折算不变式也不再成立。请把内层分区摊平到外层 parts 里。',
+        )
+      }
+      const spec = singleMaterialShapeSpec(part.shape)
+      if (spec === undefined) {
+        throw new Error(
+          `${partLabel} 的形状 ${describeValue(part.shape)} 没有内置计算公式；` +
+            `分区只能使用单材料形状：${SINGLE_MATERIAL_SECTION_SHAPES.map((candidate) => candidate.kind).join(' / ')}。` +
+            '组合截面不允许嵌套（不要再用 composite）。',
+        )
+      }
+
+      const material = materials?.get(part.materialId)
+      if (material === undefined) {
+        throw new Error(
+          `${partLabel} 的材料 ${describeValue(part.materialId)} 在材料表里不存在；` +
+            '分区必须引用文档中的 MaterialDef（materialId），否则取不到 E、算不出模量比 n。' +
+            (materials === undefined
+              ? '本次调用没有提供材料表（context.materials）。'
+              : `可用材料 id：${[...materials.keys()].join(' / ') || '（空）'}。`),
+        )
+      }
+      if (!isPositiveNumber(material.E)) {
+        throw new Error(
+          `${partLabel} 的材料 ${material.name}（id ${material.id}）缺少正的有限弹性模量 E（Pa），` +
+            `实际 ${describeValue(material.E)}；没有 E 就折不出模量比 n = E_i / E_ref。`,
+        )
+      }
+
+      if (typeof part.params !== 'object' || part.params === null || Array.isArray(part.params)) {
+        throw new Error(
+          `${partLabel} 的 params 必须是对象（键名由形状 ${spec.kind} 决定，单位米），` +
+            `实际 ${describeValue(part.params)}；没有尺寸就算不出分区特性。`,
+        )
+      }
+
+      const computed = spec.compute(
+        part.params,
+        part.outline === undefined ? {} : { outline: part.outline },
+      )
+      assertPositivePartProperty(partLabel, 'A', computed.A)
+      assertPositivePartProperty(partLabel, 'Iu', computed.Iu)
+      assertPositivePartProperty(partLabel, 'Iv', computed.Iv)
+      assertPositivePartProperty(partLabel, 'J', computed.J)
+
+      // 形心偏移：缺省 [0, 0]（形心即参考点）。它是**形心**位置，不是包围盒中心，
+      // 所以分区自身的 centroidOffset（tee/channel 等）不再叠加——那会重复计算。
+      const offset = part.offset ?? [0, 0]
+      if (
+        !Array.isArray(offset) ||
+        offset.length !== 2 ||
+        !offset.every((value) => typeof value === 'number' && Number.isFinite(value))
+      ) {
+        throw new Error(
+          `${partLabel} 的 offset 必须是 2 个有限数值 [Δb, Δh]（米），实际 ${describeValue(offset)}；` +
+            '偏移为 NaN / Infinity 会让组合形心与平行轴项一起失去物理意义。',
+        )
+      }
+
+      contributions.push({
+        materialId: material.id,
+        role: isCompositePartRole(part.role) ? part.role : 'other',
+        shape: spec.kind,
+        n: material.E / eRef,
+        A: computed.A,
+        Iu: computed.Iu,
+        Iv: computed.Iv,
+        x: offset[0],
+        y: offset[1],
+        J: computed.J,
+        Asu: computed.Asu,
+        Asv: computed.Asv,
+      })
+    }
+
+    // J 口径先于求和判断：含开口分区时**整条截面**不应给出（错误的 J 会静默改变
+    // 扭转刚度 GJ，而弯曲结果看起来完全正常，是最难发现的那类错）。
+    const openParts = contributions
+      .map((contribution, index) => ({ contribution, index }))
+      .filter(({ contribution }) => OPEN_SECTION_SHAPES.has(contribution.shape))
+    if (openParts.length > 0) {
+      const names = openParts
+        .map(({ contribution, index }) => `${index + 1}（${contribution.shape}）`)
+        .join('、')
+      throw new Error(
+        `截面形状 ${shape} 含开口分区（${names}），无法给出可靠的复合扭转常数：` +
+          '开口分区的自由扭转常数按 Σ(b·t³)/3 算，与闭口/实心分区直接相加得到的' +
+          '复合截面 J 没有可靠近似（量级可能差一个数量级）——' +
+          '**宁可拒绝，不给错数**。请改用闭口/实心分区，或直接在 SectionDef.properties ' +
+          '给出 A/Iu/Iv/J（权威值），派生会走显式特性路径、不做换算。',
+      )
+    }
+
+    // 组合形心用**换算面积矩**求：n 是同一比例因子，换参考材料时形心不变。
+    let transformedArea = 0
+    let firstMomentX = 0
+    let firstMomentY = 0
+    for (const contribution of contributions) {
+      const effectiveArea = contribution.n * contribution.A
+      transformedArea += effectiveArea
+      firstMomentX += effectiveArea * contribution.x
+      firstMomentY += effectiveArea * contribution.y
+    }
+    if (!isPositiveNumber(transformedArea)) {
+      throw new Error(
+        `截面形状 ${shape} 的换算面积 A_eq = ${describeValue(transformedArea)} m² 不是正数；` +
+          '分区面积或模量比不可能同时为正却得到非正的换算面积，请检查材料 E 与分区尺寸。',
+      )
+    }
+    const centroidX = firstMomentX / transformedArea
+    const centroidY = firstMomentY / transformedArea
+
+    let Iu = 0
+    let Iv = 0
+    let J = 0
+    let Asu = 0
+    let Asv = 0
+    let hasAllShearAreas = true
+    for (const contribution of contributions) {
+      // 平行轴定理：d 是分区形心到组合形心的距离，x 对应 b（Iv）、y 对应 h（Iu）。
+      // 注意 A 是**几何面积**，折算由外面的 n 完成，不能把 n·A 再乘一次。
+      Iu += contribution.n * (contribution.Iu + contribution.A * (contribution.y - centroidY) ** 2)
+      Iv += contribution.n * (contribution.Iv + contribution.A * (contribution.x - centroidX) ** 2)
+      J += contribution.n * contribution.J
+      if (contribution.Asu === undefined || contribution.Asv === undefined) {
+        hasAllShearAreas = false
+      } else {
+        Asu += contribution.n * contribution.Asu
+        Asv += contribution.n * contribution.Asv
+      }
+    }
+
+    const centroidOffset = offsetOrUndefined(
+      centroidX,
+      centroidY,
+      Math.max(Math.sqrt(transformedArea), Number.MIN_VALUE),
+    )
+    return {
+      A: transformedArea,
+      Iu,
+      Iv,
+      J,
+      ...(hasAllShearAreas ? { Asu, Asv } : {}),
+      // 本期假定组合截面双轴对称（见 JSDoc）：斜主轴不检测、不支持。
+      principalAngle: 0,
+      ...(centroidOffset === undefined ? {} : { centroidOffset }),
+      composite: {
+        eRef,
+        parts: contributions.map((contribution) => ({
+          materialId: contribution.materialId,
+          role: contribution.role,
+          n: contribution.n,
+          A: contribution.A,
+          Iu: contribution.Iu,
+          Iv: contribution.Iv,
+        })),
+      },
+    }
+  },
+}
+
+/**
+ * 全部内置形状（**注册表用**，顺序即 `list()` 与界面展示顺序）：
+ * 十个单材料几何形状 + `composite`。
+ *
+ * 增删形状时必须同步：
+ *  - `document.ts` 的 `SectionShape` 联合类型；
+ *  - `SECTION_SHAPE_KINDS`（库可用形状，**不含 composite**，理由见
+ *    {@link SINGLE_MATERIAL_SECTION_SHAPES}）；
+ *  - 派生层与适配层的轴约定注释。
+ */
+export const BUILTIN_SECTION_SHAPES: readonly SectionShapeSpec[] = [
+  ...SINGLE_MATERIAL_SECTION_SHAPES,
+  COMPOSITE_SHAPE,
+]
+
+/**
+ * 单材料形状的运行时标识清单（**不含 composite**）。
+ *
+ * 组合截面的分区只允许这些形状：它们各自是一块几何、一种材料，能直接按
+ * `params` 算出 `A/Iu/Iv/J`。`composite` 不允许嵌套。
+ */
+export const SINGLE_MATERIAL_SHAPE_KINDS: readonly SectionShape[] =
+  SINGLE_MATERIAL_SECTION_SHAPES.map((shape) => shape.kind)
+
+/**
+ * 形状标识的运行时清单（与 `SectionShape` 联合类型逐项对应，**不含 composite**）。
  *
  * 类型在运行时不存在，而库条目/文档可能来自插件或手改 JSON，
- * 因此校验必须有一份**运行时**清单。它由内置形状表派生，避免两处手维护漂移。
+ * 因此校验必须有一份**运行时**清单。它由单材料形状表派生，避免两处手维护漂移。
+ *
+ * `composite` 刻意不在其中：它需要 `parts`，而库条目 `SectionLibraryEntry`
+ * 没有这个字段；放进库清单会让"导入一条组合截面"变成没有分区的空壳。
  */
-export const SECTION_SHAPE_KINDS: readonly SectionShape[] = BUILTIN_SECTION_SHAPES.map(
-  (shape) => shape.kind,
-)
+export const SECTION_SHAPE_KINDS: readonly SectionShape[] = SINGLE_MATERIAL_SHAPE_KINDS
 
 /* ─────────────────────────── 注册表实现 ─────────────────────────── */
 
