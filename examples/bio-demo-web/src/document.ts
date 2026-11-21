@@ -95,7 +95,8 @@ export function loadProjectDocument(raw: unknown): LoadedProjectDocument {
  * 旧版（formatVersion=1）悬臂梁文档夹具。
  *
  * 几何、截面、材料、支座与荷载都与 v2 工作区 `cantilever` 相同，
- * 所以升级后的结果必须逐位一致（`8.888889e-3` / `ΣRz=20000`）。
+ * 所以升级后的结果必须逐位一致（`8.958222e-3` / `ΣRz=20000`；数值随内核默认
+ * Timoshenko 而变，见派生指纹 v5 的说明——**升级路径本身**仍要求逐位一致）。
  * 它存在的意义是让"v1 → 升级 → 求解"这条路径有**真数据**可跑，
  * 而不是只测一个迁移函数的返回值。
  *
