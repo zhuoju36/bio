@@ -107,7 +107,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v15',
+    'default/v16',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告',
@@ -2837,3 +2837,374 @@ test('变截面：单构件总段数 > 256 → 派生显式失败（桩号与份
   )
   assert.equal(result.model.elements.length, 256, '5 桩号 × 64 份 = 256 段，允许')
 })
+
+
+
+function orientedCantilever(member: Record<string, unknown> = {}): StructModel {
+  return {
+    name: '截面朝向悬臂',
+    sections: [ORIENT_SECTION],
+    materials: [ORIENT_MATERIAL],
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: 31,
+        materialId: 32,
+        points: [
+          [0, 0, 0],
+          [4, 0, 0],
+        ],
+        ...member,
+      } as unknown as StructMember,
+    ],
+  }
+}
+
+/** 单构件夹具的单元 props（不经过求解器，避免把派生断言耦合到数值结果）。 */
+
+function orientedProps(member: Record<string, unknown> = {}): Readonly<Record<string, unknown>> {
+  return deriveAnalysisModel(orientedCantilever(member)).model.elements[0]!.props ?? {}
+}
+
+/** 矩形绕杆轴（内核约定的坐标轴旋转）后的解析惯性矩：`y=y0c+z0s`、`z=−y0s+z0c`。 */
+
+function rotatedRectMoments(b: number, h: number, beta: number): {
+  Iy: number
+  Iz: number
+  Iyz: number
+} {
+  // 注意：bio 的 Iu = ∫v² = b·h³/12 对应内核的 `I_y0 = ∫z0²`；
+  // Iv = ∫u² = h·b³/12 对应内核的 `I_z0`。
+  const Iu = (b * h ** 3) / 12
+  const Iv = (h * b ** 3) / 12
+  const cos = Math.cos(beta)
+  const sin = Math.sin(beta)
+  return {
+    Iy: Iu * cos * cos + Iv * sin * sin,
+    Iz: Iu * sin * sin + Iv * cos * cos,
+    Iyz: (Iu - Iv) * sin * cos,
+  }
+}
+
+/**
+ * 数值**纤维积分**（中点法 + Richardson 外推）。
+ *
+ * 在未旋转的矩形上取 `n×n` 根纤维，按内核约定的坐标变换
+ * `y = y0·c + z0·s`、`z = −y0·s + z0·c` 求 `Iy=∫z²`、`Iz=∫y²`、`Iyz=∫y·z`。
+ * 中点法误差 O(h²)，用 n 与 2n 的 Richardson 外推把误差压到 O(h⁴)。
+ */
+
+function fiberMoments(
+  b: number,
+  h: number,
+  beta: number,
+  n: number,
+): { Iy: number; Iz: number; Iyz: number } {
+  const cos = Math.cos(beta)
+  const sin = Math.sin(beta)
+  const dy = b / n
+  const dz = h / n
+  const da = dy * dz
+  let Iy = 0
+  let Iz = 0
+  let Iyz = 0
+  for (let i = 0; i < n; i += 1) {
+    const y0 = -b / 2 + (i + 0.5) * dy
+    for (let j = 0; j < n; j += 1) {
+      const z0 = -h / 2 + (j + 0.5) * dz
+      const y = y0 * cos + z0 * sin
+      const z = -y0 * sin + z0 * cos
+      Iy += z * z * da
+      Iz += y * y * da
+      Iyz += y * z * da
+    }
+  }
+  return { Iy, Iz, Iyz }
+}
+
+function richardson(coarse: number, fine: number): number {
+  return (4 * fine - coarse) / 3
+}
+
+function closeRelative(actual: unknown, expected: number, tolerance: number, what: string): void {
+  assert.equal(typeof actual, 'number', `${what} 必须是数值，实际 ${String(actual)}`)
+  const error = Math.abs((actual as number) - expected) / Math.max(Math.abs(expected), 1e-300)
+  assert.ok(
+    error < tolerance,
+    `${what}：实际 ${String(actual)}，期望 ${expected}，相对误差 ${error.toExponential(3)}`,
+  )
+}
+
+test('截面朝向：beta=0 且无偏移时 props 不含新键（IR 与 inputHash 逐位不变）', () => {
+  const props = orientedProps()
+  for (const key of ['Iy', 'Iz', 'Iyz', 'sectionAngle', 'offI', 'offJ'] as const) {
+    assert.equal(props[key], undefined, `缺省构件不应写出 ${key}`)
+  }
+  assert.equal(props['principalAngle'], 0, '既有键保持不变')
+})
+
+test('截面朝向：beta=90° → Iy/Iz 互换、Iyz=0（“90° 无耦合”判定）', () => {
+  const props = orientedProps({ beta: Math.PI / 2 })
+  const Iu = (0.4 * 0.2 ** 3) / 12 // 2.6667e-4
+  const Iv = (0.2 * 0.4 ** 3) / 12 // 1.0667e-3
+  closeRelative(props['Iy'], Iv, 1e-15, 'Iy = Iv（90° 互换）')
+  closeRelative(props['Iz'], Iu, 1e-15, 'Iz = Iu（90° 互换）')
+  const Iyz = props['Iyz']
+  assert.equal(typeof Iyz, 'number')
+  assert.ok(Math.abs(Iyz as number) < 1e-15, `Iyz 应为 0（实际 ${String(Iyz)}）`)
+  closeRelative(props['sectionAngle'], Math.PI / 2, 1e-15, 'sectionAngle')
+  // 方向也必须转 90°：u' = v = 全局 z，v' = −u = −全局 y。
+  // cos(π/2) 带 6e-17 的浮点残差，所以逐分量按容差比较（不是 deepEqual）。
+  for (const [key, expected] of [
+    ['bDir', [0, 0, 1]],
+    ['hDir', [0, -1, 0]],
+  ] as const) {
+    const actual = props[key]
+    assert.ok(Array.isArray(actual) && actual.length === 3, `${key} 应是三维向量`)
+    for (let index = 0; index < 3; index += 1) {
+      assert.ok(
+        Math.abs((actual[index] as number) - expected[index]!) < 1e-15,
+        `${key}[${index}] 期望 ${expected[index]}，实际 ${String(actual[index])}`,
+      )
+    }
+  }
+})
+
+test('截面朝向：beta=45° → Iy≈Iz、|Iyz| 最大（= (Iu−Iv)/2）', () => {
+  const props = orientedProps({ beta: Math.PI / 4 })
+  const Iu = (0.4 * 0.2 ** 3) / 12
+  const Iv = (0.2 * 0.4 ** 3) / 12
+  const mean = (Iu + Iv) / 2
+  closeRelative(props['Iy'], mean, 1e-15, 'Iy（45°）')
+  closeRelative(props['Iz'], mean, 1e-15, 'Iz（45°）')
+  closeRelative(props['Iyz'], (Iu - Iv) / 2, 1e-15, 'Iyz 在 45° 取极值')
+  // 再大/再小的角度耦合都更小，证明“极值”不是碰巧。
+  const at30 = orientedProps({ beta: Math.PI / 6 })['Iyz'] as number
+  assert.ok(Math.abs(at30) < Math.abs(props['Iyz'] as number), '30° 的 |Iyz| 小于 45°')
+})
+
+test('截面朝向：Iyz 的符号与内核一致（β=30° 期望 −3.464101615e-4）', () => {
+  const props = orientedProps({ beta: Math.PI / 6 })
+  // 内核 frame3d.rs 的 `rotated_rect` 测试：by=0.40、hz=0.20、β=30°
+  // ⇒ Iyz = s·c·(I_y0 − I_z0) = −3.464101615e-4。
+  closeRelative(props['Iyz'], -3.4641016151377544e-4, 1e-13, 'Iyz 符号/量级')
+})
+
+test('截面朝向：纤维数值积分对拍 Iy/Iz/Iyz（< 1e-8，含 Richardson 外推）', () => {
+  const b = 0.4
+  const h = 0.2
+  // beta=0 走默认路径（不写 Iy/Iz/Iyz，适配层仍按投影），由缺省用例覆盖；
+  // 这里只对真的发生截面旋转的角度对拍。
+  for (const beta of [15, 30, 45, 60, 75, 90].map((deg) => (deg * Math.PI) / 180)) {
+    const props = orientedProps({ beta })
+    const analytic = rotatedRectMoments(b, h, beta)
+    const coarse = fiberMoments(b, h, beta, 200)
+    const fine = fiberMoments(b, h, beta, 400)
+    const scale = Math.max(Math.abs(analytic.Iy), Math.abs(analytic.Iz), 1e-300)
+    for (const [name, actual, expected] of [
+      ['Iy', props['Iy'], richardson(coarse.Iy, fine.Iy)],
+      ['Iz', props['Iz'], richardson(coarse.Iz, fine.Iz)],
+      ['Iyz', props['Iyz'], richardson(coarse.Iyz, fine.Iyz)],
+    ] as const) {
+      const error = Math.abs((actual as number) - expected) / scale
+      assert.ok(
+        error < 1e-8,
+        `β=${((beta * 180) / Math.PI).toFixed(0)}° ${name}：派生 ${String(actual)}、` +
+          `纤维积分 ${expected}，相对误差 ${error.toExponential(3)}`,
+      )
+    }
+    // 解析旋转公式本身也必须与数值积分一致（否则"对拍"只是两条都错）。
+    const analyticError = Math.abs(analytic.Iyz - richardson(coarse.Iyz, fine.Iyz)) / scale
+    assert.ok(analyticError < 1e-8, `解析旋转公式与纤维积分不一致：${analyticError}`)
+  }
+})
+
+test('截面朝向：beta 与 principalAngle 相加（非对称角钢，用 sectionAngle=0 判别符号）', () => {
+  // 不等边角钢：Iu≠Iv 且 principalAngle≈0.414866 rad（斜主轴，非对称截面）。
+  const angleSection: SectionDef = {
+    id: 33,
+    name: 'L 120×80×10',
+    shape: 'angle',
+    params: { a: 0.12, b: 0.08, t: 0.01 },
+  }
+  const model = (beta: number): StructModel => ({
+    name: '角钢朝向',
+    sections: [angleSection],
+    materials: [ORIENT_MATERIAL],
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: 33,
+        materialId: 32,
+        points: [
+          [0, 0, 0],
+          [4, 0, 0],
+        ],
+        beta,
+      },
+    ],
+  })
+  const propsAt = (beta: number): Readonly<Record<string, unknown>> =>
+    deriveAnalysisModel(model(beta)).model.elements[0]!.props ?? {}
+
+  const base = propsAt(0)
+  const phi = base['principalAngle'] as number
+  const Iu = base['Iu'] as number
+  const Iv = base['Iv'] as number
+  assert.ok(Math.abs(phi) > 0.1, `角钢夹具必须带显著主轴转角，实际 ${phi}`)
+  assert.ok(Math.abs(Iu - Iv) > 1e-6, '角钢夹具必须 Iu ≠ Iv（否则角度判别退化）')
+  closeRelative(base['sectionAngle'], phi, 1e-15, 'beta=0 时 sectionAngle=principalAngle')
+
+  // (1) beta = −principalAngle ⇒ 总转角 0。若实现把角度相减，这里会得到 −2φ，
+  //     Iyz 也会是镜像的一个大数——“相加还是相减”的判别点。
+  const cancelling = propsAt(-phi)
+  closeRelative(cancelling['sectionAngle'], 0, 1e-15, 'beta=−φ 时 sectionAngle 应为 0')
+  assert.ok(
+    Math.abs(cancelling['Iyz'] as number) < 1e-15,
+    `总转角 0 时 Iyz 应为 0，实际 ${String(cancelling['Iyz'])}`,
+  )
+  closeRelative(cancelling['Iy'], Iu, 1e-15, '总转角 0 时 Iy = Iu')
+  closeRelative(cancelling['Iz'], Iv, 1e-15, '总转角 0 时 Iz = Iv')
+
+  // (2) beta=0.3 ⇒ sectionAngle=0.3+φ，Iyz 按旋转公式计算。
+  const beta = 0.3
+  const sectionAngle = beta + phi
+  const combined = propsAt(beta)
+  closeRelative(combined['sectionAngle'], sectionAngle, 1e-15, 'sectionAngle=beta+principalAngle')
+  const cos = Math.cos(sectionAngle)
+  const sin = Math.sin(sectionAngle)
+  closeRelative(combined['Iy'], Iu * cos * cos + Iv * sin * sin, 1e-15, 'Iy（合成角）')
+  closeRelative(combined['Iz'], Iu * sin * sin + Iv * cos * cos, 1e-15, 'Iz（合成角）')
+  closeRelative(combined['Iyz'], (Iu - Iv) * sin * cos, 1e-15, 'Iyz（合成角）')
+})
+
+test('端部刚臂：offsets 写进 props.offI/offJ（全局坐标、逐分量），零偏移不写键', () => {
+  const props = orientedProps({ offsets: { i: [0.25, 0, 0], j: [-0.1, 0.2, -0.3] } })
+  assert.deepEqual(props['offI'], [0.25, 0, 0])
+  assert.deepEqual(props['offJ'], [-0.1, 0.2, -0.3])
+
+  const zero = orientedProps({ offsets: { i: [0, 0, 0], j: [0, 0, 0] } })
+  assert.equal(zero['offI'], undefined, '零偏移与缺省必须等价（不写键）')
+  assert.equal(zero['offJ'], undefined)
+
+  const oneEnd = orientedProps({ offsets: { i: [0.1, 0, 0] } })
+  assert.deepEqual(oneEnd['offI'], [0.1, 0, 0])
+  assert.equal(oneEnd['offJ'], undefined, '只给 i 端时 j 端缺省')
+})
+
+test('端部刚臂：变截面时刚臂只作用于整根构件两端，中间细分段被剥离', () => {
+  const result = deriveAnalysisModel(
+    taperedCantilever({
+      taperSegments: 3,
+      offsets: { i: [0.25, 0, 0], j: [0, 0, -0.1] },
+    }),
+  )
+  assert.equal(result.model.elements.length, 3)
+  const props = result.model.elements.map((element) => element.props ?? {})
+  assert.deepEqual(props[0]!['offI'], [0.25, 0, 0], '首段保留 i 端刚臂')
+  assert.equal(props[0]!['offJ'], undefined, '首段没有 j 端刚臂')
+  assert.equal(props[1]!['offI'], undefined, '中间段两端都无刚臂')
+  assert.equal(props[1]!['offJ'], undefined)
+  assert.equal(props[2]!['offI'], undefined, '末段没有 i 端刚臂')
+  assert.deepEqual(props[2]!['offJ'], [0, 0, -0.1], '末段保留 j 端刚臂')
+})
+
+test('截面朝向 / 刚臂：非法 beta、offsets、板墙上的字段在派生期显式失败', () => {
+  assert.throws(() => orientedProps({ beta: Number.NaN }), /beta=NaN 非法/)
+  assert.throws(() => orientedProps({ beta: Number.POSITIVE_INFINITY }), /beta=Infinity 非法/)
+  assert.throws(
+    () => orientedProps({ offsets: { i: [0, Number.NaN, 0] } }),
+    /offsets\.i=.*非法/s,
+  )
+  assert.throws(
+    () => orientedProps({ offsets: { j: [0, 0] } }),
+    /offsets\.j=.*非法/s,
+  )
+  assert.throws(
+    () => orientedProps({ offsets: 3 }),
+    /offsets=3 非法/,
+  )
+
+  // 板 / 墙：beta 与 offsets 都没有对应的自由度；派生入口再拦一次。
+  const shellSection: SectionDef = {
+    id: 34,
+    name: '板厚 200',
+    shape: 'rect',
+    params: { thickness: 0.2 },
+  }
+  for (const patch of [{ beta: 0.2 }, { offsets: { i: [0.1, 0, 0] } }]) {
+    assert.throws(
+      () =>
+        DEFAULT_RULES.propsFor(
+          {
+            id: 9,
+            kind: 'slab',
+            points: [
+              [0, 0, 0],
+              [1, 0, 0],
+            ],
+            ...patch,
+          } as unknown as StructMember,
+          { section: shellSection, material: ORIENT_MATERIAL, materials: new Map() },
+        ),
+      /板 \/ 墙/,
+    )
+  }
+})
+
+test('共旋单元：形状公式给出的斜主轴（angle）在派生期就被拦，不等内核 NOT_IMPLEMENTED', () => {
+  const angleSection: SectionDef = {
+    id: 41,
+    name: 'L 120×80×10',
+    shape: 'angle',
+    params: { a: 0.12, b: 0.08, t: 0.01 },
+  }
+  const model: StructModel = {
+    name: '非线性斜主轴',
+    sections: [angleSection],
+    materials: [ORIENT_MATERIAL],
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: 41,
+        materialId: 32,
+        points: [
+          [0, 0, 0],
+          [4, 0, 0],
+        ],
+      },
+    ],
+    analysisConfig: {
+      type: 'nonlinear-static',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: true,
+      },
+    },
+  }
+  assert.throws(
+    () => deriveAnalysisModel(model),
+    /corotational-section-angle-unsupported/,
+    '形状算出的 principalAngle ≠ 0 会让共旋单元拿到 Iyz，必须在派生前拒绝',
+  )
+})
+
+const ORIENT_SECTION: SectionDef = {
+  id: 31,
+  name: '朝向矩形 400×200',
+  shape: 'rect',
+  params: { b: 0.4, h: 0.2 },
+}
+
+const ORIENT_MATERIAL: MaterialDef = {
+  id: 32,
+  name: 'Q355',
+  kind: 'steel',
+  E: 2.06e11,
+  nu: 0.3,
+}

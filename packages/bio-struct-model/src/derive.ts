@@ -481,8 +481,11 @@ interface SectionComputeInputs {
  *
  * `principalAngle` 两条路径都写：它描述的是截面**方向**，与特性来源无关。
  * 显式给出时以用户值为准，否则用形状公式的几何值，再否则写 0。
- * **本期只把它写进 props，不叠加到 `bDir/hDir`**——主轴在适配层的应用是下一步任务
- * （`bDir/hDir` 仍是几何轴方向，`frame3d` 当前按几何轴取惯性矩）。
+ *
+ * `beta`（构件绕自身轴的转角）与 `principalAngle` 相加成 `sectionAngle`，
+ * 再按旋转公式换算成**局部 y/z 系**的 `Iy/Iz/Iyz`（见
+ * {@link applySectionOrientation} 的符号依据）。`beta === 0 && principalAngle === 0`
+ * 时**不写**这几个键：那是改造前的默认路径，props（因而 `inputHash`）必须逐位不变。
  *
  * `centroidOffset`（tee/channel 等形心偏移）同样只进 props：本期约定"控制点即形心轴"，
  * 内核没有单元偏心，传过去也无处安放。
@@ -490,7 +493,14 @@ interface SectionComputeInputs {
 function sectionProps(
   section: SectionDef,
   inputs: SectionComputeInputs,
+  beta = 0,
 ): Readonly<Record<string, unknown>> {
+  if (!Number.isFinite(beta)) {
+    throw new Error(
+      `派生内部不一致：构件截面朝向 beta=${describeValue(beta)} 不是有限数；` +
+        '调用方必须在进入 sectionProps 前挡住 NaN / Infinity。请报告这个缺陷。',
+    )
+  }
   const explicitAngle = sectionPrincipalAngle(section)
   const properties = section.properties
   if (properties !== undefined) {
@@ -509,7 +519,7 @@ function sectionProps(
       )
     }
     const A = properties['A']
-    return {
+    const props: Record<string, unknown> = {
       A,
       Iu: properties['Iu'],
       Iv: properties['Iv'],
@@ -520,6 +530,8 @@ function sectionProps(
       // 显式特性路径没有几何形状可参照，主轴转角只能来自文档字段；缺省 0。
       principalAngle: explicitAngle ?? 0,
     }
+    applySectionOrientation(props, beta, explicitAngle ?? 0)
+    return props
   }
 
   const spec =
@@ -557,7 +569,8 @@ function sectionProps(
   }
   // 显式 principalAngle 覆盖形状公式的几何值；都没有时写 0（省略等同 0，
   // 但写出来让适配层拿到一个确定的数，不必再猜"缺字段是不是意味着 0"）。
-  props['principalAngle'] = explicitAngle ?? computed.principalAngle ?? 0
+  const principalAngle = explicitAngle ?? computed.principalAngle ?? 0
+  props['principalAngle'] = principalAngle
   if (computed.centroidOffset !== undefined) {
     props['centroidOffset'] = [computed.centroidOffset[0], computed.centroidOffset[1]]
   }
@@ -579,7 +592,75 @@ function sectionProps(
       })),
     }
   }
+  applySectionOrientation(props, beta, principalAngle)
   return props
+}
+
+/**
+ * 把 `(Iu, Iv, sectionAngle)` 按旋转公式换算成局部 y/z 系的 `Iy/Iz/Iyz`，
+ * 并写下可追溯的 `sectionAngle`。
+ *
+ * ## 公式与符号依据（改这里之前必须读）
+ *
+ * ```text
+ *   Iy  = Iu·cos²θ + Iv·sin²θ
+ *   Iz  = Iu·sin²θ + Iv·cos²θ
+ *   Iyz = (Iu − Iv)·sinθ·cosθ        （内核约定 Iyz = +∫y·z dA）
+ * ```
+ *
+ * 这正是 femrs 内核 `Frame3D::rotated_rect` 的代数（`frame3d.rs` 测试
+ * `rotated_rect_iyz_from_numerical_integration_matches_rotation_formula`）：
+ * 它用**坐标轴旋转** `y = y0·c + z0·s`、`z = −y0·s + z0·c` 把主惯性矩
+ * `I_y0 = ∫z0² = Iu`、`I_z0 = ∫y0² = Iv` 换到局部轴，得到
+ * `Iyz = s·c·(I_y0 − I_z0)`。内核测试的 β=30°、矩形 0.40×0.20 给出
+ * `Iyz = −3.464101615e-4`，本函数在同一个输入下必须得到同一个符号与量级
+ * （由 `derive.test.ts` 的纤维积分对拍与真机测试钉住）。
+ *
+ * ## 为什么是 `sectionAngle = beta + principalAngle`
+ *
+ * 两者的正方向定义必须一致才谈得上相加：
+ *
+ *  - `principalAngle`：`section-shapes.ts` 文件头定义为**把坐标轴从轮廓 b 轴
+ *    逆时针转到主 u 轴**的角（`principalAngle = 0.5·atan2(−2Iuv, Iu−Iv)`；
+ *    转轴后 `Iuv = 0`）。是"坐标轴旋转"，不是"截面点旋转"。
+ *  - `beta`：按同一套坐标轴旋转理解——femrs 的 β 就是 y–z 平面内的轴旋转
+ *    （见上式）；派生把默认截面基 `u/v` 绕 `ex` 转 +β（右手定则，正方向 i→j），
+ *    与内核同一符号。
+ *
+ * 两个同轴、同向的坐标轴旋转复合就是**相加**。若改成相减，在
+ * `beta = −principalAngle` 时会把总转角算成 `−2·principalAngle` 而不是 0，
+ * 得到镜像的耦合方向（`derive.test.ts` 的符号用例覆盖这一判别点）。
+ *
+ * ## 为什么 default 路径不写这些键
+ *
+ * `beta === 0 && principalAngle === 0` 时完全走改造前的 props：IR 逐位不变，
+ * `inputHash` 才能与 `4781d40` 的基准一致（有真机回归测试钉住）。
+ * `beta ≠ 0` 时即使 `sectionAngle` 恰好为 0（与 principalAngle 抵消）也必须写：
+ * 此时 `bDir/hDir` 已被 beta 旋转，适配层不能再按几何轴投影 `Iu/Iv`。
+ */
+function applySectionOrientation(
+  props: Record<string, unknown>,
+  beta: number,
+  principalAngle: number,
+): void {
+  if (beta === 0 && principalAngle === 0) return
+  const Iu = props['Iu']
+  const Iv = props['Iv']
+  if (typeof Iu !== 'number' || typeof Iv !== 'number') {
+    throw new Error(
+      '派生内部不一致：截面特性 Iu/Iv 缺失或不是数值，无法按截面朝向换算 Iy/Iz/Iyz；' +
+        '请报告这个缺陷。',
+    )
+  }
+  const sectionAngle = beta + principalAngle
+  const cos = Math.cos(sectionAngle)
+  const sin = Math.sin(sectionAngle)
+  props['Iy'] = Iu * cos * cos + Iv * sin * sin
+  props['Iz'] = Iu * sin * sin + Iv * cos * cos
+  props['Iyz'] = (Iu - Iv) * sin * cos
+  // 可追溯的总转角：beta 与 principalAngle 各自在文档/截面定义里，
+  // 这里给出派生实际用的合成值，计算书与审计不必自己再算一遍。
+  props['sectionAngle'] = sectionAngle
 }
 
 /**
@@ -1153,14 +1234,19 @@ export const DEFAULT_RULES: DerivationRules = {
   propsFor: (member, { section, material, materials }) => {
     // 板/墙走壳分支：只给 E/ν/t，不碰截面特性（壳用不上 A/Iu/Iv/J）。
     if (isShellMemberKind(member.kind)) {
+      // 校验器已对板/墙的 beta/offsets 报 error；派生是公开入口（见 AGENTS §3），
+      // 不得不经校验器直接调用，所以这里再拦一次，绝不静默忽略。
+      assertNoSectionOrientation(member)
       return shellProps(member, section, material)
     }
-    // 截面方向（相对模型坐标系）：宽沿 u、高沿 v。
+    const beta = memberBeta(member)
+    const offsets = memberOffsets(member)
+    // 截面方向（相对模型坐标系）：宽沿 u、高沿 v，并已叠加 `beta`。
     // 局部轴是求解器相关的，所以这里给的是**全局方向**，
     // 由求解器适配层投影到它自己的局部轴上。
     //
-    // `sectionProps` 已把 `principalAngle` 写进 props，但**没有**改 bDir/hDir：
-    // 主轴转角叠加到方向上属于适配层（下一步任务），本期 bDir/hDir 仍是几何轴。
+    // `sectionProps` 同时把 `Iy/Iz/Iyz`（局部 y/z 系）写进 props：适配层有这组
+    // 键时直接使用，不再按 bDir/hDir 投影（见 `bio-struct-solver-femrs`）。
     const frame = defaultSectionFrame(member)
     return {
       // 人读的截面名 + 引用 id，保留下来便于结果与计算书追溯。
@@ -1168,9 +1254,16 @@ export const DEFAULT_RULES: DerivationRules = {
       sectionId: section.id,
       // 参考材料就是构件 materialId 指向的材料（`material`）：复合截面按它折算，
       // 单材料截面也用它——两条路径共用同一个 E 来源，不会出现"截面说钢、构件是混凝土"。
-      ...sectionProps(section, { materials, referenceModulus: material.E }),
+      ...sectionProps(section, { materials, referenceModulus: material.E }, beta),
       bDir: frame.u,
       hDir: frame.v,
+      // 端部刚臂偏移（全局坐标）：**零偏移不写键**，让缺省文档的 IR 逐位不变。
+      ...(offsets.i === undefined || isZeroVector(offsets.i)
+        ? {}
+        : { offI: offsets.i }),
+      ...(offsets.j === undefined || isZeroVector(offsets.j)
+        ? {}
+        : { offJ: offsets.j }),
       // 泊松比 ν 决定剪切模量 `G = E/(2(1+ν))`，同时用于剪切变形与扭转刚度 `GJ`。
       //
       // ⚠️ 缺省链（**材料没给就不写这个键**，不是派生替它编一个值）：
@@ -1207,7 +1300,12 @@ export const DEFAULT_RULES: DerivationRules = {
   //  v13 → v14：上述三条合并后的规则集（v11 虚面/时程 + v12 变截面 + v13 共旋单元）。
   //  v14 → v15：文档层时程输入进入 IR（DocumentLoadCase.timeSeries 原样转写）
   //             + 非线性分析含板/墙时给出"板/墙仍是线性壳"的警告。
-  fingerprint: 'default/v15',
+  //  v15 → v16：**截面朝向与端部刚臂进入派生语义**。`DocumentMember.beta`
+  //             （绕自身轴转角，与 principalAngle 合成 `sectionAngle`）与
+  //             `offsets` 现在会写进 props（`Iy/Iz/Iyz/sectionAngle`、`offI/offJ`）；
+  //             同一份文档能派生出与 v15（对 principalAngle≠0 直接拒绝求解）
+  //             完全不同的 IR。`beta=0` 且无偏移时 props 逐位不变，默认路径不受影响。
+  fingerprint: 'default/v16',
 }
 
 /** 派生结果。 */
@@ -1301,6 +1399,120 @@ export interface SectionFrame {
 }
 
 /**
+ * 构件绕自身轴的转角 `beta`（弧度）；缺省 0。
+ *
+ * 显式给出时必须是有限数：NaN / Infinity 会让旋转矩阵变成 NaN，进而污染整张
+ * 刚度矩阵，而内核不会因此报错。
+ */
+function memberBeta(member: StructMember): number {
+  const beta = member.beta
+  if (beta === undefined) return 0
+  if (!Number.isFinite(beta)) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）的 beta=${String(beta)} 非法：` +
+        '必须是有限数（弧度，绕构件自身轴、右手定则、正方向 i→j）；' +
+        '常见错法是把角度当弧度填。',
+    )
+  }
+  return beta
+}
+
+/**
+ * 构件端部刚臂偏移（派生用的强类型视图）。
+ *
+ * 缺省 / 省略某端 = 该端没有偏移。运行时值来自文档（可能被手改），
+ * 所以这里对形状与每个分量都做判断并显式失败——刚臂变换里出现 NaN
+ * 会让节点力与端力都变成 NaN，而且没有任何下游能定位到是哪个分量。
+ */
+interface MemberOffsets {
+  readonly i?: Point3
+  readonly j?: Point3
+}
+
+function memberOffsets(member: StructMember): MemberOffsets {
+  const raw: unknown = member.offsets
+  if (raw === undefined) return {}
+  if (!isRecord(raw)) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）的 offsets=${describeValue(raw)} 非法：` +
+        '必须是 `{ i?: [x,y,z], j?: [x,y,z] }`（米，全局坐标）。',
+    )
+  }
+  const read = (end: 'i' | 'j'): Point3 | undefined => {
+    const value: unknown = raw[end]
+    if (value === undefined) return undefined
+    if (
+      !Array.isArray(value) ||
+      value.length !== 3 ||
+      value.some((component) => typeof component !== 'number' || !Number.isFinite(component))
+    ) {
+      throw new Error(
+        `构件 ${member.id}（${member.kind}）的 offsets.${end}=${describeValue(value)} 非法：` +
+          '必须是 3 个有限数值（米，全局坐标）；NaN / 缺分量的刚臂偏移会污染刚度矩阵。',
+      )
+    }
+    // 数组三项都通过了有限数检查；断言只为把 unknown 收窄到三维向量。
+    return [value[0] as number, value[1] as number, value[2] as number]
+  }
+  const offsets: { i?: Point3; j?: Point3 } = {}
+  const i = read('i')
+  const j = read('j')
+  if (i !== undefined) offsets.i = i
+  if (j !== undefined) offsets.j = j
+  return offsets
+}
+
+/** 三维零向量判定（零偏移 = 无刚臂；写出 0 与省略必须逐位等价）。 */
+function isZeroVector(vector: Point3): boolean {
+  return vector[0] === 0 && vector[1] === 0 && vector[2] === 0
+}
+
+/**
+ * 板 / 墙不允许 `beta` / `offsets`（派生侧的最后一道闸）。
+ *
+ * 文档校验器已报 error，但 `deriveAnalysisModel` 是公开入口，演示与测试会绕过
+ * 校验器。板/墙的朝向由四角点顺序决定、也没有"构件端面相对节点"的刚臂，
+ * 静默忽略这两个字段会让用户以为它们生效了。
+ */
+function assertNoSectionOrientation(member: StructMember): void {
+  if (member.beta !== undefined) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）给出了 beta（绕自身轴转角），但板 / 墙没有这个自由度：` +
+        '壳的朝向由 corners 的角点顺序表达。请改用 corners，或删除 beta。',
+    )
+  }
+  if (member.offsets !== undefined) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）给出了 offsets（端部刚臂偏移），但板 / 墙没有"构件端面相对节点"的语义：` +
+        '请删除 offsets（板 / 墙的几何由 corners 表达）。',
+    )
+  }
+}
+
+/** 把向量 `w` 绕单位轴 `axis` 按右手定则转 `angle` 弧度（Rodrigues）。 */
+function rotateVector(
+  w: readonly [number, number, number],
+  axis: readonly [number, number, number],
+  angle: number,
+): [number, number, number] {
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  // axis × w
+  const cross: [number, number, number] = [
+    axis[1] * w[2] - axis[2] * w[1],
+    axis[2] * w[0] - axis[0] * w[2],
+    axis[0] * w[1] - axis[1] * w[0],
+  ]
+  const axisDot = axis[0] * w[0] + axis[1] * w[1] + axis[2] * w[2]
+  const scale = axisDot * (1 - cos)
+  return [
+    w[0] * cos + cross[0] * sin + axis[0] * scale,
+    w[1] * cos + cross[1] * sin + axis[1] * scale,
+    w[2] * cos + cross[2] * sin + axis[2] * scale,
+  ]
+}
+
+/**
  * 默认截面方向。
  *
  * - **水平杆件**：宽沿水平横向（全局 z × 杆轴），高沿全局 z（竖直）；
@@ -1308,8 +1520,34 @@ export interface SectionFrame {
  *
  * 这只是**默认约定**——真实工程里截面的摆放由设计者定，
  * 需要时用自定义 `DerivationRules.propsFor` 覆盖。
+ *
+ * 构件的 {@link StructMember.beta}（绕自身轴转角）在这里叠加到 `u/v` 上：
+ * 把两个基向量绕杆轴 `ex` 按**右手定则**（正方向 i→j）转 `beta`。
+ * `bDir/hDir` 因此是"设计者摆放后的截面基方向"；截面特性
+ * `Iy/Iz/Iyz` 由 {@link applySectionOrientation} 按同一转角换算，
+ * 二者用同一个 `beta`，不会出现"方向转了、刚度没转"的分裂。
  */
 export function defaultSectionFrame(member: StructMember): SectionFrame {
+  const frame = geometricSectionFrame(member)
+  const beta = memberBeta(member)
+  if (beta === 0) return frame
+  const ex = memberAxis(member)
+  return {
+    u: rotateVector(frame.u, ex, beta),
+    v: rotateVector(frame.v, ex, beta),
+  }
+}
+
+/**
+ * **不含 beta** 的默认截面方向（几何轴）。
+ *
+ * 两处需要它：
+ *  - `defaultSectionFrame` 的基准方向；
+ *  - 线荷载 / 虚面导荷的投影。杆件局部均布荷载是沿 **femrs 局部轴**
+ *    （由结点连线决定）施加的，截面绕自身轴转 `beta` 不该改变荷载方向——
+ *    用旋转后的 `u/v` 投影会把一份全局竖向荷载悄悄分解到错误的轴上。
+ */
+function geometricSectionFrame(member: StructMember): SectionFrame {
   const p1 = member.points[0]!
   const p2 = member.points[1]!
   const axis: [number, number, number] = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]]
@@ -1437,6 +1675,54 @@ function elementPropsFor(
     // 保留材料名：IR 的 `element.material` 已是材料标识，但界面与计算书
     // 直接读 props 时也需要人读的名字（求解器不解释这个键）。
     material: material.name,
+  }
+}
+
+/**
+ * 共旋单元不支持**惯性积耦合**与**端部刚臂**（femrs 内核显式 NOT_IMPLEMENTED）。
+ *
+ * 文档校验器已按分析类型对 `beta` / `offsets` 报 error；但派生是公开入口，
+ * 且**形状公式算出的 `principalAngle`**（`angle` / `zed`）不走文档字段，
+ * 校验器不重新计算它。所以这里按**派生出的 props** 再挡一次：
+ * 只要出现 `sectionAngle ≠ 0`（含形状主轴倾角）或非零 `Iyz` / `offI` / `offJ`，
+ * 就不把模型交给共旋单元——否则内核会在求解中途报 NOT_IMPLEMENTED，
+ * 错误信息定位不到是哪个文档字段造成的。
+ */
+function assertCorotationalCompatible(
+  member: StructMember,
+  type: string,
+  props: Readonly<Record<string, unknown>>,
+): void {
+  if (type !== FRAME3D_COROTATIONAL_ELEMENT_TYPE.id) return
+  const beta = member.beta
+  if (beta !== undefined && beta !== 0) {
+    throw new Error(
+      `corotational-beta-unsupported: 构件 ${member.id}（${member.kind}）在几何非线性分析下给出了 beta=${beta}；` +
+        '共旋单元没有惯性积耦合（内核报 NOT_IMPLEMENTED）。请改用 linear 分析，或把 beta 取 0。',
+    )
+  }
+  const sectionAngle = props['sectionAngle']
+  if (typeof sectionAngle === 'number' && sectionAngle !== 0) {
+    throw new Error(
+      `corotational-section-angle-unsupported: 构件 ${member.id}（${member.kind}）的截面总转角 ` +
+        `sectionAngle=${sectionAngle} rad（来自 beta + principalAngle）≠ 0；` +
+        '共旋单元没有惯性积耦合（内核报 NOT_IMPLEMENTED）。' +
+        '请改用 linear 分析，或把截面换成主轴与轮廓轴重合的截面（principalAngle=0）。',
+    )
+  }
+  const iyz = props['Iyz']
+  if (typeof iyz === 'number' && iyz !== 0) {
+    throw new Error(
+      `corotational-iyz-unsupported: 构件 ${member.id}（${member.kind}）派生出的惯性积 Iyz=${iyz} ≠ 0；` +
+        '共旋单元不支持 Iyz 耦合（内核报 NOT_IMPLEMENTED）。请改用 linear 分析。',
+    )
+  }
+  if (props['offI'] !== undefined || props['offJ'] !== undefined) {
+    throw new Error(
+      `corotational-offset-unsupported: 构件 ${member.id}（${member.kind}）给出了端部刚臂偏移；` +
+        '共旋构形下刚臂运动学没有定义（内核报 NOT_IMPLEMENTED）。' +
+        '请在偏移点建节点（偏移为 0，模型完全精确），或改用 linear 分析。',
+    )
   }
 }
 
@@ -2628,8 +2914,8 @@ function memberAxis(member: StructMember): [number, number, number] {
  * ## 方向与边接收者
  *
  * 面荷载方向按**全局力向量**处理：`global-Z` → `(0,0,1)`；`local-z` → 虚面法向。
- * 每条边把线荷载投影到目标杆件的局部横向轴（`defaultSectionFrame` 的 u/v，
- * 与默认规则 frame3d 的局部 y/z 一致）。若合力在杆轴方向有分量（例如把
+ * 每条边把线荷载投影到目标杆件的局部横向轴（**不含 beta** 的几何截面方向，
+ * 与默认规则 frame3d 的局部 y/z 一致；截面绕自身轴转 beta 不改变荷载方向）。若合力在杆轴方向有分量（例如把
  * `global-Z` 压到竖墙的竖向边上），显式失败——`frame3d` 的均布荷载入口只有
  * 横向 qy/qz，轴向分量会被静默丢掉。
  *
@@ -2777,7 +3063,7 @@ function appendLoadOnlySurfaceLoad(
       }
       const axis = memberAxis(cover.member)
       // 派生层没有"单元类型的局部轴"这个概念（那由适配层定义），这里只能沿用默认
-      // 规则的截面方向 `defaultSectionFrame`。它与 femrs frame3d 的局部 y/z 只在
+      // 规则的**几何**截面方向（不含 beta；见 `geometricSectionFrame`）。它与 femrs frame3d 的局部 y/z 只在
       // **水平 / 竖向**杆件上一致；斜杆的 v=(0,0,1) 并不与杆轴垂直，投影会算错。
       // 与其静默给出错的 qy/qz，不如显式让用户拆成水平/竖向构件或改用壳。
       const horizontal = Math.hypot(axis[0], axis[1])
@@ -2801,7 +3087,10 @@ function appendLoadOnlySurfaceLoad(
             '请改用沿构件横向的面荷载方向（local-z），或把该边拆成能承受该方向的面 / 杆件。',
         )
       }
-      const frame = defaultSectionFrame(cover.member)
+      // ⚠️ 用**不含 beta** 的几何方向投影：杆件均布荷载沿 femrs 局部轴施加，
+      // 截面绕自身轴转 beta 不改变荷载方向；用 defaultSectionFrame（已叠加 beta）
+      // 会把一份全局竖向荷载分解到旋转后的轴上，静默改变荷载方向。
+      const frame = geometricSectionFrame(cover.member)
       const qy = dot3(force, frame.u)
       const qz = dot3(force, frame.v)
       // 与显式 LineLoad 同一口径：等效线荷载按 **N/m** 施加到该构件的每一段，
@@ -3447,6 +3736,8 @@ export function deriveAnalysisModel(
             '请删除 taper，或把构件改成参与刚度的梁 / 柱。',
         )
       }
+      // 虚面没有朝向/端面，beta 与 offsets 在文档校验器里已报 error；派生入口也要拦。
+      assertNoSectionOrientation(member)
       // 与板/墙派生 shell4 共用同一份几何/points 校验：虚面同样用两个对角角点
       // 作为构件端点锚点、用 corners 定义四条边。错误文案仍来自 shellCorners。
       assertPoints(member, SHELL4_ELEMENT_TYPE.id)
@@ -3513,19 +3804,25 @@ export function deriveAnalysisModel(
           )
         }
         elementId += 1
+        const segmentProps = elementPropsFor(
+          member,
+          segment.section,
+          material,
+          materialById,
+          density,
+          rules,
+        )
+        // 刚臂作用于**整根构件**的两端，中间的细分段不带刚臂：否则一根变截面
+        // 梁被切成 n 段后会多出 2(n−1) 个刚臂，刚度与端力全部错。首段保留 i 端、
+        // 末段保留 j 端、中间段两端都剥掉（JSDoc 已写明这一口径）。
+        if (index !== 0) delete segmentProps['offI']
+        if (index !== plan.segments.length - 1) delete segmentProps['offJ']
         elements.push({
           id: elementId,
           type,
           nodes: [from, to],
           material: material.name,
-          props: elementPropsFor(
-            member,
-            segment.section,
-            material,
-            materialById,
-            density,
-            rules,
-          ),
+          props: segmentProps,
         })
         segmentElementIds.push(elementId)
       }
@@ -3547,12 +3844,22 @@ export function deriveAnalysisModel(
     const nodeIds = (corners === undefined ? member.points : corners).map(nodeOf)
 
     elementId += 1
+    const elementProps = elementPropsFor(
+      member,
+      section,
+      material,
+      materialById,
+      density,
+      rules,
+    )
+    // 共旋单元的能力边界在派生前就拦（含形状公式给出的斜主轴，校验器看不到）。
+    assertCorotationalCompatible(member, type, elementProps)
     elements.push({
       id: elementId,
       type,
       nodes: nodeIds,
       material: material.name,
-      props: elementPropsFor(member, section, material, materialById, density, rules),
+      props: elementProps,
     })
     // 常截面构件恒为单段；变截面细分见上面的 taper 分支。
     memberToElements.set(member.id, [elementId])

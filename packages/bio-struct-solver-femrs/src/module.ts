@@ -168,6 +168,15 @@ export interface FemrsModel {
    *  - `asY` / `asZ`：局部 y / z 向剪切面积（m²）。`undefined` → 内核按 `κ·A`。
    *    `asY` 用于**绕 z** 弯曲（横向剪力沿局部 y），`asZ` 用于**绕 y** 弯曲。
    *    传 `Number.POSITIVE_INFINITY` 让该方向退化为 Euler–Bernoulli。
+   *  - `iyz`：**惯性积** `Iyz = +∫y·z dA`（局部截面坐标，m⁴）。`undefined` / `0`
+   *    → 主惯性轴（两向弯曲解耦，与旧版逐位一致）；非零时弯曲刚度取
+   *    `E·[[Iy, Iyz],[Iyz, Iz]]`，单独 `My` 会产生 `κz`。要求
+   *    `Iy·Iz > Iyz²`（否则内核报 `INVALID_MODEL`）。符号约定见
+   *    `femrs/crates/fem-core/src/element/frame3d.rs` 模块文档。
+   *  - `oiX/oiY/oiZ`、`ojX/ojY/ojZ`：**构件端面相对节点的刚臂偏移**
+   *    （全局坐标，m）；`undefined` / 全 0 → 无偏移（与旧版逐位一致）。
+   *    构件端面位于 `节点 + 偏移`，端力报**构件端面**的力（刚臂内部不输出内力）；
+   *    节点侧关系为 `M_node = M_member + r × F_member`。
    *
    * > 尾部参数是**向后兼容的追加**：只传前 13 个参数时行为与旧签名一致
    * > （只是内核现在默认 Timoshenko，ν 取 0.3、A_s 取 κ·A）。
@@ -189,6 +198,13 @@ export interface FemrsModel {
     nu?: number,
     asY?: number,
     asZ?: number,
+    iyz?: number,
+    oiX?: number,
+    oiY?: number,
+    oiZ?: number,
+    ojX?: number,
+    ojY?: number,
+    ojZ?: number,
   ): void
   /**
    * 添加**共旋 3D 梁柱单元**（几何非线性：大位移 / 大转动、小应变）。
@@ -204,8 +220,13 @@ export interface FemrsModel {
    *  - `nu`：只进扭转刚度 `G = E/(2(1+ν))`；`undefined` → wasm 层兼容缺省 0.3；
    *  - `asY`/`asZ`：共旋局部刚度是 **Euler–Bernoulli**（无剪切变形），只接受
    *    省略或 `Number.POSITIVE_INFINITY`；有限值报 `NOT_IMPLEMENTED`。
+   *  - `iyz`：**只接受省略 / 0**（非零报 `NOT_IMPLEMENTED`）；共旋弯曲刚度是
+   *    对角的 `EIy/EIz`，没有惯性积耦合。
+   *  - `oi_*` / `oj_*`：**只接受省略 / 0**（非零报 `NOT_IMPLEMENTED`）；共旋构形下
+   *    刚臂运动学没有定义。需要偏心请用偏移点建节点。
    *
-   * 适配层在非线性路径里只传几何/材料参数（不传 udl / hinge / density / 剪切面积）。
+   * 适配层在非线性路径里只传几何/材料参数（不传 udl / hinge / density / 剪切面积），
+   * 也不传 `iyz` / 偏移——派生层与 IR 校验已保证非线性模型不会带这两项。
    */
   addFrame3DCorotational(
     id: number,
@@ -224,6 +245,13 @@ export interface FemrsModel {
     nu?: number,
     asY?: number,
     asZ?: number,
+    iyz?: number,
+    oiX?: number,
+    oiY?: number,
+    oiZ?: number,
+    ojX?: number,
+    ojY?: number,
+    ojZ?: number,
   ): void
   /**
    * 添加**共旋桁架单元**（几何非线性：大位移、小应变）。

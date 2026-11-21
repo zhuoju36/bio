@@ -1739,7 +1739,7 @@ test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只�
     'nonlinear-static 必须派生共旋单元（线性 frame3d 会把大位移算成线性解）',
   )
   // 指纹已升到 v15：单元类型随分析类型变化、时程输入进 IR，旧缓存必须失效。
-  assert.equal(run.derivedFingerprint, 'default/v15')
+  assert.equal(run.derivedFingerprint, 'default/v16')
 })
 
 test('run：nonlinear-static 带 2 条组合且不传 caseName → skippedCombinations 两条、不交给求解器', async () => {

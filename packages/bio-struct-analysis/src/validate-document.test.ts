@@ -3287,3 +3287,154 @@ test('时间序列荷载：每种非法字段都有可操作的问题码，且�
   )
   assert.ok(codes(notArray.issues).includes('document-malformed'))
 })
+
+function withFirstMember(patch: Record<string, unknown>): ProjectDocument {
+  const base = baseDocument()
+  return imported({
+    members: [{ ...first(base.members), ...patch }, ...base.members.slice(1)],
+  })
+}
+
+function issuesOf(doc: ProjectDocument): readonly DocumentIssue[] {
+  return validateProjectIssues(doc, baseRegistries())
+}
+
+function codeCount(doc: ProjectDocument, code: string): number {
+  return codes(issuesOf(doc)).filter((candidate) => candidate === code).length
+}
+
+test('截面朝向：beta 非有限数 → error（member-beta-invalid），不静默当 0', () => {
+  for (const beta of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const issues = issuesOf(withFirstMember({ beta }))
+    const issue = issues.find((candidate) => candidate.code === 'member-beta-invalid')
+    assert.equal(issue?.severity, 'error', `beta=${String(beta)} 必须报 error`)
+    assert.equal(issue?.subject, 1)
+    assert.match(issue?.message ?? '', /有限数/)
+  }
+})
+
+test('截面朝向：beta 用在板/墙上 → error（member-beta-on-shell），提示改用 corners', () => {
+  for (const beta of [0.2, 0]) {
+    const issues = issuesOf(docWithSlab({ beta }))
+    const issue = issues.find((candidate) => candidate.code === 'member-beta-on-shell')
+    assert.equal(issue?.severity, 'error', `beta=${beta} 用在板上必须报 error`)
+    assert.equal(issue?.subject, 3)
+    assert.match(issue?.message ?? '', /corners/)
+    assert.match(issue?.message ?? '', /板 \/ 墙/)
+  }
+})
+
+test('端部刚臂：offsets 形状/分量非法 → error（member-offsets-invalid）', () => {
+  for (const offsets of [
+    { i: [0, Number.NaN, 0] },
+    { j: [0, 0, Number.POSITIVE_INFINITY] },
+    { i: [0, 0] },
+    { i: 'up' },
+    3,
+  ]) {
+    const issues = issuesOf(withFirstMember({ offsets }))
+    const issue = issues.find((candidate) => candidate.code === 'member-offsets-invalid')
+    assert.equal(issue?.severity, 'error', `offsets=${JSON.stringify(offsets)} 必须报 error`)
+    assert.match(issue?.message ?? '', /offsets/)
+  }
+})
+
+test('端部刚臂：offsets 用在板/墙上 → error（member-offsets-on-shell）', () => {
+  const issues = issuesOf(docWithSlab({ offsets: { i: [0.1, 0, 0] } }))
+  const issue = issues.find((candidate) => candidate.code === 'member-offsets-on-shell')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 3)
+  assert.match(issue?.message ?? '', /没有.*刚臂|刚臂/)
+})
+
+test('端部刚臂：非零 offsets + 几何非线性 → error（共旋单元不支持刚臂）', () => {
+  const base = baseDocument()
+  const doc = imported({
+    members: base.members.map((member) =>
+      member.id === 1 ? { ...member, offsets: { i: [0.25, 0, 0] } } : member,
+    ),
+    analysisConfig: { ...base.analysisConfig, type: 'nonlinear-static' },
+  })
+  const issue = issuesOf(doc).find((candidate) => candidate.code === 'member-offsets-nonlinear')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /偏移点建节点/)
+})
+
+test('端部刚臂：零 offsets + 几何非线性不报错（没有刚臂就不触犯内核限制）', () => {
+  const base = baseDocument()
+  const doc = imported({
+    members: base.members.map((member) =>
+      member.id === 1 ? { ...member, offsets: { i: [0, 0, 0], j: [0, 0, 0] } } : member,
+    ),
+    analysisConfig: { ...base.analysisConfig, type: 'nonlinear-static' },
+  })
+  assert.equal(codeCount(doc, 'member-offsets-nonlinear'), 0)
+})
+
+test('截面朝向：非零 beta + 几何非线性 → error（共旋单元没有 Iyz 耦合）', () => {
+  const base = baseDocument()
+  const doc = imported({
+    members: base.members.map((member) =>
+      member.id === 1 ? { ...member, beta: 0.2 } : member,
+    ),
+    analysisConfig: { ...base.analysisConfig, type: 'nonlinear-static' },
+  })
+  const issue = issuesOf(doc).find((candidate) => candidate.code === 'member-beta-nonlinear')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /Iyz/)
+  assert.match(issue?.message ?? '', /linear/)
+})
+
+test('截面朝向：beta=0 + 几何非线性不报错（没有转角就没有 Iyz）', () => {
+  const base = baseDocument()
+  const doc = imported({
+    members: base.members.map((member) => (member.id === 1 ? { ...member, beta: 0 } : member)),
+    analysisConfig: { ...base.analysisConfig, type: 'nonlinear-static' },
+  })
+  assert.equal(codeCount(doc, 'member-beta-nonlinear'), 0)
+})
+
+test('截面朝向：beta 与 principalAngle 允许同时出现（派生相加成 sectionAngle）', () => {
+  const base = baseDocument()
+  const patched = imported({
+    sections: [{ ...first(base.sections), principalAngle: 0.1 }, ...base.sections.slice(1)],
+    members: [{ ...first(base.members), beta: 0.2 }, ...base.members.slice(1)],
+  })
+  const issues = issuesOf(patched)
+  assert.equal(
+    issues.filter((issue) => issue.code.startsWith('member-beta') || issue.code.startsWith('member-offsets'))
+      .length,
+    0,
+    'beta 与 principalAngle 同时存在是允许的（相加，不是冲突）',
+  )
+})
+
+test('端部刚臂：非零 offsets 与变截面（taper）允许同时出现（刚臂只作用于构件两端）', () => {
+  const base = baseDocument()
+  const doc = imported({
+    members: base.members.map((member) =>
+      member.id === 1
+        ? {
+            ...member,
+            offsets: { i: [0.25, 0, 0], j: [0, 0, -0.1] },
+            taper: {
+              kind: 'linear',
+              stations: [
+                { at: 0, sectionId: 1 },
+                { at: 1, sectionId: 1 },
+              ],
+            },
+          }
+        : member,
+    ),
+  })
+  const issues = issuesOf(doc)
+  assert.equal(codeCount(doc, 'member-offsets-nonlinear'), 0)
+  assert.equal(
+    issues.filter((issue) => issue.code.startsWith('member-offsets')).length,
+    0,
+    '变截面 + 刚臂是允许组合，不应报错',
+  )
+})
