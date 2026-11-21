@@ -129,6 +129,56 @@ test('集成：悬臂梁端部挠度与 Timoshenko 解析解一致（δ = PL³/3
   )
 })
 
+test('集成：悬臂梁端部集中力的端力 = M = P·L、V = P、N = 0（内核约定）', { skip: SKIP }, async (t) => {
+  const store = new StructModelStore(cantilever())
+  const derived = store.derive()
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+  const result = await solver.solve({
+    ...derived.model,
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    loadCases: [{ name: '端部荷载', forces: [{ node: 2, dof: 2, value: -1000 }] }],
+  })
+  const endForces = result.cases['端部荷载']!.localEndForces
+  assert.ok(endForces !== undefined, '真机内核必须返回端力（旧产物没有这三个字段）')
+  assert.deepEqual(Array.from(endForces.elementIds), [1], '端力切段必须对应单元 1')
+  assert.deepEqual(Array.from(endForces.offsets), [0, 12], 'frame3d 每单元 12 个局部分量')
+
+  const local = Array.from(endForces.values)
+  assert.equal(local.length, 12)
+  // frame3d 的局部自由度：[u, v, w, rx, ry, rz] × 2（i 端 0–5、j 端 6–11）。
+  // 水平梁沿全局 +X，femrs 局部 y = 全局 Y、局部 z = 全局 Z；
+  // 竖向端荷载（−Z）因此落在局部 z（分量 2/8），弯曲绕局部 y（端弯矩 4/10）。
+  // 端力符号 = 节点作用在单元上的力（f_int = K·u − f_equiv），不一定等于内力图的正负。
+  const P = 1000
+  const L = 6
+  const tolerance = 1e-9
+  const near = (actual: number, expected: number, label: string): void => {
+    assert.ok(
+      Math.abs(actual - expected) < tolerance,
+      `${label}：计算 ${actual}，解析 ${expected}（容差 ${tolerance}）`,
+    )
+  }
+
+  // 轴力 N = −local[0] = +local[6]（拉正）：无轴力时两端都是 0。
+  near(-(local[0] ?? Number.NaN), 0, '轴力 N（i 端，−local[0]）')
+  near(local[6] ?? Number.NaN, 0, '轴力 N（j 端，+local[6]）')
+  // 端部集中力 P 的剪力：i 端节点作用在单元上的力为 +P（向上），j 端等值反号。
+  near(local[2] ?? Number.NaN, P, '剪力 V（i 端，local[2]）')
+  near(local[8] ?? Number.NaN, -P, '剪力 V（j 端，local[8]）')
+  // 固定端弯矩：节点作用在单元上的力矩为 −P·L；内力图上的 |M| = P·L。
+  near(local[4] ?? Number.NaN, -P * L, '端弯矩 M（i 端，local[4]）')
+  near(local[10] ?? Number.NaN, 0, '自由端弯矩（j 端，local[10]）')
+  // 其余分量应为 0：另一平面的剪力/弯矩与扭矩。
+  for (const index of [1, 3, 5, 7, 9, 11]) {
+    near(local[index] ?? Number.NaN, 0, `分量 ${index}`)
+  }
+
+  t.diagnostic(
+    `端力 [u,v,w,rx,ry,rz]×2：${local.map((value) => value.toExponential(3)).join(', ')}`,
+  )
+})
+
 test('集成：结果带真实内核版本', { skip: SKIP }, async () => {
   const store = new StructModelStore(cantilever())
   const derived = store.derive()

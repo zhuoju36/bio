@@ -8,6 +8,8 @@ import type {
   AnalysisElement,
   AnalysisModel,
   CaseResult,
+  ElementLocalEndForces,
+  LocalEndForcesOmission,
   Provenance,
   SolveOptions,
   SolveResult,
@@ -17,7 +19,7 @@ import type {
 import { dot, projectPrincipalMoments, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
 import type { PrincipalMoments, Vector3 } from '@zhuoju36/bio-struct-model'
 
-import type { FemrsModel, FemrsModule } from './module.ts'
+import type { FemrsModel, FemrsModule, FemrsStaticResult } from './module.ts'
 
 /** 适配层选项。 */
 export interface FemrsSolverOptions {
@@ -150,7 +152,7 @@ export class FemrsSolver implements StructSolverService {
 
     // ── 4. 组合：线性叠加 ────────────────────────────────────
     for (const combination of model.combinations ?? []) {
-      const combined = this.#superpose(cases, combination.factors)
+      const combined = this.#superpose(cases, combination.factors, combination.name)
       if (combined) cases[combination.name] = combined
     }
 
@@ -205,11 +207,17 @@ export class FemrsSolver implements StructSolverService {
         ? femrsModel.solveStaticWithGravity(gravityAcceleration)
         : femrsModel.solveStatic()
 
+    // 端力是**可选**的：端力导出晚于本适配层，旧产物（以及单元测试里的替身模块）
+    // 没有这三个字段。缺了就当作"该求解器不提供端力"，而不是补一组 0——
+    // 后者会把"没算"写成"内力为零"（见 CaseResult.localEndForces 的说明）。
+    const localEndForces = elementLocalEndForcesOf(result)
+
     return {
       displacements: result.displacements,
       reactions: result.reactions,
       mass: result.mass,
-    } as CaseResult
+      ...(localEndForces === undefined ? {} : { localEndForces }),
+    }
   }
 
   /**
@@ -430,10 +438,23 @@ export class FemrsSolver implements StructSolverService {
     }
   }
 
-  /** 线性叠加：由各工况结果按系数合成组合结果。 */
+  /**
+   * 线性叠加：由各工况结果按系数合成组合结果。
+   *
+   * 位移 / 反力 / 质量按系数逐分量累加；**端力也按同样系数累加**（线性静力下
+   * 端力同样是位移的线性函数）。但端力有一条额外的规矩：
+   *
+   *  - 某个来源工况**没有端力**（旧求解器、替身、或早于端力导出的缓存）时，
+   *    **整条组合都不给端力**，并留下 {@link CaseResult.localEndForcesOmission}。
+   *    缺端力按 0 叠加会得到"部分真实 + 部分为零"的假端力：它看起来是一条完整的
+   *    组合端力，实际把"没算"写成了"内力为零"——这是最容易被当真的一类静默错误。
+   *  - 各来源的 `offsets` / `elementIds` 必须逐项一致（同一模型的各工况本来就该一致）。
+   *    不一致时显式失败，不按下标硬加：那会把不同单元的端力加到一起。
+   */
   #superpose(
     cases: Readonly<Record<string, CaseResult>>,
     factors: Readonly<Record<string, number>>,
+    combinationName: string,
   ): CaseResult | undefined {
     const entries = Object.entries(factors)
     if (entries.length === 0) return undefined
@@ -441,6 +462,10 @@ export class FemrsSolver implements StructSolverService {
     let displacements: Float64Array | undefined
     let reactions: Float64Array | undefined
     let mass: Float64Array | undefined
+    let endForceValues: Float64Array | undefined
+    let endForceOffsets: Uint32Array | undefined
+    let endForceElementIds: Uint32Array | undefined
+    const endForceMissingCases: string[] = []
 
     for (const [caseName, factor] of entries) {
       const source = cases[caseName]
@@ -450,12 +475,60 @@ export class FemrsSolver implements StructSolverService {
       displacements = accumulate(displacements, source.displacements, factor)
       reactions = accumulate(reactions, source.reactions, factor)
       mass = accumulate(mass, source.mass, factor)
+
+      const sourceEndForces = source.localEndForces
+      if (sourceEndForces === undefined) {
+        endForceMissingCases.push(caseName)
+        continue
+      }
+      if (
+        endForceValues === undefined ||
+        endForceOffsets === undefined ||
+        endForceElementIds === undefined
+      ) {
+        endForceOffsets = sourceEndForces.offsets
+        endForceElementIds = sourceEndForces.elementIds
+        endForceValues = sourceEndForces.values.map((value) => value * factor)
+        continue
+      }
+      assertSameEndForceLayout(combinationName, caseName, {
+        offsets: endForceOffsets,
+        elementIds: endForceElementIds,
+        values: endForceValues,
+      }, sourceEndForces)
+      for (let i = 0; i < endForceValues.length; i++) {
+        // 两端数组长度已由 assertSameEndForceLayout 逐项确认一致；
+        // `!` 只为把 noUncheckedIndexedAccess 下的 `number | undefined` 收窄。
+        endForceValues[i]! += sourceEndForces.values[i]! * factor
+      }
     }
 
     const result: CaseResult = {}
     if (displacements) Object.assign(result, { displacements })
     if (reactions) Object.assign(result, { reactions })
     if (mass) Object.assign(result, { mass })
+
+    if (endForceMissingCases.length > 0) {
+      const omission: LocalEndForcesOmission = {
+        reason:
+          `组合「${combinationName}」的端力被整条跳过：工况「` +
+          `${endForceMissingCases.join('」「')}」没有局部端力（求解器未返回）。` +
+          '缺端力不能按 0 参与叠加——那会把“没算”写成“内力为零”，' +
+          '再被当成一条完整的组合端力使用。请用提供端力的求解器重算这些工况，' +
+          '或只单独查看有端力的工况结果。',
+        sourceCases: endForceMissingCases,
+      }
+      Object.assign(result, { localEndForcesOmission: omission })
+    } else if (endForceValues && endForceOffsets && endForceElementIds) {
+      Object.assign(result, {
+        localEndForces: {
+          values: endForceValues,
+          offsets: endForceOffsets,
+          elementIds: endForceElementIds,
+        },
+      })
+    }
+
     return result
   }
 
@@ -469,6 +542,66 @@ export class FemrsSolver implements StructSolverService {
 interface ElementUdl {
   udlY: number
   udlZ: number
+}
+
+/**
+ * 内核结果 → 分析层契约的局部端力表。
+ *
+ * 旧内核产物没有端力字段：三者**同时**缺省时返回 `undefined`，保持向后兼容。
+ * 只出现一部分则是绑定层/替身模块不一致，显式失败——静默当成"没有端力"
+ * 会把一次接线错误藏成"求解器不支持端力"，排查时连方向都没有。
+ *
+ * 这里只校验 CSR 的基本不变量：数组不是适配层拼的，一旦内核回归出坏偏移，
+ * 早失败远好过让组合/包络按错位下标读出**别的单元**的端力。
+ */
+function elementLocalEndForcesOf(result: FemrsStaticResult): ElementLocalEndForces | undefined {
+  const values = result.elementForces
+  const offsets = result.elementForceOffsets
+  const elementIds = result.elementIds
+
+  const present = [values, offsets, elementIds].filter((field) => field !== undefined).length
+  if (present === 0) return undefined
+  if (values === undefined || offsets === undefined || elementIds === undefined) {
+    throw new Error(
+      'femrs 结果的端力字段不完整：elementForces / elementForceOffsets / elementIds ' +
+        `必须同时出现（实际给了 ${present} 个）。缺一个就无法把端力对应到单元 id。`,
+    )
+  }
+
+  const elementCount = elementIds.length
+  if (offsets.length !== elementCount + 1) {
+    throw new Error(
+      `femrs 结果的端力偏移长度 ${offsets.length} 与单元数 ${elementCount} 不符：` +
+        'CSR 偏移长度必须是「单元数 + 1」。',
+    )
+  }
+  if (offsets[0] !== 0) {
+    throw new Error(`femrs 结果的端力偏移首元素为 ${String(offsets[0])}，应恒为 0。`)
+  }
+  for (let i = 0; i < elementCount; i++) {
+    // 已确认 offsets.length === elementCount + 1，两次下标都在界内；
+    // `!` 只为把 noUncheckedIndexedAccess 下的 `number | undefined` 收窄。
+    const start = offsets[i]!
+    const end = offsets[i + 1]!
+    if (start > end) {
+      throw new Error(
+        `femrs 结果的端力偏移在单元 ${String(elementIds[i])} 处不单调：${start} > ${end}。`,
+      )
+    }
+    if (end > values.length) {
+      throw new Error(
+        `femrs 结果的端力在单元 ${String(elementIds[i])} 处越界：偏移 ${end} 超过端力数组长度 ${values.length}。`,
+      )
+    }
+  }
+  if (offsets[elementCount] !== values.length) {
+    throw new Error(
+      `femrs 结果的端力数组长度 ${values.length} 与偏移末元素 ` +
+        `${String(offsets[elementCount])} 不符：会有单元读不到端力或尾部多余数据。`,
+    )
+  }
+
+  return { values, offsets, elementIds }
 }
 
 /**
@@ -540,6 +673,58 @@ function endIsHinge(element: AnalysisElement, end: 'i' | 'j'): boolean {
       `请把该端改成 ['ry', 'rz']（铰接处需要拆分结点），或去掉该端释放；` +
       `单轴/扭转铰需要内核新增参数，不能在这里悄悄丢掉。`,
   )
+}
+
+/**
+ * 组合端力的布局一致性检查。
+ *
+ * 同一模型各工况由**同一套单元**求解，`elementIds` 与 `offsets` 本应逐项相同。
+ * 不一致只可能来自"结果不是同一份模型"（替身/外部拼装）——此时按下标累加会把
+ * 不同单元的端力加到一起，而且不报任何错。宁可显式失败。
+ */
+function assertSameEndForceLayout(
+  combinationName: string,
+  caseName: string,
+  reference: ElementLocalEndForces,
+  other: ElementLocalEndForces,
+): void {
+  const layoutHint =
+    `组合「${combinationName}」里的工况「${caseName}」与首个参与叠加的工况端力布局不一致。` +
+    '同一模型各工况必须给出逐项相同的单元 id 与 CSR 偏移；' +
+    '否则按下标叠加会把不同单元的端力加到一起。请确认这些结果来自同一次模型求解。'
+
+  if (other.elementIds.length !== reference.elementIds.length) {
+    throw new Error(
+      `${layoutHint}单元数 ${other.elementIds.length} ≠ ${reference.elementIds.length}。`,
+    )
+  }
+  if (other.offsets.length !== reference.offsets.length) {
+    throw new Error(
+      `${layoutHint}偏移数组长度 ${other.offsets.length} ≠ ${reference.offsets.length}。`,
+    )
+  }
+  for (let i = 0; i < reference.elementIds.length; i++) {
+    // 布局一致时两次下标都在界内；不一致会在下面的比较里抛错。
+    // `!` 只为把 noUncheckedIndexedAccess 下的 `number | undefined` 收窄。
+    if (reference.elementIds[i] !== other.elementIds[i]) {
+      throw new Error(
+        `${layoutHint}第 ${i} 个单元 id ${String(other.elementIds[i])} ≠ ` +
+          `${String(reference.elementIds[i])}。`,
+      )
+    }
+    if (reference.offsets[i] !== other.offsets[i]) {
+      throw new Error(
+        `${layoutHint}第 ${i} 个单元的开始偏移 ${String(other.offsets[i])} ≠ ` +
+          `${String(reference.offsets[i])}。`,
+      )
+    }
+    if (reference.offsets[i + 1] !== other.offsets[i + 1]) {
+      throw new Error(
+        `${layoutHint}第 ${i} 个单元的结束偏移 ${String(other.offsets[i + 1])} ≠ ` +
+          `${String(reference.offsets[i + 1])}。`,
+      )
+    }
+  }
 }
 
 /** 数组按系数累加。 */
