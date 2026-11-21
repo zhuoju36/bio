@@ -675,10 +675,13 @@ export class StructWorkbench implements StructAnalysisService {
     // 这里管的是与类型无关的自洽性：悬空引用、重复 id、自由度越界、组合引用坏工况。
     const model = derived.model
     const modelReport = validateAnalysisModel(model)
-    if (modelReport.issues.length > 0) {
+    // warning 不阻断求解（例如"给线性模型配了模态数"这类无意义配置），
+    // 只把 error 当作"模型算不了"。校验报告本身仍保留 warning 供 check() 展示。
+    const modelErrors = modelReport.issues.filter((issue) => issue.severity !== 'warning')
+    if (modelErrors.length > 0) {
       throw new Error(
-        `派生出的分析模型不自洽（${modelReport.issues.length} 项），拒绝求解：\n` +
-          modelReport.issues.map(formatIssue).join('\n'),
+        `派生出的分析模型不自洽（${modelErrors.length} 项），拒绝求解：\n` +
+          modelErrors.map(formatIssue).join('\n'),
       )
     }
 

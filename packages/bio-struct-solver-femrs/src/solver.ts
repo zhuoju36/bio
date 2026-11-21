@@ -150,9 +150,12 @@ export class FemrsSolver implements StructSolverService {
     }
 
     // ── 2. 校验：模型自洽性 ──────────────────────────────────
+    // warning（例如给静力模型配了模态数）不阻断求解：它只是"配置多半写错了"的提示。
+    // 只有 error 拒绝，并且一次列全。
     const validation = validateAnalysisModel(model, this.#types)
-    if (!validation.ok) {
-      const detail = validation.issues.map((i) => `${i.code}: ${i.message}`).join('; ')
+    const validationErrors = validation.issues.filter((issue) => issue.severity !== 'warning')
+    if (validationErrors.length > 0) {
+      const detail = validationErrors.map((i) => `${i.code}: ${i.message}`).join('; ')
       throw new Error(`分析模型不自洽，拒绝求解：${detail}`)
     }
 
