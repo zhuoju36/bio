@@ -703,9 +703,10 @@ export class StructWorkbench implements StructAnalysisService {
     // 交给求解器只会换来"组合引用了未求解的工况"的报错，等于逼用户先删组合；
     // 所以这里过滤掉它们，并**如实记进 AnalysisRun.skippedCombinations**（不静默丢）。
     //
-    // 模态 / 屈曲 / 时程由求解器**跳过组合叠加**（整体特征值分析不按工况线性相加，
-    // 时程一次只跑一条工况）；屈曲的 caseName 含义是"参考荷载工况"，
-    // 时程的 caseName 含义是"选这一条时程工况"，过滤后正好只把它交给求解器。
+    // 模态 / 屈曲 / 时程 / 几何非线性静力由求解器**跳过组合叠加**
+    // （整体特征值分析不按工况线性相加，时程与非线性一次只跑一条工况）；
+    // 屈曲的 caseName 含义是"参考荷载工况"，时程与非线性静力的 caseName 含义是
+    // "选这一条工况"（后者的参考荷载只允许一个工况），过滤后正好只把它交给求解器。
     const solverInput = this.#solverInput(model, options.caseName)
 
     // ── 5. 输入哈希 ────────────────────────────────────────────
@@ -747,6 +748,37 @@ export class StructWorkbench implements StructAnalysisService {
         `求解失败（求解器 ${solver.solverId}）：${describeError(error)}`,
         { cause: error },
       )
+    }
+
+    // ── 7b. 非线性静力：不收敛一律视为失败 ─────────────────────
+    // 求解器按契约返回 `converged=false` 的结果（残差与迭代数有诊断价值），
+    // 但编排层不能把它当成"算完了"缓存下来：载荷因子停在 0.6 的位移
+    // 一旦被当成完整荷载下的解，比直接报错危险得多。
+    //
+    // 组合叠加**不需要在这里判定**：非线性不是线性叠加问题，求解器只返回
+    // 一条参考工况（同 modal / 时程），`cases` 里不会出现组合。
+    if (analysisType === 'nonlinear-static') {
+      const nonlinear = result.nonlinear
+      if (nonlinear === undefined) {
+        throw new Error(
+          `分析类型是 nonlinear-static，但求解器 ${solver.solverId} 没有返回 nonlinear 字段：` +
+            '求解器没有按契约返回增量 / 收敛信息，结果无法判定是否收敛，因此不缓存。',
+        )
+      }
+      if (!nonlinear.converged) {
+        // 取末步残差序列的最后一个值：几何非线性不收敛时，它最接近"卡在哪个量级"。
+        const lastSeries = nonlinear.residualHistory.at(-1) ?? []
+        const lastResidual = lastSeries.at(-1)
+        throw new Error(
+          '几何非线性静力未收敛，结果不可用：' +
+            `载荷因子 ${nonlinear.loadFactor}（应达到 1），` +
+            `Newton 迭代 ${nonlinear.iterations} 次、${nonlinear.loadSteps} 个载荷增量步，` +
+            `末步残差 ${lastResidual === undefined ? '未知' : lastResidual.toExponential(3)}。` +
+            '可能原因：载荷步数太少（增大 analysisOptions.nonlinear.loadSteps）、' +
+            '容差过严、或结构在加载路径上发生失稳/机构化。' +
+            '请调整参数或检查模型后重算——不会把未收敛的位移当成完整荷载下的解缓存。',
+        )
+      }
     }
 
     // ── 8. 缓存 + 通知 ─────────────────────────────────────────

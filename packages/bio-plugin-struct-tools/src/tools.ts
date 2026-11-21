@@ -458,6 +458,25 @@ function describeRun(
           `（${runtime}）`,
       )
     }
+  } else if (analysisType === 'nonlinear-static') {
+    const nonlinear = run.result.nonlinear
+    if (nonlinear === undefined) {
+      // 同 time-history：走到这里说明摘要函数之外还有调用路径，如实说明。
+      parts.push(`几何非线性静力：求解结果没有 nonlinear 字段（${runtime}）`)
+    } else {
+      const lastSeries = nonlinear.residualHistory.at(-1) ?? []
+      const lastResidual = lastSeries.at(-1)
+      parts.push(
+        '几何非线性静力：' +
+          `${nonlinear.loadSteps} 个载荷增量步、Newton 迭代 ${nonlinear.iterations} 次，` +
+          `载荷因子 ${formatNumber(nonlinear.loadFactor)}` +
+          (nonlinear.converged
+            ? '（已收敛）'
+            : '（**未收敛，结果不可用**——载荷没有加到 1）') +
+          (lastResidual === undefined ? '' : `，末步残差 ${formatNumber(lastResidual)}`) +
+          `（${runtime}）`,
+      )
+    }
   } else {
     parts.push(`已求解 ${cases.length} 个工况/组合（${runtime}）`)
   }
@@ -466,7 +485,9 @@ function describeRun(
     parts.push(
       analysisType === 'buckling'
         ? `参考荷载工况「${run.caseName}」`
-        : `本次只解了工况「${run.caseName}」`,
+        : analysisType === 'nonlinear-static'
+          ? `参考荷载工况「${run.caseName}」（几何非线性只按这一条工况加载）`
+          : `本次只解了工况「${run.caseName}」`,
     )
   }
   if (run.skippedCombinations !== undefined) {
@@ -828,7 +849,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
     description:
       '对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），' +
       '返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/最大端弯矩/最大轴力' +
-      '（摘要，不含原始数组），模态给各阶固有频率，屈曲给屈曲因子。' +
+      '（摘要，不含原始数组），模态给各阶固有频率，屈曲给屈曲因子，时程给 dt/steps/峰值，' +
+      '几何非线性静力给载荷因子/收敛/迭代数与末 3 个残差。' +
       '改了模型之后旧结果即过期，必须重新调用它；本工具不修改文档，可安全重试。',
     parameters: {
       solverId: {
@@ -891,10 +913,48 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           analysisType: {
             type: 'string',
             required: true,
-            enum: ['linear', 'modal', 'buckling', 'time-history'],
+            enum: ['linear', 'nonlinear-static', 'modal', 'buckling', 'time-history'],
             description:
               '本次求解的分析类型。linear 时其余字段与以前完全一致；' +
-              'modal/buckling/time-history 时 cases 为空、结果在对应字段里',
+              'modal/buckling/time-history 时 cases 为空、结果在对应字段里；' +
+              'nonlinear-static 时 cases 只有一条参考工况、增量/收敛摘要在 nonlinear 里',
+          },
+          nonlinear: {
+            type: 'object',
+            description:
+              '几何非线性静力摘要（仅 analysisType=nonlinear-static）：只给载荷因子、收敛性、' +
+              '迭代数与末 3 个残差，**不吐完整残差序列**（逐步逐迭代是几千个数，塞不进上下文）',
+            properties: {
+              loadFactor: {
+                type: 'number',
+                required: true,
+                description: '最终载荷因子（力控制下收敛时 = 1）',
+              },
+              converged: {
+                type: 'boolean',
+                required: true,
+                description: '是否收敛；false 时结果不可用（工作台 run 会直接失败）',
+              },
+              iterations: {
+                type: 'number',
+                integer: true,
+                required: true,
+                description: 'Newton 迭代总次数（所有增量步之和）',
+              },
+              loadSteps: {
+                type: 'number',
+                integer: true,
+                required: true,
+                description: '实际完成的载荷增量步数（折半重试时会多于请求值）',
+              },
+              residualTail: {
+                type: 'array',
+                required: true,
+                items: { type: 'number' },
+                description:
+                  '末步残差序列的最后至多 3 个相对残差 ‖R‖/‖λF‖（收敛诊断用，不是完整历史）',
+              },
+            },
           },
           modal: {
             type: 'object',
@@ -1006,6 +1066,16 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
                     .join('；')),
           )
         }
+        if (value.nonlinear !== undefined) {
+          const nonlinear = value.nonlinear
+          lines.push(
+            `几何非线性静力：载荷因子 ${formatNumber(nonlinear.loadFactor)}，` +
+              `${nonlinear.loadSteps} 个增量步 / Newton 迭代 ${nonlinear.iterations} 次，` +
+              `${nonlinear.converged ? '已收敛' : '未收敛（结果不可用）'}；` +
+              `末步残差 ${nonlinear.residualTail.map(formatNumber).join(' → ') || '（无残差）'}` +
+              '（完整残差序列不在摘要里）',
+          )
+        }
         for (const item of value.cases) {
           const displacement = describeExtremumPair(item.maxDisplacement, '位移最大值缺失')
           const reaction = describeExtremumPair(item.maxReaction, '反力最大值缺失')
@@ -1029,6 +1099,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       const modal = modalSummaryOf(run, analysisType)
       const buckling = bucklingSummaryOf(run, analysisType)
       const timeHistory = timeHistorySummaryOf(run, analysisType)
+      const nonlinear = nonlinearSummaryOf(run, analysisType)
       return {
         solverId: run.solverId,
         inputHash: run.inputHash,
@@ -1045,24 +1116,26 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
         ...(modal === undefined ? {} : { modal }),
         ...(buckling === undefined ? {} : { buckling }),
         ...(timeHistory === undefined ? {} : { timeHistory }),
+        ...(nonlinear === undefined ? {} : { nonlinear }),
         cases,
       }
     },
   })
 }
 
-type ReportedAnalysisType = 'linear' | 'modal' | 'buckling' | 'time-history'
+type ReportedAnalysisType = 'linear' | 'nonlinear-static' | 'modal' | 'buckling' | 'time-history'
 
 /**
  * 工具输出里的分析类型。
  *
- * 只接受已实现的四类：结果由成功求解产生，理论上不可能出现别的值；
+ * 只接受已实现的五类：结果由成功求解产生，理论上不可能出现别的值；
  * 真出现时**显式失败**而不是折成 linear——把 modal 结果标成静力会误导调用方。
  */
 function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
   const type = run.analysisType ?? 'linear'
   if (
     type === 'linear' ||
+    type === 'nonlinear-static' ||
     type === 'modal' ||
     type === 'buckling' ||
     type === 'time-history'
@@ -1071,7 +1144,7 @@ function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
   }
   throw new Error(
     `求解结果的分析类型 ${type} 超出本工具的输出契约` +
-      '（只支持 linear / modal / buckling / time-history）：' +
+      '（只支持 linear / nonlinear-static / modal / buckling / time-history）：' +
       '这是求解器与工具表不一致，请先更新工具表。',
   )
 }
@@ -1159,6 +1232,50 @@ function timeHistorySummaryOf(
       unit: displacementUnitOf(item.dof, run.dofs),
     }))
   return { dt: timeHistory.dt, steps: timeHistory.steps, peak }
+}
+
+/** 非线性摘要里残差最多给几个点（末步序列的最后 3 个）。 */
+const NONLINEAR_RESIDUAL_TAIL_LIMIT = 3
+
+/**
+ * 几何非线性静力摘要；**只给载荷因子 / 收敛 / 迭代数 / 末 3 个残差**。
+ *
+ * 完整残差历史是「增量步 × 每步迭代」的二维数组（几千个点数），塞不进上下文，
+ * 也读不出结论；收敛诊断真正需要的是**末步最后几个残差**（看它是不是降到目标量级）。
+ * `loadSteps` 是内核**实际完成**的增量步数（折半重试时会多于请求值），
+ * `stepIterations` / `residualHistory` 的长度与它一致。
+ *
+ * `converged=false` 时**仍然如实返回**摘要（不抛错）：工具层的职责是报告求解器
+ * 给出的真实标记，是否把不收敛当失败由编排层决定（`run()` 会直接抛错）。
+ */
+function nonlinearSummaryOf(
+  run: AnalysisRun,
+  analysisType: ReportedAnalysisType,
+): {
+  loadFactor: number
+  converged: boolean
+  iterations: number
+  loadSteps: number
+  residualTail: number[]
+} | undefined {
+  if (analysisType !== 'nonlinear-static') return undefined
+  const nonlinear = run.result.nonlinear
+  if (nonlinear === undefined) {
+    throw new Error(
+      '分析类型是 nonlinear-static，但求解结果没有 nonlinear 字段：' +
+        '求解器没有按契约返回增量 / 收敛信息，请检查求解器实现；' +
+        '这里不会用 0 / 1 之类的占位值假装"收敛了"。',
+    )
+  }
+  // 末步的残差序列（不是把所有步拼成一条）：最后 3 个是收敛诊断的关键。
+  const lastSeries = nonlinear.residualHistory.at(-1) ?? []
+  return {
+    loadFactor: nonlinear.loadFactor,
+    converged: nonlinear.converged,
+    iterations: nonlinear.iterations,
+    loadSteps: nonlinear.loadSteps,
+    residualTail: [...lastSeries.slice(-NONLINEAR_RESIDUAL_TAIL_LIMIT)],
+  }
 }
 
 /** 峰值里绝对值最大的一个；空数组返回 `undefined`（不是补一个 0）。 */

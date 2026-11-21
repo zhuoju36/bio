@@ -1578,3 +1578,161 @@ test('run：只支持 linear 的求解器遇到 time-history 模型显式失败�
     return true
   })
 })
+
+/* ──────────────── 几何非线性静力编排（nonlinear-static） ──────────────── */
+
+const NONLINEAR_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+  type: 'nonlinear-static',
+  discretization: { segmentsPerMember: 1 },
+  assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+}
+
+/**
+ * 一份能通过非线性 IR 校验的文档：**一条工况、只有结点集中力**。
+ *
+ * 不能用 `loadedDocument()`：它的 line load 会派生成 `elementLoads`、
+ * 且有两个工况——两者都是 nonlinear-static 的 error 级问题（内核共旋单元
+ * 不支持 udl、非线性一次只跑一条工况），会在到达求解器之前就被拦下。
+ */
+function nonlinearDocument(): ProjectDocument {
+  return beamDocument({
+    nextId: 6,
+    patterns: [
+      {
+        id: 5,
+        name: '端部力',
+        kind: 'dead',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+      },
+    ],
+    loadCases: [{ id: 5, name: '端部力', patterns: [{ patternId: 5, factor: 1 }] }],
+    loadCombinations: [],
+    analysisConfig: NONLINEAR_ANALYSIS_CONFIG,
+  })
+}
+
+/** 非线性结果替身：一条参考工况 + 增量/收敛信息。 */
+function nonlinearResult(
+  solverId: string,
+  overrides: { readonly converged?: boolean; readonly iterations?: number; readonly lastResidual?: number } = {},
+): SolveResult {
+  const converged = overrides.converged ?? true
+  const iterations = overrides.iterations ?? 42
+  const lastResidual = overrides.lastResidual ?? 1e-9
+  const stepIterations = Array.from({ length: 10 }, () => 4)
+  const residualHistory = Array.from({ length: 10 }, (_, step) =>
+    step === 9 ? [1e-1, 1e-4, lastResidual] : [1e-1, 1e-6],
+  )
+  return {
+    cases: {
+      端部力: {
+        displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.05 : 0)),
+      },
+    },
+    nonlinear: {
+      // 请求 10 步、内核实际完成 10 步；每步 4 次迭代（总数是替身编的，只验证映射）。
+      loadSteps: 10,
+      iterations,
+      converged,
+      loadFactor: converged ? 1 : 0.6,
+      residualHistory,
+      stepIterations,
+      displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.05 : 0)),
+      reactions: new Float64Array(12),
+    },
+    provenance: {
+      solverId,
+      solverVersion: '9.9.9-test',
+      inputHash: 'nonlinear-input',
+      elementTypes: ['frame3d-corotational'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+}
+
+test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只有一条参考工况', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'nonlinear-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'nonlinear-static'],
+    solve: async () => nonlinearResult('nonlinear-solver'),
+  })
+  solvers.register(solver)
+  workbench.open(nonlinearDocument())
+
+  const run = await workbench.run()
+
+  assert.equal(run.analysisType, 'nonlinear-static')
+  assert.ok(run.result.nonlinear, '应缓存非线性结果')
+  assert.equal(run.result.nonlinear.converged, true)
+  assert.equal(run.result.nonlinear.loadFactor, 1)
+  assert.equal(run.result.nonlinear.iterations, 42)
+  assert.deepEqual(
+    Object.keys(run.result.cases),
+    ['端部力'],
+    '非线性不按工况叠加，只保留一条参考工况',
+  )
+  assert.equal(run.result.modal, undefined)
+  assert.equal(run.result.buckling, undefined)
+  assert.equal(run.result.timeHistory, undefined)
+  assert.equal(resultChanged.length, 1, '成功求解后应发一次 result-changed')
+
+  // 派生：单元类型必须已换成共旋单元、分析类型与参数写进 IR。
+  const passed = solver.calls[0]!.model
+  assert.equal(passed.analysisType, 'nonlinear-static')
+  assert.deepEqual(
+    passed.elements.map((element) => element.type),
+    ['frame3d-corotational'],
+    'nonlinear-static 必须派生共旋单元（线性 frame3d 会把大位移算成线性解）',
+  )
+  // 指纹已升到 v13：单元类型随分析类型变化，旧缓存必须失效。
+  assert.equal(run.derivedFingerprint, 'default/v13')
+})
+
+test('run：nonlinear-static 不收敛 → 显式失败（消息含残差与迭代数，不缓存结果）', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'nonlinear-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'nonlinear-static'],
+    solve: async () => nonlinearResult('nonlinear-solver', { converged: false, iterations: 77, lastResidual: 3.2e-2 }),
+  })
+  solvers.register(solver)
+  workbench.open(nonlinearDocument())
+
+  await assert.rejects(workbench.run(), (error: unknown) => {
+    const message = String(error)
+    assert.match(message, /未收敛/)
+    assert.match(message, /77/, '消息必须含迭代数')
+    assert.match(message, /3\.200e-2/, '消息必须含末步残差')
+    assert.match(message, /loadSteps/, '消息应给出可操作的调整方向')
+    return true
+  })
+  assert.equal(workbench.result(), undefined, '不收敛的结果不得缓存')
+  assert.equal(resultChanged.length, 0)
+})
+
+test('run：nonlinear-static 但求解器没返回 nonlinear 字段 → 显式失败（契约不一致）', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'nonlinear-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'nonlinear-static'],
+    // 只给一条工况结果、缺 nonlinear：求解器没有按契约报告收敛性。
+    solve: async () => ({
+      cases: { 端部力: { displacements: new Float64Array(12) } },
+      provenance: {
+        solverId: 'nonlinear-solver',
+        solverVersion: '9.9.9-test',
+        inputHash: 'nonlinear-input',
+        elementTypes: ['frame3d-corotational'],
+        timestamp: new Date(0).toISOString(),
+      },
+    }),
+  })
+  solvers.register(solver)
+  workbench.open(nonlinearDocument())
+
+  await assert.rejects(workbench.run(), /没有返回 nonlinear/)
+})
