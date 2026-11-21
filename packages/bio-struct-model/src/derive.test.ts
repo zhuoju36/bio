@@ -106,8 +106,8 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
     'default/v12',
     'v6 = 截面改按形状注册表算特性；v7 = 复合截面换算；v8 = 板/墙开始派生成 shell4；' +
       'v9 = 面荷载接通壳单元（楼面/墙面压力进 IR）；v10 = IR 携带分析类型（linear/modal/buckling）；' +
-      'v11 = load-only 虚面不派生单元（面荷载换算成周边梁线荷载）；'
-      + '同时时程分析写进 analysisOptions.timeHistory',
+      'v11 = load-only 虚面不派生单元（面荷载换算成周边梁线荷载）；' +
+      'v11 同时包含时程分析写进 analysisOptions.timeHistory；' +
       'v12 = 上述两条同时落地后的合并规则集',
   )
 })
