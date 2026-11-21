@@ -20,6 +20,7 @@ import type {
   SolveOptions,
   SolveResult,
   StructSolverService,
+  TimeHistoryOutcome,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { dot, projectPrincipalMoments, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
@@ -31,6 +32,7 @@ import type {
   FemrsModel,
   FemrsModule,
   FemrsStaticResult,
+  FemrsTransientResult,
 } from './module.ts'
 
 /** 适配层选项。 */
@@ -65,13 +67,13 @@ export const FEMRS_SUPPORTED_TYPES = ['frame3d', 'shell4'] as const
 /**
  * femrs 适配层支持的分析类型。
  *
- * 三条路径都已接通：`solveStatic` / `solveStaticWithGravity`（linear）、
- * `solveModal`（modal）、`solveBuckling`（buckling）。
+ * 四条路径都已接通：`solveStatic` / `solveStaticWithGravity`（linear）、
+ * `solveModal`（modal）、`solveBuckling`（buckling）、`solveTransient`（time-history）。
  *
- * 时程 / P-Delta / 反应谱 / pushover 不在这里声明：内核纵有入口，
- * 派生层与结果层还没接，声明了就会被 `pick` 选中、把未完成的链路暴露成"能算"。
+ * P-Delta / 反应谱 / pushover 不在这里声明：内核没有对应入口，派生层与结果层也没接，
+ * 声明了就会被 `pick` 选中、把未完成的链路暴露成"能算"。
  */
-export const FEMRS_SUPPORTED_ANALYSIS_TYPES = ['linear', 'modal', 'buckling'] as const
+export const FEMRS_SUPPORTED_ANALYSIS_TYPES = ['linear', 'modal', 'buckling', 'time-history'] as const
 
 /** 默认重力加速度（m/s²）；`LoadCase.gravity` 是系数，必须乘上它才是内核要的量。 */
 const DEFAULT_GRAVITY_ACCELERATION = 9.80665
@@ -208,11 +210,17 @@ export class FemrsSolver implements StructSolverService {
           buckling: this.#solveBuckling(module, model, options),
           provenance,
         }
+      case 'time-history':
+        return {
+          cases: emptyCases(),
+          timeHistory: this.#solveTimeHistory(module, model, options),
+          provenance,
+        }
       default:
         throw new Error(
           `femrs 适配层不支持分析类型 ${String(analysisType)}：` +
             `只支持 ${FEMRS_SUPPORTED_ANALYSIS_TYPES.join(' / ')}。` +
-            '请把文档的分析类型改成这三者之一（不会按线性静力凑合算）。',
+            '请把文档的分析类型改成这四者之一（不会按线性静力凑合算）。',
         )
     }
   }
@@ -265,7 +273,7 @@ export class FemrsSolver implements StructSolverService {
    * 模态分析：整体特征值问题，**不按工况叠加**。
    *
    * - 荷载不参与特征值问题，`options.caseName` 没有意义 → 显式拒绝，不静默忽略；
-   * - 质量来自材料密度（内核用 lumped mass），缺密度 → 显式失败（见 `#assertModalMass`）；
+   * - 质量来自材料密度（内核用 lumped mass），缺密度 → 显式失败（见 `#assertMass`）；
    * - 频率 / 特征值 / 振型三者同源同序，直接取自内核。
    */
   #solveModal(
@@ -279,7 +287,7 @@ export class FemrsSolver implements StructSolverService {
           '质量来自材料密度，模态与施加了哪些荷载无关。请去掉 caseName 后重试。',
       )
     }
-    this.#assertModalMass(model)
+    this.#assertMass(model, '模态分析')
     const numModes = this.#numModes(model)
 
     const femrsModel = new module.FemModel(model.dofs)
@@ -319,6 +327,184 @@ export class FemrsSolver implements StructSolverService {
     return bucklingOutcomeOf(result)
   }
 
+  /**
+   * 时程分析：内核 `solveTransient`（Newmark-β 平均加速度法 + Rayleigh 阻尼）。
+   *
+   * ## 为什么"一次只跑一条工况"
+   *
+   * 内核的时程荷载是**模型级**的（`addPattern` 不属于任何工况），一个模型上
+   * 只能有一组时会程。因此本适配层只取**一个**带 `timeSeries` 的工况：
+   *  - 一个都没有 → 显式失败（没有时间序列荷载就只是阻尼自由振动）；
+   *  - 多于一个 → 显式失败并列出工况名，**绝不替调用方挑一条**
+   *    （挑错工况的结果看起来完整却答非所问）；
+   *  - 给了 `options.caseName` → 用它（编排层只解部分工况时会先过滤模型）。
+   *
+   * 时间序列荷载转成 `addPattern` 调用，`b`/`c` 按语义补缺省（linear 斜率 0、
+   * trig 相位 0）；`trig` 的周期必须 > 0，否则时程没有定义（校验器已拦，
+   * 这里再兜一层，因为 `solve` 可能被绕过校验直接调用）。
+   *
+   * ## 被忽略的荷载：不静默
+   *
+   * 内核瞬态分析只有时间序列荷载入口：
+   *  - 同一工况的静态 `forces` / `elementLoads` 不施加（IR 校验报 warning 说明）；
+   *  - 带 `gravity ≠ 0` 时自重视同缺失，适配层**显式失败**——自重在时程里往往是
+   *    主要荷载，静默少算比报错危险得多。
+   */
+  #solveTimeHistory(
+    module: FemrsModule,
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): TimeHistoryOutcome {
+    const loadCase = this.#timeHistoryCase(model, options)
+    if ((loadCase.gravity ?? 0) !== 0) {
+      throw new Error(
+        `时程分析工况「${loadCase.name}」带 gravity=${String(loadCase.gravity)}：` +
+          'femrs 的 solveTransient 没有重力入口（只接受 addPattern 的时间序列荷载），' +
+          '自重会被静默丢失。请把自重折算成 const 类型的时间序列荷载，' +
+          '或把该工况的 gravity 置 0 后重算。',
+      )
+    }
+    const timeSeries = loadCase.timeSeries
+    if (timeSeries === undefined || timeSeries.length === 0) {
+      throw new Error(
+        `时程分析工况「${loadCase.name}」没有时间序列荷载（timeSeries 为空）：` +
+          '没有外载就只是自由振动；请给出至少一条 { node, dof, kind, a } 时程荷载。',
+      )
+    }
+
+    const parameters = this.#timeHistoryParameters(model)
+    // 时程需要质量；缺密度时内核按 0 质量算，位移历史会是无意义的 NaN/Inf。
+    this.#assertMass(model, '时程分析')
+
+    const femrsModel = new module.FemModel(model.dofs)
+    // 不施加静力荷载（单元 udl / 静力结点力都不进入瞬态分析）。
+    this.#buildGeometry(femrsModel, model, undefined)
+    this.#applyRestraints(femrsModel, model)
+    for (const load of timeSeries) {
+      // trig 的周期是除数量：0 / 负数会让内核算出 NaN 时程且不报错。
+      // IR 校验已拦，这里再兜一层（`solve` 可能被绕过校验直接调用）。
+      if (load.kind === 'trig' && (load.b === undefined || !Number.isFinite(load.b) || load.b <= 0)) {
+        throw new Error(
+          `时程工况「${loadCase.name}」的 trig 荷载周期 b=${String(load.b)} 非法：` +
+            '必须是正的有限数（单位 s），否则 a·sin(2πt/b + c) 没有定义。',
+        )
+      }
+      // `addPattern` 是内核 `add_pattern` 的 JS 名；b / c 在内核里是必传 f64。
+      femrsModel.addPattern(
+        load.node,
+        load.dof,
+        load.kind,
+        load.a,
+        load.b ?? 0,
+        load.c ?? 0,
+      )
+    }
+
+    const result = femrsModel.solveTransient(
+      parameters.dt,
+      parameters.steps,
+      parameters.rayleighMass,
+      parameters.rayleighStiffness,
+    )
+    return timeHistoryOutcomeOf(result, parameters, model.dofs, model.nodes.length)
+  }
+
+  /**
+   * 时程分析的**唯一**荷载工况。
+   *
+   * 与屈曲的"参考工况"规则不同：这里的候选是"声明了 `timeSeries` 的工况"，
+   * 不带时程荷载的工况（恒载、风载……）不参与时程分析，也不参与候选计数。
+   * 这样一份"恒载 + 地震时程"的文档不会因为恒载工况的存在而无法做时程分析。
+   */
+  #timeHistoryCase(
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): NonNullable<AnalysisModel['loadCases']>[number] {
+    const cases = model.loadCases ?? []
+    if (options.caseName !== undefined) {
+      const found = cases.find((candidate) => candidate.name === options.caseName)
+      if (found === undefined) {
+        const available = cases.map((candidate) => JSON.stringify(candidate.name))
+        throw new Error(
+          `模型中没有工况 ${JSON.stringify(options.caseName)}，无法作为时程分析工况。` +
+            (available.length === 0
+              ? '当前模型没有任何荷载工况；时程分析至少需要一个带 timeSeries 的工况。'
+              : `当前模型有：${available.join('、')}。请检查工况名是否拼错。`),
+        )
+      }
+      return found
+    }
+    const candidates = cases.filter((candidate) => candidate.timeSeries !== undefined)
+    if (candidates.length === 0) {
+      throw new Error(
+        '时程分析需要一个带时间序列荷载（timeSeries）的荷载工况，但模型里一个都没有：' +
+          '内核的时程荷载是模型级的 addPattern，没有 timeSeries 就没有外载。' +
+          '请在荷载工况的 timeSeries 里给出 { node, dof, kind, a } 时程荷载。',
+      )
+    }
+    if (candidates.length > 1) {
+      const names = candidates.map((candidate) => JSON.stringify(candidate.name))
+      throw new Error(
+        `时程分析一次只跑一条工况：模型有 ${candidates.length} 个工况带 timeSeries` +
+          `（${names.join('、')}）。请用 options.caseName 指定一个，或只保留一个带 ` +
+          'timeSeries 的工况——内核的时程荷载是模型级的，求解器不会替你挑一条。',
+      )
+    }
+    const only = candidates[0]
+    if (only === undefined) {
+      throw new Error('时程分析需要时程荷载工况，但取不到第一个工况（模型数据异常）。')
+    }
+    return only
+  }
+
+  /**
+   * 时程积分参数：`analysisOptions.timeHistory`。
+   *
+   * IR 校验已拦非法值；这里再兜一层（`solve` 可能被绕过校验直接调用）。
+   * 缺参数时**不猜默认值**：dt / steps 直接决定结果，编一个默认值会让
+   * "跑了 1 秒"与"跑了 10 秒"看起来一样。
+   */
+  #timeHistoryParameters(model: AnalysisModel): {
+    dt: number
+    steps: number
+    rayleighMass: number
+    rayleighStiffness: number
+  } {
+    const raw = model.analysisOptions?.timeHistory
+    if (raw === undefined || raw === null || typeof raw !== 'object') {
+      throw new Error(
+        '时程分析缺 analysisOptions.timeHistory 积分参数：需要 { dt（s，> 0）, ' +
+          'steps（≥ 1 的整数）, rayleighMass?, rayleighStiffness? }。' +
+          '没有它们就没有可执行的积分，适配层不会编一组默认值继续算。',
+      )
+    }
+    if (!Number.isFinite(raw.dt) || raw.dt <= 0) {
+      throw new Error(
+        `analysisOptions.timeHistory.dt=${String(raw.dt)} 非法：必须是正的有限数（单位 s）。`,
+      )
+    }
+    if (!Number.isInteger(raw.steps) || raw.steps < 1) {
+      throw new Error(
+        `analysisOptions.timeHistory.steps=${String(raw.steps)} 非法：必须是 ≥ 1 的整数。`,
+      )
+    }
+    const rayleighMass = raw.rayleighMass ?? 0
+    if (!Number.isFinite(rayleighMass) || rayleighMass < 0) {
+      throw new Error(
+        `analysisOptions.timeHistory.rayleighMass=${String(rayleighMass)} 非法：` +
+          '必须是有限且 ≥ 0 的数（C = αM + βK 中的 α；负值会给系统注入能量）。',
+      )
+    }
+    const rayleighStiffness = raw.rayleighStiffness ?? 0
+    if (!Number.isFinite(rayleighStiffness) || rayleighStiffness < 0) {
+      throw new Error(
+        `analysisOptions.timeHistory.rayleighStiffness=${String(rayleighStiffness)} 非法：` +
+          '必须是有限且 ≥ 0 的数（C = αM + βK 中的 β；负值会给系统注入能量）。',
+      )
+    }
+    return { dt: raw.dt, steps: raw.steps, rayleighMass, rayleighStiffness }
+  }
+
   /** 本次要解的工况名。 */
   #caseNames(model: AnalysisModel, options: SolveOptions): readonly string[] {
     const all = (model.loadCases ?? []).map((c) => c.name)
@@ -350,13 +536,15 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 模态分析必须有质量。
+   * 模态 / 时程分析必须有质量。
    *
    * femrs 的质量来自单元的 **lumped mass**（材料密度 × 体积）。缺 `density` 时
-   * 模型没有质量，内核会返回全零/退化频率而**不报错**——那种"算出来了"的结果
-   * 比报错危险得多，所以在这里逐单元显式检查。
+   * 模型没有质量，内核会返回全零/退化频率或 NaN 位移而**不报错**——那种
+   * "算出来了"的结果比报错危险得多，所以在这里逐单元显式检查。
+   *
+   * @param label 分析名称，用于把错误写成"模态分析需要质量" / "时程分析需要质量"
    */
-  #assertModalMass(model: AnalysisModel): void {
+  #assertMass(model: AnalysisModel, label: string): void {
     for (const element of model.elements) {
       if (this.#density(element) !== undefined) continue
       const fromProps = element.props?.['material']
@@ -364,13 +552,14 @@ export class FemrsSolver implements StructSolverService {
         typeof fromProps === 'string' && fromProps.length > 0
           ? fromProps
           : element.material
-      const label =
+      const elementLabel =
         materialName === undefined || materialName.length === 0
           ? `单元 ${element.id}`
           : `材料「${materialName}」（单元 ${element.id}，${element.type}）`
       throw new Error(
-        `模态分析需要质量，但${label}没有 density（kg/m³）：` +
-          'femrs 的质量来自材料密度（lumped mass），没有密度就没有质量，固有频率无意义。' +
+        `${label}需要质量，但${elementLabel}没有 density（kg/m³）：` +
+          'femrs 的质量来自材料密度（lumped mass），没有密度就没有质量，' +
+          '固有频率 / 位移历史无意义。' +
           '请在材料定义里补上 density（kg/m³），或改用线性静力分析。',
       )
     }
@@ -907,6 +1096,114 @@ function bucklingOutcomeOf(result: FemrsBucklingResult): BucklingOutcome {
     factors: Array.from(result.factors),
     modes: Array.from(result.modes),
   }
+}
+
+/**
+ * 内核瞬态结果 → 分析层契约的 {@link TimeHistoryOutcome}。
+ *
+ * 做三件事：
+ *  1. **形状校验**：历史长度必须是 `steps + 1`，每一步长度必须是总自由度数。
+ *     长度不符说明绑定层/替身模块与请求不一致，继续算只会让后处理按错位下标
+ *     读出别人的位移；
+ *  2. **有限性校验**：历史里出现 NaN / Infinity 时显式失败。负阻尼、零质量、
+ *     非法截面都可能让内核"算出"一条 NaN 历史而不报错——那比报错危险得多；
+ *  3. **峰值**：逐自由度取绝对值最大的那一步，保留**带符号**的位移值与时刻
+ *     （绝对值无法说明往哪边变形）。
+ *
+ * ⚠️ 不导出 `energy`：内核只给每一步的**总**能量，不拆分动能/应变能、
+ * 也没有阻尼耗散项，JS 侧没有 M/K 矩阵可自行拆分。按"缺省 = 求解器没有给出"处理。
+ */
+function timeHistoryOutcomeOf(
+  result: FemrsTransientResult,
+  parameters: { readonly dt: number; readonly steps: number },
+  dofs: number,
+  nodeCount: number,
+): TimeHistoryOutcome {
+  const nDofs = dofs * nodeCount
+  const expectedSteps = parameters.steps + 1
+  const times = Array.from(result.time)
+  if (times.length !== expectedSteps) {
+    throw new Error(
+      `femrs 时程结果的时刻数组长度 ${times.length} 与请求不符：` +
+        `dt=${parameters.dt}、steps=${parameters.steps} 时应为 ${expectedSteps}（含 t=0）。`,
+    )
+  }
+  const displacements = timeHistoryHistoryOf(result.displacements, 'displacements', expectedSteps, nDofs)
+  const velocities = timeHistoryHistoryOf(result.velocities, 'velocities', expectedSteps, nDofs)
+  const accelerations = timeHistoryHistoryOf(
+    result.accelerations,
+    'accelerations',
+    expectedSteps,
+    nDofs,
+  )
+  if (displacements === undefined) {
+    throw new Error('femrs 时程结果没有 displacements：时程结果必须有位移历史，不能缺省。')
+  }
+
+  const peak: { dof: number; value: number; time: number }[] = []
+  for (let dofIndex = 0; dofIndex < nDofs; dofIndex++) {
+    peak.push({ dof: dofIndex, value: 0, time: times[0] ?? 0 })
+  }
+  for (let step = 0; step < displacements.length; step++) {
+    const values = displacements[step]
+    if (values === undefined) continue
+    const time = times[step] ?? 0
+    for (let dofIndex = 0; dofIndex < nDofs; dofIndex++) {
+      const value = values[dofIndex] ?? 0
+      if (!Number.isFinite(value)) {
+        throw new Error(
+          `femrs 时程结果的位移在 step=${step}（t=${time} s）dof=${dofIndex} 处不是有限数` +
+            `（${String(value)}）：积分发散或输入非法（质量/刚度/时程参数）。` +
+            '结果不可用，不会把它当成"位移很小"继续后处理。',
+        )
+      }
+      const current = peak[dofIndex]
+      if (current === undefined) continue
+      if (Math.abs(value) > Math.abs(current.value)) {
+        peak[dofIndex] = { dof: dofIndex, value, time }
+      }
+    }
+  }
+
+  return {
+    dt: parameters.dt,
+    steps: parameters.steps,
+    times,
+    displacements,
+    ...(velocities === undefined ? {} : { velocities }),
+    ...(accelerations === undefined ? {} : { accelerations }),
+    peak,
+  }
+}
+
+/**
+ * 把一条历程（`displacements` / `velocities` / `accelerations`）转成数组并校验长度。
+ *
+ * 返回 `undefined` 表示内核没有导出该历程（可选字段）；缺省不等于"全为 0"。
+ */
+function timeHistoryHistoryOf(
+  raw: readonly Float64Array[] | undefined,
+  name: string,
+  expectedSteps: number,
+  nDofs: number,
+): readonly Float64Array[] | undefined {
+  if (raw === undefined || raw === null) return undefined
+  const history = Array.from(raw)
+  if (history.length !== expectedSteps) {
+    throw new Error(
+      `femrs 时程结果的 ${name} 条数 ${history.length} 与请求不符：应为 ${expectedSteps}（含 t=0）。`,
+    )
+  }
+  for (let step = 0; step < history.length; step++) {
+    const values = history[step]
+    if (values === undefined || values.length !== nDofs) {
+      throw new Error(
+        `femrs 时程结果的 ${name}[${step}] 长度 ${String(values?.length)} 与模型总自由度 ` +
+          `${nDofs} 不符：无法把分量对应到结点/自由度。`,
+      )
+    }
+  }
+  return history
 }
 
 /**

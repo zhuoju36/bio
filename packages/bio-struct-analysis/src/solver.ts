@@ -181,6 +181,55 @@ export interface BucklingOutcome {
 }
 
 /**
+ * 时程分析结果。
+ *
+ * 按**时间步**给出全局位移（及速度 / 加速度）历史，并附带一份逐自由度的
+ * 峰值摘要。历史数组很大（步数 × 总自由度），只适合程序化后处理；
+ * **工具表 / 界面摘要必须只读 {@link peak}**，不能把整条历史塞进上下文
+ * （几万个数既读不出结论，也会挤掉真正有用的信息）。
+ *
+ * 历史是**结果**，不进文档、不参与 `inputHash`（与位移/反力一样按 provenance 绑定）。
+ */
+export interface TimeHistoryOutcome {
+  /** 时间步长（s）。 */
+  readonly dt: number
+  /** 步数；历史长度 = `steps + 1`（含 t = 0）。 */
+  readonly steps: number
+  /** 每个时间点的时刻（s，升序，首项为 0）。 */
+  readonly times: readonly number[]
+  /**
+   * 每个时间点的**全局位移**，`displacements[s].length = 模型总自由度数`。
+   *
+   * 被约束自由度的值恒为 0（全局数组按自由度扁平排列，与静力结果一致）。
+   */
+  readonly displacements: readonly Float64Array[]
+  /** 每个时间点的全局速度；求解器不导出时缺省（缺省 ≠ 全为 0）。 */
+  readonly velocities?: readonly Float64Array[]
+  /** 每个时间点的全局加速度；求解器不导出时缺省。 */
+  readonly accelerations?: readonly Float64Array[]
+  /**
+   * 能量摘要。
+   *
+   * ⚠️ 当前**不提供**：femrs 内核只导出每一步的**总**能量
+   * （½u̇ᵀMu̇ + ½uᵀKu），既不拆分动能 / 应变能，也没有 Rayleigh 阻尼的耗散项；
+   * JS 侧也没有 M / K 矩阵可自行拆分。编一组"看起来像"的拆分违反
+   * "缺省 = 求解器没有给出，不是 0"的原则——宁可缺省。
+   */
+  readonly energy?: { kinetic: number; strain: number; damping: number }
+  /**
+   * 各自由度的**峰值位移**与出现时刻（工具摘要用）。
+   *
+   * 逐自由度取位移历史中**绝对值最大**的那一步；`value` 是**带符号**的位移值
+   * （不是绝对值），`time` 是该步的时刻。被约束自由度恒为 `value = 0, time = 0`。
+   *
+   * 顺序按自由度序号升序（`dof = 0 … 总自由度数 − 1`），与
+   * {@link displacements} 的分量排列一一对应；分量的物理含义（平动 / 转动）
+   * 取决于模型的每结点自由度数与结点顺序。
+   */
+  readonly peak: readonly { dof: number; value: number; time: number }[]
+}
+
+/**
  * 求解结果。
  *
  * 按**工况名 / 组合名**索引。线性静力下，组合结果由各工况结果**叠加**得到
@@ -189,6 +238,7 @@ export interface BucklingOutcome {
  * 模态 / 屈曲是**整体特征值分析**，不按工况叠加：此时 `cases` 为空对象，
  * 结果分别放在 {@link modal} / {@link buckling}。缺省（undefined）表示
  * "这次没有做该类分析"，**不是**"做了但结果为空"——后者会是空数组。
+ * 时程分析同理：`cases` 为空、结果在 {@link timeHistory}。
  */
 export interface SolveResult {
   readonly cases: Readonly<Record<string, CaseResult>>
@@ -196,6 +246,12 @@ export interface SolveResult {
   readonly modal?: ModalOutcome
   /** 屈曲结果；仅当模型 `analysisType === 'buckling'` 时给出。 */
   readonly buckling?: BucklingOutcome
+  /**
+   * 时程结果；仅当模型 `analysisType === 'time-history'` 时给出。
+   *
+   * 时程**不按工况叠加**：一次只跑一个带时间序列荷载的工况，`cases` 为空。
+   */
+  readonly timeHistory?: TimeHistoryOutcome
   /** 溯源信息。 */
   readonly provenance: Provenance
 }

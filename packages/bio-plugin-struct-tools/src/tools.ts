@@ -439,6 +439,25 @@ function describeRun(
         (lowest === undefined ? '没有返回屈曲因子' : `最低屈曲因子 ${formatNumber(lowest)}`) +
         `（临界荷载 = 因子 × 参考工况荷载；${runtime}）`,
     )
+  } else if (analysisType === 'time-history') {
+    const timeHistory = run.result.timeHistory
+    if (timeHistory === undefined) {
+      // 走到这里说明 `timeHistorySummaryOf` 之外还有调用路径；如实说明，
+      // 不把它说成"已求解 0 个工况"——那会让人以为模型本来就没有工况。
+      parts.push(`时程分析：求解结果没有 timeHistory 字段（${runtime}）`)
+    } else {
+      const top = topPeakValue(timeHistory.peak)
+      parts.push(
+        '时程分析：' +
+          `${timeHistory.steps} 步 × dt=${formatNumber(timeHistory.dt)} s` +
+          `（总时长 ${formatNumber(timeHistory.dt * timeHistory.steps)} s）` +
+          (top === undefined
+            ? '，没有可报告的位移峰值'
+            : `，最大位移 ${formatNumber(top.value)} ${displacementUnitOf(top.dof, run.dofs)}` +
+              `（dof ${top.dof}，t=${formatNumber(top.time)} s）`) +
+          `（${runtime}）`,
+      )
+    }
   } else {
     parts.push(`已求解 ${cases.length} 个工况/组合（${runtime}）`)
   }
@@ -872,10 +891,10 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           analysisType: {
             type: 'string',
             required: true,
-            enum: ['linear', 'modal', 'buckling'],
+            enum: ['linear', 'modal', 'buckling', 'time-history'],
             description:
               '本次求解的分析类型。linear 时其余字段与以前完全一致；' +
-              'modal/buckling 时 cases 为空、结果在 modal/buckling 字段里',
+              'modal/buckling/time-history 时 cases 为空、结果在对应字段里',
           },
           modal: {
             type: 'object',
@@ -915,6 +934,45 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
               },
             },
           },
+          timeHistory: {
+            type: 'object',
+            description:
+              '时程摘要（仅 analysisType=time-history）：只给积分参数与**按峰值绝对值排序的前若干**' +
+              '自由度峰值，**不吐整条位移历史**（步数 × 总自由度数是几万个数，塞不进上下文）',
+            properties: {
+              dt: {
+                type: 'number',
+                required: true,
+                description: '时间步长（s）',
+              },
+              steps: {
+                type: 'number',
+                integer: true,
+                required: true,
+                description: '积分步数（历史长度 = steps + 1，含 t=0）',
+              },
+              peak: {
+                type: 'array',
+                required: true,
+                description:
+                  '峰值位移（按绝对值降序，最多 10 条；value 带符号。' +
+                  'dof 是结果数组的扁平下标，分量 = dof % dofs，平动 m / 转动 rad）',
+                items: {
+                  type: 'object',
+                  properties: {
+                    dof: { type: 'number', integer: true, required: true },
+                    value: { type: 'number', required: true },
+                    time: { type: 'number', required: true },
+                    unit: {
+                      type: 'string',
+                      required: true,
+                      description: '量纲：平动 m、转动 rad（由 run 的每结点自由度数判定）',
+                    },
+                  },
+                },
+              },
+            },
+          },
         },
       },
       render: (_args, value) => {
@@ -930,6 +988,22 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           lines.push(
             `屈曲因子：${value.buckling.factors.map(formatNumber).join('、')}` +
               '（临界荷载 = 因子 × 参考工况荷载）',
+          )
+        }
+        if (value.timeHistory !== undefined) {
+          const peaks = value.timeHistory.peak
+          lines.push(
+            `时程：dt=${formatNumber(value.timeHistory.dt)} s，${value.timeHistory.steps} 步` +
+              `（总时长 ${formatNumber(value.timeHistory.dt * value.timeHistory.steps)} s）；` +
+              (peaks.length === 0
+                ? '没有位移峰值'
+                : `位移峰值（按绝对值取前 ${peaks.length} 个自由度）：` +
+                  peaks
+                    .map(
+                      (item) =>
+                        `dof ${item.dof} ${formatNumber(item.value)} ${item.unit} @ ${formatNumber(item.time)} s`,
+                    )
+                    .join('；')),
           )
         }
         for (const item of value.cases) {
@@ -954,6 +1028,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       const analysisType = runAnalysisType(run)
       const modal = modalSummaryOf(run, analysisType)
       const buckling = bucklingSummaryOf(run, analysisType)
+      const timeHistory = timeHistorySummaryOf(run, analysisType)
       return {
         solverId: run.solverId,
         inputHash: run.inputHash,
@@ -969,23 +1044,34 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           : { skippedCombinations: run.skippedCombinations }),
         ...(modal === undefined ? {} : { modal }),
         ...(buckling === undefined ? {} : { buckling }),
+        ...(timeHistory === undefined ? {} : { timeHistory }),
         cases,
       }
     },
   })
 }
 
+type ReportedAnalysisType = 'linear' | 'modal' | 'buckling' | 'time-history'
+
 /**
  * 工具输出里的分析类型。
  *
- * 只接受已实现的三类：结果由成功求解产生，理论上不可能出现别的值；
+ * 只接受已实现的四类：结果由成功求解产生，理论上不可能出现别的值；
  * 真出现时**显式失败**而不是折成 linear——把 modal 结果标成静力会误导调用方。
  */
-function runAnalysisType(run: AnalysisRun): 'linear' | 'modal' | 'buckling' {
+function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
   const type = run.analysisType ?? 'linear'
-  if (type === 'linear' || type === 'modal' || type === 'buckling') return type
+  if (
+    type === 'linear' ||
+    type === 'modal' ||
+    type === 'buckling' ||
+    type === 'time-history'
+  ) {
+    return type
+  }
   throw new Error(
-    `求解结果的分析类型 ${type} 超出本工具的输出契约（只支持 linear / modal / buckling）：` +
+    `求解结果的分析类型 ${type} 超出本工具的输出契约` +
+      '（只支持 linear / modal / buckling / time-history）：' +
       '这是求解器与工具表不一致，请先更新工具表。',
   )
 }
@@ -993,7 +1079,7 @@ function runAnalysisType(run: AnalysisRun): 'linear' | 'modal' | 'buckling' {
 /** 模态摘要；只保留频率与收敛性，**不吐振型数组**。 */
 function modalSummaryOf(
   run: AnalysisRun,
-  analysisType: 'linear' | 'modal' | 'buckling',
+  analysisType: ReportedAnalysisType,
 ): { frequencies: number[]; numModes: number; converged: boolean } | undefined {
   if (analysisType !== 'modal') return undefined
   const modal = run.result.modal
@@ -1013,7 +1099,7 @@ function modalSummaryOf(
 /** 屈曲摘要；只保留屈曲因子（临界荷载 = 因子 × 参考工况荷载）。 */
 function bucklingSummaryOf(
   run: AnalysisRun,
-  analysisType: 'linear' | 'modal' | 'buckling',
+  analysisType: ReportedAnalysisType,
 ): { factors: number[] } | undefined {
   if (analysisType !== 'buckling') return undefined
   const buckling = run.result.buckling
@@ -1024,6 +1110,82 @@ function bucklingSummaryOf(
     )
   }
   return { factors: [...buckling.factors] }
+}
+
+/** 摘要里最多给多少个自由度峰值（按绝对值排序）。 */
+const TIME_HISTORY_PEAK_LIMIT = 10
+
+/**
+ * 时程摘要里的一条峰值。
+ *
+ * `value` 是**带符号**的位移（不是绝对值），单位取决于自由度分量
+ * （平动 m / 转动 rad）；`dof` 是结果数组的扁平下标。
+ */
+interface TimeHistoryPeak {
+  dof: number
+  value: number
+  time: number
+  /** 量纲：平动 `m`、转动 `rad`（摘要必须自带单位，不能交给调用方猜 `dofs`）。 */
+  unit: string
+}
+
+/**
+ * 时程摘要；**只给 dt / steps / peak**，不吐整条位移历史。
+ *
+ * 位移历史是 `(steps+1) × 总自由度数` 个数（几万到几十万），塞不进上下文也读不出
+ * 结论；工具层只给"哪些自由度动得最多、什么时候"。峰值按绝对值降序取前
+ * {@link TIME_HISTORY_PEAK_LIMIT} 个——这不是"完整峰值表"，渲染时会注明。
+ */
+function timeHistorySummaryOf(
+  run: AnalysisRun,
+  analysisType: ReportedAnalysisType,
+): { dt: number; steps: number; peak: TimeHistoryPeak[] } | undefined {
+  if (analysisType !== 'time-history') return undefined
+  const timeHistory = run.result.timeHistory
+  if (timeHistory === undefined) {
+    throw new Error(
+      '分析类型是 time-history，但求解结果没有 timeHistory 字段：' +
+        '求解器没有按契约返回时程结果，请检查求解器实现；' +
+        '这里不会用空的峰值表假装"算了 0 步"。',
+    )
+  }
+  const peak = [...timeHistory.peak]
+    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value) || a.dof - b.dof)
+    .slice(0, TIME_HISTORY_PEAK_LIMIT)
+    .map((item) => ({
+      dof: item.dof,
+      value: item.value,
+      time: item.time,
+      unit: displacementUnitOf(item.dof, run.dofs),
+    }))
+  return { dt: timeHistory.dt, steps: timeHistory.steps, peak }
+}
+
+/** 峰值里绝对值最大的一个；空数组返回 `undefined`（不是补一个 0）。 */
+function topPeakValue(
+  peak: readonly { readonly dof: number; readonly value: number; readonly time: number }[],
+): { dof: number; value: number; time: number } | undefined {
+  let top: { dof: number; value: number; time: number } | undefined
+  for (const item of peak) {
+    if (top === undefined || Math.abs(item.value) > Math.abs(top.value)) {
+      top = { dof: item.dof, value: item.value, time: item.time }
+    }
+  }
+  return top
+}
+
+/**
+ * 位移分量对应的单位：平动 m、转动 rad。
+ *
+ * `dofs` 是每结点自由度数（3 = 只平动，6 = 平动 + 转动）；分量下标 ≥ 3 才是转动。
+ * 缺 `dofs` / 非法值时按平动处理——单位是展示信息，不该让摘要因此失败。
+ */
+function displacementUnitOf(dof: number, dofs: number): string {
+  const perNode = Number.isInteger(dofs) && dofs > 0 ? dofs : 6
+  const component = dof % perNode
+  return perNode > 3 && component >= 3
+    ? DISPLACEMENT_ROTATION_UNIT
+    : DISPLACEMENT_TRANSLATION_UNIT
 }
 
 /* ────────────────────────────── struct.check ────────────────────────────── */

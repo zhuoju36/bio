@@ -417,9 +417,10 @@ test('分析类型：未知类型报 error 并列出可用值', () => {
 })
 
 test('分析类型：尚未实现的类型报 error，不静默降级成静力', () => {
-  // p-delta / response-spectrum / time-history / pushover 都在 ANALYSIS_TYPES 里，
+  // p-delta / response-spectrum / pushover 都在 ANALYSIS_TYPES 里，
   // 但内核与派生都没接；IR 校验必须明确拒绝，而不是按 linear 算出一个"看起来正常"的结果。
-  for (const analysisType of ['p-delta', 'response-spectrum', 'time-history', 'pushover'] as const) {
+  // （time-history 自本期接通，见下面的时程用例。）
+  for (const analysisType of ['p-delta', 'response-spectrum', 'pushover'] as const) {
     const report = validateAnalysisModel({ ...validModel(), analysisType }, types())
     assert.equal(report.ok, false, `${analysisType} 不应通过`)
     const issue = report.issues.find((i) => i.code === 'analysis-type-unimplemented')
@@ -484,4 +485,246 @@ test('分析选项：error 与 warning 并存时 ok 仍为 false（error 优先�
   assert.equal(report.ok, false)
   assert.ok(codes(report.issues).includes('dofs-invalid'))
   assert.ok(report.issues.some((i) => i.severity === 'warning'))
+})
+
+/* ────────────────────── 时程分析（time-history） ────────────────────── */
+
+/** 时程分析的合法积分参数。 */
+function timeHistoryOptions(): { timeHistory: { dt: number; steps: number } } {
+  return { timeHistory: { dt: 0.01, steps: 100 } }
+}
+
+/** 一个合法的时程模型：dofs=3 的门式刚架 + 一个带时间序列荷载的工况。 */
+function timeHistoryModel(
+  overrides: Partial<AnalysisModel> = {},
+): AnalysisModel {
+  return {
+    ...validModel(),
+    analysisType: 'time-history',
+    analysisOptions: timeHistoryOptions(),
+    // 基准模型带引用「恒载 / 活载」的组合；时程用例换成单工况后必须把它们清掉，
+    // 否则报的是组合引用坏工况，而不是时程本身的问题。
+    combinations: [],
+    loadCases: [
+      {
+        name: '时程',
+        timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
+      },
+    ],
+    ...overrides,
+  }
+}
+
+test('分析类型：time-history 带合法积分参数与时间序列荷载通过校验', () => {
+  const report = validateAnalysisModel(timeHistoryModel(), types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+})
+
+test('时程参数：time-history 缺 timeHistory 报 error，消息说明缺什么', () => {
+  const model = foreign<AnalysisModel>({
+    ...validModel(),
+    analysisType: 'time-history',
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'analysis-options-time-history-missing')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.equal(issue.severity, undefined, '缺参数必须是 error，不是 warning')
+  assert.match(issue.message, /timeHistory/)
+  assert.match(issue.message, /dt/)
+  assert.match(issue.message, /steps/)
+})
+
+test('时程参数：dt 与 steps 非法各报 error', () => {
+  for (const dt of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const model = foreign<AnalysisModel>({
+      ...timeHistoryModel(),
+      analysisOptions: { timeHistory: { dt, steps: 100 } },
+    })
+    const report = validateAnalysisModel(model, types())
+    assert.equal(report.ok, false, `dt=${String(dt)} 不应通过`)
+    assert.ok(
+      codes(report.issues).includes('analysis-options-time-history-dt-invalid'),
+      `dt=${String(dt)}: ${JSON.stringify(codes(report.issues))}`,
+    )
+  }
+  for (const steps of [0, -3, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const model = foreign<AnalysisModel>({
+      ...timeHistoryModel(),
+      analysisOptions: { timeHistory: { dt: 0.01, steps } },
+    })
+    const report = validateAnalysisModel(model, types())
+    assert.equal(report.ok, false, `steps=${String(steps)} 不应通过`)
+    assert.ok(
+      codes(report.issues).includes('analysis-options-time-history-steps-invalid'),
+      `steps=${String(steps)}: ${JSON.stringify(codes(report.issues))}`,
+    )
+  }
+})
+
+test('时程参数：Rayleigh 系数为负 / NaN 报 error', () => {
+  for (const rayleighMass of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const model = foreign<AnalysisModel>({
+      ...timeHistoryModel(),
+      analysisOptions: { timeHistory: { dt: 0.01, steps: 100, rayleighMass } },
+    })
+    const report = validateAnalysisModel(model, types())
+    assert.equal(report.ok, false, `rayleighMass=${String(rayleighMass)} 不应通过`)
+    assert.ok(codes(report.issues).includes('analysis-options-time-history-rayleigh-invalid'))
+  }
+})
+
+test('时程参数：非时程类型给 timeHistory 只报 warning，不阻断', () => {
+  const report = validateAnalysisModel(
+    {
+      ...validModel(),
+      analysisType: 'linear',
+      analysisOptions: { timeHistory: { dt: 0.01, steps: 100 } },
+    },
+    types(),
+  )
+  assert.equal(report.ok, true, 'warning 不应让 ok 变成 false')
+  const issue = report.issues.find((i) => i.code === 'analysis-options-time-history-ignored')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.equal(issue.severity, 'warning')
+  assert.match(issue.message, /time-history/)
+})
+
+test('时间序列荷载：非时程类型给了 timeSeries 只报 warning（不施加，但不阻断）', () => {
+  const report = validateAnalysisModel(
+    {
+      ...validModel(),
+      analysisType: 'linear',
+      combinations: [],
+      loadCases: [
+        { name: '恒载', forces: [{ node: 3, dof: 1, value: -1000 }] },
+        { name: '时程', timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }] },
+      ],
+    },
+    types(),
+  )
+  assert.equal(report.ok, true)
+  const issue = report.issues.find((i) => i.code === 'loadcase-timeseries-ignored')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.equal(issue.severity, 'warning')
+  assert.match(issue.message, /time-series|time-history/)
+})
+
+test('时间序列荷载：时程分析下 forces 与 timeSeries 并存 → warning，明说 forces 被忽略', () => {
+  const model = timeHistoryModel({
+    loadCases: [
+      {
+        name: '时程',
+        forces: [{ node: 3, dof: 1, value: -500 }],
+        timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
+      },
+    ],
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, true, 'warning 不阻断求解')
+  const issue = report.issues.find((i) => i.code === 'loadcase-forces-in-time-history')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.equal(issue.severity, 'warning')
+  assert.match(issue.message, /忽略/)
+  assert.match(issue.message, /forces/)
+})
+
+test('时间序列荷载：时程分析下 elementLoads 被明确提示忽略（warning）', () => {
+  const model = timeHistoryModel({
+    loadCases: [
+      {
+        name: '时程',
+        elementLoads: [{ element: 1, components: [0, -1000, 0, 0, 0, 0] }],
+        timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
+      },
+    ],
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, true)
+  const issue = report.issues.find((i) => i.code === 'loadcase-element-loads-in-time-history')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.equal(issue.severity, 'warning')
+  assert.match(issue.message, /忽略/)
+})
+
+test('时间序列荷载：时程分析下 gravity ≠ 0 是 error（内核瞬态没有重力入口）', () => {
+  const model = timeHistoryModel({
+    loadCases: [
+      {
+        name: '时程',
+        gravity: 1,
+        timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
+      },
+    ],
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'loadcase-gravity-in-time-history')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.equal(issue.severity, undefined, '自重丢失必须是 error')
+  assert.match(issue.message, /自重/)
+})
+
+test('时间序列荷载：结点缺失 / 自由度越界 / kind 非法 / a 非有限 / trig 周期非正 → error', () => {
+  const cases: { load: unknown; code: string }[] = [
+    { load: { node: 99, dof: 1, kind: 'const', a: 1 }, code: 'node-missing' },
+    { load: { node: 3, dof: 9, kind: 'const', a: 1 }, code: 'load-dof-out-of-range' },
+    { load: { node: 3, dof: 1, kind: 'ramp', a: 1 }, code: 'timeseries-kind-invalid' },
+    { load: { node: 3, dof: 1, kind: 'const', a: Number.NaN }, code: 'timeseries-a-invalid' },
+    { load: { node: 3, dof: 1, kind: 'trig', a: 1, b: 0 }, code: 'timeseries-period-invalid' },
+    { load: { node: 3, dof: 1, kind: 'trig', a: 1, b: -2 }, code: 'timeseries-period-invalid' },
+    { load: { node: 3, dof: 1, kind: 'linear', a: 1, b: Number.NaN }, code: 'timeseries-slope-invalid' },
+  ]
+  for (const { load, code } of cases) {
+    const model = foreign<AnalysisModel>({
+      ...timeHistoryModel(),
+      loadCases: [{ name: '时程', timeSeries: [load] }],
+    })
+    const report = validateAnalysisModel(model, types())
+    assert.equal(report.ok, false, `${code} 应导致 error`)
+    assert.ok(
+      codes(report.issues).includes(code),
+      `${code}: ${JSON.stringify(codes(report.issues))}`,
+    )
+  }
+})
+
+test('时间序列荷载：合法的 linear / trig 通过校验', () => {
+  const model = timeHistoryModel({
+    loadCases: [
+      {
+        name: '时程',
+        timeSeries: [
+          { node: 3, dof: 1, kind: 'linear', a: 0, b: 100 },
+          { node: 4, dof: 1, kind: 'trig', a: 500, b: 0.5, c: 0.25 },
+        ],
+      },
+    ],
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+})
+
+test('时间序列荷载：畸形输入不抛异常，报问题并继续', () => {
+  const notArray = foreign<AnalysisModel>({
+    ...timeHistoryModel(),
+    loadCases: [{ name: '时程', timeSeries: 'const' }],
+  })
+  assert.doesNotThrow(() => validateAnalysisModel(notArray, types()))
+  assert.ok(
+    codes(validateAnalysisModel(notArray, types()).issues).includes('loadcase-timeseries-invalid'),
+  )
+
+  const nullEntry = foreign<AnalysisModel>({
+    ...timeHistoryModel(),
+    loadCases: [
+      {
+        name: '时程',
+        timeSeries: [null, { node: 3, dof: 1, kind: 'const', a: 1 }],
+      },
+    ],
+  })
+  assert.doesNotThrow(() => validateAnalysisModel(nullEntry, types()))
+  const report = validateAnalysisModel(nullEntry, types())
+  assert.ok(codes(report.issues).includes('timeseries-invalid'))
 })

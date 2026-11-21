@@ -169,7 +169,7 @@ class FakeSolver implements StructSolverService {
   readonly solverVersion = '0.0.0-test'
   readonly supportedTypes = ['frame3d']
   // 三类都声明：本文件的替身既服务静力用例，也服务模态/屈曲摘要用例。
-  readonly supportedAnalysisTypes = ['linear', 'modal', 'buckling'] as const
+  readonly supportedAnalysisTypes = ['linear', 'modal', 'buckling', 'time-history'] as const
   calls = 0
   gate: Promise<void> | undefined = undefined
   result: SolveResult = makeResult()
@@ -347,12 +347,24 @@ interface RunOutput {
   readonly ranAt: string
   readonly stale: boolean
   readonly note: string
-  readonly analysisType: 'linear' | 'modal' | 'buckling'
+  readonly analysisType: 'linear' | 'modal' | 'buckling' | 'time-history'
   readonly caseName?: string
   readonly skippedCombinations?: readonly { readonly name: string; readonly reason: string }[]
   readonly cases: readonly RunCase[]
   readonly modal?: ModalSummary
   readonly buckling?: { readonly factors: readonly number[] }
+  readonly timeHistory?: TimeHistorySummary
+}
+
+interface TimeHistorySummary {
+  readonly dt: number
+  readonly steps: number
+  readonly peak: readonly {
+    readonly dof: number
+    readonly value: number
+    readonly time: number
+    readonly unit: string
+  }[]
 }
 
 interface CheckTarget {
@@ -1377,4 +1389,77 @@ test('struct.run：静力路径仍然 analysisType=linear、cases 有内容（�
   assert.ok(value.cases.length > 0, '静力路径仍按工况给摘要')
   assert.equal(value.modal, undefined)
   assert.equal(value.buckling, undefined)
+})
+
+/* ────────────────────── 时程摘要（T-timehistory） ────────────────────── */
+
+test('struct.run：time-history 只给 dt/steps/峰值，不吐整条位移历史', async () => {
+  const harness = createHarness()
+  const peak = Array.from({ length: 12 }, (_, dof) => ({
+    dof,
+    value: dof === 8 ? -0.005 : dof === 11 ? 0.004 : dof === 2 ? -0.003 : 0,
+    time: dof === 8 ? 0.02 : dof === 11 ? 0.015 : dof === 2 ? 0.01 : 0,
+  }))
+  harness.solver.result = {
+    cases: {},
+    timeHistory: {
+      dt: 0.01,
+      steps: 2,
+      times: [0, 0.01, 0.02],
+      displacements: [
+        new Float64Array(12),
+        Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.005 : 0)),
+        Float64Array.from({ length: 12 }, (_, index) => (index === 11 ? 0.004 : 0)),
+      ],
+      peak,
+    },
+    provenance: {
+      solverId: 'fake',
+      solverVersion: '0.0.0-test',
+      inputHash: 'time-history-input',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+  harness.analysis.open(documentWithAnalysisType('time-history'))
+
+  const outcome = await call(harness.tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.analysisType, 'time-history')
+  assert.deepEqual(value.cases, [], '时程不按工况出结果')
+  assert.equal(value.modal, undefined)
+  assert.equal(value.buckling, undefined)
+  const timeHistory = value.timeHistory
+  assert.ok(timeHistory, '应给出时程摘要')
+  assert.equal(timeHistory.dt, 0.01)
+  assert.equal(timeHistory.steps, 2)
+
+  // 峰值按绝对值降序、最多 10 条；带符号值与量纲（dof 11 是转动 → rad）。
+  assert.equal(timeHistory.peak.length, 10, '12 个自由度只给前 10 个峰值')
+  assert.deepEqual(timeHistory.peak[0], { dof: 8, value: -0.005, time: 0.02, unit: 'm' })
+  assert.deepEqual(timeHistory.peak[1], { dof: 11, value: 0.004, time: 0.015, unit: 'rad' })
+  assert.deepEqual(timeHistory.peak[2], { dof: 2, value: -0.003, time: 0.01, unit: 'm' })
+
+  // 关键：整条位移历史（3 × 12 个数）不得出现在摘要里。
+  assert.equal('displacements' in timeHistory, false, '不得生吞位移历史')
+  assert.equal('times' in timeHistory, false, '不得生吞时刻数组')
+  assert.equal(JSON.stringify(value).includes('displacements'), false)
+
+  assert.match(value.note, /时程分析/)
+  assert.match(value.note, /dt=1\.000e-2|dt=0\.01/)
+})
+
+test('struct.run：time-history 结果缺 timeHistory 字段时显式失败（不假装算了 0 步）', async () => {
+  const run: AnalysisRun = {
+    ...fakeRun(6, DEFAULT_CASES),
+    analysisType: 'time-history',
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /没有 timeHistory/)
 })

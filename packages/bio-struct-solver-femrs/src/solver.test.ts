@@ -20,6 +20,7 @@ import type {
   FemrsBucklingResult,
   FemrsModalResult,
   FemrsStaticResult,
+  FemrsTransientResult,
 } from './module.ts'
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver, femrsLocalAxes } from './solver.ts'
@@ -76,6 +77,15 @@ interface RecordedModel {
   modalCalls: number[]
   /** `solveBuckling` 收到的模态数（按调用顺序）。 */
   bucklingCalls: number[]
+  /** `addPattern` 收到的时程荷载（按调用顺序）。 */
+  patterns: { node: number; comp: number; kind: string; a: number; b: number; c: number }[]
+  /** `solveTransient` 收到的参数（按调用顺序）。 */
+  transientCalls: {
+    dt: number
+    steps: number
+    rayleighMass: number
+    rayleighStiffness: number
+  }[]
 }
 
 /** 端力三件套：要么全给，要么全不给（模拟旧内核产物）。 */
@@ -95,6 +105,8 @@ function makeFakeModule(
     readonly modal?: FemrsModalResult
     /** `solveBuckling` 的返回值；缺省时调用会抛。 */
     readonly buckling?: FemrsBucklingResult
+    /** `solveTransient` 的返回值；缺省时调用会抛。 */
+    readonly transient?: FemrsTransientResult
   } = {},
 ): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
@@ -112,6 +124,13 @@ function makeFakeModule(
     gravity: number | undefined
     modalCalls: number[] = []
     bucklingCalls: number[] = []
+    patterns: { node: number; comp: number; kind: string; a: number; b: number; c: number }[] = []
+    transientCalls: {
+      dt: number
+      steps: number
+      rayleighMass: number
+      rayleighStiffness: number
+    }[] = []
     /** 本模型在 `models` 里的位置 = 第几个求解的工况（构建顺序即求解顺序）。 */
     readonly caseIndex: number
 
@@ -210,6 +229,23 @@ function makeFakeModule(
         throw new Error('替身模块没有配置屈曲结果：适配层不应在静力模型上调用 solveBuckling')
       }
       return options.buckling
+    }
+    addPattern(node: number, comp: number, kind: string, a: number, b: number, c: number): void {
+      this.patterns.push({ node, comp, kind, a, b, c })
+    }
+    solveTransient(
+      dt: number,
+      steps: number,
+      rayleighMass: number,
+      rayleighStiffness: number,
+    ): FemrsTransientResult {
+      this.transientCalls.push({ dt, steps, rayleighMass, rayleighStiffness })
+      if (options.transient === undefined) {
+        throw new Error(
+          '替身模块没有配置时程结果：适配层不应在非时程模型上调用 solveTransient',
+        )
+      }
+      return options.transient
     }
   }
 
@@ -2151,7 +2187,281 @@ test('求解：buckling 的参考工况带 gravity 时显式失败（内核不�
   )
 })
 
-test('求解：supportedAnalysisTypes 声明 linear / modal / buckling', () => {
+test('求解：supportedAnalysisTypes 声明 linear / modal / buckling / time-history', () => {
   const solver = new FemrsSolver({ load: () => Promise.reject(new Error('不加载')) })
-  assert.deepEqual([...solver.supportedAnalysisTypes!], ['linear', 'modal', 'buckling'])
+  assert.deepEqual(
+    [...solver.supportedAnalysisTypes!],
+    ['linear', 'modal', 'buckling', 'time-history'],
+  )
+})
+
+/* ────────────────────────── 时程分析（T-timehistory） ────────────────────────── */
+
+/** 时程夹具：梁 + 质量密度 + 三条时间序列荷载（const / linear / trig）。 */
+function timeHistoryModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  const base = beamAlongX()
+  return {
+    ...base,
+    analysisType: 'time-history',
+    analysisOptions: {
+      timeHistory: { dt: 0.01, steps: 2, rayleighMass: 0.5, rayleighStiffness: 0.001 },
+    },
+    elements: base.elements.map((element) => ({
+      ...element,
+      props: { ...element.props, density: 7850, material: '钢' },
+    })),
+    loadCases: [
+      {
+        name: '地震',
+        timeSeries: [
+          { node: 2, dof: 2, kind: 'const', a: -1000 },
+          { node: 2, dof: 2, kind: 'linear', a: 0, b: 100 },
+          { node: 2, dof: 2, kind: 'trig', a: 500, b: 0.5, c: 0.25 },
+        ],
+      },
+    ],
+    ...overrides,
+  }
+}
+
+/** 3 步（steps = 2）× 12 自由度的替身瞬态结果；峰值刻意给成可手工核对的值。 */
+function fakeTransient(): FemrsTransientResult {
+  const row = (values: Readonly<Record<number, number>>): Float64Array => {
+    const array = new Float64Array(12)
+    for (const [index, value] of Object.entries(values)) array[Number(index)] = value
+    return array
+  }
+  return {
+    time: Float64Array.from([0, 0.01, 0.02]),
+    displacements: [row({}), row({ 2: -0.003, 8: 0.002 }), row({ 2: 0.001, 8: -0.005 })],
+    velocities: [row({}), row({ 8: 0.1 }), row({ 8: -0.2 })],
+    accelerations: [row({}), row({}), row({ 8: -1 })],
+    energy: Float64Array.from([0, 1, 2]),
+  }
+}
+
+test('求解：time-history 分派到 solveTransient，cases 为空，参数与结果如实搬出', async () => {
+  const { module, models } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(timeHistoryModel())
+
+  assert.deepEqual(Object.keys(result.cases), [], '时程不按工况出结果')
+  assert.equal(result.modal, undefined)
+  assert.equal(result.buckling, undefined)
+  const timeHistory = result.timeHistory
+  assert.ok(timeHistory, '必须返回 timeHistory')
+
+  assert.equal(timeHistory.dt, 0.01)
+  assert.equal(timeHistory.steps, 2)
+  assert.deepEqual([...timeHistory.times], [0, 0.01, 0.02])
+  assert.equal(timeHistory.displacements.length, 3, '历史长度 = steps + 1')
+  assert.equal(timeHistory.displacements[2]!.length, 12, '每步长度 = 总自由度数')
+  assert.equal(timeHistory.velocities?.length, 3)
+  assert.equal(timeHistory.accelerations?.length, 3)
+  assert.equal(
+    timeHistory.energy,
+    undefined,
+    '内核只导出总能量、不拆分动能/应变能/耗散 → 不提供，而不是编一个拆分',
+  )
+
+  // IR 的时间序列 → addPattern（b/c 按语义补缺省：linear 斜率 0、trig 相位 0）。
+  assert.deepEqual(models[0]!.patterns, [
+    { node: 2, comp: 2, kind: 'const', a: -1000, b: 0, c: 0 },
+    { node: 2, comp: 2, kind: 'linear', a: 0, b: 100, c: 0 },
+    { node: 2, comp: 2, kind: 'trig', a: 500, b: 0.5, c: 0.25 },
+  ])
+  // dt / steps / Rayleigh 原样传给内核。
+  assert.deepEqual(models[0]!.transientCalls, [
+    { dt: 0.01, steps: 2, rayleighMass: 0.5, rayleighStiffness: 0.001 },
+  ])
+  // 时程不做静力求解：不调 solveStatic，也不施加结点静力荷载 / 单元 udl。
+  assert.equal(models[0]!.gravity, undefined)
+  assert.deepEqual(models[0]!.loads, [])
+  assert.equal(models[0]!.frames[0]!.udlY, undefined)
+  assert.equal(models[0]!.frames[0]!.udlZ, undefined)
+})
+
+test('求解：peak 逐自由度取绝对值最大，保留带符号值与出现时刻（与手工扫历史一致）', async () => {
+  const { module } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const timeHistory = (await solver.solve(timeHistoryModel())).timeHistory!
+
+  assert.equal(timeHistory.peak.length, 12, '每个自由度一条峰值（含被约束的 0）')
+  assert.deepEqual(timeHistory.peak[2], { dof: 2, value: -0.003, time: 0.01 })
+  assert.deepEqual(timeHistory.peak[8], { dof: 8, value: -0.005, time: 0.02 })
+  assert.deepEqual(timeHistory.peak[0], { dof: 0, value: 0, time: 0 })
+
+  // 手工按同一定义重扫：绝对值最大；并列时保留先出现的那一步。
+  const expected: { dof: number; value: number; time: number }[] = []
+  for (let dof = 0; dof < 12; dof++) {
+    let best = { dof, value: 0, time: timeHistory.times[0] ?? 0 }
+    for (let step = 0; step < timeHistory.displacements.length; step++) {
+      const value = timeHistory.displacements[step]![dof]!
+      if (Math.abs(value) > Math.abs(best.value)) {
+        best = { dof, value, time: timeHistory.times[step] ?? 0 }
+      }
+    }
+    expected.push(best)
+  }
+  assert.deepEqual(timeHistory.peak, expected)
+})
+
+test('求解：time-history 缺 density 显式失败（说明哪个材料没有密度）', async () => {
+  const { module } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = timeHistoryModel()
+  const noDensity: AnalysisModel = {
+    ...base,
+    elements: base.elements.map((element) => {
+      const { density: _density, ...props } = element.props ?? {}
+      return { ...element, props }
+    }),
+  }
+
+  await assert.rejects(
+    () => solver.solve(noDensity),
+    /时程分析需要质量/,
+  )
+})
+
+test('求解：多个工况带 timeSeries → 显式失败（一次只跑一条工况）', async () => {
+  const { module, models } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = timeHistoryModel()
+
+  await assert.rejects(
+    () =>
+      solver.solve({
+        ...base,
+        loadCases: [
+          { name: '地震 A', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -1000 }] },
+          { name: '地震 B', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -2000 }] },
+        ],
+      }),
+    /一次只跑一条工况/,
+  )
+  assert.equal(models.length, 0, '工况选择必须在建模型/调用内核之前失败')
+})
+
+test('求解：没有带 timeSeries 的工况 → 显式失败（不跑成自由振动）', async () => {
+  const { module } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = timeHistoryModel()
+
+  await assert.rejects(
+    () =>
+      solver.solve({
+        ...base,
+        loadCases: [{ name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }] }],
+      }),
+    /一个都没有/,
+  )
+})
+
+test('求解：caseName 指定时程工况，多工况不再冲突且只用该工况的 timeSeries', async () => {
+  const { module, models } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = timeHistoryModel()
+
+  const result = await solver.solve(
+    {
+      ...base,
+      loadCases: [
+        { name: '地震 A', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -1000 }] },
+        { name: '地震 B', timeSeries: [{ node: 2, dof: 2, kind: 'trig', a: -2000, b: 0.4 }] },
+      ],
+    },
+    { caseName: '地震 B' },
+  )
+
+  assert.ok(result.timeHistory)
+  assert.deepEqual(models[0]!.patterns, [
+    { node: 2, comp: 2, kind: 'trig', a: -2000, b: 0.4, c: 0 },
+  ])
+})
+
+test('求解：时程工况的静态 forces 不施加（校验已给出 warning，求解器不叠加）', async () => {
+  const { module, models } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = timeHistoryModel()
+
+  await solver.solve({
+    ...base,
+    loadCases: [
+      {
+        name: '地震',
+        forces: [{ node: 2, dof: 2, value: -9999 }],
+        timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -1000 }],
+      },
+    ],
+  })
+
+  assert.deepEqual(models[0]!.loads, [], '静态 forces 不得进入瞬态分析')
+})
+
+test('求解：time-history 缺积分参数 / gravity ≠ 0 都由 IR 校验在求解前拦下', async () => {
+  const { module } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = timeHistoryModel()
+
+  await assert.rejects(
+    () => solver.solve({ ...base, analysisOptions: undefined }),
+    /analysis-options-time-history-missing/,
+  )
+  await assert.rejects(
+    () =>
+      solver.solve({
+        ...base,
+        analysisOptions: { timeHistory: { dt: 0, steps: 2 } },
+      }),
+    /analysis-options-time-history-dt-invalid/,
+  )
+  await assert.rejects(
+    () =>
+      solver.solve({
+        ...base,
+        loadCases: [
+          {
+            name: '地震',
+            gravity: 1,
+            timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -1000 }],
+          },
+        ],
+      }),
+    /loadcase-gravity-in-time-history/,
+  )
+})
+
+test('求解：瞬态结果形状不符 / 含 NaN 时显式失败（不把坏历史当结果）', async () => {
+  const wrongLength = fakeTransient()
+  const badShape: FemrsTransientResult = {
+    ...wrongLength,
+    displacements: [new Float64Array(12)],
+  }
+  const first = makeFakeModule({ transient: badShape })
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => first.module as never }).solve(timeHistoryModel()),
+    /displacements 条数/,
+  )
+
+  const nanRow = new Float64Array(12)
+  nanRow[2] = Number.NaN
+  const nanResult: FemrsTransientResult = {
+    time: Float64Array.from([0, 0.01]),
+    displacements: [new Float64Array(12), nanRow],
+    velocities: [new Float64Array(12), new Float64Array(12)],
+    accelerations: [new Float64Array(12), new Float64Array(12)],
+    energy: Float64Array.from([0, 1]),
+  }
+  const second = makeFakeModule({ transient: nanResult })
+  await assert.rejects(
+    () =>
+      new FemrsSolver({ load: () => second.module as never }).solve(
+        timeHistoryModel({
+          analysisOptions: { timeHistory: { dt: 0.01, steps: 1 } },
+        }),
+      ),
+    /不是有限数/,
+  )
 })

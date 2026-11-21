@@ -103,10 +103,12 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v11',
+    'default/v12',
     'v6 = 截面改按形状注册表算特性；v7 = 复合截面换算；v8 = 板/墙开始派生成 shell4；' +
       'v9 = 面荷载接通壳单元（楼面/墙面压力进 IR）；v10 = IR 携带分析类型（linear/modal/buckling）；' +
-      'v11 = load-only 虚面不派生单元、面荷载换算成周边梁线荷载',
+      'v11 = load-only 虚面不派生单元（面荷载换算成周边梁线荷载）；'
+      + '同时时程分析写进 analysisOptions.timeHistory',
+      'v12 = 上述两条同时落地后的合并规则集',
   )
 })
 
@@ -1692,7 +1694,10 @@ test(
 // ── 分析类型进 IR（v10） ──────────────────────────────────────────
 
 /** 在门式刚架夹具上挂一份分析设置；只关心 `type`，其余字段取缺省。 */
-function withAnalysisType(type: 'linear' | 'modal' | 'buckling' | 'p-delta'): StructModel {
+function withAnalysisType(
+  type: 'linear' | 'modal' | 'buckling' | 'p-delta' | 'time-history',
+  damping?: { ratio: number; rayleigh?: readonly [number, number] },
+): StructModel {
   return {
     ...portalFrame(),
     analysisConfig: {
@@ -1703,6 +1708,14 @@ function withAnalysisType(type: 'linear' | 'modal' | 'buckling' | 'p-delta'): St
         planeSection: true,
         slabInplaneStiffness: false,
       },
+      ...(damping === undefined
+        ? {}
+        : {
+            damping: {
+              ratio: damping.ratio,
+              ...(damping.rayleigh === undefined ? {} : { rayleigh: damping.rayleigh }),
+            },
+          }),
     },
   }
 }
@@ -1729,6 +1742,50 @@ test('派生：buckling 写进 IR 并带缺省模态数', () => {
   const result = deriveAnalysisModel(withAnalysisType('buckling'))
   assert.equal(result.model.analysisType, 'buckling')
   assert.deepEqual(result.model.analysisOptions, { numModes: 10 })
+})
+
+test('派生：time-history 写进 IR 并带缺省积分参数（文档层目前没有 dt/steps 字段）', () => {
+  const result = deriveAnalysisModel(withAnalysisType('time-history'))
+  assert.equal(result.model.analysisType, 'time-history')
+  assert.deepEqual(result.model.analysisOptions, {
+    timeHistory: { dt: 0.01, steps: 100 },
+  })
+})
+
+test('派生：time-history 从文档读 Rayleigh 系数 [α, β]', () => {
+  const result = deriveAnalysisModel(
+    withAnalysisType('time-history', { ratio: 0, rayleigh: [0.5, 0.002] }),
+  )
+  assert.deepEqual(result.model.analysisOptions, {
+    timeHistory: { dt: 0.01, steps: 100, rayleighMass: 0.5, rayleighStiffness: 0.002 },
+  })
+})
+
+test('派生：time-history 只给阻尼比 ratio → 显式失败（ζ→Rayleigh 需要频率，派生阶段没有）', () => {
+  assert.throws(
+    () => deriveAnalysisModel(withAnalysisType('time-history', { ratio: 0.05 })),
+    /阻尼比/,
+  )
+})
+
+test('派生：time-history 的 Rayleigh 系数非法 → 显式失败（不当成无阻尼）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        withAnalysisType('time-history', { ratio: 0, rayleigh: [Number.NaN, 0] }),
+      ),
+    /非法/,
+  )
+})
+
+test('派生：linear → time-history 改变 inputHash（旧静力结果必须失效）', () => {
+  const linear = deriveAnalysisModel(withAnalysisType('linear'))
+  const timeHistory = deriveAnalysisModel(withAnalysisType('time-history'))
+  assert.notEqual(
+    hashAnalysisModel(linear.model),
+    hashAnalysisModel(timeHistory.model),
+    '积分参数是求解输入的一部分：换了类型却同哈希，旧结果会被误认为没过期',
+  )
 })
 
 test('派生：尚未实现的类型照样写进 IR，由 IR 校验显式拒绝（不在这里吞掉）', () => {

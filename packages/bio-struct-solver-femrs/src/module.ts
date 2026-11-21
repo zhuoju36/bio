@@ -62,6 +62,26 @@ export interface FemrsBucklingResult {
   readonly converged: boolean
 }
 
+/**
+ * 瞬态动力分析结果（`solveTransient`；对应内核 `solve_transient_js`）。
+ *
+ * 内核把 `js_sys::Array` 当普通 JS 数组交给调用方，因此这里按
+ * `readonly Float64Array[]` 声明（运行时的每个元素就是 `Float64Array`）。
+ *
+ * - `time`：长度 = `steps + 1`（含 t = 0），单位 s；
+ * - `displacements[s]` / `velocities[s]` / `accelerations[s]`：长度 = **总自由度数**
+ *   （全局数组，被约束自由度为 0）；
+ * - `energy`：长度 = `steps + 1`，每一步的**总**能量
+ *   `½u̇ᵀMu̇ + ½uᵀKu`——内核不拆分动能 / 应变能，也没有阻尼耗散项。
+ */
+export interface FemrsTransientResult {
+  readonly time: Float64Array
+  readonly displacements: readonly Float64Array[]
+  readonly velocities: readonly Float64Array[]
+  readonly accelerations: readonly Float64Array[]
+  readonly energy: Float64Array
+}
+
 /** femrs 的模型对象。 */
 export interface FemrsModel {
   addNode(id: number, x: number, y: number, z: number): void
@@ -149,6 +169,35 @@ export interface FemrsModel {
    * 进入参考状态，本适配层遇到底稿工况带 gravity 时显式拒绝而不是悄悄少算。
    */
   solveBuckling(numModes: number): FemrsBucklingResult
+  /**
+   * 添加**时程荷载模式**（瞬态分析用）；对应内核 `add_pattern`（JS 名 `addPattern`）。
+   *
+   * `kind` 与内核 `TimeSeries` 一一对应：
+   *  - `"const"`：常量 `a`；
+   *  - `"linear"`：`a + b·t`；
+   *  - `"trig"`：`a·sin(2πt/b + c)`（`b` 是周期，`c` 是相位）。
+   *
+   * 多次调用是**叠加**的（内核把它们逐条求值后累加）。
+   * 模式是**模型级**的，不属于任何工况——同一模型上只能有一组时会程。
+   */
+  addPattern(node: number, comp: number, kind: string, a: number, b: number, c: number): void
+  /**
+   * **瞬态动力分析**（Newmark-β 平均加速度法 + Rayleigh 阻尼）；
+   * 对应内核 `solve_transient_js`（JS 名 `solveTransient`）。
+   *
+   * 求解 `M ü + C u̇ + K u = F(t)`，`C = rayleighMass·M + rayleighStiffness·K`。
+   * 初位移与初速度均为 0（内核不提供初值入口），外载来自先前 `addPattern`
+   * 添加的时间序列荷载；单元荷载与 `addLoad` 的静力荷载**不参与**。
+   *
+   * 质量来自材料密度（与 modal 同一套 lumped mass）：缺密度时模型没有质量，
+   * 结果无意义——本适配层在调用前显式拒绝。
+   */
+  solveTransient(
+    dt: number,
+    steps: number,
+    rayleighMass: number,
+    rayleighStiffness: number,
+  ): FemrsTransientResult
 }
 
 /** femrs 的 WASM 模块。 */

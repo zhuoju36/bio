@@ -703,8 +703,9 @@ export class StructWorkbench implements StructAnalysisService {
     // 交给求解器只会换来"组合引用了未求解的工况"的报错，等于逼用户先删组合；
     // 所以这里过滤掉它们，并**如实记进 AnalysisRun.skippedCombinations**（不静默丢）。
     //
-    // 模态 / 屈曲由求解器**跳过组合叠加**（整体特征值分析不按工况线性相加）；
-    // 屈曲的 caseName 含义是"参考荷载工况"，过滤后正好只把它交给求解器。
+    // 模态 / 屈曲 / 时程由求解器**跳过组合叠加**（整体特征值分析不按工况线性相加，
+    // 时程一次只跑一条工况）；屈曲的 caseName 含义是"参考荷载工况"，
+    // 时程的 caseName 含义是"选这一条时程工况"，过滤后正好只把它交给求解器。
     const solverInput = this.#solverInput(model, options.caseName)
 
     // ── 5. 输入哈希 ────────────────────────────────────────────

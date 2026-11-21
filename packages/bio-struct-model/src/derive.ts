@@ -14,6 +14,7 @@ import {
   nodeKey,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
+  AnalysisConfig,
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
@@ -733,7 +734,13 @@ export const DEFAULT_RULES: DerivationRules = {
   // 它的面荷载改为换算成周边梁的线荷载。同一份文档把 behavior 从 structural 改成
   // load-only，IR 的 elements / elementLoads 都会不同——旧缓存必须失效，否则
   // "板仍按壳承担面荷载"的旧结果会被误判为仍然有效。
-  fingerprint: 'default/v11',
+  // v10 → v11：**时程分析进入 IR**。analysisConfig.type=time-history 的文档现在会
+  // 派生 `analysisOptions.timeHistory`（dt/steps + 文档里的 Rayleigh 系数），
+  // 派生口径变了；同一份文档在新旧规则下会得到不同的 IR，旧缓存必须失效。
+  // v11 → v12：两条改动同时落地（导荷虚面 + 时程分析进 IR）。两条分支各自把
+  // v10 升到 v11，合并后规则集是第三个版本，必须再升一版——否则两份不同的派生
+  // 规则会共享同一个指纹，缓存失效判断失效。
+  fingerprint: 'default/v12',
 }
 
 /** 派生结果。 */
@@ -2815,10 +2822,15 @@ export function deriveAnalysisModel(
   // 模态数：文档层 `AnalysisConfig` 目前没有模数字段（数据清单 §2⑤ 未列），
   // 因此这里写缺省值。等文档层补上字段后改为从文档读取——JSDoc 见
   // `AnalysisOptions.numModes` 与 `DEFAULT_MODAL_COUNT`。
+  // 时程积分参数同理：文档层没有 dt / steps 字段，先用内核 `TransientOptions`
+  // 的缺省（0.01 s × 100 步 = 1 s）；阻尼只能从文档的 Rayleigh 系数读，
+  // 阻尼比 → Rayleigh 的换算需要频率，派生阶段没有，故显式拒绝而不是猜。
   const analysisOptions =
     declaredType === 'modal' || declaredType === 'buckling'
       ? { numModes: DEFAULT_MODAL_COUNT }
-      : undefined
+      : declaredType === 'time-history'
+        ? { timeHistory: defaultTimeHistoryOptions(model.analysisConfig?.damping) }
+        : undefined
 
   const analysis: AnalysisModel = {
     dofs,
@@ -2843,4 +2855,63 @@ export function deriveAnalysisModel(
  */
 export function isSupportedByDefaultRules(kind: MemberKind): boolean {
   return kind === 'beam' || kind === 'column' || isShellMemberKind(kind)
+}
+
+/**
+ * 时程分析积分参数的缺省值。
+ *
+ * ⚠️ 这是**权宜之计**，不是工程默认值：文档层 `AnalysisConfig` 还没有
+ * `timeHistory` 字段（数据清单 §2⑤ 未列）。取值照抄内核 `TransientOptions::default()`
+ * （`dt = 0.01 s`、`steps = 100`，总时长 1 s），让"文档 + 当前代码版本"
+ * 仍能得到一份**确定**的 IR；参数一旦补进文档，这里改为从文档读取。
+ *
+ * 阻塞原因：`AnalysisConfig` 属于文档层契约（`document.ts`），本期任务的文件
+ * 所有权不含它。解除条件：文档层补上 `dt` / `steps` 字段后删除这两个常量。
+ */
+const DEFAULT_TIME_HISTORY_DT = 0.01
+const DEFAULT_TIME_HISTORY_STEPS = 100
+
+/**
+ * 派生时程分析的积分参数。
+ *
+ * 阻尼的两条来源：
+ *  - 文档给了 `damping.rayleigh = [α, β]` → 原样写进 IR（时程分析用的就是它）；
+ *  - 只给了 `damping.ratio`（阻尼比 ζ）→ **显式失败**：Rayleigh 系数要从
+ *    `ζ = α/(2ω) + βω/2` 反算，而 ω 要在派生之后由模态分析给出，派生阶段没有。
+ *    静默按 0 阻尼算会得到一条"看起来正常、实际偏大"的位移历史，比报错危险得多。
+ *  - 两者都没给 → 无阻尼（IR 里不写 Rayleigh 键，缺省即 0）。
+ */
+function defaultTimeHistoryOptions(
+  damping: AnalysisConfig['damping'],
+): { dt: number; steps: number; rayleighMass?: number; rayleighStiffness?: number } {
+  const rayleigh = damping?.rayleigh
+  if (rayleigh !== undefined) {
+    // `DampingSettings.rayleigh` 的类型是 `readonly [number, number]`，但文档来自
+    // JSON，运行时可能是短数组 / 非数字；这里逐项验，避免把 undefined 写进 IR
+    // 后被当成"没有阻尼"（那正是静默降级）。
+    const [mass, stiffness] = rayleigh ?? []
+    if (!Number.isFinite(mass) || !Number.isFinite(stiffness) || mass < 0 || stiffness < 0) {
+      throw new Error(
+        `分析设置 damping.rayleigh=[${String(mass)}, ${String(stiffness)}] 非法：` +
+          '必须是两个有限且 ≥ 0 的 Rayleigh 阻尼系数 [α, β]（C = αM + βK）。' +
+          '时程分析不会把非法系数当作"无阻尼"继续算。',
+      )
+    }
+    return {
+      dt: DEFAULT_TIME_HISTORY_DT,
+      steps: DEFAULT_TIME_HISTORY_STEPS,
+      rayleighMass: mass,
+      rayleighStiffness: stiffness,
+    }
+  }
+  const ratio = damping?.ratio
+  if (ratio !== undefined && ratio !== 0) {
+    throw new Error(
+      `分析设置给了阻尼比 damping.ratio=${String(ratio)}，但时程分析需要 Rayleigh 系数：` +
+        'ζ → (α, β) 的换算依赖结构频率，派生阶段拿不到（ω 要由模态分析给出）。' +
+        '请改用 damping.rayleigh = [α, β]（单位：α 为 1/s、β 为 s），' +
+        '或把 ratio 置 0 表示无阻尼；不会替你猜一个频率后按近似阻尼继续算。',
+    )
+  }
+  return { dt: DEFAULT_TIME_HISTORY_DT, steps: DEFAULT_TIME_HISTORY_STEPS }
 }

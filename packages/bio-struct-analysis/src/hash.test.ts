@@ -231,3 +231,77 @@ test('哈希：-0 与 0 归一为同一值', () => {
   }
   assert.equal(hashAnalysisModel(negativeZero), hashAnalysisModel(zero))
 })
+
+/* ────────────────────── 时程字段的哈希覆盖（T-timehistory） ────────────────────── */
+
+/** 在 baseModel 上换成时程分析：积分参数与时间序列荷载都在 IR 里。 */
+function timeHistoryModel(
+  timeHistory: { dt: number; steps: number; rayleighMass?: number; rayleighStiffness?: number },
+  timeSeries: readonly {
+    node: number
+    dof: number
+    kind: 'const' | 'linear' | 'trig'
+    a: number
+    b?: number
+    c?: number
+  }[],
+): AnalysisModel {
+  return {
+    ...baseModel(),
+    analysisType: 'time-history',
+    analysisOptions: { timeHistory },
+    loadCases: [{ name: '时程', timeSeries }],
+  }
+}
+
+test('哈希：时程积分参数（dt / steps / Rayleigh）都改变 inputHash', () => {
+  const series = [{ node: 2, dof: 2, kind: 'const' as const, a: -1000 }]
+  const base = hashAnalysisModel(timeHistoryModel({ dt: 0.01, steps: 100 }, series))
+  const variants = [
+    timeHistoryModel({ dt: 0.02, steps: 100 }, series),
+    timeHistoryModel({ dt: 0.01, steps: 200 }, series),
+    timeHistoryModel({ dt: 0.01, steps: 100, rayleighMass: 0.5 }, series),
+    timeHistoryModel({ dt: 0.01, steps: 100, rayleighStiffness: 0.001 }, series),
+  ]
+  for (const variant of variants) {
+    assert.notEqual(
+      hashAnalysisModel(variant),
+      base,
+      '积分参数改变结果：哈希必须区分，否则旧结果会被判为没过期',
+    )
+  }
+})
+
+test('哈希：时间序列荷载的结点 / 自由度 / 类型 / 幅值都改变 inputHash', () => {
+  const base = hashAnalysisModel(
+    timeHistoryModel({ dt: 0.01, steps: 100 }, [
+      { node: 2, dof: 2, kind: 'const', a: -1000 },
+    ]),
+  )
+  const variants = [
+    [{ node: 1, dof: 2, kind: 'const' as const, a: -1000 }],
+    [{ node: 2, dof: 1, kind: 'const' as const, a: -1000 }],
+    [{ node: 2, dof: 2, kind: 'linear' as const, a: -1000 }],
+    [{ node: 2, dof: 2, kind: 'const' as const, a: -2000 }],
+    [{ node: 2, dof: 2, kind: 'trig' as const, a: -1000, b: 0.5, c: 0.25 }],
+  ]
+  for (const series of variants) {
+    assert.notEqual(
+      hashAnalysisModel(timeHistoryModel({ dt: 0.01, steps: 100 }, series)),
+      base,
+      '时间序列荷载是求解输入：任何一项不同都必须改变哈希',
+    )
+  }
+})
+
+test('哈希：同样的数值，timeSeries 与静态 forces 不是同一份输入', () => {
+  const staticModel = baseModel()
+  const timeSeriesModel = timeHistoryModel({ dt: 0.01, steps: 100 }, [
+    { node: 2, dof: 2, kind: 'const', a: -1000 },
+  ])
+  assert.notEqual(
+    hashAnalysisModel(staticModel),
+    hashAnalysisModel(timeSeriesModel),
+    'forces（静力常量）与 timeSeries（时程）语义不同，不能同哈希',
+  )
+})

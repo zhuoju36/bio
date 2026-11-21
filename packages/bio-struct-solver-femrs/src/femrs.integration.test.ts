@@ -999,3 +999,245 @@ test('集成：两端铰接柱的临界力与 P_cr = π²EI/L² 对拍（< 1%）
     `临界力相对误差 ${(error * 100).toFixed(4)}% 超 1%：计算 ${criticalComputed} vs 解析 ${criticalAnalytic}`,
   )
 })
+
+/* ────────────────────────── 时程分析（真机内核） ────────────────────────── */
+
+/**
+ * 单自由度悬臂夹具：柱顶只放开平动、转动全部固定。
+ *
+ * 这样的一根 `frame3d` 在横向荷载下退化为单自由度：
+ *  - 刚度 `k = 12EI/L³`（两端转动都被约束的梁，一端产生横向位移）；
+ *  - 集中质量 `m = ρAL/2`（内核把单元质量一半分到柱顶结点）；
+ *  - 频率 `ω = √(k/m)`。
+ *
+ * `Asu/Asv = Infinity` 关掉 Timoshenko 剪切变形，让解析解就是 Euler-Bernoulli
+ * 的 `12EI/L³`（否则还要叠加剪切柔度，测试就不再是"和解析解对拍"）。
+ *
+ * 截面取正方形（Iu = Iv），保证 x / y / z 三个方向里被激励的横向模态就是
+ * 模态分析的一阶频率——否则一阶是另一个方向的弱轴模态，周期对拍会错位。
+ */
+const SDOF = {
+  length: 4,
+  E: 2.1e11,
+  b: 0.4,
+  h: 0.4,
+  density: 7850,
+  load: -10_000,
+} as const
+
+/** 柱顶被约束的转动自由度掩码（rx/ry/rz = bit3/4/5）。 */
+const TIP_ROTATIONS_FIXED = 0b111000
+
+function sdofModel(
+  analysisType: 'modal' | 'time-history',
+  timeHistory?: { dt: number; steps: number; rayleighMass?: number; rayleighStiffness?: number },
+): AnalysisModel {
+  const area = SDOF.b * SDOF.h
+  const inertia = (SDOF.b * SDOF.h ** 3) / 12
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [SDOF.length, 0, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d',
+        nodes: [1, 2],
+        material: '钢',
+        props: {
+          E: SDOF.E,
+          A: area,
+          Iu: inertia,
+          Iv: inertia,
+          J: 0.229 * SDOF.b * SDOF.h ** 3,
+          density: SDOF.density,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+          // Euler–Bernoulli：剪切面积为无穷大 ⇒ φ = 0。
+          Asu: Number.POSITIVE_INFINITY,
+          Asv: Number.POSITIVE_INFINITY,
+        },
+      },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: TIP_ROTATIONS_FIXED },
+    ],
+    loadCases: [
+      {
+        name: '时程',
+        timeSeries: [{ node: 2, dof: 2, kind: 'const', a: SDOF.load }],
+      },
+    ],
+    analysisType,
+    analysisOptions:
+      analysisType === 'modal' ? { numModes: 3 } : { timeHistory: timeHistory! },
+  }
+}
+
+/** 柱顶横向平动的全局自由度下标 = (结点 2 − 1) × 6 + 2。 */
+const TIP_Z_DOF = 8
+
+/** 单自由度解析量：k、m、ω、T 与静力位移。 */
+function sdofAnalytic(): { k: number; m: number; omega: number; period: number; static: number } {
+  const area = SDOF.b * SDOF.h
+  const inertia = (SDOF.b * SDOF.h ** 3) / 12
+  const k = (12 * SDOF.E * inertia) / SDOF.length ** 3
+  const m = (SDOF.density * area * SDOF.length) / 2
+  const omega = Math.sqrt(k / m)
+  return { k, m, omega, period: (2 * Math.PI) / omega, static: SDOF.load / k }
+}
+
+test('集成：时程分析（强阻尼）末态位移 → 单自由度静力解，相对误差 < 1e-6', { skip: SKIP }, async (t) => {
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+  const analytic = sdofAnalytic()
+
+  // 先用静力分析核对解析解本身（约束/截面方向搞错时，后面的时程对拍会一起错，
+  // 所以这一步必须在时程之前独立成立）。
+  const staticResult = await solver.solve({
+    ...sdofModel('modal'),
+    analysisType: undefined,
+    analysisOptions: undefined,
+    loadCases: [{ name: '静力', forces: [{ node: 2, dof: 2, value: SDOF.load }] }],
+  })
+  const staticComputed = staticResult.cases['静力']!.displacements![TIP_Z_DOF]!
+  assert.ok(
+    Math.abs((staticComputed - analytic.static) / analytic.static) < 1e-9,
+    `静力解与 12EI/L³ 不符：计算 ${staticComputed} vs 解析 ${analytic.static}`,
+  )
+
+  // 强阻尼：α = 2ω 即临界阻尼（C = αM）；ω 取自这台真实模型的模态分析。
+  const modal = await solver.solve(sdofModel('modal'))
+  const first = modal.modal?.frequencies[0]
+  assert.ok(first !== undefined, '模态分析应返回一阶频率')
+  const omega = 2 * Math.PI * first
+  const relative = Math.abs((omega - analytic.omega) / analytic.omega)
+  assert.ok(relative < 1e-6, `模态一阶频率与 √(k/m) 不符：${first} vs ${analytic.omega / (2 * Math.PI)}`)
+
+  const dt = analytic.period / 100
+  // 临界阻尼下残余振幅按 (1 + ωt)·e^(−ωt) 衰减；ωt = 20 时约 4e-8，
+  // 相对静力位移（幅值量级 2u_s）远小于 1e-6。
+  const steps = Math.ceil(20 / omega / dt)
+  const transient = await solver.solve(
+    sdofModel('time-history', { dt, steps, rayleighMass: 2 * omega, rayleighStiffness: 0 }),
+  )
+  const timeHistory = transient.timeHistory
+  assert.ok(timeHistory, '应返回时程结果')
+  assert.deepEqual(Object.keys(transient.cases), [], '时程不按工况叠加')
+
+  const last = timeHistory.displacements[timeHistory.displacements.length - 1]!
+  const final = last[TIP_Z_DOF]!
+  const error = Math.abs((final - analytic.static) / analytic.static)
+  t.diagnostic(
+    `阻尼末态位移：计算 ${final.toExponential(6)} m，静力 ${analytic.static.toExponential(6)} m，` +
+      `相对误差 ${error.toExponential(3)}（ω=${omega.toFixed(3)} rad/s，dt=${dt.toExponential(3)} s，steps=${steps}）`,
+  )
+  assert.ok(error < 1e-6, `相对误差 ${error.toExponential(3)} 超 1e-6：${final} vs ${analytic.static}`)
+  assert.equal(timeHistory.times.length, steps + 1, '历史长度 = steps + 1（含 t=0）')
+  assert.equal(timeHistory.displacements.length, steps + 1)
+})
+
+test('集成：无阻尼自由振动周期 = 2π/ω（ω 取模态一阶频率），相对误差 < 2%', { skip: SKIP }, async (t) => {
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+  const modal = await solver.solve(sdofModel('modal'))
+  const first = modal.modal?.frequencies[0]
+  assert.ok(first !== undefined, '模态分析应返回一阶频率')
+  const period = 1 / first
+  const omega = 2 * Math.PI * first
+
+  // 常值荷载突然施加（t=0 从静止开始）→ u(t) = u_s(1 − cos ωt)，
+  // 位移的**极小值**出现在 t = T/2、3T/2、5T/2…，间隔就是一个周期。
+  const dt = period / 100
+  const steps = Math.ceil((3.5 * period) / dt)
+  const result = await solver.solve(sdofModel('time-history', { dt, steps }))
+  const timeHistory = result.timeHistory!
+  const history = timeHistory.displacements.map((values) => values[TIP_Z_DOF]!)
+
+  const minima: { time: number; value: number }[] = []
+  for (let index = 1; index < history.length - 1; index++) {
+    const value = history[index]!
+    if (value < history[index - 1]! && value <= history[index + 1]!) {
+      minima.push({ time: timeHistory.times[index]!, value })
+    }
+  }
+  assert.ok(minima.length >= 2, `至少需要两个极小值才能反算周期（实际 ${minima.length}）`)
+
+  // 用首末两个极小值跨多个周期求平均，把采样误差摊薄。
+  const firstMinimum = minima[0]!
+  const lastMinimum = minima[minima.length - 1]!
+  const measured = (lastMinimum.time - firstMinimum.time) / (minima.length - 1)
+  const error = Math.abs((measured - period) / period)
+  t.diagnostic(
+    `自由振动：极小值时刻 ${minima.map((item) => item.time.toFixed(6)).join(', ')} s；` +
+      `反算周期 ${measured.toExponential(6)} s，模态 2π/ω = ${period.toExponential(6)} s，` +
+      `相对误差 ${(error * 100).toFixed(4)}%（ω=${omega.toFixed(3)} rad/s）`,
+  )
+  assert.ok(error < 0.02, `周期相对误差 ${(error * 100).toFixed(3)}% 超 2%`)
+})
+
+test('集成：peak 与手工扫位移历史一致（逐自由度绝对值最大、带符号、含时刻）', { skip: SKIP }, async (t) => {
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+  const dt = 0.0005
+  const result = await solver.solve(sdofModel('time-history', { dt, steps: 400 }))
+  const timeHistory = result.timeHistory!
+  const nDofs = 12
+
+  assert.equal(timeHistory.peak.length, nDofs)
+  for (let dof = 0; dof < nDofs; dof++) {
+    let expectedValue = 0
+    let expectedTime = timeHistory.times[0] ?? 0
+    for (let step = 0; step < timeHistory.displacements.length; step++) {
+      const value = timeHistory.displacements[step]![dof]!
+      if (Math.abs(value) > Math.abs(expectedValue)) {
+        expectedValue = value
+        expectedTime = timeHistory.times[step] ?? 0
+      }
+    }
+    const actual = timeHistory.peak[dof]!
+    assert.equal(actual.dof, dof)
+    assert.equal(actual.value, expectedValue, `dof ${dof} 峰值位移不一致`)
+    assert.equal(actual.time, expectedTime, `dof ${dof} 峰值时刻不一致`)
+  }
+  // 静定：被约束的结点 1（dof 0–5）位移恒为 0；激励方向 dof 8 是最大变形处。
+  for (let dof = 0; dof < 6; dof++) {
+    assert.equal(timeHistory.peak[dof]!.value, 0, `结点 1 的 dof ${dof} 被约束，峰值必须为 0`)
+  }
+  const tip = timeHistory.peak[TIP_Z_DOF]!
+  assert.ok(Math.abs(tip.value) > 0, '柱顶横向位移应有非零峰值')
+  t.diagnostic(
+    `peak 抽查：dof ${TIP_Z_DOF} = ${tip.value.toExponential(6)} m @ ${tip.time.toExponential(4)} s；` +
+      `峰值数量 ${timeHistory.peak.length}`,
+  )
+})
+
+test('集成：时程分析缺 density 显式失败', { skip: SKIP }, async () => {
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+  const base = sdofModel('time-history', { dt: 0.001, steps: 10 })
+  const model: AnalysisModel = {
+    ...base,
+    elements: base.elements.map((element) => {
+      const { density: _density, ...props } = element.props ?? {}
+      return { ...element, props }
+    }),
+  }
+  await assert.rejects(() => solver.solve(model), /时程分析需要质量/)
+})
+
+test('集成：多个工况带 timeSeries → 显式失败（一次只跑一条工况）', { skip: SKIP }, async () => {
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+  const base = sdofModel('time-history', { dt: 0.001, steps: 10 })
+  await assert.rejects(
+    () =>
+      solver.solve({
+        ...base,
+        loadCases: [
+          { name: '地震 A', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -1000 }] },
+          { name: '地震 B', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -2000 }] },
+        ],
+      }),
+    /一次只跑一条工况/,
+  )
+})
