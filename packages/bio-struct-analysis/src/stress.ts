@@ -1,5 +1,7 @@
 import type { AnalysisElement, AnalysisModel } from './model.ts'
 import {
+  IYZ_ZERO_TOLERANCE,
+  PRINCIPAL_ANGLE_TOLERANCE,
   RECT_SHEAR_FACTOR,
   frameAxes,
   projectPrincipalMoments,
@@ -212,19 +214,6 @@ function isFrame3dLocalType(type: string): boolean {
 
 /** frame3d 的局部端力元组长度（`[u,v,w,rx,ry,rz]` × 2）。 */
 const FRAME3D_END_FORCE_COUNT = 12
-
-/** 主轴转角放行容差（与 femrs 适配层的 `PRINCIPAL_ANGLE_TOLERANCE` 同值）。 */
-const PRINCIPAL_ANGLE_TOLERANCE = 1e-9
-
-/**
- * 惯性积的相对量级阈值：`|Iyz| ≤ 1e-12·√(Iy·Iz)` 视为 0。
- *
- * 与 `bio-struct-solver-femrs` 的 `IYZ_ZERO_TOLERANCE` 同值、同式。理由与那里相同：
- * `beta = 90°` 在数学上无耦合，但 `cos(π/2) = 6.1e-17` 会让 `Iyz` 带 ~1e-20 的
- * 浮点残差；若因此切到耦合公式，结果数值上几乎相同却**不再逐位一致**。
- * 1e-12 的相对量级远低于本层能分辨的应力差异，也远高于单次三角运算的舍入。
- */
-const IYZ_ZERO_TOLERANCE = 1e-12
 
 /** 单元端标号。 */
 type ElementEnd = 'i' | 'j'

@@ -61,6 +61,32 @@ export const FRAME_AXIS_VERTICAL_TOLERANCE = 1e-12
 export const ORTHOGONALITY_TOLERANCE = 1e-9
 
 /**
+ * 主轴转角 `principalAngle` / `sectionAngle` 的**放行容差**（弧度）。
+ *
+ * 低于它就按 0 处理：派生层对对称截面写的是精确 0，但外部 IR 可能带浮点噪声
+ * （例如 `atan2` 半角算出的 1e-17）。1e-9 rad ≈ 5.7e-8°，对惯性矩的影响是
+ * 平方量级（约 1e-18 相对量），远低于换算本身能分辨的刚度差异。
+ *
+ * 两个消费方的语义**相同**——"低于阈值视为 0，高于阈值拒绝"：
+ * `stress.ts` 把超限转成逐单元 `skipped`，`solver.ts` 直接显式失败。
+ * 原先两处各写一份 `1e-9`（注释写"同值"却没有测试），现在只有这一个来源。
+ */
+export const PRINCIPAL_ANGLE_TOLERANCE = 1e-9
+
+/**
+ * 惯性积的相对量级阈值：`|Iyz| ≤ 1e-12·√(Iy·Iz)` 视为 0。
+ *
+ * `beta = 90°` 在数学上无耦合，但 `cos(π/2) = 6.1e-17` 会让 `Iyz` 带 ~1e-20 的
+ * 浮点残差；若因此切到耦合公式，结果数值上几乎相同却**不再逐位一致**。
+ * 1e-12 的相对量级远低于本层能分辨的差异，也远高于单次三角运算的舍入。
+ *
+ * 两个消费方的语义**相同**——"低于阈值视为 0"：`stress.ts` 把 `Iyz` 归零后
+ * 走解耦公式，`solver.ts` 返回 `undefined` 让内核走解耦旧路径。原先两处
+ * 各写一份 `1e-12`（注释写"同值、同式"却没有测试）。
+ */
+export const IYZ_ZERO_TOLERANCE = 1e-12
+
+/**
  * 矩形截面剪切修正系数 κ = 5/6。
  *
  * 与派生层兜底、femrs 内核 `SHEAR_FACTOR_RECT` 同值；props 没给 `Asu/Asv` 时用它。
