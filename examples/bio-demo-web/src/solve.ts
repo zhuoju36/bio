@@ -37,6 +37,15 @@ export interface SolveRequest {
    * 版本门在 {@link loadProjectDocument} 里，不在 HTTP 层重复实现。
    */
   readonly document?: unknown
+  /**
+   * 打开模式。**求解入口只按 `strict` 打开**，无论这里写什么。
+   *
+   * 这个字段存在只是为了接住调用方显式传来的 `'editable'`：求解是"这份文档
+   * 能不能算"的最终判定，宽松打开坏文档再求解只会把错误推迟成一次更难解释的
+   * 求解失败。传 `'editable'` 会被忽略，并在响应的 {@link SolveResponse.notes}
+   * 里记一条说明，避免调用方以为"求解会宽容"。
+   */
+  readonly mode?: 'strict' | 'editable'
 }
 
 /** 一个工况/组合的结果，已转成 JSON 友好的普通数组（`Float64Array` 不能直接序列化）。 */
@@ -75,6 +84,14 @@ export interface SolveResponse {
   readonly inputHash: string
   readonly cases: readonly SolvedCase[]
   readonly provenance: Provenance
+  /**
+   * 这次请求里被忽略/需要注意的事项。没有时是空数组，界面不必判 undefined。
+   *
+   * 目前只有一种：调用方显式传了 `mode: 'editable'`——求解永远严格打开。
+   * 放进响应而不是 console，是因为"被忽略"必须让调用方看得见，否则一次
+   * 静默降级正好会被误读成"宽容打开生效了"。
+   */
+  readonly notes: readonly string[]
 }
 
 /** 求解前的输入：文档 + 供界面显示的 IR。 */
@@ -140,6 +157,17 @@ export async function solveRequest(
 ): Promise<SolveResponse> {
   const input = resolveInput(request)
 
+  // 求解入口**不**支持宽松打开：坏文档在这里就该被拒绝，不能"先打开再算"。
+  // 但调用方可能显式传了 `mode: 'editable'`（例如复用了编辑端的请求体）；
+  // 静默忽略会让它以为求解也宽容，所以记一条 note 随响应返回。
+  const notes: string[] = []
+  if (request.mode === 'editable') {
+    notes.push(
+      '求解入口始终严格打开文档：已忽略请求里的 mode="editable"。' +
+        '宽松打开只用于编辑修复坏文档，且此时工作台禁止分析（analysisBlocked=true）。',
+    )
+  }
+
   // 打开的是**文档**：工作台自己派生 IR、算 inputHash、选求解器。
   // 调用方手里的 `input.analysis` 只用于界面显示（结点表 / 自由度），不参与求解。
   service.open(input.document)
@@ -161,5 +189,6 @@ export async function solveRequest(
     inputHash: run.inputHash,
     cases: casesOf(run.result),
     provenance: run.result.provenance,
+    notes,
   }
 }
