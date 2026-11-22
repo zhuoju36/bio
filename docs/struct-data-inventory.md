@@ -110,8 +110,8 @@
 |---|---|---|---|
 | 节点位移 | `displacements: Float64Array`（按 dof） | | ✅ |
 | 支座反力 | `reactions: Float64Array` | 符号约定 `R = f_int − f_ext` | ✅ |
-| 质量 | `mass: Float64Array` | | ✅ |
-| **单元端力** | 梁端 `Mi, Mj, Vi, Vj, N`；杆 `N`；板（壳给 24 个全局节点分量） | 结构分析的核心产出 | ✅ 内核导出 → `CaseResult.localEndForces`（逐单元 `bases/types` 标口径：**共旋梁柱 = 全局节点分量**（变形后构形），**集中塑性铰 = `frame3d` 局部 12 元组**，线性/壳/P-Δ = 局部）→ 包络/应力/工具摘要 |
+| 质量 | `mass: Float64Array`（集中质量对角阵，每个平动方向各存一份） | 模态/时程的质量来源 | ✅ 内核导出 → `CaseResult.mass`；`struct.run` 的 `cases[].mass` 摘要给 `total`（沿分量 0 逐结点求和 = `density·ΣV`，kg）与 `activeCount`（非 0 分量数）——**缺字段 = 求解器没导出 mass，不是"模型没有质量"**；数组全 0 才是 `activeCount: 0` |
+| **单元端力** | 梁端 `Mi, Mj, Vi, Vj, N`；杆 `N`；板（壳给 24 个全局节点分量） | 结构分析的核心产出 | ✅ 内核导出 → `CaseResult.localEndForces`（逐单元 `bases/types` 标口径：**共旋梁柱 = 全局节点分量**（变形后构形），**集中塑性铰 = `frame3d` 局部 12 元组**，线性/壳/P-Δ = 局部）→ 包络/应力/工具摘要；`struct.run` 的 `cases[].endForces` 按**六类内力**各给一个绝对最大值（轴力 0/6、剪力 y 1/7、剪力 z 2/8、扭矩 3/9、弯矩 y 4/10、弯矩 z 5/11；符号保留、带分量下标与单元 id），旧字段 `maxBendingMoment` / `maxAxialForce` 保留 |
 | 应力 | `σx, τxy, 主应力, von Mises` | 壳/实体用 | ❌ |
 | 模态 | `frequencies, eigenvalues, modes[], massParticipation?` | `massParticipation` 内核未导出，缺省 = 未知（不是全 0） | ✅ 内核 `solve_modal_js` → `SolveResult.modal`；工作台 `modal` 字段 |
 | 屈曲 | `factors[], modes[]` | 临界荷载 = 因子 × **参考工况**荷载；多工况未指定参考工况显式失败 | ✅ 内核 `solve_buckling_js` → `SolveResult.buckling`；工作台 `buckling` 字段 |
@@ -253,7 +253,7 @@ interface DerivedValue<T> {
 | 荷载 | IR `LoadCase`（点荷载 + 自重） | 线荷载、面荷载、取值依据 |
 | 组合 | IR `LoadCombination` | 组合类型、包络、按 id 索引 |
 | 分析设置 | 无 | 全部 |
-| 结果 | `CaseResult`（位移/反力/质量/springForces/localEndForces/globalEndForces） | 应力（库可用未接工具）、包络（库可用无调用方）、模态/屈曲/时程/非线性（已接） |
+| 结果 | `CaseResult`（位移/反力/质量/springForces/localEndForces/globalEndForces） | 应力（库可用未接工具）、包络（库可用无调用方）、模态/屈曲/时程/非线性（已接）；`struct.run` 的逐工况摘要已接位移/反力/弹簧/六类内力/质量 |
 | 验算 | 无 | 全部；由独立的规范验算插件产出（ADR-0018） |
 | 配筋 | 无 | 全部；回写构件，属另一类插件 |
 | 溯源 | `Provenance` + `hashAnalysisModel` | 约定版本、假设记录 |

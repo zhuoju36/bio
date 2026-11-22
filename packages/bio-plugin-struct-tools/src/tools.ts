@@ -31,21 +31,41 @@
  * 一条"看起来能用"的原始数据。某一类没有分量（例如 `dofs=3` 的桁架没有转动）时
  * 该字段省略，而不是补一个 0。
  *
- * ## 端力也走同一原则：只给"绝对值最大"的弯矩/轴力，并注明分量下标
+ * ## 端力也走同一原则：按"内力类别"给绝对值最大者，并注明分量下标
  *
  * 端力是**逐单元、逐分量**的数组（即使只有一个单元，frame3d 也有 12 个分量），
- * 原样吐出来同样塞不下、也没法读。因此每个工况只带：
+ * 原样吐出来同样塞不下、也没法读。因此每个工况带两组字段：
  *
- *  - `maxBendingMoment`：局部端弯矩（frame3d 分量 4/5/10/11）里**绝对值最大**者；
- *  - `maxAxialForce`：局部轴力（分量 6，内核约定 `+local[6]` 为拉力）里绝对值最大者。
+ *  - `endForces`：六类内力各一个极值——`axial`（轴力，局部 0/6 取绝对值大者）、
+ *    `shearY`（剪力，1/7）、`shearZ`（2/8）、`torsion`（扭矩，3/9）、
+ *    `momentY`（端弯矩，4/10）、`momentZ`（5/11）。每项带 `component` 与
+ *    `elementId`，**标明用的是哪个分量**；
+ *  - `maxBendingMoment` / `maxAxialForce`：改造前就有的两个字段，原样保留
+ *    （分别是 4/5/10/11 的绝对最大者、分量 6 的绝对最大者），**向后兼容**。
  *
- * 两者都带 `componentIndex` 与 `elementId`：摘要要能回到原始数组核对，也要能说清
- * "是哪根构件"。**具体的分量含义不在这里猜**：端力表是逐单元带口径的
- * （`bases` / `types`），摘要经统一入口 `localBasisEndForces` 取端力——线性结果取
- * `localEndForces` 的局部段、非线性参考工况取 `globalEndForces` 里集中塑性铰的
- * 局部段——再对 `local + (frame3d | frame3d-plastic)` 的单元按 4/5/10/11 与 6 号
- * 分量取极值；其余单元（如 shell4、共旋的全局分量）跳过并在 `elementForcesNote`
- * 里列出，**不把别的口径/单元类型的分量硬标成弯矩/轴力**。
+ * 只给弯矩/轴力不够：抗剪设计要看剪力、抗扭要看扭矩。旧字段之所以不直接扩成
+ * 六项，是因为"最大端弯矩"与"绕哪个轴的弯矩"在既有调用方那里是同一个名字，
+ * 改语义会让旧结果看起来没变、实际换了含义——新增分组、老字段不动，两者都带
+ * 位置，调用方能自己选。
+ *
+ * **具体的分量含义不在这里猜**：端力表是逐单元带口径的（`bases` / `types`），
+ * 摘要经统一入口 `localBasisEndForces` 取端力——线性结果取 `localEndForces`
+ * 的局部段、非线性参考工况取 `globalEndForces` 里集中塑性铰的局部段——再对
+ * `local + (frame3d | frame3d-plastic)` 的单元按上面十一个分量取极值；其余单元
+ * （如 shell4、共旋的全局分量）跳过并在 `elementForcesNote` 里列出，
+ * **不把别的口径/单元类型的分量硬标成内力**。
+ *
+ * ## 质量也要有出口：总量与有质量的自由度数
+ *
+ * `CaseResult.mass` 是**集中质量数组**（内核 `lumped_mass`：材料密度 × 体积，
+ * 每个结点的每个平动方向各存一份，转动方向为 0）。摘要给 `mass.total`（kg）与
+ * `mass.activeCount`（非 0 分量的个数）：
+ *
+ *  - `total` = 沿**分量 0**（第一个平动方向）逐结点求和，**不是**把整条对角阵
+ *    加起来——后者会按平动方向数（3D 是 3、2D 是 2）重复计数；
+ *  - 缺 `mass` = 求解器没有导出该字段，此时**不给 `mass`、也不在 note 里提"质量"**，
+ *    与弹簧反力的缺省语义一致；
+ *  - 数组全 0 = 模型没有赋质量（`activeCount: 0`），不是"求解器没给"。
  */
 
 import { defineTool } from '@zhuoju36/bio-sdk'
@@ -336,9 +356,103 @@ function summarizeSpringForces(
   }
 }
 
+/* ────────────────────────────── 质量摘要 ────────────────────────────── */
+
+/** 质量摘要：总量（kg）+ 有质量的自由度数。 */
+interface MassSummary {
+  readonly total: number
+  readonly activeCount: number
+}
+
+/** 质量摘要结果：要么给出摘要，要么给出**为什么给不出**。 */
+interface MassResult {
+  readonly summary?: MassSummary
+  readonly problem?: string
+}
+
+/**
+ * 质量数组摘要：物理总质量 + 有质量的自由度个数。
+ *
+ * ## `total` 为什么是"分量 0 逐结点求和"，而不是整条对角阵求和
+ *
+ * `CaseResult.mass` 是 femrs 的**集中质量对角阵**（`lumped_mass`：材料密度 ×
+ * 体积）。它对每个结点的**每个平动方向各存一份完整质量**（3D 单元每端
+ * `m/2`，分到 3 个平动分量；转动分量为 0）。所以：
+ *
+ *  - `Σ mass[dof]` 会按平动方向数重复计数：3D 是 3 倍、2D 是 2 倍；
+ *  - 只沿**分量 0**（每个结点的第一个平动方向）求和，恰好等于
+ *    `Σ density · V`——定集中质量时每个方向都分到同一份质量。
+ *
+ * 这个口径对 frame3d / frame2d / truss / shell4 / 平面连续体都成立（内核的
+ * `lumped_mass` 在每个平动方向上等分）。已知的边界是**组合结果**：
+ * 适配层叠加位移时把 `mass` 也按组合系数线性累加了，因此组合工况的 `total`
+ * 是"叠加后的数"（例如 1.2 恒载 + 1.4 风载 = 2.6 × 总质量），不是新增质量。
+ * 这是结果层的既有口径，摘要不改写它，只把数值如实报出来。
+ *
+ * ## 三条与弹簧反力相同的缺省/畸形规矩
+ *
+ *  - **缺 `mass` ≠ 模型没有质量**：缺省表示求解器没有导出该字段，此时不给
+ *    `mass`、也**不在 note 里提"质量"**——把"没算"写成"没质量"是最危险的
+ *    静默错误；
+ *  - **数组全 0 = 模型没有赋质量**：给 `{ total: 0, activeCount: 0 }`（这是
+ *    结论，不是"求解器没给"）；
+ *  - **空数组 / 长度与 dofs 不成整块 / 含非有限值时不猜**：给可读原因，
+ *    并拒绝把错位或坏值洗成一个"看起来正常"的总质量。
+ */
+function summarizeMass(mass: Float64Array | undefined | null, dofs: number): MassResult {
+  if (mass === undefined || mass === null) {
+    // 缺字段 = 求解器没导出（不是"没有质量"）：不给 mass、也不写 note。
+    return {}
+  }
+  if (mass.length === 0) {
+    return {
+      problem:
+        '质量数组为空，无法判断模型有没有质量' +
+        '（注意：缺这个字段才表示"求解器未返回"，两者不能混为一谈）',
+    }
+  }
+  if (!Number.isInteger(dofs) || dofs < 1) {
+    return {
+      problem: `结果的每结点自由度 dofs=${String(dofs)} 非法，无法把质量数组分到结点/分量`,
+    }
+  }
+  if (mass.length % dofs !== 0) {
+    return {
+      problem:
+        `质量数组长度 ${mass.length} 不是每结点自由度 dofs=${dofs} 的整数倍，` +
+        '按自由区分块会把分量 0 标错，因此不给出质量摘要',
+    }
+  }
+
+  let total = 0
+  let activeCount = 0
+  let nonFinite = 0
+  for (let position = 0; position < mass.length; position++) {
+    const value = mass[position]!
+    if (!Number.isFinite(value)) {
+      nonFinite += 1
+      continue
+    }
+    // `value === 0` 同时排除 +0 与 −0：没有质量的自由度不算"参与"。
+    if (value === 0) continue
+    activeCount += 1
+    // 只累加分量 0（每个结点的第一个平动方向），见上文"为什么不是整条对角阵"。
+    if (position % dofs === 0) total += value
+  }
+
+  if (nonFinite > 0) {
+    return {
+      problem:
+        `质量数组含 ${nonFinite} 个非有限值（NaN/Infinity），结果本身不可信，` +
+        '不给出质量摘要',
+    }
+  }
+  return { summary: { total, activeCount } }
+}
+
 /* ────────────────────────────── 端力极值摘要 ────────────────────────────── */
 
-/** frame3d 的单元类型标识（摘要只对它按 4/5/10/11 与 6 号分量取端力极值）。 */
+/** frame3d 的单元类型标识（摘要只对它按六类内力的分量表取端力极值）。 */
 const FRAME3D_TYPE = 'frame3d'
 
 /** 集中塑性铰的单元类型标识：局部 12 元组，与 frame3d 同分量语义。 */
@@ -353,7 +467,7 @@ function isFrame3dLocalType(type: string): boolean {
  * frame3d 的局部端力元组长度：每端 `[u, v, w, rx, ry, rz]`，共 12。
  *
  * 工具层**不**对其它长度硬套这组下标：段长不是 12 时给不出端力极值并说明原因
- * （宁可缺一项，也不把别的单元类型的分量标成弯矩/轴力）。
+ * （宁可缺一项，也不把别的单元类型的分量标成轴力/剪力/扭矩/弯矩）。
  */
 const FRAME3D_END_FORCE_COMPONENTS = 12
 
@@ -361,16 +475,73 @@ const FRAME3D_END_FORCE_COMPONENTS = 12
 const FRAME3D_BENDING_COMPONENT_INDICES = [4, 5, 10, 11] as const
 
 /**
- * frame3d 的轴力分量下标取 **6**（j 端）。
+ * frame3d 的轴力分量下标取 **6**（j 端），这是旧的 `maxAxialForce` 口径。
  *
  * 内核约定 `N = −local[0] = +local[6]`（拉正）；`|local[6]| === |local[0]|`，
  * 按绝对值取最大时两者等价，取 6 是为了让摘要直接给出**拉正**的符号。
  */
 const FRAME3D_AXIAL_COMPONENT_INDEX = 6
 
+/** 轴力的 i 端分量：新的 `endForces.axial` 要拿它和 6 比绝对值（见下文）。 */
+const FRAME3D_AXIAL_I_COMPONENT_INDEX = 0
+
 /** 弯矩与轴力的单位（工具摘要自带量纲，不让调用方猜）。 */
 const BENDING_MOMENT_UNIT = 'N·m'
 const AXIAL_FORCE_UNIT = 'N'
+
+/**
+ * 一个内力分量的极值：值 + 它在 12 元组里的下标 + 所属单元。
+ *
+ * 与端弯矩的旧字段（`EndForceExtremum`）分开放：旧字段叫 `componentIndex`，
+ * 新分组按契约叫 `component`。名字不同不是笔误——旧字段已经在调用方那里
+ * 固定下来了，改名字就是破坏兼容。
+ */
+interface InternalForceExtremum {
+  readonly value: number
+  readonly component: number
+  readonly elementId: number
+  readonly unit: 'N' | 'N·m'
+}
+
+/** 六类内力的极值；某一类在该工况里连一个可摘要单元都没有时才缺省（几乎不会发生）。 */
+interface InternalForceExtrema {
+  readonly axial?: InternalForceExtremum
+  readonly shearY?: InternalForceExtremum
+  readonly shearZ?: InternalForceExtremum
+  readonly torsion?: InternalForceExtremum
+  readonly momentY?: InternalForceExtremum
+  readonly momentZ?: InternalForceExtremum
+}
+
+/**
+ * 一类内力在 frame3d 局部 12 元组里对应的分量下标。
+ *
+ * 每类都**同时给 i 端与 j 端**：单元力平衡保证两端的力等值反号，但端弯矩是
+ * 各自截面的值（差一个剪力 × 跨度）；轴力在有轴向分布荷载时也可能两端不等。
+ * 因此不能只读一端，必须两端都参与绝对最大值的比较。
+ *
+ * `axial` 先比 6 再比 0：两者数值通常等值反号，`>` 保留先出现者，于是并列时
+ * 仍取 6（内核约定**拉正**），与旧字段 `maxAxialForce` 的符号口径一致。
+ */
+const INTERNAL_FORCE_GROUPS: readonly {
+  readonly key: keyof InternalForceExtrema
+  readonly components: readonly number[]
+  readonly unit: 'N' | 'N·m'
+}[] = [
+  {
+    key: 'axial',
+    components: [FRAME3D_AXIAL_COMPONENT_INDEX, FRAME3D_AXIAL_I_COMPONENT_INDEX],
+    unit: AXIAL_FORCE_UNIT,
+  },
+  // 剪力：i 端沿局部 y / z 是 1 / 2，j 端是 7 / 8。
+  { key: 'shearY', components: [1, 7], unit: AXIAL_FORCE_UNIT },
+  { key: 'shearZ', components: [2, 8], unit: AXIAL_FORCE_UNIT },
+  // 扭矩：`T = −local[3] = +local[9]`，两端等值反号，取绝对最大。
+  { key: 'torsion', components: [3, 9], unit: BENDING_MOMENT_UNIT },
+  // 端弯矩：i 端 4/5、j 端 10/11（绕局部 y / z）。
+  { key: 'momentY', components: [4, 10], unit: BENDING_MOMENT_UNIT },
+  { key: 'momentZ', components: [5, 11], unit: BENDING_MOMENT_UNIT },
+]
 
 /** 一个端力分量的极值：值 + 它在 12 元组里的下标 + 所属单元。 */
 interface EndForceExtremum {
@@ -380,10 +551,14 @@ interface EndForceExtremum {
   readonly unit: string
 }
 
-/** 端力极值的求取结果：要么给出两项极值（可能只有其中一项），要么给出原因。 */
+/** 端力极值的求取结果：要么给出极值，要么给出原因。 */
 interface EndForceSummary {
+  /** 旧字段（向后兼容）：4/5/10/11 的绝对最大者。 */
   readonly maxBendingMoment?: EndForceExtremum
+  /** 旧字段（向后兼容）：分量 6 的绝对最大者（拉正）。 */
   readonly maxAxialForce?: EndForceExtremum
+  /** 新增：六类内力各自的绝对最大者（每类都带分量下标，标明用的是 0 还是 6、i 端还是 j 端）。 */
+  readonly extrema?: InternalForceExtrema
   /** 给不出端力极值时的可读原因（求解器没给、组合整条跳过、分量长度不认得……）。 */
   readonly problem?: string
   /** 给得出极值、但有单元因口径/类型被跳过时的说明（跳过不等于通过）。 */
@@ -391,10 +566,10 @@ interface EndForceSummary {
 }
 
 /**
- * 端力数组里"绝对值最大的端弯矩 / 轴力"。
+ * 端力数组里"六类内力各自的绝对最大值"，外加两个向后兼容的旧字段。
  *
- * 与位移/反力的摘要同一套原则（见文件头）：只给一个分量 + 下标，不吐整条数组。
- * 四条刻意规则：
+ * 与位移/反力的摘要同一套原则（见文件头）：只给极值 + 位置，不吐整条数组。
+ * 几条刻意规则：
  *
  *  - **缺端力与端力为零要分开**：两个来源都没有可做局部元组解释的段时不给极值
  *    并说明原因，绝不补 0（0 是一个合法的内力值）；
@@ -402,13 +577,15 @@ interface EndForceSummary {
  *    `globalEndForces`。集中塑性铰的端力在后者、但 `bases=local`（局部 12 元组），
  *    摘要必须能读到它——只读 `localEndForces` 会把它误报成"没有端力"；
  *  - **逐单元看口径/类型**：统一入口已过滤全局分量段；这里只对
- *    `types[i] ∈ {frame3d, frame3d-plastic}` 的单元按 4/5/10/11 与 6 号分量
- *    取极值；其余单元（如 shell4、共旋）跳过并在 `note` 里列出来。
+ *    `types[i] ∈ {frame3d, frame3d-plastic}` 的单元按 {@link INTERNAL_FORCE_GROUPS}
+ *    的分量取极值；其余单元（如 shell4、共旋）跳过并在 `note` 里列出来。
  *    **不假设整表都是局部 12 元组**；
  *  - **畸形 CSR / 口径标记不猜**：统一入口已经拒绝结构不可信的来源；这里仍逐段
  *    检查段长与有限值，不按下标硬读——读错的量纲比缺一项更糟。
  *
  * 选取规则是 `>`（不是 `>=`）：并列时保留**先出现**的分量，输出稳定可复现。
+ * 旧字段 `maxBendingMoment`（4/5/10/11 的绝对最大者）与 `maxAxialForce`
+ * （分量 6，拉正）的算法**一点没改**：新分组是加法，不是替换。
  */
 function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
   // 统一入口：localEndForces 的局部段 + globalEndForces 里塑性铰的局部段，
@@ -420,7 +597,7 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
     return {
       problem:
         '该工况没有局部端力（localEndForces 与 globalEndForces 里都没有可做局部元组解释的段），' +
-        '给不出最大端弯矩/最大轴力' +
+        '给不出轴力/剪力/扭矩/端弯矩极值' +
         (access.missing === undefined ? '' : `：${access.missing}`) +
         (omission === undefined ? '' : `；${omission.reason}`),
     }
@@ -431,6 +608,15 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
 
   let maxBendingMoment: EndForceExtremum | undefined
   let maxAxialForce: EndForceExtremum | undefined
+  // 六类内力的累加器；`InternalForceExtrema` 的字段全可选，只在确有可摘要单元时填充。
+  const extrema: {
+    axial?: InternalForceExtremum
+    shearY?: InternalForceExtremum
+    shearZ?: InternalForceExtremum
+    torsion?: InternalForceExtremum
+    momentY?: InternalForceExtremum
+    momentZ?: InternalForceExtremum
+  } = {}
   // 被统一入口过滤掉的段（全局节点分量、两表冲突段）：原因原样带进摘要，
   // 保证工具与结果层（应力/包络）对同一份结果给出同一套解释。
   // 已经被摘要的单元不再列进 skipped：两表同时存在时（理论上不该有），同一 id
@@ -449,10 +635,10 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
     const elementType = types[elementIndex]!
     if (!isFrame3dLocalType(elementType)) {
       // 跳过是**有意的**：梁板混合是常态，整表拒绝会让端力摘要不可用；
-      // 但跳过必须可见（见 `note`），不能悄悄把板/共旋的分量当成梁的弯矩。
+      // 但跳过必须可见（见 `note`），不能悄悄把板/共旋的分量当成梁的内力。
       tableSkips.push(
         `单元 ${String(elementId)}（类型「${elementType}」、口径「${bases[elementIndex]!}」）：` +
-          '该单元类型的分量含义与 frame3d 不同，不能按 4/5/10/11 与 6 号分量取极值',
+          '该单元类型的分量含义与 frame3d 不同，不能按 0/1/2/3/4/5/6/7/8/9/10/11 号分量取极值',
       )
       continue
     }
@@ -462,32 +648,52 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
         problem:
           `单元 ${String(elementId)} 是 frame3d / frame3d-plastic 局部端力，但有 ${end - start} 个分量，` +
           `不是 ${FRAME3D_END_FORCE_COMPONENTS} 个；分量含义无法确定，` +
-          '因此不给出最大端弯矩/最大轴力（不按下标硬猜）',
+          '因此不给出轴力/剪力/扭矩/端弯矩极值（不按下标硬猜）',
       }
     }
 
+    // 六类内力合起来正好覆盖 12 个分量里的 0..11。先整体查一遍有限值：
+    // 只要有一个分量是 NaN/Infinity，这份端力就不可信，整项不给。这比旧实现更
+    // 严格（旧实现只检查当时读取的 4/5/10/11 与 6），但"同一条端力里混着坏值"
+    // 本就不该被摘成一份看起来正常的内力表。
+    for (let componentIndex = 0; componentIndex < FRAME3D_END_FORCE_COMPONENTS; componentIndex++) {
+      if (!Number.isFinite(values[start + componentIndex]!)) {
+        return {
+          problem: `端力含非有限值（单元 ${String(elementId)} 分量 ${componentIndex}），不给出端力极值`,
+        }
+      }
+    }
+
+    // 旧字段：端弯矩（4/5/10/11）与轴力（6）——算法保持原样。
     for (const componentIndex of FRAME3D_BENDING_COMPONENT_INDICES) {
       const value = values[start + componentIndex]!
-      if (!Number.isFinite(value)) {
-        return { problem: `端力含非有限值（单元 ${String(elementId)} 分量 ${componentIndex}），不给出端力极值` }
-      }
       if (maxBendingMoment === undefined || Math.abs(value) > Math.abs(maxBendingMoment.value)) {
         maxBendingMoment = { value, componentIndex, elementId, unit: BENDING_MOMENT_UNIT }
       }
     }
-
     const axial = values[start + FRAME3D_AXIAL_COMPONENT_INDEX]!
-    if (!Number.isFinite(axial)) {
-      return {
-        problem: `端力含非有限值（单元 ${String(elementId)} 分量 ${FRAME3D_AXIAL_COMPONENT_INDEX}），不给出端力极值`,
-      }
-    }
     if (maxAxialForce === undefined || Math.abs(axial) > Math.abs(maxAxialForce.value)) {
       maxAxialForce = {
         value: axial,
         componentIndex: FRAME3D_AXIAL_COMPONENT_INDEX,
         elementId,
         unit: AXIAL_FORCE_UNIT,
+      }
+    }
+
+    // 新分组：逐类在 i/j 两端（分量表）里取绝对最大，`>` 保留先出现者。
+    for (const group of INTERNAL_FORCE_GROUPS) {
+      for (const componentIndex of group.components) {
+        const value = values[start + componentIndex]!
+        const best = extrema[group.key]
+        if (best === undefined || Math.abs(value) > Math.abs(best.value)) {
+          extrema[group.key] = {
+            value,
+            component: componentIndex,
+            elementId,
+            unit: group.unit,
+          }
+        }
       }
     }
   }
@@ -501,7 +707,7 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
   if (maxBendingMoment === undefined && maxAxialForce === undefined) {
     return {
       problem:
-        '端力表里没有可摘要的局部 12 元组单元，给不出最大端弯矩/最大轴力：' +
+        '端力表里没有可摘要的局部 12 元组单元，给不出轴力/剪力/扭矩/端弯矩极值：' +
         (skipped.length === 0
           ? '端力表为空。'
           : `已跳过 ${skipped.length} 个不能按局部 12 元组解释的单元：${skipped.join('；')}。`) +
@@ -512,12 +718,15 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
   return {
     ...(maxBendingMoment === undefined ? {} : { maxBendingMoment }),
     ...(maxAxialForce === undefined ? {} : { maxAxialForce }),
+    // 只要摘过一个单元，六类就全部有值（每类都会在第一个单元上初始化）；
+    // 仍按"有值才给"的写法，避免把空对象当成"没有内力"的断言。
+    ...(Object.keys(extrema).length === 0 ? {} : { extrema }),
     ...(skipped.length === 0
       ? {}
       : {
           note:
             `已跳过 ${skipped.length} 个不能按局部 12 元组解释的单元：${skipped.join('；')}。` +
-            '端弯矩/轴力极值只统计局部坐标下的 frame3d / frame3d-plastic 分量',
+            '内力极值（轴力/剪力/扭矩/双向弯矩）只统计局部坐标下的 frame3d / frame3d-plastic 分量',
         }),
   }
 }
@@ -533,6 +742,8 @@ interface CaseSummary {
   maxDisplacement?: ExtremumSummary
   maxReaction?: ExtremumSummary
   spring?: SpringSummary
+  endForces?: InternalForceExtrema
+  mass?: MassSummary
   maxBendingMoment?: EndForceExtremum
   maxAxialForce?: EndForceExtremum
   note?: string
@@ -566,7 +777,8 @@ function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
       REACTION_ROTATION_UNIT,
     )
     const spring = summarizeSpringForces(caseResult.springForces, run.dofs)
-    const problems = [displacement.problem, reaction.problem, spring.problem].filter(
+    const mass = summarizeMass(caseResult.mass, run.dofs)
+    const problems = [displacement.problem, reaction.problem, spring.problem, mass.problem].filter(
       (problem): problem is string => problem !== undefined,
     )
     const endForces = summarizeEndForces(caseResult)
@@ -577,6 +789,8 @@ function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
       ...(maxDisplacement === undefined ? {} : { maxDisplacement }),
       ...(maxReaction === undefined ? {} : { maxReaction }),
       ...(spring.summary === undefined ? {} : { spring: spring.summary }),
+      ...(endForces.extrema === undefined ? {} : { endForces: endForces.extrema }),
+      ...(mass.summary === undefined ? {} : { mass: mass.summary }),
       ...(endForces.maxBendingMoment === undefined
         ? {}
         : { maxBendingMoment: endForces.maxBendingMoment }),
@@ -950,10 +1164,33 @@ function describeExtremumPair(summary: ExtremumSummary | undefined, missing: str
 /**
  * 端力极值 → 人话。
  *
- * 只有一项时只说一项；两项都没有时返回空串（原因走 `elementForcesNote`）。
- * 带出分量下标与单元 id：摘要要能回到原始数组核对。
+ * 有 `endForces` 时按六类内力各报一项（含分量下标与单元 id，摘要要能回到
+ * 原始数组核对）；只有向后兼容的旧结果没有 `endForces` 时才退回旧的
+ * "最大端弯矩 / 最大轴力"文案。两类都没有时返回空串（原因走 `elementForcesNote`）。
  */
 function describeEndForceExtrema(item: CaseSummary): string {
+  const groups = item.endForces
+  if (groups !== undefined) {
+    const parts: string[] = []
+    const push = (label: string, extremum: InternalForceExtremum | undefined): void => {
+      if (extremum === undefined) return
+      parts.push(
+        `${label} ${formatNumber(extremum.value)} ${extremum.unit}` +
+          `（分量 ${String(extremum.component)}，单元 ${String(extremum.elementId)}）`,
+      )
+    }
+    push('轴力', groups.axial)
+    push('剪力 y', groups.shearY)
+    push('剪力 z', groups.shearZ)
+    push('扭矩', groups.torsion)
+    push('弯矩 y', groups.momentY)
+    push('弯矩 z', groups.momentZ)
+    return parts.length === 0
+      ? ''
+      : `；内力（按绝对值取最大、符号保留）${parts.join('、')}`
+  }
+
+  // 向后兼容：只有旧字段的结果（或第三方拼出来的摘要）仍能渲染。
   const parts: string[] = []
   if (item.maxBendingMoment !== undefined) {
     parts.push(
@@ -969,6 +1206,22 @@ function describeEndForceExtrema(item: CaseSummary): string {
     )
   }
   return parts.length === 0 ? '' : `；${parts.join('、')}`
+}
+
+/**
+ * 质量摘要 → 人话。
+ *
+ * 三种状态写成三种话，与弹簧反力同一套：
+ *  - 有质量 → 报总量与有质量的自由度数；
+ *  - 全 0（`activeCount: 0`）→ "质量数组全 0"（这是结论：模型没赋质量）；
+ *  - 没有 `mass` 字段 → **什么都不说**（缺省 = 求解器没导出，不能写成"没有质量"）。
+ */
+function describeMass(summary: MassSummary | undefined): string {
+  if (summary === undefined) return ''
+  if (summary.activeCount === 0) {
+    return '；质量 0 kg（质量数组全 0：模型未赋质量）'
+  }
+  return `；质量 ${formatNumber(summary.total)} kg（${String(summary.activeCount)} 个自由度有质量）`
 }
 
 /**
@@ -1061,6 +1314,96 @@ const END_FORCE_EXTREMUM_PROPERTIES = {
   unit: { type: 'string', required: true, description: '单位：端弯矩 N·m / 轴力 N' },
 } as const
 
+/**
+ * 六类内力极值里**单项**的字段。
+ *
+ * 与旧的 `END_FORCE_EXTREMUM_PROPERTIES` 分开：下标字段按新契约叫 `component`，
+ * 旧字段叫 `componentIndex`（旧名字已经发布，不能改）。
+ */
+const INTERNAL_FORCE_EXTREMUM_PROPERTIES = {
+  value: {
+    type: 'number',
+    required: true,
+    description:
+      '该分量的内力值。按绝对值取最大、符号保留原值（轴力约定 +local[6] 为拉力；' +
+      '扭矩 +local[9] / 弯矩按局部坐标轴右手定则）',
+  },
+  component: {
+    type: 'number',
+    integer: true,
+    required: true,
+    description:
+      'frame3d 局部端力 12 元组内的下标，**标明用的是哪个分量**：' +
+      '轴力 0（i 端）/ 6（j 端，拉正）；剪力 (1,7) 局部 y、(2,8) 局部 z；扭矩 (3,9)；' +
+      '端弯矩 (4,10) 绕局部 y、(5,11) 绕局部 z；i 端在前、j 端在后',
+  },
+  elementId: { type: 'number', integer: true, required: true, description: '所属单元 id' },
+  unit: {
+    type: 'string',
+    required: true,
+    enum: ['N', 'N·m'],
+    description: '单位：轴力/剪力 N，扭矩/端弯矩 N·m',
+  },
+} as const
+
+/** 六类内力摘要：每类一个绝对最大值（i/j 两端都参与比较）。 */
+const END_FORCE_GROUP_PROPERTIES = {
+  axial: {
+    type: 'object',
+    description:
+      '轴力：局部分量 6 与 0 取**绝对值大者**，`component` 标明用的是 6（拉正）还是 0；' +
+      '两端等值反号时取 6（拉正）。按绝对值取最大、符号保留',
+    properties: INTERNAL_FORCE_EXTREMUM_PROPERTIES,
+  },
+  shearY: {
+    type: 'object',
+    description: '剪力（局部 y）：i 端 1 / j 端 7 取绝对值大者；按绝对值取最大、符号保留',
+    properties: INTERNAL_FORCE_EXTREMUM_PROPERTIES,
+  },
+  shearZ: {
+    type: 'object',
+    description: '剪力（局部 z）：i 端 2 / j 端 8 取绝对值大者；按绝对值取最大、符号保留',
+    properties: INTERNAL_FORCE_EXTREMUM_PROPERTIES,
+  },
+  torsion: {
+    type: 'object',
+    description:
+      '扭矩：i 端 3 / j 端 9 取绝对值大者（`T = −local[3] = +local[9]`）；按绝对值取最大、符号保留',
+    properties: INTERNAL_FORCE_EXTREMUM_PROPERTIES,
+  },
+  momentY: {
+    type: 'object',
+    description:
+      '端弯矩（绕局部 y）：i 端 4 / j 端 10 取绝对值大者；按绝对值取最大、符号保留',
+    properties: INTERNAL_FORCE_EXTREMUM_PROPERTIES,
+  },
+  momentZ: {
+    type: 'object',
+    description:
+      '端弯矩（绕局部 z）：i 端 5 / j 端 11 取绝对值大者；按绝对值取最大、符号保留',
+    properties: INTERNAL_FORCE_EXTREMUM_PROPERTIES,
+  },
+} as const
+
+/** 质量摘要字段：总质量（kg）与有质量的自由度数。 */
+const MASS_PROPERTIES = {
+  total: {
+    type: 'number',
+    required: true,
+    description:
+      '总质量（kg）：集中质量数组沿**分量 0**（每个结点的第一个平动方向）逐结点求和' +
+      '（不是整条对角阵相加，那会按平动方向数重复计数）。' +
+      '⚠️ 组合结果的 mass 数组本身按组合系数线性叠加，因此组合工况的 total 也是叠加后的数，不是新增质量',
+  },
+  activeCount: {
+    type: 'number',
+    integer: true,
+    required: true,
+    description:
+      '有质量的自由度个数（有限且非 0 的分量数）；0 = 质量数组全 0（模型未赋质量），不是"求解器没给"',
+  },
+} as const
+
 /** 弹簧反力极值的字段：值（带符号）+ 结点 + 分量 + 单位。 */
 const SPRING_EXTREMUM_PROPERTIES = {
   value: {
@@ -1130,18 +1473,40 @@ const CASE_FIELDS = {
       '数组全 0 时给 activeCount: 0 且不给 max。组合结果按系数线性叠加后同样适用',
     properties: SPRING_PROPERTIES,
   },
+  endForces: {
+    type: 'object',
+    description:
+      '六类内力的极值（每类按**绝对值取最大、符号保留**，i/j 两端都参与比较）：' +
+      '轴力、剪力 y/z、扭矩、双向端弯矩。只统计 `basis="local"` 且 ' +
+      '`type ∈ {frame3d, frame3d-plastic}` 的单元；' +
+      '没有端力、端力是全局节点分量、组合被整条跳过、或分量长度不是 12 时**整个字段省略**' +
+      '（原因见 elementForcesNote）。每项都带 `component`（12 元组下标）与 `elementId`，' +
+      '可回到原始数组核对',
+    properties: END_FORCE_GROUP_PROPERTIES,
+  },
+  mass: {
+    type: 'object',
+    description:
+      '质量摘要：总质量（kg）+ 有质量的自由度数。' +
+      '**缺省 = 求解器没有导出 mass**（不是"模型没有质量"，所以 note 里也不提）；' +
+      '数组全 0 时给 `total: 0, activeCount: 0`。组合结果的 mass 按组合系数线性叠加',
+    properties: MASS_PROPERTIES,
+  },
   maxBendingMoment: {
     type: 'object',
     description:
-      '局部端弯矩（frame3d 分量 4/5/10/11）里**按绝对值取最大、符号保留**者；只统计 ' +
-      "basis='local' 且 type='frame3d' 的单元。没有端力、端力是全局节点分量、组合被整条跳过、" +
-      '或分量长度不是 12 时省略（原因见 elementForcesNote）',
+      '**向后兼容的旧字段**：局部端弯矩（frame3d 分量 4/5/10/11）里按绝对值取最大、符号保留者。' +
+      '要看"绕 y / 绕 z 各自的最大值"请用 `endForces.momentY` / `endForces.momentZ`。' +
+      "只统计 basis='local' 且 type ∈ {frame3d, frame3d-plastic} 的单元；没有端力、端力是全局节点分量、" +
+      '组合被整条跳过、或分量长度不是 12 时省略（原因见 elementForcesNote）',
     properties: END_FORCE_EXTREMUM_PROPERTIES,
   },
   maxAxialForce: {
     type: 'object',
     description:
-      '局部轴力（frame3d 分量 6，拉正）里绝对值最大者；只统计 basis=\'local\' 且 type=\'frame3d\' 的单元；' +
+      '**向后兼容的旧字段**：局部轴力（frame3d 分量 6，拉正）里绝对值最大者；' +
+      '要按 |N| 在 i/j 两端取最大请用 `endForces.axial`（会标明用的是 0 还是 6）。' +
+      "只统计 basis='local' 且 type ∈ {frame3d, frame3d-plastic} 的单元；" +
       '缺端力时省略（原因见 elementForcesNote）',
     properties: END_FORCE_EXTREMUM_PROPERTIES,
   },
@@ -1197,11 +1562,15 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
     impact: 'read',
     description:
       '对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），' +
-      '返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力/最大端弯矩/最大轴力' +
+      '返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力/' +
+      '质量摘要（总质量 kg + 有质量的自由度数）/' +
+      '**六类内力极值**（轴力、剪力 y/z、扭矩、双向端弯矩；按绝对值取最大、符号保留，' +
+      '带 12 元组分量下标与单元 id）以及向后兼容的 maxBendingMoment/maxAxialForce' +
       '（摘要，不含原始数组），模态给各阶固有频率，屈曲给屈曲因子，时程给 dt/steps/峰值，' +
       '几何非线性静力给载荷因子/收敛/迭代数与末 3 个残差，P-Δ 给迭代数/收敛/近临界与末 3 个' +
       '相对位移变化，弧长法给步骤数/收敛/极限点/末态载荷因子（不吐整条路径）。' +
-      '弹簧反力摘要的字段缺省表示求解器没导出 springForces，不是"模型里没有弹簧"；' +
+      '弹簧反力与质量摘要的字段缺省表示求解器没导出 springForces / mass，' +
+      '不是"模型里没有弹簧 / 质量"；' +
       '改了模型之后旧结果即过期，必须重新调用它；本工具不修改文档，可安全重试。',
     parameters: {
       solverId: {
@@ -1579,13 +1948,14 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           const displacement = describeExtremumPair(item.maxDisplacement, '位移最大值缺失')
           const reaction = describeExtremumPair(item.maxReaction, '反力最大值缺失')
           const spring = describeSpring(item.spring)
+          const mass = describeMass(item.mass)
           const endForces = describeEndForceExtrema(item)
           const notes = [item.note, item.elementForcesNote].filter(
             (note): note is string => note !== undefined,
           )
           const note = notes.length === 0 ? '' : `（${notes.join('；')}）`
           lines.push(
-            `${item.caseName}：位移 ${displacement}；反力 ${reaction}${spring}${endForces}${note}`,
+            `${item.caseName}：位移 ${displacement}；反力 ${reaction}${spring}${mass}${endForces}${note}`,
           )
         }
         return [{ type: 'text', text: lines.join('\n') }]
@@ -2098,10 +2468,11 @@ function documentErrorCount(analysis: StructAnalysisService): number {
 /**
  * `struct.query_result` 只回答**状态**，不复制任何结果数值。
  *
- * 因此这里**没有** `spring` 字段：本工具不输出位移/反力/端力之类的数值，
- * 单独给弹簧反力会破坏"两个工具口径一致"——数值摘要的唯一出口是 `struct.run`。
- * 若将来本工具开始返回逐工况数值，`spring` 必须与 `struct.run` 的
- * `cases[].spring` **同形状**一起加（缺省语义同样保持：缺字段 = 求解器没给）。
+ * 因此这里**没有** `spring` / `mass` / `endForces` 字段：本工具不输出位移/反力/
+ * 端力/质量之类的数值，单独给某一类会破坏"两个工具口径一致"——数值摘要的唯一
+ * 出口是 `struct.run`。若将来本工具开始返回逐工况数值，`spring` / `mass` /
+ * `endForces` 必须与 `struct.run` 的 `cases[]` **同形状**一起加
+ * （缺省语义同样保持：缺字段 = 求解器没给）。
  */
 function queryResultTool(deps: StructToolDeps): ToolDescriptor {
   return defineTool({
