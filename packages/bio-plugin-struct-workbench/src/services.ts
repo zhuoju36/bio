@@ -1,4 +1,5 @@
 import type {
+  AnalysisModel,
   AnalysisType,
   CheckRegistry,
   CheckResult,
@@ -341,6 +342,23 @@ export interface StructAnalysisService {
    * @throws 从未 `open` 过时抛出。
    */
   document(): ProjectDocument
+
+  /**
+   * 当前文档的派生结果（**只读出口**）。
+   *
+   * 派生是纯函数 `(doc) => IR`（ADR-0017）：本方法每次调用都**现算**，
+   * 不写服务缓存、不发事件、不碰命令栈，也不会让 `result()` / `stale` 变化。
+   * 它给真机测试与诊断一个正经的读入口，不必再借 `edit()` 的回调去 `store.derive()`——
+   * 那条路会让"读"看起来像"写"，而且一旦回调里失手改了 store 就绕过了所有只读保证。
+   *
+   * 与 {@link document} 的区别：`document()` 返回文档层（深副本），
+   * 本方法返回派生后的分析模型 IR 与规则指纹。需要结果绑定的输入哈希请用
+   * `run()` / `result()`，因为哈希只在求解管线里与结果一起产生。
+   *
+   * @returns 未打开文档、文档存在 `error` 级问题、派生失败、或派生出的 IR
+   *          不自洽时返回 `undefined`（与 `run()` 的三道校验同口径），**不抛异常**。
+   */
+  derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined
 
   /**
    * 模型检查：返回问题清单，**不抛异常**。

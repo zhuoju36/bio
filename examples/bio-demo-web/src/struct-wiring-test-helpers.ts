@@ -168,6 +168,8 @@ export function fakeAnalysisService(
     document: () => {
       throw new Error('还没有打开项目文档：请先调用 open()。')
     },
+    // 只读派生出口：替身不打开文档，按"未打开"语义返回 undefined 即可。
+    derivedModel: () => undefined,
     check: unused('check'),
     documentIssues: unused('documentIssues'),
     run: async () => {

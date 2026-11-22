@@ -34,7 +34,7 @@ import type {
   StructSolverRegistry,
   StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import { StructModelStore, deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
 import type { DerivationResult } from '@zhuoju36/bio-struct-model'
 
 import type {
@@ -244,6 +244,45 @@ export class StructWorkbench implements StructAnalysisService {
     // 用 `structuredClone` 而不是深冻结：仓库靠结构共享做"替换实体"，
     // 冻结嵌套值会和内部替换冲突。
     return structuredClone(this.#requireStore().snapshot())
+  }
+
+  /**
+   * 当前文档的派生结果（只读出口）。
+   *
+   * **不缓存**：每次都用 `deriveAnalysisModel(snapshot(), rules)` 现算。
+   * 派生是纯函数，重算的结果与缓存命中完全一致，但少一份"缓存何时失效"的状态
+   * ——这条出口本来就是为了让只读调用方不必关心失效标记。
+   *
+   * **不写 store 状态**：刻意不调 `store.derive()`——那条路会刷新 store 的
+   * `derived` 缓存与依赖图。这里直接调纯派生函数，store 的文档、命令栈、
+   * 派生缓存、依赖图都不变，也不发事件。
+   *
+   * **校验口径与 `run()` 一致**：文档有 error 级问题、派生失败、或派生出的 IR
+   * 不自洽时都返回 `undefined`（`run()` 在这三处都会拒绝求解，没通过校验的
+   * 派生结果不该从只读出口"看起来可用"）。校验本身是纯函数，只读快照。
+   *
+   * 失败时不抛：未打开文档或上述任一关卡不通过都返回 `undefined`。
+   * 只读查询不该因为"当前文档坏到派生不了"而把调用方炸掉，
+   * 与 `result()` / `stale` 对坏文档的处理同一口径。
+   */
+  derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined {
+    const store = this.#store
+    if (store === undefined) return undefined
+    try {
+      if (this.check().issues.some((issue) => issue.severity === 'error')) return undefined
+      // 纯派生：不经过 `store.derive()`（它会写派生缓存并重建依赖图）。
+      const derived = deriveAnalysisModel(store.snapshot(), store.rules)
+      if (
+        validateAnalysisModel(derived.model).issues.some(
+          (issue) => issue.severity !== 'warning',
+        )
+      ) {
+        return undefined
+      }
+      return { model: derived.model, fingerprint: derived.fingerprint }
+    } catch {
+      return undefined
+    }
   }
 
   check(): DocumentValidationReport {

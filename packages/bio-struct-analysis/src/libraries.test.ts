@@ -366,6 +366,67 @@ test('sameSectionDefinition：参数键集合/数值变化都算不同，name �
   assert.equal(sameSectionDefinition(base, droppedJ), false)
 })
 
+test('sameSectionDefinition：只有 WplU/WplV 不同的截面条目不算重复', () => {
+  // Wpl 是验算要用的几何量（M_p = W_pl·f_y），不进刚度矩阵，但仍然影响设计结论：
+  // 两条只差 Wpl 的条目去重成一条会让后导入的那条静默丢掉自己的塑性模量。
+  const baseProperties = { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 7.65e-7 }
+  const firstEntry: SectionLibraryEntry = {
+    ...SECTION_ENTRY,
+    properties: { ...baseProperties, WplU: 1.5e-3, WplV: 6.8e-4 },
+  }
+  const otherWpl: SectionLibraryEntry = {
+    ...SECTION_ENTRY,
+    entryId: 'HW300x300-b',
+    properties: { ...baseProperties, WplU: 1.6e-3, WplV: 6.8e-4 },
+  }
+  const first = sectionFromLibrary(sectionLibrary([firstEntry]), firstEntry)
+  const second = sectionFromLibrary(sectionLibrary([otherWpl]), otherWpl)
+
+  // 仅 WplU 不同 → 不同定义（此前 SECTION_PROPERTY_KEYS 漏了 Wpl，会误判为重复）。
+  assert.equal(sameSectionDefinition(first, second), false)
+  // 一条有 Wpl、一条没有 → 同样算不同定义。
+  assert.equal(
+    sameSectionDefinition(
+      sectionFromLibrary(sectionLibrary(), SECTION_ENTRY),
+      first,
+    ),
+    false,
+  )
+  // Wpl 完全相同的两条（只改了显示名）仍是同一截面定义，去重照常生效。
+  assert.equal(
+    sameSectionDefinition(first, { ...first, name: '改名' }),
+    true,
+  )
+})
+
+test('sectionFromLibrary：畸形 WplU/WplV 显式拒绝（0 / 负数 / NaN）', () => {
+  const badWpl = [
+    { key: 'WplU', value: 0 },
+    { key: 'WplV', value: -1 },
+    { key: 'WplU', value: Number.NaN },
+  ] as const
+  for (const { key, value } of badWpl) {
+    const entry = {
+      ...SECTION_ENTRY,
+      properties: {
+        A: 0.0117,
+        Iu: 1.9933e-4,
+        Iv: 6.752e-5,
+        J: 7.65e-7,
+        [key]: value,
+      },
+    } as SectionLibraryEntry
+    assert.throws(
+      () => sectionFromLibrary(sectionLibrary([entry]), entry),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message.includes(key) &&
+        /给出时必须为正的有限数值/u.test(error.message),
+      `${key}=${String(value)} 必须在导入时被点名拒绝，而不是等到验算才暴露`,
+    )
+  }
+})
+
 test('sectionFromLibrary：principalAngle 与 outline 一并复制，且参与 sameSectionDefinition 比较', () => {
   const zedEntry: SectionLibraryEntry = {
     entryId: 'Z200x70x2.5',

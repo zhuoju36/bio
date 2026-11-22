@@ -39,8 +39,8 @@
 
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
-| 构件 | `id, kind, points[], sectionId?, materialId?` | `kind`：梁/柱/支撑/墙/板/基础/桁架杆 | ✅ 有 `points`，🔶 截面材料是字面量 |
-| 构件种类 | `beam, column, brace, wall, slab, foundation, truss` | 现有 5 种，缺 `brace` | 🔶 |
+| 构件 | `id, kind, points[], sectionId?, materialId?` | `kind`：梁/柱/支撑/墙/板/基础/桁架杆 | ✅ 有 `points`；截面/材料是**定义引用**（`sectionId`/`materialId`，ADR-0017 §六） |
+| 构件种类 | `beam, column, brace, wall, slab, foundation, truss` | 7 种都在文档枚举里；派生层接通梁柱（`frame3d`）与板墙（`shell4`） | 🔶 支撑/桁架/基础**显式失败**（不按 frame3d 猜） |
 | 端部释放 | `releases: { i: Rotation[], j: Rotation[] }` | 铰接梁、支撑两端铰 | ❌（femrs 已支持 `hinge1/hinge2`；IR 有 `releases`，文档层字段未落） |
 | 塑性铰 | `plasticHinge: { i?: {my,mz}, j?: {my,mz}, alpha? }` | 集中塑性铰容量（N·m）；`alpha` 硬化比 `[0, 0.5)`、缺省 0.02 | ✅ 文档层字段；`nonlinear-static` 下派生 `frame3d-plastic`，其它分析类型忽略并 warning |
 | 偏心 | `eccentricity: { dx, dy, dz }` | 梁柱偏心、节点偏心 | ❌ |
@@ -58,7 +58,7 @@
 | 强度 | `fck, fcd, ftk, ftd, fy, fyd` | 验算必需 | ❌ |
 | 弹性 | `E, ν` | `E` 现由构件 `props.E` 或材料表给 | 🔶 |
 | 物理 | `density, alphaT`（线膨胀系数） | 自重、温度作用 | ✅ `density` 由派生写进单元 props，适配层传给内核 |
-| 截面身份 | `id, name, shape, params` | `shape: rect/circle/H/box/T/composite` | 🔶 只有 `b, h` |
+| 截面身份 | `id, name, shape, params` | `shape`：10 种单材料形状（`rect/circle/ring/h/box/tee/channel/angle/zed/polygon`）+ `composite` | ✅ `params` 按形状注册表校验，另支持显式 `properties` / `outline` / `principalAngle` |
 | 截面特性 | `A, Iu, Iv, J` | 刚度矩阵用 | ✅ `rectanglePrincipalMoments` |
 | 截面模量 | `Wu, Wv` | 抗弯验算用 | ✅ `SectionProperties.Wu/Wv`；按形状算时写进 `props.Wu/Wv`（显式 `properties` 路径不转写，见 `stress.ts`） |
 | 塑性截面模量 | `WplU, WplV` | `M_p = W_pl·f_y` 的几何因子（m³，几何量、与材料无关） | ✅ `SectionProperties.WplU/WplV`；形状公式算出、或按 `properties` 权威转写进 `props.WplU/WplV`；组合截面不给（塑性中性轴取决于材料强度比） |
@@ -69,10 +69,10 @@
 
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
-| 支座 | `target(构件端点), preset(fixed/pinned/roller/spring/one-way)` | 见 ADR-0017 §七 | 🔶 IR 有 `Restraint`，工程层无实体 |
+| 支座 | `target(构件端点), preset(fixed/pinned/roller/spring/one-way)` | 见 ADR-0017 §七 | ✅ 文档 `Support` → 派生 IR `Restraint`（预设 + 固定掩码 + 弹簧 + 沉降） |
 | 固定自由度掩码 | `fixed: number` | 6 位（`0b111111` = 固接） | ✅ |
-| 弹簧刚度 | `springs: number[6]` | 弹性支座 | ❌ IR 有字段，但 femrs 适配层显式拒绝（内核无弹簧单元） |
-| 沉降 | `settlement: number[6]` | 支座沉降工况 | ❌ |
+| 弹簧刚度 | `springs: number[6]` | 弹性支座 | ✅ `Support.springs` → IR → femrs `addSpring`（线性/模态/屈曲/P-Δ），反力含 `springForces`；几何非线性静力的 Newton 装配不含节点弹簧，**显式拒绝** |
+| 沉降 | `settlement: number[6]` | 支座沉降工况 | ✅ `Support.settlement` → IR → femrs `setConstraint`（线性/非线性）；时程分析以零初始构形积分，非零沉降**显式拒绝** |
 | 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | 🔶 `DocumentLink` 可表达两端坐标**错开**（≫ 结点容差）的弹簧连接；同坐标的零长度半刚性节点仍表达不了（派生按坐标容差合并结点） |
 | 线性连接（Link） | `DocumentLink: { id, name?, positions: [Point3, Point3], stiffness: SixDof }` | 两结点**全局坐标**对角刚度 `k1..k6`（`0` = 该分量不连接；N/m、N·m/rad） | ✅ 派生 `link` 单元 → 内核 `addLink`；两端坐标按容差与既有结点合并 |
 | 基础 | `type, size, depth, bearingCapacity, pileType` | 地基基础（后续插件） | ➖ |
@@ -84,7 +84,7 @@
 | 工况 | `id, name, kind, gravity?, loads[]` | `kind`：恒/活/风/雪/地震/温度/预应力/移动 | 🔶 IR 有 `name/gravity/forces/elementLoads` |
 | 点荷载 | `node, dof, value` | 结点集中力/力矩 | ✅ |
 | 线荷载 | `member, direction('local-y'/'local-z'/'global-Z'), q` | 梁上均布 | 🔶 `local-y`/`local-z` 已接通；`global-*` 与 `local-x` 显式拒绝（femrs 只声明 qy/qz） |
-| 面荷载 | `face, direction, q` | 楼面/墙面 | ❌ |
+| 面荷载 | `member, direction, q` | 楼面/墙面 | ✅ `local-z`（壳法向）与 `global-Z`（派生投影到法向）接通；面内方向（`local-x/local-y/global-X/global-Y`）**显式拒绝**（内核只承载法向压力）；`load-only` 虚面折成周边梁线荷载 |
 | 自重 | `gravity` 系数 | 按容重自动施加 | ✅ 派生写入 `density`，适配层按 `gravity × g` 传给内核 |
 | 取值依据 | 风：`w0, roughness, muS`；地震：`intensity, siteCategory, group, damping, periodReduction` | **不是荷载条目**，是生成荷载的输入 | ❌（应归特化/规范插件） |
 | 组合 | `id, name, type(基本/标准/准永久/偶然), factors(caseId→系数)` | 见 §4.2 | 🔶 IR 有，按 name 索引 |

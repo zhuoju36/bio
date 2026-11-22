@@ -113,6 +113,19 @@ export type CheckVerdict = 'pass' | 'fail' | 'skipped'
  * 字段是**自描述**的：把 `CheckResult[]` 单独导出成 JSON 也能进计算书，
  * 不依赖 `CheckSpec` 表还在内存里（因此 `codeVersion` 在每条结果上重复一份，
  * 由 {@link runChecks} 强制与 spec 一致）。
+ *
+ * ## 单条三态 → 汇总三态（`pass/fail/skipped` → `pass/fail/none`）
+ *
+ * 这里和 {@link CheckSummary.verdict} 是**两套枚举**，别混用：
+ *
+ *  - 任一 `fail` → 汇总 `fail`（有明确不满足，总体不能算过）；
+ *  - 无 `fail`、至少一条 `pass` → 汇总 `pass`（跳过项不否决通过，但 `skipped` 计数必须可见）；
+ *  - 没有一条 `pass` 也**没有一条 `fail`**（`total === 0` 或**全部 `skipped`**）→ 汇总 `none`。
+ *
+ * 汇总层为什么没有 `skipped`：`skipped` 是**单条判据**的状态，汇总要回答的是
+ * "这次验算能不能算通过"。全跳过 = 一条都没验成 = "没有结论"，用 `none` 表达，
+ * 绝不能写成 `pass`。这个映射只由 {@link summarizeChecks} 做（`every()` 对空数组
+ * 返回 `true`，正是要杀的那类静默通过）。
  */
 export interface CheckResult {
   /**
@@ -332,6 +345,15 @@ export interface CheckSummary {
 
 /**
  * 把一批判据汇总成可展示的结论。
+ *
+ * ## 映射（单条 → 汇总）
+ *
+ * 入参的 `CheckResult.verdict`（`pass/fail/skipped`）与返回的
+ * {@link CheckSummary.verdict}（`pass/fail/none`）**不是同一套枚举**：
+ * 单条的 `skipped` 不原样冒泡，而是汇进 "没有结论"。具体映射见
+ * {@link CheckResult} 的"单条三态 → 汇总三态"；一句话——
+ * 任一 `fail` 得 `fail`，无 `fail` 且有 `pass` 得 `pass`，
+ * 连一条 `pass`/`fail` 都没有（空集或全 `skipped`）得 `none`。
  *
  * ## 为什么需要它：`every` 对空数组返回 `true`
  *
