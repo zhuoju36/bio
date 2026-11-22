@@ -624,9 +624,10 @@ export class FemrsSolver implements StructSolverService {
    *
    * 共旋单元（`frame3d-corotational` / `truss-corotational`）的切线是给 Newton
    * 大位移路径用的，内核 P-Δ 的 `geometric_stiffness` 对它们直接报
-   * `NOT_IMPLEMENTED`。派生层按分析类型选单元，所以正常文档不会走到这里；
-   * 但 IR 是求解器的权威输入、可以由调用方手写，必须显式失败而不是让内核
-   * 抛一条没有上下文的错误。
+   * `NOT_IMPLEMENTED`；集中塑性铰（`frame3d-plastic`）的状态量只接在 Newton
+   * 路径上，P-Δ 没有对应的塑性回代。派生层按分析类型选单元，所以正常文档不会
+   * 走到这里；但 IR 是求解器的权威输入、可以由调用方手写，必须显式失败而不是
+   * 让内核抛一条没有上下文的错误。
    */
   #assertLinearUnitsForPDelta(model: AnalysisModel): void {
     for (const element of model.elements) {
@@ -1256,9 +1257,11 @@ export class FemrsSolver implements StructSolverService {
         if (mode === 'nonlinear') {
           throw new Error(
             `单元 ${element.id} 是线性 frame3d，但本次分析是 nonlinear-static：` +
-              '非线性静力要求梁柱用共旋单元（frame3d-corotational）。' +
-              '混用两种单元的端力口径不同（线性 frame3d 给局部 12 元组、' +
-              '共旋单元给全局节点分量），放在同一张端力表里无法解释。' +
+              '线性 frame3d 的切线在零构形上取一次就固定，跑非线性求解等价于' +
+              '一根线性 Euler–Bernoulli 梁——"算完了"却没有几何非线性。' +
+              '非线性梁柱请用共旋单元（frame3d-corotational）或集中塑性铰单元' +
+              '（frame3d-plastic，材料非线性）；两者可以在同一模型里混用，' +
+              '端力口径由端力表的 bases 逐单元标注。' +
               '请重新派生（把文档分析类型设为 nonlinear-static），或改用 linear 分析。',
           )
         }
