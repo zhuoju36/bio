@@ -445,7 +445,7 @@ v = normalize(ex × u)        // = 内核局部 z（ez）
 - 阈值常量：`PRINCIPAL_ANGLE_TOLERANCE = 1e-9`、`IYZ_ZERO_TOLERANCE = 1e-12` 原先在 `stress.ts` 与 `solver.ts` 各一份（注释写"同值"却没有测试），**本轮已搬进 `geometry.ts`**；两处语义确认相同——前者都是"低于阈值视为 0、高于阈值拒绝"（stress 转 `skipped`、solver 直接失败），后者都是"`|Iyz| ≤ 1e-12·√(Iy·Iz)` 视为 0"（stress 归零后走解耦公式、solver 返回 `undefined` 让内核走解耦旧路径）。`geometry.test.ts` 现在断言这两个值。
 - `Iy/Iz` 的来源判定与 `Iyz` 归零阈值在两层重复（`solver.ts` 与 `stress.ts`）；目前判据一致，但都是"改一处必须同步另一处"。
 
-**进度（2026-11-22）**：三对跨层复制已搬入 `bio-struct-analysis/src/geometry.ts`（**不新增 workspace 包**）：局部轴 → `frameAxes` / `sectionAxesProblem`，主惯性矩投影 → `projectPrincipalMoments`，剪切面积投影 → `projectShearAreas`；派生层的第四份局部轴（`geometricSectionFrame`）也改为委托 `frameAxes`（`u = e2`、`v = e3`，只保留 `−0 → +0` 归一，因为共享实现与内核同式、不做 IR 层的符号零归一）。迁移后竖直杆（向上）的 `bDir/hDir`、`Iy/Iz/Asu/Asv` 与 `inputHash` 逐位不变；**向下**的竖直杆改为跟随内核（`v = (0,−1,0)`），修掉了左手基。
+**进度（2026-11-22）**：三对跨层复制已搬入 `bio-struct-analysis/src/geometry.ts`（**不新增 workspace 包**）：局部轴 → `frameAxes` / `sectionAxesProblem`，主惯性矩投影 → `projectPrincipalMoments`，剪切面积投影 → `projectShearAreas`；派生层的第四份局部轴（`geometricSectionFrame`）也改为委托 `frameAxes`（`u = e2`、`v = e3`，只保留 `−0 → +0` 归一，因为共享实现与内核同式、不做 IR 层的符号零归一）。迁移后竖直杆（向上）的 `bDir/hDir`、`Iy/Iz/Asu/Asv` 与 `inputHash` 逐位不变；**向下**的竖直杆改为跟随内核（`v = (0,−1,0)`），修掉了左手基。三份指定回归模型（水平梁 / 竖直柱 / 3-4-5 斜杆）在 `beta = 0 / 30° / 90°` 下逐位不变。**注意**：任意非轴对齐杆件的 `hDir` 末位可能与旧实现差 1 ulp（旧 `geometricSectionFrame` 对 `ex × u` 多做了一次归一化，共享 `frameAxes` 与内核一样直接取叉积），其 `inputHash` 因此会变；数值影响 ~1e-16，且新值与内核局部 z 逐位一致。`派生：默认截面基由共享 frameAxes 给出` 用 `(6,0,4)` 与 `(1,2,3)` 两个方向钉住"不再做第二次归一化"。
 
 **仍余**（本轮未动）：
 - "用 `props.Iy/Iz` 还是投影 `Iu/Iv`"的判定仍在 `solver.ts` 与 `stress.ts` 各一份——风险较高，另派任务；
