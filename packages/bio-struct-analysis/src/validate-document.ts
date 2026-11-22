@@ -9,7 +9,8 @@
  * 两个级别：
  *  - `error`：文档自相矛盾或本程序无法解释，计算前必须修正；
  *  - `warning`：可以继续看，但结果可能不是用户以为的那份
- *    （约定版本不同、未知枚举、分组种类不认识、项目声明的特化没装）。
+ *    （约定版本不同、未知枚举、分组种类不认识、项目声明的特化没装、
+ *    被工况引用的未实现荷载种类——文档能打开、能改，但求解会被派生层拒绝）。
  */
 
 import { validateValue } from '@zhuoju36/bio-core'
@@ -27,6 +28,7 @@ import {
   MEMBER_ENDS,
   MEMBER_KINDS,
   NODE_SNAP_TOLERANCE,
+  NOT_IMPLEMENTED_PATTERN_KINDS,
   SHELL_THICKNESS_PARAM,
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
@@ -54,6 +56,7 @@ import type {
   MaterialDef,
   MemberEnd,
   NodalLoad,
+  NotImplementedPatternKind,
   Point3,
   ProjectDocument,
   SectionDef,
@@ -136,20 +139,12 @@ const SECTION_PROPERTY_REQUIRED = ['A', 'Iu', 'Iv', 'J'] as const
 const COMPOSITE_PART_ROLES = ['steel', 'concrete', 'liner', 'other'] as const
 
 /**
- * 有枚举、但**没有荷载机制**的 kind：被工况引用时必须报 error。
+ * 每种未实现 kind 的降级理由：前半句说明为什么不能当外力，后半句给出出路。
  *
- * 这三种不是"参数还没填"，而是**物理模型不同**：温度荷载产生的是约束应变，
- * 预应力需要初应变 / 索单元，移动荷载需要影响线。把它们当外力施加不会报错，
- * 只会算出一个"看起来正常、物理是错的"结果——所以必须在校验层拦住。
- * 枚举本身保留（见 `LOAD_CASE_KINDS` 的 JSDoc）：删掉类型值会让文档
- * 连"我要做温度但还没做"都无法表达。
- */
-const NOT_IMPLEMENTED_PATTERN_KINDS = ['temperature', 'prestress', 'moving'] as const
-
-type NotImplementedPatternKind = (typeof NOT_IMPLEMENTED_PATTERN_KINDS)[number]
-
-/**
- * 每种未实现 kind 的拒绝理由：前半句说明为什么不能当外力，后半句给出出路。
+ * 这里是**warning** 而不是 error：文案仍要完整（用户需要知道为什么、能怎么改），
+ * 但不能把文档挡在门外——若校验层报 error，`StructModelStore.from()` 会拒绝打开，
+ * 用户就永远进不了界面把 kind 改成 `dead`。真正的"算不了"由派生层拒绝
+ * （`derive.ts` 的 `pattern-kind-not-derivable`）。
  *
  * 文案必须**可操作**：只说"不支持"等于把用户卡在原地。
  */
@@ -1488,11 +1483,18 @@ export function validateProjectDocument(
       const caseLabel =
         referencingCases === undefined ? '工况' : `工况 ${referencingCases.join('、')}`
       if (includesValue(NOT_IMPLEMENTED_PATTERN_KINDS, pattern.kind)) {
+        // **warning 而不是 error**：这条问题的修复方式是把 kind 改成 `dead`，
+        // 而修复必须先打开文档。校验层报 error 会被 `StructModelStore.from()` 的
+        // `assertConsistent` 汇总抛掉，用户永远进不了界面去改——"要修文档必须先打开"。
+        // 真正的"算不了"落在派生层（`derive.ts` 的 `pattern-kind-not-derivable`），
+        // 那里与文档能否打开无关。
         add(
           'pattern-kind-not-implemented',
           `${label} 的种类 ${pattern.kind} 被${caseLabel}引用，但` +
-            `${NOT_IMPLEMENTED_PATTERN_KIND_REASONS[pattern.kind]}。`,
-          'error',
+            `${NOT_IMPLEMENTED_PATTERN_KIND_REASONS[pattern.kind]}。` +
+            '该文档仍可打开与编辑；但任何求解都会被派生层拒绝' +
+            '（这不是"能否算"的提示，而是"当前算不了"）。',
+          'warning',
           pattern.id,
         )
       } else if (includesValue(EQUIVALENT_ONLY_PATTERN_KINDS, pattern.kind)) {

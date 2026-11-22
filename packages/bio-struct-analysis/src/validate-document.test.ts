@@ -2400,48 +2400,68 @@ function docWithPatternKind(kind: string): ProjectDocument {
   })
 }
 
-test('temperature 样式被工况引用 → error，文案给出等效结点力折算 / dead 样式的出路', () => {
+test('temperature 样式被工况引用 → warning（不是 error），文档仍可打开，文案保留出路', () => {
   const report = validateProjectDocument(docWithPatternKind('temperature'), baseRegistries())
   const issue = report.issues.find((candidate) => candidate.code === 'pattern-kind-not-implemented')
 
-  assert.equal(issue?.severity, 'error')
+  assert.equal(
+    issue?.severity,
+    'warning',
+    '校验层只拦"信"：error 会让 StructModelStore.from() 拒绝打开，用户就改不了 kind',
+  )
   assert.equal(issue?.subject, 1, 'subject 指向荷载样式 id，便于定位')
   assert.match(issue?.message ?? '', /恒载样式/, '点名是哪个样式')
   assert.match(issue?.message ?? '', /工况 恒载/, '点名是哪个工况引用了它')
   assert.match(issue?.message ?? '', /约束应变|热膨胀本构/)
   assert.match(issue?.message ?? '', /等效结点力/)
   assert.match(issue?.message ?? '', /dead/)
-  assert.equal(report.ok, false, '把温度当外力施加会算错，必须拒绝')
+  assert.match(issue?.message ?? '', /仍可打开与编辑/, '明确告诉用户"能进去改"')
+  assert.match(issue?.message ?? '', /任何求解都会被派生层拒绝/, '明确告诉用户"算不了"')
+  assert.equal(report.ok, true, 'warning 不阻止打开：要修文档必须先打开')
 })
 
-test('prestress 样式被工况引用 → error，文案说明需要初应变 / 索单元', () => {
-  const issues = validateProjectIssues(docWithPatternKind('prestress'), baseRegistries())
-  const issue = issues.find((candidate) => candidate.code === 'pattern-kind-not-implemented')
+test('prestress 样式被工况引用 → warning，文案说明需要初应变 / 索单元', () => {
+  const report = validateProjectDocument(docWithPatternKind('prestress'), baseRegistries())
+  const issue = report.issues.find((candidate) => candidate.code === 'pattern-kind-not-implemented')
 
-  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.severity, 'warning')
   assert.equal(issue?.subject, 1)
   assert.match(issue?.message ?? '', /初应变/)
   assert.match(issue?.message ?? '', /索单元/)
   assert.match(issue?.message ?? '', /等效结点力/, '仍要给出可执行的替代路径')
+  assert.equal(report.ok, true)
 })
 
-test('moving 样式被工况引用 → error，文案说明需要影响线 / 移动荷载工况', () => {
-  const issues = validateProjectIssues(docWithPatternKind('moving'), baseRegistries())
-  const issue = issues.find((candidate) => candidate.code === 'pattern-kind-not-implemented')
+test('moving 样式被工况引用 → warning，文案说明需要影响线 / 移动荷载工况', () => {
+  const report = validateProjectDocument(docWithPatternKind('moving'), baseRegistries())
+  const issue = report.issues.find((candidate) => candidate.code === 'pattern-kind-not-implemented')
 
-  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.severity, 'warning')
   assert.equal(issue?.subject, 1)
   assert.match(issue?.message ?? '', /影响线/)
   assert.match(issue?.message ?? '', /移动荷载工况/)
+  assert.equal(report.ok, true)
 })
 
-test('三种未实现 kind 使用同一个稳定 error code，且各自只报一条', () => {
+test('三种未实现 kind 使用同一个稳定 warning code，且各自只报一条', () => {
   for (const kind of ['temperature', 'prestress', 'moving']) {
-    const errors = validateProjectIssues(docWithPatternKind(kind), baseRegistries()).filter(
+    const warnings = validateProjectIssues(docWithPatternKind(kind), baseRegistries()).filter(
       (candidate) => candidate.code === 'pattern-kind-not-implemented',
     )
-    assert.equal(errors.length, 1, `${kind} 应恰好报一条`)
-    assert.equal(errors[0]?.severity, 'error', kind)
+    assert.equal(warnings.length, 1, `${kind} 应恰好报一条`)
+    assert.equal(warnings[0]?.severity, 'warning', kind)
+  }
+})
+
+test('三种未实现 kind 的文案都区分"能否打开"与"能否算"（两级分层的可读契约）', () => {
+  for (const kind of ['temperature', 'prestress', 'moving']) {
+    const issue = validateProjectIssues(docWithPatternKind(kind), baseRegistries()).find(
+      (candidate) => candidate.code === 'pattern-kind-not-implemented',
+    )
+    assert.match(issue?.message ?? '', /仍可打开与编辑/, kind)
+    assert.match(issue?.message ?? '', /任何求解都会被派生层拒绝/, kind)
+    assert.match(issue?.message ?? '', /当前算不了/, kind)
+    assert.match(issue?.message ?? '', /dead/, `${kind}：出路必须可执行`)
   }
 })
 
@@ -2504,7 +2524,7 @@ test('未被引用的 seismic / prestress / moving 样式同样不报（口径�
   }
 })
 
-test('组合引用了含 temperature 样式的工况：error 沿 样式 → 工况 → 组合 链路出现', () => {
+test('组合引用了含 temperature 样式的工况：warning 沿 样式 → 工况 → 组合 链路出现', () => {
   const doc = docWithPatternKind('temperature')
   // 基本组合（id 1）引用工况 1，工况 1 引用样式 1——链路成立才有意义。
   assert.ok(
@@ -2513,11 +2533,13 @@ test('组合引用了含 temperature 样式的工况：error 沿 样式 → 工�
     ),
   )
 
-  const error = validateProjectIssues(doc, baseRegistries()).find(
+  const report = validateProjectDocument(doc, baseRegistries())
+  const warning = report.issues.find(
     (candidate) => candidate.code === 'pattern-kind-not-implemented',
   )
-  assert.equal(error?.severity, 'error')
-  assert.equal(error?.subject, 1)
+  assert.equal(warning?.severity, 'warning')
+  assert.equal(warning?.subject, 1)
+  assert.equal(report.ok, true, '沿组合链路也不能把文档挡在门外')
 })
 
 test('多个工况引用同一个未实现样式只报一条，message 点名所有引用工况', () => {
@@ -2530,12 +2552,13 @@ test('多个工况引用同一个未实现样式只报一条，message 点名所
     ],
   })
 
-  const errors = validateProjectIssues(doc, baseRegistries()).filter(
+  const warnings = validateProjectIssues(doc, baseRegistries()).filter(
     (candidate) => candidate.code === 'pattern-kind-not-implemented',
   )
-  assert.equal(errors.length, 1, '同一份调用链不该重复刷屏')
-  assert.match(errors[0]?.message ?? '', /恒载/)
-  assert.match(errors[0]?.message ?? '', /活载/)
+  assert.equal(warnings.length, 1, '同一份调用链不该重复刷屏')
+  assert.equal(warnings[0]?.severity, 'warning')
+  assert.match(warnings[0]?.message ?? '', /恒载/)
+  assert.match(warnings[0]?.message ?? '', /活载/)
 })
 
 test('未知 kind 仍只报 pattern-kind-unknown，不会被误判成未实现', () => {
