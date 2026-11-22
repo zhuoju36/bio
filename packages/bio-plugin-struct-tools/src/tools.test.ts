@@ -25,8 +25,16 @@ import type {
   SolveResult,
   StructSolverService,
 } from '@zhuoju36/bio-struct-analysis'
-import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
-import type { AnalysisRun, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import {
+  PlasticHingeCapacityRegistryImpl,
+  StructWorkbench,
+} from '@zhuoju36/bio-plugin-struct-workbench'
+import type {
+  AnalysisRun,
+  PlasticHingeCapacityProposal,
+  PlasticHingeCapacityProvider,
+  StructAnalysisService,
+} from '@zhuoju36/bio-plugin-struct-workbench'
 
 import { structTools } from './tools.ts'
 
@@ -246,6 +254,10 @@ function fakeAnalysis(run: AnalysisRun): StructAnalysisService {
     // 服务面新增自动组合生成（T-auto）：本替身只服务 struct.run，不生成组合。
     combinationGenerators: () => [],
     generateCombinations: notUsed('generateCombinations'),
+    // 服务面新增塑性铰容量提案（T-capacity）：本替身只服务 struct.run。
+    plasticHingeCapacityProviders: () => [],
+    plasticHingeProposals: notUsed('plasticHingeProposals'),
+    fillPlasticHinges: notUsed('fillPlasticHinges'),
     edit: notUsed('edit'),
   }
 }
@@ -263,11 +275,15 @@ interface Harness {
  * 四张注册表都给真实的空实现：工具层不直接碰它们，但编排服务的依赖缺一件
  * 就会在装配期报错——那正是我们要保证的"工具表接在真实服务上"。
  */
-function createHarness(): Harness {
+function createHarness(
+  capacityProviders: readonly PlasticHingeCapacityProvider[] = [],
+): Harness {
   const solvers = new StructSolverRegistryImpl()
   const solver = new FakeSolver()
   solvers.register(solver)
   const checks = new CheckRegistry()
+  const capacities = new PlasticHingeCapacityRegistryImpl()
+  for (const provider of capacityProviders) capacities.register(provider)
 
   const analysis = new StructWorkbench({
     solvers,
@@ -275,6 +291,7 @@ function createHarness(): Harness {
     metrics: new MetricRegistry(),
     checks,
     libraries: new LibraryRegistryImpl(),
+    plasticHingeCapacities: capacities,
     emitDocumentChanged: () => {},
     emitResultChanged: () => {},
   })
@@ -526,12 +543,12 @@ function skippedSpec(id: string, reason: string): CheckSpec {
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：按 id 提供三个服务端只读工具', () => {
+test('工具表：按 id 提供四个服务端只读工具', () => {
   const { tools } = createHarness()
 
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ['struct.run', 'struct.check', 'struct.query_result'],
+    ['struct.run', 'struct.check', 'struct.query_result', 'struct.capacity'],
     '顺序是稳定的：工具定义一变动，模型侧 KV 缓存从第一个变化处失效（ADR-0016 §七）',
   )
   for (const tool of tools) {
@@ -544,7 +561,7 @@ test('工具表：按 id 提供三个服务端只读工具', () => {
   assert.deepEqual(toolNamed(tools, 'struct.query_result').parameters, {}, '查状态不需要参数')
 })
 
-test('工具表：三个工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
+test('工具表：四个工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
   const harness = createHarness()
   harness.analysis.open(beamDocument())
 
@@ -2142,4 +2159,198 @@ test('struct.run：p-delta 结果缺 pDelta 字段时显式失败（不编收敛
   assert.equal(outcome.ok, false)
   if (outcome.ok) return
   assert.match(outcome.error, /没有 pDelta/)
+})
+
+/* ────────────────────────── struct.capacity ────────────────────────── */
+
+const CAPACITY_SECTION: SectionDef = {
+  id: 11,
+  name: 'HW300×300',
+  shape: 'h',
+  params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
+}
+
+const CAPACITY_STEEL: MaterialDef = { id: 2, name: '结构钢', kind: 'steel', E: 2.06e11 }
+
+/** 两根钢梁：容量提案的工具输出形状与排序都靠它。 */
+function steelDocument(): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '容量提案工具测试',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 20,
+    members: [
+      { id: 2, kind: 'beam', name: 'B2', sectionId: 11, materialId: 2, points: [[0, 3, 0], [6, 3, 0]] },
+      { id: 1, kind: 'beam', name: 'B1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [6, 0, 0]] },
+    ],
+    sections: [CAPACITY_SECTION],
+    materials: [CAPACITY_STEEL],
+    groups: [],
+    supports: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      type: 'linear',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+}
+
+function capacityProposal(
+  memberId: number,
+  status: PlasticHingeCapacityProposal['status'],
+  existing?: PlasticHingeCapacityProposal['existing'],
+): PlasticHingeCapacityProposal {
+  return {
+    memberId,
+    memberName: `B${memberId}`,
+    sectionName: CAPACITY_SECTION.name,
+    grade: 'Q355',
+    capacity: { myI: 519986.25, mzI: 242021.25, myJ: 519986.25, mzJ: 242021.25 },
+    status,
+    ...(existing === undefined ? {} : { existing }),
+  }
+}
+
+function capacityProvider(
+  proposals: readonly PlasticHingeCapacityProposal[],
+  problems: readonly string[] = [],
+  notes: readonly string[] = [],
+): PlasticHingeCapacityProvider {
+  return {
+    id: 'gb-test.plastic-hinge-capacity',
+    label: '测试容量提供者',
+    code: 'GB TEST',
+    codeVersion: '2026',
+    propose: () => ({ proposals, notes, problems }),
+  }
+}
+
+interface CapacityOutput {
+  readonly ok: boolean
+  readonly count: number
+  readonly provider: string
+  readonly summary: string
+  readonly notes: readonly string[]
+  readonly problems: readonly string[]
+  readonly proposals: readonly {
+    readonly memberId: number
+    readonly memberName: string
+    readonly sectionName: string
+    readonly grade: string
+    readonly status: string
+    readonly myI: number
+    readonly mzI: number
+    readonly myJ: number
+    readonly mzJ: number
+    readonly existing?: { readonly myI?: number; readonly myJ?: number }
+  }[]
+}
+
+test('struct.capacity：输出形状（ok/count/provider/两端容量/status/existing），按 memberId 升序', async () => {
+  const harness = createHarness([
+    capacityProvider(
+      [
+        capacityProposal(2, 'differs', { myI: 100000, mzI: 20000 }),
+        capacityProposal(1, 'unset'),
+      ],
+      [],
+      ['构件 3：材料是混凝土，本期不给'],
+    ),
+  ])
+  harness.analysis.open(steelDocument())
+  const before = harness.analysis.document()
+
+  const outcome = await call(harness.tools, 'struct.capacity', {
+    grades: [{ materialId: 2, grade: 'Q355' }],
+  })
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+
+  const value = outcome.value as CapacityOutput
+  assert.equal(value.ok, true)
+  assert.equal(value.count, 2)
+  assert.equal(value.provider, 'gb-test.plastic-hinge-capacity')
+  assert.match(value.summary, /2 根构件有容量提案/)
+  assert.match(value.summary, /unset 1、differs 1、consistent 0/)
+  assert.deepEqual(value.proposals.map((item) => item.memberId), [1, 2], '输出按 memberId 升序')
+  assert.deepEqual(value.proposals[0], {
+    memberId: 1,
+    memberName: 'B1',
+    sectionName: 'HW300×300',
+    grade: 'Q355',
+    status: 'unset',
+    myI: 519986.25,
+    mzI: 242021.25,
+    myJ: 519986.25,
+    mzJ: 242021.25,
+  })
+  assert.deepEqual(value.proposals[1]?.existing, { myI: 100000, mzI: 20000 })
+  assert.deepEqual(value.notes, ['构件 3：材料是混凝土，本期不给'])
+
+  assert.deepEqual(harness.analysis.document(), before, '只读工具不得改文档')
+})
+
+test('struct.capacity：problems 非空 → ok=false（不把坏数据当"没有提案"）', async () => {
+  const harness = createHarness([
+    capacityProvider([capacityProposal(1, 'unset')], ['构件 2 的 plasticHinge.i.my 不是正数']),
+  ])
+  harness.analysis.open(steelDocument())
+  const outcome = await call(harness.tools, 'struct.capacity', {
+    grades: [{ materialId: 2, grade: 'Q355' }],
+  })
+  assert.equal(outcome.ok, true, '工具本身执行成功，问题体现在 ok=false')
+  if (!outcome.ok) return
+  const value = outcome.value as CapacityOutput
+  assert.equal(value.ok, false)
+  assert.match(value.summary, /不应回填/)
+  assert.deepEqual(value.problems, ['构件 2 的 plasticHinge.i.my 不是正数'])
+})
+
+test('struct.capacity：没有装配 provider → 可操作错误（指向 norm-cn），而不是 0 条提案', async () => {
+  const harness = createHarness()
+  harness.analysis.open(steelDocument())
+  const outcome = await call(harness.tools, 'struct.capacity', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /没有装配任何塑性铰容量提供者/)
+  assert.match(outcome.error, /bio-plugin-norm-cn/)
+})
+
+test('struct.capacity：grades 里同一材料重复 → 显式失败（不替用户挑牌号）', async () => {
+  const harness = createHarness([capacityProvider([capacityProposal(1, 'unset')])])
+  harness.analysis.open(steelDocument())
+  const outcome = await call(harness.tools, 'struct.capacity', {
+    grades: [
+      { materialId: 2, grade: 'Q355' },
+      { materialId: 2, grade: 'Q235' },
+    ],
+  })
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /材料 id 重复：2/)
+})
+
+test('struct.capacity：render 给出逐构件容量与 notes（模型能直接读）', async () => {
+  const harness = createHarness([
+    capacityProvider([capacityProposal(1, 'consistent')], [], ['构件 2：没有显式牌号']),
+  ])
+  harness.analysis.open(steelDocument())
+  const outcome = await call(harness.tools, 'struct.capacity', {
+    grades: [{ materialId: 2, grade: 'Q355' }],
+  })
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const text = outcome.content
+    .map((content) => (content.type === 'text' ? content.text : ''))
+    .join('\n')
+  assert.match(text, /构件 1（B1，HW300×300，Q355）/)
+  assert.match(text, /status=consistent/)
+  assert.match(text, /注意：构件 2：没有显式牌号/)
 })

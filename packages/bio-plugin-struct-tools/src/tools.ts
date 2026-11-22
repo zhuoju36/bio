@@ -89,6 +89,9 @@ const TRANSLATION_DOF_COUNT = 3
 /** 错误消息里"先跑一次"的统一说法；两处提示用同一个词，避免模型对不上。 */
 const RUN_TOOL = 'struct.run'
 
+/** 容量提案工具名；错误消息与定义处用同一份。 */
+const CAPACITY_TOOL_NAME = 'struct.capacity'
+
 /* ────────────────────────────── 极值摘要 ────────────────────────────── */
 
 /** 一个分量极值：下标原样给出（便于回到原始数组核对），单位由分类决定。 */
@@ -1789,6 +1792,240 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
   })
 }
 
+/* ───────────────────────────── struct.capacity ───────────────────────────── */
+
+/**
+ * 容量提案的输出字段（逐构件）。
+ *
+ * 平铺 `myI/mzI/myJ/mzJ` 而不是塞一个四元组：工具输出要能直接读，
+ * 嵌套一层对模型没有额外信息，却更容易读错端。`existing` 保留原值，
+ * 才能解释"这条提案会不会覆盖用户填过的数"。
+ */
+const CAPACITY_PROPOSAL_FIELDS = {
+  memberId: { type: 'number', integer: true, required: true, description: '构件 id（输出按它升序）' },
+  memberName: { type: 'string', required: true, description: '构件名（可能为空字符串）' },
+  sectionName: { type: 'string', required: true, description: '截面名' },
+  grade: { type: 'string', required: true, description: '规范化后的钢牌号（如 Q355）' },
+  status: {
+    type: 'string',
+    required: true,
+    enum: ['consistent', 'differs', 'unset'],
+    description:
+      '与文档已有容量的关系：unset 两端都没填；differs 至少一端不同或只填了一端；' +
+      'consistent 两端都在 0.1% 容差内（容差与复核判据共用）',
+  },
+  myI: { type: 'number', required: true, description: 'i 端绕局部 y 的容量（N·m）' },
+  mzI: { type: 'number', required: true, description: 'i 端绕局部 z 的容量（N·m）' },
+  myJ: { type: 'number', required: true, description: 'j 端绕局部 y 的容量（N·m）' },
+  mzJ: { type: 'number', required: true, description: 'j 端绕局部 z 的容量（N·m）' },
+  existing: {
+    type: 'object',
+    description: '文档里已填的容量（只含实际声明了的端）；没有则不出现',
+    properties: {
+      myI: { type: 'number', description: 'i 端 my（N·m）' },
+      mzI: { type: 'number', description: 'i 端 mz（N·m）' },
+      myJ: { type: 'number', description: 'j 端 my（N·m）' },
+      mzJ: { type: 'number', description: 'j 端 mz（N·m）' },
+    },
+  },
+} as const
+
+/**
+ * `struct.capacity`——**只读**：规范插件给出的塑性铰容量提案。
+ *
+ * 不改文档：回填是 workbench 命令 `fillPlasticHinges` 的事（一次可撤销编辑）。
+ * 本工具回答三件事：
+ *
+ *  - 每根梁/柱的 `M_pl` 规范值是多少（两端 `my/mz`）；
+ *  - 文档里已填的容量与规范值是否一致（`status`）；
+ *  - 为什么某些构件没有提案（`notes`，如材料非钢 / 没有显式牌号 / 变截面）。
+ *
+ * `problems` 非空时 `ok: false`：那表示文档数据让提案整体不可信（例如已有
+ * `plasticHinge` 是 `NaN`），调用方**不应**据此回填。
+ *
+ * ## 牌号从哪来
+ *
+ * `grades` 是**临时的显式入口**：牌号是规范体系里的身份，不从 `material.name`
+ * 解析（改文案不该改变承载力）。将来由"规范标注层"（`codeAssignments`，
+ * 不进派生 / IR / `inputHash`）承载；届时本参数应改为从文档读取并废弃。
+ */
+function capacityTool(deps: StructToolDeps): ToolDescriptor {
+  return defineTool({
+    name: CAPACITY_TOOL_NAME,
+    impact: 'read',
+    description:
+      '只读：返回规范插件给每根梁/柱算出的塑性铰容量提案（两端 my/mz，N·m）与' +
+      '与文档已有容量的一致性（unset/differs/consistent），以及拿不到提案的原因。' +
+      '不写文档；回填请用工作台命令 fillPlasticHinges。problems 非空时 ok=false。',
+    parameters: {
+      grades: {
+        type: 'array',
+        description:
+          '材料 id → 钢牌号，如 [{ materialId: 2, grade: "Q355" }]。' +
+          '⚠️ 临时入口：牌号是规范体系里的身份，不从材料名解析；将来由规范标注层提供。' +
+          '缺某材料时该材料的构件进 notes，不给提案（不猜）。',
+        items: {
+          type: 'object',
+          properties: {
+            materialId: {
+              type: 'number',
+              integer: true,
+              required: true,
+              description: '文档 materials[].id',
+            },
+            grade: {
+              type: 'string',
+              required: true,
+              description: '规范牌号（Q355 / Q355B / q355 均可，按规范表规范化）',
+            },
+          },
+        },
+      },
+      providerId: {
+        type: 'string',
+        description:
+          '使用哪个容量提案提供者；登记了多个规范插件时必须给，缺省用唯一登记的那个',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: {
+            type: 'boolean',
+            required: true,
+            description: 'problems 为空才为 true；false 表示提案整体不可信，不应回填',
+          },
+          count: { type: 'number', integer: true, required: true, description: '提案条数' },
+          proposals: {
+            type: 'array',
+            required: true,
+            description: '按 memberId 升序；无法提案的构件不在这里（原因在 notes）',
+            items: { type: 'object', properties: CAPACITY_PROPOSAL_FIELDS },
+          },
+          notes: {
+            type: 'array',
+            required: true,
+            items: { type: 'string' },
+            description: '单根构件拿不到提案的原因（可操作）',
+          },
+          problems: {
+            type: 'array',
+            required: true,
+            items: { type: 'string' },
+            description: '文档数据问题；非空时 ok=false、不应回填',
+          },
+          provider: {
+            type: 'string',
+            description: '实际使用的容量提案提供者 id（由规范插件登记）',
+          },
+          summary: { type: 'string', required: true, description: '一句话结论' },
+        },
+      },
+      render: (_args, value) => {
+        const lines: string[] = [value.summary]
+        for (const proposal of value.proposals) {
+          lines.push(
+            `- 构件 ${proposal.memberId}（${proposal.memberName || '未命名'}，` +
+              `${proposal.sectionName}，${proposal.grade}）` +
+              `my=${formatNumber(proposal.myI)} / mz=${formatNumber(proposal.mzI)} N·m，` +
+              `status=${proposal.status}`,
+          )
+        }
+        for (const note of value.notes) lines.push(`- 注意：${note}`)
+        for (const problem of value.problems) lines.push(`- 问题：${problem}`)
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    execute(args) {
+      const analysis = deps.analysis
+
+      const gradeByMaterial: Record<number, string> = {}
+      const duplicated = new Set<number>()
+      for (const entry of args.grades ?? []) {
+        if (Object.hasOwn(gradeByMaterial, entry.materialId)) duplicated.add(entry.materialId)
+        gradeByMaterial[entry.materialId] = entry.grade
+      }
+      if (duplicated.size > 0) {
+        throw new Error(
+          `grades 里材料 id 重复：${[...duplicated].join('、')}。` +
+            '同一材料不能同时给两个牌号——请合并成一条（用哪套规范是调用方的决定，' +
+            '工具不会替你挑一个）。',
+        )
+      }
+
+      if (analysis.plasticHingeProposals === undefined) {
+        throw new Error(
+          '本次装配的编排服务没有提供塑性铰容量提案能力（plasticHingeProposals）：' +
+            '请装配提供它的工作台与规范插件（如 @zhuoju36/bio-plugin-struct-workbench + ' +
+            '@zhuoju36/bio-plugin-norm-cn），或不要调用本工具。',
+        )
+      }
+
+      let result
+      try {
+        result = analysis.plasticHingeProposals({
+          ...(args.providerId === undefined ? {} : { providerId: args.providerId }),
+          ...(args.grades === undefined ? {} : { gradeByMaterial }),
+        })
+      } catch (error) {
+        const message = messageOf(error)
+        if (message.includes('没有打开文档')) {
+          throw new Error(
+            `${message}（工具表里没有打开文档的能力：请让应用先打开结构项目，再调用 ${CAPACITY_TOOL_NAME}。）`,
+          )
+        }
+        throw error
+      }
+
+      if (result.provider === undefined) {
+        // 没有装配任何 provider（或登记多个却没指定）：这是装配问题，不是"没有提案"。
+        // 直接失败并给出修法，绝不返回"0 条提案"让调用方以为模型不需要设铰。
+        throw new Error(
+          `无法得到塑性铰容量提案：${result.notes.join('；') || '没有装配任何容量提案提供者。'}` +
+            '请装配提供它的规范插件（如 @zhuoju36/bio-plugin-norm-cn），' +
+            '或用 providerId 指定已有的提供者。',
+        )
+      }
+
+      const proposals = [...result.proposals]
+        .sort((left, right) => left.memberId - right.memberId)
+        .map((proposal) => ({
+          memberId: proposal.memberId,
+          memberName: proposal.memberName,
+          sectionName: proposal.sectionName,
+          grade: proposal.grade,
+          status: proposal.status,
+          myI: proposal.capacity.myI,
+          mzI: proposal.capacity.mzI,
+          myJ: proposal.capacity.myJ,
+          mzJ: proposal.capacity.mzJ,
+          ...(proposal.existing === undefined ? {} : { existing: proposal.existing }),
+        }))
+
+      const counts = { unset: 0, differs: 0, consistent: 0 }
+      for (const proposal of proposals) counts[proposal.status] += 1
+      const summary =
+        `${proposals.length} 根构件有容量提案（unset ${counts.unset}、differs ${counts.differs}、` +
+        `consistent ${counts.consistent}；提供者 ${result.provider.id}）` +
+        (result.problems.length === 0
+          ? ''
+          : `；${result.problems.length} 项问题使提案整体不可信，不应回填`) +
+        (result.proposals.length === 0 ? '。没有提案的原因见 notes。' : '。')
+
+      return {
+        ok: result.problems.length === 0,
+        count: proposals.length,
+        proposals,
+        notes: [...result.notes],
+        problems: [...result.problems],
+        provider: result.provider.id,
+        summary,
+      }
+    },
+  })
+}
+
 /* ────────────────────────────── 组装 ────────────────────────────── */
 
 /**
@@ -1799,5 +2036,5 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
  * 因此同一组依赖每次必须给出同样的顺序。
  */
 export function structTools(deps: StructToolDeps): readonly ToolDescriptor[] {
-  return [runTool(deps), checkTool(deps), queryResultTool(deps)]
+  return [runTool(deps), checkTool(deps), queryResultTool(deps), capacityTool(deps)]
 }

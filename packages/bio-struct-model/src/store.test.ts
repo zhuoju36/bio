@@ -1048,6 +1048,84 @@ test('构件：整体替换几何可撤销，撤销后逐字段恢复', () => {
   assert.deepEqual(store.get(1), before)
 })
 
+test('批量更新构件：N 个构件共用一个撤销步，撤销后逐字段恢复（含 plasticHinge）', () => {
+  const store = createStore()
+  const before1 = store.get(1)!
+  const before3 = store.get(3)!
+  const commandsBefore = store.commands.size
+
+  store.updateMembers([
+    {
+      id: 1,
+      definition: {
+        ...before1,
+        plasticHinge: { i: { my: 1e5, mz: 2e4 }, j: { my: 1e5, mz: 2e4 } },
+      },
+    },
+    {
+      id: 3,
+      definition: {
+        ...before3,
+        plasticHinge: { i: { my: 3e5, mz: 4e4 }, alpha: 0.02 },
+      },
+    },
+  ])
+
+  assert.equal(store.commands.size, commandsBefore + 1, '一批更新只占一个撤销步')
+  assert.deepEqual(store.get(1)?.plasticHinge, {
+    i: { my: 1e5, mz: 2e4 },
+    j: { my: 1e5, mz: 2e4 },
+  })
+  assert.deepEqual(store.get(3)?.plasticHinge, { i: { my: 3e5, mz: 4e4 }, alpha: 0.02 })
+  assert.deepEqual(store.get(2), { ...before1, id: 2, name: 'C2', points: [[6, 0, 0], [6, 4, 0]] }, '未更新的构件不动')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.get(1), before1, '撤销后 plasticHinge 整键消失，而不是留一个空对象')
+  assert.deepEqual(store.get(3), before3)
+})
+
+test('批量更新构件：重复 id / 未知构件 / 非法定义一次列全，一条都不写、不占撤销步', () => {
+  const store = createStore()
+  const before1 = store.get(1)!
+  const before3 = store.get(3)!
+  const commandsBefore = store.commands.size
+
+  const message = errorMessage(() =>
+    store.updateMembers([
+      { id: 1, definition: { ...before1, sectionId: 999 } },
+      { id: 1, definition: before1 },
+      { id: 99, definition: before1 },
+    ]),
+  )
+  assert.match(message, /批量更新构件被拒绝（3 项问题，一条都没有写入）/)
+  assert.match(message, /updates\[0\]\.definition 非法：.*不存在的截面 999/)
+  assert.match(message, /updates\[1\]\.id=1 与同一批的另一条重复/)
+  assert.match(message, /updates\[2\]\.id=99 在文档里找不到对应构件/)
+
+  assert.equal(store.commands.size, commandsBefore, '失败的批量不占撤销步')
+  assert.deepEqual(store.get(1), before1, '拒绝的批量不得改任何构件')
+  assert.deepEqual(store.get(3), before3)
+})
+
+test('批量更新构件：空数组被拒绝（不占撤销步），依赖图让结果失效', () => {
+  const store = createStore()
+  assert.throws(() => store.updateMembers([]), /updates 不能是空数组/)
+
+  const before3 = store.get(3)!
+  store.updateMembers([
+    {
+      id: 3,
+      definition: {
+        ...before3,
+        plasticHinge: { i: { my: 1, mz: 1 } },
+      },
+    },
+  ])
+  const affected = store.affected()
+  assert.ok(affected.includes(NODES.member(3)), '被改的构件必须进入失效集合')
+  assert.ok(affected.includes(NODES.result), '改构件必须让结果过期')
+})
+
 test('构件：引用的截面/材料不存在时拒绝写入，失败不改文档', () => {
   const store = createStore()
   const before = store.get(1)!

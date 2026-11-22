@@ -28,12 +28,17 @@
 import { Service } from '@zhuoju36/bio-sdk'
 import type { Context, Disposable } from '@zhuoju36/bio-sdk'
 import type { CheckSpec } from '@zhuoju36/bio-struct-analysis'
-// 空类型导入：`ctx.structChecks` 的类型由 workbench 的 `declare module 'cordis'` 提供。
-// `import type` 在运行时被擦除，所以本插件**不**在运行时依赖 workbench——
-// 装配时槽位由装配根创建，本插件只 inject 名字（cordis 的字符串依赖）。
-import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+// 空类型导入：`ctx.structChecks` / `ctx.structPlasticHingeCapacities` 的类型由
+// workbench 的 `declare module 'cordis'` 提供。`import type` 在运行时被擦除，
+// 所以本插件**不**在运行时依赖 workbench——装配时槽位由装配根创建，
+// 本插件只 inject 名字（cordis 的字符串依赖）。
+import type { PlasticHingeCapacityProvider } from '@zhuoju36/bio-plugin-struct-workbench'
+
+import { proposePlasticHinges } from './capacity-proposals.ts'
 
 import {
+  GB50017_CODE,
+  GB50017_CODE_VERSION,
   plasticHingeConsistencyCheck,
   steelBendingStrengthCheck,
   storeyDriftRatioLimitCheck,
@@ -43,6 +48,33 @@ export * from './checks.ts'
 export * from './combinations.ts'
 export * from './strengths.ts'
 export * from './capacity.ts'
+export * from './capacity-proposals.ts'
+
+/**
+ * 塑性铰容量提案提供者的 id。
+ *
+ * 与验算规格同一命名空间（`<规范>-<年份>.<能力>`），便于在界面/日志里看出
+ * "这条提案来自哪套规范"；`fillPlasticHinges(providerId)` 按它选取。
+ */
+export const PLASTIC_HINGE_CAPACITY_PROVIDER_ID = 'gb50017-2017.plastic-hinge-capacity'
+
+/**
+ * 本插件登记进 `ctx.structPlasticHingeCapacities` 的容量提案提供者。
+ *
+ * 纯函数：只吃 `ProjectDocument` + 显式牌号，不改文档、不读全局状态；
+ * 缺牌号 / 非钢 / 变截面写进 `notes` 并照常返回，不抛业务异常。
+ *
+ * ⚠️ 牌号只来自 `options.gradeByMaterial`（规范标注层的注入点）。
+ * **不从 `material.name` 解析**：改个材料名文案不该改变承载力，
+ * 同一个 `E` 在 GB / ASTM 下的牌号也无法共存于一个字符串里。
+ */
+export const PLASTIC_HINGE_CAPACITY_PROVIDER: PlasticHingeCapacityProvider = {
+  id: PLASTIC_HINGE_CAPACITY_PROVIDER_ID,
+  label: 'GB 50017-2017 塑性铰容量提案（M_pl = Wpl·fy）',
+  code: GB50017_CODE,
+  codeVersion: GB50017_CODE_VERSION,
+  propose: (doc, options) => proposePlasticHinges(doc, options),
+}
 
 /**
  * 本插件提供的全部验算规格（按计算书顺序）。
@@ -85,6 +117,14 @@ export class NormCnPlugin extends Service {
       for (const spec of CN_BUILDING_CHECKS) {
         registered.push(ctx.structChecks.register(spec))
       }
+      // 容量提案 provider 登记在 workbench 的注册表上。用 `ctx.inject` 而不是
+      // 静态 `inject`：这个槽位是**可选**的——只装本插件做条文测试/CLI 验算时
+      // 没有 workbench，插件必须照常装载；有 workbench 时 provider 才会登记，
+      // 回填入口（`fillPlasticHinges`）也就可用。fiber 随本插件注销自动释放。
+      ctx.inject(['structPlasticHingeCapacities'], (inner) => {
+        const handle = inner.structPlasticHingeCapacities.register(PLASTIC_HINGE_CAPACITY_PROVIDER)
+        return () => handle()
+      })
     } catch (error) {
       for (const handle of registered) handle()
       throw error
