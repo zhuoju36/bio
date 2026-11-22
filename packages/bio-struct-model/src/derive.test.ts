@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { newGuid } from '@zhuoju36/bio-core'
 import {
   CONVENTIONS,
+  DEFAULT_ARCLENGTH,
   DEFAULT_PDELTA,
   FORMAT_VERSION,
   NODE_SNAP_TOLERANCE,
@@ -17,6 +18,7 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  ArcLengthSettings,
   DocumentLoadCase,
   LoadCaseKind,
   LoadDirection,
@@ -124,7 +126,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v23',
+    'default/v24',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
@@ -134,7 +136,9 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
       'v19 = 文档层塑性铰（plasticHinge）在 nonlinear-static 下派生 frame3d-plastic；' +
       'v20 = 塑性截面模量 WplU/WplV 进入 props（形状公式 / 显式 properties）；' +
       'v21 = P-Δ 参数等于缺省值时不写进 IR（省略与显式缺省同哈希）；' +
-      'v22 = 双向板虚面导荷改为真实折线（折点切分梁单元 + ElementLoad.ramp 两端集度）',
+      'v22 = 双向板虚面导荷改为真实折线（折点切分梁单元 + ElementLoad.ramp 两端集度）；' +
+      'v23 = 斜杆截面轴修正（hDir = e1 × bDir）；' +
+      'v24 = 弧长法分析类型（arc-length 派生共旋单元 + analysisConfig.arcLength 转写进 IR）',
   )
 })
 
@@ -2351,6 +2355,7 @@ function withAnalysisType(
   type:
     | 'linear'
     | 'nonlinear-static'
+    | 'arc-length'
     | 'modal'
     | 'buckling'
     | 'p-delta'
@@ -2381,6 +2386,25 @@ function withAnalysisType(
           }),
       ...(timeHistory === undefined ? {} : { timeHistory }),
       ...(pDelta === undefined ? {} : { pDelta }),
+    },
+  }
+}
+
+/**
+ * 弧长法文档夹具：在门式刚架上挂 `type: 'arc-length'` 与给定的路径参数。
+ *
+ * 单独一个函数而不是给 {@link withAnalysisType} 加第五个位置参数：弧长法的参数形状
+ * （四项）与 P-Δ（两项）不同，混在一个包里会让测试读不出"这次给的是哪组"。
+ */
+function withArcLength(
+  arcLength?: { maxSteps?: number; maxIter?: number; tolerance?: number; psi?: number },
+): StructModel {
+  const base = withAnalysisType('arc-length')
+  return {
+    ...base,
+    analysisConfig: {
+      ...base.analysisConfig!,
+      ...(arcLength === undefined ? {} : { arcLength }),
     },
   }
 }
@@ -2651,6 +2675,173 @@ test('派生：p-delta 的 analysisConfig.pDelta 非法 → 显式失败（不�
       `pDelta=${JSON.stringify(settings)} 必须显式失败`,
     )
   }
+})
+
+/* ────────────── 弧长法（arc-length）：参数转写 / 校验 / 单元类型 ────────────── */
+
+test('派生：arc-length 下梁/柱派生 frame3d-corotational（与 nonlinear-static 同一套单元）', () => {
+  const result = deriveAnalysisModel(withArcLength())
+  assert.equal(result.model.analysisType, 'arc-length', '分析类型必须进 IR（结果绑定输入）')
+  assert.ok(result.model.elements.length > 0)
+  for (const element of result.model.elements) {
+    assert.equal(
+      element.type,
+      'frame3d-corotational',
+      '弧长法把 λ 当未知量，用的是共旋单元的切线；派生不能退回线性 frame3d',
+    )
+  }
+})
+
+test('派生：arc-length 的 analysisConfig.arcLength 转写进 IR（只写与缺省不同的项）', () => {
+  const both = deriveAnalysisModel(
+    withArcLength({ maxSteps: 150, maxIter: 40, tolerance: 1e-10, psi: 0.05 }),
+  )
+  assert.deepEqual(both.model.analysisOptions, {
+    arcLength: { maxSteps: 150, maxIter: 40, tolerance: 1e-10, psi: 0.05 },
+  })
+  // 等于缺省值的项被归一化掉；只写真正改过的那一项。
+  const mixed = deriveAnalysisModel(
+    withArcLength({
+      maxSteps: DEFAULT_ARCLENGTH.maxSteps,
+      maxIter: DEFAULT_ARCLENGTH.maxIter,
+      tolerance: 1e-10,
+      psi: DEFAULT_ARCLENGTH.psi,
+    }),
+  )
+  assert.deepEqual(
+    mixed.model.analysisOptions,
+    { arcLength: { tolerance: 1e-10 } },
+    '写了缺省值也不进 IR，否则同一组参数会有两种写法与两个哈希',
+  )
+  // 空对象与缺省同义：IR 不写 analysisOptions。
+  assert.equal(
+    deriveAnalysisModel(withArcLength({})).model.analysisOptions,
+    undefined,
+    '空对象与"没特别要求"同义，不白改哈希',
+  )
+})
+
+test('派生：arc-length 省略参数与显式抄缺省值 → 同一份 IR 与同一 inputHash', () => {
+  const omitted = deriveAnalysisModel(withArcLength())
+  const bothDefaults = deriveAnalysisModel(
+    withArcLength({
+      maxSteps: DEFAULT_ARCLENGTH.maxSteps,
+      maxIter: DEFAULT_ARCLENGTH.maxIter,
+      tolerance: DEFAULT_ARCLENGTH.tolerance,
+      psi: DEFAULT_ARCLENGTH.psi,
+    }),
+  )
+  assert.deepEqual(bothDefaults.model, omitted.model)
+  assert.equal(hashAnalysisModel(bothDefaults.model), hashAnalysisModel(omitted.model))
+})
+
+test('派生：arc-length 路径参数进入 inputHash（换参数必须让旧结果过期）', () => {
+  const base = deriveAnalysisModel(withArcLength())
+  for (const [label, settings] of [
+    ['maxSteps', { maxSteps: 200 }],
+    ['maxIter', { maxIter: 80 }],
+    ['tolerance', { tolerance: 1e-10 }],
+    ['psi', { psi: 0.05 }],
+  ] as const) {
+    const changed = deriveAnalysisModel(withArcLength(settings))
+    assert.notEqual(
+      hashAnalysisModel(changed.model),
+      hashAnalysisModel(base.model),
+      `${label} 决定路径怎么走，必须进哈希（否则旧路径会被当成同一份输入的结果）`,
+    )
+  }
+})
+
+test('派生：arc-length 的 analysisConfig.arcLength 非法 → 显式失败（不交给内核静默退回缺省）', () => {
+  // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束：用 unknown 直接构造坏数据。
+  const withRawArcLength = (value: unknown): StructModel => {
+    const base = withAnalysisType('arc-length')
+    return {
+      ...base,
+      analysisConfig: { ...base.analysisConfig!, arcLength: value as ArcLengthSettings },
+    }
+  }
+  for (const [settings, pattern] of [
+    [{ maxSteps: 0 }, /analysis-arc-length-max-steps-invalid/],
+    [{ maxSteps: 2.5 }, /analysis-arc-length-max-steps-invalid/],
+    [{ maxIter: 0 }, /analysis-arc-length-max-iter-invalid/],
+    [{ maxIter: 1.5 }, /analysis-arc-length-max-iter-invalid/],
+    [{ tolerance: 0 }, /analysis-arc-length-tolerance-invalid/],
+    [{ tolerance: Number.NaN }, /analysis-arc-length-tolerance-invalid/],
+    [{ psi: 0 }, /analysis-arc-length-psi-invalid/],
+    [{ psi: Number.POSITIVE_INFINITY }, /analysis-arc-length-psi-invalid/],
+    [42, /analysis-arc-length-invalid/],
+  ] as const) {
+    assert.throws(
+      () => deriveAnalysisModel(withRawArcLength(settings)),
+      pattern,
+      `arcLength=${JSON.stringify(settings)} 必须显式失败`,
+    )
+  }
+})
+
+test('派生：arc-length + 板/墙 → 仍派生 shell4，warning 文案写明"弧长法"', () => {
+  const result = deriveAnalysisModel(
+    slabModel({
+      analysisConfig: {
+        type: 'arc-length',
+        discretization: { segmentsPerMember: 1 },
+        assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+      },
+    }),
+  )
+  assert.ok(
+    result.model.elements.some((element) => element.type === 'shell4'),
+    '板/墙在弧长法下仍派生线性壳（内核没有共旋壳）',
+  )
+  const warning = result.warnings.find(
+    (candidate) => candidate.code === 'shell-linear-in-nonlinear-static',
+  )
+  assert.ok(warning, 'warnings=[] 会让用户以为整条路径都是大位移')
+  assert.ok(warning.message.includes('弧长法（arc-length）'), '文案必须说明这是弧长法')
+  assert.ok(warning.message.includes('板/墙仍按小位移线性壳计算'))
+})
+
+test('派生：arc-length + plasticHinge → 派生共旋单元 + warning 明确"该分析类型不会用塑性铰"', () => {
+  const base = withArcLength()
+  const document: StructModel = {
+    ...base,
+    members: base.members.map((member, index) =>
+      index === 0
+        ? {
+            ...member,
+            plasticHinge: {
+              i: { my: 1e5, mz: 1.2e5 },
+              j: { my: 1e5, mz: 1.2e5 },
+            },
+          }
+        : member,
+    ),
+  }
+  const result = deriveAnalysisModel(document)
+  const withHinge = result.model.elements.find((element) => element.id === 1)
+  assert.equal(
+    withHinge?.type,
+    'frame3d-corotational',
+    '弧长法不接塑性铰：设铰的构件也派生共旋单元，而不是 frame3d-plastic',
+  )
+  assert.equal(
+    withHinge?.props?.['plastic'],
+    undefined,
+    '不生效的塑性铰不能写进 props（否则是个没人解释的键，还会白改哈希）',
+  )
+  const warning = result.warnings.find((candidate) => candidate.code === 'plastic-hinge-ignored')
+  assert.ok(warning, '塑性铰被忽略必须留下 warning，不能静默')
+  assert.match(warning.message, /不会用塑性铰/)
+  assert.match(warning.message, /nonlinear-static/)
+})
+
+test('派生：arc-length 与 nonlinear-static 是两份不同的输入（分析类型进哈希）', () => {
+  const arc = deriveAnalysisModel(withArcLength())
+  const nonlinear = deriveAnalysisModel(withAnalysisType('nonlinear-static'))
+  // 单元类型相同、荷载相同，只有 analysisType 不同；结果语义不同（整条路径 vs 终态），
+  // 必须换哈希，否则旧的非线性终态结果会被当成弧长法结果的有效缓存。
+  assert.notEqual(hashAnalysisModel(arc.model), hashAnalysisModel(nonlinear.model))
 })
 
 /* ────────────── 分析类型决定单元类型：nonlinear-static ────────────── */

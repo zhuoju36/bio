@@ -1819,9 +1819,10 @@ test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只�
     ['frame3d-corotational'],
     'nonlinear-static 必须派生共旋单元（线性 frame3d 会把大位移算成线性解）',
   )
-  // 指纹已升到 v22：v19 = 塑性铰进入派生，v20 = 塑性截面模量进入 props，
-  // v21 = P-Δ 缺省参数归一化，v22 = 双向板虚面导荷改为真实折线（折点切分 + ramp）。
-  assert.equal(run.derivedFingerprint, 'default/v23')
+  // 指纹已升到 v24：v19 = 塑性铰进入派生，v20 = 塑性截面模量进入 props，
+  // v21 = P-Δ 缺省参数归一化，v22 = 双向板虚面导荷改为真实折线（折点切分 + ramp），
+  // v23 = 斜杆截面轴修正，v24 = 弧长法分析类型（arc-length 派生共旋单元）。
+  assert.equal(run.derivedFingerprint, 'default/v24')
 })
 
 test('run：nonlinear-static 带 2 条组合且不传 caseName → skippedCombinations 两条、不交给求解器', async () => {
@@ -2025,6 +2026,246 @@ test('run：nonlinear-static 但求解器没返回 nonlinear 字段 → 显式�
   await assert.rejects(workbench.run(), /没有返回 nonlinear/)
 })
 
+/* ────────────────── 弧长法编排（arc-length） ────────────────── */
+
+const ARC_LENGTH_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+  type: 'arc-length',
+  discretization: { segmentsPerMember: 1 },
+  assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+}
+
+/**
+ * 一份能通过弧长法 IR 校验的文档：**一条工况、只有结点集中力**。
+ *
+ * 与非线性同一套限制（无自重、无单元荷载、无释放/弹簧/指定位移），所以不能复用
+ * `loadedDocument()`（它的 line load 会派生 `elementLoads`、且有两个工况）。
+ */
+function arcLengthDocument(): ProjectDocument {
+  return beamDocument({
+    nextId: 6,
+    patterns: [
+      {
+        id: 5,
+        name: '顶点力',
+        kind: 'dead',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+      },
+    ],
+    loadCases: [{ id: 5, name: '顶点力', patterns: [{ patternId: 5, factor: 1 }] }],
+    loadCombinations: [],
+    analysisConfig: ARC_LENGTH_ANALYSIS_CONFIG,
+  })
+}
+
+/** 同一份弧长法文档，但带**两条**荷载组合（必须进 skippedCombinations）。 */
+function arcLengthDocumentWithCombinations(): ProjectDocument {
+  return {
+    ...arcLengthDocument(),
+    nextId: 8,
+    loadCombinations: [
+      { id: 6, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 5, factor: 1.2 }] },
+      { id: 7, name: '标准组合', kind: 'characteristic', factors: [{ caseId: 5, factor: 1.0 }] },
+    ],
+  }
+}
+
+/**
+ * 弧长法结果替身：一条参考工况 + 整条路径（λ 与位移范数）。
+ *
+ * `limitPoint=true` 时路径先升到 λ=1（第 `steps/2` 点）再下降到 0.5 —— 模拟
+ * 越过载荷极限点后的峰后段；`finalLoadFactor` 默认由末点决定（不是 1）。
+ */
+function arcLengthResult(
+  solverId: string,
+  overrides: {
+    readonly converged?: boolean
+    readonly steps?: number
+    readonly limitPoint?: boolean
+    readonly finalLoadFactor?: number
+  } = {},
+): SolveResult {
+  const converged = overrides.converged ?? true
+  const steps = overrides.steps ?? 20
+  const hasLimitPoint = overrides.limitPoint ?? true
+  const peakIndex = Math.floor(steps / 2)
+  const path: { loadFactor: number; displacementNorm: number }[] = []
+  for (let index = 0; index <= steps; index++) {
+    const loadFactor = hasLimitPoint
+      ? index <= peakIndex
+        ? index / peakIndex
+        : 1 - (0.5 * (index - peakIndex)) / Math.max(1, steps - peakIndex)
+      : index / steps
+    path.push({ loadFactor, displacementNorm: index * 0.01 })
+  }
+  if (overrides.finalLoadFactor !== undefined) {
+    const last = path.at(-1)
+    if (last !== undefined) {
+      path[path.length - 1] = { ...last, loadFactor: overrides.finalLoadFactor }
+    }
+  }
+  const finalPoint = path.at(-1) ?? { loadFactor: 0, displacementNorm: 0 }
+  return {
+    cases: {
+      顶点力: {
+        displacements: Float64Array.from({ length: 12 }, (_, index) =>
+          index === 8 ? -0.2 * finalPoint.loadFactor : 0,
+        ),
+      },
+    },
+    arcLength: {
+      steps,
+      converged,
+      path,
+      finalDisplacements: Float64Array.from({ length: 12 }, (_, index) =>
+        index === 8 ? -0.2 * finalPoint.loadFactor : 0,
+      ),
+      finalReactions: new Float64Array(12),
+      limitPointDetected: hasLimitPoint,
+      ...(hasLimitPoint
+        ? { limitPoint: path[peakIndex] ?? { loadFactor: 0, displacementNorm: 0 } }
+        : {}),
+    },
+    provenance: {
+      solverId,
+      solverVersion: '9.9.9-test',
+      inputHash: 'arc-length-input',
+      elementTypes: ['frame3d-corotational'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+}
+
+test('run：arc-length 走同一条管线，返回路径摘要、cases 只有一条参考工况、单元为共旋', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'arc-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'arc-length'],
+    // 无极限点的路径：这条用例只验证管线与单元选型，不引入 warning。
+    solve: async () => arcLengthResult('arc-solver', { limitPoint: false, finalLoadFactor: 1 }),
+  })
+  solvers.register(solver)
+  workbench.open(arcLengthDocument())
+
+  const run = await workbench.run()
+
+  assert.equal(run.analysisType, 'arc-length')
+  assert.ok(run.result.arcLength, '应缓存弧长法结果')
+  assert.equal(run.result.arcLength.converged, true)
+  assert.equal(run.result.arcLength.steps, 20)
+  assert.deepEqual(
+    Object.keys(run.result.cases),
+    ['顶点力'],
+    '弧长法不按工况叠加，cases 只保留一条参考工况（末态）',
+  )
+  assert.equal(run.result.nonlinear, undefined, '不能把弧长法结果塞进 nonlinear（形状不同）')
+  assert.equal(run.warnings, undefined, '未越过极限点时不凭空产生警告（缺省 ≠ 空数组）')
+  assert.equal(resultChanged.length, 1)
+
+  const passed = solver.calls[0]!.model
+  assert.equal(passed.analysisType, 'arc-length')
+  assert.deepEqual(
+    passed.elements.map((element) => element.type),
+    ['frame3d-corotational'],
+    'arc-length 必须派生共旋单元（弧长法用的是共旋切线）',
+  )
+  assert.equal(run.derivedFingerprint, 'default/v24')
+})
+
+test('run：arc-length 越过极限点 → 返回结果 + warning（末态不是设计荷载下的静力解）', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'arc-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'arc-length'],
+    solve: async () => arcLengthResult('arc-solver', { limitPoint: true }),
+  })
+  solvers.register(solver)
+  workbench.open(arcLengthDocument())
+
+  const run = await workbench.run()
+
+  // 越过极限点不是失败：那正是弧长法要回答的问题；但结果必须带警告。
+  assert.equal(run.result.arcLength?.limitPointDetected, true)
+  assert.ok(run.warnings !== undefined && run.warnings.length > 0, '越过极限点必须给 warning')
+  const warning = run.warnings.join('\n')
+  assert.match(warning, /越过极限点/)
+  assert.match(warning, /末态不是设计荷载下的静力解/)
+  assert.match(warning, /极限荷载/, '警告要说明极限荷载怎么由极限点换算')
+  assert.equal(resultChanged.length, 1, '警告不阻断缓存与事件')
+})
+
+test('run：arc-length 未走完请求的步数 → 显式失败（消息含步数 / 末态 λ / 可操作建议），不缓存', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'arc-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'arc-length'],
+    solve: async () =>
+      arcLengthResult('arc-solver', { converged: false, steps: 7, limitPoint: false }),
+  })
+  solvers.register(solver)
+  workbench.open(arcLengthDocument())
+
+  await assert.rejects(workbench.run(), (error: unknown) => {
+    const message = String(error)
+    assert.match(message, /弧长法分析未走完/)
+    assert.match(message, /已完成 7 步/, '消息必须含实际完成的步数')
+    assert.match(message, /maxSteps/, '消息应给出可操作的调整方向')
+    assert.match(message, /psi/, '消息应提示首步载荷因子也能影响路径')
+    return true
+  })
+  assert.equal(workbench.result(), undefined, '不完整路径不得缓存')
+  assert.equal(resultChanged.length, 0)
+})
+
+test('run：arc-length 带 2 条组合 → skippedCombinations 两条、不交给求解器', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'arc-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'arc-length'],
+    solve: async () => arcLengthResult('arc-solver', { limitPoint: false, finalLoadFactor: 1 }),
+  })
+  solvers.register(solver)
+  workbench.open(arcLengthDocumentWithCombinations())
+
+  const run = await workbench.run()
+
+  assert.equal(run.caseName, undefined, '完整求解不写 caseName')
+  assert.equal(run.skippedCombinations?.length, 2)
+  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合', '标准组合'])
+  for (const skipped of run.skippedCombinations ?? []) {
+    assert.match(skipped.reason, /不按荷载组合叠加/)
+    assert.match(skipped.reason, /弧长法/)
+  }
+  // 组合对弧长法没有入口：不交给求解器，避免"组合看起来参与了计算"。
+  assert.deepEqual(solver.calls[0]!.model.combinations, [])
+})
+
+test('run：arc-length 但求解器没返回 arcLength 字段 → 显式失败（契约不一致）', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'arc-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'arc-length'],
+    solve: async () => ({
+      cases: { 顶点力: { displacements: new Float64Array(12) } },
+      provenance: {
+        solverId: 'arc-solver',
+        solverVersion: '9.9.9-test',
+        inputHash: 'arc-input',
+        elementTypes: ['frame3d-corotational'],
+        timestamp: new Date(0).toISOString(),
+      },
+    }),
+  })
+  solvers.register(solver)
+  workbench.open(arcLengthDocument())
+
+  await assert.rejects(workbench.run(), /没有返回 arcLength/)
+})
+
 /* ────────────────── P-Δ（p-delta）编排 ────────────────── */
 
 const PDELTA_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
@@ -2139,7 +2380,7 @@ test('run：p-delta 走同一条管线，返回 pDelta、cases 只有一条参�
     'P-Δ 的几何刚度由求解器迭代，不派生共旋单元',
   )
   assert.equal(passed.analysisOptions, undefined, '缺省参数由求解器按 DEFAULT_PDELTA 给')
-  assert.equal(run.derivedFingerprint, 'default/v23')
+  assert.equal(run.derivedFingerprint, 'default/v24')
 })
 
 test('run：p-delta 带 2 条组合 → skippedCombinations 两条、组合不交给求解器', async () => {

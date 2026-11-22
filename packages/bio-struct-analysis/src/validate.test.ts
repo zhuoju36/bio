@@ -1405,3 +1405,193 @@ test('几何非线性静力：畸形输入不抛异常（loadCases 缺字段 / �
   })
   assert.doesNotThrow(() => validateAnalysisModel(badRelease, corotationalTypes()))
 })
+
+/* ────────────────────── 弧长法（arc-length） ────────────────────── */
+
+/**
+ * 一份合法的弧长法 IR：与 {@link nonlinearModel} 同一套共旋单元与荷载。
+ *
+ * 弧长法与非线性静力共用共旋单元路径，能力边界也相同（无自重 / 无单元荷载 /
+ * 无释放 / 无节点弹簧），**额外**不接受非零指定位移。
+ */
+function arcLengthModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  return { ...nonlinearModel(), analysisType: 'arc-length', ...overrides }
+}
+
+test('分析类型：arc-length 不再报"未实现"，缺省路径参数合法', () => {
+  const report = validateAnalysisModel(arcLengthModel(), corotationalTypes())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.ok(!codes(report.issues).includes('analysis-type-unimplemented'))
+  assert.ok(!codes(report.issues).includes('analysis-type-unknown'))
+})
+
+test('弧长法：maxSteps / maxIter / tolerance / psi 非法各报 error（4 类坏值）', () => {
+  const cases: readonly [Readonly<Record<string, unknown>>, string][] = [
+    [{ maxSteps: 0 }, 'analysis-options-arc-length-max-steps-invalid'],
+    [{ maxSteps: 2.5 }, 'analysis-options-arc-length-max-steps-invalid'],
+    [{ maxIter: 0 }, 'analysis-options-arc-length-max-iter-invalid'],
+    [{ maxIter: -1 }, 'analysis-options-arc-length-max-iter-invalid'],
+    [{ tolerance: 0 }, 'analysis-options-arc-length-tolerance-invalid'],
+    [{ tolerance: Number.NaN }, 'analysis-options-arc-length-tolerance-invalid'],
+    [{ psi: 0 }, 'analysis-options-arc-length-psi-invalid'],
+    [{ psi: Number.POSITIVE_INFINITY }, 'analysis-options-arc-length-psi-invalid'],
+  ]
+  for (const [settings, expected] of cases) {
+    const report = validateAnalysisModel(
+      arcLengthModel({ analysisOptions: { arcLength: settings } }),
+      corotationalTypes(),
+    )
+    assert.equal(report.ok, false, `arcLength=${JSON.stringify(settings)} 必须报 error`)
+    assert.ok(
+      codes(report.issues).includes(expected),
+      `arcLength=${JSON.stringify(settings)} 应报 ${expected}：${codes(report.issues).join(', ')}`,
+    )
+  }
+})
+
+test('弧长法：合法的四项参数通过校验；null / 缺省视为"未指定"', () => {
+  const legal = validateAnalysisModel(
+    arcLengthModel({
+      analysisOptions: { arcLength: { maxSteps: 150, maxIter: 40, tolerance: 1e-10, psi: 0.05 } },
+    }),
+    corotationalTypes(),
+  )
+  assert.equal(legal.ok, true, JSON.stringify(legal.issues))
+
+  for (const arcLength of [undefined, null]) {
+    const report = validateAnalysisModel(
+      foreign<AnalysisModel>({
+        ...arcLengthModel(),
+        analysisOptions: { arcLength },
+      }),
+      corotationalTypes(),
+    )
+    assert.equal(report.ok, true, `arcLength=${String(arcLength)} 应视为未指定`)
+  }
+})
+
+test('弧长法：arcLength 不是对象 → error（报问题并继续，不抛异常）', () => {
+  const report = validateAnalysisModel(
+    foreign<AnalysisModel>({
+      ...arcLengthModel(),
+      analysisOptions: { arcLength: 42 },
+    }),
+    corotationalTypes(),
+  )
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'analysis-options-arc-length-invalid')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+})
+
+test('弧长法：参数给在非 arc-length 模型上只报 warning（参数无作用，但模型能算）', () => {
+  const report = validateAnalysisModel(
+    nonlinearModel({ analysisOptions: { arcLength: { maxSteps: 150 } } }),
+    corotationalTypes(),
+  )
+  const issue = report.issues.find((item) => item.code === 'analysis-options-arc-length-ignored')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(report.ok, true)
+})
+
+test('弧长法：工况带 gravity ≠ 0 报 error（内核弧长路径没有重力项）', () => {
+  const report = validateAnalysisModel(
+    arcLengthModel({
+      loadCases: [{ name: '恒载', gravity: 1, forces: [{ node: 2, dof: 2, value: -1000 }] }],
+    }),
+    corotationalTypes(),
+  )
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'loadcase-gravity-in-nonlinear')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /弧长法（arc-length）/, '文案要写明是弧长法，不能误称几何非线性静力')
+})
+
+test('弧长法：工况带单元均布荷载报 error（共旋单元不支持 udl）', () => {
+  const report = validateAnalysisModel(
+    arcLengthModel({
+      loadCases: [
+        { name: '恒载', elementLoads: [{ element: 1, components: [0, -1000, 0, 0, 0, 0] }] },
+      ],
+    }),
+    corotationalTypes(),
+  )
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'loadcase-element-loads-in-nonlinear')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /弧长法（arc-length）/)
+})
+
+test('弧长法：非零弹簧报 error（弧长装配不含节点弹簧）', () => {
+  const report = validateAnalysisModel(
+    arcLengthModel({
+      restraints: [{ node: 1, fixed: 0b111111, springs: [0, 0, 5e6, 0, 0, 0] }],
+    }),
+    corotationalTypes(),
+  )
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'restraint-springs-in-nonlinear')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /弧长法（arc-length）/)
+  assert.match(issue.message, /solveArcLength/)
+  assert.match(issue.message, /不包含节点弹簧/)
+})
+
+test('弧长法：端部释放报 error（共旋单元没有 hinge 入口）', () => {
+  const model = arcLengthModel()
+  model.elements[0] = { ...model.elements[0]!, releases: { i: ['ry'] } }
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'element-release-in-nonlinear')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.match(issue.message, /弧长法（arc-length）/)
+})
+
+test('弧长法：非零指定位移报 error（内核要求单一参考荷载比例加载）', () => {
+  const report = validateAnalysisModel(
+    arcLengthModel({
+      restraints: [
+        { node: 1, fixed: 0b111111, settlement: [0, 0, 0, 0, 0, 0] },
+        { node: 1, fixed: 0b111111, settlement: [0, -0.01, 0, 0, 0, 0] },
+      ],
+    }),
+    corotationalTypes(),
+  )
+  assert.equal(report.ok, false)
+  const issues = report.issues.filter(
+    (item) => item.code === 'restraint-settlement-in-arc-length',
+  )
+  assert.equal(issues.length, 1, '只有非零分量才报：全 0 沉降等价于固定')
+  assert.match(issues[0]!.message, /单一参考荷载/)
+  assert.match(issues[0]!.message, /nonlinear-static/)
+})
+
+test('弧长法：全 0 沉降等价于固定，不报能力问题', () => {
+  const report = validateAnalysisModel(
+    arcLengthModel({
+      restraints: [{ node: 1, fixed: 0b111111, settlement: [0, 0, 0, 0, 0, 0] }],
+    }),
+    corotationalTypes(),
+  )
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+})
+
+test('弧长法：畸形输入不抛异常（loadCases 缺字段 / arcLength 是数组）', () => {
+  assert.doesNotThrow(() =>
+    validateAnalysisModel(
+      foreign<AnalysisModel>({
+        ...arcLengthModel(),
+        loadCases: [{ name: '恒载', gravity: 'self' }],
+      }),
+      corotationalTypes(),
+    ),
+  )
+  assert.doesNotThrow(() =>
+    validateAnalysisModel(
+      foreign<AnalysisModel>({
+        ...arcLengthModel(),
+        analysisOptions: { arcLength: [] },
+      }),
+      corotationalTypes(),
+    ),
+  )
+})

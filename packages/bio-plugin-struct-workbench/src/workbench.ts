@@ -161,6 +161,9 @@ interface SolverInput {
  *  - `buckling`：用**一条参考工况**作参考荷载（临界荷载 ÷ 该工况荷载）；
  *  - `time-history`：一次只跑**一条**工况的时间序列；
  *  - `nonlinear-static`：一次只跑**一条**参考荷载工况，非线性不可叠加；
+ *  - `arc-length`：一次只跑**一条**参考荷载工况。它跟踪的是"该参考荷载从 0 开始的
+ *    整条平衡路径"，载荷因子 λ 本身是未知量，不存在"把两条工况的结果按系数叠加"
+ *    这回事；
  *  - `p-delta`：一次只跑**一条**参考荷载工况。它是线性二阶、但每轮几何刚度
  *    都依赖该工况的轴力，按组合系数叠加会破坏"几何刚度 ↔ 轴力"的对应关系
  *    （叠加出来的轴力不对应任何一次迭代的构形），所以与非线性同样处理。
@@ -174,13 +177,14 @@ const NON_STACKING_ANALYSIS_TYPES: readonly AnalysisType[] = [
   'buckling',
   'time-history',
   'nonlinear-static',
+  'arc-length',
   'p-delta',
 ]
 
 /** 组合因为"分析类型不叠加"被跳过时的统一原因（记录给界面 / 工具表）。 */
 const NON_STACKING_COMBINATION_REASON =
   '该分析类型不按荷载组合叠加（模态/屈曲用参考工况、时程用单条工况、' +
-  '非线性/P-Δ 用参考荷载且几何刚度依赖该工况的轴力）'
+  '非线性/弧长法/P-Δ 用参考荷载或整条路径，不能按组合系数叠加）'
 
 /**
  * 编排实现。
@@ -1014,13 +1018,14 @@ export class StructWorkbench implements StructAnalysisService {
     // 交给求解器只会换来"组合引用了未求解的工况"的报错，等于逼用户先删组合；
     // 所以这里过滤掉它们，并**如实记进 AnalysisRun.skippedCombinations**（不静默丢）。
     //
-    // 模态 / 屈曲 / 时程 / 几何非线性静力 / P-Δ 根本**不按组合叠加**（见
+    // 模态 / 屈曲 / 时程 / 几何非线性静力 / 弧长法 / P-Δ 根本**不按组合叠加**（见
     // NON_STACKING_ANALYSIS_TYPES）：它们的 `cases` 里不会出现组合，所以无论
     // 有没有 `caseName`，模型里的每条组合都必须记进 skippedCombinations。
     // 只在这一句里报告是不够的——漏报会让"组合少算了"表现成"结果完整"。
     //
-    // 屈曲的 caseName 含义是"参考荷载工况"，时程 / 非线性 / P-Δ 的 caseName 含义是
-    // "选这一条工况"（非线性与 P-Δ 的参考荷载只允许一个工况），过滤后正好只把它交给求解器。
+    // 屈曲的 caseName 含义是"参考荷载工况"，时程 / 非线性 / 弧长法 / P-Δ 的 caseName
+    // 含义是"选这一条工况"（非线性、弧长法与 P-Δ 的参考荷载只允许一个工况），
+    // 过滤后正好只把它交给求解器。
     const solverInput = this.#solverInput(model, options.caseName, analysisType)
 
     // ── 5. 输入哈希 ────────────────────────────────────────────
@@ -1196,6 +1201,51 @@ export class StructWorkbench implements StructAnalysisService {
       }
     }
 
+    // ── 7d. 弧长法：不完整路径当失败，越过极限点返回 + 警告 ─────
+    // 与非线性/P-Δ 同一立场，但判定对象是**路径**而不是终态：
+    //  - `converged=false`：某步折半重试仍不收敛，路径在极限点附近断了。已收敛的
+    //    路径点有诊断价值，但末态不是"完整路径的终点"，缓存它会让用户以为
+    //    已经走完了请求的步数；
+    //  - `limitPointDetected=true`：路径越过载荷极限点，末态落在峰后/远分支上，
+    //    **不是设计荷载下的静力解**。它不能抛错——越过极限点恰恰是弧长法要回答的
+    //    问题（极限荷载、后屈曲路径）；但必须 warning，否则用户会把峰后构形
+    //    当成正常静力结果。
+    if (analysisType === 'arc-length') {
+      const arcLength = result.arcLength
+      if (arcLength === undefined) {
+        throw new Error(
+          `分析类型是 arc-length，但求解器 ${solver.solverId} 没有返回 arcLength 字段：` +
+            '求解器没有按契约返回路径 / 收敛信息，结果无法判定是否走完请求的步数，因此不缓存。',
+        )
+      }
+      const finalLoadFactor = arcLength.path.at(-1)?.loadFactor
+      if (!arcLength.converged) {
+        throw new Error(
+          '弧长法分析未走完请求的增量步数，末态不完整、结果不可用：' +
+            `已完成 ${arcLength.steps} 步，末态载荷因子 ` +
+            `${finalLoadFactor === undefined ? '未知' : String(finalLoadFactor)}。` +
+            '可能原因：① 最大步数太小（增大 analysisOptions.arcLength.maxSteps）；' +
+            '② 每步迭代上限太小 / 容差过严（检查 maxIter / tolerance）；' +
+            '③ 首步载荷因子或弧长半径不合适（调整 psi，经验值 0.05–0.2）；' +
+            '④ 结构在加载路径上机构化或切线刚度奇异。' +
+            '已收敛的路径点仍有诊断价值，但不会把半条路径的末态当成完整结果缓存。',
+        )
+      }
+      if (arcLength.limitPointDetected === true) {
+        const limit = arcLength.limitPoint
+        analysisWarnings.push(
+          '路径越过极限点，末态不是设计荷载下的静力解：' +
+            (limit === undefined
+              ? ''
+              : `首个载荷极限点 λ=${String(limit.loadFactor)}、位移范数 ${String(limit.displacementNorm)}；`) +
+            `末态载荷因子 ${finalLoadFactor === undefined ? '未知' : String(finalLoadFactor)}。` +
+            '极限荷载 = 极限点 λ × 参考工况荷载；末态落在峰后/远分支上，' +
+            '只能用于观察后屈曲路径，**不得**作为设计荷载下的位移/内力/应力依据。' +
+            '要得到设计荷载下的静力解，请在极限荷载以下用 linear / nonlinear-static 复核。',
+        )
+      }
+    }
+
     // ── 8. 缓存 + 通知 ─────────────────────────────────────────
     const finishedAt = this.#now()
     const run: AnalysisRun = {
@@ -1306,7 +1356,7 @@ export class StructWorkbench implements StructAnalysisService {
    *    - 给了 `caseName`：只保留该工况，并**滤掉**引用了其他工况的组合——
    *      它们交出去只会让求解器报"组合引用了未求解的工况"，等于逼用户先删组合。
    *      滤掉的组合连原因一起返回，由调用方写进 `AnalysisRun.skippedCombinations`。
-   *  - **不按组合叠加的类型**（{@link NON_STACKING_ANALYSIS_TYPES}，含 p-delta）：
+   *  - **不按组合叠加的类型**（{@link NON_STACKING_ANALYSIS_TYPES}，含 arc-length / p-delta）：
    *    组合一律不交给求解器，**无论是否给 `caseName`**；模型里的每条组合都带
    *    {@link NON_STACKING_COMBINATION_REASON} 记进 `skippedCombinations`。
    *    这类分析的结果里本来就不会出现组合，不报告就等于"组合静默消失"。

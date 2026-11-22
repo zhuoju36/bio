@@ -3539,6 +3539,110 @@ test('非 p-delta 类型给了 pDelta → warning（参数无作用，但文档�
   assert.equal(report.ok, true, '参数无作用只是提示，不阻断')
 })
 
+/* ────────────────────── 弧长法（arc-length）文档设置 ────────────────────── */
+
+/** 把 baseDocument 切成 arc-length，并按需挂 arcLength 参数 / 构件补丁（可传坏值）。 */
+function arcLengthDocument(
+  patch: {
+    readonly settings?: unknown
+    readonly analysisType?: string
+    readonly memberPatch?: Record<string, unknown>
+  } = {},
+): ProjectDocument {
+  const base = baseDocument()
+  return imported({
+    ...(patch.memberPatch === undefined
+      ? {}
+      : {
+          members: [
+            { ...first(base.members), ...patch.memberPatch },
+            ...base.members.slice(1),
+          ],
+        }),
+    analysisConfig: {
+      ...base.analysisConfig,
+      type: patch.analysisType ?? 'arc-length',
+      ...(patch.settings === undefined ? {} : { arcLength: patch.settings }),
+    },
+  })
+}
+
+test('弧长法文档：type=arc-length 是已知类型，缺省参数合法', () => {
+  const report = validateProjectDocument(arcLengthDocument(), baseRegistries())
+  assert.ok(
+    !codes(report.issues).includes('analysis-type-unknown'),
+    `arc-length 是已知类型：${codes(report.issues).join(', ')}`,
+  )
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+})
+
+test('弧长法文档：maxSteps / maxIter / tolerance / psi 非法各报 error（内核会静默退回缺省）', () => {
+  for (const settings of [
+    { maxSteps: 0 },
+    { maxSteps: 2.5 },
+    { maxIter: 0 },
+    { tolerance: 0 },
+    { tolerance: Number.NaN },
+    // psi 是首步载荷因子：0 / 负数 / 非有限在内核里都会被当成"未指定 → 0.1"，
+    // 静默替换用户写下的配置，所以文档层必须报 error。
+    { psi: 0 },
+    { psi: -0.1 },
+    { psi: Number.NaN },
+    { psi: Number.POSITIVE_INFINITY },
+  ]) {
+    const report = validateProjectDocument(arcLengthDocument({ settings }), baseRegistries())
+    assert.equal(report.ok, false, `settings=${JSON.stringify(settings)} 必须报 error`)
+    assert.ok(
+      codes(report.issues).some((code) => code.startsWith('analysis-arc-length-')),
+      `settings=${JSON.stringify(settings)} 要给出弧长法参数问题码：${codes(report.issues).join(', ')}`,
+    )
+  }
+})
+
+test('弧长法文档：arcLength 不是对象 → error（不抛异常，报问题并继续）', () => {
+  const report = validateProjectDocument(arcLengthDocument({ settings: 42 }), baseRegistries())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((candidate) => candidate.code === 'analysis-arc-length-invalid')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /maxSteps/)
+})
+
+test('非 arc-length 类型给了 arcLength → warning（参数无作用，但文档仍能打开与求解）', () => {
+  const report = validateProjectDocument(
+    arcLengthDocument({ settings: { maxSteps: 150 }, analysisType: 'linear' }),
+    baseRegistries(),
+  )
+  const issue = report.issues.find((candidate) => candidate.code === 'analysis-arc-length-unused')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(report.ok, true, '参数无作用只是提示，不阻断')
+})
+
+test('弧长法文档：beta≠0 → error（共旋单元没有 Iyz 耦合）；文案写明是弧长法', () => {
+  const issues = issuesOf(arcLengthDocument({ memberPatch: { beta: 0.2 } }))
+  const issue = issues.find((candidate) => candidate.code === 'member-beta-nonlinear')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /弧长法分析（arc-length）/)
+})
+
+test('弧长法文档：非零 offsets → error（共旋单元没有刚臂偏移）；文案写明是弧长法', () => {
+  const issues = issuesOf(
+    arcLengthDocument({ memberPatch: { offsets: { j: [0, 0, 0.2] } } }),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'member-offsets-nonlinear')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /弧长法分析（arc-length）/)
+})
+
+test('弧长法文档：plasticHinge → warning（该分析类型不会用塑性铰，不阻断打开）', () => {
+  const issues = issuesOf(
+    docWithPlasticHinge(VALID_PLASTIC_HINGE, 'arc-length'),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'member-plastic-hinge-unused')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /不会用塑性铰/)
+  assert.match(issue?.message ?? '', /arc-length/)
+})
+
 function withFirstMember(patch: Record<string, unknown>): ProjectDocument {
   const base = baseDocument()
   return imported({
@@ -3816,7 +3920,7 @@ const VALID_PLASTIC_HINGE = {
 /** 在梁（id=1）上挂一个 plasticHinge，并指定分析类型；其余字段取最小自洽文档。 */
 function docWithPlasticHinge(
   plasticHinge: unknown,
-  analysisType: 'linear' | 'nonlinear-static' = 'nonlinear-static',
+  analysisType: 'linear' | 'nonlinear-static' | 'arc-length' = 'nonlinear-static',
   memberOverrides: Record<string, unknown> = {},
 ): ProjectDocument {
   const base = baseDocument()

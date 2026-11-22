@@ -393,6 +393,21 @@ export const DEFAULT_PDELTA = {
 } as const
 
 /**
+ * 弧长法参数的缺省值。
+ *
+ * 与内核 `fem-core/src/arclength.rs` 的 `ArcLengthOptions::default()` 对齐
+ * （wasm 入口 `solveArcLength` 也按 `max_steps = 0 → 100`、`max_iter = 0 → 50`、
+ * `tolerance = 0 → 1e-8`、`psi ≤ 0 或非有限 → 0.1` 解释），目的是让
+ * "bio 缺省"与"直接调内核缺省"走出同一条路径。
+ */
+export const DEFAULT_ARCLENGTH = {
+  maxSteps: 100,
+  maxIter: 50,
+  tolerance: 1e-8,
+  psi: 0.1,
+} as const
+
+/**
  * 分析类型相关的参数。
  *
  * 模态 / 屈曲用得到模态数、时程分析用得到积分参数、几何非线性静力用得到
@@ -440,6 +455,39 @@ export interface AnalysisOptions {
     readonly maxIter?: number
     /** 相对位移收敛容差 `‖u_k − u_{k−1}‖/‖u_k‖`，必须是正的有限数；缺省 1e-6。 */
     readonly tolerance?: number
+  }
+  /**
+   * 弧长法分析的路径参数；只在 `analysisType: 'arc-length'` 时生效。
+   *
+   * 四项都**决定路径本身**：步数决定能追多远、迭代上限决定极限点附近会不会提前
+   * 放弃、容差决定每个路径点的平衡精度、`psi` 决定首步 Δλ（进而决定自适应弧长
+   * 半径的起点）。因此必须进 IR、进 `inputHash`："用哪组参数算的"不能藏在代码里。
+   *
+   * 给出但分析类型不是 arc-length 时，校验报 warning（无意义，不阻断）。
+   * 类型是 arc-length 却整个缺省时**合法**（用 {@link DEFAULT_ARCLENGTH}），
+   * 但**参数本身非法**是 error：内核收到 0 / 负数会**静默退回缺省**，
+   * 用户以为改过的参数实际没生效，路径却看起来算完了。
+   */
+  readonly arcLength?: {
+    /**
+     * 最大增量步数，必须是 ≥ 1 的整数；缺省 {@link DEFAULT_ARCLENGTH}.maxSteps（100）。
+     *
+     * 注意它**不是**"要走到 λ=1"：弧长法没有目标载荷因子。步数不够只意味着
+     * 路径在极限点前/后被截断，`converged` 仍是 `true`（完成请求步数）——
+     * 所以"极限点没出现"也可能只是步数不够。
+     */
+    readonly maxSteps?: number
+    /** 每步 Newton 迭代上限，必须是 ≥ 1 的整数；缺省 50。 */
+    readonly maxIter?: number
+    /** 残差**相对**容差，必须是正的有限数；缺省 1e-8。 */
+    readonly tolerance?: number
+    /**
+     * 首个增量步的载荷因子 Δλ，必须是正的有限数；缺省 0.1（经验值 0.05–0.2）。
+     *
+     * 初始弧长 `Δs₀ = psi·ψ·√2`（`ψ = ‖K₀⁻¹F_ref‖`），因此首步预测恰好
+     * `Δλ = psi`、`‖Δu‖ = psi·ψ`。过大容易在极限点附近一步跨过整段路径。
+     */
+    readonly psi?: number
   }
   /**
    * 时程分析的积分参数；`analysisType: 'time-history'` 时**必填**。

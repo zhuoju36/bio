@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ARCLENGTH,
   DEFAULT_MODAL_COUNT,
   DEFAULT_NONLINEAR,
   DEFAULT_PDELTA,
@@ -25,6 +26,7 @@ import type {
   AnalysisElement,
   AnalysisModel,
   AnalysisType,
+  ArcLengthOutcome,
   BucklingOutcome,
   CaseResult,
   ElementEndForceBasis,
@@ -44,6 +46,7 @@ import { rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
 import type { PrincipalMoments, Vector3 } from '@zhuoju36/bio-struct-model'
 
 import type {
+  FemrsArcLengthResult,
   FemrsBucklingResult,
   FemrsModalResult,
   FemrsModel,
@@ -110,6 +113,12 @@ export const FEMRS_SUPPORTED_TYPES = [
  * `solveNonlinear`（nonlinear-static，共旋单元 + Newton 增量加载）、
  * `solvePDelta`（p-delta，线性单元 + 几何刚度 `K_g` 迭代）。
  *
+ * 弧长法（`arc-length`）自本期接通：单元与 `nonlinear-static` 相同（共旋单元），
+ * 但求解入口是 `solveArcLength`——它把载荷因子 λ 也当未知量，结果是一条**路径**
+ * （见 `ArcLengthOutcome`），而不是"λ=1 的终态"。两条路径**不能互相冒充**：
+ * 力控制遇到极限点时可能跳到远分支，弧长法不会；反过来弧长法的末态也不对应
+ * 任何设计荷载。
+ *
  * P-Δ 与 nonlinear-static **是两条不同的路径**，不能互相冒充：前者是
  * 小转角下"线性刚度 + 几何刚度折减"，后者在变形后构形上做平衡迭代。
  * 反应谱 / pushover 仍不在这里声明：内核没有对应入口，声明了就会被 `pick`
@@ -118,6 +127,7 @@ export const FEMRS_SUPPORTED_TYPES = [
 export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
   'linear',
   'nonlinear-static',
+  'arc-length',
   'p-delta',
   'modal',
   'buckling',
@@ -137,11 +147,14 @@ const DEFAULT_GRAVITY_ACCELERATION = 9.80665
  *  - `'nonlinear'`：几何非线性静力。内核 Newton 装配**只遍历单元**，不含节点
  *    弹簧（会静默忽略），所以非零 `springs` 必须显式拒绝；指定位移则与荷载
  *    一起走 λ 路径，可以传；
+ *  - `'arc-length'`：弧长法。与 `'nonlinear'` 共用共旋单元装配，因此同样拒绝
+ *    节点弹簧；**额外**拒绝非零指定位移——弧长法要求"单一参考荷载向量比例加载"，
+ *    指定位移不是参考荷载的倍数，内核直接报错；
  *  - `'transient'`：时程分析。内核以**零初始构形**积分，指定位移只被当成
  *    "该自由度固定"、非零值会被静默丢掉，所以非零 `settlement` 必须显式拒绝；
  *    弹簧在瞬态装配里是包含的，可以传。
  */
-type RestraintPath = 'linear' | 'nonlinear' | 'transient'
+type RestraintPath = 'linear' | 'nonlinear' | 'arc-length' | 'transient'
 
 /**
  * femrs 求解器适配。
@@ -284,6 +297,16 @@ export class FemrsSolver implements StructSolverService {
           // 非线性不按工况叠加，但**保留一条参考工况**，让工具/结果统一读取位移与反力。
           cases: outcome.cases,
           nonlinear: outcome.nonlinear,
+          provenance,
+        }
+      }
+      case 'arc-length': {
+        const outcome = this.#solveArcLength(module, model, options)
+        return {
+          // 弧长法同样不按工况叠加，`cases` 只保留一条参考工况的**末态**，
+          // 供应力/验算复用现有链路；整条路径在 `arcLength.path`（只含 λ 与范数）。
+          cases: outcome.cases,
+          arcLength: outcome.arcLength,
           provenance,
         }
       }
@@ -543,6 +566,76 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
+   * 弧长法：共旋单元 + Crisfield 球面弧长约束（内核 `solveArcLength`）。
+   *
+   * ## 与 `#solveNonlinearStatic` 的关系
+   *
+   * 单元、几何、约束与载荷路径的**输入**完全相同（共旋单元 + 结点集中力），
+   * 区别只在"载荷因子是不是未知量"：
+   *  - 非线性静力：力控制，必须把 λ 加到 1，结果是一个终态；
+   *  - 弧长法：λ 与 u 一起解，结果是一条路径，末态不一定对应任何设计荷载。
+   * 因此**不能**在同一个方法里换参数，也不能互相回退（见 `ArcLengthOutcome`）。
+   *
+   * ## 参考工况
+   *
+   * `addLoad` 给的是**参考荷载** `F_ref`：路径点上的实际荷载 = `λ·F_ref`。
+   * 工况选择规则与非线性静力一致（`#nonlinearCase`，一次只跑一条、绝不替调用方挑）。
+   * 自重与单元均布荷载由 IR 校验显式拒绝（内核弧长入口没有重力项、共旋单元
+   * 不接受 udl），这里不再施加；非零指定位移也由 `#applyRestraints('arc-length')`
+   * 显式拒绝。
+   *
+   * ## 结果口径
+   *
+   *  - `cases` 里只放**一条**参考工况的**末态**（位移 / 反力），便于应力与验算
+   *    复用现有链路；整条路径只在 `arcLength.path`（λ 与位移范数），
+   *    完整位移路径**不跨层传输**（`(steps+1)×ndof` 个数只适合程序化后处理）；
+   *  - 末态端力进 `globalEndForces`（共旋单元给的是**全局节点分量**），
+   *    与 `nonlinear-static` 同口径；`bases` 由 {@link elementEndForcesOf} 逐单元标注；
+   *  - `converged === false` 时**照常返回**已走过的路径（有诊断价值），
+   *    由编排层决定是否当作失败——求解器不替调用方吞掉"没走完"这个事实。
+   *
+   * ## 极限点
+   *
+   * 内核的 `limitPoints` 是路径里 λ **局部极大**的下标。适配层只取**首个**作为
+   * `limitPoint`（载荷极限点），并置 `limitPointDetected`。注意：
+   *  - `false` **不**证明结构没有极限点，可能只是 `maxSteps` 不够；
+   *  - 极限点之后 λ 可以下降甚至反号，末态完全可能落在"荷载更低"的远分支上，
+   *    此时末态位移/内力**不能**当设计荷载下的静力解。
+   */
+  #solveArcLength(
+    module: FemrsModule,
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): { cases: Record<string, CaseResult>; arcLength: ArcLengthOutcome } {
+    const loadCase = this.#nonlinearCase(model, options, '弧长法（arc-length）分析')
+    const parameters = this.#arcLengthParameters(model)
+
+    const femrsModel = new module.FemModel(model.dofs)
+    // 与非线性静力同一条装配路径：共旋单元 + 不施加单元荷载。
+    this.#buildGeometry(femrsModel, model, undefined, 'nonlinear')
+    this.#applyRestraints(femrsModel, model, 'arc-length')
+    this.#applyLoads(femrsModel, loadCase)
+
+    const result = femrsModel.solveArcLength(
+      parameters.maxSteps,
+      parameters.maxIter,
+      parameters.tolerance,
+      parameters.psi,
+    )
+    const arcLength = arcLengthOutcomeOf(result)
+    // 末态端力与非线性同口径（共旋单元是全局节点分量）。
+    const globalEndForces = elementEndForcesOf(result, model, 'nonlinear')
+
+    const cases = emptyCases()
+    cases[loadCase.name] = {
+      displacements: arcLength.finalDisplacements,
+      ...(arcLength.finalReactions === undefined ? {} : { reactions: arcLength.finalReactions }),
+      ...(globalEndForces === undefined ? {} : { globalEndForces }),
+    }
+    return { cases, arcLength }
+  }
+
+  /**
    * P-Δ（二阶）分析：线性单元 + 几何刚度 `K_g` 迭代（内核 `solvePDelta`）。
    *
    * ## 与非线性静力的分工
@@ -778,6 +871,63 @@ export class FemrsSolver implements StructSolverService {
       )
     }
     return { loadSteps, maxIter, tolerance }
+  }
+
+  /**
+   * 弧长法路径参数：`analysisOptions.arcLength`，缺省 {@link DEFAULT_ARCLENGTH}。
+   *
+   * 四项**全部可缺省**（IR 契约给了 100 / 50 / 1e-8 / 0.1）；给出时再兜一层合法性——
+   * `solve` 已先跑 IR 校验，但契约允许外部直接解 IR，而且内核对这些值的处理是
+   * **静默退回缺省**（`max_steps = 0 → 100`、`psi ≤ 0 → 0.1`）：
+   * 用户以为改过的参数实际没生效，路径却看起来算完了。适配层不替内核做这件事。
+   */
+  #arcLengthParameters(model: AnalysisModel): {
+    maxSteps: number
+    maxIter: number
+    tolerance: number
+    psi: number
+  } {
+    const raw: unknown = model.analysisOptions?.arcLength
+    // null 与 undefined 同义：JSON 存盘把"没有值"写成 null，按"未指定"处理。
+    if (raw === undefined || raw === null) return { ...DEFAULT_ARCLENGTH }
+    if (typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error(
+        `analysisOptions.arcLength=${describeValue(raw)} 非法：必须是对象 ` +
+          '{ maxSteps?, maxIter?, tolerance?, psi? }，或整个省略以使用缺省值' +
+          '（100 / 50 / 1e-8 / 0.1）。',
+      )
+    }
+    const record = raw as Readonly<Record<string, unknown>>
+    const maxSteps = record['maxSteps'] ?? DEFAULT_ARCLENGTH.maxSteps
+    if (typeof maxSteps !== 'number' || !Number.isInteger(maxSteps) || maxSteps < 1) {
+      throw new Error(
+        `analysisOptions.arcLength.maxSteps=${describeValue(maxSteps)} 非法：` +
+          '必须是 ≥ 1 的整数（最多走多少个路径点）。',
+      )
+    }
+    const maxIter = record['maxIter'] ?? DEFAULT_ARCLENGTH.maxIter
+    if (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1) {
+      throw new Error(
+        `analysisOptions.arcLength.maxIter=${describeValue(maxIter)} 非法：` +
+          '必须是 ≥ 1 的整数（每个路径点的 Newton 迭代上限）。',
+      )
+    }
+    const tolerance = record['tolerance'] ?? DEFAULT_ARCLENGTH.tolerance
+    if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0) {
+      throw new Error(
+        `analysisOptions.arcLength.tolerance=${describeValue(tolerance)} 非法：` +
+          '必须是正的有限数（每个路径点的残差相对容差）。',
+      )
+    }
+    const psi = record['psi'] ?? DEFAULT_ARCLENGTH.psi
+    if (typeof psi !== 'number' || !Number.isFinite(psi) || psi <= 0) {
+      throw new Error(
+        `analysisOptions.arcLength.psi=${describeValue(psi)} 非法：` +
+          '必须是正的有限数（首个增量步的载荷因子，经验值 0.05–0.2）；' +
+          '0 / 负数 / NaN 会被内核静默当作缺省 0.1。',
+      )
+    }
+    return { maxSteps, maxIter, tolerance, psi }
   }
 
   /**
@@ -1802,6 +1952,15 @@ export class FemrsSolver implements StructSolverService {
                 '或把沉降折算成等效荷载后另行叠加。',
             )
           }
+          if (path === 'arc-length') {
+            throw new Error(
+              `结点 ${node} 的指定位移（dof ${dof} = ${String(value)}）无法在弧长法分析里施加：` +
+                'femrs 的 solveArcLength 要求"单一参考荷载向量比例加载"——载荷因子 λ 是未知量，' +
+                '指定位移不是参考荷载的倍数，内核没有它的位置（直接报错）。' +
+                '请把沉降折算成等效荷载并入参考工况的 forces；若确实需要位移控制，' +
+                '请改用 nonlinear-static（它把指定位移与荷载一起走 λ 路径）。',
+            )
+          }
           // 沉降落在 fixed 位上是允许的：setConstraint 覆盖 fixNode 写入的 0。
           if (springAt(dof) !== 0) {
             throw new Error(
@@ -1825,11 +1984,13 @@ export class FemrsSolver implements StructSolverService {
                 '必须是有限非负数（N/m 或 N·m/rad）；负刚度会让结构自激失稳。',
             )
           }
-          if (path === 'nonlinear') {
+          if (path === 'nonlinear' || path === 'arc-length') {
             throw new Error(
               `结点 ${node} 的自由度 ${dof} 有非零弹簧支座刚度（k=${String(stiffness)}），` +
-                '但 femrs 的几何非线性静力（solveNonlinear）Newton 装配**只遍历单元、' +
-                '不包含节点弹簧**，弹簧会被静默忽略、结果与"没有弹簧"完全一样。' +
+                (path === 'arc-length'
+                  ? '但 femrs 的弧长法（solveArcLength）装配**只遍历单元、不包含节点弹簧**，'
+                  : '但 femrs 的几何非线性静力（solveNonlinear）Newton 装配**只遍历单元、不包含节点弹簧**，') +
+                '弹簧会被静默忽略、结果与"没有弹簧"完全一样。' +
                 '请改用 Link 单元把弹簧显式建成单元，或改用线性分析（solveStatic 包含节点弹簧）。',
             )
           }
@@ -2242,6 +2403,116 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
       ? {}
       : { snapThroughSuspected: result.snapThroughSuspected }),
     ...(result.warning === undefined ? {} : { instabilityWarning: result.warning }),
+  }
+}
+
+/**
+ * 内核弧长结果 → 分析层契约的 {@link ArcLengthOutcome}。
+ *
+ * 做三件事：
+ *  1. **形状校验**：`pointCount === steps + 1`、`loadFactors` / `displacementNorms`
+ *     长度都等于 `pointCount`。不一致时显式失败——否则会把别的路径点的 λ 与
+ *     这个点的位移范数配成一对，画出一条不存在的 P–u 曲线；
+ *  2. **有限性校验**：任一路径点的 λ / 范数出现 NaN / Infinity 时显式失败。
+ *     NaN 的 λ 在内核里意味着平衡方程已经失效，不能当成"普通数值"交给上层；
+ *  3. **极限点下标必须在路径范围内**。越界说明绑定层/替身损坏，不能静默丢掉
+ *     （那会把"跨过了极限点"报告成"没有极限点"）。
+ *
+ * `path` 只投影 `{ loadFactor, displacementNorm }`：完整位移路径
+ * （`pointCount × ndof`）不跨层传输，末态位移单独放在 `finalDisplacements`。
+ */
+function arcLengthOutcomeOf(result: FemrsArcLengthResult): ArcLengthOutcome {
+  const steps = result.steps
+  if (!Number.isInteger(steps) || steps < 0) {
+    throw new Error(
+      `femrs 弧长法结果的步数 steps=${String(steps)} 非法：应为 ≥ 0 的整数` +
+        '（第一步就折半重试失败时可以是 0，此时路径只剩 λ=0 的初始点）。',
+    )
+  }
+  const pointCount = result.pointCount
+  if (!Number.isInteger(pointCount) || pointCount !== steps + 1) {
+    throw new Error(
+      `femrs 弧长法结果的路径点数 pointCount=${String(pointCount)} 与步数 ${String(steps)} 不符：` +
+        '内核约定 `pointCount === steps + 1`（含未变形初始点）。',
+    )
+  }
+  if (result.loadFactors.length !== pointCount) {
+    throw new Error(
+      `femrs 弧长法结果的 loadFactors 长度 ${result.loadFactors.length} 与路径点数 ` +
+        `${pointCount} 不符：每个路径点必须有且只有一个载荷因子。`,
+    )
+  }
+  if (result.displacementNorms.length !== pointCount) {
+    throw new Error(
+      `femrs 弧长法结果的 displacementNorms 长度 ${result.displacementNorms.length} 与路径点数 ` +
+        `${pointCount} 不符：每个路径点必须有且只有一个位移范数。`,
+    )
+  }
+
+  const path: { loadFactor: number; displacementNorm: number }[] = []
+  for (let index = 0; index < pointCount; index++) {
+    // 长度已在上面逐项确认，两次下标都在界内；显式判空只为收窄
+    // noUncheckedIndexedAccess，不用非空断言掩盖"长度校验可能漂移"。
+    const loadFactor = result.loadFactors[index]
+    const displacementNorm = result.displacementNorms[index]
+    if (loadFactor === undefined || displacementNorm === undefined) {
+      throw new Error(
+        `femrs 弧长法结果在路径点 ${index} 处缺少载荷因子或位移范数（内部缺陷）：` +
+          `loadFactors ${result.loadFactors.length} 项、displacementNorms ` +
+          `${result.displacementNorms.length} 项、路径点数 ${pointCount}。`,
+      )
+    }
+    if (!Number.isFinite(loadFactor) || !Number.isFinite(displacementNorm)) {
+      throw new Error(
+        `femrs 弧长法结果在路径点 ${index} 处出现非有限值` +
+          `（loadFactor=${String(loadFactor)}，displacementNorm=${String(displacementNorm)}）：` +
+          'NaN / Infinity 的载荷因子说明平衡方程已经失效，不能当成普通数值交给上层。',
+      )
+    }
+    path.push({ loadFactor, displacementNorm })
+  }
+
+  const limitPoints = Array.from(result.limitPoints)
+  for (const index of limitPoints) {
+    if (!Number.isInteger(index) || index < 0 || index >= pointCount) {
+      throw new Error(
+        `femrs 弧长法结果的极限点下标 ${String(index)} 超出路径范围 [0, ${pointCount})：` +
+          '绑定的 limitPoints 与 loadFactors 不同源，拒绝对一个不存在的路径点命名极限点。',
+      )
+    }
+  }
+  // 只取**首个**局部极大作为载荷极限点：后续的 λ 局部极大属于远分支的二次上升，
+  // 按"第一个越过即极限荷载"的工程口径，首个才是设计要用的那个。
+  const firstLimit = limitPoints[0]
+  let limitPoint: { loadFactor: number; displacementNorm: number } | undefined
+  if (firstLimit !== undefined) {
+    // 下标已在上面逐个确认落在 [0, pointCount)，这里显式判空只为收窄
+    // noUncheckedIndexedAccess，不用非空断言掩盖"长度校验可能漂移"。
+    const point = path[firstLimit]
+    if (point === undefined) {
+      throw new Error(
+        `femrs 弧长法结果的极限点下标 ${String(firstLimit)} 取不到路径点（内部缺陷）：` +
+          `路径点数 ${pointCount}。`,
+      )
+    }
+    limitPoint = { loadFactor: point.loadFactor, displacementNorm: point.displacementNorm }
+  }
+
+  if (typeof result.converged !== 'boolean') {
+    throw new Error(
+      `femrs 弧长法结果的 converged 不是布尔值（${typeof result.converged}）：` +
+        '收敛标记必须由内核给出；缺失时不能把结果当成"走完了请求的步数"。',
+    )
+  }
+
+  return {
+    steps,
+    converged: result.converged,
+    path,
+    finalDisplacements: result.finalDisplacements,
+    finalReactions: result.finalReactions,
+    limitPointDetected: limitPoints.length > 0,
+    ...(limitPoint === undefined ? {} : { limitPoint }),
   }
 }
 

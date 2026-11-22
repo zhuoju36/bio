@@ -1163,10 +1163,17 @@ function checkMemberPlasticHinge(
   if (!nonlinear) {
     add(
       'member-plastic-hinge-unused',
-      `${label} 声明了 plasticHinge，但分析类型是 ` +
-        `${analysisType === undefined ? 'linear（缺省）' : formatScalar(analysisType)}，` +
-        '塑性铰只在 nonlinear-static（材料/几何非线性静力）下生效：本次派生会走普通单元、' +
-        '塑性铰被忽略。请把 analysisConfig.type 改成 nonlinear-static，或删除 plasticHinge。',
+      analysisType === 'arc-length'
+        ? `${label} 声明了 plasticHinge，但分析类型是 arc-length（弧长法）：` +
+          '弧长法派生的是**共旋单元**（几何非线性），该分析类型**不会用塑性铰**——' +
+          '集中塑性铰单元是**小位移**材料非线性，内核只把它接在 solveNonlinear 的 ' +
+          'Newton 路径上，弧长入口没有对应的塑性状态量。本次派生按共旋单元计算，' +
+          '塑性铰被忽略。若需要材料非线性，请改用 nonlinear-static；' +
+          '若只是要跟踪后屈曲路径，请删除 plasticHinge。'
+        : `${label} 声明了 plasticHinge，但分析类型是 ` +
+          `${analysisType === undefined ? 'linear（缺省）' : formatScalar(analysisType)}，` +
+          '塑性铰只在 nonlinear-static（材料/几何非线性静力）下生效：本次派生会走普通单元、' +
+          '塑性铰被忽略。请把 analysisConfig.type 改成 nonlinear-static，或删除 plasticHinge。',
       'warning',
       member.id,
     )
@@ -2317,7 +2324,13 @@ export function validateProjectDocument(
     // 两者都**影响求解结果**（beta 改变强轴方向、offsets 改变传力位置），
     // 所以运行时值一旦给出就必须能被完整解释；坏值与"用在板/墙上"都是 error。
     // 与几何非线性不兼容的原因见字段 JSDoc：共旋单元没有 Iyz 耦合、也没有刚臂。
-    const nonlinearAnalysis = analysisType === 'nonlinear-static'
+    // 弧长法同样派生共旋单元，因此边界相同；文案要写清是哪条路径（见 nonlinearLabel）。
+    const nonlinearAnalysis =
+      analysisType === 'nonlinear-static' || analysisType === 'arc-length'
+    const nonlinearLabel =
+      analysisType === 'arc-length'
+        ? '弧长法分析（arc-length）'
+        : '几何非线性分析（nonlinear-static）'
     // 塑性铰：形状 / 取值 / 适用构件 / 分析类型 / 与 beta·offsets·taper 的冲突。
     // 它同时告诉下面两段"本次派生的是 frame3d-plastic 还是共旋单元"：
     // 塑性铰生效时 beta/offsets 的通用共旋文案会指错对象（不是共旋单元的问题），
@@ -2345,7 +2358,7 @@ export function validateProjectDocument(
       } else if (member.beta !== 0 && nonlinearAnalysis && !plasticHingeActive) {
         add(
           'member-beta-nonlinear',
-          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在几何非线性分析（nonlinear-static）下给出了 beta=${formatScalar(member.beta)}；` +
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在${nonlinearLabel}下给出了 beta=${formatScalar(member.beta)}；` +
             '共旋单元不支持惯性积耦合：beta ≠ 0 会派生出台 Iyz ≠ 0，内核会报 NOT_IMPLEMENTED。' +
             '请改用 linear 分析，或把 beta 取 0（不要指望它被静默忽略——那会改变强轴方向）。',
           'error',
@@ -2403,7 +2416,7 @@ export function validateProjectDocument(
           if (nonzero && nonlinearAnalysis && !plasticHingeActive) {
             add(
               'member-offsets-nonlinear',
-              `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在几何非线性分析（nonlinear-static）下给出了非零 offsets；` +
+              `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在${nonlinearLabel}下给出了非零 offsets；` +
                 '共旋单元不支持端部刚臂偏移（内核报 NOT_IMPLEMENTED），且刚臂运动学与共旋构形叠加没有定义。' +
                 '请在偏移点建节点（此时 offsets 为 0，模型完全精确），或改用 linear 分析。',
               'error',
@@ -3387,6 +3400,88 @@ export function validateProjectDocument(
             '请删除该字段，或把分析类型改成 p-delta。',
           'warning',
           'analysisConfig.pDelta',
+        )
+      }
+    }
+  }
+
+  // ── 弧长法路径参数 ──────────────────────────────────────────────
+  // 与 P-Δ 同一立场：四项直接改变路径（步数决定追多远、psi 决定首步 Δλ），
+  // 会随派生写进 IR / inputHash，坏值必须在打开文档时就报出来。
+  // 整个字段缺省**合法**：缺省值由 IR 契约给出（100 / 50 / 1e-8 / 0.1）。
+  // ⚠️ 非法值在内核里会被**静默退回缺省**（`max_steps = 0 → 100` 等），
+  // 用户以为改过的参数实际没生效——所以这里必须是 error，不能只报 warning。
+  if (analysisConfig !== undefined) {
+    const declaredType = analysisConfig['type']
+    const arcLength = analysisConfig['arcLength']
+    const typeKnown = includesValue(ANALYSIS_TYPES, declaredType)
+    if (arcLength !== undefined && arcLength !== null) {
+      if (!isRecord(arcLength)) {
+        add(
+          'analysis-arc-length-invalid',
+          `analysisConfig.arcLength=${describeValue(arcLength)} 非法：必须是对象 ` +
+            '{ maxSteps?（≥ 1 的整数）, maxIter?（≥ 1 的整数）, tolerance?（正的有限数）, ' +
+            'psi?（正的有限数） }，或整个省略以使用缺省值（100 / 50 / 1e-8 / 0.1）。',
+          'error',
+          'analysisConfig.arcLength',
+        )
+      } else {
+        const maxSteps = arcLength['maxSteps']
+        if (
+          maxSteps !== undefined &&
+          (typeof maxSteps !== 'number' || !Number.isInteger(maxSteps) || maxSteps < 1)
+        ) {
+          add(
+            'analysis-arc-length-max-steps-invalid',
+            `弧长法参数 maxSteps=${describeValue(maxSteps)} 非法：必须是 ≥ 1 的整数；` +
+              '它是最多走多少个路径点，0 / 负数 / 小数 / NaN 会让内核静默退回缺省 100。',
+            'error',
+            'analysisConfig.arcLength.maxSteps',
+          )
+        }
+        const maxIter = arcLength['maxIter']
+        if (
+          maxIter !== undefined &&
+          (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1)
+        ) {
+          add(
+            'analysis-arc-length-max-iter-invalid',
+            `弧长法参数 maxIter=${describeValue(maxIter)} 非法：必须是 ≥ 1 的整数；` +
+              '它是每个路径点的 Newton 迭代上限，0 / 负数 / 小数 / NaN 无法定义迭代。',
+            'error',
+            'analysisConfig.arcLength.maxIter',
+          )
+        }
+        const tolerance = arcLength['tolerance']
+        if (tolerance !== undefined && (!isFiniteNumber(tolerance) || tolerance <= 0)) {
+          add(
+            'analysis-arc-length-tolerance-invalid',
+            `弧长法参数 tolerance=${describeValue(tolerance)} 非法：必须是正的有限数` +
+              '（每个路径点的残差相对容差）；0 / 负数 / NaN / Infinity 会让收敛判据失效。',
+            'error',
+            'analysisConfig.arcLength.tolerance',
+          )
+        }
+        const psi = arcLength['psi']
+        if (psi !== undefined && (!isFiniteNumber(psi) || psi <= 0)) {
+          add(
+            'analysis-arc-length-psi-invalid',
+            `弧长法参数 psi=${describeValue(psi)} 非法：必须是正的有限数（首个增量步的载荷因子，` +
+              '经验值 0.05–0.2）；0 / 负数 / NaN 会被内核静默当作缺省 0.1。',
+            'error',
+            'analysisConfig.arcLength.psi',
+          )
+        }
+      }
+      // 类型是已知的、但不是 arc-length：参数不会被任何求解路径读取。
+      if (typeKnown && declaredType !== 'arc-length') {
+        add(
+          'analysis-arc-length-unused',
+          `分析类型是 ${String(declaredType)}，但仍给出了 analysisConfig.arcLength；` +
+            '弧长法路径参数只在 arc-length 分析中使用，本次分析会忽略它们。' +
+            '请删除该字段，或把分析类型改成 arc-length。',
+          'warning',
+          'analysisConfig.arcLength',
         )
       }
     }

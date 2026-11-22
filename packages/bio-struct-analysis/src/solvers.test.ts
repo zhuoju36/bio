@@ -417,3 +417,44 @@ test('hash：analysisType 与 numModes 都参与 inputHash', () => {
   // 同样输入必然同样哈希：结果才能稳定地绑定输入。
   assert.equal(hashAnalysisModel(modal3), hashAnalysisModel({ ...modal3 }))
 })
+
+test('pick：arc-length 模型只交给声明支持 arc-length 的求解器', () => {
+  const onlyLinear = solver('static-only', ['frame3d-corotational'], ['linear', 'nonlinear-static'])
+  const arc = solver('femrs', ['frame3d-corotational'], ['linear', 'nonlinear-static', 'arc-length'])
+  const result = registryWith(onlyLinear, arc).pick(
+    modelOfTypes(['frame3d-corotational'], 'arc-length'),
+  )
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.solver.solverId, 'femrs', 'nonlinear-static 求解器不能顶替 arc-length')
+})
+
+test('pick：没有求解器声明 arc-length → no-solver（不按 nonlinear-static 凑合算）', () => {
+  const result = registryWith(
+    solver('femrs', ['frame3d-corotational'], ['linear', 'nonlinear-static']),
+  ).pick(modelOfTypes(['frame3d-corotational'], 'arc-length'))
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.reason, 'no-solver')
+  assert.match(result.message, /arc-length/, '消息要写明缺的是 arc-length 能力')
+})
+
+test('hash：arcLength 路径参数参与 inputHash（换参数必须让旧路径过期）', () => {
+  const base = {
+    ...modelOfTypes(['frame3d-corotational'], 'arc-length'),
+    analysisOptions: { arcLength: { maxSteps: 20 } },
+  }
+  const moreSteps = {
+    ...base,
+    analysisOptions: { arcLength: { maxSteps: 40 } },
+  }
+  const otherPsi = {
+    ...base,
+    analysisOptions: { arcLength: { maxSteps: 20, psi: 0.05 } },
+  }
+
+  assert.notEqual(hashAnalysisModel(base), hashAnalysisModel(moreSteps))
+  assert.notEqual(hashAnalysisModel(base), hashAnalysisModel(otherPsi))
+})
