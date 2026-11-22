@@ -353,6 +353,30 @@ interface EndForceExtremum {
   readonly unit: string
 }
 
+/** 六类内力里的一类：值（带符号）+ 12 元组下标（`component`）+ 所属单元 + 单位。 */
+interface InternalForceExtremum {
+  readonly value: number
+  readonly component: number
+  readonly elementId: number
+  readonly unit: string
+}
+
+/** 六类内力的极值；某类缺省 = 该工况连一个可摘要单元都没有。 */
+interface InternalForceExtrema {
+  readonly axial?: InternalForceExtremum
+  readonly shearY?: InternalForceExtremum
+  readonly shearZ?: InternalForceExtremum
+  readonly torsion?: InternalForceExtremum
+  readonly momentY?: InternalForceExtremum
+  readonly momentZ?: InternalForceExtremum
+}
+
+/** 质量摘要：总质量（kg）+ 有质量的自由度数。 */
+interface MassSummary {
+  readonly total: number
+  readonly activeCount: number
+}
+
 /** 弹簧反力极值：值（带符号）+ 结点 + 分量 + 单位。 */
 interface SpringExtremum {
   readonly value: number
@@ -372,6 +396,8 @@ interface RunCase {
   readonly maxDisplacement?: ExtremumPair
   readonly maxReaction?: ExtremumPair
   readonly spring?: SpringSummary
+  readonly endForces?: InternalForceExtrema
+  readonly mass?: MassSummary
   readonly maxBendingMoment?: EndForceExtremum
   readonly maxAxialForce?: EndForceExtremum
   readonly note?: string
@@ -1319,12 +1345,321 @@ test('struct.run：只有全局分量的共旋端力被跳过并给原因，不�
   assert.match(value.note, /已按局部元组摘要/)
 })
 
-test('struct.run：渲染文本写明"最大端弯矩（按绝对值取最大，符号保留）"', async () => {
+/* ─────────────────────── struct.run：六类内力极值 ─────────────────────── */
+
+/**
+ * 一根 frame3d 单元的 12 元组，覆盖六类内力里**每一类**都用到的两个分量。
+ *
+ * 数值刻意让 i 端和 j 端互有大小：轴力 i 端大、剪力 y 是 j 端大、剪力 z 是
+ * i 端大、扭矩 j 端大、弯矩 y 是 j 端大、弯矩 z 是 i 端大。
+ */
+const SIX_FORCE_VALUES = [
+  // i 端：[u, v, w, rx, ry, rz]
+  1_000, -3_000, 8_000, -700, 4_000, -9_000,
+  // j 端：[u, v, w, rx, ry, rz]
+  -800, 5_000, -2_000, 1_200, -6_000, 100,
+] as const
+
+test('struct.run：endForces 给全六类内力（轴力/剪力 y,z/扭矩/双向弯矩），各带分量下标与单元', async () => {
+  const run = fakeRun(6, {
+    恒载: { localEndForces: endForceTable([{ id: 7, values: SIX_FORCE_VALUES }]) },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.deepEqual(item.endForces, {
+    // |local[0]| = 1000 > |local[6]| = 800 → 用 i 端 0 号分量（并在 component 标明）。
+    axial: { value: 1_000, component: 0, elementId: 7, unit: 'N' },
+    // 剪力 y：|7 号| 5000 > |1 号| 3000 → j 端。
+    shearY: { value: 5_000, component: 7, elementId: 7, unit: 'N' },
+    // 剪力 z：|2 号| 8000 > |8 号| 2000 → i 端。
+    shearZ: { value: 8_000, component: 2, elementId: 7, unit: 'N' },
+    // 扭矩：|9 号| 1200 > |3 号| 700 → j 端，单位 N·m。
+    torsion: { value: 1_200, component: 9, elementId: 7, unit: 'N·m' },
+    // 弯矩 y：|10 号| 6000 > |4 号| 4000 → j 端，符号保留负号。
+    momentY: { value: -6_000, component: 10, elementId: 7, unit: 'N·m' },
+    // 弯矩 z：|5 号| 9000 > |11 号| 100 → i 端。
+    momentZ: { value: -9_000, component: 5, elementId: 7, unit: 'N·m' },
+  })
+  // 向后兼容：旧字段仍在，口径不变（4/5/10/11 绝对最大、分量 6 拉正）。
+  assert.deepEqual(item.maxBendingMoment, {
+    value: -9_000,
+    componentIndex: 5,
+    elementId: 7,
+    unit: 'N·m',
+  })
+  assert.deepEqual(item.maxAxialForce, {
+    value: -800,
+    componentIndex: 6,
+    elementId: 7,
+    unit: 'N',
+  })
+  assert.equal(item.elementForcesNote, undefined)
+})
+
+test('struct.run：剪力/扭矩按 i 端与 j 端的绝对最大值取（不是只读 i 端）', async () => {
   const run = fakeRun(6, {
     恒载: {
       localEndForces: endForceTable([
-        { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0] },
+        // i 端剪力 1000，j 端 900 → 取 j 端；扭矩 i 端 −200、j 端 50 → 取 i 端。
+        { id: 1, values: [0, 900, 0, -200, 0, 0, 0, -1_000, 0, 50, 0, 0] },
       ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.deepEqual(item.endForces?.shearY, {
+    value: -1_000,
+    component: 7,
+    elementId: 1,
+    unit: 'N',
+  })
+  assert.deepEqual(item.endForces?.torsion, {
+    value: -200,
+    component: 3,
+    elementId: 1,
+    unit: 'N·m',
+  })
+})
+
+test('struct.run：跨单元比较六类内力的绝对最大值（不是只看第一个单元）', async () => {
+  const run = fakeRun(6, {
+    恒载: {
+      localEndForces: endForceTable([
+        { id: 1, values: [0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+        // 单元 2 的剪力 z 与扭矩都更大；单元 3 的弯矩 y 更大。
+        { id: 2, values: [0, 0, -4_000, 800, 0, 0, 0, 0, 0, 0, 0, 0] },
+        { id: 3, values: [0, 0, 0, 0, 7_500, 0, 0, 0, 0, 0, 0, 0] },
+      ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.endForces?.shearY?.elementId, 1)
+  assert.deepEqual(item.endForces?.shearZ, { value: -4_000, component: 2, elementId: 2, unit: 'N' })
+  assert.deepEqual(item.endForces?.torsion, { value: 800, component: 3, elementId: 2, unit: 'N·m' })
+  assert.deepEqual(item.endForces?.momentY, { value: 7_500, component: 4, elementId: 3, unit: 'N·m' })
+})
+
+test('struct.run：轴力两端等值反号时取分量 6（拉正），与旧字段符号口径一致', async () => {
+  const run = fakeRun(6, {
+    恒载: {
+      localEndForces: endForceTable([
+        { id: 1, values: [-250_000, 0, 0, 0, 0, 0, 250_000, 0, 0, 0, 0, 0] },
+      ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.deepEqual(item.endForces?.axial, {
+    value: 250_000,
+    component: 6,
+    elementId: 1,
+    unit: 'N',
+  })
+  assert.deepEqual(item.maxAxialForce, {
+    value: 250_000,
+    componentIndex: 6,
+    elementId: 1,
+    unit: 'N',
+  })
+})
+
+test('struct.run：缺端力时不给 endForces（不补 0），原因进 elementForcesNote', async () => {
+  const run = fakeRun(6, {
+    恒载: { displacements: new Float64Array(6), reactions: new Float64Array(6) },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.endForces, undefined)
+  assert.equal('endForces' in item, false, '缺端力不能补一个"0 内力"的分组')
+  assert.match(item.elementForcesNote ?? '', /没有局部端力/)
+})
+
+test('struct.run：端力口径是 global 时不给 endForces，note 指出不是求解器没给', async () => {
+  const run = fakeRun(6, {
+    恒载: {
+      localEndForces: endForceTable([
+        { id: 1, values: new Array<number>(12).fill(9e9), type: 'shell4', basis: 'global' },
+      ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.endForces, undefined)
+  assert.match(item.elementForcesNote ?? '', /全局节点分量/)
+  assert.match(item.elementForcesNote ?? '', /frame3d/)
+})
+
+test('struct.run：局部基下的桁架端力（非 frame3d 类型）不给 endForces，并列出跳过原因', async () => {
+  const run = fakeRun(6, {
+    恒载: {
+      localEndForces: endForceTable([
+        { id: 1, values: [1, 2, 3, 0, 0, 0, 4, 5, 6, 0, 0, 0], type: 'truss' },
+      ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.endForces, undefined)
+  assert.match(item.elementForcesNote ?? '', /truss/)
+  assert.match(item.elementForcesNote ?? '', /不是 12 个|该单元类型的分量含义与 frame3d 不同/)
+})
+
+test('struct.run：六类内力里有一个分量非有限 → 整组 endForces 不给（不把坏值洗成极值）', async () => {
+  const run = fakeRun(6, {
+    坏: {
+      localEndForces: endForceTable([
+        { id: 1, values: [0, 0, 0, 0, 0, 0, 0, 0, 0, Number.NaN, 0, 0] },
+      ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.endForces, undefined)
+  assert.equal(item.maxBendingMoment, undefined)
+  assert.match(item.elementForcesNote ?? '', /非有限值/)
+  assert.match(item.elementForcesNote ?? '', /9/, '要指出是 9 号分量坏了')
+})
+
+test('struct.run：梁 + 板混合时 endForces 只统计局部 frame3d，并在 note 里列出被跳过的单元', async () => {
+  const run = fakeRun(6, {
+    恒载: {
+      localEndForces: endForceTable([
+        { id: 1, values: SIX_FORCE_VALUES },
+        { id: 5, values: new Array<number>(24).fill(9e9), type: 'shell4', basis: 'global' },
+      ]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.endForces?.momentZ?.elementId, 1, '极值只能来自局部 frame3d 段')
+  assert.match(item.elementForcesNote ?? '', /已跳过 1 个不能按局部 12 元组解释的单元/)
+  assert.match(item.elementForcesNote ?? '', /shell4/)
+})
+
+/* ─────────────────────────── struct.run：质量摘要 ─────────────────────────── */
+
+/** 4 结点 frame3d 的集中质量：平动 3 个方向各一份，转动为 0；总质量 5900 kg。 */
+function portalMassArray(): Float64Array {
+  const perNode = [800, 2150, 800, 2150]
+  const mass = new Float64Array(4 * 6)
+  for (let node = 0; node < perNode.length; node++) {
+    for (let component = 0; component < 3; component++) {
+      mass[node * 6 + component] = perNode[node]!
+    }
+  }
+  return mass
+}
+
+test('struct.run：mass 摘要给总质量与有质量的自由度数（分量 0 求和，不按平动方向重复计数）', async () => {
+  const run = fakeRun(6, {
+    恒载: { displacements: zeros(24), reactions: zeros(24), mass: portalMassArray() },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  // 总质量 = 800 + 2150 + 800 + 2150 = 5900 kg；活跃自由度 = 4 结点 × 3 平动 = 12。
+  assert.deepEqual(item.mass, { total: 5_900, activeCount: 12 })
+  assert.equal(item.note, undefined)
+  assert.deepEqual(Object.keys(item.mass ?? {}).sort(), ['activeCount', 'total'], '摘要不吐原始质量数组')
+})
+
+test('struct.run：mass 全 0 → total 0、activeCount 0（模型未赋质量，不是求解器没给）', async () => {
+  const run = fakeRun(6, {
+    恒载: { displacements: zeros(12), reactions: zeros(12), mass: new Float64Array(12) },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.deepEqual(item.mass, { total: 0, activeCount: 0 })
+  assert.equal(item.note, undefined, '全 0 是结论，不是"给不出"，不该写 note')
+})
+
+test('struct.run：缺 mass 字段 → 不给 mass，note 也不提"质量"', async () => {
+  const run = fakeRun(6, {
+    恒载: { displacements: new Float64Array(6), reactions: new Float64Array(6) },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.mass, undefined)
+  assert.equal('mass' in item, false)
+  assert.equal(/质量/.test(item.note ?? ''), false, '缺字段 = 求解器没导出，不能写成"没有质量"')
+  assert.equal(/mass|质量/.test(item.note ?? ''), false)
+})
+
+test('struct.run：质量数组长度不是 dofs 整数倍/含非有限值 → 不给 mass 并说明原因', async () => {
+  const badLength = fakeRun(6, { 恒载: { mass: new Float64Array(7) } })
+  const badLengthValue = asRun(
+    okValue(await call(structTools({ analysis: fakeAnalysis(badLength) }), 'struct.run', {}), 'struct.run'),
+  )
+  const badLengthItem = badLengthValue.cases[0]
+  assert.ok(badLengthItem !== undefined)
+  assert.equal(badLengthItem.mass, undefined)
+  assert.match(badLengthItem.note ?? '', /质量数组长度 7/)
+
+  const nonFinite = new Float64Array(12)
+  nonFinite[0] = 100
+  nonFinite[7] = Number.NaN
+  const badValue = fakeRun(6, { 恒载: { mass: nonFinite } })
+  const badValueItem = asRun(
+    okValue(await call(structTools({ analysis: fakeAnalysis(badValue) }), 'struct.run', {}), 'struct.run'),
+  ).cases[0]
+  assert.ok(badValueItem !== undefined)
+  assert.equal(badValueItem.mass, undefined)
+  assert.match(badValueItem.note ?? '', /非有限值/)
+})
+
+test('struct.run：渲染文本写明六类内力与质量（含分量/单元/参与自由度数）', async () => {
+  const run = fakeRun(6, {
+    恒载: {
+      localEndForces: endForceTable([{ id: 1, values: SIX_FORCE_VALUES }]),
+      mass: portalMassArray(),
     },
   })
   const tools = structTools({ analysis: fakeAnalysis(run) })
@@ -1335,7 +1670,12 @@ test('struct.run：渲染文本写明"最大端弯矩（按绝对值取最大，
   const text = outcome.content
     .map((content) => (content.type === 'text' ? content.text : ''))
     .join('\n')
-  assert.match(text, /最大端弯矩（按绝对值取最大，符号保留）/)
+  assert.match(text, /内力（按绝对值取最大、符号保留）/)
+  assert.match(text, /轴力 1000 N（分量 0，单元 1）/)
+  assert.match(text, /剪力 y 5000 N（分量 7，单元 1）/)
+  assert.match(text, /扭矩 1200 N·m（分量 9，单元 1）/)
+  assert.match(text, /弯矩 z -9000 N·m（分量 5，单元 1）/)
+  assert.match(text, /质量 5900 kg（12 个自由度有质量）/)
 })
 
 /* ────────────────────────── struct.run：错误语义 ────────────────────────── */
