@@ -2,6 +2,8 @@ import {
   DEFAULT_ARCLENGTH,
   DEFAULT_MODAL_COUNT,
   DEFAULT_PDELTA,
+  DEFAULT_SPECTRUM_DAMPING_RATIO,
+  DEFAULT_SPECTRUM_TARGET_MASS_RATIO,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_ELEMENT_TYPE,
   FRAME3D_LOAD_COMPONENTS,
@@ -58,10 +60,14 @@ import type {
   NodalLoad,
   NotImplementedPatternKind,
   Point3,
+  ResponseSpectrumPoint,
+  ResponseSpectrumSpec,
   Restraint,
   SectionDef,
   SectionProperties,
   SixDof,
+  SpectrumCombineOptions,
+  SpectrumDirectionInput,
   Support,
   SupportPreset,
   SurfaceLoad,
@@ -1539,6 +1545,10 @@ export const DEFAULT_RULES: DerivationRules = {
   //             温差乘样式系数，α 走"荷载 → 材料 alphaT"缺省链，frame3d 的梯度
   //             带上截面高度。它**不进** `elementLoads.components`（温度是约束应变，
   //             不是 N/m）。没有温度荷载的文档 IR 逐位不变（新字段根本不出现）。
+  //  反应谱（response-spectrum）**不单独提升版本**：此前派生虽然照写
+  //             `analysisType`，但 IR 校验把它判成"未实现"、求解器也未声明支持，
+  //             因此不可能存在可用的旧结果；其它分析类型的 IR 逐位不变。
+  //             为一个不存在的旧结果提升指纹，只会让所有既有缓存无谓失效。
   fingerprint: 'default/v25',
 }
 
@@ -5591,6 +5601,10 @@ export function deriveAnalysisModel(
   //
   // arc-length 与 p-delta 同一套归一化口径：四项都有 IR 缺省值
   // （DEFAULT_ARCLENGTH：100 / 50 / 1e-8 / 0.1），只有真正改过的参数才进 IR。
+  //
+  // response-spectrum 从文档读谱数据与组合设置：谱是用户/规范插件给的**输入**，
+  // 不是平台内置的规范谱；换一条谱、改一个合成系数都必须改变 inputHash。
+  // `numModes` 写"请求阶数"（maxModes 优先），与 maxModes 同值，避免两个阶数来源。
   const analysisOptions =
     declaredAnalysisType === 'modal' || declaredAnalysisType === 'buckling'
       ? { numModes: DEFAULT_MODAL_COUNT }
@@ -5600,7 +5614,9 @@ export function deriveAnalysisModel(
           ? arcLengthAnalysisOptions(model.analysisConfig)
           : declaredAnalysisType === 'p-delta'
             ? pDeltaAnalysisOptions(model.analysisConfig)
-            : undefined
+            : declaredAnalysisType === 'response-spectrum'
+              ? responseSpectrumAnalysisOptions(model.analysisConfig)
+              : undefined
 
   // ── 集中塑性铰与共旋单元混用：两套位移假定 ─────────────────────
   // `frame3d-plastic` 是**小位移**材料非线性（内核没有共旋 + 塑性铰的组合），
@@ -5952,4 +5968,225 @@ function rayleighCoefficient(value: unknown, field: string): number {
     )
   }
   return value
+}
+
+/**
+ * 派生反应谱参数：把文档里的谱数据 / 组合设置转写成 IR 的 `analysisOptions.responseSpectrum`。
+ *
+ * 为什么**必须**从文档读而不是给平台缺省：
+ *  - 谱是用户或规范插件给的**数据**（本平台不做规范谱），平台没有"合理的缺省谱"；
+ *  - 组合方法与多方向系数直接决定结果，藏一个缺省值等于替用户做了规范决定。
+ *
+ * 归一化口径与 p-delta / arc-length 一致：`dampingRatio` / `targetMassRatio`
+ * 等于契约缺省值时**不写**（省略与显式抄一遍缺省值物理上等价，不能产生两个
+ * `inputHash`）。`factor` 不归一化：显式写 `factor: 1` 与省略在**结果**上等价，
+ * 但语义不同——省略时组合函数会警告"多方向合成系数要用户给"，显式 1 表示
+ * "确实按 1.0 合成"，不能被派生吞掉。
+ *
+ * `numModes` 写**请求阶数**：`maxModes` 优先，否则 {@link DEFAULT_MODAL_COUNT}。
+ * 两个阶数字段同值时 IR 校验不会再报"阶数来源冲突"；而 maxModes 超过 `rank(M)`
+ * 时由求解结果给 warning（用 rank），不是文档错误。
+ */
+function responseSpectrumAnalysisOptions(
+  config: AnalysisConfig | undefined,
+): { numModes: number; responseSpectrum: SpectrumCombineOptions } {
+  // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束，按 unknown 逐项检查。
+  const settings: unknown = config?.responseSpectrum
+  if (settings === undefined || settings === null) {
+    throw new Error(
+      'analysis-response-spectrum-missing: analysisConfig.type 是 response-spectrum，' +
+        '但没有 analysisConfig.responseSpectrum。反应谱分析必须给出组合方法与至少一个方向的谱数据' +
+        '（{ method: \'SRSS\' | \'CQC\' | \'ABS\', directions: [{ dir, spectrum, factor? }] }）。' +
+        '谱由用户或规范插件提供——平台不内置任何规范谱，不会替你挑一条后继续算。',
+    )
+  }
+  if (!isRecord(settings)) {
+    throw new Error(
+      `analysis-response-spectrum-invalid: analysisConfig.responseSpectrum=` +
+        `${describeValue(settings)} 非法：必须是对象 { method, directions, dampingRatio?, maxModes?, targetMassRatio? }。`,
+    )
+  }
+  const method = settings['method']
+  if (method !== 'SRSS' && method !== 'CQC' && method !== 'ABS') {
+    throw new Error(
+      `analysis-response-spectrum-method-invalid: analysisConfig.responseSpectrum.method=` +
+        `${describeValue(method)} 非法：只接受 'SRSS'、'CQC'、'ABS'。`,
+    )
+  }
+
+  const rawDamping: unknown = settings['dampingRatio']
+  let dampingRatio: number | undefined
+  if (rawDamping !== undefined) {
+    if (
+      typeof rawDamping !== 'number' ||
+      !Number.isFinite(rawDamping) ||
+      rawDamping < 0 ||
+      rawDamping >= 1
+    ) {
+      throw new Error(
+        `analysis-response-spectrum-damping-invalid: analysisConfig.responseSpectrum.dampingRatio=` +
+          `${describeValue(rawDamping)} 非法：必须是 0 ≤ ζ < 1 的有限数（缺省 ` +
+          `${DEFAULT_SPECTRUM_DAMPING_RATIO}）。`,
+      )
+    }
+    if (rawDamping !== DEFAULT_SPECTRUM_DAMPING_RATIO) dampingRatio = rawDamping
+  }
+
+  const rawTarget: unknown = settings['targetMassRatio']
+  let targetMassRatio: number | undefined
+  if (rawTarget !== undefined) {
+    if (
+      typeof rawTarget !== 'number' ||
+      !Number.isFinite(rawTarget) ||
+      rawTarget <= 0 ||
+      rawTarget > 1
+    ) {
+      throw new Error(
+        `analysis-response-spectrum-target-invalid: analysisConfig.responseSpectrum.targetMassRatio=` +
+          `${describeValue(rawTarget)} 非法：必须是 0 < 目标 ≤ 1 的有限数（缺省 ` +
+          `${DEFAULT_SPECTRUM_TARGET_MASS_RATIO}）。`,
+      )
+    }
+    if (rawTarget !== DEFAULT_SPECTRUM_TARGET_MASS_RATIO) targetMassRatio = rawTarget
+  }
+
+  const rawMaxModes: unknown = settings['maxModes']
+  if (
+    rawMaxModes !== undefined &&
+    (typeof rawMaxModes !== 'number' || !Number.isInteger(rawMaxModes) || rawMaxModes < 1)
+  ) {
+    throw new Error(
+      `analysis-response-spectrum-max-modes-invalid: analysisConfig.responseSpectrum.maxModes=` +
+        `${describeValue(rawMaxModes)} 非法：必须是 ≥ 1 的整数。`,
+    )
+  }
+
+  const rawDirections: unknown = settings['directions']
+  if (!Array.isArray(rawDirections) || rawDirections.length === 0) {
+    throw new Error(
+      `analysis-response-spectrum-directions-invalid: analysisConfig.responseSpectrum.directions=` +
+        `${describeValue(rawDirections)} 非法：必须是至少含一条谱的数组 ` +
+        '[{ dir: 0|1|2, spectrum: { points, kind, interpolation? }, factor? }]。',
+    )
+  }
+  const seenDirs = new Set<number>()
+  const directions: SpectrumDirectionInput[] = []
+  for (let index = 0; index < rawDirections.length; index++) {
+    const rawEntry: unknown = rawDirections[index]
+    const path = `analysisConfig.responseSpectrum.directions[${index}]`
+    if (!isRecord(rawEntry)) {
+      throw new Error(`${path} 必须是对象 { dir, spectrum, factor? }（实际 ${describeValue(rawEntry)}）。`)
+    }
+    const dir = rawEntry['dir']
+    if (dir !== 0 && dir !== 1 && dir !== 2) {
+      throw new Error(`${path}.dir=${describeValue(dir)} 非法：只接受 0（X）/ 1（Y）/ 2（Z）。`)
+    }
+    if (seenDirs.has(dir)) {
+      throw new Error(
+        `${path}.dir=${dir} 重复：同一方向的多个谱既不是叠加也不是取大，` +
+          '请合并成一条谱，或分两次分析。',
+      )
+    }
+    seenDirs.add(dir)
+    const rawFactor: unknown = rawEntry['factor']
+    let factor: number | undefined
+    if (rawFactor !== undefined) {
+      if (typeof rawFactor !== 'number' || !Number.isFinite(rawFactor)) {
+        throw new Error(
+          `${path}.factor=${describeValue(rawFactor)} 非法：多方向合成系数必须是有限数。`,
+        )
+      }
+      factor = rawFactor
+    }
+    directions.push({
+      dir,
+      spectrum: responseSpectrumSpec(rawEntry['spectrum'], `${path}.spectrum`),
+      ...(factor === undefined ? {} : { factor }),
+    })
+  }
+
+  // 请求阶数：maxModes 优先（它同时是"最多用多少阶"），否则用缺省模态数。
+  const numModes = rawMaxModes === undefined ? DEFAULT_MODAL_COUNT : rawMaxModes
+  return {
+    numModes,
+    responseSpectrum: {
+      method,
+      directions,
+      ...(rawMaxModes === undefined ? {} : { maxModes: rawMaxModes }),
+      ...(dampingRatio === undefined ? {} : { dampingRatio }),
+      ...(targetMassRatio === undefined ? {} : { targetMassRatio }),
+    },
+  }
+}
+
+/** 派生层对一条谱的**显式失败**校验（不抛原生 TypeError，逐项点名）。 */
+function responseSpectrumSpec(raw: unknown, path: string): ResponseSpectrumSpec {
+  if (!isRecord(raw)) {
+    throw new Error(
+      `${path} 必须是对象 { points, kind, interpolation? }（实际 ${describeValue(raw)}）。`,
+    )
+  }
+  const kind = raw['kind']
+  if (kind !== 'acceleration' && kind !== 'displacement') {
+    throw new Error(
+      `${path}.kind=${describeValue(kind)} 非法：只接受 'acceleration'（m/s²）或 'displacement'（m）。`,
+    )
+  }
+  const interpolation = raw['interpolation']
+  if (
+    interpolation !== undefined &&
+    interpolation !== 'linear' &&
+    interpolation !== 'log-log'
+  ) {
+    throw new Error(
+      `${path}.interpolation=${describeValue(interpolation)} 非法：只接受 'linear' 或 'log-log'。`,
+    )
+  }
+  const effectiveInterpolation = interpolation === 'log-log' ? 'log-log' : 'linear'
+  const rawPoints = raw['points']
+  if (!Array.isArray(rawPoints) || rawPoints.length === 0) {
+    throw new Error(
+      `${path}.points 必须是非空数组（实际 ${describeValue(rawPoints)}）：` +
+        '至少一个 { period（s）, value } 数据点。',
+    )
+  }
+  const points: ResponseSpectrumPoint[] = []
+  let previousPeriod: number | undefined
+  for (let index = 0; index < rawPoints.length; index++) {
+    const rawPoint: unknown = rawPoints[index]
+    const pointPath = `${path}.points[${index}]`
+    if (!isRecord(rawPoint)) {
+      throw new Error(`${pointPath} 必须是对象 { period, value }（实际 ${describeValue(rawPoint)}）。`)
+    }
+    const period = rawPoint['period']
+    if (typeof period !== 'number' || !Number.isFinite(period) || period < 0) {
+      throw new Error(`${pointPath}.period=${describeValue(period)} 非法：必须是 ≥ 0 的有限数（s）。`)
+    }
+    if (previousPeriod !== undefined && !(period > previousPeriod)) {
+      throw new Error(
+        `${path}.points 的周期必须严格升序：${pointPath}.period=${String(period)} ` +
+          `不大于前一个 ${String(previousPeriod)}。乱序点列会让同一周期落在不同插值区间。`,
+      )
+    }
+    previousPeriod = period
+    const value = rawPoint['value']
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      throw new Error(
+        `${pointPath}.value=${describeValue(value)} 非法：谱值是幅值，必须是有限非负数。`,
+      )
+    }
+    if (effectiveInterpolation === 'log-log' && (!(period > 0) || !(value > 0))) {
+      throw new Error(
+        `${path} 使用 log-log 插值，但 ${pointPath} 的 period=${String(period)}、` +
+          `value=${String(value)}：对数插值要求周期与谱值都 > 0。` +
+          '若谱在 T=0 处有值（如 PGA），请显式写 interpolation: \'linear\'。',
+      )
+    }
+    points.push({ period, value })
+  }
+  return {
+    points,
+    kind,
+    ...(interpolation === undefined ? {} : { interpolation }),
+  }
 }

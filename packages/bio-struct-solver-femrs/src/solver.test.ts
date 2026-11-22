@@ -3717,7 +3717,7 @@ test('求解：buckling 的参考工况带 gravity 时显式失败（内核不�
   )
 })
 
-test('求解：supportedAnalysisTypes 声明 linear / nonlinear-static / arc-length / p-delta / modal / buckling / time-history', () => {
+test('求解：supportedAnalysisTypes 声明 linear / nonlinear-static / arc-length / p-delta / modal / buckling / time-history / response-spectrum', () => {
   const solver = new FemrsSolver({ load: () => Promise.reject(new Error('不加载')) })
   assert.deepEqual(
     [...solver.supportedAnalysisTypes!],
@@ -3729,8 +3729,241 @@ test('求解：supportedAnalysisTypes 声明 linear / nonlinear-static / arc-len
       'modal',
       'buckling',
       'time-history',
+      'response-spectrum',
     ],
   )
+})
+
+/* ────────────────────────── 反应谱（T-spectrum） ────────────────────────── */
+
+/**
+ * 反应谱的模态结果替身：两阶、质量归一化（Γ=1）、只激励 X 向。
+ *
+ * 频率 1 / 2 Hz ⇒ 周期 1 / 0.5 s；逐阶累计参与比 0.6 → 1.0（X 向），
+ * 因此 `targetMassRatio=0.9` 时自动截断为 2 阶。
+ */
+function fakeSpectrumModalResult(): FemrsModalResult {
+  return {
+    frequencies: Float64Array.from([1, 2]),
+    eigenvalues: Float64Array.from([1, 2].map((f) => (2 * Math.PI * f) ** 2)),
+    modes: [
+      new Float64Array([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      new Float64Array([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ],
+    iterations: 5,
+    converged: true,
+    participation: {
+      factors: Float64Array.from([1, 0, 0, 1, 0, 0]),
+      effectiveMass: Float64Array.from([1, 0, 0, 1, 0, 0]),
+      cumulativeRatio: Float64Array.from([1, 0, 0]),
+      cumulativeRatios: Float64Array.from([0.6, 0, 0, 1, 0, 0]),
+      totalMass: Float64Array.from([2, 0, 0]),
+      numModes: 2,
+      numDirs: 3,
+    },
+  }
+}
+
+/** 反应谱夹具：梁 + 质量密度 + X 向一条线性加速度谱。 */
+function spectrumModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  const base = modalModel()
+  return {
+    ...base,
+    analysisType: 'response-spectrum',
+    analysisOptions: {
+      numModes: 2,
+      responseSpectrum: {
+        method: 'SRSS',
+        directions: [
+          {
+            dir: 0,
+            spectrum: {
+              points: [
+                { period: 0.1, value: 2 },
+                { period: 2, value: 0.5 },
+              ],
+              interpolation: 'linear',
+              kind: 'acceleration',
+            },
+          },
+        ],
+      },
+    },
+    ...overrides,
+  }
+}
+
+test('反应谱：先解模态再组合，cases 为空且不回填 modal', async () => {
+  const { module, models } = makeFakeModule({ modal: fakeSpectrumModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(spectrumModel())
+
+  assert.deepEqual(Object.keys(result.cases), [], '反应谱不按工况叠加')
+  assert.equal(result.modal, undefined, '中间量不回填 modal（那是另一种分析类型的结果）')
+  assert.equal(result.buckling, undefined)
+  const spectrum = result.responseSpectrum
+  assert.ok(spectrum, '应返回反应谱结果')
+  // 请求阶数 = numModes（未给 maxModes）。
+  assert.deepEqual(models[0]!.modalCalls, [2])
+  assert.equal(spectrum.modesUsed, 2, '两阶累计 0.6→1.0，目标 0.9 在第 2 阶达到')
+  assert.deepEqual([...spectrum.massRatioByDir], [1, 0, 0])
+  assert.equal(spectrum.byDirection.length, 1)
+  assert.equal(spectrum.byDirection[0]?.dir, 0)
+
+  // 手算：T=1 s & T=0.5 s 处的线性插值，q = Γ·S_a/ω²。
+  const sa1 = 2 + (0.5 - 2) * ((1 - 0.1) / (2 - 0.1))
+  const sa2 = 2 + (0.5 - 2) * ((0.5 - 0.1) / (2 - 0.1))
+  const q1 = sa1 / (2 * Math.PI) ** 2
+  const q2 = sa2 / (2 * Math.PI * 2) ** 2
+  const first = spectrum.byDirection[0]!
+  assert.ok(Math.abs((first.modalResponses[0] ?? Number.NaN) - q1) < 1e-12)
+  assert.ok(Math.abs((first.modalResponses[1] ?? Number.NaN) - q2) < 1e-12)
+  assert.ok(Math.abs((spectrum.combined[0] ?? Number.NaN) - q1) < 1e-12, 'DOF0 只被第 1 阶激励')
+  assert.ok(Math.abs((spectrum.combined[1] ?? Number.NaN) - q2) < 1e-12, 'DOF1 只被第 2 阶激励')
+})
+
+test('反应谱：多方向 1.0X + 0.3Y，合成系数由用户给且与手算一致', async () => {
+  // 对称结构的两个模态：第 1 阶只参与 X、第 2 阶只参与 Y（Γ 各自只有一个方向非零）。
+  const base = fakeSpectrumModalResult()
+  const symmetric: FemrsModalResult = {
+    ...base,
+    participation: {
+      ...base.participation!,
+      factors: Float64Array.from([1, 0, 0, 0, 1, 0]),
+      effectiveMass: Float64Array.from([1, 0, 0, 0, 1, 0]),
+      cumulativeRatio: Float64Array.from([0.95, 1, 0]),
+      cumulativeRatios: Float64Array.from([0.95, 0.5, 0, 0.95, 1, 0]),
+      totalMass: Float64Array.from([2, 2, 0]),
+    },
+  }
+  const { module } = makeFakeModule({ modal: symmetric })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const spectrum = {
+    points: [
+      { period: 0.1, value: 2 },
+      { period: 2, value: 0.5 },
+    ],
+    interpolation: 'linear' as const,
+    kind: 'acceleration' as const,
+  }
+
+  const result = await solver.solve(
+    spectrumModel({
+      analysisOptions: {
+        numModes: 2,
+        responseSpectrum: {
+          method: 'SRSS',
+          maxModes: 2,
+          directions: [
+            { dir: 0, spectrum, factor: 1 },
+            { dir: 1, spectrum, factor: 0.3 },
+          ],
+        },
+      },
+    }),
+  )
+  const outcome = result.responseSpectrum
+  assert.ok(outcome)
+  assert.deepEqual(
+    outcome.directionalFactors.map((entry) => [entry.dir, entry.factor]),
+    [
+      [0, 1],
+      [1, 0.3],
+    ],
+    '系数原样回写（平台不内置规范组合）',
+  )
+
+  // 手算：T=1 / 0.5 s 的线性插值；X 向只有第 1 阶有 Γ，Y 向只有第 2 阶。
+  const sa1 = 2 + (0.5 - 2) * ((1 - 0.1) / (2 - 0.1))
+  const sa2 = 2 + (0.5 - 2) * ((0.5 - 0.1) / (2 - 0.1))
+  const q1 = sa1 / (2 * Math.PI) ** 2
+  const q2 = sa2 / (2 * Math.PI * 2) ** 2
+  // DOF0 只在 X 向第 1 阶被激励：1.0×q1；DOF1 只在 Y 向第 2 阶：0.3×q2。
+  assert.ok(Math.abs((outcome.combined[0] ?? Number.NaN) - q1) < 1e-12)
+  assert.ok(Math.abs((outcome.combined[1] ?? Number.NaN) - 0.3 * q2) < 1e-12)
+  // 两方向都有谱，参与比目标 0.9 在 Y 向需要第 2 阶（fake 的 Y 累计是 0 → 1）。
+  assert.equal(outcome.modesUsed, 2)
+})
+
+test('反应谱：maxModes 决定请求阶数，超过 rank(M) 用 rank 并 warning', async () => {
+  const { module, models } = makeFakeModule({ modal: fakeSpectrumModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(
+    spectrumModel({
+      analysisOptions: {
+        numModes: 2,
+        responseSpectrum: {
+          method: 'SRSS',
+          maxModes: 10,
+          directions: [
+            {
+              dir: 0,
+              spectrum: {
+                points: [
+                  { period: 0.1, value: 2 },
+                  { period: 2, value: 0.5 },
+                ],
+                interpolation: 'linear',
+                kind: 'acceleration',
+              },
+            },
+          ],
+        },
+      },
+    }),
+  )
+
+  assert.deepEqual(models[0]!.modalCalls, [10], 'maxModes 是请求阶数')
+  assert.equal(result.responseSpectrum?.modesUsed, 2, '内核只返回 rank(M)=2 阶')
+  assert.ok(
+    result.responseSpectrum?.warnings.some((warning) => warning.includes('rank(M)')),
+    result.responseSpectrum?.warnings.join(' | '),
+  )
+})
+
+test('反应谱：旧内核没有 participation 时显式失败（不用 Γ=1 近似）', async () => {
+  const legacy = fakeSpectrumModalResult()
+  const withoutParticipation: FemrsModalResult = {
+    frequencies: legacy.frequencies,
+    eigenvalues: legacy.eigenvalues,
+    modes: legacy.modes,
+    iterations: legacy.iterations,
+    converged: true,
+  }
+  const { module } = makeFakeModule({ modal: withoutParticipation })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(spectrumModel()),
+    /参与系数/,
+  )
+})
+
+test('反应谱：不接受 caseName（谱与荷载工况无关）', async () => {
+  const { module } = makeFakeModule({ modal: fakeSpectrumModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(spectrumModel(), { caseName: '恒载' }),
+    /不使用荷载工况/,
+  )
+})
+
+test('反应谱：模态的 massParticipation 由参与系数归一化得到', async () => {
+  const { module } = makeFakeModule({ modal: fakeSpectrumModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(modalModel())
+  const participation = result.modal?.participation
+  assert.ok(participation, '模态结果必须带参与系数')
+  assert.deepEqual([...participation.factors], [1, 0, 0, 1, 0, 0])
+  assert.deepEqual([...participation.cumulativeRatios], [0.6, 0, 0, 1, 0, 0])
+  const x = result.modal?.massParticipation?.find((entry) => entry.direction === 0)
+  assert.deepEqual(x?.ratios, [0.5, 0.5], 'm_eff / totalMass = 1/2')
+  const y = result.modal?.massParticipation?.find((entry) => entry.direction === 1)
+  assert.deepEqual(y?.ratios, [0, 0], 'Y 向没有质量参与')
 })
 
 /* ────────────────────────── 时程分析（T-timehistory） ────────────────────────── */

@@ -1,4 +1,8 @@
-import type { AnalysisType } from './document.ts'
+import type { AnalysisType, ResponseSpectrumSpec, SpectrumCombineOptions } from './document.ts'
+import {
+  DEFAULT_SPECTRUM_DAMPING_RATIO,
+  DEFAULT_SPECTRUM_TARGET_MASS_RATIO,
+} from './model.ts'
 import type { AnalysisModel } from './model.ts'
 
 /**
@@ -542,6 +546,44 @@ function describeEndForceSourceProblem(
 }
 
 /**
+ * 模态参与系数（内核 `solveModal().participation` 的镜像）。
+ *
+ * ## 为什么必须由求解器给，而不是本层自己算
+ *
+ * `Γ = φᵀMr` 需要**质量矩阵** `M`；本层只有振型与频率，没有 M。用"质量参与
+ * 系数 = 单位阵"之类的近似去凑，得到的 truncation 判据会静默错——而它决定的
+ * 恰恰是"结果够不够"，错了不会报错，只会让答案偏小。
+ *
+ * ## 布局与不变量（均由内核保证）
+ *
+ *  - `factors` / `effectiveMass` / `cumulativeRatios` 都按 **`[mode][dir]` 展平**，
+ *    长度 = `numModes × numDirs`；`dir: 0=X, 1=Y, 2=Z`；
+ *  - `cumulativeRatio` / `totalMass` 长度 = 3（逐方向）；
+ *  - `cumulativeRatios[k*3+d]` = **前 k+1 阶**在方向 d 上的累计质量参与比；
+ *  - `effectiveMass[k*3+d] = (Γ_k^d)²`（质量归一化下），故 `Σ_k m_eff = totalMass`
+ *    （内核实测守恒到 2.2e-16）；
+ *  - ⚠️ **振型整体符号任意**：`Γ` 会随内核给的符号变号，因此组合只能用 `Γ²`
+ *    或"带符号 q 的双线性型"（`q_j q_k` 对单阶变号不变）。任何把 `Γ` 线性相加
+ *    的写法都会给出随符号跳变的结果。
+ */
+export interface ModalParticipation {
+  /** 每阶每方向参与系数 `Γ`，展平 `[mode][dir]`。 */
+  readonly factors: Float64Array
+  /** 每阶每方向有效模态质量 `Γ²`（kg），布局同上。 */
+  readonly effectiveMass: Float64Array
+  /** 各方向累计质量参与比（长度 3，当前返回阶数下的最终值）。 */
+  readonly cumulativeRatio: Float64Array
+  /** **逐阶**累计质量参与比 `[mode][dir]`，用于判断"取多少阶够"。 */
+  readonly cumulativeRatios: Float64Array
+  /** 各方向总质量（kg，长度 3）。 */
+  readonly totalMass: Float64Array
+  /** 返回的模态阶数（可能小于请求值：内核只返回 `rank(M)` 阶）。 */
+  readonly numModes: number
+  /** 方向数（恒为 3：X / Y / Z）。 */
+  readonly numDirs: number
+}
+
+/**
  * 模态分析结果。
  *
  * 频率与特征值、振型**同源同序**（第 k 阶一一对应，按特征值升序）。
@@ -560,16 +602,134 @@ export interface ModalOutcome {
   /**
    * 质量参与系数（各方向 `ratios` 与模态一一对应）。
    *
-   * ⚠️ 当前**不提供**：femrs 内核没有导出它，本版也不自行拼一个近似口径——
-   * 质量参与系数的"该不该包含转动质量、以哪一版规范口径为准"尚未定，
-   * 编一个数比缺省更危险。缺省 = 求解器没有给出，不是"全为 0"。
+   * `ratios[k]` = 第 k 阶在 `direction` 方向的有效模态质量 ÷ 该方向总质量
+   * （由 {@link participation} 归一化而来）。缺省 = 求解器没有给出，不是"全为 0"。
+   *
+   * 判"多少阶够"请用 {@link participation}.cumulativeRatios（它已经把前缀和算好），
+   * 不要在这个数组上再累加——两处各算一遍必然漂移。
    */
   readonly massParticipation?: readonly {
     readonly direction: 0 | 1 | 2
     readonly ratios: readonly number[]
   }[]
+  /**
+   * 参与系数原始数据（反应谱需要 `Γ` 与逐阶累计参与比）。
+   *
+   * 缺省 = 求解器没有导出（旧内核 / 替身模块）。反应谱分析**必须**有它：
+   * 没有 `Γ` 就无法把谱值换成模态响应，本层不会用近似值顶替。
+   */
+  readonly participation?: ModalParticipation
   /** 是否收敛。 */
   readonly converged: boolean
+}
+
+/**
+ * 单个方向的反应谱组合结果。
+ *
+ * 都是**位移量纲**（m）：模态响应经 `q_j = Γ_j·S_a(T_j)/ω_j²` 换算过，
+ * 逐自由度响应是 `φ_j[i]·q_j` 的模态组合。
+ *
+ * ⚠️ 组合结果都是**幅值（非负）**：振型整体符号任意，而 SRSS / CQC / ABS
+ * 都对单阶变号不变（平方或双线性型），所以这里给不出"正负号"。需要方向性时
+ * 由调用方另行约定（本平台不做符号恢复）。
+ */
+export interface SpectrumDirectionOutcome {
+  /** 激励方向：0 = X，1 = Y，2 = Z。 */
+  readonly dir: 0 | 1 | 2
+  /** 该方向在多方向合成里使用的系数（用户给；缺省 1）。 */
+  readonly factor: number
+  /** 该方向实际用到的模态阶数（= 全局 `modesUsed`）。 */
+  readonly modesUsed: number
+  /** 用 `modesUsed` 阶时该方向的累计质量参与比。 */
+  readonly massRatio: number
+  /**
+   * 所用谱点在**谱的原口径**（`kind`）下的最大值。
+   *
+   * 它是"这条谱在结构周期段上有多猛"的核对用数字，不是响应；响应见
+   * {@link combos} / {@link combinedScalar}。
+   */
+  readonly spectrumMax: number
+  /**
+   * 逐模态标量响应 `q_j = Γ_j·S_a(T_j)/ω_j²`（位移量纲，带符号），升序模态。
+   *
+   * 带符号是为了让 CQC 的双线性型 `q_j q_k` 有意义；单独看某一阶时其符号
+   * 没有物理含义（振型整体符号任意）。
+   */
+  readonly modalResponses: readonly number[]
+  /**
+   * 对 {@link modalResponses} 按所选方法组合出的**标量** `R`。
+   *
+   * 口径按任务约定：`SRSS = √Σq_j²`、`CQC = √ΣΣρ_jk q_j q_k`、`ABS = Σ|q_j|`。
+   * 注意它是"模态广义响应的组合"，不是某个自由度的位移（广义坐标无权直接
+   * 对应某个物理分量）；逐自由度位移见 {@link combos}。
+   */
+  readonly combinedScalar: number
+  /**
+   * 逐自由度组合响应（长度 = 模型总自由度数，位移量纲，非负）。
+   *
+   * 第 i 个分量 = 把各阶的 `φ_j[i]·q_j` 按所选方法组合。这就是"结构在这条谱
+   * 下的峰值位移幅值"，可直接与静力位移比较量级。
+   */
+  readonly combos: Float64Array
+  /** `combos` 的最大绝对值（m）。 */
+  readonly maxDisplacement: number
+}
+
+/**
+ * 反应谱分析结果（`analysisType: 'response-spectrum'`）。
+ *
+ * ## 做了什么 / 没做什么
+ *
+ * 本平台只做**模态组合**：谱是用户/规范插件给的**数据**，平台不认识"特征周期"
+ * "地震影响系数最大值"这类条文参数。因此结果的可比性来自输入端——想复现某规范的
+ * 谱，就给出该规范谱的数据点列。
+ *
+ * ## 与模态 / 静力的关系
+ *
+ * 反应谱分析在一次求解里做两步：先解特征值（与 `modal` 同一内核入口），再按
+ * 谱在**每个方向**上把模态响应组合起来。它**不按荷载组合叠加**（`cases` 为空），
+ * 也没有"工况"概念：谱代表的是地面运动，不是某个荷载工况。
+ *
+ * ## 输出为什么都是幅值
+ *
+ * 峰值响应没有符号：振型整体符号任意（内核不固定），SRSS/CQC/ABS 都对单阶
+ * 变号不变。给出带符号的结果会让人误以为那是"方向"。
+ */
+export interface SpectrumOutcome {
+  /** 使用的组合方法（原样回写，便于结果自解释）。 */
+  readonly method: 'SRSS' | 'CQC' | 'ABS'
+  /** CQC 实际使用的模态阻尼比（其它方法下只是回写配置，不参与计算）。 */
+  readonly dampingRatio: number
+  /** 实际使用的模态阶数（所有已分析方向共用同一批模态）。 */
+  readonly modesUsed: number
+  /**
+   * 用 `modesUsed` 阶时**三个方向**的累计质量参与比（长度恒为 3，X/Y/Z）。
+   *
+   * 即使只分析了部分方向也照给：知道"用这批模态时 Y 方向的参与比是多少"
+   * 对判断截断是否合理有用。目标是 `targetMassRatio`。
+   */
+  readonly massRatioByDir: readonly number[]
+  /** 目标的累计质量参与比（缺省 0.9；显式值原样回写）。 */
+  readonly targetMassRatio: number
+  /** 所用模态的周期范围（s）。 */
+  readonly periodRange: { readonly min: number; readonly max: number }
+  /** 每个被分析方向的结果，按 `directions` 的原顺序。 */
+  readonly byDirection: readonly SpectrumDirectionOutcome[]
+  /**
+   * 多方向合成后的逐自由度位移响应（长度 = 模型总自由度数，m）。
+   *
+   * `combined[i] = Σ_d factor_d · combos_d[i]`——**系数由用户给**，平台不内置
+   * 任何规范组合（1.0X+0.3Y+0.3Z 之类）。只有一个方向且未给系数时，
+   * 它就等于该方向的 {@link SpectrumDirectionOutcome.combos}。
+   *
+   * 系数都非负时结果是**幅值**（每个方向的 `combos` 本身是非负幅值）；
+   * 用户给负系数时按有符号叠加——那是调用方自己的规则，平台不替它取绝对值。
+   */
+  readonly combined: Float64Array
+  /** 每个方向使用的合成系数（原样回写，便于计算书引用）。 */
+  readonly directionalFactors: readonly { readonly dir: 0 | 1 | 2; readonly factor: number }[]
+  /** 非致命警告（累计参与比未达目标、谱未覆盖某周期、多方向缺系数等）。 */
+  readonly warnings: readonly string[]
 }
 
 /**
@@ -862,7 +1022,9 @@ export interface ArcLengthOutcome {
  * 模态 / 屈曲是**整体特征值分析**，不按工况叠加：此时 `cases` 为空对象，
  * 结果分别放在 {@link modal} / {@link buckling}。缺省（undefined）表示
  * "这次没有做该类分析"，**不是**"做了但结果为空"——后者会是空数组。
- * 时程分析同理：`cases` 为空、结果在 {@link timeHistory}。
+ * 时程分析同理：`cases` 为空、结果在 {@link timeHistory}；反应谱在
+ * {@link responseSpectrum}（它内部先解模态，但**不**回填 `modal`，
+ * 以免调用方把"顺带算的中间量"当成一次模态分析结果）。
  * 几何非线性静力不按工况叠加，但**保留一条参考工况**在 `cases` 里
  * （便于工具/结果统一读取位移与反力），诊断信息在 {@link nonlinear}。
  */
@@ -906,6 +1068,13 @@ export interface SolveResult {
    * 必须把 `limitPoint` 与末态 λ 一起给出，不能只报位移/内力。
    */
   readonly arcLength?: ArcLengthOutcome
+  /**
+   * 反应谱结果；仅当模型 `analysisType === 'response-spectrum'` 时给出。
+   *
+   * 反应谱**不按工况 / 组合叠加**：谱代表地面运动，不是荷载工况；`cases` 为空。
+   * 求解器内部先解模态（与 `modal` 同一入口），再按用户给的谱与组合方法算响应。
+   */
+  readonly responseSpectrum?: SpectrumOutcome
   /** 溯源信息。 */
   readonly provenance: Provenance
 }
@@ -1034,4 +1203,679 @@ function fnv1a(text: string): string {
     hash = Math.imul(hash, 0x01000193) >>> 0
   }
   return hash.toString(16).padStart(8, '0')
+}
+
+/* ───────────────────────────── 反应谱：模态组合 ─────────────────────────────
+ *
+ * 这一段是**纯数值**：给定模态（频率、振型、参与系数）与用户给的谱，
+ * 算出峰值位移响应。它放在契约包里、而不是 femrs 适配层，有两个原因：
+ *
+ *  1. **与内核无关**：谱插值与 SRSS / CQC / ABS 都是通用数学，任何求解器
+ *     解出的模态都能用同一份实现组合——两套实现必然在边界条件上分叉；
+ *  2. **可无内核测试**：对拍不需要 wasm，手算与实现可以直接逐位比。
+ *
+ * ## 约定（与内核一致，必须写清而不是隐含）
+ *
+ *  - 振型质量归一化 `φᵀMφ = 1`，因此广义坐标 `q` 的量纲是**长度**：
+ *    `u = Σ_j φ_j q_j` 直接就是位移；
+ *  - 模态响应 `q_j = Γ_j·S_a(T_j)/ω_j²`；`kind: 'displacement'` 的谱先换算
+ *    `S_a = ω²S_d`（结果与直接用 `q_j = Γ_j S_d(T_j)` 相同）；
+ *  - `Γ` 的符号随内核给的振型整体符号变，所以组合只用"平方 / 双线性型"；
+ *    逐自由度响应 `Σφ q` 也按同样的口径组合。
+ */
+
+/** 方向标签，仅用于警告与错误文案。 */
+const SPECTRUM_DIR_LABELS = ['X', 'Y', 'Z'] as const
+
+/** 归一化后的谱（点列已校验、插值方式已定）。 */
+interface NormalizedSpectrum {
+  readonly points: readonly { readonly period: number; readonly value: number }[]
+  readonly interpolation: 'linear' | 'log-log'
+  readonly kind: 'acceleration' | 'displacement'
+}
+
+/** 从任意下标容器取值；越界时给出可操作的错误，而不是让 `undefined` 流进计算。 */
+function spectrumNumberAt(
+  values: { readonly [index: number]: number | undefined },
+  index: number,
+  what: string,
+): number {
+  const value = values[index]
+  if (value === undefined) {
+    throw new Error(`${what} 的下标 ${index} 越界：结果数组长度与模态阶数不一致，拒绝用残缺数据组合。`)
+  }
+  return value
+}
+
+/**
+ * 校验并归一化一条谱。
+ *
+ * 这里**再校验一遍**（IR 校验器已经查过）：`computeSpectrumResponse` 是导出函数，
+ * 调用方可以绕过 `validateAnalysisModel` 直接构造 IR。此时宁可抛一条说清"哪里坏"
+ * 的错误，也不要用乱序点列插出一个看似正常的值。
+ */
+function normalizeSpectrum(spec: ResponseSpectrumSpec, label: string): NormalizedSpectrum {
+  if (typeof spec !== 'object' || spec === null) {
+    throw new Error(`${label} 的谱不是对象：需要 { points, interpolation?, kind }。`)
+  }
+  const rawPoints: unknown = spec.points
+  if (!Array.isArray(rawPoints) || rawPoints.length === 0) {
+    throw new Error(`${label} 的谱没有数据点：points 必须是非空数组（至少一个周期-谱值点）。`)
+  }
+  const points: { period: number; value: number }[] = []
+  for (let index = 0; index < rawPoints.length; index++) {
+    const raw: unknown = rawPoints[index]
+    if (typeof raw !== 'object' || raw === null) {
+      throw new Error(`${label} 的谱第 ${index + 1} 个点不是对象：需要 { period, value }。`)
+    }
+    const point = raw as { readonly period?: unknown; readonly value?: unknown }
+    const period = point.period
+    const value = point.value
+    if (typeof period !== 'number' || !Number.isFinite(period) || period < 0) {
+      throw new Error(
+        `${label} 的谱第 ${index + 1} 个点周期非法（${String(period)}）：必须是 ≥ 0 的有限数（单位 s）。`,
+      )
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      throw new Error(
+        `${label} 的谱第 ${index + 1} 个点谱值非法（${String(value)}）：必须是有限非负数` +
+          '（谱值是幅值，负值没有物理意义）。',
+      )
+    }
+    const previous = points.at(-1)
+    if (previous !== undefined && !(period > previous.period)) {
+      throw new Error(
+        `${label} 的谱周期必须严格升序：第 ${index + 1} 个点 period=${String(period)} ` +
+          `不大于前一个 ${String(previous.period)}。乱序点列会让同一周期落在不同插值区间，` +
+          '不同实现给出不同结果却都不报错。',
+      )
+    }
+    points.push({ period, value })
+  }
+  const interpolation = spec.interpolation ?? 'linear'
+  if (interpolation !== 'linear' && interpolation !== 'log-log') {
+    throw new Error(
+      `${label} 的插值方式 ${String(interpolation)} 不支持：只接受 'linear' 或 'log-log'。`,
+    )
+  }
+  if (interpolation === 'log-log') {
+    for (let index = 0; index < points.length; index++) {
+      const point = points[index]
+      // points 由上面的循环构造，index 必然有效；拆开取值避免非空断言。
+      if (point === undefined) continue
+      if (!(point.period > 0) || !(point.value > 0)) {
+        throw new Error(
+          `${label} 使用 'log-log' 插值，但第 ${index + 1} 个点 period=${String(point.period)}、` +
+            `value=${String(point.value)}：对数插值要求周期与谱值都 > 0。` +
+            '若谱确实在 0 处有值（如 T=0 的 PGA），请改用 \'linear\' 插值，或把该点从数据中去掉。',
+        )
+      }
+    }
+  }
+  const kind = spec.kind
+  if (kind !== 'acceleration' && kind !== 'displacement') {
+    throw new Error(
+      `${label} 的谱值量纲 ${String(kind)} 不支持：只接受 'acceleration'（m/s²）或 'displacement'（m）。`,
+    )
+  }
+  return { points, interpolation, kind }
+}
+
+/**
+ * 在谱上取值；区间外按**端点值常数外推**。
+ *
+ * 外推策略是显式的：谱数据没覆盖到的周期不"猜"一条延伸曲线（不同规范对
+ * `T > T_L` 的处理不同：常数、按 `1/T` 衰减、按 `1/T²` 衰减……那是规范条文），
+ * 因此取最近端点值并**报警告**，让调用方去补数据。
+ */
+function interpolateSpectrum(
+  spectrum: NormalizedSpectrum,
+  period: number,
+): { readonly value: number; readonly outside: boolean } {
+  const points = spectrum.points
+  const first = points[0]
+  const last = points.at(-1)
+  if (first === undefined || last === undefined) {
+    throw new Error('谱没有数据点：无法插值。')
+  }
+  if (period <= first.period) {
+    return { value: first.value, outside: period < first.period }
+  }
+  if (period >= last.period) {
+    return { value: last.value, outside: period > last.period }
+  }
+  // 二分找"period 落在 [points[lo], points[hi]]"。
+  let lo = 0
+  let hi = points.length - 1
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1
+    const probe = points[mid]
+    if (probe === undefined) break
+    if (probe.period <= period) lo = mid
+    else hi = mid
+  }
+  const p0 = points[lo]
+  const p1 = points[hi]
+  if (p0 === undefined || p1 === undefined) {
+    throw new Error('谱插值区间下标越界：点列结构异常。')
+  }
+  if (spectrum.interpolation === 'linear') {
+    const t = (period - p0.period) / (p1.period - p0.period)
+    return { value: p0.value + (p1.value - p0.value) * t, outside: false }
+  }
+  // log-log：在 (ln T, ln S) 坐标下线性插值（谱值 > 0 已由校验保证）。
+  const lnT0 = Math.log(p0.period)
+  const lnT1 = Math.log(p1.period)
+  const lnS0 = Math.log(p0.value)
+  const lnS1 = Math.log(p1.value)
+  const t = (Math.log(period) - lnT0) / (lnT1 - lnT0)
+  return { value: Math.exp(lnS0 + (lnS1 - lnS0) * t), outside: false }
+}
+
+/**
+ * CQC 相关系数 `ρ_jk`（Der Kiureghian / Chopra 口径）：
+ *
+ * ```
+ * ρ_jk = 8ζ²(1+r)r^{3/2} / [ (1−r²)² + 4ζ²r(1+r)² ],  r = ω_k/ω_j
+ * ```
+ *
+ * ⚠️ **分母是 `(1−r²)²`，不是 `(1+r²)²`**。写成 `(1+r²)²` 会让 `ρ_jj = 4ζ²/(1+4ζ²)`
+ * （ζ=0.05 时约 0.01），即连"自己和自己"都不相关——组合结果会趋近 0 而不是 SRSS，
+ * 与 `ζ→0 时 CQC→SRSS` 这个必须成立的性质直接冲突。`j = k` 时 `(1−r²)=0`，
+ * 分子分母同阶，极限为 1，这里直接取 1。
+ *
+ * `ζ = 0` 时相邻模态不相干（`ρ = 0`），CQC 逐位退化为 SRSS。
+ */
+function cqcRho(
+  omegaJ: number,
+  omegaK: number,
+  dampingRatio: number,
+  sameMode: boolean,
+): number {
+  if (sameMode) return 1
+  if (dampingRatio === 0) return 0
+  const r = omegaK / omegaJ
+  const numerator = 8 * dampingRatio * dampingRatio * (1 + r) * r * Math.sqrt(r)
+  const oneMinusR2 = 1 - r * r
+  const denominator =
+    oneMinusR2 * oneMinusR2 +
+    4 * dampingRatio * dampingRatio * r * (1 + r) * (1 + r)
+  if (!(denominator > 0)) {
+    // 只有 r = 1（同频不同阶）且 ζ 小到平方下溢时才会走到这里；极限值是 1。
+    return 1
+  }
+  return numerator / denominator
+}
+
+/** 组合结果里，CQC 二次型允许的相对负值下限（低于它才算数值异常）。 */
+const CQC_NEGATIVE_TOLERANCE = 1e-12
+
+/**
+ * 反应谱分析：把模态结果按用户给的谱与组合方法算成峰值位移响应。
+ *
+ * ## 输入契约
+ *
+ * - `modal.participation` **必须存在**：没有 `Γ` 就无法把谱值换成模态响应。
+ *   缺省时**抛错**而不是用 `Γ=1` 近似——那会把"质量参与"整条链路悄悄去掉；
+ * - `options.directions` 至少一条，`dir` 不得重复；
+ * - 阶数：`maxModes` 显式给出时用它（受内核返回的 `rank(M)` 限制），
+ *   否则按 `targetMassRatio` 自动截断（取"所有已分析方向都达到目标"的最小阶数）；
+ * - 累计参与比不足目标：**返回结果 + warning**（"阶数不够"是精度问题，不是失败）。
+ *
+ * ## 输出口径
+ *
+ * 逐自由度组合响应是位移（m）；组合结果是**幅值**（非负）。逐自由度分量
+ * `φ_j[i]·q_j` 在组合前带符号（CQC 的双线性型需要），组合后取幅值。
+ */
+export function computeSpectrumResponse(
+  modal: ModalOutcome,
+  options: SpectrumCombineOptions,
+): SpectrumOutcome {
+  const participation = modal.participation
+  if (participation === undefined) {
+    throw new Error(
+      '反应谱分析需要模态参与系数（求解器没有返回 modal.participation）：' +
+        '没有参与系数 Γ 就无法把谱值换算成模态响应。' +
+        '不会用 Γ=1 之类的近似顶替——那会让质量参与与模态截断判断整体失真。' +
+        '请升级内核 / 求解器，或改用 modal 分析自行组合。',
+    )
+  }
+  const numDirs = participation.numDirs
+  if (numDirs !== 3) {
+    throw new Error(
+      `模态参与系数的方向数是 ${String(numDirs)}，但反应谱按 X/Y/Z 三个方向定义（应为 3）：` +
+        '无法把谱对应到正确的方向分量。',
+    )
+  }
+  const availableModes = Math.min(
+    participation.numModes,
+    modal.frequencies.length,
+    modal.modes.length,
+  )
+  if (availableModes < 1) {
+    throw new Error(
+      '模态结果里没有任何可用阶（频率或振型为空）：反应谱分析至少需要一阶模态。',
+    )
+  }
+
+  const method = options.method
+  if (method !== 'SRSS' && method !== 'CQC' && method !== 'ABS') {
+    throw new Error(
+      `组合方法 ${String(method)} 不支持：只接受 'SRSS'、'CQC'、'ABS'。`,
+    )
+  }
+  const dampingRatio = options.dampingRatio ?? DEFAULT_SPECTRUM_DAMPING_RATIO
+  if (!Number.isFinite(dampingRatio) || dampingRatio < 0 || dampingRatio >= 1) {
+    throw new Error(
+      `CQC 的阻尼比 dampingRatio=${String(dampingRatio)} 非法：必须是 0 ≤ ζ < 1 的有限数` +
+        '（缺省 0.05）。ζ ≥ 1 没有物理意义。',
+    )
+  }
+  const targetMassRatio = options.targetMassRatio ?? DEFAULT_SPECTRUM_TARGET_MASS_RATIO
+  if (!Number.isFinite(targetMassRatio) || targetMassRatio <= 0 || targetMassRatio > 1) {
+    throw new Error(
+      `targetMassRatio=${String(targetMassRatio)} 非法：必须是 0 < 目标 ≤ 1 的有限数（缺省 0.9）。`,
+    )
+  }
+
+  const directions = options.directions
+  if (directions === undefined || directions.length === 0) {
+    throw new Error(
+      '反应谱分析没有给任何方向（responseSpectrum.directions 缺失或为空）：' +
+        '谱是本次分析的输入，至少要给一条 { dir, spectrum }。' +
+        '本平台不内置任何规范谱，不会替你挑一条。',
+    )
+  }
+  const seenDirs = new Set<number>()
+  for (const entry of directions) {
+    if (entry.dir !== 0 && entry.dir !== 1 && entry.dir !== 2) {
+      throw new Error(
+        `方向的 dir=${String(entry.dir)} 非法：只接受 0（X）/ 1（Y）/ 2（Z）。`,
+      )
+    }
+    if (seenDirs.has(entry.dir)) {
+      throw new Error(
+        `方向 ${SPECTRUM_DIR_LABELS[entry.dir] ?? String(entry.dir)} 出现了多条谱：` +
+          '同一方向的多个谱既不是叠加也不是取大，语义只能由调用方决定；' +
+          '请合并成一条谱（或分两次分析），不要让平台替你猜。',
+      )
+    }
+    seenDirs.add(entry.dir)
+  }
+
+  const warnings: string[] = []
+  const requestedDirs = [...seenDirs].sort((a, b) => a - b)
+
+  // ── 阶数：显式 maxModes 优先，否则按累计参与比自动截断 ─────────────
+  let modesUsed: number
+  if (options.maxModes !== undefined) {
+    const maxModes = options.maxModes
+    if (!Number.isInteger(maxModes) || maxModes < 1) {
+      throw new Error(
+        `maxModes=${String(maxModes)} 非法：必须是 ≥ 1 的整数（它决定实际使用多少阶模态）。`,
+      )
+    }
+    if (maxModes > availableModes) {
+      modesUsed = availableModes
+      warnings.push(
+        `maxModes=${maxModes} 超过内核返回的模态阶数 ${availableModes}（rank(M) 的上限）：` +
+          `只用了 ${availableModes} 阶。要真正用更多阶，需要更多有质量的自由度或更细的离散化，` +
+          '而不是调大这个数字。',
+      )
+    } else {
+      modesUsed = maxModes
+    }
+  } else {
+    // 自动截断：取"所有已分析方向都达到目标"的最小阶数（对多方向偏保守）。
+    let needed = 0
+    for (let mode = 0; mode < availableModes && needed === 0; mode++) {
+      let allReached = true
+      for (const dir of requestedDirs) {
+        const cumulative = numberAtOrUndefined(
+          participation.cumulativeRatios,
+          mode * numDirs + dir,
+        )
+        if (cumulative === undefined || !(cumulative >= targetMassRatio)) {
+          allReached = false
+          break
+        }
+      }
+      if (allReached) needed = mode + 1
+    }
+    modesUsed = needed === 0 ? availableModes : needed
+  }
+
+  // ── 三个方向的累计参与比（用同一批模态）───────────────────────────
+  const massRatioByDir: number[] = []
+  for (let dir = 0; dir < 3; dir++) {
+    const cumulative = numberAtOrUndefined(
+      participation.cumulativeRatios,
+      (modesUsed - 1) * numDirs + dir,
+    )
+    if (cumulative === undefined) {
+      throw new Error(
+        `模态参与系数的逐阶累计表缺少 [${modesUsed - 1}][${dir}]：` +
+          `长度与 ${modesUsed} 阶 × 3 方向不一致，拒绝用残缺数据判断模态截断。`,
+      )
+    }
+    massRatioByDir.push(cumulative)
+  }
+  for (const dir of requestedDirs) {
+    const ratio = massRatioByDir[dir] ?? 0
+    if (!(ratio >= targetMassRatio)) {
+      warnings.push(
+        `方向 ${SPECTRUM_DIR_LABELS[dir] ?? String(dir)} 用 ${modesUsed} 阶的累计质量参与比 ` +
+          `${formatRatio(ratio)} < 目标 ${formatRatio(targetMassRatio)}：` +
+          '结果可能明显偏小（高阶模态的贡献没被计入）。' +
+          '请增大 analysisOptions.numModes（或 responseSpectrum.maxModes）后重算；' +
+          '若已到 rank(M) 仍达不到，模型需要更细的离散化。这是精度警告，不是求解失败。',
+      )
+    }
+  }
+
+  // ── 周期 / 频率（ω = 2πf）───────────────────────────────────────
+  const omegas: number[] = []
+  const periods: number[] = []
+  for (let mode = 0; mode < modesUsed; mode++) {
+    const frequency = spectrumNumberAt(
+      modal.frequencies,
+      mode,
+      '频率数组',
+    )
+    if (!(frequency > 0) || !Number.isFinite(frequency)) {
+      throw new Error(
+        `第 ${mode + 1} 阶频率 ${String(frequency)} Hz 不能用于反应谱：` +
+          '反应谱按周期 T=1/f 取谱值，零频（刚体模态）或非有限频率都没有定义。' +
+          '请检查约束是否足够（是否存在自由刚体运动），或减少使用阶数。',
+      )
+    }
+    const omega = 2 * Math.PI * frequency
+    omegas.push(omega)
+    periods.push(1 / frequency)
+  }
+  const periodRange = {
+    min: Math.min(...periods),
+    max: Math.max(...periods),
+  }
+
+  // CQC 的相关系数矩阵只依赖频率与 ζ，所有方向共用一份。
+  const rho: readonly (readonly number[])[] =
+    method === 'CQC'
+      ? omegas.map((omegaJ, j) =>
+          omegas.map((omegaK, k) => cqcRho(omegaJ, omegaK, dampingRatio, j === k)),
+        )
+      : []
+  let worstNegativeRatio = 0
+
+  const byDirection: SpectrumDirectionOutcome[] = []
+  let ndof = 0
+  for (const entry of directions) {
+    const label = `方向 ${SPECTRUM_DIR_LABELS[entry.dir] ?? String(entry.dir)}`
+    const spectrum = normalizeSpectrum(entry.spectrum, label)
+    const factor = entry.factor ?? 1
+    if (!Number.isFinite(factor)) {
+      throw new Error(
+        `${label} 的多方向合成系数 factor=${String(entry.factor)} 非法：必须是有限数。`,
+      )
+    }
+    if (entry.factor === undefined && directions.length > 1) {
+      warnings.push(
+        `${label} 没有给多方向合成系数（factor），按 1.0 参与合成：` +
+          '规范组合系数（例如主方向 + 0.3×次方向）必须由你显式给出——' +
+          '平台不内置任何规范值。若本来就该按 1.0，请显式写 factor: 1 以表明这是有意的。',
+      )
+    }
+
+    const modalResponses: number[] = []
+    const spectrumValues: number[] = []
+    let outsideCount = 0
+    let outsideMin = Infinity
+    let outsideMax = -Infinity
+    for (let mode = 0; mode < modesUsed; mode++) {
+      const period = periods[mode]
+      const omega = omegas[mode]
+      if (period === undefined || omega === undefined) {
+        throw new Error('周期 / 频率数组的下标越界：模态数据不完整。')
+      }
+      const sampled = interpolateSpectrum(spectrum, period)
+      if (sampled.outside) {
+        outsideCount++
+        outsideMin = Math.min(outsideMin, period)
+        outsideMax = Math.max(outsideMax, period)
+      }
+      const gamma = spectrumNumberAt(
+        participation.factors,
+        mode * numDirs + entry.dir,
+        '参与系数数组',
+      )
+      // 伪加速度谱 → 模态广义位移（长度量纲）；位移谱直接乘 Γ。
+      const q =
+        spectrum.kind === 'displacement'
+          ? gamma * sampled.value
+          : (gamma * sampled.value) / (omega * omega)
+      modalResponses.push(q)
+      spectrumValues.push(sampled.value)
+    }
+    const firstPoint = spectrum.points[0]
+    const lastPoint = spectrum.points.at(-1)
+    if (outsideCount > 0 && firstPoint !== undefined && lastPoint !== undefined) {
+      warnings.push(
+        `${label}：${outsideCount} 阶的周期落在谱覆盖范围 ` +
+          `[${formatSeconds(firstPoint.period)}, ${formatSeconds(lastPoint.period)}] 之外` +
+          `（${formatSeconds(outsideMin)} … ${formatSeconds(outsideMax)}），` +
+          '已按最近端点值常数外推。谱数据没有覆盖那些周期，结果只在"外推等于真值"的前提下成立；' +
+          '请补齐谱数据（或减少使用阶数）后重算。',
+      )
+    }
+
+    // 标量组合（对 q_j 直接组合，任务口径）。
+    const scalarForm =
+      method === 'CQC' ? cqcForm(rho, modalResponses) : 0
+    if (method === 'CQC') {
+      const scale = modalResponses.reduce((sum, value) => sum + value * value, 0)
+      const relative = scale > 0 ? -scalarForm / scale : 0
+      if (relative > worstNegativeRatio) worstNegativeRatio = relative
+    }
+
+    // 逐自由度组合：先取每个振型在该自由度的模态位移 φ_j[i]·q_j，再按方法组合。
+    const firstMode = modal.modes[0]
+    if (firstMode === undefined) {
+      throw new Error('模态结果里没有振型数组：无法计算逐自由度响应。')
+    }
+    ndof = firstMode.length
+    const combos = combinePerDof(method, rho, modal.modes, modalResponses, modesUsed, ndof)
+    let maxDisplacement = 0
+    for (const value of combos) {
+      const magnitude = Math.abs(value)
+      if (magnitude > maxDisplacement) maxDisplacement = magnitude
+    }
+
+    byDirection.push({
+      dir: entry.dir,
+      factor,
+      modesUsed,
+      massRatio: massRatioByDir[entry.dir] ?? 0,
+      spectrumMax: Math.max(...spectrumValues),
+      modalResponses,
+      combinedScalar:
+        method === 'ABS'
+          ? modalResponses.reduce((sum, value) => sum + Math.abs(value), 0)
+          : method === 'CQC'
+            ? Math.sqrt(Math.max(scalarForm, 0))
+            : Math.sqrt(
+                modalResponses.reduce((sum, value) => sum + value * value, 0),
+              ),
+      combos,
+      maxDisplacement,
+    })
+  }
+
+  if (worstNegativeRatio > CQC_NEGATIVE_TOLERANCE) {
+    warnings.push(
+      'CQC 组合的二次型在数值上出现负值（相对偏差 ' +
+        `${worstNegativeRatio.toExponential(2)}，已按 0 处理）：` +
+        '相关系数矩阵理论上半正定，出现明显负值说明模态频率/阻尼数据异常' +
+        '（例如近简并模态与极小阻尼）。这份结果应按"近似 SRSS"看待，' +
+        '并核对模态频率与阻尼比。',
+    )
+  }
+
+  // ── 多方向合成：combined = Σ factor_d · combos_d（系数由用户给）────────
+  const combined = new Float64Array(ndof)
+  for (const direction of byDirection) {
+    const scale = direction.factor
+    for (let index = 0; index < ndof; index++) {
+      const contribution = direction.combos[index]
+      if (contribution === undefined) {
+        throw new Error(
+          `方向 ${SPECTRUM_DIR_LABELS[direction.dir] ?? String(direction.dir)} 的逐自由度响应 ` +
+            `长度不足（下标 ${index}）：各方向响应长度必须一致（= 总自由度数 ${ndof}）。`,
+        )
+      }
+      combined[index] = (combined[index] ?? 0) + scale * contribution
+    }
+  }
+
+  return {
+    method,
+    dampingRatio,
+    modesUsed,
+    massRatioByDir,
+    targetMassRatio,
+    periodRange,
+    byDirection,
+    combined,
+    directionalFactors: directions.map((entry) => ({
+      dir: entry.dir,
+      factor: entry.factor ?? 1,
+    })),
+    warnings,
+  }
+}
+
+/** 越界时返回 `undefined`（用于"数据缺项"与"数值为 0"必须区分的判断）。 */
+function numberAtOrUndefined(
+  values: { readonly [index: number]: number | undefined },
+  index: number,
+): number | undefined {
+  return values[index]
+}
+
+/** `ρ` 的二次型 `ΣΣρ_jk q_j q_k`（CQC 专用；调用方保证 method 是 CQC）。 */
+function cqcForm(rho: readonly (readonly number[])[], values: readonly number[]): number {
+  let total = 0
+  for (let j = 0; j < values.length; j++) {
+    const qj = values[j] ?? 0
+    const row = rho[j]
+    if (row === undefined) continue
+    for (let k = 0; k < values.length; k++) {
+      const qk = values[k] ?? 0
+      const coefficient = row[k] ?? 0
+      total += coefficient * qj * qk
+    }
+  }
+  return total
+}
+
+/**
+ * 逐自由度组合 `r_i`：把 `φ_j[i]·q_j` 按方法组合。
+ *
+ * - SRSS：`√Σ(φ_j[i]q_j)²`；
+ * - ABS：`Σ|φ_j[i]q_j|`；
+ * - CQC：`√ΣΣρ_jk φ_j[i]q_j φ_k[i]q_k`。
+ */
+function combinePerDof(
+  method: 'SRSS' | 'CQC' | 'ABS',
+  rho: readonly (readonly number[])[],
+  modes: readonly Float64Array[],
+  modalResponses: readonly number[],
+  modesUsed: number,
+  ndof: number,
+): Float64Array {
+  const out = new Float64Array(ndof)
+  if (method === 'CQC') {
+    // 先取 φ_j·q_j，避免在内层循环里重复乘同一个标量。
+    const scaled: number[][] = []
+    for (let mode = 0; mode < modesUsed; mode++) {
+      const shape = modes[mode]
+      if (shape === undefined) {
+        throw new Error(`缺少第 ${mode + 1} 阶振型：无法计算逐自由度响应。`)
+      }
+      if (shape.length !== ndof) {
+        throw new Error(
+          `第 ${mode + 1} 阶振型长度 ${shape.length} 与总自由度数 ${ndof} 不一致：` +
+            '拒绝按错位的振型组合响应。',
+        )
+      }
+      const q = modalResponses[mode] ?? 0
+      const row = new Array<number>(ndof)
+      for (let index = 0; index < ndof; index++) row[index] = (shape[index] ?? 0) * q
+      scaled.push(row)
+    }
+    for (let j = 0; j < modesUsed; j++) {
+      const rowJ = scaled[j]
+      if (rowJ === undefined) continue
+      for (let k = 0; k < modesUsed; k++) {
+        const rowK = scaled[k]
+        if (rowK === undefined) continue
+        const coefficient = rho[j]?.[k] ?? 0
+        if (coefficient === 0) continue
+        for (let index = 0; index < ndof; index++) {
+          const current = out[index] ?? 0
+          out[index] = current + coefficient * (rowJ[index] ?? 0) * (rowK[index] ?? 0)
+        }
+      }
+    }
+    for (let index = 0; index < ndof; index++) {
+      out[index] = Math.sqrt(Math.max(out[index] ?? 0, 0))
+    }
+    return out
+  }
+
+  if (method === 'ABS') {
+    for (let mode = 0; mode < modesUsed; mode++) {
+      const shape = modes[mode]
+      if (shape === undefined) throw new Error(`缺少第 ${mode + 1} 阶振型。`)
+      if (shape.length !== ndof) {
+        throw new Error(
+          `第 ${mode + 1} 阶振型长度 ${shape.length} 与总自由度数 ${ndof} 不一致。`,
+        )
+      }
+      const q = modalResponses[mode] ?? 0
+      for (let index = 0; index < ndof; index++) {
+        const current = out[index] ?? 0
+        out[index] = current + Math.abs((shape[index] ?? 0) * q)
+      }
+    }
+    return out
+  }
+
+  // SRSS
+  for (let mode = 0; mode < modesUsed; mode++) {
+    const shape = modes[mode]
+    if (shape === undefined) throw new Error(`缺少第 ${mode + 1} 阶振型。`)
+    if (shape.length !== ndof) {
+      throw new Error(
+        `第 ${mode + 1} 阶振型长度 ${shape.length} 与总自由度数 ${ndof} 不一致。`,
+      )
+    }
+    const q = modalResponses[mode] ?? 0
+    for (let index = 0; index < ndof; index++) {
+      const component = (shape[index] ?? 0) * q
+      const current = out[index] ?? 0
+      out[index] = current + component * component
+    }
+  }
+  for (let index = 0; index < ndof; index++) out[index] = Math.sqrt(out[index] ?? 0)
+  return out
+}
+
+/** 参与比的展示文本（保留 4 位有效数字即可判断"差多少"）。 */
+function formatRatio(value: number): string {
+  return Number.isFinite(value) ? value.toFixed(4) : String(value)
+}
+
+/** 秒的展示文本（谱点常用 0.01–10 s，保留 4 位小数足够）。 */
+function formatSeconds(value: number): string {
+  return `${value.toFixed(4)} s`
 }

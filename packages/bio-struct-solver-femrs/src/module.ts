@@ -95,8 +95,33 @@ export interface FemrsPDeltaResult {
   readonly iterationHistory: Float64Array
 }
 
+/**
+ * 模态参与系数（内核 `ModalResultJs.participation`）。
+ *
+ * 布局与 `bio-struct-analysis` 的 `ModalParticipation` 一致：`[mode][dir]` 展平，
+ * `dir: 0 = X, 1 = Y, 2 = Z`。**不在这里重新解释数值**——尤其是振型整体符号任意，
+ * `factors` 会随内核符号变号；适配层只做搬运，组合只用 `Γ²` / 双线性型。
+ */
+export interface FemrsModalParticipation {
+  /** 每阶每方向参与系数 `Γ`（长度 = numModes × 3）。 */
+  readonly factors: Float64Array
+  /** 每阶每方向有效模态质量 `Γ²`（kg，布局同上）。 */
+  readonly effectiveMass: Float64Array
+  /** 各方向累计质量参与比（长度 3）。 */
+  readonly cumulativeRatio: Float64Array
+  /** 逐阶累计质量参与比（长度 = numModes × 3）。 */
+  readonly cumulativeRatios: Float64Array
+  /** 各方向总质量（kg，长度 3）。 */
+  readonly totalMass: Float64Array
+  /** 返回的模态阶数。 */
+  readonly numModes: number
+  /** 方向数（恒为 3）。 */
+  readonly numDirs: number
+}
+
 /** 模态分析结果（`solveModal`；对应内核 `solve_modal_js`）。 */
-export interface FemrsModalResult {  /** 固有频率（Hz，升序）。 */
+export interface FemrsModalResult {
+  /** 固有频率（Hz，升序）。 */
   readonly frequencies: Float64Array
   /** 特征值 `λ = ω²`（rad²/s²），与频率一一对应。 */
   readonly eigenvalues: Float64Array
@@ -105,6 +130,13 @@ export interface FemrsModalResult {  /** 固有频率（Hz，升序）。 */
   /** 子空间迭代次数。 */
   readonly iterations: number
   readonly converged: boolean
+  /**
+   * 参与系数 / 有效模态质量。
+   *
+   * **可选**：旧内核产物没有该字段。模态分析本身不依赖它（照常给频率/振型）；
+   * 但反应谱分析**必须**有它——适配层遇缺省会显式失败，不会用 `Γ=1` 近似。
+   */
+  readonly participation?: FemrsModalParticipation
 }
 
 /** 线性特征值屈曲结果（`solveBuckling`；对应内核 `solve_buckling_js`）。 */
@@ -655,13 +687,17 @@ export interface FemrsModel {
   solveStatic(): FemrsStaticResult
   solveStaticWithGravity(gravity: number): FemrsStaticResult
   /**
-   * 模态分析：返回前 `numModes` 阶频率与振型。
+   * 模态分析：返回前 `numModes` 阶频率、振型与**参与系数**。
    *
    * 质量来自单元的 **lumped mass**（材料密度 × 体积，只分配到平动自由度），
    * 转动自由度质量为零，由内核用静力凝聚处理（见 fem-core `modal.rs`）。
    * 因此**材料没有密度时模型没有质量**，频率无意义——本适配层在调用前显式拒绝。
    *
    * 只用到模型几何、材料与约束；荷载不参与特征值问题。
+   *
+   * 请求阶数超过有质量自由度数时内核只返回 `rank(M)` 阶；调用方应读
+   * `participation.numModes`，不要假定等于请求值。参与系数自内核版本
+   * `fem-rs` 的 `solve_modal_js` 起给出（见 {@link FemrsModalParticipation}）。
    */
   solveModal(numModes: number): FemrsModalResult
   /**

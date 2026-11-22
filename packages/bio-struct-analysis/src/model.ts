@@ -10,7 +10,7 @@
  * 结点 `node`、单元 `element`、约束 `constraint`、荷载工况 `load case`。
  */
 
-import type { AnalysisType } from './document.ts'
+import type { AnalysisType, SpectrumCombineOptions } from './document.ts'
 
 /**
  * 分析结点。
@@ -428,8 +428,28 @@ export interface LoadCombination {
   readonly factors: Readonly<Record<string, number>>
 }
 
-/** 模态数缺省值（`modal` / `buckling`）。内核 `ModalOptions::default()` 也是 10。 */
+/** 模态数缺省值（`modal` / `buckling` / `response-spectrum`）。内核 `ModalOptions::default()` 也是 10。 */
 export const DEFAULT_MODAL_COUNT = 10
+
+/**
+ * CQC 的缺省模态阻尼比。
+ *
+ * 取 0.05 是"常见建筑结构"的经验量级，**不是任何规范的强制值**：阻尼比是
+ * 结构/材料属性，最终要由用户或规范插件按结构类型给出。CQC 只用到它来算
+ * 相邻模态相关系数 `ρ_jk`——`ζ → 0` 时 CQC 退化为 SRSS，所以即使取错量级，
+ * 结果也会朝"更接近 SRSS"的方向变化，不会凭空放大。
+ */
+export const DEFAULT_SPECTRUM_DAMPING_RATIO = 0.05
+
+/**
+ * 反应谱的缺省累计质量参与比目标。
+ *
+ * 0.90 是工程上常用的"模态截断够了"的经验阈值（ASCE 7 / GB 50011 均以 90%
+ * 为量级参照），**但它只是本平台的缺省值**，不是内置的规范条文：目标值可由
+ * `targetMassRatio` 显式覆盖。未达到目标时结果是"精度不足"而不是失败，
+ * 所以只给 warning。
+ */
+export const DEFAULT_SPECTRUM_TARGET_MASS_RATIO = 0.9
 
 /**
  * 几何非线性静力的增量 / 收敛参数（`analysisType: 'nonlinear-static'`）。
@@ -505,7 +525,8 @@ export const DEFAULT_ARCLENGTH = {
  * 分析类型相关的参数。
  *
  * 模态 / 屈曲用得到模态数、时程分析用得到积分参数、几何非线性静力用得到
- * 增量与收敛参数、P-Δ 用得到几何刚度回代参数；线性静力没有参数。
+ * 增量与收敛参数、P-Δ 用得到几何刚度回代参数、反应谱用得到谱数据与组合方法；
+ * 线性静力没有参数。
  *
  * ⚠️ 它必须进 **IR**（而不是只存在文档层）：模态阶数与积分步长会改变结果，
  * 按 `hashAnalysisModel` 的口径它们就该改变输入哈希，否则"多算两阶 / 少算两阶"、
@@ -513,13 +534,17 @@ export const DEFAULT_ARCLENGTH = {
  */
 export interface AnalysisOptions {
   /**
-   * 要提取的模态数（`modal` / `buckling`）。
+   * 要提取的模态数（`modal` / `buckling` / `response-spectrum`）。
    *
    * 缺省 {@link DEFAULT_MODAL_COUNT}（10）。给出时必须是 ≥ 1 的整数。
    *
    * ⚠️ 文档层的 `AnalysisConfig` 目前**没有**模态数字段（数据清单 §2⑤ 未列），
    * 所以派生暂时写入缺省值 10；等文档层补上字段后，派生改为从文档读取。
    * 在那之前调用方仍可直接构造 IR 并给出不同的 `numModes`——IR 是求解器的权威输入。
+   *
+   * 反应谱下的口径：**请求阶数 = `responseSpectrum.maxModes ?? numModes`**。
+   * 派生把 `numModes` 写成 `maxModes ?? DEFAULT_MODAL_COUNT`，两者不冲突；
+   * 直接构造 IR 时若同时给出且不一致，校验会 warning（以 `maxModes` 为准）。
    */
   readonly numModes?: number
   /**
@@ -609,6 +634,19 @@ export interface AnalysisOptions {
      */
     readonly rayleighStiffness?: number
   }
+  /**
+   * 反应谱分析的组合设置；`analysisType: 'response-spectrum'` 时**必填**。
+   *
+   * 给出但分析类型不是 response-spectrum 时，校验报 warning（无意义，不阻断）。
+   *
+   * ⚠️ 谱数据与组合方法**都直接决定结果**，因此必须进 IR、进 `inputHash`：
+   * 换一条谱、把 SRSS 改成 CQC、改一个多方向合成系数，都会改变响应。
+   * 它们不能是藏在代码里的默认值——那会让"同一份输入"在半年后算出另一个结果。
+   *
+   * 语义（为什么是"用户给数据"而不是"平台内置规范谱"）见
+   * {@link SpectrumCombineOptions}。
+   */
+  readonly responseSpectrum?: SpectrumCombineOptions
 }
 
 /**

@@ -34,7 +34,7 @@
 | 温度荷载 | ✅ | `TemperatureLoad`（`kind: 'temperature'`）→ IR `LoadCase.temperatureLoads` → 内核 `setElementTemperature` | 均匀升温 + 梯度；温度是**约束应变**不是外力；α 取荷载显式值，缺省用材料 `alphaT`；梯度方向 = 单元局部 +z / 壳法向；frame 梯度需截面高度；只支持 `linear` / `p-delta` |
 | 预应力 | ❌ | `LoadCaseKind.prestress` 有词无实现（需初应变 / 索单元）；与未实现种类一样显式拒绝，不按外力算 | |
 | 风荷载自动生成 | ❌ | 规范插件 | |
-| 地震（反应谱/等效静力） | ❌ | 需内核 RS + 质量源 | |
+| 地震（反应谱/等效静力） | ⚠️ | 反应谱已接通（见 §二）；等效静力待规范插件 | 反应谱的谱由用户/规范插件给数据，本平台不做规范谱；等效静力（底部剪力法）属条文，未实现 |
 | 移动荷载 / 影响线 | ❌ | `LoadCaseKind.moving` 有词无实现；与未实现种类一样显式拒绝（需影响线 / 移动荷载工况） | |
 | 施工阶段 | ❌ | 内核无阶段概念 | 桥梁必需 |
 
@@ -68,7 +68,7 @@
 | 模态 | ✅ | `solve_modal_js` 已接通：IR `analysisType` + `supportedAnalysisTypes` + `pick` 双重匹配 |
 | 屈曲 | ✅ | `solve_buckling_js` 已接通（单工况参考荷载；gravity≠0 显式拒绝） |
 | 时程 | ✅ | 文档层已可表达 `timeSeries`（`DocumentLoadCase.timeSeries` + `AnalysisConfig.timeHistory`）→ 派生进 IR → 内核 `solve_transient_js`；真机端到端：常值力 + 临界阻尼末态位移 = Timoshenko 静力解（相对误差 1.1e-9） |
-| 反应谱 | ❌ | 需内核 |
+| 反应谱 | ✅ | `response-spectrum`：适配层在**同一次求解**里先 `solveModal`（频率 / 质量归一化振型 / 参与系数 Γ）再按谱组合；谱由**用户或规范插件给数据**（`ResponseSpectrumSpec.points`，本平台不内置任何规范谱），组合方法 SRSS / CQC / ABS，CQC 用 Der Kiureghian 相关系数（ζ→0 时退化为 SRSS）。阶数按累计质量参与比自动截断（缺省 0.9，未达标只 warning），`maxModes` 显式给出即按其使用。**多方向合成系数由用户给**（如 1.0X+0.3Y+0.3Z；平台不内置规范值；缺省 1.0 并 warning）。结果：逐自由度位移响应（幅值）+ `modesUsed` / `massRatioByDir` / `periodRange` / warnings；工具摘要只给用了多少阶/三向参与比/合成最大位移。**不按荷载组合叠加**（谱代表地面运动，`cases` 为空）。谱外推到端点的周期会 warning（谱数据没覆盖） |
 | 几何非线性（大位移） | ✅ | `nonlinear-static`：**仅梁柱共旋**（`frame3d-corotational`）+ Newton；小位移一致性 6.1e-8、大位移双向误差 1.8e-4/3.1e-4（Bisshopp–Drucker）。**节点弹簧已进入 Newton 切线/残差**（内核 `ffa6890`），结果含 `springForces`；真机端部弹簧 `δ=P/(k+3EI/L³)` 相对误差 6.3e-10、与等效 Link 模型相对差 0。**板/墙仍是线性壳**（内核 Newton 只调 tangent，`geometric_stiffness` 仅用于屈曲），派生会给 `shell-linear-in-nonlinear-static` warning |
 | 弧长法 / 后屈曲路径 | ✅ | `arc-length`：共旋单元 + Crisfield 球面弧长，把载荷因子 λ 也当未知量，**能连续跟踪极限点之后**的路径（λ 可下降、甚至反号，不会像力控制那样跳到远分支）。参数 `analysisConfig.arcLength`（maxSteps / maxIter / tolerance / psi）→ IR → 内核 `solve_arc_length`；结果契约是整条路径（`path` 只带 λ 与位移范数）+ 末态。工具摘要只给步骤数/收敛/极限点/末态 λ，**不吐整条路径**。板/墙仍线性壳；无自重/单元荷载/释放/非零指定位移（与非线同一套边界）。**节点弹簧已进入弧长切线/残差**（内核 `ffa6890`），末态含 `springForces`。真机：两杆浅拱极限点 λ=0.999978（闭合解，相对误差 2.2e-5），30% 悬臂末态与同 λ 载荷控制相对差 2.3e-12；带弹簧末态 `springForces=k·u`、`reactions=−springForces` |
 | 材料非线性 | ✅ 梁柱集中塑性铰 | `DocumentMember.plasticHinge` → `nonlinear-static` + `frame3d-plastic`（双线性随动硬化，4 个标量铰）；只做**小位移**材料非线性，与共旋/P-Δ 互斥（见 §八）。内核另有 `hex8_j2`/`truss_plastic`，尚未接文档字段。**`arc-length` 下塑性铰被忽略并 warning**（该分析类型不会用塑性铰——弧长入口没有塑性状态量） |

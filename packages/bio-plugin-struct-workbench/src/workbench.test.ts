@@ -1486,6 +1486,187 @@ test('run：modal 传 caseName 显式失败（模态与荷载工况无关）', a
   assert.equal(solver.calls.length, 0, '语义冲突必须在调用求解器之前拒绝')
 })
 
+/** 反应谱文档的分析设置：谱由用户/规范插件给数据（平台不内置规范谱）。 */
+const RESPONSE_SPECTRUM_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+  type: 'response-spectrum',
+  discretization: { segmentsPerMember: 1 },
+  assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+  responseSpectrum: {
+    method: 'SRSS',
+    directions: [
+      {
+        dir: 0,
+        spectrum: {
+          points: [
+            { period: 0.1, value: 2 },
+            { period: 2, value: 0.5 },
+          ],
+          interpolation: 'linear',
+          kind: 'acceleration',
+        },
+      },
+    ],
+  },
+}
+
+/** 反应谱结果替身：cases 为空，结果在 responseSpectrum。 */
+function spectrumResult(
+  solverId: string,
+  warnings: readonly string[] = [],
+): SolveResult {
+  return {
+    cases: {},
+    responseSpectrum: {
+      method: 'SRSS',
+      dampingRatio: 0.05,
+      modesUsed: 3,
+      massRatioByDir: [0.95, 0.91, 0.2],
+      targetMassRatio: 0.9,
+      periodRange: { min: 0.1, max: 1.2 },
+      byDirection: [
+        {
+          dir: 0,
+          factor: 1,
+          modesUsed: 3,
+          massRatio: 0.95,
+          spectrumMax: 2,
+          modalResponses: [0.01, 0.004, 0.002],
+          combinedScalar: 0.011,
+          combos: Float64Array.from([0.011, 0, 0]),
+          maxDisplacement: 0.011,
+        },
+      ],
+      directionalFactors: [{ dir: 0, factor: 1 }],
+      combined: Float64Array.from([0.011, 0, 0]),
+      warnings,
+    },
+    provenance: {
+      solverId,
+      solverVersion: '9.9.9-test',
+      inputHash: 'spectrum-input',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+}
+
+test('run：response-spectrum 缓存结果、组合不交给求解器并如实报告跳过', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'spectrum-solver',
+    supportedAnalysisTypes: ['linear', 'response-spectrum'],
+    solve: async () => spectrumResult('spectrum-solver'),
+  })
+  solvers.register(solver)
+  // loadedDocument 的 type 是 linear；用同内容文档替换分析设置（文档不可变，不能打开后改）。
+  workbench.open({
+    ...loadedDocument(),
+    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
+  })
+
+  const run = await workbench.run()
+
+  assert.equal(run.analysisType, 'response-spectrum')
+  assert.equal(Object.keys(run.result.cases).length, 0, '反应谱不按工况叠加')
+  assert.ok(run.result.responseSpectrum, '应缓存反应谱结果')
+  assert.deepEqual(
+    [...run.result.responseSpectrum.massRatioByDir],
+    [0.95, 0.91, 0.2],
+  )
+  // 组合是文档里的正常内容：反应谱没有工况概念，两条组合都跳过并给出原因。
+  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合', '恒载组合'])
+  for (const skipped of run.skippedCombinations ?? []) {
+    assert.match(skipped.reason, /不按荷载组合叠加/)
+  }
+  // 交给求解器的输入不带组合，且分析类型是 response-spectrum（派生出来的 IR）。
+  const passed = solver.calls[0]!.model
+  assert.deepEqual(passed.combinations, [])
+  assert.equal(passed.analysisType, 'response-spectrum')
+})
+
+test('run：反应谱的求解器警告原样带进 AnalysisRun.warnings（阶数不够不报错）', async () => {
+  const { workbench, solvers } = createHarness()
+  const warning =
+    '方向 Y 用 3 阶的累计质量参与比 0.8800 < 目标 0.9000：结果可能明显偏小'
+  const solver = fakeSolver({
+    solverId: 'spectrum-solver',
+    supportedAnalysisTypes: ['linear', 'response-spectrum'],
+    solve: async () => spectrumResult('spectrum-solver', [warning]),
+  })
+  solvers.register(solver)
+  workbench.open({
+    ...loadedDocument(),
+    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
+  })
+
+  const run = await workbench.run()
+
+  assert.deepEqual(run.warnings, [warning], '结果仍要返回；警告必须随摘要带出')
+  assert.ok(run.result.responseSpectrum, '警告不阻止缓存结果')
+})
+
+test('run：求解器没给参与比警告时，编排层自己核对累计参与比并补 warning', async () => {
+  const { workbench, solvers } = createHarness()
+  // 结果是"已经算完但阶数不够"：没有 warnings，但 byDirection.massRatio 低于目标。
+  const result = spectrumResult('spectrum-solver')
+  const low = {
+    ...result.responseSpectrum!,
+    byDirection: [
+      { ...result.responseSpectrum!.byDirection[0]!, massRatio: 0.72 },
+    ],
+  }
+  const solver = fakeSolver({
+    solverId: 'spectrum-solver',
+    supportedAnalysisTypes: ['linear', 'response-spectrum'],
+    solve: async () => ({ ...spectrumResult('spectrum-solver'), responseSpectrum: low }),
+  })
+  solvers.register(solver)
+  workbench.open({
+    ...loadedDocument(),
+    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
+  })
+
+  const run = await workbench.run()
+
+  assert.equal(run.warnings?.length, 1, '编排层必须自己补一条警告，而不是静默返回')
+  assert.match(run.warnings![0]!, /累计质量参与比未达目标/)
+  assert.match(run.warnings![0]!, /X 向 0\.72/)
+  assert.ok(run.result.responseSpectrum, '阶数不够是精度问题：结果仍要返回')
+})
+
+test('run：response-spectrum 但求解器没返回 responseSpectrum 字段 → 显式失败', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'spectrum-solver',
+    supportedAnalysisTypes: ['linear', 'response-spectrum'],
+    solve: async () => fakeResult('spectrum-solver'),
+  })
+  solvers.register(solver)
+  workbench.open({
+    ...loadedDocument(),
+    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
+  })
+
+  await assert.rejects(workbench.run(), /没有返回 responseSpectrum/)
+})
+
+test('run：response-spectrum 传 caseName 显式失败（谱与荷载工况无关）', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'spectrum-solver',
+    supportedAnalysisTypes: ['linear', 'response-spectrum'],
+    solve: async () => spectrumResult('spectrum-solver'),
+  })
+  solvers.register(solver)
+  workbench.open({
+    ...loadedDocument(),
+    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
+  })
+
+  await assert.rejects(workbench.run({ caseName: '恒载' }), /不按荷载工况求解/)
+  assert.equal(solver.calls.length, 0, '语义冲突必须在调用求解器之前拒绝')
+})
+
 test('run：buckling 的 caseName 作为参考工况，其余工况被过滤且组合如实报告跳过', async () => {
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver({

@@ -168,6 +168,8 @@ interface SolverInput {
  *  - `p-delta`：一次只跑**一条**参考荷载工况。它是线性二阶、但每轮几何刚度
  *    都依赖该工况的轴力，按组合系数叠加会破坏"几何刚度 ↔ 轴力"的对应关系
  *    （叠加出来的轴力不对应任何一次迭代的构形），所以与非线性同样处理。
+ *  - `response-spectrum`：**没有工况**。谱代表地面运动，不是荷载工况；结果是
+ *    模态响应的组合，与"哪些工况乘系数"无关。组合与工况都不交给求解器。
  *
  * 这些类型下组合不会被计算。组合是文档里的正常内容，**不能要求用户先删组合**，
  * 所以编排层把组合从求解输入里摘掉并逐条写进 `skippedCombinations`——
@@ -180,12 +182,14 @@ const NON_STACKING_ANALYSIS_TYPES: readonly AnalysisType[] = [
   'nonlinear-static',
   'arc-length',
   'p-delta',
+  'response-spectrum',
 ]
 
 /** 组合因为"分析类型不叠加"被跳过时的统一原因（记录给界面 / 工具表）。 */
 const NON_STACKING_COMBINATION_REASON =
   '该分析类型不按荷载组合叠加（模态/屈曲用参考工况、时程用单条工况、' +
-  '非线性/弧长法/P-Δ 用参考荷载或整条路径，不能按组合系数叠加）'
+  '非线性/弧长法/P-Δ 用参考荷载或整条路径、反应谱按地面运动组合模态响应，' +
+  '不能按组合系数叠加）'
 
 /**
  * 编排实现。
@@ -1068,13 +1072,20 @@ export class StructWorkbench implements StructAnalysisService {
 
     // ── 3b. 分析类型 ───────────────────────────────────────────
     // 缺省 linear（旧 IR）。分派与"不要按工况叠加"由求解器执行；编排层只做
-    // 一件求解器不该替它决定的事：modal 与 caseName 的语义冲突。
-    // 模态不是"某工况的模态"，静默忽略 caseName 会让调用方以为它生效了。
+    // 一件求解器不该替它决定的事：模态 / 反应谱与 caseName 的语义冲突。
+    // 模态不是"某工况的模态"、反应谱也不是"某工况的谱"（谱代表地面运动），
+    // 静默忽略 caseName 会让调用方以为它生效了。
     const analysisType: AnalysisType = model.analysisType ?? 'linear'
     if (analysisType === 'modal' && options.caseName !== undefined) {
       throw new Error(
         `模态分析不按荷载工况求解，不能传 caseName=${JSON.stringify(options.caseName)}：` +
           '模态的质量来自材料密度，与施加了哪些荷载无关。请省略 caseName 后重新调用。',
+      )
+    }
+    if (analysisType === 'response-spectrum' && options.caseName !== undefined) {
+      throw new Error(
+        `反应谱分析不按荷载工况求解，不能传 caseName=${JSON.stringify(options.caseName)}：` +
+          '谱代表地面运动，与施加了哪些荷载 / 哪条工况无关。请省略 caseName 后重新调用。',
       )
     }
 
@@ -1307,6 +1318,46 @@ export class StructWorkbench implements StructAnalysisService {
             '极限荷载 = 极限点 λ × 参考工况荷载；末态落在峰后/远分支上，' +
             '只能用于观察后屈曲路径，**不得**作为设计荷载下的位移/内力/应力依据。' +
             '要得到设计荷载下的静力解，请在极限荷载以下用 linear / nonlinear-static 复核。',
+        )
+      }
+    }
+
+    // ── 7e. 反应谱：缺结果当失败，截断不足只 warning ──────────────
+    // 与 modal 同一立场：求解器必须按契约返回 responseSpectrum，否则结果无法解释
+    // （`cases` 为空，调用方会看到"算完了但什么都没有"）。
+    //
+    // 累计质量参与比不足目标**不抛错**："阶数不够"是精度问题，不是求解失败；
+    // 但必须把求解器给的 warning 带到编排层结果（`AnalysisRun.warnings`），
+    // 否则界面/工具只看到一组位移，不知道它没覆盖到 90% 的模态质量。
+    if (analysisType === 'response-spectrum') {
+      const spectrum = result.responseSpectrum
+      if (spectrum === undefined) {
+        throw new Error(
+          `分析类型是 response-spectrum，但求解器 ${solver.solverId} 没有返回 responseSpectrum 字段：` +
+            '求解器没有按契约返回谱组合结果，因此不缓存。',
+        )
+      }
+      for (const warning of spectrum.warnings) analysisWarnings.push(warning)
+      // 编排层**自己也核对一遍**"阶数够不够"，不把这条判定完全托付给求解器：
+      // 第三方求解器可能只返回结果、不返回 warning，而"用了多少阶 / 目标多少"
+      // 在结果里已经有了。求解器已给出参与比相关警告时不重复（避免同一件事报两遍）。
+      const belowTarget = spectrum.byDirection.filter(
+        (direction) => !(direction.massRatio >= spectrum.targetMassRatio),
+      )
+      const solverAlreadyWarned = spectrum.warnings.some((warning) =>
+        warning.includes('参与比'),
+      )
+      if (belowTarget.length > 0 && !solverAlreadyWarned) {
+        const detail = belowTarget
+          .map(
+            (direction) =>
+              `${['X', 'Y', 'Z'][direction.dir] ?? String(direction.dir)} 向 ${direction.massRatio}`,
+          )
+          .join('、')
+        analysisWarnings.push(
+          `累计质量参与比未达目标 ${spectrum.targetMassRatio}（${detail}）：` +
+            '模态阶数不够会让响应偏小，结果仍返回但只能作为参考。' +
+            '请增大 analysisOptions.numModes / responseSpectrum.maxModes 后重算。',
         )
       }
     }

@@ -177,7 +177,7 @@ class FakeSolver implements StructSolverService {
   readonly solverVersion = '0.0.0-test'
   // 共旋单元也声明：本文件的替身要服务 nonlinear-static 的派生模型。
   readonly supportedTypes = ['frame3d', 'frame3d-corotational']
-  // 七类都声明：本文件的替身既服务静力用例，也服务模态/屈曲/时程/非线性/弧长法/P-Δ 摘要用例。
+  // 八类都声明：本文件的替身既服务静力用例，也服务模态/屈曲/时程/非线性/弧长法/P-Δ/反应谱摘要用例。
   readonly supportedAnalysisTypes = [
     'linear',
     'nonlinear-static',
@@ -186,6 +186,7 @@ class FakeSolver implements StructSolverService {
     'modal',
     'buckling',
     'time-history',
+    'response-spectrum',
   ] as const
   calls = 0
   gate: Promise<void> | undefined = undefined
@@ -426,6 +427,7 @@ interface RunOutput {
     | 'modal'
     | 'buckling'
     | 'time-history'
+    | 'response-spectrum'
   readonly caseName?: string
   readonly skippedCombinations?: readonly { readonly name: string; readonly reason: string }[]
   readonly cases: readonly RunCase[]
@@ -435,6 +437,19 @@ interface RunOutput {
   readonly nonlinear?: NonlinearSummary
   readonly arcLength?: ArcLengthSummary
   readonly pDelta?: PDeltaSummary
+  readonly responseSpectrum?: ResponseSpectrumSummary
+}
+
+interface ResponseSpectrumSummary {
+  readonly method: 'SRSS' | 'CQC' | 'ABS'
+  readonly dampingRatio: number
+  readonly modesUsed: number
+  readonly massRatioByDir: readonly number[]
+  readonly targetMassRatio: number
+  readonly periodRange: { readonly min: number; readonly max: number }
+  readonly combinedMax: number
+  readonly combinedDof: number
+  readonly warnings?: readonly string[]
 }
 
 interface ArcLengthSummary {
@@ -2267,6 +2282,7 @@ function documentWithAnalysisType(
   // 时程文档必须满足新契约：给 timeHistory 积分参数，且至少一条工况带 timeSeries；
   // 否则严格打开（StructModelStore.from）会直接拒绝它。
   const isTimeHistory = type === 'time-history'
+  const isResponseSpectrum = type === 'response-spectrum'
   return {
     ...base,
     ...(isTimeHistory
@@ -2286,6 +2302,27 @@ function documentWithAnalysisType(
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
       ...(isTimeHistory ? { timeHistory: { dt: 0.01, steps: 2 } } : {}),
+      // 反应谱文档必须带谱数据（平台不内置规范谱），否则严格打开会拒绝。
+      ...(isResponseSpectrum
+        ? {
+            responseSpectrum: {
+              method: 'SRSS' as const,
+              directions: [
+                {
+                  dir: 0 as const,
+                  spectrum: {
+                    points: [
+                      { period: 0.1, value: 2 },
+                      { period: 2, value: 0.5 },
+                    ],
+                    interpolation: 'linear' as const,
+                    kind: 'acceleration' as const,
+                  },
+                },
+              ],
+            },
+          }
+        : {}),
     },
   }
 }
@@ -2393,6 +2430,98 @@ test('struct.run：buckling 给屈曲因子（临界荷载 = 因子 × 参考工
   assert.equal(value.modal, undefined)
   assert.match(value.note, /屈曲/)
   assert.match(value.note, /12\.5/)
+})
+
+test('struct.run：response-spectrum 只给用了多少阶/累计参与比/合成最大位移，不吐响应数组', async () => {
+  const harness = createHarness()
+  harness.solver.result = {
+    cases: {},
+    responseSpectrum: {
+      method: 'CQC',
+      dampingRatio: 0.05,
+      modesUsed: 3,
+      massRatioByDir: [0.93, 0.91, 0.4],
+      targetMassRatio: 0.9,
+      periodRange: { min: 0.05, max: 1.2 },
+      byDirection: [
+        {
+          dir: 0,
+          factor: 1,
+          modesUsed: 3,
+          massRatio: 0.93,
+          spectrumMax: 2.1,
+          modalResponses: [0.01, -0.004, 0.002],
+          combinedScalar: 0.011,
+          combos: Float64Array.from([0.011, 0, 0, 0, 0, 0]),
+          maxDisplacement: 0.011,
+        },
+      ],
+      directionalFactors: [{ dir: 0, factor: 1 }],
+      combined: Float64Array.from([0.011, 0, 0.006, 0, 0, 0]),
+      warnings: ['方向 Y 用 3 阶的累计质量参与比 0.9100 < 目标 0.9000'],
+    },
+    provenance: {
+      solverId: 'fake',
+      solverVersion: '0.0.0-test',
+      inputHash: 'spectrum-input',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+  harness.analysis.open(documentWithAnalysisType('response-spectrum'))
+
+  const outcome = await call(harness.tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.analysisType, 'response-spectrum')
+  assert.deepEqual(value.cases, [], '反应谱不按工况出结果')
+  assert.equal(value.modal, undefined, '中间量不回填 modal')
+  const spectrum = value.responseSpectrum
+  assert.ok(spectrum, '应给出反应谱摘要')
+  assert.equal(spectrum.method, 'CQC')
+  assert.equal(spectrum.modesUsed, 3)
+  assert.deepEqual([...spectrum.massRatioByDir], [0.93, 0.91, 0.4])
+  assert.equal(spectrum.targetMassRatio, 0.9)
+  assert.deepEqual(spectrum.periodRange, { min: 0.05, max: 1.2 })
+  assert.equal(spectrum.combinedMax, 0.011, '取合成后 |位移| 的最大值')
+  assert.equal(spectrum.combinedDof, 0, '最大值所在自由度下标')
+  assert.deepEqual([...spectrum.warnings ?? []], [
+    '方向 Y 用 3 阶的累计质量参与比 0.9100 < 目标 0.9000',
+  ])
+
+  // 关键：逐自由度响应 / 逐阶模态响应 / 振型都不得生吞。
+  assert.equal('combined' in spectrum, false, '不得生吞逐自由度响应数组')
+  assert.equal('byDirection' in spectrum, false, '不得生吞逐方向结果')
+  assert.equal(JSON.stringify(value).includes('modalResponses'), false)
+  assert.equal(JSON.stringify(value).includes('combos'), false)
+
+  assert.match(value.note, /反应谱/)
+  assert.match(value.note, /CQC/)
+  assert.match(value.note, /3 阶/)
+  assert.match(value.note, /合成最大位移/)
+  assert.match(value.note, /累计质量参与比/)
+})
+
+test('struct.run：response-spectrum 但求解器没返回 responseSpectrum → 显式失败', async () => {
+  const harness = createHarness()
+  harness.solver.result = {
+    cases: {},
+    provenance: {
+      solverId: 'fake',
+      solverVersion: '0.0.0-test',
+      inputHash: 'spectrum-missing',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+  harness.analysis.open(documentWithAnalysisType('response-spectrum'))
+
+  const outcome = await call(harness.tools, 'struct.run', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /responseSpectrum/)
 })
 
 test('struct.run：静力路径仍然 analysisType=linear、cases 有内容（形状与以前一致）', async () => {

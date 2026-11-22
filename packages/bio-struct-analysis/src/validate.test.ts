@@ -684,17 +684,29 @@ test('分析类型：未知类型报 error 并列出可用值', () => {
 })
 
 test('分析类型：尚未实现的类型报 error，不静默降级成静力', () => {
-  // response-spectrum / pushover 都在 ANALYSIS_TYPES 里，但内核与派生都没接；
+  // pushover 在 ANALYSIS_TYPES 里，但内核与派生都没接；
   // IR 校验必须明确拒绝，而不是按 linear 算出一个"看起来正常"的结果。
-  // （time-history 与 p-delta 自本期接通，见下面的时程 / P-Δ 用例。）
-  for (const analysisType of ['response-spectrum', 'pushover'] as const) {
-    const report = validateAnalysisModel({ ...validModel(), analysisType }, types())
-    assert.equal(report.ok, false, `${analysisType} 不应通过`)
-    const issue = report.issues.find((i) => i.code === 'analysis-type-unimplemented')
-    assert.ok(issue, `${analysisType}: ${JSON.stringify(codes(report.issues))}`)
-    assert.match(issue.message, /未实现/)
-    assert.match(issue.message, /modal/)
-  }
+  // （time-history / p-delta / response-spectrum 自本期接通，见下面的专项用例。）
+  const report = validateAnalysisModel({ ...validModel(), analysisType: 'pushover' }, types())
+  assert.equal(report.ok, false, 'pushover 不应通过')
+  const issue = report.issues.find((i) => i.code === 'analysis-type-unimplemented')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /未实现/)
+  assert.match(issue.message, /modal/)
+})
+
+test('分析类型：response-spectrum 已实现，但缺频谱参数报 error', () => {
+  // 接通 ≠ 什么都能算：没有谱（用户/规范插件的数据）就没有可算的量。
+  // 不能按"SRSS + 缺省谱"编一条，也不能降级成 modal 结果。
+  const report = validateAnalysisModel(
+    { ...validModel(), analysisType: 'response-spectrum' },
+    types(),
+  )
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'analysis-options-response-spectrum-missing')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /SRSS/)
+  assert.match(issue.message, /不内置任何规范谱/)
 })
 
 test('分析选项：非对象 / numModes 非正整数报 error', () => {
@@ -752,6 +764,281 @@ test('分析选项：error 与 warning 并存时 ok 仍为 false（error 优先�
   assert.equal(report.ok, false)
   assert.ok(codes(report.issues).includes('dofs-invalid'))
   assert.ok(report.issues.some((i) => i.severity === 'warning'))
+})
+
+/* ───────────────────── 反应谱（response-spectrum） ───────────────────── */
+
+/** 一条合法的加速度谱（linear，两点）。 */
+function validSpectrum(): Record<string, unknown> {
+  return {
+    points: [
+      { period: 0.1, value: 2 },
+      { period: 2, value: 0.5 },
+    ],
+    interpolation: 'linear',
+    kind: 'acceleration',
+  }
+}
+
+/** 一个合法的反应谱模型（X 向一条谱，SRSS）。 */
+function responseSpectrumModel(
+  overrides: Record<string, unknown> = {},
+): AnalysisModel {
+  return {
+    ...validModel(),
+    analysisType: 'response-spectrum',
+    analysisOptions: {
+      numModes: 6,
+      responseSpectrum: {
+        method: 'SRSS',
+        directions: [{ dir: 0, spectrum: validSpectrum() }],
+        ...overrides,
+      },
+    },
+  } as AnalysisModel
+}
+
+test('反应谱校验：合法输入通过，且不误报 warning', () => {
+  const report = validateAnalysisModel(responseSpectrumModel(), types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.deepEqual(codes(report.issues), [])
+})
+
+test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比的坏值都报 error 且不抛异常', () => {
+  const cases: readonly { readonly label: string; readonly value: AnalysisModel; readonly code: string }[] = [
+    {
+      label: 'method 未知',
+      value: responseSpectrumModel({ method: 'ABSS' }),
+      code: 'analysis-options-response-spectrum-method-invalid',
+    },
+    {
+      label: 'directions 不是数组',
+      value: responseSpectrumModel({ directions: 'X' }),
+      code: 'analysis-options-response-spectrum-directions-invalid',
+    },
+    {
+      label: 'directions 为空',
+      value: responseSpectrumModel({ directions: [] }),
+      code: 'analysis-options-response-spectrum-directions-empty',
+    },
+    {
+      label: 'dir 越界',
+      value: responseSpectrumModel({ directions: [{ dir: 3, spectrum: validSpectrum() }] }),
+      code: 'analysis-options-response-spectrum-dir-invalid',
+    },
+    {
+      label: 'dir 重复',
+      value: responseSpectrumModel({
+        directions: [
+          { dir: 0, spectrum: validSpectrum() },
+          { dir: 0, spectrum: validSpectrum() },
+        ],
+      }),
+      code: 'analysis-options-response-spectrum-dir-duplicate',
+    },
+    {
+      label: '谱点不是数组',
+      value: responseSpectrumModel({
+        directions: [{ dir: 0, spectrum: { points: 3, kind: 'acceleration' } }],
+      }),
+      code: 'analysis-options-response-spectrum-points-invalid',
+    },
+    {
+      label: '谱点为空',
+      value: responseSpectrumModel({
+        directions: [{ dir: 0, spectrum: { points: [], kind: 'acceleration' } }],
+      }),
+      code: 'analysis-options-response-spectrum-points-empty',
+    },
+    {
+      label: '周期乱序',
+      value: responseSpectrumModel({
+        directions: [
+          {
+            dir: 0,
+            spectrum: {
+              points: [
+                { period: 2, value: 1 },
+                { period: 0.5, value: 2 },
+              ],
+              interpolation: 'linear',
+              kind: 'acceleration',
+            },
+          },
+        ],
+      }),
+      code: 'analysis-options-response-spectrum-period-order',
+    },
+    {
+      label: '周期为负数',
+      value: responseSpectrumModel({
+        directions: [
+          { dir: 0, spectrum: { points: [{ period: -1, value: 1 }], kind: 'acceleration' } },
+        ],
+      }),
+      code: 'analysis-options-response-spectrum-period-invalid',
+    },
+    {
+      label: 'log-log 下 0 周期',
+      value: responseSpectrumModel({
+        directions: [
+          {
+            dir: 0,
+            spectrum: {
+              points: [
+                { period: 0, value: 1 },
+                { period: 1, value: 2 },
+              ],
+              interpolation: 'log-log',
+              kind: 'acceleration',
+            },
+          },
+        ],
+      }),
+      code: 'analysis-options-response-spectrum-log-log-period',
+    },
+    {
+      label: 'log-log 下 0 谱值',
+      value: responseSpectrumModel({
+        directions: [
+          {
+            dir: 0,
+            spectrum: {
+              points: [
+                { period: 0.5, value: 0 },
+                { period: 1, value: 2 },
+              ],
+              interpolation: 'log-log',
+              kind: 'acceleration',
+            },
+          },
+        ],
+      }),
+      code: 'analysis-options-response-spectrum-log-log-value',
+    },
+    {
+      label: '谱值为负',
+      value: responseSpectrumModel({
+        directions: [
+          { dir: 0, spectrum: { points: [{ period: 0.5, value: -1 }], kind: 'acceleration' } },
+        ],
+      }),
+      code: 'analysis-options-response-spectrum-value-invalid',
+    },
+    {
+      label: 'kind 未知',
+      value: responseSpectrumModel({
+        directions: [{ dir: 0, spectrum: { points: [{ period: 1, value: 1 }], kind: 'velocity' } }],
+      }),
+      code: 'analysis-options-response-spectrum-kind-invalid',
+    },
+    {
+      label: 'factor 非有限',
+      value: responseSpectrumModel({
+        directions: [{ dir: 0, spectrum: validSpectrum(), factor: Number.NaN }],
+      }),
+      code: 'analysis-options-response-spectrum-factor-invalid',
+    },
+    {
+      label: 'maxModes 非正整数',
+      value: responseSpectrumModel({ maxModes: 1.5 }),
+      code: 'analysis-options-response-spectrum-max-modes-invalid',
+    },
+    {
+      label: 'targetMassRatio 越界',
+      value: responseSpectrumModel({ targetMassRatio: 0 }),
+      code: 'analysis-options-response-spectrum-target-invalid',
+    },
+    {
+      label: 'dampingRatio 越界',
+      value: responseSpectrumModel({ method: 'CQC', dampingRatio: 1.5 }),
+      code: 'analysis-options-response-spectrum-damping-invalid',
+    },
+    {
+      label: 'responseSpectrum 不是对象',
+      value: {
+        ...validModel(),
+        analysisType: 'response-spectrum',
+        analysisOptions: { responseSpectrum: 'SRSS' },
+      } as AnalysisModel,
+      code: 'analysis-options-response-spectrum-invalid',
+    },
+  ]
+  for (const { label, value, code } of cases) {
+    // 关键：畸形输入必须"报问题并继续"，不能抛 TypeError。
+    const report = validateAnalysisModel(value, types())
+    assert.equal(report.ok, false, `${label} 不应通过`)
+    assert.ok(codes(report.issues).includes(code), `${label}: ${JSON.stringify(codes(report.issues))}`)
+  }
+})
+
+test('反应谱校验：缺省 interpolation=linear，允许 T=0 锚点（log-log 才要求正周期）', () => {
+  const model = responseSpectrumModel({
+    directions: [
+      {
+        dir: 0,
+        spectrum: {
+          points: [
+            { period: 0, value: 2 },
+            { period: 2, value: 0.5 },
+          ],
+          kind: 'acceleration',
+        },
+      },
+    ],
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.deepEqual(codes(report.issues), [])
+})
+
+test('反应谱校验：与分析类型不匹配的配置只报 warning，不阻断', () => {
+  // 谱参数给了但不是反应谱分析：不生效，用户需要看到。
+  const linear = validateAnalysisModel(
+    {
+      ...validModel(),
+      analysisType: 'linear',
+      analysisOptions: { responseSpectrum: { method: 'SRSS', directions: [{ dir: 0, spectrum: validSpectrum() }] } },
+    } as AnalysisModel,
+    types(),
+  )
+  assert.equal(linear.ok, true)
+  assert.equal(
+    linear.issues.find((i) => i.code === 'analysis-options-response-spectrum-ignored')?.severity,
+    'warning',
+  )
+
+  // SRSS 给阻尼比：只在 CQC 用得到，warning。
+  const damping = validateAnalysisModel(responseSpectrumModel({ dampingRatio: 0.05 }), types())
+  assert.equal(damping.ok, true)
+  assert.equal(
+    damping.issues.find((i) => i.code === 'analysis-options-response-spectrum-damping-unused')
+      ?.severity,
+    'warning',
+  )
+
+  // numModes 与 maxModes 同时给且不一致：以 maxModes 为准，warning。
+  const conflict = validateAnalysisModel(responseSpectrumModel({ maxModes: 5 }), types())
+  assert.equal(conflict.ok, true, JSON.stringify(conflict.issues))
+  assert.equal(
+    conflict.issues.find((i) => i.code === 'analysis-options-response-spectrum-mode-count-conflict')
+      ?.severity,
+    'warning',
+  )
+
+  // factor=0：该方向等于不参与，warning（不是 error）。
+  const zeroFactor = validateAnalysisModel(
+    responseSpectrumModel({
+      directions: [{ dir: 0, spectrum: validSpectrum(), factor: 0 }],
+    }),
+    types(),
+  )
+  assert.equal(zeroFactor.ok, true)
+  assert.equal(
+    zeroFactor.issues.find((i) => i.code === 'analysis-options-response-spectrum-factor-zero')
+      ?.severity,
+    'warning',
+  )
 })
 
 /* ────────────────────── 时程分析（time-history） ────────────────────── */

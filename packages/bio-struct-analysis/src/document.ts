@@ -1709,6 +1709,144 @@ export interface ArcLengthSettings {
   readonly psi?: number
 }
 
+/* ─────────────────────── 反应谱：谱数据 + 组合设置 ───────────────────────
+ *
+ * 平台**不内置任何规范谱**（ADR-0018：条文属于规范插件）。反应谱分析在这里
+ * 只承载两类东西：
+ *
+ *  1. **谱数据本身**（周期-谱值点列）——由用户或规范插件以数据形式给出；
+ *  2. **组合规则**——SRSS / CQC / ABS，以及多方向合成系数。
+ *
+ * 两者都进文档、进 `inputHash`："用哪条谱、按什么系数合成"直接决定结果，
+ * 不能是藏在代码里的默认值。规范插件将来产出的谱也只是"填进这个字段的数据"，
+ * 本平台不判断它对应哪条条文。
+ */
+
+/** 反应谱的插值方式。 */
+export type ResponseSpectrumInterpolation = 'linear' | 'log-log'
+
+/**
+ * 谱上的一个数据点。
+ *
+ * `period` 单位 s、`value` 的量纲由 {@link ResponseSpectrumSpec.kind} 决定。
+ * 点列**必须按周期严格升序**：插值是"找左右相邻两点"，乱序点列会让同一周期
+ * 落在不同的区间里（不同实现给出不同结果，却都不报错）。
+ */
+export interface ResponseSpectrumPoint {
+  /** 周期（s）；`log-log` 插值要求 > 0。 */
+  readonly period: number
+  /** 谱值：`kind: 'acceleration'` 时 m/s²（伪加速度），`'displacement'` 时 m。 */
+  readonly value: number
+}
+
+/**
+ * 一条反应谱。
+ *
+ * ⚠️ 这里**没有"规范谱参数"**（特征周期、地震影响系数最大值、场地类别……）：
+ * 那些是规范插件的事。本平台只认"点列 + 插值方式 + 值的量纲"这一层，
+ * 因此同一个反应谱引擎对 GB / EC8 / ASCE 的谱都成立。
+ *
+ * `kind: 'displacement'` 给的是**位移谱** `S_d(T)`；内部按伪加速度口径
+ * `S_a = ω²S_d` 使用（与加速度谱统一到同一条计算路径），不再假定 `S_a` 与
+ * `S_d` 是两条独立数据。
+ */
+export interface ResponseSpectrumSpec {
+  /** 周期-谱值点列，按周期严格升序。 */
+  readonly points: readonly ResponseSpectrumPoint[]
+  /**
+   * 插值方式；缺省 `'linear'`（周期-谱值在原始坐标下线性插值）。
+   *
+   * 缺省取 `'linear'` 是为了**不替用户假设数据来自对数坐标**：多数规范的谱是
+   * 按锚点（周期, 谱值）分段折线给出的，锚点之间线性插值就是该谱的定义；
+   * 而在长周期段系统性地用 log-log 会**低估**谱值、用错方向。
+   *
+   * 若数据本身定义在**对数坐标**上（周期轴与谱值轴都取 log，地震工程里常见的
+   * 数字谱 / 平滑谱），请显式写 `'log-log'`：此时对数插值才与原曲线一致，
+   * 双线性插值会在区间内系统性地高估谱值。
+   */
+  readonly interpolation?: ResponseSpectrumInterpolation
+  /**
+   * 谱值的量纲：
+   *  - `'acceleration'`：伪加速度谱（m/s²）；
+   *  - `'displacement'`：位移谱（m），与伪加速度谱互相换算 `S_a = ω²S_d`。
+   */
+  readonly kind: 'acceleration' | 'displacement'
+}
+
+/** 模态组合方法。 */
+export type SpectrumMethod = 'SRSS' | 'CQC' | 'ABS'
+
+/** 全部组合方法（校验器与工具表共用一份，避免各写一遍字面量）。 */
+export const SPECTRUM_METHODS = ['SRSS', 'CQC', 'ABS'] as const
+
+/**
+ * 一个方向的谱与它在多方向合成里的系数。
+ *
+ * `factor` 是**用户给定的多方向合成系数**（例如 1.0X + 0.3Y + 0.3Z 里的 1.0 / 0.3）。
+ * 平台**不内置任何规范值**：不同规范的系数、以及"是否取绝对值/平方和"完全不同，
+ * 强行替用户选一个就是替他做了规范决定。缺省 1.0 = 该方向按原值参与合成；
+ * 多方向都没给系数时校验器会给 warning（提示"这多半不是你想要的规范组合"）。
+ */
+export interface SpectrumDirectionInput {
+  /** 激励方向：0 = X，1 = Y，2 = Z。 */
+  readonly dir: 0 | 1 | 2
+  /** 该方向的反应谱。 */
+  readonly spectrum: ResponseSpectrumSpec
+  /**
+   * 多方向合成系数；缺省 1（不改变该方向的量值）。
+   *
+   * 用绝对值无法表达的规则（如"主方向 ±30% 交替取包络"）不在这里表达：
+   * 那是规范后处理，属于规范插件。
+   */
+  readonly factor?: number
+}
+
+/**
+ * 反应谱分析的组合设置。
+ *
+ * 既是文档层 `analysisConfig.responseSpectrum`，也是 IR 层
+ * `analysisOptions.responseSpectrum`：它在两侧是同一份语义（"怎么组合"是输入），
+ * 派生层只做校验与转写、不改写数值——否则"文档里写的"与"实际算的"会分叉。
+ */
+export interface SpectrumCombineOptions {
+  /**
+   * 组合方法：
+   *  - `'SRSS'`：平方和开方 `√Σq_j²`（各阶视为互不相关）；
+   *  - `'CQC'`：完全二次组合 `√ΣΣρ_jk q_j q_k`（考虑相邻模态相关性）；
+   *  - `'ABS'`：绝对值求和 `Σ|q_j|`（最保守，用于需要包络的场合）。
+   */
+  readonly method: SpectrumMethod
+  /**
+   * CQC 用的模态阻尼比（**与模态阻尼一致**）；缺省 0.05。
+   *
+   * 只影响 CQC：`ζ → 0` 时 CQC 退化为 SRSS（相邻模态不相干）。
+   * 必须是 `0 ≤ ζ < 1`；`ζ = 0` 合法（即"不做相关"），`ζ ≥ 1` 没有物理意义。
+   */
+  readonly dampingRatio?: number
+  /**
+   * 各方向的谱。**至少一个**（没有谱就没有反应谱分析可言）。
+   *
+   * 同一个 `dir` 不能重复出现：两个谱同一方向既不是"叠加"也不是"取大"，
+   * 语义只能由调用方决定，平台不替它猜。
+   */
+  readonly directions?: readonly SpectrumDirectionInput[]
+  /**
+   * 最多用多少阶（显式给出时即**使用**这么多阶，受 `rank(M)` 限制）。
+   *
+   * 缺省时按 {@link targetMassRatio} 自动截断。
+   * 显式给出时不再自动截断：想多留几阶看高阶贡献，就必须能真正用上它们；
+   * 若这个阶数下累计参与比仍未达目标，结果里给 warning（不报错）。
+   */
+  readonly maxModes?: number
+  /**
+   * 累计质量参与比目标；缺省 0.90。
+   *
+   * 未达到时**给 warning 而不是报错**："阶数不够"是精度问题，不是求解失败；
+   * 但用户必须看到"这份结果没覆盖到目标的模态质量"。
+   */
+  readonly targetMassRatio?: number
+}
+
 /**
  * 分析设置。
  *
@@ -1728,6 +1866,12 @@ export interface AnalysisConfig {
   readonly pDelta?: PDeltaSettings
   /** 弧长法路径参数（`type: 'arc-length'`）；缺省由求解器按 100 / 50 / 1e-8 / 0.1 给。 */
   readonly arcLength?: ArcLengthSettings
+  /**
+   * 反应谱组合设置；`type: 'response-spectrum'` 时**必填**（校验器报 error）。
+   *
+   * 谱是**用户/规范插件给的数据**，不是本平台内置的规范谱。
+   */
+  readonly responseSpectrum?: SpectrumCombineOptions
 }
 
 /**
