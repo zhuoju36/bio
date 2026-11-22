@@ -1271,17 +1271,39 @@ test('求解：弹簧刚度逐分量走 addSpring，0 分量跳过', async () =>
   )
 })
 
-test('求解：非线性 + 非零弹簧显式拒绝（内核 Newton 装配不含节点弹簧）', async () => {
-  const { module } = makeFakeModule()
+test('求解：非线性 + 非零弹簧 → addSpring 在非线性路径被调用（不再拒绝）', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  // 固定 3 个平动、转动自由度挂弹簧：不是"约束 + 弹簧"冲突。
+  const model = nonlinearCantileverModel({
+    restraints: [{ node: 1, fixed: 0b111, springs: [0, 0, 0, 0, 0, 1e5] }],
+  })
+  await solver.solve(model)
+  assert.deepEqual(
+    models[0]!.springs,
+    [{ node: 1, comp: 5, k: 1e5 }],
+    '非线性装配已含节点弹簧，必须把非零分量传给 addSpring',
+  )
+})
+
+test('求解：非线性结果透出 springForces；旧内核缺字段时缺省而不是补 0', async () => {
+  const springForces = Float64Array.from([0, 0, 0, 0, 0, -250, 0, 0, 0, 0, 0, 0])
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult({ springForces }) })
   const solver = new FemrsSolver({ load: () => module as never })
   const model = nonlinearCantileverModel({
-    restraints: [{ node: 1, fixed: 0b111111, springs: [0, 0, 5e6, 0, 0, 0] }],
+    restraints: [{ node: 1, fixed: 0b111, springs: [0, 0, 0, 0, 0, 1e5] }],
   })
-  await assert.rejects(
-    () => solver.solve(model),
-    /Newton 装配[\s\S]*不包含节点弹簧[\s\S]*Link 单元|solveNonlinear[\s\S]*不包含节点弹簧/,
-    '静默忽略弹簧会让结果与"没有弹簧"完全一样',
+  const result = await solver.solve(model)
+  assert.deepEqual(
+    Array.from(result.cases['恒载']!.springForces ?? []),
+    Array.from(springForces),
+    '非线性结果必须透出弹簧反力（结构→地面，与位移同号）',
   )
+
+  // 旧内核产物没有该字段：不能补一组 0（那会把"没算"写成"弹簧力为零"）。
+  const old = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const oldResult = await new FemrsSolver({ load: () => old.module as never }).solve(model)
+  assert.equal(oldResult.cases['恒载']!.springForces, undefined)
 })
 
 test('求解：非线性下的指定位移允许（内核把指定位移与荷载一起按 λ 路径加载）', async () => {
@@ -3847,17 +3869,26 @@ test('弧长法：非零指定位移 → 显式失败（内核要求单一参考
   )
 })
 
-test('弧长法：非零节点弹簧 → 显式失败（弧长装配不含节点弹簧）', async () => {
-  const { module } = makeFakeModule({ arcLength: fakeArcLengthWithEndForces() })
+test('弧长法：非零节点弹簧 → addSpring 被调用，末态 springForces 来自 finalSpringForces', async () => {
+  const finalSpringForces = Float64Array.from([0, 0, 0, 0, 0, 250, 0, 0, 0, 0, 0, 0])
+  const { module, models } = makeFakeModule({
+    arcLength: fakeArcLengthWithEndForces({ finalSpringForces }),
+  })
   const solver = new FemrsSolver({ load: () => module as never })
-  await assert.rejects(
-    () =>
-      solver.solve(
-        arcLengthCantileverModel({
-          restraints: [{ node: 1, fixed: 0b111111, springs: [0, 0, 5e6, 0, 0, 0] }],
-        }),
-      ),
-    /弧长法|solveArcLength/,
+  const result = await solver.solve(
+    arcLengthCantileverModel({
+      restraints: [{ node: 1, fixed: 0b111, springs: [0, 0, 0, 0, 0, 1e5] }],
+    }),
+  )
+  assert.deepEqual(
+    models[0]!.springs,
+    [{ node: 1, comp: 5, k: 1e5 }],
+    '弧长装配已含节点弹簧，必须把非零分量传给 addSpring',
+  )
+  assert.deepEqual(
+    Array.from(result.cases['恒载']!.springForces ?? []),
+    Array.from(finalSpringForces),
+    '弧长法末态弹簧反力必须映射到 CaseResult.springForces',
   )
 })
 
@@ -4363,6 +4394,209 @@ test(
   },
 )
 
+/* ───── 真机：非线性 / 弧长法 + 节点弹簧（内核 ffa6890 起装配包含弹簧） ───── */
+
+/** 端部横向弹簧刚度（N/m）。 */
+const SPRING_NL_K = 5e5
+/** 端部横向荷载（N）：取小位移量级，几何非线性误差远小于 1e-9。 */
+const SPRING_NL_P = 20
+
+/**
+ * 悬臂梁 + 端部**竖向（dof 2）**弹簧的 IR。
+ *
+ * - `spring` 路径：额外一条 `Restraint`（`springs[2] = k`）；
+ * - `linkInsteadOfSpring` 路径：把同一刚度换成"端点到固定地面结点"的
+ *   `link` 单元（内核 Newton 装配按单元遍历，Link 是线性单元）。两者在单自由
+ *   度上物理等价，用来交叉验证弹簧确实进入了非线性装配——如果弹簧被忽略，
+ *   两条路径的位移会不同。
+ */
+function springCantileverIr(options: {
+  readonly segments: number
+  readonly stiffness: number
+  readonly load: number
+  readonly analysisType: 'nonlinear-static' | 'arc-length'
+  readonly linkInsteadOfSpring?: boolean
+}): { model: AnalysisModel; tipNode: number } {
+  const { segments, stiffness, load, analysisType } = options
+  const tipNode = segments + 1
+  const groundNode = tipNode + 100
+  const base = cantileverIr({
+    segments,
+    type: 'frame3d-corotational',
+    b: NL_B,
+    h: NL_H,
+    loadDof: 2,
+    load,
+  })
+  const model: AnalysisModel = {
+    ...base,
+    analysisType,
+    ...(analysisType === 'arc-length'
+      ? {
+          analysisOptions: {
+            arcLength: { maxSteps: 10, maxIter: 30, tolerance: 1e-8, psi: 0.2 },
+          },
+        }
+      : {}),
+    ...(options.linkInsteadOfSpring === true
+      ? {
+          nodes: [
+            ...base.nodes,
+            { id: groundNode, coords: [NL_SPAN, 0, 0] as const satisfies Point3 },
+          ],
+          elements: [
+            ...base.elements,
+            {
+              id: segments + 1,
+              type: 'link',
+              nodes: [tipNode, groundNode],
+              props: { k1: 0, k2: 0, k3: stiffness, k4: 0, k5: 0, k6: 0 },
+            },
+          ],
+          restraints: [...(base.restraints ?? []), { node: groundNode, fixed: 0b111111 }],
+        }
+      : {
+          restraints: [
+            ...(base.restraints ?? []),
+            { node: tipNode, fixed: 0, springs: [0, 0, stiffness, 0, 0, 0] },
+          ],
+        }),
+  }
+  return { model, tipNode }
+}
+
+/** 端部弹簧/荷载的解析位移：`δ = P/(k + 3EI/L³)`（小位移 Euler–Bernoulli）。 */
+function springCantileverAnalyticDisplacement(stiffness: number, load: number): number {
+  return -load / (stiffness + (3 * NL_E * NL_IY) / NL_SPAN ** 3)
+}
+
+test(
+  '真机：非线性 + 端部弹簧 → δ = P/(k+3EI/L³)（1e-9），且与弹簧换 Link 一致（1e-9）',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }),
+    })
+    const springCase = springCantileverIr({
+      segments: 1,
+      stiffness: SPRING_NL_K,
+      load: -SPRING_NL_P,
+      analysisType: 'nonlinear-static',
+    })
+    const springResult = await solver.solve(springCase.model)
+    const tipDof = (springCase.tipNode - 1) * 6 + 2
+    const computed = springResult.cases['端部集中力']!.displacements![tipDof]!
+    const analytic = springCantileverAnalyticDisplacement(SPRING_NL_K, SPRING_NL_P)
+    const relative = Math.abs((computed - analytic) / analytic)
+    t.diagnostic(
+      `非线性 + 端部弹簧：δ=${computed.toExponential(9)} m，` +
+        `P/(k+3EI/L³)=${analytic.toExponential(9)} m，相对误差 ${relative.toExponential(3)}`,
+    )
+    assert.ok(relative < 1e-9, `端部位移与解析解不符（相对误差 ${relative.toExponential(3)}）`)
+
+    const linkCase = springCantileverIr({
+      segments: 1,
+      stiffness: SPRING_NL_K,
+      load: -SPRING_NL_P,
+      analysisType: 'nonlinear-static',
+      linkInsteadOfSpring: true,
+    })
+    const linkResult = await solver.solve(linkCase.model)
+    const linkDisplacement = linkResult.cases['端部集中力']!.displacements![tipDof]!
+    const crossCheck = Math.abs((computed - linkDisplacement) / linkDisplacement)
+    t.diagnostic(
+      `弹簧 vs Link：弹簧 ${computed.toExponential(12)} m，Link ${linkDisplacement.toExponential(12)} m，` +
+        `相对差 ${crossCheck.toExponential(3)}`,
+    )
+    assert.ok(
+      crossCheck < 1e-9,
+      `弹簧与等效 Link 模型不一致（相对差 ${crossCheck.toExponential(3)}）：` +
+        '若弹簧被非线性装配忽略，这里会差出数倍',
+    )
+  },
+)
+
+test(
+  '真机：非线性 + 弹簧 → springForces = k·u 且 reactions = −springForces（1e-9）',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }),
+    })
+    const { model, tipNode } = springCantileverIr({
+      segments: 1,
+      stiffness: SPRING_NL_K,
+      load: -SPRING_NL_P,
+      analysisType: 'nonlinear-static',
+    })
+    const caseResult = (await solver.solve(model)).cases['端部集中力']!
+    const tipDof = (tipNode - 1) * 6 + 2
+    const displacement = caseResult.displacements![tipDof]!
+    const springForce = caseResult.springForces?.[tipDof]
+    const reaction = caseResult.reactions?.[tipDof]
+    assert.ok(springForce !== undefined, '非线性结果必须透出 springForces')
+    assert.ok(reaction !== undefined, '非线性结果必须有 reactions')
+    const springError = Math.abs((springForce - SPRING_NL_K * displacement) / (SPRING_NL_K * displacement))
+    const reactionError = Math.abs((reaction + springForce) / springForce)
+    t.diagnostic(
+      `非线性弹簧反力：k·u=${(SPRING_NL_K * displacement).toExponential(9)} N，` +
+        `springForces=${springForce.toExponential(9)} N（相对误差 ${springError.toExponential(3)}），` +
+        `reactions=${reaction.toExponential(9)} N（与 springForces 相对误差 ${reactionError.toExponential(3)}）`,
+    )
+    assert.ok(springError < 1e-9, `springForces ≠ k·u（相对误差 ${springError.toExponential(3)}）`)
+    assert.ok(
+      reactionError < 1e-9,
+      `reactions 应与 springForces 反号（相对误差 ${reactionError.toExponential(3)}）`,
+    )
+  },
+)
+
+test(
+  '真机：弧长法 + 端部弹簧 → 能算、末态 springForces 有值且 = k·u、reactions 反号（1e-9）',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    const load = -100
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }),
+    })
+    const { model, tipNode } = springCantileverIr({
+      segments: 4,
+      stiffness: SPRING_NL_K,
+      load,
+      analysisType: 'arc-length',
+    })
+    const result = await solver.solve(model)
+    const outcome = result.arcLength
+    assert.ok(outcome !== undefined, '弧长法必须返回 arcLength 路径结果')
+    assert.equal(outcome.converged, true, '带弹簧的弧长路径应能走完请求的步数')
+    assert.ok(outcome.steps > 0, '路径至少应走出一步')
+
+    const caseResult = result.cases['端部集中力']!
+    const tipDof = (tipNode - 1) * 6 + 2
+    const displacement = caseResult.displacements![tipDof]!
+    const springForce = caseResult.springForces?.[tipDof]
+    const reaction = caseResult.reactions?.[tipDof]
+    assert.ok(springForce !== undefined, '弧长法末态必须透出 springForces')
+    assert.ok(springForce !== 0, '末态弹簧力不应为 0（弹簧应真的进入了切线/残差）')
+    assert.ok(reaction !== undefined)
+
+    const expected = SPRING_NL_K * displacement
+    const springError = Math.abs((springForce - expected) / expected)
+    const reactionError = Math.abs((reaction + springForce) / springForce)
+    t.diagnostic(
+      `弧长法 + 弹簧：${outcome.steps} 步（converged=${String(outcome.converged)}），` +
+        `末态 u=${displacement.toExponential(9)} m，k·u=${expected.toExponential(9)} N，` +
+        `springForces=${springForce.toExponential(9)} N（相对误差 ${springError.toExponential(3)}），` +
+        `reactions=${reaction.toExponential(9)} N（相对误差 ${reactionError.toExponential(3)}）`,
+    )
+    assert.ok(springError < 1e-9, `弧长法 springForces ≠ k·u（相对误差 ${springError.toExponential(3)}）`)
+    assert.ok(
+      reactionError < 1e-9,
+      `弧长法 reactions 应与 springForces 反号（相对误差 ${reactionError.toExponential(3)}）`,
+    )
+  },
+)
+
 /* ───────────────── 真机对拍：弧长法（需 femrs 的 WASM 产物） ───────────────── */
 
 /**
@@ -4715,6 +4949,29 @@ test('P-Δ：分派到 solvePDelta，端力口径与线性相同（bases=local�
   assert.deepEqual(models[0]!.loads, [{ node: 2, comp: 2, value: -1000 }])
   assert.deepEqual([...(models[0]!.fixed.get(1) ?? [])], [0, 1, 2, 3, 4, 5])
   assert.equal(models[0]!.gravity, undefined, 'P-Δ 不得调用 solveStaticWithGravity')
+})
+
+test('P-Δ：节点弹簧不被误拒，addSpring 照常调用', async () => {
+  const springForces = Float64Array.from([0, 0, -800, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+  const { module, models } = makeFakeModule({
+    pDelta: { ...fakePDeltaResult(), springForces },
+  })
+  const solver = new FemrsSolver({ load: () => module })
+  const model: AnalysisModel = {
+    ...beamAlongX(),
+    analysisType: 'p-delta',
+    restraints: [
+      { node: 1, fixed: 0b111 },
+      { node: 2, fixed: 0, springs: [0, 0, 5e6, 0, 0, 0] },
+    ],
+  }
+  const result = await solver.solve(model)
+  assert.deepEqual(
+    models[0]!.springs,
+    [{ node: 2, comp: 2, k: 5e6 }],
+    'P-Δ 走线性装配，节点弹簧必须传给 addSpring',
+  )
+  assert.deepEqual(Array.from(result.cases['恒载']!.springForces ?? []), Array.from(springForces))
 })
 
 test('P-Δ：analysisOptions.pDelta 传给内核（maxIter / tolerance 都生效）', async () => {
