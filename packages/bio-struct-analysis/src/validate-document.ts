@@ -135,6 +135,45 @@ const SECTION_PROPERTY_REQUIRED = ['A', 'Iu', 'Iv', 'J'] as const
 /** 组合截面分区角色的运行时清单（与 `CompositePartRole` 对应；拼错只影响表述）。 */
 const COMPOSITE_PART_ROLES = ['steel', 'concrete', 'liner', 'other'] as const
 
+/**
+ * 有枚举、但**没有荷载机制**的 kind：被工况引用时必须报 error。
+ *
+ * 这三种不是"参数还没填"，而是**物理模型不同**：温度荷载产生的是约束应变，
+ * 预应力需要初应变 / 索单元，移动荷载需要影响线。把它们当外力施加不会报错，
+ * 只会算出一个"看起来正常、物理是错的"结果——所以必须在校验层拦住。
+ * 枚举本身保留（见 `LOAD_CASE_KINDS` 的 JSDoc）：删掉类型值会让文档
+ * 连"我要做温度但还没做"都无法表达。
+ */
+const NOT_IMPLEMENTED_PATTERN_KINDS = ['temperature', 'prestress', 'moving'] as const
+
+type NotImplementedPatternKind = (typeof NOT_IMPLEMENTED_PATTERN_KINDS)[number]
+
+/**
+ * 每种未实现 kind 的拒绝理由：前半句说明为什么不能当外力，后半句给出出路。
+ *
+ * 文案必须**可操作**：只说"不支持"等于把用户卡在原地。
+ */
+const NOT_IMPLEMENTED_PATTERN_KIND_REASONS: Record<NotImplementedPatternKind, string> = {
+  temperature:
+    '温度荷载产生的是约束应变，需要热膨胀本构；当前内核没有这个本构，按外力施加会得到错误的轴力与变形。' +
+    '若要做温度效应，请先按等效结点力折算并注明折算依据，或用 dead 样式（明确知道自己在做什么）',
+  prestress:
+    '预应力需要初应变 / 索单元来建立；当前内核没有这两种机制，按外力施加会得到错误的轴力与挠度。' +
+    '若要做预应力效应，请先按等效结点力折算并注明折算依据，或用 dead 样式（明确知道自己在做什么）',
+  moving:
+    '移动荷载需要影响线 / 移动荷载工况（按位置求包络）；当前内核没有实现，' +
+    '按某个静力位置施加会漏掉最不利位置。请把控制位置的等效效应写成 dead 样式并注明该位置就是控制工况，' +
+    '不要留一个叫 moving 的样式让程序按恒载算',
+}
+
+/**
+ * 只能施加**等效**荷载、没有专用机制的 kind。
+ *
+ * 地震作用可以用 `NodalLoad` 手动施加（如底部剪力法），但程序没有反应谱 /
+ * 时程地面运动，不能假装已经算出了地震作用；所以只报 warning，不是 error。
+ */
+const EQUIVALENT_ONLY_PATTERN_KINDS = ['seismic'] as const
+
 /** 同一工况里落在同一物理结点的结点荷载。 */
 interface NodalLoadGroup {
   readonly point: Point3
@@ -1442,6 +1481,32 @@ export function validateProjectDocument(
         'warning',
         pattern.id,
       )
+    } else if (referencedPatternIds.has(pattern.id)) {
+      // 只有**被工况引用**的样式才检查：未被引用的样式不进入派生，先建样式、
+      // 后接工况是正常编辑流程，拦下来只会让正在编辑的文档打不开。
+      const referencingCases = referencingCaseNames.get(pattern.id)
+      const caseLabel =
+        referencingCases === undefined ? '工况' : `工况 ${referencingCases.join('、')}`
+      if (includesValue(NOT_IMPLEMENTED_PATTERN_KINDS, pattern.kind)) {
+        add(
+          'pattern-kind-not-implemented',
+          `${label} 的种类 ${pattern.kind} 被${caseLabel}引用，但` +
+            `${NOT_IMPLEMENTED_PATTERN_KIND_REASONS[pattern.kind]}。`,
+          'error',
+          pattern.id,
+        )
+      } else if (includesValue(EQUIVALENT_ONLY_PATTERN_KINDS, pattern.kind)) {
+        add(
+          'pattern-kind-seismic-manual-only',
+          `${label} 的种类 ${pattern.kind} 被${caseLabel}引用；` +
+            '地震作用没有反应谱 / 时程地面运动，当前只能手动施加等效地震力' +
+            '（例如按底部剪力法算出各层水平力后写成 NodalLoad）。' +
+            '若该样式的荷载就是等效地震力，可以继续计算，但请注明方法与依据；' +
+            '若期望程序自动生成地震作用，当前版本做不到。',
+          'warning',
+          pattern.id,
+        )
+      }
     }
 
     const multiplier = pattern.selfWeightMultiplier
