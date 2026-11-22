@@ -66,6 +66,16 @@
  *    但不要拿它做精确对照。
  *  - `h`/`channel`/`zed` 等**忽略圆角（r）**：`A`、`Iu` 比规格表（含圆角）系统性偏小
  *    约 1%–5%，见内置库 `sections.ts` 的对拍说明。
+ *  - `WplU/WplV`（塑性截面模量）是**几何量**，与材料无关（`M_p = W_pl·f_y` 里的
+ *    `f_y`/γ 属规范插件）。`rect/circle/ring/box` 用闭式；`h/channel/tee/angle/zed`
+ *    按矩形并集做 **2000 条切片**数值积分、`polygon` 用 **4000 条**（方法见
+ *    {@link plasticModulusBySlices}）。矩形并集对齐宽度跳变点后是**精确**的；
+ *    多边形 4000 条时相对误差 <1e-8。**都不是**含圆角的规格表值：与 `A/Iu` 一样
+ *    按名义尺寸算。圆角对 `A/Iu` 有 2%–3% 的贡献，但对 `W_pl` 影响 <0.5%——
+ *    圆角加在翼缘与腹板交界、紧贴塑性中性轴（见测试里的 HW300×300 对拍）。
+ *  - `composite` 的 `WplU/WplV` **显式不给**：多材料截面的塑性中性轴取决于
+ *    各材料的强度比（`f_y` 之比），"塑性截面模量"没有单一定义，应由规范插件
+ *    按材料分别算（见 {@link COMPOSITE_SHAPE}）。
  *  - `Asu/Asv`（Timoshenko 剪切面积）按薄壁/矩形近似；`W` 按几何轴取
  *    "惯性矩 ÷ 最远纤维距离"，对斜主轴截面（angle/zed）它**不是**主轴截面模量，
  *    验算要用主轴时须先按 `principalAngle` 旋转（适配层的事，本期不做）。
@@ -152,6 +162,29 @@ export interface ComputedSection {
   readonly Wu?: number
   /** 绕 v 轴的截面模量（m³）。 */
   readonly Wv?: number
+  /**
+   * 绕 u 轴的**塑性截面模量**（m³）：`W_pl,u = ∫_A |y − y_pna| dA`。
+   *
+   * 它是**纯几何量、与材料无关**：塑性弯矩 `M_p = W_pl,u·f_y` 里的屈服强度
+   * `f_y`（以及抗力分项系数、塑性发展系数 γ）属于**规范插件**，不进几何公式。
+   * 这与 `Wu = Iu/(h/2)` 的弹性模量是两回事：`W_pl/W` 就是形状系数
+   * （矩形 1.5、圆 1.7、工字钢约 1.1–1.2）。
+   *
+   * `y_pna` 是**塑性中性轴**（把面积对半分的轴），不是形心轴：
+   * 单轴对称截面（`tee`/`channel`）的 PNA 与形心不重合，必须按面积二分求，
+   * 不能直接套 `(A/2)·最远纤维距离`——那只对双轴对称截面成立。
+   *
+   * 各形状的求法（闭式 / 数值积分、精度口径）见文件头"近似口径"；
+   * 多材料 `composite` **显式不给**（见 {@link ComputedSection.composite} 的说明）。
+   */
+  readonly WplU?: number
+  /**
+   * 绕 v 轴的塑性截面模量（m³）：`W_pl,v = ∫_A |x − x_pna| dA`。
+   *
+   * 与 {@link ComputedSection.WplU} 同口径（几何量、与材料无关）；
+   * 非对称截面的 `x_pna` 是面积二分得到的竖向塑性中性轴。
+   */
+  readonly WplV?: number
   /** u 向（沿 b）剪切面积（m²）。 */
   readonly Asu?: number
   /** v 向（沿 h）剪切面积（m²）。 */
@@ -444,6 +477,357 @@ function openSectionTorsionConstant(segments: readonly (readonly [number, number
   return sum / 3
 }
 
+/* ─────────────────── 塑性截面模量（数值积分） ─────────────────── */
+
+/**
+ * 形状的**轴对齐矩形分解**（米）：`x ∈ [x0,x1]`、`y ∈ [y0,y1]`。
+ *
+ * 各矩形**互不重叠**（相邻块可以共边）。薄壁形状本来就是矩形拼成的，
+ * 这里只是把它们显式写出来，供 {@link plasticModulusBySlices} 取"某高度处的总宽度"。
+ * 形状公式本身仍按闭式算 `A/Iu/Iv`；本分解**只**用于塑性截面模量。
+ */
+interface SectionBand {
+  readonly x0: number
+  readonly x1: number
+  readonly y0: number
+  readonly y1: number
+}
+
+/** 切片方向：沿 `y` 切片算绕 u 轴（水平塑性中性轴），沿 `x` 切片算绕 v 轴。 */
+type PlasticSliceAxis = 'y' | 'x'
+
+/** {@link plasticModulusBySlices} 的结果（面积同时返回，便于调用方自检）。 */
+export interface PlasticSectionResult {
+  /** 切片积出的面积（m²）；对矩形并集/多边形应与形状闭式的 `A` 一致。 */
+  readonly area: number
+  /** 塑性截面模量（m³）。 */
+  readonly plasticModulus: number
+  /** 面积二分得到的塑性中性轴位置（米，落在切片坐标上）。 */
+  readonly plasticNeutralAxis: number
+}
+
+/** 复杂形状的切片数；选择理由与精度见 {@link plasticModulusBySlices}。 */
+const PLASTIC_SLICE_COUNT = 2000
+
+/** 任意多边形的切片数：斜边让被积函数变成二次，需要更多切片达到同一精度。 */
+const POLYGON_PLASTIC_SLICE_COUNT = 4000
+
+/** 一次切片采样的结果（内部结构，不导出）。 */
+interface SliceSampling {
+  readonly midpoints: readonly number[]
+  readonly slabAreas: readonly number[]
+  readonly leftEdges: readonly number[]
+  readonly slabWidths: readonly number[]
+  readonly totalArea: number
+}
+
+/**
+ * 把 `[min, max]` 按折点切成若干区间，并按长度比例给每个区间分配切片数。
+ *
+ * 折点对齐是精度的关键：h/channel/tee 的腹板与翼缘在固定高度处宽度跳变，
+ * 一条切片若跨过跳变处，中点宽度既不是左侧宽度也不是右侧宽度，
+ * 面积与 W_pl 都会只有 O(h) 精度。把切片边界钉在跳变处后，
+ * 每条切片内的宽度是常数，中点法对分段常宽截面是**精确**的。
+ */
+function sliceBounds(
+  min: number,
+  max: number,
+  breakpoints: readonly number[],
+): readonly number[] {
+  const inner: number[] = []
+  for (const point of breakpoints) {
+    if (Number.isFinite(point) && point > min && point < max) inner.push(point)
+  }
+  inner.sort((left, right) => left - right)
+  const bounds: number[] = [min]
+  for (const point of inner) {
+    // 重复折点（共边的两块贡献同一个坐标）只保留一次；相等即去重。
+    if (point > bounds[bounds.length - 1]!) bounds.push(point)
+  }
+  bounds.push(max)
+  return bounds
+}
+
+/** 按区间长度比例分配切片数，每个区间至少 1 条；总条数允许与请求值略有出入。 */
+function sliceCounts(bounds: readonly number[], strips: number): readonly number[] {
+  const totalLength = bounds[bounds.length - 1]! - bounds[0]!
+  const counts: number[] = []
+  for (let index = 0; index + 1 < bounds.length; index++) {
+    const length = bounds[index + 1]! - bounds[index]!
+    counts.push(Math.max(1, Math.round((strips * length) / totalLength)))
+  }
+  return counts
+}
+
+/**
+ * 在每条切片中点采样宽度，得到切片面积与中点坐标。
+ *
+ * `widthAt` 允许返回 0（切片落在轮廓外，例如非凸多边形的凹口），
+ * 但不允许 NaN/Infinity/负数——那说明宽度函数本身写错了。
+ */
+function sampleSlices(
+  widthAt: (slice: number) => number,
+  bounds: readonly number[],
+  counts: readonly number[],
+): SliceSampling {
+  const midpoints: number[] = []
+  const slabAreas: number[] = []
+  const leftEdges: number[] = []
+  const slabWidths: number[] = []
+  let totalArea = 0
+  for (let index = 0; index < counts.length; index++) {
+    const left = bounds[index]!
+    const right = bounds[index + 1]!
+    const count = counts[index]!
+    const step = (right - left) / count
+    for (let slice = 0; slice < count; slice++) {
+      const midpoint = left + (slice + 0.5) * step
+      const width = widthAt(midpoint)
+      if (!Number.isFinite(width) || width < 0) {
+        throw new Error(
+          `塑性截面模量的切片积分取到非法宽度 ${describeValue(width)}（切片坐标 ${midpoint.toFixed(9)} m）；` +
+            '宽度函数必须返回有限的非负数，NaN/Infinity/负数会污染整个 W_pl。',
+        )
+      }
+      const slabLeft = left + slice * step
+      const area = width * step
+      midpoints.push(midpoint)
+      slabAreas.push(area)
+      leftEdges.push(slabLeft)
+      slabWidths.push(step)
+      totalArea += area
+    }
+  }
+  return { midpoints, slabAreas, leftEdges, slabWidths, totalArea }
+}
+
+/**
+ * 面积二分求**塑性中性轴**：从下往上累积面积，首次达到 `A/2` 的那条切片内
+ * 按面积线性插值。不能用形心代替——`tee`/`channel`/`angle` 的 PNA 与形心不重合。
+ */
+function areaBisector(sampling: SliceSampling): number {
+  const half = sampling.totalArea / 2
+  let cumulative = 0
+  for (let index = 0; index < sampling.slabAreas.length; index++) {
+    const slabArea = sampling.slabAreas[index]!
+    if (cumulative + slabArea >= half) {
+      const fraction = slabArea > 0 ? (half - cumulative) / slabArea : 0
+      const clamped = Math.min(Math.max(fraction, 0), 1)
+      return sampling.leftEdges[index]! + clamped * sampling.slabWidths[index]!
+    }
+    cumulative += slabArea
+  }
+  // 只有 totalArea = 0 才会走到这里，而调用方已拒绝非正面积。
+  return sampling.leftEdges[sampling.leftEdges.length - 1] ?? 0
+}
+
+/**
+ * 用**切片数值积分**算塑性截面模量 `W_pl = ∫_A |t − t_pna| dA`。
+ *
+ * ## 方法（两遍切片）
+ *
+ * 1. 把 `[min, max]` 按 `breakpoints`（宽度跳变/折点）切段，按长度比例分配
+ *    共 `strips` 条切片（每段至少 1 条）；
+ * 2. 第一遍在每条切片中点采样宽度，得 `A = Σ w_i·h_i`，再用累计面积二分求
+ *    `t_pna`（面积平分点，切片内线性插值）；
+ * 3. 第二遍把 `t_pna` 也作为切片边界重新切段，累加 `Σ a_i·|t_i − t_pna|`。
+ *
+ * 为什么要第二遍：`|t − t_pna|` 在 `t_pna` 处有折点。把折点对齐到切片边界后，
+ * **分段常宽**截面（h/channel/tee/angle/zed 都是矩形并集）每条切片内的
+ * 被积函数是线性的，中点法**精确**；**分段线性宽度**截面（多边形斜边）是二次的，
+ * 中点法误差 O(h²)。
+ *
+ * ## 精度声明（这是数值近似，不要当成精确解）
+ *
+ * | 输入 | `strips` | 相对误差（实测） |
+ * |---|---|---|
+ * | 矩形并集（h/channel/tee/angle/zed） | 2000 | ~1e-12（仅浮点） |
+ * | 直线边多边形（含非凸） | 4000 | <1e-8 |
+ * | 解析圆宽度（仅供测试校验积分器） | 2000 | ~8e-6（√ 端部奇异，O(strips^-3/2)） |
+ *
+ * 曲边截面（圆/圆环）在生产代码里走**闭式**，不走这条路径——切片法在曲边端部
+ * 只有 O(N^-3/2) 收敛，2000 条到不了 1e-6。
+ *
+ * 导出这个函数是为了让测试直接对矩形/圆做解析对拍，也方便自定义形状插件复用；
+ * 生产内的 h/tee/channel/angle/zed/polygon 都通过它计算。
+ *
+ * @param widthAt 切片坐标 `t` 处的**总宽度**（多个分离部分之和），必须 ≥ 0。
+ * @param range 切片坐标的包围范围 `[min, max]`，要求 `max > min`。
+ * @param strips 期望切片数（正整数）；实际总条数按 `breakpoints` 分段后略有出入。
+ * @param breakpoints 宽度函数的跳变/折点，切片边界会先对齐到它们；可省略。
+ */
+export function plasticModulusBySlices(
+  widthAt: (slice: number) => number,
+  range: readonly [number, number],
+  strips: number,
+  breakpoints: readonly number[] = [],
+): PlasticSectionResult {
+  const [min, max] = range
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+    throw new Error(
+      `塑性截面模量的切片范围必须是 [min, max] 且 max > min，实际 [${describeValue(min)}, ${describeValue(max)}]；` +
+        '尺寸非正/非有限会让 W_pl 没有物理意义。',
+    )
+  }
+  if (!Number.isInteger(strips) || strips < 1) {
+    throw new Error(
+      `塑性截面模量的切片数必须是正整数，实际 ${describeValue(strips)}；` +
+        '0 或负数积不出面积，非整数切片没有意义。',
+    )
+  }
+
+  const firstBounds = sliceBounds(min, max, breakpoints)
+  const first = sampleSlices(widthAt, firstBounds, sliceCounts(firstBounds, strips))
+  if (!Number.isFinite(first.totalArea) || first.totalArea <= 0) {
+    throw new Error(
+      `塑性截面模量的切片积出面积 ${describeValue(first.totalArea)} m²，必须为正；` +
+        '请检查宽度函数与切片范围是否对得上（宽度全为 0 说明范围切错了）。',
+    )
+  }
+  const plasticNeutralAxis = areaBisector(first)
+
+  // 第二遍把 PNA 作为切片边界：矩形并集从此是精确的，多边形是 O(h²)。
+  const secondBounds = sliceBounds(min, max, [...breakpoints, plasticNeutralAxis])
+  const second = sampleSlices(widthAt, secondBounds, sliceCounts(secondBounds, strips))
+  let plasticModulus = 0
+  for (let index = 0; index < second.midpoints.length; index++) {
+    plasticModulus +=
+      second.slabAreas[index]! * Math.abs(second.midpoints[index]! - plasticNeutralAxis)
+  }
+  return { area: first.totalArea, plasticModulus, plasticNeutralAxis }
+}
+
+/** 矩形并集在切片方向上的包围范围。 */
+function bandSliceRange(
+  bands: readonly SectionBand[],
+  axis: PlasticSliceAxis,
+): readonly [number, number] {
+  let min = Number.POSITIVE_INFINITY
+  let max = Number.NEGATIVE_INFINITY
+  for (const band of bands) {
+    const lower = axis === 'y' ? band.y0 : band.x0
+    const upper = axis === 'y' ? band.y1 : band.x1
+    min = Math.min(min, lower)
+    max = Math.max(max, upper)
+  }
+  return [min, max]
+}
+
+/** 矩形并集的全部切片边界（每条带的上下/左右边）；重复坐标由积分器去重。 */
+function bandSliceBreakpoints(
+  bands: readonly SectionBand[],
+  axis: PlasticSliceAxis,
+): readonly number[] {
+  const points: number[] = []
+  for (const band of bands) {
+    points.push(axis === 'y' ? band.y0 : band.x0, axis === 'y' ? band.y1 : band.x1)
+  }
+  return points
+}
+
+/** 矩形并集在切片坐标 `t` 处的总宽度（与切片方向垂直）。 */
+function bandWidthAt(
+  bands: readonly SectionBand[],
+  axis: PlasticSliceAxis,
+): (slice: number) => number {
+  return (slice) => {
+    let total = 0
+    for (const band of bands) {
+      if (axis === 'y') {
+        if (slice >= band.y0 && slice <= band.y1) total += band.x1 - band.x0
+      } else if (slice >= band.x0 && slice <= band.x1) {
+        total += band.y1 - band.y0
+      }
+    }
+    return total
+  }
+}
+
+/** 由矩形并集算 `WplU/WplV`（2000 条切片；对分段常宽截面是精确的）。 */
+function plasticModulusForBands(bands: readonly SectionBand[]): {
+  readonly WplU: number
+  readonly WplV: number
+} {
+  const u = plasticModulusBySlices(
+    bandWidthAt(bands, 'y'),
+    bandSliceRange(bands, 'y'),
+    PLASTIC_SLICE_COUNT,
+    bandSliceBreakpoints(bands, 'y'),
+  )
+  const v = plasticModulusBySlices(
+    bandWidthAt(bands, 'x'),
+    bandSliceRange(bands, 'x'),
+    PLASTIC_SLICE_COUNT,
+    bandSliceBreakpoints(bands, 'x'),
+  )
+  return { WplU: u.plasticModulus, WplV: v.plasticModulus }
+}
+
+/** 多边形顶点在切片方向上的坐标（宽度函数的折点/跳点）。 */
+function polygonSliceBreakpoints(
+  outline: readonly (readonly [number, number])[],
+  axis: PlasticSliceAxis,
+): readonly number[] {
+  return outline.map((point) => (axis === 'y' ? point[1] : point[0]))
+}
+
+/**
+ * 多边形在切片坐标 `t` 处的总宽度（扫描线 + 奇偶规则）。
+ *
+ * 与矩形并集不同，多边形可以**非凸**：一条扫描线可能与轮廓相交多次。
+ * 把所有交点排序后按 (0,1)、(2,3)… 配对，长度和就是该处的总宽度——
+ * 这同时支持凹口与"多个分离块"（配对本身就把它们分开又相加了）。
+ */
+function polygonWidthAt(
+  outline: readonly (readonly [number, number])[],
+  axis: PlasticSliceAxis,
+): (slice: number) => number {
+  return (slice) => {
+    const crossings: number[] = []
+    for (let index = 0; index < outline.length; index++) {
+      const start = outline[index]!
+      const end = outline[(index + 1) % outline.length]!
+      const startSlice = axis === 'y' ? start[1] : start[0]
+      const endSlice = axis === 'y' ? end[1] : end[0]
+      // 半开区间判据：顶点恰好落在扫描线上时只算一次，避免重复计数。
+      if ((startSlice <= slice && endSlice > slice) || (endSlice <= slice && startSlice > slice)) {
+        const startOffset = axis === 'y' ? start[0] : start[1]
+        const endOffset = axis === 'y' ? end[0] : end[1]
+        crossings.push(
+          startOffset + ((slice - startSlice) / (endSlice - startSlice)) * (endOffset - startOffset),
+        )
+      }
+    }
+    crossings.sort((left, right) => left - right)
+    let total = 0
+    for (let index = 0; index + 1 < crossings.length; index += 2) {
+      total += crossings[index + 1]! - crossings[index]!
+    }
+    return total
+  }
+}
+
+/** 任意多边形的 `WplU/WplV`（4000 条切片；斜边被积函数是二次的，误差 O(h²)）。 */
+function plasticModulusForPolygon(
+  outline: readonly (readonly [number, number])[],
+  bounds: readonly [number, number, number, number],
+): { readonly WplU: number; readonly WplV: number } {
+  const [minX, maxX, minY, maxY] = bounds
+  const u = plasticModulusBySlices(
+    polygonWidthAt(outline, 'y'),
+    [minY, maxY],
+    POLYGON_PLASTIC_SLICE_COUNT,
+    polygonSliceBreakpoints(outline, 'y'),
+  )
+  const v = plasticModulusBySlices(
+    polygonWidthAt(outline, 'x'),
+    [minX, maxX],
+    POLYGON_PLASTIC_SLICE_COUNT,
+    polygonSliceBreakpoints(outline, 'x'),
+  )
+  return { WplU: u.plasticModulus, WplV: v.plasticModulus }
+}
+
 /* ─────────────────────────── 内置形状 ─────────────────────────── */
 
 const RECT_PARAMS = {
@@ -479,6 +863,10 @@ const RECT_SHAPE: SectionShapeSpec = {
       J: rectTorsionConstant(b, h),
       Wu: Iu / (h / 2),
       Wv: Iv / (b / 2),
+      // 矩形塑性模量闭式：W_pl,u = b·h²/4（PNA 在 h/2），W_pl,v = h·b²/4。
+      // 形状系数恒为 1.5——这是最好用的自检基准。
+      WplU: (b * h ** 2) / 4,
+      WplV: (h * b ** 2) / 4,
       // 矩形截面的 Timoshenko 剪切修正系数 5/6（与 femrs/常见梁理论口径一致）。
       Asu: (5 / 6) * A,
       Asv: (5 / 6) * A,
@@ -511,6 +899,9 @@ const CIRCLE_SHAPE: SectionShapeSpec = {
       J: (Math.PI * d ** 4) / 32,
       Wu: (Math.PI * d ** 3) / 32,
       Wv: (Math.PI * d ** 3) / 32,
+      // 实心圆塑性模量：W_pl = d³/6；形状系数 = (d³/6)/(πd³/32) = 16/(3π) ≈ 1.6977。
+      WplU: d ** 3 / 6,
+      WplV: d ** 3 / 6,
       // 实心圆 Timoshenko 剪切系数约 0.9（教材常用值）；薄壁圆管另算。
       Asu: 0.9 * A,
       Asv: 0.9 * A,
@@ -555,6 +946,11 @@ const RING_SHAPE: SectionShapeSpec = {
       J: (Math.PI * (d ** 4 - di ** 4)) / 32,
       Wu: I / (d / 2),
       Wv: I / (d / 2),
+      // 圆环塑性模量：W_pl = 2·(4/3)·[(d/2)³ − (di/2)³] = (d³ − di³)/6。
+      // di = 0 时退化为实心圆的 d³/6，口径与 circle 一致。
+      // 薄壁圆管形状系数趋近 4/π ≈ 1.273（远小于实心圆的 1.70，符合"薄壁省材料"）。
+      WplU: (d ** 3 - di ** 3) / 6,
+      WplV: (d ** 3 - di ** 3) / 6,
       // 薄壁闭口截面的 Timoshenko 剪切面积 ≈ A/2（剪切沿壁厚方向近似均匀）。
       Asu: 0.5 * A,
       Asv: 0.5 * A,
@@ -615,6 +1011,10 @@ const H_PARAMS = {
  * - `Iv = [tf·b³ + tb·bb³ + hw·tw³]/12`（两翼缘与腹板都关于竖向中心线对称）
  * - `J ≈ [b·tf³ + bb·tb³ + hw·tw³]/3`（开口薄壁自由扭转）
  * - `Asu ≈ b·tf + bb·tb`（翼缘受 u 向剪）、`Asv ≈ hw·tw`（腹板受 v 向剪）
+ * - `WplU/WplV`：把三块矩形按名义尺寸做 2000 条切片数值积分；PNA 由**面积二分**
+ *   求（不等翼缘时不在 `h/2`，这里是相对形心的独立量）。线段对齐宽度跳变点后，
+ *   对分段常宽截面该积分是精确的；**不含圆角**。圆角紧贴塑性中性轴，对 `W_pl`
+ *   的影响 <0.5%（对 `A/Iu` 才是 2%–3%，见 `sections.ts` 的对拍说明）。
  *
  * 翼缘宽度不同时形心沿 v 偏移，但截面仍关于竖向轴对称（翼缘居中），
  * 所以 `Iuv = 0`、主轴不斜；偏移只影响 `centroidOffset`。
@@ -663,6 +1063,13 @@ const H_SHAPE: SectionShapeSpec = {
     const maxY = Math.max(yc, h - yc)
     const maxX = Math.max(b, bb) / 2
     const centroidOffset = offsetOrUndefined(0, yc - h / 2, Math.max(h, b))
+    // 塑性模量的矩形分解（与上面的名义尺寸同一几何，忽略圆角）：
+    // 上翼缘 y∈[h−tf, h]、下翼缘 y∈[0, tb]、腹板 y∈[tb, h−tf]。
+    const plastic = plasticModulusForBands([
+      { x0: -b / 2, x1: b / 2, y0: h - tf, y1: h },
+      { x0: -bb / 2, x1: bb / 2, y0: 0, y1: tb },
+      { x0: -tw / 2, x1: tw / 2, y0: tb, y1: h - tf },
+    ])
     return {
       A,
       Iu,
@@ -670,6 +1077,8 @@ const H_SHAPE: SectionShapeSpec = {
       J,
       Wu: Iu / maxY,
       Wv: Iv / maxX,
+      WplU: plastic.WplU,
+      WplV: plastic.WplV,
       Asu: topFlange + bottomFlange,
       Asv: web,
       ...(centroidOffset === undefined ? {} : { centroidOffset }),
@@ -705,6 +1114,8 @@ const BOX_PARAMS = {
  * - `A = b·h − bi·hi`，`Iu = [b·h³ − bi·hi³]/12`，`Iv = [h·b³ − hi·bi³]/12`；
  * - 闭口薄壁扭转 `J = 4·Am²·t/s_m`，`Am = (b−t)(h−t)`（中线围成面积）、
  *   `s_m = 2[(b−t) + (h−t)]`（中线周长）；
+ * - 塑性模量（双轴对称，PNA 即中线）：
+ *   `WplU = [b·h² − bi·hi²]/4`、`WplV = [h·b² − hi·bi²]/4`；
  * - `Asu ≈ 2·b·t`（上下翼缘受 u 向剪）、`Asv ≈ 2·h·t`（两侧腹板受 v 向剪）。
  */
 const BOX_SHAPE: SectionShapeSpec = {
@@ -735,6 +1146,9 @@ const BOX_SHAPE: SectionShapeSpec = {
       J: (4 * meanArea ** 2 * t) / meanPerimeter,
       Wu: ((b * h ** 3 - innerB * innerH ** 3) / 12) / (h / 2),
       Wv: ((h * b ** 3 - innerH * innerB ** 3) / 12) / (b / 2),
+      // 双轴对称：两个方向的 PNA 都在中线，闭式见形状 JSDoc。
+      WplU: (b * h ** 2 - innerB * innerH ** 2) / 4,
+      WplV: (h * b ** 2 - innerH * innerB ** 2) / 4,
       Asu: 2 * b * t,
       Asv: 2 * h * t,
     }
@@ -778,6 +1192,9 @@ const TEE_PARAMS = {
  * - `Iu = bf·tf³/12 + bf·tf·(h − tf/2 − yc)² + tw·hw³/12 + hw·tw·(hw/2 − yc)²`
  * - `Iv = [tf·bf³ + hw·tw³]/12`
  * - `J ≈ [bf·tf³ + hw·tw³]/3`
+ * - `WplU`：**PNA 不在形心**（翼缘重的一侧更近），必须按面积二分求；用 2000 条
+ *   切片对"翼缘 + 腹板"两块矩形做数值积分。`WplV` 关于竖向轴对称，PNA 就是
+ *   竖轴，但同样走切片积分（同一套代码，不另写闭式）。
  */
 const TEE_SHAPE: SectionShapeSpec = {
   kind: 'tee',
@@ -810,6 +1227,10 @@ const TEE_SHAPE: SectionShapeSpec = {
       [bf, tf],
       [hw, tw],
     ])
+    const plastic = plasticModulusForBands([
+      { x0: -bf / 2, x1: bf / 2, y0: hw, y1: h },
+      { x0: -tw / 2, x1: tw / 2, y0: 0, y1: hw },
+    ])
     return {
       A,
       Iu,
@@ -817,6 +1238,8 @@ const TEE_SHAPE: SectionShapeSpec = {
       J,
       Wu: Iu / Math.max(yc, h - yc),
       Wv: Iv / (bf / 2),
+      WplU: plastic.WplU,
+      WplV: plastic.WplV,
       Asu: flange,
       Asv: web,
       centroidOffset: [0, yc - h / 2],
@@ -861,6 +1284,9 @@ const CHANNEL_PARAMS = {
  * - `Iu = tw·hw³/12 + 2·[b·tf³/12 + b·tf·(h/2 − tf/2)²]`
  * - `Iv = hw·tw³/12 + hw·tw·(tw/2 − xc)² + 2·[tf·b³/12 + b·tf·(b/2 − xc)²]`
  * - `J ≈ [2·b·tf³ + hw·tw³]/3`
+ * - `WplU`：关于水平轴对称，PNA 在中线、可用闭式 `b·tf(h−tf) + tw·hw²/4`；
+ *   `WplV`：**PNA 不在形心竖轴上**（翼缘偏向 +x），必须面积二分。
+ *   两者都走 2000 条切片数值积分（与 h/tee/zed 同一套代码）。
  */
 const CHANNEL_SHAPE: SectionShapeSpec = {
   kind: 'channel',
@@ -892,6 +1318,11 @@ const CHANNEL_SHAPE: SectionShapeSpec = {
       [b, tf],
       [hw, tw],
     ])
+    const plastic = plasticModulusForBands([
+      { x0: 0, x1: b, y0: 0, y1: tf },
+      { x0: 0, x1: b, y0: h - tf, y1: h },
+      { x0: 0, x1: tw, y0: tf, y1: h - tf },
+    ])
     return {
       A,
       Iu,
@@ -899,6 +1330,8 @@ const CHANNEL_SHAPE: SectionShapeSpec = {
       J,
       Wu: Iu / (h / 2),
       Wv: Iv / Math.max(xc, b - xc),
+      WplU: plastic.WplU,
+      WplV: plastic.WplV,
       Asu: 2 * flanges,
       Asv: web,
       centroidOffset: [xc - b / 2, 0],
@@ -940,6 +1373,10 @@ const ANGLE_PARAMS = {
  * 再用平行轴定理移到形心：`Iu = ∫y² − A·yc²`、`Iv = ∫x² − A·xc²`、
  * `Iuv = ∫xy − A·xc·yc`。`principalAngle` 由 `Iuv` 按文件头公式求；
  * 等边角钢恒为 −45°（`Iu = Iv`，数值边界在 {@link principalAngleFrom} 里处理）。
+ *
+ * `WplU/WplV`：角钢**两条轴都不对称**，PNA 既不是形心轴也不是角平分线；
+ * 用 2000 条切片对"水平肢 + 竖肢"两块矩形做数值积分（面积二分求 PNA）。
+ * 等边角钢的 `WplU = WplV`（关于 45° 线对称）可作为自检。
  */
 const ANGLE_SHAPE: SectionShapeSpec = {
   kind: 'angle',
@@ -964,6 +1401,12 @@ const ANGLE_SHAPE: SectionShapeSpec = {
     const Iu = IuAboutCorner - A * yc ** 2
     const Iv = IvAboutCorner - A * xc ** 2
     const Iuv = IuvAboutCorner - A * xc * yc
+    // 两肢的矩形分解（**互不重叠**）：水平肢 y∈[0,t]、竖肢 y∈[t,a]。
+    // 外角重叠区 [0,t]×[0,t] 归水平肢，避免重复计面积。
+    const plastic = plasticModulusForBands([
+      { x0: 0, x1: b, y0: 0, y1: t },
+      { x0: 0, x1: t, y0: t, y1: a },
+    ])
     return {
       A,
       Iu,
@@ -975,6 +1418,8 @@ const ANGLE_SHAPE: SectionShapeSpec = {
       ]),
       Wu: Iu / Math.max(yc, a - yc),
       Wv: Iv / Math.max(xc, b - xc),
+      WplU: plastic.WplU,
+      WplV: plastic.WplV,
       // u 向（水平）剪力由水平肢承担；v 向剪力由竖肢承担。
       Asu: b * t,
       Asv: a * t,
@@ -1026,6 +1471,11 @@ const ZED_PARAMS = {
  *   `∫y` 为 `tf·(h − tf)/2`，下翼缘两者同号，故
  *   `Iuv = b·tf·(h − tf)·(b − tw)/2`
  *
+ * `WplU/WplV`：点对称 ⇒ 形心即两个方向的面积平分点（PNA 过中心），
+ * 但 `WplU` 仍用 2000 条切片对三块矩形数值积分（与 h/tee/channel 同一套代码）。
+ * 注意 `WplV/Wv > 1` 但明显小于 1.5：弱轴最远纤维只在翼缘尖端，
+ * 弹性模量被 `1/x_max` 压得较小，形状系数不能拿强轴的经验值套。
+ *
  * 本库的 `zed` **不含卷边（lip）**：带卷边的冷弯 Z 型钢截面特性会略高，
  * 需要精确值请直接给 `properties`。
  */
@@ -1056,6 +1506,12 @@ const ZED_SHAPE: SectionShapeSpec = {
       rectMomentOfInertia(hw, tw) + 2 * (rectMomentOfInertia(tf, b) + flanges * flangeCentroidX ** 2)
     // 上下翼缘的 ∫xy 同号（上翼缘在 +x/+y，下翼缘在 −x/−y），直接相加。
     const Iuv = (b * tf * (h - tf) * (b - tw)) / 2
+    // 三块矩形（互不重叠）：腹板居中、上翼缘向 +x、下翼缘向 −x（见形状 JSDoc）。
+    const plastic = plasticModulusForBands([
+      { x0: -tw / 2, x1: tw / 2, y0: -hw / 2, y1: hw / 2 },
+      { x0: -tw / 2, x1: b - tw / 2, y0: hw / 2, y1: h / 2 },
+      { x0: tw / 2 - b, x1: tw / 2, y0: -h / 2, y1: -hw / 2 },
+    ])
     return {
       A,
       Iu,
@@ -1067,6 +1523,8 @@ const ZED_SHAPE: SectionShapeSpec = {
       ]),
       Wu: Iu / (h / 2),
       Wv: Iv / Math.max(tw / 2, b - tw / 2),
+      WplU: plastic.WplU,
+      WplV: plastic.WplV,
       Asu: 2 * flanges,
       Asv: web,
       principalAngle: principalAngleFrom(Iu, Iv, Iuv),
@@ -1097,6 +1555,8 @@ interface PolygonGeometry {
   /** 形心到轮廓最远点的 |x| / |y| 距离（截面模量用）。 */
   readonly maxDx: number
   readonly maxDy: number
+  /** 统一成逆时针后的轮廓点列（塑性模量的扫描线积分复用，避免重复判断方向）。 */
+  readonly points: readonly (readonly [number, number])[]
 }
 
 /**
@@ -1203,6 +1663,7 @@ function polygonGeometry(
     bounds: [minX, maxX, minY, maxY],
     maxDx,
     maxDy,
+    points,
   }
 }
 
@@ -1210,6 +1671,9 @@ function polygonGeometry(
  * 任意多边形（轮廓点列在 `SectionDef.outline`）。
  *
  * - `A/Iu/Iv/Iuv` 用格林公式**精确积分**（见 {@link polygonGeometry}）；
+ * - `WplU/WplV`：**4000 条切片**的扫描线数值积分（非凸轮廓按奇偶规则求每层总宽度），
+ *   面积二分求 PNA。斜边的被积函数是二次的，误差 O(h²)；对直线边轮廓 4000 条时
+ *   相对误差 <1e-8。**不是**精确值，薄壁多边形请直接给 `properties` 做权威对照；
  * - `J`：给出壁厚 `t` 时按闭口薄壁 `4·Am²·t/s_m`（`Am` 取轮廓面积、`s_m` 取周长）；
  *   否则按实心截面近似 `A⁴/(40·(Iu+Iv))`（对紧凑截面约 2%–10% 误差：
  *   正方形约 7%、0.3×0.6 扁矩形约 5%，**对薄壁轮廓没有意义**——
@@ -1237,6 +1701,7 @@ const POLYGON_SHAPE: SectionShapeSpec = {
       geometry.centroid[1] - (minY + maxY) / 2,
       Math.max(maxX - minX, maxY - minY, Number.MIN_VALUE),
     )
+    const plastic = plasticModulusForPolygon(geometry.points, geometry.bounds)
     return {
       A: geometry.area,
       Iu: geometry.Iu,
@@ -1244,6 +1709,8 @@ const POLYGON_SHAPE: SectionShapeSpec = {
       J,
       Wu: geometry.Iu / geometry.maxDy,
       Wv: geometry.Iv / geometry.maxDx,
+      WplU: plastic.WplU,
+      WplV: plastic.WplV,
       principalAngle: principalAngleFrom(geometry.Iu, geometry.Iv, geometry.Iuv),
       ...(centroidOffset === undefined ? {} : { centroidOffset }),
     }
@@ -1389,6 +1856,11 @@ function singleMaterialShapeSpec(kind: string): SectionShapeSpec | undefined {
  *
  * - `Wu/Wv` **不给**：组合截面的最远纤维距离取决于各分区的轮廓位置，而
  *   `ComputedSection` 只有形心量、没有轮廓包围盒；编一个数会让验算拿到假的截面模量。
+ * - `WplU/WplV` **显式不给（返回 undefined）**：多材料截面的塑性中性轴取决于
+ *   各材料的**强度比**（钢的 `f_y` 与混凝土的 `f_c` 不同，"全截面屈服"的假设本身
+ *   就不成立），所以"换算截面的塑性模量"没有单一定义。硬算一个几何 `W_pl` 再乘
+ *   某个 `f_y` 会得到一个**没有规范依据**的塑性弯矩。正确做法是由规范插件按材料
+ *   （如钢骨、混凝土各自的中性轴与抗力）分别算，或直接给出权威 `properties`。
  * - `Asu/Asv`：只要有一个分区算不出剪切面积（`polygon` 就不给），**整项省略**，
  *   由派生层退回 `κ·A_eq` 近似——不把"部分分区的和"冒充成总剪切面积。
  * - `centroidOffset`：组合形心相对**截面参考点**的偏移（不是包围盒中心）；
