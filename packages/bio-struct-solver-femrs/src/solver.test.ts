@@ -120,6 +120,7 @@ interface RecordedModel {
   corotationalFrames: RecordedCorotationalFrame[]
   corotationalTrusses: RecordedCorotationalTruss[]
   shells: RecordedShell[]
+  links: { id: number; n1: number; n2: number; k: readonly number[] }[]
   nodes: number[]
   fixed: Map<number, number[]>
   /** `setConstraint` 收到的指定位移（按调用顺序）。 */
@@ -185,6 +186,7 @@ function makeFakeModule(
     corotationalFrames: RecordedCorotationalFrame[] = []
     corotationalTrusses: RecordedCorotationalTruss[] = []
     shells: RecordedShell[] = []
+    links: { id: number; n1: number; n2: number; k: readonly number[] }[] = []
     nodes: number[] = []
     fixed = new Map<number, number[]>()
     constraints: { node: number; comp: number; value: number }[] = []
@@ -328,6 +330,19 @@ function makeFakeModule(
       pressure?: number | null,
     ): void {
       this.shells.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
+    }
+    addLink(
+      id: number,
+      n1: number,
+      n2: number,
+      k1: number,
+      k2: number,
+      k3: number,
+      k4: number,
+      k5: number,
+      k6: number,
+    ): void {
+      this.links.push({ id, n1, n2, k: [k1, k2, k3, k4, k5, k6] })
     }
     fixNode(node: number, comps: number[]): void {
       this.fixed.set(node, comps)
@@ -4119,3 +4134,39 @@ test(
     assert.equal(caseResult.localEndForces?.offsets[4], 4 * 24, '每个壳单元 4 结点 × 6 分量')
   },
 )
+
+test('P-Δ：端部释放与 Link 都允许（线性单元的能力边界，按线性装配传参）', async () => {
+  // 两个单元（frame3d + link）各 12 元组端力：替身结果要覆盖整个模型，
+  // 否则 elementEndForcesOf 会按"端力表漏了单元"显式拒绝。
+  const { module, models } = makeFakeModule({
+    pDelta: {
+      ...fakePDeltaResult(),
+      elementForces: new Float64Array(24),
+      elementForceOffsets: Uint32Array.from([0, 12, 24]),
+      elementIds: Uint32Array.from([1, 2]),
+    },
+  })
+  const solver = new FemrsSolver({ load: () => module })
+  const base = beamAlongX()
+  const model: AnalysisModel = {
+    ...base,
+    analysisType: 'p-delta',
+    elements: [
+      { ...base.elements[0]!, releases: { i: ['ry', 'rz'] } },
+      {
+        id: 2,
+        type: 'link',
+        nodes: [1, 2],
+        props: { k1: 1000, k2: 1000, k3: 1000, k4: 0, k5: 0, k6: 0 },
+      },
+    ],
+  }
+  const result = await solver.solve(model)
+
+  // frame3d 的球铰（只释放 ry+rz）原样传给内核；Link 按全局 6 刚度传入。
+  assert.equal(models[0]!.frames[0]!.hinge1, true)
+  assert.deepEqual(models[0]!.links, [
+    { id: 2, n1: 1, n2: 2, k: [1000, 1000, 1000, 0, 0, 0] },
+  ])
+  assert.equal(result.pDelta?.converged, true)
+})

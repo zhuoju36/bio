@@ -16,7 +16,7 @@ import type {
   SectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
-import { FemrsSolver, FemrsSolverPlugin, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
+import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
 
 import structWorkbenchPlugin from './index.ts'
 
@@ -387,12 +387,10 @@ test('真机：P-Δ 端到端（文档 → 派生 → 求解），放大系数�
 
   const ctx = new Context()
   const workbench = await ctx.plugin(structWorkbenchPlugin)
-  // ⚠️ 这里**不经过 FemrsSolverPlugin**：该插件目前没有转发
-  // `supportedAnalysisTypes`（只按缺省 linear 声明），会把 p-delta 模型判成
-  // "没有求解器能算"。缺口已写进交付报告；本用例直接把适配层实例登记进注册表，
-  // 验证"文档 → 派生 → 编排 → 真内核"这条链。
-  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath }) })
-  ctx.structSolvers.register(solver)
+  // 走**生产装配路径**：真实插件把自身登记进 ctx.structSolvers（含
+  // supportedAnalysisTypes 转发——插件曾漏转发，导致非静力分析在真实装配下
+  // 全部 no-solver；由 femrs-plugin-assembly.test.ts 守住）。
+  const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: modulePath })
 
   try {
     // 先跑同一几何的线性解，作为放大系数的基准。
@@ -433,6 +431,7 @@ test('真机：P-Δ 端到端（文档 → 派生 → 求解），放大系数�
     assert.deepEqual(endForces.bases, ['local'])
     assert.deepEqual(endForces.types, ['frame3d'])
   } finally {
+    await femrs.dispose()
     await workbench.dispose()
   }
 })

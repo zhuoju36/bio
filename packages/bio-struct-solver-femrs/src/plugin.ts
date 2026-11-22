@@ -2,6 +2,7 @@ import { Service, defineConfig } from '@zhuoju36/bio-sdk'
 import type { Context } from '@zhuoju36/bio-sdk'
 import type {
   AnalysisModel,
+  AnalysisType,
   SolveOptions,
   SolveResult,
   StructSolverRegistry,
@@ -9,7 +10,7 @@ import type {
 } from '@zhuoju36/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
-import { FEMRS_SUPPORTED_TYPES, FemrsSolver } from './solver.ts'
+import { FEMRS_SUPPORTED_ANALYSIS_TYPES, FEMRS_SUPPORTED_TYPES, FemrsSolver } from './solver.ts'
 
 /**
  * femrs 求解器插件的配置。
@@ -100,6 +101,20 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
 
   readonly solverId = 'femrs'
   readonly supportedTypes: readonly string[] = FEMRS_SUPPORTED_TYPES
+  /**
+   * 支持的**分析类型**。
+   *
+   * ⚠️ **必须显式转发给注册表**：`StructSolverService.supportedAnalysisTypes`
+   * 是可选字段，缺省语义是 `['linear']`（见 `solvers.ts` 的
+   * `supportedAnalysisTypesOf`）。本插件曾经只声明 `supportedTypes`，
+   * 于是**真实装配**下 `pick` 把 modal / buckling / time-history /
+   * nonlinear-static / p-delta 全部判成 no-solver——所有真机测试都直接
+   * `new FemrsSolver(...)` 注册，恰好绕过了插件层，所以直到接通 P-Δ 才暴露。
+   *
+   * 新增/删除分析类型时**两处必须同时更新**：`FemrsSolver` 与这里都引用
+   * {@link FEMRS_SUPPORTED_ANALYSIS_TYPES}，不要各写一份字面量。
+   */
+  readonly supportedAnalysisTypes: readonly AnalysisType[] = FEMRS_SUPPORTED_ANALYSIS_TYPES
 
   private readonly solver: FemrsSolver
 
