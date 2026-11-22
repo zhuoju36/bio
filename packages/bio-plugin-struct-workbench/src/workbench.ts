@@ -45,6 +45,7 @@ import type {
   CombinationSkip,
   FillPlasticHingesOptions,
   FillPlasticHingesResult,
+  OpenDocumentOptions,
   PlasticHingeCapacityProposal,
   PlasticHingeCapacityProvider,
   PlasticHingeCapacityRegistry,
@@ -230,32 +231,70 @@ export class StructWorkbench implements StructAnalysisService {
    * "我刚收到的事件说的是不是当前文档"，另算一遍迟早会出现两套结论。
    */
   #documentIssues: readonly DocumentIssue[] = []
+  /**
+   * **打开那一刻**的问题清单（`StructModelStore.open` 的 `issues`，空特化注册表口径）。
+   *
+   * 与 {@link #documentIssues} 是两个口径，不能互相替代：
+   *  - 这份决定 `analysisBlocked` 与"为什么不能分析"的 error 清单（决策）；
+   *  - `#documentIssues` 用注入的特化注册表现算，供事件与 `documentIssues()` 展示。
+   *
+   * 保存打开时的快照，而不是每次重新校验：重新校验会得出"编辑后是否已经修好"的
+   * 第二个结论，与"要不要恢复分析"变成两套真相（见 `StructModelStore.open`）。
+   */
+  #openIssues: readonly DocumentIssue[] = []
+  /**
+   * 是否"只能编辑、不能分析"（`editable` 打开且打开时存在内容层 error）。
+   *
+   * **只在 `open()` 时赋值**：`edit()` 即使把 error 全部修好也不会清除它。
+   * 恢复分析必须重新 `open()`——判据只能有一个时刻、一个口径。
+   */
+  #analysisBlocked = false
 
   constructor(deps: WorkbenchDeps) {
     this.#deps = deps
     this.#specializations = deps.specializations
   }
 
-  open(document: ProjectDocument): void {
+  open(document: ProjectDocument, options: OpenDocumentOptions = {}): void {
     this.#assertNotRunning('打开新文档')
-    // 严格打开：不可开 / 有 error 级问题都会在这里抛，消息由 store 给出（含全部 error）。
-    // 只读打开坏文档属于另一个入口，不在编排里放宽。
-    const store = StructModelStore.from(document)
+    // 打开决策交给 store：strict（缺省）等价于旧的 `from`，错误消息逐字不变；
+    // editable 允许内容层 error，但分析禁令随结果一起返回。
+    // 文件层 error（malformed / format-version / units）在 editable 下仍由 store 拒绝。
+    const result = StructModelStore.open(document, options)
 
-    // 先在**新** store 上算出 issues，再整体替换状态：事件里的 issues 与
-    // `documentIssues()` 必须描述同一份文档，不能一份是新的、一份还没算。
-    const issues = this.#collectIssues(store)
+    // 展示口径：在**新** store 上用注入的特化注册表再算一次。
+    // 必须在整体替换状态之前算：事件里的 issues 与 `documentIssues()` 必须描述
+    // 同一份文档，不能一份是新的、一份还没算。
+    // 注意不能拿 `result.issues` 冒充它：那份用空注册表校验，"缺特化插件"等
+    // 与当前 profile 有关的 warning / 诊断只有装了插件才算得准。
+    const issues = this.#collectIssues(result.store)
 
-    this.#store = store
+    this.#store = result.store
     this.#lastRun = undefined
     this.#invalidateDerived()
     this.#documentIssues = issues
+    this.#openIssues = result.issues
+    this.#analysisBlocked = result.analysisBlocked
 
     // 换文档是**整体替换**：上一份文档的结果已无归属，所以 invalidated 不是
     // 新文档的失效面，而是空集——旧文档的 `member:12` 对新文档没有意义。
-    // `issues` 用打开后校验的结果：严格打开保证其中只可能剩 warning（缺特化插件等），
-    // 但形状与编辑事件一致，订阅方不必分两种事件处理。
-    this.#deps.emitDocumentChanged({ invalidated: [], issues })
+    // `analysisBlocked` 取 store 的打开判定（不是从 `issues` 数 error）：
+    // 展示清单可能因为特化插件而多出 error，那些不影响"打开时是否已坏"。
+    this.#deps.emitDocumentChanged({
+      invalidated: [],
+      issues,
+      analysisBlocked: result.analysisBlocked,
+    })
+  }
+
+  /**
+   * 当前文档是否只能编辑、不能分析。
+   *
+   * 未打开文档时返回 `false`：没有文档就没有"可分析/被禁止分析"之分；
+   * 需要区分两者的调用方请用 `document()`（未打开会抛可操作错误）。
+   */
+  analysisBlocked(): boolean {
+    return this.#analysisBlocked
   }
 
   documentIssues(): readonly DocumentIssue[] {
@@ -295,6 +334,9 @@ export class StructWorkbench implements StructAnalysisService {
   derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined {
     const store = this.#store
     if (store === undefined) return undefined
+    // 宽松打开的坏文档没有"可分析的模型"：只读出口只表现为 undefined，
+    // 不把分析禁令当异常抛给查询调用方（与 result() / stale 同一口径）。
+    if (this.#analysisBlocked) return undefined
     try {
       if (this.check().issues.some((issue) => issue.severity === 'error')) return undefined
       // 纯派生：不经过 `store.derive()`（它会写派生缓存并重建依赖图）。
@@ -346,6 +388,9 @@ export class StructWorkbench implements StructAnalysisService {
   }
 
   result(): AnalysisRun | undefined {
+    // 分析被禁止时没有"仍在有效期内的结果"可证明：打开坏文档会清空上一份结果，
+    // 而且没有可派生的模型就算不出 inputHash。查询语义是"没有"，不是抛异常。
+    if (this.#analysisBlocked) return undefined
     const run = this.#lastRun
     if (run === undefined) return undefined
     // 不返回过期结果（ADR-0017 §一）：哈希对不上就当作没有结果，
@@ -354,6 +399,9 @@ export class StructWorkbench implements StructAnalysisService {
   }
 
   get stale(): boolean {
+    // 打开就禁止分析时，不存在"过期的旧结果"这回事（`result()` 返回 undefined
+    // 已经表达了"没有"）。与"当前文档坏到派生不了"不同：那种情况才判过期。
+    if (this.#analysisBlocked) return false
     const run = this.#lastRun
     // 从未求解过：没有"旧结果"，谈不上过期（`result()` 返回 undefined 已经表达了"没有"）。
     if (run === undefined) return false
@@ -379,6 +427,9 @@ export class StructWorkbench implements StructAnalysisService {
    */
   runChecks(options: RunChecksOptions = {}): readonly CheckResult[] {
     const store = this.#requireStore()
+    // 先于"还没有成功求解过"：宽松打开的坏文档连可分析的模型都没有，
+    // 让用户去 run() 是错误指引——正确答案是"先修好并重新打开"。
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
     const run = this.#lastRun
     if (run === undefined) {
       // 首次求解正在进行时也要说清楚：它马上会有结果，与"从未调用 run()"不同。
@@ -938,7 +989,15 @@ export class StructWorkbench implements StructAnalysisService {
       this.#documentIssues = issues
       // 失效面直接取 store 的依赖图命名（member:12 / element:3 / result），
       // 不另造一套：撤销、增量重算与界面定位用的是同一批名字。
-      this.#deps.emitDocumentChanged({ invalidated: store.affected(), issues })
+      //
+      // `analysisBlocked` 原样带出打开时的判定：**编辑不会解除分析禁令**。
+      // 消费方收到 false 的 error 已清空的 issues 时，仍必须看这个字段决定
+      // 能不能求解——修好后要重新 open() 才恢复分析。
+      this.#deps.emitDocumentChanged({
+        invalidated: store.affected(),
+        issues,
+        analysisBlocked: this.#analysisBlocked,
+      })
     }
   }
 
@@ -957,6 +1016,12 @@ export class StructWorkbench implements StructAnalysisService {
     options: RunOptions,
     startedAt: number,
   ): Promise<AnalysisRun> {
+    // ── 0. 分析禁令（editable 打开时有内容层 error） ────────────
+    // 必须早于 `check()` 与 `store.derive()`：store 的 derive 会抛它自己的
+    // "analysis-blocked"，但编排层知道**打开时**的完整 error 清单，能给出
+    // "怎么修、修好后怎么恢复"的可操作消息；也避免"先跑到检查才失败"的部分状态。
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
+
     // ── 1. 模型检查 ────────────────────────────────────────────
     // 只拦 error；warning（缺特化插件、旧约定版本）不阻断求解：
     // 那些是"可能不是你理解的那份"，不是"算不出来"。
@@ -1324,6 +1389,10 @@ export class StructWorkbench implements StructAnalysisService {
   /** 当前文档派生的结果；缓存有效时直接返回。 */
   #currentDerived(): DerivationResult {
     const store = this.#requireStore()
+    // 防御性守卫：正常路径已在 `#execute` / `runChecks` 提前拒绝；
+    // 走到这里说明有新的调用方绕过了那两处，给出与它们同一条可操作消息，
+    // 而不是把 store 的 "analysis-blocked:" 更底层的文案漏出去。
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
     if (!this.#derivedDirty && this.#derived !== undefined) return this.#derived
     const derived = store.derive()
     this.#derived = derived
@@ -1339,11 +1408,32 @@ export class StructWorkbench implements StructAnalysisService {
    */
   #currentInputHash(): string | undefined {
     if (this.#store === undefined) return undefined
+    // 分析禁令下没有"能证明仍有效"的输入哈希；`result()` / `stale` 的语义是
+    // "没有结果 / 没有过期"，不是异常。
+    if (this.#analysisBlocked) return undefined
     try {
       return hashAnalysisModel(this.#currentDerived().model)
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * `analysisBlocked` 时分析入口的拒绝消息。
+   *
+   * 与通用"文档存在问题"的区别：这里明确说清 ①这是**打开时**就有的问题、
+   * ②完整清单（code + message）③修好后要**重新打开**才恢复分析。
+   * 错误清单取打开时那份（`#openIssues`），不重新校验——否则消息里会出现
+   * "编辑后已经修好"的第二套结论，而分析禁令并没有因此解除。
+   */
+  #analysisBlockedError(): Error {
+    const errors = this.#openIssues.filter((issue) => issue.severity === 'error')
+    return new Error(
+      `这份文档目前只能编辑（打开时有 ${errors.length} 项 error），修好后再分析：\n` +
+        errors.map(formatIssue).join('\n') +
+        '\n修好后请重新 open(document, { mode: \'editable\' }) 重新校验；' +
+        '编辑本身不会解除分析禁令（分析能力只在打开那一刻判定）。',
+    )
   }
 
   /**

@@ -165,6 +165,8 @@ export function fakeAnalysisService(
   }
   const base: StructAnalysisService = {
     open: unused('open'),
+    // 服务面新增"分析禁令"查询：替身不打开文档，按"未打开 → false"语义给值。
+    analysisBlocked: () => false,
     document: () => {
       throw new Error('还没有打开项目文档：请先调用 open()。')
     },

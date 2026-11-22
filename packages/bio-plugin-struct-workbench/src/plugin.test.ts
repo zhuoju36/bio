@@ -198,7 +198,7 @@ test('经 ctx 的编排可用，并按契约发 document-changed / result-change
   ctx.structAnalysis.open(beamDocument())
   assert.deepEqual(
     documentEvents.at(-1),
-    { invalidated: [], issues: [] },
+    { invalidated: [], issues: [], analysisBlocked: false },
     '打开也要发同一形状的事件，issues 是打开后的校验结果',
   )
   ctx.structAnalysis.edit((store) =>

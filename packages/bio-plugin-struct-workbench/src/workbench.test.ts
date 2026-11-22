@@ -717,7 +717,7 @@ test('编辑后 document-changed 的 invalidated 用依赖图命名且非空，�
   workbench.open(beamDocument())
   assert.deepEqual(
     documentChanged.at(-1),
-    { invalidated: [], issues: [] },
+    { invalidated: [], issues: [], analysisBlocked: false },
     '刚打开的新文档没有任何已失效的派生/结果，且本身就是自洽的',
   )
 
@@ -792,7 +792,7 @@ test('open 事件载荷：invalidated 为空集，issues 是打开后的校验�
   const { workbench, documentChanged } = createHarness()
   workbench.open(beamDocument())
 
-  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [] })
+  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [], analysisBlocked: false })
   assert.deepEqual(workbench.documentIssues(), [], '打开的文档是自洽的')
 })
 
@@ -836,7 +836,7 @@ test('核心缺口：编辑把两个支座挪进同一结点 → issues 含 supp
       ],
     }),
   )
-  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [] }, '打开时文档自洽')
+  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [], analysisBlocked: false }, '打开时文档自洽')
 
   let store: StructModelStore | undefined
   workbench.edit((editable) => {
@@ -880,7 +880,7 @@ test('编辑把两处结点荷载挪进同一结点 → issues 含 nodal-load-co
       ],
     }),
   )
-  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [] }, '打开时两处荷载仍在不同结点')
+  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [], analysisBlocked: false }, '打开时两处荷载仍在不同结点')
 
   workbench.edit(moveSecondMemberEndOntoFirst)
 

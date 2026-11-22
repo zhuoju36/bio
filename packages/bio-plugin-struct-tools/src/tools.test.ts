@@ -239,6 +239,8 @@ function fakeAnalysis(run: AnalysisRun): StructAnalysisService {
     }
   return {
     open: notUsed('open'),
+    // 服务面新增分析禁令查询：本替身只服务 struct.run，文档总是可分析。
+    analysisBlocked: () => false,
     document: notUsed('document'),
     // 服务面新增只读派生出口：本替身只服务 struct.run，不读派生 IR。
     derivedModel: notUsed('derivedModel'),
