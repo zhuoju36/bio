@@ -5,6 +5,8 @@ import { ElementTypeRegistry, checkTypeSupport, collectRequiredTypes } from './e
 import {
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_PLASTIC_ELEMENT_TYPE,
+  SHELL4_COROTATIONAL_ELEMENT_TYPE,
+  SHELL4_ELEMENT_TYPE,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
 } from './element-types.ts'
 import type { ElementTypeSpec } from './element-types.ts'
@@ -1620,6 +1622,104 @@ test('几何非线性静力：空 elementLoads 数组不算"有均布荷载"', (
   assert.equal(report.ok, true, JSON.stringify(report.issues))
 })
 
+/**
+ * 一块共旋壳（4 结点、6 自由度）的几何非线性模型。
+ *
+ * 与 `nonlinearModel()` 同一份 IR 形状，只是单元换成 `shell4-corotational`：
+ * 面荷载走 `ElementLoad.components = [q1, q2, q3]`（膜荷载 + 压力）。
+ */
+function nonlinearShellModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [4, 4, 0] },
+      { id: 4, coords: [0, 4, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'shell4-corotational',
+        nodes: [1, 2, 3, 4],
+        material: 'C30',
+        props: { E: 3.0e10, nu: 0.2, thickness: 0.2 },
+      },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+      { node: 3, fixed: 0b111111 },
+      { node: 4, fixed: 0b111111 },
+    ],
+    loadCases: [
+      { name: '面荷载', elementLoads: [{ element: 1, components: [0, 0, -1000] }] },
+    ],
+    analysisType: 'nonlinear-static',
+    ...overrides,
+  }
+}
+
+/** 同时登记共旋壳的注册表（与 femrs 适配层注册的集合一致的那一部分）。 */
+function shellCorotationalTypes(): ElementTypeRegistry {
+  const registry = corotationalTypes()
+  registry.register(SHELL4_COROTATIONAL_ELEMENT_TYPE)
+  registry.register(SHELL4_ELEMENT_TYPE)
+  return registry
+}
+
+test('几何非线性静力：共旋壳的面荷载（膜 + 压力）不报"单元荷载"error', () => {
+  const report = validateAnalysisModel(nonlinearShellModel(), shellCorotationalTypes())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.ok(
+    !codes(report.issues).includes('loadcase-element-loads-in-nonlinear'),
+    '共旋壳有膜荷载与压力入口：按"共旋单元没有 udl"一刀切会让板墙大位移算不了',
+  )
+})
+
+test('几何非线性静力：梁上的 udl 也已放开（适配层按参考构形折算成死荷载）', () => {
+  const base = nonlinearShellModel()
+  const report = validateAnalysisModel(
+    {
+      ...base,
+      elements: [
+        {
+          id: 1,
+          type: 'frame3d-corotational',
+          nodes: [1, 2],
+          material: 'C30',
+          props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+        },
+        {
+          id: 2,
+          type: 'shell4-corotational',
+          nodes: [1, 2, 3, 4],
+          material: 'C30',
+          props: { E: 3.0e10, nu: 0.2, thickness: 0.2 },
+        },
+      ],
+      loadCases: [
+        {
+          name: '混合',
+          elementLoads: [
+            { element: 1, components: [0, -1000, 0, 0, 0, 0] },
+            { element: 2, components: [0, 0, -1000] },
+          ],
+        },
+      ],
+    },
+    shellCorotationalTypes(),
+  )
+  // 历史上这里报 error：内核非线性装配把 f_equiv 同时加进外载与内力，udl 被算两遍。
+  // 内核 fix/nl-load-double 修好后，梁 udl 由适配层按参考构形折算成一致节点力
+  // （死荷载）并在端力恢复时扣掉固端力，所以派生/校验层不再拦。
+  assert.equal(report.ok, true, JSON.stringify(codes(report.issues)))
+  assert.ok(
+    !codes(report.issues).includes('loadcase-element-loads-in-nonlinear'),
+    '共旋梁的 udl 已由适配层折算成死荷载，不应再在 IR 校验层拦截',
+  )
+})
+
 test('几何非线性静力：端部释放报 error，给出可行的铰接做法（不是"同坐标拆结点"）', () => {
   const model = nonlinearModel()
   model.elements[0] = {
@@ -2042,6 +2142,24 @@ test('IR 温度荷载：shell4 不需要 sectionDepth；给了 → error（口�
   }
   const issues = validateAnalysisModel(shellWithDepth).issues
   assert.ok(issues.some((issue) => issue.code === 'temperature-section-depth-not-applicable'))
+})
+
+test('IR 温度荷载：共旋壳 → error，文案点名"共旋壳不支持温度"（不是笼统的"没有温度状态量"）', () => {
+  const base = withTemperature([{ element: 5, dtUniform: 20, alpha: 1e-5 }])
+  const model: AnalysisModel = {
+    ...base,
+    elements: [
+      ...base.elements,
+      { id: 5, type: 'shell4-corotational', nodes: [1, 2, 3, 4], props: {} },
+    ],
+  }
+  const issue = validateAnalysisModel(model).issues.find(
+    (item) => item.code === 'temperature-element-unsupported',
+  )
+  assert.ok(issue, JSON.stringify(codes(validateAnalysisModel(model).issues)))
+  assert.match(issue.message, /共旋壳/)
+  assert.match(issue.message, /NOT_IMPLEMENTED/)
+  assert.match(issue.message, /linear/, '文案要给出解除条件（改用 linear 分析）')
 })
 
 test('IR 温度荷载：modal / buckling / time-history / nonlinear 路径 → error（没有温度状态量）', () => {

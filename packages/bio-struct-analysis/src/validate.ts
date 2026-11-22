@@ -1,4 +1,9 @@
 import { ANALYSIS_TYPES, SPECTRUM_METHODS } from './document.ts'
+import {
+  SHELL4_COROTATIONAL_ELEMENT_TYPE,
+  SHELL4_ELEMENT_TYPE,
+  isShellElementType,
+} from './element-types.ts'
 import { TEMPERATURE_ELEMENT_TYPES } from './model.ts'
 import type {
   AnalysisElement,
@@ -529,7 +534,7 @@ export function validateAnalysisModel(
 
     checkTemperatureLoads(loadCase, declaredType, elementIds, elementById, add)
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
-    checkNonlinearLoadCase(loadCase, declaredType, add)
+    checkNonlinearLoadCase(loadCase, declaredType, elementById, add)
     checkPDeltaLoadCase(loadCase, declaredType, add)
   }
   // ── 时程结果的内存预算 ──────────────────────────────────────────
@@ -1752,8 +1757,11 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
  *
  * ## 单元类型
  *
- * 内核 `set_temperature` 只对 frame2d / frame3d / shell4 有实现；bio 会派生出
- * 的是 frame3d / shell4（{@link TEMPERATURE_ELEMENT_TYPES}）。其它类型显式拒绝。
+ * 内核 `set_temperature` 只对 frame2d / frame3d / **线性** shell4 有实现；bio 会
+ * 派生出的是 frame3d / shell4（{@link TEMPERATURE_ELEMENT_TYPES}）。
+ * 其它类型显式拒绝；其中**共旋壳**（`shell4-corotational`）单独给文案——
+ * 它在 nonlinear-static / arc-length 下替换线性壳，用户很容易以为"壳都支持温度"，
+ * 实际原因是共旋框架下温度自由曲率的客观性未实现（内核 NOT_IMPLEMENTED）。
  *
  * ## 截面高度
  *
@@ -1844,7 +1852,21 @@ function checkTemperatureLoads(
     const typeSupportsTemperature = (TEMPERATURE_ELEMENT_TYPES as readonly string[]).includes(
       element.type,
     )
-    if (!typeSupportsTemperature) {
+    if (element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id) {
+      // 单独一条而不是并进通用文案：共旋壳与线性壳看起来只差"几何非线性"，
+      // 用户很容易以为"壳都支持温度"。真正的原因是**共旋框架**——温度自由曲率
+      // 在当前构形下的客观性未实现（内核 NOT_IMPLEMENTED），与"板墙能不能有温度"
+      // 是两件事。解除条件是"改用 linear 分析（板墙派生线性 shell4）"。
+      add(
+        'temperature-element-unsupported',
+        `${label} 的单元 ${elementId} 是共旋壳（${SHELL4_COROTATIONAL_ELEMENT_TYPE.id}）：` +
+          '**共旋壳不支持温度荷载**——内核 setShellTemperature / setElementTemperature ' +
+          '对共旋框架显式报 NOT_IMPLEMENTED（温度自由曲率在当前构形下的客观性未实现）。' +
+          '静默忽略会让"加了温度"与"没加"结果完全一样。' +
+          '请在 linear 分析中施加温度（板 / 墙会派生线性 shell4），或从该工况删除温度荷载。',
+        elementId,
+      )
+    } else if (!typeSupportsTemperature) {
       add(
         'temperature-element-unsupported',
         `${label} 的单元 ${elementId}（${element.type}）没有温度状态量：` +
@@ -1955,6 +1977,7 @@ function checkTemperatureLoads(
 function checkNonlinearLoadCase(
   loadCase: NonNullable<AnalysisModel['loadCases']>[number],
   declaredType: string | undefined,
+  elementById: ReadonlyMap<number, AnalysisElement>,
   add: AddIssue,
 ): void {
   const path = corotationalPathOf(declaredType)
@@ -1965,7 +1988,7 @@ function checkNonlinearLoadCase(
     add(
       'loadcase-gravity-in-nonlinear',
       `工况「${loadCase.name}」在${label}分析中带 gravity=${gravity}：` +
-        '内核的非线性 / 弧长求解没有重力项，共旋单元也不接受 density，' +
+        '内核的非线性 / 弧长求解没有重力项（单元再带 density 也不会被折算成节点力），' +
         '自重会被**静默丢弃**（结果看起来完整、实际少了这部分荷载）。' +
         '请把自重折算成等效结点力（用 addLoad 的集中力写入工况的 forces），' +
         '或把 gravity 置 0 后重算。',

@@ -12,6 +12,7 @@ import {
   LOAD_DIRECTIONS,
   NOT_IMPLEMENTED_PATTERN_KINDS,
   PRINCIPAL_ANGLE_RANGE,
+  SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
   SHELL4_MEMBRANE_Q1_COMPONENT,
@@ -27,6 +28,7 @@ import {
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   createBuiltinSectionShapeRegistry,
   frameAxes,
+  isShellElementType,
   isShellMemberKind,
   isTaperKind,
   isTimeSeriesKind,
@@ -238,9 +240,9 @@ function assertPoints(member: StructMember, type: string): void {
         '多控制点请拆成多根构件，或改用能表达多结点的单元类型（自定义 DerivationRules.elementTypeFor）。',
     )
   }
-  if (type === SHELL4_ELEMENT_TYPE.id && member.points.length !== 2) {
+  if (isShellElementType(type) && member.points.length !== 2) {
     throw new Error(
-      `构件 ${member.id}（${member.kind}）派生为 shell4 时 points 表示两个**对角角点**，必须恰好 2 个，` +
+      `构件 ${member.id}（${member.kind}）派生为 ${type} 时 points 表示两个**对角角点**，必须恰好 2 个，` +
         `实际 ${member.points.length}；壳的四个结点请写在 corners 上（沿周边顺序），` +
         '不要把它们塞进 points——那会让"构件端点"锚点与壳结点各说各话。',
     )
@@ -1370,17 +1372,39 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
  *    `K_g` 得到，派生不应该换成共旋单元——共旋单元的切线是给 Newton 大位移
  *    路径用的，拿去跑 P-Δ 会得到另一条分析路径的结果（内核也会明确拒绝）；
  *  - **板 / 墙 → `shell4`**（femrs 内核有 4 结点平壳：Q4 膜 + MITC4 板弯曲，
- *    每结点 6 自由度）。壳需要 4 个结点，所以板/墙构件必须给 `corners`
+ *    每结点 6 自由度）；分析类型是 `nonlinear-static` **或 `arc-length`** 时改用
+ *    **`shell4-corotational`**（共旋 MITC4 壳，几何非线性：平衡在变形后构形上迭代）。
+ *    与梁柱同一个立场——"大位移分析"不能只让梁柱大位移、板墙仍是小位移；
+ *    两条路径共用共旋壳，弧长法只是把 λ 当未知量。
+ *    **`p-delta` 仍用线性 `shell4`**：二阶效应由求解器按轴力迭代几何刚度 `K_g`
+ *    得到，共旋壳的切线只对 Newton 大位移路径有意义；
+ *    `p-delta` / `linear` / `modal` / `buckling` / `time-history` / `response-spectrum`
+ *    下板墙一律是线性 `shell4`。壳需要 4 个结点，所以板/墙构件必须给 `corners`
  *    四角点（见 {@link shellCorners}）与带 `params.thickness` 的截面；
  *  - **其余种类显式失败**：支撑 / 桁架杆需要只受轴力的单元（femrs 有 `truss`，
  *    本适配层尚未接通），基础需要弹簧/实体；按 `frame3d` 算会多出不存在弯矩，
  *    "看起来能算、实际错了"，所以不猜。
  *
+ * ## `nonlinear-static` / `arc-length` 下换共旋版本的单元（一份清单）
+ *
+ * | 构件种类 | 其它分析类型 | `nonlinear-static` / `arc-length` |
+ * |---|---|---|
+ * | 梁 / 柱（无塑性铰） | `frame3d` | **`frame3d-corotational`** |
+ * | 梁 / 柱（`plasticHinge`） | `frame3d` | `frame3d-plastic`（仅 `nonlinear-static`；`arc-length` 仍是共旋 + warning） |
+ * | 板 / 墙 | `shell4` | **`shell4-corotational`** |
+ * | Link / 支座 | `link` / — | 不变 |
+ * | load-only 虚面 | 不派生单元 | 不派生单元 |
+ *
+ * 不在这张表里的种类（支撑 / 桁架杆 / 基础）默认规则一律显式失败：它们需要只受轴力
+ * 或弹簧/实体单元，按梁柱或壳偷算会多出/错配刚度。`p-delta` 不换共旋单元（二阶效应
+ * 由求解器按轴力迭代 `K_g`）；派生层当前也不会把任何构件派生成 `truss-corotational`。
+ *
  * ⚠️ `elementTypeFor` 与 `propsFor` 是**一对**：默认规则按构件种类（梁柱再叠加分析类型）
  * 决定单元类型，`propsFor` 也按构件种类决定属性分支。自定义规则只改其中一个，
- * 会得到"单元类型要 shell4、属性却按梁算"的模型——适配层会在缺 `thickness` 时显式失败。
- * 共旋梁柱与线性 frame3d 共用梁属性分支（`E/A/Iu/Iv/J/bDir/hDir/nu`），
- * 因此"换分析类型只换类型"不会改变 props 形状。
+ * 会得到"单元类型要 shell4 / shell4-corotational、属性却按梁算"的模型——适配层会在
+ * 缺 `thickness` 时显式失败。共旋梁柱与线性 frame3d 共用梁属性分支
+ * （`E/A/Iu/Iv/J/bDir/hDir/nu`）、共旋壳与线性 shell4 共用壳属性分支
+ * （`E/nu/thickness/density`），因此"换分析类型只换类型"不会改变 props 形状。
  */
 export const DEFAULT_RULES: DerivationRules = {
   elementTypeFor: (member, analysisType) => {
@@ -1408,7 +1432,18 @@ export const DEFAULT_RULES: DerivationRules = {
       }
       case 'wall':
       case 'slab':
-        return SHELL4_ELEMENT_TYPE.id
+        // 与梁柱同一个立场：几何非线性分析里"只让杆件大位移、板墙仍是小位移"
+        // 会让"板墙大位移"名不副实。内核自 `addShell4Corotational` 起有了共旋
+        // MITC4 壳，两条非线性路径（力控制的 nonlinear-static 与 λ 未知量的
+        // arc-length）都换它。
+        //
+        // p-delta **不**换：它的二阶效应来自线性刚度 + 几何刚度 K_g 迭代，
+        // 共旋壳的切线只对 Newton 大位移路径有意义（内核 P-Δ 也不接受共旋单元）。
+        // 两种壳共用同一套 props（E/ν/t/density）与同一套面荷载分量语义，
+        // 所以"换分析类型只换单元类型"不会改变 props 形状。
+        return analysisType === 'nonlinear-static' || analysisType === 'arc-length'
+          ? SHELL4_COROTATIONAL_ELEMENT_TYPE.id
+          : SHELL4_ELEMENT_TYPE.id
       default:
         throw new Error(
           `默认派生规则不支持构件类型 ${member.kind}（构件 ${member.id}）：` +
@@ -1549,7 +1584,17 @@ export const DEFAULT_RULES: DerivationRules = {
   //             `analysisType`，但 IR 校验把它判成"未实现"、求解器也未声明支持，
   //             因此不可能存在可用的旧结果；其它分析类型的 IR 逐位不变。
   //             为一个不存在的旧结果提升指纹，只会让所有既有缓存无谓失效。
-  fingerprint: 'default/v25',
+  //  v25 → v26：**板 / 墙在几何非线性下改用共旋壳**。`analysisType` =
+  //             `nonlinear-static` / `arc-length` 时板 / 墙从线性 `shell4` 换成
+  //             `shell4-corotational`（共旋 MITC4 壳），IR 的单元类型集合与
+  //             inputHash 都变了——旧结果按"线性壳"算出来，必须过期。
+  //             同时删掉不再成立的 `shell-linear-in-nonlinear-static` warning
+  //             （文案说"板墙仍是线性壳、需内核新增共旋壳"，与 IR 相反）。
+  //             共旋壳**不支持温度**：这两类分析带温度荷载时改为显式失败
+  //             （原本也失败——非线性路径没有温度状态量——只是文案点名共旋壳）。
+  //             其它分析类型（linear / p-delta / modal / buckling / time-history /
+  //             response-spectrum）的板墙仍是线性 shell4，IR 逐位不变。
+  fingerprint: 'default/v26',
 }
 
 /** 派生结果。 */
@@ -2591,6 +2636,7 @@ const BUILTIN_ELEMENT_TYPE_LOAD_COMPONENTS: ReadonlyMap<string, readonly number[
   [FRAME3D_COROTATIONAL_ELEMENT_TYPE.id, FRAME3D_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
   [FRAME3D_PLASTIC_ELEMENT_TYPE.id, FRAME3D_PLASTIC_ELEMENT_TYPE.supportedLoadComponents],
   [SHELL4_ELEMENT_TYPE.id, SHELL4_ELEMENT_TYPE.supportedLoadComponents],
+  [SHELL4_COROTATIONAL_ELEMENT_TYPE.id, SHELL4_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
   [TRUSS_COROTATIONAL_ELEMENT_TYPE.id, TRUSS_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
   [LINK_ELEMENT_TYPE.id, LINK_ELEMENT_TYPE.supportedLoadComponents],
 ])
@@ -3031,7 +3077,7 @@ function appendLineLoad(
  *  - `local-z`：沿虚面法向的压力（风压最自然的形式），直接就是 `q = p`。
  *
  * ⚠️ 这只约束**虚面导荷**（`behavior: 'load-only'`，荷载折成周边梁的线荷载）。
- * 真正派生为 `shell4` 的板 / 墙六个方向都能表达（面内走膜荷载、法向走压力，
+ * 真正派生为 `shell4` / `shell4-corotational` 的板 / 墙六个方向都能表达（面内走膜荷载、法向走压力，
  * 见 {@link appendSurfaceLoad}）；两者不是同一套能力，不能共用一个常量——
  * 否则虚面会"看起来支持面内"然后在导荷时无路可走。
  */
@@ -3091,7 +3137,7 @@ function shellLocalFrame(element: AnalysisElement, coords: NodeCoordinateMap): S
   const p4 = n4 === undefined ? undefined : coords.get(n4)
   if (p1 === undefined || p2 === undefined || p3 === undefined || p4 === undefined) {
     throw new Error(
-      `单元 ${element.id}（shell4）的结点坐标缺失，无法建立局部坐标系；` +
+      `单元 ${element.id}（${element.type}）的结点坐标缺失，无法建立局部坐标系；` +
         '面荷载的投影需要四个角点的坐标。请检查派生结果中的 nodes。',
     )
   }
@@ -3107,7 +3153,7 @@ function shellLocalFrame(element: AnalysisElement, coords: NodeCoordinateMap): S
   const normalLength = Math.hypot(nx, ny, nz)
   if (!Number.isFinite(normalLength) || normalLength <= 0) {
     throw new Error(
-      `单元 ${element.id}（shell4）的法向长度为 ${String(normalLength)}：四个角点共线或重合，` +
+      `单元 ${element.id}（${element.type}）的法向长度为 ${String(normalLength)}：四个角点共线或重合，` +
         '无法确定面荷载方向。请修正构件几何。',
     )
   }
@@ -3119,7 +3165,7 @@ function shellLocalFrame(element: AnalysisElement, coords: NodeCoordinateMap): S
   const edgeLength = Math.hypot(ex, ey, ez)
   if (!Number.isFinite(edgeLength) || edgeLength <= 0) {
     throw new Error(
-      `单元 ${element.id}（shell4）的 1→2 边长度为零（${formatPoint(p1)} → ${formatPoint(p2)}）：` +
+      `单元 ${element.id}（${element.type}）的 1→2 边长度为零（${formatPoint(p1)} → ${formatPoint(p2)}）：` +
         '局部 e1 无法确定。请检查派生的 corners 顺序与坐标。',
     )
   }
@@ -3133,7 +3179,7 @@ function shellLocalFrame(element: AnalysisElement, coords: NodeCoordinateMap): S
   const e2Length = Math.hypot(e2x, e2y, e2z)
   if (!Number.isFinite(e2Length) || e2Length <= 0) {
     throw new Error(
-      `单元 ${element.id}（shell4）的局部 e1 与法向 e3 平行（1→2 边与面法向共线），` +
+      `单元 ${element.id}（${element.type}）的局部 e1 与法向 e3 平行（1→2 边与面法向共线），` +
         '无法由 e2 = e3×e1 建立局部系。请修正构件几何或角点顺序。',
     )
   }
@@ -3250,11 +3296,11 @@ function appendSurfaceLoad(
         '但该单元不在派生结果中。请报告这个缺陷。',
     )
   }
-  if (element.type !== SHELL4_ELEMENT_TYPE.id) {
+  if (!isShellElementType(element.type)) {
     throw new Error(
       `surface-load-element-unsupported: ${label}：面荷载只能作用于板/墙` +
-        `（派生为 ${SHELL4_ELEMENT_TYPE.id} 的单元），而构件 ${member.id}（${member.kind}）` +
-        `派生为 ${element.type}。杆件没有可以承受面荷载的面；` +
+        `（派生为 ${SHELL4_ELEMENT_TYPE.id} / ${SHELL4_COROTATIONAL_ELEMENT_TYPE.id} 的单元），` +
+        `而构件 ${member.id}（${member.kind}）派生为 ${element.type}。杆件没有可以承受面荷载的面；` +
         '请把这条荷载施加到板上，或改用线荷载（LineLoad，沿杆轴每米集度）。',
     )
   }
@@ -3365,7 +3411,9 @@ function appendSurfaceLoad(
  *
  * ## 规则（全部显式失败，不静默降级）
  *
- *  - 只有派生为 `frame3d` / `shell4` 的构件能承受温度；Link / 桁架 / 虚面都不行；
+ *  - 只有派生为 `frame3d` / **线性** `shell4` 的构件能承受温度；
+ *    共旋壳（`shell4-corotational`）显式拒绝——内核温度自由曲率的客观性未实现；
+ *    Link / 桁架 / 虚面 / 集中塑性铰 / 共旋梁柱同样都不行；
  *  - α 的缺省链：荷载 `alpha` → 构件材料 `alphaT` → 显式失败（不猜）；
  *  - frame3d 的**梯度**需要截面高度 `sectionDepth`；取不到就失败，
  *    绝不让内核按矩形等效 `sqrt(12·Iy/A)` 反算（H 型钢会算错）；
@@ -3521,6 +3569,21 @@ function appendTemperatureLoad(
       continue
     }
 
+    if (element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id) {
+      // 共旋壳**没有**温度入口（内核显式 NOT_IMPLEMENTED）。派生层在出 IR 之前
+      // 就拒绝，而不是把温度写进 IR、等求解器报一条定位不到文档字段的错误。
+      // 这不是"本期还没接"：共旋框架要把自由曲率/自由应变旋转到当前构形才客观，
+      // 内核文档明确写了"温度自由曲率的客观性未实现"。
+      throw new Error(
+        `temperature-shell-corotational-unsupported: ${label}：构件 ${member.id}（${member.kind}）` +
+          `派生为共旋壳（${SHELL4_COROTATIONAL_ELEMENT_TYPE.id}），但**共旋壳不支持温度荷载**：` +
+          '内核 setShellTemperature / setElementTemperature 对共旋框架显式报 NOT_IMPLEMENTED' +
+          '（温度自由曲率在当前构形下的客观性未实现）。' +
+          '请改用 linear 分析施加温度（板 / 墙会派生线性 shell4），或从该工况删除温度荷载。' +
+          '不会静默按"没有温度"算——那会让"加了温度"与"没加"结果完全一样。',
+      )
+    }
+
     if (element.type === SHELL4_ELEMENT_TYPE.id) {
       // 壳的梯度沿板厚：内核从 addShell4 的 thickness 取 h，不需要 sectionDepth。
       temperatures.set(elementId, {
@@ -3535,8 +3598,8 @@ function appendTemperatureLoad(
 
     throw new Error(
       `temperature-element-unsupported: ${label}：构件 ${member.id} 派生为 ${element.type}，` +
-        '内核只对 frame3d（梁 / 柱）与 shell4（板 / 墙）实现温度荷载；' +
-        '共旋 / 集中塑性铰 / Link / 桁架 / 实体都没有温度状态量。' +
+        '内核只对 frame3d（梁 / 柱）与线性 shell4（板 / 墙）实现温度荷载；' +
+        '共旋梁柱 / 共旋壳 / 集中塑性铰 / Link / 桁架 / 实体都没有温度状态量。' +
         '请把温度荷载施加到梁 / 柱 / 板 / 墙，或从该工况里删除它。',
     )
   }
@@ -5400,8 +5463,11 @@ export function deriveAnalysisModel(
     }
 
     // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
-    const corners =
-      type === SHELL4_ELEMENT_TYPE.id ? shellCorners(member, rules.nodeTolerance) : undefined
+    // 线性壳与共旋壳的结点集合/顺序完全相同（内核两份实现的局部系与角点约定一致），
+    // 所以这里按"是不是壳"判断，而不是按某一个类型 id。
+    const corners = isShellElementType(type)
+      ? shellCorners(member, rules.nodeTolerance)
+      : undefined
     const section = resolveSection(member, sections)
     const { material } = resolveMaterial(member, materials)
     // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
@@ -5645,30 +5711,18 @@ export function deriveAnalysisModel(
     }
   }
 
-  // ── 几何非线性 / 弧长法下的板 / 墙：仍然是线性壳 ──────────────────
-  // 内核的 Newton / 弧长路径只调 `tangent`，`geometric_stiffness` 仅用于屈曲；
-  // 板/墙派生的是 `shell4`（小位移线性壳），它不会随加载步更新几何刚度。
-  // 也就是说这两类分析下"梁柱是大位移、板墙仍是小位移"——
-  // 这是一个能力边界，不能让 warnings=[] 让用户以为是全模型大位移。
-  // 不升级为 error：线性壳 + 共旋梁柱的组合结果仍然可解释（只要用户知道边界）。
-  // 沿用同一个 warning code `shell-linear-in-nonlinear-static`：对下游而言
-  // "板墙仍是线性壳"是同一个能力边界；文案按实际分析类型区分。
-  const shellAnalysis =
-    declaredAnalysisType === 'nonlinear-static' || declaredAnalysisType === 'arc-length'
-  if (shellAnalysis && elements.some((element) => element.type === SHELL4_ELEMENT_TYPE.id)) {
-    warnings.push({
-      code: 'shell-linear-in-nonlinear-static',
-      message:
-        declaredAnalysisType === 'arc-length'
-          ? '弧长法（arc-length）只跟踪梁柱（共旋单元）的几何非线性路径；板/墙仍按小位移线性壳计算' +
-            '（内核弧长 / Newton 路径只调 tangent，geometric_stiffness 仅用于屈曲），' +
-            '它们的刚度不随加载步更新——路径里的板墙响应只在该假定下成立。' +
-            '若要板墙大位移，需内核新增共旋壳。'
-          : '几何非线性只作用于梁柱（共旋单元）；板/墙仍按小位移线性壳计算' +
-            '（内核 Newton 路径只调 tangent，geometric_stiffness 仅用于屈曲）。' +
-            '若要板墙大位移，需内核新增共旋壳。',
-    })
-  }
+  // ── 几何非线性 / 弧长法下的板 / 墙：**已是共旋壳** ──────────────────
+  // 这里曾经有一条 `shell-linear-in-nonlinear-static` warning，说"板墙仍按小位移
+  // 线性壳计算、需要内核新增共旋壳"。内核自 `addShell4Corotational` 起有了共旋
+  // MITC4 壳，默认规则在这两条分析类型下也换成它（见 `elementTypeFor`），
+  // 那条 warning 的事实前提不再成立。**必须删掉**而不是留着：
+  // 一条与 IR 相反的 warning 会让用户/下游以为模型是小位移壳，从而错误地
+  // 低估或高估这块板的刚度——这比没有 warning 更糟。
+  //
+  // 仍然**没有**的能力（沿用 error 通道，各自有明确文案）：
+  //  - 自重：内核非线性 / 弧长入口没有重力项（`validate.ts` 的
+  //    `loadcase-gravity-in-nonlinear`），与单元类型无关；
+  //  - 温度：共旋壳显式 NOT_IMPLEMENTED（见 `appendTemperatureLoad`）。
 
   const analysis: AnalysisModel = {
     dofs,
