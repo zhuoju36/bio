@@ -560,6 +560,91 @@ test('femrs 局部轴：竖向杆件沿 Z（局部 y 退化为全局 x）', () =
   assertVector(e3, [0, 1, 0])
 })
 
+/**
+ * 3-4-5 斜杆（0,0,0）→(3,0,4)：300×600 矩形，柱脚固接，端部竖向荷载。
+ *
+ * 默认截面方向取 §5.3 修复后的正确基：`bDir = 内核 ey = (0,1,0)`、
+ * `hDir = 内核 ez = (−0.8,0,0.6)`。用 `props` 可替换成"旧 IR"的坏基，
+ * 专门测求解侧守卫。
+ */
+function inclinedBeam345(
+  props: Readonly<Record<string, unknown>> = {},
+): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [3, 0, 4] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d',
+        nodes: [1, 2],
+        props: {
+          E: 3.0e10,
+          b: 0.3,
+          h: 0.6,
+          bDir: [0, 1, 0],
+          hDir: [-0.8, 0, 0.6],
+          ...props,
+        },
+      },
+    ],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    loadCases: [{ name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }] }],
+  }
+}
+
+test('求解守卫：斜杆旧 IR（hDir=(0,0,1)）在投影前显式失败，不静默算错', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // ADR §5.3 修复前派生的斜杆 hDir 是全局 Z，与杆轴不垂直（点积 = 0.8）。
+  // 应力层早就 skipped；求解侧过去会照常投影、把绕局部 z 的刚度乘上 0.36。
+  await assert.rejects(
+    () => solver.solve(inclinedBeam345({ hDir: [0, 0, 1] })),
+    /hDir（v）[\s\S]*不垂直[\s\S]*0\.8[\s\S]*拒绝投影[\s\S]*重新派生/,
+  )
+})
+
+test('求解守卫：非单位 / 非正交的截面基同样显式失败', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () => solver.solve(inclinedBeam345({ bDir: [0, 2, 0] })),
+    /bDir（u）[\s\S]*单位向量/,
+  )
+  // 两根轴都垂直于杆轴（沿 X）、但彼此不正交（|u·v| = 0.6）。
+  await assert.rejects(
+    () => solver.solve(withElementProps(beamAlongX(), { bDir: [0, 1, 0], hDir: [0, 0.6, 0.8] })),
+    /不互相垂直/,
+  )
+})
+
+test('求解守卫：水平 / 竖直 / 3-4-5 斜杆 / 带 beta 的斜杆全部放行', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 带 beta 的斜杆：u/v 绕 e1 转 30°，仍垂直于 e1、仍互相垂直。
+  const beta = (30 * Math.PI) / 180
+  const cos = Math.cos(beta)
+  const sin = Math.sin(beta)
+  const rotated = inclinedBeam345({
+    bDir: [0 * cos + -0.8 * sin, 1 * cos + 0 * sin, 0 * cos + 0.6 * sin],
+    hDir: [0 * -sin + -0.8 * cos, 1 * -sin + 0 * cos, 0 * -sin + 0.6 * cos],
+  })
+
+  await solver.solve(beamAlongX())
+  await solver.solve(columnAlongZ())
+  await solver.solve(inclinedBeam345())
+  await solver.solve(rotated)
+  // 每次 solve 构造一个 FemModel（models 按求解顺序追加）；四个单元都要真正进内核。
+  assert.equal(models.length, 4, '四种正常基都应真正进入求解')
+  assert.deepEqual(models.map((model) => model.frames.length), [1, 1, 1, 1])
+})
+
 
 test('惯性矩投影：水平梁 300×600 的强轴惯性矩落在 femrs 局部 y 上', () => {
   const { module, models } = makeFakeModule()

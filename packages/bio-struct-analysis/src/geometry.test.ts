@@ -207,6 +207,22 @@ test('sectionAxesProblem：−0 分量不被当成问题（正常基）', () => 
   assert.equal(sectionAxesProblem([-0, 1, 0], [-0.8, -0, 0.6], [0.6, 0, 0.8]), undefined)
 })
 
+test('sectionAxesProblem：ORTHOGONALITY_TOLERANCE 的两侧（1e-9 边界）', () => {
+  const e1: Vector3 = [1, 0, 0]
+  // 单位性：|u| = 1 ± δ。
+  assert.equal(sectionAxesProblem([0, 1 + 0.999e-9, 0], [0, 0, 1], e1), undefined)
+  assert.match(String(sectionAxesProblem([0, 1 + 1.001e-9, 0], [0, 0, 1], e1)), /单位向量/)
+
+  // 与杆轴垂直：|u·e1| = δ（e1 本身不要求是单位向量，调用方传内核轴）。
+  assert.equal(sectionAxesProblem([0, 1, 0], [0, 0, 1], [1, 0.999e-9, 0]), undefined)
+  assert.match(String(sectionAxesProblem([0, 1, 0], [0, 0, 1], [1, 1.001e-9, 0])), /不垂直/)
+
+  // 两轴互相垂直：|u·v| = δ，两轴都在垂直于 e1 = Z 的平面内。
+  const near = (delta: number): Vector3 => [delta, Math.sqrt(1 - delta * delta), 0]
+  assert.equal(sectionAxesProblem([1, 0, 0], near(0.999e-9), [0, 0, 1]), undefined)
+  assert.match(String(sectionAxesProblem([1, 0, 0], near(1.001e-9), [0, 0, 1])), /不互相垂直/)
+})
+
 /* ─────────────────── 投影：逐位等价、往返、剪切 ─────────────────── */
 
 test('projectPrincipalMoments：3-4-5 斜杆投影后 I2 = Iu、I3 = Iv（ADR §5.3）', () => {
