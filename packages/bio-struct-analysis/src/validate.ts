@@ -54,7 +54,8 @@ export interface ValidationReport {
  * `solveArcLength(maxSteps, maxIter, tolerance, psi)`。它与 nonlinear-static 的
  * 区别是**力控制 vs. 弧长约束**：前者必须把 λ 加到 1、结果是一个终态；后者把 λ
  * 当未知量，跟踪整条路径（能越过极限点）。因此它是独立类型，参数与能力边界
- * （无自重 / 无单元荷载 / 无释放 / 无节点弹簧 / 无非零指定位移）单独把关。
+ * （无自重 / 无单元荷载 / 无释放 / 无非零指定位移）单独把关。
+ * **节点弹簧**自内核 `ffa6890` 起进入非线性 / 弧长的切线与残差，不再拒绝。
  */
 export const IMPLEMENTED_ANALYSIS_TYPES = [
   'linear',
@@ -128,9 +129,10 @@ function maskWidth(mask: number): number {
  * 只报 `warning`（不阻断）。时程分析还要求每个工况的
  * `timeSeries` 数据合法（结点存在、自由度在界内、时程类型与参数合法）——坏数据在内核里
  * 会变成整条 NaN 的历史，且不报错。几何非线性静力（`nonlinear-static`）额外要求：
- * 工况不带 `gravity`、不带单元均布荷载、单元没有端部释放、约束没有非零弹簧
+ * 工况不带 `gravity`、不带单元均布荷载、单元没有端部释放
  * ——内核这几条都没有入口，静默忽略会比报错危险得多
- * （见 `checkNonlinearLoadCase` / `checkNonlinearReleases` / `checkNonlinearSprings`）。
+ * （见 `checkNonlinearLoadCase` / `checkNonlinearReleases`）。
+ * **节点弹簧不受限**：内核 `ffa6890` 起 Newton 装配的残差与切线都含 `k·u` / `k`。
  * 弧长法（`arc-length`）与它共用共旋单元装配，限制相同，**额外**不接受非零指定位移
  * （内核要求单一参考荷载比例加载，`checkArcLengthSettlement`）。
  * P-Δ（`p-delta`）只要求工况不带 `gravity`（`solvePDelta` 没有重力入口）；
@@ -460,14 +462,12 @@ export function validateAnalysisModel(
     }
   }
 
-  // ── 共旋单元路径：节点弹簧 / 非零指定位移的能力边界 ─────────────
+  // ── 共旋单元路径：非零指定位移的能力边界 ───────────────────────
   // 与 `checkNonlinearReleases` 同一立场：内核表达不了的东西必须在 IR 校验期报，
-  // 不能等适配层在求解中途拒绝（更不能静默按"没有弹簧"算）。
-  if (corotationalPath !== undefined) {
-    checkNonlinearSprings(model.restraints ?? [], add, corotationalPath)
-    if (corotationalPath === 'arc-length') {
-      checkArcLengthSettlement(model.restraints ?? [], add)
-    }
+  // 不能等适配层在求解中途拒绝。节点弹簧不在此列：内核 `ffa6890` 起非线性 /
+  // 弧长的切线与残差都包含它，`Restraint.springs` 原样传入即可。
+  if (corotationalPath === 'arc-length') {
+    checkArcLengthSettlement(model.restraints ?? [], add)
   }
 
   // ── 荷载工况 ────────────────────────────────────────────────────
@@ -1316,7 +1316,7 @@ function checkTimeSeriesEntry(
  * 走**共旋单元 + Newton 装配**的分析路径。
  *
  * `nonlinear-static`（力控制）与 `arc-length`（弧长控制）共用同一套单元与装配，
- * 因此能力边界也相同：无自重、无单元均布荷载、无端部释放、无节点弹簧。
+ * 因此能力边界也相同：无自重、无单元均布荷载、无端部释放。
  * 标出是哪一条只为让错误文案准确——把弧长法的限制说成"几何非线性静力"会让
  * 用户改错方向。
  */
@@ -1334,46 +1334,6 @@ function corotationalPathLabel(path: CorotationalPath): string {
   return path === 'arc-length'
     ? '弧长法（arc-length）'
     : '几何非线性静力（nonlinear-static）'
-}
-
-/**
- * 共旋单元路径下**节点弹簧**的能力边界。
- *
- * 内核非线性装配（`solveNonlinear`）与弧长装配（`solveArcLength`）都只遍历单元、
- * **不含节点弹簧**（femrs 适配层的 `#applyRestraints` 在 `path === 'nonlinear'`
- * 或 `'arc-length'` 时显式拒绝）。IR 校验必须更早给出同口径的问题：弹簧被静默
- * 忽略时，结果与"没有弹簧"完全一样，是这类错误里最难被发现的（位移看起来正常，
- * 只是支座刚度为 0）。
- *
- * 不去重、不合并：每个非零弹簧分量各报一条，用户按**自由度**逐个改。
- */
-function checkNonlinearSprings(
-  restraints: readonly Restraint[],
-  add: AddIssue,
-  path: CorotationalPath = 'nonlinear-static',
-): void {
-  for (const restraint of restraints) {
-    const springs: unknown = restraint.springs
-    // 非数组 / 长度不符已由约束校验报过；这里只挑出**真的非零**的分量。
-    if (!Array.isArray(springs)) continue
-    for (const [dof, stiffness] of springs.entries()) {
-      if (typeof stiffness !== 'number' || !Number.isFinite(stiffness) || stiffness === 0) {
-        continue
-      }
-      add(
-        'restraint-springs-in-nonlinear',
-        `结点 ${restraint.node} 的自由度 ${dof} 有非零弹簧支座刚度` +
-          `（k=${describeValue(stiffness)}），但${corotationalPathLabel(path)}走的是` +
-          (path === 'arc-length'
-            ? 'femrs 的 solveArcLength：弧长装配只遍历单元、**不包含节点弹簧**，'
-            : 'femrs 的 solveNonlinear：Newton 装配只遍历单元、**不包含节点弹簧**，') +
-          '弹簧会被静默忽略，结果与"没有弹簧"完全一样。' +
-          '请改用 Link 单元把弹簧显式建成单元，或改用 linear 分析' +
-          '（solveStatic 的装配包含节点弹簧）。',
-        restraint.node,
-      )
-    }
-  }
 }
 
 /**
