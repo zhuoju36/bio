@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { ElementTypeRegistry, checkTypeSupport, collectRequiredTypes } from './element-types.ts'
 import {
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
+  FRAME3D_PLASTIC_ELEMENT_TYPE,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
 } from './element-types.ts'
 import type { ElementTypeSpec } from './element-types.ts'
@@ -937,6 +938,13 @@ function corotationalTypes(): ElementTypeRegistry {
   return registry
 }
 
+/** 同时登记集中塑性铰单元的注册表：用来验证释放文案按 `element.type` 归因。 */
+function plasticNonlinearTypes(): ElementTypeRegistry {
+  const registry = corotationalTypes()
+  registry.register(FRAME3D_PLASTIC_ELEMENT_TYPE)
+  return registry
+}
+
 /**
  * 一份合法的几何非线性静力模型（6 自由度、共旋单元、端部集中力）。
  *
@@ -1216,6 +1224,34 @@ test('几何非线性静力：端部释放报 error，给出可行的铰接做�
   assert.match(issue.message, /Link 单元/)
   assert.match(issue.message, /会被派生合并/)
   assert.doesNotMatch(issue.message, /同一坐标的结点相连/)
+})
+
+test('几何非线性静力：塑性铰单元的端部释放按 frame3d-plastic 归因（不是共旋）', () => {
+  const model = nonlinearModel()
+  model.elements[0] = {
+    ...model.elements[0]!,
+    type: FRAME3D_PLASTIC_ELEMENT_TYPE.id,
+    props: {
+      ...model.elements[0]!.props,
+      // frame3d-plastic 的 requiredProps 含 plastic；给一组合法值，
+      // 让本用例只剩"释放"这一个能力问题。
+      plastic: { myI: 1e5, mzI: 1e5, myJ: 1e5, mzJ: 1e5, alpha: 0.02 },
+    },
+    releases: { j: ['ry', 'rz'] },
+  }
+  const report = validateAnalysisModel(model, plasticNonlinearTypes())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'element-release-in-nonlinear')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  // 塑性铰单元拒绝释放的原因与共旋单元不同：不能说成"走的是共旋单元"，
+  // 否则用户会去调共旋相关的东西，而真正要做的是拆节点 / 去掉释放。
+  assert.match(issue.message, /集中塑性铰单元/)
+  assert.match(issue.message, /INVALID_MODEL/)
+  assert.match(issue.message, /释放把该端弯矩强制为零/)
+  assert.doesNotMatch(issue.message, /走的是共旋单元/)
+  // 可行的改法仍然要给全。
+  assert.match(issue.message, /错开大于结点容差/)
+  assert.match(issue.message, /Link 单元/)
 })
 
 test('几何非线性静力：非零弹簧报 error（Newton 装配不含节点弹簧）', () => {

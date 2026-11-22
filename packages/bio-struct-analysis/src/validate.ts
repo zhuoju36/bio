@@ -1319,9 +1319,15 @@ function checkPDeltaLoadCase(
 /**
  * 几何非线性静力下**端部释放**的能力边界。
  *
- * 内核共旋单元没有做静力凝聚，`addFrame3DCorotational` 收到 `hinge1/hinge2 = true`
- * 时直接报 `NOT_IMPLEMENTED`。所以任何非空的端部释放都必须在这里拦下，
- * 并给出**真的可行**的改法，而不是等求解器在中途抛一个内核错误。
+ * 非线性路径对端部释放没有入口，但**拒绝原因因单元类型而异**：
+ *  - `frame3d-corotational`：内核共旋单元没有做静力凝聚，
+ *    `addFrame3DCorotational` 收到 `hinge1/hinge2 = true` 时直接报 `NOT_IMPLEMENTED`；
+ *  - `frame3d-plastic`：集中塑性铰单元本身不支持端部释放——释放端的弯矩被强制为零，
+ *    塑性铰在零弯矩下永远不可能屈服，内核报 `INVALID_MODEL`；
+ *  - 其它类型（壳 / Link / 自定义）：Newton 装配同样没有释放入口，也在求解前拦下。
+ *
+ * 归因必须按 `element.type` 区分：把塑性铰单元的拒绝说成"走的是共旋单元"会让用户
+ * 改错方向（去调共旋相关的东西），而真正要改的是"该端已经有塑性铰 / 需要拆节点"。
  *
  * 注意文案里的"拆成两个结点"不能写成"同一坐标的两个结点"：派生按 `nodeKey`
  * （坐标容差 1e-6）合并结点，同坐标会被并回一个结点，铰仍然表达不出来。
@@ -1340,16 +1346,50 @@ function checkNonlinearReleases(
       if (!Array.isArray(released) || released.length === 0) continue
       add(
         'element-release-in-nonlinear',
-        `单元 ${element.id} 的 ${end} 端有端部释放 [${released.join(', ')}]，但几何非线性静力` +
-          '走的是共旋单元，内核共旋单元不支持端部释放（hinge1/hinge2 会报 NOT_IMPLEMENTED）。' +
-          '若必须铰接：在铰的位置新增两个结点，坐标**错开大于结点容差**' +
-          '（默认 1e-6 m，建议 1 mm 量级），两结点间用 Link 单元连接（只释放相应方向）；' +
-          '或用刚域 / 等效杆件模拟。注意：**同坐标的两个结点会被派生合并**，不能表达铰。' +
-          '也可以改用 linear 分析；不会静默按刚接计算——那会多出本不存在的弯矩。',
+        nonlinearReleaseMessage(element, end, released),
         element.id,
       )
     }
   }
+}
+
+/** 同一个能力问题按单元类型给出各自的**归因**（见 `checkNonlinearReleases` 的说明）。 */
+function nonlinearReleaseMessage(
+  element: AnalysisElement,
+  end: 'i' | 'j',
+  released: readonly unknown[],
+): string {
+  const head =
+    `单元 ${element.id} 的 ${end} 端有端部释放 [${released.join(', ')}]，`
+  const workaround =
+    '若必须铰接：在铰的位置新增两个结点，坐标**错开大于结点容差**' +
+    '（默认 1e-6 m，建议 1 mm 量级），两结点间用 Link 单元连接（只释放相应方向）；' +
+    '或用刚域 / 等效杆件模拟。注意：**同坐标的两个结点会被派生合并**，不能表达铰。' +
+    '也可以改用 linear 分析；不会静默按刚接计算——那会多出本不存在的弯矩。'
+  if (element.type === 'frame3d-plastic') {
+    return (
+      head +
+      '但它是集中塑性铰单元（frame3d-plastic）：该单元不支持端部释放——' +
+      '释放把该端弯矩强制为零，塑性铰在零弯矩下永远不可能屈服（内核报 INVALID_MODEL）。' +
+      '该端已经是塑性铰；要在同一端再设机械铰请拆节点（见下）。' +
+      workaround
+    )
+  }
+  if (element.type === 'frame3d-corotational') {
+    return (
+      head +
+      '但几何非线性静力走的是共旋单元，内核共旋单元不支持端部释放' +
+      '（hinge1/hinge2 会报 NOT_IMPLEMENTED）。' +
+      workaround
+    )
+  }
+  // 其它单元类型：能力边界同样成立，但拒绝原因不是共旋静力凝聚——
+  // 不要把错误归因到一个根本没出现在模型里的单元类型上。
+  return (
+    head +
+    `但几何非线性静力的 Newton 装配不支持端部释放（单元类型 ${element.type} 也没有 hinge 入口）。` +
+    workaround
+  )
 }
 
 /** 把未知值写成可读文本：`JSON.stringify` 对循环引用/大整数可能抛，必须兜住。 */
