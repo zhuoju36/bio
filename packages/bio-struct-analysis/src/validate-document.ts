@@ -1615,6 +1615,13 @@ export function validateProjectDocument(
   // 样式的 `loads` 是**唯一**存放荷载的地方（v1 的工况荷载已迁到这里）；
   // 工况只存引用。自重相关的材料检查也以样式为准。
   const selfWeightPatterns: LoadPattern[] = []
+  /**
+   * 样式 id → 该样式的荷载构成（温度 / 外力）。
+   *
+   * 工况级"温度与外力混用"warning 需要它：温度与外力分别在两个样式里、
+   * 被同一工况引用时，结果同样会线性叠加，用户有权被告知。
+   */
+  const patternLoadKinds = new Map<number, { temperature: boolean; external: boolean }>()
   for (const pattern of patterns) {
     const label = `荷载样式 ${formatScalar(pattern.name)}（id ${formatScalar(pattern.id)}）`
     if (!isString(pattern.name) || pattern.name.length === 0) {
@@ -1693,6 +1700,17 @@ export function validateProjectDocument(
       add,
     )
     checkLoads(label, loads, memberIds, memberById, materialById, pattern.id, add)
+
+    // 记录本样式的荷载构成（与 checkLoads 同口径：畸形条目不参与判断）。
+    const loadKinds = { temperature: false, external: false }
+    for (const load of loads) {
+      if (!isRecord(load)) continue
+      if (load.kind === 'temperature') loadKinds.temperature = true
+      else if (load.kind === 'nodal' || load.kind === 'line' || load.kind === 'surface') {
+        loadKinds.external = true
+      }
+    }
+    if (Number.isInteger(pattern.id)) patternLoadKinds.set(pattern.id, loadKinds)
   }
 
   // ── 材料物理参数 ───────────────────────────────────────────────
@@ -3167,6 +3185,31 @@ export function validateProjectDocument(
         )
       }
       seenPatterns.add(patternId)
+    }
+
+    // 温度与外力**跨样式**混在同一工况：结果会线性叠加，允许，但必须明说。
+    // 同一样式内的混用已由 checkLoads 的 pattern-temperature-mixed-with-forces 报告；
+    // 这里只报"温度只在某些样式、外力只在另一些样式"的情形，避免重复刷屏。
+    const temperaturePatterns: string[] = []
+    const externalPatterns: string[] = []
+    for (const ref of refs) {
+      const kinds = patternLoadKinds.get(ref.patternId)
+      if (kinds === undefined) continue
+      const pattern = patterns.find((candidate) => candidate.id === ref.patternId)
+      const name = pattern === undefined ? formatScalar(ref.patternId) : formatScalar(pattern.name)
+      if (kinds.temperature && !kinds.external) temperaturePatterns.push(name)
+      else if (kinds.external && !kinds.temperature) externalPatterns.push(name)
+    }
+    if (temperaturePatterns.length > 0 && externalPatterns.length > 0) {
+      add(
+        'case-temperature-mixed-with-forces',
+        `${caseLabel} 同时引用了含温度荷载的样式（${temperaturePatterns.join('、')}）与` +
+          `含结点 / 线 / 面荷载的样式（${externalPatterns.join('、')}）：` +
+          '结果会同时包含温度效应与外力（线性叠加）。这通常是合法的组合，' +
+          '但请确认这是本意；若要分开查看，请拆成两条工况 / 组合。',
+        'warning',
+        loadCase.id,
+      )
     }
   }
 

@@ -4255,6 +4255,49 @@ test('温度与外力在同一样式里混用 → warning（允许，但明说�
   assert.match(issue?.message ?? '', /线性叠加/)
 })
 
+test('温度与外力跨样式混在同一工况 → warning（结果会叠加，但明说）', () => {
+  const base = baseDocument()
+  const doc = imported({
+    nextId: 4,
+    patterns: [
+      ...base.patterns,
+      {
+        id: 3,
+        name: '温度样式',
+        kind: 'temperature',
+        loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1e-5 }],
+      },
+    ],
+    loadCases: [
+      ...base.loadCases,
+      {
+        id: 3,
+        name: '温度组合工况',
+        patterns: [
+          { patternId: 1, factor: 1 },
+          { patternId: 3, factor: 1 },
+        ],
+      },
+    ],
+  })
+
+  const issue = validateProjectIssues(doc, baseRegistries()).find(
+    (candidate) => candidate.code === 'case-temperature-mixed-with-forces',
+  )
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(issue?.subject, 3)
+  assert.match(issue?.message ?? '', /恒载样式/)
+  assert.match(issue?.message ?? '', /温度样式/)
+  assert.match(issue?.message ?? '', /线性叠加/)
+  assert.equal(
+    validateProjectIssues(doc, baseRegistries()).some(
+      (candidate) => candidate.code === 'pattern-temperature-mixed-with-forces',
+    ),
+    false,
+    '不是同一样式内的混用，不应重复报 pattern 级警告',
+  )
+})
+
 test('温度荷载：畸形条目（null / 标量）不抛 TypeError，报 document-malformed 后继续', () => {
   let issues: readonly DocumentIssue[] = []
   assert.doesNotThrow(() => {
