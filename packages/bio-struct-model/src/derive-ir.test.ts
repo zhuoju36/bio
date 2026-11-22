@@ -772,18 +772,37 @@ test('面荷载：竖直墙 + local-z 可以表达（沿墙法向的侧压力）
   )
 })
 
-test('面荷载：local-x / local-y / global-X / global-Y 显式失败（面内需膜荷载）', () => {
-  for (const direction of ['global-X', 'global-Y', 'local-x', 'local-y'] as const) {
-    assert.throws(
-      () =>
-        deriveAnalysisModel(
-          plateModel(
-            HORIZONTAL_CORNERS,
-            single(10, '面内', [{ kind: 'surface', member: 1, direction, q: -800 }]),
-          ),
-        ),
-      /surface-load-direction-unsupported[\s\S]*只承载[\s\S]*膜荷载[\s\S]*global-Z \/ local-z/,
-      `方向 ${direction} 是面内牵引，内核没有入口`,
+test('面荷载：local-x / local-y / global-X / global-Y 在壳上接通为膜荷载（不再拒绝）', () => {
+  // 水平板：e1 = +X、e2 = +Y、n = +Z。面内方向按局部轴投影后落进
+  // `components[0]/[1]`（内核 setShellMembraneLoad），法向分量保持 0。
+  const directions = ['global-X', 'global-Y', 'local-x', 'local-y'] as const
+  const expected: Record<(typeof directions)[number], readonly [number, number, number]> = {
+    'local-x': [-800, 0, 0],
+    'local-y': [0, -800, 0],
+    'global-X': [-800, 0, 0],
+    'global-Y': [0, -800, 0],
+  }
+  const registry = new ElementTypeRegistry()
+  registry.register(SHELL4_ELEMENT_TYPE)
+  for (const direction of directions) {
+    const result = deriveAnalysisModel(
+      plateModel(
+        HORIZONTAL_CORNERS,
+        single(10, '面内', [{ kind: 'surface', member: 1, direction, q: -800 }]),
+      ),
+    )
+    const loads = elementLoadsOf(result)
+    assert.equal(loads.length, 1, `${direction}：一块板一条合并后的面荷载`)
+    assert.deepEqual(
+      [...loads[0]!.components],
+      [...expected[direction]],
+      `${direction} 应落在局部面内分量上`,
+    )
+    // 同一份 IR 必须过校验：能力声明若是 [2]，这里会报 element-load-component-unsupported。
+    assert.deepEqual(
+      validateAnalysisModel(result.model, registry),
+      { ok: true, issues: [] },
+      `${direction} 派生出的面内荷载必须通过 IR 校验`,
     )
   }
 })
