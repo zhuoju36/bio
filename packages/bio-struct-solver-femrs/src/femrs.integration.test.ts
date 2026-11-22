@@ -935,6 +935,169 @@ test('集成：简支梁模态频率与 Euler–Bernoulli 解析解对拍（f₁
   }
 })
 
+/**
+ * 悬臂梁（沿全局 +X，根端全固定）——反应谱对拍用。
+ *
+ * 与 `bendingSimplySupportedBeam` 的差别只在约束：悬臂没有"两端铰支"，
+ * 所有模态频率都为正（没有刚体模态），适合 T=1/f 的谱取值。
+ */
+function bendingCantileverBeam(options: {
+  readonly length: number
+  readonly b: number
+  readonly h: number
+  readonly elements: number
+  readonly numModes: number
+}): AnalysisModel {
+  const { length, b, h, elements, numModes } = options
+  const nodeCount = elements + 1
+  const step = length / elements
+  const nodes = Array.from({ length: nodeCount }, (_, index) => ({
+    id: index + 1,
+    coords: [index * step, 0, 0] as const,
+  }))
+  const analysisElements = Array.from({ length: elements }, (_, index) => ({
+    id: index + 1,
+    type: 'frame3d',
+    nodes: [index + 1, index + 2],
+    props: {
+      E: STEEL.E,
+      b,
+      h,
+      bDir: [0, 1, 0],
+      hDir: [0, 0, 1],
+      density: STEEL.density,
+      nu: STEEL.nu,
+      material: '钢',
+    },
+  }))
+  return {
+    dofs: 6,
+    nodes,
+    elements: analysisElements,
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    analysisType: 'modal',
+    analysisOptions: { numModes },
+  }
+}
+
+test(
+  '集成：悬臂梁反应谱（常数位移谱）→ q_j = Γ_j·S_d，SRSS 与手算一致',
+  { skip: SKIP },
+  async (t) => {
+    const numModes = 4
+    const b = 0.15
+    const h = 0.2
+    const model = bendingCantileverBeam({ length: 6, b, h, elements: 6, numModes })
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+    // 先单独跑一次模态：拿内核自己的 Γ 与振型，在测试里独立做 SRSS。
+    // 这是**独立实现**的对拍——测试不调用 computeSpectrumResponse 的辅助函数。
+    const modalResult = await solver.solve({
+      ...model,
+      analysisType: 'modal',
+      analysisOptions: { numModes },
+    })
+    const modal = modalResult.modal
+    assert.ok(modal?.participation, '内核必须导出模态参与系数')
+    const participation = modal.participation
+    assert.equal(participation.numModes, numModes)
+    t.diagnostic(
+      `Γ_X = ${[...participation.factors].filter((_, i) => i % 3 === 0).map((g) => g.toFixed(4)).join(', ')}；` +
+        `Γ_Y = ${[...participation.factors].filter((_, i) => i % 3 === 1).map((g) => g.toFixed(4)).join(', ')}`,
+    )
+
+    const sd = 0.01
+    const spectrumModel: AnalysisModel = {
+      ...model,
+      analysisType: 'response-spectrum',
+      analysisOptions: {
+        numModes,
+        responseSpectrum: {
+          method: 'SRSS',
+          // 显式 maxModes：不按参与比截断，确保 4 阶全用上，逐阶对拍。
+          maxModes: numModes,
+          directions: [
+            {
+              dir: 1,
+              spectrum: {
+                points: [
+                  { period: 0.0001, value: sd },
+                  { period: 1000, value: sd },
+                ],
+                interpolation: 'linear',
+                kind: 'displacement',
+              },
+            },
+          ],
+        },
+      },
+    }
+
+    const result = await solver.solve(spectrumModel)
+    const spectrum = result.responseSpectrum
+    assert.ok(spectrum, '应返回反应谱结果')
+    assert.equal(Object.keys(result.cases).length, 0, '反应谱不按工况叠加')
+    assert.equal(spectrum.modesUsed, numModes)
+    const direction = spectrum.byDirection[0]
+    assert.ok(direction)
+    assert.equal(direction.dir, 1)
+    assert.equal(direction.modalResponses.length, numModes)
+
+    // 1) 常数位移谱 ⇒ 每阶模态响应 q_j = Γ_j·S_d。
+    for (let mode = 0; mode < numModes; mode++) {
+      const gamma = participation.factors[mode * 3 + 1] ?? Number.NaN
+      const computed = direction.modalResponses[mode] ?? Number.NaN
+      const expected = gamma * sd
+      const scale = Math.max(1, Math.abs(expected))
+      assert.ok(
+        Math.abs(computed - expected) <= 1e-12 * scale,
+        `第 ${mode + 1} 阶 q = ${computed}，Γ·S_d = ${expected}`,
+      )
+    }
+
+    // 2) 逐自由度 SRSS 与手算一致（振型取内核返回值，符号任意但平方后无影响）。
+    const ndof = model.nodes.length * 6
+    let maxError = 0
+    for (let dof = 0; dof < ndof; dof++) {
+      let sum = 0
+      for (let mode = 0; mode < numModes; mode++) {
+        const gamma = participation.factors[mode * 3 + 1] ?? 0
+        const shape = modal.modes[mode]
+        const component = (shape?.[dof] ?? 0) * gamma * sd
+        sum += component * component
+      }
+      const expected = Math.sqrt(sum)
+      const computed = spectrum.combined[dof] ?? Number.NaN
+      maxError = Math.max(maxError, Math.abs(computed - expected))
+      assert.ok(
+        Math.abs(computed - expected) <= 1e-12 * Math.max(1, expected),
+        `DOF ${dof}：SRSS = ${computed}，手算 = ${expected}`,
+      )
+    }
+    t.diagnostic(`逐自由度 SRSS 最大绝对误差 = ${maxError.toExponential(3)}`)
+
+    // 3) 单方向、缺省合成系数 1：最终合成 == 该方向结果。
+    for (let dof = 0; dof < ndof; dof++) {
+      assert.ok(
+        Math.abs(
+          (spectrum.combined[dof] ?? Number.NaN) - (direction.combos[dof] ?? Number.NaN),
+        ) <= 1e-15,
+      )
+    }
+
+    // 4) 累计参与比 = 内核逐阶累计表在 modesUsed 处的值（不另起一套算法）。
+    const cumulative = participation.cumulativeRatios[(numModes - 1) * 3 + 1] ?? Number.NaN
+    assert.ok(
+      Math.abs((spectrum.massRatioByDir[1] ?? Number.NaN) - cumulative) <= 1e-15,
+      `massRatioByDir[Y] = ${spectrum.massRatioByDir[1]}，内核累计表 = ${cumulative}`,
+    )
+    t.diagnostic(
+      `用 ${numModes} 阶的 Y 向累计参与比 = ${cumulative.toFixed(6)}；` +
+        `max|combined| = ${Math.max(...Array.from(spectrum.combined).map(Math.abs)).toExponential(4)} m`,
+    )
+  },
+)
+
 test('集成：两端铰接柱的临界力与 P_cr = π²EI/L² 对拍（< 1%）', { skip: SKIP }, async (t) => {
   const length = 6
   const b = 0.2

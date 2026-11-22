@@ -112,6 +112,9 @@ const TRANSLATION_DOF_COUNT = 3
 /** 错误消息里"先跑一次"的统一说法；两处提示用同一个词，避免模型对不上。 */
 const RUN_TOOL = 'struct.run'
 
+/** 反应谱摘要里 X/Y/Z 的展示名（与 IR 的 dir 0/1/2 一一对应）。 */
+const SPECTRUM_DIR_NAMES = ['X', 'Y', 'Z'] as const
+
 /** 容量提案工具名；错误消息与定义处用同一份。 */
 const CAPACITY_TOOL_NAME = 'struct.capacity'
 
@@ -958,6 +961,37 @@ function describeRun(
         parts.push('未检测到载荷极限点（注意：可能只是步数不够，不代表结构没有极限点）')
       }
     }
+  } else if (analysisType === 'response-spectrum') {
+    const spectrum = run.result.responseSpectrum
+    if (spectrum === undefined) {
+      // 同其它非静力分支：走到这里说明摘要函数之外还有调用路径，如实说明。
+      parts.push(`反应谱：求解结果没有 responseSpectrum 字段（${runtime}）`)
+    } else {
+      const ratios = spectrum.massRatioByDir
+        .map((ratio, dir) => `${SPECTRUM_DIR_NAMES[dir] ?? String(dir)}=${formatNumber(ratio)}`)
+        .join('、')
+      parts.push(
+        '反应谱：' +
+          `${spectrum.method} 组合，用 ${spectrum.modesUsed} 阶` +
+          `（周期 ${formatNumber(spectrum.periodRange.min)}–${formatNumber(spectrum.periodRange.max)} s），` +
+          `累计质量参与比 ${ratios}（目标 ${formatNumber(spectrum.targetMassRatio)}）` +
+          `（${runtime}）`,
+      )
+      // 最大位移是"结论"；同时给出自由度下标，让读的人能对上分量（平动 m / 转动 rad）。
+      let maxValue = 0
+      let maxDof = 0
+      for (let index = 0; index < spectrum.combined.length; index++) {
+        const magnitude = Math.abs(spectrum.combined[index] ?? 0)
+        if (magnitude > maxValue) {
+          maxValue = magnitude
+          maxDof = index
+        }
+      }
+      parts.push(
+        `合成最大位移 ${formatNumber(maxValue)} ${displacementUnitOf(maxDof, run.dofs)}` +
+          `（dof ${maxDof}；组合结果是幅值，不含方向）`,
+      )
+    }
   } else {
     parts.push(`已求解 ${cases.length} 个工况/组合（${runtime}）`)
   }
@@ -1633,7 +1667,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           cases: {
             type: 'array',
             required: true,
-            description: '每个工况/组合一条摘要；不含原始位移/反力数组。模态/屈曲时为空数组',
+            description: '每个工况/组合一条摘要；不含原始位移/反力数组。模态/屈曲/时程/反应谱时为空数组',
             items: { type: 'object', properties: CASE_FIELDS },
           },
           analysisType: {
@@ -1647,10 +1681,11 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
               'modal',
               'buckling',
               'time-history',
+              'response-spectrum',
             ],
             description:
               '本次求解的分析类型。linear 时其余字段与以前完全一致；' +
-              'modal/buckling/time-history 时 cases 为空、结果在对应字段里；' +
+              'modal/buckling/time-history/response-spectrum 时 cases 为空、结果在对应字段里；' +
               'nonlinear-static 时 cases 只有一条参考工况、增量/收敛摘要在 nonlinear 里；' +
               'arc-length 时 cases 只有一条参考工况的**末态**、步骤/极限点/末态载荷因子在 arcLength 里；' +
               'p-delta 时 cases 只有一条参考工况、迭代/收敛/近临界摘要在 pDelta 里',
@@ -1806,6 +1841,75 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
               },
             },
           },
+          responseSpectrum: {
+            type: 'object',
+            description:
+              '反应谱摘要（仅 analysisType=response-spectrum）：只给用了多少阶、三向累计质量参与比、' +
+              '合成后最大位移与警告，**不吐逐自由度响应数组 / 逐阶模态响应 / 振型**。' +
+              '谱由用户或规范插件给数据（平台不内置规范谱）；组合方法按 method 原样回写',
+            properties: {
+              method: {
+                type: 'string',
+                required: true,
+                enum: ['SRSS', 'CQC', 'ABS'],
+                description: '使用的模态组合方法（原样回写，便于计算书引用）',
+              },
+              dampingRatio: {
+                type: 'number',
+                required: true,
+                description: 'CQC 实际使用的模态阻尼比（其它方法下只是回写配置，不参与计算）',
+              },
+              modesUsed: {
+                type: 'number',
+                integer: true,
+                required: true,
+                description: '实际使用的模态阶数（所有已分析方向共用同一批模态）',
+              },
+              massRatioByDir: {
+                type: 'array',
+                required: true,
+                items: { type: 'number' },
+                description:
+                  '用 modesUsed 阶时 X/Y/Z 三向的累计质量参与比（长度恒为 3）。' +
+                  '任一已分析方向 < targetMassRatio 时 warnings 会说明"结果可能偏小"',
+              },
+              targetMassRatio: {
+                type: 'number',
+                required: true,
+                description: '目标的累计质量参与比（缺省 0.9；显式值原样回写）',
+              },
+              periodRange: {
+                type: 'object',
+                required: true,
+                description: '所用模态的周期范围（s）',
+                properties: {
+                  min: { type: 'number', required: true },
+                  max: { type: 'number', required: true },
+                },
+              },
+              combinedMax: {
+                type: 'number',
+                required: true,
+                description:
+                  '多方向合成后的**最大位移幅值**（m，逐自由度组合结果取绝对值最大）；' +
+                  '组合结果都是幅值（振型符号任意，SRSS/CQC/ABS 都对单阶变号不变）',
+              },
+              combinedDof: {
+                type: 'number',
+                integer: true,
+                required: true,
+                description:
+                  'combinedMax 所在的自由度扁平下标（分量 = dof % run.dofs；平动 m / 转动 rad）',
+              },
+              warnings: {
+                type: 'array',
+                items: { type: 'string' },
+                description:
+                  '非致命警告（累计参与比未达目标、谱未覆盖某周期、多方向缺合成系数等）；' +
+                  '缺省 = 没有警告，不是空字符串',
+              },
+            },
+          },
           modal: {
             type: 'object',
             description:
@@ -1950,6 +2054,22 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
               '（整条路径不在摘要里）',
           )
         }
+        if (value.responseSpectrum !== undefined) {
+          const spectrum = value.responseSpectrum
+          const ratios = spectrum.massRatioByDir
+            .map((ratio, dir) => `${SPECTRUM_DIR_NAMES[dir] ?? String(dir)}=${formatNumber(ratio)}`)
+            .join('、')
+          lines.push(
+            `反应谱：${spectrum.method} 组合，用 ${spectrum.modesUsed} 阶，` +
+              `累计质量参与比 ${ratios}（目标 ${formatNumber(spectrum.targetMassRatio)}）；` +
+              `合成最大位移 ${formatNumber(spectrum.combinedMax)} m（dof ${spectrum.combinedDof}，` +
+              '组合结果是幅值，不含方向）' +
+              '（逐自由度响应数组与逐阶模态响应不在摘要里）',
+          )
+          if (spectrum.warnings !== undefined) {
+            lines.push(`反应谱警告：${spectrum.warnings.join('；')}`)
+          }
+        }
         for (const item of value.cases) {
           const displacement = describeExtremumPair(item.maxDisplacement, '位移最大值缺失')
           const reaction = describeExtremumPair(item.maxReaction, '反力最大值缺失')
@@ -1980,6 +2100,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       const nonlinear = nonlinearSummaryOf(run, analysisType)
       const pDelta = pDeltaSummaryOf(run, analysisType)
       const arcLength = arcLengthSummaryOf(run, analysisType)
+      const responseSpectrum = responseSpectrumSummaryOf(run, analysisType)
       return {
         solverId: run.solverId,
         inputHash: run.inputHash,
@@ -1999,6 +2120,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
         ...(nonlinear === undefined ? {} : { nonlinear }),
         ...(pDelta === undefined ? {} : { pDelta }),
         ...(arcLength === undefined ? {} : { arcLength }),
+        ...(responseSpectrum === undefined ? {} : { responseSpectrum }),
         cases,
       }
     },
@@ -2013,11 +2135,12 @@ type ReportedAnalysisType =
   | 'modal'
   | 'buckling'
   | 'time-history'
+  | 'response-spectrum'
 
 /**
  * 工具输出里的分析类型。
  *
- * 只接受已实现的七类：结果由成功求解产生，理论上不可能出现别的值；
+ * 只接受已实现的八类：结果由成功求解产生，理论上不可能出现别的值；
  * 真出现时**显式失败**而不是折成 linear——把 modal 结果标成静力会误导调用方。
  */
 function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
@@ -2029,13 +2152,14 @@ function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
     type === 'p-delta' ||
     type === 'modal' ||
     type === 'buckling' ||
-    type === 'time-history'
+    type === 'time-history' ||
+    type === 'response-spectrum'
   ) {
     return type
   }
   throw new Error(
     `求解结果的分析类型 ${type} 超出本工具的输出契约` +
-      '（只支持 linear / nonlinear-static / arc-length / p-delta / modal / buckling / time-history）：' +
+      '（只支持 linear / nonlinear-static / arc-length / p-delta / modal / buckling / time-history / response-spectrum）：' +
       '这是求解器与工具表不一致，请先更新工具表。',
   )
 }
@@ -2288,6 +2412,70 @@ function arcLengthSummaryOf(
           },
         }
       : {}),
+  }
+}
+
+/**
+ * 反应谱摘要；只给"用了多少阶 / 三向累计参与比 / 合成后最大位移 / 警告"。
+ *
+ * **不吐**逐自由度响应（长度 = 总自由度数）与逐阶模态响应：那是程序化后处理用的
+ * 数组，塞进上下文既读不出结论、也会挤掉真正有用的信息（同 modal/时程的立场）。
+ *
+ * 组合结果是**幅值**：SRSS/CQC/ABS 都对振型整体变号不变，因此摘要只报最大幅值
+ * 及其自由度下标，不假装有"正负方向"。
+ */
+function responseSpectrumSummaryOf(
+  run: AnalysisRun,
+  analysisType: ReportedAnalysisType,
+): {
+  method: 'SRSS' | 'CQC' | 'ABS'
+  dampingRatio: number
+  modesUsed: number
+  massRatioByDir: number[]
+  targetMassRatio: number
+  periodRange: { min: number; max: number }
+  combinedMax: number
+  combinedDof: number
+  warnings?: string[]
+} | undefined {
+  if (analysisType !== 'response-spectrum') return undefined
+  const spectrum = run.result.responseSpectrum
+  if (spectrum === undefined) {
+    throw new Error(
+      '分析类型是 response-spectrum，但求解结果没有 responseSpectrum 字段：' +
+        '求解器没有按契约返回谱组合结果，请检查求解器实现；' +
+        '这里不会用全 0 位移假装"算完了"。',
+    )
+  }
+  const combined = spectrum.combined
+  if (combined.length === 0) {
+    throw new Error(
+      '反应谱结果的 combined 数组为空：模型至少有结点，响应不该是空数组。' +
+        '这是求解器契约缺陷，请检查实现。',
+    )
+  }
+  let combinedMax = 0
+  let combinedDof = 0
+  for (let index = 0; index < combined.length; index++) {
+    const magnitude = Math.abs(combined[index] ?? 0)
+    if (magnitude > combinedMax) {
+      combinedMax = magnitude
+      combinedDof = index
+    }
+  }
+  return {
+    method: spectrum.method,
+    dampingRatio: spectrum.dampingRatio,
+    modesUsed: spectrum.modesUsed,
+    massRatioByDir: [...spectrum.massRatioByDir],
+    targetMassRatio: spectrum.targetMassRatio,
+    periodRange: {
+      min: spectrum.periodRange.min,
+      max: spectrum.periodRange.max,
+    },
+    combinedMax,
+    combinedDof,
+    ...(spectrum.warnings.length > 0 ? { warnings: [...spectrum.warnings] } : {}),
   }
 }
 

@@ -23,6 +23,7 @@ import {
   projectShearAreas,
   sectionAxesProblem,
   validateAnalysisModel,
+  computeSpectrumResponse,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisElement,
@@ -36,11 +37,13 @@ import type {
   ElementTemperature,
   LocalEndForcesOmission,
   ModalOutcome,
+  ModalParticipation,
   NonlinearOutcome,
   PDeltaOutcome,
   Provenance,
   SolveOptions,
   SolveResult,
+  SpectrumOutcome,
   StructSolverService,
   TimeHistoryOutcome,
 } from '@zhuoju36/bio-struct-analysis'
@@ -124,7 +127,14 @@ export const FEMRS_SUPPORTED_TYPES = [
  *
  * P-Δ 与 nonlinear-static **是两条不同的路径**，不能互相冒充：前者是
  * 小转角下"线性刚度 + 几何刚度折减"，后者在变形后构形上做平衡迭代。
- * 反应谱 / pushover 仍不在这里声明：内核没有对应入口，声明了就会被 `pick`
+ *
+ * 反应谱（`response-spectrum`）自本期接通：它没有独立的内核入口，而是在**同一次
+ * 求解**里先调 `solveModal`（取频率 / 振型 / 参与系数），再由契约包的
+ * `computeSpectrumResponse` 做 SRSS / CQC / ABS 组合。这一步是纯 JS 数学，
+ * 因此它不需要新内核能力——但**需要内核导出参与系数**（旧内核缺 `participation`
+ * 时本适配层对 reaction-spectrum 显式失败，不会用 `Γ=1` 近似）。
+ *
+ * pushover 仍不在这里声明：内核没有对应入口，声明了就会被 `pick`
  * 选中、把未完成的链路暴露成"能算"。
  */
 export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
@@ -135,6 +145,7 @@ export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
   'modal',
   'buckling',
   'time-history',
+  'response-spectrum',
 ] as const
 
 /** 默认重力加速度（m/s²）；`LoadCase.gravity` 是系数，必须乘上它才是内核要的量。 */
@@ -326,11 +337,21 @@ export class FemrsSolver implements StructSolverService {
           provenance,
         }
       }
+      case 'response-spectrum':
+        return {
+          // 反应谱不是"某工况的响应"：谱代表地面运动，`cases` 必须为空。
+          // 模态结果只在内部使用，**不回填** `modal`——避免调用方把"顺带算的
+          // 中间量"当成一次模态分析结果（modal 字段的契约是
+          // analysisType === 'modal' 才给）。
+          cases: emptyCases(),
+          responseSpectrum: this.#solveResponseSpectrum(module, model, options),
+          provenance,
+        }
       default:
         throw new Error(
           `femrs 适配层不支持分析类型 ${String(analysisType)}：` +
             `只支持 ${FEMRS_SUPPORTED_ANALYSIS_TYPES.join(' / ')}。` +
-            '请把文档的分析类型改成这六者之一（不会按线性静力凑合算）。',
+            '请把文档的分析类型改成这八者之一（不会按线性静力凑合算）。',
         )
     }
   }
@@ -407,6 +428,81 @@ export class FemrsSolver implements StructSolverService {
 
     const result = femrsModel.solveModal(numModes)
     return modalOutcomeOf(result)
+  }
+
+  /**
+   * 反应谱分析：**同一次求解两步**——先解特征值，再按谱组合。
+   *
+   * ## 为什么请求阶数不是 `numModes` 而可能更大
+   *
+   * `responseSpectrum.maxModes` 是"最多用多少阶"，显式给出时它就是请求阶数
+   * （否则它永远不可能超过 `numModes`，那条"超过 rank(M) 用 rank 并 warning"
+   * 就无从发生）。缺省时用 `analysisOptions.numModes`（派生写 10）。
+   *
+   * ## 为什么必须有参与系数
+   *
+   * `q_j = Γ_j S_a(T_j)/ω_j²`：没有 `Γ` 就没有模态响应。旧内核没有
+   * `participation` 时本方法**显式失败**，不会用 `Γ=1` 近似——那会把
+   * 质量参与与模态截断判断整体做错，而结果看起来完全正常。
+   *
+   * ## 与 modal 的相同与不同
+   *
+   * 相同：质量来自材料密度（`#assertMass`）、荷载不参与、`caseName` 无意义
+   * （显式拒绝）、不按组合叠加。不同：结果不是"频率表"，而是按用户给的谱与
+   * 组合方法算出的峰值位移响应（见 {@link SpectrumOutcome}）。
+   */
+  #solveResponseSpectrum(
+    module: FemrsModule,
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): SpectrumOutcome {
+    if (options.caseName !== undefined) {
+      throw new Error(
+        `反应谱分析不使用荷载工况，不能传 caseName=${JSON.stringify(options.caseName)}：` +
+          '谱代表地面运动，与施加了哪些荷载无关。请去掉 caseName 后重试。',
+      )
+    }
+    const spectrumOptions = model.analysisOptions?.responseSpectrum
+    if (spectrumOptions === undefined) {
+      // IR 校验已拦；这里兜一层，防止调用方绕过校验直接解 IR。
+      throw new Error(
+        '反应谱分析缺少 analysisOptions.responseSpectrum：需要组合方法（SRSS/CQC/ABS）' +
+          '与至少一个方向的谱数据。平台不内置任何规范谱。',
+      )
+    }
+    this.#assertMass(model, '反应谱分析')
+
+    // maxModes 显式给出时才是请求阶数；否则按 numModes（派生写缺省模态数）。
+    const requestedModes = spectrumOptions.maxModes ?? this.#numModes(model)
+
+    const femrsModel = new module.FemModel(model.dofs)
+    // 谱组合不需要荷载（传 undefined 表示不施加任何荷载）。
+    this.#buildGeometry(femrsModel, model, undefined)
+    this.#applyRestraints(femrsModel, model, 'linear')
+
+    const modalResult = femrsModel.solveModal(requestedModes)
+    const modal = modalOutcomeOf(modalResult)
+    if (modal.participation === undefined) {
+      throw new Error(
+        '内核没有返回模态参与系数（solveModal().participation）：' +
+          '反应谱需要 Γ 才能把谱值换成模态响应。不会用 Γ=1 之类的近似顶替——' +
+          '那会让模态截断与组合结果整体失真。请升级 femrs 内核（需含参与系数导出），' +
+          '或改用 modal 分析。',
+      )
+    }
+    const outcome = computeSpectrumResponse(modal, spectrumOptions)
+    // 特征值迭代未收敛时，频率/振型精度不足，但结果仍有参考价值：
+    // 不隐藏，也不静默当成已收敛（与 modal 摘要的口径一致）。
+    return modal.converged
+      ? outcome
+      : {
+          ...outcome,
+          warnings: [
+            ...outcome.warnings,
+            '模态特征值迭代未收敛（converged=false）：频率与振型可能未达到求解精度，' +
+              '响应谱结果只能作为参考，不能直接用于设计。',
+          ],
+        }
   }
 
   /**
@@ -2372,11 +2468,49 @@ function emptyCases(): Record<string, CaseResult> {
  * 不能把 undefined 说成"收敛"。
  */
 function modalOutcomeOf(result: FemrsModalResult): ModalOutcome {
+  const participation = modalParticipationOf(result)
   return {
     frequencies: Array.from(result.frequencies),
     eigenvalues: Array.from(result.eigenvalues),
     modes: Array.from(result.modes),
     converged: result.converged === true,
+    ...(participation === undefined ? {} : { participation }),
+    // 人读口径的"逐阶参与比"由 **同一份** 原始数据归一化得到：
+    // 在结果层再累加一遍前缀和必然与内核的 cumulativeRatios 漂移。
+    ...(participation === undefined
+      ? {}
+      : {
+          massParticipation: [0, 1, 2].map((dir) => {
+            const ratios: number[] = []
+            for (let mode = 0; mode < participation.numModes; mode++) {
+              const total = participation.totalMass[dir] ?? 0
+              const effective = participation.effectiveMass[mode * participation.numDirs + dir] ?? 0
+              ratios.push(total > 0 ? effective / total : 0)
+            }
+            return { direction: dir as 0 | 1 | 2, ratios }
+          }),
+        }),
+  }
+}
+
+/**
+ * 内核参与系数 → 分析层契约；**拷贝**每个数组。
+ *
+ * 内核的 getter 可能返回 wasm 线性内存上的视图：内核后续调用会覆盖那块内存，
+ * 缓存/转移到其它 worker 后视图会读到垃圾。结果是要跨层传输的数据，必须拷贝。
+ * 缺失（旧内核）时返回 `undefined`——缺省 = 内核没给，不是"全为 0"。
+ */
+function modalParticipationOf(result: FemrsModalResult): ModalParticipation | undefined {
+  const raw = result.participation
+  if (raw === undefined || raw === null) return undefined
+  return {
+    factors: Float64Array.from(raw.factors),
+    effectiveMass: Float64Array.from(raw.effectiveMass),
+    cumulativeRatio: Float64Array.from(raw.cumulativeRatio),
+    cumulativeRatios: Float64Array.from(raw.cumulativeRatios),
+    totalMass: Float64Array.from(raw.totalMass),
+    numModes: raw.numModes,
+    numDirs: raw.numDirs,
   }
 }
 
