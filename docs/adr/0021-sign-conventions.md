@@ -427,7 +427,7 @@ v = normalize(ex × u)        // = 内核局部 z（ez）
 
 **测试现状（已补）**：`bio-struct-model/src/derive.test.ts` 新增 5 条用例——斜杆基正交且等于内核 `ey/ez`、斜杆惯性矩投影（`Iz = Iv`，并记录旧基 `0.36·Iv`）、水平/竖直 props 与 `inputHash` 逐位回归闸门、阈值边界与内核同口径、斜杆 + beta=90°。**缺口**：斜杆端部位移的真机对拍本次是手工执行的（见上表），尚未固化为仓库测试——它需要 `bio-struct-solver-femrs`，而 `bio-struct-model` 不能反向依赖求解器；建议后续在求解器包的验收测试里补一条。
 
-### 5.4 四处投影/局部轴复制：几何一致、守卫与阈值不一致（本轮收口）
+### 5.4 四处投影/局部轴复制：几何基本一致、守卫与阈值不一致（本轮收口）
 
 常见的说法是"投影在 `solver.ts` 与 `stress.ts` 各有一份复制"。实际核对下来是**四对**：三对跨层复制，加派生层的第四份局部轴构造。
 
@@ -438,7 +438,7 @@ v = normalize(ex × u)        // = 内核局部 z（ez）
 | 主惯性矩投影 | `bio-struct-model/src/section.ts` 的 `projectPrincipalMoments` | `bio-struct-analysis/src/stress.ts`（内联） | 一致：`Iu·cu² + Iv·cv²` |
 | 剪切面积投影 | `bio-struct-analysis/src/stress.ts` 的 `projectShearArea` | `bio-struct-solver-femrs/src/solver.ts` | 一致：同样的 `cu===0`/`cv===0` 跳过（避免 `Infinity × 0 = NaN`） |
 
-**迁移前不一致的是守卫与阈值**（这些差异不影响正常输入，但会影响"坏输入怎么报"）：
+第四对在竖直分支上不止是守卫差异（见上表的左手基）。**除它之外，迁移前不一致的是守卫与阈值**（这些差异不影响正常输入，但会影响"坏输入怎么报"）：
 
 - 零长度：stress 的 `localAxes` 返回 `undefined`，由调用方转成 `skipped`；适配层的 `femrsLocalAxes` **抛异常**。收口后统一为：共享 `frameAxes` 对零长度 / 非有限坐标显式抛错；`stress.ts` 在调用前判零长度并转 `skipped`（结果层不抛异常），`solver.ts` 让异常冒泡成显式失败。
 - 非有限长度：共享 `frameAxes` 用 `!Number.isFinite(length) || length <= 0` 一次挡住。这是比旧派生层更严的守卫——旧代码只判 `length <= 0`，`NaN` 会漏过并落进"竖直分支"。
