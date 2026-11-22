@@ -106,6 +106,13 @@ function single(values: readonly number[]): CaseResult {
   return caseFrom([{ id: 1, values }])
 }
 
+/** 把（单元 id, 端力）组装成**非线性参考工况**的端力结果（globalEndForces）。 */
+function globalCaseFrom(elements: readonly EndForceFixture[]): CaseResult {
+  const table = caseFrom(elements).localEndForces
+  if (table === undefined) throw new Error('夹具生成失败：端力表缺省')
+  return { globalEndForces: table }
+}
+
 /** 断言并收窄出"成功"分支（`skipped` 情形失败时打印原因）。 */
 function expectComplete(item: ElementStressExtremes | undefined): ElementStressComplete {
   assert.ok(item !== undefined, '应有单元结果')
@@ -683,7 +690,8 @@ test('端力表的 bases 长度与 elementIds 不一致：整表 skipped（不�
   const item = expectSkipped(elementStressExtremes(beamAlongX(), broken)[0])
   assert.match(item.skipped, /bases 长度 1/)
   assert.match(item.skipped, /elementIds 长度 2/)
-  assert.match(item.skipped, /整表都不能用于应力恢复/)
+  assert.match(item.skipped, /每个单元必须恰好有一个口径标记/)
+  assert.match(item.skipped, /具体原因/, '要把来源级原因透出来，而不是只说"没有端力"')
 })
 
 test('端力表没有 bases/types（旧缓存形状）：整表 skipped，不抛 TypeError', () => {
@@ -699,7 +707,7 @@ test('端力表没有 bases/types（旧缓存形状）：整表 skipped，不抛
 
   const item = expectSkipped(elementStressExtremes(beamAlongX(), legacy)[0])
   assert.match(item.skipped, /口径标记与单元数不符|bases 长度 undefined/)
-  assert.match(item.skipped, /整表都不能用于应力恢复/)
+  assert.match(item.skipped, /具体原因/)
 })
 
 test('梁 + 板混合端力表：梁照常恢复应力，板按全局分量 skipped（逐单元判口径）', () => {
@@ -731,6 +739,99 @@ test('梁 + 板混合端力表：梁照常恢复应力，板按全局分量 skip
   const plate = expectSkipped(items[1])
   assert.equal(plate.elementId, 2)
   assert.match(plate.skipped, /全局节点分量/)
+})
+
+/* ─────────────── 非线性参考工况（globalEndForces）的局部段 ─────────────── */
+
+test('塑性铰（frame3d-plastic，globalEndForces + bases=local）能恢复应力', () => {
+  // 塑性铰的端力在另一套字段里，但口径与 frame3d 相同：局部 12 元组。
+  // 只读 localEndForces 会把这条结果误判成"没有端力"（审计缺陷）。
+  const P = 250e3
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+    ],
+    elements: [{ id: 1, type: 'frame3d-plastic', nodes: [1, 2], props: BASE_PROPS }],
+  }
+  const result = globalCaseFrom([
+    // 纯轴拉：j 端 +local[6] 是拉力（N = +local[6]）。
+    { id: 1, values: force12({ 0: -P, 6: P }), type: 'frame3d-plastic' },
+  ])
+
+  const stress = expectComplete(elementStressExtremes(model, result)[0])
+  assert.equal(stress.elementId, 1)
+  checkClose(stress.axialMax, P / AREA, '轴力应力')
+  checkClose(stress.normalMax, P / AREA, '纯轴拉时合总正应力 = N/A')
+  checkClose(stress.normalMin, P / AREA, '纯轴拉时两端四角纤维同为拉')
+})
+
+test('共旋单元（globalEndForces + bases=global）：skipped 且原因准确，不说"求解器未返回"', () => {
+  // 共旋单元内核只给全局节点分量：不能套局部 12 元组公式，但**确实返回了端力**。
+  const result = globalCaseFrom([
+    {
+      id: 1,
+      values: new Array<number>(12).fill(3),
+      type: 'frame3d-corotational',
+      basis: 'global',
+    },
+  ])
+  const item = expectSkipped(elementStressExtremes(beamAlongX(), result)[0])
+
+  assert.match(item.skipped, /全局节点分量/)
+  assert.match(item.skipped, /bases='global'/)
+  assert.match(item.skipped, /frame3d-corotational/)
+  assert.match(item.skipped, /局部 12 元组/)
+  assert.equal(
+    /求解器未返回/.test(item.skipped),
+    false,
+    '端力确实在 globalEndForces 里，不能写成"求解器未返回"',
+  )
+})
+
+test('两个端力来源都缺省：原因说"结果里没有局部端力"，不说"求解器未返回"', () => {
+  const item = expectSkipped(elementStressExtremes(beamAlongX(), {})[0])
+
+  assert.match(item.skipped, /没有局部端力/)
+  assert.match(item.skipped, /localEndForces/)
+  assert.match(item.skipped, /globalEndForces/)
+  assert.match(item.skipped, /不等于"端力为零"/)
+  assert.equal(/求解器未返回/.test(item.skipped), false)
+})
+
+test('同一非线性结果里塑性铰与共旋混用：塑性铰算出应力、共旋按全局分量 skipped', () => {
+  const P = 120e3
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+      { id: 3, coords: [12, 0, 0] },
+    ],
+    elements: [
+      { id: 1, type: 'frame3d-plastic', nodes: [1, 2], props: BASE_PROPS },
+      { id: 2, type: 'frame3d-corotational', nodes: [2, 3], props: BASE_PROPS },
+    ],
+  }
+  const items = elementStressExtremes(
+    model,
+    globalCaseFrom([
+      { id: 1, values: force12({ 6: P }), type: 'frame3d-plastic', basis: 'local' },
+      {
+        id: 2,
+        values: new Array<number>(12).fill(1),
+        type: 'frame3d-corotational',
+        basis: 'global',
+      },
+    ]),
+  )
+
+  const plastic = expectComplete(items[0])
+  checkClose(plastic.axialMax, P / AREA, '塑性铰单元的轴力应力')
+  const corotational = expectSkipped(items[1])
+  assert.equal(corotational.elementId, 2)
+  assert.match(corotational.skipped, /全局节点分量/)
 })
 
 test('props 缺 A：skipped 并点名缺什么', () => {
