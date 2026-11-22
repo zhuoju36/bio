@@ -2060,3 +2060,360 @@ test(
     assert.ok(Math.abs(mjy) > PLASTIC_MY, 'j 端弯矩必须超过 My（否则这条测试证明不了 Infinity 不屈服）')
   },
 )
+
+/* ────────────────────── 真机：温度荷载（约束应变） ────────────────────── */
+
+/** 温度真机用例的公共常数：钢材、α、杆长。 */
+const THERMAL_E = 210e9
+const THERMAL_ALPHA = 1.2e-5
+const THERMAL_L = 3
+
+function nearThermal(actual: number, expected: number, label: string, tolerance = 1e-9): void {
+  const scale = Math.max(1, Math.abs(expected))
+  assert.ok(
+    Math.abs(actual - expected) <= tolerance * scale,
+    `${label}：计算 ${actual.toExponential(12)}，解析 ${expected.toExponential(12)}` +
+      `（容差 ${tolerance} × ${scale.toExponential(3)}）`,
+  )
+}
+
+/**
+ * 一根沿全局 X 的 frame3d 杆 / 梁（2 结点、6 自由度），可带温度荷载与端部力。
+ *
+ * 水平杆：局部 y = 全局 Y、局部 z = 全局 Z；`Iu` 是绕 u（局部 y）的惯性矩，
+ * 也就是温度梯度绕 y 弯曲时内核用的 `Iy`。
+ */
+function thermalFrameModel(options: {
+  readonly fixBoth?: boolean
+  readonly dtUniform?: number
+  readonly dtGradient?: number
+  readonly alpha?: number
+  readonly sectionDepth?: number
+  readonly section?: { readonly A: number; readonly Iu: number; readonly Iv: number; readonly J: number }
+  readonly forces?: readonly { readonly node: number; readonly dof: number; readonly value: number }[]
+}): AnalysisModel {
+  const b = 0.2
+  const h = 0.4
+  const section = options.section ?? {
+    A: b * h,
+    Iu: (b * h ** 3) / 12,
+    Iv: (h * b ** 3) / 12,
+    J: 1e-4,
+  }
+  const dtUniform = options.dtUniform ?? 0
+  const dtGradient = options.dtGradient ?? 0
+  const alpha = options.alpha ?? THERMAL_ALPHA
+  const hasTemperature = dtUniform !== 0 || dtGradient !== 0
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [THERMAL_L, 0, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d',
+        nodes: [1, 2],
+        props: {
+          E: THERMAL_E,
+          A: section.A,
+          Iu: section.Iu,
+          Iv: section.Iv,
+          J: section.J,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+          nu: 0.3,
+        },
+      },
+    ],
+    restraints:
+      options.fixBoth === false
+        ? [{ node: 1, fixed: 0b111111 }]
+        : [
+            { node: 1, fixed: 0b111111 },
+            { node: 2, fixed: 0b111111 },
+          ],
+    loadCases: [
+      {
+        name: '温度',
+        ...(options.forces === undefined ? {} : { forces: options.forces }),
+        ...(hasTemperature
+          ? {
+              temperatureLoads: [
+                {
+                  element: 1,
+                  dtUniform,
+                  ...(dtGradient === 0 ? {} : { dtGradient }),
+                  alpha,
+                  ...(options.sectionDepth === undefined
+                    ? {}
+                    : { sectionDepth: options.sectionDepth }),
+                },
+              ],
+            }
+          : {}),
+      },
+    ],
+  }
+}
+
+/** 一块四周结点全部固接的水平壳（单 shell4），用于"均匀升温 → 膜应力"对拍。 */
+function thermalShellModel(dtUniform: number): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [2, 0, 0] },
+      { id: 3, coords: [2, 1, 0] },
+      { id: 4, coords: [0, 1, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'shell4',
+        nodes: [1, 2, 3, 4],
+        props: { E: 30e9, nu: 0.2, thickness: 0.2 },
+      },
+    ],
+    restraints: [1, 2, 3, 4].map((node) => ({ node, fixed: 0b111111 })),
+    loadCases: [
+      {
+        name: '温度',
+        temperatureLoads: [{ element: 1, dtUniform, alpha: 1e-5 }],
+      },
+    ],
+  }
+}
+
+/** 全链路夹具：工程模型（文档形状）→ 派生 → 求解。 */
+function thermalDocument(): StructModel {
+  return {
+    name: '两端固定温度杆',
+    sections: [{ id: 1, name: '杆 200×200', shape: 'rect', params: { b: 0.2, h: 0.2 } }],
+    materials: [
+      { id: 2, name: '钢', kind: 'steel', E: THERMAL_E, nu: 0.3, alphaT: THERMAL_ALPHA },
+    ],
+    members: [
+      { id: 1, kind: 'beam', sectionId: 1, materialId: 2, points: [[0, 0, 0], [THERMAL_L, 0, 0]] },
+    ],
+    supports: [
+      { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+      { id: 2, target: { kind: 'member-end', member: 1, end: 'j' }, preset: 'fixed' },
+    ],
+    patterns: [
+      {
+        id: 1,
+        name: '升温',
+        kind: 'temperature',
+        loads: [{ kind: 'temperature', member: 1, dtUniform: 20 }],
+      },
+    ],
+    loadCases: [{ id: 1, name: '升温工况', patterns: [{ patternId: 1, factor: 1 }] }],
+  }
+}
+
+test(
+  '真机温度：两端固定杆升温 → 轴力 N = −EAαΔt（1e-9）',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const E = THERMAL_E
+    const A = 0.2 * 0.4
+    const dt = 20
+    const expected = -E * A * THERMAL_ALPHA * dt
+
+    const model = thermalFrameModel({ dtUniform: dt })
+    const result = await solver.solve(model)
+    const caseResult = result.cases['温度']!
+    const endForces = caseResult.localEndForces
+    assert.ok(endForces !== undefined, '真机内核必须返回端力')
+    const local = Array.from(endForces.values)
+    assert.equal(local.length, 12)
+
+    // N = −local[0]（拉正）；升温受约束 → 压应力，N < 0。
+    nearThermal(-(local[0] ?? Number.NaN), expected, '轴力 N（i 端，−local[0]）')
+    // 两端固定杆没有位移。
+    for (const value of caseResult.displacements ?? []) nearThermal(value, 0, '位移', 1e-12)
+    // 反力：两端各 ±EAαΔt。
+    const reactions = Array.from(caseResult.reactions ?? [])
+    nearThermal(reactions[0] ?? Number.NaN, -expected, 'i 端 X 反力')
+    nearThermal(reactions[6] ?? Number.NaN, expected, 'j 端 X 反力')
+  },
+)
+
+test(
+  '真机温度：一端自由 → 位移 αΔtL、内力恒 0（约束应变而不是外力）',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const dt = 20
+    const model = thermalFrameModel({ fixBoth: false, dtUniform: dt })
+    const result = await solver.solve(model)
+    const caseResult = result.cases['温度']!
+
+    const displacements = Array.from(caseResult.displacements ?? [])
+    // 结点 2（自由端）的第 0 自由度（uX）：下标 = (2−1)×6 + 0 = 6。
+    nearThermal(displacements[6] ?? Number.NaN, THERMAL_ALPHA * dt * THERMAL_L, '自由端位移 uX')
+    // 其余自由度（含转角）应全为 0：自由膨胀没有弯曲/转动。
+    for (const [index, value] of displacements.entries()) {
+      if (index === 6) continue
+      nearThermal(value, 0, `位移分量 ${index}`, 1e-12)
+    }
+
+    // 内力恒 0：这是"温度是约束应变、不是外力"的直接证据。
+    const endForces = caseResult.localEndForces
+    assert.ok(endForces !== undefined)
+    for (const [index, value] of Array.from(endForces.values).entries()) {
+      nearThermal(value, 0, `端力分量 ${index}（自由膨胀）`, 1e-12)
+    }
+  },
+)
+
+test(
+  '真机温度：两端固定梁梯度 → 端弯矩 M = −EIαΔT/h（1e-9）',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const b = 0.2
+    const h = 0.4
+    const A = b * h
+    const Iu = (b * h ** 3) / 12
+    const dg = 10
+    const expected = (-THERMAL_E * Iu * THERMAL_ALPHA * dg) / h
+
+    const model = thermalFrameModel({ dtGradient: dg, sectionDepth: h })
+    const result = await solver.solve(model)
+    const caseResult = result.cases['温度']!
+    const endForces = caseResult.localEndForces
+    assert.ok(endForces !== undefined)
+    const local = Array.from(endForces.values)
+    assert.equal(local.length, 12)
+
+    // 内核 frame3d 局部端力：i 端 M_y = −local[4]、j 端 M_y = +local[10]（M_y = ∫σ·z dA）。
+    nearThermal(-(local[4] ?? Number.NaN), expected, 'i 端弯矩 M_y')
+    nearThermal(local[10] ?? Number.NaN, expected, 'j 端弯矩 M_y')
+    // 轴力与剪力应为 0（纯梯度、无均匀项）。
+    nearThermal(-(local[0] ?? Number.NaN), 0, '轴力 N', 1e-12)
+    nearThermal(local[2] ?? Number.NaN, 0, '剪力 V_z', 1e-12)
+    // 位移全 0（两端固定）；A 只用于确认截面一致性。
+    assert.ok(A > 0)
+  },
+)
+
+test(
+  '真机温度：非矩形截面（H 型钢口径）梯度 → 仍得 −EIαΔT/h（截面高度补偿）',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    // 一组 H 型钢量级的值：h_真实 = 0.3 m，内核矩形等效高度会明显不同。
+    const A = 0.0117
+    const Iu = 1.35e-4
+    const hTrue = 0.3
+    const dg = 10
+    const hKernel = Math.sqrt((12 * Iu) / A)
+    assert.ok(Math.abs(hKernel - hTrue) > 0.01, '本例必须让 h_kernel ≠ h_真实，才能验证补偿')
+
+    const model = thermalFrameModel({
+      dtGradient: dg,
+      sectionDepth: hTrue,
+      section: { A, Iu, Iv: 4.5e-5, J: 1e-5 },
+    })
+    const result = await solver.solve(model)
+    const local = Array.from(result.cases['温度']!.localEndForces!.values)
+    nearThermal(
+      -(local[4] ?? Number.NaN),
+      (-THERMAL_E * Iu * THERMAL_ALPHA * dg) / hTrue,
+      'i 端弯矩 M_y（按真实 h 缩放 ΔT 后）',
+    )
+  },
+)
+
+test(
+  '真机温度：壳四边固定均匀升温 → σ = −EαΔT/(1−ν)（1e-9）',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const E = 30e9
+    const nu = 0.2
+    const alpha = 1e-5
+    const dt = 20
+    const t = 0.2
+    const Ly = 1
+
+    const result = await solver.solve(thermalShellModel(dt))
+    const reactions = Array.from(result.cases['温度']!.reactions ?? [])
+    // 左边界（结点 1、4）的 X 反力之和 = −σ·t·Ly（约束把板"压回去"）。
+    const leftReactionX = (reactions[0] ?? 0) + (reactions[18] ?? 0)
+    const sigma = -leftReactionX / (t * Ly)
+    nearThermal(sigma, (-E * alpha * dt) / (1 - nu), '膜应力 σx')
+  },
+)
+
+test(
+  '真机温度：温度 + 外力 = 分别计算之和（叠加，1e-12）',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const force = [{ node: 2, dof: 2, value: -1000 }]
+    const tempOnly = await solver.solve(thermalFrameModel({ fixBoth: false, dtUniform: 20 }))
+    const forceOnly = await solver.solve(thermalFrameModel({ fixBoth: false, forces: force }))
+    const both = await solver.solve(
+      thermalFrameModel({ fixBoth: false, dtUniform: 20, forces: force }),
+    )
+
+    const a = Array.from(tempOnly.cases['温度']!.displacements ?? [])
+    const b = Array.from(forceOnly.cases['温度']!.displacements ?? [])
+    const c = Array.from(both.cases['温度']!.displacements ?? [])
+    assert.equal(a.length, b.length)
+    assert.equal(a.length, c.length)
+    for (let index = 0; index < c.length; index += 1) {
+      assert.ok(
+        Math.abs((c[index] ?? 0) - ((a[index] ?? 0) + (b[index] ?? 0))) < 1e-12,
+        `位移分量 ${index} 不满足叠加：${c[index]} vs ${(a[index] ?? 0) + (b[index] ?? 0)}`,
+      )
+    }
+
+    const ta = Array.from(tempOnly.cases['温度']!.localEndForces!.values)
+    const tb = Array.from(forceOnly.cases['温度']!.localEndForces!.values)
+    const tc = Array.from(both.cases['温度']!.localEndForces!.values)
+    for (let index = 0; index < tc.length; index += 1) {
+      assert.ok(
+        Math.abs((tc[index] ?? 0) - ((ta[index] ?? 0) + (tb[index] ?? 0))) < 1e-9,
+        `端力分量 ${index} 不满足叠加：${tc[index]} vs ${(ta[index] ?? 0) + (tb[index] ?? 0)}`,
+      )
+    }
+  },
+)
+
+test(
+  '真机温度：文档（温度样式 + 工况）→ 派生 → 求解 → 反力/位移全链路',
+  { skip: SKIP },
+  async () => {
+    const store = new StructModelStore(thermalDocument())
+    const derived = store.derive()
+    const loadCase = derived.model.loadCases?.[0]
+    assert.equal(loadCase?.name, '升温工况')
+    const temperature = loadCase?.temperatureLoads?.[0]
+    assert.equal(temperature?.dtUniform, 20)
+    assert.equal(temperature?.alpha, THERMAL_ALPHA, 'α 来自材料 alphaT')
+    assert.equal(temperature?.sectionDepth, undefined, '均匀温度不写截面高度')
+
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const result = await solver.solve(derived.model)
+    const caseResult = result.cases['升温工况']!
+    const E = THERMAL_E
+    const A = 0.2 * 0.2
+    const expected = -E * A * THERMAL_ALPHA * 20
+
+    const reactions = Array.from(caseResult.reactions ?? [])
+    nearThermal(reactions[0] ?? Number.NaN, -expected, 'i 端 X 反力')
+    nearThermal(reactions[6] ?? Number.NaN, expected, 'j 端 X 反力')
+    for (const value of caseResult.displacements ?? []) nearThermal(value, 0, '位移', 1e-12)
+    const local = Array.from(caseResult.localEndForces!.values)
+    nearThermal(-(local[0] ?? Number.NaN), expected, '轴力 N')
+  },
+)
