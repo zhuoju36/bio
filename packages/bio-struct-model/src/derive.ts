@@ -4317,7 +4317,8 @@ function pDeltaAnalysisOptions(
 }
 
 /** 单个 Rayleigh 系数：缺省 0；给出时必须有限且 ≥ 0。 */
-function rayleighCoefficient(value: unknown, field: string): number {  if (value === undefined) return 0
+function rayleighCoefficient(value: unknown, field: string): number {
+  if (value === undefined) return 0
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     throw new Error(
       `analysis-time-history-rayleigh-invalid: analysisConfig.timeHistory.${field}=` +

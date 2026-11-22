@@ -797,7 +797,7 @@ export class StructWorkbench implements StructAnalysisService {
     //
     // 组合叠加**不需要在这里判定**：非线性不是线性叠加问题，求解器只返回
     // 一条参考工况（同 modal / 时程），`cases` 里不会出现组合。
-    const nonlinearWarnings: string[] = []
+    const analysisWarnings: string[] = []
     if (analysisType === 'nonlinear-static') {
       const nonlinear = result.nonlinear
       if (nonlinear === undefined) {
@@ -843,7 +843,7 @@ export class StructWorkbench implements StructAnalysisService {
       }
       if (nonlinear.snapThroughSuspected === undefined) {
         // 旧内核没有稳定性诊断。缺省 = 未知：不能静默当成安全，也不能猜 false。
-        nonlinearWarnings.push(
+        analysisWarnings.push(
           '当前内核不提供稳定性诊断，无法确认结果是否落在跳跃后分支：' +
             '求解器没有返回 snapThroughSuspected（旧内核产物）。' +
             '不能把这份结果当作"已确认稳定"；请升级内核，或改用位移控制 / 屈曲分析复核。',
@@ -851,7 +851,7 @@ export class StructWorkbench implements StructAnalysisService {
       } else if (nonlinear.instabilityDetected === true) {
         // 路径连续、没有换支（位移控制越过极限点后的峰后段）：结果可以返回，
         // 但必须告诉用户"这已经是峰后（软化/不稳定）构形"。
-        nonlinearWarnings.push(
+        analysisWarnings.push(
           '已越过极限点，当前为峰后段：加载路径连续、未换支' +
             '（snapThroughSuspected=false），但切线刚度在加载过程中出现负主元，' +
             '位移/内力对应峰后（软化/不稳定）构形；用于设计前应复核承载力与稳定性，' +
@@ -859,7 +859,7 @@ export class StructWorkbench implements StructAnalysisService {
         )
       }
       if (nonlinear.instabilityWarning !== undefined) {
-        nonlinearWarnings.push(nonlinear.instabilityWarning)
+        analysisWarnings.push(nonlinear.instabilityWarning)
       }
     }
 
@@ -896,7 +896,7 @@ export class StructWorkbench implements StructAnalysisService {
         )
       }
       if (pDelta.nearCritical) {
-        nonlinearWarnings.push(
+        analysisWarnings.push(
           '位移放大接近临界，结果精度不足，建议做屈曲分析确认临界荷载。' +
             `（P-Δ 迭代 ${pDelta.iterations} 轮收敛，但内核判定 nearCritical=true；` +
             '此结果不得直接用于设计，应降低轴压或增大截面后重算，' +
@@ -929,7 +929,7 @@ export class StructWorkbench implements StructAnalysisService {
         ? { skippedCombinations: solverInput.skippedCombinations }
         : {}),
       // 结果可用但力学前提被突破时如实带出（缺省 = 没有警告，不是空数组）。
-      ...(nonlinearWarnings.length > 0 ? { warnings: nonlinearWarnings } : {}),
+      ...(analysisWarnings.length > 0 ? { warnings: analysisWarnings } : {}),
     }
 
     // 本次求解已经覆盖到当前文档，纵向失效标记可以清了；

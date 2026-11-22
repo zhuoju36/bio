@@ -823,7 +823,8 @@ function checkPDeltaOptions(raw: unknown, declaredType: string | undefined, add:
 }
 
 /** `numModes` 的存在性与合法性。 */
-function checkNumModes(  numModes: unknown,
+function checkNumModes(
+  numModes: unknown,
   declaredType: string | undefined,
   add: AddIssue,
 ): void {

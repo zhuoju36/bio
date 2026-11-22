@@ -2067,7 +2067,8 @@ function pDeltaOutcomeOf(result: FemrsPDeltaResult): PDeltaOutcome {
 }
 
 /** 可选布尔字段的类型守卫：`undefined` 合法（旧内核缺字段），其它非布尔值显式失败。 */
-function assertOptionalBoolean(name: string, value: unknown): void {  if (value !== undefined && typeof value !== 'boolean') {
+function assertOptionalBoolean(name: string, value: unknown): void {
+  if (value !== undefined && typeof value !== 'boolean') {
     throw new Error(
       `femrs 非线性结果的 ${name} 不是布尔值（${typeof value}）：` +
         '稳定性标志必须由内核给出 true/false；类型不符时无法判断结果是否落在跳跃后分支。',
