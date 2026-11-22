@@ -197,7 +197,9 @@ test('真机：门式刚架 run() → runChecks() 得到逐工况判据', { skip
     const run = await ctx.structAnalysis.run()
     assert.equal(run.solverId, 'femrs')
 
-    const results = ctx.structAnalysis.runChecks()
+    // 只取位移角条文：本文件验证的是"特化指标 → 位移角判定"这一条链；
+    // 抗弯强度 / 塑性铰复核的端到端见 strength-e2e.test.ts。
+    const results = ctx.structAnalysis.runChecks({ checkIds: [FRAME_DRIFT_RATIO_CHECK_ID] })
 
     // ── 判据结构 ──────────────────────────────────────────────
     assert.deepEqual(

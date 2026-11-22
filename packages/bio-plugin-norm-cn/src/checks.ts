@@ -199,3 +199,10 @@ export const storeyDriftRatioLimitCheck: CheckSpec = {
     return metrics.map(toCheckResult)
   },
 }
+
+/*
+ * GB 50017-2017 的两条承载力判据（钢梁抗弯、塑性铰容量复核）实现于
+ * `strength-checks.ts`。这里重新导出，让"本插件提供哪些条文"仍然只需看
+ * `checks.ts` 一处；实现文件单独拆开，避免 50011 的位移角样板被强度逻辑淹没。
+ */
+export * from './strength-checks.ts'

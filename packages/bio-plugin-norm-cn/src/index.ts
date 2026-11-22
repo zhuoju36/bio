@@ -33,10 +33,16 @@ import type { CheckSpec } from '@zhuoju36/bio-struct-analysis'
 // 装配时槽位由装配根创建，本插件只 inject 名字（cordis 的字符串依赖）。
 import type {} from '@zhuoju36/bio-plugin-struct-workbench'
 
-import { storeyDriftRatioLimitCheck } from './checks.ts'
+import {
+  plasticHingeConsistencyCheck,
+  steelBendingStrengthCheck,
+  storeyDriftRatioLimitCheck,
+} from './checks.ts'
 
 export * from './checks.ts'
 export * from './combinations.ts'
+export * from './strengths.ts'
+export * from './capacity.ts'
 
 /**
  * 本插件提供的全部验算规格（按计算书顺序）。
@@ -46,7 +52,11 @@ export * from './combinations.ts'
  *
  * 将来加条文时只往这里追加；`runChecks()` 的输出顺序就是这里的顺序。
  */
-export const CN_BUILDING_CHECKS: readonly CheckSpec[] = [storeyDriftRatioLimitCheck]
+export const CN_BUILDING_CHECKS: readonly CheckSpec[] = [
+  storeyDriftRatioLimitCheck,
+  steelBendingStrengthCheck,
+  plasticHingeConsistencyCheck,
+]
 
 /**
  * 中国建筑规范验算插件。
