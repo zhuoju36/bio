@@ -284,6 +284,31 @@ export interface FemrsModel {
     ojZ?: number,
   ): void
   /**
+   * 设置**沿杆长线性变化**的横向分布荷载（梯形 / 三角形）。
+   *
+   * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `set_frame_load` 与内核
+   * `frame3d.rs` 的"分布荷载的形函数与符号约定"为准：
+   *
+   *  - `comp`：局部平动方向，只能是 `"y"` 或 `"z"`（写成别的值内核报 `INVALID_MODEL`）；
+   *  - `q1` / `q2`：**两端集度**（N/m，沿局部 +y / +z），`q1` 在 `nodes[0]`
+   *    （`s = 0`）、`q2` 在 `nodes[1]`（`s = L`），中间按
+   *    `q(s) = q1 + (q2 − q1)·s/L` 线性变化；
+   *  - 三角形取 `q1 = 0`（或 `q2 = 0`）；`q1 == q2` 即均布，与 `addFrame3D`
+   *    的 `udlY/udlZ` 路径**逐位一致**（内核在均布时走改造前的闭式）；
+   *  - 一致节点荷载闭式：`f_v1 = L(7q1+3q2)/20`、`f_v2 = L(3q1+7q2)/20`、
+   *    `f_θ1 = +L²(3q1+2q2)/60`、`f_θ2 = −L²(2q1+3q2)/60`。
+   *
+   * ⚠️ **必须在 `addFrame3D` 之后调用**：单元要先存在（`UNKNOWN_ELEMENT`），
+   * 而重复调用会**覆盖**该方向此前的设置（含 `addFrame3D` 的 `udl_*`），
+   * 只覆盖被点名的方向。因此同一单元同一方向的多条 IR 荷载必须先在适配层
+   * 按两端分别叠加，不能依赖内核累加。
+   *
+   * 只对本适配层注册为有梯形入口的单元类型有效：共旋 / 集中塑性铰 / 壳 /
+   * Link 没有该入口（内核报 `NOT_IMPLEMENTED`），IR 校验已按类型拒绝 `ramp`。
+   */
+  setFrameLoad(id: number, comp: 'y' | 'z', q1: number, q2: number): void
+
+  /**
    * 添加**集中塑性铰空间梁柱单元**（材料非线性、小位移；双线性随动硬化）。
    *
    * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `add_frame3d_plastic` 为准：
