@@ -3348,7 +3348,12 @@ function withPlasticHinge(
     ...base,
     members: base.members.map((member) =>
       member.id === 3
-        ? { ...member, plasticHinge: plasticHinge as StructMember['plasticHinge'] }
+        ? {
+            ...member,
+            // `exactOptionalPropertyTypes` 下可选的 plasticHinge 不能是显式 undefined；
+            // 本辅助函数只用来挂合法对象（非法输入由各用例自己的断言覆盖）。
+            plasticHinge: plasticHinge as NonNullable<StructMember['plasticHinge']>,
+          }
         : member,
     ),
   }
