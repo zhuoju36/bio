@@ -18,6 +18,7 @@ import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struc
 import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
 
 import type {
+  FemrsArcLengthResult,
   FemrsBucklingResult,
   FemrsModalResult,
   FemrsNonlinearResult,
@@ -133,6 +134,14 @@ interface RecordedNonlinearCall {
   tolerance: number
 }
 
+/** 一次 `solveArcLength` 调用的参数记录。 */
+interface RecordedArcLengthCall {
+  maxSteps: number
+  maxIter: number
+  tolerance: number
+  psi: number
+}
+
 interface RecordedModel {
   ndf: number
   frames: RecordedFrame[]
@@ -157,6 +166,8 @@ interface RecordedModel {
   bucklingCalls: number[]
   /** `solveNonlinear` 收到的参数（按调用顺序）。 */
   nonlinearCalls: RecordedNonlinearCall[]
+  /** `solveArcLength` 收到的参数（按调用顺序）。 */
+  arcLengthCalls: RecordedArcLengthCall[]
   /** `solvePDelta` 收到的参数（按调用顺序）。 */
   pDeltaCalls: { maxIter: number; tolerance: number }[]
   /** `addPattern` 收到的时程荷载（按调用顺序）。 */
@@ -191,6 +202,8 @@ function makeFakeModule(
     readonly transient?: FemrsTransientResult
     /** `solveNonlinear` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
     readonly nonlinear?: FemrsNonlinearResult
+    /** `solveArcLength` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
+    readonly arcLength?: FemrsArcLengthResult
     /** `solvePDelta` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
     readonly pDelta?: FemrsPDeltaResult
     /** 静力结果的弹簧反力；缺省 = 旧产物没有该字段。 */
@@ -225,6 +238,7 @@ function makeFakeModule(
     modalCalls: number[] = []
     bucklingCalls: number[] = []
     nonlinearCalls: RecordedNonlinearCall[] = []
+    arcLengthCalls: RecordedArcLengthCall[] = []
     pDeltaCalls: { maxIter: number; tolerance: number }[] = []
     patterns: { node: number; comp: number; kind: string; a: number; b: number; c: number }[] = []
     transientCalls: {
@@ -483,6 +497,20 @@ function makeFakeModule(
         )
       }
       return options.pDelta
+    }
+    solveArcLength(
+      maxSteps: number,
+      maxIter: number,
+      tolerance: number,
+      psi: number,
+    ): FemrsArcLengthResult {
+      this.arcLengthCalls.push({ maxSteps, maxIter, tolerance, psi })
+      if (options.arcLength === undefined) {
+        throw new Error(
+          '替身模块没有配置弧长法结果：适配层不应在非 arc-length 模型上调用 solveArcLength',
+        )
+      }
+      return options.arcLength
     }
   }
 
@@ -2960,11 +2988,19 @@ test('求解：buckling 的参考工况带 gravity 时显式失败（内核不�
   )
 })
 
-test('求解：supportedAnalysisTypes 声明 linear / nonlinear-static / p-delta / modal / buckling / time-history', () => {
+test('求解：supportedAnalysisTypes 声明 linear / nonlinear-static / arc-length / p-delta / modal / buckling / time-history', () => {
   const solver = new FemrsSolver({ load: () => Promise.reject(new Error('不加载')) })
   assert.deepEqual(
     [...solver.supportedAnalysisTypes!],
-    ['linear', 'nonlinear-static', 'p-delta', 'modal', 'buckling', 'time-history'],
+    [
+      'linear',
+      'nonlinear-static',
+      'arc-length',
+      'p-delta',
+      'modal',
+      'buckling',
+      'time-history',
+    ],
   )
 })
 
@@ -3298,6 +3334,52 @@ function fakeNonlinearResult(
   }
 }
 
+/** 与非线性同一根悬臂，只把分析类型换成 arc-length（单元仍是共旋）。 */
+function arcLengthCantileverModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  return { ...nonlinearCantileverModel(), analysisType: 'arc-length', ...overrides }
+}
+
+/**
+ * 替身的弧长结果：3 个路径点（λ = 0 → 1 → 0.6）。
+ *
+ * 第 2 点（下标 1）λ 最大 = 1，之后下降到 0.6：模拟**越过极限点**的路径。
+ * 末态 = 最后一点（λ=0.6），与"设计荷载下的静力解"理所当然不同——这正是
+ * 契约要表达的东西（末态不是 λ=1）。
+ */
+function fakeArcLengthResult(
+  overrides: Partial<FemrsArcLengthResult> = {},
+): FemrsArcLengthResult {
+  const finalDisplacements = new Float64Array(12)
+  finalDisplacements[2] = -0.75 // 结点 2 的 Z 向位移（末态）
+  return {
+    steps: 2,
+    converged: true,
+    pointCount: 3,
+    loadFactors: Float64Array.from([0, 1, 0.6]),
+    displacementNorms: Float64Array.from([0, 0.5, 0.78]),
+    // 完整位移路径：本适配层不读它（只投影 λ 与范数），但形状必须齐全。
+    displacements: new Float64Array(36),
+    dofsPerPoint: 12,
+    finalDisplacements,
+    finalReactions: Float64Array.from([0, 0, 0, 0, 0, 0, 0, 0, 600, 0, 0, 0]),
+    // 载荷极限点是下标 1（λ=1）。
+    limitPoints: Uint32Array.from([1]),
+    ...overrides,
+  }
+}
+
+/** 端力三件套与非线性同口径（共旋单元 → 全局节点分量），单独补以免上面太挤。 */
+function fakeArcLengthWithEndForces(
+  overrides: Partial<FemrsArcLengthResult> = {},
+): FemrsArcLengthResult {
+  return {
+    ...fakeArcLengthResult(overrides),
+    elementForces: Float64Array.from(Array.from({ length: 12 }, (_, i) => i + 1)),
+    elementForceOffsets: Uint32Array.from([0, 12]),
+    elementIds: Uint32Array.from([1]),
+  }
+}
+
 test('非线性静力：用 addFrame3DCorotational 建模型，不传 udl / hinge / density / 剪切面积', async () => {
   const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
   const solver = new FemrsSolver({ load: () => module as never })
@@ -3602,6 +3684,202 @@ test('非线性静力：内核没导出端力时 cases 不给 globalEndForces（
     nonlinearCantileverModel(),
   )
   assert.equal(solved.cases['恒载']!.globalEndForces, undefined)
+})
+
+/* ────────────────────────── 弧长法（arc-length） ────────────────────────── */
+
+test('弧长法：用共旋单元建模型、只施加单条参考工况，缺省参数按 100/50/1e-8/0.1 传给内核', async () => {
+  const { module, models } = makeFakeModule({ arcLength: fakeArcLengthWithEndForces() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(arcLengthCantileverModel())
+
+  const model = models[0]!
+  assert.equal(model.frames.length, 0, '弧长法与非线性共用共旋单元装配，不走线性 addFrame3D')
+  assert.equal(model.corotationalFrames.length, 1)
+  const frame = model.corotationalFrames[0]!
+  assert.equal(frame.udlY, undefined, '共旋单元没有 udl 入口')
+  assert.equal(frame.density, undefined, '弧长求解没有重力项')
+  assert.deepEqual(
+    model.loads.map((load) => [load.node, load.comp, load.value]),
+    [[2, 2, -1000]],
+    '参考荷载必须通过 addLoad 施加（路径点实际荷载 = λ·F_ref）',
+  )
+  assert.deepEqual(model.arcLengthCalls, [
+    { maxSteps: 100, maxIter: 50, tolerance: 1e-8, psi: 0.1 },
+  ])
+
+  // cases 只放一条参考工况（弧长法不按工况叠加），且是**末态**。
+  assert.deepEqual(Object.keys(result.cases), ['恒载'])
+  const caseResult = result.cases['恒载']!
+  assert.equal(caseResult.displacements, result.arcLength?.finalDisplacements)
+  assert.equal(caseResult.reactions, result.arcLength?.finalReactions)
+  assert.deepEqual(
+    caseResult.globalEndForces?.bases,
+    ['global'],
+    '共旋单元端力是全局节点分量（与 nonlinear-static 同口径）',
+  )
+})
+
+test('弧长法：显式路径参数原样传给内核（不替调用方归一化）', async () => {
+  const { module, models } = makeFakeModule({ arcLength: fakeArcLengthWithEndForces() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    arcLengthCantileverModel({
+      analysisOptions: {
+        arcLength: { maxSteps: 150, maxIter: 40, tolerance: 1e-10, psi: 0.05 },
+      },
+    }),
+  )
+  assert.deepEqual(models[0]!.arcLengthCalls, [
+    { maxSteps: 150, maxIter: 40, tolerance: 1e-10, psi: 0.05 },
+  ])
+})
+
+test('弧长法：结果映射为 ArcLengthOutcome（路径 / 极限点 / 末态），不吐完整位移路径', async () => {
+  const { module } = makeFakeModule({ arcLength: fakeArcLengthWithEndForces() })
+  const result = await new FemrsSolver({ load: () => module as never }).solve(
+    arcLengthCantileverModel(),
+  )
+  const arcLength = result.arcLength
+  assert.ok(arcLength !== undefined, '必须返回 ArcLengthOutcome')
+  assert.equal(arcLength.steps, 2)
+  assert.equal(arcLength.converged, true)
+  assert.deepEqual(
+    arcLength.path,
+    [
+      { loadFactor: 0, displacementNorm: 0 },
+      { loadFactor: 1, displacementNorm: 0.5 },
+      { loadFactor: 0.6, displacementNorm: 0.78 },
+    ],
+    'path 只投影 λ 与位移范数',
+  )
+  assert.equal(arcLength.limitPointDetected, true)
+  assert.deepEqual(arcLength.limitPoint, { loadFactor: 1, displacementNorm: 0.5 })
+  assert.equal(arcLength.finalDisplacements[2], -0.75)
+  // 完整路径（36 个数）不在契约里；`path` 的每项只有两个字段。
+  for (const point of arcLength.path) {
+    assert.deepEqual(Object.keys(point).sort(), ['displacementNorm', 'loadFactor'])
+  }
+})
+
+test('弧长法：内核没报极限点 → limitPointDetected=false 且 limitPoint 缺省（不是 0）', async () => {
+  const { module } = makeFakeModule({
+    arcLength: fakeArcLengthWithEndForces({ limitPoints: new Uint32Array() }),
+  })
+  const result = await new FemrsSolver({ load: () => module as never }).solve(
+    arcLengthCantileverModel(),
+  )
+  assert.equal(result.arcLength?.limitPointDetected, false)
+  assert.equal(result.arcLength?.limitPoint, undefined, '缺省 = 没检测到，不是"极限点为零"')
+})
+
+test('弧长法：converged=false 时已走过的路径仍然返回（交编排层判失败）', async () => {
+  const { module } = makeFakeModule({
+    arcLength: fakeArcLengthWithEndForces({ converged: false }),
+  })
+  const result = await new FemrsSolver({ load: () => module as never }).solve(
+    arcLengthCantileverModel(),
+  )
+  assert.equal(result.arcLength?.converged, false)
+  assert.equal(result.arcLength?.path.length, 3, '提前结束时已收敛的路径仍然有效')
+})
+
+test('弧长法：结果形状不符时显式失败（不按错位下标配 λ 与位移范数）', async () => {
+  const badPointCount = fakeArcLengthWithEndForces({ pointCount: 4 })
+  await assert.rejects(
+    () =>
+      new FemrsSolver({
+        load: () => makeFakeModule({ arcLength: badPointCount }).module as never,
+      }).solve(arcLengthCantileverModel()),
+    /pointCount/,
+  )
+
+  const badFactors = fakeArcLengthWithEndForces({
+    loadFactors: Float64Array.from([0, 1]),
+  })
+  await assert.rejects(
+    () =>
+      new FemrsSolver({
+        load: () => makeFakeModule({ arcLength: badFactors }).module as never,
+      }).solve(arcLengthCantileverModel()),
+    /loadFactors/,
+  )
+
+  const badLimit = fakeArcLengthWithEndForces({ limitPoints: Uint32Array.from([9]) })
+  await assert.rejects(
+    () =>
+      new FemrsSolver({
+        load: () => makeFakeModule({ arcLength: badLimit }).module as never,
+      }).solve(arcLengthCantileverModel()),
+    /极限点下标/,
+  )
+})
+
+test('弧长法：非零指定位移 → 显式失败（内核要求单一参考荷载比例加载）', async () => {
+  const { module } = makeFakeModule({ arcLength: fakeArcLengthWithEndForces() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () =>
+      solver.solve(
+        arcLengthCantileverModel({
+          restraints: [
+            { node: 1, fixed: 0b111111, settlement: [0, -0.01, 0, 0, 0, 0] },
+          ],
+        }),
+      ),
+    /solveArcLength|单一参考荷载/,
+  )
+})
+
+test('弧长法：非零节点弹簧 → 显式失败（弧长装配不含节点弹簧）', async () => {
+  const { module } = makeFakeModule({ arcLength: fakeArcLengthWithEndForces() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () =>
+      solver.solve(
+        arcLengthCantileverModel({
+          restraints: [{ node: 1, fixed: 0b111111, springs: [0, 0, 5e6, 0, 0, 0] }],
+        }),
+      ),
+    /弧长法|solveArcLength/,
+  )
+})
+
+test('弧长法：多个工况 → 显式失败（一次只跑一条参考工况）；caseName 可指定', async () => {
+  const { module } = makeFakeModule({ arcLength: fakeArcLengthWithEndForces() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const twoCases = arcLengthCantileverModel({
+    loadCases: [
+      { name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }] },
+      { name: '活载', forces: [{ node: 2, dof: 2, value: -500 }] },
+    ],
+  })
+  await assert.rejects(() => solver.solve(twoCases), /一次只跑一条工况/)
+
+  const result = await solver.solve(twoCases, { caseName: '活载' })
+  assert.deepEqual(Object.keys(result.cases), ['活载'], 'caseName 指定的工况成为参考荷载')
+})
+
+test('弧长法：非法路径参数显式失败（内核会静默退回缺省，必须在这里挡住）', async () => {
+  const { module } = makeFakeModule({ arcLength: fakeArcLengthWithEndForces() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  for (const [arcLength, pattern] of [
+    [{ maxSteps: 0 }, /arc-length-max-steps-invalid|maxSteps/],
+    [{ maxIter: 0 }, /arc-length-max-iter-invalid|maxIter/],
+    [{ tolerance: 0 }, /arc-length-tolerance-invalid|tolerance/],
+    [{ psi: 0 }, /arc-length-psi-invalid|psi/],
+  ] as const) {
+    await assert.rejects(
+      () =>
+        solver.solve(
+          arcLengthCantileverModel({
+            analysisOptions: { arcLength },
+          }),
+        ),
+      pattern,
+      `arcLength=${JSON.stringify(arcLength)} 必须显式失败`,
+    )
+  }
 })
 
 /* ────────── 真机对拍：几何非线性静力（需 femrs 的 WASM 产物） ────────── */
@@ -4066,6 +4344,299 @@ test(
     )
     // 正常返回：位移仍是有限、量级正确的大位移解。
     assert.ok(tip > 0.2 && tip < 0.3, `端部 δ/L=${tip} 不在 20–30%`)
+  },
+)
+
+/* ───────────────── 真机对拍：弧长法（需 femrs 的 WASM 产物） ───────────────── */
+
+/**
+ * 两杆浅拱（与 femrs `tests/arc_length.rs::build_arch` 同一几何与材料）。
+ *
+ * 两根共旋桁架在顶点相会，每结点 3 自由度；顶点只放开竖向（y），其余全部固定，
+ * 所以自由自由度只有 1 个——正好是一个"载荷因子 λ 与顶点位移 w"的单参数路径，
+ * 便于与闭合解逐点对拍。
+ *
+ * 闭合解（对称失稳前的主路径）：
+ * ```text
+ * l0 = √(A² + H²)                     杆长
+ * l(w) = √(A² + (H − w)²)             顶点下沉 w 后的杆长
+ * P(w) = 2·E·A_sec·(l(w) − l0)·(H − w) / (l0·l(w))     （向下为正）
+ * ```
+ * 这条曲线在 `P_cr` 处取极大，`w_cr` 是极限点位移（见 {@link archCritical}）。
+ */
+const ARCH_A = 10
+const ARCH_H = 1
+const ARCH_E = 200e9
+const ARCH_AREA = 0.01
+
+function archL0(): number {
+  return Math.hypot(ARCH_A, ARCH_H)
+}
+
+/** 闭合解荷载（向下为正，N）。 */
+function archLoad(w: number): number {
+  const l0 = archL0()
+  const l = Math.hypot(ARCH_A, ARCH_H - w)
+  return (2 * ARCH_E * ARCH_AREA * (l - l0) * (ARCH_H - w)) / (l0 * l)
+}
+
+/** 闭合解临界点 `(P_cr, w_cr)`。 */
+function archCritical(): { pCr: number; wCr: number } {
+  const l0 = archL0()
+  const lCr = Math.cbrt(l0 * ARCH_A * ARCH_A)
+  const xCr = Math.sqrt(lCr * lCr - ARCH_A * ARCH_A)
+  const pCr = ((2 * ARCH_E * ARCH_AREA) / l0) * xCr * (l0 / lCr - 1)
+  return { pCr, wCr: ARCH_H - xCr }
+}
+
+/** 两杆浅拱的 IR：参考荷载 `pRef` 作用在顶点竖向（向下为负 y）。 */
+function shallowArchIr(
+  pRef: number,
+  options: {
+    readonly analysisType: 'arc-length' | 'nonlinear-static'
+    readonly arcLength?: { maxSteps?: number; maxIter?: number; tolerance?: number; psi?: number }
+    readonly nonlinear?: { loadSteps?: number; maxIter?: number; tolerance?: number }
+  },
+): AnalysisModel {
+  return {
+    dofs: 3,
+    nodes: [
+      { id: 1, coords: [-ARCH_A, 0, 0] },
+      { id: 2, coords: [ARCH_A, 0, 0] },
+      { id: 3, coords: [0, ARCH_H, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'truss-corotational',
+        nodes: [1, 3],
+        props: { E: ARCH_E, A: ARCH_AREA },
+      },
+      {
+        id: 2,
+        type: 'truss-corotational',
+        nodes: [2, 3],
+        props: { E: ARCH_E, A: ARCH_AREA },
+      },
+    ],
+    restraints: [
+      // 两脚全固定；顶点只放开竖向（y），uX/uZ 固定（对称）。
+      { node: 1, fixed: 0b111 },
+      { node: 2, fixed: 0b111 },
+      { node: 3, fixed: 0b101 },
+    ],
+    loadCases: [{ name: '顶点荷载', forces: [{ node: 3, dof: 1, value: -pRef }] }],
+    analysisType: options.analysisType,
+    ...(options.arcLength === undefined ? {} : { analysisOptions: { arcLength: options.arcLength } }),
+    ...(options.nonlinear === undefined ? {} : { analysisOptions: { nonlinear: options.nonlinear } }),
+  }
+}
+
+test(
+  '真机：两杆浅拱的弧长路径跨过极限点，limitPoint 与闭合解 P_cr 对拍（< 1e-3）',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    const { pCr } = archCritical()
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }),
+    })
+    // 参考荷载 = 闭合解临界荷载 ⇒ 极限点的 λ 应 ≈ 1。
+    const result = await solver.solve(
+      shallowArchIr(pCr, {
+        analysisType: 'arc-length',
+        arcLength: { maxSteps: 150, maxIter: 40, psi: 0.05 },
+      }),
+    )
+    const outcome = result.arcLength
+    assert.ok(outcome !== undefined, '弧长法必须返回 arcLength 结果')
+    assert.equal(outcome.converged, true, '应走满请求的 150 步')
+    assert.equal(outcome.path[0]?.loadFactor, 0, '路径首点必须是未变形状态（λ=0）')
+    assert.equal(outcome.steps, outcome.path.length - 1)
+
+    // 1) 极限点：首个 λ 局部极大 × 参考荷载 ≈ 闭合解 P_cr。
+    assert.equal(outcome.limitPointDetected, true, '浅拱越过极限点，必须被识别')
+    const limit = outcome.limitPoint
+    assert.ok(limit !== undefined)
+    const pLimit = limit.loadFactor * pCr
+    const relative = Math.abs(pLimit - pCr) / pCr
+    t.diagnostic(
+      `浅拱闭合解 P_cr=${pCr.toExponential(6)} N，w_cr=${archCritical().wCr.toFixed(6)} m；` +
+        `弧长法离散极限点 λ=${limit.loadFactor.toFixed(6)}（P=${pLimit.toExponential(6)} N），` +
+        `相对误差 ${relative.toExponential(3)}，共 ${outcome.steps} 步`,
+    )
+    assert.ok(relative < 1e-3, `极限荷载相对误差 ${relative.toExponential(3)} 超过 1e-3`)
+    // 极限点位移范数 = |w|（单自由度）；闭合解 w_cr 应落在同一量级（离散点略低）。
+    assert.ok(limit.displacementNorm > 0, '极限点的位移范数必须为正')
+
+    // 2) 越过极限点后 λ 必须下降（不换支），这是弧长法存在的意义。
+    const after = outcome.path.slice(outcome.path.indexOf(limit) + 1)
+    const minAfter = Math.min(...after.map((point) => point.loadFactor))
+    t.diagnostic(`极限点之后 λ 最低 ${minAfter.toFixed(6)}（峰值的 ${(100 * minAfter / limit.loadFactor).toFixed(1)}%）`)
+    assert.ok(minAfter < 0.5 * limit.loadFactor, '越过极限点后 λ 应显著下降')
+  },
+)
+
+test(
+  '真机：浅拱弧长末态与"同 λ 的载荷控制"解一致（< 1e-6）',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    const { pCr } = archCritical()
+    // 参考荷载取 P_cr/2：λ=1 远在极限点（λ=2）之前，载荷控制能稳定收敛。
+    // psi=1 ⇒ 首步预测 Δλ=1，一步就走到 λ≈1（Newton 修正后略有偏差，读末态 λ）。
+    const pRef = pCr / 2
+    const solverFor = () =>
+      new FemrsSolver({ load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }) })
+    const arcResult = await solverFor().solve(
+      shallowArchIr(pRef, {
+        analysisType: 'arc-length',
+        arcLength: { maxSteps: 1, maxIter: 50, tolerance: 1e-10, psi: 1 },
+      }),
+    )
+    const arc = arcResult.arcLength
+    assert.ok(arc !== undefined)
+    assert.equal(arc.converged, true)
+    const lambdaLast = arc.path.at(-1)?.loadFactor
+    assert.ok(lambdaLast !== undefined)
+    // 顶点是结点 id 3 → 数组下标 (3−1)·dofs + 1 = 7（dofs=3，竖向是分量 1）。
+    const apexDisplacement = arc.finalDisplacements[7]
+    assert.ok(apexDisplacement !== undefined)
+    t.diagnostic(
+      `浅拱单步弧长：λ_last=${lambdaLast.toFixed(8)}（参考荷载 P_cr/2），` +
+        `末态顶点位移 ${apexDisplacement.toExponential(9)} m`,
+    )
+
+    // 同一 λ 下的载荷控制解：两者解的是同一个平衡方程，差应只有 Newton 容差量级。
+    const nonlinearResult = await solverFor().solve(
+      shallowArchIr(lambdaLast * pRef, {
+        analysisType: 'nonlinear-static',
+        nonlinear: { loadSteps: 5, maxIter: 50, tolerance: 1e-10 },
+      }),
+    )
+    const controlled = nonlinearResult.nonlinear
+    assert.ok(controlled !== undefined)
+    assert.equal(controlled.converged, true)
+
+    const scale = Math.max(
+      ...[...controlled.displacements].map((value) => Math.abs(value)),
+      1e-30,
+    )
+    let maxDiff = 0
+    for (let index = 0; index < controlled.displacements.length; index++) {
+      const lhs = arc.finalDisplacements[index]
+      const rhs = controlled.displacements[index]
+      assert.ok(lhs !== undefined && rhs !== undefined)
+      maxDiff = Math.max(maxDiff, Math.abs(lhs - rhs))
+    }
+    t.diagnostic(
+      `同 λ 下弧长末态 vs 载荷控制：max|Δu|=${maxDiff.toExponential(3)} m` +
+        `（位移量级 ${scale.toExponential(3)}），相对 ${(maxDiff / scale).toExponential(3)}`,
+    )
+    assert.ok(
+      maxDiff / scale < 1e-6,
+      `弧长与载荷控制的相对差 ${(maxDiff / scale).toExponential(3)} 应 < 1e-6`,
+    )
+  },
+)
+
+/**
+ * 无极限点的悬臂大挠度 IR（与非线性真机算例同一根梁，只换分析类型）。
+ *
+ * 悬臂的荷载-挠度曲线单调上升，不存在极限点——正好用来验证"`limitPointDetected`
+ * 为 false 不是缺陷"，以及"末态与同 λ 的载荷控制解一致"。
+ */
+function arcLengthCantileverIr(
+  load: number,
+  options: {
+    readonly analysisType: 'arc-length' | 'nonlinear-static'
+    readonly arcLength?: { maxSteps?: number; maxIter?: number; tolerance?: number; psi?: number }
+    readonly nonlinear?: { loadSteps?: number; maxIter?: number; tolerance?: number }
+  },
+): AnalysisModel {
+  const base = cantileverIr({
+    segments: 10,
+    type: 'frame3d-corotational',
+    b: NL_B,
+    h: NL_H,
+    loadDof: 2,
+    load,
+  })
+  return {
+    ...base,
+    analysisType: options.analysisType,
+    ...(options.arcLength === undefined ? {} : { analysisOptions: { arcLength: options.arcLength } }),
+    ...(options.nonlinear === undefined ? {} : { analysisOptions: { nonlinear: options.nonlinear } }),
+  }
+}
+
+test(
+  '真机：无极限点的 30% 悬臂 → limitPointDetected=false，末态与同 λ 的 nonlinear-static 一致（< 1e-6）',
+  { skip: NONLINEAR_SKIP },
+  async (t) => {
+    // α = P·L²/(E·I) = 0.75 对应 δ/L ≈ 0.2356（20–30% 区间的强非线性悬臂）。
+    const p = (0.75 * NL_E * NL_IY) / NL_SPAN ** 2
+    const solverFor = () =>
+      new FemrsSolver({ load: createNodeLoader({ modulePath: NONLINEAR_FEMRS_PATH! }) })
+
+    const arcResult = await solverFor().solve(
+      arcLengthCantileverIr(-p, {
+        analysisType: 'arc-length',
+        arcLength: { maxSteps: 6, maxIter: 50, tolerance: 1e-10, psi: 0.1 },
+      }),
+    )
+    const arc = arcResult.arcLength
+    assert.ok(arc !== undefined)
+    assert.equal(arc.converged, true)
+    assert.equal(arc.limitPointDetected, false, '悬臂无极限点：不能因为走完了 6 步就报极限点')
+    assert.equal(arc.limitPoint, undefined)
+
+    // λ 单调不减（没有下降段）。
+    for (let index = 1; index < arc.path.length; index++) {
+      const previous = arc.path[index - 1]?.loadFactor
+      const current = arc.path[index]?.loadFactor
+      assert.ok(previous !== undefined && current !== undefined)
+      assert.ok(current >= previous, `第 ${index} 点 λ 下降（${previous} → ${current}）：无极限点算例不应出现`)
+    }
+
+    const lastPoint = arc.path.at(-1)
+    assert.ok(lastPoint !== undefined, '路径至少含未变形首点')
+    const lambdaLast = lastPoint.loadFactor
+    const tipDisplacement = arc.finalDisplacements[10 * 6 + 2]
+    assert.ok(tipDisplacement !== undefined)
+    t.diagnostic(
+      `30% 悬臂弧长：${arc.steps} 步，λ_last=${lambdaLast.toFixed(8)}，` +
+        `末态端部 u_z=${tipDisplacement.toExponential(9)} m`,
+    )
+
+    // 同一 λ 下用载荷控制再解一次：同一个平衡方程，差应只有容差量级。
+    const nonlinearResult = await solverFor().solve(
+      arcLengthCantileverIr(lambdaLast * -p, {
+        analysisType: 'nonlinear-static',
+        nonlinear: { loadSteps: 20, maxIter: 50, tolerance: 1e-10 },
+      }),
+    )
+    const controlled = nonlinearResult.nonlinear
+    assert.ok(controlled !== undefined)
+    assert.equal(controlled.converged, true)
+
+    const scale = Math.max(
+      ...[...controlled.displacements].map((value) => Math.abs(value)),
+      1e-30,
+    )
+    let maxDiff = 0
+    for (let index = 0; index < controlled.displacements.length; index++) {
+      const lhs = arc.finalDisplacements[index]
+      const rhs = controlled.displacements[index]
+      assert.ok(lhs !== undefined && rhs !== undefined)
+      maxDiff = Math.max(maxDiff, Math.abs(lhs - rhs))
+    }
+    t.diagnostic(
+      `同 λ 下弧长末态 vs 载荷控制：max|Δu|=${maxDiff.toExponential(3)} m` +
+        `（位移量级 ${scale.toExponential(3)}），相对 ${(maxDiff / scale).toExponential(3)}`,
+    )
+    assert.ok(
+      maxDiff / scale < 1e-6,
+      `弧长与载荷控制的相对差 ${(maxDiff / scale).toExponential(3)} 应 < 1e-6`,
+    )
   },
 )
 

@@ -220,6 +220,60 @@ export interface FemrsNonlinearResult {
   readonly warning?: string
 }
 
+/**
+ * **弧长法分析结果**（`solveArcLength`；对应内核 `solve_arc_length`）。
+ *
+ * 与 {@link FemrsNonlinearResult} 的**形状差异来自问题本身**：弧长法没有目标
+ * 载荷因子 λ，结果是一条**路径**（每个路径点的 λ 与位移），末态只是最后一点。
+ * 跨 wasm 边界返回时路径按**点行主序扁平化**（`Vec<Vec<f64>>` 会变成上百个
+ * 小数组，GC 压力大且每次读取都要跨边界拷贝）；端力与末态结果仍是 CSR / 扁平数组。
+ *
+ * 字段名对齐内核 `ArcLengthResult`（见 `femrs/crates/fem-wasm/pkg/femrs.d.ts`）。
+ */
+export interface FemrsArcLengthResult {
+  /** 成功完成的增量步数（= {@link pointCount} − 1）。 */
+  readonly steps: number
+  /**
+   * 是否完成了请求的 `maxSteps` 步。
+   *
+   * **不是**"收敛到 λ=1"：弧长法没有目标载荷。`false` 表示某步折半重试仍不收敛
+   * 而提前结束，此时已收敛的路径仍然有效（原因见 {@link failure}）。
+   */
+  readonly converged: boolean
+  /** 路径点数（= `steps + 1`，含 λ=0 的初始点）。 */
+  readonly pointCount: number
+  /** 每个路径点的载荷因子（长度 = {@link pointCount}；首元素 0）。 */
+  readonly loadFactors: Float64Array
+  /** 每个路径点的总自由度位移范数 `‖u_k‖`（长度 = {@link pointCount}）。 */
+  readonly displacementNorms: Float64Array
+  /**
+   * **扁平化**位移路径（长度 = `pointCount * dofsPerPoint`，点行主序）。
+   *
+   * 本适配层只把它当"末态的来源"读取；整条路径不跨层传输（见 `ArcLengthOutcome`）。
+   */
+  readonly displacements: Float64Array
+  /** 每个路径点的自由度数（{@link displacements} 的行宽）。 */
+  readonly dofsPerPoint: number
+  /** **末态**位移（长度 = 总自由度数）。 */
+  readonly finalDisplacements: Float64Array
+  /** **末态**反力（仅被约束自由度非零）。 */
+  readonly finalReactions: Float64Array
+  /**
+   * 载荷极限点在路径里的下标（λ 的局部极大；长度 = 极限点个数，升序）。
+   *
+   * 空数组 = **没有检测到**极限点；不证明结构没有极限点——可能只是步数不够。
+   */
+  readonly limitPoints: Uint32Array
+  /** 末态逐单元端力（CSR values，与 {@link elementIds} 一一对应）。 */
+  readonly elementForces?: Float64Array
+  /** 末态端力偏移（长度 = 单元数 + 1，首元素 0）。 */
+  readonly elementForceOffsets?: Uint32Array
+  /** 末态单元编号（顺序 = `Model::elements`）。 */
+  readonly elementIds?: Uint32Array
+  /** 提前结束（`converged === false`）时的可操作原因；`undefined` = 无。 */
+  readonly failure?: string
+}
+
 /** femrs 的模型对象。 */
 export interface FemrsModel {
   addNode(id: number, x: number, y: number, z: number): void
@@ -538,6 +592,38 @@ export interface FemrsModel {
     maxIter: number,
     tolerance: number,
   ): FemrsNonlinearResult
+  /**
+   * **弧长法静力分析**（Crisfield 球面弧长）：跟踪越过极限点的**完整**平衡路径；
+   * 对应内核 `solve_arc_length`（JS 名 `solveArcLength`）。
+   *
+   * ## 与 {@link solveNonlinear} 的本质区别
+   *
+   * - `solveNonlinear`：**载荷控制**——λ 是给定的，必须走到 1；给定荷载超过极限
+   *   荷载时主路径上无解，Newton 可能静默跳到"跳跃后"的分支（`snapThroughSuspected`）。
+   * - `solveArcLength`：把 λ 也当未知量，用弧长约束补一个方程。因此 λ 可以
+   *   **下降、甚至反号**，能连续跟踪极限点、下降段与二次上升段，不会换支。
+   *
+   * ## 参数
+   *
+   * - `maxSteps`：最大增量步数（`0` → 内核缺省 100）；
+   * - `maxIter`：每步最大 Newton 迭代（`0` → 缺省 50）；
+   * - `tolerance`：残差相对容差（`0` → 缺省 1e-8）；
+   * - `psi`：**首个增量步的载荷因子**（`≤ 0` 或非有限 → 缺省 0.1）。
+   *
+   * `addLoad` 给出的是**参考荷载** `F_ref`：路径点上的实际荷载 = `λ·F_ref`。
+   *
+   * ## 错误
+   *
+   * 无自由自由度、参考荷载在自由自由度上恒为 0、**非零指定位移**（弧长法要求
+   * 比例加载的单一参考荷载向量）、初始切线奇异（机构）。某步折半重试仍不收敛时
+   * **不抛错**，返回 `converged === false` + 已收敛路径 + `failure` 文案。
+   */
+  solveArcLength(
+    maxSteps: number,
+    maxIter: number,
+    tolerance: number,
+    psi: number,
+  ): FemrsArcLengthResult
   /**
    * **P-Δ（二阶）分析**（线性单元 + 几何刚度 `K_g` 迭代）；
    * 对应内核 `solve_p_delta`（JS 名 `solvePDelta`）。
