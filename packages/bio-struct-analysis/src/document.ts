@@ -567,7 +567,8 @@ export type SectionShape =
  *
  * `A/Iu/Iv/J` 是刚度矩阵必需的，给出 `properties` 时四项必须齐全且为正；
  * 其余是验算用的（数据清单 §2② 的"截面模量 / 剪切面积 / 塑性发展系数"）。
- * 单位：`A/Asu/Asv` m²，`Iu/Iv/J` m⁴，`Wu/Wv` m³，`gammaU/gammaV` 无量纲。
+ * 单位：`A/Asu/Asv` m²，`Iu/Iv/J` m⁴，`Wu/Wv/WplU/WplV` m³，
+ * `gammaU/gammaV` 无量纲。
  */
 export interface SectionProperties {
   /** 截面面积（m²）。 */
@@ -582,6 +583,22 @@ export interface SectionProperties {
   readonly Wu?: number
   /** 绕 v 轴截面模量（m³）。 */
   readonly Wv?: number
+  /**
+   * 绕 u 轴的**塑性截面模量**（m³）：`W_pl = ∫|y − y_pna| dA`，即塑性中性轴两侧
+   * 面积矩之和。`M_p = W_pl·f_y` 里的几何因子。
+   *
+   * 它是**几何量、与材料无关**（强度 `f_y` / 分项系数属于规范插件，ADR-0018）：
+   * 单材料截面由形状注册表算出（见 `section-shapes.ts` 的 `WplU/WplV`）；
+   * 组合截面的"塑性中性轴"取决于各材料强度比，没有单一定义，注册表显式不给。
+   * 给出时必须是正的有限数；派生把它原样写进 `props.WplU`（显式特性路径下
+   * `properties` 权威），验算插件从这里取，**不再自己按 `W·γ` 猜**。
+   */
+  readonly WplU?: number
+  /**
+   * 绕 v 轴的塑性截面模量（m³）。口径与 {@link WplU} 相同：
+   * 几何量、与材料无关，单位 m³。
+   */
+  readonly WplV?: number
   /** u 向剪切面积（m²）。 */
   readonly Asu?: number
   /** v 向剪切面积（m²）。 */
