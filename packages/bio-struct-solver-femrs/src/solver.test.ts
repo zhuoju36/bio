@@ -161,6 +161,8 @@ interface RecordedModel {
   frameLoads: { id: number; comp: string; q1: number; q2: number }[]
   /** `setElementTemperature` 收到的温度状态（按调用顺序）。 */
   temperatures: { id: number; dtUniform: number; dtGradient: number; alpha: number }[]
+  /** `setFrameSectionDepth` 收到的截面高度（按调用顺序）。 */
+  sectionDepths: { id: number; depth: number }[]
   gravity: number | undefined
   /** `solveModal` 收到的模态数（按调用顺序）。 */
   modalCalls: number[]
@@ -220,6 +222,11 @@ function makeFakeModule(
      * `false` 用来模拟"没有温度入口"的旧 femrs 产物。
      */
     readonly withSetElementTemperature?: boolean
+    /**
+     * 是否提供 `setFrameSectionDepth`（温度梯度用的真实截面高度入口）；缺省 `true`。
+     * `false` 用来模拟"有温度入口、但没有截面高度入口"的更早一版 femrs 产物。
+     */
+    readonly withSetFrameSectionDepth?: boolean
   } = {},
 ): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
@@ -242,6 +249,7 @@ function makeFakeModule(
     loads: { node: number; comp: number; value: number }[] = []
     frameLoads: { id: number; comp: string; q1: number; q2: number }[] = []
     temperatures: { id: number; dtUniform: number; dtGradient: number; alpha: number }[] = []
+    sectionDepths: { id: number; depth: number }[] = []
     gravity: number | undefined
     modalCalls: number[] = []
     bucklingCalls: number[] = []
@@ -271,6 +279,10 @@ function makeFakeModule(
         // 同上：模拟没有温度入口的旧产物。
         ;(this as unknown as { setElementTemperature?: unknown }).setElementTemperature =
           undefined
+      }
+      if (options.withSetFrameSectionDepth === false) {
+        // 同上：模拟"有温度入口、没有截面高度入口"的更早一版产物。
+        ;(this as unknown as { setFrameSectionDepth?: unknown }).setFrameSectionDepth = undefined
       }
     }
     addNode(id: number): void {
@@ -329,6 +341,9 @@ function makeFakeModule(
     }
     setElementTemperature(id: number, dtUniform: number, dtGradient: number, alpha: number): void {
       this.temperatures.push({ id, dtUniform, dtGradient, alpha })
+    }
+    setFrameSectionDepth(id: number, depth: number): void {
+      this.sectionDepths.push({ id, depth })
     }
     addFrame3DCorotational(
       id: number,
@@ -5568,24 +5583,27 @@ test('温度：没有温度荷载时不调用 setElementTemperature', async () =
   assert.deepEqual(models[0]!.temperatures, [])
 })
 
-test('温度：frame3d 梯度按 h_kernel/h_真实 缩放（wasm 没有 with_section_depth）', async () => {
+test('温度：frame3d 梯度 → setFrameSectionDepth(真实 h) + 原样 ΔTg（不再缩放）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  // 截面 300×600：内核等效高度 h_kernel = sqrt(12·Iy/A) = 0.6。
-  // 真实高度写 0.5，则传给内核的 ΔT 必须 ×0.6/0.5 = 1.2，才能得到正确的 κ0。
+  // 截面 300×600：内核矩形等效高度 h_eq = sqrt(12·Iy/A) = 0.6。
+  // 真实高度写 0.5：旧补偿路径会把 ΔTg 乘 0.6/0.5 = 1.2；现在必须把真实 h
+  // 设给内核、ΔTg 原样传（缩放已经删除，两条路径不能并存）。
   await solver.solve(
     withTemperature(beamAlongX(), [
       { element: 1, dtUniform: 0, dtGradient: 10, alpha: 1.2e-5, sectionDepth: 0.5 },
     ]),
   )
-  const recorded = models[0]!.temperatures[0]!
-  assert.equal(recorded.dtUniform, 0)
-  assert.ok(Math.abs(recorded.dtGradient - 12) < 1e-12, `ΔT_kernel = ${recorded.dtGradient}`)
-  assert.equal(recorded.alpha, 1.2e-5)
+  assert.deepEqual(models[0]!.sectionDepths, [{ id: 1, depth: 0.5 }], '必须把真实 h 设给内核')
+  assert.deepEqual(
+    models[0]!.temperatures,
+    [{ id: 1, dtUniform: 0, dtGradient: 10, alpha: 1.2e-5 }],
+    'ΔTg 必须原样传，不能乘 h_eq/h_真实',
+  )
 })
 
-test('温度：矩形截面 sectionDepth 与内核等效高度一致时不缩放（逐位保留）', async () => {
+test('温度：矩形截面 sectionDepth 与内核等效高度一致 → 仍写真实 h、ΔTg 原样', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
@@ -5594,7 +5612,84 @@ test('温度：矩形截面 sectionDepth 与内核等效高度一致时不缩放
       { element: 1, dtUniform: 5, dtGradient: 10, alpha: 1.2e-5, sectionDepth: 0.6 },
     ]),
   )
+  // 走的是同一条新路径（不是"scale==1 所以跳过"）：h 是物理输入，与数值是否
+  // 恰好等于默认等效高度无关。
+  assert.deepEqual(models[0]!.sectionDepths, [{ id: 1, depth: 0.6 }])
   assert.equal(models[0]!.temperatures[0]!.dtGradient, 10)
+})
+
+test('温度：均匀升温不调用 setFrameSectionDepth（ε0 = α·Δt 与 h 无关）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(
+    withTemperature(beamAlongX(), [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }]),
+  )
+  assert.deepEqual(models[0]!.sectionDepths, [], '没有梯度就不该写截面高度')
+  assert.deepEqual(models[0]!.temperatures, [
+    { id: 1, dtUniform: 20, dtGradient: 0, alpha: 1.2e-5 },
+  ])
+})
+
+test('温度：均匀 + 梯度 → 只设一次真实 h，均匀项仍原样', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(
+    withTemperature(beamAlongX(), [
+      { element: 1, dtUniform: 15, dtGradient: 10, alpha: 1.2e-5, sectionDepth: 0.5 },
+    ]),
+  )
+  assert.deepEqual(models[0]!.sectionDepths, [{ id: 1, depth: 0.5 }])
+  assert.deepEqual(models[0]!.temperatures, [
+    { id: 1, dtUniform: 15, dtGradient: 10, alpha: 1.2e-5 },
+  ])
+})
+
+test('温度：梯度 + sectionDepth 缺失 → 温度适配层再兜一次（显式失败）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        withTemperature(beamAlongX(), [
+          { element: 1, dtUniform: 0, dtGradient: 10, alpha: 1.2e-5 },
+        ]),
+      ),
+    /temperature-section-depth-missing/,
+    '派生层已拒绝，适配层必须也拒绝，不能按内核矩形等效高度默默算',
+  )
+})
+
+test('温度：旧内核没有 setFrameSectionDepth → 梯度显式失败，不退回 ΔTg 缩放', async () => {
+  const { module } = makeFakeModule({ withSetFrameSectionDepth: false })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        withTemperature(beamAlongX(), [
+          { element: 1, dtUniform: 0, dtGradient: 10, alpha: 1.2e-5, sectionDepth: 0.5 },
+        ]),
+      ),
+    /temperature-kernel-missing[\s\S]*setFrameSectionDepth[\s\S]*不会退回/,
+    '缺新 API 时不能悄悄走旧缩放路径（两条路径长期并存必然漂移）',
+  )
+})
+
+test('温度：旧内核没有 setFrameSectionDepth 也能算均匀温度（不需要 h）', async () => {
+  const { module, models } = makeFakeModule({ withSetFrameSectionDepth: false })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(
+    withTemperature(beamAlongX(), [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }]),
+  )
+  // 均匀项不需要 h：旧产物应当正常工作，而不是被"缺新 API"一刀切拒绝。
+  assert.deepEqual(models[0]!.sectionDepths, [])
+  assert.deepEqual(models[0]!.temperatures, [
+    { id: 1, dtUniform: 20, dtGradient: 0, alpha: 1.2e-5 },
+  ])
 })
 
 test('温度：shell4 直接传 ΔT（梯度沿板厚，无需 sectionDepth）', async () => {

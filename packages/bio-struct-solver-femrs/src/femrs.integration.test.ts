@@ -2302,17 +2302,20 @@ test(
 )
 
 test(
-  '真机温度：非矩形截面（H 型钢口径）梯度 → 仍得 −EIαΔT/h（截面高度补偿）',
+  '真机温度：非矩形截面（H 型钢口径）梯度 → 真实 h 给内核，得 −EIαΔT/h',
   { skip: SKIP },
   async () => {
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
-    // 一组 H 型钢量级的值：h_真实 = 0.3 m，内核矩形等效高度会明显不同。
+    // 一组 H 型钢量级的值：h_真实 = 0.3 m，内核矩形等效高度 h_eq = 0.3721 m。
     const A = 0.0117
     const Iu = 1.35e-4
     const hTrue = 0.3
     const dg = 10
-    const hKernel = Math.sqrt((12 * Iu) / A)
-    assert.ok(Math.abs(hKernel - hTrue) > 0.01, '本例必须让 h_kernel ≠ h_真实，才能验证补偿')
+    const hEq = Math.sqrt((12 * Iu) / A)
+    assert.ok(Math.abs(hEq - hTrue) > 0.01, '本例必须让 h_eq ≠ h_真实，测试才有区分力')
+    // 漏掉 setFrameSectionDepth 时内核按 h_eq 算，温度弯矩会差这个倍数（24%）：
+    // 这是"测试真的能失败"的判据，不是复述实现。
+    assert.ok(Math.abs(hEq / hTrue - 1) > 0.2, `h_eq/h_真实 = ${hEq / hTrue} 必须显著偏离 1`)
 
     const model = thermalFrameModel({
       dtGradient: dg,
@@ -2324,8 +2327,137 @@ test(
     nearThermal(
       -(local[4] ?? Number.NaN),
       (-THERMAL_E * Iu * THERMAL_ALPHA * dg) / hTrue,
-      'i 端弯矩 M_y（按真实 h 缩放 ΔT 后）',
+      'i 端弯矩 M_y（真实 h 生效）',
     )
+  },
+)
+
+test(
+  '真机温度：旧「ΔTg 缩放」与新「真实 h」内核结果逐位一致（同一物理模型）',
+  { skip: SKIP },
+  async () => {
+    const module = await createNodeLoader({ modulePath: FEMRS_PATH! })()
+    // 与上面的 H 型钢用例同一组截面：h_eq/h_真实 = 1.2403…，够大。
+    const A = 0.0117
+    const Iu = 1.35e-4
+    const Iv = 4.5e-5
+    const J = 1e-5
+    const hTrue = 0.3
+    const dg = 10
+    const hEq = Math.sqrt((12 * Iu) / A)
+
+    const solveKernel = (options: { readonly gradient: number; readonly depth?: number }) => {
+      const model = new module.FemModel(6)
+      model.addNode(1, 0, 0, 0)
+      model.addNode(2, THERMAL_L, 0, 0)
+      model.addFrame3D(
+        1,
+        1,
+        2,
+        THERMAL_E,
+        A,
+        Iu,
+        Iv,
+        J,
+        false,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        0.3,
+      )
+      model.fixNode(1, [0, 1, 2, 3, 4, 5])
+      if (options.depth !== undefined) model.setFrameSectionDepth(1, options.depth)
+      model.setElementTemperature(1, 0, options.gradient, THERMAL_ALPHA)
+      return model.solveStatic()
+    }
+
+    // 改前（旧适配层）：内核不知道真实 h，ΔTg 按 h_eq/h_真实 缩放。
+    // 改后（本次）：setFrameSectionDepth(真实 h) + ΔTg 原样。
+    const oldPath = solveKernel({ gradient: (dg * hEq) / hTrue })
+    const newPath = solveKernel({ gradient: dg, depth: hTrue })
+
+    for (const [label, a, b] of [
+      ['displacements', oldPath.displacements, newPath.displacements],
+      ['reactions', oldPath.reactions, newPath.reactions],
+      ['elementForces', oldPath.elementForces, newPath.elementForces],
+    ] as const) {
+      assert.equal(a.length, b.length)
+      for (let i = 0; i < a.length; i++) {
+        assert.ok(
+          Object.is(a[i], b[i]),
+          `${label}[${i}] 不逐位一致：旧路径 ${String(a[i])} vs 新路径 ${String(b[i])}`,
+        )
+      }
+    }
+
+    // 适配层的结果也必须逐位落在这组值上：证明"改后"没有额外舍入/换算法。
+    const solved = await new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+    }).solve(
+      thermalFrameModel({
+        fixBoth: false,
+        dtGradient: dg,
+        sectionDepth: hTrue,
+        section: { A, Iu, Iv, J },
+      }),
+    )
+    const caseResult = solved.cases['温度']!
+    const adapterLocal = Array.from(caseResult.localEndForces!.values)
+    assert.equal(adapterLocal.length, newPath.elementForces.length)
+    for (let i = 0; i < adapterLocal.length; i++) {
+      assert.ok(
+        Object.is(adapterLocal[i], newPath.elementForces[i]),
+        `适配层端力[${i}] 与内核新路径不逐位一致：${String(adapterLocal[i])} vs ${String(
+          newPath.elementForces[i],
+        )}`,
+      )
+    }
+    const adapterDisplacements = Array.from(caseResult.displacements ?? [])
+    for (let i = 0; i < adapterDisplacements.length; i++) {
+      assert.ok(
+        Object.is(adapterDisplacements[i], newPath.displacements[i]),
+        `适配层位移[${i}] 与内核新路径不逐位一致`,
+      )
+    }
+    const adapterReactions = Array.from(caseResult.reactions ?? [])
+    for (let i = 0; i < adapterReactions.length; i++) {
+      assert.ok(
+        Object.is(adapterReactions[i], newPath.reactions[i]),
+        `适配层反力[${i}] 与内核新路径不逐位一致`,
+      )
+    }
+  },
+)
+
+test(
+  '真机温度：均匀升温不调用 setFrameSectionDepth；梯度调用一次且参数是真实 h',
+  { skip: SKIP },
+  async () => {
+    const base = await createNodeLoader({ modulePath: FEMRS_PATH! })()
+    const calls: { id: number; depth: number }[] = []
+    class CountingModel extends base.FemModel {
+      override setFrameSectionDepth(id: number, depth: number): void {
+        calls.push({ id, depth })
+        super.setFrameSectionDepth(id, depth)
+      }
+    }
+    const countingLoader = async () => ({
+      FemModel: CountingModel,
+      version: () => base.version(),
+    })
+
+    // ① 均匀升温：不需要 h，调用次数必须为 0（不是"调了但值恰好相等"）。
+    await new FemrsSolver({ load: countingLoader }).solve(
+      thermalFrameModel({ dtUniform: 20 }),
+    )
+    assert.deepEqual(calls, [], '均匀温度不需要截面高度，不能为此调用新 API')
+
+    // ② 梯度：恰好一次，参数就是 IR 里的真实 h。
+    await new FemrsSolver({ load: countingLoader }).solve(
+      thermalFrameModel({ dtGradient: 10, sectionDepth: 0.4 }),
+    )
+    assert.deepEqual(calls, [{ id: 1, depth: 0.4 }], '梯度必须把真实 h 设给内核')
   },
 )
 
