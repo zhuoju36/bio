@@ -1872,13 +1872,32 @@ function checkTool(deps: StructToolDeps): ToolDescriptor {
 
 /* ────────────────────────── struct.query_result ────────────────────────── */
 
+/**
+ * 当前文档的 error 数（**展示口径**，来自 `documentIssues()`）。
+ *
+ * 只用于给工具输出带上"文档有多坏"的可读数字；**不能**用来推断能否分析——
+ * 那由 `analysisBlocked()`（打开时的判定）回答，两者口径可能不同。
+ *
+ * 尚未打开文档时返回 0：`documentIssues()` 唯一会抛的情况就是"还没有打开文档"，
+ * 此时没有文档可谈"文档问题"。这是状态查询，不该因为没打开而整条失败。
+ */
+function documentErrorCount(analysis: StructAnalysisService): number {
+  try {
+    return analysis.documentIssues().filter((issue) => issue.severity === 'error').length
+  } catch {
+    return 0
+  }
+}
+
 function queryResultTool(deps: StructToolDeps): ToolDescriptor {
   return defineTool({
     name: 'struct.query_result',
     impact: 'read',
     description:
-      '查当前结果状态：有没有可用结果、是否已过期（stale）、inputHash/耗时/求解器。' +
+      '查当前结果状态：有没有可用结果、是否已过期（stale）、文档是否只能编辑' +
+      '（analysisBlocked + error 数）、inputHash/耗时/求解器。' +
       '不知道要不要重新 struct.run、或想确认上次算的是哪份输入时先调它。' +
+      'analysisBlocked=true 时界面应禁用求解/验算（修好后需重新打开文档才恢复）；' +
       '结果过期时只报 stale=true，**不返回旧数值**。',
     parameters: {},
     output: {
@@ -1895,6 +1914,21 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
             required: true,
             description: '最近一次求解是否已过期（true 时不提供旧数值）',
           },
+          analysisBlocked: {
+            type: 'boolean',
+            required: true,
+            description:
+              '文档是否只能编辑、不能分析（editable 打开时存在内容层 error）。' +
+              'true 时求解/验算入口应禁用；编辑修好**不会**自动解除，必须重新打开文档',
+          },
+          errorCount: {
+            type: 'number',
+            integer: true,
+            required: true,
+            description:
+              '当前文档的 error 级问题数（展示口径，来自 documentIssues）。' +
+              '>0 时求解会被拒绝；它不用于判定 analysisBlocked（两者口径不同）',
+          },
           note: { type: 'string', required: true, description: '一句话状态与下一步该做什么' },
           inputHash: { type: 'string', description: '可用结果的完整派生 IR 哈希' },
           elapsedMs: { type: 'number', description: '可用结果的求解耗时（毫秒）' },
@@ -1907,6 +1941,23 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
     },
     execute() {
       const analysis = deps.analysis
+      // 分析禁令先报：此时 result() 也是 undefined、stale 也是 false，
+      // 若落到"还没有可用结果：请先 struct.run"就是错误指引——run 只会再被拒。
+      const analysisBlocked = analysis.analysisBlocked()
+      const errorCount = documentErrorCount(analysis)
+      if (analysisBlocked) {
+        return {
+          hasResult: false,
+          stale: false,
+          analysisBlocked,
+          errorCount,
+          note:
+            `当前文档只能编辑（${errorCount} 项 error），求解/验算已被禁止：` +
+            '请先修正文档问题，然后重新打开文档（重新 open）恢复分析；' +
+            '编辑本身不会自动解除禁令，现在调用 struct.run / struct.check 只会被拒绝。',
+        }
+      }
+
       // 先取结果再读 stale：两者都是同步读、中间不会插进编辑，
       // 因此不会出现"读到结果却报过期"的自相矛盾组合。
       const run = analysis.result()
@@ -1915,6 +1966,8 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
         return {
           hasResult: true,
           stale: false,
+          analysisBlocked,
+          errorCount,
           note:
             `有可用结果：求解器 ${run.solverId}，耗时 ${run.elapsedMs} ms，` +
             `inputHash ${run.inputHash}${caseName}。`,
@@ -1930,6 +1983,8 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
         return {
           hasResult: false,
           stale: true,
+          analysisBlocked,
+          errorCount,
           note:
             '最近一次求解结果已过期（当前文档与它绑定的 inputHash 不一致），' +
             '因此不提供旧数值；请重新调用 struct.run 得到与当前模型一致的结果。',
@@ -1939,6 +1994,8 @@ function queryResultTool(deps: StructToolDeps): ToolDescriptor {
       return {
         hasResult: false,
         stale: false,
+        analysisBlocked,
+        errorCount,
         note:
           '还没有可用结果：请先调用 struct.run 完成一次求解。' +
           '若尚未打开结构项目，请让应用先打开一个；若一次求解刚刚发起、仍在进行中，请等它结束后再查。',

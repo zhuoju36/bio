@@ -469,6 +469,8 @@ interface CheckOutput {
 interface QueryOutput {
   readonly hasResult: boolean
   readonly stale: boolean
+  readonly analysisBlocked: boolean
+  readonly errorCount: number
   readonly note: string
   readonly inputHash?: string
   readonly elapsedMs?: number
@@ -1446,9 +1448,31 @@ test('struct.query_result：没有结果时如实说"还没有"，不抛错', as
 
   assert.equal(value.hasResult, false)
   assert.equal(value.stale, false)
+  // 未打开文档时：没有可分析的对象，也就谈不上禁止分析 / 文档问题。
+  assert.equal(value.analysisBlocked, false)
+  assert.equal(value.errorCount, 0)
   assert.match(value.note, /还没有可用结果/)
   assert.match(value.note, /struct\.run/)
   assert.equal(value.inputHash, undefined)
+})
+
+test('struct.query_result：editable 打开的坏文档 → analysisBlocked=true + error 数，不指引去 run', async () => {
+  const harness = createHarness()
+  harness.analysis.open({ ...beamDocument(), nextId: 1 }, { mode: 'editable' })
+  assert.equal(harness.analysis.analysisBlocked(), true)
+
+  const value = asQuery(
+    okValue(await call(harness.tools, 'struct.query_result', {}), 'struct.query_result'),
+  )
+
+  assert.equal(value.hasResult, false)
+  assert.equal(value.stale, false, '打开即禁止分析：没有"过期的旧结果"')
+  assert.equal(value.analysisBlocked, true)
+  assert.equal(value.errorCount, 1, '展示口径的 error 数（next-id-too-small）')
+  assert.match(value.note, /只能编辑/)
+  assert.match(value.note, /重新打开/)
+  assert.doesNotMatch(value.note, /请先调用 struct\.run/, '不要指引用户去 run——只会再被拒绝')
+  assert.equal('inputHash' in value, false)
 })
 
 test('struct.query_result：有结果时给出 inputHash/elapsedMs/solverId', async () => {
@@ -1464,6 +1488,8 @@ test('struct.query_result：有结果时给出 inputHash/elapsedMs/solverId', as
 
   assert.equal(value.hasResult, true)
   assert.equal(value.stale, false)
+  assert.equal(value.analysisBlocked, false, '有结果就一定不在分析禁令下')
+  assert.equal(value.errorCount, 0)
   assert.equal(value.inputHash, run.inputHash)
   assert.equal(value.elapsedMs, run.elapsedMs)
   assert.equal(value.solverId, run.solverId)
@@ -1485,6 +1511,8 @@ test('struct.query_result：结果过期时 stale=true，且不给旧数值', as
 
   assert.equal(value.stale, true)
   assert.equal(value.hasResult, false)
+  assert.equal(value.analysisBlocked, false, '过期不是分析禁令：文档仍可分析，只是结果旧了')
+  assert.equal(value.errorCount, 0)
   assert.equal('inputHash' in value, false, '过期时不得给出旧结果的哈希/耗时/求解器')
   assert.equal('elapsedMs' in value, false)
   assert.equal('solverId' in value, false)
@@ -1527,7 +1555,11 @@ test('输出 schema：真实输出通过校验，删掉任何必填字段都会�
       checkOutcome.value,
       ['verdict', 'total', 'pass', 'fail', 'skipped', 'summary', 'checks'],
     ],
-    ['struct.query_result', queryOutcome.value, ['hasResult', 'stale', 'note']],
+    [
+      'struct.query_result',
+      queryOutcome.value,
+      ['hasResult', 'stale', 'analysisBlocked', 'errorCount', 'note'],
+    ],
   ]
 
   for (const [name, value, requiredKeys] of cases) {
