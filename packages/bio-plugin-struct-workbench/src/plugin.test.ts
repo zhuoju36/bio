@@ -227,6 +227,31 @@ test('经 ctx 的编排可用，并按契约发 document-changed / result-change
   await fiber.dispose()
 })
 
+test('经 ctx：open(editable) 把模式与 analysisBlocked 一并带到服务面与事件', async () => {
+  const ctx = new Context()
+  const fiber = await ctx.plugin(structWorkbenchPlugin)
+  const documentEvents: StructDocumentChangedPayload[] = []
+  ctx.on('struct/document-changed', (payload) => {
+    documentEvents.push(payload)
+  })
+
+  const base = beamDocument()
+  // nextId=1：内容层 error（不是文件层），editable 可以打开、但禁止分析。
+  ctx.structAnalysis.open({ ...base, nextId: 1 }, { mode: 'editable' })
+
+  assert.equal(ctx.structAnalysis.analysisBlocked(), true, '服务面要答得出"只能编辑"')
+  assert.equal(documentEvents.at(-1)?.analysisBlocked, true, '事件订阅方也要拿到同一个判定')
+  assert.equal(ctx.structAnalysis.result(), undefined)
+  assert.equal(ctx.structAnalysis.stale, false, '打开即禁止分析：没有可过期的结果')
+  assert.throws(() => ctx.structAnalysis.runChecks(), /只能编辑/)
+  await assert.rejects(ctx.structAnalysis.run(), /只能编辑/)
+
+  // 重新以 strict 打开同一份文档仍然拒绝：宽松模式不能污染严格路径。
+  assert.throws(() => ctx.structAnalysis.open({ ...base, nextId: 1 }))
+
+  await fiber.dispose()
+})
+
 test('femrs 插件 inject 注册表后登记自己，dispose 时注销', async () => {
   const ctx = new Context()
   const workbench = await ctx.plugin(structWorkbenchPlugin)
