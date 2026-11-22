@@ -48,10 +48,17 @@ export interface ValidationReport {
  * 适配层调用内核 `solvePDelta(maxIter, tolerance)`。它与 nonlinear-static 是
  * 两条不同的分析路径（小转角下平衡写在未变形构形 vs. 变形后构形上迭代），
  * 不能互相冒充；参数与能力边界分别由本文件的 p-delta / nonlinear 检查把关。
+ *
+ * 弧长法（`arc-length`）自本期接通：派生同样用共旋单元，适配层调用内核
+ * `solveArcLength(maxSteps, maxIter, tolerance, psi)`。它与 nonlinear-static 的
+ * 区别是**力控制 vs. 弧长约束**：前者必须把 λ 加到 1、结果是一个终态；后者把 λ
+ * 当未知量，跟踪整条路径（能越过极限点）。因此它是独立类型，参数与能力边界
+ * （无自重 / 无单元荷载 / 无释放 / 无节点弹簧 / 无非零指定位移）单独把关。
  */
 export const IMPLEMENTED_ANALYSIS_TYPES = [
   'linear',
   'nonlinear-static',
+  'arc-length',
   'p-delta',
   'modal',
   'buckling',
@@ -116,12 +123,15 @@ function maskWidth(mask: number): number {
  * 还包括**分析类型**：未知类型、以及本程序尚未实现的类型（反应谱 / pushover）
  * 都是 `error`——宁可算不了，也不把模态请求静默降级成静力。
  * 给非模态 / 屈曲类型配 `numModes`、给非时程类型配 `timeHistory`、给非非线性类型配
- * `nonlinear`/`pDelta` 是无意义的配置，只报 `warning`（不阻断）。时程分析还要求每个工况的
+ * `nonlinear`、给非弧长法类型配 `arcLength`、给非 P-Δ 类型配 `pDelta` 是无意义的配置，
+ * 只报 `warning`（不阻断）。时程分析还要求每个工况的
  * `timeSeries` 数据合法（结点存在、自由度在界内、时程类型与参数合法）——坏数据在内核里
  * 会变成整条 NaN 的历史，且不报错。几何非线性静力（`nonlinear-static`）额外要求：
  * 工况不带 `gravity`、不带单元均布荷载、单元没有端部释放、约束没有非零弹簧
  * ——内核这几条都没有入口，静默忽略会比报错危险得多
  * （见 `checkNonlinearLoadCase` / `checkNonlinearReleases` / `checkNonlinearSprings`）。
+ * 弧长法（`arc-length`）与它共用共旋单元装配，限制相同，**额外**不接受非零指定位移
+ * （内核要求单一参考荷载比例加载，`checkArcLengthSettlement`）。
  * P-Δ（`p-delta`）只要求工况不带 `gravity`（`solvePDelta` 没有重力入口）；
  * 它走线性单元，**允许**端部释放、单元均布荷载、板壳与 Link
  * （见 `checkPDeltaOptions` / `checkPDeltaLoadCase`）。
@@ -279,11 +289,12 @@ export function validateAnalysisModel(
     }
   }
 
-  // ── 几何非线性静力：共旋单元的能力边界 ─────────────────────────
+  // ── 共旋单元路径（nonlinear-static / arc-length）：能力边界 ──────
   // 放在单元循环之后单独判断，是为了让"释放写法本身是否合法"（上面的检查）
   // 与"共旋单元能不能表达释放"分开报：两者都坏时一次列全，而不是只报一个。
-  if (declaredType === 'nonlinear-static') {
-    checkNonlinearReleases(model.elements, add)
+  const corotationalPath = corotationalPathOf(declaredType)
+  if (corotationalPath !== undefined) {
+    checkNonlinearReleases(model.elements, add, corotationalPath)
   }
 
   // ── 约束 ────────────────────────────────────────────────────────
@@ -445,11 +456,14 @@ export function validateAnalysisModel(
     }
   }
 
-  // ── 几何非线性静力：节点弹簧的能力边界 ─────────────────────────
+  // ── 共旋单元路径：节点弹簧 / 非零指定位移的能力边界 ─────────────
   // 与 `checkNonlinearReleases` 同一立场：内核表达不了的东西必须在 IR 校验期报，
   // 不能等适配层在求解中途拒绝（更不能静默按"没有弹簧"算）。
-  if (declaredType === 'nonlinear-static') {
-    checkNonlinearSprings(model.restraints ?? [], add)
+  if (corotationalPath !== undefined) {
+    checkNonlinearSprings(model.restraints ?? [], add, corotationalPath)
+    if (corotationalPath === 'arc-length') {
+      checkArcLengthSettlement(model.restraints ?? [], add)
+    }
   }
 
   // ── 荷载工况 ────────────────────────────────────────────────────
@@ -502,7 +516,6 @@ export function validateAnalysisModel(
     checkNonlinearLoadCase(loadCase, declaredType, add)
     checkPDeltaLoadCase(loadCase, declaredType, add)
   }
-
   // ── 时程结果的内存预算 ──────────────────────────────────────────
   // 放在荷载校验之后单独算：它同时依赖积分步数（分析参数）、结点数与 dofs，
   // 三者都只在各自那一段里被确认过。**不阻断"能算"**是 warning 的职责，
@@ -632,8 +645,9 @@ function analysisTypeDeclaration(
     add(
       'analysis-type-unimplemented',
       `分析类型 ${raw} 当前求解器与派生都未实现：本版只支持 linear（线性静力）、` +
-        'nonlinear-static（几何非线性静力）、p-delta（二阶 / P-Δ）、modal（模态）、' +
-        'buckling（屈曲）、time-history（时程）。请把分析类型改为这六者之一；' +
+        'nonlinear-static（几何非线性静力）、arc-length（弧长法，跟踪越过极限点的路径）、' +
+        'p-delta（二阶 / P-Δ）、modal（模态）、buckling（屈曲）、time-history（时程）。' +
+        '请把分析类型改为这七者之一；' +
         '不会按线性静力"凑合算"——那会把答非所问的结果当成有效结果。',
       'analysisType',
     )
@@ -665,6 +679,7 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
       'analysis-options-invalid',
       `analysisOptions 必须是对象（实际 ${describeValue(raw)}）；` +
         '支持 { numModes?: number, nonlinear?: { loadSteps?, maxIter?, tolerance? }, ' +
+        'arcLength?: { maxSteps?, maxIter?, tolerance?, psi? }, ' +
         'pDelta?: { maxIter?, tolerance? }, ' +
         'timeHistory?: { dt, steps, rayleighMass?, rayleighStiffness? } }。' +
         (isTimeHistory ? '时程分析必须给出 timeHistory 积分参数。' : ''),
@@ -675,8 +690,99 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
   const record = raw as Readonly<Record<string, unknown>>
   checkNumModes(record['numModes'], declaredType, add)
   checkNonlinearOptions(record['nonlinear'], declaredType, add)
+  checkArcLengthOptions(record['arcLength'], declaredType, add)
   checkPDeltaOptions(record['pDelta'], declaredType, add)
   checkTimeHistoryOptions(record['timeHistory'], declaredType, add)
+}
+
+/**
+ * `analysisOptions.arcLength` 的合法性（弧长法）。
+ *
+ * 与 `checkNonlinearOptions` 同构，但**额外多一项 `psi`**（首个增量步的载荷因子）：
+ *  - 整个字段缺省 → **合法**（用 {@link DEFAULT_ARCLENGTH}）：弧长法没有必填参数；
+ *  - 字段存在但不是对象、或某个参数非法 → **error**：内核把 `maxSteps/maxIter ≤ 0`
+ *    与 `tolerance ≤ 0` 解释为"用缺省值"、把 `psi ≤ 0 / 非有限` 也退回 0.1——
+ *    静默替换用户写下的配置，比报错更危险（同一份文档半年后走另一条路径）；
+ *  - 类型不是 arc-length 却给了 → **warning**：参数不会生效，用户需要看到
+ *    "它没作用"，而不是整份模型算不了。
+ */
+function checkArcLengthOptions(
+  raw: unknown,
+  declaredType: string | undefined,
+  add: AddIssue,
+): void {
+  if (raw === undefined || raw === null) return
+  if (declaredType !== 'arc-length') {
+    add(
+      'analysis-options-arc-length-ignored',
+      `分析类型是 ${declaredType ?? 'linear（缺省）'}，但给了 analysisOptions.arcLength：` +
+        '弧长法路径参数只对 arc-length 生效，在这份输入里没有任何作用。' +
+        '若不是配置错了分析类型，请删掉该字段。',
+      'analysisOptions',
+      'warning',
+    )
+    return
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    add(
+      'analysis-options-arc-length-invalid',
+      `analysisOptions.arcLength 必须是对象（实际 ${describeValue(raw)}）：` +
+        '弧长法需要 { maxSteps?: number（≥ 1 的整数）, maxIter?: number（≥ 1 的整数）, ' +
+        'tolerance?: number（正的有限数）, psi?: number（正的有限数，首步载荷因子） }；' +
+        '整个字段省略表示用缺省值（100 / 50 / 1e-8 / 0.1）。',
+      'analysisOptions',
+    )
+    return
+  }
+  const record = raw as Readonly<Record<string, unknown>>
+  const maxSteps = record['maxSteps']
+  if (
+    maxSteps !== undefined &&
+    (typeof maxSteps !== 'number' || !Number.isInteger(maxSteps) || maxSteps < 1)
+  ) {
+    add(
+      'analysis-options-arc-length-max-steps-invalid',
+      `analysisOptions.arcLength.maxSteps 必须是 ≥ 1 的整数（实际 ${describeValue(maxSteps)}）：` +
+        '它是弧长法最多走多少步，0 / 负数 / 小数 / NaN 都没有可执行的路径；' +
+        '内核还会把这些值静默当作"缺省 100"，用户改过参数却看不出来。',
+      'analysisOptions',
+    )
+  }
+  const maxIter = record['maxIter']
+  if (
+    maxIter !== undefined &&
+    (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1)
+  ) {
+    add(
+      'analysis-options-arc-length-max-iter-invalid',
+      `analysisOptions.arcLength.maxIter 必须是 ≥ 1 的整数（实际 ${describeValue(maxIter)}）：` +
+        '它是每个路径点的 Newton 迭代上限，0 / 负数 / 小数 / NaN 会让内核静默退回缺省，' +
+        '极限点附近本来就需要更多迭代。',
+      'analysisOptions',
+    )
+  }
+  const tolerance = record['tolerance']
+  if (
+    tolerance !== undefined &&
+    (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0)
+  ) {
+    add(
+      'analysis-options-arc-length-tolerance-invalid',
+      `analysisOptions.arcLength.tolerance 必须是正的有限数（实际 ${describeValue(tolerance)}）：` +
+        '它是每个路径点的残差相对容差，0 / 负数 / NaN / Infinity 会让收敛判据失效（内核退回缺省 1e-8）。',
+      'analysisOptions',
+    )
+  }
+  const psi = record['psi']
+  if (psi !== undefined && (typeof psi !== 'number' || !Number.isFinite(psi) || psi <= 0)) {
+    add(
+      'analysis-options-arc-length-psi-invalid',
+      `analysisOptions.arcLength.psi 必须是正的有限数（实际 ${describeValue(psi)}）：` +
+        '它是首个增量步的载荷因子 Δλ（经验值 0.05–0.2），决定初始弧长半径；' +
+        '0 / 负数 / NaN 会被内核静默当作缺省 0.1。',
+      'analysisOptions',
+    )
+  }
 }
 
 /**
@@ -1202,18 +1308,44 @@ function checkTimeSeriesEntry(
 }
 
 /**
- * 几何非线性静力下**节点弹簧**的能力边界。
+ * 走**共旋单元 + Newton 装配**的分析路径。
  *
- * 内核非线性路径（`solveNonlinear`）的 Newton 装配只遍历单元，**不含节点弹簧**
- * （femrs 适配层的 `#applyRestraints` 在 `path === 'nonlinear'` 时显式拒绝）。
- * IR 校验必须更早给出同口径的问题：弹簧被静默忽略时，结果与"没有弹簧"完全一样，
- * 是这类错误里最难被发现的（位移看起来正常，只是支座刚度为 0）。
+ * `nonlinear-static`（力控制）与 `arc-length`（弧长控制）共用同一套单元与装配，
+ * 因此能力边界也相同：无自重、无单元均布荷载、无端部释放、无节点弹簧。
+ * 标出是哪一条只为让错误文案准确——把弧长法的限制说成"几何非线性静力"会让
+ * 用户改错方向。
+ */
+type CorotationalPath = 'nonlinear-static' | 'arc-length'
+
+/** 声明类型是否属于共旋单元路径；不是则返回 `undefined`。 */
+function corotationalPathOf(declaredType: string | undefined): CorotationalPath | undefined {
+  return declaredType === 'nonlinear-static' || declaredType === 'arc-length'
+    ? declaredType
+    : undefined
+}
+
+/** 分析路径的中文短名（错误文案用；不含"分析"二字，由调用方决定通顺度）。 */
+function corotationalPathLabel(path: CorotationalPath): string {
+  return path === 'arc-length'
+    ? '弧长法（arc-length）'
+    : '几何非线性静力（nonlinear-static）'
+}
+
+/**
+ * 共旋单元路径下**节点弹簧**的能力边界。
+ *
+ * 内核非线性装配（`solveNonlinear`）与弧长装配（`solveArcLength`）都只遍历单元、
+ * **不含节点弹簧**（femrs 适配层的 `#applyRestraints` 在 `path === 'nonlinear'`
+ * 或 `'arc-length'` 时显式拒绝）。IR 校验必须更早给出同口径的问题：弹簧被静默
+ * 忽略时，结果与"没有弹簧"完全一样，是这类错误里最难被发现的（位移看起来正常，
+ * 只是支座刚度为 0）。
  *
  * 不去重、不合并：每个非零弹簧分量各报一条，用户按**自由度**逐个改。
  */
 function checkNonlinearSprings(
   restraints: readonly Restraint[],
   add: AddIssue,
+  path: CorotationalPath = 'nonlinear-static',
 ): void {
   for (const restraint of restraints) {
     const springs: unknown = restraint.springs
@@ -1226,8 +1358,10 @@ function checkNonlinearSprings(
       add(
         'restraint-springs-in-nonlinear',
         `结点 ${restraint.node} 的自由度 ${dof} 有非零弹簧支座刚度` +
-          `（k=${describeValue(stiffness)}），但几何非线性静力（nonlinear-static）走的是` +
-          'femrs 的 solveNonlinear：Newton 装配只遍历单元、**不包含节点弹簧**，' +
+          `（k=${describeValue(stiffness)}），但${corotationalPathLabel(path)}走的是` +
+          (path === 'arc-length'
+            ? 'femrs 的 solveArcLength：弧长装配只遍历单元、**不包含节点弹簧**，'
+            : 'femrs 的 solveNonlinear：Newton 装配只遍历单元、**不包含节点弹簧**，') +
           '弹簧会被静默忽略，结果与"没有弹簧"完全一样。' +
           '请改用 Link 单元把弹簧显式建成单元，或改用 linear 分析' +
           '（solveStatic 的装配包含节点弹簧）。',
@@ -1238,17 +1372,50 @@ function checkNonlinearSprings(
 }
 
 /**
- * 几何非线性静力下**载荷工况**的能力边界：自重与单元均布荷载。
+ * 弧长法下**非零指定位移**的能力边界（内核显式不支持）。
  *
- * 内核的非线性路径（`solveNonlinear`）没有重力项、共旋单元的 `addFrame3DCorotational`
- * 对非零 udl 直接报 `NOT_IMPLEMENTED`。两条都必须在这里拦下：
+ * `solveArcLength` 要求"比例加载的**单一参考荷载向量**"：把 λ 当未知量时，
+ * 指定位移（非零沉降）不是参考荷载的倍数，弧长约束里没有它的位置——内核直接
+ * 报错。这里提前报 error，并给出可操作替代（把沉降折算成参考荷载的一部分、
+ * 或用非线性静力的位移控制）。
+ *
+ * 只拦**非零**分量：`settlement: [0, ...]` 等价于固定，不改变比例加载。
+ */
+function checkArcLengthSettlement(
+  restraints: readonly Restraint[],
+  add: AddIssue,
+): void {
+  for (const restraint of restraints) {
+    const settlement: unknown = restraint.settlement
+    if (!Array.isArray(settlement)) continue
+    for (const [dof, value] of settlement.entries()) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value === 0) continue
+      add(
+        'restraint-settlement-in-arc-length',
+        `结点 ${restraint.node} 的自由度 ${dof} 有非零指定位移` +
+          `（settlement=${describeValue(value)}），但弧长法（arc-length）只按**单一参考荷载**` +
+          '比例加载：指定位移不是参考荷载的倍数，内核 solveArcLength 没有它的位置（直接报错）。' +
+          '请把沉降折算成等效荷载并并入参考工况的 forces；若确实需要位移控制，' +
+          '请改用 nonlinear-static（它接受指定位移）。',
+        restraint.node,
+      )
+    }
+  }
+}
+
+/**
+ * 共旋单元路径下**载荷工况**的能力边界：自重与单元均布荷载。
+ *
+ * 内核的非线性路径（`solveNonlinear`）与弧长路径（`solveArcLength`）都没有重力项，
+ * 共旋单元的 `addFrame3DCorotational` 对非零 udl 直接报 `NOT_IMPLEMENTED`。
+ * 两条都必须在这里拦下：
  *
  *  - `gravity ≠ 0` → **error**：自重会被**静默丢掉**（结果看起来完整、实际少了
- *    这部分荷载），而自重往往是非线性分析的主要荷载。折算成等效结点力是
+ *    这部分荷载），而自重往往是非线性 / 弧长分析的主要荷载。折算成等效结点力是
  *    工程上可解释的做法，但必须由调用方显式完成，不能让适配层假装做了；
- *  - `elementLoads` 非空 → **error**：共旋单元没有分布荷载入口。派生层在
- *    nonlinear-static 下不会产出 `elementLoads`，所以走到这里说明 IR 是手写/外部
- *    拼装的；静默忽略会让"施加了均布荷载"与"没施加"结果一样。
+ *  - `elementLoads` 非空 → **error**：共旋单元没有分布荷载入口。派生层在这两类
+ *    分析下不会产出 `elementLoads`，所以走到这里说明 IR 是手写/外部拼装的；
+ *    静默忽略会让"施加了均布荷载"与"没施加"结果一样。
  *
  * 空数组不算：`elementLoads: []` 是"声明了这个字段但没有荷载"，
  * 与"没有该字段"语义相同，不拦。
@@ -1258,13 +1425,15 @@ function checkNonlinearLoadCase(
   declaredType: string | undefined,
   add: AddIssue,
 ): void {
-  if (declaredType !== 'nonlinear-static') return
+  const path = corotationalPathOf(declaredType)
+  if (path === undefined) return
+  const label = corotationalPathLabel(path)
   const gravity = loadCase.gravity ?? 0
   if (gravity !== 0) {
     add(
       'loadcase-gravity-in-nonlinear',
-      `工况「${loadCase.name}」在几何非线性静力分析中带 gravity=${gravity}：` +
-        '内核的非线性求解（solveNonlinear）没有重力项，共旋单元也不接受 density，' +
+      `工况「${loadCase.name}」在${label}分析中带 gravity=${gravity}：` +
+        '内核的非线性 / 弧长求解没有重力项，共旋单元也不接受 density，' +
         '自重会被**静默丢弃**（结果看起来完整、实际少了这部分荷载）。' +
         '请把自重折算成等效结点力（用 addLoad 的集中力写入工况的 forces），' +
         '或把 gravity 置 0 后重算。',
@@ -1274,9 +1443,9 @@ function checkNonlinearLoadCase(
   if ((loadCase.elementLoads?.length ?? 0) > 0) {
     add(
       'loadcase-element-loads-in-nonlinear',
-      `工况「${loadCase.name}」给了单元均布荷载 elementLoads，但几何非线性静力只支持结点集中荷载：` +
+      `工况「${loadCase.name}」给了单元均布荷载 elementLoads，但${label}只支持结点集中荷载：` +
         '内核的共旋单元（addFrame3DCorotational）对非零 udl 直接报 NOT_IMPLEMENTED，' +
-        '非线性求解也没有 udl 的等效节点荷载入口。这些均布荷载会被**忽略**（不会报错）。' +
+        '非线性 / 弧长求解也没有 udl 的等效节点荷载入口。这些均布荷载会被**忽略**（不会报错）。' +
         '请把均布荷载折算成等效结点力（两端剪力 + 端弯矩）写入 forces，或改用 linear 分析。',
       loadCase.name,
     )
@@ -1318,9 +1487,9 @@ function checkPDeltaLoadCase(
 }
 
 /**
- * 几何非线性静力下**端部释放**的能力边界。
+ * 共旋单元路径（nonlinear-static / arc-length）下**端部释放**的能力边界。
  *
- * 非线性路径对端部释放没有入口，但**拒绝原因因单元类型而异**：
+ * 两条路径对端部释放都没有入口，但**拒绝原因因单元类型而异**：
  *  - `frame3d-corotational`：内核共旋单元没有做静力凝聚，
  *    `addFrame3DCorotational` 收到 `hinge1/hinge2 = true` 时直接报 `NOT_IMPLEMENTED`；
  *  - `frame3d-plastic`：集中塑性铰单元本身不支持端部释放——释放端的弯矩被强制为零，
@@ -1337,6 +1506,7 @@ function checkPDeltaLoadCase(
 function checkNonlinearReleases(
   elements: readonly AnalysisElement[],
   add: AddIssue,
+  path: CorotationalPath = 'nonlinear-static',
 ): void {
   for (const element of elements) {
     for (const end of ['i', 'j'] as const) {
@@ -1347,7 +1517,7 @@ function checkNonlinearReleases(
       if (!Array.isArray(released) || released.length === 0) continue
       add(
         'element-release-in-nonlinear',
-        nonlinearReleaseMessage(element, end, released),
+        nonlinearReleaseMessage(element, end, released, path),
         element.id,
       )
     }
@@ -1359,7 +1529,9 @@ function nonlinearReleaseMessage(
   element: AnalysisElement,
   end: 'i' | 'j',
   released: readonly unknown[],
+  path: CorotationalPath,
 ): string {
+  const label = corotationalPathLabel(path)
   const head =
     `单元 ${element.id} 的 ${end} 端有端部释放 [${released.join(', ')}]，`
   const workaround =
@@ -1379,7 +1551,7 @@ function nonlinearReleaseMessage(
   if (element.type === 'frame3d-corotational') {
     return (
       head +
-      '但几何非线性静力走的是共旋单元，内核共旋单元不支持端部释放' +
+      `但${label}走的是共旋单元，内核共旋单元不支持端部释放` +
       '（hinge1/hinge2 会报 NOT_IMPLEMENTED）。' +
       workaround
     )
@@ -1388,7 +1560,7 @@ function nonlinearReleaseMessage(
   // 不要把错误归因到一个根本没出现在模型里的单元类型上。
   return (
     head +
-    `但几何非线性静力的 Newton 装配不支持端部释放（单元类型 ${element.type} 也没有 hinge 入口）。` +
+    `但${label}的 Newton 装配不支持端部释放（单元类型 ${element.type} 也没有 hinge 入口）。` +
     workaround
   )
 }

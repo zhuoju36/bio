@@ -1393,12 +1393,20 @@ export function recomputeDerivedValue<T>(value: DerivedValue<T>, auto: T): Deriv
  * `nonlinear-static` = **几何非线性静力**（共旋单元 + Newton 增量加载），
  * `p-delta` = **二阶分析**（线性 `frame3d` + 几何刚度 `K_g` 迭代）。两者是不同假定：
  * 前者在变形后构形上迭代，后者把小转角下的二阶效应压缩成"轴力对横向刚度的折减"。
- * 内核 `solvePDelta` 已具备该入口，`p-delta` 自本期起可算；适用边界见
- * IR 的 `PDeltaOutcome` 与派生层的选型说明。
+ * `arc-length` = **弧长法**（共旋单元 + Crisfield 球面弧长约束）。它把载荷因子 λ
+ * 也当作未知量，因此能连续跟踪**越过极限点之后**的完整平衡路径（λ 可以下降、
+ * 甚至反号）。与 `nonlinear-static` 的关键差别不是"参数开关"：
+ *  - 输入：弧长法需要 `analysisOptions.arcLength`（步数 / 迭代 / 容差 / 首步 λ），
+ *    而 nonlinear-static 是 `loadSteps`（力控制、目标 λ=1）；
+ *  - 输出：非线性静力给**一个终态**（λ=1 的位移/内力）；弧长法给**整条路径**
+ *    （每个路径点的 λ 与位移范数），末态只是路径的最后一点、不对应设计荷载。
+ * 因此它必须是**独立的分析类型**，而不是 nonlinear-static 加一个开关——
+ * 否则工具/结果层会以为拿到的是"设计荷载下的静力解"，把峰后构形当有效结果。
  */
 export const ANALYSIS_TYPES = [
   'linear',
   'nonlinear-static',
+  'arc-length',
   'p-delta',
   'modal',
   'response-spectrum',
@@ -1502,6 +1510,33 @@ export interface PDeltaSettings {
 }
 
 /**
+ * 弧长法分析参数（文档层，`type: 'arc-length'`）。
+ *
+ * 与 {@link PDeltaSettings} 同一立场：这些参数**直接决定路径**（步子跨多大、
+ * 极限点附近能不能收敛、首步 λ 多大），所以必须存在文档里、进 `inputHash`；
+ * "用哪组参数算的"不能藏在代码默认值里。
+ *
+ * 四项都可缺省，缺省值由 IR 契约给出（`DEFAULT_ARCLENGTH`：100 / 50 / 1e-8 / 0.1，
+ * 与内核 `ArcLengthOptions::default()` 同口径）。只给其中几项时其余仍按缺省——
+ * 派生**不会**替用户补显式值进 IR（"没特别要求"与"显式写缺省值"得到同一份输入）。
+ *
+ * ⚠️ `psi` 是**首个增量步的载荷因子**（经验值 0.05–0.2），不是收敛参数：
+ * 它决定第一个路径点的 Δλ，进而影响自适应弧长半径的起点。给 0 / 负数 / 非有限数
+ * 会被内核当作"未指定"而退回缺省 0.1——那等于静默丢掉用户写下的配置，所以文档层
+ * 直接报 error，不替它解释。
+ */
+export interface ArcLengthSettings {
+  /** 最大增量步数，必须是 ≥ 1 的整数；缺省 100。 */
+  readonly maxSteps?: number
+  /** 每步 Newton 迭代上限，必须是 ≥ 1 的整数；缺省 50。 */
+  readonly maxIter?: number
+  /** 残差相对容差，必须是正的有限数；缺省 1e-8。 */
+  readonly tolerance?: number
+  /** 首个增量步的载荷因子 Δλ，必须是正的有限数（经验值 0.05–0.2）；缺省 0.1。 */
+  readonly psi?: number
+}
+
+/**
  * 分析设置。
  *
  * 这是特化插件可以给默认值的四项能力之一（ADR-0017 §四），但默认值一旦落进文档
@@ -1518,6 +1553,8 @@ export interface AnalysisConfig {
   readonly timeHistory?: TimeHistorySettings
   /** P-Δ 迭代参数（`type: 'p-delta'`）；缺省由求解器按 20 / 1e-6 给。 */
   readonly pDelta?: PDeltaSettings
+  /** 弧长法路径参数（`type: 'arc-length'`）；缺省由求解器按 100 / 50 / 1e-8 / 0.1 给。 */
+  readonly arcLength?: ArcLengthSettings
 }
 
 /**

@@ -753,6 +753,85 @@ export interface PDeltaOutcome {
 }
 
 /**
+ * 弧长法结果（`analysisType: 'arc-length'`）。
+ *
+ * 弧长法把载荷因子 λ 也当未知量、用球面弧长约束补一个方程，因此结果是
+ * **一整条平衡路径**而不是"某个荷载下的终态"：λ 可以下降甚至反号，能连续
+ * 跟踪极限点、下降段与二次上升段（不会像力控制那样跳到远分支）。
+ *
+ * ## 与 `nonlinear-static` 的形状差异（不是同一个契约换字段）
+ *
+ * - `nonlinear-static`：力控制，必须走到 λ=1；结果是一个**终态**（`displacements`）。
+ * - `arc-length`：没有目标 λ；结果是一条路径（{@link path}），末态只是路径的
+ *   最后一点（{@link finalDisplacements}），**不对应设计荷载**。
+ *
+ * ## 整条路径不进摘要
+ *
+ * `path` 的长度 = `steps + 1`（含 λ=0 的初始点），每条 2 个数；真正的位移路径是
+ * `(steps+1) × ndof`，几万到几十万个数，只适合程序化后处理。工具的 `struct.run`
+ * 摘要只给步骤数、极限点与末态（见 `bio-plugin-struct-tools`），不吐整条路径。
+ */
+export interface ArcLengthOutcome {
+  /**
+   * 成功完成的增量步数（= 路径点数 − 1）。
+   *
+   * 它是**实际完成**的步数，不一定等于请求的 `maxSteps`：某步折半重试仍不收敛时
+   * 内核提前结束并置 `converged = false`；此时已收敛的路径**仍然有效**
+   * （这正是弧长法的价值——路径可以停在半路，而不是整份结果作废）。
+   */
+  readonly steps: number
+  /**
+   * 是否完成了请求的 `maxSteps` 步。
+   *
+   * ⚠️ **不是**"收敛到 λ=1"：弧长法没有目标载荷因子。`false` 只表示某步重试后
+   * 仍未收敛而提前结束；已走过的路径依然有效。编排层把 `false` 当失败
+   * （末态不完整、无法作为设计依据），工具层如实报告标记。
+   */
+  readonly converged: boolean
+  /**
+   * 每个路径点：载荷因子与位移范数（`‖u‖`，整条自由度向量）。
+   *
+   * 首点恒为 `{ loadFactor: 0, displacementNorm: 0 }`（未变形状态）。
+   * 越过极限点后 `loadFactor` 会下降/反号——这是"没有换支"的直接证据。
+   * 这是**摘要用**的投影，完整位移路径在求解器内部（不跨层传输）。
+   */
+  readonly path: readonly { readonly loadFactor: number; readonly displacementNorm: number }[]
+  /**
+   * **末态**位移（长度 = 总自由度数）。
+   *
+   * 它对应路径的**最后一个**路径点，通常**不是** λ=1 的静力解：可能落在峰后段、
+   * 也可能还远未加载到设计荷载。供应力 / 验算使用时必须同时看
+   * {@link limitPointDetected} 与末态载荷因子。
+   */
+  readonly finalDisplacements: Float64Array
+  /**
+   * **末态**支座反力（长度 = 总自由度数，仅被约束自由度非零）。
+   *
+   * 同上：它属于末态路径点，不是"设计荷载下的反力"。
+   */
+  readonly finalReactions?: Float64Array
+  /**
+   * 是否检测到**载荷极限点**（路径上 λ 出现局部极大）。
+   *
+   * `true` 表示路径已经跨过极限点（或至少进入了它的邻域），此后结构处于
+   * 峰后/软化段。`false` **不**证明结构没有极限点——可能只是 `maxSteps`
+   * 不够、路径还没走到。
+   */
+  readonly limitPointDetected?: boolean
+  /**
+   * 极限点位置（**首个**局部极大的载荷因子与位移范数）。
+   *
+   * 载荷极限点的意义：λ 的局部极大值就是"该加载方向下的极限荷载系数"
+   * （极限荷载 = `limitPoint.loadFactor × 参考荷载`）。`limitPointDetected`
+   * 为 `true` 时给出，否则缺省——缺省 = "没有检测到"，不是"极限点为零"。
+   */
+  readonly limitPoint?: {
+    readonly loadFactor: number
+    readonly displacementNorm: number
+  }
+}
+
+/**
  * 求解结果。
  *
  * 按**工况名 / 组合名**索引。线性静力下，组合结果由各工况结果**叠加**得到
@@ -793,6 +872,18 @@ export interface SolveResult {
    * 与 `nonlinear-static` 一样，结果**不按组合叠加**。
    */
   readonly pDelta?: PDeltaOutcome
+  /**
+   * 弧长法结果；仅当模型 `analysisType === 'arc-length'` 时给出。
+   *
+   * `cases` 里同时给一条参考工况的**末态**位移 / 反力（以及全局分量端力，
+   * 见 {@link CaseResult.globalEndForces}），便于结果层统一读取末态；
+   * `arcLength` 补充**整条路径**（每个点的 λ 与位移范数）、步骤数、收敛标记
+   * 与极限点。与 `nonlinear-static` 一样，结果**不按组合叠加**。
+   *
+   * ⚠️ 末态**不对应设计荷载**：要么还没加载到 1，要么已越过极限点。摘要层
+   * 必须把 `limitPoint` 与末态 λ 一起给出，不能只报位移/内力。
+   */
+  readonly arcLength?: ArcLengthOutcome
   /** 溯源信息。 */
   readonly provenance: Provenance
 }
