@@ -659,7 +659,7 @@ function sectionEntryProblems(entry: SectionLibraryEntry): readonly string[] {
             '给出 properties 时 A/Iu/Iv/J 必须齐全且 > 0，否则刚度矩阵无据可依',
         )
       }
-      const optional = ['Wu', 'Wv', 'Asu', 'Asv', 'gammaU', 'gammaV'] as const
+      const optional = ['Wu', 'Wv', 'WplU', 'WplV', 'Asu', 'Asv', 'gammaU', 'gammaV'] as const
       const badOptional = optional.filter(
         (key) => properties[key] !== undefined && !isPositiveNumber(properties[key]),
       )
@@ -691,6 +691,8 @@ const SECTION_PROPERTY_KEYS = [
   'J',
   'Wu',
   'Wv',
+  'WplU',
+  'WplV',
   'Asu',
   'Asv',
   'gammaU',
