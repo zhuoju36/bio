@@ -1739,7 +1739,10 @@ test('struct.run：nonlinear-static 只给载荷因子/收敛/迭代数与末 3 
 
   // 旧内核（缺稳定性字段）：摘要里不能给出 instability，也不能在 note 里
   // 把它说成"稳定"——只能如实说"未提供、无法确认"。
-  assert.equal(value.nonlinear.instability, undefined)
+  // 显式取到局部变量：`assert.ok(value.nonlinear)` 对可选链的窄化在
+  // exactOptionalPropertyTypes 下不传递到子属性访问，写局部变量更清楚。
+  const nonlinearSummary: NonlinearSummary = value.nonlinear
+  assert.equal(nonlinearSummary.instability, undefined)
   assert.match(value.note, /当前内核未提供 snapThroughSuspected/)
 
   // cases 只有一条参考工况（非线性不按工况叠加）。
