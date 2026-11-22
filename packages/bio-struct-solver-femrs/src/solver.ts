@@ -620,10 +620,15 @@ export class FemrsSolver implements StructSolverService {
    *
    * ## 载荷路径
    *
-   * 参考荷载只来自**一条**工况的结点集中力（`addLoad`），按
-   * `λ = 1/loadSteps … 1` 线性加载。自重与单元均布荷载由 IR 校验显式拒绝
-   * （内核非线性路径没有重力项、共旋单元不接受 udl），所以这里不施加它们——
-   * 也不会"顺手"把 gravity 折算成结点力：那是由调用方显式完成的工程判断。
+   * 参考荷载来自**一条**工况的结点集中力（`addLoad`）与**单元荷载**，按
+   * `λ = 1/loadSteps … 1` 线性加载。单元荷载有两条施加路径（见
+   * {@link FemrsSolver.#buildGeometry}）：
+   *  - 壳 `shell4` 走内核原生 `addShell4(..., pressure)` + `setShellMembraneLoad`；
+   *  - 共旋梁柱 / 集中塑性铰的 udl / ramp 由适配层按**参考构形**折算成 Hermite
+   *    一致节点力（死荷载，`addLoad`）——内核这两个单元没有 udl 入口。
+   *
+   * 自重仍不施加：内核非线性路径没有重力项，`gravity ≠ 0` 由 IR 校验显式拒绝，
+   * 也**不会**"顺手"把 gravity 折算成结点力：那是由调用方显式完成的工程判断。
    *
    * ## 结果口径
    *
@@ -633,6 +638,9 @@ export class FemrsSolver implements StructSolverService {
    *    （见 `CaseResult.globalEndForces`）。该表的 `bases` 全部是 `'global'`，
    *    `types` 逐单元给出内核实际类型；长度一致性由 {@link elementEndForcesOf}
    *    在产出点保证；
+   *  - 末态端力还要减去**按参考构形折算的固端力**（`λ = 1`）：共旋 / 塑性铰单元
+   *    内部没有 `f_equiv`，不扣的话自由端会残留假端弯矩（见
+   *    {@link elementEndForcesOf} 的 `deadLoadCorrections`）；
    *  - `converged === false` 时**照常返回**结果（残差/迭代数有诊断价值），
    *    由编排层决定是否当作失败——求解器不替调用方吞掉"没收敛"这个事实。
    */
@@ -645,8 +653,8 @@ export class FemrsSolver implements StructSolverService {
     const parameters = this.#nonlinearParameters(model)
 
     const femrsModel = new module.FemModel(model.dofs)
-    // `undefined` 载荷工况 = 不施加任何单元荷载；共旋单元也不接受 udl。
-    this.#buildGeometry(femrsModel, model, undefined, 'nonlinear')
+    // 单元荷载随几何一次传入（壳走原生入口、杆件折算成死荷载节点力）。
+    const deadLoads = this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
     this.#applyRestraints(femrsModel, model, 'nonlinear')
     this.#applyLoads(femrsModel, model, loadCase)
 
@@ -656,7 +664,14 @@ export class FemrsSolver implements StructSolverService {
       parameters.tolerance,
     )
     const nonlinear = nonlinearOutcomeOf(result)
-    const globalEndForces = elementEndForcesOf(result, model, 'nonlinear')
+    // 末态端力要扣掉**与最终载荷因子同比例**的固端力：折算过的单元荷载已作为
+    // 结点力参与求解，内核端力（K·u）里没有它；不扣会在自由端留下假端弯矩。
+    const globalEndForces = elementEndForcesOf(
+      result,
+      model,
+      'nonlinear',
+      scaleFrameDeadLoads(deadLoads, nonlinear.loadFactor),
+    )
 
     const cases = emptyCases()
     cases[loadCase.name] = {
@@ -675,19 +690,21 @@ export class FemrsSolver implements StructSolverService {
    *
    * ## 与 `#solveNonlinearStatic` 的关系
    *
-   * 单元、几何、约束与载荷路径的**输入**完全相同（共旋单元 + 结点集中力），
-   * 区别只在"载荷因子是不是未知量"：
+   * 单元、几何、约束与载荷路径的**输入**完全相同（共旋单元 + 结点集中力 +
+   * 单元荷载），区别只在"载荷因子是不是未知量"：
    *  - 非线性静力：力控制，必须把 λ 加到 1，结果是一个终态；
    *  - 弧长法：λ 与 u 一起解，结果是一条路径，末态不一定对应任何设计荷载。
    * 因此**不能**在同一个方法里换参数，也不能互相回退（见 `ArcLengthOutcome`）。
    *
    * ## 参考工况
    *
-   * `addLoad` 给的是**参考荷载** `F_ref`：路径点上的实际荷载 = `λ·F_ref`。
+   * `addLoad` 与单元荷载给的是**参考荷载** `F_ref`：路径点上的实际荷载 = `λ·F_ref`。
+   * 单元荷载的施加方式与非线性静力完全相同（见 `#buildGeometry`）：壳走内核原生
+   * pressure / 膜入口，杆件按参考构形折算成死荷载节点力——折算出的节点力同样是
+   * `F_ref` 的一部分，随 λ 一起缩放（这正是"比例加载"的含义）。
    * 工况选择规则与非线性静力一致（`#nonlinearCase`，一次只跑一条、绝不替调用方挑）。
-   * 自重与单元均布荷载由 IR 校验显式拒绝（内核弧长入口没有重力项、共旋单元
-   * 不接受 udl），这里不再施加；非零指定位移也由 `#applyRestraints('arc-length')`
-   * 显式拒绝。
+   * 自重仍不施加（内核弧长入口没有重力项，IR 校验拒绝）；非零指定位移也由
+   * `#applyRestraints('arc-length')` 显式拒绝。
    *
    * ## 结果口径
    *
@@ -696,6 +713,8 @@ export class FemrsSolver implements StructSolverService {
    *    完整位移路径**不跨层传输**（`(steps+1)×ndof` 个数只适合程序化后处理）；
    *  - 末态端力进 `globalEndForces`（共旋单元给的是**全局节点分量**），
    *    与 `nonlinear-static` 同口径；`bases` 由 {@link elementEndForcesOf} 逐单元标注；
+   *  - 末态端力要减去**按末态 λ 缩放**的固端力：折算过的单元荷载只随 λ 进参考荷载，
+   *    内核端力（K·u）里没有它（见 `elementEndForcesOf` 的 `deadLoadCorrections`）；
    *  - `converged === false` 时**照常返回**已走过的路径（有诊断价值），
    *    由编排层决定是否当作失败——求解器不替调用方吞掉"没走完"这个事实。
    *
@@ -716,8 +735,8 @@ export class FemrsSolver implements StructSolverService {
     const parameters = this.#arcLengthParameters(model)
 
     const femrsModel = new module.FemModel(model.dofs)
-    // 与非线性静力同一条装配路径：共旋单元 + 不施加单元荷载。
-    this.#buildGeometry(femrsModel, model, undefined, 'nonlinear')
+    // 与非线性静力同一条装配路径：壳走原生 pressure / 膜入口、杆件折算成死荷载节点力。
+    const deadLoads = this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
     this.#applyRestraints(femrsModel, model, 'arc-length')
     this.#applyLoads(femrsModel, model, loadCase)
 
@@ -728,8 +747,15 @@ export class FemrsSolver implements StructSolverService {
       parameters.psi,
     )
     const arcLength = arcLengthOutcomeOf(result)
-    // 末态端力与非线性同口径（共旋单元是全局节点分量）。
-    const globalEndForces = elementEndForcesOf(result, model, 'nonlinear')
+    // 末态端力与非线性同口径（共旋单元是全局节点分量），但要扣掉**末态 λ** 对应的
+    // 固端力：折算过的单元荷载只随 λ 进参考荷载，K·u 里没有它。
+    const finalLoadFactor = arcLength.path[arcLength.path.length - 1]?.loadFactor
+    const globalEndForces = elementEndForcesOf(
+      result,
+      model,
+      'nonlinear',
+      scaleFrameDeadLoads(deadLoads, finalLoadFactor ?? 0),
+    )
 
     const cases = emptyCases()
     cases[loadCase.name] = {
@@ -1326,6 +1352,29 @@ export class FemrsSolver implements StructSolverService {
    * `loadCase` 为 `undefined` 时表示**不施加任何单元荷载**（模态分析）：
    * 不是"施加了一个 0 荷载"，而是根本不传 udl / pressure。
    *
+   * ## 非线性 / 弧长下的单元荷载：两条施加路径
+   *
+   * 内核 `fix/nl-load-double` 修掉了"非线性装配把 f_equiv 同时算进外荷载与内力"
+   * 的 2× 缺陷（`femrs/docs/audit-nonlinear-load-double-counting.md`），所以
+   * `nonlinear-static` / `arc-length` 现在可以带单元荷载。但两类单元的能力不同：
+   *
+   *  - **壳 `shell4`**：内核原生支持 `addShell4(..., pressure)` +
+   *    `setShellMembraneLoad(id, q1, q2)`，与线性路径**同一套调用**（装配器修好后
+   *    `f_equiv` 只进残差 RHS，净系数 λ）；
+   *  - **共旋梁柱 / 集中塑性铰**：内核**没有 udl 入口**（`addFrame3DCorotational`
+   *    与 `addFrame3DPlastic` 都不接受分布荷载）。适配层把 udl / ramp 按
+   *    **参考构形**折算成 Hermite 一致节点力（死荷载：参考长度、参考局部轴，
+   *    算一次、不随变形更新），再用 `addLoad` 施加。这与 `frame3d` 的等效节点力
+   *    闭式逐项相同（`Frame3D::local_consistent_load`）：均布 `qL/2`、`±qL²/12`，
+   *    梯形用 `L(7q₁+3q₂)/20` 等闭式；`q1 == q2` 走均布分支，与被替代的
+   *    `addFrame3D` udl 路径逐位一致。
+   *    这些节点力是**参考荷载 `F_ref` 的一部分**（弧长法里随 λ 缩放）。
+   *
+   * 因为这两类单元的端力是 `K·u`（内核不知道曾经有过分布荷载），
+   * {@link elementEndForcesOf} 必须用这里返回的固端力把它扣掉，否则自由端会残留
+   * 假端弯矩/剪力。返回值就是"本工况折算过的杆件死荷载"（按单元 id）；
+   * 壳与线性 `frame3d` 不在这里——它们的 `f_equiv` 由内核自己处理。
+   *
    * `mode` 决定**单元类型与分析的匹配**（不是"顺手换个分支"）：
    *  - `'linear'`：`frame3d` 按线性求解；共旋单元出现在线性分析里**显式失败**
    *    （共旋单元的切线只对非线性求解有意义）；
@@ -1337,13 +1386,16 @@ export class FemrsSolver implements StructSolverService {
    * 端力口径**不是**按路径整表统一：集中塑性铰在非线性路径里仍给局部 12 元组
    * （内核 `local_end_forces` 与 `frame3d` 同口径），所以非线性的
    * `globalEndForces` 表可以同时含 global 与 local 段，下游必须读 `bases[i]`。
+   *
+   * @returns 本工况按参考构形折算成节点力的杆件固端力（按单元 id）；线性路径 /
+   *          没有杆件单元荷载时为空 Map。供 {@link elementEndForcesOf} 做端力修正。
    */
   #buildGeometry(
     femrsModel: FemrsModel,
     model: AnalysisModel,
     loadCase: NonNullable<AnalysisModel['loadCases']>[number] | undefined,
     mode: 'linear' | 'nonlinear' = 'linear',
-  ): void {
+  ): ReadonlyMap<number, FrameDeadLoad> {
     const coords = new Map<number, Vector3>()
     for (const node of model.nodes) {
       const c: Vector3 = [node.coords[0], node.coords[1], node.coords[2]]
@@ -1353,6 +1405,8 @@ export class FemrsSolver implements StructSolverService {
 
     const distributedLoads = elementDistributedLoadByElement(loadCase)
     const shellSurfaceLoads = elementShellSurfaceLoadByElement(loadCase)
+    // 只有非线性路径会把杆件 udl 折算成节点力（线性 frame3d 有原生 udl 入口）。
+    const deadLoads = new Map<number, FrameDeadLoad>()
 
     for (const element of model.elements) {
       if (element.type === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id) {
@@ -1415,6 +1469,21 @@ export class FemrsSolver implements StructSolverService {
           undefined,
           undefined,
         )
+        // 共旋单元没有 udl 入口：把本工况的 udl / ramp 按参考构形折算成 Hermite
+        // 一致节点力（死荷载）再用 addLoad 施加。内核在此处的错误信息也是这么建议的
+        // （`add_frame3d_corotational` 的 udl 分支）。折算出的节点力同时返回给
+        // 端力恢复，用来扣掉固端力（否则自由端会残留假端弯矩）。
+        const distributed = distributedLoads.get(element.id)
+        if (distributed !== undefined) {
+          const deadLoad = frameDeadLoadOf(
+            element,
+            endpoints.p1,
+            endpoints.p2,
+            distributed,
+          )
+          deadLoads.set(element.id, deadLoad)
+          applyFrameDeadLoad(femrsModel, element, deadLoad)
+        }
         continue
       }
       if (element.type === TRUSS_COROTATIONAL_ELEMENT_TYPE.id) {
@@ -1512,6 +1581,14 @@ export class FemrsSolver implements StructSolverService {
           plastic.mzJ,
           plastic.alpha,
         )
+        // 集中塑性铰同样没有 udl 入口（`addFrame3DPlastic` 的参数表里没有分布荷载）：
+        // 与共旋梁柱同一套参考构形折算。它的端力是**局部** 12 元组，修正时用 local。
+        const distributed = distributedLoads.get(element.id)
+        if (distributed !== undefined) {
+          const deadLoad = frameDeadLoadOf(element, p1, p2, distributed)
+          deadLoads.set(element.id, deadLoad)
+          applyFrameDeadLoad(femrsModel, element, deadLoad)
+        }
         continue
       }
       if (element.type === 'frame3d') {
@@ -1648,6 +1725,7 @@ export class FemrsSolver implements StructSolverService {
       }
       throw new Error(`femrs 适配层不支持单元类型 ${element.type}（单元 ${element.id}）`)
     }
+    return deadLoads
   }
 
   /**
@@ -2454,6 +2532,160 @@ interface ElementDistributedLoad {
   z2: number
 }
 
+/**
+ * 一根杆件的分布荷载按**参考构形**折算出的死荷载节点力（12 元量 = 两端 × 6）。
+ *
+ * `local` 与内核 `Frame3D::local_consistent_load` 同口径（局部 x/y/z），
+ * `global` 是把它用参考构形的局部轴 `[e1, e2, e3]` 转到全局后的结果。
+ *
+ * 为什么同时留两份：
+ *  - `global` 用于 `addLoad` 施加（核内核只认全局自由度）与共旋梁柱的端力修正
+ *    （它的端力是**全局节点分量**）；
+ *  - `local` 用于集中塑性铰的端力修正（它的端力是**局部** 12 元组）。
+ * 两者是同一份力的两种表达，不是两次计算：`global` 由 `local` 变换而来。
+ */
+interface FrameDeadLoad {
+  readonly local: readonly number[]
+  readonly global: readonly number[]
+}
+
+/**
+ * 分布荷载 → **参考构形上的 Hermite 一致节点荷载**（局部 12 元量）。
+ *
+ * 与内核 `Frame3D::local_consistent_load` **逐项相同**（均布分支也逐位一致）：
+ *  - 局部 y（绕 z 弯曲，`rz = dv/ds`）：`f[1]=v1, f[5]=t1, f[7]=v2, f[11]=t2`；
+ *  - 局部 z（绕 y 弯曲，`ry = −dw/ds`）：`f[2]=w1, f[4]=−a1, f[8]=w2, f[10]=−a2`；
+ *  - 轴向 qx 不在这里：`frame3d` / 共旋单元都只声明了 y/z 两个横向分量
+ *    （`supportedLoadComponents: [1, 2]`），qx 由 IR 校验机械拒绝。
+ *
+ * ## 为什么用"参考构形一次算好"的死荷载
+ *
+ * 共旋梁柱 / 集中塑性铰在内核里**没有 udl 入口**（`addFrame3DCorotational` /
+ * `addFrame3DPlastic` 对非零 udl 报 `NOT_IMPLEMENTED`），内核错误信息推荐的做法
+ * 就是"用 addLoad 施加等效节点力（两端剪力 + 端弯矩）"。
+ * 折算发生在**参考构形**（参考长度、参考局部轴），与增量步 / 当前变形无关：
+ * 这正是"死荷载"（dead load）的定义，与共旋单元"构件随变形转动、荷载不随动"
+ * 的口径一致。因此在弧长法里它是参考荷载 `F_ref` 的一部分，随 λ 缩放。
+ *
+ * ## 边界
+ *
+ * `element.nodes` 必须恰好两个、坐标必须存在；长度非正说明模型已坏，
+ * 显式失败而不是算出 NaN 荷载（NaN 会让整个残差变成 NaN，并且求解器未必报错）。
+ */
+function frameDeadLoadOf(
+  element: AnalysisElement,
+  p1: Vector3,
+  p2: Vector3,
+  distributed: ElementDistributedLoad,
+): FrameDeadLoad {
+  const length = Math.hypot(p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
+  if (!Number.isFinite(length) || length <= 0) {
+    throw new Error(
+      `单元 ${element.id} 的长度 ${String(length)} 非法：无法把分布荷载折算成节点力。`,
+    )
+  }
+  const local = new Array<number>(12).fill(0)
+  // 局部 y：绕 z 弯曲（rz = dv/ds）
+  const [v1, t1, v2, t2] = trapezoidHermite(distributed.y1, distributed.y2, length)
+  local[1] = v1
+  local[5] = t1
+  local[7] = v2
+  local[11] = t2
+  // 局部 z：绕 y 弯曲（ry = −dw/ds），两个力矩分量取反
+  const [w1, a1, w2, a2] = trapezoidHermite(distributed.z1, distributed.z2, length)
+  local[2] = w1
+  local[4] = -a1
+  local[8] = w2
+  local[10] = -a2
+
+  const { e1, e2, e3 } = frameAxes(p1, p2)
+  // v_global = Rᵀ·v_local（R 的行 = e1/e2/e3）。平动与转动 4 个 3 元块用同一个 R：
+  // 小转动向量同样按矢量变换。
+  const global = new Array<number>(12).fill(0)
+  for (let block = 0; block < 4; block++) {
+    const base = block * 3
+    const t0 = local[base]!
+    const t1Local = local[base + 1]!
+    const t2Local = local[base + 2]!
+    for (let axis = 0; axis < 3; axis++) {
+      global[base + axis] = e1[axis]! * t0 + e2[axis]! * t1Local + e3[axis]! * t2Local
+    }
+  }
+  return { local, global }
+}
+
+/**
+ * 两端集度 `q1`（s=0）/ `q2`（s=L）→ Hermite 一致节点荷载
+ * `(f_v1, f_θ1, f_v2, f_θ2)`（`θ = dv/ds`，不是 `ry`）。
+ *
+ * 闭式与内核 `Frame3D::trapezoid_hermite` 逐项相同；`q1 == q2` 走均布分支
+ * （`qL/2`、`±qL²/12`）——与 `addFrame3D` 的 udl 路径**逐位一致**，
+ * 而不是用梯形闭式在代数上相等、浮点上略有舍入差的写法。
+ */
+function trapezoidHermite(
+  q1: number,
+  q2: number,
+  length: number,
+): [number, number, number, number] {
+  if (q1 === q2) {
+    return [
+      (q1 * length) / 2,
+      (q1 * length * length) / 12,
+      (q1 * length) / 2,
+      (-q1 * length * length) / 12,
+    ]
+  }
+  return [
+    (length * (7 * q1 + 3 * q2)) / 20,
+    (length * length * (3 * q1 + 2 * q2)) / 60,
+    (length * (3 * q1 + 7 * q2)) / 20,
+    (-length * length * (2 * q1 + 3 * q2)) / 60,
+  ]
+}
+
+/**
+ * 把一根杆件的死荷载节点力用 `addLoad` 施加到两端（跳过 0，少一次无意义调用）。
+ *
+ * `frame3d` 的局部横向荷载只有 y/z，但转动分量（端弯矩）同样要施加——少了它们
+ * 跨内弯矩会按 `~1/n²` 偏小，正是"半半集中"与"一致节点荷载"的差别。
+ */
+function applyFrameDeadLoad(
+  femrsModel: FemrsModel,
+  element: AnalysisElement,
+  deadLoad: FrameDeadLoad,
+): void {
+  const [n1, n2] = element.nodes as [number, number]
+  for (let dof = 0; dof < 6; dof++) {
+    const atI = deadLoad.global[dof]!
+    if (atI !== 0) femrsModel.addLoad(n1, dof, atI)
+    const atJ = deadLoad.global[dof + 6]!
+    if (atJ !== 0) femrsModel.addLoad(n2, dof, atJ)
+  }
+}
+
+/**
+ * 把参考构形的固端力按**载荷因子**缩放，供端力恢复扣减。
+ *
+ * 非线性静力末态 λ = 1（`loadFactor`）；弧长法末态 λ 是路径最后一个点的值，
+ * 折算出的节点力随 λ 进了参考荷载，所以端力里也要扣 `λ·f_equiv`，否则中间/末态
+ * 的端力会残留 `(1−λ)` 份假内力。空 Map 或 λ = 0 时返回 `undefined`（无需修正）。
+ */
+function scaleFrameDeadLoads(
+  deadLoads: ReadonlyMap<number, FrameDeadLoad>,
+  loadFactor: number,
+): ReadonlyMap<number, FrameDeadLoad> | undefined {
+  if (deadLoads.size === 0) return undefined
+  if (!Number.isFinite(loadFactor) || loadFactor === 0) return undefined
+  const scaled = new Map<number, FrameDeadLoad>()
+  for (const [elementId, deadLoad] of deadLoads) {
+    scaled.set(elementId, {
+      local: deadLoad.local.map((value) => value * loadFactor),
+      global: deadLoad.global.map((value) => value * loadFactor),
+    })
+  }
+  return scaled
+}
+
 /** 空工况表：null 原型（与静力路径一致，防止 `__proto__` 工况名改写原型）。 */
 function emptyCases(): Record<string, CaseResult> {
   return Object.create(null) as Record<string, CaseResult>
@@ -2937,6 +3169,22 @@ function assertOptionalBoolean(name: string, value: unknown): void {
  *  2. 端力表漏掉了模型里的单元（下游会把"没算"当"没有这一段"）；
  *  3. 模型里出现重复单元 id（同一 id 会有两个类型答案）。
  *
+ * ## 非线性杆件的单元荷载修正（`deadLoadCorrections`）
+ *
+ * 共旋梁柱 / 集中塑性铰在内核里没有 udl 入口，适配层把 udl 按参考构形折算成
+ * 一致节点力后用 `addLoad` 施加（见 {@link FemrsSolver.#buildGeometry}）。
+ * 这些单元因此只会报 `K·u`：**不含固端力**。若不扣减，自由端会残留一个
+ * 实际不存在的端弯矩/剪力（悬臂梁全跨均布荷载的自由端本应为 0），
+ * 应力恢复会照着它算出假弯矩。
+ *
+ * `deadLoadCorrections` 就是"本工况折算过的杆件固端力"（按单元 id）：
+ *  - 共旋梁柱的端力是**全局**节点分量 → 扣 `global`；
+ *  - 集中塑性铰的端力是**局部** 12 元组 → 扣 `local`。
+ * 两者分量顺序都是 `[ux,uy,uz,rx,ry,rz] × 2`。弧长法由调用方先按末态 λ 缩放。
+ *
+ * 只有**折算过**的单元才在表里；壳与线性 `frame3d` 的 `f_equiv` 由内核自己扣，
+ * 不在修正表里（误加会扣两次）。
+ *
  * ## “局部端力”是**构件端面**的力，不是节点处的力
  *
  * femrs `frame3d` 的端力按构件端面输出（内核 `local_end_forces`）；有端部刚臂
@@ -2963,6 +3211,7 @@ function elementEndForcesOf(
   },
   model: AnalysisModel,
   path: 'linear' | 'nonlinear',
+  deadLoadCorrections?: ReadonlyMap<number, FrameDeadLoad>,
 ): ElementLocalEndForces | undefined {
   const values = result.elementForces
   const offsets = result.elementForceOffsets
@@ -3048,7 +3297,37 @@ function elementEndForcesOf(
     types.push(elementType)
   }
 
-  return { values, offsets, elementIds, bases, types }
+  // ── 非线性杆件：扣掉按参考构形折算的固端力 ─────────────────────
+  // 内核这两个单元完全不知道"曾经有分布荷载"（它被折算成 addLoad 了），
+  // 所以端力 = K·u，自由端会残留假端弯矩/剪力。修正量按单元的端力口径选：
+  // 共旋梁柱是全局分量 → global；集中塑性铰是局部 12 元组 → local。
+  const corrected =
+    deadLoadCorrections === undefined || deadLoadCorrections.size === 0
+      ? values
+      : Float64Array.from(values)
+  if (corrected !== values) {
+    for (let i = 0; i < elementCount; i++) {
+      const elementId = elementIds[i]!
+      const correction = deadLoadCorrections!.get(elementId)
+      if (correction === undefined) continue
+      const start = offsets[i]!
+      const end = offsets[i + 1]!
+      const length = end - start
+      if (length !== 12) {
+        throw new Error(
+          `单元 ${elementId} 的端力有 ${length} 个分量，但折算过的杆件端力应为 12 个：` +
+            '无法把 12 元固端力逐分量扣减，拒绝交给下游（会把不同口径的数错位相减）。',
+        )
+      }
+      const basis = bases[i]!
+      const vector = basis === 'global' ? correction.global : correction.local
+      for (let k = 0; k < 12; k++) {
+        corrected[start + k] = corrected[start + k]! - vector[k]!
+      }
+    }
+  }
+
+  return { values: corrected, offsets, elementIds, bases, types }
 }
 
 /**

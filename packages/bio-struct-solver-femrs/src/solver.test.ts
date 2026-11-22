@@ -6686,3 +6686,191 @@ test('温度：旧 femrs 产物没有 setElementTemperature → 显式失败，�
     /temperature-kernel-missing[\s\S]*setElementTemperature/,
   )
 })
+
+/* ────────── 非线性 / 弧长：单元荷载（内核 fix/nl-load-double 之后） ────────── */
+
+/** 非线性悬臂 + 全跨 qz 均布荷载（单个共旋单元，L=6，q=-1000）。 */
+function nonlinearCantileverWithUdl(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  return nonlinearCantileverModel({
+    loadCases: [
+      {
+        name: '恒载',
+        forces: [{ node: 2, dof: 2, value: -1000 }],
+        elementLoads: [{ element: 1, components: [0, 0, -1000, 0, 0, 0] }],
+      },
+    ],
+    ...overrides,
+  })
+}
+
+/** 非线性路径上 qz=-1000、L=6 时预期的一致节点力（局部 = 全局，梁沿 X）。 */
+const EXPECTED_UDL_NODAL_LOADS = [
+  { node: 1, comp: 2, value: -3000 },
+  { node: 1, comp: 4, value: 3000 },
+  { node: 2, comp: 2, value: -3000 },
+  { node: 2, comp: 4, value: -3000 },
+] as const
+
+test('非线性 + 共旋梁 udl：按参考构形折算成 Hermite 一致节点力（不传 udl 给内核）', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(nonlinearCantileverWithUdl())
+
+  const model = models[0]!
+  const frame = model.corotationalFrames[0]!
+  assert.equal(frame.udlY, undefined, '共旋单元没有 udl 入口，不能把荷载交给内核')
+  assert.equal(frame.udlZ, undefined)
+
+  // 折算产生的节点力必须逐项等于 Hermite 一致荷载（qL/2、±qL²/12），
+  // 且先于工况的结点集中力施加（几何在建，荷载表随后）。
+  for (const expected of EXPECTED_UDL_NODAL_LOADS) {
+    const found = model.loads.find(
+      (load) => load.node === expected.node && load.comp === expected.comp,
+    )
+    assert.ok(found, `缺少结点 ${expected.node} 分量 ${expected.comp} 的折算荷载`)
+    assert.equal(found.value, expected.value, `结点 ${expected.node} 分量 ${expected.comp}`)
+  }
+  const force = model.loads.find((load) => load.node === 2 && load.comp === 2 && load.value === -1000)
+  assert.ok(force, '工况自己的集中力仍要照常施加')
+})
+
+test('非线性 + 共旋梁 udl：端力扣掉固端力（自由端不再残留假端弯矩）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(nonlinearCantileverWithUdl())
+  const endForces = result.cases['恒载']!.globalEndForces
+  assert.ok(endForces, '非线性端力应存在')
+  // 替身给的是 [1..12]；扣掉固端力 [0,0,-3000,0,3000,0,0,0,-3000,0,-3000,0]。
+  assert.deepEqual(
+    Array.from(endForces.values),
+    [1, 2, 3003, 4, -2995, 6, 7, 8, 3009, 10, 3011, 12],
+  )
+})
+
+test('弧长法 + 共旋梁 udl：末态端力按末态 λ 扣固端力（替身路径末态 λ=0.6）', async () => {
+  const { module, models } = makeFakeModule({
+    arcLength: fakeArcLengthWithEndForces(),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    ...nonlinearCantileverWithUdl(),
+    analysisType: 'arc-length',
+  }
+  const result = await solver.solve(model)
+  assert.equal(models[0]!.arcLengthCalls.length, 1)
+  const endForces = result.cases['恒载']!.globalEndForces
+  assert.ok(endForces)
+  assert.deepEqual(
+    Array.from(endForces.values),
+    [1, 2, 1803, 4, -1795, 6, 7, 8, 1809, 10, 1811, 12],
+  )
+})
+
+test('非线性 + shell4 面荷载：pressure 走内核原生入口（与线性同一套调用）', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    ...shellModel(),
+    analysisType: 'nonlinear-static',
+    loadCases: [
+      {
+        name: '恒载',
+        elementLoads: [{ element: 1, components: [0, 0, -5000] }],
+      },
+    ],
+  }
+  await solver.solve(model)
+  assert.equal(models[0]!.shells[0]!.pressure, -5000)
+  assert.equal(
+    models[0]!.loads.length,
+    0,
+    '壳的 f_equiv 由内核处理，不应折算成 addLoad（否则会扣两次 / 加两次）',
+  )
+})
+
+test('非线性 + shell4 膜荷载：setShellMembraneLoad(0 面内 q1, q2) 照常走内核', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    ...shellModel(),
+    analysisType: 'nonlinear-static',
+    loadCases: [
+      {
+        name: '恒载',
+        elementLoads: [{ element: 1, components: [1200, -3400, 0] }],
+      },
+    ],
+  }
+  await solver.solve(model)
+  assert.deepEqual(models[0]!.membraneLoads, [{ id: 1, q1: 1200, q2: -3400 }])
+})
+
+test('非线性 + 共旋梁 udl + 角点壳体：各自走各自的入口（杆件 addLoad、壳 pressure）', async () => {
+  // 混合模型是真实工况：一块板 + 一根梁在同一 IR 里。折算只作用于杆件，
+  // 壳的 pressure 仍走内核；两条路径不能互相污染。
+  const beamOnly = nonlinearCantileverWithUdl()
+  const shell = shellModel()
+  const model: AnalysisModel = {
+    ...beamOnly,
+    nodes: [...beamOnly.nodes, ...shell.nodes.map((node) => ({ ...node, id: node.id + 100 }))],
+    elements: [
+      ...beamOnly.elements,
+      {
+        ...shell.elements[0]!,
+        id: 2,
+        nodes: shell.elements[0]!.nodes.map((id) => id + 100),
+      },
+    ],
+    loadCases: [
+      {
+        name: '恒载',
+        forces: [{ node: 2, dof: 2, value: -1000 }],
+        elementLoads: [
+          { element: 1, components: [0, 0, -1000, 0, 0, 0] },
+          { element: 2, components: [0, 0, -5000] },
+        ],
+      },
+    ],
+  }
+  // 混合模型有两个单元：替身端力表要逐单元覆盖（梁 12、壳 24），否则
+  // `elementEndForcesOf` 会按"端力表漏单元"显式失败——这正是我们要验的契约。
+  const nonlinear = fakeNonlinearResult({
+    elementForces: Float64Array.from(Array.from({ length: 36 }, (_, i) => i + 1)),
+    elementForceOffsets: Uint32Array.from([0, 12, 36]),
+    elementIds: Uint32Array.from([1, 2]),
+  })
+  const { module, models } = makeFakeModule({ nonlinear })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(model)
+  const built = models[0]!
+  assert.equal(built.shells[0]!.pressure, -5000)
+  assert.equal(
+    built.loads.filter((load) => load.node === 101).length,
+    0,
+    '壳的单元荷载不能被折算到 addLoad',
+  )
+  assert.ok(
+    built.loads.some((load) => load.node === 1 && load.comp === 2 && load.value === -3000),
+    '梁的 udl 仍需折算成节点力',
+  )
+})
+
+test('非线性 + gravity ≠ 0 仍被 IR 校验拒绝（内核仍无重力入口）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () =>
+      solver.solve(
+        nonlinearCantileverModel({
+          loadCases: [
+            {
+              name: '恒载',
+              forces: [{ node: 2, dof: 2, value: -1000 }],
+              gravity: 1,
+            },
+          ],
+        }),
+      ),
+    /loadcase-gravity-in-nonlinear/,
+  )
+})
