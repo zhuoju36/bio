@@ -340,7 +340,8 @@ test('事件载荷：document-changed 带 invalidated 与 issues 的副本，不
     { code: 'support-target-duplicate', message: '同一结点上有多个支座', severity: 'error', subject: 5 },
   ]
   // 载荷新增 analysisBlocked（打开时的分析禁令）；本用例只关心序列化形状，
-  // 取"可分析"的普通情况。浏览器快照是否转发该字段是另一个待办（见任务报告）。
+  // 取"可分析"的普通情况。浏览器事件桥（struct-events.ts）尚未转发该字段：
+  // 那是消费方待办，不在本包的文件所有权内。
   const payload: StructDocumentChangedPayload = { invalidated, issues, analysisBlocked: false }
   const serialized = {
     event: STRUCT_EVENT_NAMES.documentChanged,
