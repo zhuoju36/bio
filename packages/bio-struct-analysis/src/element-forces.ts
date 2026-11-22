@@ -1,4 +1,13 @@
-import type { CaseResult, ElementEndForceBasis, ElementLocalEndForces } from './solver.ts'
+import { localBasisEndForces } from './solver.ts'
+import type { CaseResult, ElementLocalEndForces } from './solver.ts'
+
+/** 能做局部 12 元组包络的单元类型（集中塑性铰与 frame3d 同分量语义）。 */
+const FRAME3D_TYPE = 'frame3d'
+const FRAME3D_PLASTIC_TYPE = 'frame3d-plastic'
+
+function isFrame3dLocalType(type: string): boolean {
+  return type === FRAME3D_TYPE || type === FRAME3D_PLASTIC_TYPE
+}
 
 /**
  * 端力包络（结果层）。
@@ -22,22 +31,26 @@ import type { CaseResult, ElementEndForceBasis, ElementLocalEndForces } from './
  *
  * ## 前置条件（不满足就显式失败，不静默降级）
  *
- *  - 每个来源都必须带 `localEndForces`。缺一个就把"没算"当成了"内力为零"，
- *    包络会看起来完整而实际偏低；因此整条失败，并说明缺的是哪个来源；
- *  - 各来源的单元 `elementIds`、CSR `offsets`、`bases`、`types` 必须逐项相同
+ *  - 每个来源都必须有可做**局部元组解释**的端力（经 {@link localBasisEndForces}
+ *    从 `localEndForces` / `globalEndForces` 取）。缺一个就把"没算"当成了
+ *    "内力为零"，包络会看起来完整而实际偏低；因此整条失败，并说明缺的是哪个来源；
+ *  - 各来源过滤后的单元 `elementIds`、CSR `offsets`、`bases`、`types` 必须逐项相同
  *    （同一模型的各工况本来就该相同）。不一致说明输入不是同一份模型的解，
  *    按下标取最大/最小会张冠李戴；
  *  - `bases` / `types` 长度必须等于 `elementIds` 长度、取值合法；错位说明口径
  *    标记本身不可信，整表失败（不是"跳过"能兜住的）。
  *
- * ## 只包络"局部、frame3d"的单元（其余**跳过并列出原因**）
+ * ## 只包络"局部、frame3d / frame3d-plastic"的单元（其余**跳过并列出原因**）
  *
  * 端力表是**逐单元带口径**的（见 {@link ElementLocalEndForces}）：线性梁 + 板
  * 混合时，`frame3d` 段是局部 12 元组，`shell4` 段是**全局** 24 元组。包络按
  * 分量下标取 max/min，只有在"同一套局部元组下标含义"下才有意义。
  *
- * 因此这里**逐单元只对 `bases[i] === 'local' && types[i] === 'frame3d'` 出包络**，
- * 其余单元跳过，并在返回值的 `skipped` 里给出 `{ elementId, reason }`。
+ * 因此这里**逐单元只对 `bases[i] === 'local' && types[i] ∈ {frame3d, frame3d-plastic}`
+ * 出包络**，其余单元跳过，并在返回值的 `skipped` 里给出 `{ elementId, reason }`。
+ * 集中塑性铰的端力与 `frame3d` 同口径（局部 12 元组），只是来源是
+ * `CaseResult.globalEndForces`——统一入口已经把它取出来，不能因为"在非线性字段里"
+ * 就当成全局分量丢掉。
  *
  * **为什么选"跳过"而不是"整表拒绝"**：梁板混合是常态（楼板 + 梁 + 柱），
  * 整表拒绝会让包络在这种模型上直接不可用；而"跳过 + 明示原因"既保住了能算的部分，
@@ -114,25 +127,36 @@ export function envelopeElementForces(
   const entries = Object.entries(cases)
   if (entries.length === 0) return { envelopes: [], skipped: [] }
 
-  // 1. 每个来源都必须带端力，且自身的 CSR 结构自洽。
+  // 1. 每个来源都必须有可做局部元组解释的端力，且过滤后的 CSR 结构自洽。
+  //    统一入口负责：从 localEndForces / globalEndForces 取、按 elementId 合并、
+  //    丢掉全局分量段并重写 offsets（塑性铰的局部段在 globalEndForces 里）。
   const tables: { readonly source: string; readonly endForces: ElementLocalEndForces }[] = []
+  const filteredReasons = new Map<number, string>()
   for (const [source, result] of entries) {
-    const endForces = result.localEndForces
+    const access = localBasisEndForces(result)
+    const endForces = access.table
     if (endForces === undefined) {
       const omission = result.localEndForcesOmission
       throw new Error(
         `无法生成端力包络：来源「${source}」没有局部端力` +
-          (omission === undefined ? '（求解器未返回）' : `（${omission.reason}）`) +
-          '。包络只对"每个参与项都真的算出了端力"的结果集成立：' +
+          (access.missing === undefined ? '' : `（${access.missing}）`) +
+          (omission === undefined ? '' : `（${omission.reason}）`) +
+          '。包络只对"每个参与项都真的算出了局部端力"的结果集成立：' +
           '缺一项就整条不给——把缺端力的来源当成 0 参与，会让包络看起来完整、实际偏低。' +
-          '请先用提供端力的求解器重算，或从包络输入里剔除缺端力的来源。',
+          '请先用提供局部端力的求解器重算，或从包络输入里剔除缺端力的来源。',
       )
     }
     assertSelfConsistent(source, endForces)
+    for (const skip of access.skipped) {
+      // 同一模型各来源的跳过项相同；保留先出现的原因即可。
+      if (!filteredReasons.has(skip.elementId)) {
+        filteredReasons.set(skip.elementId, skip.reason)
+      }
+    }
     tables.push({ source, endForces })
   }
 
-  // 2. 各来源的单元切段必须逐项一致。
+  // 2. 各来源过滤后的单元切段必须逐项一致。
   const reference = tables[0]
   if (reference === undefined) return { envelopes: [], skipped: [] }
   for (let i = 1; i < tables.length; i++) {
@@ -144,18 +168,17 @@ export function envelopeElementForces(
   const referenceEndForces = reference.endForces
   const elementCount = referenceEndForces.elementIds.length
   const envelopes: ElementForceEnvelope[] = []
-  const skipped: ElementForceEnvelopeSkip[] = []
+  const notEnvelopeable = new Map<number, string>()
   for (let elementIndex = 0; elementIndex < elementCount; elementIndex++) {
     // 布局自洽性已校验：offsets.length === elementCount + 1，两次下标都在界内。
     // `!` 只为把 noUncheckedIndexedAccess 下的 `number | undefined` 收窄。
     const start = referenceEndForces.offsets[elementIndex]!
     const end = referenceEndForces.offsets[elementIndex + 1]!
     const elementId = referenceEndForces.elementIds[elementIndex]!
-    // 口径与类型来自同一张表（不是从模型猜）：它们才是数值的权威解释。
-    const basis = referenceEndForces.bases[elementIndex]!
+    // 口径已由统一入口过滤（这里只有 local 段）；类型仍决定分量含义。
     const elementType = referenceEndForces.types[elementIndex]!
-    if (basis !== 'local' || elementType !== 'frame3d') {
-      skipped.push({ elementId, reason: describeSkipReason(elementId, basis, elementType) })
+    if (!isFrame3dLocalType(elementType)) {
+      notEnvelopeable.set(elementId, describeSkipReason(elementId, elementType))
       continue
     }
     const components: ElementForceEnvelopeComponent[] = []
@@ -182,28 +205,64 @@ export function envelopeElementForces(
     }
     envelopes.push({ elementId, components })
   }
+
+  // 4. 跳过项按**首个来源的原始单元顺序**输出。
+  //    过滤发生在统一入口，顺序信息要从原始端力表的 elementIds 补回来；
+  //    否则"梁 + 板 + 梁"会把板的跳过项排到末尾，与模型的单元顺序对不上。
+  const skipped: ElementForceEnvelopeSkip[] = []
+  const emitted = new Set<number>()
+  for (const elementId of sourceElementOrder(entries[0]?.[1])) {
+    const reason = filteredReasons.get(elementId) ?? notEnvelopeable.get(elementId)
+    if (reason === undefined || emitted.has(elementId)) continue
+    skipped.push({ elementId, reason })
+    emitted.add(elementId)
+  }
+  // 兜底：原始表不可读、或某个 id 不在原始 elementIds 里时，仍要列出所有跳过项
+  // （跳过不等于通过——不能因为排序信息缺失就把原因吞掉）。
+  for (const [elementId, reason] of [...filteredReasons, ...notEnvelopeable]) {
+    if (emitted.has(elementId)) continue
+    skipped.push({ elementId, reason })
+    emitted.add(elementId)
+  }
   return { envelopes, skipped }
 }
 
-/** 异口径单元的可读跳过原因。 */
-function describeSkipReason(
-  elementId: number,
-  basis: ElementEndForceBasis,
-  elementType: string,
-): string {
-  const label = `单元 ${elementId}（类型「${elementType}」，端力口径「${basis}」）`
-  if (basis === 'global') {
-    return (
-      `${label}：端力是**全局节点分量**，不是局部端力元组。` +
-      '包络按下标取 max/min 只在"同一套局部分量含义"下成立；' +
-      '把全局分量当局部元组包络会给出错误结论且不会报错。' +
-      '如需要壳/共旋单元的内力包络，应另做按全局分量的包络，不能混进这一张。'
-    )
-  }
+/** 不能进局部包络的单元类型（异口径段已被统一入口过滤并单独给原因）。 */
+function describeSkipReason(elementId: number, elementType: string): string {
   return (
-    `${label}：包络只定义在 frame3d 的局部 12 元组上（分量 0–11 的含义由 frame3d 决定）。` +
+    `单元 ${elementId}（类型「${elementType}」）：包络只定义在 frame3d / frame3d-plastic ` +
+    '的局部 12 元组上（分量 0–11 的含义由 frame3d 决定）。' +
     `该单元类型为「${elementType}」，分量含义与 frame3d 不同，不能按同一组下标取极值。`
   )
+}
+
+/**
+ * 一个结果里端力表的**原始单元顺序**（`localEndForces` 在前、`globalEndForces` 补充），
+ * 只用于给跳过项排序。字段可能来自外部缓存：不可读时返回空数组（调用方会兜底）。
+ */
+function sourceElementOrder(caseResult: CaseResult | undefined): readonly number[] {
+  const order: number[] = []
+  const seen = new Set<number>()
+  for (const table of [caseResult?.localEndForces, caseResult?.globalEndForces]) {
+    if (table === undefined) continue
+    const elementIds: unknown = table.elementIds
+    if (
+      elementIds === null ||
+      typeof elementIds !== 'object' ||
+      typeof (elementIds as { readonly length?: unknown }).length !== 'number'
+    ) {
+      continue
+    }
+    const ids = elementIds as ArrayLike<unknown>
+    for (let index = 0; index < ids.length; index++) {
+      const id = ids[index]
+      if (typeof id === 'number' && !seen.has(id)) {
+        seen.add(id)
+        order.push(id)
+      }
+    }
+  }
+  return order
 }
 
 /**
