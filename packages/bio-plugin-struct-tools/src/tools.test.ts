@@ -835,16 +835,104 @@ test('struct.run：梁 + 板混合端力表只摘要局部 frame3d，板的全�
     elementId: 1,
     unit: 'N·m',
   })
-  assert.match(item.elementForcesNote ?? '', /已跳过 1 个非 frame3d 局部端力单元/)
+  assert.match(item.elementForcesNote ?? '', /已跳过 1 个不能按局部 12 元组解释的单元/)
   assert.match(item.elementForcesNote ?? '', /shell4/)
   assert.match(item.elementForcesNote ?? '', /global/)
   assert.match(item.elementForcesNote ?? '', /只统计局部坐标下的 frame3d/)
 })
 
+test('struct.run：塑性铰（globalEndForces + bases=local）给出 maxBendingMoment，不是 note', async () => {
+  // 审计缺陷：塑性铰的端力在 globalEndForces，工具只读 localEndForces 时会
+  // 误报"没有端力"。这里直接钉住"有值"。
+  const caseResult: CaseResult = {
+    globalEndForces: endForceTable([
+      {
+        id: 1,
+        values: [0, 0, 0, 0, -12_000, 0, 250_000, 0, 0, 0, 100, 0],
+        type: 'frame3d-plastic',
+        basis: 'local',
+      },
+    ]),
+  }
+  const run: AnalysisRun = {
+    ...fakeRun(6, { 塑性铰: caseResult }),
+    analysisType: 'nonlinear-static',
+    result: {
+      ...makeResult({ 塑性铰: caseResult }),
+      nonlinear: {
+        loadSteps: 1,
+        iterations: 3,
+        converged: true,
+        loadFactor: 1,
+        residualHistory: [[1e-6]],
+        stepIterations: [3],
+        displacements: new Float64Array(6),
+      },
+    },
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+  assert.deepEqual(item.maxBendingMoment, {
+    value: -12_000,
+    componentIndex: 4,
+    elementId: 1,
+    unit: 'N·m',
+  })
+  assert.deepEqual(item.maxAxialForce, {
+    value: 250_000,
+    componentIndex: 6,
+    elementId: 1,
+    unit: 'N',
+  })
+  assert.equal(item.elementForcesNote, undefined, '给出了极值就不该再挂"给不出原因"')
+})
+
+test('struct.run：同一非线性结果里塑性铰有值、共旋被跳过并给出原因', async () => {
+  const caseResult: CaseResult = {
+    globalEndForces: endForceTable([
+      { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0], type: 'frame3d-plastic', basis: 'local' },
+      {
+        id: 2,
+        values: new Array<number>(12).fill(9e9),
+        type: 'frame3d-corotational',
+        basis: 'global',
+      },
+    ]),
+  }
+  const run: AnalysisRun = {
+    ...fakeRun(6, { 混合: caseResult }),
+    analysisType: 'nonlinear-static',
+    result: {
+      ...makeResult({ 混合: caseResult }),
+      nonlinear: {
+        loadSteps: 1,
+        iterations: 3,
+        converged: true,
+        loadFactor: 1,
+        residualHistory: [[1e-6]],
+        stepIterations: [3],
+        displacements: new Float64Array(6),
+      },
+    },
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+  assert.equal(item.maxBendingMoment?.elementId, 1, '极值必须来自塑性铰的局部段')
+  assert.equal(item.maxBendingMoment?.value, -6000)
+  assert.match(item.elementForcesNote ?? '', /frame3d-corotational/)
+  assert.match(item.elementForcesNote ?? '', /全局节点分量/)
+})
+
 test('struct.run：端力表的 bases 长度与 elementIds 不一致时显式给原因（不静默按错口径读）', async () => {
   const broken: ElementLocalEndForces = {
     values: Float64Array.from([0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 0, 0]),
-    offsets: Uint32Array.from([0, 12]),
+    offsets: Uint32Array.from([0, 12, 12]),
     elementIds: Uint32Array.from([1, 2]),
     // 刻意坏：两个单元只给一个口径标记。
     bases: ['local'],
@@ -859,8 +947,8 @@ test('struct.run：端力表的 bases 长度与 elementIds 不一致时显式给
 
   assert.equal(item.maxBendingMoment, undefined, '口径不可判定时不能给极值')
   assert.equal(item.maxAxialForce, undefined)
-  assert.match(item.elementForcesNote ?? '', /bases 长度 1 与单元数 2 不符/)
-  assert.match(item.elementForcesNote ?? '', /无法判断各段坐标/)
+  assert.match(item.elementForcesNote ?? '', /bases 长度 1 与 elementIds 长度 2 不符/)
+  assert.match(item.elementForcesNote ?? '', /每个单元必须恰好有一个口径标记/)
 })
 
 test('struct.run：端力表没有 bases/types（旧缓存形状）时给可读原因，不抛 TypeError', async () => {
@@ -879,10 +967,10 @@ test('struct.run：端力表没有 bases/types（旧缓存形状）时给可读�
 
   assert.equal(item.maxBendingMoment, undefined, '口径未知时不能按局部元组取极值')
   assert.match(item.elementForcesNote ?? '', /bases 长度 undefined/)
-  assert.match(item.elementForcesNote ?? '', /无法判断各段坐标/)
+  assert.match(item.elementForcesNote ?? '', /每个单元必须恰好有一个口径标记|types 长度/)
 })
 
-test('struct.run：只有 globalEndForces 时明说口径逐单元不同、当前不摘要，不说"求解器未返回"', async () => {
+test('struct.run：只有全局分量的共旋端力被跳过并给原因，不说"当前不摘要"/"求解器未返回"', async () => {
   const caseResult: CaseResult = {
     displacements: new Float64Array(6),
     globalEndForces: endForceTable([
@@ -916,18 +1004,19 @@ test('struct.run：只有 globalEndForces 时明说口径逐单元不同、当�
   const item = value.cases[0]
   assert.ok(item !== undefined)
 
-  assert.equal(item.maxBendingMoment, undefined)
-  assert.match(item.elementForcesNote ?? '', /逐单元不同/)
-  assert.match(item.elementForcesNote ?? '', /当前不摘要/)
+  assert.equal(item.maxBendingMoment, undefined, '全局节点分量不能按局部 12 元组取极值')
+  assert.match(item.elementForcesNote ?? '', /全局节点分量/)
+  assert.match(item.elementForcesNote ?? '', /frame3d-corotational/)
   assert.match(item.elementForcesNote ?? '', /变形后构形/)
   assert.equal(
-    /求解器未返回/.test(item.elementForcesNote ?? ''),
+    /求解器未返回|当前不摘要/.test(item.elementForcesNote ?? ''),
     false,
-    '求解器确实返回了端力（globalEndForces），不能说"未返回"',
+    '端力确实在 globalEndForces 里，不能写成"未返回/当前不摘要"',
   )
-  // 顶层 note 也要说清，避免读摘要的人以为这个工况根本没算端力。
+  // 顶层 note 要说清口径逐单元不同，而不是说整个工况没算端力。
   assert.match(value.note, /口径逐单元不同/)
-  assert.match(value.note, /当前不摘要/)
+  assert.match(value.note, /集中塑性铰/)
+  assert.match(value.note, /已按局部元组摘要/)
 })
 
 test('struct.run：渲染文本写明"最大端弯矩（按绝对值取最大，符号保留）"', async () => {
