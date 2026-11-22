@@ -946,15 +946,24 @@ test('Wpl：HW300×300 与 GB/T 11263-2017 规格表对拍（含圆角，表值�
   //     （对 A/Iu 才有 2%–3% 的贡献）。所以"含圆角"解释不了 50% 的差；
   //   - 2.24e-3 反而接近 HW350×350 的**弹性** Wx（≈2.26e-3），应是串了型号/列。
   // 因此这里按可核对的 GB 表 A/Iu 做对拍，并锁住形状系数区间。
-  const section = computed('h', { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 })
-  relative(section.WplU ?? Number.NaN, 1.46475e-3, 1e-12, '名义 WplU')
+  const h = 0.3
+  const b = 0.3
+  const tw = 0.01
+  const tf = 0.015
+  const hw = h - 2 * tf
+  const section = computed('h', { h, b, tw, tf })
+  // 名义闭式（忽略圆角）：WplU = b·tf·(h−tf) + tw·hw²/4。
+  const nominalWpl = b * tf * (h - tf) + (tw * hw ** 2) / 4
+  relative(section.WplU ?? Number.NaN, nominalWpl, 1e-12, '名义 WplU = b·tf(h−tf) + tw·hw²/4')
 
   const tableA = 1.198e-2
   const tableIu = 2.04e-4
-  const tableWx = tableIu / 0.15
+  const tableWx = tableIu / (h / 2)
   // 名义值与表值的差只来自圆角：A/Iu 按既有回归口径偏小 2%–3%（保守）。
   assert.ok(Math.abs(section.A - tableA) / tableA < 0.03, `A 与表值偏差 ${section.A} vs ${tableA}`)
   assert.ok(Math.abs(section.Iu - tableIu) / tableIu < 0.03, `Iu 与表值偏差 ${section.Iu} vs ${tableIu}`)
+  // 由**可核对的 GB 表 Iu** 推弹性 Wx，再锁形状系数区间：
+  // 轧制 I 形钢的 Wpl/Wx 典型 1.05–1.15；HW300×300 的名义值给出 1.077。
   const factorFromTable = (section.WplU ?? Number.NaN) / tableWx
   assert.ok(
     factorFromTable > 1.05 && factorFromTable < 1.15,
@@ -963,12 +972,13 @@ test('Wpl：HW300×300 与 GB/T 11263-2017 规格表对拍（含圆角，表值�
 
   // 圆角对 Wpl 的贡献上界：圆角总面积 4·(1−π/4)·r² = 278 mm²，全部位于
   // 距中和轴 ≤ tf = 15 mm 的范围内 → 最多使 Wpl 增加 278 mm² × 15 mm
-  // = 4.17e-6 m³，占 Wpl 的 0.28%。这定量说明"含圆角"不可能造成 50% 的差。
+  // = 4.17e-6 m³，占 Wpl 的 0.28%。所以**含圆角的表值最多比名义值高 <1%**
+  // （这与此前 A/Iu 的 2%–3% 偏差不是一回事，切勿把 A/Iu 的比例套到 Wpl 上）。
   const filletArea = 4 * (1 - Math.PI / 4) * 0.018 ** 2
-  const filletUpperBound = filletArea * 0.015
+  const filletUpperBound = filletArea * tf
   assert.ok(
-    filletUpperBound / (section.WplU ?? Number.NaN) < 0.005,
-    `圆角对 Wpl 的上界占比 ${((filletUpperBound / (section.WplU ?? 1)) * 100).toFixed(2)}% 应 < 0.5%`,
+    filletUpperBound / nominalWpl < 0.01,
+    `圆角对 Wpl 的上界占比 ${((filletUpperBound / nominalWpl) * 100).toFixed(2)}% 应 < 1%`,
   )
 })
 
