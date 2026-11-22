@@ -1574,7 +1574,10 @@ test('几何非线性静力：工况带 gravity ≠ 0 报 error（内核非线�
   assert.match(issue.message, /等效结点力/)
 })
 
-test('几何非线性静力：工况带单元均布荷载报 error（共旋单元不支持 udl）', () => {
+test('几何非线性静力：允许单元分布荷载（内核已修 2×；梁按参考构形折算成死荷载）', () => {
+  // 修复前这里报 `loadcase-element-loads-in-nonlinear`（非线性 / 弧长的 f_equiv 被
+  // 算了两遍）。内核 `fix/nl-load-double` 修好后，壳走原生 pressure / 膜入口、
+  // 共旋梁柱的 udl 由适配层按参考构形折算成节点力，IR 校验不再拦。
   const model = nonlinearModel({
     loadCases: [
       {
@@ -1584,13 +1587,27 @@ test('几何非线性静力：工况带单元均布荷载报 error（共旋单�
     ],
   })
   const report = validateAnalysisModel(model, corotationalTypes())
-  assert.equal(report.ok, false)
-  const issue = report.issues.find(
-    (item) => item.code === 'loadcase-element-loads-in-nonlinear',
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.ok(
+    !codes(report.issues).includes('loadcase-element-loads-in-nonlinear'),
+    '已修复的 2× 缺陷不应再阻断单元荷载',
   )
-  assert.ok(issue, JSON.stringify(codes(report.issues)))
-  assert.match(issue.message, /NOT_IMPLEMENTED|均布/)
-  assert.match(issue.message, /等效结点力/)
+})
+
+test('几何非线性静力：单元荷载的分量能力边界仍然保留（未声明分量照常 error）', () => {
+  // 放开的是"非线性能不能施加单元荷载"，不是"任意分量都能施加"：
+  // frame3d / 共旋单元只声明了局部 y / z（下标 1 / 2），qx 没有内核入口。
+  const model = nonlinearModel({
+    loadCases: [
+      { name: '恒载', elementLoads: [{ element: 1, components: [100, 0, 0, 0, 0, 0] }] },
+    ],
+  })
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, false)
+  assert.ok(
+    codes(report.issues).includes('element-load-component-unsupported'),
+    JSON.stringify(codes(report.issues)),
+  )
 })
 
 test('几何非线性静力：空 elementLoads 数组不算"有均布荷载"', () => {
@@ -1803,7 +1820,7 @@ test('弧长法：工况带 gravity ≠ 0 报 error（内核弧长路径没有�
   assert.match(issue.message, /弧长法（arc-length）/, '文案要写明是弧长法，不能误称几何非线性静力')
 })
 
-test('弧长法：工况带单元均布荷载报 error（共旋单元不支持 udl）', () => {
+test('弧长法：允许单元分布荷载（比例加载的参考荷载含单元荷载）', () => {
   const report = validateAnalysisModel(
     arcLengthModel({
       loadCases: [
@@ -1812,10 +1829,11 @@ test('弧长法：工况带单元均布荷载报 error（共旋单元不支持 u
     }),
     corotationalTypes(),
   )
-  assert.equal(report.ok, false)
-  const issue = report.issues.find((item) => item.code === 'loadcase-element-loads-in-nonlinear')
-  assert.ok(issue, JSON.stringify(codes(report.issues)))
-  assert.match(issue.message, /弧长法（arc-length）/)
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.ok(
+    !codes(report.issues).includes('loadcase-element-loads-in-nonlinear'),
+    '弧长法同样已放开单元荷载（内核 fix/nl-load-double）',
+  )
 })
 
 test('弧长法：非零弹簧不再报 error（弧长装配已含节点弹簧）', () => {

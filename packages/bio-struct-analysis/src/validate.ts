@@ -54,7 +54,7 @@ export interface ValidationReport {
  * `solveArcLength(maxSteps, maxIter, tolerance, psi)`。它与 nonlinear-static 的
  * 区别是**力控制 vs. 弧长约束**：前者必须把 λ 加到 1、结果是一个终态；后者把 λ
  * 当未知量，跟踪整条路径（能越过极限点）。因此它是独立类型，参数与能力边界
- * （无自重 / 无单元荷载 / 无释放 / 无非零指定位移）单独把关。
+ * （无自重 / 无释放 / 无非零指定位移；**单元荷载已支持**）单独把关。
  * **节点弹簧**自内核 `ffa6890` 起进入非线性 / 弧长的切线与残差，不再拒绝。
  *
  * 反应谱（`response-spectrum`）自本期接通：适配层在**同一次求解**里先调
@@ -136,9 +136,13 @@ function maskWidth(mask: number): number {
  * 只报 `warning`（不阻断）。时程分析还要求每个工况的
  * `timeSeries` 数据合法（结点存在、自由度在界内、时程类型与参数合法）——坏数据在内核里
  * 会变成整条 NaN 的历史，且不报错。几何非线性静力（`nonlinear-static`）额外要求：
- * 工况不带 `gravity`、不带单元均布荷载、单元没有端部释放
- * ——内核这几条都没有入口，静默忽略会比报错危险得多
- * （见 `checkNonlinearLoadCase` / `checkNonlinearReleases`）。
+ * 工况不带 `gravity`、单元没有端部释放——内核这两条都没有入口，静默忽略会比报错
+ * 危险得多（见 `checkNonlinearLoadCase` / `checkNonlinearReleases`）。
+ * **单元分布荷载（`elementLoads`）已在非线性 / 弧长下放开**：内核 `fix/nl-load-double`
+ * 修掉了 pressure / 膜荷载 / udl 的 2× 重复计数（见
+ * `femrs/docs/audit-nonlinear-load-double-counting.md`），壳走内核原生
+ * pressure / 膜入口，共旋梁柱与塑性铰的 udl 由适配层按参考构形折算成死荷载节点力。
+ * 温度仍是 error（共旋单元没有温度状态量，见 `checkTemperatureLoads`）。
  * **节点弹簧不受限**：内核 `ffa6890` 起 Newton 装配的残差与切线都含 `k·u` / `k`。
  * 弧长法（`arc-length`）与它共用共旋单元装配，限制相同，**额外**不接受非零指定位移
  * （内核要求单一参考荷载比例加载，`checkArcLengthSettlement`）。
@@ -1674,7 +1678,9 @@ function checkTimeSeriesEntry(
  * 走**共旋单元 + Newton 装配**的分析路径。
  *
  * `nonlinear-static`（力控制）与 `arc-length`（弧长控制）共用同一套单元与装配，
- * 因此能力边界也相同：无自重、无单元均布荷载、无端部释放。
+ * 因此能力边界也相同：无自重、无端部释放、无温度；**单元分布荷载支持**
+ * （杆件按参考构形折算成死荷载节点力、壳走原生 pressure / 膜入口，
+ * 见 {@link checkNonlinearLoadCase}）。
  * 标出是哪一条只为让错误文案准确——把弧长法的限制说成"几何非线性静力"会让
  * 用户改错方向。
  */
@@ -1737,7 +1743,10 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
  * ## 分析类型
  *
  * 只有 `linear` / `p-delta` 给温度荷载**有求解路径**：内核的共旋单元
- * （nonlinear-static / arc-length）、模态 / 屈曲 / 时程入口都没有温度状态量。
+ * （`frame3d-corotational` / `shell4-corotational`）没有温度状态量
+ * （`set_temperature` 对它们报 `NOT_IMPLEMENTED`，与 udl 不同——udl 可以在
+ * 适配层按参考构形折算成死荷载，温度是**约束应变**、没有等价外荷载），
+ * 模态 / 屈曲 / 时程入口也都不消费温度。
  * 在这些类型下静默忽略温度，会让"加了温度"与"没加温度"结果完全一样——
  * 所以是 error，不是 warning。
  *
@@ -1781,8 +1790,11 @@ function checkTemperatureLoads(
     add(
       'temperature-analysis-unsupported',
       `工况「${loadCase.name}」带 temperatureLoads，但分析类型 ${describeValue(declaredType)} 没有温度路径：` +
-        '内核的共旋单元（nonlinear-static / arc-length）、模态、屈曲、时程、反应谱入口都没有温度状态量，' +
-        '温度会被**静默忽略**。请改用 linear / p-delta，或删除温度荷载后重算。',
+        '内核的共旋单元（nonlinear-static / arc-length 的 frame3d-corotational / ' +
+        'shell4-corotational）没有温度状态量（set_temperature 报 NOT_IMPLEMENTED），' +
+        '模态、屈曲、时程、反应谱入口也都不消费温度，' +
+        '温度会被**静默忽略**。温度是约束应变、没有"折算成节点力"的等价做法；' +
+        '请改用 linear / p-delta，或删除温度荷载后重算。',
       loadCase.name,
     )
   }
@@ -1911,21 +1923,34 @@ function checkTemperatureLoads(
 }
 
 /**
- * 共旋单元路径下**载荷工况**的能力边界：自重与单元均布荷载。
+ * 共旋单元路径下**载荷工况**的能力边界：只剩自重。
  *
  * 内核的非线性路径（`solveNonlinear`）与弧长路径（`solveArcLength`）都没有重力项，
- * 共旋单元的 `addFrame3DCorotational` 对非零 udl 直接报 `NOT_IMPLEMENTED`。
- * 两条都必须在这里拦下：
+ * 共旋单元的 `addFrame3DCorotational` 也不接受 density：
  *
  *  - `gravity ≠ 0` → **error**：自重会被**静默丢掉**（结果看起来完整、实际少了
  *    这部分荷载），而自重往往是非线性 / 弧长分析的主要荷载。折算成等效结点力是
- *    工程上可解释的做法，但必须由调用方显式完成，不能让适配层假装做了；
- *  - `elementLoads` 非空 → **error**：共旋单元没有分布荷载入口。派生层在这两类
- *    分析下不会产出 `elementLoads`，所以走到这里说明 IR 是手写/外部拼装的；
- *    静默忽略会让"施加了均布荷载"与"没施加"结果一样。
+ *    工程上可解释的做法，但必须由调用方显式完成，不能让适配层假装做了。
+ *
+ * ## 单元分布荷载：已放开（内核已修 2×）
+ *
+ * 2026-11 之前这里对 `elementLoads` 报 error，因为 femrs 的非线性 / 弧长装配把
+ * `equivalent_nodal_loads` 同时加进外荷载和内力，pressure / 膜荷载 / udl / 温度
+ * 都被算了两遍（位移恰好 2.000000000 倍；审计见
+ * `femrs/docs/audit-nonlinear-load-double-counting.md`）。内核 `fix/nl-load-double`
+ * 已把修好：`f_equiv` 只进残差 RHS、净系数 λ，B2/C2/E 的比值回到 1.0。
+ *
+ * 因此这里**不再拦**，但两条路径的施加方式不同（都在适配层实现）：
+ *  - **壳 `shell4`**：走内核原生 `addShell4(..., pressure)` + `setShellMembraneLoad`，
+ *    与线性路径**同一套调用**；
+ *  - **共旋梁柱 / 集中塑性铰 `frame3d-corotational` / `frame3d-plastic`**：内核
+ *    这两个单元**没有 udl 入口**（`addFrame3DCorotational` 对非零 udl 报
+ *    `NOT_IMPLEMENTED`），适配层把 udl / ramp 按**参考构形**折算成 Hermite 一致
+ *    节点力（死荷载、按 λ 缩放），再 `addLoad`；端力恢复时减去同一份固端力，
+ *    否则自由端会残留假端弯矩。
  *
  * 空数组不算：`elementLoads: []` 是"声明了这个字段但没有荷载"，
- * 与"没有该字段"语义相同，不拦。
+ * 与"没有该字段"语义相同，不拦（本来也不产生任何荷载）。
  */
 function checkNonlinearLoadCase(
   loadCase: NonNullable<AnalysisModel['loadCases']>[number],
@@ -1944,16 +1969,6 @@ function checkNonlinearLoadCase(
         '自重会被**静默丢弃**（结果看起来完整、实际少了这部分荷载）。' +
         '请把自重折算成等效结点力（用 addLoad 的集中力写入工况的 forces），' +
         '或把 gravity 置 0 后重算。',
-      loadCase.name,
-    )
-  }
-  if ((loadCase.elementLoads?.length ?? 0) > 0) {
-    add(
-      'loadcase-element-loads-in-nonlinear',
-      `工况「${loadCase.name}」给了单元均布荷载 elementLoads，但${label}只支持结点集中荷载：` +
-        '内核的共旋单元（addFrame3DCorotational）对非零 udl 直接报 NOT_IMPLEMENTED，' +
-        '非线性 / 弧长求解也没有 udl 的等效节点荷载入口。这些均布荷载会被**忽略**（不会报错）。' +
-        '请把均布荷载折算成等效结点力（两端剪力 + 端弯矩）写入 forces，或改用 linear 分析。',
       loadCase.name,
     )
   }
