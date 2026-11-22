@@ -14,15 +14,20 @@ import { FemrsSolver } from './solver.ts'
 /**
  * `local-x`（轴向分布荷载）的两层守卫对拍（[ADR-0021](../../../docs/adr/0021-sign-conventions.md) §5.6）。
  *
- * 派生层（`bio-struct-model/src/derive.ts`）现在用一张"单元类型 → 声明的分布荷载
- * 分量"表，在派生期就拒绝轴向分量。其中 `frame3d` 的声明**不在契约包里**
- * （它由本适配层注册类型时内联给出），派生层只能镜像一份 `[1, 2]`。
- * 本文件的职责就是钉住这个镜像：派生层说"不支持 qx"、适配层也说"不支持 qx"，
- * 且反方向检查 qy/qz 确实被接受——镜像值与真实声明同源。
+ * `frame3d` 的能力声明自本次迁移起在契约包里（`FRAME3D_ELEMENT_TYPE`），
+ * 派生层的早失败守卫与本适配层的 IR 校验读的是**同一份**
+ * `supportedLoadComponents`——迁移前派生层只能镜像 `[1, 2]`，那才是本文件
+ * 最初要钉的"两份声明不漂移"。
  *
- * 若内核将来接通 qx：
- *  - 本文件第 2 段会红（`element-load-component-unsupported` 不再出现）；
- *  - 提醒同步派生层的镜像表与 `bio-struct-model` 的守卫用例。
+ * 单份来源之后，本测试的价值变成**钉住派生守卫与适配层实际行为一致**：
+ *  - 第 1 段：派生层说"不支持 qx"——它读声明，在派生期就失败；
+ *  - 第 2 段：适配层收到手写 IR 的 qx 时也确实拒绝——它读同一份声明做校验；
+ *  - 第 3 段：反方向确认 qy/qz 真能算，证明拒绝不是"一律拒绝"。
+ * 声明本身逐字段不变由 `bio-struct-analysis` 的
+ * `单元类型：frame3d 的声明逐字段不变（迁移闸门）` 钉住。
+ *
+ * 若内核将来接通 qx：第 2 段会红（`element-load-component-unsupported` 不再出现），
+ * 提醒同时放宽 `FRAME3D_ELEMENT_TYPE.supportedLoadComponents` 与派生层守卫用例。
  */
 
 /**
@@ -73,7 +78,7 @@ function beamWithLineLoad(direction?: LoadDirection): StructModel {
   }
 }
 
-test('local-1 守卫：派生期提前失败，且与 femrs 的分量声明同源', { skip: SKIP }, async () => {
+test('local-1 守卫：派生期提前失败，且与 femrs 的行为一致', { skip: SKIP }, async () => {
   // ── 1) 派生层：local-x 在派生期就失败，不产出"等校验才报错"的 IR ──
   // 若这条被破坏，本测试会怎样失败：守卫被删掉时 derive 不再抛错，
   // 下面的 assert.throws 会以"Missing expected exception"变红。

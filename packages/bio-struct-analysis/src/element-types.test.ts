@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import {
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
+  FRAME3D_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
@@ -171,6 +172,32 @@ test('单元类型：shell4 的分量个数不对时校验器报 element-load-co
   assert.equal(report.ok, false)
   const issue = report.issues.find((candidate) => candidate.code === 'element-load-components')
   assert.match(issue?.message ?? '', /应为 3 个，实际 2/)
+})
+
+/* ──────────────────── 线性 frame3d（能力声明迁移闸门） ──────────────────── */
+
+test('单元类型：frame3d 的声明逐字段不变（迁移闸门）', () => {
+  // 迁移前这段字面量内联在 femrs 适配层的构造器里：
+  //   { id: 'frame3d', nodeCount: 2, loadComponents: 6,
+  //     supportedLoadComponents: [1, 2], requiredProps: ['E', 'bDir', 'hDir'] }
+  // 这里把**改造前的旧值**原样硬编码成期望值：迁移只搬位置、不改能力。
+  // 任何"顺手调整"（例如以为 qx 已接通把 0 加进去）都会让这条测试变红。
+  assert.deepEqual(
+    {
+      id: FRAME3D_ELEMENT_TYPE.id,
+      nodeCount: FRAME3D_ELEMENT_TYPE.nodeCount,
+      loadComponents: FRAME3D_ELEMENT_TYPE.loadComponents,
+      supportedLoadComponents: [...FRAME3D_ELEMENT_TYPE.supportedLoadComponents],
+      requiredProps: [...(FRAME3D_ELEMENT_TYPE.requiredProps ?? [])],
+    },
+    {
+      id: 'frame3d',
+      nodeCount: 2,
+      loadComponents: 6,
+      supportedLoadComponents: [1, 2],
+      requiredProps: ['E', 'bDir', 'hDir'],
+    },
+  )
 })
 
 /* ────────────────── 共旋单元类型（几何非线性静力） ────────────────── */
