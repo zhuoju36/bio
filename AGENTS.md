@@ -34,6 +34,31 @@ cd ../bio-wt/<task> && pnpm install --offline   # 约 10 秒
 - **每个任务开工前，CTO 必须显式声明文件所有权**（见 §2）
 - 合并完成后 `git worktree remove` 清理，不留下废目录
 
+### 磁盘占用（曾经把盘写满过一次）
+
+两类"隐形大头"：
+
+| 目录 | 单个 worktree 占用 | 处理 |
+|---|---|---|
+| `fem-wt/<task>/target`（cargo 构建产物） | **1.4–1.9 GB** | 全部 worktree **共享** `CARGO_TARGET_DIR`（见下） |
+| `bio-wt/<task>/node_modules` | 约 60 MB | 合并后随 worktree 一起删 |
+
+**内核任务统一用共享构建目录**（在 prompt 里写死，代理不需要自己想）：
+
+```bash
+export CARGO_TARGET_DIR=/home/zhuoju36/software-automation/.cargo-target
+```
+
+这样 10 个并行 worktree 只留一份 `target`（约 2.8 GB），而不是 18 GB。
+副作用是**并发 `cargo` 会等锁**——所以内核并行任务建议 ≤ 2 个；bio 侧任务不受影响。
+
+其它规则：
+
+- 合并后立刻 `git worktree remove <path> --force`（分支可留，目录必删）；
+- 不提交构建产物：`pkg/`、`target/`、`node_modules/` 都应在 `.gitignore` 里（已确认）；
+- 冒烟脚本与测试**不要写大文件到仓库**；需要临时数据写 `/tmp`（约 16 GB 可用）；
+- 出现 `ENOSPC` 时先 `du -sh */` 定位，**不要**先删源码。
+
 ---
 
 ## 2. 文件所有权
