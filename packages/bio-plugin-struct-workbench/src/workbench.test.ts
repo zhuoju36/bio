@@ -332,6 +332,48 @@ test('document() 返回深副本：改返回值不影响 stale / result / store'
   assert.equal(stored.members.length, 1)
 })
 
+test('derivedModel：纯读出口——现算、不发事件、不进命令栈、文档快照不变', () => {
+  const { workbench, documentChanged, resultChanged } = createHarness()
+  workbench.open(beamDocument())
+  // 只为拿到 store 引用做基线观测：编辑回调本身不改变任何东西。
+  let store: StructModelStore | undefined
+  workbench.edit((captured) => {
+    store = captured
+  })
+  assert.ok(store !== undefined)
+
+  const commandsBefore = store.commands.size
+  const documentBefore = workbench.document()
+  const documentEventsBefore = documentChanged.length
+  const resultEventsBefore = resultChanged.length
+
+  const derived = workbench.derivedModel()
+  assert.ok(derived !== undefined, '打开且可派生的文档必须给出派生结果')
+  assert.equal(derived.model.elements.length, 1, 'IR 与文档一致（一根梁）')
+  assert.ok(derived.fingerprint.length > 0, '必须带派生规则指纹')
+
+  assert.equal(store.commands.size, commandsBefore, '只读出口不得进命令栈')
+  assert.deepEqual(workbench.document(), documentBefore, '只读出口不得改文档')
+  assert.equal(documentChanged.length, documentEventsBefore, '只读出口不得发文档事件')
+  assert.equal(resultChanged.length, resultEventsBefore, '只读出口不得发结果事件')
+  assert.equal(workbench.stale, false, '只读出口不得影响结果状态')
+
+  // 每次调用都是现算：连续两次得到等价的派生结果（不是共享同一份缓存对象的承诺）。
+  assert.deepEqual(workbench.derivedModel(), derived)
+})
+
+test('derivedModel：未打开 / 派生失败时返回 undefined，不抛异常', () => {
+  const { workbench } = createHarness()
+  assert.equal(workbench.derivedModel(), undefined, '未打开文档时没有派生结果')
+
+  workbench.open(beamDocument())
+  assert.ok(workbench.derivedModel() !== undefined)
+
+  // 清掉截面引用 → 派生失败。查询入口不该把调用方炸掉（与 result()/stale 同口径）。
+  workbench.edit((store) => store.setSection(1, undefined))
+  assert.equal(workbench.derivedModel(), undefined)
+})
+
 test('open 换文档会作废上一份文档的结果', async () => {
   const { workbench, solvers } = createHarness()
   solvers.register(fakeSolver())

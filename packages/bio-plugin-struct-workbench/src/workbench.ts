@@ -246,6 +246,32 @@ export class StructWorkbench implements StructAnalysisService {
     return structuredClone(this.#requireStore().snapshot())
   }
 
+  /**
+   * 当前文档的派生结果（只读出口）。
+   *
+   * **不缓存**：每次都调用 `store.derive()` 重算。派生是纯函数，重算的结果与
+   * 缓存命中完全一致，但少一份"缓存何时失效"的状态——这条出口本来就是为了
+   * 让只读调用方不必关心失效标记。
+   *
+   * **不改服务状态**：不写 `#derived` / `#derivedDirty`、不发事件。
+   * `store.derive()` 自身会刷新它的 `derived` 与依赖图（派生契约如此），
+   * 但不碰文档、不进命令栈——调用前后 `snapshot()` 与 `commands.size` 都不变。
+   *
+   * 派生失败时不抛：未打开文档或派生不出来（悬空引用、缺截面、几何退化）
+   * 都返回 `undefined`。只读查询不该因为"当前文档坏到派生不了"而把调用方炸掉，
+   * 与 `result()` / `stale` 对坏文档的处理同一口径。
+   */
+  derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined {
+    if (this.#store === undefined) return undefined
+    try {
+      // 刻意不走 `#currentDerived()`：那条路会写缓存（`#derived` / `#derivedDirty`）。
+      const derived = this.#store.derive()
+      return { model: derived.model, fingerprint: derived.fingerprint }
+    } catch {
+      return undefined
+    }
+  }
+
   check(): DocumentValidationReport {
     const store = this.#requireStore()
     // 校验 current 文档而不是打开时的那份：`open` 之后的所有编辑都走命令栈，

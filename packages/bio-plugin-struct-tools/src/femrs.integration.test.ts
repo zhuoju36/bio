@@ -15,7 +15,6 @@ import {
   envelopeElementForces,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
-  AnalysisModel,
   CaseResult,
   DocumentLoadCase,
   ElementLocalEndForces,
@@ -619,12 +618,8 @@ test(
         `柱底 |Mz| 应 = ${PLASTIC_STORY_LOAD_FACTOR}·M_y = ${PLASTIC_STORY_LOAD_FACTOR * PLASTIC_STORY_MY}，实际 ${baseMz}`,
       )
 
-      // 应力需要派生 IR；workbench 的 edit 回调给出 store（文档未改，只借用派生）。
-      let captured: AnalysisModel | undefined
-      ctx.structAnalysis.edit((store) => {
-        captured = store.derive().model
-      })
-      const derivedModel = captured
+      // 应力需要派生 IR：走只读出口直接拿，不再借 edit() 的回调（读不该伪装成写）。
+      const derivedModel = ctx.structAnalysis.derivedModel()?.model
       assert.ok(derivedModel !== undefined, '应能拿到派生 IR')
 
       // 三个消费方各用一条子测试：改坏 bases=global 时三条各自变红，

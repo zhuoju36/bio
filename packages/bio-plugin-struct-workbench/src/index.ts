@@ -342,6 +342,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.document()
   }
 
+  derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined {
+    return this.impl.derivedModel()
+  }
+
   check(): DocumentValidationReport {
     return this.impl.check()
   }
