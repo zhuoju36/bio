@@ -1614,7 +1614,10 @@ function checkTool(deps: StructToolDeps): ToolDescriptor {
             type: 'string',
             required: true,
             enum: ['none', 'pass', 'fail'],
-            description: '总体结论；none 表示没有结论（零规格或全部跳过），不等于通过',
+            description:
+              '总体结论；none 表示没有结论（零规格或全部跳过），不等于通过。' +
+              '映射自逐条 checks[].verdict（pass/fail/skipped）：任一 fail → fail；' +
+              '无 fail 且有 pass → pass；没有一条 pass 也没有一条 fail（全部 skipped）→ none',
           },
           total: { type: 'number', integer: true, required: true, description: '实际跑了多少条判据' },
           pass: { type: 'number', integer: true, required: true, description: '通过条数' },
