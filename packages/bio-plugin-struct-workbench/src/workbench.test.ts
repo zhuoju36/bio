@@ -1663,10 +1663,20 @@ function nonlinearDocumentWithCombinations(): ProjectDocument {
   }
 }
 
-/** 非线性结果替身：一条参考工况 + 增量/收敛信息。 */
+/** 非线性结果替身：一条参考工况 + 增量/收敛信息（可带稳定性诊断）。 */
 function nonlinearResult(
   solverId: string,
-  overrides: { readonly converged?: boolean; readonly iterations?: number; readonly lastResidual?: number } = {},
+  overrides: {
+    readonly converged?: boolean
+    readonly iterations?: number
+    readonly lastResidual?: number
+    readonly snapThroughSuspected?: boolean
+    readonly instabilityDetected?: boolean
+    readonly negativePivots?: readonly number[]
+    readonly instabilityWarning?: string
+    /** true = 模拟稳定性诊断之前的旧内核：四个稳定性字段全缺。 */
+    readonly legacyKernel?: boolean
+  } = {},
 ): SolveResult {
   const converged = overrides.converged ?? true
   const iterations = overrides.iterations ?? 42
@@ -1675,6 +1685,18 @@ function nonlinearResult(
   const residualHistory = Array.from({ length: 10 }, (_, step) =>
     step === 9 ? [1e-1, 1e-4, lastResidual] : [1e-1, 1e-6],
   )
+  const stability =
+    overrides.legacyKernel === true
+      ? {}
+      : {
+          negativePivots:
+            overrides.negativePivots ?? Array.from({ length: 10 }, () => 0),
+          instabilityDetected: overrides.instabilityDetected ?? false,
+          snapThroughSuspected: overrides.snapThroughSuspected ?? false,
+          ...(overrides.instabilityWarning === undefined
+            ? {}
+            : { instabilityWarning: overrides.instabilityWarning }),
+        }
   return {
     cases: {
       端部力: {
@@ -1691,6 +1713,7 @@ function nonlinearResult(
       stepIterations,
       displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.05 : 0)),
       reactions: new Float64Array(12),
+      ...stability,
     },
     provenance: {
       solverId,
@@ -1729,6 +1752,7 @@ test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只�
   assert.equal(run.result.buckling, undefined)
   assert.equal(run.result.timeHistory, undefined)
   assert.equal(resultChanged.length, 1, '成功求解后应发一次 result-changed')
+  assert.equal(run.warnings, undefined, '稳定路径不应凭空产生警告（缺省 ≠ 空数组）')
 
   // 派生：单元类型必须已换成共旋单元、分析类型与参数写进 IR。
   const passed = solver.calls[0]!.model
@@ -1792,6 +1816,99 @@ test('run：nonlinear-static 不收敛 → 显式失败（消息含残差与迭�
   })
   assert.equal(workbench.result(), undefined, '不收敛的结果不得缓存')
   assert.equal(resultChanged.length, 0)
+})
+
+test('run：nonlinear-static 收敛但疑似跳支 → 显式失败（消息含可操作建议，不缓存、不发事件）', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'nonlinear-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'nonlinear-static'],
+    // 载荷控制越过极限点后，内核返回 converged=true 但结果落在跳跃后的分支。
+    solve: async () =>
+      nonlinearResult('nonlinear-solver', {
+        snapThroughSuspected: true,
+        instabilityDetected: true,
+        negativePivots: [0, 0, 0, 0, 0, 0, 0, 1, 1, 1],
+        instabilityWarning: '第 8 个成功增量步起切线刚度出现负主元',
+      }),
+  })
+  solvers.register(solver)
+  workbench.open(nonlinearDocument())
+
+  await assert.rejects(workbench.run(), (error: unknown) => {
+    const message = String(error)
+    assert.match(message, /跳跃后的分支/)
+    assert.match(message, /不是该荷载下的静力解/)
+    // 可操作建议：位移控制 / 屈曲分析确认临界荷载 / 减小荷载。
+    assert.match(message, /位移控制/)
+    assert.match(message, /屈曲分析/)
+    assert.match(message, /减小荷载/)
+    // 内核说明也要带到用户面前，而不是只给一句"结果不可用"。
+    assert.match(message, /第 8 个成功增量步/)
+    return true
+  })
+  assert.equal(workbench.result(), undefined, '跳支结果不得缓存')
+  assert.equal(resultChanged.length, 0, '失败路径不得发 result-changed')
+})
+
+test('run：nonlinear-static 越过极限点但未跳支（峰后段）→ 返回结果并带 warnings', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'nonlinear-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'nonlinear-static'],
+    // 位移控制下的峰后段：路径连续、无换支，但切线刚度已有负主元。
+    solve: async () =>
+      nonlinearResult('nonlinear-solver', {
+        instabilityDetected: true,
+        snapThroughSuspected: false,
+        negativePivots: [0, 0, 0, 0, 0, 0, 0, 1, 1, 1],
+        instabilityWarning: '第 8 个成功增量步起切线刚度出现负主元（峰后段）',
+      }),
+  })
+  solvers.register(solver)
+  workbench.open(nonlinearDocument())
+
+  const run = await workbench.run()
+
+  assert.ok(run.result.nonlinear !== undefined, '峰后段结果仍然返回（路径连续）')
+  assert.equal(run.result.nonlinear.snapThroughSuspected, false)
+  assert.equal(run.result.nonlinear.instabilityDetected, true)
+  assert.equal(run.warnings?.length, 2, '一条编排层说明 + 一条内核 warning')
+  assert.match(run.warnings?.[0] ?? '', /已越过极限点/)
+  assert.match(run.warnings?.[0] ?? '', /峰后段/)
+  assert.match(run.warnings?.[0] ?? '', /未换支/)
+  assert.match(run.warnings?.[1] ?? '', /第 8 个成功增量步/)
+  assert.equal(resultChanged.length, 1, '峰后段结果可用，照常缓存并发事件')
+  assert.equal(workbench.result(), run)
+})
+
+test('run：nonlinear-static 旧内核缺 snapThroughSuspected → warnings 显式说明"无法确认"，不静默当安全', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'nonlinear-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'nonlinear-static'],
+    // 旧内核：四个稳定性字段全缺；converged=true 只说明载荷加到了 1。
+    solve: async () => nonlinearResult('nonlinear-solver', { legacyKernel: true }),
+  })
+  solvers.register(solver)
+  workbench.open(nonlinearDocument())
+
+  const run = await workbench.run()
+
+  assert.ok(run.result.nonlinear !== undefined)
+  assert.equal(
+    run.result.nonlinear.snapThroughSuspected,
+    undefined,
+    '缺字段保持未知，不能折成 false',
+  )
+  assert.equal(run.warnings?.length, 1)
+  assert.match(run.warnings?.[0] ?? '', /当前内核不提供稳定性诊断/)
+  assert.match(run.warnings?.[0] ?? '', /无法确认结果是否落在跳跃后分支/)
+  // 未知不是失败：旧内核仍返回结果，但警告必须随结果一起出现。
+  assert.equal(resultChanged.length, 1)
 })
 
 test('run：nonlinear-static 但求解器没返回 nonlinear 字段 → 显式失败（契约不一致）', async () => {

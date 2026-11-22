@@ -1665,12 +1665,16 @@ function timeHistoryHistoryOf(
 /**
  * 内核非线性结果 → 分析层契约的 {@link NonlinearOutcome}。
  *
- * 做两件事：
+ * 做三件事：
  *  1. **形状校验**：CSR 残差偏移必须是「步数 + 1」、每步迭代数个数必须等于步数；
  *     长度不符说明绑定层/替身与请求不一致，继续后处理会按错位下标读出**别的步**的残差；
  *  2. **原样保留数值**：不把非有限残差折成 0，也不因 `converged=false` 丢结果——
  *     发散时的残差序列正是诊断"为什么没收敛"的唯一线索。是否把不收敛当失败
- *     由编排层决定（工作台 `run()` 会抛错），求解器只如实返回。
+ *     由编排层决定（工作台 `run()` 会抛错），求解器只如实返回；
+ *  3. **稳定性诊断按"缺省 = 未知"透传**：`negativePivots` /
+ *     `instabilityDetected` / `snapThroughSuspected` / `warning` 在旧内核产物里
+ *     **不存在**时保持缺省，绝不能补成 `false` / 空数组——那会把"没诊断"伪装成
+ *     "已诊断且稳定"，正是本任务要消灭的静默错误。
  */
 function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
   const steps = result.steps
@@ -1717,6 +1721,29 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
     residualHistory.push(Array.from(result.residualHistory.slice(start, end)))
   }
 
+  // ── 稳定性诊断：存在才透传，缺省保持"未知" ──────────────────────
+  // 旧内核（稳定性诊断加入之前）没有这四个字段。这里绝不能补
+  // `false` / 全 0：那会把"没做诊断"伪装成"诊断过且稳定"，而载荷控制下
+  // 越过极限点恰恰会收敛到跳跃后的分支（本任务的起因）。
+  let negativePivots: number[] | undefined
+  if (result.negativePivots !== undefined) {
+    negativePivots = Array.from(result.negativePivots)
+    if (negativePivots.length !== steps) {
+      throw new Error(
+        `femrs 非线性结果的 negativePivots 长度 ${negativePivots.length} 与步数 ${steps} 不符：` +
+          '负主元数按增量步一一对应，长度不符就无法用步号定位失稳发生在哪一步。',
+      )
+    }
+  }
+  assertOptionalBoolean('instabilityDetected', result.instabilityDetected)
+  assertOptionalBoolean('snapThroughSuspected', result.snapThroughSuspected)
+  if (result.warning !== undefined && typeof result.warning !== 'string') {
+    throw new Error(
+      `femrs 非线性结果的 warning 不是字符串（${typeof result.warning}）：` +
+        '稳定性警告是给人读的文案，类型不符说明绑定层/替身已损坏。',
+    )
+  }
+
   return {
     // 报告**实际完成**的增量步数（折半重试时会多于请求值），与下面两个数组同长。
     loadSteps: steps,
@@ -1728,6 +1755,25 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
     stepIterations,
     displacements: result.displacements,
     reactions: result.reactions,
+    // 四个稳定性字段都用条件展开：缺省 ≠ false / 全 0（见上方注释）。
+    ...(negativePivots === undefined ? {} : { negativePivots }),
+    ...(result.instabilityDetected === undefined
+      ? {}
+      : { instabilityDetected: result.instabilityDetected }),
+    ...(result.snapThroughSuspected === undefined
+      ? {}
+      : { snapThroughSuspected: result.snapThroughSuspected }),
+    ...(result.warning === undefined ? {} : { instabilityWarning: result.warning }),
+  }
+}
+
+/** 可选布尔字段的类型守卫：`undefined` 合法（旧内核缺字段），其它非布尔值显式失败。 */
+function assertOptionalBoolean(name: string, value: unknown): void {
+  if (value !== undefined && typeof value !== 'boolean') {
+    throw new Error(
+      `femrs 非线性结果的 ${name} 不是布尔值（${typeof value}）：` +
+        '稳定性标志必须由内核给出 true/false；类型不符时无法判断结果是否落在跳跃后分支。',
+    )
   }
 }
 

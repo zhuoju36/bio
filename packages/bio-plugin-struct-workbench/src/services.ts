@@ -256,6 +256,23 @@ export interface AnalysisRun {
    * "没有跳过任何东西"与"跳过了但列表为空"是两件事。
    */
   readonly skippedCombinations?: readonly SkippedCombination[]
+  /**
+   * 本次求解的**非致命**警告：结果仍然返回，但存在用户必须知道的力学前提。
+   *
+   * 当前来源（几何非线性静力的稳定性诊断）：
+   *  - **已越过极限点但未跳支**（`instabilityDetected === true` 且
+   *    `snapThroughSuspected !== true`，典型是位移控制下的峰后段）：路径连续，
+   *    但构形已在峰后（软化/不稳定）段，不能按线弹性/稳定构形直接用于设计；
+   *  - **内核不提供稳定性诊断**（旧内核缺 `snapThroughSuspected`）：无法确认
+   *    结果是否落在跳跃后分支，必须显式报告为"未知"，不得静默当成安全。
+   *
+   * 与"抛错"的分工：`snapThroughSuspected === true` 时结果**不是**该荷载下的
+   * 静力解，`run()` 直接抛错、不缓存；只有"结果可用但前提被突破"才写进这里。
+   *
+   * **缺省 = 没有警告**（不是空数组）：与 `skippedCombinations` 同一条约定，
+   * "没有需要提示的东西"和"提示列表为空"是两件事。
+   */
+  readonly warnings?: readonly string[]
 }
 
 /**

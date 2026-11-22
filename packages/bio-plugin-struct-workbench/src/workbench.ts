@@ -780,13 +780,19 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
 
-    // ── 7b. 非线性静力：不收敛一律视为失败 ─────────────────────
+    // ── 7b. 非线性静力：稳定性诊断分三级处理 ────────────────────
     // 求解器按契约返回 `converged=false` 的结果（残差与迭代数有诊断价值），
     // 但编排层不能把它当成"算完了"缓存下来：载荷因子停在 0.6 的位移
     // 一旦被当成完整荷载下的解，比直接报错危险得多。
     //
+    // 收敛之后还有第二种"能算但算错"：载荷控制下越过极限点，Newton 可能
+    // 收敛到**跳跃后**的另一条平衡分支并返回 `converged=true`。这种位移/内力
+    // 看起来完整，却不是该荷载下的静力解——必须与"未收敛"一样当作失败。
+    // 只有"路径连续、但已过极限点"的峰后段可以返回，并带上 warnings。
+    //
     // 组合叠加**不需要在这里判定**：非线性不是线性叠加问题，求解器只返回
     // 一条参考工况（同 modal / 时程），`cases` 里不会出现组合。
+    const nonlinearWarnings: string[] = []
     if (analysisType === 'nonlinear-static') {
       const nonlinear = result.nonlinear
       if (nonlinear === undefined) {
@@ -808,6 +814,47 @@ export class StructWorkbench implements StructAnalysisService {
             '容差过严、或结构在加载路径上发生失稳/机构化。' +
             '请调整参数或检查模型后重算——不会把未收敛的位移当成完整荷载下的解缓存。',
         )
+      }
+      if (nonlinear.snapThroughSuspected === true) {
+        // 这是本任务要堵的最后一环：`converged=true` 不等于"结果可用"。
+        // 与 `converged=false` 走同一条失败路径（抛错 → 不缓存 → 不发事件）。
+        const kernelNote =
+          nonlinear.instabilityWarning === undefined
+            ? ''
+            : `内核说明：${nonlinear.instabilityWarning} `
+        throw new Error(
+          '几何非线性静力的结果疑似落在跳跃后的分支，不是该荷载下的静力解：' +
+            `内核检测到加载过程中切线刚度负主元增加（snapThroughSuspected=true），` +
+            `载荷因子 ${nonlinear.loadFactor}、${nonlinear.loadSteps} 个载荷增量步。` +
+            '载荷控制下给定荷载超过结构极限荷载时，主平衡路径上不存在解，' +
+            'Newton 收敛到的可能是另一条平衡分支；此时的位移/内力/应力都不是该荷载下的' +
+            '静力设计结果，不得用于云图、配筋或计算书。' +
+            '可操作建议：① 改用位移控制（指定位移 / 支座沉降）跟踪完整加载路径；' +
+            '② 先做线性特征值屈曲分析确认临界荷载，核对当前荷载是否超限；' +
+            '③ 减小荷载到极限荷载以下后重算。' +
+            kernelNote +
+            '本次结果不会缓存，也不会发 result-changed。',
+        )
+      }
+      if (nonlinear.snapThroughSuspected === undefined) {
+        // 旧内核没有稳定性诊断。缺省 = 未知：不能静默当成安全，也不能猜 false。
+        nonlinearWarnings.push(
+          '当前内核不提供稳定性诊断，无法确认结果是否落在跳跃后分支：' +
+            '求解器没有返回 snapThroughSuspected（旧内核产物）。' +
+            '不能把这份结果当作"已确认稳定"；请升级内核，或改用位移控制 / 屈曲分析复核。',
+        )
+      } else if (nonlinear.instabilityDetected === true) {
+        // 路径连续、没有换支（位移控制越过极限点后的峰后段）：结果可以返回，
+        // 但必须告诉用户"这已经是峰后（软化/不稳定）构形"。
+        nonlinearWarnings.push(
+          '已越过极限点，当前为峰后段：加载路径连续、未换支' +
+            '（snapThroughSuspected=false），但切线刚度在加载过程中出现负主元，' +
+            '位移/内力对应峰后（软化/不稳定）构形；用于设计前应复核承载力与稳定性，' +
+            '必要时改用位移控制确认完整路径。',
+        )
+      }
+      if (nonlinear.instabilityWarning !== undefined) {
+        nonlinearWarnings.push(nonlinear.instabilityWarning)
       }
     }
 
@@ -834,6 +881,8 @@ export class StructWorkbench implements StructAnalysisService {
       ...(solverInput.skippedCombinations.length > 0
         ? { skippedCombinations: solverInput.skippedCombinations }
         : {}),
+      // 结果可用但力学前提被突破时如实带出（缺省 = 没有警告，不是空数组）。
+      ...(nonlinearWarnings.length > 0 ? { warnings: nonlinearWarnings } : {}),
     }
 
     // 本次求解已经覆盖到当前文档，纵向失效标记可以清了；
