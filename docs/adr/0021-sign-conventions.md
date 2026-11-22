@@ -151,9 +151,9 @@
 | # | 约定 | 现有测试 | 缺口 |
 |---|---|---|---|
 | 1 | 全局 `X/Y/Z` 右手、`Z` 向上 | `femrs 局部轴：水平杆件沿 X`、`femrs 局部轴：竖向杆件沿 Z`（间接） | 显式全局轴/右手性断言：待补 |
-| 2 | 梁 `e1/e2/e3` 的构造 | `femrs 局部轴：水平杆件沿 X`、`femrs 局部轴：竖向杆件沿 Z（局部 y 退化为全局 x）`；femrs `axis_aligned_transform_is_identity` | 斜杆、近竖直、阈值边界：待补 |
+| 2 | 梁 `e1/e2/e3` 的构造 | `femrs 局部轴：水平杆件沿 X`、`femrs 局部轴：竖向杆件沿 Z（局部 y 退化为全局 x）`；femrs `axis_aligned_transform_is_identity`；`frameAxes：水平杆沿 +X / +Y`、`frameAxes：竖直杆 +Z / −Z`、`frameAxes：3-4-5 斜杆与内核局部轴逐位一致`、`frameAxes：近竖直判据的阈值两侧`、`frameAxes：100 个随机方向仍是单位正交右手基` | —— |
 | 3 | 壳 `e1/e2/e3` 的构造与绕序 | femrs `pressure_direction_follows_node_order`、`warped_quad_pressure_matches_gauss_reference` | 显式右手性 `e2 = e3×e1`、`det R = +1`：待补 |
-| 4 | 截面轴 `u/v` 是截面平面内的单位正交基 | `派生：截面来自 params（按形状公式算 A/Iu/Iv/J），方向由 defaultSectionFrame 给出`、`惯性矩投影：水平梁 300×600 的强轴惯性矩落在 femrs 局部 y 上`、`惯性矩投影：竖向柱 400×600 的强轴惯性矩落在 femrs 局部 y 上` | 斜杆 `bDir/hDir` 与杆轴垂直：待补（§5.3） |
+| 4 | 截面轴 `u/v` 是截面平面内的单位正交基 | `派生：截面来自 params（按形状公式算 A/Iu/Iv/J），方向由 defaultSectionFrame 给出`、`惯性矩投影：水平梁 300×600 的强轴惯性矩落在 femrs 局部 y 上`、`惯性矩投影：竖向柱 400×600 的强轴惯性矩落在 femrs 局部 y 上`、`派生：斜杆（3-4-5）的 bDir/hDir 是截面平面内的单位正交基，且等于内核局部 y/z` | ——（§5.3 已补） |
 | 5 | 荷载方向字面量的语义 | `单元均布荷载：非零 qx / 分布力矩显式失败，不静默忽略` | `local-1` 在当前内核不可施加的显式报告：待补（§5.6） |
 | 6 | 自由度顺序与物理量 | `集成：悬臂梁端部集中力的端力 = M = P·L、V = P、N = 0（内核约定）`；femrs `axis_aligned_transform_is_identity` | 直接断言 12 元组位置语义的单元测试：待补 |
 | 7 | 端力 = 节点作用在单元上 | `纯弯（i 端绕局部 y）`、`纯弯（j 端绕局部 y）：j 端弯矩取 +local[10]`、`轴压：N = −local[0]（i 端取反）` | —— |
@@ -161,7 +161,8 @@
 | 9 | `β` 的正方向与右手定则 | `截面朝向：beta=90° → Iy/Iz 互换、Iyz=0`、`截面朝向：Iyz 的符号与内核一致（β=30° 期望 −3.464101615e-4）`、`真机：β=30° 悬臂端部竖向力 → 侧向位移与解析 2×2 耦合系统对拍（< 1e-9）` | —— |
 | 10 | `φp` 的正方向（坐标轴逆时针、轮廓点取反） | `angle：不等边角钢的主轴转角让惯性积归零（独立积分验证）`、`zed：主轴转角让惯性积归零（独立积分验证）` | —— |
 | 11 | `θ = β + φp`，且只有 `θ` 进 `Iy/Iz/Iyz` | `截面朝向：beta 与 principalAngle 相加（非对称角钢，用 sectionAngle=0 判别符号）`、`纯弯耦合：β=30° 矩形只加 M_y → 极值在斜角纤维，与耦合公式对拍（< 1e-12）` | —— |
-| 12 | 投影往返 `(Iu,Iv) → (Iy,Iz) → (Iu,Iv)` | —— | 待补（§三·3） |
+| 12 | 投影往返 `(Iu,Iv) → (Iy,Iz) → (Iu,Iv)` | `projectPrincipalMoments：投影往返（主方向即局部轴）逐位恢复 Iu/Iv`、`projectPrincipalMoments：旋转基的往返需要 Iyz 耦合项（ADR §三.3 的公式漏了它）` | ——（§三·3 已补；标量缺项由 37° 反例钉住） |
+| 13 | 派生层局部轴 = 共享 `frameAxes`（第四份复制收口） | `派生：默认截面基由共享 frameAxes 给出（u = e2、v = e3，−0 归一）`、`派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex×u 重构的回归闸门）`、`派生：竖直柱（向下）的截面基是内核右手基（v = (0,−1,0)，不是旧的 (0,1,0)）` | —— |
 
 ---
 
@@ -205,20 +206,53 @@ M_y(j) = +local[10] = −wL²/12
 
 ### 3. 投影往返
 
-设 `{u,v}` 是截面平面内的**主**轴（单位正交且 `Iuv = 0`——旧 IR 路径由 `principalAngle ≈ 0` 保证），`{ey,ez}` 是内核局部轴（同样是截面平面内的单位正交基）：
+设 `{u,v}` 是截面平面内的**主**轴（单位正交且 `Iuv = 0`——旧 IR 路径由 `principalAngle ≈ 0` 保证），`{e2,e3}` 是内核局部轴（现有代码里的 `ey/ez`；同样是截面平面内的单位正交基）。
+
+**投影不是两个标量的往返，而是 2×2 惯性张量的合同变换。** 记
 
 ```text
-Iy = Iu·(ey·u)² + Iv·(ey·v)²
-Iz = Iu·(ez·u)² + Iv·(ez·v)²
+T_u = [[Iu,  Iuv],      T_e = [[Iy,  Iyz],
+       [Iuv, Iv ]]             [Iyz, Iz ]]
 
-Iu' = Iy·(ey·u)² + Iz·(ez·u)²
-Iv' = Iy·(ey·v)² + Iz·(ez·v)²
+R = [[u·e2, u·e3],
+     [v·e2, v·e3]]
 ```
 
-恒等式要求 `|Iu' − Iu| / Iu ≤ 1e-12`、`|Iv' − Iv| / Iv ≤ 1e-12`。证明很短（两对正交基之间的正交变换保持二次型），但它**能失败**：任何一处把 `(ey·u)²` 写成 `(ey·v)²`、把 `ey` 写成 `ez`、或把 `bDir/hDir` 的非正交输入放进来，这条都会失败。
+`R` 把局部坐标 `(y,z)` 映到主方向坐标 `(u,v)`，且 `R` 正交（`Rᵀ = R⁻¹`）：
 
-**现有**：只有单向的 `截面来源：properties 路径的主轴与 femrs 局部轴不重合时按投影计算`（只验 `Iu/Iv → Iy/Iz`）。
-**待补**：`投影往返：Iu/Iv → Iy/Iz → Iu/Iv（1e-12）`。
+```text
+正投（主方向 → 局部轴）：T_e = Rᵀ · T_u · R
+回投（局部轴 → 主方向）：T_u = R  · T_e · Rᵀ
+```
+
+展开成回投的标量形式（`Iuv = 0`）：
+
+```text
+Iu' = Iy·(e2·u)² + Iz·(e3·u)² + 2·Iyz·(e2·u)(e3·u)
+Iv' = Iy·(e2·v)² + Iz·(e3·v)² + 2·Iyz·(e2·v)(e3·v)
+```
+
+恒等式要求 `|Iu' − Iu| / Iu ≤ 1e-12`、`|Iv' − Iv| / Iv ≤ 1e-12`。
+
+> **前提：标量往返只在两对基重合（`R = I`，即 `u = e2`、`v = e3`）时成立。**
+> 一般情形必须带上 `Iyz` 耦合项；只乘平方权重的"朴素标量回投"忽略了张量的非对角元，**不是恒等式**。
+>
+> 数值反例（两对基相差 37°，`Iu = 5.4e-3`、`Iv = 1.35e-3`，`Iu ≠ Iv`）：
+>
+> - 朴素标量回投 `Iu' = Iy·(e2·u)² + Iz·(e3·u)²` 得 `3.528851e-3`，相对误差 **34.7%**；
+> - 补上 `2·Iyz·(e2·u)(e3·u)` 后回到 `5.4e-3`（相对误差 `1.6e-16`）。
+>
+> 34.7% 不是"接近边界"，而是缺项：`Iy/Iz` 只是张量在另一组基下的**对角元**，
+> 单看对角元无法恢复原张量。旧文本把这条写成纯标量恒等式，是错的。
+
+**为什么这条仍能失败**：任何一处把 `(e2·u)²` 写成 `(e2·v)²`、把耦合项的符号写反、或在 `|Iyz|` 明显非零时仍用标量形式，都会失败。
+
+**现有**：
+- `projectPrincipalMoments：投影往返（主方向即局部轴）逐位恢复 Iu/Iv`——两对基重合（§5.3 修复后的实际情形）时逐位恢复；
+- `projectPrincipalMoments：旋转基的往返需要 Iyz 耦合项（ADR §三.3 的公式漏了它）`——37° 反例：朴素标量回投偏离 > 1e-3，含 `Iyz` 后 ≤ 1e-12；
+- 单向投影 `截面来源：properties 路径的主轴与 femrs 局部轴不重合时按投影计算`。
+
+**待补**：——（原计划的投影往返已补；矩阵形式由上面同一组公式隐含。若要更强的保证，可再加一条直接断言 `R` 正交、两个合同变换互逆的矩阵恒等式，属加固项。）
 
 > 这条恒等式还有一个前提：`{u,v}` **确实**张成截面平面。斜杆的默认 `hDir` 曾经是 `[0,0,1]`（`v·ex = ex_z ≠ 0`，不满足；§5.3 已于 2026-11-22 修复）；也就是说，这条恒等式的斜杆用例本身就能把那个静默错刚度翻出来。
 
@@ -233,7 +267,9 @@ Iv' = Iy·(ey·v)² + Iz·(ez·v)²
 | 内核 `ex/ey/ez → e1/e2/e3` | **改** | 纯内部改名，现有测试（bio 全量 `pnpm test` + femrs `cargo test`）兜底；**前提是只改名字，不改轴的构造**。§5.1 的规则若按字面实施就不是改名，必须单独决策 |
 | 荷载字面量 `local-x/y/z → local-1/2/3` | **最后改** | 唯一动用户数据的项。需要 `conventions` 升版（`document.ts:47` 的 `'bio/v1'`）+ 文档迁移；在此之前先把语义问题（§5.6 的 `local-1`）定下来 |
 | `Iu/Iv`、`bDir/hDir`、`Iyz`、`Asu/Asv` | **不改** | 语义清楚、已进 IR 与哈希；改名只增加迁移成本，不减少歧义。`bDir/hDir` 与 `u/v` 的对应关系写进 §2.5 的映射表即可 |
-| 投影逻辑复制（`solver.ts` / `stress.ts`） | **优先改** | 抽成共享几何模块，消掉重复实现。首选放进 `bio-struct-analysis` 的几何工具模块：它不反向依赖求解器，`stress.ts` 与 `bio-struct-solver-femrs` 都能用（后者已依赖 analysis）；**不新增 workspace 包**，避免为三个纯函数引入一层新分层 |
+| 投影逻辑复制（`solver.ts` / `stress.ts`，含派生层的第四份） | **已改** | 抽成共享几何模块，消掉重复实现。**共享模块已在 `bio-struct-analysis/src/geometry.ts`（不新增包）**：它不反向依赖求解器，`stress.ts` 与 `bio-struct-solver-femrs` 都能用（后者已依赖 analysis）；避免为几个纯函数引入一层新分层 |
+
+**落地状态**：共享模块在 `bio-struct-analysis/src/geometry.ts`（**不新增 workspace 包**），`stress.ts` / `solver.ts` / `derive.ts` 均已改为调用它；细节与验收见 §5.4。
 
 补充（核对后新增，原表未列）：
 
@@ -245,7 +281,7 @@ Iv' = Iy·(ey·v)² + Iz·(ez·v)²
 
 **建议顺序**（先修语义，后改名字，最后动用户数据）：
 
-1. 抽共享几何 + 补 §三 的三条恒等式测试（尤其投影往返）；
+1. 抽共享几何 + 补 §三 的三条恒等式测试（尤其投影往返）——共享几何已落地为 `bio-struct-analysis/src/geometry.ts`，投影往返已补；
 2. 收口 §5.3 斜杆 `bDir/hDir`（修 `v` 或显式拒绝）与 §5.1 梁轴规则；
 3. 内核 `ex/ey/ez → e1/e2/e3` 纯改名；
 4. 荷载字面量改名 + `conventions` 升版 + 迁移。**不要**在第 1、2 步之前改字面量——那会把几何问题藏进用户数据里。
@@ -391,24 +427,31 @@ v = normalize(ex × u)        // = 内核局部 z（ez）
 
 **测试现状（已补）**：`bio-struct-model/src/derive.test.ts` 新增 5 条用例——斜杆基正交且等于内核 `ey/ez`、斜杆惯性矩投影（`Iz = Iv`，并记录旧基 `0.36·Iv`）、水平/竖直 props 与 `inputHash` 逐位回归闸门、阈值边界与内核同口径、斜杆 + beta=90°。**缺口**：斜杆端部位移的真机对拍本次是手工执行的（见上表），尚未固化为仓库测试——它需要 `bio-struct-solver-femrs`，而 `bio-struct-model` 不能反向依赖求解器；建议后续在求解器包的验收测试里补一条。
 
-### 5.4 三处投影/局部轴复制：几何一致、守卫与阈值不一致
+### 5.4 四处投影/局部轴复制：几何一致、守卫与阈值不一致（本轮收口）
 
-常见的说法是"投影在 `solver.ts` 与 `stress.ts` 各有一份复制"。实际核对下来是**三对**，不是两处：
+常见的说法是"投影在 `solver.ts` 与 `stress.ts` 各有一份复制"。实际核对下来是**四对**：三对跨层复制，加派生层的第四份局部轴构造。
 
-| 复制 | 位置 A | 位置 B | 数值是否一致 |
+| 复制 | 迁移前位置 A | 迁移前位置 B | 数值是否一致 |
 |---|---|---|---|
-| 局部轴 | `bio-struct-analysis/src/stress.ts:1213–1233` | `bio-struct-solver-femrs/src/solver.ts:3203–3226` | **几何部分逐行一致**：`h = hypot(dx,dy)`、阈值 `1e-12`、`ey = [−dy/h, dx/h, 0]` 否则 `[1,0,0]`、`ez = ex × ey` |
-| 主惯性矩投影 | `bio-struct-model/src/section.ts:110–118`（`projectPrincipalMoments`） | `bio-struct-analysis/src/stress.ts:569–570`（内联） | 一致：`Iu·cu² + Iv·cv²` |
-| 剪切面积投影 | `bio-struct-analysis/src/stress.ts:1244–1256`（`projectShearArea`） | `bio-struct-solver-femrs/src/solver.ts:3174–3185` | 一致：同样的 `cu===0`/`cv===0` 跳过（避免 `Infinity × 0 = NaN`） |
+| 局部轴 | `bio-struct-analysis/src/stress.ts` 的 `localAxes` | `bio-struct-solver-femrs/src/solver.ts` 的 `femrsLocalAxes` | **几何部分逐行一致**：`h = hypot(dx,dy)`、阈值 `1e-12`、`e2 = [−dy/h, dx/h, 0]` 否则 `[1,0,0]`、`e3 = e1 × e2` |
+| 局部轴（派生层，**第四份**） | `bio-struct-model/src/derive.ts` 的 `geometricSectionFrame`（约 1916–1961） | `bio-struct-analysis/src/geometry.ts` 的 `frameAxes`（本轮新增的共享实现） | 非竖直分支同式（`u = normalize(Z × e1)`、`v = e1 × u`）；**竖直分支对向下的杆件反号**：旧代码硬编码 `v = (0,1,0)`，内核 `e3 = e1 × e2 = (0,−1,0)`，旧基是左手基（`e1·(u×v) = −1`） |
+| 主惯性矩投影 | `bio-struct-model/src/section.ts` 的 `projectPrincipalMoments` | `bio-struct-analysis/src/stress.ts`（内联） | 一致：`Iu·cu² + Iv·cv²` |
+| 剪切面积投影 | `bio-struct-analysis/src/stress.ts` 的 `projectShearArea` | `bio-struct-solver-femrs/src/solver.ts` | 一致：同样的 `cu===0`/`cv===0` 跳过（避免 `Infinity × 0 = NaN`） |
 
-**不一致的是守卫与阈值**（这些差异不影响正常输入，但会影响"坏输入怎么报"）：
+**迁移前不一致的是守卫与阈值**（这些差异不影响正常输入，但会影响"坏输入怎么报"）：
 
-- 零长度：stress 的 `localAxes` 返回 `undefined`，由调用方转成 `skipped`；适配层的 `femrsLocalAxes` **抛异常**。
-- 非有限长度：stress 有 `!Number.isFinite(length)` 守卫；适配层只判 `length <= 0`，`NaN` 会通过并生成 `NaN` 轴（正常路径上结点坐标已被 IR 校验挡住，但 `femrsLocalAxes` 是导出函数，不能假设调用方已经校验）。
-- 阈值常量各自复制：`PRINCIPAL_ANGLE_TOLERANCE = 1e-9`（`stress.ts:222`、`solver.ts:2791`）、`IYZ_ZERO_TOLERANCE = 1e-12`（`stress.ts:232`、`solver.ts:2872`）、`DIRECTION_TOLERANCE = 1e-9`（只在 `stress.ts:235`）、`RECT_SHEAR_FACTOR = 5/6`（`stress.ts` 与 `derive.ts` 各一份）。注释写"同值"，但没有一条测试断言它们真的同值。
-- `Iy/Iz` 的来源判定与 `Iyz` 归零阈值在两层重复（`solver.ts:2888–2940` 与 `stress.ts:814–904`）；目前判据一致，但都是"改一处必须同步另一处"。
+- 零长度：stress 的 `localAxes` 返回 `undefined`，由调用方转成 `skipped`；适配层的 `femrsLocalAxes` **抛异常**。收口后统一为：共享 `frameAxes` 对零长度 / 非有限坐标显式抛错；`stress.ts` 在调用前判零长度并转 `skipped`（结果层不抛异常），`solver.ts` 让异常冒泡成显式失败。
+- 非有限长度：共享 `frameAxes` 用 `!Number.isFinite(length) || length <= 0` 一次挡住。这是比旧派生层更严的守卫——旧代码只判 `length <= 0`，`NaN` 会漏过并落进"竖直分支"。
+- 阈值常量：`PRINCIPAL_ANGLE_TOLERANCE = 1e-9`、`IYZ_ZERO_TOLERANCE = 1e-12` 原先在 `stress.ts` 与 `solver.ts` 各一份（注释写"同值"却没有测试），**本轮已搬进 `geometry.ts`**；两处语义确认相同——前者都是"低于阈值视为 0、高于阈值拒绝"（stress 转 `skipped`、solver 直接失败），后者都是"`|Iyz| ≤ 1e-12·√(Iy·Iz)` 视为 0"（stress 归零后走解耦公式、solver 返回 `undefined` 让内核走解耦旧路径）。`geometry.test.ts` 现在断言这两个值。
+- `Iy/Iz` 的来源判定与 `Iyz` 归零阈值在两层重复（`solver.ts` 与 `stress.ts`）；目前判据一致，但都是"改一处必须同步另一处"。
 
-**结论**：当前数值一致，这不是一个已发生的数值缺陷，而是**下一次改动的漂移风险**。三份实现没有任何交叉测试（各自被独立测试覆盖）；`截面来源：properties 路径的主轴与 femrs 局部轴不重合时按投影计算` 与 `剪切面积：截面主轴旋转时按平方权重投影（与 Iu/Iv 同一公式）` 只测适配层，stress 侧靠 `纯弯耦合：β=30°…` 间接对拍。**待补**：共享夹具上的等价性测试（同一组 `u/v/ey/ez` 同时喂两套实现，逐位比较）。
+**进度（2026-11-22）**：三对跨层复制已搬入 `bio-struct-analysis/src/geometry.ts`（**不新增 workspace 包**）：局部轴 → `frameAxes` / `sectionAxesProblem`，主惯性矩投影 → `projectPrincipalMoments`，剪切面积投影 → `projectShearAreas`；派生层的第四份局部轴（`geometricSectionFrame`）也改为委托 `frameAxes`（`u = e2`、`v = e3`，只保留 `−0 → +0` 归一，因为共享实现与内核同式、不做 IR 层的符号零归一）。迁移后竖直杆（向上）的 `bDir/hDir`、`Iy/Iz/Asu/Asv` 与 `inputHash` 逐位不变；**向下**的竖直杆改为跟随内核（`v = (0,−1,0)`），修掉了左手基。
+
+**仍余**（本轮未动）：
+- "用 `props.Iy/Iz` 还是投影 `Iu/Iv`"的判定仍在 `solver.ts` 与 `stress.ts` 各一份——风险较高，另派任务；
+- `derive.ts` 的 `RECT_SHEAR_FACTOR = 5/6` 仍是 `geometry.ts` 之外的私有副本（同值）。
+
+**结论**：收口后同一份几何只有一个来源。迁移前的数值一致不是设计保证，而是**当时的巧合**；`geometry.test.ts` 的逐位等价测试与派生层回归闸门（`派生：默认截面基由共享 frameAxes 给出`、`派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变`、`派生：竖直柱（向下）的截面基是内核右手基`）把"同源"钉住。**待补**：共享夹具上的等价性测试（同一组 `u/v/e2/e3` 同时喂 `solver` 与 `stress` 两侧，逐位比较）——目前两侧仍各自被独立测试覆盖。
 
 ### 5.5 `principalAngle` 与 `beta` 的正方向：实现一致，措辞不足以钉住方向
 
