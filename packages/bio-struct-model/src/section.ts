@@ -12,6 +12,8 @@
  * 把这一步放在适配层，是为了避免"看起来算对了、其实局部轴反了"的静默错误。
  */
 
+import { projectMomentOnAxis } from '@zhuoju36/bio-struct-analysis'
+
 /** 截面尺寸：宽 b、高 h（截面自身的两个方向，与全局坐标无关）。 */
 export interface SectionDimensions {
   /** 宽（**米**） */
@@ -94,7 +96,7 @@ export function rectanglePrincipalMoments(dimensions: SectionDimensions): Princi
 }
 
 /**
- * 把主惯性矩投影到任意一组正交轴上。
+ * 把主惯性矩投影到任意一组正交轴中的**一根轴**上。
  *
  * 截面在主轴 u、v 上的惯性矩为 Iu、Iv，则绕任意轴 n 的惯性矩为
  *
@@ -106,15 +108,19 @@ export function rectanglePrincipalMoments(dimensions: SectionDimensions): Princi
  *
  * 这让适配层可以把自己的局部轴约定与截面的主轴**解耦**——
  * 换求解器只需要换投影，截面数据不变。
+ *
+ * **实现已迁到 `@zhuoju36/bio-struct-analysis` 的 `geometry.ts`**（ADR-0021 §5.4）：
+ * 公式原先在本文件与 `stress.ts` 各有一份复制，改一处时另一处没有测试会失败。
+ * 这里保留同名导出只是为了不破坏已有调用方（`derive.test.ts` / `model.test.ts`
+ * 仍按"单轴、返回 number"调用）；**新代码请直接用 geometry.ts 的
+ * `projectPrincipalMoments`（一次给出目标基上的两个分量）**。
  */
 export function projectPrincipalMoments(
   moments: PrincipalMoments,
   axes: { readonly u: Vector3; readonly v: Vector3 },
   target: Vector3,
 ): number {
-  const cu = dot(target, axes.u)
-  const cv = dot(target, axes.v)
-  return moments.Iu * cu * cu + moments.Iv * cv * cv
+  return projectMomentOnAxis(moments, axes, target)
 }
 
 /** 三维向量。 */

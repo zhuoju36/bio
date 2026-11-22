@@ -1,4 +1,12 @@
 import type { AnalysisElement, AnalysisModel } from './model.ts'
+import {
+  RECT_SHEAR_FACTOR,
+  frameAxes,
+  projectPrincipalMoments,
+  projectShearAreas,
+  sectionAxesProblem,
+} from './geometry.ts'
+import type { Vector3 } from './geometry.ts'
 import { localBasisEndForces } from './solver.ts'
 import type {
   CaseResult,
@@ -50,15 +58,9 @@ import type {
  * I(n) = Iu·(n·u)² + Iv·(n·v)²
  * ```
  *
- * 于是 `I_y = I(ey)`、`I_z = I(ez)`。**与 `bio-struct-solver-femrs` 的
- * `projectPrincipalMoments` 同式**（adapt 层用同一公式算 `iy/iz`）——
- * 两处必须一致，否则刚度与应力恢复来自两套几何。
- *
- * > 该投影与 {@link localAxes} 都是**从 femrs 适配层复制过来的**：
- * > analysis 包不能反向依赖求解器包（那会让契约包依赖具体实现），
- * > 也不该为此新增 workspace 依赖。**将来抽公共函数**（放进不依赖求解器的
- * > 几何工具包）时三处一起换掉；在那之前，改一处必须同步另外两处，
- * > 由 `bio-struct-solver-femrs` 的三条投影测试与本文件的投影测试共同钉住。
+ * 于是 `I_y = I(ey)`、`I_z = I(ez)`。**与 `bio-struct-solver-femrs` 适配层同式**：
+ * 两处都调用 `geometry.ts` 的 {@link projectPrincipalMoments}，不再各写一份。
+ * 共享实现放在 analysis 包（依赖方向最低）而不是从求解器复制，见 ADR-0021 §5.4。
  *
  * ## 惯性积 `Iyz`：非对称弯曲（`beta ≠ 0` 或斜主轴截面）
  *
@@ -211,13 +213,6 @@ function isFrame3dLocalType(type: string): boolean {
 /** frame3d 的局部端力元组长度（`[u,v,w,rx,ry,rz]` × 2）。 */
 const FRAME3D_END_FORCE_COUNT = 12
 
-/**
- * 矩形截面剪切修正系数 κ = 5/6。
- *
- * 与派生层兜底、femrs 内核 `SHEAR_FACTOR_RECT` 同值；props 没给 `Asu/Asv` 时用它。
- */
-const RECT_SHEAR_FACTOR = 5 / 6
-
 /** 主轴转角放行容差（与 femrs 适配层的 `PRINCIPAL_ANGLE_TOLERANCE` 同值）。 */
 const PRINCIPAL_ANGLE_TOLERANCE = 1e-9
 
@@ -230,12 +225,6 @@ const PRINCIPAL_ANGLE_TOLERANCE = 1e-9
  * 1e-12 的相对量级远低于本层能分辨的应力差异，也远高于单次三角运算的舍入。
  */
 const IYZ_ZERO_TOLERANCE = 1e-12
-
-/** 截面方向向量的单位性 / 正交性容差。 */
-const DIRECTION_TOLERANCE = 1e-9
-
-/** 三维向量（只读元组）。 */
-type Vector3 = readonly [number, number, number]
 
 /** 单元端标号。 */
 type ElementEnd = 'i' | 'j'
@@ -542,32 +531,39 @@ function elementStress(
         '定不出局部轴，端力的局部 y/z 分量没有意义。',
     )
   }
-  const axes = localAxes(p1, p2)
-  if (axes === undefined) {
+  // 结点坐标在上面的 `nodeById` 构建时已保证是有限数（`isVector3`），
+  // 所以逐分量相等就是长度为零。结果层不能抛异常，先转成 skipped；
+  // 其余情形交给共享的 `frameAxes`（与 femrs 内核逐位同式）。
+  if (p1[0] === p2[0] && p1[1] === p2[1] && p1[2] === p2[2]) {
     return skipped(
       element.id,
       `单元 ${element.id} 的两端结点重合（长度为零）：定不出局部轴，端力不可能有物理意义。`,
     )
   }
+  const { e1: ex, e2: ey, e3: ez } = frameAxes(p1, p2)
 
   // ── 截面特性（A/Iu/Iv + 纤维距离 + 剪切面积） ──────────────
-  const section = stressSection(element, axes.ex)
+  const section = stressSection(element, ex)
   if (typeof section === 'string') return skipped(element.id, section)
 
   // ── 局部 y/z 系惯性矩与惯性积 ─────────────────────────────
   const u = section.u
   const v = section.v
-  const ey = axes.ey
-  const ez = axes.ez
+  // 四角纤维的局部 y/z 坐标（与投影共用同一组方向余弦）。
   const dotEyU = dot(ey, u)
   const dotEyV = dot(ey, v)
   const dotEzU = dot(ez, u)
   const dotEzV = dot(ez, v)
   // 新 IR（派生 v16 起）直接把**局部 y/z 系**的 Iy/Iz 写进 props：直接用，
   // 与 femrs 适配层同一组几何——否则刚度与应力恢复来自两套惯性矩。
-  // 旧 IR 没有这组键：按主方向投影（与 `projectPrincipalMoments` 同式）。
-  const iy = section.Iy ?? section.Iu * dotEyU * dotEyU + section.Iv * dotEyV * dotEyV
-  const iz = section.Iz ?? section.Iu * dotEzU * dotEzU + section.Iv * dotEzV * dotEzV
+  // 旧 IR 没有这组键：按主方向投影（与适配层共用 `geometry.ts` 的同一实现）。
+  const projectedMoments = projectPrincipalMoments(
+    { Iu: section.Iu, Iv: section.Iv },
+    { u, v },
+    { e2: ey, e3: ez },
+  )
+  const iy = section.Iy ?? projectedMoments.I2
+  const iz = section.Iz ?? projectedMoments.I3
   if (!(iy > 0) || !(iz > 0)) {
     return skipped(
       element.id,
@@ -597,8 +593,13 @@ function elementStress(
     )
   }
 
-  const asY = projectShearArea(section.Asu, section.Asv, u, v, ey)
-  const asZ = projectShearArea(section.Asu, section.Asv, u, v, ez)
+  const projectedShear = projectShearAreas(
+    { Asu: section.Asu, Asv: section.Asv },
+    { u, v },
+    { e2: ey, e3: ez },
+  )
+  const asY = projectedShear.As2
+  const asZ = projectedShear.As3
   if (!(asY > 0) || !(asZ > 0)) {
     return skipped(
       element.id,
@@ -913,8 +914,13 @@ function stressSection(element: AnalysisElement, ex: Vector3): StressSection | s
       `[${Object.keys(props).sort().join(', ')}]。`
     )
   }
-  const directionProblem = describeDirectionProblem(element.id, u, v, ex)
-  if (directionProblem !== undefined) return directionProblem
+  const axesProblem = sectionAxesProblem(u, v, ex)
+  if (axesProblem !== undefined) {
+    return (
+      `单元 ${element.id}：${axesProblem}` +
+      '请重新派生该单元（bDir/hDir 必须是垂直于杆轴的单位正交基）。'
+    )
+  }
 
   // 最外纤维距离：优先 Wu/Wv（形状路径都写，且编码了不对称截面的最远距离），
   // 其次旧版 b/h；两者都没有就跳过——绝不猜一个 c。
@@ -977,45 +983,6 @@ function stressSection(element: AnalysisElement, ex: Vector3): StressSection | s
   }
 
   return { A, Iu, Iv, Iy, Iz, Iyz, cU, cV, Asu, Asv, u, v, approximations }
-}
-
-/** 截面方向必须是单位正交基、且与杆轴垂直。 */
-function describeDirectionProblem(
-  elementId: number,
-  u: Vector3,
-  v: Vector3,
-  ex: Vector3,
-): string | undefined {
-  for (const [label, direction] of [
-    ['bDir', u],
-    ['hDir', v],
-  ] as const) {
-    const length = vectorLength(direction)
-    if (!Number.isFinite(length) || length === 0) {
-      return `单元 ${elementId} 的 ${label} 是零向量：截面主方向不能为零。`
-    }
-    if (Math.abs(length - 1) > DIRECTION_TOLERANCE) {
-      return (
-        `单元 ${elementId} 的 ${label} 不是单位向量（模长 ${formatNumber(length)}）：` +
-        '惯性矩/剪切面积的投影与纤维距离都按单位方向定义，非单位向量会让它们整体缩放。'
-      )
-    }
-    const axial = dot(direction, ex)
-    if (Math.abs(axial) > DIRECTION_TOLERANCE) {
-      return (
-        `单元 ${elementId} 的 ${label} 不与杆轴垂直（与局部 x 的点积 ${formatNumber(axial)}）：` +
-        '截面方向必须落在垂直于杆轴的平面内，否则纤维坐标与惯性矩投影都不成立。'
-      )
-    }
-  }
-  const orthogonality = dot(u, v)
-  if (Math.abs(orthogonality) > DIRECTION_TOLERANCE) {
-    return (
-      `单元 ${elementId} 的 bDir/hDir 不互相垂直（点积 ${formatNumber(orthogonality)}）：` +
-      '两者必须张成截面平面的单位正交基。'
-    )
-  }
-  return undefined
 }
 
 /** 单个主方向剪切面积的合法性：正的有限数，或 `Infinity`（忽略该方向剪切）。 */
@@ -1193,78 +1160,11 @@ function extremesOf(
   return { min, minEnd, max, maxEnd }
 }
 
-/* ─────────────────────────── 几何 ─────────────────────────── */
-
-/**
- * femrs `frame3d` 的局部轴（**与 `bio-struct-solver-femrs` 的 `femrsLocalAxes` 同式**）。
- *
- * 复刻 `fem-core/src/element/frame3d.rs` 的 `transform`：
- *
- * ```text
- * ex = (p2 - p1) / |p2 - p1|              局部 x = 杆轴
- * ey = 杆轴在全局 XY 面内的垂线             局部 y
- *      （杆轴垂直于 XY 面时退化为全局 x）
- * ez = ex × ey                            局部 z
- * ```
- *
- * ⚠️ 竖杆与水平杆的局部 y 取法不同——这正是 `Iu/Iv` 必须投影而不能直接用的原因。
- * 两端重合（长度为零）时返回 `undefined`，由调用方转成 `skipped`：结果层不抛异常。
- */
-function localAxes(
-  p1: Vector3,
-  p2: Vector3,
-): { readonly ex: Vector3; readonly ey: Vector3; readonly ez: Vector3 } | undefined {
-  const dx = p2[0] - p1[0]
-  const dy = p2[1] - p1[1]
-  const dz = p2[2] - p1[2]
-  const length = Math.hypot(dx, dy, dz)
-  if (!(length > 0) || !Number.isFinite(length)) return undefined
-  const ex: Vector3 = [dx / length, dy / length, dz / length]
-
-  const horizontal = Math.hypot(dx, dy)
-  const ey: Vector3 = horizontal > 1e-12 ? [-dy / horizontal, dx / horizontal, 0] : [1, 0, 0]
-
-  const ez: Vector3 = [
-    ex[1] * ey[2] - ex[2] * ey[1],
-    ex[2] * ey[0] - ex[0] * ey[2],
-    ex[0] * ey[1] - ex[1] * ey[0],
-  ]
-  return { ex, ey, ez }
-}
-
-/**
- * 主方向剪切面积 → 沿任意正交轴 `target` 的剪切面积。
- *
- * 与 `projectPrincipalMoments` 同式：`As(n) = Asu·(n·u)² + Asv·(n·v)²`
- * （与 femrs 适配层的 `projectShearArea` 同式）。
- *
- * `Infinity`（忽略该方向剪切）不能直接参与乘法：`Infinity × 0 = NaN`。
- * 权重为 0 的项直接跳过；两项权重都是 0 时返回 0，由调用方判为非法。
- */
-function projectShearArea(
-  Asu: number,
-  Asv: number,
-  u: Vector3,
-  v: Vector3,
-  target: Vector3,
-): number {
-  const cu = dot(target, u)
-  const cv = dot(target, v)
-  const fromU = cu === 0 ? 0 : Asu * cu * cu
-  const fromV = cv === 0 ? 0 : Asv * cv * cv
-  return fromU + fromV
-}
-
 /* ─────────────────────────── 小工具 ─────────────────────────── */
 
 /** 三维向量点积。 */
 function dot(a: Vector3, b: Vector3): number {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/** 三维向量模长。 */
-function vectorLength(a: Vector3): number {
-  return Math.hypot(a[0], a[1], a[2])
 }
 
 /** 是否为三个有限数组成的数组（props 来自外部，必须当未知值检查）。 */

@@ -11,7 +11,11 @@ import {
   SHELL4_PRESSURE_COMPONENT,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   checkTypeSupport,
+  frameAxes,
   hashAnalysisModel,
+  projectPrincipalMoments,
+  projectShearAreas,
+  sectionAxesProblem,
   validateAnalysisModel,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -33,7 +37,7 @@ import type {
   TimeHistoryOutcome,
 } from '@zhuoju36/bio-struct-analysis'
 
-import { dot, projectPrincipalMoments, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
+import { rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
 import type { PrincipalMoments, Vector3 } from '@zhuoju36/bio-struct-model'
 
 import type {
@@ -1556,9 +1560,23 @@ export class FemrsSolver implements StructSolverService {
       )
     }
 
-    const { ey, ez } = femrsLocalAxes(p1, p2)
+    const { e1, e2, e3 } = frameAxes(p1, p2)
+    // 截面轴守卫（ADR-0021 §5.3 / §5.4）：投影公式假设 {bDir, hDir} 是垂直于
+    // 杆轴的单位正交基。§5.3 修复前派生的旧 IR 里，斜杆的 hDir 仍是 (0,0,1)，
+    // 它会静默地把绕局部 z 的刚度乘上 e1_z²——应力层早就挡住了，求解侧过去没有。
+    // 旧 IR 可能在缓存/外部文件里继续存在，所以这道闸放在**投影之前**，
+    // 只拦真正坏的基（ORTHOGONALITY_TOLERANCE），不误伤水平/竖直/斜杆。
+    const axesProblem = sectionAxesProblem(bDir, hDir, e1)
+    if (axesProblem !== undefined) {
+      throw new Error(
+        `${describeUnit(element, props)}：${axesProblem}` +
+          '截面轴与杆轴不垂直或不是单位正交基，拒绝投影；' +
+          '请重新派生该单元（派生 v23 起斜杆的 hDir = e1 × bDir，不再取全局 Z）。',
+      )
+    }
+
     const moments = sectionMoments(element, props)
-    const local = localFrameMoments(element, props, moments, { u: bDir, v: hDir }, ey, ez)
+    const local = localFrameMoments(element, props, moments, { u: bDir, v: hDir }, e2, e3)
 
     return {
       E,
@@ -1568,7 +1586,7 @@ export class FemrsSolver implements StructSolverService {
       iyz: local.iyz,
       J: moments.J,
       nu: this.#poissonRatio(element),
-      ...sectionShearAreas(element, props, { u: bDir, v: hDir }, ey, ez),
+      ...sectionShearAreas(element, props, { u: bDir, v: hDir }, e2, e3),
     }
   }
 
@@ -2890,17 +2908,18 @@ function localFrameMoments(
   props: Readonly<Record<string, unknown>>,
   moments: PrincipalMoments,
   axes: { readonly u: Vector3; readonly v: Vector3 },
-  ey: Vector3,
-  ez: Vector3,
+  e2: Vector3,
+  e3: Vector3,
 ): LocalFrameMoments {
   const hasIy = props['Iy'] !== undefined
   const hasIz = props['Iz'] !== undefined
   const hasIyz = props['Iyz'] !== undefined
   if (!hasIy && !hasIz && !hasIyz) {
     assertLegacySectionNotTilted(element, props)
+    const projected = projectPrincipalMoments(moments, axes, { e2, e3 })
     return {
-      Iy: projectPrincipalMoments(moments, axes, ey),
-      Iz: projectPrincipalMoments(moments, axes, ez),
+      Iy: projected.I2,
+      Iz: projected.I3,
       iyz: undefined,
     }
   }
@@ -3073,12 +3092,12 @@ function frameOffsets(element: AnalysisElement): FrameOffsets {
  *  - `as_y`：横向剪力沿局部 y 时的剪切面积 → 用于**绕 z** 弯曲；
  *  - `as_z`：横向剪力沿局部 z 时的剪切面积 → 用于**绕 y** 弯曲。
  *
- * 换算方式与 `Iu/Iv → Iy/Iz` **完全相同**（见 {@link projectShearArea}）：
+ * 换算方式与 `Iu/Iv → Iy/Iz` **完全相同**（见 {@link projectShearAreas}）：
  * 先把 `bDir/hDir` 当作主方向、把局部 `ey/ez` 当作目标轴做投影。
  * 默认截面方向下 u 恒对应局部 y、v 恒对应局部 z，于是 `as_y = Asu`、`as_z = Asv`：
  * 水平梁（沿 +X）的 `bDir = 全局 Y`、`hDir = 全局 Z`；竖杆的局部 y/z 退化为
  * 全局 x/y，但 u→y、v→z 的对应关系不变。截面主轴任意旋转时按平方权重混合
- * （见 {@link projectShearArea}）。这层映射由 `solver.test.ts` 的三条投影测试钉住——
+ * （见 {@link projectShearAreas}）。这层映射由 `solver.test.ts` 的三条投影测试钉住——
  * 方向搞反不会报错，只会让两个方向的剪切刚度悄悄互换。
  *
  * ## 缺省链（一律传 `undefined`，不在这里编值）
@@ -3094,8 +3113,8 @@ function sectionShearAreas(
   element: AnalysisElement,
   props: Readonly<Record<string, unknown>>,
   axes: { readonly u: Vector3; readonly v: Vector3 },
-  ey: Vector3,
-  ez: Vector3,
+  e2: Vector3,
+  e3: Vector3,
 ): { asY: number | undefined; asZ: number | undefined } {
   const Asu = props['Asu']
   const Asv = props['Asv']
@@ -3111,9 +3130,10 @@ function sectionShearAreas(
     Asu: requireShearArea(element, 'Asu', Asu),
     Asv: requireShearArea(element, 'Asv', Asv),
   }
+  const projected = projectShearAreas(principal, axes, { e2, e3 })
   return {
-    asY: checkedShearArea(element, 'as_y', projectShearArea(principal, axes, ey)),
-    asZ: checkedShearArea(element, 'as_z', projectShearArea(principal, axes, ez)),
+    asY: checkedShearArea(element, 'as_y', projected.As2),
+    asZ: checkedShearArea(element, 'as_z', projected.As3),
   }
 }
 
@@ -3161,69 +3181,3 @@ function checkedShearArea(
   return value
 }
 
-/**
- * 主方向剪切面积 → 沿任意正交轴的剪切面积。
- *
- * 形式与 `projectPrincipalMoments` 相同：`As(n) = Asu·(n·u)² + Asv·(n·v)²`。
- * 剪切面积是"剪力沿 n 时的有效面积"：n 转到 u 时取 Asu、转到 v 时取 Asv，
- * 平方权重保证这一点；与绕哪个轴弯曲无关（弯曲方向由 φ 里的 I 决定）。
- *
- * `Infinity`（忽略该方向剪切的开关）不能直接参与乘法：`Infinity × 0 = NaN`。
- * 权重为 0 的项直接跳过；两项权重都是 0 时返回 0，由调用方判为非法。
- */
-function projectShearArea(
-  areas: { readonly Asu: number; readonly Asv: number },
-  axes: { readonly u: Vector3; readonly v: Vector3 },
-  target: Vector3,
-): number {
-  const cu = dot(target, axes.u)
-  const cv = dot(target, axes.v)
-  // 权重就是投影分量的平方；0 权重项跳过，避免 Infinity × 0 = NaN。
-  const fromU = cu === 0 ? 0 : areas.Asu * cu * cu
-  const fromV = cv === 0 ? 0 : areas.Asv * cv * cv
-  return fromU + fromV
-}
-
-/**
- * femrs `frame3d` 的局部轴约定。
- *
- * 复刻 `fem-core/src/element/frame3d.rs` 的 `transform`：
- *
- * ```
- * ex = (p2 - p1) / |p2 - p1|              局部 x = 杆轴
- * ey = 杆轴在全局 XY 面内的垂线             局部 y
- *      （杆轴垂直于 XY 面时退化为全局 x）
- * ez = ex × ey                            局部 z
- * ```
- *
- * ⚠️ 竖杆与水平杆的局部 y 取法不同——这正是惯性矩必须**投影**而不能直接给的原因。
- * 单元均布荷载的 `udlY` / `udlZ` 也沿这组局部轴（正号即 ex/ey/ez 的正向），
- * 与等效节点荷载 `local_equivalent_load` 使用同一组轴。
- */
-export function femrsLocalAxes(
-  p1: Vector3,
-  p2: Vector3,
-): { ex: Vector3; ey: Vector3; ez: Vector3 } {
-  const dx = p2[0] - p1[0]
-  const dy = p2[1] - p1[1]
-  const dz = p2[2] - p1[2]
-  const length = Math.hypot(dx, dy, dz)
-  if (length <= 0) {
-    throw new Error('杆件长度为零，无法确定局部轴')
-  }
-  const ex: Vector3 = [dx / length, dy / length, dz / length]
-
-  const h = Math.hypot(dx, dy)
-  const ey: Vector3 = h > 1e-12 ? [-dy / h, dx / h, 0] : [1, 0, 0]
-
-  const ez: Vector3 = [
-    ex[1] * ey[2] - ex[2] * ey[1],
-    ex[2] * ey[0] - ex[0] * ey[2],
-    ex[0] * ey[1] - ex[1] * ey[0],
-  ]
-
-  return { ex, ey, ez }
-}
-
-/** 两个向量的点积（便于外部核对）。 */
-export { dot }
