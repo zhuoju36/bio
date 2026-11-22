@@ -7,6 +7,8 @@ import {
   LINK_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
+  SHELL4_MEMBRANE_Q1_COMPONENT,
+  SHELL4_MEMBRANE_Q2_COMPONENT,
   SHELL4_PRESSURE_COMPONENT,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   ElementTypeRegistry,
@@ -92,16 +94,24 @@ test('单元类型：shell4 的 density 不进 requiredProps（只影响自重�
   assert.equal(required.includes('density'), false)
 })
 
-test('单元类型：shell4 的分量是局部 [qx,qy,qz]，只声明法向压力（下标 2）', () => {
-  // 内核事实（femrs 1c7916e）：addShell4 尾部有 pressure（Shell4::pressure），
-  // 它是**沿单元法向的标量**（局部 z = 法向）。qx/qy 是面内牵引，
-  // 内核没有膜荷载入口，所以只能声明下标 2——把 [0,1] 也声明进来会制造
-  // "面内荷载已接通"的假象，而内核根本不吃。
+test('单元类型：shell4 的分量是局部 [qx,qy,qz]，面内（0/1）与法向（2）都声明支持', () => {
+  // 内核事实：`addShell4` 尾部的 pressure 承载**沿单元法向的标量**
+  // （局部 z = 法向）；`setShellMembraneLoad(id, q1, q2)` 承载**面内牵引**
+  // （沿局部 e1 / e2）。三个分量都有入口，所以能力声明必须是 [0, 1, 2]：
+  // 少声明一个会让派生层产出的面内荷载在 IR 校验处被拒，多声明一个不存在的
+  // 分量则会让适配层静默丢掉它。
   assert.equal(SHELL4_ELEMENT_TYPE.loadComponents, SHELL4_LOAD_COMPONENTS.length)
   assert.equal(SHELL4_ELEMENT_TYPE.loadComponents, 3, '局部 [qx,qy,qz]')
-  assert.deepEqual(SHELL4_ELEMENT_TYPE.supportedLoadComponents, [2])
+  assert.deepEqual(SHELL4_ELEMENT_TYPE.supportedLoadComponents, [0, 1, 2])
+  assert.equal(SHELL4_MEMBRANE_Q1_COMPONENT, 0, 'q1 沿局部 e1（1→2 边）')
+  assert.equal(SHELL4_MEMBRANE_Q2_COMPONENT, 1, 'q2 沿局部 e2 = e3×e1')
   assert.equal(SHELL4_PRESSURE_COMPONENT, 2, '局部 z 就是壳法向')
   assert.deepEqual([...SHELL4_LOAD_COMPONENTS], ['qx', 'qy', 'qz'])
+  // 三个下标互不重叠：否则一种荷载会在适配层被当成两种。
+  assert.equal(
+    new Set(SHELL4_ELEMENT_TYPE.supportedLoadComponents).size,
+    SHELL4_ELEMENT_TYPE.supportedLoadComponents.length,
+  )
 })
 
 test('单元类型：checkTypeSupport 能判定模型是否需要 shell4', () => {
@@ -145,21 +155,31 @@ test('单元类型：shell4 的 components[2]（法向压力）通过校验', ()
   assert.deepEqual(validateAnalysisModel(model, registryWithShell4()), { ok: true, issues: [] })
 })
 
-test('单元类型：shell4 的面内分量（0/1）被 supportedLoadComponents 拒绝', () => {
-  for (const index of [0, 1] as const) {
+test('单元类型：shell4 的面内分量（0/1）通过校验（膜荷载已接通）', () => {
+  // 与"分量个数"测试互补：这三个下标都必须在 `supportedLoadComponents` 里，
+  // 否则派生层的 local-x / global-X 荷载会在 IR 校验处被拒——那是**假失败**，
+  // 内核明明有 setShellMembraneLoad 入口。
+  for (const index of [0, 1, 2] as const) {
     const components = [0, 0, 0]
     components[index] = 1000
     const model: AnalysisModel = {
       ...shellModel(),
-      loadCases: [{ name: '面内', elementLoads: [{ element: 1, components }] }],
+      loadCases: [{ name: '面荷载', elementLoads: [{ element: 1, components }] }],
     }
     const report = validateAnalysisModel(model, registryWithShell4())
-    assert.equal(report.ok, false)
-    const issue = report.issues.find(
-      (candidate) => candidate.code === 'element-load-component-unsupported',
-    )
-    assert.match(issue?.message ?? '', /下标 2|supportedLoadComponents|未声明支持/)
+    assert.deepEqual(report, { ok: true, issues: [] }, `分量 ${index} 应被接受`)
   }
+})
+
+test('单元类型：shell4 的面内 + 法向三个分量同时非零也通过校验', () => {
+  // 膜荷载与压力是**两个独立入口**，可以同时存在（内核等效节点力线性相加）。
+  const model: AnalysisModel = {
+    ...shellModel(),
+    loadCases: [
+      { name: '风+楼面', elementLoads: [{ element: 1, components: [-800, 250, -5000] }] },
+    ],
+  }
+  assert.deepEqual(validateAnalysisModel(model, registryWithShell4()), { ok: true, issues: [] })
 })
 
 test('单元类型：shell4 的分量个数不对时校验器报 element-load-components', () => {

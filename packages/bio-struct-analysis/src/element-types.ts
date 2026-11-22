@@ -16,7 +16,8 @@ export interface ElementTypeSpec {
   readonly nodeCount: number
   /**
    * 局部均布荷载的分量个数（`frame3d` 为 6：3 力 + 3 力矩；`shell4` 为 3：
-   * 局部 `[qx, qy, qz]`，单位 N/m²，见 {@link SHELL4_LOAD_COMPONENTS}）。
+   * 局部 `[qx, qy, qz]`——`qx/qy` 是面内牵引、`qz` 是法向压力，单位都是 N/m²，
+   * 见 {@link SHELL4_LOAD_COMPONENTS}）。
    */
   readonly loadComponents: number
   /**
@@ -49,10 +50,15 @@ export interface ElementTypeSpec {
  * 单位： N/m²  N/m²  N/m²
  * ```
  *
- * 局部轴由内核 `Shell4::local_frame` 定：`e1` 沿 1-2 边、`e3` 为法向
- * （`n = normalize((p3−p1)×(p4−p2))`，节点 1→2→3→4 右手定则）、`e2 = e3×e1`。
- * 因此**下标 2 不是"梁的横向 qz"，而是壳的法向压力**；下标 0/1 是壳面内的牵引
- * （膜荷载），femrs 内核没有对应入口。
+ * 三个分量**都是面荷载集度**（N/m²），不是线荷载；区别只在方向：
+ *
+ *  - `[0]` / `[1]`：**面内**牵引（膜荷载），分别沿局部 `e1` / `e2`；
+ *    适配层走内核 `setShellMembraneLoad(id, q1, q2)`；
+ *  - `[2]`：**法向**压力，沿局部 `e3`（壳法向）；适配层走 `addShell4` 的 `pressure`。
+ *
+ * 局部轴由内核 `Shell4::local_frame` 定：`e1 = normalize(p2−p1)`、
+ * `e3 = normalize((p3−p1)×(p4−p2))`（节点 1→2→3→4 右手定则，与 `pressure`
+ * 同一法向）、`e2 = e3×e1`。因此**下标 2 不是"梁的横向 qz"，而是壳的法向压力**。
  *
  * 为什么复用 `ElementLoad.components` 而不是给 IR 加一个 `pressure` 字段：
  * `components` 的语义本来就是"该单元局部坐标下的均布荷载分量"，壳的局部 z 就是
@@ -60,6 +66,25 @@ export interface ElementTypeSpec {
  * 单元类型都解释一个对自己无意义的 `pressure`（见 `derive.ts` 的面荷载分支）。
  */
 export const SHELL4_LOAD_COMPONENTS = ['qx', 'qy', 'qz'] as const
+
+/**
+ * `shell4` 面内牵引 `q1` 在 `ElementLoad.components` 中的下标（沿局部 `e1`）。
+ *
+ * `e1` 是节点 1→2 边的单位方向。适配层取它传给内核 `setShellMembraneLoad` 的
+ * 第一个参数；派生层把面内荷载折算到这个分量。
+ */
+export const SHELL4_MEMBRANE_Q1_COMPONENT = 0
+
+/**
+ * `shell4` 面内牵引 `q2` 在 `ElementLoad.components` 中的下标（沿局部
+ * `e2 = e3×e1`）。
+ *
+ * ⚠️ `e2` 的方向**依赖角点顺序**：同一块壳把角点顺序反转（1→2→3→4 变成
+ * 4→3→2→1）时 `e3` 反号、`e2` 随之反号（`e1` 不变），因此**同一物理方向的
+ * 荷载会得到相反的 `q2` 符号**。这不是 bug，是内核的局部系定义（与 `pressure`
+ * 随角点顺序翻转同一个机制）。派生层按真实 `corners` 顺序投影，不做"翻转修正"。
+ */
+export const SHELL4_MEMBRANE_Q2_COMPONENT = 1
 
 /**
  * `shell4` 法向压力在 `ElementLoad.components` 中的下标（局部 z = 壳法向）。
@@ -85,28 +110,49 @@ export const SHELL4_PRESSURE_COMPONENT = 2
  *    （= 不产生自重）；"自重工况 + 材料缺 density"由派生层显式拒绝（见 `derive.ts`
  *    的 `assertSelfWeightMaterials`），不在类型声明里重复裁决。
  *
- * ## 面荷载：局部法向压力（下标 2）
+ * ## 面荷载：法向压力（下标 2）+ 面内牵引（下标 0/1）
  *
  * 内核自 femrs `1c7916e`（`Shell4::pressure` + wasm 尾部 `pressure` 参数）起支持
  * **沿单元法向的标量压力** `q`（N/m²，正 `q` 沿 +n）。一致节点力由内核 2×2 Gauss
  * 积分 `∫ N_i·q·n dA` 算出；矩形/平行四边形退化为 `q·A/4`。
  *
- * 所以 `loadComponents = SHELL4_LOAD_COMPONENTS.length = 3`（局部 `[qx,qy,qz]`），
- * 但只声明 `supportedLoadComponents = [2]`：只有局部 z（法向）有内核入口，
- * qx/qy 是面内牵引，需要膜荷载（未支持）。把 [0,1] 也声明进来会让面内荷载
- * "看起来接进来了"，实际内核根本不吃。
+ * 自 `setShellMembraneLoad(id, q1, q2)` 起又支持**面内牵引**（膜荷载，N/m²）：
+ * `q1` 沿局部 `e1`（1→2 边）、`q2` 沿 `e2 = e3×e1`。一致节点力
+ * `∫ N_i·(q1·e1 + q2·e2) dA`；平面矩形退化为 `(A/4)(q1·e1 + q2·e2)`，
+ * 一般四边形用 2×2 Gauss，翘曲单元用**投影面积**。它与 `pressure` **独立、
+ * 可同时存在**（等效节点力线性相加）。零荷载与不设逐位一致，`ΣR = −q·A`。
  *
- * 全局方向由**调用方投影**（内核只收标量）：`q = p_vec·n`。派生层对 `global-Z`
- * 用该壳四角点算 `n_z` 后取 `q = p_z·n_z`，对 `local-z` 直接取 `q = p`
- * （见 `derive.ts` 的 `appendSurfaceLoad`）。
+ * 因此：
+ *  - `loadComponents = SHELL4_LOAD_COMPONENTS.length = 3`（局部 `[qx,qy,qz]`，单位
+ *    一律 **N/m²**：`[0]/[1]` 是面内，`[2]` 是法向）；
+ *  - `supportedLoadComponents = [0, 1, 2]`：三个分量都有内核入口。
+ *
+ * 全局方向由**调用方投影**（内核只收局部量）：
+ *  - `global-Z` → `q = p_z·n_z`（派生层按该壳四角点算 `n_z`）；
+ *  - `local-z` → `q = p`（局部法向压力）；
+ *  - `local-x` / `local-y` → 直接就是 `q1` / `q2`；
+ *  - `global-X` / `global-Y` → 投影到**整个局部系**：`q1 = p·e1`、`q2 = p·e2`、
+ *    `q3 = p·e3`（法向分量变成压力）。投影用真实 `corners` 的 1→2→3→4 顺序；
+ *    角点顺序反转会让 `q2` 与 `q3` 反号、`q1` 不变（见
+ *    {@link SHELL4_MEMBRANE_Q2_COMPONENT}）。
+ *
+ *    > 为什么 `global-X/Y` 也要投影法向分量：水平墙面上 `global-X` 的投影
+ *    > `q1 = q2 = 0` 是正常的（荷载全在法向），若只取面内分量就会把整片墙面
+ *    > 荷载**静默丢掉**。全局向量的完整分解是"每个分量都落到有内核入口的轴上"。
+ *    > `global-Z` 保持历史行为（只取法向），不改已有模型的位移与 `inputHash`。
  */
 export const SHELL4_ELEMENT_TYPE: ElementTypeSpec = {
   id: 'shell4',
   nodeCount: 4,
   loadComponents: SHELL4_LOAD_COMPONENTS.length,
-  supportedLoadComponents: [SHELL4_PRESSURE_COMPONENT],
+  supportedLoadComponents: [
+    SHELL4_MEMBRANE_Q1_COMPONENT,
+    SHELL4_MEMBRANE_Q2_COMPONENT,
+    SHELL4_PRESSURE_COMPONENT,
+  ],
   requiredProps: ['E', 'nu', 'thickness'],
-  description: '4 结点平壳（膜 Q4 + MITC4 板弯曲，每结点 6 自由度；面荷载 = 局部法向压力 qz）',
+  description:
+    '4 结点平壳（膜 Q4 + MITC4 板弯曲，每结点 6 自由度；面荷载 = 面内牵引 qx/qy（膜荷载） + 局部法向压力 qz）',
 }
 
 /**

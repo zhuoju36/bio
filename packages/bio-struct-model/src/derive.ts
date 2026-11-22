@@ -12,6 +12,8 @@ import {
   PRINCIPAL_ANGLE_RANGE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
+  SHELL4_MEMBRANE_Q1_COMPONENT,
+  SHELL4_MEMBRANE_Q2_COMPONENT,
   SHELL4_PRESSURE_COMPONENT,
   SHELL_THICKNESS_PARAM,
   SUPPORT_PRESET_FIXED,
@@ -3012,24 +3014,26 @@ function appendLineLoad(
 }
 
 /**
- * 面荷载当前能表达为壳法向压力的方向。
+ * **load-only 虚面**导荷当前能表达的方向。
  *
- *  - `global-Z`：竖向作用（楼面恒载/活载）——它**不是**壳的局部方向，必须先投影到
- *    每个壳单元的法向：`q = p_z · n_z`。对水平板 `n_z = ±1`，对竖墙 `n_z ≈ 0`；
- *  - `local-z`：沿壳单元局部 z（= 法向）的压力（风压最自然的形式），直接就是 `q = p`。
+ *  - `global-Z`：竖向作用（楼面恒载/活载）——它**不是**虚面的局部方向，必须先投影到
+ *    平面法向：`q = p_z · n_z`。对水平虚面 `n_z = ±1`，对竖墙 `n_z ≈ 0`；
+ *  - `local-z`：沿虚面法向的压力（风压最自然的形式），直接就是 `q = p`。
  *
- * 其余四个方向（`global-X/Y`、`local-x/y`）**不是壳能表达的面荷载**：壳只承受法向
- * 压力，面内牵引需要膜荷载入口，femrs 内核还没有。派生层显式拒绝，不把面内分量
- * 静默投影掉。
+ * ⚠️ 这只约束**虚面导荷**（`behavior: 'load-only'`，荷载折成周边梁的线荷载）。
+ * 真正派生为 `shell4` 的板 / 墙六个方向都能表达（面内走膜荷载、法向走压力，
+ * 见 {@link appendSurfaceLoad}）；两者不是同一套能力，不能共用一个常量——
+ * 否则虚面会"看起来支持面内"然后在导荷时无路可走。
  */
-const SURFACE_LOAD_SUPPORTED_DIRECTIONS = ['global-Z', 'local-z'] as const
+const LOAD_ONLY_SURFACE_LOAD_DIRECTIONS = ['global-Z', 'local-z'] as const
 
 /**
  * `global-Z` 投影到壳法向的**退化阈值**。
  *
  * `|n_z| < 1e-6` 时视为"该面荷载在法向上没有分量"（典型就是全局 Z 荷载压在竖向
- * 墙面上）。这不是可以忽略的舍入误差：它会把一整片面荷载变成零，却不报任何错，
- * 所以必须显式失败并告诉用户改用 `local-z`（沿墙法向）。
+ * 墙面上）。`global-Z` 的历史语义就是"只取法向分量"，这个分量约为 0 时没有可施加
+ * 的量，所以必须显式失败并告诉用户改用 `local-z`（沿墙法向）或 `global-X/Y`
+ * （按该壳局部系完整投影，法向分量会成为压力）。
  */
 const SHELL_MIN_NORMAL_Z = 1e-6
 
@@ -3037,18 +3041,39 @@ const SHELL_MIN_NORMAL_Z = 1e-6
 type NodeCoordinateMap = ReadonlyMap<number, Point3>
 
 /**
- * 壳单元法向的**全局 Z 分量** `n_z`。
+ * 壳单元的局部正交基，与内核 `Shell4::local_frame` **同一算法**：
  *
- * 与内核 `Shell4::local_frame` 用**同一算法**：
- * `d1 = p3 − p1`、`d2 = p4 − p2`，`e3 = normalize(d1 × d2)`，取 `e3[2]`。
- * 结点顺序取 IR 的 `element.nodes`（= 派生时 `corners` 的周边顺序 1→2→3→4）：
- * 换序会翻转法向，`global-Z` 面荷载的符号随之翻转——所以这里绝不能改用
- * `shellCorners` 的 Newell 面积向量（公式不同，只有同向性一致）。
+ * ```text
+ * e1 = normalize(p2 − p1)
+ * e3 = normalize((p3 − p1) × (p4 − p2))      // 节点 1→2→3→4 右手定则
+ * e2 = normalize(e3 × e1)
+ * ```
  *
- * 退化（零长度叉积）在派生阶段本不该出现（`shellCorners` 已挡零面积），但这里
- * 仍显式失败：`NaN` 会顺着 `q` 污染整条工况的荷载。
+ * `e1` 沿 1→2 边；`e3` 是法向（与 `addShell4` 的 `pressure` 同一个 `e3`）；
+ * `e2 = e3×e1`。
+ *
+ * ⚠️ **`e2`（以及 `e3`）的方向依赖角点顺序**：把角点顺序反转
+ * （1→2→3→4 → 4→3→2→1）后 `e1` 不变、`e3` 与 `e2` 同时反号。因此同一物理方向
+ * 的面内荷载会得到相反的 `q2`、法向荷载会得到相反的 `q3`——这是内核的局部系
+ * 定义，不是派生层的 bug，派生层**按真实 corners 顺序投影、不做翻转修正**。
+ *
+ * 退化（零长度边 / 零面积 / e1 与法向平行）一律显式失败：再往下算只会得到
+ * NaN 或一个方向完全错误的荷载。
  */
-function shellNormalZ(element: AnalysisElement, coords: NodeCoordinateMap): number {
+interface ShellLocalFrame {
+  readonly e1: Point3
+  readonly e2: Point3
+  readonly e3: Point3
+}
+
+/**
+ * 由壳四角点建立局部正交基（见 {@link ShellLocalFrame}）。
+ *
+ * 结点顺序取 IR 的 `element.nodes`（= 派生时 `corners` 的周边顺序 1→2→3→4）：
+ * 与内核拿到的是同一组坐标、同一顺序。这里绝不能改用 `shellCorners` 的 Newell
+ * 面积向量（公式不同，只有同向性一致），否则投影与内核的 `e1/e2` 会差一个转角。
+ */
+function shellLocalFrame(element: AnalysisElement, coords: NodeCoordinateMap): ShellLocalFrame {
   const [n1, n2, n3, n4] = element.nodes
   const p1 = n1 === undefined ? undefined : coords.get(n1)
   const p2 = n2 === undefined ? undefined : coords.get(n2)
@@ -3056,8 +3081,8 @@ function shellNormalZ(element: AnalysisElement, coords: NodeCoordinateMap): numb
   const p4 = n4 === undefined ? undefined : coords.get(n4)
   if (p1 === undefined || p2 === undefined || p3 === undefined || p4 === undefined) {
     throw new Error(
-      `单元 ${element.id}（shell4）的结点坐标缺失，无法计算法向；` +
-        '面荷载的 global-Z 投影需要四个角点的坐标。请检查派生结果中的 nodes。',
+      `单元 ${element.id}（shell4）的结点坐标缺失，无法建立局部坐标系；` +
+        '面荷载的投影需要四个角点的坐标。请检查派生结果中的 nodes。',
     )
   }
   const d1x = p3[0] - p1[0]
@@ -3069,40 +3094,108 @@ function shellNormalZ(element: AnalysisElement, coords: NodeCoordinateMap): numb
   const nx = d1y * d2z - d1z * d2y
   const ny = d1z * d2x - d1x * d2z
   const nz = d1x * d2y - d1y * d2x
-  const length = Math.hypot(nx, ny, nz)
-  if (!Number.isFinite(length) || length <= 0) {
+  const normalLength = Math.hypot(nx, ny, nz)
+  if (!Number.isFinite(normalLength) || normalLength <= 0) {
     throw new Error(
-      `单元 ${element.id}（shell4）的法向长度为 ${String(length)}：四个角点共线或重合，` +
+      `单元 ${element.id}（shell4）的法向长度为 ${String(normalLength)}：四个角点共线或重合，` +
         '无法确定面荷载方向。请修正构件几何。',
     )
   }
-  return nz / length
+  const e3: Point3 = [nx / normalLength, ny / normalLength, nz / normalLength]
+
+  const ex = p2[0] - p1[0]
+  const ey = p2[1] - p1[1]
+  const ez = p2[2] - p1[2]
+  const edgeLength = Math.hypot(ex, ey, ez)
+  if (!Number.isFinite(edgeLength) || edgeLength <= 0) {
+    throw new Error(
+      `单元 ${element.id}（shell4）的 1→2 边长度为零（${formatPoint(p1)} → ${formatPoint(p2)}）：` +
+        '局部 e1 无法确定。请检查派生的 corners 顺序与坐标。',
+    )
+  }
+  const e1: Point3 = [ex / edgeLength, ey / edgeLength, ez / edgeLength]
+
+  // e2 = e3 × e1（内核同名公式）。平面四边形上 e3 ⊥ e1，长度恰为 1；
+  // 翘曲四边形 / 退化几何上仍归一化，长度为零说明 e1 与法向平行（无平面可定义）。
+  const e2x = e3[1] * e1[2] - e3[2] * e1[1]
+  const e2y = e3[2] * e1[0] - e3[0] * e1[2]
+  const e2z = e3[0] * e1[1] - e3[1] * e1[0]
+  const e2Length = Math.hypot(e2x, e2y, e2z)
+  if (!Number.isFinite(e2Length) || e2Length <= 0) {
+    throw new Error(
+      `单元 ${element.id}（shell4）的局部 e1 与法向 e3 平行（1→2 边与面法向共线），` +
+        '无法由 e2 = e3×e1 建立局部系。请修正构件几何或角点顺序。',
+    )
+  }
+  const e2: Point3 = [e2x / e2Length, e2y / e2Length, e2z / e2Length]
+  return { e1, e2, e3 }
 }
 
 /**
- * 面荷载 → 壳单元的**法向压力标量** `q`（N/m²），并在本工况内**逐条累加**。
+ * 壳单元在某工况内累计的面荷载（局部系，N/m²）。
+ *
+ * `q1/q2` 是面内牵引（膜荷载，沿局部 `e1` / `e2`），`q3` 是法向压力。
+ * 三个分量分开累加：内核的两个入口（`setShellMembraneLoad` 与 `pressure`）
+ * 相互独立，把一个分量的正负抵消算到另一个分量上是错的。
+ */
+interface ShellSurfaceLoad {
+  q1: number
+  q2: number
+  q3: number
+}
+
+/**
+ * 面荷载 → 壳单元的**局部三分量** `[q1, q2, q3]`（N/m²）：
+ * `q1/q2` 是面内牵引（膜荷载，沿局部 `e1` / `e2`），`q3` 是法向压力。
+ * 同一壳在本工况内**逐条按分量累加**。
  *
  * ## 方向映射与失败条件
  *
+ * 局部轴与内核 `Shell4::local_frame` 完全一致（见 {@link shellLocalFrame}）：
+ * `e1 = normalize(p2−p1)`、`e3 = normalize((p3−p1)×(p4−p2))`、`e2 = e3×e1`。
+ *
  * | 方向 | 处理 | 失败条件 |
  * |---|---|---|
- * | `global-Z` | `q = p_z · n_z`（`n_z` 由该壳四角点算） | `|n_z| < 1e-6`（竖向墙面）显式失败 |
- * | `local-z` | `q = p`（局部法向压力） | — |
- * | `global-X/Y`、`local-x/y` | 面内牵引，需要膜荷载 | 显式失败（内核只承载法向压力） |
+ * | `local-x` | `q1 = p` | — |
+ * | `local-y` | `q2 = p` | — |
+ * | `local-z` | `q3 = p`（局部法向压力） | — |
+ * | `global-Z` | `q3 = p_z · e3[2]`（只取法向，历史语义不变） | `|n_z| < 1e-6`（竖向墙面）显式失败 |
+ * | `global-X` | 完整投影：`q1 = p·e1[0]`、`q2 = p·e2[0]`、`q3 = p·e3[0]` | 局部系退化时显式失败 |
+ * | `global-Y` | 完整投影：`q1 = p·e1[1]`、`q2 = p·e2[1]`、`q3 = p·e3[1]` | 同上 |
+ *
+ * ## 为什么 `global-X/Y` 也投影法向分量
+ *
+ * 表里 `global-X/Y` 主要对应**面内**牵引（风压在墙平面内、楼面水平力……），但一个
+ * 全局向量并不总和壳面平行：竖向墙面上的 `global-Y` 可能整个落在法向上。如果只取
+ * `q1/q2`，这类荷载会投影成 `(0,0)` 然后**静默消失**——正是派生层要消灭的错误。
+ * 因此按局部系**完整分解**：面内分量进膜荷载、法向分量进压力，每个分量都有内核入口
+ * （`local-z` 与 `global-Y` 给同一面墙的同一大小压力，结果逐位一致）。
+ *
+ * `global-Z` 故意**不**做完整投影：它的历史语义是"竖向荷载只取法向分量"（水平板
+ * 退化为 `q = p_z`，斜板的竖向分量在面内如何传力是另一个建模决策），本期不动它，
+ * 已有模型的位移与 `inputHash` 因此逐位不变。
+ *
+ * ## 角点顺序
+ *
+ * `global-X/Y` 的投影按 **`corners` 的真实 1→2→3→4 顺序**做；同一块壳若角点顺序
+ * 逆转，`e1` 不变、`e3/e2` 反号，于是 `q2` 与 `q3` 反号、`q1` 不变。这是内核的
+ * 局部系约定（`e2 = e3×e1`），派生层不做"统一翻转"——相邻壳角点顺序相反时，
+ * 面内荷载的 `q2` 符号本就该相反。
  *
  * ## 只接受壳单元
  *
- * 面荷载是"作用在**面**上的压力"：杆件没有面，硬按某个方向折算成线荷载会得到
+ * 面荷载是"作用在**面**上的压力/牵引"：杆件没有面，硬按某个方向折算成线荷载会得到
  * 一个看起来正常、实际不是用户想要的结果。所以构件必须已被派生为 `shell4`，
  * 否则显式失败并说明"面荷载只能作用于板/墙"。
  *
  * ## 为什么在派生层累加
  *
- * 内核的 `pressure` 是**单元属性**，一个单元只有一个 `q`。同一壳在本工况内被多条
- * 面荷载作用（恒载 + 活载、内外风压……）时，线性静力下压力可以直接代数相加；
- * 在这里合并成一个标量，适配层就不必再实现一遍合并规则（少一处会漂移的约定）。
- * IR 里因此每条 `ElementLoad` 代表"本工况该壳的净法向压力"，`components` 的
- * 其余分量保持 0。
+ * 内核的 `pressure` 与 `setShellMembraneLoad` 都是**单元属性**：一个壳只有一个
+ * `(q1,q2)` 与一个 `q3`。同一壳在本工况内被多条面荷载作用（恒载 + 活载、内外风压、
+ * 面内+法向）时，线性静力下各分量可以直接代数相加；在这里合并成一组三分量，
+ * 适配层就不必再实现一遍合并规则（少一处会漂移的约定）。IR 里因此每条
+ * `ElementLoad` 代表"本工况该壳的净面荷载"，三个分量按
+ * `SHELL4_LOAD_COMPONENTS` 的顺序排列。
  */
 function appendSurfaceLoad(
   load: SurfaceLoad,
@@ -3113,7 +3206,7 @@ function appendSurfaceLoad(
   memberToElements: ReadonlyMap<number, readonly number[]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
   coords: NodeCoordinateMap,
-  pressures: Map<number, number>,
+  surfaceLoads: Map<number, ShellSurfaceLoad>,
 ): void {
   const label =
     `荷载工况 ${loadCaseName} 在构件 ${load.member} 上的面荷载（样式 ${patternName}，` +
@@ -3151,7 +3244,7 @@ function appendSurfaceLoad(
     throw new Error(
       `surface-load-element-unsupported: ${label}：面荷载只能作用于板/墙` +
         `（派生为 ${SHELL4_ELEMENT_TYPE.id} 的单元），而构件 ${member.id}（${member.kind}）` +
-        `派生为 ${element.type}。杆件没有可以承受法向压力的面；` +
+        `派生为 ${element.type}。杆件没有可以承受面荷载的面；` +
         '请把这条荷载施加到板上，或改用线荷载（LineLoad，沿杆轴每米集度）。',
     )
   }
@@ -3165,72 +3258,90 @@ function appendSurfaceLoad(
   }
 
   const direction: unknown = load.direction
-  let localPressure: number
+  // 本方向的荷载在局部系三个轴上的分量（N/m²，未乘样式系数）。
+  let q1 = 0
+  let q2 = 0
+  let q3 = 0
   switch (direction) {
+    case 'local-x':
+      // 局部 x = e1：面内牵引直接就是膜荷载的 q1。
+      q1 = q
+      break
+    case 'local-y':
+      // 局部 y = e2 = e3×e1：面内牵引直接就是膜荷载的 q2。
+      // ⚠️ 方向依赖角点顺序（见 SHELL4_MEMBRANE_Q2_COMPONENT 的说明）。
+      q2 = q
+      break
     case 'local-z':
-      // 局部 z 就是壳法向：直接就是内核要的标量。
-      localPressure = q
+      // 局部 z = e3 = 壳法向：直接就是内核要的压力标量。
+      q3 = q
       break
     case 'global-Z': {
-      const nz = shellNormalZ(element, coords)
+      const { e3 } = shellLocalFrame(element, coords)
+      const nz = e3[2]
       if (Math.abs(nz) < SHELL_MIN_NORMAL_Z) {
         throw new Error(
           `surface-load-projection-degenerate: ${label} 的方向 global-Z 投影到该壳单元法向后约为 0` +
             `（n_z=${formatNumber(nz)}，|n_z| < ${SHELL_MIN_NORMAL_Z}）：` +
             '全局 Z 荷载投影到竖向墙面约为 0，请改用局部方向（local-z，沿墙法向）' +
-            '或按墙法向输入面荷载。' +
+            '或按墙法向输入面荷载（global-X / global-Y 会按该壳局部系完整投影）。' +
             '若这里静默按 0 处理，整片墙的面荷载会消失，而结果看起来完全正常。',
         )
       }
-      // 内核只收法向标量：全局 Z 荷载在法向上的分量 = p_z · n_z。
-      // 水平板（n_z = ±1）退化为 q = ±p_z；竖墙（n_z ≈ 0）已在上面显式失败。
-      localPressure = q * nz
+      // global-Z 保持历史语义：**只取法向分量**。水平板（n_z = ±1）退化为
+      // q = ±p_z；斜板的面内分量不被折算（那是另一个建模决策，见函数 JSDoc）。
+      q3 = q * nz
       break
     }
-    case 'local-x':
-    case 'local-y':
     case 'global-X':
-    case 'global-Y':
-      throw new Error(
-        `surface-load-direction-unsupported: ${label} 的方向 ${direction} 不能表达为壳的面荷载：` +
-          'femrs 内核只承载**沿单元法向的压力**（标量 q = p·n）；' +
-          '面内分量需要膜荷载（面内牵引）入口，内核还没有。' +
-          `可用方向：${SURFACE_LOAD_SUPPORTED_DIRECTIONS.join(' / ')}` +
-          '（global-Z：竖向作用，派生层投影到法向；local-z：沿壳法向）。' +
-          '把面内分量静默丢掉会得到"看起来正常、实际偏小"的结果。',
-      )
+    case 'global-Y': {
+      // 全局向量按局部系**完整分解**：面内分量 → 膜荷载，法向分量 → 压力。
+      // 只取面内会让"垂直于墙面的全局荷载"投影成 (0,0) 后静默消失。
+      const frame = shellLocalFrame(element, coords)
+      const axis = direction === 'global-X' ? 0 : 1
+      q1 = q * frame.e1[axis]
+      q2 = q * frame.e2[axis]
+      q3 = q * frame.e3[axis]
+      break
+    }
     default:
       throw new Error(
         `surface-load-direction-unknown: ${label} 的方向 ${describeValue(direction)} 不被识别；` +
-          `可用值：${LOAD_DIRECTIONS.join(' / ')}` +
-          `（面荷载当前只支持 ${SURFACE_LOAD_SUPPORTED_DIRECTIONS.join(' / ')}）。`,
+          `可用值：${LOAD_DIRECTIONS.join(' / ')}。`,
       )
   }
 
-  const scaled = localPressure * factor
-  if (!Number.isFinite(scaled)) {
+  const scaled = [q1 * factor, q2 * factor, q3 * factor] as const
+  if (!scaled.every((value) => Number.isFinite(value))) {
     throw new Error(
       `load-factor-overflow: ${label} 的集度乘以样式系数后不是有限数值` +
-        `（${formatNumber(localPressure)} × ${formatNumber(factor)}）；请缩小荷载或系数。`,
+        `（局部分量 [${formatNumber(q1)}, ${formatNumber(q2)}, ${formatNumber(q3)}] × ` +
+        `${formatNumber(factor)}）；请缩小荷载或系数。`,
     )
   }
-  if (scaled === 0) {
+  if (scaled[0] === 0 && scaled[1] === 0 && scaled[2] === 0) {
     throw new Error(
-      `surface-load-empty: ${label} 的集度 q×系数 = 0；` +
+      `surface-load-empty: ${label} 的集度 q×系数 = 0（投影到该壳局部系后三个分量全为 0）；` +
         '它不会产生任何作用，却会以一条全零荷载进入模型。' +
         '请给出非零集度，或删除该条荷载（与 line-load-empty / nodal-load-empty 同一规则）。',
     )
   }
 
-  const accumulated = pressures.get(elementId) ?? 0
-  const total = accumulated + scaled
-  if (!Number.isFinite(total)) {
+  const accumulated = surfaceLoads.get(elementId) ?? { q1: 0, q2: 0, q3: 0 }
+  const total = {
+    q1: accumulated.q1 + scaled[0],
+    q2: accumulated.q2 + scaled[1],
+    q3: accumulated.q3 + scaled[2],
+  }
+  if (!Number.isFinite(total.q1) || !Number.isFinite(total.q2) || !Number.isFinite(total.q3)) {
     throw new Error(
-      `load-factor-overflow: ${label} 累加后同一壳单元的 pressure 不是有限数值` +
-        `（累计 ${formatNumber(accumulated)} + ${formatNumber(scaled)}）；请缩小荷载或系数。`,
+      `load-factor-overflow: ${label} 累加后同一壳单元的面荷载分量不是有限数值` +
+        `（累计 [${formatNumber(accumulated.q1)}, ${formatNumber(accumulated.q2)}, ` +
+        `${formatNumber(accumulated.q3)}] + [${formatNumber(scaled[0])}, ` +
+        `${formatNumber(scaled[1])}, ${formatNumber(scaled[2])}]）；请缩小荷载或系数。`,
     )
   }
-  pressures.set(elementId, total)
+  surfaceLoads.set(elementId, total)
 }
 
 /**
@@ -4112,14 +4223,14 @@ function appendLoadOnlySurfaceLoad(
       throw new Error(
         `surface-load-direction-unsupported: ${label} 的方向 ${direction} 不能用于虚面导荷：` +
           '当前只把面荷载换算成梁的横向分布线荷载，面内分量没有对应的杆件荷载入口。' +
-          `可用方向：${SURFACE_LOAD_SUPPORTED_DIRECTIONS.join(' / ')}` +
+          `可用方向：${LOAD_ONLY_SURFACE_LOAD_DIRECTIONS.join(' / ')}` +
           '（global-Z：竖向作用；local-z：沿虚面法向）。',
       )
     default:
       throw new Error(
         `surface-load-direction-unknown: ${label} 的方向 ${describeValue(direction)} 不被识别；` +
           `可用值：${LOAD_DIRECTIONS.join(' / ')}` +
-          `（虚面导荷当前只支持 ${SURFACE_LOAD_SUPPORTED_DIRECTIONS.join(' / ')}）。`,
+          `（虚面导荷当前只支持 ${LOAD_ONLY_SURFACE_LOAD_DIRECTIONS.join(' / ')}）。`,
       )
   }
 
@@ -4404,9 +4515,10 @@ function deriveLoadCases(
     const temperatures = new Map<number, ElementTemperature>()
     /** 单元 id → 已经施加温度荷载的样式名（重复时点名两个贡献者）。 */
     const temperatureOwners = new Map<number, string>()
-    // 壳单元 id → 本工况累计的法向压力（N/m²）。内核的 pressure 是单元属性、
-    // 一个单元只有一个标量，所以先按单元累加，循环结束后再一次性写进 elementLoads。
-    const shellPressures = new Map<number, number>()
+    // 壳单元 id → 本工况累计的面荷载三分量（局部系，N/m²）。内核的 `pressure`
+    // 与 `setShellMembraneLoad` 都是单元属性（一个单元各一个值/一组值），所以先按
+    // 单元逐分量累加，循环结束后再一次性写进 elementLoads。
+    const shellSurfaceLoads = new Map<number, ShellSurfaceLoad>()
     // 杆件单元 id → 本工况累计的局部横向线荷载**两端**集度（qy1/qy2、qz1/qz2）：
     // 同一根梁可能被同一虚面的多条面荷载、相邻虚面、或用户显式 LineLoad 同时作用，
     // 这里逐条把两端集度代数累加，线性静力下与多条 ElementLoad 相加等价。
@@ -4531,7 +4643,7 @@ function deriveLoadCases(
                 memberToElements,
                 elementById,
                 nodeCoords,
-                shellPressures,
+                shellSurfaceLoads,
               )
             } else {
               appendLoadOnlySurfaceLoad(
@@ -4582,15 +4694,18 @@ function deriveLoadCases(
     }
 
     // 面荷载：同一壳单元在本工况内可能被多条声明作用（恒载 + 活载、内外风压……），
-    // 已由 appendSurfaceLoad 逐条累加成一个标量。这里每个壳只写**一条** ElementLoad，
-    // 其余分量保持 0——`components` 的顺序/含义由 SHELL4_LOAD_COMPONENTS 定死
-    // （下标 2 = 局部 z = 法向压力），适配层取它传给 addShell4 的 pressure。
-    // 累加结果恰为 0（正负压互相抵消）时不写这条荷载：它对结果没有任何作用，
-    // 而写一条全零 ElementLoad 只会让"净压力为零"看起来像"施加了一份荷载"。
-    for (const [element, pressure] of shellPressures) {
-      if (pressure === 0) continue
+    // 已由 appendSurfaceLoad 逐分量累加成一组 `{q1,q2,q3}`。这里每个壳只写**一条**
+    // ElementLoad——`components` 的顺序/含义由 SHELL4_LOAD_COMPONENTS 定死
+    // （下标 0/1 = 局部 x/y 面内牵引 → 内核 setShellMembraneLoad；
+    // 下标 2 = 局部 z 法向压力 → addShell4 的 pressure）。
+    // 三个分量恰为 0（正负抵消）时不写这条荷载：它对结果没有任何作用，
+    // 而写一条全零 ElementLoad 只会让"净荷载为零"看起来像"施加了一份荷载"。
+    for (const [element, surfaceLoad] of shellSurfaceLoads) {
+      if (surfaceLoad.q1 === 0 && surfaceLoad.q2 === 0 && surfaceLoad.q3 === 0) continue
       const components = Array.from({ length: SHELL4_LOAD_COMPONENTS.length }, () => 0)
-      components[SHELL4_PRESSURE_COMPONENT] = pressure
+      components[SHELL4_MEMBRANE_Q1_COMPONENT] = surfaceLoad.q1
+      components[SHELL4_MEMBRANE_Q2_COMPONENT] = surfaceLoad.q2
+      components[SHELL4_PRESSURE_COMPONENT] = surfaceLoad.q3
       elementLoads.push({ element, components })
     }
 

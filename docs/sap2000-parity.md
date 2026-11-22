@@ -30,7 +30,7 @@
 | 荷载样式 / 工况 / 组合 | ✅ | ADR-0020 | 三级 + v1→v2 迁移 |
 | 楼面导荷（单向/双向板） | ✅ | `behavior: 'load-only'`（对标 SAP2000 Area=None / 3D3S 虚面）：虚面不派生单元，面荷载按单/双向板导到周边梁。**双向板是真实折线**——在 45° 屈服线折点处细分梁单元，三角形/梯形用 `ElementLoad.ramp`（两端集度）交给内核 `setFrameLoad`；单向板仍均布、IR 逐位不变。仅支持矩形 |
 | 自动组合生成 | ✅ | `CombinationGeneratorSpec` + `gb50068-auto`（常用值，非规范表） | |
-| 面荷载 | ✅ | `global-Z` 按单元法向投影 + `local-z` 局部法向；竖墙投影为零时显式失败 |
+| 面荷载 | ✅ | `bio-struct-model` + `bio-struct-solver-femrs` | **法向 + 面内（膜荷载）**：文档 `SurfaceLoad` → IR `ElementLoad.components[0..2]`（**一律 N/m²**）→ 内核 `setShellMembraneLoad(id,q1,q2)`（分量 0/1，面内）+ `addShell4` 的 `pressure`（分量 2，法向）。两个入口**独立、可同时存在**，等效节点力线性相加。`local-x`/`local-y` 直连分量 0/1；`local-z` 直连分量 2；`global-Z` 只取法向（`q = p_z·n_z`，竖墙投影为零时显式失败）；`global-X`/`global-Y` 按壳局部系**完整投影**（面内→膜荷载，法向→压力）。局部系与内核同一算法：`e1 = normalize(p2−p1)`、`e3 = normalize((p3−p1)×(p4−p2))`、`e2 = e3×e1`。⚠️ `local-y`/`global-Y` 的表观方向**依赖角点顺序**：反转 1→2→3→4 时 `e1` 不变、`e3/e2` 反号，`q2` 与压力随之反号（内核约定，不是 bug）。面荷载只能作用于板/墙，杆件仍显式失败 |
 | 温度荷载 | ✅ | `TemperatureLoad`（`kind: 'temperature'`）→ IR `LoadCase.temperatureLoads` → 内核 `setElementTemperature` | 均匀升温 + 梯度；温度是**约束应变**不是外力；α 取荷载显式值，缺省用材料 `alphaT`；梯度方向 = 单元局部 +z / 壳法向；frame 梯度需截面高度；只支持 `linear` / `p-delta` |
 | 预应力 | ❌ | `LoadCaseKind.prestress` 有词无实现（需初应变 / 索单元）；与未实现种类一样显式拒绝，不按外力算 | |
 | 风荷载自动生成 | ❌ | 规范插件 | |

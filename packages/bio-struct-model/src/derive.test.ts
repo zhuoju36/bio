@@ -9,11 +9,14 @@ import {
   CONVENTIONS,
   DEFAULT_ARCLENGTH,
   DEFAULT_PDELTA,
+  ElementTypeRegistry,
   FORMAT_VERSION,
   NODE_SNAP_TOLERANCE,
+  SHELL4_ELEMENT_TYPE,
   StructSpecializationRegistry,
   frameAxes,
   hashAnalysisModel,
+  validateAnalysisModel,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -5100,4 +5103,252 @@ test('β 与 principalAngle 同向：各自单独作用得到同号同值的 Iyz
   // 抵消后回到"无转角"的惯性矩：Iy = Iu、Iz = Iv。
   closeRelative(propertyOf(cancelling, 'Iy'), Iu, 1e-15, '抵消后 Iy = Iu')
   closeRelative(propertyOf(cancelling, 'Iz'), Iv, 1e-15, '抵消后 Iz = Iv')
+})
+
+/* ─────────── 面荷载：壳的面内牵引（膜荷载）与全局方向投影（T20） ─────────── */
+
+/**
+ * 指定四角点的板。
+ *
+ * `points` 必须是两个对角角点（`corners[0]` / `corners[2]`）——派生用它定位构件
+ * 端点，并与 `corners` 做一致性检查。
+ */
+function plateWithCorners(
+  corners: readonly [Point3, Point3, Point3, Point3],
+  patch: Partial<StructModel> = {},
+): StructModel {
+  return {
+    name: '板',
+    sections: [SLAB_SECTION],
+    materials: [C30],
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 7,
+        materialId: 6,
+        points: [corners[0], corners[2]],
+        corners,
+      },
+    ],
+    ...patch,
+  }
+}
+
+/** 指定四角点的竖墙（与板同一套壳派生；`kind` 只是工程语义）。 */
+function wallWithCorners(
+  corners: readonly [Point3, Point3, Point3, Point3],
+  patch: Partial<StructModel> = {},
+): StructModel {
+  return {
+    name: '墙',
+    sections: [SLAB_SECTION],
+    materials: [C30],
+    members: [
+      {
+        id: 1,
+        kind: 'wall',
+        sectionId: 7,
+        materialId: 6,
+        points: [corners[0], corners[2]],
+        corners,
+      },
+    ],
+    ...patch,
+  }
+}
+
+/**
+ * 竖墙 A：Y–Z 平面、法向 −X。`e1 = +Z`（1→2 边竖直）、`e2 = +Y`（水平）。
+ *
+ * 这块墙上 `global-Y` 完全落在**面内**：`q1 ≈ 0`、`q2 ≠ 0`。
+ */
+const WALL_NORMAL_X_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
+  [0, 0, 0],
+  [0, 0, 3],
+  [0, 4, 3],
+  [0, 4, 0],
+]
+
+/**
+ * 竖墙 B：X–Z 平面、法向 −Y。`e1 = +X`、`e2 = +Z`。
+ *
+ * 这块墙上 `global-Y` 完全落在**法向**：完整投影后它应当与 `local-z` 同大小。
+ */
+const WALL_NORMAL_Y_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
+  [0, 0, 0],
+  [4, 0, 0],
+  [4, 0, 3],
+  [0, 0, 3],
+]
+
+/** 本工况里某个壳单元**唯一**一条 ElementLoad 的三个局部分量。 */
+function shellComponents(
+  result: ReturnType<typeof deriveAnalysisModel>,
+  elementId = 1,
+): readonly number[] {
+  const loads = result.model.loadCases?.[0]?.elementLoads ?? []
+  const matching = loads.filter((load) => load.element === elementId)
+  assert.equal(
+    matching.length,
+    1,
+    `单元 ${elementId} 应有且只有一条合并后的面荷载，实际 ${matching.length} 条（同一壳同工况的` +
+      '多条声明必须在派生层合并，内核的 pressure / setShellMembraneLoad 都是单元属性）',
+  )
+  return matching[0]!.components
+}
+
+test('面荷载：local-x / local-y 直接映射到壳的局部 x / y 分量（膜荷载）', () => {
+  const inPlaneX = deriveAnalysisModel(
+    slabModel(surfaceCase(-800, { direction: 'local-x' })),
+  )
+  assert.deepEqual(
+    [...shellComponents(inPlaneX)],
+    [-800, 0, 0],
+    'local-x 是沿局部 e1 的面内牵引 → 分量 0；不是压力',
+  )
+
+  const inPlaneY = deriveAnalysisModel(
+    slabModel(surfaceCase(650, { direction: 'local-y' })),
+  )
+  assert.deepEqual([...shellComponents(inPlaneY)], [0, 650, 0], 'local-y → 分量 1')
+})
+
+test('面荷载：global-X 在 30° 旋转水平板上 → q1/q2 = 手算投影（p·e1、p·e2）', () => {
+  // 板平面内旋转 30°：e1 = (cos30, sin30, 0)、e2 = (−sin30, cos30, 0)、e3 = +Z。
+  // global-X 的单位向量是 (1,0,0)：q1 = −1000·cos30、q2 = −1000·(−sin30) = +500。
+  const a = 4
+  const b = 3
+  const angle = Math.PI / 6
+  const ux = Math.cos(angle)
+  const uy = Math.sin(angle)
+  const vx = -Math.sin(angle)
+  const vy = Math.cos(angle)
+  const corners: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [a * ux, a * uy, 0],
+    [a * ux + b * vx, a * uy + b * vy, 0],
+    [b * vx, b * vy, 0],
+  ]
+  const result = deriveAnalysisModel(
+    plateWithCorners(corners, surfaceCase(-1000, { direction: 'global-X' })),
+  )
+  const components = shellComponents(result)
+  closeRelative(components[0], -1000 * ux, 1e-12, 'q1 = p·e1')
+  closeRelative(components[1], -1000 * vx, 1e-12, 'q2 = p·e2')
+  assert.ok(
+    Math.abs(components[2] ?? 0) < 1e-12,
+    `global-X 与板面平行，法向分量应为 0，实际 ${String(components[2])}`,
+  )
+  assert.ok(Math.abs(components[1]! - 500) < 1e-9, '手算 q2 = +500')
+})
+
+test('面荷载：global-Y 在竖墙（法向 X、1→2 边竖直）上 → q2 ≠ 0、q1 = 0', () => {
+  // e1 = +Z（竖直）、e2 = +Y（水平）、e3 = −X。全局 Y 荷载完全落在面内：
+  // q1 = p·e1 = 0、q2 = p·e2 = −1000、q3 = p·e3 = 0。
+  const result = deriveAnalysisModel(
+    wallWithCorners(WALL_NORMAL_X_CORNERS, surfaceCase(-1000, { direction: 'global-Y' })),
+  )
+  const components = shellComponents(result)
+  assert.equal(components[0], 0, 'q1 沿竖直的 e1：水平风压没有竖直分量')
+  assert.equal(components[1], -1000, 'q2 沿水平的 e2：全局 Y 荷载在这里')
+  assert.equal(components[2], 0, '荷载与墙面平行，不应变成法向压力')
+})
+
+test('面荷载：global-Y 落在墙法向时成为压力，与 local-z 同大小逐位一致', () => {
+  // 墙 B 法向 −Y：global-Y 的 q 是 −1000 时，p = (0,−1000,0)，法向分量
+  // p·e3 = (0,−1000,0)·(0,−1,0) = +1000（沿 +n）。local-z 给 +1000 直接就是同一分量。
+  // 这条钉住"完整投影"：只取面内分量会得到 (0,0) 并静默丢掉整片墙荷载。
+  const byGlobal = deriveAnalysisModel(
+    wallWithCorners(WALL_NORMAL_Y_CORNERS, surfaceCase(-1000, { direction: 'global-Y' })),
+  )
+  const byLocal = deriveAnalysisModel(
+    wallWithCorners(WALL_NORMAL_Y_CORNERS, surfaceCase(1000, { direction: 'local-z' })),
+  )
+  const globalComponents = shellComponents(byGlobal)
+  const localComponents = shellComponents(byLocal)
+  assert.deepEqual([...globalComponents], [...localComponents], '两条路径必须给出同一分量')
+  assert.deepEqual([...globalComponents], [0, 0, 1000])
+})
+
+test('面荷载：面内 + 法向 + 全局竖向同时作用时按分量分别累加（一条 ElementLoad）', () => {
+  const result = deriveAnalysisModel(
+    slabModel({
+      patterns: [
+        {
+          id: 10,
+          name: '组合面荷载',
+          kind: 'dead',
+          loads: [
+            { kind: 'surface', member: 1, direction: 'local-x', q: -100 },
+            { kind: 'surface', member: 1, direction: 'local-y', q: 200 },
+            { kind: 'surface', member: 1, direction: 'global-X', q: -50 },
+            { kind: 'surface', member: 1, direction: 'local-z', q: -300 },
+            { kind: 'surface', member: 1, direction: 'global-Z', q: -400 },
+          ],
+        },
+      ],
+      loadCases: [{ id: 10, name: '组合', patterns: [{ patternId: 10, factor: 1 }] }],
+    }),
+  )
+  // 水平板：e1=+X、e2=+Y、n=+Z。
+  // q1 = −100 + (−50) = −150；q2 = 200；q3 = −300 + (−400)·1 = −700。
+  assert.deepEqual([...shellComponents(result)], [-150, 200, -700])
+})
+
+test('面荷载：反转角点顺序 → q1 不变、q2 反号、压力反号（内核局部系约定）', () => {
+  const reversed: readonly [Point3, Point3, Point3, Point3] = [
+    SLAB_CORNERS[3],
+    SLAB_CORNERS[2],
+    SLAB_CORNERS[1],
+    SLAB_CORNERS[0],
+  ]
+  // e1 仍是 +X（1→2 边方向不变）；e3 变成 −Z、e2 变成 −Y。
+  const globalX = deriveAnalysisModel(
+    plateWithCorners(reversed, surfaceCase(-800, { direction: 'global-X' })),
+  )
+  assert.deepEqual(
+    [...shellComponents(globalX)],
+    [-800, 0, 0],
+    'q1 沿 e1：角点顺序反转不改变它的符号',
+  )
+
+  const globalY = deriveAnalysisModel(
+    plateWithCorners(reversed, surfaceCase(-800, { direction: 'global-Y' })),
+  )
+  assert.deepEqual(
+    [...shellComponents(globalY)],
+    [0, 800, 0],
+    'q2 沿 e2 = e3×e1：e3 翻转 → e2 翻转 → 同一物理荷载的 q2 反号',
+  )
+
+  const globalZ = deriveAnalysisModel(
+    plateWithCorners(reversed, surfaceCase(-5000, { direction: 'global-Z' })),
+  )
+  assert.deepEqual(
+    [...shellComponents(globalZ)],
+    [0, 0, 5000],
+    '法向也翻转：与既有 global-Z 行为一致（压力正 q 沿 +n）',
+  )
+})
+
+test('面荷载：作用在杆件上仍显式失败（面内接通不改变"杆件没有面"）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel({
+        ...portalFrame(),
+        ...surfaceCase(-5, { member: 3, direction: 'local-x' }),
+      }),
+    /surface-load-element-unsupported[\s\S]*面荷载只能作用于板\/墙[\s\S]*frame3d[\s\S]*LineLoad/,
+  )
+})
+
+test('面荷载：派生出的面内牵引 ElementLoad 通过 IR 校验（能力声明与派生自洽）', () => {
+  const result = deriveAnalysisModel(
+    slabModel(surfaceCase(-800, { direction: 'global-X' })),
+  )
+  const registry = new ElementTypeRegistry()
+  registry.register(SHELL4_ELEMENT_TYPE)
+  const report = validateAnalysisModel(result.model, registry)
+  assert.deepEqual(report, { ok: true, issues: [] })
 })

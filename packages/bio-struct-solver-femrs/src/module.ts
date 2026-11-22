@@ -554,6 +554,35 @@ export interface FemrsModel {
     pressure?: number | null,
   ): void
   /**
+   * 设置 `addShell4` 单元的**面内（膜）均布牵引** `(q1, q2)`（N/m²）。
+   *
+   * 与 {@link addShell4} 的 `pressure` **相互独立**：两者可同时存在，一致节点力
+   * 线性相加；膜荷载只影响面内（膜）变形，压力只影响面外（板弯曲）。
+   * 重复调用**覆盖**此前的膜荷载（`(0, 0)` 等价于清除）。
+   *
+   * ## 方向约定
+   *
+   *  - `q1` 沿局部 `e1`：节点 **1→2** 边方向；
+   *  - `q2` 沿局部 `e2 = e3 × e1`，`e3` 是节点 1→2→3→4 右手定则的法向
+   *    （与 `pressure` 同一个 `e3`）；
+   *  - 正值沿该局部轴正向。分量是**局部轴**下的量，不是全局 X/Y：斜板/墙要用
+   *    全局方向时，调用方先投影到该单元的 `(e1, e2, e3)`。
+   *
+   * ⚠️ 交换角点顺序（法向反号）时 `e2 = e3×e1` 也反号：`q1` 的物理方向不变、
+   * `q2` 反号——面内荷载**不随法向翻转**，这与 `pressure` 不同。
+   *
+   * ## 一致节点力
+   *
+   * 4 节点双线性形函数下 `f_i = ∫ N_i·(q1·e1 + q2·e2) dA`；平面矩形退化为
+   * `f_i = (A/4)(q1·e1 + q2·e2)`，一般四边形用 2×2 Gauss，翘曲单元用**投影
+   * 面积**。零荷载与不设逐位一致；`ΣR = −q·A`。
+   *
+   * ⚠️ **必须在 `addShell4` 之后调用**（单元要先存在，否则内核报 `UNKNOWN_ELEMENT`）。
+   * 错误：参数非有限 → `INVALID_MODEL`；单元不存在 → `UNKNOWN_ELEMENT`；
+   * 单元不是 `shell4` → `NOT_IMPLEMENTED`（不静默忽略）。
+   */
+  setShellMembraneLoad(id: number, q1: number, q2: number): void
+  /**
    * 添加**线性 Link 单元**（两节点、**全局坐标** 6 个对角刚度）。
    *
    * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `add_link` 与
