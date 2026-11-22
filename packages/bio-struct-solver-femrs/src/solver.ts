@@ -4,6 +4,7 @@ import {
   DEFAULT_PDELTA,
   ElementTypeRegistry,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
+  FRAME3D_ELEMENT_TYPE,
   FRAME3D_PLASTIC_ELEMENT_TYPE,
   IYZ_ZERO_TOLERANCE,
   LINK_ELEMENT_TYPE,
@@ -193,25 +194,9 @@ export class FemrsSolver implements StructSolverService {
 
   constructor(options: FemrsSolverOptions) {
     this.#options = options
-    this.#types.register({
-      id: 'frame3d',
-      nodeCount: 2,
-      loadComponents: 6,
-      // 内核只有两个横向分布荷载入口：addFrame3D 的 udlY/udlZ（均布）与
-      // setFrameLoad（两端集度，梯形/三角形）；qx 与 mx/my/mz 未接通。
-      // 这是**声明方**的能力声明，校验器只做机械判断（见 ElementTypeSpec）。
-      supportedLoadComponents: [1, 2],
-      // ⚠️ 这里**故意不声明 `b`/`h`**：截面特性有两条互斥来源（显式
-      // `A/Iu/Iv/J` 或矩形尺寸 `b/h`），而 `requiredProps` 是**扁平字符串数组**，
-      // 只能表达"这些键都必须有"，表达不了"二选一"。把它扩成组合语义要为
-      // 一个适配层的实现细节修改 `ElementTypeSpec` 契约（还要牵动 IR 校验器），
-      // 而"二选一 + 两条都不成立就失败"本来就是这个适配层对属性的解释权
-      // （`#sectionProperties`）。所以契约只声明**两条路径都一定需要**的键：
-      // 材料模量 E（算刚度）与截面主轴方向 bDir/hDir（定局部轴方向，
-      // 与特性来源无关）。缺 b/h 且缺 A/Iu/Iv/J 的情形由适配层显式拒绝。
-      requiredProps: ['E', 'bDir', 'hDir'],
-      description: '空间刚架单元（2 节点，每节点 6 自由度）',
-    })
+    // frame3d 的能力声明只有一份，放在契约包里（`FRAME3D_ELEMENT_TYPE`）：
+    // 派生层的 local-x 早失败守卫与这里的 IR 校验都读它，适配层不再另写一份。
+    this.#types.register(FRAME3D_ELEMENT_TYPE)
     // 壳的能力声明只有一份，放在契约包里（`SHELL4_ELEMENT_TYPE`）：
     // 派生层据此产出 props 与面荷载分量，这里据此做 IR 校验。
     // `loadComponents = 3` / `supportedLoadComponents = [2]` 是内核

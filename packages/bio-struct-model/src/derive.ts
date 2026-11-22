@@ -2,6 +2,7 @@ import {
   DEFAULT_MODAL_COUNT,
   DEFAULT_PDELTA,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
+  FRAME3D_ELEMENT_TYPE,
   FRAME3D_LOAD_COMPONENTS,
   FRAME3D_PLASTIC_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
@@ -2537,29 +2538,28 @@ const AXIAL_LOAD_COMPONENT = 0
 /**
  * 派生层可见的内置单元类型能力声明：类型 id → `supportedLoadComponents`。
  *
- * 能力声明属于**声明这个类型的人**（求解器适配层），派生层只读、不猜：
+ * 能力声明属于**契约包**，派生层只读、不猜：
  *
- *  - `shell4`、共旋梁柱 / 桁架、集中塑性铰、Link 的声明都在契约包
- *    `bio-struct-analysis/src/element-types.ts`，这里直接引用**同一组常量**，
- *    不另抄一份；
- *  - **`frame3d` 是唯一例外**：它的声明由 femrs 适配层注册类型时内联给出
- *    （`bio-struct-solver-femrs/src/solver.ts` 的 `#types.register({ id: 'frame3d', … })`），
- *    契约包里没有这个常量，而派生层不能反向 import 适配层
- *    （依赖方向是 solver → model，反向就成环）。所以这里**镜像**声明值 `[1, 2]`。
+ *  - 全部内置单元类型（`frame3d`、`shell4`、共旋梁柱 / 桁架、集中塑性铰、
+ *    Link）的声明都在契约包 `bio-struct-analysis/src/element-types.ts`，
+ *    这里直接引用**同一组常量**，不另抄一份。
  *
- * 镜像的漂移风险由 `bio-struct-solver-femrs` 的测试
- * `local-1 守卫：派生期提前失败，且与 femrs 的分量声明同源` 钉住：
- * 内核若将来接通 qx，那条测试会先红，提醒同步这张表；反之派生层若先放宽，
- * `bio-struct-model` 的 `local-x 线荷载在派生层显式失败` 会红。
+ * 依赖方向是 solver → model：派生层不能反向 import 适配层（会成环），
+ * 所以这张表是"派生层可见的契约声明投影"，不是另一份定义。迁移前
+ * `frame3d` 的声明内联在适配层、这里只能镜像 `[1, 2]`；现在适配层注册的
+ * 也是同一个 `FRAME3D_ELEMENT_TYPE`，同一事实只有一份来源。
+ *
+ * 派生守卫与适配层实际行为的一致性由 `bio-struct-solver-femrs` 的测试
+ * `local-1 守卫：派生期提前失败，且与 femrs 的行为一致` 钉住：
+ * 内核若将来接通 qx，那条测试会先红，提醒同时放宽这份声明与派生层守卫用例。
  */
 const BUILTIN_ELEMENT_TYPE_LOAD_COMPONENTS: ReadonlyMap<string, readonly number[]> = new Map([
+  [FRAME3D_ELEMENT_TYPE.id, FRAME3D_ELEMENT_TYPE.supportedLoadComponents],
   [FRAME3D_COROTATIONAL_ELEMENT_TYPE.id, FRAME3D_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
   [FRAME3D_PLASTIC_ELEMENT_TYPE.id, FRAME3D_PLASTIC_ELEMENT_TYPE.supportedLoadComponents],
   [SHELL4_ELEMENT_TYPE.id, SHELL4_ELEMENT_TYPE.supportedLoadComponents],
   [TRUSS_COROTATIONAL_ELEMENT_TYPE.id, TRUSS_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
   [LINK_ELEMENT_TYPE.id, LINK_ELEMENT_TYPE.supportedLoadComponents],
-  // 见上方注释：适配层内联声明，契约包未导出，只能镜像。
-  ['frame3d', [1, 2]],
 ])
 
 /** 内置单元类型声明的分布荷载分量；未登记的类型返回 `undefined`（派生层不知道，不猜）。 */
