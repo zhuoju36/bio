@@ -1819,8 +1819,9 @@ test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只�
     ['frame3d-corotational'],
     'nonlinear-static 必须派生共旋单元（线性 frame3d 会把大位移算成线性解）',
   )
-  // 指纹已升到 v20：v19 = 塑性铰进入派生，v20 = 塑性截面模量进入 props。
-  assert.equal(run.derivedFingerprint, 'default/v21')
+  // 指纹已升到 v22：v19 = 塑性铰进入派生，v20 = 塑性截面模量进入 props，
+  // v21 = P-Δ 缺省参数归一化，v22 = 双向板虚面导荷改为真实折线（折点切分 + ramp）。
+  assert.equal(run.derivedFingerprint, 'default/v22')
 })
 
 test('run：nonlinear-static 带 2 条组合且不传 caseName → skippedCombinations 两条、不交给求解器', async () => {
@@ -2138,7 +2139,7 @@ test('run：p-delta 走同一条管线，返回 pDelta、cases 只有一条参�
     'P-Δ 的几何刚度由求解器迭代，不派生共旋单元',
   )
   assert.equal(passed.analysisOptions, undefined, '缺省参数由求解器按 DEFAULT_PDELTA 给')
-  assert.equal(run.derivedFingerprint, 'default/v21')
+  assert.equal(run.derivedFingerprint, 'default/v22')
 })
 
 test('run：p-delta 带 2 条组合 → skippedCombinations 两条、组合不交给求解器', async () => {

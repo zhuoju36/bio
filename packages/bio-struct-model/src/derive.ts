@@ -1486,7 +1486,12 @@ export const DEFAULT_RULES: DerivationRules = {
   //             写进 IR，"省略"与"显式抄一遍缺省值"得到同一份 IR 与同一个
   //             inputHash（此前会得到两个，与 JSDoc 的承诺相反）。显式抄了缺省值
   //             的文档 IR 形状改变，旧结果必须过期；真正改过参数的文档 IR 不变。
-  fingerprint: 'default/v21',
+  //  v21 → v22：**虚面导荷改为真实折线**。双向板（b/a < 2）在 45° 屈服线的折点处
+  //             把周边梁细分为 2–3 段（两侧虚面取折点并集，最多 8 段），线荷载用
+  //             `ElementLoad.ramp`（两端集度）表达三角形 / 梯形，不再折算成等效均布；
+  //             单向板（b/a ≥ 2）仍是均布、单元不切分，IR 逐位不变。有双向虚面
+  //             导荷的文档，单元 / 结点集合与 elementLoads 都变了，旧结果必须过期。
+  fingerprint: 'default/v22',
 }
 
 /** 派生结果。 */
@@ -1495,9 +1500,10 @@ export interface DerivationResult {
   /**
    * 构件 id → 它派生出的单元 id 列表（**按沿杆长顺序**，从 i 端到 j 端）。
    *
-   * 常截面构件只有一个单元，数组长度为 1；变截面构件（`taper`）按桩号细分后
-   * 每一段一个 `frame3d` 单元，数组长度为段数。板 / 墙派生 `shell4` 时同样是
-   * 单元素数组；只有 `load-only` 虚面（不派生单元）没有这个键。
+   * 常截面构件只有一个单元；变截面构件（`taper`）按桩号细分、被双向虚面导荷
+   * 加载的梁 / 柱按荷载折点细分后，每一段一个 `frame3d` 单元，数组长度为段数。
+   * 板 / 墙派生 `shell4` 时同样是单元素数组；只有 `load-only` 虚面（不派生单元）
+   * 没有这个键。
    *
    * 为什么是列表而不是单值：变截面构件必须切成多根常截面单元，才能让自重（体积）、
    * 端力、应力与模态质量同时正确（派生细分 + 阶梯化截面的既定架构决策，
@@ -1562,7 +1568,8 @@ export function soleElementOf(result: DerivationResult, memberId: number): numbe
   if (elements.length !== 1) {
     const first = elements[0]
     throw new Error(
-      `构件 ${memberId} 派生为 ${elements.length} 个单元（变截面构件按桩号细分），` +
+      `构件 ${memberId} 派生为 ${elements.length} 个单元（变截面按桩号细分，` +
+        '或被双向虚面导荷的折点切分），' +
         `不存在"唯一单元"${first === undefined ? '' : `（第一段是单元 ${first}）`}；` +
         '请改用 DerivationResult.memberToElements 逐段取用，不要静默只取第一段。',
     )
@@ -2930,10 +2937,18 @@ function appendSurfaceLoad(
 
 /* ─────────────── load-only 虚面：面荷载 → 周边梁线荷载 ─────────────── */
 
-/** `load-only` 虚面导荷到 `frame3d` 的局部横向均布荷载（N/m）。 */
-interface FrameUdl {
-  qy: number
-  qz: number
+/**
+ * 杆件单元在本工况内的**两端**局部横向集度（N/m，i / j 端）。
+ *
+ * 为什么是两端：双向板导到梁上的真实荷载是三角形 / 梯形（45° 屈服线），
+ * 单个集度只能表达均布。IR 的 `ElementLoad.components` 是 i 端集度、可选的
+ * `ramp` 是 j 端集度，两端相同时就是均布。
+ */
+interface FrameEndLoad {
+  qy1: number
+  qy2: number
+  qz1: number
+  qz2: number
 }
 
 /** 虚面的一条边。 */
@@ -2946,9 +2961,36 @@ interface FaceEdge {
 /** 一条边上的一个覆盖段（参数区间 `[start, end]` ⊂ [0,1]）。 */
 interface EdgeCover {
   readonly member: StructMember
+  /** 覆盖区间（`start < end`，用于间隙 / 重叠检查）。 */
   readonly start: number
   readonly end: number
+  /**
+   * 构件 **i 端**（`points[0]`）在边上的参数。
+   *
+   * 与 `start/end` 不同：构件方向可能与边方向相反（`from > to`），
+   * 而构件参数 `u`（0 = i 端、1 = j 端）必须沿构件方向映射到边参数：
+   * `t(u) = from + (to − from)·u`。用 `start/end` 做这个映射会在反向构件上
+   * 把荷载图式镜像，跨中弯矩的错误方向看不出来。
+   */
+  readonly from: number
+  /** 构件 **j 端**（`points[1]`）在边上的参数。 */
+  readonly to: number
 }
+
+/**
+ * 一条虚面边上的线荷载集度沿边参数 `t ∈ [0, 1]` 的**线性分段**表示。
+ *
+ * `ats` 严格升序、首 0 末 1；相邻两个 `ats` 之间按线性插值。
+ * 三角形是 `[0, t1, 1] / [0, peak, 0]`，梯形是 `[0, t1, t2, 1] / [0, peak, peak, 0]`，
+ * 单向板的均布是 `[0, 1] / [peak, peak]`。
+ */
+interface EdgeLoadProfile {
+  readonly ats: readonly number[]
+  readonly values: readonly number[]
+}
+
+/** 单根构件因虚面导荷被切分的最大段数（含两端；超过显式失败）。 */
+const LOAD_ONLY_MAX_SEGMENTS_PER_MEMBER = 8
 
 /** 三维向量减法。 */
 function subtract3(a: Point3, b: Point3): [number, number, number] {
@@ -3101,13 +3143,18 @@ function faceShortLongAxes(
  *  - 投影参数都必须落在 [0, 1]（允许容差），即梁段完全在边的范围内；
  *  - 所有覆盖段按参数排序后必须**首尾相接、无重叠**地覆盖整条边。
  *
+ * `hasElements` 过滤"能承受 `ElementLoad` 的构件"：正式导荷用
+ * `memberToElements.has(id)`；切分计划在单元派生之**前**跑，只能按
+ * "不是 load-only 虚面"判断（所有梁/柱都会派生单元）。两个调用点的候选集合
+ * 必须一致，否则"计划切分"与"实际加载"会看到不同的覆盖段。
+ *
  * 找不到 / 有缺口 / 有重叠都显式失败，并把边的两个端点坐标写进消息——
  * 导荷算错的根源通常是"这条边下面根本没有梁"，而不是某个抽象编号。
  */
 function coveringMembersOnEdge(
   edge: FaceEdge,
   members: ReadonlyMap<number, StructMember>,
-  memberToElements: ReadonlyMap<number, readonly number[]>,
+  hasElements: (candidate: StructMember) => boolean,
   face: StructMember,
   tolerance: number,
   label: string,
@@ -3119,7 +3166,7 @@ function coveringMembersOnEdge(
   for (const candidate of members.values()) {
     if (candidate.kind !== 'beam' && candidate.kind !== 'column') continue
     // 只有已派生为单元的构件才能承受 ElementLoad；load-only 只允许板/墙，这里不会命中。
-    if (!memberToElements.has(candidate.id)) continue
+    if (!hasElements(candidate)) continue
     if (candidate.points.length !== 2) continue
     const first = candidate.points[0]
     const last = candidate.points[1]
@@ -3127,11 +3174,14 @@ function coveringMembersOnEdge(
     const firstParam = projectOnEdge(first, edge, axis, tolerance, tTolerance)
     const lastParam = projectOnEdge(last, edge, axis, tolerance, tTolerance)
     if (firstParam === undefined || lastParam === undefined) continue
-    // 端点投影可能因容差略越界，钳到 [0,1] 后参与覆盖检查。
-    const start = Math.max(0, Math.min(firstParam, lastParam))
-    const end = Math.min(1, Math.max(firstParam, lastParam))
+    // 端点投影可能因容差略越界，钳到 [0,1] 后参与覆盖检查；`from/to` 保留
+    // **构件方向**（可能是 from > to），构件参数 u 的映射要用它，不能用 min/max。
+    const from = Math.max(0, Math.min(1, firstParam))
+    const to = Math.max(0, Math.min(1, lastParam))
+    const start = Math.min(from, to)
+    const end = Math.max(from, to)
     if (end - start <= 0) continue
-    covers.push({ member: candidate, start, end })
+    covers.push({ member: candidate, start, end, from, to })
   }
 
   covers.sort((left, right) => left.start - right.start)
@@ -3213,43 +3263,325 @@ function memberAxis(member: StructMember): [number, number, number] {
   return unitVector(first, last)
 }
 
+/** 构件 i 端 → j 端的几何长度（米）。 */
+function memberLengthOf(member: StructMember): number {
+  const first = member.points[0]
+  const last = member.points[member.points.length - 1]
+  if (first === undefined || last === undefined) {
+    throw new Error(
+      `派生内部不一致：导荷目标构件 ${member.id} 没有控制点；请报告这个缺陷。`,
+    )
+  }
+  return Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2])
+}
+
 /**
- * `load-only` 虚面的面荷载 → 周边梁 / 柱的**等效均布线荷载**（N/m）。
+ * 一条边上的线荷载图式（沿边参数 `t ∈ [0,1]`）。
+ *
+ * `peak` 是**峰值集度**（N/m，带符号：向下为负）。对矩形板 `a = 短边`、
+ * `b = 长边`，45° 屈服线的峰值恒为 `p·a/2`：
+ *
+ *  - **单向板**（`b/a ≥ 2`）：两条长边均布 `peak = p·a/2`，短边为 0；
+ *  - **双向板**（`b/a < 2`）长边：`0 → peak`（前 `a/2`）、`peak`（中间）、
+ *    `peak → 0`（后 `a/2`）；
+ *  - **双向板**短边：全长三角形 `0 → peak → 0`（跨中峰值 `p·a/2`）。
+ *
+ * 这些图式的积分与"等效均布"逐边相等（合力守恒），但梁跨内弯矩不同：
+ * 三角 / 梯形荷载的跨中弯矩比等效均布**大**（本例正方形板大 33%），
+ * 按均布算会偏不安全。JSDoc 见 {@link appendLoadOnlySurfaceLoad}。
+ */
+function edgeLoadProfile(
+  edgeIndex: number,
+  a: number,
+  b: number,
+  shortEdges: readonly number[],
+  longEdges: readonly number[],
+  peak: number,
+): EdgeLoadProfile | undefined {
+  if (b >= 2 * a) {
+    // 单向板：荷载只走两条长边，沿全长均布。
+    return longEdges.includes(edgeIndex) ? { ats: [0, 1], values: [peak, peak] } : undefined
+  }
+  if (longEdges.includes(edgeIndex)) {
+    const t1 = a / (2 * b)
+    const t2 = 1 - a / (2 * b)
+    // 正方形（b == a）时 t1 == t2：梯形退化成三角形。留一个 0 长度中间段
+    // 会在切分时产生重复折点、进而派生零长度单元，所以这里直接去掉。
+    return t1 < t2
+      ? { ats: [0, t1, t2, 1], values: [0, peak, peak, 0] }
+      : { ats: [0, t1, 1], values: [0, peak, 0] }
+  }
+  // 双向板短边：单个三角形，跨中峰值 p·a/2（不是 p·a/4——那是平均集度）。
+  return { ats: [0, 0.5, 1], values: [0, peak, 0] }
+}
+
+/** 四条边的图式；`undefined` = 该边不承担荷载（单向板的短边）。 */
+function faceEdgeProfiles(
+  edges: readonly [FaceEdge, FaceEdge, FaceEdge, FaceEdge],
+  a: number,
+  b: number,
+  shortEdges: readonly number[],
+  longEdges: readonly number[],
+  peak: number,
+): readonly (EdgeLoadProfile | undefined)[] {
+  return edges.map((_, index) =>
+    edgeLoadProfile(index, a, b, shortEdges, longEdges, peak),
+  )
+}
+
+/** 线性分段图式在边参数 `t` 处的集度（端点外取端值，不假想外推）。 */
+function profileIntensityAt(profile: EdgeLoadProfile, t: number): number {
+  const { ats, values } = profile
+  const firstAt = ats[0]
+  const firstValue = values[0]
+  if (firstAt === undefined || firstValue === undefined) {
+    throw new Error('派生内部不一致：虚面导荷图式为空；请报告这个缺陷。')
+  }
+  if (t <= firstAt) return firstValue
+  const lastIndex = ats.length - 1
+  const lastAt = ats[lastIndex]
+  const lastValue = values[lastIndex]
+  if (lastAt === undefined || lastValue === undefined) {
+    throw new Error('派生内部不一致：虚面导荷图式为空洞；请报告这个缺陷。')
+  }
+  if (t >= lastAt) return lastValue
+  for (let index = 1; index <= lastIndex; index += 1) {
+    const upperAt = ats[index]
+    const upperValue = values[index]
+    const lowerAt = ats[index - 1]
+    const lowerValue = values[index - 1]
+    if (
+      upperAt === undefined ||
+      upperValue === undefined ||
+      lowerAt === undefined ||
+      lowerValue === undefined
+    ) {
+      continue
+    }
+    if (t > upperAt) continue
+    const span = upperAt - lowerAt
+    if (span <= 0) return upperValue
+    return lowerValue + ((upperValue - lowerValue) * (t - lowerAt)) / span
+  }
+  return lastValue
+}
+
+/** 图式沿整条边（参数 0→1）的积分 = 单位长度上的合力 / 边长。 */
+function profileIntegral(profile: EdgeLoadProfile): number {
+  let total = 0
+  for (let index = 1; index < profile.ats.length; index += 1) {
+    const lowerAt = profile.ats[index - 1]
+    const upperAt = profile.ats[index]
+    const lowerValue = profile.values[index - 1]
+    const upperValue = profile.values[index]
+    if (
+      lowerAt === undefined ||
+      upperAt === undefined ||
+      lowerValue === undefined ||
+      upperValue === undefined
+    ) {
+      continue
+    }
+    total += ((lowerValue + upperValue) / 2) * (upperAt - lowerAt)
+  }
+  return total
+}
+
+/**
+ * 把两根构件的切点参数表合并成一张有序、去重的表。
+ *
+ * `base`（变截面桩号）**优先**：与桩号落在结点容差内的导荷折点会被丢掉，
+ * 不能让一个浮点折点把桩号挤歪——桩号决定分段截面，偏一点不影响荷载，
+ * 但偏一点会让"桩号处的截面"落到相邻段上。
+ */
+function mergeRatios(
+  base: readonly number[],
+  extra: readonly number[],
+  tolerance: number,
+): number[] {
+  const result = [...base]
+  for (const value of extra) {
+    if (result.some((existing) => Math.abs(existing - value) <= tolerance)) continue
+    result.push(value)
+  }
+  return result.sort((left, right) => left - right)
+}
+
+/**
+ * 虚面导荷的**切分计划**：在派生单元之前，算出每根承重构件要沿杆长切在哪些
+ * 参数位置（双向板的屈服线折点）。
+ *
+ * 为什么必须提前：单元 id、结点 id 与 `memberToElements` 都在派生时一次性定下，
+ * 而"切在哪里"只取决于虚面几何（与荷载集度、工况无关）。先在文档层把折点收集
+ * 齐，再派生单元，才能让每个单元都完整落在一段线性分布之内；否则只能在导荷时
+ * 把折线摊平到已有单元上——那正是"等效均布"的近似。
+ *
+ * 输入必须是**文档层**的荷载工况 / 样式：此时还没有单元，不能复用
+ * `appendLoadOnlySurfaceLoad`。遍历刻意宽容（缺字段就跳过）：任何畸形输入都会
+ * 由正式派生 / 校验显式报错；这里抢着报错会改变既有错误的先后顺序。
+ *
+ * ## 叠加与上限
+ *
+ * 同一根梁被两侧虚面加载时，两侧各自的折点取**并集**（该梁要在所有折点处切开，
+ * 每段才能在两侧各自的图式里都是线性的）。折点两两靠得太近会产生零长度单元，
+ * 因此按结点容差折成参数容差去重。段数超过
+ * {@link LOAD_ONLY_MAX_SEGMENTS_PER_MEMBER} 显式失败——段数失控会把
+ * "能不能算"退化成结点 / 单元爆炸，静默少切则会让荷载图式失真。
+ */
+function planLoadOnlySplits(
+  loadCases: readonly DocumentLoadCase[],
+  patterns: readonly LoadPattern[],
+  members: ReadonlyMap<number, StructMember>,
+  tolerance: number,
+): ReadonlyMap<number, readonly number[]> {
+  const patternById = new Map<number, LoadPattern>()
+  for (const pattern of patterns) {
+    if (!isRecord(pattern)) continue
+    const id: unknown = pattern['id']
+    if (typeof id !== 'number' || patternById.has(id)) continue
+    patternById.set(id, pattern)
+  }
+  /** 构件 id → 折点参数（收集阶段未排序、未去重）。 */
+  const collected = new Map<number, number[]>()
+  /** load-only 构件 id → 四角点（只对真正被面荷载引用的虚面算）。 */
+  const cornerCache = new Map<number, readonly [Point3, Point3, Point3, Point3]>()
+
+  for (const loadCase of loadCases) {
+    if (!isRecord(loadCase)) continue
+    const refs: unknown = loadCase['patterns']
+    if (!Array.isArray(refs)) continue
+    for (const ref of refs) {
+      if (!isRecord(ref)) continue
+      const patternId: unknown = ref['patternId']
+      if (typeof patternId !== 'number') continue
+      const pattern = patternById.get(patternId)
+      if (pattern === undefined) continue
+      const loads: unknown = pattern.loads
+      if (!Array.isArray(loads)) continue
+      for (const load of loads) {
+        if (!isRecord(load)) continue
+        if (load['kind'] !== 'surface') continue
+        const memberId: unknown = load['member']
+        if (typeof memberId !== 'number') continue
+        const face = members.get(memberId)
+        if (face === undefined || !isLoadOnlyMember(face)) continue
+        let corners = cornerCache.get(memberId)
+        if (corners === undefined) {
+          corners = shellCorners(face, tolerance)
+          cornerCache.set(memberId, corners)
+        }
+        const edges = faceEdges(corners)
+        const { a, b, shortEdges, longEdges } = faceShortLongAxes(edges, face, tolerance)
+        const profiles = faceEdgeProfiles(edges, a, b, shortEdges, longEdges, 1)
+        for (const [index, profile] of profiles.entries()) {
+          if (profile === undefined) continue
+          const edge = edges[index]
+          if (edge === undefined) continue
+          const label =
+            `荷载工况 ${describeValue(loadCase['name'])} 在虚面构件 ${memberId} 上的面荷载`
+          // 与正式导荷用**同一套覆盖判定**：候选集合只看"是不是 load-only 虚面"
+          // （梁 / 柱都会派生单元），这样计划切分与实际加载看到同一组覆盖段。
+          const covers = coveringMembersOnEdge(
+            edge,
+            members,
+            (candidate) => !isLoadOnlyMember(candidate),
+            face,
+            tolerance,
+            label,
+          )
+          for (const cover of covers) {
+            const span = cover.to - cover.from
+            if (span === 0) continue
+            const coveredLength = edge.length * Math.abs(span)
+            const tTolerance = tolerance / coveredLength
+            for (const t of profile.ats.slice(1, -1)) {
+              const u = (t - cover.from) / span
+              // 与端点（或彼此）落在结点容差内的折点会合并成同一个结点：
+              // 提前丢弃，避免派生阶段出现零长度单元。
+              if (u <= tTolerance || u >= 1 - tTolerance) continue
+              const list = collected.get(cover.member.id) ?? []
+              list.push(u)
+              collected.set(cover.member.id, list)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const points = new Map<number, readonly number[]>()
+  for (const [memberId, raw] of collected) {
+    const member = members.get(memberId)
+    if (member === undefined) continue
+    const tTolerance = tolerance / memberLengthOf(member)
+    raw.sort((left, right) => left - right)
+    const deduped: number[] = []
+    for (const u of raw) {
+      const previous = deduped[deduped.length - 1]
+      if (previous !== undefined && u - previous <= tTolerance) continue
+      deduped.push(u)
+    }
+    const segments = deduped.length + 1
+    if (segments > LOAD_ONLY_MAX_SEGMENTS_PER_MEMBER) {
+      throw new Error(
+        `load-only-split-too-many-segments: 构件 ${memberId}（${member.kind}）被虚面导荷切成 ` +
+          `${String(segments)} 段，超过上限 ${String(LOAD_ONLY_MAX_SEGMENTS_PER_MEMBER)} 段` +
+          `（切点参数 ${deduped.map((u) => formatNumber(u)).join('、')}）；` +
+          '共边的多块虚面（例如同一根柱被多块墙共用）会在同一构件上叠加各自的折点，' +
+          '段数随虚面数量线性增长。段数失控会把"能不能算"退化成结点 / 单元爆炸。' +
+          '请把该构件在虚面角点处拆成多根短构件，或减少共边的虚面数量。',
+      )
+    }
+    points.set(memberId, deduped)
+  }
+  return points
+}
+
+/**
+ * `load-only` 虚面的面荷载 → 周边梁 / 柱的**真实折线**线荷载（N/m）。
  *
  * ## 分配规则（矩形板，a = 短边、b = 长边、q = 面荷载 N/m²）
  *
- * **单向板**（`b/a ≥ 2`）：荷载沿短边方向传给两条长边，每条长边分担总荷载的一半：
- * `q_line = q·a/2`；两条短边为 0。
+ * **单向板**（`b/a ≥ 2`）：荷载沿短边方向传给两条长边，每条长边**均布**
+ * `q_line = q·a/2`；两条短边为 0（与改造前逐位一致，不切分单元）。
  *
- * **双向板**（`b/a < 2`）：按 45° 屈服线分成 4 块，每条边按它承担的面积折算：
- *  - 长边：该边分到梯形面积 `a·(2b−a)/4`（两侧各半）→ `q_line = q·a·(2b−a)/(4b)`；
- *  - 短边：三角形面积 `a²/4` → `q_line = q·a/4`。
+ * **双向板**（`b/a < 2`）：45° 屈服线把板分成 4 块，每条边上的线荷载是**三角形 /
+ * 梯形**，峰值恒为 `q_max = q·a/2`：
+ *  - 长边（长 b）：端部各 `a/2` 为三角形 `0 ↔ q_max`，中间 `(b−a)` 为均布 `q_max`；
+ *  - 短边（长 a）：全长三角形 `0 → q_max → 0`（跨中峰值）。
  *
- * 合力恒等式：`Σ(q_line,边 × 边长) = q·a·b`（下面有 1e-12 的数值自检）。
+ * 边长上的积分给出与"等效均布"相同的合力（长边 `q·a(2b−a)/4`、短边 `q·a²/4`），
+ * 但**梁跨内弯矩不同**：真实折线在跨中更集中，跨中弯矩比等效均布**大**
+ * （正方形板：`p·L³/24` vs `p·L³/32`，大 33%）——按等效均布算偏不安全。
  *
- * ## 这是**近似的等效均布**
+ * ## 为什么必须在折点处切分单元
  *
- * IR 的 `ElementLoad` 只有**均布**荷载（`frame3d` 的 qy/qz 是常数）。双向板的
- * 真实反力是三角形 / 梯形分布，这里按"**总量相等**"折成均布线荷载：
- *  - 支座反力与总荷载正确；
- *  - 梁的**弯矩 / 挠度分布**与真实梯形荷载不同（偏 conservative 还是偏不安全
- *    取决于位置，不能一概而论）。
- * 需要精确分布时，应把梁细分（每段一个均布荷载近似），或等 IR / 内核支持
- * 非均布（梯形）荷载。这个限制写在 JSDoc 与测试注释里，不做静默处理。
+ * `frame3d` 的分布荷载在单元内只能线性变化（`components` = i 端集度、
+ * `ramp` = j 端集度）。折线在折点处斜率改变，一个 `(q1,q2)` 表达不了三段，
+ * 所以 {@link planLoadOnlySplits} 先收集折点、派生时把梁切成 2–3 段，每段
+ * 两端集度由本函数按段端点取值。切点由**荷载折点**决定（不是桩号），切出的
+ * 结点按 `nodeKey` 合并到既有结点表（与梁端 / 柱端 / 相邻构件共用时复用）。
+ *
+ * ## 两侧虚面共享一根梁
+ *
+ * 两侧虚面各自的折点取并集（见 {@link planLoadOnlySplits}），本函数再把两侧
+ * 的图式**逐段叠加**到同一组单元上：每个单元的两端集度是各虚面在该处取值之和。
+ * 段数上限 {@link LOAD_ONLY_MAX_SEGMENTS_PER_MEMBER}，超限显式失败。
  *
  * ## 方向与边接收者
  *
  * 面荷载方向按**全局力向量**处理：`global-Z` → `(0,0,1)`；`local-z` → 虚面法向。
  * 每条边把线荷载投影到目标杆件的局部横向轴（**不含 beta** 的几何截面方向，
- * 与默认规则 frame3d 的局部 y/z 一致；截面绕自身轴转 beta 不改变荷载方向）。若合力在杆轴方向有分量（例如把
- * `global-Z` 压到竖墙的竖向边上），显式失败——`frame3d` 的均布荷载入口只有
- * 横向 qy/qz，轴向分量会被静默丢掉。
+ * 与默认规则 frame3d 的局部 y/z 一致；截面绕自身轴转 beta 不改变荷载方向）。
+ * 若方向在杆轴方向有分量（例如把 `global-Z` 压到竖墙的竖向边上），显式失败——
+ * `frame3d` 的分布荷载入口只有横向 qy/qz，轴向分量会被静默丢掉。
  *
  * ## 累加
  *
  * 同一根梁被本虚面多条荷载、或被相邻虚面同时加载时，逐条**代数累加**到
- * `frameUdl`（IR 允许同一单元多条 ElementLoad 线性叠加，适配层也会按分量求和）。
- * 与用户显式 `LineLoad` 共存时同样相加——那是用户明确要的两份荷载，不报冲突。
+ * `frameLoads` 的两端集度（IR 允许同一单元多条 ElementLoad 线性叠加，适配层
+ * 也会按两端分别求和）。与用户显式 `LineLoad` 共存时同样相加——那是用户明确
+ * 要的两份荷载，不报冲突。
  */
 function appendLoadOnlySurfaceLoad(
   load: SurfaceLoad,
@@ -3258,7 +3590,8 @@ function appendLoadOnlySurfaceLoad(
   factor: number,
   members: ReadonlyMap<number, StructMember>,
   memberToElements: ReadonlyMap<number, readonly number[]>,
-  frameUdl: Map<number, FrameUdl>,
+  elementRatios: ReadonlyMap<number, readonly [number, number]>,
+  frameLoads: Map<number, FrameEndLoad>,
   corners: readonly [Point3, Point3, Point3, Point3],
   tolerance: number,
 ): void {
@@ -3292,7 +3625,7 @@ function appendLoadOnlySurfaceLoad(
     case 'global-Y':
       throw new Error(
         `surface-load-direction-unsupported: ${label} 的方向 ${direction} 不能用于虚面导荷：` +
-          '当前只把面荷载换算成梁的横向均布线荷载，面内分量没有对应的杆件荷载入口。' +
+          '当前只把面荷载换算成梁的横向分布线荷载，面内分量没有对应的杆件荷载入口。' +
           `可用方向：${SURFACE_LOAD_SUPPORTED_DIRECTIONS.join(' / ')}` +
           '（global-Z：竖向作用；local-z：沿虚面法向）。',
       )
@@ -3328,28 +3661,17 @@ function appendLoadOnlySurfaceLoad(
     )
   }
 
-  // 每条边的均布线集度（N/m，沿 forceDirection 正向为正）。
-  const intensities = [0, 0, 0, 0]
-  if (b >= 2 * a) {
-    // 单向板：两条长边各承担总荷载的一半。
-    for (const index of longEdges) intensities[index] = (scaled * a) / 2
-  } else {
-    // 双向板：45° 屈服线，长边梯形、短边三角形。
-    const longIntensity = (scaled * a * (2 * b - a)) / (4 * b)
-    const shortIntensity = (scaled * a) / 4
-    for (const index of longEdges) intensities[index] = longIntensity
-    for (const index of shortEdges) intensities[index] = shortIntensity
-  }
+  const peak = (scaled * a) / 2
+  const profiles = faceEdgeProfiles(edges, a, b, shortEdges, longEdges, peak)
 
-  // 数值自检：四条边的合力必须严格等于 q·A（A = a·b）。这条恒等式是导荷公式的
-  // 正确性依据；若它不成立，说明上面的分配公式被改坏了，必须在派生阶段炸掉，
-  // 而不是把一份合不上的荷载送进求解器。
-  const representativeLengths = edges.map((edge, index) =>
-    longEdges.includes(index) ? b : a,
-  )
+  // 数值自检：四条边的合力必须严格等于 q·A（A = a·b）。这条恒等式是导荷图式的
+  // 正确性依据；若它不成立，说明上面的图式被改坏了，必须在派生阶段炸掉，
+  // 而不是把一份合不上的荷载送进求解器。边按**名义**长边 b / 短边 a 取长度：
+  // 强度公式用的就是 a、b，混入 CAD 尾差会让 1e-12 的恒等式失去意义。
   let total = 0
-  for (const [index, intensity] of intensities.entries()) {
-    total += intensity * (representativeLengths[index] ?? 0)
+  for (const [index, profile] of profiles.entries()) {
+    if (profile === undefined) continue
+    total += profileIntegral(profile) * (longEdges.includes(index) ? b : a)
   }
   const expected = scaled * a * b
   const scale = Math.max(1, Math.abs(expected))
@@ -3362,23 +3684,21 @@ function appendLoadOnlySurfaceLoad(
     )
   }
 
+  // 轴向分量**与集度无关**（只取决于方向与杆轴），所以用单位方向判断：
+  // 三角形图式的两端可能是 0，用集度加权会把"轴向分量"误判为 0。
+  const representativePeak = Math.max(...profiles.filter((p) => p !== undefined).flatMap((p) => p.values.map(Math.abs)))
+
   for (const [index, edge] of edges.entries()) {
-    const intensity = intensities[index] ?? 0
-    if (intensity === 0) continue
+    const profile = profiles[index]
+    if (profile === undefined) continue
     const covers = coveringMembersOnEdge(
       edge,
       members,
-      memberToElements,
+      (candidate) => memberToElements.has(candidate.id),
       face,
       tolerance,
       label,
     )
-    const force: [number, number, number] = [
-      intensity * forceDirection[0],
-      intensity * forceDirection[1],
-      intensity * forceDirection[2],
-    ]
-    const magnitude = Math.hypot(force[0], force[1], force[2])
     for (const cover of covers) {
       const coveredElements = memberToElements.get(cover.member.id)
       if (coveredElements === undefined || coveredElements.length === 0) {
@@ -3398,40 +3718,77 @@ function appendLoadOnlySurfaceLoad(
           `load-only-edge-oblique-unsupported: ${label}：虚面边 ` +
             `${formatPoint(edge.start)} → ${formatPoint(edge.end)} 的承重构件 ` +
             `${cover.member.id}（${cover.member.kind}）是斜杆；` +
-            '派生层只能按默认截面方向把面荷载投影成杆件局部横向均布荷载，' +
+            '派生层只能按默认截面方向把面荷载投影成杆件局部横向线荷载，' +
             '而该约定只在水平 / 竖向杆件上与 frame3d 的局部轴一致，斜杆会投影错。' +
             '请把该边拆成水平 / 竖向杆件，或改用参与刚度的结构板（behavior=structural）。',
         )
       }
-      const axial = dot3(force, axis)
-      if (Math.abs(axial) > 1e-9 * magnitude) {
+      const axialDirection = dot3(forceDirection, axis)
+      if (Math.abs(axialDirection) > 1e-9) {
         throw new Error(
           `load-only-edge-axial-unsupported: ${label}：虚面边 ` +
-            `${formatPoint(edge.start)} → ${formatPoint(edge.end)} 上的等效线荷载在构件 ` +
-            `${cover.member.id}（${cover.member.kind}）的轴线上有分量 ${formatNumber(axial)} N/m；` +
-            'IR 的 frame3d 均布荷载只有局部横向 qy/qz，轴向分量会被静默丢掉。' +
+            `${formatPoint(edge.start)} → ${formatPoint(edge.end)} 上的分布线荷载在构件 ` +
+            `${cover.member.id}（${cover.member.kind}）的轴线上有分量 ` +
+            `${formatNumber(axialDirection * representativePeak)} N/m；` +
+            'IR 的 frame3d 分布荷载只有局部横向 qy/qz，轴向分量会被静默丢掉。' +
             '请改用沿构件横向的面荷载方向（local-z），或把该边拆成能承受该方向的面 / 杆件。',
         )
       }
-      // ⚠️ 用**不含 beta** 的几何方向投影：杆件均布荷载沿 femrs 局部轴施加，
+      // ⚠️ 用**不含 beta** 的几何方向投影：杆件分布荷载沿 femrs 局部轴施加，
       // 截面绕自身轴转 beta 不改变荷载方向；用 defaultSectionFrame（已叠加 beta）
       // 会把一份全局竖向荷载分解到旋转后的轴上，静默改变荷载方向。
       const frame = geometricSectionFrame(cover.member)
-      const qy = dot3(force, frame.u)
-      const qz = dot3(force, frame.v)
-      // 与显式 LineLoad 同一口径：等效线荷载按 **N/m** 施加到该构件的每一段，
-      // 细分后总荷载 = q̄·ΣL 守恒；只加到第一段会按段长比例静默缩水。
+      const span = cover.to - cover.from
+      // 与显式 LineLoad 同一口径：线荷载按 **N/m** 施加到该构件的每一段，
+      // 细分后总荷载守恒；只加到第一段会按段长比例静默缩水。
       for (const element of coveredElements) {
-        const current = frameUdl.get(element) ?? { qy: 0, qz: 0 }
-        const summed: FrameUdl = { qy: current.qy + qy, qz: current.qz + qz }
-        if (!Number.isFinite(summed.qy) || !Number.isFinite(summed.qz)) {
+        const ratios = elementRatios.get(element)
+        if (ratios === undefined) {
           throw new Error(
-            `load-factor-overflow: ${label} 累加到构件 ${cover.member.id} 的线荷载不是有限数值` +
-              `（累计 ${formatNumber(current.qy)} / ${formatNumber(current.qz)}，` +
-              `本条 ${formatNumber(qy)} / ${formatNumber(qz)}）；请缩小荷载或系数。`,
+            `派生内部不一致：构件 ${cover.member.id} 的单元 ${element} 没有沿杆长的参数区间；` +
+              '请报告这个缺陷。',
           )
         }
-        frameUdl.set(element, summed)
+        const t1 = cover.from + span * ratios[0]
+        const t2 = cover.from + span * ratios[1]
+        const intensity1 = profileIntensityAt(profile, t1)
+        const intensity2 = profileIntensityAt(profile, t2)
+        const force1: [number, number, number] = [
+          intensity1 * forceDirection[0],
+          intensity1 * forceDirection[1],
+          intensity1 * forceDirection[2],
+        ]
+        const force2: [number, number, number] = [
+          intensity2 * forceDirection[0],
+          intensity2 * forceDirection[1],
+          intensity2 * forceDirection[2],
+        ]
+        const qy1 = dot3(force1, frame.u)
+        const qy2 = dot3(force2, frame.u)
+        const qz1 = dot3(force1, frame.v)
+        const qz2 = dot3(force2, frame.v)
+        const current = frameLoads.get(element) ?? { qy1: 0, qy2: 0, qz1: 0, qz2: 0 }
+        const summed: FrameEndLoad = {
+          qy1: current.qy1 + qy1,
+          qy2: current.qy2 + qy2,
+          qz1: current.qz1 + qz1,
+          qz2: current.qz2 + qz2,
+        }
+        if (
+          !Number.isFinite(summed.qy1) ||
+          !Number.isFinite(summed.qy2) ||
+          !Number.isFinite(summed.qz1) ||
+          !Number.isFinite(summed.qz2)
+        ) {
+          throw new Error(
+            `load-factor-overflow: ${label} 累加到构件 ${cover.member.id} 的线荷载不是有限数值` +
+              `（累计 ${formatNumber(current.qy1)} / ${formatNumber(current.qz1)} 与 ` +
+              `${formatNumber(current.qy2)} / ${formatNumber(current.qz2)}，` +
+              `本条 ${formatNumber(qy1)} / ${formatNumber(qz1)} 与 ` +
+              `${formatNumber(qy2)} / ${formatNumber(qz2)}）；请缩小荷载或系数。`,
+          )
+        }
+        frameLoads.set(element, summed)
       }
     }
   }
@@ -3460,8 +3817,9 @@ interface DerivedLoadCases {
  * `local-z` 直接取），同一壳的多条声明在**一个工况内逐条累加**，最后每个壳单元
  * 只产出一条 `ElementLoad`（见 {@link appendSurfaceLoad}）。
  * **`behavior: 'load-only'` 的虚面**不派生壳：它的面荷载按单向 / 双向板规则
- * 换算成周边梁 / 柱的均布线荷载（见 {@link appendLoadOnlySurfaceLoad}），
- * 同一根梁被多条声明加载时按分量累加。
+ * 换算成周边梁 / 柱的**真实折线**线荷载（双向板三角形 / 梯形，见
+ * {@link appendLoadOnlySurfaceLoad}），同一根梁被多条声明加载时按两端集度累加，
+ * 最后每个梁单元产出一条带 `ramp` 的 `ElementLoad`。
  * **全局方向线荷载仍然显式失败**：它需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}），
  * 而派生层拿不到适配层的轴约定。静默丢弃任何一条都会得到"看起来正常、实际偏小"的结果。
  *
@@ -3474,6 +3832,7 @@ function deriveLoadCases(
   patterns: readonly LoadPattern[],
   members: ReadonlyMap<number, StructMember>,
   memberToElements: ReadonlyMap<number, readonly number[]>,
+  elementRatios: ReadonlyMap<number, readonly [number, number]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
   nodeCoords: NodeCoordinateMap,
   loadOnlyCorners: ReadonlyMap<number, readonly [Point3, Point3, Point3, Point3]>,
@@ -3546,10 +3905,10 @@ function deriveLoadCases(
     // 壳单元 id → 本工况累计的法向压力（N/m²）。内核的 pressure 是单元属性、
     // 一个单元只有一个标量，所以先按单元累加，循环结束后再一次性写进 elementLoads。
     const shellPressures = new Map<number, number>()
-    // 杆件单元 id → 本工况累计的局部横向均布线荷载（qy/qz）：
+    // 杆件单元 id → 本工况累计的局部横向线荷载**两端**集度（qy1/qy2、qz1/qz2）：
     // 同一根梁可能被同一虚面的多条面荷载、相邻虚面、或用户显式 LineLoad 同时作用，
-    // 这里按分量代数累加，线性静力下与多条 ElementLoad 相加等价。
-    const frameUdl = new Map<number, FrameUdl>()
+    // 这里逐条把两端集度代数累加，线性静力下与多条 ElementLoad 相加等价。
+    const frameLoads = new Map<number, FrameEndLoad>()
     const groups: NodalGroups = new Map()
     const gravitySources: string[] = []
     let gravityTotal = 0
@@ -3672,7 +4031,8 @@ function deriveLoadCases(
                 factor,
                 members,
                 memberToElements,
-                frameUdl,
+                elementRatios,
+                frameLoads,
                 loadOnly,
                 context.tolerance,
               )
@@ -3709,16 +4069,32 @@ function deriveLoadCases(
       elementLoads.push({ element, components })
     }
 
-    // 虚面导荷：每个被加载的杆件写**一条**合并后的 ElementLoad（qy/qz 已按本工况
-    // 全部面荷载累加）。两个分量都为 0 时不写——它对结果没有任何作用。
-    // 这与用户显式 LineLoad 是两条独立记录，适配层按分量求和；用户的两份荷载
+    // 虚面导荷：每个被加载的杆件写**一条**合并后的 ElementLoad（两端集度已按本工况
+    // 全部面荷载累加）。两端都是 0 时不写——它对结果没有任何作用。
+    // 两端集度相同（均布）时不写 `ramp`：旧 IR 形状与哈希逐位不变（单向板回归）；
+    // 不同时写 `ramp`（j 端集度），适配层据此调用内核 `setFrameLoad`。
+    // 这与用户显式 LineLoad 是两条独立记录，适配层按两端求和；用户的两份荷载
     // （显式线荷载 + 虚面导荷）本就该同时存在，不构成冲突。
-    for (const [element, udl] of frameUdl) {
-      if (udl.qy === 0 && udl.qz === 0) continue
+    for (const [element, distributed] of frameLoads) {
+      if (
+        distributed.qy1 === 0 &&
+        distributed.qy2 === 0 &&
+        distributed.qz1 === 0 &&
+        distributed.qz2 === 0
+      ) {
+        continue
+      }
       const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
-      components[1] = udl.qy
-      components[2] = udl.qz
-      elementLoads.push({ element, components })
+      components[1] = distributed.qy1
+      components[2] = distributed.qz1
+      if (distributed.qy1 === distributed.qy2 && distributed.qz1 === distributed.qz2) {
+        elementLoads.push({ element, components })
+      } else {
+        const ramp = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
+        ramp[1] = distributed.qy2
+        ramp[2] = distributed.qz2
+        elementLoads.push({ element, components, ramp })
+      }
     }
 
     // 冲突检测必须在**展开之后**：同一样式内的两处声明、两个样式撞在同一结点，
@@ -4032,6 +4408,14 @@ export function deriveAnalysisModel(
    */
   const loadOnlyCorners = new Map<number, readonly [Point3, Point3, Point3, Point3]>()
 
+  /**
+   * 杆件单元 id → 该单元在**构件 i→j 参数**上的区间 `[start, end]`（0 = i 端、1 = j 端）。
+   *
+   * 虚面导荷要把"边参数上的折线图式"落到每个单元的两端：没有这层映射就只能
+   * 把整套图式摊到一个平均集度上（那正是"等效均布"）。只对 frame 单元有值。
+   */
+  const elementRatios = new Map<number, readonly [number, number]>()
+
   const nodeIndex = new Map<string, number>()
   const nodeOf = (point: readonly [number, number, number]): number => {
     const key = nodeKey(point, rules.nodeTolerance)
@@ -4042,6 +4426,16 @@ export function deriveAnalysisModel(
     nodes.push({ id, coords: [point[0], point[1], point[2]] })
     return id
   }
+
+  // ── 虚面导荷的切分计划：必须在派生单元**之前**算 ─────────────────
+  // 折点由虚面几何（屈服线）决定，与荷载集度 / 工况无关；先收集折点，梁才能
+  // 在折点处切开、每段落在图式的一段线性区间内。详见 planLoadOnlySplits。
+  const loadSplitPoints = planLoadOnlySplits(
+    loadCasesInput,
+    patterns,
+    new Map(members.map((member) => [member.id, member])),
+    rules.nodeTolerance,
+  )
 
   let elementId = 0
   for (const member of members) {
@@ -4159,11 +4553,48 @@ export function deriveAnalysisModel(
                 '请按桩号手工拆成多根常截面构件，分别给塑性铰。'),
         )
       }
+      // 变截面桩号与虚面导荷折点取并集：桩号决定分段截面（见 plan.segments），
+      // 折点决定荷载图式能在哪里改变斜率。两者必须同时成为单元边界，
+      // 否则要么截面阶梯错位、要么荷载图式被摊平。
+      const loadPoints = loadSplitPoints.get(member.id) ?? []
+      const ratios =
+        loadPoints.length === 0
+          ? plan.ats
+          : mergeRatios(plan.ats, loadPoints, rules.nodeTolerance / memberLengthOf(member))
+      if (ratios.length - 1 > TAPER_TOTAL_SEGMENTS_MAX) {
+        throw new Error(
+          `taper-load-split-too-many-segments: 构件 ${member.id}（${member.kind}）的变截面细分` +
+            `（${String(plan.segments.length)} 段）再叠加虚面导荷折点后共 ${String(ratios.length - 1)} 段，` +
+            `超过上限 ${String(TAPER_TOTAL_SEGMENTS_MAX)} 段；每段都会派生一个单元与结点。` +
+            '请降低 taperSegments，或减少共边的虚面数量。',
+        )
+      }
       // 沿杆长从 i 到 j 落结点：坐标按几何比例插值，再走 nodeKey 合并——
       // 与其它构件端点重合时复用同一结点（不新建），顺序即 i→j。
-      const nodeIds = plan.ats.map((at) => nodeOf(pointAtRatio(member, at)))
+      const nodeIds = ratios.map((at) => nodeOf(pointAtRatio(member, at)))
       const segmentElementIds: number[] = []
-      for (const [index, segment] of plan.segments.entries()) {
+      // 合并后的段落在哪个变截面计划段里：段中点决定截面（与 planTaperedMember 的
+      // "取段中点截面"同一口径；导荷折点只是把这一段再切开，不改变截面取值方式）。
+      let taperSegmentIndex = 0
+      for (let index = 0; index + 1 < ratios.length; index += 1) {
+        const startAt = ratios[index]
+        const endAt = ratios[index + 1]
+        if (startAt === undefined || endAt === undefined) {
+          throw new Error(`派生内部不一致：构件 ${member.id} 的段参数越界；请报告这个缺陷。`)
+        }
+        const midAt = (startAt + endAt) / 2
+        while (taperSegmentIndex + 1 < plan.segments.length) {
+          const current = plan.segments[taperSegmentIndex]
+          if (current === undefined || midAt <= current.endAt) break
+          taperSegmentIndex += 1
+        }
+        const taperSegment = plan.segments[taperSegmentIndex]
+        if (taperSegment === undefined) {
+          throw new Error(
+            `派生内部不一致：构件 ${member.id} 的中部参数 ${formatNumber(midAt)} 落在变截面计划之外；` +
+              '请报告这个缺陷。',
+          )
+        }
         const from = nodeIds[index]
         const to = nodeIds[index + 1]
         if (from === undefined || to === undefined) {
@@ -4174,15 +4605,15 @@ export function deriveAnalysisModel(
         if (from === to) {
           throw new Error(
             `taper-segment-degenerate: 构件 ${member.id} 的第 ${index + 1} 段` +
-              `（at=${formatNumber(segment.startAt)}→${formatNumber(segment.endAt)}）两端落在同一结点 ${from}：` +
+              `（at=${formatNumber(startAt)}→${formatNumber(endAt)}）两端落在同一结点 ${from}：` +
               `段长小于结点合并容差（${rules.nodeTolerance} m），会产生零长度单元。` +
-              '请减少 taperSegments，或检查构件长度与桩号（段长必须明显大于结点容差）。',
+              '请减少 taperSegments / 减少共边虚面，或检查构件长度与桩号（段长必须明显大于结点容差）。',
           )
         }
         elementId += 1
         const segmentProps = elementPropsFor(
           member,
-          segment.section,
+          taperSegment.section,
           material,
           materialById,
           density,
@@ -4193,7 +4624,7 @@ export function deriveAnalysisModel(
         // 梁被切成 n 段后会多出 2(n−1) 个刚臂，刚度与端力全部错。首段保留 i 端、
         // 末段保留 j 端、中间段两端都剥掉（JSDoc 已写明这一口径）。
         if (index !== 0) delete segmentProps['offI']
-        if (index !== plan.segments.length - 1) delete segmentProps['offJ']
+        if (index !== ratios.length - 2) delete segmentProps['offJ']
         elements.push({
           id: elementId,
           type,
@@ -4201,6 +4632,81 @@ export function deriveAnalysisModel(
           material: material.name,
           props: segmentProps,
         })
+        elementRatios.set(elementId, [startAt, endAt])
+        segmentElementIds.push(elementId)
+      }
+      memberToElements.set(member.id, segmentElementIds)
+      memberToNodes.set(member.id, nodeIds)
+      memberById.set(member.id, member)
+      continue
+    }
+
+    // ── 虚面导荷折点细分（常截面梁）：按荷载折点把梁切成 2–3 段 ─────
+    // 与变截面细分共用"一对多"的 memberToElements 机制，但切点由**荷载折点**
+    // 决定（不是桩号）：每段内的线荷载都是线性的，才能用一个 (q1, q2) 精确表达。
+    // 切点结点走 nodeOf 的 nodeKey 合并——与梁端、柱端、相邻构件重合时复用，
+    // 不会造出"坐标相同、结点不同"的假缝。
+    const loadPoints = loadSplitPoints.get(member.id)
+    if (loadPoints !== undefined) {
+      if (type !== 'frame3d') {
+        throw new Error(
+          `load-only-ramp-element-type-unsupported: 构件 ${member.id}（${member.kind}）被虚面按` +
+            `真实折线（三角形 / 梯形）分布导荷，但派生规则把它派生为 ${type}（不是线性 frame3d）；` +
+            '梯形 / 三角形线荷载只有线性 frame3d 有"两端集度"入口（femrs setFrameLoad），' +
+            '共旋 / 集中塑性铰单元根本没有分布荷载入口（nonlinear-static 的 IR 校验也会拒绝单元荷载）。' +
+            '请改用 linear 分析，或把面荷载换成结点集中力。',
+        )
+      }
+      const section = resolveSection(member, sections)
+      const { material } = resolveMaterial(member, materials)
+      // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
+      const density = resolveDensity(material)
+      registerMaterialUse(materialUse, material, member.id)
+      const ratios = [0, ...loadPoints, 1]
+      const nodeIds = ratios.map((at) => nodeOf(pointAtRatio(member, at)))
+      const segmentElementIds: number[] = []
+      for (let index = 0; index + 1 < ratios.length; index += 1) {
+        const startAt = ratios[index]
+        const endAt = ratios[index + 1]
+        if (startAt === undefined || endAt === undefined) {
+          throw new Error(`派生内部不一致：构件 ${member.id} 的段参数越界；请报告这个缺陷。`)
+        }
+        const from = nodeIds[index]
+        const to = nodeIds[index + 1]
+        if (from === undefined || to === undefined) {
+          throw new Error(
+            `派生内部不一致：构件 ${member.id} 的第 ${index + 1} 段结点越界；请报告这个缺陷。`,
+          )
+        }
+        if (from === to) {
+          throw new Error(
+            `load-only-split-degenerate: 构件 ${member.id} 的第 ${index + 1} 段` +
+              `（at=${formatNumber(startAt)}→${formatNumber(endAt)}）两端落在同一结点 ${from}：` +
+              `导荷折点间距小于结点合并容差（${rules.nodeTolerance} m），会产生零长度单元。` +
+              '请把该梁在虚面角点处拆开，或调整虚面尺寸。',
+          )
+        }
+        elementId += 1
+        const elementProps = elementPropsFor(
+          member,
+          section,
+          material,
+          materialById,
+          density,
+          rules,
+          declaredAnalysisType,
+        )
+        // 与变截面同一口径：刚臂只属于整根构件的两端，中间段两端都剥掉。
+        if (index !== 0) delete elementProps['offI']
+        if (index !== ratios.length - 2) delete elementProps['offJ']
+        elements.push({
+          id: elementId,
+          type,
+          nodes: [from, to],
+          material: material.name,
+          props: elementProps,
+        })
+        elementRatios.set(elementId, [startAt, endAt])
         segmentElementIds.push(elementId)
       }
       memberToElements.set(member.id, segmentElementIds)
@@ -4221,6 +4727,9 @@ export function deriveAnalysisModel(
     const nodeIds = (corners === undefined ? member.points : corners).map(nodeOf)
 
     elementId += 1
+    // frame3d 单段构件：整个构件就是这一个单元，参数区间 [0, 1]。
+    // 壳 / Link 不参与虚面导荷（壳没有两端集度入口），因此不记录。
+    if (type === 'frame3d') elementRatios.set(elementId, [0, 1])
     const elementProps = elementPropsFor(
       member,
       section,
@@ -4360,6 +4869,7 @@ export function deriveAnalysisModel(
     patterns,
     memberById,
     memberToElements,
+    elementRatios,
     elementById,
     nodeCoords,
     loadOnlyCorners,

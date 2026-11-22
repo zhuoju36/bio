@@ -236,7 +236,13 @@ export type LinkStiffnessKey = (typeof LINK_STIFFNESS_KEYS)[number]
  */
 export type LinkProps = Readonly<Record<LinkStiffnessKey, number>>
 
-/** 单元上的均布荷载。 */
+/**
+ * 单元上的分布荷载：**均布**（缺省）或**沿杆长线性变化**（梯形 / 三角形）。
+ *
+ * `components` 是 **i 端**（`element.nodes[0]`）的集度，可选的 {@link ramp} 是
+ * **j 端**（`element.nodes[1]`）的集度；中间按 `q(s) = q1 + (q2 − q1)·s/L`
+ * 线性变化。缺省 `ramp` = 两端相同 = 均布，因此旧 IR 逐位不变。
+ */
 export interface ElementLoad {
   readonly element: number
   /**
@@ -250,7 +256,7 @@ export interface ElementLoad {
    * 单位： N/m  N/m  N/m  N·m/m N·m/m N·m/m
    * ```
    *
-   * - `qx/qy/qz`：沿单元局部 x/y/z 轴的均布力；
+   * - `qx/qy/qz`：沿单元局部 x/y/z 轴的分布力（缺省均布，见 {@link ramp}）；
    * - `mx/my/mz`：绕单元局部 x/y/z 轴的分布力矩。
    *
    * **正号即局部轴正方向**。局部轴由单元类型定义；`frame3d` 的 x 轴由
@@ -261,12 +267,31 @@ export interface ElementLoad {
    * > **多条荷载的合并规则**：同一单元上的多条 `ElementLoad` 按分量**线性叠加**。
    * > 这不是实现细节：IR 允许把一个物理荷载拆成多条表达（例如恒载与活载各一条），
    * > 求解前必须合并——求解器只能看到合并后的分量，不得取其中一条或互相覆盖。
+   * > 带 `ramp` 时按**两端分别**叠加（`q1` 与 `q1` 加、`q2` 与 `q2` 加）：
+   * > 均布 + 梯形仍是梯形，`ramp` 缺省按"另一端 = components"参与叠加。
    *
    * > **支持范围由单元类型声明**：`ElementTypeSpec.supportedLoadComponents`
    * > 给出该类型实际支持的分量下标（femrs 的 `frame3d` 当前为 `[1, 2]`，即 qy/qz）。
    * > 非零且未声明的分量由 `validateAnalysisModel` 显式拒绝，**不静默忽略**。
    */
   readonly components: readonly number[]
+  /**
+   * 各分量在 **j 端**（`element.nodes[1]`）的集度；缺省 = 与 {@link components}
+   * 相同的均布荷载。
+   *
+   * - 长度必须与 {@link components} 相同（按分量一一对应）；
+   * - 值必须有限；`ramp[i] === components[i]` 与缺省等价；
+   * - 只对**有梯形荷载入口**的单元类型有效。femrs 目前只有线性 `frame3d` 通过
+   *   `setFrameLoad(id, "y"|"z", q1, q2)` 提供该入口；其它类型（共旋 / 塑性铰 /
+   *   壳 / Link）没有，`validateAnalysisModel` 会显式拒绝而不是静默退化成均布。
+   *
+   * > **为什么是"同一分量的另一端"而不是新的荷载结构**：梯形荷载与均布荷载
+   * > 只差"另一端集度"这一个自由度，`components` 已经是"这一端集度"的自然载体；
+   * > 可选 `ramp` 让"缺省 = 均布"成为零成本兼容（旧 IR 形状与哈希都不变），
+   * > 而新增一个 `ElementTrapezoidLoad` 会逼所有消费方同时处理两种结构，
+   * > 并让"全零均布"与"三角形荷载的一端"更难区分。
+   */
+  readonly ramp?: readonly number[]
 }
 
 /**

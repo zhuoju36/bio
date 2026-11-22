@@ -147,6 +147,8 @@ interface RecordedModel {
   /** `addSpring` 收到的节点弹簧（按调用顺序）。 */
   springs: { node: number; comp: number; k: number }[]
   loads: { node: number; comp: number; value: number }[]
+  /** `setFrameLoad` 收到的两端集度（按调用顺序）。 */
+  frameLoads: { id: number; comp: string; q1: number; q2: number }[]
   gravity: number | undefined
   /** `solveModal` 收到的模态数（按调用顺序）。 */
   modalCalls: number[]
@@ -192,6 +194,11 @@ function makeFakeModule(
     readonly pDelta?: FemrsPDeltaResult
     /** 静力结果的弹簧反力；缺省 = 旧产物没有该字段。 */
     readonly springForces?: Float64Array
+    /**
+     * 是否提供 `setFrameLoad`（梯形分布荷载入口）；缺省 `true`。
+     * `false` 用来模拟"内核产物没重建"的旧 femrs。
+     */
+    readonly withSetFrameLoad?: boolean
   } = {},
 ): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
@@ -212,6 +219,7 @@ function makeFakeModule(
     constraints: { node: number; comp: number; value: number }[] = []
     springs: { node: number; comp: number; k: number }[] = []
     loads: { node: number; comp: number; value: number }[] = []
+    frameLoads: { id: number; comp: string; q1: number; q2: number }[] = []
     gravity: number | undefined
     modalCalls: number[] = []
     bucklingCalls: number[] = []
@@ -231,6 +239,11 @@ function makeFakeModule(
       this.ndf = ndf
       this.caseIndex = models.length
       models.push(this)
+      if (options.withSetFrameLoad === false) {
+        // 模拟"没重建的旧 femrs 产物"：方法不存在，而不是抛错。
+        // 断言在这里是安全的：这是测试替身，故意构造与类型不完全一致的运行时对象。
+        ;(this as unknown as { setFrameLoad?: unknown }).setFrameLoad = undefined
+      }
     }
     addNode(id: number): void {
       this.nodes.push(id)
@@ -282,6 +295,9 @@ function makeFakeModule(
         offI: oiX === undefined ? undefined : [oiX, oiY ?? 0, oiZ ?? 0],
         offJ: ojX === undefined ? undefined : [ojX, ojY ?? 0, ojZ ?? 0],
       })
+    }
+    setFrameLoad(id: number, comp: string, q1: number, q2: number): void {
+      this.frameLoads.push({ id, comp, q1, q2 })
     }
     addFrame3DCorotational(
       id: number,
@@ -1350,6 +1366,98 @@ test('单元均布荷载：没有单元荷载时 udl 保持未定义', async () 
   const frame = models[0]!.frames[0]!
   assert.equal(frame.udlY, undefined)
   assert.equal(frame.udlZ, undefined)
+})
+
+/* ── 梯形 / 三角形分布荷载：setFrameLoad 适配 ───────────────────── */
+
+test('梯形荷载：两端集度不同时 addFrame3D 带 i 端、setFrameLoad 覆盖两端', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    beamWithLoadCase({
+      name: '恒载',
+      elementLoads: [
+        { element: 1, components: [0, -8000, 0, 0, 0, 0], ramp: [0, -4000, 0, 0, 0, 0] },
+      ],
+    }),
+  )
+  const model = models[0]!
+  const frame = model.frames[0]!
+  // i 端集度先作为 addFrame3D 的 udl 传入（j 端由 setFrameLoad 覆盖）。
+  assert.equal(frame.udlY, -8000)
+  assert.equal(frame.udlZ, 0)
+  assert.deepEqual(model.frameLoads, [{ id: 1, comp: 'y', q1: -8000, q2: -4000 }])
+})
+
+test('三角形荷载：i 端为 0、j 端非零也走 setFrameLoad', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    beamWithLoadCase({
+      name: '恒载',
+      elementLoads: [{ element: 1, components: [0, 0, 0, 0, 0, 0], ramp: [0, 0, -9000, 0, 0, 0] }],
+    }),
+  )
+  const model = models[0]!
+  assert.equal(model.frames[0]!.udlZ, 0, 'addFrame3D 拿到 i 端集度 0')
+  assert.deepEqual(model.frameLoads, [{ id: 1, comp: 'z', q1: 0, q2: -9000 }])
+})
+
+test('梯形荷载：同一单元同方向多条荷载在适配层按两端分别叠加（内核 setFrameLoad 是覆盖语义）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    beamWithLoadCase({
+      name: '恒载',
+      elementLoads: [
+        { element: 1, components: [0, -3000, 0, 0, 0, 0], ramp: [0, -1000, 0, 0, 0, 0] },
+        { element: 1, components: [0, -500, 0, 0, 0, 0], ramp: [0, -2000, 0, 0, 0, 0] },
+        // 无 ramp 的均布荷载：缺省语义是"两端都等于 components"，
+        // 因此两端各加 −1000，混合叠加后仍是梯形。
+        { element: 1, components: [0, -1000, 0, 0, 0, 0] },
+      ],
+    }),
+  )
+  const model = models[0]!
+  assert.equal(model.frames.length, 1, '一个单元只应调用一次 addFrame3D')
+  assert.deepEqual(
+    model.frameLoads,
+    [{ id: 1, comp: 'y', q1: -4500, q2: -4000 }],
+    'q1 与 q1 加、q2 与 q2 加（均布按两端相同参与），只有一次 setFrameLoad',
+  )
+})
+
+test('梯形荷载：ramp 与 components 相同（均布）时不调用 setFrameLoad', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    beamWithLoadCase({
+      name: '恒载',
+      elementLoads: [
+        { element: 1, components: [0, -8000, 0, 0, 0, 0], ramp: [0, -8000, 0, 0, 0, 0] },
+      ],
+    }),
+  )
+  const model = models[0]!
+  assert.deepEqual(model.frameLoads, [], '两端相同就是均布，保持 addFrame3D 路径（与改造前逐位一致）')
+  assert.equal(model.frames[0]!.udlY, -8000)
+})
+
+test('梯形荷载：旧 femrs 产物没有 setFrameLoad 时显式失败，不静默退化成均布', async () => {
+  const { module } = makeFakeModule({ withSetFrameLoad: false })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () =>
+      solver.solve(
+        beamWithLoadCase({
+          name: '恒载',
+          elementLoads: [
+            { element: 1, components: [0, -8000, 0, 0, 0, 0], ramp: [0, -4000, 0, 0, 0, 0] },
+          ],
+        }),
+      ),
+    /setFrameLoad[\s\S]*均布/,
+  )
 })
 
 test('单元均布荷载：非零 qx / 分布力矩显式失败，不静默忽略', async () => {

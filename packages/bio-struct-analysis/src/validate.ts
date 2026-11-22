@@ -494,6 +494,7 @@ export function validateAnalysisModel(
       // 长度不对时分量语义无从谈起；长度对才逐个检查「有限数 + 已声明」。
       if (spec && element && elementLoad.components.length === spec.loadComponents) {
         checkElementLoadComponents(elementLoad, spec, loadCase.name, add)
+        checkElementLoadRamp(elementLoad, element, spec, loadCase.name, add)
       }
     }
 
@@ -1408,7 +1409,7 @@ function describeValue(value: unknown): string {
 }
 
 /**
- * 逐分量检查单元均布荷载。
+ * 逐分量检查单元分布荷载。
  *
  * 分量个数已由单元类型的 `loadComponents` 检查；这里检查**语义**：
  * 必须是有限数，且非零分量必须落在该类型**自己声明**的支持范围内。
@@ -1416,7 +1417,10 @@ function describeValue(value: unknown): string {
  * {@link ElementTypeSpec.supportedLoadComponents}（**必须显式声明**）。
  *
  * 0 不作限制——它表示「该分量不施加」，是被完整表达的，不是被忽略的荷载。
- * 只有**非零**的未声明分量才是静默错误的风险点。
+ * 只有**非零**的未声明分量才是静默错误的风险点。带 `ramp` 时「非零」按两端
+ * 看：`components[i] !== 0 || ramp[i] !== 0`——只把 `ramp` 写成非零、`components`
+ * 写成 0 是合法的三角形荷载（j 端有集度），不能因为没有 `components` 值就放行
+ * 一个该类型根本不支持的分量。
  */
 function checkElementLoadComponents(
   load: ElementLoad,
@@ -1427,22 +1431,108 @@ function checkElementLoadComponents(
   // 声明本身不合法时，支持性判断没有意义（声明问题已在单元循环里报过）。
   if (declarationIssue(spec) !== undefined) return
   const supported = spec.supportedLoadComponents
+  const ramp = rampArray(load)
   load.components.forEach((value, index) => {
     if (!Number.isFinite(value)) {
       add(
         'element-load-component-invalid',
-        `工况 ${caseName} 的单元 ${load.element} 均布荷载第 ${index} 个分量不是有限数（${value}）`,
+        `工况 ${caseName} 的单元 ${load.element} 分布荷载第 ${index} 个分量（i 端）不是有限数（${value}）`,
         load.element,
       )
       return
     }
-    if (value === 0 || supported.includes(index)) return
+    // ramp 的**有限性**由 `checkElementLoadRamp` 单独报；这里只关心「两端是否有
+    // 非零集度」，非有限值一律当作非零（留给那条错误），不让一个 NaN 混过支持性检查。
+    const rampValue = ramp?.[index]
+    const rampNonZero = typeof rampValue === 'number' ? rampValue !== 0 : rampValue !== undefined
+    if ((value === 0 && !rampNonZero) || supported.includes(index)) return
     add(
       'element-load-component-unsupported',
       unsupportedComponentMessage(load, spec, index, caseName),
       load.element,
     )
   })
+}
+
+/**
+ * 目前**唯一**接通梯形分布荷载入口的单元类型。
+ *
+ * 内核事实：femrs 的 `setFrameLoad(id, "y"|"z", q1, q2)` 只挂在 `FemModel` 上，
+ * 而 `addFrame3D` 之外的框架类单元（共旋 / 集中塑性铰）没有分布荷载入口，
+ * 壳与 Link 更没有。`ElementTypeSpec` 目前只声明**均布**分量支持范围
+ * （`supportedLoadComponents`），没有"是否支持梯形"的能力位；在契约层新增能力位
+ * 会牵动所有单元类型声明，本期先把「梯形荷载」绑在唯一实现了它的类型上：
+ * 放行之后再让适配层在求解中途报 `NOT_IMPLEMENTED`，用户拿到的诊断会定位不到
+ * "这条荷载为什么被拒"。将来其它类型接上梯形入口时，应把它改成
+ * `ElementTypeSpec` 上的能力声明，而不是在这里逐步加白名单。
+ */
+const RAMP_LOAD_ELEMENT_TYPE_ID = 'frame3d'
+
+/**
+ * 检查 `ElementLoad.ramp`（j 端集度，线性变化分布荷载）。
+ *
+ * - 运行时可能不是数组（手写 IR / 旧插件）：报问题并**继续**，绝不抛 TypeError；
+ * - 长度必须与 `components` 一致（逐分量一一对应），否则分量的另一端无定义；
+ * - 每个值必须有限（NaN / ±Infinity 会让等效节点荷载整条变成 NaN）；
+ * - 只有 {@link RAMP_LOAD_ELEMENT_TYPE_ID} 有梯形荷载入口，其它类型显式拒绝——
+ *   静默退化成均布会给出"看起来正常、实际分布不同"的梁内力。
+ */
+function checkElementLoadRamp(
+  load: ElementLoad,
+  element: AnalysisElement,
+  spec: ElementTypeSpec,
+  caseName: string,
+  add: (code: string, message: string, subject?: string | number) => void,
+): void {
+  const raw: unknown = load.ramp
+  if (raw === undefined) return
+  if (!Array.isArray(raw)) {
+    add(
+      'element-load-ramp-invalid',
+      `工况 ${caseName} 的单元 ${load.element}（${spec.id}）的 ramp=${describeValue(raw)} 必须是数组：` +
+        'ramp 是各分量在 **j 端**（nodes[1]）的集度，长度与 components 相同；' +
+        '缺省（省略该字段）= 与 components 相同的均布荷载。',
+      load.element,
+    )
+    return
+  }
+  if (raw.length !== load.components.length) {
+    add(
+      'element-load-ramp-length',
+      `工况 ${caseName} 的单元 ${load.element}（${spec.id}）的 ramp 长度 ${String(raw.length)} ` +
+        `与 components 长度 ${String(load.components.length)} 不同：` +
+        'ramp[i] 是 components[i] 在 j 端的集度，必须逐分量一一对应。',
+      load.element,
+    )
+  } else {
+    raw.forEach((value: unknown, index) => {
+      if (!Number.isFinite(value)) {
+        add(
+          'element-load-ramp-component-invalid',
+          `工况 ${caseName} 的单元 ${load.element} 分布荷载第 ${index} 个分量的 j 端集度不是有限数` +
+            `（${describeValue(value)}）；NaN / Infinity 会让整条等效节点荷载变成 NaN。`,
+          load.element,
+        )
+      }
+    })
+  }
+  if (element.type !== RAMP_LOAD_ELEMENT_TYPE_ID) {
+    add(
+      'element-load-ramp-unsupported',
+      `工况 ${caseName} 的单元 ${load.element}（${element.type}）带 ramp（梯形分布荷载），` +
+        `但只有线性 ${RAMP_LOAD_ELEMENT_TYPE_ID} 有分布荷载的「两端集度」入口；` +
+        '共旋 / 集中塑性铰 / 壳 / Link 都不能表达沿杆长线性变化的荷载。' +
+        '请改派生成线性 frame3d（例如把分析类型改成 linear），' +
+        '或把面荷载按等效均布处理（不要给 ramp，接受跨内弯矩的偏差）。',
+      load.element,
+    )
+  }
+}
+
+/** 运行时安全地取 `ramp` 数组；非法值返回 `undefined`（由 `checkElementLoadRamp` 报问题）。 */
+function rampArray(load: ElementLoad): readonly unknown[] | undefined {
+  const raw: unknown = load.ramp
+  return Array.isArray(raw) ? raw : undefined
 }
 
 /**
@@ -1490,7 +1580,7 @@ function unsupportedComponentMessage(
   return (
     `工况 ${caseName} 的单元 ${load.element}（${spec.id}）荷载分量下标 ${index} 非零，` +
     `但该单元类型${declared}（分量含义见 model.ts 的 ElementLoad.components：` +
-    `分布力 N/m、分布力矩 N·m/m）。` +
+    `分布力 N/m、分布力矩 N·m/m；ramp 是同一分量在 j 端的集度）。` +
     `请把该分量置 0（表示不施加），或改用结点集中荷载（forces）。`
   )
 }
