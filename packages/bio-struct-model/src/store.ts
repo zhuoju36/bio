@@ -14,6 +14,7 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisConfig,
+  DocumentIssue,
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMember,
@@ -204,7 +205,8 @@ function requireCollection<T = unknown>(value: unknown, path: string): readonly 
  *
  * 业务自洽（重复 id、悬空引用、`nextId` 水位）由 `validateProjectDocument` 负责，
  * 两者错误码/文案风格一致。**本函数只抛错，不返回报告**——打开路径需要"要么开、
- * 要么给出为什么"。
+ * 要么给出为什么"。它报的这三种 code 与 `FILE_LEVEL_ERROR_CODES` 同一口径，
+ * 属于文件层不可解释，连 `editable` 也不放宽。
  */
 export function assertOpenable(document: unknown): asserts document is ProjectDocument {
   if (!isRecord(document)) {
@@ -237,23 +239,53 @@ export function assertOpenable(document: unknown): asserts document is ProjectDo
 }
 
 /**
- * 打开前的**业务自洽**检查：任何 `error` 级问题都拒绝打开。
+ * 文件层"不可解释"的 error 码白名单。
  *
- * `warning`（缺特化插件、旧约定版本）**不**阻止打开——ADR-0017 §五 要求缺插件时
- * 降级显示而不是打不开；`group-kind-unknown` 就是 warning。
+ * 这三种与其余内容层 error 的区别不是严重程度，而是**修不修得了**：
+ * 文档结构缺根字段 / 顶层集合形状不对（`document-malformed`）、格式版本不认识
+ * （`format-version-unsupported`）、单位制不是 SI（`units-unsupported`），
+ * 都说明这份数据不是本程序能解释的文档，进编辑器也改不了；
+ * 其余 error（重复 id、悬空引用、`nextId` 水位…）都是**内容写错了**，
+ * 用户必须打开文档才能修。
  *
- * 将来"只读打开坏文档"走独立入口（见 `StructModelStore.from` 的 JSDoc），
- * 不要在这里放宽。
+ * `editable` 打开只放宽后者——**按 code 判断，不按 severity 或数量猜**：
+ * 新增一个内容层 error 码时它自动进入可编辑范围；只有显式登记在这里的
+ * 三种保持拒绝。
  */
-function assertConsistent(document: ProjectDocument): void {
-  const report = validateProjectDocument(document, {
+const FILE_LEVEL_ERROR_CODES: ReadonlySet<string> = new Set([
+  'document-malformed',
+  'format-version-unsupported',
+  'units-unsupported',
+])
+
+/**
+ * 打开路径的文档校验：返回**全部**问题（含 warning），本身不抛异常。
+ *
+ * 与 `assertOpenable` 分工：那个只回答"这份数据像不像我们的文档"（对象根 /
+ * 版本 / 单位 / 集合形状），这里跑业务自洽。注册表与 `from` 的历史行为一致：
+ * 内置特化一个都不装，没装配的项目特化只报 warning（ADR-0017 §五）。
+ */
+function validateForOpen(document: ProjectDocument): readonly DocumentIssue[] {
+  return validateProjectDocument(document, {
     specializations: new StructSpecializationRegistry(),
-  })
-  const errors = report.issues.filter((issue) => issue.severity === 'error')
-  if (errors.length === 0) return
-  throw new Error(
+  }).issues
+}
+
+/** 严格打开的拒绝消息（`from` 的历史文案，逐字保留）。 */
+function consistencyError(errors: readonly DocumentIssue[]): Error {
+  return new Error(
     `文档不可自洽，拒绝打开（${errors.length} 项 error）：\n` +
       errors.map((issue) => `- ${issue.code}: ${issue.message}`).join('\n'),
+  )
+}
+
+/** editable 打开遇到文件层 error 的拒绝消息：说明为什么连编辑也救不了。 */
+function fileLevelError(errors: readonly DocumentIssue[]): Error {
+  return new Error(
+    `文档无法解释，拒绝打开（${errors.length} 项文件层 error）：\n` +
+      errors.map((issue) => `- ${issue.code}: ${issue.message}`).join('\n') +
+      '\n这些是文件层问题（结构 / 格式版本 / 单位制），不是内容写错，' +
+      'editable 模式同样拒绝；请先修好文件本身（补齐文档结构、用对应版本迁移、或换算单位）。',
   )
 }
 
@@ -345,6 +377,32 @@ function findBy<T extends { readonly id: number }>(
 }
 
 /**
+ * 打开选项。
+ *
+ * `mode` 只改**打开**这一道闸门，不改校验规则本身：严格模式沿用
+ * `validateProjectDocument` 的 error 判定；editable 模式把内容层 error 降级为
+ * "可以打开、禁止分析"。
+ */
+export interface OpenOptions {
+  /**
+   * 打开策略：
+   * - `'strict'`（缺省）：现有行为，存在 error 级问题时抛错；
+   * - `'editable'`：允许打开**有 error 的文档**，用于修复。
+   *   该模式下 `derive()` 必须显式失败（见 `StructModelStore.derive`）。
+   */
+  readonly mode?: 'strict' | 'editable'
+}
+
+/** `open()` 的结果：仓库 + 打开时的问题清单 + 是否禁止分析。 */
+export interface OpenResult {
+  readonly store: StructModelStore
+  /** 打开时发现的全部问题（editable 模式下可能含 error）。 */
+  readonly issues: readonly DocumentIssue[]
+  /** 是否"只能编辑、不能分析"（editable 且存在 error）。 */
+  readonly analysisBlocked: boolean
+}
+
+/**
  * 结构模型仓库。
  *
  * 持有三样东西：
@@ -378,6 +436,16 @@ export class StructModelStore {
   #derived: DerivationResult | undefined
   /** 已登记的依赖图边，重建前要先按它解除（`DependencyGraph` 没有 clear-edges）。 */
   #graphEdges: (readonly [id: string, dependency: string])[] = []
+  /**
+   * 打开时发现的全部 error（仅 `editable` 且存在 error 时非空）。
+   *
+   * 保存的是**打开那一刻**的快照：`derive()` 的拒绝消息要逐条列出它们，
+   * 而不是每次重新校验（重新校验会得出"编辑后是否已经修好"的第二个结论，
+   * 与是否允许分析变成两套真相）。
+   */
+  #blockedIssues: readonly DocumentIssue[] = []
+  /** 是否"只能编辑、不能分析"（editable 且打开时存在 error）。 */
+  #analysisBlocked = false
 
   constructor(model: StructModel, rules: DerivationRules = DEFAULT_RULES) {
     // `StructModel` 是类型层的承诺；运行时的入口仍可能来自手改 JSON / 插件。
@@ -403,7 +471,7 @@ export class StructModelStore {
   }
 
   /**
-   * 打开一份已有文档。
+   * 打开一份已有文档——**严格模式**，等价于 `open(document, { mode: 'strict' })`。
    *
    * 打开前做两道检查（错误码/文案与 `validateProjectDocument` 一致）：
    *  1. `assertOpenable`：对象根、`formatVersion`、`units: 'SI'`、顶层集合是数组；
@@ -414,15 +482,91 @@ export class StructModelStore {
    * 与构造函数不同：**不做任何补齐**。文档里的 `guid`、`conventions`、
    * `nextId` 原样保留，`from(snapshot(store))` 才能稳定往返。
    *
-   * **拒绝不可自洽的文档**；将来需要展示降级文档时另开
-   * `openReadOnly()`（ADR-0017 §五 的"只读打开"），不要放宽本入口。
+   * **拒绝不可自洽的文档**。需要打开**有 error 的文档**以修复时，改用
+   * `open(document, { mode: 'editable' })`——它返回的仓库禁止 `derive()`，
+   * 但编辑 API 照常可用（理由见 `open` 的 JSDoc：**要修文档必须先能打开**）。
    *
    * @throws 文档不可开或存在 error 级问题时抛出，消息列出全部 error 的 code + message。
    */
   static from(document: unknown, rules: DerivationRules = DEFAULT_RULES): StructModelStore {
+    return StructModelStore.#openWith(document, rules, 'strict').store
+  }
+
+  /**
+   * 打开一份已有文档，可选择**宽松打开**（editable）用于修复坏文档。
+   *
+   * ## 为什么 error 要"拦算不拦开"
+   *
+   * 文档里的 error（重复 id、悬空引用、`nextId` 水位…）绝大多数是**内容问题**，
+   * 用户必须打开文档才能改。若连打开都拒绝，就形成"文档坏了 → 打不开 →
+   * 永远修不了"的死锁（ADR-0017 §五 已确立"降级打开而不是打不开"的方向）。
+   * 但带着 error 派生/求解会按错误输入算出结果，属于最危险的静默错误，
+   * 所以 editable 的取舍是：**允许打开、禁止分析**——`derive()` 显式失败并列出
+   * 全部 error；`addMember` / `updateMember` / `removeX` 等编辑照常可用。
+   *
+   * 只有**文件层**不可解释的三种 error（`document-malformed` /
+   * `format-version-unsupported` / `units-unsupported`）在 editable 下仍拒绝：
+   * 那不是"内容写错了"，而是这份数据根本不是本程序能解释的文档，进编辑器
+   * 也改不了（见 `FILE_LEVEL_ERROR_CODES`）。判断按 code 白名单，不按 severity
+   * 或数量猜——新增内容层 error 码时自动可编辑。
+   *
+   * 严格模式与 `from` 逐位一致（连拒绝消息都相同）。
+   *
+   * editable 打开后是否恢复可分析，由**重新打开**决定：修好后用
+   * `open(store.snapshot(), { mode: 'editable' })` 重新校验。本入口刻意不做
+   * 原地 `revalidate()`：那会让"当前是否可分析"出现两个判定口径。
+   *
+   * @param document 待打开数据；可以是运行时读入的、类型系统之外的畸形对象
+   * @param options 打开策略；缺省 `{ mode: 'strict' }`
+   * @throws 文档不可开、文件层 error、或严格模式下存在任何 error 时抛出。
+   */
+  static open(document: unknown, options: OpenOptions = {}): OpenResult {
+    // 第二参数来自运行时调用方，先挡掉 `null` / 标量，避免在 `options.mode` 上抛原生 TypeError。
+    if (!isRecord(options)) {
+      throw new Error(
+        `打开选项必须是对象（实际 ${describeValue(options)}）；` +
+          "请传入 { mode: 'strict' | 'editable' }，或省略该参数。",
+      )
+    }
+    const mode: unknown = options['mode'] ?? 'strict'
+    if (mode !== 'strict' && mode !== 'editable') {
+      throw new Error(
+        `打开模式 ${describeValue(mode)} 不受支持；可用值：` +
+          "'strict'（缺省，存在 error 时拒绝）与 'editable'（允许打开、禁止分析）。",
+      )
+    }
+    return StructModelStore.#openWith(document, DEFAULT_RULES, mode)
+  }
+
+  /**
+   * `from` / `open` 的共同实现。
+   *
+   * 校验只跑一次，严格模式的拒绝消息复用 `from` 的历史文案；`issues` 原样
+   * 返回（严格模式下只剩 warning，editable 下可能含 error）。
+   */
+  static #openWith(
+    document: unknown,
+    rules: DerivationRules,
+    mode: 'strict' | 'editable',
+  ): OpenResult {
     assertOpenable(document)
-    assertConsistent(document)
-    return new StructModelStore(document, rules)
+    const issues = validateForOpen(document)
+    const errors = issues.filter((issue) => issue.severity === 'error')
+
+    if (mode === 'strict') {
+      if (errors.length > 0) throw consistencyError(errors)
+      return { store: new StructModelStore(document, rules), issues, analysisBlocked: false }
+    }
+
+    // editable：只放宽内容层 error；文件层 error 说明数据不可解释，照样拒绝。
+    const fileLevelErrors = errors.filter((issue) => FILE_LEVEL_ERROR_CODES.has(issue.code))
+    if (fileLevelErrors.length > 0) throw fileLevelError(fileLevelErrors)
+
+    const store = new StructModelStore(document, rules)
+    // 构造函数总会尝试派生一次（新建路径需要），这里把那次派生的残留撤掉，
+    // 保证"只能编辑"的仓库不带任何看似可用的分析态。
+    if (errors.length > 0) store.#enterAnalysisBlocked(errors)
+    return { store, issues, analysisBlocked: errors.length > 0 }
   }
 
   /**
@@ -1525,8 +1669,13 @@ export class StructModelStore {
    * 派生是**纯计算**：不改文档状态，随时可重新生成。
    * 成功后**重建依赖图**（先清旧边再建新边）：这样"构造时派生失败 → 修好引用 →
    * 重新派生"也能恢复 `member → element → result` 的失效链，而不是永久零边。
+   *
+   * **editable 打开且文档仍有 error 时显式失败**：带 error 的文档派生出的结果
+   * 是按错误输入算的，比"算不出来"危险得多。修好文档后重新 `open`，或换一份
+   * 文档；不要绕过这里去读 `derived`（那时它是 undefined）。
    */
   derive(): DerivationResult {
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
     const result = deriveAnalysisModel(this.#doc, this.rules)
     this.#derived = result
     this.#rebuildGraph(result)
@@ -2065,6 +2214,39 @@ export class StructModelStore {
         }
       }
     }
+  }
+
+  /**
+   * editable 打开时登记"打开时发现的 error"，并撤掉构造函数留下的分析态。
+   *
+   * 构造函数**总会**尝试派生一次（新建路径靠它让依赖图立刻可用），而 `open`
+   * 直到构造完才知道这份文档有哪些 error，所以只能事后清理：派生缓存置空、
+   * 依赖图的边与节点全部移除。否则一条"只能编辑"的仓库仍带着看似可用的派生
+   * 结果与失效链，调用方只要绕过 `derive()` 读 `derived` 就会拿到脏数据。
+   *
+   * 清理后依赖图是空图，与"构造时派生失败"是同一状态。之后每次编辑
+   * （`#refreshAfterMemberEdit` 会再尝试派生）都被 `#analysisBlocked` 挡下，
+   * 图保持为空；编辑 API 本身照常工作——这正是本次要的"能修"。
+   */
+  #enterAnalysisBlocked(errors: readonly DocumentIssue[]): void {
+    this.#analysisBlocked = true
+    this.#blockedIssues = errors
+    this.#derived = undefined
+    for (const [id, dependency] of this.#graphEdges) {
+      this.graph.remove(id)
+      this.graph.remove(dependency)
+    }
+    this.#graphEdges = []
+  }
+
+  /** `analysisBlocked` 时 `derive()` 的拒绝消息：列出全部 error 的 code + message。 */
+  #analysisBlockedError(): Error {
+    const errors = this.#blockedIssues
+    return new Error(
+      `analysis-blocked: 这份文档目前只能编辑；修好后再分析` +
+        `（打开时发现 ${errors.length} 项 error）：\n` +
+        errors.map((issue) => `- ${issue.code}: ${issue.message}`).join('\n'),
+    )
   }
 
   /**
