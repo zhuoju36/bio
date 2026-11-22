@@ -513,6 +513,114 @@ test('单元均布荷载：非有限分量被拒绝', () => {
   assert.ok(codes(report.issues).includes('element-load-component-invalid'))
 })
 
+// ── 单元梯形荷载：ramp（j 端集度） ──────────────────────────────
+
+/** 在「恒载」上加一条带 `ramp` 的单元分布荷载；`ramp` 故意用 unknown 以模拟坏 JSON。 */
+function withRampLoad(components: readonly number[], ramp: unknown): AnalysisModel {
+  const base = validModel()
+  return {
+    ...base,
+    loadCases: [
+      {
+        name: '恒载',
+        // 断言在这里是安全的：本文件测的就是运行时坏数据，`ramp` 可能不是数组。
+        elementLoads: [{ element: 1, components, ramp: ramp as readonly number[] }],
+      },
+      base.loadCases![1]!,
+    ],
+  }
+}
+
+test('单元梯形荷载：两端集度合法时通过校验', () => {
+  for (const ramp of [
+    [0, -4000, 0, 0, 0, 0], // 梯形：j 端一半
+    [0, 0, -8000, 0, 0, 0], // 三角形：i 端为 0、j 端有集度
+    [0, -8000, 0, 0, 0, 0], // 与 components 相同 = 均布（等价缺省）
+  ]) {
+    const report = validateAnalysisModel(
+      withRampLoad([0, -8000, 0, 0, 0, 0], ramp),
+      types(),
+    )
+    assert.equal(report.ok, true, `${JSON.stringify(ramp)}: ${JSON.stringify(report.issues)}`)
+  }
+})
+
+test('单元梯形荷载：ramp 长度与 components 不一致被拒绝', () => {
+  const report = validateAnalysisModel(withRampLoad([0, -8000, 0, 0, 0, 0], [0, -4000]), types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'element-load-ramp-length')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /长度 2/)
+  assert.match(issue.message, /长度 6/)
+  assert.match(issue.message, /一一对应/)
+})
+
+test('单元梯形荷载：ramp 不是数组时报问题而不是抛 TypeError', () => {
+  const report = validateAnalysisModel(withRampLoad([0, -8000, 0, 0, 0, 0], null), types())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'element-load-ramp-invalid')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /j 端/)
+  assert.match(issue.message, /均布/)
+})
+
+test('单元梯形荷载：ramp 含非有限值被拒绝', () => {
+  const report = validateAnalysisModel(
+    withRampLoad([0, -8000, 0, 0, 0, 0], [0, Number.POSITIVE_INFINITY, 0, 0, 0, 0]),
+    types(),
+  )
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'element-load-ramp-component-invalid')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /第 1 个分量/)
+  assert.match(issue.message, /NaN/)
+})
+
+test('单元梯形荷载：只支持唯一有梯形入口的 frame3d', () => {
+  const registry = new ElementTypeRegistry()
+  registry.register({
+    id: 'frame3d',
+    nodeCount: 2,
+    loadComponents: 6,
+    supportedLoadComponents: [1, 2],
+    requiredProps: ['section'],
+  })
+  registry.register({
+    id: 'truss3d',
+    nodeCount: 2,
+    loadComponents: 6,
+    supportedLoadComponents: [1, 2],
+    requiredProps: ['section'],
+  })
+  const base = withRampLoad([0, -8000, 0, 0, 0, 0], [0, -4000, 0, 0, 0, 0])
+  const model: AnalysisModel = {
+    ...base,
+    elements: base.elements.map((element) =>
+      element.id === 1 ? { ...element, type: 'truss3d' } : element,
+    ),
+  }
+  const report = validateAnalysisModel(model, registry)
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'element-load-ramp-unsupported')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /truss3d/)
+  assert.match(issue.message, /frame3d/)
+  assert.match(issue.message, /linear/) // 可操作：改回线性 frame3d
+})
+
+test('单元梯形荷载：只把 j 端写成非零也不放过未声明分量', () => {
+  // components[0]（qx）为 0、ramp[0] 非零：这是「三角形」的轴向分量，
+  // 同样不在 frame3d 的 supportedLoadComponents（1、2）里，必须拒绝。
+  const report = validateAnalysisModel(
+    withRampLoad([0, 0, -8000, 0, 0, 0], [-5, 0, -8000, 0, 0, 0]),
+    types(),
+  )
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((i) => i.code === 'element-load-component-unsupported')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /下标 0/)
+})
+
 // ── 端部释放 ────────────────────────────────────────────────────
 
 test('端部释放：i/j 端合法组合通过校验', () => {

@@ -137,6 +137,38 @@ test('哈希：elementLoad.components 参与哈希', () => {
   assert.notEqual(hashAnalysisModel(changed), hashAnalysisModel(base))
 })
 
+test('哈希：elementLoad.ramp（j 端集度）参与哈希', () => {
+  // ramp 改变的是梁跨内的荷载分布（梯形 vs 均布），弯矩图完全不同；
+  // 若哈希不覆盖它，把均布改成梯形后旧结果会被误判为仍然有效。
+  const base = baseModel()
+  const loadCase = base.loadCases![0]!
+  const ramped: AnalysisModel = {
+    ...base,
+    loadCases: [
+      {
+        ...loadCase,
+        elementLoads: [
+          { element: 1, components: [0, -8000, 0, 0, 0, 0], ramp: [0, -4000, 0, 0, 0, 0] },
+        ],
+      },
+      base.loadCases![1]!,
+    ],
+  }
+  assert.notEqual(hashAnalysisModel(ramped), hashAnalysisModel(base))
+  // 三角形（i 端 0、j 端非零）与「两端都是 0」必须区分：后者不是一条荷载。
+  const triangle: AnalysisModel = {
+    ...base,
+    loadCases: [
+      {
+        ...loadCase,
+        elementLoads: [{ element: 1, components: [0, 0, 0, 0, 0, 0], ramp: [0, -8000, 0, 0, 0, 0] }],
+      },
+      base.loadCases![1]!,
+    ],
+  }
+  assert.notEqual(hashAnalysisModel(triangle), hashAnalysisModel(ramped))
+})
+
 test('哈希：dofs、结点坐标、截面 props 参与哈希', () => {
   const base = baseModel()
   const baseHash = hashAnalysisModel(base)
