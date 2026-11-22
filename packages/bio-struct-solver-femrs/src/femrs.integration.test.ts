@@ -2372,9 +2372,13 @@ test(
       return model.solveStatic()
     }
 
-    // 改前（旧适配层）：内核不知道真实 h，ΔTg 按 h_eq/h_真实 缩放。
+    // 改前（旧适配层）：内核不知道真实 h，先算 scale = h_eq/h_真实 再乘 ΔTg。
     // 改后（本次）：setFrameSectionDepth(真实 h) + ΔTg 原样。
-    const oldPath = solveKernel({ gradient: (dg * hEq) / hTrue })
+    //
+    // ⚠️ 这里必须复现旧代码的**运算顺序** `dg * (hEq / hTrue)`：浮点乘法不满足
+    // 结合律，写成 `(dg * hEq) / hTrue` 会差 1 ulp——那验证的是另一条已被删除的
+    // 算式，不是"改前"。
+    const oldPath = solveKernel({ gradient: dg * (hEq / hTrue) })
     const newPath = solveKernel({ gradient: dg, depth: hTrue })
 
     for (const [label, a, b] of [
