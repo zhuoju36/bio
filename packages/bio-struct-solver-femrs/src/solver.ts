@@ -2037,42 +2037,24 @@ export class FemrsSolver implements StructSolverService {
    * `setElementTemperature` 是**覆盖**语义（含 α）。IR 校验已保证同一工况同一
    * 单元只有一条；这里不再合并，也不允许调用方靠"多调几次"去叠加温度。
    *
-   * ## frame 梯度的截面高度（重要，改这里之前先读）
+   * ## frame 梯度的截面高度
    *
-   * 内核 `frame3d` 的自由曲率是 `κ0 = −α·ΔT_k/h_k`，其中 `h_k` 优先取
-   * `with_section_depth(h)`，拿不到时按矩形等效 `h_k = sqrt(12·Iy/A)`。
-   * **当前 femrs 的 wasm 绑定没有暴露 `with_section_depth`**（只有 Rust builder），
-   * 所以 JS 侧只能让内核按矩形等效取高度。为了让 H 型钢 / 箱形 / 圆管的梯度
-   * 不按错误高度算，这里用等价缩放：
+   * 内核 `frame3d` 的自由曲率是 `κ0 = −α·ΔTg/h`：`h` 优先取
+   * `setFrameSectionDepth(h)`，没给时按矩形等效 `h = sqrt(12·Iy/A)` 反算
+   * ——后者只对矩形精确，H 型钢 / 箱形 / 圆管会把温度弯矩按 `h_eq/h_真实`
+   * 算错。所以**有非零梯度时**必须把 IR 里的真实 `sectionDepth` 设给内核
+   * （在 `addFrame3D` 之后、`setElementTemperature` 之前；内核按单元级状态保存）。
+   * 均匀项 `ε0 = α·Δt` 与 `h` 无关，因此没有梯度时**不调用**该入口。
    *
-   * ```text
-   *   κ0 要等于物理值 −α·ΔT_真实/h_真实
-   *   内核给 −α·ΔT_传给/h_k
-   *   ⇒ ΔT_传给 = ΔT_真实 · h_k/h_真实
-   * ```
-   *
-   * 内核的温度等效节点荷载有两项来源：均匀应变 `ε0 = α·Δt` 与自由曲率
-   * `κ0 = −α·ΔTg/h`。**只有 κ0 依赖 h**——`dtUniform` 产生的均匀应变与截面
-   * 高度毫无关系（自由膨胀就是自由膨胀）。所以这里的缩放**只乘到梯度项
-   * `dtGradient` 上**，`dtUniform` 原样传给内核；若把均匀项也乘 `h_k/h_真实`，
-   * 「均匀升温、自由膨胀」会被算出一个根本不存在的热曲率 / 热轴力。
-   *
-   * 梯度项缩放后与"内核直接拿到真实 h"逐位等价（含 Iyz 耦合项）：
-   * `κ0` 对 `ΔTg` 与 `1/h` 同号线性，`ΔTg·h_k/h_真实` 恰好抵消内核按 `h_k`
-   * 算出的曲率。`h_k` 必须用**同一个** `Iy`/`A`（即我们传给 `addFrame3D` 的
-   * 那组局部值）算。
-   *
-   * TODO(内核截面高度): 阻塞原因——wasm 不暴露 `setFrameSectionDepth` /
-   * `with_section_depth`（只有 Rust builder）；解除条件——femrs 的 wasm 绑定
-   * 提供该入口后，删掉这里的梯度缩放、把**真实** `sectionDepth` 直接设给内核
-   * （`sectionDepth` 进 IR 的形状不变）。届时 `dtUniform` 仍然原样传：
-   * 缩放从一开始就只补偿 `κ0` 的 `1/h`，均匀项 `ε0 = α·Δt` 与 h 无关。
-   * 换句话说，删除补偿时只删 `kernelGradient` 这条线，不要动 `dtUniform`。
+   * 这个分支同时兜住两种"看起来像成功了"的退化，都显式失败：
+   *  - 梯度非零但 `sectionDepth` 缺失 / 非法 → 不退回矩形等效；
+   *  - 旧内核产物没有 `setFrameSectionDepth` → 不退回历史上那套
+   *    `ΔTg·h_eq/h_真实` 缩放（两条路径长期并存必然漂移）。
    *
    * ## shell4
    *
    * 壳的梯度沿板厚，内核从 `addShell4(..., thickness, ...)` 取 `t`，不需要
-   * 额外高度；直接传 ΔT 与 α。
+   * 额外高度；直接传 ΔT 与 α，也不调用 `setFrameSectionDepth`。
    *
    * ## 旧内核产物
    *
@@ -2099,8 +2081,6 @@ export class FemrsSolver implements StructSolverService {
 
     const elementById = new Map<number, AnalysisElement>()
     for (const element of model.elements) elementById.set(element.id, element)
-    const coords = new Map<number, Vector3>()
-    for (const node of model.nodes) coords.set(node.id, [node.coords[0], node.coords[1], node.coords[2]])
 
     for (const thermal of temperatures) {
       const element = elementById.get(thermal.element)
@@ -2130,10 +2110,7 @@ export class FemrsSolver implements StructSolverService {
         )
       }
 
-      const endpoints = frameEndpoints(element, coords)
-      const properties = this.#sectionProperties(element, endpoints.p1, endpoints.p2)
       const dtGradient = thermal.dtGradient ?? 0
-      let kernelGradient = dtGradient
       if (dtGradient !== 0) {
         const sectionDepth = thermal.sectionDepth
         if (
@@ -2148,40 +2125,24 @@ export class FemrsSolver implements StructSolverService {
               '温度梯度需要截面高度。IR 校验本应拦下；请重新派生（从 properties.h 或形状参数取高度）。',
           )
         }
-        const kernelDepth = Math.sqrt((12 * properties.Iy) / properties.A)
-        if (!Number.isFinite(kernelDepth) || kernelDepth <= 0) {
+        // 旧内核产物可能已有温度入口却没有截面高度入口（两个 API 不是同一次加的）。
+        // 这时**不能**退回 ΔTg 缩放：那会让同一物理模型长期存在两条数学等价、
+        // 数值上却可能漂移的路径，且缩放后的 ΔTg 不再是物理输入。
+        const setSectionDepth = femrsModel.setFrameSectionDepth
+        if (typeof setSectionDepth !== 'function') {
           throw new Error(
-            `单元 ${thermal.element}（frame3d）无法按内核口径算等效截面高度 ` +
-              `sqrt(12·Iy/A)（Iy=${String(properties.Iy)}、A=${String(properties.A)}）：` +
-              '温度梯度不能按矩形等效施加。',
+            'temperature-kernel-missing: 当前 femrs WASM 产物没有 `setFrameSectionDepth` 入口，' +
+              '无法给温度梯度设置真实截面高度。请升级并重建 femrs 产物' +
+              '（需要 `setFrameSectionDepth(id, depth)` 与 `setElementTemperature(...)`）。' +
+              '不会退回按 h_eq/h_真实 缩放 ΔTg：两条路径长期并存必然漂移。',
           )
         }
-        // 补偿只作用于**梯度项**：ΔTg_kernel = ΔTg_真实 · h_k/h_真实。
-        // 均匀项不在这里——下面 `setTemperature` 的 dtUniform 参数是原值，
-        // 因为 ε0 = α·Δt 与 h 无关；把均匀项一起缩放会凭空造出热曲率 / 热轴力。
-        //
-        // TODO(内核截面高度): 一旦 wasm 暴露 `setFrameSectionDepth`（见本函数
-        // 文档注释的 TODO），删掉 `scale` 与 `kernelGradient`、把真实
-        // `sectionDepth` 直接设给内核；`dtUniform` 保持原样，它从来不需要补偿。
-        const scale = kernelDepth / sectionDepth
-        if (Math.abs(scale - 1) > 1e-12) {
-          kernelGradient = dtGradient * scale
-          if (!Number.isFinite(kernelGradient)) {
-            throw new Error(
-              `temperature-gradient-overflow: 单元 ${thermal.element} 的梯度缩放后不是有限数` +
-                `（ΔT=${String(dtGradient)} × ${String(scale)}）；请检查截面高度。`,
-            )
-          }
-        }
+        // 真实截面高度 → 内核按 κ0 = −α·ΔTg/h_真实 算自由曲率；ΔTg 原样传，
+        // 均匀项（dtUniform）本来就与 h 无关，不需要也不应该缩放。
+        setSectionDepth.call(femrsModel, thermal.element, sectionDepth)
       }
 
-      setTemperature.call(
-        femrsModel,
-        thermal.element,
-        thermal.dtUniform,
-        kernelGradient,
-        thermal.alpha,
-      )
+      setTemperature.call(femrsModel, thermal.element, thermal.dtUniform, dtGradient, thermal.alpha)
     }
   }
 

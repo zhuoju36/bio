@@ -399,10 +399,10 @@ export interface FemrsModel {
    *  - 重复调用**覆盖**此前的温度状态（含 α）——所以同一单元只能施加一次。
    *
    * ⚠️ **截面高度限制**：内核 `frame3d` 的梯度需要 `h_z`，优先
-   * `with_section_depth`；但**当前 wasm 绑定没有暴露该入口**，拿不到显式高度时按
-   * 矩形等效 `h_z = sqrt(12·Iy/A)` 反算（只对矩形精确）。bio 适配层因此把
-   * `dtGradient` 按 `h_kernel/h_真实` 缩放（见 `solver.ts` 的 `#applyTemperatures`），
-   * 数学上与写入真实高度等价——**不要**在 JS 侧直接把非矩形截面的 ΔT 原样传入。
+   * {@link setFrameSectionDepth}；未给出时按矩形等效 `h_z = sqrt(12·Iy/A)` 反算
+   * （只对矩形精确）。bio 适配层因此对**有非零梯度**的 frame3d 先调
+   * `setFrameSectionDepth(id, 真实 h)`，再把真实 `dtGradient` 原样传入
+   * （见 `solver.ts` 的 `#applyTemperatures`）；**不要**再缩放 `dtGradient`。
    *
    * 错误：单元不存在 → `UNKNOWN_ELEMENT`；参数非有限 → `INVALID_MODEL`；
    * 单元类型不支持温度 → `NOT_IMPLEMENTED`。
@@ -411,6 +411,25 @@ export interface FemrsModel {
    * 本适配层用通用入口，不按类型写两套调用。）
    */
   setElementTemperature(id: number, dtUniform: number, dtGradient: number, alpha: number): void
+
+  /**
+   * 设置 `addFrame3D` 单元的**截面高度** `h`（米），用于温度梯度换算
+   * `κ0 = −α·ΔTg/h`。
+   *
+   * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `set_frame_section_depth` 为准：
+   *
+   *  - 必须在 `addFrame3D` 之后调用（单元要先存在）；重复调用**覆盖**；
+   *  - `depth` 是**真实外轮廓高度**（沿局部 z，即温度梯度方向），必须正的有限值；
+   *    `≤ 0` / `NaN` / `±Infinity` → `INVALID_MODEL`；
+   *  - 只对 `addFrame3D` 有效：`shell4`（梯度沿板厚，`t` 已在 `addShell4` 参数里）、
+   *    `frame2d`、`truss` 等 → `NOT_IMPLEMENTED`；未知单元 → `UNKNOWN_ELEMENT`；
+   *  - 未调用时内核按矩形等效 `h = sqrt(12·Iy/A)` 反算（只对矩形精确）。
+   *
+   * 该入口出现后，适配层不再用 `ΔTg·h_eq/h_真实` 缩放来补偿错误高度：真实 `h`
+   * 是物理输入，两条路径长期并存必然漂移。旧内核产物没有本方法时适配层
+   * **显式失败**，不静默退回缩放。
+   */
+  setFrameSectionDepth(id: number, depth: number): void
 
   /**
    * 添加**集中塑性铰空间梁柱单元**（材料非线性、小位移；双线性随动硬化）。
