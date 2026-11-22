@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ARCLENGTH,
   DEFAULT_MODAL_COUNT,
   DEFAULT_PDELTA,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
@@ -34,6 +35,7 @@ import type {
   AnalysisModel,
   AnalysisNode,
   AnalysisType,
+  ArcLengthSettings,
   DocumentLink,
   DocumentLoadCase,
   DocumentLoadCombination,
@@ -1350,8 +1352,9 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
  * 默认派生规则。
  *
  *  - **梁 / 柱 → `frame3d`**（两结点空间刚架，Timoshenko 默认）；
- *    分析类型是 `nonlinear-static` 时改用 **`frame3d-corotational`**（共旋单元，
- *    几何非线性：平衡在变形后构形上迭代）；
+ *    分析类型是 `nonlinear-static` **或 `arc-length`** 时改用
+ *    **`frame3d-corotational`**（共旋单元，几何非线性：平衡在变形后构形上迭代）。
+ *    两条路径共用共旋单元：弧长法只是把 λ 当未知量，单元与切线是同一套；
  *    **`p-delta` 仍用线性 `frame3d`**：二阶效应由求解器按轴力迭代几何刚度
  *    `K_g` 得到，派生不应该换成共旋单元——共旋单元的切线是给 Newton 大位移
  *    路径用的，拿去跑 P-Δ 会得到另一条分析路径的结果（内核也会明确拒绝）；
@@ -1384,7 +1387,11 @@ export const DEFAULT_RULES: DerivationRules = {
         if (analysisType === 'nonlinear-static' && member.plasticHinge !== undefined) {
           return FRAME3D_PLASTIC_ELEMENT_TYPE.id
         }
-        return analysisType === 'nonlinear-static'
+        // 弧长法**不**走塑性铰：集中塑性铰是小位移材料非线性，内核只把它接在
+        // solveNonlinear 的 Newton 路径上；弧长入口没有对应的塑性状态量。
+        // 设了铰的构件在 arc-length 下派生普通共旋单元，并由派生/文档校验给 warning
+        // ——不静默忽略，也不擅自换分析路径。
+        return analysisType === 'nonlinear-static' || analysisType === 'arc-length'
           ? FRAME3D_COROTATIONAL_ELEMENT_TYPE.id
           : 'frame3d'
       }
@@ -1516,7 +1523,13 @@ export const DEFAULT_RULES: DerivationRules = {
   //             0.36·Iv，刚度静默偏软）。现在 `v = ex × u`（水平杆逐位不变），
   //             同时"是否竖直"的判据改为与内核同口径的绝对长度 `1e-12`。
   //             斜杆 IR 数值确实改变，旧缓存必须失效；水平/竖直杆哈希不变。
-  fingerprint: 'default/v23',
+  //  v23 → v24：**弧长法分析类型**。`analysisConfig.type = arc-length` 时梁/柱派生
+  //             **共旋单元**（与 nonlinear-static 同一套单元与切线），文档层
+  //             `analysisConfig.arcLength` 转写进 IR 的 `analysisOptions.arcLength`
+  //             （等于缺省值的项归一化掉）；IR 的 `analysisType` = `arc-length`。
+  //             弧长法文档的单元集合与哈希都变了，旧结果必须过期；其它分析类型的
+  //             IR 逐位不变（没有 arc-length 文档时新字段根本不出现）。
+  fingerprint: 'default/v24',
 }
 
 /** 派生结果。 */
@@ -4809,16 +4822,24 @@ export function deriveAnalysisModel(
     // 声明了塑性铰但分析类型不是 nonlinear-static：派生回普通单元（数学上仍是
     // 线性的），但**必须**留下 warning。静默忽略会让用户把"线性结果"当成
     // "塑性铰已经算过"——而塑性铰的意义正是线性解给不出的重分配。
+    // arc-length 尤其要说清楚：它派生的是共旋单元，但**该分析类型不会用塑性铰**
+    // （弧长入口没有塑性状态量），用户可能刚算完 nonlinear-static 就切了类型。
     if (member.plasticHinge !== undefined && declaredAnalysisType !== 'nonlinear-static') {
       warnings.push({
         code: 'plastic-hinge-ignored',
         member: member.id,
         message:
-          `构件 ${member.id}（${member.kind}）声明了 plasticHinge，但分析类型是 ` +
-          `${declaredAnalysisType}（缺省 linear）：本次派生按 ${type} 计算，**塑性铰被忽略**。` +
-          '塑性铰只在 nonlinear-static 下生效（与几何非线性共用 Newton 路径）。' +
-          '要算材料非线性请把 analysisConfig.type 改成 nonlinear-static；' +
-          '若本来就不需要铰，请删除 plasticHinge。',
+          declaredAnalysisType === 'arc-length'
+            ? `构件 ${member.id}（${member.kind}）声明了 plasticHinge，但分析类型是 arc-length（弧长法）：` +
+              `本次派生按 ${type} 计算，**该分析类型不会用塑性铰**（塑性铰被忽略）。` +
+              '集中塑性铰是小位移材料非线性，内核只把它接在 solveNonlinear 的 Newton 路径上；' +
+              '弧长入口没有对应的塑性状态量。要算材料非线性请改用 nonlinear-static；' +
+              '若只是要跟踪后屈曲路径，请删除 plasticHinge。'
+            : `构件 ${member.id}（${member.kind}）声明了 plasticHinge，但分析类型是 ` +
+              `${declaredAnalysisType}：本次派生按 ${type} 计算，**塑性铰被忽略**。` +
+              '塑性铰只在 nonlinear-static 下生效（与几何非线性共用 Newton 路径）。' +
+              '要算材料非线性请把 analysisConfig.type 改成 nonlinear-static；' +
+              '若本来就不需要铰，请删除 plasticHinge。',
       })
     }
     // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
@@ -5209,14 +5230,19 @@ export function deriveAnalysisModel(
   // 归一化掉**（省略与显式写 20 / 1e-6 得到同一份 IR），只有真正改过的参数才
   // 进 IR。这与 nonlinear 的"缺省不进 IR"一致，保证"没特别要求"与"显式抄一遍
   // 缺省值"不产生两个哈希——同一份物理模型不该因为写法不同而缓存失效。
+  //
+  // arc-length 与 p-delta 同一套归一化口径：四项都有 IR 缺省值
+  // （DEFAULT_ARCLENGTH：100 / 50 / 1e-8 / 0.1），只有真正改过的参数才进 IR。
   const analysisOptions =
     declaredAnalysisType === 'modal' || declaredAnalysisType === 'buckling'
       ? { numModes: DEFAULT_MODAL_COUNT }
       : declaredAnalysisType === 'time-history'
         ? { timeHistory: timeHistoryOptions(model.analysisConfig) }
-        : declaredAnalysisType === 'p-delta'
-          ? pDeltaAnalysisOptions(model.analysisConfig)
-          : undefined
+        : declaredAnalysisType === 'arc-length'
+          ? arcLengthAnalysisOptions(model.analysisConfig)
+          : declaredAnalysisType === 'p-delta'
+            ? pDeltaAnalysisOptions(model.analysisConfig)
+            : undefined
 
   // ── 集中塑性铰与共旋单元混用：两套位移假定 ─────────────────────
   // `frame3d-plastic` 是**小位移**材料非线性（内核没有共旋 + 塑性铰的组合），
@@ -5245,21 +5271,28 @@ export function deriveAnalysisModel(
     }
   }
 
-  // ── 几何非线性下的板 / 墙：仍然是线性壳 ────────────────────────
-  // 内核的 Newton 路径只调 `tangent`，`geometric_stiffness` 仅用于屈曲；
-  // 板/墙派生的是 `shell4`（小位移线性壳），它不会随非线性步更新几何刚度。
-  // 也就是说 nonlinear-static 下"梁柱是大位移、板墙仍是小位移"——
+  // ── 几何非线性 / 弧长法下的板 / 墙：仍然是线性壳 ──────────────────
+  // 内核的 Newton / 弧长路径只调 `tangent`，`geometric_stiffness` 仅用于屈曲；
+  // 板/墙派生的是 `shell4`（小位移线性壳），它不会随加载步更新几何刚度。
+  // 也就是说这两类分析下"梁柱是大位移、板墙仍是小位移"——
   // 这是一个能力边界，不能让 warnings=[] 让用户以为是全模型大位移。
   // 不升级为 error：线性壳 + 共旋梁柱的组合结果仍然可解释（只要用户知道边界）。
-  if (
-    declaredAnalysisType === 'nonlinear-static' &&
-    elements.some((element) => element.type === SHELL4_ELEMENT_TYPE.id)
-  ) {
+  // 沿用同一个 warning code `shell-linear-in-nonlinear-static`：对下游而言
+  // "板墙仍是线性壳"是同一个能力边界；文案按实际分析类型区分。
+  const shellAnalysis =
+    declaredAnalysisType === 'nonlinear-static' || declaredAnalysisType === 'arc-length'
+  if (shellAnalysis && elements.some((element) => element.type === SHELL4_ELEMENT_TYPE.id)) {
     warnings.push({
       code: 'shell-linear-in-nonlinear-static',
       message:
-        '几何非线性只作用于梁柱（共旋单元）；板/墙仍按小位移线性壳计算（内核 Newton 路径只调 tangent，geometric_stiffness 仅用于屈曲）。' +
-        '若要板墙大位移，需内核新增共旋壳。',
+        declaredAnalysisType === 'arc-length'
+          ? '弧长法（arc-length）只跟踪梁柱（共旋单元）的几何非线性路径；板/墙仍按小位移线性壳计算' +
+            '（内核弧长 / Newton 路径只调 tangent，geometric_stiffness 仅用于屈曲），' +
+            '它们的刚度不随加载步更新——路径里的板墙响应只在该假定下成立。' +
+            '若要板墙大位移，需内核新增共旋壳。'
+          : '几何非线性只作用于梁柱（共旋单元）；板/墙仍按小位移线性壳计算' +
+            '（内核 Newton 路径只调 tangent，geometric_stiffness 仅用于屈曲）。' +
+            '若要板墙大位移，需内核新增共旋壳。',
     })
   }
 
@@ -5447,6 +5480,105 @@ function pDeltaAnalysisOptions(
     pDelta: {
       ...(maxIter === undefined ? {} : { maxIter }),
       ...(tolerance === undefined ? {} : { tolerance }),
+    },
+  }
+}
+
+/**
+ * 派生弧长法参数：**只转写与 IR 缺省值不同的项**。
+ *
+ * 与 {@link pDeltaAnalysisOptions} 同一套归一化口径：四项都有 IR 契约里的缺省值
+ * （`DEFAULT_ARCLENGTH`：100 / 50 / 1e-8 / 0.1），显式抄一遍缺省值与省略它物理上
+ * 完全等价，不能因此产生第二个 `inputHash`（同一份物理模型不应因写法不同而缓存失效）。
+ *
+ * 非法值在这里显式失败，不交给内核猜：内核把 `maxSteps/maxIter ≤ 0` 解释为"用缺省"、
+ * 把 `tolerance ≤ 0` 也退回缺省、把 `psi ≤ 0 / 非有限` 退回 0.1——静默替换用户
+ * 写下的配置会让"路径为什么是这样"再也说不清。
+ */
+function arcLengthAnalysisOptions(
+  config: AnalysisConfig | undefined,
+): { arcLength: ArcLengthSettings } | undefined {
+  // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束，按 unknown 逐项检查。
+  const settings: unknown = config?.arcLength
+  if (settings === undefined || settings === null) return undefined
+  if (!isRecord(settings)) {
+    throw new Error(
+      `analysis-arc-length-invalid: analysisConfig.arcLength=${describeValue(settings)} 非法：` +
+        '必须是对象 { maxSteps?（≥ 1 的整数）, maxIter?（≥ 1 的整数）, ' +
+        'tolerance?（正的有限数）, psi?（正的有限数） }，或整个省略以使用缺省值。',
+    )
+  }
+  const rawMaxSteps: unknown = settings['maxSteps']
+  const rawMaxIter: unknown = settings['maxIter']
+  const rawTolerance: unknown = settings['tolerance']
+  const rawPsi: unknown = settings['psi']
+  if (
+    rawMaxSteps !== undefined &&
+    (typeof rawMaxSteps !== 'number' || !Number.isInteger(rawMaxSteps) || rawMaxSteps < 1)
+  ) {
+    throw new Error(
+      `analysis-arc-length-max-steps-invalid: analysisConfig.arcLength.maxSteps=` +
+        `${describeValue(rawMaxSteps)} 非法：必须是 ≥ 1 的整数（最多走多少个路径点）；` +
+        '0 / 负数 / 小数 / NaN 会被内核静默当作缺省 100。',
+    )
+  }
+  if (
+    rawMaxIter !== undefined &&
+    (typeof rawMaxIter !== 'number' || !Number.isInteger(rawMaxIter) || rawMaxIter < 1)
+  ) {
+    throw new Error(
+      `analysis-arc-length-max-iter-invalid: analysisConfig.arcLength.maxIter=` +
+        `${describeValue(rawMaxIter)} 非法：必须是 ≥ 1 的整数（每个路径点的 Newton 迭代上限）。`,
+    )
+  }
+  if (
+    rawTolerance !== undefined &&
+    (typeof rawTolerance !== 'number' || !Number.isFinite(rawTolerance) || rawTolerance <= 0)
+  ) {
+    throw new Error(
+      `analysis-arc-length-tolerance-invalid: analysisConfig.arcLength.tolerance=` +
+        `${describeValue(rawTolerance)} 非法：必须是正的有限数（每个路径点的残差相对容差）。`,
+    )
+  }
+  if (
+    rawPsi !== undefined &&
+    (typeof rawPsi !== 'number' || !Number.isFinite(rawPsi) || rawPsi <= 0)
+  ) {
+    throw new Error(
+      `analysis-arc-length-psi-invalid: analysisConfig.arcLength.psi=` +
+        `${describeValue(rawPsi)} 非法：必须是正的有限数（首个增量步的载荷因子，经验值 0.05–0.2）；` +
+        '0 / 负数 / NaN 会被内核静默当作缺省 0.1。',
+    )
+  }
+  // **归一化**：等于缺省值的项不写，空对象 / 全部等于缺省 → 不写 analysisOptions。
+  const maxSteps =
+    rawMaxSteps === undefined || rawMaxSteps === DEFAULT_ARCLENGTH.maxSteps
+      ? undefined
+      : rawMaxSteps
+  const maxIter =
+    rawMaxIter === undefined || rawMaxIter === DEFAULT_ARCLENGTH.maxIter
+      ? undefined
+      : rawMaxIter
+  const tolerance =
+    rawTolerance === undefined || rawTolerance === DEFAULT_ARCLENGTH.tolerance
+      ? undefined
+      : rawTolerance
+  const psi =
+    rawPsi === undefined || rawPsi === DEFAULT_ARCLENGTH.psi ? undefined : rawPsi
+  if (
+    maxSteps === undefined &&
+    maxIter === undefined &&
+    tolerance === undefined &&
+    psi === undefined
+  ) {
+    return undefined
+  }
+  return {
+    arcLength: {
+      ...(maxSteps === undefined ? {} : { maxSteps }),
+      ...(maxIter === undefined ? {} : { maxIter }),
+      ...(tolerance === undefined ? {} : { tolerance }),
+      ...(psi === undefined ? {} : { psi }),
     },
   }
 }
