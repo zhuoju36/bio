@@ -112,7 +112,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v21',
+    'default/v22',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
@@ -121,7 +121,8 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
       'v18 = 文档层 P-Δ 迭代参数（analysisConfig.pDelta）转写进 analysisOptions.pDelta；' +
       'v19 = 文档层塑性铰（plasticHinge）在 nonlinear-static 下派生 frame3d-plastic；' +
       'v20 = 塑性截面模量 WplU/WplV 进入 props（形状公式 / 显式 properties）；' +
-      'v21 = P-Δ 参数等于缺省值时不写进 IR（省略与显式缺省同哈希）',
+      'v21 = P-Δ 参数等于缺省值时不写进 IR（省略与显式缺省同哈希）；' +
+      'v22 = 双向板虚面导荷改为真实折线（折点切分梁单元 + ElementLoad.ramp 两端集度）',
   )
 })
 
@@ -880,7 +881,10 @@ test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（
 
   assert.equal(shell.model.elements.length, 5, '结构板派生 shell4，四梁仍有 frame3d')
   assert.equal(shell.model.elements[0]?.type, 'shell4')
-  assert.equal(virtual.model.elements.length, 4, '虚面不派生单元')
+  // 6×4 双向板：**有面荷载时**长边按折点 2 / 4 切成 3 段、短边按跨中切成 2 段，
+  // 四根梁共 3+2+3+2 = 10 个 frame3d 单元；虚面本身始终不派生单元。
+  // 没有荷载工况时不切分（折点只在真的有虚面导荷时才有意义）。
+  assert.equal(virtual.model.elements.length, 4, '无荷载：虚面不派生单元，四根梁各一段')
   assert.ok(virtual.model.elements.every((element) => element.type === 'frame3d'))
   assert.deepEqual(shell.memberToElements.get(1), [1])
   assert.equal(virtual.memberToElements.get(1), undefined)
@@ -893,11 +897,16 @@ test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（
   assert.equal(shellLoads.length, 1, '结构板：一条壳面荷载')
   assert.equal(shellLoads[0]?.element, 1)
   assert.deepEqual([...shellLoads[0]!.components], [0, 0, -10_000], '壳法向压力（水平板 n_z=1）')
-  assert.equal(virtualLoads.length, 4, '虚面：四条边梁各一条线荷载')
+  assert.equal(virtualLoads.length, 10, '虚面：四条边梁按折点细分后每段一条线荷载')
+  assert.equal(
+    virtualLoaded.model.elements.length,
+    10,
+    '有双向虚面导荷时，四根梁按荷载折点切成 3+2+3+2 = 10 段',
+  )
   assert.deepEqual(
     virtualLoads.map((load) => load.element).sort((a, b) => a - b),
-    [1, 2, 3, 4],
-    '虚面不再有壳单元荷载，四根梁各有一条',
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    '虚面不再有壳单元荷载，每条细分段各有一条',
   )
 
   // 显式 behavior='structural' 与省略 behavior 必须派生出逐位相同的 IR——
@@ -925,12 +934,60 @@ test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（
 })
 
 /**
+ * 某单元在本工况内的**两端**分量之和。
+ *
+ * IR 允许多条 `ElementLoad` 线性叠加；`ramp` 缺省 = 均布（j 端等于 i 端）。
+ * 返回 `start`（i 端）与 `end`（j 端）各 6 个分量，按 IR 契约分别相加。
+ */
+function summedEnds(
+  result: ReturnType<typeof deriveAnalysisModel>,
+  element: number,
+): { readonly start: readonly number[]; readonly end: readonly number[] } {
+  const loads = result.model.loadCases?.[0]?.elementLoads ?? []
+  const start = [0, 0, 0, 0, 0, 0]
+  const end = [0, 0, 0, 0, 0, 0]
+  for (const load of loads) {
+    if (load.element !== element) continue
+    for (let index = 0; index < start.length; index += 1) {
+      const q1 = load.components[index] ?? 0
+      start[index] = (start[index] ?? 0) + q1
+      end[index] = (end[index] ?? 0) + (load.ramp?.[index] ?? q1)
+    }
+  }
+  return { start, end }
+}
+
+/**
+ * 某构件在本工况内沿指定局部分量（1 = qy、2 = qz）的**总荷载**（N）：
+ * 逐段按梯形面积 `(q1 + q2)/2 × 段长` 累加（缺省 ramp 即均布，退化为 `q·L`）。
+ */
+function memberComponentLoad(
+  result: ReturnType<typeof deriveAnalysisModel>,
+  memberId: number,
+  component: 1 | 2,
+): number {
+  const elements = result.memberToElements.get(memberId)
+  if (elements === undefined || elements.length === 0) {
+    throw new Error(`构件 ${memberId} 没有派生单元`)
+  }
+  let total = 0
+  for (const element of elements) {
+    const { start, end } = summedEnds(result, element)
+    const q1 = start[component] ?? 0
+    const q2 = end[component] ?? 0
+    total += ((q1 + q2) / 2) * elementLength(result, element)
+  }
+  return total
+}
+
+/**
  * 某构件在本工况内导出的**全局方向合力**（N）：Σ(q̄·长度)，q̄ 由局部 qy/qz
  * 按 `defaultSectionFrame` 的横向轴还原。
  *
  * 默认规则下 frame3d 的局部 y/z 就是 `defaultSectionFrame` 的 u/v（与 femrs
  * `local_axes` 一致），所以这个和就是荷载的真实合力；它也是"导荷总量守恒"的
  * 独立验算口径——不是把派生代码里的中间量抄回来。
+ * 每段取两端集度的**平均**（梯形 / 三角形段 `∫q = (q1+q2)/2·L`）。
  */
 function globalResultant(
   result: ReturnType<typeof deriveAnalysisModel>,
@@ -942,19 +999,23 @@ function globalResultant(
     const elements = result.memberToElements.get(member.id)
     if (elements === undefined || elements.length === 0) continue
     const frame = defaultSectionFrame(member)
-    // 变截面细分后每段各有一条荷载，逐段按该段长度累加（单段构件即原口径）。
+    // 细分后每段各有一条荷载，逐段按该段长度累加（单段构件即原口径）。
     for (const element of elements) {
-      const [qy = 0, qz = 0] = [
-        summedComponents(result, element)[1],
-        summedComponents(result, element)[2],
-      ]
+      const { start, end } = summedEnds(result, element)
+      const qy = ((start[1] ?? 0) + (end[1] ?? 0)) / 2
+      const qz = ((start[2] ?? 0) + (end[2] ?? 0)) / 2
       total += (qy * frame.u[direction] + qz * frame.v[direction]) * elementLength(result, element)
     }
   }
   return total
 }
 
-/** 某构件在本工况内某个局部分量之和（IR 允许多条 ElementLoad 叠加）。 */
+/**
+ * 某构件**首段 i 端**的局部分量之和。
+ *
+ * 只适用于"整根构件同一个集度"的用例（单向板 / 均布线荷载）：双向板会按折点
+ * 切分、各段集度不同，请改用 {@link summedEnds} / {@link memberComponentLoad}。
+ */
 function localComponent(
   result: ReturnType<typeof deriveAnalysisModel>,
   memberId: number,
@@ -964,8 +1025,7 @@ function localComponent(
   if (elements === undefined || elements.length === 0) {
     throw new Error(`构件 ${memberId} 没有派生单元`)
   }
-  // 变截面细分后每段施加同一集度（N/m），首段即代表整根构件的集度。
-  return summedComponents(result, elements[0]!)[component] ?? 0
+  return summedEnds(result, elements[0]!).start[component] ?? 0
 }
 
 /** 单元长度（由 IR 结点坐标算，不回头读文档层）。 */
@@ -980,7 +1040,7 @@ function elementLength(result: ReturnType<typeof deriveAnalysisModel>, elementId
   return Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])
 }
 
-test('导荷（单向板 b/a=3）：只加载两条长边，每条 q·a/2，合力 = q·A', () => {
+test('导荷（单向板 b/a=3）：只加载两条长边，每条 q·a/2，均布不切分，合力 = q·A', () => {
   // 9 m × 3 m：a = 3（短边），b = 9（长边），b/a = 3 ≥ 2 → 单向板。
   // 长边 = 边 1-2（member 2，底）与边 3-4（member 4，顶），各分到总荷载一半。
   const model = rectangularVirtualModel(9, 3)
@@ -997,55 +1057,113 @@ test('导荷（单向板 b/a=3）：只加载两条长边，每条 q·a/2，合�
   assert.equal(localComponent(result, 5, 1), 0)
   assert.equal(localComponent(result, 5, 2), 0)
 
+  // **单向板回归**：不切分单元、不写 ramp，IR 形状与改造前逐位一致。
+  for (const memberId of [2, 3, 4, 5]) {
+    assert.equal(result.memberToElements.get(memberId)?.length, 1, `构件 ${memberId} 不应被切分`)
+  }
+  const loads = result.model.loadCases?.[0]?.elementLoads ?? []
+  assert.equal(loads.length, 2, '两条长边各一条均布线荷载（短边没有荷载）')
+  for (const load of loads) {
+    assert.equal(load.ramp, undefined, '单向板保持均布：不写 ramp，IR 与改造前逐位一致')
+    assert.deepEqual(summedComponents(result, load.element), [0, 0, expectedLong, 0, 0, 0])
+  }
+
   // 合力 = 2 × (−15000 × 9) = −270000 = q·A（A = 27 m²）。
   relative(globalResultant(result, model, 2), q * a * b, 1e-12, '单向板导荷合力')
 })
 
-test('导荷（双向板正方形）：4 条边各 q·a/4，合力 = q·A（1e-12）', () => {
+test('导荷（双向板正方形）：每条边切成两段三角形（峰值 q·a/2），合力 = q·A（1e-12）', () => {
   const model = rectangularVirtualModel(4, 4)
   const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
   const q = -10_000
   const a = 4
+  const peak = (q * a) / 2 // −20000 N/m：短边方向的屈服线峰值
 
   for (const memberId of [2, 3, 4, 5]) {
-    assert.equal(
-      localComponent(result, memberId, 2),
-      (q * a) / 4,
-      `正方形板每条边的均布线荷载应为 q·a/4，构件 ${memberId}`,
-    )
+    const elements = result.memberToElements.get(memberId)
+    assert.ok(elements !== undefined, `构件 ${memberId} 应派生单元`)
+    assert.equal(elements.length, 2, `正方形板的边按跨中折点切成两段，构件 ${memberId}`)
+    // 第一段：0 → peak；第二段：peak → 0（三角形）。
+    const first = summedEnds(result, elements[0]!)
+    assert.equal(first.start[2], 0, `构件 ${memberId} 第一段 i 端集度为 0`)
+    assert.equal(first.end[2], peak, `构件 ${memberId} 第一段 j 端集度为 q·a/2`)
+    const second = summedEnds(result, elements[1]!)
+    assert.equal(second.start[2], peak)
+    assert.equal(second.end[2], 0)
+    // 每段长 a/2，三角形面积 = peak·a/4 = q·a²/4（与等效均布的合力相同）。
+    assert.equal(elementLength(result, elements[0]!), a / 2)
+    relative(memberComponentLoad(result, memberId, 2), (q * a * a) / 4, 1e-12, `构件 ${memberId} 合力`)
   }
+
+  // 峰值集度（不是等效均布 q·a/4）：这是"真实折线"与旧版的关键差别。
+  assert.equal((q * a) / 2, -20_000)
   relative(globalResultant(result, model, 2), q * a * a, 1e-12, '正方形双向板合力')
 })
 
-test('导荷（双向板 b/a=1.5）：长边 q·a·(2b−a)/(4b)、短边 q·a/4，合力 = q·A（1e-12）', () => {
+test('导荷（双向板 b/a=1.5）：长边梯形（峰值 q·a/2）、短边三角形，按折点切成 3 / 2 段', () => {
   // 6 m × 4 m：a = 4（短边），b = 6（长边），b/a = 1.5 < 2 → 双向板。
   const model = rectangularVirtualModel(6, 4)
   const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
   const q = -10_000
   const a = 4
   const b = 6
+  const peak = (q * a) / 2 // −20000 N/m
 
-  const expectedLong = (q * a * (2 * b - a)) / (4 * b) // −13333.33… N/m（长边 2、4）
-  const expectedShort = (q * a) / 4 // −10000 N/m（短边 3、5）
-  assert.equal(localComponent(result, 2, 2), expectedLong)
-  assert.equal(localComponent(result, 4, 2), expectedLong)
-  assert.equal(localComponent(result, 3, 2), expectedShort)
-  assert.equal(localComponent(result, 5, 2), expectedShort)
+  // 长边（构件 2、4）：折点在 a/2 = 2 m 与 b−a/2 = 4 m → 三段 2/2/2。
+  for (const memberId of [2, 4]) {
+    const elements = result.memberToElements.get(memberId)
+    assert.ok(elements !== undefined)
+    assert.equal(elements.length, 3, `长边（构件 ${memberId}）切成三段`)
+    const ends = elements.map((element) => summedEnds(result, element))
+    assert.deepEqual(
+      ends.map((pair) => [pair.start[2], pair.end[2]]),
+      [
+        [0, peak],
+        [peak, peak],
+        [peak, 0],
+      ],
+      `构件 ${memberId}：三角形 / 均布 / 三角形的三段折线`,
+    )
+    // 长边合力 = 等效均布 × b = q·a·(2b−a)/4 = −80000 N。
+    relative(
+      memberComponentLoad(result, memberId, 2),
+      (q * a * (2 * b - a)) / 4,
+      1e-12,
+      `长边（构件 ${memberId}）合力`,
+    )
+  }
 
-  // 手算合力：2×(−13333.33×6) + 2×(−10000×4) = −240000 = q·A（A = 24）。
-  const handTotal = 2 * expectedLong * b + 2 * expectedShort * a
-  relative(handTotal, q * a * b, 1e-12, '手算长边/短边合力')
+  // 短边（构件 3、5）：跨中一个折点 → 两段三角形。
+  for (const memberId of [3, 5]) {
+    const elements = result.memberToElements.get(memberId)
+    assert.ok(elements !== undefined)
+    assert.equal(elements.length, 2, `短边（构件 ${memberId}）切成两段`)
+    const ends = elements.map((element) => summedEnds(result, element))
+    assert.deepEqual(
+      ends.map((pair) => [pair.start[2], pair.end[2]]),
+      [
+        [0, peak],
+        [peak, 0],
+      ],
+    )
+    relative(memberComponentLoad(result, memberId, 2), (q * a * a) / 4, 1e-12, `短边（构件 ${memberId}）合力`)
+  }
+
   relative(globalResultant(result, model, 2), q * a * b, 1e-12, '双向板导荷合力')
 })
 
-test('导荷：荷载按工况对样式的系数缩放（factor = 0.5 时线荷载减半）', () => {
+test('导荷：荷载按工况对样式的系数缩放（factor = 0.5 时峰值集度减半）', () => {
   const model = rectangularVirtualModel(4, 4)
   const result = deriveAnalysisModel({
     ...model,
     ...surfaceCase(-10_000, { factor: 0.5 }),
   })
+  const peak = -10_000 // q×系数 = −5000 N/m² → 峰值 q·a/2 = −10000 N/m
   for (const memberId of [2, 3, 4, 5]) {
-    assert.equal(localComponent(result, memberId, 2), -5000)
+    const elements = result.memberToElements.get(memberId)
+    assert.ok(elements !== undefined)
+    assert.equal(summedEnds(result, elements[0]!).end[2], peak, `构件 ${memberId} 的峰值随系数缩放`)
+    assert.equal(summedEnds(result, elements[1]!).start[2], peak)
   }
 })
 
@@ -1123,12 +1241,24 @@ test('导荷：相邻两块虚面共享一根梁时逐条累加（同一梁上�
   }
   const result = deriveAnalysisModel(model)
 
-  // 每块板都是 6×4 的双向板：共享边是短边，各分到 q·a/4 = −10000 N/m。
-  assert.equal(
-    localComponent(result, 9, 2),
-    -20_000,
-    '同一根梁被两块虚面加载：−10000 + (−10000) = −20000 N/m',
+  // 每块板都是 6×4 的双向板：共享边是短边，各段三角形叠加后跨中峰值为
+  // 2 × q·a/2 = −40000 N/m。两侧折点都在跨中，**并集**仍是一个切点 → 两段。
+  const shared = result.memberToElements.get(9)
+  assert.ok(shared !== undefined)
+  assert.equal(shared.length, 2, '两侧虚面的折点取并集：同一位置只切一次')
+  assert.deepEqual(
+    shared.map((element) => {
+      const pair = summedEnds(result, element)
+      return [pair.start[2], pair.end[2]]
+    }),
+    [
+      [0, -40_000],
+      [-40_000, 0],
+    ],
+    '共享梁两端三角形叠加：跨中 −20000 + (−20000) = −40000 N/m',
   )
+  // 共享梁总荷载 = 两块板各自短边合力之和 = 2 × q·a²/4 = −80000 N。
+  relative(memberComponentLoad(result, 9, 2), -80_000, 1e-12, '共享梁总荷载')
   relative(globalResultant(result, model, 2), -10_000 * 48, 1e-12, '两块虚面的总合力')
 })
 
@@ -1150,8 +1280,26 @@ test('导荷：与用户显式 LineLoad 共存时按分量累加，不报冲突'
     ],
     loadCases: [{ id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] }],
   })
-  assert.equal(localComponent(result, 2, 2), -12_000, '虚面 −10000 + 显式 −2000')
-  assert.equal(localComponent(result, 3, 2), -10_000, '其他边只有虚面荷载')
+  const bottom = result.memberToElements.get(2)
+  assert.ok(bottom !== undefined)
+  // 底边梁被虚面切成两段；显式 LineLoad 按同一口径施加到**每一段**（均布 −2000），
+  // 所以每段两端都叠加 −2000，与虚面的三角形（0 ↔ −20000）相加。
+  assert.deepEqual(
+    bottom.map((element) => {
+      const pair = summedEnds(result, element)
+      return [pair.start[2], pair.end[2]]
+    }),
+    [
+      [-2000, -22_000],
+      [-22_000, -2000],
+    ],
+    '虚面三角形 + 显式均布线荷载：按两端分别相加',
+  )
+  // 其他边只有虚面荷载。
+  const right = result.memberToElements.get(3)
+  assert.ok(right !== undefined)
+  const rightFirst = summedEnds(result, right[0]!)
+  assert.deepEqual([rightFirst.start[2], rightFirst.end[2]], [0, -20_000])
 })
 
 test('导荷（虚墙 local-z）：法向面荷载按边投影到梁/柱，合力 = q·A 且方向正确', () => {
@@ -1188,17 +1336,194 @@ test('导荷（虚墙 local-z）：法向面荷载按边投影到梁/柱，合�
     ...surfaceCase(q, { direction: 'local-z' }),
   })
 
-  // a = 3（竖向短边），b = 4（水平长边）：双向板。
+  // a = 3（竖向短边），b = 4（水平长边）：双向板，峰值 q·a/2 = −3750 N/m。
   // 合力方向 = q × (+n) = (−2500)×(0,−1,0) = (0, +2500 N/m²)，总 +Y 30000 N。
   relative(globalResultant(result, model, 1), -q * 4 * 3, 1e-12, '虚墙导荷合力')
+  const peak = (q * 3) / 2 // −3750
+  // 底边长边（构件 2）：按折点 1.5 / 2.5 切成 1.5 + 1 + 1.5 三段梯形。
   // 底边梁的局部 y 轴 = +Y；force = intensity·n，n = −Y，所以 qy = −intensity。
-  const longIntensity = (q * 3 * (2 * 4 - 3)) / (4 * 4)
-  const shortIntensity = (q * 3) / 4
-  assert.equal(localComponent(result, 2, 1), -longIntensity, '底边长边的 qy')
-  assert.equal(localComponent(result, 3, 2), -shortIntensity, '右柱短边的 qz')
-  assert.ok(
-    Math.abs(localComponent(result, 2, 2)) < 1e-12,
-    '竖墙的 Y 向面荷载在水平梁上没有 qz 分量',
+  const bottom = result.memberToElements.get(2)
+  assert.ok(bottom !== undefined)
+  assert.equal(bottom.length, 3, '长边按梯形折点切成三段')
+  assert.deepEqual(
+    bottom.map((element) => {
+      const pair = summedEnds(result, element)
+      return [pair.start[1], pair.end[1]]
+    }),
+    [
+      [0, -peak],
+      [-peak, -peak],
+      [-peak, 0],
+    ],
+    '底边长边的 qy 三段折线',
+  )
+  // 右柱短边（构件 3）：跨中折点 → 两段三角形，qz = −intensity。
+  const right = result.memberToElements.get(3)
+  assert.ok(right !== undefined)
+  assert.equal(right.length, 2, '短边按跨中折点切成两段')
+  assert.deepEqual(
+    right.map((element) => {
+      const pair = summedEnds(result, element)
+      return [pair.start[2], pair.end[2]]
+    }),
+    [
+      [0, -peak],
+      [-peak, 0],
+    ],
+    '右柱短边的 qz 两段折线',
+  )
+  for (const element of bottom) {
+    const pair = summedEnds(result, element)
+    assert.ok(
+      Math.abs(pair.start[2] ?? 0) < 1e-12 && Math.abs(pair.end[2] ?? 0) < 1e-12,
+      '竖墙的 Y 向面荷载在水平梁上没有 qz 分量',
+    )
+  }
+})
+
+test('导荷（单向板回归）：IR 与改造前逐位一致（哈希 643ad485）', () => {
+  // 单向板（b/a = 3）：改造前后都不切分、都只写一条均布荷载。
+  // 这个哈希用同一个 `hashAnalysisModel` 在改造前的 derive（git 4a1614a，v21）
+  // 与本实现上分别算过，都是 643ad485 —— 逐位一致的证据，不是"看起来没改"。
+  const model = rectangularVirtualModel(9, 3)
+  const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
+  assert.equal(hashAnalysisModel(result.model), '643ad485')
+})
+
+test('导荷（双向板 + 变截面梁）：桩号与导荷折点取并集，各段分别取段中点截面', () => {
+  // 6×4 双向板，底边长边（构件 2）同时是**变截面梁**：
+  //  - 变截面：缺省 taperSegments = 4 → 桩号 0、0.25、0.5、0.75、1；
+  //  - 导荷长边折点：a/2 = 2 m、b−a/2 = 4 m → 参数 1/3、2/3。
+  // 两组合并后 7 个参数 → 6 段：每一段既在同一个变截面段内、又在图式的一个
+  // 线性区间内。总荷载必须仍等于长边合力 q·a·(2b−a)/4。
+  const base = rectangularVirtualModel(6, 4)
+  const model: StructModel = {
+    ...base,
+    sections: [BEAM_SECTION, VIRTUAL_SECTION, TAPER_ROOT_SECTION, TAPER_TIP_SECTION],
+    members: base.members.map((member) =>
+      member.id === 2
+        ? {
+            id: 2,
+            kind: 'beam',
+            materialId: 6,
+            points: member.points,
+            taper: {
+              kind: 'linear' as const,
+              stations: [
+                { at: 0, sectionId: 11 },
+                { at: 1, sectionId: 12 },
+              ],
+            },
+          }
+        : member,
+    ),
+  }
+  const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
+  const tapered = result.memberToElements.get(2)
+  assert.ok(tapered !== undefined)
+  assert.equal(tapered.length, 6, '4 个变截面段 + 2 个导荷折点 → 6 段')
+  // 6 段都施加了荷载，且总荷载 = −80000 N（长边合力，与等效均布相同）。
+  relative(memberComponentLoad(result, 2, 2), -80_000, 1e-12, '变截面 + 导荷的总荷载')
+  const first = summedEnds(result, tapered[0]!)
+  const last = summedEnds(result, tapered[tapered.length - 1]!)
+  assert.equal(first.start[2], 0, '长边端部集度为 0（三角形起点）')
+  assert.equal(last.end[2], 0, '长边末端集度为 0（三角形终点）')
+  assert.equal(
+    result.warnings.length,
+    0,
+    '两端同为矩形截面：走尺寸插值，不应有"特性插值近似"的 warning',
+  )
+})
+
+test('导荷：切分结点按 nodeKey 与既有结点合并（柱端落在梁跨中不新建结点）', () => {
+  // 4×4 正方形板：四条边梁都被跨中折点切成两段。在底边梁的跨中点 (2,0,0)
+  // 加一根柱，柱的 i 端必须复用梁的细分结点，而不是造一个坐标重合的新结点。
+  const base = rectangularVirtualModel(4, 4)
+  const model: StructModel = {
+    ...base,
+    members: [
+      ...base.members,
+      { id: 6, kind: 'column', sectionId: 5, materialId: 6, points: [[2, 0, 0], [2, 0, 3]] },
+    ],
+  }
+  const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
+  const bottomNodes = result.memberToNodes.get(2)
+  const columnNodes = result.memberToNodes.get(6)
+  assert.ok(bottomNodes !== undefined && columnNodes !== undefined)
+  assert.equal(bottomNodes.length, 3, '底边梁切成两段：3 个结点')
+  assert.equal(columnNodes[0], bottomNodes[1], '柱 i 端与梁跨中结点必须是同一个结点 id')
+  // 4 个角点 + 4 条梁的跨中点 + 柱顶 = 9 个结点（没有重复的重合结点）。
+  assert.equal(result.model.nodes.length, 9)
+  // 9 个单元：4 根梁各 2 段 + 1 根柱；柱不属于任何虚面边，所以没有导荷。
+  assert.equal(result.model.elements.length, 9)
+  const columnElement = result.memberToElements.get(6)?.[0]
+  assert.ok(columnElement !== undefined)
+  assert.equal(
+    result.model.loadCases?.[0]?.elementLoads?.some((load) => load.element === columnElement),
+    false,
+    '柱不在虚面边上：不应分到任何导荷',
+  )
+})
+
+test('导荷：单构件切分超过 8 段时显式失败（不静默少切、不静默摊平）', () => {
+  // 四块不同宽度的竖墙共用同一根柱（x = 0、高 8 m）：每块墙的竖向长边都在
+  // 同一根柱上留下两个折点，折点并集达 8 个 → 9 段，超过上限 8 段。
+  // 这是"共边虚面数量线性推高段数"的最短构造；派生必须显式失败。
+  const wall = (id: number, width: number): StructMember => ({
+    id,
+    kind: 'wall',
+    behavior: 'load-only',
+    sectionId: 8,
+    materialId: 6,
+    points: [
+      [0, 0, 0],
+      [width, 0, 8],
+    ],
+    corners: [
+      [0, 0, 0],
+      [width, 0, 0],
+      [width, 0, 8],
+      [0, 0, 8],
+    ],
+  })
+  const chain = [0, 2.5, 5, 6, 7, 7.5]
+  const members: StructMember[] = [wall(1, 5), wall(2, 6), wall(3, 7), wall(4, 7.5)]
+  for (let index = 0; index + 1 < chain.length; index += 1) {
+    const from = chain[index]
+    const to = chain[index + 1]
+    if (from === undefined || to === undefined) continue
+    // 底边与顶边的梁链（z = 0 / z = 8）。
+    members.push({ id: 100 + index, kind: 'beam', sectionId: 5, materialId: 6, points: [[from, 0, 0], [to, 0, 0]] })
+    members.push({ id: 200 + index, kind: 'beam', sectionId: 5, materialId: 6, points: [[from, 0, 8], [to, 0, 8]] })
+  }
+  // 每块墙的两条竖边各一根柱：x = 0（四块共用）、5、6、7、7.5。
+  const columnXs = [0, 5, 6, 7, 7.5]
+  for (const [index, x] of columnXs.entries()) {
+    members.push({ id: 300 + index, kind: 'column', sectionId: 5, materialId: 6, points: [[x, 0, 0], [x, 0, 8]] })
+  }
+  const model: StructModel = {
+    name: '四块虚墙共用一根柱',
+    sections: [BEAM_SECTION, VIRTUAL_SECTION],
+    materials: [C30],
+    members,
+    patterns: [
+      {
+        id: 10,
+        name: '墙荷载',
+        kind: 'live',
+        loads: [1, 2, 3, 4].map((member) => ({
+          kind: 'surface' as const,
+          member,
+          direction: 'global-Z' as const,
+          q: -10_000,
+        })),
+      },
+    ],
+    loadCases: [{ id: 10, name: '墙荷载', patterns: [{ patternId: 10, factor: 1 }] }],
+  }
+  assert.throws(
+    () => deriveAnalysisModel(model),
+    /load-only-split-too-many-segments[\s\S]*超过上限 8 段[\s\S]*共边的多块虚面/,
   )
 })
 
@@ -2218,7 +2543,8 @@ test(
       ],
     }
     const derived = deriveAnalysisModel(model)
-    assert.equal(derived.model.elements.length, 4, '虚面不派生单元，只有四根梁')
+    // 6×4 双向板：长边 3 段、短边 2 段，四根梁共 10 个 frame3d 单元；虚面不派生单元。
+    assert.equal(derived.model.elements.length, 10, '虚面不派生单元；四根梁按折点细分')
     assert.equal(derived.model.restraints?.length, 4)
 
     const adapter = await loadFemrsAdapter()
@@ -2248,7 +2574,7 @@ test(
     )
     assert.ok(error < 1e-9, `总反力 ${sumZ} 与 q·A=${expected} 不符（相对误差 ${error}）`)
 
-    // ② 四根梁都真的分担了荷载（能读到端力，且不是全零）。
+    // ② 四根梁（共 10 个细分单元）都真的分担了荷载（能读到端力，且不是全零）。
     const endForces = result.localEndForces
     assert.ok(endForces !== undefined, 'femrs 必须返回局部端力')
     const byElement = new Map<number, number[]>()
@@ -2259,13 +2585,19 @@ test(
       if (start === undefined || end === undefined || elementId === undefined) continue
       byElement.set(elementId, Array.from(endForces.values.slice(start, end)))
     }
-    for (const elementId of [1, 2, 3, 4]) {
+    const elementIds = derived.model.elements.map((element) => element.id)
+    assert.equal(elementIds.length, 10)
+    for (const elementId of elementIds) {
       const values = byElement.get(elementId)
-      assert.ok(values !== undefined, `单元 ${elementId}（梁）必须有端力`)
+      assert.ok(values !== undefined, `单元 ${elementId}（梁段）必须有端力`)
       const peak = Math.max(...values.map((value) => Math.abs(value)))
-      assert.ok(peak > 1, `单元 ${elementId}（梁）端力全为零，说明它没有分担导荷`)
+      assert.ok(peak > 1, `单元 ${elementId}（梁段）端力全为零，说明它没有分担导荷`)
     }
-    t.diagnostic(`四根梁的端力量级：${[1, 2, 3, 4].map((id) => Math.max(...(byElement.get(id) ?? [0]).map((value) => Math.abs(value))).toExponential(3)).join(' / ')} N`)
+    t.diagnostic(
+      `各梁段端力量级：${elementIds
+        .map((id) => Math.max(...(byElement.get(id) ?? [0]).map((value) => Math.abs(value))).toExponential(3))
+        .join(' / ')} N`,
+    )
   },
 )
 
