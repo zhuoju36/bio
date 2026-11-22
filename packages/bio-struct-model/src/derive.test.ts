@@ -19,6 +19,7 @@ import type {
   AnalysisModel,
   DocumentLoadCase,
   LoadCaseKind,
+  LoadDirection,
   LoadPattern,
   MaterialDef,
   Point3,
@@ -4503,4 +4504,74 @@ test('回归：dead / live / wind / snow 被引用时可打开、可派生，不
       `${kind} 的荷载照常展开`,
     )
   }
+})
+
+/* ───────── 线荷载方向：local-x（沿杆轴）在派生层提前失败（ADR-0021 §5.6） ───────── */
+
+/**
+ * 单根水平梁 + 一个"单样式工况"夹具：线荷载方向由参数给。
+ *
+ * 梁沿全局 +X，`frame3d` 的局部 x 就是杆轴。用 300×600（Iu ≠ Iv）而不是方截面，
+ * 这样任何"轴系被转 90°"的改动还能在别的用例里被发现；本组只关心方向 → 分量。
+ */
+function lineLoadOnBeam(direction: LoadDirection): StructModel {
+  return {
+    name: '线荷载方向',
+    sections: [BEAM_SECTION],
+    materials: [C30],
+    members: [
+      { id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+    ],
+    patterns: [
+      {
+        id: 10,
+        name: '恒载样式',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 1, direction, q: -8000 }],
+      },
+    ],
+    loadCases: [{ id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] }],
+  }
+}
+
+test('local-x 线荷载在派生层显式失败（不等 IR 校验的 element-load-component-unsupported）', () => {
+  // 若这条约定被破坏，本测试会怎样失败：
+  //  - 派生层若退回"照原样产出 IR"（删掉守卫），`deriveAnalysisModel` 不再抛错，
+  //    这里会以"Missing expected exception"变红；
+  //  - 若守卫写成"任何类型都拒绝 local-x"而不是查 `supportedLoadComponents`，
+  //    将来内核接通 qx 时，`line-load-axial-supported` 那条（求解器包）会红；
+  //  - 若错误消息丢掉出路（等效结点力 / local-y / local-z），下面的正则匹配会红。
+  assert.throws(
+    () => deriveAnalysisModel(lineLoadOnBeam('local-x')),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      // 消息必须说明"为什么"（内核没有轴向入口）、点名类型与它声明的分量、给出出路。
+      assert.match(error.message, /^line-load-axial-unsupported:/)
+      assert.match(error.message, /沿杆轴/)
+      assert.match(error.message, /frame3d 声明 \[1, 2\]/)
+      assert.match(error.message, /element-load-component-unsupported/)
+      assert.match(error.message, /等效结点力/)
+      assert.match(error.message, /local-y \/ local-z/)
+      return true
+    },
+  )
+})
+
+test('local-y / local-z 线荷载照常派生（守卫只挡轴向分量，不扩大到横向）', () => {
+  // 若这条约定被破坏，本测试会怎样失败：
+  //  - 守卫若把"分量 0 不在声明里"误写成"任何 local-* 都拒绝"，这里会抛错；
+  //  - 若方向 → 分量映射被改（local-y → 0 等），下面的分量下标断言会红。
+  const lateral = deriveAnalysisModel(lineLoadOnBeam('local-y'))
+  assert.deepEqual(
+    lateral.model.loadCases?.[0]?.elementLoads?.[0]?.components,
+    [0, -8000, 0, 0, 0, 0],
+    'local-y 落到分量 1',
+  )
+
+  const vertical = deriveAnalysisModel(lineLoadOnBeam('local-z'))
+  assert.deepEqual(
+    vertical.model.loadCases?.[0]?.elementLoads?.[0]?.components,
+    [0, 0, -8000, 0, 0, 0],
+    'local-z 落到分量 2',
+  )
 })
