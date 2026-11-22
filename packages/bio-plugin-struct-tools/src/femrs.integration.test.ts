@@ -8,8 +8,14 @@ import { Context } from 'cordis'
 
 import { BioService, newGuid, runTool } from '@zhuoju36/bio-sdk'
 import type { ToolDescriptor, ToolExecution, ToolOutcome } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  elementStressExtremes,
+  envelopeElementForces,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
+  AnalysisModel,
   CaseResult,
   DocumentLoadCase,
   ElementLocalEndForces,
@@ -206,6 +212,8 @@ interface RunCase {
   readonly maxReaction?: ExtremumPair
   readonly maxBendingMoment?: EndForceExtremum
   readonly maxAxialForce?: EndForceExtremum
+  /** 给不出端力极值时的原因（缺端力 / 全部单元都不能按局部 12 元组解释）。 */
+  readonly elementForcesNote?: string
 }
 
 /** 工具输出的端力极值：值 + 12 元组下标 + 单元 id + 单位。 */
@@ -485,3 +493,208 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
     await workbench.dispose()
   }
 })
+
+/* ───────────────────── 真机：塑性铰端力 → 应力 / 包络 / 工具 ───────────────────── */
+
+/** 塑性铰悬臂柱：柱底 i 端绕局部 z 的容量 M_y，柱顶沿全局 X 推。 */
+const PLASTIC_STORY_L = 4
+const PLASTIC_STORY_SIDE = 0.4
+const PLASTIC_STORY_E = 2.0e11
+const PLASTIC_STORY_NU = 0.3
+const PLASTIC_STORY_MY = 1.0e5
+const PLASTIC_STORY_ALPHA = 0.02
+/** 柱底弯矩 = P·L = 1.01·M_y ⇒ P = 1.01·M_y/L。
+ *
+ * 取略高于屈服：铰确实出铰（柱底 M > M_y），同时避开 workbench 的稳定性闸门。
+ * 取 1.1 / 1.5 倍时内核报 snapThroughSuspected=true，`struct.run` 会按设计拒绝
+ * 返回结果（不缓存、不发事件）——那属于"结果可用性"判定，不是端力接线问题；
+ * 这里要钉的是"塑性铰的段能从 globalEndForces 流到应力/包络/工具"。
+ */
+const PLASTIC_STORY_LOAD_FACTOR = 1.01
+const PLASTIC_STORY_P = (PLASTIC_STORY_LOAD_FACTOR * PLASTIC_STORY_MY) / PLASTIC_STORY_L
+const PLASTIC_STORY_CASE = '柱顶推出'
+
+/**
+ * 文档层塑性铰柱（`nonlinear-static` + `plasticHinge`）。
+ *
+ * 与 `bio-struct-solver-femrs` 的真机用例同一份力学模型，但走**完整文档链路**
+ * （文档 → 检查 → 派生 → 求解），用来验证"塑性铰的端力在下游三个消费方都能用"。
+ */
+function plasticHingeColumnDocument(): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '塑性铰悬臂柱（struct-tools 真机集成）',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 12,
+    members: [
+      {
+        id: 1,
+        kind: 'column',
+        name: 'C1',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [0, 0, PLASTIC_STORY_L],
+        ],
+        plasticHinge: {
+          // 只让柱底绕局部 z 出铰；其余方向容量取足够大（不屈服）。
+          i: { my: 1.0e12, mz: PLASTIC_STORY_MY },
+          j: { my: 1.0e12, mz: 1.0e12 },
+          alpha: PLASTIC_STORY_ALPHA,
+        },
+      },
+    ],
+    sections: [
+      { id: 2, name: '柱 400×400', shape: 'rect', params: { b: PLASTIC_STORY_SIDE, h: PLASTIC_STORY_SIDE } },
+    ],
+    materials: [
+      { id: 3, name: 'Q235', kind: 'steel', E: PLASTIC_STORY_E, nu: PLASTIC_STORY_NU },
+    ],
+    groups: [],
+    supports: [support(4, 1, 'i')],
+    patterns: [
+      {
+        id: 10,
+        name: PLASTIC_STORY_CASE,
+        kind: 'live',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fx: PLASTIC_STORY_P } }],
+      },
+    ],
+    loadCases: [{ id: 10, name: PLASTIC_STORY_CASE, patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCombinations: [],
+    analysisConfig: {
+      type: 'nonlinear-static',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+  }
+}
+
+test(
+  '真机：塑性铰端力（globalEndForces）经工具/应力/包络各消费一次',
+  { skip: SKIP },
+  async (t) => {
+    const modulePath = FEMRS_PATH
+    if (modulePath === undefined) {
+      t.skip('未找到 femrs 产物')
+      return
+    }
+
+    const ctx = new Context()
+    await ctx.plugin(BioService)
+    const workbench = await ctx.plugin(structWorkbenchPlugin)
+    const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: modulePath })
+    const toolsPlugin = await ctx.plugin(StructToolsPlugin)
+
+    try {
+      ctx.structAnalysis.open(plasticHingeColumnDocument())
+      assert.equal(ctx.structAnalysis.check().ok, true, '塑性铰柱文档不应有 error 级问题')
+
+      const runOutcome = await runTool(ctx.bio.tools.get('struct.run')!, {}, AGENT)
+      const runValue = outcomeValue(runOutcome, 'struct.run') as RunOutput
+      const run = ctx.structAnalysis.result()
+      assert.ok(run !== undefined, 'struct.run 之后应有结果')
+      assert.equal(run.analysisType, 'nonlinear-static')
+      const caseResult = run.result.cases[PLASTIC_STORY_CASE]
+      assert.ok(caseResult !== undefined, `结果里应有一条工况「${PLASTIC_STORY_CASE}」`)
+
+      /* ── 端力确实在 globalEndForces（数值本身与下游口径无关，先取出来） ── */
+      assert.equal(caseResult.localEndForces, undefined, '塑性铰端力不放 localEndForces')
+      const table = caseResult.globalEndForces
+      assert.ok(table !== undefined, '塑性铰的端力必须导出')
+      const start = table.offsets[0]!
+      // 柱底绕局部 z 的端弯矩在 5 号分量。
+      const baseMz = table.values[start + 5]!
+      assert.ok(
+        Math.abs(Math.abs(baseMz) - PLASTIC_STORY_LOAD_FACTOR * PLASTIC_STORY_MY) < 1e-6,
+        `柱底 |Mz| 应 = ${PLASTIC_STORY_LOAD_FACTOR}·M_y = ${PLASTIC_STORY_LOAD_FACTOR * PLASTIC_STORY_MY}，实际 ${baseMz}`,
+      )
+
+      // 应力需要派生 IR；workbench 的 edit 回调给出 store（文档未改，只借用派生）。
+      let captured: AnalysisModel | undefined
+      ctx.structAnalysis.edit((store) => {
+        captured = store.derive().model
+      })
+      const derivedModel = captured
+      assert.ok(derivedModel !== undefined, '应能拿到派生 IR')
+
+      // 三个消费方各用一条子测试：改坏 bases=global 时三条各自变红，
+      // 不会因为"第一条先失败"掩盖另外两条是否经过塑性铰端力。
+      await t.test('工具摘要：塑性铰的 maxBendingMoment 有值（不是 elementForcesNote）', () => {
+        const toolCase = runValue.cases.find((item) => item.caseName === PLASTIC_STORY_CASE)
+        assert.ok(toolCase !== undefined)
+        assert.ok(
+          toolCase.maxBendingMoment !== undefined,
+          `塑性铰的端力必须摘要成 maxBendingMoment，而不是 note：${toolCase.elementForcesNote ?? ''}`,
+        )
+        assert.equal(toolCase.maxBendingMoment.elementId, 1)
+        assert.equal(toolCase.maxBendingMoment.componentIndex, 5)
+        assert.equal(toolCase.elementForcesNote, undefined, '塑性铰能被摘要时不该挂"给不出"的原因')
+        t.diagnostic(
+          `工具：maxBendingMoment=${toolCase.maxBendingMoment.value} N·m` +
+            `（单元 ${toolCase.maxBendingMoment.elementId} 分量 ${toolCase.maxBendingMoment.componentIndex}）`,
+        )
+      })
+
+      await t.test('包络：塑性铰的局部段出逐分量包络（skipped 为空）', () => {
+        const envelope = envelopeElementForces({ [PLASTIC_STORY_CASE]: caseResult })
+        assert.equal(
+          envelope.skipped.length,
+          0,
+          `塑性铰不该被包络跳过：${JSON.stringify(envelope.skipped)}`,
+        )
+        assert.equal(envelope.envelopes.length, 1)
+        const envelopeElement = envelope.envelopes[0]
+        assert.ok(envelopeElement !== undefined)
+        assert.equal(envelopeElement.elementId, 1)
+        assert.equal(envelopeElement.components.length, 12)
+        const baseMzEnvelope = envelopeElement.components[5]
+        assert.ok(baseMzEnvelope !== undefined)
+        assert.equal(baseMzEnvelope.max, baseMz, '单来源包络的 max 必须等于原始端力')
+        assert.equal(baseMzEnvelope.min, baseMz)
+        t.diagnostic(
+          `包络：分量 5 = [${baseMzEnvelope.min}, ${baseMzEnvelope.max}] N·m`,
+        )
+      })
+
+      await t.test('应力：塑性铰的端力能恢复截面应力（σ_max 与 M/W 对拍）', () => {
+        const stress = elementStressExtremes(derivedModel, caseResult)
+        assert.equal(stress.length, 1)
+        const elementStress = stress[0]
+        assert.ok(elementStress !== undefined)
+        assert.equal(
+          elementStress.skipped,
+          undefined,
+          `塑性铰的应力必须能算，实际跳过原因：${elementStress.skipped ?? ''}`,
+        )
+        // 方截面 400×400：W = b·h²/6 = 0.4³/6；σ = M/W（M = 1.01·M_y）。
+        const sectionModulus = (PLASTIC_STORY_SIDE ** 3) / 6
+        const expectedBendingStress =
+          (PLASTIC_STORY_LOAD_FACTOR * PLASTIC_STORY_MY) / sectionModulus
+        assert.ok(
+          Math.abs(Math.abs(elementStress.normalMax) - expectedBendingStress) <
+            1e-6 * expectedBendingStress,
+          `|σ_max| 应 ≈ M/W = ${expectedBendingStress}，实际 ${elementStress.normalMax}`,
+        )
+        assert.ok(elementStress.shearMax > 0)
+        t.diagnostic(
+          `应力：σ_max=${elementStress.normalMax} Pa、τ_max=${elementStress.shearMax} Pa`,
+        )
+      })
+
+    } finally {
+      await toolsPlugin.dispose()
+      await femrs.dispose()
+      await workbench.dispose()
+    }
+  },
+)

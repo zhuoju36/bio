@@ -7,8 +7,9 @@ import type { CaseResult, ElementEndForceBasis } from './solver.ts'
 /**
  * 端力包络测试。
  *
- * 全部是**纯函数**用例：包络只认 `CaseResult.localEndForces`，与求解器无关。
- * 真机端力透传在 `bio-struct-solver-femrs` 的集成测试里单独钉住。
+ * 全部是**纯函数**用例：包络经统一入口 `localBasisEndForces` 取端力
+ * （`localEndForces` 的局部段 + 非线性 `globalEndForces` 里塑性铰的局部段），
+ * 与求解器无关。真机端力透传在工具包的真机集成测试里单独钉住。
  *
  * 夹具默认给出 `frame3d` / `'local'`；需要混合口径时显式写 `type` / `basis`——
  * 这正是新契约要区分的东西，不能靠"整表都当局部"的隐含假设。
@@ -46,6 +47,13 @@ function caseWith(elements: readonly ElementFixture[]): CaseResult {
 /** 单单元、12 分量的结果。 */
 function single(values: readonly number[]): CaseResult {
   return caseWith([{ id: 1, values }])
+}
+
+/** 把夹具组装成**非线性参考工况**的端力结果（globalEndForces）。 */
+function globalCaseWith(elements: readonly ElementFixture[]): CaseResult {
+  const table = caseWith(elements).localEndForces
+  if (table === undefined) throw new Error('夹具生成失败：端力表缺省')
+  return { globalEndForces: table }
 }
 
 test('包络：两工况逐分量取 max/min，并记录各自来源名', () => {
@@ -182,6 +190,93 @@ test('包络：全部单元都不是"局部 frame3d"时 envelopes 为空、skipp
   assert.match(result.skipped[1]?.reason ?? '', /frame3d/, '局部但非 frame3d 也要说清类型')
 })
 
+/* ─────────────── 非线性参考工况（globalEndForces）的局部段 ─────────────── */
+
+test('包络：塑性铰（frame3d-plastic，globalEndForces + bases=local）能出包络', () => {
+  // 塑性铰的端力在 globalEndForces 里，但 bases=local、类型 frame3d-plastic：
+  // 与 frame3d 同分量语义，必须进包络（审计缺陷：之前整条拿不到）。
+  const first = globalCaseWith([
+    { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0], type: 'frame3d-plastic' },
+  ])
+  const second = globalCaseWith([
+    { id: 1, values: [0, 0, 0, 0, -9000, 0, 0, 0, 0, 0, 50, 0], type: 'frame3d-plastic' },
+  ])
+
+  const result = envelopeElementForces({ 第一级: first, 第二级: second })
+
+  assert.deepEqual(result.skipped, [], '塑性铰的局部段不该被跳过')
+  assert.equal(result.envelopes.length, 1)
+  const envelope = result.envelopes[0]
+  assert.ok(envelope !== undefined)
+  assert.equal(envelope.elementId, 1)
+  assert.equal(envelope.components.length, 12)
+  assert.deepEqual(envelope.components[4], {
+    index: 4,
+    max: -6000,
+    maxFrom: '第一级',
+    min: -9000,
+    minFrom: '第二级',
+  })
+})
+
+test('包络：共旋（globalEndForces + bases=global）被跳过并给原因，不混进局部包络', () => {
+  const result = envelopeElementForces({
+    参考工况: globalCaseWith([
+      { id: 1, values: new Array<number>(12).fill(9e9), type: 'frame3d-corotational', basis: 'global' },
+    ]),
+  })
+
+  assert.deepEqual(result.envelopes, [], '全局节点分量不能按局部 12 元组下标取极值')
+  assert.equal(result.skipped.length, 1)
+  const skip = result.skipped[0]
+  assert.ok(skip !== undefined)
+  assert.equal(skip.elementId, 1)
+  assert.match(skip.reason, /全局节点分量/)
+  assert.match(skip.reason, /frame3d-corotational/)
+})
+
+test('包络：同一非线性结果里塑性铰与共旋混用，只包络塑性铰并列出共旋原因', () => {
+  const result = envelopeElementForces({
+    参考工况: globalCaseWith([
+      { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0], type: 'frame3d-plastic' },
+      {
+        id: 2,
+        values: new Array<number>(12).fill(9e9),
+        type: 'frame3d-corotational',
+        basis: 'global',
+      },
+    ]),
+  })
+
+  assert.deepEqual(
+    result.envelopes.map((envelope) => envelope.elementId),
+    [1],
+  )
+  assert.deepEqual(
+    result.skipped.map((item) => item.elementId),
+    [2],
+  )
+  assert.match(result.skipped[0]?.reason ?? '', /全局节点分量/)
+})
+
+test('包络：同一 id 在 local 表标 global、在 global 表标 local 时以可包络的那段出包络', () => {
+  // 两表同时存在是理论边界（理论上不该有）：统一入口过滤后 globalEndForces 的
+  // 局部段胜出。此时不能把这个 id 同时列进 skipped——它确实出了包络。
+  // 夹具助手只产出一张表；这里把同一份夹具分别放进两个字段（`!` 收窄可选字段）。
+  const localTable = caseWith([
+    { id: 1, values: new Array<number>(24).fill(0), type: 'shell4', basis: 'global' },
+  ]).localEndForces!
+  const globalTable = caseWith([
+    { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0], type: 'frame3d-plastic' },
+  ]).localEndForces!
+  const mixed: CaseResult = { localEndForces: localTable, globalEndForces: globalTable }
+
+  const { envelopes, skipped } = envelopeElementForces({ 混合: mixed })
+  assert.equal(envelopes.length, 1)
+  assert.equal(envelopes[0]?.elementId, 1)
+  assert.deepEqual(skipped, [], '已出包络的单元不能同时出现在 skipped 里')
+})
+
 test('包络：bases 长度与 elementIds 不一致时显式失败（不静默按局部读）', () => {
   const broken: CaseResult = {
     localEndForces: {
@@ -253,16 +348,18 @@ test('包络：bases 出现未知口径时显式失败（不把它当 local 继�
   assert.throws(() => envelopeElementForces({ 坏: broken }), /bases\[0\].*非法.*'local' \/ 'global'/)
 })
 
-test('包络：各来源的口径标记不一致时显式失败（不是同一份模型）', () => {
+test('包络：一个来源全是全局分量、另一个有局部段时显式失败（不能悄悄少一个来源）', () => {
+  // 统一入口会把全局分量段过滤掉；来源 B 过滤后没有局部段，A 还有一个——
+  // 这已经不是"同一份模型的各工况"，按下标取 max/min 会张冠李戴，必须失败。
   const local = caseWith([{ id: 1, values: [1, 2] }])
-  const global = caseWith([{ id: 1, values: [1, 2], basis: 'global', type: 'shell4' }])
+  const globalOnly = caseWith([{ id: 1, values: [1, 2], basis: 'global', type: 'shell4' }])
 
   assert.throws(
-    () => envelopeElementForces({ A: local, B: global }),
+    () => envelopeElementForces({ A: local, B: globalOnly }),
     (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /布局不一致/)
-      assert.match(error.message, /口径/)
+      assert.match(error.message, /单元数 0 ≠ 1/)
       return true
     },
   )

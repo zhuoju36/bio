@@ -41,20 +41,20 @@
  *
  * 两者都带 `componentIndex` 与 `elementId`：摘要要能回到原始数组核对，也要能说清
  * "是哪根构件"。**具体的分量含义不在这里猜**：端力表是逐单元带口径的
- * （`bases` / `types`），摘要只对 `basis === 'local' && type === 'frame3d'` 的单元
- * 按 4/5/10/11 与 6 号分量取极值；其余单元（如 shell4 的全局 24 元组）跳过并在
- * `elementForcesNote` 里列出，**不把别的口径/单元类型的分量硬标成弯矩/轴力**。
+ * （`bases` / `types`），摘要经统一入口 `localBasisEndForces` 取端力——线性结果取
+ * `localEndForces` 的局部段、非线性参考工况取 `globalEndForces` 里集中塑性铰的
+ * 局部段——再对 `local + (frame3d | frame3d-plastic)` 的单元按 4/5/10/11 与 6 号
+ * 分量取极值；其余单元（如 shell4、共旋的全局分量）跳过并在 `elementForcesNote`
+ * 里列出，**不把别的口径/单元类型的分量硬标成弯矩/轴力**。
  */
 
 import { defineTool } from '@zhuoju36/bio-sdk'
 import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
-import { summarizeChecks } from '@zhuoju36/bio-struct-analysis'
+import { localBasisEndForces, summarizeChecks } from '@zhuoju36/bio-struct-analysis'
 import type {
   CheckResult,
   CheckSummary,
   CaseResult,
-  ElementLocalEndForces,
-  LocalEndForcesOmission,
 } from '@zhuoju36/bio-struct-analysis'
 import type { AnalysisRun, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
 
@@ -215,6 +215,14 @@ function toExtremumSummary(
 /** frame3d 的单元类型标识（摘要只对它按 4/5/10/11 与 6 号分量取端力极值）。 */
 const FRAME3D_TYPE = 'frame3d'
 
+/** 集中塑性铰的单元类型标识：局部 12 元组，与 frame3d 同分量语义。 */
+const FRAME3D_PLASTIC_TYPE = 'frame3d-plastic'
+
+/** 能否按 frame3d 的局部 12 元组分量下标做端力摘要。 */
+function isFrame3dLocalType(type: string): boolean {
+  return type === FRAME3D_TYPE || type === FRAME3D_PLASTIC_TYPE
+}
+
 /**
  * frame3d 的局部端力元组长度：每端 `[u, v, w, rx, ry, rz]`，共 12。
  *
@@ -262,121 +270,72 @@ interface EndForceSummary {
  * 与位移/反力的摘要同一套原则（见文件头）：只给一个分量 + 下标，不吐整条数组。
  * 四条刻意规则：
  *
- *  - **缺端力与端力为零要分开**：没有 `localEndForces` 时不给极值并说明原因，
- *    绝不补 0（0 是一个合法的内力值）；
- *  - **非线性端力口径逐单元看**：只有 `globalEndForces`（非线性参考工况）时，
- *    明说"该字段当前不摘要"，不能写成"求解器未返回"——后者是错的。
- *    **也不要一律说成"全局节点分量"**：共旋单元是全局、集中塑性铰单元是局部（12 元组），
- *    口径由逐单元的 `bases/types` 决定；
- *  - **逐单元看口径/类型**：只对 `bases[i] === 'local' && types[i] === 'frame3d'`
- *    的单元按 4/5/10/11 与 6 号分量取极值；其余单元（如 shell4 的全局 24 元组）
- *    跳过并在 `note` 里列出来。**不假设整表都是局部 12 元组**；
- *  - **畸形 CSR / 口径标记不猜**：偏移、`bases/types` 与单元 id 对不上时不按下标硬读——
- *    读错的量纲比缺一项更糟；段长不是 12 时也不做分量推断。
+ *  - **缺端力与端力为零要分开**：两个来源都没有可做局部元组解释的段时不给极值
+ *    并说明原因，绝不补 0（0 是一个合法的内力值）；
+ *  - **端力有两个来源**：线性结果在 `localEndForces`、非线性参考工况在
+ *    `globalEndForces`。集中塑性铰的端力在后者、但 `bases=local`（局部 12 元组），
+ *    摘要必须能读到它——只读 `localEndForces` 会把它误报成"没有端力"；
+ *  - **逐单元看口径/类型**：统一入口已过滤全局分量段；这里只对
+ *    `types[i] ∈ {frame3d, frame3d-plastic}` 的单元按 4/5/10/11 与 6 号分量
+ *    取极值；其余单元（如 shell4、共旋）跳过并在 `note` 里列出来。
+ *    **不假设整表都是局部 12 元组**；
+ *  - **畸形 CSR / 口径标记不猜**：统一入口已经拒绝结构不可信的来源；这里仍逐段
+ *    检查段长与有限值，不按下标硬读——读错的量纲比缺一项更糟。
  *
  * 选取规则是 `>`（不是 `>=`）：并列时保留**先出现**的分量，输出稳定可复现。
  */
-function summarizeEndForces(
-  endForces: ElementLocalEndForces | undefined,
-  omission: LocalEndForcesOmission | undefined,
-  globalEndForces: ElementLocalEndForces | undefined,
-): EndForceSummary {
+function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
+  // 统一入口：localEndForces 的局部段 + globalEndForces 里塑性铰的局部段，
+  // 过滤全局分量并按 elementId 合并（详见 solver.ts 的 localBasisEndForces）。
+  const access = localBasisEndForces(caseResult)
+  const endForces = access.table
   if (endForces === undefined) {
-    if (globalEndForces !== undefined) {
-      return {
-        problem:
-          '非线性参考工况的端力（CaseResult.globalEndForces）当前不摘要：' +
-          '该字段的口径逐单元不同（共旋单元为全局节点分量、集中塑性铰单元为局部 12 元组），' +
-          '需按 bases/types 分别解释；需要逐单元极值请用结果层 API（envelopeElementForces / 应力恢复）。\n' +
-          '共旋单元的全局分量需要内核按变形后构形给出局部坐标后才能做局部元组解释',
-      }
-    }
+    const omission = caseResult.localEndForcesOmission
     return {
       problem:
-        omission === undefined
-          ? '该工况没有局部端力（求解器未返回），给不出最大端弯矩/最大轴力'
-          : `该组合没有局部端力：${omission.reason}`,
+        '该工况没有局部端力（localEndForces 与 globalEndForces 里都没有可做局部元组解释的段），' +
+        '给不出最大端弯矩/最大轴力' +
+        (access.missing === undefined ? '' : `：${access.missing}`) +
+        (omission === undefined ? '' : `；${omission.reason}`),
     }
   }
 
   const { values, offsets, elementIds, bases, types } = endForces
   const elementCount = elementIds.length
 
-  // 口径/类型是逐单元的权威解释：长度错位等于把 A 单元的口径标到 B 单元上。
-  // 这属于"表不可信"，不是"跳过某个异口径单元"能兜住的，因此整表不给极值。
-  // 旧缓存/第三方结果可能没有这两个字段：先判数组，给出可读原因而不是 TypeError。
-  const basesLength = Array.isArray(bases) ? bases.length : undefined
-  const typesLength = Array.isArray(types) ? types.length : undefined
-  if (basesLength !== elementCount) {
-    return {
-      problem:
-        `端力表的 bases 长度 ${String(basesLength)} 与单元数 ${elementCount} 不符` +
-        '（字段缺失也按不符处理；契约要求逐单元一个口径标记），' +
-        '无法判断各段坐标，不给出端力极值',
-    }
-  }
-  if (typesLength !== elementCount) {
-    return {
-      problem:
-        `端力表的 types 长度 ${String(typesLength)} 与单元数 ${elementCount} 不符` +
-        '（字段缺失也按不符处理；契约要求逐单元一个类型标记），' +
-        '无法判断分量含义，不给出端力极值',
-    }
-  }
-  if (offsets.length !== elementCount + 1) {
-    return { problem: `端力偏移长度 ${offsets.length} 与单元数 ${elementCount} 不符（应为单元数 + 1），不给出端力极值` }
-  }
-  if (offsets[0] !== 0) {
-    return { problem: `端力偏移首元素为 ${String(offsets[0])}（应为 0），不给出端力极值` }
-  }
-  if (offsets[elementCount] !== values.length) {
-    return {
-      problem:
-        `端力数组长度 ${values.length} 与偏移末元素 ${String(offsets[elementCount])} 不符，` +
-        '不给出端力极值',
-    }
-  }
-
   let maxBendingMoment: EndForceExtremum | undefined
   let maxAxialForce: EndForceExtremum | undefined
-  const skipped: string[] = []
+  // 被统一入口过滤掉的段（全局节点分量、两表冲突段）：原因原样带进摘要，
+  // 保证工具与结果层（应力/包络）对同一份结果给出同一套解释。
+  // 已经被摘要的单元不再列进 skipped：两表同时存在时（理论上不该有），同一 id
+  // 可能在 localEndForces 标 global、又在 globalEndForces 标 local，统一入口会
+  // 把后者收进表——对摘要来说"有数值"才是结论。
+  const summarizedIds = new Set<number>()
+  // 非 frame3d 类型（壳 / 共旋 / 桁架）的单元跳过原因；与统一入口过滤的原因一起汇总。
+  const tableSkips: string[] = []
 
   for (let elementIndex = 0; elementIndex < elementCount; elementIndex++) {
-    // 已确认 offsets.length === elementCount + 1 且末元素 = values.length，
+    // 布局由统一入口保证：offsets.length === elementCount + 1、末元素 = values.length，
     // 下面的下标都在界内；`!` 只为收窄 noUncheckedIndexedAccess。
     const start = offsets[elementIndex]!
     const end = offsets[elementIndex + 1]!
     const elementId = elementIds[elementIndex]!
-    const basis: unknown = bases[elementIndex]
-    const elementType: unknown = types[elementIndex]
-    if (basis !== 'local' && basis !== 'global') {
-      return {
-        problem:
-          `端力表在单元 ${String(elementId)} 处的 bases[${elementIndex}] = ${String(basis)} 非法` +
-          "（只允许 'local' / 'global'），口径不可判定，不给出端力极值",
-      }
-    }
-    if (typeof elementType !== 'string' || elementType.length === 0) {
-      return {
-        problem:
-          `端力表在单元 ${String(elementId)} 处的 types[${elementIndex}] 不是非空字符串` +
-          '（没有单元类型就无法判断分量含义），不给出端力极值',
-      }
-    }
-    if (start > end || end > values.length) {
-      return { problem: `端力偏移在单元 ${String(elementId)} 处不自洽，不给出端力极值` }
-    }
-    if (basis !== 'local' || elementType !== FRAME3D_TYPE) {
+    const elementType = types[elementIndex]!
+    if (!isFrame3dLocalType(elementType)) {
       // 跳过是**有意的**：梁板混合是常态，整表拒绝会让端力摘要不可用；
-      // 但跳过必须可见（见 `note`），不能悄悄把板的分量当成梁的弯矩。
-      skipped.push(`单元 ${String(elementId)}（类型「${elementType}」、口径「${basis}」）`)
+      // 但跳过必须可见（见 `note`），不能悄悄把板/共旋的分量当成梁的弯矩。
+      tableSkips.push(
+        `单元 ${String(elementId)}（类型「${elementType}」、口径「${bases[elementIndex]!}」）：` +
+          '该单元类型的分量含义与 frame3d 不同，不能按 4/5/10/11 与 6 号分量取极值',
+      )
       continue
     }
+    summarizedIds.add(elementId)
     if (end - start !== FRAME3D_END_FORCE_COMPONENTS) {
       return {
         problem:
-          `单元 ${String(elementId)} 是 frame3d / 局部端力，但有 ${end - start} 个分量，` +
-          `不是 frame3d 的 ${FRAME3D_END_FORCE_COMPONENTS} 个；分量含义无法确定，` +
+          `单元 ${String(elementId)} 是 frame3d / frame3d-plastic 局部端力，但有 ${end - start} 个分量，` +
+          `不是 ${FRAME3D_END_FORCE_COMPONENTS} 个；分量含义无法确定，` +
           '因此不给出最大端弯矩/最大轴力（不按下标硬猜）',
       }
     }
@@ -407,11 +366,19 @@ function summarizeEndForces(
     }
   }
 
+  // 去掉句末句号：下面会用「；」拼接并统一补句号，否则会出现「。。」。
+  const filteredSkips = access.skipped
+    .filter((skip) => !summarizedIds.has(skip.elementId))
+    .map((skip) => skip.reason.replace(/。$/, ''))
+  const skipped = [...filteredSkips, ...tableSkips]
+
   if (maxBendingMoment === undefined && maxAxialForce === undefined) {
     return {
       problem:
-        '端力表里没有可摘要的 frame3d 局部端力单元，给不出最大端弯矩/最大轴力：' +
-        `已跳过 ${skipped.length} 个异口径/异类型单元（${skipped.join('、')}）。` +
+        '端力表里没有可摘要的局部 12 元组单元，给不出最大端弯矩/最大轴力：' +
+        (skipped.length === 0
+          ? '端力表为空。'
+          : `已跳过 ${skipped.length} 个不能按局部 12 元组解释的单元：${skipped.join('；')}。`) +
         '全局节点分量或其它单元类型不能用 frame3d 的分量下标解释。',
     }
   }
@@ -423,8 +390,8 @@ function summarizeEndForces(
       ? {}
       : {
           note:
-            `已跳过 ${skipped.length} 个非 frame3d 局部端力单元（${skipped.join('、')}）：` +
-            '端弯矩/轴力极值只统计局部坐标下的 frame3d 分量',
+            `已跳过 ${skipped.length} 个不能按局部 12 元组解释的单元：${skipped.join('；')}。` +
+            '端弯矩/轴力极值只统计局部坐标下的 frame3d / frame3d-plastic 分量',
         }),
   }
 }
@@ -474,11 +441,7 @@ function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
     const problems = [displacement.problem, reaction.problem].filter(
       (problem): problem is string => problem !== undefined,
     )
-    const endForces = summarizeEndForces(
-      caseResult.localEndForces,
-      caseResult.localEndForcesOmission,
-      caseResult.globalEndForces,
-    )
+    const endForces = summarizeEndForces(caseResult)
     const endForcesNote = endForces.problem ?? endForces.note
 
     summaries.push({
@@ -561,17 +524,17 @@ function describeRun(
           (lastResidual === undefined ? '' : `，末步残差 ${formatNumber(lastResidual)}`) +
           `（${runtime}）`,
       )
-      // 非线性参考工况的端力是**全局节点分量**：求解器确实返回了，只是不在
-      // localEndForces 里。这里必须说清"没摘要"与"没返回"的区别，否则会被误读成
-      // "求解器不支持端力"（审计发现 5）。
+      // 非线性参考工况的端力在 globalEndForces 里，但口径**逐单元不同**：
+      // 集中塑性铰是局部 12 元组（已按局部元组摘要），共旋单元是全局节点分量
+      // （不能按局部元组解释）。既不能说"当前不摘要"，也不能说成"求解器未返回"。
       const hasGlobalEndForces = Object.values(run.result.cases ?? {}).some(
         (caseResult) => caseResult.globalEndForces !== undefined,
       )
       if (hasGlobalEndForces) {
         parts.push(
-          '端力在 globalEndForces（非线性参考工况），当前不摘要：' +
-            '该字段口径逐单元不同（共旋=全局节点分量、集中塑性铰=局部 12 元组），' +
-            '要局部内力请按 bases/types 分别解释；共旋单元需内核按变形后构形给局部坐标',
+          '端力在 globalEndForces（非线性参考工况）：口径逐单元不同——' +
+            '集中塑性铰为局部 12 元组（已按局部元组摘要），' +
+            '共旋单元为全局节点分量（不能按局部元组解释，需内核按变形后构形给局部坐标）',
         )
       }
       // 稳定性诊断是"能算但算错"的关键标记：摘要里必须与收敛性并列出现，

@@ -1,12 +1,19 @@
 import type { AnalysisElement, AnalysisModel } from './model.ts'
-import type { CaseResult, ElementLocalEndForces, LocalEndForcesOmission } from './solver.ts'
+import { localBasisEndForces } from './solver.ts'
+import type {
+  CaseResult,
+  ElementLocalEndForces,
+  LocalBasisEndForceSkip,
+  LocalEndForcesOmission,
+} from './solver.ts'
 
 /**
  * 端力 → 截面应力（弹性、线截面假定）的**纯函数结果层**。
  *
  * ## 为什么在 `bio-struct-analysis`，而不是求解器或文档层
  *
- * 应力是**后处理**：输入是求解结果 `CaseResult`（含逐单元局部端力）与单元截面属性，
+ * 应力是**后处理**：输入是求解结果 `CaseResult`（经 {@link localBasisEndForces} 过滤出
+ * 逐单元局部端力：线性表的局部段 + 非线性参考工况里塑性铰的局部段）与单元截面属性，
  * 输出不改变 `SolveResult` 的结构。理由与 `element-forces.ts` 的包络相同——
  * 结果层契约（`CaseResult`）住在本包，放在这里不会有第二份定义；
  * `bio-struct-model` 是文档/派生包，不认识求解结果，不能反向依赖它。
@@ -154,10 +161,11 @@ import type { CaseResult, ElementLocalEndForces, LocalEndForcesOmission } from '
  *
  * ## `skipped` 触发条件（一律可读、可操作，**不产出数值、不当成 0**）
  *
- *  1. `CaseResult.localEndForces` 缺省（求解器没给端力 / 组合因缺端力整条跳过）；
+ *  1. 两个端力来源都没有可做局部元组解释的段（`localEndForces` / `globalEndForces`
+ *     缺省，或来源结构不可信；组合因缺端力整条跳过也在这里）；
  *  2. **该段的端力口径是全局分量**（`bases[i] === 'global'`）：全局节点力/力矩
  *     没有局部转角坐标，不能套 frame3d 的 12 元组公式；
- *  3. 单元类型不是 `frame3d`（壳/实体等的应力恢复是另一套算法）；
+ *  3. 单元类型不是 `frame3d` / `frame3d-plastic`（壳/实体等的应力恢复是另一套算法）；
  *  4. 端力 CSR / `bases` / `types` 自相矛盾（偏移长度、越界、非有限值、口径或
  *     类型标记长度与 `elementIds` 不一致等）；
  *  5. 端力表里没有该单元，或 frame3d 的段长不是 12；
@@ -184,6 +192,21 @@ import type { CaseResult, ElementLocalEndForces, LocalEndForcesOmission } from '
 
 /** femrs `frame3d` 的单元类型标识。 */
 const FRAME3D_TYPE = 'frame3d'
+
+/** femrs 集中塑性铰的单元类型标识。 */
+const FRAME3D_PLASTIC_TYPE = 'frame3d-plastic'
+
+/**
+ * 能否按局部 12 元组公式做应力恢复。
+ *
+ * 集中塑性铰是**小位移材料非线性**，端力与线性 `frame3d` 完全同口径
+ * （局部端面力、12 元组 `[u,v,w,rx,ry,rz]×2`），只是来源字段不同
+ * （在 `CaseResult.globalEndForces` 里，`bases` 标 `local`）。
+ * 因此它和 `frame3d` 共用同一套应力恢复，不需要第二套算法。
+ */
+function isFrame3dLocalType(type: string): boolean {
+  return type === FRAME3D_TYPE || type === FRAME3D_PLASTIC_TYPE
+}
 
 /** frame3d 的局部端力元组长度（`[u,v,w,rx,ry,rz]` × 2）。 */
 const FRAME3D_END_FORCE_COUNT = 12
@@ -352,9 +375,12 @@ export function elementStressExtremes(
   model: AnalysisModel,
   caseResult: CaseResult,
 ): readonly ElementStressExtremes[] {
-  const endForces = caseResult.localEndForces
+  // 统一入口：线性表的局部段 + 非线性参考工况里塑性铰的局部段，两表合并、过滤全局段。
+  // 只读 localEndForces 会让塑性铰（端力在 globalEndForces、bases=local）拿不到端力。
+  const access = localBasisEndForces(caseResult)
+  const endForces = access.table
   if (endForces === undefined) {
-    const reason = describeMissingEndForces(caseResult.localEndForcesOmission)
+    const reason = describeMissingEndForces(caseResult.localEndForcesOmission, access.missing)
     return model.elements.map((element) => skipped(element.id, reason))
   }
 
@@ -378,7 +404,7 @@ export function elementStressExtremes(
   }
 
   return model.elements.map((element) =>
-    elementStress(element, endForces, segmentByElementId, nodeById),
+    elementStress(element, endForces, segmentByElementId, nodeById, access.skipped),
   )
 }
 
@@ -452,38 +478,34 @@ function elementStress(
   endForces: ElementLocalEndForces,
   segmentByElementId: ReadonlyMap<number, number>,
   nodeById: ReadonlyMap<number, Vector3>,
+  filteredSegments: readonly LocalBasisEndForceSkip[],
 ): ElementStressExtremes {
   const segment = segmentByElementId.get(element.id)
   if (segment === undefined) {
+    // 统一入口已把异口径段（全局节点分量等）滤掉并留下原因：优先用它，
+    // 否则会退化成"端力表里没有这个单元"，读的人会误以为模型对不上。
+    const filtered = filteredSegments.find((item) => item.elementId === element.id)
+    if (filtered !== undefined) return skipped(element.id, filtered.reason)
     return skipped(
       element.id,
-      `端力表里没有单元 ${element.id}：CaseResult.localEndForces.elementIds 不含该单元。` +
+      `端力表里没有单元 ${element.id}：` +
+        'localEndForces / globalEndForces 的局部段都不含该单元。' +
         '端力与模型的单元集合必须一致——缺一段说明这不是同一份模型的解，' +
         '按下标读会读到别的单元的端力。请用同一模型重算，或检查结果缓存是否过期。',
     )
   }
 
-  // 口径由**端力表自己**说了算（不是从模型单元类型反推）：线性梁板混合时，
-  // 同一张表里 frame3d 段是局部元组、shell4 段是全局节点分量。
-  // 布局自洽性已在 elementStressExtremes 里整表校验，这里的下标都在界内。
-  const basis = endForces.bases[segment]!
+  // 口径已由统一入口过滤（这里只会有 local 段）；类型仍决定公式是否适用。
+  // 布局自洽性已在 elementStressExtremes 里校验，这里的下标都在界内。
   const tableType = endForces.types[segment]!
-  if (basis === 'global') {
-    return skipped(
-      element.id,
-      `单元 ${element.id} 的端力是**全局节点分量**（端力表 bases='global'，类型「${tableType}」）：` +
-        '应力恢复的 12 元组公式要求局部转角坐标，全局节点力/力矩没有这层坐标。' +
-        '直接按局部 12 元组读会得到完全错误的应力且不会报错。' +
-        '要恢复该单元的应力，需要内核按变形后构形给出局部坐标（或另写按单元类型的恢复算法）。',
-    )
-  }
-  if (tableType !== FRAME3D_TYPE || element.type !== FRAME3D_TYPE) {
+  if (!isFrame3dLocalType(tableType) || !isFrame3dLocalType(element.type)) {
     const modelHint =
       element.type === tableType ? '' : `（模型单元类型是「${element.type}」，与端力表不一致）`
     return skipped(
       element.id,
       `未支持该单元类型的应力恢复：单元 ${element.id} 的类型是「${element.type}」，` +
-        `端力表标注为「${tableType}」${modelHint}；当前只支持 frame3d（12 元组局部端力）。` +
+        `端力表标注为「${tableType}」${modelHint}；` +
+        '当前只支持 frame3d / frame3d-plastic（12 元组局部端力）。' +
         '壳/实体等单元的应力恢复需要各自的形函数与材料矩阵，是另一套算法；' +
         '不要用杆件的 12 元组公式硬套。',
     )
@@ -495,7 +517,7 @@ function elementStress(
   if (length !== FRAME3D_END_FORCE_COUNT) {
     return skipped(
       element.id,
-      `单元 ${element.id} 是 frame3d，但端力段长是 ${length} 而不是 12：` +
+      `单元 ${element.id} 是 frame3d / frame3d-plastic，但端力段长是 ${length} 而不是 12：` +
         '12 元组对应 [u,v,w,rx,ry,rz]×2。段长不对说明端力不是 frame3d 的局部元组，' +
         '按 0–11 取分量会读出别的物理量。',
     )
@@ -1012,16 +1034,29 @@ function describeShearArea(
 
 /* ─────────────────────────── 端力布局 ─────────────────────────── */
 
-/** `localEndForces` 缺省时的可读原因（含组合整条跳过的标记）。 */
-function describeMissingEndForces(omission: LocalEndForcesOmission | undefined): string {
+/**
+ * 两个端力来源都没有可解释段时的可读原因（含组合整条跳过的标记）。
+ *
+ * 措辞刻意**不写"求解器未返回端力"**：端力可能在另一个字段（`globalEndForces`），
+ * 也可能来源结构不可信。把 `missing` 的逐条事实透出来，读的人才知道下一步查什么。
+ */
+function describeMissingEndForces(
+  omission: LocalEndForcesOmission | undefined,
+  missing: string | undefined,
+): string {
+  const detail = missing === undefined ? '' : `具体原因：${missing}。`
   const base =
-    '没有局部端力（CaseResult.localEndForces 缺省）：应力恢复需要端力，' +
+    '没有局部端力（CaseResult.localEndForces 与 CaseResult.globalEndForces 里' +
+    '都没有可做局部元组解释的段）：应力恢复需要局部 12 元组端力，' +
     '而"没有端力"不等于"端力为零"——按 0 出应力会把没算当成全截面零应力。'
   if (omission === undefined) {
-    return `${base}求解器未返回端力。请用提供端力的求解器（或较新版本）重算该工况。`
+    return (
+      `${base}${detail}请用提供局部端力的求解器（或较新版本）重算该工况，` +
+      '并确认结果里的端力口径标记（bases/types）完整。'
+    )
   }
   return (
-    `${base}组合叠加时的原因：${omission.reason}` +
+    `${base}${detail}组合叠加时的原因：${omission.reason}` +
     `（缺端力的来源工况：${omission.sourceCases.join('、') || '未列出'}）。` +
     '请先用提供端力的求解器重算这些来源工况，再重做组合。'
   )
