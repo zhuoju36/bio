@@ -156,6 +156,79 @@ export const SHELL4_ELEMENT_TYPE: ElementTypeSpec = {
 }
 
 /**
+ * femrs **共旋 MITC4 壳**（几何非线性：大位移 / 大转动、小应变）的能力声明。
+ *
+ * 内核入口 `addShell4Corotational(id, nodes[4], e, nu, thickness, density, pressure?)`
+ * （`femrs/crates/fem-wasm/src/lib.rs`，映射到
+ * `Shell4Corotational::new(id, nodes, e, nu, thickness)` + `.with_density` /
+ * `.with_pressure`）。**参数与 `addShell4` 逐位对齐**，所以本声明与
+ * {@link SHELL4_ELEMENT_TYPE} 的 `nodeCount` / `loadComponents` /
+ * `supportedLoadComponents` / `requiredProps` 完全一致：
+ *
+ *  - `nodeCount = 4`：与线性壳同一套 1→2→3→4 周边顺序与局部系
+ *    （`e1 = normalize(p2−p1)`、`e3 = normalize((p3−p1)×(p4−p2))`、`e2 = e3×e1`）；
+ *  - `loadComponents = 3` / `supportedLoadComponents = [0, 1, 2]`：膜荷载走
+ *    `setShellMembraneLoad`（与 `shell4` 同一入口、同一 `q1/q2` 约定），
+ *    法向压力走 `addShell4Corotational` 的 `pressure`（与 `addShell4` 同一符号约定，
+ *    死荷载、按**初始**构形计算）；
+ *  - `requiredProps = ['E', 'nu', 'thickness']`：共旋框架内层就是 MITC4 线性壳，
+ *    刚度只由 `E/ν/t` 与几何决定；
+ *  - `density` 同样**故意不放进 `requiredProps`**：它只影响自重/质量，缺省传 0。
+ *
+ * ## 与线性 `shell4` 的差异（能力边界）
+ *
+ * | 能力 | `shell4` | `shell4-corotational` |
+ * |---|---|---|
+ * | 几何非线性（变形后构形平衡） | ❌ | ✅（唯一差别） |
+ * | 面荷载（膜 + 压力） | ✅ | ✅（同一套入口） |
+ * | 温度 `setElementTemperature` | ✅ | ❌ 内核显式 `NOT_IMPLEMENTED`（共旋框架下温度自由曲率的客观性未实现） |
+ * | 自重 / 质量 | ✅ | ✅（`with_density`，与线性同口径） |
+ * | 求解入口 | `solveStatic` / `solvePDelta` / … | **必须** `solveNonlinear`（或 `solveArcLength`）—— `solveStatic` 在零构形取一次切线，等价于线性壳 |
+ * | `solveBuckling` | ✅ | ❌ `NOT_IMPLEMENTED`（几何刚度已含在一致切线里） |
+ * | 端力口径 | 全局 24 分量（4 节点 × 6） | **全局 24 分量**（同布局：共旋单元没有独立局部转角坐标） |
+ *
+ * ## 为什么温度不进 `TEMPERATURE_ELEMENT_TYPES`
+ *
+ * 温度是**约束应变（初应变）**：自由膨胀内力为零、被约束才有内力。共旋框架
+ * 需要把自由曲率/自由应变**旋转到当前构形**才客观（内核文档的原话是"温度自由
+ * 曲率的客观性未实现"），所以内核在 `setShellTemperature` /
+ * `setElementTemperature` 上对它显式报 `NOT_IMPLEMENTED`。
+ * 能力声明里不做"能接受、到内核再报错"的假承诺：派生层在出 IR 之前就按本类型
+ * 拒绝温度荷载（见 `derive.ts` 的 `appendTemperatureLoad`），IR 校验也按同一份
+ * 事实拒绝（见 `validate.ts` 的 `checkTemperatureLoads`）。
+ */
+export const SHELL4_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'shell4-corotational',
+  nodeCount: 4,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  supportedLoadComponents: [
+    SHELL4_MEMBRANE_Q1_COMPONENT,
+    SHELL4_MEMBRANE_Q2_COMPONENT,
+    SHELL4_PRESSURE_COMPONENT,
+  ],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '共旋 MITC4 壳（几何非线性：大位移/大转动、小应变；每节点 6 自由度，' +
+    '面荷载 = 面内牵引 qx/qy（膜荷载） + 局部法向压力 qz；不支持温度，且必须用非线性/弧长入口求解）',
+}
+
+/**
+ * 是否是一款**壳**（4 结点、每结点 6 自由度、面荷载三分量）单元。
+ *
+ * 线性壳与共旋壳需要**同一套**派生逻辑：4 个结点来自 `corners`、
+ * 面荷载按局部 `e1/e2/e3` 投影成 `[q1,q2,q3]`、`points` 是两个对角角点。
+ * 差别只在"用哪个内核入口构造单元、允许出现在哪条分析路径"。
+ *
+ * 把"哪些类型算壳"写成一处，是因为这些判断散落在派生层（面荷载 / 温度 /
+ * 角点）、IR 校验层（温度 / 非线性单元荷载）与适配层（构造 / 端力口径）：
+ * 每处各写一个 `type === 'shell4' || type === 'shell4-corotational'` 迟早漂移，
+ * 而漂移的后果是"面荷载静默丢掉"或"温度静默忽略"这类不报错的错。
+ */
+export function isShellElementType(type: string): boolean {
+  return type === SHELL4_ELEMENT_TYPE.id || type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id
+}
+
+/**
  * femrs **线性空间刚架单元**（2 结点，每结点 6 自由度）的能力声明。
  *
  * 这是最常用的单元类型，派生层（梁 / 柱 → `frame3d`）与适配层都消费它。

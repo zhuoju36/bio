@@ -131,7 +131,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v25',
+    'default/v26',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
@@ -144,7 +144,9 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
       'v22 = 双向板虚面导荷改为真实折线（折点切分梁单元 + ElementLoad.ramp 两端集度）；' +
       'v23 = 斜杆截面轴修正（hDir = e1 × bDir）；' +
       'v24 = 弧长法分析类型（arc-length 派生共旋单元 + analysisConfig.arcLength 转写进 IR）；' +
-      'v25 = 温度荷载进入 IR（LoadCase.temperatureLoads，温度是约束应变而非外力）',
+      'v25 = 温度荷载进入 IR（LoadCase.temperatureLoads，温度是约束应变而非外力）；' +
+      'v26 = 板/墙在 nonlinear-static / arc-length 下派生共旋壳（shell4-corotational），' +
+      '并删除不再成立的"板墙仍是线性壳"警告',
   )
 })
 
@@ -3041,7 +3043,7 @@ test('派生：arc-length 的 analysisConfig.arcLength 非法 → 显式失败�
   }
 })
 
-test('派生：arc-length + 板/墙 → 仍派生 shell4，warning 文案写明"弧长法"', () => {
+test('派生：arc-length + 板/墙 → 派生共旋壳，且不再有"板墙是线性壳"的 warning', () => {
   const result = deriveAnalysisModel(
     slabModel({
       analysisConfig: {
@@ -3051,16 +3053,19 @@ test('派生：arc-length + 板/墙 → 仍派生 shell4，warning 文案写明"
       },
     }),
   )
-  assert.ok(
-    result.model.elements.some((element) => element.type === 'shell4'),
-    '板/墙在弧长法下仍派生线性壳（内核没有共旋壳）',
+  const shell = result.model.elements[0]
+  assert.equal(
+    shell?.type,
+    'shell4-corotational',
+    '弧长法下板/墙必须派生共旋壳（内核自 addShell4Corotational 起支持）',
   )
-  const warning = result.warnings.find(
-    (candidate) => candidate.code === 'shell-linear-in-nonlinear-static',
+  assert.equal(
+    result.warnings.some(
+      (candidate) => candidate.code === 'shell-linear-in-nonlinear-static',
+    ),
+    false,
+    'warning 的事实前提（板墙仍是线性壳）已不成立：留着会误导用户低估/高估板的刚度',
   )
-  assert.ok(warning, 'warnings=[] 会让用户以为整条路径都是大位移')
-  assert.ok(warning.message.includes('弧长法（arc-length）'), '文案必须说明这是弧长法')
-  assert.ok(warning.message.includes('板/墙仍按小位移线性壳计算'))
 })
 
 test('派生：arc-length + plasticHinge → 派生共旋单元 + warning 明确"该分析类型不会用塑性铰"', () => {
@@ -3148,8 +3153,9 @@ test('派生：nonlinear-static 不写 analysisOptions.nonlinear（用 IR 契约
   )
 })
 
-test('派生：板/墙在 nonlinear-static 下仍是 shell4（共旋只替换梁柱）', () => {
-  // 默认规则对板/墙的映射与分析类型无关；内核允许线性壳与共旋梁柱混用。
+test('派生：板/墙只在 nonlinear-static / arc-length 下换共旋壳，其它分析类型仍是线性壳', () => {
+  // "大位移"不能只让梁柱大位移、板墙仍是小位移（那会让"板墙大位移"名不副实）。
+  // 但 p-delta 的二阶效应来自线性刚度 + 几何刚度 K_g 迭代，不能换成共旋壳。
   const slab = {
     id: 1,
     kind: 'slab' as const,
@@ -3161,7 +3167,16 @@ test('派生：板/墙在 nonlinear-static 下仍是 shell4（共旋只替换梁
     ] as const,
   }
   assert.equal(DEFAULT_RULES.elementTypeFor(slab, 'linear'), 'shell4')
-  assert.equal(DEFAULT_RULES.elementTypeFor(slab, 'nonlinear-static'), 'shell4')
+  assert.equal(DEFAULT_RULES.elementTypeFor(slab, 'p-delta'), 'shell4')
+  assert.equal(DEFAULT_RULES.elementTypeFor(slab, 'modal'), 'shell4')
+  assert.equal(DEFAULT_RULES.elementTypeFor(slab, 'buckling'), 'shell4')
+  assert.equal(DEFAULT_RULES.elementTypeFor(slab, 'time-history'), 'shell4')
+  assert.equal(DEFAULT_RULES.elementTypeFor(slab, 'response-spectrum'), 'shell4')
+  assert.equal(
+    DEFAULT_RULES.elementTypeFor(slab, 'nonlinear-static'),
+    'shell4-corotational',
+  )
+  assert.equal(DEFAULT_RULES.elementTypeFor(slab, 'arc-length'), 'shell4-corotational')
 })
 
 test('派生：linear → nonlinear-static 改变 inputHash（同一文档是不同分析模型）', () => {
@@ -3989,9 +4004,9 @@ test('派生：时程荷载引用不存在的结点 / 越界 dof / 非法参数 
   }
 })
 
-/* ────────── 几何非线性 + 板/墙：板墙仍是线性壳（v15 警告）────────── */
+/* ────────── 几何非线性 + 板/墙：改用共旋壳（v26）────────── */
 
-test('派生：nonlinear-static 且模型含板/墙 → 给出"板墙仍是线性壳"的警告', () => {
+test('派生：nonlinear-static 且模型含板/墙 → 板墙派生共旋壳、不再报"线性壳"警告', () => {
   const result = deriveAnalysisModel(
     slabModel({
       analysisConfig: {
@@ -4001,20 +4016,21 @@ test('派生：nonlinear-static 且模型含板/墙 → 给出"板墙仍是线�
       },
     }),
   )
-  assert.ok(
-    result.model.elements.some((element) => element.type === 'shell4'),
-    '夹具必须真的派生出壳单元，否则这条警告测不到',
+  assert.equal(
+    result.model.elements[0]?.type,
+    'shell4-corotational',
+    '夹具必须真的派生出共旋壳，否则这条断言测不到',
   )
-  const warning = result.warnings.find(
-    (candidate) => candidate.code === 'shell-linear-in-nonlinear-static',
+  assert.equal(
+    result.warnings.some(
+      (candidate) => candidate.code === 'shell-linear-in-nonlinear-static',
+    ),
+    false,
+    '警告的事实前提（板墙仍是线性壳）已不成立——留着会让用户以为模型是小位移壳',
   )
-  assert.ok(warning, 'warnings=[] 会让用户以为是全模型大位移')
-  assert.ok(warning.message.includes('几何非线性只作用于梁柱（共旋单元）'))
-  assert.ok(warning.message.includes('板/墙仍按小位移线性壳计算'))
-  assert.ok(warning.message.includes('共旋壳'), '文案要给出解除条件（内核新增共旋壳）')
 })
 
-test('派生：linear 或纯梁柱非线性 → 不产生板墙线性壳警告（只在真有问题时报）', () => {
+test('派生：linear 下板墙仍是线性壳、两种分析类型都不再产生旧警告', () => {
   const linear = deriveAnalysisModel(
     slabModel({
       analysisConfig: {
@@ -4024,20 +4040,61 @@ test('派生：linear 或纯梁柱非线性 → 不产生板墙线性壳警告�
       },
     }),
   )
+  assert.equal(linear.model.elements[0]?.type, 'shell4', '线性分析下板墙是线性壳')
   assert.equal(
     linear.warnings.some((warning) => warning.code === 'shell-linear-in-nonlinear-static'),
     false,
-    '线性分析下"板墙是线性壳"本来就是正确模型',
   )
 
-  const framesOnly = deriveAnalysisModel(
-    withAnalysisType('nonlinear-static'),
-  )
+  const framesOnly = deriveAnalysisModel(withAnalysisType('nonlinear-static'))
   assert.equal(
     framesOnly.warnings.some((warning) => warning.code === 'shell-linear-in-nonlinear-static'),
     false,
-    '没有板/墙时不该报',
+    '纯梁柱模型从来不该有这条警告（warning code 已整体删除）',
   )
+})
+
+test('派生：nonlinear-static 下板/墙带温度荷载 → 显式失败，文案点名"共旋壳不支持温度"', () => {
+  const document = slabModel({
+    analysisConfig: {
+      type: 'nonlinear-static',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+    patterns: [
+      {
+        id: 10,
+        name: '整体升温',
+        kind: 'temperature',
+        loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 }],
+      },
+    ],
+    loadCases: [{ id: 11, name: '温度', patterns: [{ patternId: 10, factor: 1 }] }],
+  })
+  assert.throws(
+    () => deriveAnalysisModel(document),
+    /temperature-shell-corotational-unsupported/,
+  )
+  assert.throws(() => deriveAnalysisModel(document), /共旋壳不支持温度荷载/)
+})
+
+test('派生：linear 下同一块板带温度荷载 → 正常派生到线性 shell4', () => {
+  const document = slabModel({
+    patterns: [
+      {
+        id: 10,
+        name: '整体升温',
+        kind: 'temperature',
+        loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 }],
+      },
+    ],
+    loadCases: [{ id: 11, name: '温度', patterns: [{ patternId: 10, factor: 1 }] }],
+  })
+  const result = deriveAnalysisModel(document)
+  assert.equal(result.model.elements[0]?.type, 'shell4')
+  const loadCase = result.model.loadCases?.[0]
+  assert.equal(loadCase?.temperatureLoads?.length, 1)
+  assert.equal(loadCase?.temperatureLoads?.[0]?.element, 1)
 })
 
 /* ────────────── 变截面总段数上限：派生层独立再校验 ────────────── */
