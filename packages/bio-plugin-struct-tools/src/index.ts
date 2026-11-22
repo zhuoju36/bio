@@ -1,7 +1,7 @@
 /**
  * `@zhuoju36/bio-plugin-struct-tools` —— 结构编排的**工具表**（ADR-0016）。
  *
- * 插件的全部职责只有一件：把 `structTools()` 造出来的三个工具登记进
+ * 插件的全部职责只有一件：把 `structTools()` 造出来的四个工具登记进
  * `ctx.bio.tools`，并在卸载时注销。
  *
  * ## 为什么依赖槽位是 `structAnalysis` 而不是某个"结构插件"
@@ -36,7 +36,7 @@ export * from './tools.ts'
  * 结构工具表插件。
  *
  * 槽位名 `structTools` 只是"插件实例的占位"，没有在 `Context` 上声明类型：
- * 本插件不承诺服务面，唯一真相是 `ctx.bio.tools` 里登记的那三个工具
+ * 本插件不承诺服务面，唯一真相是 `ctx.bio.tools` 里登记的那四个工具
  * （与 `NormCnPlugin` 的写法一致）。
  *
  * `inject: ['structAnalysis', 'bio']`：

@@ -14,7 +14,7 @@ import StructToolsPlugin from './index.ts'
  * 不重新验证工具语义（见 `tools.test.ts`），只验证：
  *
  *  - `inject: ['structAnalysis', 'bio']` 真的解析到了两个槽位；
- *  - 三个工具按 id 出现在 `ctx.bio.tools` 里，且是只读的服务端工具；
+ *  - 四个工具按 id 出现在 `ctx.bio.tools` 里，且是只读的服务端工具；
  *  - dispose 后工具**真的消失**——否则热改配置重建插件实例时
  *    新实例登记同名工具会直接撞上"工具重名"。
  */
@@ -38,9 +38,9 @@ async function assemble(): Promise<{
   }
 }
 
-const TOOL_IDS = ['struct.run', 'struct.check', 'struct.query_result'] as const
+const TOOL_IDS = ['struct.run', 'struct.check', 'struct.query_result', 'struct.capacity'] as const
 
-test('装配：三个工具按 id 登记进 ctx.bio.tools，且都是只读服务端工具', async () => {
+test('装配：四个工具按 id 登记进 ctx.bio.tools，且都是只读服务端工具', async () => {
   const { ctx, dispose } = await assemble()
   try {
     for (const name of TOOL_IDS) {
