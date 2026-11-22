@@ -1269,6 +1269,37 @@ test('删除构件：被结点/线/面荷载引用时拒绝，消息给出样式
   assert.ok(store.get(3))
 })
 
+test('删除构件：被温度荷载引用时给出"温度荷载"标签，而不是露出原始枚举值', () => {
+  const store = createStore()
+  const patternId = store.addPattern({
+    name: '温度样式',
+    kind: 'temperature',
+    loads: [{ kind: 'temperature', member: 3, dtUniform: 20 }],
+  })
+
+  const message = errorMessage(() => store.removeMember(3))
+  assert.match(message, /仍被 1 处引用/)
+  assert.match(message, new RegExp(`荷载样式 温度样式（id ${patternId}）的温度荷载`))
+  // 回归点：此前 loadKindLabel 没有 temperature 分支，提示里是
+  // `种类为 "temperature" 的荷载`——用户读不出这是温度，也不知道该改哪个样式。
+  assert.doesNotMatch(message, /种类为 "temperature" 的荷载/)
+  assert.ok(store.get(3), '拒绝删除后构件必须原样保留')
+})
+
+test('删除构件：未知荷载种类不抛异常，提示保留原始值（畸形文档仍可编辑）', () => {
+  // 文档可能来自更新版本或被手工改坏；删除提示不是校验器，不能因此崩掉，
+  // 否则用户连"改到别的构件再删"这条路都走不了。
+  const store = createStore()
+  store.addPattern({
+    name: '未知样式',
+    kind: 'dead',
+    loads: [{ kind: 'seismic', member: 3 }] as unknown as LoadPattern['loads'],
+  })
+
+  const message = errorMessage(() => store.removeMember(3))
+  assert.match(message, /种类为 "seismic" 的荷载/)
+})
+
 test('删除构件：支座与荷载同时引用时一次列全，不只报第一个', () => {
   const store = createStore()
   const supportId = store.addSupport(
