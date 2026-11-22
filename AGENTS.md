@@ -43,14 +43,20 @@ cd ../bio-wt/<task> && pnpm install --offline   # 约 10 秒
 | `fem-wt/<task>/target`（cargo 构建产物） | **1.4–1.9 GB** | 全部 worktree **共享** `CARGO_TARGET_DIR`（见下） |
 | `bio-wt/<task>/node_modules` | 约 60 MB | 合并后随 worktree 一起删 |
 
-**内核任务统一用共享构建目录**（在 prompt 里写死，代理不需要自己想）：
+**内核构建目录的适用边界（2026-11-23 修正）**：
+
+- **串行**（同一时刻只有一个内核任务）：可用共享 `CARGO_TARGET_DIR=/home/zhuoju36/software-automation/.cargo-target`，省磁盘；
+- **并行**（两个以上内核 worktree 同时构建）：**必须用各自独立的 target**：
 
 ```bash
-export CARGO_TARGET_DIR=/home/zhuoju36/software-automation/.cargo-target
+export CARGO_TARGET_DIR=/home/zhuoju36/software-automation/fem-wt/<task>/target
 ```
 
-这样 10 个并行 worktree 只留一份 `target`（约 2.8 GB），而不是 18 GB。
-副作用是**并发 `cargo` 会等锁**——所以内核并行任务建议 ≤ 2 个；bio 侧任务不受影响。
+**原因（实测踩过）**：构建布局是 `debug/build/<pkg>/<unit-hash>/out/`，而 **unit-hash 不区分源码路径**。两个 worktree 构建同一个 `fem-core` 会落到**同一个 rlib 路径**、互相覆盖。
+
+**症状很阴**：`cargo check` 与**单元测试正常**，但**集成测试 / doctest 报 "no method named …" / "no field …"**（拿到对方 worktree 的旧 rlib）——极易被误判成"代码没写对"。
+
+处置：改用独立 target（首次重编 1–2 分钟），必要时 `cargo clean -p <pkg>`。代价是每个 target 约 1.5–1.9 GB，所以**内核并行任务不要超过 2 个**（这也是之前的建议，但理由现在是"构建正确性"而不是"磁盘")。
 
 其它规则：
 
