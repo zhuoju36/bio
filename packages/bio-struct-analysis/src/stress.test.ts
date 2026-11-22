@@ -137,6 +137,85 @@ function stressOf(
   return expectComplete(elementStressExtremes(beamAlongX(props), single(values))[0])
 }
 
+/**
+ * 新 IR（派生 v16 起）的截面 props 夹具：局部 y/z 系**直接给** `Iy/Iz/Iyz`。
+ *
+ * `bDir/hDir` 是绕杆轴转 `beta` 后的设计者摆放方向；惯性积按
+ * `Iyz = (Iu − Iv)·sinβ·cosβ`（`+∫y·z dA`，与内核同一定义）。
+ */
+function orientedProps(beta: number): Record<string, unknown> {
+  const cos = Math.cos(beta)
+  const sin = Math.sin(beta)
+  return {
+    ...BASE_PROPS,
+    bDir: [0, cos, sin],
+    hDir: [0, -sin, cos],
+    Iy: IU * cos * cos + IV * sin * sin,
+    Iz: IU * sin * sin + IV * cos * cos,
+    Iyz: (IU - IV) * sin * cos,
+    sectionAngle: beta,
+  }
+}
+
+/** 手算四角纤维的局部坐标（与实现同一取法：bDir/hDir 已转 beta，cU/cV 不变）。 */
+function cornerCoords(beta: number): readonly { readonly y: number; readonly z: number }[] {
+  const cos = Math.cos(beta)
+  const sin = Math.sin(beta)
+  const bDir = [0, cos, sin] as const
+  const hDir = [0, -sin, cos] as const
+  const corners: { readonly y: number; readonly z: number }[] = []
+  for (const signU of [1, -1] as const) {
+    for (const signV of [1, -1] as const) {
+      const uCoord = signU * CU
+      const vCoord = signV * CV
+      // 水平梁：femrs 局部 ey = 全局 Y、ez = 全局 Z。
+      corners.push({
+        y: uCoord * bDir[1] + vCoord * hDir[1],
+        z: uCoord * bDir[2] + vCoord * hDir[2],
+      })
+    }
+  }
+  return corners
+}
+
+/**
+ * 手算含 `Iyz` 耦合的弯曲正应力（本文件口径，见 `stress.ts` 文件头）：
+ *
+ * ```text
+ *   σ = (I_z·M_y + I_yz·M_z)/K · z − (I_y·M_z + I_yz·M_y)/K · y,  K = I_y·I_z − I_yz²
+ * ```
+ */
+function coupledBending(
+  moment: { readonly my: number; readonly mz: number },
+  point: { readonly y: number; readonly z: number },
+  inertia: { readonly Iy: number; readonly Iz: number; readonly Iyz: number },
+): number {
+  const { Iy, Iz, Iyz } = inertia
+  const K = Iy * Iz - Iyz * Iyz
+  return ((Iz * moment.my + Iyz * moment.mz) * point.z - (Iy * moment.mz + Iyz * moment.my) * point.y) / K
+}
+
+/** 相对误差断言（按 ``expected`` 的量级；`expected = 0` 请用绝对断言）。 */
+function checkRelative(actual: number, expected: number, tolerance: number, label: string): void {
+  const error = Math.abs(actual - expected) / Math.abs(expected)
+  assert.ok(
+    error <= tolerance,
+    `${label}：计算 ${actual}，期望 ${expected}（相对误差 ${error.toExponential(3)}，容差 ${tolerance}）`,
+  )
+}
+
+/** 断言并收窄出"含 Iyz 耦合"的极值（成功结果必须给出）。 */
+function expectWithIyz(item: ElementStressComplete): {
+  readonly min: number
+  readonly max: number
+  readonly minEnd: 'i' | 'j'
+  readonly maxEnd: 'i' | 'j'
+} {
+  const value = item.normalWithIyz
+  assert.ok(value !== undefined, '成功结果必须给出含 Iyz 耦合的四角极值')
+  return value
+}
+
 /* ─────────────────────────── 轴力 ─────────────────────────── */
 
 test('纯轴拉：σ = P/A，两端相等，弯曲与剪应力为 0', () => {
@@ -297,6 +376,191 @@ test('Iu/Iv 投影：bDir/hDir 绕杆轴转 30° 后惯性矩与纤维坐标都�
   checkClose(vAxis.max, (M * s * CU) / IV, 'bending.v.max（M·v 投影）')
 })
 
+/* ─────────────────────────── 惯性积 Iyz ─────────────────────────── */
+
+test('Iyz = 0 逐位退化：显式 0 与不写该键、新/旧 IR 都 deepEqual', () => {
+  const values = force12({ 4: -54e3, 5: 27e3 })
+  // 旧 IR（没有 Iy/Iz）：投影路径就是修复前的实现。
+  const legacy = stressOf(values)
+  // 新 IR：成组给 Iy/Iz；显式 Iyz = 0 与不写该键必须逐位相同。
+  const localMoments = { ...BASE_PROPS, Iy: IU, Iz: IV }
+  const removed = stressOf(values, localMoments)
+  const explicitZero = stressOf(values, { ...localMoments, Iyz: 0 })
+  assert.deepEqual(explicitZero, removed, 'Iyz 显式 0 与不写该键必须逐位相同')
+  // beta=0 时 props 的 Iy/Iz 与旧 IR 的投影是同一个数：整条结果逐位一致。
+  assert.deepEqual(explicitZero, legacy, 'beta=0 时新/旧 IR 的数值必须逐位相同')
+  // 无耦合时含耦合字段必须与旧字段完全相同。
+  for (const result of [legacy, removed, explicitZero]) {
+    assert.deepEqual(
+      result.normalWithIyz,
+      {
+        min: result.normalMin,
+        max: result.normalMax,
+        minEnd: result.normalMinEnd,
+        maxEnd: result.normalMaxEnd,
+      },
+      '无耦合时含耦合字段必须等于旧字段',
+    )
+  }
+})
+
+test('纯弯耦合：β=30° 矩形只加 M_y → 极值在斜角纤维，与耦合公式对拍（<1e-12）', () => {
+  const beta = Math.PI / 6
+  const props = orientedProps(beta)
+  const Iy = props['Iy'] as number
+  const Iz = props['Iz'] as number
+  const Iyz = props['Iyz'] as number
+  assert.ok(Iyz > 0, '本夹具 Iu > Iv、β=30° ⇒ Iyz 为正')
+
+  const M = 54e3
+  // i 端截面内力 M_y = −local[4]；要得到 M_y = +M，取 local[4] = −M。
+  const s = stressOf(force12({ 4: -M }), props)
+  const inertia = { Iy, Iz, Iyz }
+  const corners = cornerCoords(beta)
+  const expected = corners.map((point) => coupledBending({ my: M, mz: 0 }, point, inertia))
+  const expectedMax = Math.max(...expected)
+  const expectedMin = Math.min(...expected)
+
+  const withIyz = expectWithIyz(s)
+  checkRelative(withIyz.max, expectedMax, 1e-12, '含耦合 normalMax')
+  checkRelative(withIyz.min, expectedMin, 1e-12, '含耦合 normalMin')
+  // 独立于实现的常数：由上面的几何与公式手算得到，β 或符号一变就会失败。
+  checkRelative(withIyz.max, 6870190.528383289, 1e-12, '极值手算常数')
+  assert.equal(withIyz.maxEnd, 'i', '纯弯极值在 i 端')
+  assert.equal(withIyz.minEnd, 'i')
+
+  // 极值落在**斜角纤维**（y 与 z 都非零），不是几何轴上的角点。
+  const controlling = corners[expected.indexOf(expectedMax)]!
+  assert.ok(
+    Math.abs(controlling.y) > 1e-3 && Math.abs(controlling.z) > 1e-3,
+    `极值点必须是斜角纤维，实际 y=${controlling.y}、z=${controlling.z}`,
+  )
+  // 忽略耦合的旧值明显偏小：公式一旦丢掉 Iyz，这条断言立刻失败。
+  assert.ok(
+    Math.abs(withIyz.max) > 1.5 * Math.abs(s.normalMax),
+    `耦合必须显著改变极值：含耦合 ${withIyz.max} vs 忽略耦合 ${s.normalMax}`,
+  )
+  // bending 仍是"逐轴单向、忽略耦合"的对照值（M_u = M·(ey·u) = M·cosβ）。
+  checkRelative(s.bending[0]!.max, (M * Math.cos(beta) * CV) / IU, 1e-12, 'bending.u.max 不变')
+})
+
+test('双向弯矩 + Iyz：四角极值走完整耦合公式（不是两个方向的独立叠加）', () => {
+  const beta = Math.PI / 6
+  const props = orientedProps(beta)
+  const inertia = {
+    Iy: props['Iy'] as number,
+    Iz: props['Iz'] as number,
+    Iyz: props['Iyz'] as number,
+  }
+  const my = 40e3
+  const mz = 25e3
+  // i 端：M_y = −local[4]、M_z = −local[5]；要 (M_y, M_z) = (my, mz)，两者都取负。
+  const s = stressOf(force12({ 4: -my, 5: -mz }), props)
+  const corners = cornerCoords(beta)
+  const expected = corners.map((point) => coupledBending({ my, mz }, point, inertia))
+  const withIyz = expectWithIyz(s)
+  checkRelative(withIyz.max, Math.max(...expected), 1e-12, '含耦合 normalMax')
+  checkRelative(withIyz.min, Math.min(...expected), 1e-12, '含耦合 normalMin')
+  // 与解耦结果的跨度必须不同：漏掉交叉项时极值范围会变。
+  const coupledSpan = withIyz.max - withIyz.min
+  const decoupledSpan = s.normalMax - s.normalMin
+  assert.ok(
+    Math.abs(coupledSpan - decoupledSpan) > 1e3,
+    `耦合与解耦的极值跨度必须不同：${coupledSpan} vs ${decoupledSpan}`,
+  )
+})
+
+test('非正定截面（Iy·Iz ≤ Iyz²）→ skipped，原因可读（物理上不可能，不硬算）', () => {
+  for (const Iyz of [2e-3, 1e-3]) {
+    const props = { ...BASE_PROPS, Iy: 1e-3, Iz: 1e-3, Iyz }
+    const item = expectSkipped(
+      elementStressExtremes(beamAlongX(props), single(force12({ 4: -54e3 })))[0],
+    )
+    assert.match(item.skipped, /非正定/)
+    assert.match(item.skipped, /Iy·Iz/)
+    assert.match(item.skipped, /Iy=/)
+    assert.match(item.skipped, /Iz=/)
+    assert.match(item.skipped, /Iyz=/)
+    assert.match(item.skipped, /物理上必须/)
+  }
+})
+
+test('旧 IR：有 sectionAngle 却没有 Iyz → skipped 并提示重新派生', () => {
+  const props = { ...BASE_PROPS, sectionAngle: Math.PI / 6 }
+  const item = expectSkipped(
+    elementStressExtremes(beamAlongX(props), single(force12({ 4: -54e3 })))[0],
+  )
+  assert.match(item.skipped, /sectionAngle/)
+  assert.match(item.skipped, /惯性积 Iyz/)
+  assert.match(item.skipped, /按 Iyz = 0 算会丢掉耦合项/)
+  assert.match(item.skipped, /重新派生/)
+})
+
+test('principalAngle ≠ 0 不再是障碍：props 带 Iyz 时按耦合公式照常算', () => {
+  const beta = Math.PI / 6
+  const props = { ...orientedProps(beta), principalAngle: beta }
+  const s = stressOf(force12({ 4: -54e3 }), props)
+  const inertia = {
+    Iy: props['Iy'] as number,
+    Iz: props['Iz'] as number,
+    Iyz: props['Iyz'] as number,
+  }
+  const expected = cornerCoords(beta).map((point) =>
+    coupledBending({ my: 54e3, mz: 0 }, point, inertia),
+  )
+  const withIyz = expectWithIyz(s)
+  checkRelative(withIyz.max, Math.max(...expected), 1e-12, '有 Iyz 时 principalAngle 不阻断')
+})
+
+test('Iyz 与 Iy/Iz 不成组：只给 Iyz → skipped（无法判定正定/对角项）', () => {
+  const item = expectSkipped(
+    elementStressExtremes(beamAlongX({ ...BASE_PROPS, Iyz: 1e-4 }), single(force12({})))[0],
+  )
+  assert.match(item.skipped, /没有局部系/)
+  assert.match(item.skipped, /成组/)
+  assert.match(item.skipped, /正定/)
+})
+
+test('局部系 Iy/Iz 只给一个 → skipped（不静默补另一个）', () => {
+  const item = expectSkipped(
+    elementStressExtremes(beamAlongX({ ...BASE_PROPS, Iy: IU }), single(force12({})))[0],
+  )
+  assert.match(item.skipped, /只给了局部系 Iy 或 Iz 之一/)
+  assert.match(item.skipped, /成组/)
+})
+
+test('Iyz 非有限数（NaN / Infinity / 字符串）→ skipped，不交给公式', () => {
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, '1e-4'] as unknown as number[]) {
+    const item = expectSkipped(
+      elementStressExtremes(
+        beamAlongX({ ...BASE_PROPS, Iy: IU, Iz: IV, Iyz: bad }),
+        single(force12({})),
+      )[0],
+    )
+    assert.match(item.skipped, /Iyz/)
+    assert.match(item.skipped, /有限数/)
+  }
+})
+
+test('浮点残差：|Iyz| ≤ 1e-12·√(Iy·Iz) 按 0 处理（与显式 0 逐位相同）', () => {
+  const values = force12({ 4: -54e3 })
+  const base = { ...BASE_PROPS, Iy: IU, Iz: IV }
+  const residual = 1e-20
+  assert.ok(residual <= 1e-12 * Math.sqrt(IU * IV), '测试前提：残差低于阈值')
+  assert.deepEqual(
+    stressOf(values, { ...base, Iyz: residual }),
+    stressOf(values, { ...base, Iyz: 0 }),
+    '残差按 0 处理时必须与显式 0 逐位一致',
+  )
+})
+
+test('Iyz 显式 0 也要求与 Iy/Iz 成组（与适配层同一判据，不做例外）', () => {
+  const item = expectSkipped(
+    elementStressExtremes(beamAlongX({ ...BASE_PROPS, Iyz: 0 }), single(force12({})))[0],
+  )
+  assert.match(item.skipped, /成组/)
+})
+
 /* ─────────────────────────── 剪力 ─────────────────────────── */
 
 test('剪力：τ = |local[1]|/A_s（局部 y 向，i 端）', () => {
@@ -373,6 +637,20 @@ test('shell4 单元（bases=global）：skipped 并说明端力是全局节点�
   assert.match(item.skipped, /bases='global'/, '要指出判据来自端力表的口径标记')
   assert.match(item.skipped, /shell4/, '要点名单元类型')
   assert.match(item.skipped, /局部 12 元组/, '要说清直接按局部元组读的后果')
+})
+
+test('frame3d 但端力口径是 global：skipped（只接受局部口径的端力）', () => {
+  // 类型对得上 frame3d、段长也正好 12，但 bases 说是全局节点分量——
+  // 这时 12 个数字不是局部 12 元组，按下标读会得到完全错误的应力。
+  const item = expectSkipped(
+    elementStressExtremes(
+      beamAlongX(),
+      caseFrom([{ id: 1, values: force12({ 4: -54e3 }), basis: 'global' }]),
+    )[0],
+  )
+  assert.match(item.skipped, /全局节点分量/)
+  assert.match(item.skipped, /bases='global'/)
+  assert.match(item.skipped, /局部 12 元组/)
 })
 
 test('非 frame3d 但 bases=local：按单元类型 skipped（不套 12 元组公式）', () => {
@@ -550,6 +828,26 @@ test('maxNormalStressByCase：每工况取绝对值最大的合总正应力，�
   assert.equal(compression?.end, 'i')
 })
 
+test('maxNormalStressByCase：控制值取含 Iyz 耦合的极值，不退回忽略耦合的对照值', () => {
+  const beta = Math.PI / 6
+  const props = orientedProps(beta)
+  const values = force12({ 4: -54e3 })
+  const element = stressOf(values, props)
+  const withIyz = expectWithIyz(element)
+  const summary = maxNormalStressByCase(beamAlongX(props), { 工况: single(values) })
+  assert.equal(summary.length, 1)
+  const chosen = summary[0]!
+  assert.equal(chosen.elementId, 1)
+  // 纯 M_y：含耦合的 min/max 绝对值相等，平局取拉应力（正号）——与既有选取规则一致。
+  checkRelative(chosen.value, withIyz.max, 1e-15, '控制值 = 含耦合的受拉极值')
+  assert.equal(chosen.end, withIyz.maxEnd)
+  // 区分度：忽略耦合的旧值明显更小；若实现退回 normalMin/Max，这条必失败。
+  assert.ok(
+    Math.abs(withIyz.max) > Math.abs(element.normalMax) + 1e5,
+    `控制值必须按含耦合的极值：含耦合 ${withIyz.max} vs 忽略耦合 ${element.normalMax}`,
+  )
+})
+
 /* ─────────────────────────── 真机对拍 ─────────────────────────── */
 
 /**
@@ -681,6 +979,14 @@ test(
     assert.equal(stress.bending[0]!.axis, 'u')
     checkClose(stress.bending[0]!.max, expectedNormal, 'bending.u.max（强轴）')
     checkClose(stress.bending[1]!.max, 0, 'bending.v.max（弱轴无弯矩）')
+    // beta = 0：没有 Iyz，含耦合字段必须与修复前的 normalMin/Max 逐位相同
+    // （这条真机结果同时钉住"普通构件结果与修复前逐位一致"）。
+    assert.deepEqual(stress.normalWithIyz, {
+      min: stress.normalMin,
+      max: stress.normalMax,
+      minEnd: stress.normalMinEnd,
+      maxEnd: stress.normalMaxEnd,
+    })
   },
 )
 
@@ -794,5 +1100,158 @@ test(
     checkClose(left.shearMax, (w * 2 * length) / 2 / (SHEAR_FACTOR * b * h), '单元1 shearMax')
     assert.equal(left.shearMaxEnd, 'i')
     checkClose(left.axialMax, 0, '无轴力')
+  },
+)
+
+test(
+  '真机：β=30° 斜交悬臂端部竖向力 → 应力与 2×2 耦合系统反解对拍（<1e-9）',
+  { skip: INTEGRATION_SKIP },
+  async (t) => {
+    const modelModule = (await import(
+      pathToFileURL(MODEL_MODULE_PATH).href
+    )) as DerivedModelModule
+    const solverModule = (await import(
+      pathToFileURL(SOLVER_MODULE_PATH).href
+    )) as FemrsSolverModule
+
+    const P = 1000 // N，端部竖向集中力（全局 −Z）
+    const L = 4 // m
+    const b = 0.4
+    const h = 0.2
+    const E = 2.0e11
+    const beta = Math.PI / 6
+    const document = {
+      name: '斜交悬臂',
+      sections: [{ id: 2, name: '梁 400×200', shape: 'rect', params: { b, h } }],
+      materials: [{ id: 3, name: 'Q355', kind: 'steel', E, nu: 0.3 }],
+      members: [
+        {
+          id: 1,
+          kind: 'beam',
+          sectionId: 2,
+          materialId: 3,
+          beta,
+          points: [
+            [0, 0, 0],
+            [L, 0, 0],
+          ],
+        },
+      ],
+    }
+    const store = new modelModule.StructModelStore(document)
+    const derived = store.derive()
+    const element = derived.model.elements[0]!
+    const props = element.props ?? {}
+    const numberProp = (key: string): number => {
+      const value = props[key]
+      assert.equal(typeof value, 'number', `props.${key} 必须是数值`)
+      assert.ok(Number.isFinite(value as number), `props.${key} 必须是有限数`)
+      return value as number
+    }
+    const vectorProp = (key: string): readonly [number, number, number] => {
+      const value = props[key]
+      assert.ok(Array.isArray(value) && value.length === 3, `props.${key} 必须是三维向量`)
+      // 断言只为收窄 unknown：上面已确认是长度为 3 的数组，元素是派生层写出的数字。
+      return value as unknown as readonly [number, number, number]
+    }
+
+    const Iy = numberProp('Iy')
+    const Iz = numberProp('Iz')
+    const Iyz = numberProp('Iyz')
+    const Iu = numberProp('Iu')
+    const Iv = numberProp('Iv')
+    const Wu = numberProp('Wu')
+    const Wv = numberProp('Wv')
+    assert.ok(Math.abs(Iyz) > 1e-12, '测试前提：需要非零惯性积（否则耦合测不出来）')
+    assert.ok(Math.abs(numberProp('sectionAngle') - beta) < 1e-15, 'sectionAngle 应等于 beta')
+    assert.equal(numberProp('principalAngle'), 0, 'beta 通道写 sectionAngle，不写 principalAngle')
+    // 纤维距离沿用实现口径：cU = Iv/Wv、cV = Iu/Wu。
+    const cU = Iv / Wv
+    const cV = Iu / Wu
+    const bDir = vectorProp('bDir')
+    const hDir = vectorProp('hDir')
+
+    const model: AnalysisModel = {
+      ...derived.model,
+      restraints: [{ node: 1, fixed: 0b111111 }],
+      loadCases: [{ name: '端部荷载', forces: [{ node: 2, dof: 2, value: -P }] }],
+    }
+    const solver = new solverModule.FemrsSolver({
+      load: solverModule.createNodeLoader({ modulePath: FEMRS_PATH! }),
+    })
+    const result = await solver.solve(model)
+    const caseResult = result.cases['端部荷载']
+    assert.ok(caseResult !== undefined, '应有「端部荷载」工况结果')
+
+    const stress = expectComplete(elementStressExtremes(model, caseResult)[0])
+    const withIyz = expectWithIyz(stress)
+
+    // 第 5 条：端力口径必须是 local；global 口径的端力不能算应力。
+    const endForces = caseResult.localEndForces
+    assert.ok(endForces !== undefined, '应有局部端力')
+    assert.equal(endForces.bases[0], 'local', '只接受局部口径的端力')
+    const start = endForces.offsets[0]!
+    const local = (index: number): number => endForces.values[start + index]!
+    // 本文件口径：i 端截面内力矩 M_y = −local[4]、M_z = −local[5]。
+    const M_y = -local(4)
+    const M_z = -local(5)
+    const A = numberProp('A')
+
+    // 静力学校核：端部竖向力 P（局部 −z）在根部产生 M_y = P·L、M_z ≈ 0。
+    checkRelative(M_y, P * L, 1e-9, '根部 M_y = P·L')
+    assert.ok(Math.abs(M_z) < 1e-9 * P * L, `根部 M_z 应≈0，实际 ${M_z}`)
+
+    // 解析 2×2 耦合系统反解（femrs frame3d.rs 模块文档）：
+    //   M_kernel = E·[[Iy, Iyz], [Iyz, Iz]]·κ，κ_y = −θ_y′、κ_z = θ_z′。
+    // 内核的 M_y 与**本文件的截面内力矩**差一个符号（M_kernel = (−M_y, M_z)），
+    // 所以 κ = C⁻¹·(−M_y, M_z)/E。
+    const det = Iy * Iz - Iyz * Iyz
+    assert.ok(det > 0, '派生 props 必须正定')
+    const myKernel = -M_y
+    const mzKernel = M_z
+    const kappaY = (Iz * myKernel - Iyz * mzKernel) / (E * det)
+    const kappaZ = (-Iyz * myKernel + Iy * mzKernel) / (E * det)
+
+    // 位移场独立校核：单单元悬臂端部集中力 ⇒ 端部弯矩为 0、κ 沿杆线性，
+    // 于是 θ(L) = ∫κ = κ(0)·L/2（ψ_y = −θ_y、ψ_z = θ_z）。
+    const displacements = caseResult.displacements
+    assert.ok(displacements !== undefined, '应有位移')
+    const ry2 = displacements[10]!
+    const rz2 = displacements[11]!
+    checkRelative(kappaY, (-2 * ry2) / L, 1e-9, 'κ_y 与位移场反解')
+    checkRelative(kappaZ, (2 * rz2) / L, 1e-9, 'κ_z 与位移场反解')
+
+    // 四角纤维：σ = N/A − E·κ_y·z − E·κ_z·y（内核运动学），与函数结果对拍。
+    const ey: readonly [number, number, number] = [0, 1, 0]
+    const ez: readonly [number, number, number] = [0, 0, 1]
+    const dot = (a: readonly number[], b: readonly number[]): number =>
+      a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!
+    const axialStress = -local(0) / A
+    const handValues: number[] = []
+    for (const signU of [1, -1] as const) {
+      for (const signV of [1, -1] as const) {
+        const uCoord = signU * cU
+        const vCoord = signV * cV
+        const y = uCoord * dot(ey, bDir) + vCoord * dot(ey, hDir)
+        const z = uCoord * dot(ez, bDir) + vCoord * dot(ez, hDir)
+        handValues.push(axialStress - E * kappaY * z - E * kappaZ * y)
+      }
+    }
+    const handMax = Math.max(...handValues)
+    const handMin = Math.min(...handValues)
+    checkRelative(withIyz.max, handMax, 1e-9, '含耦合 normalMax（2×2 反解）')
+    checkRelative(withIyz.min, handMin, 1e-9, '含耦合 normalMin（2×2 反解）')
+    // 区分度：忽略耦合的旧值必须明显不同，否则这条对拍证明不了耦合。
+    assert.ok(
+      Math.abs(withIyz.max - stress.normalMax) > 1e-3 * Math.abs(stress.normalMax),
+      `耦合必须显著改变应力：含耦合 ${withIyz.max} vs 忽略耦合 ${stress.normalMax}`,
+    )
+    t.diagnostic(
+      `β=30°：Iy=${Iy.toExponential(9)}、Iz=${Iz.toExponential(9)}、` +
+        `Iyz=${Iyz.toExponential(9)}；根部 M_y=${M_y.toExponential(9)} N·m；` +
+        `κ=(${kappaY.toExponential(6)}, ${kappaZ.toExponential(6)})；` +
+        `含耦合 σ=[${withIyz.min.toExponential(6)}, ${withIyz.max.toExponential(6)}] Pa` +
+        `（忽略耦合 [${stress.normalMin.toExponential(6)}, ${stress.normalMax.toExponential(6)}]）`,
+    )
   },
 )
