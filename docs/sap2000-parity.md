@@ -31,11 +31,11 @@
 | 楼面导荷（单向/双向板） | ✅ | `behavior: 'load-only'`（对标 SAP2000 Area=None / 3D3S 虚面）：虚面不派生单元，面荷载按单/双向板导到周边梁。**双向板是真实折线**——在 45° 屈服线折点处细分梁单元，三角形/梯形用 `ElementLoad.ramp`（两端集度）交给内核 `setFrameLoad`；单向板仍均布、IR 逐位不变。仅支持矩形 |
 | 自动组合生成 | ✅ | `CombinationGeneratorSpec` + `gb50068-auto`（常用值，非规范表） | |
 | 面荷载 | ✅ | `global-Z` 按单元法向投影 + `local-z` 局部法向；竖墙投影为零时显式失败 |
-| 温度荷载 | ❌ | `LoadCaseKind.temperature` 有词无实现 | |
-| 预应力 | ❌ | 同上 | |
+| 温度荷载 | ❌ | `LoadCaseKind.temperature` 有词无实现：**当前显式拒绝**——文档校验只报 warning（文档可打开、可编辑），派生层报 error（不按外力算）；内核温度本构在 `feat/thermal`（进行中） | |
+| 预应力 | ❌ | `LoadCaseKind.prestress` 有词无实现（需初应变 / 索单元）；与温度同样显式拒绝，不按外力算 | |
 | 风荷载自动生成 | ❌ | 规范插件 | |
 | 地震（反应谱/等效静力） | ❌ | 需内核 RS + 质量源 | |
-| 移动荷载 / 影响线 | ❌ | `LoadCaseKind.moving` 有词无实现 | |
+| 移动荷载 / 影响线 | ❌ | `LoadCaseKind.moving` 有词无实现；与温度同样显式拒绝（需影响线 / 移动荷载工况） | |
 | 施工阶段 | ❌ | 内核无阶段概念 | 桥梁必需 |
 
 ## 二、分析
