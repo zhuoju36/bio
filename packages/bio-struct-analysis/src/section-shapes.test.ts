@@ -7,6 +7,7 @@ import {
   createBuiltinSectionShapeRegistry,
   createSectionShapeRegistry,
   isValidPrincipalAngle,
+  plasticModulusBySlices,
 } from './section-shapes.ts'
 import type { SectionShapeSpec } from './section-shapes.ts'
 import type { CompositePart, MaterialDef } from './document.ts'
@@ -22,6 +23,18 @@ import { SECTION_SHAPES } from './libraries.ts'
 /** 相对误差断言：`|actual − expected| / max(|expected|, 1)` 小于容差。 */
 function close(actual: number, expected: number, tolerance: number, what: string): void {
   const error = Math.abs(actual - expected) / Math.max(Math.abs(expected), 1)
+  assert.ok(error <= tolerance, `${what}: 实际 ${actual}，期望 ${expected}，相对误差 ${error}`)
+}
+
+/**
+ * **纯相对**误差断言。
+ *
+ * 不用上面的 `close`：它把分母兜到 1，而截面特性常小于 1（`I` 是 1e-3 量级），
+ * 那会把 "相对 1e-12" 悄悄放松成 "绝对 1e-12"（相当于相对 1e-9）。
+ * 换算截面的不变式（以及塑性模量的小量）必须按真正的相对误差断言。
+ */
+function relative(actual: number, expected: number, tolerance: number, what: string): void {
+  const error = Math.abs(actual - expected) / Math.abs(expected)
   assert.ok(error <= tolerance, `${what}: 实际 ${actual}，期望 ${expected}，相对误差 ${error}`)
 }
 
@@ -500,19 +513,466 @@ test('polygon：轮廓缺失/点太少/退化时显式失败', () => {
   )
 })
 
-/* ─────────────────────── 复合截面（换算截面） ─────────────────────── */
+/* ─────────────────── 塑性截面模量 Wpl（几何量） ─────────────────── */
 
 /**
- * **纯相对**误差断言。
+ * 轴对齐矩形（米），测试侧**精确**积分的输入。
  *
- * 不用上面的 `close`：它把分母兜到 1，而截面特性常小于 1（`I` 是 1e-3 量级），
- * 那会把 "相对 1e-12" 悄悄放松成 "绝对 1e-12"（相当于相对 1e-9）。
- * 换算截面的不变式必须按真正的相对误差断言。
+ * 与产品代码的切片法独立：这里按矩形并集的宽度分段点做解析积分
+ * `∫|t − t_pna| dA`，不采样、不切片，用来验证 2000 条切片的数值结果。
  */
-function relative(actual: number, expected: number, tolerance: number, what: string): void {
-  const error = Math.abs(actual - expected) / Math.abs(expected)
-  assert.ok(error <= tolerance, `${what}: 实际 ${actual}，期望 ${expected}，相对误差 ${error}`)
+interface TestBand {
+  readonly x0: number
+  readonly x1: number
+  readonly y0: number
+  readonly y1: number
 }
+
+/**
+ * 测试侧**精确**参考：轴对齐矩形并集的塑性截面模量。
+ *
+ * - `axis = 'u'`：沿 y 积分（`WplU = ∫|y − y_pna| dA`），`'v'` 沿 x；
+ * - 先按所有矩形边把切片轴分段，段内宽度为常数，累积面积求 `t_pna`；
+ * - 再对每个矩形解析积分 `∫|t − pna| dt`（在 pna 处拆成两段抛物线）。
+ *
+ * 这是**独立实现**：故意不调用产品代码的切片积分器，否则就成了"用实现验证实现"。
+ */
+function bandUnionWpl(
+  bands: readonly TestBand[],
+  axis: 'u' | 'v',
+): { readonly area: number; readonly pna: number; readonly Wpl: number } {
+  const lowerOf = (band: TestBand): number => (axis === 'u' ? band.y0 : band.x0)
+  const upperOf = (band: TestBand): number => (axis === 'u' ? band.y1 : band.x1)
+  const thicknessOf = (band: TestBand): number => (axis === 'u' ? band.x1 - band.x0 : band.y1 - band.y0)
+
+  const edges = [...new Set(bands.flatMap((band) => [lowerOf(band), upperOf(band)]))].sort(
+    (left, right) => left - right,
+  )
+  const intervals: { readonly lower: number; readonly upper: number; readonly width: number }[] = []
+  let area = 0
+  for (let index = 0; index + 1 < edges.length; index++) {
+    const lower = edges[index]!
+    const upper = edges[index + 1]!
+    const midpoint = (lower + upper) / 2
+    let width = 0
+    for (const band of bands) {
+      if (midpoint > lowerOf(band) && midpoint < upperOf(band)) width += thicknessOf(band)
+    }
+    intervals.push({ lower, upper, width })
+    area += width * (upper - lower)
+  }
+
+  const half = area / 2
+  let cumulative = 0
+  let pna = edges[edges.length - 1]!
+  for (const interval of intervals) {
+    const intervalArea = interval.width * (interval.upper - interval.lower)
+    if (cumulative + intervalArea >= half) {
+      pna =
+        interval.width > 0
+          ? interval.lower + (half - cumulative) / interval.width
+          : interval.lower
+      break
+    }
+    cumulative += intervalArea
+  }
+
+  let Wpl = 0
+  for (const band of bands) {
+    const lower = lowerOf(band)
+    const upper = upperOf(band)
+    const width = thicknessOf(band)
+    const halfSquare = (upper ** 2 - lower ** 2) / 2
+    if (pna <= lower) {
+      Wpl += width * (halfSquare - pna * (upper - lower))
+    } else if (pna >= upper) {
+      Wpl += width * (pna * (upper - lower) - halfSquare)
+    } else {
+      Wpl += width * (((pna - lower) ** 2) / 2 + ((upper - pna) ** 2) / 2)
+    }
+  }
+  return { area, pna, Wpl }
+}
+
+/** 塑性模量测试用几何；`bands` 是该形状公式采用的**同一套**矩形分解。 */
+interface PlasticBandCase {
+  readonly label: string
+  readonly kind: string
+  readonly params: Record<string, number>
+  readonly bands: readonly TestBand[]
+}
+
+const PLASTIC_BAND_CASES: readonly PlasticBandCase[] = [
+  {
+    label: 'HW300×300（等翼缘）',
+    kind: 'h',
+    params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
+    bands: [
+      { x0: -0.15, x1: 0.15, y0: 0.285, y1: 0.3 },
+      { x0: -0.15, x1: 0.15, y0: 0, y1: 0.015 },
+      { x0: -0.005, x1: 0.005, y0: 0.015, y1: 0.285 },
+    ],
+  },
+  {
+    label: 'H300×300 不等翼缘',
+    kind: 'h',
+    params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015, bb: 0.2, tb: 0.02 },
+    bands: [
+      { x0: -0.15, x1: 0.15, y0: 0.285, y1: 0.3 },
+      { x0: -0.1, x1: 0.1, y0: 0, y1: 0.02 },
+      { x0: -0.005, x1: 0.005, y0: 0.02, y1: 0.285 },
+    ],
+  },
+  {
+    label: 'T200×300',
+    kind: 'tee',
+    params: { bf: 0.2, tf: 0.015, h: 0.3, tw: 0.01 },
+    bands: [
+      { x0: -0.1, x1: 0.1, y0: 0.285, y1: 0.3 },
+      { x0: -0.005, x1: 0.005, y0: 0, y1: 0.285 },
+    ],
+  },
+  {
+    label: 'C200×73',
+    kind: 'channel',
+    params: { h: 0.2, b: 0.073, tw: 0.007, tf: 0.011 },
+    bands: [
+      { x0: 0, x1: 0.073, y0: 0, y1: 0.011 },
+      { x0: 0, x1: 0.073, y0: 0.189, y1: 0.2 },
+      { x0: 0, x1: 0.007, y0: 0.011, y1: 0.189 },
+    ],
+  },
+  {
+    label: 'L100×100×10',
+    kind: 'angle',
+    params: { a: 0.1, b: 0.1, t: 0.01 },
+    bands: [
+      { x0: 0, x1: 0.1, y0: 0, y1: 0.01 },
+      { x0: 0, x1: 0.01, y0: 0.01, y1: 0.1 },
+    ],
+  },
+  {
+    label: 'L120×80×10',
+    kind: 'angle',
+    params: { a: 0.12, b: 0.08, t: 0.01 },
+    bands: [
+      { x0: 0, x1: 0.08, y0: 0, y1: 0.01 },
+      { x0: 0, x1: 0.01, y0: 0.01, y1: 0.12 },
+    ],
+  },
+  {
+    label: 'Z200×70×2.5',
+    kind: 'zed',
+    params: { h: 0.2, b: 0.07, tw: 0.0025, tf: 0.0025 },
+    bands: [
+      { x0: -0.00125, x1: 0.00125, y0: -0.0975, y1: 0.0975 },
+      { x0: -0.00125, x1: 0.06875, y0: 0.0975, y1: 0.1 },
+      { x0: -0.06875, x1: 0.00125, y0: -0.1, y1: -0.0975 },
+    ],
+  },
+]
+
+test('Wpl：矩形 WplU = b·h²/4、WplV = h·b²/4（解析对拍 < 1e-12）', () => {
+  const b = 0.3
+  const h = 0.6
+  const section = computed('rect', { b, h })
+  relative(section.WplU ?? Number.NaN, (b * h ** 2) / 4, 1e-12, 'WplU = b·h²/4')
+  relative(section.WplV ?? Number.NaN, (h * b ** 2) / 4, 1e-12, 'WplV = h·b²/4')
+})
+
+test('Wpl：矩形旋转 90° 后 WplU/WplV 互换，形状系数恒 1.5', () => {
+  const flat = computed('rect', { b: 0.3, h: 0.6 })
+  const tall = computed('rect', { b: 0.6, h: 0.3 })
+  relative(flat.WplU ?? Number.NaN, tall.WplV ?? Number.NaN, 1e-15, '旋转后 WplU ↔ WplV')
+  relative(flat.WplV ?? Number.NaN, tall.WplU ?? Number.NaN, 1e-15, '旋转后 WplV ↔ WplU')
+  // 矩形（正方形也一样）的形状系数与尺寸、方向无关，恒为 1.5：
+  //   Wpl/W = (b·h²/4)/(b·h²/6) = 1.5。
+  for (const section of [flat, tall, computed('rect', { b: 0.3, h: 0.3 })]) {
+    relative((section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN), 1.5, 1e-14, '形状系数')
+    relative((section.WplV ?? Number.NaN) / (section.Wv ?? Number.NaN), 1.5, 1e-14, '形状系数')
+  }
+})
+
+test('Wpl：圆 Wpl = d³/6，形状系数 = 16/(3π) ≈ 1.6977', () => {
+  const d = 0.5
+  const section = computed('circle', { d })
+  relative(section.WplU ?? Number.NaN, d ** 3 / 6, 1e-14, 'WplU = d³/6')
+  relative(section.WplV ?? Number.NaN, d ** 3 / 6, 1e-14, 'WplV = d³/6')
+  relative(
+    (section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN),
+    16 / (3 * Math.PI),
+    1e-14,
+    '形状系数 = (d³/6)/(πd³/32) = 16/(3π)',
+  )
+})
+
+test('Wpl：圆环 Wpl = (do³ − di³)/6，薄壁形状系数趋近 4/π ≈ 1.273', () => {
+  const d = 0.4
+  const t = 0.012
+  const di = d - 2 * t
+  const section = computed('ring', { d, t })
+  relative(section.WplU ?? Number.NaN, (d ** 3 - di ** 3) / 6, 1e-14, 'WplU')
+  relative(section.WplV ?? Number.NaN, (d ** 3 - di ** 3) / 6, 1e-14, 'WplV')
+  // di = 0 时退化为实心圆：Wpl = d³/6（与 circle 的口径一致）。
+  const solidRing = computed('ring', { d, t: d / 2 })
+  const solidCircle = computed('circle', { d })
+  relative(solidRing.WplU ?? Number.NaN, solidCircle.WplU ?? Number.NaN, 1e-14, 'di=0 退化为实心圆')
+  // 薄壁极限：Wpl = (d³ − (d−2t)³)/6 ≈ d²·t，W = I/(d/2) ≈ π·d²·t/4，
+  // 比值 → 4/π；t 越小越接近，且必然小于实心圆的 1.6977。
+  const thin = computed('ring', { d, t: 0.002 })
+  const thinFactor = (thin.WplU ?? Number.NaN) / (thin.Wu ?? Number.NaN)
+  relative(thinFactor, 4 / Math.PI, 0.01, '薄壁圆管形状系数 → 4/π')
+  assert.ok(thinFactor < 16 / (3 * Math.PI), '薄壁圆管的形状系数应小于实心圆')
+  assert.ok(section.WplU! < solidCircle.WplU!, '同外径下圆环的 Wpl 必须小于实心圆')
+})
+
+test('Wpl：箱形 WplU = [b·h² − bi·hi²]/4、WplV = [h·b² − hi·bi²]/4', () => {
+  const b = 0.3
+  const h = 0.4
+  const t = 0.012
+  const innerB = b - 2 * t
+  const innerH = h - 2 * t
+  const section = computed('box', { b, h, t })
+  relative(
+    section.WplU ?? Number.NaN,
+    (b * h ** 2 - innerB * innerH ** 2) / 4,
+    1e-14,
+    'WplU',
+  )
+  relative(
+    section.WplV ?? Number.NaN,
+    (h * b ** 2 - innerH * innerB ** 2) / 4,
+    1e-14,
+    'WplV',
+  )
+  const factorU = (section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN)
+  const factorV = (section.WplV ?? Number.NaN) / (section.Wv ?? Number.NaN)
+  // 闭口箱形的形状系数介于薄壁（≈1.1）与实心矩形（1.5）之间。
+  assert.ok(factorU > 1.1 && factorU < 1.3, `箱形形状系数 WplU/Wu=${factorU.toFixed(4)}`)
+  assert.ok(factorV > 1.1 && factorV < 1.3, `箱形形状系数 WplV/Wv=${factorV.toFixed(4)}`)
+})
+
+test('Wpl：HW300×300 与解析式 b·tf(h−tf) + tw·hw²/4 对拍（< 1e-12）', () => {
+  const h = 0.3
+  const b = 0.3
+  const tw = 0.01
+  const tf = 0.015
+  const hw = h - 2 * tf
+  const section = computed('h', { h, b, tw, tf })
+  // 双轴对称：PNA 在 h/2。WplU = 2·[b·tf·(h−tf)/2 + tw·(hw/2)²/2]
+  //                     = b·tf·(h−tf) + tw·hw²/4。
+  relative(section.WplU ?? Number.NaN, b * tf * (h - tf) + (tw * hw ** 2) / 4, 1e-12, 'WplU')
+  // 弱轴：PNA 在竖轴，两块翼缘 + 腹板。
+  relative(
+    section.WplV ?? Number.NaN,
+    (tf * b ** 2) / 2 + (hw * tw ** 2) / 4,
+    1e-12,
+    'WplV',
+  )
+  // 工字钢强轴形状系数典型值 1.05–1.20（HW300×300 为 1.102）。
+  const factorU = (section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN)
+  assert.ok(factorU > 1.05 && factorU < 1.2, `工字钢形状系数 WplU/Wu=${factorU.toFixed(4)}`)
+})
+
+test('Wpl：h/tee/channel/angle/zed 的数值积分与测试侧精确矩形并集积分一致（< 1e-9）', () => {
+  for (const testCase of PLASTIC_BAND_CASES) {
+    const section = computed(testCase.kind, testCase.params)
+    const u = bandUnionWpl(testCase.bands, 'u')
+    const v = bandUnionWpl(testCase.bands, 'v')
+    // 先确认两边算的是同一个截面（面积），再比 Wpl。
+    relative(section.A, u.area, 1e-9, `${testCase.label} 面积`)
+    relative(section.WplU ?? Number.NaN, u.Wpl, 1e-9, `${testCase.label} WplU`)
+    relative(section.WplV ?? Number.NaN, v.Wpl, 1e-9, `${testCase.label} WplV`)
+  }
+})
+
+test('Wpl：非对称截面的 PNA 不在形心（tee/angle 的精确参考点明确偏位）', () => {
+  // tee：翼缘面积 0.003 > 半面积 0.002925 → PNA 落在翼缘内（y≈0.285375），
+  // 形心在 y≈0.2194；若误用形心当 PNA，Wpl 会明显偏大。
+  const teeCase = PLASTIC_BAND_CASES.find((testCase) => testCase.kind === 'tee')!
+  const teePna = bandUnionWpl(teeCase.bands, 'u').pna
+  const tee = computed('tee', teeCase.params)
+  const teeCentroidY = tee.centroidOffset![1] + 0.15
+  assert.ok(teePna > teeCentroidY + 0.05, 'T 形绕强轴的 PNA 应在形心之上（翼缘侧）')
+  // angle：两条轴都不对称，PNA 明显偏离形心。
+  const angleCase = PLASTIC_BAND_CASES.find((testCase) => testCase.label === 'L120×80×10')!
+  const angle = computed('angle', angleCase.params)
+  const pnaU = bandUnionWpl(angleCase.bands, 'u').pna
+  const pnaV = bandUnionWpl(angleCase.bands, 'v').pna
+  const centroidY = (angle.centroidOffset?.[1] ?? 0) + 0.12 / 2
+  const centroidX = (angle.centroidOffset?.[0] ?? 0) + 0.08 / 2
+  assert.ok(Math.abs(pnaU - centroidY) > 0.01, '角钢绕 u 轴的 PNA 不应与形心重合')
+  assert.ok(Math.abs(pnaV - centroidX) > 0.005, '角钢绕 v 轴的 PNA 不应与形心重合')
+})
+
+test('Wpl 数值积分器：矩形（200 条切片）与解析 b·h²/4 一致（< 1e-12）', () => {
+  const result = plasticModulusBySlices(
+    (y) => (y > -0.3 && y < 0.3 ? 0.3 : 0),
+    [-0.3, 0.3],
+    200,
+  )
+  relative(result.plasticModulus, 0.027, 1e-12, '200 条切片积出的 Wpl')
+  relative(result.area, 0.18, 1e-12, '切片面积 = b·h')
+  assert.ok(
+    Math.abs(result.plasticNeutralAxis) < 1e-12,
+    `矩形 PNA 应在中心，实际 ${result.plasticNeutralAxis}`,
+  )
+})
+
+test('Wpl 数值积分器：圆的解析宽度在 800 条切片下绝对误差 < 1e-6', () => {
+  // 这是一条**绝对**误差断言（`close` 的分母兜到 1），因为圆边界的 √ 端部
+  // 让中点法只有 O(N^-3/2) 收敛；相对误差在 800 条时约 3.3e-5（见下一条收敛用例）。
+  // 生产代码对圆/圆环走闭式，本条只用于验证积分器本身。
+  const d = 0.5
+  const radius = d / 2
+  const result = plasticModulusBySlices(
+    (y) => (Math.abs(y) < radius ? 2 * Math.sqrt(radius ** 2 - y ** 2) : 0),
+    [-radius, radius],
+    800,
+  )
+  close(result.plasticModulus, d ** 3 / 6, 1e-6, '800 条切片积出的 Wpl')
+  close(result.area, (Math.PI * d ** 2) / 4, 1e-5, '切片面积 = πd²/4')
+})
+
+test('Wpl 数值积分器：16000 条切片时圆相对误差 < 1e-6，且误差按 O(N^-3/2) 收敛', () => {
+  const d = 0.5
+  const radius = d / 2
+  const exact = d ** 3 / 6
+  const widthAt = (y: number): number =>
+    Math.abs(y) < radius ? 2 * Math.sqrt(radius ** 2 - y ** 2) : 0
+  const coarse = plasticModulusBySlices(widthAt, [-radius, radius], 2000)
+  const fine = plasticModulusBySlices(widthAt, [-radius, radius], 16000)
+  relative(fine.plasticModulus, exact, 1e-6, '16000 条切片的相对误差')
+  // 切片数 ×8，误差应约缩小 8^{3/2} ≈ 22.6 倍；只断言 > 10 倍以留浮点余量。
+  const coarseError = Math.abs(coarse.plasticModulus - exact)
+  const fineError = Math.abs(fine.plasticModulus - exact)
+  assert.ok(
+    coarseError / fineError > 10,
+    `误差收敛太慢：2000 条 ${coarseError.toExponential(3)} → 16000 条 ${fineError.toExponential(3)}`,
+  )
+})
+
+test('Wpl：多边形矩形轮廓复现解析 Wpl（扫描线数值积分，< 1e-12）', () => {
+  const outline = [
+    [0, 0],
+    [0.3, 0],
+    [0.3, 0.6],
+    [0, 0.6],
+  ] as const
+  const section = computed('polygon', {}, outline)
+  relative(section.WplU ?? Number.NaN, 0.027, 1e-12, 'WplU = b·h²/4')
+  relative(section.WplV ?? Number.NaN, 0.0135, 1e-12, 'WplV = h·b²/4')
+})
+
+test('Wpl：L 形非凸多边形的形状系数在 (1,2)，且平移轮廓不改变 Wpl', () => {
+  const outline = [
+    [0, 0],
+    [0.3, 0],
+    [0.3, 0.1],
+    [0.1, 0.1],
+    [0.1, 0.4],
+    [0, 0.4],
+  ] as const
+  const shifted = outline.map(([x, y]) => [x + 1.7, y - 0.9] as const)
+  const section = computed('polygon', {}, outline)
+  const moved = computed('polygon', {}, shifted)
+  // Wpl 是几何量：整体平移不改变 |t − t_pna| 的积分。
+  relative(section.WplU ?? Number.NaN, moved.WplU ?? Number.NaN, 1e-12, '平移后 WplU 不变')
+  relative(section.WplV ?? Number.NaN, moved.WplV ?? Number.NaN, 1e-12, '平移后 WplV 不变')
+  const factorU = (section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN)
+  const factorV = (section.WplV ?? Number.NaN) / (section.Wv ?? Number.NaN)
+  assert.ok(factorU > 1 && factorU < 2, `L 形 WplU/Wu=${factorU.toFixed(4)}`)
+  assert.ok(factorV > 1 && factorV < 2, `L 形 WplV/Wv=${factorV.toFixed(4)}`)
+})
+
+test('Wpl：全部单材料形状的形状系数 1 < Wpl/W < 2（≤1 或 >2 说明公式/积分错了）', () => {
+  const fixtures: readonly {
+    readonly kind: string
+    readonly params: Record<string, number>
+    readonly outline?: readonly (readonly [number, number])[]
+  }[] = [
+    { kind: 'rect', params: { b: 0.3, h: 0.6 } },
+    { kind: 'circle', params: { d: 0.5 } },
+    { kind: 'ring', params: { d: 0.4, t: 0.012 } },
+    { kind: 'box', params: { b: 0.3, h: 0.4, t: 0.012 } },
+    { kind: 'h', params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 } },
+    { kind: 'h', params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015, bb: 0.2, tb: 0.02 } },
+    { kind: 'tee', params: { bf: 0.2, tf: 0.015, h: 0.3, tw: 0.01 } },
+    { kind: 'channel', params: { h: 0.2, b: 0.073, tw: 0.007, tf: 0.011 } },
+    { kind: 'angle', params: { a: 0.1, b: 0.1, t: 0.01 } },
+    { kind: 'angle', params: { a: 0.12, b: 0.08, t: 0.01 } },
+    { kind: 'zed', params: { h: 0.2, b: 0.07, tw: 0.0025, tf: 0.0025 } },
+    {
+      kind: 'polygon',
+      params: {},
+      outline: [
+        [0, 0],
+        [0.3, 0],
+        [0.3, 0.1],
+        [0.1, 0.1],
+        [0.1, 0.4],
+        [0, 0.4],
+      ],
+    },
+  ]
+  for (const fixture of fixtures) {
+    const section = computed(fixture.kind, fixture.params, fixture.outline)
+    const factorU = (section.WplU ?? Number.NaN) / (section.Wu ?? Number.NaN)
+    const factorV = (section.WplV ?? Number.NaN) / (section.Wv ?? Number.NaN)
+    assert.ok(
+      Number.isFinite(factorU) && factorU > 1 && factorU < 2,
+      `${fixture.kind} 的 WplU/Wu=${factorU} 必须落在 (1, 2)`,
+    )
+    assert.ok(
+      Number.isFinite(factorV) && factorV > 1 && factorV < 2,
+      `${fixture.kind} 的 WplV/Wv=${factorV} 必须落在 (1, 2)`,
+    )
+  }
+})
+
+test('Wpl：HW300×300 与 GB/T 11263-2017 规格表对拍（含圆角，表值需可核对）', () => {
+  // GB/T 11263-2017 的 HW300×300（300×300×10×15，r=18）表值：
+  //   A = 1.198e-2 m²、Iu = 2.04e-4 m⁴（含圆角；与 bio-plugin-library-cn 的既有
+  //   回归用例用同一组表值）。表里通常只列弹性模量 Wx = Iu/(h/2) = 1.36e-3 m³。
+  //
+  // 名义尺寸（忽略圆角）的塑性模量是精确闭式：
+  //   Wpl = b·tf·(h−tf) + tw·hw²/4 = 0.3×0.015×0.285 + 0.01×0.27²/4 = 1.46475e-3 m³，
+  // 形状系数 Wpl/Wx = 1.077，落在轧制 I 形钢的常见区间 1.05–1.15。
+  //
+  // ⚠️ 任务书里"GB 表 W_plx ≈ 2.24e-3 m³"与这组数据**不自洽**，故不能直接断言：
+  //   - 2.24e-3 是表值 Wx 的 1.65 倍。HW300×300 的翼缘占面积 77%
+  //     （9000/11700 mm²），形状系数由名义尺寸精确给出 1.102，含圆角也只是 1.10 量级；
+  //   - 圆角加在翼缘与腹板交界、紧贴塑性中性轴，对**绕强轴的 Wpl** 几乎没有贡献
+  //     （对 A/Iu 才有 2%–3% 的贡献）。所以"含圆角"解释不了 50% 的差；
+  //   - 2.24e-3 反而接近 HW350×350 的**弹性** Wx（≈2.26e-3），应是串了型号/列。
+  // 因此这里按可核对的 GB 表 A/Iu 做对拍，并锁住形状系数区间。
+  const section = computed('h', { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 })
+  relative(section.WplU ?? Number.NaN, 1.46475e-3, 1e-12, '名义 WplU')
+
+  const tableA = 1.198e-2
+  const tableIu = 2.04e-4
+  const tableWx = tableIu / 0.15
+  // 名义值与表值的差只来自圆角：A/Iu 按既有回归口径偏小 2%–3%（保守）。
+  assert.ok(Math.abs(section.A - tableA) / tableA < 0.03, `A 与表值偏差 ${section.A} vs ${tableA}`)
+  assert.ok(Math.abs(section.Iu - tableIu) / tableIu < 0.03, `Iu 与表值偏差 ${section.Iu} vs ${tableIu}`)
+  const factorFromTable = (section.WplU ?? Number.NaN) / tableWx
+  assert.ok(
+    factorFromTable > 1.05 && factorFromTable < 1.15,
+    `Wpl/Wx_GB=${factorFromTable.toFixed(4)} 应落在 I 形钢常见 1.05–1.15`,
+  )
+
+  // 圆角对 Wpl 的贡献上界：圆角总面积 4·(1−π/4)·r² = 278 mm²，全部位于
+  // 距中和轴 ≤ tf = 15 mm 的范围内 → 最多使 Wpl 增加 278 mm² × 15 mm
+  // = 4.17e-6 m³，占 Wpl 的 0.28%。这定量说明"含圆角"不可能造成 50% 的差。
+  const filletArea = 4 * (1 - Math.PI / 4) * 0.018 ** 2
+  const filletUpperBound = filletArea * 0.015
+  assert.ok(
+    filletUpperBound / (section.WplU ?? Number.NaN) < 0.005,
+    `圆角对 Wpl 的上界占比 ${((filletUpperBound / (section.WplU ?? 1)) * 100).toFixed(2)}% 应 < 0.5%`,
+  )
+})
+
+/* ─────────────────────── 复合截面（换算截面） ─────────────────────── */
 
 /** 材料夹具：CFST 的钢与混凝土（E 取常用值，量级与规范表一致）。 */
 const C40: MaterialDef = { id: 1, name: 'C40', kind: 'concrete', E: 3.25e10 }
@@ -812,6 +1272,29 @@ test('composite：有分区算不出剪切面积（polygon）时整项省略，�
 })
 
 
+
+test('Wpl：composite 显式返回 undefined（多材料截面没有单一定义的塑性模量）', () => {
+  const section = computedComposite(CFST_PARTS, C40.E)
+  // 多材料截面的 PNA 取决于各材料的 f_y 之比，几何 W_pl 没有规范含义；
+  // 显式不给，下游只能按材料/规范插件分别算，不能拿它乘某个 f_y 当塑性弯矩。
+  assert.equal(section.WplU, undefined, '组合截面不给 WplU')
+  assert.equal(section.WplV, undefined, '组合截面不给 WplV')
+  // 其余换算特性照常给出，不受影响。
+  assert.ok(section.A > 0 && section.Iu > 0 && section.J > 0, '其余特性仍应算出')
+})
+
+test('Wpl 是几何量：单材料形状不读取 materials / referenceModulus', () => {
+  const spec = registry.get('h')
+  assert.ok(spec !== undefined)
+  const params = { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 }
+  const bare = spec.compute(params)
+  const withMaterials = spec.compute(params, { materials: MATERIALS, referenceModulus: C40.E })
+  assert.deepEqual(
+    [withMaterials.WplU, withMaterials.WplV],
+    [bare.WplU, bare.WplV],
+    '塑性模量只由几何决定，材料上下文不参与',
+  )
+})
 
 /* ─────────────────────────── 注册表 ─────────────────────────── */
 
