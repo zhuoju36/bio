@@ -1781,7 +1781,7 @@ function checkTemperatureLoads(
     add(
       'temperature-analysis-unsupported',
       `工况「${loadCase.name}」带 temperatureLoads，但分析类型 ${describeValue(declaredType)} 没有温度路径：` +
-        '内核的共旋单元（nonlinear-static / arc-length）、模态、屈曲、时程入口都没有温度状态量，' +
+        '内核的共旋单元（nonlinear-static / arc-length）、模态、屈曲、时程、反应谱入口都没有温度状态量，' +
         '温度会被**静默忽略**。请改用 linear / p-delta，或删除温度荷载后重算。',
       loadCase.name,
     )

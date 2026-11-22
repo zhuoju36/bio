@@ -1338,6 +1338,28 @@ export class StructWorkbench implements StructAnalysisService {
         )
       }
       for (const warning of spectrum.warnings) analysisWarnings.push(warning)
+      // 编排层**自己也核对一遍**"阶数够不够"，不把这条判定完全托付给求解器：
+      // 第三方求解器可能只返回结果、不返回 warning，而"用了多少阶 / 目标多少"
+      // 在结果里已经有了。求解器已给出参与比相关警告时不重复（避免同一件事报两遍）。
+      const belowTarget = spectrum.byDirection.filter(
+        (direction) => !(direction.massRatio >= spectrum.targetMassRatio),
+      )
+      const solverAlreadyWarned = spectrum.warnings.some((warning) =>
+        warning.includes('参与比'),
+      )
+      if (belowTarget.length > 0 && !solverAlreadyWarned) {
+        const detail = belowTarget
+          .map(
+            (direction) =>
+              `${['X', 'Y', 'Z'][direction.dir] ?? String(direction.dir)} 向 ${direction.massRatio}`,
+          )
+          .join('、')
+        analysisWarnings.push(
+          `累计质量参与比未达目标 ${spectrum.targetMassRatio}（${detail}）：` +
+            '模态阶数不够会让响应偏小，结果仍返回但只能作为参考。' +
+            '请增大 analysisOptions.numModes / responseSpectrum.maxModes 后重算。',
+        )
+      }
     }
 
     // ── 8. 缓存 + 通知 ─────────────────────────────────────────

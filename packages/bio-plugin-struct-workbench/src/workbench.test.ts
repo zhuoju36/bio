@@ -1605,6 +1605,35 @@ test('run：反应谱的求解器警告原样带进 AnalysisRun.warnings（阶�
   assert.ok(run.result.responseSpectrum, '警告不阻止缓存结果')
 })
 
+test('run：求解器没给参与比警告时，编排层自己核对累计参与比并补 warning', async () => {
+  const { workbench, solvers } = createHarness()
+  // 结果是"已经算完但阶数不够"：没有 warnings，但 byDirection.massRatio 低于目标。
+  const result = spectrumResult('spectrum-solver')
+  const low = {
+    ...result.responseSpectrum!,
+    byDirection: [
+      { ...result.responseSpectrum!.byDirection[0]!, massRatio: 0.72 },
+    ],
+  }
+  const solver = fakeSolver({
+    solverId: 'spectrum-solver',
+    supportedAnalysisTypes: ['linear', 'response-spectrum'],
+    solve: async () => ({ ...spectrumResult('spectrum-solver'), responseSpectrum: low }),
+  })
+  solvers.register(solver)
+  workbench.open({
+    ...loadedDocument(),
+    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
+  })
+
+  const run = await workbench.run()
+
+  assert.equal(run.warnings?.length, 1, '编排层必须自己补一条警告，而不是静默返回')
+  assert.match(run.warnings![0]!, /累计质量参与比未达目标/)
+  assert.match(run.warnings![0]!, /X 向 0\.72/)
+  assert.ok(run.result.responseSpectrum, '阶数不够是精度问题：结果仍要返回')
+})
+
 test('run：response-spectrum 但求解器没返回 responseSpectrum 字段 → 显式失败', async () => {
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver({

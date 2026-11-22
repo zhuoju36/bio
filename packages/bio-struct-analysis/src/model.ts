@@ -534,13 +534,17 @@ export const DEFAULT_ARCLENGTH = {
  */
 export interface AnalysisOptions {
   /**
-   * 要提取的模态数（`modal` / `buckling`）。
+   * 要提取的模态数（`modal` / `buckling` / `response-spectrum`）。
    *
    * 缺省 {@link DEFAULT_MODAL_COUNT}（10）。给出时必须是 ≥ 1 的整数。
    *
    * ⚠️ 文档层的 `AnalysisConfig` 目前**没有**模态数字段（数据清单 §2⑤ 未列），
    * 所以派生暂时写入缺省值 10；等文档层补上字段后，派生改为从文档读取。
    * 在那之前调用方仍可直接构造 IR 并给出不同的 `numModes`——IR 是求解器的权威输入。
+   *
+   * 反应谱下的口径：**请求阶数 = `responseSpectrum.maxModes ?? numModes`**。
+   * 派生把 `numModes` 写成 `maxModes ?? DEFAULT_MODAL_COUNT`，两者不冲突；
+   * 直接构造 IR 时若同时给出且不一致，校验会 warning（以 `maxModes` 为准）。
    */
   readonly numModes?: number
   /**

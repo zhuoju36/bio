@@ -1545,6 +1545,10 @@ export const DEFAULT_RULES: DerivationRules = {
   //             温差乘样式系数，α 走"荷载 → 材料 alphaT"缺省链，frame3d 的梯度
   //             带上截面高度。它**不进** `elementLoads.components`（温度是约束应变，
   //             不是 N/m）。没有温度荷载的文档 IR 逐位不变（新字段根本不出现）。
+  //  反应谱（response-spectrum）**不单独提升版本**：此前派生虽然照写
+  //             `analysisType`，但 IR 校验把它判成"未实现"、求解器也未声明支持，
+  //             因此不可能存在可用的旧结果；其它分析类型的 IR 逐位不变。
+  //             为一个不存在的旧结果提升指纹，只会让所有既有缓存无谓失效。
   fingerprint: 'default/v25',
 }
 

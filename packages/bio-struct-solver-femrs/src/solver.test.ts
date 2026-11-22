@@ -3823,6 +3823,69 @@ test('反应谱：先解模态再组合，cases 为空且不回填 modal', async
   assert.ok(Math.abs((spectrum.combined[1] ?? Number.NaN) - q2) < 1e-12, 'DOF1 只被第 2 阶激励')
 })
 
+test('反应谱：多方向 1.0X + 0.3Y，合成系数由用户给且与手算一致', async () => {
+  // 对称结构的两个模态：第 1 阶只参与 X、第 2 阶只参与 Y（Γ 各自只有一个方向非零）。
+  const base = fakeSpectrumModalResult()
+  const symmetric: FemrsModalResult = {
+    ...base,
+    participation: {
+      ...base.participation!,
+      factors: Float64Array.from([1, 0, 0, 0, 1, 0]),
+      effectiveMass: Float64Array.from([1, 0, 0, 0, 1, 0]),
+      cumulativeRatio: Float64Array.from([0.95, 1, 0]),
+      cumulativeRatios: Float64Array.from([0.95, 0.5, 0, 0.95, 1, 0]),
+      totalMass: Float64Array.from([2, 2, 0]),
+    },
+  }
+  const { module } = makeFakeModule({ modal: symmetric })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const spectrum = {
+    points: [
+      { period: 0.1, value: 2 },
+      { period: 2, value: 0.5 },
+    ],
+    interpolation: 'linear' as const,
+    kind: 'acceleration' as const,
+  }
+
+  const result = await solver.solve(
+    spectrumModel({
+      analysisOptions: {
+        numModes: 2,
+        responseSpectrum: {
+          method: 'SRSS',
+          maxModes: 2,
+          directions: [
+            { dir: 0, spectrum, factor: 1 },
+            { dir: 1, spectrum, factor: 0.3 },
+          ],
+        },
+      },
+    }),
+  )
+  const outcome = result.responseSpectrum
+  assert.ok(outcome)
+  assert.deepEqual(
+    outcome.directionalFactors.map((entry) => [entry.dir, entry.factor]),
+    [
+      [0, 1],
+      [1, 0.3],
+    ],
+    '系数原样回写（平台不内置规范组合）',
+  )
+
+  // 手算：T=1 / 0.5 s 的线性插值；X 向只有第 1 阶有 Γ，Y 向只有第 2 阶。
+  const sa1 = 2 + (0.5 - 2) * ((1 - 0.1) / (2 - 0.1))
+  const sa2 = 2 + (0.5 - 2) * ((0.5 - 0.1) / (2 - 0.1))
+  const q1 = sa1 / (2 * Math.PI) ** 2
+  const q2 = sa2 / (2 * Math.PI * 2) ** 2
+  // DOF0 只在 X 向第 1 阶被激励：1.0×q1；DOF1 只在 Y 向第 2 阶：0.3×q2。
+  assert.ok(Math.abs((outcome.combined[0] ?? Number.NaN) - q1) < 1e-12)
+  assert.ok(Math.abs((outcome.combined[1] ?? Number.NaN) - 0.3 * q2) < 1e-12)
+  // 两方向都有谱，参与比目标 0.9 在 Y 向需要第 2 阶（fake 的 Y 累计是 0 → 1）。
+  assert.equal(outcome.modesUsed, 2)
+})
+
 test('反应谱：maxModes 决定请求阶数，超过 rank(M) 用 rank 并 warning', async () => {
   const { module, models } = makeFakeModule({ modal: fakeSpectrumModalResult() })
   const solver = new FemrsSolver({ load: () => module as never })
