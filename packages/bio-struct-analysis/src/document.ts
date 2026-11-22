@@ -1243,9 +1243,10 @@ export function recomputeDerivedValue<T>(value: DerivedValue<T>, auto: T): Deriv
  * 而不是在解析期就把数据判为非法。
  *
  * `nonlinear-static` = **几何非线性静力**（共旋单元 + Newton 增量加载），
- * 与 `p-delta` 是两件事：前者是真大位移（平衡在变形后构形上迭代），
- * 后者是"线性刚度 + 几何刚度"的一次特征值式近似。内核没有 P-Δ 入口，
- * 所以 `p-delta` 仍被显式拒绝，不会被偷换成 `nonlinear-static`。
+ * `p-delta` = **二阶分析**（线性 `frame3d` + 几何刚度 `K_g` 迭代）。两者是不同假定：
+ * 前者在变形后构形上迭代，后者把小转角下的二阶效应压缩成"轴力对横向刚度的折减"。
+ * 内核 `solvePDelta` 已具备该入口，`p-delta` 自本期起可算；适用边界见
+ * IR 的 `PDeltaOutcome` 与派生层的选型说明。
  */
 export const ANALYSIS_TYPES = [
   'linear',
@@ -1335,6 +1336,24 @@ export interface TimeHistorySettings {
 }
 
 /**
+ * P-Δ（二阶）分析的迭代参数（文档层）。
+ *
+ * 内核 `solvePDelta(max_iter, tolerance)` 用它们控制几何刚度回代：
+ * 迭代上限决定会不会提前放弃、容差决定收敛到哪一轮，两者都**直接改变结果**，
+ * 所以必须存在文档里、进 `inputHash`；"用哪组参数算的"不能是藏在代码里的默认值。
+ *
+ * 两项都可缺省，缺省值由 IR 契约给出（`DEFAULT_PDELTA`：20 / 1e-6，与内核缺省同口径）。
+ * 只给其中一项时，另一项仍按缺省——派生**不会**替用户补一个显式值进 IR，
+ * 这样"没特别要求"与"显式写了缺省值"在输入哈希上保持一致。
+ */
+export interface PDeltaSettings {
+  /** 几何刚度回代的最大迭代轮数，必须是 ≥ 1 的整数；缺省 20。 */
+  readonly maxIter?: number
+  /** 相对位移收敛容差，必须是正的有限数；缺省 1e-6。 */
+  readonly tolerance?: number
+}
+
+/**
  * 分析设置。
  *
  * 这是特化插件可以给默认值的四项能力之一（ADR-0017 §四），但默认值一旦落进文档
@@ -1349,6 +1368,8 @@ export interface AnalysisConfig {
   readonly convergence?: ConvergenceSettings
   /** 时程积分参数；`type: 'time-history'` 时**必填**（校验器报 error）。 */
   readonly timeHistory?: TimeHistorySettings
+  /** P-Δ 迭代参数（`type: 'p-delta'`）；缺省由求解器按 20 / 1e-6 给。 */
+  readonly pDelta?: PDeltaSettings
 }
 
 /**

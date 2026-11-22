@@ -15,6 +15,7 @@ import type {
   SectionProperties,
   Support,
   SurfaceLoad,
+  PDeltaSettings,
   TimeHistorySettings,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -107,12 +108,13 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v17',
+    'default/v18',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
       'v16 = 截面朝向（beta/principalAngle/offsets）进入 props；' +
-      'v17 = 文档层 Link（两结点线性连接）派生为 link 单元',
+      'v17 = 文档层 Link（两结点线性连接）派生为 link 单元；' +
+      'v18 = 文档层 P-Δ 迭代参数（analysisConfig.pDelta）转写进 analysisOptions.pDelta',
   )
 })
 
@@ -1711,11 +1713,20 @@ test(
 
 // ── 分析类型进 IR（v10） ──────────────────────────────────────────
 
-/** 在门式刚架夹具上挂一份分析设置；只关心 `type` / 阻尼 / 时程积分参数。 */
+/** 在门式刚架夹具上挂一份分析设置；只关心 `type` / 阻尼 / 时程积分参数 / P-Δ 参数。 */
 function withAnalysisType(
-  type: 'linear' | 'nonlinear-static' | 'modal' | 'buckling' | 'p-delta' | 'time-history',
+  type:
+    | 'linear'
+    | 'nonlinear-static'
+    | 'modal'
+    | 'buckling'
+    | 'p-delta'
+    | 'response-spectrum'
+    | 'pushover'
+    | 'time-history',
   damping?: { ratio: number; rayleigh?: readonly [number, number] },
   timeHistory?: { dt: number; steps: number; rayleighMass?: number; rayleighStiffness?: number },
+  pDelta?: { maxIter?: number; tolerance?: number },
 ): StructModel {
   return {
     ...portalFrame(),
@@ -1736,6 +1747,7 @@ function withAnalysisType(
             },
           }),
       ...(timeHistory === undefined ? {} : { timeHistory }),
+      ...(pDelta === undefined ? {} : { pDelta }),
     },
   }
 }
@@ -1871,9 +1883,105 @@ test('派生：linear → time-history 改变 inputHash（旧静力结果必须�
 })
 
 test('派生：尚未实现的类型照样写进 IR，由 IR 校验显式拒绝（不在这里吞掉）', () => {
-  // 派生是纯映射，不替校验器做决定；p-delta 必须一路上报，否则会在某处被静默降级。
+  // 派生是纯映射，不替校验器做决定；未实现的类型必须一路上报，否则会在某处被静默降级。
+  // p-delta 自本期接通，用它旁边的 response-spectrum 验证这条规则。
+  const result = deriveAnalysisModel(withAnalysisType('response-spectrum'))
+  assert.equal(result.model.analysisType, 'response-spectrum')
+})
+
+/* ────────────── 分析类型决定单元类型：p-delta 用线性单元 ────────────── */
+
+test('派生：p-delta 仍派生线性 frame3d（不派生共旋单元）', () => {
+  // P-Δ 的假定是"线性单元 + 几何刚度迭代"：几何刚度由求解器按轴力组装。
+  // 换成共旋单元会把分析改写成 Newton 大位移路径，结果不再能按 P-Δ 解释，
+  // 内核的 solvePDelta 也不认识共旋单元（会报 NOT_IMPLEMENTED）。
+  const result = deriveAnalysisModel(withAnalysisType('p-delta'))
+  assert.ok(result.model.elements.length > 0)
+  for (const element of result.model.elements) {
+    assert.equal(
+      element.type,
+      'frame3d',
+      'p-delta 必须用线性 frame3d；共旋单元是 nonlinear-static 的路径',
+    )
+  }
+  assert.equal(result.model.analysisType, 'p-delta')
+})
+
+test('派生：p-delta 不写 analysisOptions.pDelta 时用求解器缺省值', () => {
   const result = deriveAnalysisModel(withAnalysisType('p-delta'))
   assert.equal(result.model.analysisType, 'p-delta')
+  assert.equal(
+    result.model.analysisOptions,
+    undefined,
+    '缺省参数由求解器按 DEFAULT_PDELTA（20 / 1e-6）给，派生不替用户写显式缺省值',
+  )
+})
+
+test('派生：p-delta 的 analysisConfig.pDelta 转写进 IR（只写真的给了的项）', () => {
+  const both = deriveAnalysisModel(
+    withAnalysisType('p-delta', undefined, undefined, { maxIter: 30, tolerance: 1e-4 }),
+  )
+  assert.deepEqual(both.model.analysisOptions, {
+    pDelta: { maxIter: 30, tolerance: 1e-4 },
+  })
+  const onlyIter = deriveAnalysisModel(
+    withAnalysisType('p-delta', undefined, undefined, { maxIter: 5 }),
+  )
+  assert.deepEqual(onlyIter.model.analysisOptions, { pDelta: { maxIter: 5 } })
+  const empty = deriveAnalysisModel(withAnalysisType('p-delta', undefined, undefined, {}))
+  assert.equal(empty.model.analysisOptions, undefined, '空对象与缺省同义，不白改哈希')
+})
+
+test('派生：p-delta 迭代参数进入 inputHash（换参数必须让旧结果过期）', () => {
+  const base = deriveAnalysisModel(withAnalysisType('p-delta'))
+  const moreIter = deriveAnalysisModel(
+    withAnalysisType('p-delta', undefined, undefined, { maxIter: 30 }),
+  )
+  const tighter = deriveAnalysisModel(
+    withAnalysisType('p-delta', undefined, undefined, { tolerance: 1e-8 }),
+  )
+  assert.notEqual(
+    hashAnalysisModel(base.model),
+    hashAnalysisModel(moreIter.model),
+    'maxIter 决定迭代在哪一轮停止，必须进哈希',
+  )
+  assert.notEqual(
+    hashAnalysisModel(base.model),
+    hashAnalysisModel(tighter.model),
+    'tolerance 决定收敛到哪一轮，必须进哈希',
+  )
+  assert.notEqual(
+    hashAnalysisModel(moreIter.model),
+    hashAnalysisModel(tighter.model),
+    '不同参数组合必须得到不同哈希',
+  )
+})
+
+test('派生：p-delta 的 analysisConfig.pDelta 非法 → 显式失败（不交给求解器猜）', () => {
+  // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束：用 unknown 直接构造坏数据，
+  // 验证派生"报错并拒绝"而不是 TypeError / 静默按缺省算。
+  const withRawPDelta = (value: unknown): StructModel => ({
+    ...portalFrame(),
+    analysisConfig: {
+      type: 'p-delta',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+      pDelta: value as PDeltaSettings,
+    },
+  })
+  for (const [settings, pattern] of [
+    [{ maxIter: 0 }, /analysis-pdelta-max-iter-invalid/],
+    [{ maxIter: 2.5 }, /analysis-pdelta-max-iter-invalid/],
+    [{ tolerance: 0 }, /analysis-pdelta-tolerance-invalid/],
+    [{ tolerance: Number.NaN }, /analysis-pdelta-tolerance-invalid/],
+    [42, /analysis-pdelta-invalid/],
+  ] as const) {
+    assert.throws(
+      () => deriveAnalysisModel(withRawPDelta(settings)),
+      pattern,
+      `pDelta=${JSON.stringify(settings)} 必须显式失败`,
+    )
+  }
 })
 
 /* ────────────── 分析类型决定单元类型：nonlinear-static ────────────── */
