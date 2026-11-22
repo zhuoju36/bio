@@ -363,6 +363,33 @@ export interface FemrsModel {
   setFrameLoad(id: number, comp: 'y' | 'z', q1: number, q2: number): void
 
   /**
+   * 设置单元的**温度荷载状态**：均匀升温 `dtUniform`、梯度 `dtGradient`、线膨胀系数 `alpha`。
+   *
+   * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `set_element_temperature` 为准：
+   *
+   *  - 温度产生的是**约束应变（初应变）**，不是外力：自由时内力为零、被约束时才有内力；
+   *  - 内核按单元类型分派：`frame2d` / `frame3d` / `shell4` 有实现；
+   *    共旋 / 集中塑性铰 / Link / 桁架 / 实体走 trait 默认实现、报 `NOT_IMPLEMENTED`；
+   *  - `dtGradient` 的方向：`frame3d` 沿**局部 +z**（截面高度，绕 y 弯曲），
+   *    `shell4` 沿**板厚法向**；正值 = 正侧更热；
+   *  - `alpha` 由调用方按材料给出（内核不查表），必须是正的有限数；
+   *  - 重复调用**覆盖**此前的温度状态（含 α）——所以同一单元只能施加一次。
+   *
+   * ⚠️ **截面高度限制**：内核 `frame3d` 的梯度需要 `h_z`，优先
+   * `with_section_depth`；但**当前 wasm 绑定没有暴露该入口**，拿不到显式高度时按
+   * 矩形等效 `h_z = sqrt(12·Iy/A)` 反算（只对矩形精确）。bio 适配层因此把
+   * `dtGradient` 按 `h_kernel/h_真实` 缩放（见 `solver.ts` 的 `#applyTemperatures`），
+   * 数学上与写入真实高度等价——**不要**在 JS 侧直接把非矩形截面的 ΔT 原样传入。
+   *
+   * 错误：单元不存在 → `UNKNOWN_ELEMENT`；参数非有限 → `INVALID_MODEL`；
+   * 单元类型不支持温度 → `NOT_IMPLEMENTED`。
+   *
+   * （另有 `setFrameTemperature` / `setShellTemperature` 两个**同语义别名**，
+   * 本适配层用通用入口，不按类型写两套调用。）
+   */
+  setElementTemperature(id: number, dtUniform: number, dtGradient: number, alpha: number): void
+
+  /**
    * 添加**集中塑性铰空间梁柱单元**（材料非线性、小位移；双线性随动硬化）。
    *
    * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `add_frame3d_plastic` 为准：

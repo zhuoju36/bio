@@ -159,6 +159,8 @@ interface RecordedModel {
   loads: { node: number; comp: number; value: number }[]
   /** `setFrameLoad` 收到的两端集度（按调用顺序）。 */
   frameLoads: { id: number; comp: string; q1: number; q2: number }[]
+  /** `setElementTemperature` 收到的温度状态（按调用顺序）。 */
+  temperatures: { id: number; dtUniform: number; dtGradient: number; alpha: number }[]
   gravity: number | undefined
   /** `solveModal` 收到的模态数（按调用顺序）。 */
   modalCalls: number[]
@@ -213,6 +215,11 @@ function makeFakeModule(
      * `false` 用来模拟"内核产物没重建"的旧 femrs。
      */
     readonly withSetFrameLoad?: boolean
+    /**
+     * 是否提供 `setElementTemperature`（温度入口）；缺省 `true`。
+     * `false` 用来模拟"没有温度入口"的旧 femrs 产物。
+     */
+    readonly withSetElementTemperature?: boolean
   } = {},
 ): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
@@ -234,6 +241,7 @@ function makeFakeModule(
     springs: { node: number; comp: number; k: number }[] = []
     loads: { node: number; comp: number; value: number }[] = []
     frameLoads: { id: number; comp: string; q1: number; q2: number }[] = []
+    temperatures: { id: number; dtUniform: number; dtGradient: number; alpha: number }[] = []
     gravity: number | undefined
     modalCalls: number[] = []
     bucklingCalls: number[] = []
@@ -258,6 +266,11 @@ function makeFakeModule(
         // 模拟"没重建的旧 femrs 产物"：方法不存在，而不是抛错。
         // 断言在这里是安全的：这是测试替身，故意构造与类型不完全一致的运行时对象。
         ;(this as unknown as { setFrameLoad?: unknown }).setFrameLoad = undefined
+      }
+      if (options.withSetElementTemperature === false) {
+        // 同上：模拟没有温度入口的旧产物。
+        ;(this as unknown as { setElementTemperature?: unknown }).setElementTemperature =
+          undefined
       }
     }
     addNode(id: number): void {
@@ -313,6 +326,9 @@ function makeFakeModule(
     }
     setFrameLoad(id: number, comp: string, q1: number, q2: number): void {
       this.frameLoads.push({ id, comp, q1, q2 })
+    }
+    setElementTemperature(id: number, dtUniform: number, dtGradient: number, alpha: number): void {
+      this.temperatures.push({ id, dtUniform, dtGradient, alpha })
     }
     addFrame3DCorotational(
       id: number,
@@ -5258,4 +5274,154 @@ test('塑性铰：无限大容量被接受并原样传给内核（= 该端永不
   assert.equal(frame.mzJ, Number.POSITIVE_INFINITY)
   assert.equal(frame.myI, 1.0e5)
   assert.equal(frame.mzI, 1.2e5)
+})
+
+/* ───────────────────── 温度荷载：setElementTemperature 接线 ───────────────────── */
+
+/** 给模型挂一个「温度工况」；`patch` 可改分析类型等。 */
+function withTemperature(
+  base: AnalysisModel,
+  temperatures: readonly unknown[],
+  patch: Partial<AnalysisModel> = {},
+): AnalysisModel {
+  return {
+    ...base,
+    ...patch,
+    loadCases: [{ name: '温度工况', temperatureLoads: temperatures as never }],
+  }
+}
+
+test('温度：frame3d 均匀升温 → setElementTemperature(dtUniform, 0, alpha)', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(
+    withTemperature(beamAlongX(), [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }]),
+  )
+  assert.deepEqual(models[0]!.temperatures, [
+    { id: 1, dtUniform: 20, dtGradient: 0, alpha: 1.2e-5 },
+  ])
+})
+
+test('温度：没有温度荷载时不调用 setElementTemperature', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(beamAlongX())
+  assert.deepEqual(models[0]!.temperatures, [])
+})
+
+test('温度：frame3d 梯度按 h_kernel/h_真实 缩放（wasm 没有 with_section_depth）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 截面 300×600：内核等效高度 h_kernel = sqrt(12·Iy/A) = 0.6。
+  // 真实高度写 0.5，则传给内核的 ΔT 必须 ×0.6/0.5 = 1.2，才能得到正确的 κ0。
+  await solver.solve(
+    withTemperature(beamAlongX(), [
+      { element: 1, dtUniform: 0, dtGradient: 10, alpha: 1.2e-5, sectionDepth: 0.5 },
+    ]),
+  )
+  const recorded = models[0]!.temperatures[0]!
+  assert.equal(recorded.dtUniform, 0)
+  assert.ok(Math.abs(recorded.dtGradient - 12) < 1e-12, `ΔT_kernel = ${recorded.dtGradient}`)
+  assert.equal(recorded.alpha, 1.2e-5)
+})
+
+test('温度：矩形截面 sectionDepth 与内核等效高度一致时不缩放（逐位保留）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(
+    withTemperature(beamAlongX(), [
+      { element: 1, dtUniform: 5, dtGradient: 10, alpha: 1.2e-5, sectionDepth: 0.6 },
+    ]),
+  )
+  assert.equal(models[0]!.temperatures[0]!.dtGradient, 10)
+})
+
+test('温度：shell4 直接传 ΔT（梯度沿板厚，无需 sectionDepth）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(
+    withTemperature(shellModel(), [
+      { element: 1, dtUniform: 10, dtGradient: 5, alpha: 1e-5 },
+    ]),
+  )
+  assert.deepEqual(models[0]!.temperatures, [
+    { id: 1, dtUniform: 10, dtGradient: 5, alpha: 1e-5 },
+  ])
+})
+
+test('温度：p-delta 也施加温度（线性 frame3d + 几何刚度）', async () => {
+  const { module, models } = makeFakeModule({
+    pDelta: {
+      displacements: new Float64Array(12),
+      reactions: new Float64Array(12),
+      springForces: new Float64Array(12),
+      elementForces: new Float64Array(12),
+      elementForceOffsets: Uint32Array.from([0, 12]),
+      elementIds: Uint32Array.from([1]),
+      iterations: 2,
+      converged: true,
+      nearCritical: false,
+      iterationHistory: new Float64Array([0.1, 0.001]),
+    },
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await solver.solve(
+    withTemperature(
+      beamAlongX(),
+      [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }],
+      { analysisType: 'p-delta' },
+    ),
+  )
+  assert.equal(models[0]!.temperatures.length, 1)
+  assert.equal(models[0]!.temperatures[0]!.dtUniform, 20)
+})
+
+test('温度：modal / nonlinear-static / arc-length / buckling / time-history → IR 校验显式拒绝', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  for (const analysisType of [
+    'modal',
+    'buckling',
+    'nonlinear-static',
+    'arc-length',
+    'time-history',
+  ] as const) {
+    await assert.rejects(
+      () =>
+        solver.solve(
+          withTemperature(
+            beamAlongX(),
+            [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }],
+            {
+              analysisType,
+              ...(analysisType === 'time-history'
+                ? { analysisOptions: { timeHistory: { dt: 0.01, steps: 10 } } }
+                : {}),
+            },
+          ),
+        ),
+      /temperature-analysis-unsupported/,
+      `${analysisType} 必须拒绝温度`,
+    )
+  }
+})
+
+test('温度：旧 femrs 产物没有 setElementTemperature → 显式失败，不按无温度求解', async () => {
+  const { module } = makeFakeModule({ withSetElementTemperature: false })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  await assert.rejects(
+    () =>
+      solver.solve(
+        withTemperature(beamAlongX(), [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }]),
+      ),
+    /temperature-kernel-missing[\s\S]*setElementTemperature/,
+  )
 })
