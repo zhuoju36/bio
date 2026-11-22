@@ -16,8 +16,15 @@
  *
  * | 客户端要的 | 浏览器里的来源 |
  * |---|---|
- * | `document()` / `result()` / `stale` / `checkSpecs()` / `runChecks()` | `GET /api/struct/state`（快照） |
+ * | `document()` / `result()` / `stale` / `analysisBlocked` / `checkSpecs()` / `runChecks()` | `GET /api/struct/state`（快照） |
  * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
+ *
+ * `analysisBlocked` 是**打开时判定的分析禁令**（工作台在 `open(document, {mode})`
+ * 那一刻算出的值）：`true` 表示"只能编辑、不能求解/验算"。它与快照里
+ * `documentIssues` 的 error 数量**不是**同一个口径——展示清单用的是当前 profile
+ * 的特化注册表，可能多报或少报，所以客户端**不能用 issues 自推可算性**，只能读
+ * 这个字段。两条通道都必须 fail-closed：快照缺字段、事件载荷缺字段、值不是
+ * 布尔时一律按 `true`（"不知道能不能分析"绝不能当成"可算"）。
  *
  * ## 为什么事件到达时要**先重读快照、再通知面板**
  *
@@ -46,6 +53,21 @@ const KNOWN_EVENTS = [STRUCT_EVENT_NAMES.documentChanged, STRUCT_EVENT_NAMES.res
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 解析**分析禁令**（与宿主 `parseDocumentChanged` 同款 fail-closed）。
+ *
+ * 只有明确的 `false` 才是"可分析"。缺字段（旧版宿主 / 手工夹具 / 事件载荷被
+ * 裁剪）、`null`、字符串 `"false"`、数字 `0` 等一律归为 `true`：解析失败时唯一
+ * 安全的结论是"不能算"。为什么不能默认 `false`——把"未知"当成"可算"会让界面
+ * 在坏文档上放行求解，那正是 ADR-0017 §一 要消灭的静默错误。
+ *
+ * @param {unknown} value 事件载荷或快照里的 `analysisBlocked`
+ * @returns {boolean}
+ */
+export function parseAnalysisBlocked(value) {
+  return value === false ? false : true
 }
 
 /**
@@ -90,12 +112,27 @@ export function createStructWorkbenchSource(options) {
     return snapshot
   }
 
+  /**
+   * 把事件载荷折成客户端能安全消费的形状。
+   *
+   * 只补 `analysisBlocked`，且只在 `document-changed` 上补：它是决策字段，缺失
+   * 时不能让客户端自己猜。其余字段（`invalidated` / `issues`）保持原样——
+   * 那些是展示信息，客户端本来就会重读快照，桥接层不该顺手改写。
+   */
+  function normalizePayload(event, payload) {
+    const record =
+      payload !== null && typeof payload === 'object' && !Array.isArray(payload) ? payload : {}
+    if (event !== STRUCT_EVENT_NAMES.documentChanged) return record
+    return { ...record, analysisBlocked: parseAnalysisBlocked(record.analysisBlocked) }
+  }
+
   function dispatch(event, payload) {
     const set = handlers.get(event)
     if (set === undefined) return
+    const normalized = normalizePayload(event, payload)
     for (const handler of [...set]) {
       try {
-        handler(payload ?? {})
+        handler(normalized)
       } catch (error) {
         // 一个面板的订阅者炸了，不该让其他面板收不到更新（与客户端 store 同策略）。
         console.error(`[bio-demo] 结构工作台事件 ${event} 的订阅者执行失败`, error)
@@ -248,6 +285,11 @@ export function createStructWorkbenchSource(options) {
     get stale() {
       // 没有快照时按过期处理：宁可显示"结果不可用"，也不让界面误信旧值。
       return snapshot === null ? true : snapshot.stale === true
+    },
+    get analysisBlocked() {
+      // 没有快照时按"禁止分析"处理：还没读到文档，谈不上"可以算"。
+      // 快照里有值也走 fail-closed 解析：缺字段 / 非布尔 → true。
+      return snapshot === null ? true : parseAnalysisBlocked(snapshot.analysisBlocked)
     },
   }
 }

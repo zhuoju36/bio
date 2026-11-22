@@ -15,11 +15,18 @@
  *   document(): ProjectDocument,          // 当前文档（服务端返回深副本）
  *   result(): AnalysisRun | undefined,    // 与当前输入绑定的结果
  *   readonly stale: boolean,              // 结果是否已过期
+ *   readonly analysisBlocked: boolean,    // 是否只能编辑、不能分析（可选）
  *   checkSpecs(): readonly CheckSpec[],   // 已登记的验算规格
  *   runChecks(): readonly CheckResult[],  // 对最近一次结果跑验算
  *   on(event, handler): () => void,       // 订阅两条 struct/* 事件（可选）
  * }
  * ```
+ *
+ * `analysisBlocked` 是**决策字段**（打开时判定"能不能求解/验算"），不是展示字段。
+ * 它读取失败、缺失或不是布尔时一律按 `true`：把"不知道"当成"可算"会让界面在
+ * 坏文档上放行求解（ADR-0017 §一）。客户端**不得**用 `documentIssues` 里的
+ * error 数量自行推断可算性——那份清单是展示口径（当前 profile 的特化注册表），
+ * 与打开判定（空特化注册表）可能不同，两者只能读同一个决策字段。
  *
  * 宿主通过 `api.structWorkbench`（可选扩展）或 `globalThis.__BIO_STRUCT_WORKBENCH__`
  * 交给插件。**没有数据源时面板显示等待提示，不假装有数据**。
@@ -55,6 +62,24 @@ function readStale(source) {
   }
 }
 
+/**
+ * 读"当前能不能分析"这个决策字段。
+ *
+ * 数据源可能写成 getter（浏览器桥接适配器）或函数（服务面形状），两种都接；
+ * 读不到 / 抛错 / 非布尔一律 `true`（fail-closed）。与 `readStale` 同一个理由：
+ * 状态未知时唯一安全的结论是"别算"。
+ */
+function readAnalysisBlocked(source) {
+  try {
+    // 只读一次：getter 可能有副作用，`typeof` 再取一次会触发两遍。
+    const raw = source.analysisBlocked
+    const value = typeof raw === 'function' ? raw() : raw
+    return value === false ? false : true
+  } catch {
+    return true
+  }
+}
+
 /** 把任意异常折成可显示的一行文本。 */
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
@@ -79,6 +104,14 @@ export function createWorkbenchStore() {
     run: undefined,
     /** 结果是否过期（`run` 存在但输入哈希对不上，或源自己这么说）。 */
     stale: false,
+    /**
+     * 当前文档是否"只能编辑、不能分析"（工作台打开时的判定）。
+     *
+     * 初始 `true` 是刻意的 fail-closed：还没读到任何数据源时，界面不应假设
+     * 可以求解。`refresh()` 用源的 `analysisBlocked` 覆盖它；源缺这个字段
+     * （旧版宿主 / 手工夹具）时保持 `true`。
+     */
+    analysisBlocked: true,
     /** 规范验算判据；`undefined` = 未执行 / 不可用。 */
     checks: undefined,
     /** 已登记的验算规格（用来区分"没装规范插件"与"全跳过"）。 */
@@ -140,6 +173,10 @@ export function createWorkbenchStore() {
     }
 
     state.stale = readStale(source)
+
+    // 决策字段单独读、单独 fail-closed：它不能从 `documentIssues` 推。
+    // 快照是权威来源；刷新页面后靠它恢复"只能编辑"（事件流可能已经断了）。
+    state.analysisBlocked = readAnalysisBlocked(source)
 
     state.checkSpecs = undefined
     if (typeof source.checkSpecs === 'function') {
@@ -278,6 +315,11 @@ export function createWorkbenchStore() {
     if (event === STRUCT_EVENTS.documentChanged) {
       state.lastEvent = event
       state.invalidated = Array.isArray(payload?.invalidated) ? [...payload.invalidated] : []
+      // 事件载荷里的分析禁令同样 fail-closed：缺字段 / null / 非 false → true。
+      // 有数据源时下面的 refresh() 会用快照覆盖它（快照才是刷新页面后的真相，
+      // 也避免"事件与快照不同源"时信错一边）；没有源时这是唯一信息。
+      // 不要在这里数 `payload.issues` 的 error——那是展示口径，与打开判定不同源。
+      state.analysisBlocked = payload?.analysisBlocked === false ? false : true
       if (source !== null) {
         refresh()
       } else if (state.run !== undefined) {
@@ -310,6 +352,15 @@ export function createWorkbenchStore() {
   return {
     get state() {
       return state
+    },
+    /**
+     * 决策字段的直读出口（`state.analysisBlocked` 的同值快捷方式）。
+     *
+     * 页面据此禁用"求解 / 验算"，**不要**用 `state.documentIssues` 里的 error
+     * 自己数：展示口径与打开判定可能不同，两套判断迟早分叉。
+     */
+    get analysisBlocked() {
+      return state.analysisBlocked
     },
     get groupMembersResolver() {
       return groupMembersResolver
