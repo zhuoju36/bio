@@ -133,7 +133,7 @@ export interface RunOptions {
    *    （屈曲因子 = 临界荷载 ÷ 该工况荷载）。不给时模型必须恰好有一个工况。
    *
    * 无论是否给 `caseName`，`modal` / `buckling` / `time-history` /
-   * `nonlinear-static` 都**不按组合叠加**：模型里的组合一律记进
+   * `nonlinear-static` / `p-delta` 都**不按组合叠加**：模型里的组合一律记进
    * {@link AnalysisRun.skippedCombinations}（原因写明分析类型不叠加），
    * 不会出现"组合没算、结果里也没有提示"。
    */
@@ -148,7 +148,7 @@ export interface SkippedCombination {
    * 为什么跳过。
    *
    * 两类原因：引用了未求解的工况（只解部分工况时），或该分析类型不按组合叠加
-   * （modal / buckling / time-history / nonlinear-static）。
+   * （modal / buckling / time-history / nonlinear-static / p-delta）。
    */
   readonly reason: string
 }
@@ -224,8 +224,9 @@ export interface AnalysisRun {
    *
    * 缺省视为 `linear`：本字段引入之前的记录（以及测试替身）没有它。
    * 工具表据此决定摘要形状——模态给频率、屈曲给屈曲因子、时程给 dt/steps/峰值、
-   * 几何非线性静力给载荷因子/收敛/迭代数，几者都**不吐**振型数组、整条位移历史
-   * 或完整残差序列；静力路径的输出形状完全不变。
+   * 几何非线性静力给载荷因子/收敛/迭代数、P-Δ 给迭代数/收敛/近临界，几者都
+   * **不吐**振型数组、整条位移历史、完整残差序列或完整迭代史；静力路径的输出形状
+   * 完全不变。
    */
   readonly analysisType?: AnalysisType
   /** 派生规则指纹（规则变了但 IR 未变时，仍能看出结果来自哪套规则）。 */
@@ -249,7 +250,8 @@ export interface AnalysisRun {
    * 出现即代表"这次结果不包含这些组合"，两种来源：
    *  - 只解部分工况（给了 {@link RunOptions.caseName}）时，引用了未求解工况的组合；
    *  - **不可按组合叠加的分析类型**（modal / buckling / time-history /
-   *    nonlinear-static）：模型里的组合本来就不会被计算，与是否给 `caseName` 无关。
+   *    nonlinear-static / p-delta）：模型里的组合本来就不会被计算，与是否给
+   *    `caseName` 无关。
    *
    * 界面上要显示"基本组合已跳过：<原因>"，而不是让用户以为这只是一次完整结果的
    * 排序差异。完整求解**且**分析类型按组合叠加时字段缺省，不是空数组——
@@ -259,12 +261,14 @@ export interface AnalysisRun {
   /**
    * 本次求解的**非致命**警告：结果仍然返回，但存在用户必须知道的力学前提。
    *
-   * 当前来源（几何非线性静力的稳定性诊断）：
+   * 当前来源（几何非线性静力 / P-Δ 的诊断）：
    *  - **已越过极限点但未跳支**（`instabilityDetected === true` 且
    *    `snapThroughSuspected !== true`，典型是位移控制下的峰后段）：路径连续，
    *    但构形已在峰后（软化/不稳定）段，不能按线弹性/稳定构形直接用于设计；
    *  - **内核不提供稳定性诊断**（旧内核缺 `snapThroughSuspected`）：无法确认
-   *    结果是否落在跳跃后分支，必须显式报告为"未知"，不得静默当成安全。
+   *    结果是否落在跳跃后分支，必须显式报告为"未知"，不得静默当成安全；
+   *  - **P-Δ 近临界**（`pDelta.nearCritical === true`）：迭代已收敛，但位移放大
+   *    接近 `1/(1−P/Pcr)` 的渐近段，精度不足以做设计，必须提示做屈曲分析。
    *
    * 与"抛错"的分工：`snapThroughSuspected === true` 时结果**不是**该荷载下的
    * 静力解，`run()` 直接抛错、不缓存；只有"结果可用但前提被突破"才写进这里。
@@ -361,7 +365,7 @@ export interface StructAnalysisService {
    * 求解器去报错（文档里带组合是正常状态，不该逼用户先删组合）。
    *
    * 分析类型本身不按组合叠加时（modal / buckling / time-history /
-   * nonlinear-static），模型里的组合**无论有没有 `caseName`** 都会被记录在
+   * nonlinear-static / p-delta），模型里的组合**无论有没有 `caseName`** 都会被记录在
    * `skippedCombinations` 里；这类分析的结果里不会出现组合，不记录就等于
    * "组合静默消失"。
    *
