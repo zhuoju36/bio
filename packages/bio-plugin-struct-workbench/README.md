@@ -142,6 +142,56 @@
 事件载荷只带元数据，完整文档与结果仍由消费方重新读快照；
 刷新页面后靠快照里的 `analysisBlocked` 恢复"只能编辑"状态，两个通道缺一不可。
 
+## 演示 web 的 HTTP 端点
+
+演示应用（`examples/bio-demo-web`）把本服务接到 HTTP；端点只做请求解析与
+JSON 序列化，**判定全部交给编排层**：
+
+| 端点 | 用途 | 状态码 |
+|---|---|---|
+| `GET /api/struct/state` | 只读快照（文档 / 结果 / `analysisBlocked` / 问题清单） | 200 / 503（未装配工作台） |
+| `GET /api/struct/events` | SSE：两条结构事件的元数据 | 200 / 503 |
+| `POST /api/struct/open` | **打开文档**，可选 `editable` 宽松打开（编辑入口） | 200 / 400 / 503 |
+| `POST /api/solve` | 求解；**恒严格打开**，不看请求里的 `mode` | 200 / 422 / 503 |
+
+### `POST /api/struct/open`
+
+```jsonc
+// 请求
+{
+  "document": { /* ProjectDocument v2（v1 自动升级） */ },
+  "mode": "strict" | "editable"   // 可选，缺省 strict；未知值 400，不猜
+}
+```
+
+```jsonc
+// 200：打开成功
+{
+  "ok": true,
+  "mode": "strict" | "editable",
+  "analysisBlocked": true,        // editable 且打开时有内容层 error
+  "issues": [ /* 打开决策口径：空特化注册表 */ ],
+  "documentIssues": [ /* 展示口径：当前 profile 注入的特化注册表 */ ]
+}
+// 400：请求不可解释 / 文件层 error / strict 下的内容层 error
+{ "ok": false, "error": "……", "issues": [ /* 能解释出来的问题条目 */ ] }
+```
+
+口径与状态码：
+
+- `mode` 未知（包括 `null`）→ **400**，不静默当 `strict`：调用方以为传了
+  `editable` 却拿到严格打开，失败消息会指向"文档坏了"，而真正的问题是模式拼错；
+- 文件层 error（`document-malformed` / `format-version-unsupported` /
+  `units-unsupported`）在 `editable` 下**仍 400**——那不是内容写错，编辑器改不了；
+- 内容层 error 在 `editable` 下 → **200 + `analysisBlocked: true`**，`issues`
+  带全部 error；这正是"坏文档能进编辑器修"的入口；
+- `issues` 与 `documentIssues` 是**两个口径**（见上文 `analysisBlocked` 一节）：
+  前者回答"打开那一刻凭什么判定能不能分析"，后者回答"这份文档现在有哪些问题"。
+  客户端**不得**用 `documentIssues` 里的 error 自行推断可算性，只能读
+  `analysisBlocked`；
+- `POST /api/solve` **不因这个端点放宽**：求解是"这份文档能不能算"的最终判定，
+  坏文档在那里必须被拒绝。
+
 ## 装配与顺序
 
 - **三个注册表槽位都在装配期校验形状**：`ctx.structSolvers` 必须是
