@@ -21,6 +21,8 @@ import type {
   CombinationGeneratorSpec,
   DefinitionOrigin,
   DocumentIssue,
+  DocumentMember,
+  DocumentPlasticHinge,
   DocumentLoadCombination,
   DocumentValidationReport,
   LibraryKind,
@@ -41,6 +43,15 @@ import type {
   AnalysisRun,
   CombinationGenerationResult,
   CombinationSkip,
+  FillPlasticHingesOptions,
+  FillPlasticHingesResult,
+  PlasticHingeCapacityProposal,
+  PlasticHingeCapacityProvider,
+  PlasticHingeCapacityRegistry,
+  PlasticHingeCapacityReport,
+  PlasticHingeFillSkip,
+  PlasticHingeProposalResult,
+  PlasticHingeProposalsOptions,
   RunChecksOptions,
   RunOptions,
   SkippedCombination,
@@ -107,6 +118,18 @@ export interface WorkbenchDeps {
    * 指向装配缺失的可操作错误，而不是"0 个生成器"这种看起来正常的空结果。
    */
   readonly combinationGenerators?: CombinationGeneratorRegistry
+  /**
+   * 塑性铰容量提案注册表（规范插件往这里登记）。
+   *
+   * 与 `combinationGenerators` 同一分层：规范怎么算 `M_pl` 是插件的事，
+   * 编排层只按 id 取用、把提案写成一次可撤销编辑。
+   *
+   * 可选：只关心求解 / 组合的装配（以及直接构造本类的测试）可以省略，
+   * 此时 `plasticHingeCapacityProviders()` 返回空表、
+   * `plasticHingeProposals()` 给出"没有装配提供者"的 note、
+   * `fillPlasticHinges()` 显式失败——**不是静默的空成功**。
+   */
+  readonly plasticHingeCapacities?: PlasticHingeCapacityRegistry
   /**
    * 时钟（毫秒）。测试注入它来固定 `elapsedMs` 与 `ranAt`；
    * 生产缺省用 `Date.now`。
@@ -569,6 +592,223 @@ export class StructWorkbench implements StructAnalysisService {
       added = editable.addCombinations(accepted)
     })
     return { added, skipped, notes: generation.notes }
+  }
+
+  /* ─────────────── 塑性铰容量提案 / 回填（规范插件提供） ─────────────── */
+
+  /**
+   * 已登记的塑性铰容量提案提供者（**活表**）。
+   *
+   * 每次现查注册表：规范插件可能在编排服务构造之后才装载。
+   */
+  plasticHingeCapacityProviders(): readonly PlasticHingeCapacityProvider[] {
+    return this.#deps.plasticHingeCapacities?.list() ?? []
+  }
+
+  /**
+   * **只读**：取当前文档的塑性铰容量提案（不写文档、不占撤销步）。
+   *
+   * 没有装配任何提供者时返回空提案 + 可读 `notes`，**不抛错**：只读查询应当
+   * 能在"没装规范插件"的 profile 里如实回答"缺什么"，是否算错误交给调用方
+   * （工具层会把它呈现为可操作的失败）。指定了未登记的 id、或登记多个却没
+   * 指定，则显式失败——那种情况下"用哪套规范"无法确定，不能随便挑一个。
+   */
+  plasticHingeProposals(options: PlasticHingeProposalsOptions = {}): PlasticHingeProposalResult {
+    this.#assertNotRunning('取塑性铰容量提案')
+    const store = this.#requireStore()
+    const notes: string[] = []
+    const provider = this.#providerForRead(options.providerId, notes)
+    if (provider === undefined) return { proposals: [], notes, problems: [] }
+
+    const document = structuredClone(store.snapshot())
+    const report = this.#proposeWith(provider, document, options)
+    return {
+      proposals: report.proposals,
+      notes: [...notes, ...report.notes],
+      problems: report.problems,
+      provider: {
+        id: provider.id,
+        label: provider.label,
+        code: provider.code,
+        codeVersion: provider.codeVersion,
+      },
+    }
+  }
+
+  /**
+   * 用规范插件给出的提案回填 `DocumentMember.plasticHinge`（**一次可撤销编辑**）。
+   *
+   * 契约见 `StructAnalysisService.fillPlasticHinges`。顺序是刻意的：
+   *
+   *  1. 取**深副本**交给提供者——`propose` 承诺不改文档，但它是插件代码；
+   *     传仓库内部快照（浅拷贝、数组共享）等于把"一个 bug 直接改坏命令栈里的文档"
+   *     这条路径留着；
+   *  2. `problems` 非空 → 抛出，**一条都不写**；
+   *  3. 只处理 `unset` / `differs`；`consistent` 记进 `skipped`，不占用撤销步；
+   *  4. 全部更新在**一次** `edit()` 里经 `store.updateMembers` 写入，命令栈只 +1。
+   */
+  fillPlasticHinges(
+    providerId?: string,
+    options?: FillPlasticHingesOptions,
+  ): FillPlasticHingesResult {
+    this.#assertNotRunning('回填塑性铰容量')
+    const provider = this.#requireCapacityProvider(providerId)
+    const store = this.#requireStore()
+
+    // 深副本交给提供者：它是插件代码，改这份副本碰不到仓库。
+    const document = structuredClone(store.snapshot())
+    const report = this.#proposeWith(provider, document, options)
+    // 回填所依据的构件定义仍取仓库快照（只读）：即使提供者违约改了自己的参数，
+    // 也不会把改动带进写入内容。
+    const current = store.snapshot()
+
+    if (report.problems.length > 0) {
+      throw new Error(
+        `塑性铰容量提案不可用（${report.problems.length} 项问题，未写入任何容量）：\n` +
+          report.problems.map((problem) => `- ${problem}`).join('\n') +
+          '\n在坏数据上回填会把"文档里已有非法容量"这件事掩盖掉；请先修正上述问题。',
+      )
+    }
+
+    const notes: string[] = [...report.notes]
+    const skipped: PlasticHingeFillSkip[] = []
+    const updates: { id: number; definition: Omit<DocumentMember, 'id'> }[] = []
+    for (const proposal of report.proposals) {
+      if (proposal.status === 'consistent') {
+        skipped.push({
+          memberId: proposal.memberId,
+          reason:
+            '两端容量已与规范值一致，不重复写入（避免产生一个"改了又没改"的撤销步）',
+        })
+        continue
+      }
+      const member = current.members.find((candidate) => candidate.id === proposal.memberId)
+      if (member === undefined) {
+        // 提案来自同一份快照，理论上不可达；真出现说明提供者返回了别处的 memberId。
+        skipped.push({
+          memberId: proposal.memberId,
+          reason: '提案给出的 memberId 在当前文档里找不到对应构件，无法写入',
+        })
+        continue
+      }
+      if (proposal.status === 'differs' && proposal.existing !== undefined) {
+        notes.push(describeCapacityOverwrite(proposal))
+      }
+      const { id: _id, ...definition } = member
+      updates.push({
+        id: member.id,
+        definition: { ...definition, plasticHinge: hingeFromProposal(proposal, member) },
+      })
+    }
+
+    if (updates.length === 0) {
+      // 没有要写的东西就不占用撤销步，也不发编辑事件（文档确实没变）。
+      return { filled: [], skipped, notes }
+    }
+
+    this.edit((editable) => {
+      editable.updateMembers(updates)
+    })
+    return { filled: updates.map((update) => update.id), skipped, notes }
+  }
+
+  /**
+   * 取提供者（只读路径）：没有登记 → note + undefined；指定未登记 → 抛出；
+   * 登记多个却没指定 → note + undefined（不替用户挑规范）。
+   */
+  #providerForRead(
+    providerId: string | undefined,
+    notes: string[],
+  ): PlasticHingeCapacityProvider | undefined {
+    const registry = this.#deps.plasticHingeCapacities
+    const providers = registry?.list() ?? []
+    if (providers.length === 0) {
+      notes.push(
+        '没有装配任何塑性铰容量提供者（ctx.structPlasticHingeCapacities）：' +
+          '因此给不出 M_pl 提案。请装配提供它的规范插件（如 @zhuoju36/bio-plugin-norm-cn）。',
+      )
+      return undefined
+    }
+    if (providerId !== undefined) return this.#requireCapacityProvider(providerId)
+    if (providers.length === 1) return providers[0]
+    notes.push(
+      `登记了 ${providers.length} 个塑性铰容量提供者（${providers
+        .map((provider) => JSON.stringify(provider.id))
+        .join('、')}）：请用 providerId 指定用哪套规范；不会替你挑一个。`,
+    )
+    return undefined
+  }
+
+  /** 取提供者（写入路径）：任何取不到的情况都显式失败并列出可用 id。 */
+  #requireCapacityProvider(providerId: string | undefined): PlasticHingeCapacityProvider {
+    const registry = this.#deps.plasticHingeCapacities
+    if (registry === undefined) {
+      throw new Error(
+        '本次装配没有提供塑性铰容量注册表（ctx.structPlasticHingeCapacities）：' +
+          'fillPlasticHinges() 无处取提案。请通过 workbench 装配根装载，并装配一个' +
+          '提供容量提案的规范插件（如 @zhuoju36/bio-plugin-norm-cn）。',
+      )
+    }
+    const providers = registry.list()
+    if (providerId !== undefined) {
+      const found = registry.get(providerId)
+      if (found !== undefined) return found
+      const available =
+        providers.length === 0
+          ? '当前 profile 没有登记任何塑性铰容量提供者。'
+          : `已登记的提供者：${providers.map(describeCapacityProvider).join('、')}。`
+      throw new Error(
+        `塑性铰容量提供者 ${JSON.stringify(providerId)} 未登记。${available}` +
+          '请检查 id 是否拼错；若确实需要该提供者，请装配提供它的规范插件（如 @zhuoju36/bio-plugin-norm-cn）。',
+      )
+    }
+    if (providers.length === 0) {
+      throw new Error(
+        '没有装配任何塑性铰容量提供者（ctx.structPlasticHingeCapacities）：' +
+          'fillPlasticHinges() 没有可用的规范提案可写。请装配提供它的规范插件' +
+          '（如 @zhuoju36/bio-plugin-norm-cn）；不会凭空写一个"看起来算过"的容量。',
+      )
+    }
+    if (providers.length === 1) {
+      const only = providers[0]
+      if (only === undefined) {
+        // providers.length === 1 时不可能；保留显式分支让"取不到"绝不静默。
+        throw new Error('塑性铰容量注册表列出了 1 个提供者却取不到它：注册表实现异常。')
+      }
+      return only
+    }
+    throw new Error(
+      `登记了 ${providers.length} 个塑性铰容量提供者（${providers
+        .map((provider) => JSON.stringify(provider.id))
+        .join('、')}）：请用 providerId 指定用哪套规范；不会替你挑一个。`,
+    )
+  }
+
+  /**
+   * 调提供者的 `propose`，把实现错误变成可诊断的异常。
+   *
+   * 提供者承诺纯函数、不抛业务异常；它真抛了只说明插件实现有 bug，不能把
+   * 一个栈信息直接甩给用户，也不该让文档停在"改了一半"的状态（此时还没写）。
+   */
+  #proposeWith(
+    provider: PlasticHingeCapacityProvider,
+    document: ProjectDocument,
+    options: { readonly gradeByMaterial?: Readonly<Record<number, string>> } | undefined,
+  ): PlasticHingeCapacityReport {
+    try {
+      return provider.propose(document, {
+        ...(options?.gradeByMaterial === undefined
+          ? {}
+          : { gradeByMaterial: options.gradeByMaterial }),
+      })
+    } catch (error) {
+      throw new Error(
+        `塑性铰容量提供者 ${JSON.stringify(provider.id)}（${provider.label}）在 propose 中抛错：` +
+          `${describeError(error)}。提供者的契约是**纯函数、不抛业务异常**：` +
+          '缺牌号 / 非钢 / 变截面都应写进 notes / problems 并照常返回。',
+        { cause: error },
+      )
+    }
   }
 
   /**
@@ -1179,6 +1419,58 @@ function describeLibrary(library: LibrarySpec): string {
 /** 生成器的可读描述：`"gb50068-auto"（GB 50068 自动组合，GB 50068-2018）`。 */
 function describeGenerator(spec: CombinationGeneratorSpec): string {
   return `${JSON.stringify(spec.id)}（${spec.label}，${spec.code}）`
+}
+
+/** 容量提供者的可读描述：`"gb50017-2017.plastic-hinge-capacity"（…，GB 50017-2017）`。 */
+function describeCapacityProvider(provider: PlasticHingeCapacityProvider): string {
+  return `${JSON.stringify(provider.id)}（${provider.label}，${provider.code}）`
+}
+
+/**
+ * 由提案构造文档层铰：**保留原有的 `alpha`**。
+ *
+ * 回填的是容量，不是硬化比：用户调过的 `alpha`（屈服后刚度比）是一个独立的设计
+ * 选择，覆盖掉了会让"回填容量"顺手改掉材料非线性行为。`alpha` 不是有限数时
+ * 不复制——那种值本来就该由校验器报错，而不是被回填悄悄"修好"。
+ */
+function hingeFromProposal(
+  proposal: PlasticHingeCapacityProposal,
+  member: DocumentMember,
+): DocumentPlasticHinge {
+  const alpha = member.plasticHinge?.alpha
+  return {
+    i: { my: proposal.capacity.myI, mz: proposal.capacity.mzI },
+    j: { my: proposal.capacity.myJ, mz: proposal.capacity.mzJ },
+    ...(typeof alpha === 'number' && Number.isFinite(alpha) ? { alpha } : {}),
+  }
+}
+
+/** 已有容量被覆盖的"旧值 → 新值"说明（写进 `notes`，界面/计算书直接可读）。 */
+function describeCapacityOverwrite(proposal: PlasticHingeCapacityProposal): string {
+  const existing = proposal.existing
+  const capacity = proposal.capacity
+  const parts: string[] = []
+  if (existing?.myI !== undefined && existing.mzI !== undefined) {
+    parts.push(
+      `i 端 my ${formatNewtonMeters(existing.myI)} → ${formatNewtonMeters(capacity.myI)}、` +
+        `mz ${formatNewtonMeters(existing.mzI)} → ${formatNewtonMeters(capacity.mzI)}`,
+    )
+  }
+  if (existing?.myJ !== undefined && existing.mzJ !== undefined) {
+    parts.push(
+      `j 端 my ${formatNewtonMeters(existing.myJ)} → ${formatNewtonMeters(capacity.myJ)}、` +
+        `mz ${formatNewtonMeters(existing.mzJ)} → ${formatNewtonMeters(capacity.mzJ)}`,
+    )
+  }
+  return (
+    `构件 ${proposal.memberId}（${proposal.memberName || '未命名'}）已有容量被覆盖：` +
+    `${parts.join('；')}（N·m；规范 ${proposal.grade}）`
+  )
+}
+
+/** 容量显示：去掉浮点尾巴，与计算书对得上（不做 toPrecision(6) 那种截断）。 */
+function formatNewtonMeters(value: number): string {
+  return String(Number(value.toPrecision(10)))
 }
 
 /** 条目不存在的错误；把可用条目列出来，调用方不用翻库源码猜 id。 */

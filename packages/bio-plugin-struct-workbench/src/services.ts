@@ -15,6 +15,8 @@ import type {
   StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+import { createDisposable } from '@zhuoju36/bio-sdk'
+import type { Disposable } from '@zhuoju36/bio-sdk'
 
 /**
  * `ctx.structSolvers` 的服务面。
@@ -183,6 +185,204 @@ export interface CombinationGenerationResult {
   /** 生成器返回的说明（缺少什么、用了哪组系数）；原样转述，不改写。 */
   readonly notes: readonly string[]
 }
+
+/* ─────────────────── 塑性铰容量提案（规范插件提供） ─────────────────── */
+
+/**
+ * 规范算出的塑性铰**两端**容量（N·m）。
+ *
+ * 这是**结果量**，不是材料 / 截面属性（见 `DocumentPlasticHinge`）：`Wpl` 依赖
+ * 截面形状、`fy` 依赖规范与板厚分组。编排层只负责把它写进文档，
+ * 不实现任何规范公式（ADR-0018）。
+ */
+export interface PlasticHingeCapacity {
+  readonly myI: number
+  readonly mzI: number
+  readonly myJ: number
+  readonly mzJ: number
+}
+
+/**
+ * 文档里**已有**的容量；只包含实际声明了的端。
+ *
+ * 每端可选：`DocumentPlasticHinge.i/j` 都是可选的，用户可能只设一端。
+ * 四字段全必填就只能对没设的端填 `NaN` 或重复另一端，两种都是撒谎。
+ */
+export interface PlasticHingeExistingCapacity {
+  readonly myI?: number
+  readonly mzI?: number
+  readonly myJ?: number
+  readonly mzJ?: number
+}
+
+/** 一根构件的容量提案（结构上与 `bio-plugin-norm-cn` 的 `PlasticHingeProposal` 相容）。 */
+export interface PlasticHingeCapacityProposal {
+  readonly memberId: number
+  readonly memberName: string
+  readonly sectionName: string
+  readonly grade: string
+  readonly capacity: PlasticHingeCapacity
+  /**
+   * 与文档已有容量的关系：
+   *  - `unset`：两端都没有容量 → 应回填；
+   *  - `differs`：至少一端不同，或只设了一端（半套容量不是一致陈述）→ 应回填；
+   *  - `consistent`：两端都设且都在容差内 → 不重复写入。
+   */
+  readonly status: 'consistent' | 'differs' | 'unset'
+  readonly existing?: PlasticHingeExistingCapacity
+}
+
+/** 一次容量提案的完整结果。 */
+export interface PlasticHingeCapacityReport {
+  readonly proposals: readonly PlasticHingeCapacityProposal[]
+  /** 单根构件拿不到提案的原因（材料非钢、无牌号、变截面……）。 */
+  readonly notes: readonly string[]
+  /** 让整份提案不可信的数据问题；非空时调用方**不应写入任何容量**。 */
+  readonly problems: readonly string[]
+}
+
+/** 牌号注入。 */
+export interface PlasticHingeProposalOptions {
+  /**
+   * 材料 id → 钢牌号（如 `{ 2: 'Q355' }`）。
+   *
+   * ⚠️ 临时入口：牌号是**规范体系**里的身份（同一个 `E` 在 GB 是 Q355、
+   * 在 ASTM 是 A992），目前只能由调用方显式给出。将来由"规范标注层"
+   * （`codeAssignments`：材料/构件 → 标准+版本+牌号，不进派生 / IR /
+   * `inputHash`）承载，届时本参数应改为从文档读取并废弃。
+   * **禁止从 `material.name` 解析牌号**——改文案不应改变承载力。
+   */
+  readonly gradeByMaterial?: Readonly<Record<number, string>>
+}
+
+/**
+ * 规范插件登记的"塑性铰容量提案提供者"。
+ *
+ * 与 `CombinationGeneratorSpec` 同一分层：规范怎么算 `M_pl` 是插件的事，
+ * 编排层只按 id 取用。注册表归 workbench 装配根
+ * （`ctx.structPlasticHingeCapacities`），规范插件 `register` 进来。
+ *
+ * ## `propose` 必须是纯函数
+ *
+ *  - **不改文档**：它拿到的是文档快照；写入必须经过撤销栈（编排层的事）；
+ *  - **不读全局状态**：同一次装配在 CLI / 工具表 / 界面里必须给同样的结果；
+ *  - **不抛业务异常**：缺牌号、非钢、变截面都进 `notes` / `problems` 并照常返回。
+ */
+export interface PlasticHingeCapacityProvider {
+  /** 全局唯一 id，如 `gb50017-2017.plastic-hinge-capacity`。 */
+  readonly id: string
+  /** 界面与计算书里显示的名字。 */
+  readonly label: string
+  /** 规范标识，如 `GB 50017-2017`。 */
+  readonly code: string
+  /** 版本 / 修订号，写进结果溯源。 */
+  readonly codeVersion: string
+  /** 纯函数：文档 + 显式牌号 → 提案。 */
+  propose(
+    doc: ProjectDocument,
+    options?: PlasticHingeProposalOptions,
+  ): PlasticHingeCapacityReport
+}
+
+/** 塑性铰容量提案提供者注册表（与其余注册表同构）。 */
+export interface PlasticHingeCapacityRegistry {
+  /**
+   * 登记一个提供者。
+   *
+   * @throws 同一 `id` 已登记时抛出——两个实现共用一个 id，按 id 取用会静默
+   *         落到其中之一，提案来源与用户选择的规范对不上。
+   */
+  register(provider: PlasticHingeCapacityProvider): Disposable
+  /** 全部已登记提供者，按登记顺序。 */
+  list(): readonly PlasticHingeCapacityProvider[]
+  /** 按 id 查询。 */
+  get(id: string): PlasticHingeCapacityProvider | undefined
+  /** 该 id 是否已登记。 */
+  has(id: string): boolean
+}
+
+/** `ctx.structPlasticHingeCapacities` 的服务面：就是这张注册表。 */
+export type StructPlasticHingeCapacitiesService = PlasticHingeCapacityRegistry
+
+/** 注册表的默认实现（与 `CombinationGeneratorRegistryImpl` 同构）。 */
+export class PlasticHingeCapacityRegistryImpl implements PlasticHingeCapacityRegistry {
+  readonly #providers = new Map<string, PlasticHingeCapacityProvider>()
+
+  register(provider: PlasticHingeCapacityProvider): Disposable {
+    if (this.#providers.has(provider.id)) {
+      throw new Error(
+        `塑性铰容量提供者 id ${JSON.stringify(provider.id)} 已被登记：` +
+          '两个提供者共用一个 id 时，按 id 取用会静默落到其中之一，' +
+          '提案来源将无法与用户选择的规范对应。要替换实现请先注销旧的。',
+      )
+    }
+    this.#providers.set(provider.id, provider)
+    return createDisposable(() => {
+      // 只在仍是自己时删除：注销旧登记不得把同 id 的新登记一起删掉。
+      if (this.#providers.get(provider.id) === provider) this.#providers.delete(provider.id)
+    })
+  }
+
+  list(): readonly PlasticHingeCapacityProvider[] {
+    return [...this.#providers.values()]
+  }
+
+  get(id: string): PlasticHingeCapacityProvider | undefined {
+    return this.#providers.get(id)
+  }
+
+  has(id: string): boolean {
+    return this.#providers.has(id)
+  }
+}
+
+/**
+ * `plasticHingeProposals()` 的结果：提案 + 实际使用的提供者。
+ *
+ * `provider` 省略表示**没有装配任何提供者**（或登记了多个但没指定 id）：
+ * 此时 `notes` 说明原因，而不是抛错——只读查询要能在缺插件的 profile 里
+ * 给出可读事实（"没装规范插件"），工具层再决定把它呈现为错误。
+ */
+export interface PlasticHingeProposalResult extends PlasticHingeCapacityReport {
+  readonly provider?: {
+    readonly id: string
+    readonly label: string
+    readonly code: string
+    readonly codeVersion: string
+  }
+}
+
+/** `plasticHingeProposals()` 的选项。 */
+export interface PlasticHingeProposalsOptions extends PlasticHingeProposalOptions {
+  /** 指定提供者 id；登记了多个时必须给，否则无法确定用哪套规范。 */
+  readonly providerId?: string
+}
+
+/** 回填时被跳过的一根构件。 */
+export interface PlasticHingeFillSkip {
+  readonly memberId: number
+  /** 跳过原因（已一致 / 文档里找不到构件……）。 */
+  readonly reason: string
+}
+
+/** 一次 `fillPlasticHinges()` 的结果。 */
+export interface FillPlasticHingesResult {
+  /** 实际写入的构件 id（文档顺序）。 */
+  readonly filled: readonly number[]
+  /** 没有写入的构件及原因（典型：`consistent` 不重复写）。 */
+  readonly skipped: readonly PlasticHingeFillSkip[]
+  /** 提供者的 `notes` + 每条覆盖的"旧值 → 新值"（计算书 / 界面直接可读）。 */
+  readonly notes: readonly string[]
+}
+
+/**
+ * `fillPlasticHinges()` 的选项。
+ *
+ * ⚠️ 临时入口：牌号目前只能由调用方显式给出（`gradeByMaterial`）。
+ * 将来由"规范标注层"（`codeAssignments`）承载，届时本参数应改为从文档读取并废弃。
+ * **禁止从 `material.name` 解析牌号**——改文案不应改变承载力。
+ */
+export interface FillPlasticHingesOptions extends PlasticHingeProposalOptions {}
 
 /**
  * 一次成功求解的完整记录。
@@ -529,6 +729,48 @@ export interface StructAnalysisService {
    *         或生成器返回值违反契约。`problems` 非空时文档**没有任何变化**。
    */
   generateCombinations(generatorId: string): CombinationGenerationResult
+
+  /**
+   * 已登记的塑性铰容量提案提供者（**活表**，按登记顺序）。
+   *
+   * 每次现查注册表：规范插件可能在编排服务构造之后才装载。
+   */
+  plasticHingeCapacityProviders(): readonly PlasticHingeCapacityProvider[]
+
+  /**
+   * **只读**：用规范插件给出的提案回答"这些梁/柱的 `M_pl` 该填多少"。
+   *
+   * 不写文档、不占撤销步、不需要先求解。`problems` 非空表示文档数据让提案
+   * 整体不可信（例如已有 `plasticHinge` 是 `NaN`），调用方不应据此回填。
+   *
+   * 没有装配任何提供者时**不抛错**：返回空提案 + `notes` 说明缺什么
+   * （只读查询应能在缺插件的 profile 里给出可读事实）；工具层再把它呈现为
+   * 可操作的错误。指定了未登记的 `providerId`、或登记多个却没指定，
+   * 则显式失败并列出可用 id。
+   */
+  plasticHingeProposals(options?: PlasticHingeProposalsOptions): PlasticHingeProposalResult
+
+  /**
+   * 用规范插件给出的提案回填 `DocumentMember.plasticHinge`（**一次可撤销编辑**）。
+   *
+   * 只写 `status` 为 `unset` / `differs` 的构件：`consistent` 跳过，避免产生
+   * 一个"改了又没改"的撤销步。已有容量被覆盖时 `notes` 记录"旧值 → 新值"；
+   * 保留原有的 `alpha`（回填的是容量，不是硬化比）。
+   *
+   * `problems` 非空时**一条都不写**并抛出（消息列出全部问题）：在坏数据上回填
+   * 会把"文档里有一个非法容量"这件事掩盖掉。
+   *
+   * ⚠️ 临时入口：牌号目前只能由调用方显式给出（`options.gradeByMaterial`）。
+   * 将来由"规范标注层"（`codeAssignments`）承载，届时该参数应改为从文档读取并废弃。
+   * **禁止从 `material.name` 解析牌号**——改文案不应改变承载力。
+   *
+   * @throws 未打开文档、正在计算、没有装配提供者、`providerId` 未登记、
+   *         或提案 `problems` 非空。失败时文档与撤销栈都没有变化。
+   */
+  fillPlasticHinges(
+    providerId?: string,
+    options?: FillPlasticHingesOptions,
+  ): FillPlasticHingesResult
 
   /**
    * 触发编辑的**唯一入口**：所有改动都从这里进 `StructModelStore` 的命令栈。

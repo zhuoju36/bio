@@ -29,6 +29,12 @@ import { STRUCT_EVENTS } from './services.ts'
 import type {
   AnalysisRun,
   CombinationGenerationResult,
+  FillPlasticHingesOptions,
+  FillPlasticHingesResult,
+  PlasticHingeCapacityProvider,
+  PlasticHingeCapacityRegistry,
+  PlasticHingeProposalResult,
+  PlasticHingeProposalsOptions,
   RunChecksOptions,
   RunOptions,
   StructAnalysisService,
@@ -37,9 +43,11 @@ import type {
   StructEvents,
   StructLibrariesService,
   StructMetricsService,
+  StructPlasticHingeCapacitiesService,
   StructSolversService,
   StructSpecializationsService,
 } from './services.ts'
+import { PlasticHingeCapacityRegistryImpl } from './services.ts'
 import { StructWorkbench } from './workbench.ts'
 
 export * from './services.ts'
@@ -141,6 +149,20 @@ export function provideStructLibraries(ctx: Context): void {
  */
 export function provideStructCombinationGenerators(ctx: Context): void {
   ctx.provide('structCombinationGenerators', new CombinationGeneratorRegistryImpl())
+}
+
+/**
+ * 在 `ctx` 上 provide 一个**塑性铰容量提案注册表**（理由同上）。
+ *
+ * 规范插件（`bio-plugin-norm-*`）`inject` 后往这里 `register()` 自己的
+ * `PlasticHingeCapacityProvider`：一个**纯函数** `propose(doc, options)` 回答
+ * "这些梁/柱的 `M_pl` 该填多少"。编排层只按 id 取用、把提案写成一次可撤销编辑
+ * （见 `StructAnalysisService.fillPlasticHinges`），不认识任何规范。
+ *
+ * 与验算 / 组合生成器同一分层：**规范公式住在插件里**，workbench 只提供机制。
+ */
+export function provideStructPlasticHingeCapacities(ctx: Context): void {
+  ctx.provide('structPlasticHingeCapacities', new PlasticHingeCapacityRegistryImpl())
 }
 
 /* ─────────────────────────── 槽位形状守卫 ─────────────────────────── */
@@ -286,6 +308,28 @@ function requireCombinationGeneratorRegistry(
   )
 }
 
+const PLASTIC_HINGE_CAPACITY_REGISTRY_METHODS = ['register', 'get', 'has', 'list'] as const
+
+function isPlasticHingeCapacityRegistry(
+  value: unknown,
+): value is PlasticHingeCapacityRegistry {
+  return missingMethods(value, PLASTIC_HINGE_CAPACITY_REGISTRY_METHODS).length === 0
+}
+
+function requirePlasticHingeCapacityRegistry(
+  candidate: unknown,
+): PlasticHingeCapacityRegistry {
+  if (isPlasticHingeCapacityRegistry(candidate)) return candidate
+  throw slotShapeError(
+    'ctx.structPlasticHingeCapacities',
+    'PlasticHingeCapacityRegistry',
+    PLASTIC_HINGE_CAPACITY_REGISTRY_METHODS,
+    candidate,
+    '它承载塑性铰容量提案，"按规范回填 M_pl"只认它；形状不对会让 fillPlasticHinges() ' +
+      '在取提供者时才崩溃（registry.get is not a function），而不是在装配期报"槽位坏了"；',
+  )
+}
+
 /**
  * `ctx.structAnalysis`——编排服务（检查 → 派生 → 校验 IR → 选求解器 →
  * 求解 → 缓存 → 通知）。
@@ -321,6 +365,14 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
       checks: requireCheckRegistry(ctx.structChecks),
       libraries: requireLibraryRegistry(ctx.structLibraries),
       combinationGenerators: requireCombinationGeneratorRegistry(ctx.structCombinationGenerators),
+      // 容量提案注册表：槽位**不**进 `inject`。它在默认装配里由
+      // `provideStructPlasticHingeCapacities` 提供；若部署方单独装配、没有这个槽位，
+      // workbench 仍要能工作（提案为空 + 可读说明，回填显式失败），
+      // 而不是整个编排服务装不起来。
+      plasticHingeCapacities:
+        ctx.get('structPlasticHingeCapacities') === undefined
+          ? new PlasticHingeCapacityRegistryImpl()
+          : requirePlasticHingeCapacityRegistry(ctx.get('structPlasticHingeCapacities')),
       emitDocumentChanged: (payload) => {
         ctx.emit(STRUCT_EVENTS.documentChanged, payload)
       },
@@ -382,6 +434,21 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.generateCombinations(generatorId)
   }
 
+  plasticHingeCapacityProviders(): readonly PlasticHingeCapacityProvider[] {
+    return this.impl.plasticHingeCapacityProviders()
+  }
+
+  plasticHingeProposals(options?: PlasticHingeProposalsOptions): PlasticHingeProposalResult {
+    return this.impl.plasticHingeProposals(options)
+  }
+
+  fillPlasticHinges(
+    providerId?: string,
+    options?: FillPlasticHingesOptions,
+  ): FillPlasticHingesResult {
+    return this.impl.fillPlasticHinges(providerId, options)
+  }
+
   edit(mutate: (store: StructModelStore) => void): void {
     this.impl.edit(mutate)
   }
@@ -390,7 +457,7 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
 /**
  * workbench 插件本体：**装配根**。
  *
- * 一次加载提供七个槽位：
+ * 一次加载提供八个槽位：
  *
  *  - `ctx.structSolvers`：求解器注册表；
  *  - `ctx.structSpecializations`：特化注册表（T7 起往这里登记）；
@@ -398,9 +465,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
  *  - `ctx.structChecks`：验算规格注册表（规范插件往这里登记，ADR-0018）；
  *  - `ctx.structLibraries`：材料/截面库注册表（库插件往这里登记，ADR-0019）；
  *  - `ctx.structCombinationGenerators`：自动组合生成器注册表（规范插件往这里登记，ADR-0020）；
+ *  - `ctx.structPlasticHingeCapacities`：塑性铰容量提案注册表（规范插件往这里登记）；
  *  - `ctx.structAnalysis`：编排。
  *
- * **六个注册表都由装配根创建**，能力插件只 `inject` + `register`。
+ * **七个注册表都由装配根创建**，能力插件只 `inject` + `register`。
  * 这是刻意的：若让特化插件自己创建、workbench 去"消费一个可选槽位"，
  * 装载顺序就会变成隐式契约——特化晚装时 workbench 拿不到它，
  * 表现为"明明装了却报 specialization-missing"这种 quietly 说错话的状态。
@@ -447,7 +515,13 @@ export default async function structWorkbenchPlugin(ctx: Context): Promise<void>
     await ctx.plugin(provideStructCombinationGenerators)
   }
 
-  // 外部预先 provide 的槽位也要在**装配期**校验形状：六个都查，不留不对称的洞。
+  // 塑性铰容量提案注册表：装不装规范插件不影响 workbench 起来，
+  // 只影响"有没有可用的提案提供者"（可用性在 fillPlasticHinges() 时显式报）。
+  if (ctx.get('structPlasticHingeCapacities') === undefined) {
+    await ctx.plugin(provideStructPlasticHingeCapacities)
+  }
+
+  // 外部预先 provide 的槽位也要在**装配期**校验形状：七个都查，不留不对称的洞。
   // 这里用 `ctx.get` 而不是 `ctx.structXxx`：组件自己没有 inject 这些服务，
   // 直接取属性会被 cordis 以 "cannot get property ... without inject" 拒绝。
   requireSolverRegistry(ctx.get('structSolvers'))
@@ -456,6 +530,7 @@ export default async function structWorkbenchPlugin(ctx: Context): Promise<void>
   requireCheckRegistry(ctx.get('structChecks'))
   requireLibraryRegistry(ctx.get('structLibraries'))
   requireCombinationGeneratorRegistry(ctx.get('structCombinationGenerators'))
+  requirePlasticHingeCapacityRegistry(ctx.get('structPlasticHingeCapacities'))
 
   await ctx.plugin(StructAnalysisPlugin)
 }
@@ -474,6 +549,8 @@ declare module 'cordis' {
     structLibraries: StructLibrariesService
     /** 自动组合生成器注册表（由 workbench 装配根提供）。 */
     structCombinationGenerators: StructCombinationGeneratorsService
+    /** 塑性铰容量提案注册表（由 workbench 装配根提供；规范插件往这里登记）。 */
+    structPlasticHingeCapacities: StructPlasticHingeCapacitiesService
     /** 结构编排（由 workbench 装配根提供）。 */
     structAnalysis: StructAnalysisService
   }
