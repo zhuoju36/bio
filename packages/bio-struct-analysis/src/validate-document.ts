@@ -150,9 +150,6 @@ const COMPOSITE_PART_ROLES = ['steel', 'concrete', 'liner', 'other'] as const
  * 文案必须**可操作**：只说"不支持"等于把用户卡在原地。
  */
 const NOT_IMPLEMENTED_PATTERN_KIND_REASONS: Record<NotImplementedPatternKind, string> = {
-  temperature:
-    '温度荷载产生的是约束应变，需要热膨胀本构；当前内核没有这个本构，按外力施加会得到错误的轴力与变形。' +
-    '若要做温度效应，请先按等效结点力折算并注明折算依据，或用 dead 样式（明确知道自己在做什么）',
   prestress:
     '预应力需要初应变 / 索单元来建立；当前内核没有这两种机制，按外力施加会得到错误的轴力与挠度。' +
     '若要做预应力效应，请先按等效结点力折算并注明折算依据，或用 dead 样式（明确知道自己在做什么）',

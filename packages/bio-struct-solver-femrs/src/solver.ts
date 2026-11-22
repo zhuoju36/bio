@@ -259,6 +259,21 @@ export class FemrsSolver implements StructSolverService {
       throw new Error(`分析模型不自洽，拒绝求解：${detail}`)
     }
 
+    // 温度荷载的适配层接线与"哪些分析类型支持温度"由 IR 校验先判；这里再兜一层
+    // （`solve` 可以被绕过校验直接调用）。**绝不静默忽略**：忽略温度会让"加了温度"
+    // 与"没加温度"结果完全一样。真正的施加入口在 `#applyTemperatures`。
+    const temperatureCases = (model.loadCases ?? []).filter(
+      (loadCase) => (loadCase.temperatureLoads?.length ?? 0) > 0,
+    )
+    if (temperatureCases.length > 0) {
+      throw new Error(
+        `temperature-not-wired: 本适配层尚未接通温度荷载（工况 ${temperatureCases
+          .map((loadCase) => `「${loadCase.name}」`)
+          .join('、')} 带 temperatureLoads）。` +
+          '这不是"没有问题"，而是此刻还不会施加温度——拒绝求解，避免把零温度结果当成温度结果。',
+      )
+    }
+
     // ── 2b. 求解器能力：弹簧支座与沉降的路径差异 ───────────────
     // 约束在**求解时**才展开（`#applyRestraints`），但能力边界在分派前就要判：
     //  - 节点弹簧：线性/模态/屈曲/时程装配包含它，非线性 Newton 装配不包含；

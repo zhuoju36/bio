@@ -2396,28 +2396,35 @@ test('样式的 kind 未知只报 warning（不影响派生，但要点出来）
 function docWithPatternKind(kind: string): ProjectDocument {
   const base = baseDocument()
   return imported({
-    patterns: [{ ...first(base.patterns), kind }, ...base.patterns.slice(1)],
+    patterns: [
+      {
+        ...first(base.patterns),
+        kind,
+        // 让 temperature 样式带**真正的**温度荷载：测试的是"kind 能不能被接受"，
+        // 不该被"缺少温度荷载 / 没有 α"之类的字段问题干扰。
+        ...(kind === 'temperature'
+          ? { loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1e-5 }] }
+          : {}),
+      },
+      ...base.patterns.slice(1),
+    ],
   })
 }
 
-test('temperature 样式被工况引用 → warning（不是 error），文档仍可打开，文案保留出路', () => {
+test('temperature 样式被工况引用 → 不再报"未实现"，文档正常可打开', () => {
   const report = validateProjectDocument(docWithPatternKind('temperature'), baseRegistries())
-  const issue = report.issues.find((candidate) => candidate.code === 'pattern-kind-not-implemented')
 
   assert.equal(
-    issue?.severity,
-    'warning',
-    '校验层只拦"信"：error 会让 StructModelStore.from() 拒绝打开，用户就改不了 kind',
+    report.issues.some((issue) => issue.code === 'pattern-kind-not-implemented'),
+    false,
+    '温度已接通（约束应变 → IR temperatureLoads），不再是"有词无实现"',
   )
-  assert.equal(issue?.subject, 1, 'subject 指向荷载样式 id，便于定位')
-  assert.match(issue?.message ?? '', /恒载样式/, '点名是哪个样式')
-  assert.match(issue?.message ?? '', /工况 恒载/, '点名是哪个工况引用了它')
-  assert.match(issue?.message ?? '', /约束应变|热膨胀本构/)
-  assert.match(issue?.message ?? '', /等效结点力/)
-  assert.match(issue?.message ?? '', /dead/)
-  assert.match(issue?.message ?? '', /仍可打开与编辑/, '明确告诉用户"能进去改"')
-  assert.match(issue?.message ?? '', /任何求解都会被派生层拒绝/, '明确告诉用户"算不了"')
-  assert.equal(report.ok, true, 'warning 不阻止打开：要修文档必须先打开')
+  assert.equal(
+    report.issues.some((issue) => issue.code.startsWith('temperature-')),
+    false,
+    `温度字段本身也应合法，实际：${codes(report.issues).join(', ')}`,
+  )
+  assert.equal(report.ok, true)
 })
 
 test('prestress 样式被工况引用 → warning，文案说明需要初应变 / 索单元', () => {
@@ -2443,8 +2450,8 @@ test('moving 样式被工况引用 → warning，文案说明需要影响线 / �
   assert.equal(report.ok, true)
 })
 
-test('三种未实现 kind 使用同一个稳定 warning code，且各自只报一条', () => {
-  for (const kind of ['temperature', 'prestress', 'moving']) {
+test('两种未实现 kind 使用同一个稳定 warning code，且各自只报一条', () => {
+  for (const kind of ['prestress', 'moving']) {
     const warnings = validateProjectIssues(docWithPatternKind(kind), baseRegistries()).filter(
       (candidate) => candidate.code === 'pattern-kind-not-implemented',
     )
@@ -2453,8 +2460,8 @@ test('三种未实现 kind 使用同一个稳定 warning code，且各自只报�
   }
 })
 
-test('三种未实现 kind 的文案都区分"能否打开"与"能否算"（两级分层的可读契约）', () => {
-  for (const kind of ['temperature', 'prestress', 'moving']) {
+test('两种未实现 kind 的文案都区分"能否打开"与"能否算"（两级分层的可读契约）', () => {
+  for (const kind of ['prestress', 'moving']) {
     const issue = validateProjectIssues(docWithPatternKind(kind), baseRegistries()).find(
       (candidate) => candidate.code === 'pattern-kind-not-implemented',
     )
@@ -2524,7 +2531,7 @@ test('未被引用的 seismic / prestress / moving 样式同样不报（口径�
   }
 })
 
-test('组合引用了含 temperature 样式的工况：warning 沿 样式 → 工况 → 组合 链路出现', () => {
+test('组合引用了含 temperature 样式的工况：不再报"未实现"（温度正常参与计算）', () => {
   const doc = docWithPatternKind('temperature')
   // 基本组合（id 1）引用工况 1，工况 1 引用样式 1——链路成立才有意义。
   assert.ok(
@@ -2534,18 +2541,17 @@ test('组合引用了含 temperature 样式的工况：warning 沿 样式 → �
   )
 
   const report = validateProjectDocument(doc, baseRegistries())
-  const warning = report.issues.find(
-    (candidate) => candidate.code === 'pattern-kind-not-implemented',
+  assert.equal(
+    report.issues.some((issue) => issue.code === 'pattern-kind-not-implemented'),
+    false,
   )
-  assert.equal(warning?.severity, 'warning')
-  assert.equal(warning?.subject, 1)
-  assert.equal(report.ok, true, '沿组合链路也不能把文档挡在门外')
+  assert.equal(report.ok, true, '温度样式的文档必须能正常打开')
 })
 
 test('多个工况引用同一个未实现样式只报一条，message 点名所有引用工况', () => {
   const base = baseDocument()
   const doc = imported({
-    patterns: [{ ...first(base.patterns), kind: 'temperature' }, ...base.patterns.slice(1)],
+    patterns: [{ ...first(base.patterns), kind: 'prestress' }, ...base.patterns.slice(1)],
     loadCases: [
       { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] },
       { id: 2, name: '活载', patterns: [{ patternId: 1, factor: 1 }] },

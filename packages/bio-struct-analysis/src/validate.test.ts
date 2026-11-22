@@ -1595,3 +1595,179 @@ test('弧长法：畸形输入不抛异常（loadCases 缺字段 / arcLength 是
     ),
   )
 })
+
+/* ─────────────────────────── 温度荷载（IR 层） ─────────────────────────── */
+
+/** 在「恒载」里挂温度荷载；其余工况/组合保留以避开无关报错。 */
+function withTemperature(
+  entries: readonly unknown[],
+  patch: Partial<AnalysisModel> = {},
+): AnalysisModel {
+  const base = validModel()
+  return {
+    ...base,
+    ...patch,
+    loadCases: [
+      { name: '恒载', temperatureLoads: entries as never },
+      base.loadCases![1]!,
+    ],
+  }
+}
+
+test('IR 温度荷载：均匀升温（frame3d）合法，不需要 sectionDepth', () => {
+  const issues = validateAnalysisModel(
+    withTemperature([{ element: 1, dtUniform: 20, alpha: 1.2e-5 }]),
+  ).issues
+  assert.equal(
+    issues.some((issue) => issue.code.startsWith('temperature-')),
+    false,
+    `不应有温度问题，实际：${codes(issues).join(', ')}`,
+  )
+})
+
+test('IR 温度荷载：frame3d 梯度带正 sectionDepth 合法', () => {
+  const issues = validateAnalysisModel(
+    withTemperature([
+      { element: 1, dtUniform: 0, dtGradient: 10, alpha: 1.2e-5, sectionDepth: 0.6 },
+    ]),
+  ).issues
+  assert.equal(issues.some((issue) => issue.code.startsWith('temperature-')), false)
+})
+
+test('IR 温度荷载：frame3d 梯度缺 sectionDepth → error（不依赖内核的矩形等效）', () => {
+  const issue = validateAnalysisModel(
+    withTemperature([{ element: 1, dtUniform: 0, dtGradient: 10, alpha: 1.2e-5 }]),
+  ).issues.find((candidate) => candidate.code === 'temperature-section-depth-missing')
+  assert.equal(issue?.severity, undefined, '缺省 severity = error')
+  assert.match(issue?.message ?? '', /sqrt\(12·Iy\/A\)/)
+})
+
+test('IR 温度荷载：dt / alpha 非正或非有限 → error；两者同时为 0 → error', () => {
+  const issues = validateAnalysisModel(
+    withTemperature([
+      { element: 1, dtUniform: Number.NaN, alpha: 1e-5 },
+      { element: 2, dtUniform: 20, alpha: 0 },
+      { element: 3, dtUniform: 0, dtGradient: 0, alpha: 1e-5 },
+    ]),
+  ).issues
+  // 每一项各报一条；element 3 还带上"两者为 0"。
+  assert.ok(issues.some((issue) => issue.code === 'temperature-dt-invalid'))
+  assert.ok(issues.some((issue) => issue.code === 'temperature-alpha-invalid'))
+  assert.ok(issues.some((issue) => issue.code === 'temperature-empty'))
+})
+
+test('IR 温度荷载：同一单元重复 → error（内核是覆盖语义）', () => {
+  const issue = validateAnalysisModel(
+    withTemperature([
+      { element: 1, dtUniform: 10, alpha: 1e-5 },
+      { element: 1, dtUniform: 20, alpha: 1e-5 },
+    ]),
+  ).issues.find((candidate) => candidate.code === 'temperature-load-duplicate')
+  assert.match(issue?.message ?? '', /覆盖/)
+})
+
+test('IR 温度荷载：不存在的单元 / 不支持的单元类型 → error', () => {
+  const missing = validateAnalysisModel(
+    withTemperature([{ element: 99, dtUniform: 10, alpha: 1e-5 }]),
+  ).issues
+  assert.ok(missing.some((issue) => issue.code === 'element-missing'))
+
+  const linkModel = withTemperature([{ element: 1, dtUniform: 10, alpha: 1e-5 }])
+  const linkTyped: AnalysisModel = {
+    ...linkModel,
+    elements: [
+      { id: 1, type: 'link', nodes: [1, 2], props: {} },
+      ...linkModel.elements.slice(1),
+    ],
+  }
+  const unsupported = validateAnalysisModel(linkTyped).issues
+  assert.ok(unsupported.some((issue) => issue.code === 'temperature-element-unsupported'))
+})
+
+test('IR 温度荷载：shell4 不需要 sectionDepth；给了 → error（口径混淆）', () => {
+  const shellBase = withTemperature([
+    { element: 5, dtUniform: 10, dtGradient: 5, alpha: 1e-5 },
+  ])
+  const shellModel: AnalysisModel = {
+    ...shellBase,
+    elements: [
+      ...shellBase.elements,
+      { id: 5, type: 'shell4', nodes: [1, 2, 3, 4], props: {} },
+    ],
+  }
+  assert.equal(
+    validateAnalysisModel(shellModel).issues.some((issue) =>
+      issue.code.startsWith('temperature-'),
+    ),
+    false,
+    'shell4 的温度梯度沿板厚，不需要 sectionDepth',
+  )
+
+  const shellWithDepth: AnalysisModel = {
+    ...shellModel,
+    loadCases: [
+      {
+        name: '恒载',
+        temperatureLoads: [
+          { element: 5, dtUniform: 10, dtGradient: 5, alpha: 1e-5, sectionDepth: 0.2 },
+        ],
+      },
+      shellModel.loadCases![1]!,
+    ],
+  }
+  const issues = validateAnalysisModel(shellWithDepth).issues
+  assert.ok(issues.some((issue) => issue.code === 'temperature-section-depth-not-applicable'))
+})
+
+test('IR 温度荷载：modal / buckling / time-history / nonlinear 路径 → error（没有温度状态量）', () => {
+  for (const analysisType of ['modal', 'buckling', 'nonlinear-static', 'arc-length', 'time-history'] as const) {
+    const issues = validateAnalysisModel(
+      withTemperature(
+        [{ element: 1, dtUniform: 20, alpha: 1e-5 }],
+        {
+          analysisType,
+          ...(analysisType === 'time-history'
+            ? { analysisOptions: { timeHistory: { dt: 0.01, steps: 10 } } }
+            : {}),
+        },
+      ),
+    ).issues
+    assert.ok(
+      issues.some((issue) => issue.code === 'temperature-analysis-unsupported'),
+      `${analysisType} 必须显式拒绝温度，实际：${codes(issues).join(', ')}`,
+    )
+  }
+})
+
+test('IR 温度荷载：p-delta 是支持路径（线性 frame3d + 几何刚度）', () => {
+  const issues = validateAnalysisModel(
+    withTemperature([{ element: 1, dtUniform: 20, alpha: 1e-5 }], {
+      analysisType: 'p-delta',
+      dofs: 6,
+    }),
+  ).issues
+  assert.equal(
+    issues.some((issue) => issue.code === 'temperature-analysis-unsupported'),
+    false,
+  )
+})
+
+test('IR 温度荷载：畸形输入（非数组 / 非对象 / 坏 id）→ 报问题而不是抛 TypeError', () => {
+  let issues: readonly { code: string }[] = []
+  assert.doesNotThrow(() => {
+    issues = validateAnalysisModel(
+      foreign<AnalysisModel>({
+        ...validModel(),
+        loadCases: [{ name: '恒载', temperatureLoads: { element: 1 } }],
+      }),
+    ).issues
+  })
+  assert.ok(issues.some((issue) => issue.code === 'temperature-loads-invalid'))
+
+  assert.doesNotThrow(() => {
+    issues = validateAnalysisModel(
+      withTemperature([null, 5, { element: 'one', dtUniform: 1, alpha: 1e-5 }]),
+    ).issues
+  })
+  assert.ok(issues.some((issue) => issue.code === 'temperature-load-invalid'))
+})

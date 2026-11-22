@@ -1237,15 +1237,15 @@ export type Load = NodalLoad | LineLoad | SurfaceLoad | TemperatureLoad
  *
  * ## 当前实现状态
  *
- * 八种 kind **全部保留**：后四种是未来能力的占位，删掉会让文档无法表达
- * "我要做温度但还没做"。拒绝**分两层**，不在类型层——类型层删值等于连
- * "记录意图"都做不到：
+ * 八种 kind **全部保留**：未实现的两种是未来能力的占位，删掉会让文档无法表达
+ * "我要做预应力 / 移动荷载但还没做"。拒绝**分两层**，不在类型层——类型层删值
+ * 等于连"记录意图"都做不到：
  *
  *  - **文档校验层**（`validateProjectDocument`）只报 warning：文档仍可打开、可编辑，
  *    用户能进界面把 kind 改成 `dead` 来修复。若这里报 error，
  *    `StructModelStore.from()` 会拒绝打开，用户永远进不去改——"要修文档必须先打开"；
- *  - **派生层**（`derive.ts`）报 error：任何求解路径都拒绝，绝不把温度当外力算。
- *    派生不依赖文档校验，这是最后一道闸。
+ *  - **派生层**（`derive.ts`）报 error：任何求解路径都拒绝，绝不把未实现的种类
+ *    当外力算。派生不依赖文档校验，这是最后一道闸。
  *
  * 一句话：**error 拦"算"，warning 拦"信"。**
  *
@@ -1253,14 +1253,12 @@ export type Load = NodalLoad | LineLoad | SurfaceLoad | TemperatureLoad
  * |---|---|---|
  * | `dead` / `live` / `wind` / `snow` | 有：结点力 / 线荷载 / 面荷载 | 正常参与计算 |
  * | `seismic` | 仅等效：可用 `NodalLoad` 手动施加等效地震力（如底部剪力法） | **warning** `pattern-kind-seismic-manual-only`（没有反应谱 / 时程地面运动） |
- * | `temperature` | 无：温度产生的是**约束应变**，需要热膨胀本构 | **warning** `pattern-kind-not-implemented`（可打开、可编辑）+ **派生期 error**（拒绝求解） |
+ * | `temperature` | 有：`TemperatureLoad` → IR `temperatureLoads`（约束应变，不是外力） | 正常参与计算（均匀升温 / 梯度；α 与截面高度的规则见派生层） |
  * | `prestress` | 无：需要初应变 / 索单元 | **warning** `pattern-kind-not-implemented` + **派生期 error** |
  * | `moving` | 无：需要影响线 / 移动荷载工况 | **warning** `pattern-kind-not-implemented` + **派生期 error** |
  *
  * **未被任何工况引用的样式不报**：它不进入派生，用户可以先建样式、后接工况；
- * 拦下来只会让"正在编辑"的文档无谓地打不开。一旦被工况引用就意味着会参与计算，
- * 此时把 `temperature` 当外力施加，结果会"看起来正常、物理是错的"，
- * 所以派生层必须拒绝——但拒绝的是**求解**，不是**打开**。
+ * 拦下来只会让"正在编辑"的文档无谓地打不开。
  */
 export const LOAD_CASE_KINDS = [
   'dead',
@@ -1278,10 +1276,9 @@ export type LoadCaseKind = (typeof LOAD_CASE_KINDS)[number]
 /**
  * 有枚举、但**当前没有荷载机制**的 kind。
  *
- * 三种都不是"参数还没填"，而是**物理模型不同**：温度荷载产生的是约束应变
- * （需要热膨胀本构），预应力需要初应变 / 索单元，移动荷载需要影响线。
- * 把它们当外力施加不会报错，只会算出一个"看起来正常、物理是错的"结果——
- * 所以必须拦住，但**拦在哪一层决定了用户能不能自己修好**：
+ * 两种都不是"参数还没填"，而是**物理模型不同**：预应力需要初应变 / 索单元，
+ * 移动荷载需要影响线。把它们当外力施加不会报错，只会算出一个"看起来正常、
+ * 物理是错的"结果——所以必须拦住，但**拦在哪一层决定了用户能不能自己修好**：
  *
  *  - 文档校验层（`validate-document.ts`）报 **warning**：能打开、能编辑，
  *    用户可以把 kind 改成 `dead`；
@@ -1289,8 +1286,11 @@ export type LoadCaseKind = (typeof LOAD_CASE_KINDS)[number]
  *
  * 清单放在这里（而不是各自复制一份）是为了让两层共用同一个来源：新增一个
  * "有词无实现"的 kind 时只改这一处，不会出现"校验放行、派生当外力算"的缺口。
+ *
+ * `temperature` **已不在清单里**：它有独立荷载条目 {@link TemperatureLoad}，
+ * 派生写进 IR 的 `temperatureLoads`，由内核按约束应变求解（不再当外力）。
  */
-export const NOT_IMPLEMENTED_PATTERN_KINDS = ['temperature', 'prestress', 'moving'] as const
+export const NOT_IMPLEMENTED_PATTERN_KINDS = ['prestress', 'moving'] as const
 
 export type NotImplementedPatternKind = (typeof NOT_IMPLEMENTED_PATTERN_KINDS)[number]
 
