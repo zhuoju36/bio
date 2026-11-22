@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { newGuid } from '@zhuoju36/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type {
+  DocumentIssue,
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMember,
@@ -21,6 +22,7 @@ import type {
 
 import type { DerivationResult } from './derive.ts'
 import type { StructModel } from './model.ts'
+import type { OpenOptions } from './store.ts'
 import { NODES, StructModelStore } from './store.ts'
 
 /**
@@ -1766,4 +1768,218 @@ test('依赖图：删除构件后不残留已删除构件的节点与失效标�
   assert.ok(!affected.includes(NODES.member(3)), '已删除构件不应出现在受影响集合里')
   assert.ok(affected.includes(NODES.result))
   assert.deepEqual(store.graph.dependents(NODES.member(3)), [], '旧边必须随节点一起清掉')
+})
+
+/* ──────────────────────── 宽松打开（editable） ──────────────────────── */
+
+/** `issues` 里的 error 码，保持出现顺序。 */
+function errorCodes(issues: readonly DocumentIssue[]): string[] {
+  return issues.filter((issue) => issue.severity === 'error').map((issue) => issue.code)
+}
+
+/** 内容层 error：构件 1 引用了不存在的截面 999（editable 下可用 `setSection` 修好）。 */
+function documentWithMissingSection(): ProjectDocument {
+  const source = baseDocument()
+  return { ...source, members: [{ ...source.members[0]!, sectionId: 999 }] }
+}
+
+test('open：严格模式（缺省 / 显式）与 from 的拒绝消息逐字一致', () => {
+  const source = baseDocument()
+  const broken = {
+    ...source,
+    // 两个 error 一起给，顺便钉住"一次列出全部"而不是只报第一个。
+    nextId: 1,
+    sections: [...source.sections, { ...BEAM_SECTION }],
+  }
+
+  const fromMessage = errorMessage(() => StructModelStore.from(broken))
+  assert.equal(errorMessage(() => StructModelStore.open(broken)), fromMessage, '缺省 mode 必须等价于 from')
+  assert.equal(
+    errorMessage(() => StructModelStore.open(broken, { mode: 'strict' })),
+    fromMessage,
+    '显式 strict 必须与 from 逐字一致',
+  )
+  assert.match(fromMessage, /文档不可自洽，拒绝打开（\d+ 项 error）/)
+  assert.match(fromMessage, /section-duplicate/)
+  assert.match(fromMessage, /next-id-too-small/)
+})
+
+test('open：editable 允许打开含 error 的文档，issues 与 analysisBlocked 如实反映', () => {
+  const source = documentWithMissingSection()
+  const result = StructModelStore.open(source, { mode: 'editable' })
+
+  assert.equal(result.analysisBlocked, true)
+  assert.deepEqual(errorCodes(result.issues), ['section-missing'], 'issues 必须带上打开时的 error')
+  assert.deepEqual(result.store.snapshot(), source, '打开不得补齐或改写文档')
+  assert.equal(result.store.members().length, 1, '仓库确实打开了，构件可读')
+})
+
+test('open：editable 不放宽文件层 error（units / formatVersion / 集合形状）', () => {
+  const source = baseDocument()
+  assert.throws(
+    () => StructModelStore.open({ ...source, units: 'mm' }, { mode: 'editable' }),
+    /units-unsupported/,
+  )
+  assert.throws(
+    () => StructModelStore.open({ ...source, formatVersion: 1 }, { mode: 'editable' }),
+    /format-version-unsupported/,
+  )
+  assert.throws(
+    () => StructModelStore.open({ ...source, members: null }, { mode: 'editable' }),
+    /document-malformed: 文档字段 members 必须是数组/,
+  )
+})
+
+test('open：editable 对校验器报出的 document-malformed 同样拒绝（白名单看 code 不看 severity）', () => {
+  const source = baseDocument()
+  // `assertOpenable` 不查 analysisConfig，这条 error 由 validateProjectDocument 报出：
+  // 它必须命中 code 白名单，而不是因为"只有一条 error"就被当成内容层问题放行。
+  assert.throws(
+    () => StructModelStore.open({ ...source, analysisConfig: undefined }, { mode: 'editable' }),
+    (error: unknown) => {
+      const message = (error as Error).message
+      assert.match(message, /文件层 error/)
+      assert.match(message, /document-malformed/)
+      assert.match(message, /editable 模式同样拒绝/)
+      return true
+    },
+  )
+})
+
+test('open：editable 同时有文件层与内容层 error 时优先拒（文件层不因可修内容而放行）', () => {
+  const source = baseDocument()
+  const message = errorMessage(() =>
+    StructModelStore.open(
+      {
+        ...source,
+        analysisConfig: undefined,
+        members: [{ ...source.members[0]!, sectionId: 999 }],
+      },
+      { mode: 'editable' },
+    ),
+  )
+  assert.match(message, /文件层 error/)
+  assert.match(message, /document-malformed/)
+  assert.doesNotMatch(message, /section-missing/, '文件层拒绝时不必再列可编辑的内容层问题')
+})
+
+test('open：editable 且无 error 时与 strict 等价（analysisBlocked=false，可派生）', () => {
+  const source = baseDocument()
+  const strict = StructModelStore.open(source, { mode: 'strict' })
+  const editable = StructModelStore.open(source, { mode: 'editable' })
+
+  assert.equal(strict.analysisBlocked, false)
+  assert.equal(editable.analysisBlocked, false)
+  assert.deepEqual(editable.issues, strict.issues)
+  assert.deepEqual(editable.store.snapshot(), strict.store.snapshot())
+  assert.equal(editable.store.derive().model.elements.length, 3)
+  assert.ok(editable.store.derived, 'editable 但可分析时派生缓存照常建立')
+})
+
+test('open：strict 也返回打开时的问题清单（只可能剩 warning）', () => {
+  const result = StructModelStore.open(baseDocument(), { mode: 'strict' })
+
+  assert.equal(result.analysisBlocked, false)
+  assert.deepEqual(errorCodes(result.issues), [])
+  assert.ok(
+    result.issues.some((issue) => issue.code === 'specialization-missing'),
+    '缺特化插件是 warning，仍应出现在清单里',
+  )
+})
+
+test('open：editable 下 derive 显式失败，消息含"只能编辑"与全部 error 码', () => {
+  const source = baseDocument()
+  const broken = {
+    ...source,
+    nextId: 1,
+    members: [{ ...source.members[0]!, sectionId: 999 }],
+  }
+  const { store, issues, analysisBlocked } = StructModelStore.open(broken, { mode: 'editable' })
+
+  assert.equal(analysisBlocked, true)
+  const errors = issues.filter((issue) => issue.severity === 'error')
+  assert.deepEqual(errors.map((issue) => issue.code).sort(), ['next-id-too-small', 'section-missing'])
+
+  const message = errorMessage(() => store.derive())
+  assert.match(message, /^analysis-blocked:/)
+  assert.match(message, /这份文档目前只能编辑；修好后再分析/)
+  for (const error of errors) {
+    assert.ok(message.includes(error.code), `消息必须列出 error 码 ${error.code}`)
+    assert.ok(message.includes(error.message), `消息必须带上 ${error.code} 的原文`)
+  }
+  assert.equal(store.derived, undefined, '被拒绝的派生不得留下缓存')
+  assert.equal(store.graph.size, 0, '被拒绝的派生不得建立依赖边')
+})
+
+test('open：editable 的仓库不保留构造函数那次成功派生的残留（nextId 坏但可派生）', () => {
+  // 这份文档本身能派生：如果只加"derive() 抛错"的守卫而不清构造残留，
+  // `derived` 会留着一份按错误 nextId 打开时算出的结果。
+  const { store, analysisBlocked } = StructModelStore.open(
+    { ...baseDocument(), nextId: 1 },
+    { mode: 'editable' },
+  )
+
+  assert.equal(analysisBlocked, true)
+  assert.equal(store.derived, undefined)
+  assert.equal(store.graph.size, 0)
+  assert.deepEqual(store.affected(), [])
+})
+
+test('open：editable 下编辑 API 照常可用（改回已有截面引用，可撤销/重做）', () => {
+  const { store } = StructModelStore.open(documentWithMissingSection(), { mode: 'editable' })
+
+  store.setSection(1, 4)
+  assert.equal(store.get(1)?.sectionId, 4)
+  assert.equal(store.undo(), true, '编辑照样进撤销栈')
+  assert.equal(store.get(1)?.sectionId, 999)
+  assert.equal(store.redo(), true)
+  assert.equal(store.get(1)?.sectionId, 4)
+})
+
+test('open：editable 下增删构件照常可用，不因 analysisBlocked 被拒', () => {
+  const { store } = StructModelStore.open(documentWithMissingSection(), { mode: 'editable' })
+
+  const created = store.addMember({
+    kind: 'column',
+    sectionId: 4,
+    materialId: 6,
+    points: [
+      [0, 0, 0],
+      [0, 3, 0],
+    ],
+  })
+  assert.ok(store.get(created), '新构件已写入文档')
+  store.removeMember(created)
+  assert.equal(store.get(created), undefined)
+})
+
+test('open：editable 修好 error 后重新打开，analysisBlocked 恢复 false 且可派生', () => {
+  const first = StructModelStore.open(documentWithMissingSection(), { mode: 'editable' })
+  first.store.setSection(1, 4)
+
+  const reopened = StructModelStore.open(first.store.snapshot(), { mode: 'editable' })
+  assert.equal(reopened.analysisBlocked, false)
+  assert.deepEqual(errorCodes(reopened.issues), [])
+  assert.equal(reopened.store.derive().model.elements.length, 1)
+
+  // 修好的文档严格模式也必须能打开：editable 不是另一套文档语义。
+  const strict = StructModelStore.from(reopened.store.snapshot())
+  assert.equal(strict.derive().model.elements.length, 1)
+})
+
+test('open：未知 mode 显式失败，不静默按 strict 处理', () => {
+  // 运行时调用方（插件 / 手写 JSON）可能给出类型之外的 mode：刻意越过类型构造非法输入。
+  const options = { mode: 'readonly' } as unknown as OpenOptions
+  assert.throws(
+    () => StructModelStore.open(baseDocument(), options),
+    /打开模式 "readonly" 不受支持/,
+  )
+})
+
+test('open：选项不是对象时给出可操作错误，而不是原生 TypeError', () => {
+  const options = null as unknown as OpenOptions
+  assert.throws(
+    () => StructModelStore.open(baseDocument(), options),
+    /打开选项必须是对象/,
+  )
 })
