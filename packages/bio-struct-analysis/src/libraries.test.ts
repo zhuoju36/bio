@@ -427,6 +427,59 @@ test('sectionFromLibrary：畸形 WplU/WplV 显式拒绝（0 / 负数 / NaN）',
   }
 })
 
+test('sameSectionDefinition：只有 h（温度梯度用的截面高度）不同的截面不算重复', () => {
+  // h 不进刚度矩阵，却决定温度梯度的自由曲率 κ = −α·ΔT/h：
+  // 同一截面高 300 mm 与高 600 mm，热弯矩差一倍。去重必须区分它们，
+  // 否则后导入的那条会静默丢掉自己的截面高度。
+  const baseProperties = { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 7.65e-7 }
+  const shortEntry: SectionLibraryEntry = {
+    ...SECTION_ENTRY,
+    properties: { ...baseProperties, h: 0.3 },
+  }
+  const tallEntry: SectionLibraryEntry = {
+    ...SECTION_ENTRY,
+    entryId: 'HW300x300-tall',
+    properties: { ...baseProperties, h: 0.6 },
+  }
+  const short = sectionFromLibrary(sectionLibrary([shortEntry]), shortEntry)
+  const tall = sectionFromLibrary(sectionLibrary([tallEntry]), tallEntry)
+
+  assert.equal(short.properties?.h, 0.3)
+  assert.equal(tall.properties?.h, 0.6)
+  // 此前 SECTION_PROPERTY_KEYS 漏了 h，这里会被误判为重复。
+  assert.equal(sameSectionDefinition(short, tall), false)
+  // 一条显式给了 h、一条没给（形状参数能算高度）也算不同定义。
+  assert.equal(
+    sameSectionDefinition(short, sectionFromLibrary(sectionLibrary(), SECTION_ENTRY)),
+    false,
+  )
+  // h 相同、只有显示名不同 → 仍是同一条截面定义，去重照常生效。
+  assert.equal(sameSectionDefinition(short, { ...short, name: '改名' }), true)
+})
+
+test('sectionFromLibrary：畸形 h（0 / 负数 / NaN / Infinity）显式拒绝', () => {
+  for (const value of [0, -0.3, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const entry = {
+      ...SECTION_ENTRY,
+      properties: {
+        A: 0.0117,
+        Iu: 1.9933e-4,
+        Iv: 6.752e-5,
+        J: 7.65e-7,
+        h: value,
+      },
+    } as SectionLibraryEntry
+    assert.throws(
+      () => sectionFromLibrary(sectionLibrary([entry]), entry),
+      (error: unknown) =>
+        error instanceof Error &&
+        /properties 中 h/u.test(error.message) &&
+        /正的有限数值/u.test(error.message),
+      `h=${String(value)} 必须在导入时被点名拒绝：0 会让 κ 发散，负值会让热曲率反向`,
+    )
+  }
+})
+
 test('sectionFromLibrary：principalAngle 与 outline 一并复制，且参与 sameSectionDefinition 比较', () => {
   const zedEntry: SectionLibraryEntry = {
     entryId: 'Z200x70x2.5',

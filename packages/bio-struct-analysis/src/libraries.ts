@@ -659,7 +659,10 @@ function sectionEntryProblems(entry: SectionLibraryEntry): readonly string[] {
             '给出 properties 时 A/Iu/Iv/J 必须齐全且 > 0，否则刚度矩阵无据可依',
         )
       }
-      const optional = ['Wu', 'Wv', 'WplU', 'WplV', 'Asu', 'Asv', 'gammaU', 'gammaV'] as const
+      // `h`（截面高度，温度梯度用）与其它可选项不同：它**不进刚度矩阵**，只服务
+      // `κ = −α·ΔT/h`。但库条目是导入前的数据，0 / 负数 / NaN 会让热曲率发散或
+      // 反向，所以同样按"正的有限数"拦在这里，而不是等派生层去发现。
+      const optional = ['Wu', 'Wv', 'WplU', 'WplV', 'Asu', 'Asv', 'gammaU', 'gammaV', 'h'] as const
       const badOptional = optional.filter(
         (key) => properties[key] !== undefined && !isPositiveNumber(properties[key]),
       )
@@ -683,7 +686,13 @@ function sameNumberRecord(a: unknown, b: unknown): boolean {
   return aKeys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
 }
 
-/** 与 `SectionProperties` 的字段一一对应；新增字段时必须同步这里（否则去重会漏判）。 */
+/**
+ * 与 `SectionProperties` 的字段一一对应；新增字段时必须同步这里（否则去重会漏判）。
+ *
+ * `h`（截面高度）必须参与比较，哪怕它不进刚度矩阵：它决定温度梯度产生的
+ * 自由曲率 `κ = −α·ΔT/h`，两条只有 `h` 不同的截面算出来的热内力不同。
+ * 漏掉它会把"高 300 mm 与高 600 mm 的截面"判成重复，去重时静默丢掉其中一条。
+ */
 const SECTION_PROPERTY_KEYS = [
   'A',
   'Iu',
@@ -697,6 +706,7 @@ const SECTION_PROPERTY_KEYS = [
   'Asv',
   'gammaU',
   'gammaV',
+  'h',
 ] as const
 
 function sameSectionProperties(a: unknown, b: unknown): boolean {
