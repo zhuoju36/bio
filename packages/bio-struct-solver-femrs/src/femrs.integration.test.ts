@@ -2417,3 +2417,23 @@ test(
     nearThermal(-(local[0] ?? Number.NaN), expected, '轴力 N')
   },
 )
+
+test(
+  '真机温度：p-delta 也施加温度（几何刚度由温度轴力驱动）',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const E = THERMAL_E
+    const A = 0.2 * 0.4
+    const expected = -E * A * THERMAL_ALPHA * 20
+    const model: AnalysisModel = {
+      ...thermalFrameModel({ dtUniform: 20 }),
+      analysisType: 'p-delta',
+    }
+    const result = await solver.solve(model)
+    const caseResult = result.cases['温度']!
+    const local = Array.from(caseResult.localEndForces!.values)
+    nearThermal(-(local[0] ?? Number.NaN), expected, 'P-Δ 轴力 N（温度不能丢）')
+    assert.equal(result.pDelta?.converged, true)
+  },
+)
