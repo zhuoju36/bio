@@ -43,6 +43,7 @@ export * from './checks.ts'
 export * from './combinations.ts'
 export * from './strengths.ts'
 export * from './capacity.ts'
+export * from './capacity-proposals.ts'
 
 /**
  * 本插件提供的全部验算规格（按计算书顺序）。

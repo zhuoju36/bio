@@ -164,7 +164,7 @@ export const steelBendingStrengthCheck: CheckSpec = {
         continue
       }
 
-      const alignment = memberAxesAligned(member)
+      const alignment = hingeAxesAlignment(member)
       if (!alignment.ok) {
         results.push(skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, undefined, alignment.reason))
         continue
@@ -312,7 +312,7 @@ export const plasticHingeConsistencyCheck: CheckSpec = {
         continue
       }
 
-      const alignment = memberAxesAligned(member)
+      const alignment = hingeAxesAlignment(member)
       if (!alignment.ok) {
         results.push(skippedFor(PLASTIC_HINGE_CHECK_ID, PLASTIC_HINGE_CRITERION, target, undefined, alignment.reason))
         continue
@@ -602,7 +602,7 @@ type AxisAlignment = { readonly ok: true } | { readonly ok: false; readonly reas
  * 斜杆的局部 z 与"全局竖直的截面 v 轴"不重合；`beta ≠ 0` 时 u/v 相对
  * 局部 y/z 转过一个角。两种情况都需要投影/耦合矩阵，本判据不猜。
  */
-function memberAxesAligned(member: DocumentMember): AxisAlignment {
+export function hingeAxesAlignment(member: DocumentMember): AxisAlignment {
   const beta = member.beta
   if (typeof beta === 'number' && Number.isFinite(beta) && beta !== 0) {
     return {
