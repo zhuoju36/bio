@@ -2693,6 +2693,306 @@ test(
   },
 )
 
+/* ─────────── 真机：壳面内牵引（膜荷载，setShellMembraneLoad）─────────── */
+
+interface SurfacePlateOptions {
+  readonly n: number
+  readonly side: number
+  readonly thickness: number
+  readonly E: number
+  readonly nu: number
+  /** 沿局部 e1 的面内牵引（N/m²）。 */
+  readonly q1: number
+  /** 沿局部 e2 的面内牵引（N/m²）。 */
+  readonly q2: number
+  /** 沿局部 e3（法向）的压力（N/m²）。 */
+  readonly pressure: number
+}
+
+/**
+ * 四边固接（每结点 6 个自由度全约束）的方板，直接构造 IR。
+ *
+ * 面内块必须有足够的约束才能解：只约束 w（简支板）时膜刚度块有面内刚体转动，
+ * 整体矩阵奇异。四边全约束同时给出"反力 = 负的等效节点力"这一可直接手算的口径。
+ *
+ * 三个分量由参数给：`q1/q2` → `setShellMembraneLoad`，`pressure` → `addShell4`。
+ */
+function surfaceLoadPlate(options: SurfacePlateOptions): AnalysisModel {
+  const { n, side, thickness, E, nu, q1, q2, pressure } = options
+  const cell = side / n
+  const nodes: AnalysisNode[] = []
+  for (let j = 0; j <= n; j++) {
+    for (let i = 0; i <= n; i++) {
+      nodes.push({ id: gridId(i, j, n), coords: [i * cell, j * cell, 0] })
+    }
+  }
+  const elements: AnalysisElement[] = []
+  let elementId = 0
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      elementId += 1
+      elements.push({
+        id: elementId,
+        type: 'shell4',
+        nodes: [
+          gridId(i, j, n),
+          gridId(i + 1, j, n),
+          gridId(i + 1, j + 1, n),
+          gridId(i, j + 1, n),
+        ],
+        props: { E, nu, thickness },
+      })
+    }
+  }
+  const restraints: Restraint[] = []
+  for (let j = 0; j <= n; j++) {
+    for (let i = 0; i <= n; i++) {
+      if (i === 0 || j === 0 || i === n || j === n) {
+        restraints.push({ node: gridId(i, j, n), fixed: 0b111111 })
+      }
+    }
+  }
+  const elementLoads = elements.map((element) => ({
+    element: element.id,
+    components: [q1, q2, pressure],
+  }))
+  return {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints,
+    loadCases: [{ name: '面荷载', elementLoads }],
+  }
+}
+
+test(
+  '真机：四边固定方板受面内 global-X 均布荷载 → 各结点反力 = −q·A/4（1e-9）',
+  { skip: SHELL_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }) })
+    const options: SurfacePlateOptions = {
+      // 单单元：四个结点都在边界上，等效节点力恰好是 q·A/4，反力可逐结点手算。
+      n: 1,
+      side: 1,
+      thickness: 0.1,
+      E: 2.0e11,
+      nu: 0.3,
+      q1: 1000,
+      q2: 0,
+      pressure: 0,
+    }
+    const model = surfaceLoadPlate(options)
+    const caseResult = (await solver.solve(model)).cases['面荷载']
+    assert.ok(caseResult !== undefined, '应有"面荷载"工况结果')
+    const reactions = caseResult.reactions
+    assert.ok(reactions !== undefined, '应有支座反力')
+
+    // 荷载沿 +X 施加：结构受力 +q·A，支座反力（支座对结构）为 −q·A，
+    // 平面矩形壳退化为四角点各 −q·A/4。若 setShellMembraneLoad 没被调用，
+    // 反力会全是 0；若 q1/q2 接反，反力会出现在 Y 上。
+    const area = options.side ** 2
+    const expected = -(options.q1 * area) / 4
+    let total = 0
+    for (const node of model.nodes) {
+      const base = (node.id - 1) * 6
+      const rx = reactions[base] ?? Number.NaN
+      const ry = reactions[base + 1] ?? Number.NaN
+      const rz = reactions[base + 2] ?? Number.NaN
+      t.diagnostic(
+        `结点 ${node.id} 反力 (Fx, Fy, Fz) = (${rx.toExponential(6)}, ${ry.toExponential(3)}, ` +
+          `${rz.toExponential(3)}) N；期望 Fx = ${expected}`,
+      )
+      assert.ok(
+        Math.abs(rx - expected) <= Math.abs(expected) * 1e-9,
+        `结点 ${node.id} 的 Fx=${rx} 与 −q·A/4=${expected} 不符`,
+      )
+      assert.ok(
+        Math.abs(ry) <= Math.abs(expected) * 1e-12,
+        `结点 ${node.id} 的 Fy=${ry} 应为 0（面内荷载沿 X，不应串到 Y）`,
+      )
+      assert.ok(
+        Math.abs(rz) <= Math.abs(expected) * 1e-12,
+        `结点 ${node.id} 的 Fz=${rz} 应为 0（膜荷载不产生面外反力）`,
+      )
+      total += rx
+    }
+    assert.ok(
+      Math.abs(total - -options.q1 * area) <= options.q1 * area * 1e-9,
+      `ΣR_x=${total} 应等于 −q·A=${-options.q1 * area}`,
+    )
+  },
+)
+
+test(
+  '真机：面内牵引 + 法向压力同时作用 → 位移 = 两次单独求解之和（1e-12）',
+  { skip: SHELL_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }) })
+    const base = { n: 2, side: 1, thickness: 0.01, E: 2.0e11, nu: 0.3 } as const
+    const membrane = (
+      await solver.solve(surfaceLoadPlate({ ...base, q1: 500, q2: 0, pressure: 0 }))
+    ).cases['面荷载']
+    const bending = (
+      await solver.solve(surfaceLoadPlate({ ...base, q1: 0, q2: 0, pressure: 1000 }))
+    ).cases['面荷载']
+    const both = (
+      await solver.solve(surfaceLoadPlate({ ...base, q1: 500, q2: 0, pressure: 1000 }))
+    ).cases['面荷载']
+    assert.ok(membrane?.displacements !== undefined, '膜荷载工况必须有位移')
+    assert.ok(bending?.displacements !== undefined, '压力工况必须有位移')
+    assert.ok(both?.displacements !== undefined, '叠加工况必须有位移')
+
+    // 膜刚度块与弯曲刚度块在平壳上**解耦**：两者同时作用时，位移向量应恰好是
+    // 两个单独解的和（线性求解只差舍入）。内核把 setShellMembraneLoad 的等效节点力
+    // 与 pressure 的等效节点力分别装进 RHS，这条就是它们没有互相覆盖/漏装的证据。
+    let maxDiff = 0
+    let maxValue = 0
+    for (let index = 0; index < both.displacements.length; index += 1) {
+      const separate = (membrane.displacements[index] ?? 0) + (bending.displacements[index] ?? 0)
+      maxDiff = Math.max(
+        maxDiff,
+        Math.abs((both.displacements[index] ?? 0) - separate),
+      )
+      maxValue = Math.max(maxValue, Math.abs(separate))
+    }
+    t.diagnostic(
+      `叠加残差 max|u_combined − (u_membrane + u_pressure)| = ${maxDiff.toExponential(3)} m，` +
+        `位移量级 ${maxValue.toExponential(3)} m`,
+    )
+    assert.ok(maxValue > 0, '位移不能全为零（否则这条对拍没有意义）')
+    assert.ok(
+      maxDiff <= maxValue * 1e-12,
+      `叠加残差 ${maxDiff} 超过位移量级的 1e-12（${maxValue * 1e-12}）：两个入口可能互相覆盖`,
+    )
+
+    // 各自确实产生了对应方向的位移：膜荷载 → 面内，压力 → 面外。
+    const center = gridId(1, 1, 2)
+    assert.ok(
+      Math.abs(displacement(membrane, center, 0)) > 1e-12,
+      '膜荷载必须产生面内位移（若 q1 被当压力，这里会是 0）',
+    )
+    assert.ok(
+      Math.abs(displacement(bending, center, 2)) > 1e-12,
+      '压力必须产生面外位移',
+    )
+  },
+)
+
+/**
+ * 文档层竖墙：X–Z 平面、法向 −Y，底边两结点固接（悬臂墙），一条面荷载。
+ *
+ * 用**文档层**而不是直接构造 IR：这条测试要证明的是"方向映射表到内核"整条链，
+ * 尤其是 `global-Y` 在法向为 −Y 的墙上会投影成**压力**（与 `local-z` 同大小）。
+ */
+function wallDocumentWithSurfaceLoad(
+  direction: 'global-Y' | 'local-z',
+  q: number,
+): StructModel {
+  const corners: [Point3, Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [4, 0, 0],
+    [4, 0, 3],
+    [0, 0, 3],
+  ]
+  return {
+    name: '竖墙',
+    sections: [{ id: 1, name: '墙 t=200', shape: 'rect', params: { thickness: 0.2 } }],
+    materials: [{ id: 2, name: '混凝土', kind: 'concrete', E: 3.0e10, nu: 0.2 }],
+    members: [
+      {
+        id: 1,
+        kind: 'wall',
+        sectionId: 1,
+        materialId: 2,
+        points: [corners[0], corners[2]],
+        corners,
+      },
+    ],
+    patterns: [
+      {
+        id: 10,
+        name: '风压',
+        kind: 'wind',
+        loads: [{ kind: 'surface', member: 1, direction, q } satisfies SurfaceLoad],
+      },
+    ],
+    loadCases: [{ id: 20, name: '风压', patterns: [{ patternId: 10 }] }],
+  }
+}
+
+test(
+  '真机端到端：竖墙用 global-Y 风压 ≡ local-z 同大小压力（位移与反力，1e-9）',
+  { skip: SHELL_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }) })
+
+    /** 派生 → 底边固接 → 求解；并断言派生的面荷载分量就是期望的压力。 */
+    const solveWall = async (
+      direction: 'global-Y' | 'local-z',
+      q: number,
+      expectedComponents: readonly number[],
+    ): Promise<{ readonly displacements: Float64Array; readonly reactions: Float64Array }> => {
+      const derived = new StructModelStore(wallDocumentWithSurfaceLoad(direction, q)).derive()
+      const loads = derived.model.loadCases?.[0]?.elementLoads ?? []
+      assert.equal(loads.length, 1, `${direction}：一块墙一条合并后的面荷载`)
+      assert.deepEqual(
+        [...loads[0]!.components],
+        [...expectedComponents],
+        `${direction} 的局部三分量`,
+      )
+      // 底边（z=0）两个结点固接：悬臂墙，面外压力有明确的弯曲变形。
+      const restraints: Restraint[] = derived.model.nodes
+        .filter((node) => Math.abs(node.coords[2]) < 1e-9)
+        .map((node) => ({ node: node.id, fixed: 0b111111 }))
+      assert.equal(restraints.length, 2, '竖墙底边应有 2 个结点')
+      const caseResult = (await solver.solve({ ...derived.model, restraints })).cases['风压']
+      assert.ok(caseResult !== undefined, '应有"风压"工况结果')
+      assert.ok(caseResult.displacements !== undefined, '应有位移')
+      assert.ok(caseResult.reactions !== undefined, '应有反力')
+      return { displacements: caseResult.displacements, reactions: caseResult.reactions }
+    }
+
+    // 墙法向 e3 = −Y：global-Y 的 q=−1000 → p=(0,−1000,0) → p·e3 = +1000（压力）。
+    // local-z 给 +1000 直接就是同一分量。两条路径派生出**逐位相同**的 IR。
+    const byGlobal = await solveWall('global-Y', -1000, [0, 0, 1000])
+    const byLocal = await solveWall('local-z', 1000, [0, 0, 1000])
+
+    let maxDiff = 0
+    let maxValue = 0
+    for (let index = 0; index < byLocal.displacements.length; index += 1) {
+      const expected = byLocal.displacements[index] ?? 0
+      const diff = Math.abs((byGlobal.displacements[index] ?? 0) - expected)
+      maxDiff = Math.max(maxDiff, diff)
+      maxValue = Math.max(maxValue, Math.abs(expected))
+    }
+    t.diagnostic(
+      `竖墙位移：max|u_globalY − u_localZ| = ${maxDiff.toExponential(3)} m，` +
+        `量级 ${maxValue.toExponential(3)} m`,
+    )
+    assert.ok(maxValue > 0, '竖墙必须产生非零位移（否则压力没施加上）')
+    assert.ok(
+      maxDiff <= maxValue * 1e-9,
+      `global-Y 与 local-z 的位移不一致：max diff ${maxDiff}（量级 ${maxValue}）——` +
+        '说明 global-Y 没有正确投影到墙法向',
+    )
+
+    const reactionDiff = byGlobal.reactions.reduce(
+      (max, value, index) => Math.max(max, Math.abs(value - (byLocal.reactions[index] ?? 0))),
+      0,
+    )
+    const maxReaction = byLocal.reactions.reduce((max, value) => Math.max(max, Math.abs(value)), 0)
+    t.diagnostic(
+      `竖墙反力：max|R_globalY − R_localZ| = ${reactionDiff.toExponential(3)} N，` +
+        `反力量级 ${maxReaction.toExponential(3)} N`,
+    )
+    assert.ok(maxReaction > 0, '竖墙必须有非零反力（否则压力没施加上）')
+    assert.ok(
+      reactionDiff <= maxReaction * 1e-9,
+      `global-Y 与 local-z 的反力不一致：max diff ${reactionDiff} N（量级 ${maxReaction} N）`,
+    )
+  },
+)
+
 /* ───────────── 端力：透传、组合叠加、缺端力的显式标记 ───────────── */
 
 /** 单单元（id=1）的端力三件套，`values` 按 frame3d 的 12 元组排布。 */
