@@ -41,7 +41,8 @@
 |---|---|---|---|
 | 构件 | `id, kind, points[], sectionId?, materialId?` | `kind`：梁/柱/支撑/墙/板/基础/桁架杆 | ✅ 有 `points`，🔶 截面材料是字面量 |
 | 构件种类 | `beam, column, brace, wall, slab, foundation, truss` | 现有 5 种，缺 `brace` | 🔶 |
-| 端部释放 | `releases: { i: Rotation[], j: Rotation[] }` | 铰接梁、支撑两端铰 | ❌（femrs 已支持 `hinge1/hinge2`） |
+| 端部释放 | `releases: { i: Rotation[], j: Rotation[] }` | 铰接梁、支撑两端铰 | ❌（femrs 已支持 `hinge1/hinge2`；IR 有 `releases`，文档层字段未落） |
+| 塑性铰 | `plasticHinge: { i?: {my,mz}, j?: {my,mz}, alpha? }` | 集中塑性铰容量（N·m）；`alpha` 硬化比 `[0, 0.5)`、缺省 0.02 | ✅ 文档层字段；`nonlinear-static` 下派生 `frame3d-plastic`，其它分析类型忽略并 warning |
 | 偏心 | `eccentricity: { dx, dy, dz }` | 梁柱偏心、节点偏心 | ❌ |
 | 截面朝向 | `orientation` / `bDir` + `hDir` | 局部轴的摆放 | ✅ 派生时按默认规则算 |
 | 洞口 | `hostMember, position, size` | 板/墙开洞 | ❌ |
@@ -59,7 +60,8 @@
 | 物理 | `density, alphaT`（线膨胀系数） | 自重、温度作用 | ✅ `density` 由派生写进单元 props，适配层传给内核 |
 | 截面身份 | `id, name, shape, params` | `shape: rect/circle/H/box/T/composite` | 🔶 只有 `b, h` |
 | 截面特性 | `A, Iu, Iv, J` | 刚度矩阵用 | ✅ `rectanglePrincipalMoments` |
-| 截面模量 | `Wu, Wv` | 抗弯验算用 | ❌ |
+| 截面模量 | `Wu, Wv` | 抗弯验算用 | ✅ `SectionProperties.Wu/Wv`；按形状算时写进 `props.Wu/Wv`（显式 `properties` 路径不转写，见 `stress.ts`） |
+| 塑性截面模量 | `WplU, WplV` | `M_p = W_pl·f_y` 的几何因子（m³，几何量、与材料无关） | ✅ `SectionProperties.WplU/WplV`；形状公式算出、或按 `properties` 权威转写进 `props.WplU/WplV`；组合截面不给（塑性中性轴取决于材料强度比） |
 | 剪切面积 | `Asu, Asv` | 抗剪验算用 | ❌ |
 | 塑性发展系数 | `gammaU, gammaV` | 钢结构验算用 | ❌ |
 
@@ -71,7 +73,8 @@
 | 固定自由度掩码 | `fixed: number` | 6 位（`0b111111` = 固接） | ✅ |
 | 弹簧刚度 | `springs: number[6]` | 弹性支座 | ❌ IR 有字段，但 femrs 适配层显式拒绝（内核无弹簧单元） |
 | 沉降 | `settlement: number[6]` | 支座沉降工况 | ❌ |
-| 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | ❌ |
+| 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | 🔶 `DocumentLink` 可表达两端坐标**错开**（≫ 结点容差）的弹簧连接；同坐标的零长度半刚性节点仍表达不了（派生按坐标容差合并结点） |
+| 线性连接（Link） | `DocumentLink: { id, name?, positions: [Point3, Point3], stiffness: SixDof }` | 两结点**全局坐标**对角刚度 `k1..k6`（`0` = 该分量不连接；N/m、N·m/rad） | ✅ 派生 `link` 单元 → 内核 `addLink`；两端坐标按容差与既有结点合并 |
 | 基础 | `type, size, depth, bearingCapacity, pileType` | 地基基础（后续插件） | ➖ |
 
 ### ④ 荷载与组合
@@ -91,7 +94,7 @@
 
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
-| 分析类型 | `linear / p-delta / modal / response-spectrum / time-history / buckling / pushover` | 现只有线性静力 | 🔶 |
+| 分析类型 | `linear / p-delta / modal / response-spectrum / time-history / buckling / pushover` | `linear` / `nonlinear-static` / `p-delta` / `modal` / `buckling` / `time-history` 已接通（文档 → 派生 → 适配层 → 工作台）；`response-spectrum` / `pushover` 只有枚举，校验器显式拒绝（不降级成静力） | ✅ |
 | 离散化 | `segmentsPerMember, shellTargetSize` | **影响内力结果，必须进哈希** | ❌ |
 | 假定 | `rigidDiaphragm, planeSection, slabInplaneStiffness` | 每条可勾选、进计算书 | ❌ |
 | 质量源 | `massSource: 'dead' | 'dead+live'` | 模态/地震用 | ❌ |
@@ -105,10 +108,10 @@
 | 节点位移 | `displacements: Float64Array`（按 dof） | | ✅ |
 | 支座反力 | `reactions: Float64Array` | 符号约定 `R = f_int − f_ext` | ✅ |
 | 质量 | `mass: Float64Array` | | ✅ |
-| **单元端力** | 梁端 `Mi, Mj, Vi, Vj, N`；杆 `N`；板（壳给 24 个全局节点分量） | 结构分析的核心产出 | ✅ 内核导出 → `CaseResult.localEndForces`（逐单元 `bases/types` 标口径）→ 包络/应力/工具摘要 |
+| **单元端力** | 梁端 `Mi, Mj, Vi, Vj, N`；杆 `N`；板（壳给 24 个全局节点分量） | 结构分析的核心产出 | ✅ 内核导出 → `CaseResult.localEndForces`（逐单元 `bases/types` 标口径：**共旋梁柱 = 全局节点分量**（变形后构形），**集中塑性铰 = `frame3d` 局部 12 元组**，线性/壳/P-Δ = 局部）→ 包络/应力/工具摘要 |
 | 应力 | `σx, τxy, 主应力, von Mises` | 壳/实体用 | ❌ |
-| 模态 | `T, f, modes[], 有效质量参与系数` | | ❌（内核有，未接） |
-| 屈曲 | `factor, 屈曲模态` | | ❌（内核有，未接） |
+| 模态 | `frequencies, eigenvalues, modes[], massParticipation?` | `massParticipation` 内核未导出，缺省 = 未知（不是全 0） | ✅ 内核 `solve_modal_js` → `SolveResult.modal`；工作台 `modal` 字段 |
+| 屈曲 | `factors[], modes[]` | 临界荷载 = 因子 × **参考工况**荷载；多工况未指定参考工况显式失败 | ✅ 内核 `solve_buckling_js` → `SolveResult.buckling`；工作台 `buckling` 字段 |
 | 特化指标 | 层位移角、层刚度比、层质量、跨中挠度、塔顶位移 | 由特化插件算 | ❌ |
 
 ### ⑦ 验算与配筋
