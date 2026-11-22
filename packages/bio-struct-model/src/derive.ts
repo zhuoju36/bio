@@ -1385,11 +1385,26 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
  *    本适配层尚未接通），基础需要弹簧/实体；按 `frame3d` 算会多出不存在弯矩，
  *    "看起来能算、实际错了"，所以不猜。
  *
+ * ## `nonlinear-static` / `arc-length` 下换共旋版本的单元（一份清单）
+ *
+ * | 构件种类 | 其它分析类型 | `nonlinear-static` / `arc-length` |
+ * |---|---|---|
+ * | 梁 / 柱（无塑性铰） | `frame3d` | **`frame3d-corotational`** |
+ * | 梁 / 柱（`plasticHinge`） | `frame3d` | `frame3d-plastic`（仅 `nonlinear-static`；`arc-length` 仍是共旋 + warning） |
+ * | 板 / 墙 | `shell4` | **`shell4-corotational`** |
+ * | Link / 支座 | `link` / — | 不变 |
+ * | load-only 虚面 | 不派生单元 | 不派生单元 |
+ *
+ * 不在这张表里的种类（支撑 / 桁架杆 / 基础）默认规则一律显式失败：它们需要只受轴力
+ * 或弹簧/实体单元，按梁柱或壳偷算会多出/错配刚度。`p-delta` 不换共旋单元（二阶效应
+ * 由求解器按轴力迭代 `K_g`）；派生层当前也不会把任何构件派生成 `truss-corotational`。
+ *
  * ⚠️ `elementTypeFor` 与 `propsFor` 是**一对**：默认规则按构件种类（梁柱再叠加分析类型）
  * 决定单元类型，`propsFor` 也按构件种类决定属性分支。自定义规则只改其中一个，
- * 会得到"单元类型要 shell4、属性却按梁算"的模型——适配层会在缺 `thickness` 时显式失败。
- * 共旋梁柱与线性 frame3d 共用梁属性分支（`E/A/Iu/Iv/J/bDir/hDir/nu`），
- * 因此"换分析类型只换类型"不会改变 props 形状。
+ * 会得到"单元类型要 shell4 / shell4-corotational、属性却按梁算"的模型——适配层会在
+ * 缺 `thickness` 时显式失败。共旋梁柱与线性 frame3d 共用梁属性分支
+ * （`E/A/Iu/Iv/J/bDir/hDir/nu`）、共旋壳与线性 shell4 共用壳属性分支
+ * （`E/nu/thickness/density`），因此"换分析类型只换类型"不会改变 props 形状。
  */
 export const DEFAULT_RULES: DerivationRules = {
   elementTypeFor: (member, analysisType) => {
