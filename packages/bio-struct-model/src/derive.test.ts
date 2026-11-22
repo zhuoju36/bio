@@ -107,10 +107,12 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v16',
+    'default/v17',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
-      'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告',
+      'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
+      'v16 = 截面朝向（beta/principalAngle/offsets）进入 props；' +
+      'v17 = 文档层 Link（两结点线性连接）派生为 link 单元',
   )
 })
 

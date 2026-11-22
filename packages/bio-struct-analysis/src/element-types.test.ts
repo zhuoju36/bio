@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import {
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
+  LINK_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
   SHELL4_PRESSURE_COMPONENT,
@@ -11,6 +12,7 @@ import {
   checkTypeSupport,
   collectRequiredTypes,
 } from './element-types.ts'
+import { LINK_STIFFNESS_KEYS } from './model.ts'
 import type { AnalysisModel } from './model.ts'
 import { validateAnalysisModel } from './validate.ts'
 
@@ -239,4 +241,67 @@ test('单元类型：共旋梁柱缺 bDir 时报 element-prop-missing（与 fram
   assert.equal(report.ok, false)
   const issue = report.issues.find((candidate) => candidate.code === 'element-prop-missing')
   assert.match(issue?.message ?? '', /缺少必需属性 bDir/)
+})
+
+/* ──────────────────── Link 单元类型（两结点线性连接） ──────────────────── */
+
+/** 一个最小 link 模型；`props` 可按用例覆盖。 */
+function linkModel(props: Readonly<Record<string, unknown>>): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      // 两个结点坐标重合：内核不使用坐标，零长度 Link 就是这样表达的。
+      { id: 2, coords: [0, 0, 0] },
+    ],
+    elements: [{ id: 1, type: 'link', nodes: [1, 2], props }],
+  }
+}
+
+test('单元类型：link 声明 2 结点 / 0 个荷载分量 / 6 个刚度属性', () => {
+  // 这里钉的是**声明与内核 addLink 签名的一致性**：参数是 6 个刚度，
+  // 没有 udl 入口，也不会产生面荷载。声明漂移的症状是"派生写了内核不吃的荷载"
+  // 或"适配层传错刚度分量"，两处都不会自己报错。
+  assert.equal(LINK_ELEMENT_TYPE.id, 'link')
+  assert.equal(LINK_ELEMENT_TYPE.nodeCount, 2)
+  assert.equal(LINK_ELEMENT_TYPE.loadComponents, 0, '内核 Link 没有任何分布荷载入口')
+  assert.deepEqual(LINK_ELEMENT_TYPE.supportedLoadComponents, [])
+  assert.deepEqual(LINK_ELEMENT_TYPE.requiredProps, [...LINK_STIFFNESS_KEYS])
+  assert.deepEqual(LINK_STIFFNESS_KEYS, ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'])
+})
+
+test('单元类型：link 的 6 个刚度齐全时通过 IR 校验', () => {
+  const registry = new ElementTypeRegistry()
+  registry.register(LINK_ELEMENT_TYPE)
+  const report = validateAnalysisModel(
+    linkModel({ k1: 1e7, k2: 0, k3: 2e7, k4: 0, k5: 3e6, k6: 0 }),
+    registry,
+  )
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.deepEqual(checkTypeSupport(linkModel({ k1: 1, k2: 0, k3: 0, k4: 0, k5: 0, k6: 0 }), registry).missing, [])
+})
+
+test('单元类型：link 缺 k4 时报 element-prop-missing 并点名该键', () => {
+  const registry = new ElementTypeRegistry()
+  registry.register(LINK_ELEMENT_TYPE)
+  const report = validateAnalysisModel(
+    linkModel({ k1: 1e7, k2: 0, k3: 0, k5: 0, k6: 0 }),
+    registry,
+  )
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((candidate) => candidate.code === 'element-prop-missing')
+  assert.match(issue?.message ?? '', /缺少必需属性 k4/)
+})
+
+test('单元类型：给 link 挂均布荷载时被分量个数（0）机械拒绝，不静默丢掉', () => {
+  const registry = new ElementTypeRegistry()
+  registry.register(LINK_ELEMENT_TYPE)
+  const model: AnalysisModel = {
+    ...linkModel({ k1: 1e7, k2: 0, k3: 0, k4: 0, k5: 0, k6: 0 }),
+    loadCases: [{ name: '试图给连接加 udl', elementLoads: [{ element: 1, components: [0, 1e3] }] }],
+  }
+  const report = validateAnalysisModel(model, registry)
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((candidate) => candidate.code === 'element-load-components')
+  assert.match(issue?.message ?? '', /应为 0 个，实际 2/)
 })
