@@ -231,7 +231,11 @@ interface CheckOutput {
   readonly fail: number
   readonly skipped: number
   readonly summary: string
-  readonly checks: readonly { readonly checkId: string; readonly skipReason?: string }[]
+  readonly checks: readonly {
+    readonly checkId: string
+    readonly verdict: 'pass' | 'fail' | 'skipped'
+    readonly skipReason?: string
+  }[]
 }
 
 interface QueryOutput {
