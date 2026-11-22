@@ -2,6 +2,7 @@ import {
   DEFAULT_MODAL_COUNT,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_LOAD_COMPONENTS,
+  FRAME3D_PLASTIC_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
   LOAD_DIRECTIONS,
   PRINCIPAL_ANGLE_RANGE,
@@ -15,6 +16,7 @@ import {
   TAPER_MIN_SEGMENTS,
   TAPER_STATION_MAX,
   TAPER_TOTAL_SEGMENTS_MAX,
+  TRUSS_COROTATIONAL_ELEMENT_TYPE,
   createBuiltinSectionShapeRegistry,
   isShellMemberKind,
   isTaperKind,
@@ -134,6 +136,15 @@ export interface ResolvedDefinitions {
    * （构件 `materialId` 指向的那一个），`materials` 用来查各分区的 E。
    */
   readonly materials: ReadonlyMap<number, MaterialDef>
+  /**
+   * 本次派生的**分析类型**（文档没写时缺省 `'linear'`）。
+   *
+   * `propsFor` 需要它才能与 `elementTypeFor` **成对**：塑性铰只在
+   * `nonlinear-static` 下写进 `props.plastic`。若不看分析类型就写，
+   * 线性文档的 `frame3d` 会带着一个没有任何单元解释的 `plastic` 对象——
+   * 既不改变结果，又白白改变 `inputHash`（旧结果被无谓地判成过期）。
+   */
+  readonly analysisType: AnalysisType
 }
 
 /** 分析模型结点自由度：frame3d 为 3 平动 + 3 转动。 */
@@ -1297,13 +1308,22 @@ export const DEFAULT_RULES: DerivationRules = {
   elementTypeFor: (member, analysisType) => {
     switch (member.kind) {
       case 'beam':
-      case 'column':
+      case 'column': {
         // 大位移必须用共旋单元：线性 frame3d 的切线在零构形上取一次就固定，
         // 用它跑非线性求解等价于一根线性 Euler–Bernoulli 梁，大位移下结果无意义。
         // 两种单元共用同一套 props（E/A/Iu/Iv/J/bDir/hDir/nu），所以只换类型即可。
+        //
+        // 塑性铰是**材料**非线性（小位移），与共旋单元互斥：同一根梁不能既大位移
+        // 又按集中铰屈服（内核没有同时具备两者的单元）。声明了 plasticHinge 的构件
+        // 优先走 frame3d-plastic——它的推导前提是"几何变形足够小，二阶效应可忽略"；
+        // 需要 P-Δ / 大位移时不要设塑性铰（或改用纤维截面）。
+        if (analysisType === 'nonlinear-static' && member.plasticHinge !== undefined) {
+          return FRAME3D_PLASTIC_ELEMENT_TYPE.id
+        }
         return analysisType === 'nonlinear-static'
           ? FRAME3D_COROTATIONAL_ELEMENT_TYPE.id
           : 'frame3d'
+      }
       case 'wall':
       case 'slab':
         return SHELL4_ELEMENT_TYPE.id
@@ -1317,12 +1337,14 @@ export const DEFAULT_RULES: DerivationRules = {
         )
     }
   },
-  propsFor: (member, { section, material, materials }) => {
+  propsFor: (member, { section, material, materials, analysisType }) => {
     // 板/墙走壳分支：只给 E/ν/t，不碰截面特性（壳用不上 A/Iu/Iv/J）。
     if (isShellMemberKind(member.kind)) {
       // 校验器已对板/墙的 beta/offsets 报 error；派生是公开入口（见 AGENTS §3），
       // 不得不经校验器直接调用，所以这里再拦一次，绝不静默忽略。
       assertNoSectionOrientation(member)
+      // 塑性铰同理：壳没有集中铰，直接调 propsFor 也不能静默吞掉这个字段。
+      assertNoPlasticHinge(member)
       return shellProps(member, section, material)
     }
     const beta = memberBeta(member)
@@ -1343,6 +1365,11 @@ export const DEFAULT_RULES: DerivationRules = {
       ...sectionProps(section, { materials, referenceModulus: material.E }, beta),
       bDir: frame.u,
       hDir: frame.v,
+      // 塑性铰只在 nonlinear-static 下生效：其它分析类型下 elementTypeFor 返回
+      // 普通单元，`plastic` 写进 props 会变成一个没人解释的键（还会白改哈希）。
+      ...(analysisType === 'nonlinear-static' && member.plasticHinge !== undefined
+        ? plasticHingeProps(member)
+        : {}),
       // 端部刚臂偏移（全局坐标）：**零偏移不写键**，让缺省文档的 IR 逐位不变。
       ...(offsets.i === undefined || isZeroVector(offsets.i)
         ? {}
@@ -1400,7 +1427,13 @@ export const DEFAULT_RULES: DerivationRules = {
   //             用户真的给了参数时写），输入哈希随之改变。梁/柱在 p-delta 下仍是
   //             **线性 `frame3d`**（几何刚度由求解器按轴力迭代），没有 Link/参数
   //             的旧文档 IR 逐位不变。
-  fingerprint: 'default/v18',
+  //  v18 → v19：文档层 **塑性铰**（`DocumentMember.plasticHinge`）进入派生：
+  //             nonlinear-static 下梁/柱派生 `frame3d-plastic`（材料非线性、小位移），
+  //             props 多出 `plastic = { myI, mzI, myJ, mzJ, alpha }`（省略的一端写
+  //             `Infinity` = 不屈服）。其它分析类型下塑性铰被忽略并给 warning，
+  //             IR 逐位不变（不写 `plastic` 键，不许白改哈希）。有塑性铰的文档
+  //             单元类型与输入哈希都变了，旧结果必须过期。
+  fingerprint: 'default/v19',
 }
 
 /** 派生结果。 */
@@ -1563,6 +1596,90 @@ function isZeroVector(vector: Point3): boolean {
 }
 
 /**
+ * 集中塑性铰的 IR 表示：`props.plastic = { myI, mzI, myJ, mzJ, alpha }`。
+ *
+ * ## 键名与 wasm 参数逐位同名
+ *
+ * 内核 wasm 入口是 `addFrame3DPlastic(id, n1, n2, e, a, iy, iz, j, nu,
+ * myI, mzI, myJ, mzJ, alpha)`。注意内核内部把容量存成 `[mz_i, my_i, mz_j, my_j]`
+ * （铰自由度顺序 `[rz_i, ry_i, rz_j, ry_j]`），**wasm 参数顺序不是内部顺序**；
+ * 适配层必须按 wasm 签名的 `myI, mzI, myJ, mzJ` 传，本对象的键就是那份顺序。
+ *
+ * ## 省略的一端 = 该端不设铰 = 容量 `Infinity`
+ *
+ * 这是本项目的语义选择（只在一端设铰是常见做法：柱底铰、梁端铰）。内核的屈服
+ * 判据是 `capacities[a] > 0 && |M| > capacities[a]·(1+tol)`，`Infinity` 让后半
+ * 永远为假——语义与"没有铰"完全一致，且比写一个"足够大的数"诚实：不会在某次
+ * 加固/超载中意外屈服，也不会因为数字大小引起"多大算无穷"的争议。femrs 内核
+ * 明确把"非有限容量"当不屈服（见 `frame3d_plastic.rs` 的 `capacities` 文档）。
+ *
+ * ## alpha：缺省写 0
+ *
+ * wasm 把 `alpha ≤ 0` 解释为缺省 0.02。写 0 让"没写 alpha"与"显式写 0"
+ * 派生出**同一个 IR**（同一输入哈希），行为也相同；不在这里替用户补 0.02
+ * （那会让"我用了默认值"与"我显式要 0.02"在哈希上分不开）。
+ */
+function plasticHingeProps(
+  member: StructMember,
+): { plastic: Readonly<Record<string, number>> } {
+  const raw: unknown = member.plasticHinge
+  if (!isRecord(raw)) {
+    throw new Error(
+      `plastic-hinge-invalid: 构件 ${member.id}（${member.kind}）的 plasticHinge=` +
+        `${describeValue(raw)} 非法：必须是对象 { i?: { my, mz }, j?: { my, mz }, alpha? }。`,
+    )
+  }
+  const endCapacity = (end: 'i' | 'j'): { my: number; mz: number } => {
+    const value: unknown = raw[end]
+    // 省略该端 = 该端不设铰；写成 Infinity 让内核的屈服判断恒为假。
+    if (value === undefined) {
+      return { my: Number.POSITIVE_INFINITY, mz: Number.POSITIVE_INFINITY }
+    }
+    if (!isRecord(value)) {
+      throw new Error(
+        `plastic-hinge-invalid: 构件 ${member.id}（${member.kind}）的 plasticHinge.${end}=` +
+          `${describeValue(value)} 非法：必须是 { my, mz }（N·m，正的有限数），或省略该端。`,
+      )
+    }
+    const axisCapacity = (axis: 'my' | 'mz'): number => {
+      const capacity: unknown = value[axis]
+      if (!isPositive(capacity)) {
+        throw new Error(
+          `plastic-hinge-capacity-invalid: 构件 ${member.id}（${member.kind}）的 ` +
+            `plasticHinge.${end}.${axis}=${describeValue(capacity)} 非法：` +
+            '塑性弯矩容量必须是正的有限数（N·m，M_y = W_pl·f_y）。' +
+            '不设铰请**省略该端**（派生会写成容量无穷大 = 永不屈服），不要写 0。',
+        )
+      }
+      return capacity
+    }
+    return { my: axisCapacity('my'), mz: axisCapacity('mz') }
+  }
+  const alpha: unknown = raw['alpha']
+  if (
+    alpha !== undefined &&
+    (typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha < 0 || alpha >= 0.5)
+  ) {
+    throw new Error(
+      `plastic-hinge-alpha-invalid: 构件 ${member.id}（${member.kind}）的 ` +
+        `plasticHinge.alpha=${describeValue(alpha)} 非法：硬化比必须在 [0, 0.5) 内` +
+        '（屈服后刚度 H = α·K_e；≥ 0.5 意味着屈服后比弹性还刚，物理上不成立）。',
+    )
+  }
+  const i = endCapacity('i')
+  const j = endCapacity('j')
+  return {
+    plastic: {
+      myI: i.my,
+      mzI: i.mz,
+      myJ: j.my,
+      mzJ: j.mz,
+      alpha: alpha === undefined ? 0 : alpha,
+    },
+  }
+}
+
+/**
  * 板 / 墙不允许 `beta` / `offsets`（派生侧的最后一道闸）。
  *
  * 文档校验器已报 error，但 `deriveAnalysisModel` 是公开入口，演示与测试会绕过
@@ -1582,6 +1699,23 @@ function assertNoSectionOrientation(member: StructMember): void {
         '请删除 offsets（板 / 墙的几何由 corners 表达）。',
     )
   }
+}
+
+/**
+ * 塑性铰只对梁 / 柱有意义（派生侧的最后一道闸）。
+ *
+ * 文档校验器已报 error，但 `deriveAnalysisModel` 是公开入口，演示与测试会绕过
+ * 校验器。板 / 墙派生 `shell4`（壳没有集中塑性铰），虚面根本不派生单元；
+ * 支撑 / 桁架杆的默认派生规则也不支持。静默忽略会让用户以为那根构件设了铰。
+ */
+function assertNoPlasticHinge(member: StructMember): void {
+  if (member.plasticHinge === undefined) return
+  if (member.kind === 'beam' || member.kind === 'column') return
+  throw new Error(
+    `plastic-hinge-not-applicable: 构件 ${member.id}（${member.kind}）声明了 plasticHinge，` +
+      '但塑性铰只对梁 / 柱有意义（板 / 墙派生 shell4，壳没有集中塑性铰；' +
+      '虚面不派生单元）。请删除 plasticHinge，或把构件改成梁 / 柱。',
+  )
 }
 
 /** 把向量 `w` 绕单位轴 `axis` 按右手定则转 `angle` 弧度（Rodrigues）。 */
@@ -1760,9 +1894,10 @@ function elementPropsFor(
   materials: ReadonlyMap<number, MaterialDef>,
   density: number | undefined,
   rules: DerivationRules,
+  analysisType: AnalysisType,
 ): Record<string, unknown> {
   return {
-    ...rules.propsFor(member, { section, material, materials }),
+    ...rules.propsFor(member, { section, material, materials, analysisType }),
     E: material.E,
     // 质量密度进 props：自重由求解器按 density × A × L × g 施加，
     // 只写 gravity 系数而没有 density 会让内核把自重当 0（静默偏小）。
@@ -1817,6 +1952,49 @@ function assertCorotationalCompatible(
       `corotational-offset-unsupported: 构件 ${member.id}（${member.kind}）给出了端部刚臂偏移；` +
         '共旋构形下刚臂运动学没有定义（内核报 NOT_IMPLEMENTED）。' +
         '请在偏移点建节点（偏移为 0，模型完全精确），或改用 linear 分析。',
+    )
+  }
+}
+
+/**
+ * 集中塑性铰不支持**惯性积耦合**与**端部刚臂**（femrs `frame3d_plastic` 的
+ * `check_supported` 对非零 `Iyz` / 偏移报 `NOT_IMPLEMENTED`）。
+ *
+ * 与 {@link assertCorotationalCompatible} 同一个理由：文档校验器只能看到
+ * `beta` / `offsets` 字段，**形状公式算出的主轴倾角**（`angle` / `zed` 截面的
+ * `principalAngle`）它看不到。这里按派生出的 props 再挡一次，否则内核会在
+ * 求解中途报错，错误信息定位不到是哪根构件 / 哪个截面字段造成的。
+ *
+ * beta ≠ 0 时 `sectionAngle` 与 `Iyz` 都会被写出，因此无需单独重复判断。
+ */
+function assertPlasticHingeCompatible(
+  member: StructMember,
+  type: string,
+  props: Readonly<Record<string, unknown>>,
+): void {
+  if (type !== FRAME3D_PLASTIC_ELEMENT_TYPE.id) return
+  const sectionAngle = props['sectionAngle']
+  if (typeof sectionAngle === 'number' && sectionAngle !== 0) {
+    throw new Error(
+      `plastic-hinge-section-angle-unsupported: 构件 ${member.id}（${member.kind}）的截面总转角 ` +
+        `sectionAngle=${sectionAngle} rad（来自 beta + principalAngle）≠ 0：` +
+        '集中塑性铰只做主轴弯曲，非零 Iyz（内核 `frame3d_plastic` 报 NOT_IMPLEMENTED）' +
+        '无法表达。请把 beta 取 0、换成主轴与轮廓轴重合的截面，或改用 linear 分析。',
+    )
+  }
+  const iyz = props['Iyz']
+  if (typeof iyz === 'number' && iyz !== 0) {
+    throw new Error(
+      `plastic-hinge-iyz-unsupported: 构件 ${member.id}（${member.kind}）派生出的惯性积 ` +
+        `Iyz=${iyz} ≠ 0：内核集中塑性铰只支持主轴弯曲（报 NOT_IMPLEMENTED）。` +
+        '请改用 linear 分析，或换用主轴与几何轴重合的截面。',
+    )
+  }
+  if (props['offI'] !== undefined || props['offJ'] !== undefined) {
+    throw new Error(
+      `plastic-hinge-offset-unsupported: 构件 ${member.id}（${member.kind}）给出了端部刚臂偏移：` +
+        '内核集中塑性铰没有刚臂运动学（报 NOT_IMPLEMENTED）。' +
+        '请在偏移点建节点（偏移为 0，模型完全精确），或删除 plasticHinge。',
     )
   }
 }
@@ -3836,6 +4014,8 @@ export function deriveAnalysisModel(
       }
       // 虚面没有朝向/端面，beta 与 offsets 在文档校验器里已报 error；派生入口也要拦。
       assertNoSectionOrientation(member)
+      // 虚面更不会有单元，塑性铰无处安放；静默忽略等于"设了铰却没算"。
+      assertNoPlasticHinge(member)
       // 与板/墙派生 shell4 共用同一份几何/points 校验：虚面同样用两个对角角点
       // 作为构件端点锚点、用 corners 定义四条边。错误文案仍来自 shellCorners。
       assertPoints(member, SHELL4_ELEMENT_TYPE.id)
@@ -3848,8 +4028,27 @@ export function deriveAnalysisModel(
       continue
     }
 
+    // 塑性铰只对梁 / 柱有意义（壳没有集中铰、虚面不派生单元）：派生是公开入口，
+    // 不能等求解器才失败——那会把"字段写错"报成"单元类型不支持"。
+    assertNoPlasticHinge(member)
+
     const type = rules.elementTypeFor(member, declaredAnalysisType)
     assertPoints(member, type)
+    // 声明了塑性铰但分析类型不是 nonlinear-static：派生回普通单元（数学上仍是
+    // 线性的），但**必须**留下 warning。静默忽略会让用户把"线性结果"当成
+    // "塑性铰已经算过"——而塑性铰的意义正是线性解给不出的重分配。
+    if (member.plasticHinge !== undefined && declaredAnalysisType !== 'nonlinear-static') {
+      warnings.push({
+        code: 'plastic-hinge-ignored',
+        member: member.id,
+        message:
+          `构件 ${member.id}（${member.kind}）声明了 plasticHinge，但分析类型是 ` +
+          `${declaredAnalysisType}（缺省 linear）：本次派生按 ${type} 计算，**塑性铰被忽略**。` +
+          '塑性铰只在 nonlinear-static 下生效（与几何非线性共用 Newton 路径）。' +
+          '要算材料非线性请把 analysisConfig.type 改成 nonlinear-static；' +
+          '若本来就不需要铰，请删除 plasticHinge。',
+      })
+    }
     // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
     // 在这里一次性取出并校验，后面的 props 与结点都从同一份角点来。
     // ── 变截面：派生细分 + 阶梯化截面 ────────────────────────────
@@ -3878,7 +4077,12 @@ export function deriveAnalysisModel(
         throw new Error(
           `taper-element-type-unsupported: 构件 ${member.id}（${member.kind}）声明了 taper，` +
             `但派生规则把它派生为 ${type}；变截面细分目前只实现为 frame3d` +
-            '（每段一个常截面梁单元）。请改用默认规则，或删除 taper。',
+            '（每段一个常截面梁单元）。请改用默认规则，或删除 taper。' +
+            (member.plasticHinge === undefined
+              ? ''
+              : '另外：塑性铰容量只定义在整根构件的两端，变截面细分后中间段端部会多出' +
+                '文档里没有的铰；本期内核/bio 未接通变截面塑性铰。' +
+                '请按桩号手工拆成多根常截面构件，分别给塑性铰。'),
         )
       }
       // 沿杆长从 i 到 j 落结点：坐标按几何比例插值，再走 nodeKey 合并——
@@ -3909,6 +4113,7 @@ export function deriveAnalysisModel(
           materialById,
           density,
           rules,
+          declaredAnalysisType,
         )
         // 刚臂作用于**整根构件**的两端，中间的细分段不带刚臂：否则一根变截面
         // 梁被切成 n 段后会多出 2(n−1) 个刚臂，刚度与端力全部错。首段保留 i 端、
@@ -3949,9 +4154,11 @@ export function deriveAnalysisModel(
       materialById,
       density,
       rules,
+      declaredAnalysisType,
     )
-    // 共旋单元的能力边界在派生前就拦（含形状公式给出的斜主轴，校验器看不到）。
+    // 共旋 / 塑性单元的能力边界在派生前就拦（含形状公式给出的斜主轴，校验器看不到）。
     assertCorotationalCompatible(member, type, elementProps)
+    assertPlasticHingeCompatible(member, type, elementProps)
     elements.push({
       id: elementId,
       type,
@@ -4121,6 +4328,33 @@ export function deriveAnalysisModel(
         : declaredAnalysisType === 'p-delta'
           ? pDeltaAnalysisOptions(model.analysisConfig)
           : undefined
+
+  // ── 集中塑性铰与共旋单元混用：两套位移假定 ─────────────────────
+  // `frame3d-plastic` 是**小位移**材料非线性（内核没有共旋 + 塑性铰的组合），
+  // 而同一 analysisType 下未设铰的梁柱派生的是共旋单元（大位移）。
+  // 单独用塑性铰时整模型假定一致；混用时"设铰的构件不随构形更新几何刚度"，
+  // 而相邻共旋构件会更新——这不是可以静默接受的近似，必须让用户看见。
+  // 不升级为 error：设铰构件变形足够小时结果是可解释的（与"小位移塑性铰"
+  // 的适用范围一致），但用户必须知道这个假定只对那部分构件成立。
+  if (declaredAnalysisType === 'nonlinear-static') {
+    const hasPlastic = elements.some((element) => element.type === FRAME3D_PLASTIC_ELEMENT_TYPE.id)
+    const hasCorotational = elements.some(
+      (element) =>
+        element.type === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id ||
+        element.type === TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
+    )
+    if (hasPlastic && hasCorotational) {
+      warnings.push({
+        code: 'plastic-hinge-small-displacement',
+        message:
+          '同一 nonlinear-static 模型里既有集中塑性铰单元（小位移材料非线性）又有共旋单元' +
+          '（大位移几何非线性）：两者的位移假定不同——设铰的构件不随构形更新几何刚度，' +
+          '相邻共旋构件会更新。当前内核没有同时具备共旋与集中塑性铰的单元，' +
+          '结果只在"设铰构件的变形足够小"这个前提下成立。' +
+          '需要两者同时生效时请分模型计算，或改用纤维截面（如有）。',
+      })
+    }
+  }
 
   // ── 几何非线性下的板 / 墙：仍然是线性壳 ────────────────────────
   // 内核的 Newton 路径只调 `tangent`，`geometric_stiffness` 仅用于屈曲；

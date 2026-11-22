@@ -1716,3 +1716,347 @@ test(
     )
   },
 )
+
+/* ────────────────────── 真机：集中塑性铰（frame3d-plastic） ────────────────────── */
+
+/**
+ * 悬臂柱（沿全局 Z）：柱底结点全固结，柱顶自由。
+ *
+ * 截面取 **正方形 400×400**：局部 y/z 惯性矩相同（b·h³/12 与 h·b³/12 相等），
+ * 这样"水平力（绕局部 z）"与"端弯矩（绕局部 y）"两个算例不会被截面主轴选择干扰。
+ *
+ * 材料显式给 `nu = 0.3`（塑性铰的 wasm 入口 nu 是必传 f64；虽然适配层会兜底
+ * 0.3，这里显式给出让测试不依赖那条兜底路径）。
+ */
+const PLASTIC_L = 4
+const PLASTIC_SIDE = 0.4
+const PLASTIC_E = 2.0e11
+const PLASTIC_NU = 0.3
+const PLASTIC_INERTIA = PLASTIC_SIDE ** 4 / 12
+const PLASTIC_AREA = PLASTIC_SIDE ** 2
+const PLASTIC_J = PLASTIC_SIDE ** 4 / 3
+const PLASTIC_MY = 1.0e5
+const PLASTIC_ALPHA = 0.02
+const PLASTIC_G = PLASTIC_E / (2 * (1 + PLASTIC_NU))
+const PLASTIC_AS = (5 / 6) * PLASTIC_AREA
+
+/** 柱脚铰的有效弹性转动刚度 `K_e = (4+φ)·EI/(L(1+φ))`（与内核测试同口径）。 */
+function plasticHingeStiffness(): { phi: number; ke: number } {
+  const phi = (12 * PLASTIC_E * PLASTIC_INERTIA) / (PLASTIC_G * PLASTIC_AS * PLASTIC_L ** 2)
+  const ke = ((4 + phi) * PLASTIC_E * PLASTIC_INERTIA) / (PLASTIC_L * (1 + phi))
+  return { phi, ke }
+}
+
+/** 悬臂柱塑性铰文档（梁柱构件 id = 1，两个控制点沿全局 Z）。 */
+function plasticColumnDocument(
+  plasticHinge: StructModel['members'][number]['plasticHinge'],
+  analysisType: 'linear' | 'nonlinear-static' = 'nonlinear-static',
+): StructModel {
+  return {
+    name: `塑性铰悬臂柱（${analysisType}）`,
+    sections: [
+      { id: 2, name: '柱 400×400', shape: 'rect', params: { b: PLASTIC_SIDE, h: PLASTIC_SIDE } },
+    ],
+    materials: [{ id: 3, name: 'Q235', kind: 'steel', E: PLASTIC_E, nu: PLASTIC_NU }],
+    members: [
+      {
+        id: 1,
+        kind: 'column',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [0, 0, PLASTIC_L],
+        ],
+        ...(plasticHinge === undefined ? {} : { plasticHinge }),
+      },
+    ],
+    analysisConfig: {
+      type: analysisType,
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+}
+
+/** 给派生出的悬臂柱补约束与**柱顶一个自由度**的集中力/力矩。 */
+function loadedPlasticColumn(
+  derived: { readonly model: AnalysisModel; readonly memberToNodes: ReadonlyMap<number, readonly number[]> },
+  dof: number,
+  value: number,
+): AnalysisModel {
+  const nodes = derived.memberToNodes.get(1)
+  if (nodes === undefined || nodes.length < 2) {
+    throw new Error('塑性铰悬臂柱派生后应有至少两个结点')
+  }
+  const base = nodes[0]
+  const top = nodes[nodes.length - 1]
+  if (base === undefined || top === undefined) throw new Error('结点编号缺失')
+  return {
+    ...derived.model,
+    restraints: [{ node: base, fixed: 0b111111 }],
+    loadCases: [{ name: '柱顶荷载', forces: [{ node: top, dof, value }] }],
+  }
+}
+
+test(
+  '真机：柱顶水平力使柱底 M = 1.5·M_y → 柱顶位移 = 弹性 + θ_p·L（< 1e-6）',
+  { skip: SKIP },
+  async (t) => {
+    // 只让 i 端（柱底）绕局部 z 出铰；j 端与 my 方向给大容量（不屈服）。
+    const derived = new StructModelStore(
+      plasticColumnDocument({
+        i: { my: 1.0e12, mz: PLASTIC_MY },
+        j: { my: 1.0e12, mz: 1.0e12 },
+        alpha: PLASTIC_ALPHA,
+      }),
+    ).derive()
+    assert.equal(derived.fingerprint, 'default/v19')
+    assert.equal(derived.model.analysisType, 'nonlinear-static')
+    assert.equal(derived.model.elements[0]?.type, 'frame3d-plastic')
+    assert.deepEqual(
+      derived.model.elements[0]?.props?.['plastic'],
+      {
+        myI: 1.0e12,
+        mzI: PLASTIC_MY,
+        myJ: 1.0e12,
+        mzJ: 1.0e12,
+        alpha: PLASTIC_ALPHA,
+      },
+      '派生 props 必须逐字段写出 4 个容量 + alpha',
+    )
+
+    // 柱底 M = P·L = 1.5·M_y ⇒ P = 1.5·M_y/L；柱顶水平力沿全局 X = 局部 y
+    // ⇒ 弯曲绕局部 z（rz_i，容量 mz_i）。
+    const P = (1.5 * PLASTIC_MY) / PLASTIC_L
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const result = await solver.solve(loadedPlasticColumn(derived, 0, P))
+    const caseResult = result.cases['柱顶荷载']!
+    const tip = caseResult.displacements![nodeDof(2, 0)]!
+
+    // 内核验收测试（`tests/frame3d_plastic.rs`）的同口径手算：
+    //   弹性 Timoshenko 柱顶位移 + 塑性转角 × 力臂
+    //   θ_p = (1.5·My − My)/(α·K_e)
+    const { ke } = plasticHingeStiffness()
+    const thetaP = (1.5 * PLASTIC_MY - PLASTIC_MY) / (PLASTIC_ALPHA * ke)
+    const elastic = (P * PLASTIC_L ** 3) / (3 * PLASTIC_E * PLASTIC_INERTIA) + (P * PLASTIC_L) / (PLASTIC_G * PLASTIC_AS)
+    const expected = elastic + thetaP * PLASTIC_L
+    const error = Math.abs((tip - expected) / expected)
+    t.diagnostic(
+      `K_e=${ke.toExponential(9)} N·m/rad、θ_p=${thetaP.toExponential(9)} rad；` +
+        `弹性=${elastic.toExponential(9)} m、塑性贡献=${(thetaP * PLASTIC_L).toExponential(9)} m、` +
+        `计算=${tip.toExponential(12)} m、手算=${expected.toExponential(12)} m（相对误差 ${error.toExponential(3)}）`,
+    )
+    assert.ok(error < 1e-6, `柱顶位移相对误差 ${error.toExponential(3)} 超过 1e-6`)
+
+    // 柱底弯矩 = 1.5·M_y（局部 12 元组：i 端 My = 下标 4、Mz = 下标 5）。
+    const table = caseResult.globalEndForces
+    assert.ok(table !== undefined, '塑性铰的端力必须导出')
+    assert.deepEqual(table.bases, ['local'], '集中塑性铰与 frame3d 同口径：局部 12 元组')
+    const start = table.offsets[0]!
+    const baseMz = table.values[start + 5]!
+    assert.ok(
+      Math.abs(Math.abs(baseMz) - 1.5 * PLASTIC_MY) < 1e-6,
+      `柱底 |Mz| 应 = 1.5·My = ${1.5 * PLASTIC_MY}，实际 ${baseMz}`,
+    )
+  },
+)
+
+test(
+  '真机：弹性阶段与等价 frame3d 模型一致（内核 solveStatic 层面逐位；适配层两条求解路径差 ≈1 ulp）',
+  { skip: SKIP },
+  async (t) => {
+    // ① 内核层面：同一个模型、同一组荷载，`addFrame3D` 与"容量全无穷大的
+    //    addFrame3DPlastic"在 solveStatic 下**逐位一致**。这是弹性退化的权威判据
+    //    （femrs 自己的验收测试 `elastic_degenerates_to_frame3d_bitwise` 在局部系
+    //    对拍，这里再从全局求解路径确认一次）。
+    const module = await createNodeLoader({ modulePath: FEMRS_PATH! })()
+    const solveKernel = (plastic: boolean) => {
+      const model = new module.FemModel(6)
+      model.addNode(1, 0, 0, 0)
+      model.addNode(2, 0, 0, PLASTIC_L)
+      if (plastic) {
+        model.addFrame3DPlastic(
+          1,
+          1,
+          2,
+          PLASTIC_E,
+          PLASTIC_AREA,
+          PLASTIC_INERTIA,
+          PLASTIC_INERTIA,
+          PLASTIC_J,
+          PLASTIC_NU,
+          Number.POSITIVE_INFINITY,
+          Number.POSITIVE_INFINITY,
+          Number.POSITIVE_INFINITY,
+          Number.POSITIVE_INFINITY,
+          PLASTIC_ALPHA,
+        )
+      } else {
+        model.addFrame3D(
+          1,
+          1,
+          2,
+          PLASTIC_E,
+          PLASTIC_AREA,
+          PLASTIC_INERTIA,
+          PLASTIC_INERTIA,
+          PLASTIC_J,
+          false,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          PLASTIC_NU,
+        )
+      }
+      model.fixNode(1, [0, 1, 2, 3, 4, 5])
+      model.addLoad(2, 0, 1000)
+      return model.solveStatic()
+    }
+    const linearKernel = solveKernel(false)
+    const plasticKernel = solveKernel(true)
+    for (const [label, a, b] of [
+      ['displacements', linearKernel.displacements, plasticKernel.displacements],
+      ['reactions', linearKernel.reactions, plasticKernel.reactions],
+    ] as const) {
+      assert.equal(a.length, b.length)
+      for (let i = 0; i < a.length; i++) {
+        assert.ok(
+          Object.is(a[i], b[i]),
+          `内核 solveStatic：${label}[${i}] 不是逐位一致（${a[i]} vs ${b[i]}）——` +
+            '容量无穷大时塑性铰必须完全退化为弹性 Frame3D。',
+        )
+      }
+    }
+
+    // ② 适配层端到端：弹性阶段（M = 0.5·My）下，塑性铰模型（solveNonlinear）
+    //    与等价 frame3d 模型（solveStatic）的位移一致。两条求解路径的矩阵装配
+    //    存在舍入差异（塑性单元把局部弹性刚度放在合成坐标里算再变换），所以
+    //    这里是"≈1 ulp"而不是逐位；权威的逐位判据是上面的内核层面对拍。
+    const P = (0.5 * PLASTIC_MY) / PLASTIC_L
+    const plasticDerived = new StructModelStore(
+      plasticColumnDocument({
+        i: { my: 1.0e12, mz: 1.0e12 },
+        j: { my: 1.0e12, mz: 1.0e12 },
+        alpha: PLASTIC_ALPHA,
+      }),
+    ).derive()
+    const linearDerived = new StructModelStore(plasticColumnDocument(undefined, 'linear')).derive()
+    assert.equal(linearDerived.model.elements[0]?.type, 'frame3d')
+
+    const plasticSolver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: plasticDerived.fingerprint,
+    })
+    const linearSolver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: linearDerived.fingerprint,
+    })
+    const plasticCase = (await plasticSolver.solve(loadedPlasticColumn(plasticDerived, 0, P))).cases[
+      '柱顶荷载'
+    ]!
+    const linearCase = (await linearSolver.solve(loadedPlasticColumn(linearDerived, 0, P))).cases[
+      '柱顶荷载'
+    ]!
+    const plasticDisplacements = plasticCase.displacements!
+    const linearDisplacements = linearCase.displacements!
+    assert.equal(plasticDisplacements.length, linearDisplacements.length)
+    let maxDiff = 0
+    for (let i = 0; i < plasticDisplacements.length; i++) {
+      const a = plasticDisplacements[i]!
+      const b = linearDisplacements[i]!
+      maxDiff = Math.max(maxDiff, Math.abs(a - b))
+      assert.ok(
+        Math.abs(a - b) <= 1e-15,
+        `位移[${i}] 差 ${Math.abs(a - b)} 超过 1e-15（塑性 ${a} vs 线性 ${b}）：` +
+          '弹性阶段两侧都应只有舍入量级差异；若差异变大说明塑性铰在 M < My 时错误地动了。',
+      )
+    }
+    t.diagnostic(
+      `M = 0.5·My：柱顶位移 塑性=${plasticDisplacements[nodeDof(2, 0)]!.toExponential(12)} m、` +
+        `线性 frame3d=${linearDisplacements[nodeDof(2, 0)]!.toExponential(12)} m，` +
+        `全自由度最大绝对差 ${maxDiff.toExponential(3)} m`,
+    )
+  },
+)
+
+test(
+  '真机：一端设铰、另一端容量无穷大 → 只有铰端屈服（端弯矩超过 My 而转角不含额外塑性）',
+  { skip: SKIP },
+  async (t) => {
+    // 纯弯算例：柱顶施加绕全局 X 的集中力矩 M = 1.5·My。
+    // 沿 Z 的柱，局部 y = 全局 X ⇒ 弯曲绕局部 y（ry），i/j 两端弯矩恒定。
+    // i 端设铰（my = My），j 端**省略** ⇒ 派生写 Infinity（永不屈服），alpha 缺省（=0.02）。
+    const derived = new StructModelStore(
+      plasticColumnDocument({ i: { my: PLASTIC_MY, mz: PLASTIC_MY } }),
+    ).derive()
+    const props = derived.model.elements[0]?.props?.['plastic']
+    assert.deepEqual(
+      props,
+      {
+        myI: PLASTIC_MY,
+        mzI: PLASTIC_MY,
+        myJ: Number.POSITIVE_INFINITY,
+        mzJ: Number.POSITIVE_INFINITY,
+        alpha: 0,
+      },
+      '省略的一端必须是 Infinity（永不屈服），alpha 缺省写 0（wasm 解释为 0.02）',
+    )
+
+    const M = 1.5 * PLASTIC_MY
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const result = await solver.solve(loadedPlasticColumn(derived, 3, M))
+    const caseResult = result.cases['柱顶荷载']!
+    const displacements = caseResult.displacements!
+
+    // 只有 i 端屈服时的手算（α 缺省 → wasm 取 0.02）：
+    //   θ_p,i = (1.5·My − My)/(α·K_e)
+    //   柱顶转角 = θ_p,i + M·L/(E·I)（j 端不屈服，不贡献额外转角）
+    //   柱顶侧移 = θ_p,i·L + M·L²/(2·E·I)（纯弯，无剪切项）
+    const { ke } = plasticHingeStiffness()
+    const thetaP = (1.5 * PLASTIC_MY - PLASTIC_MY) / (PLASTIC_ALPHA * ke)
+    const rotationExpected = thetaP + (M * PLASTIC_L) / (PLASTIC_E * PLASTIC_INERTIA)
+    const translationExpected = thetaP * PLASTIC_L + (M * PLASTIC_L ** 2) / (2 * PLASTIC_E * PLASTIC_INERTIA)
+    // 内核符号约定：全局 X 正向力矩 ⇒ 位移沿全局 Y 为负、转角为正。
+    const translation = displacements[nodeDof(2, 1)]!
+    const rotation = displacements[nodeDof(2, 3)]!
+    const translationError = Math.abs((-translationExpected - translation) / translationExpected)
+    const rotationError = Math.abs((rotation - rotationExpected) / rotationExpected)
+    t.diagnostic(
+      `θ_p,i=${thetaP.toExponential(9)} rad；侧移=${translation.toExponential(12)} m` +
+        `（手算 ${(-translationExpected).toExponential(12)} m，误差 ${translationError.toExponential(3)}）、` +
+        `柱顶转角=${rotation.toExponential(12)} rad（手算 ${rotationExpected.toExponential(12)}，` +
+        `误差 ${rotationError.toExponential(3)}）`,
+    )
+    assert.ok(translationError < 1e-6, `侧移相对误差 ${translationError.toExponential(3)} 超过 1e-6`)
+    assert.ok(rotationError < 1e-6, `转角相对误差 ${rotationError.toExponential(3)} 超过 1e-6`)
+
+    // "只有铰端屈服"的反证：若 j 端也屈服（容量也为 My），两端的塑性转角会各贡献
+    // 一份、柱顶转角会多出约 2·θ_p。观测值必须远离这个反事实值。
+    const bothYieldRotation = (M * PLASTIC_L) / (PLASTIC_E * PLASTIC_INERTIA) + 2 * thetaP
+    assert.ok(
+      Math.abs(rotation - bothYieldRotation) > 0.5 * thetaP,
+      `柱顶转角 ${rotation} 太接近"两端都屈服"的 ${bothYieldRotation}：` +
+        '无限大容量没有起到"该端不屈服"的作用。',
+    )
+
+    // 端力：纯弯构件的两端 My 都是 1.5·M_y——j 端弯矩确实超过了 My，
+    // 而它没有屈服（上面转角已证明），这正是 Infinity 容量的语义。
+    const table = caseResult.globalEndForces
+    assert.ok(table !== undefined)
+    assert.deepEqual(table.bases, ['local'])
+    const start = table.offsets[0]!
+    const miy = table.values[start + 4]!
+    const mjy = table.values[start + 10]!
+    assert.ok(Math.abs(Math.abs(miy) - 1.5 * PLASTIC_MY) < 1e-6, `i 端 |My| 应 = 1.5·My，实际 ${miy}`)
+    assert.ok(Math.abs(Math.abs(mjy) - 1.5 * PLASTIC_MY) < 1e-6, `j 端 |My| 应 = 1.5·My，实际 ${mjy}`)
+    assert.ok(Math.abs(mjy) > PLASTIC_MY, 'j 端弯矩必须超过 My（否则这条测试证明不了 Infinity 不屈服）')
+  },
+)

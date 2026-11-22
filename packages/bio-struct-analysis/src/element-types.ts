@@ -151,6 +151,52 @@ export const FRAME3D_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
 }
 
 /**
+ * femrs **集中塑性铰空间梁柱单元**（材料非线性、小位移）的能力声明。
+ *
+ * 内核入口 `addFrame3DPlastic(id, n1, n2, e, a, iy, iz, j, nu,
+ * myI, mzI, myJ, mzJ, alpha)`（`femrs/crates/fem-wasm/src/lib.rs`，映射到
+ * `Frame3DPlastic::new(...).with_hinges(...).with_hardening(...)`）。因此：
+ *
+ *  - `nodeCount = 2`：与 `frame3d` 相同的两结点梁柱；
+ *  - `requiredProps = ['E', 'bDir', 'hDir', 'plastic']`：前三个与线性的
+ *    `frame3d` 同义；`plastic` 是 4 个铰容量 + 硬化比
+ *    `{ myI, mzI, myJ, mzJ, alpha }`（N·m、无量纲），由派生层写入；
+ *  - `loadComponents = 6` / `supportedLoadComponents = [1, 2]`：分量语义与
+ *    `frame3d` 完全相同（局部 `[qx,qy,qz,mx,my,mz]`）。但**这个单元根本没有
+ *    分布荷载入口**，且它只在 `nonlinear-static` 下使用，而 IR 校验对任何
+ *    `elementLoads` 都报 error——所以这是一项"类型声明的分量语义"，不是
+ *    "非线性里可以施加 udl"的许可（与 `frame3d-corotational` 同一个立场）。
+ *
+ * ## 能力边界（内核显式报错，bio 在派生/校验/适配层提前拦）
+ *
+ * | 能力 | 状态 | bio 侧处理 |
+ * |---|---|---|
+ * | `Iyz ≠ 0` | ❌ `NOT_IMPLEMENTED` | 派生层拒绝 `beta≠0` / 斜主轴截面 |
+ * | 端部刚域偏移 | ❌（wasm 不暴露参数，内核报 `NOT_IMPLEMENTED`） | 文档校验 + 适配层拒绝 |
+ * | 端部释放 + 塑性铰 | ❌ `INVALID_MODEL` | IR 校验（非线性拒绝任何释放）+ 适配层再挡 |
+ * | 分布荷载 / 自重 / 质量 | ❌（返回 0） | 非线性路径本就不施加，IR 校验已拒绝 |
+ * | 共旋 / 大位移 / P-Δ | ❌ | 只在 `nonlinear-static` 下派生；P-Δ 适配层显式拒绝 |
+ * | 剪切面积 `Asu/Asv` | ❌（wasm 签名无该参数，固定 `κ·A`） | 适配层比对，非矩形截面显式失败 |
+ *
+ * ## 弹性阶段与 `frame3d` 的关系
+ *
+ * 未屈服时内核直接复用 `Frame3D` 的刚度与内力（femrs 自己的验收测试按**位级**
+ * 对拍），所以弹性阶段的位移/内力与等价 `frame3d` 模型一致（经全局求解器后
+ * 只剩舍入量级的差异）。
+ */
+export const FRAME3D_PLASTIC_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'frame3d-plastic',
+  nodeCount: 2,
+  loadComponents: FRAME3D_LOAD_COMPONENTS.length,
+  supportedLoadComponents: [1, 2],
+  requiredProps: ['E', 'bDir', 'hDir', 'plastic'],
+  description:
+    '集中塑性铰空间梁柱单元（2 节点，每节点 6 自由度；双线性随动硬化，4 个标量铰。' +
+    '材料非线性、小位移：只用于 nonlinear-static；不支持 Iyz / 刚臂偏移 / 端部释放 / ' +
+    '分布荷载 / 自重 / 质量 / 共旋）',
+}
+
+/**
  * femrs **共旋桁架单元**（几何非线性：大位移、小应变）的能力声明。
  *
  * 内核入口 `addTrussCorotational(id, n1, n2, e, a, density?)`：

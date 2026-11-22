@@ -61,6 +61,24 @@ interface RecordedFrame {
   offJ: readonly [number, number, number] | undefined
 }
 
+/** 一次 `addFrame3DPlastic` 调用的记录（集中塑性铰）。 */
+interface RecordedPlasticFrame {
+  id: number
+  n1: number
+  n2: number
+  e: number
+  a: number
+  iy: number
+  iz: number
+  j: number
+  nu: number
+  myI: number
+  mzI: number
+  myJ: number
+  mzJ: number
+  alpha: number
+}
+
 /** 一次 `addShell4` 调用的记录。 */
 interface RecordedShell {
   id: number
@@ -119,6 +137,7 @@ interface RecordedModel {
   frames: RecordedFrame[]
   corotationalFrames: RecordedCorotationalFrame[]
   corotationalTrusses: RecordedCorotationalTruss[]
+  plasticFrames: RecordedPlasticFrame[]
   shells: RecordedShell[]
   links: { id: number; n1: number; n2: number; k: readonly number[] }[]
   nodes: number[]
@@ -185,6 +204,7 @@ function makeFakeModule(
     frames: RecordedFrame[] = []
     corotationalFrames: RecordedCorotationalFrame[] = []
     corotationalTrusses: RecordedCorotationalTruss[] = []
+    plasticFrames: RecordedPlasticFrame[] = []
     shells: RecordedShell[] = []
     links: { id: number; n1: number; n2: number; k: readonly number[] }[] = []
     nodes: number[] = []
@@ -309,6 +329,24 @@ function makeFakeModule(
         offI: oiX === undefined ? undefined : [oiX, oiY ?? 0, oiZ ?? 0],
         offJ: ojX === undefined ? undefined : [ojX, ojY ?? 0, ojZ ?? 0],
       })
+    }
+    addFrame3DPlastic(
+      id: number,
+      n1: number,
+      n2: number,
+      e: number,
+      a: number,
+      iy: number,
+      iz: number,
+      j: number,
+      nu: number,
+      myI: number,
+      mzI: number,
+      myJ: number,
+      mzJ: number,
+      alpha: number,
+    ): void {
+      this.plasticFrames.push({ id, n1, n2, e, a, iy, iz, j, nu, myI, mzI, myJ, mzJ, alpha })
     }
     addTrussCorotational(
       id: number,
@@ -1653,12 +1691,19 @@ function shellModel(
   }
 }
 
-test('求解：supportedTypes 声明线性/共旋梁柱、共旋桁架、壳与 Link', () => {
+test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、壳与 Link', () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   assert.deepEqual(
     [...solver.supportedTypes],
-    ['frame3d', 'frame3d-corotational', 'truss-corotational', 'shell4', 'link'],
+    [
+      'frame3d',
+      'frame3d-corotational',
+      'frame3d-plastic',
+      'truss-corotational',
+      'shell4',
+      'link',
+    ],
   )
 })
 
@@ -4169,4 +4214,274 @@ test('P-Δ：端部释放与 Link 都允许（线性单元的能力边界，按�
     { id: 2, n1: 1, n2: 2, k: [1000, 1000, 1000, 0, 0, 0] },
   ])
   assert.equal(result.pDelta?.converged, true)
+})
+
+/* ─────────────────── 集中塑性铰（frame3d-plastic） ─────────────────── */
+
+/** 一根集中塑性铰悬臂梁；`plastic` 覆盖 4 个容量 + alpha 的部分字段。 */
+function plasticCantileverModel(
+  plastic: Readonly<Record<string, unknown>> = {},
+  overrides: Partial<AnalysisElement> = {},
+): AnalysisModel {
+  return {
+    ...nonlinearCantileverModel(),
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d-plastic',
+        nodes: [1, 2],
+        props: {
+          E: 3.0e10,
+          b: 0.3,
+          h: 0.6,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+          plastic: { myI: 1.0e5, mzI: 1.2e5, myJ: 1.0e5, mzJ: 1.2e5, alpha: 0.02, ...plastic },
+        },
+        ...overrides,
+      },
+    ],
+  }
+}
+
+test('塑性铰：调用 addFrame3DPlastic，参数顺序 = wasm 的 myI, mzI, myJ, mzJ, alpha', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const result = await new FemrsSolver({ load: () => module as never }).solve(
+    plasticCantileverModel({ myI: 1.1e5, mzI: 1.2e5, myJ: 1.3e5, mzJ: 1.4e5, alpha: 0.03 }),
+  )
+
+  const model = models[0]!
+  assert.equal(model.frames.length, 0, '塑性铰不能走线性 addFrame3D')
+  assert.equal(model.corotationalFrames.length, 0, '塑性铰不是共旋单元')
+  assert.equal(model.plasticFrames.length, 1)
+  const frame = model.plasticFrames[0]!
+  assert.equal(frame.id, 1)
+  assert.deepEqual([frame.n1, frame.n2], [1, 2])
+  assert.equal(frame.e, 3.0e10)
+  assert.ok(Math.abs(frame.a - 0.3 * 0.6) < 1e-15, 'A = b·h = 0.18')
+  // 截面 0.3(Y) × 0.6(Z)：Iy = 5.4e-3、Iz = 1.35e-3，与线性 frame3d 同口径。
+  assert.ok(Math.abs(frame.iy - (0.3 * 0.6 ** 3) / 12) < 1e-15)
+  assert.ok(Math.abs(frame.iz - (0.6 * 0.3 ** 3) / 12) < 1e-15)
+  assert.ok(frame.j > 0)
+  // 材料没给 nu：addFrame3DPlastic 的 nu 是必传 f64，适配层按 wasm addFrame3D
+  // 的兼容缺省 0.3 兜底（传 undefined 会变成 NaN）。
+  assert.equal(frame.nu, 0.3)
+  // ⚠️ 逐位断言参数顺序：内核内部是 [mz_i, my_i, mz_j, my_j]，wasm 是 [my, mz] 成对。
+  assert.deepEqual(
+    [frame.myI, frame.mzI, frame.myJ, frame.mzJ, frame.alpha],
+    [1.1e5, 1.2e5, 1.3e5, 1.4e5, 0.03],
+  )
+  // 参考荷载照常施加（非线性路径的一条工况）。
+  assert.deepEqual(
+    model.loads.map((load) => [load.node, load.comp, load.value]),
+    [[2, 2, -1000]],
+  )
+  assert.equal(result.cases['恒载']?.displacements, result.nonlinear?.displacements)
+})
+
+test('塑性铰：材料给了 nu 就原样传，不再用 0.3 兜底', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  await new FemrsSolver({ load: () => module as never }).solve(
+    plasticCantileverModel({}, { props: {
+      E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1], nu: 0.25,
+      plastic: { myI: 1e5, mzI: 1.2e5, myJ: 1e5, mzJ: 1.2e5, alpha: 0.02 },
+    } }),
+  )
+  assert.equal(models[0]!.plasticFrames[0]!.nu, 0.25)
+})
+
+test('塑性铰：端力是局部 12 元组 → 非线性表里 bases 逐单元标 local / global', async () => {
+  // 两个单元的模型：1 = 塑性铰（局部端力）、2 = 共旋（全局端力）。
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [0, 0, 4] },
+      { id: 3, coords: [6, 0, 4] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d-plastic',
+        nodes: [1, 2],
+        props: {
+          E: 3.0e10, b: 0.4, h: 0.4, bDir: [1, 0, 0], hDir: [0, 1, 0],
+          plastic: { myI: 1e5, mzI: 1.2e5, myJ: 1e5, mzJ: 1.2e5, alpha: 0.02 },
+        },
+      },
+      {
+        id: 2,
+        type: 'frame3d-corotational',
+        nodes: [2, 3],
+        props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+      },
+    ],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    loadCases: [{ name: '恒载', forces: [{ node: 3, dof: 2, value: -1000 }] }],
+    analysisType: 'nonlinear-static',
+  }
+  const nonlinear = fakeNonlinearResult({
+    elementForces: Float64Array.from(Array.from({ length: 24 }, (_, i) => i + 1)),
+    elementForceOffsets: Uint32Array.from([0, 12, 24]),
+    elementIds: Uint32Array.from([1, 2]),
+  })
+  const { module } = makeFakeModule({ nonlinear })
+  const result = await new FemrsSolver({ load: () => module as never }).solve(model)
+  const table = result.cases['恒载']!.globalEndForces
+  assert.ok(table !== undefined)
+  // 非线性表**不是**整表 global：塑性铰沿用 frame3d 的局部 12 元组。
+  assert.deepEqual(table.bases, ['local', 'global'])
+  assert.deepEqual(table.types, ['frame3d-plastic', 'frame3d-corotational'])
+  assert.deepEqual(Array.from(table.values).slice(0, 12), Array.from({ length: 12 }, (_, i) => i + 1))
+})
+
+test('塑性铰：线性分析里出现 frame3d-plastic → 显式失败（不能按弹性冒充塑性）', async () => {
+  const { module } = makeFakeModule()
+  const model: AnalysisModel = {
+    ...plasticCantileverModel(),
+    analysisType: 'linear',
+  }
+  // 派生保证线性文档不会产出它；手写 IR 必须显式失败。
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => module as never }).solve(model),
+    /集中塑性铰单元[\s\S]*不是 nonlinear-static/,
+  )
+})
+
+test('塑性铰：p-delta 里出现 frame3d-plastic → 显式失败（两条非线性路径不能混）', async () => {
+  const { module } = makeFakeModule({ pDelta: fakePDeltaResult() })
+  const model: AnalysisModel = {
+    ...plasticCantileverModel(),
+    analysisType: 'p-delta',
+  }
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => module as never }).solve(model),
+    /集中塑性铰单元[\s\S]*P-Δ/,
+  )
+})
+
+test('塑性铰：同端同时有端部释放 → 显式失败（内核 INVALID_MODEL 的提前拦截）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const model = plasticCantileverModel({}, { releases: { i: ['ry', 'rz'] } })
+  // IR 校验（nonlinear 拒绝任何释放）先报；错误里点名 element-release-in-nonlinear。
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => module as never }).solve(model),
+    /element-release-in-nonlinear/,
+  )
+})
+
+test('塑性铰：非零刚臂偏移 → 显式失败（wasm 签名没有偏移参数）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const model = plasticCantileverModel()
+  const element = model.elements[0]!
+  const patched: AnalysisModel = {
+    ...model,
+    elements: [{ ...element, props: { ...element.props, offI: [0.1, 0, 0] } }],
+  }
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => module as never }).solve(patched),
+    /集中塑性铰单元[\s\S]*端部刚臂偏移/,
+  )
+})
+
+test('塑性铰：非零 Iyz → 显式失败（内核只做主轴弯曲）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const model = plasticCantileverModel()
+  const element = model.elements[0]!
+  const patched: AnalysisModel = {
+    ...model,
+    elements: [
+      {
+        ...element,
+        props: {
+          ...element.props,
+          A: 0.18,
+          Iu: 5.4e-3,
+          Iv: 1.35e-3,
+          J: 2.0e-4,
+          Iy: 5.4e-3,
+          Iz: 1.35e-3,
+          Iyz: 1.0e-4,
+        },
+      },
+    ],
+  }
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => module as never }).solve(patched),
+    /集中塑性铰单元[\s\S]*Iyz/,
+  )
+})
+
+test('塑性铰：剪切面积与内核固定 κ·A 不等价时显式失败；等于 5/6·A 时接受', async () => {
+  const A = 0.3 * 0.6
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 矩形截面派生的 Asu=Asv=5/6·A：与内核缺省逐位同源，接受并照常建单元。
+  await solver.solve(
+    plasticCantileverModel({}, { props: {
+      E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1],
+      Asu: (5 / 6) * A, Asv: (5 / 6) * A,
+      plastic: { myI: 1e5, mzI: 1.2e5, myJ: 1e5, mzJ: 1.2e5, alpha: 0.02 },
+    } }),
+  )
+  assert.equal(models[0]!.plasticFrames.length, 1)
+
+  // H 形等非矩形截面的剪切面积 ≠ 5/6·A：wasm 没有入口，静默丢会换刚度。
+  await assert.rejects(
+    () =>
+      new FemrsSolver({ load: () => makeFakeModule({ nonlinear: fakeNonlinearResult() }).module as never }).solve(
+        plasticCantileverModel({}, { props: {
+          E: 3.0e10, A, Iu: 5.4e-3, Iv: 1.35e-3, J: 2e-4,
+          Asu: 0.006, Asv: 0.005, bDir: [0, 1, 0], hDir: [0, 0, 1],
+          plastic: { myI: 1e5, mzI: 1.2e5, myJ: 1e5, mzJ: 1.2e5, alpha: 0.02 },
+        } }),
+      ),
+    /剪切面积[\s\S]*5\/6·A/,
+  )
+})
+
+test('塑性铰：props.plastic 缺容量 / 0 容量 / alpha 越界 / 非对象 → 显式失败', async () => {
+  const solverWith = (): FemrsSolver =>
+    new FemrsSolver({ load: () => makeFakeModule({ nonlinear: fakeNonlinearResult() }).module as never })
+  const cases: readonly [Readonly<Record<string, unknown>>, RegExp][] = [
+    [{ myI: 0 }, /props\.plastic\.myI/],
+    [{ mzJ: -1 }, /props\.plastic\.mzJ/],
+    [{ myJ: Number.NaN }, /props\.plastic\.myJ/],
+    [{ alpha: 0.5 }, /props\.plastic\.alpha/],
+    [{ alpha: Number.NaN }, /props\.plastic\.alpha/],
+  ]
+  for (const [patch, pattern] of cases) {
+    await assert.rejects(
+      () => solverWith().solve(plasticCantileverModel(patch)),
+      pattern,
+      `plastic=${JSON.stringify(patch)} 必须显式失败`,
+    )
+  }
+  // 整个 plastic 不是对象（手写 IR 常见错误）也要报清楚。
+  const model = plasticCantileverModel()
+  const element = model.elements[0]!
+  await assert.rejects(
+    () =>
+      solverWith().solve({
+        ...model,
+        elements: [{ ...element, props: { ...element.props, plastic: 'big' } }],
+      }),
+    /props\.plastic="big"[\s\S]*非法/,
+  )
+})
+
+test('塑性铰：无限大容量被接受并原样传给内核（= 该端永不屈服）', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  await new FemrsSolver({ load: () => module as never }).solve(
+    plasticCantileverModel({
+      myJ: Number.POSITIVE_INFINITY,
+      mzJ: Number.POSITIVE_INFINITY,
+    }),
+  )
+  const frame = models[0]!.plasticFrames[0]!
+  assert.equal(frame.myJ, Number.POSITIVE_INFINITY)
+  assert.equal(frame.mzJ, Number.POSITIVE_INFINITY)
+  assert.equal(frame.myI, 1.0e5)
+  assert.equal(frame.mzI, 1.2e5)
 })

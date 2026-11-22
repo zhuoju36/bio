@@ -3616,3 +3616,226 @@ test('Link：刚度不是 6 个数 → error（link-stiffness-invalid），不�
     assert.match(issue?.message ?? '', /必须恰好是 6 个数/)
   }
 })
+
+/* ───────────────────────── 塑性铰（plasticHinge） ───────────────────────── */
+
+/** 一份两端都有铰的合法容量；只在一端设铰的用例另外构造。 */
+const VALID_PLASTIC_HINGE = {
+  i: { my: 1e5, mz: 1.2e5 },
+  j: { my: 1e5, mz: 1.2e5 },
+  alpha: 0.02,
+} as const
+
+/** 在梁（id=1）上挂一个 plasticHinge，并指定分析类型；其余字段取最小自洽文档。 */
+function docWithPlasticHinge(
+  plasticHinge: unknown,
+  analysisType: 'linear' | 'nonlinear-static' = 'nonlinear-static',
+  memberOverrides: Record<string, unknown> = {},
+): ProjectDocument {
+  const base = baseDocument()
+  return imported({
+    members: [
+      { ...first(base.members), plasticHinge, ...memberOverrides },
+      ...base.members.slice(1),
+    ],
+    analysisConfig: { ...base.analysisConfig, type: analysisType },
+  })
+}
+
+test('塑性铰：容量为 0 / 负数 / 非有限数 → error（member-plastic-hinge-capacity-invalid）', () => {
+  for (const capacity of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    // my 与 mz 各错一次，两根轴都必须被检查（只查一个会让"另一根轴没写"漏过去）。
+    for (const [end, axis] of [
+      ['i', 'my'],
+      ['j', 'mz'],
+    ] as const) {
+      const hinge = {
+        [end]: { my: 1e5, mz: 1.2e5, [axis]: capacity },
+      }
+      const issues = issuesOf(docWithPlasticHinge(hinge))
+      const issue = issues.find((candidate) => candidate.code === 'member-plastic-hinge-capacity-invalid')
+      assert.equal(
+        issue?.severity,
+        'error',
+        `${end}.${axis}=${String(capacity)} 必须报 error`,
+      )
+      assert.equal(issue?.subject, 1)
+      assert.match(issue?.message ?? '', /正的有限数/)
+      assert.match(issue?.message ?? '', new RegExp(`plasticHinge\\.${end}\\.${axis}`))
+    }
+  }
+})
+
+test('塑性铰：端点缺 my / mz 分量 → error（不当作 0，也不猜）', () => {
+  for (const hinge of [{ i: { my: 1e5 } }, { j: {} }, { i: { mz: 2e5 } }]) {
+    const issues = issuesOf(docWithPlasticHinge(hinge))
+    const issue = issues.find((candidate) => candidate.code === 'member-plastic-hinge-capacity-invalid')
+    assert.equal(issue?.severity, 'error', `${JSON.stringify(hinge)} 缺分量必须报 error`)
+    assert.match(issue?.message ?? '', /undefined/)
+  }
+})
+
+test('塑性铰：alpha 不在 [0, 0.5) → error（member-plastic-hinge-alpha-invalid）', () => {
+  for (const alpha of [-0.01, 0.5, 1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const issues = issuesOf(docWithPlasticHinge({ ...VALID_PLASTIC_HINGE, alpha }))
+    const issue = issues.find((candidate) => candidate.code === 'member-plastic-hinge-alpha-invalid')
+    assert.equal(issue?.severity, 'error', `alpha=${String(alpha)} 必须报 error`)
+    assert.equal(issue?.subject, 1)
+    assert.match(issue?.message ?? '', /\[0, 0\.5\)/)
+  }
+})
+
+test('塑性铰：alpha 取 0（理想弹塑）或工程常用值合法，不报 alpha 问题', () => {
+  for (const alpha of [undefined, 0, 0.02, 0.05, 0.499]) {
+    const hinge =
+      alpha === undefined ? VALID_PLASTIC_HINGE : { ...VALID_PLASTIC_HINGE, alpha }
+    const issues = issuesOf(docWithPlasticHinge(hinge))
+    assert.equal(
+      issues.filter((candidate) => candidate.code.startsWith('member-plastic-hinge-alpha')).length,
+      0,
+      `alpha=${String(alpha)} 应是合法值`,
+    )
+  }
+})
+
+test('塑性铰：用在板 / 墙上 → error（member-plastic-hinge-not-applicable）', () => {
+  for (const patch of [
+    { kind: 'slab' as const },
+    { kind: 'wall' as const },
+    { kind: 'brace' as const },
+    { kind: 'truss' as const },
+  ]) {
+    const doc = docWithPlasticHinge(
+      VALID_PLASTIC_HINGE,
+      'nonlinear-static',
+      patch,
+    )
+    const issues = issuesOf(doc)
+    const issue = issues.find((candidate) => candidate.code === 'member-plastic-hinge-not-applicable')
+    assert.equal(issue?.severity, 'error', `${patch.kind} 上给塑性铰必须报 error`)
+    assert.equal(issue?.subject, 1)
+    assert.match(issue?.message ?? '', /梁 \/ 柱/)
+  }
+})
+
+test('塑性铰：linear 分析下只报 warning（被忽略、不阻断打开），nonlinear-static 下不报', () => {
+  const linear = issuesOf(docWithPlasticHinge(VALID_PLASTIC_HINGE, 'linear'))
+  const unused = linear.find((candidate) => candidate.code === 'member-plastic-hinge-unused')
+  assert.equal(unused?.severity, 'warning')
+  assert.equal(unused?.subject, 1)
+  assert.match(unused?.message ?? '', /nonlinear-static/)
+
+  const nonlinearIssues = issuesOf(docWithPlasticHinge(VALID_PLASTIC_HINGE, 'nonlinear-static'))
+  assert.equal(
+    nonlinearIssues.filter((candidate) => candidate.code === 'member-plastic-hinge-unused').length,
+    0,
+    'nonlinear-static 下塑性铰生效，不应报"被忽略"',
+  )
+})
+
+test('塑性铰：合法的 nonlinear-static 文档完全不报问题（一端设铰也合法）', () => {
+  for (const hinge of [
+    VALID_PLASTIC_HINGE,
+    // 柱底铰 / 梁端铰常见做法：另一端省略 = 容量无穷大、永不屈服。
+    { i: { my: 1e5, mz: 1.2e5 } },
+    { j: { my: 1e5, mz: 1.2e5 } },
+    { ...VALID_PLASTIC_HINGE, alpha: 0 },
+  ]) {
+    const report = validateProjectDocument(docWithPlasticHinge(hinge), baseRegistries())
+    assert.deepEqual(report.issues, [], `${JSON.stringify(hinge)} 不应产生任何问题`)
+    assert.equal(report.ok, true)
+  }
+})
+
+test('塑性铰：两端都不给容量 → warning（等价于纯弹性，提示漏填）', () => {
+  const issues = issuesOf(docWithPlasticHinge({}, 'nonlinear-static'))
+  const issue = issues.find((candidate) => candidate.code === 'member-plastic-hinge-empty')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /永不屈服/)
+  // 空对象不是"非法形状"，不应同时报 error。
+  assert.equal(
+    issues.filter((candidate) => candidate.code === 'member-plastic-hinge-invalid').length,
+    0,
+  )
+})
+
+test('塑性铰：非零 beta → error（member-plastic-hinge-beta），不给"共旋单元"的错位文案', () => {
+  const issues = issuesOf(
+    docWithPlasticHinge(VALID_PLASTIC_HINGE, 'nonlinear-static', { beta: 0.2 }),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'member-plastic-hinge-beta')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /Iyz/)
+  assert.match(issue?.message ?? '', /frame3d_plastic/)
+  assert.equal(
+    issues.filter((candidate) => candidate.code === 'member-beta-nonlinear').length,
+    0,
+    '塑性铰生效时派生的是 frame3d-plastic 而不是共旋单元，不能复用共旋文案',
+  )
+})
+
+test('塑性铰：非零 offsets → error（member-plastic-hinge-offsets）；零 offsets 不报', () => {
+  const withOffset = issuesOf(
+    docWithPlasticHinge(VALID_PLASTIC_HINGE, 'nonlinear-static', {
+      offsets: { i: [0.1, 0, 0] },
+    }),
+  )
+  const issue = withOffset.find((candidate) => candidate.code === 'member-plastic-hinge-offsets')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /偏移点建节点/)
+  assert.equal(
+    withOffset.filter((candidate) => candidate.code === 'member-offsets-nonlinear').length,
+    0,
+    '同理不能复用共旋单元的文案',
+  )
+
+  // 零偏移不会进 IR（派生删掉零分量），与"没给偏移"等价，不应报错。
+  const zero = issuesOf(
+    docWithPlasticHinge(VALID_PLASTIC_HINGE, 'nonlinear-static', {
+      offsets: { i: [0, 0, 0] },
+    }),
+  )
+  assert.equal(
+    zero.filter((candidate) => candidate.code === 'member-plastic-hinge-offsets').length,
+    0,
+  )
+})
+
+test('塑性铰：与变截面（taper）同时给 → error（member-plastic-hinge-taper）', () => {
+  const issues = issuesOf(
+    docWithPlasticHinge(VALID_PLASTIC_HINGE, 'nonlinear-static', {
+      taper: {
+        kind: 'linear',
+        stations: [
+          { at: 0, sectionId: 1 },
+          { at: 1, sectionId: 1 },
+        ],
+      },
+    }),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'member-plastic-hinge-taper')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /常截面/)
+})
+
+test('塑性铰：畸形输入（非对象 / 坏端点）→ 报问题而不是抛 TypeError', () => {
+  for (const malformed of [5, 'hinge', true, null, [], { i: 5 }, { j: { my: {} } }]) {
+    const doc = docWithPlasticHinge(malformed)
+    let issues: readonly DocumentIssue[] = []
+    assert.doesNotThrow(() => {
+      issues = validateProjectIssues(doc, baseRegistries())
+    }, `plasticHinge=${JSON.stringify(malformed)} 不能让校验器崩溃`)
+    assert.ok(
+      issues.some(
+        (issue) =>
+          issue.code === 'member-plastic-hinge-invalid' ||
+          issue.code === 'member-plastic-hinge-capacity-invalid',
+      ),
+      `${JSON.stringify(malformed)} 必须报一条可操作的形状问题，实际：${codes(issues).join(', ')}`,
+    )
+  }
+})

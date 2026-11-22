@@ -441,6 +441,19 @@ export interface DocumentMember {
    *   还要叠加 `r × F`（偏心带来的附加节点弯矩）。
    */
   readonly offsets?: MemberEndOffsets
+  /**
+   * 集中塑性铰（材料非线性）：两端各自的塑性弯矩容量与硬化比。
+   *
+   * **只在 `analysisConfig.type === 'nonlinear-static'` 时生效**；
+   * 其它分析类型下派生回普通单元并在派生结果里给出"塑性铰被忽略"的 warning。
+   * 语义、容量口径与能力边界见 {@link DocumentPlasticHinge}。
+   *
+   * 只对梁 / 柱有意义：板 / 墙派生 `shell4`，壳单元没有集中塑性铰。
+   *
+   * 本字段是**容量**（结果量），不是材料或截面属性：请由规范插件按
+   * `W_pl·f_y` 算好后写入，或由用户显式给出。
+   */
+  readonly plasticHinge?: DocumentPlasticHinge
 }
 
 /**
@@ -454,6 +467,70 @@ export interface MemberEndOffsets {
   readonly i?: Point3
   /** j 端端面相对节点（最后一个控制点）的偏移（米，全局坐标）。 */
   readonly j?: Point3
+}
+
+/**
+ * 集中塑性铰（材料非线性，小位移）的文档层声明。
+ *
+ * ## 物理模型
+ *
+ * 构件两端各一个塑性铰，每个铰含绕局部 y / z 的两个**独立**标量铰（共 4 个），
+ * 弹性部分仍是 Timoshenko 梁柱，骨架为双线性随动硬化：
+ *
+ * ```text
+ *   |M| ≤ M_y         ：铰刚性（θ_p = 0），单元与线性 frame3d 完全一致；
+ *   |M| > M_y         ：M = s·M_y + H·θ_p，硬化刚度 H = α·K_e。
+ * ```
+ *
+ * ## 容量是"结果量"，不是材料 / 截面属性
+ *
+ * `my` / `mz` 是 **`M_y = W_pl · f_y` 算出来的一个数**（N·m）：`W_pl` 依赖截面
+ * 形状、`f_y` 与分项系数依赖规范。规范插件按自己的条文算好后写入这里，
+ * 或由用户显式给出——文档层只承载这个几何/力学量，不重复实现任何规范公式
+ * （[ADR-0018](../../../docs/adr/0018-norm-checks-as-plugins.md)）。
+ *
+ * ## 只在 `nonlinear-static` 下生效
+ *
+ * 塑性铰走的是材料非线性（`solveNonlinear` 的 Newton 迭代），与本项目的
+ * `nonlinear-static`（几何非线性静力）**共用同一条求解路径**。因此：
+ *
+ *  - `analysisConfig.type === 'nonlinear-static'`：梁/柱派生 `frame3d-plastic`；
+ *  - 其它类型（linear / p-delta / modal / …）：派生回普通单元，**塑性铰被忽略**，
+ *    文档校验器报 warning（不是静默忽略——warning 会随派生结果一起返回）。
+ *
+ * ## 本字段不支持的情形（派生/内核显式失败，不静默降级）
+ *
+ *  - `Iyz ≠ 0`（即 `beta ≠ 0` 或截面主轴倾斜）：内核只做主轴弯曲；
+ *  - 端部刚臂偏移 `offsets`：内核报 `NOT_IMPLEMENTED`；
+ *  - 同一端的**端部释放**与塑性铰互斥：释放端弯矩恒为零，铰不可能屈服
+ *    （内核报 `INVALID_MODEL`）。本项目的文档层目前没有端部释放字段，
+ *    该限制在 IR 层与适配层把关；
+ *  - 分布荷载 / 自重 / 质量：该单元一律返回 0，非线性路径本来就不施加它们；
+ *  - 共旋 / 大位移：本单元是**小位移**材料非线性，不做几何非线性；
+ *  - 变截面 `taper`：变截面要切成多段常截面单元，而容量只定义在整根构件两端。
+ */
+export interface DocumentPlasticHinge {
+  /**
+   * 构件 **i 端**的塑性弯矩容量（N·m）：`my` 绕局部 y、`mz` 绕局部 z。
+   * 省略 = 该端不设铰（容量无穷大，永不屈服）。
+   *
+   * ⚠️ 两个分量都是**容量**（结果量），请由规范插件按 `W_pl·f_y` 算好后写入，
+   * 或由用户显式给出；它不是材料强度，也不是截面模量。
+   */
+  readonly i?: { readonly my: number; readonly mz: number }
+  /**
+   * 构件 **j 端**的塑性弯矩容量（N·m）：`my` 绕局部 y、`mz` 绕局部 z。
+   * 省略 = 该端不设铰（容量无穷大，永不屈服）。
+   */
+  readonly j?: { readonly my: number; readonly mz: number }
+  /**
+   * 硬化比 `α`（屈服后刚度 `H = α·K_e`，无量纲）。
+   *
+   * 允许区间 `[0, 0.5)`：`0` 表示理想弹塑（内核用 1e-6 的残余硬化比避免
+   * 机构切线奇异），工程常用 0.02–0.05；`≥ 0.5` 意味着屈服后刚度超过弹性刚度，
+   * 物理上不成立。**`0` 与缺省等价**（wasm 绑定层把 0 解释为缺省 0.02）。
+   */
+  readonly alpha?: number
 }
 
 /**

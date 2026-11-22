@@ -1009,6 +1009,187 @@ function checkLinks(
 }
 
 /**
+ * 构件的集中塑性铰（{@link DocumentMember.plasticHinge}）检查。
+ *
+ * 返回值表示"本次分析里塑性铰会**真正生效**"（梁柱 + `nonlinear-static`）。
+ * 生效时共旋单元的 `beta` / `offsets` 错误文案不再适用（那时派生的是
+ * `frame3d-plastic`，不是共旋单元），由本函数给出针对性错误、调用方跳过通用文案；
+ * 不生效时 `beta` / `offsets` 对普通单元完全合法，不能误报。
+ *
+ * ## 为什么容量非正也要报 error
+ *
+ * 内核把 `my/mz ≤ 0` 解释为"该铰不屈服"（`capacities[a] > 0` 才参与屈服判断），
+ * 所以 0 不是"立即屈服"。但在文档层，"不设铰"已经有**省略该端**这一种明确写法，
+ * 用 0 表达同一件事会让计算书/界面无法区分"设计者写了 0"与"漏填"；而且
+ * 一旦上游把 0 当成容量的字面值传给别的求解器，就会立刻屈服。因此文档层
+ * 只接受正的有限容量，"不屈服"请省略该端（派生把它写成 `Infinity`）。
+ *
+ * ## 只在 nonlinear-static 下生效
+ *
+ * 其它分析类型下字段不参与派生，报 warning 而不是 error：那份文档仍然能打开、
+ * 能按线性算（塑性铰被忽略这一事实会进派生警告，而不是被静默吞掉）。
+ */
+function checkMemberPlasticHinge(
+  member: DocumentMember,
+  analysisType: unknown,
+  add: AddIssue,
+): boolean {
+  const raw: unknown = member.plasticHinge
+  if (raw === undefined) return false
+
+  const label = `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）`
+  const frameMember = member.kind === 'beam' || member.kind === 'column'
+  const nonlinear = analysisType === 'nonlinear-static'
+
+  if (!frameMember) {
+    add(
+      'member-plastic-hinge-not-applicable',
+      `${label} 声明了 plasticHinge（集中塑性铰），但塑性铰只对梁 / 柱有意义：` +
+        '板 / 墙派生 shell4，壳单元没有集中塑性铰，支撑 / 桁架杆的默认派生规则也不支持。' +
+        '静默忽略会让用户以为那根构件已经设了铰，实际按弹性算。请删除 plasticHinge，' +
+        '或把构件改成梁 / 柱。',
+      'error',
+      member.id,
+    )
+    return false
+  }
+
+  if (!isRecord(raw)) {
+    add(
+      'member-plastic-hinge-invalid',
+      `${label} 的 plasticHinge 必须是对象 ` +
+        '`{ i?: { my, mz }, j?: { my, mz }, alpha? }`（my/mz 为 N·m 的塑性弯矩容量）；' +
+        `实际 ${describeValue(raw)}。两端都可省略（省略 = 该端不设铰）。`,
+      'error',
+      member.id,
+    )
+    return nonlinear
+  }
+
+  let declaredEnd = false
+  for (const end of ['i', 'j'] as const) {
+    const value: unknown = raw[end]
+    if (value === undefined) continue
+    declaredEnd = true
+    if (!isRecord(value)) {
+      add(
+        'member-plastic-hinge-invalid',
+        `${label} 的 plasticHinge.${end} 必须是对象 ` +
+          '`{ my: number, mz: number }`（N·m，绕局部 y / z 的塑性弯矩容量）；' +
+          `实际 ${describeValue(value)}。`,
+        'error',
+        member.id,
+      )
+      continue
+    }
+    for (const axis of ['my', 'mz'] as const) {
+      const capacity: unknown = value[axis]
+      if (typeof capacity !== 'number' || !Number.isFinite(capacity) || capacity <= 0) {
+        add(
+          'member-plastic-hinge-capacity-invalid',
+          `${label} 的 plasticHinge.${end}.${axis}=${describeValue(capacity)} 非法：` +
+            '塑性弯矩容量必须是**正的有限数**（N·m，M_y = W_pl·f_y）。' +
+            'NaN / 0 / 负数都无法表达一个有效的屈服面；不设铰请省略该端的 plasticHinge 字段' +
+            '（派生会把它写成容量无穷大 = 永不屈服）。',
+          'error',
+          member.id,
+        )
+      }
+    }
+  }
+
+  const alpha: unknown = raw['alpha']
+  if (
+    alpha !== undefined &&
+    (typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha < 0 || alpha >= 0.5)
+  ) {
+    add(
+      'member-plastic-hinge-alpha-invalid',
+      `${label} 的 plasticHinge.alpha=${describeValue(alpha)} 非法：` +
+        '硬化比 α 必须在 [0, 0.5) 内（屈服后刚度 H = α·K_e）。' +
+        '0 = 理想弹塑（内核用 1e-6 残余硬化避免机构切线奇异），0.02–0.05 是工程常用值；' +
+        '≥ 0.5 意味着屈服后刚度超过弹性刚度，物理上不成立。',
+      'error',
+      member.id,
+    )
+  }
+
+  if (!declaredEnd) {
+    add(
+      'member-plastic-hinge-empty',
+      `${label} 的 plasticHinge 两端都没有给出容量（i / j 都省略）：` +
+        '派生出的 4 个铰容量都会是无穷大（永不屈服），模型只是走了非线性塑性路径、' +
+        '结果与纯弹性一致。若是漏填请至少给一端容量；若确实只要纯弹性，' +
+        '请删除 plasticHinge（普通 frame3d 就行，计算量也小）。',
+      'warning',
+      member.id,
+    )
+  }
+
+  if (!nonlinear) {
+    add(
+      'member-plastic-hinge-unused',
+      `${label} 声明了 plasticHinge，但分析类型是 ` +
+        `${analysisType === undefined ? 'linear（缺省）' : formatScalar(analysisType)}，` +
+        '塑性铰只在 nonlinear-static（材料/几何非线性静力）下生效：本次派生会走普通单元、' +
+        '塑性铰被忽略。请把 analysisConfig.type 改成 nonlinear-static，或删除 plasticHinge。',
+      'warning',
+      member.id,
+    )
+    // beta / offsets / taper 对普通单元合法；塑性铰既然不生效，就不按它的边界误报。
+    return false
+  }
+
+  // ── 生效时的组合约束（内核 frame3d_plastic 显式不支持）──────────────
+  if (
+    typeof member.beta === 'number' &&
+    Number.isFinite(member.beta) &&
+    member.beta !== 0
+  ) {
+    add(
+      'member-plastic-hinge-beta',
+      `${label} 在 nonlinear-static 下同时给了 plasticHinge 与 beta=${formatScalar(member.beta)}：` +
+        'beta ≠ 0 会让派生写出非零惯性积 Iyz，而内核集中塑性铰只做主轴弯曲' +
+        '（`frame3d_plastic` 对 Iyz ≠ 0 报 NOT_IMPLEMENTED）。' +
+        '请把 beta 取 0（截面主轴与几何轴重合），或删除 plasticHinge 改用线性分析。',
+      'error',
+      member.id,
+    )
+  }
+  if (isRecord(member.offsets) && hasNonzeroOffset(member.offsets)) {
+    add(
+      'member-plastic-hinge-offsets',
+      `${label} 在 nonlinear-static 下同时给了 plasticHinge 与非零 offsets（端部刚臂偏移）：` +
+        '内核集中塑性铰没有刚臂偏移入口（wasm `addFrame3DPlastic` 不暴露，内核报 NOT_IMPLEMENTED）。' +
+        '请在偏移点建节点（此时 offsets 为 0，模型完全精确），或删除 plasticHinge。',
+      'error',
+      member.id,
+    )
+  }
+  if (member.taper !== undefined) {
+    add(
+      'member-plastic-hinge-taper',
+      `${label} 在 nonlinear-static 下同时给了 plasticHinge 与 taper（变截面）：` +
+        '变截面派生会把构件切成多段常截面单元，而塑性铰容量只定义在整根构件的两端；' +
+        '细分后每个段端都会多出一个文档里没有的铰，容量无处安放。' +
+        '请把构件按桩号手工拆成多根常截面构件、分别给塑性铰（这也是内核推荐的变截面塑性铰做法），' +
+        '或删除 taper。',
+      'error',
+      member.id,
+    )
+  }
+  return true
+}
+
+/** `offsets` 里是否有非零分量（只看形状合法的端点；坏形状由 offsets 检查负责）。 */
+function hasNonzeroOffset(offsets: Readonly<Record<string, unknown>>): boolean {
+  return (['i', 'j'] as const).some((end) => {
+    const point: unknown = offsets[end]
+    return isPoint3(point) && point.some((component) => component !== 0)
+  })
+}
+
+/**
  * 校验结构项目文档的自洽性。
  *
  * 检查范围：格式与约定版本、顶层/嵌套形状、id 正整数与分配水位、引用完整性、
@@ -2069,6 +2250,11 @@ export function validateProjectDocument(
     // 所以运行时值一旦给出就必须能被完整解释；坏值与"用在板/墙上"都是 error。
     // 与几何非线性不兼容的原因见字段 JSDoc：共旋单元没有 Iyz 耦合、也没有刚臂。
     const nonlinearAnalysis = analysisType === 'nonlinear-static'
+    // 塑性铰：形状 / 取值 / 适用构件 / 分析类型 / 与 beta·offsets·taper 的冲突。
+    // 它同时告诉下面两段"本次派生的是 frame3d-plastic 还是共旋单元"：
+    // 塑性铰生效时 beta/offsets 的通用共旋文案会指错对象（不是共旋单元的问题），
+    // 所以由塑性铰检查给出针对性错误，这里跳过通用错误。
+    const plasticHingeActive = checkMemberPlasticHinge(member, analysisType, add)
     if (member.beta !== undefined) {
       if (isShellMemberKind(member.kind)) {
         add(
@@ -2088,7 +2274,7 @@ export function validateProjectDocument(
           'error',
           member.id,
         )
-      } else if (member.beta !== 0 && nonlinearAnalysis) {
+      } else if (member.beta !== 0 && nonlinearAnalysis && !plasticHingeActive) {
         add(
           'member-beta-nonlinear',
           `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在几何非线性分析（nonlinear-static）下给出了 beta=${formatScalar(member.beta)}；` +
@@ -2146,7 +2332,7 @@ export function validateProjectDocument(
             const point: unknown = offsets[end]
             return isPoint3(point) && point.some((component) => component !== 0)
           })
-          if (nonzero && nonlinearAnalysis) {
+          if (nonzero && nonlinearAnalysis && !plasticHingeActive) {
             add(
               'member-offsets-nonlinear',
               `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）在几何非线性分析（nonlinear-static）下给出了非零 offsets；` +
