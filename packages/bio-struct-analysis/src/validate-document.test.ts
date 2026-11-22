@@ -3438,3 +3438,117 @@ test('端部刚臂：非零 offsets 与变截面（taper）允许同时出现（
     '变截面 + 刚臂是允许组合，不应报错',
   )
 })
+
+/* ─────────────────────────── Link（两结点线性连接） ─────────────────────────── */
+
+/**
+ * 在最小文档上挂 `links`。
+ *
+ * `nextId: 10` 让 Link id（3 起）不撞高水位线——`nextId` 是**单一**计数器，
+ * Link 与构件共用；id 空间按集合分别查重（引用字段自带类型）。
+ */
+function docWithLinks(links: readonly unknown[]): ProjectDocument {
+  return imported({ links, nextId: 10 })
+}
+
+test('Link：合法的两结点连接不报问题；缺省 links（旧文档）同样不报问题', () => {
+  assert.deepEqual(issuesOf(imported({ links: [] })), [])
+  // 隔震垫：两端有实际距离，k1..k3 平动刚度、k4..k6 转动刚度为 0。
+  const doc = docWithLinks([
+    {
+      id: 3,
+      name: '隔震垫',
+      positions: [
+        [0, 0, 0],
+        [0, 0, 0.2],
+      ],
+      stiffness: [1.5e7, 1.5e7, 2.0e7, 0, 0, 0],
+    },
+  ])
+  assert.deepEqual(issuesOf(doc), [])
+})
+
+test('Link：负刚度 → error（link-stiffness-negative），不按"很软的弹簧"放过', () => {
+  const issues = issuesOf(
+    docWithLinks([
+      {
+        id: 3,
+        positions: [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+        stiffness: [1e7, 0, 0, 0, 0, -2e6],
+      },
+    ]),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'link-stiffness-negative')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 3)
+  assert.match(issue?.message ?? '', /第 6 个刚度为负/)
+  assert.match(issue?.message ?? '', /自激失稳/)
+})
+
+test('Link：六个刚度全为 0 → error（link-stiffness-all-zero），等于没建', () => {
+  const issues = issuesOf(
+    docWithLinks([
+      {
+        id: 3,
+        positions: [
+          [0, 0, 0],
+          [1, 0, 0],
+        ],
+        stiffness: [0, 0, 0, 0, 0, 0],
+      },
+    ]),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'link-stiffness-all-zero')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 3)
+  assert.match(issue?.message ?? '', /不连接任何自由度/)
+})
+
+test('Link：NaN / Infinity 刚度 → error（link-stiffness-nonfinite），不当 0 处理', () => {
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const issues = issuesOf(
+      docWithLinks([
+        {
+          id: 3,
+          positions: [
+            [0, 0, 0],
+            [1, 0, 0],
+          ],
+          stiffness: [1e7, bad, 0, 0, 0, 0],
+        },
+      ]),
+    )
+    const issue = issues.find((candidate) => candidate.code === 'link-stiffness-nonfinite')
+    assert.equal(issue?.severity, 'error', `刚度=${String(bad)} 必须报 error`)
+    assert.equal(issue?.subject, 3)
+    assert.match(issue?.message ?? '', /第 2 个刚度/)
+  }
+})
+
+test('Link：刚度不是 6 个数 → error（link-stiffness-invalid），不猜缺的分量', () => {
+  for (const stiffness of [
+    [1e7, 0, 0, 0, 0],
+    [1e7, 0, 0, 0, 0, 0, 0],
+    'hard',
+    null,
+  ]) {
+    const issues = issuesOf(
+      docWithLinks([
+        {
+          id: 3,
+          positions: [
+            [0, 0, 0],
+            [1, 0, 0],
+          ],
+          stiffness,
+        },
+      ]),
+    )
+    const issue = issues.find((candidate) => candidate.code === 'link-stiffness-invalid')
+    assert.equal(issue?.severity, 'error', `stiffness=${JSON.stringify(stiffness)} 必须报 error`)
+    assert.match(issue?.message ?? '', /必须恰好是 6 个数/)
+  }
+})

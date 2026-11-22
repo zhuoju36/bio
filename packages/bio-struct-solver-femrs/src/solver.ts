@@ -3,6 +3,8 @@ import {
   DEFAULT_NONLINEAR,
   ElementTypeRegistry,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
+  LINK_ELEMENT_TYPE,
+  LINK_STIFFNESS_KEYS,
   SHELL4_ELEMENT_TYPE,
   SHELL4_PRESSURE_COMPONENT,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
@@ -70,12 +72,17 @@ export interface FemrsSolverOptions {
  * 共旋梁柱 / 共旋桁架自几何非线性任务起接通：它们**只能**在
  * `analysisType: 'nonlinear-static'` 下使用（线性分析里出现会被显式拒绝，
  * 见 {@link FemrsSolver.#buildGeometry}），避免"共旋单元按线性求解"的静默降级。
+ *
+ * `link`（两结点全局坐标 6 刚度线性连接）自文档层接通：线性路径与非线性路径
+ * **都允许**（内核 Newton 装配按单元遍历，线性 Link 与共旋单元可混用）；
+ * 它的端力是全局 12 元组，所以在两条路径里 `bases` 都标 `'global'`。
  */
 export const FEMRS_SUPPORTED_TYPES = [
   'frame3d',
   FRAME3D_COROTATIONAL_ELEMENT_TYPE.id,
   TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
   'shell4',
+  LINK_ELEMENT_TYPE.id,
 ] as const
 
 /**
@@ -196,6 +203,9 @@ export class FemrsSolver implements StructSolverService {
     // 分量语义与必需属性。
     this.#types.register(FRAME3D_COROTATIONAL_ELEMENT_TYPE)
     this.#types.register(TRUSS_COROTATIONAL_ELEMENT_TYPE)
+    // Link：声明只有一份（契约包），派生与 IR 校验都按它判断
+    // "几个结点 / 几个荷载分量 / 需要哪些 props"，适配层不再另写一份。
+    this.#types.register(LINK_ELEMENT_TYPE)
   }
 
   async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
@@ -1072,6 +1082,33 @@ export class FemrsSolver implements StructSolverService {
         )
         continue
       }
+      if (element.type === LINK_ELEMENT_TYPE.id) {
+        // Link 是**线性**单元：两条分析路径都允许（内核 Newton 装配按单元遍历，
+        // 线性 Link 与共旋单元可以混用；Link 的 tangent 与几何无关，不会引入
+        // "线性单元混进非线性"的端力口径问题——它的端力本来就是全局分量）。
+        // 它不接受任何分布荷载：IR 校验按 `loadComponents = 0` 机械拒绝，
+        // 因此这里不读 udls / shellPressures，也不存在"接进来却没用上"的入口。
+        const stiffness = this.#linkStiffness(element)
+        const [n1, n2] = element.nodes
+        if (n1 === undefined || n2 === undefined) {
+          throw new Error(
+            `单元 ${element.id}（link）的结点不足 2 个，无法构造 Link；` +
+              'IR 校验本应拦下，请检查是否绕过了 validateAnalysisModel。',
+          )
+        }
+        femrsModel.addLink(
+          element.id,
+          n1,
+          n2,
+          stiffness[0],
+          stiffness[1],
+          stiffness[2],
+          stiffness[3],
+          stiffness[4],
+          stiffness[5],
+        )
+        continue
+      }
       throw new Error(`femrs 适配层不支持单元类型 ${element.type}（单元 ${element.id}）`)
     }
   }
@@ -1154,6 +1191,59 @@ export class FemrsSolver implements StructSolverService {
       )
     }
     return { E, nu, thickness }
+  }
+
+  /**
+   * Link 的 6 个刚度（`k1..k6`，全局坐标；平动 N/m、转动 N·m/rad）。
+   *
+   * IR 是求解器的权威输入，可能由调用方手写（不经文档校验器），所以这里按
+   * **内核 `addLink` 会拒绝的同一套规则**再查一遍：每个分量必须有限非负；
+   * 六个全 0 也显式拒绝——它不连接任何自由度，派生出这种单元只会让相关
+   * 自由度矩阵奇异（内核报 `MATRIX_SINGULAR`），错误离原因太远。
+   *
+   * 键名与内核参数逐位同名（`LINK_STIFFNESS_KEYS`），不按"kx/ky/kz"重命名：
+   * `k4..k6` 是**转动**刚度，叫 kx/ky/kz 会被误读成平动，接线错了测试也看不出来。
+   */
+  #linkStiffness(
+    element: AnalysisElement,
+  ): readonly [number, number, number, number, number, number] {
+    const props = element.props ?? {}
+    const values: number[] = []
+    for (const [index, key] of LINK_STIFFNESS_KEYS.entries()) {
+      const value = props[key]
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        throw new Error(
+          `单元 ${element.id}（link）的刚度 ${key}=${describeValue(value)} 非法：` +
+            '6 个刚度必须是非负有限数（k1..k3 平动 N/m、k4..k6 转动 N·m/rad；' +
+            '0 = 该分量不连接）。负刚度会让结构自激失稳，内核 addLink 也会报 INVALID_MODEL。' +
+            `实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
+        )
+      }
+      values.push(value)
+    }
+    if (values.every((value) => value === 0)) {
+      throw new Error(
+        `单元 ${element.id}（link）的 6 个刚度全是 0：它不连接任何自由度（等于没建），` +
+          '会让相关自由度矩阵奇异。请至少给一个非零刚度，或从模型里删掉这个单元。',
+      )
+    }
+    // `values.push` 的次数由 LINK_STIFFNESS_KEYS 固定为 6；这里逐项取并显式判空，
+    // 不用非空断言掩盖"常量与函数体可能漂移"。
+    const [k1, k2, k3, k4, k5, k6] = values
+    if (
+      k1 === undefined ||
+      k2 === undefined ||
+      k3 === undefined ||
+      k4 === undefined ||
+      k5 === undefined ||
+      k6 === undefined
+    ) {
+      throw new Error(
+        `单元 ${element.id}（link）的刚度键与 LINK_STIFFNESS_KEYS 不一致（内部缺陷）：` +
+          `期望 6 项，实际 ${values.length} 项。请报告这个缺陷。`,
+      )
+    }
+    return [k1, k2, k3, k4, k5, k6]
   }
 
   /**
@@ -1783,8 +1873,9 @@ function assertOptionalBoolean(name: string, value: unknown): void {
  * 线性静力与几何非线性静力的结果**形状相同**（都是 `elementForces` +
  * `elementForceOffsets` + `elementIds`），所以共用本函数；但**分量口径不同**：
  *
- *  - 线性：`frame3d` 给局部 12 元组、`shell4` 给全局 24 元组，两者都在同一张
- *    表里，靠 `bases/types` 逐单元区分（口径不同不是"整表同一套"，不能靠猜）；
+ *  - 线性：`frame3d` 给局部 12 元组、`shell4` 给全局 24 元组、`link` 给全局
+ *    12 元组，三者都在同一张表里，靠 `bases/types` 逐单元区分
+ *    （口径不同不是"整表同一套"，不能靠猜）；
  *  - 非线性：整表都是全局节点分量（`#buildGeometry` 已拒绝线性 frame3d），
  *    由调用方放进 `globalEndForces`。
  *
@@ -1926,9 +2017,12 @@ function endForceBasisOf(
   if (path === 'nonlinear') return 'global'
   if (elementType === 'frame3d') return 'local'
   if (elementType === SHELL4_ELEMENT_TYPE.id) return 'global'
+  // Link 的 `local_end_forces` 默认实现就是"原样返回全局节点分量"，没有局部轴
+  // （零长度单元没有唯一局部轴，内核刻意不做坐标变换）。所以标 `'global'`。
+  if (elementType === LINK_ELEMENT_TYPE.id) return 'global'
   throw new Error(
     `无法判断单元 ${elementId}（类型「${elementType}」）的端力口径：` +
-      'femrs 适配层只为 frame3d（局部）与 shell4（全局）定义了口径；' +
+      'femrs 适配层只为 frame3d（局部）、shell4 / link（全局）定义了口径；' +
       '未知类型的端力不能被默认标成局部，否则下游会按错误坐标解释数值。',
   )
 }

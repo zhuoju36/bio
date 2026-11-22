@@ -2,6 +2,7 @@ import {
   DEFAULT_MODAL_COUNT,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_LOAD_COMPONENTS,
+  LINK_ELEMENT_TYPE,
   LOAD_DIRECTIONS,
   PRINCIPAL_ANGLE_RANGE,
   SHELL4_ELEMENT_TYPE,
@@ -27,6 +28,7 @@ import type {
   AnalysisModel,
   AnalysisNode,
   AnalysisType,
+  DocumentLink,
   DocumentLoadCase,
   DocumentLoadCombination,
   ElementLoad,
@@ -45,6 +47,7 @@ import type {
   Restraint,
   SectionDef,
   SectionProperties,
+  SixDof,
   Support,
   SupportPreset,
   SurfaceLoad,
@@ -53,6 +56,21 @@ import type {
 } from '@zhuoju36/bio-struct-analysis'
 
 import type { MemberKind, StructMember, StructModel } from './model.ts'
+
+/**
+ * 派生入口接受的模型形状。
+ *
+ * 比 {@link StructModel} 多一个可选的 `links`：Link 是文档层实体
+ * （`DocumentLink`），不是构件，也不属于"工程模型的最小语义"。
+ * `StructModel` 定义在 `model.ts`（本任务不拥有该文件，改动留给 CTO 汇总），
+ * 所以这里用交叉类型把字段补上，而不是在派生里做无类型读取：
+ * 完整的 `ProjectDocument` 结构上满足本类型，`StructModelStore.derive()`
+ * 与既有测试的最小模型（没有 `links`）都不受影响。
+ */
+export type DerivationSource = StructModel & {
+  /** 两结点之间的线性连接；缺省 = 没有 Link（与旧文档的派生结果逐位一致）。 */
+  readonly links?: readonly DocumentLink[]
+}
 
 /**
  * 派生规则：工程模型 → 分析模型 IR 的映射。
@@ -204,6 +222,71 @@ function assertPoints(member: StructMember, type: string): void {
           `实际 ${describeValue(point)}；NaN / Infinity 会污染整张刚度矩阵。`,
       )
     }
+  }
+}
+
+/** 6 个刚度必须是有限非负数（`k = 0` 合法，表示该分量不连接）。 */
+function isLinkStiffness(value: unknown): value is SixDof {
+  return (
+    Array.isArray(value) &&
+    value.length === 6 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component) && component >= 0)
+  )
+}
+
+/**
+ * Link 的形状校验（派生是公开入口，可能不经文档校验器直接调用）。
+ *
+ * 与 `validate-document.ts` 的 `checkLinks` 是**同一套判定**（这里抛异常、
+ * 那里报问题清单）：两边各写一份会让"校验通过、派生却抛 TypeError"或
+ * "派生接受、校验拒绝"分裂。派生不能依赖校验器先跑过——`deriveAnalysisModel`
+ * 是导出函数，调用方可以只给它一个最小对象。
+ *
+ * 六向全 0 在这里也显式拒绝：那不是"一个很软的连接"，而是**什么也没连**，
+ * 派生出来只会让相关自由度矩阵奇异（内核报 MATRIX_SINGULAR），错误离原因太远。
+ */
+function assertDocumentLink(link: DocumentLink): void {
+  const raw: unknown = link
+  if (!isRecord(raw)) {
+    throw new Error(
+      `link-malformed: Link 条目必须是对象（实际 ${describeValue(raw)}）；无法读取 id / positions / stiffness。`,
+    )
+  }
+  const id: unknown = raw['id']
+  if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+    throw new Error(
+      `link-id-invalid: Link id 必须是正整数（实际 ${describeValue(id)}）；` +
+        '非正/非整数 id 会让结果标注与外部引用无法稳定指向同一个 Link。',
+    )
+  }
+  const positions: unknown = raw['positions']
+  if (!Array.isArray(positions) || positions.length !== 2) {
+    throw new Error(
+      `link-positions-invalid: Link ${id} 的 positions 必须是两个坐标 [p1, p2]（米），` +
+        `实际 ${describeValue(positions)}。`,
+    )
+  }
+  for (const [index, point] of positions.entries()) {
+    if (!isPoint3(point)) {
+      throw new Error(
+        `link-positions-invalid: Link ${id} 的第 ${index + 1} 个坐标必须是 3 个有限数值（米），` +
+          `实际 ${describeValue(point)}；NaN / Infinity 会让结点合并键失真。`,
+      )
+    }
+  }
+  const stiffness: unknown = raw['stiffness']
+  if (!isLinkStiffness(stiffness)) {
+    throw new Error(
+      `link-stiffness-invalid: Link ${id} 的 stiffness 必须是 6 个有限非负数 ` +
+        '（k1..k3 平动 N/m、k4..k6 转动 N·m/rad；0 = 该分量不连接）；' +
+        `实际 ${describeValue(stiffness)}。`,
+    )
+  }
+  if (stiffness.every((component) => component === 0)) {
+    throw new Error(
+      `link-stiffness-all-zero: Link ${id} 的 6 个刚度全是 0，它不连接任何自由度（等于没建）；` +
+        '请至少给一个非零刚度，或删除这个 Link。',
+    )
   }
 }
 
@@ -1305,7 +1388,11 @@ export const DEFAULT_RULES: DerivationRules = {
   //             `offsets` 现在会写进 props（`Iy/Iz/Iyz/sectionAngle`、`offI/offJ`）；
   //             同一份文档能派生出与 v15（对 principalAngle≠0 直接拒绝求解）
   //             完全不同的 IR。`beta=0` 且无偏移时 props 逐位不变，默认路径不受影响。
-  fingerprint: 'default/v16',
+  //  v16 → v17：文档层 **Link**（两结点线性连接）进入派生：新增 `link` 单元类型、
+  //             按坐标继续合并结点、`k1..k6` 写进 props。没有 Link 的文档 IR 逐位
+  //             不变（旧文档的 inputHash 不受影响）；有 Link 的文档单元集合与
+  //             输入哈希都变了，旧结果必须过期。
+  fingerprint: 'default/v17',
 }
 
 /** 派生结果。 */
@@ -3649,7 +3736,7 @@ function deriveCombinations(
  * > 当前一律按"同心、共结点"处理。需要时应扩展派生规则。
  */
 export function deriveAnalysisModel(
-  model: StructModel,
+  model: DerivationSource,
   rules: DerivationRules = DEFAULT_RULES,
 ): DerivationResult {
   const dofs = resolveDofs(rules)
@@ -3671,6 +3758,9 @@ export function deriveAnalysisModel(
   }
   const supports =
     model.supports === undefined ? [] : requireCollection<Support>(model.supports, 'supports')
+  // Link 是独立实体（不是构件）：缺失 = 没有 Link，与旧文档的派生结果逐位一致。
+  const links =
+    model.links === undefined ? [] : requireCollection<DocumentLink>(model.links, 'links')
   const patterns =
     model.patterns === undefined ? [] : requireCollection<LoadPattern>(model.patterns, 'patterns')
   const loadCasesInput =
@@ -3865,6 +3955,53 @@ export function deriveAnalysisModel(
     memberToElements.set(member.id, [elementId])
     memberToNodes.set(member.id, nodeIds)
     memberById.set(member.id, member)
+  }
+
+  // ── Link：两结点之间的线性连接（不是构件）────────────────────────
+  // 放在构件循环之后：两个端点坐标都要按 nodeKey 与**既有**构件结点合并
+  // （落在梁端/柱端上就复用那个结点），都不重合时才新建结点——这正是
+  // "Link 用坐标对而不是结点 id"在派生里的落地。
+  // 放在剔除孤立结点之前：Link 用到的结点必须被保留，否则单元会指向不存在的结点。
+  const linkIds = new Set<number>()
+  for (const link of links) {
+    // 派生是公开入口（AGENTS §3），不能假设文档校验器已经跑过；畸形输入在这里
+    // 显式失败并点名原因，而不是让后续 nodeKey / 刚度访问抛原生 TypeError。
+    assertDocumentLink(link)
+    if (linkIds.has(link.id)) {
+      throw new Error(
+        `link-duplicate: Link id ${link.id} 重复；结果标注与外部引用都按 Link id 定位，` +
+          '重复编号会让它们静默指向其中一个。请改成文档内唯一编号（删除不回收编号，`nextId` 只增不减）。',
+      )
+    }
+    linkIds.add(link.id)
+    const [p1, p2] = link.positions
+    const n1 = nodeOf(p1)
+    const n2 = nodeOf(p2)
+    elementId += 1
+    // props 键与内核 addLink 的参数逐位同名（k1..k6），顺序/单位见
+    // `LINK_STIFFNESS_KEYS`：k1..k3 平动 N/m、k4..k6 转动 N·m/rad，全局坐标。
+    const [k1, k2, k3, k4, k5, k6] = link.stiffness
+    elements.push({
+      id: elementId,
+      type: LINK_ELEMENT_TYPE.id,
+      nodes: [n1, n2],
+      props: { k1, k2, k3, k4, k5, k6 },
+    })
+    // 内核允许 n1 == n2（add_element 不检查），但四个刚度项在同一自由度上
+    // 互相抵消 → 刚度贡献为零。这**不是**错误、也不是"很软的连接"，
+    // 而是文档层无法表达"同坐标但身份不同的两个结点"的直接后果；
+    // 给 warning 让用户知道这个 Link 不生效，而不是静默当作已连接。
+    if (n1 === n2) {
+      warnings.push({
+        code: 'link-self-connection',
+        message:
+          `Link ${link.id} 的两个端点坐标落进同一个分析结点 ${n1}（结点容差 ${rules.nodeTolerance} m）：` +
+          '内核接受这种自连接，但它的四个刚度项在同一自由度上互相抵消，**刚度贡献为零**。' +
+          '零长度半刚性连接需要两个身份不同、坐标可重合的结点，当前文档层表达不了；' +
+          '请让两个坐标错开一个明显大于容差的距离（例如 1 mm——内核完全不使用坐标，' +
+          '结果与严格零长度一致），或改用构件端点间有实际距离的连接。',
+      })
+    }
   }
 
   // ── 剔除孤立结点 ──────────────────────────────────────────────

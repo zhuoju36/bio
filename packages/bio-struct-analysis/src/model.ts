@@ -213,6 +213,29 @@ export interface TimeSeriesLoad {
  */
 export const FRAME3D_LOAD_COMPONENTS = ['qx', 'qy', 'qz', 'mx', 'my', 'mz'] as const
 
+/**
+ * `link` 单元的属性键，顺序即内核 `addLink(id, n1, n2, k1..k6)` 的参数顺序。
+ *
+ * 键名取 `k1..k6` 而不是按方向重命名（如 `kx/ky/kz`）：Link 的刚度是
+ * **全局坐标**下的 6 个对角分量，`k4..k6` 是绕全局 X/Y/Z 的转动刚度，
+ * "kx/ky/kz" 会把转动项误读成平动。与内核逐位同名也让适配层无法"接错位"
+ * 而不被测试发现。
+ *
+ * 单位：`k1..k3` = **N/m**，`k4..k6` = **N·m/rad**；`0` 表示该分量不连接。
+ */
+export const LINK_STIFFNESS_KEYS = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'] as const
+
+/** `link` 单元属性键。 */
+export type LinkStiffnessKey = (typeof LINK_STIFFNESS_KEYS)[number]
+
+/**
+ * `link` 单元在 {@link AnalysisElement.props} 里的形状。
+ *
+ * 只描述形状与单位，不做数值校验：负/非有限刚度由 IR 校验与适配层显式拒绝
+ * （IR 是求解器的权威输入，可能由调用方手写，不能假设它来自文档校验）。
+ */
+export type LinkProps = Readonly<Record<LinkStiffnessKey, number>>
+
 /** 单元上的均布荷载。 */
 export interface ElementLoad {
   readonly element: number

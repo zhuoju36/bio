@@ -42,6 +42,7 @@ import {
 } from './document.ts'
 import type {
   DefinitionOrigin,
+  DocumentLink,
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMember,
@@ -880,6 +881,134 @@ function checkLoads(
 }
 
 /**
+ * 校验 Link（两结点线性连接）的坐标与刚度。
+ *
+ * 这里查的是**能不能派生出一个有物理意义、且内核会接受**的 Link：
+ *
+ * | 问题 | 后果 | 级别 |
+ * |---|---|---|
+ * | 坐标不是 3 个有限数 | 派生 `nodeKey` 得到 `NaN,NaN,NaN`，所有坏坐标会并成同一结点 | error |
+ * | 刚度不是 6 个有限数 / 含负值 | 负刚度自激失稳；`NaN` 让整体矩阵 NaN | error |
+ * | 六个刚度全为 0 | 什么也不连接，等于没建；且会让相关自由度矩阵奇异 | error |
+ * | 两端坐标量化到同一结点 | 内核允许 `addLink(n, n, ...)`，但**刚度贡献为零**（四个项互相抵消） | warning（说明它不生效） |
+ *
+ * 负刚度/非有限刚度分成两个码而不是一个：`link-stiffness-negative` 是工程上
+ * "写错符号"，`link-stiffness-nonfinite` 是数据坏了，修法不同。
+ *
+ * 本函数同样遵守"不抛异常"的承诺：Link 可能来自手改 JSON，字段可能是
+ * `null` / 标量 / 下标越界。所有访问都先做形状检查。
+ */
+function checkLinks(
+  links: readonly unknown[],
+  add: AddIssue,
+): void {
+  for (const link of links) {
+    // 非对象的 Link（`null` / 字符串 / 数组）先报形状，继续看下一个。
+    if (!isRecord(link)) {
+      add(
+        'link-malformed',
+        `Link 条目必须是对象（实际 ${describeValue(link)}）；无法读取 id / positions / stiffness，已跳过该条。`,
+        'error',
+      )
+      continue
+    }
+    // id 的正整数/重复已由 collectIds 统一检查；这里需要 id 给问题定位。
+    const linkId: unknown = link['id']
+
+    // ── positions：两个三维有限坐标 ────────────────────────────────
+    const positions: unknown = link['positions']
+    if (!Array.isArray(positions) || positions.length !== 2) {
+      add(
+        'link-positions-invalid',
+        `Link ${formatScalar(linkId)} 的 positions 必须是**两个**坐标，每个 [x,y,z]（米）；` +
+          `实际 ${describeValue(positions)}。Link 用坐标对表达两个端点（文档层结点是派生产物，没有可引用的结点 id）。`,
+        'error',
+        typeof linkId === 'number' ? linkId : undefined,
+      )
+    } else {
+      const badIndex = positions.findIndex((point: unknown) => !isPoint3(point))
+      if (badIndex >= 0) {
+        add(
+          'link-positions-invalid',
+          `Link ${formatScalar(linkId)} 的第 ${formatScalar(badIndex + 1)} 个坐标 ` +
+            `${describeValue(positions[badIndex])} 不是 3 个有限数（米）：` +
+            'NaN / Infinity 会让结点合并键失真，多个坏坐标会并成同一个结点。',
+          'error',
+          typeof linkId === 'number' ? linkId : undefined,
+        )
+      } else {
+        // 形状已确认，取出两个坐标做"自连接"提示。断言安全：isPoint3 已确认。
+        const p1 = positions[0] as Point3
+        const p2 = positions[1] as Point3
+        if (nodeKey(p1) === nodeKey(p2)) {
+          add(
+            'link-self-connection',
+            `Link ${formatScalar(linkId)} 的两个坐标落进同一个结点（默认容差 ${NODE_SNAP_TOLERANCE} m）。` +
+              '内核接受这种"同结点自连接"，但它的四个刚度项在同一自由度上互相抵消，**刚度贡献为零**，' +
+              '求解时相关自由度可能报 MATRIX_SINGULAR。' +
+              '零长度半刚性连接需要两个身份不同、坐标可重合的结点，当前文档层表达不了——' +
+              '请让两个坐标错开一个大于容差的距离（例如 1 mm；内核不使用坐标，结果与零长度一致）。',
+            'warning',
+            typeof linkId === 'number' ? linkId : undefined,
+          )
+        }
+      }
+    }
+
+    // ── stiffness：6 个有限非负刚度，且不能全 0 ────────────────────
+    const stiffness: unknown = link['stiffness']
+    if (!Array.isArray(stiffness) || stiffness.length !== 6) {
+      add(
+        'link-stiffness-invalid',
+        `Link ${formatScalar(linkId)} 的 stiffness 必须恰好是 6 个数 ` +
+          '（k1..k3 平动 N/m、k4..k6 转动 N·m/rad；0 = 该分量不连接）；' +
+          `实际 ${describeValue(stiffness)}。`,
+        'error',
+        typeof linkId === 'number' ? linkId : undefined,
+      )
+      continue
+    }
+    // 先报非有限，再报负值：NaN 与 -1 是两类错误，修法不同（坏数据 vs 写错符号）。
+    const nonFinite = stiffness.findIndex((value: unknown) => !Number.isFinite(value))
+    if (nonFinite >= 0) {
+      add(
+        'link-stiffness-nonfinite',
+        `Link ${formatScalar(linkId)} 的第 ${formatScalar(nonFinite + 1)} 个刚度 ` +
+          `${formatScalar(stiffness[nonFinite])} 不是有限数：NaN / Infinity 会让整体刚度矩阵变成 NaN 或无穷。` +
+          '请改成有限非负数（0 = 该分量不连接）。',
+        'error',
+        typeof linkId === 'number' ? linkId : undefined,
+      )
+      continue
+    }
+    const negative = stiffness.findIndex(
+      (value: unknown) => typeof value === 'number' && value < 0,
+    )
+    if (negative >= 0) {
+      add(
+        'link-stiffness-negative',
+        `Link ${formatScalar(linkId)} 的第 ${formatScalar(negative + 1)} 个刚度为负 ` +
+          `(${formatScalar(stiffness[negative])})：负刚度会让结构自激失稳（负刚度方向"越推越走"），` +
+          '内核 `addLink` 也会直接报 INVALID_MODEL。Link 的 6 个刚度必须非负。',
+        'error',
+        typeof linkId === 'number' ? linkId : undefined,
+      )
+      continue
+    }
+    if (stiffness.every((value: unknown) => value === 0)) {
+      add(
+        'link-stiffness-all-zero',
+        `Link ${formatScalar(linkId)} 的 6 个刚度全是 0：它不连接任何自由度，等于没建；` +
+          '"k = 0" 表示该分量**不连接**（不是无穷大刚度），六个都不连接就没有任何作用。' +
+          '请至少给一个非零刚度，或删除这个 Link。',
+        'error',
+        typeof linkId === 'number' ? linkId : undefined,
+      )
+    }
+  }
+}
+
+/**
  * 校验结构项目文档的自洽性。
  *
  * 检查范围：格式与约定版本、顶层/嵌套形状、id 正整数与分配水位、引用完整性、
@@ -935,6 +1064,14 @@ export function validateProjectDocument(
   const materials = arrayOf<MaterialDef>(doc.materials, 'materials', add)
   const groups = arrayOf<Group>(doc.groups, 'groups', add)
   const supports = arrayOf<Support>(doc.supports, 'supports', add)
+  // `links` 是**可选**字段：本字段引入之前的文档没有它，缺省 = 没有 Link。
+  // 但显式给了 `null` / 标量仍要报 malformed——那不是"没有"，是坏数据。
+  //
+  // 这里保留**未过滤**的原始条目：`null` / 字符串也要由 checkLinks 报
+  // `link-malformed`，而 id 查重/高水位只能对对象条目做（对 `null` 读 `.id`
+  // 会抛 TypeError，违反"校验器不抛异常"的承诺）。
+  const rawLinks = doc.links === undefined ? [] : arrayOf<unknown>(doc.links, 'links', add)
+  const links = rawLinks.filter((link): link is DocumentLink => isRecord(link))
   const patterns = arrayOf<LoadPattern>(doc.patterns, 'patterns', add)
   const loadCases = arrayOf<DocumentLoadCase>(doc.loadCases, 'loadCases', add)
   const loadCombinations = arrayOf<DocumentLoadCombination>(
@@ -999,6 +1136,7 @@ export function validateProjectDocument(
     materials,
     groups,
     supports,
+    links,
     patterns,
     loadCases,
     loadCombinations,
@@ -1067,6 +1205,10 @@ export function validateProjectDocument(
     '荷载组合',
     add,
   )
+  // Link 与其它实体共用文档级 `nextId`，但**按集合分别查重**——与构件/截面/材料
+  // 的既有 id 空间约定一致：引用字段本身带类型（`member` / `sectionId` / Link id
+  // 不会出现在同一个字段里），跨类同号不造成引用歧义。
+  collectIds<DocumentLink>(links, 'link-duplicate', 'link-id-invalid', 'Link', add)
 
   const materialById = new Map<number, MaterialDef>()
   for (const material of materials) materialById.set(material.id, material)
@@ -2465,6 +2607,9 @@ export function validateProjectDocument(
       group.entries[1]?.id,
     )
   }
+
+  // ── Link：坐标、刚度、自连接提示 ─────────────────────────────────
+  checkLinks(rawLinks, add)
 
   // ── 工况：样式引用 ───────────────────────────────────────────────
   for (const loadCase of loadCases) {

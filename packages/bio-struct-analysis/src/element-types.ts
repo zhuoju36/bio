@@ -1,7 +1,7 @@
 import { createDisposable } from '@zhuoju36/bio-core'
 import type { Disposable } from '@zhuoju36/bio-core'
 
-import { FRAME3D_LOAD_COMPONENTS } from './model.ts'
+import { FRAME3D_LOAD_COMPONENTS, LINK_STIFFNESS_KEYS } from './model.ts'
 import type { AnalysisModel } from './model.ts'
 
 /**
@@ -176,6 +176,33 @@ export const TRUSS_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
   description:
     '共旋桁架单元（2 节点，只受轴力；几何非线性：大位移、小应变。' +
     '不支持 udl / 自重，节点数由模型 dofs 决定平动分量）',
+}
+
+/**
+ * femrs **线性 Link 单元**（两结点、全局坐标 6 个对角刚度）的能力声明。
+ *
+ * 内核入口 `addLink(id, n1, n2, k1..k6)`（`femrs/crates/fem-wasm/src/lib.rs`，
+ * 映射到 `fem_core::element::link::Link::new`）：
+ *  - `nodeCount = 2`：两个结点，顺序决定 `Δ = u₂ − u₁` 的符号；
+ *  - `requiredProps = ['k1'..'k6']`：6 个**全局坐标**对角刚度，`k1..k3` 平动
+ *    （N/m）、`k4..k6` 转动（N·m/rad）；`0` = 该分量不连接；
+ *  - `loadComponents = 0` / `supportedLoadComponents = []`：内核 Link **没有**
+ *    任何分布荷载入口（既没有 udl 参数，也没有「接受后报 NOT_IMPLEMENTED」这一步）。
+ *    声明成 0 个分量让 IR 校验在"给 Link 挂单元荷载"时立刻失败，而不是静默丢掉；
+ *  - 没有质量、不产生自重（`lumped_mass` / `self_weight` 走默认实现返回 0），
+ *    因此模态/时程的质量矩阵不受影响；
+ *  - 端力是 **12 元组全局节点分量**（`local_end_forces` 默认实现），
+ *    适配层据此把 `bases` 标成 `'global'`。
+ */
+export const LINK_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'link',
+  nodeCount: 2,
+  loadComponents: 0,
+  supportedLoadComponents: [],
+  requiredProps: [...LINK_STIFFNESS_KEYS],
+  description:
+    '线性连接单元（2 节点，全局坐标 6 个对角刚度：k1..k3 平动 N/m、k4..k6 转动 N·m/rad；' +
+    '0 = 该分量不连接；无质量/自重，不承受分布荷载，不能表达只压/只拉）',
 }
 
 /**

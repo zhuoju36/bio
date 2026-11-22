@@ -1623,12 +1623,12 @@ function shellModel(
   }
 }
 
-test('求解：supportedTypes 声明线性/共旋梁柱、共旋桁架与壳', () => {
+test('求解：supportedTypes 声明线性/共旋梁柱、共旋桁架、壳与 Link', () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   assert.deepEqual(
     [...solver.supportedTypes],
-    ['frame3d', 'frame3d-corotational', 'truss-corotational', 'shell4'],
+    ['frame3d', 'frame3d-corotational', 'truss-corotational', 'shell4', 'link'],
   )
 })
 

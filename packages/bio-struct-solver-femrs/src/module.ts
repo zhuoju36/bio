@@ -323,6 +323,40 @@ export interface FemrsModel {
     density: number,
     pressure?: number | null,
   ): void
+  /**
+   * 添加**线性 Link 单元**（两节点、**全局坐标** 6 个对角刚度）。
+   *
+   * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `add_link` 与
+   * `fem-core/src/element/link.rs` 为准：
+   *
+   *  - `k1..k3`：全局 X/Y/Z 平动刚度（**N/m**）；`k4..k6`：绕全局 X/Y/Z 的
+   *    转动刚度（**N·m/rad**）；
+   *  - 每个分量是一根弹簧 `F_c = k_c·(u_c2 − u_c1)`，两节点等值反号耦合；
+   *    刚体平移/转动不产生内力；
+   *  - `k = 0` 表示该分量**不连接**（不是无穷大刚度）；某自由度没有任何刚度时
+   *    整体矩阵奇异（内核报 `MATRIX_SINGULAR`）；
+   *  - 内核**完全不使用节点坐标**：刚度与两节点相对位置无关，所以不会出现
+   *    "坐标略有差异时局部轴翻转"；代价是 `k4..k6` 是**全局轴**转动刚度；
+   *  - **允许 `n1 === n2`**（`add_element` 不检查节点互异），但此时刚度矩阵
+   *    四个项落在同一自由度上互相抵消 → **刚度贡献为零**（实测端力全 0）；
+   *  - Link 没有质量、不产生自重，**不接受任何分布荷载**；
+   *  - 端力是 **12 元组全局节点分量** `[Fx1,Fy1,Fz1,Mx1,My1,Mz1, Fx2,...]`，
+   *    符号与其它单元一致（节点作用在单元上的力），两端等值反号。
+   *
+   * ⚠️ 非线性静力（`solveNonlinear`）的装配按单元遍历，Link 作为线性单元
+   * **可以**与共旋单元混用；适配层对它的端力口径标 `'global'`。
+   */
+  addLink(
+    id: number,
+    n1: number,
+    n2: number,
+    k1: number,
+    k2: number,
+    k3: number,
+    k4: number,
+    k5: number,
+    k6: number,
+  ): void
   fixNode(node: number, comps: number[]): void
   /**
    * 施加**非零指定位移**（支座沉降 / 强制位移 / 给定位形）。
