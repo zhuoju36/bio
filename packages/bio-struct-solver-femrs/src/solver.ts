@@ -95,6 +95,13 @@ export interface FemrsSolverOptions {
  * `analysisType: 'nonlinear-static'` 下使用（线性分析里出现会被显式拒绝，
  * 见 {@link FemrsSolver.#buildGeometry}），避免"共旋单元按线性求解"的静默降级。
  *
+ * `shell4-corotational`（共旋 MITC4 壳）自"板墙大位移"任务起接通：与线性壳
+ * **共用同一套 props（E/ν/t/density）与面荷载分量语义**（内核两份签名逐位对齐），
+ * 差别只在"几何非线性"——它**只能**在 `nonlinear-static` / `arc-length` 下使用
+ * （`solveStatic` 在零构形取一次切线，等价于线性壳）。端力与线性壳相同：
+ * **全局 24 分量**（4 节点 × 6），`bases = 'global'`。温度不支持（内核
+ * `NOT_IMPLEMENTED`），派生 / IR 校验 / 适配层三层显式拒绝。
+ *
  * `link`（两结点全局坐标 6 刚度线性连接）自文档层接通：线性路径与非线性路径
  * **都允许**（内核 Newton 装配按单元遍历，线性 Link 与共旋单元可混用）；
  * 它的端力是全局 12 元组，所以在两条路径里 `bases` 都标 `'global'`。
@@ -203,9 +210,18 @@ type RestraintPath = 'linear' | 'nonlinear' | 'arc-length' | 'transient'
  * 每结点 6 自由度。IR props 只需 `E` / `nu` / `thickness`（可选 `density` 供自重）。
  *
  * 壳的**面荷载**走 IR 的 `ElementLoad.components[2]`（局部 z = 法向，单位 N/m²），
- * 映射到 `addShell4` 尾部的 `pressure` 参数。这不是"借用梁的 qz"：壳的局部 z
- * 本来就是法向，分量语义由 `SHELL4_LOAD_COMPONENTS` / `ElementTypeSpec` 声明。
- * 同一单元的多条 `ElementLoad` 仍按 IR 契约线性叠加（派生层通常已合并成一条）。
+ * 映射到 `addShell4` / `addShell4Corotational` 尾部的 `pressure` 参数。这不是
+ * "借用梁的 qz"：壳的局部 z 本来就是法向，分量语义由 `SHELL4_LOAD_COMPONENTS` /
+ * `ElementTypeSpec` 声明。同一单元的多条 `ElementLoad` 仍按 IR 契约线性叠加
+ * （派生层通常已合并成一条）。
+ *
+ * ## 壳单元（`shell4-corotational`）
+ *
+ * `nonlinear-static` / `arc-length` 下板/墙派生的是**共旋壳**（几何非线性 MITC4），
+ * 构造入口 `addShell4Corotational`，参数与 `addShell4` 逐位对齐；面内牵引仍走
+ * `setShellMembraneLoad`（同一套 `q1/q2`）。核内核非线性装配把单元等效荷载
+ * 加回外部荷载向量，所以压力 / 膜荷载与结点力走**同一条 λ 路径**。
+ * 端力是**全局 24 分量**（与线性壳同布局），`bases = 'global'`。
  */
 export class FemrsSolver implements StructSolverService {
   readonly solverId = 'femrs'
