@@ -108,13 +108,14 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v18',
+    'default/v19',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
       'v16 = 截面朝向（beta/principalAngle/offsets）进入 props；' +
       'v17 = 文档层 Link（两结点线性连接）派生为 link 单元；' +
-      'v18 = 文档层 P-Δ 迭代参数（analysisConfig.pDelta）转写进 analysisOptions.pDelta',
+      'v18 = 文档层 P-Δ 迭代参数（analysisConfig.pDelta）转写进 analysisOptions.pDelta；' +
+      'v19 = 文档层塑性铰（plasticHinge）在 nonlinear-static 下派生 frame3d-plastic',
   )
 })
 
@@ -3257,7 +3258,12 @@ test('截面朝向 / 刚臂：非法 beta、offsets、板墙上的字段在派�
             ],
             ...patch,
           } as unknown as StructMember,
-          { section: shellSection, material: ORIENT_MATERIAL, materials: new Map() },
+          {
+            section: shellSection,
+            material: ORIENT_MATERIAL,
+            materials: new Map(),
+            analysisType: 'linear',
+          },
         ),
       /板 \/ 墙/,
     )
@@ -3318,3 +3324,192 @@ const ORIENT_MATERIAL: MaterialDef = {
   E: 2.06e11,
   nu: 0.3,
 }
+
+/* ───────────────────────── 塑性铰（plasticHinge，v19） ───────────────────────── */
+
+/** 两端都给容量的合法塑性铰；只在一端设铰的用例另行构造。 */
+const PLASTIC_HINGE = {
+  i: { my: 1.0e5, mz: 1.2e5 },
+  j: { my: 1.0e5, mz: 1.2e5 },
+  alpha: 0.02,
+} as const
+
+/**
+ * 门式刚架（梁 id=3、两根柱 id=1/2）上给梁挂塑性铰，并指定分析类型。
+ *
+ * 只给梁：这样能同时验证"有铰的构件派生 frame3d-plastic、没铰的柱仍走共旋"。
+ */
+function withPlasticHinge(
+  plasticHinge: unknown,
+  analysisType: 'linear' | 'nonlinear-static' | 'p-delta' = 'nonlinear-static',
+): StructModel {
+  const base = withAnalysisType(analysisType)
+  return {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 3
+        ? { ...member, plasticHinge: plasticHinge as StructMember['plasticHinge'] }
+        : member,
+    ),
+  }
+}
+
+test('派生：nonlinear-static + 塑性铰 → 该构件 frame3d-plastic，未设铰的构件保持共旋', () => {
+  const result = deriveAnalysisModel(withPlasticHinge(PLASTIC_HINGE))
+  const beam = result.model.elements.find((element) => element.id === 3)
+  assert.equal(beam?.type, 'frame3d-plastic')
+  // 柱没有 plasticHinge：仍按几何非线性派生共旋单元（两者可以在同一模型里混用）。
+  const column = result.model.elements.find((element) => element.id === 1)
+  assert.equal(column?.type, 'frame3d-corotational')
+  assert.equal(result.warnings.length, 0, '生效的塑性铰不应产生警告')
+})
+
+test('派生：props.plastic 逐字段 = { myI, mzI, myJ, mzJ, alpha }（键与 wasm 参数同序）', () => {
+  const result = deriveAnalysisModel(withPlasticHinge(PLASTIC_HINGE))
+  const props = result.model.elements.find((element) => element.id === 3)?.props ?? {}
+  assert.deepEqual(
+    props['plastic'],
+    { myI: 1.0e5, mzI: 1.2e5, myJ: 1.0e5, mzJ: 1.2e5, alpha: 0.02 },
+    '键序即 wasm addFrame3DPlastic 的 myI, mzI, myJ, mzJ, alpha；单位 N·m / 无量纲',
+  )
+})
+
+test('派生：省略的一端写容量 Infinity（不屈服），省略 alpha 写 0（0 与缺省等价）', () => {
+  const result = deriveAnalysisModel(
+    withPlasticHinge({ i: { my: 1.0e5, mz: 1.2e5 } }),
+  )
+  const props = result.model.elements.find((element) => element.id === 3)?.props ?? {}
+  assert.deepEqual(props['plastic'], {
+    myI: 1.0e5,
+    mzI: 1.2e5,
+    // 只设 i 端铰（柱底 / 梁端铰的常见做法）：j 端永不屈服。
+    myJ: Number.POSITIVE_INFINITY,
+    mzJ: Number.POSITIVE_INFINITY,
+    // alpha 缺省由 wasm 解释为 0.02；派生写 0 让"缺省"与"显式 0"同哈希。
+    alpha: 0,
+  })
+})
+
+test('派生：alpha 的缺省与显式 0 得到逐位相同的 IR 与输入哈希', () => {
+  const withoutAlpha = deriveAnalysisModel(
+    withPlasticHinge({ i: { my: 1.0e5, mz: 1.2e5 }, j: { my: 1.0e5, mz: 1.2e5 } }),
+  )
+  const explicitZero = deriveAnalysisModel(
+    withPlasticHinge({ i: { my: 1.0e5, mz: 1.2e5 }, j: { my: 1.0e5, mz: 1.2e5 }, alpha: 0 }),
+  )
+  assert.deepEqual(explicitZero.model, withoutAlpha.model)
+  assert.equal(hashAnalysisModel(explicitZero.model), hashAnalysisModel(withoutAlpha.model))
+})
+
+test('派生：linear + 塑性铰 → frame3d + warning（塑性铰被忽略），props 不写 plastic', () => {
+  const result = deriveAnalysisModel(withPlasticHinge(PLASTIC_HINGE, 'linear'))
+  const beam = result.model.elements.find((element) => element.id === 3)
+  assert.equal(beam?.type, 'frame3d')
+  assert.equal(beam?.props?.['plastic'], undefined, '被忽略的字段不能写进 IR')
+  const warning = result.warnings.find((candidate) => candidate.code === 'plastic-hinge-ignored')
+  assert.equal(warning?.member, 3)
+  assert.match(warning?.message ?? '', /nonlinear-static/)
+  assert.match(warning?.message ?? '', /被忽略/)
+})
+
+test('派生：p-delta + 塑性铰同样只警告并派生 frame3d（P-Δ 不跑材料非线性）', () => {
+  const result = deriveAnalysisModel(withPlasticHinge(PLASTIC_HINGE, 'p-delta'))
+  const beam = result.model.elements.find((element) => element.id === 3)
+  assert.equal(beam?.type, 'frame3d')
+  assert.equal(
+    result.warnings.filter((warning) => warning.code === 'plastic-hinge-ignored').length,
+    1,
+  )
+})
+
+test('派生：被忽略的塑性铰不影响输入哈希（否则旧线性结果会被无谓判成过期）', () => {
+  const plain = deriveAnalysisModel(withAnalysisType('linear'))
+  const ignored = deriveAnalysisModel(withPlasticHinge(PLASTIC_HINGE, 'linear'))
+  assert.equal(
+    hashAnalysisModel(ignored.model),
+    hashAnalysisModel(plain.model),
+    '线性结果与塑性铰无关：多一个被忽略的字段不应让旧结果失效',
+  )
+})
+
+test('派生：nonlinear-static 下有/无塑性铰是不同的分析模型（哈希必须不同）', () => {
+  const without = deriveAnalysisModel(withAnalysisType('nonlinear-static'))
+  const withHinge = deriveAnalysisModel(withPlasticHinge(PLASTIC_HINGE))
+  assert.notEqual(
+    hashAnalysisModel(withHinge.model),
+    hashAnalysisModel(without.model),
+    '单元类型与容量都进了 IR，哈希必须区分，否则旧弹性结果会被当成塑性结果',
+  )
+})
+
+test('派生：板 / 墙上给塑性铰 → 显式失败（壳没有集中塑性铰）', () => {
+  const model = slabModel()
+  const slab = model.members[0]
+  assert.ok(slab !== undefined)
+  const withHinge: StructModel = {
+    ...model,
+    members: [{ ...slab, plasticHinge: PLASTIC_HINGE }],
+  }
+  assert.throws(() => deriveAnalysisModel(withHinge), /plastic-hinge-not-applicable/)
+})
+
+test('派生：塑性铰 + beta ≠ 0 / 斜主轴截面 → 显式失败（内核只做主轴弯曲）', () => {
+  const base = withPlasticHinge(PLASTIC_HINGE)
+  const withBeta: StructModel = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 3 ? { ...member, beta: 0.2 } : member,
+    ),
+  }
+  assert.throws(() => deriveAnalysisModel(withBeta), /plastic-hinge-section-angle-unsupported/)
+})
+
+test('派生：塑性铰 + 非零 offsets → 显式失败（内核没有刚臂运动学）', () => {
+  const base = withPlasticHinge(PLASTIC_HINGE)
+  const withOffsets: StructModel = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 3 ? { ...member, offsets: { i: [0.25, 0, 0] as const } } : member,
+    ),
+  }
+  assert.throws(() => deriveAnalysisModel(withOffsets), /plastic-hinge-offset-unsupported/)
+})
+
+test('派生：塑性铰 + 变截面（taper）→ 显式失败（容量只定义在整根构件两端）', () => {
+  const base = withPlasticHinge(PLASTIC_HINGE)
+  const withTaper: StructModel = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 3
+        ? {
+            ...member,
+            taper: {
+              kind: 'linear' as const,
+              stations: [
+                { at: 0, sectionId: 5 },
+                { at: 1, sectionId: 5 },
+              ],
+            },
+          }
+        : member,
+    ),
+  }
+  assert.throws(() => deriveAnalysisModel(withTaper), /taper-element-type-unsupported[\s\S]*塑性铰/)
+})
+
+test('派生：非法 alpha / 容量 / 非对象 plasticHinge → 显式失败（派生是公开入口）', () => {
+  for (const [hinge, pattern] of [
+    [{ ...PLASTIC_HINGE, alpha: 0.5 }, /plastic-hinge-alpha-invalid/],
+    [{ ...PLASTIC_HINGE, alpha: Number.NaN }, /plastic-hinge-alpha-invalid/],
+    [{ i: { my: 0, mz: 1e5 } }, /plastic-hinge-capacity-invalid/],
+    [{ j: { my: Number.POSITIVE_INFINITY, mz: 1e5 } }, /plastic-hinge-capacity-invalid/],
+    [5, /plastic-hinge-invalid/],
+    [{ i: 'top' }, /plastic-hinge-invalid/],
+  ] as const) {
+    assert.throws(
+      () => deriveAnalysisModel(withPlasticHinge(hinge)),
+      pattern,
+      `plasticHinge=${JSON.stringify(hinge)} 必须在派生期显式失败`,
+    )
+  }
+})
