@@ -3077,6 +3077,67 @@ export function validateProjectDocument(
     }
   }
 
+  // ── P-Δ（二阶）迭代参数 ────────────────────────────────────────
+  // 参数直接改变求解结果（maxIter 决定是否提前放弃、tolerance 决定收敛到哪一轮），
+  // 且会随派生写进 IR / inputHash，所以坏值必须在打开文档时就报出来。
+  // 整个字段缺省**合法**：缺省值由 IR 契约给出（20 / 1e-6），与内核缺省同口径；
+  // 为"没特别要求"报错会逼用户抄一遍缺省值。
+  if (analysisConfig !== undefined) {
+    const declaredType = analysisConfig['type']
+    const pDelta = analysisConfig['pDelta']
+    const typeKnown = includesValue(ANALYSIS_TYPES, declaredType)
+    if (pDelta !== undefined && pDelta !== null) {
+      if (!isRecord(pDelta)) {
+        add(
+          'analysis-pdelta-invalid',
+          `analysisConfig.pDelta=${describeValue(pDelta)} 非法：必须是对象 ` +
+            '{ maxIter?（≥ 1 的整数）, tolerance?（正的有限数） }，或整个省略以使用缺省值。',
+          'error',
+          'analysisConfig.pDelta',
+        )
+      } else {
+        const maxIter = pDelta['maxIter']
+        if (
+          maxIter !== undefined &&
+          (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1)
+        ) {
+          add(
+            'analysis-pdelta-max-iter-invalid',
+            `P-Δ 迭代参数 maxIter=${describeValue(maxIter)} 非法：必须是 ≥ 1 的整数；` +
+              '0 / 负数 / 小数 / NaN 都无法定义几何刚度回代的轮数。',
+            'error',
+            'analysisConfig.pDelta.maxIter',
+          )
+        }
+        const tolerance = pDelta['tolerance']
+        if (
+          tolerance !== undefined &&
+          (!isFiniteNumber(tolerance) || tolerance <= 0)
+        ) {
+          add(
+            'analysis-pdelta-tolerance-invalid',
+            `P-Δ 迭代参数 tolerance=${describeValue(tolerance)} 非法：必须是正的有限数` +
+              '（位移相对收敛容差）；0 / 负数 / NaN / Infinity 会让收敛判据失效。',
+            'error',
+            'analysisConfig.pDelta.tolerance',
+          )
+        }
+      }
+      // 类型是已知的、但不是 p-delta：参数不会被任何求解路径读取。
+      // warning 而不是 error：文档仍可打开与求解，只是参数无意义。
+      if (typeKnown && declaredType !== 'p-delta') {
+        add(
+          'analysis-pdelta-unused',
+          `分析类型是 ${String(declaredType)}，但仍给出了 analysisConfig.pDelta；` +
+            'P-Δ 迭代参数只在 p-delta 分析中使用，本次分析会忽略它们。' +
+            '请删除该字段，或把分析类型改成 p-delta。',
+          'warning',
+          'analysisConfig.pDelta',
+        )
+      }
+    }
+  }
+
   return report()
 }
 

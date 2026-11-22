@@ -294,3 +294,144 @@ test('真机：门式刚架经 workbench 求解，反力平衡', { skip: SKIP },
     await workbench.dispose()
   }
 })
+
+/* ────────────────────── 真机：P-Δ（p-delta）端到端 ────────────────────── */
+
+/**
+ * 一根 4 m 悬臂柱（柱底固结）+ 柱顶轴压 P 与横向力 H。
+ *
+ * 方形 0.4 m 截面的 `I = 0.4⁴/12`，`P_cr = π²EI/(4L²)`（悬臂柱）；
+ * `P = ratio·P_cr` 让放大系数落在 `1/(1−P/Pcr)` 的已知区间。
+ * 分析类型按参数切换（同一几何分别跑 linear 与 p-delta，用于对拍）。
+ */
+function pDeltaColumnDocument(
+  analysisType: 'linear' | 'p-delta',
+  ratio: number,
+): ProjectDocument {
+  const E = 3.0e10
+  const I = 0.4 ** 4 / 12
+  const L = 4
+  const pCr = (Math.PI ** 2 * E * I) / (4 * L ** 2)
+  const p = ratio * pCr
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '悬臂柱 P-Δ（workbench 真机集成）',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 12,
+    members: [
+      {
+        id: 1,
+        kind: 'column',
+        name: 'C1',
+        sectionId: 4,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [0, 0, L],
+        ],
+      },
+    ],
+    sections: [COLUMN_SECTION],
+    materials: [C30],
+    groups: [],
+    supports: [support(7, 1, 'i')],
+    patterns: [
+      {
+        id: 10,
+        name: '柱顶荷载',
+        kind: 'dead',
+        loads: [
+          {
+            kind: 'nodal',
+            member: 1,
+            end: 'j',
+            components: { fx: 1000, fz: -p },
+          },
+        ],
+      },
+    ],
+    loadCases: [{ id: 10, name: '柱顶荷载', patterns: [{ patternId: 10, factor: 1 }] }],
+    // 组合存在但 P-Δ 不叠加：必须进 skippedCombinations（不能静默消失）。
+    loadCombinations: [
+      {
+        id: 11,
+        name: '基本组合',
+        kind: 'fundamental',
+        factors: [{ caseId: 10, factor: 1.2 }],
+      },
+    ],
+    analysisConfig: {
+      type: analysisType,
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+      // 显式参数只为覆盖"文档 → 派生 → IR → 内核"这条转写链。
+      ...(analysisType === 'p-delta' ? { pDelta: { maxIter: 30, tolerance: 1e-8 } } : {}),
+    },
+  }
+}
+
+test('真机：P-Δ 端到端（文档 → 派生 → 求解），放大系数与 1/(1−P/Pcr) 对拍', { skip: SKIP }, async (t) => {
+  const modulePath = FEMRS_PATH
+  if (modulePath === undefined) {
+    t.skip('未找到 femrs 产物')
+    return
+  }
+
+  const ctx = new Context()
+  const workbench = await ctx.plugin(structWorkbenchPlugin)
+  // 走**生产装配路径**：真实插件把自身登记进 ctx.structSolvers（含
+  // supportedAnalysisTypes 转发——插件曾漏转发，导致非静力分析在真实装配下
+  // 全部 no-solver；由 femrs-plugin-assembly.test.ts 守住）。
+  const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: modulePath })
+
+  try {
+    // 先跑同一几何的线性解，作为放大系数的基准。
+    ctx.structAnalysis.open(pDeltaColumnDocument('linear', 0.5))
+    const linear = await ctx.structAnalysis.run()
+    const uLinear = Math.abs(
+      linear.result.cases['柱顶荷载']?.displacements?.[6] ?? Number.NaN,
+    )
+
+    ctx.structAnalysis.open(pDeltaColumnDocument('p-delta', 0.5))
+    const run = await ctx.structAnalysis.run()
+    const pd = run.result.pDelta
+    assert.ok(pd !== undefined, 'P-Δ 结果必须带 pDelta 诊断')
+    assert.equal(pd.converged, true)
+    assert.equal(pd.nearCritical, false)
+    assert.equal(run.result.nonlinear, undefined)
+    assert.equal(run.warnings, undefined)
+
+    // 组合不叠加：文档里的基本组合必须如实记录为跳过。
+    assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合'])
+    assert.match(run.skippedCombinations?.[0]?.reason ?? '', /不按荷载组合叠加/)
+
+    const uPD = Math.abs(run.result.cases['柱顶荷载']?.displacements?.[6] ?? Number.NaN)
+    const ratio = uPD / uLinear
+    // 工程近似 1/(1−0.5) = 2；P-Δ 与精确梁柱解都略低于 2（1.99 量级），
+    // 再加上 Timoshenko 剪切让有效 P/Pcr 略高，按 2% 容差对拍。
+    const error = Math.abs(ratio / 2 - 1)
+    t.diagnostic(
+      `P/Pcr=0.5：u_linear=${uLinear.toExponential(4)} m，u_PΔ=${uPD.toExponential(4)} m，` +
+        `放大=${ratio.toFixed(6)}（1/(1−x)=2，偏差 ${(error * 100).toFixed(3)}%），` +
+        `iterations=${pd.iterations}`,
+    )
+    assert.ok(error < 0.02, `放大系数 ${ratio.toFixed(6)} 与 2 的偏差应 < 2%`)
+
+    // 端力与线性同口径：frame3d 是局部 12 元组（types 与 bases 由求解器逐单元标注）。
+    const endForces = run.result.cases['柱顶荷载']?.localEndForces
+    assert.ok(endForces !== undefined, 'P-Δ 应给出与线性同口径的端力表')
+    assert.deepEqual(endForces.bases, ['local'])
+    assert.deepEqual(endForces.types, ['frame3d'])
+  } finally {
+    await femrs.dispose()
+    await workbench.dispose()
+  }
+})

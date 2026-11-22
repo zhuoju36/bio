@@ -588,6 +588,34 @@ function describeRun(
         )
       }
     }
+  } else if (analysisType === 'p-delta') {
+    const pDelta = run.result.pDelta
+    if (pDelta === undefined) {
+      // 同 nonlinear / time-history：走到这里说明摘要函数之外还有调用路径，如实说明。
+      parts.push(`P-Δ（二阶）分析：求解结果没有 pDelta 字段（${runtime}）`)
+    } else {
+      const lastChange = pDelta.iterationHistory?.at(-1)
+      parts.push(
+        'P-Δ（二阶）分析：' +
+          `几何刚度回代 ${pDelta.iterations} 轮，` +
+          (pDelta.converged
+            ? '已收敛'
+            : '（**未收敛，结果不可用**——位移不是该荷载下的平衡解）') +
+          `，nearCritical=${String(pDelta.nearCritical)}` +
+          (lastChange === undefined
+            ? ''
+            : `，末轮相对位移变化 ${formatNumber(lastChange)}`) +
+          `（${runtime}）`,
+      )
+      // 近临界是"能算但不该用"的关键标记：不能因为 converged=true 就让摘要读者
+      // 以为结果一定可作设计依据。
+      if (pDelta.nearCritical) {
+        parts.push(
+          '二阶效应诊断：**位移放大接近临界，结果精度不足**，' +
+            '建议做屈曲分析确认临界荷载；降低轴压或增大截面后重算',
+        )
+      }
+    }
   } else {
     parts.push(`已求解 ${cases.length} 个工况/组合（${runtime}）`)
   }
@@ -598,13 +626,15 @@ function describeRun(
         ? `参考荷载工况「${run.caseName}」`
         : analysisType === 'nonlinear-static'
           ? `参考荷载工况「${run.caseName}」（几何非线性只按这一条工况加载）`
-          : `本次只解了工况「${run.caseName}」`,
+          : analysisType === 'p-delta'
+            ? `参考荷载工况「${run.caseName}」（P-Δ 二阶只按这一条工况加载）`
+            : `本次只解了工况「${run.caseName}」`,
     )
   }
   if (run.skippedCombinations !== undefined) {
     parts.push(
-      `已跳过 ${run.skippedCombinations.length} 个荷载组合（它们引用了未求解的工况，` +
-        '明细见 skippedCombinations，不是静默丢弃）',
+      `已跳过 ${run.skippedCombinations.length} 个荷载组合（原因见 skippedCombinations：` +
+        '引用了未求解的工况，或该分析类型不按组合叠加；不是静默丢弃）',
     )
   }
   // "没有工况"只对静力是一句告警：模态/屈曲本来就不按工况出结果，cases 为空是契约。
@@ -969,7 +999,8 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       '对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），' +
       '返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/最大端弯矩/最大轴力' +
       '（摘要，不含原始数组），模态给各阶固有频率，屈曲给屈曲因子，时程给 dt/steps/峰值，' +
-      '几何非线性静力给载荷因子/收敛/迭代数与末 3 个残差。' +
+      '几何非线性静力给载荷因子/收敛/迭代数与末 3 个残差，P-Δ 给迭代数/收敛/近临界与末 3 个' +
+      '相对位移变化。' +
       '改了模型之后旧结果即过期，必须重新调用它；本工具不修改文档，可安全重试。',
     parameters: {
       solverId: {
@@ -1032,11 +1063,12 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           analysisType: {
             type: 'string',
             required: true,
-            enum: ['linear', 'nonlinear-static', 'modal', 'buckling', 'time-history'],
+            enum: ['linear', 'nonlinear-static', 'p-delta', 'modal', 'buckling', 'time-history'],
             description:
               '本次求解的分析类型。linear 时其余字段与以前完全一致；' +
               'modal/buckling/time-history 时 cases 为空、结果在对应字段里；' +
-              'nonlinear-static 时 cases 只有一条参考工况、增量/收敛摘要在 nonlinear 里',
+              'nonlinear-static 时 cases 只有一条参考工况、增量/收敛摘要在 nonlinear 里；' +
+              'p-delta 时 cases 只有一条参考工况、迭代/收敛/近临界摘要在 pDelta 里',
           },
           nonlinear: {
             type: 'object',
@@ -1104,6 +1136,40 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
                     description: '内核给出的人读警告（首次失稳步号等）；缺省 = 内核没写文案',
                   },
                 },
+              },
+            },
+          },
+          pDelta: {
+            type: 'object',
+            description:
+              'P-Δ（二阶）摘要（仅 analysisType=p-delta）：只给迭代数、收敛性、近临界标记与' +
+              '末 3 个相对位移变化，**不吐完整迭代史**（逐轮变化率读不出更多结论，还挤上下文）。' +
+              'nearCritical=true 时结果精度不足，必须做屈曲分析确认临界荷载',
+            properties: {
+              iterations: {
+                type: 'number',
+                integer: true,
+                required: true,
+                description: '几何刚度回代轮数（线性解是第 0 轮起点）',
+              },
+              converged: {
+                type: 'boolean',
+                required: true,
+                description: '是否收敛；false 时结果不可用（工作台 run 会直接失败）',
+              },
+              nearCritical: {
+                type: 'boolean',
+                required: true,
+                description:
+                  '是否接近/越过临界荷载；true 时位移放大已逼近 1/(1−P/Pcr)，' +
+                  '结果不可作为设计依据（工作台 run 会返回结果 + warning）',
+              },
+              iterationTail: {
+                type: 'array',
+                required: true,
+                items: { type: 'number' },
+                description:
+                  '末轮迭代的相对位移变化，最多 3 个（收敛诊断用；第 1 项天然可以很大）',
               },
             },
           },
@@ -1227,6 +1293,16 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
               '（完整残差序列不在摘要里）',
           )
         }
+        if (value.pDelta !== undefined) {
+          const pDelta = value.pDelta
+          lines.push(
+            `P-Δ（二阶）：几何刚度回代 ${pDelta.iterations} 轮，` +
+              `${pDelta.converged ? '已收敛' : '未收敛（结果不可用）'}，` +
+              `nearCritical=${pDelta.nearCritical ? 'true（精度不足，需做屈曲分析）' : 'false'}；` +
+              `末轮相对位移变化 ${pDelta.iterationTail.map(formatNumber).join(' → ') || '（无迭代史）'}` +
+              '（完整迭代史不在摘要里）',
+          )
+        }
         for (const item of value.cases) {
           const displacement = describeExtremumPair(item.maxDisplacement, '位移最大值缺失')
           const reaction = describeExtremumPair(item.maxReaction, '反力最大值缺失')
@@ -1251,6 +1327,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       const buckling = bucklingSummaryOf(run, analysisType)
       const timeHistory = timeHistorySummaryOf(run, analysisType)
       const nonlinear = nonlinearSummaryOf(run, analysisType)
+      const pDelta = pDeltaSummaryOf(run, analysisType)
       return {
         solverId: run.solverId,
         inputHash: run.inputHash,
@@ -1268,18 +1345,25 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
         ...(buckling === undefined ? {} : { buckling }),
         ...(timeHistory === undefined ? {} : { timeHistory }),
         ...(nonlinear === undefined ? {} : { nonlinear }),
+        ...(pDelta === undefined ? {} : { pDelta }),
         cases,
       }
     },
   })
 }
 
-type ReportedAnalysisType = 'linear' | 'nonlinear-static' | 'modal' | 'buckling' | 'time-history'
+type ReportedAnalysisType =
+  | 'linear'
+  | 'nonlinear-static'
+  | 'p-delta'
+  | 'modal'
+  | 'buckling'
+  | 'time-history'
 
 /**
  * 工具输出里的分析类型。
  *
- * 只接受已实现的五类：结果由成功求解产生，理论上不可能出现别的值；
+ * 只接受已实现的六类：结果由成功求解产生，理论上不可能出现别的值；
  * 真出现时**显式失败**而不是折成 linear——把 modal 结果标成静力会误导调用方。
  */
 function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
@@ -1287,6 +1371,7 @@ function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
   if (
     type === 'linear' ||
     type === 'nonlinear-static' ||
+    type === 'p-delta' ||
     type === 'modal' ||
     type === 'buckling' ||
     type === 'time-history'
@@ -1295,7 +1380,7 @@ function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
   }
   throw new Error(
     `求解结果的分析类型 ${type} 超出本工具的输出契约` +
-      '（只支持 linear / nonlinear-static / modal / buckling / time-history）：' +
+      '（只支持 linear / nonlinear-static / p-delta / modal / buckling / time-history）：' +
       '这是求解器与工具表不一致，请先更新工具表。',
   )
 }
@@ -1453,6 +1538,48 @@ function nonlinearSummaryOf(
     loadSteps: nonlinear.loadSteps,
     residualTail: [...lastSeries.slice(-NONLINEAR_RESIDUAL_TAIL_LIMIT)],
     ...(instability === undefined ? {} : { instability }),
+  }
+}
+
+/** P-Δ 摘要里迭代史最多给几个点（末轮的最后一个 3 项）。 */
+const PDELTA_ITERATION_TAIL_LIMIT = 3
+
+/**
+ * P-Δ（二阶）摘要；**只给迭代数 / 收敛 / 近临界 / 末 3 个相对位移变化**。
+ *
+ * 完整迭代史是逐轮一个数（`iterations` 个），读不出比"末项是否降到容差量级"
+ * 更多的结论，却会挤占上下文；诊断真正需要的是末轮最后几个变化率。
+ * 与非线性摘要同一分工：`converged=false` 时**仍然如实返回**摘要（不抛错），
+ * 是否把不收敛当失败由编排层决定（`run()` 会直接抛错）。
+ *
+ * `nearCritical` 必须出现在摘要里且与 `converged` 并列：`converged=true` 不等于
+ * "结果可作设计依据"——放大系数逼近 `1/(1−P/Pcr)` 时精度已不足。
+ */
+function pDeltaSummaryOf(
+  run: AnalysisRun,
+  analysisType: ReportedAnalysisType,
+): {
+  iterations: number
+  converged: boolean
+  nearCritical: boolean
+  iterationTail: number[]
+} | undefined {
+  if (analysisType !== 'p-delta') return undefined
+  const pDelta = run.result.pDelta
+  if (pDelta === undefined) {
+    throw new Error(
+      '分析类型是 p-delta，但求解结果没有 pDelta 字段：' +
+        '求解器没有按契约返回迭代 / 收敛信息，请检查求解器实现；' +
+        '这里不会用 0 之类的占位值假装"收敛了"。',
+    )
+  }
+  // 全量迭代史只取末轮最后 3 个：收敛性看最后一项是否降到容差量级。
+  const history = pDelta.iterationHistory ?? []
+  return {
+    iterations: pDelta.iterations,
+    converged: pDelta.converged,
+    nearCritical: pDelta.nearCritical,
+    iterationTail: [...history.slice(-PDELTA_ITERATION_TAIL_LIMIT)],
   }
 }
 

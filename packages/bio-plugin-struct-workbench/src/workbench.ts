@@ -137,7 +137,10 @@ interface SolverInput {
  *  - `modal`：整体特征值问题，质量来自材料密度，与荷载工况无关；
  *  - `buckling`：用**一条参考工况**作参考荷载（临界荷载 ÷ 该工况荷载）；
  *  - `time-history`：一次只跑**一条**工况的时间序列；
- *  - `nonlinear-static`：一次只跑**一条**参考荷载工况，非线性不可叠加。
+ *  - `nonlinear-static`：一次只跑**一条**参考荷载工况，非线性不可叠加；
+ *  - `p-delta`：一次只跑**一条**参考荷载工况。它是线性二阶、但每轮几何刚度
+ *    都依赖该工况的轴力，按组合系数叠加会破坏"几何刚度 ↔ 轴力"的对应关系
+ *    （叠加出来的轴力不对应任何一次迭代的构形），所以与非线性同样处理。
  *
  * 这些类型下组合不会被计算。组合是文档里的正常内容，**不能要求用户先删组合**，
  * 所以编排层把组合从求解输入里摘掉并逐条写进 `skippedCombinations`——
@@ -148,11 +151,13 @@ const NON_STACKING_ANALYSIS_TYPES: readonly AnalysisType[] = [
   'buckling',
   'time-history',
   'nonlinear-static',
+  'p-delta',
 ]
 
 /** 组合因为"分析类型不叠加"被跳过时的统一原因（记录给界面 / 工具表）。 */
 const NON_STACKING_COMBINATION_REASON =
-  '该分析类型不按荷载组合叠加（模态/屈曲用参考工况、时程用单条工况、非线性用参考荷载）'
+  '该分析类型不按荷载组合叠加（模态/屈曲用参考工况、时程用单条工况、' +
+  '非线性/P-Δ 用参考荷载且几何刚度依赖该工况的轴力）'
 
 /**
  * 编排实现。
@@ -730,13 +735,13 @@ export class StructWorkbench implements StructAnalysisService {
     // 交给求解器只会换来"组合引用了未求解的工况"的报错，等于逼用户先删组合；
     // 所以这里过滤掉它们，并**如实记进 AnalysisRun.skippedCombinations**（不静默丢）。
     //
-    // 模态 / 屈曲 / 时程 / 几何非线性静力根本**不按组合叠加**（见
+    // 模态 / 屈曲 / 时程 / 几何非线性静力 / P-Δ 根本**不按组合叠加**（见
     // NON_STACKING_ANALYSIS_TYPES）：它们的 `cases` 里不会出现组合，所以无论
     // 有没有 `caseName`，模型里的每条组合都必须记进 skippedCombinations。
     // 只在这一句里报告是不够的——漏报会让"组合少算了"表现成"结果完整"。
     //
-    // 屈曲的 caseName 含义是"参考荷载工况"，时程与非线性静力的 caseName 含义是
-    // "选这一条工况"（后者的参考荷载只允许一个工况），过滤后正好只把它交给求解器。
+    // 屈曲的 caseName 含义是"参考荷载工况"，时程 / 非线性 / P-Δ 的 caseName 含义是
+    // "选这一条工况"（非线性与 P-Δ 的参考荷载只允许一个工况），过滤后正好只把它交给求解器。
     const solverInput = this.#solverInput(model, options.caseName, analysisType)
 
     // ── 5. 输入哈希 ────────────────────────────────────────────
@@ -792,7 +797,7 @@ export class StructWorkbench implements StructAnalysisService {
     //
     // 组合叠加**不需要在这里判定**：非线性不是线性叠加问题，求解器只返回
     // 一条参考工况（同 modal / 时程），`cases` 里不会出现组合。
-    const nonlinearWarnings: string[] = []
+    const analysisWarnings: string[] = []
     if (analysisType === 'nonlinear-static') {
       const nonlinear = result.nonlinear
       if (nonlinear === undefined) {
@@ -838,7 +843,7 @@ export class StructWorkbench implements StructAnalysisService {
       }
       if (nonlinear.snapThroughSuspected === undefined) {
         // 旧内核没有稳定性诊断。缺省 = 未知：不能静默当成安全，也不能猜 false。
-        nonlinearWarnings.push(
+        analysisWarnings.push(
           '当前内核不提供稳定性诊断，无法确认结果是否落在跳跃后分支：' +
             '求解器没有返回 snapThroughSuspected（旧内核产物）。' +
             '不能把这份结果当作"已确认稳定"；请升级内核，或改用位移控制 / 屈曲分析复核。',
@@ -846,7 +851,7 @@ export class StructWorkbench implements StructAnalysisService {
       } else if (nonlinear.instabilityDetected === true) {
         // 路径连续、没有换支（位移控制越过极限点后的峰后段）：结果可以返回，
         // 但必须告诉用户"这已经是峰后（软化/不稳定）构形"。
-        nonlinearWarnings.push(
+        analysisWarnings.push(
           '已越过极限点，当前为峰后段：加载路径连续、未换支' +
             '（snapThroughSuspected=false），但切线刚度在加载过程中出现负主元，' +
             '位移/内力对应峰后（软化/不稳定）构形；用于设计前应复核承载力与稳定性，' +
@@ -854,7 +859,49 @@ export class StructWorkbench implements StructAnalysisService {
         )
       }
       if (nonlinear.instabilityWarning !== undefined) {
-        nonlinearWarnings.push(nonlinear.instabilityWarning)
+        analysisWarnings.push(nonlinear.instabilityWarning)
+      }
+    }
+
+    // ── 7c. P-Δ：不收敛当作失败，近临界返回结果 + 警告 ──────────
+    // 与非线性同一立场：`converged=false` 的位移只是"最后一轮值"，不是平衡解。
+    // 一旦被缓存成"这份荷载下的二阶解"，用户看到的就是一份完整却错误的结果。
+    //
+    // `nearCritical=true` 与不收敛不同：结果仍然收敛，但位移放大已逼近
+    // `1/(1−P/Pcr)` 的渐近段（内核在 `P/Pcr ≳ 0.6`、负主元或放大突然增大时置位），
+    // 精度不足以做设计。此时**返回结果并带警告**，让用户能查看放大后的位移、
+    // 同时被明确要求做屈曲分析确认临界荷载。
+    if (analysisType === 'p-delta') {
+      const pDelta = result.pDelta
+      if (pDelta === undefined) {
+        throw new Error(
+          `分析类型是 p-delta，但求解器 ${solver.solverId} 没有返回 pDelta 字段：` +
+            '求解器没有按契约返回迭代 / 收敛信息，结果无法判定是否收敛，因此不缓存。',
+        )
+      }
+      if (!pDelta.converged) {
+        // 末轮相对位移变化是"卡在哪一轮"的直接证据；缺失时如实写"未知"。
+        const lastChange = pDelta.iterationHistory?.at(-1)
+        throw new Error(
+          'P-Δ（二阶）分析未收敛，结果不可用：' +
+            `几何刚度回代 ${pDelta.iterations} 轮，` +
+            `末轮相对位移变化 ${lastChange === undefined ? '未知' : lastChange.toExponential(3)}，` +
+            `nearCritical=${String(pDelta.nearCritical)}。` +
+            '可能原因：① 迭代上限太小（增大 analysisOptions.pDelta.maxIter）；' +
+            '② 容差过严（检查 analysisOptions.pDelta.tolerance）；' +
+            '③ 结构接近或越过临界荷载（P/Pcr → 1），切线刚度不再正定。' +
+            '建议先做线性特征值屈曲分析确认临界荷载；若已接近临界，' +
+            '降低轴压或增大截面后重算，或改用 nonlinear-static 做大位移分析。' +
+            '不会把未收敛的位移当成该荷载下的二阶解缓存。',
+        )
+      }
+      if (pDelta.nearCritical) {
+        analysisWarnings.push(
+          '位移放大接近临界，结果精度不足，建议做屈曲分析确认临界荷载。' +
+            `（P-Δ 迭代 ${pDelta.iterations} 轮收敛，但内核判定 nearCritical=true；` +
+            '此结果不得直接用于设计，应降低轴压或增大截面后重算，' +
+            '必要时改用 nonlinear-static 做大位移分析。）',
+        )
       }
     }
 
@@ -882,7 +929,7 @@ export class StructWorkbench implements StructAnalysisService {
         ? { skippedCombinations: solverInput.skippedCombinations }
         : {}),
       // 结果可用但力学前提被突破时如实带出（缺省 = 没有警告，不是空数组）。
-      ...(nonlinearWarnings.length > 0 ? { warnings: nonlinearWarnings } : {}),
+      ...(analysisWarnings.length > 0 ? { warnings: analysisWarnings } : {}),
     }
 
     // 本次求解已经覆盖到当前文档，纵向失效标记可以清了；
@@ -968,7 +1015,7 @@ export class StructWorkbench implements StructAnalysisService {
    *    - 给了 `caseName`：只保留该工况，并**滤掉**引用了其他工况的组合——
    *      它们交出去只会让求解器报"组合引用了未求解的工况"，等于逼用户先删组合。
    *      滤掉的组合连原因一起返回，由调用方写进 `AnalysisRun.skippedCombinations`。
-   *  - **不按组合叠加的类型**（{@link NON_STACKING_ANALYSIS_TYPES}）：
+   *  - **不按组合叠加的类型**（{@link NON_STACKING_ANALYSIS_TYPES}，含 p-delta）：
    *    组合一律不交给求解器，**无论是否给 `caseName`**；模型里的每条组合都带
    *    {@link NON_STACKING_COMBINATION_REASON} 记进 `skippedCombinations`。
    *    这类分析的结果里本来就不会出现组合，不报告就等于"组合静默消失"。

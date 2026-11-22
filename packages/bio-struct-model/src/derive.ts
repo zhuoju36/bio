@@ -1277,6 +1277,9 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
  *  - **梁 / 柱 → `frame3d`**（两结点空间刚架，Timoshenko 默认）；
  *    分析类型是 `nonlinear-static` 时改用 **`frame3d-corotational`**（共旋单元，
  *    几何非线性：平衡在变形后构形上迭代）；
+ *    **`p-delta` 仍用线性 `frame3d`**：二阶效应由求解器按轴力迭代几何刚度
+ *    `K_g` 得到，派生不应该换成共旋单元——共旋单元的切线是给 Newton 大位移
+ *    路径用的，拿去跑 P-Δ 会得到另一条分析路径的结果（内核也会明确拒绝）；
  *  - **板 / 墙 → `shell4`**（femrs 内核有 4 结点平壳：Q4 膜 + MITC4 板弯曲，
  *    每结点 6 自由度）。壳需要 4 个结点，所以板/墙构件必须给 `corners`
  *    四角点（见 {@link shellCorners}）与带 `params.thickness` 的截面；
@@ -1392,7 +1395,12 @@ export const DEFAULT_RULES: DerivationRules = {
   //             按坐标继续合并结点、`k1..k6` 写进 props。没有 Link 的文档 IR 逐位
   //             不变（旧文档的 inputHash 不受影响）；有 Link 的文档单元集合与
   //             输入哈希都变了，旧结果必须过期。
-  fingerprint: 'default/v17',
+  //  v17 → v18：文档层 **P-Δ 迭代参数**（`analysisConfig.pDelta`）转写进 IR 的
+  //             `analysisOptions.pDelta`；p-delta 文档的 IR 多出这一字段（只在
+  //             用户真的给了参数时写），输入哈希随之改变。梁/柱在 p-delta 下仍是
+  //             **线性 `frame3d`**（几何刚度由求解器按轴力迭代），没有 Link/参数
+  //             的旧文档 IR 逐位不变。
+  fingerprint: 'default/v18',
 }
 
 /** 派生结果。 */
@@ -4101,12 +4109,18 @@ export function deriveAnalysisModel(
   // 缺省值（`DEFAULT_NONLINEAR`），而文档层 `AnalysisConfig` 没有对应字段。
   // 写一组等于缺省的显式值不会改变求解结果，只会让每个非线性文档的 IR 多出三个字段。
   // 等文档层补上"载荷步数/迭代上限/容差"后，这里改为从文档读取。
+  //
+  // p-delta 同理：文档层 `AnalysisConfig.pDelta` 只写**用户真的给了**的参数
+  // （缺省整个字段不写，求解器读 `DEFAULT_PDELTA`）。这与 nonlinear 的
+  // "缺省不进 IR"一致，保证"没特别要求"与"显式抄一遍缺省值"不产生两个哈希。
   const analysisOptions =
     declaredAnalysisType === 'modal' || declaredAnalysisType === 'buckling'
       ? { numModes: DEFAULT_MODAL_COUNT }
       : declaredAnalysisType === 'time-history'
         ? { timeHistory: timeHistoryOptions(model.analysisConfig) }
-        : undefined
+        : declaredAnalysisType === 'p-delta'
+          ? pDeltaAnalysisOptions(model.analysisConfig)
+          : undefined
 
   // ── 几何非线性下的板 / 墙：仍然是线性壳 ────────────────────────
   // 内核的 Newton 路径只调 `tangent`，`geometric_stiffness` 仅用于屈曲；
@@ -4240,6 +4254,66 @@ function timeHistoryOptions(
     )
   }
   return { dt, steps }
+}
+
+/**
+ * 派生 P-Δ 分析的迭代参数：**只转写文档真的给了的项**。
+ *
+ * 与 `timeHistoryOptions` 的分工不同：时程的 dt/steps 无缺省（必须显式给出），
+ * 而 P-Δ 的两项都有 IR 契约里的缺省值（`DEFAULT_PDELTA`：20 / 1e-6）。
+ * 因此：
+ *  - `analysisConfig.pDelta` 整个缺省 / 空对象 → 返回 `undefined`，IR 不写
+ *    `analysisOptions`（求解器读缺省值）；
+ *  - 只给一项时只写那一项，另一项仍由求解器按缺省处理。
+ *
+ * 这样"没特别要求"与"显式抄一遍缺省值"不会产生两个 inputHash，
+ * 而用户真的改了参数时 IR 与哈希都会变（旧结果正确失效）。
+ *
+ * 非法值在这里显式失败，不交给求解器猜：`maxIter` 非正整数会让内核少迭代、
+ * `tolerance` 非正/非有限会让收敛判据失效，返回一份"看起来跑完了"的结果。
+ */
+function pDeltaAnalysisOptions(
+  config: AnalysisConfig | undefined,
+): { pDelta: { maxIter?: number; tolerance?: number } } | undefined {
+  // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束，按 unknown 逐项检查。
+  const settings: unknown = config?.pDelta
+  if (settings === undefined || settings === null) return undefined
+  if (!isRecord(settings)) {
+    throw new Error(
+      `analysis-pdelta-invalid: analysisConfig.pDelta=${describeValue(settings)} 非法：` +
+        '必须是对象 { maxIter?（≥ 1 的整数）, tolerance?（正的有限数） }，或整个省略以使用缺省值。',
+    )
+  }
+  const rawMaxIter: unknown = settings['maxIter']
+  const rawTolerance: unknown = settings['tolerance']
+  if (rawMaxIter !== undefined) {
+    if (typeof rawMaxIter !== 'number' || !Number.isInteger(rawMaxIter) || rawMaxIter < 1) {
+      throw new Error(
+        `analysis-pdelta-max-iter-invalid: analysisConfig.pDelta.maxIter=${describeValue(rawMaxIter)} 非法：` +
+          '必须是 ≥ 1 的整数（几何刚度回代的最大轮数）；0 / 负数 / 小数 / NaN 都无法定义迭代。',
+      )
+    }
+  }
+  if (rawTolerance !== undefined) {
+    if (
+      typeof rawTolerance !== 'number' ||
+      !Number.isFinite(rawTolerance) ||
+      rawTolerance <= 0
+    ) {
+      throw new Error(
+        `analysis-pdelta-tolerance-invalid: analysisConfig.pDelta.tolerance=${describeValue(rawTolerance)} 非法：` +
+          '必须是正的有限数（相对位移收敛容差）；0 / 负数 / NaN / Infinity 会让收敛判据失效。',
+      )
+    }
+  }
+  // 空对象与"缺省"同义：为它写一个空的 analysisOptions.pDelta 只会白改哈希。
+  if (rawMaxIter === undefined && rawTolerance === undefined) return undefined
+  return {
+    pDelta: {
+      ...(rawMaxIter === undefined ? {} : { maxIter: rawMaxIter }),
+      ...(rawTolerance === undefined ? {} : { tolerance: rawTolerance }),
+    },
+  }
 }
 
 /** 单个 Rayleigh 系数：缺省 0；给出时必须有限且 ≥ 0。 */

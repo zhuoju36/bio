@@ -55,9 +55,48 @@ export interface FemrsStaticResult {
   readonly elementIds?: Uint32Array
 }
 
+/**
+ * **P-Δ（二阶）分析结果**（`solvePDelta`；对应内核 `solve_p_delta`）。
+ *
+ * 字段与 {@link FemrsStaticResult} 对齐（位移 / 反力 / 弹簧反力 / 端力三件套），
+ * 外加几何刚度回代的迭代诊断。端力口径与线性路径**相同**：
+ * `frame3d` 是局部 12 元组、`shell4` / `link` 是全局节点分量
+ * （内核 `finalize` 用同一个 `local_end_forces`），所以 bio 侧按线性路径标注。
+ */
+export interface FemrsPDeltaResult {
+  /** 最终（或最后一轮稳定）构形的全局位移，长度 = 总自由度数。 */
+  readonly displacements: Float64Array
+  /** 支座反力（含 `K_g·u` 项），长度 = 总自由度数。 */
+  readonly reactions: Float64Array
+  /** 弹簧反力 `k·u`（与位移同号 = 结构作用在地面上；仅弹簧自由度非零）。 */
+  readonly springForces: Float64Array
+  /**
+   * 逐单元端力（CSR values，顺序 = `Model::elements`；口径与线性路径相同）。
+   *
+   * 由最终位移恢复：一阶弹性端力 `K_L·u` **加上**几何刚度项 `K_g(u)·u`。
+   * 轴力与一阶相同，弯矩/剪力是二阶值。
+   */
+  readonly elementForces: Float64Array
+  /** 端力偏移量（长度 = 单元数 + 1，首元素恒为 0）。 */
+  readonly elementForceOffsets: Uint32Array
+  /** 单元编号（顺序 = 内核 `Model::elements`）。 */
+  readonly elementIds: Uint32Array
+  /** 实际执行的几何刚度回代轮数。 */
+  readonly iterations: number
+  /** 是否收敛；false 时位移是最后一轮值，**不能当平衡解用**。 */
+  readonly converged: boolean
+  /** 是否接近临界荷载（位移放大异常大或迭代不收敛）；true 时结果不可用于设计。 */
+  readonly nearCritical: boolean
+  /**
+   * 每轮迭代的位移相对变化 `‖u_k − u_{k−1}‖/‖u_k‖`（诊断，长度 = {@link iterations}）。
+   *
+   * 第 1 项天然可以很大（相对线性解的一次修正），**收敛性看最后一项**。
+   */
+  readonly iterationHistory: Float64Array
+}
+
 /** 模态分析结果（`solveModal`；对应内核 `solve_modal_js`）。 */
-export interface FemrsModalResult {
-  /** 固有频率（Hz，升序）。 */
+export interface FemrsModalResult {  /** 固有频率（Hz，升序）。 */
   readonly frequencies: Float64Array
   /** 特征值 `λ = ω²`（rad²/s²），与频率一一对应。 */
   readonly eigenvalues: Float64Array
@@ -431,6 +470,24 @@ export interface FemrsModel {
     maxIter: number,
     tolerance: number,
   ): FemrsNonlinearResult
+  /**
+   * **P-Δ（二阶）分析**（线性单元 + 几何刚度 `K_g` 迭代）；
+   * 对应内核 `solve_p_delta`（JS 名 `solvePDelta`）。
+   *
+   * 与 `solveNonlinear` 是两条不同的路径：
+   *  - `solvePDelta`：小转角假设，平衡写在**未变形构形**上，把二阶效应压缩成
+   *    "轴力对横向刚度的折减"（`K_t = K_L + K_g`）；线性单元（`frame3d` /
+   *    `shell4` / `link`）都可用于此路径，端力口径与线性结果相同；
+   *  - `solveNonlinear`：共旋单元 + Newton，平衡写在**变形后构形**上。
+   *
+   * 参数语义：`maxIter` 为 `0` → 内核缺省 20；`tolerance ≤ 0` → 缺省 1e-6。
+   * 迭代次数用尽时**不报错**：返回最后一轮结果并置 `converged = false`；
+   * 切线刚度失稳时提前停止并置 `nearCritical = true`。调用方必须读这两个标记。
+   *
+   * ⚠️ 内核 `solve_p_delta(model, loads, opts)` **没有重力参数**：自重不会自动
+   * 进入线性基准解或轴力，适配层遇到 `gravity ≠ 0` 时显式拒绝。
+   */
+  solvePDelta(maxIter: number, tolerance: number): FemrsPDeltaResult
   /**
    * 添加**时程荷载模式**（瞬态分析用）；对应内核 `add_pattern`（JS 名 `addPattern`）。
    *

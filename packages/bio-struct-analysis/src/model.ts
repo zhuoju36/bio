@@ -356,10 +356,22 @@ export const DEFAULT_NONLINEAR = {
 } as const
 
 /**
+ * P-Δ（二阶）分析的迭代参数缺省值。
+ *
+ * 与内核 `fem-core/src/pdelta.rs` 的 `PDeltaOptions::default()` 对齐
+ * （wasm 入口 `solvePDelta` 也按 `max_iter = 0 → 20`、`tolerance ≤ 0 → 1e-6`
+ * 解释），目的是让"bio 缺省"与"直接调内核缺省"给出同一轮迭代序列。
+ */
+export const DEFAULT_PDELTA = {
+  maxIter: 20,
+  tolerance: 1e-6,
+} as const
+
+/**
  * 分析类型相关的参数。
  *
  * 模态 / 屈曲用得到模态数、时程分析用得到积分参数、几何非线性静力用得到
- * 增量与收敛参数；线性静力没有参数。
+ * 增量与收敛参数、P-Δ 用得到几何刚度回代参数；线性静力没有参数。
  *
  * ⚠️ 它必须进 **IR**（而不是只存在文档层）：模态阶数与积分步长会改变结果，
  * 按 `hashAnalysisModel` 的口径它们就该改变输入哈希，否则"多算两阶 / 少算两阶"、
@@ -385,6 +397,25 @@ export interface AnalysisOptions {
    * 看起来"跑完了"的结果，实际没有收敛到应有精度。
    */
   readonly nonlinear?: NonlinearSettings
+  /**
+   * P-Δ（二阶）分析的几何刚度回代参数；只在 `analysisType: 'p-delta'` 时生效。
+   *
+   * 两项都**决定结果**（迭代上限决定会不会提前放弃、容差决定收敛到哪一轮），
+   * 因此必须进 IR、进 `inputHash`：否则"用哪组参数算的"会变成藏在代码里的默认值。
+   *
+   * 整个字段缺省**合法**：用 {@link DEFAULT_PDELTA}（20 / 1e-6），与内核
+   * `PDeltaOptions::default()` 同口径。但**参数本身非法**（`maxIter` 非正整数、
+   * `tolerance` 非正/非有限）是 error——那会让内核少迭代或按 NaN 判收敛，
+   * 返回一份"看起来跑完了"的结果。
+   *
+   * 给出但分析类型不是 p-delta 时，校验报 warning（无意义，不阻断）。
+   */
+  readonly pDelta?: {
+    /** 几何刚度回代的最大迭代轮数，必须是 ≥ 1 的整数；缺省 {@link DEFAULT_PDELTA}.maxIter。 */
+    readonly maxIter?: number
+    /** 相对位移收敛容差 `‖u_k − u_{k−1}‖/‖u_k‖`，必须是正的有限数；缺省 1e-6。 */
+    readonly tolerance?: number
+  }
   /**
    * 时程分析的积分参数；`analysisType: 'time-history'` 时**必填**。
    *

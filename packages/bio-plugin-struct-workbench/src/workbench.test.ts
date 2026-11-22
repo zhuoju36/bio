@@ -1762,8 +1762,8 @@ test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只�
     ['frame3d-corotational'],
     'nonlinear-static 必须派生共旋单元（线性 frame3d 会把大位移算成线性解）',
   )
-  // 指纹已升到 v17：单元类型随分析类型变化、Link 进入派生，旧缓存必须失效。
-  assert.equal(run.derivedFingerprint, 'default/v17')
+  // 指纹已升到 v18：P-Δ 迭代参数进入 IR，旧缓存必须失效。
+  assert.equal(run.derivedFingerprint, 'default/v18')
 })
 
 test('run：nonlinear-static 带 2 条组合且不传 caseName → skippedCombinations 两条、不交给求解器', async () => {
@@ -1933,4 +1933,207 @@ test('run：nonlinear-static 但求解器没返回 nonlinear 字段 → 显式�
   workbench.open(nonlinearDocument())
 
   await assert.rejects(workbench.run(), /没有返回 nonlinear/)
+})
+
+/* ────────────────── P-Δ（p-delta）编排 ────────────────── */
+
+const PDELTA_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+  type: 'p-delta',
+  discretization: { segmentsPerMember: 1 },
+  assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+}
+
+/** 一份能通过 P-Δ IR 校验的文档：一条工况、只有结点集中力、无自重。 */
+function pDeltaDocument(): ProjectDocument {
+  return beamDocument({
+    nextId: 6,
+    patterns: [
+      {
+        id: 5,
+        name: '端部力',
+        kind: 'dead',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+      },
+    ],
+    loadCases: [{ id: 5, name: '端部力', patterns: [{ patternId: 5, factor: 1 }] }],
+    loadCombinations: [],
+    analysisConfig: PDELTA_ANALYSIS_CONFIG,
+  })
+}
+
+/** 同一份 P-Δ 文档，但带两条组合（P-Δ 不叠加，必须进 skippedCombinations）。 */
+function pDeltaDocumentWithCombinations(): ProjectDocument {
+  return {
+    ...pDeltaDocument(),
+    nextId: 8,
+    loadCombinations: [
+      { id: 6, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 5, factor: 1.2 }] },
+      { id: 7, name: '标准组合', kind: 'characteristic', factors: [{ caseId: 5, factor: 1.0 }] },
+    ],
+  }
+}
+
+/** P-Δ 结果替身：一条参考工况 + 几何刚度回代诊断。 */
+function pDeltaSolveResult(
+  solverId: string,
+  overrides: {
+    readonly converged?: boolean
+    readonly iterations?: number
+    readonly nearCritical?: boolean
+    readonly lastChange?: number
+  } = {},
+): SolveResult {
+  const converged = overrides.converged ?? true
+  const iterations = overrides.iterations ?? 3
+  const lastChange = overrides.lastChange ?? 1e-7
+  return {
+    cases: {
+      端部力: {
+        displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.02 : 0)),
+      },
+    },
+    pDelta: {
+      iterations,
+      converged,
+      nearCritical: overrides.nearCritical ?? false,
+      iterationHistory: Array.from({ length: iterations }, (_, index) =>
+        index === iterations - 1 ? lastChange : 0.05,
+      ),
+    },
+    provenance: {
+      solverId,
+      solverVersion: '9.9.9-test',
+      inputHash: 'pdelta-input',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }
+}
+
+function pDeltaSolver(
+  solve: () => Promise<SolveResult>,
+  supportedTypes: readonly string[] = ['frame3d'],
+): ReturnType<typeof fakeSolver> {
+  return fakeSolver({
+    solverId: 'pdelta-solver',
+    supportedTypes,
+    supportedAnalysisTypes: ['linear', 'p-delta'],
+    solve,
+  })
+}
+
+test('run：p-delta 走同一条管线，返回 pDelta、cases 只有一条参考工况，派生仍用线性 frame3d', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = pDeltaSolver(async () => pDeltaSolveResult('pdelta-solver'))
+  solvers.register(solver)
+  workbench.open(pDeltaDocument())
+
+  const run = await workbench.run()
+
+  assert.equal(run.analysisType, 'p-delta')
+  assert.ok(run.result.pDelta, '应缓存 P-Δ 诊断')
+  assert.equal(run.result.pDelta.iterations, 3)
+  assert.equal(run.result.pDelta.converged, true)
+  assert.equal(run.result.pDelta.nearCritical, false)
+  assert.equal(run.result.nonlinear, undefined, 'P-Δ 不是 nonlinear-static')
+  assert.deepEqual(Object.keys(run.result.cases), ['端部力'], 'P-Δ 不按工况叠加')
+  assert.equal(resultChanged.length, 1)
+  assert.equal(run.warnings, undefined, '稳定且远离临界时不应凭空产生警告')
+
+  // 派生：p-delta 仍用线性单元（不是共旋单元），参数缺省时不写 analysisOptions。
+  const passed = solver.calls[0]!.model
+  assert.equal(passed.analysisType, 'p-delta')
+  assert.deepEqual(
+    passed.elements.map((element) => element.type),
+    ['frame3d'],
+    'P-Δ 的几何刚度由求解器迭代，不派生共旋单元',
+  )
+  assert.equal(passed.analysisOptions, undefined, '缺省参数由求解器按 DEFAULT_PDELTA 给')
+  assert.equal(run.derivedFingerprint, 'default/v18')
+})
+
+test('run：p-delta 带 2 条组合 → skippedCombinations 两条、组合不交给求解器', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = pDeltaSolver(async () => pDeltaSolveResult('pdelta-solver'))
+  solvers.register(solver)
+  workbench.open(pDeltaDocumentWithCombinations())
+
+  const run = await workbench.run()
+
+  assert.deepEqual(
+    run.skippedCombinations?.map((item) => item.name),
+    ['基本组合', '标准组合'],
+  )
+  for (const skipped of run.skippedCombinations ?? []) {
+    assert.match(skipped.reason, /不按荷载组合叠加/)
+  }
+  assert.deepEqual(
+    solver.calls[0]!.model.combinations,
+    [],
+    '不叠加的类型不能把组合交给求解器（否则会被误以为算了组合）',
+  )
+})
+
+test('run：p-delta 不收敛 → 显式失败（消息含迭代数 / 末轮变化 / 可操作建议，不缓存）', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = pDeltaSolver(async () =>
+    pDeltaSolveResult('pdelta-solver', {
+      converged: false,
+      iterations: 20,
+      nearCritical: true,
+      lastChange: 0.4,
+    }),
+  )
+  solvers.register(solver)
+  workbench.open(pDeltaDocument())
+
+  await assert.rejects(workbench.run(), (error: unknown) => {
+    const message = String(error)
+    assert.match(message, /P-Δ（二阶）分析未收敛/)
+    assert.match(message, /20 轮/)
+    assert.match(message, /4\.000e-1/, '末轮相对位移变化是诊断收敛的关键')
+    assert.match(message, /maxIter/)
+    assert.match(message, /屈曲分析/)
+    return true
+  })
+  assert.equal(resultChanged.length, 0, '失败不得发 result-changed')
+  assert.equal(workbench.result(), undefined, '失败不得缓存结果')
+})
+
+test('run：p-delta converged=true 但 nearCritical=true → 返回结果 + warnings', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = pDeltaSolver(async () =>
+    pDeltaSolveResult('pdelta-solver', { nearCritical: true, iterations: 6, lastChange: 1e-5 }),
+  )
+  solvers.register(solver)
+  workbench.open(pDeltaDocument())
+
+  const run = await workbench.run()
+
+  assert.equal(run.result.pDelta?.converged, true)
+  assert.equal(run.result.pDelta?.nearCritical, true)
+  assert.equal(run.warnings?.length, 1)
+  assert.match(run.warnings?.[0] ?? '', /位移放大接近临界/)
+  assert.match(run.warnings?.[0] ?? '', /结果精度不足/)
+  assert.match(run.warnings?.[0] ?? '', /屈曲分析确认临界荷载/)
+  assert.equal(resultChanged.length, 1, '近临界仍返回结果（供查看放大后的位移）并发事件')
+  assert.equal(workbench.result(), run)
+})
+
+test('run：p-delta 但求解器没返回 pDelta 字段 → 显式失败（契约不一致）', async () => {
+  const { workbench, solvers } = createHarness()
+  const solver = pDeltaSolver(async () => ({
+    cases: { 端部力: { displacements: new Float64Array(12) } },
+    provenance: {
+      solverId: 'pdelta-solver',
+      solverVersion: '9.9.9-test',
+      inputHash: 'pdelta-input',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  }))
+  solvers.register(solver)
+  workbench.open(pDeltaDocument())
+
+  await assert.rejects(workbench.run(), /没有返回 pDelta/)
 })

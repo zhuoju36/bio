@@ -418,6 +418,42 @@ export interface NonlinearOutcome {
 }
 
 /**
+ * P-Δ（二阶）分析结果（`analysisType: 'p-delta'`）。
+ *
+ * P-Δ 的力学假定是**线性单元 + 几何刚度 `K_g` 迭代**（平衡写在未变形构形上），
+ * 与 `nonlinear-static`（共旋单元 + Newton，平衡写在变形后构形上）是两条路径，
+ * 不能互相替代。位移 / 反力 / 端力与线性静力**同口径**（端力是 frame3d 的
+ * 局部 12 元组），只是端力里多了 `K_g·u` 的二阶项。
+ *
+ * 它和几何非线性一样是"一次加载到参考荷载"的结果，**不按工况组合叠加**：
+ * `cases` 里只放一条参考工况（与 `nonlinear-static` 一致）。
+ *
+ * `converged === false` 时结果**仍然返回**（位移与迭代史有诊断价值），
+ * 由编排层决定是否当作失败（工作台 `run()` 会抛错）。
+ */
+export interface PDeltaOutcome {
+  /** 实际执行的几何刚度回代轮数（线性解是第 0 轮起点）。 */
+  readonly iterations: number
+  /** 是否收敛（自由自由度位移的相对变化小于容差）。 */
+  readonly converged: boolean
+  /**
+   * 接近临界荷载：位移放大异常大或迭代不收敛。
+   *
+   * 为 `true` 时结果**不可作为设计依据**：P-Δ 的迭代在 `P/P_cr → 1` 时必然恶化，
+   * 越过临界值后切线刚度不再正定，迭代格式失去意义。必须对同一工况做屈曲分析
+   * 确认临界荷载，或降低轴压后重算。
+   */
+  readonly nearCritical: boolean
+  /**
+   * 每轮迭代的位移相对变化 `‖u_k − u_{k−1}‖/‖u_k‖`（诊断，长度 = {@link iterations}）。
+   *
+   * 第 1 项天然可以很大（那是相对线性解的一次 P-Δ 修正，量级 ≈ `P/P_cr`），
+   * **收敛性看最后一项**。整条历史只适合程序化诊断，工具摘要只给末 3 个。
+   */
+  readonly iterationHistory?: readonly number[]
+}
+
+/**
  * 求解结果。
  *
  * 按**工况名 / 组合名**索引。线性静力下，组合结果由各工况结果**叠加**得到
@@ -450,6 +486,14 @@ export interface SolveResult {
    * `nonlinear` 补充增量步、迭代数、收敛标记与残差历史。
    */
   readonly nonlinear?: NonlinearOutcome
+  /**
+   * P-Δ（二阶）结果；仅当模型 `analysisType === 'p-delta'` 时给出。
+   *
+   * `cases` 里同时给一条参考工况的位移 / 反力 / **局部**端力（`localEndForces`，
+   * 与线性静力同口径），`pDelta` 补充迭代轮数、收敛标记与近临界标记。
+   * 与 `nonlinear-static` 一样，结果**不按组合叠加**。
+   */
+  readonly pDelta?: PDeltaOutcome
   /** 溯源信息。 */
   readonly provenance: Provenance
 }
