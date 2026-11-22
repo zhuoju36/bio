@@ -257,15 +257,28 @@ export class StructWorkbench implements StructAnalysisService {
    * `derived` 缓存与依赖图。这里直接调纯派生函数，store 的文档、命令栈、
    * 派生缓存、依赖图都不变，也不发事件。
    *
-   * 派生失败时不抛：未打开文档或派生不出来（悬空引用、缺截面、几何退化）
-   * 都返回 `undefined`。只读查询不该因为"当前文档坏到派生不了"而把调用方炸掉，
+   * **校验口径与 `run()` 一致**：文档有 error 级问题、派生失败、或派生出的 IR
+   * 不自洽时都返回 `undefined`（`run()` 在这三处都会拒绝求解，没通过校验的
+   * 派生结果不该从只读出口"看起来可用"）。校验本身是纯函数，只读快照。
+   *
+   * 失败时不抛：未打开文档或上述任一关卡不通过都返回 `undefined`。
+   * 只读查询不该因为"当前文档坏到派生不了"而把调用方炸掉，
    * 与 `result()` / `stale` 对坏文档的处理同一口径。
    */
   derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined {
-    if (this.#store === undefined) return undefined
+    const store = this.#store
+    if (store === undefined) return undefined
     try {
+      if (this.check().issues.some((issue) => issue.severity === 'error')) return undefined
       // 纯派生：不经过 `store.derive()`（它会写派生缓存并重建依赖图）。
-      const derived = deriveAnalysisModel(this.#store.snapshot(), this.#store.rules)
+      const derived = deriveAnalysisModel(store.snapshot(), store.rules)
+      if (
+        validateAnalysisModel(derived.model).issues.some(
+          (issue) => issue.severity !== 'warning',
+        )
+      ) {
+        return undefined
+      }
       return { model: derived.model, fingerprint: derived.fingerprint }
     } catch {
       return undefined

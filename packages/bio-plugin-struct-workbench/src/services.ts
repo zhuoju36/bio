@@ -355,8 +355,8 @@ export interface StructAnalysisService {
    * 本方法返回派生后的分析模型 IR 与规则指纹。需要结果绑定的输入哈希请用
    * `run()` / `result()`，因为哈希只在求解管线里与结果一起产生。
    *
-   * @returns 未打开文档、或派生失败（悬空引用 / 缺截面 / 几何退化等，
-   *          与 `run()` 的派生步骤同口径）时返回 `undefined`，**不抛异常**。
+   * @returns 未打开文档、文档存在 `error` 级问题、派生失败、或派生出的 IR
+   *          不自洽时返回 `undefined`（与 `run()` 的三道校验同口径），**不抛异常**。
    */
   derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined
 

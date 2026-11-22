@@ -364,14 +364,21 @@ test('derivedModel：纯读出口——现算、不发事件、不进命令栈�
   assert.deepEqual(workbench.derivedModel(), derived)
 })
 
-test('derivedModel：未打开 / 派生失败时返回 undefined，不抛异常', () => {
+test('derivedModel：未打开 / 校验失败时返回 undefined，不抛异常', () => {
   const { workbench } = createHarness()
   assert.equal(workbench.derivedModel(), undefined, '未打开文档时没有派生结果')
 
   workbench.open(beamDocument())
   assert.ok(workbench.derivedModel() !== undefined)
 
-  // 清掉截面引用 → 派生失败。查询入口不该把调用方炸掉（与 result()/stale 同口径）。
+  // 文档 error 级问题（负 E）：几何仍能派生，但没通过校验，不应从只读出口
+  // "看起来可用"——与 run() 的文档检查同口径。
+  workbench.edit((store) => store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 }))
+  assert.equal(workbench.derivedModel(), undefined)
+  workbench.edit((store) => store.updateMaterial(3, MATERIAL))
+  assert.ok(workbench.derivedModel() !== undefined, '修回输入后派生结果恢复')
+
+  // 清掉截面引用 → 派生失败。
   workbench.edit((store) => store.setSection(1, undefined))
   assert.equal(workbench.derivedModel(), undefined)
 })
