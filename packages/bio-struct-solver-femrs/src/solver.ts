@@ -31,6 +31,7 @@ import type {
   CaseResult,
   ElementEndForceBasis,
   ElementLocalEndForces,
+  ElementTemperature,
   LocalEndForcesOmission,
   ModalOutcome,
   NonlinearOutcome,
@@ -425,7 +426,7 @@ export class FemrsSolver implements StructSolverService {
     const femrsModel = new module.FemModel(model.dofs)
     this.#buildGeometry(femrsModel, model, reference)
     this.#applyRestraints(femrsModel, model, 'linear')
-    this.#applyLoads(femrsModel, reference)
+    this.#applyLoads(femrsModel, model, reference)
 
     const result = femrsModel.solveBuckling(numModes)
     return bucklingOutcomeOf(result)
@@ -546,7 +547,7 @@ export class FemrsSolver implements StructSolverService {
     // `undefined` 载荷工况 = 不施加任何单元荷载；共旋单元也不接受 udl。
     this.#buildGeometry(femrsModel, model, undefined, 'nonlinear')
     this.#applyRestraints(femrsModel, model, 'nonlinear')
-    this.#applyLoads(femrsModel, loadCase)
+    this.#applyLoads(femrsModel, model, loadCase)
 
     const result = femrsModel.solveNonlinear(
       parameters.loadSteps,
@@ -614,7 +615,7 @@ export class FemrsSolver implements StructSolverService {
     // 与非线性静力同一条装配路径：共旋单元 + 不施加单元荷载。
     this.#buildGeometry(femrsModel, model, undefined, 'nonlinear')
     this.#applyRestraints(femrsModel, model, 'arc-length')
-    this.#applyLoads(femrsModel, loadCase)
+    this.#applyLoads(femrsModel, model, loadCase)
 
     const result = femrsModel.solveArcLength(
       parameters.maxSteps,
@@ -685,7 +686,7 @@ export class FemrsSolver implements StructSolverService {
     // 共旋单元已由 `#assertLinearUnitsForPDelta` 显式拒绝，不会走到这个模式的拒绝分支。
     this.#buildGeometry(femrsModel, model, loadCase, 'linear')
     this.#applyRestraints(femrsModel, model, 'linear')
-    this.#applyLoads(femrsModel, loadCase)
+    this.#applyLoads(femrsModel, model, loadCase)
 
     const result = femrsModel.solvePDelta(parameters.maxIter, parameters.tolerance)
     const pDelta = pDeltaOutcomeOf(result)
@@ -1163,7 +1164,7 @@ export class FemrsSolver implements StructSolverService {
     // 因此建几何时必须知道本工况的单元荷载。
     this.#buildGeometry(femrsModel, model, loadCase)
     this.#applyRestraints(femrsModel, model, 'linear')
-    this.#applyLoads(femrsModel, loadCase)
+    this.#applyLoads(femrsModel, model, loadCase)
 
     const gravityFactor = loadCase.gravity ?? 0
     // IR 的 gravity 是**系数**（1.0 = 按容重施加）；内核要的是重力加速度。
@@ -2008,17 +2009,161 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 施加结点集中荷载。
+   * 施加结点集中荷载与**单元温度荷载**。
    *
    * 单元均布荷载不在这里——它必须随单元在 {@link FemrsSolver.#buildGeometry}
-   * 的那一次 `addFrame3D` 调用里传入。
+   * 的那一次 `addFrame3D` 调用里传入。温度荷载则相反：`setElementTemperature`
+   * 要求单元**已经存在**，所以只能在几何建好之后调用（见
+   * {@link FemrsSolver.#applyTemperatures}）。
    */
   #applyLoads(
     femrsModel: FemrsModel,
+    model: AnalysisModel,
     loadCase: NonNullable<AnalysisModel['loadCases']>[number],
   ): void {
     for (const force of loadCase.forces ?? []) {
       femrsModel.addLoad(force.node, force.dof, force.value)
+    }
+    this.#applyTemperatures(femrsModel, model, loadCase)
+  }
+
+  /**
+   * 单元温度荷载 → 内核 `setElementTemperature`（按单元类型分派）。
+   *
+   * ## 为什么在几何之后
+   *
+   * 内核入口要求单元已存在（`addFrame3D` / `addShell4` 之后），并且
+   * `setElementTemperature` 是**覆盖**语义（含 α）。IR 校验已保证同一工况同一
+   * 单元只有一条；这里不再合并，也不允许调用方靠"多调几次"去叠加温度。
+   *
+   * ## frame 梯度的截面高度（重要，改这里之前先读）
+   *
+   * 内核 `frame3d` 的自由曲率是 `κ0 = −α·ΔT_k/h_k`，其中 `h_k` 优先取
+   * `with_section_depth(h)`，拿不到时按矩形等效 `h_k = sqrt(12·Iy/A)`。
+   * **当前 femrs 的 wasm 绑定没有暴露 `with_section_depth`**（只有 Rust builder），
+   * 所以 JS 侧只能让内核按矩形等效取高度。为了让 H 型钢 / 箱形 / 圆管的梯度
+   * 不按错误高度算，这里用等价缩放：
+   *
+   * ```text
+   *   κ0 要等于物理值 −α·ΔT_真实/h_真实
+   *   内核给 −α·ΔT_传给/h_k
+   *   ⇒ ΔT_传给 = ΔT_真实 · h_k/h_真实
+   * ```
+   *
+   * 内核的温度等效节点荷载**只通过 κ0 与均匀应变**进入，两者都正比于 ΔT，
+   * 所以缩放后的端力/位移与"内核直接拿到真实 h"逐位等价（含 Iyz 耦合项）。
+   * `h_k` 必须用**同一个** `Iy`/`A`（即我们传给 `addFrame3D` 的那组局部值）算。
+   *
+   * TODO(内核截面高度): 阻塞原因——wasm 不暴露 `setFrameSectionDepth` /
+   * `with_section_depth`；解除条件——femrs 提供该入口后改为直接传真实
+   * `sectionDepth` 并删除这里的 ΔT 缩放（保留 `sectionDepth` 进 IR 不变）。
+   *
+   * ## shell4
+   *
+   * 壳的梯度沿板厚，内核从 `addShell4(..., thickness, ...)` 取 `t`，不需要
+   * 额外高度；直接传 ΔT 与 α。
+   *
+   * ## 旧内核产物
+   *
+   * 没有 `setElementTemperature` 时显式失败，不静默按"没有温度"算——
+   * 那会让"加了温度"与"没加温度"结果完全一样。
+   */
+  #applyTemperatures(
+    femrsModel: FemrsModel,
+    model: AnalysisModel,
+    loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  ): void {
+    const temperatures: readonly ElementTemperature[] = loadCase.temperatureLoads ?? []
+    if (temperatures.length === 0) return
+
+    const setTemperature = femrsModel.setElementTemperature
+    if (typeof setTemperature !== 'function') {
+      throw new Error(
+        'temperature-kernel-missing: 当前 femrs WASM 产物没有 `setElementTemperature` 入口，' +
+          '无法施加温度荷载。请升级并重建 femrs 产物' +
+          '（需要 `setElementTemperature(id, dtUniform, dtGradient, alpha)`）。' +
+          '不会静默按"没有温度"求解——那会把零温度结果当成温度结果。',
+      )
+    }
+
+    const elementById = new Map<number, AnalysisElement>()
+    for (const element of model.elements) elementById.set(element.id, element)
+    const coords = new Map<number, Vector3>()
+    for (const node of model.nodes) coords.set(node.id, [node.coords[0], node.coords[1], node.coords[2]])
+
+    for (const thermal of temperatures) {
+      const element = elementById.get(thermal.element)
+      if (element === undefined) {
+        // IR 校验本应拦下；`solve` 总会先跑校验，这里再兜一层说明是"表坏了"。
+        throw new Error(
+          `温度荷载引用了不存在的单元 ${thermal.element}：无法施加温度。` +
+            '请检查派生结果 / IR 的 temperatureLoads。',
+        )
+      }
+
+      if (element.type === SHELL4_ELEMENT_TYPE.id) {
+        setTemperature.call(
+          femrsModel,
+          thermal.element,
+          thermal.dtUniform,
+          thermal.dtGradient ?? 0,
+          thermal.alpha,
+        )
+        continue
+      }
+
+      if (element.type !== FRAME3D_ELEMENT_TYPE.id) {
+        throw new Error(
+          `temperature-element-unsupported: 单元 ${thermal.element}（${element.type}）没有温度入口；` +
+            '内核只对 frame3d / shell4 实现温度荷载。请重新派生或从工况里删除温度。',
+        )
+      }
+
+      const endpoints = frameEndpoints(element, coords)
+      const properties = this.#sectionProperties(element, endpoints.p1, endpoints.p2)
+      const dtGradient = thermal.dtGradient ?? 0
+      let kernelGradient = dtGradient
+      if (dtGradient !== 0) {
+        const sectionDepth = thermal.sectionDepth
+        if (
+          sectionDepth === undefined ||
+          typeof sectionDepth !== 'number' ||
+          !Number.isFinite(sectionDepth) ||
+          sectionDepth <= 0
+        ) {
+          throw new Error(
+            `temperature-section-depth-missing: 单元 ${thermal.element}（frame3d）有温度梯度` +
+              `ΔT=${String(dtGradient)} K，但 sectionDepth=${String(sectionDepth)} 非法/缺失；` +
+              '温度梯度需要截面高度。IR 校验本应拦下；请重新派生（从 properties.h 或形状参数取高度）。',
+          )
+        }
+        const kernelDepth = Math.sqrt((12 * properties.Iy) / properties.A)
+        if (!Number.isFinite(kernelDepth) || kernelDepth <= 0) {
+          throw new Error(
+            `单元 ${thermal.element}（frame3d）无法按内核口径算等效截面高度 ` +
+              `sqrt(12·Iy/A)（Iy=${String(properties.Iy)}、A=${String(properties.A)}）：` +
+              '温度梯度不能按矩形等效施加。',
+          )
+        }
+        const scale = kernelDepth / sectionDepth
+        if (Math.abs(scale - 1) > 1e-12) {
+          kernelGradient = dtGradient * scale
+          if (!Number.isFinite(kernelGradient)) {
+            throw new Error(
+              `temperature-gradient-overflow: 单元 ${thermal.element} 的梯度缩放后不是有限数` +
+                `（ΔT=${String(dtGradient)} × ${String(scale)}）；请检查截面高度。`,
+            )
+          }
+        }
+      }
+
+      setTemperature.call(
+        femrsModel,
+        thermal.element,
+        thermal.dtUniform,
+        kernelGradient,
+        thermal.alpha,
+      )
     }
   }
 

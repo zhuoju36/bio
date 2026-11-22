@@ -295,6 +295,72 @@ export interface ElementLoad {
 }
 
 /**
+ * 能承受温度荷载的单元类型（内核 `set_temperature` 有实现的类型）。
+ *
+ * 内核按单元类型分派：`frame2d` / `frame3d` / `shell4` 实现温度；
+ * 其它类型走 trait 默认实现、显式报 `NOT_IMPLEMENTED`（共旋 / 集中塑性铰 /
+ * Link / 桁架 / 实体都没有温度状态量）。本契约只包含 bio 会派生出的两种。
+ *
+ * ⚠️ 这是**能力清单**，不是"分析类型支持"：温度只在 `linear` / `p-delta`
+ * 分析里施加（见 `validate.ts`），模态 / 屈曲 / 时程 / 非线性 / 弧长都不支持。
+ *
+ * 它没有放进 `ElementTypeSpec`：那需要元素类型注册表在登记时声明"支不支持温度"，
+ * 属于契约演进；当前求解器只有一个（femrs），能力清单在这里集中一份即可。
+ */
+export const TEMPERATURE_ELEMENT_TYPES = ['frame3d', 'shell4'] as const
+
+/**
+ * 单元**温度荷载**：均匀升温 + 温度梯度 + 线膨胀系数。
+ *
+ * ## 温度不是外力
+ *
+ * 它**不**进 {@link ElementLoad.components}：`components` 是局部坐标系下的
+ * 分布力/力矩（N/m、N·m/m），把 α 或温差混进去会让下游把 α 当成 N/m。
+ * 温度产生的是**约束应变（初应变）**：自由时内力为零，被约束时才有内力；
+ * 求解器有专门的入口（femrs `setElementTemperature`）。
+ *
+ * ## 梯度方向
+ *
+ * `dtGradient = T(+z) − T(−z)`：
+ *  - `frame3d`：沿截面高度（单元局部 +z，绕 y 弯曲）；
+ *  - `shell4`：沿板厚（单元法向 +n）。
+ *
+ * 正值 = 正侧更热；自由曲率 `κ = −α·ΔT/h`（frame）/ `κ = α·ΔT/t`（shell）。
+ *
+ * ## `sectionDepth`（截面高度）
+ *
+ * frame3d 的梯度需要截面高度 `h`（m）。IR 必须显式携带它：
+ * 内核在拿不到显式高度时按矩形等效 `h = sqrt(12·Iy/A)` 反算，那只对矩形精确，
+ * H 型钢 / 箱形 / 圆管会得到错误高度，热弯矩被静默放大或缩小。
+ * 派生层从 `SectionProperties.h` 或形状参数算好后写进这里；
+ * `dtGradient ≠ 0` 的 frame3d 缺它 → IR 校验显式失败。
+ *
+ * `shell4` **不需要** `sectionDepth`：内核用 `addShell4` 的 `thickness`。
+ *
+ * ## 缩放与合并
+ *
+ * - 工况对样式的参与系数已经乘进 `dtUniform` / `dtGradient`（温度效应对温差线性），
+ *   `alpha` 不缩放；
+ * - 同一工况同一单元**只能有一条**：内核 `setElementTemperature` 是覆盖语义，
+ *   多条会让后一条静默覆盖前一条，IR 校验显式拒绝。
+ */
+export interface ElementTemperature {
+  readonly element: number
+  /** 均匀升温 Δt（K）；负值为降温。 */
+  readonly dtUniform: number
+  /** 温度梯度 ΔT（K），缺省 0；方向见接口说明。 */
+  readonly dtGradient?: number
+  /** 线膨胀系数 α（1/K），必须是正的有限数。 */
+  readonly alpha: number
+  /**
+   * 截面高度（m，沿 frame3d 局部 z）；`frame3d` 且 `dtGradient ≠ 0` 时必填。
+   *
+   * `shell4` 不使用（梯度沿板厚，厚度由 `props.thickness` 给出）。
+   */
+  readonly sectionDepth?: number
+}
+
+/**
  * 荷载工况。
  *
  * 工况是**求解层面**的概念；取值依据（风荷载、雪荷载、地震作用）
@@ -306,6 +372,16 @@ export interface LoadCase {
   readonly forces?: readonly LoadEntry[]
   /** 单元均布荷载。 */
   readonly elementLoads?: readonly ElementLoad[]
+  /**
+   * 单元**温度荷载**（均匀升温 / 梯度）。
+   *
+   * 与 {@link elementLoads} **并列而不是合并**：温度是约束应变、不是外力，
+   * 混进 `components` 会让下游把 α 当成 N/m。语义见 {@link ElementTemperature}。
+   *
+   * 空数组/缺省 = 没有温度荷载；求解器**不施加**任何温度状态
+   * （不是"施加了一个 0 温度"）。
+   */
+  readonly temperatureLoads?: readonly ElementTemperature[]
   /**
    * 结点**时间序列荷载**；只在 `analysisType: 'time-history'` 时使用。
    *

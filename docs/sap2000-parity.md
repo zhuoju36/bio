@@ -31,12 +31,33 @@
 | 楼面导荷（单向/双向板） | ✅ | `behavior: 'load-only'`（对标 SAP2000 Area=None / 3D3S 虚面）：虚面不派生单元，面荷载按单/双向板导到周边梁。**双向板是真实折线**——在 45° 屈服线折点处细分梁单元，三角形/梯形用 `ElementLoad.ramp`（两端集度）交给内核 `setFrameLoad`；单向板仍均布、IR 逐位不变。仅支持矩形 |
 | 自动组合生成 | ✅ | `CombinationGeneratorSpec` + `gb50068-auto`（常用值，非规范表） | |
 | 面荷载 | ✅ | `global-Z` 按单元法向投影 + `local-z` 局部法向；竖墙投影为零时显式失败 |
-| 温度荷载 | ❌ | `LoadCaseKind.temperature` 有词无实现：**当前显式拒绝**——文档校验只报 warning（文档可打开、可编辑），派生层报 error（不按外力算）；内核温度本构在 `feat/thermal`（进行中） | |
-| 预应力 | ❌ | `LoadCaseKind.prestress` 有词无实现（需初应变 / 索单元）；与温度同样显式拒绝，不按外力算 | |
+| 温度荷载 | ✅ | `TemperatureLoad`（`kind: 'temperature'`）→ IR `LoadCase.temperatureLoads` → 内核 `setElementTemperature` | 均匀升温 + 梯度；温度是**约束应变**不是外力；α 取荷载显式值，缺省用材料 `alphaT`；梯度方向 = 单元局部 +z / 壳法向；frame 梯度需截面高度；只支持 `linear` / `p-delta` |
+| 预应力 | ❌ | `LoadCaseKind.prestress` 有词无实现（需初应变 / 索单元）；与未实现种类一样显式拒绝，不按外力算 | |
 | 风荷载自动生成 | ❌ | 规范插件 | |
 | 地震（反应谱/等效静力） | ❌ | 需内核 RS + 质量源 | |
-| 移动荷载 / 影响线 | ❌ | `LoadCaseKind.moving` 有词无实现；与温度同样显式拒绝（需影响线 / 移动荷载工况） | |
+| 移动荷载 / 影响线 | ❌ | `LoadCaseKind.moving` 有词无实现；与未实现种类一样显式拒绝（需影响线 / 移动荷载工况） | |
 | 施工阶段 | ❌ | 内核无阶段概念 | 桥梁必需 |
+
+**温度荷载的语义（实现细节）**
+
+- 温度是**约束应变**，不是外力：自由膨胀时内力恒 0；受约束才有内力。派生写进 IR 的
+  `temperatureLoads`，**不混进** `elementLoads.components`（那是 N/m，会把 α 当集度）。
+- `dtUniform`（K，均匀升温；负值降温）与 `dtGradient`（K，梯度）分开。梯度方向：
+  `frame3d` 沿**单元局部 +z**（截面高度，绕 y 弯曲）、`shell4` 沿**板厚法向**；
+  `dtGradient = T(+侧) − T(−侧)`，正值 = 正侧更热。文档层**故意不用** `T_top/T_bottom`：
+  斜杆、竖柱、绕轴转过的截面下"上侧"有歧义。
+- α（1/K）：荷载 `alpha` 优先；缺省取构件材料的 `alphaT`；两者都没有 → 显式失败（不猜）。
+  荷载级覆盖材料级时分类报 warning。
+- `frame3d` 的梯度需要**截面高度**：`SectionProperties.h`，或形状参数
+  （`rect/h/box/tee/channel/zed` 的 `h`、`circle/ring` 的 `d`、`angle` 的 `a`、
+  `polygon` 轮廓包围盒）。都没有 → 显式失败，**不**按内核矩形等效
+  `sqrt(12·Iy/A)` 反算（H 型钢会算错）。截面相对单元轴转过角
+  （`beta + principalAngle ≠ 0`）时梯度显式拒绝。
+- 支持范围：梁/柱 → `frame3d`、板/墙 → `shell4`；Link / 桁架 / 实体 / 共旋 /
+  塑性铰没有温度入口。分析类型只支持 `linear` / `p-delta`（其它路径静默忽略温度
+  是不可接受的，因此显式失败）。
+- 真机对拍：两端固定杆 `N = −EAαΔt`、一端自由 `Δu = αΔtL` 且内力 0、
+  固定梁梯度 `M = −EIαΔT/h`、四边固定壳 `σ = −EαΔT/(1−ν)`，相对误差 1e-9。
 
 ## 二、分析
 

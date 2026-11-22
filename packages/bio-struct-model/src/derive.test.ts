@@ -126,7 +126,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v24',
+    'default/v25',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
@@ -138,7 +138,8 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
       'v21 = P-Δ 参数等于缺省值时不写进 IR（省略与显式缺省同哈希）；' +
       'v22 = 双向板虚面导荷改为真实折线（折点切分梁单元 + ElementLoad.ramp 两端集度）；' +
       'v23 = 斜杆截面轴修正（hDir = e1 × bDir）；' +
-      'v24 = 弧长法分析类型（arc-length 派生共旋单元 + analysisConfig.arcLength 转写进 IR）',
+      'v24 = 弧长法分析类型（arc-length 派生共旋单元 + analysisConfig.arcLength 转写进 IR）；' +
+      'v25 = 温度荷载进入 IR（LoadCase.temperatureLoads，温度是约束应变而非外力）',
   )
 })
 
@@ -4519,7 +4520,12 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
         id: 10,
         name: '温度样式',
         kind,
-        loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+        loads:
+          kind === 'temperature'
+            ? // 温度样式带真正的温度荷载：旧夹具的线荷载挂在 temperature 样式上，
+              // 在"温度已接通"之后会变成"温度 kind + 外力"的混用，干扰断言。
+              [{ kind: 'temperature', member: 3, dtUniform: 20, alpha: 1.2e-5 }]
+            : [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
       },
     ],
     loadCases: [{ id: 11, name: '温度工况', patterns: [{ patternId: 10, factor: 1 }] }],
@@ -4539,6 +4545,13 @@ function lockoutRegistries(): { specializations: StructSpecializationRegistry } 
   return { specializations: new StructSpecializationRegistry() }
 }
 
+/** 取夹具里的首个样式；为空说明测试夹具有问题，直接失败。 */
+function firstPattern(doc: ProjectDocument): LoadPattern {
+  const [pattern] = doc.patterns
+  if (pattern === undefined) throw new Error('测试夹具有误：patterns 为空')
+  return pattern
+}
+
 /** 取出一次调用抛出的错误消息；没有抛错时返回空串（用于断言消息内容）。 */
 function errorMessage(run: () => void): string {
   try {
@@ -4549,49 +4562,257 @@ function errorMessage(run: () => void): string {
   return ''
 }
 
-test('锁死修复：含被引用 temperature 样式的文档能打开（旧行为在 from() 就抛）', () => {
+test('temperature 样式被工况引用：文档能打开、能派生，温度写进 IR 的 temperatureLoads', () => {
   const doc = fullDocumentWithPatternKind('temperature')
 
-  // 校验层只报 warning：这是 `from()` 不再拒绝打开的前提。
   const report = validateProjectDocument(doc, lockoutRegistries())
-  assert.equal(report.ok, true, 'warning 不阻止打开')
-  assert.ok(
-    report.issues.some(
-      (issue) => issue.code === 'pattern-kind-not-implemented' && issue.severity === 'warning',
-    ),
-    '必须报出"这批荷载不能当外力算"，只是不拦住打开',
+  assert.equal(report.ok, true, '温度已接通，不应再有 error')
+  assert.equal(
+    report.issues.some((issue) => issue.code === 'pattern-kind-not-implemented'),
+    false,
+    '温度不再是"有词无实现"',
   )
 
-  // 旧行为：校验层把同一条记为 error → `assertConsistent` 汇总抛
-  // "文档不可自洽，拒绝打开" → 用户进不了界面改 kind。这里断言现在**不抛**。
   const store = StructModelStore.from(doc)
-  assert.equal(store.patterns()[0]?.kind, 'temperature', '打开后 kind 原样保留，用户才能去改它')
-  assert.equal(store.getCase(11)?.patterns[0]?.patternId, 10, '工况引用也原样保留')
+  assert.equal(store.patterns()[0]?.kind, 'temperature')
+  assert.equal(store.getCase(11)?.patterns[0]?.patternId, 10, '工况引用原样保留')
+
+  const derived = store.derive()
+  const loadCase = derived.model.loadCases?.[0]
+  assert.equal(loadCase?.name, '温度工况')
+  assert.equal(loadCase?.elementLoads?.length, 0, '温度**不能**混进 elementLoads.components（那是 N/m）')
+  const temperatures = loadCase?.temperatureLoads ?? []
+  assert.equal(temperatures.length, 1)
+  const [temperature] = temperatures
+  assert.equal(temperature?.element, 3, '梁构件 3 派生的单元 3')
+  assert.equal(temperature?.dtUniform, 20)
+  assert.equal(temperature?.dtGradient, undefined, '只有均匀升温时不写梯度')
+  assert.equal(temperature?.alpha, 1.2e-5, '荷载显式 alpha 优先')
+  assert.equal(temperature?.sectionDepth, undefined, '均匀温度不需要截面高度')
 })
 
-test('锁死修复：打开后求解仍被拒（store.derive() 用派生层错误拒绝）', () => {
-  const store = StructModelStore.from(fullDocumentWithPatternKind('temperature'))
+test('温度梯度：frame3d 从形状参数取截面高度并写进 sectionDepth', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+  const withGradient: ProjectDocument = {
+    ...doc,
+    patterns: [
+      {
+        ...firstPattern(doc),
+        loads: [
+          { kind: 'temperature', member: 3, dtUniform: 0, dtGradient: 10, alpha: 1.2e-5 },
+        ],
+      },
+    ],
+  }
 
-  const message = errorMessage(() => store.derive())
-  assert.match(message, /pattern-kind-not-derivable/)
-  assert.match(message, /约束应变/)
-})
-
-test('派生拒绝：temperature 的消息点名样式、工况、原因与出路', () => {
-  const message = errorMessage(() =>
-    deriveAnalysisModel(fullDocumentWithPatternKind('temperature')),
+  const derived = deriveAnalysisModel(withGradient)
+  const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
+  assert.equal(temperature?.dtGradient, 10)
+  assert.equal(
+    temperature?.sectionDepth,
+    BEAM_SECTION.params['h'],
+    '梁截面 300×600 的高度 0.6 m（沿局部 z）',
   )
+})
 
-  assert.match(message, /pattern-kind-not-derivable/)
-  assert.match(message, /温度样式/, '点名样式')
-  assert.match(message, /id 10/, '样式 id 便于在界面里定位')
-  assert.match(message, /温度工况/, '点名引用它的工况')
-  assert.match(message, /约束应变/, '说明温度是约束应变')
-  assert.match(message, /不是外力/, '说明不能当外力')
-  assert.match(message, /看起来正常但错误/, '说明按外力算的后果')
-  assert.match(message, /改成 dead/, '给出出路：改成 dead 并注明')
-  assert.match(message, /feat\/thermal/, '给出出路：等温度本构')
-  assert.match(message, /仍可打开与编辑/, '打开与求解是两层，别让用户以为文档坏了')
+test('温度梯度：properties.h 优先于形状参数（显式特性是权威）', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+  const customSection: SectionDef = {
+    ...BEAM_SECTION,
+    properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 1e-4, h: 0.5 },
+  }
+  const withExplicitHeight: ProjectDocument = {
+    ...doc,
+    sections: [COLUMN_SECTION, customSection],
+    patterns: [
+      {
+        ...firstPattern(doc),
+        loads: [{ kind: 'temperature', member: 3, dtUniform: 0, dtGradient: 10, alpha: 1e-5 }],
+      },
+    ],
+  }
+
+  const derived = deriveAnalysisModel(withExplicitHeight)
+  const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
+  assert.equal(temperature?.sectionDepth, 0.5)
+})
+
+test('温度荷载：α 缺省取材料 alphaT（材料有 α 时不必在荷载里重复）', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+  const withMaterialAlpha: ProjectDocument = {
+    ...doc,
+    materials: [{ ...C30, alphaT: 1e-5 }],
+    patterns: [
+      { ...firstPattern(doc), loads: [{ kind: 'temperature', member: 3, dtUniform: 20 }] },
+    ],
+  }
+
+  const derived = deriveAnalysisModel(withMaterialAlpha)
+  const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
+  assert.equal(temperature?.alpha, 1e-5)
+})
+
+test('温度荷载：荷载与材料都没有 alpha → 派生显式失败（不猜 α）', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+  const withoutAlpha: ProjectDocument = {
+    ...doc,
+    patterns: [
+      { ...firstPattern(doc), loads: [{ kind: 'temperature', member: 3, dtUniform: 20 }] },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(withoutAlpha), /temperature-alpha-missing[\s\S]*不猜/)
+})
+
+test('温度梯度：普通矩形截面的 alpha 非法（0 / 负）→ 显式失败', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+  for (const alpha of [0, -1e-5]) {
+    const invalid: ProjectDocument = {
+      ...doc,
+      patterns: [
+        {
+          ...firstPattern(doc),
+          loads: [{ kind: 'temperature', member: 3, dtUniform: 20, alpha }],
+        },
+      ],
+    }
+    assert.throws(() => deriveAnalysisModel(invalid), /temperature-alpha-invalid/)
+  }
+})
+
+test('温度梯度：截面高度取不到 → 显式失败（不按矩形等效 sqrt(12·I/A) 反算）', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+  // 显式特性 + params 缺 h：派生按 properties 算刚度，但没有可用的截面高度。
+  const noHeightSection: SectionDef = {
+    id: 5,
+    name: '自定义截面（未给高度）',
+    shape: 'rect',
+    params: { b: 0.3 },
+    properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 1e-4 },
+  }
+  const withoutHeight: ProjectDocument = {
+    ...doc,
+    sections: [COLUMN_SECTION, noHeightSection],
+    patterns: [
+      {
+        ...firstPattern(doc),
+        loads: [{ kind: 'temperature', member: 3, dtUniform: 0, dtGradient: 10, alpha: 1e-5 }],
+      },
+    ],
+  }
+  assert.throws(
+    () => deriveAnalysisModel(withoutHeight),
+    /temperature-gradient-section-depth-missing[\s\S]*properties 里补 h/,
+  )
+})
+
+test('温度梯度：截面转过角（beta ≠ 0）→ 显式失败（名义高度不再是局部 z 的深度）', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+  const rotated: ProjectDocument = {
+    ...doc,
+    members: doc.members.map((member) =>
+      member.id === 3 ? { ...member, beta: 0.2 } : member,
+    ),
+    patterns: [
+      {
+        ...firstPattern(doc),
+        loads: [{ kind: 'temperature', member: 3, dtUniform: 0, dtGradient: 10, alpha: 1e-5 }],
+      },
+    ],
+  }
+  assert.throws(
+    () => deriveAnalysisModel(rotated),
+    /temperature-gradient-section-rotation-unsupported[\s\S]*beta/,
+  )
+})
+
+test('温度荷载：同一工况同一单元多条 → 显式失败（内核是覆盖语义）', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+  const duplicated: ProjectDocument = {
+    ...doc,
+    nextId: 14,
+    patterns: [
+      { ...firstPattern(doc), loads: [{ kind: 'temperature', member: 3, dtUniform: 20, alpha: 1e-5 }] },
+      {
+        id: 13,
+        name: '再来一条温度',
+        kind: 'temperature',
+        loads: [{ kind: 'temperature', member: 3, dtUniform: 5, alpha: 1e-5 }],
+      },
+    ],
+    loadCases: [
+      {
+        id: 11,
+        name: '温度工况',
+        patterns: [
+          { patternId: 10, factor: 1 },
+          { patternId: 13, factor: 1 },
+        ],
+      },
+    ],
+  }
+  assert.throws(
+    () => deriveAnalysisModel(duplicated),
+    /temperature-load-duplicate[\s\S]*覆盖/,
+  )
+})
+
+test('温度荷载：参与系数乘到温差上（负系数反向），α 不缩放', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+  const scaled: ProjectDocument = {
+    ...doc,
+    loadCases: [{ id: 11, name: '温度工况', patterns: [{ patternId: 10, factor: -2 }] }],
+  }
+  const derived = deriveAnalysisModel(scaled)
+  const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
+  assert.equal(temperature?.dtUniform, -40, '20 K × (−2)')
+  assert.equal(temperature?.alpha, 1.2e-5, 'α 是材料常数，不随参与系数缩放')
+})
+
+test('温度与外力在同一样式：两者各自展开，温度不进 elementLoads', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+  const mixed: ProjectDocument = {
+    ...doc,
+    patterns: [
+      {
+        ...firstPattern(doc),
+        loads: [
+          { kind: 'temperature', member: 3, dtUniform: 20, alpha: 1e-5 },
+          { kind: 'line', member: 3, direction: 'local-z', q: -30_000 },
+        ],
+      },
+    ],
+  }
+  const loadCase = deriveAnalysisModel(mixed).model.loadCases?.[0]
+  assert.equal(loadCase?.temperatureLoads?.length, 1)
+  assert.equal(loadCase?.elementLoads?.length, 1, '线荷载照常展开')
+  assert.deepEqual(loadCase?.elementLoads?.[0]?.components, [0, 0, -30_000, 0, 0, 0])
+})
+
+test('温度荷载：板 / 墙（shell4）的梯度不写 sectionDepth（沿板厚）', () => {
+  const model: StructModel = {
+    ...slabModel(),
+    patterns: [
+      {
+        id: 10,
+        name: '温度样式',
+        kind: 'temperature',
+        loads: [{ kind: 'temperature', member: 1, dtUniform: 10, dtGradient: 5, alpha: 1e-5 }],
+      },
+    ],
+    loadCases: [{ id: 11, name: '温度工况', patterns: [{ patternId: 10, factor: 1 }] }],
+  }
+  const derived = deriveAnalysisModel(model)
+  const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
+  assert.equal(temperature?.dtUniform, 10)
+  assert.equal(temperature?.dtGradient, 5)
+  assert.equal(temperature?.sectionDepth, undefined)
+})
+
+test('没有温度荷载时 IR 不写 temperatureLoads（旧模型逐位不变）', () => {
+  const derived = deriveAnalysisModel(portalFrame())
+  for (const loadCase of derived.model.loadCases ?? []) {
+    assert.equal(loadCase.temperatureLoads, undefined)
+  }
 })
 
 test('派生拒绝：prestress 的消息说明需要初应变 / 索单元，不按外力算', () => {
@@ -4614,7 +4835,7 @@ test('派生拒绝：moving 的消息说明需要影响线，不按某个静力�
 })
 
 test('派生拒绝：多个工况引用同一条未实现样式时一次点名全部引用工况', () => {
-  const base = fullDocumentWithPatternKind('temperature')
+  const base = fullDocumentWithPatternKind('prestress')
   const doc: ProjectDocument = {
     ...base,
     nextId: 14,

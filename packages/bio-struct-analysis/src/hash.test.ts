@@ -337,3 +337,35 @@ test('哈希：同样的数值，timeSeries 与静态 forces 不是同一份输�
     'forces（静力常量）与 timeSeries（时程）语义不同，不能同哈希',
   )
 })
+
+test('哈希：温度荷载进入 inputHash（Δt / ΔT / α / 截面高度任一变化都改变哈希）', () => {
+  const withTemperature = (entry: {
+    dtUniform?: number
+    dtGradient?: number
+    alpha?: number
+    sectionDepth?: number
+  }): AnalysisModel => {
+    const base = baseModel()
+    return {
+      ...base,
+      loadCases: [
+        { name: '恒载', temperatureLoads: [{ element: 1, dtUniform: 20, alpha: 1.2e-5, ...entry }] },
+        base.loadCases![1]!,
+      ],
+    }
+  }
+
+  const baseHash = hashAnalysisModel(withTemperature({}))
+  assert.notEqual(hashAnalysisModel(baseModel()), baseHash, '温度是求解输入：不能与无温度同哈希')
+
+  const variants = [
+    withTemperature({ dtUniform: 21 }),
+    withTemperature({ dtGradient: 10, sectionDepth: 0.6 }),
+    withTemperature({ dtGradient: -10, sectionDepth: 0.6 }),
+    withTemperature({ alpha: 1.0e-5 }),
+    withTemperature({ dtGradient: 10, sectionDepth: 0.5 }),
+  ]
+  for (const variant of variants) {
+    assert.notEqual(hashAnalysisModel(variant), baseHash)
+  }
+})

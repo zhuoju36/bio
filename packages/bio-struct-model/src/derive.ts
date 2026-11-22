@@ -28,6 +28,7 @@ import {
   isTimeSeriesKind,
   isValidPrincipalAngle,
   nodeKey,
+  sectionHeight,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisConfig,
@@ -40,6 +41,7 @@ import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   ElementLoad,
+  ElementTemperature,
   FrameAxes,
   LineLoad,
   Load,
@@ -62,6 +64,7 @@ import type {
   SupportPreset,
   SurfaceLoad,
   TaperKind,
+  TemperatureLoad,
   TimeSeriesLoad,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -1529,7 +1532,12 @@ export const DEFAULT_RULES: DerivationRules = {
   //             （等于缺省值的项归一化掉）；IR 的 `analysisType` = `arc-length`。
   //             弧长法文档的单元集合与哈希都变了，旧结果必须过期；其它分析类型的
   //             IR 逐位不变（没有 arc-length 文档时新字段根本不出现）。
-  fingerprint: 'default/v24',
+  //  v24 → v25：**温度荷载进入 IR**。`TemperatureLoad` 派生成 `LoadCase.temperatureLoads`
+  //             （`{ element, dtUniform, dtGradient?, alpha, sectionDepth? }`），
+  //             温差乘样式系数，α 走"荷载 → 材料 alphaT"缺省链，frame3d 的梯度
+  //             带上截面高度。它**不进** `elementLoads.components`（温度是约束应变，
+  //             不是 N/m）。没有温度荷载的文档 IR 逐位不变（新字段根本不出现）。
+  fingerprint: 'default/v25',
 }
 
 /** 派生结果。 */
@@ -2658,21 +2666,13 @@ type NodalGroups = Map<number, NodalDeclaration[]>
  * 那是 **warning**）说的不是同一句话：校验层只要求用户"知道这件事"，
  * 本层要告诉用户"派生为什么停在这里、怎么才能继续算"。
  *
- * 温度必须点明"约束应变 / 不是外力"：把它当恒载施加不会报错，
- * 只会得到一个看起来正常、物理错误的结果——这是本次必须在派生层拦死的理由。
+ * `temperature` 已不在此列：它有独立荷载条目 `TemperatureLoad`，派生写进
+ * IR 的 `temperatureLoads`，由内核按约束应变求解——不再当外力、也不再拒绝。
  */
 const NOT_DERIVABLE_PATTERN_KIND_REASONS: Record<
   NotImplementedPatternKind,
   { readonly why: string; readonly wayOut: string }
 > = {
-  temperature: {
-    why:
-      '温度产生的是约束应变，不是外力；当外力算会得到看起来正常但错误的结果' +
-      '（轴力与变形都不对）',
-    wayOut:
-      '把该样式的 kind 改成 dead（并在 name 或 provenance 里写明这是按等效结点力折算的温度效应、' +
-      '折算依据是什么），或等内核温度本构（feat/thermal）实现后再用 temperature',
-  },
   prestress: {
     why:
       '预应力需要初应变 / 索单元来建立，不是外力；当外力算会得到看起来正常但错误的结果' +
@@ -2700,14 +2700,16 @@ function isNotImplementedPatternKind(value: unknown): value is NotImplementedPat
 }
 
 /**
- * 派生期守卫：**被工况引用**的未实现种类（temperature / prestress / moving）拒绝派生。
+ * 派生期守卫：**被工况引用**的未实现种类（prestress / moving）拒绝派生。
  *
  * 这是"最后一道闸"，**不依赖文档校验**：
  *  - 文档校验层对这些 kind 只报 warning（文档能打开、能编辑，用户才能把 kind
  *    改成 `dead`）；若派生也靠校验层拦，绕过 `StructModelStore.from()`
- *    直接调 `deriveAnalysisModel()` 的路径就会把温度当外力算；
+ *    直接调 `deriveAnalysisModel()` 的路径就会把它们当外力算；
  *  - 这里只认派生自己看到的文档：任何求解路径（store、workbench、直接调用）
  *    经过派生都会先撞上它。
+ *
+ * `temperature` 不在此列：它有自己的荷载条目与 IR 字段，派生会**正常展开**。
  *
  * 只查**被引用**的样式，与校验层、与 {@link deriveLoadCases} 的展开口径一致：
  * 没被任何工况引用的样式不进 IR，先建样式后接工况是正常编辑流程。
@@ -2763,7 +2765,7 @@ function assertReferencedPatternKindsDerivable(
  * 派生只关心影响求解的字段（id / name / selfWeightMultiplier / loads）；
  * `kind` 不进入 IR，**未被工况引用**的未知 / 未实现种类只由文档校验器报 warning，
  * 这里不拒绝——拒绝一个不影响力学结果的字段会让"能算的模型算不了"。
- * 但**被工况引用**的未实现种类（temperature / prestress / moving）属于
+ * 但**被工况引用**的未实现种类（prestress / moving）属于
  * "这批荷载不能当外力算"，由 {@link assertReferencedPatternKindsDerivable}
  * 在派生入口硬拒，不能留到这里才静默展开。
  */
@@ -3229,6 +3231,194 @@ function appendSurfaceLoad(
     )
   }
   pressures.set(elementId, total)
+}
+
+/**
+ * 温度荷载 → IR 的 {@link ElementTemperature}（按样式系数缩放温差）。
+ *
+ * ## 为什么单独一条路，不折成结点力 / 单元荷载
+ *
+ * 温度产生的是**约束应变（初应变）**：自由时内力为零、被约束时才有内力。
+ * 折成外力需要先算固端力再叠加，等于在派生层重做一遍内核的热本构，
+ * 而且"自由膨胀"这种基本工况会直接算错。IR 保留温差与 α，让内核按约束应变求解。
+ *
+ * ## 规则（全部显式失败，不静默降级）
+ *
+ *  - 只有派生为 `frame3d` / `shell4` 的构件能承受温度；Link / 桁架 / 虚面都不行；
+ *  - α 的缺省链：荷载 `alpha` → 构件材料 `alphaT` → 显式失败（不猜）；
+ *  - frame3d 的**梯度**需要截面高度 `sectionDepth`；取不到就失败，
+ *    绝不让内核按矩形等效 `sqrt(12·Iy/A)` 反算（H 型钢会算错）；
+ *  - 截面相对单元轴转过角（`beta + principalAngle ≠ 0`）时，名义高度不再是
+ *    沿局部 +z 的深度，梯度显式失败（**不**按名义高度近似）；
+ *  - 同一工况同一单元只能有一条（内核 `setElementTemperature` 是覆盖语义）。
+ *
+ * ## 缩放
+ *
+ * `dtUniform` / `dtGradient` 都乘以样式的参与系数 `factor`（温度效应对温差线性，
+ * 等价于缩放温差）；`alpha` 不缩放。负系数等于整体反向。
+ */
+function appendTemperatureLoad(
+  load: TemperatureLoad,
+  loadCaseName: string,
+  patternName: string,
+  factor: number,
+  members: ReadonlyMap<number, StructMember>,
+  materials: readonly MaterialDef[],
+  memberToElements: ReadonlyMap<number, readonly number[]>,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  elementSectionHeight: ReadonlyMap<number, number>,
+  temperatures: Map<number, ElementTemperature>,
+  temperatureOwners: Map<number, string>,
+): void {
+  const label =
+    `荷载工况 ${loadCaseName} 在构件 ${describeValue(load.member)} 上的温度荷载` +
+    `（样式 ${patternName}，系数 ${formatNumber(factor)}）`
+  const member = requireMember(members, load.member, label)
+  const elementIds = memberToElements.get(member.id)
+  if (elementIds === undefined || elementIds.length === 0) {
+    throw new Error(
+      `temperature-member-not-derived: ${label}：构件 ${member.id}（${member.kind}）没有派生单元。` +
+        '温度荷载只能作用于参与刚度的梁 / 柱（frame3d）或板 / 墙（shell4）；' +
+        '`behavior: load-only` 的虚面不派生单元，杆件也没有"面"可以承受它。' +
+        '请把温度荷载施加到真正的梁 / 柱 / 板 / 墙上。',
+    )
+  }
+
+  const { material } = resolveMaterial(member, materials)
+  // α：荷载显式值覆盖材料值；两者都没有就失败，绝不猜一个热膨胀系数。
+  const loadAlpha: unknown = load.alpha
+  const materialAlpha: unknown = material.alphaT
+  let alpha: number
+  if (loadAlpha !== undefined) {
+    if (typeof loadAlpha !== 'number' || !Number.isFinite(loadAlpha) || loadAlpha <= 0) {
+      throw new Error(
+        `temperature-alpha-invalid: ${label} 的 alpha=${describeValue(loadAlpha)} 必须是正的有限数（1/K）。`,
+      )
+    }
+    alpha = loadAlpha
+  } else if (typeof materialAlpha !== 'number' || !Number.isFinite(materialAlpha) || materialAlpha <= 0) {
+    throw new Error(
+      `temperature-alpha-missing: ${label} 没有给出 alpha，构件材料 ${material.name}` +
+        `（id ${material.id}）也没有有效的 alphaT：派生拿不到线膨胀系数，**不猜一个值**。` +
+        '请在温度荷载里给 alpha，或在材料定义里补 alphaT（1/K）。',
+    )
+  } else {
+    alpha = materialAlpha
+  }
+
+  const dtUniformRaw: unknown = load.dtUniform
+  if (typeof dtUniformRaw !== 'number' || !Number.isFinite(dtUniformRaw)) {
+    throw new Error(
+      `temperature-dt-invalid: ${label} 的 dtUniform=${describeValue(dtUniformRaw)} 必须是有限数值（K）。`,
+    )
+  }
+  const dtGradientRaw: unknown = load.dtGradient
+  let rawGradient = 0
+  if (dtGradientRaw !== undefined) {
+    if (typeof dtGradientRaw !== 'number' || !Number.isFinite(dtGradientRaw)) {
+      throw new Error(
+        `temperature-dt-invalid: ${label} 的 dtGradient=${describeValue(dtGradientRaw)} 必须是有限数值（K）。`,
+      )
+    }
+    rawGradient = dtGradientRaw
+  }
+  const rawUniform = dtUniformRaw
+  if (rawUniform === 0 && rawGradient === 0) {
+    throw new Error(
+      `temperature-empty: ${label} 的 dtUniform 与 dtGradient 都是 0；` +
+        '它不产生任何约束应变，却会以"施加了温度"的身份进入模型。请给出非零值或删除该条荷载。',
+    )
+  }
+
+  const dtUniform = rawUniform * factor
+  const dtGradient = rawGradient * factor
+  if (!Number.isFinite(dtUniform) || !Number.isFinite(dtGradient)) {
+    throw new Error(
+      `load-factor-overflow: ${label} 的温差乘以样式系数后不是有限数值` +
+        `（Δt=${formatNumber(rawUniform)}、ΔT=${formatNumber(rawGradient)}、系数=${formatNumber(factor)}）；` +
+        '请缩小温差或系数。',
+    )
+  }
+
+  for (const elementId of elementIds) {
+    const element = elementById.get(elementId)
+    if (element === undefined) {
+      throw new Error(
+        `派生内部不一致：构件 ${member.id} 映射到单元 ${elementId}，但该单元不在派生结果中；` +
+          '请报告这个缺陷。',
+      )
+    }
+    const owner = temperatureOwners.get(elementId)
+    if (owner !== undefined) {
+      throw new Error(
+        `temperature-load-duplicate: ${label} 与样式 ${owner} 都作用于单元 ${elementId}；` +
+          '内核 setElementTemperature 是**覆盖**语义，后一条会静默覆盖前一条。' +
+          '请把同一单元的温度荷载合并成一条（Δt 与 ΔT 分别相加 / 取值），或删除多余的声明。',
+      )
+    }
+
+    if (element.type === FRAME3D_ELEMENT_TYPE.id) {
+      // 截面转过角时，"截面高度"与"沿局部 +z 的深度"不再是同一个数：
+      // 矩形截面高 h 绕杆轴转 β 后，沿局部 z 的极值纤维距离是
+      // h·|cosβ| + b·|sinβ|（不是 h）。派生不在这里重算截面外廓，
+      // 显式拒绝比按名义高度近似安全。
+      const sectionAngle: unknown = element.props?.['sectionAngle']
+      const hasSectionAngle = typeof sectionAngle === 'number' && sectionAngle !== 0
+      if (dtGradient !== 0 && hasSectionAngle) {
+        throw new Error(
+          `temperature-gradient-section-rotation-unsupported: ${label}：单元 ${elementId} 的截面` +
+            `相对单元轴转过了 ${formatNumber(sectionAngle as number)} 弧度（beta + principalAngle）；` +
+            '名义高度不再是沿单元局部 +z 的深度，温度梯度的自由曲率 κ = −α·ΔT/h 会算错。' +
+            '请把构件 beta 与截面 principalAngle 取 0 后再用温度梯度，' +
+            '或只施加均匀温度（dtGradient = 0）。',
+        )
+      }
+
+      let sectionDepth: number | undefined
+      if (dtGradient !== 0) {
+        sectionDepth = elementSectionHeight.get(elementId)
+        if (sectionDepth === undefined) {
+          throw new Error(
+            `temperature-gradient-section-depth-missing: ${label}：单元 ${elementId} 有温度梯度` +
+              `ΔT=${formatNumber(rawGradient)} K，但无法确定截面高度 h。` +
+              '温度梯度需要沿截面高度（单元局部 +z）的尺寸；请在截面 properties 里补 h（m），' +
+              '或改用能算出高度的形状参数（rect/h/box/tee/channel/zed 的 params.h、' +
+              'circle/ring 的 params.d、angle 的 params.a、polygon 的轮廓）。' +
+              '不按矩形等效 sqrt(12·I/A) 反算——H 型钢 / 箱形 / 圆管都会得到错误的高度，' +
+              '热弯矩被静默放大或缩小。也可以只施加均匀温度（dtGradient = 0）。',
+          )
+        }
+      }
+      temperatures.set(elementId, {
+        element: elementId,
+        dtUniform,
+        ...(dtGradient === 0 ? {} : { dtGradient }),
+        alpha,
+        ...(sectionDepth === undefined ? {} : { sectionDepth }),
+      })
+      temperatureOwners.set(elementId, patternName)
+      continue
+    }
+
+    if (element.type === SHELL4_ELEMENT_TYPE.id) {
+      // 壳的梯度沿板厚：内核从 addShell4 的 thickness 取 h，不需要 sectionDepth。
+      temperatures.set(elementId, {
+        element: elementId,
+        dtUniform,
+        ...(dtGradient === 0 ? {} : { dtGradient }),
+        alpha,
+      })
+      temperatureOwners.set(elementId, patternName)
+      continue
+    }
+
+    throw new Error(
+      `temperature-element-unsupported: ${label}：构件 ${member.id} 派生为 ${element.type}，` +
+        '内核只对 frame3d（梁 / 柱）与 shell4（板 / 墙）实现温度荷载；' +
+        '共旋 / 集中塑性铰 / Link / 桁架 / 实体都没有温度状态量。' +
+        '请把温度荷载施加到梁 / 柱 / 板 / 墙，或从该工况里删除它。',
+    )
+  }
 }
 
 /* ─────────────── load-only 虚面：面荷载 → 周边梁线荷载 ─────────────── */
@@ -4111,6 +4301,10 @@ interface DerivedLoadCases {
  *  4. 冲突检测在**展开之后**做：两个不同样式在同一结点施荷同样要报冲突，
  *     消息里带样式名，用户才知道该去改哪个样式。
  *
+ * **温度荷载**写进 IR 独立的 `temperatureLoads`（`ElementTemperature`），
+ * **不**折进 `elementLoads.components`：温度是约束应变，`components` 是 N/m。
+ * 温差按样式系数缩放，α 的缺省链与截面高度规则见 {@link appendTemperatureLoad}。
+ *
  * **面荷载**在本层折算成壳单元的法向压力标量（`global-Z` 投影到单元法向、
  * `local-z` 直接取），同一壳的多条声明在**一个工况内逐条累加**，最后每个壳单元
  * 只产出一条 `ElementLoad`（见 {@link appendSurfaceLoad}）。
@@ -4129,9 +4323,11 @@ function deriveLoadCases(
   input: readonly DocumentLoadCase[],
   patterns: readonly LoadPattern[],
   members: ReadonlyMap<number, StructMember>,
+  materials: readonly MaterialDef[],
   memberToElements: ReadonlyMap<number, readonly number[]>,
   elementRatios: ReadonlyMap<number, readonly [number, number]>,
   elementById: ReadonlyMap<number, AnalysisElement>,
+  elementSectionHeight: ReadonlyMap<number, number>,
   nodeCoords: NodeCoordinateMap,
   loadOnlyCorners: ReadonlyMap<number, readonly [Point3, Point3, Point3, Point3]>,
   context: AnchorContext,
@@ -4204,6 +4400,10 @@ function deriveLoadCases(
 
     const forces: LoadEntry[] = []
     const elementLoads: ElementLoad[] = []
+    /** 单元 id → 本工况的**唯一**温度荷载（内核 setElementTemperature 是覆盖语义）。 */
+    const temperatures = new Map<number, ElementTemperature>()
+    /** 单元 id → 已经施加温度荷载的样式名（重复时点名两个贡献者）。 */
+    const temperatureOwners = new Map<number, string>()
     // 壳单元 id → 本工况累计的法向压力（N/m²）。内核的 pressure 是单元属性、
     // 一个单元只有一个标量，所以先按单元累加，循环结束后再一次性写进 elementLoads。
     const shellPressures = new Map<number, number>()
@@ -4349,11 +4549,26 @@ function deriveLoadCases(
             }
             break
           }
+          case 'temperature':
+            appendTemperatureLoad(
+              load,
+              name,
+              pattern.name,
+              factor,
+              members,
+              materials,
+              memberToElements,
+              elementById,
+              elementSectionHeight,
+              temperatures,
+              temperatureOwners,
+            )
+            break
           default:
             // 静态联合已经被上面的分支穷尽；这里处理的是运行时来自新版本的未知 kind。
             throw new Error(
               `document-malformed: 荷载样式 ${pattern.name} 的荷载种类 ${describeValue(rawKind)} 不被派生识别；` +
-                '可用值：nodal / line / surface（surface 尚不支持）。请升级程序或修正数据。',
+                '可用值：nodal / line / surface / temperature。请升级程序或修正数据。',
             )
         }
       }
@@ -4415,6 +4630,10 @@ function deriveLoadCases(
       name,
       forces,
       elementLoads,
+      // 温度荷载单独一个字段：不折进 elementLoads（温度是约束应变，不是 N/m）。
+      // 空 Map 时不写这个键：IR 的"没有温度荷载"就是缺省，
+      // 造一个 [] 出来只会让没有温度的模型也改 inputHash。
+      ...(temperatures.size === 0 ? {} : { temperatureLoads: [...temperatures.values()] }),
       // timeSeries 为 undefined 时不写这个键：IR 的"没有时程荷载"就是缺省。
       ...(timeSeries === undefined ? {} : { timeSeries }),
       // gravity 为 0 时不写这个键：IR 的"没有自重"就是缺省，
@@ -4733,6 +4952,15 @@ export function deriveAnalysisModel(
    */
   const elementRatios = new Map<number, readonly [number, number]>()
 
+  /**
+   * frame3d 单元 id → 截面高度 `h`（m，沿单元局部 z）。
+   *
+   * 只在**温度梯度**时需要；它不进单元 props（否则所有既有模型的 IR 都会多一个
+   * 键、inputHash 全部失效），而是随 `temperatureLoads[].sectionDepth` 进入 IR。
+   * 变截面构件每段各自记录（按段截面），不拿整根构件的一个高度。
+   */
+  const elementSectionHeight = new Map<number, number>()
+
   const nodeIndex = new Map<string, number>()
   const nodeOf = (point: readonly [number, number, number]): number => {
     const key = nodeKey(point, rules.nodeTolerance)
@@ -4945,6 +5173,9 @@ export function deriveAnalysisModel(
           rules,
           declaredAnalysisType,
         )
+        // 变截面每段各有自己的截面高度：温度梯度按**该段**的高度落，不拿整根构件的。
+        const segmentHeight = sectionHeight(taperSegment.section)
+        if (segmentHeight !== undefined) elementSectionHeight.set(elementId, segmentHeight)
         // 刚臂作用于**整根构件**的两端，中间的细分段不带刚臂：否则一根变截面
         // 梁被切成 n 段后会多出 2(n−1) 个刚臂，刚度与端力全部错。首段保留 i 端、
         // 末段保留 j 端、中间段两端都剥掉（JSDoc 已写明这一口径）。
@@ -5021,6 +5252,9 @@ export function deriveAnalysisModel(
           rules,
           declaredAnalysisType,
         )
+        // 虚面导荷切出来的仍是同一截面，但仍按单元记录（温度梯度按单元落）。
+        const splitHeight = sectionHeight(section)
+        if (splitHeight !== undefined) elementSectionHeight.set(elementId, splitHeight)
         // 与变截面同一口径：刚臂只属于整根构件的两端，中间段两端都剥掉。
         if (index !== 0) delete elementProps['offI']
         if (index !== ratios.length - 2) delete elementProps['offJ']
@@ -5067,6 +5301,13 @@ export function deriveAnalysisModel(
     // 共旋 / 塑性单元的能力边界在派生前就拦（含形状公式给出的斜主轴，校验器看不到）。
     assertCorotationalCompatible(member, type, elementProps)
     assertPlasticHingeCompatible(member, type, elementProps)
+    // 截面高度只对 frame3d 的温度梯度有意义；壳的梯度沿板厚（thickness），
+    // Link / 桁架根本没有温度入口。无条件记录也不影响没有温度荷载的模型
+    // （它不进 props / IR，只在温度荷载展开时使用）。
+    if (type === FRAME3D_ELEMENT_TYPE.id) {
+      const frameHeight = sectionHeight(section)
+      if (frameHeight !== undefined) elementSectionHeight.set(elementId, frameHeight)
+    }
     elements.push({
       id: elementId,
       type,
@@ -5193,9 +5434,11 @@ export function deriveAnalysisModel(
     loadCasesInput,
     patterns,
     memberById,
+    materials,
     memberToElements,
     elementRatios,
     elementById,
+    elementSectionHeight,
     nodeCoords,
     loadOnlyCorners,
     anchorContext,

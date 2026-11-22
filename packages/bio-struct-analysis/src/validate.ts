@@ -1,4 +1,5 @@
 import { ANALYSIS_TYPES } from './document.ts'
+import { TEMPERATURE_ELEMENT_TYPES } from './model.ts'
 import type {
   AnalysisElement,
   AnalysisModel,
@@ -192,6 +193,8 @@ export function validateAnalysisModel(
 
   // ── 单元 ────────────────────────────────────────────────────────
   const elementIds = new Set<number>()
+  /** 单元 id → 单元；温度荷载要按类型判断"有没有温度状态量"。 */
+  const elementById = new Map<number, AnalysisElement>()
   /** 已检查过能力声明的单元类型（同一类型只报一次）。 */
   const declaredTypes = new Set<string>()
   for (const element of model.elements) {
@@ -199,6 +202,7 @@ export function validateAnalysisModel(
       add('element-duplicate', `单元编号重复: ${element.id}`, element.id)
     }
     elementIds.add(element.id)
+    elementById.set(element.id, element)
 
     for (const node of element.nodes) {
       if (!nodeIds.has(node)) {
@@ -512,6 +516,7 @@ export function validateAnalysisModel(
       }
     }
 
+    checkTemperatureLoads(loadCase, declaredType, elementIds, elementById, add)
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
     checkNonlinearLoadCase(loadCase, declaredType, add)
     checkPDeltaLoadCase(loadCase, declaredType, add)
@@ -1401,6 +1406,190 @@ function checkArcLengthSettlement(
       )
     }
   }
+}
+
+/** 普通对象守卫（IR 来自外部 JSON 时不可信）。 */
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 温度荷载的能力边界与数值合法性。
+ *
+ * ## 分析类型
+ *
+ * 只有 `linear` / `p-delta` 给温度荷载**有求解路径**：内核的共旋单元
+ * （nonlinear-static / arc-length）、模态 / 屈曲 / 时程入口都没有温度状态量。
+ * 在这些类型下静默忽略温度，会让"加了温度"与"没加温度"结果完全一样——
+ * 所以是 error，不是 warning。
+ *
+ * ## 单元类型
+ *
+ * 内核 `set_temperature` 只对 frame2d / frame3d / shell4 有实现；bio 会派生出
+ * 的是 frame3d / shell4（{@link TEMPERATURE_ELEMENT_TYPES}）。其它类型显式拒绝。
+ *
+ * ## 截面高度
+ *
+ * frame3d 的梯度必须带正的 `sectionDepth`：内核拿不到显式高度时按矩形等效
+ * `sqrt(12·Iy/A)` 反算，H 型钢会算错；IR 是求解器的权威输入，不能指望派生层
+ * 一定填过。shell4 的梯度沿板厚，不需要 `sectionDepth`，给了反而说明调用方
+ * 把两种单元的口径搞混了。
+ *
+ * 同一工况同一单元只允许一条（内核 `setElementTemperature` 是覆盖语义）。
+ */
+function checkTemperatureLoads(
+  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  declaredType: string | undefined,
+  elementIds: ReadonlySet<number>,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  add: AddIssue,
+): void {
+  const raw: unknown = (loadCase as { readonly temperatureLoads?: unknown }).temperatureLoads
+  if (raw === undefined) return
+  if (!Array.isArray(raw)) {
+    add(
+      'temperature-loads-invalid',
+      `工况「${loadCase.name}」的 temperatureLoads=${describeValue(raw)} 必须是数组；` +
+        '每一项是 { element, dtUniform, dtGradient?, alpha, sectionDepth? }。',
+      loadCase.name,
+    )
+    return
+  }
+  if (raw.length === 0) return
+
+  const supportedPath =
+    declaredType === undefined || declaredType === 'linear' || declaredType === 'p-delta'
+  if (!supportedPath) {
+    add(
+      'temperature-analysis-unsupported',
+      `工况「${loadCase.name}」带 temperatureLoads，但分析类型 ${describeValue(declaredType)} 没有温度路径：` +
+        '内核的共旋单元（nonlinear-static / arc-length）、模态、屈曲、时程入口都没有温度状态量，' +
+        '温度会被**静默忽略**。请改用 linear / p-delta，或删除温度荷载后重算。',
+      loadCase.name,
+    )
+  }
+
+  const seen = new Set<number>()
+  raw.forEach((entry, index) => {
+    const label = `工况「${loadCase.name}」的 temperatureLoads 第 ${index + 1} 项`
+    if (!isRecordValue(entry)) {
+      add(
+        'temperature-load-invalid',
+        `${label} 必须是对象（实际 ${describeValue(entry)}）；` +
+          '请按 { element, dtUniform, dtGradient?, alpha, sectionDepth? } 给出。',
+        loadCase.name,
+      )
+      return
+    }
+    const elementId: unknown = entry['element']
+    if (typeof elementId !== 'number' || !Number.isInteger(elementId) || elementId <= 0) {
+      add(
+        'temperature-load-invalid',
+        `${label} 的 element=${describeValue(elementId)} 不是正整数；` +
+          '温度荷载按单元 id 施加，非法 id 无法定位。',
+        loadCase.name,
+      )
+      return
+    }
+    if (!elementIds.has(elementId)) {
+      add(
+        'element-missing',
+        `${label} 引用了不存在的单元 ${elementId}；温度荷载会落到一个没有单元的号上。`,
+        elementId,
+      )
+      return
+    }
+    if (seen.has(elementId)) {
+      add(
+        'temperature-load-duplicate',
+        `${label} 重复作用于单元 ${elementId}：内核 setElementTemperature 是**覆盖**语义，` +
+          '多条会让后一条静默覆盖前一条。请合并成一条（Δt 与 ΔT 各自相加 / 取值）。',
+        elementId,
+      )
+    }
+    seen.add(elementId)
+
+    const element = elementById.get(elementId)
+    if (element === undefined) return
+    const typeSupportsTemperature = (TEMPERATURE_ELEMENT_TYPES as readonly string[]).includes(
+      element.type,
+    )
+    if (!typeSupportsTemperature) {
+      add(
+        'temperature-element-unsupported',
+        `${label} 的单元 ${elementId}（${element.type}）没有温度状态量：` +
+          `内核只对 ${TEMPERATURE_ELEMENT_TYPES.join(' / ')} 实现温度荷载；` +
+          '共旋 / 集中塑性铰 / Link / 桁架都没有入口，静默忽略会让"加了温度"与"没加"结果一样。',
+        elementId,
+      )
+    }
+
+    const dtUniform: unknown = entry['dtUniform']
+    if (typeof dtUniform !== 'number' || !Number.isFinite(dtUniform)) {
+      add(
+        'temperature-dt-invalid',
+        `${label} 的 dtUniform=${describeValue(dtUniform)} 必须是有限数值（K）。`,
+        loadCase.name,
+      )
+    }
+    const rawGradient: unknown = entry['dtGradient']
+    const dtGradient: unknown = rawGradient === undefined ? 0 : rawGradient
+    if (typeof dtGradient !== 'number' || !Number.isFinite(dtGradient)) {
+      add(
+        'temperature-dt-invalid',
+        `${label} 的 dtGradient=${describeValue(rawGradient)} 必须是有限数值（K）。`,
+        loadCase.name,
+      )
+    }
+    const alpha: unknown = entry['alpha']
+    if (typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha <= 0) {
+      add(
+        'temperature-alpha-invalid',
+        `${label} 的 alpha=${describeValue(alpha)} 必须是正的有限数（1/K）；` +
+          'IR 是求解器的权威输入，不会替调用方去材料表里找 α。',
+        loadCase.name,
+      )
+    }
+
+    const dtUniformUsable = typeof dtUniform === 'number' && Number.isFinite(dtUniform)
+    const dtGradientUsable = typeof dtGradient === 'number' && Number.isFinite(dtGradient)
+    if (dtUniformUsable && dtGradientUsable && dtUniform === 0 && dtGradient === 0) {
+      add(
+        'temperature-empty',
+        `${label} 的 dtUniform 与 dtGradient 都是 0：这条荷载不产生任何约束应变，` +
+          '却会以"施加了温度"的身份进入模型。请给出非零值或删除该条。',
+        loadCase.name,
+      )
+    }
+
+    const sectionDepth: unknown = entry['sectionDepth']
+    if (element.type === 'frame3d') {
+      if (dtGradientUsable && dtGradient !== 0) {
+        if (
+          typeof sectionDepth !== 'number' ||
+          !Number.isFinite(sectionDepth) ||
+          sectionDepth <= 0
+        ) {
+          add(
+            'temperature-section-depth-missing',
+            `${label} 的 frame3d 单元 ${elementId} 有温度梯度 dtGradient=${describeValue(dtGradient)}，` +
+              `但 sectionDepth=${describeValue(sectionDepth)} 不是正的有限数：` +
+              '内核会退回矩形等效 h = sqrt(12·Iy/A)，H 型钢 / 箱形 / 圆管都会算错。' +
+              '请由派生层从 SectionProperties.h 或形状参数算出截面高度后写入。',
+            elementId,
+          )
+        }
+      }
+    } else if (element.type === 'shell4' && sectionDepth !== undefined) {
+      add(
+        'temperature-section-depth-not-applicable',
+        `${label} 的 shell4 单元 ${elementId} 给了 sectionDepth=${describeValue(sectionDepth)}：` +
+          '壳的温度梯度沿**板厚**，高度由 addShell4 的 thickness 决定，不需要 sectionDepth。' +
+          '请删除该键（它不会改变结果，留着只会让两种单元的口径看起来一样）。',
+        elementId,
+      )
+    }
+  })
 }
 
 /**

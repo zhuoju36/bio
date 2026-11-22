@@ -13,8 +13,9 @@ import {
   migrateDocumentV1ToV2,
   nodeKey,
   recomputeDerivedValue,
+  sectionHeight,
 } from './document.ts'
-import type { DerivedValue, LoadPattern, ProjectDocument } from './document.ts'
+import type { DerivedValue, LoadPattern, ProjectDocument, SectionDef } from './document.ts'
 
 test('格式版本与约定版本是固定常量', () => {
   // 加荷载样式层是不兼容变更：读 v1 必须走迁移，不能按 v2 结构猜着读。
@@ -314,3 +315,61 @@ test('迁移：未知 kind / loads 非数组 / nextId 非法都显式失败，�
     /nextId=0/,
   )
 })
+
+/* ─────────────── 温度梯度用的截面高度（sectionHeight） ─────────────── */
+
+function section(shape: SectionDef['shape'], params: Record<string, number> = {}): SectionDef {
+  return { id: 1, name: 'S', shape, params }
+}
+
+test('sectionHeight：形状参数能算高度（rect / h / box / circle / ring / angle）', () => {
+  assert.equal(sectionHeight(section('rect', { b: 0.3, h: 0.6 })), 0.6)
+  assert.equal(sectionHeight(section('h', { h: 0.4, b: 0.2, tw: 0.01, tf: 0.02 })), 0.4)
+  assert.equal(sectionHeight(section('box', { h: 0.5, b: 0.3, t: 0.01 })), 0.5)
+  assert.equal(sectionHeight(section('circle', { d: 0.8 })), 0.8)
+  assert.equal(sectionHeight(section('ring', { d: 0.8, t: 0.02 })), 0.8)
+  assert.equal(sectionHeight(section('angle', { a: 0.1, b: 0.1, t: 0.01 })), 0.1)
+})
+
+test('sectionHeight：properties.h 优先于形状参数（显式特性是权威）', () => {
+  const withExplicit = section('rect', { b: 0.3, h: 0.6 })
+  assert.equal(sectionHeight({ ...withExplicit, properties: { A: 0.18, Iu: 0.005, Iv: 0.001, J: 0.0001, h: 0.45 } }), 0.45)
+})
+
+test('sectionHeight：只给显式特性时从 properties.h 取；没给则为 undefined（不按矩形等效反算）', () => {
+  const base: SectionDef = { ...section('h'), params: {} }
+  const properties = { A: 0.01, Iu: 1e-4, Iv: 2e-5, J: 1e-6 }
+  assert.equal(sectionHeight({ ...base, properties }), undefined)
+  // 矩形等效 sqrt(12·Iu/A) ≈ 0.346 与真实 H 型钢高度完全不同；函数不能返回它。
+  assert.equal(sectionHeight({ ...base, properties: { ...properties, h: 0.3 } }), 0.3)
+})
+
+test('sectionHeight：polygon 用轮廓在 h 方向的包围盒高度', () => {
+  const polygon: SectionDef = {
+    id: 1,
+    name: 'P',
+    shape: 'polygon',
+    params: {},
+    outline: [
+      [0, 0],
+      [0.2, 0],
+      [0.2, 0.5],
+      [0, 0.5],
+    ],
+  }
+  assert.equal(sectionHeight(polygon), 0.5)
+})
+
+test('sectionHeight：composite / 缺参数 / 畸形输入返回 undefined，不抛异常', () => {
+  assert.equal(sectionHeight(section('composite')), undefined)
+  assert.equal(sectionHeight(section('rect')), undefined)
+  assert.equal(sectionHeight(section('rect', { b: 0.3, h: Number.NaN })), undefined)
+  assert.equal(sectionHeight(section('rect', { b: 0.3, h: 0 })), undefined)
+  assert.equal(sectionHeight({ ...section('polygon'), outline: 'bad' as never }), undefined)
+  assert.equal(
+    sectionHeight({ ...section('rect', { b: 0.3, h: 0.6 }), properties: 'bad' as never }),
+    0.6,
+    'properties 畸形时退回形状参数，而不是崩掉',
+  )
+})
+

@@ -2396,28 +2396,35 @@ test('样式的 kind 未知只报 warning（不影响派生，但要点出来）
 function docWithPatternKind(kind: string): ProjectDocument {
   const base = baseDocument()
   return imported({
-    patterns: [{ ...first(base.patterns), kind }, ...base.patterns.slice(1)],
+    patterns: [
+      {
+        ...first(base.patterns),
+        kind,
+        // 让 temperature 样式带**真正的**温度荷载：测试的是"kind 能不能被接受"，
+        // 不该被"缺少温度荷载 / 没有 α"之类的字段问题干扰。
+        ...(kind === 'temperature'
+          ? { loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1e-5 }] }
+          : {}),
+      },
+      ...base.patterns.slice(1),
+    ],
   })
 }
 
-test('temperature 样式被工况引用 → warning（不是 error），文档仍可打开，文案保留出路', () => {
+test('temperature 样式被工况引用 → 不再报"未实现"，文档正常可打开', () => {
   const report = validateProjectDocument(docWithPatternKind('temperature'), baseRegistries())
-  const issue = report.issues.find((candidate) => candidate.code === 'pattern-kind-not-implemented')
 
   assert.equal(
-    issue?.severity,
-    'warning',
-    '校验层只拦"信"：error 会让 StructModelStore.from() 拒绝打开，用户就改不了 kind',
+    report.issues.some((issue) => issue.code === 'pattern-kind-not-implemented'),
+    false,
+    '温度已接通（约束应变 → IR temperatureLoads），不再是"有词无实现"',
   )
-  assert.equal(issue?.subject, 1, 'subject 指向荷载样式 id，便于定位')
-  assert.match(issue?.message ?? '', /恒载样式/, '点名是哪个样式')
-  assert.match(issue?.message ?? '', /工况 恒载/, '点名是哪个工况引用了它')
-  assert.match(issue?.message ?? '', /约束应变|热膨胀本构/)
-  assert.match(issue?.message ?? '', /等效结点力/)
-  assert.match(issue?.message ?? '', /dead/)
-  assert.match(issue?.message ?? '', /仍可打开与编辑/, '明确告诉用户"能进去改"')
-  assert.match(issue?.message ?? '', /任何求解都会被派生层拒绝/, '明确告诉用户"算不了"')
-  assert.equal(report.ok, true, 'warning 不阻止打开：要修文档必须先打开')
+  assert.equal(
+    report.issues.some((issue) => issue.code.startsWith('temperature-')),
+    false,
+    `温度字段本身也应合法，实际：${codes(report.issues).join(', ')}`,
+  )
+  assert.equal(report.ok, true)
 })
 
 test('prestress 样式被工况引用 → warning，文案说明需要初应变 / 索单元', () => {
@@ -2443,8 +2450,8 @@ test('moving 样式被工况引用 → warning，文案说明需要影响线 / �
   assert.equal(report.ok, true)
 })
 
-test('三种未实现 kind 使用同一个稳定 warning code，且各自只报一条', () => {
-  for (const kind of ['temperature', 'prestress', 'moving']) {
+test('两种未实现 kind 使用同一个稳定 warning code，且各自只报一条', () => {
+  for (const kind of ['prestress', 'moving']) {
     const warnings = validateProjectIssues(docWithPatternKind(kind), baseRegistries()).filter(
       (candidate) => candidate.code === 'pattern-kind-not-implemented',
     )
@@ -2453,8 +2460,8 @@ test('三种未实现 kind 使用同一个稳定 warning code，且各自只报�
   }
 })
 
-test('三种未实现 kind 的文案都区分"能否打开"与"能否算"（两级分层的可读契约）', () => {
-  for (const kind of ['temperature', 'prestress', 'moving']) {
+test('两种未实现 kind 的文案都区分"能否打开"与"能否算"（两级分层的可读契约）', () => {
+  for (const kind of ['prestress', 'moving']) {
     const issue = validateProjectIssues(docWithPatternKind(kind), baseRegistries()).find(
       (candidate) => candidate.code === 'pattern-kind-not-implemented',
     )
@@ -2524,7 +2531,7 @@ test('未被引用的 seismic / prestress / moving 样式同样不报（口径�
   }
 })
 
-test('组合引用了含 temperature 样式的工况：warning 沿 样式 → 工况 → 组合 链路出现', () => {
+test('组合引用了含 temperature 样式的工况：不再报"未实现"（温度正常参与计算）', () => {
   const doc = docWithPatternKind('temperature')
   // 基本组合（id 1）引用工况 1，工况 1 引用样式 1——链路成立才有意义。
   assert.ok(
@@ -2534,18 +2541,17 @@ test('组合引用了含 temperature 样式的工况：warning 沿 样式 → �
   )
 
   const report = validateProjectDocument(doc, baseRegistries())
-  const warning = report.issues.find(
-    (candidate) => candidate.code === 'pattern-kind-not-implemented',
+  assert.equal(
+    report.issues.some((issue) => issue.code === 'pattern-kind-not-implemented'),
+    false,
   )
-  assert.equal(warning?.severity, 'warning')
-  assert.equal(warning?.subject, 1)
-  assert.equal(report.ok, true, '沿组合链路也不能把文档挡在门外')
+  assert.equal(report.ok, true, '温度样式的文档必须能正常打开')
 })
 
 test('多个工况引用同一个未实现样式只报一条，message 点名所有引用工况', () => {
   const base = baseDocument()
   const doc = imported({
-    patterns: [{ ...first(base.patterns), kind: 'temperature' }, ...base.patterns.slice(1)],
+    patterns: [{ ...first(base.patterns), kind: 'prestress' }, ...base.patterns.slice(1)],
     loadCases: [
       { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] },
       { id: 2, name: '活载', patterns: [{ patternId: 1, factor: 1 }] },
@@ -4128,5 +4134,199 @@ test('塑性铰：畸形输入（非对象 / 坏端点）→ 报问题而不是�
       ),
       `${JSON.stringify(malformed)} 必须报一条可操作的形状问题，实际：${codes(issues).join(', ')}`,
     )
+  }
+})
+
+/* ────────────────────────── 温度荷载（文档层） ────────────────────────── */
+
+/**
+ * 把恒载样式（id 1，被工况 1 引用）的荷载替换成给定数组。
+ *
+ * 种类暂时仍用 `dead`：本段只验"字段本身是否可解释"，与 kind 是否已接通无关；
+ * 这样即使样式种类以后从 dead 改成 temperature，这些用例也不用改。
+ */
+function docWithLoads(loads: readonly unknown[]): ProjectDocument {
+  const base = baseDocument()
+  return imported({
+    patterns: [{ ...first(base.patterns), loads }, ...base.patterns.slice(1)],
+  })
+}
+
+function withMaterialAlphaT(doc: ProjectDocument, alphaT: number | undefined): ProjectDocument {
+  return {
+    ...doc,
+    materials: doc.materials.map((material, index) =>
+      index === 0 ? { ...material, ...(alphaT === undefined ? {} : { alphaT }) } : material,
+    ),
+  }
+}
+
+test('温度荷载：字段合法且显式给 alpha → 无温度相关 error', () => {
+  const issues = validateProjectIssues(
+    docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20, dtGradient: 10, alpha: 1.2e-5 }]),
+    baseRegistries(),
+  )
+  assert.equal(
+    issues.filter((issue) => issue.code.startsWith('temperature-')).length,
+    0,
+    `不应有温度字段问题，实际：${codes(issues).join(', ')}`,
+  )
+})
+
+test('温度荷载：dtUniform / dtGradient 非有限 → error（NaN 会流进求解）', () => {
+  const issues = validateProjectIssues(
+    docWithLoads([
+      { kind: 'temperature', member: 1, dtUniform: Number.NaN, alpha: 1.2e-5 },
+      { kind: 'temperature', member: 1, dtUniform: 0, dtGradient: Number.POSITIVE_INFINITY, alpha: 1.2e-5 },
+    ]),
+    baseRegistries(),
+  )
+  const invalid = issues.filter((issue) => issue.code === 'temperature-dt-invalid')
+  assert.equal(invalid.length, 2)
+  for (const issue of invalid) assert.equal(issue.severity, 'error')
+})
+
+test('温度荷载：dtUniform 与 dtGradient 同时为 0 → error（这条荷载不产生作用）', () => {
+  const issue = validateProjectIssues(
+    docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 0, dtGradient: 0, alpha: 1.2e-5 }]),
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'temperature-empty')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /非零/)
+})
+
+test('温度荷载：alpha ≤ 0 / NaN → error（α 必须为正的有限数）', () => {
+  for (const alpha of [0, -1.2e-5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const issue = validateProjectIssues(
+      docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20, alpha }]),
+      baseRegistries(),
+    ).find((candidate) => candidate.code === 'temperature-alpha-invalid')
+    assert.equal(issue?.severity, 'error', `alpha=${String(alpha)}`)
+  }
+})
+
+test('温度荷载：荷载与材料都没有 alpha → error，文案点名两条出路（不猜）', () => {
+  const issue = validateProjectIssues(
+    docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20 }]),
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'temperature-alpha-missing')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /alphaT/)
+  assert.match(issue?.message ?? '', /不猜/)
+})
+
+test('温度荷载：缺省取材料 alphaT（材料有 α 时不要求荷载显式给）', () => {
+  const issues = validateProjectIssues(
+    withMaterialAlphaT(
+      docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20 }]),
+      1.0e-5,
+    ),
+    baseRegistries(),
+  )
+  assert.equal(
+    issues.some((issue) => issue.code === 'temperature-alpha-missing'),
+    false,
+  )
+})
+
+test('温度荷载：荷载 alpha 与材料 alphaT 不同 → warning（派生以荷载值为准）', () => {
+  const issue = validateProjectIssues(
+    withMaterialAlphaT(
+      docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 }]),
+      1.0e-5,
+    ),
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'temperature-alpha-overridden')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /以荷载值为准/)
+})
+
+test('温度与外力在同一样式里混用 → warning（允许，但明说结果会叠加）', () => {
+  const issue = validateProjectIssues(
+    docWithLoads([
+      { kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 },
+      { kind: 'line', member: 1, direction: 'global-Z', q: -10000 },
+    ]),
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'pattern-temperature-mixed-with-forces')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /线性叠加/)
+})
+
+test('温度与外力跨样式混在同一工况 → warning（结果会叠加，但明说）', () => {
+  const base = baseDocument()
+  const doc = imported({
+    nextId: 4,
+    patterns: [
+      ...base.patterns,
+      {
+        id: 3,
+        name: '温度样式',
+        kind: 'temperature',
+        loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1e-5 }],
+      },
+    ],
+    loadCases: [
+      ...base.loadCases,
+      {
+        id: 3,
+        name: '温度组合工况',
+        patterns: [
+          { patternId: 1, factor: 1 },
+          { patternId: 3, factor: 1 },
+        ],
+      },
+    ],
+  })
+
+  const issue = validateProjectIssues(doc, baseRegistries()).find(
+    (candidate) => candidate.code === 'case-temperature-mixed-with-forces',
+  )
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(issue?.subject, 3)
+  assert.match(issue?.message ?? '', /恒载样式/)
+  assert.match(issue?.message ?? '', /温度样式/)
+  assert.match(issue?.message ?? '', /线性叠加/)
+  assert.equal(
+    validateProjectIssues(doc, baseRegistries()).some(
+      (candidate) => candidate.code === 'pattern-temperature-mixed-with-forces',
+    ),
+    false,
+    '不是同一样式内的混用，不应重复报 pattern 级警告',
+  )
+})
+
+test('温度荷载：畸形条目（null / 标量）不抛 TypeError，报 document-malformed 后继续', () => {
+  let issues: readonly DocumentIssue[] = []
+  assert.doesNotThrow(() => {
+    issues = validateProjectIssues(docWithLoads([null, 5, 'x']), baseRegistries())
+  }, '校验器承诺对畸形输入不抛异常')
+  assert.equal(
+    issues.filter((issue) => issue.code === 'document-malformed').length,
+    3,
+    `三条坏荷载应各报一条，实际：${codes(issues).join(', ')}`,
+  )
+})
+
+test('properties.h：非正 / 非有限 → error（温度梯度用的高度必须有效）', () => {
+  const base = baseDocument()
+  for (const h of [0, -0.3, Number.NaN]) {
+    const doc: ProjectDocument = {
+      ...base,
+      sections: base.sections.map((section, index) =>
+        index === 0
+          ? {
+              ...section,
+              properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 1e-4, h },
+            }
+          : section,
+      ),
+    }
+    const issue = validateProjectIssues(doc, baseRegistries()).find(
+      (candidate) => candidate.code === 'section-properties-h-invalid',
+    )
+    assert.equal(issue?.severity, 'error', `h=${String(h)}`)
   }
 })
