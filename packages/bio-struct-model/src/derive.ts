@@ -10,6 +10,7 @@ import {
   SHELL4_LOAD_COMPONENTS,
   SHELL4_PRESSURE_COMPONENT,
   SHELL_THICKNESS_PARAM,
+  TRUSS_COROTATIONAL_ELEMENT_TYPE,
   SUPPORT_PRESET_FIXED,
   TAPER_DEFAULT_SEGMENTS,
   TAPER_MAX_SEGMENTS,
@@ -4327,6 +4328,33 @@ export function deriveAnalysisModel(
         : declaredAnalysisType === 'p-delta'
           ? pDeltaAnalysisOptions(model.analysisConfig)
           : undefined
+
+  // ── 集中塑性铰与共旋单元混用：两套位移假定 ─────────────────────
+  // `frame3d-plastic` 是**小位移**材料非线性（内核没有共旋 + 塑性铰的组合），
+  // 而同一 analysisType 下未设铰的梁柱派生的是共旋单元（大位移）。
+  // 单独用塑性铰时整模型假定一致；混用时"设铰的构件不随构形更新几何刚度"，
+  // 而相邻共旋构件会更新——这不是可以静默接受的近似，必须让用户看见。
+  // 不升级为 error：设铰构件变形足够小时结果是可解释的（与"小位移塑性铰"
+  // 的适用范围一致），但用户必须知道这个假定只对那部分构件成立。
+  if (declaredAnalysisType === 'nonlinear-static') {
+    const hasPlastic = elements.some((element) => element.type === FRAME3D_PLASTIC_ELEMENT_TYPE.id)
+    const hasCorotational = elements.some(
+      (element) =>
+        element.type === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id ||
+        element.type === TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
+    )
+    if (hasPlastic && hasCorotational) {
+      warnings.push({
+        code: 'plastic-hinge-small-displacement',
+        message:
+          '同一 nonlinear-static 模型里既有集中塑性铰单元（小位移材料非线性）又有共旋单元' +
+          '（大位移几何非线性）：两者的位移假定不同——设铰的构件不随构形更新几何刚度，' +
+          '相邻共旋构件会更新。当前内核没有同时具备共旋与集中塑性铰的单元，' +
+          '结果只在"设铰构件的变形足够小"这个前提下成立。' +
+          '需要两者同时生效时请分模型计算，或改用纤维截面（如有）。',
+      })
+    }
+  }
 
   // ── 几何非线性下的板 / 墙：仍然是线性壳 ────────────────────────
   // 内核的 Newton 路径只调 `tangent`，`geometric_stiffness` 仅用于屈曲；

@@ -3366,7 +3366,33 @@ test('派生：nonlinear-static + 塑性铰 → 该构件 frame3d-plastic，未�
   // 柱没有 plasticHinge：仍按几何非线性派生共旋单元（两者可以在同一模型里混用）。
   const column = result.model.elements.find((element) => element.id === 1)
   assert.equal(column?.type, 'frame3d-corotational')
-  assert.equal(result.warnings.length, 0, '生效的塑性铰不应产生警告')
+  // 混用两套位移假定（设铰构件小位移、共旋构件大位移）必须显式提示，
+  // 不能让 warnings=[] 让用户以为整个模型都是同一种非线性。
+  assert.deepEqual(
+    result.warnings.map((warning) => warning.code),
+    ['plastic-hinge-small-displacement'],
+    '塑性铰 + 共旋混用应给出位移假定不一致的警告',
+  )
+})
+
+test('派生：全部梁柱都设铰时位移假定一致，不应有"混用"警告', () => {
+  const base = withAnalysisType('nonlinear-static')
+  const allHinged: StructModel = {
+    ...base,
+    members: base.members.map((member) => ({
+      ...member,
+      plasticHinge: PLASTIC_HINGE as NonNullable<StructMember['plasticHinge']>,
+    })),
+  }
+  const result = deriveAnalysisModel(allHinged)
+  for (const element of result.model.elements) {
+    assert.equal(element.type, 'frame3d-plastic')
+  }
+  assert.equal(
+    result.warnings.filter((warning) => warning.code === 'plastic-hinge-small-displacement').length,
+    0,
+    '所有梁柱都是塑性铰单元时没有位移假定混用，不应报该警告',
+  )
 })
 
 test('派生：props.plastic 逐字段 = { myI, mzI, myJ, mzJ, alpha }（键与 wasm 参数同序）', () => {
