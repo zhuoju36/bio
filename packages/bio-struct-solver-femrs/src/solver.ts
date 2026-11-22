@@ -1,6 +1,7 @@
 import {
   DEFAULT_MODAL_COUNT,
   DEFAULT_NONLINEAR,
+  DEFAULT_PDELTA,
   ElementTypeRegistry,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
@@ -23,6 +24,7 @@ import type {
   LocalEndForcesOmission,
   ModalOutcome,
   NonlinearOutcome,
+  PDeltaOutcome,
   Provenance,
   SolveOptions,
   SolveResult,
@@ -39,6 +41,7 @@ import type {
   FemrsModel,
   FemrsModule,
   FemrsNonlinearResult,
+  FemrsPDeltaResult,
   FemrsTransientResult,
 } from './module.ts'
 
@@ -88,18 +91,20 @@ export const FEMRS_SUPPORTED_TYPES = [
 /**
  * femrs 适配层支持的分析类型。
  *
- * 五条路径都已接通：`solveStatic` / `solveStaticWithGravity`（linear）、
+ * 六条路径都已接通：`solveStatic` / `solveStaticWithGravity`（linear）、
  * `solveModal`（modal）、`solveBuckling`（buckling）、`solveTransient`（time-history）、
- * `solveNonlinear`（nonlinear-static，共旋单元 + Newton 增量加载）。
+ * `solveNonlinear`（nonlinear-static，共旋单元 + Newton 增量加载）、
+ * `solvePDelta`（p-delta，线性单元 + 几何刚度 `K_g` 迭代）。
  *
- * P-Delta / 反应谱 / pushover 不在这里声明：内核没有对应入口，派生层与结果层也没接，
- * 声明了就会被 `pick` 选中、把未完成的链路暴露成"能算"。P-Δ **不**用
- * nonlinear-static 冒充：两者是不同的分析假定（一次切线近似 vs. 变形后构形上的
- * 平衡迭代），由 IR 校验显式拒绝（见 `validate.ts` 的 `analysis-type-unimplemented`）。
+ * P-Δ 与 nonlinear-static **是两条不同的路径**，不能互相冒充：前者是
+ * 小转角下"线性刚度 + 几何刚度折减"，后者在变形后构形上做平衡迭代。
+ * 反应谱 / pushover 仍不在这里声明：内核没有对应入口，声明了就会被 `pick`
+ * 选中、把未完成的链路暴露成"能算"。
  */
 export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
   'linear',
   'nonlinear-static',
+  'p-delta',
   'modal',
   'buckling',
   'time-history',
@@ -280,11 +285,21 @@ export class FemrsSolver implements StructSolverService {
           provenance,
         }
       }
+      case 'p-delta': {
+        const outcome = this.#solvePDelta(module, model, options)
+        // P-Δ 与线性同口径的端力进 `localEndForces`（不是 nonlinear 的 globalEndForces），
+        // 同时也只保留一条参考工况——它同样不按组合叠加。
+        return {
+          cases: outcome.cases,
+          pDelta: outcome.pDelta,
+          provenance,
+        }
+      }
       default:
         throw new Error(
           `femrs 适配层不支持分析类型 ${String(analysisType)}：` +
             `只支持 ${FEMRS_SUPPORTED_ANALYSIS_TYPES.join(' / ')}。` +
-            '请把文档的分析类型改成这五者之一（不会按线性静力凑合算）。',
+            '请把文档的分析类型改成这六者之一（不会按线性静力凑合算）。',
         )
     }
   }
@@ -526,15 +541,149 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 几何非线性静力的**唯一**参考荷载工况。
+   * P-Δ（二阶）分析：线性单元 + 几何刚度 `K_g` 迭代（内核 `solvePDelta`）。
+   *
+   * ## 与非线性静力的分工
+   *
+   * 两条路径**不能互相替代**：
+   *  - P-Δ：小转角假设下的二阶效应，`K_t = K_L + K_g(u)` 反复回代；梁柱用
+   *    **线性 `frame3d`**，板/墙用线性 `shell4`，Link 也允许（`K_g = 0`）；
+   *  - nonlinear-static：共旋单元 + Newton，平衡在变形后构形上。
+   * 派生层按分析类型选单元，所以 p-delta 文档派生出来的一定是线性单元；
+   * 本方法仍显式拒绝共旋单元——手写/外部拼装的 IR 可能绕过派生。
+   *
+   * ## 结果口径
+   *
+   *  - `cases` 里只放**一条**参考工况（P-Δ 同样不按组合叠加）；
+   *  - 端力进 `localEndForces`（**不是** `globalEndForces`）：内核 `finalize`
+   *    用与线性路径相同的 `local_end_forces`，`frame3d` 段是局部 12 元组；
+   *  - `converged === false` / `nearCritical === true` 时**照常返回**结果
+   *    （迭代史与位移有诊断价值），由编排层决定是否当作失败。
+   *
+   * ## 自重
+   *
+   * 内核 `solve_p_delta(model, loads, opts)` **没有重力参数**，线性基准解也不含
+   * 自重。`gravity ≠ 0` 时自重轴力会被静默丢掉，而 P-Δ 的几何刚度正由轴力驱动，
+   * 会让二阶效应偏小。IR 校验已按同一口径拒绝；这里再兜一层，因为 `solve`
+   * 可能被绕过校验直接调用。
+   */
+  #solvePDelta(
+    module: FemrsModule,
+    model: AnalysisModel,
+    options: SolveOptions,
+  ): { cases: Record<string, CaseResult>; pDelta: PDeltaOutcome } {
+    const loadCase = this.#nonlinearCase(model, options, 'P-Δ（二阶）分析')
+    const gravityFactor = loadCase.gravity ?? 0
+    if (gravityFactor !== 0) {
+      throw new Error(
+        `P-Δ（二阶）分析工况「${loadCase.name}」带 gravity=${String(gravityFactor)}：` +
+          'femrs 的 solvePDelta 没有重力入口（只按已施加的荷载做线性解 + 几何刚度迭代），' +
+          '自重轴力会被静默丢掉；而 P-Δ 的几何刚度由轴力驱动，少掉自重会让二阶效应偏小。' +
+          '请把自重折算成等效结点力写入该工况的 forces，或把 gravity 置 0 后重算。',
+      )
+    }
+    this.#assertLinearUnitsForPDelta(model)
+    const parameters = this.#pDeltaParameters(model)
+
+    const femrsModel = new module.FemModel(model.dofs)
+    // P-Δ 走**线性**装配路径（单元 udl 随 addFrame3D / addShell4 一次传入）；
+    // 共旋单元已由 `#assertLinearUnitsForPDelta` 显式拒绝，不会走到这个模式的拒绝分支。
+    this.#buildGeometry(femrsModel, model, loadCase, 'linear')
+    this.#applyRestraints(femrsModel, model, 'linear')
+    this.#applyLoads(femrsModel, loadCase)
+
+    const result = femrsModel.solvePDelta(parameters.maxIter, parameters.tolerance)
+    const pDelta = pDeltaOutcomeOf(result)
+    // 端力口径与线性相同（frame3d 局部 12 元组、shell4/link 全局分量）。
+    const localEndForces = elementEndForcesOf(result, model, 'linear')
+
+    const cases = emptyCases()
+    cases[loadCase.name] = {
+      displacements: result.displacements,
+      reactions: result.reactions,
+      ...(localEndForces === undefined ? {} : { localEndForces }),
+      // 弹簧反力是结果的一部分（P-Δ 的装配含节点弹簧）；旧产物没导出时缺省，
+      // 而不是补一组 0（那会把"没算"写成"弹簧力为零"）。
+      ...(result.springForces === undefined ? {} : { springForces: result.springForces }),
+    }
+    return { cases, pDelta }
+  }
+
+  /**
+   * P-Δ 只能使用**线性**单元。
+   *
+   * 共旋单元（`frame3d-corotational` / `truss-corotational`）的切线是给 Newton
+   * 大位移路径用的，内核 P-Δ 的 `geometric_stiffness` 对它们直接报
+   * `NOT_IMPLEMENTED`。派生层按分析类型选单元，所以正常文档不会走到这里；
+   * 但 IR 是求解器的权威输入、可以由调用方手写，必须显式失败而不是让内核
+   * 抛一条没有上下文的错误。
+   */
+  #assertLinearUnitsForPDelta(model: AnalysisModel): void {
+    for (const element of model.elements) {
+      if (
+        element.type !== FRAME3D_COROTATIONAL_ELEMENT_TYPE.id &&
+        element.type !== TRUSS_COROTATIONAL_ELEMENT_TYPE.id
+      ) {
+        continue
+      }
+      throw new Error(
+        `单元 ${element.id} 是共旋单元（${element.type}），但本次分析是 P-Δ（二阶）：` +
+          'P-Δ 的假定是"线性单元 + 几何刚度 K_g 迭代"，共旋单元的切线只对 Newton ' +
+          '大位移路径有意义，内核也没有为它提供几何刚度（会报 NOT_IMPLEMENTED）。' +
+          '请重新派生（把文档分析类型设为 p-delta，梁柱会派生回 frame3d），' +
+          '或改用 nonlinear-static 做真正的几何非线性分析。',
+      )
+    }
+  }
+
+  /**
+   * P-Δ 迭代参数：`analysisOptions.pDelta`，缺省 {@link DEFAULT_PDELTA}。
+   *
+   * 缺省**合法**（IR 校验也是这么判的）；给出时再兜一层合法性——
+   * `solve` 已先跑 IR 校验，但契约允许外部直接解 IR，且这些值直接决定
+   * "在哪一轮停止 / 是否判成收敛"，错值会变成一次假的收敛结果。
+   */
+  #pDeltaParameters(model: AnalysisModel): { maxIter: number; tolerance: number } {
+    const raw: unknown = model.analysisOptions?.pDelta
+    // null 与 undefined 同义：JSON 存盘把"没有值"写成 null，按"未指定"处理。
+    if (raw === undefined || raw === null) return { ...DEFAULT_PDELTA }
+    if (typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error(
+        `analysisOptions.pDelta=${describeValue(raw)} 非法：必须是对象 ` +
+          '{ maxIter?, tolerance? }，或整个省略以使用缺省值（20 / 1e-6）。',
+      )
+    }
+    const record = raw as Readonly<Record<string, unknown>>
+    const maxIter = record['maxIter'] ?? DEFAULT_PDELTA.maxIter
+    if (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1) {
+      throw new Error(
+        `analysisOptions.pDelta.maxIter=${describeValue(maxIter)} 非法：` +
+          '必须是 ≥ 1 的整数（几何刚度回代的最大轮数）。',
+      )
+    }
+    const tolerance = record['tolerance'] ?? DEFAULT_PDELTA.tolerance
+    if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0) {
+      throw new Error(
+        `analysisOptions.pDelta.tolerance=${describeValue(tolerance)} 非法：` +
+          '必须是正的有限数（位移相对收敛容差）。',
+      )
+    }
+    return { maxIter, tolerance }
+  }
+
+  /**
+   * 一次只跑**一条参考荷载工况**的分析（nonlinear-static / p-delta）的工况选择。
    *
    * 规则与屈曲一致：给了 `options.caseName` 就用它；否则模型必须恰好一个工况。
-   * 多个工况时**绝不替调用方挑一条**——非线性结果对应的是"哪条工况加载到 1"，
+   * 多个工况时**绝不替调用方挑一条**——这类结果对应的是"哪条工况加载到 1"，
    * 挑错一条的结论看起来完整却答非所问。
+   *
+   * @param label 分析名称，用于把错误写成"P-Δ（二阶）分析需要…"而不是误称非线性。
    */
   #nonlinearCase(
     model: AnalysisModel,
     options: SolveOptions,
+    label = '几何非线性静力',
   ): NonNullable<AnalysisModel['loadCases']>[number] {
     const cases = model.loadCases ?? []
     if (options.caseName !== undefined) {
@@ -542,9 +691,9 @@ export class FemrsSolver implements StructSolverService {
       if (found === undefined) {
         const available = cases.map((candidate) => JSON.stringify(candidate.name))
         throw new Error(
-          `模型中没有工况 ${JSON.stringify(options.caseName)}，无法作为非线性静力的参考工况。` +
+          `模型中没有工况 ${JSON.stringify(options.caseName)}，无法作为${label}的参考工况。` +
             (available.length === 0
-              ? '当前模型没有任何荷载工况；几何非线性静力至少需要一个参考荷载工况。'
+              ? `当前模型没有任何荷载工况；${label}至少需要一个参考荷载工况。`
               : `当前模型有：${available.join('、')}。请检查工况名是否拼错。`),
         )
       }
@@ -552,7 +701,7 @@ export class FemrsSolver implements StructSolverService {
     }
     if (cases.length === 0) {
       throw new Error(
-        '几何非线性静力需要一个参考荷载工况，但模型没有荷载工况：' +
+        `${label}需要一个参考荷载工况，但模型没有荷载工况：` +
           '求解的是"该工况的参考荷载从 0 加载到 1"的路径，没有参考荷载就无从定义。' +
           '请先添加一个工况，并把荷载写成结点集中力（forces）。',
       )
@@ -560,14 +709,14 @@ export class FemrsSolver implements StructSolverService {
     if (cases.length > 1) {
       const names = cases.map((candidate) => JSON.stringify(candidate.name))
       throw new Error(
-        `非线性静力一次只跑一条工况：模型有 ${cases.length} 个工况（${names.join('、')}）。` +
+        `${label}一次只跑一条工况：模型有 ${cases.length} 个工况（${names.join('、')}）。` +
           '请用 options.caseName 指定要跑的那条工况，或只保留一个工况——' +
           '求解器不会替你挑一条："加载的是哪条工况"必须由调用方决定。',
       )
     }
     const only = cases[0]
     if (only === undefined) {
-      throw new Error('几何非线性静力需要参考荷载工况，但取不到第一个工况（模型数据异常）。')
+      throw new Error(`${label}需要参考荷载工况，但取不到第一个工况（模型数据异常）。`)
     }
     return only
   }
@@ -1857,9 +2006,68 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
   }
 }
 
+/**
+ * 内核 P-Δ 结果 → 分析层契约的 {@link PDeltaOutcome}。
+ *
+ * 做三件事：
+ *  1. **形状校验**：迭代数必须是非负整数、迭代史长度必须等于迭代数
+ *     （内核约定"长度 = iterations"）；长度不符说明绑定层/替身与请求不一致，
+ *     继续后处理会把别的轮次的变化率当成收敛判据；
+ *  2. **有限性校验**：迭代史出现 NaN / Infinity 时显式失败——那正是"收敛判据
+ *     已经失效"的证据，不能把它当成一组普通诊断数据交给上层；
+ *  3. **标记必须由内核给出**：`converged` / `nearCritical` 缺一个就显式失败，
+ *     不补 `false`。补 false 会把"没算/没诊断"伪装成"已收敛且远离临界"，
+ *     而 `nearCritical` 为假正是设计采用这份结果的前提。
+ *
+ * `converged = false` 时**不丢结果**：位移与迭代史是诊断"卡在哪一轮"的唯一线索，
+ * 是否把不收敛当失败由编排层决定（工作台 `run()` 会抛错）。
+ */
+function pDeltaOutcomeOf(result: FemrsPDeltaResult): PDeltaOutcome {
+  const iterations = result.iterations
+  if (!Number.isInteger(iterations) || iterations < 0) {
+    throw new Error(
+      `femrs P-Δ 结果的迭代数 iterations=${String(iterations)} 非法：应为 ≥ 0 的整数` +
+        '（全部自由度被约束时为 0，没有可迭代的未知量）。',
+    )
+  }
+  if (typeof result.converged !== 'boolean') {
+    throw new Error(
+      `femrs P-Δ 结果的 converged 不是布尔值（${typeof result.converged}）：` +
+        '收敛标记必须由内核给出；缺失时不能把结果当成已收敛。',
+    )
+  }
+  if (typeof result.nearCritical !== 'boolean') {
+    throw new Error(
+      `femrs P-Δ 结果的 nearCritical 不是布尔值（${typeof result.nearCritical}）：` +
+        '近临界标记缺失时不能把结果当成"可作设计依据"。',
+    )
+  }
+  const history = Array.from(result.iterationHistory ?? [])
+  if (history.length !== iterations) {
+    throw new Error(
+      `femrs P-Δ 结果的迭代史长度 ${history.length} 与迭代数 ${iterations} 不符：` +
+        '内核约定「长度 = iterations」，长度不符时最后一项不能当作收敛判据。',
+    )
+  }
+  for (const [index, value] of history.entries()) {
+    if (!Number.isFinite(value)) {
+      throw new Error(
+        `femrs P-Δ 结果的迭代史第 ${index} 项不是有限数（${String(value)}）：` +
+          '收敛判据已失效（输入可能含 NaN/Infinity，或切线刚度分解异常），结果不可用。',
+      )
+    }
+  }
+
+  return {
+    iterations,
+    converged: result.converged,
+    nearCritical: result.nearCritical,
+    iterationHistory: history,
+  }
+}
+
 /** 可选布尔字段的类型守卫：`undefined` 合法（旧内核缺字段），其它非布尔值显式失败。 */
-function assertOptionalBoolean(name: string, value: unknown): void {
-  if (value !== undefined && typeof value !== 'boolean') {
+function assertOptionalBoolean(name: string, value: unknown): void {  if (value !== undefined && typeof value !== 'boolean') {
     throw new Error(
       `femrs 非线性结果的 ${name} 不是布尔值（${typeof value}）：` +
         '稳定性标志必须由内核给出 true/false；类型不符时无法判断结果是否落在跳跃后分支。',

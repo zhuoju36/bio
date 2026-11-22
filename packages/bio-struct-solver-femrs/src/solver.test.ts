@@ -20,6 +20,7 @@ import type {
   FemrsBucklingResult,
   FemrsModalResult,
   FemrsNonlinearResult,
+  FemrsPDeltaResult,
   FemrsStaticResult,
   FemrsTransientResult,
 } from './module.ts'
@@ -133,6 +134,8 @@ interface RecordedModel {
   bucklingCalls: number[]
   /** `solveNonlinear` 收到的参数（按调用顺序）。 */
   nonlinearCalls: RecordedNonlinearCall[]
+  /** `solvePDelta` 收到的参数（按调用顺序）。 */
+  pDeltaCalls: { maxIter: number; tolerance: number }[]
   /** `addPattern` 收到的时程荷载（按调用顺序）。 */
   patterns: { node: number; comp: number; kind: string; a: number; b: number; c: number }[]
   /** `solveTransient` 收到的参数（按调用顺序）。 */
@@ -165,6 +168,8 @@ function makeFakeModule(
     readonly transient?: FemrsTransientResult
     /** `solveNonlinear` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
     readonly nonlinear?: FemrsNonlinearResult
+    /** `solvePDelta` 的返回值；缺省时调用会抛（说明适配层不该走那条路）。 */
+    readonly pDelta?: FemrsPDeltaResult
     /** 静力结果的弹簧反力；缺省 = 旧产物没有该字段。 */
     readonly springForces?: Float64Array
   } = {},
@@ -189,6 +194,7 @@ function makeFakeModule(
     modalCalls: number[] = []
     bucklingCalls: number[] = []
     nonlinearCalls: RecordedNonlinearCall[] = []
+    pDeltaCalls: { maxIter: number; tolerance: number }[] = []
     patterns: { node: number; comp: number; kind: string; a: number; b: number; c: number }[] = []
     transientCalls: {
       dt: number
@@ -398,6 +404,15 @@ function makeFakeModule(
         )
       }
       return options.nonlinear
+    }
+    solvePDelta(maxIter: number, tolerance: number): FemrsPDeltaResult {
+      this.pDeltaCalls.push({ maxIter, tolerance })
+      if (options.pDelta === undefined) {
+        throw new Error(
+          '替身模块没有配置 P-Δ 结果：适配层不应在非 p-delta 模型上调用 solvePDelta',
+        )
+      }
+      return options.pDelta
     }
   }
 
@@ -2690,11 +2705,11 @@ test('求解：buckling 的参考工况带 gravity 时显式失败（内核不�
   )
 })
 
-test('求解：supportedAnalysisTypes 声明 linear / nonlinear-static / modal / buckling / time-history', () => {
+test('求解：supportedAnalysisTypes 声明 linear / nonlinear-static / p-delta / modal / buckling / time-history', () => {
   const solver = new FemrsSolver({ load: () => Promise.reject(new Error('不加载')) })
   assert.deepEqual(
     [...solver.supportedAnalysisTypes!],
-    ['linear', 'nonlinear-static', 'modal', 'buckling', 'time-history'],
+    ['linear', 'nonlinear-static', 'p-delta', 'modal', 'buckling', 'time-history'],
   )
 })
 
@@ -3788,5 +3803,319 @@ test(
     )
     // 正常返回：位移仍是有限、量级正确的大位移解。
     assert.ok(tip > 0.2 && tip < 0.3, `端部 δ/L=${tip} 不在 20–30%`)
+  },
+)
+
+/* ────────────────────── P-Δ（p-delta）适配层 ────────────────────── */
+
+/** P-Δ 结果替身：默认一次两单元梁、3 轮收敛。 */
+function fakePDeltaResult(
+  overrides: {
+    readonly iterations?: number
+    readonly converged?: boolean
+    readonly nearCritical?: boolean
+    readonly iterationHistory?: readonly number[]
+  } = {},
+): FemrsPDeltaResult {
+  const iterations = overrides.iterations ?? 3
+  return {
+    displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.05 : 0)),
+    reactions: new Float64Array(12),
+    springForces: new Float64Array(12),
+    elementForces: Float64Array.from([0, 0, 0, 0, 0, 0, 1000, 0, 0, 0, 0, 0]),
+    elementForceOffsets: Uint32Array.from([0, 12]),
+    elementIds: Uint32Array.from([1]),
+    iterations,
+    converged: overrides.converged ?? true,
+    nearCritical: overrides.nearCritical ?? false,
+    iterationHistory: Float64Array.from(
+      overrides.iterationHistory ?? Array.from({ length: iterations }, () => 1e-3),
+    ),
+  }
+}
+
+test('P-Δ：分派到 solvePDelta，端力口径与线性相同（bases=local、types=frame3d）', async () => {
+  const { module, models } = makeFakeModule({ pDelta: fakePDeltaResult() })
+  const solver = new FemrsSolver({ load: () => module })
+  const model: AnalysisModel = { ...beamAlongX(), analysisType: 'p-delta' }
+
+  const result = await solver.solve(model)
+
+  assert.deepEqual(Object.keys(result.cases), ['恒载'], 'P-Δ 不按组合叠加，只保留一条参考工况')
+  assert.equal(result.nonlinear, undefined, 'P-Δ 不是 nonlinear-static，不能混用结果字段')
+  const outcome = result.pDelta
+  assert.ok(outcome !== undefined)
+  assert.equal(outcome.iterations, 3)
+  assert.equal(outcome.converged, true)
+  assert.equal(outcome.nearCritical, false)
+  assert.deepEqual(outcome.iterationHistory, [1e-3, 1e-3, 1e-3])
+
+  const caseResult = result.cases['恒载']!
+  assert.ok(caseResult.displacements !== undefined)
+  assert.ok(caseResult.reactions !== undefined)
+  // 端力与线性路径同口径：frame3d 是**局部** 12 元组（不是 nonlineard 的全局分量）。
+  assert.deepEqual(caseResult.localEndForces?.bases, ['local'])
+  assert.deepEqual(caseResult.localEndForces?.types, ['frame3d'])
+  assert.deepEqual(caseResult.localEndForces?.elementIds, Uint32Array.from([1]))
+  assert.ok(caseResult.springForces !== undefined, '弹簧反力随 P-Δ 结果一起透传')
+
+  // 参数缺省 = 20 / 1e-6（与内核 PDeltaOptions::default 同口径）。
+  assert.deepEqual(models[0]!.pDeltaCalls, [{ maxIter: 20, tolerance: 1e-6 }])
+  // 走线性装配：荷载与约束都按线性路径施加。
+  assert.deepEqual(models[0]!.loads, [{ node: 2, comp: 2, value: -1000 }])
+  assert.deepEqual([...(models[0]!.fixed.get(1) ?? [])], [0, 1, 2, 3, 4, 5])
+  assert.equal(models[0]!.gravity, undefined, 'P-Δ 不得调用 solveStaticWithGravity')
+})
+
+test('P-Δ：analysisOptions.pDelta 传给内核（maxIter / tolerance 都生效）', async () => {
+  const { module, models } = makeFakeModule({ pDelta: fakePDeltaResult() })
+  const solver = new FemrsSolver({ load: () => module })
+  await solver.solve({
+    ...beamAlongX(),
+    analysisType: 'p-delta',
+    analysisOptions: { pDelta: { maxIter: 30, tolerance: 1e-4 } },
+  })
+  assert.deepEqual(models[0]!.pDeltaCalls, [{ maxIter: 30, tolerance: 1e-4 }])
+})
+
+test('P-Δ：不收敛时照常返回（诊断完整），由编排层决定是否失败', async () => {
+  const { module } = makeFakeModule({
+    pDelta: fakePDeltaResult({
+      iterations: 20,
+      converged: false,
+      nearCritical: true,
+      iterationHistory: Array.from({ length: 20 }, (_, index) => (index === 19 ? 0.4 : 0.1)),
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module })
+  const result = await solver.solve({ ...beamAlongX(), analysisType: 'p-delta' })
+  assert.equal(result.pDelta?.converged, false)
+  assert.equal(result.pDelta?.nearCritical, true)
+  assert.equal(result.pDelta?.iterationHistory?.length, 20)
+})
+
+test('P-Δ：工况带 gravity ≠ 0 → 显式失败（自重轴力会被静默丢掉，不调用内核）', async () => {
+  const { module, models } = makeFakeModule({ pDelta: fakePDeltaResult() })
+  const solver = new FemrsSolver({ load: () => module })
+  await assert.rejects(
+    solver.solve({
+      ...beamAlongX(),
+      analysisType: 'p-delta',
+      loadCases: [{ name: '恒载', gravity: 1, forces: [{ node: 2, dof: 2, value: -1000 }] }],
+    }),
+    /没有重力入口/,
+  )
+  assert.equal(models.length, 0, '能力边界必须在构建内核模型之前拦下（连单元都不建）')
+})
+
+test('P-Δ：共旋单元 → 显式失败（P-Δ 只能用线性单元，不调用内核）', async () => {
+  const { module, models } = makeFakeModule({ pDelta: fakePDeltaResult() })
+  const solver = new FemrsSolver({ load: () => module })
+  const base = beamAlongX()
+  const model: AnalysisModel = {
+    ...base,
+    analysisType: 'p-delta',
+    elements: base.elements.map((element) => ({ ...element, type: 'frame3d-corotational' })),
+  }
+  await assert.rejects(solver.solve(model), /共旋单元/)
+  assert.equal(models.length, 0, '共旋单元必须在构建内核模型之前拦下')
+})
+
+test('P-Δ：迭代史长度与迭代数不符 → 显式失败（不能拿错位的末项判收敛）', async () => {
+  const { module } = makeFakeModule({
+    pDelta: fakePDeltaResult({ iterations: 3, iterationHistory: [1e-3, 1e-4] }),
+  })
+  const solver = new FemrsSolver({ load: () => module })
+  await assert.rejects(
+    solver.solve({ ...beamAlongX(), analysisType: 'p-delta' }),
+    /迭代史长度/,
+  )
+})
+
+test('P-Δ：全部自由度被约束（iterations=0、空迭代史）合法，不当作错误', async () => {
+  const { module } = makeFakeModule({
+    pDelta: fakePDeltaResult({ iterations: 0, iterationHistory: [] }),
+  })
+  const solver = new FemrsSolver({ load: () => module })
+  const result = await solver.solve({ ...beamAlongX(), analysisType: 'p-delta' })
+  assert.equal(result.pDelta?.iterations, 0)
+  assert.equal(result.pDelta?.converged, true)
+  assert.deepEqual(result.pDelta?.iterationHistory, [])
+})
+
+/* ───────────────── 真机对拍：P-Δ（需 femrs 的 WASM 产物） ───────────────── */
+
+/**
+ * 真机 P-Δ 算例：沿 +Z 的悬臂柱、柱底固结、柱顶轴压 P + 横向力 H。
+ *
+ * `P_cr = π²EI/(4L²)`（悬臂柱）。方形截面让两个弯曲方向的惯性矩相同，
+ * 不必关心横向力落在哪个局部弯曲平面；`n` 段单元与原内核 P-Δ 验收算例同量级
+ * （4 段已与精确梁柱解几乎重合，与工程近似 `1/(1−P/P_cr)` 的差才是近似来源）。
+ */
+const PD_E = 200e9
+const PD_B = 0.3
+const PD_L = 10
+const PD_SEGMENTS = 4
+/** 方形截面惯性矩 `b⁴/12`。 */
+const PD_I = PD_B ** 4 / 12
+const PD_PCR = (Math.PI ** 2 * PD_E * PD_I) / (4 * PD_L ** 2)
+
+function pDeltaCantilever(pRatio: number): AnalysisModel {
+  const nodes: AnalysisNode[] = []
+  for (let k = 0; k <= PD_SEGMENTS; k++) {
+    nodes.push({ id: k + 1, coords: [0, 0, (k * PD_L) / PD_SEGMENTS] })
+  }
+  const elements: AnalysisElement[] = []
+  for (let k = 0; k < PD_SEGMENTS; k++) {
+    elements.push({
+      id: k + 1,
+      type: 'frame3d',
+      nodes: [k + 1, k + 2],
+      props: { E: PD_E, b: PD_B, h: PD_B, bDir: [1, 0, 0], hDir: [0, 1, 0] },
+    })
+  }
+  return {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    loadCases: [
+      {
+        name: '柱顶荷载',
+        forces: [
+          // 横向 H（+X）与轴压 P（−Z）。轴力驱动 K_g，产生 P-Δ 放大。
+          { node: PD_SEGMENTS + 1, dof: 0, value: 1000 },
+          { node: PD_SEGMENTS + 1, dof: 2, value: -pRatio * PD_PCR },
+        ],
+      },
+    ],
+    analysisType: 'p-delta',
+  }
+}
+
+/** 精确梁柱放大系数 `3(tanλ−λ)/λ³`（λ = (π/2)√(P/P_cr)）。 */
+function exactBeamColumnAmplification(pRatio: number): number {
+  const lambda = 0.5 * Math.PI * Math.sqrt(pRatio)
+  return (3 * (Math.tan(lambda) - lambda)) / lambda ** 3
+}
+
+test(
+  '真机 P-Δ：悬臂柱 P/Pcr=0.5 → 侧移放大 ≈1.99（与精确梁柱解误差 < 2%），converged=true',
+  { skip: SHELL_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }),
+    })
+    const model = pDeltaCantilever(0.5)
+    const linear = await solver.solve({ ...model, analysisType: 'linear' })
+    const pd = await solver.solve(model)
+
+    const tipIndex = PD_SEGMENTS * 6
+    const uLinear = Math.abs(linear.cases['柱顶荷载']!.displacements![tipIndex] ?? Number.NaN)
+    const uPD = Math.abs(pd.cases['柱顶荷载']!.displacements![tipIndex] ?? Number.NaN)
+    const ratio = uPD / uLinear
+    const exact = exactBeamColumnAmplification(0.5)
+    const error = Math.abs(ratio / exact - 1)
+
+    t.diagnostic(
+      `P/Pcr=0.5：u_linear=${uLinear.toExponential(4)} m，u_PΔ=${uPD.toExponential(4)} m，` +
+        `放大 ${ratio.toFixed(6)}（精确梁柱解 ${exact.toFixed(6)}，误差 ${(error * 100).toFixed(3)}%）`,
+    )
+
+    assert.ok(pd.pDelta !== undefined)
+    assert.equal(pd.pDelta.converged, true)
+    assert.equal(pd.pDelta.nearCritical, false)
+    // 端力是线性同口径：frame3d 局部 12 元组。
+    assert.deepEqual(pd.cases['柱顶荷载']!.localEndForces?.types, Array(PD_SEGMENTS).fill('frame3d'))
+    assert.deepEqual(pd.cases['柱顶荷载']!.localEndForces?.bases, Array(PD_SEGMENTS).fill('local'))
+    assert.ok(
+      Math.abs(ratio / 1.99 - 1) < 0.02,
+      `放大比 ${ratio.toFixed(6)} 应接近 1.99（工程近似 1/(1−0.5)=2）`,
+    )
+    assert.ok(error < 0.02, `与精确梁柱解相对误差 ${(error * 100).toFixed(3)}% 应 < 2%`)
+  },
+)
+
+test(
+  '真机 P-Δ：P=1.05·Pcr → converged=false、nearCritical=true（结果照常返回）',
+  { skip: SHELL_SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }),
+    })
+    const result = await solver.solve(pDeltaCantilever(1.05))
+    const outcome = result.pDelta
+    assert.ok(outcome !== undefined)
+    assert.equal(outcome.converged, false)
+    assert.equal(outcome.nearCritical, true)
+    // 诊断完整：迭代史长度 = iterations。越过临界时内核可能在第 1 轮分解就
+    // 发现负主元并停止（iterations = 0），也可能回代若干轮后放弃——两种都合法。
+    t.diagnostic(`P=1.05·Pcr：iterations=${outcome.iterations}，converged=${String(outcome.converged)}`)
+    assert.equal(outcome.iterationHistory?.length, outcome.iterations)
+  },
+)
+
+/**
+ * 含板的 P-Δ 模型：2×2 壳网格、四边固结、中心结点自由、面压力。
+ *
+ * 内核的壳单元提供几何刚度 `K_g`（由膜内力折减横向刚度），P-Δ 必须能算它，
+ * 而不是像实体/共旋单元那样报 `NOT_IMPLEMENTED`。
+ */
+function pDeltaShellPlate(): AnalysisModel {
+  const nodes: AnalysisNode[] = []
+  for (let j = 0; j <= 2; j++) {
+    for (let i = 0; i <= 2; i++) {
+      nodes.push({ id: j * 3 + i + 1, coords: [i, j, 0] })
+    }
+  }
+  const quads: readonly (readonly [number, number, number, number])[] = [
+    [1, 2, 5, 4],
+    [2, 3, 6, 5],
+    [4, 5, 8, 7],
+    [5, 6, 9, 8],
+  ]
+  const elements: AnalysisElement[] = quads.map(([n1, n2, n3, n4], index) => ({
+    id: index + 1,
+    type: 'shell4',
+    nodes: [n1, n2, n3, n4] as [number, number, number, number],
+    props: { E: 3.0e10, nu: 0.2, thickness: 0.1 },
+  }))
+  // 四周结点固结；中心结点（5）自由。
+  const boundary = [1, 2, 3, 4, 6, 7, 8, 9]
+  return {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints: boundary.map((node) => ({ node, fixed: 0b111111 })),
+    loadCases: [
+      {
+        name: '面荷载',
+        elementLoads: elements.map((element) => ({
+          element: element.id,
+          components: [0, 0, -1000],
+        })),
+      },
+    ],
+    analysisType: 'p-delta',
+  }
+}
+
+test(
+  '真机 P-Δ：含 shell4 的模型能算（不抛 NOT_IMPLEMENTED），壳端力标 global/24 元组',
+  { skip: SHELL_SKIP },
+  async () => {
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }),
+    })
+    const result = await solver.solve(pDeltaShellPlate())
+    const outcome = result.pDelta
+    assert.ok(outcome !== undefined, '板模型的 P-Δ 结果必须返回')
+    assert.equal(outcome.converged, true)
+    assert.equal(outcome.nearCritical, false)
+
+    const caseResult = result.cases['面荷载']!
+    assert.deepEqual(caseResult.localEndForces?.types, Array(4).fill('shell4'))
+    assert.deepEqual(caseResult.localEndForces?.bases, Array(4).fill('global'))
+    assert.equal(caseResult.localEndForces?.offsets[4], 4 * 24, '每个壳单元 4 结点 × 6 分量')
   },
 )
