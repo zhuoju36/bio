@@ -5,8 +5,10 @@ import {
   ElementTypeRegistry,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_PLASTIC_ELEMENT_TYPE,
+  IYZ_ZERO_TOLERANCE,
   LINK_ELEMENT_TYPE,
   LINK_STIFFNESS_KEYS,
+  PRINCIPAL_ANGLE_TOLERANCE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_PRESSURE_COMPONENT,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
@@ -2800,15 +2802,6 @@ function describeValue(value: unknown): string {
 }
 
 /**
- * 主轴转角 `principalAngle` 的容忍阈值（弧度）。
- *
- * 低于它就按 0 处理：派生层对对称截面写的是精确 0，但外部 IR 可能带浮点噪声
- * （例如 `atan2` 半角算出的 1e-17）。1e-9 rad ≈ 5.7e-8°，对惯性矩的影响是
- * 平方量级（约 1e-18 相对量），远低于这层换算本身能分辨的刚度差异。
- */
-const PRINCIPAL_ANGLE_TOLERANCE = 1e-9
-
-/**
  * 诊断消息里的单元标识（可诊断性用）。
  *
  * 派生层会在单元 props 里写人读的 `section` 名与 `sectionId`；有就附上，
@@ -2878,16 +2871,6 @@ interface LocalFrameMoments {
   /** 惯性积 `+∫y·z dA`；`undefined` 表示按 0 处理（内核走解耦旧路径）。 */
   readonly iyz: number | undefined
 }
-
-/**
- * `Iyz` 相对量级的判定阈值：`|Iyz| <= 1e-12·√(Iy·Iz)` 视为 0。
- *
- * 为什么需要它：`beta = 90°` 在数学上无耦合，但 `cos(π/2) = 6.1e-17` 会让
- * `Iyz` 带 ~1e-20 的浮点残差。若把它传给内核，内核会从"解耦"分支切到
- * "耦合"分支，结果数值上几乎相同却**不再逐位一致**。1e-12 的相对量级
- * 远低于这层换算能分辨的刚度差异，也远高于单次三角运算的舍入。
- */
-const IYZ_ZERO_TOLERANCE = 1e-12
 
 /**
  * 解析局部 y/z 系的弯曲惯性矩，两条来源互斥：

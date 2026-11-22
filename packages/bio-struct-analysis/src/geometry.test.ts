@@ -3,7 +3,9 @@ import { test } from 'node:test'
 
 import {
   FRAME_AXIS_VERTICAL_TOLERANCE,
+  IYZ_ZERO_TOLERANCE,
   ORTHOGONALITY_TOLERANCE,
+  PRINCIPAL_ANGLE_TOLERANCE,
   RECT_SHEAR_FACTOR,
   frameAxes,
   projectPrincipalMoments,
@@ -323,4 +325,8 @@ test('阈值常量：唯一来源与 ADR §5.1b / §5.4 的约定同值', () => 
   assert.equal(FRAME_AXIS_VERTICAL_TOLERANCE, 1e-12)
   assert.equal(ORTHOGONALITY_TOLERANCE, 1e-9)
   assert.equal(RECT_SHEAR_FACTOR, 5 / 6)
+  // 这两个原先在 stress.ts 与 solver.ts 各有一份、注释写"同值"却没有断言；
+  // 现在只有 geometry.ts 一个来源，测试钉住数值，防止有人改一处漏一处。
+  assert.equal(PRINCIPAL_ANGLE_TOLERANCE, 1e-9)
+  assert.equal(IYZ_ZERO_TOLERANCE, 1e-12)
 })

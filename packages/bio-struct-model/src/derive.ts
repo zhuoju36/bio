@@ -20,6 +20,7 @@ import {
   TAPER_TOTAL_SEGMENTS_MAX,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   createBuiltinSectionShapeRegistry,
+  frameAxes,
   isShellMemberKind,
   isTaperKind,
   isTimeSeriesKind,
@@ -36,6 +37,7 @@ import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   ElementLoad,
+  FrameAxes,
   LineLoad,
   Load,
   LoadCase,
@@ -774,10 +776,11 @@ function sectionProps(
  * ## `u/v` 前提（ADR-0021 §5.3，改斜杆截面基之前必须读）
  *
  * 本函数只做"截面内转角"的代数换算，**不读** `u/v` 向量；但 `Iy/Iz` 的含义依赖
- * `bDir/hDir` 是截面平面内的单位右手正交基。`geometricSectionFrame` 现在对
- * **所有**杆件给出 `u = normalize(Z × ex)`、`v = ex × u`（竖直杆为 `x/y`），
- * 因此斜杆的 `v` **不再是全局 Z**，而是与内核局部 z 重合的倾斜向量；
- * 这样 `Iy/Iz` 才真正是内核局部 y/z 系下的惯性矩。
+ * `bDir/hDir` 是截面平面内的单位右手正交基。`geometricSectionFrame` 委托共享的
+ * `geometry.frameAxes`（与内核 `frame3d` 的 `transform` 同式），对**所有**杆件给出
+ * `u = e2`、`v = e3`（竖直杆为 `x/y`；向下杆件的高方向随 `e1 × e2` 取 `−y`，
+ * 与内核局部 z 一致），因此斜杆的 `v` **不再是全局 Z**，而是与内核局部 z
+ * 重合的倾斜向量；这样 `Iy/Iz` 才真正是内核局部 y/z 系下的惯性矩。
  *
  * `beta` 的叠加在 {@link defaultSectionFrame} 里用 `rotateVector(u/v, ex, beta)`：
  * 旋转轴就是杆轴 `ex` 本身，**与 `v` 取哪个方向无关**——把 v 从全局 Z 改成
@@ -1828,7 +1831,8 @@ function rotateVector(
  * - **非竖直杆件（水平杆 / 斜杆）**：宽沿 `u = normalize(Z × 杆轴)`（杆轴在水平面内的
  *   横向垂线），高沿 `v = 杆轴 × u`。水平杆时 `v` 恰好是全局 Z（竖直）；
  *   **斜杆时 `v` 不再竖直**（见 {@link geometricSectionFrame}）；
- * - **竖向杆件**：宽沿全局 x，高沿全局 y。
+ * - **竖向杆件**：宽沿全局 x，高沿全局 y；**向下**的杆件高沿 `−y`
+ *   （`e3 = e1 × e2`，与内核一致，见 {@link geometricSectionFrame}）。
  *
  * 这只是**默认约定**——真实工程里截面的摆放由设计者定，
  * 需要时用自定义 `DerivationRules.propsFor` 覆盖。
@@ -1851,29 +1855,10 @@ export function defaultSectionFrame(member: StructMember): SectionFrame {
 }
 
 /**
- * 内核对"杆轴是否与全局 Z 平行"的判据阈值（**绝对长度，米**）。
- *
- * 逐字复刻 `crates/fem-core/src/element/frame3d.rs` 的 `transform`：
- * `h = hypot(dx, dy)`，`h > 1e-12` 走"非竖直"分支。注意这是 `p2−p1` 的**水平投影
- * 长度**，不是方向余弦——10 m 高、水平偏移 1e-9 m 的柱，`h = 1e-9 > 1e-12`，
- * 内核与派生都判"非竖直"。派生侧原先用方向余弦 `hypot(ex_x, ex_y) > 1e-9`
- * （同一根柱是 1e-10 < 1e-9，判"竖直"），两层局部轴会在近竖直杆上跳变
- * （ADR-0021 §5.1b）。改判据时**必须同时改内核与这里**，否则又会出现两层不一致。
- */
-const FRAME3D_HORIZONTAL_LENGTH_TOLERANCE = 1e-12
-
-/** 三维向量叉积。 */
-function cross3(
-  a: readonly [number, number, number],
-  b: readonly [number, number, number],
-): [number, number, number] {
-  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-/**
  * 把 `-0` 归成 `+0`：数值等价、`inputHash` 也把两者规范化成同一文本
  * （`canonicalizeIr` 的 `-0 → 0`），但逐位比较与 IR 快照会把它们当成两个值。
- * 截面基要满足"水平杆逐位不变"，就得和原先硬编码的 `[0,0,1]` 一样是 `+0`。
+ * 共享的 `frameAxes` 与内核同式、**不做**这个归一（内核不输出 IR），
+ * 所以派生层在写 `hDir` 前补这一步，保证水平梁的 `hDir` 仍是逐位的 `+0`。
  */
 function canonicalZero(value: number): number {
   return value === 0 ? 0 : value
@@ -1888,76 +1873,55 @@ function canonicalZero(value: number): number {
  *    （由结点连线决定）施加的，截面绕自身轴转 `beta` 不该改变荷载方向——
  *    用旋转后的 `u/v` 投影会把一份全局竖向荷载悄悄分解到错误的轴上。
  *
- * ## `u/v` 的构造规则（与内核 frame3d 局部 y/z 同式）
+ * ## 构造规则：**唯一实现**在共享模块
+ *
+ * 本函数不再自己算轴，只做两件适配：
  *
  * ```text
- *   ex = (p2−p1)/|p2−p1|
- *   h  = hypot(p2_x−p1_x, p2_y−p1_y)          // 绝对长度，米
- *   h > 1e-12（非竖直）：
- *       u = normalize(Z × ex) = normalize(−ex_y, ex_x, 0)      // = 内核局部 y（ey）
- *       v = normalize(ex × u)                                  // = 内核局部 z（ez）
- *   否则（竖直，杆轴与 Z 平行）：
- *       u = (1, 0, 0)、v = (0, 1, 0)                           // = 内核 ey / ez
+ *   {e1, e2, e3} = geometry.frameAxes(p1, p2)   // 与内核 frame3d.rs 的 transform 逐位同式
+ *   u = e2
+ *   v = canonicalZero(e3)
  * ```
  *
- * 两个分支都与内核 `frame3d.rs:1091–1121` 的 `transform` 同式，因此 `bDir/hDir`
- * 对**任何**杆件都是截面平面内的单位右手正交基，且等于内核的局部 y/z。
+ * 共享实现在 `bio-struct-analysis/src/geometry.ts`（ADR-0021 §5.4）。这是原先
+ * 四份局部轴复制中的**最后一份**；判据是**绝对长度** `hypot(dx, dy) > 1e-12`
+ * （米），不是方向余弦，也不是与 Z 的夹角——改判据必须同时改内核与
+ * `geometry.ts`，派生层不要再抄一份。
  *
- * **斜杆时 `v` 不再是全局 Z。** 水平杆 `ex_z = 0` 时 `ex × u` 精确等于 `(0,0,1)`
- * （`ex_x² + ex_y² = 1`，前两个分量相消）；斜杆时交叉项不为零，闭式是
- * `v = (−ex_z·ex_x/h, −ex_z·ex_y/h, h)`，其中 `h = hypot(ex_x, ex_y)`。
- * 3-4-5 斜杆（`ex = (0.6,0,0.8)`）的 `v = (−0.8, 0, 0.6)`。
+ * ## 为什么 v 必须是 `e1 × e2`，不能写全局 Z
  *
+ * **斜杆时 `v` 不再是全局 Z。** 水平杆 `ex_z = 0` 时 `ex × e2` 精确等于 `(0,0,1)`；
+ * 斜杆时交叉项不为零，3-4-5 斜杆（`ex = (0.6,0,0.8)`）的 `v = (−0.8, 0, 0.6)`。
  * 把 `v` 硬写成 `(0,0,1)` 会留下 `v·ex = ex_z ≠ 0`，`{u,v}` 不再张成截面平面；
  * 适配层按 `Iz = Iu·(ez·u)² + Iv·(ez·v)²` 投影主惯性矩时，权重和只剩 `ex_z²`
  * （3-4-5 斜杆 `Iz = 0.36·Iv`，剪切面积同理），刚度静默偏软且**不会报错**
- * （ADR-0021 §5.3）。所以 v 必须由 `ex × u` 派生，不能引用全局 Z。
+ * （ADR-0021 §5.3）。
+ *
+ * 竖直杆：内核的 `e2` 退化为 `(1,0,0)`，`e3 = e1 × e2` 随杆轴方向取
+ * `(0, 1, 0)`（向上，`e1 = +Z`）或 `(0, −1, 0)`（向下，`e1 = −Z`）。
+ * 两者都是右手基；旧实现把竖直分支硬写成 `v = (0,1,0)`，对**向下**的杆件
+ * 是左手基（`e1·(u×v) = −1`），与内核的局部 z 反号。
  */
 function geometricSectionFrame(member: StructMember): SectionFrame {
   const p1 = member.points[0]!
   const p2 = member.points[1]!
-  const axis: [number, number, number] = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]]
-  const length = Math.hypot(axis[0], axis[1], axis[2])
-  if (length <= 0) {
-    throw new Error(`构件 ${member.id} 的两个控制点重合，无法确定截面方向`)
+  let axes: FrameAxes
+  try {
+    axes = frameAxes(p1, p2)
+  } catch (error) {
+    // 共享模块对零长度 / 非有限坐标显式抛错（与内核 `DegenerateElement` 同义）。
+    // 这里补上构件标识，让人能从错误里直接定位到哪根杆；不要静默退回任意轴。
+    throw new Error(
+      `构件 ${member.id} 的两个控制点重合或坐标非有限，无法确定截面方向：` +
+        (error instanceof Error ? error.message : String(error)),
+    )
   }
-  const ex: [number, number, number] = [axis[0] / length, axis[1] / length, axis[2] / length]
-
-  // 判据用**未归一化**的 axis 水平投影长度（米），与内核 `hypot(dx, dy) > 1e-12` 同口径。
-  // 不要换回 hypot(ex[0], ex[1])（方向余弦）：它对"近竖直但仍有水平偏移"的杆件
-  // 比内核更早判"竖直"，两层轴系会跳变。
-  const horizontal = Math.hypot(axis[0], axis[1]) > FRAME3D_HORIZONTAL_LENGTH_TOLERANCE
-  if (horizontal) {
-    // u = 全局 z × ex（水平横向）；v = ex × u（斜杆时不再等于全局 z）。
-    const rawU: [number, number, number] = [-ex[1], ex[0], 0]
-    const ul = Math.hypot(rawU[0], rawU[1], rawU[2])
-    const u: [number, number, number] = [rawU[0] / ul, rawU[1] / ul, rawU[2] / ul]
-    const rawV = cross3(ex, u)
-    const vl = Math.hypot(rawV[0], rawV[1], rawV[2])
-    // 单位向量叉积的模 = sin(ex, u)；u 由 ex 构造且与 ex 正交，理论上恒为 1。
-    // 用断言而不是静默归一化：若有人改坏 u（例如换回全局 z），这里立刻失败，
-    // 而不是让投影权重悄悄偏小。容差 1e-12 远大于浮点噪声（~1e-16）。
-    if (
-      !Number.isFinite(vl) ||
-      Math.abs(vl - 1) > 1e-12 ||
-      Math.abs(dot3(rawV, ex)) > 1e-12 ||
-      Math.abs(dot3(u, ex)) > 1e-12
-    ) {
-      throw new Error(
-        `派生内部不一致：构件 ${member.id} 的截面基 u/v 不是垂直于杆轴的单位正交基` +
-          `（|ex×u|=${formatNumber(vl)}、v·ex=${formatNumber(dot3(rawV, ex))}、` +
-          `u·ex=${formatNumber(dot3(u, ex))}）；请报告这个缺陷。`,
-      )
-    }
-    return {
-      u,
-      // canonicalZero：水平杆时 v 必须是逐位的 +0（与历史 IR 一致），
-      // 叉积的符号零（如 −0）会让逐位比较/快照出现伪差异。
-      v: [canonicalZero(rawV[0] / vl), canonicalZero(rawV[1] / vl), canonicalZero(rawV[2] / vl)],
-    }
+  return {
+    u: axes.e2,
+    // canonicalZero：水平梁的 hDir[1] 是 −0（`e1 × e2` 的符号零），历史 IR 里是 +0；
+    // 不归一就会让逐位比较/快照出现伪差异（数值与 inputHash 的规范化序列化都相同）。
+    v: [canonicalZero(axes.e3[0]), canonicalZero(axes.e3[1]), canonicalZero(axes.e3[2])],
   }
-  // 竖直杆：截面在水平面内，u/v 已与杆轴（≈ ±Z）垂直，保持不变。
-  return { u: [1, 0, 0], v: [0, 1, 0] }
 }
 
 /**
