@@ -15,6 +15,7 @@ import {
   hashAnalysisModel,
   projectPrincipalMoments,
   projectShearAreas,
+  sectionAxesProblem,
   validateAnalysisModel,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -1560,6 +1561,20 @@ export class FemrsSolver implements StructSolverService {
     }
 
     const { e1, e2, e3 } = frameAxes(p1, p2)
+    // 截面轴守卫（ADR-0021 §5.3 / §5.4）：投影公式假设 {bDir, hDir} 是垂直于
+    // 杆轴的单位正交基。§5.3 修复前派生的旧 IR 里，斜杆的 hDir 仍是 (0,0,1)，
+    // 它会静默地把绕局部 z 的刚度乘上 e1_z²——应力层早就挡住了，求解侧过去没有。
+    // 旧 IR 可能在缓存/外部文件里继续存在，所以这道闸放在**投影之前**，
+    // 只拦真正坏的基（ORTHOGONALITY_TOLERANCE），不误伤水平/竖直/斜杆。
+    const axesProblem = sectionAxesProblem(bDir, hDir, e1)
+    if (axesProblem !== undefined) {
+      throw new Error(
+        `${describeUnit(element, props)}：${axesProblem}` +
+          '截面轴与杆轴不垂直或不是单位正交基，拒绝投影；' +
+          '请重新派生该单元（派生 v23 起斜杆的 hDir = e1 × bDir，不再取全局 Z）。',
+      )
+    }
+
     const moments = sectionMoments(element, props)
     const local = localFrameMoments(element, props, moments, { u: bDir, v: hDir }, e2, e3)
 

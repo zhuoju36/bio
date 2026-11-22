@@ -560,6 +560,7 @@ test('femrs 局部轴：竖向杆件沿 Z（局部 y 退化为全局 x）', () =
   assertVector(e3, [0, 1, 0])
 })
 
+
 test('惯性矩投影：水平梁 300×600 的强轴惯性矩落在 femrs 局部 y 上', () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
@@ -3645,6 +3646,11 @@ function williamsToggleIr(options: { readonly load: number }): {
 
   const elements: AnalysisElement[] = []
   for (let i = 0; i < nodes.length - 1; i++) {
+    const from = nodes[i]!.coords
+    const to = nodes[i + 1]!.coords
+    const axis: [number, number, number] = [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
+    const length = Math.hypot(axis[0], axis[1], axis[2])
+    const e1: [number, number, number] = [axis[0] / length, axis[1] / length, axis[2] / length]
     elements.push({
       id: i + 1,
       type: 'frame3d-corotational',
@@ -3657,8 +3663,11 @@ function williamsToggleIr(options: { readonly load: number }): {
         J: WIL_I,
         Iy: WIL_I,
         Iz: WIL_I,
+        // 截面轴必须垂直于杆轴：bDir 取平面外 Z，hDir = e1 × bDir（也在桁架平面内）。
+        // 旧夹具写死 hDir=(0,1,0)，在斜杆上不垂直于杆轴；本夹具的 Iy=Iz 对称，
+        // 方向只影响名义轴名、不影响刚度，但求解器现在会拒绝这种坏基（ADR-0021 §5.4）。
         bDir: [0, 0, 1],
-        hDir: [0, 1, 0],
+        hDir: [e1[1], -e1[0], 0],
       },
     })
   }
