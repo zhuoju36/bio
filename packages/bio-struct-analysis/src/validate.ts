@@ -34,8 +34,8 @@ export interface ValidationReport {
 /**
  * 当前**真的实现了**的分析类型。
  *
- * `ANALYSIS_TYPES` 是文档层能表达的集合（P-Delta / 反应谱 / pushover
- * 在数据清单里已登记，但内核与派生都还没接）。IR 校验必须把"能表达"与"能算"
+ * `ANALYSIS_TYPES` 是文档层能表达的集合（反应谱 / pushover 在数据清单里已登记，
+ * 但内核与派生都还没接）。IR 校验必须把"能表达"与"能算"
  * 分开：未实现的类型在这里**显式报错**，绝不降级成静力。
  *
  * 时程分析（`time-history`）自本期起接通：IR 带积分参数 + 时间序列荷载，
@@ -44,12 +44,15 @@ export interface ValidationReport {
  *
  * 几何非线性静力（`nonlinear-static`）自本期接通：派生改为共旋单元，
  * 适配层调用内核 `addFrame3DCorotational` + `solveNonlinear`。
- * **P-Δ 不在此列**：内核没有 P-Δ 入口，把 p-delta 当作非线性静力算是偷换分析假定
- * （一次切线近似 vs. 变形后构形上的平衡迭代），必须保持显式拒绝。
+ * P-Δ（`p-delta`）自本期接通：**线性单元 + 几何刚度 `K_g` 迭代**，
+ * 适配层调用内核 `solvePDelta(maxIter, tolerance)`。它与 nonlinear-static 是
+ * 两条不同的分析路径（小转角下平衡写在未变形构形 vs. 变形后构形上迭代），
+ * 不能互相冒充；参数与能力边界分别由本文件的 p-delta / nonlinear 检查把关。
  */
 export const IMPLEMENTED_ANALYSIS_TYPES = [
   'linear',
   'nonlinear-static',
+  'p-delta',
   'modal',
   'buckling',
   'time-history',
@@ -110,15 +113,18 @@ function maskWidth(mask: number): number {
  * 悬空引用、重复 id、自由度越界、单元类型未登记……
  * 它们在求解器里会变成更难懂的崩溃或静默错误，所以在此处显式拦下。
  *
- * 还包括**分析类型**：未知类型、以及本程序尚未实现的类型（P-Delta / 反应谱 /
- * pushover）都是 `error`——宁可算不了，也不把模态请求静默降级成静力。
+ * 还包括**分析类型**：未知类型、以及本程序尚未实现的类型（反应谱 / pushover）
+ * 都是 `error`——宁可算不了，也不把模态请求静默降级成静力。
  * 给非模态 / 屈曲类型配 `numModes`、给非时程类型配 `timeHistory`、给非非线性类型配
- * `nonlinear` 是无意义的配置，只报 `warning`（不阻断）。时程分析还要求每个工况的
+ * `nonlinear`/`pDelta` 是无意义的配置，只报 `warning`（不阻断）。时程分析还要求每个工况的
  * `timeSeries` 数据合法（结点存在、自由度在界内、时程类型与参数合法）——坏数据在内核里
  * 会变成整条 NaN 的历史，且不报错。几何非线性静力（`nonlinear-static`）额外要求：
  * 工况不带 `gravity`、不带单元均布荷载、单元没有端部释放、约束没有非零弹簧
  * ——内核这几条都没有入口，静默忽略会比报错危险得多
  * （见 `checkNonlinearLoadCase` / `checkNonlinearReleases` / `checkNonlinearSprings`）。
+ * P-Δ（`p-delta`）只要求工况不带 `gravity`（`solvePDelta` 没有重力入口）；
+ * 它走线性单元，**允许**端部释放、单元均布荷载、板壳与 Link
+ * （见 `checkPDeltaOptions` / `checkPDeltaLoadCase`）。
  *
  * 约束与组合的**取值**也在这一层查：弹簧的有限性 / 负刚度、沉降的长度与有限性、
  * 同一自由度"约束 + 弹簧"的物理矛盾，以及组合的系数 / 重名 / 空组合。
@@ -493,6 +499,7 @@ export function validateAnalysisModel(
 
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
     checkNonlinearLoadCase(loadCase, declaredType, add)
+    checkPDeltaLoadCase(loadCase, declaredType, add)
   }
 
   // ── 时程结果的内存预算 ──────────────────────────────────────────
@@ -599,9 +606,9 @@ type AddIssue = (
  * 校验 `analysisType` 声明，返回**参与后续判断**的类型名。
  *
  * 返回的是原样声明（已确认是已知字符串），而不是收窄后的
- * {@link AnalysisType}：未实现的类型（p-delta / 反应谱 / pushover）
+ * {@link AnalysisType}：未实现的类型（反应谱 / pushover）
  * 已经报过错，但后面判断"模态数 / 时程参数是否有意义"时还需要知道用户声明的是哪一个，
- * 才能把 warning 写成"分析类型是 p-delta，numModes 无意义"而不是误称 linear。
+ * 才能把 warning 写成"分析类型是 response-spectrum，numModes 无意义"而不是误称 linear。
  */
 function analysisTypeDeclaration(
   raw: unknown,
@@ -618,33 +625,17 @@ function analysisTypeDeclaration(
     return undefined
   }
   if (!(IMPLEMENTED_ANALYSIS_TYPES as readonly string[]).includes(raw)) {
-    // P-Δ 与"反应谱 / pushover"分开写：P-Δ 在工程上最容易被误当成"这个非线性入口"，
-    // 但两者是不同假定（P-Δ 是线性刚度 + 几何刚度的一次近似；nonlinear-static 是
-    // 在变形后构形上做平衡迭代）。把它折成 nonlinear-static 会静默改变分析假定，
-    // 所以这里必须明确说"没有实现、该用哪个"，而不是一句泛泛的"未实现"。
-    if (raw === 'p-delta') {
-      add(
-        'analysis-type-unimplemented',
-        '分析类型 p-delta（P-Δ）尚未实现：内核没有 P-Δ 入口（既没有"线性刚度 + 几何刚度"的' +
-          '特征值式求解，也没有把 p-delta 折算成 nonlinear-static 的规则）。' +
-          '请改用 nonlinear-static（几何非线性静力：共旋单元 + Newton 增量加载，' +
-          '算的是真大位移）或 linear（小位移线性静力）。' +
-          '两者不能互相替代：P-Δ 是忽略变形后几何变化的一次近似，' +
-          'nonlinear-static 在变形后构形上迭代，大位移下结果不同。' +
-          '本版支持 linear（线性静力）、nonlinear-static（几何非线性静力）、modal（模态）、' +
-          'buckling（屈曲）、time-history（时程）。',
-        'analysisType',
-      )
-    } else {
-      add(
-        'analysis-type-unimplemented',
-        `分析类型 ${raw} 当前求解器与派生都未实现：本版只支持 linear（线性静力）、` +
-          'nonlinear-static（几何非线性静力）、modal（模态）、buckling（屈曲）、' +
-          'time-history（时程）。请把分析类型改为这五者之一；' +
-          '不会按线性静力"凑合算"——那会把答非所问的结果当成有效结果。',
-        'analysisType',
-      )
-    }
+    // 只剩反应谱 / pushover 这类"文档能表达、本程序没接"的类型。
+    // 它们与已实现的类型分开报：一句泛泛的"未实现"不会告诉用户该改用哪一个，
+    // 也不会说明为什么不能按线性静力"凑合算"。
+    add(
+      'analysis-type-unimplemented',
+      `分析类型 ${raw} 当前求解器与派生都未实现：本版只支持 linear（线性静力）、` +
+        'nonlinear-static（几何非线性静力）、p-delta（二阶 / P-Δ）、modal（模态）、' +
+        'buckling（屈曲）、time-history（时程）。请把分析类型改为这六者之一；' +
+        '不会按线性静力"凑合算"——那会把答非所问的结果当成有效结果。',
+      'analysisType',
+    )
   }
   return raw
 }
@@ -673,6 +664,7 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
       'analysis-options-invalid',
       `analysisOptions 必须是对象（实际 ${describeValue(raw)}）；` +
         '支持 { numModes?: number, nonlinear?: { loadSteps?, maxIter?, tolerance? }, ' +
+        'pDelta?: { maxIter?, tolerance? }, ' +
         'timeHistory?: { dt, steps, rayleighMass?, rayleighStiffness? } }。' +
         (isTimeHistory ? '时程分析必须给出 timeHistory 积分参数。' : ''),
       'analysisOptions',
@@ -682,6 +674,7 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
   const record = raw as Readonly<Record<string, unknown>>
   checkNumModes(record['numModes'], declaredType, add)
   checkNonlinearOptions(record['nonlinear'], declaredType, add)
+  checkPDeltaOptions(record['pDelta'], declaredType, add)
   checkTimeHistoryOptions(record['timeHistory'], declaredType, add)
 }
 
@@ -766,9 +759,71 @@ function checkNonlinearOptions(
   }
 }
 
+/**
+ * `analysisOptions.pDelta` 的合法性（P-Δ 二阶分析）。
+ *
+ * 三条结论与 `nonlinear` 完全同构：
+ *  - 整个字段缺省 → **合法**（用 {@link DEFAULT_PDELTA}：20 / 1e-6）；
+ *  - 字段存在但不是对象、或参数非法 → **error**：`maxIter` 非正整数会让内核
+ *    少迭代（提前放弃却仍返回结果）、`tolerance` 非正/非有限会让收敛判据失效
+ *    （永远不收敛或第一次就被判成收敛）；
+ *  - 类型不是 p-delta 却给了 → **warning**：这份参数不会生效，用户需要看到的是
+ *    "它没作用"，而不是"整份模型算不了"。
+ */
+function checkPDeltaOptions(raw: unknown, declaredType: string | undefined, add: AddIssue): void {
+  if (raw === undefined || raw === null) return
+  if (declaredType !== 'p-delta') {
+    add(
+      'analysis-options-pdelta-ignored',
+      `分析类型是 ${declaredType ?? 'linear（缺省）'}，但给了 analysisOptions.pDelta：` +
+        '几何刚度回代的迭代参数只对 p-delta 生效，在这份输入里没有任何作用。' +
+        '若不是配置错了分析类型，请删掉该字段。',
+      'analysisOptions',
+      'warning',
+    )
+    return
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    add(
+      'analysis-options-pdelta-invalid',
+      `analysisOptions.pDelta 必须是对象（实际 ${describeValue(raw)}）：` +
+        'P-Δ 分析需要 { maxIter?: number（≥ 1 的整数）, tolerance?: number（正的有限数） }；' +
+        '整个字段省略表示用缺省值（20 / 1e-6）。',
+      'analysisOptions',
+    )
+    return
+  }
+  const record = raw as Readonly<Record<string, unknown>>
+  const maxIter = record['maxIter']
+  if (
+    maxIter !== undefined &&
+    (typeof maxIter !== 'number' || !Number.isInteger(maxIter) || maxIter < 1)
+  ) {
+    add(
+      'analysis-options-pdelta-max-iter-invalid',
+      `analysisOptions.pDelta.maxIter 必须是 ≥ 1 的整数（实际 ${describeValue(maxIter)}）：` +
+        '它是几何刚度回代的最大轮数，0 / 负数 / 小数 / NaN 都无法定义迭代；' +
+        '轮数用尽时内核返回"最后一轮位移"并置 converged=false，不会报错。',
+      'analysisOptions',
+    )
+  }
+  const tolerance = record['tolerance']
+  if (
+    tolerance !== undefined &&
+    (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance <= 0)
+  ) {
+    add(
+      'analysis-options-pdelta-tolerance-invalid',
+      `analysisOptions.pDelta.tolerance 必须是正的有限数（实际 ${describeValue(tolerance)}）：` +
+        '它是位移相对收敛容差 ‖u_k − u_{k−1}‖/‖u_k‖；0 / 负数 / NaN / Infinity 会让收敛判据失效' +
+        '（永远不收敛，或第一轮就被判成收敛）。',
+      'analysisOptions',
+    )
+  }
+}
+
 /** `numModes` 的存在性与合法性。 */
-function checkNumModes(
-  numModes: unknown,
+function checkNumModes(  numModes: unknown,
   declaredType: string | undefined,
   add: AddIssue,
 ): void {
@@ -1221,6 +1276,40 @@ function checkNonlinearLoadCase(
         '内核的共旋单元（addFrame3DCorotational）对非零 udl 直接报 NOT_IMPLEMENTED，' +
         '非线性求解也没有 udl 的等效节点荷载入口。这些均布荷载会被**忽略**（不会报错）。' +
         '请把均布荷载折算成等效结点力（两端剪力 + 端弯矩）写入 forces，或改用 linear 分析。',
+      loadCase.name,
+    )
+  }
+}
+
+/**
+ * P-Δ 下**载荷工况**的能力边界：只拦自重。
+ *
+ * 内核 `solvePDelta(max_iter, tolerance)` 只接收模型与已施加的荷载，
+ * **没有 gravity 参数**（`solve_p_delta(model, loads, opts)`），线性基准解
+ * 也不含自重。`gravity ≠ 0` 的工况会在 P-Δ 里被**静默丢掉**自重轴力——
+ * 而 P-Δ 的几何刚度恰恰由轴力驱动，少掉自重轴力会让二阶效应偏小，
+ * 结果看起来完整、实际不安全。
+ *
+ * 与其它路径不同，这里**不拦单元均布荷载 / 端部释放**：P-Δ 走线性
+ * `frame3d`/`shell4`，udl 与铰都被内核线性装配支持。
+ *
+ * 折算自重为等效结点力是工程上可解释的做法，但必须由调用方显式完成，
+ * 不能让适配层假装做了。
+ */
+function checkPDeltaLoadCase(
+  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  declaredType: string | undefined,
+  add: AddIssue,
+): void {
+  if (declaredType !== 'p-delta') return
+  const gravity = loadCase.gravity ?? 0
+  if (gravity !== 0) {
+    add(
+      'loadcase-gravity-in-pdelta',
+      `工况「${loadCase.name}」在 P-Δ（二阶）分析中带 gravity=${gravity}：` +
+        '内核 solvePDelta 没有重力入口（只按已施加的荷载做线性解 + 几何刚度迭代），' +
+        '自重轴力会被**静默丢掉**；而 P-Δ 的几何刚度由轴力驱动，少掉自重会让二阶效应偏小。' +
+        '请把自重折算成等效结点力写入工况的 forces，或把 gravity 置 0 后重算。',
       loadCase.name,
     )
   }

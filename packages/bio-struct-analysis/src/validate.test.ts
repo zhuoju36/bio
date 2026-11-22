@@ -575,10 +575,10 @@ test('分析类型：未知类型报 error 并列出可用值', () => {
 })
 
 test('分析类型：尚未实现的类型报 error，不静默降级成静力', () => {
-  // p-delta / response-spectrum / pushover 都在 ANALYSIS_TYPES 里，
-  // 但内核与派生都没接；IR 校验必须明确拒绝，而不是按 linear 算出一个"看起来正常"的结果。
-  // （time-history 自本期接通，见下面的时程用例。）
-  for (const analysisType of ['p-delta', 'response-spectrum', 'pushover'] as const) {
+  // response-spectrum / pushover 都在 ANALYSIS_TYPES 里，但内核与派生都没接；
+  // IR 校验必须明确拒绝，而不是按 linear 算出一个"看起来正常"的结果。
+  // （time-history 与 p-delta 自本期接通，见下面的时程 / P-Δ 用例。）
+  for (const analysisType of ['response-spectrum', 'pushover'] as const) {
     const report = validateAnalysisModel({ ...validModel(), analysisType }, types())
     assert.equal(report.ok, false, `${analysisType} 不应通过`)
     const issue = report.issues.find((i) => i.code === 'analysis-type-unimplemented')
@@ -966,20 +966,118 @@ function nonlinearModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
   }
 }
 
-test('分析类型：p-delta 仍显式报 error，并指明用 nonlinear-static 或 linear', () => {
-  // P-Δ 与几何非线性静力是两个不同假定，不能互相替代：把 p-delta 当成
-  // nonlinear-static 会静默改写分析模型；把它当成 linear 会漏掉二阶效应。
+/** 一份合法的 P-Δ 模型：线性 frame3d、端部集中力、无自重。 */
+function pDeltaModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  const base = nonlinearModel()
+  return {
+    ...base,
+    elements: base.elements.map((element) => ({
+      ...element,
+      type: 'frame3d',
+      // types() 的 frame3d 声明 requiredProps: ['section']；这里补上，避免
+      // 测试被无关的"缺属性"错误干扰。
+      props: { ...element.props, section: '300×600' },
+    })),
+    analysisType: 'p-delta',
+    ...overrides,
+  }
+}
+
+test('分析类型：p-delta 不再报"未实现"，缺省迭代参数合法', () => {
+  // 内核 solvePDelta 已具备 P-Δ 入口：IR 校验必须放行，而不是继续拒绝一个能算的类型。
+  const report = validateAnalysisModel(pDeltaModel(), types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.ok(!codes(report.issues).includes('analysis-type-unimplemented'))
+  // 缺省参数不是配置错误：由 DEFAULT_PDELTA（20 / 1e-6）给出。
+  assert.deepEqual(
+    report.issues.filter((item) => item.severity !== 'warning'),
+    [],
+    '缺省 pDelta 参数不应报 error',
+  )
+})
+
+test('P-Δ：maxIter / tolerance 非法各报 error（4 类坏值）', () => {
+  const cases: readonly [Readonly<Record<string, unknown>>, string][] = [
+    [{ maxIter: 0 }, 'analysis-options-pdelta-max-iter-invalid'],
+    [{ maxIter: 2.5 }, 'analysis-options-pdelta-max-iter-invalid'],
+    [{ tolerance: 0 }, 'analysis-options-pdelta-tolerance-invalid'],
+    [{ tolerance: Number.NaN }, 'analysis-options-pdelta-tolerance-invalid'],
+    // 非对象：外部 JSON / 手写 IR 都可能给出标量，校验器要报问题而不是 TypeError。
+    [42, 'analysis-options-pdelta-invalid'],
+  ]
+  for (const [pDelta, code] of cases) {
+    const report = validateAnalysisModel(
+      foreign<AnalysisModel>({ ...pDeltaModel(), analysisOptions: { pDelta } }),
+      types(),
+    )
+    assert.equal(report.ok, false, `${JSON.stringify(pDelta)} 不应通过`)
+    assert.ok(
+      codes(report.issues).includes(code),
+      `${JSON.stringify(pDelta)}: ${JSON.stringify(codes(report.issues))}`,
+    )
+  }
+})
+
+test('P-Δ：pDelta 参数给在非 p-delta 模型上只报 warning（参数无作用，但模型能算）', () => {
   const report = validateAnalysisModel(
-    foreign<AnalysisModel>({ ...nonlinearModel(), analysisType: 'p-delta' }),
-    corotationalTypes(),
+    foreign<AnalysisModel>({
+      ...validModel(),
+      analysisOptions: { pDelta: { maxIter: 30 } },
+    }),
+    types(),
+  )
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  const issue = report.issues.find((item) => item.code === 'analysis-options-pdelta-ignored')
+  assert.ok(issue, JSON.stringify(codes(report.issues)))
+  assert.equal(issue.severity, 'warning')
+})
+
+test('P-Δ：工况带 gravity ≠ 0 报 error（solvePDelta 没有重力入口，自重轴力会被静默丢掉）', () => {
+  const report = validateAnalysisModel(
+    pDeltaModel({
+      loadCases: [
+        {
+          name: '恒载',
+          forces: [{ node: 2, dof: 2, value: -1000 }],
+          gravity: 1,
+        },
+      ],
+    }),
+    types(),
   )
   assert.equal(report.ok, false)
-  const issue = report.issues.find((item) => item.code === 'analysis-type-unimplemented')
+  const issue = report.issues.find((item) => item.code === 'loadcase-gravity-in-pdelta')
   assert.ok(issue, JSON.stringify(codes(report.issues)))
-  assert.match(issue.message, /P-Δ/)
-  assert.match(issue.message, /尚未实现/)
-  assert.match(issue.message, /nonlinear-static/)
-  assert.match(issue.message, /linear/)
+  assert.match(issue.message, /自重/)
+  assert.match(issue.message, /等效结点力/)
+})
+
+test('P-Δ：允许端部释放与单元均布荷载（线性单元的能力边界比非线性宽）', () => {
+  const base = pDeltaModel({
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d',
+        nodes: [1, 2],
+        material: 'C30',
+        props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1], section: '300×600' },
+        releases: { i: ['ry', 'rz'] },
+      },
+    ],
+  })
+  const withUdl: AnalysisModel = {
+    ...base,
+    loadCases: [
+      {
+        name: '恒载',
+        elementLoads: [{ element: 1, components: [0, -1000, -2000, 0, 0, 0] }],
+      },
+    ],
+  }
+  const report = validateAnalysisModel(withUdl, types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.ok(!codes(report.issues).includes('element-release-in-nonlinear'))
+  assert.ok(!codes(report.issues).includes('loadcase-element-loads-in-nonlinear'))
 })
 
 test('几何非线性静力：缺 analysisOptions.nonlinear 合法（用缺省值），不报 error', () => {

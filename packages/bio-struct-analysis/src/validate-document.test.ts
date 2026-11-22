@@ -3288,6 +3288,70 @@ test('时间序列荷载：每种非法字段都有可操作的问题码，且�
   assert.ok(codes(notArray.issues).includes('document-malformed'))
 })
 
+/* ────────────────────── P-Δ（p-delta）文档设置 ────────────────────── */
+
+/** 把 baseDocument 切成 p-delta，并按需挂 pDelta 参数（可传坏值模拟磁盘数据）。 */
+function pDeltaDocument(patch: {
+  readonly settings?: unknown
+  readonly analysisType?: string
+} = {}): ProjectDocument {
+  const base = baseDocument()
+  return imported({
+    analysisConfig: {
+      ...base.analysisConfig,
+      type: patch.analysisType ?? 'p-delta',
+      ...(patch.settings === undefined ? {} : { pDelta: patch.settings }),
+    },
+  })
+}
+
+test('P-Δ 文档：type=p-delta 不再报"未实现"，缺省参数合法', () => {
+  // 内核 solvePDelta 已具备入口；文档校验不能继续把一个能算的类型判成不可用。
+  const report = validateProjectDocument(pDeltaDocument(), baseRegistries())
+  assert.ok(
+    !codes(report.issues).includes('analysis-type-unknown'),
+    `p-delta 是已知类型：${codes(report.issues).join(', ')}`,
+  )
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+})
+
+test('P-Δ 文档：maxIter / tolerance 非法各报 error（4 类坏值）', () => {
+  for (const settings of [
+    { maxIter: 0 },
+    { maxIter: 2.5 },
+    { tolerance: 0 },
+    { tolerance: Number.NaN },
+    { tolerance: Number.POSITIVE_INFINITY },
+  ]) {
+    const report = validateProjectDocument(
+      pDeltaDocument({ settings }),
+      baseRegistries(),
+    )
+    assert.equal(report.ok, false, `settings=${JSON.stringify(settings)} 必须报 error`)
+    assert.ok(
+      codes(report.issues).some((code) => code.startsWith('analysis-pdelta-')),
+      `settings=${JSON.stringify(settings)} 要给出 P-Δ 参数问题码：${codes(report.issues).join(', ')}`,
+    )
+  }
+})
+
+test('P-Δ 文档：pDelta 不是对象 → error（不抛异常，报问题并继续）', () => {
+  const report = validateProjectDocument(pDeltaDocument({ settings: 42 }), baseRegistries())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((candidate) => candidate.code === 'analysis-pdelta-invalid')
+  assert.equal(issue?.severity, 'error')
+})
+
+test('非 p-delta 类型给了 pDelta → warning（参数无作用，但文档仍能打开与求解）', () => {
+  const report = validateProjectDocument(
+    pDeltaDocument({ settings: { maxIter: 30 }, analysisType: 'linear' }),
+    baseRegistries(),
+  )
+  const issue = report.issues.find((candidate) => candidate.code === 'analysis-pdelta-unused')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(report.ok, true, '参数无作用只是提示，不阻断')
+})
+
 function withFirstMember(patch: Record<string, unknown>): ProjectDocument {
   const base = baseDocument()
   return imported({
