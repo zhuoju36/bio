@@ -2512,16 +2512,117 @@ const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
  * 线荷载的**局部**方向 → `ElementLoad.components` 下标。
  *
  * `frame3d` 的前三个分量是 `qx/qy/qz`（局部 x/y/z 向分布力），所以
- * `local-x/y/z` 直接落到 `0/1/2`。注意：**当前 femrs 内核只声明支持 qy/qz**
- * （`frame3d` 的 `supportedLoadComponents = [1, 2]`），因此 `local-x` 派生出
- * 合法 IR 后会被模型校验/适配层显式拒绝——不是这里静默丢掉。**全局方向不在这里**：把全局向量折算成局部分量
- * 需要知道单元类型的局部轴，而局部轴由单元类型/求解器适配层定义（IR 不提供），
- * 派生层不能复制一份适配层的轴约定（迟早会与它漂移）。全局方向显式拒绝。
+ * `local-x/y/z` 直接落到 `0/1/2`。**`local-x`（沿杆轴的分布荷载）在派生层就被
+ * 拒绝**：不是因为"派生层不支持"，而是因为派生到的单元类型没有声明支持分量 0
+ * （见 {@link assertAxialLineLoadApplicable}）。**全局方向不在这里**：把全局向量
+ * 折算成局部分量需要知道单元类型的局部轴，而局部轴由单元类型/求解器适配层定义
+ * （IR 不提供），派生层不能复制一份适配层的轴约定（迟早会与它漂移）。
+ * 全局方向显式拒绝。
  */
 const LOCAL_LOAD_COMPONENT: Readonly<Record<string, number>> = {
   'local-x': 0,
   'local-y': 1,
   'local-z': 2,
+}
+
+/**
+ * 线荷载的**轴向**分量下标：`local-x` → `0`（沿单元局部 x，即 i→j 杆轴）。
+ *
+ * 单独命名而不是在守卫里写 `0`：这道守卫要读成"所有目标单元类型是否声明支持
+ * 轴向分量"，而不是"local-x 特判"。分量 0 就是轴向，这是 `[qx,qy,qz]` 的语义，
+ * 与具体单元类型无关。
+ */
+const AXIAL_LOAD_COMPONENT = 0
+
+/**
+ * 派生层可见的内置单元类型能力声明：类型 id → `supportedLoadComponents`。
+ *
+ * 能力声明属于**声明这个类型的人**（求解器适配层），派生层只读、不猜：
+ *
+ *  - `shell4`、共旋梁柱 / 桁架、集中塑性铰、Link 的声明都在契约包
+ *    `bio-struct-analysis/src/element-types.ts`，这里直接引用**同一组常量**，
+ *    不另抄一份；
+ *  - **`frame3d` 是唯一例外**：它的声明由 femrs 适配层注册类型时内联给出
+ *    （`bio-struct-solver-femrs/src/solver.ts` 的 `#types.register({ id: 'frame3d', … })`），
+ *    契约包里没有这个常量，而派生层不能反向 import 适配层
+ *    （依赖方向是 solver → model，反向就成环）。所以这里**镜像**声明值 `[1, 2]`。
+ *
+ * 镜像的漂移风险由 `bio-struct-solver-femrs` 的测试
+ * `local-1 守卫：派生期提前失败，且与 femrs 的分量声明同源` 钉住：
+ * 内核若将来接通 qx，那条测试会先红，提醒同步这张表；反之派生层若先放宽，
+ * `bio-struct-model` 的 `local-x 线荷载在派生层显式失败` 会红。
+ */
+const BUILTIN_ELEMENT_TYPE_LOAD_COMPONENTS: ReadonlyMap<string, readonly number[]> = new Map([
+  [FRAME3D_COROTATIONAL_ELEMENT_TYPE.id, FRAME3D_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
+  [FRAME3D_PLASTIC_ELEMENT_TYPE.id, FRAME3D_PLASTIC_ELEMENT_TYPE.supportedLoadComponents],
+  [SHELL4_ELEMENT_TYPE.id, SHELL4_ELEMENT_TYPE.supportedLoadComponents],
+  [TRUSS_COROTATIONAL_ELEMENT_TYPE.id, TRUSS_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents],
+  [LINK_ELEMENT_TYPE.id, LINK_ELEMENT_TYPE.supportedLoadComponents],
+  // 见上方注释：适配层内联声明，契约包未导出，只能镜像。
+  ['frame3d', [1, 2]],
+])
+
+/** 内置单元类型声明的分布荷载分量；未登记的类型返回 `undefined`（派生层不知道，不猜）。 */
+function supportedLoadComponentsOf(elementType: string): readonly number[] | undefined {
+  return BUILTIN_ELEMENT_TYPE_LOAD_COMPONENTS.get(elementType)
+}
+
+/**
+ * 派生期守卫：`local-x`（沿杆轴的分布荷载）若目标单元类型没有声明支持分量 0，
+ * **在这里就显式失败**，不等模型校验 / 求解前才报 `element-load-component-unsupported`。
+ *
+ * ## 为什么必须提前（ADR-0021 §5.6）
+ *
+ * 文档层允许写 `local-x`，派生过去也照做，产出一份"看起来很合法"的 IR；
+ * 错误要到 `validateAnalysisModel` / 适配层才出现，消息是
+ * `element-load-component-unsupported`——用户看到的定位在"分量下标"，
+ * 而真正的事实是"femrs 内核没有轴向分布荷载入口"。早一步失败能让诊断说明
+ * **出路**（等效结点力 / 改用横向方向），也避免"文档能写、到求解才报错"。
+ *
+ * ## 为什么查声明而不是写死 `local-x` 不可用
+ *
+ * 分量能不能施加由**单元类型自己声明**（`ElementTypeSpec.supportedLoadComponents`）。
+ * 当前所有内置类型都不支持分量 0，但这不是可以写死的假设：换成声明了 `0` 的类型
+ * （将来内核接通 qx，或自定义求解器）时必须放行。所以这里逐个目标单元查表，
+ * 全部支持才放行；有任何一个不支持（或派生层没有它的声明）就报错并点名类型。
+ *
+ * 只检查分量 0：`local-y/z` 等其它分量的支持性仍由 IR 校验按同一份声明裁决——
+ * 本守卫只补"轴向不可施加"这一条更早、更可操作的诊断，不接管整张能力表。
+ */
+function assertAxialLineLoadApplicable(
+  label: string,
+  elementIds: readonly number[],
+  elementById: ReadonlyMap<number, AnalysisElement>,
+): void {
+  const unsupported = new Map<string, readonly number[]>()
+  const unknown = new Set<string>()
+  for (const elementId of elementIds) {
+    const element = elementById.get(elementId)
+    if (element === undefined) {
+      throw new Error(
+        `派生内部不一致：线荷载引用的单元 ${elementId} 不在单元表里；请报告这个缺陷。`,
+      )
+    }
+    const declared = supportedLoadComponentsOf(element.type)
+    if (declared === undefined) {
+      unknown.add(element.type)
+      continue
+    }
+    if (!declared.includes(AXIAL_LOAD_COMPONENT)) unsupported.set(element.type, declared)
+  }
+  if (unsupported.size === 0 && unknown.size === 0) return
+
+  const details = [
+    ...[...unsupported].map(([type, declared]) => `${type} 声明 [${declared.join(', ')}]`),
+    ...[...unknown].map((type) => `${type} 在派生层没有能力声明`),
+  ].join('、')
+  throw new Error(
+    `line-load-axial-unsupported: ${label} 的方向 local-x 是沿杆轴（单元局部 x，i→j）的分布荷载，` +
+      `但派生到的单元类型没有声明支持该分量（${details}）：femrs 内核当前没有轴向分布荷载入口，` +
+      '过去这份 IR 要留到模型校验 / 求解前才以 element-load-component-unsupported 拒绝；' +
+      '派生现在提前失败，避免"文档层能写、到求解才报错"。' +
+      '若要模拟轴向分布力，请改用等效结点力（NodalLoad），或改用 local-y / local-z 施加横向分布荷载。',
+  )
 }
 
 /** 同一工况里落在同一物理结点的结点荷载声明（用于冲突检测）。 */
@@ -2818,6 +2919,7 @@ function appendLineLoad(
   patternName: string,
   factor: number,
   memberToElements: ReadonlyMap<number, readonly number[]>,
+  elementById: ReadonlyMap<number, AnalysisElement>,
   elementLoads: ElementLoad[],
 ): void {
   const label =
@@ -2867,6 +2969,11 @@ function appendLineLoad(
   const direction: unknown = line.direction
   if (typeof direction === 'string' && Object.hasOwn(LOCAL_LOAD_COMPONENT, direction)) {
     const index = LOCAL_LOAD_COMPONENT[direction]!
+    // 轴向分布荷载：目标单元类型必须自己声明支持分量 0，否则在派生层提前失败
+    // （ADR-0021 §5.6）。横向分量仍交给 IR 校验按同一份声明裁决。
+    if (index === AXIAL_LOAD_COMPONENT) {
+      assertAxialLineLoadApplicable(label, elements, elementById)
+    }
     const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
     components[index] = scaled
     pushToAllSegments(components)
@@ -4189,7 +4296,15 @@ function deriveLoadCases(
             )
             break
           case 'line':
-            appendLineLoad(load, name, pattern.name, factor, memberToElements, elementLoads)
+            appendLineLoad(
+              load,
+              name,
+              pattern.name,
+              factor,
+              memberToElements,
+              elementById,
+              elementLoads,
+            )
             break
           case 'surface': {
             const loadOnly = loadOnlyCorners.get(load.member)
