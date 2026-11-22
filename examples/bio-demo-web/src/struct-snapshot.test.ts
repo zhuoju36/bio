@@ -111,6 +111,7 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
   assert.equal(snapshot.document?.name, '门式刚架')
   assert.equal(snapshot.documentError, null)
   assert.deepEqual(snapshot.documentIssues, [], '假服务的 documentIssues 缺省给空数组（文档自洽）')
+  assert.equal(snapshot.analysisBlocked, false, '正常文档应可分析')
   assert.equal(snapshot.stale, false)
   assert.equal(snapshot.run?.dofs, 6)
   assert.equal(snapshot.run?.solverId, 'stub-solver')
@@ -132,6 +133,61 @@ test('快照：文档/结果/规格/判据都在，形状与客户端期望一�
   assert.equal(snapshot.checks?.length, 1)
   assert.equal(snapshot.checks?.[0]?.verdict, 'pass')
   assert.equal(snapshot.checksError, null)
+})
+
+test('快照：analysisBlocked 与服务同值，JSON 往返后仍是 true（刷新页面不丢"只能编辑"）', () => {
+  const editable = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      analysisBlocked: () => true,
+      documentIssues: () => [
+        { code: 'material-E-invalid', message: '材料 E 必须为正', severity: 'error' },
+      ],
+    }),
+  )
+
+  assert.equal(editable.analysisBlocked, true)
+  assertJsonSafe(editable)
+  // 事件流与快照是两个通道：刷新页面时没有事件，状态只能靠这份快照恢复。
+  assert.equal(throughJson(editable).analysisBlocked, true)
+
+  const normal = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      analysisBlocked: () => false,
+    }),
+  )
+  assert.equal(normal.analysisBlocked, false)
+})
+
+test('快照：analysisBlocked 读取抛错 → fail-closed 为 true，其他字段照常', () => {
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      analysisBlocked: () => {
+        throw new Error('服务版本错配：没有 analysisBlocked()')
+      },
+      result: () => sampleRun(),
+      stale: false,
+    }),
+  )
+
+  assert.equal(snapshot.analysisBlocked, true, '读不到分析禁令时宁可禁用求解，也不放行坏文档')
+  assert.equal(snapshot.document?.name, '门式刚架', '一条通道失败不应连带丢掉文档')
+  assert.equal(snapshot.run?.dofs, 6)
+})
+
+test('快照：analysisBlocked 运行时不是布尔（旧版插件）同样按 true', () => {
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      // 断言依据：插件与宿主的版本可能不一致，服务面的运行时形状不由类型系统保证；
+      // 这里模拟旧实现返回 undefined。只有明确的 false 才允许分析。
+      analysisBlocked: (() => undefined) as unknown as () => boolean,
+    }),
+  )
+
+  assert.equal(snapshot.analysisBlocked, true)
 })
 
 test('快照：documentIssues 原样带上（error 与 warning 都在），JSON 安全', () => {
@@ -339,9 +395,8 @@ test('事件载荷：document-changed 带 invalidated 与 issues 的副本，不
   const issues: DocumentIssue[] = [
     { code: 'support-target-duplicate', message: '同一结点上有多个支座', severity: 'error', subject: 5 },
   ]
-  // 载荷新增 analysisBlocked（打开时的分析禁令）；本用例只关心序列化形状，
-  // 取"可分析"的普通情况。浏览器事件桥（struct-events.ts）尚未转发该字段：
-  // 那是消费方待办，不在本包的文件所有权内。
+  // 载荷的 analysisBlocked 是必填：这里取"可分析"的普通情况，
+  // 并断言它原样出现在序列化结果里（宽松打开的 true 见 struct-events.test.ts）。
   const payload: StructDocumentChangedPayload = { invalidated, issues, analysisBlocked: false }
   const serialized = {
     event: STRUCT_EVENT_NAMES.documentChanged,
@@ -353,6 +408,7 @@ test('事件载荷：document-changed 带 invalidated 与 issues 的副本，不
     data: {
       invalidated: ['member:12', 'result'],
       issues: [{ code: 'support-target-duplicate', message: '同一结点上有多个支座', severity: 'error', subject: 5 }],
+      analysisBlocked: false,
     },
   })
   // 副本：调用方之后改数组不应改变已投递的事件。
@@ -362,10 +418,15 @@ test('事件载荷：document-changed 带 invalidated 与 issues 的副本，不
   assert.equal(serialized.data.issues.length, 1)
   assertJsonSafe(serialized)
 
-  // 畸形载荷：缺 invalidated / issues 时给空数组，而不是让下游拿到 undefined。
+  // 畸形载荷：缺 invalidated / issues 时给空数组，而不是让下游拿到 undefined；
+  // 缺 analysisBlocked 时**不能**默认 false——"不知道能不能分析"按禁止分析处理。
   // 断言依据：事件来自外部上下文，运行时形状不受类型系统约束；这里就是测这条边界。
   const malformed = { invalidated: undefined, issues: undefined } as unknown as StructDocumentChangedPayload
-  assert.deepEqual(serializeDocumentChanged(malformed), { invalidated: [], issues: [] })
+  assert.deepEqual(serializeDocumentChanged(malformed), {
+    invalidated: [],
+    issues: [],
+    analysisBlocked: true,
+  })
 })
 
 test('事件载荷：issues 逐条校验，形状不对的条目丢弃而不是伪造成一条问题', () => {
@@ -420,7 +481,7 @@ test('事件 Hub：扇出、单个订阅者抛错不影响其他、解除订阅�
   assert.equal(
     hub.publish({
       event: STRUCT_EVENT_NAMES.documentChanged,
-      data: { invalidated: [], issues: [] },
+      data: { invalidated: [], issues: [], analysisBlocked: false },
     }),
     1,
   )
@@ -501,7 +562,7 @@ test('事件桥：Cordis 风格事件按名接到 Hub，载荷是序列化元数
   fixture.emitDocument({ invalidated: ['member:12'], issues: [], analysisBlocked: false })
   fixture.emitResult({ run: sampleRun() })
   assert.deepEqual(events, [
-    'struct/document-changed:{"invalidated":["member:12"],"issues":[]}',
+    'struct/document-changed:{"invalidated":["member:12"],"issues":[],"analysisBlocked":false}',
     'struct/result-changed:{"inputHash":"0123abcd","solverId":"stub-solver","dofs":6,"elapsedMs":1.5}',
   ])
 

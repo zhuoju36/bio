@@ -760,7 +760,12 @@ const server = createServer(async (request, response) => {
         return
       }
       const body = await readBody(request)
-      let payload: { workspace?: string; sections?: Record<string, string>; document?: unknown }
+      let payload: {
+        workspace?: string
+        sections?: Record<string, string>
+        document?: unknown
+        mode?: unknown
+      }
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
       } catch {
@@ -772,10 +777,16 @@ const server = createServer(async (request, response) => {
         // 这里不再手工拼 IR 交给某个插件，也不缓存"上次算过"——结果是否过期由工作台
         // 按 inputHash 判定（ADR-0017 §一）。
         // 请求体里的 `document` 走同一道版本门（v1 自动升级，响应带 migratedFrom）。
+        // `mode` **不改变**求解路径：求解永远严格打开。只有显式 `'editable'` 会被
+        // 原样传给 solveRequest，由它忽略并在响应 notes 里说明——静默丢弃会让
+        // 调用方误以为宽打开生效了。未知值直接不传，不猜。
+        const mode =
+          payload.mode === 'editable' || payload.mode === 'strict' ? payload.mode : undefined
         const solved = await solveRequest(host.ctx.structAnalysis, {
           ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
           ...(payload.sections === undefined ? {} : { sections: payload.sections }),
           ...(payload.document === undefined ? {} : { document: payload.document }),
+          ...(mode === undefined ? {} : { mode }),
         })
         json(response, 200, solved)
       } catch (error) {

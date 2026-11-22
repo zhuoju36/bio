@@ -48,10 +48,16 @@ export type StructEventName = (typeof STRUCT_EVENT_NAMES)[keyof typeof STRUCT_EV
  * `issues` 是这次打开/编辑**之后**的文档问题（error + warning）。它必须在事件里：
  * 文档被改到非法状态时，用户看到的顺序否则会是"编辑成功 → 计算失败 → 存不下来"，
  * 中间的因果完全隐形。客户端可以不消费它，但传输层不能扣下。
+ *
+ * `analysisBlocked` 是打开时的**分析禁令**（`editable` 宽松打开且当时有内容层
+ * error）。它**必填**：事件里缺了这个字段，客户端就分不清"可算"与"只能编辑"，
+ * 而这两种状态的界面行为完全相反。未知一律按 `true`（见
+ * {@link parseDocumentChanged}）——把"不知道"当成"可算"是最危险的一种猜测。
  */
 export interface SerializedDocumentChangedPayload {
   readonly invalidated: readonly string[]
   readonly issues: readonly DocumentIssue[]
+  readonly analysisBlocked: boolean
 }
 
 /**
@@ -112,6 +118,38 @@ export function serializeDocumentChanged(
   return {
     invalidated: [...invalidated],
     issues: serializeDocumentIssues(payload?.issues),
+    // 只有宿主明确说 `false` 才转发 `false`。载荷来自运行时边界，测试、其它宿主
+    // 或旧版本都可能没有这个字段；缺字段 = "不知道能不能分析"，按 `true` 处理，
+    // 让界面禁用求解按钮，而不是把一个坏文档当成可算的（fail-closed）。
+    analysisBlocked: payload?.analysisBlocked === false ? false : true,
+  }
+}
+
+/**
+ * 把浏览器侧收到的 `struct/document-changed` 载荷折回强类型形状。
+ *
+ * 序列化在宿主侧，解析在消费侧（浏览器适配器、测试），两边必须对同一份 JSON
+ * 得出同一个判定。这个函数是**唯一的解析口径**，避免每个消费者各写一遍
+ * `payload.analysisBlocked ?? false`——那个缺省值会把"未知"变成"可算"。
+ *
+ * fail-closed：`analysisBlocked` 缺失、为 `null`、是字符串或任何非 `false` 的值，
+ * 一律归为 `true`。这不是"宽容解析"：解析失败时唯一安全的结论是"不能算"。
+ * `invalidated` / `issues` 的形状坏了只丢对应条目（它们是展示信息），
+ * 唯独分析禁令不能猜。
+ */
+export function parseDocumentChanged(data: unknown): SerializedDocumentChangedPayload {
+  if (typeof data !== 'object' || data === null) {
+    // 不是对象就没有任何可信字段；空数组 + true 是唯一不会误导界面的形状。
+    return { invalidated: [], issues: [], analysisBlocked: true }
+  }
+  const record = data as Record<string, unknown>
+  const invalidated = record['invalidated']
+  return {
+    invalidated: Array.isArray(invalidated)
+      ? invalidated.filter((name): name is string => typeof name === 'string')
+      : [],
+    issues: serializeDocumentIssues(record['issues']),
+    analysisBlocked: record['analysisBlocked'] === false ? false : true,
   }
 }
 

@@ -1,0 +1,187 @@
+/**
+ * 事件桥的**契约测试**：`struct/document-changed` 载荷必须把
+ * `analysisBlocked` 送到浏览器，且未知状态一律 fail-closed。
+ *
+ * 传输链是：宿主事件 → `serializeDocumentChanged` → `JSON.stringify`（SSE）
+ * → 消费方 `JSON.parse` → `parseDocumentChanged`。两个方向都要测：
+ *
+ *  - 只测序列化，等于只保证"宿主写了"；浏览器拿到什么由解析口径决定；
+ *  - 只测解析，等于只保证"读得懂"，不知道发出去的是不是同一份值。
+ *
+ * 这里刻意用**运行时畸形载荷**（`as unknown as ...`）覆盖缺失字段：事件载荷来自
+ * 进程边界，TypeScript 只能约束本仓库里的调用方，约束不了线上正在跑的旧版本。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import type { DocumentIssue } from '@zhuoju36/bio-struct-analysis'
+import type {
+  StructDocumentChangedPayload,
+  StructResultChangedPayload,
+} from '@zhuoju36/bio-plugin-struct-workbench'
+
+import type { StructEventSource } from './struct-events.ts'
+import {
+  STRUCT_EVENT_NAMES,
+  StructEventHub,
+  bridgeStructEvents,
+  parseDocumentChanged,
+  serializeDocumentChanged,
+} from './struct-events.ts'
+
+/** 跑一遍 SSE 实际的线上形状：`JSON.stringify` → `JSON.parse` → 解析。 */
+function throughWire(payload: StructDocumentChangedPayload) {
+  const wire = JSON.stringify(serializeDocumentChanged(payload))
+  return parseDocumentChanged(JSON.parse(wire))
+}
+
+/** 一个最小的 Cordis 风格事件源：只实现 `on`，供事件桥用例驱动。 */
+class FakeStructEventSource implements StructEventSource {
+  readonly #documentListeners = new Set<(payload: StructDocumentChangedPayload) => void>()
+  readonly #resultListeners = new Set<(payload: StructResultChangedPayload) => void>()
+
+  on(
+    event: 'struct/document-changed',
+    listener: (payload: StructDocumentChangedPayload) => void,
+  ): () => unknown
+  on(
+    event: 'struct/result-changed',
+    listener: (payload: StructResultChangedPayload) => void,
+  ): () => unknown
+  on(event: string, listener: (payload: never) => void): () => unknown {
+    // 断言依据：`bridgeStructEvents` 只按这两个事件名调用 `on`；重载已把调用侧
+    // 约束住，这里只做存储，命名分支保证 listener 与载荷一一对应。
+    if (event === STRUCT_EVENT_NAMES.documentChanged) {
+      const typed = listener as unknown as (payload: StructDocumentChangedPayload) => void
+      this.#documentListeners.add(typed)
+      return () => this.#documentListeners.delete(typed)
+    }
+    const typed = listener as unknown as (payload: StructResultChangedPayload) => void
+    this.#resultListeners.add(typed)
+    return () => this.#resultListeners.delete(typed)
+  }
+
+  emitDocument(payload: StructDocumentChangedPayload): void {
+    for (const listener of [...this.#documentListeners]) listener(payload)
+  }
+}
+
+/* ─────────────────────── 序列化 ↔ 反序列化 ─────────────────────── */
+
+test('事件桥：analysisBlocked=false 经 JSON 往返后仍是 false（可分析不能被误禁）', () => {
+  const issues: DocumentIssue[] = [
+    { code: 'specialization-missing', message: '未装配 multistory', severity: 'warning' },
+  ]
+  const parsed = throughWire({
+    invalidated: ['member:12', 'result'],
+    issues,
+    analysisBlocked: false,
+  })
+
+  assert.deepEqual(parsed, {
+    invalidated: ['member:12', 'result'],
+    issues,
+    analysisBlocked: false,
+  })
+})
+
+test('事件桥：analysisBlocked=true 经 JSON 往返后仍是 true（只能编辑不能丢）', () => {
+  const issues: DocumentIssue[] = [
+    { code: 'material-E-invalid', message: '材料 E 必须为正', severity: 'error', subject: 3 },
+  ]
+  const parsed = throughWire({ invalidated: [], issues, analysisBlocked: true })
+
+  assert.deepEqual(parsed, { invalidated: [], issues, analysisBlocked: true })
+})
+
+test('事件桥：解析时缺 analysisBlocked → fail-closed 为 true，绝不默认 false', () => {
+  // 模拟旧版宿主：线上 JSON 里根本没有这个字段。
+  const parsed = parseDocumentChanged({ invalidated: ['result'], issues: [] })
+
+  assert.equal(parsed.analysisBlocked, true)
+  assert.deepEqual(parsed.invalidated, ['result'])
+})
+
+test('事件桥：解析时 analysisBlocked 非布尔（null/字符串/0）一律按 true', () => {
+  for (const value of [null, undefined, 'false', 0, 1, {}]) {
+    const parsed = parseDocumentChanged({ invalidated: [], issues: [], analysisBlocked: value })
+    assert.equal(parsed.analysisBlocked, true, `analysisBlocked=${JSON.stringify(value)} 应 fail-closed`)
+  }
+  // 只有明确的 false 才放行——这是"可分析"的唯一可信来源。
+  assert.equal(
+    parseDocumentChanged({ invalidated: [], issues: [], analysisBlocked: false }).analysisBlocked,
+    false,
+  )
+})
+
+test('事件桥：解析非对象（null/字符串/数组）时给空清单 + true', () => {
+  for (const value of [null, undefined, 'x', 42, []] as unknown[]) {
+    assert.deepEqual(parseDocumentChanged(value), {
+      invalidated: [],
+      issues: [],
+      analysisBlocked: true,
+    })
+  }
+})
+
+test('事件桥：解析时畸形 issues 逐条丢弃，但 analysisBlocked 不受影响', () => {
+  const parsed = parseDocumentChanged({
+    invalidated: ['member:1', 7, null],
+    issues: [null, { code: 'a', message: '好的', severity: 'warning' }],
+    analysisBlocked: true,
+  })
+
+  assert.deepEqual(parsed.invalidated, ['member:1'], '非字符串失效名丢弃，不猜')
+  assert.deepEqual(parsed.issues, [{ code: 'a', message: '好的', severity: 'warning' }])
+  assert.equal(parsed.analysisBlocked, true)
+})
+
+test('事件桥：序列化收到缺 analysisBlocked 的畸形宿主载荷 → 输出 true', () => {
+  // 断言依据：旧版宿主/其它宿主可能没有这个字段，运行时形状不受类型约束。
+  const malformed = { invalidated: ['result'], issues: [] } as unknown as StructDocumentChangedPayload
+  const serialized = serializeDocumentChanged(malformed)
+
+  assert.equal(serialized.analysisBlocked, true)
+  assert.equal('analysisBlocked' in serialized, true, '字段必须出现在线上载荷里，不能省略')
+})
+
+/* ───────────────────────── Hub 与桥接 ───────────────────────── */
+
+test('事件桥：经 bridgeStructEvents 的 analysisBlocked 原样到达 Hub（true 不被吞）', () => {
+  const source = new FakeStructEventSource()
+  const hub = new StructEventHub()
+  const payloads: unknown[] = []
+  const detach = hub.subscribe((event) => payloads.push(event.data))
+
+  try {
+    bridgeStructEvents(source, hub)
+    source.emitDocument({
+      invalidated: [],
+      issues: [{ code: 'material-E-invalid', message: '材料 E 必须为正', severity: 'error' }],
+      analysisBlocked: true,
+    })
+  } finally {
+    detach()
+  }
+
+  assert.equal(payloads.length, 1)
+  assert.deepEqual(payloads[0], {
+    invalidated: [],
+    issues: [{ code: 'material-E-invalid', message: '材料 E 必须为正', severity: 'error' }],
+    analysisBlocked: true,
+  })
+})
+
+test('事件桥：宿主运行时缺字段时，桥的输出仍是 true（fail-closed 贯穿传输层）', () => {
+  const source = new FakeStructEventSource()
+  const hub = new StructEventHub()
+  const payloads: unknown[] = []
+  hub.subscribe((event) => payloads.push(event.data))
+
+  bridgeStructEvents(source, hub)
+  // 断言依据：模拟旧版宿主事件的运行时形状，类型断言只为越过编译期检查。
+  source.emitDocument({ invalidated: [], issues: [] } as unknown as StructDocumentChangedPayload)
+
+  assert.deepEqual(payloads, [{ invalidated: [], issues: [], analysisBlocked: true }])
+})

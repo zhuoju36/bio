@@ -24,23 +24,59 @@
 ## 状态机
 
 ```
-未打开 ──open(合法文档)──▶ 空闲 ──run()──▶ 计算中 ──成功──▶ 空闲（有结果）
-  ▲                         │                  │
-  │                         │                  └──失败──▶ 空闲（保留上次结果）
-  └── open(新文档) ─────────┘
+未打开 ──open(合法文档)──────────────────▶ 空闲（可分析） ──run()──▶ 计算中 ──成功──▶ 空闲（有结果）
+  │                                            │  ▲                    │
+  │                                            │  └── open(修好的文档) └──失败──▶ 空闲（保留上次结果）
+  │                                            │
+  └── open(有内容层 error 的文档, {mode:'editable'}) ──▶ 只能编辑（analysisBlocked = true）
+                                                         │  edit()/check()/document() 照常；
+                                                         │  run()/runChecks() 拒绝；
+                                                         │  derivedModel()/result() 返回 undefined
+                                                         └─ 修好后**重新 open** 才恢复分析
 ```
 
-| 动作 | 空闲 | 计算中 |
-|---|---|---|
-| `open()` | 严格校验，失败即拒绝 | **拒绝**（`正在计算（已 X ms）…`） |
-| `edit()` | 允许，走 store 命令栈 | **拒绝**（`正在计算（已 X ms），请等它结束`） |
-| `run()` | 允许 | **拒绝**（显式拒绝，不返回同一个 Promise） |
-| `check()` / `result()` / `stale` | 允许（只读） | 允许（只读） |
+| 动作 | 空闲（可分析） | 只能编辑（`analysisBlocked = true`） | 计算中 |
+|---|---|---|---|
+| `open()` | `strict`：有 `error` 即拒绝；`editable`：允许内容层 `error` | 同左：换文档、重新判定 | **拒绝**（`正在计算（已 X ms）…`） |
+| `edit()` | 允许，走 store 命令栈 | 允许（修好也**不**自动解除禁令） | **拒绝**（`正在计算（已 X ms），请等它结束`） |
+| `run()` | 允许 | **拒绝**（列出打开时的全部 `error`） | **拒绝**（显式拒绝，不返回同一个 Promise） |
+| `runChecks()` | 允许（有结果时） | **拒绝**（没有可分析的模型） | 允许（只读当前结果） |
+| `check()` / `document()` | 允许（只读） | 允许（只读，用来诊断与编辑） | 只读允许 |
+| `result()` / `stale` | 允许（只读） | `result()` 恒 `undefined`；`stale` 为 `false` | 允许（只读） |
 
 并发 `run` 选择**显式拒绝**而不是"返回同一个 Promise"：两次调用的
 `RunOptions` 可能不同（`solverId` / `caseName`），把 B 的请求接到 A 的 Promise 上，
 "这份结果是谁算的"就不可判定了——那正是编排层要消灭的静默错误。
 需要对拍时，各自 `open` 一份文档、各用一个实例。
+
+## 两档打开模式（`strict` / `editable`）
+
+模式只改**打开**这一道闸门，**不改校验规则**：校验器报出的问题清单、错误码与修法
+两档完全相同，差别只在"存在内容层 `error` 时收下还是退回"。
+
+| | `strict`（缺省） | `editable` |
+|---|---|---|
+| 存在内容层 `error` | **拒绝打开**（消息列出全部 error 的 code 与修法） | **允许打开**，但 `analysisBlocked = true` |
+| 内容层只有 `warning` | 允许 | 允许 |
+| 文件层 `error`（`document-malformed` / `format-version-unsupported` / `units-unsupported`） | 拒绝 | **仍拒绝**：那不是"内容写错了"，编辑器也改不了 |
+| 打开后的分析 | 允许 | 禁止（`run()` / `runChecks()` 拒绝，`derivedModel()` / `result()` 返回 `undefined`） |
+| 打开后的编辑与只读诊断 | 允许 | 允许（这正是 `editable` 的用途：坏文档能进去修） |
+| `analysisBlocked()` | 恒 `false` | 打开时有内容层 `error` 才为 `true` |
+
+### `analysisBlocked` 何时为 true、如何恢复
+
+- **只在 `open()` 那一刻判定一次**：`editable` 打开、且打开时文档存在**内容层**
+  `error`（文件层 error 在 `editable` 下也直接拒绝，走不到这里）。
+- **编辑修好不会自动解除**：`edit()` 把 error 全部改掉，`analysisBlocked` 仍为
+  `true`。否则"当前能不能分析"会出现第二个判定口径（编辑后的重校验），两套判定
+  迟早分叉。要恢复分析必须**重新打开**：
+  `open(document(), { mode: 'editable' })`（`document()` 返回可重开的深副本）。
+- 展示口径与决策口径**不是同一份清单**：`analysisBlocked` 用打开时的空特化注册表
+  校验（内容层是否 error）；事件与 `documentIssues()` 里的 `issues` 用当前注入的
+  特化注册表现算（展示口径）。"装了特化插件后多出来的 error"只影响展示，
+  不会把 `analysisBlocked` 改成 `true`。
+- `analysisBlocked` 是给**消费方**的决策字段：界面据此禁用"求解 / 验算"按钮，
+  不要自己数 `issues` 里有多少条 `error`（那会与打开判定分叉）。
 
 ## 一次 `run()` 的步骤
 
@@ -48,6 +84,8 @@
    `warning`（缺特化插件、旧约定版本）不阻断。
    检查在**打开之后**再跑一次是必要的：命令栈只保证"引用不悬空"，
    不保证"物理量合法"（例如把 `E` 改成负数）。
+   `analysisBlocked = true` 时，`run()` 在**派生之前**就拒绝并列出打开时的全部
+   `error`——没有可分析的模型，谈不上"检查/派生/选求解器"。
 2. **派生**（`StructModelStore.derive`）：失败即停止，消息带原因。
 3. **校验 IR**（`validateAnalysisModel`，不传单元类型注册表）：
    管与类型无关的自洽性；类型能力由求解器自己声明。
@@ -87,13 +125,22 @@
 
 | 事件 | 载荷 | 何时 |
 |---|---|---|
-| `struct/document-changed` | `{ invalidated: readonly string[] }` | `open`（空集）、每次 `edit` |
+| `struct/document-changed` | `{ invalidated: readonly string[]; issues: readonly DocumentIssue[]; analysisBlocked: boolean }` | `open`（`invalidated` 为空集）、每次 `edit` |
 | `struct/result-changed` | `{ run: AnalysisRun }` | 求解成功 |
 
 `invalidated` 的命名直接来自 `StructModelStore` 的依赖图：
 `member:12` / `element:3` / `result`。**不自造命名**——撤销、增量重算与界面定位
 用的是同一批名字，两套命名一旦漂移，"界面标红的那根梁"和"实际重算的那根梁"
 就会不是同一根。集合是自上次成功求解（或打开文档）以来累积的失效面。
+
+`issues` 是这次 `open` / `edit` **之后**的展示口径问题清单（`error` + `warning`）；
+`analysisBlocked` 是**打开时的分析禁令**（决策口径，见上文）。两者必须分开读：
+用 `issues` 数 error 去推断能不能分析，会把"特化插件装载后才暴露的 error"
+误判成打开失败。`analysisBlocked` 在载荷里是**必填**字段：传输层（含演示 web
+的事件桥）不得省略；消费方解析时缺字段一律按 `true` 处理（fail-closed），
+不能默认 `false`——那会把"未知"当成"可算"，让界面在坏文档上放行求解。
+事件载荷只带元数据，完整文档与结果仍由消费方重新读快照；
+刷新页面后靠快照里的 `analysisBlocked` 恢复"只能编辑"状态，两个通道缺一不可。
 
 ## 装配与顺序
 

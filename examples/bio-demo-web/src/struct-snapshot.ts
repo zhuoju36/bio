@@ -104,6 +104,16 @@ export interface StructSnapshot {
    * "不知道"与"文档自洽"是两件事，后者会被界面显示成绿色的"没有问题"。
    */
   readonly documentIssues: readonly DocumentIssue[] | undefined
+  /**
+   * 当前文档是否"只能编辑、不能分析"（打开时的判定，与
+   * `service.analysisBlocked()` 同值）。
+   *
+   * **必填且 fail-closed**：读不到、或读出的不是布尔时一律按 `true`。刷新页面
+   * 走的是这份快照而不是事件流，如果这里把"不知道"折成 `false`，一次刷新就会
+   * 把"只能编辑"的文档重新变成"可算"——事件桥做得再对也白费。
+   * 未打开文档时工作台返回 `false`（没有文档就谈不上被禁止分析），此处照抄。
+   */
+  readonly analysisBlocked: boolean
   /** 与当前输入绑定的结果；`undefined` = 没有可显示的结果（含过期）。 */
   readonly run: SerializedAnalysisRun | undefined
   /** 读结果失败的原因；`null` = 没有失败。 */
@@ -207,6 +217,17 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
     documentIssues = undefined
   }
 
+  let analysisBlocked = true
+  try {
+    // 只有服务明确答 `false` 才允许分析；`undefined` / 非布尔同样是 fail-closed。
+    // 这不是防御性编程的洁癖：服务面来自进程内插件，版本错配时方法可能不存在。
+    const flag: unknown = service.analysisBlocked()
+    analysisBlocked = flag === false ? false : true
+  } catch {
+    // 读不到分析禁令时按"禁止分析"处理：宁可让用户重新打开文档，也不误放求解。
+    analysisBlocked = true
+  }
+
   let run: SerializedAnalysisRun | undefined
   let resultError: string | null = null
   let rawRun: AnalysisRun | undefined
@@ -264,6 +285,7 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
     document,
     documentError,
     documentIssues,
+    analysisBlocked,
     run,
     resultError,
     stale,
