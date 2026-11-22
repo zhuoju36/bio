@@ -1951,6 +1951,14 @@ function capacityTool(deps: StructToolDeps): ToolDescriptor {
         )
       }
 
+      if (analysis.plasticHingeProposals === undefined) {
+        throw new Error(
+          '本次装配的编排服务没有提供塑性铰容量提案能力（plasticHingeProposals）：' +
+            '请装配提供它的工作台与规范插件（如 @zhuoju36/bio-plugin-struct-workbench + ' +
+            '@zhuoju36/bio-plugin-norm-cn），或不要调用本工具。',
+        )
+      }
+
       let result
       try {
         result = analysis.plasticHingeProposals({

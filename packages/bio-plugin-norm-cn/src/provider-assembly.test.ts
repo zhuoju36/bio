@@ -7,8 +7,44 @@ import { newGuid } from '@zhuoju36/bio-sdk'
 import { CheckRegistry, CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type { MaterialDef, ProjectDocument, SectionDef } from '@zhuoju36/bio-struct-analysis'
 import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+import type {
+  FillPlasticHingesOptions,
+  PlasticHingeProposalResult,
+  PlasticHingeProposalsOptions,
+  StructAnalysisService,
+} from '@zhuoju36/bio-plugin-struct-workbench'
 
 import { NormCnPlugin, PLASTIC_HINGE_CAPACITY_PROVIDER_ID } from './index.ts'
+
+/*
+ * 容量提案三个方法在服务接口上是**可选能力**（早期测试替身不必实现）。
+ * 装配测试用到的具体实现是 StructWorkbench，三个方法必然存在；下面的
+ * 小包装把"必然存在"显式断言出来，避免非空断言散落在断言里。
+ */
+function capacityProviders(analysis: StructAnalysisService) {
+  const method = analysis.plasticHingeCapacityProviders
+  assert.ok(method !== undefined, '工作台必须提供 plasticHingeCapacityProviders')
+  return method.call(analysis)
+}
+
+function capacityProposals(
+  analysis: StructAnalysisService,
+  options: PlasticHingeProposalsOptions = {},
+): PlasticHingeProposalResult {
+  const method = analysis.plasticHingeProposals
+  assert.ok(method !== undefined, '工作台必须提供 plasticHingeProposals')
+  return method.call(analysis, options)
+}
+
+function capacityFill(
+  analysis: StructAnalysisService,
+  providerId?: string,
+  options?: FillPlasticHingesOptions,
+) {
+  const method = analysis.fillPlasticHinges
+  assert.ok(method !== undefined, '工作台必须提供 fillPlasticHinges')
+  return method.call(analysis, providerId, options)
+}
 
 /**
  * **装配**：容量提案提供者从规范插件登记进 workbench 的注册表。
@@ -76,15 +112,15 @@ test('只装 workbench：提案为空 + 说明缺 provider；回填显式失败'
   const workbench = await ctx.plugin(structWorkbenchPlugin)
   try {
     ctx.structAnalysis.open(document())
-    assert.deepEqual(ctx.structAnalysis.plasticHingeCapacityProviders(), [])
+    assert.deepEqual(capacityProviders(ctx.structAnalysis), [])
 
-    const proposals = ctx.structAnalysis.plasticHingeProposals()
+    const proposals = capacityProposals(ctx.structAnalysis)
     assert.deepEqual(proposals.proposals, [])
     assert.equal(proposals.provider, undefined)
     assert.match(proposals.notes.join('\n'), /没有装配任何塑性铰容量提供者/)
 
     assert.throws(
-      () => ctx.structAnalysis.fillPlasticHinges(),
+      () => capacityFill(ctx.structAnalysis),
       /没有装配任何塑性铰容量提供者.*bio-plugin-norm-cn/,
     )
   } finally {
@@ -99,25 +135,25 @@ test('装 norm-cn：provider 登记进活表；回填写入一次编辑；注销
   try {
     ctx.structAnalysis.open(document())
     assert.deepEqual(
-      ctx.structAnalysis.plasticHingeCapacityProviders().map((provider) => provider.id),
+      capacityProviders(ctx.structAnalysis).map((provider) => provider.id),
       [PLASTIC_HINGE_CAPACITY_PROVIDER_ID],
       'norm-cn 的 provider 出现在 workbench 的活表里',
     )
 
     // 没有显式牌号：材料名写着 Q355B 也不解析 → 无提案，note 指向 gradeByMaterial。
-    const withoutGrade = ctx.structAnalysis.plasticHingeProposals()
+    const withoutGrade = capacityProposals(ctx.structAnalysis)
     assert.deepEqual(withoutGrade.proposals, [])
     assert.match(withoutGrade.notes.join('\n'), /没有显式钢牌号/)
     assert.match(withoutGrade.notes.join('\n'), /gradeByMaterial\[2\]/)
 
-    const withGrade = ctx.structAnalysis.plasticHingeProposals({
+    const withGrade = capacityProposals(ctx.structAnalysis, {
       gradeByMaterial: { 2: 'Q355' },
     })
     assert.equal(withGrade.provider?.id, PLASTIC_HINGE_CAPACITY_PROVIDER_ID)
     assert.equal(withGrade.proposals.length, 1)
     assert.equal(withGrade.proposals[0]?.status, 'unset')
 
-    const filled = ctx.structAnalysis.fillPlasticHinges(PLASTIC_HINGE_CAPACITY_PROVIDER_ID, {
+    const filled = capacityFill(ctx.structAnalysis, PLASTIC_HINGE_CAPACITY_PROVIDER_ID, {
       gradeByMaterial: { 2: 'Q355' },
     })
     assert.deepEqual(filled.filled, [1])
@@ -130,11 +166,11 @@ test('装 norm-cn：provider 登记进活表；回填写入一次编辑；注销
     )
 
     // 再取提案：两端都已是规范值 → consistent；回填不再产生撤销步。
-    const after = ctx.structAnalysis.plasticHingeProposals({
+    const after = capacityProposals(ctx.structAnalysis, {
       gradeByMaterial: { 2: 'Q355' },
     })
     assert.equal(after.proposals[0]?.status, 'consistent')
-    const again = ctx.structAnalysis.fillPlasticHinges(PLASTIC_HINGE_CAPACITY_PROVIDER_ID, {
+    const again = capacityFill(ctx.structAnalysis, PLASTIC_HINGE_CAPACITY_PROVIDER_ID, {
       gradeByMaterial: { 2: 'Q355' },
     })
     assert.deepEqual(again.filled, [])
@@ -143,7 +179,7 @@ test('装 norm-cn：provider 登记进活表；回填写入一次编辑；注销
     await norm.dispose()
     // 注销 norm-cn 后 provider 必须从活表消失（ctx.inject 的 fiber 随插件释放）。
     assert.deepEqual(
-      ctx.structAnalysis.plasticHingeCapacityProviders(),
+      capacityProviders(ctx.structAnalysis),
       [],
       '注销规范插件后 provider 必须消失，否则回填会用一套已经卸载的规范',
     )

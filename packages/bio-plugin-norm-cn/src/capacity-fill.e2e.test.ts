@@ -19,6 +19,7 @@ import type {
 } from '@zhuoju36/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
 import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
+import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
 
 import {
   NormCnPlugin,
@@ -180,6 +181,31 @@ function relative(actual: number, expected: number, tolerance: number, label: st
   )
 }
 
+/* ─────────────────────────── 可选服务面的包装 ─────────────────────────── */
+
+/*
+ * 容量提案三个方法在服务接口上是**可选能力**（早期测试替身不必实现）。
+ * 真机上 workbench 必然提供；这里显式断言，避免非空断言散落。
+ */
+function capacityProposals(
+  analysis: StructAnalysisService,
+  options?: { readonly gradeByMaterial?: Readonly<Record<number, string>> },
+) {
+  const method = analysis.plasticHingeProposals
+  assert.ok(method !== undefined, '工作台必须提供 plasticHingeProposals')
+  return method.call(analysis, options)
+}
+
+function capacityFill(
+  analysis: StructAnalysisService,
+  providerId: string,
+  options?: { readonly gradeByMaterial?: Readonly<Record<number, string>> },
+) {
+  const method = analysis.fillPlasticHinges
+  assert.ok(method !== undefined, '工作台必须提供 fillPlasticHinges')
+  return method.call(analysis, providerId, options)
+}
+
 /* ─────────────────────────── 真机用例 ─────────────────────────── */
 
 test(
@@ -232,14 +258,13 @@ test(
       assert.equal(ctx.structAnalysis.check().ok, true)
 
       // 桩号 0：还没有任何提供者的牌号 → 无提案，note 指向 gradeByMaterial。
-      const withoutGrade = ctx.structAnalysis.plasticHingeProposals()
+      const withoutGrade = capacityProposals(ctx.structAnalysis)
       assert.deepEqual(withoutGrade.proposals, [])
       assert.match(withoutGrade.notes.join('\n'), /没有显式钢牌号/)
 
-      const filled = ctx.structAnalysis.fillPlasticHinges(
-        PLASTIC_HINGE_CAPACITY_PROVIDER_ID,
-        { gradeByMaterial: { 2: 'Q355' } },
-      )
+      const filled = capacityFill(ctx.structAnalysis, PLASTIC_HINGE_CAPACITY_PROVIDER_ID, {
+        gradeByMaterial: { 2: 'Q355' },
+      })
       assert.deepEqual(filled.filled, [1], '两端都没设铰 → 应回填这根梁')
       assert.deepEqual(filled.skipped, [])
 
@@ -251,7 +276,7 @@ test(
       relative(hinged.j.mz, mpl.mz, 1e-12, 'j 端 mz 回填值')
 
       // 回填后再看一眼提案：两端都已是规范值 → consistent。
-      const recheck = ctx.structAnalysis.plasticHingeProposals({
+      const recheck = capacityProposals(ctx.structAnalysis, {
         gradeByMaterial: { 2: 'Q355' },
       })
       assert.equal(recheck.proposals[0]?.status, 'consistent')

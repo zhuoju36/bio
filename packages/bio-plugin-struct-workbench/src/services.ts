@@ -734,8 +734,14 @@ export interface StructAnalysisService {
    * 已登记的塑性铰容量提案提供者（**活表**，按登记顺序）。
    *
    * 每次现查注册表：规范插件可能在编排服务构造之后才装载。
+   *
+   * ⚠️ 本方法（以及下面两个容量提案方法）在接口上是**可选能力**：
+   * 提供它的实现必须三个一起提供（工作台就是如此）。之所以可选，是因为
+   * 早期只实现"求解 / 验算 / 组合"服务面的测试替身与嵌入式装配不必为了
+   * 用不到的能力跟着改；工具层遇到缺失的方法会显式报"本次装配没有容量
+   * 提案能力"，而不是静默返回空提案。
    */
-  plasticHingeCapacityProviders(): readonly PlasticHingeCapacityProvider[]
+  plasticHingeCapacityProviders?(): readonly PlasticHingeCapacityProvider[]
 
   /**
    * **只读**：用规范插件给出的提案回答"这些梁/柱的 `M_pl` 该填多少"。
@@ -748,7 +754,7 @@ export interface StructAnalysisService {
    * 可操作的错误。指定了未登记的 `providerId`、或登记多个却没指定，
    * 则显式失败并列出可用 id。
    */
-  plasticHingeProposals(options?: PlasticHingeProposalsOptions): PlasticHingeProposalResult
+  plasticHingeProposals?(options?: PlasticHingeProposalsOptions): PlasticHingeProposalResult
 
   /**
    * 用规范插件给出的提案回填 `DocumentMember.plasticHinge`（**一次可撤销编辑**）。
@@ -767,7 +773,7 @@ export interface StructAnalysisService {
    * @throws 未打开文档、正在计算、没有装配提供者、`providerId` 未登记、
    *         或提案 `problems` 非空。失败时文档与撤销栈都没有变化。
    */
-  fillPlasticHinges(
+  fillPlasticHinges?(
     providerId?: string,
     options?: FillPlasticHingesOptions,
   ): FillPlasticHingesResult
