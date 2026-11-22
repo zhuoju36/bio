@@ -586,6 +586,35 @@ export interface FemrsModel {
     pressure?: number | null,
   ): void
   /**
+   * 加一个**共旋 MITC4 壳**单元（几何非线性：大位移 / 大转动、小应变）。
+   *
+   * 参数与 {@link addShell4} **逐位一致**（`id, nodes, e, nu, thickness, density,
+   * pressure`），语义以 `femrs/crates/fem-wasm/src/lib.rs` 的
+   * `add_shell4_corotational` 为准：
+   *
+   *  - 内层仍是现有 MITC4 线性壳（膜 Q4 + MITC4 弯曲 + 钻孔），外层包一层共旋框架；
+   *  - `pressure`：与 {@link addShell4} **同一符号约定**（正沿单元法向；节点
+   *    1→2→3→4 右手定则定法向），**死荷载、按初始构形计算**；
+   *  - 膜荷载仍走 {@link setShellMembraneLoad}（**必须在单元加入模型之后调用**），
+   *    与 `shell4` 同一入口、同一 `q1/q2` 约定；
+   *  - `density`：非零时参与质量与自重（与线性壳同口径）；
+   *  - **温度**：不支持。`setShellTemperature` / `setElementTemperature` 对它会
+   *    显式报 `NOT_IMPLEMENTED`（共旋框架下温度自由曲率的客观性未实现）；
+   *  - **必须**用 {@link FemrsModel.solveNonlinear}（或 `solveArcLength`）：
+   *    `solveStatic` 在零构形取一次切线，等价于线性 MITC4 壳——大位移下无意义；
+   *  - `solveBuckling`：未实现几何刚度 → `NOT_IMPLEMENTED`；
+   *  - 端力 `elementForces` 是**全局节点分量**（与 `shell4` 同布局：4 节点 × 6 = 24）。
+   */
+  addShell4Corotational(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+    pressure?: number | null,
+  ): void
+  /**
    * 设置 `addShell4` 单元的**面内（膜）均布牵引** `(q1, q2)`（N/m²）。
    *
    * 与 {@link addShell4} 的 `pressure` **相互独立**：两者可同时存在，一致节点力

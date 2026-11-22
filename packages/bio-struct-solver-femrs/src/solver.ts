@@ -11,6 +11,7 @@ import {
   LINK_ELEMENT_TYPE,
   LINK_STIFFNESS_KEYS,
   PRINCIPAL_ANGLE_TOLERANCE,
+  SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_MEMBRANE_Q1_COMPONENT,
   SHELL4_MEMBRANE_Q2_COMPONENT,
@@ -22,6 +23,7 @@ import {
   projectPrincipalMoments,
   projectShearAreas,
   sectionAxesProblem,
+  isShellElementType,
   validateAnalysisModel,
   computeSpectrumResponse,
 } from '@zhuoju36/bio-struct-analysis'
@@ -108,6 +110,7 @@ export const FEMRS_SUPPORTED_TYPES = [
   FRAME3D_PLASTIC_ELEMENT_TYPE.id,
   TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
   'shell4',
+  SHELL4_COROTATIONAL_ELEMENT_TYPE.id,
   LINK_ELEMENT_TYPE.id,
 ] as const
 
@@ -230,6 +233,9 @@ export class FemrsSolver implements StructSolverService {
     // "面内牵引（setShellMembraneLoad）+ 法向压力（addShell4 的 pressure）"
     // 两个独立入口的如实表达。
     this.#types.register(SHELL4_ELEMENT_TYPE)
+    // 共旋壳：与线性壳同一套 props / 面荷载分量语义（内核两份入口逐位对齐），
+    // 差别只在"几何非线性"与"必须走非线性 / 弧长入口"。声明同样只有一份。
+    this.#types.register(SHELL4_COROTATIONAL_ELEMENT_TYPE)
     // 共旋单元的能力声明同样只有一份（契约包）。它们只在 nonlinear-static 下可用：
     // 用在哪条分析路径由本适配层的 `#buildGeometry` 把关，类型声明只表达
     // 分量语义与必需属性。
@@ -620,10 +626,18 @@ export class FemrsSolver implements StructSolverService {
    *
    * ## 载荷路径
    *
-   * 参考荷载只来自**一条**工况的结点集中力（`addLoad`），按
-   * `λ = 1/loadSteps … 1` 线性加载。自重与单元均布荷载由 IR 校验显式拒绝
-   * （内核非线性路径没有重力项、共旋单元不接受 udl），所以这里不施加它们——
+   * 参考荷载来自**一条**工况，按 `λ = 1/loadSteps … 1` 线性加载，包括：
+   *  - 结点集中力（`addLoad`）；
+   *  - **壳的面荷载**（随单元构造一次传入：`pressure` + `setShellMembraneLoad`）。
+   *    内核非线性装配把单元的等效荷载 `f_equiv` 加回外部荷载向量，净系数正是 λ
+   *    （见 fem-core `nonlinear.rs` 的"等效节点荷载只在 RHS"一节），所以板墙上的
+   *    压力/膜荷载与结点力走**同一条**载荷路径，不是"只施加一次的死荷载"。
+   *
+   * 自重仍不施加（内核非线性路径没有重力项，IR 校验对 `gravity ≠ 0` 报 error），
    * 也不会"顺手"把 gravity 折算成结点力：那是由调用方显式完成的工程判断。
+   * 共旋**梁柱**的 udl 同样没有入口（IR 校验按单元类型拒绝）；
+   * 壳的面荷载有入口，所以这里把工况原样传进 `#buildGeometry`，由单元类型决定
+   * "这条荷载有没有地方落"。
    *
    * ## 结果口径
    *
@@ -645,8 +659,9 @@ export class FemrsSolver implements StructSolverService {
     const parameters = this.#nonlinearParameters(model)
 
     const femrsModel = new module.FemModel(model.dofs)
-    // `undefined` 载荷工况 = 不施加任何单元荷载；共旋单元也不接受 udl。
-    this.#buildGeometry(femrsModel, model, undefined, 'nonlinear')
+    // 把工况传进去：壳的面荷载（pressure + 膜荷载）必须在构造单元时一次性给出。
+    // 梁单元没有 udl 入口，`#buildGeometry` 的共旋梁柱分支会显式拒绝（不静默丢弃）。
+    this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
     this.#applyRestraints(femrsModel, model, 'nonlinear')
     this.#applyLoads(femrsModel, model, loadCase)
 
@@ -716,8 +731,8 @@ export class FemrsSolver implements StructSolverService {
     const parameters = this.#arcLengthParameters(model)
 
     const femrsModel = new module.FemModel(model.dofs)
-    // 与非线性静力同一条装配路径：共旋单元 + 不施加单元荷载。
-    this.#buildGeometry(femrsModel, model, undefined, 'nonlinear')
+    // 与非线性静力同一条装配路径：共旋单元 + 工况的单元面荷载（壳）随构造传入。
+    this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
     this.#applyRestraints(femrsModel, model, 'arc-length')
     this.#applyLoads(femrsModel, model, loadCase)
 
@@ -1332,7 +1347,11 @@ export class FemrsSolver implements StructSolverService {
    *  - `'nonlinear'`：共旋梁柱/桁架与集中塑性铰走内核非线性入口；线性 `frame3d`
    *    **显式失败**（不是"跑不了"，而是"跑出来的是线性解"，与用户选择
    *    nonlinear-static 的意图不符）。
-   * 壳单元两种模式都允许：内核允许线性单元与共旋单元混用，壳的端力本就是全局分量。
+   * 壳单元：**线性** `shell4` 两种模式都允许（内核允许线性单元与共旋单元混用，
+   * 壳的端力本就是全局分量）；**共旋** `shell4-corotational` 只在 `'nonlinear'`
+   * 下允许——它的切线只对 Newton 大位移路径有意义（`solveStatic` 在零构形取一次
+   * 切线，等价于线性壳）。本方法的 `loadCase` 因此不能对非线性路径传 `undefined`：
+   * 壳的面荷载必须在构造单元时一次性给出（`pressure` + `setShellMembraneLoad`）。
    *
    * 端力口径**不是**按路径整表统一：集中塑性铰在非线性路径里仍给局部 12 元组
    * （内核 `local_end_forces` 与 `frame3d` 同口径），所以非线性的
@@ -1367,9 +1386,32 @@ export class FemrsSolver implements StructSolverService {
         const endpoints = frameEndpoints(element, coords)
         const properties = this.#sectionProperties(element, endpoints.p1, endpoints.p2)
         const offsets = frameOffsets(element)
+        // 共旋**梁柱**没有分布荷载入口（内核 `addFrame3DCorotational` 对非零 udl
+        // 报 NOT_IMPLEMENTED）。非线性 / 弧长路径现在会把工况传进来（壳的面荷载
+        // 需要在构造时给出），所以这里必须显式检查该单元自己的 udl——否则
+        // "传进来却不用"就是静默丢弃。IR 校验已按单元类型拦过一次，这里再挡
+        // 一层：`solve` 不是唯一入口，IR 也可能由外部拼装。
+        const distributed = distributedLoads.get(element.id)
+        if (
+          distributed !== undefined &&
+          (distributed.y1 !== 0 ||
+            distributed.y2 !== 0 ||
+            distributed.z1 !== 0 ||
+            distributed.z2 !== 0)
+        ) {
+          throw new Error(
+            `单元 ${element.id}（${FRAME3D_COROTATIONAL_ELEMENT_TYPE.id}）在本次工况里有分布荷载` +
+              `（局部 y：i=${distributed.y1} / j=${distributed.y2}，` +
+              `局部 z：i=${distributed.z1} / j=${distributed.z2}，N/m），` +
+              '但共旋梁柱没有 udl 入口（内核报 NOT_IMPLEMENTED）。' +
+              '请把分布荷载折算成等效结点力（两端剪力 + 端弯矩）写入工况的 forces。' +
+              '不会静默忽略：那会让"施加了均布荷载"与"没施加"算出同一结果。',
+          )
+        }
         // 共旋单元只接受几何/材料参数：udl、hinge、density、有限剪切面积都会被
-        // 内核报 NOT_IMPLEMENTED。IR 校验已按分析类型拦下前三项，这里也不传，
-        // 让"共旋单元的能力边界"只有一个版本（而不是校验器一套、适配层又一套）。
+        // 内核报 NOT_IMPLEMENTED。IR 校验已按分析类型拦下 udl / hinge / gravity，
+        // 这里也不传，让"共旋单元的能力边界"只有一个版本（而不是校验器一套、
+        // 适配层又一套）。
         // 剪切面积：共旋局部刚度是 Euler–Bernoulli，只接受省略/Infinity；
         // 省略即"无剪切变形"，正是它的模型假定。
         //
@@ -1574,44 +1616,74 @@ export class FemrsSolver implements StructSolverService {
         applyRampLoads(femrsModel, element.id, distributed)
         continue
       }
-      if (element.type === SHELL4_ELEMENT_TYPE.id) {
+      if (isShellElementType(element.type)) {
+        // 线性壳与共旋壳共用**同一段**构造代码：结点数、props、面荷载分量、
+        // 膜荷载入口全部一致（内核两份签名逐位对齐）。两者的差别只有两条：
+        //  1. 构造入口（addShell4 / addShell4Corotational）；
+        //  2. 允许出现在哪条分析路径——共旋壳的切线只对 Newton 大位移路径有意义，
+        //     `solveStatic` 在零构形取一次切线，等价于线性壳（内核文档原话），
+        //     所以线性 / P-Δ / 模态 / 屈曲 / 时程里出现它必须显式失败。
+        const corotational = element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id
+        if (corotational && mode !== 'nonlinear') {
+          throw new Error(
+            `单元 ${element.id} 是共旋壳（${SHELL4_COROTATIONAL_ELEMENT_TYPE.id}），` +
+              '但本次分析不是 nonlinear-static / arc-length：' +
+              'solveStatic 在零构形上取一次切线，等价于一块线性 MITC4 壳（大位移下结果无意义）；' +
+              '共旋壳的切线只对 Newton 大位移路径有意义。' +
+              '请把分析类型改为 nonlinear-static / arc-length，或把该单元派生回 shell4。',
+          )
+        }
         // 结点顺序由派生保证（corners 沿周边 1→2→3→4）；IR 校验已按
         // nodeCount = 4 检查过个数，这里仍逐个取，避免对数组长度做断言。
         const [n1, n2, n3, n4] = element.nodes
         if (n1 === undefined || n2 === undefined || n3 === undefined || n4 === undefined) {
           throw new Error(
-            `单元 ${element.id}（shell4）的结点不足 4 个，无法构造壳单元；` +
+            `单元 ${element.id}（${element.type}）的结点不足 4 个，无法构造壳单元；` +
               'IR 校验本应拦下，请检查是否绕过了 validateAnalysisModel。',
           )
         }
         const shell = this.#shellProperties(element)
-        // `addShell4` 的 density 是必传的 f64（不像 addFrame3D 是 Option）：
-        // 缺省传 0 = 内核不产生自重。派生层已保证"自重工况 + 缺 density"显式失败。
+        // `addShell4` / `addShell4Corotational` 的 density 是必传的 f64
+        // （不像 addFrame3D 是 Option）：缺省传 0 = 内核不产生自重。
+        // 派生层已保证"自重工况 + 缺 density"显式失败。
         const density = this.#density(element) ?? 0
         // 本工况没有面荷载时传 undefined：内核压力保持 None，
         // 与"施加了一个 q = 0 的压力"在结果上一致，但语义更明确。
         const surfaceLoad = shellSurfaceLoads.get(element.id)
         const pressure = surfaceLoad?.q3
-        femrsModel.addShell4(
-          element.id,
-          [n1, n2, n3, n4],
-          shell.E,
-          shell.nu,
-          shell.thickness,
-          density,
-          pressure === 0 ? undefined : pressure,
-        )
-        // 面内牵引走**另一个**内核入口，且必须在 addShell4 之后调用。
+        const nodes: [number, number, number, number] = [n1, n2, n3, n4]
+        if (corotational) {
+          femrsModel.addShell4Corotational(
+            element.id,
+            nodes,
+            shell.E,
+            shell.nu,
+            shell.thickness,
+            density,
+            pressure === 0 ? undefined : pressure,
+          )
+        } else {
+          femrsModel.addShell4(
+            element.id,
+            nodes,
+            shell.E,
+            shell.nu,
+            shell.thickness,
+            density,
+            pressure === 0 ? undefined : pressure,
+          )
+        }
+        // 面内牵引走**另一个**内核入口，且必须在壳加入模型之后调用。
         // 只有 q1/q2 都为零时才不调用：那等于"设了一个 (0,0) 膜荷载"，
         // 内核上与不设完全一致，但会多一次无意义的调用。
         if (surfaceLoad !== undefined && (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0)) {
           const setMembraneLoad = femrsModel.setShellMembraneLoad
           if (typeof setMembraneLoad !== 'function') {
             throw new Error(
-              `单元 ${element.id}（shell4）有面内牵引荷载（q1=${surfaceLoad.q1}、` +
+              `单元 ${element.id}（${element.type}）有面内牵引荷载（q1=${surfaceLoad.q1}、` +
                 `q2=${surfaceLoad.q2} N/m²），但当前 femrs 产物没有 ` +
                 '`setShellMembraneLoad` 入口。请升级并重建 femrs 的 WASM 产物——' +
-                '本适配层需要 `setShellMembraneLoad(id, q1, q2)`（在 addShell4 之后调用）。' +
+                '本适配层需要 `setShellMembraneLoad(id, q1, q2)`（在壳单元加入模型之后调用）。' +
                 '不会静默只算法向压力：那会丢掉整片墙/板的面内荷载，结果却看起来正常。',
             )
           }
@@ -1705,7 +1777,7 @@ export class FemrsSolver implements StructSolverService {
     const E = props['E']
     if (!isPositive(E)) {
       throw new Error(
-        `单元 ${element.id}（shell4）的弹性模量 E=${describeValue(E)} 非法：` +
+        `单元 ${element.id}（${element.type}）的弹性模量 E=${describeValue(E)} 非法：` +
           '必须是正的有限数（Pa）；零/非有限值会让刚度矩阵退化或变成 NaN。' +
           `实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
       )
@@ -1713,7 +1785,7 @@ export class FemrsSolver implements StructSolverService {
     const thickness = props['thickness']
     if (!isPositive(thickness)) {
       throw new Error(
-        `单元 ${element.id}（shell4）的壳厚 thickness=${describeValue(thickness)} 非法：` +
+        `单元 ${element.id}（${element.type}）的壳厚 thickness=${describeValue(thickness)} 非法：` +
           '必须是正的有限数（米）；零/负/NaN 会让膜刚度与弯曲刚度退化或变号。' +
           `实际 props 键：[${Object.keys(props).sort().join(', ')}]`,
       )
@@ -1721,7 +1793,7 @@ export class FemrsSolver implements StructSolverService {
     const nu = props['nu']
     if (typeof nu !== 'number' || !Number.isFinite(nu) || nu <= -1 || nu >= 1) {
       throw new Error(
-        `单元 ${element.id}（shell4）的泊松比 nu=${describeValue(nu)} 非法：` +
+        `单元 ${element.id}（${element.type}）的泊松比 nu=${describeValue(nu)} 非法：` +
           '必须是有限数且 −1 < ν < 1（D = E·t³/(12(1−ν²)) 与 G = E/(2(1+ν)) 都要为正；' +
           '契约建议工程范围 (0, 0.5)）。' +
           '壳没有 wasm 兼容缺省可退——派生层必须显式写一个 ν（材料没给时写 0.2）。',
@@ -2174,6 +2246,12 @@ export class FemrsSolver implements StructSolverService {
    * 壳的梯度沿板厚，内核从 `addShell4(..., thickness, ...)` 取 `t`，不需要
    * 额外高度；直接传 ΔT 与 α，也不调用 `setFrameSectionDepth`。
    *
+   * ## shell4-corotational：显式拒绝
+   *
+   * 共旋壳**没有**温度状态量：内核 `setShellTemperature` / `setElementTemperature`
+   * 对共旋框架报 `NOT_IMPLEMENTED`（温度自由曲率在当前构形下的客观性未实现）。
+   * 派生层与 IR 校验本应拦下，这里再兜一次并点名原因，绝不静默跳过。
+   *
    * ## 旧内核产物
    *
    * 没有 `setElementTemperature` 时显式失败，不静默按"没有温度"算——
@@ -2221,10 +2299,24 @@ export class FemrsSolver implements StructSolverService {
         continue
       }
 
+      if (element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id) {
+        // 共旋壳**没有**温度入口（内核 setShellTemperature 对共旋框架报
+        // NOT_IMPLEMENTED）。派生层与 IR 校验本应在出 IR / 求解前拦下；这里
+        // 再兜一层，因为 `solve` 不是唯一的入口、IR 也可能来自外部拼装。
+        throw new Error(
+          `temperature-shell-corotational-unsupported: 单元 ${thermal.element} 是共旋壳` +
+            `（${SHELL4_COROTATIONAL_ELEMENT_TYPE.id}），但**共旋壳不支持温度荷载**：` +
+            '内核 setShellTemperature / setElementTemperature 对共旋框架显式报 NOT_IMPLEMENTED' +
+            '（温度自由曲率在当前构形下的客观性未实现）。' +
+            '请改用 linear 分析施加温度（板 / 墙会派生线性 shell4），或从该工况删除温度荷载。' +
+            '不会静默按"没有温度"求解——那会把零温度结果当成温度结果。',
+        )
+      }
+
       if (element.type !== FRAME3D_ELEMENT_TYPE.id) {
         throw new Error(
           `temperature-element-unsupported: 单元 ${thermal.element}（${element.type}）没有温度入口；` +
-            '内核只对 frame3d / shell4 实现温度荷载。请重新派生或从工况里删除温度。',
+            '内核只对 frame3d / 线性 shell4 实现温度荷载。请重新派生或从工况里删除温度。',
         )
       }
 
@@ -2661,7 +2753,21 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
     )
   }
   const offsets = result.residualOffsets
-  if (offsets.length !== steps + 1) {
+  // ── "没有自由自由度"的退化形状（内核提前返回路径）───────────────────
+  // 当模型**全部**自由度都被约束 / 指定位移（例如整板刚体旋转的客观性检验：
+  // 24 个 DOF 全部按刚体构型指定）时，内核 `solve_nonlinear` 走一条提前返回：
+  // `steps = 1`、`step_iterations = [0]`、`residual_history = []`（一步也没有
+  // Newton 迭代），因此 CSR 偏移只有 `[0]` 一个元素，**不是** `steps + 1 = 2`。
+  // 这是内核输出的真实形状，不是坏数据；诊断数组必须如实透出为空，
+  // 不能伪造成 `[0, 0]`，更不能因此把一条合法结果判成"结果表坏了"。
+  const allPrescribed =
+    steps === 1 &&
+    stepIterations.length === 1 &&
+    stepIterations[0] === 0 &&
+    result.residualHistory.length === 0 &&
+    offsets.length === 1 &&
+    offsets[0] === 0
+  if (offsets.length !== steps + 1 && !allPrescribed) {
     throw new Error(
       `femrs 非线性结果的残差偏移长度 ${offsets.length} 与步数 ${steps} 不符：` +
         'CSR 偏移长度必须是「步数 + 1」。',
@@ -2670,25 +2776,31 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
   if (offsets[0] !== 0) {
     throw new Error(`femrs 非线性结果的残差偏移首元素为 ${String(offsets[0])}，应恒为 0。`)
   }
-  if (offsets[steps] !== result.residualHistory.length) {
+  if (!allPrescribed && offsets[steps] !== result.residualHistory.length) {
     throw new Error(
       `femrs 非线性结果的残差数组长度 ${result.residualHistory.length} 与偏移末元素 ` +
         `${String(offsets[steps])} 不符：会有步读不到残差或尾部多余数据。`,
     )
   }
 
+  // 退化路径的"每步残差序列"就是「一步、零个残差」（`stepIterations = [0]` 的
+  // 对应物）；正常路径按 CSR 逐段切开。
   const residualHistory: number[][] = []
-  for (let step = 0; step < steps; step++) {
-    // offsets.length === steps + 1 已确认，两次下标都在界内；
-    // `!` 只为收窄 noUncheckedIndexedAccess。
-    const start = offsets[step]!
-    const end = offsets[step + 1]!
-    if (start > end || end > result.residualHistory.length) {
-      throw new Error(
-        `femrs 非线性结果的残差偏移在第 ${step} 步不自洽：${start} → ${end}。`,
-      )
+  if (allPrescribed) {
+    residualHistory.push([])
+  } else {
+    for (let step = 0; step < steps; step++) {
+      // offsets.length === steps + 1 已确认，两次下标都在界内；
+      // `!` 只为收窄 noUncheckedIndexedAccess。
+      const start = offsets[step]!
+      const end = offsets[step + 1]!
+      if (start > end || end > result.residualHistory.length) {
+        throw new Error(
+          `femrs 非线性结果的残差偏移在第 ${step} 步不自洽：${start} → ${end}。`,
+        )
+      }
+      residualHistory.push(Array.from(result.residualHistory.slice(start, end)))
     }
-    residualHistory.push(Array.from(result.residualHistory.slice(start, end)))
   }
 
   // ── 稳定性诊断：存在才透传，缺省保持"未知" ──────────────────────
@@ -2696,7 +2808,7 @@ function nonlinearOutcomeOf(result: FemrsNonlinearResult): NonlinearOutcome {
   // `false` / 全 0：那会把"没做诊断"伪装成"诊断过且稳定"，而载荷控制下
   // 越过极限点恰恰会收敛到跳跃后的分支（本任务的起因）。
   let negativePivots: number[] | undefined
-  if (result.negativePivots !== undefined) {
+  if (result.negativePivots !== undefined && !allPrescribed) {
     negativePivots = Array.from(result.negativePivots)
     if (negativePivots.length !== steps) {
       throw new Error(
@@ -3054,10 +3166,11 @@ function elementEndForcesOf(
 /**
  * 一个单元的端力口径（由**单元类型 + 分析路径**决定，不是猜出来的）。
  *
- *  - 非线性路径：共旋梁柱/共旋桁架/壳只导出全局节点分量（内核事实）；
+ *  - 非线性路径：共旋梁柱/共旋桁架/壳（线性与共旋）只导出全局节点分量（内核事实）；
  *    集中塑性铰是**局部** 12 元组（与 `frame3d` 同口径），所以非线性表**不是**
  *    整表 global——必须逐单元读 `bases`；
- *  - 线性路径：`frame3d` 是局部 12 元组；`shell4` 是全局 24 元组。
+ *  - 线性路径：`frame3d` 是局部 12 元组；`shell4` / `shell4-corotational` /
+ *    `link` 是全局节点分量（壳是 24 元组 = 4 节点 × 6）。
  *
  * 其它单元类型出现在这里说明 `#buildGeometry` 的支持性检查被绕过：显式失败，
  * 绝不默认成 `'local'`（那会让下游按局部分量读全局数）。
@@ -3073,13 +3186,17 @@ function endForceBasisOf(
   if (elementType === FRAME3D_PLASTIC_ELEMENT_TYPE.id) return 'local'
   if (path === 'nonlinear') return 'global'
   if (elementType === 'frame3d') return 'local'
-  if (elementType === SHELL4_ELEMENT_TYPE.id) return 'global'
+  // 两种壳都是全局 24 元组（`local_end_forces` 的默认实现；共旋壳没有独立局部
+  // 转角坐标，与共旋梁柱同口径）。显式列出共旋壳，而不是靠 `path === 'nonlinear'`
+  // 的缺省：线性路径里出现它虽然是错误（`#buildGeometry` 会先拒绝），但口径判定
+  // 也不该依赖"另一处已经拒绝"这个前提。
+  if (isShellElementType(elementType)) return 'global'
   // Link 的 `local_end_forces` 默认实现就是"原样返回全局节点分量"，没有局部轴
   // （零长度单元没有唯一局部轴，内核刻意不做坐标变换）。所以标 `'global'`。
   if (elementType === LINK_ELEMENT_TYPE.id) return 'global'
   throw new Error(
     `无法判断单元 ${elementId}（类型「${elementType}」）的端力口径：` +
-      'femrs 适配层只为 frame3d（局部）、shell4 / link（全局）定义了口径；' +
+      'femrs 适配层只为 frame3d（局部）、shell4 / shell4-corotational / link（全局）定义了口径；' +
       '未知类型的端力不能被默认标成局部，否则下游会按错误坐标解释数值。',
   )
 }
