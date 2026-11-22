@@ -57,11 +57,12 @@
 | 材料来源 | `origin: { kind:'manual', note? } \| { kind:'library', libraryId, libraryVersion, entryId }` | 导入即快照，库升级不影响已有项目（[ADR-0019](adr/0019-material-and-section-libraries.md)） | ❌ |
 | 强度 | `fck, fcd, ftk, ftd, fy, fyd` | 验算必需 | ❌ |
 | 弹性 | `E, ν` | `E` 现由构件 `props.E` 或材料表给 | 🔶 |
-| 物理 | `density, alphaT`（线膨胀系数） | 自重、温度作用 | ✅ `density` 由派生写进单元 props，适配层传给内核 |
+| 物理 | `density, alphaT`（线膨胀系数） | 自重、温度作用 | ✅ `density` 由派生写进单元 props，适配层传给内核；`alphaT` 是温度荷载 `alpha` 的**缺省来源**（荷载显式值覆盖材料值，两者都没有时派生显式失败，不猜 α） |
 | 截面身份 | `id, name, shape, params` | `shape`：10 种单材料形状（`rect/circle/ring/h/box/tee/channel/angle/zed/polygon`）+ `composite` | ✅ `params` 按形状注册表校验，另支持显式 `properties` / `outline` / `principalAngle` |
 | 截面特性 | `A, Iu, Iv, J` | 刚度矩阵用 | ✅ `rectanglePrincipalMoments` |
 | 截面模量 | `Wu, Wv` | 抗弯验算用 | ✅ `SectionProperties.Wu/Wv`；按形状算时写进 `props.Wu/Wv`（显式 `properties` 路径不转写，见 `stress.ts`） |
 | 塑性截面模量 | `WplU, WplV` | `M_p = W_pl·f_y` 的几何因子（m³，几何量、与材料无关） | ✅ `SectionProperties.WplU/WplV`；形状公式算出、或按 `properties` 权威转写进 `props.WplU/WplV`；组合截面不给（塑性中性轴取决于材料强度比） |
+| 截面高度 | `h` | **温度梯度**用的截面高度（m，沿单元局部 z）：自由曲率 `κ = −α·ΔT/h` 的分母 | ✅ `SectionProperties.h`；读取顺序 `properties.h` → 形状参数（`rect`/`h`/`box`/`tee`/`channel`/`zed` 的 `params.h`、`circle`/`ring` 的 `params.d`、`angle` 的 `params.a`、`polygon` 轮廓高度）；**不进刚度矩阵**，只服务温度梯度；frame3d 梯度取不到高度时派生显式拒绝（不按矩形等效 `sqrt(12·Iu/A)` 反算）；参与截面去重比较（仅 `h` 不同的两条截面不是同一条定义） |
 | 剪切面积 | `Asu, Asv` | 抗剪验算用 | ❌ |
 | 塑性发展系数 | `gammaU, gammaV` | 钢结构验算用 | ❌ |
 
@@ -81,10 +82,11 @@
 
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
-| 工况 | `id, name, kind, gravity?, loads[]` | `kind`：恒/活/风/雪/地震/温度/预应力/移动 | 🔶 IR 有 `name/gravity/forces/elementLoads` |
+| 工况 | `id, name, kind, gravity?, loads[]` | `kind`：恒/活/风/雪/地震/温度/预应力/移动 | 🔶 IR 有 `name/gravity/forces/elementLoads`；温度是**约束应变**，单独走 `temperatureLoads`（不折进外力） |
 | 点荷载 | `node, dof, value` | 结点集中力/力矩 | ✅ |
 | 线荷载 | `member, direction('local-y'/'local-z'/'global-Z'), q` | 梁上均布 | 🔶 `local-y`/`local-z` 已接通；`global-*` 与 `local-x` 显式拒绝（femrs 只声明 qy/qz） |
 | 面荷载 | `member, direction, q` | 楼面/墙面 | ✅ `local-z`（壳法向）与 `global-Z`（派生投影到法向）接通；面内方向（`local-x/local-y/global-X/global-Y`）**显式拒绝**（内核只承载法向压力）；`load-only` 虚面折成周边梁线荷载 |
+| 温度荷载 | `member, dtUniform, dtGradient?, alpha?` | **约束应变**（初应变），不是外力：`dtUniform` 均匀升温（K，负值降温）；`dtGradient` 梯度（K，缺省 0），方向为 frame3d 单元**局部 +z** / shell4 **壳法向 +n**，即 `dtGradient = T(+z) − T(−z)`（正值 = +z / 法向正侧更热）；`alpha`（1/K）缺省取构件材料 `alphaT`，显式给出时覆盖材料值（校验器报 warning） | ✅ 文档 `TemperatureLoad` → 派生 IR `temperatureLoads`（`ElementTemperature`，与 `elementLoads` 并列）→ 内核 `setElementTemperature` 按约束应变求解；α 与温差都缺失/非法、同一工况同一单元重复、或 frame3d 梯度取不到截面高度 / 截面转过角（`beta + principalAngle ≠ 0`）时**派生显式拒绝** |
 | 自重 | `gravity` 系数 | 按容重自动施加 | ✅ 派生写入 `density`，适配层按 `gravity × g` 传给内核 |
 | 取值依据 | 风：`w0, roughness, muS`；地震：`intensity, siteCategory, group, damping, periodReduction` | **不是荷载条目**，是生成荷载的输入 | ❌（应归特化/规范插件） |
 | 组合 | `id, name, type(基本/标准/准永久/偶然), factors(caseId→系数)` | 见 §4.2 | 🔶 IR 有，按 name 索引 |
@@ -95,6 +97,7 @@
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
 | 分析类型 | `linear / p-delta / modal / response-spectrum / time-history / buckling / pushover` | `linear` / `nonlinear-static` / `p-delta` / `modal` / `buckling` / `time-history` 已接通（文档 → 派生 → 适配层 → 工作台）；`response-spectrum` / `pushover` 只有枚举，校验器显式拒绝（不降级成静力） | ✅ |
+| 温度 × 分析类型 | 仅 `linear` / `p-delta` | 带 `temperatureLoads` 的工况只有这两类有温度求解路径；共旋（`nonlinear-static` / `arc-length`）、模态、屈曲、时程入口没有温度状态量，静默忽略会让"加了温度"与"没加"结果完全一样 | ✅ 校验器 `temperature-analysis-unsupported` **显式拒绝**（不是 warning）：派生照常产出 IR，闸门在 IR 校验 → 求解之前 |
 | 离散化 | `segmentsPerMember, shellTargetSize` | **影响内力结果，必须进哈希** | ❌ |
 | 假定 | `rigidDiaphragm, planeSection, slabInplaneStiffness` | 每条可勾选、进计算书 | ❌ |
 | 质量源 | `massSource: 'dead' | 'dead+live'` | 模态/地震用 | ❌ |
