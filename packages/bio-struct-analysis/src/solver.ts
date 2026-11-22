@@ -721,6 +721,9 @@ export interface SpectrumOutcome {
    * `combined[i] = Σ_d factor_d · combos_d[i]`——**系数由用户给**，平台不内置
    * 任何规范组合（1.0X+0.3Y+0.3Z 之类）。只有一个方向且未给系数时，
    * 它就等于该方向的 {@link SpectrumDirectionOutcome.combos}。
+   *
+   * 系数都非负时结果是**幅值**（每个方向的 `combos` 本身是非负幅值）；
+   * 用户给负系数时按有符号叠加——那是调用方自己的规则，平台不替它取绝对值。
    */
   readonly combined: Float64Array
   /** 每个方向使用的合成系数（原样回写，便于计算书引用）。 */
@@ -1289,7 +1292,7 @@ function normalizeSpectrum(spec: ResponseSpectrumSpec, label: string): Normalize
     }
     points.push({ period, value })
   }
-  const interpolation = spec.interpolation ?? 'log-log'
+  const interpolation = spec.interpolation ?? 'linear'
   if (interpolation !== 'linear' && interpolation !== 'log-log') {
     throw new Error(
       `${label} 的插值方式 ${String(interpolation)} 不支持：只接受 'linear' 或 'log-log'。`,

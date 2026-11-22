@@ -439,12 +439,12 @@ function checkDocumentSpectrumSpec(raw: unknown, path: string, add: AddIssue): v
   ) {
     add(
       'analysis-response-spectrum-interpolation-invalid',
-      `${path}.interpolation=${describeValue(interpolation)} 非法：只接受 'linear' 或 'log-log'（缺省 log-log）。`,
+      `${path}.interpolation=${describeValue(interpolation)} 非法：只接受 'linear' 或 'log-log'（缺省 linear）。`,
       'error',
       `${path}.interpolation`,
     )
   }
-  const effectiveInterpolation = interpolation === 'linear' ? 'linear' : 'log-log'
+  const effectiveInterpolation = interpolation === 'log-log' ? 'log-log' : 'linear'
   const points = raw['points']
   if (!Array.isArray(points) || points.length === 0) {
     add(
@@ -493,7 +493,7 @@ function checkDocumentSpectrumSpec(raw: unknown, path: string, add: AddIssue): v
         positivityReported = true
         add(
           'analysis-response-spectrum-log-log-period',
-          `${path} 使用 log-log 插值（含缺省），但 ${pointPath}.period=${String(period)}：` +
+          `${path} 使用 log-log 插值，但 ${pointPath}.period=${String(period)}：` +
             '对数插值要求周期 > 0。若谱在 T=0 处有值（如 PGA），请显式写 interpolation: \'linear\'。',
           'error',
           `${pointPath}.period`,
@@ -516,7 +516,7 @@ function checkDocumentSpectrumSpec(raw: unknown, path: string, add: AddIssue): v
       positivityReported = true
       add(
         'analysis-response-spectrum-log-log-value',
-        `${path} 使用 log-log 插值（含缺省），但 ${pointPath}.value=${String(value)}：` +
+        `${path} 使用 log-log 插值，但 ${pointPath}.value=${String(value)}：` +
           '对数插值要求谱值 > 0。请换一组点列，或显式写 interpolation: \'linear\'。',
         'error',
         `${pointPath}.value`,

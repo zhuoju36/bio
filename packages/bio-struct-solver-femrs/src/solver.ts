@@ -2487,6 +2487,8 @@ function modalOutcomeOf(result: FemrsModalResult): ModalOutcome {
               const effective = participation.effectiveMass[mode * participation.numDirs + dir] ?? 0
               ratios.push(total > 0 ? effective / total : 0)
             }
+            // `dir` 来自 [0,1,2].map，取值被同一处常量限定；断言只为让类型与
+            // `direction: 0 | 1 | 2` 对齐（运行期不可能出现别的值）。
             return { direction: dir as 0 | 1 | 2, ratios }
           }),
         }),

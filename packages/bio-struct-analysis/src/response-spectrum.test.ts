@@ -427,9 +427,9 @@ test('反应谱/插值：linear 与 log-log 都按手算取值', () => {
   )
   close(linear.combined[0] ?? Number.NaN, 3.2 / omega ** 2, 1e-12, '线性插值')
 
-  // 缺省插值 = log-log（见 ResponseSpectrumSpec 的约定）。
+  // 缺省插值 = linear（见 ResponseSpectrumSpec 的约定：不替用户假设对数坐标）。
   const defaulted = computeSpectrumResponse(fixture, options(accel([[0.5, 2], [3, 8]])))
-  close(defaulted.combined[0] ?? Number.NaN, 3.419310921433032 / omega ** 2, 1e-12, '缺省 log-log')
+  close(defaulted.combined[0] ?? Number.NaN, 3.2 / omega ** 2, 1e-12, '缺省 linear')
 
   const logLog = computeSpectrumResponse(
     fixture,

@@ -1307,12 +1307,12 @@ function checkResponseSpectrumSpec(raw: unknown, path: string, add: AddIssue): v
     add(
       'analysis-options-response-spectrum-interpolation-invalid',
       `${path}.interpolation=${describeValue(interpolation)} 非法：只接受 'linear' 或 'log-log'` +
-        '（缺省 log-log）。',
+        '（缺省 linear）。',
       'analysisOptions',
     )
   }
-  // 缺省按 log-log 处理（契约缺省值），因此下面的"正值"要求对缺省同样成立。
-  const effectiveInterpolation = interpolation === 'linear' ? 'linear' : 'log-log'
+  // 只有显式写 'log-log' 时才要求正周期/正谱值；缺省 'linear' 允许 T=0 的锚点。
+  const effectiveInterpolation = interpolation === 'log-log' ? 'log-log' : 'linear'
 
   const points = raw['points']
   if (!Array.isArray(points)) {
@@ -1368,7 +1368,7 @@ function checkResponseSpectrumSpec(raw: unknown, path: string, add: AddIssue): v
         logLogProblemReported = true
         add(
           'analysis-options-response-spectrum-log-log-period',
-          `${path} 使用 log-log 插值（含缺省），但 points[${index}].period=${String(period)}：` +
+          `${path} 使用 log-log 插值，但 points[${index}].period=${String(period)}：` +
             '对数插值要求周期 > 0。若谱在 T=0 处有值（如 PGA），请显式写 interpolation: \'linear\'。',
           'analysisOptions',
         )
@@ -1388,7 +1388,7 @@ function checkResponseSpectrumSpec(raw: unknown, path: string, add: AddIssue): v
       logLogProblemReported = true
       add(
         'analysis-options-response-spectrum-log-log-value',
-        `${path} 使用 log-log 插值（含缺省），但 points[${index}].value=${String(value)}：` +
+        `${path} 使用 log-log 插值，但 points[${index}].value=${String(value)}：` +
           '对数插值要求谱值 > 0。请换一组点列，或显式写 interpolation: \'linear\'。',
         'analysisOptions',
       )

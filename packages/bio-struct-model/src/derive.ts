@@ -6142,7 +6142,7 @@ function responseSpectrumSpec(raw: unknown, path: string): ResponseSpectrumSpec 
       `${path}.interpolation=${describeValue(interpolation)} 非法：只接受 'linear' 或 'log-log'。`,
     )
   }
-  const effectiveInterpolation = interpolation === 'linear' ? 'linear' : 'log-log'
+  const effectiveInterpolation = interpolation === 'log-log' ? 'log-log' : 'linear'
   const rawPoints = raw['points']
   if (!Array.isArray(rawPoints) || rawPoints.length === 0) {
     throw new Error(
@@ -6177,7 +6177,7 @@ function responseSpectrumSpec(raw: unknown, path: string): ResponseSpectrumSpec 
     }
     if (effectiveInterpolation === 'log-log' && (!(period > 0) || !(value > 0))) {
       throw new Error(
-        `${path} 使用 log-log 插值（含缺省），但 ${pointPath} 的 period=${String(period)}、` +
+        `${path} 使用 log-log 插值，但 ${pointPath} 的 period=${String(period)}、` +
           `value=${String(value)}：对数插值要求周期与谱值都 > 0。` +
           '若谱在 T=0 处有值（如 PGA），请显式写 interpolation: \'linear\'。',
       )

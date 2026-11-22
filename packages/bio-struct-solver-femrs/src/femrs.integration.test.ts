@@ -1098,6 +1098,80 @@ test(
   },
 )
 
+test(
+  '集成：悬臂梁反应谱自动截断 = 累计参与比首次 ≥ 目标 的阶数（真机）',
+  { skip: SKIP },
+  async (t) => {
+    const numModes = 8
+    const model = bendingCantileverBeam({ length: 6, b: 0.15, h: 0.2, elements: 6, numModes })
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+    // 先拿到内核自己的逐阶累计参与比（Y 向 = 弯曲主方向），再从表面找首次达标阶数。
+    const modalResult = await solver.solve({
+      ...model,
+      analysisType: 'modal',
+      analysisOptions: { numModes },
+    })
+    const participation = modalResult.modal?.participation
+    assert.ok(participation, '内核必须导出参与系数')
+    const target = 0.9
+    let firstAtOrAbove: number | undefined
+    for (let mode = 0; mode < participation.numModes; mode++) {
+      const cumulative = participation.cumulativeRatios[mode * 3 + 1] ?? 0
+      if (firstAtOrAbove === undefined && cumulative >= target) firstAtOrAbove = mode + 1
+    }
+    assert.ok(
+      firstAtOrAbove !== undefined,
+      `内核返回的 ${participation.numModes} 阶里 Y 向累计参与比没有达到 ${target}：` +
+        `累计表 ${[...participation.cumulativeRatios].join(', ')}`,
+    )
+
+    // 不给 maxModes ⇒ 按 targetMassRatio 自动截断（不是用满 8 阶）。
+    const result = await solver.solve({
+      ...model,
+      analysisType: 'response-spectrum',
+      analysisOptions: {
+        numModes,
+        responseSpectrum: {
+          method: 'SRSS',
+          targetMassRatio: target,
+          directions: [
+            {
+              dir: 1,
+              spectrum: {
+                points: [
+                  { period: 0.0001, value: 0.01 },
+                  { period: 1000, value: 0.01 },
+                ],
+                interpolation: 'linear',
+                kind: 'displacement',
+              },
+            },
+          ],
+        },
+      },
+    })
+    const spectrum = result.responseSpectrum
+    assert.ok(spectrum)
+    assert.equal(
+      spectrum.modesUsed,
+      firstAtOrAbove,
+      `自动截断阶数应为累计参与比首次 ≥ ${target} 的阶数`,
+    )
+    const usedRatio = spectrum.massRatioByDir[1] ?? Number.NaN
+    assert.ok(usedRatio >= target, `用 ${spectrum.modesUsed} 阶的累计参与比 ${usedRatio} 应 ≥ ${target}`)
+    // 少用一阶就达不到目标（否则"首次"不成立）。
+    if (spectrum.modesUsed > 1) {
+      const previous = participation.cumulativeRatios[(spectrum.modesUsed - 2) * 3 + 1] ?? 1
+      assert.ok(previous < target, `少用一阶的累计参与比 ${previous} 应 < ${target}`)
+    }
+    t.diagnostic(
+      `自动截断：${spectrum.modesUsed}/${participation.numModes} 阶，` +
+        `Y 向累计参与比 ${usedRatio.toFixed(6)}`,
+    )
+  },
+)
+
 test('集成：两端铰接柱的临界力与 P_cr = π²EI/L² 对拍（< 1%）', { skip: SKIP }, async (t) => {
   const length = 6
   const b = 0.2

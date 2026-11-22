@@ -898,7 +898,7 @@ test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比�
       code: 'analysis-options-response-spectrum-log-log-period',
     },
     {
-      label: '缺省插值（log-log）下 0 谱值',
+      label: 'log-log 下 0 谱值',
       value: responseSpectrumModel({
         directions: [
           {
@@ -908,6 +908,7 @@ test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比�
                 { period: 0.5, value: 0 },
                 { period: 1, value: 2 },
               ],
+              interpolation: 'log-log',
               kind: 'acceleration',
             },
           },
@@ -969,6 +970,26 @@ test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比�
     assert.equal(report.ok, false, `${label} 不应通过`)
     assert.ok(codes(report.issues).includes(code), `${label}: ${JSON.stringify(codes(report.issues))}`)
   }
+})
+
+test('反应谱校验：缺省 interpolation=linear，允许 T=0 锚点（log-log 才要求正周期）', () => {
+  const model = responseSpectrumModel({
+    directions: [
+      {
+        dir: 0,
+        spectrum: {
+          points: [
+            { period: 0, value: 2 },
+            { period: 2, value: 0.5 },
+          ],
+          kind: 'acceleration',
+        },
+      },
+    ],
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.deepEqual(codes(report.issues), [])
 })
 
 test('反应谱校验：与分析类型不匹配的配置只报 warning，不阻断', () => {
