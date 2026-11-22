@@ -112,6 +112,23 @@ export interface RunChecksOptions {
   readonly checkIds?: readonly string[]
 }
 
+/**
+ * `open()` 的选项。
+ *
+ * 模式只改**打开**这一道闸门，不改校验规则：
+ *  - `strict`（缺省）：存在 error 级问题就拒绝，与旧行为逐字一致；
+ *  - `editable`：允许打开有**内容层** error 的文档以修复，但禁止分析
+ *    （`analysisBlocked = true`）；文件层 error 仍拒绝。
+ *
+ * 与 `StructModelStore.OpenOptions` 结构相同。这里重新声明而不是直接引用
+ * store 的类型：服务面契约应当自己说清"接受什么"，store 的选项是实现细节；
+ * 两者结构相同，传下去不需要断言。
+ */
+export interface OpenDocumentOptions {
+  /** 打开策略；缺省 `{ mode: 'strict' }`。 */
+  readonly mode?: 'strict' | 'editable'
+}
+
 /** 一次求解的选项。 */
 export interface RunOptions {
   /**
@@ -488,36 +505,96 @@ export interface AnalysisRun {
  * 界面、CLI 与工具表（ADR-0016）三处复用同一段逻辑，靠的就是这一层里
  * 没有按钮、没有对话框、没有"当前选中构件"这类界面状态。
  *
- * ## 状态机
+ * ## 状态机（两档打开模式）
  *
  * ```
- * 未打开 ──open(合法文档)──▶ 空闲 ◀──────────── 一次 run 成功 ───────────┐
- *    ▲                        │  ▲                                        │
- *    │                        │  └────────── run 失败（保持上次结果） ─────┘
- *    │                        │
- *    └── open(新文档) ─────────┘
+ * 未打开 ──open(合法文档)──▶ 空闲（可分析） ◀──────── 一次 run 成功 ──────────┐
+ *    ▲                         │  ▲                                          │
+ *    │                         │  └──────── run 失败（保持上次结果） ─────────┘
+ *    │                         │
+ *    │                 open(有内容层 error 的文档, { mode: 'editable' })
+ *    │                         ▼
+ *    └── open(修好的文档) ── 只能编辑（analysisBlocked = true）
+ *                              │  edit() 照常可用；run()/runChecks() 拒绝；
+ *                              │  derivedModel()/result() 返回 undefined
+ *                              └─ 修好后**重新 open** 才恢复分析
  * ```
  *
- * - `open` **严格**：文档存在 `error` 级问题就拒绝（见 `StructModelStore.from`）；
- *   坏文档的可视化属于"只读打开"，不在本服务里偷偷放宽；
+ * - `open` 两档：
+ *   - `strict`（缺省）：文档存在 `error` 级问题就拒绝，错误消息与旧行为逐字一致；
+ *   - `editable`：允许打开有**内容层** error 的文档（否则"文档坏了 → 打不开 →
+ *     永远修不了"），但 `analysisBlocked = true`：`run()` / `runChecks()` 显式拒绝，
+ *     `derivedModel()` / `result()` 返回 `undefined`、`stale` 为 `false`。
+ *     文件层 error（`document-malformed` / `format-version-unsupported` /
+ *     `units-unsupported`）仍拒绝——那不是"内容写错了"，编辑器也改不了；
+ * - **`analysisBlocked` 只在打开时判定，编辑修好也不会自动解除**。要恢复分析必须
+ *   重新 `open(document, { mode: 'editable' })`（或 `document()` 后重新打开）。
+ *   刻意不做原地重校验：两套"当前能不能分析"的判定迟早会给出不同答案；
  * - `run` 期间 `edit()` 与第二次 `run()` 一律**显式拒绝**（见各方法说明）；
  * - 编辑**绝不**自动重算：一次求解可能几百毫秒到几十秒，
  *   自动触发会卡界面、也说不清"我刚改的算没算"（ADR-0017 §一）。
  */
 export interface StructAnalysisService {
   /**
-   * 打开一份文档（严格）。
+   * 打开一份文档；可选**宽松打开**（`editable`）用于修复坏文档。
    *
-   * @throws 文档不可开（版本/单位/结构不对）或存在 `error` 级问题时抛出，
-   *         消息列出全部 error 的 code 与修法。`warning` 不阻止打开
-   *         （缺特化插件、旧约定版本仍应能只读查看，ADR-0017 §五）。
+   * ## 两档模式
    *
-   * 打开成功后同样发 `struct/document-changed`：`invalidated` 为空集
-   * （换文档是整体替换，旧文档的失效名对新文档没有意义），
-   * `issues` 是**打开后**的校验结果——严格打开保证了它只可能含 warning，
-   * 但载荷仍按同一形状给出，订阅方不需要区分"打开"与"编辑"两种事件。
+   * - `strict`（缺省）：存在 `error` 级问题就拒绝。错误消息与 `StructModelStore.from`
+   *   逐字一致（列出全部 error 的 code 与修法），旧调用方行为不变；
+   * - `editable`：允许打开内容层有 `error` 的文档，此时 `analysisBlocked()` 为 `true`，
+   *   **分析入口全部被拦**（`run()` / `runChecks()` 抛出可操作消息并列出全部 error，
+   *   `derivedModel()` / `result()` 返回 `undefined`，`stale` 为 `false`），
+   *   但 `edit()` / `check()` / `document()` / 从库导入等编辑与只读能力照常可用。
+   *
+   * 文件层不可解释的三种 error（`document-malformed` / `format-version-unsupported` /
+   * `units-unsupported`）在 `editable` 下**仍拒绝**：那是"数据根本不是本程序能解释的
+   * 文档"，进编辑器也改不了。
+   *
+   * ## 打开决策与展示用的是两份问题清单
+   *
+   * `analysisBlocked` 由 store 用**空特化注册表**的校验结果决定（内容层是否 error）；
+   * 事件载荷与 `documentIssues()` 里的 `issues` 仍由本服务用**注入的特化注册表**
+   * 重新校验（`#collectIssues`），因为"缺哪个特化插件"这类 warning 与分组 kinds 的
+   * 诊断只有装了插件才说得准。两者**不得互相替代**：
+   *  - 用展示口径决定是否禁止分析，会把"没装插件"误判成"文档坏了"；
+   *  - 用打开口径做展示，会把"装了插件后能解释的属性问题"吞掉。
+   *
+   * ## 恢复分析只能靠重新打开
+   *
+   * `editable` 打开后，即使 `edit()` 把 error 全部修好，`analysisBlocked()` **仍为 true**：
+   * 判定只在打开那一刻做一次。要恢复分析请修好后重新
+   * `open(document, { mode: 'editable' })`（`document()` 返回的是可重开的深副本）。
+   * "编辑后自动解除"会让"当前是否可分析"出现第二个判定口径，而两套判定迟早分叉。
+   *
+   * @throws 文档不可开（版本/单位/结构不对）、文件层 error、或 `strict` 下存在任何
+   *         `error` 级问题时抛出，消息列出全部 error 的 code 与修法。
+   *         `warning` 不阻止打开（缺特化插件、旧约定版本仍应能只读查看，ADR-0017 §五）。
+   *
+   * 打开成功后发 `struct/document-changed`：`invalidated` 为空集
+   * （换文档是整体替换，旧文档的失效名对新文档没有意义），`issues` 是**打开后**的
+   * 展示校验结果，`analysisBlocked` 是打开时的分析禁令——订阅方用后者决定
+   * 是否禁用"求解 / 验算"，不必自己数 error。
    */
-  open(document: ProjectDocument): void
+  open(document: ProjectDocument, options?: OpenDocumentOptions): void
+
+  /**
+   * 当前文档是否**只能编辑、不能分析**。
+   *
+   * `true` 只可能来自 `open(document, { mode: 'editable' })` 且打开时存在内容层
+   * `error`。此时：
+   *  - `run()` / `runChecks()` 拒绝（消息列出打开时的全部 error）；
+   *  - `derivedModel()` / `result()` 返回 `undefined`，`stale` 为 `false`；
+   *  - `edit()` / `check()` / `document()` 照常可用。
+   *
+   * ⚠️ **编辑修好 error 不会自动把它变回 `false`**：分析禁令在打开时一次性判定，
+   * 恢复分析必须重新 `open(...)`。这不是遗漏，而是拒绝让"能不能分析"有两个判定口径
+   * （见 `open` 的说明）。消费方若想"修好后立刻恢复分析"，应该重新打开文档。
+   *
+   * 未打开文档时返回 `false`：没有文档就谈不上"被禁止分析"；需要区分
+   * "没打开"与"能分析"的调用方请用 `document()`（未打开会抛可操作错误）。
+   */
+  analysisBlocked(): boolean
 
   /**
    * 当前文档的问题（**最近一次 `open` / `edit` 后的校验结果**）。
@@ -528,6 +605,10 @@ export interface StructAnalysisService {
    * （注册表是活表），而本方法仍返回上次事件对应的那一次结果。
    *
    * 返回的是只读数组：调用方**不得修改**（与 `checkSpecs()` 一样是内部状态）。
+   *
+   * ⚠️ 这是**展示口径**（用当前注入的特化注册表校验），不要用它推断能否分析：
+   * 打开决策与 `analysisBlocked` 用的是空特化注册表那一次校验。两者可能不同，
+   * 例如"装了分组特化之后才暴露出来的 attributes error"只出现在这里。
    *
    * @throws 从未 `open` 过时抛出——没有文档时"没有问题"是错误答案。
    */
@@ -557,17 +638,20 @@ export interface StructAnalysisService {
    * 本方法返回派生后的分析模型 IR 与规则指纹。需要结果绑定的输入哈希请用
    * `run()` / `result()`，因为哈希只在求解管线里与结果一起产生。
    *
-   * @returns 未打开文档、文档存在 `error` 级问题、派生失败、或派生出的 IR
-   *          不自洽时返回 `undefined`（与 `run()` 的三道校验同口径），**不抛异常**。
+   * @returns 未打开文档、`analysisBlocked()` 为 `true`、文档存在 `error` 级问题、
+   *          派生失败、或派生出的 IR 不自洽时返回 `undefined`（与 `run()` 的几道校验
+   *          同口径），**不抛异常**。宽松打开后没有可分析的模型时，这里只表现为
+   *          "没有派生结果"，不是异常控制流。
    */
   derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined
 
   /**
    * 模型检查：返回问题清单，**不抛异常**。
    *
-   * 与 `open` 用的是同一套校验器（`validateProjectDocument`），
-   * 所以刚打开的文档在这里只会剩下 warning；`run` 之前再查一次，
-   * 是为了挡住**打开之后编辑出来的**问题。
+   * 与 `open` 用的是同一套校验器（`validateProjectDocument`），但用的是**当前**
+   * 注入的特化注册表（展示口径）；`run` 之前再查一次，是为了挡住**打开之后编辑出来的**
+   * 问题。`editable` 打开的坏文档在这里仍会列出 error——那正是用户需要看到的清单，
+   * 它**不**表示分析禁令可以解除。
    *
    * @throws 从未 `open` 过时抛出（"没有文档可查"是可操作错误，不是空报告）。
    */
@@ -576,9 +660,13 @@ export interface StructAnalysisService {
   /**
    * 跑一遍：检查 → 派生 → 校验 IR → pick 求解器 → 求解 → 缓存 → 通知。
    *
-   * 任何一步失败都**不做降级**：文档有 error、派生失败、IR 不自洽、
-   * 选不出求解器、求解器抛错，都会以可操作错误拒绝，且**不覆盖上一次成功结果**
-   * （旧结果仍由 `result()` 按 inputHash 判定是否可用）。
+   * 任何一步失败都**不做降级**：`analysisBlocked()`、文档有 error、派生失败、
+   * IR 不自洽、选不出求解器、求解器抛错，都会以可操作错误拒绝，且**不覆盖上一次
+   * 成功结果**（旧结果仍由 `result()` 按 inputHash 判定是否可用）。
+   *
+   * `editable` 打开后 `analysisBlocked()` 为 `true` 时，在调用 `store.derive()`
+   * **之前**就以可操作消息拒绝（列出打开时的全部 error code+message），
+   * 不会产生部分结果，也不会发 `struct/result-changed`。
    *
    * 给了 `options.caseName` 时只解该工况：引用了其他工况的组合会被编排层
    * **过滤掉并记录在 {@link AnalysisRun.skippedCombinations}**，而不是交给
@@ -605,6 +693,9 @@ export interface StructAnalysisService {
    * 判定不靠"版本号变了没有"，而是**重新派生并与 `inputHash` 比对**：
    * 改了再撤销回去，输入哈希与原来一致，结果重新可用（撤销后还要用户再算一遍
    * 是没必要的）；反过来，哈希不一致时**绝不返回旧结果**。
+   *
+   * `analysisBlocked()` 为 `true` 时提前返回 `undefined`：没有可分析模型就
+   * 证不出任何结果仍对应当前文档。这是查询，不抛异常。
    */
   result(): AnalysisRun | undefined
 
@@ -612,6 +703,8 @@ export interface StructAnalysisService {
    * 文档是否已变更导致结果过期。
    *
    * - 从未成功求解过：`false`（没有"旧结果"这回事）；
+   * - `analysisBlocked()` 为 `true`：`false`（打开就禁止分析，没有可过期的结果；
+   *   `result()` 已返回 `undefined` 表达了"没有可用结果"）；
    * - 成功求解过、且当前派生出的 IR 哈希与结果绑定的不一致：`true`；
    * - 当前派生失败（例如截面被清空）：视为过期 `true`——算不出输入哈希，
    *   就无法证明那份结果还对应当前模型。
@@ -635,7 +728,8 @@ export interface StructAnalysisService {
    *
    * ## 没有结果时显式失败，而不是返回空数组
    *
-   * - 从未成功求解：拒绝，消息指明"先 run() 再验算"；
+   * - `analysisBlocked()` 为 `true`：先拒绝并列出打开时的全部 error——此时连
+   *   可分析的模型都没有，"还没 run()"不是根本原因；
    * - 求解过但结果已过期（`result()` 为 `undefined`，即 inputHash 不再匹配）：
    *   拒绝，消息指明"请重新 run()"。
    *
@@ -817,6 +911,13 @@ export interface StructAnalysisService {
    *
    * **不因 error 回滚**：回滚会让"编辑"变得不可预测（用户改了一半才发现整步被吞掉），
    * 也会把命令栈与文档状态割裂。文档已经变了就如实告知，撤销仍是一条命令的事。
+   *
+   * ## 编辑不会解除 `editable` 打开时的分析禁令
+   *
+   * `analysisBlocked()` 只在 `open()` 时判定一次。即使这一步编辑把 error 全部修好，
+   * 它**仍然为 `true`**，`run()` / `runChecks()` 也仍然拒绝——要恢复分析必须重新
+   * `open(document, { mode: 'editable' })`。原因见 `open`：两个"能不能分析"的
+   * 判定口径迟早会分叉（例如特化插件在打开之后才装载）。
    */
   edit(mutate: (store: StructModelStore) => void): void
 }
@@ -845,8 +946,23 @@ export interface StructDocumentChangedPayload {
    *
    * `edit()` 的语义**不因这里的 error 而改变**：编辑已经生效，本字段只是告知。
    * 编辑器不替用户回滚——回滚会让"编辑"变得不可预测，撤销才是可预期的动作。
+   *
+   * 注意它与下面的 `analysisBlocked` 是**两个口径**：本字段用当前 profile 的
+   * 特化注册表现算（展示用），`analysisBlocked` 是打开时的分析禁令（决策用）。
+   * 不能用"本字段有没有 error"推断能不能分析。
    */
   readonly issues: readonly DocumentIssue[]
+  /**
+   * 这条事件之后，当前文档是否**只能编辑、不能分析**。
+   *
+   * 打开事件里它是 `open(document, { mode })` 的判定结果；编辑事件里它是
+   * **打开时判定值原样带出**——即使这次编辑已经把 error 修好，它也仍为 `true`。
+   *
+   * 这是给消费方的决策字段：`true` 时应当禁用"求解 / 验算"入口，并提示
+   * "修好后重新打开文档才会恢复分析"。不要自己数 `issues` 里的 error 来推断：
+   * 展示口径（当前 profile 的特化注册表）与打开口径（空注册表）可能不同。
+   */
+  readonly analysisBlocked: boolean
 }
 
 /** `struct/result-changed` 的载荷。 */

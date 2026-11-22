@@ -29,7 +29,11 @@ import type {
 
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 
-import type { AnalysisRun, StructDocumentChangedPayload } from './services.ts'
+import type {
+  AnalysisRun,
+  OpenDocumentOptions,
+  StructDocumentChangedPayload,
+} from './services.ts'
 import { StructWorkbench } from './workbench.ts'
 
 /**
@@ -717,7 +721,7 @@ test('编辑后 document-changed 的 invalidated 用依赖图命名且非空，�
   workbench.open(beamDocument())
   assert.deepEqual(
     documentChanged.at(-1),
-    { invalidated: [], issues: [] },
+    { invalidated: [], issues: [], analysisBlocked: false },
     '刚打开的新文档没有任何已失效的派生/结果，且本身就是自洽的',
   )
 
@@ -792,7 +796,7 @@ test('open 事件载荷：invalidated 为空集，issues 是打开后的校验�
   const { workbench, documentChanged } = createHarness()
   workbench.open(beamDocument())
 
-  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [] })
+  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [], analysisBlocked: false })
   assert.deepEqual(workbench.documentIssues(), [], '打开的文档是自洽的')
 })
 
@@ -836,7 +840,7 @@ test('核心缺口：编辑把两个支座挪进同一结点 → issues 含 supp
       ],
     }),
   )
-  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [] }, '打开时文档自洽')
+  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [], analysisBlocked: false }, '打开时文档自洽')
 
   let store: StructModelStore | undefined
   workbench.edit((editable) => {
@@ -880,7 +884,7 @@ test('编辑把两处结点荷载挪进同一结点 → issues 含 nodal-load-co
       ],
     }),
   )
-  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [] }, '打开时两处荷载仍在不同结点')
+  assert.deepEqual(documentChanged.at(-1), { invalidated: [], issues: [], analysisBlocked: false }, '打开时两处荷载仍在不同结点')
 
   workbench.edit(moveSecondMemberEndOntoFirst)
 
@@ -2467,4 +2471,364 @@ test('run：p-delta 但求解器没返回 pDelta 字段 → 显式失败（契�
   workbench.open(pDeltaDocument())
 
   await assert.rejects(workbench.run(), /没有返回 pDelta/)
+})
+
+/* ────────────────────── open：editable 宽松打开（分析禁令） ────────────────────── */
+
+/** 取第 index 个构件；夹具缺数据时显式失败，不用非空断言。 */
+function memberAt(doc: ProjectDocument, index: number): ProjectDocument['members'][number] {
+  const member = doc.members[index]
+  if (member === undefined) throw new Error(`测试夹具缺少第 ${index} 个构件`)
+  return member
+}
+
+function materialAt(doc: ProjectDocument, index: number): ProjectDocument['materials'][number] {
+  const material = doc.materials[index]
+  if (material === undefined) throw new Error(`测试夹具缺少第 ${index} 个材料`)
+  return material
+}
+
+/** 只有 `member-duplicate` 一项 error 的文档：strict 拒绝消息的固定输入。 */
+function duplicateMemberDocument(): ProjectDocument {
+  const base = beamDocument()
+  const member = memberAt(base, 0)
+  return { ...base, members: [member, member] }
+}
+
+/**
+ * 三项内容层 error 的文档：`next-id-too-small` + `member-duplicate` +
+ * `material-E-invalid`。用于验证"打开决策"与"编辑照常可用、禁令不自动解除"。
+ */
+function multiErrorDocument(): ProjectDocument {
+  const base = beamDocument()
+  const member = memberAt(base, 0)
+  const material = materialAt(base, 0)
+  return {
+    ...base,
+    nextId: 1,
+    members: [member, member],
+    materials: [{ ...material, E: -1 }],
+  }
+}
+
+/** 把 {@link multiErrorDocument} 修好（用于"重新打开才恢复分析"）。 */
+function repairedDocument(doc: ProjectDocument): ProjectDocument {
+  const member = memberAt(doc, 0)
+  const material = materialAt(doc, 0)
+  return {
+    ...doc,
+    nextId: 4,
+    members: [member],
+    materials: [{ ...material, E: 3.0e10 }],
+  }
+}
+
+/** 调一次 open 并返回拒绝消息；没抛就断言失败。 */
+function openErrorMessage(
+  workbench: StructWorkbench,
+  document: ProjectDocument,
+  options?: OpenDocumentOptions,
+): string {
+  try {
+    workbench.open(document, options)
+  } catch (error) {
+    assert.ok(error instanceof Error, 'open 应抛 Error')
+    return error.message
+  }
+  assert.fail('open 应当拒绝这份文档')
+}
+
+test('open strict：缺省模式的拒绝消息与旧行为逐字一致', () => {
+  const { workbench } = createHarness()
+
+  assert.equal(
+    openErrorMessage(workbench, duplicateMemberDocument()),
+    '文档不可自洽，拒绝打开（1 项 error）：\n- member-duplicate: 构件 id 重复: 1',
+  )
+  // 拒绝后不留下半开状态：store 仍是"未打开"。
+  assert.throws(() => workbench.document(), /还没有打开文档/)
+  assert.equal(workbench.analysisBlocked(), false)
+})
+
+test('open strict：显式 { mode: "strict" } 与缺省模式逐字相同', () => {
+  const { workbench } = createHarness()
+  const document = duplicateMemberDocument()
+
+  const defaultMessage = openErrorMessage(workbench, document)
+  const explicitMessage = openErrorMessage(workbench, document, { mode: 'strict' })
+
+  assert.equal(explicitMessage, defaultMessage, 'strict 的两条入口不得产生不同文案')
+})
+
+test('open editable：含 3 项 error 的文档能打开，analysisBlocked=true 且事件载荷如实', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(multiErrorDocument(), { mode: 'editable' })
+
+  assert.equal(workbench.analysisBlocked(), true)
+  const payload = documentChanged.at(-1)
+  assert.ok(payload !== undefined)
+  assert.equal(payload.analysisBlocked, true, '事件必须带上"只能编辑"的决策字段')
+  assert.deepEqual(
+    payload.issues
+      .filter((issue) => issue.severity === 'error')
+      .map((issue) => issue.code)
+      .sort(),
+    ['material-E-invalid', 'member-duplicate', 'next-id-too-small'],
+    '展示清单如实列出打开时的全部 error',
+  )
+  // 展示口径与最近一次事件同源（不是 result.issues 的翻版）。
+  assert.deepEqual(workbench.documentIssues(), payload.issues)
+  // 宽松打开不做任何补齐/改写：待修的内容原样保留，编辑器才能修。
+  assert.equal(workbench.document().members.length, 2)
+  assert.equal(materialAt(workbench.document(), 0).E, -1)
+})
+
+test('open editable：文档本身无 error 时与 strict 等价（analysisBlocked=false、可求解）', async () => {
+  const { workbench, solvers, documentChanged } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument(), { mode: 'editable' })
+
+  assert.equal(workbench.analysisBlocked(), false)
+  assert.equal(documentChanged.at(-1)?.analysisBlocked, false)
+  const run = await workbench.run()
+  assert.equal(workbench.result(), run, '无 error 的 editable 打开不应损失任何分析能力')
+})
+
+test('blocked：run 抛出可操作消息（列出全部 error），不产生部分结果、不发事件', async () => {
+  const { workbench, solvers, documentChanged, resultChanged } = createHarness()
+  const solver = fakeSolver()
+  solvers.register(solver)
+  workbench.open(multiErrorDocument(), { mode: 'editable' })
+  const documentEventsBefore = documentChanged.length
+
+  await assert.rejects(workbench.run(), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(
+      error.message,
+      /^这份文档目前只能编辑（打开时有 3 项 error），修好后再分析：/,
+      '消息要直接说清状态与数量，而不是通用的"文档存在问题"',
+    )
+    assert.match(error.message, /\[next-id-too-small\]/)
+    assert.match(error.message, /\[member-duplicate\]/)
+    assert.match(error.message, /\[material-E-invalid\]/)
+    assert.match(error.message, /重新 open/)
+    assert.match(error.message, /编辑本身不会解除分析禁令/)
+    return true
+  })
+
+  assert.equal(solver.calls.length, 0, '被拦时不得进入求解器')
+  assert.equal(workbench.result(), undefined, '不得留下部分结果')
+  assert.equal(workbench.stale, false, '打开即禁止分析，不存在"过期"')
+  assert.equal(resultChanged.length, 0, '不得发 result-changed')
+  assert.equal(documentChanged.length, documentEventsBefore, '失败的 run 不得再发 document-changed')
+})
+
+test('blocked：runChecks 同样拒绝（不是"还没有成功求解过"的错误指引）', () => {
+  const { workbench, resultChanged, documentChanged } = createHarness()
+  workbench.open(multiErrorDocument(), { mode: 'editable' })
+  const documentEventsBefore = documentChanged.length
+
+  assert.throws(
+    () => workbench.runChecks(),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.match(error.message, /^这份文档目前只能编辑（打开时有 3 项 error），修好后再分析：/)
+      assert.doesNotMatch(
+        error.message,
+        /还没有成功求解过/,
+        '根因不是"没 run"，不能让用户去 run（run 只会再被拒）',
+      )
+      return true
+    },
+  )
+  assert.equal(resultChanged.length, 0)
+  assert.equal(documentChanged.length, documentEventsBefore)
+})
+
+test('blocked：derivedModel/result/stale 提前短路，不把异常当控制流', () => {
+  const { workbench, resultChanged } = createHarness()
+  workbench.open(multiErrorDocument(), { mode: 'editable' })
+
+  assert.equal(workbench.derivedModel(), undefined)
+  assert.equal(workbench.result(), undefined)
+  assert.equal(workbench.stale, false)
+  assert.equal(resultChanged.length, 0, '查询不得产生结果事件')
+})
+
+test('blocked：从一份已求解文档换到坏文档，上一份结果不再可用', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+  const run = await workbench.run()
+  assert.equal(workbench.result(), run)
+
+  workbench.open(multiErrorDocument(), { mode: 'editable' })
+
+  assert.equal(workbench.result(), undefined, '旧文档的结果不能跨 open 生效')
+  assert.equal(workbench.stale, false, '打开即禁止分析：没有可过期的结果')
+  assert.equal(workbench.derivedModel(), undefined)
+})
+
+test('editable 下 edit 照常可用：issues 更新、analysisBlocked 保持 true、事件带 true', () => {
+  const { workbench, documentChanged } = createHarness()
+  workbench.open(multiErrorDocument(), { mode: 'editable' })
+
+  // 修好材料：编辑入口只要求引用不悬空，负 E 这类"物理量不合法"允许被改成合法值。
+  workbench.edit((store) => {
+    store.updateMaterial(3, MATERIAL)
+  })
+
+  const payload = documentChanged.at(-1)
+  assert.ok(payload !== undefined)
+  assert.equal(payload.analysisBlocked, true, '编辑不会解除打开时的分析禁令')
+  assert.equal(workbench.analysisBlocked(), true)
+  assert.equal(
+    payload.issues.some((issue) => issue.code === 'material-E-invalid'),
+    false,
+    '展示清单随编辑更新：修好的那一项必须消失',
+  )
+  assert.deepEqual(
+    payload.issues
+      .filter((issue) => issue.severity === 'error')
+      .map((issue) => issue.code)
+      .sort(),
+    ['member-duplicate', 'next-id-too-small'],
+    '未修的两项仍在',
+  )
+  assert.equal(workbench.documentIssues(), payload.issues, '事件与查询是同一份值')
+})
+
+test('editable 下修好 error 也不会自动恢复分析；重新 open 修好的文档才恢复', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(multiErrorDocument(), { mode: 'editable' })
+
+  // 把材料修好——文档里只剩两项 error，但分析禁令是打开时的快照。
+  workbench.edit((store) => {
+    store.updateMaterial(3, MATERIAL)
+  })
+  await assert.rejects(
+    workbench.run(),
+    /\[material-E-invalid\]/,
+    '拒绝清单取打开时的快照：不能出现"编辑后已修好"的第二套结论',
+  )
+
+  // 重新打开修好的文档（editable）：重新判定，恢复分析。
+  workbench.open(repairedDocument(workbench.document()), { mode: 'editable' })
+  assert.equal(workbench.analysisBlocked(), false)
+  const run = await workbench.run()
+  assert.equal(workbench.result(), run)
+  assert.equal(workbench.stale, false)
+})
+
+test('open editable：文件层 error（结构 / 格式版本 / 单位制）仍拒绝', () => {
+  const { workbench } = createHarness()
+  const base = beamDocument()
+
+  assert.throws(
+    () => workbench.open(malformed({ ...base, members: null }), { mode: 'editable' }),
+    /document-malformed/,
+  )
+  assert.throws(
+    () => workbench.open(malformed({ ...base, formatVersion: 99 }), { mode: 'editable' }),
+    /format-version-unsupported/,
+  )
+  assert.throws(
+    () => workbench.open(malformed({ ...base, units: 'mm' }), { mode: 'editable' }),
+    /units-unsupported/,
+  )
+  assert.throws(() => workbench.document(), /还没有打开文档/, '三次拒绝都不得留下半开状态')
+})
+
+test('open editable：校验器报出的 document-malformed 也在文件层白名单里（按 code 而非 severity）', () => {
+  const { workbench } = createHarness()
+  const withoutConfig = { ...beamDocument() } as Record<string, unknown>
+  delete withoutConfig['analysisConfig']
+
+  // `analysisConfig` 缺失不是 assertOpenable 挡的，而是 validateProjectDocument
+  // 报的 document-malformed；按 code 白名单判断，它在 editable 下同样不可编辑。
+  assert.throws(
+    () => workbench.open(malformed(withoutConfig), { mode: 'editable' }),
+    /document-malformed/,
+  )
+})
+
+test('open 决策与展示是两个口径：注入特化后展示的 error 不影响 analysisBlocked', () => {
+  const specializations = new StructSpecializationRegistry()
+  specializations.register({
+    id: 'multistory',
+    label: '多高层',
+    groupKinds: [
+      {
+        kind: 'storey',
+        label: '楼层',
+        attributes: { elevation: { type: 'number', description: '层标高（米）' } },
+        resolve: () => [],
+      },
+    ],
+  })
+  const { workbench, documentChanged } = createHarness({ specializations })
+  const base = beamDocument()
+  // 空特化注册表校验时只看到"未注册的 storey 分组"（warning）；
+  // 注入特化后，attributes 的类型不符才成为 error。
+  const document: ProjectDocument = {
+    ...base,
+    // 分组 id 10 高于默认 nextId=4；水位太低本身就是内容层 error，会污染本用例。
+    nextId: 11,
+    specializations: ['multistory'],
+    groups: [
+      {
+        id: 10,
+        kind: 'storey',
+        name: '1F',
+        attributes: { elevation: '不是数字' },
+      },
+    ],
+  }
+
+  workbench.open(document, { mode: 'editable' })
+
+  assert.equal(
+    workbench.analysisBlocked(),
+    false,
+    '打开决策用 store 的空注册表校验：内容层没有 error 就不禁止分析',
+  )
+  assert.equal(documentChanged.at(-1)?.analysisBlocked, false)
+  assert.equal(
+    workbench.documentIssues().some((issue) => issue.code === 'group-attributes-invalid'),
+    true,
+    '展示用注入的特化注册表：装了插件才暴露的 error 必须如实列出',
+  )
+})
+
+test('analysisBlocked：未打开文档时为 false，但 documentIssues() 仍显式失败', () => {
+  const { workbench } = createHarness()
+
+  assert.equal(workbench.analysisBlocked(), false, '没有文档就没有"被禁止分析"')
+  assert.throws(() => workbench.documentIssues(), /还没有打开文档/)
+})
+
+test('open：非法 mode 透传 store 的可操作错误，不静默按 strict 处理', () => {
+  const { workbench } = createHarness()
+
+  assert.throws(
+    () => workbench.open(beamDocument(), { mode: 'loose' } as unknown as OpenDocumentOptions),
+    /打开模式 .* 不受支持/,
+  )
+  assert.equal(workbench.analysisBlocked(), false)
+})
+
+test('strict 打开后编辑出 error：analysisBlocked 仍为 false（编辑不改变打开判定）', async () => {
+  const { workbench, solvers, documentChanged } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+
+  workbench.edit((store) => {
+    store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
+  })
+
+  assert.equal(workbench.analysisBlocked(), false, 'strict 打开的文档不是"只能编辑"')
+  assert.equal(documentChanged.at(-1)?.analysisBlocked, false)
+  // 文档确实坏了：run 由已有的"文档存在问题"关卡拦下（不是分析禁令）。
+  await assert.rejects(workbench.run(), /文档存在问题.*material-E-invalid/s)
 })

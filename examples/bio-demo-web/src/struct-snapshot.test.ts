@@ -339,7 +339,10 @@ test('事件载荷：document-changed 带 invalidated 与 issues 的副本，不
   const issues: DocumentIssue[] = [
     { code: 'support-target-duplicate', message: '同一结点上有多个支座', severity: 'error', subject: 5 },
   ]
-  const payload: StructDocumentChangedPayload = { invalidated, issues }
+  // 载荷新增 analysisBlocked（打开时的分析禁令）；本用例只关心序列化形状，
+  // 取"可分析"的普通情况。浏览器事件桥（struct-events.ts）尚未转发该字段：
+  // 那是消费方待办，不在本包的文件所有权内。
+  const payload: StructDocumentChangedPayload = { invalidated, issues, analysisBlocked: false }
   const serialized = {
     event: STRUCT_EVENT_NAMES.documentChanged,
     data: serializeDocumentChanged(payload),
@@ -495,7 +498,7 @@ test('事件桥：Cordis 风格事件按名接到 Hub，载荷是序列化元数
   })
   const detach = bridgeStructEvents(fixture, hub)
 
-  fixture.emitDocument({ invalidated: ['member:12'], issues: [] })
+  fixture.emitDocument({ invalidated: ['member:12'], issues: [], analysisBlocked: false })
   fixture.emitResult({ run: sampleRun() })
   assert.deepEqual(events, [
     'struct/document-changed:{"invalidated":["member:12"],"issues":[]}',
@@ -503,7 +506,7 @@ test('事件桥：Cordis 风格事件按名接到 Hub，载荷是序列化元数
   ])
 
   detach()
-  fixture.emitDocument({ invalidated: ['result'], issues: [] })
+  fixture.emitDocument({ invalidated: ['result'], issues: [], analysisBlocked: false })
   fixture.emitResult({ run: sampleRun() })
   assert.equal(events.length, 2, '解除订阅后不应再收到事件')
   assert.equal(fixture.size, 0)

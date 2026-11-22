@@ -31,6 +31,7 @@ import type {
   CombinationGenerationResult,
   FillPlasticHingesOptions,
   FillPlasticHingesResult,
+  OpenDocumentOptions,
   PlasticHingeCapacityProvider,
   PlasticHingeCapacityRegistry,
   PlasticHingeProposalResult,
@@ -382,8 +383,12 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     })
   }
 
-  open(document: ProjectDocument): void {
-    this.impl.open(document)
+  open(document: ProjectDocument, options?: OpenDocumentOptions): void {
+    this.impl.open(document, options)
+  }
+
+  analysisBlocked(): boolean {
+    return this.impl.analysisBlocked()
   }
 
   documentIssues(): readonly DocumentIssue[] {
