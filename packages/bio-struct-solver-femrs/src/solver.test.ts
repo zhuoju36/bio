@@ -6703,11 +6703,16 @@ function nonlinearCantileverWithUdl(overrides: Partial<AnalysisModel> = {}): Ana
   })
 }
 
-/** 非线性路径上 qz=-1000、L=6 时预期的一致节点力（局部 = 全局，梁沿 X）。 */
+/**
+ * 非线性路径上 qz=-1000、L=6 时预期的一致节点力（局部 = 全局，梁沿 X）。
+ *
+ * 注意结点 2 的 z 分量 = 折算的 -3000 **加** 工况自己的集中力 -1000 = -4000：
+ * femrs 的 addLoad 是**覆盖**语义，两条力必须先合并再调一次，否则会静默丢荷载。
+ */
 const EXPECTED_UDL_NODAL_LOADS = [
   { node: 1, comp: 2, value: -3000 },
   { node: 1, comp: 4, value: 3000 },
-  { node: 2, comp: 2, value: -3000 },
+  { node: 2, comp: 2, value: -4000 },
   { node: 2, comp: 4, value: -3000 },
 ] as const
 
@@ -6722,7 +6727,8 @@ test('非线性 + 共旋梁 udl：按参考构形折算成 Hermite 一致节点�
   assert.equal(frame.udlZ, undefined)
 
   // 折算产生的节点力必须逐项等于 Hermite 一致荷载（qL/2、±qL²/12），
-  // 且先于工况的结点集中力施加（几何在建，荷载表随后）。
+  // 并与工况自己的 forces 在**同一 (结点, 自由度)** 上先求和（addLoad 是覆盖语义）。
+  assert.equal(model.loads.length, 4, `每个自由度只应有一条合并后的 addLoad：${JSON.stringify(model.loads)}`)
   for (const expected of EXPECTED_UDL_NODAL_LOADS) {
     const found = model.loads.find(
       (load) => load.node === expected.node && load.comp === expected.comp,
@@ -6730,8 +6736,6 @@ test('非线性 + 共旋梁 udl：按参考构形折算成 Hermite 一致节点�
     assert.ok(found, `缺少结点 ${expected.node} 分量 ${expected.comp} 的折算荷载`)
     assert.equal(found.value, expected.value, `结点 ${expected.node} 分量 ${expected.comp}`)
   }
-  const force = model.loads.find((load) => load.node === 2 && load.comp === 2 && load.value === -1000)
-  assert.ok(force, '工况自己的集中力仍要照常施加')
 })
 
 test('非线性 + 共旋梁 udl：端力扣掉固端力（自由端不再残留假端弯矩）', async () => {

@@ -656,7 +656,9 @@ export class FemrsSolver implements StructSolverService {
     // 单元荷载随几何一次传入（壳走原生入口、杆件折算成死荷载节点力）。
     const deadLoads = this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
     this.#applyRestraints(femrsModel, model, 'nonlinear')
-    this.#applyLoads(femrsModel, model, loadCase)
+    // 折算出的一致节点力必须与工况的 forces **先合并再 addLoad**（内核 addLoad 是
+    // 覆盖语义，逐条施加会静默丢力），见 #applyLoads。
+    this.#applyLoads(femrsModel, model, loadCase, nodalLoadsOfFrameDeadLoads(model, deadLoads))
 
     const result = femrsModel.solveNonlinear(
       parameters.loadSteps,
@@ -738,7 +740,7 @@ export class FemrsSolver implements StructSolverService {
     // 与非线性静力同一条装配路径：壳走原生 pressure / 膜入口、杆件折算成死荷载节点力。
     const deadLoads = this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
     this.#applyRestraints(femrsModel, model, 'arc-length')
-    this.#applyLoads(femrsModel, model, loadCase)
+    this.#applyLoads(femrsModel, model, loadCase, nodalLoadsOfFrameDeadLoads(model, deadLoads))
 
     const result = femrsModel.solveArcLength(
       parameters.maxSteps,
@@ -1482,7 +1484,6 @@ export class FemrsSolver implements StructSolverService {
             distributed,
           )
           deadLoads.set(element.id, deadLoad)
-          applyFrameDeadLoad(femrsModel, element, deadLoad)
         }
         continue
       }
@@ -1587,7 +1588,6 @@ export class FemrsSolver implements StructSolverService {
         if (distributed !== undefined) {
           const deadLoad = frameDeadLoadOf(element, p1, p2, distributed)
           deadLoads.set(element.id, deadLoad)
-          applyFrameDeadLoad(femrsModel, element, deadLoad)
         }
         continue
       }
@@ -2206,20 +2206,53 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 施加结点集中荷载与**单元温度荷载**。
+   * 施加结点集中荷载、**非线性路径折算出的杆件死荷载**与单元温度荷载。
    *
-   * 单元均布荷载不在这里——它必须随单元在 {@link FemrsSolver.#buildGeometry}
-   * 的那一次 `addFrame3D` 调用里传入。温度荷载则相反：`setElementTemperature`
-   * 要求单元**已经存在**，所以只能在几何建好之后调用（见
-   * {@link FemrsSolver.#applyTemperatures}）。
+   * 单元均布荷载不在这里——线性路径随单元在 {@link FemrsSolver.#buildGeometry}
+   * 的那一次 `addFrame3D` 调用里传入；非线性路径因为共旋 / 塑性铰单元没有 udl
+   * 入口，改由 `#buildGeometry` 折算成 `extraNodalLoads` 后在这里与 `forces`
+   * **合并施加**。温度荷载则相反：`setElementTemperature` 要求单元**已经存在**，
+   * 所以只能在几何建好之后调用（见 {@link FemrsSolver.#applyTemperatures}）。
+   *
+   * ## 为什么要先合并再 addLoad
+   *
+   * femrs 的 `addLoad` 是**覆盖**语义（`self.loads.insert((node, comp), value)`），
+   * 不是累加。非线性折算会在共享结点上产生多条同一 (结点, 自由度) 的力，
+   * 也会与工况自己的 `forces` 落到同一自由度：逐条 addLoad 只保留最后一条，
+   * 荷载会**静默变少**（实测 4 单元悬臂的竖向反力从 400 变成 250）。
+   * 所以本方法把 `forces` 与 `extraNodalLoads` 先按 (结点, 自由度) 求和，
+   * 每个自由度只调一次 addLoad——这与内核线性装配 `f[d] += v` 的口径一致。
+   *
+   * 线性路径（`extraNodalLoads === undefined`）保持逐条 addLoad 的旧行为：
+   * 派生层保证同一工况不会重复给同一 (结点, 自由度)，且不改变既有数值路径。
    */
   #applyLoads(
     femrsModel: FemrsModel,
     model: AnalysisModel,
     loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+    extraNodalLoads?: readonly NodalLoadContribution[],
   ): void {
-    for (const force of loadCase.forces ?? []) {
-      femrsModel.addLoad(force.node, force.dof, force.value)
+    if (extraNodalLoads === undefined) {
+      for (const force of loadCase.forces ?? []) {
+        femrsModel.addLoad(force.node, force.dof, force.value)
+      }
+    } else {
+      const aggregated = new Map<string, NodalLoadContribution>()
+      const accumulate = (node: number, dof: number, value: number): void => {
+        const key = `${node}:${dof}`
+        const existing = aggregated.get(key)
+        aggregated.set(
+          key,
+          existing === undefined
+            ? { node, dof, value }
+            : { node, dof, value: existing.value + value },
+        )
+      }
+      for (const force of loadCase.forces ?? []) accumulate(force.node, force.dof, force.value)
+      for (const load of extraNodalLoads) accumulate(load.node, load.dof, load.value)
+      for (const load of aggregated.values()) {
+        femrsModel.addLoad(load.node, load.dof, load.value)
+      }
     }
     this.#applyTemperatures(femrsModel, model, loadCase)
   }
@@ -2643,24 +2676,51 @@ function trapezoidHermite(
   ]
 }
 
+/** 一条待施加的结点集中荷载（非线性路径里由单元死荷载折算而来）。 */
+interface NodalLoadContribution {
+  readonly node: number
+  readonly dof: number
+  readonly value: number
+}
+
 /**
- * 把一根杆件的死荷载节点力用 `addLoad` 施加到两端（跳过 0，少一次无意义调用）。
+ * 把逐单元的固端力摊平成**结点集中荷载**（同一 (结点, 自由度) 的多条由
+ * `#applyLoads` 统一累加）。
  *
  * `frame3d` 的局部横向荷载只有 y/z，但转动分量（端弯矩）同样要施加——少了它们
  * 跨内弯矩会按 `~1/n²` 偏小，正是"半半集中"与"一致节点荷载"的差别。
+ *
+ * ⚠️ 必须**先累加再调 `addLoad`**：femrs 的 `addLoad` 是
+ * `self.loads.insert((node, comp), value)`——**覆盖**语义，不是累加。
+ * 相邻单元在共享结点上的贡献若逐条 addLoad，只会保留最后一条（内核实测：
+ * 4 单元悬臂的竖向反力会从 400 变成 250，且不报错）。累加由 `#applyLoads` 做。
  */
-function applyFrameDeadLoad(
-  femrsModel: FemrsModel,
-  element: AnalysisElement,
-  deadLoad: FrameDeadLoad,
-): void {
-  const [n1, n2] = element.nodes as [number, number]
-  for (let dof = 0; dof < 6; dof++) {
-    const atI = deadLoad.global[dof]!
-    if (atI !== 0) femrsModel.addLoad(n1, dof, atI)
-    const atJ = deadLoad.global[dof + 6]!
-    if (atJ !== 0) femrsModel.addLoad(n2, dof, atJ)
+function nodalLoadsOfFrameDeadLoads(
+  model: AnalysisModel,
+  deadLoads: ReadonlyMap<number, FrameDeadLoad>,
+): readonly NodalLoadContribution[] {
+  if (deadLoads.size === 0) return []
+  const byElementId = new Map<number, AnalysisElement>()
+  for (const element of model.elements) byElementId.set(element.id, element)
+  const nodalLoads: NodalLoadContribution[] = []
+  for (const [elementId, deadLoad] of deadLoads) {
+    const element = byElementId.get(elementId)
+    if (element === undefined) continue
+    const [n1, n2] = element.nodes
+    if (n1 === undefined || n2 === undefined) {
+      throw new Error(
+        `单元 ${elementId} 的结点不足 2 个，无法把折算出的固端力施加到结点上；` +
+          'IR 校验本应拦下，请检查是否绕过了 validateAnalysisModel。',
+      )
+    }
+    for (let dof = 0; dof < 6; dof++) {
+      const atI = deadLoad.global[dof]!
+      if (atI !== 0) nodalLoads.push({ node: n1, dof, value: atI })
+      const atJ = deadLoad.global[dof + 6]!
+      if (atJ !== 0) nodalLoads.push({ node: n2, dof, value: atJ })
+    }
   }
+  return nodalLoads
 }
 
 /**
