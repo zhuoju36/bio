@@ -389,14 +389,14 @@ test('派生：竖直柱（向下）的截面基是内核右手基（v = (0,−1
   // （e1 = +Z 时 e3 = (0,1,0)，与旧的硬编码逐位相同）。
   const props = singleMemberProps([[0, 0, 4], [0, 0, 0]])
   const kernel = kernelFrame3dAxes(0, 0, -4)
+  const u = props['bDir'] as Vector3
+  const v = props['hDir'] as Vector3
   assert.deepEqual(props['bDir'], [1, 0, 0])
   assert.deepEqual(props['hDir'], [0, -1, 0], '向下柱的 hDir 随 e1 × e2 取 −y')
   assertDirection(props['bDir'], kernel.ey, 0, '向下柱 bDir = 内核 ey')
   assertDirection(props['hDir'], kernel.ez, 0, '向下柱 hDir = 内核 ez')
   assertSectionBasis(props, kernel.ex, '向下柱')
 
-  const u = props['bDir'] as Vector3
-  const v = props['hDir'] as Vector3
   const handedness =
     kernel.ex[0] * (u[1] * v[2] - u[2] * v[1]) +
     kernel.ex[1] * (u[2] * v[0] - u[0] * v[2]) +
