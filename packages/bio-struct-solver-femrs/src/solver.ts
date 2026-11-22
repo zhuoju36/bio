@@ -12,6 +12,8 @@ import {
   LINK_STIFFNESS_KEYS,
   PRINCIPAL_ANGLE_TOLERANCE,
   SHELL4_ELEMENT_TYPE,
+  SHELL4_MEMBRANE_Q1_COMPONENT,
+  SHELL4_MEMBRANE_Q2_COMPONENT,
   SHELL4_PRESSURE_COMPONENT,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   checkTypeSupport,
@@ -213,8 +215,9 @@ export class FemrsSolver implements StructSolverService {
     this.#types.register(FRAME3D_ELEMENT_TYPE)
     // 壳的能力声明只有一份，放在契约包里（`SHELL4_ELEMENT_TYPE`）：
     // 派生层据此产出 props 与面荷载分量，这里据此做 IR 校验。
-    // `loadComponents = 3` / `supportedLoadComponents = [2]` 是内核
-    // "只收法向压力标量"的如实表达，不是"暂时多声明几个"。
+    // `loadComponents = 3` / `supportedLoadComponents = [0, 1, 2]` 是内核
+    // "面内牵引（setShellMembraneLoad）+ 法向压力（addShell4 的 pressure）"
+    // 两个独立入口的如实表达。
     this.#types.register(SHELL4_ELEMENT_TYPE)
     // 共旋单元的能力声明同样只有一份（契约包）。它们只在 nonlinear-static 下可用：
     // 用在哪条分析路径由本适配层的 `#buildGeometry` 把关，类型声明只表达
@@ -1217,10 +1220,12 @@ export class FemrsSolver implements StructSolverService {
    * 所以 `setFrameLoad` 只在这个分支调用；旧 femrs 产物没有该入口时**显式失败**，
    * 不静默退化成均布（那会给出跨内弯矩偏小的"正常"结果）。
    *
-   * 壳单元（`shell4`）的**面荷载也只在这里传入**：`addShell4` 尾部有 `pressure`
-   * 参数（`Shell4::pressure`），单元加入模型后没有第二处可以补加。同一壳在本工况
-   * 的多条 `ElementLoad` 先按分量叠加成一个标量（见 {@link elementShellPressureByElement}），
-   * 再传给内核——内核只认沿单元法向的标量 `q`。
+   * 壳单元（`shell4`）的**面荷载分两处传入**：法向压力走 `addShell4` 尾部的
+   * `pressure`（`Shell4::pressure`），面内牵引走 `setShellMembraneLoad(id, q1, q2)`
+   * （**必须在 `addShell4` 之后调用**）。两者相互独立、可同时存在，等效节点力
+   * 线性相加。同一壳在本工况的多条 `ElementLoad` 先按分量叠加成一组
+   * `[q1, q2, q3]`（见 {@link elementShellSurfaceLoadByElement}），再分别交给
+   * 两个内核入口。
    *
    * `loadCase` 为 `undefined` 时表示**不施加任何单元荷载**（模态分析）：
    * 不是"施加了一个 0 荷载"，而是根本不传 udl / pressure。
@@ -1251,7 +1256,7 @@ export class FemrsSolver implements StructSolverService {
     }
 
     const distributedLoads = elementDistributedLoadByElement(loadCase)
-    const shellPressures = elementShellPressureByElement(loadCase)
+    const shellSurfaceLoads = elementShellSurfaceLoadByElement(loadCase)
 
     for (const element of model.elements) {
       if (element.type === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id) {
@@ -1489,7 +1494,8 @@ export class FemrsSolver implements StructSolverService {
         const density = this.#density(element) ?? 0
         // 本工况没有面荷载时传 undefined：内核压力保持 None，
         // 与"施加了一个 q = 0 的压力"在结果上一致，但语义更明确。
-        const pressure = shellPressures.get(element.id)
+        const surfaceLoad = shellSurfaceLoads.get(element.id)
+        const pressure = surfaceLoad?.q3
         femrsModel.addShell4(
           element.id,
           [n1, n2, n3, n4],
@@ -1497,8 +1503,24 @@ export class FemrsSolver implements StructSolverService {
           shell.nu,
           shell.thickness,
           density,
-          pressure,
+          pressure === 0 ? undefined : pressure,
         )
+        // 面内牵引走**另一个**内核入口，且必须在 addShell4 之后调用。
+        // 只有 q1/q2 都为零时才不调用：那等于"设了一个 (0,0) 膜荷载"，
+        // 内核上与不设完全一致，但会多一次无意义的调用。
+        if (surfaceLoad !== undefined && (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0)) {
+          const setMembraneLoad = femrsModel.setShellMembraneLoad
+          if (typeof setMembraneLoad !== 'function') {
+            throw new Error(
+              `单元 ${element.id}（shell4）有面内牵引荷载（q1=${surfaceLoad.q1}、` +
+                `q2=${surfaceLoad.q2} N/m²），但当前 femrs 产物没有 ` +
+                '`setShellMembraneLoad` 入口。请升级并重建 femrs 的 WASM 产物——' +
+                '本适配层需要 `setShellMembraneLoad(id, q1, q2)`（在 addShell4 之后调用）。' +
+                '不会静默只算法向压力：那会丢掉整片墙/板的面内荷载，结果却看起来正常。',
+            )
+          }
+          setMembraneLoad.call(femrsModel, element.id, surfaceLoad.q1, surfaceLoad.q2)
+        }
         continue
       }
       if (element.type === LINK_ELEMENT_TYPE.id) {
@@ -1506,7 +1528,7 @@ export class FemrsSolver implements StructSolverService {
         // 线性 Link 与共旋单元可以混用；Link 的 tangent 与几何无关，不会引入
         // "线性单元混进非线性"的端力口径问题——它的端力本来就是全局分量）。
         // 它不接受任何分布荷载：IR 校验按 `loadComponents = 0` 机械拒绝，
-        // 因此这里不读 udls / shellPressures，也不存在"接进来却没用上"的入口。
+        // 因此这里不读 udls / shellSurfaceLoads，也不存在"接进来却没用上"的入口。
         const stiffness = this.#linkStiffness(element)
         const [n1, n2] = element.nodes
         if (n1 === undefined || n2 === undefined) {
@@ -2962,31 +2984,53 @@ function applyRampLoads(
 }
 
 /**
- * 把本工况的壳单元荷载汇总成每个单元**一个法向压力标量**（N/m²）。
+ * 一个壳单元在本工况内的**面荷载三分量**：局部 `[q1, q2, q3]`，单位 N/m²。
  *
- * IR 对 `shell4` 的分量是局部 `[qx, qy, qz]`（见 `SHELL4_LOAD_COMPONENTS`），
- * 只有下标 `SHELL4_PRESSURE_COMPONENT`（局部 z = 壳法向）是内核 `addShell4`
- * 的 `pressure` 参数承载的量；qx/qy 是面内牵引，内核没有入口，IR 校验会按
- * `supportedLoadComponents: [2]` 机械拒绝，不会走到这里。
+ * `q1/q2` 是面内牵引（膜荷载，分别沿局部 `e1` / `e2`），`q3` 是法向压力。
+ * 三者来自 IR 的 `ElementLoad.components`，下标由契约包的
+ * `SHELL4_MEMBRANE_Q1_COMPONENT` / `SHELL4_MEMBRANE_Q2_COMPONENT` /
+ * `SHELL4_PRESSURE_COMPONENT` 定死。
+ */
+interface ShellSurfaceLoad {
+  q1: number
+  q2: number
+  q3: number
+}
+
+/**
+ * 把本工况的壳单元荷载汇总成每个单元**一组面荷载分量**（局部 `[q1,q2,q3]`，N/m²）。
+ *
+ * IR 对 `shell4` 的分量是局部 `[qx, qy, qz]`（见 `SHELL4_LOAD_COMPONENTS`）：
+ * `[0]/[1]` 走内核 `setShellMembraneLoad(id, q1, q2)`，`[2]` 走 `addShell4` 的
+ * `pressure`。两个入口相互独立、可同时存在，所以这里**按分量分别累加**，
+ * 不把任意两个分量揉成一个标量。
  *
  * 同一单元出现多条 `ElementLoad` 时按**线性叠加**求和（IR 契约规定的合并规则）。
  * 派生层通常已把同一工况内的多条面荷载合并成一条；这里仍然累加，是为了让
  * 外部构造/缓存回放的 IR 也按同一契约被正确解释，而不是静默只取其中一条。
  *
  * 映射按**单元 id** 分开存放，因此同一个 Index 里也会出现 frame3d 单元的条目
- * （它的 `components[2]` 是 qz）；调用方只在 `shell4` 分支取值，
- * 不会把梁的 qz 当成壳压力。
+ * （它的 `[0..2]` 是 qx/qy/qz）；调用方只在 `shell4` 分支取值，
+ * 不会把梁的 qz 当成壳压力。三个分量全为 0 的条目不写入——
+ * 它对结果没有任何作用，写进去只会让"零荷载"看起来像"施加了荷载"。
  */
-function elementShellPressureByElement(
+function elementShellSurfaceLoadByElement(
   loadCase: NonNullable<AnalysisModel['loadCases']>[number] | undefined,
-): ReadonlyMap<number, number> {
-  const byElement = new Map<number, number>()
+): ReadonlyMap<number, ShellSurfaceLoad> {
+  const byElement = new Map<number, ShellSurfaceLoad>()
   // undefined = 本分析不施加任何荷载（模态）。
   if (loadCase === undefined) return byElement
   for (const load of loadCase.elementLoads ?? []) {
-    const pressure = load.components[SHELL4_PRESSURE_COMPONENT] ?? 0
-    if (pressure === 0) continue
-    byElement.set(load.element, (byElement.get(load.element) ?? 0) + pressure)
+    const q1 = load.components[SHELL4_MEMBRANE_Q1_COMPONENT] ?? 0
+    const q2 = load.components[SHELL4_MEMBRANE_Q2_COMPONENT] ?? 0
+    const q3 = load.components[SHELL4_PRESSURE_COMPONENT] ?? 0
+    if (q1 === 0 && q2 === 0 && q3 === 0) continue
+    const accumulated = byElement.get(load.element) ?? { q1: 0, q2: 0, q3: 0 }
+    byElement.set(load.element, {
+      q1: accumulated.q1 + q1,
+      q2: accumulated.q2 + q2,
+      q3: accumulated.q3 + q3,
+    })
   }
   return byElement
 }

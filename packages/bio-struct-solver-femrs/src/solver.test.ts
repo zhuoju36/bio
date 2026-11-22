@@ -93,6 +93,13 @@ interface RecordedShell {
   pressure: number | null | undefined
 }
 
+/** 一次 `setShellMembraneLoad` 调用的记录（面内牵引，N/m²）。 */
+interface RecordedMembraneLoad {
+  id: number
+  q1: number
+  q2: number
+}
+
 /** 一次 `addFrame3DCorotational` 调用的记录（共旋梁柱）。 */
 interface RecordedCorotationalFrame {
   id: number
@@ -149,6 +156,10 @@ interface RecordedModel {
   corotationalTrusses: RecordedCorotationalTruss[]
   plasticFrames: RecordedPlasticFrame[]
   shells: RecordedShell[]
+  /** `setShellMembraneLoad` 收到的面内牵引（按调用顺序）。 */
+  membraneLoads: RecordedMembraneLoad[]
+  /** 壳相关内核调用的顺序（`addShell4` / `setShellMembraneLoad`）。 */
+  shellCallOrder: string[]
   links: { id: number; n1: number; n2: number; k: readonly number[] }[]
   nodes: number[]
   fixed: Map<number, number[]>
@@ -223,6 +234,12 @@ function makeFakeModule(
      */
     readonly withSetElementTemperature?: boolean
     /**
+     * 是否提供 `setShellMembraneLoad`（壳面内牵引入口）；缺省 `true`。
+     * `false` 用来模拟"没有膜荷载入口"的旧 femrs 产物：适配层必须显式失败，
+     * 不能只算法向压力、把面内荷载静默丢掉。
+     */
+    readonly withSetShellMembraneLoad?: boolean
+    /**
      * 是否提供 `setFrameSectionDepth`（温度梯度用的真实截面高度入口）；缺省 `true`。
      * `false` 用来模拟"有温度入口、但没有截面高度入口"的更早一版 femrs 产物。
      */
@@ -241,6 +258,8 @@ function makeFakeModule(
     corotationalTrusses: RecordedCorotationalTruss[] = []
     plasticFrames: RecordedPlasticFrame[] = []
     shells: RecordedShell[] = []
+    membraneLoads: RecordedMembraneLoad[] = []
+    shellCallOrder: string[] = []
     links: { id: number; n1: number; n2: number; k: readonly number[] }[] = []
     nodes: number[] = []
     fixed = new Map<number, number[]>()
@@ -283,6 +302,10 @@ function makeFakeModule(
       if (options.withSetFrameSectionDepth === false) {
         // 同上：模拟"有温度入口、没有截面高度入口"的更早一版产物。
         ;(this as unknown as { setFrameSectionDepth?: unknown }).setFrameSectionDepth = undefined
+      }
+      if (options.withSetShellMembraneLoad === false) {
+        // 同上：模拟没有膜荷载入口的旧产物。
+        ;(this as unknown as { setShellMembraneLoad?: unknown }).setShellMembraneLoad = undefined
       }
     }
     addNode(id: number): void {
@@ -429,7 +452,12 @@ function makeFakeModule(
       density: number,
       pressure?: number | null,
     ): void {
+      this.shellCallOrder.push('addShell4')
       this.shells.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
+    }
+    setShellMembraneLoad(id: number, q1: number, q2: number): void {
+      this.shellCallOrder.push('setShellMembraneLoad')
+      this.membraneLoads.push({ id, q1, q2 })
     }
     addLink(
       id: number,
@@ -2093,22 +2121,100 @@ test('求解：同一壳多条 ElementLoad 按分量线性叠加成一个 pressu
   assert.equal(models[0]!.shells[0]!.pressure, -3000, '-5000 + 2000 = -3000')
 })
 
-test('求解：shell4 的面内分量（下标 0/1）由 IR 校验显式拒绝', async () => {
-  const { module } = makeFakeModule()
+test('求解：shell4 的 components[0]/[1] 作为面内牵引逐位传给 setShellMembraneLoad', async () => {
+  const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  for (const index of [0, 1] as const) {
-    const components = [0, 0, 0]
-    components[index] = 1000
-    const withLoad: AnalysisModel = {
-      ...shellModel(),
-      loadCases: [{ name: '面内荷载', elementLoads: [{ element: 1, components }] }],
-    }
-    await assert.rejects(
-      () => solver.solve(withLoad),
-      /element-load-component-unsupported/,
-      `下标 ${index} 是面内牵引，内核没有膜荷载入口`,
-    )
+  const withLoad: AnalysisModel = {
+    ...shellModel(),
+    loadCases: [
+      { name: '面内荷载', elementLoads: [{ element: 1, components: [1200, -3400, 0] }] },
+    ],
   }
+  await solver.solve(withLoad)
+  const model = models[0]!
+  assert.deepEqual(model.membraneLoads, [{ id: 1, q1: 1200, q2: -3400 }], 'q1/q2 必须逐位透传')
+  assert.equal(model.shells[0]!.pressure, undefined, '面内牵引不是法向压力，不能让 pressure 起变化')
+})
+
+test('求解：面内牵引入口在 addShell4 之后调用（内核要求单元先存在）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const withLoad: AnalysisModel = {
+    ...shellModel(),
+    loadCases: [{ name: '面内荷载', elementLoads: [{ element: 1, components: [1000, 500, 0] }] }],
+  }
+  await solver.solve(withLoad)
+  assert.deepEqual(
+    models[0]!.shellCallOrder,
+    ['addShell4', 'setShellMembraneLoad'],
+    'setShellMembraneLoad 必须在 addShell4 之后（否则内核报 UNKNOWN_ELEMENT）',
+  )
+})
+
+test('求解：壳的面内牵引与法向压力同时存在时两个入口都传', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const withLoad: AnalysisModel = {
+    ...shellModel(),
+    loadCases: [
+      { name: '风+楼面', elementLoads: [{ element: 1, components: [-800, 250, -5000] }] },
+    ],
+  }
+  await solver.solve(withLoad)
+  const model = models[0]!
+  assert.equal(model.shells[0]!.pressure, -5000, '法向压力走 addShell4 的 pressure')
+  assert.deepEqual(
+    model.membraneLoads,
+    [{ id: 1, q1: -800, q2: 250 }],
+    '面内分量走 setShellMembraneLoad，互不覆盖',
+  )
+})
+
+test('求解：同一壳多条 ElementLoad 按分量分别累加（面内与法向各算各的）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const withLoad: AnalysisModel = {
+    ...shellModel(),
+    loadCases: [
+      {
+        name: '叠加',
+        elementLoads: [
+          { element: 1, components: [1000, -200, -5000] },
+          { element: 1, components: [-300, 700, 2000] },
+        ],
+      },
+    ],
+  }
+  await solver.solve(withLoad)
+  const model = models[0]!
+  assert.deepEqual(model.membraneLoads, [{ id: 1, q1: 700, q2: 500 }], '1000−300、−200+700')
+  assert.equal(model.shells[0]!.pressure, -3000, '−5000 + 2000 = −3000')
+})
+
+test('求解：没有面内分量时不调用 setShellMembraneLoad（不编一个 (0,0) 膜荷载）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const withLoad: AnalysisModel = {
+    ...shellModel(),
+    loadCases: [{ name: '楼面', elementLoads: [{ element: 1, components: [0, 0, -5000] }] }],
+  }
+  await solver.solve(withLoad)
+  assert.deepEqual(models[0]!.membraneLoads, [])
+  assert.deepEqual(models[0]!.shellCallOrder, ['addShell4'])
+})
+
+test('求解：旧产物没有 setShellMembraneLoad 时显式失败（不静默丢掉面内荷载）', async () => {
+  const { module } = makeFakeModule({ withSetShellMembraneLoad: false })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const withLoad: AnalysisModel = {
+    ...shellModel(),
+    loadCases: [{ name: '面内荷载', elementLoads: [{ element: 1, components: [1000, 0, 0] }] }],
+  }
+  await assert.rejects(
+    () => solver.solve(withLoad),
+    /setShellMembraneLoad[\s\S]*重建[\s\S]*静默/,
+    '缺入口时必须失败，不能只算法向压力',
+  )
 })
 
 /* ─────────────── 真机对拍：壳单元（需 femrs 的 WASM 产物） ─────────────── */
