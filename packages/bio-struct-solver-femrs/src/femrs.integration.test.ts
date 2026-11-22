@@ -2810,3 +2810,644 @@ test(
     assert.equal(result.pDelta?.converged, true)
   },
 )
+
+/* ────────────── 非线性 / 弧长 + 单元荷载（验收：防 2× 复发） ────────────── */
+
+const NL_TEST_E = 2.0e11
+const NL_TEST_NU = 0.3
+
+/** 带越界诊断的下标读取：比到处 `!` 更容易定位"模型造错了"。 */
+function requireAt<T>(values: readonly T[], index: number, what: string): T {
+  const value = values[index]
+  if (value === undefined) {
+    throw new Error(`${what} 下标 ${index} 越界（长度 ${values.length}）`)
+  }
+  return value
+}
+
+/** 从工况结果里读结点 `node` 的 `dof` 分量位移（6 自由度/结点）。 */
+function displacementOf(
+  caseResult: { readonly displacements?: Float64Array | undefined },
+  node: number,
+  dof: number,
+): number {
+  const displacements = caseResult.displacements
+  assert.ok(displacements, '结果必须带 displacements')
+  return requireAt(displacements, (node - 1) * 6 + dof, '位移向量')
+}
+
+/** 方板网格结点编号（i 沿 X、j 沿 Y，各 n+1 个）。 */
+function plateNodeId(i: number, j: number, n: number): number {
+  return j * (n + 1) + i + 1
+}
+
+/**
+ * 四边简支方板的 IR（直接构造）：
+ *  - 边结点只约束 w（转动自由 ⇒ 简支），角点再约束 u/v；
+ *  - 压力以 `elementLoads` 的 shell4 分量 `[0, 0, pressure]` 施加。
+ */
+function plateModel(options: {
+  readonly n: number
+  readonly side: number
+  readonly thickness: number
+  readonly E: number
+  readonly nu: number
+  readonly pressure: number
+  readonly analysisType: 'linear' | 'nonlinear-static' | 'arc-length'
+  readonly nonlinearLoadSteps?: number
+  readonly arcLengthMaxSteps?: number
+}): AnalysisModel {
+  const { n, side, thickness, E, nu, pressure, analysisType } = options
+  const nodes = []
+  for (let j = 0; j <= n; j++) {
+    for (let i = 0; i <= n; i++) {
+      nodes.push({ id: plateNodeId(i, j, n), coords: [(i * side) / n, (j * side) / n, 0] as const })
+    }
+  }
+  const elements: AnalysisElement[] = []
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      elements.push({
+        id: j * n + i + 1,
+        type: 'shell4',
+        nodes: [
+          plateNodeId(i, j, n),
+          plateNodeId(i + 1, j, n),
+          plateNodeId(i + 1, j + 1, n),
+          plateNodeId(i, j + 1, n),
+        ],
+        props: { E, nu, thickness },
+      })
+    }
+  }
+  const restraints = []
+  for (let j = 0; j <= n; j++) {
+    for (let i = 0; i <= n; i++) {
+      if (i !== 0 && j !== 0 && i !== n && j !== n) continue
+      const corner = i === 0 && j === 0
+      restraints.push({
+        node: plateNodeId(i, j, n),
+        // 0b100 = 固定自由度 2（w）；角点 0b111 再固定 u/v 消除面内刚体位移。
+        fixed: corner ? 0b111 : 0b100,
+      })
+    }
+  }
+  return {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints,
+    loadCases: [
+      {
+        name: '面荷载',
+        elementLoads: elements.map((element) => ({
+          element: element.id,
+          components: [0, 0, pressure],
+        })),
+      },
+    ],
+    analysisType,
+    ...(analysisType === 'nonlinear-static'
+      ? {
+          analysisOptions: {
+            nonlinear: {
+              loadSteps: options.nonlinearLoadSteps ?? 1,
+              maxIter: 50,
+              tolerance: 1e-12,
+            },
+          },
+        }
+      : {}),
+    ...(analysisType === 'arc-length'
+      ? {
+          analysisOptions: {
+            arcLength: {
+              maxSteps: options.arcLengthMaxSteps ?? 8,
+              maxIter: 50,
+              tolerance: 1e-10,
+              psi: 0.2,
+            },
+          },
+        }
+      : {}),
+  }
+}
+
+/**
+ * 同一块板的**等效节点力模型**：不写 elementLoads，把每块壳的一致节点力
+ * `q·A/4`（矩形壳的 pressure 一致荷载闭式）以 `forces` 施加。
+ *
+ * 这是一条**独立**的建模路径（适配层不读 elementLoads），专门用来抓
+ * "pressure 被算两次 / 折算系数错"——比值必须是 1.0，不能是 2.0。
+ */
+function plateNodalForceModel(options: {
+  readonly n: number
+  readonly side: number
+  readonly thickness: number
+  readonly E: number
+  readonly nu: number
+  readonly pressure: number
+  readonly analysisType: 'nonlinear-static'
+  readonly nonlinearLoadSteps?: number
+}): AnalysisModel {
+  const base = plateModel(options)
+  const area = (options.side / options.n) ** 2
+  const byNode = new Map<number, number>()
+  for (const element of base.elements) {
+    for (const node of element.nodes) {
+      byNode.set(node, (byNode.get(node) ?? 0) + (options.pressure * area) / 4)
+    }
+  }
+  const forces = [...byNode.entries()]
+    .filter(([, value]) => value !== 0)
+    .map(([node, value]) => ({ node, dof: 2, value }))
+  return {
+    ...base,
+    loadCases: [{ name: '面荷载', forces }],
+  }
+}
+
+/**
+ * 一根沿全局 X 的悬臂 / 两端固定梁（共旋单元；L 由 n 等分）。
+ *
+ * `useElementLoads = true` 走 IR 的 udl（适配层按参考构形折算成节点力）；
+ * `false` 时由 `hermiteBeamNodalLoads` 显式给一致的 Hermite 节点力——
+ * 两条**独立**建模路径，结果必须 1e-9 一致（抓折算系数错 / 漏项）。
+ */
+function nonlinearBeamModel(options: {
+  readonly n: number
+  readonly length: number
+  readonly q: number
+  readonly analysisType: 'nonlinear-static' | 'arc-length'
+  readonly fixedBoth?: boolean
+  readonly useElementLoads: boolean
+}): AnalysisModel {
+  const { n, length, q, analysisType, fixedBoth = false, useElementLoads } = options
+  const step = length / n
+  const nodes = Array.from({ length: n + 1 }, (_, i) => ({
+    id: i + 1,
+    coords: [i * step, 0, 0] as const,
+  }))
+  const elements: AnalysisElement[] = Array.from({ length: n }, (_, i) => ({
+    id: i + 1,
+    type: 'frame3d-corotational',
+    nodes: [i + 1, i + 2],
+    props: { E: NL_TEST_E, b: 0.2, h: 0.2, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+  }))
+  const restraints = [
+    { node: 1, fixed: 0b111111 },
+    ...(fixedBoth ? [{ node: n + 1, fixed: 0b111111 }] : []),
+  ]
+  const loadCase = useElementLoads
+    ? {
+        name: '均布荷载',
+        elementLoads: elements.map((element) => ({
+          element: element.id,
+          components: [0, 0, q, 0, 0, 0],
+        })),
+      }
+    : {
+        name: '均布荷载',
+        forces: hermiteBeamNodalLoads(n, length, q),
+      }
+  return {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints,
+    loadCases: [loadCase],
+    analysisType,
+    ...(analysisType === 'nonlinear-static'
+      ? { analysisOptions: { nonlinear: { loadSteps: 1, maxIter: 50, tolerance: 1e-12 } } }
+      : {
+          analysisOptions: {
+            arcLength: { maxSteps: 8, maxIter: 50, tolerance: 1e-10, psi: 0.2 },
+          },
+        }),
+  }
+}
+
+/**
+ * 全跨均布 `q`（局部 z）的一致 Hermite 节点力（梁沿全局 X ⇒ 局部 = 全局）。
+ *
+ * 与内核 `Frame3D::local_consistent_load` 同口径：每单元两端各 `q·Lₑ/2`，
+ * 端弯矩 `∓q·Lₑ²/12`（i 端 `−qLₑ²/12`、j 端 `+qLₑ²/12`）。
+ * 这里刻意**独立写一遍**，作为被测折算的对照，而不是复用适配层的函数。
+ */
+function hermiteBeamNodalLoads(
+  n: number,
+  length: number,
+  q: number,
+): { node: number; dof: number; value: number }[] {
+  const step = length / n
+  const loads: { node: number; dof: number; value: number }[] = []
+  for (let element = 0; element < n; element++) {
+    const shear = (q * step) / 2
+    const momentAtI = -(q * step * step) / 12
+    const momentAtJ = (q * step * step) / 12
+    loads.push({ node: element + 1, dof: 2, value: shear })
+    loads.push({ node: element + 1, dof: 4, value: momentAtI })
+    loads.push({ node: element + 2, dof: 2, value: shear })
+    loads.push({ node: element + 2, dof: 4, value: momentAtJ })
+  }
+  return loads
+}
+
+/** 从 CSR 端力表里取某个单元的 12 元端力段。 */
+function endForceSegmentOf(
+  table: {
+    readonly values: Float64Array
+    readonly offsets: Uint32Array
+    readonly elementIds: Uint32Array
+  },
+  elementId: number,
+): number[] {
+  const index = Array.from(table.elementIds).indexOf(elementId)
+  assert.ok(index >= 0, `端力表里没有单元 ${elementId}`)
+  const start = requireAt(Array.from(table.offsets), index, '端力偏移')
+  const end = requireAt(Array.from(table.offsets), index + 1, '端力偏移')
+  return Array.from(table.values.slice(start, end))
+}
+
+/** 相对误差；分母为 0 时退化为绝对差，避免 NaN 假装通过。 */
+function relativeDiff(actual: number, expected: number): number {
+  const scale = Math.max(Math.abs(actual), Math.abs(expected), Number.MIN_VALUE)
+  return Math.abs(actual - expected) / scale
+}
+
+test(
+  '真机：非线性 + 面荷载（板）与「等效节点力 + 非线性」一致（1e-9，必须 1.0 不是 2.0）',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const common = {
+      n: 4,
+      side: 1,
+      thickness: 0.01,
+      E: NL_TEST_E,
+      nu: NL_TEST_NU,
+      pressure: -10,
+      analysisType: 'nonlinear-static' as const,
+    }
+    const withElementLoads = await solver.solve(plateModel(common))
+    const withNodalForces = await solver.solve(plateNodalForceModel(common))
+    const center = plateNodeId(common.n / 2, common.n / 2, common.n)
+    const wLoad = displacementOf(withElementLoads.cases['面荷载']!, center, 2)
+    const wNodal = displacementOf(withNodalForces.cases['面荷载']!, center, 2)
+    const ratio = wLoad / wNodal
+    const rel = relativeDiff(wLoad, wNodal)
+    t.diagnostic(
+      `非线性 + pressure：w=${wLoad.toExponential(12)} m vs 等效节点力 w=${wNodal.toExponential(12)} m，` +
+        `比值 ${ratio.toFixed(12)}，相对差 ${rel.toExponential(3)}`,
+    )
+    assert.ok(wLoad < 0, '压力向下，中心挠度应为负')
+    assert.ok(Math.abs(ratio - 1) <= 1e-9, `比值必须是 1.0（2× 缺陷会给出 2.0），实际 ${ratio}`)
+    assert.ok(rel <= 1e-9, `相对差 ${rel.toExponential(3)} 超过 1e-9`)
+  },
+)
+
+test(
+  '真机：非线性 + 梁 udl 与「显式 Hermite 节点力 + 非线性」一致（1e-9）；自由端 V/M = 0；ΣR = −W',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const common = {
+      n: 4,
+      length: 2,
+      q: -1000,
+      analysisType: 'nonlinear-static' as const,
+    }
+    const withUdl = await solver.solve(nonlinearBeamModel({ ...common, useElementLoads: true }))
+    const withNodal = await solver.solve(
+      nonlinearBeamModel({ ...common, useElementLoads: false }),
+    )
+    const tipNode = common.n + 1
+    const wUdl = displacementOf(withUdl.cases['均布荷载']!, tipNode, 2)
+    const wNodal = displacementOf(withNodal.cases['均布荷载']!, tipNode, 2)
+    const rel = relativeDiff(wUdl, wNodal)
+    t.diagnostic(
+      `非线性 + udl：w=${wUdl.toExponential(12)} m vs 显式节点力 ${wNodal.toExponential(12)} m，` +
+        `相对差 ${rel.toExponential(3)}`,
+    )
+    assert.ok(rel <= 1e-9, `两种独立建模的相对差 ${rel.toExponential(3)} 超过 1e-9`)
+
+    // ① 自由端必须"干净"：全跨 udl 的悬臂自由端剪力 / 弯矩都应为 0。
+    const table = withUdl.cases['均布荷载']!.globalEndForces
+    assert.ok(table, '非线性端力应存在')
+    const tipSegment = endForceSegmentOf(table, common.n)
+    const tipShear = requireAt(tipSegment, 8, '自由端端力')
+    const tipMoment = requireAt(tipSegment, 10, '自由端端力')
+    const shearScale = Math.abs(common.q) * common.length
+    const momentScale = Math.abs(common.q) * common.length ** 2
+    t.diagnostic(
+      `自由端修正后 V=${tipShear.toExponential(3)} N、M=${tipMoment.toExponential(3)} N·m ` +
+        `（尺度 ${shearScale} / ${momentScale}）`,
+    )
+    assert.ok(
+      Math.abs(tipShear) <= shearScale * 1e-9,
+      `自由端残余剪力 ${tipShear} 超过 1e-9 相对量级`,
+    )
+    assert.ok(
+      Math.abs(tipMoment) <= momentScale * 1e-9,
+      `自由端残余弯矩 ${tipMoment} 超过 1e-9 相对量级`,
+    )
+
+    // ② 竖向反力平衡：ΣR_z = −W_total = q·L（q 为负 ⇒ 反力为正）。
+    const reactions = withUdl.cases['均布荷载']!.reactions
+    assert.ok(reactions)
+    let reactionSum = 0
+    for (let node = 1; node <= common.n + 1; node++) {
+      reactionSum += requireAt(reactions, (node - 1) * 6 + 2, '反力向量')
+    }
+    const totalLoad = common.q * common.length
+    t.diagnostic(
+      `ΣR_z=${reactionSum.toExponential(12)} N，−W=${(-totalLoad).toExponential(12)} N`,
+    )
+    assert.ok(
+      relativeDiff(reactionSum, -totalLoad) <= 1e-9,
+      `反力之和 ${reactionSum} ≠ −W_total ${-totalLoad}`,
+    )
+  },
+)
+
+test(
+  '真机：固端梁全跨 udl 的端弯矩 = |q|L²/12（1e-9，钉住符号约定）',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const n = 8
+    const length = 2
+    const q = -1000
+    const result = await solver.solve(
+      nonlinearBeamModel({ n, length, q, analysisType: 'nonlinear-static', fixedBoth: true, useElementLoads: true }),
+    )
+    const table = result.cases['均布荷载']!.globalEndForces
+    assert.ok(table, '非线性端力应存在')
+    const expected = (Math.abs(q) * length * length) / 12
+    const left = requireAt(endForceSegmentOf(table, 1), 4, '左端端力')
+    const right = requireAt(endForceSegmentOf(table, n), 10, '右端端力')
+    t.diagnostic(
+      `固端弯矩：左 ${left.toExponential(6)} N·m、右 ${right.toExponential(6)} N·m，` +
+        `|q|L²/12=${expected.toExponential(6)} N·m`,
+    )
+    assert.ok(
+      Math.abs(Math.abs(left) - expected) <= expected * 1e-9,
+      `左端弯矩 |${left}| ≠ |q|L²/12=${expected}`,
+    )
+    assert.ok(
+      Math.abs(Math.abs(right) - expected) <= expected * 1e-9,
+      `右端弯矩 |${right}| ≠ |q|L²/12=${expected}`,
+    )
+    // 构件 i / j 端的端力符号约定相反（同一 hogging 弯矩在两端读数反号），
+    // 所以不能直接比 left * right 的符号；改看**支座反力矩**：对称固端梁两端
+    // 反力矩大小相等、方向相反（hogging 在左右支座上的矢量方向相反）。
+    const reactions = result.cases['均布荷载']!.reactions
+    assert.ok(reactions, '非线性结果应带反力')
+    const leftReaction = requireAt(reactions, 4, '左支座反力（ry）')
+    const rightReaction = requireAt(reactions, n * 6 + 4, '右支座反力（ry）')
+    t.diagnostic(
+      `支座反力矩：左 ${leftReaction.toExponential(6)}、右 ${rightReaction.toExponential(6)} N·m`,
+    )
+    assert.ok(
+      Math.abs(Math.abs(leftReaction) - expected) <= expected * 1e-9,
+      `左支座反力矩 |${leftReaction}| ≠ |q|L²/12=${expected}`,
+    )
+    assert.ok(
+      Math.abs(Math.abs(rightReaction) - expected) <= expected * 1e-9,
+      `右支座反力矩 |${rightReaction}| ≠ |q|L²/12=${expected}`,
+    )
+    assert.ok(
+      leftReaction * rightReaction < 0,
+      `对称固端梁两端反力矩应反号（hogging 的矢量方向相反），实际 ${leftReaction} / ${rightReaction}`,
+    )
+  },
+)
+
+test(
+  '真机：小荷载极限 δ/L=1e-6 → 非线性 + udl 与线性 + udl 一致（1e-9）',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const n = 4
+    const length = 2
+    // 悬臂端挠度 qL⁴/(8EI)，I = b·h³/12 = 1.3333e-4；取 q 使 δ/L = 1e-6。
+    const q = -26.666666666666668
+    const nonlinear = await solver.solve(
+      nonlinearBeamModel({ n, length, q, analysisType: 'nonlinear-static', useElementLoads: true }),
+    )
+    // 线性对照必须用**同一根 Euler–Bernoulli 梁**：bio 的线性 frame3d 默认是
+    // Timoshenko（有剪切变形），与共旋单元的 Euler–Bernoulli 假定不同；
+    // 给 Asu/Asv = Infinity 让内核把剪切项关掉，才能逐位比较"几何非线性是否退化"。
+    const linear = await solver.solve({
+      ...nonlinearBeamModel({ n, length, q, analysisType: 'nonlinear-static', useElementLoads: true }),
+      elements: nonlinearBeamModel({
+        n,
+        length,
+        q,
+        analysisType: 'nonlinear-static',
+        useElementLoads: true,
+      }).elements.map((element) => ({
+        ...element,
+        type: 'frame3d',
+        props: {
+          ...element.props,
+          Asu: Number.POSITIVE_INFINITY,
+          Asv: Number.POSITIVE_INFINITY,
+        },
+      })),
+      analysisType: 'linear',
+      analysisOptions: undefined,
+    })
+    const tipNode = n + 1
+    const wNonlinear = displacementOf(nonlinear.cases['均布荷载']!, tipNode, 2)
+    const wLinear = displacementOf(linear.cases['均布荷载']!, tipNode, 2)
+    const rel = relativeDiff(wNonlinear, wLinear)
+    t.diagnostic(
+      `小荷载极限：δ/L=${(Math.abs(wLinear) / length).toExponential(3)}，` +
+        `非线性 ${wNonlinear.toExponential(12)} m vs 线性 ${wLinear.toExponential(12)} m，` +
+        `相对差 ${rel.toExponential(3)}`,
+    )
+    assert.ok(
+      Math.abs(wLinear) / length < 2e-6,
+      `本算例应落在小荷载区（δ/L ≈ 1e-6），实际 ${Math.abs(wLinear) / length}`,
+    )
+    assert.ok(rel <= 1e-9, `小荷载极限相对差 ${rel.toExponential(3)} 超过 1e-9`)
+  },
+)
+
+test(
+  '真机：弧长法 + 面荷载——路径 u ≈ λ·u_lin（1e-6）、末态与同 λ 非线性一致（1e-9）',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const common = {
+      n: 4,
+      side: 1,
+      thickness: 0.01,
+      E: NL_TEST_E,
+      nu: NL_TEST_NU,
+      pressure: -10,
+    }
+    const linear = await solver.solve(plateModel({ ...common, analysisType: 'linear' }))
+    const arc = await solver.solve(
+      plateModel({ ...common, analysisType: 'arc-length', arcLengthMaxSteps: 8 }),
+    )
+    const linearDisplacements = linear.cases['面荷载']!.displacements
+    assert.ok(linearDisplacements)
+    const linearNorm = Math.hypot(...linearDisplacements)
+    const path = arc.arcLength?.path ?? []
+    assert.ok(path.length >= 2, '弧长法应给出至少两个路径点')
+    let worstPathRatio = 0
+    for (const point of path) {
+      if (point.loadFactor === 0) continue
+      const ratio = point.displacementNorm / (point.loadFactor * linearNorm)
+      worstPathRatio = Math.max(worstPathRatio, Math.abs(ratio - 1))
+    }
+    t.diagnostic(
+      `弧长路径 ${path.length} 点，末态 λ=${requireAt(path, path.length - 1, '路径').loadFactor.toFixed(6)}，` +
+        `max|u/(λu_lin)−1|=${worstPathRatio.toExponential(3)}`,
+    )
+    assert.ok(worstPathRatio <= 1e-6, `路径点偏离线性极限 ${worstPathRatio.toExponential(3)} 超过 1e-6`)
+
+    // 末态与"同 λ 的非线性 + 面荷载"一致：把压力按末态 λ 缩放后跑力控制。
+    const finalLambda = requireAt(path, path.length - 1, '路径').loadFactor
+    const nonlinear = await solver.solve(
+      plateModel({
+        ...common,
+        pressure: common.pressure * finalLambda,
+        analysisType: 'nonlinear-static',
+      }),
+    )
+    const center = plateNodeId(common.n / 2, common.n / 2, common.n)
+    const arcFinal = arc.cases['面荷载']!.displacements
+    assert.ok(arcFinal)
+    const arcCenter = requireAt(arcFinal, (center - 1) * 6 + 2, '弧长末态位移')
+    const nlCenter = displacementOf(nonlinear.cases['面荷载']!, center, 2)
+    const rel = relativeDiff(arcCenter, nlCenter)
+    t.diagnostic(
+      `弧长末态 w=${arcCenter.toExponential(12)} m vs 非线性(λ=${finalLambda.toFixed(6)}) ` +
+        `w=${nlCenter.toExponential(12)} m，相对差 ${rel.toExponential(3)}`,
+    )
+    assert.ok(rel <= 1e-9, `弧长末态与同 λ 非线性的相对差 ${rel.toExponential(3)} 超过 1e-9`)
+
+    // 已知限制（femrs 审计 §7.5）：壳的 f_equiv 不随 λ 缩放，弧长法在 λ ≠ 1 的
+    // 路径点上，支座反力仍残留 (λ−1)·f_equiv；位移与路径本身是正确的（上面已验）。
+    // 这里只做诊断，不把已知偏差钉成通过条件——杆件折算路径没有这个残留，
+    // 由下一条「弧长法 + 梁 udl」用例精确验证 ΣR = −λ·W。
+    const reactions = arc.cases['面荷载']!.reactions
+    assert.ok(reactions, '弧长末态应带反力')
+    let reactionSum = 0
+    for (let node = 1; node <= (common.n + 1) ** 2; node++) {
+      reactionSum += requireAt(reactions, (node - 1) * 6 + 2, '弧长末态反力')
+    }
+    const totalLoad = common.pressure * common.side ** 2
+    t.diagnostic(
+      `弧长末态 ΣR_z=${reactionSum.toExponential(12)} N（正确平衡值 −λ·W=` +
+        `${(-finalLambda * totalLoad).toExponential(12)} N）；差值来自内核已知的` +
+        `壳 f_equiv 不随 λ 缩放限制（审计 §7.5）`,
+    )
+  },
+)
+
+test(
+  '真机：薄板大挠度 δ/L≈5% —— 载荷-位移单调、每级收敛（板本身仍是线性壳）',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const common = {
+      n: 4,
+      side: 1,
+      thickness: 0.01,
+      E: NL_TEST_E,
+      nu: NL_TEST_NU,
+    }
+    const center = plateNodeId(common.n / 2, common.n / 2, common.n)
+    // 先线性标定：压力量级使中心挠度达到 5% 边长（位移与压力线性，直接按比例缩放）。
+    const calibration = await solver.solve(
+      plateModel({ ...common, pressure: -1000, analysisType: 'linear' }),
+    )
+    const wPerUnitPressure = displacementOf(calibration.cases['面荷载']!, center, 2) / -1000
+    const pressure = -0.05 / Math.abs(wPerUnitPressure)
+    t.diagnostic(`标定：w/p=${wPerUnitPressure.toExponential(6)} m/Pa，目标压力=${pressure.toExponential(6)} Pa`)
+
+    // 逐级加载：载荷-位移必须单调（这里按线性壳是严格线性，但"单调 + 每级收敛"
+    // 是接线是否真的把荷载送进非线性求解器的直接判据）。
+    let previous = 0
+    for (const fraction of [0.2, 0.4, 0.6, 0.8, 1.0]) {
+      const result = await solver.solve(
+        plateModel({
+          ...common,
+          pressure: pressure * fraction,
+          analysisType: 'nonlinear-static',
+          nonlinearLoadSteps: 4,
+        }),
+      )
+      const outcome = result.nonlinear
+      assert.ok(outcome, '非线性分析必须返回 nonlinear 摘要')
+      assert.equal(outcome.converged, true, `fraction=${fraction} 未收敛`)
+      const w = displacementOf(result.cases['面荷载']!, center, 2)
+      assert.ok(
+        w < previous,
+        `载荷-位移不单调：fraction=${fraction} 时 w=${w}，上一级 ${previous}`,
+      )
+      previous = w
+    }
+    const deltaRatio = Math.abs(previous) / common.side
+    t.diagnostic(`末级中心挠度 ${previous.toExponential(6)} m，δ/L=${deltaRatio.toFixed(6)}`)
+    assert.ok(
+      Math.abs(deltaRatio - 0.05) <= 5e-4,
+      `末级 δ/L=${deltaRatio} 应接近 5%（线性标定误差应在 5e-4 内）`,
+    )
+  },
+)
+
+test(
+  '真机：弧长法 + 梁 udl 末态——自由端 V/M = 0、ΣR = −λ·W（按 λ 缩放，1e-9）',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const n = 4
+    const length = 2
+    const q = -1000
+    const result = await solver.solve(
+      nonlinearBeamModel({ n, length, q, analysisType: 'arc-length', useElementLoads: true }),
+    )
+    const path = result.arcLength?.path ?? []
+    assert.ok(path.length >= 2, '弧长法应给出至少两个路径点')
+    const finalLambda = requireAt(path, path.length - 1, '路径').loadFactor
+    assert.ok(finalLambda > 0, '末态载荷因子应为正')
+
+    // ① 末态端力按 λ 扣固端力后，自由端仍应干净（这是"λ 缩放做对了"的直接判据）。
+    const table = result.cases['均布荷载']!.globalEndForces
+    assert.ok(table, '弧长末态应带端力')
+    const tip = endForceSegmentOf(table, n)
+    const tipShear = requireAt(tip, 8, '自由端端力')
+    const tipMoment = requireAt(tip, 10, '自由端端力')
+    const shearScale = Math.abs(q) * length * Math.abs(finalLambda)
+    const momentScale = Math.abs(q) * length ** 2 * Math.abs(finalLambda)
+    t.diagnostic(
+      `λ=${finalLambda.toFixed(6)}：自由端 V=${tipShear.toExponential(3)} N、` +
+        `M=${tipMoment.toExponential(3)} N·m（尺度 ${shearScale.toExponential(3)} / ${momentScale.toExponential(3)}）`,
+    )
+    assert.ok(
+      Math.abs(tipShear) <= shearScale * 1e-9,
+      `自由端残余剪力 ${tipShear} 超过 1e-9 相对量级`,
+    )
+    assert.ok(
+      Math.abs(tipMoment) <= momentScale * 1e-9,
+      `自由端残余弯矩 ${tipMoment} 超过 1e-9 相对量级`,
+    )
+
+    // ② 反力平衡按 λ 缩放：ΣR_z = −λ·W_total = λ·|q|·L。
+    const reactions = result.cases['均布荷载']!.reactions
+    assert.ok(reactions, '弧长末态应带反力')
+    let reactionSum = 0
+    for (let node = 1; node <= n + 1; node++) {
+      reactionSum += requireAt(reactions, (node - 1) * 6 + 2, '弧长末态反力')
+    }
+    const expected = -finalLambda * q * length
+    const rel = relativeDiff(reactionSum, expected)
+    t.diagnostic(`ΣR_z=${reactionSum.toExponential(12)} N，−λ·W=${expected.toExponential(12)} N，相对差 ${rel.toExponential(3)}`)
+    assert.ok(rel <= 1e-9, `弧长末态反力之和 ${reactionSum} 与 −λ·W=${expected} 相对差 ${rel.toExponential(3)}`)
+  },
+)

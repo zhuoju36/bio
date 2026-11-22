@@ -486,7 +486,9 @@ export interface FemrsModel {
    *    里它退化为纯弹性，结果与 `addFrame3D` 一致，可用来验证建模）；
    *  - 端部释放与塑性铰**互斥**（内核报 `INVALID_MODEL`）；`Iyz ≠ 0` 与端部刚臂
    *    偏移报 `NOT_IMPLEMENTED`（wasm 绑定不暴露这两个参数）；
-   *  - 分布荷载 / 自重 / 质量：该单元返回 0（非线性求解本来也没有重力项）；
+   *  - 分布荷载 / 自重 / 质量：该单元返回 0（非线性求解本来也没有重力项）。
+   *    IR 的 `elementLoads` 由适配层按参考构形折算成节点力（与共旋梁柱同一套
+   *    Hermite 一致荷载），不经过本入口；端力是**局部** 12 元组，修正时用 local；
    *  - 共旋 / 大位移 / P-Δ：本单元是**小位移**材料非线性，没有几何非线性入口。
    */
   addFrame3DPlastic(
@@ -515,7 +517,10 @@ export interface FemrsModel {
    *  - `hinge1`/`hinge2`：**必须为 false**，true 报 `NOT_IMPLEMENTED`（共旋局部刚度没有
    *    做静力凝聚；铰接处拆节点建模）；
    *  - `udlY`/`udlZ`：**必须省略或 0**，非零报 `NOT_IMPLEMENTED`（随动/死荷载的
-   *    分布力在共旋构形下要单独定义；改用 `addLoad` 施加等效节点力）；
+   *    分布力在共旋构形下要单独定义；改用 `addLoad` 施加等效节点力）。
+   *    bio 适配层自"非线性 / 弧长放开单元荷载"起就是这样做的：把 IR 的 udl / ramp
+   *    按**参考构形**折算成 Hermite 一致节点力（死荷载）再 `addLoad`，并在端力恢复时
+   *    扣掉同一份固端力（见 `solver.ts` 的 `frameDeadLoadOf` / `elementEndForcesOf`）；
    *  - `density`：**必须省略或 0**，非零报 `NOT_IMPLEMENTED`（非线性求解没有重力项）；
    *  - `nu`：只进扭转刚度 `G = E/(2(1+ν))`；`undefined` → wasm 层兼容缺省 0.3；
    *  - `asY`/`asZ`：共旋局部刚度是 **Euler–Bernoulli**（无剪切变形），只接受
@@ -526,7 +531,8 @@ export interface FemrsModel {
    *    刚臂运动学没有定义。需要偏心请用偏移点建节点。
    *
    * 适配层在非线性路径里只传几何/材料参数（不传 udl / hinge / density / 剪切面积），
-   * 也不传 `iyz` / 偏移——派生层与 IR 校验已保证非线性模型不会带这两项。
+   * 也不传 `iyz` / 偏移——派生层与 IR 校验已保证非线性模型不会带这两项；
+   * IR 的 `elementLoads` 由适配层自己折算成节点力，**不经过**本入口的 udl 参数。
    */
   addFrame3DCorotational(
     id: number,
