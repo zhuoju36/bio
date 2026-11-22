@@ -4034,6 +4034,27 @@ export function deriveAnalysisModel(
 
     const type = rules.elementTypeFor(member, declaredAnalysisType)
     assertPoints(member, type)
+    // 塑性铰是否**真的生效**只取决于最终单元类型，不取决于"谁写了 props.plastic"：
+    // `elementTypeFor` 与 `propsFor` 是一对，自定义规则可以只改前者。若规则把设铰的
+    // 构件派生为 `frame3d` / `shell4`，适配层只认 `frame3d-plastic`，`props.plastic`
+    // 会被静默忽略——用户以为做了塑性分析，实际拿到弹性结果，这是危险方向的静默降级。
+    // 所以这里按**最终类型**再判一次并显式失败；不靠"warning + 不写 plastic"兜底，
+    // 因为少算塑性不会在任何数值上表现出来。
+    if (
+      declaredAnalysisType === 'nonlinear-static' &&
+      member.plasticHinge !== undefined &&
+      type !== FRAME3D_PLASTIC_ELEMENT_TYPE.id
+    ) {
+      throw new Error(
+        `plastic-hinge-element-type-mismatch: 构件 ${member.id}（${member.kind}）在 nonlinear-static 下` +
+          `声明了 plasticHinge，但派生规则把它派生为 ${type}（不是 ${FRAME3D_PLASTIC_ELEMENT_TYPE.id}）。` +
+          '集中塑性铰只有 frame3d-plastic 单元会真正累计塑性转角；其它单元类型不读 props.plastic，' +
+          '结果仍是弹性的——但文档里写着"有铰"，用户会以为已经算过塑性重分布。' +
+          '请修改 DerivationRules.elementTypeFor：梁 / 柱 + 塑性铰在 nonlinear-static 下必须返回 ' +
+          `${FRAME3D_PLASTIC_ELEMENT_TYPE.id}；或删除 plasticHinge；或把分析类型改成 linear` +
+          '（线性下塑性铰会被忽略并给出 warning）。',
+      )
+    }
     // 声明了塑性铰但分析类型不是 nonlinear-static：派生回普通单元（数学上仍是
     // 线性的），但**必须**留下 warning。静默忽略会让用户把"线性结果"当成
     // "塑性铰已经算过"——而塑性铰的意义正是线性解给不出的重分配。

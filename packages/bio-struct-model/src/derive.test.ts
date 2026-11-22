@@ -3473,6 +3473,29 @@ test('派生：nonlinear-static 下有/无塑性铰是不同的分析模型（�
   )
 })
 
+test('派生：自定义规则把设铰构件派生为 frame3d → 显式失败（不能静默按弹性算）', () => {
+  // `elementTypeFor` 与 `propsFor` 是一对；自定义规则可以只改前者。此时默认
+  // propsFor 仍会写 props.plastic，但适配层只认 frame3d-plastic——铰被静默丢掉。
+  const rules: DerivationRules = {
+    ...DEFAULT_RULES,
+    elementTypeFor: () => 'frame3d',
+  }
+  // 同一套规则在"没有塑性铰"时是合法的：失败必须由"设了铰但类型不对"触发，
+  // 而不是把自定义规则一概拒绝。
+  assert.doesNotThrow(() => deriveAnalysisModel(withAnalysisType('nonlinear-static'), rules))
+  assert.throws(
+    () => deriveAnalysisModel(withPlasticHinge(PLASTIC_HINGE), rules),
+    (error: unknown) => {
+      const message = String(error)
+      assert.match(message, /plastic-hinge-element-type-mismatch/)
+      assert.match(message, /frame3d-plastic/)
+      assert.match(message, /仍是弹性/)
+      assert.match(message, /elementTypeFor/)
+      return true
+    },
+  )
+})
+
 test('派生：板 / 墙上给塑性铰 → 显式失败（壳没有集中塑性铰）', () => {
   const model = slabModel()
   const slab = model.members[0]
