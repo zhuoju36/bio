@@ -435,11 +435,12 @@ interface RawEndForceTable {
 
 /** 是否为可按 length/下标读取的数值数组（`Float64Array` / `Uint32Array` / 普通数组）。 */
 function isNumberArrayLike(value: unknown): value is ArrayLike<number> {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    typeof (value as { readonly length?: unknown }).length === 'number'
-  )
+  // 只认"真的数值容器"：任意带 length 的对象（如 `{ length: 12 }`）读出来全是
+  // undefined，写进 `Float64Array` 会变成 NaN——那比整表跳过更糟（看起来有值）。
+  if (Array.isArray(value)) return true
+  if (!ArrayBuffer.isView(value) || value instanceof DataView) return false
+  // BigInt 端的 TypedArray 元素不是 number：按数值表解释会抛 TypeError。
+  return !(value instanceof BigInt64Array) && !(value instanceof BigUint64Array)
 }
 
 /**
