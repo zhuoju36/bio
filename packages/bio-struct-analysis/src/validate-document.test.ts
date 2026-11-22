@@ -4130,3 +4130,154 @@ test('塑性铰：畸形输入（非对象 / 坏端点）→ 报问题而不是�
     )
   }
 })
+
+/* ────────────────────────── 温度荷载（文档层） ────────────────────────── */
+
+/**
+ * 把恒载样式（id 1，被工况 1 引用）的荷载替换成给定数组。
+ *
+ * 种类暂时仍用 `dead`：本段只验"字段本身是否可解释"，与 kind 是否已接通无关；
+ * 这样即使样式种类以后从 dead 改成 temperature，这些用例也不用改。
+ */
+function docWithLoads(loads: readonly unknown[]): ProjectDocument {
+  const base = baseDocument()
+  return imported({
+    patterns: [{ ...first(base.patterns), loads }, ...base.patterns.slice(1)],
+  })
+}
+
+function withMaterialAlphaT(doc: ProjectDocument, alphaT: number | undefined): ProjectDocument {
+  return {
+    ...doc,
+    materials: doc.materials.map((material, index) =>
+      index === 0 ? { ...material, ...(alphaT === undefined ? {} : { alphaT }) } : material,
+    ),
+  }
+}
+
+test('温度荷载：字段合法且显式给 alpha → 无温度相关 error', () => {
+  const issues = validateProjectIssues(
+    docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20, dtGradient: 10, alpha: 1.2e-5 }]),
+    baseRegistries(),
+  )
+  assert.equal(
+    issues.filter((issue) => issue.code.startsWith('temperature-')).length,
+    0,
+    `不应有温度字段问题，实际：${codes(issues).join(', ')}`,
+  )
+})
+
+test('温度荷载：dtUniform / dtGradient 非有限 → error（NaN 会流进求解）', () => {
+  const issues = validateProjectIssues(
+    docWithLoads([
+      { kind: 'temperature', member: 1, dtUniform: Number.NaN, alpha: 1.2e-5 },
+      { kind: 'temperature', member: 1, dtUniform: 0, dtGradient: Number.POSITIVE_INFINITY, alpha: 1.2e-5 },
+    ]),
+    baseRegistries(),
+  )
+  const invalid = issues.filter((issue) => issue.code === 'temperature-dt-invalid')
+  assert.equal(invalid.length, 2)
+  for (const issue of invalid) assert.equal(issue.severity, 'error')
+})
+
+test('温度荷载：dtUniform 与 dtGradient 同时为 0 → error（这条荷载不产生作用）', () => {
+  const issue = validateProjectIssues(
+    docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 0, dtGradient: 0, alpha: 1.2e-5 }]),
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'temperature-empty')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /非零/)
+})
+
+test('温度荷载：alpha ≤ 0 / NaN → error（α 必须为正的有限数）', () => {
+  for (const alpha of [0, -1.2e-5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const issue = validateProjectIssues(
+      docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20, alpha }]),
+      baseRegistries(),
+    ).find((candidate) => candidate.code === 'temperature-alpha-invalid')
+    assert.equal(issue?.severity, 'error', `alpha=${String(alpha)}`)
+  }
+})
+
+test('温度荷载：荷载与材料都没有 alpha → error，文案点名两条出路（不猜）', () => {
+  const issue = validateProjectIssues(
+    docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20 }]),
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'temperature-alpha-missing')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /alphaT/)
+  assert.match(issue?.message ?? '', /不猜/)
+})
+
+test('温度荷载：缺省取材料 alphaT（材料有 α 时不要求荷载显式给）', () => {
+  const issues = validateProjectIssues(
+    withMaterialAlphaT(
+      docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20 }]),
+      1.0e-5,
+    ),
+    baseRegistries(),
+  )
+  assert.equal(
+    issues.some((issue) => issue.code === 'temperature-alpha-missing'),
+    false,
+  )
+})
+
+test('温度荷载：荷载 alpha 与材料 alphaT 不同 → warning（派生以荷载值为准）', () => {
+  const issue = validateProjectIssues(
+    withMaterialAlphaT(
+      docWithLoads([{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 }]),
+      1.0e-5,
+    ),
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'temperature-alpha-overridden')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /以荷载值为准/)
+})
+
+test('温度与外力在同一样式里混用 → warning（允许，但明说结果会叠加）', () => {
+  const issue = validateProjectIssues(
+    docWithLoads([
+      { kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 },
+      { kind: 'line', member: 1, direction: 'global-Z', q: -10000 },
+    ]),
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'pattern-temperature-mixed-with-forces')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /线性叠加/)
+})
+
+test('温度荷载：畸形条目（null / 标量）不抛 TypeError，报 document-malformed 后继续', () => {
+  let issues: readonly DocumentIssue[] = []
+  assert.doesNotThrow(() => {
+    issues = validateProjectIssues(docWithLoads([null, 5, 'x']), baseRegistries())
+  }, '校验器承诺对畸形输入不抛异常')
+  assert.equal(
+    issues.filter((issue) => issue.code === 'document-malformed').length,
+    3,
+    `三条坏荷载应各报一条，实际：${codes(issues).join(', ')}`,
+  )
+})
+
+test('properties.h：非正 / 非有限 → error（温度梯度用的高度必须有效）', () => {
+  const base = baseDocument()
+  for (const h of [0, -0.3, Number.NaN]) {
+    const doc: ProjectDocument = {
+      ...base,
+      sections: base.sections.map((section, index) =>
+        index === 0
+          ? {
+              ...section,
+              properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 1e-4, h },
+            }
+          : section,
+      ),
+    }
+    const issue = validateProjectIssues(doc, baseRegistries()).find(
+      (candidate) => candidate.code === 'section-properties-h-invalid',
+    )
+    assert.equal(issue?.severity, 'error', `h=${String(h)}`)
+  }
+})

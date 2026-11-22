@@ -612,6 +612,20 @@ export interface SectionProperties {
   readonly gammaU?: number
   /** v 向塑性发展系数。 */
   readonly gammaV?: number
+  /**
+   * 截面**高度**（m，沿 h 方向 = 单元局部 z）：**温度梯度**用。
+   *
+   * 不是刚度量：它不参与 `A/Iu/Iv/J`，也不进刚度矩阵；只在温度梯度的自由曲率
+   * `κ = −α·ΔT/h` 里充当"截面高度"。因此它与 `properties` 里其它项不同，
+   * **允许在不给形状、只给显式特性的截面上单独出现**。
+   *
+   * 读取顺序见 {@link sectionHeight}：`properties.h` 优先；没有它时，形状参数能
+   * 算出高度的截面（`rect` 的 `params.h`、`circle` 的 `params.d` 等）也可以用。
+   * 两者都没有、却给了温度梯度 → 派生显式失败（**不**按矩形等效
+   * `h = sqrt(12·Iu/A)` 反算：H 型钢、箱形、圆管都会得到错误的高度，进而把
+   * 温度内力静默放大/缩小）。
+   */
+  readonly h?: number
 }
 
 /**
@@ -768,6 +782,83 @@ export interface SectionDef {
   readonly parts?: readonly CompositePart[]
   /** 截面来源；省略视为手工填写。只用于溯源/去重，不驱动计算（ADR-0019 §二）。 */
   readonly origin?: DefinitionOrigin
+}
+
+/**
+ * 截面**高度**（m，沿 h 方向 = 单元局部 z）参数名：形状 → `params` 键。
+ *
+ * 只有"截面沿 h 方向有一个天然外廓尺寸"的形状才有名字：
+ *  - `circle` / `ring` 的高度就是外径 `d`；
+ *  - `angle` 的高度是**竖肢长** `a`（见 `section-shapes.ts` 的 `ANGLE_PARAMS`）；
+ *  - `composite` 的构成在 `parts`，没有单一外廓，显式不给（需要时用
+ *    `properties.h`）。`polygon` 从轮廓包围盒算，见 {@link sectionHeight}。
+ *
+ * ⚠️ 这张表是**形状参数名**的知识；参数表本身仍以 `section-shapes.ts` 的
+ * `SectionShapeSpec.params` 为唯一来源。这里只取"哪一个键代表高度"，不复制
+ * 参数的类型/单位/必填性。新增形状时两处要一起改——`sectionHeight` 对未知
+ * 形状返回 `undefined`（而不是猜），所以漏改会显式失败，不会静默算错。
+ */
+const SECTION_HEIGHT_PARAM: Readonly<Record<SectionShape, string | undefined>> = {
+  rect: 'h',
+  circle: 'd',
+  ring: 'd',
+  h: 'h',
+  box: 'h',
+  tee: 'h',
+  channel: 'h',
+  angle: 'a',
+  zed: 'h',
+  polygon: undefined,
+  composite: undefined,
+}
+
+/**
+ * 温度梯度所需的**截面高度** `h`（m，沿截面 h 方向 = 单元局部 z）。
+ *
+ * 读取顺序：
+ *  1. `SectionProperties.h`（显式特性路径的唯一来源；`properties` 权威）；
+ *  2. 形状参数：见 {@link SECTION_HEIGHT_PARAM}；
+ *  3. `polygon`：轮廓点列的 h 方向包围盒高度（`max h − min h`）。
+ *
+ * 都拿不到 → 返回 `undefined`，由调用方（派生层）显式失败并给出出路。
+ * **不**用 `sqrt(12·Iu/A)`（矩形等效）反算：那对矩形精确，对 H 型钢 / 箱形 /
+ * 圆管都会得到偏小的高度，温度梯度 `κ = α·ΔT/h` 随之偏大——结果看起来正常，
+ * 实际内力被静默放大。宁可拒绝，不给错数（与截面形状公式同一立场）。
+ *
+ * 本函数**不抛异常**：畸形输入（`properties` 不是对象、`params` 缺键/NaN、
+ * `outline` 不是点列）统一返回 `undefined`；具体哪一处坏了由文档校验器报告。
+ */
+export function sectionHeight(section: SectionDef): number | undefined {
+  const properties: unknown = section.properties
+  if (isRecordValue(properties)) {
+    const explicit = properties['h']
+    if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
+      return explicit
+    }
+  }
+
+  if (section.shape === 'polygon') {
+    const outline: unknown = section.outline
+    if (!Array.isArray(outline) || outline.length === 0) return undefined
+    let min = Number.POSITIVE_INFINITY
+    let max = Number.NEGATIVE_INFINITY
+    for (const point of outline) {
+      if (!Array.isArray(point) || point.length !== 2) return undefined
+      const h = point[1]
+      if (typeof h !== 'number' || !Number.isFinite(h)) return undefined
+      if (h < min) min = h
+      if (h > max) max = h
+    }
+    const extent = max - min
+    return Number.isFinite(extent) && extent > 0 ? extent : undefined
+  }
+
+  const key = SECTION_HEIGHT_PARAM[section.shape]
+  if (key === undefined) return undefined
+  const params: unknown = section.params
+  if (!isRecordValue(params)) return undefined
+  const value = params[key]
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
 /** 材料种类。取数据清单 §2② 的集合。 */
@@ -1063,12 +1154,79 @@ export interface SurfaceLoad {
 }
 
 /**
+ * **温度荷载**（均匀升温 / 温度梯度）。
+ *
+ * ## 为什么单独一个条目，而不是复用 `LineLoad`
+ *
+ * 温度产生的不是"力"，而是**约束应变（初应变）**：自由时内力为零、被约束时才
+ * 有内力。`LineLoad.q` 的单位是 N/m，混进来会让每个消费方（派生、适配层、
+ * 计算书、导荷）都要分支判断"这条线荷载的 q 到底是集度还是温差"——同一个类型
+ * 两种语义，必然有一处忘记分支，把温差当 N/m 加进外力。所以它是独立的 `kind`。
+ *
+ * ## 单位与字段
+ *
+ * - `dtUniform`：**均匀升温**（K），沿截面高度 / 板厚为常数；负值表示降温。
+ * - `dtGradient`：**温度梯度**（K），缺省 0。方向是**单元局部 +z**（3D frame）
+ *   或**壳法向 +n**（shell4）：`dtGradient = T(+z) − T(−z)`，正值表示 +z 侧更热。
+ *
+ *   ⚠️ 文档层不暴露局部轴，**故意不使用 `T_top` / `T_bottom`**：对水平梁"上侧"
+ *   还能理解，但对斜杆、竖柱、绕轴转过的截面（`member.beta` / `principalAngle`），
+ *   "上侧"到底指截面高度方向还是杆轴方向会产生歧义。这里直接采用内核的局部轴
+ *   语义，并由派生层在使用处提示方向；用户需要保证自己对局部 +z 的理解与模型一致。
+ *
+ * - `alpha`：线膨胀系数（1/K）。**缺省取构件材料 `MaterialDef.alphaT`**；
+ *   两者都给时以这里的显式值为准（见派生层，附 warning 说明覆盖）。
+ *   两者都没有 → 派生显式失败，不猜一个 α。
+ *
+ * ## 参与系数
+ *
+ * 工况对样式引用时的 `factor` **会乘到 `dtUniform` / `dtGradient` 上**（温度效应
+ * 对温差线性，等价于缩放温差），不乘到 `alpha` 上。负系数等于整体反向。
+ *
+ * ## 支持范围（派生层显式拒绝，不静默忽略）
+ *
+ * - 只有 **梁 / 柱 → frame3d** 与 **板 / 墙 → shell4** 能承受温度荷载；
+ * - 温度梯度对 frame 需要**截面高度**（`SectionProperties.h`，或形状参数可算出的
+ *   高度）；壳的梯度沿板厚，用 `params.thickness`；
+ * - 截面相对单元轴转过一个角（`beta + principalAngle ≠ 0`）时，名义高度不再是沿
+ *   局部 +z 的深度，派生显式拒绝温度梯度；
+ * - 同一工况里同一单元只能有一条温度荷载（`setElementTemperature` 是覆盖语义），
+ *   重复会让后一条静默覆盖前一条，派生显式失败并要求合并。
+ *
+ * 这些规则都落在**派生层**（不是文档校验层）的执行路径上：文档校验只负责
+ * "字段本身是否可解释"，"这个截面/单元能不能算"由派生给出可操作的失败原因。
+ */
+export interface TemperatureLoad {
+  readonly kind: 'temperature'
+  /** 施加所在的构件 id（梁 / 柱 / 板 / 墙）。 */
+  readonly member: number
+  /** 均匀升温 Δt（K）；负值为降温。 */
+  readonly dtUniform: number
+  /**
+   * 温度梯度 ΔT（K）：`T(局部 +z) − T(局部 −z)`，缺省 0（无梯度）。
+   *
+   * frame3d 沿截面高度（局部 +z，绕 y 弯曲）；shell4 沿板厚（法向）。
+   * 正值 = +z / 法向正侧更热。方向语义见接口说明。
+   */
+  readonly dtGradient?: number
+  /**
+   * 线膨胀系数 α（1/K）；缺省取构件材料的 `alphaT`。
+   *
+   * 显式给出时必须是正的有限数；与材料值不同会覆盖材料值（派生报告 warning）。
+   */
+  readonly alpha?: number
+}
+
+/**
  * 荷载条目的可辨识联合。
  *
  * 每种荷载只携带**施加结果**；取值依据（基本风压、场地类别……）不是荷载条目，
  * 归特化/规范插件，生成时写进 provenance（数据清单 §4.2）。
+ *
+ * 温度荷载虽然也是"施加结果"，但它是**约束应变**而不是外力，因此单独一支
+ * （见 {@link TemperatureLoad}），不混进 `components` / `q`。
  */
-export type Load = NodalLoad | LineLoad | SurfaceLoad
+export type Load = NodalLoad | LineLoad | SurfaceLoad | TemperatureLoad
 
 /**
  * 荷载种类。取数据清单 §2④ 的集合。

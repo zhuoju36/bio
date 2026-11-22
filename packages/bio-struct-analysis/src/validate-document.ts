@@ -61,6 +61,7 @@ import type {
   ProjectDocument,
   SectionDef,
   Support,
+  TemperatureLoad,
 } from './document.ts'
 // 库来源去重与导入去重必须是**同一份判定**：两处各写一份，迟早会漂移成
 // "校验器说没改、导入却认为改过"，于是文档里多出一条看不出原因的重复定义。
@@ -745,12 +746,35 @@ function checkLoads(
   loads: readonly Load[],
   memberIds: ReadonlySet<number>,
   memberById: ReadonlyMap<number, DocumentMember>,
+  materialById: ReadonlyMap<number, MaterialDef>,
   subject: number,
   add: AddIssue,
 ): void {
   const nodalGroups = new Map<string, NodalLoadGroup>()
+  /** 本样式里是否出现温度荷载 / 外力荷载（用于"混用"warning）。 */
+  let hasTemperature = false
+  let hasExternal = false
   for (const load of loads) {
+    // 运行时可能来自新版本或手改 JSON：`null` / 字符串不是荷载对象。
+    // 不先守卫的话，下一行的 `load.kind` 会抛 TypeError——校验器承诺"报问题并继续"。
+    const rawLoad: unknown = load
+    if (!isRecord(rawLoad)) {
+      add(
+        'document-malformed',
+        `${owner} 的荷载条目不是对象（实际 ${describeValue(rawLoad)}）；` +
+          '已跳过该条荷载，其余问题仍会列出。',
+        'error',
+        subject,
+      )
+      continue
+    }
+    if (load.kind === 'temperature') {
+      hasTemperature = true
+      checkTemperatureLoad(load, owner, memberIds, memberById, materialById, subject, add)
+      continue
+    }
     if (load.kind === 'line' || load.kind === 'surface') {
+      hasExternal = true
       if (!memberIds.has(load.member)) {
         add(
           'load-member-missing',
@@ -793,6 +817,7 @@ function checkLoads(
       )
       continue
     }
+    hasExternal = true
 
     if (!isRecord(load.components)) {
       add(
@@ -909,6 +934,135 @@ function checkLoads(
         '校验器负责在派生前列出冲突；派生遇到冲突必须显式失败，不能静默累加。' +
         '请显式合并成一条，或删除多余的声明。',
       'error',
+      subject,
+    )
+  }
+
+  // 温度与外力在**同一样式**里混用：可以算（两者线性叠加），但结果同时含两者。
+  // 这是 warning 而不是 error——分开查看 / 分开组合是用户的合法选择，
+  // 只是必须明说"这条工况的结果不是纯温度、也不是纯外力"。
+  if (hasTemperature && hasExternal) {
+    add(
+      'pattern-temperature-mixed-with-forces',
+      `${owner} 同时含有温度荷载与结点 / 线 / 面荷载：温度按**约束应变**派生、` +
+        '外力按常规荷载派生，两者会**线性叠加**进同一工况结果。' +
+        '这通常是合法的组合，但"只改温度"或"只改外力"都会影响同一份结果；' +
+        '若要分开查看，请把温度与外力拆成两个样式（再各建工况 / 组合）。',
+      'warning',
+      subject,
+    )
+  }
+}
+
+/**
+ * 单条**温度荷载**的字段校验（文档层）。
+ *
+ * 只判断"字段本身是否可解释"：
+ *  - `dtUniform` / `dtGradient` 必须是有限数；
+ *  - `alpha`（若给出）必须是正的有限数；
+ *  - 两者不能同时为 0（这条荷载不产生任何作用）；
+ *  - `alpha` 缺省时，构件材料必须有 `alphaT`（否则派生没有可用的 α，不猜）。
+ *
+ * "这个截面 / 单元能不能承受温度"（截面高度、局部轴、壳 / 杆）留给派生层——
+ * 那需要截面几何与派生规则，文档层没有这个上下文；在这里猜会与派生分叉。
+ */
+function checkTemperatureLoad(
+  load: TemperatureLoad,
+  owner: string,
+  memberIds: ReadonlySet<number>,
+  memberById: ReadonlyMap<number, DocumentMember>,
+  materialById: ReadonlyMap<number, MaterialDef>,
+  subject: number,
+  add: AddIssue,
+): void {
+  const memberLabel = `构件 ${formatScalar(load.member)}`
+  if (!memberIds.has(load.member)) {
+    add(
+      'load-member-missing',
+      `${owner} 的温度荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
+        '请修正引用，否则这组荷载会被静默丢掉。',
+      'error',
+      subject,
+    )
+  }
+
+  const dtUniform = load.dtUniform
+  const dtUniformValid = isFiniteNumber(dtUniform)
+  if (!dtUniformValid) {
+    add(
+      'temperature-dt-invalid',
+      `${owner} 的${memberLabel}温度荷载 dtUniform=${describeValue(dtUniform)} 必须是有限数值（K）；` +
+        'NaN / Infinity 会一路流进求解，让整条工况结果变成 NaN。',
+      'error',
+      subject,
+    )
+  }
+  const dtGradient = load.dtGradient
+  const dtGradientValid = dtGradient === undefined || isFiniteNumber(dtGradient)
+  if (!dtGradientValid) {
+    add(
+      'temperature-dt-invalid',
+      `${owner} 的${memberLabel}温度荷载 dtGradient=${describeValue(dtGradient)} 必须是有限数值（K）；` +
+        '梯度为 NaN / Infinity 会让自由曲率与热弯矩失去意义。',
+      'error',
+      subject,
+    )
+  }
+  if (dtUniformValid && dtGradientValid && dtUniform === 0 && (dtGradient ?? 0) === 0) {
+    add(
+      'temperature-empty',
+      `${owner} 的${memberLabel}温度荷载 dtUniform 与 dtGradient 都是 0：` +
+        '这条荷载不产生任何约束应变，却会以"施加了温度"的身份进入模型。' +
+        '请给出非零升温或梯度，或删除该条荷载。',
+      'error',
+      subject,
+    )
+  }
+
+  const alpha = load.alpha
+  if (alpha !== undefined && (!isFiniteNumber(alpha) || alpha <= 0)) {
+    add(
+      'temperature-alpha-invalid',
+      `${owner} 的${memberLabel}温度荷载 alpha=${describeValue(alpha)} 必须是正的有限数（1/K）；` +
+        'α ≤ 0 表示温度不产生应变或反向应变，物理上不成立。',
+      'error',
+      subject,
+    )
+  }
+
+  // α 缺省链：荷载显式值 → 构件材料 alphaT → 显式失败（不猜）。
+  // 材料/构件引用悬空由其它检查报告；这里只在**能解析到材料**时判断缺省链。
+  if (!memberIds.has(load.member)) return
+  const member = memberById.get(load.member)
+  if (member === undefined || member.materialId === undefined) return
+  const material = materialById.get(member.materialId)
+  if (material === undefined) return
+
+  const materialAlpha = material.alphaT
+  const materialAlphaValid =
+    materialAlpha !== undefined && isFiniteNumber(materialAlpha) && materialAlpha > 0
+  if (alpha === undefined) {
+    if (materialAlpha === undefined) {
+      add(
+        'temperature-alpha-missing',
+        `${owner} 的${memberLabel}温度荷载没有给出 alpha，而构件材料 ` +
+          `${formatScalar(material.name)}（id ${formatScalar(material.id)}）也没有 alphaT：` +
+          '派生没有可用的线膨胀系数，**不猜一个值**。' +
+          '请在荷载里给 alpha，或在材料定义里补 alphaT（1/K）。',
+        'error',
+        subject,
+      )
+    }
+    // 材料 alphaT 非法时 material-alphaT-invalid 已经在材料段报告；这里不重复。
+    return
+  }
+  if (materialAlphaValid && Math.abs(alpha - materialAlpha) / materialAlpha > 1e-9) {
+    add(
+      'temperature-alpha-overridden',
+      `${owner} 的${memberLabel}温度荷载显式 alpha=${formatScalar(alpha)} 与构件材料的 ` +
+        `alphaT=${formatScalar(materialAlpha)} 不同：派生**以荷载值为准**（荷载级覆盖材料级）。` +
+        '若不是有意覆盖，请删除荷载的 alpha 或改回材料值。',
+      'warning',
       subject,
     )
   }
@@ -1541,7 +1695,7 @@ export function validateProjectDocument(
       `patterns[${formatScalar(pattern.id)}].loads`,
       add,
     )
-    checkLoads(label, loads, memberIds, memberById, pattern.id, add)
+    checkLoads(label, loads, memberIds, memberById, materialById, pattern.id, add)
   }
 
   // ── 材料物理参数 ───────────────────────────────────────────────
@@ -1961,6 +2115,22 @@ export function validateProjectDocument(
         `${label} 的 properties 中 ${invalid.join(' / ')} ` +
           '缺失或不是正数；给出 properties 时 A/Iu/Iv/J 必须齐全且 > 0，' +
           '否则刚度矩阵无据可依。',
+        'error',
+        section.id,
+      )
+    }
+    // `properties.h` 只服务温度梯度（不进刚度矩阵），给出时仍必须是正的有限数：
+    // 0 / 负数 / NaN 会让 `κ = α·ΔT/h` 变成无穷大或反向，温度内力失去意义。
+    const explicitHeight = properties['h']
+    if (
+      explicitHeight !== undefined &&
+      (!isFiniteNumber(explicitHeight) || explicitHeight <= 0)
+    ) {
+      add(
+        'section-properties-h-invalid',
+        `${label} 的 properties.h=${describeValue(explicitHeight)} 必须是正的有限数（m）；` +
+          '它是温度梯度用的截面高度，0 / 负数 / NaN 会让热曲率发散或反向。' +
+          '不参与温度梯度时请删除该键。',
         'error',
         section.id,
       )
