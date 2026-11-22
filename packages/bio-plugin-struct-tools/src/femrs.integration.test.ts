@@ -519,23 +519,18 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
           `扭矩 ${forces?.torsion?.value ?? '-'} N·m、` +
           `弯矩 y ${forces?.momentY?.value ?? '-'} N·m、弯矩 z ${forces?.momentZ?.value ?? '-'} N·m`,
       )
-      // 质量：非组合工况的 total 必须等于 density·ΣV（集中质量按每个平动方向各存一份，
-      // 摘要取分量 0 求和；误差只应该是浮点求和）。
+      // 质量：**所有**工况（含组合）的 total 都必须等于 density·ΣV。
+      // 质量是模型固有属性，不参与组合系数（1.2 + 1.4）的线性叠加：组合仍是
+      // 5900 kg，而不是 15340 kg。集中质量按每个平动方向各存一份，摘要取分量 0
+      // 求和；误差只应该是浮点求和。
       const totalMass = item.mass?.total
       assert.ok(totalMass !== undefined, `${item.caseName} 应给出质量摘要`)
-      if (item.caseName !== '基本组合') {
+      {
         const relative = Math.abs((totalMass - PORTAL_TOTAL_MASS) / PORTAL_TOTAL_MASS)
         assert.ok(
           relative < 1e-9,
           `${item.caseName} 的总质量应为 density·ΣV = ${PORTAL_TOTAL_MASS} kg（实际 ${totalMass}，` +
-            `相对误差 ${relative.toExponential(3)}）`,
-        )
-      } else {
-        // 组合结果的 mass 数组按组合系数（1.2 + 1.4）叠加，摘要如实报叠加后的数。
-        const expectedScaled = PORTAL_TOTAL_MASS * (1.2 + 1.4)
-        assert.ok(
-          Math.abs((totalMass - expectedScaled) / expectedScaled) < 1e-12,
-          `组合总质量应为 2.6 × ${PORTAL_TOTAL_MASS} = ${expectedScaled} kg（实际 ${totalMass}）`,
+            `相对误差 ${relative.toExponential(3)}）——组合也不例外，质量不随组合系数缩放`,
         )
       }
       assert.equal(item.mass?.activeCount, 12, '4 结点 × 3 个平动方向 = 12 个有质量的自由度')

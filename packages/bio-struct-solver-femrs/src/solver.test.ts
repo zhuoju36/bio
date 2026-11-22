@@ -224,6 +224,24 @@ function makeFakeModule(
     /** 静力结果的弹簧反力；缺省 = 旧产物没有该字段。 */
     readonly springForces?: Float64Array
     /**
+     * 静力结果的集中质量，按**第几个求解的工况**（`caseIndex`）给出。
+     *
+     * 缺省 = 每次返回全 0 的质量数组（与改造前一致）。
+     * 返回 `undefined` 用来模拟"求解器没有导出 mass"（旧产物 / 替身），
+     * 按工况返回不同数组用来模拟"各来源质量不一致"的坏结果。
+     */
+    readonly mass?: (caseIndex: number) => Float64Array | undefined
+    /**
+     * 位移 / 反力按工况给出；缺省全 0（改造前的行为）。
+     *
+     * 用来验证"位移的线性函数仍按组合系数叠加"——质量不再叠加之后，
+     * 别的线性量不能被一起改错。
+     */
+    readonly linearResult?: (caseIndex: number) => {
+      readonly displacements: Float64Array
+      readonly reactions: Float64Array
+    }
+    /**
      * 是否提供 `setFrameLoad`（梯形分布荷载入口）；缺省 `true`。
      * `false` 用来模拟"内核产物没重建"的旧 femrs。
      */
@@ -487,15 +505,21 @@ function makeFakeModule(
     #result(): FemrsStaticResult {
       const n = this.ndf * this.nodes.length
       const endForces = options.endForces?.(this.caseIndex)
-      return {
-        displacements: new Float64Array(n),
-        reactions: new Float64Array(n),
-        mass: new Float64Array(n),
+      const linear = options.linearResult?.(this.caseIndex)
+      const mass =
+        options.mass === undefined ? new Float64Array(n) : options.mass(this.caseIndex)
+      const result = {
+        displacements: linear?.displacements ?? new Float64Array(n),
+        reactions: linear?.reactions ?? new Float64Array(n),
         nDofs: n,
         nSystemDofs: n,
+        ...(mass === undefined ? {} : { mass }),
         ...(options.springForces === undefined ? {} : { springForces: options.springForces }),
         ...(endForces === undefined ? {} : endForces),
       }
+      // 测试替身故意模拟"旧内核产物没有 mass"：契约里 `FemrsStaticResult.mass` 是
+      // 必有字段，但运行时的旧产物没有它。断言只用于构造这个运行时形状。
+      return result as unknown as FemrsStaticResult
     }
     solveStatic(): FemrsStaticResult {
       return this.#result()
@@ -3303,6 +3327,206 @@ test('组合：各工况端力布局不一致时显式失败，不按下标硬�
   const solver = new FemrsSolver({ load: () => module as never })
 
   await assert.rejects(() => solver.solve(twoCaseModel()), /端力布局不一致/)
+})
+
+
+/* ───────────── 组合：质量是模型固有属性，不按组合系数叠加 ───────────── */
+
+/**
+ * `beamAlongX`（2 结点 × 6 自由度）的集中质量：每个平动方向各存一份、转动为 0。
+ * 沿分量 0 逐结点求和 = 5900 kg（与 struct-tools 真机门式刚架同一口径）。
+ */
+function portalMassArray(totalMass = 5_900): Float64Array {
+  const mass = new Float64Array(12)
+  for (let node = 0; node < 2; node++) {
+    for (let component = 0; component < 3; component++) {
+      mass[node * 6 + component] = totalMass / 2
+    }
+  }
+  return mass
+}
+
+/** 质量数组沿**分量 0**逐结点求和（与 `struct.run` 的 `mass.total` 同口径）。 */
+function totalMassOf(mass: Float64Array | undefined, dofs = 6): number {
+  if (mass === undefined) return Number.NaN
+  let total = 0
+  for (let i = 0; i < mass.length; i += dofs) total += mass[i]!
+  return total
+}
+
+/** 两个工况 + 一条组合；系数可按用例改（默认沿用 `twoCaseModel` 的 1 / 2）。 */
+function combinedModel(factors: Readonly<Record<string, number>>): AnalysisModel {
+  return {
+    ...twoCaseModel(),
+    combinations: [{ name: '基本组合', factors }],
+  }
+}
+
+/** 跑一次并取回错误；没有错误时返回 `undefined`（断言里给出可读信息）。 */
+async function captureError(promise: Promise<unknown>): Promise<Error | undefined> {
+  try {
+    await promise
+    return undefined
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error))
+  }
+}
+
+test('组合：mass 不按系数叠加，与单工况逐位相同（1.2+1.4 不再变成 2.6×）', async () => {
+  const { module } = makeFakeModule({ mass: () => portalMassArray() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(combinedModel({ 恒载: 1.2, 风载: 1.4 }))
+  const dead = result.cases['恒载']!.mass
+  const wind = result.cases['风载']!.mass
+  const combined = result.cases['基本组合']!.mass
+
+  assert.ok(dead !== undefined && wind !== undefined && combined !== undefined)
+  assert.deepEqual(Array.from(combined), Array.from(dead), '组合质量必须与恒载逐位相同')
+  assert.deepEqual(Array.from(combined), Array.from(wind), '组合质量必须与风载逐位相同')
+  assert.equal(totalMassOf(combined), 5_900, '组合总质量仍是模型质量 5900 kg')
+  assert.notEqual(
+    totalMassOf(combined),
+    5_900 * (1.2 + 1.4),
+    '不再报 2.6 × 5900 kg 的假质量',
+  )
+  assert.notStrictEqual(combined, dead, '组合质量必须是独立副本，不与来源工况共享缓冲区')
+})
+
+test('组合：同一模型的各条组合质量相同（与组合系数无关）', async () => {
+  const { module } = makeFakeModule({ mass: () => portalMassArray() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    ...twoCaseModel(),
+    combinations: [
+      { name: '基本组合', factors: { 恒载: 1.2, 风载: 1.4 } },
+      { name: '标准组合', factors: { 恒载: 1, 风载: 1 } },
+    ],
+  }
+
+  const result = await solver.solve(model)
+  const basic = result.cases['基本组合']!.mass
+  const standard = result.cases['标准组合']!.mass
+
+  assert.ok(basic !== undefined && standard !== undefined)
+  assert.deepEqual(Array.from(basic), Array.from(standard), '不同系数的组合必须给出同一份质量')
+  assert.equal(totalMassOf(basic), 5_900)
+  assert.equal(totalMassOf(standard), 5_900)
+})
+
+test('组合：系数取极端值也不缩放质量（固有属性与荷载无关）', async () => {
+  const { module } = makeFakeModule({ mass: () => portalMassArray() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(combinedModel({ 恒载: 100, 风载: 0.5 }))
+  const combined = result.cases['基本组合']!.mass
+
+  assert.ok(combined !== undefined)
+  assert.equal(totalMassOf(combined), 5_900)
+  assert.deepEqual(Array.from(combined), Array.from(portalMassArray()))
+})
+
+test('组合：各来源质量不一致时显式失败，并指出两个来源', async () => {
+  // 第 0 个求解的工况（恒载）5900 kg，第 1 个（风载）6000 kg：不是同一模型。
+  const { module } = makeFakeModule({
+    mass: (caseIndex) => portalMassArray(caseIndex === 0 ? 5_900 : 6_000),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const failure = await captureError(solver.solve(combinedModel({ 恒载: 1.2, 风载: 1.4 })))
+  assert.ok(failure !== undefined, '各来源质量不一致时必须显式失败，不能挑一个来源凑合')
+  assert.match(failure.message, /质量不一致/)
+  assert.match(failure.message, /风载/)
+  assert.match(failure.message, /恒载/)
+  assert.match(failure.message, /同一模型不同工况的质量必须逐位相同/)
+  assert.match(failure.message, /不会按组合系数叠加质量/)
+})
+
+test('组合：质量数组长度不一致时显式失败（来源不是同一模型）', async () => {
+  const { module } = makeFakeModule({
+    mass: (caseIndex) => (caseIndex === 0 ? portalMassArray() : new Float64Array(18)),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const failure = await captureError(solver.solve(combinedModel({ 恒载: 1, 风载: 2 })))
+  assert.ok(failure !== undefined, '质量数组长度不同时必须显式失败')
+  assert.match(failure.message, /质量不一致/)
+  assert.match(failure.message, /长度 18 ≠ 12/)
+})
+
+test('组合：所有来源都缺 mass → 组合也不给 mass（缺省，不补 0）', async () => {
+  const { module } = makeFakeModule({ mass: () => undefined })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(combinedModel({ 恒载: 1.2, 风载: 1.4 }))
+  const combined = result.cases['基本组合']!
+
+  assert.equal(Object.hasOwn(combined, 'mass'), false, '全缺时组合不能带 mass 字段')
+  assert.equal(combined.mass, undefined)
+  assert.equal(result.cases['恒载']!.mass, undefined, '来源工况本身也没有 mass')
+})
+
+test('组合：部分来源缺 mass 时显式失败，不拿有值的那一份凑合', async () => {
+  // 恒载有质量、风载没有：无法确认两者同属一个模型。
+  const { module } = makeFakeModule({
+    mass: (caseIndex) => (caseIndex === 0 ? portalMassArray() : undefined),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const failure = await captureError(solver.solve(combinedModel({ 恒载: 1.2, 风载: 1.4 })))
+  assert.ok(failure !== undefined, '部分来源缺 mass 时必须显式失败')
+  assert.match(failure.message, /质量来源不一致/)
+  assert.match(failure.message, /风载/)
+  assert.match(failure.message, /没有 mass/)
+  assert.match(failure.message, /不会拿有值的那一份凑成组合质量/)
+})
+
+test('组合：两侧同为一组 NaN 的质量按"一致"处理，把非有限值留给摘要判定', async () => {
+  const withNaN = (): Float64Array => {
+    const mass = portalMassArray()
+    mass[0] = Number.NaN
+    return mass
+  }
+  const { module } = makeFakeModule({ mass: () => withNaN() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(combinedModel({ 恒载: 1, 风载: 2 }))
+  const combined = result.cases['基本组合']!.mass
+
+  assert.ok(combined !== undefined, '同一份坏结果应原样带到组合，而不是误报"来源不同"')
+  assert.ok(Number.isNaN(combined[0]!), '组合摘要层会据此报"含非有限值"')
+})
+
+test('组合：单工况的 mass 原样透出（质量修复不影响单工况结果）', async () => {
+  const { module } = makeFakeModule({ mass: () => portalMassArray() })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(combinedModel({ 恒载: 1.2, 风载: 1.4 }))
+  assert.deepEqual(Array.from(result.cases['恒载']!.mass ?? []), Array.from(portalMassArray()))
+  assert.deepEqual(Array.from(result.cases['风载']!.mass ?? []), Array.from(portalMassArray()))
+})
+
+test('组合：位移/反力仍按组合系数线性叠加（质量修复没有误伤线性量）', async () => {
+  const first = new Float64Array(12)
+  first[0] = 1
+  const second = new Float64Array(12)
+  second[0] = 10
+  const { module } = makeFakeModule({
+    mass: () => portalMassArray(),
+    linearResult: (caseIndex) =>
+      caseIndex === 0
+        ? { displacements: first, reactions: Float64Array.from(first) }
+        : { displacements: second, reactions: Float64Array.from(second) },
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const result = await solver.solve(combinedModel({ 恒载: 1.2, 风载: 1.4 }))
+  const combined = result.cases['基本组合']!
+
+  // 位移与反力都是位移的线性函数：1.2 × 1 + 1.4 × 10 = 15.2。
+  assert.equal(combined.displacements?.[0], 1.2 * 1 + 1.4 * 10)
+  assert.equal(combined.reactions?.[0], 1.2 * 1 + 1.4 * 10)
+  assert.equal(totalMassOf(combined.mass), 5_900, '同一组合里质量仍不缩放')
 })
 
 
