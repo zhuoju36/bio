@@ -169,10 +169,11 @@ class FakeSolver implements StructSolverService {
   readonly solverVersion = '0.0.0-test'
   // 共旋单元也声明：本文件的替身要服务 nonlinear-static 的派生模型。
   readonly supportedTypes = ['frame3d', 'frame3d-corotational']
-  // 五类都声明：本文件的替身既服务静力用例，也服务模态/屈曲/时程/非线性摘要用例。
+  // 六类都声明：本文件的替身既服务静力用例，也服务模态/屈曲/时程/非线性/P-Δ 摘要用例。
   readonly supportedAnalysisTypes = [
     'linear',
     'nonlinear-static',
+    'p-delta',
     'modal',
     'buckling',
     'time-history',
@@ -354,7 +355,13 @@ interface RunOutput {
   readonly ranAt: string
   readonly stale: boolean
   readonly note: string
-  readonly analysisType: 'linear' | 'nonlinear-static' | 'modal' | 'buckling' | 'time-history'
+  readonly analysisType:
+    | 'linear'
+    | 'nonlinear-static'
+    | 'p-delta'
+    | 'modal'
+    | 'buckling'
+    | 'time-history'
   readonly caseName?: string
   readonly skippedCombinations?: readonly { readonly name: string; readonly reason: string }[]
   readonly cases: readonly RunCase[]
@@ -362,6 +369,7 @@ interface RunOutput {
   readonly buckling?: { readonly factors: readonly number[] }
   readonly timeHistory?: TimeHistorySummary
   readonly nonlinear?: NonlinearSummary
+  readonly pDelta?: PDeltaSummary
 }
 
 interface NonlinearSummary {
@@ -376,6 +384,13 @@ interface NonlinearSummary {
     readonly firstUnstableStep?: number
     readonly warning?: string
   }
+}
+
+interface PDeltaSummary {
+  readonly iterations: number
+  readonly converged: boolean
+  readonly nearCritical: boolean
+  readonly iterationTail: readonly number[]
 }
 
 interface TimeHistorySummary {
@@ -1905,4 +1920,98 @@ test('struct.run：nonlinear-static 结果缺 nonlinear 字段时显式失败（
   assert.equal(outcome.ok, false)
   if (outcome.ok) return
   assert.match(outcome.error, /没有 nonlinear/)
+})
+
+/* ───────────── P-Δ 摘要（p-delta） ───────────── */
+
+/** 一条 P-Δ 结果：iterations 5 轮、iterationHistory 5 项（摘要只取末 3）。 */
+function pDeltaRun(overrides: {
+  readonly converged?: boolean
+  readonly nearCritical?: boolean
+  readonly iterations?: number
+  readonly history?: readonly number[]
+} = {}): AnalysisRun {
+  const iterations = overrides.iterations ?? 5
+  return {
+    ...fakeRun(6, {
+      端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) },
+    }),
+    analysisType: 'p-delta',
+    result: {
+      ...makeResult({
+        端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) },
+      }),
+      pDelta: {
+        iterations,
+        converged: overrides.converged ?? true,
+        nearCritical: overrides.nearCritical ?? false,
+        iterationHistory:
+          overrides.history ?? [2e-1, 5e-2, 1e-2, 1e-4, 1e-7],
+      },
+    },
+  }
+}
+
+test('struct.run：p-delta 摘要给迭代/收敛/近临界与末 3 个相对变化，不吐完整迭代史', async () => {
+  const tools = structTools({ analysis: fakeAnalysis(pDeltaRun()) })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.analysisType, 'p-delta')
+  assert.deepEqual(value.pDelta, {
+    iterations: 5,
+    converged: true,
+    nearCritical: false,
+    // 末 3 个（不是全部 5 个）：收敛性看最后一项是否降到容差量级。
+    iterationTail: [1e-2, 1e-4, 1e-7],
+  })
+  assert.deepEqual(
+    value.cases.map((item) => item.caseName),
+    ['端部力'],
+    'P-Δ 不按组合叠加，cases 只有一条参考工况',
+  )
+  // 完整迭代史不得进摘要（逐轮变化率读不出更多结论）。
+  assert.equal(JSON.stringify(value).includes('iterationHistory'), false)
+  assert.match(value.note, /P-Δ/)
+  assert.match(value.note, /几何刚度回代 5 轮/)
+  assert.match(value.note, /已收敛/)
+})
+
+test('struct.run：p-delta 近临界 → 摘要标记 nearCritical，note 要求做屈曲分析', async () => {
+  const tools = structTools({ analysis: fakeAnalysis(pDeltaRun({ nearCritical: true })) })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+  assert.equal(value.pDelta?.nearCritical, true)
+  assert.match(value.note, /nearCritical=true/)
+  assert.match(value.note, /位移放大接近临界/)
+  assert.match(value.note, /屈曲分析确认临界荷载/)
+})
+
+test('struct.run：p-delta 不收敛时如实返回标记（是否失败由编排层决定）', async () => {
+  const tools = structTools({
+    analysis: fakeAnalysis(pDeltaRun({ converged: false, iterations: 20, history: [0.2, 0.4] })),
+  })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+  assert.equal(value.pDelta?.converged, false)
+  assert.deepEqual(value.pDelta?.iterationTail, [0.2, 0.4])
+  assert.match(value.note, /未收敛/)
+})
+
+test('struct.run：p-delta 结果缺 pDelta 字段时显式失败（不编收敛标记）', async () => {
+  const run: AnalysisRun = {
+    ...fakeRun(6, DEFAULT_CASES),
+    analysisType: 'p-delta',
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /没有 pDelta/)
 })
