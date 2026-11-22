@@ -78,19 +78,25 @@
  *    按材料分别算（见 {@link COMPOSITE_SHAPE}）。
  *  - `Asu/Asv`（Timoshenko 剪切面积）按薄壁/矩形近似；`W` 按几何轴取
  *    "惯性矩 ÷ 最远纤维距离"，对斜主轴截面（angle/zed）它**不是**主轴截面模量，
- *    验算要用主轴时须先按 `principalAngle` 旋转（适配层的事，本期不做）。
+ *    验算要用主轴时须先按 `principalAngle` 旋转。**刚度**用的主轴转角已由派生
+ *    合成 `sectionAngle` 并写成 `Iy/Iz/Iyz`（v15 起，适配层直接用这组键）；
+ *    `Wu/Wv/WplU/WplV` 仍是几何轴值，验算插件按主轴取用时需自己换算。
  *  - **复合截面**（`composite`）的 `I_eq` 是换算截面的精确平行轴结果，但
  *    `J_eq = Σ n_i·J_i` 是近似（见 {@link COMPOSITE_SHAPE}）。**整体开口截面**
  *    （含开口且没有任何闭口/实心分区）直接失败——那条不是精度问题，而是
  *    "没有可靠近似，宁可拒绝"；混合截面按同一近似计算并标记 `jApproximation`。
  *
- * ## 本期**没有**进求解器的东西
+ * ## 只进 `props`、求解器不读的量
  *
  *  - `centroidOffset`：`tee`/`channel` 的形心不在轮廓包围盒中心。本期约定
  *    "控制点即形心轴"，派生只把偏移写进 `props` 供将来使用，**不传给求解器**
  *    （内核没有单元偏心）。
- *  - 主轴转角的应用：派生把 `principalAngle` 写进 `props`，由**适配层**把它叠加到
- *    `bDir/hDir` 上。本期不改适配层，`frame3d` 仍按几何轴取惯性矩。
+ *  - `Wu/Wv/WplU/WplV`：验算用，本就不该进刚度矩阵；派生把它们写进 `props`
+ *    让验算插件有消费路径。
+ *
+ * 主轴转角**已经**进求解器：派生把它（与构件 `beta` 合成 `sectionAngle`）换算成
+ * 局部系的 `Iy/Iz/Iyz` 写进 `props`，适配层有这组键时直接使用，不再按几何轴
+ * 取惯性矩（`beta = principalAngle = 0` 时不写这组键，旧 IR 逐位不变）。
  */
 
 import { createDisposable } from '@zhuoju36/bio-core'
@@ -1846,8 +1852,9 @@ function singleMaterialShapeSpec(kind: string): SectionShapeSpec | undefined {
  * ## 主轴转角：本期假定**双轴对称**
  *
  * 组合截面本期要求主轴不斜（`principalAngle = 0`）：公式按"组合形心即参考点、
- * 弯扭解耦"推导，斜主轴需要同时给惯性积 `Iuv`，而求解器适配层本期只接受
- * `principalAngle = 0`（见 `bio-struct-solver-femrs` 的安全闸）。
+ * 弯扭解耦"推导，斜主轴需要同时给惯性积 `Iuv`，而本换算公式只产出形心量、
+ * 没有 `Iuv` 的输出位置。限制在**换算公式本身**——适配层自 v15 起已能消费
+ * 非零主轴（派生写 `Iy/Iz/Iyz`，见 `bio-struct-solver-femrs`）。
  *
  * **本期不检测**分区布局是否真的双轴对称（几何判定复杂，且典型 CFST/SRC 都是
  * 双轴对称）：**非对称组合请自行用 `properties` 给特性**，不要指望这里报错。

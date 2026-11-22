@@ -1,5 +1,6 @@
 import {
   DEFAULT_MODAL_COUNT,
+  DEFAULT_PDELTA,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_LOAD_COMPONENTS,
   FRAME3D_PLASTIC_ELEMENT_TYPE,
@@ -510,6 +511,33 @@ function sectionShearArea(
 }
 
 /**
+ * 塑性截面模量（m³）：显式 `properties` 给出时转写进 IR，未给出时不猜。
+ *
+ * 与 `Asu/Asv` 同一立场：键一旦出现就必须是正的有限数；给 `0` / 负数 / `NaN`
+ * 时**显式失败**，不静默当作"截面不提供塑性模量"。后者会让验算插件转而按
+ * `W·γ` 或别的近似猜一个数——用户明确写下的量被悄悄换掉，是危险方向。
+ *
+ * 形状公式路径不需要本函数：`computed.WplU/WplV` 由白名单循环直接转写。
+ */
+function sectionPlasticModulus(
+  section: SectionDef,
+  properties: Readonly<Record<string, unknown>>,
+  key: 'WplU' | 'WplV',
+): number | undefined {
+  const raw = properties[key]
+  if (raw === undefined) return undefined
+  if (!isPositive(raw)) {
+    throw new Error(
+      `截面 ${section.name}（id ${section.id}）的 properties.${key}=${describeValue(raw)} 非法：` +
+        '塑性截面模量必须是正的有限数（m³）。给出该键时必须有效——' +
+        '静默忽略会让验算以为截面不提供塑性模量，退回近似值。' +
+        '不使用塑性模量请删除该键。',
+    )
+  }
+  return raw
+}
+
+/**
  * 解析并校验截面主轴转角（弧度）。
  *
  * 缺省返回 `undefined`（由形状公式给几何值、都没有时按 0 处理）；
@@ -557,6 +585,11 @@ interface SectionComputeInputs {
  * 适配层按与 `Iu/Iv` **相同**的方式把它们投影到 femrs 的局部轴：
  * `as_y = As(局部 y)`、`as_z = As(局部 z)`。这个映射是本次接线的关键约定，
  * 由 `bio-struct-solver-femrs` 的测试钉住。
+ *
+ * **截面模量**：弹性 `Wu/Wv` 与塑性 `WplU/WplV`（m³）都只给验算用，不影响刚度。
+ * 形状公式算出就写；显式 `properties` 路径下 `WplU/WplV` 按 `properties` 权威转写
+ * （`Wu/Wv` 在显式特性路径上不转写，见 `stress.ts` 的口径）。塑性模量是几何量，
+ * 与材料无关；组合截面没有单一定义的塑性中性轴，注册表显式不给，因此没有这两个键。
  *
  * ## 复合截面（`shape === 'composite'`）
  *
@@ -624,6 +657,13 @@ function sectionProps(
       // 显式特性路径没有几何形状可参照，主轴转角只能来自文档字段；缺省 0。
       principalAngle: explicitAngle ?? 0,
     }
+    // 塑性截面模量是**几何量**（与材料无关），显式特性路径下 `properties` 权威：
+    // 给出就原样转写（验算插件从 props 取），未给出不猜——形状参数在这条路径上
+    // 不参与计算，拿它补一个 Wpl 会把"用户给的截面"和"公式算的截面"混成两套。
+    for (const key of ['WplU', 'WplV'] as const) {
+      const value = sectionPlasticModulus(section, properties, key)
+      if (value !== undefined) props[key] = value
+    }
     applySectionOrientation(props, beta, explicitAngle ?? 0)
     return props
   }
@@ -657,7 +697,11 @@ function sectionProps(
     Iv: computed.Iv,
     J: computed.J,
   }
-  for (const key of ['Wu', 'Wv', 'Asu', 'Asv'] as const) {
+  // 弹性 / 塑性截面模量、剪切面积：形状公式给出才写键（`composite` 不给
+  // `WplU/WplV`，多材料截面没有单一定义的塑性中性轴；见 `section-shapes.ts`）。
+  // 这些量不影响刚度矩阵，但决定验算能取到什么；写进 IR 也让"换截面"必然
+  // 改变 inputHash，旧验算结果不会挂在旧截面上。
+  for (const key of ['Wu', 'Wv', 'WplU', 'WplV', 'Asu', 'Asv'] as const) {
     const value = computed[key]
     if (value !== undefined) props[key] = value
   }
@@ -1433,7 +1477,16 @@ export const DEFAULT_RULES: DerivationRules = {
   //             `Infinity` = 不屈服）。其它分析类型下塑性铰被忽略并给 warning，
   //             IR 逐位不变（不写 `plastic` 键，不许白改哈希）。有塑性铰的文档
   //             单元类型与输入哈希都变了，旧结果必须过期。
-  fingerprint: 'default/v19',
+  //  v19 → v20：**塑性截面模量** `WplU/WplV` 进入 props：形状公式算出的写、
+  //             `properties` 显式给出的原样转写（`properties` 权威）。截面验算
+  //             从此有消费路径（`M_p = W_pl·f_y` 的几何因子由派生提供）。
+  //             按形状计算的截面 props 都多出这两个键，inputHash 必然改变；
+  //             不提供 Wpl 的复合截面 props 不变。
+  //  v20 → v21：**P-Δ 参数归一化**：等于 `DEFAULT_PDELTA`（20 / 1e-6）的项不再
+  //             写进 IR，"省略"与"显式抄一遍缺省值"得到同一份 IR 与同一个
+  //             inputHash（此前会得到两个，与 JSDoc 的承诺相反）。显式抄了缺省值
+  //             的文档 IR 形状改变，旧结果必须过期；真正改过参数的文档 IR 不变。
+  fingerprint: 'default/v21',
 }
 
 /** 派生结果。 */
@@ -4034,6 +4087,27 @@ export function deriveAnalysisModel(
 
     const type = rules.elementTypeFor(member, declaredAnalysisType)
     assertPoints(member, type)
+    // 塑性铰是否**真的生效**只取决于最终单元类型，不取决于"谁写了 props.plastic"：
+    // `elementTypeFor` 与 `propsFor` 是一对，自定义规则可以只改前者。若规则把设铰的
+    // 构件派生为 `frame3d` / `shell4`，适配层只认 `frame3d-plastic`，`props.plastic`
+    // 会被静默忽略——用户以为做了塑性分析，实际拿到弹性结果，这是危险方向的静默降级。
+    // 所以这里按**最终类型**再判一次并显式失败；不靠"warning + 不写 plastic"兜底，
+    // 因为少算塑性不会在任何数值上表现出来。
+    if (
+      declaredAnalysisType === 'nonlinear-static' &&
+      member.plasticHinge !== undefined &&
+      type !== FRAME3D_PLASTIC_ELEMENT_TYPE.id
+    ) {
+      throw new Error(
+        `plastic-hinge-element-type-mismatch: 构件 ${member.id}（${member.kind}）在 nonlinear-static 下` +
+          `声明了 plasticHinge，但派生规则把它派生为 ${type}（不是 ${FRAME3D_PLASTIC_ELEMENT_TYPE.id}）。` +
+          '集中塑性铰只有 frame3d-plastic 单元会真正累计塑性转角；其它单元类型不读 props.plastic，' +
+          '结果仍是弹性的——但文档里写着"有铰"，用户会以为已经算过塑性重分布。' +
+          '请修改 DerivationRules.elementTypeFor：梁 / 柱 + 塑性铰在 nonlinear-static 下必须返回 ' +
+          `${FRAME3D_PLASTIC_ELEMENT_TYPE.id}；或删除 plasticHinge；或把分析类型改成 linear` +
+          '（线性下塑性铰会被忽略并给出 warning）。',
+      )
+    }
     // 声明了塑性铰但分析类型不是 nonlinear-static：派生回普通单元（数学上仍是
     // 线性的），但**必须**留下 warning。静默忽略会让用户把"线性结果"当成
     // "塑性铰已经算过"——而塑性铰的意义正是线性解给不出的重分配。
@@ -4317,9 +4391,10 @@ export function deriveAnalysisModel(
   // 写一组等于缺省的显式值不会改变求解结果，只会让每个非线性文档的 IR 多出三个字段。
   // 等文档层补上"载荷步数/迭代上限/容差"后，这里改为从文档读取。
   //
-  // p-delta 同理：文档层 `AnalysisConfig.pDelta` 只写**用户真的给了**的参数
-  // （缺省整个字段不写，求解器读 `DEFAULT_PDELTA`）。这与 nonlinear 的
-  // "缺省不进 IR"一致，保证"没特别要求"与"显式抄一遍缺省值"不产生两个哈希。
+  // p-delta 同理，但更进一步：`pDeltaAnalysisOptions` 会把**等于缺省值的项
+  // 归一化掉**（省略与显式写 20 / 1e-6 得到同一份 IR），只有真正改过的参数才
+  // 进 IR。这与 nonlinear 的"缺省不进 IR"一致，保证"没特别要求"与"显式抄一遍
+  // 缺省值"不产生两个哈希——同一份物理模型不该因为写法不同而缓存失效。
   const analysisOptions =
     declaredAnalysisType === 'modal' || declaredAnalysisType === 'buckling'
       ? { numModes: DEFAULT_MODAL_COUNT }
@@ -4491,17 +4566,19 @@ function timeHistoryOptions(
 }
 
 /**
- * 派生 P-Δ 分析的迭代参数：**只转写文档真的给了的项**。
+ * 派生 P-Δ 分析的迭代参数：**只转写与 IR 缺省值不同的项**。
  *
  * 与 `timeHistoryOptions` 的分工不同：时程的 dt/steps 无缺省（必须显式给出），
  * 而 P-Δ 的两项都有 IR 契约里的缺省值（`DEFAULT_PDELTA`：20 / 1e-6）。
  * 因此：
- *  - `analysisConfig.pDelta` 整个缺省 / 空对象 → 返回 `undefined`，IR 不写
- *    `analysisOptions`（求解器读缺省值）；
- *  - 只给一项时只写那一项，另一项仍由求解器按缺省处理。
+ *  - `analysisConfig.pDelta` 整个缺省 / 空对象 / 只有等于缺省值的项 → 返回
+ *    `undefined`，IR 不写 `analysisOptions`（求解器读缺省值）；
+ *  - 只给一项（且不等于缺省）时只写那一项，另一项仍由求解器按缺省处理。
  *
- * 这样"没特别要求"与"显式抄一遍缺省值"不会产生两个 inputHash，
- * 而用户真的改了参数时 IR 与哈希都会变（旧结果正确失效）。
+ * **等于缺省值的项在派生时归一化掉**：同一份物理模型不该因为"省略"与
+ * "显式抄一遍缺省值"得到两个 inputHash（缓存失效）。这与塑性铰 `alpha`
+ * 的处理一致——那里 0 与缺省等价，派生统一写 0。
+ * 反过来，用户真的改了参数时 IR 与哈希都会变（旧结果正确失效）。
  *
  * 非法值在这里显式失败，不交给求解器猜：`maxIter` 非正整数会让内核少迭代、
  * `tolerance` 非正/非有限会让收敛判据失效，返回一份"看起来跑完了"的结果。
@@ -4540,12 +4617,22 @@ function pDeltaAnalysisOptions(
       )
     }
   }
-  // 空对象与"缺省"同义：为它写一个空的 analysisOptions.pDelta 只会白改哈希。
-  if (rawMaxIter === undefined && rawTolerance === undefined) return undefined
+  // **归一化**：显式写一遍缺省值与省略它物理上完全等价（求解器都读同一个
+  // DEFAULT_PDELTA），不能因此产生第二个 inputHash。只保留真正改过的项。
+  const maxIter =
+    rawMaxIter === undefined || rawMaxIter === DEFAULT_PDELTA.maxIter
+      ? undefined
+      : rawMaxIter
+  const tolerance =
+    rawTolerance === undefined || rawTolerance === DEFAULT_PDELTA.tolerance
+      ? undefined
+      : rawTolerance
+  // 空对象 / 全部等于缺省：与"缺省"同义，IR 不写 analysisOptions.pDelta。
+  if (maxIter === undefined && tolerance === undefined) return undefined
   return {
     pDelta: {
-      ...(rawMaxIter === undefined ? {} : { maxIter: rawMaxIter }),
-      ...(rawTolerance === undefined ? {} : { tolerance: rawTolerance }),
+      ...(maxIter === undefined ? {} : { maxIter }),
+      ...(tolerance === undefined ? {} : { tolerance }),
     },
   }
 }

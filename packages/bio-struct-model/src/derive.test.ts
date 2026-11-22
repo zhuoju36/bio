@@ -4,7 +4,11 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { NODE_SNAP_TOLERANCE, hashAnalysisModel } from '@zhuoju36/bio-struct-analysis'
+import {
+  DEFAULT_PDELTA,
+  NODE_SNAP_TOLERANCE,
+  hashAnalysisModel,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
   DocumentLoadCase,
@@ -108,14 +112,16 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v19',
+    'default/v21',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
       'v16 = 截面朝向（beta/principalAngle/offsets）进入 props；' +
       'v17 = 文档层 Link（两结点线性连接）派生为 link 单元；' +
       'v18 = 文档层 P-Δ 迭代参数（analysisConfig.pDelta）转写进 analysisOptions.pDelta；' +
-      'v19 = 文档层塑性铰（plasticHinge）在 nonlinear-static 下派生 frame3d-plastic',
+      'v19 = 文档层塑性铰（plasticHinge）在 nonlinear-static 下派生 frame3d-plastic；' +
+      'v20 = 塑性截面模量 WplU/WplV 进入 props（形状公式 / 显式 properties）；' +
+      'v21 = P-Δ 参数等于缺省值时不写进 IR（省略与显式缺省同哈希）',
   )
 })
 
@@ -208,6 +214,69 @@ test('派生：properties 与 params 同时给出时 properties 优先，不混�
   const element = deriveAnalysisModel(model).model.elements[0]!
   assert.equal(element.props?.['A'], 1)
   assert.equal(element.props?.['b'], undefined, '不得让适配层拿 b/h 覆盖显式特性')
+})
+
+test('派生：形状路径写 WplU/WplV（m³）且参与 inputHash（改塑性模量旧结果过期）', () => {
+  const result = deriveAnalysisModel(portalFrame())
+  const beam = result.model.elements.find((element) => element.id === 3)
+  assert.ok(beam !== undefined)
+  // 梁 300×600：矩形 WplU = b·h²/4、WplV = h·b²/4（与 section-shapes 的闭式一致）。
+  assert.equal(beam.props?.['WplU'], (0.3 * 0.6 ** 2) / 4, 'WplU 单位 m³')
+  assert.equal(beam.props?.['WplV'], (0.6 * 0.3 ** 2) / 4, 'WplV 单位 m³')
+  // 只改 WplU：Wpl 不影响刚度，但决定验算能取到什么，所以必须进哈希。
+  const changed: AnalysisModel = {
+    ...result.model,
+    elements: result.model.elements.map((element) =>
+      element.id === 3
+        ? {
+            ...element,
+            props: { ...element.props, WplU: Number(element.props?.['WplU']) * 2 },
+          }
+        : element,
+    ),
+  }
+  assert.notEqual(
+    hashAnalysisModel(changed),
+    hashAnalysisModel(result.model),
+    '改 WplU 必须改变 inputHash，否则旧验算结果会挂在旧截面上',
+  )
+})
+
+test('派生：properties 给出 WplU/WplV 时原样转写（properties 权威），非法值显式失败', () => {
+  const sectionWith = (properties: SectionProperties): SectionDef => ({
+    id: 9,
+    name: '矩形 300×600（带塑性模量）',
+    shape: 'rect',
+    params: { b: 0.3, h: 0.6 },
+    properties,
+  })
+  const modelWith = (properties: SectionProperties): StructModel => ({
+    name: '显式塑性模量',
+    sections: [sectionWith(properties)],
+    materials: [C30],
+    members: [
+      { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+    ],
+  })
+  const base = { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 0.0011 } as const
+  const first = deriveAnalysisModel(modelWith({ ...base, WplU: 0.04, WplV: 0.02 }))
+  assert.equal(first.model.elements[0]?.props?.['WplU'], 0.04)
+  assert.equal(first.model.elements[0]?.props?.['WplV'], 0.02)
+  // 同一份截面只改 WplU：哈希必须不同（Wpl 是验算输入）。
+  const second = deriveAnalysisModel(modelWith({ ...base, WplU: 0.05, WplV: 0.02 }))
+  assert.notEqual(hashAnalysisModel(second.model), hashAnalysisModel(first.model))
+  // 显式特性路径不跑形状公式，因此不给 Wpl 时**不猜**（不按 params 补一个）。
+  const without = deriveAnalysisModel(modelWith(base))
+  assert.equal(without.model.elements[0]?.props?.['WplU'], undefined)
+  // 键一旦出现就必须有效：0 不能让验算误以为"截面不提供塑性模量"。
+  assert.throws(
+    () => deriveAnalysisModel(modelWith({ ...base, WplU: 0 })),
+    /properties.WplU[\s\S]*塑性截面模量[\s\S]*正/,
+  )
+  assert.throws(
+    () => deriveAnalysisModel(modelWith({ ...base, WplV: Number.NaN })),
+    /properties.WplV[\s\S]*塑性截面模量/,
+  )
 })
 
 test('派生：properties 缺 A/Iu/Iv/J 时显式失败', () => {
@@ -1918,7 +1987,7 @@ test('派生：p-delta 不写 analysisOptions.pDelta 时用求解器缺省值', 
   )
 })
 
-test('派生：p-delta 的 analysisConfig.pDelta 转写进 IR（只写真的给了的项）', () => {
+test('派生：p-delta 的 analysisConfig.pDelta 转写进 IR（只写与缺省不同的项）', () => {
   const both = deriveAnalysisModel(
     withAnalysisType('p-delta', undefined, undefined, { maxIter: 30, tolerance: 1e-4 }),
   )
@@ -1931,6 +2000,42 @@ test('派生：p-delta 的 analysisConfig.pDelta 转写进 IR（只写真的给�
   assert.deepEqual(onlyIter.model.analysisOptions, { pDelta: { maxIter: 5 } })
   const empty = deriveAnalysisModel(withAnalysisType('p-delta', undefined, undefined, {}))
   assert.equal(empty.model.analysisOptions, undefined, '空对象与缺省同义，不白改哈希')
+  // 等于缺省值的项被归一化掉；只写真正改过的那一项。
+  const mixed = deriveAnalysisModel(
+    withAnalysisType('p-delta', undefined, undefined, {
+      maxIter: DEFAULT_PDELTA.maxIter,
+      tolerance: 1e-4,
+    }),
+  )
+  assert.deepEqual(
+    mixed.model.analysisOptions,
+    { pDelta: { tolerance: 1e-4 } },
+    'maxIter 写了缺省值 20 也不进 IR，否则同一组参数会有两种写法',
+  )
+})
+
+test('派生：p-delta 省略参数与显式抄缺省值 → 同一份 IR 与同一 inputHash', () => {
+  const omitted = deriveAnalysisModel(withAnalysisType('p-delta'))
+  const bothDefaults = deriveAnalysisModel(
+    withAnalysisType('p-delta', undefined, undefined, {
+      maxIter: DEFAULT_PDELTA.maxIter,
+      tolerance: DEFAULT_PDELTA.tolerance,
+    }),
+  )
+  const onlyIterDefault = deriveAnalysisModel(
+    withAnalysisType('p-delta', undefined, undefined, { maxIter: DEFAULT_PDELTA.maxIter }),
+  )
+  // 与塑性铰 alpha（缺省 vs 显式 0 同哈希）同一口径：同一份物理模型不因
+  // 写法不同而让缓存失效。
+  assert.deepEqual(bothDefaults.model, omitted.model)
+  assert.deepEqual(onlyIterDefault.model, omitted.model)
+  assert.equal(hashAnalysisModel(bothDefaults.model), hashAnalysisModel(omitted.model))
+  assert.equal(hashAnalysisModel(onlyIterDefault.model), hashAnalysisModel(omitted.model))
+  // 真正改过的参数仍然必须改变哈希（旧结果正确失效）。
+  const tighter = deriveAnalysisModel(
+    withAnalysisType('p-delta', undefined, undefined, { tolerance: 1e-8 }),
+  )
+  assert.notEqual(hashAnalysisModel(tighter.model), hashAnalysisModel(omitted.model))
 })
 
 test('派生：p-delta 迭代参数进入 inputHash（换参数必须让旧结果过期）', () => {
@@ -3470,6 +3575,29 @@ test('派生：nonlinear-static 下有/无塑性铰是不同的分析模型（�
     hashAnalysisModel(withHinge.model),
     hashAnalysisModel(without.model),
     '单元类型与容量都进了 IR，哈希必须区分，否则旧弹性结果会被当成塑性结果',
+  )
+})
+
+test('派生：自定义规则把设铰构件派生为 frame3d → 显式失败（不能静默按弹性算）', () => {
+  // `elementTypeFor` 与 `propsFor` 是一对；自定义规则可以只改前者。此时默认
+  // propsFor 仍会写 props.plastic，但适配层只认 frame3d-plastic——铰被静默丢掉。
+  const rules: DerivationRules = {
+    ...DEFAULT_RULES,
+    elementTypeFor: () => 'frame3d',
+  }
+  // 同一套规则在"没有塑性铰"时是合法的：失败必须由"设了铰但类型不对"触发，
+  // 而不是把自定义规则一概拒绝。
+  assert.doesNotThrow(() => deriveAnalysisModel(withAnalysisType('nonlinear-static'), rules))
+  assert.throws(
+    () => deriveAnalysisModel(withPlasticHinge(PLASTIC_HINGE), rules),
+    (error: unknown) => {
+      const message = String(error)
+      assert.match(message, /plastic-hinge-element-type-mismatch/)
+      assert.match(message, /frame3d-plastic/)
+      assert.match(message, /仍是弹性/)
+      assert.match(message, /elementTypeFor/)
+      return true
+    },
   )
 })
 

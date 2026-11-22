@@ -14,7 +14,9 @@
  *  - 构件端部释放 / 洞口：T2 已在 IR 落 `releases`；文档层字段随 T4（存储往返）
  *    与 T6（派生接线）落地。构件端面相对节点的**刚臂偏移**已随
  *    `beta`（绕自身轴转角）一起进入本文档层（见 {@link DocumentMember.offsets}）；
- *  - 半刚性节点：数据清单 Q4 未决，等 RFC 后再进文档；
+ *  - 半刚性节点：**错开坐标**的半刚性连接已可用 {@link DocumentLink} 表达
+ *    （两结点线性弹簧）；同坐标的零长度半刚性节点仍无法用一个 Link 表达
+ *    （派生按坐标容差合并结点），等数据清单 Q4 定案后再进文档；
  *  - 组合包络：属于结果后处理，延后到 T9（规范验算）；
  *  - 风/地震取值依据：归 T7（特化）与 T8（材料/截面库）；本文件只存施加结果；
  *  - 自由文本 `assumptions`（数据清单 §2⑨）：延后到 T9/T10。
@@ -567,7 +569,8 @@ export type SectionShape =
  *
  * `A/Iu/Iv/J` 是刚度矩阵必需的，给出 `properties` 时四项必须齐全且为正；
  * 其余是验算用的（数据清单 §2② 的"截面模量 / 剪切面积 / 塑性发展系数"）。
- * 单位：`A/Asu/Asv` m²，`Iu/Iv/J` m⁴，`Wu/Wv` m³，`gammaU/gammaV` 无量纲。
+ * 单位：`A/Asu/Asv` m²，`Iu/Iv/J` m⁴，`Wu/Wv/WplU/WplV` m³，
+ * `gammaU/gammaV` 无量纲。
  */
 export interface SectionProperties {
   /** 截面面积（m²）。 */
@@ -582,6 +585,25 @@ export interface SectionProperties {
   readonly Wu?: number
   /** 绕 v 轴截面模量（m³）。 */
   readonly Wv?: number
+  /**
+   * 绕 u 轴的**塑性截面模量**（m³）：`W_pl = ∫|y − y_pna| dA`，即塑性中性轴两侧
+   * 面积矩之和。`M_p = W_pl·f_y` 里的几何因子。
+   *
+   * 它是**几何量、与材料无关**（强度 `f_y` / 分项系数属于规范插件，ADR-0018）：
+   * 单材料截面由形状注册表算出（见 `section-shapes.ts` 的 `WplU/WplV`）；
+   * 组合截面的"塑性中性轴"取决于各材料强度比，没有单一定义，注册表显式不给。
+   * 给出时必须是正的有限数；派生把它原样写进 `props.WplU`（显式特性路径下
+   * `properties` 权威），验算插件从这里取，**不再自己按 `W·γ` 猜**。
+   *
+   * **不进任何单元类型的 `requiredProps`**：求解器不读 `Wpl`（它不进刚度矩阵），
+   * 缺了 `WplU/WplV` 不影响分析，只影响规范验算（验算应报 `skipped` + 缺什么）。
+   */
+  readonly WplU?: number
+  /**
+   * 绕 v 轴的塑性截面模量（m³）。口径与 {@link WplU} 相同：
+   * 几何量、与材料无关，单位 m³。
+   */
+  readonly WplV?: number
   /** u 向剪切面积（m²）。 */
   readonly Asu?: number
   /** v 向剪切面积（m²）。 */

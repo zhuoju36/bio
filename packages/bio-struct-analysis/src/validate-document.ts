@@ -1849,7 +1849,8 @@ export function validateProjectDocument(
     }
 
     // 组合截面本期假定双轴对称：换算公式按"主轴与几何轴重合"推导，
-    // 斜主轴（Iuv ≠ 0）既没有输出位置、适配层也只接受 principalAngle = 0。
+    // 斜主轴（Iuv ≠ 0）没有输出位置。限制在换算公式本身——适配层自 v15 起
+    // 已能消费非零主轴（派生写 Iy/Iz/Iyz），所以不要把原因说成"适配层不支持"。
     if (
       spec?.kind === 'composite' &&
       section.principalAngle !== undefined &&

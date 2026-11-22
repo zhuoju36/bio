@@ -492,20 +492,29 @@ test(
 )
 
 test(
-  '真机验收：无 taper 构件的 IR 与位移逐位等于改造前（ee22405）基准',
+  '真机验收：无 taper 构件的位移/反力逐位等于改造前（ee22405）基准',
   { skip: FEMRS_SKIP },
   async (t) => {
-    // 基准值采集自改造前的提交 ee22405（同一份文档、同一内核），用于证明
-    // "只加了映射/变截面分支，常截面路径的 IR 与数值逐位没变"。
+    // 数值基准采集自改造前的提交 ee22405（同一份文档、同一内核），用于证明
+    // "只加了映射/变截面分支，常截面路径的数值逐位没变"。
+    //
+    // `inputHash` 已随派生指纹 v19 → v21 更新：v20 让 props 多出**只给验算用**的
+    // `WplU/WplV`（不影响刚度矩阵），v21 把等于缺省值的 P-Δ 参数归一化掉。
+    // 因此哈希不再等于 ee22405，但位移/反力仍必须逐位相同——只改 props 里
+    // 求解器不读的键，不该改变任何求解结果。
     const BASELINE = {
-      inputHash: '0645a452',
+      inputHash: 'e023f023',
       tipW: -0.019527962013295347,
       sumRz: 20_000,
     } as const
 
     const derived = deriveAnalysisModel(constantSectionCantilever())
     const actualHash = hashAnalysisModel(derived.model)
-    assert.equal(actualHash, BASELINE.inputHash, 'inputHash 变了说明常截面路径的 IR 变了')
+    assert.equal(
+      actualHash,
+      BASELINE.inputHash,
+      'inputHash 变了说明常截面路径的 IR 又变了（v19→v21 之后的基准）',
+    )
 
     const solver = createSolver()
     const result = await solver.solve(derived.model)

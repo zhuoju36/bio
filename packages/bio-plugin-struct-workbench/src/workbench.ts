@@ -848,6 +848,18 @@ export class StructWorkbench implements StructAnalysisService {
             '求解器没有返回 snapThroughSuspected（旧内核产物）。' +
             '不能把这份结果当作"已确认稳定"；请升级内核，或改用位移控制 / 屈曲分析复核。',
         )
+      } else if (nonlinear.instabilityDetected === undefined) {
+        // **部分未知**：`snapThroughSuspected === false` 只说明"加载中没换支"，
+        // 要判断"是否越过极限点"还得看 `instabilityDetected`（切线刚度是否出现
+        // 负主元）。缺这一项 = 未知，不能因为前一项是 false 就静默当成"没越过
+        // 极限点"——那正好把峰后段当成弹性段交出去。
+        analysisWarnings.push(
+          '内核只提供了部分稳定性诊断，无法确认是否越过极限点：' +
+            '求解器返回了 snapThroughSuspected=false（加载路径未换支），' +
+            '但没有返回 instabilityDetected（切线刚度是否出现负主元）。' +
+            '不能把这份结果当作"未越过极限点 / 仍在线性段"；' +
+            '请升级内核，或改用位移控制 / 屈曲分析复核承载力与稳定性。',
+        )
       } else if (nonlinear.instabilityDetected === true) {
         // 路径连续、没有换支（位移控制越过极限点后的峰后段）：结果可以返回，
         // 但必须告诉用户"这已经是峰后（软化/不稳定）构形"。

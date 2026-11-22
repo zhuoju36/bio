@@ -196,11 +196,18 @@ test('工作区列表包含旧版文档工作区（它是可点开的演示事�
  *    不改变静力平衡。反力若变了，说明有别的错，不能跟着改基准；
  *  - `inputHash` 全部改变：派生 props 新增 `nu`/`Asu`/`Asv`（即使材料没给 ν），
  *    IR 不再是旧字节。旧值对拍见下方 "As=∞ 复现迁移前的 Euler 基准" 用例。
+ *
+ * **基线再更新一次（派生指纹 v20/v21）**：
+ *  - v20：`WplU/WplV`（塑性截面模量，m³，几何量）进 props，供规范验算取
+ *    `M_p = W_pl·f_y` 的几何因子。它**不进刚度矩阵**，求解器不读；
+ *  - v21：P-Δ 参数等于缺省值（20 / 1e-6）时不再写进 IR（省略与显式缺省同哈希）。
+ *  这两项都只改变 IR 的"输入标识"，**位移/反力逐位未变**——若数值也变了，
+ *  说明改动动了物理，应查错而不是改基准。下面三个 inputHash 是 v21 实测值。
  */
 const BASELINES = [
   {
     workspace: 'portal-frame',
-    inputHash: '5ea8cbdc',
+    inputHash: 'c28aa44e',
     migratedFrom: undefined,
     cases: {
       恒载: { maxU: 1.0743182448e-3, sumRz: 60_000, sumRx: 0 },
@@ -210,7 +217,7 @@ const BASELINES = [
   },
   {
     workspace: 'cantilever',
-    inputHash: 'b4e44354',
+    inputHash: '0ee938ff',
     migratedFrom: undefined,
     cases: {
       端部荷载: { maxU: 8.9582222222e-3, sumRz: 20_000, sumRx: 0 },
@@ -220,7 +227,7 @@ const BASELINES = [
     // 旧版文档：实体编号与 v2 悬臂梁一致，所以升级后派生出的 IR 逐字节相同——
     // 连 inputHash 都必须相同；响应额外带 migratedFrom=1。
     workspace: 'cantilever-v1',
-    inputHash: 'b4e44354',
+    inputHash: '0ee938ff',
     migratedFrom: 1,
     cases: {
       端部荷载: { maxU: 8.9582222222e-3, sumRz: 20_000, sumRx: 0 },

@@ -23,7 +23,7 @@
 | 支座：沉降 | ✅ | `Support.settlement` → `setConstraint`；两跨梁中支座沉降反力 `−6EIδ/L³` 误差 `1.6e-16`；时程分析下显式拒绝 |
 | 单元端部释放 | ⚠️ | `hinge1/2` | 只支持球铰（释放 ry+rz） |
 | 单元偏心（刚域） | ❌ | 内核缺口 | 影响组合截面形心偏移 |
-| 线性 Link（零长度 6 自由度弹簧） | ✅ 内核 | `addLink(id,n1,n2,k1..k6)` 全局坐标；bio 侧尚未接文档字段 | Gap/Hook 等非线性 Link 另行 |
+| 线性 Link（零长度 6 自由度弹簧） | ✅ | `DocumentLink`（`positions` + `stiffness.k1..k6`）→ 派生 `link` 单元 → `addLink(id,n1,n2,k1..k6)`；全局坐标对角刚度，`k=0` = 该分量不连接 | 同坐标的零长度半刚性节点仍表达不了（派生按坐标容差合并结点，需把两端坐标错开 ~1 mm）；Gap/Hook 等非线性 Link 另行 |
 | 刚性楼板/隔板 | ❌ | `AnalysisAssumptions.rigidDiaphragm` 有字段无实现 | |
 | 变截面构件 | ✅ | 派生细分（`taper` 桩号 + `taperSegments`）：同形状插值尺寸后按形状公式算特性；跨形状插值特性并 warning；16 段误差 0.16% |
 | 楼层（Story） | ✅ | `bio-plugin-struct-multistory` | 分组种类 + 层指标 |
@@ -49,7 +49,7 @@
 | 时程 | ✅ | 文档层已可表达 `timeSeries`（`DocumentLoadCase.timeSeries` + `AnalysisConfig.timeHistory`）→ 派生进 IR → 内核 `solve_transient_js`；真机端到端：常值力 + 临界阻尼末态位移 = Timoshenko 静力解（相对误差 1.1e-9） |
 | 反应谱 | ❌ | 需内核 |
 | 几何非线性（大位移） | ✅ | `nonlinear-static`：**仅梁柱共旋**（`frame3d-corotational`）+ Newton；小位移一致性 6.1e-8、大位移双向误差 1.8e-4/3.1e-4（Bisshopp–Drucker）。**板/墙仍是线性壳**（内核 Newton 只调 tangent，`geometric_stiffness` 仅用于屈曲），派生会给 `shell-linear-in-nonlinear-static` warning |
-| 材料非线性 | ⚠️ 内核有 hex8_j2/truss_plastic | bio 未接 |
+| 材料非线性 | ✅ 梁柱集中塑性铰 | `DocumentMember.plasticHinge` → `nonlinear-static` + `frame3d-plastic`（双线性随动硬化，4 个标量铰）；只做**小位移**材料非线性，与共旋/P-Δ 互斥（见 §八）。内核另有 `hex8_j2`/`truss_plastic`，尚未接文档字段 |
 | 施工阶段分析 | ❌ | 内核无阶段 |
 
 ## 三、结果
@@ -87,7 +87,7 @@
 
 原有 1–7 项已全部完成（内核端力导出、面荷载接线、包络、导荷、自动组合、截面轴/偏心/弹簧/沉降、模态/屈曲/时程）。新的待办：
 
-1. **框架塑性**（集中塑性铰 / 材料非线性）—— 内核 `truss_plastic`/`hex8_j2` 之外，梁柱塑性尚未接
+1. ~~**框架塑性**（集中塑性铰 / 材料非线性）~~ ✅ 完成（`DocumentMember.plasticHinge` → `frame3d-plastic` + `nonlinear-static`；真机端到端按 `M = 1.5·M_y` 对拍弹塑性位移，见 §八）
 2. **弧长法 / 跳支跟踪** —— 越过极值点的后屈曲路径；现有 Newton 只能跟到失稳点
 3. ~~**P-Δ 二阶效应**~~ ✅ 完成（内核 `solvePDelta` + bio `p-delta` 分析类型）
    - 内核：线性单元 + 几何刚度迭代；放大系数 vs `1/(1−P/Pcr)` 误差 0.17% / 0.50% / 2.42%；`P>Pcr` 时 `converged=false` + `nearCritical=true`
@@ -109,10 +109,10 @@
 
 | 维度 | P-Δ（`p-delta`） | 几何非线性静力（`nonlinear-static`） |
 |---|---|---|
-| 单元 | 线性 `frame3d` / `shell4` / `link` | 共旋梁柱（`frame3d-corotational`）；板墙仍是线性壳 |
+| 单元 | 线性 `frame3d` / `shell4` / `link` | 共旋梁柱（`frame3d-corotational`）；声明了 `plasticHinge` 的构件用 `frame3d-plastic`（小位移材料非线性）；板墙仍是线性壳 |
 | 平衡位置 | 未变形构形（小转角线性化） | 变形后构形（Newton 迭代） |
 | 二阶效应来源 | 轴力折减横向刚度的 `K_g` | 大位移/大转角（P-δ + P-Δ + 变形后平衡） |
-| 端力口径 | 与线性相同（`frame3d` 局部 12 元组） | 全局节点分量（变形后构形） |
+| 端力口径 | 与线性相同（`frame3d` 局部 12 元组） | **共旋单元**：全局节点分量（变形后构形）；**集中塑性铰单元**：沿用 `frame3d` 的**局部** 12 元组（`CaseResult.localEndForces` 的 `bases/types` 逐单元标注） |
 | 可施加荷载 | 结点力、单元均布、壳面荷载、端部释放 | 仅结点集中力（无自重、无 udl、无释放） |
 | 代价 | 线性解 + 2–6 轮回代 | 增量 Newton，可能不收敛/跳支 |
 | 失效标记 | `converged=false` / `nearCritical=true` | `snapThroughSuspected` / `instabilityDetected` |
@@ -140,9 +140,11 @@
 | 双线性随动硬化（`α` 缺省 0.02） | `Iyz ≠ 0`（斜交截面）、刚域偏心 |
 | 与 P-Δ **互斥**：`p-delta` 下塑性铰被忽略并 warning | 分布荷载/自重/质量（内核返回零） |
 
-**容量来源**：`M_y = W_pl·f_y`。`W_pl` 已由截面注册表给出（`WplU/WplV`，几何量），
-`f_y` 属规范插件（材料不带强度）。文档字段 `plasticHinge.{i,j}.{my,mz}` 是**结果量**，
-由规范插件算好后写入——文档层不实现规范公式（ADR-0018）。
+**容量来源**：`M_y = W_pl·f_y`。`W_pl` 由截面注册表算出（`WplU/WplV`，m³，几何量）
+并已经**派生写进单元 `props.WplU/WplV`**：显式 `SectionProperties.WplU/WplV` 给出时
+原样转写（`properties` 权威），否则由形状公式给出；组合截面没有单一定义的塑性中性轴，
+注册表显式不给。`f_y` 属规范插件（材料不带强度）。文档字段
+`plasticHinge.{i,j}.{my,mz}` 是**结果量**，由规范插件算好后写入——文档层不实现规范公式（ADR-0018）。
 
 **已知限制**：
 

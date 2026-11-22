@@ -1676,6 +1676,8 @@ function nonlinearResult(
     readonly instabilityWarning?: string
     /** true = 模拟稳定性诊断之前的旧内核：四个稳定性字段全缺。 */
     readonly legacyKernel?: boolean
+    /** true = 模拟"只给了部分诊断"的内核：有 snapThroughSuspected，缺 instabilityDetected。 */
+    readonly partialStability?: boolean
   } = {},
 ): SolveResult {
   const converged = overrides.converged ?? true
@@ -1691,7 +1693,11 @@ function nonlinearResult(
       : {
           negativePivots:
             overrides.negativePivots ?? Array.from({ length: 10 }, () => 0),
-          instabilityDetected: overrides.instabilityDetected ?? false,
+          // partialStability 时故意**不给** instabilityDetected：模拟内核只提供
+          // 部分稳定性诊断（snapThroughSuspected 有、instabilityDetected 缺）。
+          ...(overrides.partialStability === true
+            ? {}
+            : { instabilityDetected: overrides.instabilityDetected ?? false }),
           snapThroughSuspected: overrides.snapThroughSuspected ?? false,
           ...(overrides.instabilityWarning === undefined
             ? {}
@@ -1762,8 +1768,8 @@ test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只�
     ['frame3d-corotational'],
     'nonlinear-static 必须派生共旋单元（线性 frame3d 会把大位移算成线性解）',
   )
-  // 指纹已升到 v19：文档层塑性铰进入派生（frame3d-plastic），旧缓存必须失效。
-  assert.equal(run.derivedFingerprint, 'default/v19')
+  // 指纹已升到 v20：v19 = 塑性铰进入派生，v20 = 塑性截面模量进入 props。
+  assert.equal(run.derivedFingerprint, 'default/v21')
 })
 
 test('run：nonlinear-static 带 2 条组合且不传 caseName → skippedCombinations 两条、不交给求解器', async () => {
@@ -1911,6 +1917,38 @@ test('run：nonlinear-static 旧内核缺 snapThroughSuspected → warnings 显�
   assert.equal(resultChanged.length, 1)
 })
 
+test('run：nonlinear-static 只给部分稳定性诊断 → warning 说明"无法确认是否越过极限点"', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver({
+    solverId: 'nonlinear-solver',
+    supportedTypes: ['frame3d-corotational'],
+    supportedAnalysisTypes: ['linear', 'nonlinear-static'],
+    // 部分诊断：snapThroughSuspected=false（未换支）但缺 instabilityDetected
+    //（不知道切线刚度有没有出现负主元）。不能把"没换支"当成"没越过极限点"。
+    solve: async () => nonlinearResult('nonlinear-solver', { partialStability: true }),
+  })
+  solvers.register(solver)
+  workbench.open(nonlinearDocument())
+
+  const run = await workbench.run()
+
+  assert.ok(run.result.nonlinear !== undefined)
+  assert.equal(run.result.nonlinear.snapThroughSuspected, false)
+  assert.equal(
+    run.result.nonlinear.instabilityDetected,
+    undefined,
+    '缺字段保持未知，不能折成 false',
+  )
+  assert.equal(run.warnings?.length, 1)
+  assert.match(run.warnings?.[0] ?? '', /部分稳定性诊断/)
+  assert.match(run.warnings?.[0] ?? '', /无法确认是否越过极限点/)
+  assert.match(run.warnings?.[0] ?? '', /instabilityDetected/)
+  // 不能把"未知"写成峰后/越过极限点的结论，也不能静默当安全。
+  assert.doesNotMatch(run.warnings?.[0] ?? '', /已越过极限点/)
+  // 未知不是失败：结果仍返回并缓存，但警告必须随结果一起出现。
+  assert.equal(resultChanged.length, 1)
+})
+
 test('run：nonlinear-static 但求解器没返回 nonlinear 字段 → 显式失败（契约不一致）', async () => {
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver({
@@ -2049,7 +2087,7 @@ test('run：p-delta 走同一条管线，返回 pDelta、cases 只有一条参�
     'P-Δ 的几何刚度由求解器迭代，不派生共旋单元',
   )
   assert.equal(passed.analysisOptions, undefined, '缺省参数由求解器按 DEFAULT_PDELTA 给')
-  assert.equal(run.derivedFingerprint, 'default/v19')
+  assert.equal(run.derivedFingerprint, 'default/v21')
 })
 
 test('run：p-delta 带 2 条组合 → skippedCombinations 两条、组合不交给求解器', async () => {
