@@ -343,6 +343,7 @@ test('derivedModel：纯读出口——现算、不发事件、不进命令栈�
   assert.ok(store !== undefined)
 
   const commandsBefore = store.commands.size
+  const storeDerivedBefore = store.derived
   const documentBefore = workbench.document()
   const documentEventsBefore = documentChanged.length
   const resultEventsBefore = resultChanged.length
@@ -353,6 +354,7 @@ test('derivedModel：纯读出口——现算、不发事件、不进命令栈�
   assert.ok(derived.fingerprint.length > 0, '必须带派生规则指纹')
 
   assert.equal(store.commands.size, commandsBefore, '只读出口不得进命令栈')
+  assert.equal(store.derived, storeDerivedBefore, '只读出口不得刷新 store 的派生缓存')
   assert.deepEqual(workbench.document(), documentBefore, '只读出口不得改文档')
   assert.equal(documentChanged.length, documentEventsBefore, '只读出口不得发文档事件')
   assert.equal(resultChanged.length, resultEventsBefore, '只读出口不得发结果事件')

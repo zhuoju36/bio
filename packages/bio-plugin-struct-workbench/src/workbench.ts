@@ -34,7 +34,7 @@ import type {
   StructSolverRegistry,
   StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import { StructModelStore, deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
 import type { DerivationResult } from '@zhuoju36/bio-struct-model'
 
 import type {
@@ -249,13 +249,13 @@ export class StructWorkbench implements StructAnalysisService {
   /**
    * 当前文档的派生结果（只读出口）。
    *
-   * **不缓存**：每次都调用 `store.derive()` 重算。派生是纯函数，重算的结果与
-   * 缓存命中完全一致，但少一份"缓存何时失效"的状态——这条出口本来就是为了
-   * 让只读调用方不必关心失效标记。
+   * **不缓存**：每次都用 `deriveAnalysisModel(snapshot(), rules)` 现算。
+   * 派生是纯函数，重算的结果与缓存命中完全一致，但少一份"缓存何时失效"的状态
+   * ——这条出口本来就是为了让只读调用方不必关心失效标记。
    *
-   * **不改服务状态**：不写 `#derived` / `#derivedDirty`、不发事件。
-   * `store.derive()` 自身会刷新它的 `derived` 与依赖图（派生契约如此），
-   * 但不碰文档、不进命令栈——调用前后 `snapshot()` 与 `commands.size` 都不变。
+   * **不写 store 状态**：刻意不调 `store.derive()`——那条路会刷新 store 的
+   * `derived` 缓存与依赖图。这里直接调纯派生函数，store 的文档、命令栈、
+   * 派生缓存、依赖图都不变，也不发事件。
    *
    * 派生失败时不抛：未打开文档或派生不出来（悬空引用、缺截面、几何退化）
    * 都返回 `undefined`。只读查询不该因为"当前文档坏到派生不了"而把调用方炸掉，
@@ -264,8 +264,8 @@ export class StructWorkbench implements StructAnalysisService {
   derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined {
     if (this.#store === undefined) return undefined
     try {
-      // 刻意不走 `#currentDerived()`：那条路会写缓存（`#derived` / `#derivedDirty`）。
-      const derived = this.#store.derive()
+      // 纯派生：不经过 `store.derive()`（它会写派生缓存并重建依赖图）。
+      const derived = deriveAnalysisModel(this.#store.snapshot(), this.#store.rules)
       return { model: derived.model, fingerprint: derived.fingerprint }
     } catch {
       return undefined
