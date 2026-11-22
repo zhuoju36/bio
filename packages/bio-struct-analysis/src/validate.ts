@@ -1,4 +1,9 @@
 import { ANALYSIS_TYPES, SPECTRUM_METHODS } from './document.ts'
+import {
+  SHELL4_COROTATIONAL_ELEMENT_TYPE,
+  SHELL4_ELEMENT_TYPE,
+  isShellElementType,
+} from './element-types.ts'
 import { TEMPERATURE_ELEMENT_TYPES } from './model.ts'
 import type {
   AnalysisElement,
@@ -525,7 +530,7 @@ export function validateAnalysisModel(
 
     checkTemperatureLoads(loadCase, declaredType, elementIds, elementById, add)
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
-    checkNonlinearLoadCase(loadCase, declaredType, add)
+    checkNonlinearLoadCase(loadCase, declaredType, elementById, add)
     checkPDeltaLoadCase(loadCase, declaredType, add)
   }
   // ── 时程结果的内存预算 ──────────────────────────────────────────
@@ -1743,8 +1748,11 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
  *
  * ## 单元类型
  *
- * 内核 `set_temperature` 只对 frame2d / frame3d / shell4 有实现；bio 会派生出
- * 的是 frame3d / shell4（{@link TEMPERATURE_ELEMENT_TYPES}）。其它类型显式拒绝。
+ * 内核 `set_temperature` 只对 frame2d / frame3d / **线性** shell4 有实现；bio 会
+ * 派生出的是 frame3d / shell4（{@link TEMPERATURE_ELEMENT_TYPES}）。
+ * 其它类型显式拒绝；其中**共旋壳**（`shell4-corotational`）单独给文案——
+ * 它在 nonlinear-static / arc-length 下替换线性壳，用户很容易以为"壳都支持温度"，
+ * 实际原因是共旋框架下温度自由曲率的客观性未实现（内核 NOT_IMPLEMENTED）。
  *
  * ## 截面高度
  *
@@ -1832,7 +1840,21 @@ function checkTemperatureLoads(
     const typeSupportsTemperature = (TEMPERATURE_ELEMENT_TYPES as readonly string[]).includes(
       element.type,
     )
-    if (!typeSupportsTemperature) {
+    if (element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id) {
+      // 单独一条而不是并进通用文案：共旋壳与线性壳看起来只差"几何非线性"，
+      // 用户很容易以为"壳都支持温度"。真正的原因是**共旋框架**——温度自由曲率
+      // 在当前构形下的客观性未实现（内核 NOT_IMPLEMENTED），与"板墙能不能有温度"
+      // 是两件事。解除条件是"改用 linear 分析（板墙派生线性 shell4）"。
+      add(
+        'temperature-element-unsupported',
+        `${label} 的单元 ${elementId} 是共旋壳（${SHELL4_COROTATIONAL_ELEMENT_TYPE.id}）：` +
+          '**共旋壳不支持温度荷载**——内核 setShellTemperature / setElementTemperature ' +
+          '对共旋框架显式报 NOT_IMPLEMENTED（温度自由曲率在当前构形下的客观性未实现）。' +
+          '静默忽略会让"加了温度"与"没加"结果完全一样。' +
+          '请在 linear 分析中施加温度（板 / 墙会派生线性 shell4），或从该工况删除温度荷载。',
+        elementId,
+      )
+    } else if (!typeSupportsTemperature) {
       add(
         'temperature-element-unsupported',
         `${label} 的单元 ${elementId}（${element.type}）没有温度状态量：` +
@@ -1914,22 +1936,29 @@ function checkTemperatureLoads(
  * 共旋单元路径下**载荷工况**的能力边界：自重与单元均布荷载。
  *
  * 内核的非线性路径（`solveNonlinear`）与弧长路径（`solveArcLength`）都没有重力项，
- * 共旋单元的 `addFrame3DCorotational` 对非零 udl 直接报 `NOT_IMPLEMENTED`。
+ * 共旋**梁柱**单元的 `addFrame3DCorotational` 对非零 udl 直接报 `NOT_IMPLEMENTED`。
  * 两条都必须在这里拦下：
  *
  *  - `gravity ≠ 0` → **error**：自重会被**静默丢掉**（结果看起来完整、实际少了
  *    这部分荷载），而自重往往是非线性 / 弧长分析的主要荷载。折算成等效结点力是
  *    工程上可解释的做法，但必须由调用方显式完成，不能让适配层假装做了；
- *  - `elementLoads` 非空 → **error**：共旋单元没有分布荷载入口。派生层在这两类
- *    分析下不会产出 `elementLoads`，所以走到这里说明 IR 是手写/外部拼装的；
- *    静默忽略会让"施加了均布荷载"与"没施加"结果一样。
+ *  - `elementLoads` → **error**，但**逐单元判类型**：只有共旋壳
+ *    （`shell4-corotational`）有面荷载入口（膜荷载 + `pressure`，与线性壳同一套），
+ *    共旋梁柱 / 桁架 / 集中塑性铰没有分布荷载入口。老版本这里对任何
+ *    `elementLoads` 都报错——那会让"四边简支板受压力"的非线性模型无法求解
+ *    （派生层把面荷载写成壳的 `ElementLoad`），而内核其实完全支持它。
+ *
+ * 为什么按**目标单元的类型**判，而不是按"分量有几个"判：判定的是"这个单元有没有
+ * 荷载入口"，那是单元类型的属性；用分量个数猜会把壳的三分量误判成梁的 udl。
  *
  * 空数组不算：`elementLoads: []` 是"声明了这个字段但没有荷载"，
- * 与"没有该字段"语义相同，不拦。
+ * 与"没有该字段"语义相同，不拦。引用不存在单元的条目已由 `element-missing`
+ * 报过，这里跳过（不必再叠一条口径不同的错）。
  */
 function checkNonlinearLoadCase(
   loadCase: NonNullable<AnalysisModel['loadCases']>[number],
   declaredType: string | undefined,
+  elementById: ReadonlyMap<number, AnalysisElement>,
   add: AddIssue,
 ): void {
   const path = corotationalPathOf(declaredType)
@@ -1940,22 +1969,32 @@ function checkNonlinearLoadCase(
     add(
       'loadcase-gravity-in-nonlinear',
       `工况「${loadCase.name}」在${label}分析中带 gravity=${gravity}：` +
-        '内核的非线性 / 弧长求解没有重力项，共旋单元也不接受 density，' +
+        '内核的非线性 / 弧长求解没有重力项（单元再带 density 也不会被折算成节点力），' +
         '自重会被**静默丢弃**（结果看起来完整、实际少了这部分荷载）。' +
         '请把自重折算成等效结点力（用 addLoad 的集中力写入工况的 forces），' +
         '或把 gravity 置 0 后重算。',
       loadCase.name,
     )
   }
-  if ((loadCase.elementLoads?.length ?? 0) > 0) {
+  // 非壳单元的单元荷载在这些路径上没有入口：逐条报告**首个**违规条目，
+  // 点明是哪个单元、哪种类型（同工况的其余条目原因相同，逐条重复只会淹没信息）。
+  for (const elementLoad of loadCase.elementLoads ?? []) {
+    const element = elementById.get(elementLoad.element)
+    if (element === undefined) continue
+    if (isShellElementType(element.type)) continue
     add(
       'loadcase-element-loads-in-nonlinear',
-      `工况「${loadCase.name}」给了单元均布荷载 elementLoads，但${label}只支持结点集中荷载：` +
-        '内核的共旋单元（addFrame3DCorotational）对非零 udl 直接报 NOT_IMPLEMENTED，' +
-        '非线性 / 弧长求解也没有 udl 的等效节点荷载入口。这些均布荷载会被**忽略**（不会报错）。' +
-        '请把均布荷载折算成等效结点力（两端剪力 + 端弯矩）写入 forces，或改用 linear 分析。',
-      loadCase.name,
+      `工况「${loadCase.name}」给单元 ${element.id}（${element.type}）挂了单元荷载，` +
+        `但${label}里只有共旋壳（${SHELL4_COROTATIONAL_ELEMENT_TYPE.id} / ` +
+        `${SHELL4_ELEMENT_TYPE.id}）有面荷载入口：` +
+        '共旋梁柱 / 桁架 / 集中塑性铰都没有分布荷载状态量（内核 addFrame3DCorotational ' +
+        '对非零 udl 直接报 NOT_IMPLEMENTED，非线性 / 弧长求解也没有 udl 的等效节点荷载入口）。' +
+        '这些荷载会被**忽略**（不会报错）。' +
+        '请把梁上的均布荷载折算成等效结点力（两端剪力 + 端弯矩）写入 forces，或改用 linear 分析；' +
+        '壳上的面荷载可以保留（派生为 shell4-corotational 后按膜荷载 + 压力施加）。',
+      element.id,
     )
+    return
   }
 }
 
