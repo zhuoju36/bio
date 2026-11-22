@@ -1073,6 +1073,24 @@ export type Load = NodalLoad | LineLoad | SurfaceLoad
  * 种类属于**荷载样式**而不是工况：`dead` / `live` / `wind` 描述的是
  * "这组荷载本身是什么"，同一组恒载样式可以在恒载工况、标准组合工况里
  * 按不同系数复用（SAP2000/ETABS 的 `Load Pattern → Load Case → Combination`）。
+ *
+ * ## 当前实现状态
+ *
+ * 八种 kind **全部保留**：后四种是未来能力的占位，删掉会让文档无法表达
+ * "我要做温度但还没做"。拒绝落在**校验层**（`validateProjectDocument`），
+ * 不在类型层——类型层删值等于连"记录意图"都做不到。
+ *
+ * | `kind` | 派生机制 | 被工况引用时 |
+ * |---|---|---|
+ * | `dead` / `live` / `wind` / `snow` | 有：结点力 / 线荷载 / 面荷载 | 正常参与计算 |
+ * | `seismic` | 仅等效：可用 `NodalLoad` 手动施加等效地震力（如底部剪力法） | **warning** `pattern-kind-seismic-manual-only`（没有反应谱 / 时程地面运动） |
+ * | `temperature` | 无：温度产生的是**约束应变**，需要热膨胀本构 | **error** `pattern-kind-not-implemented` |
+ * | `prestress` | 无：需要初应变 / 索单元 | **error** `pattern-kind-not-implemented` |
+ * | `moving` | 无：需要影响线 / 移动荷载工况 | **error** `pattern-kind-not-implemented` |
+ *
+ * **未被任何工况引用的样式不报**：它不进入派生，用户可以先建样式、后接工况；
+ * 拦下来只会让"正在编辑"的文档无谓地打不开。一旦被工况引用就意味着会参与计算，
+ * 此时把 `temperature` 当外力施加，结果会"看起来正常、物理是错的"。
  */
 export const LOAD_CASE_KINDS = [
   'dead',
