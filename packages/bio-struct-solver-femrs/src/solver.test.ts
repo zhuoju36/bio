@@ -3853,7 +3853,7 @@ test('P-Δ：分派到 solvePDelta，端力口径与线性相同（bases=local�
   const caseResult = result.cases['恒载']!
   assert.ok(caseResult.displacements !== undefined)
   assert.ok(caseResult.reactions !== undefined)
-  // 端力与线性路径同口径：frame3d 是**局部** 12 元组（不是 nonlineard 的全局分量）。
+  // 端力与线性路径同口径：frame3d 是**局部** 12 元组（不是非线性路径的全局分量）。
   assert.deepEqual(caseResult.localEndForces?.bases, ['local'])
   assert.deepEqual(caseResult.localEndForces?.types, ['frame3d'])
   assert.deepEqual(caseResult.localEndForces?.elementIds, Uint32Array.from([1]))
