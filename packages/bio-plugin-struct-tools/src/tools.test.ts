@@ -353,10 +353,25 @@ interface EndForceExtremum {
   readonly unit: string
 }
 
+/** 弹簧反力极值：值（带符号）+ 结点 + 分量 + 单位。 */
+interface SpringExtremum {
+  readonly value: number
+  readonly node?: number
+  readonly component: number
+  readonly unit: string
+}
+
+/** 弹簧反力摘要：参与受力的自由度个数 + 绝对值最大者（全 0 时没有 max）。 */
+interface SpringSummary {
+  readonly max?: SpringExtremum
+  readonly activeCount: number
+}
+
 interface RunCase {
   readonly caseName: string
   readonly maxDisplacement?: ExtremumPair
   readonly maxReaction?: ExtremumPair
+  readonly spring?: SpringSummary
   readonly maxBendingMoment?: EndForceExtremum
   readonly maxAxialForce?: EndForceExtremum
   readonly note?: string
@@ -704,6 +719,218 @@ test('struct.run：事故性的缺数组/非有限值给出 note，而不是抛�
   const empty = value.cases.find((item) => item.caseName === '空数组')
   assert.ok(empty !== undefined)
   assert.match(empty.note ?? '', /数组为空/)
+})
+
+/* ────────────────────────── struct.run：弹簧反力摘要 ────────────────────────── */
+
+/** 结果数组的零值夹具（只测弹簧时让位移/反力保持"有数组且为零"）。 */
+function zeros(length: number): Float64Array {
+  return new Float64Array(length)
+}
+
+test('struct.run：弹簧反力按 |k·u| 取最大（符号保留），带结点/分量/单位', async () => {
+  // 3 个结点 × 6 自由度：node1/comp2 = 3000 N、node3/comp2 = −8000 N（结构→地面）。
+  const springForces = zeros(18)
+  springForces[2] = 3000
+  springForces[14] = -8000
+  const run = fakeRun(6, {
+    恒载: { displacements: zeros(18), reactions: zeros(18), springForces },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  // 值保留符号（= k·u），位置换成"结点序号 + 结点内分量"，单位随分量走。
+  assert.deepEqual(item.spring, {
+    max: { value: -8000, node: 3, component: 2, unit: 'N' },
+    activeCount: 2,
+  })
+  assert.equal(item.note, undefined, '有非零弹簧力时不该有 note')
+})
+
+test('struct.run：平动分量为 N、转动分量为 N·m（单位由结点内 component 决定）', async () => {
+  const translation = zeros(12)
+  translation[2] = 1000 // node1 / comp2（平动）
+  translation[8] = -500 // node2 / comp2（平动）
+  const rotation = zeros(12)
+  rotation[2] = 1000 // node1 / comp2（平动）
+  rotation[10] = -5000 // node2 / comp4（转动 ry）
+  const run = fakeRun(6, {
+    平动: { displacements: zeros(12), reactions: zeros(12), springForces: translation },
+    转动: { displacements: zeros(12), reactions: zeros(12), springForces: rotation },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const translationCase = value.cases.find((item) => item.caseName === '平动')
+  const rotationCase = value.cases.find((item) => item.caseName === '转动')
+  assert.ok(translationCase !== undefined && rotationCase !== undefined)
+
+  assert.deepEqual(translationCase.spring?.max, {
+    value: 1000,
+    node: 1,
+    component: 2,
+    unit: 'N',
+  })
+  // 转动自由度的力是力矩：component>=3 → N·m（与 Support.springs 的 6 分量约定一致）。
+  assert.deepEqual(rotationCase.spring?.max, {
+    value: -5000,
+    node: 2,
+    component: 4,
+    unit: 'N·m',
+  })
+  assert.equal(translationCase.spring?.activeCount, 2)
+  assert.equal(rotationCase.spring?.activeCount, 2)
+})
+
+test('struct.run：模型里没有弹簧（springForces 全 0）→ activeCount 0、不给 max', async () => {
+  const run = fakeRun(6, {
+    空弹簧: {
+      displacements: zeros(12),
+      reactions: zeros(12),
+      springForces: zeros(12),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  // 全 0 是**结论**（没有参与受力的弹簧自由度），不是"给不出"：给 activeCount、不给 max。
+  assert.deepEqual(item.spring, { activeCount: 0 })
+  assert.equal(item.spring?.max, undefined)
+  assert.equal(item.note, undefined, '全 0 不需要 note')
+  assert.equal(
+    JSON.stringify(value).includes('没有弹簧'),
+    false,
+    '全 0 用 activeCount:0 表达；不能让"缺字段"与"没有弹簧"在文案上混掉',
+  )
+})
+
+test('struct.run：缺 springForces → 没有 spring 字段，且 note 不提"没有弹簧"', async () => {
+  // DEFAULT_CASES 来自替身求解器：它没有导出 springForces（旧产物/替身模块的缺省）。
+  const harness = createHarness()
+  harness.analysis.open(beamDocument())
+
+  const value = asRun(okValue(await call(harness.tools, 'struct.run', {}), 'struct.run'))
+  assert.ok(value.cases.length > 0)
+  for (const item of value.cases) {
+    // 缺字段 = 求解器没给：整个 spring 字段缺省（这样调用方能与 activeCount:0 区分）。
+    assert.equal('spring' in item, false, `工况 ${item.caseName} 不应有 spring 字段`)
+    assert.equal(
+      (item.note ?? '').includes('弹簧'),
+      false,
+      `工况 ${item.caseName} 的 note 不能把"求解器没给"写成"没有弹簧"：${item.note}`,
+    )
+  }
+  assert.equal(value.note.includes('没有弹簧'), false)
+})
+
+test('struct.run：springForces 长度不是 dofs 的整数倍时不给摘要并说明（不按错位下标标 node）', async () => {
+  const run = fakeRun(6, {
+    畸形: {
+      displacements: zeros(6),
+      reactions: zeros(6),
+      springForces: new Float64Array([0, 100, 0, 0]),
+    },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.spring, undefined, '分块会错位时整项不给')
+  assert.match(item.note ?? '', /弹簧反力/)
+  assert.match(item.note ?? '', /不是每结点自由度 dofs=6 的整数倍/)
+  assert.equal(item.note?.includes('没有弹簧'), false)
+})
+
+test('struct.run：弹簧反力含 NaN 时不给摘要（不把坏结果洗成"最大值为 0"）', async () => {
+  const springForces = zeros(12)
+  springForces[2] = 5000
+  springForces[8] = Number.NaN
+  const run = fakeRun(6, {
+    异常: { displacements: zeros(12), reactions: zeros(12), springForces },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.equal(item.spring, undefined)
+  assert.match(item.note ?? '', /非有限值/)
+})
+
+test('struct.run：组合结果按系数叠加后的 springForces 摘要正确', async () => {
+  // 与适配层口径一致：springForces 按组合系数线性叠加（solver.ts 已实现）。
+  const dead = zeros(12)
+  dead[2] = 1000 // node1 / comp2
+  const wind = zeros(12)
+  wind[8] = -2000 // node2 / comp2
+  wind[10] = 300 // node2 / comp4（转动）
+  const combined = zeros(12)
+  for (let position = 0; position < combined.length; position++) {
+    combined[position] = 1.2 * (dead[position] ?? 0) + 1.4 * (wind[position] ?? 0)
+  }
+  const run = fakeRun(6, {
+    恒载: { displacements: zeros(12), reactions: zeros(12), springForces: dead },
+    风载: { displacements: zeros(12), reactions: zeros(12), springForces: wind },
+    基本组合: { displacements: zeros(12), reactions: zeros(12), springForces: combined },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const combination = value.cases.find((item) => item.caseName === '基本组合')
+  assert.ok(combination !== undefined)
+
+  // 叠加后：node1/comp2=1200、node2/comp2=−2800、node2/comp4=420。
+  assert.deepEqual(combination.spring, {
+    max: { value: -2800, node: 2, component: 2, unit: 'N' },
+    activeCount: 3,
+  })
+})
+
+test('struct.run：dofs=3（只平动）的弹簧分量 2 单位仍是 N，不误判成转动', async () => {
+  // 2 个结点 × 3 自由度：node1/comp2 = 100 N、node2/comp2 = −200 N。
+  const springForces = new Float64Array([0, 0, 100, 0, 0, -200])
+  const run = fakeRun(3, {
+    恒载: { displacements: new Float64Array(6), reactions: new Float64Array(6), springForces },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+
+  assert.deepEqual(item.spring, {
+    max: { value: -200, node: 2, component: 2, unit: 'N' },
+    activeCount: 2,
+  })
+})
+
+test('struct.run：渲染文本带出弹簧反力（结点/分量/单位/参与自由度数）', async () => {
+  const springForces = zeros(12)
+  springForces[8] = -8000 // node2 / comp2
+  springForces[2] = 1000 // node1 / comp2
+  const run = fakeRun(6, {
+    恒载: { displacements: zeros(12), reactions: zeros(12), springForces },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, true)
+  if (!outcome.ok) return
+  const text = outcome.content
+    .map((content) => (content.type === 'text' ? content.text : ''))
+    .join('\n')
+  assert.match(text, /弹簧 -8000 N/)
+  assert.match(text, /结点 2 分量 2/)
+  assert.match(text, /参与 2 个自由度/)
 })
 
 /* ────────────────────────── struct.run：端力摘要 ────────────────────────── */

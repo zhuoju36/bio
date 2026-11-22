@@ -22,6 +22,7 @@ import type {
   MaterialDef,
   ProjectDocument,
   SectionDef,
+  SixDof,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
@@ -209,10 +210,22 @@ interface RunCase {
   readonly caseName: string
   readonly maxDisplacement?: ExtremumPair
   readonly maxReaction?: ExtremumPair
+  readonly spring?: SpringSummary
   readonly maxBendingMoment?: EndForceExtremum
   readonly maxAxialForce?: EndForceExtremum
   /** 给不出端力极值时的原因（缺端力 / 全部单元都不能按局部 12 元组解释）。 */
   readonly elementForcesNote?: string
+}
+
+/** 弹簧反力摘要：参与受力的自由度个数 + 绝对值最大者（全 0 时没有 max）。 */
+interface SpringSummary {
+  readonly max?: {
+    readonly value: number
+    readonly node?: number
+    readonly component: number
+    readonly unit: string
+  }
+  readonly activeCount: number
 }
 
 /** 工具输出的端力极值：值 + 12 元组下标 + 单元 id + 单位。 */
@@ -686,6 +699,348 @@ test(
         )
       })
 
+    } finally {
+      await toolsPlugin.dispose()
+      await femrs.dispose()
+      await workbench.dispose()
+    }
+  },
+)
+
+/* ───────────────────── 真机：弹簧支座反力 → struct.run 摘要 ───────────────────── */
+
+/** 悬臂梁端部弹簧支座（文档层 `preset: 'spring'`）。 */
+function springSupport(
+  id: number,
+  member: number,
+  end: 'i' | 'j',
+  springs: SixDof,
+): Support {
+  return { id, target: { kind: 'member-end', member, end }, preset: 'spring', springs }
+}
+
+/** 端部竖向弹簧的悬臂梁（L=6 m，固定端在 i、弹簧在 j）。 */
+const SPRING_CANTILEVER_L = 6
+const SPRING_CANTILEVER_KZ = 2e5
+const SPRING_CANTILEVER_KTHETA = 1e6
+
+/**
+ * 悬臂梁 + 端部弹簧支座：两个工况 + 一个跨工况组合。
+ *
+ * 与 `bio-struct-solver-femrs` 的弹簧真机用例同一份力学模型，但走完整文档链路
+ * （文档 → 检查 → 派生 → 求解 → 工具摘要），证明 `springForces` 真能流到工具输出。
+ */
+function springCantileverDocument(springs: SixDof): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '悬臂梁端部弹簧（struct-tools 真机集成）',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 12,
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        name: 'B1',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [SPRING_CANTILEVER_L, 0, 0],
+        ],
+      },
+    ],
+    sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }],
+    groups: [],
+    supports: [support(4, 1, 'i'), springSupport(5, 1, 'j', springs)],
+    patterns: [
+      {
+        id: 10,
+        name: '恒载',
+        kind: 'dead',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+      },
+      {
+        id: 11,
+        name: '风载',
+        kind: 'wind',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -500 } }],
+      },
+    ],
+    loadCases: [
+      { id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
+      { id: 11, name: '风载', patterns: [{ patternId: 11, factor: 1 }] },
+    ],
+    loadCombinations: [
+      {
+        id: 9,
+        name: '基本组合',
+        kind: 'fundamental',
+        factors: [
+          { caseId: 10, factor: 1.2 },
+          { caseId: 11, factor: 1.4 },
+        ],
+      },
+    ],
+    analysisConfig: {
+      type: 'linear',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+  }
+}
+
+/**
+ * 独立重算弹簧反力摘要（第二份算法，与工具实现无关），用来对拍。
+ *
+ * 规则与契约一致：绝对值最大者保留符号；结点 = `⌊下标 / dofs⌋ + 1`、
+ * 分量 = `下标 % dofs`；分量 < 3 单位 N、否则 N·m；全 0 → activeCount 0 且无 max。
+ */
+function expectedSpringSummary(
+  values: Float64Array | undefined,
+  dofs: number,
+): SpringSummary | undefined {
+  if (values === undefined) return undefined
+  let max: { value: number; position: number } | undefined
+  let activeCount = 0
+  for (let position = 0; position < values.length; position++) {
+    const value = values[position]
+    if (value === undefined || !Number.isFinite(value) || value === 0) continue
+    activeCount += 1
+    if (max === undefined || Math.abs(value) > Math.abs(max.value)) {
+      max = { value, position }
+    }
+  }
+  if (max === undefined) return { activeCount: 0 }
+  const component = max.position % dofs
+  return {
+    max: {
+      value: max.value,
+      node: Math.floor(max.position / dofs) + 1,
+      component,
+      unit: component < 3 ? 'N' : 'N·m',
+    },
+    activeCount,
+  }
+}
+
+test(
+  '真机：平动弹簧支座 → struct.run 的 spring.max = k·u（N），node/component 指向端部',
+  { skip: SKIP },
+  async (t) => {
+    const modulePath = FEMRS_PATH
+    if (modulePath === undefined) {
+      t.skip('未找到 femrs 产物')
+      return
+    }
+
+    const ctx = new Context()
+    await ctx.plugin(BioService)
+    const workbench = await ctx.plugin(structWorkbenchPlugin)
+    const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: modulePath })
+    const toolsPlugin = await ctx.plugin(StructToolsPlugin)
+
+    try {
+      ctx.structAnalysis.open(springCantileverDocument([0, 0, SPRING_CANTILEVER_KZ, 0, 0, 0]))
+      assert.equal(ctx.structAnalysis.check().ok, true, '弹簧悬臂梁文档不应有 error 级问题')
+
+      const runValue = outcomeValue(
+        await runTool(ctx.bio.tools.get('struct.run')!, {}, AGENT),
+        'struct.run',
+      ) as RunOutput
+      const run = ctx.structAnalysis.result()
+      assert.ok(run !== undefined, 'struct.run 之后应有结果')
+      assert.equal(run.dofs, 6)
+
+      const derived = ctx.structAnalysis.derivedModel()?.model
+      assert.ok(derived !== undefined, '应能拿到派生 IR')
+      // 端部结点：坐标 (L, 0, 0)。不用"数组下标反推结点"来断言，避免自证。
+      const tip = derived.nodes.find(
+        (node) =>
+          Math.abs(node.coords[0] - SPRING_CANTILEVER_L) < 1e-9 &&
+          Math.abs(node.coords[1]) < 1e-9 &&
+          Math.abs(node.coords[2]) < 1e-9,
+      )
+      assert.ok(tip !== undefined, '派生模型应有端部结点')
+      const tipPosition = (tip.id - 1) * run.dofs + 2
+
+      for (const caseName of ['恒载', '风载']) {
+        const raw = run.result.cases[caseName]
+        assert.ok(raw !== undefined, `结果里应有工况 ${caseName}`)
+        const rawSpring = raw.springForces
+        assert.ok(rawSpring !== undefined, `${caseName} 必须透出 springForces（真机）`)
+        const displacement = raw.displacements?.[tipPosition]
+        assert.ok(displacement !== undefined, `${caseName} 应有端部竖向位移`)
+        const expected = SPRING_CANTILEVER_KZ * displacement
+        assert.ok(Math.abs(expected) > 0, '弹簧力不应为 0（否则这条用例证明不了 k·u）')
+
+        const item = runValue.cases.find((candidate) => candidate.caseName === caseName)
+        assert.ok(item !== undefined)
+        const max = item.spring?.max
+        assert.ok(max !== undefined, `${caseName} 应给出 spring.max，实际 ${JSON.stringify(item.spring)}`)
+        const relative = Math.abs((max.value - expected) / expected)
+        t.diagnostic(
+          `struct.run/${caseName}: u=${displacement.toExponential(9)} m，` +
+            `k·u=${expected.toExponential(9)} N，spring.max=${max.value.toExponential(9)} N` +
+            `（相对误差 ${relative.toExponential(3)}）`,
+        )
+        assert.ok(relative < 1e-9, `${caseName} 的 spring.max 应 = k·u（相对误差 ${relative.toExponential(3)}）`)
+        assert.equal(max.node, tip.id, 'node 应是端部结点编号')
+        assert.equal(max.component, 2, '竖向平动是分量 2')
+        assert.equal(max.unit, 'N', '平动弹簧力的单位是 N')
+        assert.equal(item.spring?.activeCount, 1, '只有一个弹簧自由度参与受力')
+
+        // 反号口径：springForces = k·u（结构→地面），reactions 同位置 = −k·u。
+        const reaction = raw.reactions?.[tipPosition]
+        assert.ok(reaction !== undefined)
+        assert.ok(
+          Math.abs(reaction + max.value) < 1e-6 * Math.abs(max.value),
+          `reactions(${reaction}) 应与 springForces(${max.value}) 反号`,
+        )
+      }
+    } finally {
+      await toolsPlugin.dispose()
+      await femrs.dispose()
+      await workbench.dispose()
+    }
+  },
+)
+
+test(
+  '真机：转动弹簧支座 → spring.max 单位是 N·m（component>=3），值 = kθ·θ',
+  { skip: SKIP },
+  async (t) => {
+    const modulePath = FEMRS_PATH
+    if (modulePath === undefined) {
+      t.skip('未找到 femrs 产物')
+      return
+    }
+
+    const ctx = new Context()
+    await ctx.plugin(BioService)
+    const workbench = await ctx.plugin(structWorkbenchPlugin)
+    const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: modulePath })
+    const toolsPlugin = await ctx.plugin(StructToolsPlugin)
+
+    try {
+      // 只给绕全局 Y 的转动弹簧（分量 4）；竖向荷载在悬臂梁端引起 θy。
+      ctx.structAnalysis.open(
+        springCantileverDocument([0, 0, 0, 0, SPRING_CANTILEVER_KTHETA, 0]),
+      )
+      assert.equal(ctx.structAnalysis.check().ok, true, '转动弹簧悬臂梁文档不应有 error 级问题')
+
+      const runValue = outcomeValue(
+        await runTool(ctx.bio.tools.get('struct.run')!, {}, AGENT),
+        'struct.run',
+      ) as RunOutput
+      const run = ctx.structAnalysis.result()
+      assert.ok(run !== undefined)
+
+      const derived = ctx.structAnalysis.derivedModel()?.model
+      assert.ok(derived !== undefined)
+      const tip = derived.nodes.find(
+        (node) =>
+          Math.abs(node.coords[0] - SPRING_CANTILEVER_L) < 1e-9 &&
+          Math.abs(node.coords[1]) < 1e-9 &&
+          Math.abs(node.coords[2]) < 1e-9,
+      )
+      assert.ok(tip !== undefined)
+      const tipPosition = (tip.id - 1) * run.dofs + 4
+
+      const raw = run.result.cases['恒载']
+      assert.ok(raw !== undefined)
+      const rotation = raw.displacements?.[tipPosition]
+      assert.ok(rotation !== undefined, '端部应有绕 Y 的转角')
+      const expected = SPRING_CANTILEVER_KTHETA * rotation
+      assert.ok(Math.abs(expected) > 0, '转动弹簧力不应为 0')
+
+      const item = runValue.cases.find((candidate) => candidate.caseName === '恒载')
+      assert.ok(item !== undefined)
+      const max = item.spring?.max
+      assert.ok(max !== undefined, `应给出 spring.max，实际 ${JSON.stringify(item.spring)}`)
+      const relative = Math.abs((max.value - expected) / expected)
+      t.diagnostic(
+        `struct.run/恒载（转动弹簧）: θ=${rotation.toExponential(9)} rad，` +
+          `kθ·θ=${expected.toExponential(9)} N·m，spring.max=${max.value.toExponential(9)} N·m` +
+          `（相对误差 ${relative.toExponential(3)}）`,
+      )
+      assert.ok(relative < 1e-9, `转动弹簧的 spring.max 应 = kθ·θ（相对误差 ${relative.toExponential(3)}）`)
+      assert.equal(max.component, 4, '绕全局 Y 的转动是分量 4')
+      assert.equal(max.unit, 'N·m', '转动弹簧力的单位是 N·m')
+      assert.equal(max.node, tip.id)
+      assert.equal(item.spring?.activeCount, 1)
+    } finally {
+      await toolsPlugin.dispose()
+      await femrs.dispose()
+      await workbench.dispose()
+    }
+  },
+)
+
+test(
+  '真机：组合按系数叠加 springForces → 摘要与叠加后的数组一致',
+  { skip: SKIP },
+  async (t) => {
+    const modulePath = FEMRS_PATH
+    if (modulePath === undefined) {
+      t.skip('未找到 femrs 产物')
+      return
+    }
+
+    const ctx = new Context()
+    await ctx.plugin(BioService)
+    const workbench = await ctx.plugin(structWorkbenchPlugin)
+    const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: modulePath })
+    const toolsPlugin = await ctx.plugin(StructToolsPlugin)
+
+    try {
+      ctx.structAnalysis.open(springCantileverDocument([0, 0, SPRING_CANTILEVER_KZ, 0, 0, 0]))
+      assert.equal(ctx.structAnalysis.check().ok, true)
+
+      const runValue = outcomeValue(
+        await runTool(ctx.bio.tools.get('struct.run')!, {}, AGENT),
+        'struct.run',
+      ) as RunOutput
+      const run = ctx.structAnalysis.result()
+      assert.ok(run !== undefined)
+      assert.equal(run.dofs, 6)
+
+      const dead = run.result.cases['恒载']?.springForces
+      const wind = run.result.cases['风载']?.springForces
+      const combined = run.result.cases['基本组合']?.springForces
+      assert.ok(dead !== undefined, '恒载必须透出 springForces')
+      assert.ok(wind !== undefined, '风载必须透出 springForces')
+      assert.ok(combined !== undefined, '组合必须透出 springForces（按系数叠加）')
+      assert.equal(combined.length, dead.length)
+
+      // 叠加口径：springForces 是位移的线性函数，按组合系数线性叠加。
+      for (let position = 0; position < combined.length; position++) {
+        const expected = 1.2 * (dead[position] ?? 0) + 1.4 * (wind[position] ?? 0)
+        const actual = combined[position] ?? 0
+        assert.ok(
+          Math.abs(actual - expected) <= 1e-12 * Math.max(1, Math.abs(expected)),
+          `组合 springForces[${position}] 应为 1.2·恒载 + 1.4·风载：期望 ${expected}，实际 ${actual}`,
+        )
+      }
+
+      const combinationCase = runValue.cases.find((candidate) => candidate.caseName === '基本组合')
+      assert.ok(combinationCase !== undefined)
+      assert.deepEqual(
+        combinationCase.spring,
+        expectedSpringSummary(combined, run.dofs),
+        '组合摘要必须与"对叠加后的数组独立重算"一致',
+      )
+      t.diagnostic(
+        `struct.run/基本组合: spring=${JSON.stringify(combinationCase.spring)}`,
+      )
     } finally {
       await toolsPlugin.dispose()
       await femrs.dispose()
