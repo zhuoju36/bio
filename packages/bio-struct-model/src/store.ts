@@ -48,6 +48,19 @@ function withMaterial(member: StructMember, materialId: number | undefined): Str
   return materialId === undefined ? rest : { ...rest, materialId }
 }
 
+/**
+ * 批量更新里的**一条**：整体替换同 id 构件的定义（与 {@link StructModelStore.updateMember}
+ * 同形，只是把 N 次替换合成一条命令）。
+ *
+ * 不提供"部分字段补丁"：`DocumentMember` 的字段大多可选（`beta`、`offsets`、
+ * `taper`…），补丁语义下"删除某个可选键"与"没给这个键"无法区分，
+ * 调用方只能靠 `undefined` 猜。整体替换让"改完的构件是什么"由调用方一次说清。
+ */
+export interface MemberUpdate {
+  readonly id: number
+  readonly definition: Omit<DocumentMember, 'id'>
+}
+
 /** 依赖图中的结点名约定。 */
 export const NODES = {
   /** 构件状态：`member:<id>` */
@@ -620,6 +633,91 @@ export class StructModelStore {
         return () => {
           this.#doc = { ...this.#doc, members: replaceById(this.#doc.members, previous) }
           this.#refreshAfterMemberEdit([id])
+        }
+      }),
+    )
+  }
+
+  /**
+   * **批量**整体替换构件——一条命令、一次撤销步。
+   *
+   * 与逐条 {@link updateMember} 的区别（与 `addCombinations` 同一模式）：
+   *
+   *  - **先全量校验、再写入**：批内重复 id、未知构件、非法定义（几何缺控制点、
+   *    截面/材料引用悬空）都在写入前一次列全，**一条都不写**；
+   *    逐条调用时第 2 条失败会在文档里留下第 1 条，用户无法判断当前状态；
+   *  - **一次撤销全撤**：N 个构件共用一个撤销步，撤销后 `members` 逐字段回到
+   *    调用前（包括被替换掉的 `plasticHinge` 等可选键）；
+   *  - 依赖图只重建一次：`#refreshAfterMemberEdit` 会重新 `derive()` 并让
+   *    `member → element → result` 全部失效，语义与逐条更新等价。
+   *
+   * 这是"按规范回填一批塑性铰容量"需要的事务边界：回填要么整批生效、
+   * 要么一条都没发生，否则用户撤销一次只撤掉半套铰。
+   *
+   * @throws 批内任何一条非法时抛出（消息列出全部问题）；此时文档与命令栈都没有变化。
+   */
+  updateMembers(updates: readonly MemberUpdate[]): void {
+    if (!Array.isArray(updates) || updates.length === 0) {
+      throw new Error(
+        '批量更新构件必须至少给出一条更新（updates 不能是空数组）；' +
+          '没有要改的东西就不该占用一个撤销步。',
+      )
+    }
+
+    // ── 1. 全量校验：先收集全部问题，不在第一条就抛 ──────────────────
+    const problems: string[] = []
+    const seen = new Set<number>()
+    for (const [index, update] of updates.entries()) {
+      const position = `updates[${index}]`
+      if (!isRecord(update)) {
+        problems.push(`${position} 必须是 { id, definition } 对象（实际 ${describeValue(update)}）。`)
+        continue
+      }
+      const id = update['id']
+      if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+        problems.push(`${position}.id=${describeValue(id)} 不是正整数构件 id。`)
+        continue
+      }
+      if (seen.has(id)) {
+        problems.push(`${position}.id=${id} 与同一批的另一条重复：同一根构件在一批里只能有一个最终状态。`)
+        continue
+      }
+      seen.add(id)
+      if (this.get(id) === undefined) {
+        problems.push(`${position}.id=${id} 在文档里找不到对应构件。`)
+        continue
+      }
+      try {
+        this.#assertMemberDefinition(update['definition'] as Omit<DocumentMember, 'id'>)
+      } catch (error) {
+        problems.push(
+          `${position}.definition 非法：${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+
+    if (problems.length > 0) {
+      throw new Error(
+        `批量更新构件被拒绝（${problems.length} 项问题，一条都没有写入）：\n` +
+          problems.map((problem) => `- ${problem}`).join('\n') +
+          '\n请修正上述更新后重试；文档与撤销栈都没有变化。',
+      )
+    }
+
+    // ── 2. 一条命令写入：整体替换、依赖图重建一次、撤销整批回滚 ──────
+    const before = this.#doc.members
+    const changedIds = updates.map((update) => update.id)
+    this.commands.run(
+      defineCommand(`批量改 ${updates.length} 个构件`, () => {
+        let members = before
+        for (const update of updates) {
+          members = replaceById(members, { ...update.definition, id: update.id })
+        }
+        this.#doc = { ...this.#doc, members }
+        this.#refreshAfterMemberEdit(changedIds)
+        return () => {
+          this.#doc = { ...this.#doc, members: before }
+          this.#refreshAfterMemberEdit(changedIds)
         }
       }),
     )
