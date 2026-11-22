@@ -2765,35 +2765,81 @@ function surfaceLoadPlate(options: SurfacePlateOptions): AnalysisModel {
   }
 }
 
+/**
+ * 文档层单块方板（XY 平面，4 m × 3 m）+ 一条面荷载。
+ *
+ * 水平板上 `e1 = +X`、`e2 = +Y`、`n = +Z`：`global-X` 的集度全部落进面内分量 0，
+ * 正好用来验证"文档方向 → 膜荷载 → 内核一致节点力"整条链（不是只喂一个现成的
+ * `components[0]`）。
+ */
+function plateDocumentWithSurfaceLoad(direction: 'global-X' | 'local-x', q: number): StructModel {
+  const corners: [Point3, Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [4, 0, 0],
+    [4, 3, 0],
+    [0, 3, 0],
+  ]
+  return {
+    name: '方板',
+    sections: [{ id: 1, name: '板 t=100', shape: 'rect', params: { thickness: 0.1 } }],
+    materials: [{ id: 2, name: '钢', kind: 'steel', E: 2.0e11, nu: 0.3 }],
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 1,
+        materialId: 2,
+        points: [corners[0], corners[2]],
+        corners,
+      },
+    ],
+    patterns: [
+      {
+        id: 10,
+        name: '面内',
+        kind: 'live',
+        loads: [{ kind: 'surface', member: 1, direction, q } satisfies SurfaceLoad],
+      },
+    ],
+    loadCases: [{ id: 20, name: '面内', patterns: [{ patternId: 10 }] }],
+  }
+}
+
 test(
-  '真机：四边固定方板受面内 global-X 均布荷载 → 各结点反力 = −q·A/4（1e-9）',
   { skip: SHELL_SKIP },
   async (t) => {
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: SHELL_FEMRS_PATH! }) })
-    const options: SurfacePlateOptions = {
-      // 单单元：四个结点都在边界上，等效节点力恰好是 q·A/4，反力可逐结点手算。
-      n: 1,
-      side: 1,
-      thickness: 0.1,
-      E: 2.0e11,
-      nu: 0.3,
-      q1: 1000,
-      q2: 0,
-      pressure: 0,
-    }
-    const model = surfaceLoadPlate(options)
-    const caseResult = (await solver.solve(model)).cases['面荷载']
-    assert.ok(caseResult !== undefined, '应有"面荷载"工况结果')
+    const q = 1000
+    // 文档层 global-X：水平板 e1 = +X，该方向的荷载全部落进面内分量 0。
+    // 这条覆盖"文档方向 → 派生 q1 → setShellMembraneLoad → 一致节点力"整条链，
+    // 不是只验证适配层能读一个现成的 components[0]。
+    const derived = new StructModelStore(plateDocumentWithSurfaceLoad('global-X', q)).derive()
+    const loads = derived.model.loadCases?.[0]?.elementLoads ?? []
+    assert.equal(loads.length, 1, '一块板一条合并后的面荷载')
+    assert.deepEqual(
+      [...loads[0]!.components],
+      [q, 0, 0],
+      '水平板 e1 = +X：global-X 应全部落进面内分量 0（不是压力）',
+    )
+
+    // 四边固定：单块壳的四个结点全部在边界上，逐结点反力可手算。
+    const restraints: Restraint[] = derived.model.nodes.map((node) => ({
+      node: node.id,
+      fixed: 0b111111,
+    }))
+    assert.equal(restraints.length, 4, '单块方板恰好 4 个结点')
+    const caseResult = (await solver.solve({ ...derived.model, restraints })).cases['面内']
+    assert.ok(caseResult !== undefined, '应有"面内"工况结果')
     const reactions = caseResult.reactions
     assert.ok(reactions !== undefined, '应有支座反力')
 
     // 荷载沿 +X 施加：结构受力 +q·A，支座反力（支座对结构）为 −q·A，
     // 平面矩形壳退化为四角点各 −q·A/4。若 setShellMembraneLoad 没被调用，
     // 反力会全是 0；若 q1/q2 接反，反力会出现在 Y 上。
-    const area = options.side ** 2
-    const expected = -(options.q1 * area) / 4
+    const area = 4 * 3
+    const expected = -(q * area) / 4
     let total = 0
-    for (const node of model.nodes) {
+    for (const node of derived.model.nodes) {
       const base = (node.id - 1) * 6
       const rx = reactions[base] ?? Number.NaN
       const ry = reactions[base + 1] ?? Number.NaN
@@ -2817,8 +2863,8 @@ test(
       total += rx
     }
     assert.ok(
-      Math.abs(total - -options.q1 * area) <= options.q1 * area * 1e-9,
-      `ΣR_x=${total} 应等于 −q·A=${-options.q1 * area}`,
+      Math.abs(total - -q * area) <= q * area * 1e-9,
+      `ΣR_x=${total} 应等于 −q·A=${-q * area}`,
     )
   },
 )
