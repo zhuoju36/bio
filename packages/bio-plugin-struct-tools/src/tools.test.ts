@@ -882,7 +882,7 @@ test('struct.run：端力表没有 bases/types（旧缓存形状）时给可读�
   assert.match(item.elementForcesNote ?? '', /无法判断各段坐标/)
 })
 
-test('struct.run：只有 globalEndForces 时明说"全局节点分量、当前不摘要"，不说"求解器未返回"', async () => {
+test('struct.run：只有 globalEndForces 时明说口径逐单元不同、当前不摘要，不说"求解器未返回"', async () => {
   const caseResult: CaseResult = {
     displacements: new Float64Array(6),
     globalEndForces: endForceTable([
@@ -917,7 +917,7 @@ test('struct.run：只有 globalEndForces 时明说"全局节点分量、当前�
   assert.ok(item !== undefined)
 
   assert.equal(item.maxBendingMoment, undefined)
-  assert.match(item.elementForcesNote ?? '', /全局节点分量/)
+  assert.match(item.elementForcesNote ?? '', /逐单元不同/)
   assert.match(item.elementForcesNote ?? '', /当前不摘要/)
   assert.match(item.elementForcesNote ?? '', /变形后构形/)
   assert.equal(
@@ -926,7 +926,7 @@ test('struct.run：只有 globalEndForces 时明说"全局节点分量、当前�
     '求解器确实返回了端力（globalEndForces），不能说"未返回"',
   )
   // 顶层 note 也要说清，避免读摘要的人以为这个工况根本没算端力。
-  assert.match(value.note, /端力为全局节点分量/)
+  assert.match(value.note, /口径逐单元不同/)
   assert.match(value.note, /当前不摘要/)
 })
 
