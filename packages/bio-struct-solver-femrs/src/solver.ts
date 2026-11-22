@@ -4,6 +4,7 @@ import {
   DEFAULT_PDELTA,
   ElementTypeRegistry,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
+  FRAME3D_PLASTIC_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
   LINK_STIFFNESS_KEYS,
   SHELL4_ELEMENT_TYPE,
@@ -79,10 +80,16 @@ export interface FemrsSolverOptions {
  * `link`（两结点全局坐标 6 刚度线性连接）自文档层接通：线性路径与非线性路径
  * **都允许**（内核 Newton 装配按单元遍历，线性 Link 与共旋单元可混用）；
  * 它的端力是全局 12 元组，所以在两条路径里 `bases` 都标 `'global'`。
+ *
+ * `frame3d-plastic`（集中塑性铰，材料非线性）自文档层塑性铰接通：**只能**在
+ * `nonlinear-static` 下使用（与共旋单元共用 `solveNonlinear` 的 Newton 路径），
+ * 线性 / P-Δ 里出现会被显式拒绝。它的端力是**局部** 12 元组（与 `frame3d` 同口径），
+ * 所以在两张端力表里都标 `'local'`。
  */
 export const FEMRS_SUPPORTED_TYPES = [
   'frame3d',
   FRAME3D_COROTATIONAL_ELEMENT_TYPE.id,
+  FRAME3D_PLASTIC_ELEMENT_TYPE.id,
   TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
   'shell4',
   LINK_ELEMENT_TYPE.id,
@@ -208,6 +215,9 @@ export class FemrsSolver implements StructSolverService {
     // 分量语义与必需属性。
     this.#types.register(FRAME3D_COROTATIONAL_ELEMENT_TYPE)
     this.#types.register(TRUSS_COROTATIONAL_ELEMENT_TYPE)
+    // 集中塑性铰（材料非线性）同样只在 nonlinear-static 下可用；requiredProps
+    // 里的 `plastic` 是 4 个铰容量 + 硬化比，由派生层写入（见 derive.ts）。
+    this.#types.register(FRAME3D_PLASTIC_ELEMENT_TYPE)
     // Link：声明只有一份（契约包），派生与 IR 校验都按它判断
     // "几个结点 / 几个荷载分量 / 需要哪些 props"，适配层不再另写一份。
     this.#types.register(LINK_ELEMENT_TYPE)
@@ -620,6 +630,16 @@ export class FemrsSolver implements StructSolverService {
    */
   #assertLinearUnitsForPDelta(model: AnalysisModel): void {
     for (const element of model.elements) {
+      if (element.type === FRAME3D_PLASTIC_ELEMENT_TYPE.id) {
+        throw new Error(
+          `单元 ${element.id} 是集中塑性铰单元（${element.type}），但本次分析是 P-Δ（二阶）：` +
+            '塑性铰是**小位移材料非线性**，内核只把它接在 Newton 路径（solveNonlinear）上，' +
+            'P-Δ 的几何刚度回代没有对应的塑性状态量；两者同时用还会把"二阶效应"与' +
+            '"塑性重分配"混成一个无法解释的结果。' +
+            '请改用 nonlinear-static（材料非线性）或 p-delta（二阶弹性）之一，' +
+            '不要在同一模型里同时要求两者。',
+        )
+      }
       if (
         element.type !== FRAME3D_COROTATIONAL_ELEMENT_TYPE.id &&
         element.type !== TRUSS_COROTATIONAL_ELEMENT_TYPE.id
@@ -1047,10 +1067,14 @@ export class FemrsSolver implements StructSolverService {
    * `mode` 决定**单元类型与分析的匹配**（不是"顺手换个分支"）：
    *  - `'linear'`：`frame3d` 按线性求解；共旋单元出现在线性分析里**显式失败**
    *    （共旋单元的切线只对非线性求解有意义）；
-   *  - `'nonlinear'`：共旋梁柱/桁架走内核非线性入口；线性 `frame3d` **显式失败**
-   *    （共旋与线性单元的端力口径不同——前者全局分量、后者局部 12 元组，
-   *    混在一张表里会让结果无法解释）。
+   *  - `'nonlinear'`：共旋梁柱/桁架与集中塑性铰走内核非线性入口；线性 `frame3d`
+   *    **显式失败**（不是"跑不了"，而是"跑出来的是线性解"，与用户选择
+   *    nonlinear-static 的意图不符）。
    * 壳单元两种模式都允许：内核允许线性单元与共旋单元混用，壳的端力本就是全局分量。
+   *
+   * 端力口径**不是**按路径整表统一：集中塑性铰在非线性路径里仍给局部 12 元组
+   * （内核 `local_end_forces` 与 `frame3d` 同口径），所以非线性的
+   * `globalEndForces` 表可以同时含 global 与 local 段，下游必须读 `bases[i]`。
    */
   #buildGeometry(
     femrsModel: FemrsModel,
@@ -1147,6 +1171,84 @@ export class FemrsSolver implements StructSolverService {
           endpoints.n2,
           truss.E,
           truss.A,
+        )
+        continue
+      }
+      if (element.type === FRAME3D_PLASTIC_ELEMENT_TYPE.id) {
+        if (mode !== 'nonlinear') {
+          throw new Error(
+            `单元 ${element.id} 是集中塑性铰单元（${FRAME3D_PLASTIC_ELEMENT_TYPE.id}），` +
+              '但本次分析不是 nonlinear-static：塑性铰是**材料非线性**，内核只在 ' +
+              '`solveNonlinear` 的 Newton 路径上累计塑性转角；线性 `solveStatic` 与 ' +
+              'P-Δ（二阶）都不会让铰屈服，算出来的是"设了铰却按弹性"的假结果。' +
+              '请把分析类型改为 nonlinear-static，或删除 plasticHinge。',
+          )
+        }
+        const [n1, n2] = element.nodes as [number, number]
+        const p1 = coords.get(n1)
+        const p2 = coords.get(n2)
+        if (!p1 || !p2) {
+          throw new Error(`单元 ${element.id} 的结点坐标缺失`)
+        }
+        const plastic = this.#plasticHingeParameters(element)
+        // 塑性铰与端部释放互斥（内核 `check_supported` 报 INVALID_MODEL）：
+        // 释放端弯矩恒为零，铰不可能屈服。IR 校验对 nonlinear-static 的任何
+        // 释放已报 error；这里再挡一次，因为 `solve` 可以被绕过校验直接调用。
+        if (element.releases !== undefined) {
+          const releasedEnds = (['i', 'j'] as const).filter((end) => {
+            const released = element.releases?.[end]
+            return Array.isArray(released) && released.length > 0
+          })
+          if (releasedEnds.length > 0) {
+            throw new Error(
+              `单元 ${element.id}（frame3d-plastic）的 ${releasedEnds.join(' / ')} 端同时有` +
+                '端部释放与塑性铰：释放把该端弯矩强制为零，塑性铰在零弯矩下永远不可能屈服' +
+                '（内核报 INVALID_MODEL）。请把铰接处拆成两个结点，或去掉释放；' +
+                '两者在同一端同时给在物理上自相矛盾。',
+            )
+          }
+        }
+        const properties = this.#sectionProperties(element, p1, p2)
+        // wasm `addFrame3DPlastic` 没有 Iyz / 偏移 / 剪切面积参数：派生层已拒绝
+        // beta≠0 与 offsets，这里对**手写 IR** 再挡一次，绝不把"会改变刚度"的
+        // 量静默丢掉。
+        if (properties.iyz !== undefined) {
+          throw new Error(
+            `${describeUnit(element, element.props ?? {})} 是集中塑性铰单元，` +
+              `但 props 给出非零惯性积 Iyz=${describeValue(properties.iyz)}：` +
+              '内核 frame3d_plastic 只做主轴弯曲，Iyz 耦合报 NOT_IMPLEMENTED。' +
+              '请把构件 beta 取 0 / 换用主轴与几何轴重合的截面，或改用 linear 分析。',
+          )
+        }
+        const offsets = frameOffsets(element)
+        if (offsets.i !== undefined || offsets.j !== undefined) {
+          throw new Error(
+            `${describeUnit(element, element.props ?? {})} 是集中塑性铰单元，` +
+              '但 props 给出端部刚臂偏移 offI/offJ：wasm `addFrame3DPlastic` 不暴露' +
+              '偏移参数（内核报 NOT_IMPLEMENTED）。请在偏移点建节点（偏移为 0，' +
+              '模型完全精确），或删除 plasticHinge。',
+          )
+        }
+        this.#assertPlasticHingeShearAreas(element, properties)
+        femrsModel.addFrame3DPlastic(
+          element.id,
+          n1,
+          n2,
+          properties.E,
+          properties.A,
+          properties.Iy,
+          properties.Iz,
+          properties.J,
+          // ⚠️ 这里与 `addFrame3D` 的 nu 缺省不同：wasm 的 `addFrame3DPlastic`
+          // 把 nu 声明为必传 f64（不是 Option），传 undefined 会在 JS→wasm
+          // 边界变成 NaN。wasm 的 `addFrame3D` 用 0.3 作兼容缺省，这里取同一个
+          // 值，保证"材料没给 nu"在两种单元上得到同一个 G。
+          properties.nu ?? 0.3,
+          plastic.myI,
+          plastic.mzI,
+          plastic.myJ,
+          plastic.mzJ,
+          plastic.alpha,
         )
         continue
       }
@@ -1455,11 +1557,118 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
+   * 集中塑性铰的 4 个容量 + 硬化比（IR `props.plastic`）。
+   *
+   * 键名与 wasm `addFrame3DPlastic` 的参数**逐位同名**：
+   * `{ myI, mzI, myJ, mzJ, alpha }`（N·m / 无量纲）。注意内核内部存的是
+   * `[mz_i, my_i, mz_j, my_j]`，调用点必须按 wasm 签名传，不能按内部顺序。
+   *
+   * ## 容量的合法值
+   *
+   * 正的有限数，或 `Infinity`（该端该轴不屈服——派生层对"省略的一端"就写这个）。
+   * 显式拒绝 0 / 负数 / NaN / `-Infinity`：内核把 `≤ 0` 解释为"不屈服"，
+   * 静默接受会把"用户写了 0"变成"没有铰"，而这正是本项目要消灭的静默降级；
+   * 要表达"不设铰"请给 `Infinity`（或从 IR 里删掉该端）。
+   *
+   * ## alpha
+   *
+   * 必须有限且落在 `[0, 0.5)`；缺省（手写 IR 没写）按 0 处理——与文档层
+   * "0 与缺省等价（wasm 把 0 解释为 0.02）"同一口径。
+   */
+  #plasticHingeParameters(element: AnalysisElement): {
+    myI: number
+    mzI: number
+    myJ: number
+    mzJ: number
+    alpha: number
+  } {
+    const raw: unknown = element.props?.['plastic']
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new Error(
+        `单元 ${element.id}（frame3d-plastic）的 props.plastic=${describeValue(raw)} 非法：` +
+          '必须是对象 `{ myI, mzI, myJ, mzJ, alpha }`（N·m / 无量纲）。' +
+          '这段 IR 应由派生层从文档的 member.plasticHinge 生成；手写 IR 请补齐四个容量。',
+      )
+    }
+    const record = raw as Readonly<Record<string, unknown>>
+    const capacity = (key: 'myI' | 'mzI' | 'myJ' | 'mzJ'): number => {
+      const value = record[key]
+      // Infinity 是"该端该轴不屈服"的显式表达（派生层对省略端就写它）。
+      if (value === Number.POSITIVE_INFINITY) return value
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+        throw new Error(
+          `单元 ${element.id}（frame3d-plastic）的 props.plastic.${key}=${describeValue(value)} 非法：` +
+            '塑性弯矩容量必须是正的有限数（N·m），或 `Infinity` 表示该端该轴不屈服。' +
+            '0 / 负数 / NaN 在内核里会被当成"不屈服"，静默接受会得到"设了铰却永远弹性"的结果。',
+        )
+      }
+      return value
+    }
+    const alpha = record['alpha']
+    if (alpha !== undefined && (typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha < 0 || alpha >= 0.5)) {
+      throw new Error(
+        `单元 ${element.id}（frame3d-plastic）的 props.plastic.alpha=${describeValue(alpha)} 非法：` +
+          '硬化比必须在 [0, 0.5) 内（屈服后刚度 H = α·K_e）。',
+      )
+    }
+    return {
+      myI: capacity('myI'),
+      mzI: capacity('mzI'),
+      myJ: capacity('myJ'),
+      mzJ: capacity('mzJ'),
+      alpha: alpha ?? 0,
+    }
+  }
+
+  /**
+   * 集中塑性铰单元**没有剪切面积入口**（wasm `addFrame3DPlastic` 的签名只有
+   * `E/A/Iy/Iz/J/nu` + 4 容量 + alpha），内核固定用矩形近似 `κ·A = 5/6·A`。
+   *
+   * 派生层总是把 `Asu/Asv` 写进 props（矩形 = 5/6·A，H/箱形/圆管是各自的
+   * 薄壁近似）。如果投影到局部轴后的值与 `5/6·A` **不同**，把它静默丢掉就等于
+   * 换了一套剪切刚度——这会改变位移与内力分配，却不会报任何错。所以这里
+   * 显式失败，并给出两条可行路径：
+   *
+   *  1. 在截面 `properties` 里显式写 `Asu = Asv = 5/6·A`（= 明确接受矩形近似）；
+   *  2. 该截面改用 `frame3d`（线性）或换内核（有剪切面积入口的塑性单元）。
+   *
+   * 相等的情形（矩形截面）继续算：内核缺省与派生值**逐位同源**，不是静默替换。
+   */
+  #assertPlasticHingeShearAreas(
+    element: AnalysisElement,
+    properties: FrameSectionParameters,
+  ): void {
+    // 与内核 `SHEAR_FACTOR_RECT` 同一个数（femrs `frame3d.rs:301`）。
+    const kernelDefault = (5 / 6) * properties.A
+    const tolerance = 1e-12 * Math.abs(kernelDefault)
+    for (const [name, value] of [
+      ['as_y', properties.asY],
+      ['as_z', properties.asZ],
+    ] as const) {
+      if (value === undefined) continue
+      if (!Number.isFinite(value) || Math.abs(value - kernelDefault) > tolerance) {
+        throw new Error(
+          `${describeUnit(element, element.props ?? {})} 是集中塑性铰单元，但截面剪切面积 ` +
+            `${name}=${describeValue(value)} m² 不等于内核固定缺省 κ·A = 5/6·A = ` +
+            `${kernelDefault} m²：wasm addFrame3DPlastic **没有**剪切面积参数` +
+            '（内核固定按矩形近似），继续算会把非矩形截面的剪切刚度静默换成另一套假设。' +
+            '若可接受矩形近似，请在截面 properties 里显式给出 Asu = Asv = 5/6·A；' +
+            '否则请改用线性 frame3d，或换成有剪切面积入口的塑性单元。',
+        )
+      }
+    }
+  }
+
+  /**
    * 材料的泊松比 ν（决定 `G = E/(2(1+ν))` 与剪切/扭转刚度）。
    *
    * 缺省返回 `undefined`，把缺省交给 wasm 绑定层（0.3）——适配层**不**补，
    * 否则"材料没给 ν"与"材料给了 0.3"在结果里再也分不开。
    * 给出时必须 `> −1`：否则 G ≤ 0，刚度矩阵会退化或变号。
+   *
+   * ⚠️ 例外：集中塑性铰的 `addFrame3DPlastic` 把 `nu` 声明为必传 `f64`
+   * （不是 `Option`），调用点必须用 0.3 兜底（见 `#buildGeometry`）——
+   * 那里的 0.3 与 wasm `addFrame3D` 的兼容缺省是同一个数，不是另一个猜测。
    */
   #poissonRatio(element: AnalysisElement): number | undefined {
     const nu = element.props?.['nu']
@@ -2085,8 +2294,10 @@ function assertOptionalBoolean(name: string, value: unknown): void {
  *  - 线性：`frame3d` 给局部 12 元组、`shell4` 给全局 24 元组、`link` 给全局
  *    12 元组，三者都在同一张表里，靠 `bases/types` 逐单元区分
  *    （口径不同不是"整表同一套"，不能靠猜）；
- *  - 非线性：整表都是全局节点分量（`#buildGeometry` 已拒绝线性 frame3d），
- *    由调用方放进 `globalEndForces`。
+ *  - 非线性：共旋梁柱 / 共旋桁架 / 壳给全局节点分量，**集中塑性铰除外**——
+ *    它沿用 `frame3d` 的局部 12 元组（内核 `local_end_forces` 同口径）。
+ *    非线性整表仍由调用方放进 `globalEndForces`，但 `bases` 逐单元不同，
+ *    下游必须读 `bases[i]`，不能假设"非线性 = 全是全局分量"。
  *
  * `bases/types` 的**长度一致性由本产出点保证**：按模型单元的 id→type 表逐个填，
  * 并在下面显式拒绝三类不可解释的情形——
@@ -2211,8 +2422,9 @@ function elementEndForcesOf(
 /**
  * 一个单元的端力口径（由**单元类型 + 分析路径**决定，不是猜出来的）。
  *
- *  - 非线性路径：共旋梁柱/共旋桁架/壳都只导出全局节点分量（内核事实），
- *    且线性 frame3d 已被 `#buildGeometry` 显式拒绝，所以整表是 `'global'`；
+ *  - 非线性路径：共旋梁柱/共旋桁架/壳只导出全局节点分量（内核事实）；
+ *    集中塑性铰是**局部** 12 元组（与 `frame3d` 同口径），所以非线性表**不是**
+ *    整表 global——必须逐单元读 `bases`；
  *  - 线性路径：`frame3d` 是局部 12 元组；`shell4` 是全局 24 元组。
  *
  * 其它单元类型出现在这里说明 `#buildGeometry` 的支持性检查被绕过：显式失败，
@@ -2223,6 +2435,10 @@ function endForceBasisOf(
   elementType: string,
   path: 'linear' | 'nonlinear',
 ): ElementEndForceBasis {
+  // 集中塑性铰的端力与 `frame3d` 同口径（局部 12 元组），**两条路径都一样**：
+  // 它虽然只在 nonlinear-static 下可用，但内核给的是构件局部端面力，不是全局分量。
+  // 这条必须放在 `path === 'nonlinear'` 之前，否则会被错标成 global。
+  if (elementType === FRAME3D_PLASTIC_ELEMENT_TYPE.id) return 'local'
   if (path === 'nonlinear') return 'global'
   if (elementType === 'frame3d') return 'local'
   if (elementType === SHELL4_ELEMENT_TYPE.id) return 'global'

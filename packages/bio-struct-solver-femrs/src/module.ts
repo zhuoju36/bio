@@ -284,6 +284,49 @@ export interface FemrsModel {
     ojZ?: number,
   ): void
   /**
+   * 添加**集中塑性铰空间梁柱单元**（材料非线性、小位移；双线性随动硬化）。
+   *
+   * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `add_frame3d_plastic` 为准：
+   *
+   *  - 弹性部分与 {@link addFrame3D} **逐位一致**（Timoshenko，`G = E/(2(1+ν))`、
+   *    剪切面积缺省 `κ·A`）；本绑定**没有** `as_y/as_z` 参数，非矩形截面的
+   *    剪切面积传不进来（bio 适配层据此显式拒绝不等价的情形）；
+   *  - `nu` 是**必传** `f64`（不像 `addFrame3D` 是 `Option<f64>`）。传 `undefined`
+   *    会被 JS→wasm 变成 NaN，刚度矩阵立刻非有限——适配层必须显式给缺省；
+   *  - `myI / mzI / myJ / mzJ`：i / j 端绕**局部 y / z** 的塑性弯矩容量（N·m）。
+   *    ⚠️ 这是 **wasm 参数顺序**，内核内部存的是 `[mz_i, my_i, mz_j, my_j]`
+   *    （铰自由度顺序 `[rz_i, ry_i, rz_j, ry_j]`），不要按内部顺序传；
+   *    非有限容量（`Infinity`）表示该端该轴**不屈服**（内核 `capacities[a] > 0`
+   *    的判据对 Infinity 恒不成立）；
+   *  - `alpha`：硬化比 `H = α·K_e`。`0`（或负数）由 wasm 解释为缺省 **0.02**。
+   *
+   * ## 用法与能力边界
+   *
+   *  - **必须**用 {@link FemrsModel.solveNonlinear} 做非线性分析（`solveStatic`
+   *    里它退化为纯弹性，结果与 `addFrame3D` 一致，可用来验证建模）；
+   *  - 端部释放与塑性铰**互斥**（内核报 `INVALID_MODEL`）；`Iyz ≠ 0` 与端部刚臂
+   *    偏移报 `NOT_IMPLEMENTED`（wasm 绑定不暴露这两个参数）；
+   *  - 分布荷载 / 自重 / 质量：该单元返回 0（非线性求解本来也没有重力项）；
+   *  - 共旋 / 大位移 / P-Δ：本单元是**小位移**材料非线性，没有几何非线性入口。
+   */
+  addFrame3DPlastic(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    iy: number,
+    iz: number,
+    j: number,
+    nu: number,
+    myI: number,
+    mzI: number,
+    myJ: number,
+    mzJ: number,
+    alpha: number,
+  ): void
+
+  /**
    * 添加**共旋 3D 梁柱单元**（几何非线性：大位移 / 大转动、小应变）。
    *
    * 参数表与 {@link addFrame3D} 逐位一致，便于两套单元共用同一个单元定义对象；
