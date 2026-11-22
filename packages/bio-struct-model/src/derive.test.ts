@@ -4575,3 +4575,117 @@ test('local-y / local-z 线荷载照常派生（守卫只挡轴向分量，不�
     'local-z 落到分量 2',
   )
 })
+
+/* ─────── β 与 principalAngle 同向：两个来源加在同一个 sectionAngle 上（ADR-0021 §5.5） ─────── */
+
+/**
+ * 不等边角钢 + **显式**主轴转角：两个角度都能独立指定，才能把 β 与 φp 分开测量。
+ *
+ * `shape: 'angle'` 保证 Iu ≠ Iv（对称截面在 30° 处 Iyz 恒为 0，测不出方向）；
+ * `principalAngle` 显式给出时覆盖形状公式的几何值（`sectionProps` 的约定），
+ * 且不改变 Iu/Iv——所以三组夹具只有 `sectionAngle = beta + principalAngle` 不同。
+ */
+const BETA_ANGLE_SECTION: SectionDef = {
+  id: 35,
+  name: 'L 200×100×20（β 与 φp 同向夹具）',
+  shape: 'angle',
+  params: { a: 0.2, b: 0.1, t: 0.02 },
+}
+
+function betaAngleProps(options: {
+  readonly beta: number
+  readonly principalAngle: number
+}): Readonly<Record<string, unknown>> {
+  const model: StructModel = {
+    name: 'β 与主轴转角',
+    sections: [{ ...BETA_ANGLE_SECTION, principalAngle: options.principalAngle }],
+    materials: [ORIENT_MATERIAL],
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: 35,
+        materialId: 32,
+        points: [
+          [0, 0, 4],
+          [4, 0, 4],
+        ],
+        beta: options.beta,
+      },
+    ],
+  }
+  return deriveAnalysisModel(model).model.elements[0]!.props ?? {}
+}
+
+test('β 与 principalAngle 同向：各自单独作用得到同号同值的 Iyz，相加抵消时归零', () => {
+  // ## 若这条约定被破坏，本测试会怎样失败
+  //
+  // β 与 φp 在实现里都是"把基向量绕 e1 转同一个方向"，`sectionAngle = β + φp`
+  // 依赖"同向"这个前提。把 β 的旋转方向取反（`rotateVector(..., -beta)` 或
+  // 合成时写成 `beta - principalAngle`）之后：
+  //  - 第一条断言（β=30°、φp=0 → Iyz 与 sign(Iu−Iv) 同号）会先红：Iyz 镜像变号；
+  //  - 第二条断言（β=0、φp=30° 的 Iyz 与 β=30°、φp=0 **同号同值**）会红：
+  //    两个来源变成反号，|Iyz| 相同但符号相反——这是最直接的判别式；
+  //  - 第三条断言（β=30°、φp=−30° → sectionAngle=0、Iyz=0）会红：
+  //    若方向相反，合成角变成 −60°，Iyz 反而是最大值。
+  // 只断言"|Iyz| 相同"是不够的：镜像错误恰好保持绝对值；所以必须同时断言符号、
+  // 数值（1e-12）与抵消后的 0。
+  const DEG = Math.PI / 180
+  const thirty = 30 * DEG
+
+  const betaOnly = betaAngleProps({ beta: thirty, principalAngle: 0 })
+  const phiOnly = betaAngleProps({ beta: 0, principalAngle: thirty })
+  const cancelling = betaAngleProps({ beta: thirty, principalAngle: -thirty })
+
+  const Iu = propertyOf(betaOnly, 'Iu')
+  const Iv = propertyOf(betaOnly, 'Iv')
+  assert.ok(
+    Math.abs(Iu - Iv) > 1e-6,
+    `夹具必须 Iu ≠ Iv（否则 30° 处 Iyz 恒为 0，方向无法判别）：Iu=${Iu}、Iv=${Iv}`,
+  )
+  // 三组夹具的 Iu/Iv 必须逐位相同：只有合成角不同，才谈得上"只差方向"。
+  assert.equal(propertyOf(phiOnly, 'Iu'), Iu)
+  assert.equal(propertyOf(phiOnly, 'Iv'), Iv)
+
+  const iyzBeta = propertyOf(betaOnly, 'Iyz')
+  const iyzPhi = propertyOf(phiOnly, 'Iyz')
+  assert.ok(Math.abs(iyzBeta) > 1e-6, `30° 处 Iyz 必须显著非零，实际 ${iyzBeta}`)
+
+  // ── 第一步：β 单独作用时 Iyz 的符号由 (Iu−Iv)·sin30°·cos30° 决定 ──
+  assert.equal(
+    Math.sign(iyzBeta),
+    Math.sign(Iu - Iv),
+    `β=+30°、principalAngle=0：Iyz=${iyzBeta} 应取 sign(Iu−Iv)=${Math.sign(Iu - Iv)}`,
+  )
+  closeRelative(propertyOf(betaOnly, 'sectionAngle'), thirty, 1e-15, 'β 单独作用的 sectionAngle')
+
+  // ── 第二步：principalAngle 单独作用，必须与 β 同号、同值（1e-12） ──
+  assert.equal(
+    Math.sign(iyzPhi),
+    Math.sign(iyzBeta),
+    `β=0、principalAngle=+30° 的 Iyz=${iyzPhi} 必须与 β=+30°、principalAngle=0 的 ` +
+      `${iyzBeta} **同号**——两者都是绕 e1 同一个方向的旋转`,
+  )
+  assert.ok(
+    Math.abs(iyzPhi - iyzBeta) <= 1e-12,
+    `两个来源在同一个 sectionAngle=30° 下必须给出同一个 Iyz：` +
+      `φp=+30° 得 ${iyzPhi}，β=+30° 得 ${iyzBeta}，差 ${Math.abs(iyzPhi - iyzBeta)}`,
+  )
+  closeRelative(
+    propertyOf(phiOnly, 'sectionAngle'),
+    thirty,
+    1e-15,
+    'principalAngle 单独作用的 sectionAngle',
+  )
+
+  // ── 第三步：β=+30°、principalAngle=−30° → 抵消，Iyz=0（最直接的判别式） ──
+  closeRelative(propertyOf(cancelling, 'sectionAngle'), 0, 1e-15, '抵消后的 sectionAngle')
+  const iyzCancelling = propertyOf(cancelling, 'Iyz')
+  assert.ok(
+    Math.abs(iyzCancelling) < 1e-15,
+    `合成角为 0 时 Iyz 必须为 0，实际 ${iyzCancelling}（若 β 方向被取反，这里会是 −60° 的耦合项）`,
+  )
+  // 抵消后回到"无转角"的惯性矩：Iy = Iu、Iz = Iv。
+  closeRelative(propertyOf(cancelling, 'Iy'), Iu, 1e-15, '抵消后 Iy = Iu')
+  closeRelative(propertyOf(cancelling, 'Iz'), Iv, 1e-15, '抵消后 Iz = Iv')
+})
