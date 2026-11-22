@@ -1655,6 +1655,35 @@ test('struct.run：质量数组长度不是 dofs 整数倍/含非有限值 → �
   assert.match(badValueItem.note ?? '', /非有限值/)
 })
 
+test('struct.run：组合结果的 mass.total 与单工况相同（摘要不按组合系数缩放质量）', async () => {
+  // 求解器保证组合的 mass 是模型固有属性（同一模型各工况逐位相同，取任一来源）。
+  // 摘要必须如实报同一个数，不能按组合系数再乘一次：1.2 + 1.4 = 2.6 × 5900 = 15340。
+  const mass = portalMassArray()
+  const run = fakeRun(6, {
+    恒载: { displacements: zeros(24), reactions: zeros(24), mass },
+    风载: { displacements: zeros(24), reactions: zeros(24), mass },
+    基本组合: { displacements: zeros(24), reactions: zeros(24), mass },
+  })
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, true)
+  if (!outcome.ok) return
+  const value = asRun(okValue(outcome, 'struct.run'))
+  const byName = new Map(value.cases.map((item) => [item.caseName, item]))
+  const single = byName.get('恒载')?.mass
+  const combined = byName.get('基本组合')?.mass
+
+  assert.deepEqual(single, { total: 5_900, activeCount: 12 })
+  assert.deepEqual(combined, single, '组合的 mass 摘要必须与单工况完全一致')
+  assert.notEqual(combined?.total, 5_900 * 2.6, '不得给出 2.6 × 的叠加值')
+
+  const text = outcome.content
+    .map((content) => (content.type === 'text' ? content.text : ''))
+    .join('\n')
+  assert.match(text, /基本组合：[^\n]*质量 5900 kg（12 个自由度有质量）/)
+})
+
 test('struct.run：渲染文本写明六类内力与质量（含分量/单元/参与自由度数）', async () => {
   const run = fakeRun(6, {
     恒载: {

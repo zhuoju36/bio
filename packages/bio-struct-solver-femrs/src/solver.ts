@@ -2171,8 +2171,29 @@ export class FemrsSolver implements StructSolverService {
   /**
    * 线性叠加：由各工况结果按系数合成组合结果。
    *
-   * 位移 / 反力 / 质量按系数逐分量累加；**端力也按同样系数累加**（线性静力下
-   * 端力同样是位移的线性函数）。但端力有一条额外的规矩：
+   * ## 哪些量叠加、哪些不叠加
+   *
+   * 叠加原理只对"与荷载成线性关系的量"成立：
+   *
+   *  - ✅ `displacements`：逐分量按系数累加；
+   *  - ✅ `reactions`：支座反力是位移的线性函数，逐分量累加；
+   *  - ✅ `springForces`：`springForces = k·u`，同样是位移的线性函数；
+   *  - ✅ `localEndForces`：线性静力下端力同样是位移的线性函数，逐分量累加；
+   *  - ❌ `mass`：**模型的固有属性**（材料密度 × 体积），与荷载、组合系数无关。
+   *    组合结果取任一来源的 `mass`（同一模型各工况必须逐位相同），**绝不**
+   *    `Σ 系数 × mass`——门式刚架「1.2 恒载 + 1.4 风载」曾因此报出
+   *    2.6 × 5900 kg 的假质量。各来源不一致 → 显式失败；全缺 → 组合也不给；
+   *    部分缺 → 显式失败（无法确认同属一个模型）；
+   *  - ❌ `globalEndForces`：几何非线性参考工况的端力，不属于可叠加的线性结果，
+   *    本函数**根本不读**它——组合结果不会凭空多出一份非线性端力；
+   *  - ❌ `localEndForcesOmission`：它是**组合过程产出的标记**，不是可叠加的
+   *    物理量；由本函数按"哪些来源缺端力"重新生成。
+   *
+   * 质量一致性用**逐位**比较（见 {@link assertSameMass}）：同一模型的集中质量
+   * 由同一组输入算出，任何数值差异都说明来源不是同一模型/同一次求解；
+   * 引入容差只会把"不同模型"的差异当成可接受漂移。
+   *
+   * ## 端力的额外规矩
    *
    *  - 某个来源工况**没有端力**（旧求解器、替身、或早于端力导出的缓存）时，
    *    **整条组合都不给端力**，并留下 {@link CaseResult.localEndForcesOmission}。
@@ -2191,7 +2212,11 @@ export class FemrsSolver implements StructSolverService {
 
     let displacements: Float64Array | undefined
     let reactions: Float64Array | undefined
-    let mass: Float64Array | undefined
+    // 质量**不叠加**：只保留首个有质量的来源作基准，其余来源逐位核对（见函数头）。
+    // 用对象而不是两个平行变量，是为了在收窄分支里直接拿到 caseName 与数组，
+    // 不必对 `caseName | undefined` 做类型断言。
+    let massReference: { readonly caseName: string; readonly values: Float64Array } | undefined
+    const massMissingCases: string[] = []
     let springForces: Float64Array | undefined
     let springForcesMissing = false
     let endForceValues: Float64Array | undefined
@@ -2208,7 +2233,16 @@ export class FemrsSolver implements StructSolverService {
       }
       displacements = accumulate(displacements, source.displacements, factor)
       reactions = accumulate(reactions, source.reactions, factor)
-      mass = accumulate(mass, source.mass, factor)
+      // 质量是模型固有属性，与组合系数无关：**不做 accumulate**。
+      // 取首个来源作基准并复制一份（组合结果不与来源共享缓冲区），
+      // 其余来源逐位核对；不一致时显式失败，绝不"取第一个/最后一个"凑合。
+      if (source.mass === undefined) {
+        massMissingCases.push(caseName)
+      } else if (massReference === undefined) {
+        massReference = { caseName, values: source.mass.slice() }
+      } else {
+        assertSameMass(combinationName, caseName, massReference, source.mass)
+      }
       // 弹簧反力同样是位移的线性函数（springForces = k·u），可按组合系数叠加。
       // 但**缺字段不按 0 叠加**：那会把"该工况没导出弹簧反力"写成"弹簧力为零"。
       if (source.springForces === undefined) springForcesMissing = true
@@ -2249,10 +2283,25 @@ export class FemrsSolver implements StructSolverService {
       }
     }
 
+    // 部分来源有质量、部分没有：不能拿有值的那一份凑成组合质量（无法确认
+    // 它们同属一个模型），也不补 0。同一求解器对同一模型的所有工况要么都导出
+    // 质量、要么都不导出；混合只说明来源/求解器不一致，显式失败。
+    if (massReference !== undefined && massMissingCases.length > 0) {
+      throw new Error(
+        `组合「${combinationName}」的质量来源不一致：工况「` +
+          `${massMissingCases.join('」「')}」没有 mass，而「${massReference.caseName}」有。` +
+          '质量是模型固有属性，同一模型的各工况必须**一致地**导出（要么都有、要么都没有）；' +
+          '只有部分来源有质量时，无法确认组合的质量与其余来源同属一个模型。' +
+          '不会拿有值的那一份凑成组合质量，也不会补 0。' +
+          '请用统一导出 mass 的求解器重算这些工况，或只查看单工况结果。',
+      )
+    }
+
     const result: CaseResult = {}
     if (displacements) Object.assign(result, { displacements })
     if (reactions) Object.assign(result, { reactions })
-    if (mass) Object.assign(result, { mass })
+    // 全缺 mass 时 massReference 仍是 undefined → 组合也不给 mass（不补 0）。
+    if (massReference !== undefined) Object.assign(result, { mass: massReference.values })
     // 任一来源缺弹簧反力就不给组合的：部分真实 + 部分为零的"弹簧反力"比缺省更危险。
     if (springForces && !springForcesMissing) Object.assign(result, { springForces })
 
@@ -3139,6 +3188,49 @@ function assertSameEndForceLayout(
           `${String(reference.types[i])}。`,
       )
     }
+  }
+}
+
+/**
+ * 组合里各来源质量的一致性检查（**逐位**，不按系数、不带容差）。
+ *
+ * 质量是模型的固有属性（材料密度 × 体积），与施加了哪些荷载、组合系数是多少
+ * 都无关：同一模型的所有工况必须给出逐分量相同的集中质量。不一致只可能来自
+ * "这些结果不是同一模型的同一次求解"（外部拼装的结果、按工况换了密度、
+ * 或求解器自身的质量导出有问题）。
+ *
+ * 组合结果**不能挑一个来源凑合**：那会把一条来路不明（或错误）的质量写在
+ * 组合结果上，而下游（"质量是否为零""质量参与""工具摘要"）会把它当真。
+ * 也**不能引入容差**：质量是同一组输入算出的同一结果，任何数值差异都说明
+ * 来源不同；容差只会把真实差异当成可接受漂移。
+ *
+ * 逐位比较的两点说明：
+ *  - `+0` / `−0` 用 `===` 视为相等：质量分量为 0 时符号没有物理含义；
+ *  - 两侧同为 `NaN` 视为"一致"：同一份坏结果不该在这里被误报成"来源不同"，
+ *    让下游摘要去报"含非有限值"（它本来就有这条明确结论）。
+ */
+function assertSameMass(
+  combinationName: string,
+  caseName: string,
+  reference: { readonly caseName: string; readonly values: Float64Array },
+  other: Float64Array,
+): void {
+  const hint =
+    `组合「${combinationName}」里的工况「${caseName}」与「${reference.caseName}」的质量不一致：` +
+    '同一模型不同工况的质量必须逐位相同（质量是模型固有属性，不随荷载或组合系数变化），' +
+    '不一致说明求解器或模型有问题，或这些结果不是同一模型的同一次求解。' +
+    '组合结果不会挑一个来源的质量凑合，也不会按组合系数叠加质量；' +
+    '请确认这些结果来自同一模型，并检查质量导出（材料密度 / 单元体积）后重算。'
+
+  if (other.length !== reference.values.length) {
+    throw new Error(`${hint}长度 ${other.length} ≠ ${reference.values.length}。`)
+  }
+  for (let i = 0; i < reference.values.length; i++) {
+    const a = reference.values[i]
+    const b = other[i]
+    // 两侧同为 NaN 时上面的 `===` 为 false，单独认作"同一份坏结果"（见函数头）。
+    if (a === b || (a !== a && b !== b)) continue
+    throw new Error(`${hint}首个不一致的分量 ${i}：${String(b)} ≠ ${String(a)}。`)
   }
 }
 
