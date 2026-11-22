@@ -85,7 +85,7 @@
 | 工况 | `id, name, kind, gravity?, loads[]` | `kind`：恒/活/风/雪/地震/温度/预应力/移动 | 🔶 IR 有 `name/gravity/forces/elementLoads`；温度是**约束应变**，单独走 `temperatureLoads`（不折进外力） |
 | 点荷载 | `node, dof, value` | 结点集中力/力矩 | ✅ |
 | 线荷载 | `member, direction('local-y'/'local-z'/'global-Z'), q` | 梁上均布 | 🔶 `local-y`/`local-z` 已接通；`global-*` 与 `local-x` 显式拒绝（femrs 只声明 qy/qz） |
-| 面荷载 | `member, direction, q` | 楼面/墙面 | ✅ `local-z`（壳法向）与 `global-Z`（派生投影到法向）接通；面内方向（`local-x/local-y/global-X/global-Y`）**显式拒绝**（内核只承载法向压力）；`load-only` 虚面折成周边梁线荷载 |
+| 面荷载 | `member, direction, q` | 楼面/墙面 | ✅ 六个方向全部接通：`local-z` / `global-Z` → 壳法向压力（`components[2]`）；`local-x` / `local-y` → 面内膜牵引（`components[0]/[1]`，内核 `setShellMembraneLoad`，N/m²）；`global-X` / `global-Y` → 按单元局部轴**完整分解**为 q1/q2/q3（含法向分量，避免垂直于墙面的荷载投影成 0 后静默消失）。注意：面内方向依赖壳的角点顺序（`e2 = e3 × e1`，反转角点会使 q2 与压力反号）。`load-only` 虚面折成周边梁线荷载 |
 | 温度荷载 | `member, dtUniform, dtGradient?, alpha?` | **约束应变**（初应变），不是外力：`dtUniform` 均匀升温（K，负值降温）；`dtGradient` 梯度（K，缺省 0），方向为 frame3d 单元**局部 +z** / shell4 **壳法向 +n**，即 `dtGradient = T(+z) − T(−z)`（正值 = +z / 法向正侧更热）；`alpha`（1/K）缺省取构件材料 `alphaT`，显式给出时覆盖材料值（校验器报 warning） | ✅ 文档 `TemperatureLoad` → 派生 IR `temperatureLoads`（`ElementTemperature`，与 `elementLoads` 并列）→ 内核 `setElementTemperature` 按约束应变求解；α 与温差都缺失/非法、同一工况同一单元重复、或 frame3d 梯度取不到截面高度 / 截面转过角（`beta + principalAngle ≠ 0`）时**派生显式拒绝** |
 | 自重 | `gravity` 系数 | 按容重自动施加 | ✅ 派生写入 `density`，适配层按 `gravity × g` 传给内核 |
 | 取值依据 | 风：`w0, roughness, muS`；地震：`intensity, siteCategory, group, damping, periodReduction` | **不是荷载条目**，是生成荷载的输入 | ❌（应归特化/规范插件） |
