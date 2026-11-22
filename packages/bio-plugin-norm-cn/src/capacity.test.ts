@@ -126,10 +126,15 @@ test('显式 properties 缺 WplU/WplV → undefined，并说明"不会退回形�
 })
 
 test('显式 properties 缺 Wu/Wv → 弹性承载力 undefined（不拿 I 反推）', () => {
-  const section: SectionDef = {
-    ...HW300,
-    properties: { A: 0.0111, Iu: 1.8e-4, Iv: 9.4e-5, J: 1.4e-6, WplU: 1.46e-3, WplV: 6.8e-4 },
+  const properties: SectionProperties & { readonly WplU: number; readonly WplV: number } = {
+    A: 0.0111,
+    Iu: 1.8e-4,
+    Iv: 9.4e-5,
+    J: 1.4e-6,
+    WplU: 1.46e-3,
+    WplV: 6.8e-4,
   }
+  const section: SectionDef = { ...HW300, properties }
   assert.equal(elasticMomentCapacity(section, STEEL, 'Q355'), undefined)
 })
 

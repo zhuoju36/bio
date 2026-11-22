@@ -23,10 +23,12 @@ import { MultistoryPlugin, STOREY_DRIFT_RATIO_METRIC_ID as MULTISTORY_DRIFT_METR
 import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
 
 import {
+  BENDING_STRENGTH_CHECK_ID,
   CN_BUILDING_CHECKS,
   FRAME_DRIFT_RATIO_CHECK_ID,
   FRAME_DRIFT_RATIO_LIMIT,
   NormCnPlugin,
+  PLASTIC_HINGE_CHECK_ID,
   STOREY_DRIFT_RATIO_METRIC_ID,
   storeyDriftRatioLimitCheck,
 } from './index.ts'
@@ -184,7 +186,11 @@ function closeTo(actual: number | undefined, expected: number): boolean {
 
 test('规范插件只 inject structChecks：指标是运行时按 id 取的', () => {
   assert.deepEqual(NormCnPlugin.inject, ['structChecks'])
-  assert.equal(CN_BUILDING_CHECKS.length, 1)
+  assert.deepEqual(
+    CN_BUILDING_CHECKS.map((spec) => spec.id),
+    [FRAME_DRIFT_RATIO_CHECK_ID, BENDING_STRENGTH_CHECK_ID, PLASTIC_HINGE_CHECK_ID],
+    '清单按计算书顺序：位移角 → 抗弯强度 → 塑性铰复核',
+  )
   assert.equal(CN_BUILDING_CHECKS[0], storeyDriftRatioLimitCheck, '导出的清单必须是同一份规格对象')
 })
 
@@ -204,7 +210,7 @@ test('装载后登记进 ctx.structChecks，dispose 时注销', async () => {
   assert.equal(ctx.structChecks.get(FRAME_DRIFT_RATIO_CHECK_ID)?.label, '多高层层间位移角限值')
   assert.deepEqual(
     ctx.structAnalysis.checkSpecs().map((spec) => spec.id),
-    [FRAME_DRIFT_RATIO_CHECK_ID],
+    [FRAME_DRIFT_RATIO_CHECK_ID, BENDING_STRENGTH_CHECK_ID, PLASTIC_HINGE_CHECK_ID],
     '编排层立刻可见（注册表是活的）',
   )
 
@@ -222,7 +228,7 @@ test('规范插件先于特化装载也正常：判据只是缺指标，不是�
   const norm = await ctx.plugin(NormCnPlugin)
   assert.deepEqual(
     ctx.structAnalysis.checkSpecs().map((spec) => spec.id),
-    [FRAME_DRIFT_RATIO_CHECK_ID],
+    [FRAME_DRIFT_RATIO_CHECK_ID, BENDING_STRENGTH_CHECK_ID, PLASTIC_HINGE_CHECK_ID],
   )
 
   await norm.dispose()
@@ -247,7 +253,9 @@ test('没装 multistory 特化：runChecks 给一条整体 skipped，并说明�
     )
     await ctx.structAnalysis.run()
 
-    const results = ctx.structAnalysis.runChecks()
+    // 只取位移角条文：另外两条（抗弯、塑性铰）在同一份文档上也会产出结论，
+    // 本条用例只为验证位移角的 skipped 口径。
+    const results = ctx.structAnalysis.runChecks({ checkIds: [FRAME_DRIFT_RATIO_CHECK_ID] })
     assert.equal(results.length, 1)
     assert.equal(results[0]?.verdict, 'skipped')
     assert.match(results[0]?.skipReason ?? '', /bio-plugin-struct-multistory/)
@@ -273,7 +281,7 @@ test('装上 multistory 后：0.001 rad 判通过，0.003 rad 判不通过（走
     assert.equal(ctx.structAnalysis.check().ok, true, '缺特化的问题已随 multistory 装载消失')
 
     const run = await ctx.structAnalysis.run()
-    const passing = ctx.structAnalysis.runChecks()
+    const passing = ctx.structAnalysis.runChecks({ checkIds: [FRAME_DRIFT_RATIO_CHECK_ID] })
 
     assert.equal(passing.length, 1, '一个楼层 × 一个工况 = 一条判据')
     const [pass] = passing
@@ -289,7 +297,7 @@ test('装上 multistory 后：0.001 rad 判通过，0.003 rad 判不通过（走
     // 同一份文档、更大的位移：结论必须翻转（判据确实在用指标值，而不是缓存了通过）。
     state.ratio = 0.003
     const second = await ctx.structAnalysis.run()
-    const [fail] = ctx.structAnalysis.runChecks()
+    const [fail] = ctx.structAnalysis.runChecks({ checkIds: [FRAME_DRIFT_RATIO_CHECK_ID] })
     assert.equal(fail?.verdict, 'fail')
     assert.ok(closeTo(fail?.demand, 0.003), `demand 应为 0.003 rad，实际 ${String(fail?.demand)}`)
     assert.equal(fail?.inputs['inputHash'], second.inputHash)

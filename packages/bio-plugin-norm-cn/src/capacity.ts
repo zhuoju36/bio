@@ -130,7 +130,7 @@ type SectionResolution =
  */
 function resolveSectionGeometry(section: SectionDef, material: MaterialDef): SectionResolution {
   const shape = typeof section.shape === 'string' ? section.shape : '<非字符串>'
-  const explicitAngle = sectionPrincipalAngle(section)
+  const explicitAngle = explicitPrincipalAngle(section)
 
   if (section.properties !== undefined) {
     const properties = section.properties
@@ -173,7 +173,7 @@ function resolveSectionGeometry(section: SectionDef, material: MaterialDef): Sec
         ...(WplV === undefined ? {} : { WplV }),
         ...(Asu === undefined ? {} : { Asu }),
         ...(Asv === undefined ? {} : { Asv }),
-        principalAngle: explicitAngle,
+        principalAngle: explicitAngle ?? 0,
         ...(thickness === undefined ? {} : { thicknessMm: thickness.mm, thicknessBasis: thickness.basis }),
         source: 'properties',
         shape,
@@ -214,6 +214,10 @@ function resolveSectionGeometry(section: SectionDef, material: MaterialDef): Sec
     }
   }
 
+  const computedAngle =
+    typeof computed.principalAngle === 'number' && Number.isFinite(computed.principalAngle)
+      ? computed.principalAngle
+      : 0
   const thickness = sectionThicknessMm(section)
   const Wu = positiveNumber(computed.Wu)
   const Wv = positiveNumber(computed.Wv)
@@ -230,7 +234,7 @@ function resolveSectionGeometry(section: SectionDef, material: MaterialDef): Sec
       ...(WplV === undefined ? {} : { WplV }),
       ...(Asu === undefined ? {} : { Asu }),
       ...(Asv === undefined ? {} : { Asv }),
-      principalAngle: explicitAngle,
+      principalAngle: explicitAngle ?? computedAngle,
       ...(thickness === undefined ? {} : { thicknessMm: thickness.mm, thicknessBasis: thickness.basis }),
       source: 'shape',
       shape,
@@ -238,10 +242,10 @@ function resolveSectionGeometry(section: SectionDef, material: MaterialDef): Sec
   }
 }
 
-/** 截面主轴转角；缺省 0，非有限数按"无法确定"取 0 并由判据显式记录。 */
-function sectionPrincipalAngle(section: SectionDef): number {
+/** 文档显式给出的截面主轴转角；缺省或非有限数返回 undefined（由形状公式补）。 */
+function explicitPrincipalAngle(section: SectionDef): number | undefined {
   const value = section.principalAngle
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
 /**
@@ -523,6 +527,7 @@ export function plasticMomentCapacityOutcome(
     inputs: strengthInputs(section, material, strength.resolved, {
       WplU,
       WplV,
+      principalAngle: geometry.geometry.principalAngle,
       my,
       mz,
       formula: 'M_pl,u = WplU·fy；M_pl,v = WplV·fy',
@@ -589,6 +594,7 @@ export function elasticMomentCapacityOutcome(
     inputs: strengthInputs(section, material, strength.resolved, {
       Wu,
       Wv,
+      principalAngle: geometry.geometry.principalAngle,
       my,
       mz,
       formula: 'M_e,u = Wu·f；M_e,v = Wv·f',
@@ -660,6 +666,7 @@ export function shearCapacityOutcome(
     inputs: strengthInputs(section, material, strength.resolved, {
       Asu,
       Asv,
+      principalAngle: geometry.geometry.principalAngle,
       vu,
       vv,
       formula: 'V_u = fv·Asu；V_v = fv·Asv',
@@ -757,5 +764,7 @@ function describeValue(value: unknown): string {
 
 function formatNumber(value: number): string {
   if (!Number.isFinite(value)) return String(value)
-  return Number.isInteger(value) ? String(value) : value.toPrecision(6)
+  // 保留 10 位有效数字再转回普通数：既能去掉 519986.25000000006 这类浮点尾巴，
+  // 又不会像 toPrecision(6) 那样把 519986.25 显示成 520000（计算书要能对得上）。
+  return String(Number(value.toPrecision(10)))
 }
