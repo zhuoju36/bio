@@ -39,6 +39,8 @@ import {
 } from './derive.ts'
 import type { DerivationRules } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
+import { dot, projectPrincipalMoments } from './section.ts'
+import type { Vector3 } from './section.ts'
 import { StructModelStore } from './store.ts'
 
 /**
@@ -177,6 +179,166 @@ test('派生：截面来自 params（按形状公式算 A/Iu/Iv/J），方向由
   assert.equal(props['E'], 3.0e10, 'E 来自 MaterialDef，不是构件上的字面量')
   assert.equal(element.material, 'C30', 'IR 的材料标识是材料名')
   assert.equal(props['material'], 'C30')
+})
+
+/* ─────────── 截面方向：斜杆的 u/v 必须是截面平面内的正交基（ADR-0021 §5.3） ─────────── */
+
+/**
+ * 单根杆件的派生 props（不经求解器：几何断言与数值结果解耦）。
+ *
+ * 用 `BEAM_SECTION`（300×600，Iu ≠ Iv）而不是方柱截面：方截面的 Iy = Iz，
+ * 轴转 90° 也看不出差别，只有强弱轴不同才钉得住"投影权重错了"。
+ */
+function singleMemberProps(points: readonly [Point3, Point3]): Readonly<Record<string, unknown>> {
+  const model: StructModel = {
+    name: '单杆截面方向',
+    sections: [BEAM_SECTION],
+    materials: [C30],
+    members: [{ id: 1, kind: 'beam', sectionId: 5, materialId: 6, points }],
+  }
+  return deriveAnalysisModel(model).model.elements[0]!.props ?? {}
+}
+
+/**
+ * 复刻内核 `fem-core/src/element/frame3d.rs` 的 `transform`（`1091–1121`）：
+ *
+ * ```text
+ * ex = (p2−p1)/|p2−p1|
+ * h  = hypot(dx, dy)                       // 绝对长度，米
+ * ey = h > 1e-12 ? (−dy/h, dx/h, 0) : (1, 0, 0)
+ * ez = ex × ey
+ * ```
+ *
+ * 它的闭式等价是 `ey = normalize(Z × ex)`、`ez = ex × ey`（`|Z × ex| = h/|p2−p1|`）。
+ * 派生侧的 `bDir/hDir` 必须与它一致——这是"斜杆刚度正确"的判据，不只是"相互正交"。
+ */
+function kernelFrame3dAxes(
+  dx: number,
+  dy: number,
+  dz: number,
+): { readonly ex: Vector3; readonly ey: Vector3; readonly ez: Vector3 } {
+  const length = Math.hypot(dx, dy, dz)
+  const ex: Vector3 = [dx / length, dy / length, dz / length]
+  const h = Math.hypot(dx, dy)
+  const ey: Vector3 = h > 1e-12 ? [-dy / h, dx / h, 0] : [1, 0, 0]
+  const ez: Vector3 = [
+    ex[1] * ey[2] - ex[2] * ey[1],
+    ex[2] * ey[0] - ex[0] * ey[2],
+    ex[0] * ey[1] - ex[1] * ey[0],
+  ]
+  return { ex, ey, ez }
+}
+
+/** 逐分量比较方向向量（`bDir/hDir` 的浮点末位差异不应让几何断言失败）。 */
+function assertDirection(
+  actual: unknown,
+  expected: Vector3,
+  tolerance: number,
+  label: string,
+): void {
+  assert.ok(Array.isArray(actual) && actual.length === 3, `${label} 应是三维向量`)
+  for (let index = 0; index < 3; index += 1) {
+    const value = actual[index] as number
+    assert.ok(
+      Math.abs(value - expected[index]!) <= tolerance,
+      `${label}[${index}]：实际 ${String(value)}，期望 ${String(expected[index]!)}`,
+    )
+  }
+}
+
+/** `{u,v}` 是垂直于杆轴的单位正交基。 */
+function assertSectionBasis(
+  props: Readonly<Record<string, unknown>>,
+  ex: Vector3,
+  label: string,
+): void {
+  const u = props['bDir'] as Vector3
+  const v = props['hDir'] as Vector3
+  assert.ok(Math.abs(dot(u, ex)) < 1e-15, `${label}：|u·ex| < 1e-15（实际 ${dot(u, ex)}）`)
+  assert.ok(Math.abs(dot(v, ex)) < 1e-15, `${label}：|v·ex| < 1e-15（实际 ${dot(v, ex)}）`)
+  assert.ok(Math.abs(dot(u, v)) < 1e-15, `${label}：|u·v| < 1e-15（实际 ${dot(u, v)}）`)
+  assert.ok(Math.abs(dot(u, u) - 1) < 1e-15, `${label}：|u| = 1`)
+  assert.ok(Math.abs(dot(v, v) - 1) < 1e-15, `${label}：|v| = 1`)
+}
+
+test('派生：斜杆（3-4-5）的 bDir/hDir 是截面平面内的单位正交基，且等于内核局部 y/z', () => {
+  const props = singleMemberProps([[0, 0, 0], [3, 0, 4]])
+  const kernel = kernelFrame3dAxes(3, 0, 4) // ex=(0.6,0,0.8)、ey=(0,1,0)、ez=(−0.8,0,0.6)
+  // 斜杆的 v 必须是 ex × u（= 内核 ez），不能是全局 Z：旧实现 v=(0,0,1) 时
+  // v·ex = ex_z = 0.8，这两条断言会同时失败。
+  assertDirection(props['bDir'], kernel.ey, 1e-15, 'bDir = 内核 ey')
+  assertDirection(props['hDir'], kernel.ez, 1e-15, 'hDir = 内核 ez')
+  assertSectionBasis(props, kernel.ex, '斜杆')
+})
+
+test('派生：斜杆主惯性矩投影回到内核局部轴（Iz = Iv；旧基只剩 ex_z²·Iv）', () => {
+  const props = singleMemberProps([[0, 0, 0], [3, 0, 4]])
+  const Iu = props['Iu'] as number
+  const Iv = props['Iv'] as number
+  const moments = { A: props['A'] as number, Iu, Iv, J: props['J'] as number }
+  const axes = { u: props['bDir'] as Vector3, v: props['hDir'] as Vector3 }
+  const kernel = kernelFrame3dAxes(3, 0, 4)
+  // `{u,v}` 就是内核 ey/ez，投影退化成恒等：Iy = Iu、Iz = Iv。
+  closeRelative(projectPrincipalMoments(moments, axes, kernel.ey), Iu, 1e-15, 'Iy = Iu')
+  closeRelative(projectPrincipalMoments(moments, axes, kernel.ez), Iv, 1e-15, 'Iz = Iv')
+  // 垂直轴定理：两个平方权重之和必须是 1。旧基只有 ex_z²，Iz 因此静默偏小。
+  const cu = dot(kernel.ez, axes.u)
+  const cv = dot(kernel.ez, axes.v)
+  closeRelative(cu * cu + cv * cv, 1, 1e-15, '(ez·u)² + (ez·v)² = 1')
+  // 用旧基（u=(0,1,0)、v=(0,0,1)）复算，记录改前那一份静默错刚度：0.36·Iv。
+  const legacyIz = projectPrincipalMoments(moments, { u: [0, 1, 0], v: [0, 0, 1] }, kernel.ez)
+  closeRelative(legacyIz, 0.36 * Iv, 1e-15, '旧基 Iz = ex_z²·Iv = 0.36·Iv')
+})
+
+test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex×u 重构的回归闸门）', () => {
+  // 这两个哈希是在改前的 HEAD（70c5414）与本次实现上分别用同一个
+  // `hashAnalysisModel` 算过的：水平 / 竖直构件的 IR 只要有一位变化，这里就失败。
+  const horizontal: StructModel = {
+    name: '逐位基准',
+    sections: [COLUMN_SECTION, BEAM_SECTION],
+    materials: [C30],
+    members: [{ id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] }],
+  }
+  const horizontalResult = deriveAnalysisModel(horizontal)
+  const hp = horizontalResult.model.elements[0]!.props ?? {}
+  // bDir[0] 是 −0（`-ex[1]` 且 ex_y = 0）：HEAD 起就是这个符号，逐位不变要求保留它。
+  assert.deepEqual(hp['bDir'], [-0, 1, 0])
+  assert.deepEqual(hp['hDir'], [0, 0, 1], '水平梁的 v 仍是全局 Z（+0，而不是 −0）')
+  assert.equal(hp['Asu'], 0.15)
+  assert.equal(hp['Asv'], 0.15)
+  assert.equal(hp['Iy'], undefined, 'beta=0 路径不写 Iy（逐位兼容）')
+  assert.equal(hp['Iz'], undefined)
+  assert.equal(hashAnalysisModel(horizontalResult.model), 'cac55f01')
+
+  const vertical: StructModel = {
+    name: '逐位基准',
+    sections: [COLUMN_SECTION, BEAM_SECTION],
+    materials: [C30],
+    members: [{ id: 1, kind: 'column', sectionId: 4, materialId: 6, points: [[0, 0, 0], [0, 0, 4]] }],
+  }
+  const verticalResult = deriveAnalysisModel(vertical)
+  const vp = verticalResult.model.elements[0]!.props ?? {}
+  assert.deepEqual(vp['bDir'], [1, 0, 0])
+  assert.deepEqual(vp['hDir'], [0, 1, 0])
+  assert.equal(hashAnalysisModel(verticalResult.model), 'fbcea1c2')
+})
+
+test('派生：竖直判据与内核同口径（绝对长度 1e-12）；1e-9 m 偏移两侧都判非竖直', () => {
+  // 10 m 柱 + 1e-9 m 水平偏移：hypot(axis_x, axis_y) = 1e-9 > 1e-12 → 非竖直分支。
+  // 内核 frame3d 的 `h = hypot(dx, dy)` 是同一个绝对长度判据，因此两层局部轴一致。
+  // （旧派生用方向余弦 hypot(ex_x, ex_y) > 1e-9：1e-10 < 1e-9 → 判竖直，与内核相反，
+  //  近竖直杆的 bDir/hDir 会在两层之间跳变——ADR-0021 §5.1b。）
+  const near = singleMemberProps([[0, 0, 0], [1e-9, 0, 10]])
+  const kernelNear = kernelFrame3dAxes(1e-9, 0, 10)
+  assertDirection(near['bDir'], kernelNear.ey, 1e-12, '近竖直柱 bDir = 内核 ey')
+  assertDirection(near['hDir'], kernelNear.ez, 1e-12, '近竖直柱 hDir = 内核 ez')
+  assertSectionBasis(near, kernelNear.ex, '近竖直柱')
+  // 低于阈值：1e-13 m 偏移 → 派生与内核都走竖直分支，u/v 退化为全局 x/y。
+  const vertical = singleMemberProps([[0, 0, 0], [1e-13, 0, 10]])
+  assert.deepEqual(vertical['bDir'], [1, 0, 0])
+  assert.deepEqual(vertical['hDir'], [0, 1, 0])
+  // 旧判据的分界写在断言里，防止有人改回方向余弦：水平偏移/杆长 ≈ 1e-10 < 1e-9。
+  assert.ok(Math.hypot(1e-9, 0) / 10 < 1e-9, '方向余弦约 1e-10，旧判据会误判为竖直')
 })
 
 test('派生：截面直接给 properties 时输出 A/Iu/Iv/J，且不被 params 覆盖', () => {
@@ -3525,6 +3687,26 @@ test('截面朝向：beta=90° → Iy/Iz 互换、Iyz=0（“90° 无耦合”�
       )
     }
   }
+})
+
+test('截面朝向：斜杆 + beta=90° → Iy/Iz 互换、bDir/hDir 仍与杆轴正交（旋转轴是 ex）', () => {
+  // 3-4-5 斜杆（长 4 m）+ 矩形 400×200：Iu = 2.6667e-4（强轴）、Iv = 1.0667e-3（弱轴）。
+  // beta 把 u/v **绕杆轴 ex** 转 90°：u' = v = (−0.8,0,0.6)、v' = ex×v = −u = (0,−1,0)。
+  // 这条用例钉住"几何基修好之后，applySectionOrientation 的 beta 仍然正确"：
+  // 旋转轴取自 memberAxis(ex)，与 v 是否等于全局 Z 无关；若 v 被改回全局 Z，
+  // 这里 hDir 会变成 (−0.8,0,0.6) 而不是 (0,−1,0)。
+  const props = orientedProps({ beta: Math.PI / 2, points: [[0, 0, 0], [2.4, 0, 3.2]] })
+  const Iu = (0.4 * 0.2 ** 3) / 12 // 2.6667e-4
+  const Iv = (0.2 * 0.4 ** 3) / 12 // 1.0667e-3
+  closeRelative(props['Iy'], Iv, 1e-15, 'Iy = Iv（90° 互换）')
+  closeRelative(props['Iz'], Iu, 1e-15, 'Iz = Iu（90° 互换）')
+  const Iyz = props['Iyz']
+  assert.equal(typeof Iyz, 'number')
+  assert.ok(Math.abs(Iyz as number) < 1e-15, `Iyz 应为 0（实际 ${String(Iyz)}）`)
+  closeRelative(props['sectionAngle'], Math.PI / 2, 1e-15, 'sectionAngle')
+  assertDirection(props['bDir'], [-0.8, 0, 0.6], 1e-15, 'bDir = 旋转后的 u')
+  assertDirection(props['hDir'], [0, -1, 0], 1e-15, 'hDir = 旋转后的 v')
+  assertSectionBasis(props, kernelFrame3dAxes(2.4, 0, 3.2).ex, '斜杆 + beta=90°')
 })
 
 test('截面朝向：beta=45° → Iy≈Iz、|Iyz| 最大（= (Iu−Iv)/2）', () => {
