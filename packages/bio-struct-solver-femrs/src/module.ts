@@ -149,6 +149,19 @@ export interface FemrsNonlinearResult {
   /** 约束反力（自由自由度上为 0）。 */
   readonly reactions: Float64Array
   /**
+   * **弹簧支座反力**（长度 = 总自由度数）。
+   *
+   * 口径与 {@link FemrsStaticResult.springForces} 相同：`springForces[d] = k·u`，
+   * 即结构作用在弹簧/地面上的力，与位移同号；它出现在 {@link reactions} 里时
+   * 是 `−k·u`，两者反号。内核 `solve_nonlinear_js` 的 Newton 装配自 `ffa6890`
+   * 起包含节点弹簧（残差与切线都显式叠加 `k·u` / `k`），因此非线性结果与线性
+   * 结果同口径，不再有"非线性忽略弹簧"的例外。
+   *
+   * **可选**：早于该修复的内核产物没有这个字段；缺了就当作"该求解器不导出
+   * 弹簧反力"，而不是补一组 0（那会把"没算"写成"弹簧力为零"）。
+   */
+  readonly springForces?: Float64Array
+  /**
    * **最终构形下的逐单元端力**（CSR values，与 {@link elementIds} 一一对应）。
    *
    * ⚠️ 分量口径与线性结果**不同**：
@@ -258,6 +271,16 @@ export interface FemrsArcLengthResult {
   readonly finalDisplacements: Float64Array
   /** **末态**反力（仅被约束自由度非零）。 */
   readonly finalReactions: Float64Array
+  /**
+   * **末态弹簧支座反力** `k·u`（长度 = 总自由度数；口径同 `solveStatic`）。
+   *
+   * 弧长法的切线 / 残差自 `ffa6890` 起包含节点弹簧，末态弹簧力与末态位移
+   * 一一对应。载荷因子 λ 只缩放参考荷载，**不**缩放这里的 `k·u`：它是末态
+   * 位移的真实弹簧力。
+   *
+   * **可选**：旧内核产物没有该字段；缺了当作"不导出"，不补 0。
+   */
+  readonly finalSpringForces?: Float64Array
   /**
    * 载荷极限点在路径里的下标（λ 的局部极大；长度 = 极限点个数，升序）。
    *
@@ -569,12 +592,13 @@ export interface FemrsModel {
    *  - `k = 0`：**不连接**（不是无穷大刚度），调用无副作用——`Restraint.springs`
    *    的 6 分量向量可以逐分量原样传入；
    *  - 同一自由度多次调用按**并联**累加；
-   *  - 弹簧只给该自由度的刚度对角加项，不影响质量；静力/自重/模态/时程/屈曲
-   *    都会自动包含它。
+   *  - 弹簧只给该自由度的刚度对角加项，不影响质量；静力（含自重）/ 模态 /
+   *    时程 / 屈曲 / **非线性静力（Newton）** / **弧长法** / P-Δ 都包含它。
+   *    非线性的残差与切线显式叠加 `k·u` / `k`（内核 `ffa6890`）。
    *
-   * ⚠️ `solveNonlinear` 的 Newton 装配**只遍历单元、不包含节点弹簧**（当前内核），
-   * 含弹簧的模型做非线性静力会静默忽略弹簧——适配层因此显式拒绝这条组合，
-   * 要求改用 Link 单元或线性分析。
+   * 弹簧力 `k·u` 从各求解入口的结果读取：`solveStatic` / `solveNonlinear` /
+   * `solvePDelta` 的 `springForces`，弧长法末态见
+   * {@link FemrsArcLengthResult.finalSpringForces}。
    *
    * 同一自由度已被约束 → 抛 `INVALID_MODEL`；`k < 0` / 非有限值同样抛错。
    */
