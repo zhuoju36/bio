@@ -93,6 +93,14 @@ const BEAM_SECTION: SectionDef = {
 /** 带质量密度的 C30：自重工况与质量源都要求 density（kg/m³）。 */
 const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }
 
+/**
+ * 门式刚架的总质量 = density · ΣV（独立算一遍，用来对拍工具摘要）。
+ *
+ * 2 根柱 0.4×0.4×4 + 梁 0.3×0.6×6 = 2.36 m³；× 2500 kg/m³ = 5900 kg。
+ */
+const PORTAL_TOTAL_VOLUME = 2 * (0.4 * 0.4 * 4) + 0.3 * 0.6 * 6
+const PORTAL_TOTAL_MASS = PORTAL_TOTAL_VOLUME * (C30.density ?? 0)
+
 function support(id: number, member: number, end: 'i' | 'j'): Support {
   return { id, target: { kind: 'member-end', member, end }, preset: 'fixed' }
 }
@@ -211,10 +219,35 @@ interface RunCase {
   readonly maxDisplacement?: ExtremumPair
   readonly maxReaction?: ExtremumPair
   readonly spring?: SpringSummary
+  readonly endForces?: InternalForceExtrema
+  readonly mass?: MassSummary
   readonly maxBendingMoment?: EndForceExtremum
   readonly maxAxialForce?: EndForceExtremum
   /** 给不出端力极值时的原因（缺端力 / 全部单元都不能按局部 12 元组解释）。 */
   readonly elementForcesNote?: string
+}
+
+/** 六类内力里的一类：值（带符号）+ 12 元组下标 + 所属单元 + 单位。 */
+interface InternalForceExtremum {
+  readonly value: number
+  readonly component: number
+  readonly elementId: number
+  readonly unit: string
+}
+
+interface InternalForceExtrema {
+  readonly axial?: InternalForceExtremum
+  readonly shearY?: InternalForceExtremum
+  readonly shearZ?: InternalForceExtremum
+  readonly torsion?: InternalForceExtremum
+  readonly momentY?: InternalForceExtremum
+  readonly momentZ?: InternalForceExtremum
+}
+
+/** 质量摘要：总质量（kg）+ 有质量的自由度数。 */
+interface MassSummary {
+  readonly total: number
+  readonly activeCount: number
 }
 
 /** 弹簧反力摘要：参与受力的自由度个数 + 绝对值最大者（全 0 时没有 max）。 */
@@ -323,24 +356,40 @@ function withUnits(
 /**
  * 独立重算"端力里绝对值最大的端弯矩/轴力"——与工具实现无关的第二份算法。
  *
- * 只统计 `bases[i] === 'local' && types[i] === 'frame3d'` 的段：frame3d 的
- * 12 元组里端弯矩在 4/5/10/11、轴力取 6（内核约定 `+local[6]` 为拉力）；
+ * 只统计 `bases[i] === 'local'` 且 `types[i] ∈ {frame3d, frame3d-plastic}` 的段：
+ * frame3d 的 12 元组里端弯矩在 4/5/10/11、轴力取 6（内核约定 `+local[6]` 为拉力）；
  * 其它口径/类型的段跳过（与工具规则一致）。跨单元、跨分量都按 |值| 取最大，
  * `>` 保留先出现者。
+ *
+ * 六类内力的分组规则同样独立写一遍（不从工具实现 import）：
+ *  - 轴力 [6, 0]、剪力 y [1, 7]、剪力 z [2, 8]、扭矩 [3, 9]、
+ *    弯矩 y [4, 10]、弯矩 z [5, 11]；每类按 |值| 取最大、并列保留先出现者。
  */
 function expectedEndForceExtrema(endForces: ElementLocalEndForces | undefined): {
   readonly maxBendingMoment?: EndForceExtremum
   readonly maxAxialForce?: EndForceExtremum
+  readonly endForces?: InternalForceExtrema
 } {
   if (endForces === undefined) return {}
   const { values, offsets, elementIds, bases, types } = endForces
   let maxBendingMoment: EndForceExtremum | undefined
   let maxAxialForce: EndForceExtremum | undefined
+  const groups: Record<string, { value: number; component: number; elementId: number; unit: string }> =
+    {}
+  const groupTable: readonly (readonly [string, readonly number[], 'N' | 'N·m'])[] = [
+    ['axial', [6, 0], 'N'],
+    ['shearY', [1, 7], 'N'],
+    ['shearZ', [2, 8], 'N'],
+    ['torsion', [3, 9], 'N·m'],
+    ['momentY', [4, 10], 'N·m'],
+    ['momentZ', [5, 11], 'N·m'],
+  ]
 
   for (let elementIndex = 0; elementIndex < elementIds.length; elementIndex++) {
     const start = offsets[elementIndex]!
     const end = offsets[elementIndex + 1]!
-    if (bases[elementIndex] !== 'local' || types[elementIndex] !== 'frame3d') continue
+    const type = types[elementIndex]!
+    if (bases[elementIndex] !== 'local' || (type !== 'frame3d' && type !== 'frame3d-plastic')) continue
     if (end - start !== 12) continue
     const elementId = elementIds[elementIndex]!
     for (const componentIndex of [4, 5, 10, 11]) {
@@ -353,12 +402,41 @@ function expectedEndForceExtrema(endForces: ElementLocalEndForces | undefined): 
     if (maxAxialForce === undefined || Math.abs(axial) > Math.abs(maxAxialForce.value)) {
       maxAxialForce = { value: axial, componentIndex: 6, elementId, unit: 'N' }
     }
+    for (const [key, components, unit] of groupTable) {
+      for (const componentIndex of components) {
+        const value = values[start + componentIndex]!
+        const best = groups[key]
+        if (best === undefined || Math.abs(value) > Math.abs(best.value)) {
+          groups[key] = { value, component: componentIndex, elementId, unit }
+        }
+      }
+    }
   }
 
   return {
     ...(maxBendingMoment === undefined ? {} : { maxBendingMoment }),
     ...(maxAxialForce === undefined ? {} : { maxAxialForce }),
+    ...(Object.keys(groups).length === 0 ? {} : { endForces: groups as InternalForceExtrema }),
   }
+}
+
+/**
+ * 独立重算质量摘要（第二份算法）：总量 = 分量 0 逐结点求和；活跃 = 非 0 分量数。
+ * 缺质量数组时返回 undefined（不给摘要）。
+ */
+function expectedMassSummary(
+  mass: Float64Array | undefined,
+  dofs: number,
+): MassSummary | undefined {
+  if (mass === undefined) return undefined
+  let total = 0
+  let activeCount = 0
+  for (let position = 0; position < mass.length; position++) {
+    const value = mass[position]!
+    if (value !== 0) activeCount += 1
+    if (position % dofs === 0) total += value
+  }
+  return { total, activeCount }
 }
 
 /* ─────────────────────────── 真机 ─────────────────────────── */
@@ -420,14 +498,49 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
       )
 
       // 端力摘要同样必须与原始端力数组一致（工具不得自己造数或错位读取）。
+      // 六类内力、旧的两个兼容字段、质量摘要分别对拍"独立重算"的第二份算法。
       const expectedEndForces = expectedEndForceExtrema(raw.localEndForces)
       assert.ok(raw.localEndForces !== undefined, `真机结果应带端力（${item.caseName}）`)
       assert.deepEqual(item.maxBendingMoment, expectedEndForces.maxBendingMoment)
       assert.deepEqual(item.maxAxialForce, expectedEndForces.maxAxialForce)
+      assert.deepEqual(item.endForces, expectedEndForces.endForces)
+      assert.deepEqual(item.mass, expectedMassSummary(raw.mass, run.dofs))
+      assert.equal(item.elementForcesNote, undefined, `真机结果的端力应全部可摘要（${item.caseName}）`)
       t.diagnostic(
         `struct.run/${item.caseName}: ` +
           `端弯矩 ${item.maxBendingMoment?.value ?? '（无）'} N·m（单元 ${item.maxBendingMoment?.elementId ?? '-'} 分量 ${item.maxBendingMoment?.componentIndex ?? '-'}），` +
           `轴力 ${item.maxAxialForce?.value ?? '（无）'} N（拉正）`,
+      )
+      const forces = item.endForces
+      t.diagnostic(
+        `struct.run/${item.caseName} 六类内力：` +
+          `轴力 ${forces?.axial?.value ?? '-'} N（分量 ${forces?.axial?.component ?? '-'}）、` +
+          `剪力 y ${forces?.shearY?.value ?? '-'} N、剪力 z ${forces?.shearZ?.value ?? '-'} N、` +
+          `扭矩 ${forces?.torsion?.value ?? '-'} N·m、` +
+          `弯矩 y ${forces?.momentY?.value ?? '-'} N·m、弯矩 z ${forces?.momentZ?.value ?? '-'} N·m`,
+      )
+      // 质量：非组合工况的 total 必须等于 density·ΣV（集中质量按每个平动方向各存一份，
+      // 摘要取分量 0 求和；误差只应该是浮点求和）。
+      const totalMass = item.mass?.total
+      assert.ok(totalMass !== undefined, `${item.caseName} 应给出质量摘要`)
+      if (item.caseName !== '基本组合') {
+        const relative = Math.abs((totalMass - PORTAL_TOTAL_MASS) / PORTAL_TOTAL_MASS)
+        assert.ok(
+          relative < 1e-9,
+          `${item.caseName} 的总质量应为 density·ΣV = ${PORTAL_TOTAL_MASS} kg（实际 ${totalMass}，` +
+            `相对误差 ${relative.toExponential(3)}）`,
+        )
+      } else {
+        // 组合结果的 mass 数组按组合系数（1.2 + 1.4）叠加，摘要如实报叠加后的数。
+        const expectedScaled = PORTAL_TOTAL_MASS * (1.2 + 1.4)
+        assert.ok(
+          Math.abs((totalMass - expectedScaled) / expectedScaled) < 1e-12,
+          `组合总质量应为 2.6 × ${PORTAL_TOTAL_MASS} = ${expectedScaled} kg（实际 ${totalMass}）`,
+        )
+      }
+      assert.equal(item.mass?.activeCount, 12, '4 结点 × 3 个平动方向 = 12 个有质量的自由度')
+      t.diagnostic(
+        `struct.run/${item.caseName}: mass.total=${totalMass} kg、activeCount=${item.mass?.activeCount}`,
       )
       t.diagnostic(
         `struct.run/${item.caseName}: ` +
@@ -1040,6 +1153,229 @@ test(
       )
       t.diagnostic(
         `struct.run/基本组合: spring=${JSON.stringify(combinationCase.spring)}`,
+      )
+    } finally {
+      await toolsPlugin.dispose()
+      await femrs.dispose()
+      await workbench.dispose()
+    }
+  },
+)
+
+/* ────────────────── 真机：悬臂梁端部荷载 → 六类内力 + 质量 ────────────────── */
+
+/** 悬臂梁沿全局 X，长 4 m、截面 0.3×0.5 m、钢密度 7850 kg/m³。 */
+const FORCE_CANTILEVER_L = 4
+const FORCE_CANTILEVER_B = 0.3
+const FORCE_CANTILEVER_H = 0.5
+const FORCE_CANTILEVER_DENSITY = 7850
+const FORCE_CANTILEVER_CASE = '端部荷载'
+/** 端部结点荷载（全局分量）：轴力、两个方向的剪力/弯矩、扭矩一次给全。 */
+const FORCE_CANTILEVER_FX = 100_000
+const FORCE_CANTILEVER_FY = 20_000
+const FORCE_CANTILEVER_FZ = -30_000
+const FORCE_CANTILEVER_MX = 5_000
+const FORCE_CANTILEVER_MASS =
+  FORCE_CANTILEVER_DENSITY * FORCE_CANTILEVER_B * FORCE_CANTILEVER_H * FORCE_CANTILEVER_L
+
+/**
+ * 悬臂梁 + 端部六分量结点荷载：一次把六类内力全部激发出来。
+ *
+ * 为什么不用门式刚架那根梁：门式刚架的恒载是竖向线荷载，扭矩与剪力 z 恒为 0，
+ * 无法证明 `endForces.torsion` / `shearZ` 真的接上了。这里在端部同时施加
+ * `fx（轴力）、fy / fz（两个方向剪力与弯矩）、mx（绕构件轴的扭矩）`。
+ */
+function forceCantileverDocument(): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '悬臂梁端部荷载（struct-tools 六类内力真机）',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 12,
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        name: 'B1',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [FORCE_CANTILEVER_L, 0, 0],
+        ],
+      },
+    ],
+    sections: [
+      {
+        id: 2,
+        name: '梁 300×500',
+        shape: 'rect',
+        params: { b: FORCE_CANTILEVER_B, h: FORCE_CANTILEVER_H },
+      },
+    ],
+    materials: [
+      { id: 3, name: 'Q345', kind: 'steel', E: 2.1e11, nu: 0.3, density: FORCE_CANTILEVER_DENSITY },
+    ],
+    groups: [],
+    supports: [support(4, 1, 'i')],
+    patterns: [
+      {
+        id: 10,
+        name: FORCE_CANTILEVER_CASE,
+        kind: 'live',
+        loads: [
+          {
+            kind: 'nodal',
+            member: 1,
+            end: 'j',
+            components: {
+              fx: FORCE_CANTILEVER_FX,
+              fy: FORCE_CANTILEVER_FY,
+              fz: FORCE_CANTILEVER_FZ,
+              mx: FORCE_CANTILEVER_MX,
+            },
+          },
+        ],
+      },
+    ],
+    loadCases: [
+      { id: 10, name: FORCE_CANTILEVER_CASE, patterns: [{ patternId: 10, factor: 1 }] },
+    ],
+    loadCombinations: [],
+    analysisConfig: {
+      type: 'linear',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+  }
+}
+
+test(
+  '真机：悬臂梁端部荷载 → endForces 六类内力全部有值，且与原始端力独立重算一致',
+  { skip: SKIP },
+  async (t) => {
+    const modulePath = FEMRS_PATH
+    if (modulePath === undefined) {
+      t.skip('未找到 femrs 产物')
+      return
+    }
+
+    const ctx = new Context()
+    await ctx.plugin(BioService)
+    const workbench = await ctx.plugin(structWorkbenchPlugin)
+    const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: modulePath })
+    const toolsPlugin = await ctx.plugin(StructToolsPlugin)
+
+    try {
+      ctx.structAnalysis.open(forceCantileverDocument())
+      assert.equal(ctx.structAnalysis.check().ok, true, '悬臂梁文档不应有 error 级问题')
+
+      const runValue = outcomeValue(
+        await runTool(ctx.bio.tools.get('struct.run')!, {}, AGENT),
+        'struct.run',
+      ) as RunOutput
+      const run = ctx.structAnalysis.result()
+      assert.ok(run !== undefined, 'struct.run 之后应有结果')
+      assert.equal(run.dofs, 6)
+
+      const raw = run.result.cases[FORCE_CANTILEVER_CASE]
+      assert.ok(raw !== undefined, `结果里应有工况「${FORCE_CANTILEVER_CASE}」`)
+      assert.ok(raw.localEndForces !== undefined, '真机线性结果应带局部端力')
+
+      const item = runValue.cases.find((candidate) => candidate.caseName === FORCE_CANTILEVER_CASE)
+      assert.ok(item !== undefined)
+      const expected = expectedEndForceExtrema(raw.localEndForces)
+      assert.deepEqual(item.endForces, expected.endForces, '六类内力必须与独立重算一致')
+      assert.deepEqual(item.maxBendingMoment, expected.maxBendingMoment)
+      assert.deepEqual(item.maxAxialForce, expected.maxAxialForce)
+
+      const forces = item.endForces
+      assert.ok(forces !== undefined)
+      // 六类全部非 0：这条用例的存在意义就是证明"每一类都有出口"。
+      for (const key of [
+        'axial',
+        'shearY',
+        'shearZ',
+        'torsion',
+        'momentY',
+        'momentZ',
+      ] as const) {
+        const extremum = forces[key]
+        assert.ok(extremum !== undefined, `${key} 必须有值（真机端力里对应分量非 0）`)
+        assert.ok(
+          Math.abs(extremum.value) > 0,
+          `${key} 不能是 0：这条荷载组合专门让它非 0（实际 ${extremum.value}）`,
+        )
+      }
+
+      // 轴力：端部轴力荷载 N = 100 kN（拉），两端等值反号 → 取 6 号分量（拉正）。
+      assert.equal(forces.axial?.component, 6)
+      const axialRelative = Math.abs((forces.axial!.value - FORCE_CANTILEVER_FX) / FORCE_CANTILEVER_FX)
+      assert.ok(axialRelative < 1e-9, `轴力应 = ${FORCE_CANTILEVER_FX} N（相对误差 ${axialRelative}）`)
+
+      // 扭矩：端部绕构件轴力矩 T = 5 kN·m，沿杆长不变。
+      const torsionRelative = Math.abs(
+        (Math.abs(forces.torsion!.value) - FORCE_CANTILEVER_MX) / FORCE_CANTILEVER_MX,
+      )
+      assert.ok(
+        torsionRelative < 1e-9,
+        `扭矩应 = ${FORCE_CANTILEVER_MX} N·m（实际 ${forces.torsion!.value}）`,
+      )
+
+      // 两个方向的剪力/弯矩：局部 y/z 的分配取决于截面定向，因此比较**幅值集合**
+      // （fy → 一个方向的剪力，fz → 另一个方向；弯矩 = 力 × 悬臂长）。
+      const shearMagnitudes = [Math.abs(forces.shearY!.value), Math.abs(forces.shearZ!.value)].sort(
+        (a, b) => a - b,
+      )
+      const expectedShears = [Math.abs(FORCE_CANTILEVER_FY), Math.abs(FORCE_CANTILEVER_FZ)].sort(
+        (a, b) => a - b,
+      )
+      assert.deepEqual(
+        shearMagnitudes.map((value) => Number(value.toFixed(6))),
+        expectedShears.map((value) => Number(value.toFixed(6))),
+        `剪力幅值应为 {${expectedShears.join(', ')}} N，实际 {${shearMagnitudes.join(', ')}} N`,
+      )
+      const momentMagnitudes = [
+        Math.abs(forces.momentY!.value),
+        Math.abs(forces.momentZ!.value),
+      ].sort((a, b) => a - b)
+      const expectedMoments = [
+        Math.abs(FORCE_CANTILEVER_FY) * FORCE_CANTILEVER_L,
+        Math.abs(FORCE_CANTILEVER_FZ) * FORCE_CANTILEVER_L,
+      ].sort((a, b) => a - b)
+      for (let index = 0; index < expectedMoments.length; index++) {
+        const relative = Math.abs((momentMagnitudes[index]! - expectedMoments[index]!) / expectedMoments[index]!)
+        assert.ok(
+          relative < 1e-9,
+          `端弯矩幅值应为 ${expectedMoments[index]} N·m（实际 ${momentMagnitudes[index]}，相对误差 ${relative}）`,
+        )
+      }
+
+      // 质量：total = density · b · h · L，两个结点各 3 个平动方向有质量。
+      const expectedMass = expectedMassSummary(raw.mass, run.dofs)
+      assert.deepEqual(item.mass, expectedMass)
+      const massRelative = Math.abs((item.mass!.total - FORCE_CANTILEVER_MASS) / FORCE_CANTILEVER_MASS)
+      assert.ok(
+        massRelative < 1e-9,
+        `总质量应为 density·V = ${FORCE_CANTILEVER_MASS} kg（实际 ${item.mass!.total}，相对误差 ${massRelative}）`,
+      )
+      assert.equal(item.mass?.activeCount, 6, '2 结点 × 3 个平动方向 = 6 个有质量的自由度')
+
+      t.diagnostic(
+        `真机六类内力：axial=${JSON.stringify(forces.axial)}、shearY=${JSON.stringify(forces.shearY)}、` +
+          `shearZ=${JSON.stringify(forces.shearZ)}、torsion=${JSON.stringify(forces.torsion)}、` +
+          `momentY=${JSON.stringify(forces.momentY)}、momentZ=${JSON.stringify(forces.momentZ)}`,
+      )
+      t.diagnostic(
+        `真机质量：total=${item.mass?.total} kg（density·V=${FORCE_CANTILEVER_MASS}）、` +
+          `activeCount=${item.mass?.activeCount}`,
       )
     } finally {
       await toolsPlugin.dispose()
