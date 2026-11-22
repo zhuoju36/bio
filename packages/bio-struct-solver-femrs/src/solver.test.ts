@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { frameAxes } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
@@ -25,7 +26,7 @@ import type {
   FemrsTransientResult,
 } from './module.ts'
 import { createNodeLoader } from './node-loader.ts'
-import { FemrsSolver, femrsLocalAxes } from './solver.ts'
+import { FemrsSolver } from './solver.ts'
 
 /** 容差比较向量（避免 -0 与 0 的深比较差异）。 */
 function assertVector(actual: readonly number[], expected: readonly number[], message?: string): void {
@@ -546,17 +547,17 @@ function columnAlongZ(): AnalysisModel {
 }
 
 test('femrs 局部轴：水平杆件沿 X', () => {
-  const { ex, ey, ez } = femrsLocalAxes([0, 0, 0], [6, 0, 0])
-  assertVector(ex, [1, 0, 0])
-  assertVector(ey, [0, 1, 0])
-  assertVector(ez, [0, 0, 1])
+  const { e1, e2, e3 } = frameAxes([0, 0, 0], [6, 0, 0])
+  assertVector(e1, [1, 0, 0])
+  assertVector(e2, [0, 1, 0])
+  assertVector(e3, [0, 0, 1])
 })
 
 test('femrs 局部轴：竖向杆件沿 Z（局部 y 退化为全局 x）', () => {
-  const { ex, ey, ez } = femrsLocalAxes([0, 0, 0], [0, 0, 4])
-  assertVector(ex, [0, 0, 1])
-  assertVector(ey, [1, 0, 0], '竖杆的局部 y 取全局 x')
-  assertVector(ez, [0, 1, 0])
+  const { e1, e2, e3 } = frameAxes([0, 0, 0], [0, 0, 4])
+  assertVector(e1, [0, 0, 1])
+  assertVector(e2, [1, 0, 0], '竖杆的局部 y 取全局 x')
+  assertVector(e3, [0, 1, 0])
 })
 
 test('惯性矩投影：水平梁 300×600 的强轴惯性矩落在 femrs 局部 y 上', () => {

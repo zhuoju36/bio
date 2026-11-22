@@ -34,6 +34,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { frameAxes } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
@@ -44,7 +45,7 @@ import { DEFAULT_RULES, deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
 import type { DerivationResult, DerivationRules, StructModel } from '@zhuoju36/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
-import { FemrsSolver, femrsLocalAxes } from './solver.ts'
+import { FemrsSolver } from './solver.ts'
 
 /* ───────────────────── 内核产物探测（与 taper-acceptance 同口径）───────────────── */
 
@@ -308,7 +309,7 @@ function midspanMoments(
       }
       const last = element.nodes[element.nodes.length - 1]
       if (last === undefined) continue
-      const { ey, ez } = femrsLocalAxes(coords, coordinateOf(derived, last))
+      const { e2: ey, e3: ez } = frameAxes(coords, coordinateOf(derived, last))
       const values = byElement.get(elementId)
       if (values === undefined) throw new Error(`单元 ${elementId} 没有端力`)
       // 12 元组：下标 4 = My（i 端）、5 = Mz（i 端）。方向组合成矢量后取模。
