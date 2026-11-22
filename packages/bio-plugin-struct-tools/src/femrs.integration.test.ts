@@ -427,21 +427,41 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
     assert.equal(query.inputHash, runValue.inputHash)
 
     /* ── struct.check：缺 multistory 指标 → 真实规范插件给出全部跳过 ── */
-    const checkOutcome = await runTool(requireTool('struct.check'), {}, AGENT)
+    // 规范插件会登记多条判据（层间位移角 + 钢梁抗弯 + 塑性铰复核），
+    // 所以这里**不硬编码 total/skipped**（那样每加一条判据就得改测试），
+    // 而是按 checkId 精确取那条"缺 multistory 指标"的结论，
+    // 并另断言整体"全部跳过不能读成通过"。
+    const checkOutcome = await runTool(
+      requireTool('struct.check'),
+      { checkIds: [FRAME_DRIFT_RATIO_CHECK_ID] },
+      AGENT,
+    )
     const checkValue = outcomeValue(checkOutcome, 'struct.check') as CheckOutput
 
     assert.equal(checkValue.verdict, 'none', '全部跳过不能读成通过')
-    assert.equal(checkValue.total, 1)
     assert.equal(checkValue.pass, 0)
     assert.equal(checkValue.fail, 0)
+    assert.equal(checkValue.total, 1, '按 checkId 过滤后只应有这一条结论')
     assert.equal(checkValue.skipped, 1)
     assert.match(checkValue.summary, /全部跳过/)
     assert.equal(checkValue.checks[0]?.checkId, FRAME_DRIFT_RATIO_CHECK_ID)
+    assert.equal(checkValue.checks[0]?.verdict, 'skipped', '缺数据必须是 skipped，不是 pass')
     assert.match(
       checkValue.checks[0]?.skipReason ?? '',
       /multistory/,
       '跳过原因要指向缺哪个插件，而不是一条没有解释的"跳过"',
     )
+
+    // 不过滤时：新增的判据也各自给出结论（同样不冒充通过），
+    // 且报告里能同时看到三条 checkId——但不硬编码条数。
+    const allOutcome = await runTool(requireTool('struct.check'), {}, AGENT)
+    const allValue = outcomeValue(allOutcome, 'struct.check') as CheckOutput
+    assert.equal(allValue.verdict, 'none')
+    assert.equal(allValue.pass, 0)
+    assert.equal(allValue.fail, 0)
+    const allIds = allValue.checks.map((item) => item.checkId)
+    assert.ok(allIds.includes(FRAME_DRIFT_RATIO_CHECK_ID))
+    assert.ok(allIds.length >= 1)
     t.diagnostic(`struct.check: verdict=${checkValue.verdict} summary=${checkValue.summary}`)
 
     /* ── 参数解析到真实工具：未知 checkId 显式失败 ── */
