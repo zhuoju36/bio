@@ -6,6 +6,7 @@ import {
   FRAME3D_PLASTIC_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
   LOAD_DIRECTIONS,
+  NOT_IMPLEMENTED_PATTERN_KINDS,
   PRINCIPAL_ANGLE_RANGE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
@@ -46,6 +47,7 @@ import type {
   MaterialDef,
   MemberEnd,
   NodalLoad,
+  NotImplementedPatternKind,
   Point3,
   Restraint,
   SectionDef,
@@ -2471,11 +2473,120 @@ interface NodalDeclaration {
 type NodalGroups = Map<number, NodalDeclaration[]>
 
 /**
+ * 派生期对"有枚举、无荷载机制"的 kind 的**硬拒理由与出路**。
+ *
+ * 与文档校验层（`validate-document.ts` 的 `pattern-kind-not-implemented`，
+ * 那是 **warning**）说的不是同一句话：校验层只要求用户"知道这件事"，
+ * 本层要告诉用户"派生为什么停在这里、怎么才能继续算"。
+ *
+ * 温度必须点明"约束应变 / 不是外力"：把它当恒载施加不会报错，
+ * 只会得到一个看起来正常、物理错误的结果——这是本次必须在派生层拦死的理由。
+ */
+const NOT_DERIVABLE_PATTERN_KIND_REASONS: Record<
+  NotImplementedPatternKind,
+  { readonly why: string; readonly wayOut: string }
+> = {
+  temperature: {
+    why:
+      '温度产生的是约束应变，不是外力；当外力算会得到看起来正常但错误的结果' +
+      '（轴力与变形都不对）',
+    wayOut:
+      '把该样式的 kind 改成 dead（并在 name 或 provenance 里写明这是按等效结点力折算的温度效应、' +
+      '折算依据是什么），或等内核温度本构（feat/thermal）实现后再用 temperature',
+  },
+  prestress: {
+    why:
+      '预应力需要初应变 / 索单元来建立，不是外力；当外力算会得到看起来正常但错误的结果' +
+      '（轴力与挠度都不对）',
+    wayOut:
+      '把该样式的 kind 改成 dead（并注明施加的是等效预应力效应及其依据），' +
+      '或等内核初应变 / 索单元实现后再用 prestress',
+  },
+  moving: {
+    why:
+      '移动荷载需要影响线 / 移动荷载工况按位置求包络；按某个静力位置当外力算会漏掉最不利位置，' +
+      '得到看起来正常但偏小的结果',
+    wayOut:
+      '把该样式的 kind 改成 dead（并注明这就是控制位置的等效效应、该位置就是控制工况），' +
+      '或等内核影响线实现后再用 moving；不要留一个叫 moving 的样式让程序按恒载算',
+  },
+}
+
+/** 运行时枚举守卫：`kind` 来自外部文档，不能只信类型。 */
+function isNotImplementedPatternKind(value: unknown): value is NotImplementedPatternKind {
+  return (
+    typeof value === 'string' &&
+    NOT_IMPLEMENTED_PATTERN_KINDS.some((kind) => kind === value)
+  )
+}
+
+/**
+ * 派生期守卫：**被工况引用**的未实现种类（temperature / prestress / moving）拒绝派生。
+ *
+ * 这是"最后一道闸"，**不依赖文档校验**：
+ *  - 文档校验层对这些 kind 只报 warning（文档能打开、能编辑，用户才能把 kind
+ *    改成 `dead`）；若派生也靠校验层拦，绕过 `StructModelStore.from()`
+ *    直接调 `deriveAnalysisModel()` 的路径就会把温度当外力算；
+ *  - 这里只认派生自己看到的文档：任何求解路径（store、workbench、直接调用）
+ *    经过派生都会先撞上它。
+ *
+ * 只查**被引用**的样式，与校验层、与 {@link deriveLoadCases} 的展开口径一致：
+ * 没被任何工况引用的样式不进 IR，先建样式后接工况是正常编辑流程。
+ *
+ * 遍历刻意宽容（畸形引用跳过），把"引用解析"的错误留给 {@link indexPatterns}
+ * 与 {@link deriveLoadCases} 的正式错误——这里抢着报错会改变既有错误的先后顺序。
+ */
+function assertReferencedPatternKindsDerivable(
+  loadCases: readonly DocumentLoadCase[],
+  patterns: readonly LoadPattern[],
+): void {
+  // 先收集"样式 id → 引用它的工况名"：错误消息必须点名用户该去改哪条工况，
+  // 而且多个工况引用同一样式时要一次列全，不让用户修一个再撞下一个。
+  const referencingCaseNames = new Map<number, string[]>()
+  for (const loadCase of loadCases) {
+    if (!isRecord(loadCase)) continue
+    const refs: unknown = loadCase['patterns']
+    if (!Array.isArray(refs)) continue
+    const caseName: unknown = loadCase['name']
+    const caseLabel =
+      typeof caseName === 'string' && caseName.length > 0 ? caseName : '未命名工况'
+    for (const ref of refs) {
+      if (!isRecord(ref)) continue
+      const patternId: unknown = ref['patternId']
+      if (typeof patternId !== 'number' || !Number.isInteger(patternId)) continue
+      const names = referencingCaseNames.get(patternId)
+      if (names === undefined) referencingCaseNames.set(patternId, [caseLabel])
+      else names.push(caseLabel)
+    }
+  }
+
+  for (const pattern of patterns) {
+    if (!isRecord(pattern)) continue
+    const id: unknown = pattern['id']
+    if (typeof id !== 'number') continue
+    const referencingCases = referencingCaseNames.get(id)
+    if (referencingCases === undefined) continue
+    const kind: unknown = pattern['kind']
+    if (!isNotImplementedPatternKind(kind)) continue
+    const reason = NOT_DERIVABLE_PATTERN_KIND_REASONS[kind]
+    throw new Error(
+      `pattern-kind-not-derivable: 荷载样式 ${describeValue(pattern['name'])}（id ${id}）的` +
+        `种类 ${kind} 被工况 ${referencingCases.join('、')} 引用；派生已拒绝——${reason.why}。` +
+        `出路：${reason.wayOut}。` +
+        '文档本身仍可打开与编辑：校验层只把这种情况记为 warning，改完 kind 后重新派生即可。',
+    )
+  }
+}
+
+/**
  * 校验并索引荷载样式。
  *
  * 派生只关心影响求解的字段（id / name / selfWeightMultiplier / loads）；
- * `kind` 不进入 IR，未知种类由文档校验器报 warning，不在这里拒绝——
- * 拒绝一个不影响力学结果的字段会让"能算的模型算不了"。
+ * `kind` 不进入 IR，**未被工况引用**的未知 / 未实现种类只由文档校验器报 warning，
+ * 这里不拒绝——拒绝一个不影响力学结果的字段会让"能算的模型算不了"。
+ * 但**被工况引用**的未实现种类（temperature / prestress / moving）属于
+ * "这批荷载不能当外力算"，由 {@link assertReferencedPatternKindsDerivable}
+ * 在派生入口硬拒，不能留到这里才静默展开。
  */
 function indexPatterns(input: readonly LoadPattern[]): ReadonlyMap<number, LoadPattern> {
   const byId = new Map<number, LoadPattern>()
@@ -3839,6 +3950,10 @@ function deriveLoadCases(
   context: AnchorContext,
   dofs: number,
 ): DerivedLoadCases {
+  // 荷载展开的最终闸口：即使将来有调用方绕过 `deriveAnalysisModel` 直接进到这里
+  // （例如单独派生荷载），也不能把温度 / 预应力 / 移动荷载当外力展开。
+  // 与入口调用同一个函数，口径不会分叉。
+  assertReferencedPatternKindsDerivable(input, patterns)
   const patternById = indexPatterns(patterns)
   const cases: LoadCase[] = []
   const nameById = new Map<number, string>()
@@ -4386,6 +4501,13 @@ export function deriveAnalysisModel(
     model.loadCombinations === undefined
       ? []
       : requireCollection<DocumentLoadCombination>(model.loadCombinations, 'loadCombinations')
+
+  // ── 派生期第一道闸：未实现的荷载种类 ─────────────────────────────
+  // 放在单元 / 荷载派生之前：这是"能不能算"的判断，不该等其它检查都通过才出现；
+  // 也覆盖 `planLoadOnlySplits`——它会预先读样式荷载，若先跑到那里，
+  // 温度/移动荷载可能已经被当成面荷载参与切分计划。
+  // 派生层不依赖文档校验：这是绕过 `StructModelStore.from()` 也拦得住的最后一道闸。
+  assertReferencedPatternKindsDerivable(loadCasesInput, patterns)
 
   // 分析类型必须在**选单元类型之前**确定：梁/柱在 nonlinear-static 下要换成共旋单元。
   // 缺省 `linear`：文档层没有 analysisConfig（旧文档 / 最小模型）就是线性静力，

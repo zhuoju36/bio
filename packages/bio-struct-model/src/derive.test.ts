@@ -4,17 +4,24 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { newGuid } from '@zhuoju36/bio-core'
 import {
+  CONVENTIONS,
   DEFAULT_PDELTA,
+  FORMAT_VERSION,
   NODE_SNAP_TOLERANCE,
+  StructSpecializationRegistry,
   hashAnalysisModel,
+  validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
   DocumentLoadCase,
+  LoadCaseKind,
   LoadPattern,
   MaterialDef,
   Point3,
+  ProjectDocument,
   SectionDef,
   SectionProperties,
   Support,
@@ -32,6 +39,7 @@ import {
 } from './derive.ts'
 import type { DerivationRules } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
+import { StructModelStore } from './store.ts'
 
 /**
  * 派生：`ProjectDocument` 形状的工程模型 → `AnalysisModel`（只有 nodes + elements）。
@@ -4001,6 +4009,249 @@ test('派生：非法 alpha / 容量 / 非对象 plasticHinge → 显式失败�
       () => deriveAnalysisModel(withPlasticHinge(hinge)),
       pattern,
       `plasticHinge=${JSON.stringify(hinge)} 必须在派生期显式失败`,
+    )
+  }
+})
+
+/* ──────────────── 锁死修复：能打开、不能算（两级分层的验收） ──────────────── */
+
+/**
+ * 一份**完整、自洽**的 `ProjectDocument`：门式刚架 + 一条被工况 11（再被组合 12）
+ * 引用的荷载样式 10，样式种类由参数决定。
+ *
+ * 与 `portalFrame()` 的区别：这是 `StructModelStore.from()` 打开的真实文档形状
+ * （`formatVersion` / `guid` / `conventions` / `nextId` / `analysisConfig` 齐全）。
+ * 本次缺陷正是"文档校验"与"派生"两层混用造成的：同一份文档，打开应当成功，
+ * 求解应当失败——所以两个断言必须用同一个夹具。
+ */
+function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '锁死复现文档',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 13,
+    members: [
+      {
+        id: 1,
+        kind: 'column',
+        name: 'C1',
+        sectionId: 4,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [0, 4, 0],
+        ],
+      },
+      {
+        id: 2,
+        kind: 'column',
+        name: 'C2',
+        sectionId: 4,
+        materialId: 6,
+        points: [
+          [6, 0, 0],
+          [6, 4, 0],
+        ],
+      },
+      {
+        id: 3,
+        kind: 'beam',
+        name: 'B1',
+        sectionId: 5,
+        materialId: 6,
+        points: [
+          [0, 4, 0],
+          [6, 4, 0],
+        ],
+      },
+    ],
+    sections: [COLUMN_SECTION, BEAM_SECTION],
+    materials: [C30],
+    groups: [],
+    supports: [],
+    patterns: [
+      {
+        id: 10,
+        name: '温度样式',
+        kind,
+        loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+      },
+    ],
+    loadCases: [{ id: 11, name: '温度工况', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCombinations: [
+      { id: 12, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 11, factor: 1 }] },
+    ],
+    analysisConfig: {
+      type: 'linear',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+}
+
+/** 与 `StructModelStore.from()` 使用同一份注册表（内置特化一个都没装）。 */
+function lockoutRegistries(): { specializations: StructSpecializationRegistry } {
+  return { specializations: new StructSpecializationRegistry() }
+}
+
+/** 取出一次调用抛出的错误消息；没有抛错时返回空串（用于断言消息内容）。 */
+function errorMessage(run: () => void): string {
+  try {
+    run()
+  } catch (error) {
+    return (error as Error).message
+  }
+  return ''
+}
+
+test('锁死修复：含被引用 temperature 样式的文档能打开（旧行为在 from() 就抛）', () => {
+  const doc = fullDocumentWithPatternKind('temperature')
+
+  // 校验层只报 warning：这是 `from()` 不再拒绝打开的前提。
+  const report = validateProjectDocument(doc, lockoutRegistries())
+  assert.equal(report.ok, true, 'warning 不阻止打开')
+  assert.ok(
+    report.issues.some(
+      (issue) => issue.code === 'pattern-kind-not-implemented' && issue.severity === 'warning',
+    ),
+    '必须报出"这批荷载不能当外力算"，只是不拦住打开',
+  )
+
+  // 旧行为：校验层把同一条记为 error → `assertConsistent` 汇总抛
+  // "文档不可自洽，拒绝打开" → 用户进不了界面改 kind。这里断言现在**不抛**。
+  const store = StructModelStore.from(doc)
+  assert.equal(store.patterns()[0]?.kind, 'temperature', '打开后 kind 原样保留，用户才能去改它')
+  assert.equal(store.getCase(11)?.patterns[0]?.patternId, 10, '工况引用也原样保留')
+})
+
+test('锁死修复：打开后求解仍被拒（store.derive() 用派生层错误拒绝）', () => {
+  const store = StructModelStore.from(fullDocumentWithPatternKind('temperature'))
+
+  const message = errorMessage(() => store.derive())
+  assert.match(message, /pattern-kind-not-derivable/)
+  assert.match(message, /约束应变/)
+})
+
+test('派生拒绝：temperature 的消息点名样式、工况、原因与出路', () => {
+  const message = errorMessage(() =>
+    deriveAnalysisModel(fullDocumentWithPatternKind('temperature')),
+  )
+
+  assert.match(message, /pattern-kind-not-derivable/)
+  assert.match(message, /温度样式/, '点名样式')
+  assert.match(message, /id 10/, '样式 id 便于在界面里定位')
+  assert.match(message, /温度工况/, '点名引用它的工况')
+  assert.match(message, /约束应变/, '说明温度是约束应变')
+  assert.match(message, /不是外力/, '说明不能当外力')
+  assert.match(message, /看起来正常但错误/, '说明按外力算的后果')
+  assert.match(message, /改成 dead/, '给出出路：改成 dead 并注明')
+  assert.match(message, /feat\/thermal/, '给出出路：等温度本构')
+  assert.match(message, /仍可打开与编辑/, '打开与求解是两层，别让用户以为文档坏了')
+})
+
+test('派生拒绝：prestress 的消息说明需要初应变 / 索单元，不按外力算', () => {
+  const message = errorMessage(() => deriveAnalysisModel(fullDocumentWithPatternKind('prestress')))
+
+  assert.match(message, /pattern-kind-not-derivable/)
+  assert.match(message, /温度样式/, '复用夹具的样式名，点名而非泛泛而谈')
+  assert.match(message, /初应变/)
+  assert.match(message, /索单元/)
+  assert.match(message, /改成 dead/)
+})
+
+test('派生拒绝：moving 的消息说明需要影响线，不按某个静力位置算', () => {
+  const message = errorMessage(() => deriveAnalysisModel(fullDocumentWithPatternKind('moving')))
+
+  assert.match(message, /pattern-kind-not-derivable/)
+  assert.match(message, /影响线/)
+  assert.match(message, /漏掉最不利位置/)
+  assert.match(message, /改成 dead/)
+})
+
+test('派生拒绝：多个工况引用同一条未实现样式时一次点名全部引用工况', () => {
+  const base = fullDocumentWithPatternKind('temperature')
+  const doc: ProjectDocument = {
+    ...base,
+    nextId: 14,
+    loadCases: [
+      { id: 11, name: '温度工况A', patterns: [{ patternId: 10, factor: 1 }] },
+      { id: 13, name: '温度工况B', patterns: [{ patternId: 10, factor: 1 }] },
+    ],
+  }
+
+  const message = errorMessage(() => deriveAnalysisModel(doc))
+  assert.match(message, /温度工况A/)
+  assert.match(message, /温度工况B/, '不让用户修一个再撞下一个')
+})
+
+test('修复路径：把 kind 改成 dead 后，from 与 derive 都成功（改完就能算）', () => {
+  const store = StructModelStore.from(fullDocumentWithPatternKind('dead'))
+  const derived = store.derive()
+
+  assert.equal(derived.model.loadCases?.[0]?.name, '温度工况')
+  const loads = derived.model.loadCases?.[0]?.elementLoads ?? []
+  assert.equal(loads.length, 1, '线荷载照常展开')
+  assert.deepEqual(loads[0]?.components, [0, 0, -30_000, 0, 0, 0])
+})
+
+test('未被工况引用的 temperature 样式不阻止打开，也不阻止派生（先建样式、后接工况）', () => {
+  const base = fullDocumentWithPatternKind('temperature')
+  // 工况 11 改引一个新的 dead 样式 13；温度样式 10 保持"未被引用"。
+  const doc: ProjectDocument = {
+    ...base,
+    nextId: 14,
+    patterns: [
+      ...base.patterns,
+      {
+        id: 13,
+        name: '恒载样式',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
+      },
+    ],
+    loadCases: [{ id: 11, name: '恒载工况', patterns: [{ patternId: 13, factor: 1 }] }],
+  }
+
+  const report = validateProjectDocument(doc, lockoutRegistries())
+  assert.equal(report.ok, true)
+  assert.equal(
+    report.issues.some((issue) => issue.code === 'pattern-kind-not-implemented'),
+    false,
+    '未参与计算的样式不该被拦',
+  )
+
+  const store = StructModelStore.from(doc)
+  assert.equal(store.derive().model.loadCases?.[0]?.name, '恒载工况')
+})
+
+test('seismic 仍只在校验层报 warning，派生照常进行（可手动施加等效地震力）', () => {
+  const doc = fullDocumentWithPatternKind('seismic')
+  const report = validateProjectDocument(doc, lockoutRegistries())
+
+  assert.equal(report.ok, true)
+  assert.ok(
+    report.issues.some((issue) => issue.code === 'pattern-kind-seismic-manual-only'),
+    '仍要提示"没有反应谱，只能手动等效"',
+  )
+
+  const store = StructModelStore.from(doc)
+  assert.equal(store.derive().model.loadCases?.[0]?.name, '温度工况')
+})
+
+test('回归：dead / live / wind / snow 被引用时可打开、可派生，不误伤', () => {
+  for (const kind of ['dead', 'live', 'wind', 'snow'] as const) {
+    const store = StructModelStore.from(fullDocumentWithPatternKind(kind))
+    const derived = store.derive()
+
+    assert.equal(derived.model.loadCases?.length, 1, kind)
+    assert.deepEqual(
+      derived.model.loadCases?.[0]?.elementLoads?.[0]?.components,
+      [0, 0, -30_000, 0, 0, 0],
+      `${kind} 的荷载照常展开`,
     )
   }
 })
