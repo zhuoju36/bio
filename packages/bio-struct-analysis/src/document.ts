@@ -594,6 +594,9 @@ export interface SectionProperties {
    * 组合截面的"塑性中性轴"取决于各材料强度比，没有单一定义，注册表显式不给。
    * 给出时必须是正的有限数；派生把它原样写进 `props.WplU`（显式特性路径下
    * `properties` 权威），验算插件从这里取，**不再自己按 `W·γ` 猜**。
+   *
+   * **不进任何单元类型的 `requiredProps`**：求解器不读 `Wpl`（它不进刚度矩阵），
+   * 缺了 `WplU/WplV` 不影响分析，只影响规范验算（验算应报 `skipped` + 缺什么）。
    */
   readonly WplU?: number
   /**
