@@ -192,7 +192,8 @@ export interface CaseResult {
    */
   readonly localEndForces?: ElementLocalEndForces
   /**
-   * **几何非线性参考工况**的逐单元端力（整表都是全局节点分量）。
+   * **几何非线性参考工况**的逐单元端力（口径由**逐单元**的 `bases` / `types` 给出：
+   * 共旋梁柱/桁架为全局节点分量、集中塑性铰为局部 12 元组，**不是整表一律全局**）。
    *
    * 为什么它必须是**另一套字段**，而不是并进 {@link CaseResult.localEndForces}：
    *
@@ -224,6 +225,298 @@ export interface CaseResult {
    * 它存在的意义是让"组合没有端力"与"组合端力恰好全为 0"可被机器区分。
    */
   readonly localEndForcesOmission?: LocalEndForcesOmission
+}
+
+/* ─────────────────── 统一端力入口（局部元组解释） ─────────────────── */
+
+/** 被 {@link localBasisEndForces} 过滤掉的一段端力：是哪一段、口径是什么、为什么不能用。 */
+export interface LocalBasisEndForceSkip {
+  /** 单元 id。 */
+  readonly elementId: number
+  /** 该段的端力口径（`'global'` 表示全局节点分量；冲突段为被忽略的那一段的口径）。 */
+  readonly basis: string
+  /** 该段的单元类型（取自端力表的 `types`，不是从模型猜的）。 */
+  readonly type: string
+  /** 可读原因：为什么不能做局部元组解释。 */
+  readonly reason: string
+}
+
+/** {@link localBasisEndForces} 的结果。 */
+export interface LocalBasisEndForcesResult {
+  /**
+   * 过滤并重写 CSR 后的端力表：只含 `bases[i] === 'local'` 的段。
+   *
+   * 有任一**结构自洽**的来源时给出（即使过滤后一个段都不剩，也会给一张空表：
+   * `elementIds` 为空、`offsets = [0]`）——这样调用方能区分"来源存在但全是全局
+   * 分量"与"来源根本不存在"。
+   */
+  readonly table?: ElementLocalEndForces
+  /** 被过滤掉的段及原因（异口径、两表冲突、同表重复段……），供诊断文案使用。 */
+  readonly skipped: readonly LocalBasisEndForceSkip[]
+  /**
+   * 没有任何可用来源时的说明（两个字段都缺省，或仅有的来源结构不可信）。
+   *
+   * 有任一结构自洽的来源时为 `undefined`。
+   */
+  readonly missing?: string
+}
+
+/**
+ * 取"可做局部元组解释"的端力表——下游（应力 / 包络 / 工具摘要）的**唯一入口**。
+ *
+ * 为什么需要它：端力有**两个来源**，消费方各读一个字段是审计出的真实缺陷——
+ *  - {@link CaseResult.localEndForces}：线性路径。表内 `bases` **逐单元**可能是
+ *    `local`（frame3d）或 `global`（shell4/link）；
+ *  - {@link CaseResult.globalEndForces}：非线性参考工况。共旋单元是 `global`，
+ *    **集中塑性铰（`frame3d-plastic`）是 `local`**（局部 12 元组，与 frame3d 同口径）。
+ *
+ * 只读 `localEndForces` 会让塑性铰结果拿不到端力，而且报出来的原因还是错的
+ * （"求解器没返回"——事实是返回了，只是在另一个字段）。把"取哪张表、怎么合并、
+ * 哪些段不能用"收在一个函数里，消费方就不会各自漂移。
+ *
+ * ## 合并与过滤规则（每条都有测试钉住）
+ *
+ *  1. 逐来源校验结构（`offsets` 长度与首末、`bases/types` 与 `elementIds` 等长且取值合法、
+ *     段边界不越界）。**结构不可信的来源整张跳过**，不按下标硬读；
+ *  2. 只保留 `bases[i] === 'local'` 的段；`global` 段连同原因进 `skipped`
+ *     （全局节点分量没有局部转角坐标，套 12 元组下标会得到错误内力且不报错）；
+ *  3. 两表都存在时**按 elementId 合并**：同一 id 以 `localEndForces` 为准
+ *     （它属于可叠加的线性结果），`globalEndForces` 的冲突段进 `skipped`；
+ *  4. 过滤后**重写 CSR**：`offsets` 按保留下来的段重新累计，不能沿用原偏移，
+ *     否则第一段被过滤后所有下标都会错位。
+ *
+ * 数值本身（NaN / Infinity）不在这里判：包络/应力需要各自给出领域内的原因。
+ */
+export function localBasisEndForces(caseResult: CaseResult): LocalBasisEndForcesResult {
+  const skipped: LocalBasisEndForceSkip[] = []
+  const problems: string[] = []
+  const sources: { readonly field: string; readonly table: ElementLocalEndForces }[] = []
+
+  // 顺序即优先级：localEndForces 在前，冲突时它赢。
+  const candidates: readonly (readonly [string, ElementLocalEndForces | undefined])[] = [
+    ['CaseResult.localEndForces', caseResult.localEndForces],
+    ['CaseResult.globalEndForces', caseResult.globalEndForces],
+  ]
+  for (const [field, table] of candidates) {
+    if (table === undefined) continue
+    const problem = describeEndForceSourceProblem(field, table)
+    if (problem !== undefined) {
+      problems.push(problem)
+      continue
+    }
+    sources.push({ field, table })
+  }
+
+  if (sources.length === 0) {
+    return {
+      skipped,
+      missing:
+        problems.length > 0
+          ? problems.join('；')
+          : 'CaseResult.localEndForces 与 CaseResult.globalEndForces 都缺省：' +
+            '该结果没有端力（缺省 = 没有端力，不是端力为零）。',
+    }
+  }
+
+  interface LocalSegment {
+    readonly field: string
+    readonly values: Float64Array
+    readonly elementId: number
+    readonly start: number
+    readonly end: number
+    readonly basis: ElementEndForceBasis
+    readonly type: string
+  }
+
+  const keptById = new Map<number, LocalSegment>()
+  const kept: LocalSegment[] = []
+
+  for (const { field, table } of sources) {
+    // 结构已校验：offsets.length === elementIds.length + 1，两次下标都在界内；
+    // `!` 只为收窄 noUncheckedIndexedAccess。
+    const count = table.elementIds.length
+    for (let index = 0; index < count; index++) {
+      const elementId = table.elementIds[index]!
+      const start = table.offsets[index]!
+      const end = table.offsets[index + 1]!
+      const basis = table.bases[index]!
+      const type = table.types[index]!
+      if (basis !== 'local') {
+        skipped.push({
+          elementId,
+          basis,
+          type,
+          reason: describeGlobalBasisSkip(elementId, basis, type),
+        })
+        continue
+      }
+      const previous = keptById.get(elementId)
+      if (previous !== undefined) {
+        skipped.push({
+          elementId,
+          basis,
+          type,
+          reason: describeConflictSkip(elementId, previous, { field, basis, type }),
+        })
+        continue
+      }
+      const segment: LocalSegment = { field, values: table.values, elementId, start, end, basis, type }
+      keptById.set(elementId, segment)
+      kept.push(segment)
+    }
+  }
+
+  // 重写 CSR：过滤掉一段后，原 offsets 的绝对下标不再对应保留段。
+  let total = 0
+  for (const segment of kept) total += segment.end - segment.start
+  const values = new Float64Array(total)
+  const offsets = new Uint32Array(kept.length + 1)
+  const elementIds = new Uint32Array(kept.length)
+  const bases: ElementEndForceBasis[] = []
+  const types: string[] = []
+  let cursor = 0
+  for (let index = 0; index < kept.length; index++) {
+    const segment = kept[index]!
+    offsets[index] = cursor
+    elementIds[index] = segment.elementId
+    bases.push(segment.basis)
+    types.push(segment.type)
+    for (let position = segment.start; position < segment.end; position++) {
+      values[cursor] = segment.values[position]!
+      cursor++
+    }
+  }
+  offsets[kept.length] = cursor
+
+  return { table: { values, offsets, elementIds, bases, types }, skipped }
+}
+
+/** 异口径段的可读原因。 */
+function describeGlobalBasisSkip(elementId: number, basis: string, type: string): string {
+  const label = `单元 ${elementId}（类型「${type}」，端力表 bases='${basis}'）`
+  if (basis === 'global') {
+    return (
+      `${label} 的端力是**全局节点分量**，不是局部端力元组：` +
+      '局部元组解释（12 元组下标 4/5/10/11 是端弯矩、6 是轴力）要求局部转角坐标，' +
+      '全局节点力/力矩没有这层坐标；按局部 12 元组读会得到错误的内力且不会报错。' +
+      '要局部内力，需要求解器按单元局部坐标（或变形后构形）给出端力。'
+    )
+  }
+  return `${label} 的端力口径不可识别：只允许 'local' / 'global'。`
+}
+
+/** 两表冲突 / 同表重复段的可读原因（保留的是同 id 先出现的那一段）。 */
+function describeConflictSkip(
+  elementId: number,
+  kept: { readonly field: string },
+  ignored: { readonly field: string; readonly basis: string; readonly type: string },
+): string {
+  if (kept.field === ignored.field) {
+    return (
+      `单元 ${elementId} 在 ${ignored.field} 里出现多次（类型「${ignored.type}」）：` +
+      'CSR 表要求每个单元恰好一段，重复段被忽略（保留先出现的一段）。'
+    )
+  }
+  return (
+    `单元 ${elementId} 同时出现在 ${kept.field} 与 ${ignored.field}（类型「${ignored.type}」）：` +
+    '两表按 elementId 合并时以 CaseResult.localEndForces 为准，' +
+    `${ignored.field} 的这一段被忽略。`
+  )
+}
+
+/** 运行期可能来自外部缓存：字段可能缺失或不是数组，先做类型守卫再读。 */
+interface RawEndForceTable {
+  readonly values?: unknown
+  readonly offsets?: unknown
+  readonly elementIds?: unknown
+  readonly bases?: unknown
+  readonly types?: unknown
+}
+
+/** 是否为可按 length/下标读取的数值数组（`Float64Array` / `Uint32Array` / 普通数组）。 */
+function isNumberArrayLike(value: unknown): value is ArrayLike<number> {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as { readonly length?: unknown }).length === 'number'
+  )
+}
+
+/**
+ * 一张端力表的结构自洽性；不可信时返回可读原因。
+ *
+ * 这里**不抛异常**：结果层要能带着原因继续（`missing`），而不是把一张外部缓存的
+ * 坏表变成 TypeError。长度错位的 `bases/types` 最危险——它会把 A 单元的口径
+ * 标到 B 单元上，所以整张表都不能用。
+ */
+function describeEndForceSourceProblem(
+  field: string,
+  table: ElementLocalEndForces,
+): string | undefined {
+  const raw = table as unknown as RawEndForceTable
+  const { values, offsets, elementIds } = raw
+  // 口径/类型必须是**数组**（旧缓存/第三方结果可能根本没有这两个字段）；
+  // 先收窄成数组，后面才能按 elementIds 的下标逐个读。
+  const bases = Array.isArray(raw.bases) ? raw.bases : undefined
+  const types = Array.isArray(raw.types) ? raw.types : undefined
+  if (!isNumberArrayLike(values) || !isNumberArrayLike(offsets) || !isNumberArrayLike(elementIds)) {
+    return `${field} 的 values / offsets / elementIds 缺失或不是数值数组：无法解读端力表`
+  }
+  const elementCount = elementIds.length
+  if (offsets.length !== elementCount + 1) {
+    return (
+      `${field} 的端力偏移长度 ${offsets.length} 与单元数 ${elementCount} 不符` +
+      '（CSR 偏移长度必须是「单元数 + 1」）'
+    )
+  }
+  if (bases === undefined || bases.length !== elementCount) {
+    return (
+      `${field} 的 bases 长度 ${String(bases?.length)} 与 elementIds 长度 ${elementCount} 不符` +
+      "（每个单元必须恰好有一个口径标记（'local' / 'global'））"
+    )
+  }
+  if (types === undefined || types.length !== elementCount) {
+    return (
+      `${field} 的 types 长度 ${String(types?.length)} 与 elementIds 长度 ${elementCount} 不符` +
+      '（每个单元必须恰好有一个类型标记）'
+    )
+  }
+  if (offsets[0] !== 0) {
+    return `${field} 的端力偏移首元素为 ${String(offsets[0])}，应恒为 0`
+  }
+  for (let index = 0; index < elementCount; index++) {
+    const basis: unknown = bases[index]
+    if (basis !== 'local' && basis !== 'global') {
+      return (
+        `${field} 的 bases[${index}] = ${String(basis)} 非法：只允许 'local' / 'global'`
+      )
+    }
+    const type: unknown = types[index]
+    if (typeof type !== 'string' || type.length === 0) {
+      return `${field} 的 types[${index}] 不是非空字符串（实际 ${String(type)}）`
+    }
+    const start = offsets[index]!
+    const end = offsets[index + 1]!
+    if (start > end) {
+      return (
+        `${field} 的端力偏移在单元 ${String(elementIds[index])} 处不单调` +
+        `（${start} > ${end}）`
+      )
+    }
+    if (end > values.length) {
+      return (
+        `${field} 的端力在单元 ${String(elementIds[index])} 处越界` +
+        `（偏移 ${end} 超过端力数组长度 ${values.length}）`
+      )
+    }
+  }
+  if (offsets[elementCount] !== values.length) {
+    return (
+      `${field} 的端力数组长度 ${values.length} 与偏移末元素 ` +
+      `${String(offsets[elementCount])} 不符`
+    )
+  }
+  return undefined
 }
 
 /**
