@@ -1412,6 +1412,9 @@ test('梯形荷载：同一单元同方向多条荷载在适配层按两端分�
       elementLoads: [
         { element: 1, components: [0, -3000, 0, 0, 0, 0], ramp: [0, -1000, 0, 0, 0, 0] },
         { element: 1, components: [0, -500, 0, 0, 0, 0], ramp: [0, -2000, 0, 0, 0, 0] },
+        // 无 ramp 的均布荷载：缺省语义是"两端都等于 components"，
+        // 因此两端各加 −1000，混合叠加后仍是梯形。
+        { element: 1, components: [0, -1000, 0, 0, 0, 0] },
       ],
     }),
   )
@@ -1419,8 +1422,8 @@ test('梯形荷载：同一单元同方向多条荷载在适配层按两端分�
   assert.equal(model.frames.length, 1, '一个单元只应调用一次 addFrame3D')
   assert.deepEqual(
     model.frameLoads,
-    [{ id: 1, comp: 'y', q1: -3500, q2: -3000 }],
-    'q1 与 q1 加、q2 与 q2 加，只有一次 setFrameLoad',
+    [{ id: 1, comp: 'y', q1: -4500, q2: -4000 }],
+    'q1 与 q1 加、q2 与 q2 加（均布按两端相同参与），只有一次 setFrameLoad',
   )
 })
 
