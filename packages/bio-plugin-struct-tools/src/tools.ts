@@ -213,6 +213,129 @@ function toExtremumSummary(
   }
 }
 
+/* ────────────────────────── 弹簧反力极值摘要 ────────────────────────── */
+
+/**
+ * 一个弹簧反力极值：值 + 结点 + 分量 + 单位。
+ *
+ * `value` 保留**符号**，与位移/反力摘要只报绝对值不同：`springForces = k·u`，
+ * 弹簧受压还是受拉本身就是设计信息（且与 `reactions` 反号），抹掉符号等于再丢一层口径。
+ */
+interface SpringExtremum {
+  readonly value: number
+  /** 结点序号（1 起）；摘要总能从扁平下标算出，但按契约保持可选。 */
+  readonly node?: number
+  readonly component: number
+  readonly unit: 'N' | 'N·m'
+}
+
+/** 弹簧反力摘要：`activeCount` 必有；`max` 只在确有非零分量时给。 */
+interface SpringSummary {
+  readonly max?: SpringExtremum
+  readonly activeCount: number
+}
+
+/** 弹簧反力摘要结果：要么给出摘要，要么给出**为什么给不出**。 */
+interface SpringResult {
+  readonly summary?: SpringSummary
+  readonly problem?: string
+}
+
+/**
+ * 弹簧反力摘要：绝对值最大的弹簧力 + 参与的弹簧自由度个数。
+ *
+ * 与位移/反力同一套"只给极值 + 位置"原则，但有两条**必须单独区分**的语义：
+ *
+ *  - **缺 `springForces` ≠ 模型里没有弹簧**：缺省表示求解器没有导出该字段
+ *    （旧产物 / 替身模块），此时**不给 `spring`、也不写任何 note**——把"没算"
+ *    写成"没弹簧"是最危险的静默错误，而这种区分只能靠"字段缺省"表达；
+ *    （端力摘要对 `localEndForcesOmission` 也是同一思路。）
+ *  - **数组全 0 = 没有参与受力的弹簧自由度**：给 `activeCount: 0` 且不给 `max`。
+ *
+ * 另外三条沿用现有极值摘要的规矩：
+ *  - 长度不是 `dofs` 的整数倍时不猜：`node` / `component` 会整体错位，
+ *    宁可整项不给，也不给一组对不上的位置；
+ *  - 含 `NaN` / `Infinity` 时不给摘要：结果本身不可信，跳过它再报一个
+ *    "看起来正常"的最大值，等于把坏结果洗白；
+ *  - `>` 而不是 `>=`：并列时保留**先出现**者，输出稳定可复现。
+ *
+ * `node` 是**结点序号**（1 起，按结果数组的自由度分块：
+ * `(node − 1)·dofs + component`），`component` 是该结点内的分量号
+ * （0/1/2 平动、3/4/5 转动），单位随分量取 N / N·m（与 `Support.springs` 一致）。
+ */
+function summarizeSpringForces(
+  springForces: Float64Array | undefined | null,
+  dofs: number,
+): SpringResult {
+  if (springForces === undefined || springForces === null) {
+    // 缺字段 = 求解器没导出（不是"没有弹簧"）：不给 spring、也不写 note。
+    // 这个区分是整个摘要里最容易被写错的一处，所以单独留在这里说明。
+    return {}
+  }
+  if (springForces.length === 0) {
+    // 数组存在但为空：不能当成"没有弹簧"（那会把畸形结果洗成结论），给可读原因。
+    return {
+      problem:
+        '弹簧反力数组为空，无法判断模型里有没有弹簧支座' +
+        '（注意：缺这个字段才表示"求解器未返回"，两者不能混为一谈）',
+    }
+  }
+  if (!Number.isInteger(dofs) || dofs < 1) {
+    return {
+      problem: `结果的每结点自由度 dofs=${String(dofs)} 非法，无法把弹簧反力分到结点/分量`,
+    }
+  }
+  if (springForces.length % dofs !== 0) {
+    return {
+      problem:
+        `弹簧反力数组长度 ${springForces.length} 不是每结点自由度 dofs=${dofs} 的整数倍，` +
+        '按自由区分块会把 node/component 标错，因此不给出弹簧反力摘要',
+    }
+  }
+
+  let max: { readonly value: number; readonly position: number } | undefined
+  let activeCount = 0
+  let nonFinite = 0
+  for (let position = 0; position < springForces.length; position++) {
+    const value = springForces[position]
+    if (value === undefined) continue
+    if (!Number.isFinite(value)) {
+      nonFinite += 1
+      continue
+    }
+    // `value === 0` 同时排除 +0 与 −0：没有弹簧力的自由度不算"参与"。
+    if (value === 0) continue
+    activeCount += 1
+    if (max === undefined || Math.abs(value) > Math.abs(max.value)) {
+      max = { value, position }
+    }
+  }
+
+  if (nonFinite > 0) {
+    return {
+      problem:
+        `弹簧反力数组含 ${nonFinite} 个非有限值（NaN/Infinity），结果本身不可信，` +
+        '不给出弹簧反力摘要',
+    }
+  }
+  if (max === undefined) {
+    // 全 0：模型里没有参与受力的弹簧自由度。这是**结论**，不是"求解器没给"。
+    return { summary: { activeCount: 0 } }
+  }
+  const component = max.position % dofs
+  return {
+    summary: {
+      max: {
+        value: max.value,
+        node: Math.floor(max.position / dofs) + 1,
+        component,
+        unit: component < TRANSLATION_DOF_COUNT ? REACTION_TRANSLATION_UNIT : REACTION_ROTATION_UNIT,
+      },
+      activeCount,
+    },
+  }
+}
+
 /* ────────────────────────────── 端力极值摘要 ────────────────────────────── */
 
 /** frame3d 的单元类型标识（摘要只对它按 4/5/10/11 与 6 号分量取端力极值）。 */
@@ -409,6 +532,7 @@ interface CaseSummary {
   caseName: string
   maxDisplacement?: ExtremumSummary
   maxReaction?: ExtremumSummary
+  spring?: SpringSummary
   maxBendingMoment?: EndForceExtremum
   maxAxialForce?: EndForceExtremum
   note?: string
@@ -441,7 +565,8 @@ function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
       REACTION_TRANSLATION_UNIT,
       REACTION_ROTATION_UNIT,
     )
-    const problems = [displacement.problem, reaction.problem].filter(
+    const spring = summarizeSpringForces(caseResult.springForces, run.dofs)
+    const problems = [displacement.problem, reaction.problem, spring.problem].filter(
       (problem): problem is string => problem !== undefined,
     )
     const endForces = summarizeEndForces(caseResult)
@@ -451,6 +576,7 @@ function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
       caseName,
       ...(maxDisplacement === undefined ? {} : { maxDisplacement }),
       ...(maxReaction === undefined ? {} : { maxReaction }),
+      ...(spring.summary === undefined ? {} : { spring: spring.summary }),
       ...(endForces.maxBendingMoment === undefined
         ? {}
         : { maxBendingMoment: endForces.maxBendingMoment }),
@@ -845,6 +971,27 @@ function describeEndForceExtrema(item: CaseSummary): string {
   return parts.length === 0 ? '' : `；${parts.join('、')}`
 }
 
+/**
+ * 弹簧反力摘要 → 人话。
+ *
+ * 三种状态必须写成三种话，不能合并：
+ *  - 有极值 → 报数值/结点/分量/参与自由度数；
+ *  - `activeCount: 0` → "没有参与受力的弹簧自由度"（这是结论）；
+ *  - 没有 `spring` 字段 → **什么都不说**（字段缺省 = 求解器没导出，
+ *    不能在文案里写成"没有弹簧"——那会把"没算"说成"没弹簧"）。
+ */
+function describeSpring(summary: SpringSummary | undefined): string {
+  if (summary === undefined) return ''
+  if (summary.max === undefined) {
+    return '；弹簧 无参与受力的自由度（全部为 0）'
+  }
+  return (
+    `；弹簧 ${formatNumber(summary.max.value)} ${summary.max.unit}` +
+    `（结点 ${summary.max.node === undefined ? '?' : String(summary.max.node)} ` +
+    `分量 ${String(summary.max.component)}；参与 ${String(summary.activeCount)} 个自由度）`
+  )
+}
+
 /** 判据目标的短文本：`3F #11` / `member #1`；没有 target 时是空串。 */
 function targetText(item: CheckItemSummary): string {
   if (item.target === undefined) return ''
@@ -914,6 +1061,53 @@ const END_FORCE_EXTREMUM_PROPERTIES = {
   unit: { type: 'string', required: true, description: '单位：端弯矩 N·m / 轴力 N' },
 } as const
 
+/** 弹簧反力极值的字段：值（带符号）+ 结点 + 分量 + 单位。 */
+const SPRING_EXTREMUM_PROPERTIES = {
+  value: {
+    type: 'number',
+    required: true,
+    description:
+      '绝对值最大的弹簧力（N 或 N·m），符号保留原值：`springForces = k·u`，' +
+      '是结构作用在弹簧/地面上的力（与位移同号、与 reactions 反号）',
+  },
+  node: {
+    type: 'number',
+    integer: true,
+    description:
+      '结点序号（从 1 起，按结果数组的自由度分块：`下标 = (node − 1)·dofs + component`）',
+  },
+  component: {
+    type: 'number',
+    integer: true,
+    required: true,
+    description:
+      '结点内的分量号：0/1/2 平动（N）、3/4/5 转动（N·m），与 Support.springs 的 6 分量约定一致',
+  },
+  unit: {
+    type: 'string',
+    required: true,
+    enum: ['N', 'N·m'],
+    description: '单位：平动分量 N / 转动分量 N·m（由 component 决定）',
+  },
+} as const
+
+/** 弹簧反力摘要：参与受力的弹簧自由度个数 + 绝对值最大者。 */
+const SPRING_PROPERTIES = {
+  max: {
+    type: 'object',
+    description:
+      '按绝对值取最大、符号保留的弹簧力；数组全 0（模型里没有参与受力的弹簧自由度）时省略',
+    properties: SPRING_EXTREMUM_PROPERTIES,
+  },
+  activeCount: {
+    type: 'number',
+    integer: true,
+    required: true,
+    description:
+      '参与的弹簧自由度个数（有限且非 0 的分量数）；0 = 模型里没有参与受力的弹簧自由度',
+  },
+} as const
+
 /** 一个工况的摘要字段。 */
 const CASE_FIELDS = {
   caseName: { type: 'string', required: true, description: '工况/组合名（原样取自求解结果）' },
@@ -927,6 +1121,14 @@ const CASE_FIELDS = {
     type: 'object',
     description: '反力的两个量纲各自的最大值；该工况没有反力数组时省略（原因见 note）',
     properties: EXTREMUM_PROPERTIES,
+  },
+  spring: {
+    type: 'object',
+    description:
+      '弹簧支座反力摘要（`springForces = k·u`，结构→地面，与 reactions 反号）。' +
+      '**缺省 = 求解器没有导出 springForces**（不是"没有弹簧"，所以 note 里也不提）；' +
+      '数组全 0 时给 activeCount: 0 且不给 max。组合结果按系数线性叠加后同样适用',
+    properties: SPRING_PROPERTIES,
   },
   maxBendingMoment: {
     type: 'object',
@@ -995,10 +1197,11 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
     impact: 'read',
     description:
       '对当前已打开的结构项目跑一遍分析（检查 → 派生 → 选求解器 → 求解 → 缓存），' +
-      '返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/最大端弯矩/最大轴力' +
+      '返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/弹簧反力/最大端弯矩/最大轴力' +
       '（摘要，不含原始数组），模态给各阶固有频率，屈曲给屈曲因子，时程给 dt/steps/峰值，' +
       '几何非线性静力给载荷因子/收敛/迭代数与末 3 个残差，P-Δ 给迭代数/收敛/近临界与末 3 个' +
       '相对位移变化，弧长法给步骤数/收敛/极限点/末态载荷因子（不吐整条路径）。' +
+      '弹簧反力摘要的字段缺省表示求解器没导出 springForces，不是"模型里没有弹簧"；' +
       '改了模型之后旧结果即过期，必须重新调用它；本工具不修改文档，可安全重试。',
     parameters: {
       solverId: {
@@ -1375,12 +1578,15 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
         for (const item of value.cases) {
           const displacement = describeExtremumPair(item.maxDisplacement, '位移最大值缺失')
           const reaction = describeExtremumPair(item.maxReaction, '反力最大值缺失')
+          const spring = describeSpring(item.spring)
           const endForces = describeEndForceExtrema(item)
           const notes = [item.note, item.elementForcesNote].filter(
             (note): note is string => note !== undefined,
           )
           const note = notes.length === 0 ? '' : `（${notes.join('；')}）`
-          lines.push(`${item.caseName}：位移 ${displacement}；反力 ${reaction}${endForces}${note}`)
+          lines.push(
+            `${item.caseName}：位移 ${displacement}；反力 ${reaction}${spring}${endForces}${note}`,
+          )
         }
         return [{ type: 'text', text: lines.join('\n') }]
       },
@@ -1889,6 +2095,14 @@ function documentErrorCount(analysis: StructAnalysisService): number {
   }
 }
 
+/**
+ * `struct.query_result` 只回答**状态**，不复制任何结果数值。
+ *
+ * 因此这里**没有** `spring` 字段：本工具不输出位移/反力/端力之类的数值，
+ * 单独给弹簧反力会破坏"两个工具口径一致"——数值摘要的唯一出口是 `struct.run`。
+ * 若将来本工具开始返回逐工况数值，`spring` 必须与 `struct.run` 的
+ * `cases[].spring` **同形状**一起加（缺省语义同样保持：缺字段 = 求解器没给）。
+ */
 function queryResultTool(deps: StructToolDeps): ToolDescriptor {
   return defineTool({
     name: 'struct.query_result',

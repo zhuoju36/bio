@@ -72,7 +72,7 @@
 |---|---|---|---|
 | 支座 | `target(构件端点), preset(fixed/pinned/roller/spring/one-way)` | 见 ADR-0017 §七 | ✅ 文档 `Support` → 派生 IR `Restraint`（预设 + 固定掩码 + 弹簧 + 沉降） |
 | 固定自由度掩码 | `fixed: number` | 6 位（`0b111111` = 固接） | ✅ |
-| 弹簧刚度 | `springs: number[6]` | 弹性支座 | ✅ `Support.springs` → IR → femrs `addSpring`；**线性 / 非线性 / 弧长 / 时程 / 模态 / 屈曲 / P-Δ 全部参与**（2026-11 修复：此前 Newton 装配漏弹簧），结果含 `springForces = k·u`、`reactions = −springForces` |
+| 弹簧刚度 | `springs: number[6]` | 弹性支座 | ✅ `Support.springs` → IR → femrs `addSpring`；**线性 / 非线性 / 弧长 / 时程 / 模态 / 屈曲 / P-Δ 全部参与**（2026-11 修复：此前 Newton 装配漏弹簧），结果含 `springForces = k·u`、`reactions = −springForces`；`struct.run` 的 `cases[].spring` 摘要给出绝对值最大者（结点 / 分量 / 单位）与参与的弹簧自由度数——**字段缺省 = 求解器没导出 springForces，不是"没有弹簧"**，全 0 才是 `activeCount: 0` |
 | 沉降 | `settlement: number[6]` | 支座沉降工况 | ✅ `Support.settlement` → IR → femrs `setConstraint`（线性/非线性）；时程分析以零初始构形积分，非零沉降**显式拒绝** |
 | 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | 🔶 `DocumentLink` 可表达两端坐标**错开**（≫ 结点容差）的弹簧连接；同坐标的零长度半刚性节点仍表达不了（派生按坐标容差合并结点） |
 | 线性连接（Link） | `DocumentLink: { id, name?, positions: [Point3, Point3], stiffness: SixDof }` | 两结点**全局坐标**对角刚度 `k1..k6`（`0` = 该分量不连接；N/m、N·m/rad） | ✅ 派生 `link` 单元 → 内核 `addLink`；两端坐标按容差与既有结点合并 |
