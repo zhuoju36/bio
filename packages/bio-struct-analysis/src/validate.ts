@@ -1,4 +1,4 @@
-import { ANALYSIS_TYPES } from './document.ts'
+import { ANALYSIS_TYPES, SPECTRUM_METHODS } from './document.ts'
 import { TEMPERATURE_ELEMENT_TYPES } from './model.ts'
 import type {
   AnalysisElement,
@@ -35,13 +35,13 @@ export interface ValidationReport {
 /**
  * 当前**真的实现了**的分析类型。
  *
- * `ANALYSIS_TYPES` 是文档层能表达的集合（反应谱 / pushover 在数据清单里已登记，
+ * `ANALYSIS_TYPES` 是文档层能表达的集合（pushover 在数据清单里已登记，
  * 但内核与派生都还没接）。IR 校验必须把"能表达"与"能算"
  * 分开：未实现的类型在这里**显式报错**，绝不降级成静力。
  *
  * 时程分析（`time-history`）自本期起接通：IR 带积分参数 + 时间序列荷载，
  * femrs 适配层调用内核 `solveTransient`。接通 ≠ 什么都能算：多点地震输入、
- * 反应谱、非线性时程仍未实现，它们不在 `ANALYSIS_TYPES` 里，不会走到这里。
+ * 非线性时程仍未实现，它们不在 `ANALYSIS_TYPES` 里，不会走到这里。
  *
  * 几何非线性静力（`nonlinear-static`）自本期接通：派生改为共旋单元，
  * 适配层调用内核 `addFrame3DCorotational` + `solveNonlinear`。
@@ -56,6 +56,12 @@ export interface ValidationReport {
  * 当未知量，跟踪整条路径（能越过极限点）。因此它是独立类型，参数与能力边界
  * （无自重 / 无单元荷载 / 无释放 / 无非零指定位移）单独把关。
  * **节点弹簧**自内核 `ffa6890` 起进入非线性 / 弧长的切线与残差，不再拒绝。
+ *
+ * 反应谱（`response-spectrum`）自本期接通：适配层在**同一次求解**里先调
+ * `solveModal` 拿频率 / 振型 / 参与系数，再由契约包的 `computeSpectrumResponse`
+ * 做 SRSS / CQC / ABS 组合。**谱由用户或规范插件给数据**（本平台不内置规范谱），
+ * 因此参数校验的重点是"谱数据本身自洽"（点列升序、log-log 要求正周期/正谱值、
+ * 方向不重复），以及"组合设置合法"。
  */
 export const IMPLEMENTED_ANALYSIS_TYPES = [
   'linear',
@@ -65,6 +71,7 @@ export const IMPLEMENTED_ANALYSIS_TYPES = [
   'modal',
   'buckling',
   'time-history',
+  'response-spectrum',
 ] as const
 
 /** 合法的时间序列荷载类型（与内核 `TimeSeries` 一一对应）。 */
@@ -651,8 +658,9 @@ function analysisTypeDeclaration(
       'analysis-type-unimplemented',
       `分析类型 ${raw} 当前求解器与派生都未实现：本版只支持 linear（线性静力）、` +
         'nonlinear-static（几何非线性静力）、arc-length（弧长法，跟踪越过极限点的路径）、' +
-        'p-delta（二阶 / P-Δ）、modal（模态）、buckling（屈曲）、time-history（时程）。' +
-        '请把分析类型改为这七者之一；' +
+        'p-delta（二阶 / P-Δ）、modal（模态）、buckling（屈曲）、time-history（时程）、' +
+        'response-spectrum（反应谱，谱由用户/规范插件给数据）。' +
+        '请把分析类型改为这八者之一；' +
         '不会按线性静力"凑合算"——那会把答非所问的结果当成有效结果。',
       'analysisType',
     )
@@ -666,15 +674,20 @@ function analysisTypeDeclaration(
  * 三条不同的结论：
  *  - `numModes` 本身不合法（0 / 负数 / 小数 / NaN / 非数字）→ **error**：
  *    求解器无法提取负阶模态，继续只会以更难懂的方式失败；
- *  - 类型不是 modal / buckling 却给了 `numModes` → **warning**：输入能算，
- *    但这个参数没有任何作用，多半是分析类型配错了；
+ *  - 类型不是 modal / buckling / response-spectrum 却给了 `numModes` → **warning**：
+ *    输入能算，但这个参数没有任何作用，多半是分析类型配错了；
  *  - `timeHistory` 同理：类型是 `time-history` 却缺参数或参数非法 → **error**
  *    （没有 dt / steps 就没有可执行的积分）；类型不是时程却给了 → **warning**。
+ *
+ * 反应谱的 `responseSpectrum` 是**必填**（没有谱就没有反应谱分析）：缺失 → error，
+ * 且各参数（方法 / 阻尼比 / 方向 / 谱数据 / 阶数 / 目标参与比）逐项检查。
  */
 function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, add: AddIssue): void {
   const isTimeHistory = declaredType === 'time-history'
+  const isResponseSpectrum = declaredType === 'response-spectrum'
   if (raw === undefined || raw === null) {
     if (isTimeHistory) addTimeHistoryMissing(add)
+    if (isResponseSpectrum) addResponseSpectrumMissing(add)
     // nonlinear-static **允许**不给参数：缺省值在 IR 契约里写死（DEFAULT_NONLINEAR），
     // 求解器读它。为缺省值报错会把"没特别要求"误判成"配置坏了"。
     return
@@ -686,8 +699,10 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
         '支持 { numModes?: number, nonlinear?: { loadSteps?, maxIter?, tolerance? }, ' +
         'arcLength?: { maxSteps?, maxIter?, tolerance?, psi? }, ' +
         'pDelta?: { maxIter?, tolerance? }, ' +
-        'timeHistory?: { dt, steps, rayleighMass?, rayleighStiffness? } }。' +
-        (isTimeHistory ? '时程分析必须给出 timeHistory 积分参数。' : ''),
+        'timeHistory?: { dt, steps, rayleighMass?, rayleighStiffness? }, ' +
+        'responseSpectrum?: { method, dampingRatio?, directions, maxModes?, targetMassRatio? } }。' +
+        (isTimeHistory ? '时程分析必须给出 timeHistory 积分参数。' : '') +
+        (isResponseSpectrum ? '反应谱分析必须给出 responseSpectrum（含谱数据与组合方法）。' : ''),
       'analysisOptions',
     )
     return
@@ -698,6 +713,7 @@ function checkAnalysisOptions(raw: unknown, declaredType: string | undefined, ad
   checkArcLengthOptions(record['arcLength'], declaredType, add)
   checkPDeltaOptions(record['pDelta'], declaredType, add)
   checkTimeHistoryOptions(record['timeHistory'], declaredType, add)
+  checkResponseSpectrumOptions(record['responseSpectrum'], declaredType, record['numModes'], add)
 }
 
 /**
@@ -951,11 +967,17 @@ function checkNumModes(
     return
   }
   const typeLabel = declaredType ?? 'linear（缺省）'
-  if (declaredType !== 'modal' && declaredType !== 'buckling') {
+  // response-spectrum 也要提取模态（先解特征值再组合），所以 numModes 对它有意义：
+  // 它决定"请求多少阶"，进而决定自动截断时最多能拿到多少阶。
+  if (
+    declaredType !== 'modal' &&
+    declaredType !== 'buckling' &&
+    declaredType !== 'response-spectrum'
+  ) {
     add(
       'analysis-options-num-modes-ignored',
       `分析类型是 ${typeLabel}，但给了 analysisOptions.numModes=${numModes}：` +
-        '模态数只对 modal / buckling 生效，在这份输入里没有任何作用。' +
+        '模态数只对 modal / buckling / response-spectrum 生效，在这份输入里没有任何作用。' +
         '若不是配置错了分析类型，请删掉该字段。',
       'analysisOptions',
       'warning',
@@ -1047,6 +1069,342 @@ function addTimeHistoryMissing(add: AddIssue): void {
       '时程分析必须指定时间步长与步数（{ dt: number（s，> 0）, steps: number（≥ 1 的整数）, ' +
       'rayleighMass?, rayleighStiffness? }）。没有它们就没有可执行的积分，' +
       '不会替你猜一组默认值后继续算。',
+    'analysisOptions',
+  )
+}
+
+/**
+ * `analysisOptions.responseSpectrum` 的合法性（反应谱）。
+ *
+ * 与其它分析的参数校验立场一致：
+ *  - 类型是 response-spectrum 却**缺这个字段** → **error**：谱是本次分析的输入，
+ *    平台不内置任何规范谱，没有它就没有可算的量；
+ *  - 类型不是 response-spectrum 却给了 → **warning**：参数不会生效；
+ *  - 字段存在但**谱数据本身坏了** → **error**：点列乱序 / 非有限 / 负谱值 /
+ *    log-log 下出现 0 周期或 0 谱值，都会让插值在某个周期区间给出错误数值，
+ *    而错误数值看起来完全正常——这类输入必须在开算前拦住。
+ *
+ * 谱数据是**用户/规范插件提供的外部数据**，本函数不判断它对应哪条规范，
+ * 只判断"数值与结构是否自洽"。
+ */
+function checkResponseSpectrumOptions(
+  raw: unknown,
+  declaredType: string | undefined,
+  numModes: unknown,
+  add: AddIssue,
+): void {
+  const isResponseSpectrum = declaredType === 'response-spectrum'
+  if (raw === undefined || raw === null) {
+    if (isResponseSpectrum) addResponseSpectrumMissing(add)
+    return
+  }
+  if (!isResponseSpectrum) {
+    add(
+      'analysis-options-response-spectrum-ignored',
+      `分析类型是 ${declaredType ?? 'linear（缺省）'}，但给了 analysisOptions.responseSpectrum：` +
+        '谱数据与组合方法只对 response-spectrum 生效，在这份输入里没有任何作用。' +
+        '若不是配置错了分析类型，请删掉该字段。',
+      'analysisOptions',
+      'warning',
+    )
+    return
+  }
+  if (!isRecordValue(raw)) {
+    add(
+      'analysis-options-response-spectrum-invalid',
+      `analysisOptions.responseSpectrum 必须是对象（实际 ${describeValue(raw)}）：` +
+        '反应谱需要 { method: \'SRSS\' | \'CQC\' | \'ABS\', dampingRatio?, ' +
+        'directions: [{ dir, spectrum, factor? }], maxModes?, targetMassRatio? }。',
+      'analysisOptions',
+    )
+    return
+  }
+  const record = raw
+
+  const method = record['method']
+  if (!(SPECTRUM_METHODS as readonly unknown[]).includes(method)) {
+    add(
+      'analysis-options-response-spectrum-method-invalid',
+      `组合方法 method=${describeValue(method)} 不支持：只接受 'SRSS'（平方和开方）、` +
+        '\'CQC\'（完全二次组合）、\'ABS\'（绝对值求和）。' +
+        '方法决定峰值怎么组合，缺省或猜测都会给出一个看似合理的结果。',
+      'analysisOptions',
+    )
+  }
+
+  const dampingRatio = record['dampingRatio']
+  if (dampingRatio !== undefined) {
+    if (
+      typeof dampingRatio !== 'number' ||
+      !Number.isFinite(dampingRatio) ||
+      dampingRatio < 0 ||
+      dampingRatio >= 1
+    ) {
+      add(
+        'analysis-options-response-spectrum-damping-invalid',
+        `CQC 阻尼比 dampingRatio=${describeValue(dampingRatio)} 非法：必须是 0 ≤ ζ < 1 的有限数` +
+          '（缺省 0.05）。ζ 只在 CQC 里用于计算相邻模态相关系数；ζ ≥ 1 没有物理意义，' +
+          'NaN / Infinity 会让相关系数失效。',
+        'analysisOptions',
+      )
+    } else if (method !== 'CQC') {
+      // 阻尼比只进 CQC；SRSS / ABS 下它不改变结果，但用户可能以为自己设置了阻尼。
+      add(
+        'analysis-options-response-spectrum-damping-unused',
+        `组合方法是 ${typeof method === 'string' ? method : '（未给）'}，但给了 dampingRatio=${String(dampingRatio)}：` +
+          '模态阻尼比只参与 CQC 的相关系数计算，SRSS / ABS 不使用它，本次结果不会受它影响。' +
+          '若要考虑模态相关性，请把 method 改成 CQC。',
+        'analysisOptions',
+        'warning',
+      )
+    }
+  }
+
+  const targetMassRatio = record['targetMassRatio']
+  if (targetMassRatio !== undefined) {
+    if (
+      typeof targetMassRatio !== 'number' ||
+      !Number.isFinite(targetMassRatio) ||
+      targetMassRatio <= 0 ||
+      targetMassRatio > 1
+    ) {
+      add(
+        'analysis-options-response-spectrum-target-invalid',
+        `累计质量参与比目标 targetMassRatio=${describeValue(targetMassRatio)} 非法：` +
+          '必须是 0 < 目标 ≤ 1 的有限数（缺省 0.9）。未达到目标只给 warning，' +
+          '但目标本身写错（0 / 负数 / 大于 1）会让"够不够"的判断失去意义。',
+        'analysisOptions',
+      )
+    }
+  }
+
+  const maxModes = record['maxModes']
+  if (maxModes !== undefined) {
+    if (typeof maxModes !== 'number' || !Number.isInteger(maxModes) || maxModes < 1) {
+      add(
+        'analysis-options-response-spectrum-max-modes-invalid',
+        `maxModes=${describeValue(maxModes)} 非法：必须是 ≥ 1 的整数。` +
+          '它决定实际使用多少阶模态（超过内核返回的 rank(M) 时用 rank 并给 warning）。',
+        'analysisOptions',
+      )
+    } else if (
+      typeof numModes === 'number' &&
+      Number.isInteger(numModes) &&
+      numModes >= 1 &&
+      maxModes !== numModes
+    ) {
+      // 两个"阶数"来源同时给出且不一致：反应谱按 maxModes 提取/使用，numModes 被忽略。
+      // 不静默——"我写了 numModes=20 却只算了 5 阶"是最容易让人误判结果覆盖面的错误。
+      add(
+        'analysis-options-response-spectrum-mode-count-conflict',
+        `同时给了 analysisOptions.numModes=${numModes} 与 responseSpectrum.maxModes=${maxModes}，` +
+          '两者含义重叠：反应谱按 maxModes 提取并使用模态，numModes 对本次分析不起作用。' +
+          '请只保留一个（想指定阶数用 maxModes；想按参与比自动截断则两者都不给）。',
+        'analysisOptions',
+        'warning',
+      )
+    }
+  }
+
+  checkResponseSpectrumDirections(record['directions'], add)
+}
+
+/** 反应谱方向列表：非空、`dir` 合法且不重复、每条谱数据自洽。 */
+function checkResponseSpectrumDirections(raw: unknown, add: AddIssue): void {
+  if (!Array.isArray(raw)) {
+    add(
+      'analysis-options-response-spectrum-directions-invalid',
+      `analysisOptions.responseSpectrum.directions 必须是数组（实际 ${describeValue(raw)}）：` +
+        '每条 { dir: 0|1|2（X/Y/Z）, spectrum: { points, kind, interpolation? }, factor? }。' +
+        '平台不内置任何规范谱，必须给出至少一个方向的谱。',
+      'analysisOptions',
+    )
+    return
+  }
+  if (raw.length === 0) {
+    add(
+      'analysis-options-response-spectrum-directions-empty',
+      'analysisOptions.responseSpectrum.directions 是空数组：反应谱分析至少要有一条谱。' +
+        '谱由用户或规范插件提供（本平台不做规范谱），不会替你补一条。',
+      'analysisOptions',
+    )
+    return
+  }
+  const seen = new Set<number>()
+  for (let index = 0; index < raw.length; index++) {
+    const entry: unknown = raw[index]
+    if (!isRecordValue(entry)) {
+      add(
+        'analysis-options-response-spectrum-direction-invalid',
+        `directions[${index}] 必须是对象 { dir, spectrum, factor? }（实际 ${describeValue(entry)}）。`,
+        'analysisOptions',
+      )
+      continue
+    }
+    const dir = entry['dir']
+    if (typeof dir !== 'number' || (dir !== 0 && dir !== 1 && dir !== 2)) {
+      add(
+        'analysis-options-response-spectrum-dir-invalid',
+        `directions[${index}].dir=${describeValue(dir)} 非法：只接受 0（X）/ 1（Y）/ 2（Z）。` +
+          '方向错了不会报错，只会把谱加在错误的自由度上。',
+        'analysisOptions',
+      )
+    } else if (seen.has(dir)) {
+      add(
+        'analysis-options-response-spectrum-dir-duplicate',
+        `方向 ${['X', 'Y', 'Z'][dir]} 出现了多条谱（directions[${index}] 重复）：` +
+          '同一方向的多个谱既不是叠加也不是取大，语义只能由调用方决定。' +
+          '请合并成一条谱，或分两次分析。',
+        'analysisOptions',
+      )
+    } else {
+      seen.add(dir)
+    }
+    const factor = entry['factor']
+    if (factor !== undefined) {
+      if (typeof factor !== 'number' || !Number.isFinite(factor)) {
+        add(
+          'analysis-options-response-spectrum-factor-invalid',
+          `directions[${index}].factor=${describeValue(factor)} 非法：多方向合成系数必须是有限数。`,
+          'analysisOptions',
+        )
+      } else if (factor === 0) {
+        add(
+          'analysis-options-response-spectrum-factor-zero',
+          `directions[${index}].factor=0：该方向对合成结果的贡献恒为 0，等于它不参与合成。` +
+            '若这是有意的，请从 directions 里删掉该方向；否则请给出正确的系数。',
+          'analysisOptions',
+          'warning',
+        )
+      }
+    }
+    checkResponseSpectrumSpec(entry['spectrum'], `directions[${index}].spectrum`, add)
+  }
+}
+
+/** 一条谱数据（点列 + 量纲 + 插值方式）的合法性；任何坏数据都不抛异常。 */
+function checkResponseSpectrumSpec(raw: unknown, path: string, add: AddIssue): void {
+  if (!isRecordValue(raw)) {
+    add(
+      'analysis-options-response-spectrum-spec-invalid',
+      `${path} 必须是对象 { points, kind, interpolation? }（实际 ${describeValue(raw)}）。`,
+      'analysisOptions',
+    )
+    return
+  }
+  const kind = raw['kind']
+  if (kind !== 'acceleration' && kind !== 'displacement') {
+    add(
+      'analysis-options-response-spectrum-kind-invalid',
+      `${path}.kind=${describeValue(kind)} 非法：只接受 'acceleration'（伪加速度谱，m/s²）` +
+        '或 \'displacement\'（位移谱，m）。量纲判断错会让响应差一个 ω² 的因子，' +
+        '而结果看起来仍然"像个位移"。',
+      'analysisOptions',
+    )
+  }
+  const interpolation = raw['interpolation']
+  if (interpolation !== undefined && interpolation !== 'linear' && interpolation !== 'log-log') {
+    add(
+      'analysis-options-response-spectrum-interpolation-invalid',
+      `${path}.interpolation=${describeValue(interpolation)} 非法：只接受 'linear' 或 'log-log'` +
+        '（缺省 log-log）。',
+      'analysisOptions',
+    )
+  }
+  // 缺省按 log-log 处理（契约缺省值），因此下面的"正值"要求对缺省同样成立。
+  const effectiveInterpolation = interpolation === 'linear' ? 'linear' : 'log-log'
+
+  const points = raw['points']
+  if (!Array.isArray(points)) {
+    add(
+      'analysis-options-response-spectrum-points-invalid',
+      `${path}.points 必须是数组（实际 ${describeValue(points)}）：` +
+        '至少一个 { period（s）, value } 数据点。',
+      'analysisOptions',
+    )
+    return
+  }
+  if (points.length === 0) {
+    add(
+      'analysis-options-response-spectrum-points-empty',
+      `${path}.points 是空数组：没有谱值就无法在结构周期上取值。`,
+      'analysisOptions',
+    )
+    return
+  }
+  let previousPeriod: number | undefined
+  let logLogProblemReported = false
+  for (let index = 0; index < points.length; index++) {
+    const point: unknown = points[index]
+    if (!isRecordValue(point)) {
+      add(
+        'analysis-options-response-spectrum-point-invalid',
+        `${path}.points[${index}] 必须是对象 { period, value }（实际 ${describeValue(point)}）。`,
+        'analysisOptions',
+      )
+      continue
+    }
+    const period = point['period']
+    const periodOk =
+      typeof period === 'number' && Number.isFinite(period) && period >= 0
+    if (!periodOk) {
+      add(
+        'analysis-options-response-spectrum-period-invalid',
+        `${path}.points[${index}].period=${describeValue(period)} 非法：必须是 ≥ 0 的有限数（单位 s）。`,
+        'analysisOptions',
+      )
+    } else {
+      if (previousPeriod !== undefined && !(period > previousPeriod)) {
+        add(
+          'analysis-options-response-spectrum-period-order',
+          `${path}.points 的周期必须严格升序：points[${index}].period=${String(period)} ` +
+            `不大于前一个 ${String(previousPeriod)}。乱序点列会让同一周期落在不同插值区间——` +
+            '不同实现给出不同结果，却都不会报错。',
+          'analysisOptions',
+        )
+      }
+      previousPeriod = period
+      if (effectiveInterpolation === 'log-log' && !(period > 0) && !logLogProblemReported) {
+        logLogProblemReported = true
+        add(
+          'analysis-options-response-spectrum-log-log-period',
+          `${path} 使用 log-log 插值（含缺省），但 points[${index}].period=${String(period)}：` +
+            '对数插值要求周期 > 0。若谱在 T=0 处有值（如 PGA），请显式写 interpolation: \'linear\'。',
+          'analysisOptions',
+        )
+      }
+    }
+    const value = point['value']
+    const valueOk =
+      typeof value === 'number' && Number.isFinite(value) && value >= 0
+    if (!valueOk) {
+      add(
+        'analysis-options-response-spectrum-value-invalid',
+        `${path}.points[${index}].value=${describeValue(value)} 非法：` +
+          '谱值是幅值，必须是有限非负数（负值没有物理意义；NaN / Infinity 会让整条响应变成 NaN）。',
+        'analysisOptions',
+      )
+    } else if (effectiveInterpolation === 'log-log' && !(value > 0) && !logLogProblemReported) {
+      logLogProblemReported = true
+      add(
+        'analysis-options-response-spectrum-log-log-value',
+        `${path} 使用 log-log 插值（含缺省），但 points[${index}].value=${String(value)}：` +
+          '对数插值要求谱值 > 0。请换一组点列，或显式写 interpolation: \'linear\'。',
+        'analysisOptions',
+      )
+    }
+  }
+}
+
+/** "反应谱缺 responseSpectrum"的统一错误文案（可操作）。 */
+function addResponseSpectrumMissing(add: AddIssue): void {
+  add(
+    'analysis-options-response-spectrum-missing',
+    '分析类型是 response-spectrum，但没有给出 analysisOptions.responseSpectrum：' +
+      '反应谱分析必须指定组合方法（SRSS / CQC / ABS）与至少一个方向的谱数据' +
+      '（{ method, directions: [{ dir, spectrum }], dampingRatio?, maxModes?, targetMassRatio? }）。' +
+      '谱由用户或规范插件以数据形式提供——本平台不内置任何规范谱，' +
+      '不会替你挑一条后继续算。',
     'analysisOptions',
   )
 }

@@ -8,6 +8,7 @@ import { newGuid } from '@zhuoju36/bio-core'
 import {
   CONVENTIONS,
   DEFAULT_ARCLENGTH,
+  DEFAULT_MODAL_COUNT,
   DEFAULT_PDELTA,
   ElementTypeRegistry,
   FORMAT_VERSION,
@@ -20,6 +21,7 @@ import {
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
+  AnalysisConfig,
   AnalysisModel,
   ArcLengthSettings,
   DocumentLoadCase,
@@ -2545,9 +2547,264 @@ test('派生：linear → time-history 改变 inputHash（旧静力结果必须�
 
 test('派生：尚未实现的类型照样写进 IR，由 IR 校验显式拒绝（不在这里吞掉）', () => {
   // 派生是纯映射，不替校验器做决定；未实现的类型必须一路上报，否则会在某处被静默降级。
-  // p-delta 自本期接通，用它旁边的 response-spectrum 验证这条规则。
-  const result = deriveAnalysisModel(withAnalysisType('response-spectrum'))
+  // response-spectrum 已接通（见下面的反应谱用例），这里改用仍未实现的 pushover。
+  const result = deriveAnalysisModel(withAnalysisType('pushover'))
+  assert.equal(result.model.analysisType, 'pushover')
+})
+
+/**
+ * 反应谱文档夹具：在门式刚架上挂 `type: 'response-spectrum'` 与给定的组合设置。
+ *
+ * `settings` 故意声明为 `unknown`：这些用例要能构造磁盘/手改 JSON 那种畸形数据，
+ * 类型系统在这里只会挡住"坏输入"的测试。断言附理由：只用于测试夹具。
+ */
+function withResponseSpectrum(settings?: unknown): StructModel {
+  const base = withAnalysisType('response-spectrum')
+  return {
+    ...base,
+    analysisConfig: {
+      ...base.analysisConfig!,
+      ...(settings === undefined ? {} : { responseSpectrum: settings }),
+    } as unknown as AnalysisConfig,
+  }
+}
+
+/** 一条合法的加速度谱（linear，两点）。 */
+function spectrumSpec(): {
+  points: { period: number; value: number }[]
+  interpolation: 'linear'
+  kind: 'acceleration'
+} {
+  return {
+    points: [
+      { period: 0.1, value: 2 },
+      { period: 2, value: 0.5 },
+    ],
+    interpolation: 'linear',
+    kind: 'acceleration',
+  }
+}
+
+/** 合法的组合设置（X 向 SRSS），可按需覆盖单项。 */
+function spectrumSettings(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    method: 'SRSS',
+    directions: [{ dir: 0, spectrum: spectrumSpec() }],
+    ...overrides,
+  }
+}
+
+test('派生反应谱：谱数据与组合设置转写成 IR（numModes 取 maxModes）', () => {
+  const result = deriveAnalysisModel(
+    withResponseSpectrum(
+      spectrumSettings({
+        method: 'CQC',
+        dampingRatio: 0.07,
+        targetMassRatio: 0.85,
+        maxModes: 8,
+        directions: [
+          { dir: 0, spectrum: spectrumSpec(), factor: 1 },
+          { dir: 1, spectrum: spectrumSpec(), factor: 0.3 },
+        ],
+      }),
+    ),
+  )
   assert.equal(result.model.analysisType, 'response-spectrum')
+  assert.equal(result.model.analysisOptions?.numModes, 8)
+  const spectrum = result.model.analysisOptions?.responseSpectrum
+  assert.ok(spectrum, '必须转写 responseSpectrum')
+  assert.equal(spectrum.method, 'CQC')
+  assert.equal(spectrum.dampingRatio, 0.07)
+  assert.equal(spectrum.targetMassRatio, 0.85)
+  assert.equal(spectrum.maxModes, 8)
+  assert.equal(spectrum.directions?.length, 2)
+  assert.equal(spectrum.directions?.[1]?.factor, 0.3)
+  // 谱点必须原样保留：它是用户输入的数据，派生不做平滑/重采样。
+  assert.deepEqual(spectrum.directions?.[0]?.spectrum.points, [
+    { period: 0.1, value: 2 },
+    { period: 2, value: 0.5 },
+  ])
+})
+
+test('派生反应谱：缺省参数归一化（显式抄缺省值不产生第二个 hash）', () => {
+  const omitted = deriveAnalysisModel(withResponseSpectrum(spectrumSettings()))
+  const explicitDefaults = deriveAnalysisModel(
+    withResponseSpectrum(spectrumSettings({ dampingRatio: 0.05, targetMassRatio: 0.9 })),
+  )
+  // numModes 缺省 = DEFAULT_MODAL_COUNT；IR 里必须写出来（求解器据此提取模态）。
+  assert.equal(omitted.model.analysisOptions?.numModes, DEFAULT_MODAL_COUNT)
+  assert.equal(omitted.model.analysisOptions?.responseSpectrum?.dampingRatio, undefined)
+  assert.equal(omitted.model.analysisOptions?.responseSpectrum?.targetMassRatio, undefined)
+  assert.equal(
+    hashAnalysisModel(omitted.model),
+    hashAnalysisModel(explicitDefaults.model),
+    '显式写一遍缺省值与省略它必须得到同一份输入',
+  )
+})
+
+test('派生反应谱：换谱 / 换方法 / 换合成系数都会改变 inputHash', () => {
+  const base = deriveAnalysisModel(withResponseSpectrum(spectrumSettings()))
+  const otherSpectrum = deriveAnalysisModel(
+    withResponseSpectrum(
+      spectrumSettings({
+        directions: [
+          {
+            dir: 0,
+            spectrum: {
+              points: [
+                { period: 0.1, value: 3 },
+                { period: 2, value: 0.5 },
+              ],
+              interpolation: 'linear',
+              kind: 'acceleration',
+            },
+          },
+        ],
+      }),
+    ),
+  )
+  assert.notEqual(hashAnalysisModel(base.model), hashAnalysisModel(otherSpectrum.model))
+
+  const otherMethod = deriveAnalysisModel(withResponseSpectrum(spectrumSettings({ method: 'CQC' })))
+  assert.notEqual(hashAnalysisModel(base.model), hashAnalysisModel(otherMethod.model))
+
+  const twoDirections = deriveAnalysisModel(
+    withResponseSpectrum(
+      spectrumSettings({
+        directions: [
+          { dir: 0, spectrum: spectrumSpec(), factor: 1 },
+          { dir: 1, spectrum: spectrumSpec(), factor: 0.3 },
+        ],
+      }),
+    ),
+  )
+  const otherFactor = deriveAnalysisModel(
+    withResponseSpectrum(
+      spectrumSettings({
+        directions: [
+          { dir: 0, spectrum: spectrumSpec(), factor: 1 },
+          { dir: 1, spectrum: spectrumSpec(), factor: 0.4 },
+        ],
+      }),
+    ),
+  )
+  assert.notEqual(hashAnalysisModel(twoDirections.model), hashAnalysisModel(otherFactor.model))
+
+  // 显式 factor:1 与省略 factor 在数值上等价，但语义不同（省略会触发"合成系数要用户给"
+  // 的警告），所以派生**不**归一化 factor——两者必须是不同的输入。
+  const explicitOne = deriveAnalysisModel(
+    withResponseSpectrum(
+      spectrumSettings({
+        directions: [
+          { dir: 0, spectrum: spectrumSpec(), factor: 1 },
+          { dir: 1, spectrum: spectrumSpec(), factor: 1 },
+        ],
+      }),
+    ),
+  )
+  const omittedFactors = deriveAnalysisModel(
+    withResponseSpectrum(
+      spectrumSettings({
+        directions: [
+          { dir: 0, spectrum: spectrumSpec() },
+          { dir: 1, spectrum: spectrumSpec() },
+        ],
+      }),
+    ),
+  )
+  assert.notEqual(hashAnalysisModel(explicitOne.model), hashAnalysisModel(omittedFactors.model))
+})
+
+test('派生反应谱：缺设置 / 坏谱数据显式失败（报码，不抛原生 TypeError）', () => {
+  assert.throws(
+    () => deriveAnalysisModel(withResponseSpectrum()),
+    /analysis-response-spectrum-missing/,
+  )
+  const cases: readonly { readonly label: string; readonly settings: unknown; readonly pattern: RegExp }[] = [
+    { label: '不是对象', settings: 'SRSS', pattern: /analysis-response-spectrum-invalid/ },
+    { label: 'method 未知', settings: spectrumSettings({ method: 'X' }), pattern: /method-invalid/ },
+    {
+      label: 'directions 为空',
+      settings: spectrumSettings({ directions: [] }),
+      pattern: /directions-invalid/,
+    },
+    {
+      label: 'dir 重复',
+      settings: spectrumSettings({
+        directions: [
+          { dir: 0, spectrum: spectrumSpec() },
+          { dir: 0, spectrum: spectrumSpec() },
+        ],
+      }),
+      pattern: /dir=0 重复/,
+    },
+    {
+      label: '周期乱序',
+      settings: spectrumSettings({
+        directions: [
+          {
+            dir: 0,
+            spectrum: {
+              points: [
+                { period: 2, value: 1 },
+                { period: 0.5, value: 2 },
+              ],
+              interpolation: 'linear',
+              kind: 'acceleration',
+            },
+          },
+        ],
+      }),
+      pattern: /严格升序/,
+    },
+    {
+      label: 'log-log 下 0 周期',
+      settings: spectrumSettings({
+        directions: [
+          {
+            dir: 0,
+            spectrum: {
+              points: [
+                { period: 0, value: 1 },
+                { period: 1, value: 2 },
+              ],
+              interpolation: 'log-log',
+              kind: 'acceleration',
+            },
+          },
+        ],
+      }),
+      pattern: /log-log/,
+    },
+    {
+      label: '谱值为负',
+      settings: spectrumSettings({
+        directions: [
+          { dir: 0, spectrum: { points: [{ period: 1, value: -1 }], kind: 'acceleration' } },
+        ],
+      }),
+      pattern: /有限非负数/,
+    },
+    {
+      label: 'kind 未知',
+      settings: spectrumSettings({
+        directions: [{ dir: 0, spectrum: { points: [{ period: 1, value: 1 }], kind: 'velocity' } }],
+      }),
+      pattern: /kind=/,
+    },
+    {
+      label: 'maxModes 非法',
+      settings: spectrumSettings({ maxModes: 0 }),
+      pattern: /max-modes-invalid/,
+    },
+  ]
+  for (const { label, settings, pattern } of cases) {
+    assert.throws(
+      () => deriveAnalysisModel(withResponseSpectrum(settings)),
+      pattern,
+      `${label} 必须显式失败`,
+    )
+  }
 })
 
 /* ────────────── 分析类型决定单元类型：p-delta 用线性单元 ────────────── */

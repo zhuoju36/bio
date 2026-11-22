@@ -3545,6 +3545,157 @@ test('非 p-delta 类型给了 pDelta → warning（参数无作用，但文档�
   assert.equal(report.ok, true, '参数无作用只是提示，不阻断')
 })
 
+/* ────────────────────── 反应谱（response-spectrum）文档设置 ────────────────────── */
+
+/** 一条合法的加速度谱（linear，两点）。 */
+function spectrumSpec(): Record<string, unknown> {
+  return {
+    points: [
+      { period: 0.1, value: 2 },
+      { period: 2, value: 0.5 },
+    ],
+    interpolation: 'linear',
+    kind: 'acceleration',
+  }
+}
+
+/** 把 baseDocument 切成 response-spectrum，并按需挂 responseSpectrum（可传坏值）。 */
+function responseSpectrumDocument(settings?: unknown): ProjectDocument {
+  const base = baseDocument()
+  return imported({
+    analysisConfig: {
+      ...base.analysisConfig,
+      type: 'response-spectrum',
+      ...(settings === undefined ? {} : { responseSpectrum: settings }),
+    },
+  })
+}
+
+/** 合法的组合设置（X 向 SRSS）。 */
+function spectrumSettings(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    method: 'SRSS',
+    directions: [{ dir: 0, spectrum: spectrumSpec() }],
+    ...overrides,
+  }
+}
+
+test('反应谱文档：合法设置通过，type=response-spectrum 是已知类型', () => {
+  const report = validateProjectDocument(
+    responseSpectrumDocument(spectrumSettings()),
+    baseRegistries(),
+  )
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.ok(!codes(report.issues).includes('analysis-type-unknown'))
+})
+
+test('反应谱文档：缺 responseSpectrum → error（谱是必填输入）', () => {
+  const report = validateProjectDocument(responseSpectrumDocument(), baseRegistries())
+  assert.equal(report.ok, false)
+  const issue = report.issues.find(
+    (candidate) => candidate.code === 'analysis-response-spectrum-missing',
+  )
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /不内置任何规范谱/)
+})
+
+test('反应谱文档：坏谱数据各报 error，且校验器不抛异常', () => {
+  const cases: readonly { readonly label: string; readonly settings: unknown; readonly code: string }[] = [
+    { label: 'settings 不是对象', settings: 'SRSS', code: 'analysis-response-spectrum-invalid' },
+    { label: 'method 未知', settings: spectrumSettings({ method: 'X' }), code: 'analysis-response-spectrum-method-invalid' },
+    { label: 'directions 非数组', settings: spectrumSettings({ directions: 'X' }), code: 'analysis-response-spectrum-directions-invalid' },
+    { label: 'directions 空', settings: spectrumSettings({ directions: [] }), code: 'analysis-response-spectrum-directions-empty' },
+    {
+      label: 'dir 重复',
+      settings: spectrumSettings({
+        directions: [
+          { dir: 0, spectrum: spectrumSpec() },
+          { dir: 0, spectrum: spectrumSpec() },
+        ],
+      }),
+      code: 'analysis-response-spectrum-dir-duplicate',
+    },
+    {
+      label: '周期乱序',
+      settings: spectrumSettings({
+        directions: [
+          {
+            dir: 0,
+            spectrum: {
+              points: [
+                { period: 2, value: 1 },
+                { period: 0.5, value: 2 },
+              ],
+              interpolation: 'linear',
+              kind: 'acceleration',
+            },
+          },
+        ],
+      }),
+      code: 'analysis-response-spectrum-period-order',
+    },
+    {
+      label: 'log-log 下 0 周期',
+      settings: spectrumSettings({
+        directions: [
+          {
+            dir: 0,
+            spectrum: {
+              points: [
+                { period: 0, value: 1 },
+                { period: 1, value: 2 },
+              ],
+              interpolation: 'log-log',
+              kind: 'acceleration',
+            },
+          },
+        ],
+      }),
+      code: 'analysis-response-spectrum-log-log-period',
+    },
+    {
+      label: '谱值为负',
+      settings: spectrumSettings({
+        directions: [{ dir: 0, spectrum: { points: [{ period: 1, value: -1 }], kind: 'acceleration' } }],
+      }),
+      code: 'analysis-response-spectrum-value-invalid',
+    },
+    {
+      label: 'maxModes 非法',
+      settings: spectrumSettings({ maxModes: 0 }),
+      code: 'analysis-response-spectrum-max-modes-invalid',
+    },
+    {
+      label: 'targetMassRatio 越界',
+      settings: spectrumSettings({ targetMassRatio: 2 }),
+      code: 'analysis-response-spectrum-target-invalid',
+    },
+  ]
+  for (const { label, settings, code } of cases) {
+    const report = validateProjectDocument(responseSpectrumDocument(settings), baseRegistries())
+    assert.equal(report.ok, false, `${label} 不应通过`)
+    assert.ok(codes(report.issues).includes(code), `${label}: ${codes(report.issues).join(', ')}`)
+  }
+})
+
+test('反应谱文档：非反应谱类型给了 responseSpectrum → warning（文档仍能打开）', () => {
+  const base = baseDocument()
+  const report = validateProjectDocument(
+    imported({
+      analysisConfig: {
+        ...base.analysisConfig,
+        type: 'linear',
+        responseSpectrum: spectrumSettings(),
+      },
+    }),
+    baseRegistries(),
+  )
+  const issue = report.issues.find((candidate) => candidate.code === 'analysis-response-spectrum-unused')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(report.ok, true)
+})
+
+
 /* ────────────────────── 弧长法（arc-length）文档设置 ────────────────────── */
 
 /** 把 baseDocument 切成 arc-length，并按需挂 arcLength 参数 / 构件补丁（可传坏值）。 */
