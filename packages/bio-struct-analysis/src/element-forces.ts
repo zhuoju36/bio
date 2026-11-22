@@ -169,6 +169,10 @@ export function envelopeElementForces(
   const elementCount = referenceEndForces.elementIds.length
   const envelopes: ElementForceEnvelope[] = []
   const notEnvelopeable = new Map<number, string>()
+  // 已经被包络的单元不能再出现在 skipped 里：两表同时存在时（理论上不该有），
+  // 同一个 id 可能在 localEndForces 里标 global、又在 globalEndForces 里标 local，
+  // 统一入口会把后者收进表、把前者记成跳过；对下游来说"有数值"才是结论。
+  const envelopedIds = new Set<number>()
   for (let elementIndex = 0; elementIndex < elementCount; elementIndex++) {
     // 布局自洽性已校验：offsets.length === elementCount + 1，两次下标都在界内。
     // `!` 只为把 noUncheckedIndexedAccess 下的 `number | undefined` 收窄。
@@ -204,6 +208,7 @@ export function envelopeElementForces(
       components.push({ index, max, maxFrom, min, minFrom })
     }
     envelopes.push({ elementId, components })
+    envelopedIds.add(elementId)
   }
 
   // 4. 跳过项按**首个来源的原始单元顺序**输出。
@@ -212,6 +217,7 @@ export function envelopeElementForces(
   const skipped: ElementForceEnvelopeSkip[] = []
   const emitted = new Set<number>()
   for (const elementId of sourceElementOrder(entries[0]?.[1])) {
+    if (envelopedIds.has(elementId)) continue
     const reason = filteredReasons.get(elementId) ?? notEnvelopeable.get(elementId)
     if (reason === undefined || emitted.has(elementId)) continue
     skipped.push({ elementId, reason })
@@ -220,7 +226,7 @@ export function envelopeElementForces(
   // 兜底：原始表不可读、或某个 id 不在原始 elementIds 里时，仍要列出所有跳过项
   // （跳过不等于通过——不能因为排序信息缺失就把原因吞掉）。
   for (const [elementId, reason] of [...filteredReasons, ...notEnvelopeable]) {
-    if (emitted.has(elementId)) continue
+    if (emitted.has(elementId) || envelopedIds.has(elementId)) continue
     skipped.push({ elementId, reason })
     emitted.add(elementId)
   }

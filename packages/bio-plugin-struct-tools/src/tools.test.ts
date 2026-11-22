@@ -890,6 +890,43 @@ test('struct.run：塑性铰（globalEndForces + bases=local）给出 maxBending
   assert.equal(item.elementForcesNote, undefined, '给出了极值就不该再挂"给不出原因"')
 })
 
+test('struct.run：同一 id 在 local 表标 global、在 global 表标 local 时仍摘要且不挂跳过原因', async () => {
+  // 两表同时存在的理论边界：统一入口取 globalEndForces 的局部段；摘要要能给出值，
+  // 且不能把同一个 id 同时说成"已跳过"。
+  const caseResult: CaseResult = {
+    localEndForces: endForceTable([
+      { id: 1, values: new Array<number>(24).fill(0), type: 'shell4', basis: 'global' },
+    ]),
+    globalEndForces: endForceTable([
+      { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0], type: 'frame3d-plastic' },
+    ]),
+  }
+  const run: AnalysisRun = {
+    ...fakeRun(6, { 混合表: caseResult }),
+    analysisType: 'nonlinear-static',
+    result: {
+      ...makeResult({ 混合表: caseResult }),
+      nonlinear: {
+        loadSteps: 1,
+        iterations: 3,
+        converged: true,
+        loadFactor: 1,
+        residualHistory: [[1e-6]],
+        stepIterations: [3],
+        displacements: new Float64Array(6),
+      },
+    },
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+
+  const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
+  const item = value.cases[0]
+  assert.ok(item !== undefined)
+  assert.equal(item.maxBendingMoment?.value, -6000)
+  assert.equal(item.maxBendingMoment?.elementId, 1)
+  assert.equal(item.elementForcesNote, undefined, '已摘要的单元不能再挂"已跳过"的原因')
+})
+
 test('struct.run：同一非线性结果里塑性铰有值、共旋被跳过并给出原因', async () => {
   const caseResult: CaseResult = {
     globalEndForces: endForceTable([

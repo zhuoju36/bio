@@ -259,6 +259,24 @@ test('包络：同一非线性结果里塑性铰与共旋混用，只包络塑�
   assert.match(result.skipped[0]?.reason ?? '', /全局节点分量/)
 })
 
+test('包络：同一 id 在 local 表标 global、在 global 表标 local 时以可包络的那段出包络', () => {
+  // 两表同时存在是理论边界（理论上不该有）：统一入口过滤后 globalEndForces 的
+  // 局部段胜出。此时不能把这个 id 同时列进 skipped——它确实出了包络。
+  // 夹具助手只产出一张表；这里把同一份夹具分别放进两个字段（`!` 收窄可选字段）。
+  const localTable = caseWith([
+    { id: 1, values: new Array<number>(24).fill(0), type: 'shell4', basis: 'global' },
+  ]).localEndForces!
+  const globalTable = caseWith([
+    { id: 1, values: [0, 0, 0, 0, -6000, 0, 0, 0, 0, 0, 100, 0], type: 'frame3d-plastic' },
+  ]).localEndForces!
+  const mixed: CaseResult = { localEndForces: localTable, globalEndForces: globalTable }
+
+  const { envelopes, skipped } = envelopeElementForces({ 混合: mixed })
+  assert.equal(envelopes.length, 1)
+  assert.equal(envelopes[0]?.elementId, 1)
+  assert.deepEqual(skipped, [], '已出包络的单元不能同时出现在 skipped 里')
+})
+
 test('包络：bases 长度与 elementIds 不一致时显式失败（不静默按局部读）', () => {
   const broken: CaseResult = {
     localEndForces: {

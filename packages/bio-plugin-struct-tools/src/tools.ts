@@ -307,8 +307,12 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
   let maxAxialForce: EndForceExtremum | undefined
   // 被统一入口过滤掉的段（全局节点分量、两表冲突段）：原因原样带进摘要，
   // 保证工具与结果层（应力/包络）对同一份结果给出同一套解释。
-  // 去掉句末句号：下面会用「；」拼接并统一补句号，否则会出现「。。」。
-  const skipped: string[] = access.skipped.map((skip) => skip.reason.replace(/。$/, ''))
+  // 已经被摘要的单元不再列进 skipped：两表同时存在时（理论上不该有），同一 id
+  // 可能在 localEndForces 标 global、又在 globalEndForces 标 local，统一入口会
+  // 把后者收进表——对摘要来说"有数值"才是结论。
+  const summarizedIds = new Set<number>()
+  // 非 frame3d 类型（壳 / 共旋 / 桁架）的单元跳过原因；与统一入口过滤的原因一起汇总。
+  const tableSkips: string[] = []
 
   for (let elementIndex = 0; elementIndex < elementCount; elementIndex++) {
     // 布局由统一入口保证：offsets.length === elementCount + 1、末元素 = values.length，
@@ -320,12 +324,13 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
     if (!isFrame3dLocalType(elementType)) {
       // 跳过是**有意的**：梁板混合是常态，整表拒绝会让端力摘要不可用；
       // 但跳过必须可见（见 `note`），不能悄悄把板/共旋的分量当成梁的弯矩。
-      skipped.push(
+      tableSkips.push(
         `单元 ${String(elementId)}（类型「${elementType}」、口径「${bases[elementIndex]!}」）：` +
           '该单元类型的分量含义与 frame3d 不同，不能按 4/5/10/11 与 6 号分量取极值',
       )
       continue
     }
+    summarizedIds.add(elementId)
     if (end - start !== FRAME3D_END_FORCE_COMPONENTS) {
       return {
         problem:
@@ -360,6 +365,12 @@ function summarizeEndForces(caseResult: CaseResult): EndForceSummary {
       }
     }
   }
+
+  // 去掉句末句号：下面会用「；」拼接并统一补句号，否则会出现「。。」。
+  const filteredSkips = access.skipped
+    .filter((skip) => !summarizedIds.has(skip.elementId))
+    .map((skip) => skip.reason.replace(/。$/, ''))
+  const skipped = [...filteredSkips, ...tableSkips]
 
   if (maxBendingMoment === undefined && maxAxialForce === undefined) {
     return {
