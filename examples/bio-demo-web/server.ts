@@ -31,6 +31,8 @@ import { StructModelStore } from '@zhuoju36/bio-struct-model'
 import { buildWorkspace, listWorkspaces } from './src/model.ts'
 import { PROFILES, findProfile } from './src/profiles.ts'
 import { solveRequest } from './src/solve.ts'
+import { openRequest } from './src/struct-open.ts'
+import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
 import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
 
@@ -702,6 +704,43 @@ const server = createServer(async (request, response) => {
         console.error('[bio-demo] 结构事件连接出错，已关闭', error)
         cleanup()
       })
+      return
+    }
+
+    // 打开文档（编辑入口）：唯一能拿到 `editable` 宽松打开的地方。
+    //
+    // `/api/solve` 恒严格打开（求解是"这份文档能不能算"的最终判定）；
+    // 坏文档要能进编辑器修，就必须有第二个入口。这里**不**放宽 solve。
+    //
+    // 响应同时给两个问题口径：`issues` 是打开决策（空特化注册表），
+    // `documentIssues` 是展示（当前 profile 注入的特化注册表）。二者语义不同，
+    // 客户端不能用前者里的 error 推断可算性，详见 src/struct-open.ts。
+    //
+    // 状态码口径：
+    //  - 200：打开成功（editable 下内容层 error 也算成功，`analysisBlocked: true`）；
+    //  - 400：请求不可解释（缺 document / mode 未知）、文件层 error、或 strict 下的
+    //    内容层 error。文档层判定全部交给服务，HTTP 层不按 error code 数量猜。
+    if (url.pathname === '/api/struct/open' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error:
+            `当前 profile（${profile.id}）没有装配结构工作台` +
+            '（bio-plugin-struct-workbench），无法打开文档。',
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: OpenRequestBody
+      try {
+        payload = body ? (JSON.parse(body) as OpenRequestBody) : {}
+      } catch {
+        json(response, 400, { error: '请求体不是合法 JSON' })
+        return
+      }
+      const attempt = openRequest(host.ctx.structAnalysis, payload)
+      // 失败响应已经带 `{ ok: false, error, issues }`，与 solve 的错误风格一致：
+      // 错误消息原样透出，不在这里改写成笼统的 500。
+      json(response, attempt.ok ? 200 : 400, attempt)
       return
     }
 
