@@ -19,6 +19,7 @@ import type {
   DocumentLoadCombination,
   DocumentMember,
   Group,
+  Load,
   LoadFactor,
   LoadPattern,
   LoadPatternRef,
@@ -163,18 +164,32 @@ function endpointPointOf(member: StructMember, end: MemberEnd): Point3 | undefin
   return isPoint3(point) ? point : undefined
 }
 
-/** 荷载种类的可读名，用于"谁引用了这个构件"的提示。 */
+/**
+ * 荷载**条目**种类的可读名，用于"谁引用了这个构件"的提示。
+ *
+ * 只覆盖 `Load` 联合的四种：`prestress` / `moving` / `seismic` 是荷载**样式**
+ * （`LoadCaseKind`），不是荷载条目，不会出现在 `pattern.loads` 里。把它们塞进
+ * 这张表会让"样式种类"与"荷载种类"看起来是同一套枚举，后来者按表补值时就会
+ * 给一个永远不会出现的分支写文案。
+ *
+ * 表按 `Load['kind']` 定型：新增一种荷载条目时这里少一项会类型报错，
+ * 而不是等到删除构件时才发现提示里写着 `种类为 "xxx" 的荷载`。
+ */
+const LOAD_KIND_LABELS = {
+  nodal: '结点荷载',
+  line: '线荷载',
+  surface: '面荷载',
+  temperature: '温度荷载',
+} as const satisfies Record<Load['kind'], string>
+
+function isLoadKind(kind: unknown): kind is Load['kind'] {
+  return typeof kind === 'string' && Object.hasOwn(LOAD_KIND_LABELS, kind)
+}
+
 function loadKindLabel(kind: unknown): string {
-  switch (kind) {
-    case 'nodal':
-      return '结点荷载'
-    case 'line':
-      return '线荷载'
-    case 'surface':
-      return '面荷载'
-    default:
-      return `种类为 ${describeValue(kind)} 的荷载`
-  }
+  // 未知种类（更新版本的文档 / 手工改坏）退回"带原始值"的提示，不抛异常：
+  // 删除提示本身不能因为一个畸形字段把用户挡在编辑之外。
+  return isLoadKind(kind) ? LOAD_KIND_LABELS[kind] : `种类为 ${describeValue(kind)} 的荷载`
 }
 
 /**

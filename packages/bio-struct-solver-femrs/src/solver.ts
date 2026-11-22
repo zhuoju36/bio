@@ -2050,13 +2050,23 @@ export class FemrsSolver implements StructSolverService {
    *   ⇒ ΔT_传给 = ΔT_真实 · h_k/h_真实
    * ```
    *
-   * 内核的温度等效节点荷载**只通过 κ0 与均匀应变**进入，两者都正比于 ΔT，
-   * 所以缩放后的端力/位移与"内核直接拿到真实 h"逐位等价（含 Iyz 耦合项）。
-   * `h_k` 必须用**同一个** `Iy`/`A`（即我们传给 `addFrame3D` 的那组局部值）算。
+   * 内核的温度等效节点荷载有两项来源：均匀应变 `ε0 = α·Δt` 与自由曲率
+   * `κ0 = −α·ΔTg/h`。**只有 κ0 依赖 h**——`dtUniform` 产生的均匀应变与截面
+   * 高度毫无关系（自由膨胀就是自由膨胀）。所以这里的缩放**只乘到梯度项
+   * `dtGradient` 上**，`dtUniform` 原样传给内核；若把均匀项也乘 `h_k/h_真实`，
+   * 「均匀升温、自由膨胀」会被算出一个根本不存在的热曲率 / 热轴力。
+   *
+   * 梯度项缩放后与"内核直接拿到真实 h"逐位等价（含 Iyz 耦合项）：
+   * `κ0` 对 `ΔTg` 与 `1/h` 同号线性，`ΔTg·h_k/h_真实` 恰好抵消内核按 `h_k`
+   * 算出的曲率。`h_k` 必须用**同一个** `Iy`/`A`（即我们传给 `addFrame3D` 的
+   * 那组局部值）算。
    *
    * TODO(内核截面高度): 阻塞原因——wasm 不暴露 `setFrameSectionDepth` /
-   * `with_section_depth`；解除条件——femrs 提供该入口后改为直接传真实
-   * `sectionDepth` 并删除这里的 ΔT 缩放（保留 `sectionDepth` 进 IR 不变）。
+   * `with_section_depth`（只有 Rust builder）；解除条件——femrs 的 wasm 绑定
+   * 提供该入口后，删掉这里的梯度缩放、把**真实** `sectionDepth` 直接设给内核
+   * （`sectionDepth` 进 IR 的形状不变）。届时 `dtUniform` 仍然原样传：
+   * 缩放从一开始就只补偿 `κ0` 的 `1/h`，均匀项 `ε0 = α·Δt` 与 h 无关。
+   * 换句话说，删除补偿时只删 `kernelGradient` 这条线，不要动 `dtUniform`。
    *
    * ## shell4
    *
@@ -2145,6 +2155,13 @@ export class FemrsSolver implements StructSolverService {
               '温度梯度不能按矩形等效施加。',
           )
         }
+        // 补偿只作用于**梯度项**：ΔTg_kernel = ΔTg_真实 · h_k/h_真实。
+        // 均匀项不在这里——下面 `setTemperature` 的 dtUniform 参数是原值，
+        // 因为 ε0 = α·Δt 与 h 无关；把均匀项一起缩放会凭空造出热曲率 / 热轴力。
+        //
+        // TODO(内核截面高度): 一旦 wasm 暴露 `setFrameSectionDepth`（见本函数
+        // 文档注释的 TODO），删掉 `scale` 与 `kernelGradient`、把真实
+        // `sectionDepth` 直接设给内核；`dtUniform` 保持原样，它从来不需要补偿。
         const scale = kernelDepth / sectionDepth
         if (Math.abs(scale - 1) > 1e-12) {
           kernelGradient = dtGradient * scale
