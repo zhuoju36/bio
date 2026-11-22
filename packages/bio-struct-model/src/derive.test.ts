@@ -11,6 +11,7 @@ import {
   FORMAT_VERSION,
   NODE_SNAP_TOLERANCE,
   StructSpecializationRegistry,
+  frameAxes,
   hashAnalysisModel,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
@@ -229,6 +230,21 @@ function kernelFrame3dAxes(
   return { ex, ey, ez }
 }
 
+/** 逐分量按 IEEE-754 位模式比较（`-0` 与 `+0` 必须区分）。 */
+function assertSameBits(actual: Vector3, expected: Vector3, label: string): void {
+  for (let index = 0; index < 3; index += 1) {
+    assert.ok(
+      Object.is(actual[index], expected[index]),
+      `${label}[${index}]：实际 ${String(actual[index])}，期望 ${String(expected[index])}`,
+    )
+  }
+}
+
+/** `-0` → `+0`；派生层写 `hDir` 前会做这一步（见 derive.ts 的 `canonicalZero`）。 */
+function canonicalZero(value: number): number {
+  return value === 0 ? 0 : value
+}
+
 /** 逐分量比较方向向量（`bDir/hDir` 的浮点末位差异不应让几何断言失败）。 */
 function assertDirection(
   actual: unknown,
@@ -339,6 +355,53 @@ test('派生：竖直判据与内核同口径（绝对长度 1e-12）；1e-9 m �
   assert.deepEqual(vertical['hDir'], [0, 1, 0])
   // 旧判据的分界写在断言里，防止有人改回方向余弦：水平偏移/杆长 ≈ 1e-10 < 1e-9。
   assert.ok(Math.hypot(1e-9, 0) / 10 < 1e-9, '方向余弦约 1e-10，旧判据会误判为竖直')
+})
+
+test('派生：默认截面基由共享 frameAxes 给出（u = e2、v = e3，−0 归一）', () => {
+  // ADR-0021 §5.4：derive.ts 的第四份局部轴构造已删除，改为委托 geometry.frameAxes。
+  // 逐位比较（不是容差）：任何"再抄一份/再归一化一次"的改动都会在末位上露出来。
+  const cases: ReadonlyArray<readonly [Point3, Point3]> = [
+    [[0, 0, 4], [6, 0, 4]], // 水平梁
+    [[0, 0, 0], [0, 0, 4]], // 竖直柱（向上）
+    [[0, 0, 4], [0, 0, 0]], // 竖直柱（向下）
+    [[0, 0, 0], [3, 0, 4]], // 3-4-5 斜杆
+    [[0, 0, 0], [2.4, 0, 3.2]], // 同一方向、不同长度
+    [[0, 0, 0], [1e-9, 0, 10]], // 近竖直：判据在绝对长度 1e-12 之上
+  ]
+  for (const points of cases) {
+    const label = `${points[0].map(String).join(',')} → ${points[1].map(String).join(',')}`
+    const member: StructMember = { id: 1, kind: 'beam', sectionId: 5, materialId: 6, points }
+    const frame = defaultSectionFrame(member)
+    const axes = frameAxes(points[0], points[1])
+    assertSameBits(frame.u, axes.e2, `u（${label}）`)
+    assertSameBits(
+      frame.v,
+      [canonicalZero(axes.e3[0]), canonicalZero(axes.e3[1]), canonicalZero(axes.e3[2])],
+      `v（${label}）`,
+    )
+  }
+})
+
+test('派生：竖直柱（向下）的截面基是内核右手基（v = (0,−1,0)，不是旧的 (0,1,0)）', () => {
+  // 内核 frame3d 的竖直分支：e1 = (0,0,−1)、e2 = (1,0,0)、e3 = e1 × e2 = (0,−1,0)。
+  // 旧派生把竖直分支硬写成 v = (0,1,0)，对**向下**的杆件是左手基（e1·(u×v) = −1），
+  // 与内核局部 z 反号。本用例钉住"委托 frameAxes"之后的右手性；向上杆件不受影响
+  // （e1 = +Z 时 e3 = (0,1,0)，与旧的硬编码逐位相同）。
+  const props = singleMemberProps([[0, 0, 4], [0, 0, 0]])
+  const kernel = kernelFrame3dAxes(0, 0, -4)
+  assert.deepEqual(props['bDir'], [1, 0, 0])
+  assert.deepEqual(props['hDir'], [0, -1, 0], '向下柱的 hDir 随 e1 × e2 取 −y')
+  assertDirection(props['bDir'], kernel.ey, 0, '向下柱 bDir = 内核 ey')
+  assertDirection(props['hDir'], kernel.ez, 0, '向下柱 hDir = 内核 ez')
+  assertSectionBasis(props, kernel.ex, '向下柱')
+
+  const u = props['bDir'] as Vector3
+  const v = props['hDir'] as Vector3
+  const handedness =
+    kernel.ex[0] * (u[1] * v[2] - u[2] * v[1]) +
+    kernel.ex[1] * (u[2] * v[0] - u[0] * v[2]) +
+    kernel.ex[2] * (u[0] * v[1] - u[1] * v[0])
+  assert.equal(handedness, 1, 'e1·(u×v) = +1：截面基必须是右手基（ADR-0021 §三.1）')
 })
 
 test('派生：截面直接给 properties 时输出 A/Iu/Iv/J，且不被 params 覆盖', () => {
