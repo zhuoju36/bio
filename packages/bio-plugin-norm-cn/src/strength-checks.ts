@@ -424,8 +424,9 @@ type ElementMatch = ElementMatchSuccess | { readonly ok: false; readonly reason:
  * 匹配规则（对常截面梁/柱是精确的）：
  *
  *  - 单元类型是 `frame3d*`；
- *  - `props.sectionId` 等于构件的 `sectionId`；
- *  - 单元两端结点坐标与构件两个控制点在结点合并容差（1e-6 m）内重合。
+ *  - 单元两端结点坐标与构件两个控制点在结点合并容差（1e-6 m）内重合；
+ *  - `props.sectionId`（若给出）等于构件的 `sectionId`——这只是缩小候选，
+ *    自定义派生规则可能不写 sectionId，此时以端点几何为准。
  *
  * 变截面构件（`member.taper`）按桩号切成多段，没有"唯一单元"，本判据跳过并
  * 说明（要逐段验算应另写按桩号取截面的判据，不能静默只取第一段）。
@@ -460,7 +461,9 @@ function elementOfMember(
     if (!Array.isArray(element.nodes) || element.nodes.length !== 2) continue
     const props = element.props
     const elementSectionId = isRecord(props) ? props['sectionId'] : undefined
-    if (elementSectionId !== sectionId) continue
+    // sectionId 是"当存在时"的额外约束：自定义 DerivationRules 不一定写它，
+    // 而端点几何已经足够定位常截面构件。写错 sectionId 的单元则必须排除。
+    if (elementSectionId !== undefined && elementSectionId !== sectionId) continue
     const nodeI = element.nodes[0]
     const nodeJ = element.nodes[1]
     if (typeof nodeI !== 'number' || typeof nodeJ !== 'number') continue
