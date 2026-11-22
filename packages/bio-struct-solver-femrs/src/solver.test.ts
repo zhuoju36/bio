@@ -6878,3 +6878,14 @@ test('非线性 + gravity ≠ 0 仍被 IR 校验拒绝（内核仍无重力入�
     /loadcase-gravity-in-nonlinear/,
   )
 })
+
+test('非线性 + udl：末态载荷因子非有限 → 端力修正显式失败（不静默跳过）', async () => {
+  const { module } = makeFakeModule({
+    nonlinear: fakeNonlinearResult({ loadFactor: Number.NaN }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solve(nonlinearCantileverWithUdl()),
+    /载荷因子 .* 不是有限数/,
+  )
+})

@@ -2735,7 +2735,13 @@ function scaleFrameDeadLoads(
   loadFactor: number,
 ): ReadonlyMap<number, FrameDeadLoad> | undefined {
   if (deadLoads.size === 0) return undefined
-  if (!Number.isFinite(loadFactor) || loadFactor === 0) return undefined
+  if (!Number.isFinite(loadFactor)) {
+    throw new Error(
+      `载荷因子 ${String(loadFactor)} 不是有限数：无法按 λ 扣减折算出单元荷载的固端力。` +
+        '端力会因此残留假弯矩/剪力，拒绝静默跳过修正。',
+    )
+  }
+  if (loadFactor === 0) return undefined
   const scaled = new Map<number, FrameDeadLoad>()
   for (const [elementId, deadLoad] of deadLoads) {
     scaled.set(elementId, {
