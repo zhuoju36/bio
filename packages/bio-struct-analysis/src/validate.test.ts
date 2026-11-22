@@ -1362,18 +1362,27 @@ test('几何非线性静力：塑性铰单元的端部释放按 frame3d-plastic 
   assert.match(issue.message, /Link 单元/)
 })
 
-test('几何非线性静力：非零弹簧报 error（Newton 装配不含节点弹簧）', () => {
+test('几何非线性静力：非零弹簧不再报 error（内核 Newton 装配已含节点弹簧）', () => {
+  // 固定平动、只在转动自由度挂弹簧：没有"约束 + 弹簧"冲突，也不是全 0 弹簧。
   const model = nonlinearModel({
-    restraints: [{ node: 1, fixed: 0b111111, springs: [0, 0, 5e6, 0, 0, 0] }],
+    restraints: [{ node: 1, fixed: 0b111, springs: [0, 0, 0, 0, 0, 1e5] }],
+  })
+  const report = validateAnalysisModel(model, corotationalTypes())
+  assert.equal(report.ok, true, JSON.stringify(codes(report.issues)))
+  // 过时的 `restraint-springs-in-nonlinear` 必须完全消失，而不是降级成 warning。
+  assert.ok(!codes(report.issues).includes('restraint-springs-in-nonlinear'))
+})
+
+test('几何非线性静力：约束 + 弹簧同自由度仍报 error（内核仍拒绝）', () => {
+  const model = nonlinearModel({
+    restraints: [{ node: 1, fixed: 0b100, springs: [0, 0, 5e6, 0, 0, 0] }],
   })
   const report = validateAnalysisModel(model, corotationalTypes())
   assert.equal(report.ok, false)
-  const issue = report.issues.find((item) => item.code === 'restraint-springs-in-nonlinear')
+  const issue = report.issues.find((item) => item.code === 'restraint-springs-conflict')
   assert.ok(issue, JSON.stringify(codes(report.issues)))
-  // 文案要能让用户直接换做法，而不是只知道"算不了"。
-  assert.match(issue.message, /Newton 装配/)
-  assert.match(issue.message, /不包含节点弹簧/)
-  assert.match(issue.message, /Link 单元/)
+  assert.match(issue.message, /INVALID_MODEL/)
+  assert.match(issue.message, /自由度 2/)
 })
 
 test('几何非线性静力：全 0 弹簧等价于没有弹簧，不报能力问题', () => {
@@ -1412,7 +1421,8 @@ test('几何非线性静力：畸形输入不抛异常（loadCases 缺字段 / �
  * 一份合法的弧长法 IR：与 {@link nonlinearModel} 同一套共旋单元与荷载。
  *
  * 弧长法与非线性静力共用共旋单元路径，能力边界也相同（无自重 / 无单元荷载 /
- * 无释放 / 无节点弹簧），**额外**不接受非零指定位移。
+ * 无释放），**额外**不接受非零指定位移。节点弹簧自内核 `ffa6890` 起进入弧长
+ * 切线 / 残差，不再报错。
  */
 function arcLengthModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
   return { ...nonlinearModel(), analysisType: 'arc-length', ...overrides }
@@ -1521,19 +1531,29 @@ test('弧长法：工况带单元均布荷载报 error（共旋单元不支持 u
   assert.match(issue.message, /弧长法（arc-length）/)
 })
 
-test('弧长法：非零弹簧报 error（弧长装配不含节点弹簧）', () => {
+test('弧长法：非零弹簧不再报 error（弧长装配已含节点弹簧）', () => {
+  // 平动固定、转动自由度挂弹簧：既不是全 0 弹簧，也没有约束冲突。
   const report = validateAnalysisModel(
     arcLengthModel({
-      restraints: [{ node: 1, fixed: 0b111111, springs: [0, 0, 5e6, 0, 0, 0] }],
+      restraints: [{ node: 1, fixed: 0b111, springs: [0, 0, 0, 0, 0, 1e5] }],
+    }),
+    corotationalTypes(),
+  )
+  assert.equal(report.ok, true, JSON.stringify(codes(report.issues)))
+  assert.ok(!codes(report.issues).includes('restraint-springs-in-nonlinear'))
+})
+
+test('弧长法：约束 + 弹簧同自由度仍报 error（内核仍拒绝）', () => {
+  const report = validateAnalysisModel(
+    arcLengthModel({
+      restraints: [{ node: 1, fixed: 0b100, springs: [0, 0, 5e6, 0, 0, 0] }],
     }),
     corotationalTypes(),
   )
   assert.equal(report.ok, false)
-  const issue = report.issues.find((item) => item.code === 'restraint-springs-in-nonlinear')
+  const issue = report.issues.find((item) => item.code === 'restraint-springs-conflict')
   assert.ok(issue, JSON.stringify(codes(report.issues)))
-  assert.match(issue.message, /弧长法（arc-length）/)
-  assert.match(issue.message, /solveArcLength/)
-  assert.match(issue.message, /不包含节点弹簧/)
+  assert.match(issue.message, /自由度 2/)
 })
 
 test('弧长法：端部释放报 error（共旋单元没有 hinge 入口）', () => {

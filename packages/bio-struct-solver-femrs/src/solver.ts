@@ -143,14 +143,14 @@ const DEFAULT_GRAVITY_ACCELERATION = 9.80665
  *
  * 它决定哪些**约束来源**在这条路径上真的会被内核使用——不是"顺手换个分支"：
  *
- *  - `'linear'`：静力 / 自重 / 模态 / 屈曲。内核装配（`analysis::assemble`）
+ *  - `'linear'`：静力 / 自重 / 模态 / 屈曲 / P-Δ。内核装配（`analysis::assemble`）
  *    同时包含节点弹簧与指定位移，三者都原样传给内核；
- *  - `'nonlinear'`：几何非线性静力。内核 Newton 装配**只遍历单元**，不含节点
- *    弹簧（会静默忽略），所以非零 `springs` 必须显式拒绝；指定位移则与荷载
- *    一起走 λ 路径，可以传；
- *  - `'arc-length'`：弧长法。与 `'nonlinear'` 共用共旋单元装配，因此同样拒绝
- *    节点弹簧；**额外**拒绝非零指定位移——弧长法要求"单一参考荷载向量比例加载"，
- *    指定位移不是参考荷载的倍数，内核直接报错；
+ *  - `'nonlinear'`：几何非线性静力。内核 Newton 装配**包含节点弹簧**（残差与
+ *    切线显式叠加 `k·u` / `k`，内核 `ffa6890`），非零 `springs` 正常传入；
+ *    指定位移则与荷载一起走 λ 路径，也可以传；
+ *  - `'arc-length'`：弧长法。与 `'nonlinear'` 共用共旋单元装配，节点弹簧同样
+ *    进入切线 / 残差；**额外**拒绝非零指定位移——弧长法要求"单一参考荷载向量
+ *    比例加载"，指定位移不是参考荷载的倍数，内核直接报错；
  *  - `'transient'`：时程分析。内核以**零初始构形**积分，指定位移只被当成
  *    "该自由度固定"、非零值会被静默丢掉，所以非零 `settlement` 必须显式拒绝；
  *    弹簧在瞬态装配里是包含的，可以传。
@@ -260,11 +260,13 @@ export class FemrsSolver implements StructSolverService {
       throw new Error(`分析模型不自洽，拒绝求解：${detail}`)
     }
 
-    // ── 2b. 求解器能力：弹簧支座与沉降的路径差异 ───────────────
-    // 约束在**求解时**才展开（`#applyRestraints`），但能力边界在分派前就要判：
-    //  - 节点弹簧：线性/模态/屈曲/时程装配包含它，非线性 Newton 装配不包含；
-    //  - 指定位移：线性/屈曲/非线性会用它的值，时程以零初始构形积分、只当固定。
-    // 这两条都由 `#applyRestraints` 按路径显式拒绝，不会静默忽略。
+    // ── 2b. 求解器能力：指定位移的路径差异 ──────────────────────
+    // 约束在**求解时**才展开（`#applyRestraints`）：
+    //  - 节点弹簧：线性 / 模态 / 屈曲 / 时程 / P-Δ / 非线性静力 / 弧长法
+    //    的内核装配都包含它，一律原样传入；
+    //  - 指定位移：线性/屈曲/非线性会用它的值，时程以零初始构形积分、只当固定，
+    //    弧长法要求单一参考荷载比例加载。这两条由 `#applyRestraints` 按路径显式
+    //    拒绝，不会静默忽略。
 
     const provenance = this.#provenance(inputHash, support.required)
 
@@ -562,6 +564,9 @@ export class FemrsSolver implements StructSolverService {
       displacements: nonlinear.displacements,
       reactions: result.reactions,
       ...(globalEndForces === undefined ? {} : { globalEndForces }),
+      // 弹簧反力：内核 Newton 装配包含节点弹簧（`ffa6890`），与线性同口径。
+      // 旧产物没导出该字段时缺省，而不是补 0。
+      ...(result.springForces === undefined ? {} : { springForces: result.springForces }),
     }
     return { cases, nonlinear }
   }
@@ -632,6 +637,11 @@ export class FemrsSolver implements StructSolverService {
       displacements: arcLength.finalDisplacements,
       ...(arcLength.finalReactions === undefined ? {} : { reactions: arcLength.finalReactions }),
       ...(globalEndForces === undefined ? {} : { globalEndForces }),
+      // 末态弹簧反力：弧长装配包含节点弹簧（`ffa6890`），与末态位移对应。
+      // 旧产物缺该字段时缺省，而不是补 0。
+      ...(result.finalSpringForces === undefined
+        ? {}
+        : { springForces: result.finalSpringForces }),
     }
     return { cases, arcLength }
   }
@@ -1884,11 +1894,12 @@ export class FemrsSolver implements StructSolverService {
    *
    * ## 路径差异（不静默忽略）
    *
-   * - `'nonlinear'`：内核 Newton 装配只遍历单元，**不包含节点弹簧**；
-   *   非零 `springs` 在这里静默丢掉会让结果与"没有弹簧"完全相同，必须显式失败
-   *   （消息给出替代做法：改用 Link 单元或线性分析）。
+   * - 节点弹簧：所有路径的内核装配都包含它（线性 / 模态 / 屈曲 / 时程 /
+   *   P-Δ / 非线性 Newton / 弧长法，内核 `ffa6890`），一律原样传入；
    * - `'transient'`：内核瞬态以零初始构形积分，指定位移只被当作"固定 0"，
-   *   非零 `settlement` 会静默丢失，同样显式失败。
+   *   非零 `settlement` 会静默丢失，必须显式失败；
+   * - `'arc-length'`：指定位移不是单一参考荷载的倍数，内核没有它的位置，
+   *   同样显式失败（见下方 ②）。
    *
    * ## 冲突
    *
@@ -1983,16 +1994,6 @@ export class FemrsSolver implements StructSolverService {
             throw new Error(
               `结点 ${node} 自由度 ${dof} 的弹簧刚度 ${describeValue(stiffness)} 非法：` +
                 '必须是有限非负数（N/m 或 N·m/rad）；负刚度会让结构自激失稳。',
-            )
-          }
-          if (path === 'nonlinear' || path === 'arc-length') {
-            throw new Error(
-              `结点 ${node} 的自由度 ${dof} 有非零弹簧支座刚度（k=${String(stiffness)}），` +
-                (path === 'arc-length'
-                  ? '但 femrs 的弧长法（solveArcLength）装配**只遍历单元、不包含节点弹簧**，'
-                  : '但 femrs 的几何非线性静力（solveNonlinear）Newton 装配**只遍历单元、不包含节点弹簧**，') +
-                '弹簧会被静默忽略、结果与"没有弹簧"完全一样。' +
-                '请改用 Link 单元把弹簧显式建成单元，或改用线性分析（solveStatic 包含节点弹簧）。',
             )
           }
           if (((fixed >> dof) & 1) === 1) {
