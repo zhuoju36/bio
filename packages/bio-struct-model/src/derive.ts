@@ -771,6 +771,20 @@ function sectionProps(
  * `beta = −principalAngle` 时会把总转角算成 `−2·principalAngle` 而不是 0，
  * 得到镜像的耦合方向（`derive.test.ts` 的符号用例覆盖这一判别点）。
  *
+ * ## `u/v` 前提（ADR-0021 §5.3，改斜杆截面基之前必须读）
+ *
+ * 本函数只做"截面内转角"的代数换算，**不读** `u/v` 向量；但 `Iy/Iz` 的含义依赖
+ * `bDir/hDir` 是截面平面内的单位右手正交基。`geometricSectionFrame` 现在对
+ * **所有**杆件给出 `u = normalize(Z × ex)`、`v = ex × u`（竖直杆为 `x/y`），
+ * 因此斜杆的 `v` **不再是全局 Z**，而是与内核局部 z 重合的倾斜向量；
+ * 这样 `Iy/Iz` 才真正是内核局部 y/z 系下的惯性矩。
+ *
+ * `beta` 的叠加在 {@link defaultSectionFrame} 里用 `rotateVector(u/v, ex, beta)`：
+ * 旋转轴就是杆轴 `ex` 本身，**与 `v` 取哪个方向无关**——把 v 从全局 Z 改成
+ * `ex × u` 不改变 beta 的旋转结果（只改变旋转前的基准）。`principalAngle` 是
+ * 主轴相对**轮廓轴 u** 的转角，同样以 `sectionAngle = beta + principalAngle`
+ * 进入下面的旋转公式，与 `v` 的构造无关。
+ *
  * ## 为什么 default 路径不写这些键
  *
  * `beta === 0 && principalAngle === 0` 时完全走改造前的 props：IR 逐位不变，
@@ -1806,7 +1820,9 @@ function rotateVector(
 /**
  * 默认截面方向。
  *
- * - **水平杆件**：宽沿水平横向（全局 z × 杆轴），高沿全局 z（竖直）；
+ * - **非竖直杆件（水平杆 / 斜杆）**：宽沿 `u = normalize(Z × 杆轴)`（杆轴在水平面内的
+ *   横向垂线），高沿 `v = 杆轴 × u`。水平杆时 `v` 恰好是全局 Z（竖直）；
+ *   **斜杆时 `v` 不再竖直**（见 {@link geometricSectionFrame}）；
  * - **竖向杆件**：宽沿全局 x，高沿全局 y。
  *
  * 这只是**默认约定**——真实工程里截面的摆放由设计者定，
@@ -1830,6 +1846,35 @@ export function defaultSectionFrame(member: StructMember): SectionFrame {
 }
 
 /**
+ * 内核对"杆轴是否与全局 Z 平行"的判据阈值（**绝对长度，米**）。
+ *
+ * 逐字复刻 `crates/fem-core/src/element/frame3d.rs` 的 `transform`：
+ * `h = hypot(dx, dy)`，`h > 1e-12` 走"非竖直"分支。注意这是 `p2−p1` 的**水平投影
+ * 长度**，不是方向余弦——10 m 高、水平偏移 1e-9 m 的柱，`h = 1e-9 > 1e-12`，
+ * 内核与派生都判"非竖直"。派生侧原先用方向余弦 `hypot(ex_x, ex_y) > 1e-9`
+ * （同一根柱是 1e-10 < 1e-9，判"竖直"），两层局部轴会在近竖直杆上跳变
+ * （ADR-0021 §5.1b）。改判据时**必须同时改内核与这里**，否则又会出现两层不一致。
+ */
+const FRAME3D_HORIZONTAL_LENGTH_TOLERANCE = 1e-12
+
+/** 三维向量叉积。 */
+function cross3(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): [number, number, number] {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/**
+ * 把 `-0` 归成 `+0`：数值等价、`inputHash` 也把两者规范化成同一文本
+ * （`canonicalizeIr` 的 `-0 → 0`），但逐位比较与 IR 快照会把它们当成两个值。
+ * 截面基要满足"水平杆逐位不变"，就得和原先硬编码的 `[0,0,1]` 一样是 `+0`。
+ */
+function canonicalZero(value: number): number {
+  return value === 0 ? 0 : value
+}
+
+/**
  * **不含 beta** 的默认截面方向（几何轴）。
  *
  * 两处需要它：
@@ -1837,6 +1882,31 @@ export function defaultSectionFrame(member: StructMember): SectionFrame {
  *  - 线荷载 / 虚面导荷的投影。杆件局部均布荷载是沿 **femrs 局部轴**
  *    （由结点连线决定）施加的，截面绕自身轴转 `beta` 不该改变荷载方向——
  *    用旋转后的 `u/v` 投影会把一份全局竖向荷载悄悄分解到错误的轴上。
+ *
+ * ## `u/v` 的构造规则（与内核 frame3d 局部 y/z 同式）
+ *
+ * ```text
+ *   ex = (p2−p1)/|p2−p1|
+ *   h  = hypot(p2_x−p1_x, p2_y−p1_y)          // 绝对长度，米
+ *   h > 1e-12（非竖直）：
+ *       u = normalize(Z × ex) = normalize(−ex_y, ex_x, 0)      // = 内核局部 y（ey）
+ *       v = normalize(ex × u)                                  // = 内核局部 z（ez）
+ *   否则（竖直，杆轴与 Z 平行）：
+ *       u = (1, 0, 0)、v = (0, 1, 0)                           // = 内核 ey / ez
+ * ```
+ *
+ * 两个分支都与内核 `frame3d.rs:1091–1121` 的 `transform` 同式，因此 `bDir/hDir`
+ * 对**任何**杆件都是截面平面内的单位右手正交基，且等于内核的局部 y/z。
+ *
+ * **斜杆时 `v` 不再是全局 Z。** 水平杆 `ex_z = 0` 时 `ex × u` 精确等于 `(0,0,1)`
+ * （`ex_x² + ex_y² = 1`，前两个分量相消）；斜杆时交叉项不为零，闭式是
+ * `v = (−ex_z·ex_x/h, −ex_z·ex_y/h, h)`，其中 `h = hypot(ex_x, ex_y)`。
+ * 3-4-5 斜杆（`ex = (0.6,0,0.8)`）的 `v = (−0.8, 0, 0.6)`。
+ *
+ * 把 `v` 硬写成 `(0,0,1)` 会留下 `v·ex = ex_z ≠ 0`，`{u,v}` 不再张成截面平面；
+ * 适配层按 `Iz = Iu·(ez·u)² + Iv·(ez·v)²` 投影主惯性矩时，权重和只剩 `ex_z²`
+ * （3-4-5 斜杆 `Iz = 0.36·Iv`，剪切面积同理），刚度静默偏软且**不会报错**
+ * （ADR-0021 §5.3）。所以 v 必须由 `ex × u` 派生，不能引用全局 Z。
  */
 function geometricSectionFrame(member: StructMember): SectionFrame {
   const p1 = member.points[0]!
@@ -1848,14 +1918,40 @@ function geometricSectionFrame(member: StructMember): SectionFrame {
   }
   const ex: [number, number, number] = [axis[0] / length, axis[1] / length, axis[2] / length]
 
-  const horizontal = Math.hypot(ex[0], ex[1]) > 1e-9
+  // 判据用**未归一化**的 axis 水平投影长度（米），与内核 `hypot(dx, dy) > 1e-12` 同口径。
+  // 不要换回 hypot(ex[0], ex[1])（方向余弦）：它对"近竖直但仍有水平偏移"的杆件
+  // 比内核更早判"竖直"，两层轴系会跳变。
+  const horizontal = Math.hypot(axis[0], axis[1]) > FRAME3D_HORIZONTAL_LENGTH_TOLERANCE
   if (horizontal) {
-    // u = 全局 z × ex（水平横向），v = 全局 z（竖直）
-    const u: [number, number, number] = [-ex[1], ex[0], 0]
-    const ul = Math.hypot(u[0], u[1], u[2])
-    return { u: [u[0] / ul, u[1] / ul, u[2] / ul], v: [0, 0, 1] }
+    // u = 全局 z × ex（水平横向）；v = ex × u（斜杆时不再等于全局 z）。
+    const rawU: [number, number, number] = [-ex[1], ex[0], 0]
+    const ul = Math.hypot(rawU[0], rawU[1], rawU[2])
+    const u: [number, number, number] = [rawU[0] / ul, rawU[1] / ul, rawU[2] / ul]
+    const rawV = cross3(ex, u)
+    const vl = Math.hypot(rawV[0], rawV[1], rawV[2])
+    // 单位向量叉积的模 = sin(ex, u)；u 由 ex 构造且与 ex 正交，理论上恒为 1。
+    // 用断言而不是静默归一化：若有人改坏 u（例如换回全局 z），这里立刻失败，
+    // 而不是让投影权重悄悄偏小。容差 1e-12 远大于浮点噪声（~1e-16）。
+    if (
+      !Number.isFinite(vl) ||
+      Math.abs(vl - 1) > 1e-12 ||
+      Math.abs(dot3(rawV, ex)) > 1e-12 ||
+      Math.abs(dot3(u, ex)) > 1e-12
+    ) {
+      throw new Error(
+        `派生内部不一致：构件 ${member.id} 的截面基 u/v 不是垂直于杆轴的单位正交基` +
+          `（|ex×u|=${formatNumber(vl)}、v·ex=${formatNumber(dot3(rawV, ex))}、` +
+          `u·ex=${formatNumber(dot3(u, ex))}）；请报告这个缺陷。`,
+      )
+    }
+    return {
+      u,
+      // canonicalZero：水平杆时 v 必须是逐位的 +0（与历史 IR 一致），
+      // 叉积的符号零（如 −0）会让逐位比较/快照出现伪差异。
+      v: [canonicalZero(rawV[0] / vl), canonicalZero(rawV[1] / vl), canonicalZero(rawV[2] / vl)],
+    }
   }
-  // 竖杆：截面在水平面内
+  // 竖直杆：截面在水平面内，u/v 已与杆轴（≈ ±Z）垂直，保持不变。
   return { u: [1, 0, 0], v: [0, 1, 0] }
 }
 
@@ -3820,17 +3916,19 @@ function appendLoadOnlySurfaceLoad(
       }
       const axis = memberAxis(cover.member)
       // 派生层没有"单元类型的局部轴"这个概念（那由适配层定义），这里只能沿用默认
-      // 规则的**几何**截面方向（不含 beta；见 `geometricSectionFrame`）。它与 femrs frame3d 的局部 y/z 只在
-      // **水平 / 竖向**杆件上一致；斜杆的 v=(0,0,1) 并不与杆轴垂直，投影会算错。
-      // 与其静默给出错的 qy/qz，不如显式让用户拆成水平/竖向构件或改用壳。
+      // 规则的**几何**截面方向（不含 beta；见 `geometricSectionFrame`）。
+      // ADR-0021 §5.3 修复后，它已对斜杆给出与 frame3d 局部 y/z 同式的正交基；
+      // 但"虚面边承重构件是斜杆"仍是**本轮范围外**的独立特性：斜向 qy/qz 与各种
+      // 荷载图式的组合没有真机对拍，放开就等于把未验证的数静默发给用户。
+      // 解除条件：补上斜杆 load-only 边导荷的真机对拍（qy/qz 与解析投影一致）后放开。
       const horizontal = Math.hypot(axis[0], axis[1])
       if (horizontal > 1e-9 && Math.abs(axis[2]) > 1e-9) {
         throw new Error(
           `load-only-edge-oblique-unsupported: ${label}：虚面边 ` +
             `${formatPoint(edge.start)} → ${formatPoint(edge.end)} 的承重构件 ` +
             `${cover.member.id}（${cover.member.kind}）是斜杆；` +
-            '派生层只能按默认截面方向把面荷载投影成杆件局部横向线荷载，' +
-            '而该约定只在水平 / 竖向杆件上与 frame3d 的局部轴一致，斜杆会投影错。' +
+            '虚面边导荷只验证过水平 / 竖向承重构件，斜杆的斜向 qy/qz 组合尚未对拍，' +
+            '本轮显式拒绝而不是给出未经验证的线荷载。' +
             '请把该边拆成水平 / 竖向杆件，或改用参与刚度的结构板（behavior=structural）。',
         )
       }
