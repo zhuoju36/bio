@@ -49,7 +49,8 @@
 | 时程 | ✅ | 文档层已可表达 `timeSeries`（`DocumentLoadCase.timeSeries` + `AnalysisConfig.timeHistory`）→ 派生进 IR → 内核 `solve_transient_js`；真机端到端：常值力 + 临界阻尼末态位移 = Timoshenko 静力解（相对误差 1.1e-9） |
 | 反应谱 | ❌ | 需内核 |
 | 几何非线性（大位移） | ✅ | `nonlinear-static`：**仅梁柱共旋**（`frame3d-corotational`）+ Newton；小位移一致性 6.1e-8、大位移双向误差 1.8e-4/3.1e-4（Bisshopp–Drucker）。**板/墙仍是线性壳**（内核 Newton 只调 tangent，`geometric_stiffness` 仅用于屈曲），派生会给 `shell-linear-in-nonlinear-static` warning |
-| 材料非线性 | ✅ 梁柱集中塑性铰 | `DocumentMember.plasticHinge` → `nonlinear-static` + `frame3d-plastic`（双线性随动硬化，4 个标量铰）；只做**小位移**材料非线性，与共旋/P-Δ 互斥（见 §八）。内核另有 `hex8_j2`/`truss_plastic`，尚未接文档字段 |
+| 弧长法 / 后屈曲路径 | ✅ | `arc-length`：共旋单元 + Crisfield 球面弧长，把载荷因子 λ 也当未知量，**能连续跟踪极限点之后**的路径（λ 可下降、甚至反号，不会像力控制那样跳到远分支）。参数 `analysisConfig.arcLength`（maxSteps / maxIter / tolerance / psi）→ IR → 内核 `solve_arc_length`；结果契约是整条路径（`path` 只带 λ 与位移范数）+ 末态。工具摘要只给步骤数/收敛/极限点/末态 λ，**不吐整条路径**。板/墙仍线性壳；无自重/单元荷载/释放/节点弹簧/非零指定位移（与非线同一套边界）。真机：两杆浅拱极限点 λ=0.999978（闭合解，相对误差 2.2e-5），30% 悬臂末态与同 λ 载荷控制相对差 2.3e-12 |
+| 材料非线性 | ✅ 梁柱集中塑性铰 | `DocumentMember.plasticHinge` → `nonlinear-static` + `frame3d-plastic`（双线性随动硬化，4 个标量铰）；只做**小位移**材料非线性，与共旋/P-Δ 互斥（见 §八）。内核另有 `hex8_j2`/`truss_plastic`，尚未接文档字段。**`arc-length` 下塑性铰被忽略并 warning**（该分析类型不会用塑性铰——弧长入口没有塑性状态量） |
 | 施工阶段分析 | ❌ | 内核无阶段 |
 
 ## 三、结果
@@ -88,7 +89,19 @@
 原有 1–7 项已全部完成（内核端力导出、面荷载接线、包络、导荷、自动组合、截面轴/偏心/弹簧/沉降、模态/屈曲/时程）。新的待办：
 
 1. ~~**框架塑性**（集中塑性铰 / 材料非线性）~~ ✅ 完成（`DocumentMember.plasticHinge` → `frame3d-plastic` + `nonlinear-static`；真机端到端按 `M = 1.5·M_y` 对拍弹塑性位移，见 §八）
-2. **弧长法 / 跳支跟踪** —— 越过极值点的后屈曲路径；现有 Newton 只能跟到失稳点
+2. ~~**弧长法 / 跳支跟踪**~~ ✅ 完成（内核 `solveArcLength` + bio `arc-length` 分析类型）
+   - 内核：Crisfield 球面弧长；Williams 翻转架完整追踪、Lee 框架 snap-back、两杆浅拱逐点与闭合解 6.5e-9
+   - bio：独立分析类型（不复用 `nonlinear-static` 加开关——输入/输出形状不同：一个是终态，一个是整条路径）；
+     派生仍用共旋单元；结果 `ArcLengthOutcome`（path / 末态 / 极限点），`cases` 只放末态；
+     `converged=false` 编排层抛错，越过极限点返回 + warning；不按组合叠加
+   - 真机对拍：两杆浅拱极限点 λ=0.999978（闭合解 `P_cr`，相对误差 **2.2e-5**）、
+     越过极限点后 λ 显著下降；浅拱单步末态与同 λ 载荷控制相对差 **6.9e-11**、
+     30% 悬臂末态与同 λ `nonlinear-static` 相对差 **2.3e-12**；无极限点算例 `limitPointDetected=false`
+   - 边界：板/墙仍是线性壳；无自重 / 单元均布荷载 / 端部释放 / 节点弹簧 / **非零指定位移**
+     （弧长法要求单一参考荷载比例加载）；塑性铰被忽略并 warning
+   - 会失败的情形：初始切线奇异（机构）、参考荷载在自由自由度上恒为 0、
+     `maxSteps` 不够（路径在极限点前被截断，`converged` 仍可为 true）、
+     极限点附近迭代上限/容差过紧或 `psi` 过大导致某步重试仍不收敛（`converged=false`）
 3. ~~**P-Δ 二阶效应**~~ ✅ 完成（内核 `solvePDelta` + bio `p-delta` 分析类型）
    - 内核：线性单元 + 几何刚度迭代；放大系数 vs `1/(1−P/Pcr)` 误差 0.17% / 0.50% / 2.42%；`P>Pcr` 时 `converged=false` + `nearCritical=true`
    - bio：真机端到端放大 1.990834 vs 2（**0.058% 偏差**）；`gravity≠0` 显式拒绝（内核无自重入口）；不按组合叠加

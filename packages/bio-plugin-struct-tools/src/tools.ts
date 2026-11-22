@@ -586,6 +586,32 @@ function describeRun(
         )
       }
     }
+  } else if (analysisType === 'arc-length') {
+    const arcLength = run.result.arcLength
+    if (arcLength === undefined) {
+      // 同 nonlinear / time-history：走到这里说明摘要函数之外还有调用路径，如实说明。
+      parts.push(`弧长法：求解结果没有 arcLength 字段（${runtime}）`)
+    } else {
+      const finalLoadFactor = arcLength.path.at(-1)?.loadFactor
+      parts.push(
+        '弧长法：' +
+          `${arcLength.steps} 个增量步（路径点 ${arcLength.path.length} 个），` +
+          (arcLength.converged ? '已完成请求的步数' : '**未走完请求的步数**') +
+          `，末态载荷因子 ${finalLoadFactor === undefined ? '未知' : formatNumber(finalLoadFactor)}` +
+          `（${runtime}）`,
+      )
+      // 极限点是弧长法的核心产出，必须与"末态"并列出现：末态是峰后构形时，
+      // 只报位移/内力会让读者把后屈曲路径当成设计荷载下的静力解。
+      if (arcLength.limitPointDetected === true && arcLength.limitPoint !== undefined) {
+        parts.push(
+          `载荷极限点：λ=${formatNumber(arcLength.limitPoint.loadFactor)}` +
+            `（位移范数 ${formatNumber(arcLength.limitPoint.displacementNorm)}）；` +
+            '极限荷载 = 该 λ × 参考工况荷载',
+        )
+      } else if (arcLength.limitPointDetected === false) {
+        parts.push('未检测到载荷极限点（注意：可能只是步数不够，不代表结构没有极限点）')
+      }
+    }
   } else {
     parts.push(`已求解 ${cases.length} 个工况/组合（${runtime}）`)
   }
@@ -596,9 +622,11 @@ function describeRun(
         ? `参考荷载工况「${run.caseName}」`
         : analysisType === 'nonlinear-static'
           ? `参考荷载工况「${run.caseName}」（几何非线性只按这一条工况加载）`
-          : analysisType === 'p-delta'
-            ? `参考荷载工况「${run.caseName}」（P-Δ 二阶只按这一条工况加载）`
-            : `本次只解了工况「${run.caseName}」`,
+          : analysisType === 'arc-length'
+            ? `参考荷载工况「${run.caseName}」（弧长法把这条工况的荷载按 λ 缩放成整条路径）`
+            : analysisType === 'p-delta'
+              ? `参考荷载工况「${run.caseName}」（P-Δ 二阶只按这一条工况加载）`
+              : `本次只解了工况「${run.caseName}」`,
     )
   }
   if (run.skippedCombinations !== undefined) {
@@ -970,7 +998,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       '返回 inputHash、派生指纹与分析类型；静力给各工况的最大位移/最大反力/最大端弯矩/最大轴力' +
       '（摘要，不含原始数组），模态给各阶固有频率，屈曲给屈曲因子，时程给 dt/steps/峰值，' +
       '几何非线性静力给载荷因子/收敛/迭代数与末 3 个残差，P-Δ 给迭代数/收敛/近临界与末 3 个' +
-      '相对位移变化。' +
+      '相对位移变化，弧长法给步骤数/收敛/极限点/末态载荷因子（不吐整条路径）。' +
       '改了模型之后旧结果即过期，必须重新调用它；本工具不修改文档，可安全重试。',
     parameters: {
       solverId: {
@@ -1033,11 +1061,20 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
           analysisType: {
             type: 'string',
             required: true,
-            enum: ['linear', 'nonlinear-static', 'p-delta', 'modal', 'buckling', 'time-history'],
+            enum: [
+              'linear',
+              'nonlinear-static',
+              'arc-length',
+              'p-delta',
+              'modal',
+              'buckling',
+              'time-history',
+            ],
             description:
               '本次求解的分析类型。linear 时其余字段与以前完全一致；' +
               'modal/buckling/time-history 时 cases 为空、结果在对应字段里；' +
               'nonlinear-static 时 cases 只有一条参考工况、增量/收敛摘要在 nonlinear 里；' +
+              'arc-length 时 cases 只有一条参考工况的**末态**、步骤/极限点/末态载荷因子在 arcLength 里；' +
               'p-delta 时 cases 只有一条参考工况、迭代/收敛/近临界摘要在 pDelta 里',
           },
           nonlinear: {
@@ -1140,6 +1177,54 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
                 items: { type: 'number' },
                 description:
                   '末轮迭代的相对位移变化，最多 3 个（收敛诊断用；第 1 项天然可以很大）',
+              },
+            },
+          },
+          arcLength: {
+            type: 'object',
+            description:
+              '弧长法摘要（仅 analysisType=arc-length）：只给步骤数、收敛性、极限点与末态载荷因子，' +
+              '**不吐整条路径**（每个路径点的完整位移是 (steps+1)×总自由度个数，塞不进上下文）。' +
+              'limitPoint=true 时极限荷载 = limitPoint.loadFactor × 参考工况荷载；' +
+              '末态不一定对应设计荷载，不能只凭位移/内力下结论',
+            properties: {
+              steps: {
+                type: 'number',
+                integer: true,
+                required: true,
+                description: '成功完成的增量步数（路径点数 = steps + 1，含 λ=0 初始点）',
+              },
+              converged: {
+                type: 'boolean',
+                required: true,
+                description:
+                  '是否走完请求的步数（**不是**"收敛到 λ=1"——弧长法没有目标载荷因子）；' +
+                  'false 时工作台 run 会直接失败',
+              },
+              finalLoadFactor: {
+                type: 'number',
+                required: true,
+                description:
+                  '末态（路径最后一点）的载荷因子；不等于 1 很正常：可能还没加载到设计荷载，' +
+                  '也可能已越过极限点落在远分支',
+              },
+              limitPoint: {
+                type: 'object',
+                description:
+                  '载荷极限点（仅当路径上检测到 λ 局部极大时出现）。极限荷载 = loadFactor × 参考工况荷载；' +
+                  '缺省 = 没有检测到，**不是**"极限点为零"（也可能只是步数不够）',
+                properties: {
+                  loadFactor: {
+                    type: 'number',
+                    required: true,
+                    description: '首个局部极大的载荷因子（极限荷载系数）',
+                  },
+                  displacementNorm: {
+                    type: 'number',
+                    required: true,
+                    description: '极限点的整条自由度位移范数 ‖u‖',
+                  },
+                },
               },
             },
           },
@@ -1273,6 +1358,20 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
               '（完整迭代史不在摘要里）',
           )
         }
+        if (value.arcLength !== undefined) {
+          const arcLength = value.arcLength
+          lines.push(
+            `弧长法：${arcLength.steps} 个增量步，` +
+              `${arcLength.converged ? '已完成请求的步数' : '未走完请求的步数（结果不可用）'}；` +
+              `末态载荷因子 ${formatNumber(arcLength.finalLoadFactor)}` +
+              (arcLength.limitPoint === undefined
+                ? '；未检测到载荷极限点（可能只是步数不够）'
+                : `；极限点 λ=${formatNumber(arcLength.limitPoint.loadFactor)}` +
+                  `（载荷范数 ${formatNumber(arcLength.limitPoint.displacementNorm)}；` +
+                  '极限荷载 = 该 λ × 参考工况荷载）') +
+              '（整条路径不在摘要里）',
+          )
+        }
         for (const item of value.cases) {
           const displacement = describeExtremumPair(item.maxDisplacement, '位移最大值缺失')
           const reaction = describeExtremumPair(item.maxReaction, '反力最大值缺失')
@@ -1298,6 +1397,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
       const timeHistory = timeHistorySummaryOf(run, analysisType)
       const nonlinear = nonlinearSummaryOf(run, analysisType)
       const pDelta = pDeltaSummaryOf(run, analysisType)
+      const arcLength = arcLengthSummaryOf(run, analysisType)
       return {
         solverId: run.solverId,
         inputHash: run.inputHash,
@@ -1316,6 +1416,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
         ...(timeHistory === undefined ? {} : { timeHistory }),
         ...(nonlinear === undefined ? {} : { nonlinear }),
         ...(pDelta === undefined ? {} : { pDelta }),
+        ...(arcLength === undefined ? {} : { arcLength }),
         cases,
       }
     },
@@ -1325,6 +1426,7 @@ function runTool(deps: StructToolDeps): ToolDescriptor {
 type ReportedAnalysisType =
   | 'linear'
   | 'nonlinear-static'
+  | 'arc-length'
   | 'p-delta'
   | 'modal'
   | 'buckling'
@@ -1333,7 +1435,7 @@ type ReportedAnalysisType =
 /**
  * 工具输出里的分析类型。
  *
- * 只接受已实现的六类：结果由成功求解产生，理论上不可能出现别的值；
+ * 只接受已实现的七类：结果由成功求解产生，理论上不可能出现别的值；
  * 真出现时**显式失败**而不是折成 linear——把 modal 结果标成静力会误导调用方。
  */
 function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
@@ -1341,6 +1443,7 @@ function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
   if (
     type === 'linear' ||
     type === 'nonlinear-static' ||
+    type === 'arc-length' ||
     type === 'p-delta' ||
     type === 'modal' ||
     type === 'buckling' ||
@@ -1350,7 +1453,7 @@ function runAnalysisType(run: AnalysisRun): ReportedAnalysisType {
   }
   throw new Error(
     `求解结果的分析类型 ${type} 超出本工具的输出契约` +
-      '（只支持 linear / nonlinear-static / p-delta / modal / buckling / time-history）：' +
+      '（只支持 linear / nonlinear-static / arc-length / p-delta / modal / buckling / time-history）：' +
       '这是求解器与工具表不一致，请先更新工具表。',
   )
 }
@@ -1553,9 +1656,61 @@ function pDeltaSummaryOf(
   }
 }
 
+/**
+ * 弧长法摘要；**只给步骤数 / 收敛 / 极限点 / 末态载荷因子**。
+ *
+ * 整条路径是 `(steps+1)` 个 `{λ, ‖u‖}` 对（最多几百对），而完整位移路径是
+ * `(steps+1) × 总自由度`（几十万个数）——两者都不进摘要。工具层真正需要的是：
+ *  - 路径走了多少步、是否走完（`converged`）；
+ *  - **有没有越过极限点、极限荷载是多少**（极限荷载 = 极限点 λ × 参考工况荷载）；
+ *  - 末态 λ（读者据此判断末态是不是设计荷载下的静力解）。
+ *
+ * `converged=false` 时**仍然如实返回**摘要（不抛错）：是否把不完整路径当失败
+ * 由编排层决定（`run()` 会直接抛错）。`limitPoint` 缺省 = 没有检测到极限点，
+ * 不是"极限点为零"。
+ */
+function arcLengthSummaryOf(
+  run: AnalysisRun,
+  analysisType: ReportedAnalysisType,
+): {
+  steps: number
+  converged: boolean
+  finalLoadFactor: number
+  limitPoint?: { loadFactor: number; displacementNorm: number }
+} | undefined {
+  if (analysisType !== 'arc-length') return undefined
+  const arcLength = run.result.arcLength
+  if (arcLength === undefined) {
+    throw new Error(
+      '分析类型是 arc-length，但求解结果没有 arcLength 字段：' +
+        '求解器没有按契约返回路径 / 收敛信息，请检查求解器实现；' +
+        '这里不会用 0 之类的占位值假装"走完了"。',
+    )
+  }
+  const finalPoint = arcLength.path.at(-1)
+  if (finalPoint === undefined) {
+    throw new Error(
+      '弧长法结果的 path 为空：连 λ=0 的未变形初始点都没有，' +
+        '无法报告末态载荷因子。这是求解器契约缺陷，请检查实现。',
+    )
+  }
+  return {
+    steps: arcLength.steps,
+    converged: arcLength.converged,
+    finalLoadFactor: finalPoint.loadFactor,
+    ...(arcLength.limitPointDetected === true && arcLength.limitPoint !== undefined
+      ? {
+          limitPoint: {
+            loadFactor: arcLength.limitPoint.loadFactor,
+            displacementNorm: arcLength.limitPoint.displacementNorm,
+          },
+        }
+      : {}),
+  }
+}
+
 /** 峰值里绝对值最大的一个；空数组返回 `undefined`（不是补一个 0）。 */
-function topPeakValue(
-  peak: readonly { readonly dof: number; readonly value: number; readonly time: number }[],
+function topPeakValue(  peak: readonly { readonly dof: number; readonly value: number; readonly time: number }[],
 ): { dof: number; value: number; time: number } | undefined {
   let top: { dof: number; value: number; time: number } | undefined
   for (const item of peak) {

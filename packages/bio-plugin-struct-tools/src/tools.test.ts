@@ -177,10 +177,11 @@ class FakeSolver implements StructSolverService {
   readonly solverVersion = '0.0.0-test'
   // 共旋单元也声明：本文件的替身要服务 nonlinear-static 的派生模型。
   readonly supportedTypes = ['frame3d', 'frame3d-corotational']
-  // 六类都声明：本文件的替身既服务静力用例，也服务模态/屈曲/时程/非线性/P-Δ 摘要用例。
+  // 七类都声明：本文件的替身既服务静力用例，也服务模态/屈曲/时程/非线性/弧长法/P-Δ 摘要用例。
   readonly supportedAnalysisTypes = [
     'linear',
     'nonlinear-static',
+    'arc-length',
     'p-delta',
     'modal',
     'buckling',
@@ -377,6 +378,7 @@ interface RunOutput {
   readonly analysisType:
     | 'linear'
     | 'nonlinear-static'
+    | 'arc-length'
     | 'p-delta'
     | 'modal'
     | 'buckling'
@@ -388,7 +390,18 @@ interface RunOutput {
   readonly buckling?: { readonly factors: readonly number[] }
   readonly timeHistory?: TimeHistorySummary
   readonly nonlinear?: NonlinearSummary
+  readonly arcLength?: ArcLengthSummary
   readonly pDelta?: PDeltaSummary
+}
+
+interface ArcLengthSummary {
+  readonly steps: number
+  readonly converged: boolean
+  readonly finalLoadFactor: number
+  readonly limitPoint?: {
+    readonly loadFactor: number
+    readonly displacementNorm: number
+  }
 }
 
 interface NonlinearSummary {
@@ -2159,6 +2172,128 @@ test('struct.run：p-delta 结果缺 pDelta 字段时显式失败（不编收敛
   assert.equal(outcome.ok, false)
   if (outcome.ok) return
   assert.match(outcome.error, /没有 pDelta/)
+})
+
+/* ───────────── 弧长法摘要（arc-length） ───────────── */
+
+/**
+ * 一条弧长法结果：路径 11 点（λ = 0 → 1 → 0.6，越过极限点）。
+ *
+ * `limitPoint=false` 时 λ 单调升到 1（无极限点）；`finalLoadFactor` 可覆盖末点。
+ */
+function arcLengthRun(overrides: {
+  readonly converged?: boolean
+  readonly limitPoint?: boolean
+  readonly finalLoadFactor?: number
+} = {}): AnalysisRun {
+  const steps = 10
+  const hasLimitPoint = overrides.limitPoint ?? true
+  const peakIndex = 5
+  const path = Array.from({ length: steps + 1 }, (_, index) => ({
+    loadFactor: hasLimitPoint
+      ? index <= peakIndex
+        ? index / peakIndex
+        : 1 - (0.5 * (index - peakIndex)) / (steps - peakIndex)
+      : index / steps,
+    displacementNorm: index * 0.02,
+  }))
+  if (overrides.finalLoadFactor !== undefined) {
+    const last = path.at(-1)
+    assert.ok(last !== undefined)
+    path[path.length - 1] = {
+      loadFactor: overrides.finalLoadFactor,
+      displacementNorm: last.displacementNorm,
+    }
+  }
+  const finalPoint = path.at(-1) ?? { loadFactor: 0, displacementNorm: 0 }
+  const limitPoint = path[peakIndex]
+  const finalDisplacements = Float64Array.from({ length: 6 }, (_, index) =>
+    index === 2 ? -0.3 * finalPoint.loadFactor : 0,
+  )
+  return {
+    ...fakeRun(6, { 顶点力: { displacements: finalDisplacements } }),
+    analysisType: 'arc-length',
+    result: {
+      ...makeResult({ 顶点力: { displacements: finalDisplacements } }),
+      arcLength: {
+        steps,
+        converged: overrides.converged ?? true,
+        path,
+        finalDisplacements,
+        finalReactions: new Float64Array(6),
+        limitPointDetected: hasLimitPoint,
+        ...(hasLimitPoint && limitPoint !== undefined ? { limitPoint } : {}),
+      },
+    },
+  }
+}
+
+test('struct.run：arc-length 摘要只给步骤/收敛/极限点/末态载荷因子，不吐整条路径', async () => {
+  const tools = structTools({ analysis: fakeAnalysis(arcLengthRun()) })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.analysisType, 'arc-length')
+  assert.deepEqual(value.arcLength, {
+    steps: 10,
+    converged: true,
+    // 路径先升到 λ=1（第 5 点）再降到 0.5（末点）：末态不是设计荷载，也不是峰值。
+    finalLoadFactor: 0.5,
+    limitPoint: { loadFactor: 1, displacementNorm: 0.1 },
+  })
+  assert.deepEqual(
+    value.cases.map((item) => item.caseName),
+    ['顶点力'],
+    '弧长法不按组合叠加，cases 只有一条参考工况（末态）',
+  )
+  // 整条路径不得进摘要：只有极限点一个点带 displacementNorm。
+  assert.equal(JSON.stringify(value).includes('"path"'), false)
+  assert.match(value.note, /弧长法/)
+  assert.match(value.note, /10 个增量步/)
+  assert.match(value.note, /末态载荷因子/)
+  assert.match(value.note, /载荷极限点/)
+  assert.match(value.note, /极限荷载 = 该 λ × 参考工况荷载/)
+})
+
+test('struct.run：arc-length 未检测到极限点 → 摘要不编 limitPoint，note 说明可能是步数不够', async () => {
+  const tools = structTools({
+    analysis: fakeAnalysis(arcLengthRun({ limitPoint: false, finalLoadFactor: 1 })),
+  })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+
+  assert.equal(value.arcLength?.limitPoint, undefined, '缺省 = 没检测到，不是"极限点为零"')
+  assert.equal(value.arcLength?.finalLoadFactor, 1)
+  assert.match(value.note, /未检测到载荷极限点/)
+  assert.match(value.note, /步数不够/)
+})
+
+test('struct.run：arc-length 不收敛时如实返回标记（是否失败由编排层决定）', async () => {
+  const tools = structTools({
+    analysis: fakeAnalysis(arcLengthRun({ converged: false, limitPoint: false })),
+  })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = asRun(outcome.value)
+  assert.equal(value.arcLength?.converged, false)
+  assert.match(value.note, /未走完请求的步数/)
+})
+
+test('struct.run：arc-length 结果缺 arcLength 字段时显式失败（不编步骤数）', async () => {
+  const run: AnalysisRun = {
+    ...fakeRun(6, DEFAULT_CASES),
+    analysisType: 'arc-length',
+  }
+  const tools = structTools({ analysis: fakeAnalysis(run) })
+  const outcome = await call(tools, 'struct.run', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /没有 arcLength/)
 })
 
 /* ────────────────────────── struct.capacity ────────────────────────── */
