@@ -156,6 +156,8 @@ interface RecordedModel {
   corotationalTrusses: RecordedCorotationalTruss[]
   plasticFrames: RecordedPlasticFrame[]
   shells: RecordedShell[]
+  /** `addShell4Corotational` 收到的共旋壳（与线性壳分开记录，避免混淆两条入口）。 */
+  corotationalShells: RecordedShell[]
   /** `setShellMembraneLoad` 收到的面内牵引（按调用顺序）。 */
   membraneLoads: RecordedMembraneLoad[]
   /** 壳相关内核调用的顺序（`addShell4` / `setShellMembraneLoad`）。 */
@@ -276,6 +278,7 @@ function makeFakeModule(
     corotationalTrusses: RecordedCorotationalTruss[] = []
     plasticFrames: RecordedPlasticFrame[] = []
     shells: RecordedShell[] = []
+    corotationalShells: RecordedShell[] = []
     membraneLoads: RecordedMembraneLoad[] = []
     shellCallOrder: string[] = []
     links: { id: number; n1: number; n2: number; k: readonly number[] }[] = []
@@ -472,6 +475,18 @@ function makeFakeModule(
     ): void {
       this.shellCallOrder.push('addShell4')
       this.shells.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
+    }
+    addShell4Corotational(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      thickness: number,
+      density: number,
+      pressure?: number | null,
+    ): void {
+      this.shellCallOrder.push('addShell4Corotational')
+      this.corotationalShells.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
     }
     setShellMembraneLoad(id: number, q1: number, q2: number): void {
       this.shellCallOrder.push('setShellMembraneLoad')
@@ -2019,7 +2034,7 @@ function shellModel(
   }
 }
 
-test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、壳与 Link', () => {
+test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、线性/共旋壳与 Link', () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   assert.deepEqual(
@@ -2030,6 +2045,7 @@ test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、
       'frame3d-plastic',
       'truss-corotational',
       'shell4',
+      'shell4-corotational',
       'link',
     ],
   )
@@ -2238,6 +2254,138 @@ test('求解：旧产物没有 setShellMembraneLoad 时显式失败（不静默�
     () => solver.solve(withLoad),
     /setShellMembraneLoad[\s\S]*重建[\s\S]*静默/,
     '缺入口时必须失败，不能只算法向压力',
+  )
+})
+
+/* ─────────────── 共旋壳（shell4-corotational）：适配层接线 ─────────────── */
+
+/** 一块共旋壳 + 结点集中力；分析类型置 nonlinear-static（共旋壳唯一合法的路径）。 */
+function corotationalShellModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+  const base = shellModel()
+  return {
+    ...base,
+    elements: base.elements.map((element) => ({
+      ...element,
+      type: 'shell4-corotational',
+    })),
+    analysisType: 'nonlinear-static',
+    ...overrides,
+  }
+}
+
+/** 共旋壳的非线性结果：4 节点 × 6 = 24 个全局端力分量。 */
+function fakeNonlinearShellResult(
+  overrides: Partial<FemrsNonlinearResult> = {},
+): FemrsNonlinearResult {
+  return fakeNonlinearResult({
+    displacements: new Float64Array(24),
+    elementForces: Float64Array.from(Array.from({ length: 24 }, (_, i) => i + 1)),
+    elementForceOffsets: Uint32Array.from([0, 24]),
+    elementIds: Uint32Array.from([1]),
+    ...overrides,
+  })
+}
+
+test('求解：共旋壳调用 addShell4Corotational（不误调 addShell4），参数与线性壳对齐', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearShellResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    corotationalShellModel({
+      elements: [
+        {
+          id: 1,
+          type: 'shell4-corotational',
+          nodes: [1, 2, 3, 4],
+          props: { E: 3.0e10, nu: 0.2, thickness: 0.2, density: 2500 },
+        },
+      ],
+      loadCases: [{ name: '恒载', elementLoads: [{ element: 1, components: [0, 0, -5000] }] }],
+    }),
+  )
+  const model = models[0]!
+  assert.equal(model.shells.length, 0, '共旋壳不能走 addShell4（那样算的是线性壳）')
+  assert.equal(model.corotationalShells.length, 1)
+  const shell = model.corotationalShells[0]!
+  assert.deepEqual(shell.nodes, [1, 2, 3, 4])
+  assert.equal(shell.e, 3.0e10)
+  assert.equal(shell.nu, 0.2)
+  assert.equal(shell.thickness, 0.2)
+  assert.equal(shell.density, 2500)
+  assert.equal(shell.pressure, -5000, '法向压力走 addShell4Corotational 的 pressure')
+  assert.deepEqual(model.shellCallOrder, ['addShell4Corotational'], '没有面内分量时不调膜荷载入口')
+})
+
+test('求解：共旋壳的面内牵引走 setShellMembraneLoad，且必在单元构造之后', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearShellResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(
+    corotationalShellModel({
+      loadCases: [
+        { name: '面内', elementLoads: [{ element: 1, components: [800, -250, 0] }] },
+      ],
+    }),
+  )
+  const model = models[0]!
+  assert.deepEqual(model.membraneLoads, [{ id: 1, q1: 800, q2: -250 }])
+  assert.deepEqual(
+    model.shellCallOrder,
+    ['addShell4Corotational', 'setShellMembraneLoad'],
+    '必须在单元加入模型之后调用（否则内核报 UNKNOWN_ELEMENT）',
+  )
+})
+
+test('求解：共旋壳在 linear 分析里显式失败（solveStatic 等价于线性壳）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solve(corotationalShellModel({ analysisType: 'linear' })),
+    /共旋壳[\s\S]*nonlinear-static[\s\S]*线性 MITC4/,
+  )
+})
+
+test('求解：共旋壳在 p-delta 里也显式失败（P-Δ 走线性装配）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solve(corotationalShellModel({ analysisType: 'p-delta' })),
+    /共旋壳/,
+  )
+})
+
+test('求解：共旋壳的非线性端力是 24 个全局分量，bases=global、types 标单元类型', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearShellResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(corotationalShellModel())
+  const endForces = result.cases['恒载']!.globalEndForces
+  assert.ok(endForces, '非线性结果的端力必须进 globalEndForces')
+  assert.equal(endForces.values.length, 24, '4 节点 × 6 分量')
+  assert.deepEqual([...endForces.bases], ['global'])
+  assert.deepEqual([...endForces.types], ['shell4-corotational'])
+  assert.deepEqual([...endForces.elementIds], [1])
+  assert.equal(
+    result.cases['恒载']!.localEndForces,
+    undefined,
+    '共旋壳的全局端力不能混进可叠加的局部端力表',
+  )
+})
+
+test('求解：共旋梁柱带 udl 时显式失败（非线性路径现在会把工况传进几何构建）', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = nonlinearCantileverModel()
+  const withLoad: AnalysisModel = {
+    ...base,
+    loadCases: [
+      {
+        name: '恒载',
+        elementLoads: [{ element: 1, components: [0, -1000, 0, 0, 0, 0] }],
+      },
+    ],
+  }
+  await assert.rejects(
+    () => solver.solve(withLoad),
+    /共旋梁柱没有 udl 入口|loadcase-element-loads-in-nonlinear/,
+    '不能因为"传进来但不用"而静默丢弃分布荷载',
   )
 })
 

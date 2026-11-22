@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { elementStressExtremes } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
 import type { StructModel } from '@zhuoju36/bio-struct-model'
 import type {
@@ -2048,7 +2049,7 @@ test(
         alpha: PLASTIC_ALPHA,
       }),
     ).derive()
-    assert.equal(derived.fingerprint, 'default/v25')
+    assert.equal(derived.fingerprint, 'default/v26')
     assert.equal(derived.model.analysisType, 'nonlinear-static')
     assert.equal(derived.model.elements[0]?.type, 'frame3d-plastic')
     assert.deepEqual(
@@ -2808,5 +2809,558 @@ test(
     const local = Array.from(caseResult.localEndForces!.values)
     nearThermal(-(local[0] ?? Number.NaN), expected, 'P-Δ 轴力 N（温度不能丢）')
     assert.equal(result.pDelta?.converged, true)
+  },
+)
+
+/* ─────────────── 真机对拍：共旋壳（几何非线性 MITC4）─────────────── */
+
+const PLATE_E = 3.0e10
+const PLATE_NU = 0.3
+const PLATE_THICKNESS = 0.01
+const PLATE_LENGTH = 1
+
+/**
+ * 四边简支方板（L×L，n×n 个 MITC4 壳单元），受均匀法向压力 `q`（N/m²）。
+ *
+ * 边界条件与工程上的"四边简支"一致：
+ *  - 四条边上 `w = 0`（面外挠度为零）；
+ *  - 面内只留 3 个约束消除刚体运动：`(0,0)` 的 u / v、`(L,0)` 的 v——
+ *    其余面内自由度自由，大挠度下的**膜力**才能建立（这是板硬化的来源）。
+ *
+ * `type` 选线性 `shell4`（对照）或共旋 `shell4-corotational`（几何非线性）；
+ * 后者必须给 `analysisType: 'nonlinear-static'`（适配层会用 `solveStatic`
+ * 显式拒绝共旋壳：它在零构形取一次切线，等价于线性壳）。
+ */
+function squarePlateModel(
+  n: number,
+  type: 'shell4' | 'shell4-corotational',
+  q: number,
+  options: {
+    readonly analysisType?: 'nonlinear-static'
+    readonly loadSteps?: number
+    readonly tolerance?: number
+  } = {},
+): AnalysisModel {
+  const id = (ix: number, iy: number): number => iy * (n + 1) + ix + 1
+  const nodes: AnalysisModel['nodes'] = []
+  for (let iy = 0; iy <= n; iy += 1) {
+    for (let ix = 0; ix <= n; ix += 1) {
+      nodes.push({
+        id: id(ix, iy),
+        coords: [
+          (ix * PLATE_LENGTH) / n,
+          (iy * PLATE_LENGTH) / n,
+          0,
+        ],
+      })
+    }
+  }
+  const elements: AnalysisElement[] = []
+  let elementId = 0
+  for (let iy = 0; iy < n; iy += 1) {
+    for (let ix = 0; ix < n; ix += 1) {
+      elementId += 1
+      elements.push({
+        id: elementId,
+        type,
+        nodes: [id(ix, iy), id(ix + 1, iy), id(ix + 1, iy + 1), id(ix, iy + 1)],
+        props: {
+          E: PLATE_E,
+          nu: PLATE_NU,
+          thickness: PLATE_THICKNESS,
+          density: 7850,
+        },
+      })
+    }
+  }
+  const restraints: NonNullable<AnalysisModel['restraints']> = []
+  for (const node of nodes) {
+    const ix = (node.id - 1) % (n + 1)
+    const iy = Math.floor((node.id - 1) / (n + 1))
+    if (ix === 0 || ix === n || iy === 0 || iy === n) {
+      // dof 2 = w：四边简支
+      restraints.push({ node: node.id, fixed: 0b100 })
+    }
+  }
+  // 面内刚体运动：3 个约束（u、v 平动 + 绕 Z 转动）就够了，其余面内自由度保持自由。
+  restraints.push({ node: id(0, 0), fixed: 0b011 })
+  restraints.push({ node: id(n, 0), fixed: 0b010 })
+
+  return {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints,
+    loadCases: [
+      {
+        name: '压力',
+        elementLoads: elements.map((element) => ({
+          element: element.id,
+          components: [0, 0, -q],
+        })),
+      },
+    ],
+    ...(options.analysisType === undefined
+      ? {}
+      : {
+          analysisType: options.analysisType,
+          analysisOptions: {
+            nonlinear: {
+              loadSteps: options.loadSteps ?? 10,
+              maxIter: 50,
+              tolerance: options.tolerance ?? 1e-8,
+            },
+          },
+        }),
+  }
+}
+
+/** 方板中心结点的 `w` 在位移向量里的下标（n 为偶数时中心恰是一个结点）。 */
+function plateCenterW(model: AnalysisModel, n: number): number {
+  const center = n / 2
+  const nodeId = center * (n + 1) + center + 1
+  const index = model.nodes.findIndex((node) => node.id === nodeId)
+  assert.ok(index >= 0, '中心结点必须存在')
+  return index * 6 + 2
+}
+
+test(
+  '真机共旋壳：小荷载极限与线性 shell4 一致（δ/L≈1e-6 量级）',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const n = 4
+    const q = 1
+    const linear = await solver.solve(squarePlateModel(n, 'shell4', q))
+    const nonlinear = await solver.solve(
+      squarePlateModel(n, 'shell4-corotational', q, {
+        analysisType: 'nonlinear-static',
+        loadSteps: 10,
+        // 收紧残差判据：小荷载下相对误差的瓶颈是内核的**机器精度地板**
+        // （64ε·k·L，与荷载大小无关），不是收敛容差；这里给到 1e-12 仍能看到它。
+        tolerance: 1e-12,
+      }),
+    )
+    const dof = plateCenterW(squarePlateModel(n, 'shell4', q), n)
+    const wLinear = (linear.cases['压力']!.displacements ?? [])[dof] ?? Number.NaN
+    const wNonlinear = (nonlinear.cases['压力']!.displacements ?? [])[dof] ?? Number.NaN
+    const absolute = Math.abs(wNonlinear - wLinear)
+    const relative = absolute / Math.abs(wLinear)
+    t.diagnostic(
+      `δ/L（线性）= ${(wLinear / PLATE_LENGTH).toExponential(6)}，` +
+        `δ/L（共旋壳）= ${(wNonlinear / PLATE_LENGTH).toExponential(6)}，` +
+        `绝对差 ${absolute.toExponential(3)} m，相对差 ${relative.toExponential(3)}；` +
+        `收敛步数 ${nonlinear.nonlinear!.loadSteps}，每步迭代 [${nonlinear.nonlinear!.stepIterations.join(',')}]`,
+    )
+
+    // ① δ/L 确实在小荷载量级（不是"两边都算成 0 所以相等"）。
+    assert.ok(
+      Math.abs(wLinear / PLATE_LENGTH) > 5e-7 && Math.abs(wLinear / PLATE_LENGTH) < 5e-6,
+      `线性解必须在 δ/L≈1e-6 量级，实际 ${wLinear / PLATE_LENGTH}`,
+    )
+    // ② **绝对**一致：位移差远小于 1e-9 m。
+    assert.ok(absolute < 1e-9, `绝对差 ${absolute} 超限（1e-9 m）`)
+    // ③ **相对**一致：实测 ~4e-9，瓶颈是内核非线性残差的机器精度地板
+    //    （不是模型差异：同一单元在零构形用 solveStatic 时与线性壳相差 2.7e-10）。
+    //    这里按 1e-8 判，留出"内核噪声地板"的余量并把它写进报告。
+    assert.ok(relative < 1e-8, `相对差 ${relative} 超限（1e-8）`)
+    assert.equal(nonlinear.nonlinear!.converged, true)
+  },
+)
+
+test(
+  '真机共旋壳：四边简支方板大挠度 δ/t≈4，收敛且载荷-位移单调（含刚度硬化）',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const n = 4
+    const geometry = squarePlateModel(n, 'shell4', 0)
+    const dof = plateCenterW(geometry, n)
+    // 三档压力：既验证载荷-位移单调，也给出"刚度硬化"随荷载的走向。
+    const loads = [5e4, 7.5e4, 1e5]
+    const levels: { q: number; w: number; linearW: number; steps: number; iterations: number[] }[] = []
+    for (const q of loads) {
+      const linear = await solver.solve(squarePlateModel(n, 'shell4', q))
+      const linearW = (linear.cases['压力']!.displacements ?? [])[dof] ?? Number.NaN
+      const nonlinear = await solver.solve(
+        squarePlateModel(n, 'shell4-corotational', q, {
+          analysisType: 'nonlinear-static',
+          loadSteps: 10,
+        }),
+      )
+      const outcome = nonlinear.nonlinear!
+      const w = (nonlinear.cases['压力']!.displacements ?? [])[dof] ?? Number.NaN
+      levels.push({
+        q,
+        w,
+        linearW,
+        steps: outcome.loadSteps,
+        iterations: [...outcome.stepIterations],
+      })
+      t.diagnostic(
+        `q=${q} Pa：δ=${w.toExponential(6)} m（|δ|/t=${(Math.abs(w) / PLATE_THICKNESS).toFixed(3)}），` +
+          `线性解 |δ|/t=${(Math.abs(linearW) / PLATE_THICKNESS).toFixed(3)}，` +
+          `converged=${outcome.converged}，步数=${outcome.loadSteps}，` +
+          `每步迭代 [${outcome.stepIterations.join(',')}]`,
+      )
+      assert.equal(outcome.converged, true, `q=${q} 必须收敛`)
+      assert.ok(
+        outcome.stepIterations.every((count) => count >= 1 && count <= 50),
+        `每步迭代数必须在 1..50，实际 [${outcome.stepIterations.join(',')}]`,
+      )
+    }
+
+    const top = levels[levels.length - 1]!
+    // ① 大挠度区间：|δ|/t 落在 3~5（任务验收的"大挠度"量级）。w 向下为负。
+    const topRatio = Math.abs(top.w) / PLATE_THICKNESS
+    assert.ok(
+      topRatio > 3 && topRatio < 5,
+      `|δ|/t=${topRatio} 不在 3~5 区间（网格 n=${n}、t=${PLATE_THICKNESS}）`,
+    )
+    // ② 载荷-位移单调递增（严格）：w 向下为负，比较**幅值** |w|。
+    for (let i = 1; i < levels.length; i += 1) {
+      assert.ok(
+        Math.abs(levels[i]!.w) > Math.abs(levels[i - 1]!.w),
+        `载荷-位移必须单调：q=${levels[i - 1]!.q} 的 |δ|=${Math.abs(levels[i - 1]!.w)}，` +
+          `q=${levels[i]!.q} 的 |δ|=${Math.abs(levels[i]!.w)}`,
+      )
+    }
+    // ③ 刚度硬化：割线刚度 q/|δ| 随荷载增大（几何非线性最直接的标志）。
+    const secants = levels.map((level) => level.q / Math.abs(level.w))
+    for (let i = 1; i < secants.length; i += 1) {
+      assert.ok(
+        secants[i]! > secants[i - 1]!,
+        `割线刚度必须随荷载增大（硬化）：${secants[i - 1]} → ${secants[i]}`,
+      )
+    }
+    // ④ 与线性解对比：同一荷载下线性理论严重高估挠度，硬化倍数 = δ_lin/δ_nl。
+    const hardening = Math.abs(top.linearW) / Math.abs(top.w)
+    t.diagnostic(
+      `q=${top.q} Pa：线性 |δ|/t=${(Math.abs(top.linearW) / PLATE_THICKNESS).toFixed(3)}，` +
+        `共旋壳 |δ|/t=${(Math.abs(top.w) / PLATE_THICKNESS).toFixed(3)}；` +
+        `刚度硬化倍数（线性挠度/非线性挠度）= ${hardening.toFixed(2)}×`,
+    )
+    assert.ok(
+      hardening > 2,
+      `大挠度下必须出现明显硬化（线性挠度/非线性挠度 > 2），实际 ${hardening}`,
+    )
+  },
+)
+
+/**
+ * 一块 n×n 网格的板，**四角点/全部节点**按刚体旋转后的构型指定位移。
+ *
+ * 为什么要全部 DOF 指定：内核的非线性残差 `R = λ·F − f_int` 在"全部自由度
+ * 都被指定"时走一条"直接求该构形内力"的提前返回路径（不做增量迭代）——
+ * 这条路径正是刚体客观性检验需要的：构型精确是刚体，内力必须为零。
+ * 若只指定一部分、其余自由，**路径**上每一增量步的指定位移是"平动线性放大 +
+ * 转动按旋转向量放大"，中间构形并不是刚体，Newton 未必收敛到刚体构型
+ * （实测会遇到 snap-back），那不是检验元素客观性的正确方式。
+ */
+function rigidRotatedPlate(
+  n: number,
+  axis: readonly [number, number, number],
+  angle: number,
+): AnalysisModel {
+  const norm = Math.hypot(...axis)
+  const ax = axis.map((value) => value / norm) as [number, number, number]
+  const c = Math.cos(angle)
+  const s = Math.sin(angle)
+  const skew = [
+    [0, -ax[2], ax[1]],
+    [ax[2], 0, -ax[0]],
+    [-ax[1], ax[0], 0],
+  ] as const
+  const R = Array.from({ length: 3 }, (_, i) =>
+    Array.from({ length: 3 }, (_, j) => {
+      const delta = i === j ? c : 0
+      return delta + (1 - c) * ax[i]! * ax[j]! + s * skew[i]![j]!
+    }),
+  )
+  const rotation = ax.map((value) => value * angle)
+
+  const id = (ix: number, iy: number): number => iy * (n + 1) + ix + 1
+  const nodes: AnalysisModel['nodes'] = []
+  const restraints: NonNullable<AnalysisModel['restraints']> = []
+  for (let iy = 0; iy <= n; iy += 1) {
+    for (let ix = 0; ix <= n; ix += 1) {
+      const p: [number, number, number] = [
+        (ix * PLATE_LENGTH) / n,
+        (iy * PLATE_LENGTH) / n,
+        0,
+      ]
+      nodes.push({ id: id(ix, iy), coords: p })
+      const rp = R.map(
+        (row) => row[0]! * p[0] + row[1]! * p[1] + row[2]! * p[2],
+      )
+      restraints.push({
+        node: id(ix, iy),
+        fixed: 0b111111,
+        settlement: [
+          rp[0]! - p[0],
+          rp[1]! - p[1],
+          rp[2]! - p[2],
+          rotation[0]!,
+          rotation[1]!,
+          rotation[2]!,
+        ],
+      })
+    }
+  }
+  const elements: AnalysisElement[] = []
+  let elementId = 0
+  for (let iy = 0; iy < n; iy += 1) {
+    for (let ix = 0; ix < n; ix += 1) {
+      elementId += 1
+      elements.push({
+        id: elementId,
+        type: 'shell4-corotational',
+        nodes: [id(ix, iy), id(ix + 1, iy), id(ix + 1, iy + 1), id(ix, iy + 1)],
+        props: {
+          E: PLATE_E,
+          nu: PLATE_NU,
+          thickness: PLATE_THICKNESS,
+          density: 7850,
+        },
+      })
+    }
+  }
+  return {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints,
+    loadCases: [{ name: '刚体', forces: [] }],
+    analysisType: 'nonlinear-static',
+    analysisOptions: { nonlinear: { loadSteps: 10, maxIter: 50, tolerance: 1e-14 } },
+  }
+}
+
+test(
+  '真机共旋壳：整板大角度刚体旋转（34° / 178°，任意轴）→ 内力接近零',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const n = 2
+    for (const angle of [0.6, 3.1]) {
+      const result = await solver.solve(rigidRotatedPlate(n, [1, 2, 3], angle))
+      const outcome = result.nonlinear!
+      const reactions = result.cases['刚体']!.reactions ?? new Float64Array(0)
+      let maxForce = 0
+      let maxMoment = 0
+      for (let i = 0; i < reactions.length; i += 1) {
+        const value = Math.abs(reactions[i] ?? 0)
+        if (i % 6 < 3) maxForce = Math.max(maxForce, value)
+        else maxMoment = Math.max(maxMoment, value)
+      }
+      const endForces = result.cases['刚体']!.globalEndForces
+      assert.ok(endForces, '必须导出端力')
+      let maxEndForce = 0
+      for (const value of endForces.values) {
+        maxEndForce = Math.max(maxEndForce, Math.abs(value))
+      }
+      t.diagnostic(
+        `绕 (1,2,3) 转 ${((angle * 180) / Math.PI).toFixed(1)}°：` +
+          `max|反力|=${maxForce.toExponential(3)} N，max|反力矩|=${maxMoment.toExponential(3)} N·m，` +
+          `max|端力|=${maxEndForce.toExponential(3)}；收敛=${outcome.converged}，步数=${outcome.loadSteps}，` +
+          `每步迭代 [${outcome.stepIterations.join(',')}]`,
+      )
+      // 内力应接近零。判定用 1e-6 量级（任务给的容差），实测 ~1e-7 N；
+      // 注意单元刚度尺度是 E·t·L ≈ 3e8 N，若刚体客观性坏了会是 1e7~1e8 N。
+      assert.ok(maxForce < 1e-6, `刚体旋转的支座反力 ${maxForce} 超限（1e-6 N）`)
+      assert.ok(maxMoment < 1e-6, `刚体旋转的支座反力矩 ${maxMoment} 超限（1e-6 N·m）`)
+      assert.ok(maxEndForce < 1e-6, `刚体旋转的端力 ${maxEndForce} 超限（1e-6）`)
+      assert.equal(outcome.converged, true)
+    }
+  },
+)
+
+test(
+  '真机共旋壳：压力与膜荷载都施加，反力 = −q·A（1e-9）',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    // 单块 1 m × 1 m 壳、A = 1 m²；除结点 1 的 X 平动外全部固定。
+    // 留一个平动自由度是因为内核在"没有自由自由度 + 没有指定位移"时直接报错
+    // （`非线性分析：没有自由自由度`）；它不受 X 向荷载，反力恒为 0，不影响 ΣR。
+    const fixedNodes = [1, 2, 3, 4].map((node) => ({
+      node,
+      fixed: node === 1 ? 0b111110 : 0b111111,
+    }))
+    const area = 1
+    for (const components of [
+      [0, 0, -5000],
+      [800, -300, 0],
+      [800, -300, -5000],
+    ] as const) {
+      const model: AnalysisModel = {
+        dofs: 6,
+        nodes: [
+          { id: 1, coords: [0, 0, 0] },
+          { id: 2, coords: [1, 0, 0] },
+          { id: 3, coords: [1, 1, 0] },
+          { id: 4, coords: [0, 1, 0] },
+        ],
+        elements: [
+          {
+            id: 1,
+            type: 'shell4-corotational',
+            nodes: [1, 2, 3, 4],
+            props: { E: PLATE_E, nu: PLATE_NU, thickness: 0.02, density: 7850 },
+          },
+        ],
+        restraints: fixedNodes,
+        loadCases: [
+          { name: '面荷载', elementLoads: [{ element: 1, components: [...components] }] },
+        ],
+        analysisType: 'nonlinear-static',
+        analysisOptions: { nonlinear: { loadSteps: 10, maxIter: 50, tolerance: 1e-14 } },
+      }
+      const result = await solver.solve(model)
+      const reactions = result.cases['面荷载']!.reactions ?? new Float64Array(0)
+      let sumX = 0
+      let sumY = 0
+      let sumZ = 0
+      for (let node = 0; node < 4; node += 1) {
+        sumX += reactions[node * 6 + 0] ?? 0
+        sumY += reactions[node * 6 + 1] ?? 0
+        sumZ += reactions[node * 6 + 2] ?? 0
+      }
+      const expected = [-components[0]! * area, -components[1]! * area, -components[2]! * area]
+      t.diagnostic(
+        `面荷载 [${components.join(',')}]：ΣR = [${sumX}, ${sumY}, ${sumZ}]，` +
+          `期望 [${expected.join(',')}]`,
+      )
+      for (const [label, computed, want] of [
+        ['X', sumX, expected[0]!],
+        ['Y', sumY, expected[1]!],
+        ['Z', sumZ, expected[2]!],
+      ] as const) {
+        const scale = Math.max(Math.abs(want), 1)
+        const relative = Math.abs(computed - want) / scale
+        assert.ok(
+          relative < 1e-9,
+          `ΣR${label} = ${computed} 与 −q·A = ${want} 不符（相对误差 ${relative}）`,
+        )
+      }
+    }
+  },
+)
+
+test(
+  '真机共旋壳：温度荷载 → 显式失败，文案点名"共旋壳不支持温度"',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const model: AnalysisModel = {
+      dofs: 6,
+      nodes: [
+        { id: 1, coords: [0, 0, 0] },
+        { id: 2, coords: [1, 0, 0] },
+        { id: 3, coords: [1, 1, 0] },
+        { id: 4, coords: [0, 1, 0] },
+      ],
+      elements: [
+        {
+          id: 1,
+          type: 'shell4-corotational',
+          nodes: [1, 2, 3, 4],
+          props: { E: PLATE_E, nu: PLATE_NU, thickness: 0.02, density: 7850 },
+        },
+      ],
+      restraints: [{ node: 1, fixed: 0b111111 }],
+      loadCases: [
+        {
+          name: '温度',
+          temperatureLoads: [{ element: 1, dtUniform: 20, alpha: 1e-5 }],
+        },
+      ],
+      analysisType: 'nonlinear-static',
+    }
+    await assert.rejects(
+      () => solver.solve(model),
+      (error: unknown) => {
+        const message = (error as Error).message
+        assert.match(message, /共旋壳/, '文案必须点名共旋壳（不是笼统的"没有温度状态量"）')
+        assert.match(message, /NOT_IMPLEMENTED/)
+        assert.match(message, /linear/, '文案要给出解除条件（改用 linear 分析）')
+        return true
+      },
+    )
+  },
+)
+
+test(
+  '真机共旋壳：端力 24 个全局分量（4 节点 × 6），与线性壳在同一位移下一致（1e-9）',
+  { skip: SKIP },
+  async (t) => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    // 同一组指定位移，分别用线性壳与共旋壳求解 → 同一位移构形下的内力。
+    const restraints: NonNullable<AnalysisModel['restraints']> = [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+      { node: 3, fixed: 0b111111, settlement: [0, 0, -1e-5, 0, 1e-5, 0] },
+      { node: 4, fixed: 0b111111, settlement: [0, 0, -1e-5, 0, -1e-5, 0] },
+    ]
+    const nodes: AnalysisModel['nodes'] = [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [1, 0, 0] },
+      { id: 3, coords: [1, 1, 0] },
+      { id: 4, coords: [0, 1, 0] },
+    ]
+    const props = { E: PLATE_E, nu: PLATE_NU, thickness: 0.02 }
+    const base: AnalysisModel = {
+      dofs: 6,
+      nodes,
+      elements: [{ id: 1, type: 'shell4', nodes: [1, 2, 3, 4], props }],
+      restraints,
+      loadCases: [{ name: '指定位移', forces: [] }],
+    }
+    const linear = await solver.solve(base)
+    const nonlinear = await solver.solve({
+      ...base,
+      elements: [{ id: 1, type: 'shell4-corotational', nodes: [1, 2, 3, 4], props }],
+      analysisType: 'nonlinear-static',
+      analysisOptions: { nonlinear: { loadSteps: 10, maxIter: 50, tolerance: 1e-14 } },
+    })
+
+    const linearForces = linear.cases['指定位移']!.localEndForces!
+    const nonlinearForces = nonlinear.cases['指定位移']!.globalEndForces!
+    // 口径：两种壳都是**全局 24 分量**（4 节点 × 6：3 力 + 3 力矩）。
+    assert.equal(linearForces.values.length, 24, '线性壳的端力是 24 个全局分量')
+    assert.equal(nonlinearForces.values.length, 24, '共旋壳的端力也是 24 个全局分量')
+    assert.deepEqual([...linearForces.bases], ['global'])
+    assert.deepEqual([...nonlinearForces.bases], ['global'])
+    assert.deepEqual([...linearForces.types], ['shell4'])
+    assert.deepEqual([...nonlinearForces.types], ['shell4-corotational'])
+
+    let maxAbs = 0
+    let maxRelative = 0
+    for (let i = 0; i < 24; i += 1) {
+      const a = linearForces.values[i]!
+      const b = nonlinearForces.values[i]!
+      maxAbs = Math.max(maxAbs, Math.abs(a - b))
+      if (Math.abs(a) > 1e-9) maxRelative = Math.max(maxRelative, Math.abs(a - b) / Math.abs(a))
+    }
+    t.diagnostic(
+      `同一位移下的端力：max|Δ|=${maxAbs.toExponential(3)} N，` +
+        `max 相对差=${maxRelative.toExponential(3)}（力尺度 ${Math.max(
+          ...Array.from(linearForces.values, (value) => Math.abs(value)),
+        ).toExponential(3)} N）`,
+    )
+    assert.ok(maxRelative < 1e-9, `端力相对差 ${maxRelative} 超限（1e-9）`)
+    assert.ok(maxAbs < 1e-6, `端力绝对差 ${maxAbs} 超限（1e-6 N）`)
+
+    // 应力恢复：`stress.ts` 目前只对**局部 12 元组**的 frame3d 做恢复，
+    // 两种壳都是全局分量 → 都 skipped（这是既有行为，不是本次引入）。
+    // 这里验证两种壳的判据一致：不能只给共旋壳一个"假应力"。
+    const linearStress = elementStressExtremes(base, linear.cases['指定位移']!)
+    assert.ok('skipped' in linearStress[0]! && linearStress[0].skipped !== undefined)
+    const nonlinearStress = elementStressExtremes(
+      { ...base, elements: [{ ...base.elements[0]!, type: 'shell4-corotational' }] },
+      nonlinear.cases['指定位移']!,
+    )
+    assert.ok('skipped' in nonlinearStress[0]! && nonlinearStress[0].skipped !== undefined)
+    t.diagnostic(`应力恢复（两种壳一致地 skipped）：${linearStress[0]!.skipped}`)
   },
 )

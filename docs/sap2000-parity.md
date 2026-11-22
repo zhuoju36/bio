@@ -16,7 +16,7 @@
 | 组合截面（CFST/SRC） | 🔨 | T15 | `SectionDef.parts` + 换算截面 |
 | 框架单元 | ✅ | `femrs` frame3d | Timoshenko 默认 |
 | 桁架/索单元 | ⚠️ | `femrs` truss | 内核有，bio 未接 |
-| 壳单元（板/墙） | ✅ | `femrs` shell4 | 板/墙→shell4 已接通（`corners` 四角点 + `params.thickness`）；quad4/tri3 未接 |
+| 壳单元（板/墙） | ✅ | `femrs` shell4 / shell4-corotational | 板/墙→shell4 已接通（`corners` 四角点 + `params.thickness`）；几何非线性分析（`nonlinear-static` / `arc-length`）下自动派生为共旋 MITC4 壳；quad4/tri3 未接 |
 | 实体单元 | ⚠️ | `femrs` hex8/tet4 | 内核有，bio 未接 |
 | 支座：固定/铰/滚动 | ✅ | `SUPPORT_PRESET_FIXED` | |
 | 支座：弹簧 | ✅ | 文档 `Support.springs` → IR → `addSpring`；**线性 / 模态 / 屈曲 / 时程 / P-Δ / 非线性静力 / 弧长法**的装配都包含节点弹簧，反力含 `springForces`（弧长法取末态 `finalSpringForces`）；同自由度约束+弹簧在打开文档时即报错 |
@@ -53,9 +53,12 @@
   `polygon` 轮廓包围盒）。都没有 → 显式失败，**不**按内核矩形等效
   `sqrt(12·Iy/A)` 反算（H 型钢会算错）。截面相对单元轴转过角
   （`beta + principalAngle ≠ 0`）时梯度显式拒绝。
-- 支持范围：梁/柱 → `frame3d`、板/墙 → `shell4`；Link / 桁架 / 实体 / 共旋 /
-  塑性铰没有温度入口。分析类型只支持 `linear` / `p-delta`（其它路径静默忽略温度
-  是不可接受的，因此显式失败）。
+- 支持范围：梁/柱 → `frame3d`、板/墙 → **线性** `shell4`；Link / 桁架 / 实体 /
+  共旋梁柱 / **共旋壳（`shell4-corotational`）** / 塑性铰没有温度入口
+  （共旋壳对温度显式报 NOT_IMPLEMENTED：温度自由曲率在当前构形下的客观性未实现）。
+  分析类型只支持 `linear` / `p-delta`（其它路径静默忽略温度是不可接受的，因此
+  显式失败；`nonlinear-static` / `arc-length` 下的板墙已是共旋壳，要施加温度请改用
+  `linear`）。
 - 真机对拍：两端固定杆 `N = −EAαΔt`、一端自由 `Δu = αΔtL` 且内力 0、
   固定梁梯度 `M = −EIαΔT/h`、四边固定壳 `σ = −EαΔT/(1−ν)`，相对误差 1e-9。
 
@@ -69,8 +72,8 @@
 | 屈曲 | ✅ | `solve_buckling_js` 已接通（单工况参考荷载；gravity≠0 显式拒绝） |
 | 时程 | ✅ | 文档层已可表达 `timeSeries`（`DocumentLoadCase.timeSeries` + `AnalysisConfig.timeHistory`）→ 派生进 IR → 内核 `solve_transient_js`；真机端到端：常值力 + 临界阻尼末态位移 = Timoshenko 静力解（相对误差 1.1e-9） |
 | 反应谱 | ✅ | `response-spectrum`：适配层在**同一次求解**里先 `solveModal`（频率 / 质量归一化振型 / 参与系数 Γ）再按谱组合；谱由**用户或规范插件给数据**（`ResponseSpectrumSpec.points`，本平台不内置任何规范谱），组合方法 SRSS / CQC / ABS，CQC 用 Der Kiureghian 相关系数（ζ→0 时退化为 SRSS）。阶数按累计质量参与比自动截断（缺省 0.9，未达标只 warning），`maxModes` 显式给出即按其使用。**多方向合成系数由用户给**（如 1.0X+0.3Y+0.3Z；平台不内置规范值；缺省 1.0 并 warning）。结果：逐自由度位移响应（幅值）+ `modesUsed` / `massRatioByDir` / `periodRange` / warnings；工具摘要只给用了多少阶/三向参与比/合成最大位移。**不按荷载组合叠加**（谱代表地面运动，`cases` 为空）。谱外推到端点的周期会 warning（谱数据没覆盖） |
-| 几何非线性（大位移） | ✅ | `nonlinear-static`：**仅梁柱共旋**（`frame3d-corotational`）+ Newton；小位移一致性 6.1e-8、大位移双向误差 1.8e-4/3.1e-4（Bisshopp–Drucker）。**节点弹簧已进入 Newton 切线/残差**（内核 `ffa6890`），结果含 `springForces`；真机端部弹簧 `δ=P/(k+3EI/L³)` 相对误差 6.3e-10、与等效 Link 模型相对差 0。**板/墙仍是线性壳**（内核 Newton 只调 tangent，`geometric_stiffness` 仅用于屈曲），派生会给 `shell-linear-in-nonlinear-static` warning |
-| 弧长法 / 后屈曲路径 | ✅ | `arc-length`：共旋单元 + Crisfield 球面弧长，把载荷因子 λ 也当未知量，**能连续跟踪极限点之后**的路径（λ 可下降、甚至反号，不会像力控制那样跳到远分支）。参数 `analysisConfig.arcLength`（maxSteps / maxIter / tolerance / psi）→ IR → 内核 `solve_arc_length`；结果契约是整条路径（`path` 只带 λ 与位移范数）+ 末态。工具摘要只给步骤数/收敛/极限点/末态 λ，**不吐整条路径**。板/墙仍线性壳；无自重/单元荷载/释放/非零指定位移（与非线同一套边界）。**节点弹簧已进入弧长切线/残差**（内核 `ffa6890`），末态含 `springForces`。真机：两杆浅拱极限点 λ=0.999978（闭合解，相对误差 2.2e-5），30% 悬臂末态与同 λ 载荷控制相对差 2.3e-12；带弹簧末态 `springForces=k·u`、`reactions=−springForces` |
+| 几何非线性（大位移） | ✅ | `nonlinear-static`：梁柱共旋（`frame3d-corotational`）+ **板/墙共旋 MITC4**（`shell4-corotational`，内核 `addShell4Corotational`）+ Newton。梁柱小位移一致性 6.1e-8、大位移双向误差 1.8e-4/3.1e-4（Bisshopp–Drucker）。**板/墙大位移已支持**：四边简支方板直接受分布压力（`pressure` + 膜荷载，随 λ 与结点力同一条载荷路径），真机 4×4 网格、L=1 m、t=0.01 m、q=100 kPa → `\|δ\|/t=3.69`、10 步收敛、每步 4–9 次迭代；同荷载下线性壳 `\|δ\|/t=14.46`，即**刚度硬化 3.91×**。小荷载极限 `δ/L≈1e-6` 时与线性 `shell4` 位移差 6.4e-15 m（相对 4.4e-9，受内核非线性残差的机器精度地板限制，不是模型差异）。刚体旋转客观性：整板绕任意轴 34°/178° 端力 2e-8 / 6.3e-8 N（相对 ~1e-16）。端力口径与线性壳相同：**全局 24 分量**（4 节点 × 6）、`bases='global'`、`types='shell4-corotational'`。**节点弹簧已进入 Newton 切线/残差**（内核 `ffa6890`），结果含 `springForces`；真机端部弹簧 `δ=P/(k+3EI/L³)` 相对误差 6.3e-10、与等效 Link 模型相对差 0。**自重仍不支持**（内核非线性入口没有重力项，`gravity≠0` 显式拒绝）；**温度不支持**（共旋壳对 `setElementTemperature` 报 NOT_IMPLEMENTED，派生 / IR 校验 / 适配层三层显式拒绝并点名原因）；**梁柱 udl 仍不支持**（共旋梁柱没有 udl 入口；壳的面荷载已支持） |
+| 弧长法 / 后屈曲路径 | ✅ | `arc-length`：共旋单元 + Crisfield 球面弧长，把载荷因子 λ 也当未知量，**能连续跟踪极限点之后**的路径（λ 可下降、甚至反号，不会像力控制那样跳到远分支）。参数 `analysisConfig.arcLength`（maxSteps / maxIter / tolerance / psi）→ IR → 内核 `solve_arc_length`；结果契约是整条路径（`path` 只带 λ 与位移范数）+ 末态。工具摘要只给步骤数/收敛/极限点/末态 λ，**不吐整条路径**。板/墙与 `nonlinear-static` 一样改用**共旋壳**（壳的面荷载按 λ 加载）；无自重/梁柱 udl/温度/释放/非零指定位移（与非线同一套边界）。**节点弹簧已进入弧长切线/残差**（内核 `ffa6890`），末态含 `springForces`。真机：两杆浅拱极限点 λ=0.999978（闭合解，相对误差 2.2e-5），30% 悬臂末态与同 λ 载荷控制相对差 2.3e-12；带弹簧末态 `springForces=k·u`、`reactions=−springForces` |
 | 材料非线性 | ✅ 梁柱集中塑性铰 | `DocumentMember.plasticHinge` → `nonlinear-static` + `frame3d-plastic`（双线性随动硬化，4 个标量铰）；只做**小位移**材料非线性，与共旋/P-Δ 互斥（见 §八）。内核另有 `hex8_j2`/`truss_plastic`，尚未接文档字段。**`arc-length` 下塑性铰被忽略并 warning**（该分析类型不会用塑性铰——弧长入口没有塑性状态量） |
 | 施工阶段分析 | ❌ | 内核无阶段 |
 
@@ -139,7 +142,16 @@
 3. ~~**P-Δ 二阶效应**~~ ✅ 完成（内核 `solvePDelta` + bio `p-delta` 分析类型）
    - 内核：线性单元 + 几何刚度迭代；放大系数 vs `1/(1−P/Pcr)` 误差 0.17% / 0.50% / 2.42%；`P>Pcr` 时 `converged=false` + `nearCritical=true`
    - bio：真机端到端放大 1.990834 vs 2（**0.058% 偏差**）；`gravity≠0` 显式拒绝（内核无自重入口）；不按组合叠加
-4. **壳共旋（板墙大位移）** —— 当前板/墙在 `nonlinear-static` 下仍是线性壳
+4. ~~**壳共旋（板墙大位移）**~~ ✅ 完成 —— 内核 `addShell4Corotational` + bio
+   `shell4-corotational`（`nonlinear-static` / `arc-length` 下板/墙自动派生）。
+   - 真机：四边简支方板 q=100 kPa → `\|δ\|/t=3.69`、10 步收敛（每步 4–9 次迭代）、
+     线性同荷载 `\|δ\|/t=14.46`（**刚度硬化 3.91×**）；小荷载极限与线性壳差
+     6.4e-15 m（相对 4.4e-9，受内核残差机器精度地板限制）；
+   - 刚体旋转 34°/178° 端力 2e-8 / 6.3e-8 N（力尺度 1e8 N）；
+   - 面荷载（pressure + 膜荷载）进入非线性/弧长载荷路径，反力 = `−q·A`（相对 5e-12）；
+   - 端力 24 个全局分量，与线性壳在同一位移下相对差 4e-12；
+   - 边界：**自重仍不支持**（非线性/弧长入口无重力项）、**温度不支持**（共旋壳
+     NOT_IMPLEMENTED，三层显式拒绝）、梁柱 udl 仍不支持（壳的面荷载已支持）。
 5. ~~**Link 文档字段**~~ ✅ 已完成（`DocumentLink` → `link` 单元 → `addLink`）
 6. ~~**导荷非均布**~~ ✅ 完成 —— 双向板（`b/a < 2`）的面荷载不再折成等效均布：
    - 在 45° 屈服线折点处把周边梁细分为 2–3 段（长边折点 `a/2`、`b−a/2`；短边跨中），
@@ -167,11 +179,11 @@
 
 | 维度 | P-Δ（`p-delta`） | 几何非线性静力（`nonlinear-static`） |
 |---|---|---|
-| 单元 | 线性 `frame3d` / `shell4` / `link` | 共旋梁柱（`frame3d-corotational`）；声明了 `plasticHinge` 的构件用 `frame3d-plastic`（小位移材料非线性）；板墙仍是线性壳 |
+| 单元 | 线性 `frame3d` / `shell4` / `link` | 共旋梁柱（`frame3d-corotational`）；声明了 `plasticHinge` 的构件用 `frame3d-plastic`（小位移材料非线性）；板/墙用**共旋壳** `shell4-corotational`（几何非线性 MITC4） |
 | 平衡位置 | 未变形构形（小转角线性化） | 变形后构形（Newton 迭代） |
 | 二阶效应来源 | 轴力折减横向刚度的 `K_g` | 大位移/大转角（P-δ + P-Δ + 变形后平衡） |
-| 端力口径 | 与线性相同（`frame3d` 局部 12 元组） | **共旋单元**：全局节点分量（变形后构形）；**集中塑性铰单元**：沿用 `frame3d` 的**局部** 12 元组（`CaseResult.localEndForces` 的 `bases/types` 逐单元标注） |
-| 可施加荷载 | 结点力、单元均布、壳面荷载、端部释放 | 仅结点集中力（无自重、无 udl、无释放） |
+| 端力口径 | 与线性相同（`frame3d` 局部 12 元组） | **共旋单元**：全局节点分量（变形后构形；壳是 24 分量 = 4 节点 × 6）；**集中塑性铰单元**：沿用 `frame3d` 的**局部** 12 元组（`CaseResult.localEndForces` 的 `bases/types` 逐单元标注） |
+| 可施加荷载 | 结点力、单元均布、壳面荷载、端部释放 | 结点集中力 + **壳的面荷载**（pressure + 膜荷载，随 λ 加载）；无自重、无梁柱 udl、无温度、无释放 |
 | 节点弹簧 | ✅ 线性装配包含，结果含 `springForces` | ✅ Newton 切线/残差包含（内核 `ffa6890`），结果含 `springForces` |
 | 代价 | 线性解 + 2–6 轮回代 | 增量 Newton，可能不收敛/跳支 |
 | 失效标记 | `converged=false` / `nearCritical=true` | `snapThroughSuspected` / `instabilityDetected` |
