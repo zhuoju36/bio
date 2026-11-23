@@ -1,13 +1,16 @@
 /**
  * 结果面板：每工况的极值 + 规范验算三态。
  *
- * ## 两条硬规则（本文件的核心）
+ * ## 三条硬规则（本文件的核心）
  *
- * 1. **过期结果一个数字都不显示。** `stale` 为真、或 `result()` 为 `undefined` 时，
- *    整个面板只显示「结果已过期，请重新计算」；不显示旧位移、旧反力，也不显示
- *    由旧结果算出的规范判据。过期判据里的"通过"和过期位移一样危险——
- *    用户会拿它去写计算书（ADR-0017 §一）。
- * 2. **`verdict: 'none'` 绝不渲染成"通过"。** `none` 表示"没有任何一条判据成立为通过"：
+ * 1. **"从未求解"与"结果已过期"必须分开说。** 没有 run 且 `stale` 为假是首次
+ *    打开文档的**正常状态**，文案是「尚未求解」+「点「求解」（F5）后这里显示结果」；
+ *    只有 `stale` 为真（有 run 但与当前 inputHash 对不上）才说「结果已过期」+
+ *    「模型已改，点「求解」（F5）重算」。两者共用一句话会把"还没算"报成"算过又坏了"。
+ * 2. **过期结果一个数字都不显示。** `stale` 为真、或 `result()` 为 `undefined` 时，
+ *    不显示旧位移、旧反力，也不显示由旧结果算出的规范判据。过期判据里的"通过"
+ *    和过期位移一样危险——用户会拿它去写计算书（ADR-0017 §一）。
+ * 3. **`verdict: 'none'` 绝不渲染成"通过"。** `none` 表示"没有任何一条判据成立为通过"：
  *    可能是没装规范插件（`total === 0`），也可能是全部跳过（缺指标/缺数据）。
  *    两种都显示黄色"无法判断"提示，文案固定为「未配置规范验算」或
  *    「全部跳过——无法判断，不等于通过」。
@@ -239,23 +242,47 @@ function buildCheckItem(result, document) {
 /**
  * 纯函数：视图状态 → 结果视图数据。
  *
- * 过期判断放在最前面，并且**直接返回、不构造 cases/checks**——只要有一条路径
+ * 三态先于一切：`unsolved`（没有 run、也不 stale）/ `expired`（stale）/
+ * `ready`（有可用 run）。判断完直接返回，不构造 cases/checks——只要有一条路径
  * 能拿到旧数字，这条规则早晚会被绕过。
+ *
+ * `state: 'invalid'` 是第四种**防御**状态（run 存在但形状坏掉），不属于用户
+ * 视角的三态；它同样不给数字。
  */
 export function buildResults(view) {
   const stale = view?.stale === true
   const run = view?.run
 
+  // 首次打开文档、还没点过求解：这是正常状态，不能套"过期"的告警。
+  // 有 `resultError` 时把它附在后面——读结果失败与"从未求解"是两件事。
+  if (run === undefined && !stale) {
+    const readError =
+      typeof view?.resultError === 'string' && view.resultError.length > 0
+        ? ` 读取结果失败：${view.resultError}`
+        : ''
+    return {
+      state: 'unsolved',
+      message: '尚未求解',
+      detail: `点「求解」（F5）后这里显示结果。${readError}`,
+      run: null,
+      cases: [],
+      checks: null,
+      notices: [],
+    }
+  }
+
   if (stale || run === undefined) {
+    const reason =
+      typeof view?.resultError === 'string' && view.resultError.length > 0
+        ? ` 原因：${view.resultError}`
+        : ''
     return {
       state: 'expired',
-      message: '结果已过期，请重新计算',
+      message: '结果已过期',
       detail:
-        view?.resultError ??
-        (run === undefined
-          ? '当前没有与这份模型绑定的结果（尚未求解，或模型已变更）。'
-          : '当前文档已变更，旧结果与它绑定的输入哈希不再一致。') +
-          ' 界面不显示任何旧数值，也不显示由旧结果算出的规范判据。',
+        '模型已改，点「求解」（F5）重算。' +
+        '界面不显示任何旧数值，也不显示由旧结果算出的规范判据。' +
+        reason,
       run: null,
       cases: [],
       checks: null,
@@ -399,12 +426,27 @@ function buildChecksView(view) {
   }
 }
 
-function renderExpired(results) {
+/**
+ * 非 ready 三态（尚未求解 / 已过期 / 结果数据不完整）的渲染。
+ *
+ * 只有「已过期」用告警色：还没求解不是错误，把它画成红色会让人以为
+ * 求解失败了。类别名分开（`bio-result-stale` / `bio-result-unsolved`），
+ * 宿主想区分样式时不必解析文案。
+ */
+function renderStateNotice(results) {
+  const expired = results.state === 'expired'
   return h(
     'section',
     { class: 'bio-results', dataset: { state: results.state } },
     h('h3', { style: HEADING_STYLE }, '结果'),
-    h('div', { style: ALERT_STYLE, class: 'bio-result-stale' }, results.message),
+    h(
+      'div',
+      {
+        style: expired ? ALERT_STYLE : NOTE_STYLE,
+        class: expired ? 'bio-result-stale' : 'bio-result-unsolved',
+      },
+      results.message,
+    ),
     h('p', { style: NOTE_STYLE }, results.detail),
   )
 }
@@ -514,7 +556,7 @@ function renderChecks(checks) {
 /** 纯函数：视图状态 → 结果面板 vnode。 */
 export function renderResults(view) {
   const results = buildResults(view)
-  if (results.state !== 'ready') return renderExpired(results)
+  if (results.state !== 'ready') return renderStateNotice(results)
 
   const run = results.run
   const metaParts = [`求解器 ${run.solverId}`]

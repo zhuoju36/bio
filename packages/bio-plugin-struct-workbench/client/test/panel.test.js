@@ -244,8 +244,9 @@ test('事件：文档变更导致结果过期后，结果面板只显示过期�
   source.emit(STRUCT_EVENTS.documentChanged, { invalidated: ['member:1'] })
 
   const text = container.textContent
-  assert.match(text, /结果已过期，请重新计算/)
-  assert.equal(/\d/.test(text), false, `过期面板不能出现任何数字：${text}`)
+  assert.match(text, /结果已过期/)
+  assert.match(text, /模型已改，点「求解」（F5）重算/)
+  assert.equal(/\d/.test(text.replaceAll('F5', '')), false, `过期面板不能出现任何数字：${text}`)
 })
 
 test('事件：store.connect 同时订阅两条事件，卸载后解除订阅', () => {
@@ -268,8 +269,8 @@ test('事件：没有事件桥时宿主可直接 applyEvent（同一套处理）
   assert.match(container.textContent, /0\.075 mm/)
 
   state.applyEvent(STRUCT_EVENTS.documentChanged, { invalidated: ['result'] })
-  assert.match(container.textContent, /结果已过期，请重新计算/)
-  assert.equal(/\d/.test(container.textContent), false)
+  assert.match(container.textContent, /结果已过期/)
+  assert.equal(/\d/.test(container.textContent.replaceAll('F5', '')), false)
 })
 
 test('面板：卸载后事件不再触发重渲染（不会操作已移除的 DOM）', () => {

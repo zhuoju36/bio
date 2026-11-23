@@ -4,6 +4,15 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>bio · Building-in-One</title>
+    <!--
+      浏览器会无条件请求 /favicon.ico；服务器只静态服务 public/ 下的文件，
+      没有这个文件时控制台会留下唯一一条 404。图标内联成 data: URI，
+      不新增文件、不产生第二次请求。
+    -->
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2310151c'/%3E%3Ctext x='16' y='23' font-family='sans-serif' font-size='20' font-weight='600' fill='%234cc2ff' text-anchor='middle'%3Eb%3C/text%3E%3C/svg%3E"
+    />
     <script type="importmap">
       {
         "imports": {

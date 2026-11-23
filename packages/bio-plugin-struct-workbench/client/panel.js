@@ -166,7 +166,9 @@ export function createPanel(options) {
         }
       }
 
-      ui = typeof createUi === 'function' ? createUi(paint) : undefined
+      // 面板的界面状态可能需要看当前文档（例如模型树的折叠状态要在换工作区时
+      // 重置），所以把 store 一起传进去；不传也不会影响其它面板。
+      ui = typeof createUi === 'function' ? createUi(paint, store) : undefined
       const unsubscribe = store.subscribe(paint)
       paint()
       // 面板第一次画出来时闪一下标签页：用户在别的面板上也能看到数据到了。

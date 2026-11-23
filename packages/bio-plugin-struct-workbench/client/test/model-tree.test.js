@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { buildModelTree, createModelTreePanel, renderModelTree } from '../model-tree.js'
+import {
+  buildModelTree,
+  createModelTreePanel,
+  isCollapsedByDefault,
+  renderModelTree,
+} from '../model-tree.js'
 import { createWorkbenchStore } from '../store.js'
 import { collectElements, createStubDocument, vnodeText } from './dom-stub.js'
 import { sampleDocument, sampleDocumentWithStages, sampleStages } from './fixtures.js'
@@ -36,6 +41,21 @@ function click(element) {
   assert.ok(element, '要点击的元素应存在')
   element.dispatch('click')
 }
+
+test('模型树：默认折叠规则——结点折叠、构件展开、施工阶段有阶段时展开', () => {
+  const plain = buildModelTree({ document: sampleDocument() })
+  const plainGroups = new Map(plain.groups.map((group) => [group.key, group]))
+  assert.equal(isCollapsedByDefault(plainGroups.get('nodes')), true, '17 个结点展开会挤掉下半栏')
+  assert.equal(isCollapsedByDefault(plainGroups.get('members')), false, '构件默认展开')
+  for (const key of ['slabs', 'supports', 'constraints', 'prestress', 'loads']) {
+    assert.equal(isCollapsedByDefault(plainGroups.get(key)), true, `${key} 默认折叠`)
+  }
+  assert.equal(isCollapsedByDefault(plainGroups.get('stages')), true, '没有阶段时折叠')
+
+  const staged = buildModelTree({ document: sampleDocumentWithStages() })
+  assert.equal(isCollapsedByDefault(groupOf(staged, 'stages')), false, '有阶段时默认展开')
+  assert.equal(groupOf(staged, 'stages').countLabel, '3 个阶段')
+})
 
 test('模型树：八个分组按设计稿顺序出现，都带计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
@@ -222,6 +242,8 @@ test('面板：点击构件行 → store.select(member)；点结点 → store.se
   click(findElement(container, 'itemKind', 'member'))
   assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
 
+  // 结点组默认折叠（展开 17 个结点会挤掉下半栏），点结点前先展开。
+  click(findElement(container, 'groupHeader', 'nodes'))
   click(findElement(container, 'itemKind', 'node'))
   assert.deepEqual(store.state.selection, { kind: 'node', id: 1 })
   unmount()
@@ -244,14 +266,48 @@ test('面板：分组可折叠（▸/▾），折叠后内容收起、计数仍�
   unmount()
 })
 
-test('面板：施工阶段默认折叠；展开后点阶段切换当前阶段，再点"显示全部"清除', () => {
+test('面板：结点默认折叠、构件默认展开；折叠的组仍有计数，0 计数不占位', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const { container, unmount } = mountTree(store)
+
+  assert.doesNotMatch(container.textContent, /\(0, 0, 0\)/, '结点组默认折叠')
+  assert.match(container.textContent, /结点6/, '折叠时标题仍给计数')
+  assert.match(container.textContent, /柱 #1/, '构件组默认展开')
+  assert.doesNotMatch(container.textContent, /板 \/ 墙 0/, '0 计数不该占徽标位')
+
+  click(findElement(container, 'groupHeader', 'nodes'))
+  assert.match(container.textContent, /\(0, 0, 0\)/, '点开结点组后列出结点')
+  assert.match(container.textContent, /\(6, 0, 9\)/)
+  unmount()
+})
+
+test('面板：手动展开状态跨重绘保留，换工作区时重置为默认', () => {
   const store = createWorkbenchStore()
   store.setDocument(sampleDocumentWithStages())
   const { container, unmount } = mountTree(store)
 
-  assert.doesNotMatch(container.textContent, /柱施工/, '施工阶段默认折叠')
-  click(findElement(container, 'groupHeader', 'stages'))
-  assert.match(container.textContent, /阶段 1 · 柱施工/)
+  assert.doesNotMatch(container.textContent, /\(0, 0, 0\)/)
+  click(findElement(container, 'groupHeader', 'nodes'))
+  assert.match(container.textContent, /\(0, 0, 0\)/)
+
+  // 同一文档的界面状态变化（选中）会重绘，但不该丢掉用户展开的组。
+  store.select({ kind: 'member', id: 1 })
+  assert.match(container.textContent, /\(0, 0, 0\)/, '同一工作区重绘后仍保持展开')
+
+  // 换工作区（文档 guid 变了）→ 回到默认折叠。
+  store.setDocument(sampleDocumentWithStages({ guid: 'another-workspace' }))
+  assert.doesNotMatch(container.textContent, /\(0, 0, 0\)/, '换工作区后回到默认折叠')
+  unmount()
+})
+
+test('面板：施工阶段有阶段时默认展开，标题写"3 个阶段"；点阶段切换，再点"显示全部"清除', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocumentWithStages())
+  const { container, unmount } = mountTree(store)
+
+  assert.match(container.textContent, /施工阶段3 个阶段/)
+  assert.match(container.textContent, /阶段 1 · 柱施工/, '施工阶段默认展开')
 
   click(findElement(container, 'itemKind', 'stage'))
   assert.equal(store.state.currentStageId, 70)

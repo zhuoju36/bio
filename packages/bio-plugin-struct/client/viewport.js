@@ -369,7 +369,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const sectionSizeOf = (member) => G.sectionSize(member, store.document?.sections)
-    const thicknessOf = (member) => G.plateThickness(member, store.document?.sections)
+    // `/api/state` 的构件行不带 `sectionId`（那是文档成员的字段），所以第二个来源
+    // 必须经 `docMemberOf` 把单元接回文档，否则 16 块板都会退回默认 0.2 m。
+    const thicknessOf = (member) =>
+      G.plateThickness(member, store.document?.sections, docMemberOf(member))
     const memberKindOf = (member) => {
       if (isPlateMember(member)) return 'slab'
       const kind = docMemberOf(member)?.kind
@@ -646,7 +649,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         )
       }
       if (fallbackThickness > 0) {
-        notes.model.push(`${fallbackThickness} 块板/墙缺少壳厚，按 0.2 m 显示`)
+        notes.model.push(G.fallbackThicknessNote(fallbackThickness))
       }
       if (invalidMembers > 0) {
         notes.model.push(`${invalidMembers} 个构件几何无效，已跳过绘制`)
@@ -1420,7 +1423,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 把异常变成画布角落的一条提示，本次重建的其余部分照常收尾。
       try {
         if (geometryChanged || documentChanged || inactiveChanged || cloudChanged || needsCloudRepaint) {
-          if (geometryChanged) indexNodes()
+          // 文档与几何是**两条异步到达的数据**（`/api/state` 先到、求解后的
+          // `/api/struct/state` 后到）。文档晚到时必须重建 docMembers，否则
+          // `docMemberOf()` 永远查不到板构件，板厚/角点都退回默认——这正是
+          // "16 块板按 0.2 m 显示"的直接原因。
+          if (geometryChanged || documentChanged) indexNodes()
           rebuildModel()
           rebuildLoads()
           rebuildResults()

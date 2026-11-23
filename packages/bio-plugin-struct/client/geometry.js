@@ -219,22 +219,70 @@ export function sectionSize(member, sections) {
   return { b: 0.3, h: 0.5, source: 'fallback' }
 }
 
+/** 兜底板厚（米）：拿不到任何真实来源时视口按这个值画，并显式提示。 */
+export const DEFAULT_PLATE_THICKNESS = 0.2
+
 /**
- * 板 / 墙的壳厚（米），来源同 {@link sectionSize}，兜底 0.2 m。
+ * 板 / 墙的壳厚（米），按可信度从高到低：
+ *  1. **壳单元自己的 `props.thickness`**（`element.thickness` / `element.props.thickness`）：
+ *     派生层从文档截面算出来的值，若 `/api/state` 的传输投影带上了它，它就是
+ *     与求解器实际用的是同一个数；
+ *  2. **文档板构件（`kind: 'slab'` / `'wall'`）引用截面的 `params.thickness`**：
+ *     当前 `/api/state` 的传输投影不带 `sectionId`，所以必须靠 `documentMember`
+ *     把"这个单元属于哪块板"接回文档，再去 `sections` 里取权威 SI 值；
+ *  3. 文档板构件自己的 `params.thickness`（若将来的文档把厚度直接挂在 `Slab` 上）；
+ *  4. 兜底 {@link DEFAULT_PLATE_THICKNESS}，并标 `fallback` 让界面提示。
  *
- * @param {{sectionId?:number}} member
+ * 为什么必须认两条来源：只认单元 props 时，当前投影压根没带它，16 块板全退回
+ * 0.2 m（真实 t=0.15）；只认文档时，将来文档与结果不同源（例如只读快照里没有
+ * 截面）又会画错。两条都认、按"离单元更近的数值优先"，才不会静默画成默认厚度。
+ *
+ * 面对畸形输入不抛异常：`member` / `documentMember` 缺字段、`sections` 不是数组、
+ * 厚度非正/NaN 时都继续往下找来源。
+ *
+ * @param {{sectionId?:number, thickness?:number, props?:{thickness?:number}}} member
+ *   派生 IR 的构件行（`/api/state` 的 `members[]`）；可能带 `sectionId` / `thickness`。
  * @param {readonly {id:number, params?:Record<string, unknown>}[]} [sections]
- * @returns {{thickness:number, source:'section'|'fallback'}}
+ *   文档截面定义表。
+ * @param {{sectionId?:number, params?:Record<string, unknown>}} [documentMember]
+ *   对应的文档构件（`document.members` 里同 id 的那条），用来补 `sectionId`
+ *   与构件的 `params`。
+ * @returns {{thickness:number, source:'unit'|'section'|'fallback'}}
  */
-export function plateThickness(member, sections) {
+export function plateThickness(member, sections, documentMember) {
+  const unitThickness = positive(member?.thickness) ?? positive(member?.props?.thickness)
+  if (unitThickness !== undefined) return { thickness: unitThickness, source: 'unit' }
+
+  const sectionId = documentMember?.sectionId ?? member?.sectionId
   const list = Array.isArray(sections) ? sections : []
-  const section = member?.sectionId === undefined
-    ? undefined
-    : list.find((item) => item !== null && typeof item === 'object' && item.id === member.sectionId)
-  const value = positive(section?.params?.thickness)
-  return value === undefined
-    ? { thickness: 0.2, source: 'fallback' }
-    : { thickness: value, source: 'section' }
+  const section =
+    sectionId === undefined
+      ? undefined
+      : list.find((item) => item !== null && typeof item === 'object' && item.id === sectionId)
+  const sectionThickness = positive(section?.params?.thickness)
+  if (sectionThickness !== undefined) {
+    return { thickness: sectionThickness, source: 'section' }
+  }
+
+  const ownThickness = positive(documentMember?.params?.thickness)
+  if (ownThickness !== undefined) return { thickness: ownThickness, source: 'section' }
+
+  return { thickness: DEFAULT_PLATE_THICKNESS, source: 'fallback' }
+}
+
+/**
+ * 板厚缺失时的图例文案（`count` 为 0 时返回空串）。
+ *
+ * 单独成函数是为了能测试"确实产生了一条 note"，且视口与测试共用同一份文案：
+ * 提示必须说清**缺什么**（板厚，文档/壳单元都没有）与**按什么画的**（0.2 m），
+ * 不能只写"缺少壳厚"——那是单元层的说法，用户对着文档找不到这个字段。
+ *
+ * @param {number} count 退回默认厚度的板/墙数量
+ * @returns {string}
+ */
+export function fallbackThicknessNote(count) {
+  const total = Number.isFinite(count) ? Math.trunc(count) : 0
+  return total > 0 ? `${total} 块板/墙缺少板厚（按 ${DEFAULT_PLATE_THICKNESS} m 显示）` : ''
 }
 
 /**
