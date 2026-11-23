@@ -32,6 +32,7 @@
 
 import { createAnalysisCommands } from './analysis-commands.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
+import { createFileCommands } from './file-commands.js'
 import { openGenerateDialog } from './generate-dialog.js'
 import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
@@ -383,7 +384,7 @@ export const workbenchClient = {
     registerDefinitionCommands(api, source, disposers)
     registerApplyLoadCommand(api, source, disposers)
 
-    // ── 「分析」/「荷载」/「定义库」页真命令 ───────────────────────
+    // ── 「分析」/「荷载」/「定义库」/「文件」页真命令 ───────────────
     const analysis = createAnalysisCommands({ api, source, store })
     registerRibbonCommands(api, analysis.commands, { label: '分析', disposers })
 
@@ -392,6 +393,12 @@ export const workbenchClient = {
 
     const libraryCommands = createLibraryCommands({ api, source })
     registerRibbonCommands(api, libraryCommands, { label: '定义库', disposers })
+
+    // 「文件」页（打开/保存/另存为/导入/导出）直接对接文件页 HTTP 端点；
+    // 失败文案原样透出服务端 message（见 file-commands.js 文件头）。
+    // 骨架里没有文件页占位，这里不存在 id 冲突；若宿主重复注册，注册器会告警。
+    const fileCommands = createFileCommands({ api, source, store })
+    registerRibbonCommands(api, fileCommands.commands, { label: '文件', disposers })
 
     // 「结果 → 结果表」命令在 bio-plugin-struct 里（视图命令与它同一页），
     // 但表标签属于本插件的底栏面板：用一条平台窗口事件把两边接起来。

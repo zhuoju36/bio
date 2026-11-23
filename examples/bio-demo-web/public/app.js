@@ -266,6 +266,51 @@ async function bindF5SolveShortcut() {
   return true
 }
 
+/**
+ * Ctrl+S / Ctrl+Shift+S / Ctrl+O → 文件页命令。
+ *
+ * 与 F5 同一个原则：快捷键**点击功能区那条命令**，不在这里重写保存/打开逻辑
+ * （命令自己管 busy、状态栏与错误文案）。三个键位与 F5、Ctrl+Z 互斥，两组
+ * 监听器各管各的键（见 `shortcuts.js` 文件头）。
+ *
+ * 绑定失败要**说出来**：没有保存快捷键是可感知的能力缺失，不能静默。
+ */
+async function bindFileShortcutKeys() {
+  let shortcuts
+  try {
+    shortcuts = await import('/plugins/bio-plugin-struct-workbench/shortcuts.js')
+  } catch (error) {
+    shell.notify(`文件快捷键未绑定：${error.message}`, 'error')
+    return false
+  }
+  const { bindFileShortcuts, FILE_COMMAND_IDS } = shortcuts
+  if (typeof bindFileShortcuts !== 'function' || FILE_COMMAND_IDS === undefined) {
+    shell.notify('文件快捷键未绑定：shortcuts.js 没有导出预期的接口。', 'error')
+    return false
+  }
+  try {
+    bindFileShortcuts({
+      target: window,
+      runCommand: (commandId) => {
+        const button = document.querySelector(`[data-command="${commandId}"]`)
+        if (button === null) {
+          shell.notify(
+            `功能区里没有命令 ${commandId}：请确认结构工作台客户端插件已加载。`,
+            'error',
+          )
+          return
+        }
+        // 按钮 click() 会走功能区自己的可用性判定；命令内部再兜 try/catch。
+        button.click()
+      },
+    })
+  } catch (error) {
+    shell.notify(`文件快捷键未绑定：${error.message}`, 'error')
+    return false
+  }
+  return true
+}
+
 /** 读取 profile 并加载客户端插件。 */
 async function assemble() {
   const response = await fetch('/api/profile')
@@ -323,29 +368,105 @@ async function assemble() {
       )
     })
 
-    // 结构 profile 下**状态栏由工作台状态主导**（见 selectStatusText 的注释）。
-    // 插件仍可以通过 api.setStatus 反馈过程（"正在求解…"），但不能盖掉"只能编辑"。
+    // ── 状态栏：工作台摘要 + 「● 未保存」 ────────────────────────────
+    //
+    // 结构 profile 下**状态栏由工作台状态主导**（见 selectStatusText 的注释），
+    // 但刚发生的命令结果（"已保存 xxx"/"导出失败：…"）比摘要更具体，给它一个
+    // 短优先窗口；"只能编辑"永远优先——那是挡住求解入口的事实，不能被盖掉。
+    //
+    // 「● 未保存」是**最小版**，判定用两条互补信号（都不猜内容差异的全部）：
+    //
+    //  1. `struct/document-changed` 的 `invalidated` 非空 = 派生依赖图被改到
+    //     （改构件/荷载/支座/截面 → `member:5` / `result` …）；求解内部走的
+    //     `open()` 与宿主重读快照发的是空数组，不会被误标成"编辑"；
+    //  2. 空数组时再看**轻量签名**（guid/名称/nextId/各集合条数）：新增材料、
+    //     截面、工况这类"只改文档、不改派生"的操作，工作台的失效面同样是空的
+    //     （已实测），但 nextId/集合条数会变。
+    //
+    // 两个信号都没变 → 不动标记。宿主打开/切换工作区、文件命令打开/导入/
+    // 另存为成功后 → 清除并重置签名（"刚打开一份文档"不是未保存修改）；
+    // 保存成功后由文件命令广播 bio:document-saved 清除。
+    //
+    // **不做关窗拦截**：浏览器不允许页面自定义关窗确认，只做可见标记。
+    // 已知局限（如实写在验收清单里）：只改了个别数值、而该值不参与派生、
+    // 也不改集合条数的极少数编辑（例如未被引用的材料参数、组合系数）不会
+    // 点亮标记——要做到"任何修改"必须由服务端提供变更序号/命令栈摘要，
+    // 客户端拿现有快照无法可靠判断。
+    let unsaved = false
+    const UNSAVED_TEXT = '● 未保存'
     let workbenchStatusText = ''
     let pluginStatusText = ''
     let pluginStatusAt = 0
     const publishStatus = () => {
-      // 求解命令的结果（「求解 123 ms · 输入哈希 abcd1234」）比工作台摘要更具体，
-      // 而摘要在 `struct/result-changed` 后立刻重算、会把它盖掉。给命令结果一个
-      // 短优先窗口：6 秒后（或下一次工作台状态变化时）回到原有优先级。
-      // "只能编辑"永远优先：那是挡住求解入口的事实，不能被一条结果消息盖掉。
-      const commandFresh =
-        pluginStatusText.startsWith('求解') && Date.now() - pluginStatusAt < 6000
+      const commandFresh = pluginStatusText !== '' && Date.now() - pluginStatusAt < 6000
       const text =
         commandFresh && !workbenchStatusText.startsWith('只能编辑')
           ? pluginStatusText
           : selectStatusText(pluginStatusText, workbenchStatusText)
-      if (text !== '') shell.setStatus(text)
+      const marked = unsaved ? `${UNSAVED_TEXT}${text === '' ? '' : ` · ${text}`}` : text
+      if (marked !== '') shell.setStatus(marked)
     }
     api.setStatus = (text) => {
       pluginStatusText = typeof text === 'string' ? text : ''
       pluginStatusAt = Date.now()
       publishStatus()
     }
+    /** 只在值变化时重写状态栏：每条 document-changed 都重写会闪。 */
+    const setUnsaved = (value) => {
+      const next = value === true
+      if (next === unsaved) return
+      unsaved = next
+      publishStatus()
+    }
+    /**
+     * 文档的轻量签名：只读 O(1) 个标量/长度，不序列化整份文档。
+     *
+     * 覆盖"增删实体 / 改文档名 / 换 guid"；值修改靠事件里的 `invalidated`。
+     * 读不到文档返回 `undefined`（不猜，也不把"不知道"当成"没变"）。
+     */
+    const documentSignature = () => {
+      try {
+        const document = structWorkbench.document()
+        if (document === null || document === undefined) return undefined
+        const count = (value) => (Array.isArray(value) ? value.length : -1)
+        return [
+          String(document.guid ?? ''),
+          typeof document.name === 'string' ? document.name : '',
+          Number.isInteger(document.nextId) ? document.nextId : -1,
+          count(document.members),
+          count(document.sections),
+          count(document.materials),
+          count(document.groups),
+          count(document.supports),
+          count(document.links),
+          count(document.patterns),
+          count(document.loadCases),
+          count(document.loadCombinations),
+          count(document.documentStages),
+        ].join('|')
+      } catch {
+        return undefined
+      }
+    }
+    /** 已保存/已打开的文档签名基线；`undefined` = 还没有基线（下一事件建基线）。 */
+    let cleanSignature
+    /**
+     * "文档刚刚变成干净状态"：清标记并重建基线。
+     *
+     * 打开/保存后必须重建：否则随后到达的打开事件（SSE + 宿主 reload）会与
+     * 旧基线比较，把"换了文档"误标成"未保存修改"。
+     */
+    const markClean = () => {
+      cleanSignature = documentSignature()
+      setUnsaved(false)
+    }
+    // 文件命令的"保存/打开成功"事件（file-commands.js 广播）。
+    // 为什么用窗口事件：与 bio:document-replaced 同一约定，不扩大 ClientPluginApi。
+    window.addEventListener('bio:document-saved', () => markClean())
+    window.addEventListener('bio:document-opened', () => markClean())
+    // 生成/撤销是**整份替换**：内容确实变了、且不在磁盘上。SSE 正常时上面的
+    // 签名比较已经标过，这条只作事件通道异常时的保险。
+    window.addEventListener('bio:document-replaced', () => setUnsaved(true))
 
     // 打开工作区的顺序与时序全部在这个模块里（含失败/只读状态的处理）。
     opener = createWorkspaceOpener({
@@ -365,7 +486,17 @@ async function assemble() {
     // 功能区命令的 enabled()/disabledReason() 也依赖这两类状态（例如"删除荷载"
     // 要求选中对象、"结果表"要求已有结果）。平台在这里统一 refresh()，插件只管
     // 提供判定函数——插件不需要、也拿不到 shell.ribbon。
-    structWorkbench.on(STRUCT_EVENT_NAMES.documentChanged, () => {
+    structWorkbench.on(STRUCT_EVENT_NAMES.documentChanged, (payload) => {
+      const signature = documentSignature()
+      if (signature !== undefined) {
+        const invalidated = Array.isArray(payload?.invalidated) ? payload.invalidated : []
+        // 第一次拿到文档时只建基线：载入不是修改。
+        const changed = cleanSignature !== undefined && signature !== cleanSignature
+        if (invalidated.length > 0 || changed) setUnsaved(true)
+        // 事件之后基线跟着走：同一份文档的后续事件靠它判断"这次到底变没变"。
+        // 注意不能顺手把标记清掉——编辑后签名会变，但下一次 reload 不该清除。
+        cleanSignature = signature
+      }
       opener.reportStatus()
       shell.ribbon.refresh()
     })
@@ -390,6 +521,9 @@ async function assemble() {
     if (initialWorkspaceId !== null) {
       currentWorkspace.id = initialWorkspaceId
       await opener.open(initialWorkspaceId)
+      // 打开一份文档不是"未保存修改"：首屏/切换期间产生的 document-changed
+      // （SSE 的打开事件 + 宿主 reload，均已在上面的 await 里落地）在这里统一清掉。
+      markClean()
     }
 
     // 工作区切换也由宿主先开文档：把所有插件的处理器都包在这个打开动作之后。
@@ -400,13 +534,18 @@ async function assemble() {
         currentWorkspace.id = workspace.id
         opener.open(workspace.id).then(
           () => {
+            // 切换工作区 = 换文档：旧文档的"未保存"不再适用（旧内容也回不去了）。
+            markClean()
             try {
               handler(workspace)
             } catch (error) {
               console.error('[bio] 工作区切换处理器失败', error)
             }
           },
-          () => handler(workspace),
+          () => {
+            markClean()
+            handler(workspace)
+          },
         )
       })
   }
@@ -416,6 +555,8 @@ async function assemble() {
   if (opener !== null) {
     // F5 绑在插件装配之后：按钮已经注册出来，`isRunning` 才能读到它的状态。
     await bindF5SolveShortcut()
+    // 文件快捷键同理：Ctrl+S / Ctrl+Shift+S / Ctrl+O 都要点得到已注册的按钮。
+    await bindFileShortcutKeys()
     // 工作台状态比"能力清单"更该占着状态栏：它每秒都可能变（求解/提示/只能编辑），
     // 而能力在启动后就是常量。
     opener.reportStatus()

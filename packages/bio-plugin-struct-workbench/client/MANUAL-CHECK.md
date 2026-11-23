@@ -239,3 +239,50 @@ node --test client/test/*.test.js
 - 用真实 `RegionRegistry` 验证：结果面板声明 `results.sections`/`results.columns`，
   贡献在 repaint 后仍在、`setData` 时会拿到新快照。
 - 发 `struct/document-changed` / `struct/result-changed` 后对应面板重画。
+
+---
+
+## 文件页（2026-11，新增；`file-commands.js`）
+
+「文件」选项卡的 7 条真命令：打开 / 保存 / 另存为 / 导入 / 库导入 / 结果 CSV /
+模型 CSV。命令直接对接文件页 HTTP 端点（`document.json` / `document/open` /
+`document/validate` / `export/*.csv`），失败文案**原样**用服务端 message。
+
+浏览器里应看到：
+
+1. **保存**：点击后要么弹出原生保存对话框（File System Access API 可用时），
+   要么直接下载 `门式刚架.bio.json`（中文名来自响应头 `filename*`）。
+   **不允许出现"提示已保存、实际什么也没发生"**——回落下载时提示里必须有
+   "已改为下载"。
+2. **导出模型 CSV**：下载 `门式刚架.csv`，文件头 3 字节是 `EF BB BF`（BOM）。
+   没有 BOM 时 Excel 会按 GBK 解码、中文表头乱码。
+3. **导出结果 CSV**：状态里已有求解结果时点它——多工况会出现非模态下拉框
+   选工况（选项与 `/api/struct/state` 的 `run.result.cases` 一致），单工况直接下载。
+4. **快捷键**：`Ctrl+S` 等同点击「保存」、`Ctrl+Shift+S` 等同「另存为」、
+   `Ctrl+O` 等同「打开」；在输入框里按这些键**不**被接管；`F5` 仍然求解、
+   `Ctrl+Z` 仍然撤销。
+5. **未保存标记**：改一处模型后，状态栏出现 `● 未保存`；保存成功后消失。
+   判定用两条互补信号：`struct/document-changed` 的 `invalidated` 非空（改构件/
+   荷载/支座等派生依赖），或文档的轻量签名（guid/名称/nextId/各集合条数）变化
+   （新增材料/截面/工况这类只改文档、不改派生的操作）。**求解本身不会点亮标记**
+   （求解内部走 `open()`，发的是空 `invalidated` 且签名不变）。
+   打开/切换工作区、打开/导入文件、另存为成功、保存成功都会清除并重建基线。
+   **不做关窗拦截**——浏览器不允许页面自定义关窗确认。
+   已知局限：只改个别数值、且该值既不参与派生也不改集合条数（例如未被引用的
+   材料参数），现有快照无法可靠判断，不会点亮标记；要做到"任何修改"需要服务端
+   提供变更序号/命令栈摘要。
+
+自动化环境（Playwright 等无头浏览器）没有可交互的保存对话框，保存会走
+`<a download>`；这是有意的回落（`writeTextFile` 用 `navigator.webdriver` 判断），
+不是"测试旁路"——真人浏览器里仍然走原生保存对话框。
+
+文件页单测（`client/test/file-commands.test.js`，46 例）与快捷键新增用例
+（`client/test/shortcuts.test.js`，+7 例）钉住了上面这些决策点：
+open 的坏文档 issues、400 原样文案、保存回落下载、另存为 validate + 新 guid、
+多工况选择、CSV 原始字节 BOM、畸形 `Content-Disposition` 不抛异常。
+
+```bash
+cd packages/bio-plugin-struct-workbench
+node --test client/test/*.test.js
+# 346 例：历史面板/表格/虚拟列表用例 + 文件页 46 + 文件快捷键 7
+```
