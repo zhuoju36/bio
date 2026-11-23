@@ -13,10 +13,11 @@
  *
  * ## 端力 → 内力图采样
  *
- * 同一文件也提供 `CaseResult.localEndForces` → 逐构件内力采样的纯函数。
- * 它只做**后处理**（端力是求解结果，不是重新求解），但当前 `/api/solve` 的
- * 响应没有序列化 `localEndForces`（`examples/**` 不在本任务所有权内），
- * 所以演示界面上这条路径是数据-gated 的：没有端力时视口显式提示，不画假图。
+ * 同一文件也提供 `CaseResult.localEndForces` → 逐构件内力采样的纯函数，
+ * 以及"结果视图 → 分量/平面/符号"的唯一视图表（`RESULT_FORCE_VIEWS`）。
+ * 它只做**后处理**（端力是求解结果，不是重新求解）：演示宿主已把端力序列化
+ * （`examples/bio-demo-web/src/end-forces.ts`）；没有端力时视口仍显式提示，
+ * 不画假图。
  */
 import { isVec3, normalize, norm, sectionSize, sub } from './geometry.js'
 
@@ -427,11 +428,15 @@ export function localElementEndForces(localEndForces, elementId) {
 /**
  * 端力 → 截面内力（符号约定抄 `bio-struct-analysis/src/stress.ts`，见 ADR-0021）：
  *
- *  - i 端：`N = −local[0]`、`Vy = local[1]`、`Vz = local[2]`、`My = −local[4]`、`Mz = −local[5]`
- *  - j 端：`N = +local[6]`、`Vy = −local[7]`、`Vz = −local[8]`、`My = +local[10]`、`Mz = +local[11]`
+ *  - i 端：`N = −local[0]`、`Vy = local[1]`、`Vz = local[2]`、`T = −local[3]`、
+ *    `My = −local[4]`、`Mz = −local[5]`
+ *  - j 端：`N = +local[6]`、`Vy = −local[7]`、`Vz = −local[8]`、`T = +local[9]`、
+ *    `My = +local[10]`、`Mz = +local[11]`
  *
  * ⚠️ 端力是"节点作用在单元上的力"，直接拿 `local[4]/[5]` 当弯矩会让受拉/受压
- * 纤维整体对调（数值看着正常、结论相反）。
+ * 纤维整体对调（数值看着正常、结论相反）。扭矩同理：ADR-0021 规定
+ * `−local[3] = +local[9]`，**i 端取反、j 端保持正号**——两端因此得到同一个
+ * 截面扭矩；若按同一符号取，同一根构件的扭矩图会从 +T 斜到 −T（假分布）。
  *
  * @param {number[]} tuple 12 元组
  * @returns {{i:Record<string,number>, j:Record<string,number>}|null}
@@ -440,72 +445,144 @@ export function sectionForcesFromTuple(tuple) {
   if (!Array.isArray(tuple) || tuple.length !== 12) return null
   if (!tuple.every((value) => typeof value === 'number' && Number.isFinite(value))) return null
   return {
-    i: { N: -tuple[0], Vy: tuple[1], Vz: tuple[2], My: -tuple[4], Mz: -tuple[5] },
-    j: { N: tuple[6], Vy: -tuple[7], Vz: -tuple[8], My: tuple[10], Mz: tuple[11] },
+    i: { N: -tuple[0], Vy: tuple[1], Vz: tuple[2], T: -tuple[3], My: -tuple[4], Mz: -tuple[5] },
+    j: { N: tuple[6], Vy: -tuple[7], Vz: -tuple[8], T: tuple[9], My: tuple[10], Mz: tuple[11] },
   }
 }
 
 /**
- * 弯矩图应当画哪个分量、画在哪个方向——**按"受拉侧"约定**。
+ * 内力视图 → 端力分量 / 绘制平面 / 符号（**唯一口径**）。
  *
- * ## 两个必须分开的问题
+ * ## 为什么按分量拆开（用户裁决：方案 C）
  *
- * 1. **哪个分量承载竖向弯曲**：取决于杆轴方向。2D 框架里竖向弯曲绕**全局 Y**：
- *    - 梁（e1=+X）：局部 y = 全局 Y → 弯曲是 **My**；
- *    - 柱（e1=+Z）：局部 z = 全局 Y → 弯曲是 **Mz**。
- *    所以固定用 Mz 会让梁的弯矩图恒为零（实测：悬臂 P=20kN/L=6m，
- *    `My(i)=120000`、`Mz=0`），这正是"弯矩图不显示"的原因。
+ * 旧实现 `momentViewFor` 按"绝对值大的分量"择一：梁只出 My、柱只出 Mz，
+ * 用户没法指定看哪个分量。现在弯矩、剪力各按分量拆成独立视图，每个视图
+ * **固定一个分量**，视口、设置与 Ribbon 都从这里取值，不再各写一套。
  *
- * 2. **画在哪一侧**：内力图按工程习惯画在**受拉侧**。由应力约定
- *    `σ = N/A + My·z/Iy − Mz·y/Iz`（见 `bio-struct-analysis/src/stress.ts`）：
- *    - `My > 0` → `z > 0` 一侧受拉 → 沿局部 **+z**（height）画，符号 +1；
- *    - `Mz > 0` → `y < 0` 一侧受拉 → 沿局部 **−y**（width）画，符号 **−1**。
- *    旧实现沿 +y 画 Mz，等于画在**受压侧**（镜像），柱的弯矩图因此左右反了。
+ * ## 平面与符号
+ *
+ * `axis` 是 `memberBasis()` 的键（`width` = 局部 y，`height` = 局部 z）：
+ *
+ *  - `momentY`：`My > 0` → `z > 0` 侧受拉（`σ = N/A + My·z/Iy − Mz·y/Iz`），
+ *    沿 **+height** 画，符号 +1；
+ *  - `momentZ`：`Mz > 0` → `y < 0` 侧受拉，沿 **−width** 画，符号 **−1**
+ *    （旧实现沿 +y 画 Mz，等于画在受压侧，柱的弯矩图左右镜像）；
+ *  - 剪力 / 轴力 / 扭矩不套受拉侧约定：工程上剪力图只讲正负，轴力拉为正，
+ *    扭矩按右手绕 +x 为正。
+ *
+ * `sign` 在采样时乘进 `value`，所以偏移方向与正/负两色同时跟着符号走。
+ * `note` 是底部说明里的分类（受拉侧 / 按分量正负 / 拉为正 / 仅分布）。
+ */
+export const RESULT_FORCE_VIEWS = Object.freeze({
+  momentY: { component: 'My', axis: 'height', sign: 1, label: '弯矩 M_y', note: '受拉侧' },
+  momentZ: { component: 'Mz', axis: 'width', sign: -1, label: '弯矩 M_z', note: '受拉侧' },
+  shearY: { component: 'Vy', axis: 'width', sign: 1, label: '剪力 V_y', note: '按分量正负' },
+  shearZ: { component: 'Vz', axis: 'height', sign: 1, label: '剪力 V_z', note: '按分量正负' },
+  axial: { component: 'N', axis: 'width', sign: 1, label: '轴力 N', note: '拉为正' },
+  torsion: {
+    component: 'T',
+    axis: 'height',
+    sign: 1,
+    label: '扭矩 T',
+    note: '仅表示正负与分布，不表示受扭侧',
+  },
+})
+
+/**
+ * 结果视图的完整枚举（顺序即 Ribbon / 设置里的顺序）。
+ *
+ * `deformation` / `stress` 不是内力图，但同属"结果视图"；store 的白名单、
+ * 设置下拉、Ribbon 按钮与视口图例都从这一份清单派生，避免四处各写一份漂移。
+ */
+export const RESULT_VIEWS = Object.freeze([
+  'deformation',
+  'momentY',
+  'momentZ',
+  'shearY',
+  'shearZ',
+  'axial',
+  'torsion',
+  'stress',
+])
+
+/**
+ * 是否是内力视图（`RESULT_FORCE_VIEWS` 的自有键）。
+ *
+ * 用 `Object.hasOwn` 而不是 `view in table`：后者会把 `toString` 之类原型
+ * 属性当成合法视图，拿到一个函数再读 `.component` 就炸了。
+ *
+ * @param {unknown} view
+ * @returns {boolean}
+ */
+export function isForceView(view) {
+  return typeof view === 'string' && Object.hasOwn(RESULT_FORCE_VIEWS, view)
+}
+
+/**
+ * 采样值 → 绘制侧：乘视图符号；畸形桩号保持非有限值，交给下游跳过。
+ *
+ * @param {readonly {s:number, value:number}[]|null} stations
+ * @param {number} sign
+ * @returns {{s:number, value:number}[]}
+ */
+export function signedStations(stations, sign) {
+  if (!Array.isArray(stations)) return []
+  return stations.map((station) => ({
+    s: station?.s,
+    value: station?.value * sign,
+  }))
+}
+
+/**
+ * 指定内力视图的采样（分量 / 平面 / 符号由 {@link RESULT_FORCE_VIEWS} 决定）。
+ *
+ * 取代旧 `momentViewFor` 的"控制分量择一"：用户点「弯矩 M_y」就只取 My，
+ * 点「弯矩 M_z」就只取 Mz——不再替用户挑一个"大的"。
  *
  * @param {object|null} localEndForces
  * @param {number} elementId
+ * @param {string} view `RESULT_FORCE_VIEWS` 的键
  * @param {number} [samples]
- * @returns {{component:'My'|'Mz', axis:'height'|'width', sign:1|-1,
- *            stations:{s:number,value:number}[], maxAbs:number, error:null}
- *          |{component:null, axis:null, sign:0, stations:null, maxAbs:0, error:string}}
+ * @returns {{
+ *   component: string|null,
+ *   axis: 'width'|'height'|null,
+ *   sign: 1|-1|0,
+ *   stations: {s:number, value:number}[]|null,
+ *   maxAbs: number,
+ *   error: string|null,
+ * }}
  */
-export function momentViewFor(localEndForces, elementId, samples = 10) {
-  const my = internalForceSamples(localEndForces, elementId, 'My', samples)
-  const mz = internalForceSamples(localEndForces, elementId, 'Mz', samples)
-  if (my.stations === null && mz.stations === null) {
+export function forceViewFor(localEndForces, elementId, view, samples = 10) {
+  if (!isForceView(view)) {
     return {
       component: null,
       axis: null,
       sign: 0,
       stations: null,
       maxAbs: 0,
-      error: my.error ?? mz.error ?? '端力里没有弯矩分量。',
+      error: `未知内力视图 ${String(view)}（可用：${Object.keys(RESULT_FORCE_VIEWS).join(' / ')}）。`,
     }
   }
-  // 取控制分量（绝对值大的那个）；两者都为 0 时仍选 My，画出来是一条零线，
-  // 这样"确实没有弯矩"与"画不出来"在界面上可以区分。
-  const useMy = my.stations !== null && (mz.stations === null || my.maxAbs >= mz.maxAbs)
-  const chosen = useMy ? my : mz
-  const sign = useMy ? 1 : -1
-  const stations = (chosen.stations ?? []).map((station) => ({
-    s: station.s,
-    value: station.value * sign,
-  }))
+  const spec = RESULT_FORCE_VIEWS[view]
+  const sampled = internalForceSamples(localEndForces, elementId, spec.component, samples)
+  if (sampled.stations === null) {
+    return {
+      component: spec.component,
+      axis: spec.axis,
+      sign: spec.sign,
+      stations: null,
+      maxAbs: 0,
+      error: sampled.error,
+    }
+  }
   return {
-    component: useMy ? 'My' : 'Mz',
-    axis: useMy ? 'height' : 'width',
-    sign,
-    stations,
-    maxAbs: chosen.maxAbs,
+    component: spec.component,
+    axis: spec.axis,
+    sign: spec.sign,
+    stations: signedStations(sampled.stations, spec.sign),
+    maxAbs: sampled.maxAbs,
     error: null,
   }
-}
-
-/** 结果视图 → 端力分量。 */
-export const VIEW_COMPONENT = {
-  moment: 'Mz',
-  shear: 'Vy',
-  axial: 'N',
 }
 
 /**
@@ -517,7 +594,7 @@ export const VIEW_COMPONENT = {
  *
  * @param {object|null} localEndForces `CaseResult.localEndForces`
  * @param {number} elementId 派生后的单元 id（`geometry.members[].elementId`）
- * @param {'N'|'Vy'|'Vz'|'My'|'Mz'} component
+ * @param {'N'|'Vy'|'Vz'|'T'|'My'|'Mz'} component 键名与 {@link sectionForcesFromTuple} 一致
  * @param {number} [samples] 分段数（缺省 10 → 11 个桩号）
  * @returns {{stations:{s:number, value:number}[], error:null, maxAbs:number}|{stations:null, error:string, maxAbs:number}}
  */

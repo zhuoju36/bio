@@ -8,11 +8,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  RESULT_FORCE_VIEWS,
+  RESULT_VIEWS,
   arrowLength,
   expandCaseLoads,
+  forceViewFor,
   formatMagnitude,
   internalForceSamples,
-  momentViewFor,
+  isForceView,
   localElementEndForces,
   loadLabel,
   maxLoadMagnitudes,
@@ -223,47 +226,74 @@ test('selfWeightEntries：按 A·L·ρ·系数 给每个构件一个相对重量
 })
 
 const END_FORCES = {
-  values: [-1000, 20, 5, 0, 0, -50, 1000, -20, -5, 0, 0, -30],
+  // 12 元组：i 端 [N,Vy,Vz,T,My,Mz]，j 端 [N,Vy,Vz,T,My,Mz]。
+  // 端力是"节点作用在单元上的力"，截面内力要换算符号（见下面的测试）。
+  values: [-1000, 20, 5, -300, -120, -50, 1000, -20, -5, 300, 240, -30],
   offsets: [0, 12],
   elementIds: [7],
   bases: ['local'],
   types: ['frame3d'],
 }
 
-test('sectionForcesFromTuple：按 stress.ts 的符号约定换算', () => {
+test('sectionForcesFromTuple：按 stress.ts / ADR-0021 的符号约定换算（含扭矩）', () => {
   const forces = sectionForcesFromTuple(END_FORCES.values)
   assert.notEqual(forces, null)
   close(forces.i.N, 1000)
   close(forces.i.Vy, 20)
   close(forces.i.Vz, 5)
-  close(forces.i.My, 0)
+  close(forces.i.T, 300)
+  close(forces.i.My, 120)
   close(forces.i.Mz, 50)
   close(forces.j.N, 1000)
   close(forces.j.Vy, 20)
   close(forces.j.Vz, 5)
-  close(forces.j.My, 0)
+  // i 端 −local[3]、j 端 +local[9]：两端是**同一个**截面扭矩。
+  close(forces.j.T, 300)
+  close(forces.j.My, 240)
   close(forces.j.Mz, -30)
   // 长度不对/含 NaN 一律 null，不返回半个结果
   assert.equal(sectionForcesFromTuple([1, 2]), null)
   assert.equal(sectionForcesFromTuple([...END_FORCES.values.slice(0, 11), Number.NaN]), null)
 })
 
-test('internalForceSamples：弯矩线性、剪力常量、桩号含两端', () => {
-  const moment = internalForceSamples(END_FORCES, 7, 'Mz')
-  assert.equal(moment.error, null)
-  assert.equal(moment.stations.length, 11)
-  close(moment.stations[0].s, 0)
-  close(moment.stations[0].value, 50)
-  close(moment.stations[5].value, 10)
-  close(moment.stations[10].s, 1)
-  close(moment.stations[10].value, -30)
-  close(moment.maxAbs, 50)
+test('sectionForcesFromTuple：扭矩 i 端取反、j 端正号（−local[3] = +local[9]）', () => {
+  // 两个端力分量同为 +700：i 端必须变成 −700，否则同一构件的扭矩图会斜着走。
+  const tuple = new Array(12).fill(0)
+  tuple[3] = 700
+  tuple[9] = 700
+  const forces = sectionForcesFromTuple(tuple)
+  close(forces.i.T, -700)
+  close(forces.j.T, 700)
+})
 
-  const shear = internalForceSamples(END_FORCES, 7, 'Vy')
-  for (const station of shear.stations) close(station.value, 20)
+test('internalForceSamples：六类分量各自取对应端力，桩号含两端', () => {
+  const expected = {
+    N: [1000, 1000],
+    Vy: [20, 20],
+    Vz: [5, 5],
+    T: [300, 300],
+    My: [120, 240],
+    Mz: [50, -30],
+  }
+  for (const [component, [first, last]] of Object.entries(expected)) {
+    const sampled = internalForceSamples(END_FORCES, 7, component)
+    assert.equal(sampled.error, null, `${component} 应能采样`)
+    assert.equal(sampled.stations.length, 11)
+    close(sampled.stations[0].s, 0)
+    close(sampled.stations[0].value, first)
+    close(sampled.stations[10].s, 1)
+    close(sampled.stations[10].value, last)
+    // 端力线性插值：中点 = 两端平均。
+    close(sampled.stations[5].value, (first + last) / 2)
+    close(sampled.maxAbs, Math.max(Math.abs(first), Math.abs(last)))
+  }
+})
 
-  const axial = internalForceSamples(END_FORCES, 7, 'N')
-  for (const station of axial.stations) close(station.value, 1000)
+test('internalForceSamples：非法分量给原因，不猜一个分量', () => {
+  const sampled = internalForceSamples(END_FORCES, 7, 'Q')
+  assert.equal(sampled.stations, null)
+  assert.match(sampled.error, /没有分量 Q/)
+  assert.equal(sampled.maxAbs, 0)
 })
 
 test('internalForceSamples：缺表/缺单元/口径不对都给原因', () => {
@@ -278,8 +308,7 @@ test('internalForceSamples：缺表/缺单元/口径不对都给原因', () => {
   assert.equal(ok.tuple.length, 12)
 })
 
-
-/* ───────────── 弯矩图：控制分量与受拉侧 ───────────── */
+/* ───────────── 内力视图：分量 / 平面 / 符号（唯一口径） ───────────── */
 
 function endForcesOf(tuple, elementId = 7) {
   return {
@@ -291,37 +320,93 @@ function endForcesOf(tuple, elementId = 7) {
   }
 }
 
-test('momentViewFor：梁（竖向弯曲是 My）选 My、沿 +z、正号', () => {
-  // 悬臂端 20kN、L=6m：内核元组 local[4] = -120000 → 截面 My(i) = +120000
-  const table = endForcesOf([0, 0, 20000, 0, -120000, 0, 0, 0, -20000, 0, 0, 0])
-  const view = momentViewFor(table, 7)
-  assert.equal(view.component, 'My')
-  assert.equal(view.axis, 'height')
-  assert.equal(view.sign, 1)
-  assert.ok(view.maxAbs > 119999)
-  // 固定端（s=0）弯矩最大、为正值（沿 +z 画 = 顶面受拉，与悬臂物理一致）
-  assert.ok(view.stations[0].value > 119999)
+test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 / 符号与用户裁决一致', () => {
+  // 顺序就是 Ribbon 与设置里的顺序：弯矩 My、Mz → 剪力 Vy、Vz → 轴力 → 扭矩。
+  assert.deepEqual(Object.keys(RESULT_FORCE_VIEWS), [
+    'momentY',
+    'momentZ',
+    'shearY',
+    'shearZ',
+    'axial',
+    'torsion',
+  ])
+  const expected = {
+    momentY: { component: 'My', axis: 'height', sign: 1, label: '弯矩 M_y' },
+    momentZ: { component: 'Mz', axis: 'width', sign: -1, label: '弯矩 M_z' },
+    shearY: { component: 'Vy', axis: 'width', sign: 1, label: '剪力 V_y' },
+    shearZ: { component: 'Vz', axis: 'height', sign: 1, label: '剪力 V_z' },
+    axial: { component: 'N', axis: 'width', sign: 1, label: '轴力 N' },
+    torsion: { component: 'T', axis: 'height', sign: 1, label: '扭矩 T' },
+  }
+  for (const [view, spec] of Object.entries(expected)) {
+    assert.deepEqual(
+      {
+        component: RESULT_FORCE_VIEWS[view].component,
+        axis: RESULT_FORCE_VIEWS[view].axis,
+        sign: RESULT_FORCE_VIEWS[view].sign,
+        label: RESULT_FORCE_VIEWS[view].label,
+      },
+      spec,
+    )
+    assert.ok(RESULT_FORCE_VIEWS[view].note.length > 0, `${view} 必须有底部说明的分类`)
+  }
+  // 扭矩必须在说明里声明"不表示受扭侧"（用户裁决）。
+  assert.match(RESULT_FORCE_VIEWS.torsion.note, /不表示受扭侧/)
+  // 视图枚举 = 6 个内力视图 + 变形 + 应力。
+  assert.deepEqual([...RESULT_VIEWS], [
+    'deformation',
+    'momentY',
+    'momentZ',
+    'shearY',
+    'shearZ',
+    'axial',
+    'torsion',
+    'stress',
+  ])
 })
 
-test('momentViewFor：柱（Mz）沿 −y 画（受拉侧），符号取反', () => {
-  // 柱 Mz = +100：应力约定 σ = N/A − Mz·y/Iz → y<0 侧受拉 → 必须画在 −y
-  const table = endForcesOf([0, 0, 0, 0, 0, -100, 0, 0, 0, 0, 0, 100])
-  const view = momentViewFor(table, 7)
-  assert.equal(view.component, 'Mz')
-  assert.equal(view.axis, 'width')
-  assert.equal(view.sign, -1)
-  assert.ok(view.stations[0].value < -99, 'Mz>0 应画到 −y（受拉侧）')
+test('forceViewFor：六个视图按各自分量取采样并乘符号（表驱动，1 条覆盖 6 个）', () => {
+  const cases = [
+    ['momentY', 'My', 'height', 1, [120, 240]],
+    ['momentZ', 'Mz', 'width', -1, [-50, 30]],
+    ['shearY', 'Vy', 'width', 1, [20, 20]],
+    ['shearZ', 'Vz', 'height', 1, [5, 5]],
+    ['axial', 'N', 'width', 1, [1000, 1000]],
+    ['torsion', 'T', 'height', 1, [300, 300]],
+  ]
+  for (const [view, component, axis, sign, [first, last]] of cases) {
+    const sampled = forceViewFor(END_FORCES, 7, view)
+    assert.equal(sampled.error, null, `${view} 应能采样`)
+    assert.equal(sampled.component, component)
+    assert.equal(sampled.axis, axis)
+    assert.equal(sampled.sign, sign)
+    close(sampled.stations[0].value, first)
+    close(sampled.stations[10].value, last)
+    close(sampled.maxAbs, Math.max(Math.abs(first), Math.abs(last)))
+  }
 })
 
-test('momentViewFor：没有弯矩时仍返回 My（零线），不报错', () => {
+test('forceViewFor：分量为 0 时仍返回采样（零线），不报错', () => {
   const table = endForcesOf(new Array(12).fill(0))
-  const view = momentViewFor(table, 7)
-  assert.equal(view.component, 'My')
-  assert.equal(view.maxAbs, 0)
-  assert.equal(view.error, null)
+  for (const view of Object.keys(RESULT_FORCE_VIEWS)) {
+    const sampled = forceViewFor(table, 7, view)
+    assert.equal(sampled.error, null, `${view} 的零值不是错误`)
+    assert.equal(sampled.stations.length, 11)
+    assert.equal(sampled.maxAbs, 0)
+    for (const station of sampled.stations) close(station.value, 0)
+  }
 })
 
-test('momentViewFor：缺表/缺单元给原因', () => {
-  assert.match(momentViewFor(null, 7).error, /没有端力表/)
-  assert.match(momentViewFor(endForcesOf(new Array(12).fill(0)), 99).error, /没有单元/)
+test('forceViewFor：缺表/缺单元/未知视图都给原因', () => {
+  assert.match(forceViewFor(null, 7, 'momentZ').error, /没有端力表/)
+  assert.match(forceViewFor(endForcesOf(new Array(12).fill(0)), 99, 'momentZ').error, /没有单元/)
+  const unknown = forceViewFor(END_FORCES, 7, 'shearX')
+  assert.equal(unknown.stations, null)
+  assert.match(unknown.error, /未知内力视图 shearX/)
+  assert.match(unknown.error, /momentY/)
+  // 原型键不能当视图：否则会拿到一个函数再读 .component。
+  assert.equal(isForceView('momentY'), true)
+  assert.equal(isForceView('deformation'), false)
+  assert.equal(isForceView('toString'), false)
+  assert.equal(isForceView(null), false)
 })

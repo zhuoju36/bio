@@ -14,6 +14,7 @@
  * （见 `persist.js`）。默认值按用户裁决：**点线**、不显示荷载与信息标签、
  * 不显示支座，保留网格与坐标轴。
  */
+import { RESULT_VIEWS } from './loads.js'
 import { createDefaultDisplayPersistence } from './persist.js'
 
 const listeners = new Set()
@@ -23,7 +24,8 @@ const displayPersistence = createDefaultDisplayPersistence()
 /** 模块加载时读一次：刷新页面后沿用上次的显示模式与图层开关。 */
 const storedDisplay = displayPersistence.load()
 
-const VIEWS = new Set(['deformation', 'moment', 'shear', 'axial', 'stress'])
+/** 结果视图白名单：唯一来源是 `loads.js` 的 `RESULT_VIEWS`（Ribbon/设置同源）。 */
+const VIEWS = new Set(RESULT_VIEWS)
 
 export const store = {
   workspaceId: null,
@@ -53,7 +55,7 @@ export const store = {
   showGrid: storedDisplay.showGrid,
   /** 自重箭头（体积力）开关；默认关，避免画面一上来全是箭头。 */
   showGravity: storedDisplay.showGravity,
-  /** 结果视图：变形 / 弯矩 / 剪力 / 轴力 / 应力云图。 */
+  /** 结果视图：变形 / 弯矩 My·Mz / 剪力 Vy·Vz / 轴力 / 扭矩 / 应力云图。 */
   resultView: 'deformation',
   /** 施工阶段未激活的构件 id；空数组 = 全部激活。 */
   inactiveMemberIds: [],
