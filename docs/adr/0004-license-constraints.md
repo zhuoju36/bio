@@ -19,7 +19,7 @@
 
 **核心只使用宽松许可的依赖；对 AGPL 类依赖设红线。**
 
-核心许可：**MIT OR Apache-2.0**（双许可，与 `femrs` 一致）。
+核心许可：~~MIT OR Apache-2.0（双许可，与 `femrs` 一致）~~ → **现为 MIT**（[ADR-0023](0023-single-mit-license.md)）。
 
 ### 已核实的许可证现状（2026-11-18）
 
@@ -30,7 +30,7 @@
 | 三维渲染 | `three` | 0.187.0 | MIT | ✅ |
 | 三维渲染（备选） | `@babylonjs/core` | 9.37.0 | Apache-2.0 | ✅ |
 | IFC 视图组件 | `@thatopen/components` / `@thatopen/fragments` | 3.6.x | MIT | ✅ |
-| 有限元 | `femrs`（本机 Rust 内核） | — | MIT OR Apache-2.0 | ✅ |
+| 有限元 | `femrs`（本机 Rust 内核） | — | MIT（原双许可，见 ADR-0023） | ✅ |
 | — | **`@xeokit/xeokit-sdk`** | 2.6.114 | **AGPL-3.0** | ❌ **禁用** |
 
 ## 理由
@@ -74,4 +74,4 @@
 ## 关联
 
 - `docs/ARCHITECTURE.md` §6
-- `femrs/Cargo.toml`（`license = "MIT OR Apache-2.0"`，双许可惯例的来源）
+- `femrs/Cargo.toml`（当时 `license = "MIT OR Apache-2.0"`，是双许可惯例的来源；现已改为 MIT）
