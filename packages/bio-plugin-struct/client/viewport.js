@@ -17,7 +17,8 @@
  *  - 组：构件 / 板墙 / 未激活幽灵 / 支座 / 荷载 / 标签 / 变形 / 内力旗 / 选中。
  *  - 画布顶部 32px 状态提示条（`prompt.js`）：命令的下一步/已完成步骤/可选项
  *    与取消都在这里，和底部 `✦` AI 条分工（结构化命令 vs 自然语言）。
- *    顶部的 46px 工具条 + 32px 提示条把 HUD 顶到 84px 起。
+ *    **idle 态整条隐藏**（用户裁决：画布上方只留 HUD），所以 HUD 从 10px 起、
+ *    提示条在它下方 48px 起；没有 46px 工具条了——视图/工作平面都在 Ribbon。
  *  - 对外命令入口：`viewportCommands`（模块级注册表）。功能区「视图」命令在
  *    `index.js` 里注册，通过它调用当前视口实例，不需要跨包、也不会循环 import。
  *
@@ -49,7 +50,7 @@ import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
 import * as G from './geometry.js'
 import * as L from './loads.js'
 import { createViewportPanel } from './panel-meta.js'
-import { createPromptBar, selectionPromptText } from './prompt.js'
+import { createPromptBar } from './prompt.js'
 import {
   buildArrowRow,
   buildForceFlag,
@@ -102,8 +103,28 @@ import {
  *
  * 返回值约定：`preset`/`fit` 返回是否真的动了相机（没有模型时 false），
  * `cycleWorkplane` 返回新工作平面的界面名，供提示条回报。
+ *
+ * ## 工作平面变化通知
+ *
+ * 工作平面是视口**会话态**（不进 store），但 Ribbon 的「工作平面」按钮标题
+ * 要显示当前平面。监听表放在模块级而不是实例里：视口可能被 shell 重挂，
+ * 订阅者（`index.js`）不该跟着重订；实例只负责在状态真的变了时 `notify`。
  */
 let activeViewportCommands = null
+
+/** 工作平面变化监听（模块级，跨视口实例存活）。 */
+const workplaneListeners = new Set()
+
+/** 通知所有监听者；单个监听抛错不能打断其它监听，也不能打断视口自身的重建。 */
+function notifyWorkplaneChange() {
+  for (const listener of [...workplaneListeners]) {
+    try {
+      listener()
+    } catch (error) {
+      console.error('[bio-plugin-struct] 工作平面变化监听失败', error)
+    }
+  }
+}
 
 export const viewportCommands = {
   /** @param {number} preset 1 透视 / 2 立面 / 3 平面 */
@@ -117,6 +138,23 @@ export const viewportCommands = {
   cycleWorkplane() {
     return activeViewportCommands?.cycleWorkplane() ?? null
   },
+  /** @returns {string|null} 当前工作平面名（不含“工作平面：”前缀）；没有视口时 null */
+  workplaneLabel() {
+    return activeViewportCommands?.workplaneLabel() ?? null
+  },
+  /**
+   * 订阅工作平面变化（键盘 W、相机预设 2/3、换工作区重置）。
+   *
+   * @param {() => void} listener
+   * @returns {() => void} 退订函数（对非函数监听返回空操作）
+   */
+  onWorkplaneChange(listener) {
+    if (typeof listener !== 'function') return () => {}
+    workplaneListeners.add(listener)
+    return () => {
+      workplaneListeners.delete(listener)
+    }
+  },
   /** 画布顶部提示条实例；视口尚未挂载时为 null。 */
   get prompt() {
     return activeViewportCommands?.prompt ?? null
@@ -127,7 +165,7 @@ export const viewportCommands = {
  * 填充注册表；返回的函数只清**自己填的**那一份（面板重挂时新旧实例交替，
  * 旧实例的卸载不能把新实例的命令抹掉）。
  *
- * @param {{preset: Function, fit: Function, cycleWorkplane: Function, prompt: object}} commands
+ * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object}} commands
  * @returns {() => void}
  */
 function setViewportCommands(commands) {
@@ -176,106 +214,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     wrapper.append(renderer.domElement)
 
     /**
-     * 画布工具条。本阶段只放**工作平面**下拉（右侧）；左侧空组留给下一阶段的
-     * 绘制工具（选择 / 构件 / 板 / 结点…），这样工具条布局现在就是最终形状，
-     * 下一阶段加按钮不会把右侧控件挤走。
-     */
-    const toolbar = document.createElement('div')
-    toolbar.className = 'bio-vtool'
-    toolbar.style.cssText =
-      'position:absolute;left:10px;right:10px;top:10px;height:30px;display:flex;' +
-      'align-items:center;gap:8px;padding:0 8px;border-radius:4px;' +
-      'background:rgba(13,18,24,.92);border:1px solid #26313d;color:#9fb0c0;' +
-      'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;z-index:15;'
-    wrapper.append(toolbar)
-
-    /**
-     * 左侧工具组：目前只有「视图 ▾」。分组本身不写死宽度，避免挤占右侧的
-     * 工作平面下拉（任务要求两者分列工具条两端）。
-     */
-    const toolLeft = document.createElement('div')
-    toolLeft.className = 'bio-vtool-group'
-    toolLeft.style.cssText = 'display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;'
-
-    /**
-     * 「视图 ▾」菜单按钮：显示模式与图层开关。
+     * 画布顶部的 **32px 状态提示条**（HUD 下方）。
      *
-     * 菜单是 HTML 控件（允许叠在画布上），**模型图元**仍然是三维的——
-     * 两者不能混：把构件画成 HTML 在三维场景里没有位置。
-     */
-    const viewButton = document.createElement('button')
-    viewButton.type = 'button'
-    viewButton.className = 'bio-vtool-view'
-    viewButton.textContent = '视图 ▾'
-    viewButton.title =
-      '视图：显示模式（M 切换 点线/实体）、荷载、信息标签、支座、网格。' +
-      '切到实体不改变荷载/标签/支座开关。'
-    viewButton.style.cssText =
-      'height:22px;padding:0 8px;border:1px solid #26313d;border-radius:3px;' +
-      'background:#0d1218;color:#c8d6e2;font:11px ui-sans-serif,system-ui,sans-serif;' +
-      'cursor:pointer;outline:none;'
-    toolLeft.append(viewButton)
-    /** 右侧工具组：工作平面下拉固定在最右（任务要求，与提示条分开）。 */
-    const toolRight = document.createElement('div')
-    toolRight.className = 'bio-vtool-group'
-    toolRight.style.cssText = 'display:flex;align-items:center;gap:6px;flex:0 0 auto;'
-    toolbar.append(toolLeft, toolRight)
-
-    /**
-     * 画布顶部的 **32px 状态提示条**（工具条 46px 下方）。
-     *
-     * 位置与高度由视口预留（46 + 32 → HUD 从 84px 起），内容由
-     * `prompt.js` 的 `createPromptBar` 填：命令下一步、已完成步骤、可选项、
-     * 取消/重试都在这里。`display:none` 只是首帧占位，提示条一创建就接管
-     * 成 idle 常驻（用户裁决：无命令时也要有上下文提示，不空着）。
+     * 用户裁决（2026-11-23）：画布上方不再有工具条——视图与工作平面都在
+     * Ribbon 设置，画布不重复；提示条 idle 态也整条隐藏（见 `prompt.js`）。
+     * 因此 HUD 从 10px 起，提示条位在它下方的 48px，只在 command / busy /
+     * error 时出现。内容由 `createPromptBar` 填：命令下一步、已完成步骤、
+     * 可选项、取消/重试。
      */
     const promptBar = document.createElement('div')
     promptBar.className = 'bio-vprompt'
     promptBar.style.cssText =
-      'position:absolute;left:10px;right:10px;top:46px;height:32px;display:none;' +
+      'position:absolute;left:10px;right:10px;top:48px;height:32px;display:none;' +
       'pointer-events:none;z-index:14;'
     wrapper.append(promptBar)
 
     /** 状态提示条实例：其余模块通过 `viewportCommands.prompt` 拿到它。 */
     const prompt = createPromptBar(promptBar)
-    prompt.idle(selectionPromptText(store.selection))
+    prompt.idle()
 
-    /** 顶部的工作平面下拉（右侧工具组）。标签 + 选项拼起来就是任务要的状态：`工作平面：世界 XY（Z = 3.000）`。 */
-    const planeLabel = document.createElement('span')
-    planeLabel.className = 'bio-vtool-label'
-    planeLabel.textContent = '工作平面：'
-    planeLabel.style.cssText = 'color:#7d8b9a;white-space:nowrap;'
-
-    const planeSelect = document.createElement('select')
-    planeSelect.className = 'bio-vtool-select'
-    planeSelect.style.cssText =
-      'height:22px;padding:0 6px;border:1px solid #26313d;border-radius:3px;' +
-      'background:#0d1218;color:#d8e2ec;font:11px ui-sans-serif,system-ui,sans-serif;' +
-      'outline:none;cursor:pointer;max-width:300px;'
-    planeSelect.title =
-      '工作平面是会话态（换工作区重置为世界 XY @ 0），不写入 layout store。' +
-      '快捷键 W 在 世界 XY → 世界 XZ → 世界 YZ 之间循环（回 XY 时保留当前标高）。'
-
-    /** 「自定义标高…」的行内输入（只在选中该项时显示，避免工具条常驻一个空框）。 */
-    const customLabel = document.createElement('label')
-    customLabel.className = 'bio-vtool-custom'
-    customLabel.style.cssText =
-      'display:none;align-items:center;gap:4px;color:#7d8b9a;white-space:nowrap;'
-    const customInput = document.createElement('input')
-    customInput.type = 'number'
-    customInput.step = '0.1'
-    customInput.title = '自定义标高（m，世界 XY 平面）'
-    customInput.style.cssText =
-      'width:72px;height:22px;padding:0 6px;border:1px solid #26313d;border-radius:3px;' +
-      'background:#0d1218;color:#d8e2ec;font:11px ui-sans-serif,system-ui,sans-serif;' +
-      'outline:none;font-variant-numeric:tabular-nums;'
-    customLabel.append(document.createTextNode('Z ='), customInput, document.createTextNode('m'))
-    toolRight.append(planeLabel, planeSelect, customLabel)
-
-    /** 左上角图例（HTML 允许：它是控件/图例，不是模型图元）。 */
+    /** 左上角图例/结果状态（HTML 允许：它是图例，不是模型图元）。 */
     const hud = document.createElement('div')
     hud.style.cssText =
-      'position:absolute;left:12px;top:84px;max-width:calc(100% - 32px);' +
+      'position:absolute;left:12px;top:10px;max-width:calc(100% - 32px);' +
       'padding:6px 9px;border-radius:4px;background:rgba(13,18,24,.82);' +
       'border:1px solid #26313d;color:#7d8b9a;font:11px/1.6 ui-sans-serif,system-ui,sans-serif;' +
       'pointer-events:none;white-space:nowrap;'
@@ -329,10 +290,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'border:1px solid #26313d;color:#7d8b9a;font:11px ui-sans-serif,system-ui,sans-serif;'
     wrapper.append(colorbar)
 
-    /** 顶部临时提示（"未实现"之类）。压在工作平面下拉下方，不遮工具条。 */
+    /** 顶部临时提示（"未实现"之类）。放在 HUD 下方，不遮结果状态。 */
     const toast = document.createElement('div')
     toast.style.cssText =
-      'position:absolute;left:50%;top:84px;transform:translateX(-50%);display:none;' +
+      'position:absolute;left:50%;top:48px;transform:translateX(-50%);display:none;' +
       'padding:6px 12px;border-radius:4px;background:rgba(37,29,16,.95);' +
       'border:1px solid #7a5a25;color:#ffd9a0;font:12px ui-sans-serif,system-ui,sans-serif;' +
       'z-index:16;'
@@ -345,15 +306,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'background:rgba(13,18,24,.97);border:1px solid #33414e;border-radius:5px;' +
       'box-shadow:0 8px 24px rgba(0,0,0,.45);font:12px ui-sans-serif,system-ui,sans-serif;'
     wrapper.append(menu)
-
-    /** 「视图 ▾」弹出菜单：勾选项直接改 store，视口按变化范围重建。 */
-    const viewMenu = document.createElement('div')
-    viewMenu.className = 'bio-vmenu'
-    viewMenu.style.cssText =
-      'position:absolute;z-index:21;display:none;min-width:180px;max-width:280px;padding:4px;' +
-      'background:rgba(13,18,24,.97);border:1px solid #33414e;border-radius:5px;' +
-      'box-shadow:0 8px 24px rgba(0,0,0,.45);font:12px ui-sans-serif,system-ui,sans-serif;'
-    wrapper.append(viewMenu)
 
     let toastTimer = 0
     const showToast = (text) => {
@@ -484,8 +436,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * `zMillimetres` 只在 `axis === 'xy'` 时有意义；XZ / YZ 过世界原点。
      */
     let workplaneState = { axis: 'xy', zMillimetres: 0 }
-    /** 模型里出现过的结点标高（mm，升序去重），用于楼层锁定下拉。 */
-    let floorLevels = []
     /** 最近一次鼠标位置（NDC）；相机/平面变化时据此重算落点读数。 */
     let lastPointer = null
     /** 上一个工作区 id：换了工作区就把工作平面重置为世界 XY @ 0。 */
@@ -494,7 +444,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 标高显示：界面用 m、三位小数（与任务示例 `Z = 3.000` 一致）。 */
     const formatMetres = (millimetres) => (millimetres / MM_PER_METRE).toFixed(3)
 
-    /** 当前工作平面的显示名（不含前缀"工作平面："）。 */
+    /**
+     * 当前工作平面的显示名（不含前缀"工作平面："）。
+     *
+     * 这是 Ribbon「工作平面」按钮标题与命令回声的唯一来源：画布上方的下拉
+     * 已删除，状态只在功能区显示。Z 永远带上（XY 平面）——楼层锁定时它就是
+     * 标高；XZ / YZ 过世界原点，不需要 Z。
+     */
     const workplaneLabel = () => {
       if (workplaneState.axis === 'xz') return '世界 XZ（立面）'
       if (workplaneState.axis === 'yz') return '世界 YZ（侧立面）'
@@ -612,13 +568,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
       plateCornerCache = new Map()
-      // 楼层锁定下拉的候选标高：结点 Z 去重（mm 整数，避免 2.9999999 这样的
-      // 浮点尾巴把"同一层"拆成两个选项）。模型里没有结点时就是空列表。
-      const levels = new Set()
-      for (const coords of coordsByNodeId.values()) {
-        if (Number.isFinite(coords[2])) levels.add(Math.round(coords[2] * MM_PER_METRE))
-      }
-      floorLevels = [...levels].sort((left, right) => left - right)
     }
 
     const docMemberOf = (member) => docMembers.get(member?.id)
@@ -1213,70 +1162,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return true
     }
 
-    // ── 工作平面：下拉 / 快捷键 / 状态显示 ─────────────────
-    /** 当前平面在 `<select>` 里的 value；必须与 `rebuildWorkplaneOptions` 生成的集合一致。 */
-    const selectedPlaneValue = () => {
-      if (workplaneState.axis === 'xz') return 'world:xz'
-      if (workplaneState.axis === 'yz') return 'world:yz'
-      if (workplaneState.zMillimetres === 0) return 'world:xy'
-      if (floorLevels.includes(workplaneState.zMillimetres)) {
-        return `floor:${workplaneState.zMillimetres}`
-      }
-      return `custom:${workplaneState.zMillimetres}`
-    }
-
-    const syncWorkplaneUi = () => {
-      planeSelect.value = selectedPlaneValue()
-      planeSelect.title =
-        `当前：工作平面：${workplaneLabel()}（会话态，不写入 layout store）。` +
-        '快捷键 W 在 世界 XY → 世界 XZ → 世界 YZ 之间循环（回 XY 时保留当前标高）。'
-    }
-
-    /**
-     * 重建下拉选项：世界 XY / XZ / YZ + 模型里出现过的标高（楼层锁定）+ 自定义。
-     *
-     * XY 那一项自带 `Z = 0.000`：标签 + 选项拼起来就是"工作平面：世界 XY
-     * （Z = 0.000）"，与楼层锁定的显示格式一致，不会出现"默认状态没有 Z"。
-     * 标高从**结点 Z 去重**得到（几何到达后才有）；0 由 XY 项代表，其余
-     * 非零标高按 `世界 XY（Z = 3.000）` 列出。
-     */
-    const rebuildWorkplaneOptions = () => {
-      planeSelect.textContent = ''
-      const add = (value, text, disabled = false) => {
-        const option = document.createElement('option')
-        option.value = value
-        option.textContent = text
-        option.disabled = disabled
-        planeSelect.append(option)
-      }
-      add('world:xy', '世界 XY（Z = 0.000）')
-      add('world:xz', '世界 XZ（立面）')
-      add('world:yz', '世界 YZ（侧立面）')
-      const floors = floorLevels.filter((level) => level !== 0)
-      if (floors.length > 0) {
-        add('divider:floors', '── 楼层锁定 ──', true)
-        for (const level of floors) {
-          add(`floor:${level}`, `世界 XY（Z = ${formatMetres(level)}）`)
-        }
-      }
-      // 自定义标高若不在结点标高里，单独补一条，否则 select 显示不出当前状态。
-      if (
-        workplaneState.axis === 'xy' &&
-        workplaneState.zMillimetres !== 0 &&
-        !floorLevels.includes(workplaneState.zMillimetres)
-      ) {
-        add(
-          `custom:${workplaneState.zMillimetres}`,
-          `世界 XY（Z = ${formatMetres(workplaneState.zMillimetres)}）`,
-        )
-      }
-      add('custom', '自定义标高…')
-      syncWorkplaneUi()
-    }
-
+    // ── 工作平面：快捷键 / Ribbon 状态通知 ─────────────────
     /**
      * 切工作平面。只有真的变了才重建网格——相机预设（2/3）每次都会调用它，
      * 不能因为"又设成同一个平面"就把网格重置一遍。
+     *
+     * 状态变化后通知 Ribbon（`viewportCommands.onWorkplaneChange`）：画布上
+     * 已没有下拉，功能区标题是唯一的状态出口，必须现改。
      *
      * @param {{axis?: 'xy'|'xz'|'yz', zMillimetres?: number}} next 部分状态
      * @param {{animate?: boolean}} [options]
@@ -1286,18 +1178,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const changed =
         merged.axis !== workplaneState.axis || merged.zMillimetres !== workplaneState.zMillimetres
       workplaneState = merged
-      const value = selectedPlaneValue()
-      // 只有当前状态在选项里还不存在（自定义标高）时才重排整个下拉；
-      // 平级切换只改 `<select>.value`，不会在用户刚选完时重建 DOM。
-      if ([...planeSelect.options].some((option) => option.value === value)) syncWorkplaneUi()
-      else rebuildWorkplaneOptions()
       if (!changed) return
       rebuildGrid({ animate })
       updateCursorReadout()
+      notifyWorkplaneChange()
     }
 
     /**
-     * W：世界 XY → 世界 XZ → 世界 YZ → 世界 XY；回 XY 时保留用户锁的标高。
+     * W：世界 XY → 世界 XZ → 世界 YZ → 世界 XY；回 XY 时保留当前标高
+     * （界面没有改标高的入口，保留状态是为了相机预设 3 不把标高重置）。
      *
      * @returns {string} 切换后的工作平面界面名（功能区命令用它回报当前平面）
      */
@@ -1308,171 +1197,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return workplaneLabel()
     }
 
-    let customActive = false
-    const beginCustom = () => {
-      customActive = true
-      customLabel.style.display = 'inline-flex'
-      customInput.value = formatMetres(workplaneState.zMillimetres)
-      customInput.focus()
-      customInput.select()
-    }
-    const endCustom = (apply) => {
-      if (!customActive) return
-      customActive = false
-      customLabel.style.display = 'none'
-      if (!apply) {
-        syncWorkplaneUi()
-        return
-      }
-      // `Number('')` 是 0：空输入不能当成"标高 0"，必须显式拒绝。
-      const raw = customInput.value.trim()
-      const metres = raw === '' ? Number.NaN : Number(raw)
-      if (!Number.isFinite(metres)) {
-        showToast('自定义标高需要数字（单位 m）')
-        syncWorkplaneUi()
-        return
-      }
-      applyWorkplane({ axis: 'xy', zMillimetres: Math.round(metres * MM_PER_METRE) })
-    }
-
-    planeSelect.addEventListener('change', () => {
-      const value = planeSelect.value
-      if (value === 'custom') {
-        beginCustom()
-        return
-      }
-      if (value === 'world:xy') applyWorkplane({ axis: 'xy', zMillimetres: 0 })
-      else if (value === 'world:xz') applyWorkplane({ axis: 'xz' })
-      else if (value === 'world:yz') applyWorkplane({ axis: 'yz' })
-      else if (value.startsWith('floor:')) {
-        const level = Number(value.slice('floor:'.length))
-        if (Number.isFinite(level)) applyWorkplane({ axis: 'xy', zMillimetres: level })
-      } else if (value.startsWith('custom:')) {
-        const level = Number(value.slice('custom:'.length))
-        if (Number.isFinite(level)) applyWorkplane({ axis: 'xy', zMillimetres: level })
-      }
-      // 坏 value（理论上不会出现）也把显示拉回真实状态，不留假选中。
-      syncWorkplaneUi()
-      // 选完平面把焦点还给画布：快捷键 W 与相机预设继续可用，不用再点一下。
-      canvas.focus({ preventScroll: true })
-    })
-
-    customInput.addEventListener('keydown', (event) => {
-      event.stopPropagation()
-      if (event.key === 'Enter') {
-        event.preventDefault()
-        endCustom(true)
-        canvas.focus({ preventScroll: true })
-      } else if (event.key === 'Escape') {
-        event.preventDefault()
-        endCustom(false)
-        canvas.focus({ preventScroll: true })
-      }
-    })
-    customInput.addEventListener('blur', () => {
-      // 点别处等价于确认；Esc 会先把 `customActive` 置 false，不会重复提交。
-      if (customActive) endCustom(true)
-    })
-
-    // ── 视图菜单（显示模式 / 图层开关）─────────────────────
-    /**
-     * 菜单行的状态：显示模式是**单选**（点线/实体），其余是复选。
-     *
-     * 勾选标记不写死：`store` 是唯一事实来源，`syncViewMenu` 在每次打开
-     * 与每次 store 变化后刷新——键盘 `M`、设置分区、菜单三条入口必须一致。
-     */
-    const viewMenuRows = []
-    const buildViewMenu = () => {
-      viewMenu.textContent = ''
-      viewMenuRows.length = 0
-      const addRow = (label, active, pick, title) => {
-        const row = document.createElement('button')
-        row.type = 'button'
-        if (typeof title === 'string') row.title = title
-        row.style.cssText =
-          'display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;' +
-          'border:0;border-radius:3px;background:transparent;color:#c8d6e2;' +
-          'font:12px ui-sans-serif,system-ui,sans-serif;text-align:left;cursor:pointer;'
-        const mark = document.createElement('span')
-        mark.style.cssText = 'width:12px;color:#4cc2ff;'
-        const text = document.createElement('span')
-        text.textContent = label
-        row.append(mark, text)
-        row.addEventListener('mouseenter', () => {
-          row.style.background = '#1d2a35'
-        })
-        row.addEventListener('mouseleave', () => {
-          row.style.background = 'transparent'
-        })
-        row.addEventListener('click', () => {
-          pick()
-          // 立即刷一次：即使 store 的同步回调被面板卸载影响，勾选也不滞后。
-          syncViewMenu()
-        })
-        viewMenu.append(row)
-        viewMenuRows.push({ row, mark, active })
-      }
-      const separator = () => {
-        const line = document.createElement('div')
-        line.style.cssText = 'height:1px;margin:4px 2px;background:#26313d;'
-        viewMenu.append(line)
-      }
-
-      const modeHint =
-        'M 切换显示模式（点线 ⇄ 实体）。切到实体不改变荷载/标签/支座开关。'
-      addRow(
-        '显示模式：点线（M）',
-        () => store.displayMode === 'wire',
-        () => store.setDisplayMode('wire'),
-        modeHint,
-      )
-      addRow(
-        '显示模式：实体',
-        () => store.displayMode === 'solid',
-        () => store.setDisplayMode('solid'),
-        modeHint,
-      )
-      separator()
-      addRow('显示荷载（集中力 / 均布 / 面荷载）', () => store.showLoads, () =>
-        store.setShowLoads(!store.showLoads),
-      )
-      addRow('显示信息标签（集中力数值等）', () => store.showLabels, () =>
-        store.setShowLabels(!store.showLabels),
-      )
-      addRow('显示支座', () => store.showSupports, () => store.setShowSupports(!store.showSupports))
-      addRow('显示工作平面网格', () => store.showGrid, () => store.setShowGrid(!store.showGrid))
-
-      const hint = document.createElement('div')
-      hint.textContent = 'M 点线 ⇄ 实体 · W 工作平面 · F 缩放到全部'
-      hint.style.cssText = 'padding:4px 8px 2px;color:#5f6d7a;font-size:10px;'
-      viewMenu.append(hint)
-    }
-
-    const syncViewMenu = () => {
-      for (const row of viewMenuRows) row.mark.textContent = row.active() ? '✓' : ' '
-    }
-
-    const hideViewMenu = () => {
-      viewMenu.style.display = 'none'
-    }
-
-    /** 贴着按钮下方弹出：菜单挂在 wrapper 里，坐标要减掉 wrapper 的位置。 */
-    const showViewMenu = () => {
-      syncViewMenu()
-      const wrapperRect = wrapper.getBoundingClientRect()
-      const buttonRect = viewButton.getBoundingClientRect()
-      viewMenu.style.left = `${buttonRect.left - wrapperRect.left}px`
-      viewMenu.style.top = `${buttonRect.bottom - wrapperRect.top + 4}px`
-      viewMenu.style.display = 'block'
-    }
-
-    viewButton.addEventListener('click', (event) => {
-      event.stopPropagation()
-      if (viewMenu.style.display === 'block') hideViewMenu()
-      else showViewMenu()
-    })
-
-    buildViewMenu()
 
     const updateLights = () => {
       const center = sceneBox.getCenter(new THREE.Vector3())
@@ -2343,15 +2067,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const onWindowPointerDownHide = (event) => {
       if (!menu.contains(event.target)) hideMenu()
-      // 「视图 ▾」同样点外面收起；但点按钮本身要交给它自己的 click 处理
-      // （pointerdown 先于 click，这里不能把按钮的 click 吃掉）。
-      if (!viewMenu.contains(event.target) && event.target !== viewButton) hideViewMenu()
     }
 
     // ── 交互：键盘 ─────────────────────────────────────────
     // 本阶段**没有**给工作平面加 T / F / R 单键：`F` 已经是"缩放到全部"
     // （既有习惯优先），单字母键留给下一阶段的绘制工具。工作平面只给一个
-    // 无冲突的加速器 `W`（Workplane）循环，与工具条 tooltip 一致。
+    // 无冲突的加速器 `W`（Workplane）循环，与功能区按钮的 tooltip 一致。
     const onKeyDown = (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return
       // M：点线 ⇄ 实体。放在 W/F/1/2/3 之前，且不占用它们的键位。
@@ -2377,7 +2098,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       if (event.key === 'Escape') {
         hideMenu()
-        hideViewMenu()
         store.select(null)
       }
     }
@@ -2425,9 +2145,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     window.addEventListener('keydown', onKeyDownWindow)
     window.addEventListener('pointerdown', onWindowPointerDownHide, true)
 
-    // 工作平面初始状态：世界 XY @ 0。几何到达后 `sync()` 会补上楼层选项
-    // （楼层从结点 Z 去重）；这里先渲染一份，避免工具条空着。
-    rebuildWorkplaneOptions()
+    // 工作平面初始状态：世界 XY @ 0（会话态，没有画布控件要初始化）。
     updateCursorReadout()
 
     resize()
@@ -2460,7 +2178,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 锁定的楼层（那层在新模型里可能根本不存在）。
       const workspaceChanged = store.workspaceId !== lastWorkspaceId
       lastWorkspaceId = store.workspaceId
-      if (workspaceChanged) workplaneState = { axis: 'xy', zMillimetres: 0 }
+      if (workspaceChanged) {
+        const reset = workplaneState.axis !== 'xy' || workplaneState.zMillimetres !== 0
+        workplaneState = { axis: 'xy', zMillimetres: 0 }
+        // Ribbon 标题必须跟着回到“世界 XY（Z = 0.000）”；没变就不平白重注册。
+        if (reset) notifyWorkplaneChange()
+      }
       const inactiveKey = (store.inactiveMemberIds ?? []).join(',')
       const inactiveChanged = inactiveKey !== last.inactive
       const solutionChanged = store.solution !== last.solution
@@ -2519,13 +2242,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // `/api/struct/state` 后到）。文档晚到时必须重建 docMembers，否则
           // `docMemberOf()` 永远查不到板构件，板厚/角点都退回默认——这正是
           // "16 块板按 0.2 m 显示"的直接原因。
-          if (geometryChanged || documentChanged) {
-            indexNodes()
-            // 楼层锁定下拉的候选来自结点 Z；几何/文档一到就刷新。
-            rebuildWorkplaneOptions()
-          } else if (workspaceChanged) {
-            rebuildWorkplaneOptions()
-          }
+          if (geometryChanged || documentChanged) indexNodes()
           rebuildModel()
           rebuildLoads()
           rebuildResults()
@@ -2545,7 +2262,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         notes.results.push(`视口重建失败：${message}（其余面板不受影响，数据变化时会重试）`)
         warnOnce(`视口重建异常：${message}`)
       }
-      syncViewMenu()
       renderLegend()
       renderNotes()
       requestRender()
@@ -2557,6 +2273,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       preset: (preset) => applyPreset(preset),
       fit: () => fitToView('all', true),
       cycleWorkplane: () => cycleWorkplane(),
+      workplaneLabel: () => workplaneLabel(),
       prompt,
     })
 

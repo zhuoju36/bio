@@ -1,5 +1,5 @@
 /**
- * 画布顶部的 **32px 状态提示条**（`.bio-vprompt`）。
+ * 画布顶部（HUD 下方）的 **32px 状态提示条**（`.bio-vprompt`）。
  *
  * ## 为什么要有它
  *
@@ -7,6 +7,13 @@
  * 用户分不清"在打字"还是"在点命令"），命令的下一步、已完成步骤、可选项和
  * 取消统一放在画布顶部一条窄条里。所以它必须和底部带 `✦` 的 AI 条在视觉上
  * 明确不同：这里是深色窄条 + 左侧一个小图标，只有结构化文字与按钮。
+ *
+ * ## idle 态整体隐藏
+ *
+ * 用户裁决（2026-11-23）：画布上方只保留 HUD（结果状态那行），不要再常驻
+ * "选择构件，或从功能区开始一个新命令"。所以 `idle()` 的 API 保留（调用方
+ * 仍在用），但语义是**收起整条带**：`display:none` + 清空内容。只有
+ * `command` / `busy` / `error` 才出现；`clear()` 与 `idle()` 等价。
  *
  * ## 它不做什么
  *
@@ -21,7 +28,7 @@
  *
  * ## 32px 是契约
  *
- * 视口顶部预留 46px（工具条）+ 32px（本提示条），HUD 从 84px 起。host 的
+ * 视口把本提示条放在 HUD 下方（`top:48px`；HUD 从 `10px` 起）。host 的
  * `position / top / left / right / height` 由视口设置，本模块**只填内部**：
  * 绝不写 `host.style.cssText`，否则会把视口预留的定位一起冲掉。
  *
@@ -31,21 +38,14 @@
  * SVG：没有 `innerHTML`，用户可控文本永远走 `textContent`，不存在注入路径。
  */
 
-/** 提示条高度（px）。与视口的 46px 工具条一起把 HUD 顶到 84px。 */
+/** 提示条高度（px）。视口按这个高度在 HUD 下方预留位置。 */
 export const PROMPT_BAR_HEIGHT = 32
 
-/** 四种状态；未知状态按 `idle` 处理（坏调用不能把界面弄没）。 */
+/** 四种状态；未知状态按 `idle`（隐藏）处理（坏调用不能把界面里突然多出一条带子）。 */
 export const PROMPT_STATES = Object.freeze(['idle', 'command', 'busy', 'error'])
-
-/** 没有选中时的常驻提示。 */
-export const IDLE_EMPTY_TEXT = '选择构件，或从功能区开始一个新命令'
-
-/** 有选中时的上下文提示（数量由 `selectionPromptText` 填）。 */
-const SELECTED_SUFFIX = '：可改截面 / 加荷载 / 删除'
 
 /** 状态图标：左侧小图标，颜色随状态走。别用 emoji（不同平台宽度不一致）。 */
 const STATE_ICON = Object.freeze({
-  idle: '◌',
   command: '▸',
   busy: '◐',
   error: '!',
@@ -53,7 +53,6 @@ const STATE_ICON = Object.freeze({
 
 /** 状态配色：深色窄条，和底部 AI 条的浅色 `✦` 输入区明显不同。 */
 const STATE_STYLE = Object.freeze({
-  idle: { background: 'rgba(13,18,24,.86)', border: '#26313d', color: '#9fb0c0', accent: '#7d8b9a' },
   command: { background: 'rgba(15,24,33,.96)', border: '#35506b', color: '#d8e2ec', accent: '#4cc2ff' },
   busy: { background: 'rgba(32,26,14,.96)', border: '#7a5a25', color: '#ffd9a0', accent: '#e0a23c' },
   error: { background: 'rgba(40,16,18,.96)', border: '#7a2f35', color: '#ffb4b8', accent: '#ff6b6b' },
@@ -69,25 +68,8 @@ const STEP_STYLE =
   'background:rgba(22,32,43,.9);color:#9fb0c0;font-variant-numeric:tabular-nums;'
 
 /**
- * 选中 → `idle` 提示文字。
- *
- * 当前 store 是**单选**（`selection` 是数字 id 或 null）；这里同时接受数组，
- * 是为了将来多选接上时提示文字不用改。空数组与 null 一样按"没选中"处理。
- *
- * @param {unknown} selection `store.selection`
- * @returns {string}
- */
-export function selectionPromptText(selection) {
-  if (selection === null || selection === undefined) return IDLE_EMPTY_TEXT
-  const count = Array.isArray(selection)
-    ? selection.filter((item) => item !== null && item !== undefined).length
-    : 1
-  if (count <= 0) return IDLE_EMPTY_TEXT
-  return `已选 ${String(count)} 个构件${SELECTED_SUFFIX}`
-}
-
-/**
- * 归一化消息：空串/非字符串不能让提示条空着（要求"无命令时也要有 idle 提示"）。
+ * 归一化消息：空串/非字符串不能让 command/busy/error 三条带子空着
+ * （idle 是隐藏的，那条路径不会走到这里）。
  *
  * @param {unknown} value
  * @param {string} state
@@ -98,7 +80,7 @@ function normalizeMessage(value, state) {
   if (state === 'command') return '命令进行中'
   if (state === 'busy') return '正在处理…'
   if (state === 'error') return '操作失败'
-  return IDLE_EMPTY_TEXT
+  return ''
 }
 
 /**
@@ -170,7 +152,7 @@ function guard(action) {
  * @param {HTMLElement} host 视口里预留的 `.bio-vprompt` 容器（定位/高度由视口给）
  * @returns {{
  *   set: (spec: object) => object,
- *   idle: (contextText?: string) => object,
+ *   idle: () => object,
  *   command: (message: string, options?: object) => object,
  *   busy: (message: string, options?: object) => object,
  *   error: (message: string, options?: object) => object,
@@ -194,8 +176,9 @@ export function createPromptBar(host) {
   let currentCancel = null
 
   // 只设置内部布局与外观，**不碰 position/top/left/right/height**：
-  // 那些是视口给这条带子预留的位置（46 + 32 → HUD 从 84 起）。
-  host.style.display = 'flex'
+  // 那些是视口给这条带子预留的位置（HUD 10px 起，提示条 48px 起）。
+  // 初始就是 idle = 隐藏：创建后到第一条命令之前，画布上方不应多出一条空带子。
+  host.style.display = 'none'
   host.style.alignItems = 'center'
   host.style.gap = '8px'
   host.style.padding = '0 8px'
@@ -289,7 +272,19 @@ export function createPromptBar(host) {
   const render = (spec) => {
     currentState = spec.state
     currentCancel = spec.cancel
-    const palette = STATE_STYLE[spec.state] ?? STATE_STYLE.idle
+
+    // idle = 整条带子收起（用户裁决：画布上方只留 HUD）。
+    // 保留 dataset.state 方便调试/测试区分"隐藏中的 idle"与"从未初始化"。
+    if (spec.state === 'idle') {
+      host.replaceChildren()
+      host.style.display = 'none'
+      host.dataset.state = 'idle'
+      host.setAttribute('role', 'status')
+      host.setAttribute('aria-live', 'polite')
+      return api
+    }
+
+    const palette = STATE_STYLE[spec.state] ?? STATE_STYLE.command
 
     host.dataset.state = spec.state
     host.setAttribute('role', spec.state === 'error' ? 'alert' : 'status')
@@ -305,7 +300,7 @@ export function createPromptBar(host) {
     icon.className = 'bio-vprompt-icon'
     icon.setAttribute('aria-hidden', 'true')
     icon.style.cssText = `flex:0 0 auto;width:12px;text-align:center;font-weight:700;color:${palette.accent};`
-    icon.textContent = STATE_ICON[spec.state] ?? STATE_ICON.idle
+    icon.textContent = STATE_ICON[spec.state] ?? STATE_ICON.command
     host.append(icon)
 
     const message = doc.createElement('span')
@@ -343,7 +338,7 @@ export function createPromptBar(host) {
     if (spec.retry !== null) host.append(makeButton('重试', spec.retry))
 
     // command 态按需求始终提供「取消 Esc」；没有 cancel 回调时退化为收起提示条
-    // （下一次选中/命令会重新写回 idle，不会把带子永久留在空状态）。
+    // （下一次命令会重新写回 idle，不会把带子永久留在空状态）。
     if (spec.state === 'command') {
       const cancel = spec.cancel ?? clear
       currentCancel = cancel
@@ -388,8 +383,12 @@ export function createPromptBar(host) {
     })
   }
 
-  const idle = (contextText) =>
-    set({ state: 'idle', message: typeof contextText === 'string' ? contextText : '' })
+  /**
+   * 回 idle：收起整条带子（清空内容 + `display:none`）。
+   *
+   * 签名保留无参形式；调用方早先传的"上下文文案"不再有显示位置，传了也被忽略。
+   */
+  const idle = () => set({ state: 'idle' })
 
   const command = (message, extra) => {
     const spec = extra !== null && typeof extra === 'object' ? extra : {}

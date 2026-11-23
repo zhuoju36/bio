@@ -15,7 +15,9 @@
  * 按钮会灰掉、tooltip 变成"当前不可用"，用户会以为功能坏了。这里的做法是：
  *
  *  - `display-mode`：标题直接写当前状态 `显示模式：点线` / `显示模式：实体`；
- *  - 4 个图层开关：勾选时标题加 `✓ ` 前缀，例如 `✓ 显示荷载`。
+ *  - 4 个图层开关：勾选时标题加 `✓ ` 前缀，例如 `✓ 显示荷载`；
+ *  - `work-plane`：标题直接写当前平面 `工作平面：世界 XY（Z = 3.000）`
+ *    （画布上方的工具条/下拉已删除，Ribbon 是唯一的状态出口）。
  *
  * 标题是**注册时快照**的（`bio-ui` 的 `registerCommand` 会 `{...command}` 复制
  * 一份，`refresh()` 只重算 enabled/tooltip，不重建按钮文字——见
@@ -85,11 +87,30 @@ export function checkedTitle(label, checked) {
 }
 
 /**
+ * 工作平面的按钮标题：**直接写当前平面**，例 `工作平面：世界 XY（Z = 3.000）`。
+ *
+ * 平面名由视口给（它掌握会话态与 mm→m 换算），这里只负责加前缀/挡坏值。
+ * 视口还没挂载时用 `—`，不冒充一个假平面。
+ *
+ * @param {unknown} label 视口 `workplaneLabel()` 的返回值
+ * @returns {string}
+ */
+export function workplaneTitle(label) {
+  const text = typeof label === 'string' ? label.trim() : ''
+  return `工作平面：${text === '' ? '—' : text}`
+}
+
+/**
  * 生成 10 条视图命令。
  *
  * @param {{
  *   store: object,
- *   viewport: {preset: (n: number) => boolean, fit: () => boolean, cycleWorkplane: () => string|null},
+ *   viewport: {
+ *     preset: (n: number) => boolean,
+ *     fit: () => boolean,
+ *     cycleWorkplane: () => string|null,
+ *     workplaneLabel: () => string|null,
+ *   },
  *   report?: (message: string) => void,
  * }} options
  * @returns {object[]} `bio-ui` 的 `RibbonCommand` 数组（顺序即注册顺序）
@@ -234,13 +255,24 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   /**
    * 工作平面：等价 `W` 循环（世界 XY → XZ → YZ）。
    *
+   * ## 状态显示在**标题**里（2026-11-23 调整）
+   *
+   * 画布上方的工具条与工作平面下拉已删除（用户裁决：视图/工作平面在 Ribbon
+   * 设置即可，不在中间画布重复）。所以按钮标题就是唯一的状态显示：
+   * `工作平面：世界 XY（Z = 3.000）` / `工作平面：世界 XZ（立面）`。每次
+   * `createViewCommands` 都现读 `viewport.workplaneLabel()`，标题一变注册器
+   * 就重注册；平面变化由 `index.js` 订阅 `viewportCommands.onWorkplaneChange`
+   * 触发 sync。
+   *
    * 不做 Ribbon 内嵌下拉：功能区是平台机制（`bio-ui`），插件拿不到"在按钮
-   * 下方弹菜单"的能力；循环 + 提示条回报当前平面，效果与 W 一致，也不引入
-   * 新的跨包依赖。想直接锁楼层仍用视口右上角的下拉。
+   * 下方弹菜单"的能力；循环 + 标题/提示条回报当前平面，效果与 W 一致，也不
+   * 引入新的跨包依赖。需要任意标高时后续由命令族补（当前只保留 W 循环）。
    */
   const workPlane = {
     id: 'struct.view.work-plane',
-    title: '工作平面',
+    title: workplaneTitle(
+      typeof viewport.workplaneLabel === 'function' ? viewport.workplaneLabel() : null,
+    ),
     tab: VIEW_TAB,
     group: '视图',
     order: 24,
