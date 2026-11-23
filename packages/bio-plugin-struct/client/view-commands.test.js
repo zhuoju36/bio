@@ -21,6 +21,7 @@ import {
   createViewCommands,
   displayModeLabel,
   displayModeTitle,
+  workplaneTitle,
 } from './view-commands.js'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
@@ -76,11 +77,29 @@ function createStore(initial = {}) {
   }
 }
 
-/** 视口命令替身（真实实现是 viewport.js 里的注册表）。 */
-function createViewport({ preset = true, fit = true, workplane = '世界 XZ（立面）' } = {}) {
+/**
+ * 视口命令替身（真实实现是 viewport.js 里的注册表）。
+ *
+ * `label` 是**当前**平面名，`workplane` 是 cycle 之后的名字：两者分开，
+ * 才能钉住"标题现读当前值、切换后重注册才变"。
+ */
+function createViewport({
+  preset = true,
+  fit = true,
+  workplane = '世界 XZ（立面）',
+  label = workplane,
+} = {}) {
   const calls = []
+  /** 当前平面名；测试可改写它模拟 W / 相机预设 / 换工作区。 */
+  let current = label
   return {
     calls,
+    get workplane() {
+      return current
+    },
+    set workplane(next) {
+      current = next
+    },
     preset(index) {
       calls.push(`preset:${String(index)}`)
       return preset
@@ -89,8 +108,12 @@ function createViewport({ preset = true, fit = true, workplane = '世界 XZ（�
       calls.push('fit')
       return fit
     },
+    workplaneLabel() {
+      return current
+    },
     cycleWorkplane() {
       calls.push('cycleWorkplane')
+      current = workplane
       return workplane
     },
   }
@@ -189,7 +212,7 @@ test('快捷键只进 tooltip：command.shortcut 有值，但 run 不绑定键�
   })
 })
 
-test('displayModeTitle / checkedTitle：文案是本插件唯一来源', () => {
+test('displayModeTitle / checkedTitle / workplaneTitle：文案是本插件唯一来源', () => {
   assert.equal(displayModeLabel('wire'), '点线')
   assert.equal(displayModeLabel('solid'), '实体')
   assert.equal(displayModeLabel('bogus'), '点线')
@@ -197,6 +220,12 @@ test('displayModeTitle / checkedTitle：文案是本插件唯一来源', () => {
   assert.equal(displayModeTitle('solid'), '显示模式：实体')
   assert.equal(checkedTitle('显示荷载', true), '✓ 显示荷载')
   assert.equal(checkedTitle('显示荷载', false), '显示荷载')
+  // 工作平面标题直接写当前平面 + 标高（画布上方的下拉已删除）。
+  assert.equal(workplaneTitle('世界 XY（Z = 3.000）'), '工作平面：世界 XY（Z = 3.000）')
+  assert.equal(workplaneTitle('世界 XZ（立面）'), '工作平面：世界 XZ（立面）')
+  assert.equal(workplaneTitle(''), '工作平面：—')
+  assert.equal(workplaneTitle(null), '工作平面：—')
+  assert.equal(workplaneTitle(7), '工作平面：—')
   assert.equal(VIEW_COMMAND_FEEDBACK_MS, 1500)
 })
 
@@ -287,17 +316,25 @@ test('zoom-fit：等价按 F（调用视口 fit），成功后提示"已缩放�
   assert.deepEqual(empty.reports, ['没有可缩放的模型'])
 })
 
-test('work-plane：等价按 W（循环工作平面），提示条回报新平面', () => {
-  const { viewport, reports, commands } = build()
-  assert.equal(byId(commands, 'struct.view.work-plane').run(), '工作平面：世界 XZ（立面）')
+test('work-plane：标题现读当前平面（含标高），点击循环并 echo 新平面', () => {
+  const { viewport, reports, commands } = build(
+    {},
+    { label: '世界 XY（Z = 3.000）', workplane: '世界 XZ（立面）' },
+  )
+  const command = byId(commands, 'struct.view.work-plane')
+  assert.equal(command.title, '工作平面：世界 XY（Z = 3.000）')
+  assert.equal(command.run(), '工作平面：世界 XZ（立面）')
   assert.deepEqual(viewport.calls, ['cycleWorkplane'])
   assert.deepEqual(reports, ['工作平面：世界 XZ（立面）'])
 
+  // 平面变了（W / 相机预设 / 换工作区）：重新生成 = 重注册后才拿到新标题。
+  const next = createViewCommands({ store: createStore(), viewport })
+  assert.equal(byId(next, 'struct.view.work-plane').title, '工作平面：世界 XZ（立面）')
+
   const noViewport = build({}, { workplane: null })
-  assert.equal(
-    byId(noViewport.commands, 'struct.view.work-plane').run(),
-    '工作平面未切换（视口尚未挂载）',
-  )
+  const noViewportCommand = byId(noViewport.commands, 'struct.view.work-plane')
+  assert.equal(noViewportCommand.title, '工作平面：—', '无视口时不冒充一个假平面')
+  assert.equal(noViewportCommand.run(), '工作平面未切换（视口尚未挂载）')
 })
 
 test('createViewCommands：缺 store / 视口直接给出可操作错误（装配错误不该静默）', () => {
@@ -348,6 +385,34 @@ test('注册器：显示偏好变化只重注册标题变了的命令，且新�
   store.toggleDisplayMode()
   registrar.sync()
   assert.equal(api.registered.get('struct.view.display-mode').title, '显示模式：实体')
+  registrar.dispose()
+})
+
+test('注册器：工作平面变化只重注册 work-plane，新标题真的进 Ribbon', () => {
+  const api = createApi()
+  const store = createStore()
+  const viewport = createViewport({
+    label: '世界 XY（Z = 0.000）',
+    workplane: '世界 XZ（立面）',
+  })
+  const registrar = createViewCommandRegistrar({ api, store, viewport })
+  registrar.sync()
+  assert.equal(
+    api.registered.get('struct.view.work-plane').title,
+    '工作平面：世界 XY（Z = 0.000）',
+  )
+
+  // 模拟 index.js 收到 onWorkplaneChange 后重跑 sync（实例状态此时已变）。
+  viewport.workplane = '世界 XZ（立面）'
+  registrar.sync()
+  assert.deepEqual(api.calls.slice(10), [
+    'unregister:struct.view.work-plane',
+    'register:struct.view.work-plane',
+  ])
+  assert.equal(
+    api.registered.get('struct.view.work-plane').title,
+    '工作平面：世界 XZ（立面）',
+  )
   registrar.dispose()
 })
 
