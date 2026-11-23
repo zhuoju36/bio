@@ -1,0 +1,339 @@
+/**
+ * AI 面板的 DOM 测试。
+ *
+ * 用 `./dom-stub.js` 的最小 DOM 替身，不联网、不启浏览器：
+ *
+ * - 描述符：`slot === 'ai'`、id 带命名空间（`bio-plugin-ai.assistant`）；
+ * - 提案卡：`proposal` 事件后出现，取消/应用后消失；提案阶段工具一次都不调；
+ * - 历史召回：输入框为空时 `↑` 填回上一条（跨挂载持久化，最多 50 条）。
+ *
+ * 面板的依赖（chat / 工具表 / storage / 状态接口 / fetch）全部注入，
+ * 所以这些用例跑的是和生产同一份面板代码。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { createAssistantPanel } from '../panel.js'
+import {
+  collectElements,
+  createStubDocument,
+  findByClass,
+  findByTag,
+  flush,
+} from './dom-stub.js'
+
+/* ────────────────────────────── 夹具 ────────────────────────────── */
+
+const textReply = (text) => ({ message: { role: 'assistant', content: text } })
+const callReply = (...calls) => ({
+  message: { role: 'assistant', content: null, tool_calls: calls },
+})
+const toolCall = (id, name, args) => ({
+  id,
+  type: 'function',
+  function: { name, arguments: JSON.stringify(args) },
+})
+
+/** 按脚本回复的假模型；记录收到的请求。 */
+function scriptedChat(replies) {
+  const requests = []
+  let index = 0
+  return {
+    requests,
+    async chat(request) {
+      requests.push(request)
+      const reply = replies[Math.min(index, replies.length - 1)]
+      index += 1
+      return reply
+    },
+  }
+}
+
+/** 假工具表：`list()` 带 impact（与 bio-core 的 ToolDescriptor 同形）。 */
+function fakeTools(entries, handler) {
+  const calls = []
+  return {
+    calls,
+    list: () =>
+      entries.map((entry) => ({
+        name: entry.name,
+        description: entry.description ?? '',
+        impact: entry.impact,
+      })),
+    functions: () =>
+      entries.map((entry) => ({
+        name: entry.name,
+        description: entry.description ?? '',
+        parameters: { type: 'object', properties: {} },
+      })),
+    call: async (name, args, options) => {
+      calls.push({ name, args, options })
+      if (handler !== undefined) return handler(name, args, options)
+      return { ok: true, value: { changed: true }, content: [{ type: 'text', text: `${name} 完成` }] }
+    },
+  }
+}
+
+function createMemoryStorage(initial = {}) {
+  const values = new Map(Object.entries(initial))
+  return {
+    getItem(key) {
+      return values.has(key) ? values.get(key) : null
+    },
+    setItem(key, value) {
+      values.set(key, String(value))
+    },
+  }
+}
+
+/** 默认把 `/api/struct/state` 兜底与状态查询都关掉，测试不碰网络。 */
+const offlineFetch = () => Promise.reject(new Error('离线（测试不联网）'))
+
+function mountPanel(options = {}) {
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const panel = createAssistantPanel({
+    readStatus: async () => null,
+    fetch: offlineFetch,
+    ...options,
+  })
+  const unmount = panel.mount(container, {
+    workspaceId: null,
+    flash: () => {},
+    region: () => {
+      throw new Error('AI 面板没有声明区域')
+    },
+    setData: () => {},
+  })
+  return { document, container, panel, unmount }
+}
+
+/** 输入一条指令并提交，等异步链路跑完。 */
+async function sendCommand(form, input, text) {
+  input.value = text
+  form.dispatch('submit')
+  await flush()
+}
+
+const buttonIn = (root, act) =>
+  collectElements(root, (element) => element.dataset['act'] === act)[0]
+
+/* ────────────────────────────── 描述符 ────────────────────────────── */
+
+test('描述符：id 带命名空间、占 ai 槽位（不再占右栏第 5 个标签）', () => {
+  const panel = createAssistantPanel()
+  assert.equal(panel.id, 'bio-plugin-ai.assistant')
+  assert.match(panel.id, /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/)
+  assert.equal(panel.slot, 'ai')
+  assert.equal(panel.icon, '✦')
+})
+
+/* ────────────────────────────── 三段布局 ────────────────────────────── */
+
+test('布局：输入条（输入框 + 上下文 chip + / 提示）、提案卡、会话抽屉都在自己的容器里', async () => {
+  const { container } = mountPanel({
+    getTools: () => null,
+    resolveSource: () => ({
+      document: () => ({}),
+      result: () => ({ inputHash: '0ee938ff' }),
+      derivationFingerprint: 'v27',
+    }),
+    getWorkspace: () => ({ id: 'demo', name: '门式刚架' }),
+    getSelection: () => ({ kind: 'member', id: 2 }),
+    storage: createMemoryStorage(),
+  })
+  await flush()
+
+  const input = findByClass(container, 'bio-ai-input')[0]
+  assert.ok(input, '输入条里必须有自己的输入框')
+  assert.equal(input.placeholder, '用自然语言操作…')
+  assert.match(container.textContent, /\/ 指令/)
+
+  // 上下文 chip：工作区 / 选中 N 构件 / 固定单位 / 派生指纹
+  assert.match(container.textContent, /门式刚架/)
+  assert.match(container.textContent, /选中 1 构件/)
+  assert.match(container.textContent, /m·kN/)
+  assert.match(container.textContent, /派生 v27/)
+  assert.match(container.textContent, /0ee938ff/)
+
+  // 三段各自的容器
+  assert.equal(findByClass(container, 'bio-ai-assistant').length, 1)
+  assert.equal(findByClass(container, 'bio-ai-proposal').length, 1)
+  assert.equal(findByClass(container, 'bio-ai-drawer').length, 1)
+
+  // 没有工具时如实提示，不给假按钮
+  assert.match(container.textContent, /当前 profile 没有可调用的工具/)
+})
+
+/* ────────────────────────────── 提案卡 ────────────────────────────── */
+
+test('提案：变更工具只产生提案卡，不调用工具；取消后卡片消失、工具仍未被调用', async () => {
+  const tools = fakeTools([{ name: 'struct.update_member', impact: 'reversible' }])
+  const { chat } = scriptedChat([
+    callReply(toolCall('c1', 'struct.update_member', { memberId: 2, material: 'C40' })),
+    textReply('好的，已取消，没有改模型。'),
+  ])
+  const { container } = mountPanel({
+    chat,
+    getTools: () => tools,
+    storage: createMemoryStorage(),
+  })
+
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '把 2 号柱材料改成 C40')
+
+  const card = findByClass(container, 'bio-ai-proposal')[0]
+  assert.doesNotMatch(card.className, /is-hidden/, '提案事件后卡片必须出现')
+  assert.match(card.textContent, /待确认变更/)
+  assert.match(card.textContent, /构件 #2/)
+  assert.match(card.textContent, /inputHash 变化/)
+  assert.equal(tools.calls.length, 0, '提案阶段绝不能调用变更工具')
+
+  // 查看证据：展开模型发出的原始调用 JSON
+  card.dispatch('click') // 卡片本身不是按钮，不该有副作用
+  buttonIn(card, 'evidence').dispatch('click')
+  assert.doesNotMatch(
+    findByClass(card, 'bio-ai-proposal-evidence')[0].className,
+    /is-hidden/,
+    '查看证据应展开原始 JSON',
+  )
+  assert.match(findByTag(card, 'pre')[0].textContent, /struct\.update_member/)
+  assert.match(findByTag(card, 'pre')[0].textContent, /memberId/)
+
+  buttonIn(card, 'cancel').dispatch('click')
+  await flush()
+
+  assert.match(card.className, /is-hidden/, '取消后提案卡必须消失')
+  assert.equal(tools.calls.length, 0, '取消后仍然不能调用工具')
+  assert.match(container.textContent, /已取消，没有修改模型/)
+  assert.match(container.textContent, /好的，已取消，没有改模型。/)
+})
+
+test('提案：Enter（或应用按钮）才真正调用工具，并把结果写进对话', async () => {
+  const tools = fakeTools([{ name: 'struct.update_member', impact: 'reversible' }])
+  const { chat } = scriptedChat([
+    callReply(toolCall('c1', 'struct.update_member', { memberId: 2, material: 'C40' })),
+    textReply('已把 1 个构件的材料改为 C40。'),
+  ])
+  const { container, document } = mountPanel({
+    chat,
+    getTools: () => tools,
+    storage: createMemoryStorage(),
+  })
+
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '把 2 号柱材料改成 C40')
+  const card = findByClass(container, 'bio-ai-proposal')[0]
+  assert.doesNotMatch(card.className, /is-hidden/)
+
+  // 焦点不在输入框时 Enter = 应用
+  document.dispatch('keydown', { key: 'Enter', target: document.body })
+  await flush()
+
+  assert.equal(tools.calls.length, 1, '应用后才第一次调用变更工具')
+  assert.equal(tools.calls[0].name, 'struct.update_member')
+  assert.deepEqual(tools.calls[0].args, { memberId: 2, material: 'C40' })
+  assert.equal(tools.calls[0].options, undefined, '可逆变更不需要 confirmed 标志')
+  assert.match(card.className, /is-hidden/)
+  assert.match(container.textContent, /struct\.update_member/)
+  assert.match(container.textContent, /已把 1 个构件的材料改为 C40。/)
+})
+
+/* ────────────────────────────── 无工具 ────────────────────────────── */
+
+test('无工具：不调用模型，也不假装能算（no-tools 走同一条提示）', async () => {
+  const { chat, requests } = scriptedChat([textReply('不该被调用')])
+  const { container } = mountPanel({
+    chat,
+    getTools: () => null,
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '帮我算一下这条梁')
+
+  assert.equal(requests.length, 0, '没有工具时根本不该请求模型')
+  assert.match(container.textContent, /当前 profile 没有可调用的工具/)
+  assert.match(container.textContent, /不会假装能算/)
+})
+
+/* ────────────────────────────── 历史召回 ────────────────────────────── */
+
+test('历史：↑/↓ 在输入框为空时召回上一条/下一条命令（最多 50 条，跨挂载持久化）', async () => {
+  const storage = createMemoryStorage()
+  const tools = fakeTools([{ name: 'struct.query_result', impact: 'read' }])
+  const { chat } = scriptedChat([textReply('第一次完成'), textReply('第二次完成')])
+  const mounted = mountPanel({ chat, getTools: () => tools, storage })
+  const form = findByTag(mounted.container, 'form')[0]
+  const input = findByClass(mounted.container, 'bio-ai-input')[0]
+
+  await sendCommand(form, input, '第一条')
+  await sendCommand(form, input, '第二条')
+  input.value = ''
+
+  input.dispatch('keydown', { key: 'ArrowUp' })
+  assert.equal(input.value, '第二条')
+  input.dispatch('keydown', { key: 'ArrowUp' })
+  assert.equal(input.value, '第一条')
+  input.dispatch('keydown', { key: 'ArrowDown' })
+  assert.equal(input.value, '第二条')
+  input.dispatch('keydown', { key: 'ArrowDown' })
+  assert.equal(input.value, '', '越过最后一条回到召回前的空草稿')
+
+  // 卸载再挂载（同一份 storage）：历史还在，且没超过 50 条
+  mounted.unmount()
+  const remounted = mountPanel({ chat, getTools: () => tools, storage })
+  const inputAgain = findByClass(remounted.container, 'bio-ai-input')[0]
+  inputAgain.dispatch('keydown', { key: 'ArrowUp' })
+  assert.equal(inputAgain.value, '第二条')
+
+  const saved = JSON.parse(storage.getItem('bio-ai.command-history.v1'))
+  assert.deepEqual(saved, ['第一条', '第二条'])
+  assert.ok(saved.length <= 50)
+})
+
+/* ────────────────────────────── 键盘 ────────────────────────────── */
+
+test('键盘：/ 聚焦输入，Ctrl+L 展开抽屉并聚焦，Esc 收起抽屉', async () => {
+  const { container, document } = mountPanel({
+    getTools: () => null,
+    storage: createMemoryStorage(),
+  })
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const drawer = findByClass(container, 'bio-ai-drawer')[0]
+  assert.match(drawer.className, /is-hidden/)
+
+  document.dispatch('keydown', { key: '/', target: document.body })
+  assert.equal(document.activeElement, input, '/ 应聚焦输入框')
+
+  document.dispatch('keydown', { key: 'l', ctrlKey: true, target: input })
+  assert.doesNotMatch(drawer.className, /is-hidden/, 'Ctrl+L 应展开抽屉')
+  assert.equal(document.activeElement, input)
+
+  document.dispatch('keydown', { key: 'Escape', target: document.body })
+  assert.match(drawer.className, /is-hidden/, 'Esc 应收起抽屉')
+
+  // 焦点在输入框里时 `/` 正常输入，不被抢走
+  document.activeElement = input
+  const event = document.dispatch('keydown', { key: '/', target: input })
+  assert.equal(event.defaultPrevented, undefined, '输入框里的 / 不该被拦截')
+})
+
+/* ────────────────────────────── 卸载 ────────────────────────────── */
+
+test('卸载：移除自己创建的 DOM 与 document 监听（不把事件留给下一个面板）', async () => {
+  const { container, document, unmount } = mountPanel({
+    getTools: () => null,
+    storage: createMemoryStorage(),
+  })
+  assert.equal(container.childNodes.length, 1)
+  unmount()
+  assert.equal(container.childNodes.length, 0)
+
+  const event = { key: '/', target: document.body }
+  document.dispatch('keydown', event)
+  // 监听已解除：activeElement 不会被已卸载的面板改掉
+  assert.equal(document.activeElement, null)
+})
