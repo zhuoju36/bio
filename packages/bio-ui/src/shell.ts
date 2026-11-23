@@ -12,6 +12,7 @@ import type {
 import { LEGACY_PREFIX, normalizeNamespacedId } from './namespace.ts'
 import { createLocalStorageLayoutStore, createShellLayout } from './layout.ts'
 import type { ResizableSlotId, ShellLayout } from './layout.ts'
+import { closeAllDialogs, configureDialogs } from './dialog.ts'
 import { RegionRegistry } from './regions.ts'
 import { SHELL_STYLES } from './styles.ts'
 
@@ -175,6 +176,15 @@ export function createShell(options: ShellOptions): Shell {
     store: options.layoutStore ?? createLocalStorageLayoutStore(),
     ...(options.layoutKey !== undefined ? { key: options.layoutKey } : {}),
   })
+
+  /**
+   * 对话框宿主：挂在**外壳根节点**上。
+   *
+   * 两处都必须是外壳自己的：挂在外壳根上，弹窗里的控件才看得到 `--bio-*`
+   * 主题变量；共用一个 layout 实例，对话框坐标才和槽位尺寸写进同一个
+   * `bio-ui.layout.v1` 对象（两个实例会互相覆盖对方的字段）。
+   */
+  const disposeDialogHost = configureDialogs({ doc, container: root, layout })
 
   const shellEl = h('div', 'bio-shell')
 
@@ -1195,6 +1205,9 @@ export function createShell(options: ShellOptions): Shell {
     },
 
     destroy() {
+      // 对话框注册表是模块级的：外壳销毁时一并关掉，避免留下挂在已拆根节点上的窗口
+      closeAllDialogs()
+      disposeDialogHost()
       doc.removeEventListener('keydown', onKeyDown)
       unsubscribeLayout()
       for (const slot of Object.values(slots)) {
