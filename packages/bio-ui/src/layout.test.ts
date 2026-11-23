@@ -93,6 +93,7 @@ test('布局：持久化值损坏时退回默认布局并告警，不抛错', ()
     bottom: 148,
     collapsed: { left: false, right: false, bottom: false },
     collapsedSections: {},
+    dialogs: {},
   })
   assert.equal(warnings.length, 1)
 
@@ -215,4 +216,73 @@ test('布局：分区 key 为空时忽略并告警', () => {
   layout.setSectionCollapsed('', true)
   assert.deepEqual(layout.state.collapsedSections, {})
   assert.ok(warnings.some((message) => message.includes('分区 key 不能为空')))
+})
+
+// ── 对话框几何 ────────────────────────────────────────────────
+
+test('布局：对话框几何与槽位尺寸存在同一个 storage 对象里，刷新后恢复', () => {
+  const store = createMemoryLayoutStore()
+  const first = createShellLayout({ store })
+  first.setSize('left', 300)
+  first.setDialogGeometry('struct.section-define', { left: 120, top: 80, width: 760, height: 520 })
+  first.setDialogGeometry('struct.material-define', { left: -40, top: 0, width: 640, height: 480 })
+
+  const raw = store.get(LAYOUT_STORAGE_KEY)
+  assert.ok(raw !== null)
+  const persisted = JSON.parse(raw) as {
+    left: number
+    dialogs: Record<string, { left: number; top: number; width: number; height: number }>
+  }
+  assert.equal(persisted.left, 300, '槽位尺寸不能被对话框几何挤掉')
+  assert.deepEqual(persisted.dialogs['struct.section-define'], {
+    left: 120,
+    top: 80,
+    width: 760,
+    height: 520,
+  })
+
+  const second = createShellLayout({ store })
+  assert.equal(second.state.dialogs['struct.section-define']?.width, 760)
+  assert.equal(second.state.dialogs['struct.material-define']?.left, -40, '负坐标也要记住')
+})
+
+test('布局：畸形对话框几何逐项告警跳过，其它窗口照常恢复', () => {
+  const warnings: string[] = []
+  const state = parseLayoutState(
+    JSON.stringify({
+      dialogs: {
+        ok: { left: 10, top: 20, width: 640, height: 480 },
+        negativeSize: { left: 0, top: 0, width: -1, height: 480 },
+        nan: { left: NaN, top: 0, width: 640, height: 480 },
+        missing: { left: 0, top: 0 },
+        notObject: 'big',
+        '': { left: 0, top: 0, width: 640, height: 480 },
+      },
+    }),
+    (message) => warnings.push(message),
+  )
+
+  assert.deepEqual(state.dialogs['ok'], { left: 10, top: 20, width: 640, height: 480 })
+  assert.equal(state.dialogs['negativeSize'], undefined)
+  assert.equal(state.dialogs['missing'], undefined)
+  assert.equal(state.dialogs['notObject'], undefined)
+  assert.equal(state.dialogs[''], undefined)
+  assert.ok(warnings.length >= 5, `应逐项报告畸形对话框，实际：${warnings.join(' | ')}`)
+
+  // dialogs 整体不是对象：当作没存过
+  const arrayValue = parseLayoutState(JSON.stringify({ dialogs: ['x'] }), () => {})
+  assert.deepEqual(arrayValue.dialogs, {})
+})
+
+test('布局：setDialogGeometry 忽略空 id / 非有限值 / 非正宽高，不抛错', () => {
+  const warnings: string[] = []
+  const layout = createShellLayout({ warn: (message) => warnings.push(message) })
+  layout.setDialogGeometry('', { left: 0, top: 0, width: 640, height: 480 })
+  layout.setDialogGeometry('bad', { left: Number.NaN, top: 0, width: 640, height: 480 })
+  layout.setDialogGeometry('bad', { left: 0, top: 0, width: 0, height: 480 })
+  assert.deepEqual(layout.state.dialogs, {})
+  assert.ok(warnings.length >= 3, `应逐条告警，实际：${warnings.join(' | ')}`)
+
+  layout.setDialogGeometry('fine', { left: 0.4, top: 9.6, width: 300.5, height: 200.4 })
+  assert.deepEqual(layout.state.dialogs['fine'], { left: 0, top: 10, width: 301, height: 200 })
 })
