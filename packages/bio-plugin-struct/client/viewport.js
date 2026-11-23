@@ -36,8 +36,10 @@
 import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
+import { createWarnOnce, displacedPoint, displacementMismatch, rotationAt } from './deformation.js'
 import * as G from './geometry.js'
 import * as L from './loads.js'
+import { createViewportPanel } from './panel-meta.js'
 import {
   buildArrowRow,
   buildForceFlag,
@@ -79,13 +81,7 @@ function vec3(vector) {
   return new THREE.Vector3(vector[0], vector[1], vector[2])
 }
 
-export const viewportPanel = {
-  id: 'struct-viewport',
-  title: '结构视口',
-  slot: 'main',
-  order: 10,
-  icon: '◫',
-  mount(container) {
+export const viewportPanel = createViewportPanel(function mount(container) {
     // ── DOM 骨架 ─────────────────────────────────────────────
     const wrapper = document.createElement('div')
     wrapper.className = 'bio-viewport'
@@ -224,11 +220,28 @@ export const viewportPanel = {
     let extent = 6
     let cloudValues = null // { map: Map<number, number>, min, max } 或 null
     let pickables = []
-    const nodeById = new Map()
+    /**
+     * 结点坐标索引：id → `coords` 数组。
+     *
+     * **只存坐标、不存结点对象**（角点、支座锚点这些热路径只要坐标）。
+     * 名字写全 `coordsByNodeId` 是为了让"这里拿到的是坐标数组"一眼可见——
+     * 变形图曾经把这里当成结点对象去读 `.coords`，于是 `vec3(undefined)`
+     * 抛 TypeError（见 `rebuildDeformation` 处的注释）。
+     */
+    const coordsByNodeId = new Map()
+    /** 结点对象索引：id → 派生 IR 的结点（变形图同时需要 `id` 与 `coords`）。 */
+    const nodesByNodeId = new Map()
     let docMembers = new Map()
     let plateCornerCache = new Map()
     let loadEntries = []
     const notes = { model: [], loads: [], results: [] }
+
+    /**
+     * 同一原因只打一次 warning（去重规则在 `deformation.js` 里，Node 测试可覆盖）。
+     * 用户能看到的持久提示在画布左下角的问题清单里。
+     */
+    const warnOnce = createWarnOnce((message) => console.warn(`[bio-plugin-struct] ${message}`))
+
     let lastFitGeometry = null
 
     // ── 渲染循环（按需）────────────────────────────────────
@@ -305,9 +318,13 @@ export const viewportPanel = {
 
     // ── 数据索引 ───────────────────────────────────────────
     const indexNodes = () => {
-      nodeById.clear()
+      coordsByNodeId.clear()
+      nodesByNodeId.clear()
       for (const node of store.geometry?.nodes ?? []) {
-        if (Array.isArray(node?.coords)) nodeById.set(node.id, node.coords)
+        if (Array.isArray(node?.coords)) {
+          coordsByNodeId.set(node.id, node.coords)
+          nodesByNodeId.set(node.id, node)
+        }
       }
       docMembers = new Map()
       for (const member of store.document?.members ?? []) {
@@ -342,7 +359,7 @@ export const viewportPanel = {
       if (Array.isArray(documentCorners) && documentCorners.length >= 4) {
         corners = documentCorners.slice(0, 4).map((corner) => [corner[0], corner[1], corner[2]])
       } else if (Array.isArray(member?.nodeIds) && member.nodeIds.length >= 4) {
-        const points = member.nodeIds.slice(0, 4).map((nodeId) => nodeById.get(nodeId))
+        const points = member.nodeIds.slice(0, 4).map((nodeId) => coordsByNodeId.get(nodeId))
         if (points.every((point) => Array.isArray(point))) {
           corners = points.map((point) => [point[0], point[1], point[2]])
         }
@@ -609,7 +626,7 @@ export const viewportPanel = {
       // 支座：从结点向下画（墩/锥/滚轴/螺旋弹簧）。
       const unit = Math.max(0.16, Math.min(1.2, extent * 0.05))
       for (const restraint of geometry.restraints ?? []) {
-        const coords = nodeById.get(restraint?.node)
+        const coords = coordsByNodeId.get(restraint?.node)
         if (!Array.isArray(coords)) continue
         groups.restraints.add(buildSupportGroup(restraint, coords, unit, palette))
       }
@@ -896,32 +913,34 @@ export const viewportPanel = {
     }
 
     // ── 结果重建 ───────────────────────────────────────────
-    const displacedPoint = (node, displacements, dofs, factor) => {
-      const base = vec3(node.coords)
-      if (!Array.isArray(displacements) || displacements.length === 0) return base
-      const offset = (node.id - 1) * dofs
-      return new THREE.Vector3(
-        base.x + (displacements[offset] ?? 0) * factor,
-        base.y + (displacements[offset + 1] ?? 0) * factor,
-        base.z + (displacements[offset + 2] ?? 0) * factor,
-      )
-    }
-
-    const rotationAt = (node, displacements, dofs) => {
-      // 只有 6 自由度模型才有转角分量；dofs<6 时按 0 处理，否则会读到相邻结点的位移。
-      if (!Array.isArray(displacements) || dofs < 6) return new THREE.Vector3()
-      const offset = (node.id - 1) * dofs
-      return new THREE.Vector3(
-        displacements[offset + 3] ?? 0,
-        displacements[offset + 4] ?? 0,
-        displacements[offset + 5] ?? 0,
-      )
-    }
-
+    /**
+     * 变形图。
+     *
+     * 两条前置校验，任一失败就**整张不画**并把原因放进画布左下角的问题清单
+     * （`notes.results`），而不是抛异常：
+     *
+     *  1. `displacements.length === nodes.length * dofs`：不等说明 `/api/solve`
+     *     的位移与 `/api/state` 的结点不是同一份模型，按下标猜会画出别的模型；
+     *  2. 每个结点都能在 `nodesByNodeId` 里找到（`displacedPoint` 自己还会
+     *     跳过单点坏数据，并保证同一原因只 warning 一次）。
+     *
+     * **曾经的真 bug**：这里从 `nodeById` 取结点，而那张表存的是 `coords`
+     * 数组本身，于是 `vec3(node.coords)` 收到 `undefined`，在 `vec3` 里抛
+     * `TypeError: Cannot read properties of undefined (reading '0')`。
+     * 索引现在分成 `coordsByNodeId` / `nodesByNodeId` 两张表，名字写清楚
+     * 各自存什么，避免再被当成同一种东西。
+     */
     const rebuildDeformation = (caseResult) => {
       const geometry = store.geometry
       const dofs = store.solution?.dofs ?? 6
       const scale = store.scale
+      const nodes = geometry?.nodes ?? []
+      const mismatch = displacementMismatch(caseResult.displacements, nodes.length, dofs)
+      if (mismatch !== null) {
+        notes.results.push(`变形图不可用：${mismatch}`)
+        warnOnce(mismatch)
+        return
+      }
       for (const member of geometry?.members ?? []) {
         if (isPlateMember(member)) {
           const corners = cornersOf(member)
@@ -929,12 +948,18 @@ export const viewportPanel = {
           if (corners === null || nodeIds.length < 4) continue
           const points = []
           for (let index = 0; index < 4; index += 1) {
-            const node = nodeById.get(nodeIds[index])
-            if (node === undefined) {
+            const point = displacedPoint(
+              nodesByNodeId.get(nodeIds[index]),
+              caseResult.displacements,
+              dofs,
+              scale,
+              warnOnce,
+            )
+            if (point === undefined) {
               points.length = 0
               break
             }
-            points.push(displacedPoint(node, caseResult.displacements, dofs, scale))
+            points.push(new THREE.Vector3(...point))
           }
           if (points.length !== 4) continue
           const line = new THREE.Line(
@@ -945,21 +970,18 @@ export const viewportPanel = {
           groups.deformed.add(line)
           continue
         }
-        const node0 = nodeById.get(member.nodeIds?.[0])
-        const node1 = nodeById.get(member.nodeIds?.[1])
+        const node0 = nodesByNodeId.get(member.nodeIds?.[0])
+        const node1 = nodesByNodeId.get(member.nodeIds?.[1])
         if (node0 === undefined || node1 === undefined) continue
-        const p0 = displacedPoint(node0, caseResult.displacements, dofs, scale)
-        const p1 = displacedPoint(node1, caseResult.displacements, dofs, scale)
+        const p0 = displacedPoint(node0, caseResult.displacements, dofs, scale, warnOnce)
+        const p1 = displacedPoint(node1, caseResult.displacements, dofs, scale, warnOnce)
+        if (p0 === undefined || p1 === undefined) continue
         const length = new THREE.Vector3(...node0.coords).distanceTo(new THREE.Vector3(...node1.coords))
-        const m0 = rotationAt(node0, caseResult.displacements, dofs).multiplyScalar(length * scale)
-        const m1 = rotationAt(node1, caseResult.displacements, dofs).multiplyScalar(length * scale)
-        const points = G.hermiteCurvePoints(
-          [p0.x, p0.y, p0.z],
-          [p1.x, p1.y, p1.z],
-          [m0.x, m0.y, m0.z],
-          [m1.x, m1.y, m1.z],
-          24,
-        ).map((point) => new THREE.Vector3(...point))
+        const m0 = rotationAt(node0, caseResult.displacements, dofs).map((value) => value * length * scale)
+        const m1 = rotationAt(node1, caseResult.displacements, dofs).map((value) => value * length * scale)
+        const points = G.hermiteCurvePoints(p0, p1, m0, m1, 24).map(
+          (point) => new THREE.Vector3(...point),
+        )
         const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), palette.deformed)
         line.renderOrder = 999
         groups.deformed.add(line)
@@ -1390,17 +1412,29 @@ export const viewportPanel = {
       // 云图颜色是**烘焙进几何**的：换了工况/结果而仍处于应力视图时，
       // 必须重建模型才能换色（否则还是上一工况的颜色）。
       const needsCloudRepaint = cloud && (solutionChanged || caseChanged)
-      if (geometryChanged || documentChanged || inactiveChanged || cloudChanged || needsCloudRepaint) {
-        if (geometryChanged) indexNodes()
-        rebuildModel()
-        rebuildLoads()
-        rebuildResults()
-        updateSelection()
-      } else {
-        if (solutionChanged || caseChanged || scaleChanged || viewChanged) rebuildResults()
-        if (solutionChanged || caseChanged || loadsToggle || gravityToggle) rebuildLoads()
-        if (selectionChanged) updateSelection()
-        if (ghostToggle) updateVisibility()
+      //
+      // 单个渲染器异常不许拖垮 store：`store.emit` 已经有 per-subscriber 的
+      // try/catch，但异常一旦从 `sync` 里逃出去，本帧剩下的
+      // `renderNotes`/`requestRender` 就不执行，视口会停在半更新状态（旧变形
+      // 图还挂在场景里、连提示都不刷新）。所以在**viewport 内部**兜住：
+      // 把异常变成画布角落的一条提示，本次重建的其余部分照常收尾。
+      try {
+        if (geometryChanged || documentChanged || inactiveChanged || cloudChanged || needsCloudRepaint) {
+          if (geometryChanged) indexNodes()
+          rebuildModel()
+          rebuildLoads()
+          rebuildResults()
+          updateSelection()
+        } else {
+          if (solutionChanged || caseChanged || scaleChanged || viewChanged) rebuildResults()
+          if (solutionChanged || caseChanged || loadsToggle || gravityToggle) rebuildLoads()
+          if (selectionChanged) updateSelection()
+          if (ghostToggle) updateVisibility()
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        notes.results.push(`视口重建失败：${message}（其余面板不受影响，数据变化时会重试）`)
+        warnOnce(`视口重建异常：${message}`)
       }
       renderLegend()
       renderNotes()
@@ -1434,5 +1468,4 @@ export const viewportPanel = {
       renderer.domElement.remove()
       wrapper.remove()
     }
-  },
-}
+})
