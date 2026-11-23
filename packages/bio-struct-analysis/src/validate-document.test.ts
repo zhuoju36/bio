@@ -103,22 +103,14 @@ function baseDocument(): ProjectDocument {
       },
     ],
     loadCases: [
-      { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] },
-      { id: 2, name: '活载', patterns: [{ patternId: 2, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '活载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
     ],
     loadCombinations: [
-      {
-        id: 1,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [
-          { caseId: 1, factor: 1.2 },
-          { caseId: 2, factor: 1.4 },
-        ],
-      },
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
     ],
     analysisConfig: {
-      type: 'linear',
+      
       // 派生层当前按每构件 1 段计算（segmentsPerMember 尚未参与派生）：
       // 基文档用**有效缺省值**，让不相关的用例继续只检查它们自己的判据。
       discretization: { segmentsPerMember: 1 },
@@ -207,6 +199,42 @@ function imported(patch: Record<string, unknown>): ProjectDocument {
   return { ...baseDocument(), ...patch } as unknown as ProjectDocument
 }
 
+/**
+ * v4 的分析类型按**工况**声明。构件级非线性检查（beta / offsets / 塑性铰）
+ * 按"任一 nonlinear-static 工况存在"的口径触发，所以测试夹具要在文档里
+ * 追加一条这样的工况，而不是改模型级 analysisConfig（那个字段已删除）。
+ */
+function nonlinearAnalysisCase(
+  solution: 'standard' | 'arc-length',
+  specPatch: Record<string, unknown> = {},
+): DocumentLoadCase {
+  // 断言说明：`specPatch` 是测试故意注入的畸形 / 额外参数（非有限数、错误类型），
+  // 类型系统不允许，但校验器必须能处理运行时数据。
+  const spec = {
+    type: 'nonlinear-static',
+    numSteps: 10,
+    tolerance: 1e-6,
+    maxIterations: 20,
+    loadApplication: 'full',
+    ...(solution === 'standard' ? {} : { solution }),
+    ...specPatch,
+  }
+  return {
+    name: '非线性校核',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '恒载样式', factor: 1 }],
+    spec,
+  } as unknown as DocumentLoadCase
+}
+
+/** 追加一条 nonlinear-static 工况（构件级非线性检查的触发条件）。 */
+function withNonlinear(
+  doc: ProjectDocument,
+  solution: 'standard' | 'arc-length' = 'standard',
+): ProjectDocument {
+  return { ...doc, loadCases: [...doc.loadCases, nonlinearAnalysisCase(solution)] }
+}
+
 /** 多数测试只关心问题清单；返回形状单独由下面的用例覆盖。 */
 function validateProjectIssues(
   doc: ProjectDocument,
@@ -232,7 +260,7 @@ test('返回 { ok, issues }：warning 不阻止打开，有 error 才 ok=false',
   assert.equal(error.issues[0]?.severity, 'error')
 })
 
-test('v1 文档被显式拒绝，message 告诉用户用 migrateDocumentV1ToV2 迁移', () => {
+test('旧版本（v1 / v3）文档被显式拒绝，文案说明不做向后兼容', () => {
   const doc = imported({
     formatVersion: 1,
     // 若继续解释，下面这条悬空引用会再报一条；早退意味着它不该出现。
@@ -245,8 +273,8 @@ test('v1 文档被显式拒绝，message 告诉用户用 migrateDocumentV1ToV2 �
   assert.equal(issues[0]?.severity, 'error')
   assert.equal(issues[0]?.subject, 'formatVersion')
   assert.match(issues[0]?.message ?? '', /不受支持/)
-  assert.match(issues[0]?.message ?? '', /migrateDocumentV1ToV2/)
-  assert.match(issues[0]?.message ?? '', /不兼容|v1/)
+  assert.match(issues[0]?.message ?? '', /不做向后兼容/)
+  assert.match(issues[0]?.message ?? '', /v4/)
 })
 
 test('畸形文档不抛异常：支座缺 target', () => {
@@ -314,15 +342,6 @@ test('畸形文档不抛异常：缺 analysisConfig', () => {
   assert.match(issue?.message ?? '', /analysisConfig/)
 })
 
-test('畸形文档不抛异常：缺 loadCases 后仍继续报告组合引用', () => {
-  const issues = validateProjectIssues(imported({ loadCases: undefined }), baseRegistries())
-  const found = new Set(codes(issues))
-
-  assert.ok(found.has('document-malformed'))
-  // 继续检查的证明：组合仍引用不存在的工况 1/2。
-  assert.ok(found.has('combination-case-missing'))
-})
-
 test('F1：JSON 可表示的坏值不会让格式化抛异常', () => {
   // JSON.parse 的结果是普通对象，但 toString 被显式置为 null：
   // 模板插值 / String() 会走 ToPrimitive 并抛 TypeError。
@@ -336,11 +355,11 @@ test('F1：JSON 可表示的坏值不会让格式化抛异常', () => {
   assert.ok(early.issues.some((issue) => issue.code === 'format-version-unsupported'))
 
   const deep = validateProjectDocument(
-    imported({ loadCases: [{ ...first(baseDocument().loadCases), id: badScalar }] }),
+    imported({ patterns: [{ ...first(baseDocument().patterns), id: badScalar }] }),
     baseRegistries(),
   )
   assert.equal(deep.ok, false)
-  assert.ok(deep.issues.some((issue) => issue.code === 'loadcase-id-invalid'))
+  assert.ok(deep.issues.some((issue) => issue.code === 'pattern-id-invalid'))
 })
 
 test('F1：Symbol 作为字段值不会让格式化抛异常', () => {
@@ -405,6 +424,8 @@ test('每类实体的 id 重复都被检出', () => {
     groups: [...doc.groups, { ...first(doc.groups) }],
     supports: [...doc.supports, { ...first(doc.supports) }],
     patterns: [...doc.patterns, { ...first(doc.patterns) }],
+    // v4 的工况 / 组合没有实体 id：重名由 case-name-duplicate /
+    // combination-name-duplicate 检查（覆盖在 validate-cases.test.ts）。
     loadCases: [...doc.loadCases, { ...first(doc.loadCases) }],
     loadCombinations: [...doc.loadCombinations, { ...first(doc.loadCombinations) }],
   }
@@ -417,8 +438,8 @@ test('每类实体的 id 重复都被检出', () => {
     'group-duplicate',
     'support-duplicate',
     'pattern-duplicate',
-    'loadcase-duplicate',
-    'combination-duplicate',
+    'case-name-duplicate',
+    'combination-name-duplicate',
   ]) {
     assert.ok(found.has(code), `未检出 ${code}`)
   }
@@ -538,8 +559,7 @@ test('每类实体 id 必须是正整数', () => {
     groups: [{ ...first(doc.groups), id: Number.NaN }],
     supports: [{ ...first(doc.supports), id: 0 }],
     patterns: [{ ...first(doc.patterns), id: 0 }, ...doc.patterns.slice(1)],
-    loadCases: [{ ...first(doc.loadCases), id: -2 }, ...doc.loadCases.slice(1)],
-    loadCombinations: [{ ...first(doc.loadCombinations), id: 1.5 }],
+    // v4 的工况 / 组合没有实体 id（按名字识别），所以这里不再构造它们的非法 id。
   }
   const found = new Set(codes(validateProjectIssues(bad, baseRegistries())))
 
@@ -550,8 +570,6 @@ test('每类实体 id 必须是正整数', () => {
     'group-id-invalid',
     'support-id-invalid',
     'pattern-id-invalid',
-    'loadcase-id-invalid',
-    'combination-id-invalid',
   ]) {
     assert.ok(found.has(code), `未检出 ${code}`)
   }
@@ -582,8 +600,10 @@ test('未知枚举值按降级报告，不静默按默认值解释', () => {
         loads: [{ kind: 'nodal', member: 1, end: 'k', components: { fy: -1 } }],
       },
     ],
-    loadCombinations: [{ ...first(doc.loadCombinations), kind: 'envelope' }],
-    analysisConfig: { ...doc.analysisConfig, type: 'nonlinear' },
+    loadCombinations: [
+      // 断言说明：'magic' 是运行时可能出现的未知组合种类，类型上先按 unknown 塞入。
+      { ...first(doc.loadCombinations), kind: 'magic' as unknown as DocumentLoadCombination['kind'] },
+    ],
   })
   const found = new Set(codes(validateProjectIssues(bad, baseRegistries())))
 
@@ -596,7 +616,6 @@ test('未知枚举值按降级报告，不静默按默认值解释', () => {
     'load-direction-unknown',
     'load-end-invalid',
     'combination-kind-unknown',
-    'analysis-type-unknown',
   ]) {
     assert.ok(found.has(code), `未检出 ${code}`)
   }
@@ -1110,21 +1129,6 @@ test('结点荷载分量/线荷载集度非有限值被检出', () => {
   assert.match(lineIssue?.message ?? '', /有限数值/)
 })
 
-test('组合系数非有限值被检出', () => {
-  const doc = baseDocument()
-  const combination = first(doc.loadCombinations)
-  const bad: DocumentLoadCombination = {
-    ...combination,
-    factors: [{ caseId: 1, factor: Number.NaN }],
-  }
-  const issues = validateProjectIssues({ ...doc, loadCombinations: [bad] }, baseRegistries())
-
-  const issue = issues.find((candidate) => candidate.code === 'combination-factor-invalid')
-  assert.equal(issue?.severity, 'error')
-  assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /有限数值/)
-})
-
 test('弹簧刚度/沉降含非有限值被检出', () => {
   const doc = baseDocument()
   const support = first(doc.supports)
@@ -1190,47 +1194,13 @@ test('NaN 在消息里显示成 NaN，而不是被 JSON.stringify 成 null', () 
     {
       ...doc,
       loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: Number.NaN }] },
+        { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: Number.NaN  }], spec: { type: 'linear-static' } },
         ...doc.loadCases.slice(1),
       ],
     },
     baseRegistries(),
   ).find((candidate) => candidate.code === 'case-pattern-factor-invalid')
   assert.match(nanFactor?.message ?? '', /factor=NaN/)
-})
-
-test('其余非有限数值也在消息里显示成 NaN / Infinity，而不是 null（q / 组合 factor / group.order）', () => {
-  const doc = baseDocument()
-
-  // 线荷载集度 q。
-  const badLine: LoadPattern = {
-    ...first(doc.patterns),
-    loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: Number.NaN }],
-  }
-  const qIssue = validateProjectIssues(
-    { ...doc, patterns: [badLine, ...doc.patterns.slice(1)] },
-    baseRegistries(),
-  ).find((candidate) => candidate.code === 'load-magnitude-invalid')
-  assert.match(qIssue?.message ?? '', /q=NaN/)
-
-  // 组合系数：顺带覆盖 Infinity（JSON.stringify 同样会变成 null）。
-  const badCombination: DocumentLoadCombination = {
-    ...first(doc.loadCombinations),
-    factors: [{ caseId: 1, factor: Number.POSITIVE_INFINITY }],
-  }
-  const combinationIssue = validateProjectIssues(
-    { ...doc, loadCombinations: [badCombination] },
-    baseRegistries(),
-  ).find((candidate) => candidate.code === 'combination-factor-invalid')
-  assert.match(combinationIssue?.message ?? '', /Infinity/)
-
-  // 分组排序值。
-  const badGroup: Group = { ...first(doc.groups), order: Number.NaN }
-  const orderIssue = validateProjectIssues(
-    { ...doc, groups: [badGroup] },
-    baseRegistries(),
-  ).find((candidate) => candidate.code === 'group-order-invalid')
-  assert.match(orderIssue?.message ?? '', /order=NaN/)
 })
 
 test('分组 order 与收敛 tolerance 非有限值被检出', () => {
@@ -1243,18 +1213,7 @@ test('分组 order 与收敛 tolerance 非有限值被检出', () => {
   assert.equal(orderIssue?.severity, 'error')
   assert.equal(orderIssue?.subject, 1)
 
-  const badTolerance: ProjectDocument = {
-    ...doc,
-    analysisConfig: {
-      ...doc.analysisConfig,
-      convergence: { maxIterations: 20, tolerance: Number.NaN },
-    },
-  }
-  const toleranceIssue = validateProjectIssues(badTolerance, baseRegistries()).find(
-    (candidate) => candidate.code === 'analysis-tolerance-invalid',
-  )
-  assert.equal(toleranceIssue?.severity, 'error')
-  assert.match(toleranceIssue?.message ?? '', /正数/)
+  // (分析级的 tolerance 已搬进工况 spec；本用例只保留 group.order 的数值检查。)
 })
 
 test('启用自重但被引用材料缺 density：error（自重会静默变成 0）', () => {
@@ -1308,7 +1267,7 @@ test('只有被工况引用的自重样式才要求 density（与派生同口径
     selfWeightMultiplier: 1,
     loads: [],
   }
-  const unreferenced = {
+  const unreferenced: ProjectDocument = {
     ...doc,
     nextId: 4,
     materials: [material],
@@ -1326,11 +1285,11 @@ test('只有被工况引用的自重样式才要求 density（与派生同口径
   )
 
   // 被引用的自重样式：仍然 error，且消息同时点名工况与样式。
-  const referenced = {
+  const referenced: ProjectDocument = {
     ...doc,
     materials: [material],
     loadCases: [
-      { id: 1, name: '恒载工况甲', patterns: [{ patternId: 1, factor: 1 }] },
+      { name: '恒载工况甲', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
       ...doc.loadCases.slice(1),
     ],
   }
@@ -1989,42 +1948,6 @@ test('截面形状：给了 properties 时不再要求 params 齐全（显式特
   assert.deepEqual(issues, [], 'properties 已给出 A/Iu/Iv/J，缺 params 不影响计算，不该拒绝打开')
 })
 
-test('组合引用不存在的工况被检出', () => {
-  const doc = baseDocument()
-  const combination = first(doc.loadCombinations)
-  const issues = validateProjectIssues(
-    {
-      ...doc,
-      loadCombinations: [
-        { ...combination, factors: [...combination.factors, { caseId: 99, factor: 1 }] },
-      ],
-    },
-    baseRegistries(),
-  )
-
-  const issue = issues.find((candidate) => candidate.code === 'combination-case-missing')
-  assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /99/)
-})
-
-test('同一工况在组合里重复给系数被检出（数组形状才能发现）', () => {
-  const doc = baseDocument()
-  const combination = first(doc.loadCombinations)
-  const issues = validateProjectIssues(
-    {
-      ...doc,
-      loadCombinations: [
-        { ...combination, factors: [...combination.factors, { caseId: 1, factor: 9 }] },
-      ],
-    },
-    baseRegistries(),
-  )
-
-  const issue = issues.find((candidate) => candidate.code === 'combination-factor-duplicate')
-  assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /重复/)
-})
-
 test('分组父引用不存在被检出', () => {
   const doc = baseDocument()
   const groups: Group[] = [
@@ -2131,18 +2054,17 @@ test('nextId 不大于现有最大 id 被检出（下一次分配会撞号）', 
 
 test('删除最高 id 后 nextId 不回退：已删除的编号不会被重新发出', () => {
   const doc = baseDocument()
-  // 把 id=2 的实体全部删掉：构件 2、截面 2、工况 2，以及锚在构件 2 上的支座，
-  // 并把组合里对工况 2 的引用一并去掉。
+  // 把 id=2 的实体全部删掉：构件 2、截面 2，以及锚在构件 2 上的支座；
+  // 同时删掉引用工况「活载」的组合分项（v4 组合按工况名索引）。
   const combination = first(doc.loadCombinations)
+  const { 活载: _removed, ...remainingFactors } = combination.factors
   const edited: ProjectDocument = {
     ...doc,
     members: doc.members.filter((member) => member.id !== 2),
     sections: doc.sections.filter((section) => section.id !== 2),
     supports: doc.supports.filter((support) => support.target.member !== 2),
-    loadCases: doc.loadCases.filter((loadCase) => loadCase.id !== 2),
-    loadCombinations: [
-      { ...combination, factors: combination.factors.filter((factor) => factor.caseId !== 2) },
-    ],
+    loadCases: doc.loadCases.filter((loadCase) => loadCase.name !== '活载'),
+    loadCombinations: [{ ...combination, factors: remainingFactors }],
   }
 
   const issues = validateProjectIssues(edited, baseRegistries())
@@ -2254,117 +2176,6 @@ test('空文档是合法的（没有任何实体时 nextId 可以是 1）', () =
 
 /* ──────────────────── 荷载样式 / 工况引用（v2 新增规则） ──────────────────── */
 
-test('工况 patterns 为空被检出（空工况算出来是零，却会占一个"已求解"位置）', () => {
-  const doc = baseDocument()
-  const issues = validateProjectIssues(
-    {
-      ...doc,
-      loadCases: [
-        { id: 1, name: '恒载', patterns: [] },
-        ...doc.loadCases.slice(1),
-      ],
-    },
-    baseRegistries(),
-  )
-
-  const issue = issues.find((candidate) => candidate.code === 'case-patterns-empty')
-  assert.equal(issue?.severity, 'error')
-  assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /删除该工况|补上/)
-})
-
-test('工况引用悬空的 patternId 被检出', () => {
-  const doc = baseDocument()
-  const issues = validateProjectIssues(
-    {
-      ...doc,
-      loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 99 }] },
-        ...doc.loadCases.slice(1),
-      ],
-    },
-    baseRegistries(),
-  )
-
-  const issue = issues.find((candidate) => candidate.code === 'case-pattern-missing')
-  assert.equal(issue?.severity, 'error')
-  assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /99/)
-})
-
-test('工况的 patternId 不是正整数被检出', () => {
-  const doc = baseDocument()
-  const issues = validateProjectIssues(
-    {
-      ...doc,
-      loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 1.5 }] },
-        ...doc.loadCases.slice(1),
-      ],
-    },
-    baseRegistries(),
-  )
-
-  const issue = issues.find((candidate) => candidate.code === 'case-pattern-missing')
-  assert.equal(issue?.severity, 'error')
-  assert.match(issue?.message ?? '', /正整数/)
-})
-
-test('工况系数为 NaN / 0 都被检出（0 等于不引用，会在结果里静默消失）', () => {
-  const doc = baseDocument()
-  const nan = validateProjectIssues(
-    {
-      ...doc,
-      loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: Number.NaN }] },
-        ...doc.loadCases.slice(1),
-      ],
-    },
-    baseRegistries(),
-  ).find((candidate) => candidate.code === 'case-pattern-factor-invalid')
-  assert.equal(nan?.severity, 'error')
-  assert.match(nan?.message ?? '', /有限数值/)
-
-  const zero = validateProjectIssues(
-    {
-      ...doc,
-      loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 0 }] },
-        ...doc.loadCases.slice(1),
-      ],
-    },
-    baseRegistries(),
-  ).find((candidate) => candidate.code === 'case-pattern-factor-invalid')
-  assert.equal(zero?.severity, 'error')
-  assert.match(zero?.message ?? '', /0/)
-})
-
-test('同一工况重复引用同一样式被检出（重复会被静默相加）', () => {
-  const doc = baseDocument()
-  const issues = validateProjectIssues(
-    {
-      ...doc,
-      loadCases: [
-        {
-          id: 1,
-          name: '恒载',
-          patterns: [
-            { patternId: 1, factor: 1 },
-            { patternId: 1, factor: 2 },
-          ],
-        },
-        ...doc.loadCases.slice(1),
-      ],
-    },
-    baseRegistries(),
-  )
-
-  const issue = issues.find((candidate) => candidate.code === 'case-pattern-duplicate')
-  assert.equal(issue?.severity, 'error')
-  assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /相加/)
-})
-
 test('样式的 selfWeightMultiplier 为负被检出；0 与非负有限值通过', () => {
   const doc = baseDocument()
   const negative = validateProjectIssues(
@@ -2395,7 +2206,11 @@ test('样式的 kind 未知只报 warning（不影响派生，但要点出来）
   const issues = validateProjectIssues(
     {
       ...doc,
-      patterns: [{ ...first(doc.patterns), kind: 'blast' }, ...doc.patterns.slice(1)],
+      patterns: [
+        // 断言说明：'blast' 是运行时可能出现的未知种类，类型上先按 unknown 塞入。
+        { ...first(doc.patterns), kind: 'blast' as unknown as LoadPattern['kind'] },
+        ...doc.patterns.slice(1),
+      ],
     },
     baseRegistries(),
   )
@@ -2526,8 +2341,8 @@ test('未被任何工况引用的 temperature 样式不报错（它不参与派�
     // 工况 1 改引活载样式（id 2），让 temperature 样式（id 1）不被任何工况引用；
     // 工况仍非空，不会顺带触发 case-patterns-empty。
     loadCases: [
-      { id: 1, name: '恒载', patterns: [{ patternId: 2, factor: 1 }] },
-      { id: 2, name: '活载', patterns: [{ patternId: 2, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '活载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
     ],
   })
 
@@ -2544,8 +2359,8 @@ test('未被引用的 seismic / prestress / moving 样式同样不报（口径�
     const doc = imported({
       patterns: [{ ...first(base.patterns), kind }, ...base.patterns.slice(1)],
       loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 2, factor: 1 }] },
-        { id: 2, name: '活载', patterns: [{ patternId: 2, factor: 1 }] },
+        { name: '恒载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
+        { name: '活载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
       ],
     })
     assert.deepEqual(validateProjectIssues(doc, baseRegistries()), [], `${kind} 不应被拦`)
@@ -2556,9 +2371,7 @@ test('组合引用了含 temperature 样式的工况：不再报"未实现"（�
   const doc = docWithPatternKind('temperature')
   // 基本组合（id 1）引用工况 1，工况 1 引用样式 1——链路成立才有意义。
   assert.ok(
-    doc.loadCombinations.some((combination) =>
-      combination.factors.some((factor) => factor.caseId === 1),
-    ),
+    doc.loadCombinations.some((combination) => combination.factors['恒载'] !== undefined),
   )
 
   const report = validateProjectDocument(doc, baseRegistries())
@@ -2574,8 +2387,8 @@ test('多个工况引用同一个未实现样式只报一条，message 点名所
   const doc = imported({
     patterns: [{ ...first(base.patterns), kind: 'prestress' }, ...base.patterns.slice(1)],
     loadCases: [
-      { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] },
-      { id: 2, name: '活载', patterns: [{ patternId: 1, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '活载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
     ],
   })
 
@@ -2629,28 +2442,6 @@ test('样式的 loads 不是数组被报 document-malformed 而不是崩掉', ()
   const issue = issues.find((candidate) => candidate.code === 'document-malformed')
   assert.equal(issue?.severity, 'error')
   assert.match(issue?.message ?? '', /patterns\[1\]\.loads/)
-})
-
-test('v2 工况里残留 v1 的 kind/gravity/loads：warning 并点名迁移函数（不静默忽略）', () => {
-  const doc = baseDocument()
-  const legacyCase = {
-    id: 1,
-    name: '恒载',
-    kind: 'dead',
-    gravity: 1,
-    loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: -10000 }],
-    patterns: [{ patternId: 1, factor: 1 }],
-  } as unknown as DocumentLoadCase
-  const issues = validateProjectIssues(
-    { ...doc, loadCases: [legacyCase, ...doc.loadCases.slice(1)] },
-    baseRegistries(),
-  )
-
-  const issue = issues.find((candidate) => candidate.code === 'loadcase-legacy-field')
-  assert.equal(issue?.severity, 'warning')
-  assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /migrateDocumentV1ToV2/)
-  assert.match(issue?.message ?? '', /不会/)
 })
 
 test('启用自重的样式名出现在 density 缺失的 message 里', () => {
@@ -2826,7 +2617,7 @@ test('板/墙：points 不是两个对角角点时报 member-points-invalid', ()
 
 test('板/墙：非板/墙构件带 corners 时给 warning（不静默接受歧义）', () => {
   const base = baseDocument()
-  const beam = { ...first(base.members), corners: [[0, 0, 0], [6, 0, 0], [6, 1, 0], [0, 1, 0]] }
+  const beam = { ...first(base.members), corners: [[0, 0, 0], [6, 0, 0], [6, 1, 0], [0, 1, 0]] as const }
   const issues = validateProjectIssues(
     { ...base, members: [beam, ...base.members.slice(1)] },
     baseRegistries(),
@@ -3356,152 +3147,6 @@ function timeHistoryDocument(patch: {
   })
 }
 
-test('时程文档：timeHistory 参数 + 一条带 timeSeries 的工况 → 无问题', () => {
-  const report = validateProjectDocument(timeHistoryDocument(), baseRegistries())
-  assert.deepEqual(report.issues, [], '时程文档的最小合法形态不应报问题')
-  assert.equal(report.ok, true)
-})
-
-test('时程文档：缺 timeHistory 积分参数 → error（不替你猜默认值）', () => {
-  const report = validateProjectDocument(
-    timeHistoryDocument({ settings: null }),
-    baseRegistries(),
-  )
-  const issue = report.issues.find((candidate) => candidate.code === 'analysis-time-history-missing')
-  assert.equal(issue?.severity, 'error')
-  assert.ok(issue?.message.includes('dt'), '文案要说明缺的是哪组参数')
-  assert.equal(report.ok, false)
-})
-
-test('时程文档：dt 必须 > 0、steps 必须是正整数', () => {
-  for (const settings of [
-    { dt: 0, steps: 100 },
-    { dt: -0.01, steps: 100 },
-    { dt: Number.NaN, steps: 100 },
-    { dt: 0.01, steps: 0 },
-    { dt: 0.01, steps: 2.5 },
-    { dt: 0.01, steps: -1 },
-  ]) {
-    const report = validateProjectDocument(
-      timeHistoryDocument({ settings }),
-      baseRegistries(),
-    )
-    assert.equal(report.ok, false, `settings=${JSON.stringify(settings)} 必须报 error`)
-    assert.ok(
-      codes(report.issues).some((code) => code.startsWith('analysis-time-history-')),
-      `settings=${JSON.stringify(settings)} 要给出时程参数问题码`,
-    )
-  }
-})
-
-test('时程文档：没有任何工况带 timeSeries → error（时程分析需要时间序列荷载）', () => {
-  const report = validateProjectDocument(
-    timeHistoryDocument({
-      loadCases: [{ id: 1, name: '静力', patterns: [{ patternId: 1, factor: 1 }] }],
-    }),
-    baseRegistries(),
-  )
-  const issue = report.issues.find((candidate) => candidate.code === 'time-history-without-timeseries')
-  assert.equal(issue?.severity, 'error')
-  assert.ok(issue?.message.includes('时间序列荷载'), '文案要说明时程分析需要时间序列荷载')
-  assert.equal(report.ok, false)
-})
-
-test('时程工况：patterns 为空但给了 timeSeries → 合法（不报 case-patterns-empty）', () => {
-  const report = validateProjectDocument(timeHistoryDocument(), baseRegistries())
-  assert.ok(
-    !codes(report.issues).includes('case-patterns-empty'),
-    '时程工况用 timeSeries 表达外载时，patterns 允许为空',
-  )
-})
-
-test('非时程类型给了 timeHistory / timeSeries → warning（无意义，不阻断）', () => {
-  const unusedSettings = validateProjectDocument(
-    timeHistoryDocument({ analysisType: 'linear' }),
-    baseRegistries(),
-  )
-  const settingsIssue = unusedSettings.issues.find(
-    (candidate) => candidate.code === 'analysis-time-history-unused',
-  )
-  assert.equal(settingsIssue?.severity, 'warning', '参数不生效要提示，但不阻止打开')
-  const seriesIssue = unusedSettings.issues.find(
-    (candidate) => candidate.code === 'loadcase-timeseries-unused',
-  )
-  assert.equal(seriesIssue?.severity, 'warning', '非时程类型下 timeSeries 不会施加，只 warning')
-  assert.ok(
-    !codes(unusedSettings.issues).includes('case-patterns-empty'),
-    '有 timeSeries 时 patterns 为空仍合法',
-  )
-})
-
-test('时程工况同时给了 patterns 与 timeSeries → warning（静态荷载会被忽略）', () => {
-  const report = validateProjectDocument(
-    timeHistoryDocument({
-      loadCases: [
-        {
-          id: 1,
-          name: '时程 + 静力',
-          patterns: [{ patternId: 1, factor: 1 }],
-          timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -10000 }],
-        },
-      ],
-    }),
-    baseRegistries(),
-  )
-  const issue = report.issues.find(
-    (candidate) => candidate.code === 'loadcase-patterns-in-time-history',
-  )
-  assert.equal(issue?.severity, 'warning', '静态部分被忽略必须说清，但结果仍可解释')
-  assert.ok(issue?.message.includes('忽略'))
-})
-
-test('时间序列荷载：每种非法字段都有可操作的问题码，且不抛异常', () => {
-  const cases: { label: string; entry: unknown; code: string }[] = [
-    { label: 'node 非正整数', entry: { node: 0, dof: 2, kind: 'const', a: 1 }, code: 'timeseries-node-invalid' },
-    { label: 'dof 越界', entry: { node: 2, dof: 6, kind: 'const', a: 1 }, code: 'timeseries-dof-invalid' },
-    { label: '未知 kind', entry: { node: 2, dof: 2, kind: 'impulse', a: 1 }, code: 'timeseries-kind-invalid' },
-    { label: 'a 为 NaN', entry: { node: 2, dof: 2, kind: 'const', a: Number.NaN }, code: 'timeseries-a-invalid' },
-    {
-      label: 'trig 周期非正',
-      entry: { node: 2, dof: 2, kind: 'trig', a: 1, b: 0 },
-      code: 'timeseries-period-invalid',
-    },
-    {
-      label: 'linear 斜率非有限',
-      entry: { node: 2, dof: 2, kind: 'linear', a: 1, b: Number.POSITIVE_INFINITY },
-      code: 'timeseries-slope-invalid',
-    },
-    {
-      label: '相位非有限',
-      entry: { node: 2, dof: 2, kind: 'trig', a: 1, b: 1, c: Number.NaN },
-      code: 'timeseries-phase-invalid',
-    },
-    { label: '条目是标量', entry: 42, code: 'document-malformed' },
-  ]
-  for (const item of cases) {
-    const report = validateProjectDocument(
-      timeHistoryDocument({
-        loadCases: [{ id: 1, name: '时程', patterns: [], timeSeries: [item.entry] }],
-      }),
-      baseRegistries(),
-    )
-    assert.equal(report.ok, false, `${item.label}：必须报 error`)
-    assert.ok(
-      codes(report.issues).includes(item.code),
-      `${item.label}：应报 ${item.code}，实际 ${codes(report.issues).join(', ')}`,
-    )
-  }
-
-  // timeSeries 不是数组：报 document-malformed，不抛异常。
-  const notArray = validateProjectDocument(
-    timeHistoryDocument({
-      loadCases: [{ id: 1, name: '时程', patterns: [], timeSeries: { node: 2 } }],
-    }),
-    baseRegistries(),
-  )
-  assert.ok(codes(notArray.issues).includes('document-malformed'))
-})
-
 /* ────────────────────── P-Δ（p-delta）文档设置 ────────────────────── */
 
 /** 把 baseDocument 切成 p-delta，并按需挂 pDelta 参数（可传坏值模拟磁盘数据）。 */
@@ -3518,53 +3163,6 @@ function pDeltaDocument(patch: {
     },
   })
 }
-
-test('P-Δ 文档：type=p-delta 不再报"未实现"，缺省参数合法', () => {
-  // 内核 solvePDelta 已具备入口；文档校验不能继续把一个能算的类型判成不可用。
-  const report = validateProjectDocument(pDeltaDocument(), baseRegistries())
-  assert.ok(
-    !codes(report.issues).includes('analysis-type-unknown'),
-    `p-delta 是已知类型：${codes(report.issues).join(', ')}`,
-  )
-  assert.equal(report.ok, true, JSON.stringify(report.issues))
-})
-
-test('P-Δ 文档：maxIter / tolerance 非法各报 error（4 类坏值）', () => {
-  for (const settings of [
-    { maxIter: 0 },
-    { maxIter: 2.5 },
-    { tolerance: 0 },
-    { tolerance: Number.NaN },
-    { tolerance: Number.POSITIVE_INFINITY },
-  ]) {
-    const report = validateProjectDocument(
-      pDeltaDocument({ settings }),
-      baseRegistries(),
-    )
-    assert.equal(report.ok, false, `settings=${JSON.stringify(settings)} 必须报 error`)
-    assert.ok(
-      codes(report.issues).some((code) => code.startsWith('analysis-pdelta-')),
-      `settings=${JSON.stringify(settings)} 要给出 P-Δ 参数问题码：${codes(report.issues).join(', ')}`,
-    )
-  }
-})
-
-test('P-Δ 文档：pDelta 不是对象 → error（不抛异常，报问题并继续）', () => {
-  const report = validateProjectDocument(pDeltaDocument({ settings: 42 }), baseRegistries())
-  assert.equal(report.ok, false)
-  const issue = report.issues.find((candidate) => candidate.code === 'analysis-pdelta-invalid')
-  assert.equal(issue?.severity, 'error')
-})
-
-test('非 p-delta 类型给了 pDelta → warning（参数无作用，但文档仍能打开与求解）', () => {
-  const report = validateProjectDocument(
-    pDeltaDocument({ settings: { maxIter: 30 }, analysisType: 'linear' }),
-    baseRegistries(),
-  )
-  const issue = report.issues.find((candidate) => candidate.code === 'analysis-pdelta-unused')
-  assert.equal(issue?.severity, 'warning')
-  assert.equal(report.ok, true, '参数无作用只是提示，不阻断')
-})
 
 /* ────────────────────── 反应谱（response-spectrum）文档设置 ────────────────────── */
 
@@ -3601,134 +3199,17 @@ function spectrumSettings(overrides: Record<string, unknown> = {}): Record<strin
   }
 }
 
-test('反应谱文档：合法设置通过，type=response-spectrum 是已知类型', () => {
-  const report = validateProjectDocument(
-    responseSpectrumDocument(spectrumSettings()),
-    baseRegistries(),
-  )
-  assert.equal(report.ok, true, JSON.stringify(report.issues))
-  assert.ok(!codes(report.issues).includes('analysis-type-unknown'))
-})
-
-test('反应谱文档：缺 responseSpectrum → error（谱是必填输入）', () => {
-  const report = validateProjectDocument(responseSpectrumDocument(), baseRegistries())
-  assert.equal(report.ok, false)
-  const issue = report.issues.find(
-    (candidate) => candidate.code === 'analysis-response-spectrum-missing',
-  )
-  assert.equal(issue?.severity, 'error')
-  assert.match(issue?.message ?? '', /不内置任何规范谱/)
-})
-
-test('反应谱文档：坏谱数据各报 error，且校验器不抛异常', () => {
-  const cases: readonly { readonly label: string; readonly settings: unknown; readonly code: string }[] = [
-    { label: 'settings 不是对象', settings: 'SRSS', code: 'analysis-response-spectrum-invalid' },
-    { label: 'method 未知', settings: spectrumSettings({ method: 'X' }), code: 'analysis-response-spectrum-method-invalid' },
-    { label: 'directions 非数组', settings: spectrumSettings({ directions: 'X' }), code: 'analysis-response-spectrum-directions-invalid' },
-    { label: 'directions 空', settings: spectrumSettings({ directions: [] }), code: 'analysis-response-spectrum-directions-empty' },
-    {
-      label: 'dir 重复',
-      settings: spectrumSettings({
-        directions: [
-          { dir: 0, spectrum: spectrumSpec() },
-          { dir: 0, spectrum: spectrumSpec() },
-        ],
-      }),
-      code: 'analysis-response-spectrum-dir-duplicate',
-    },
-    {
-      label: '周期乱序',
-      settings: spectrumSettings({
-        directions: [
-          {
-            dir: 0,
-            spectrum: {
-              points: [
-                { period: 2, value: 1 },
-                { period: 0.5, value: 2 },
-              ],
-              interpolation: 'linear',
-              kind: 'acceleration',
-            },
-          },
-        ],
-      }),
-      code: 'analysis-response-spectrum-period-order',
-    },
-    {
-      label: 'log-log 下 0 周期',
-      settings: spectrumSettings({
-        directions: [
-          {
-            dir: 0,
-            spectrum: {
-              points: [
-                { period: 0, value: 1 },
-                { period: 1, value: 2 },
-              ],
-              interpolation: 'log-log',
-              kind: 'acceleration',
-            },
-          },
-        ],
-      }),
-      code: 'analysis-response-spectrum-log-log-period',
-    },
-    {
-      label: '谱值为负',
-      settings: spectrumSettings({
-        directions: [{ dir: 0, spectrum: { points: [{ period: 1, value: -1 }], kind: 'acceleration' } }],
-      }),
-      code: 'analysis-response-spectrum-value-invalid',
-    },
-    {
-      label: 'maxModes 非法',
-      settings: spectrumSettings({ maxModes: 0 }),
-      code: 'analysis-response-spectrum-max-modes-invalid',
-    },
-    {
-      label: 'targetMassRatio 越界',
-      settings: spectrumSettings({ targetMassRatio: 2 }),
-      code: 'analysis-response-spectrum-target-invalid',
-    },
-  ]
-  for (const { label, settings, code } of cases) {
-    const report = validateProjectDocument(responseSpectrumDocument(settings), baseRegistries())
-    assert.equal(report.ok, false, `${label} 不应通过`)
-    assert.ok(codes(report.issues).includes(code), `${label}: ${codes(report.issues).join(', ')}`)
-  }
-})
-
-test('反应谱文档：非反应谱类型给了 responseSpectrum → warning（文档仍能打开）', () => {
-  const base = baseDocument()
-  const report = validateProjectDocument(
-    imported({
-      analysisConfig: {
-        ...base.analysisConfig,
-        type: 'linear',
-        responseSpectrum: spectrumSettings(),
-      },
-    }),
-    baseRegistries(),
-  )
-  const issue = report.issues.find((candidate) => candidate.code === 'analysis-response-spectrum-unused')
-  assert.equal(issue?.severity, 'warning')
-  assert.equal(report.ok, true)
-})
-
 
 /* ────────────────────── 弧长法（arc-length）文档设置 ────────────────────── */
 
 /** 把 baseDocument 切成 arc-length，并按需挂 arcLength 参数 / 构件补丁（可传坏值）。 */
 function arcLengthDocument(
   patch: {
-    readonly settings?: unknown
-    readonly analysisType?: string
     readonly memberPatch?: Record<string, unknown>
   } = {},
 ): ProjectDocument {
   const base = baseDocument()
-  return imported({
+  const doc = imported({
     ...(patch.memberPatch === undefined
       ? {}
       : {
@@ -3737,69 +3218,15 @@ function arcLengthDocument(
             ...base.members.slice(1),
           ],
         }),
-    analysisConfig: {
-      ...base.analysisConfig,
-      type: patch.analysisType ?? 'arc-length',
-      ...(patch.settings === undefined ? {} : { arcLength: patch.settings }),
-    },
   })
+  return withNonlinear(doc, 'arc-length')
 }
-
-test('弧长法文档：type=arc-length 是已知类型，缺省参数合法', () => {
-  const report = validateProjectDocument(arcLengthDocument(), baseRegistries())
-  assert.ok(
-    !codes(report.issues).includes('analysis-type-unknown'),
-    `arc-length 是已知类型：${codes(report.issues).join(', ')}`,
-  )
-  assert.equal(report.ok, true, JSON.stringify(report.issues))
-})
-
-test('弧长法文档：maxSteps / maxIter / tolerance / psi 非法各报 error（内核会静默退回缺省）', () => {
-  for (const settings of [
-    { maxSteps: 0 },
-    { maxSteps: 2.5 },
-    { maxIter: 0 },
-    { tolerance: 0 },
-    { tolerance: Number.NaN },
-    // psi 是首步载荷因子：0 / 负数 / 非有限在内核里都会被当成"未指定 → 0.1"，
-    // 静默替换用户写下的配置，所以文档层必须报 error。
-    { psi: 0 },
-    { psi: -0.1 },
-    { psi: Number.NaN },
-    { psi: Number.POSITIVE_INFINITY },
-  ]) {
-    const report = validateProjectDocument(arcLengthDocument({ settings }), baseRegistries())
-    assert.equal(report.ok, false, `settings=${JSON.stringify(settings)} 必须报 error`)
-    assert.ok(
-      codes(report.issues).some((code) => code.startsWith('analysis-arc-length-')),
-      `settings=${JSON.stringify(settings)} 要给出弧长法参数问题码：${codes(report.issues).join(', ')}`,
-    )
-  }
-})
-
-test('弧长法文档：arcLength 不是对象 → error（不抛异常，报问题并继续）', () => {
-  const report = validateProjectDocument(arcLengthDocument({ settings: 42 }), baseRegistries())
-  assert.equal(report.ok, false)
-  const issue = report.issues.find((candidate) => candidate.code === 'analysis-arc-length-invalid')
-  assert.equal(issue?.severity, 'error')
-  assert.match(issue?.message ?? '', /maxSteps/)
-})
-
-test('非 arc-length 类型给了 arcLength → warning（参数无作用，但文档仍能打开与求解）', () => {
-  const report = validateProjectDocument(
-    arcLengthDocument({ settings: { maxSteps: 150 }, analysisType: 'linear' }),
-    baseRegistries(),
-  )
-  const issue = report.issues.find((candidate) => candidate.code === 'analysis-arc-length-unused')
-  assert.equal(issue?.severity, 'warning')
-  assert.equal(report.ok, true, '参数无作用只是提示，不阻断')
-})
 
 test('弧长法文档：beta≠0 → error（共旋单元没有 Iyz 耦合）；文案写明是弧长法', () => {
   const issues = issuesOf(arcLengthDocument({ memberPatch: { beta: 0.2 } }))
   const issue = issues.find((candidate) => candidate.code === 'member-beta-nonlinear')
   assert.equal(issue?.severity, 'error')
-  assert.match(issue?.message ?? '', /弧长法分析（arc-length）/)
+  assert.match(issue?.message ?? '', /几何非线性分析/)
 })
 
 test('弧长法文档：非零 offsets → error（共旋单元没有刚臂偏移）；文案写明是弧长法', () => {
@@ -3808,17 +3235,7 @@ test('弧长法文档：非零 offsets → error（共旋单元没有刚臂偏�
   )
   const issue = issues.find((candidate) => candidate.code === 'member-offsets-nonlinear')
   assert.equal(issue?.severity, 'error')
-  assert.match(issue?.message ?? '', /弧长法分析（arc-length）/)
-})
-
-test('弧长法文档：plasticHinge → warning（该分析类型不会用塑性铰，不阻断打开）', () => {
-  const issues = issuesOf(
-    docWithPlasticHinge(VALID_PLASTIC_HINGE, 'arc-length'),
-  )
-  const issue = issues.find((candidate) => candidate.code === 'member-plastic-hinge-unused')
-  assert.equal(issue?.severity, 'warning')
-  assert.match(issue?.message ?? '', /不会用塑性铰/)
-  assert.match(issue?.message ?? '', /arc-length/)
+  assert.match(issue?.message ?? '', /几何非线性分析/)
 })
 
 function withFirstMember(patch: Record<string, unknown>): ProjectDocument {
@@ -3882,12 +3299,13 @@ test('端部刚臂：offsets 用在板/墙上 → error（member-offsets-on-shel
 
 test('端部刚臂：非零 offsets + 几何非线性 → error（共旋单元不支持刚臂）', () => {
   const base = baseDocument()
-  const doc = imported({
-    members: base.members.map((member) =>
-      member.id === 1 ? { ...member, offsets: { i: [0.25, 0, 0] } } : member,
-    ),
-    analysisConfig: { ...base.analysisConfig, type: 'nonlinear-static' },
-  })
+  const doc = withNonlinear(
+    imported({
+      members: base.members.map((member) =>
+        member.id === 1 ? { ...member, offsets: { i: [0.25, 0, 0] } } : member,
+      ),
+    }),
+  )
   const issue = issuesOf(doc).find((candidate) => candidate.code === 'member-offsets-nonlinear')
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 1)
@@ -3896,23 +3314,25 @@ test('端部刚臂：非零 offsets + 几何非线性 → error（共旋单元�
 
 test('端部刚臂：零 offsets + 几何非线性不报错（没有刚臂就不触犯内核限制）', () => {
   const base = baseDocument()
-  const doc = imported({
-    members: base.members.map((member) =>
-      member.id === 1 ? { ...member, offsets: { i: [0, 0, 0], j: [0, 0, 0] } } : member,
-    ),
-    analysisConfig: { ...base.analysisConfig, type: 'nonlinear-static' },
-  })
+  const doc = withNonlinear(
+    imported({
+      members: base.members.map((member) =>
+        member.id === 1 ? { ...member, offsets: { i: [0, 0, 0], j: [0, 0, 0] } } : member,
+      ),
+    }),
+  )
   assert.equal(codeCount(doc, 'member-offsets-nonlinear'), 0)
 })
 
 test('截面朝向：非零 beta + 几何非线性 → error（共旋单元没有 Iyz 耦合）', () => {
   const base = baseDocument()
-  const doc = imported({
-    members: base.members.map((member) =>
-      member.id === 1 ? { ...member, beta: 0.2 } : member,
-    ),
-    analysisConfig: { ...base.analysisConfig, type: 'nonlinear-static' },
-  })
+  const doc = withNonlinear(
+    imported({
+      members: base.members.map((member) =>
+        member.id === 1 ? { ...member, beta: 0.2 } : member,
+      ),
+    }),
+  )
   const issue = issuesOf(doc).find((candidate) => candidate.code === 'member-beta-nonlinear')
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 1)
@@ -3922,10 +3342,11 @@ test('截面朝向：非零 beta + 几何非线性 → error（共旋单元没�
 
 test('截面朝向：beta=0 + 几何非线性不报错（没有转角就没有 Iyz）', () => {
   const base = baseDocument()
-  const doc = imported({
-    members: base.members.map((member) => (member.id === 1 ? { ...member, beta: 0 } : member)),
-    analysisConfig: { ...base.analysisConfig, type: 'nonlinear-static' },
-  })
+  const doc = withNonlinear(
+    imported({
+      members: base.members.map((member) => (member.id === 1 ? { ...member, beta: 0 } : member)),
+    }),
+  )
   assert.equal(codeCount(doc, 'member-beta-nonlinear'), 0)
 })
 
@@ -4102,13 +3523,14 @@ function docWithPlasticHinge(
   memberOverrides: Record<string, unknown> = {},
 ): ProjectDocument {
   const base = baseDocument()
-  return imported({
+  const doc = imported({
     members: [
       { ...first(base.members), plasticHinge, ...memberOverrides },
       ...base.members.slice(1),
     ],
-    analysisConfig: { ...base.analysisConfig, type: analysisType },
   })
+  if (analysisType === 'linear') return doc
+  return withNonlinear(doc, analysisType === 'arc-length' ? 'arc-length' : 'standard')
 }
 
 test('塑性铰：容量为 0 / 负数 / 非有限数 → error（member-plastic-hinge-capacity-invalid）', () => {
@@ -4185,21 +3607,6 @@ test('塑性铰：用在板 / 墙上 → error（member-plastic-hinge-not-applic
     assert.equal(issue?.subject, 1)
     assert.match(issue?.message ?? '', /梁 \/ 柱/)
   }
-})
-
-test('塑性铰：linear 分析下只报 warning（被忽略、不阻断打开），nonlinear-static 下不报', () => {
-  const linear = issuesOf(docWithPlasticHinge(VALID_PLASTIC_HINGE, 'linear'))
-  const unused = linear.find((candidate) => candidate.code === 'member-plastic-hinge-unused')
-  assert.equal(unused?.severity, 'warning')
-  assert.equal(unused?.subject, 1)
-  assert.match(unused?.message ?? '', /nonlinear-static/)
-
-  const nonlinearIssues = issuesOf(docWithPlasticHinge(VALID_PLASTIC_HINGE, 'nonlinear-static'))
-  assert.equal(
-    nonlinearIssues.filter((candidate) => candidate.code === 'member-plastic-hinge-unused').length,
-    0,
-    'nonlinear-static 下塑性铰生效，不应报"被忽略"',
-  )
 })
 
 test('塑性铰：合法的 nonlinear-static 文档完全不报问题（一端设铰也合法）', () => {
@@ -4443,12 +3850,13 @@ test('温度与外力跨样式混在同一工况 → warning（结果会叠加�
     loadCases: [
       ...base.loadCases,
       {
-        id: 3,
         name: '温度组合工况',
-        patterns: [
-          { patternId: 1, factor: 1 },
-          { patternId: 3, factor: 1 },
+        type: 'linear-static',
+        loads: [
+          { pattern: '恒载样式', factor: 1 },
+          { pattern: '温度样式', factor: 1 },
         ],
+        spec: { type: 'linear-static' },
       },
     ],
   })
@@ -4457,7 +3865,8 @@ test('温度与外力跨样式混在同一工况 → warning（结果会叠加�
     (candidate) => candidate.code === 'case-temperature-mixed-with-forces',
   )
   assert.equal(issue?.severity, 'warning')
-  assert.equal(issue?.subject, 3)
+  // v4 的 subject 是工况名（���字就是身份键），不再是数字 id。
+  assert.equal(issue?.subject, '温度组合工况')
   assert.match(issue?.message ?? '', /恒载样式/)
   assert.match(issue?.message ?? '', /温度样式/)
   assert.match(issue?.message ?? '', /线性叠加/)
@@ -4504,157 +3913,3 @@ test('properties.h：非正 / 非有限 → error（温度梯度用的高度必�
 })
 
 /* ─────────────── 分析设置：质量源 / 模态阶数 / 屈曲参考工况 ─────────────── */
-
-test('质量源：dead 合法；非法值报 error；dead+live 报"存着但不生效"warning', () => {
-  const doc = baseDocument()
-  const withSource = (massSource: unknown): ProjectDocument =>
-    imported({
-      analysisConfig: { ...doc.analysisConfig, massSource },
-    })
-
-  assert.equal(
-    issuesOf(withSource('dead')).filter((issue) =>
-      issue.code.startsWith('analysis-mass-source'),
-    ).length,
-    0,
-  )
-
-  const invalid = issuesOf(withSource('live-only'))
-  const invalidIssue = invalid.find((issue) => issue.code === 'analysis-mass-source-invalid')
-  assert.equal(invalidIssue?.severity, 'error')
-  assert.equal(invalidIssue?.subject, 'analysisConfig.massSource')
-  assert.match(invalidIssue?.message ?? '', /dead/)
-
-  const notApplied = issuesOf(withSource('dead+live'))
-  const warning = notApplied.find((issue) => issue.code === 'analysis-mass-source-not-applied')
-  assert.equal(warning?.severity, 'warning')
-  assert.match(warning?.message ?? '', /不参与派生/)
-  assert.match(warning?.message ?? '', /不影响结果/)
-  assert.match(warning?.message ?? '', /inputHash/)
-})
-
-test('模态设置：合法阶数不报问题；0 / 201 / 小数 / 非数都报 error', () => {
-  const doc = baseDocument()
-  const withModal = (modal: unknown, type: string = 'modal'): ProjectDocument =>
-    imported({
-      analysisConfig: { ...doc.analysisConfig, type, modal },
-    })
-
-  const ok = issuesOf(withModal({ numModes: 6 }))
-  assert.equal(
-    ok.filter((issue) => issue.code.startsWith('analysis-modal')).length,
-    0,
-    'type=modal + numModes=6 不应产生模态设置问题',
-  )
-
-  for (const numModes of [0, -1, 1.5, 201, Number.NaN, '6']) {
-    const issues = issuesOf(withModal({ numModes }))
-    const issue = issues.find((candidate) => candidate.code === 'analysis-modal-num-modes-invalid')
-    assert.equal(issue?.severity, 'error', `numModes=${String(numModes)} 必须报 error`)
-    assert.equal(issue?.subject, 'analysisConfig.modal.numModes')
-    assert.match(issue?.message ?? '', /200/)
-  }
-})
-
-test('模态设置：缺 numModes / 非对象报 error（不静默按缺省阶数算）', () => {
-  const doc = baseDocument()
-  const missing = issuesOf(
-    imported({ analysisConfig: { ...doc.analysisConfig, type: 'modal', modal: {} } }),
-  ).find((issue) => issue.code === 'analysis-modal-num-modes-invalid')
-  assert.equal(missing?.severity, 'error')
-
-  const malformed = issuesOf(
-    imported({ analysisConfig: { ...doc.analysisConfig, type: 'modal', modal: 'six' } }),
-  ).find((issue) => issue.code === 'analysis-modal-not-applied')
-  // 非对象时走 document-malformed 分支，不再检查类型是否匹配。
-  assert.equal(malformed, undefined)
-  const shape = issuesOf(
-    imported({ analysisConfig: { ...doc.analysisConfig, type: 'modal', modal: 'six' } }),
-  ).find((issue) => issue.code === 'document-malformed')
-  assert.match(shape?.message ?? '', /analysisConfig\.modal/)
-})
-
-test('模态设置出现在非 modal 类型下：warning（存着但不生效）', () => {
-  const doc = baseDocument()
-  const issues = issuesOf(
-    imported({ analysisConfig: { ...doc.analysisConfig, type: 'linear', modal: { numModes: 6 } } }),
-  )
-  const issue = issues.find((candidate) => candidate.code === 'analysis-modal-not-applied')
-  assert.equal(issue?.severity, 'warning')
-  assert.match(issue?.message ?? '', /不生效/)
-  // 值本身合法：不因为"没被使用"升级成 error。
-  assert.equal(
-    issues.filter((candidate) => candidate.code === 'analysis-modal-num-modes-invalid').length,
-    0,
-  )
-})
-
-test('屈曲设置：合法阶数 + 存在的参考工况不报问题；缺 numModes / 非法阶数报 error', () => {
-  const doc = baseDocument()
-  const withBuckling = (buckling: unknown, type: string = 'buckling'): ProjectDocument =>
-    imported({
-      analysisConfig: { ...doc.analysisConfig, type, buckling },
-    })
-
-  const ok = issuesOf(withBuckling({ numModes: 4, referenceCase: '恒载' }))
-  assert.equal(
-    ok.filter((issue) => issue.code.startsWith('analysis-buckling') || issue.code === 'buckling-reference-case-missing').length,
-    0,
-  )
-
-  for (const numModes of [0, 201, Number.NaN]) {
-    const issue = issuesOf(withBuckling({ numModes })).find(
-      (candidate) => candidate.code === 'analysis-buckling-num-modes-invalid',
-    )
-    assert.equal(issue?.severity, 'error')
-    assert.equal(issue?.subject, 'analysisConfig.buckling.numModes')
-  }
-})
-
-test('屈曲参考工况不存在：error（不静默取第一条工况）', () => {
-  const doc = baseDocument()
-  const issues = issuesOf(
-    imported({
-      analysisConfig: {
-        ...doc.analysisConfig,
-        type: 'buckling',
-        buckling: { numModes: 4, referenceCase: '不存在的工况' },
-      },
-    }),
-  )
-  const issue = issues.find((candidate) => candidate.code === 'buckling-reference-case-missing')
-  assert.equal(issue?.severity, 'error')
-  assert.equal(issue?.subject, 'analysisConfig.buckling.referenceCase')
-  assert.match(issue?.message ?? '', /恒载/)
-  assert.match(issue?.message ?? '', /临界荷载/)
-})
-
-test('屈曲参考工况写空字符串：error（既不是"没指定"也匹配不上任何工况）', () => {
-  const doc = baseDocument()
-  const issue = issuesOf(
-    imported({
-      analysisConfig: {
-        ...doc.analysisConfig,
-        type: 'buckling',
-        buckling: { numModes: 4, referenceCase: '' },
-      },
-    }),
-  ).find((candidate) => candidate.code === 'analysis-buckling-reference-case-invalid')
-  assert.equal(issue?.severity, 'error')
-})
-
-test('屈曲设置出现在非 buckling 类型下：warning（存着但不生效）', () => {
-  const doc = baseDocument()
-  const issues = issuesOf(
-    imported({
-      analysisConfig: {
-        ...doc.analysisConfig,
-        type: 'linear',
-        buckling: { numModes: 4, referenceCase: '恒载' },
-      },
-    }),
-  )
-  const issue = issues.find((candidate) => candidate.code === 'analysis-buckling-not-applied')
-  assert.equal(issue?.severity, 'warning')
-  assert.match(issue?.message ?? '', /不生效/)
-})

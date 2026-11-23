@@ -128,8 +128,12 @@ test('单元类型：checkTypeSupport 能判定模型是否需要 shell4', () =>
 })
 
 test('单元类型：shell4 结点数不对时校验器报 element-node-count', () => {
-  const model = shellModel()
-  model.elements[0] = { ...model.elements[0]!, nodes: [1, 2, 3] }
+  // 只改第一个单元的结点数：不改契约（`elements` 是 readonly），构造一份新模型。
+  const base = shellModel()
+  const model: AnalysisModel = {
+    ...base,
+    elements: [{ ...base.elements[0]!, nodes: [1, 2, 3] }, ...base.elements.slice(1)],
+  }
   const report = validateAnalysisModel(model, registryWithShell4())
 
   assert.equal(report.ok, false)

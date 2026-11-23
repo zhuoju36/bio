@@ -396,11 +396,13 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
   }
 
   const loadCaseId = firstPatternId + stories
+  // v4：工况按样式**名字**引用，自带分析类型（这里都是线性静力）。
   const loadCases: DocumentLoadCase[] = [
     {
-      id: loadCaseId,
       name: '恒载',
-      patterns: patterns.map((pattern) => ({ patternId: pattern.id, factor: 1 })),
+      type: 'linear-static',
+      loads: patterns.map((pattern) => ({ pattern: pattern.name, factor: 1 })),
+      spec: { type: 'linear-static' },
     },
   ]
 
@@ -422,7 +424,6 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
     loadCases,
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },

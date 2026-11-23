@@ -74,7 +74,7 @@ function beamWithLineLoad(direction?: LoadDirection): StructModel {
     loadCases:
       direction === undefined
         ? []
-        : [{ id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] }],
+        : [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
 }
 

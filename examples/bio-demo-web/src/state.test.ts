@@ -134,12 +134,6 @@ test('state：portal-frame 的完整文档带截面/材料定义引用与荷载�
   assert.ok(response.members.every((member) => member.material.length > 0))
 })
 
-test('state：cantilever-v1 的正文已升级到当前版本，摘要保留 migratedFrom', () => {
-  const response = buildStateResponse('cantilever-v1')
-  assert.equal(response.document.migratedFrom, 1, '摘要要如实标注"由 v1 升级而来"')
-  assert.equal(response.projectDocument.formatVersion, FORMAT_VERSION)
-})
-
 /* ─────────────────── 正文 → /api/struct/open（真链路） ─────────────────── */
 
 test('state → open：把 projectDocument 原样交给工作台，editable 打开成功且可分析', () => {

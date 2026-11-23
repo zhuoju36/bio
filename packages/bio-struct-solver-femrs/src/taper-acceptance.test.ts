@@ -201,7 +201,7 @@ function taperedCantilever(options: {
     ],
     supports: [{ id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],
     patterns: [pattern],
-    loadCases: [{ id: 1, name: '工况', patterns: [{ patternId: 1, factor: 1 }] }],
+    loadCases: [{ name: '工况', type: 'linear-static', loads: [{ pattern: '荷载', factor: 1  }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -237,7 +237,7 @@ function constantSectionCantilever(): StructModel {
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -20_000 } }],
       },
     ],
-    loadCases: [{ id: 1, name: '端部荷载', patterns: [{ patternId: 1, factor: 1 }] }],
+    loadCases: [{ name: '端部荷载', type: 'linear-static', loads: [{ pattern: '端部荷载', factor: 1 }], spec: { type: 'linear-static' } }],
   }
 }
 

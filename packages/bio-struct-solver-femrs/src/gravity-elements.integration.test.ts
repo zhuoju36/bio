@@ -160,11 +160,16 @@ test('真机：gravityElements 只让列出的杆件产生自重（壳 0）', { 
   if (modulePath === undefined) { t.skip('未找到 femrs 产物'); return }
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath }) })
 
-  const mixed = mixedModel()
-  mixed.loadCases = [{ name: '杆件自重', gravity: 1, gravityElements: [1] }]
+  // IR 全字段只读：用"新对象"表达"换一组工况"，而不是改原模型。
+  const mixed = {
+    ...mixedModel(),
+    loadCases: [{ name: '杆件自重', gravity: 1, gravityElements: [1] }],
+  }
   const mixedResult = await solver.solve(mixed)
-  const frameOnly = frameOnlyModel()
-  frameOnly.loadCases = [{ name: '杆件自重', gravity: 1 }]
+  const frameOnly = {
+    ...frameOnlyModel(),
+    loadCases: [{ name: '杆件自重', gravity: 1 }],
+  }
   const frameReference = await solver.solve(frameOnly)
 
   const actual = reactionsByNode(mixed, mixedResult, '杆件自重')
@@ -189,11 +194,15 @@ test('真机：gravityElements 只让列出的壳产生自重（杆件 0）', { 
   if (modulePath === undefined) { t.skip('未找到 femrs 产物'); return }
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath }) })
 
-  const mixed = mixedModel()
-  mixed.loadCases = [{ name: '壳自重', gravity: 1, gravityElements: [2] }]
+  const mixed = {
+    ...mixedModel(),
+    loadCases: [{ name: '壳自重', gravity: 1, gravityElements: [2] }],
+  }
   const mixedResult = await solver.solve(mixed)
-  const shellOnly = shellOnlyModel()
-  shellOnly.loadCases = [{ name: '壳自重', gravity: 1 }]
+  const shellOnly = {
+    ...shellOnlyModel(),
+    loadCases: [{ name: '壳自重', gravity: 1 }],
+  }
   const shellReference = await solver.solve(shellOnly)
 
   const actual = reactionsByNode(mixed, mixedResult, '壳自重')
@@ -218,12 +227,14 @@ test('真机：gravityElements 缺省 = 全部单元，反力 = 两类自重之�
   if (modulePath === undefined) { t.skip('未找到 femrs 产物'); return }
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath }) })
 
-  const mixed = mixedModel()
-  mixed.loadCases = [
-    { name: '杆件', gravity: 1, gravityElements: [1] },
-    { name: '壳', gravity: 1, gravityElements: [2] },
-    { name: '全部', gravity: 1 },
-  ]
+  const mixed = {
+    ...mixedModel(),
+    loadCases: [
+      { name: '杆件', gravity: 1, gravityElements: [1] },
+      { name: '壳', gravity: 1, gravityElements: [2] },
+      { name: '全部', gravity: 1 },
+    ],
+  }
   const result = await solver.solve(mixed)
   const frame = caseOf(result, '杆件').reactions
   const shell = caseOf(result, '壳').reactions

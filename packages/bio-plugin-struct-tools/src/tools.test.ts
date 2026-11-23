@@ -121,22 +121,14 @@ function beamDocument(groups: readonly Group[] = []): ProjectDocument {
       },
     ],
     loadCases: [
-      { id: 7, name: '恒载', patterns: [{ patternId: 6, factor: 1 }] },
-      { id: 9, name: '风载', patterns: [{ patternId: 8, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
     ],
     loadCombinations: [
-      {
-        id: 10,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [
-          { caseId: 7, factor: 1.2 },
-          { caseId: 9, factor: 1.4 },
-        ],
-      },
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
     ],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -2276,56 +2268,124 @@ function deferred(): Deferred {
 
 /* ────────────────────── 模态 / 屈曲摘要（T-modal） ────────────────────── */
 
-/** 分析类型不同的同一份梁文档。 */
-function documentWithAnalysisType(
-  type: ProjectDocument['analysisConfig']['type'],
-): ProjectDocument {
+/** 分析类型不同的同一份梁文档（v4：分析类型按**工况**声明）。 */
+function documentWithAnalysisType(type: string): ProjectDocument {
   const base = beamDocument()
-  // 时程文档必须满足新契约：给 timeHistory 积分参数，且至少一条工况带 timeSeries；
-  // 否则严格打开（StructModelStore.from）会直接拒绝它。
-  const isTimeHistory = type === 'time-history'
-  const isResponseSpectrum = type === 'response-spectrum'
-  return {
-    ...base,
-    ...(isTimeHistory
-      ? {
-          loadCases: base.loadCases.map((loadCase) =>
-            loadCase.id === 7
-              ? {
-                  ...loadCase,
-                  timeSeries: [{ node: 2, dof: 2, kind: 'const' as const, a: -1000 }],
-                }
-              : loadCase,
-          ),
-        }
-      : {}),
-    analysisConfig: {
-      type,
-      discretization: { segmentsPerMember: 1 },
-      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
-      ...(isTimeHistory ? { timeHistory: { dt: 0.01, steps: 2 } } : {}),
-      // 反应谱文档必须带谱数据（平台不内置规范谱），否则严格打开会拒绝。
-      ...(isResponseSpectrum
-        ? {
-            responseSpectrum: {
-              method: 'SRSS' as const,
-              directions: [
-                {
-                  dir: 0 as const,
-                  spectrum: {
-                    points: [
-                      { period: 0.1, value: 2 },
-                      { period: 2, value: 0.5 },
-                    ],
-                    interpolation: 'linear' as const,
-                    kind: 'acceleration' as const,
-                  },
-                },
-              ],
-            },
-          }
-        : {}),
+  const firstCaseName = base.loadCases[0]?.name ?? '恒载'
+  const baseConfig = {
+    discretization: { segmentsPerMember: 1 },
+    assumptions: {
+      rigidDiaphragm: false,
+      planeSection: true,
+      slabInplaneStiffness: false,
     },
+  } as const
+  switch (type) {
+    case 'modal':
+      return {
+        ...base,
+        analysisConfig: baseConfig,
+        loadCases: [
+          ...base.loadCases,
+          {
+            name: '模态',
+            type: 'modal',
+            spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
+          },
+        ],
+      }
+    case 'buckling':
+      return {
+        ...base,
+        analysisConfig: baseConfig,
+        loadCases: [
+          ...base.loadCases,
+          {
+            name: '屈曲',
+            type: 'buckling',
+            spec: { type: 'buckling', numModes: 10, referenceCase: firstCaseName },
+          },
+        ],
+      }
+    case 'response-spectrum':
+      return {
+        ...base,
+        analysisConfig: baseConfig,
+        loadCases: [
+          ...base.loadCases,
+          {
+            name: '模态',
+            type: 'modal',
+            spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
+          },
+          {
+            name: '反应谱',
+            type: 'response-spectrum',
+            spec: {
+              type: 'response-spectrum',
+              modalCase: '模态',
+              combination: 'srss',
+              damping: 0.05,
+              spectrum: {
+                kind: 'inline',
+                valueKind: 'acceleration',
+                points: [
+                  { period: 0.1, value: 2 },
+                  { period: 2, value: 0.5 },
+                ],
+                interpolation: 'linear',
+              },
+            },
+          },
+        ],
+      }
+    case 'time-history':
+      return {
+        ...base,
+        analysisConfig: baseConfig,
+        // 时程不能被 linear-add 组合引用（校验 error）；夹具只需要分析类型。
+        loadCombinations: [],
+        loadCases: [
+          {
+            name: firstCaseName,
+            type: 'time-history',
+            spec: {
+              type: 'time-history',
+              linearity: 'linear',
+              method: 'direct',
+              dt: 0.01,
+              steps: 2,
+              loads: [{ node: 2, dof: 2, kind: 'const', a: -1000 }],
+            },
+          },
+        ],
+      }
+    case 'nonlinear-static':
+    case 'arc-length':
+    case 'p-delta':
+      return {
+        ...base,
+        analysisConfig: baseConfig,
+        loadCombinations: [],
+        loadCases: base.loadCases.map((loadCase) => ({
+          ...loadCase,
+          type: 'nonlinear-static' as const,
+          spec: {
+            type: 'nonlinear-static' as const,
+            numSteps: 10,
+            tolerance: 1e-6,
+            maxIterations: 20,
+            loadApplication: 'full' as const,
+            ...(type === 'arc-length'
+              ? { solution: 'arc-length' as const }
+              : type === 'p-delta'
+                ? { solution: 'p-delta' as const }
+                : {}),
+          },
+        })),
+      }
+    default:
+      return { ...base, analysisConfig: baseConfig }
   }
 }
 
@@ -2348,10 +2408,22 @@ function nonlinearDocument(): ProjectDocument {
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
       },
     ],
-    loadCases: [{ id: 7, name: '端部力', patterns: [{ patternId: 6, factor: 1 }] }],
+    loadCases: [
+      {
+        name: '端部力',
+        type: 'nonlinear-static',
+        loads: [{ pattern: '端部力', factor: 1 }],
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 20,
+          loadApplication: 'full',
+        },
+      },
+    ],
     loadCombinations: [],
     analysisConfig: {
-      type: 'nonlinear-static',
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
@@ -3091,7 +3163,6 @@ function steelDocument(): ProjectDocument {
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },

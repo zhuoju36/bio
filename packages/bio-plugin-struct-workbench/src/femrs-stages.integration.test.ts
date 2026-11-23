@@ -10,7 +10,7 @@ import { newGuid } from '@zhuoju36/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
-  DocumentStage,
+  StagedConstructionStage,
   LoadPattern,
   MaterialDef,
   ProjectDocument,
@@ -82,7 +82,7 @@ function baseDocument(args: {
   readonly supports: readonly Support[]
   readonly patterns: readonly LoadPattern[]
   readonly loadCases: ProjectDocument['loadCases']
-  readonly documentStages?: readonly DocumentStage[]
+  readonly documentStages?: readonly StagedConstructionStage[]
 }): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
@@ -99,11 +99,20 @@ function baseDocument(args: {
     groups: [],
     supports: args.supports,
     patterns: args.patterns,
-    loadCases: args.loadCases,
+    loadCases:
+      args.documentStages === undefined
+        ? args.loadCases
+        : [
+            ...args.loadCases,
+            {
+              name: '施工阶段',
+              type: 'staged-construction',
+              spec: { type: 'staged-construction', stages: args.documentStages },
+            },
+          ],
     loadCombinations: [],
-    ...(args.documentStages === undefined ? {} : { documentStages: args.documentStages }),
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -235,19 +244,20 @@ function cantileverDocument(withStages: boolean): ProjectDocument {
   ]
   const loadCases: ProjectDocument['loadCases'] = [
     {
-      id: 20,
       name: '全套',
-      patterns: [
-        { patternId: 10, factor: 1 },
-        { patternId: 11, factor: 1 },
-        { patternId: 12, factor: 1 },
+      type: 'linear-static',
+      loads: [
+        { pattern: 'w1', factor: 1 },
+        { pattern: 'w2', factor: 1 },
+        { pattern: 'w3', factor: 1 },
       ],
+      spec: { type: 'linear-static' },
     },
   ]
-  const documentStages: readonly DocumentStage[] = [
-    { id: 30, name: '第 1 段', activates: [1], loads: [{ patternId: 10, factor: 1 }] },
-    { id: 31, name: '第 2 段', activates: [2], loads: [{ patternId: 11, factor: 1 }] },
-    { id: 32, name: '第 3 段', activates: [3], loads: [{ patternId: 12, factor: 1 }] },
+  const documentStages: readonly StagedConstructionStage[] = [
+    { name: '第 1 段', activates: [1], loads: [{ pattern: 'w1', factor: 1 }] },
+    { name: '第 2 段', activates: [2], loads: [{ pattern: 'w2', factor: 1 }] },
+    { name: '第 3 段', activates: [3], loads: [{ pattern: 'w3', factor: 1 }] },
   ]
   return baseDocument({
     name: '算例 A：三段悬臂',
@@ -391,26 +401,25 @@ function frameDocument(withStages: boolean): ProjectDocument {
   ]
   const loadCases: ProjectDocument['loadCases'] = [
     {
-      id: 20,
       name: '两层',
-      patterns: [
-        { patternId: 10, factor: 1 },
-        { patternId: 11, factor: 1 },
+      type: 'linear-static',
+      loads: [
+        { pattern: '一层 q', factor: 1 },
+        { pattern: '二层 q', factor: 1 },
       ],
+      spec: { type: 'linear-static' },
     },
   ]
-  const documentStages: readonly DocumentStage[] = [
+  const documentStages: readonly StagedConstructionStage[] = [
     {
-      id: 30,
       name: '阶段 1（下层）',
       activates: [1, 2, 3],
-      loads: [{ patternId: 10, factor: 1 }],
+      loads: [{ pattern: '一层 q', factor: 1 }],
     },
     {
-      id: 31,
       name: '阶段 2（上层）',
       activates: [4, 5, 6],
-      loads: [{ patternId: 11, factor: 1 }],
+      loads: [{ pattern: '二层 q', factor: 1 }],
     },
   ]
   return baseDocument({
@@ -542,15 +551,14 @@ function parallelBarsDocument(withStageTwoLoad: boolean): ProjectDocument {
   }
   const patterns: readonly LoadPattern[] = [thrust(10, 'P1'), thrust(11, 'ΔP'), combined]
   const loadCases: ProjectDocument['loadCases'] = [
-    { id: 20, name: '两根一根不落', patterns: [{ patternId: 12, factor: 1 }] },
+    { name: '两根一根不落', type: 'linear-static', loads: [{ pattern: 'P 合计', factor: 1  }], spec: { type: 'linear-static' } },
   ]
-  const documentStages: readonly DocumentStage[] = [
-    { id: 30, name: '阶段 1', activates: [1], loads: [{ patternId: 10, factor: 1 }] },
+  const documentStages: readonly StagedConstructionStage[] = [
+    { name: '阶段 1', activates: [1], loads: [{ pattern: 'P1', factor: 1 }] },
     {
-      id: 31,
       name: '阶段 2',
       activates: [2],
-      loads: withStageTwoLoad ? [{ patternId: 11, factor: 1 }] : [],
+      loads: withStageTwoLoad ? [{ pattern: 'ΔP', factor: 1 }] : [],
     },
   ]
   return baseDocument({
@@ -682,10 +690,10 @@ function selfWeightDocument(withStages: boolean): ProjectDocument {
     { id: 10, name: '自重', kind: 'dead', selfWeightMultiplier: 1, loads: [] },
   ]
   const loadCases: ProjectDocument['loadCases'] = [
-    { id: 20, name: '自重', patterns: [{ patternId: 10, factor: 1 }] },
+    { name: '自重', type: 'linear-static', loads: [{ pattern: '自重', factor: 1  }], spec: { type: 'linear-static' } },
   ]
-  const documentStages: readonly DocumentStage[] = [
-    { id: 30, name: '一次建成', activates: [1, 2, 3, 4, 5, 6, 7], loads: [{ patternId: 10, factor: 1 }] },
+  const documentStages: readonly StagedConstructionStage[] = [
+    { name: '一次建成', activates: [1, 2, 3, 4, 5, 6, 7], loads: [{ pattern: '自重', factor: 1 }] },
   ]
   return baseDocument({
     name: '算例 D：单阶段自重',

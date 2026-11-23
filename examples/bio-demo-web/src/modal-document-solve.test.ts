@@ -23,17 +23,38 @@ function documentWithAnalysis(patch: {
   readonly buckling?: { readonly numModes: number; readonly referenceCase?: string }
 }): ProjectDocument {
   const base = portalFrameDocument()
+  // v4：分析类型是**工况**属性（模型级 analysisConfig.type 已删除）。
+  const referenceCase = base.loadCases[0]?.name
+  if (patch.type === 'buckling' && referenceCase === undefined) {
+    throw new Error('屈曲夹具需要至少一条荷载工况作为参考工况')
+  }
+  const analysisCase: ProjectDocument['loadCases'][number] =
+    patch.type === 'modal'
+      ? {
+          name: '模态',
+          type: 'modal',
+          spec: {
+            type: 'modal',
+            numModes: patch.modal?.numModes ?? 10,
+            massSource: 'dead',
+            method: 'eigen',
+          },
+        }
+      : {
+          name: '屈曲',
+          type: 'buckling',
+          spec: {
+            type: 'buckling',
+            numModes: patch.buckling?.numModes ?? 10,
+            referenceCase: patch.buckling?.referenceCase ?? referenceCase!,
+          },
+        }
   return {
     ...base,
     // 模态质量来自材料密度（内核契约），演示夹具默认没有密度——这里补上，
     // 否则模态求解会以"缺质量"显式失败（那本身也是正确行为）。
     materials: base.materials.map((material) => ({ ...material, density: 2500 })),
-    analysisConfig: {
-      ...base.analysisConfig,
-      type: patch.type,
-      ...(patch.modal === undefined ? {} : { modal: patch.modal }),
-      ...(patch.buckling === undefined ? {} : { buckling: patch.buckling }),
-    },
+    loadCases: [...base.loadCases, analysisCase],
   }
 }
 

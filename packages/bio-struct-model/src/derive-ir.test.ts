@@ -146,11 +146,15 @@ function single(
     ],
     loadCases: [
       {
-        id,
         name,
-        patterns: [
-          { patternId: id, ...(options.factor === undefined ? {} : { factor: options.factor }) },
+        type: 'linear-static',
+        loads: [
+          {
+            pattern: `${name}样式`,
+            ...(options.factor === undefined ? {} : { factor: options.factor }),
+          },
         ],
+        spec: { type: 'linear-static' },
       },
     ],
   }
@@ -504,8 +508,8 @@ test('同一样式被两个工况以不同系数引用：结果各自正确且�
     frame({
       patterns: [pattern],
       loadCases: [
-        { id: 11, name: '工况 A', patterns: [{ patternId: 10, factor: 1 }] },
-        { id: 12, name: '工况 B', patterns: [{ patternId: 10, factor: 2 }] },
+        { name: '工况 A', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
+        { name: '工况 B', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 2  }], spec: { type: 'linear-static' } },
       ],
     }),
   )
@@ -519,28 +523,36 @@ test('同一样式被两个工况以不同系数引用：结果各自正确且�
 
 test('工况系数为 0 / 非有限 / 引用悬空 / 重复引用样式时都显式失败', () => {
   const pattern: LoadPattern = { id: 10, name: '恒载样式', kind: 'dead', loads: [] }
-  const derive = (patterns: readonly LoadPattern[], refs: DocumentLoadCase['patterns']) =>
+  const derive = (
+    patterns: readonly LoadPattern[],
+    loads: NonNullable<DocumentLoadCase['loads']>,
+  ) =>
     deriveAnalysisModel(
-      frame({ patterns, loadCases: [{ id: 11, name: '工况', patterns: refs }] }),
+      frame({
+        patterns,
+        loadCases: [
+          { name: '工况', type: 'linear-static', loads, spec: { type: 'linear-static' } },
+        ],
+      }),
     )
 
   assert.throws(
-    () => derive([pattern], [{ patternId: 10, factor: 0 }]),
+    () => derive([pattern], [{ pattern: '恒载样式', factor: 0 }]),
     /case-pattern-factor-invalid[\s\S]*系数是 0/,
   )
   assert.throws(
-    () => derive([pattern], [{ patternId: 10, factor: Number.NaN }]),
+    () => derive([pattern], [{ pattern: '恒载样式', factor: Number.NaN }]),
     /case-pattern-factor-invalid[\s\S]*不是有限数值/,
   )
   assert.throws(
-    () => derive([pattern], [{ patternId: 99, factor: 1 }]),
-    /case-pattern-missing[\s\S]*不存在的荷载样式 id 99/,
+    () => derive([pattern], [{ pattern: '其他样式', factor: 1 }]),
+    /不存在的荷载样式 "其他样式"/,
   )
   assert.throws(
     () =>
       derive([pattern], [
-        { patternId: 10, factor: 1 },
-        { patternId: 10, factor: 2 },
+        { pattern: '恒载样式', factor: 1 },
+        { pattern: '恒载样式', factor: 2 },
       ]),
     /case-pattern-duplicate/,
   )
@@ -550,7 +562,7 @@ test('工况 patterns 为空时显式失败（空工况会伪装成"已求解"�
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame({ patterns: [], loadCases: [{ id: 10, name: '空工况', patterns: [] }] }),
+        frame({ patterns: [], loadCases: [{ name: '空工况', type: 'linear-static', loads: [], spec: { type: 'linear-static' } }] }),
       ),
     /case-patterns-empty/,
   )
@@ -576,9 +588,13 @@ test('两个样式撞在同一结点：冲突消息能看出各自由哪个样�
           patterns: [dead, wind],
           loadCases: [
             {
-              id: 12,
               name: '组合工况',
-              patterns: [{ patternId: 10, factor: 1 }, { patternId: 11, factor: 1 }],
+              type: 'linear-static',
+              loads: [
+                { pattern: '恒载样式', factor: 1 },
+                { pattern: '风载样式', factor: 1 },
+              ],
+              spec: { type: 'linear-static' },
             },
           ],
         }),
@@ -852,12 +868,13 @@ test('面荷载：跨样式按工况系数累加（Φ 参与系数作用于面�
       ],
       loadCases: [
         {
-          id: 12,
           name: '基本组合',
-          patterns: [
-            { patternId: 10, factor: 1 },
-            { patternId: 11, factor: 2 },
+          type: 'linear-static',
+          loads: [
+            { pattern: '恒载样式', factor: 1 },
+            { pattern: '活载样式', factor: 2 },
           ],
+          spec: { type: 'linear-static' },
         },
       ],
     }),
@@ -960,12 +977,13 @@ test('自重按 Σ(selfWeightMultiplier × factor) 累加，而不是只看其�
       patterns: [main, extra],
       loadCases: [
         {
-          id: 12,
           name: '施工工况',
-          patterns: [
-            { patternId: 10, factor: 2 },
-            { patternId: 11, factor: 1 },
+          type: 'linear-static',
+          loads: [
+            { pattern: '恒载样式', factor: 2 },
+            { pattern: '附加自重样式', factor: 1 },
           ],
+          spec: { type: 'linear-static' },
         },
       ],
     }),
@@ -999,13 +1017,9 @@ test('组合：文档层 caseId 映射成 IR 的工况名键', () => {
       ...combined(single(10, '恒载', []), single(11, '风载', [])),
       loadCombinations: [
         {
-          id: 12,
           name: '基本组合',
-          kind: 'fundamental',
-          factors: [
-            { caseId: 10, factor: 1.2 },
-            { caseId: 11, factor: 1.4 },
-          ],
+          kind: 'linear-add',
+          factors: { 恒载: 1.2, 风载: 1.4 },
         },
       ],
     }),
@@ -1022,11 +1036,15 @@ test('组合：引用不存在的 caseId 时显式失败', () => {
         frame({
           ...single(10, '恒载', []),
           loadCombinations: [
-            { id: 12, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 99, factor: 1 }] },
+            {
+              name: '基本组合',
+              kind: 'linear-add',
+              factors: { 不存在的工况: 1 },
+            },
           ],
         }),
       ),
-    /combination-case-missing[\s\S]*不存在的荷载工况 id 99/,
+    /不存在的荷载工况[\s\S]*不存在的工况/,
   )
 })
 
@@ -1037,43 +1055,20 @@ test('组合：factors 里的 caseId 指向组合 id 时报悬空 caseId（组�
         frame({
           ...combined(single(10, '恒载', []), single(11, '风载', [])),
           loadCombinations: [
-            { id: 20, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 10, factor: 1.2 }] },
-            // 20 是**组合** id，不是工况 id：IR 的组合只按工况名索引，
-            // 这里必须报"悬空的 caseId"，而不是把组合当工况静默展开。
-            { id: 21, name: '嵌套组合', kind: 'fundamental', factors: [{ caseId: 20, factor: 1 }] },
+            { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2 } },
+            // '基本组合' 是**组合**名，不是工况名：IR 的组合只按工况名索引，
+            // 这里必须报"引用了不存在的荷载工况"，而不是把组合当工况静默展开。
+            { name: '嵌套组合', kind: 'linear-add', factors: { 基本组合: 1 } },
           ],
         }),
       ),
     (error: unknown) => {
       assert.ok(error instanceof Error)
-      assert.match(error.message, /combination-case-missing/)
-      assert.match(error.message, /不存在的荷载工况 id 20/)
+      assert.match(error.message, /不存在的荷载工况/)
+      assert.match(error.message, /基本组合/)
       assert.match(error.message, /嵌套组合/, '消息必须点名是哪条组合引用了它')
       return true
     },
-  )
-})
-
-test('组合：同一工况重复给系数时显式失败（IR 的记录无法表达）', () => {
-  assert.throws(
-    () =>
-      deriveAnalysisModel(
-        frame({
-          ...single(10, '恒载', []),
-          loadCombinations: [
-            {
-              id: 12,
-              name: '基本组合',
-              kind: 'fundamental',
-              factors: [
-                { caseId: 10, factor: 1.2 },
-                { caseId: 10, factor: 1.4 },
-              ],
-            },
-          ],
-        }),
-      ),
-    /combination-factor-duplicate/,
   )
 })
 
@@ -1083,7 +1078,7 @@ test('组合：factors 为空时显式失败（空组合会从结果里静默消
       deriveAnalysisModel(
         frame({
           ...single(10, '恒载', []),
-          loadCombinations: [{ id: 12, name: '基本组合', kind: 'fundamental', factors: [] }],
+          loadCombinations: [{ name: '基本组合', kind: 'linear-add', factors: {  } }],
         }),
       ),
     /combination-factors-empty/,
@@ -1245,13 +1240,9 @@ test('自检：带支座、荷载与组合的派生结果通过 validateAnalysis
       ),
       loadCombinations: [
         {
-          id: 12,
           name: '基本组合',
-          kind: 'fundamental',
-          factors: [
-            { caseId: 10, factor: 1.2 },
-            { caseId: 11, factor: 1.4 },
-          ],
+          kind: 'linear-add',
+          factors: { 恒载: 1.2, 活载: 1.4 },
         },
       ],
     }),
@@ -1440,30 +1431,23 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
     //  - 设计工况：两个样式各取不同系数（1.2 / 1.4）；
     //  - 自重×1.5：自重也按 ref.factor 缩放。
     loadCases: [
-      { id: 20, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
-      { id: 21, name: '恒载×1.2', patterns: [{ patternId: 10, factor: 1.2 }] },
-      { id: 22, name: '风载', patterns: [{ patternId: 11, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '恒载×1.2', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1.2  }], spec: { type: 'linear-static' } },
+      { name: '风载', type: 'linear-static', loads: [{ pattern: '风载样式', factor: 1  }], spec: { type: 'linear-static' } },
       {
-        id: 23,
         name: '设计工况',
-        patterns: [
-          { patternId: 10, factor: 1.2 },
-          { patternId: 11, factor: 1.4 },
+        type: 'linear-static',
+        loads: [
+          { pattern: '恒载样式', factor: 1.2 },
+          { pattern: '风载样式', factor: 1.4 },
         ],
+        spec: { type: 'linear-static' },
       },
-      { id: 24, name: '自重', patterns: [{ patternId: 13, factor: 1 }] },
-      { id: 25, name: '自重×1.5', patterns: [{ patternId: 13, factor: 1.5 }] },
+      { name: '自重', type: 'linear-static', loads: [{ pattern: '自重样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '自重×1.5', type: 'linear-static', loads: [{ pattern: '自重样式', factor: 1.5  }], spec: { type: 'linear-static' } },
     ],
     loadCombinations: [
-      {
-        id: 12,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [
-          { caseId: 20, factor: 1.2 },
-          { caseId: 22, factor: 1.4 },
-        ],
-      },
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
     ],
   }
 

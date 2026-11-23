@@ -118,9 +118,30 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
       loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -load } }],
     },
   ]
-  const loadCases: readonly DocumentLoadCase[] = [
-    { id: 10, name: TIP_LOAD_CASE, patterns: [{ patternId: 10, factor: 1 }] },
-  ]
+  const loadCases: readonly DocumentLoadCase[] =
+    analysisType === 'nonlinear-static'
+      ? [
+          {
+            name: TIP_LOAD_CASE,
+            type: 'nonlinear-static',
+            loads: [{ pattern: TIP_LOAD_CASE, factor: 1 }],
+            spec: {
+              type: 'nonlinear-static',
+              numSteps: 10,
+              tolerance: 1e-6,
+              maxIterations: 20,
+              loadApplication: 'full',
+            },
+          },
+        ]
+      : [
+          {
+            name: TIP_LOAD_CASE,
+            type: 'linear-static',
+            loads: [{ pattern: TIP_LOAD_CASE, factor: 1 }],
+            spec: { type: 'linear-static' },
+          },
+        ]
 
   return {
     formatVersion: FORMAT_VERSION,
@@ -161,7 +182,7 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
     loadCases,
     loadCombinations: [],
     analysisConfig: {
-      type: analysisType,
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },

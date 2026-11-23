@@ -812,21 +812,19 @@ export class StructWorkbench implements StructAnalysisService {
     }
 
     // 重名：组合在结果里按名字索引，同名会静默覆盖。跳过的是"这一条"，不是整批。
-    const existingNames = new Map<string, number>()
-    for (const combination of document.loadCombinations) {
-      existingNames.set(combination.name, combination.id)
-    }
+    const existingNames = new Set(
+      document.loadCombinations.map((combination) => combination.name),
+    )
     const skipped: CombinationSkip[] = []
-    const accepted: Omit<DocumentLoadCombination, 'id'>[] = []
+    const accepted: DocumentLoadCombination[] = []
     const batchNames = new Set<string>()
     for (const combination of generation.combinations) {
-      const existingId = existingNames.get(combination.name)
-      if (existingId !== undefined) {
+      if (existingNames.has(combination.name)) {
         skipped.push({
           name: combination.name,
           reason:
-            `文档已有同名组合（id ${existingId}）：结果按组合名索引，` +
-            '同名会互相覆盖。要重建请先删除或改名已有组合。',
+            '文档已有同名组合：结果按组合名索引，同名会互相覆盖。' +
+            '要重建请先删除或改名已有组合。',
         })
         continue
       }
@@ -846,7 +844,7 @@ export class StructWorkbench implements StructAnalysisService {
       return { added: [], skipped, notes: generation.notes }
     }
 
-    let added: readonly number[] = []
+    let added: readonly string[] = []
     this.edit((editable) => {
       added = editable.addCombinations(accepted)
     })

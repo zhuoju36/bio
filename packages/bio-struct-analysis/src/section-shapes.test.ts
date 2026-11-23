@@ -9,7 +9,7 @@ import {
   isValidPrincipalAngle,
   plasticModulusBySlices,
 } from './section-shapes.ts'
-import type { SectionShapeSpec } from './section-shapes.ts'
+import type { SectionParamUnit, SectionShapeSpec } from './section-shapes.ts'
 import type { CompositePart, MaterialDef } from './document.ts'
 import { SECTION_SHAPES } from './libraries.ts'
 
@@ -1373,7 +1373,16 @@ test('注册表：不合契约的形状在登记时显式失败', () => {
       custom.register({
         kind: 'rect',
         label: 'x',
-        params: { b: { label: '宽', unit: 'mm', required: true, description: 'x' } },
+        // 断言说明：故意给一个**不合法**的单位，验证注册表拒绝；类型系统不允许
+        // 'mm'，这里按 unknown 塞进参数定义（与外部插件传入的运行时数据同形）。
+        params: {
+          b: {
+            label: '宽',
+            unit: 'mm' as unknown as SectionParamUnit,
+            required: true,
+            description: 'x',
+          },
+        },
         compute: () => ({ A: 1, Iu: 1, Iv: 1, J: 1 }),
       }),
     /unit 必须是 m 或 rad/u,

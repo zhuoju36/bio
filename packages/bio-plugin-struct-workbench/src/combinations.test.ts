@@ -46,8 +46,8 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
     { id: 11, name: '活载', kind: 'live', loads: [] },
   ]
   const loadCases: readonly DocumentLoadCase[] = [
-    { id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
-    { id: 11, name: '活载', patterns: [{ patternId: 11, factor: 1 }] },
+    { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } },
+    { name: '活载', type: 'linear-static', loads: [{ pattern: '活载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
   return {
     formatVersion: FORMAT_VERSION,
@@ -67,7 +67,7 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
     loadCases,
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -81,16 +81,10 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
 
 function combination(
   name: string,
-  kind: DocumentLoadCombination['kind'] = 'fundamental',
-): Omit<DocumentLoadCombination, 'id'> {
-  return {
-    name,
-    kind,
-    factors: [
-      { caseId: 10, factor: 1.3 },
-      { caseId: 11, factor: 1.5 },
-    ],
-  }
+  kind: DocumentLoadCombination['kind'] = 'linear-add',
+): DocumentLoadCombination {
+  // v4：组合按工况**名字**索引（没有实体 id）。
+  return { name, kind, factors: { 恒载: 1.3, 活载: 1.5 } }
 }
 
 function generation(overrides: Partial<CombinationGeneration> = {}): CombinationGeneration {
@@ -175,7 +169,7 @@ test('generateCombinations：写入后组合数正确、id 顺序与生成顺序
     stubGenerator(
       'gb50068-auto',
       generation({
-        combinations: [combination('基本组合 1'), combination('基本组合 2'), combination('标准组合', 'characteristic')],
+        combinations: [combination('基本组合 1'), combination('基本组合 2'), combination('标准组合', 'envelope')],
         notes: ['用了常用值'],
       }),
     ),
@@ -189,7 +183,7 @@ test('generateCombinations：写入后组合数正确、id 顺序与生成顺序
   assert.equal(after.loadCombinations.length, 3)
   assert.deepEqual(
     result.added,
-    after.loadCombinations.map((item) => item.id),
+    after.loadCombinations.map((item) => item.name),
     'added 的顺序 = 写进文档的顺序',
   )
   assert.deepEqual(
@@ -208,7 +202,7 @@ test('generateCombinations：一次 undo 把整套组合与 nextId 一起撤销'
     stubGenerator(
       'gb50068-auto',
       generation({
-        combinations: [combination('基本组合 1'), combination('基本组合 2'), combination('标准组合', 'characteristic')],
+        combinations: [combination('基本组合 1'), combination('基本组合 2'), combination('标准组合', 'envelope')],
       }),
     ),
   )
@@ -228,16 +222,15 @@ test('generateCombinations：一次 undo 把整套组合与 nextId 一起撤销'
 
 test('重名：与文档已有组合同名 → 跳过并报告，其余照常写入', () => {
   const existing: DocumentLoadCombination = {
-    id: 9,
     name: '基本组合',
-    kind: 'fundamental',
-    factors: [{ caseId: 10, factor: 1.2 }],
+    kind: 'linear-add',
+    factors: { 恒载: 1.2 },
   }
   const { workbench, generators } = harness()
   generators.register(
     stubGenerator(
       'gb50068-auto',
-      generation({ combinations: [combination('基本组合'), combination('标准组合', 'characteristic')] }),
+      generation({ combinations: [combination('基本组合'), combination('标准组合', 'envelope')] }),
     ),
   )
   workbench.open(document({ loadCombinations: [existing] }))
@@ -253,7 +246,7 @@ test('重名：与文档已有组合同名 → 跳过并报告，其余照常写
   )
   assert.equal(result.added.length, 1)
   assert.deepEqual(result.skipped.map((skip) => skip.name), ['基本组合'])
-  assert.match(result.skipped[0]?.reason ?? '', /id 9/)
+  assert.match(result.skipped[0]?.reason ?? '', /已有同名组合/)
   assert.match(result.skipped[0]?.reason ?? '', /同名会互相覆盖/)
 })
 
@@ -341,8 +334,8 @@ test('生成器返回值不合契约（工况悬空 / NaN）→ 整体拒绝，�
       'gb50068-auto',
       generation({
         combinations: [
-          { name: '悬空', kind: 'fundamental', factors: [{ caseId: 999, factor: 1 }] },
-          { name: 'NaN', kind: 'fundamental', factors: [{ caseId: 10, factor: Number.NaN }] },
+          { name: '悬空', kind: 'linear-add', factors: { 不存在: 1 } },
+          { name: 'NaN', kind: 'linear-add', factors: { 恒载: Number.NaN } },
         ],
       }),
     ),
@@ -355,7 +348,7 @@ test('生成器返回值不合契约（工况悬空 / NaN）→ 整体拒绝，�
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error)
       assert.match(message, /不符合契约/)
-      assert.match(message, /caseId=999/)
+      assert.match(message, /指向的工况不在文档里/)
       assert.match(message, /有限数值/)
       return true
     },
@@ -365,10 +358,9 @@ test('生成器返回值不合契约（工况悬空 / NaN）→ 整体拒绝，�
 
 test('没有可写入的组合（全被跳过）→ 不发事件、不占撤销步', () => {
   const existing: DocumentLoadCombination = {
-    id: 9,
     name: '唯一组合',
-    kind: 'fundamental',
-    factors: [{ caseId: 10, factor: 1.2 }],
+    kind: 'linear-add',
+    factors: { 恒载: 1.2 },
   }
   const { workbench, generators, documentChanged } = harness()
   generators.register(
@@ -451,7 +443,7 @@ test('生成器拿到的是深副本：即使偷改传入文档也碰不到仓�
 
 test('生成器只吃当前文档：name / patterns / loadCases 都是文档里的值', () => {
   const { workbench, generators } = harness()
-  let seen: { name: string; patternIds: number[]; caseIds: number[] } | undefined
+  let seen: { name: string; patternIds: number[]; caseNames: string[] } | undefined
   generators.register({
     id: 'inspector',
     label: '检查器',
@@ -461,7 +453,7 @@ test('生成器只吃当前文档：name / patterns / loadCases 都是文档里�
       seen = {
         name: doc.name,
         patternIds: doc.patterns.map((item) => item.id),
-        caseIds: doc.loadCases.map((item) => item.id),
+        caseNames: doc.loadCases.map((item) => item.name),
       }
       return generation()
     },
@@ -470,7 +462,7 @@ test('生成器只吃当前文档：name / patterns / loadCases 都是文档里�
 
   workbench.generateCombinations('inspector')
 
-  assert.deepEqual(seen, { name: '我的工程', patternIds: [10, 11], caseIds: [10, 11] })
+  assert.deepEqual(seen, { name: '我的工程', patternIds: [10, 11], caseNames: ['恒载', '活载'] })
 })
 
 /* ─────────────────────────── 计算中拒绝 ─────────────────────────── */

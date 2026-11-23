@@ -102,7 +102,7 @@ function portalFrame(): StructModel {
         loads: [{ kind: 'nodal', member: 3, end: 'j', components: { fz: -50000 } }],
       },
     ],
-    loadCases: [{ id: 7, name: '恒载', patterns: [{ patternId: 6, factor: 1 }] }],
+    loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '梁端竖向荷载', factor: 1  }], spec: { type: 'linear-static' } }],
   }
 }
 

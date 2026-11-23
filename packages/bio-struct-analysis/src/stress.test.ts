@@ -505,7 +505,7 @@ test('旧 IR：有 sectionAngle 却没有 Iyz → skipped 并提示重新派生'
 
 test('principalAngle ≠ 0 不再是障碍：props 带 Iyz 时按耦合公式照常算', () => {
   const beta = Math.PI / 6
-  const props = { ...orientedProps(beta), principalAngle: beta }
+  const props: Record<string, number> = { ...orientedProps(beta), principalAngle: beta }
   const s = stressOf(force12({ 4: -54e3 }), props)
   const inertia = {
     Iy: props['Iy'] as number,

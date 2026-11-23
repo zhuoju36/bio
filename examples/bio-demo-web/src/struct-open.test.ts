@@ -33,7 +33,6 @@ import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
 import { MULTISTORY_SPECIALIZATION } from '@zhuoju36/bio-plugin-struct-multistory'
 
-import { LEGACY_CANTILEVER_V1 } from './document.ts'
 import { buildWorkspace } from './model.ts'
 import { solveRequest } from './solve.ts'
 import type { OpenAttempt, OpenFailure, OpenSuccess } from './struct-open.ts'
@@ -100,8 +99,8 @@ function documentWithUnsupportedUnits(): ProjectDocument {
 /** 文件层坏掉的文档：格式版本不受支持。 */
 function documentWithUnsupportedVersion(): ProjectDocument {
   // 断言说明同上：运行时非法的版本号，仅用于验证版本门。
-  // 3 是当前受支持版本：用一个必然不支持的版本号验版本门。
-  return { ...portalFrame(), formatVersion: 4 } as unknown as ProjectDocument
+  // 3 是上一版（v3 → v4 不做迁移）：用一个必然不支持的版本号验版本门。
+  return { ...portalFrame(), formatVersion: 3 } as unknown as ProjectDocument
 }
 
 /** 声明了 `multistory` 特化的合法文档（用于演示两个口径的差异）。 */
@@ -223,14 +222,6 @@ test('open：格式版本不受支持 → 400，issues 报 format-version-unsupp
   )
   assert.match(failure.error, /format-version-unsupported/)
   assert.ok(hasCode(failure.issues, 'format-version-unsupported'))
-})
-
-test('open：v1 文档走同一道版本门（自动升级后可打开）', () => {
-  const result = expectOk(
-    openRequest(createWorkbench(), { document: LEGACY_CANTILEVER_V1, mode: 'strict' }),
-  )
-  assert.equal(result.mode, 'strict')
-  assert.equal(result.analysisBlocked, false)
 })
 
 /* ─────────────────────── 两个口径：语义不同 ─────────────────────── */

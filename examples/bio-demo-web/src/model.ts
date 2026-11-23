@@ -1,7 +1,7 @@
 import type {
   AnalysisModel,
   DocumentLoadCase,
-  DocumentStage,
+  StagedConstructionStage,
   LoadPattern,
   MaterialDef,
   NodalLoad,
@@ -14,7 +14,7 @@ import type {
 import { StructModelStore, parseSection } from '@zhuoju36/bio-struct-model'
 import type { DerivationResult, StructMember, StructModel } from '@zhuoju36/bio-struct-model'
 
-import { LEGACY_CANTILEVER_V1, loadProjectDocument } from './document.ts'
+import { loadProjectDocument } from './document.ts'
 
 /**
  * 演示工作区。
@@ -65,20 +65,12 @@ export interface TemplateWorkspaceDefinition {
   build(sections?: Readonly<Record<string, string>>): StructModel
 }
 
-/** 以旧版（v1）原始文档为输入的工作区：加载时必须走升级路径。 */
-export interface LegacyWorkspaceDefinition {
-  readonly info: WorkspaceInfo
-  /** formatVersion=1 的原始文档；由 {@link loadProjectDocument} 升级。 */
-  readonly legacyDocument: unknown
-}
-
 /**
- * 以**完整当前版本（v3）文档**为输入的工作区。
+ * 以**完整当前版本（v4）文档**为输入的工作区。
  *
  * 模板装配（{@link TemplateWorkspaceDefinition}）走 `StructModelStore` 的
- * "最小模型 → 规范化文档"路径，而 `StructModel` 不包含 `documentStages`
- * （施工阶段是文档字段，不是工程模型的最小语义），规范化时会被丢掉。
- * 板 / 墙的壳厚截面（`params.thickness`）也不在"毫米记号"覆写接口里。
+ * "最小模型 → 规范化文档"路径；板 / 墙的壳厚截面（`params.thickness`）不在
+ * "毫米记号"覆写接口里。
  * 这些字段只能由一份完整文档表达，所以单独一条入口——**不是**绕开版本门：
  * 加载照样过 {@link loadProjectDocument}，校验照样由工作台 `open` 负责。
  *
@@ -93,7 +85,6 @@ export interface DocumentWorkspaceDefinition {
 /** 一个演示工作区的定义：新建（v2 模板）、打开旧版（v1 原始文档）或完整文档。 */
 export type DemoWorkspaceDefinition =
   | TemplateWorkspaceDefinition
-  | LegacyWorkspaceDefinition
   | DocumentWorkspaceDefinition
 
 /** 材料定义固定 id：与构件 id（1–4）错开，文档用单一计数器发号。 */
@@ -107,9 +98,6 @@ const SUPPORT_LEFT_ID = 8
 const SUPPORT_RIGHT_ID = 9
 const PATTERN_DEAD_ID = 10
 const PATTERN_WIND_ID = 11
-const CASE_DEAD_ID = 12
-const CASE_WIND_ID = 13
-const COMBINATION_ID = 14
 
 /** 演示工作区的混凝土材料：只给物理属性（强度归规范验算插件）。 */
 const CONCRETE_C30: MaterialDef = {
@@ -204,13 +192,17 @@ function nodalPattern(
   }
 }
 
-/** 工况 = 对样式的加权引用；`factor` 缺省 1（演示里显式写出来更清楚）。 */
-function patternCase(
-  id: number,
+/**
+ * 荷载工况 = 对样式的加权引用（v4：按**样式名**引用，自带分析类型）。
+ *
+ * 演示的工况都是 `linear-static`；模态 / 时程等类型的对话框属于 P3。
+ * `factor` 缺省 1（演示里显式写出来更清楚）。
+ */
+function linearCase(
   name: string,
-  patterns: DocumentLoadCase['patterns'],
+  loads: readonly { readonly pattern: string; readonly factor?: number }[],
 ): DocumentLoadCase {
-  return { id, name, patterns }
+  return { name, type: 'linear-static', loads, spec: { type: 'linear-static' } }
 }
 
 /** 门式刚架：跨中受竖向恒载，柱顶受水平风载。 */
@@ -279,19 +271,12 @@ const PORTAL_FRAME: TemplateWorkspaceDefinition = {
         nodalPattern(PATTERN_WIND_ID, '风载样式', 'wind', 1, 'j', { fx: 30_000 }),
       ],
       loadCases: [
-        patternCase(CASE_DEAD_ID, '恒载', [{ patternId: PATTERN_DEAD_ID, factor: 1 }]),
-        patternCase(CASE_WIND_ID, '风载', [{ patternId: PATTERN_WIND_ID, factor: 1 }]),
+        linearCase('恒载', [{ pattern: '恒载样式', factor: 1 }]),
+        linearCase('风载', [{ pattern: '风载样式', factor: 1 }]),
       ],
       loadCombinations: [
-        {
-          id: COMBINATION_ID,
-          name: '基本组合',
-          kind: 'fundamental',
-          factors: [
-            { caseId: CASE_DEAD_ID, factor: 1.2 },
-            { caseId: CASE_WIND_ID, factor: 1.4 },
-          ],
-        },
+        // 门式刚架的基准组合：1.2 恒 + 1.4 风（界面验收按这个名字取结果）。
+        { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
       ],
     }
   },
@@ -326,7 +311,7 @@ const CANTILEVER: TemplateWorkspaceDefinition = {
       patterns: [
         nodalPattern(PATTERN_DEAD_ID, '端部荷载样式', 'live', 1, 'j', { fz: -20_000 }),
       ],
-      loadCases: [patternCase(CASE_DEAD_ID, '端部荷载', [{ patternId: PATTERN_DEAD_ID, factor: 1 }])],
+      loadCases: [linearCase('端部荷载', [{ pattern: '端部荷载样式', factor: 1 }])],
       loadCombinations: [],
     }
   },
@@ -503,20 +488,14 @@ function plateModel(): StructModel {
     materials: [CONCRETE_C30_SHELL],
     supports,
     patterns: [{ id: PLATE_PATTERN_ID, name: '面荷载样式', kind: 'dead', loads: surfaceLoads }],
-    loadCases: [
-      {
-        id: PLATE_CASE_ID,
-        name: '面荷载',
-        patterns: [{ patternId: PLATE_PATTERN_ID, factor: 1 }],
-      },
-    ],
+    loadCases: [linearCase('面荷载', [{ pattern: '面荷载样式', factor: 1 }])],
     loadCombinations: [],
   }
 }
 
 /* ───────────────────── two-story-staged：两层框架 + 3 个施工阶段 ───────────────────── */
 
-/** 阶段 / 实体 id：阶段与其它实体共用 `nextId` 高水位线，编号错开且全局唯一。 */
+/** 实体 id：与构件 id（1–24）错开，编号全局唯一。 */
 const STAGED_MATERIAL_ID = 5
 const STAGED_COLUMN_SECTION_ID = 6
 const STAGED_BEAM_SECTION_ID = 7
@@ -524,12 +503,6 @@ const STAGED_SUPPORT_ID = 30
 const STAGED_PATTERN_1_ID = 40
 const STAGED_PATTERN_2_ID = 41
 const STAGED_PATTERN_3_ID = 42
-const STAGED_CASE_ID = 50
-const STAGED_STAGE_1_ID = 60
-const STAGED_STAGE_2_ID = 61
-const STAGED_STAGE_3_ID = 62
-/** 下一个可用 id：比最大实体 id（阶段 62）大 1。 */
-const STAGED_NEXT_ID = 63
 
 const STAGED_COLUMN_SECTION: SectionDef = {
   id: STAGED_COLUMN_SECTION_ID,
@@ -673,17 +646,13 @@ function twoStoryStagedModel(): StructModel {
       storeyPattern(STAGED_PATTERN_2_ID, '二层恒载', [9, 10, 11, 12]),
       { id: STAGED_PATTERN_3_ID, name: '板自重折算', kind: 'dead', loads: slabWeightLoads },
     ],
-    // 一次性工况：让 `/api/solve` 也能算这份文档（阶段结果走 runStaged，
-    // 两个缓存槽互不顶替，见 workbench 的 StagedAnalysisRun 说明）。
+    // v4：施工阶段是**一类工况**（`staged-construction` 的 spec.stages），
+    // 不再有模型级 `documentStages`。阶段结果走 runStaged，与一次性求解互不顶替。
     loadCases: [
       {
-        id: STAGED_CASE_ID,
-        name: '恒载（一次建成）',
-        patterns: [
-          { patternId: STAGED_PATTERN_1_ID, factor: 1 },
-          { patternId: STAGED_PATTERN_2_ID, factor: 1 },
-          { patternId: STAGED_PATTERN_3_ID, factor: 1 },
-        ],
+        name: '三阶段施工',
+        type: 'staged-construction',
+        spec: { type: 'staged-construction', stages: STAGED_STAGES },
       },
     ],
     loadCombinations: [],
@@ -691,47 +660,37 @@ function twoStoryStagedModel(): StructModel {
 }
 
 /**
- * 施工阶段计划（数组顺序 = 施工顺序，`id` 只做身份）。
+ * 施工阶段计划（数组顺序 = 施工顺序；v4 的阶段只有名字，没有实体 id）。
  *
  * ⚠️ **阶段 3 不是一块壳板**：派生层当前明确拒绝"壳（板 / 墙）在第 k ≥ 2 个
  * 阶段激活"（`stage-shell-member`：无应力安装构形需要边界刚体拟合，v1 没做）。
  * 所以这里用**楼面梁格 + 板自重折算结点力**演示第三阶段；真正的板在
  * `plate` 工作区（一次性分析）里验证。解除条件：内核/派生支持壳的阶段化。
  */
-const STAGED_STAGES: readonly DocumentStage[] = [
+const STAGED_STAGES: readonly StagedConstructionStage[] = [
   {
-    id: STAGED_STAGE_1_ID,
     name: '一层施工',
     activates: [1, 2, 3, 4, 5, 6, 7, 8],
-    loads: [{ patternId: STAGED_PATTERN_1_ID, factor: 1 }],
+    loads: [{ pattern: '一层恒载', factor: 1 }],
   },
   {
-    id: STAGED_STAGE_2_ID,
     name: '二层施工',
     activates: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-    loads: [{ patternId: STAGED_PATTERN_2_ID, factor: 1 }],
+    loads: [{ pattern: '二层恒载', factor: 1 }],
   },
   {
-    id: STAGED_STAGE_3_ID,
     name: '楼面梁格与板自重',
     activates: [21, 22, 23, 24],
-    loads: [{ patternId: STAGED_PATTERN_3_ID, factor: 1 }],
+    loads: [{ pattern: '板自重折算', factor: 1 }],
   },
 ]
 
 /**
- * 完整 v3 文档：规范化的工程模型 + `documentStages`。
- *
- * 模板装配路径表达不了阶段——`StructModel` 没有 `documentStages` 字段
- * （阶段是文档的施工计划，不是工程模型的最小语义），`normalizeDocument`
- * 会把它丢掉。所以先规范化成完整文档，再把阶段补上。
- *
- * `nextId` 必须一并覆盖：阶段 id 与其它实体共用同一个高水位线，
- * 沿用快照的 51 会让下一次分配发出 51、与阶段 51 之后的空间错位。
+ * 完整 v4 文档：施工阶段在 `staged-construction` 工况的 spec 里，
+ * 模板装配出的文档直接就是它（不需要再补模型级字段）。
  */
 function twoStoryStagedDocument(): ProjectDocument {
-  const snapshot = new StructModelStore(twoStoryStagedModel()).snapshot()
-  return { ...snapshot, nextId: STAGED_NEXT_ID, documentStages: STAGED_STAGES }
+  return new StructModelStore(twoStoryStagedModel()).snapshot()
 }
 
 /** 四边简支方板：4 m × 4 m、16 个 shell4 + 边梁；用于验证板/墙与面荷载渲染。 */
@@ -761,25 +720,9 @@ const TWO_STORY_STAGED: DocumentWorkspaceDefinition = {
   buildDocument: twoStoryStagedDocument,
 }
 
-/**
- * 旧版文档工作区：与 `cantilever` 同几何，但输入是 **formatVersion=1** 的原始文档。
- *
- * 留在列表里的意义是把"v1 文档怎么被升级"变成可点开的演示事实：
- * 打开/求解都要经过版本门，响应里带 `migratedFrom: 1`。
- */
-const LEGACY_CANTILEVER: LegacyWorkspaceDefinition = {
-  info: {
-    id: 'cantilever-v1',
-    name: '悬臂梁（v1 旧版）',
-    description: '格式版本 1 的旧文档：读取时自动升级为 v2，结果与 v2 悬臂梁一致',
-  },
-  legacyDocument: LEGACY_CANTILEVER_V1,
-}
-
 const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   PORTAL_FRAME,
   CANTILEVER,
-  LEGACY_CANTILEVER,
   PLATE,
   TWO_STORY_STAGED,
 ]
@@ -798,13 +741,11 @@ export function listWorkspaces(): readonly WorkspaceInfo[] {
  */
 export interface WorkspaceModel {
   readonly info: WorkspaceInfo
-  /** 可以交给工作台打开的 v2 文档。 */
+  /** 可以交给工作台打开的 v4 文档。 */
   readonly document: ProjectDocument
   /**
-   * 来源版本：出现即"这份文档由 v1 升级而来"。
-   *
-   * 不能省——界面要如实标注"已升级"，否则用户以为打开的就是原文件
-   * （ADR-0020 §五：迁移不装作兼容，也不静默发生）。
+   * 来源版本（**v4 起恒为 undefined**）：v3 → v4 不做迁移（ADR-0024）。
+   * 字段保留是响应形状的兼容位，P3 重做入口时删除。
    */
   readonly migratedFrom?: 1
   readonly store: StructModelStore
@@ -816,8 +757,8 @@ export interface WorkspaceModel {
 /**
  * 按 id 装配一个工作区。
  *
- * **所有文档都过版本门**：v3 模板生成的文档、完整文档夹具与 v1 旧文档走同一个
- * {@link loadProjectDocument}——"按 `formatVersion` 选直接打开还是升级"
+ * **所有文档都过版本门**：v4 模板生成的文档与完整文档夹具走同一个
+ * {@link loadProjectDocument}——"按 `formatVersion` 选直接打开还是拒绝"
  * 因此只有一条路径，不会出现"新工作区绕过检查"的旁门。
  *
  * 支座、荷载与组合都来自**文档 + 派生规则**：这里不再有第二份"边界条件"
@@ -835,10 +776,8 @@ export function buildWorkspace(
     'buildDocument' in definition
       ? // 完整文档夹具（施工阶段 / 壳厚截面）：文档自己就是权威，不套模板覆写。
         loadProjectDocument(definition.buildDocument())
-      : 'legacyDocument' in definition
-        ? loadProjectDocument(definition.legacyDocument)
-        : // 新建工作区也走同一加载器：模板装配出的文档先规范化成当前版本，再按版本门直接打开。
-          loadProjectDocument(new StructModelStore(definition.build(sections)).snapshot())
+      : // 新建工作区也走同一加载器：模板装配出的文档先规范化成当前版本，再按版本门直接打开。
+        loadProjectDocument(new StructModelStore(definition.build(sections)).snapshot())
 
   // `from` 是严格打开入口（与工作台内部同一套校验），显示用的 IR 也从这份文档派生，
   // 保证"界面看到的结点"与"工作台要算的文档"是同一份。
@@ -848,7 +787,6 @@ export function buildWorkspace(
   return {
     info: definition.info,
     document: loaded.document,
-    ...(loaded.migratedFrom === undefined ? {} : { migratedFrom: loaded.migratedFrom }),
     store,
     derived,
     analysis: derived.model,

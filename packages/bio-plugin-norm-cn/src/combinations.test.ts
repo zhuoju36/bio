@@ -52,7 +52,7 @@ function document(options: FixtureOptions = {}): ProjectDocument {
     loadCases: options.cases ?? [],
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -68,36 +68,41 @@ function pattern(id: number, name: string, kind: LoadPattern['kind']): LoadPatte
   return { id, name, kind, loads: [] }
 }
 
-/** 只引用一个样式、系数 1 的工况。 */
-function singleCase(id: number, patternId: number, factor?: number): DocumentLoadCase {
+/** 只引用一个样式、系数 1 的工况（v4：按样式名引用，自带分析类型）。 */
+function singleCase(item: LoadPattern, factor?: number): DocumentLoadCase {
   return {
-    id,
-    name: `工况 ${id}`,
-    patterns: [{ patternId, ...(factor === undefined ? {} : { factor }) }],
+    name: `工况 ${item.id}`,
+    type: 'linear-static',
+    loads: [{ pattern: item.name, ...(factor === undefined ? {} : { factor }) }],
+    spec: { type: 'linear-static' },
   }
 }
 
-/** 简化：每个样式 id + 10 作为工况 id。 */
+/** 每个样式一条同名工况（名字就是 `工况 <样式 id>`）。 */
 function casesFor(patterns: readonly LoadPattern[]): DocumentLoadCase[] {
-  return patterns.map((item) => singleCase(item.id + 10, item.id))
+  return patterns.map((item) => singleCase(item))
 }
 
+/** 规范组合的类别住在**名字**里（基本/标准/准永久），kind 只是叠加方式。 */
 function find(
-  combinations: readonly Omit<DocumentLoadCombination, 'id'>[],
-  kind: DocumentLoadCombination['kind'],
-): readonly Omit<DocumentLoadCombination, 'id'>[] {
-  return combinations.filter((combination) => combination.kind === kind)
+  combinations: readonly DocumentLoadCombination[],
+  namePrefix: '基本组合' | '标准组合' | '准永久组合',
+): readonly DocumentLoadCombination[] {
+  return combinations.filter((combination) => combination.name.startsWith(namePrefix))
 }
 
+/** 组合的系数现在直接是 `工况名 → 系数`；把工况名映射回样式 id 便于对拍。 */
 function factorsOf(
-  combination: Omit<DocumentLoadCombination, 'id'>,
+  combination: DocumentLoadCombination,
   patternIdToCaseId: ReadonlyMap<number, number>,
 ): Record<string, number> {
   const result: Record<string, number> = {}
-  for (const factor of combination.factors) {
-    const key = [...patternIdToCaseId.entries()].find(([, caseId]) => caseId === factor.caseId)
-    assert.ok(key, `组合「${combination.name}」引用了未登记的工况 ${factor.caseId}`)
-    result[String(key[0])] = factor.factor
+  for (const [caseName, factor] of Object.entries(combination.factors)) {
+    const pair = [...patternIdToCaseId.entries()].find(
+      ([patternId]) => `工况 ${patternId}` === caseName,
+    )
+    assert.ok(pair, `组合「${combination.name}」引用了未登记的工况 ${caseName}`)
+    result[String(pair[0])] = factor
   }
   return result
 }
@@ -144,16 +149,16 @@ test('一组恒载 + 一组活载：一条基本组合 + 标准组合 + 准永�
 
   assert.deepEqual(result.problems, [])
   assert.equal(result.combinations.length, 3)
-  const [fundamental] = find(result.combinations, 'fundamental')
+  const [fundamental] = find(result.combinations, '基本组合')
   assert.ok(fundamental)
   assert.deepEqual(factorsOf(fundamental, mapping), { '1': 1.3, '2': 1.5 })
   assert.equal(fundamental.name, '基本组合：活载 主导')
 
-  const [characteristic] = find(result.combinations, 'characteristic')
+  const [characteristic] = find(result.combinations, '标准组合')
   assert.ok(characteristic)
   assert.deepEqual(factorsOf(characteristic, mapping), { '1': 1, '2': 1 })
 
-  const [quasiPermanent] = find(result.combinations, 'quasi-permanent')
+  const [quasiPermanent] = find(result.combinations, '准永久组合')
   assert.ok(quasiPermanent)
   assert.deepEqual(factorsOf(quasiPermanent, mapping), { '1': 1, '2': 0.6 })
 })
@@ -177,7 +182,7 @@ test('一组恒载 + 一组活载 + 一组风载：基本组合两条 + 标准 +
   assert.equal(result.combinations.length, 4)
 
   // 基本组合两条：活载主导、风载主导。
-  const fundamentals = find(result.combinations, 'fundamental')
+  const fundamentals = find(result.combinations, '基本组合')
   assert.equal(fundamentals.length, 2)
 
   const liveLed = fundamentals.find((item) => item.name === '基本组合：活载 主导')
@@ -197,12 +202,12 @@ test('一组恒载 + 一组活载 + 一组风载：基本组合两条 + 标准 +
   })
 
   // 标准组合：1.0 恒 + 1.0 活 + 0.6 风。
-  const [characteristic] = find(result.combinations, 'characteristic')
+  const [characteristic] = find(result.combinations, '标准组合')
   assert.ok(characteristic)
   assert.deepEqual(factorsOf(characteristic, mapping), { '1': 1, '2': 1, '3': 0.6 })
 
   // 准永久组合：1.0 恒 + 0.6 活（风不进入本期准永久口径）。
-  const [quasiPermanent] = find(result.combinations, 'quasi-permanent')
+  const [quasiPermanent] = find(result.combinations, '准永久组合')
   assert.ok(quasiPermanent)
   assert.deepEqual(factorsOf(quasiPermanent, mapping), { '1': 1, '2': 0.6 })
 })
@@ -216,19 +221,21 @@ test('系数没有浮点尾差（1.5×0.7 写成 1.05，而不是 1.049999999999
     document({ patterns, cases: casesFor(patterns) }),
   )
 
-  const factors = result.combinations.flatMap((combination) => combination.factors)
+  const factors = result.combinations.flatMap((combination) =>
+    Object.entries(combination.factors).map(([caseName, factor]) => ({ caseName, factor })),
+  )
   assert.ok(
-    factors.some((factor) => factor.factor === 1.05),
+    factors.some(({ factor }) => factor === 1.05),
     '伴随活载系数必须精确等于 1.05',
   )
   assert.ok(
-    factors.some((factor) => factor.factor === 0.9),
+    factors.some(({ factor }) => factor === 0.9),
     '伴随风载系数必须精确等于 0.9',
   )
-  for (const factor of factors) {
+  for (const { factor } of factors) {
     assert.ok(
-      Number.isFinite(factor.factor) && String(factor.factor).length <= 4,
-      `系数 ${String(factor.factor)} 看起来有浮点尾差`,
+      Number.isFinite(factor) && String(factor).length <= 4,
+      `系数 ${String(factor)} 看起来有浮点尾差`,
     )
   }
 })
@@ -245,7 +252,7 @@ test('风载没有单样式工况 → 引用它的组合逐条跳过并说明，
     document({
       patterns,
       // 故意不给风载建"只引用它、系数 1"的工况。
-      cases: [singleCase(11, 1), singleCase(12, 2)],
+      cases: [singleCase(dead), singleCase(live)],
     }),
   )
 
@@ -254,10 +261,11 @@ test('风载没有单样式工况 → 引用它的组合逐条跳过并说明，
     result.notes.some((note) => /没有与样式 风载（id 3）一一对应的工况/.test(note)),
     `实际 notes：${JSON.stringify(result.notes)}`,
   )
-  // 基本组合两条都要引用风，标准组合也要 → 只剩准永久组合（不含风）。
+  // 基本组合两条都要引用风，标准组合也要 → 只剩准永久组合（不含风）；
+  // v4 的 kind 只描述叠加方式（线性叠加），规范类别住在名字里。
   assert.deepEqual(
     result.combinations.map((combination) => combination.kind),
-    ['quasi-permanent'],
+    ['linear-add'],
   )
   assert.ok(
     result.notes.some((note) => /跳过基本组合「基本组合：活载 主导」/.test(note)),
@@ -288,7 +296,7 @@ test('折减工况（系数 ≠ 1）不算"一一对应"：不会把折减算两
     document({
       patterns,
       // 活载只有一个 0.9 的折减工况。
-      cases: [singleCase(11, 1), singleCase(12, 2, 0.9)],
+      cases: [singleCase(dead), singleCase(live, 0.9)],
     }),
   )
 
@@ -324,7 +332,7 @@ test('雪载进入基本组合（ψc=0.7），但标准/准永久组合如实说
     document({ patterns, cases: casesFor(patterns) }),
   )
 
-  const fundamentals = find(result.combinations, 'fundamental')
+  const fundamentals = find(result.combinations, '基本组合')
   assert.equal(fundamentals.length, 2)
   const liveLed = fundamentals.find((item) => item.name === '基本组合：活载 主导')
   assert.ok(liveLed)
@@ -357,15 +365,15 @@ test('多个活载样式：无法确定主导活载 → 标准组合跳过，准
     document({ patterns, cases: casesFor(patterns) }),
   )
 
-  assert.equal(find(result.combinations, 'characteristic').length, 0)
+  assert.equal(find(result.combinations, '标准组合').length, 0)
   assert.ok(result.notes.some((note) => /有 2 个活载样式/.test(note)))
 
-  const [quasiPermanent] = find(result.combinations, 'quasi-permanent')
+  const [quasiPermanent] = find(result.combinations, '准永久组合')
   assert.ok(quasiPermanent)
   assert.deepEqual(factorsOf(quasiPermanent, mapping), { '1': 1, '2': 0.6, '3': 0.6 })
 
   // 两个活载各主导一条基本组合；另一条活载按伴随系数 1.05 进入。
-  const fundamentals = find(result.combinations, 'fundamental')
+  const fundamentals = find(result.combinations, '基本组合')
   assert.deepEqual(
     fundamentals.map((item) => item.name),
     ['基本组合：活载 A 主导', '基本组合：活载 B 主导'],
@@ -391,7 +399,7 @@ test('不认识的样式种类（地震/温度）不参与，但必须记 notes 
   )
   assert.ok(
     result.combinations.every((combination) =>
-      combination.factors.every((factor) => factor.caseId !== 13),
+      Object.keys(combination.factors).every((caseName) => caseName !== '工况 13'),
     ),
     '不认识的种类不能被静默塞进组合',
   )

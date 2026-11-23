@@ -5,11 +5,12 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
-import type { StructModel } from '@zhuoju36/bio-struct-model'
 import { elementStressExtremes } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
+  AnalysisNode,
+  Restraint,
   SectionDef,
   SectionProperties,
 } from '@zhuoju36/bio-struct-analysis'
@@ -1302,10 +1303,11 @@ test('集成：时程分析（强阻尼）末态位移 → 单自由度静力解
 
   // 先用静力分析核对解析解本身（约束/截面方向搞错时，后面的时程对拍会一起错，
   // 所以这一步必须在时程之前独立成立）。
+  const { analysisType: _modalType, analysisOptions: _modalOptions, ...sdofBase } = sdofModel('modal')
+  void _modalType
+  void _modalOptions
   const staticResult = await solver.solve({
-    ...sdofModel('modal'),
-    analysisType: undefined,
-    analysisOptions: undefined,
+    ...sdofBase,
     loadCases: [{ name: '静力', forces: [{ node: 2, dof: 2, value: SDOF.load }] }],
   })
   const staticComputed = staticResult.cases['静力']!.displacements![TIP_Z_DOF]!
@@ -1750,10 +1752,10 @@ test(
     // 段长与口径自洽：局部 frame3d 12、全局 shell4 24。
     const segmentLengths: number[] = []
     for (let i = 0; i < endForces.elementIds.length; i++) {
-      const start = endForces.offsets[i]!
-      const end = endForces.offsets[i + 1]!
+      const start: number = endForces.offsets[i]!
+      const end: number = endForces.offsets[i + 1]!
       segmentLengths.push(end - start)
-      const expected = endForces.types[i] === 'frame3d' ? 12 : 24
+      const expected: number = endForces.types[i] === 'frame3d' ? 12 : 24
       assert.equal(
         end - start,
         expected,
@@ -2009,8 +2011,31 @@ function plasticColumnDocument(
         ...(plasticHinge === undefined ? {} : { plasticHinge }),
       },
     ],
+    // v4：分析类型来自工况。塑性铰只在非线性派生里写进 props，所以夹具必须
+    // 声明一条 nonlinear-static 工况（解算前会被 loadedPlasticColumn 的力工况替换）。
+    patterns: [{ id: 10, name: '占位', kind: 'dead', loads: [] }],
+    loadCases: [
+      analysisType === 'nonlinear-static'
+        ? {
+            name: '柱顶荷载',
+            type: 'nonlinear-static',
+            loads: [{ pattern: '占位', factor: 1 }],
+            spec: {
+              type: 'nonlinear-static',
+              numSteps: 10,
+              tolerance: 1e-6,
+              maxIterations: 20,
+              loadApplication: 'full',
+            },
+          }
+        : {
+            name: '柱顶荷载',
+            type: 'linear-static',
+            loads: [{ pattern: '占位', factor: 1 }],
+            spec: { type: 'linear-static' },
+          },
+    ],
     analysisConfig: {
-      type: analysisType,
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
@@ -2447,7 +2472,7 @@ function thermalDocument(): StructModel {
         loads: [{ kind: 'temperature', member: 1, dtUniform: 20 }],
       },
     ],
-    loadCases: [{ id: 1, name: '升温工况', patterns: [{ patternId: 1, factor: 1 }] }],
+    loadCases: [{ name: '升温工况', type: 'linear-static', loads: [{ pattern: '升温', factor: 1  }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -2619,10 +2644,25 @@ test(
     const oldPath = solveKernel({ gradient: dg * (hEq / hTrue) })
     const newPath = solveKernel({ gradient: dg, depth: hTrue })
 
+    const oldDisplacements = oldPath.displacements
+    const newDisplacements = newPath.displacements
+    const oldReactions = oldPath.reactions
+    const newReactions = newPath.reactions
+    const oldElementForces = oldPath.elementForces
+    const newElementForces = newPath.elementForces
+    assert.ok(
+      oldDisplacements !== undefined &&
+        newDisplacements !== undefined &&
+        oldReactions !== undefined &&
+        newReactions !== undefined &&
+        oldElementForces !== undefined &&
+        newElementForces !== undefined,
+      '内核新旧路径都必须返回位移 / 反力 / 端力',
+    )
     for (const [label, a, b] of [
-      ['displacements', oldPath.displacements, newPath.displacements],
-      ['reactions', oldPath.reactions, newPath.reactions],
-      ['elementForces', oldPath.elementForces, newPath.elementForces],
+      ['displacements', oldDisplacements, newDisplacements],
+      ['reactions', oldReactions, newReactions],
+      ['elementForces', oldElementForces, newElementForces],
     ] as const) {
       assert.equal(a.length, b.length)
       for (let i = 0; i < a.length; i++) {
@@ -2646,12 +2686,12 @@ test(
     )
     const caseResult = solved.cases['温度']!
     const adapterLocal = Array.from(caseResult.localEndForces!.values)
-    assert.equal(adapterLocal.length, newPath.elementForces.length)
+    assert.equal(adapterLocal.length, newElementForces.length)
     for (let i = 0; i < adapterLocal.length; i++) {
       assert.ok(
-        Object.is(adapterLocal[i], newPath.elementForces[i]),
+        Object.is(adapterLocal[i], newElementForces[i]),
         `适配层端力[${i}] 与内核新路径不逐位一致：${String(adapterLocal[i])} vs ${String(
-          newPath.elementForces[i],
+          newElementForces[i],
         )}`,
       )
     }
@@ -2842,7 +2882,7 @@ function squarePlateModel(
   } = {},
 ): AnalysisModel {
   const id = (ix: number, iy: number): number => iy * (n + 1) + ix + 1
-  const nodes: AnalysisModel['nodes'] = []
+  const nodes: AnalysisNode[] = []
   for (let iy = 0; iy <= n; iy += 1) {
     for (let ix = 0; ix <= n; ix += 1) {
       nodes.push({
@@ -2873,7 +2913,7 @@ function squarePlateModel(
       })
     }
   }
-  const restraints: NonNullable<AnalysisModel['restraints']> = []
+  const restraints: Restraint[] = []
   for (const node of nodes) {
     const ix = (node.id - 1) % (n + 1)
     const iy = Math.floor((node.id - 1) / (n + 1))
@@ -3080,8 +3120,8 @@ function rigidRotatedPlate(
   const rotation = ax.map((value) => value * angle)
 
   const id = (ix: number, iy: number): number => iy * (n + 1) + ix + 1
-  const nodes: AnalysisModel['nodes'] = []
-  const restraints: NonNullable<AnalysisModel['restraints']> = []
+  const nodes: AnalysisNode[] = []
+  const restraints: Restraint[] = []
   for (let iy = 0; iy <= n; iy += 1) {
     for (let ix = 0; ix <= n; ix += 1) {
       const p: [number, number, number] = [
@@ -3371,12 +3411,13 @@ const NL_TEST_E = 2.0e11
 const NL_TEST_NU = 0.3
 
 /** 带越界诊断的下标读取：比到处 `!` 更容易定位"模型造错了"。 */
-function requireAt<T>(values: readonly T[], index: number, what: string): T {
-  const value = values[index]
-  if (value === undefined) {
+function requireAt<T>(values: ArrayLike<T>, index: number, what: string): T {
+  // `ArrayLike<T>` 同时覆盖 `readonly T[]` 与 `Float64Array`：求解结果里的位移 /
+  // 反力是 `Float64Array`，如果这里只接受数组，调用方就只能到处 `Array.from`。
+  if (!Number.isInteger(index) || index < 0 || index >= values.length) {
     throw new Error(`${what} 下标 ${index} 越界（长度 ${values.length}）`)
   }
-  return value
+  return values[index] as T
 }
 
 /** 从工况结果里读结点 `node` 的 `dof` 分量位移（6 自由度/结点）。 */
@@ -3792,8 +3833,16 @@ test(
     // 线性对照必须用**同一根 Euler–Bernoulli 梁**：bio 的线性 frame3d 默认是
     // Timoshenko（有剪切变形），与共旋单元的 Euler–Bernoulli 假定不同；
     // 给 Asu/Asv = Infinity 让内核把剪切项关掉，才能逐位比较"几何非线性是否退化"。
+    const { analysisOptions: _nonlinearOptions, ...linearBase } = nonlinearBeamModel({
+      n,
+      length,
+      q,
+      analysisType: 'nonlinear-static',
+      useElementLoads: true,
+    })
+    void _nonlinearOptions
     const linear = await solver.solve({
-      ...nonlinearBeamModel({ n, length, q, analysisType: 'nonlinear-static', useElementLoads: true }),
+      ...linearBase,
       elements: nonlinearBeamModel({
         n,
         length,
@@ -3810,7 +3859,6 @@ test(
         },
       })),
       analysisType: 'linear',
-      analysisOptions: undefined,
     })
     const tipNode = n + 1
     const wNonlinear = displacementOf(nonlinear.cases['均布荷载']!, tipNode, 2)

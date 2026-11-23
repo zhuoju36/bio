@@ -613,7 +613,7 @@ test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame
       loadCases: [
         {
           name: '阶段 1',
-          temperatureLoads: [{ element: 1, t: 10, gradient: 0, sectionDepth: 0.3 }],
+          temperatureLoads: [{ element: 1, dtUniform: 10, alpha: 1.2e-5, sectionDepth: 0.3 }],
         },
       ],
     }

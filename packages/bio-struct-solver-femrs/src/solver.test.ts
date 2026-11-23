@@ -619,6 +619,21 @@ function makeFakeModule(
 }
 
 /** 一根沿全局 X 的梁，截面 300×600（宽 300 沿 Y，高 600 沿 Z）。 */
+/**
+ * 测试专用的**可变深拷贝**：求解器测试要把模型逐项改坏（换单元类型、改约束、
+ * 塞非法工况），而 IR 契约全字段只读。断言说明：`structuredClone` 得到同形状的
+ * 普通数据，`readonly` 只是编译期修饰符，不改变结构；只影响测试夹具。
+ */
+type MutableAnalysisModel = {
+  -readonly [K in keyof AnalysisModel]: AnalysisModel[K] extends readonly (infer U)[]
+    ? U[]
+    : AnalysisModel[K]
+}
+
+function mutable(model: AnalysisModel): MutableAnalysisModel {
+  return structuredClone(model) as MutableAnalysisModel
+}
+
 function beamAlongX(): AnalysisModel {
   return {
     dofs: 6,
@@ -826,7 +841,7 @@ test('求解：相同输入得到相同的输入哈希', async () => {
 test('求解：不支持的单元类型显式失败', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   // shell4 自本任务起已支持，这里用内核有、适配层还没接的 hex8 验证同一道闸门。
   model.elements[0] = { id: 1, type: 'hex8', nodes: [1, 2], props: {} }
   await assert.rejects(() => solver.solve(model), /不支持这些单元类型/)
@@ -835,7 +850,7 @@ test('求解：不支持的单元类型显式失败', async () => {
 test('求解：模型不自洽时拒绝求解', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   model.elements[0] = { ...model.elements[0]!, nodes: [1, 99] }
   await assert.rejects(() => solver.solve(model), /分析模型不自洽/)
 })
@@ -843,7 +858,7 @@ test('求解：模型不自洽时拒绝求解', async () => {
 test('求解：缺截面方向时显式失败，不猜惯性矩', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   model.elements[0] = {
     ...model.elements[0]!,
     props: { E: 3.0e10, b: 0.3, h: 0.6 },
@@ -1198,9 +1213,13 @@ test('剪切面积：截面主轴旋转时按平方权重投影（与 Iu/Iv 同�
   // ez = (0,0,1)：as_z = Asu·(ez·u)² + Asv·(ez·v)² = 1×0.64 + 4×0.36
   const expectedAsY = 1 * 0.6 * 0.6 + 4 * 0.8 * 0.8
   const expectedAsZ = 1 * 0.8 * 0.8 + 4 * 0.6 * 0.6
-  assert.ok(Math.abs(frame.asY - expectedAsY) < 1e-15, `asY = ${frame.asY}`)
-  assert.ok(Math.abs(frame.asZ - expectedAsZ) < 1e-15, `asZ = ${frame.asZ}`)
-  assert.notEqual(frame.asY, frame.asZ, '投影必须真的发生，不能把 Asu 直接当 as_y')
+  const asY = frame.asY
+  const asZ = frame.asZ
+  assert.ok(asY !== undefined, '求解器必须把投影后的 as_y 传给内核')
+  assert.ok(asZ !== undefined, '求解器必须把投影后的 as_z 传给内核')
+  assert.ok(Math.abs(asY - expectedAsY) < 1e-15, `asY = ${String(asY)}`)
+  assert.ok(Math.abs(asZ - expectedAsZ) < 1e-15, `asZ = ${String(asZ)}`)
+  assert.notEqual(asY, asZ, '投影必须真的发生，不能把 Asu 直接当 as_y')
 })
 
 test('剪切面积：都不给时 as_y/as_z 传 undefined（内核按 κ·A）', async () => {
@@ -1276,7 +1295,7 @@ test('材料 ν：≤ −1 或非有限时显式失败（G 会变负 / NaN）', 
 test('求解：约束掩码正确展开为自由度列表', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   model.restraints = [{ node: 1, fixed: 0b000111 }]
   await solver.solve(model)
   assert.deepEqual(models[0]!.fixed.get(1), [0, 1, 2])
@@ -1285,7 +1304,7 @@ test('求解：约束掩码正确展开为自由度列表', async () => {
 test('求解：自重系数乘默认 g 后传给内核（内核要加速度，不是系数）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   model.loadCases = [{ name: '恒载', gravity: 1 }]
   await solver.solve(model)
   // IR 的 gravity 是系数；内核 solveStaticWithGravity 要的是 m/s²。
@@ -1296,7 +1315,7 @@ test('求解：自重系数乘默认 g 后传给内核（内核要加速度，�
 test('求解：自重加速度可由选项覆盖（系数 × 自定义 g）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never, gravity: 10 })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   model.loadCases = [{ name: '恒载', gravity: 1.2 }]
   await solver.solve(model)
   assert.equal(models[0]!.gravity, 12)
@@ -1352,7 +1371,7 @@ test('自重范围 gravityElements：只给列出的单元设密度，其它置 
   const solver = new FemrsSolver({ load: () => module as never })
   const base = beamAlongX()
   // 两根平行杆：1 号列出、2 号不列；两根都带 density，只有 1 号该产生自重。
-  const model: AnalysisModel = {
+  const model: MutableAnalysisModel = {
     ...base,
     nodes: [
       { id: 1, coords: [0, 0, 0] },
@@ -1506,7 +1525,7 @@ test('求解：单元 density 作为 addFrame3D 第 13 参传给内核', async (
 test('求解：指定位移走 setConstraint，值原样传给内核（不翻转符号）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   // 全局 Z 向上：向下沉降 0.01 m 在 IR 里就是 -0.01（派生不翻转，适配层也不翻转）。
   model.restraints = [{ node: 1, fixed: 0b111, settlement: [0, 0, -0.01, 0, 0, 0] }]
   await solver.solve(model)
@@ -1524,7 +1543,7 @@ test('求解：指定位移走 setConstraint，值原样传给内核（不翻转
 test('求解：弹簧刚度逐分量走 addSpring，0 分量跳过', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   model.restraints = [
     { node: 1, fixed: 0, springs: [0, 0, 5e6, 0, 0, 1e5] },
   ]
@@ -1612,7 +1631,7 @@ test('求解：弹簧反力透出到 CaseResult，并按组合系数叠加', asy
   const springForces = new Float64Array([0, 0, -1234, 0, 0, 0])
   const { module } = makeFakeModule({ springForces })
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   // 只有弹簧支座（不固定任何自由度）：fake 模块不真的解方程，只验证接线。
   model.restraints = [{ node: 1, fixed: 0, springs: [0, 0, 5e6, 0, 0, 0] }]
   model.combinations = [{ name: '组合', factors: { 恒载: 2 } }]
@@ -1633,7 +1652,7 @@ test('求解：弹簧反力透出到 CaseResult，并按组合系数叠加', asy
 test('求解：IR 里同一自由度既有固定掩码又有非零弹簧 → 适配层显式失败', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   // 绕过文档校验直接解 IR 的情形：内核会报 INVALID_MODEL，适配层先给可操作说明。
   model.restraints = [{ node: 1, fixed: 0b100, springs: [0, 0, 5e6, 0, 0, 0] }]
   await assert.rejects(
@@ -1645,7 +1664,7 @@ test('求解：IR 里同一自由度既有固定掩码又有非零弹簧 → 适
 test('求解：IR 里沉降与弹簧落在同一自由度 → 适配层显式失败', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   model.restraints = [
     { node: 1, fixed: 0b111, springs: [0, 0, 5e6, 0, 0, 0], settlement: [0, 0, -0.01, 0, 0, 0] },
   ]
@@ -1658,7 +1677,7 @@ test('求解：IR 里沉降与弹簧落在同一自由度 → 适配层显式失
 test('求解：工况名 __proto__ 不会污染结果对象', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   model.loadCases = [{ name: '__proto__', forces: [{ node: 2, dof: 2, value: -1 }] }]
   model.combinations = [{ name: '含 __proto__ 的组合', factors: { ['__proto__']: 1.5 } }]
 
@@ -1672,7 +1691,7 @@ test('求解：工况名 __proto__ 不会污染结果对象', async () => {
 test('求解：荷载组合按线性叠加', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   model.loadCases = [
     { name: '恒载', forces: [{ node: 2, dof: 2, value: -100 }] },
     { name: '活载', forces: [{ node: 2, dof: 2, value: -50 }] },
@@ -1689,7 +1708,7 @@ test('求解：荷载组合按线性叠加', async () => {
 test('求解：只解指定工况', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = beamAlongX()
+  const model = mutable(beamAlongX())
   model.loadCases = [
     { name: '恒载', forces: [{ node: 2, dof: 2, value: -100 }] },
     { name: '活载', forces: [{ node: 2, dof: 2, value: -50 }] },
@@ -2782,7 +2801,7 @@ function surfacePlateDocument(options: PlateOptions): StructModel {
     materials: [{ id: 2, name: '钢', kind: 'steel', E, nu }],
     members,
     patterns: [{ id: 10, name: '均布压力', kind: 'live', loads }],
-    loadCases: [{ id: 20, name: '均布压力', patterns: [{ patternId: 10 }] }],
+    loadCases: [{ name: '均布压力', type: 'linear-static', loads: [{ pattern: '均布压力' }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -2919,8 +2938,8 @@ test(
     // 这个和会趋近 0——位移仍"看起来正常"，是典型静默错误。
     let total = 0
     for (let e = 0; e < endForces.elementIds.length; e += 1) {
-      const start = endForces.offsets[e]!
-      const end = endForces.offsets[e + 1]!
+      const start: number = endForces.offsets[e]!
+      const end: number = endForces.offsets[e + 1]!
       assert.equal(end - start, 24, '每个 shell4 有 4 结点 × 6 分量 = 24 个端力')
       for (let k = start; k < end; k += 6) {
         total += endForces.values[k + 2] ?? 0
@@ -3163,7 +3182,7 @@ function plateDocumentWithSurfaceLoad(direction: 'global-X' | 'local-x', q: numb
         loads: [{ kind: 'surface', member: 1, direction, q } satisfies SurfaceLoad],
       },
     ],
-    loadCases: [{ id: 20, name: '面内', patterns: [{ patternId: 10 }] }],
+    loadCases: [{ name: '面内', type: 'linear-static', loads: [{ pattern: '面内' }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -3324,7 +3343,7 @@ function wallDocumentWithSurfaceLoad(
         loads: [{ kind: 'surface', member: 1, direction, q } satisfies SurfaceLoad],
       },
     ],
-    loadCases: [{ id: 20, name: '风压', patterns: [{ patternId: 10 }] }],
+    loadCases: [{ name: '风压', type: 'linear-static', loads: [{ pattern: '风压' }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -3978,7 +3997,9 @@ test('求解：modal 缺省模态数为 10', async () => {
   const { module, models } = makeFakeModule({ modal: fakeModalResult() })
   const solver = new FemrsSolver({ load: () => module as never })
   const base = modalModel()
-  const model: AnalysisModel = { ...base, analysisOptions: undefined }
+  // 断言说明：故意构造"缺 analysisOptions"的运行时模型（外部调用方可能这样传），
+  // 求解器必须报 analysis-options-time-history-missing 而不是崩掉。
+  const model = { ...base, analysisOptions: undefined } as unknown as AnalysisModel
 
   await solver.solve(model)
   assert.deepEqual(models[0]!.modalCalls, [10])
@@ -4515,7 +4536,7 @@ test('求解：time-history 缺积分参数 / gravity ≠ 0 都由 IR 校验在�
   const base = timeHistoryModel()
 
   await assert.rejects(
-    () => solver.solve({ ...base, analysisOptions: undefined }),
+    () => solver.solve({ ...base, analysisOptions: undefined } as unknown as AnalysisModel),
     /analysis-options-time-history-missing/,
   )
   await assert.rejects(
@@ -4927,7 +4948,7 @@ test('非线性静力：converged=false 时结果仍然返回并带标记（交�
 test('非线性静力：模型里混入线性 frame3d → 显式失败（端力口径不同，不静默混算）', async () => {
   const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = nonlinearCantileverModel()
+  const model = mutable(nonlinearCantileverModel())
   model.elements[0] = { ...model.elements[0]!, type: 'frame3d' }
   await assert.rejects(() => solver.solve(model), /frame3d-corotational|线性 frame3d/)
 })
@@ -4935,7 +4956,7 @@ test('非线性静力：模型里混入线性 frame3d → 显式失败（端力�
 test('非线性静力：共旋单元出现在线性分析里 → 显式失败（不按线性解偷算）', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
-  const model = nonlinearCantileverModel()
+  const model = mutable(nonlinearCantileverModel())
   // 分析类型改回 linear，但单元仍是共旋：校验不会拦（类型已登记），
   // 由建几何的分派显式拒绝。
   const { analysisType: _analysisType, ...linearDeclared } = model
@@ -6182,7 +6203,7 @@ function fakePDeltaResult(
 
 test('P-Δ：分派到 solvePDelta，端力口径与线性相同（bases=local、types=frame3d）', async () => {
   const { module, models } = makeFakeModule({ pDelta: fakePDeltaResult() })
-  const solver = new FemrsSolver({ load: () => module })
+  const solver = new FemrsSolver({ load: () => module as never })
   const model: AnalysisModel = { ...beamAlongX(), analysisType: 'p-delta' }
 
   const result = await solver.solve(model)
@@ -6218,7 +6239,7 @@ test('P-Δ：节点弹簧不被误拒，addSpring 照常调用', async () => {
   const { module, models } = makeFakeModule({
     pDelta: { ...fakePDeltaResult(), springForces },
   })
-  const solver = new FemrsSolver({ load: () => module })
+  const solver = new FemrsSolver({ load: () => module as never })
   const model: AnalysisModel = {
     ...beamAlongX(),
     analysisType: 'p-delta',
@@ -6238,7 +6259,7 @@ test('P-Δ：节点弹簧不被误拒，addSpring 照常调用', async () => {
 
 test('P-Δ：analysisOptions.pDelta 传给内核（maxIter / tolerance 都生效）', async () => {
   const { module, models } = makeFakeModule({ pDelta: fakePDeltaResult() })
-  const solver = new FemrsSolver({ load: () => module })
+  const solver = new FemrsSolver({ load: () => module as never })
   await solver.solve({
     ...beamAlongX(),
     analysisType: 'p-delta',
@@ -6256,7 +6277,7 @@ test('P-Δ：不收敛时照常返回（诊断完整），由编排层决定是�
       iterationHistory: Array.from({ length: 20 }, (_, index) => (index === 19 ? 0.4 : 0.1)),
     }),
   })
-  const solver = new FemrsSolver({ load: () => module })
+  const solver = new FemrsSolver({ load: () => module as never })
   const result = await solver.solve({ ...beamAlongX(), analysisType: 'p-delta' })
   assert.equal(result.pDelta?.converged, false)
   assert.equal(result.pDelta?.nearCritical, true)
@@ -6265,7 +6286,7 @@ test('P-Δ：不收敛时照常返回（诊断完整），由编排层决定是�
 
 test('P-Δ：工况带 gravity ≠ 0 → 显式失败（自重轴力会被静默丢掉，不调用内核）', async () => {
   const { module, models } = makeFakeModule({ pDelta: fakePDeltaResult() })
-  const solver = new FemrsSolver({ load: () => module })
+  const solver = new FemrsSolver({ load: () => module as never })
   await assert.rejects(
     solver.solve({
       ...beamAlongX(),
@@ -6279,7 +6300,7 @@ test('P-Δ：工况带 gravity ≠ 0 → 显式失败（自重轴力会被静默
 
 test('P-Δ：共旋单元 → 显式失败（P-Δ 只能用线性单元，不调用内核）', async () => {
   const { module, models } = makeFakeModule({ pDelta: fakePDeltaResult() })
-  const solver = new FemrsSolver({ load: () => module })
+  const solver = new FemrsSolver({ load: () => module as never })
   const base = beamAlongX()
   const model: AnalysisModel = {
     ...base,
@@ -6294,7 +6315,7 @@ test('P-Δ：迭代史长度与迭代数不符 → 显式失败（不能拿错�
   const { module } = makeFakeModule({
     pDelta: fakePDeltaResult({ iterations: 3, iterationHistory: [1e-3, 1e-4] }),
   })
-  const solver = new FemrsSolver({ load: () => module })
+  const solver = new FemrsSolver({ load: () => module as never })
   await assert.rejects(
     solver.solve({ ...beamAlongX(), analysisType: 'p-delta' }),
     /迭代史长度/,
@@ -6305,7 +6326,7 @@ test('P-Δ：全部自由度被约束（iterations=0、空迭代史）合法，�
   const { module } = makeFakeModule({
     pDelta: fakePDeltaResult({ iterations: 0, iterationHistory: [] }),
   })
-  const solver = new FemrsSolver({ load: () => module })
+  const solver = new FemrsSolver({ load: () => module as never })
   const result = await solver.solve({ ...beamAlongX(), analysisType: 'p-delta' })
   assert.equal(result.pDelta?.iterations, 0)
   assert.equal(result.pDelta?.converged, true)
@@ -6500,7 +6521,7 @@ test('P-Δ：端部释放与 Link 都允许（线性单元的能力边界，按�
       elementIds: Uint32Array.from([1, 2]),
     },
   })
-  const solver = new FemrsSolver({ load: () => module })
+  const solver = new FemrsSolver({ load: () => module as never })
   const base = beamAlongX()
   const model: AnalysisModel = {
     ...base,

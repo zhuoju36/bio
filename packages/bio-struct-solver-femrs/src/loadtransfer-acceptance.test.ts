@@ -38,6 +38,7 @@ import { frameAxes } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
+  ElementLoad,
   MaterialDef,
   SectionDef,
 } from '@zhuoju36/bio-struct-analysis'
@@ -158,7 +159,7 @@ function squareFloor(): StructModel {
         loads: [{ kind: 'surface', member: 1, direction: 'global-Z', q: -PRESSURE }],
       },
     ],
-    loadCases: [{ id: 10, name: '楼面荷载', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '楼面荷载', type: 'linear-static', loads: [{ pattern: '楼面荷载', factor: 1  }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -436,7 +437,7 @@ test(
 
     // ③ 等效均布（改造前的口径）：同一份派生模型、同样的单元划分，只把荷载
     //    换成旧公式的均布线荷载 q̄ = p·a/4，用同一个求解器再算一次。
-    const uniformLoads = []
+    const uniformLoads: ElementLoad[] = []
     for (const memberId of [2, 3, 4, 5]) {
       for (const elementId of derived.memberToElements.get(memberId) ?? []) {
         uniformLoads.push({ element: elementId, components: [0, 0, -EQUIVALENT, 0, 0, 0] })

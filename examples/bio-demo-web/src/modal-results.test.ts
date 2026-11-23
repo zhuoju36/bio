@@ -285,16 +285,19 @@ test('solveRequest：线性静力响应不出现 modal/buckling 键', async () =
 
 /* ─────────── 参考工况：run.caseName 与文档声明的优先级 ─────────── */
 
-/** 在演示文档上声明屈曲参考工况（`analysisConfig.buckling.referenceCase`）。 */
+/** 在演示文档上声明屈曲参考工况（v4：`buckling` 工况的 `spec.referenceCase`）。 */
 function documentWithBucklingReference(referenceCase: string) {
   const base = portalFrameDocument()
   return {
     ...base,
-    analysisConfig: {
-      ...base.analysisConfig,
-      type: 'buckling' as const,
-      buckling: { numModes: 2, referenceCase },
-    },
+    loadCases: [
+      ...base.loadCases,
+      {
+        name: '屈曲',
+        type: 'buckling' as const,
+        spec: { type: 'buckling' as const, numModes: 2, referenceCase },
+      },
+    ],
   }
 }
 
