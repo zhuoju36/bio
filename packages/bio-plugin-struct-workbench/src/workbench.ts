@@ -1,5 +1,6 @@
 import {
   hashAnalysisModel,
+  hashStagedAnalysis,
   materialFromLibrary,
   runChecks as evaluateChecks,
   sameMaterialPhysics,
@@ -25,6 +26,8 @@ import type {
   DocumentPlasticHinge,
   DocumentLoadCombination,
   DocumentValidationReport,
+  ElementEndForceBasis,
+  ElementLocalEndForces,
   LibraryKind,
   LibraryRegistry,
   LibrarySpec,
@@ -37,7 +40,7 @@ import type {
   StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore, deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
-import type { DerivationResult } from '@zhuoju36/bio-struct-model'
+import type { DerivationResult, DerivedStage } from '@zhuoju36/bio-struct-model'
 
 import type {
   AnalysisRun,
@@ -55,7 +58,11 @@ import type {
   PlasticHingeProposalsOptions,
   RunChecksOptions,
   RunOptions,
+  RunStagedOptions,
   SkippedCombination,
+  StagedAnalysisRun,
+  StagedStageQuantities,
+  StagedStageResult,
   StructAnalysisService,
   StructDocumentChangedPayload,
 } from './services.ts'
@@ -221,8 +228,14 @@ export class StructWorkbench implements StructAnalysisService {
    * （见 `result()`），删掉它就分不清"从没算过"和"算过但已过期"。
    */
   #lastRun: AnalysisRun | undefined
-  /** 正在进行的求解；非空时禁止编辑与并发 run。 */
-  #pending: Promise<AnalysisRun> | undefined
+  /**
+   * 最近一次成功的**阶段化**结果（与 {@link #lastRun} 是**两个缓存槽**）。
+   *
+   * 不随编辑删除：是否有效由 {@link #currentStagedInputHash} 判定（见 {@link stagedResult}）。
+   */
+  #lastStagedRun: StagedAnalysisRun | undefined
+  /** 正在进行的求解；非空时禁止编辑与并发 run / runStaged。 */
+  #pending: Promise<unknown> | undefined
   /** 本次求解的开始时刻（毫秒），用于报"已 X ms"。 */
   #runningSince = 0
   /** 派生的惰性缓存：编辑后置脏，`run`/`result`/`stale` 需要时再算。 */
@@ -275,6 +288,7 @@ export class StructWorkbench implements StructAnalysisService {
 
     this.#store = result.store
     this.#lastRun = undefined
+    this.#lastStagedRun = undefined
     this.#invalidateDerived()
     this.#documentIssues = issues
     this.#openIssues = result.issues
@@ -391,6 +405,72 @@ export class StructWorkbench implements StructAnalysisService {
     }
   }
 
+  /**
+   * **逐阶段**求解（ADR-0022 §三 / §五，T2）：线性施工阶段的增量重解。
+   *
+   * 与 {@link run} 并列、互不影响；语义与拒绝条件见
+   * {@link StructAnalysisService.runStaged} 的契约注释。实现要点：
+   *
+   *  1. 检查 → 派生（复用同一条派生链，阶段子模型由 T1 产出）→ 每阶段 IR 校验；
+   *  2. 选**一个**求解器（用完整模型选，整次运行共用）；
+   *  3. 逐阶段求解子模型（纯激活阶段用一条空增量工况求零增量，见
+   *     {@link #executeStaged}），把增量散射到完整布局并累加；
+   *  4. 写**阶段槽**（不碰一次性结果槽），不改变 `run()` 的任何行为。
+   *
+   * 阶段化结果**不发 `struct/result-changed`**：该事件的载荷是
+   * {@link AnalysisRun}（一次性结果的形状），拿一个阶段结果去冒充它会让订阅方
+   * 把两种运行模式混在一起。需要订阅阶段结果的调用方使用 {@link stagedResult}
+   * （结果层事件留给后续阶段界面任务一并扩展）。
+   */
+  async runStaged(options: RunStagedOptions = {}): Promise<StagedAnalysisRun> {
+    if (this.#pending !== undefined) {
+      throw new Error(
+        `已有一次计算在进行（已 ${this.#runningElapsed()} ms）：本服务同一时刻只跑一次求解，` +
+          '并发 run / runStaged 会让"结果对应哪次请求"不可判定。请等它结束后再调用；' +
+          '需要同时算两份模型，请各自 open 一份文档并使用各自的实例。',
+      )
+    }
+
+    const store = this.#requireStore()
+    const startedAt = this.#now()
+    this.#runningSince = startedAt
+
+    const pending = this.#executeStaged(store, options, startedAt)
+    this.#pending = pending
+    try {
+      return await pending
+    } finally {
+      this.#pending = undefined
+    }
+  }
+
+  /**
+   * 最近一次**成功的阶段化**结果；与当前文档的阶段哈希不一致时返回 `undefined`。
+   *
+   * 与 {@link result} 同一立场：不返回过期结果。`analysisBlocked()`、文档没有
+   * 施工阶段、或当前文档派生失败时返回 `undefined`（查询不抛异常）。
+   */
+  stagedResult(): StagedAnalysisRun | undefined {
+    if (this.#analysisBlocked) return undefined
+    const run = this.#lastStagedRun
+    if (run === undefined) return undefined
+    return this.#currentStagedInputHash() === run.inputHash ? run : undefined
+  }
+
+  /**
+   * 阶段化结果是否已过期（阶段哈希口径，与 {@link stale} 的一次性哈希口径分开）。
+   *
+   * - 从未做过阶段化运行 / `analysisBlocked()`：`false`（没有旧阶段结果可判过期）；
+   * - 做过、但当前文档的阶段哈希算不出来（没有阶段 / 派生失败）：`true`
+   *   ——证不出那份结果还对应当前文档，就必须当作过期。
+   */
+  get stagedStale(): boolean {
+    if (this.#analysisBlocked) return false
+    const run = this.#lastStagedRun
+    if (run === undefined) return false
+    return this.#currentStagedInputHash() !== run.inputHash
+  }
+
   result(): AnalysisRun | undefined {
     // 分析被禁止时没有"仍在有效期内的结果"可证明：打开坏文档会清空上一份结果，
     // 而且没有可派生的模型就算不出 inputHash。查询语义是"没有"，不是抛异常。
@@ -436,6 +516,13 @@ export class StructWorkbench implements StructAnalysisService {
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
     const run = this.#lastRun
     if (run === undefined) {
+      // 只有阶段化结果时**不跑验算**：施工阶段内力不喂使用阶段验算（ADR-0022 §五）。
+      // 三态契约要求"没算"必须显式可见，所以返回每个 spec 一条 skipped + 原因，
+      // 而不是空数组（会被界面读成"没有要验算的内容"）或"通过"。
+      const staged = this.stagedResult()
+      if (staged !== undefined) {
+        return this.#stagedCheckSkips(this.#selectCheckSpecs(options.checkIds), staged)
+      }
       // 首次求解正在进行时也要说清楚：它马上会有结果，与"从未调用 run()"不同。
       const inFlight =
         this.#pending === undefined ? '' : `（首次求解正在进行，已 ${this.#runningElapsed()} ms，请等它结束）`
@@ -484,6 +571,37 @@ export class StructWorkbench implements StructAnalysisService {
       // 判据与**这一次**求解绑定：结果不入文档，模型一变这条结论即失效
       // （ADR-0018 §六 要求每条结论可追溯到具体输入）。
       inputs: { ...result.inputs, inputHash: run.inputHash },
+    }))
+  }
+
+  /**
+   * 阶段化结果的验算投影：每条规格一条 `skipped` + 可操作原因。
+   *
+   * 为什么不调用 `spec.evaluate`：使用阶段验算的荷载系数 / 允许应力 / 材料强度
+   * 都对应**成龄期 / 使用状态**；拿施工阶段（不同刚度状态、不同龄期）的内力去套
+   * 这些条文，可能偏危险也可能偏保守——两个方向都不能接受（ADR-0022 §五）。
+   * 所以不静默算、也不静默跳过，而是按 ADR-0018 的三态显式写成 `skipped`。
+   *
+   * 施工阶段验算需要龄期与施工允许应力，是**后续的独立 check 类型**，不是把
+   * 使用阶段条文换个系数重跑。
+   */
+  #stagedCheckSkips(
+    specs: readonly CheckSpec[],
+    staged: StagedAnalysisRun,
+  ): readonly CheckResult[] {
+    const reason =
+      '施工阶段结果不喂使用阶段验算（ADR-0022 §五）：使用阶段验算的荷载系数 / ' +
+      '允许应力 / 材料强度都对应成龄期与使用状态，拿施工阶段内力套使用阶段条文' +
+      '可能偏危险也可能偏保守。请先用 run() 做一次性（使用阶段）分析再验算；' +
+      '施工阶段验算需要龄期与施工允许应力，属于后续的独立 check 类型。'
+    return specs.map((spec) => ({
+      checkId: spec.id,
+      verdict: 'skipped' as const,
+      criterion: spec.label,
+      skipReason: reason,
+      // 判据与"这一次阶段化运行"绑定：阶段哈希一变，这条结论即失效。
+      inputs: { inputHash: staged.inputHash },
+      codeVersion: spec.codeVersion,
     }))
   }
 
@@ -1398,6 +1516,167 @@ export class StructWorkbench implements StructAnalysisService {
     return run
   }
 
+  /* ───────────────────── 施工阶段：逐阶段求解 ───────────────────── */
+
+  /**
+   * 阶段化求解管线（与 {@link #execute} 并列，不改它）。
+   *
+   * 顺序与一次性求解一致：**检查 → 派生 → 校验 → 哈希 → 选求解器 → 逐阶段求解 → 累加**。
+   *
+   * ## 每阶段为什么是"独立解子模型"而不是"暖启动内核"
+   *
+   * 阶段子模型就是普通 IR（T1 已保证全局 id、全活动集、一个增量工况），任何线性
+   * 求解器都能独立解。线性下 `K(E_k)·v_k = ΔF_k` 的 `v_k` 恰好是增量位移
+   * （子模型没有初始应力，`f_eq` 由它自己扣），所以**不需要**内核懂阶段；
+   * 刚体延伸与端力累加全在编排层（ADR-0022 §六：v1 线性阶段化不需要内核改动）。
+   *
+   * ## 纯激活阶段
+   *
+   * 没有荷载的阶段，增量恒为零。为了让端力/反力有**正确的逐单元元组长度**
+   * （frame3d 12、shell4 24、link 12 由单元类型决定，编排层不重复这份表），
+   * 这里用一个**空增量工况** `{ name: 阶段名 }` 求解该阶段子模型：数学上
+   * `K·0 = 0`，不改变结果，却能让求解器按它自己的类型知识导出零端力。
+   * 该空工况只用于取零增量；阶段的 `inputHash` 仍是不含空工况的子 IR 哈希。
+   */
+  async #executeStaged(
+    store: StructModelStore,
+    options: RunStagedOptions,
+    startedAt: number,
+  ): Promise<StagedAnalysisRun> {
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
+
+    // ── 1. 模型检查（与 run() 同一口径：只拦 error） ──────────────
+    const documentReport = this.check()
+    const documentErrors = documentReport.issues.filter(
+      (issue) => issue.severity === 'error',
+    )
+    if (documentErrors.length > 0) {
+      throw new Error(
+        `文档存在问题，已停止阶段化求解（${documentErrors.length} 项 error）：\n` +
+          documentErrors.map(formatIssue).join('\n') +
+          '\n施工阶段依赖文档的构件 / 荷载 / 支座定义；请先修正上述问题（可调用 check() 查看完整清单）。',
+      )
+    }
+
+    // ── 2. 派生（同一条派生链；阶段子模型由 T1 产出） ─────────────
+    let derived: DerivationResult
+    try {
+      derived = store.derive()
+    } catch (error) {
+      throw new Error(`派生失败，无法进行阶段化求解：${describeError(error)}`, { cause: error })
+    }
+    this.#derived = derived
+    this.#derivedDirty = false
+
+    const fullModel = derived.model
+    const stages = derived.stages
+    if (stages === undefined) {
+      throw new Error(
+        'documentStages-missing: 文档没有施工阶段（documentStages 缺失或为空数组），' +
+          '不存在"阶段化求解"。请先在文档里补上施工阶段，或改用 run() 做一次性分析——' +
+          '把"没有阶段"当成"0 个阶段的阶段化运行"会让结果归属不可判定。',
+      )
+    }
+
+    // ── 3. 分析类型：v1 只做线性阶段化（ADR-0022 §六/§七） ────────
+    // 派生层已经对"非 linear + 阶段"显式失败；这里再兜一层，因为文档的
+    // analysisType 可能在 open 之后被编辑（派生期检查必然也拦）。
+    const analysisType: AnalysisType = fullModel.analysisType ?? 'linear'
+    if (analysisType !== 'linear') {
+      throw new Error(
+        `stage-analysis-type-unsupported: 文档有施工阶段，但分析类型是 ${analysisType}；` +
+          'v1 的阶段化只支持 linear。非线性阶段化需要内核的增量加载路径 / 单元出生语义 /' +
+          '状态跨模型保留（ADR-0022 §六），当前没有——不会静默退回线性或一次性。',
+      )
+    }
+
+    // ── 4. 逐阶段 IR 校验（与 run() 对完整模型同一口径） ──────────
+    for (const stage of stages) {
+      const report = validateAnalysisModel(stage.model)
+      const errors = report.issues.filter((issue) => issue.severity !== 'warning')
+      if (errors.length > 0) {
+        throw new Error(
+          `施工阶段「${stage.name}」的派生 IR 不自洽（${errors.length} 项），拒绝阶段化求解：\n` +
+            errors.map(formatIssue).join('\n'),
+        )
+      }
+    }
+
+    // ── 5. 阶段输入哈希（放在求解之前：算不出哈希就没有结果绑定的依据） ──
+    let inputHash: string
+    try {
+      inputHash = hashStagedAnalysis(stages)
+    } catch (error) {
+      throw new Error(
+        `阶段子模型无法计算阶段哈希，拒绝阶段化求解：${describeError(error)}` +
+          '（阶段结果按 hashStagedAnalysis 绑定输入，算不出哈希就无法判断结果是否过期）',
+        { cause: error },
+      )
+    }
+
+    // ── 6. 选求解器：整次运行共用一个 ────────────────────────────
+    // 用**完整模型**选：阶段子模型是它的子集，能算完整模型的求解器必然能算各阶段；
+    // 反之若只用第 1 阶段选，可能选中一个算不了后期壳单元的求解器。
+    const pick = options.solverId === undefined
+      ? this.#deps.solvers.pick(fullModel)
+      : this.#deps.solvers.pick(fullModel, { preferredId: options.solverId })
+    if (!pick.ok) {
+      throw new Error(`无法选定求解器（${pick.reason}）：${pick.message}`)
+    }
+    const solver = pick.solver
+
+    // ── 7. 逐阶段求解 + 累加 ─────────────────────────────────────
+    let accumulator = emptyStagedAccumulator(fullModel)
+    const stageResults: StagedStageResult[] = []
+    for (const stage of stages) {
+      const hasLoadCase = (stage.model.loadCases ?? []).length > 0
+      // 纯激活阶段：用空增量工况求零增量（见本方法 JSDoc 的"纯激活阶段"）。
+      const solveModel: AnalysisModel = hasLoadCase
+        ? stage.model
+        : { ...stage.model, loadCases: [{ name: stage.name }] }
+
+      let stageResult: SolveResult
+      try {
+        stageResult = await solver.solve(solveModel)
+      } catch (error) {
+        throw new Error(
+          `施工阶段「${stage.name}」（第 ${stageResults.length + 1} 个）求解失败` +
+            `（求解器 ${solver.solverId}）：${describeError(error)}`,
+          { cause: error },
+        )
+      }
+
+      const step = accumulateStagedStage({
+        fullModel,
+        stage,
+        stageResult,
+        previous: accumulator,
+      })
+      stageResults.push(step.result)
+      accumulator = step.next
+    }
+
+    const finishedAt = this.#now()
+    const warnings = stageResults.flatMap((stage) => stage.warnings)
+    const run: StagedAnalysisRun = {
+      solverId: solver.solverId,
+      inputHash,
+      dofs: fullModel.dofs,
+      derivedFingerprint: derived.fingerprint,
+      stages: stageResults,
+      elapsedMs: finishedAt - startedAt,
+      // 与 elapsedMs 用同一时刻，避免"算完了"与耗时对不上。
+      ranAt: new Date(finishedAt).toISOString(),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    }
+
+    // 本次阶段化运行已经覆盖到当前文档，纵向失效标记可以清了
+    // （与 #execute 同一语义：编辑之后的下一次 document-changed 才报新影响面）。
+    store.clearInvalidation()
+    this.#lastStagedRun = run
+    return run
+  }
+
   /* ─────────────────────────── 内部工具 ─────────────────────────── */
 
   #requireStore(): StructModelStore {
@@ -1464,6 +1743,24 @@ export class StructWorkbench implements StructAnalysisService {
     if (this.#analysisBlocked) return undefined
     try {
       return hashAnalysisModel(this.#currentDerived().model)
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * 当前文档的阶段输入哈希；算不出来（没有阶段 / 派生失败）时返回 `undefined`。
+   *
+   * 与 {@link #currentInputHash} 是**两套哈希**：一次性用 `hashAnalysisModel(完整模型)`，
+   * 阶段化用 `hashStagedAnalysis(有序阶段子模型)`。两者刻意不能互相顶替。
+   */
+  #currentStagedInputHash(): string | undefined {
+    if (this.#store === undefined) return undefined
+    if (this.#analysisBlocked) return undefined
+    try {
+      const stages = this.#currentDerived().stages
+      if (stages === undefined) return undefined
+      return hashStagedAnalysis(stages)
     } catch {
       return undefined
     }
@@ -1609,6 +1906,497 @@ export class StructWorkbench implements StructAnalysisService {
         '运行期间文档必须保持不变，否则本次结果对应的是哪一版输入就不可判定。',
     )
   }
+}
+
+/* ───────────────── 施工阶段：增量累加（ADR-0022 §三） ───────────────── */
+
+/**
+ * 端力表的"逐单元段"（累加用）。
+ *
+ * `values` 是该单元的端力元组（frame3d 12 个、shell4 全局 24 个……），长度由
+ * 单元类型决定；`basis` / `type` 原样取自求解器的端力表，编排层**不解释数值**，
+ * 只按分量累加。
+ */
+interface StagedEndForceSegment {
+  readonly values: readonly number[]
+  readonly type: string
+  readonly basis: ElementEndForceBasis
+}
+
+/** 阶段之间的累计状态。 */
+interface StagedAccumulator {
+  /** 阶段末的累计位移（完整模型布局）。 */
+  readonly totalDisplacements: Float64Array
+  /** 已激活结点 id（上一阶段末的活动集）。 */
+  readonly activeNodeIds: ReadonlySet<number>
+  /** 累计反力；某阶段求解器没导出反力后**保持 `undefined`**（缺省 ≠ 0）。 */
+  readonly cumulativeReactions: Float64Array | undefined
+  /** 累计端力（按单元 id）；某阶段端力不可用后保持 `undefined`。 */
+  readonly cumulativeEndForces: ReadonlyMap<number, StagedEndForceSegment> | undefined
+}
+
+/** 第 1 阶段之前的空累计状态（没有任何已建结构）。 */
+function emptyStagedAccumulator(fullModel: AnalysisModel): StagedAccumulator {
+  return {
+    totalDisplacements: new Float64Array(fullModel.nodes.length * fullModel.dofs),
+    activeNodeIds: new Set(),
+    cumulativeReactions: new Float64Array(fullModel.nodes.length * fullModel.dofs),
+    cumulativeEndForces: new Map(),
+  }
+}
+
+/**
+ * 把第 k 阶段子模型的求解结果累加成 {@link StagedStageResult}。
+ *
+ * ## 公式（ADR-0022 §三）
+ *
+ * ```text
+ * v_k = 子模型解（K(E_k)·v_k = ΔF_k）        → Δu_k
+ * a_k = 安装位移场（已建结点 u_{k-1}；新结点 = 刚体延伸）
+ * u_k = a_k + Δu_k
+ * Δf_{e,k} = 子模型端力（= K_e·Δu_k − f_eq,e,k）
+ * f_{e,k} = f_{e,k-1} + Δf_{e,k}            （新单元 f_{e,k-1} = 0）
+ * ```
+ *
+ * `incremental.displacements` 就是散射后的 `Δu_k`：对新结点而言它是**相对安装
+ * 构形**的变形，不含刚体延伸（刚体延伸在 `cumulative` 里）。
+ *
+ * ## 显式失败（不静默）
+ *
+ * - 活动集不单调（后一阶段少了已建结点/单元）：派生出错，拒绝继续；
+ * - 位移数组长度与阶段子模型对不上：求解器违反契约，拒绝按错位累加；
+ * - 新结点既不在已建结构里、也接不到已建结构：无应力安装构形无定义（派生本应
+ *   用 `stage-island` 拦下，这里再兜一层）。
+ */
+function accumulateStagedStage(args: {
+  readonly fullModel: AnalysisModel
+  readonly stage: DerivedStage
+  readonly stageResult: SolveResult
+  readonly previous: StagedAccumulator
+}): { readonly result: StagedStageResult; readonly next: StagedAccumulator } {
+  const { fullModel, stage, stageResult, previous } = args
+  const dofs = fullModel.dofs
+  const stageModel = stage.model
+  const total = fullModel.nodes.length * dofs
+  const warnings: string[] = []
+
+  const fullIndex = new Map<number, number>()
+  fullModel.nodes.forEach((node, index) => fullIndex.set(node.id, index))
+  const coords = new Map<number, readonly [number, number, number]>()
+  for (const node of fullModel.nodes) coords.set(node.id, node.coords)
+
+  // ── 活动集单调性：拆除 / 钝化不在 v1，后一阶段不能少掉已建构件 ──
+  const stageNodeIds = new Set(stageModel.nodes.map((node) => node.id))
+  for (const nodeId of previous.activeNodeIds) {
+    if (!stageNodeIds.has(nodeId)) {
+      throw new Error(
+        `施工阶段「${stage.name}」的活动结点集不是前一阶段的超集（缺少结点 ${nodeId}）；` +
+          'v1 不支持拆除 / 钝化，阶段子模型只能"只增不减"。请报告派生缺陷或检查 documentStages。',
+      )
+    }
+  }
+  const stageElementIds = new Set(stageModel.elements.map((element) => element.id))
+  if (previous.cumulativeEndForces !== undefined) {
+    for (const elementId of previous.cumulativeEndForces.keys()) {
+      if (!stageElementIds.has(elementId)) {
+        throw new Error(
+          `施工阶段「${stage.name}」的活动单元集不是前一阶段的超集（缺少单元 ${elementId}）；` +
+            'v1 不支持拆除 / 钝化，端力无法按单元 id 累加。',
+        )
+      }
+    }
+  }
+
+  // ── 本阶段增量工况 ─────────────────────────────────────────────
+  const stageCase = stageResult.cases[stage.name]
+  if (stageCase === undefined) {
+    const available = Object.keys(stageResult.cases)
+    throw new Error(
+      `求解器没有返回施工阶段「${stage.name}」的增量工况结果` +
+        (available.length === 0
+          ? '（结果里没有任何工况）'
+          : `（结果里有：${available.map((name) => JSON.stringify(name)).join('、')}）`) +
+        '；阶段结果按阶段名取增量，名字对不上就无法把增量归到正确的阶段。',
+    )
+  }
+  const stageDisplacements = stageCase.displacements
+  if (stageDisplacements === undefined) {
+    throw new Error(
+      `求解器没有返回施工阶段「${stage.name}」的位移（displacements）：` +
+        '没有增量位移就无法累加阶段位移，也不会用 0 顶替。',
+    )
+  }
+  if (stageDisplacements.length !== stageModel.nodes.length * dofs) {
+    throw new Error(
+      `施工阶段「${stage.name}」的位移数组长度 ${stageDisplacements.length} 与阶段子模型` +
+        `（${stageModel.nodes.length} 个结点 × ${dofs} 自由度）不一致：不能按错位的数据累加结果。`,
+    )
+  }
+
+  // ── 位移：增量散射 + 安装位移场 ────────────────────────────────
+  const incrementalDisplacements = scatterStageVector(
+    fullModel,
+    fullIndex,
+    stageModel,
+    stageDisplacements,
+    dofs,
+  )
+  const activation = installationDisplacements({
+    fullModel,
+    fullIndex,
+    coords,
+    stageModel,
+    stage,
+    previous,
+  })
+  const cumulativeDisplacements = new Float64Array(total)
+  for (let index = 0; index < total; index++) {
+    cumulativeDisplacements[index] = (activation[index] ?? 0) + (incrementalDisplacements[index] ?? 0)
+  }
+
+  // ── 反力：增量散射后累加 ──────────────────────────────────────
+  let incrementalReactions: Float64Array | undefined
+  let cumulativeReactions: Float64Array | undefined
+  const rawReactions = stageCase.reactions
+  if (rawReactions === undefined) {
+    warnings.push(
+      `施工阶段「${stage.name}」：求解器没有导出反力（reactions），` +
+        '本阶段增量反力与累计反力不可用（缺省 ≠ 反力为 0）。',
+    )
+  } else {
+    if (rawReactions.length !== stageModel.nodes.length * dofs) {
+      throw new Error(
+        `施工阶段「${stage.name}」的反力数组长度 ${rawReactions.length} 与阶段子模型` +
+          `（${stageModel.nodes.length} 个结点 × ${dofs} 自由度）不一致。`,
+      )
+    }
+    incrementalReactions = scatterStageVector(
+      fullModel,
+      fullIndex,
+      stageModel,
+      rawReactions,
+      dofs,
+    )
+    if (previous.cumulativeReactions === undefined) {
+      warnings.push(
+        `施工阶段「${stage.name}」：前序阶段缺反力，累计反力不完整，因此不给出（缺省 ≠ 0）。`,
+      )
+    } else {
+      const summed = new Float64Array(total)
+      for (let index = 0; index < total; index++) {
+        summed[index] =
+          (previous.cumulativeReactions[index] ?? 0) + (incrementalReactions[index] ?? 0)
+      }
+      cumulativeReactions = summed
+    }
+  }
+
+  // ── 端力：增量表 + 按单元 id 累加 ─────────────────────────────
+  let incrementalEndForces: ElementLocalEndForces | undefined
+  let cumulativeEndForces: ElementLocalEndForces | undefined
+  let nextCumulativeEndForces: ReadonlyMap<number, StagedEndForceSegment> | undefined
+  const table = stageCase.localEndForces
+  if (table === undefined) {
+    warnings.push(
+      `施工阶段「${stage.name}」：求解器没有导出端力（localEndForces），` +
+        '本阶段增量端力与累计端力不可用（缺省 ≠ 端力为 0）。',
+    )
+    nextCumulativeEndForces = undefined
+  } else {
+    const segments = new Map<number, StagedEndForceSegment>()
+    for (let index = 0; index < table.elementIds.length; index++) {
+      const elementId = table.elementIds[index]
+      if (elementId === undefined) continue
+      const start = table.offsets[index]
+      const end = table.offsets[index + 1]
+      const type = table.types[index]
+      const basis = table.bases[index]
+      if (start === undefined || end === undefined || type === undefined || basis === undefined) {
+        throw new Error(
+          `施工阶段「${stage.name}」的端力表结构不自洽（单元 ${elementId} 缺 offsets/types/bases）：` +
+            '不能按不完整的分段解释端力。',
+        )
+      }
+      segments.set(elementId, {
+        values: Array.from(table.values.subarray(start, end)),
+        type,
+        basis,
+      })
+    }
+    const missing = stageModel.elements.filter((element) => !segments.has(element.id))
+    if (missing.length > 0) {
+      warnings.push(
+        `施工阶段「${stage.name}」：端力表没有覆盖本阶段全部活动单元（缺 ` +
+          `${missing.map((element) => element.id).join('、')}），` +
+          '累计端力不可用（缺省 ≠ 端力为 0）。',
+      )
+      nextCumulativeEndForces = undefined
+    } else if (previous.cumulativeEndForces === undefined) {
+      // 前序阶段已经缺端力：累计端力不可重建（不能只从本阶段开始累加）。
+      warnings.push(
+        `施工阶段「${stage.name}」：前序阶段缺端力，累计端力不完整，因此不给出（缺省 ≠ 0）。`,
+      )
+      nextCumulativeEndForces = undefined
+    } else {
+      const nextMap = new Map<number, StagedEndForceSegment>()
+      const values: number[] = []
+      const offsets: number[] = [0]
+      const elementIds: number[] = []
+      const bases: ElementEndForceBasis[] = []
+      const types: string[] = []
+      for (const element of stageModel.elements) {
+        const incremental = segments.get(element.id)
+        if (incremental === undefined) {
+          throw new Error(
+            `施工阶段「${stage.name}」的内部缺陷：单元 ${element.id} 的端力段缺失（覆盖检查已通过）。`,
+          )
+        }
+        const previousSegment = previous.cumulativeEndForces.get(element.id)
+        if (
+          previousSegment !== undefined &&
+          previousSegment.values.length !== incremental.values.length
+        ) {
+          throw new Error(
+            `施工阶段「${stage.name}」：单元 ${element.id} 的端力元组长度从 ` +
+              `${previousSegment.values.length} 变成 ${incremental.values.length}；` +
+              '同一单元在不同阶段必须是同一类型（元组长度不同意味着阶段之间换了单元类型），不能累加。',
+          )
+        }
+        const accumulated = incremental.values.map(
+          (value, component) => (previousSegment?.values[component] ?? 0) + value,
+        )
+        nextMap.set(element.id, {
+          values: accumulated,
+          type: incremental.type,
+          basis: incremental.basis,
+        })
+        for (const value of accumulated) values.push(value)
+        offsets.push(values.length)
+        elementIds.push(element.id)
+        bases.push(incremental.basis)
+        types.push(incremental.type)
+      }
+      incrementalEndForces = table
+      cumulativeEndForces = {
+        values: Float64Array.from(values),
+        offsets: Uint32Array.from(offsets),
+        elementIds: Uint32Array.from(elementIds),
+        bases,
+        types,
+      }
+      nextCumulativeEndForces = nextMap
+    }
+  }
+
+  const incremental: StagedStageQuantities = {
+    displacements: incrementalDisplacements,
+    ...(incrementalReactions === undefined ? {} : { reactions: incrementalReactions }),
+    ...(incrementalEndForces === undefined ? {} : { endForces: incrementalEndForces }),
+  }
+  const cumulative: StagedStageQuantities = {
+    displacements: cumulativeDisplacements,
+    ...(cumulativeReactions === undefined ? {} : { reactions: cumulativeReactions }),
+    ...(cumulativeEndForces === undefined ? {} : { endForces: cumulativeEndForces }),
+  }
+
+  return {
+    result: {
+      stageId: stage.stage.id,
+      name: stage.name,
+      inputHash: hashAnalysisModel(stage.model),
+      members: stage.members,
+      elements: stage.elements,
+      activeElements: stageModel.elements.map((element) => element.id),
+      result: stageResult,
+      cumulative,
+      incremental,
+      warnings,
+    },
+    next: {
+      totalDisplacements: cumulativeDisplacements,
+      activeNodeIds: stageNodeIds,
+      cumulativeReactions,
+      cumulativeEndForces: nextCumulativeEndForces,
+    },
+  }
+}
+
+/** 把阶段子模型的向量按结点 id 散射到完整模型布局；未激活结点为 0。 */
+function scatterStageVector(
+  fullModel: AnalysisModel,
+  fullIndex: ReadonlyMap<number, number>,
+  stageModel: AnalysisModel,
+  values: Float64Array,
+  dofs: number,
+): Float64Array {
+  const out = new Float64Array(fullModel.nodes.length * dofs)
+  stageModel.nodes.forEach((node, index) => {
+    const fullPosition = fullIndex.get(node.id)
+    if (fullPosition === undefined) {
+      throw new Error(
+        `阶段子模型引用了完整模型里不存在的结点 ${node.id}：阶段子模型必须用完整模型的那套 id，` +
+          '否则位移无法按 id 散射。',
+      )
+    }
+    for (let component = 0; component < dofs; component++) {
+      out[fullPosition * dofs + component] = values[index * dofs + component] ?? 0
+    }
+  })
+  return out
+}
+
+/**
+ * 安装位移场 `a_k`（ADR-0022 §三）：已建结点取上一阶段末总位移，
+ * 本阶段新出现的结点取上一阶段末位移场的**刚体延伸**。
+ *
+ * 刚体延伸：`u_new = u_anchor + θ_anchor × r`，`θ_new = θ_anchor`
+ * （`r` = 新结点相对接点的偏移）。对只有平动自由度的模型（`dofs < 6`）没有转角，
+ * 刚体延伸退化为纯平动 `u_new = u_anchor`——那是该自由度体系里唯一可能的刚体运动。
+ *
+ * 新结点可能通过一串新增单元接到已建结构（例如分段的梁段），所以按"新增单元
+ * 的边"做 BFS 传播，而不是只查"直接接在旧结点上的新结点"。
+ *
+ * **多锚点冲突**：一个新结点若同时能由两个不同的已建结点刚体延伸得到，
+ * 两个候选值必须一致；不一致说明新构件无法无应力安装（强制装配 / 制造长度偏差），
+ * v1 不支持这种"强制装配"，显式失败而不是挑一个候选。
+ */
+function installationDisplacements(args: {
+  readonly fullModel: AnalysisModel
+  readonly fullIndex: ReadonlyMap<number, number>
+  readonly coords: ReadonlyMap<number, readonly [number, number, number]>
+  readonly stageModel: AnalysisModel
+  readonly stage: DerivedStage
+  readonly previous: StagedAccumulator
+}): Float64Array {
+  const { fullModel, fullIndex, coords, stageModel, stage, previous } = args
+  const dofs = fullModel.dofs
+  const total = fullModel.nodes.length * dofs
+  const activation = new Float64Array(total)
+
+  // 第 1 阶段没有"已建结构"：安装构形就是参考构形（a = 0）。
+  if (previous.activeNodeIds.size === 0) return activation
+
+  for (const nodeId of previous.activeNodeIds) {
+    const position = fullIndex.get(nodeId)
+    if (position === undefined) continue
+    for (let component = 0; component < dofs; component++) {
+      activation[position * dofs + component] =
+        previous.totalDisplacements[position * dofs + component] ?? 0
+    }
+  }
+
+  const assigned = new Set(previous.activeNodeIds)
+  const newElementIds = new Set(stage.elements)
+  const newElements = stageModel.elements.filter((element) => newElementIds.has(element.id))
+
+  const extend = (from: number, to: number): readonly number[] => {
+    const fromPosition = fullIndex.get(from)
+    const toPosition = fullIndex.get(to)
+    const fromCoords = coords.get(from)
+    const toCoords = coords.get(to)
+    if (fromPosition === undefined || toPosition === undefined || fromCoords === undefined || toCoords === undefined) {
+      throw new Error(
+        `施工阶段「${stage.name}」刚体延伸：结点 ${from} → ${to} 在完整模型里找不到（内部缺陷）。`,
+      )
+    }
+    const candidate: number[] = []
+    for (let component = 0; component < dofs; component++) {
+      candidate.push(previous.totalDisplacements[fromPosition * dofs + component] ?? 0)
+    }
+    if (dofs >= 6) {
+      const theta: [number, number, number] = [
+        previous.totalDisplacements[fromPosition * dofs + 3] ?? 0,
+        previous.totalDisplacements[fromPosition * dofs + 4] ?? 0,
+        previous.totalDisplacements[fromPosition * dofs + 5] ?? 0,
+      ]
+      const r: [number, number, number] = [
+        (toCoords[0] ?? 0) - (fromCoords[0] ?? 0),
+        (toCoords[1] ?? 0) - (fromCoords[1] ?? 0),
+        (toCoords[2] ?? 0) - (fromCoords[2] ?? 0),
+      ]
+      // 刚体运动：平动 = 接点平动 + θ × r；转动分量与接点相同。
+      candidate[0] = (candidate[0] ?? 0) + (theta[1] * r[2] - theta[2] * r[1])
+      candidate[1] = (candidate[1] ?? 0) + (theta[2] * r[0] - theta[0] * r[2])
+      candidate[2] = (candidate[2] ?? 0) + (theta[0] * r[1] - theta[1] * r[0])
+      candidate[3] = theta[0]
+      candidate[4] = theta[1]
+      candidate[5] = theta[2]
+    }
+    return candidate
+  }
+
+  const write = (nodeId: number, values: readonly number[]): void => {
+    const position = fullIndex.get(nodeId)
+    if (position === undefined) return
+    for (let component = 0; component < dofs; component++) {
+      activation[position * dofs + component] = values[component] ?? 0
+    }
+  }
+
+  // 按**跳数**（新增单元的边数）从已建结构向外传播刚体延伸。
+  //
+  // 为什么按最短跳数而不是"先遍历到谁就用谁"：新结点由**直接建到它**的那个新构件
+  // 定位（例如上柱从已建柱顶接出来、上梁再连到柱顶），而不是由绕远路的构件
+  // （上梁也能从另一端推出同一个柱顶，但那是"从梁反推柱顶"，顺序错了）。
+  // 按跳数分层是确定性的，不依赖单元在 IR 里的排列顺序。
+  //
+  // 同一层内若一个结点能由**多个**已建结点刚体延伸得到且值不一致，说明安装位置
+  // 本身欠定义（例如新梁的两个端点各在一个已建柱顶、再在梁中新增中间结点）——
+  // 那是"多锚点安装 / 强制装配"，v1 没有定义该选哪个，显式失败而不是挑一个。
+  let frontier = new Set<number>(previous.activeNodeIds)
+  while (frontier.size > 0) {
+    const candidates = new Map<number, { readonly values: readonly number[]; readonly from: number }[]>()
+    for (const element of newElements) {
+      const ends = element.nodes
+      for (const [fromIndex, toIndex] of [[0, 1], [1, 0]] as const) {
+        const from = ends[fromIndex]
+        const to = ends[toIndex]
+        if (from === undefined || to === undefined) continue
+        if (!frontier.has(from) || assigned.has(to)) continue
+        const list = candidates.get(to) ?? []
+        list.push({ values: extend(from, to), from })
+        candidates.set(to, list)
+      }
+    }
+    if (candidates.size === 0) break
+    for (const [nodeId, list] of candidates) {
+      const first = list[0]
+      if (first === undefined) continue
+      for (const candidate of list.slice(1)) {
+        for (let component = 0; component < dofs; component++) {
+          const a = first.values[component] ?? 0
+          const b = candidate.values[component] ?? 0
+          const tolerance = 1e-9 * Math.max(1, Math.abs(a), Math.abs(b))
+          if (Math.abs(a - b) > tolerance) {
+            throw new Error(
+              `stage-installation-conflict: 施工阶段「${stage.name}」的新结点 ${nodeId} 到已建结构` +
+                `有同样短的 ${list.length} 条安装路径（经结点 ${list.map((item) => item.from).join('、')}），` +
+                `刚体延伸给出互相矛盾的值（分量 ${component}：${a} vs ${b}）。` +
+                'v1 只定义"新结点由一条从已建结构接出来的新构件定位"；多锚点安装 / 强制装配' +
+                '没有定义该取哪个安装位置，因此显式失败，而不是替调用方挑一个。' +
+                '请把相关构件拆成有先后顺序的阶段，或改用一次性分析。',
+            )
+          }
+        }
+      }
+      write(nodeId, first.values)
+      assigned.add(nodeId)
+    }
+    frontier = new Set(assigned)
+  }
+
+  const unreachable = stageModel.nodes.filter(
+    (node) => !assigned.has(node.id) && !previous.activeNodeIds.has(node.id),
+  )
+  if (unreachable.length > 0) {
+    throw new Error(
+      `stage-installation-unreachable: 施工阶段「${stage.name}」的新结点 ` +
+        `${unreachable.map((node) => node.id).join('、')} 接不到已建结构，` +
+        '定义不出无应力安装构形（派生本应报 stage-island）；请检查阶段安排。',
+    )
+  }
+
+  return activation
 }
 
 /** 错误转一行文本：`String(error)` 对 `{ toString: () => '' }` 之类的值会给出空串。 */

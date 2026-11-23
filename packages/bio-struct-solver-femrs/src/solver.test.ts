@@ -27,7 +27,7 @@ import type {
   FemrsTransientResult,
 } from './module.ts'
 import { createNodeLoader } from './node-loader.ts'
-import { FemrsSolver } from './solver.ts'
+import { FemrsSolver, gravityElementFilterOf } from './solver.ts'
 
 /** 容差比较向量（避免 -0 与 0 的深比较差异）。 */
 function assertVector(actual: readonly number[], expected: readonly number[], message?: string): void {
@@ -1300,6 +1300,193 @@ test('求解：自重加速度可由选项覆盖（系数 × 自定义 g）', as
   model.loadCases = [{ name: '恒载', gravity: 1.2 }]
   await solver.solve(model)
   assert.equal(models[0]!.gravity, 12)
+})
+
+test('自重范围 gravityElementFilterOf：缺省 = 全部；空数组 = 一个都不施加（不是全部）', () => {
+  const elements = new Set([1, 2, 3])
+  // 缺省：undefined = 全部单元（旧行为逐位不变）。
+  assert.equal(gravityElementFilterOf({ name: '恒载' }, elements), undefined)
+  assert.equal(
+    gravityElementFilterOf({ name: '恒载', gravity: 1 }, elements),
+    undefined,
+  )
+  // 空数组：一个都不施加。**不能**理解成"全部"——那样会把自重整份加进去。
+  const empty = gravityElementFilterOf({ name: '恒载', gravity: 1, gravityElements: [] }, elements)
+  assert.ok(empty instanceof Set)
+  assert.equal(empty.size, 0)
+  // 子集：只保留列出的单元（重复 id 去重，按单元施加一次）。
+  const subset = gravityElementFilterOf(
+    { name: '恒载', gravity: 1, gravityElements: [2, 3, 3] },
+    elements,
+  )
+  assert.deepEqual([...(subset ?? [])].sort(), [2, 3])
+  // 没有自重系数时范围不参与计算：返回 undefined，避免把密度清零后 mass 变 0。
+  assert.equal(
+    gravityElementFilterOf({ name: '恒载', gravity: 0, gravityElements: [1] }, elements),
+    undefined,
+  )
+})
+
+test('自重范围 gravityElementFilterOf：非法 / 悬空 id 显式失败（不静默丢自重）', () => {
+  const elements = new Set([1, 2])
+  assert.throws(
+    () => gravityElementFilterOf({ name: '恒载', gravity: 1, gravityElements: [1.5] }, elements),
+    /含非法单元 id/,
+  )
+  assert.throws(
+    () => gravityElementFilterOf({ name: '恒载', gravity: 1, gravityElements: [99] }, elements),
+    /引用了不存在的单元 99/,
+  )
+  assert.throws(
+    () =>
+      gravityElementFilterOf(
+        { name: '恒载', gravity: 1, gravityElements: '1' as unknown as readonly number[] },
+        elements,
+      ),
+    /必须是单元 id 数组/,
+  )
+})
+
+test('自重范围 gravityElements：只给列出的单元设密度，其它置 0（杆件）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = beamAlongX()
+  // 两根平行杆：1 号列出、2 号不列；两根都带 density，只有 1 号该产生自重。
+  const model: AnalysisModel = {
+    ...base,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+      { id: 3, coords: [0, 1, 0] },
+      { id: 4, coords: [6, 1, 0] },
+    ],
+    elements: [
+      { ...base.elements[0]!, id: 1, nodes: [1, 2], props: { ...base.elements[0]!.props, density: 2500 } },
+      { ...base.elements[0]!, id: 2, nodes: [3, 4], props: { ...base.elements[0]!.props, density: 2500 } },
+    ],
+    loadCases: [{ name: '恒载', gravity: 1, gravityElements: [1] }],
+  }
+  model.restraints = [
+    { node: 1, fixed: 0b111111 },
+    { node: 3, fixed: 0b111111 },
+  ]
+  await solver.solve(model)
+  const fake = models[0]!
+  const byId = new Map(fake.frames.map((frame) => [frame.id, frame]))
+  assert.equal(byId.get(1)!.density, 2500, '列出的单元保留真实密度（由内核按 ρ·A·g 施加）')
+  assert.equal(byId.get(2)!.density, 0, '未列出的单元密度置 0 = 不产生自重')
+})
+
+test('自重范围 gravityElements：壳的密度同样只留在列出的单元上', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = shellModel({ E: 3.0e10, nu: 0.2, thickness: 0.2, density: 2500 })
+  const second = base.elements[0]!
+  const model: AnalysisModel = {
+    ...base,
+    nodes: [
+      ...base.nodes,
+      { id: 5, coords: [0, 0, 1] },
+      { id: 6, coords: [4, 0, 1] },
+      { id: 7, coords: [4, 3, 1] },
+      { id: 8, coords: [0, 3, 1] },
+    ],
+    elements: [
+      base.elements[0]!,
+      { ...second, id: 2, nodes: [5, 6, 7, 8] },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+      { node: 5, fixed: 0b111111 },
+      { node: 6, fixed: 0b111111 },
+    ],
+    loadCases: [{ name: '恒载', gravity: 1, gravityElements: [2] }],
+  }
+  await solver.solve(model)
+  const shells = models[0]!.shells
+  const byId = new Map(shells.map((shell) => [shell.id, shell]))
+  assert.equal(byId.get(1)!.density, 0)
+  assert.equal(byId.get(2)!.density, 2500)
+})
+
+test('自重范围 gravityElements：空数组被 IR 校验显式拒绝（不会静默按"全部"）', async () => {
+  // T1 的 IR 契约把空数组定为 error：`gravityElements` 缺省 = 全部单元，空数组会被
+  // 理解成"没有任何构件自重"。适配层在过滤函数里按"一个都不施加"兜底（绝不按
+  // "全部"），但正常路径根本到不了那里——`solve` 先跑 IR 校验并拒绝。
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = beamAlongX()
+  await assert.rejects(
+    () => solver.solve({
+      ...base,
+      elements: [
+        { ...base.elements[0]!, props: { ...base.elements[0]!.props, density: 2500 } },
+      ],
+      loadCases: [{ name: '恒载', gravity: 1, gravityElements: [] }],
+    }),
+    /loadcase-gravity-elements-empty/,
+    '空数组必须显式失败，而不是被悄悄当成"全部"',
+  )
+})
+
+test('自重范围 gravityElements：部分覆盖时不导出 mass（局部质量不能冒充模型质量）', async () => {
+  const { module, models } = makeFakeModule({ mass: () => new Float64Array([0, 0, 1, 0, 0, 0]) })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = beamAlongX()
+  const element = { ...base.elements[0]!, props: { ...base.elements[0]!.props, density: 2500 } }
+  // 第二根杆与第一根平行（局部轴相同），才能沿用同一份 bDir/hDir。
+  const second = { ...element, id: 2, nodes: [3, 4] as const }
+  const model: AnalysisModel = {
+    ...base,
+    nodes: [...base.nodes, { id: 3, coords: [0, 1, 0] }, { id: 4, coords: [6, 1, 0] }],
+    elements: [element, second],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 3, fixed: 0b111111 },
+    ],
+    loadCases: [{ name: '恒载', gravity: 1, gravityElements: [1] }],
+  }
+  const result = await solver.solve(model)
+  assert.equal(result.cases['恒载']?.mass, undefined, '部分单元密度被清零时 mass 不代表模型质量')
+  void models
+
+  // 全部列出时 mass 仍按内核给的原样导出。
+  const complete = await solver.solve({
+    ...model,
+    loadCases: [{ name: '恒载', gravity: 1, gravityElements: [1, 2] }],
+  })
+  assert.ok(complete.cases['恒载']?.mass !== undefined, '全部单元都列出的范围不影响 mass')
+})
+
+test('自重范围 gravityElements：非法 / 悬空的单元 id 显式失败', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = beamAlongX()
+  for (const bad of [[0], [-1], [1.5], ['1'] as unknown as number[]]) {
+    await assert.rejects(
+      () => solver.solve({
+        ...base,
+        loadCases: [{ name: '恒载', gravity: 1, gravityElements: bad }],
+      }),
+      /gravityElements 含非法单元 id/,
+      `gravityElements=${JSON.stringify(bad)} 应被拒绝`,
+    )
+  }
+  await assert.rejects(
+    () => solver.solve({
+      ...base,
+      loadCases: [{ name: '恒载', gravity: 1, gravityElements: [99] }],
+    }),
+    /gravityElements 引用了不存在的单元 99/,
+  )
+  await assert.rejects(
+    () => solver.solve({
+      ...base,
+      loadCases: [{ name: '恒载', gravity: 1, gravityElements: '1' as unknown as number[] }],
+    }),
+    /gravityElements=.*必须是单元 id 数组/,
+  )
 })
 
 test('求解：单元 density 作为 addFrame3D 第 13 参传给内核', async () => {
