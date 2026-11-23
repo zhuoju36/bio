@@ -5,6 +5,17 @@
  * 结点 / 构件 / 板·墙 / 支座 / 约束 / 预应力·索 / 荷载（样式→工况→组合）/ 施工阶段
  * ```
  *
+ * ## 10 万构件：拍平 + 虚拟化 + 懒加载（B4）
+ *
+ * 树是嵌套的，先拍平成行数组（{@link flattenModelTree}）再交给虚拟列表：
+ * 组头行**永远在扁平数组里**、不受懒加载限制（条目被截断时组头仍显示真实
+ * 计数）；列表组超过 500 条时只拍前 500 条，末尾一行「显示更多（还有 N 个）…」，
+ * 点一次追加 500。行 DOM 只保留 `可见行 + 2×overscan` 个，滚动时原地复用。
+ *
+ * 组头行也参与虚拟化（滚动时会离开窗口）：左栏高度有限，把 8 个组头全部
+ * 固定在顶部会挤掉真正需要滚动的条目区。这是任务允许的两种实现之一
+ * （"把组头行放在扁平数组里参与虚拟化"）。
+ *
  * 为什么**不再按楼层分组**：设计稿左栏是"按对象类型找东西"的导航（用户点
  * 构件看属性、点阶段看活动集），楼层层级属于"分组"这一特化概念，
  * 由 `bio-plugin-struct-multistory` 的服务端 `resolve()` 决定、并按 ADR-0017 §三
@@ -21,13 +32,15 @@
  */
 
 import { memberLabel, isShellKind, labelFor, sectionLabel } from './labels.js'
+import { createLazyArray } from './lazy-array.js'
 import { createPanel } from './panel.js'
 import { deriveNodes } from './nodes.js'
 import { activeMemberIdSet, readStages } from './stages.js'
 import { store as defaultStore } from './store.js'
-import { HEADING_STYLE, LIST_STYLE, NOTE_STYLE } from './styles.js'
+import { HEADING_STYLE, NOTE_STYLE } from './styles.js'
 import { toDisplayAngle, toDisplayPoint } from './units.js'
 import { h } from './vdom.js'
+import { createVirtualList } from './virtual-list.js'
 
 /**
  * 默认折叠的分组：只有「构件」默认展开。
@@ -191,9 +204,14 @@ export function buildModelTree(view) {
     const id = finiteNumber(member?.id)
     return id !== undefined && activeIds.has(id)
   }
-  const visibleMembers = members.filter(memberVisible)
-  const frameMembers = visibleMembers.filter((member) => !isShellKind(member?.kind))
-  const shellMembers = visibleMembers.filter((member) => isShellKind(member?.kind))
+  // 不分阶段时不复制 10 万项数组；杆件/板墙一次遍历分开（三次 filter 会多复制两遍）。
+  const visibleMembers = activeIds === null ? members : members.filter(memberVisible)
+  const frameMembers = []
+  const shellMembers = []
+  for (const member of visibleMembers) {
+    if (isShellKind(member?.kind)) shellMembers.push(member)
+    else frameMembers.push(member)
+  }
 
   // ── 结点 ────────────────────────────────────────────────────
   const derivedNodes = deriveNodes(document).nodes
@@ -201,14 +219,19 @@ export function buildModelTree(view) {
     activeIds === null
       ? derivedNodes
       : derivedNodes.filter((node) => node.memberIds.some((id) => activeIds.has(id)))
-  const nodeItems = visibleNodes.map((node) => ({
-    kind: 'node',
-    id: node.id,
-    label: `#${String(node.id)}`,
-    detail: toDisplayPoint(node.point),
-    badge: node.supportIds.length > 0 ? '支座' : undefined,
-    selected: isSelected('node', node.id),
-  }))
+  // 惰性数组：10 万结点/构件只在真正显示（或遍历）时构造条目对象。
+  // 组行/计数只读 `length`，展开时扁平化也只取前 500 个（见 flattenModelTree）。
+  const nodeItems = createLazyArray(visibleNodes.length, (index) => {
+    const node = visibleNodes[index]
+    return {
+      kind: 'node',
+      id: node.id,
+      label: `#${String(node.id)}`,
+      detail: toDisplayPoint(node.point),
+      badge: node.supportIds.length > 0 ? '支座' : undefined,
+      selected: isSelected('node', node.id),
+    }
+  })
 
   // ── 构件 / 板墙 ─────────────────────────────────────────────
   const memberItem = (member) => {
@@ -227,8 +250,8 @@ export function buildModelTree(view) {
       selected: id !== undefined && isSelected('member', id),
     }
   }
-  const memberItems = frameMembers.map(memberItem)
-  const shellItems = shellMembers.map(memberItem)
+  const memberItems = createLazyArray(frameMembers.length, (index) => memberItem(frameMembers[index]))
+  const shellItems = createLazyArray(shellMembers.length, (index) => memberItem(shellMembers[index]))
 
   // ── 支座 ────────────────────────────────────────────────────
   const supports = asArray(document.supports).filter((support) => {
@@ -434,22 +457,18 @@ export function buildModelTree(view) {
   }
 }
 
-// ── 渲染 ──────────────────────────────────────────────────────
+// ── 扁平化（虚拟列表的数据侧） ───────────────────────────────
 
-const ROW_STYLE =
-  'display:flex;align-items:center;gap:6px;min-height:24px;padding:3px 10px;' +
-  'font-size:12.5px;line-height:1.4;border-radius:0;color:#c3cfdb'
-const SELECTED_STYLE = ';background:#17384a;box-shadow:inset 2px 0 0 #4cc2ff;color:#eaf6ff'
-const BADGE_STYLE = 'margin-left:auto;color:#7d8b9a;font-size:11px;white-space:nowrap'
-const DETAIL_STYLE = 'color:#7d8b9a;font-size:11px;white-space:nowrap'
-
-function rowStyle(selected) {
-  return ROW_STYLE + (selected ? SELECTED_STYLE : '')
-}
-
-function renderBadge(badge) {
-  return badge === undefined ? null : h('span', { style: BADGE_STYLE }, badge)
-}
+/** 树行高：与下面 applyRowBox 的 24px 一致（虚拟列表按它算窗口）。 */
+export const TREE_ROW_HEIGHT = 24
+/** 上下缓冲行数。 */
+export const TREE_OVERSCAN = 6
+/** 列表组默认只显示前 500 个（10 万构件不能一次铺满 DOM）。 */
+export const TREE_LIST_LIMIT = 500
+/** 点「显示更多」每次追加的条数。 */
+export const TREE_LIST_LIMIT_STEP = 500
+/** Node 替身没有布局时的兜底视口高度；真实面板由 flex 给出确定高度。 */
+const TREE_FALLBACK_VIEWPORT = 480
 
 /**
  * 分组标题右侧的徽标文本。
@@ -458,7 +477,7 @@ function renderBadge(badge) {
  * 左栏宽度。`countLabel` 优先（施工阶段用 `3 个阶段`，构件的阶段筛选用
  * `3 / 4 激活`），它本身就是"有内容"的表达。
  */
-function groupBadge(group) {
+function groupBadgeText(group) {
   if (typeof group?.countLabel === 'string' && group.countLabel.length > 0) {
     return group.countLabel
   }
@@ -466,85 +485,325 @@ function groupBadge(group) {
   return typeof count === 'number' && count > 0 ? String(count) : undefined
 }
 
-function renderTreeItem(item, view) {
-  // 只有结点/构件行是可选的；支座、约束、荷载等行点不出属性（不假装可点）。
-  const selectable = item.kind === 'node' || item.kind === 'member'
-  const onClick =
-    selectable && typeof view?.onSelect === 'function'
-      ? () => {
-          if (item.kind === 'node') view.onSelect({ kind: 'node', id: item.id })
-          else view.onSelect({ kind: 'member', id: item.id })
+/**
+ * 纯函数：把嵌套的模型树拍平成"行"数组（虚拟列表的数据源）。
+ *
+ * ## 为什么先拍平
+ *
+ * 虚拟列表只认 `index → 一行`。树是嵌套的（分组 → 子标题 → 条目），
+ * 先拍平成行数组，虚拟化就退化成"渲染数组的一段"。
+ *
+ * ## 组行（`group-header`）的取舍
+ *
+ * 8 个组头行**永远**进入扁平数组（折叠时也保留，只是不带条目），且**不受
+ * 500 条懒加载限制影响**——它们是导航骨架，条目被截断时组头仍显示真实计数。
+ * 组头本身也参与虚拟化（滚动时和普通行一样离开窗口）：左栏高度有限，
+ * 把 8 个组头固定在顶部会挤掉真正可滚的条目区。这是本任务允许的两种实现
+ * 之一（"把组头行放在扁平数组里参与虚拟化"）。
+ *
+ * ## 懒加载
+ *
+ * 列表组（构件/板墙/结点…）超过 `limitFor(group)`（默认 500）时只拍前
+ * `limit` 条，末尾加一行 `more`（「显示更多（还有 N 个）…」）。点它由
+ * `createModelTreeUi.showMore` 把上限 +500 并重画——**不会一次建 10 万行**。
+ *
+ * ## 结果行种类
+ *
+ * | kind | 含义 |
+ * |---|---|
+ * | `group-header` | 组头（含折叠箭头与计数徽标） |
+ * | `child-header` | 荷载组下的"样式/工况/组合"子标题 |
+ * | `item` | 结点/构件/板墙/支座/约束/预应力/荷载条目/施工阶段 |
+ * | `note` | 空组说明（"文档里没有支座"） |
+ * | `more` | 懒加载的"显示更多" |
+ *
+ * @param {object} model `buildModelTree` 的返回值
+ * @param {{ isCollapsed?: (group: object) => boolean,
+ *           limitFor?: (group: object) => number }} [options]
+ * @returns {Array<object>}
+ */
+export function flattenModelTree(model, options = {}) {
+  const groups = Array.isArray(model?.groups) ? model.groups : []
+  const isCollapsed = typeof options.isCollapsed === 'function' ? options.isCollapsed : () => false
+  const limitFor = typeof options.limitFor === 'function' ? options.limitFor : () => TREE_LIST_LIMIT
+  const rows = []
+
+  for (const group of groups) {
+    const collapsed = isCollapsed(group) === true
+    rows.push({
+      kind: 'group-header',
+      groupKey: group.key,
+      label: group.label,
+      badge: groupBadgeText(group),
+      collapsed,
+      group,
+    })
+    if (collapsed) continue
+
+    if (Array.isArray(group.children)) {
+      for (const child of group.children) {
+        rows.push({
+          kind: 'child-header',
+          groupKey: group.key,
+          childKey: child.key,
+          label: child.label,
+          count: child.count,
+          depth: 1,
+        })
+        const items = Array.isArray(child.items) ? child.items : []
+        if (items.length === 0) {
+          rows.push({ kind: 'note', text: child.empty, depth: 2 })
+          continue
         }
-      : undefined
-  return h(
-    'li',
-    {
-      class: `bio-tree-item${item.selected ? ' is-selected' : ''}`,
-      style: rowStyle(item.selected) + ';padding-left:26px' + (onClick === undefined ? '' : ';cursor:pointer'),
-      dataset: { itemKind: item.kind, itemId: String(item.id) },
-      onClick,
-    },
-    item.label,
-    item.detail === undefined ? null : h('span', { style: DETAIL_STYLE }, item.detail),
-    renderBadge(item.badge),
-  )
+        for (const item of items) {
+          rows.push({ kind: 'item', groupKey: group.key, depth: 2, item })
+        }
+      }
+      continue
+    }
+
+    const items = group.items
+    const total = items === null || items === undefined ? 0 : items.length
+    if (total === 0) {
+      rows.push({ kind: 'note', text: group.empty, depth: 1 })
+      continue
+    }
+    const rawLimit = Number(limitFor(group))
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 0 ? Math.trunc(rawLimit) : TREE_LIST_LIMIT
+    const shown = Math.min(total, limit)
+    for (let index = 0; index < shown; index += 1) {
+      rows.push({ kind: 'item', groupKey: group.key, depth: 1, item: items[index] })
+    }
+    if (shown < total) {
+      rows.push({
+        kind: 'more',
+        groupKey: group.key,
+        depth: 1,
+        shown,
+        total,
+        remaining: total - shown,
+      })
+    }
+  }
+  return rows
 }
 
-function renderStageItem(item, view) {
-  const onClick =
-    typeof view?.onStageChange === 'function'
-      ? () => {
-          if (item.kind === 'stage-all') view.onStageChange(null)
-          else if (item.kind === 'stage' && item.selectable !== false) view.onStageChange(item.id)
-        }
-      : undefined
-  return h(
-    'li',
-    {
-      class: `bio-tree-stage${item.selected ? ' is-active' : ''}`,
-      style:
-        rowStyle(item.selected) +
-        ';padding-left:26px' +
-        (onClick === undefined ? '' : ';cursor:pointer'),
-      dataset: { itemKind: item.kind, itemId: String(item.id) },
-      onClick,
-    },
-    item.label,
-    item.detail === undefined ? null : h('span', { style: DETAIL_STYLE }, item.detail),
-  )
+// ── 渲染（行 DOM 由虚拟列表按可见窗口创建） ───────────────────
+
+/** 行内四个 span 的角色固定：箭头 / 标签 / 细节 / 徽标（复用节点时只改内容）。 */
+const ROW_SPAN_COUNT = 4
+
+function ensureRowSpans(element, ownerDocument) {
+  let spans = element.children
+  while (spans.length < ROW_SPAN_COUNT) {
+    element.append(ownerDocument.createElement('span'))
+    spans = element.children
+  }
+  return spans
 }
 
-function renderGroupChildren(group, view) {
-  return h(
-    'div',
-    null,
-    ...group.children.map((child) => {
-      const items =
-        child.items.length === 0
-          ? [h('li', { style: NOTE_STYLE + ';padding-left:44px' }, child.empty)]
-          : child.items.map((item) =>
-              h(
-                'li',
-                {
-                  style: rowStyle(false) + ';padding-left:44px',
-                  class: 'bio-tree-item',
-                  dataset: { itemKind: item.kind, itemId: String(item.id) },
-                },
-                item.label,
-              ),
-            )
-      return h(
-        'div',
-        null,
-        h(
-          'div',
-          { style: NOTE_STYLE + ';padding:4px 10px 0 26px;color:#9fb0c0' },
-          `${child.label}（${child.count}）`,
-        ),
-        h('ul', { style: LIST_STYLE }, ...items),
-      )
-    }),
-  )
+/**
+ * 行样式：只设**本行需要**的属性，绝不 `style.cssText = ...`。
+ *
+ * 虚拟列表会往同一个元素上写 `position/top/height`；用 cssText 会把它们清掉，
+ * 行就叠到 (0,0) 上。逐属性写还有一个好处：复用行时不用先清空。
+ */
+function applyRowBox(element, depth) {
+  const style = element.style
+  style.display = 'flex'
+  style.alignItems = 'center'
+  style.gap = '6px'
+  style.boxSizing = 'border-box'
+  style.overflow = 'hidden'
+  style.whiteSpace = 'nowrap'
+  style.fontSize = '12.5px'
+  style.lineHeight = '1.4'
+  style.padding = depth === 0 ? '3px 10px' : depth === 1 ? '3px 10px 3px 26px' : '3px 10px 3px 44px'
+}
+
+function resetSpan(span) {
+  span.textContent = ''
+  span.style.display = ''
+  span.style.color = ''
+  span.style.fontSize = ''
+  span.style.fontWeight = ''
+  span.style.flex = ''
+  span.style.width = ''
+  span.style.minWidth = ''
+  span.style.overflow = ''
+  span.style.textOverflow = ''
+  span.style.whiteSpace = ''
+  span.style.marginLeft = ''
+}
+
+const TREE_DATASET_KEYS = [
+  'groupHeader',
+  'groupChild',
+  'itemKind',
+  'itemId',
+  'action',
+  'group',
+  'treeKind',
+]
+
+function clearRowDataset(element) {
+  for (const key of TREE_DATASET_KEYS) delete element.dataset[key]
+}
+
+/** 一行的点击语义：组头折叠、条目选中/切阶段、"显示更多"追加。 */
+function handleTreeRowClick(row, view) {
+  if (row === undefined) return
+  if (row.kind === 'group-header') {
+    view?.ui?.toggleGroup?.(row.group)
+    return
+  }
+  if (row.kind === 'more') {
+    view?.ui?.showMore?.(row.groupKey)
+    return
+  }
+  if (row.kind !== 'item') return
+  const item = row.item
+  if (item === null || item === undefined) return
+  if (item.kind === 'stage' || item.kind === 'stage-all') {
+    if (typeof view?.onStageChange !== 'function') return
+    if (item.kind === 'stage-all') view.onStageChange(null)
+    else if (item.selectable !== false) view.onStageChange(item.id)
+    return
+  }
+  if (typeof view?.onSelect !== 'function') return
+  if (item.kind === 'node') view.onSelect({ kind: 'node', id: item.id })
+  else if (item.kind === 'member') view.onSelect({ kind: 'member', id: item.id })
+}
+
+/**
+ * 行工厂：首次建一个 div + 4 个 span；之后收到 reuse 就改文字/样式并返回
+ * 同一个节点（虚拟列表据此保持 `可见行 + 2×overscan` 个 DOM 行）。
+ */
+function createTreeRowFactory(ownerDocument, rows, view) {
+  return (index, reuse) => {
+    const model = rows[index]
+    let element = reuse
+    if (element === undefined) {
+      element = ownerDocument.createElement('div')
+      element.className = 'bio-tree-row'
+      element.addEventListener('click', () => {
+        const at = Number(element.dataset.index)
+        handleTreeRowClick(rows[at], view)
+      })
+    }
+    const spans = ensureRowSpans(element, ownerDocument)
+    for (const span of spans) resetSpan(span)
+    clearRowDataset(element)
+
+    const depth = typeof model?.depth === 'number' ? model.depth : 0
+    applyRowBox(element, depth)
+    const style = element.style
+    style.background = ''
+    style.boxShadow = ''
+    style.color = '#c3cfdb'
+    style.cursor = ''
+    style.fontWeight = ''
+
+    const arrow = spans[0]
+    const label = spans[1]
+    const detail = spans[2]
+    const badge = spans[3]
+
+    label.style.flex = '0 1 auto'
+    label.style.minWidth = '0'
+    label.style.overflow = 'hidden'
+    label.style.textOverflow = 'ellipsis'
+
+    arrow.style.flex = 'none'
+    arrow.style.width = '12px'
+    arrow.style.color = '#7d8b9a'
+    arrow.style.fontSize = '10px'
+
+    detail.style.flex = 'none'
+    detail.style.color = '#7d8b9a'
+    detail.style.fontSize = '11px'
+
+    badge.style.flex = 'none'
+    badge.style.marginLeft = 'auto'
+    badge.style.color = '#7d8b9a'
+    badge.style.fontSize = '11px'
+
+    if (model === undefined) {
+      element.dataset.treeKind = 'unknown'
+      return element
+    }
+
+    element.dataset.treeKind = model.kind
+    element.className = 'bio-tree-row'
+
+    if (model.kind === 'group-header') {
+      element.className = 'bio-tree-row bio-tree-group-header'
+      element.dataset.groupHeader = model.groupKey
+      style.cursor = 'pointer'
+      style.color = '#d6e2ee'
+      style.fontWeight = '500'
+      arrow.style.display = ''
+      arrow.textContent = model.collapsed ? '▸' : '▾'
+      label.textContent = model.label
+      if (model.badge !== undefined) badge.textContent = model.badge
+      return element
+    }
+
+    if (model.kind === 'child-header') {
+      element.className = 'bio-tree-row bio-tree-child-header'
+      element.dataset.groupChild = model.childKey
+      style.color = '#9fb0c0'
+      style.fontSize = '11.5px'
+      arrow.style.display = 'none'
+      label.textContent = `${model.label}（${String(model.count)}）`
+      return element
+    }
+
+    if (model.kind === 'note') {
+      element.className = 'bio-tree-row bio-tree-note'
+      style.color = '#7d8b9a'
+      style.fontSize = '11px'
+      arrow.style.display = 'none'
+      label.textContent = model.text
+      return element
+    }
+
+    if (model.kind === 'more') {
+      element.className = 'bio-tree-row bio-tree-more'
+      element.dataset.action = 'show-more'
+      element.dataset.group = model.groupKey
+      style.cursor = 'pointer'
+      style.color = '#4cc2ff'
+      arrow.style.display = 'none'
+      label.textContent = `显示更多（还有 ${String(model.remaining)} 个）…`
+      return element
+    }
+
+    // 普通条目（结点/构件/板墙/支座/约束/预应力/荷载/施工阶段）。
+    const item = model.item
+    if (item === null || item === undefined) {
+      element.className = 'bio-tree-row bio-tree-note'
+      arrow.style.display = 'none'
+      return element
+    }
+    const isStage = item.kind === 'stage' || item.kind === 'stage-all'
+    const selectable = isStage ? typeof view?.onStageChange === 'function' : item.kind === 'node' || item.kind === 'member'
+    element.className = `bio-tree-row bio-tree-item${isStage ? ' bio-tree-stage' : ''}`
+    element.dataset.itemKind = item.kind
+    element.dataset.itemId = String(item.id)
+    if (selectable) style.cursor = 'pointer'
+    if (item.selected === true) {
+      element.className += isStage ? ' is-active' : ' is-selected'
+      style.background = '#17384a'
+      style.boxShadow = 'inset 2px 0 0 #4cc2ff'
+      style.color = '#eaf6ff'
+    }
+    arrow.style.display = 'none'
+    label.textContent = typeof item.label === 'string' ? item.label : ''
+    if (item.detail !== undefined) detail.textContent = item.detail
+    if (item.badge !== undefined) badge.textContent = item.badge
+    return element
+  }
 }
 
 /** 纯函数：视图状态 → 模型树 vnode。 */
@@ -561,10 +820,19 @@ export function renderModelTree(view) {
 
   // 传整组而不是 key：施工阶段是否默认展开取决于它有没有内容。
   const collapsed = (group) => view?.ui?.isCollapsed?.(group) === true
+  const rows = flattenModelTree(model, {
+    isCollapsed: collapsed,
+    limitFor: (group) => view?.ui?.limitFor?.(group?.key) ?? TREE_LIST_LIMIT,
+  })
 
   return h(
     'section',
-    { class: 'bio-model-tree' },
+    {
+      class: 'bio-model-tree',
+      // 左栏高度由外壳的 .bio-slot-body 决定；这里接一条确定高度的 flex 链，
+      // 下面的滚动区才有上界（否则占位高度会把它撑到 count×rowHeight）。
+      style: 'display:flex;flex-direction:column;height:100%;min-height:0',
+    },
     h('h3', { style: HEADING_STYLE }, '模型'),
     h('p', { style: NOTE_STYLE }, model.summary),
     model.message === '' ? null : h('p', { style: NOTE_STYLE }, model.message),
@@ -577,7 +845,7 @@ export function renderModelTree(view) {
             class: 'bio-tree-stage-banner',
             style:
               'margin:6px 10px;padding:5px 8px;border:1px solid #2a6a8c;border-radius:4px;' +
-              'background:#17384a;color:#bfe6ff;font-size:11.5px;display:flex;gap:8px;align-items:center',
+              'background:#17384a;color:#bfe6ff;font-size:11.5px;display:flex;gap:8px;align-items:center;flex:none',
           },
           `当前阶段：阶段 ${model.stage.index + 1} · ${model.stage.name}` +
             `（${model.stage.activeCount} / ${model.stage.totalCount} 构件）`,
@@ -591,43 +859,15 @@ export function renderModelTree(view) {
             '显示全部',
           ),
         ),
-    ...model.groups.map((group) => {
-      const isCollapsed = collapsed(group)
-      return h(
-        'section',
-        { class: 'bio-tree-group', dataset: { groupKey: group.key } },
-        h(
-          'div',
-          {
-            class: 'bio-tree-group-header',
-            style: rowStyle(false) + ';cursor:pointer',
-            dataset: { groupHeader: group.key },
-            onClick: () => view?.ui?.toggleGroup?.(group),
-          },
-          h('span', { style: 'width:12px;color:#7d8b9a;font-size:10px' }, isCollapsed ? '▸' : '▾'),
-          group.label,
-          renderBadge(groupBadge(group)),
-        ),
-        isCollapsed
-          ? null
-          : group.children !== undefined
-            ? renderGroupChildren(group, view)
-            : h(
-                'ul',
-                { style: LIST_STYLE },
-                group.items.length === 0
-                  ? [h('li', { style: NOTE_STYLE + ';padding-left:26px' }, group.empty)]
-                  : group.items.map((item) =>
-                      item.kind === 'stage' || item.kind === 'stage-all'
-                        ? renderStageItem(item, view)
-                        : renderTreeItem(item, view),
-                    ),
-              ),
-      )
+    h('div', {
+      class: 'bio-tree-scroll',
+      style: 'flex:1 1 auto;min-height:0;overflow:auto',
+      dataset: { treeScroll: '1' },
+      ref: (element) => view?.ui?.mountTree?.(element, rows, view),
     }),
     h(
       'p',
-      { style: NOTE_STYLE },
+      { style: NOTE_STYLE + ';flex:none' },
       model.groupCount === 0
         ? '文档里没有分组（楼层/跨由特化插件解释，树不再按楼层分）。'
         : `文档里另有 ${model.groupCount} 个分组（${model.groupKinds.join(' / ')}），` +
@@ -637,20 +877,25 @@ export function renderModelTree(view) {
 }
 
 /**
- * 面板自己的折叠状态：只重画这一个面板，不广播给别的面板。
+ * 面板自己的折叠/懒加载/滚动状态：只重画这一个面板，不广播给别的面板。
  *
- * 只记**用户手动切换过**的组（key → 折叠?），没动过的组每次按
- * {@link isCollapsedByDefault} 算——施工阶段是否展开要跟着文档内容走。
+ * 只记**用户手动切换过**的组（key → 折叠?）与列表组的加载上限（key → limit），
+ * 没动过的组每次按 {@link isCollapsedByDefault} 算——施工阶段是否展开要跟着
+ * 文档内容走。
  *
  * 重置时机：换工作区。文档 `guid` 是跨重画的稳定身份，编辑（guid 不变）
- * 不该丢掉用户已经打开的组；切到另一份文档（guid 变了）则回到默认，
- * 否则 A 工作区手动展开的结点组会在 B 工作区里莫名其妙地展开。
+ * 不该丢掉用户已经打开的组或已加载的 500 条；切到另一份文档（guid 变了）
+ * 则回到默认，否则 A 工作区展开的结点组/加载的 1000 条会在 B 工作区里
+ * 莫名其妙地出现。
  *
  * @param {() => void} repaint
  * @param {ReturnType<typeof import('./store.js').createWorkbenchStore>} [store]
  */
 function createModelTreeUi(repaint, store) {
   const overrides = new Map()
+  const limits = new Map()
+  const scrollTops = new Map()
+  let currentList = null
   let identityInitialized = false
   let lastIdentity = null
 
@@ -669,6 +914,8 @@ function createModelTreeUi(repaint, store) {
       identityInitialized = true
       lastIdentity = identity
       overrides.clear()
+      limits.clear()
+      scrollTops.set('tree', 0)
     }
   }
 
@@ -679,6 +926,16 @@ function createModelTreeUi(repaint, store) {
     return typeof group === 'string'
       ? DEFAULT_COLLAPSED.includes(group)
       : isCollapsedByDefault(group)
+  }
+
+  const destroyCurrent = () => {
+    if (currentList === null) return
+    try {
+      currentList.destroy()
+    } catch (error) {
+      console.error('[bio-workbench-client] 模型树虚拟列表销毁失败', error)
+    }
+    currentList = null
   }
 
   return {
@@ -693,6 +950,48 @@ function createModelTreeUi(repaint, store) {
       overrides.set(key, !collapsedNow(group))
       repaint()
     },
+    /** 某个列表组当前显示多少条（默认 500）。 */
+    limitFor(groupKey) {
+      syncDocument()
+      if (typeof groupKey !== 'string') return TREE_LIST_LIMIT
+      return limits.get(groupKey) ?? TREE_LIST_LIMIT
+    },
+    /** 「显示更多」：上限 +500 后重画。 */
+    showMore(groupKey) {
+      if (typeof groupKey !== 'string') return
+      syncDocument()
+      const current = limits.get(groupKey) ?? TREE_LIST_LIMIT
+      limits.set(groupKey, current + TREE_LIST_LIMIT_STEP)
+      repaint()
+    },
+    /** 诊断/测试用：当前虚拟列表（重绘后会被替换）。 */
+    get list() {
+      return currentList
+    },
+    mountTree(host, rows, view) {
+      destroyCurrent()
+      if (host === null || host === undefined) return
+      const ownerDocument = host.ownerDocument
+        ?? (typeof globalThis.document === 'object' ? globalThis.document : undefined)
+      if (ownerDocument === undefined) return
+      const list = createVirtualList({
+        scrollHost: host,
+        rowHeight: TREE_ROW_HEIGHT,
+        overscan: TREE_OVERSCAN,
+        renderRow: createTreeRowFactory(ownerDocument, rows, view),
+        fallbackViewportHeight: TREE_FALLBACK_VIEWPORT,
+        onScroll(scrollTop) {
+          scrollTops.set('tree', scrollTop)
+        },
+      })
+      currentList = list
+      list.setCount(rows.length)
+      const saved = scrollTops.get('tree') ?? 0
+      if (saved > 0) list.scrollToIndex(Math.floor(saved / TREE_ROW_HEIGHT))
+    },
+    dispose() {
+      destroyCurrent()
+    },
   }
 }
 
@@ -704,6 +1003,9 @@ export function createModelTreePanel(store) {
     slot: 'left',
     order: 10,
     icon: '▤',
+    // 左栏槽位高度确定；pad/body 接成 flex 链，内部滚动区才有上界。
+    padStyle: 'height:100%;min-height:0;display:flex;flex-direction:column;box-sizing:border-box',
+    bodyStyle: 'display:flex;flex-direction:column;flex:1 1 auto;min-height:0',
     store,
     render: renderModelTree,
     createUi: createModelTreeUi,
