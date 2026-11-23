@@ -733,12 +733,29 @@ export const viewportPanel = {
               (force[2] / magnitude) * sign,
             ]
             const length = L.arrowLength(magnitude * Math.abs(scale), maxima.nodal, maxArrow)
-            const arrow = buildNodalArrow(point, direction, length, palette.loadNodal, palette)
+            // 尖端贴到锚定构件的截面表面（否则箭头会钻进 300×600 的梁里看不见）。
+            const anchorMember = memberById.get(load.member)
+            let tip = point
+            if (anchorMember !== undefined) {
+              const basis = G.memberBasis(anchorMember.from, anchorMember.to, anchorMember.bDir)
+              const size = sectionSizeOf(anchorMember)
+              const tipOffset =
+                Math.abs(
+                  direction[0] * basis.width[0] + direction[1] * basis.width[1] + direction[2] * basis.width[2],
+                ) *
+                  (size.b / 2) +
+                Math.abs(
+                  direction[0] * basis.height[0] + direction[1] * basis.height[1] + direction[2] * basis.height[2],
+                ) *
+                  (size.h / 2)
+              tip = G.sub(point, G.mul(direction, tipOffset))
+            }
+            const arrow = buildNodalArrow(tip, direction, length, palette.loadNodal, palette)
             if (arrow !== null) {
               groups.loads.add(arrow)
               if (label !== null) {
                 // 标签贴在箭头尾部（离开结点，不压住构件上的其他标注）。
-                addLabel(label, G.sub(point, G.mul(direction, length)), labelHeight)
+                addLabel(label, G.sub(tip, G.mul(direction, length)), labelHeight)
               }
             }
           } else if (label !== null) {
