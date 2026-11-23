@@ -1,14 +1,15 @@
 /**
  * 结构工作台的客户端模块。
  *
- * 四个**只读**面板：
+ * 五个**只读**面板（槽位/分组见 `bio-ui/src/types.ts`）：
  *
- * | 面板 | 槽位 | 内容 |
- * |---|---|---|
- * | 模型树 | 主屏 | 楼层（`kind === 'storey'`）+ 构件按层分组 + 未分组构件 |
- * | 荷载 | 主屏 | 样式 → 工况 → 组合，含复用关系 |
- * | 属性 | 右侧 | 选中实体的字段（尺寸 mm、E、密度、来源） |
- * | 结果 | 右侧 | 每工况平动/转动极值 + 规范验算三态；过期不显示数字 |
+ * | 面板 id | 槽位 | 分组 | 内容 |
+ * |---|---|---|---|
+ * | `struct-workbench.model-tree` | left | — | 结点/构件/板墙/支座/约束/预应力/荷载/施工阶段 |
+ * | `struct-workbench.properties` | right | properties | 选中实体的字段（5 高频项 + 更多） |
+ * | `struct-workbench.loads` | right | analysis | 样式 → 工况 → 组合，含复用关系 |
+ * | `struct-workbench.results` | right | results | 每工况极值 + 验算三态；含两个区域 |
+ * | `struct-workbench.tables` | bottom | tables | 构件表/结果表/校验问题/消息 |
  *
  * 按 ADR-0017 §十，编排服务不含 UI；本模块也不含编排——
  * 它只订阅编排发出的两条事件（`struct/document-changed` / `struct/result-changed`），
@@ -34,6 +35,7 @@ import { modelTreePanel } from './model-tree.js'
 import { propertiesPanel } from './properties.js'
 import { resultsPanel } from './results.js'
 import { store } from './store.js'
+import { tablesPanel } from './tables.js'
 
 /** 从宿主 facade / 全局桥里找一个可用的数据源。 */
 export function resolveSource(api) {
@@ -63,6 +65,7 @@ export const workbenchClient = {
       api.registerPanel(propertiesPanel),
       api.registerPanel(loadsPanel),
       api.registerPanel(resultsPanel),
+      api.registerPanel(tablesPanel),
     ]
 
     const source = resolveSource(api)

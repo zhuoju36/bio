@@ -88,7 +88,7 @@
     <header>
       <h1>结构工作台客户端 · 人工验收夹具</h1>
       <p class="status">
-        本页用与测试相同的夹具（两层框架、dofs=6、三条判据）驱动四个只读面板；
+        本页用与测试相同的夹具（两层框架、dofs=6、三条判据）驱动五个只读面板；
         按钮会经数据源发出真实的
         <code>struct/document-changed</code> / <code>struct/result-changed</code>
         事件，面板应同步重画。
@@ -121,6 +121,8 @@
       </div>
     </div>
 
+    <div class="panel" id="tables" style="margin-top: 12px; min-height: 260px"></div>
+
     <p class="status" id="status">等待操作…</p>
 
     <script type="module">
@@ -129,32 +131,51 @@
       import { createPropertiesPanel } from './properties.js'
       import { createResultsPanel } from './results.js'
       import { createWorkbenchStore, STRUCT_EVENTS } from './store.js'
+      import { createTablesPanel } from './tables.js'
       import {
         createFakeSource,
         sampleChecks,
         sampleDocument,
-        sampleRun,
+        sampleIssues,
+        sampleMemberToElements,
+        sampleRunWithEndForces,
         sampleSpecs,
       } from './test/fixtures.js'
 
       const store = createWorkbenchStore()
-      let currentRun = sampleRun()
+      let currentRun = sampleRunWithEndForces()
       const source = createFakeSource({
         document: sampleDocument(),
         run: currentRun,
         checks: sampleChecks(),
         checkSpecs: sampleSpecs(),
+        // 底栏的"校验问题"与构件内力列需要这两个可选桥接；真实宿主尚未接线。
+        documentIssues: sampleIssues(),
+        memberToElements: sampleMemberToElements(),
       })
       store.connect(source)
+
+      // 手工夹具没有外壳，这里给一个最小 region 实现：结果面板声明的区域拿到空 div。
+      const context = {
+        workspaceId: null,
+        flash() {},
+        region(name) {
+          const element = document.createElement('div')
+          element.dataset.region = name
+          return element
+        },
+        setData() {},
+      }
 
       const mounts = [
         ['model-tree', createModelTreePanel(store)],
         ['properties', createPropertiesPanel(store)],
         ['loads', createLoadsPanel(store)],
         ['results', createResultsPanel(store)],
+        ['tables', createTablesPanel(store)],
       ]
       for (const [id, panel] of mounts) {
-        panel.mount(document.getElementById(id), { workspaceId: null, flash() {} })
+        panel.mount(document.getElementById(id), context)
       }
 
       const status = document.getElementById('status')
@@ -168,26 +189,16 @@
       }
 
       document.getElementById('btn-doc-change').addEventListener('click', () => {
-        source.setDocument(
-          sampleDocument({
-            groups: [
-              {
-                id: 31,
-                kind: 'storey',
-                name: '1层（修改后）',
-                order: 1,
-                attributes: { elevation: 0, height: 4 },
-              },
-              { id: 30, kind: 'storey', name: '2层', order: 2, attributes: { elevation: 4, height: 3.6 } },
-            ],
-          }),
-        )
+        // 改一根构件的名字：模型树现在按实体列出，改楼层名不再有可见效果。
+        const next = sampleDocument()
+        next.members[0].name = 'C1（修改后）'
+        source.setDocument(next)
         source.setResult(currentRun, true)
         emit(STRUCT_EVENTS.documentChanged, { invalidated: ['member:1'] })
       })
 
       document.getElementById('btn-result-change').addEventListener('click', () => {
-        currentRun = sampleRun()
+        currentRun = sampleRunWithEndForces()
         currentRun.result.cases.恒载.displacements[2] = -2.1e-4 // 0.21 mm
         source.setResult(currentRun, false)
         source.setChecks(sampleChecks(), sampleSpecs())
@@ -214,7 +225,7 @@
       })
 
       document.getElementById('btn-reset').addEventListener('click', () => {
-        currentRun = sampleRun()
+        currentRun = sampleRunWithEndForces()
         source.setDocument(sampleDocument())
         source.setResult(currentRun, false)
         source.setChecks(sampleChecks(), sampleSpecs())
