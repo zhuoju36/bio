@@ -622,6 +622,8 @@ export function planRun(
   for (const name of combinationNodes) prerequisites.delete(name)
 
   const reachable = new Set<string>()
+  const blocked: BlockedCase[] = []
+  const blockedSeen = new Set<string>()
   // 组合不是执行单元：即使调用方误把组合名放进 requested，也不排进 runOrder
   // （组合没有"跑"这个动作，它的结果由分项结果组合而来）。
   const stack = requested.filter((name) => !combinationNodes.has(name))
@@ -630,23 +632,24 @@ export function planRun(
     if (name === undefined) continue
     if (reachable.has(name)) continue
     if (combinationNodes.has(name)) continue
+    // 前置必须**存在**：调用方为文档里每条工况都给一个状态（缺省 not-run），
+    // 所以状态表里没有的名字就是"文档里没有这条工况"。它不进 runOrder
+    // （不能"跑"一条不存在的工况），只作为 blocked.missing 让用户去补。
+    if (!Object.hasOwn(statuses, name)) {
+      for (const [dependent, deps] of prerequisites) {
+        if (deps.has(name)) {
+          const key = `${dependent}\u0000${name}`
+          if (blockedSeen.has(key)) continue
+          blockedSeen.add(key)
+          blocked.push({ name: dependent, missing: name })
+        }
+      }
+      continue
+    }
     reachable.add(name)
     const deps = prerequisites.get(name)
     if (deps === undefined) continue
     for (const dep of deps) stack.push(dep)
-  }
-
-  const blocked: BlockedCase[] = []
-  for (const name of [...reachable].sort()) {
-    const deps = prerequisites.get(name)
-    if (deps === undefined) continue
-    for (const dep of [...deps].sort()) {
-      // 前置必须存在（在状态表里，或在文档的工况集合里——以状态表为准，
-      // 调用方为文档里每条工况都给一个状态，缺省 not-run）。
-      if (!Object.hasOwn(statuses, dep)) {
-        blocked.push({ name, missing: dep })
-      }
-    }
   }
 
   // 子图的拓扑序：只对 reachable 结点做 Kahn。
