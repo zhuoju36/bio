@@ -377,7 +377,13 @@ export function createPromptBar(host) {
       steps: normalizeSteps(spec.steps),
       options: state === 'idle' ? [] : normalizeOptions(spec.options),
       hint: typeof spec.hint === 'string' && spec.hint.trim() !== '' ? spec.hint.trim() : '',
-      cancel: typeof spec.cancel === 'function' ? spec.cancel : null,
+      // idle 没有"当前命令"，不能因为调用方多传一个 cancel 就让 Esc 触发它。
+      cancel:
+        state === 'idle'
+          ? null
+          : typeof spec.cancel === 'function'
+            ? spec.cancel
+            : null,
       retry: typeof spec.retry === 'function' ? spec.retry : null,
     })
   }

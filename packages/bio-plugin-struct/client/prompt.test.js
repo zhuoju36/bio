@@ -306,6 +306,15 @@ test('command：没有 cancel 回调时「取消 Esc」退化为收起提示条�
   assert.equal(host.childNodes.length, 0)
 })
 
+test('idle：即使调用方误传 cancel，Esc 也不该触发——idle 没有"当前命令"', () => {
+  const { document, host, bar } = mountBar()
+  const calls = []
+  bar.set({ state: 'idle', message: '空闲上下文', cancel: () => calls.push('cancel') })
+  document.dispatch('keydown', { key: 'Escape' })
+  assert.deepEqual(calls, [])
+  assert.equal(buttons(host).length, 0)
+})
+
 /* ────────────────────────────── busy ────────────────────────────── */
 
 test('busy：求解进度一行；可取消时才给「取消」', () => {
