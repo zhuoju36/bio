@@ -397,12 +397,33 @@ test('模型树（10 万构件）：DOM 行数只受视口约束，不随构件�
   const container = document.createElement('div')
   const unmount = createModelTreePanel(store).mount(container, { workspaceId: null, flash() {} })
 
-  const rows = collectElements(container, (element) => element.dataset.index !== undefined)
+  const rows = () => collectElements(container, (element) => element.dataset.index !== undefined)
   // 480 / 24 = 20 行可见；顶部没有上方缓冲 → 20 + 6 = 26 行。
-  assert.equal(rows.length, 20 + 6)
-  assert.ok(rows.length < 100, `10 万构件时树行数应为 ~O(视口)，实际 ${rows.length}`)
+  assert.equal(rows().length, 20 + 6)
+  assert.ok(rows().length < 100, `10 万构件时树行数应为 ~O(视口)，实际 ${rows().length}`)
   assert.match(container.textContent, /构件/)
   assert.match(container.textContent, /100000/)
+
+  // 滚到第 300 行：窗口平移，行数仍是 20 + 上下各 6。
+  const scrollHost = collectElements(
+    container,
+    (element) => element.dataset.treeScroll === '1',
+  )[0]
+  assert.ok(scrollHost, '树滚动容器应存在')
+  scrollHost.scrollTop = 300 * 24
+  scrollHost.dispatch('scroll')
+  assert.equal(rows().length, 20 + 6 * 2)
+  assert.equal(rows()[0].dataset.index, String(300 - 6))
+
+  // 滚到构件组末尾：500 条之后是「显示更多」，再往后是其余组头——
+  // 组头行确实在扁平数组里，而不是被懒加载截掉。
+  scrollHost.scrollTop = 500 * 24
+  scrollHost.dispatch('scroll')
+  const text = container.textContent
+  assert.match(text, /显示更多（还有 99 500 个）…/)
+  for (const label of ['板 / 墙', '支座', '约束', '预应力 / 索', '荷载', '施工阶段']) {
+    assert.match(text, new RegExp(label), `滚到构件组末尾后应看到组头「${label}」`)
+  }
 
   unmount()
 })
