@@ -123,18 +123,36 @@ test('结果：求解器没返回位移数组时说明"没有结果"，不是 0'
   assert.doesNotMatch(text, /平动最大值/)
 })
 
-test('结果：stale=true 时只显示过期提示，一个数字都不显示', () => {
+test('结果三态：尚未求解 → 可操作提示，不是"过期"', () => {
+  const results = buildResults(view({ run: undefined, stale: false }))
+  assert.equal(results.state, 'unsolved')
+  assert.equal(results.message, '尚未求解')
+  assert.match(results.detail, /点「求解」（F5）后这里显示结果/)
+  const text = textOf({ run: undefined, stale: false })
+  assert.match(text, /尚未求解/)
+  assert.doesNotMatch(text, /结果已过期/)
+  // F5 是按键名，不是结果数值：去掉它之后不能再出现任何数字。
+  assert.equal(/\d/.test(text.replaceAll('F5', '')), false, `未求解面板不能出现数字：${text}`)
+})
+
+test('结果三态：有 run 但 stale → "结果已过期 / 模型已改，点求解重算"', () => {
+  const results = buildResults(view({ stale: true }))
+  assert.equal(results.state, 'expired')
+  assert.equal(results.message, '结果已过期')
+  assert.match(results.detail, /模型已改，点「求解」（F5）重算/)
   const text = textOf({ stale: true })
-  assert.match(text, /结果已过期，请重新计算/)
-  assert.equal(/\d/.test(text), false, `过期面板不能出现任何数字：${text}`)
+  assert.match(text, /结果已过期/)
+  assert.doesNotMatch(text, /尚未求解/)
+  assert.equal(/\d/.test(text.replaceAll('F5', '')), false, `过期面板不能出现数字：${text}`)
   assert.doesNotMatch(text, /mm|rad|kN/)
   assert.doesNotMatch(text, /不通过|通过/)
 })
 
-test('结果：result() === undefined（run 缺失）时同样不显示旧数值', () => {
-  const text = textOf({ run: undefined })
-  assert.match(text, /结果已过期，请重新计算/)
-  assert.equal(/\d/.test(text), false, `无结果面板不能出现任何数字：${text}`)
+test('结果三态：run 可用 → "已求解"显示极值摘要（现有内容）', () => {
+  const results = buildResults(view())
+  assert.equal(results.state, 'ready')
+  assert.match(textOf(), /平动最大值/)
+  assert.match(textOf(), /0\.075 mm/)
 })
 
 test('结果：verdict none 且没有登记规格——显示"未配置规范验算"，绝不当成通过', () => {
