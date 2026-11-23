@@ -37,6 +37,7 @@ import {
   serverMessageOf,
   writeTextFile,
 } from '../file-commands.js'
+import plugin from '../index.js'
 import { click, collectElements, createStubDocument } from './dom-stub.js'
 
 /* ────────────────────────────── HTTP 替身 ────────────────────────────── */
@@ -267,6 +268,48 @@ test('文件命令：7 条的 id / tab / 分组 / order 与任务表一致', () 
     assert.equal(typeof command.icon, 'string')
     assert.match(command.icon, /^<svg /)
   }
+})
+
+test('插件装配：apply 把文件页 7 条命令注册进功能区（tab=file）', () => {
+  const commands = new Map()
+  const notifications = []
+  const api = {
+    registerPanel: () => () => {},
+    registerRegionContribution: () => () => {},
+    registerSettingsSection: () => () => {},
+    registerRibbonCommand(command) {
+      if (commands.has(command.id)) throw new Error(`重复 id：${command.id}`)
+      commands.set(command.id, command)
+      return () => commands.delete(command.id)
+    },
+    notify(message, kind = 'info') {
+      notifications.push({ message, kind })
+    },
+    setStatus() {},
+    setWorkspaces() {},
+    onWorkspaceChange: () => () => {},
+    openDialog() {
+      throw new Error('本用例不打开对话框')
+    },
+    // 数据源只够 store.connect 走完（面板不挂 DOM，事件订阅可选）。
+    structWorkbench: { document: () => ({ guid: 'G', members: [] }) },
+  }
+  const dispose = plugin.apply(api)
+  assert.equal(typeof dispose, 'function')
+  for (const id of [
+    'struct.file.open',
+    'struct.file.save',
+    'struct.file.save-as',
+    'struct.file.import',
+    'struct.file.import-library',
+    'struct.file.export-results',
+    'struct.file.export-model',
+  ]) {
+    assert.ok(commands.has(id), `插件装配后缺少 ${id}`)
+    assert.equal(commands.get(id).tab, 'file')
+    assert.equal(typeof commands.get(id).run, 'function')
+  }
+  dispose()
 })
 
 /* ────────────────────────────── 打开 ────────────────────────────── */
