@@ -146,6 +146,31 @@ export function createPalette() {
     wireCurve: make(
       new THREE.LineBasicMaterial({ color: 0xcfe9ff, transparent: true, opacity: 0.9 }),
     ),
+    /**
+     * 变形云图（按位移值着色）的线与点。
+     *
+     * 顶点色写在几何里，材质只需**一份**：实体模式逐构件建 `Line`、点线模式
+     * 压成一个 `LineSegments`，两者共用同一份 `LineBasicMaterial`。`depthTest:
+     * false` 与原来的橙色变形线一致——变形图叠在原构形上，必须始终可见。
+     */
+    deformedContour: make(
+      new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+      }),
+    ),
+    // 结点必须是恒定像素尺寸（sizeAttenuation:false）且同色阶渲染；大小与
+    // 原构形结点一致（WIRE_NODE_PIXELS），不因"变形图"而变大。
+    nodeContour: make(
+      new THREE.PointsMaterial({
+        size: WIRE_NODE_PIXELS,
+        sizeAttenuation: false,
+        vertexColors: true,
+        depthTest: false,
+      }),
+    ),
     // 单位箭头：所有箭头共用两件几何，靠 mesh.scale 变粗细长短。
     unitShaft: make(new THREE.CylinderGeometry(1, 1, 1, 10)),
     unitHead: make(new THREE.ConeGeometry(1, 1, 14)),
@@ -822,6 +847,95 @@ export function buildWireDeformed(polylines, material) {
   const object = new THREE.LineSegments(geometry, material)
   object.renderOrder = 999
   object.userData.wire = 'deformed'
+  return object
+}
+
+/**
+ * 变形云图**线**批次（点线模式）：顶点色已经算好，压成一个 `LineSegments`。
+ *
+ * 与 {@link buildWireDeformed} 分开而不是加参数：那个函数给的是"整批一个
+ * 颜色"的旧路径（数据缺失时的回退），它不应该被顶点色材质误用——几何没有
+ * `color` 属性时 `vertexColors: true` 的材质会把线画黑。
+ *
+ * @param {Float32Array} positions 每段 2 个顶点
+ * @param {Float32Array} colors 与 `positions` 等长，每顶点 RGB
+ * @param {THREE.Material} material 顶点色线材质（palette.deformedContour）
+ * @returns {THREE.LineSegments|null} 位置/颜色对不上时返回 `null`（不画半张图）
+ */
+export function buildDeformedLineSegments(positions, colors, material) {
+  if (!(positions instanceof Float32Array) || !(colors instanceof Float32Array)) return null
+  if (positions.length === 0 || positions.length !== colors.length) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  const object = new THREE.LineSegments(geometry, material)
+  object.renderOrder = 999
+  object.userData.wire = 'deformed'
+  return object
+}
+
+/**
+ * 变形云图**单根曲线**（实体模式）：一根构件一个 `THREE.Line`，顶点色渐变。
+ *
+ * 实体模式本来就是"每根构件一个对象"（盒子），这里保持一致；线框模式才
+ * 需要把曲线压进一个批次。
+ *
+ * @param {readonly (readonly number[])[]} points 曲线采样点（米）
+ * @param {Float32Array} colors 与 `points` 等长，每顶点 RGB
+ * @param {THREE.Material} material 顶点色线材质（palette.deformedContour）
+ * @returns {THREE.Line|null}
+ */
+export function buildDeformedLine(points, colors, material) {
+  const list = Array.isArray(points) ? points : []
+  if (list.length < 2) return null
+  const position = new Float32Array(list.length * 3)
+  for (let index = 0; index < list.length; index += 1) {
+    const point = list[index]
+    if (!Array.isArray(point) || point.length < 3) return null
+    position[index * 3] = point[0]
+    position[index * 3 + 1] = point[1]
+    position[index * 3 + 2] = point[2]
+  }
+  if (!(colors instanceof Float32Array) || colors.length !== position.length) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(position, 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  const line = new THREE.Line(geometry, material)
+  line.renderOrder = 999
+  line.userData.wire = 'deformed'
+  return line
+}
+
+/**
+ * 变形云图**结点**批次：变形后的位置 + 按位移值着色的一个 `Points`。
+ *
+ * 原构形的结点批次保持中性色（见 `rebuildDeformation` 的说明）：这里另起
+ * 一批而不是就地改色，是为了"原始构形保持中性色"——未变形的模型不能被
+ * 染色，否则看不出变形前后的对比。
+ *
+ * @param {readonly (readonly number[])[]} points 变形后的结点坐标（米）
+ * @param {Float32Array} colors 与 `points` 等长，每顶点 RGB
+ * @param {THREE.Material} material 顶点色点材质（palette.nodeContour）
+ * @returns {THREE.Points|null}
+ */
+export function buildContourPoints(points, colors, material) {
+  const list = Array.isArray(points) ? points : []
+  if (list.length === 0) return null
+  const position = new Float32Array(list.length * 3)
+  for (let index = 0; index < list.length; index += 1) {
+    const point = list[index]
+    if (!Array.isArray(point) || point.length < 3) return null
+    position[index * 3] = point[0]
+    position[index * 3 + 1] = point[1]
+    position[index * 3 + 2] = point[2]
+  }
+  if (!(colors instanceof Float32Array) || colors.length !== position.length) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(position, 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  const object = new THREE.Points(geometry, material)
+  object.renderOrder = 1000
+  object.userData.wire = 'deformed-nodes'
   return object
 }
 

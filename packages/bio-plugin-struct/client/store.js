@@ -14,6 +14,7 @@
  * （见 `persist.js`）。默认值按用户裁决：**点线**、不显示荷载与信息标签、
  * 不显示支座，保留网格与坐标轴。
  */
+import { isContourMode } from './deformation-contour.js'
 import { RESULT_VIEWS } from './loads.js'
 import { createDefaultDisplayPersistence } from './persist.js'
 
@@ -57,6 +58,14 @@ export const store = {
   showGravity: storedDisplay.showGravity,
   /** 结果视图：变形 / 弯矩 My·Mz / 剪力 Vy·Vz / 轴力 / 扭矩 / 应力云图。 */
   resultView: 'deformation',
+  /**
+   * 变形着色模式：`'magnitude'`（合位移 |u|，默认）/ `'ux'` / `'uy'` / `'uz'`。
+   *
+   * 只影响**变形视图**的颜色与色标，不参与求解、不进文档。分量模式用对称
+   * 范围 + 发散色阶（负蓝 / 0 中性 / 正红），幅值模式复用应力云图的顺序色阶。
+   * 白名单在 `deformation-contour.js`，设置下拉与视口同源。
+   */
+  deformationContour: 'magnitude',
   /** 施工阶段未激活的构件 id；空数组 = 全部激活。 */
   inactiveMemberIds: [],
   /**
@@ -318,6 +327,19 @@ export const store = {
   setResultView(view) {
     if (!VIEWS.has(view)) return
     this.resultView = view
+    this.emit()
+  },
+
+  /**
+   * 切换变形着色模式（合位移 / Ux / Uy / Uz）。
+   *
+   * 非法值直接忽略（不写坏状态、不让视口去猜）；同一值重复设置不 emit——
+   * 设置下拉与未来的快捷键会都调它，重复重建变形图没有意义。
+   */
+  setDeformationContour(mode) {
+    if (!isContourMode(mode)) return
+    if (this.deformationContour === mode) return
+    this.deformationContour = mode
     this.emit()
   },
 
