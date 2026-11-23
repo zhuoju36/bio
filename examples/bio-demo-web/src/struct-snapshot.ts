@@ -47,6 +47,8 @@ import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
+import { bucklingResultOf, modalResultOf } from './modal-results.ts'
+import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
 import { serializeDocumentIssues } from './struct-events.ts'
 
 /**
@@ -73,6 +75,15 @@ export interface SerializedCaseResult {
 /** 可序列化的求解结果。结构与 `SolveResult` 同形，只换了数组表示。 */
 export interface SerializedSolveResult {
   readonly cases: Readonly<Record<string, SerializedCaseResult>>
+  /**
+   * 模态结果；缺省 = 这次不是模态分析（或求解器没有给出）。
+   *
+   * 模态 **没有工况**（整体特征值分析不按工况叠加）：此时 `cases` 是空对象是
+   * 正常状态，界面按 `modal` 存在与否切换结果面板的分支。
+   */
+  readonly modal?: SerializedModal
+  /** 屈曲结果；缺省 = 这次不是屈曲分析（或求解器没有给出）。`cases` 同样为空。 */
+  readonly buckling?: SerializedBuckling
   readonly provenance: Provenance
 }
 
@@ -206,12 +217,23 @@ export function serializeAnalysisRun(run: AnalysisRun): SerializedAnalysisRun {
     }
   }
 
+  // 模态 / 屈曲是整体特征值分析：`cases` 为空是正常状态，结果放在这两个键里。
+  // 缺省时条件展开让键整个消失（旧产物兼容），绝不补 `{}` / 空数组。
+  // 屈曲的参考工况只认本次求解**登记过**的 `caseName`——内核结果不携带工况名。
+  const modal = modalResultOf(run.result.modal)
+  const buckling = bucklingResultOf(run.result.buckling, run.caseName)
+
   return {
     solverId: run.solverId,
     inputHash: run.inputHash,
     dofs: run.dofs,
     derivedFingerprint: run.derivedFingerprint,
-    result: { cases, provenance: run.result.provenance },
+    result: {
+      cases,
+      ...(modal === undefined ? {} : { modal }),
+      ...(buckling === undefined ? {} : { buckling }),
+      provenance: run.result.provenance,
+    },
     elapsedMs: run.elapsedMs,
     ranAt: run.ranAt,
     ...(run.caseName === undefined ? {} : { caseName: run.caseName }),

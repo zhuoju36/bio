@@ -14,6 +14,8 @@ import { resolveCurrentDocument } from './current-document.ts'
 import { loadProjectDocument } from './document.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
+import { bucklingResultOf, modalResultOf } from './modal-results.ts'
+import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
 
 /**
  * 演示的求解请求/响应：**服务端逻辑**，与 HTTP 分开，便于直接测试。
@@ -113,6 +115,16 @@ export interface SolveResponse {
   /** 与 `provenance.inputHash` 同源，但这里是**完整**派生 IR 的哈希。 */
   readonly inputHash: string
   readonly cases: readonly SolvedCase[]
+  /**
+   * 模态结果；缺省 = 这次不是模态分析（或求解器没有给出）。
+   *
+   * 模态是**整体特征值分析**，不按工况叠加：此时 `cases` 是空数组是正常状态，
+   * 视口与结果面板按本字段切换分支。振型向量可能有几十万个数，超过序列化上限时
+   * 整个 `modes` 不传、改给 `modesOmitted: true` + 原因（见 `modal-results.ts`）。
+   */
+  readonly modal?: SerializedModal
+  /** 屈曲结果；缺省 = 这次不是屈曲分析。`cases` 同样为空数组。 */
+  readonly buckling?: SerializedBuckling
   readonly provenance: Provenance
   /**
    * 这次请求里被忽略/需要注意的事项。没有时是空数组，界面不必判 undefined。
@@ -269,6 +281,12 @@ export async function solveRequest(
   if (input.fromWorkspace) context.session?.noteOpened(input.document, input.workspaceId)
   const run = await service.run()
 
+  // 模态 / 屈曲是整体特征值分析，`cases` 为空是正常状态；结果放在这两个键里。
+  // 缺省时条件展开让键整个消失（旧产物兼容），绝不补空对象。
+  // 屈曲的参考工况只认本次求解**登记过**的 `caseName`——内核结果不携带工况名。
+  const modal = modalResultOf(run.result.modal)
+  const buckling = bucklingResultOf(run.result.buckling, run.caseName)
+
   return {
     workspaceId: input.workspaceId,
     origin: input.origin,
@@ -285,6 +303,8 @@ export async function solveRequest(
     solverId: run.solverId,
     inputHash: run.inputHash,
     cases: casesOf(run.result),
+    ...(modal === undefined ? {} : { modal }),
+    ...(buckling === undefined ? {} : { buckling }),
     provenance: run.result.provenance,
     notes,
   }
