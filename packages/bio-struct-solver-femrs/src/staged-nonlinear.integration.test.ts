@@ -580,6 +580,7 @@ test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame
       ...stages[0]!.model,
       elements: [
         { id: 1, type: 'frame3d', nodes: [1, 2], props: BEAM_PROPS },
+        { id: 2, type: 'frame3d', nodes: [2, 3], props: BEAM_PROPS },
       ] as AnalysisElement[],
     }
     await rejection(
@@ -595,6 +596,7 @@ test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame
       ...stages[0]!.model,
       elements: [
         { ...corotational(1, [1, 2], BEAM_PROPS), releases: { i: ['ry', 'rz'] } },
+        corotational(2, [2, 3], BEAM_PROPS),
       ] as AnalysisElement[],
     }
     await rejection(
@@ -641,6 +643,19 @@ test('阶段非线性 5b：拒绝"给已建单元后期加分布荷载"（内核
       ],
     }),
     /前序阶段已建成的单元 1 施加了分布荷载|出生阶段/s,
+  )
+})
+
+test('阶段非线性 5d：完整模型里有单元一次也没被阶段激活 → 显式失败', { skip: SKIP }, async () => {
+  // 静默漏一个单元比报错危险：它一次也不进刚度矩阵，结果里却没有它的内力，
+  // 用户会以为它算过了（派生层 stage-member-unassigned 本该拦下，这里对直接调
+  // `solveStaged` 的调用方再兜一层）。
+  const femrs = solver()
+  const { full, stages } = baseStagedInput()
+  const partial: AnalysisModel = { ...stages[0]!.model, elements: [corotational(1, [1, 2], BEAM_PROPS)] }
+  await rejection(
+    femrs.solveStaged({ model: full, stages: [{ name: '阶段 1', model: partial }] }),
+    /没有被任何施工阶段激活/,
   )
 })
 

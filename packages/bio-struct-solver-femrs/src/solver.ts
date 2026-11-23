@@ -656,9 +656,24 @@ export class FemrsSolver implements StructSolverService {
 
     // ── 2. 单元类型能力：逐阶段检查（阶段子模型的单元集是累计的，检查全序列） ──
     const elementTypes = new Set<string>()
+    const everActive = new Set<number>()
     for (const stage of input.stages) {
       assertStagedElementTypes(stage.model)
-      for (const element of stage.model.elements) elementTypes.add(element.type)
+      for (const element of stage.model.elements) {
+        elementTypes.add(element.type)
+        everActive.add(element.id)
+      }
+    }
+    // 完整模型里"一次也没被任何阶段激活"的单元会静默地不进刚度矩阵：结果里没有它的
+    // 内力，却也没有任何提示。派生层的 `stage-member-unassigned` 本该拦下；这里再兜一层，
+    // 因为 `solveStaged` 允许绕过派生直接调用（IR 是求解器的权威输入）。
+    for (const element of fullModel.elements) {
+      if (everActive.has(element.id)) continue
+      throw new Error(
+        `完整模型里的单元 ${element.id}（${element.type}）没有被任何施工阶段激活：` +
+          '它一次也不会进入阶段刚度矩阵，结果里也不会有它的内力。' +
+          '请把它加进某个阶段的激活集合（派生层 stage-member-unassigned 也会报这一点）。',
+      )
     }
 
     // ── 3. 逐阶段 IR 自洽性（与一次性同口径，但允许阶段工况带 gravity） ──
