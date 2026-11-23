@@ -4723,6 +4723,20 @@ function deriveLoadCases(
     // （及上面的守卫）保证 spec 是该类型的判别联合；这里只把判别结果交给 IR。
     const analysisCase = loadCase as unknown as AnalysisCase
 
+    // 反应谱的具名谱函数需要注册表（ADR-0024 §1 注）；注册表不在本期。
+    // 派生期显式拒绝，而不是让 IR 里留一个"引用了一个谁也解析不了的名字"的谱：
+    // 那会让求解器只能用空谱 / 猜测算，结果看起来完整却无据。
+    if (type === 'response-spectrum') {
+      const spectrum: unknown = spec['spectrum']
+      if (isRecord(spectrum) && spectrum['kind'] === 'reference') {
+        throw new Error(
+          `spectrum-reference-not-implemented: 反应谱工况 ${JSON.stringify(name)} 引用具名谱函数 ` +
+            `${describeValue(spectrum['name'])}；谱函数注册表尚未落地（P2 之后）。` +
+            '请把谱数据内联成 `spectrum: { kind: \'inline\', points, valueKind }` 后重新派生。',
+        )
+      }
+    }
+
     // 时程荷载先解析：它决定"loads 为空"是不是错误。
     const timeSeries = deriveTimeSeries(analysisCase, name, nodeCoords, dofs)
 

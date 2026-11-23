@@ -577,6 +577,26 @@ export class FemrsSolver implements StructSolverService {
           '续算链需要内核工况步（P4），当前不支持；**不会**退化成从零计算。',
       )
     }
+    // 时程的两种能力边界必须在入口显式拒绝，不能被"看起来在算"掩盖：
+    //  - `method: 'modal'`（模态叠加 / FNA）需要按模态坐标积分，内核入口只做直接积分；
+    //  - `linearity: 'nonlinear'`（非线性时程）需要材料/几何状态跨步更新，当前没有。
+    // 静默用直接积分或线性假定代替，会得到一条"形状像时程、物理却不同"的历史。
+    if (loadCase.type === 'time-history') {
+      if (loadCase.spec.method === 'modal') {
+        throw new Error(
+          `时程工况 ${JSON.stringify(caseName)} 使用 method='modal'（模态叠加 / FNA）：` +
+            'femrs 的 solveTransient 是**直接积分**入口，没有模态叠加；' +
+            '按直接积分算会得到另一套数值却自称模态法结果。请改用 method: \'direct\'，或等模态叠加落地。',
+        )
+      }
+      if (loadCase.spec.linearity === 'nonlinear') {
+        throw new Error(
+          `时程工况 ${JSON.stringify(caseName)} 声明 linearity='nonlinear'（非线性时程）：` +
+            '当前内核的瞬态积分不含材料 / 几何状态更新，按线性假设计算会得到看起来正常、' +
+            '实际漏掉塑性/大位移的结果。请改用 linearity: \'linear\'，或等非线性时程落地。',
+        )
+      }
+    }
     if (loadCase.type === 'staged-construction') {
       throw new Error(
         `工况 ${JSON.stringify(caseName)} 是施工阶段（staged-construction）：` +
