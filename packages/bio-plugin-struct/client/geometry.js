@@ -1,0 +1,723 @@
+/**
+ * 视口的**纯几何构造**：不 import three，也不碰 DOM。
+ *
+ * 为什么单独一层：视口要画的东西（截面盒、板壳、支座、荷载箭头、内力旗）
+ * 都是"先算点、再交给 three"。把"算点"抽出来，它就能用 `node --test`
+ * 在无浏览器、无 WebGL 的环境里被钉住——真机视觉只能靠截图，而截图看不出
+ * 一个箭头方向反了、一条内力曲线插值错了。
+ *
+ * 约定：
+ *  - 向量一律是 `[x, y, z]` 普通数组（与 JSON 里的 `coords` 同形），
+ *    由调用方负责转成 `THREE.Vector3`；本文件不做类型转换；
+ *  - 所有函数**不修改入参**；
+ *  - 面对退化输入（零长构件、共线宽度方向、NaN 坐标）返回 `null` 或一个
+ *    可用的退化结果，**不抛异常**：视口不能因为一条坏构件整屏白掉。
+ */
+
+/** 浮点比较阈值：米制模型下 1e-9 远小于任何有工程意义的尺寸。 */
+const EPS = 1e-9
+
+/** 是否是三个有限数构成的向量（`coords` 这类 JSON 数组也可能更长）。 */
+export function isVec3(value) {
+  return (
+    Array.isArray(value) &&
+    value.length >= 3 &&
+    Number.isFinite(value[0]) &&
+    Number.isFinite(value[1]) &&
+    Number.isFinite(value[2])
+  )
+}
+
+export function add(a, b) {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+export function sub(a, b) {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+export function mul(a, scalar) {
+  return [a[0] * scalar, a[1] * scalar, a[2] * scalar]
+}
+
+export function dot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+export function cross(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+export function norm(a) {
+  return Math.hypot(a[0], a[1], a[2])
+}
+
+export function distance(a, b) {
+  return norm(sub(a, b))
+}
+
+/** 单位化；零长向量退化为 `fallback`，不返回 NaN 向量。 */
+export function normalize(a, fallback = [0, 0, 1]) {
+  if (!isVec3(a)) return [...fallback]
+  const length = norm(a)
+  if (!(length > EPS)) return [...fallback]
+  return [a[0] / length, a[1] / length, a[2] / length]
+}
+
+export function lerp(a, b, t) {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+export function clamp(value, min, max) {
+  if (!Number.isFinite(value)) return min
+  return Math.min(max, Math.max(min, value))
+}
+
+/**
+ * 与 `axis` 垂直的**确定性**单位向量。
+ *
+ * 宽度方向与杆轴共线时（用户给了 `bDir = 杆轴`，或斜杆的 `bDir` 退化）必须换一个
+ * 方向，否则叉积为零、盒子塌成一条线。选"与轴最不平行的全局轴"再叉积，
+ * 保证同一根构件每次重建得到**同一个**方向（否则每次刷新截面都翻一下）。
+ */
+export function perpendicular(axis) {
+  const candidates = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ]
+  let best = candidates[0]
+  let bestAbs = Infinity
+  for (const candidate of candidates) {
+    const projection = Math.abs(dot(axis, candidate))
+    if (projection < bestAbs) {
+      bestAbs = projection
+      best = candidate
+    }
+  }
+  return normalize(cross(axis, best), [0, 1, 0])
+}
+
+/**
+ * 构件局部基：`axis` 沿 i→j，`width` 是截面宽（`bDir`，即内核局部 y），
+ * `height = axis × width`（内核局部 z）。三者构成右手单位正交基。
+ *
+ * `widthDir` 先对 `axis` 做 Gram–Schmidt：文档里的 `bDir` 与杆轴正交是派生层的
+ * 承诺，但视口仍要能面对手工构造的坏数据（斜杆 + 近共线 bDir），否则盒子会扭。
+ *
+ * @param {number[]} from 起点（米）
+ * @param {number[]} to 终点（米）
+ * @param {number[]} widthDir 截面宽度方向（不必单位化）
+ * @returns {{axis:number[], width:number[], height:number[], length:number}}
+ */
+export function memberBasis(from, to, widthDir) {
+  const rawAxis = sub(to, from)
+  const length = norm(rawAxis)
+  // 零长构件仍给一个确定基（视口会自己跳过绘制），避免下游拿到 NaN。
+  const axis = length > EPS ? mul(rawAxis, 1 / length) : [1, 0, 0]
+
+  let width = isVec3(widthDir) ? normalize(widthDir, [0, 1, 0]) : [0, 1, 0]
+  // 去掉沿轴分量，再单位化；仍退化时换一个与轴垂直的确定方向。
+  const projected = sub(width, mul(axis, dot(width, axis)))
+  width = norm(projected) > 1e-6 ? normalize(projected, [0, 1, 0]) : perpendicular(axis)
+  // 二次正交化：`perpendicular` 已经保证垂直，但 Gram–Schmidt 的舍入需要收口。
+  width = normalize(sub(width, mul(axis, dot(width, axis))), perpendicular(axis))
+
+  const height = normalize(cross(axis, width), [0, 0, 1])
+  return { axis, width, height, length }
+}
+
+/**
+ * 构件在场景里的框架：端点、长度、中心、局部基。
+ *
+ * @param {{from:number[], to:number[], bDir?:number[]}} member
+ * @returns {{from:number[], to:number[], length:number, center:number[],
+ *            basis:{axis:number[],width:number[],height:number[]}}|null}
+ */
+export function memberFrame(member) {
+  if (!member || !isVec3(member.from) || !isVec3(member.to)) return null
+  const from = [member.from[0], member.from[1], member.from[2]]
+  const to = [member.to[0], member.to[1], member.to[2]]
+  const basis = memberBasis(from, to, member.bDir)
+  return {
+    from,
+    to,
+    length: basis.length,
+    center: lerp(from, to, 0.5),
+    basis,
+  }
+}
+
+/**
+ * 截面尺寸记号 → 米。
+ *
+ * 界面习惯是**毫米记号**（`300x600`），文档层是 SI（米）。这里只负责"看得懂
+ * 名字"：`300x600` 与 `0.3x0.6` 都认。判据是"最大尺寸 > 20"——
+ * 20 m 以上的矩形截面在建筑结构里不存在，而 20 mm 以下的截面也不存在，
+ * 所以这条分界不会误判有工程意义的输入。
+ *
+ * 它不是几何真值来源：只要文档里有 `SectionDef.params`，就优先用后者。
+ *
+ * @param {unknown} text
+ * @returns {{b:number, h:number}|null}
+ */
+export function parseSectionNotation(text) {
+  if (typeof text !== 'string') return null
+  const match = /(\d+(?:\.\d+)?)\s*[x×X*]\s*(\d+(?:\.\d+)?)/.exec(text)
+  if (match === null) return null
+  let b = Number(match[1])
+  let h = Number(match[2])
+  if (!Number.isFinite(b) || !Number.isFinite(h) || b <= 0 || h <= 0) return null
+  if (Math.max(b, h) > 20) {
+    b /= 1000
+    h /= 1000
+  }
+  return { b, h }
+}
+
+function positive(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+/**
+ * 构件截面尺寸（米），按可信度从高到低：
+ *  1. 派生 IR 直接给了 `b`/`h`（`/api/state` 未来的字段）；
+ *  2. 文档 `sections` 里该构件的 `SectionDef.params`（**权威 SI 值**）；
+ *  3. 截面名里的毫米记号（演示文档的 `截面 300×600`）；
+ *  4. 兜底 `0.3 × 0.5`（并标记来源，界面据此提示"按默认截面显示"）。
+ *
+ * `source` 不是装饰：`fallback` 意味着盒子尺寸是猜的，视口必须在图例里说清楚，
+ * 不能让人把"画出来的 300×500"当成模型真值。
+ *
+ * @param {{b?:number, h?:number, section?:string, sectionId?:number}} member
+ * @param {readonly {id:number, name?:string, params?:Record<string, unknown>}[]} [sections]
+ * @returns {{b:number, h:number, source:'member'|'section'|'name'|'fallback'}}
+ */
+export function sectionSize(member, sections) {
+  const ownB = positive(member?.b)
+  const ownH = positive(member?.h)
+  if (ownB !== undefined && ownH !== undefined) {
+    return { b: ownB, h: ownH, source: 'member' }
+  }
+
+  const list = Array.isArray(sections) ? sections : []
+  const section = member?.sectionId === undefined
+    ? undefined
+    : list.find((item) => item !== null && typeof item === 'object' && item.id === member.sectionId)
+  const params = section !== null && typeof section === 'object' ? section.params : undefined
+  const paramB = positive(params?.b)
+  const paramH = positive(params?.h)
+  if (paramB !== undefined && paramH !== undefined) {
+    return { b: paramB, h: paramH, source: 'section' }
+  }
+
+  const parsed = parseSectionNotation(
+    typeof member?.section === 'string' ? member.section : section?.name,
+  )
+  if (parsed !== null) return { ...parsed, source: 'name' }
+
+  return { b: 0.3, h: 0.5, source: 'fallback' }
+}
+
+/**
+ * 板 / 墙的壳厚（米），来源同 {@link sectionSize}，兜底 0.2 m。
+ *
+ * @param {{sectionId?:number}} member
+ * @param {readonly {id:number, params?:Record<string, unknown>}[]} [sections]
+ * @returns {{thickness:number, source:'section'|'fallback'}}
+ */
+export function plateThickness(member, sections) {
+  const list = Array.isArray(sections) ? sections : []
+  const section = member?.sectionId === undefined
+    ? undefined
+    : list.find((item) => item !== null && typeof item === 'object' && item.id === member.sectionId)
+  const value = positive(section?.params?.thickness)
+  return value === undefined
+    ? { thickness: 0.2, source: 'fallback' }
+    : { thickness: value, source: 'section' }
+}
+
+/**
+ * 板 / 墙的局部系，与内核 `Shell4::local_frame` 同一算法：
+ * `e1` 沿 1→2 边，`e3`（法向）取两条对角线的叉积，`e2 = e3 × e1`。
+ *
+ * 顺序 1→2→3→4 是**文档契约**（角点沿周边排列）；法向正负随之变化，
+ * 派生层按真实角点顺序投影、不做"统一翻转"，视口必须跟着它，
+ * 否则面荷载箭头会指到板背面。
+ *
+ * @param {number[][]} corners 四个角点
+ * @returns {{e1:number[], e2:number[], e3:number[]}|null}
+ */
+export function plateAxes(corners) {
+  if (!Array.isArray(corners) || corners.length < 4) return null
+  for (let index = 0; index < 4; index += 1) {
+    if (!isVec3(corners[index])) return null
+  }
+  const first = sub(corners[1], corners[0])
+  if (!(norm(first) > EPS)) return null
+  const diagonal = cross(sub(corners[2], corners[0]), sub(corners[3], corners[1]))
+  if (!(norm(diagonal) > EPS)) return null
+  const e1 = normalize(first)
+  const e3 = normalize(diagonal)
+  const e2 = normalize(cross(e3, e1), [0, 1, 0])
+  return { e1, e2, e3 }
+}
+
+/**
+ * 有厚度的四边形板/墙（真三维薄片，不是平面）。
+ *
+ * 顶点排布：先 4 个底点、再 4 个顶点（底面 = 角点 − 法向 × 半厚）。
+ * 12 个三角形（上下各 2 + 四个侧面各 2）构成一个封闭棱柱；双面材质在
+ * 渲染侧设置，所以索引方向不需要为"背面剔除"再翻一遍。
+ *
+ * @param {number[][]} corners 四个角点（沿周边）
+ * @param {number} thickness 厚度（米）；非法时兜底 0.2 m
+ * @returns {{positions:Float32Array, indices:Uint32Array, normal:number[],
+ *            axes:{e1:number[],e2:number[],e3:number[]}, thickness:number, area:number}|null}
+ */
+export function plateSolid(corners, thickness) {
+  const axes = plateAxes(corners)
+  if (axes === null) return null
+  const t = positive(thickness) ?? 0.2
+  const half = t / 2
+  const bottom = []
+  const top = []
+  for (let index = 0; index < 4; index += 1) {
+    const corner = corners[index]
+    bottom.push(sub(corner, mul(axes.e3, half)))
+    top.push(add(corner, mul(axes.e3, half)))
+  }
+  const positions = new Float32Array(24)
+  for (let index = 0; index < 4; index += 1) {
+    positions.set(bottom[index], index * 3)
+    positions.set(top[index], (index + 4) * 3)
+  }
+  const indices = new Uint32Array(36)
+  let cursor = 0
+  const triangle = (a, b, c) => {
+    indices[cursor] = a
+    indices[cursor + 1] = b
+    indices[cursor + 2] = c
+    cursor += 3
+  }
+  // 顶面 / 底面
+  triangle(4, 5, 6)
+  triangle(4, 6, 7)
+  triangle(0, 2, 1)
+  triangle(0, 3, 2)
+  // 四个侧面（i → i+1）
+  for (let index = 0; index < 4; index += 1) {
+    const next = (index + 1) % 4
+    triangle(index, next, next + 4)
+    triangle(index, next + 4, index + 4)
+  }
+  const area = 0.5 * norm(cross(sub(corners[2], corners[0]), sub(corners[3], corners[1])))
+  return { positions, indices, normal: axes.e3, axes, thickness: t, area }
+}
+
+/**
+ * **一排**沿构件轴向分布的三维箭头（梁上均布荷载）。
+ *
+ * 箭头**尖端**落在构件表面（`d` 方向的反侧），杆身沿 `-d` 伸出去——这是结构
+ * 软件的习惯：箭头指向"力作用的方向"，尖端贴着被加载的面。`count` 个箭头
+ * 均匀分布、**不落在端点上**（`(i + 0.5) / count`）：端点是结点/支座的地盘，
+ * 箭头压上去会和支座符号打架。
+ *
+ * @param {{
+ *   from:number[], to:number[], dir:number[], count?:number,
+ *   length?:number, tipOffset?:number
+ * }} options `dir` 为力的单位方向；`tipOffset` 把尖端从杆轴抬到截面表面。
+ * @returns {{tip:number[], origin:number[], direction:number[], length:number}[]}
+ */
+export function arrowsAlong({
+  from,
+  to,
+  dir,
+  count = 6,
+  length = 1,
+  tipOffset = 0,
+}) {
+  if (!isVec3(from) || !isVec3(to) || !isVec3(dir)) return []
+  // 先验原始方向：零向量 normalize 会退化成兜底轴，那不是"没有荷载方向"。
+  if (!(norm(dir) > EPS)) return []
+  const direction = normalize(dir)
+  if (!Number.isFinite(length) || length <= 0) return []
+  const safeCount = Number.isFinite(count) ? Math.max(1, Math.floor(count)) : 6
+  const offset = Number.isFinite(tipOffset) ? tipOffset : 0
+  const arrows = []
+  for (let index = 0; index < safeCount; index += 1) {
+    const t = (index + 0.5) / safeCount
+    const axisPoint = lerp(from, to, t)
+    // 尖端 = 杆轴上的点沿 -dir 外侧挪 `offset`，正好落在面向荷载的那层表面。
+    const tip = sub(axisPoint, mul(direction, offset))
+    const origin = sub(tip, mul(direction, length))
+    arrows.push({ tip, origin, direction, length })
+  }
+  return arrows
+}
+
+/** 四边形双线性插值（角点顺序 1→2→3→4 沿周边）。 */
+export function quadPoint(corners, u, v) {
+  const first = lerp(corners[0], corners[1], u)
+  const second = lerp(corners[3], corners[2], u)
+  return lerp(first, second, v)
+}
+
+/**
+ * 板面上的**网格状**三维箭头阵列（面荷载）。
+ *
+ * 与 {@link arrowsAlong} 同一"尖端贴面"的语义：尖端沿 `-dir` 退出
+ * `|dir·n| × 半厚`，分布在板中面以上/以下的那层真实表面上，而不是浮在
+ * 平面几何的零厚度位置。
+ *
+ * @param {{
+ *   corners:number[][], dir:number[], rows?:number, cols?:number,
+ *   length?:number, thickness?:number
+ * }} options
+ * @returns {{tip:number[], origin:number[], direction:number[], length:number}[]}
+ */
+export function arrowsOnQuad({
+  corners,
+  dir,
+  rows = 3,
+  cols = 3,
+  length = 1,
+  thickness = 0,
+}) {
+  if (!Array.isArray(corners) || corners.length < 4) return []
+  for (let index = 0; index < 4; index += 1) {
+    if (!isVec3(corners[index])) return []
+  }
+  if (!(norm(dir) > EPS)) return []
+  const direction = normalize(dir)
+  if (!Number.isFinite(length) || length <= 0) return []
+  const axes = plateAxes(corners)
+  if (axes === null) return []
+  const safeRows = Number.isFinite(rows) ? Math.max(1, Math.floor(rows)) : 3
+  const safeCols = Number.isFinite(cols) ? Math.max(1, Math.floor(cols)) : 3
+  // 尖端抬到真实表面：只取方向在法向上的投影（面内荷载不该抬高）。
+  const offset = Math.abs(dot(direction, axes.e3)) * (positive(thickness) ?? 0) / 2
+  const arrows = []
+  for (let row = 0; row < safeRows; row += 1) {
+    for (let col = 0; col < safeCols; col += 1) {
+      const u = (col + 0.5) / safeCols
+      const v = (row + 0.5) / safeRows
+      const point = quadPoint(corners, u, v)
+      const tip = sub(point, mul(direction, offset))
+      arrows.push({
+        tip,
+        origin: sub(tip, mul(direction, length)),
+        direction,
+        length,
+      })
+    }
+  }
+  return arrows
+}
+
+/**
+ * 单个三维箭头（集中力）。尖端落在结点上，杆身朝反方向伸出。
+ *
+ * @param {{point:number[], dir:number[], length:number}} options
+ * @returns {{tip:number[], origin:number[], direction:number[], length:number}|null}
+ */
+export function forceArrow({ point, dir, length }) {
+  if (!isVec3(point) || !isVec3(dir)) return null
+  if (!(norm(dir) > EPS)) return null
+  const direction = normalize(dir)
+  if (!Number.isFinite(length) || length <= 0) return null
+  return { tip: [...point], origin: sub(point, mul(direction, length)), direction, length }
+}
+
+/** 色标停靠点：蓝 → 绿 → 黄 → 红（利用率/应力云图）。 */
+export const COLOR_STOPS = [
+  [0.12, 0.36, 0.86],
+  [0.20, 0.80, 0.35],
+  [0.96, 0.84, 0.20],
+  [0.90, 0.22, 0.18],
+]
+
+/**
+ * `value → 颜色`。超出 `[min, max]` 一律夹紧（云图画到色标之外没有意义，
+ * 也不能返回 NaN 颜色把顶点染黑）；`min === max` 时给中间色。
+ *
+ * @param {number} value
+ * @param {number} min
+ * @param {number} max
+ * @returns {[number, number, number]} 线性 0..1 的 RGB
+ */
+export function colorScale(value, min, max) {
+  if (!Number.isFinite(value)) return [0.5, 0.5, 0.5]
+  const low = Number.isFinite(min) ? min : 0
+  const high = Number.isFinite(max) ? max : 1
+  if (high <= low) {
+    const middle = COLOR_STOPS[1]
+    return [middle[0], middle[1], middle[2]]
+  }
+  const t = clamp((value - low) / (high - low), 0, 1)
+  const position = t * (COLOR_STOPS.length - 1)
+  const index = Math.min(COLOR_STOPS.length - 2, Math.floor(position))
+  const local = position - index
+  const start = COLOR_STOPS[index]
+  const end = COLOR_STOPS[index + 1]
+  return [
+    start[0] + (end[0] - start[0]) * local,
+    start[1] + (end[1] - start[1]) * local,
+    start[2] + (end[2] - start[2]) * local,
+  ]
+}
+
+/** 内力旗的正 / 负两色：正号暖色、负号冷色（与结果表的红蓝一致）。 */
+export const FLAG_POSITIVE_COLOR = [0.96, 0.55, 0.32]
+export const FLAG_NEGATIVE_COLOR = [0.30, 0.76, 1.0]
+
+function flagColor(value) {
+  return value >= 0 ? FLAG_POSITIVE_COLOR : FLAG_NEGATIVE_COLOR
+}
+
+/** 基线顶点压暗，让"旗帜"的填充边与构件轴分得开。 */
+function dimColor(color) {
+  return [color[0] * 0.45, color[1] * 0.45, color[2] * 0.45]
+}
+
+/**
+ * 内力带状图（"旗帜"）的**三角带几何**。
+ *
+ * 以构件轴为基线：第 i 个桩号处放两个顶点——基线与偏移点，偏移量 =
+ * `value / maxAbs × maxOffset`，方向由 `planeDir` 给定（局部 y 或 z）。
+ * 相邻两桩号之间的 4 个顶点组成 2 个三角形；颜色按 `value` 的符号取
+ * 正/负两色（基线一侧压暗）。
+ *
+ * 零内力是**正常结果**，不是异常：`maxAbs === 0` 时所有偏移为 0，
+ * 顶点数、索引数不变、三角形退化（面积 0）。界面据此要么不画，要么画一条
+ * 贴着轴的线；绝不能因为没有内力就返回 NaN 或空几何把整组图元搞坏。
+ *
+ * @param {{
+ *   from:number[], to:number[], planeDir:number[],
+ *   stations: readonly {s:number, value:number}[],
+ *   maxOffset:number
+ * }} options `s` 是 [0,1] 的轴向相对位置（不是米）。
+ * @returns {{
+ *   positions:Float32Array, colors:Float32Array,
+ *   indices:Uint32Array, curve:Float32Array,
+ *   maxAbs:number, zero:boolean
+ * }|null}
+ */
+export function internalForceFlag({ from, to, planeDir, stations, maxOffset }) {
+  if (!isVec3(from) || !isVec3(to) || !Array.isArray(stations)) return null
+  const plane = normalize(planeDir, [0, 0, 1])
+  if (!(norm(plane) > EPS)) return null
+  const valid = []
+  for (const station of stations) {
+    if (station === null || typeof station !== 'object') continue
+    const s = station.s
+    const value = station.value
+    if (!Number.isFinite(s) || !Number.isFinite(value)) continue
+    valid.push({ s: clamp(s, 0, 1), value })
+  }
+  if (valid.length < 2) return null
+  let maxAbs = 0
+  for (const station of valid) maxAbs = Math.max(maxAbs, Math.abs(station.value))
+  const amplitude = Number.isFinite(maxOffset) && maxOffset > 0 ? maxOffset : 0
+  const scale = maxAbs > EPS ? amplitude / maxAbs : 0
+
+  const positions = new Float32Array(valid.length * 2 * 3)
+  const colors = new Float32Array(valid.length * 2 * 3)
+  const curve = new Float32Array(valid.length * 3)
+  for (let index = 0; index < valid.length; index += 1) {
+    const station = valid[index]
+    const base = lerp(from, to, station.s)
+    const color = flagColor(station.value)
+    const faded = dimColor(color)
+    positions.set(base, index * 6)
+    colors.set(faded, index * 6)
+    const offset = add(base, mul(plane, station.value * scale))
+    positions.set(offset, index * 6 + 3)
+    colors.set(color, index * 6 + 3)
+    curve.set(offset, index * 3)
+  }
+  const indices = new Uint32Array((valid.length - 1) * 6)
+  let cursor = 0
+  for (let index = 0; index < valid.length - 1; index += 1) {
+    const base = index * 2
+    const nextBase = base + 2
+    // (基线_i, 偏移_i, 基线_{i+1}) 与 (偏移_i, 偏移_{i+1}, 基线_{i+1})
+    indices[cursor] = base
+    indices[cursor + 1] = base + 1
+    indices[cursor + 2] = nextBase
+    indices[cursor + 3] = base + 1
+    indices[cursor + 4] = nextBase + 1
+    indices[cursor + 5] = nextBase
+    cursor += 6
+  }
+  return { positions, colors, indices, curve, maxAbs, zero: !(maxAbs > EPS) }
+}
+
+/**
+ * 三次 Hermite 插值（端位移 + 端转角 → 变形曲线）。
+ *
+ * 为什么不用折线：框架梁的两端有转角，折线会让"变形后"看起来像刚体折角，
+ * 用户会以为刚度算错了。Hermite 是 Euler–Bernoulli 梁的精确挠曲线形函数。
+ *
+ * @param {number[]} from 变形后 i 端坐标
+ * @param {number[]} to 变形后 j 端坐标
+ * @param {number[]} m0 i 端切线向量（已乘长度与放大倍数）
+ * @param {number[]} m1 j 端切线向量
+ * @param {number} samples 分段数
+ * @returns {number[][]} `samples + 1` 个点
+ */
+export function hermiteCurvePoints(from, to, m0, m1, samples = 20) {
+  const count = Number.isFinite(samples) ? Math.max(1, Math.floor(samples)) : 20
+  const points = []
+  for (let index = 0; index <= count; index += 1) {
+    const t = index / count
+    const t2 = t * t
+    const t3 = t2 * t
+    const h00 = 2 * t3 - 3 * t2 + 1
+    const h10 = t3 - 2 * t2 + t
+    const h01 = -2 * t3 + 3 * t2
+    const h11 = t3 - t2
+    points.push([
+      h00 * from[0] + h10 * m0[0] + h01 * to[0] + h11 * m1[0],
+      h00 * from[1] + h10 * m0[1] + h01 * to[1] + h11 * m1[1],
+      h00 * from[2] + h10 * m0[2] + h01 * to[2] + h11 * m1[2],
+    ])
+  }
+  return points
+}
+
+/** `1/2/5 × 10^k` 里**不小于** x 的最小数（网格尺寸取整用）。 */
+function niceNumber(value) {
+  if (!Number.isFinite(value) || value <= 0) return 1
+  const exponent = Math.floor(Math.log10(value))
+  const base = Math.pow(10, exponent)
+  const fraction = value / base
+  const step = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10
+  return step * base
+}
+
+/**
+ * 随模型尺寸自适应的地面网格：边长 = 跨度 × `factor`，再取整到 1/2/5×10^k。
+ *
+ * 网格太密会变成"黑屏噪点"，太疏又看不出一层楼有多高；所以按"目标 20 格"
+ * 推格子尺寸，再夹到 8–60 格。
+ *
+ * @param {number} extent 模型水平跨度（米）
+ * @param {number} factor 相对跨度的放大系数（任务要求 1.5）
+ * @returns {{size:number, divisions:number}}
+ */
+export function niceGridSize(extent, factor = 1.5) {
+  const span = Number.isFinite(extent) && extent > 0 ? extent : 1
+  const ratio = Number.isFinite(factor) && factor > 0 ? factor : 1.5
+  const size = niceNumber(Math.max(span * ratio, 2))
+  const cell = niceNumber(size / 20)
+  const divisions = clamp(Math.round(size / cell), 8, 60)
+  return { size, divisions }
+}
+
+/**
+ * 相机到包围球的距离：竖直角与水平角都要装得下。
+ *
+ * @param {number} radius 包围球半径
+ * @param {number} fovDeg 竖直视场角（度）
+ * @param {number} aspect 宽高比
+ * @param {number} [margin] 余量
+ * @returns {number}
+ */
+export function fitDistance(radius, fovDeg, aspect, margin = 1.15) {
+  const r = Number.isFinite(radius) && radius > 0 ? radius : 1
+  const fov = clamp(Number.isFinite(fovDeg) ? fovDeg : 45, 1, 179) * (Math.PI / 180)
+  const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 1
+  const halfVertical = fov / 2
+  const halfHorizontal = Math.atan(Math.tan(halfVertical) * ratio)
+  const vertical = r / Math.max(Math.sin(halfVertical), 1e-6)
+  const horizontal = r / Math.max(Math.sin(halfHorizontal), 1e-6)
+  return Math.max(vertical, horizontal) * (Number.isFinite(margin) ? margin : 1.15)
+}
+
+/**
+ * 模型包围盒：**构件端点 + 板/墙角点**，再各向外扩半个截面。
+ *
+ * 任务专门点名"双击/F 的包围盒必须包含板/墙"：只按构件端点算，一块悬挑板
+ * 会在"缩放到全体"后被切出画面，而用户看不出来是漏算了还是模型就那么大。
+ * 支座/荷载不进包围盒（它们挂在模型上，向外扩半截面已经够）。
+ *
+ * @param {{
+ *   members?: readonly {from?:number[], to?:number[], b?:number, h?:number}[],
+ *   plates?: readonly {corners?:number[][], thickness?:number}[]
+ * }} model
+ * @returns {{
+ *   min:number[], max:number[], center:number[], size:number[],
+ *   extent:number, radius:number
+ * }|null}
+ */
+export function modelBounds(model) {
+  const points = []
+  let maxHalf = 0
+  for (const member of model?.members ?? []) {
+    if (isVec3(member?.from)) points.push(member.from)
+    if (isVec3(member?.to)) points.push(member.to)
+    const b = positive(member?.b) ?? 0
+    const h = positive(member?.h) ?? 0
+    maxHalf = Math.max(maxHalf, b / 2, h / 2)
+  }
+  for (const plate of model?.plates ?? []) {
+    const corners = plate?.corners
+    if (!Array.isArray(corners)) continue
+    for (const corner of corners) {
+      if (isVec3(corner)) points.push(corner)
+    }
+    maxHalf = Math.max(maxHalf, (positive(plate?.thickness) ?? 0) / 2)
+  }
+  if (points.length === 0) return null
+
+  const min = [Infinity, Infinity, Infinity]
+  const max = [-Infinity, -Infinity, -Infinity]
+  for (const point of points) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      min[axis] = Math.min(min[axis], point[axis])
+      max[axis] = Math.max(max[axis], point[axis])
+    }
+  }
+  for (let axis = 0; axis < 3; axis += 1) {
+    min[axis] -= maxHalf
+    max[axis] += maxHalf
+  }
+  const size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]]
+  const center = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2]
+  const extent = Math.max(size[0], size[1], size[2], 1e-3)
+  const radius = 0.5 * Math.hypot(size[0], size[1], size[2])
+  return { min, max, center, size, extent, radius: Math.max(radius, extent * 0.5, 1e-3) }
+}
+
+/**
+ * 三维螺旋线（弹簧支座的 `TubeGeometry` 路径）。
+ *
+ * 从底板中心起、到结点止，两端各加一个"引出段"——纯螺旋线端点悬空会让
+ * 弹簧看起来没接上模型或地面。
+ *
+ * @param {{
+ *   center:number[], height:number, radius:number,
+ *   coils?:number, segments?:number
+ * }} options `center` 是弹簧**底端**（地面侧）中心
+ * @returns {number[][]} 至少 5 个点；非法入参返回 []
+ */
+export function helixPoints({ center, height, radius, coils = 5, segments = 120 }) {
+  if (!isVec3(center)) return []
+  const h = Number.isFinite(height) && height > 1e-6 ? height : 1
+  const r = Number.isFinite(radius) && radius > 1e-6 ? radius : 0.1
+  const turns = Number.isFinite(coils) ? Math.max(1, Math.floor(coils)) : 5
+  const count = Number.isFinite(segments) ? clamp(Math.floor(segments), 12, 720) : 120
+  const points = [[center[0], center[1], center[2]]]
+  for (let index = 0; index <= count; index += 1) {
+    const t = index / count
+    const angle = Math.PI * 2 * turns * t
+    points.push([
+      center[0] + r * Math.cos(angle),
+      center[1] + r * Math.sin(angle),
+      center[2] + h * t,
+    ])
+  }
+  points.push([center[0], center[1], center[2] + h])
+  return points
+}

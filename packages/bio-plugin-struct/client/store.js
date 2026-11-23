@@ -4,10 +4,12 @@
  * 面板之间不互相引用，只订阅这里的状态变化——
  * 与后端的联邦架构同构：**共享的是数据与事件，不是实现**。
  *
- * 所有数值都来自 `/api/solve`；这里只做缓存与分发。
+ * 所有数值都来自 `/api/solve`（位移/反力）与 `/api/struct/state`（文档：
+ * 截面尺寸、荷载样式）。视口拿这两份数据画图，自己不做结构计算。
  */
-
 const listeners = new Set()
+
+const VIEWS = new Set(['deformation', 'moment', 'shear', 'axial', 'stress'])
 
 export const store = {
   workspaceId: null,
@@ -15,9 +17,31 @@ export const store = {
   geometry: null,
   solution: null,
   selection: null,
+  /** 选中对象的多态引用：`{ kind: 'member', id }`。 */
+  selectionRef: null,
   caseName: null,
   scale: 150,
   showUndeformed: true,
+  /** 荷载箭头（集中力/线荷载/面荷载）总开关。 */
+  showLoads: true,
+  /** 自重箭头（体积力）开关；默认关，避免画面一上来全是箭头。 */
+  showGravity: false,
+  /** 结果视图：变形 / 弯矩 / 剪力 / 轴力 / 应力云图。 */
+  resultView: 'deformation',
+  /** 施工阶段未激活的构件 id；空数组 = 全部激活。 */
+  inactiveMemberIds: [],
+  /**
+   * 结构工作台的文档快照（`/api/struct/state` 的 `document`）。
+   *
+   * 为什么视口需要它：`/api/state` 只给派生 IR（构件端点、截面**名**），
+   * 没有 `SectionDef.params`（真实 b/h）、没有荷载样式、没有板/墙角点。
+   * 这些恰恰是"按真实截面画盒子、画荷载箭头、画有厚度的板"所必需的。
+   * 读取是只读 GET，不改变工作台状态。
+   */
+  document: null,
+  documentError: null,
+  /** 每次读文档自增；旧响应回来时据此丢弃，避免切工作区串数据。 */
+  documentToken: 0,
   /** 每个工作区各自记住截面覆写：`{ [workspaceId]: { [memberId]: section } }` */
   sectionsByWorkspace: {},
   status: '就绪',
@@ -50,9 +74,14 @@ export const store = {
 
   async openWorkspace(workspaceId) {
     this.workspaceId = workspaceId
+    this.workspace = null
+    this.document = null
+    this.documentError = null
+    this.documentToken += 1
     this.selection = null
     this.solution = null
     this.geometry = null
+    this.inactiveMemberIds = []
     this.setStatus('正在加载模型…')
     this.emit()
 
@@ -92,6 +121,51 @@ export const store = {
         `${this.solution.elapsedMs} ms · 输入哈希 ${this.solution.provenance.inputHash}`,
     )
     this.emit()
+
+    // 求解成功后工作台才"打开"了这份文档（`/api/solve` 内部走 service.open），
+    // 这时才能读到与结果同一份文档的截面/荷载。异步、失败不影求解状态。
+    await this.refreshDocument()
+  },
+
+  /**
+   * 只读读取工作台快照的文档部分。
+   *
+   * 不抛异常：读不到是**正常装配状态**（profile 没装工作台、尚未打开文档），
+   * 视口据此显示"荷载/截面尺寸不可用"，而不是白屏或猜数据。
+   */
+  async refreshDocument() {
+    const workspaceId = this.workspaceId
+    if (!workspaceId) return
+    this.documentToken += 1
+    const token = this.documentToken
+    try {
+      const response = await fetch('/api/struct/state', { headers: { accept: 'application/json' } })
+      let snapshot = null
+      try {
+        snapshot = await response.json()
+      } catch {
+        snapshot = null
+      }
+      if (token !== this.documentToken || workspaceId !== this.workspaceId) return
+      if (!response.ok) {
+        this.document = null
+        this.documentError =
+          typeof snapshot?.error === 'string' ? snapshot.error : `读取结构工作台快照失败：HTTP ${response.status}`
+      } else {
+        this.document = snapshot?.document ?? null
+        this.documentError =
+          this.document === null
+            ? (typeof snapshot?.documentError === 'string' && snapshot.documentError.length > 0
+                ? snapshot.documentError
+                : '结构工作台尚未打开文档')
+            : null
+      }
+    } catch (error) {
+      if (token !== this.documentToken || workspaceId !== this.workspaceId) return
+      this.document = null
+      this.documentError = `读取结构工作台快照失败：${error instanceof Error ? error.message : String(error)}`
+    }
+    this.emit()
   },
 
   setWorkspaceSections(workspaceId, sections) {
@@ -101,8 +175,26 @@ export const store = {
     }
   },
 
-  select(memberId) {
-    this.selection = memberId
+  /**
+   * 选中构件。
+   *
+   * 视口按任务契约传 `{ kind: 'member', id }`；右栏旧代码按数字比较。两种都收，
+   * 统一落到 `selection`（构件 id），`selectionRef` 保留 kind 供后续多态选中
+   * （板/墙/支座）扩展。
+   */
+  select(target) {
+    if (target === null || target === undefined) {
+      this.selection = null
+      this.selectionRef = null
+    } else if (typeof target === 'number' && Number.isFinite(target)) {
+      this.selection = target
+      this.selectionRef = { kind: 'member', id: target }
+    } else if (typeof target === 'object' && Number.isFinite(target.id)) {
+      this.selection = target.id
+      this.selectionRef = { kind: typeof target.kind === 'string' ? target.kind : 'member', id: target.id }
+    } else {
+      return
+    }
     this.emit()
   },
 
@@ -118,6 +210,27 @@ export const store = {
 
   setShowUndeformed(value) {
     this.showUndeformed = Boolean(value)
+    this.emit()
+  },
+
+  setShowLoads(value) {
+    this.showLoads = Boolean(value)
+    this.emit()
+  },
+
+  setShowGravity(value) {
+    this.showGravity = Boolean(value)
+    this.emit()
+  },
+
+  setResultView(view) {
+    if (!VIEWS.has(view)) return
+    this.resultView = view
+    this.emit()
+  },
+
+  setInactiveMembers(ids) {
+    this.inactiveMemberIds = Array.isArray(ids) ? [...ids] : []
     this.emit()
   },
 

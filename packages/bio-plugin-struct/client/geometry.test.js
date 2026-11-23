@@ -1,0 +1,396 @@
+/**
+ * 视口纯几何的单元测试（node --test，无 DOM、无 three）。
+ *
+ * 这些断言只钉**决策点**：正交基是否真的正交、箭头在不在表面上、
+ * 内力旗的顶点/符号/零退化、色标的夹紧、包围盒是否吃进板。真机外观
+ * 由人工截图验收，不在这里冒充。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import {
+  COLOR_STOPS,
+  FLAG_NEGATIVE_COLOR,
+  FLAG_POSITIVE_COLOR,
+  arrowsAlong,
+  arrowsOnQuad,
+  colorScale,
+  fitDistance,
+  forceArrow,
+  hermiteCurvePoints,
+  internalForceFlag,
+  memberBasis,
+  memberFrame,
+  modelBounds,
+  niceGridSize,
+  parseSectionNotation,
+  perpendicular,
+  plateAxes,
+  plateSolid,
+  plateThickness,
+  sectionSize,
+} from './geometry.js'
+
+const close = (actual, expected, tolerance = 1e-9) =>
+  assert.ok(
+    Math.abs(actual - expected) <= tolerance,
+    `期望 ${expected}，实际 ${actual}（容差 ${tolerance}）`,
+  )
+
+const closeVec = (actual, expected, tolerance = 1e-9) => {
+  assert.equal(actual.length, expected.length)
+  for (let index = 0; index < expected.length; index += 1) {
+    close(actual[index], expected[index], tolerance)
+  }
+}
+
+const dotOf = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+const normOf = (a) => Math.hypot(a[0], a[1], a[2])
+
+test('memberBasis：任意方向都是单位正交右手基', () => {
+  const cases = [
+    {
+      from: [0, 0, 0],
+      to: [3, 0, 0],
+      widthDir: [0, 1, 0],
+      expected: { axis: [1, 0, 0], width: [0, 1, 0], height: [0, 0, 1] },
+    },
+    {
+      from: [0, 0, 0],
+      to: [0, 0, 4],
+      widthDir: [1, 0, 0],
+      expected: { axis: [0, 0, 1], width: [1, 0, 0], height: [0, 1, 0] },
+    },
+  ]
+  for (const item of cases) {
+    const basis = memberBasis(item.from, item.to, item.widthDir)
+    closeVec(basis.axis, item.expected.axis)
+    closeVec(basis.width, item.expected.width)
+    closeVec(basis.height, item.expected.height)
+    close(basis.length, normOf([item.to[0] - item.from[0], item.to[1] - item.from[1], item.to[2] - item.from[2]]))
+  }
+
+  // 斜杆：只断言"单位 + 两两正交 + 右手"，不钉具体数值（舍入不同实现可以不同）。
+  const basis = memberBasis([1, 2, 3], [4, 6, 9], [0, 1, 0])
+  for (const vector of [basis.axis, basis.width, basis.height]) {
+    close(normOf(vector), 1, 1e-12)
+  }
+  close(dotOf(basis.axis, basis.width), 0, 1e-12)
+  close(dotOf(basis.axis, basis.height), 0, 1e-12)
+  close(dotOf(basis.width, basis.height), 0, 1e-12)
+  const rightHanded = [
+    basis.axis[1] * basis.width[2] - basis.axis[2] * basis.width[1],
+    basis.axis[2] * basis.width[0] - basis.axis[0] * basis.width[2],
+    basis.axis[0] * basis.width[1] - basis.axis[1] * basis.width[0],
+  ]
+  closeVec(rightHanded, basis.height, 1e-12)
+})
+
+test('memberBasis：宽度方向与杆轴共线时换一个确定的垂直方向', () => {
+  const basis = memberBasis([0, 0, 0], [5, 0, 0], [1, 0, 0])
+  close(dotOf(basis.axis, basis.width), 0, 1e-12)
+  close(normOf(basis.width), 1, 1e-12)
+  // 两次调用必须给出同一方向：否则每次重建截面都会翻一下。
+  const again = memberBasis([0, 0, 0], [5, 0, 0], [1, 0, 0])
+  closeVec(basis.width, again.width)
+  closeVec(basis.height, again.height)
+})
+
+test('memberBasis：零长构件退化但不产生 NaN', () => {
+  const basis = memberBasis([1, 2, 3], [1, 2, 3], [0, 1, 0])
+  for (const value of [...basis.axis, ...basis.width, ...basis.height]) {
+    assert.ok(Number.isFinite(value), '退化基不能含 NaN')
+  }
+  close(normOf(basis.axis), 1, 1e-12)
+})
+
+test('perpendicular：与给定轴垂直且确定', () => {
+  for (const axis of [[1, 0, 0], [0, 0, 1], [0.6, 0.8, 0]]) {
+    const candidate = perpendicular(axis)
+    close(dotOf(axis, candidate), 0, 1e-12)
+    close(normOf(candidate), 1, 1e-12)
+  }
+})
+
+test('memberFrame：中心在两端中点', () => {
+  const frame = memberFrame({ from: [0, 0, 0], to: [6, 0, 4], bDir: [0, 1, 0] })
+  assert.notEqual(frame, null)
+  closeVec(frame.center, [3, 0, 2])
+  close(frame.length, Math.hypot(6, 4))
+  assert.equal(memberFrame({ from: [0, 0, 0] }), null)
+})
+
+test('parseSectionNotation：毫米与米两种记号都能认', () => {
+  closeVec([parseSectionNotation('300x600').b, parseSectionNotation('300x600').h], [0.3, 0.6])
+  closeVec([parseSectionNotation('400 × 400').b, parseSectionNotation('400 × 400').h], [0.4, 0.4])
+  closeVec([parseSectionNotation('0.3x0.6').b, parseSectionNotation('0.3x0.6').h], [0.3, 0.6])
+  assert.equal(parseSectionNotation('截面'), null)
+  assert.equal(parseSectionNotation('0x600'), null)
+  assert.equal(parseSectionNotation(null), null)
+})
+
+test('sectionSize：来源优先级 member > section > 名称 > 兜底', () => {
+  const sections = [{ id: 7, name: '截面 300×600', params: { b: 0.35, h: 0.7 } }]
+  assert.deepEqual(
+    sectionSize({ b: 0.2, h: 0.4, sectionId: 7 }, sections),
+    { b: 0.2, h: 0.4, source: 'member' },
+  )
+  assert.deepEqual(sectionSize({ sectionId: 7 }, sections), { b: 0.35, h: 0.7, source: 'section' })
+  assert.deepEqual(
+    sectionSize({ section: '截面 300×600' }, sections),
+    { b: 0.3, h: 0.6, source: 'name' },
+  )
+  assert.deepEqual(sectionSize({ section: '??' }, sections), { b: 0.3, h: 0.5, source: 'fallback' })
+  // 坏文档也不能抛异常
+  assert.equal(sectionSize(null, null).source, 'fallback')
+})
+
+test('plateThickness：优先文档壳厚，缺失时兜底并标来源', () => {
+  assert.deepEqual(
+    plateThickness({ sectionId: 9 }, [{ id: 9, params: { thickness: 0.12 } }]),
+    { thickness: 0.12, source: 'section' },
+  )
+  assert.deepEqual(plateThickness({}, []), { thickness: 0.2, source: 'fallback' })
+})
+
+test('plateAxes / plateSolid：法向、面积与 8 顶点棱柱', () => {
+  const corners = [
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 1, 0],
+    [0, 1, 0],
+  ]
+  const axes = plateAxes(corners)
+  closeVec(axes.e1, [1, 0, 0])
+  closeVec(axes.e3, [0, 0, 1])
+  closeVec(axes.e2, [0, 1, 0])
+
+  const solid = plateSolid(corners, 0.2)
+  assert.notEqual(solid, null)
+  assert.equal(solid.positions.length, 24)
+  assert.equal(solid.indices.length, 36)
+  close(solid.area, 2)
+  close(solid.thickness, 0.2)
+  // 底面在 -0.1、顶面在 +0.1：是真三维薄片，不是平面。
+  // position 是 Float32Array，比较容差放到 1e-6。
+  close(solid.positions[2], -0.1, 1e-6)
+  close(solid.positions[14], 0.1, 1e-6)
+  for (const index of solid.indices) assert.ok(index < 8)
+
+  // 退化（共线角点）返回 null，而不是 NaN 几何。
+  assert.equal(plateAxes([[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]]), null)
+  assert.equal(plateSolid([[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]], 0.2), null)
+})
+
+test('arrowsAlong：数量、轴向分布、尖端贴面、长度按荷载缩放', () => {
+  const arrows = arrowsAlong({
+    from: [0, 0, 4],
+    to: [6, 0, 4],
+    dir: [0, 0, -1],
+    count: 4,
+    length: 0.5,
+    tipOffset: 0.3,
+  })
+  assert.equal(arrows.length, 4)
+  const xs = arrows.map((arrow) => arrow.tip[0])
+  closeVec(xs, [0.75, 2.25, 3.75, 5.25])
+  for (const arrow of arrows) {
+    closeVec(arrow.direction, [0, 0, -1])
+    // 尖端在梁顶（z = 4 + 0.3），杆身向上伸 0.5
+    close(arrow.tip[2], 4.3, 1e-12)
+    close(arrow.origin[2], 4.8, 1e-12)
+    close(normOf([arrow.tip[0] - arrow.origin[0], 0, arrow.tip[2] - arrow.origin[2]]), 0.5)
+  }
+  // 荷载为 0 或负长度时不画（比例缩放为 0 → 没有箭头）
+  assert.deepEqual(arrowsAlong({ from: [0, 0, 0], to: [1, 0, 0], dir: [0, 0, -1], length: 0 }), [])
+  assert.deepEqual(arrowsAlong({ from: [0, 0, 0], to: [1, 0, 0], dir: [0, 0, 0], length: 1 }), [])
+})
+
+test('arrowsOnQuad：网格数量、点都在板面内、尖端沿法向抬到真实表面', () => {
+  const corners = [
+    [0, 0, 0],
+    [4, 0, 0],
+    [4, 3, 0],
+    [0, 3, 0],
+  ]
+  const arrows = arrowsOnQuad({
+    corners,
+    dir: [0, 0, -1],
+    rows: 2,
+    cols: 3,
+    length: 0.6,
+    thickness: 0.2,
+  })
+  assert.equal(arrows.length, 6)
+  for (const arrow of arrows) {
+    close(arrow.tip[2], 0.1) // 板顶面
+    close(arrow.origin[2], 0.7)
+    assert.ok(arrow.tip[0] > 0 && arrow.tip[0] < 4)
+    assert.ok(arrow.tip[1] > 0 && arrow.tip[1] < 3)
+  }
+  // 面内荷载不抬高尖端（没有法向分量）
+  const inPlane = arrowsOnQuad({ corners, dir: [1, 0, 0], rows: 1, cols: 1, length: 0.5, thickness: 0.2 })
+  close(inPlane[0].tip[2], 0)
+})
+
+test('forceArrow：尖端落在结点、杆身反向', () => {
+  const arrow = forceArrow({ point: [0, 0, 4], dir: [0, 0, -1], length: 1.2 })
+  closeVec(arrow.tip, [0, 0, 4])
+  closeVec(arrow.origin, [0, 0, 5.2])
+  assert.equal(forceArrow({ point: [0, 0, 4], dir: [0, 0, 0], length: 1 }), null)
+  assert.equal(forceArrow({ point: [0, 0, 4], dir: [0, 0, 1], length: 0 }), null)
+})
+
+test('colorScale：端点、中点与超界夹紧', () => {
+  const low = colorScale(0, 0, 1)
+  const high = colorScale(1, 0, 1)
+  closeVec(low, [0.12, 0.36, 0.86], 1e-6)
+  closeVec(high, [0.9, 0.22, 0.18], 1e-6)
+  // 超界（NaN、负值、超过 max）都不返回 NaN
+  for (const value of [-10, NaN, 10, Infinity]) {
+    for (const component of colorScale(value, 0, 1)) {
+      assert.ok(Number.isFinite(component))
+    }
+  }
+  closeVec(colorScale(-10, 0, 1), low, 1e-6)
+  closeVec(colorScale(10, 0, 1), high, 1e-6)
+  // min === max：给中间色（绿），不除零
+  closeVec(colorScale(5, 5, 5), COLOR_STOPS[1], 1e-6)
+  // 0.5 附近应落在绿/黄之间（蓝→绿→黄→红），红分量单调上升
+  assert.ok(colorScale(0.9, 0, 1)[0] > colorScale(0.1, 0, 1)[0])
+})
+
+test('internalForceFlag：顶点数 = 2×桩号、两色分号、零内力退化', () => {
+  const stations = [
+    { s: 0, value: 0 },
+    { s: 0.25, value: 30 },
+    { s: 0.5, value: 50 },
+    { s: 0.75, value: -20 },
+    { s: 1, value: 0 },
+  ]
+  const flag = internalForceFlag({
+    from: [0, 0, 4],
+    to: [6, 0, 4],
+    planeDir: [0, 0, 1],
+    stations,
+    maxOffset: 1.2,
+  })
+  assert.notEqual(flag, null)
+  assert.equal(flag.positions.length, stations.length * 2 * 3)
+  assert.equal(flag.curve.length, stations.length * 3)
+  assert.equal(flag.indices.length, (stations.length - 1) * 6)
+  close(flag.maxAbs, 50)
+  assert.equal(flag.zero, false)
+
+  // 基线在构件轴上；偏移点沿 planeDir，最大值处恰好 maxOffset。
+  close(flag.positions[0], 0)
+  close(flag.positions[3], 0) // 桩号 0 的偏移点仍在轴上
+  // 每个桩号占 6 个 float（基线顶点 + 偏移顶点各 3 个）。
+  const peak = 2
+  close(flag.positions[peak * 6 + 0], 3)
+  close(flag.positions[peak * 6 + 1], 0)
+  close(flag.positions[peak * 6 + 2], 4)
+  close(flag.positions[peak * 6 + 3], 3)
+  close(flag.positions[peak * 6 + 5], 4 + 1.2, 1e-5)
+  // 正/负号颜色：s=0.25 为正、s=0.75 为负。
+  const positive = flag.colors.slice(1 * 6 + 3, 1 * 6 + 6)
+  const negative = flag.colors.slice(3 * 6 + 3, 3 * 6 + 6)
+  closeVec(positive, FLAG_POSITIVE_COLOR, 1e-6)
+  closeVec(negative, FLAG_NEGATIVE_COLOR, 1e-6)
+
+  // 零内力：偏移全为 0、still 有完整顶点/索引（三角退化，不是空几何）
+  const zero = internalForceFlag({
+    from: [0, 0, 0],
+    to: [1, 0, 0],
+    planeDir: [0, 0, 1],
+    stations: [
+      { s: 0, value: 0 },
+      { s: 0.5, value: 0 },
+      { s: 1, value: 0 },
+    ],
+    maxOffset: 1,
+  })
+  assert.equal(zero.zero, true)
+  assert.equal(zero.positions.length, 18)
+  for (let index = 0; index < zero.positions.length; index += 1) {
+    assert.ok(Number.isFinite(zero.positions[index]))
+  }
+  close(zero.positions[5], 0, 1e-6)
+  close(zero.positions[8], 0, 1e-6)
+
+  // 少于 2 个有效桩号 → null（画不出带状图）
+  assert.equal(internalForceFlag({ from: [0, 0, 0], to: [1, 0, 0], planeDir: [0, 0, 1], stations: [], maxOffset: 1 }), null)
+  // 非有限值被过滤，不产生 NaN 顶点
+  const dirty = internalForceFlag({
+    from: [0, 0, 0],
+    to: [1, 0, 0],
+    planeDir: [0, 0, 1],
+    stations: [
+      { s: 0, value: NaN },
+      { s: 0.5, value: 10 },
+      { s: 1, value: 0 },
+    ],
+    maxOffset: 1,
+  })
+  assert.equal(dirty.positions.length, 12)
+  for (const value of dirty.positions) assert.ok(Number.isFinite(value))
+})
+
+test('hermiteCurvePoints：端点精确、样点数正确、无 NaN', () => {
+  const points = hermiteCurvePoints([0, 0, 0], [6, 0, 0], [0, 1, 0], [0, -1, 0], 10)
+  assert.equal(points.length, 11)
+  closeVec(points[0], [0, 0, 0])
+  closeVec(points[10], [6, 0, 0])
+  for (const point of points) {
+    for (const value of point) assert.ok(Number.isFinite(value))
+  }
+})
+
+test('niceGridSize：随跨度增大、取整、格子数落在夹紧范围', () => {
+  const small = niceGridSize(6)
+  assert.ok(small.size >= 6 * 1.5)
+  assert.ok(Number.isInteger(small.divisions))
+  assert.ok(small.divisions >= 8 && small.divisions <= 60)
+  const large = niceGridSize(120)
+  assert.ok(large.size >= 120 * 1.5)
+  assert.ok(large.size > small.size)
+  assert.ok(large.divisions <= 60)
+  // 畸形输入返回可用网格，不抛
+  assert.ok(niceGridSize(NaN).size > 0)
+})
+
+test('fitDistance：视场与宽高比都装得下包围球', () => {
+  const distance = fitDistance(3, 45, 1.6)
+  assert.ok(distance > 3 / Math.sin((45 * Math.PI) / 180 / 2))
+  // 宽屏时水平方向更宽松，竖直方向控制距离
+  assert.ok(fitDistance(3, 45, 0.4) > fitDistance(3, 45, 2))
+  assert.ok(Number.isFinite(fitDistance(0, 45, 1)))
+})
+
+test('modelBounds：包围盒包含板/墙角点（不只构件）', () => {
+  const bounds = modelBounds({
+    members: [{ from: [0, 0, 0], to: [0, 0, 4], b: 0.4, h: 0.4 }],
+    plates: [
+      {
+        corners: [
+          [3, 0, 4],
+          [6, 0, 4],
+          [6, 2, 4],
+          [3, 2, 4],
+        ],
+        thickness: 0.2,
+      },
+    ],
+  })
+  assert.notEqual(bounds, null)
+  // 板把 x 从 0 拉到 6、y 拉到 2；再各扩半截面（0.2）
+  close(bounds.min[0], -0.2)
+  close(bounds.max[0], 6.2)
+  close(bounds.max[1], 2.2)
+  close(bounds.center[0], 3)
+  close(bounds.extent, 6.4)
+  assert.ok(bounds.radius > bounds.extent / 2)
+  // 空的/坏输入返回 null，而不是 +/-Infinity
+  assert.equal(modelBounds({}), null)
+  assert.equal(modelBounds(null), null)
+})

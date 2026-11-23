@@ -1,0 +1,581 @@
+/**
+ * 视口的 **three.js 构建层**：把 `geometry.js` 算出来的点变成真三维图元。
+ *
+ * 与 `viewport.js` 的分工：
+ *  - 这里只回答"一个构件/支座/箭头/标签长什么样"，不订阅 store、不管相机、
+ *    不碰 DOM（除了 label 用的 canvas——那是贴图，不是叠在画布上的 HTML）；
+ *  - 共享材质与单位箭头几何在 {@link createPalette} 里创建一次，重建模型时
+ *    只换几何、不换材质，卸载时统一 `dispose()`。
+ *
+ * 所有"每帧/每次重建新建"的对象都挂 `userData.shared = false`（缺省），
+ * {@link disposeObject} 会释放它们；共享对象标 `userData.shared = true`，
+ * 由 palette 自己释放。漏掉这一步，切换工作区就会泄漏显存。
+ */
+import * as THREE from 'three'
+
+import {
+  arrowsOnQuad,
+  forceArrow,
+  helixPoints,
+  memberFrame,
+  normalize,
+  plateSolid,
+} from './geometry.js'
+
+/** 统一材质。`shared` 标记让 `disposeObject` 在清空组时跳过它们。 */
+export function createPalette() {
+  const make = (material) => {
+    material.userData.shared = true
+    return material
+  }
+  const palette = {
+    column: make(new THREE.MeshStandardMaterial({ color: 0x7aa2c8, metalness: 0.18, roughness: 0.62 })),
+    beam: make(new THREE.MeshStandardMaterial({ color: 0x8fb8d8, metalness: 0.16, roughness: 0.58 })),
+    // 板/墙：双面渲染，否则从下方看会"消失"（真软件里板永远可见）。
+    plate: make(
+      new THREE.MeshStandardMaterial({
+        color: 0x6f93b5,
+        metalness: 0.1,
+        roughness: 0.82,
+        side: THREE.DoubleSide,
+      }),
+    ),
+    selected: make(
+      new THREE.MeshStandardMaterial({
+        color: 0x4cc2ff,
+        metalness: 0.25,
+        roughness: 0.35,
+        emissive: 0x123c52,
+      }),
+    ),
+    ghost: make(
+      new THREE.MeshStandardMaterial({
+        color: 0x2c3947,
+        transparent: true,
+        opacity: 0.16,
+        depthWrite: false,
+      }),
+    ),
+    ghostEdge: make(
+      new THREE.LineDashedMaterial({
+        color: 0x5d7f9a,
+        transparent: true,
+        opacity: 0.55,
+        dashSize: 0.16,
+        gapSize: 0.1,
+      }),
+    ),
+    edge: make(new THREE.LineBasicMaterial({ color: 0x9fe8ff })),
+    handle: make(
+      new THREE.MeshStandardMaterial({
+        color: 0x86e9ff,
+        emissive: 0x1d7f9e,
+        metalness: 0.2,
+        roughness: 0.4,
+      }),
+    ),
+    support: make(new THREE.MeshStandardMaterial({ color: 0x5f6b78, metalness: 0.1, roughness: 0.9 })),
+    supportPlate: make(
+      new THREE.MeshStandardMaterial({ color: 0x46515c, metalness: 0.12, roughness: 0.85 }),
+    ),
+    spring: make(new THREE.MeshStandardMaterial({ color: 0x7c8d9e, metalness: 0.35, roughness: 0.5 })),
+    loadNodal: make(new THREE.MeshStandardMaterial({ color: 0xff8a5c, metalness: 0.1, roughness: 0.6 })),
+    loadLine: make(new THREE.MeshStandardMaterial({ color: 0xffc857, metalness: 0.1, roughness: 0.6 })),
+    loadSurface: make(new THREE.MeshStandardMaterial({ color: 0x7bd7ff, metalness: 0.1, roughness: 0.6 })),
+    loadGravity: make(new THREE.MeshStandardMaterial({ color: 0x8b9aa8, metalness: 0.1, roughness: 0.7 })),
+    deformed: make(
+      new THREE.LineBasicMaterial({
+        color: 0xffb454,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+      }),
+    ),
+    flag: make(
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    ),
+    flagCurve: make(new THREE.LineBasicMaterial({ color: 0xcfe9ff, transparent: true, opacity: 0.9 })),
+    cloud: make(new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.7 })),
+    // 单位箭头：所有箭头共用两件几何，靠 mesh.scale 变粗细长短。
+    unitShaft: make(new THREE.CylinderGeometry(1, 1, 1, 10)),
+    unitHead: make(new THREE.ConeGeometry(1, 1, 14)),
+  }
+  palette.unitShaft.userData.shared = true
+  palette.unitHead.userData.shared = true
+
+  palette.dispose = () => {
+    for (const value of Object.values(palette)) {
+      if (value !== null && typeof value === 'object' && typeof value.dispose === 'function') {
+        value.dispose()
+      }
+    }
+  }
+  return palette
+}
+
+/**
+ * 释放一棵对象树里**非共享**的几何、材质与贴图。
+ *
+ * 共享材质（palette）不在这里释放：重建模型时它们还要继续用；
+ * 卸载面板时 palette 自己 `dispose()`。
+ */
+export function disposeObject(root) {
+  if (root === null || root === undefined) return
+  root.traverse?.((object) => {
+    const geometry = object.geometry
+    if (geometry !== undefined && geometry !== null && geometry.userData?.shared !== true) {
+      geometry.dispose()
+    }
+    const material = object.material
+    if (material === undefined || material === null) return
+    for (const item of Array.isArray(material) ? material : [material]) {
+      if (item === null || item === undefined || item.userData?.shared === true) continue
+      if (item.map !== undefined && item.map !== null) item.map.dispose()
+      if (typeof item.dispose === 'function') item.dispose()
+    }
+  })
+}
+
+/** 深色渐变背景（真实软件里没有纯色天空，渐变让画面有纵深）。 */
+export function gradientTexture(top = '#0d1218', bottom = '#0b1015') {
+  const canvas = document.createElement('canvas')
+  canvas.width = 2
+  canvas.height = 256
+  const context = canvas.getContext('2d')
+  if (context === null) return null
+  const gradient = context.createLinearGradient(0, 0, 0, canvas.height)
+  gradient.addColorStop(0, top)
+  gradient.addColorStop(1, bottom)
+  context.fillStyle = gradient
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.needsUpdate = true
+  return texture
+}
+
+/**
+ * 构件截面盒（真三维尺寸）。
+ *
+ * `BoxGeometry(x=length, y=b, z=h)` + 以 `(axis, width, height)` 为列的旋转矩阵：
+ * 盒子的局部 x 沿杆轴、y 沿截面宽（`bDir`）、z 沿截面高。于是 300×600 的梁
+ * 在 3D 里是 0.3 宽、0.6 深，而不是一个正方形。
+ *
+ * @param {{id:number, from:number[], to:number[], bDir?:number[]}} member
+ * @param {{b:number, h:number}} size
+ * @param {THREE.Material} material
+ * @returns {{mesh: THREE.Mesh, frame: object}|null}
+ */
+export function buildMemberMesh(member, size, material) {
+  const frame = memberFrame(member)
+  if (frame === null || !(frame.length > 1e-6)) return null
+  const geometry = new THREE.BoxGeometry(frame.length, size.b, size.h)
+  const mesh = new THREE.Mesh(geometry, material)
+  mesh.position.set(frame.center[0], frame.center[1], frame.center[2])
+  const basis = new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(...frame.basis.axis),
+    new THREE.Vector3(...frame.basis.width),
+    new THREE.Vector3(...frame.basis.height),
+  )
+  mesh.quaternion.setFromRotationMatrix(basis)
+  mesh.userData.memberId = member.id
+  return { mesh, frame }
+}
+
+/**
+ * 板 / 墙：有厚度的薄片（8 顶点棱柱），双面材质。
+ *
+ * @param {number[][]} corners
+ * @param {number} thickness
+ * @param {THREE.Material} material
+ * @param {number} memberId
+ * @returns {THREE.Mesh|null}
+ */
+export function buildPlateMesh(corners, thickness, material, memberId) {
+  const solid = plateSolid(corners, thickness)
+  if (solid === null) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(solid.positions, 3))
+  geometry.setIndex(new THREE.BufferAttribute(solid.indices, 1))
+  geometry.computeVertexNormals()
+  const mesh = new THREE.Mesh(geometry, material)
+  mesh.userData.memberId = memberId
+  mesh.userData.plate = true
+  return mesh
+}
+
+/** 由支座的约束信息判断该画哪种三维符号。 */
+export function supportKindOf(restraint) {
+  const springs = Array.isArray(restraint?.springs) ? restraint.springs : []
+  if (springs.some((value) => typeof value === 'number' && Number.isFinite(value) && value > 0)) {
+    return 'spring'
+  }
+  const fixed = Number.isFinite(restraint?.fixed) ? restraint.fixed : 0
+  if ((fixed & 0b111111) === 0b111111) return 'fixed'
+  if ((fixed & 0b111) === 0b111) return 'pinned'
+  if ((fixed & 0b100) === 0b100) return 'roller'
+  return 'generic'
+}
+
+/**
+ * 支座的三维表示：
+ *  - 固定支座：立方墩 + 底板；
+ *  - 铰支座：圆锥（尖端顶住结点）；
+ *  - 滚动支座：圆锥 + 两个圆柱滚轴；
+ *  - 弹簧支座：`TubeGeometry` 沿三维螺旋线（真的螺旋管，不是贴图）。
+ *
+ * 一律从结点**向下**画：支座在地面一侧，不能把墩子画进模型里。
+ *
+ * @param {object} restraint IR 的 `Restraint`（`fixed` 掩码 / `springs`）
+ * @param {number[]} node 结点坐标（米）
+ * @param {number} unit 符号尺度（随模型尺寸变化）
+ * @param {ReturnType<typeof createPalette>} palette
+ * @returns {THREE.Group}
+ */
+export function buildSupportGroup(restraint, node, unit, palette) {
+  const group = new THREE.Group()
+  const u = Number.isFinite(unit) && unit > 0 ? unit : 0.3
+  const kind = supportKindOf(restraint)
+  const [x, y, z] = node
+  group.userData.supportKind = kind
+  group.userData.station = [x, y, z]
+
+  const addMesh = (geometry, material, position, rotation) => {
+    const mesh = new THREE.Mesh(geometry, material)
+    mesh.position.set(position[0], position[1], position[2])
+    if (rotation !== undefined) mesh.rotation.set(rotation[0], rotation[1], rotation[2])
+    group.add(mesh)
+    return mesh
+  }
+
+  if (kind === 'fixed') {
+    const pedestalHeight = 1.15 * u
+    // 墩顶贴住结点（z），墩身向下
+    addMesh(
+      new THREE.BoxGeometry(1.35 * u, 1.35 * u, pedestalHeight),
+      palette.support,
+      [x, y, z - pedestalHeight / 2],
+    )
+    addMesh(
+      new THREE.BoxGeometry(1.95 * u, 1.95 * u, 0.24 * u),
+      palette.supportPlate,
+      [x, y, z - pedestalHeight - 0.12 * u],
+    )
+  } else if (kind === 'pinned' || kind === 'roller' || kind === 'generic') {
+    const height = 1.0 * u
+    // ConeGeometry 默认尖端朝 +Y；绕 X 转 +90° 后尖端朝 +Z，位置下移半高使尖端正好在结点。
+    addMesh(
+      new THREE.ConeGeometry(0.62 * u, height, 20),
+      palette.support,
+      [x, y, z - height / 2],
+      [Math.PI / 2, 0, 0],
+    )
+    addMesh(
+      new THREE.BoxGeometry(1.7 * u, 1.7 * u, 0.2 * u),
+      palette.supportPlate,
+      [x, y, z - height - 0.1 * u],
+    )
+    if (kind === 'roller') {
+      for (const offset of [-0.34 * u, 0.34 * u]) {
+        // 每个滚轴各自一份几何：共享几何会被 disposeObject 释放两次，
+        // 虽然通常无害，但"谁负责释放"不该靠运气。
+        addMesh(
+          new THREE.CylinderGeometry(0.16 * u, 0.16 * u, 1.1 * u, 12),
+          palette.spring,
+          [x, y + offset, z - height - 0.28 * u],
+          [0, 0, Math.PI / 2],
+        )
+      }
+    }
+  } else {
+    const height = 1.7 * u
+    const base = [x, y, z - height]
+    const points = helixPoints({
+      center: base,
+      height,
+      radius: 0.38 * u,
+      coils: 6,
+      segments: 150,
+    })
+    if (points.length >= 4) {
+      const curve = new THREE.CatmullRomCurve3(points.map((point) => new THREE.Vector3(...point)))
+      addMesh(
+        new THREE.TubeGeometry(curve, 180, 0.065 * u, 8, false),
+        palette.spring,
+        [0, 0, 0],
+      )
+    }
+    addMesh(
+      new THREE.BoxGeometry(1.5 * u, 1.5 * u, 0.18 * u),
+      palette.supportPlate,
+      [x, y, z - height - 0.09 * u],
+    )
+  }
+  return group
+}
+
+/**
+ * 一根三维箭头：圆柱杆 + 圆锥头，沿 `direction` 指向 `tip` 一侧。
+ *
+ * `ArrowHelper` 的杆是 `Line`（线宽恒为 1px，缩放后看不见），所以自建
+ * 圆柱+圆锥——这才是"真三维箭头"，旋转、遮挡、光照都正常。
+ *
+ * @param {{tip:number[], origin:number[], direction:number[], length:number}} arrow
+ * @param {THREE.Material} material
+ * @param {ReturnType<typeof createPalette>} palette
+ * @returns {THREE.Group|null}
+ */
+export function buildArrow(arrow, material, palette) {
+  if (arrow === null || arrow === undefined) return null
+  const direction = normalize(arrow.direction, [0, 0, 1])
+  const length = arrow.length
+  if (!Number.isFinite(length) || length <= 1e-6) return null
+  const headLength = Math.min(length * 0.42, length)
+  const shaftLength = Math.max(length - headLength, 1e-6)
+  const radius = Math.max(length * 0.045, 0.012)
+  const headRadius = radius * 2.3
+
+  const group = new THREE.Group()
+  group.position.set(arrow.origin[0], arrow.origin[1], arrow.origin[2])
+  group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...direction))
+
+  const shaft = new THREE.Mesh(palette.unitShaft, material)
+  shaft.scale.set(radius, shaftLength, radius)
+  shaft.position.set(0, shaftLength / 2, 0)
+  group.add(shaft)
+
+  const head = new THREE.Mesh(palette.unitHead, material)
+  head.scale.set(headRadius, headLength, headRadius)
+  head.position.set(0, shaftLength + headLength / 2, 0)
+  group.add(head)
+  return group
+}
+
+/**
+ * 把 {@link arrowsAlong}/{@link arrowsOnQuad}/{@link forceArrow} 的结果批量变成箭头。
+ *
+ * @param {{tip:number[], origin:number[], direction:number[], length:number}[]} arrows
+ * @param {THREE.Material} material
+ * @param {ReturnType<typeof createPalette>} palette
+ * @returns {THREE.Group}
+ */
+export function buildArrowRow(arrows, material, palette) {
+  const group = new THREE.Group()
+  for (const arrow of arrows) {
+    const built = buildArrow(arrow, material, palette)
+    if (built !== null) group.add(built)
+  }
+  return group
+}
+
+/** 面荷载箭头阵列（便捷包装；`rows/cols` 由调用方按板尺寸定）。 */
+export function buildSurfaceArrows(corners, dir, options, material, palette) {
+  return buildArrowRow(
+    arrowsOnQuad({ corners, dir, ...options }),
+    material,
+    palette,
+  )
+}
+
+/** 结点荷载箭头（便捷包装）。 */
+export function buildNodalArrow(point, dir, length, material, palette) {
+  const arrow = forceArrow({ point, dir, length })
+  return arrow === null ? null : buildArrow(arrow, material, palette)
+}
+
+/**
+ * 场景内的数值标签：`CanvasTexture` + `Sprite`。
+ *
+ * **不是** HTML 绝对定位：sprite 参与三维投影，会被构件正确遮挡（或不遮挡，
+ * 由 depthTest 控制），旋转相机时跟着动。任务明确禁止 HTML 叠加在画布上，
+ * 因为那在三维场景里没有位置。
+ *
+ * @param {string} text
+ * @param {number} worldHeight 世界坐标里字的高度（米）
+ * @param {{color?:string, background?:string, border?:string}} [options]
+ * @returns {THREE.Sprite|null}
+ */
+export function buildLabel(text, worldHeight, options = {}) {
+  if (typeof text !== 'string' || text.length === 0) return null
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const fontSize = 40
+  const padding = 14
+  const measure = document.createElement('canvas')
+  const measureContext = measure.getContext('2d')
+  if (measureContext === null) return null
+  measureContext.font = `600 ${fontSize}px ui-sans-serif, system-ui, sans-serif`
+  const width = Math.ceil(measureContext.measureText(text).width) + padding * 2
+  const height = fontSize + padding * 2
+
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.ceil(width * dpr)
+  canvas.height = Math.ceil(height * dpr)
+  const context = canvas.getContext('2d')
+  if (context === null) return null
+  context.scale(dpr, dpr)
+  context.fillStyle = options.background ?? 'rgba(10, 15, 20, 0.82)'
+  const radius = 8
+  context.beginPath()
+  context.moveTo(radius, 0)
+  context.arcTo(width, 0, width, height, radius)
+  context.arcTo(width, height, 0, height, radius)
+  context.arcTo(0, height, 0, 0, radius)
+  context.arcTo(0, 0, width, 0, radius)
+  context.closePath()
+  context.fill()
+  context.strokeStyle = options.border ?? 'rgba(70, 92, 112, 0.9)'
+  context.lineWidth = 1.5
+  context.stroke()
+  context.fillStyle = options.color ?? '#e8f2fb'
+  context.font = `600 ${fontSize}px ui-sans-serif, system-ui, sans-serif`
+  context.textBaseline = 'middle'
+  context.fillText(text, padding, height / 2 + 1)
+
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.needsUpdate = true
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  })
+  const sprite = new THREE.Sprite(material)
+  const h = Number.isFinite(worldHeight) && worldHeight > 0 ? worldHeight : 0.3
+  sprite.scale.set(h * (width / height), h, 1)
+  sprite.renderOrder = 900
+  sprite.userData.label = text
+  return sprite
+}
+
+/**
+ * 内力旗（三角带）+ 曲线。
+ *
+ * 位置/颜色/索引全部来自纯函数 {@link internalForceFlag}；这里只负责装进
+ * `BufferGeometry`。曲线单独用一条 `Line` 画，旗帜半透明，避免挡住构件。
+ *
+ * @param {{positions:Float32Array, colors:Float32Array, indices:Uint32Array, curve:Float32Array}} flag
+ * @param {ReturnType<typeof createPalette>} palette
+ * @returns {THREE.Group}
+ */
+export function buildForceFlag(flag, palette) {
+  const group = new THREE.Group()
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(flag.positions, 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(flag.colors, 3))
+  geometry.setIndex(new THREE.BufferAttribute(flag.indices, 1))
+  const mesh = new THREE.Mesh(geometry, palette.flag)
+  mesh.renderOrder = 5
+  group.add(mesh)
+
+  const curveGeometry = new THREE.BufferGeometry()
+  curveGeometry.setAttribute('position', new THREE.BufferAttribute(flag.curve, 3))
+  const line = new THREE.Line(curveGeometry, palette.flagCurve)
+  line.renderOrder = 6
+  group.add(line)
+  return group
+}
+
+/**
+ * 云图：把颜色写进几何的 `vertexColors`（构件表面顶点着色）。
+ *
+ * 每个顶点同色（构件级标量），但走的是真正的顶点色通道——不是给材质换
+ * 一个纯色，也不是叠一层半透明平面。切换回非云图时整组重建（几何属性
+ * 与材质绑定在一起，就地摘除容易留下"半云图"状态）。
+ *
+ * @param {THREE.Mesh} mesh
+ * @param {[number, number, number]} color
+ * @param {THREE.Material} cloudMaterial
+ */
+export function paintUtilization(mesh, color, cloudMaterial) {
+  const position = mesh.geometry.getAttribute('position')
+  if (position === undefined) return
+  const colors = new Float32Array(position.count * 3)
+  for (let index = 0; index < position.count; index += 1) {
+    colors[index * 3] = color[0]
+    colors[index * 3 + 1] = color[1]
+    colors[index * 3 + 2] = color[2]
+  }
+  mesh.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  mesh.material = cloudMaterial
+}
+
+/**
+ * 右下角三维坐标轴 gizmo 的**第二个小场景**。
+ *
+ * 用独立场景 + 正交相机，每帧把主相机的朝向复制过来：它是真三维的，
+ * 相机一转，坐标轴跟着转，而不是一张固定方向的小图。
+ *
+ * @returns {{
+ *   scene: THREE.Scene, camera: THREE.OrthographicCamera,
+ *   follow: (mainCamera: THREE.Camera, target: THREE.Vector3) => void,
+ *   dispose: () => void
+ * }}
+ */
+export function createGizmo() {
+  const scene = new THREE.Scene()
+  const camera = new THREE.OrthographicCamera(-1.7, 1.7, 1.7, -1.7, 0.01, 50)
+  const axes = [
+    { direction: [1, 0, 0], color: 0xff5d5d, label: 'X' },
+    { direction: [0, 1, 0], color: 0x6ee7a0, label: 'Y' },
+    { direction: [0, 0, 1], color: 0x5aa9ff, label: 'Z' },
+  ]
+  const owned = []
+  const origin = new THREE.Vector3(0, 0, 0)
+  for (const axis of axes) {
+    const direction = new THREE.Vector3(...axis.direction)
+    const arrow = new THREE.ArrowHelper(direction, origin, 1, axis.color, 0.26, 0.16)
+    scene.add(arrow)
+    const label = buildLabel(axis.label, 0.42, {
+      color: `#${axis.color.toString(16).padStart(6, '0')}`,
+      background: 'rgba(10, 15, 20, 0.55)',
+      border: 'rgba(70, 92, 112, 0.35)',
+    })
+    if (label !== null) {
+      label.position.copy(direction.clone().multiplyScalar(1.2))
+      scene.add(label)
+      owned.push(label)
+    }
+  }
+  const dot = new THREE.Mesh(
+    new THREE.SphereGeometry(0.055, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0x9fb3c4 }),
+  )
+  scene.add(dot)
+
+  const worldUp = new THREE.Vector3(0, 0, 1)
+  const upFallback = new THREE.Vector3(0, 1, 0)
+
+  const follow = (mainCamera, target) => {
+    const direction = mainCamera.position.clone().sub(target)
+    if (direction.lengthSq() < 1e-12) direction.set(1, -1, 0.8)
+    const unit = direction.normalize()
+    camera.position.copy(unit.clone().multiplyScalar(6))
+    // 正对 Z 轴（平面视图）时 up 与视线平行，lookAt 会退化；换一个 up。
+    // 判据用**单位向量**：乘了距离之后再点乘会让判据失效。
+    camera.up.copy(Math.abs(unit.dot(worldUp)) > 0.995 ? upFallback : worldUp)
+    camera.lookAt(0, 0, 0)
+  }
+
+  const dispose = () => {
+    scene.traverse((object) => {
+      if (object.geometry !== undefined && object.geometry !== null) object.geometry.dispose()
+      const material = object.material
+      if (material === undefined || material === null) return
+      for (const item of Array.isArray(material) ? material : [material]) {
+        // `map` 属性存在但值是 null（LineBasicMaterial 等）——不能按"有 map"就 dispose。
+        if (item?.map !== undefined && item.map !== null) item.map.dispose()
+        item?.dispose?.()
+      }
+    })
+    scene.clear()
+  }
+
+  return { scene, camera, follow, dispose }
+}
