@@ -19,7 +19,8 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/*.test.js client/test/*.test.js",
+    "test:client": "node --test client/test/*.test.js",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
