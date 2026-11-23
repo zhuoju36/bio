@@ -20,6 +20,7 @@ import {
 } from '/vendor/bio-ui/index.js'
 
 import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
+import { registerRibbonSkeleton } from './ribbon-skeleton.js'
 import { STRUCT_EVENT_NAMES, createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
 import { createWorkspaceOpener, selectStatusText } from './struct-workspace-open.js'
 
@@ -60,7 +61,20 @@ const api = {
   openDialog,
   closeDialog,
   listDialogs,
+  // 功能区命令（平台外壳顶部的整宽 Ribbon）。
+  //
+  // 与 openDialog 同样的口径：客户端插件不 import bio-ui，唯一契约是这个
+  // facade；`ClientPluginApi` 因此也不新增方法（否则会出现"类型上有、运行时
+  // 没有"的假契约）。骨架占位命令就在 ribbon-skeleton.js 里用这个方法注册。
+  registerRibbonCommand: (command) => shell.registerRibbonCommand(command),
 }
+
+// 骨架占位命令：**只为演示"功能区里将来有什么"**，全部是禁用态（planned）。
+//
+// 放在插件装配之前：它不依赖 profile/后端，先把架子画出来；真实命令由各插件
+// 通过同一个 `api.registerRibbonCommand` 陆续补上。接真实命令时删除
+// ribbon-skeleton.js 里对应的占位（或整个文件）。
+registerRibbonSkeleton(api)
 
 // 应用级设置（平台约定与插件配置两类的后者由 /api/settings 驱动）
 shell.registerSettingsSection(modelSettings)
