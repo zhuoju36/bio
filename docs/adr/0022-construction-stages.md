@@ -1,6 +1,6 @@
 # ADR-0022：施工阶段——阶段是文档里的施工计划，模型按阶段增量重解
 
-- **状态**：提议（Proposed，未实施）
+- **状态**：已接受（T1 文档/派生/哈希、T2 线性逐阶段求解均已实现；T3 非线性阶段化明确后置）
 - **日期**：2026-11-23
 - **影响**：`ProjectDocument` 增加 `documentStages`（`FORMAT_VERSION` 2 → 3）；`DerivationResult`
   增加阶段子模型；`LoadCase` 增加 `gravityElements`；工作台增加 `runStaged()` 与阶段结果；
