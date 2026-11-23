@@ -258,7 +258,7 @@ test('施加荷载「应用」：不关窗、按 SI 提交、状态栏说明箭�
   assert.deepEqual(source.calls.saveLoad[0], {
     action: 'add',
     patternId: 40,
-    load: { kind: 'line', member: 3, direction: 'global-Z', q: -10_000 },
+    load: { kind: 'line', member: 3, direction: 'local-z', q: -10_000 },
   })
   assert.match(statuses.at(-1) ?? '', /荷载已施加/)
   assert.match(statuses.at(-1) ?? '', /箭头/)

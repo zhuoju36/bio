@@ -91,10 +91,16 @@ export const LOAD_COMBINATION_KIND_OPTIONS = [
   { value: 'accidental', label: '偶然组合' },
 ]
 
-const AXIS_OPTIONS = [
-  { value: 'z', label: 'Z（竖向）' },
+/** 面荷载 / 线荷载的轴。线荷载只给局部 y/z：派生层不支持全局方向，局部 x 是轴向
+ * 均布荷载（femrs frame3d 未声明 qx）。 */
+const SURFACE_AXIS_OPTIONS = [
+  { value: 'z', label: 'Z（竖向 / 法向）' },
   { value: 'y', label: 'Y' },
   { value: 'x', label: 'X' },
+]
+const LINE_AXIS_OPTIONS = [
+  { value: 'z', label: '局部 z（横向，竖弯）' },
+  { value: 'y', label: '局部 y（横向）' },
 ]
 
 const NODAL_COMPONENT_OPTIONS = [
@@ -110,7 +116,7 @@ export function blankLoadDraft(overrides = {}) {
     patternId: '',
     type: 'line',
     axis: 'z',
-    coordinate: 'global',
+    coordinate: 'local',
     component: 'fz',
     end: 'i',
     value: '',
@@ -288,7 +294,24 @@ export function loadDraftErrors(draft, document) {
     })
   }
 
-  if (draft.type !== 'nodal') {
+  if (draft.type === 'line') {
+    // 派生层只把**局部**线荷载折算成 ElementLoad；全局方向会在求解前显式失败
+    // （line-load-direction-unsupported）。在入口就拦住，别让用户点完「应用」
+    // 才在求解时看到一条指向 IR 的错误。
+    if (draft.coordinate !== 'local') {
+      errors.push({
+        field: 'load.direction',
+        message:
+          '线荷载目前只支持**局部**方向：派生层拿不到单元类型的局部轴，无法把全局方向折算成杆件荷载。' +
+          '请把坐标系切到「局部」，或用等效结点集中力表达。',
+      })
+    } else if (draft.axis === 'x') {
+      errors.push({
+        field: 'load.direction',
+        message: '线荷载暂不提供局部 x（轴向均布）：当前内核只声明了横向 qy/qz。请改用局部 y / 局部 z。',
+      })
+    }
+  } else if (draft.type !== 'nodal') {
     if (directionOf(draft.coordinate, draft.axis) === undefined) {
       errors.push({ field: 'load.direction', message: '请选择坐标系与分量方向。' })
     }
@@ -541,7 +564,7 @@ export function openLoadEditorDialog(api, options = {}) {
     typeRow.append(label)
   }
 
-  const directionSelect = select(doc, 'load-direction', AXIS_OPTIONS, draft.axis)
+  const directionSelect = select(doc, 'load-direction', SURFACE_AXIS_OPTIONS, draft.axis)
   const coordinateSelect = select(
     doc,
     'load-coordinate',
@@ -679,6 +702,31 @@ export function openLoadEditorDialog(api, options = {}) {
     }
   }
 
+  function renderDirectionControls() {
+    // 轴选项随类型变：线荷载只给局部 y/z（见 LINE_AXIS_OPTIONS 的说明）。
+    const choices = draft.type === 'line' ? LINE_AXIS_OPTIONS : SURFACE_AXIS_OPTIONS
+    if (!choices.some((choice) => choice.value === draft.axis)) {
+      draft.axis = choices[0]?.value ?? 'z'
+    }
+    directionSelect.replaceChildren()
+    for (const choice of choices) {
+      const option = el(doc, 'option', '', choice.label)
+      option.value = choice.value
+      directionSelect.append(option)
+    }
+    directionSelect.value = draft.axis
+
+    // 线荷载的坐标系固定为局部：不是"隐藏的高级选项"，而是当前能力边界，
+    // 因此把控件禁用并写清原因（弹一个能选但一定失败的下拉更糟）。
+    const line = draft.type === 'line'
+    coordinateSelect.disabled = line
+    coordinateSelect.value = line ? 'local' : draft.coordinate
+    coordinateSelect.title = line
+      ? '线荷载目前只支持局部方向：派生层无法把全局方向折算成杆件荷载。'
+      : ''
+    if (line) draft.coordinate = 'local'
+  }
+
   function switchType() {
     // 换类型后原构件可能不兼容（例如从线荷载切到面荷载）：自动落到第一根可用构件。
     const members = compatibleMembers(document_, draft.type)
@@ -690,6 +738,7 @@ export function openLoadEditorDialog(api, options = {}) {
     valueUnit.textContent = unitOf(draft.type)
     for (const [value, input] of typeInputs) input.checked = value === draft.type
     dirty = true
+    renderDirectionControls()
     renderTargets()
     refresh()
   }
@@ -829,6 +878,7 @@ export function openLoadEditorDialog(api, options = {}) {
     return true
   }
 
+  renderDirectionControls()
   renderTargets()
   renderPatterns()
   refresh()

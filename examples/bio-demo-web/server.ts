@@ -24,6 +24,8 @@ import type {} from '@zhuoju36/bio-plugin-struct'
 // 装配本身由 profile 清单负责。
 import type {} from '@zhuoju36/bio-plugin-struct-workbench'
 import {
+  caseRequest,
+  combinationRequest,
   loadsRequest,
   loadsSnapshot,
   patternRequest,
@@ -1106,14 +1108,21 @@ const server = createServer(async (request, response) => {
     // 此前用户只能在轴网生成时勾"楼板 + 恒载"造荷载，给已有模型补一条风荷载
     // 必须重跑生成器。这里补上"给任意样式加/改/删一条荷载"与样式本身的 CRUD：
     //
-    //   GET  /api/struct/loads  → { patterns:[{id,name,kind,selfWeightMultiplier,loads}] }
-    //   POST /api/struct/loads  { action:'add'|'update'|'remove', patternId, loadIndex?, load? }
-    //   POST /api/struct/patterns { action:'create'|'update'|'remove', patternId?, pattern? }
+    //   GET  /api/struct/loads     → { patterns:[{id,name,kind,selfWeightMultiplier,loads}] }
+    //   POST /api/struct/loads     { action:'add'|'update'|'remove', patternId, loadIndex?, load? }
+    //   POST /api/struct/patterns  { action:'create'|'update'|'remove', patternId?, pattern? }
+    //   POST /api/struct/load-cases        { action:'create'|'update'|'remove', caseId?, loadCase? }
+    //   POST /api/struct/load-combinations { action:'create'|'update'|'remove', combinationId?, combination? }
     //
     // 全部走工作台 `edit()`（可撤销、发 struct/document-changed、与求解互斥）；
     // 校验与删除保护在 `src/loads.ts` / store（HTTP 无关、可直接测）。HTTP 层只做
     // 请求体解析与状态码映射：200 成功、400 `{ error:{ code, message, field } }`。
-    if (url.pathname === '/api/struct/loads' || url.pathname === '/api/struct/patterns') {
+    if (
+      url.pathname === '/api/struct/loads' ||
+      url.pathname === '/api/struct/patterns' ||
+      url.pathname === '/api/struct/load-cases' ||
+      url.pathname === '/api/struct/load-combinations'
+    ) {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error: {
@@ -1161,7 +1170,11 @@ const server = createServer(async (request, response) => {
       const result =
         url.pathname === '/api/struct/loads'
           ? loadsRequest(host.ctx.structAnalysis, payload)
-          : patternRequest(host.ctx.structAnalysis, payload)
+          : url.pathname === '/api/struct/patterns'
+            ? patternRequest(host.ctx.structAnalysis, payload)
+            : url.pathname === '/api/struct/load-cases'
+              ? caseRequest(host.ctx.structAnalysis, payload)
+              : combinationRequest(host.ctx.structAnalysis, payload)
       if (result.ok) json(response, 200, result)
       else json(response, 400, { error: result.error })
       return

@@ -526,3 +526,327 @@ function patternErrorField(message: string): string {
   if (message.includes('仍被') && message.includes('引用')) return 'patternId'
   return 'pattern'
 }
+
+/* ─────────────────────────── 荷载工况 / 组合 ─────────────────────────── */
+
+/**
+ * 工况 / 组合的编辑端点。
+ *
+ * 任务书只列了 `/api/struct/loads` 与 `/api/struct/patterns`，但右栏"分析"段的
+ * 工况/组合行同样要能新建 / 编辑 / 删除（名称 + 引用清单 + 系数）。没有写入口，
+ * 那两个按钮就只能是摆设——所以按同一分层补两条端点，纯函数留在本文件：
+ *
+ * ```
+ * POST /api/struct/load-cases        → caseRequest()        { action, caseId?, loadCase? }
+ * POST /api/struct/load-combinations → combinationRequest() { action, combinationId?, combination? }
+ * ```
+ *
+ * 校验分工与荷载一致：信封/字段形状在这里（`case.name` / `case.patterns[0].factor`…），
+ * 引用是否存在、系数是否为零/重复由 store 的 `addCase` / `addCombination` 负责。
+ */
+
+/** 工况编辑动作（与样式同形）。 */
+export type CaseAction = 'create' | 'update' | 'remove'
+
+/** 组合编辑动作（与样式同形）。 */
+export type CombinationAction = 'create' | 'update' | 'remove'
+
+/** 一次工况编辑的结果。 */
+export type CaseMutation =
+  | { readonly ok: true; readonly action: CaseAction; readonly caseId: number }
+  | { readonly ok: false; readonly error: LoadError }
+
+/** 一次组合编辑的结果。 */
+export type CombinationMutation =
+  | { readonly ok: true; readonly action: CombinationAction; readonly combinationId: number }
+  | { readonly ok: false; readonly error: LoadError }
+
+/** 解析一条样式引用：`{ patternId, factor? }`。 */
+function readPatternRef(
+  raw: unknown,
+  index: number,
+): { readonly ok: true; readonly ref: { patternId: number; factor?: number } } | { readonly ok: false; readonly error: LoadError } {
+  const field = `case.patterns[${index}]`
+  if (!isRecord(raw)) {
+    return fail('case-invalid', `${field} 必须是对象（{ patternId, factor? }）。`, field)
+  }
+  const patternId = raw['patternId']
+  if (!isEntityId(patternId)) {
+    return fail(
+      'case-invalid',
+      `${field}.patternId=${describeValue(patternId)} 不是正整数：请引用已有荷载样式的编号。`,
+      `${field}.patternId`,
+    )
+  }
+  const factor = raw['factor']
+  if (factor !== undefined && (typeof factor !== 'number' || !Number.isFinite(factor))) {
+    return fail(
+      'case-invalid',
+      `${field}.factor=${describeValue(factor)} 必须是有限数值；` +
+        'NaN / Infinity 会污染整条工况。',
+      `${field}.factor`,
+    )
+  }
+  return { ok: true, ref: { patternId, ...(factor === undefined ? {} : { factor }) } }
+}
+
+/** 解析工况定义（名称 + 样式引用）。 */
+function readCaseDefinition(
+  raw: unknown,
+):
+  | {
+      readonly ok: true
+      readonly definition: { name: string; patterns: readonly { patternId: number; factor?: number }[] }
+    }
+  | { readonly ok: false; readonly error: LoadError } {
+  if (!isRecord(raw)) {
+    return fail(
+      'case-invalid',
+      `缺少 loadCase 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
+        '{"action":"create","loadCase":{"name":"风载","patterns":[{"patternId":10,"factor":1}]}}。',
+      'case',
+    )
+  }
+  const name = raw['name']
+  if (!isNonEmptyString(name)) {
+    return fail(
+      'case-invalid',
+      `荷载工况的名称必须是非空字符串（实际 ${describeValue(name)}）。`,
+      'case.name',
+    )
+  }
+  const patterns = raw['patterns']
+  if (!Array.isArray(patterns) || patterns.length === 0) {
+    return fail(
+      'case-invalid',
+      '荷载工况必须至少引用一个荷载样式（patterns 不能为空）：' +
+        '空工况算出来是零，却会以"已求解"的身份出现在结果里。',
+      'case.patterns',
+    )
+  }
+  const refs: { patternId: number; factor?: number }[] = []
+  for (let index = 0; index < patterns.length; index += 1) {
+    const parsed = readPatternRef(patterns[index], index)
+    if (!parsed.ok) return parsed
+    refs.push(parsed.ref)
+  }
+  return { ok: true, definition: { name: name.trim(), patterns: refs } }
+}
+
+/** 一条工况编辑请求。 */
+export function caseRequest(service: LoadService, payload: unknown): CaseMutation {
+  if (!isRecord(payload)) return fail('request-invalid', '请求体必须是 JSON 对象。', 'body')
+  const action = payload['action']
+  if (action !== 'create' && action !== 'update' && action !== 'remove') {
+    return fail(
+      'action-invalid',
+      `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
+      'action',
+    )
+  }
+  const current = currentDocument(service)
+  if (!current.ok) return current
+  if (action === 'create') {
+    const parsed = readCaseDefinition(payload['loadCase'])
+    if (!parsed.ok) return parsed
+    let createdId = 0
+    try {
+      service.edit((store) => {
+        createdId = store.addCase(parsed.definition)
+      })
+    } catch (error) {
+      const message = messageOf(error)
+      return fail('case-invalid', message, caseErrorField(message))
+    }
+    return { ok: true, action: 'create', caseId: createdId }
+  }
+  const caseId = payload['caseId']
+  if (!isEntityId(caseId)) {
+    return fail(
+      'case-invalid',
+      `caseId=${describeValue(caseId)} 不是正整数：update / remove 必须指明工况编号。`,
+      'caseId',
+    )
+  }
+  if (current.document.loadCases.every((candidate) => candidate.id !== caseId)) {
+    return fail('case-missing', `荷载工况 #${String(caseId)} 不存在。`, 'caseId')
+  }
+  if (action === 'update') {
+    const parsed = readCaseDefinition(payload['loadCase'])
+    if (!parsed.ok) return parsed
+    try {
+      service.edit((store) => {
+        store.updateCase(caseId, parsed.definition)
+      })
+    } catch (error) {
+      const message = messageOf(error)
+      return fail('case-invalid', message, caseErrorField(message))
+    }
+    return { ok: true, action: 'update', caseId }
+  }
+  try {
+    service.edit((store) => {
+      store.removeCase(caseId)
+    })
+  } catch (error) {
+    const message = messageOf(error)
+    // 被组合引用时消息里列出组合与数量（与材料/截面的删除保护同款）。
+    const code = message.includes('仍被') && message.includes('引用') ? 'case-in-use' : 'case-invalid'
+    return fail(code, message, code === 'case-in-use' ? 'caseId' : caseErrorField(message))
+  }
+  return { ok: true, action: 'remove', caseId }
+}
+
+/** store 的工况错误 → 请求体字段。 */
+function caseErrorField(message: string): string {
+  if (message.includes('不存在的荷载样式')) return 'case.patterns'
+  if (message.includes('参与系数')) return 'case.patterns'
+  if (message.includes('重复引用')) return 'case.patterns'
+  if (message.includes('patterns 不能为空')) return 'case.patterns'
+  return 'case'
+}
+
+/** 解析组合定义（名称 + 种类 + 工况分项）。 */
+function readCombinationDefinition(
+  raw: unknown,
+):
+  | {
+      readonly ok: true
+      readonly definition: {
+        name: string
+        kind: 'fundamental' | 'characteristic' | 'quasi-permanent' | 'accidental'
+        factors: readonly { caseId: number; factor: number }[]
+      }
+    }
+  | { readonly ok: false; readonly error: LoadError } {
+  if (!isRecord(raw)) {
+    return fail(
+      'combination-invalid',
+      `缺少 combination 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
+        '{"action":"create","combination":{"name":"基本组合","kind":"fundamental",' +
+        '"factors":[{"caseId":10,"factor":1.2}]}}。',
+      'combination',
+    )
+  }
+  const name = raw['name']
+  if (!isNonEmptyString(name)) {
+    return fail(
+      'combination-invalid',
+      `荷载组合的名称必须是非空字符串（实际 ${describeValue(name)}）。`,
+      'combination.name',
+    )
+  }
+  const kind = raw['kind']
+  if (
+    kind !== 'fundamental' &&
+    kind !== 'characteristic' &&
+    kind !== 'quasi-permanent' &&
+    kind !== 'accidental'
+  ) {
+    return fail(
+      'combination-invalid',
+      `荷载组合的种类 kind=${describeValue(kind)} 不受支持；` +
+        '可用值：fundamental / characteristic / quasi-permanent / accidental。',
+      'combination.kind',
+    )
+  }
+  const factors = raw['factors']
+  if (!Array.isArray(factors) || factors.length === 0) {
+    return fail(
+      'combination-invalid',
+      '荷载组合必须至少有一个工况分项（factors 不能为空）。',
+      'combination.factors',
+    )
+  }
+  const refs: { caseId: number; factor: number }[] = []
+  for (let index = 0; index < factors.length; index += 1) {
+    const rawFactor = factors[index]
+    const field = `combination.factors[${index}]`
+    if (!isRecord(rawFactor)) {
+      return fail('combination-invalid', `${field} 必须是对象（{ caseId, factor }）。`, field)
+    }
+    const caseId = rawFactor['caseId']
+    if (!isEntityId(caseId)) {
+      return fail(
+        'combination-invalid',
+        `${field}.caseId=${describeValue(caseId)} 不是正整数。`,
+        `${field}.caseId`,
+      )
+    }
+    const factor = rawFactor['factor']
+    if (typeof factor !== 'number' || !Number.isFinite(factor)) {
+      return fail(
+        'combination-invalid',
+        `${field}.factor=${describeValue(factor)} 必须是有限数值。`,
+        `${field}.factor`,
+      )
+    }
+    refs.push({ caseId, factor })
+  }
+  return { ok: true, definition: { name: name.trim(), kind, factors: refs } }
+}
+
+/** 一条组合编辑请求。 */
+export function combinationRequest(service: LoadService, payload: unknown): CombinationMutation {
+  if (!isRecord(payload)) return fail('request-invalid', '请求体必须是 JSON 对象。', 'body')
+  const action = payload['action']
+  if (action !== 'create' && action !== 'update' && action !== 'remove') {
+    return fail(
+      'action-invalid',
+      `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
+      'action',
+    )
+  }
+  const current = currentDocument(service)
+  if (!current.ok) return current
+  if (action === 'create') {
+    const parsed = readCombinationDefinition(payload['combination'])
+    if (!parsed.ok) return parsed
+    let createdId = 0
+    try {
+      service.edit((store) => {
+        createdId = store.addCombination(parsed.definition)
+      })
+    } catch (error) {
+      return fail('combination-invalid', messageOf(error), 'combination')
+    }
+    return { ok: true, action: 'create', combinationId: createdId }
+  }
+  const combinationId = payload['combinationId']
+  if (!isEntityId(combinationId)) {
+    return fail(
+      'combination-invalid',
+      `combinationId=${describeValue(combinationId)} 不是正整数：update / remove 必须指明组合编号。`,
+      'combinationId',
+    )
+  }
+  if (
+    current.document.loadCombinations.every((candidate) => candidate.id !== combinationId)
+  ) {
+    return fail(
+      'combination-missing',
+      `荷载组合 #${String(combinationId)} 不存在。`,
+      'combinationId',
+    )
+  }
+  if (action === 'update') {
+    const parsed = readCombinationDefinition(payload['combination'])
+    if (!parsed.ok) return parsed
+    try {
+      service.edit((store) => {
+        store.updateCombination(combinationId, parsed.definition)
+      })
+    } catch (error) {
+      return fail('combination-invalid', messageOf(error), 'combination')
+    }
+    return { ok: true, action: 'update', combinationId }
+  }
+  try {
+    service.edit((store) => {
+      store.removeCombination(combinationId)
+    })
+  } catch (error) {
+    return fail('combination-invalid', messageOf(error), 'combination')
+  }
+  return { ok: true, action: 'remove', combinationId }
+}
