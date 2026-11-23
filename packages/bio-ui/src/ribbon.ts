@@ -55,7 +55,11 @@ export const PLATFORM_RIBBON_TABS: readonly { id: string; title: string }[] = [
 ]
 
 /**
- * 一条功能区命令。
+ * 一条功能区命令（普通按钮）。
+ *
+ * 下拉命令是它的子类型 {@link RibbonDropdownCommand}（`kind: 'dropdown'`），
+ * 通过 `options()/selected()/select()` 表达"在一组互斥状态里选一个"；
+ * 不写 `kind` 的命令行为与从前完全一致。
  *
  * `planned` 与 `run` 的关系（占位机制的核心）：
  *
@@ -224,7 +228,10 @@ export interface Ribbon {
   readonly activeTab: string
   /** 当前是否折叠。 */
   readonly collapsed: boolean
-  /** 重新计算所有命令的 enabled / disabledReason（选择变化、求解状态变化时调）。 */
+  /**
+   * 重新计算所有命令的 enabled / disabledReason（选择变化、求解状态变化时调）。
+   * 下拉命令还会重新求值 `options()` / `selected()` 并同步菜单内容。
+   */
   refresh(): void
   /** 销毁：解绑 `Ctrl+F1` 与选项卡键盘监听，移除 DOM 与注入的样式。 */
   destroy(): void
