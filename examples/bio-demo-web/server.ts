@@ -19,9 +19,17 @@ import type { DraftEntity, DraftGeometryEntity } from '@zhuoju36/bio-draft'
 import type {} from '@zhuoju36/bio-plugin-ai'
 import type {} from '@zhuoju36/bio-plugin-cad'
 import type {} from '@zhuoju36/bio-plugin-struct'
-// 空类型导入：`ctx.structAnalysis` 的类型由 workbench 的 `declare module 'cordis'` 提供，
-// 必须让它进入本文件的作用域；运行时装配由 profile 清单负责。
+// `ctx.structAnalysis` 的类型由 workbench 的 `declare module 'cordis'` 提供，
+// 运行时的荷载/定义编辑端点也从同一个包取（与 `src/definitions.ts` 同分层）；
+// 装配本身由 profile 清单负责。
 import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+import {
+  caseRequest,
+  combinationRequest,
+  loadsRequest,
+  loadsSnapshot,
+  patternRequest,
+} from '@zhuoju36/bio-plugin-struct-workbench'
 import { createFileStore } from '@zhuoju36/bio-settings'
 import { createHost } from '@zhuoju36/bio-host'
 import { createProfileRuntime, installLoader, resolvePluginClient } from '@zhuoju36/bio-host'
@@ -1092,6 +1100,83 @@ const server = createServer(async (request, response) => {
       } else {
         json(response, 400, { error: attempt.error })
       }
+      return
+    }
+
+    // ── 荷载 / 荷载样式：编辑端点（手动建模的最后一个缺口） ───────────
+    //
+    // 此前用户只能在轴网生成时勾"楼板 + 恒载"造荷载，给已有模型补一条风荷载
+    // 必须重跑生成器。这里补上"给任意样式加/改/删一条荷载"与样式本身的 CRUD：
+    //
+    //   GET  /api/struct/loads     → { patterns:[{id,name,kind,selfWeightMultiplier,loads}] }
+    //   POST /api/struct/loads     { action:'add'|'update'|'remove', patternId, loadIndex?, load? }
+    //   POST /api/struct/patterns  { action:'create'|'update'|'remove', patternId?, pattern? }
+    //   POST /api/struct/load-cases        { action:'create'|'update'|'remove', caseId?, loadCase? }
+    //   POST /api/struct/load-combinations { action:'create'|'update'|'remove', combinationId?, combination? }
+    //
+    // 全部走工作台 `edit()`（可撤销、发 struct/document-changed、与求解互斥）；
+    // 校验与删除保护在 `src/loads.ts` / store（HTTP 无关、可直接测）。HTTP 层只做
+    // 请求体解析与状态码映射：200 成功、400 `{ error:{ code, message, field } }`。
+    if (
+      url.pathname === '/api/struct/loads' ||
+      url.pathname === '/api/struct/patterns' ||
+      url.pathname === '/api/struct/load-cases' ||
+      url.pathname === '/api/struct/load-combinations'
+    ) {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），读不到 / 改不了荷载。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (url.pathname === '/api/struct/loads' && request.method === 'GET') {
+        try {
+          json(response, 200, loadsSnapshot(host.ctx.structAnalysis))
+        } catch (error) {
+          json(response, 400, {
+            error: {
+              code: 'document-missing',
+              message:
+                `读取荷载失败：${error instanceof Error ? error.message : String(error)}。` +
+                '请先在演示页打开一个工作区（或调用 POST /api/struct/open）。',
+              field: 'document',
+            },
+          })
+        }
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const result =
+        url.pathname === '/api/struct/loads'
+          ? loadsRequest(host.ctx.structAnalysis, payload)
+          : url.pathname === '/api/struct/patterns'
+            ? patternRequest(host.ctx.structAnalysis, payload)
+            : url.pathname === '/api/struct/load-cases'
+              ? caseRequest(host.ctx.structAnalysis, payload)
+              : combinationRequest(host.ctx.structAnalysis, payload)
+      if (result.ok) json(response, 200, result)
+      else json(response, 400, { error: result.error })
       return
     }
 

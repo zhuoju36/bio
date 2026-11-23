@@ -23,6 +23,36 @@ export const MEMBER_KIND_LABELS = {
   truss: '桁架杆',
 }
 
+/** 荷载样式的种类（`LoadCaseKind`）。 */
+export const LOAD_CASE_KIND_LABELS = {
+  dead: '恒载',
+  live: '活载',
+  wind: '风载',
+  snow: '雪载',
+  seismic: '地震',
+  temperature: '温度',
+  prestress: '预应力',
+  moving: '移动荷载',
+}
+
+/** 荷载组合的种类（`LoadCombinationKind`）。 */
+export const LOAD_COMBINATION_KIND_LABELS = {
+  fundamental: '基本组合',
+  characteristic: '标准组合',
+  'quasi-permanent': '准永久组合',
+  accidental: '偶然组合',
+}
+
+/** 荷载方向（`LoadDirection`）。 */
+export const LOAD_DIRECTION_LABELS = {
+  'local-x': '局部 X',
+  'local-y': '局部 Y',
+  'local-z': '局部 Z',
+  'global-X': '整体 X',
+  'global-Y': '整体 Y',
+  'global-Z': '整体 Z',
+}
+
 export function labelFor(map, kind) {
   return map[kind] ?? (typeof kind === 'string' ? kind : '未知')
 }

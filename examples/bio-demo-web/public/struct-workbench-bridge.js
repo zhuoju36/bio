@@ -775,10 +775,13 @@ export function createStructUndoClient(options = {}) {
  * 那一刻把它们的值固化成常量，之后永远返回首帧的布尔——界面会一直以为结果
  * 过期 / 文档不能分析。这里逐个挂方法，不碰任何既有属性。
  */
-export function attachDefinitionCommands(source, options = {}) {
-  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
-  const fetchImpl = options.fetch ?? globalThis.fetch
-
+/**
+ * 统一 JSON 请求器：网络错误与 HTTP 错误都折成 `{ ok:false, error }`。
+ *
+ * 定义端点与荷载端点共用同一份：两边如果各写一套错误折算，迟早出现
+ * "定义窗口能显示服务端中文原因、荷载窗口只显示 HTTP 500"的差异。
+ */
+function createJsonRequester(baseUrl, fetchImpl) {
   /** 统一请求：网络错误与 HTTP 错误都折成 `{ ok:false, error }`。 */
   async function requestJson(path, init = {}) {
     if (typeof fetchImpl !== 'function') {
@@ -841,6 +844,128 @@ export function attachDefinitionCommands(source, options = {}) {
       body: JSON.stringify(body ?? {}),
     })
   }
+
+  return { requestJson, postJson }
+}
+
+/**
+ * 把**荷载编辑命令**挂到数据源上（与定义命令同形）。
+ *
+ * 荷载是文档的一部分，写它必须走服务端 `service.edit()`（撤销栈、失效标记、
+ * 与求解互斥都在那一侧），所以客户端只发请求、不直接改快照：
+ *
+ * ```
+ * GET  /api/struct/loads             → { patterns:[…] }
+ * POST /api/struct/loads             → { action, patternId, loadIndex }
+ * POST /api/struct/patterns          → { action, patternId }
+ * POST /api/struct/load-cases        → { action, caseId }
+ * POST /api/struct/load-combinations → { action, combinationId }
+ * ```
+ *
+ * 失败**不抛**：对话框要在原地显示"构件 #999 不存在"这类中文原因并保持打开，
+ * 统一返回 `{ ok:false, error }`（HTTP 层 400 的载荷原样转出）。
+ *
+ * 与定义命令一样用 `Object.defineProperty` 逐个挂：数据源上的 `stale` /
+ * `analysisBlocked` 是 getter，展开对象会把它们固化成一帧快照。
+ */
+export function attachLoadCommands(source, options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const { requestJson, postJson } = createJsonRequester(baseUrl, fetchImpl)
+
+  async function loads() {
+    const result = await requestJson('/api/struct/loads', {
+      headers: { accept: 'application/json' },
+    })
+    if (!result.ok) return result
+    return { ok: true, patterns: result.payload?.patterns ?? [] }
+  }
+
+  async function saveLoad(payload) {
+    const result = await postJson('/api/struct/loads', payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      action: result.payload?.action,
+      patternId: result.payload?.patternId,
+      loadIndex: result.payload?.loadIndex,
+    }
+  }
+
+  async function savePattern(payload) {
+    const result = await postJson('/api/struct/patterns', payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      action: result.payload?.action,
+      patternId: result.payload?.patternId,
+    }
+  }
+
+  async function saveCase(payload) {
+    const result = await postJson('/api/struct/load-cases', payload)
+    if (!result.ok) return result
+    return { ok: true, action: result.payload?.action, caseId: result.payload?.caseId }
+  }
+
+  async function saveCombination(payload) {
+    const result = await postJson('/api/struct/load-combinations', payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      action: result.payload?.action,
+      combinationId: result.payload?.combinationId,
+    }
+  }
+
+  for (const [name, fn] of Object.entries({
+    loads,
+    saveLoad,
+    savePattern,
+    saveCase,
+    saveCombination,
+  })) {
+    Object.defineProperty(source, name, {
+      value: fn,
+      enumerable: true,
+      configurable: true,
+      writable: false,
+    })
+  }
+  return source
+}
+
+/**
+ * 把**定义编辑命令**挂到数据源上（与只读快照方法同挂在 `api.structWorkbench`）。
+ *
+ * 只读面回答"当前文档长什么样"；这里回答"改定义"——它必须走 HTTP，因为写文档
+ * 的入口是服务端的 `service.edit()`（撤销栈、`struct/document-changed`、与求解
+ * 互斥都在那一侧）。客户端不缓存定义，也不把列表拼成假数据：
+ *
+ * ```
+ * GET  /api/struct/definitions          → { materials, sections, usage }
+ * GET  /api/struct/libraries            → { libraries }
+ * POST /api/struct/definitions/material → { kind, action, id }
+ * POST /api/struct/definitions/section  → { kind, action, id }
+ * POST /api/struct/definitions/import   → { kind, id }
+ * ```
+ *
+ * ## 为什么失败也 resolve，不 throw
+ *
+ * 对话框要在**原地**显示"材料 C30 被 4 根构件引用，不能删除"这类中文原因，
+ * 并且**不关闭窗口**。抛出会让调用方多写一层 try/catch，还容易把业务失败
+ * 误当成程序缺陷；统一返回 `{ ok:false, error }` 与轴网生成的命令同形。
+ *
+ * ## 为什么用 `defineProperty` 而不是展开对象
+ *
+ * 数据源的 `stale` / `analysisBlocked` 是 **getter**：`{ ...source }` 会在展开
+ * 那一刻把它们的值固化成常量，之后永远返回首帧的布尔——界面会一直以为结果
+ * 过期 / 文档不能分析。这里逐个挂方法，不碰任何既有属性。
+ */
+export function attachDefinitionCommands(source, options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const { requestJson, postJson } = createJsonRequester(baseUrl, fetchImpl)
 
   async function definitions() {
     const result = await requestJson('/api/struct/definitions', {
@@ -976,18 +1101,19 @@ export function createHttpStructWorkbenchSource(options = {}) {
 
   const source = createStructWorkbenchSource({ load, subscribe })
   const withDefinitions = attachDefinitionCommands(source, { baseUrl, fetch: fetchImpl })
+  const withLoads = attachLoadCommands(withDefinitions, { baseUrl, fetch: fetchImpl })
   const generation = createStructGenerationClient({
     fetch: fetchImpl,
     baseUrl,
-    source: withDefinitions,
+    source: withLoads,
   })
-  const undoer = createStructUndoClient({ fetch: fetchImpl, baseUrl, source: withDefinitions })
+  const undoer = createStructUndoClient({ fetch: fetchImpl, baseUrl, source: withLoads })
   // 用 defineProperties 而不是 `{ ...source }`：源上的 `stale` / `analysisBlocked`
   // 是 getter，展开会把它们求值成一帧快照，之后永远不再更新。
-  Object.defineProperties(withDefinitions, {
+  Object.defineProperties(withLoads, {
     previewGeneration: { value: generation.previewGeneration, enumerable: true },
     generate: { value: generation.generate, enumerable: true },
     undo: { value: undoer.undo, enumerable: true },
   })
-  return withDefinitions
+  return withLoads
 }

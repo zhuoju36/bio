@@ -32,6 +32,7 @@
 
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { openGenerateDialog } from './generate-dialog.js'
+import { openLoadEditorDialog } from './load-editor-dialog.js'
 import { loadsPanel } from './loads.js'
 import { modelTreePanel } from './model-tree.js'
 import { propertiesPanel } from './properties.js'
@@ -230,6 +231,72 @@ function registerGenerateCommand(api, source, disposers) {
   }
 }
 
+/**
+ * 注册「施加荷载」命令（骨架占位 `struct.load.apply` 的同 id 入口）。
+ *
+ * 与「轴网生成」同一个 try/catch 约定：`ribbon-skeleton.js` 里仍有同 id 占位，
+ * 而功能区对重复 id 直接抛错。那个文件不属于本插件，合并到主分支时删除占位即可；
+ * 在此之前捕获重复 id 并**显式提示要删哪个占位**，其余命令照常装配。
+ *
+ * 数据源没有 `saveLoad` 时按钮禁用并给出可操作原因：点开一个永远保存失败的
+ * 窗口，比按钮灰着更糟。
+ */
+function registerApplyLoadCommand(api, source, disposers) {
+  const register = api.registerRibbonCommand
+  if (typeof register !== 'function') return
+  const canApply =
+    source !== undefined &&
+    typeof source.document === 'function' &&
+    typeof source.saveLoad === 'function' &&
+    typeof source.savePattern === 'function'
+  const missingReason =
+    '当前宿主没有提供荷载编辑接口（缺 /api/struct/loads 或 /api/struct/patterns），' +
+    '请在宿主桥接荷载命令。'
+  const icon =
+    '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M12 3v12M12 15l-4-4M12 15l4-4M4 20h16"/></svg>'
+  try {
+    disposers.push(
+      register({
+        id: 'struct.load.apply',
+        title: '施加荷载',
+        tab: 'load',
+        // 与骨架占位（group「施加」/ order 20）同位：合并时删掉占位后按钮不会换位置。
+        group: '施加',
+        order: 20,
+        icon,
+        enabled: () => canApply,
+        disabledReason: () => missingReason,
+        run() {
+          try {
+            openLoadEditorDialog(api, {
+              source,
+              // 当前选中的构件 → 预填目标（选中的是别的实体时由对话框自己选第一根可用构件）。
+              target:
+                store.state.selection?.kind === 'member'
+                  ? { kind: 'member', id: store.state.selection.id }
+                  : undefined,
+              onChanged: () => store.refresh(),
+            })
+          } catch (error) {
+            api.notify?.(
+              `施加荷载窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+              'error',
+            )
+          }
+        },
+      }),
+    )
+  } catch (error) {
+    api.notify?.(
+      `施加荷载命令注册失败：${error instanceof Error ? error.message : String(error)}。` +
+        '骨架占位（ribbon-skeleton.js 的 struct.load.apply）仍在时，合并时删除该占位即可。',
+      'error',
+    )
+  }
+}
+
 export const workbenchClient = {
   id: 'bio-plugin-struct-workbench',
   apply(api) {
@@ -240,6 +307,9 @@ export const workbenchClient = {
       api.registerPanel(resultsPanel),
       api.registerPanel(tablesPanel),
     ]
+
+    // 面板里的编辑按钮需要 `openDialog` / `notify`：显式注入，不靠全局变量。
+    store.setApi(api)
 
     const source = resolveSource(api)
     if (source === undefined) {
@@ -265,6 +335,7 @@ export const workbenchClient = {
 
     registerGenerateCommand(api, source, disposers)
     registerDefinitionCommands(api, source, disposers)
+    registerApplyLoadCommand(api, source, disposers)
     return () => {
       for (const dispose of disposers) dispose()
     }

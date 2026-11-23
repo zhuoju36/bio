@@ -187,3 +187,150 @@ test('荷载：非法系数显示破折号，不被洗成"合法的 1 倍"', () 
   assert.match(text, /坏工况 #50 ×—/, '组合分项系数缺失不能显示成 ×1')
   assert.doesNotMatch(text, /NaN|undefined/)
 })
+
+/* ─────────────────── 可编辑：入口按钮真的发请求 ─────────────────── */
+
+/** 最小对话框宿主：只验证"编辑按钮确实开口请求给对话框"。 */
+function createDialogHost(doc) {
+  const opened = []
+  function openDialog(options) {
+    const root = doc.createElement('div')
+    const body = doc.createElement('div')
+    const footer = doc.createElement('footer')
+    root.append(body, footer)
+    const handle = {
+      root,
+      body,
+      footer,
+      setTitleSuffix() {},
+      close() {},
+    }
+    opened.push({ options, handle, root })
+    return handle
+  }
+  return { openDialog, opened }
+}
+
+function editSource(overrides = {}) {
+  const calls = { saveLoad: [], savePattern: [], reload: 0 }
+  const source = {
+    calls,
+    document: () => sampleDocument(),
+    async reload() {
+      calls.reload += 1
+    },
+    async saveLoad(payload) {
+      calls.saveLoad.push(payload)
+      return overrides.saveLoad?.(payload) ?? { ok: true }
+    },
+    async savePattern(payload) {
+      calls.savePattern.push(payload)
+      return overrides.savePattern?.(payload) ?? { ok: true }
+    },
+  }
+  return source
+}
+
+function flush() {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+test('荷载面板可编辑：样式层与每条荷载都有编辑/删除按钮', () => {
+  const doc = createStubDocument()
+  const view = { document: sampleDocument(), api: {}, source: editSource() }
+  const root = renderDom(renderLoads(view), doc)
+
+  assert.equal(findByClass(root, 'bio-load-pattern-new').length, 2, '每个样式行都能新建样式')
+  assert.equal(findByClass(root, 'bio-load-pattern-copy').length, 2)
+  assert.equal(findByClass(root, 'bio-load-pattern-delete').length, 2)
+  // 样例文档每条样式各 1 条荷载。
+  assert.equal(findByClass(root, 'bio-load-edit').length, 2)
+  assert.equal(findByClass(root, 'bio-load-remove').length, 2)
+  assert.equal(findByClass(root, 'bio-load-case-new').length, 3)
+  assert.equal(findByClass(root, 'bio-load-combination-new').length, 2)
+})
+
+test('荷载面板可编辑：删除一条荷载 → POST remove（带下标）→ 重读快照并重画', async () => {
+  const doc = createStubDocument()
+  const source = editSource()
+  let refreshed = 0
+  const view = {
+    document: sampleDocument(),
+    api: {},
+    source,
+    confirm: () => true,
+    refresh: () => {
+      refreshed += 1
+    },
+  }
+  const root = renderDom(renderLoads(view), doc)
+
+  findByClass(root, 'bio-load-remove')[0].dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.saveLoad, [
+    { action: 'remove', patternId: 40, loadIndex: 0 },
+  ])
+  assert.equal(source.calls.reload, 1, '写成功后重读快照')
+  assert.equal(refreshed, 1, '面板据此重画')
+})
+
+test('荷载面板可编辑：删除被工况引用的样式 → 原样显示服务端中文原因', async () => {
+  const doc = createStubDocument()
+  const notifications = []
+  const source = editSource({
+    savePattern: () => ({
+      ok: false,
+      error: {
+        code: 'pattern-in-use',
+        message: '荷载样式 恒载样式（id 40）仍被 2 个荷载工况引用：恒载（id 50）、恒载+风载（id 52）。',
+      },
+    }),
+  })
+  const view = {
+    document: sampleDocument(),
+    api: { notify: (message, kind) => notifications.push({ message, kind }) },
+    source,
+    confirm: () => true,
+    refresh: () => {},
+  }
+  const root = renderDom(renderLoads(view), doc)
+
+  findByClass(root, 'bio-load-pattern-delete')[0].dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.savePattern, [{ action: 'remove', patternId: 40 }])
+  assert.match(notifications[0]?.message ?? '', /仍被 2 个荷载工况引用/)
+  assert.equal(notifications[0]?.kind, 'error')
+})
+
+test('荷载面板可编辑：确认框拒绝时什么都不发', async () => {
+  const doc = createStubDocument()
+  const source = editSource()
+  const view = {
+    document: sampleDocument(),
+    api: {},
+    source,
+    confirm: () => false,
+    refresh: () => {},
+  }
+  const root = renderDom(renderLoads(view), doc)
+  findByClass(root, 'bio-load-remove')[0].dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.saveLoad, [])
+})
+
+test('荷载面板可编辑：点「编辑」打开对话框并带既有荷载与下标', () => {
+  const doc = createStubDocument()
+  const host = createDialogHost(doc)
+  const view = {
+    document: sampleDocument(),
+    api: { openDialog: host.openDialog },
+    source: editSource(),
+  }
+  const root = renderDom(renderLoads(view), doc)
+
+  findByClass(root, 'bio-load-edit')[0].dispatch('click')
+  assert.equal(host.opened.length, 1, '右栏的编辑入口走与功能区同一个对话框')
+  assert.equal(host.opened[0].options.title, '编辑荷载')
+})

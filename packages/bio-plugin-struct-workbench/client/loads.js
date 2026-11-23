@@ -1,5 +1,5 @@
 /**
- * 荷载面板：**三级** 样式 → 工况 → 组合。
+ * 荷载面板：**三级** 样式 → 工况 → 组合，**可编辑**。
  *
  * 为什么必须分三级显示：ADR-0017 把荷载拆成三层，正是为了让"同一批风荷载
  * 在风载工况、标准组合、施工工况里按不同系数复用"。只显示工况里的展开结果，
@@ -7,6 +7,26 @@
  *
  * 因此每个样式都列出"被哪些工况、以什么系数引用"；引用数为 2 以上时标出
  * 「被 N 个工况复用」。这是本面板的核心信息，不是附加说明。
+ *
+ * ## 本版：从只读变为可编辑
+ *
+ * 此前面板只回答"现在有哪些荷载"；现在每一层都有入口：
+ *
+ * | 位置 | 按钮 | 落点 |
+ * |---|---|---|
+ * | 样式标题行 | `+ 新建样式` / `复制样式` / `删除样式` | `POST /api/struct/patterns` |
+ * | 每条荷载 | `编辑` / `删除` | `POST /api/struct/loads` |
+ * | 工况行 | `新建工况` / `编辑` / `删除` | `POST /api/struct/load-cases` |
+ * | 组合行 | `新建组合` / `编辑` / `删除` | `POST /api/struct/load-combinations` |
+ *
+ * 所有写操作最终都由服务端 `edit()` 执行（可撤销、发 `struct/document-changed`），
+ * 面板只负责发请求、显示服务端返回的中文错误、成功后重读快照。
+ *
+ * ## 删除的确认与保护
+ *
+ * 每条荷载 / 每个样式 / 工况 / 组合删除前都问一句（`options.confirm` 可注入，
+ * 测试因此不依赖 `window.confirm`）。**仍被上层引用时由服务端拒绝**并给引用数
+ * 与引用者清单——面板不做第二套判断：两套判断迟早给出不同答案。
  *
  * 所有引用都可能悬空（文档被外部编辑/截断）：悬空时显示
  * 「样式 #99（不在文档中）」，**不静默丢**——静默丢会让用户以为组合里没有这一项。
@@ -16,43 +36,24 @@ import { createPanel } from './panel.js'
 import { store as defaultStore } from './store.js'
 import { HEADING_STYLE, LIST_STYLE, NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
 import {
+  LOAD_CASE_KIND_LABELS,
+  LOAD_COMBINATION_KIND_LABELS,
+  LOAD_DIRECTION_LABELS,
+  labelFor,
+} from './labels.js'
+import {
+  openCaseDialog,
+  openCombinationDialog,
+  openLoadEditorDialog,
+  openPatternDialog,
+} from './load-editor-dialog.js'
+import {
   toDisplayForce,
   toDisplayLineLoad,
   toDisplayMoment,
   toDisplaySurfaceLoad,
 } from './units.js'
 import { h } from './vdom.js'
-
-const LOAD_CASE_KIND_LABELS = {
-  dead: '恒载',
-  live: '活载',
-  wind: '风载',
-  snow: '雪载',
-  seismic: '地震',
-  temperature: '温度',
-  prestress: '预应力',
-  moving: '移动荷载',
-}
-
-const LOAD_COMBINATION_KIND_LABELS = {
-  fundamental: '基本组合',
-  characteristic: '标准组合',
-  'quasi-permanent': '准永久组合',
-  accidental: '偶然组合',
-}
-
-const DIRECTION_LABELS = {
-  'local-x': '局部 X',
-  'local-y': '局部 Y',
-  'local-z': '局部 Z',
-  'global-X': '整体 X',
-  'global-Y': '整体 Y',
-  'global-Z': '整体 Z',
-}
-
-function labelFor(map, key) {
-  return map[key] ?? (typeof key === 'string' ? key : '未知')
-}
 
 function asArray(value) {
   return Array.isArray(value) ? value : []
@@ -98,13 +99,13 @@ export function describeLoad(load) {
   }
   if (load.kind === 'line') {
     return (
-      `构件 #${String(load.member ?? '?')} · ${labelFor(DIRECTION_LABELS, load.direction)} · ` +
+      `构件 #${String(load.member ?? '?')} · ${labelFor(LOAD_DIRECTION_LABELS, load.direction)} · ` +
       toDisplayLineLoad(load.q)
     )
   }
   if (load.kind === 'surface') {
     return (
-      `构件 #${String(load.member ?? '?')} · ${labelFor(DIRECTION_LABELS, load.direction)} · ` +
+      `构件 #${String(load.member ?? '?')} · ${labelFor(LOAD_DIRECTION_LABELS, load.direction)} · ` +
       toDisplaySurfaceLoad(load.q)
     )
   }
@@ -116,6 +117,7 @@ export function describeLoad(load) {
  *
  * 反向索引（样式 → 引用的工况）与正向解析（工况/组合 → 被引用实体）都在这里算，
  * 渲染层只负责摆位置；测试因此可以断言"哪个样式被哪几个工况复用"。
+ * `loadEntries` 额外带**下标**：荷载按下标寻址，编辑/删除按钮必须知道位置。
  */
 export function buildLoads(view) {
   const document = view?.document
@@ -163,9 +165,12 @@ export function buildLoads(view) {
 
   const patternViews = patterns.map((pattern) => {
     const id = finiteNumber(pattern?.id)
+    const loads = asArray(pattern?.loads)
     return {
       pattern,
-      loads: asArray(pattern?.loads),
+      id,
+      loads,
+      loadEntries: loads.map((load, index) => ({ load, index })),
       selfWeightMultiplier: finiteNumber(pattern?.selfWeightMultiplier),
       reusedBy: id === undefined ? [] : (reuse.get(id) ?? []),
     }
@@ -173,6 +178,7 @@ export function buildLoads(view) {
 
   const caseViews = loadCases.map((loadCase) => ({
     loadCase,
+    id: finiteNumber(loadCase?.id),
     references: asArray(loadCase?.patterns).map((reference) => {
       const patternId = finiteNumber(reference?.patternId)
       return {
@@ -186,6 +192,7 @@ export function buildLoads(view) {
 
   const combinationViews = combinations.map((combination) => ({
     combination,
+    id: finiteNumber(combination?.id),
     kindLabel: labelFor(LOAD_COMBINATION_KIND_LABELS, combination?.kind),
     factors: asArray(combination?.factors).map((factor) => {
       const caseId = finiteNumber(factor?.caseId)
@@ -208,7 +215,164 @@ export function buildLoads(view) {
   }
 }
 
-function renderPatternItem(entry) {
+/* ─────────────────────── 写操作（服务端 edit()） ─────────────────────── */
+
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function notifyError(view, message) {
+  view?.api?.notify?.(message, 'error')
+}
+
+/** 删除/覆盖前的确认；测试可注入 `view.confirm`，没有界面时默认允许。 */
+function requestConfirm(view, message) {
+  if (typeof view?.confirm === 'function') return view.confirm(message) === true
+  if (typeof globalThis.confirm === 'function') return globalThis.confirm(message) === true
+  return true
+}
+
+/** 写成功后重读快照并重画（SSE 也会来一次，但不等它）。 */
+async function afterMutation(view) {
+  const source = view?.source
+  if (source !== null && source !== undefined && typeof source.reload === 'function') {
+    try {
+      await source.reload()
+    } catch {
+      // 写已成功；刷新失败由下一次事件补偿，不把成功报成失败。
+    }
+  }
+  view?.refresh?.()
+}
+
+function requireSource(view, method, feature) {
+  const source = view?.source
+  if (source === null || source === undefined || typeof source[method] !== 'function') {
+    notifyError(
+      view,
+      `${feature}需要宿主提供 ${method} 接口；当前数据源没有升级端点，编辑按钮不可用。`,
+    )
+    return undefined
+  }
+  return source
+}
+
+async function removeLoad(view, patternId, loadIndex, label) {
+  if (!requestConfirm(view, `确定删除${label}？`)) return
+  const source = requireSource(view, 'saveLoad', '删除荷载')
+  if (source === undefined) return
+  let result
+  try {
+    result = await source.saveLoad({ action: 'remove', patternId, loadIndex })
+  } catch (error) {
+    result = { ok: false, error: { message: messageOf(error) } }
+  }
+  if (result?.ok !== true) {
+    notifyError(view, result?.error?.message ?? '删除荷载失败，但服务端没有给出原因。')
+    return
+  }
+  await afterMutation(view)
+  view?.api?.setStatus?.('荷载已删除（Ctrl+Z 撤销）')
+}
+
+async function removePattern(view, pattern) {
+  const label = `荷载样式「${String(pattern?.name ?? '未命名样式')}」`
+  if (!requestConfirm(view, `确定删除${label}？`)) return
+  const source = requireSource(view, 'savePattern', '删除荷载样式')
+  if (source === undefined) return
+  let result
+  try {
+    result = await source.savePattern({ action: 'remove', patternId: pattern?.id })
+  } catch (error) {
+    result = { ok: false, error: { message: messageOf(error) } }
+  }
+  if (result?.ok !== true) {
+    // 被工况引用时消息里带引用数与工况名；面板原样显示，不自己判断。
+    notifyError(view, result?.error?.message ?? '删除荷载样式失败，但服务端没有给出原因。')
+    return
+  }
+  await afterMutation(view)
+  view?.api?.setStatus?.(`已删除${label}（Ctrl+Z 撤销）`)
+}
+
+async function removeCase(view, loadCase) {
+  const label = `荷载工况「${String(loadCase?.name ?? '未命名工况')}」`
+  if (!requestConfirm(view, `确定删除${label}？`)) return
+  const source = requireSource(view, 'saveCase', '删除荷载工况')
+  if (source === undefined) return
+  let result
+  try {
+    result = await source.saveCase({ action: 'remove', caseId: loadCase?.id })
+  } catch (error) {
+    result = { ok: false, error: { message: messageOf(error) } }
+  }
+  if (result?.ok !== true) {
+    notifyError(view, result?.error?.message ?? '删除荷载工况失败，但服务端没有给出原因。')
+    return
+  }
+  await afterMutation(view)
+  view?.api?.setStatus?.(`已删除${label}（Ctrl+Z 撤销）`)
+}
+
+async function removeCombination(view, combination) {
+  const label = `荷载组合「${String(combination?.name ?? '未命名组合')}」`
+  if (!requestConfirm(view, `确定删除${label}？`)) return
+  const source = requireSource(view, 'saveCombination', '删除荷载组合')
+  if (source === undefined) return
+  let result
+  try {
+    result = await source.saveCombination({ action: 'remove', combinationId: combination?.id })
+  } catch (error) {
+    result = { ok: false, error: { message: messageOf(error) } }
+  }
+  if (result?.ok !== true) {
+    notifyError(view, result?.error?.message ?? '删除荷载组合失败，但服务端没有给出原因。')
+    return
+  }
+  await afterMutation(view)
+  view?.api?.setStatus?.(`已删除${label}（Ctrl+Z 撤销）`)
+}
+
+/* ─────────────────────────── 渲染 ─────────────────────────── */
+
+function smallButton(className, text, onClick, title) {
+  return h(
+    'button',
+    {
+      class: `bio-load-action ${className}`,
+      title: title ?? text,
+      style:
+        'height:20px;padding:0 6px;border:1px solid #26313d;border-radius:3px;' +
+        'background:#121922;color:#d8e2ec;font-size:11px;cursor:pointer',
+      onClick,
+    },
+    text,
+  )
+}
+
+/** 打开「施加荷载」窗口的公共入口（预填目标 / 编辑既有条目）。 */
+function openLoadDialog(view, options = {}) {
+  const api = view?.api
+  if (api === null || api === undefined || typeof api.openDialog !== 'function') {
+    notifyError(view, '当前宿主没有提供对话框能力（api.openDialog），无法打开荷载编辑窗口。')
+    return
+  }
+  try {
+    openLoadEditorDialog(api, {
+      source: view.source,
+      target:
+        options.target ??
+        (view.selection?.kind === 'member' ? { kind: 'member', id: view.selection.id } : undefined),
+      initial: options.initial,
+      confirm: view.confirm,
+      onChanged: () => view?.refresh?.(),
+    })
+  } catch (error) {
+    notifyError(view, `荷载编辑窗口打不开：${messageOf(error)}`)
+  }
+}
+
+function renderPatternItem(view, entry) {
   const pattern = entry.pattern
   const id = finiteNumber(pattern?.id) ?? '?'
   const reused = entry.reusedBy.length
@@ -228,13 +392,66 @@ function renderPatternItem(entry) {
       class: `bio-load-pattern${reused > 1 ? ' is-reused' : ''}`,
       dataset: { patternId: String(id) },
     },
-    h('h5', { style: SUBHEADING_STYLE }, heading),
+    h(
+      'div',
+      {
+        class: 'bio-load-pattern-head',
+        style: 'display:flex;align-items:center;gap:4px;flex-wrap:wrap',
+      },
+      h('h5', { style: `${SUBHEADING_STYLE};flex:1 1 auto;margin:0` }, heading),
+      smallButton('bio-load-pattern-new', '+ 新建样式', () => {
+        openPatternDialog(view.api, {
+          source: view.source,
+          confirm: view.confirm,
+          onSaved: () => view?.refresh?.(),
+        })
+      }),
+      smallButton('bio-load-pattern-copy', '复制样式', () => {
+        openPatternDialog(view.api, {
+          source: view.source,
+          copyOf: pattern,
+          confirm: view.confirm,
+          onSaved: () => view?.refresh?.(),
+        })
+      }),
+      smallButton('bio-load-pattern-delete', '删除样式', () => {
+        void removePattern(view, pattern)
+      }),
+    ),
     h('p', { style: NOTE_STYLE }, meta.join(' · ')),
     h(
       'ul',
       { style: LIST_STYLE },
-      ...entry.loads.map((load) => h('li', { style: NOTE_STYLE }, describeLoad(load))),
+      ...entry.loadEntries.map((entryLoad) =>
+        h(
+          'li',
+          {
+            class: 'bio-load-item',
+            style: 'display:flex;align-items:center;gap:4px;flex-wrap:wrap',
+          },
+          h('span', { style: 'flex:1 1 auto' }, describeLoad(entryLoad.load)),
+          smallButton('bio-load-edit', '编辑', () => {
+            openLoadDialog(view, {
+              initial: {
+                patternId: entry.id,
+                loadIndex: entryLoad.index,
+                load: entryLoad.load,
+              },
+            })
+          }),
+          smallButton('bio-load-remove', '删除', () => {
+            void removeLoad(view, entry.id, entryLoad.index, describeLoad(entryLoad.load))
+          }),
+        ),
+      ),
     ),
+    entry.loads.length === 0
+      ? h(
+          'p',
+          { style: NOTE_STYLE },
+          '该样式还没有荷载。点该样式行的「编辑」入口或使用功能区「施加荷载」添加一条。',
+        )
+      : null,
     reused === 0
       ? h('p', { style: NOTE_STYLE }, '未被任何工况引用。')
       : h(
@@ -246,13 +463,39 @@ function renderPatternItem(entry) {
   )
 }
 
-function renderCaseItem(entry) {
+function renderCaseItem(view, entry) {
   const loadCase = entry.loadCase
   const id = finiteNumber(loadCase?.id) ?? '?'
   return h(
     'section',
     { class: 'bio-load-case', dataset: { caseId: String(id) } },
-    h('h5', { style: SUBHEADING_STYLE }, `${String(loadCase?.name ?? '未命名工况')} #${id}`),
+    h(
+      'div',
+      { style: 'display:flex;align-items:center;gap:4px;flex-wrap:wrap' },
+      h(
+        'h5',
+        { style: `${SUBHEADING_STYLE};flex:1 1 auto;margin:0` },
+        `${String(loadCase?.name ?? '未命名工况')} #${id}`,
+      ),
+      smallButton('bio-load-case-new', '+ 新建工况', () => {
+        openCaseDialog(view.api, {
+          source: view.source,
+          confirm: view.confirm,
+          onSaved: () => view?.refresh?.(),
+        })
+      }),
+      smallButton('bio-load-case-edit', '编辑', () => {
+        openCaseDialog(view.api, {
+          source: view.source,
+          loadCase,
+          confirm: view.confirm,
+          onSaved: () => view?.refresh?.(),
+        })
+      }),
+      smallButton('bio-load-case-delete', '删除', () => {
+        void removeCase(view, loadCase)
+      }),
+    ),
     h('p', { style: NOTE_STYLE }, `引用 ${entry.references.length} 个荷载样式`),
     h(
       'ul',
@@ -268,16 +511,38 @@ function renderCaseItem(entry) {
   )
 }
 
-function renderCombinationItem(entry) {
+function renderCombinationItem(view, entry) {
   const combination = entry.combination
   const id = finiteNumber(combination?.id) ?? '?'
   return h(
     'section',
     { class: 'bio-load-combination', dataset: { combinationId: String(id) } },
     h(
-      'h5',
-      { style: SUBHEADING_STYLE },
-      `${String(combination?.name ?? '未命名组合')} · ${entry.kindLabel} #${id}`,
+      'div',
+      { style: 'display:flex;align-items:center;gap:4px;flex-wrap:wrap' },
+      h(
+        'h5',
+        { style: `${SUBHEADING_STYLE};flex:1 1 auto;margin:0` },
+        `${String(combination?.name ?? '未命名组合')} · ${entry.kindLabel} #${id}`,
+      ),
+      smallButton('bio-load-combination-new', '+ 新建组合', () => {
+        openCombinationDialog(view.api, {
+          source: view.source,
+          confirm: view.confirm,
+          onSaved: () => view?.refresh?.(),
+        })
+      }),
+      smallButton('bio-load-combination-edit', '编辑', () => {
+        openCombinationDialog(view.api, {
+          source: view.source,
+          combination,
+          confirm: view.confirm,
+          onSaved: () => view?.refresh?.(),
+        })
+      }),
+      smallButton('bio-load-combination-delete', '删除', () => {
+        void removeCombination(view, combination)
+      }),
     ),
     h('p', { style: NOTE_STYLE }, `${entry.factors.length} 个工况`),
     h(
@@ -313,19 +578,34 @@ export function renderLoads(view) {
     h('p', { style: NOTE_STYLE }, loads.summary),
 
     h('h4', { style: SUBHEADING_STYLE }, `① 荷载样式（${loads.patterns.length}）`),
+    h(
+      'div',
+      { class: 'bio-loads-pattern-actions' },
+      smallButton('bio-load-new-pattern', '+ 新建样式', () => {
+        openPatternDialog(view.api, {
+          source: view.source,
+          confirm: view.confirm,
+          onSaved: () => view?.refresh?.(),
+        })
+      }),
+    ),
     loads.patterns.length === 0
-      ? h('p', { style: NOTE_STYLE }, '没有荷载样式。')
-      : h('div', null, ...loads.patterns.map(renderPatternItem)),
+      ? h(
+          'p',
+          { style: NOTE_STYLE },
+          '没有荷载样式。点「+ 新建样式」创建，再用「施加荷载」给它加一条荷载。',
+        )
+      : h('div', null, ...loads.patterns.map((entry) => renderPatternItem(view, entry))),
 
     h('h4', { style: SUBHEADING_STYLE }, `② 荷载工况（${loads.cases.length}）`),
     loads.cases.length === 0
-      ? h('p', { style: NOTE_STYLE }, '没有荷载工况。')
-      : h('div', null, ...loads.cases.map(renderCaseItem)),
+      ? h('p', { style: NOTE_STYLE }, '没有荷载工况。点「新建工况」选择它要引用哪些样式。')
+      : h('div', null, ...loads.cases.map((entry) => renderCaseItem(view, entry))),
 
     h('h4', { style: SUBHEADING_STYLE }, `③ 荷载组合（${loads.combinations.length}）`),
     loads.combinations.length === 0
-      ? h('p', { style: NOTE_STYLE }, '没有荷载组合。')
-      : h('div', null, ...loads.combinations.map(renderCombinationItem)),
+      ? h('p', { style: NOTE_STYLE }, '没有荷载组合。点「新建组合」给工况分项系数。')
+      : h('div', null, ...loads.combinations.map((entry) => renderCombinationItem(view, entry))),
   )
 }
 

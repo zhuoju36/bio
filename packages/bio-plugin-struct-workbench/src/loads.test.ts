@@ -1,0 +1,616 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { newGuid } from '@zhuoju36/bio-sdk'
+import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import type {
+  DocumentLoadCase,
+  LoadPattern,
+  MaterialDef,
+  ProjectDocument,
+  SectionDef,
+  Support,
+} from '@zhuoju36/bio-struct-analysis'
+import { StructModelStore } from '@zhuoju36/bio-struct-model'
+
+import type { LoadService } from './loads.ts'
+import {
+  caseRequest,
+  combinationRequest,
+  loadsRequest,
+  loadsSnapshot,
+  patternRequest,
+} from './loads.ts'
+
+/**
+ * 荷载编辑端点的契约测试。
+ *
+ * 端口是"浏览器写文档"的唯一路径，所以这里断言的是**用户能看见的决策点**：
+ *
+ *  - 增 / 改 / 删各自可撤销，下标语义（追加在末尾、删除后前移）；
+ *  - 请求信封错误带 `field`（action / patternId / loadIndex / load）；
+ *  - store 的语义错误被翻译成带定位的 400：`load.member`、`load.q`、
+ *    `load.components.fz`、`pattern.loads[0].member`；
+ *  - 删除仍被工况引用的样式**拒绝**并给引用数与工况名；
+ *  - 快照原样带出 `patterns[].loads`。
+ */
+
+/* ─────────────────────────── 夹具 ─────────────────────────── */
+
+const COLUMN_SECTION: SectionDef = {
+  id: 4,
+  name: '柱 400×400',
+  shape: 'rect',
+  params: { b: 0.4, h: 0.4 },
+}
+
+const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
+
+const SUPPORT: Support = {
+  id: 7,
+  target: { kind: 'member-end', member: 1, end: 'i' },
+  preset: 'fixed',
+}
+
+/**
+ * 一根柱 + 一个恒载样式（一条线荷载）+ 引用它的工况。
+ *
+ * 工况是刻意留下的：删除样式的保护要靠"仍被引用"才触发。
+ */
+function baseDocument(): ProjectDocument {
+  const patterns: readonly LoadPattern[] = [
+    {
+      id: 10,
+      name: '恒载',
+      kind: 'dead',
+      loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -30_000 }],
+    },
+  ]
+  const loadCases: readonly DocumentLoadCase[] = [
+    { id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
+  ]
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '荷载编辑端点',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 12,
+    members: [
+      {
+        id: 1,
+        kind: 'column',
+        name: 'C1',
+        sectionId: 4,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [0, 0, 4],
+        ],
+      },
+    ],
+    sections: [COLUMN_SECTION],
+    materials: [C30],
+    groups: [],
+    supports: [SUPPORT],
+    patterns,
+    loadCases,
+    loadCombinations: [],
+    analysisConfig: {
+      type: 'linear',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+  }
+}
+
+function createService(): LoadService & { store: StructModelStore } {
+  const store = StructModelStore.from(baseDocument())
+  return {
+    store,
+    document: () => store.snapshot(),
+    edit: (mutate) => mutate(store),
+  }
+}
+
+/* ─────────────────────────── 快照 ─────────────────────────── */
+
+test('荷载快照：原样带出样式与各自的 loads', () => {
+  const service = createService()
+  const snapshot = loadsSnapshot(service)
+  assert.equal(snapshot.patterns.length, 1)
+  assert.equal(snapshot.patterns[0]?.id, 10)
+  assert.equal(snapshot.patterns[0]?.loads.length, 1)
+  assert.deepEqual(snapshot.patterns[0]?.loads[0], {
+    kind: 'line',
+    member: 1,
+    direction: 'local-z',
+    q: -30_000,
+  })
+})
+
+/* ─────────────────────────── 荷载条目 ─────────────────────────── */
+
+test('加荷载：追加到指定样式并返回下标，可撤销', () => {
+  const service = createService()
+  const result = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'nodal', member: 1, end: 'j', components: { fx: 12_000 } },
+  })
+  assert.deepEqual(result, { ok: true, action: 'add', patternId: 10, loadIndex: 1 })
+  assert.equal(service.store.getPattern(10)?.loads.length, 2)
+  assert.deepEqual(loadsSnapshot(service).patterns[0]?.loads[1], {
+    kind: 'nodal',
+    member: 1,
+    end: 'j',
+    components: { fx: 12_000 },
+  })
+
+  assert.equal(service.store.undo(), true, '端点必须走命令栈：Ctrl+Z 能撤销')
+  assert.equal(service.store.getPattern(10)?.loads.length, 1)
+})
+
+test('改荷载：只替换目标下标，其它条目不动', () => {
+  const service = createService()
+  loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'line', member: 1, direction: 'global-X', q: 5_000 },
+  })
+  const before = service.store.getPattern(10)?.loads ?? []
+
+  const result = loadsRequest(service, {
+    action: 'update',
+    patternId: 10,
+    loadIndex: 0,
+    load: { kind: 'line', member: 1, direction: 'local-z', q: -15_000 },
+  })
+  assert.deepEqual(result, { ok: true, action: 'update', patternId: 10, loadIndex: 0 })
+  const after = service.store.getPattern(10)?.loads ?? []
+  assert.equal(after.length, 2)
+  assert.deepEqual(after[0], { kind: 'line', member: 1, direction: 'local-z', q: -15_000 })
+  assert.deepEqual(after[1], before[1], '下标 1 不动')
+})
+
+test('删荷载：后面的条目前移，撤销恢复原数组', () => {
+  const service = createService()
+  loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'nodal', member: 1, end: 'j', components: { fx: 12_000 } },
+  })
+  const before = service.store.getPattern(10)?.loads ?? []
+
+  const result = loadsRequest(service, { action: 'remove', patternId: 10, loadIndex: 0 })
+  assert.deepEqual(result, { ok: true, action: 'remove', patternId: 10, loadIndex: 0 })
+  const after = service.store.getPattern(10)?.loads ?? []
+  assert.equal(after.length, 1)
+  assert.deepEqual(after[0], before[1], '原第 2 条前移到下标 0')
+
+  service.store.undo()
+  assert.deepEqual(service.store.getPattern(10)?.loads, before)
+})
+
+test('请求信封：action / patternId / loadIndex / load 各自带定位', () => {
+  const service = createService()
+
+  const missingAction = loadsRequest(service, { patternId: 10 })
+  assert.equal(missingAction.ok, false)
+  if (!missingAction.ok) {
+    assert.equal(missingAction.error.field, 'action')
+    assert.match(missingAction.error.message, /add \/ update \/ remove/)
+  }
+
+  const badPattern = loadsRequest(service, { action: 'add', patternId: 0, load: {} })
+  assert.equal(badPattern.ok, false)
+  if (!badPattern.ok) {
+    assert.equal(badPattern.error.field, 'patternId')
+    assert.match(badPattern.error.message, /不是正整数/)
+  }
+
+  const badIndex = loadsRequest(service, { action: 'remove', patternId: 10, loadIndex: -1 })
+  assert.equal(badIndex.ok, false)
+  if (!badIndex.ok) {
+    assert.equal(badIndex.error.field, 'loadIndex')
+    assert.match(badIndex.error.message, /非负整数/)
+  }
+
+  const missingLoad = loadsRequest(service, { action: 'add', patternId: 10 })
+  assert.equal(missingLoad.ok, false)
+  if (!missingLoad.ok) {
+    assert.equal(missingLoad.error.field, 'load')
+    assert.match(missingLoad.error.message, /缺少 load 对象/)
+  }
+
+  const notObject = loadsRequest(service, null)
+  assert.equal(notObject.ok, false)
+  if (!notObject.ok) assert.equal(notObject.error.field, 'body')
+})
+
+test('语义校验：样式不存在 / 构件不存在 / 数值非有限都翻成带 field 的 400', () => {
+  const service = createService()
+
+  const missingPattern = loadsRequest(service, {
+    action: 'add',
+    patternId: 999,
+    load: { kind: 'line', member: 1, direction: 'local-z', q: -1 },
+  })
+  assert.equal(missingPattern.ok, false)
+  if (!missingPattern.ok) {
+    assert.equal(missingPattern.error.code, 'pattern-missing')
+    assert.equal(missingPattern.error.field, 'patternId')
+    assert.match(missingPattern.error.message, /荷载样式 #999 不存在/)
+  }
+
+  const missingMember = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'line', member: 999, direction: 'local-z', q: -1 },
+  })
+  assert.equal(missingMember.ok, false)
+  if (!missingMember.ok) {
+    assert.equal(missingMember.error.code, 'load-target-missing')
+    assert.equal(missingMember.error.field, 'load.member')
+    assert.match(missingMember.error.message, /构件 #999 不存在/)
+  }
+
+  const badMagnitude = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'line', member: 1, direction: 'local-z', q: Number.NaN },
+  })
+  assert.equal(badMagnitude.ok, false)
+  if (!badMagnitude.ok) {
+    assert.equal(badMagnitude.error.field, 'load.q')
+    assert.match(badMagnitude.error.message, /q=NaN/)
+  }
+
+  const badComponent = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: {
+      kind: 'nodal',
+      member: 1,
+      end: 'i',
+      components: { fz: Number.POSITIVE_INFINITY },
+    },
+  })
+  assert.equal(badComponent.ok, false)
+  if (!badComponent.ok) {
+    assert.equal(badComponent.error.field, 'load.components.fz')
+    assert.match(badComponent.error.message, /components\.fz=Infinity/)
+  }
+
+  const badDirection = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'line', member: 1, direction: 'up', q: -1 },
+  })
+  assert.equal(badDirection.ok, false)
+  if (!badDirection.ok) {
+    assert.equal(badDirection.error.field, 'load.direction')
+    assert.match(badDirection.error.message, /direction="up"/)
+  }
+
+  const badIndex = loadsRequest(service, {
+    action: 'update',
+    patternId: 10,
+    loadIndex: 9,
+    load: { kind: 'line', member: 1, direction: 'local-z', q: -1 },
+  })
+  assert.equal(badIndex.ok, false)
+  if (!badIndex.ok) {
+    assert.equal(badIndex.error.code, 'load-index-invalid')
+    assert.equal(badIndex.error.field, 'loadIndex')
+    assert.match(badIndex.error.message, /荷载下标 9 越界（该样式有 1 条）/)
+  }
+
+  // 所有失败都不得写文档。
+  assert.equal(service.store.getPattern(10)?.loads.length, 1)
+})
+
+/* ─────────────────────────── 荷载样式 ─────────────────────────── */
+
+test('新建样式：写入 loads 并返回新 id', () => {
+  const service = createService()
+  const result = patternRequest(service, {
+    action: 'create',
+    pattern: {
+      name: '风载',
+      kind: 'wind',
+      loads: [{ kind: 'line', member: 1, direction: 'global-X', q: 8_000 }],
+    },
+  })
+  assert.deepEqual(result, { ok: true, action: 'create', patternId: 12 })
+  const pattern = service.store.getPattern(12)
+  assert.equal(pattern?.name, '风载')
+  assert.equal(pattern?.loads.length, 1)
+  assert.equal(loadsSnapshot(service).patterns.length, 2)
+})
+
+test('改样式：整条替换（名称 / 种类 / 自重系数 / 荷载），可撤销', () => {
+  const service = createService()
+  const before = service.store.getPattern(10)
+  const result = patternRequest(service, {
+    action: 'update',
+    patternId: 10,
+    pattern: {
+      name: '恒载（改）',
+      kind: 'dead',
+      selfWeightMultiplier: 1,
+      loads: [{ kind: 'nodal', member: 1, end: 'i', components: { fz: -60_000 } }],
+    },
+  })
+  assert.deepEqual(result, { ok: true, action: 'update', patternId: 10 })
+  assert.equal(service.store.getPattern(10)?.name, '恒载（改）')
+  assert.equal(service.store.getPattern(10)?.selfWeightMultiplier, 1)
+  assert.equal(service.store.getPattern(10)?.loads.length, 1)
+
+  assert.equal(service.store.undo(), true)
+  assert.deepEqual(service.store.getPattern(10), before)
+})
+
+test('删样式：仍被工况引用时拒绝并给引用数与工况名；删未被引用的可以', () => {
+  const service = createService()
+  const blocked = patternRequest(service, { action: 'remove', patternId: 10 })
+  assert.equal(blocked.ok, false)
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, 'pattern-in-use')
+    assert.equal(blocked.error.field, 'patternId')
+    assert.match(blocked.error.message, /仍被 1 个荷载工况引用：10（恒载）/)
+  }
+  assert.ok(service.store.getPattern(10), '拒绝删除后样式必须原样保留')
+
+  const created = patternRequest(service, {
+    action: 'create',
+    pattern: { name: '待删', kind: 'live', loads: [] },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const removed = patternRequest(service, { action: 'remove', patternId: created.patternId })
+  assert.deepEqual(removed, { ok: true, action: 'remove', patternId: created.patternId })
+  assert.equal(service.store.getPattern(created.patternId), undefined)
+})
+
+test('样式信封：名称 / 自重系数 / loads 形状都带 field', () => {
+  const service = createService()
+
+  const emptyName = patternRequest(service, {
+    action: 'create',
+    pattern: { name: '  ', kind: 'dead', loads: [] },
+  })
+  assert.equal(emptyName.ok, false)
+  if (!emptyName.ok) {
+    assert.equal(emptyName.error.field, 'pattern.name')
+    assert.match(emptyName.error.message, /名称必须是非空字符串/)
+  }
+
+  const badMultiplier = patternRequest(service, {
+    action: 'create',
+    pattern: { name: '自重', kind: 'dead', selfWeightMultiplier: -1, loads: [] },
+  })
+  assert.equal(badMultiplier.ok, false)
+  if (!badMultiplier.ok) {
+    assert.equal(badMultiplier.error.field, 'pattern.selfWeightMultiplier')
+  }
+
+  const badLoads = patternRequest(service, {
+    action: 'create',
+    pattern: { name: '坏样式', kind: 'dead', loads: '一条' },
+  })
+  assert.equal(badLoads.ok, false)
+  if (!badLoads.ok) {
+    assert.equal(badLoads.error.field, 'pattern.loads')
+    assert.match(badLoads.error.message, /loads 必须是数组/)
+  }
+
+  const badAction = patternRequest(service, { action: 'delete', patternId: 10 })
+  assert.equal(badAction.ok, false)
+  if (!badAction.ok) {
+    assert.equal(badAction.error.field, 'action')
+    assert.match(badAction.error.message, /create \/ update \/ remove/)
+  }
+
+  const missingPattern = patternRequest(service, {
+    action: 'update',
+    patternId: 999,
+    pattern: { name: 'x', kind: 'dead', loads: [] },
+  })
+  assert.equal(missingPattern.ok, false)
+  if (!missingPattern.ok) {
+    assert.equal(missingPattern.error.code, 'pattern-missing')
+    assert.equal(missingPattern.error.field, 'patternId')
+  }
+})
+
+test('新建样式：其中的每条荷载都走与 addLoad 相同的入口守卫（field 指到下标）', () => {
+  const service = createService()
+  const result = patternRequest(service, {
+    action: 'create',
+    pattern: {
+      name: '带坏荷载的样式',
+      kind: 'wind',
+      loads: [{ kind: 'line', member: 999, direction: 'global-X', q: 8_000 }],
+    },
+  })
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.equal(result.error.field, 'pattern.loads[0].member')
+    assert.match(result.error.message, /构件 #999 不存在/)
+  }
+  assert.equal(
+    service.store.patterns().some((candidate) => candidate.name === '带坏荷载的样式'),
+    false,
+    '逐条校验失败时不得留下半截样式',
+  )
+})
+
+/* ─────────────────────────── 工况 / 组合 ─────────────────────────── */
+
+test('新建工况：名称 + 样式引用（含系数），可撤销', () => {
+  const service = createService()
+  // 先造第二个样式，才能验证"同一工况引用多个样式"。
+  const created = patternRequest(service, {
+    action: 'create',
+    pattern: { name: '风载', kind: 'wind', loads: [{ kind: 'line', member: 1, direction: 'local-z', q: 5_000 }] },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+
+  const result = caseRequest(service, {
+    action: 'create',
+    loadCase: { name: '恒+风', patterns: [{ patternId: 10, factor: 1 }, { patternId: created.patternId, factor: 0.6 }] },
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(service.store.cases().length, 2)
+  assert.deepEqual(service.store.getCase(result.caseId)?.patterns, [
+    { patternId: 10, factor: 1 },
+    { patternId: created.patternId, factor: 0.6 },
+  ])
+
+  service.store.undo()
+  assert.equal(service.store.getCase(result.caseId), undefined)
+})
+
+test('工况：空名称 / 空引用 / 悬空样式都被拒绝，并带字段定位', () => {
+  const service = createService()
+
+  const emptyName = caseRequest(service, {
+    action: 'create',
+    loadCase: { name: ' ', patterns: [{ patternId: 10, factor: 1 }] },
+  })
+  assert.equal(emptyName.ok, false)
+  if (!emptyName.ok) assert.equal(emptyName.error.field, 'case.name')
+
+  const emptyRefs = caseRequest(service, {
+    action: 'create',
+    loadCase: { name: '空', patterns: [] },
+  })
+  assert.equal(emptyRefs.ok, false)
+  if (!emptyRefs.ok) assert.equal(emptyRefs.error.field, 'case.patterns')
+
+  // 悬空引用由 store 的 addCase 报错；端点把字段指到引用清单。
+  const missing = caseRequest(service, {
+    action: 'create',
+    loadCase: { name: '坏', patterns: [{ patternId: 999, factor: 1 }] },
+  })
+  assert.equal(missing.ok, false)
+  if (!missing.ok) {
+    assert.equal(missing.error.code, 'case-invalid')
+    assert.equal(missing.error.field, 'case.patterns')
+    assert.match(missing.error.message, /不存在的荷载样式 999/)
+  }
+
+  const badFactor = caseRequest(service, {
+    action: 'create',
+    loadCase: { name: '坏系数', patterns: [{ patternId: 10, factor: Number.NaN }] },
+  })
+  assert.equal(badFactor.ok, false)
+  if (!badFactor.ok) assert.equal(badFactor.error.field, 'case.patterns[0].factor')
+})
+
+test('删除工况：仍被组合引用时拒绝并给引用数与组合名', () => {
+  const service = createService()
+  const combination = combinationRequest(service, {
+    action: 'create',
+    combination: {
+      name: '基本组合',
+      kind: 'fundamental',
+      factors: [{ caseId: 10, factor: 1.2 }],
+    },
+  })
+  assert.equal(combination.ok, true)
+
+  const blocked = caseRequest(service, { action: 'remove', caseId: 10 })
+  assert.equal(blocked.ok, false)
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, 'case-in-use')
+    assert.equal(blocked.error.field, 'caseId')
+    assert.match(blocked.error.message, /仍被 1 个荷载组合引用/)
+  }
+
+  // 先删组合，再删工况即可；两者都走命令栈。
+  const removedCombination = combinationRequest(service, { action: 'remove', combinationId: 12 })
+  assert.deepEqual(removedCombination, { ok: true, action: 'remove', combinationId: 12 })
+  const removedCase = caseRequest(service, { action: 'remove', caseId: 10 })
+  assert.deepEqual(removedCase, { ok: true, action: 'remove', caseId: 10 })
+  assert.equal(service.store.getCase(10), undefined)
+})
+
+test('组合：新建 / 修改 / 删除都走 edit()，种类非法时带字段定位', () => {
+  const service = createService()
+  const created = combinationRequest(service, {
+    action: 'create',
+    combination: {
+      name: '标准组合',
+      kind: 'characteristic',
+      factors: [{ caseId: 10, factor: 1 }],
+    },
+  })
+  assert.deepEqual(created, { ok: true, action: 'create', combinationId: 12 })
+  assert.equal(service.store.getCombination(12)?.kind, 'characteristic')
+
+  const updated = combinationRequest(service, {
+    action: 'update',
+    combinationId: 12,
+    combination: {
+      name: '标准组合（改）',
+      kind: 'quasi-permanent',
+      factors: [{ caseId: 10, factor: 0.8 }],
+    },
+  })
+  assert.deepEqual(updated, { ok: true, action: 'update', combinationId: 12 })
+  assert.equal(service.store.getCombination(12)?.name, '标准组合（改）')
+  assert.deepEqual(service.store.getCombination(12)?.factors, [{ caseId: 10, factor: 0.8 }])
+
+  const badKind = combinationRequest(service, {
+    action: 'create',
+    combination: { name: '坏', kind: 'ultimate', factors: [{ caseId: 10, factor: 1 }] },
+  })
+  assert.equal(badKind.ok, false)
+  if (!badKind.ok) {
+    assert.equal(badKind.error.code, 'combination-invalid')
+    assert.equal(badKind.error.field, 'combination.kind')
+  }
+
+  const emptyFactors = combinationRequest(service, {
+    action: 'create',
+    combination: { name: '空', kind: 'fundamental', factors: [] },
+  })
+  assert.equal(emptyFactors.ok, false)
+  if (!emptyFactors.ok) assert.equal(emptyFactors.error.field, 'combination.factors')
+
+  const removed = combinationRequest(service, { action: 'remove', combinationId: 12 })
+  assert.deepEqual(removed, { ok: true, action: 'remove', combinationId: 12 })
+  assert.equal(service.store.getCombination(12), undefined)
+})
+
+test('改工况：请求体没带的时程荷载必须保留（不静默抹掉）', () => {
+  const service = createService()
+  // 先给工况 10 加一条时程荷载（时程分析才用；改工况名不应该丢它）。
+  service.store.updateCase(10, {
+    name: '恒载',
+    patterns: [{ patternId: 10, factor: 1 }],
+    timeSeries: [{ node: 1, dof: 2, kind: 'const', a: -1_000 }],
+  })
+  assert.equal(service.store.getCase(10)?.timeSeries?.length, 1)
+
+  const updated = caseRequest(service, {
+    action: 'update',
+    caseId: 10,
+    loadCase: { name: '恒载（改名）', patterns: [{ patternId: 10, factor: 1 }] },
+  })
+  assert.equal(updated.ok, true)
+  assert.equal(service.store.getCase(10)?.name, '恒载（改名）')
+  assert.deepEqual(service.store.getCase(10)?.timeSeries, [
+    { node: 1, dof: 2, kind: 'const', a: -1_000 },
+  ])
+})

@@ -119,6 +119,46 @@ export function toDisplaySurfaceLoad(newtonsPerSquareMetre) {
   return `${formatNumber(newtonsPerSquareMetre / 1000)} kN/m²`
 }
 
+/* ─────────────────────── 反向：界面输入 → 文档 SI ─────────────────────── */
+
+/**
+ * 解析输入框里的数值文本。
+ *
+ * 空串 / 只有空格 / `NaN` / `Infinity` / 非数字一律返回 `undefined`——对话框据此
+ * 标红并禁用提交。**不要**把非法输入折成 0：0 是一个合法的荷载（虽然无意义），
+ * 静默替换会让用户以为"输入被接受了"。
+ */
+export function parseDisplayNumber(text) {
+  if (typeof text === 'number') return isFiniteNumber(text) ? text : undefined
+  if (typeof text !== 'string' || text.trim() === '') return undefined
+  const value = Number(text)
+  return isFiniteNumber(value) ? value : undefined
+}
+
+/** 力：kN → N。非法输入返回 `undefined`（不返回 0）。 */
+export function toSIForce(kilonewtons) {
+  const value = parseDisplayNumber(kilonewtons)
+  return value === undefined ? undefined : value * 1000
+}
+
+/** 力矩：kN·m → N·m。 */
+export function toSIMoment(kilonewtonMetres) {
+  const value = parseDisplayNumber(kilonewtonMetres)
+  return value === undefined ? undefined : value * 1000
+}
+
+/** 线荷载集度：kN/m → N/m。 */
+export function toSILineLoad(kilonewtonsPerMetre) {
+  const value = parseDisplayNumber(kilonewtonsPerMetre)
+  return value === undefined ? undefined : value * 1000
+}
+
+/** 面荷载集度：kN/m² → N/m²。 */
+export function toSISurfaceLoad(kilonewtonsPerSquareMetre) {
+  const value = parseDisplayNumber(kilonewtonsPerSquareMetre)
+  return value === undefined ? undefined : value * 1000
+}
+
 /**
  * 楼层标高 / 层高：米 → 米。
  *

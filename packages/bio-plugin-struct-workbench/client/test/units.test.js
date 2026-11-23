@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import {
   formatNumber,
+  parseDisplayNumber,
   toDisplayDensity,
   toDisplayElevation,
   toDisplayForce,
@@ -13,6 +14,10 @@ import {
   toDisplayMoment,
   toDisplayRotation,
   toDisplaySurfaceLoad,
+  toSIForce,
+  toSILineLoad,
+  toSIMoment,
+  toSISurfaceLoad,
 } from '../units.js'
 
 test('长度：0.3 m 显示为 300 mm（界面层唯一换算点）', () => {
@@ -85,4 +90,30 @@ test('formatNumber：大数/小数用指数、常规区间的整数不带小数�
   assert.equal(formatNumber(1234567), '1.23457e6')
   assert.equal(formatNumber(0.0001234567), '1.23457e-4')
   assert.equal(formatNumber(0), '0')
+})
+
+/* ─────────────────── 反向换算：界面输入 → 文档 SI ─────────────────── */
+
+test('toSIForce / toSILineLoad / toSISurfaceLoad / toSIMoment：kN 系列 → N 系列', () => {
+  assert.equal(toSIForce('-10'), -10_000)
+  assert.equal(toSILineLoad('-10'), -10_000)
+  assert.equal(toSISurfaceLoad('2.5'), 2_500)
+  assert.equal(toSIMoment('30'), 30_000)
+  // 数值本身（已转过）也接受：对话框读 input.value 是字符串，测试/桥接可能给数字。
+  assert.equal(toSIForce(10), 10_000)
+})
+
+test('反向换算：空串 / NaN / Infinity / 非数一律 undefined，不折成 0', () => {
+  for (const bad of ['', '   ', 'abc', 'NaN', 'Infinity', '-Infinity', Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(parseDisplayNumber(bad), undefined, `${String(bad)} 不是可提交的数值`)
+    assert.equal(toSIForce(bad), undefined)
+  }
+  assert.equal(parseDisplayNumber('0'), 0)
+  assert.equal(toSIForce('0'), 0)
+})
+
+test('反向换算与显示换算互逆（同一份口径，不各写一套）', () => {
+  assert.equal(toSIForce(toDisplayForce(12_000).replace(' kN', '')), 12_000)
+  assert.equal(toSILineLoad(toDisplayLineLoad(-30_000).replace(' kN/m', '')), -30_000)
+  assert.equal(toSISurfaceLoad(toDisplaySurfaceLoad(2_000).replace(' kN/m²', '')), 2_000)
 })
