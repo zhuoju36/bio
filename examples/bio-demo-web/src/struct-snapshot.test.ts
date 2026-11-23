@@ -232,6 +232,44 @@ test('快照：documentIssues 读不到时为 undefined，不冒充"文档没问
   assert.equal(snapshot.document?.name, '门式刚架', '问题清单读不到不影响文档本身')
 })
 
+test('快照：memberToElements 是构件 id → 单元 id 列表，JSON 安全', () => {
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({ document: () => portalFrameDocument() }),
+  )
+
+  // 门式刚架 4 根构件各一个常截面单元；单元 id 与派生顺序一致（1–4）。
+  assert.deepEqual(snapshot.memberToElements, { '1': [1], '2': [2], '3': [3], '4': [4] })
+  // 普通对象 + 普通数组：Map 过不了 JSON。
+  assertJsonSafe(snapshot)
+  assert.deepEqual(throughJson(snapshot).memberToElements, snapshot.memberToElements)
+})
+
+test('快照：memberToElements 读不到时为 undefined（没有文档 / 禁止分析），不造空映射', () => {
+  // 尚未打开文档：`document()` 抛错。
+  const noDocument = buildStructSnapshot(fakeAnalysisService())
+  assert.equal('memberToElements' in noDocument, false, '没有文档时不能编造映射')
+
+  // editable 打开（analysisBlocked=true）：分析入口全被拦，映射同样不可信。
+  const blocked = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      analysisBlocked: () => true,
+    }),
+  )
+  assert.equal(blocked.memberToElements, undefined)
+})
+
+test('快照：memberToElements 派生失败时为 undefined（不把半截映射当结果）', () => {
+  // 有文档、可分析，但引用了不存在的截面 → 派生显式失败。
+  const broken = {
+    ...portalFrameDocument(),
+    members: portalFrameDocument().members.map((member) => ({ ...member, sectionId: 999 })),
+  }
+  const snapshot = buildStructSnapshot(fakeAnalysisService({ document: () => broken }))
+
+  assert.equal(snapshot.memberToElements, undefined)
+})
+
 test('序列化：Float64Array → 普通数组，JSON 往返逐值不变，且不含任何二进制视图', () => {
   const snapshot = buildStructSnapshot(
     fakeAnalysisService({

@@ -17,6 +17,7 @@
  * | 客户端要的 | 浏览器里的来源 |
  * |---|---|
  * | `document()` / `result()` / `stale` / `analysisBlocked` / `checkSpecs()` / `runChecks()` | `GET /api/struct/state`（快照） |
+ * | `documentIssues()` / `memberToElements()` | 同一份快照的对应字段（`undefined` = 读不到，**不是**空值） |
  * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
  *
  * `analysisBlocked` 是**打开时判定的分析禁令**（工作台在 `open(document, {mode})`
@@ -232,6 +233,48 @@ export function createStructWorkbenchSource(options) {
     return requireSnapshot().run ?? undefined
   }
 
+  /**
+   * 当前文档的问题清单（**展示口径**，与 `analysisBlocked` 的打开口径不同）。
+   *
+   * @returns {unknown[] | undefined} 数组 = 校验过的问题；`undefined` = 读不到。
+   *   **不补空数组**：空数组的语义是"校验过、没有问题"，把它当成"读不到"的
+   *   默认值会让界面把"不知道"显示成绿色的"OK"。
+   */
+  function documentIssues() {
+    if (loadError !== null || snapshot === null) return undefined
+    return snapshot.documentIssues
+  }
+
+  /**
+   * 构件 id → 派生出的单元 id 列表（与 `DerivationResult.memberToElements` 同义）。
+   *
+   * 快照里是普通对象（Map 过不了 JSON），这里还原成 `Map<number, number[]>`：
+   * 面板按构件 id 查表，数字键比字符串键少一处 `String(id)` 的隐式转换。
+   *
+   * @returns {Map<number, number[]> | undefined} `undefined` = 快照里没有这个字段
+   *   （旧宿主 / 文档禁止分析 / 派生失败），**不造空 Map**：空映射会被显示成
+   *   "每个构件都没有单元"，与"这份文档没有构件"是两件事。
+   */
+  function memberToElements() {
+    if (loadError !== null || snapshot === null) return undefined
+    const record = snapshot.memberToElements
+    if (record === null || typeof record !== 'object' || Array.isArray(record)) return undefined
+    const entries = Object.entries(record)
+    const map = new Map()
+    for (const [key, elementIds] of entries) {
+      const memberId = Number(key)
+      if (!Number.isInteger(memberId) || !Array.isArray(elementIds)) continue
+      // 只保留数字单元 id：形状不对的条目丢**这一条**，不让整个映射变成假数据。
+      map.set(
+        memberId,
+        elementIds.filter((elementId) => Number.isInteger(elementId)),
+      )
+    }
+    // 有条目却一条都解析不出来：说明数据形状坏了，按"读不到"处理。
+    if (entries.length > 0 && map.size === 0) return undefined
+    return map
+  }
+
   function checkSpecs() {
     return requireSnapshot().checkSpecs ?? []
   }
@@ -277,6 +320,8 @@ export function createStructWorkbenchSource(options) {
   return {
     document,
     result,
+    documentIssues,
+    memberToElements,
     checkSpecs,
     runChecks,
     on,

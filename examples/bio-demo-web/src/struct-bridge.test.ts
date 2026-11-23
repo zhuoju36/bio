@@ -233,3 +233,52 @@ test('store：读 analysisBlocked 抛错 → 按 true 处理（版本错配不�
   })
   assert.equal(store.analysisBlocked, true)
 })
+
+/* ───────────── 快照通道：documentIssues / memberToElements ───────────── */
+
+test('桥/快照：documentIssues 原样暴露；读不到 → undefined（不补空数组）', async () => {
+  const issues = [{ code: 'material-E-invalid', message: 'E 为负', severity: 'error' }]
+  const { source } = createBridge(async () => snapshotWith({ documentIssues: issues }))
+  await source.ready()
+  assert.deepEqual(source.documentIssues(), issues)
+
+  const snapshot = snapshotWith()
+  delete snapshot['documentIssues']
+  const missing = createBridge(async () => snapshot)
+  await missing.source.ready()
+  // 空数组的语义是"校验过、没有问题"；缺字段是"不知道"，界面不能显示成 OK。
+  assert.equal(missing.source.documentIssues(), undefined)
+})
+
+test('桥/快照：memberToElements 还原为 Map<number, number[]>；缺字段/坏形状 → undefined', async () => {
+  const { source } = createBridge(async () =>
+    snapshotWith({ memberToElements: { '1': [1, 2], '2': [3] } }),
+  )
+  await source.ready()
+  const map = source.memberToElements()
+  assert.ok(map instanceof Map, '面板按 Map 查表：数字键省一次 String(id) 转换')
+  assert.deepEqual([...map], [
+    [1, [1, 2]],
+    [2, [3]],
+  ])
+
+  const snapshot = snapshotWith()
+  delete snapshot['memberToElements']
+  const missing = createBridge(async () => snapshot)
+  await missing.source.ready()
+  // 空 Map 会被显示成"每个构件都没有单元"，与"读不到"是两件事。
+  assert.equal(missing.source.memberToElements(), undefined)
+
+  const malformed = createBridge(async () => snapshotWith({ memberToElements: { oops: ['x'] } }))
+  await malformed.source.ready()
+  assert.equal(malformed.source.memberToElements(), undefined, '一条都解析不出来时按读不到处理')
+})
+
+test('桥/快照：读取失败后两个新方法都返回 undefined（不拿旧快照冒充）', async () => {
+  const { source } = createBridge(async () => {
+    throw new Error('HTTP 500')
+  })
+  await assert.rejects(source.ready())
+  assert.equal(source.documentIssues(), undefined)
+  assert.equal(source.memberToElements(), undefined)
+})

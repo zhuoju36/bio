@@ -39,6 +39,7 @@ import type {
   SkippedCombination,
   StructAnalysisService,
 } from '@zhuoju36/bio-plugin-struct-workbench'
+import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import { serializeDocumentIssues } from './struct-events.ts'
 
@@ -118,6 +119,19 @@ export interface StructSnapshot {
   readonly run: SerializedAnalysisRun | undefined
   /** 读结果失败的原因；`null` = 没有失败。 */
   readonly resultError: string | null
+  /**
+   * 构件 id → 派生出的单元 id 列表（与 `DerivationResult.memberToElements` 同义）。
+   *
+   * 面板的"状态"列与端力列要按**构件**找它的单元，而 `AnalysisModel` 里没有
+   * 反向索引（单元只带结点 / 截面，不带构件 id）。所以由宿主派生一次拍成
+   * 普通对象（Map 过不了 JSON）。
+   *
+   * `undefined` = **读不到**（尚未打开文档 / 文档禁止分析 / 派生失败），
+   * **不是空对象**：空对象会被界面显示成"每个构件都没有单元"，与"文档没有
+   * 构件"混为一谈。load-only 虚面本来就不派生单元，因此它的 id 不在表里——
+   * 这是派生契约的一部分，面板据此显示 `—`。
+   */
+  readonly memberToElements?: Readonly<Record<string, readonly number[]>>
   /** 结果是否过期。过期时 `run` 一定为 `undefined`。 */
   readonly stale: boolean
   /** 已登记的验算规格（元数据）；`undefined` = 读不到。 */
@@ -228,6 +242,30 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
     analysisBlocked = true
   }
 
+  /**
+   * 构件 → 单元的映射：**展示投影**，不影响任何求解决策。
+   *
+   * 只在"有文档且可分析"时派生；读不到一律 `undefined`（不补空对象）。
+   * 派生是纯函数，这里每次快照多算一次：`/api/struct/state` 只在首屏与
+   * 文档/结果变更时读，不做轮询，示例模型也因此没有必要引入缓存失效判定——
+   * 一份"看起来有映射但已经过期"的表比"没有"更危险。
+   */
+  let memberToElements: Readonly<Record<string, readonly number[]>> | undefined
+  if (document !== null && !analysisBlocked) {
+    try {
+      const derived = StructModelStore.from(document).derive()
+      memberToElements = Object.fromEntries(
+        [...derived.memberToElements].map(([memberId, elementIds]) => [
+          String(memberId),
+          [...elementIds],
+        ]),
+      )
+    } catch {
+      // 文档能打开但当前不可派生（例如刚被编辑成缺厚度）：如实给 undefined。
+      memberToElements = undefined
+    }
+  }
+
   let run: SerializedAnalysisRun | undefined
   let resultError: string | null = null
   let rawRun: AnalysisRun | undefined
@@ -286,6 +324,7 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
     documentError,
     documentIssues,
     analysisBlocked,
+    ...(memberToElements === undefined ? {} : { memberToElements }),
     run,
     resultError,
     stale,
