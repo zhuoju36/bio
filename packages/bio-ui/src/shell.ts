@@ -190,13 +190,17 @@ export function createShell(options: ShellOptions): Shell {
 
   const shellEl = h('div', 'bio-shell')
 
-  // ── 左栏（平台所有：标题/工作区/设置 + 插件面板） ──────────────
+  // ── 左栏（平台所有：工作区/设置 + 插件面板） ──────────────────
+  //
+  // 品牌字标（`options.title`）已移到功能区选项卡条的最左侧（Office 那种
+  // "产品名 + 选项卡"排法），副标题也不再显示（只留作 tooltip）。左栏顶部
+  // 因此只剩工作区选择器 + 设置/收起按钮，省下的高度归结构树。
   const leftRoot = h('aside', 'bio-slot bio-slot-left')
   leftRoot.dataset['slot'] = 'left'
 
-  const railHeader = h('header', 'bio-rail-header')
-  const railTitleRow = h('div', 'bio-rail-title-row')
-  const titleEl = h('h1', 'bio-rail-title', options.title ?? 'bio')
+  const railTop = h('div', 'bio-rail-top')
+  const workspaceSelect = h('select', 'bio-workspace-select')
+  workspaceSelect.addEventListener('change', () => selectWorkspace(workspaceSelect.value))
   const railActions = h('div', 'bio-rail-actions')
   const settingsButton = h('button', 'bio-icon-button', '⚙')
   settingsButton.type = 'button'
@@ -207,18 +211,11 @@ export function createShell(options: ShellOptions): Shell {
   leftCollapseButton.title = `收起左栏（${SHORTCUT_LABELS.left}）`
   leftCollapseButton.addEventListener('click', () => toggleCollapsed('left'))
   railActions.append(settingsButton, leftCollapseButton)
-  railTitleRow.append(titleEl, railActions)
-  const subtitleEl = h('p', 'bio-rail-subtitle', options.subtitle ?? '')
-  railHeader.append(railTitleRow, subtitleEl)
-
-  const workspaceRow = h('div', 'bio-rail-workspace')
-  const workspaceSelect = h('select', 'bio-workspace-select')
-  workspaceSelect.addEventListener('change', () => selectWorkspace(workspaceSelect.value))
-  workspaceRow.append(workspaceSelect)
+  railTop.append(workspaceSelect, railActions)
 
   const leftActivity = h('nav', 'bio-left-activity')
   const leftBody = h('div', 'bio-slot-body')
-  leftRoot.append(railHeader, workspaceRow, leftActivity, leftBody)
+  leftRoot.append(railTop, leftActivity, leftBody)
 
   // ── 其它槽位 ────────────────────────────────────────────────
   /**
@@ -263,9 +260,15 @@ export function createShell(options: ShellOptions): Shell {
     const actions = h('div', 'bio-slot-actions')
     header.append(tabs, actions)
     const body = h('div', 'bio-slot-body')
-    slotRoot.append(header, body)
+    // 底栏不画外壳的标题行：底栏面板自己已经有「构件表/结果表/校验问题/消息」
+    // 四个标签，再叠一层外壳标签就是两层标签。header 元素仍创建并保留在
+    // SlotState 里（折叠/渲染逻辑不区分槽位），只是不挂进 DOM。
+    // 底栏仍然可折叠：F10 与状态栏的「底栏」开关都不依赖这个标题行。
+    if (id === 'bottom') slotRoot.append(body)
+    else slotRoot.append(header, body)
 
-    if (id === 'right' || id === 'bottom') {
+    // 折叠按钮只在右栏标题行里给：底栏没有标题行，左栏有平台顶行自己的按钮。
+    if (id === 'right') {
       const collapseButton = h('button', 'bio-icon-button', '−')
       collapseButton.type = 'button'
       const slotId: ResizableSlotId = id
@@ -295,7 +298,7 @@ export function createShell(options: ShellOptions): Shell {
     id: 'left',
     layout: slotLayouts.left,
     root: leftRoot,
-    header: railHeader,
+    header: railTop,
     tabs: leftActivity,
     body: leftBody,
     panels: [],
@@ -354,8 +357,27 @@ export function createShell(options: ShellOptions): Shell {
   const rightSplitter = makeSplitter('right')
   const bottomSplitter = makeSplitter('bottom')
 
+  // ── 三列骨架（左列 / 中列 / 右列） ─────────────────────────────
+  //
+  // 左/右栏要**从功能区下沿通到状态栏上沿**，所以它们不能只是主槽位行里的
+  // 兄弟节点：每列把"槽位 + 自己的分隔条"包成一个通高列，画布/底栏/AI 条
+  // 收进中间列。左右列与中列同处一行（`.bio-work-row`），Ribbon 与状态栏
+  // 仍是通宽的行——夹在中间的这一行才是三栏。
+  //
+  // 这样左/右栏折叠时整列消失（不留空条），中间列拿到全宽。
+  //
+  // 分隔条跟随所属列，而不是留在中间列的左右边缘：拖动的语义（写哪个槽位的
+  // 尺寸）由 `makeSplitter` 的 slotId 决定，与它在 DOM 里挂在哪个列无关；
+  // 放在列里，折叠时它会跟着列一起消失，不需要单独再藏一次。
+  const leftColumn = h('div', 'bio-col is-left')
+  const rightColumn = h('div', 'bio-col is-right')
+  const centerColumn = h('div', 'bio-center')
+  leftColumn.append(leftRoot, leftSplitter)
+  rightColumn.append(rightSplitter, slots.right.root)
+
+  // 主槽位行只剩画布：画布不再和左右栏共享一行，它的高度由中列 flex 分配。
   const mainRow = h('div', 'bio-main-row')
-  mainRow.append(leftRoot, leftSplitter, slots.main.root, rightSplitter, slots.right.root)
+  mainRow.append(slots.main.root)
 
   // ── AI 条（外壳画 ✦ 和容器，输入框/上下文 chip 由 AI 插件渲染） ──
   const aiRoot = slots.ai.root
@@ -392,29 +414,44 @@ export function createShell(options: ShellOptions): Shell {
     }, 2600)
   }
 
-  // ── 功能区（整宽一行，位于主槽位之上） ────────────────────────
+  // ── 功能区（通宽，三栏之上） ──────────────────────────────────
   //
-  // `.bio-shell` 是**纵向 flex**（不是 grid）：功能区作为第一个 flex 子项
-  // 由自身高度占位（`flex: 0 0 auto`），主槽位行 `flex: 1 1 auto`，画布高度
-  // 因此自动扣掉功能区的高度——不用绝对定位盖住画布，拾取/拖拽都不会被遮。
-  // 选项卡与折叠状态写进同一个布局持久化对象（bio-ui.layout.v1）。
+  // `.bio-shell` 是**纵向 flex**：功能区是第一个子项（由自身 118 / 折叠 28px
+  // 高度占位），三栏行 `flex: 1 1 auto`，状态栏是最后一行。三栏的高度因此
+  // 自动是"功能区下沿到状态栏上沿"——不用绝对定位，也不会叠在画布上。
+  //
+  // 通宽后功能区通常不再溢出；窄屏时内容区仍横向滚动（`ribbon.ts` 的
+  // `.bio-scroll-x`），不换行、不改高度。选项卡与折叠状态写进同一个布局
+  // 持久化对象（bio-ui.layout.v1）。
+  //
+  // `options.title` 现在画在功能区选项卡条最左侧（品牌字标）；没传 title 的
+  // 宿主不显示占位块。副标题不占版面，只作为字标的 tooltip 保留语义。
+  const brandLabel = (options.title ?? '').trim()
+  const brandSubtitle = (options.subtitle ?? '').trim()
   const ribbon = createRibbon({
     doc,
     tabs: PLATFORM_RIBBON_TABS,
     ...(layout.state.ribbon.tab !== '' ? { defaultTab: layout.state.ribbon.tab } : {}),
     collapsed: layout.state.ribbon.collapsed,
+    ...(brandLabel !== ''
+      ? { brand: { label: brandLabel, ...(brandSubtitle !== '' ? { title: brandSubtitle } : {}) } }
+      : {}),
     notify: (message) => notify(message),
     onStateChange: (state) => layout.setRibbonState(state),
   })
 
-  shellEl.append(
-    ribbon.root,
-    mainRow,
-    bottomSplitter,
-    slots.bottom.root,
-    aiRoot,
-    statusBar,
-  )
+  // 外壳的三行：通宽功能区 → 三栏工作行 → 通宽状态栏。
+  const ribbonHost = h('div', 'bio-ribbon-host')
+  ribbonHost.append(ribbon.root)
+  const statusHost = h('div', 'bio-status-host')
+  statusHost.append(statusBar)
+
+  // 中列顺序即视觉顺序：画布 → 底栏分隔条 → 底栏 → AI 条（状态栏在列外）。
+  centerColumn.append(mainRow, bottomSplitter, slots.bottom.root, aiRoot)
+
+  const workRow = h('div', 'bio-work-row')
+  workRow.append(leftColumn, centerColumn, rightColumn)
+  shellEl.append(ribbonHost, workRow, statusHost)
   root.append(shellEl)
 
   // ── 设置抽屉 ────────────────────────────────────────────────
@@ -466,10 +503,11 @@ export function createShell(options: ShellOptions): Shell {
       option.value = ''
       workspaceSelect.append(option)
       workspaceSelect.disabled = true
-      workspaceRow.style.display = 'none'
+      // 只藏下拉，不藏整个顶行：设置/收起按钮不能跟着没工作区一起消失
+      workspaceSelect.style.display = 'none'
       return
     }
-    workspaceRow.style.display = ''
+    workspaceSelect.style.display = ''
     workspaceSelect.disabled = false
     for (const workspace of workspaces) {
       const option = h('option', '', workspace.name)
@@ -516,10 +554,28 @@ export function createShell(options: ShellOptions): Shell {
     return !layout.state.collapsed[slotId]
   }
 
+  /**
+   * 通高列的显隐。
+   *
+   * 同时写类与行内样式：类负责样式表存在时的显示规则；行内 `display:none`
+   * 与 `width:0` 保证即使样式表没加载（或测试替身不做样式计算）也**不占位**。
+   * "折叠后中间列拿到全宽"不能依赖某一条 CSS 恰好生效。
+   *
+   * 槽位自己的 `is-hidden` 仍然照旧维护——那是面板契约的一部分（插件与既有
+   * 测试都按它判断槽位可见性），列只是个通高包装。
+   */
+  const setColumnVisible = (column: HTMLElement, visible: boolean): void => {
+    column.classList.toggle('is-hidden', !visible)
+    column.style.display = visible ? '' : 'none'
+    column.style.width = visible ? '' : '0px'
+  }
+
   const applyVisibility = (): void => {
     for (const slotId of SLOT_IDS) {
       slots[slotId].root.classList.toggle('is-hidden', !slotVisible(slotId))
     }
+    setColumnVisible(leftColumn, slotVisible('left'))
+    setColumnVisible(rightColumn, slotVisible('right'))
     leftSplitter.classList.toggle('is-hidden', !slotVisible('left'))
     rightSplitter.classList.toggle('is-hidden', !slotVisible('right'))
     bottomSplitter.classList.toggle('is-hidden', !slotVisible('bottom'))
@@ -536,8 +592,14 @@ export function createShell(options: ShellOptions): Shell {
 
   const applyLayout = (): void => {
     // 功能区（ribbon）**不进** CSS 变量、也不靠绝对定位：它是 `.bio-shell` 的
-    // 第一个纵向 flex 子项，由自身 118/28px 高度占位，主槽位行 `flex: 1` 自动
-    // 让出高度。所以这里只写栏宽/底栏高，画布高度天然扣掉了功能区。
+    // 第一个纵向 flex 子项，由自身 118/28px 高度占位；三栏行 `flex: 1` 自动
+    // 让出高度，状态栏吃掉最后 26px。所以这里只写栏宽/底栏高：
+    //
+    //  - `--bio-left-width` / `--bio-right-width` 是**槽位内容宽**（列宽 = 它 + 3px
+    //    分隔条），语义与左右栏还在主槽位行里时一致；
+    //  - `--bio-bottom-height` 仍由底栏槽位自己消费（它在中间列里）。
+    //
+    // 列的显隐走 `applyVisibility`（折叠时整列归零，不留空条）。
     shellEl.style.setProperty('--bio-left-width', `${layout.state.left}px`)
     shellEl.style.setProperty('--bio-right-width', `${layout.state.right}px`)
     shellEl.style.setProperty('--bio-bottom-height', `${layout.state.bottom}px`)
@@ -936,6 +998,13 @@ export function createShell(options: ShellOptions): Shell {
     // ai 槽只有 38px：外壳不画标签栏，输入框/上下文 chip 由 AI 面板自己渲染
     if (slot.id === 'ai') {
       slot.header.style.display = 'none'
+      return
+    }
+    // 底栏外壳标题行不挂进 DOM（面板自带四标签），所以也不为它建不可见的
+    // 标签按钮；槽位仍可折叠（F10 / 状态栏开关），面板的 flash() 退化为无操作。
+    if (slot.id === 'bottom') {
+      slot.tabs.textContent = ''
+      slot.tabButtons.clear()
       return
     }
     slot.tabs.textContent = ''

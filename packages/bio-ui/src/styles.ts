@@ -45,13 +45,80 @@ export const SHELL_STYLES = `
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  overflow: hidden;
 }
 
-/* ── 三栏 + 底部 + AI + 状态（外层是纵向 flex） ─────────────
+/* ── 三行：通宽功能区 / 三栏工作行 / 通宽状态栏 ───────────────
  *
- * 用 flex 而不是 grid-template-areas：槽位可以隐藏（左栏没有面板时不留空条），
- * flex 下 display:none 的栏自然不再占位，不需要在网格模板里补 0 宽度。
+ * 左/右栏**从功能区下沿通到状态栏上沿**：功能区与状态栏是通宽的行，夹在
+ * 中间的工作行才是三列。用 flex 而不是 grid-template-areas：槽位可以隐藏
+ * （左栏没有面板时不留空条），flex 下 display:none 的列自然不再占位，
+ * 不需要在网格模板里补 0 宽度。
  */
+
+.bio-ribbon-host,
+.bio-status-host {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.bio-work-row {
+  display: flex;
+  flex-direction: row;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 列宽 = 槽位内容宽（CSS 变量）+ 3px 分隔条。变量语义与"左右栏还在主槽位
+ * 行里"时完全一致：「--bio-left-width」 仍然是左栏内容宽度，不是列宽。
+ */
+
+.bio-col {
+  display: flex;
+  flex-direction: row;
+  flex: 0 0 auto;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.bio-col.is-left {
+  flex: 0 0 calc(var(--bio-left-width, 248px) + 3px);
+  width: calc(var(--bio-left-width, 248px) + 3px);
+}
+
+.bio-col.is-right {
+  flex: 0 0 calc(var(--bio-right-width, 312px) + 3px);
+  width: calc(var(--bio-right-width, 312px) + 3px);
+}
+
+/* 折叠（或没有面板）时整列消失：不留一条只有分隔条的空白带 */
+.bio-col.is-hidden {
+  display: none;
+  width: 0;
+}
+
+/* 列里的槽位吃满剩余宽度（列宽已扣掉分隔条）；槽位自身仍是纵向 flex */
+.bio-col > .bio-slot {
+  flex: 1 1 auto;
+  width: auto;
+  height: 100%;
+}
+
+.bio-center {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  /* AI 抽屉/提案卡以中列为锚（见下方 「.bio-center .bio-ai-*」）；overflow
+   * 让它们被裁在中列里，不会横跨左右栏 */
+  position: relative;
+  overflow: hidden;
+}
 
 .bio-main-row {
   display: flex;
@@ -73,9 +140,9 @@ export const SHELL_STYLES = `
   display: none;
 }
 
+/* 左/右栏的宽度由所属通高列给（「.bio-col.is-left/right」），槽位只负责边框：
+ * 如果这里再写 flex-basis，列宽与槽位宽会互相抢，折叠/拖动时容易差 3px。 */
 .bio-slot-left {
-  flex: 0 0 var(--bio-left-width, 248px);
-  width: var(--bio-left-width, 248px);
   border-right: 1px solid var(--bio-line);
 }
 
@@ -85,8 +152,6 @@ export const SHELL_STYLES = `
 }
 
 .bio-slot-right {
-  flex: 0 0 var(--bio-right-width, 312px);
-  width: var(--bio-right-width, 312px);
   border-left: 1px solid var(--bio-line);
 }
 
@@ -133,6 +198,51 @@ export const SHELL_STYLES = `
 .bio-ai-placeholder {
   color: var(--bio-muted);
   font-size: 13px;
+}
+
+/* ── AI 浮层（会话抽屉 / 提案卡）：按**中列**锚定 ────────────────
+ *
+ * AI 面板（不归外壳所有）给这两块写的是 「position: fixed」：它按整个窗口底部
+ * 定位，会横跨左/右栏。左右栏通高之后这不再成立——浮层必须只属于中间列。
+ *
+ * 外壳**不改插件代码**，只改锚定方式（CSS 类名约定）：
+ *
+ *  1. 把 ai 槽位的 body 改回 「position: static」。于是绝对定位的浮层以
+ *     「.bio-center」（「position: relative」）为包含块；
+ *  2. CSS 规定 「overflow: hidden」 的裁剪**不作用于**包含块在裁剪元素之外的
+ *     子孙——浮层的包含块是中列，所以它能正常画出 38px 的 ai 条，不会像普通
+ *     子元素那样被 「.bio-slot-ai」 裁掉；
+ *  3. 「bottom: 38px」 = 中列里 AI 条的高度（状态栏现在是通宽的第三行，
+ *     不在中列内部）；插件原来的 64px 是"AI 条 + 状态栏"，减掉状态栏正好
+ *     是 38px，浮层仍然贴在 AI 条上沿；
+ *  4. 宽度从窗口的 「100vw」 换成相对中列的 「min(760px, 100%)」，水平居中；
+ *     「left/right: 0」 保证锚定盒不越出中列（左右栏不会被压住）。
+ *
+ * 插件若被装进没有 「.bio-center」 的宿主，这些选择器不命中，它仍是原来的
+ * 「position: fixed」——插件单独使用时的行为不变。
+ */
+
+.bio-slot-ai,
+.bio-slot-ai > .bio-slot-body {
+  position: static;
+}
+
+.bio-center .bio-ai-drawer {
+  position: absolute;
+  /* 锚定盒仍占满中列（不越界到左右栏），抽屉本体封顶 760px 并水平居中 */
+  left: 0;
+  right: 0;
+  width: min(760px, 100%);
+  margin: 0 auto;
+  bottom: 38px;
+}
+
+.bio-center .bio-ai-proposal {
+  position: absolute;
+  left: 50%;
+  bottom: 38px;
+  transform: translateX(-50%);
+  width: min(760px, calc(100% - 24px));
 }
 
 .bio-ai-input {
@@ -197,46 +307,30 @@ export const SHELL_STYLES = `
   cursor: row-resize;
 }
 
-/* ── 左栏（平台所有：标题/工作区/设置 + 插件面板） ─────────── */
+/* ── 左栏（平台所有：工作区/设置 + 插件面板） ───────────────
+ *
+ * 左栏顶部只有工作区选择器 + 设置/收起按钮：品牌字标在功能区选项卡条
+ * （见 「ribbon.ts」 的 「.bio-shell-ribbon-brand」），副标题只做 tooltip。
+ * 省下的约 56px 高度全部归结构树。
+ */
 
-.bio-rail-header {
+.bio-rail-top {
   flex: none;
-  padding: 9px 10px 5px;
-}
-
-.bio-rail-title-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.bio-rail-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  color: var(--bio-accent);
-}
-
-.bio-rail-subtitle {
-  margin: 2px 0 0;
-  font-size: 11px;
-  color: var(--bio-muted);
+  gap: 6px;
+  padding: 8px 10px;
 }
 
 .bio-rail-actions {
   display: flex;
+  flex: none;
   gap: 2px;
 }
 
-.bio-rail-workspace {
-  flex: none;
-  padding: 0 10px 8px;
-}
-
 .bio-workspace-select {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 4px 7px;
   border: 1px solid var(--bio-line);
   border-radius: 5px;
@@ -616,6 +710,20 @@ export const SHELL_STYLES = `
 }
 
 /* ── 表格（底栏面板复用；行高 26px、数字等宽） ───────────── */
+
+/*
+ * 列宽下限：底栏是 13 列（构件/结果表），中间列变窄后按百分比会被压到
+ * 30–40px，标题与数值都被省略号吃掉。面板给的 「<col style="width:x%">」
+ * 保留相对比例，这里只加一个下限——固定布局表格的最小宽度会把每列的
+ * min-width 计进去，容器随即出现横向滚动。
+ *
+ * 为什么下限写在外壳而不是面板里：列宽是"宿主给的宽度不够时怎么办"的
+ * 问题，和 「.bio-table」 的 26px 行高一样属于外壳表格约定；面板只描述
+ * "这一列相对多宽"。行高完全不受影响（min-width 不碰高度）。
+ */
+.bio-table col {
+  min-width: 90px;
+}
 
 .bio-num {
   font-variant-numeric: tabular-nums;

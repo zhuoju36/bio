@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { LAYOUT_STORAGE_KEY, createMemoryLayoutStore } from './layout.ts'
 import type { ShellLayoutStore } from './layout.ts'
 import { createShell } from './shell.ts'
+import { SHELL_STYLES } from './styles.ts'
 import type { PanelContext, Shell, SlotId, SlotLayout } from './types.ts'
 
 /**
@@ -16,6 +17,7 @@ import type { PanelContext, Shell, SlotId, SlotLayout } from './types.ts'
  */
 class StubStyle {
   display = ''
+  width = ''
   private readonly properties = new Map<string, string>()
 
   setProperty(name: string, value: string): void {
@@ -292,6 +294,7 @@ function createHarness(
   options: {
     store?: ShellLayoutStore
     title?: string
+    subtitle?: string
     slotLayout?: Partial<Record<SlotId, SlotLayout>>
   } = {},
 ): Harness {
@@ -302,6 +305,7 @@ function createHarness(
     root: root as unknown as HTMLElement,
     layoutStore: store,
     title: options.title ?? 'bio',
+    ...(options.subtitle !== undefined ? { subtitle: options.subtitle } : {}),
     ...(options.slotLayout !== undefined ? { slotLayout: options.slotLayout } : {}),
   })
   return { doc, root, shell, store }
@@ -1313,23 +1317,220 @@ test('AI 槽：body 带上 .bio-ai-body（styles.ts 里的类名不悬空）', (
 
 // ── 功能区（Ribbon） ──────────────────────────────────────────
 
-test('功能区：整宽一行位于主槽位之上，默认七个选项卡', () => {
-  const { root, shell } = createHarness()
+// ── 外壳结构（通宽功能区 / 三栏工作行 / 通宽状态栏） ──────────
+//
+// 布局契约：功能区与状态栏是**通宽的行**，夹在中间的工作行才是三列；左/右栏
+// 从功能区下沿通到状态栏上沿。下面的断言钉住"谁在谁里面"，不依赖样式计算。
+
+/** 某个元素下按类名筛选后的直接子元素。 */
+function directChildren(element: StubElement, className: string): StubElement[] {
+  return element.childNodes.filter(
+    (child): child is StubElement =>
+      child instanceof StubElement && child.classList.contains(className),
+  )
+}
+
+test('结构：.bio-shell 直接子节点是「通宽功能区 / 三栏工作行 / 通宽状态栏」三行', () => {
+  const { root } = createHarness()
   const shellEl = byClassOne(root, 'bio-shell')
   assert.ok(shellEl !== undefined)
 
-  const ribbon = byClassOne(root, 'bio-shell-ribbon')
-  assert.ok(ribbon !== undefined, '外壳要创建功能区')
-  assert.equal(shellEl.childNodes[0], ribbon, '功能区必须是 .bio-shell 的第一行')
-  const mainRow = byClassOne(root, 'bio-main-row')
-  assert.ok(mainRow !== undefined)
-  assert.equal(shellEl.childNodes[1], mainRow, '主槽位行紧随功能区（flex 下自动扣高，不叠放）')
-  assert.equal(shell.ribbon.root, ribbon as unknown as HTMLElement)
+  const children = shellEl.childNodes.filter(
+    (child): child is StubElement => child instanceof StubElement,
+  )
+  assert.equal(children.length, 3, '.bio-shell 只有三行，三栏不能直接挂在外壳上')
+  assert.equal(children[0]!.classList.contains('bio-ribbon-host'), true, '第一行是功能区宿主')
+  assert.equal(children[1]!.classList.contains('bio-work-row'), true, '第二行是三栏工作行')
+  assert.equal(children[2]!.classList.contains('bio-status-host'), true, '第三行是状态栏宿主')
+})
 
+test('结构：功能区在通宽宿主里，不在三栏工作行里', () => {
+  const { root, shell } = createHarness()
+  const ribbon = byClassOne(root, 'bio-shell-ribbon')
+  const host = byClassOne(root, 'bio-ribbon-host')
+  const workRow = byClassOne(root, 'bio-work-row')
+  assert.ok(ribbon !== undefined, '外壳要创建功能区')
+  assert.ok(host !== undefined)
+  assert.ok(workRow !== undefined)
+  assert.equal(host.childNodes[0], ribbon, '功能区是通宽宿主的（唯一）子节点')
+  assert.equal(byClass(workRow, 'bio-shell-ribbon').length, 0, '功能区不能夹进三栏行')
+  assert.equal(shell.ribbon.root, ribbon as unknown as HTMLElement)
   assert.deepEqual(
     byClass(ribbon, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
     ['建模', '定义', '荷载', '分析', '结果', '视图', '工具'],
   )
+})
+
+test('结构：工作行直接子节点是左列 / 中列 / 右列；分隔条跟随所属列', () => {
+  const { root } = createHarness()
+  const workRow = byClassOne(root, 'bio-work-row')
+  assert.ok(workRow !== undefined)
+
+  const columns = workRow.childNodes.filter(
+    (child): child is StubElement => child instanceof StubElement,
+  )
+  assert.equal(columns.length, 3, '工作行只放三列')
+  assert.equal(columns[0]!.classList.contains('is-left'), true)
+  assert.equal(columns[1]!.classList.contains('bio-center'), true)
+  assert.equal(columns[2]!.classList.contains('is-right'), true)
+
+  const left = columns[0]!
+  assert.equal(left.childNodes[0], slotRoot(root, 'left'), '左列第一个是左栏槽位')
+  assert.equal(byClassOne(left, 'bio-splitter-left') !== undefined, true, '左分隔条在左列里')
+
+  const right = columns[2]!
+  assert.equal(byClassOne(right, 'bio-splitter-right') !== undefined, true, '右分隔条在右列里')
+  assert.equal(right.childNodes[1], slotRoot(root, 'right'), '右列最后是右栏槽位')
+})
+
+test('结构：画布 / 底栏 / AI 条在中列内，状态栏在通宽宿主里；底栏不再画外壳标题行', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(textPanel('plug.tbl', 'bottom', '构件表'))
+  const center = byClassOne(root, 'bio-center')
+  const workRow = byClassOne(root, 'bio-work-row')
+  const statusHost = byClassOne(root, 'bio-status-host')
+  assert.ok(center !== undefined)
+  assert.ok(workRow !== undefined)
+  assert.ok(statusHost !== undefined)
+
+  assert.equal(byClass(workRow, 'bio-slot-main').length, 1, '画布在中列里')
+  assert.equal(byClass(center, 'bio-slot-main').length, 1)
+  assert.equal(byClass(center, 'bio-slot-bottom').length, 1, '底栏在中列里')
+  assert.equal(byClass(center, 'bio-slot-ai').length, 1, 'AI 条在中列里')
+  assert.equal(byClass(center, 'bio-status').length, 0, '状态栏不在中列里')
+  assert.equal(byClass(statusHost, 'bio-status').length, 1, '状态栏是通宽的一行')
+
+  // 中列内顺序：画布 → 底栏分隔条 → 底栏 → AI 条（状态栏在列外）
+  const centerChildren = center.childNodes.filter(
+    (child): child is StubElement => child instanceof StubElement,
+  )
+  assert.equal(centerChildren.length, 4)
+  assert.equal(centerChildren[0]!.classList.contains('bio-main-row'), true)
+  assert.equal(centerChildren[1]!.classList.contains('bio-splitter-bottom'), true)
+  assert.equal(centerChildren[2]!.classList.contains('bio-slot-bottom'), true)
+  assert.equal(centerChildren[3]!.classList.contains('bio-slot-ai'), true)
+
+  // 底栏：外壳不再画第二层标签（面板自己的四标签在面板里），也不建不可见的标签按钮
+  assert.equal(byClass(slotRoot(root, 'bottom'), 'bio-slot-head').length, 0)
+  assert.equal(byClass(slotRoot(root, 'bottom'), 'bio-tab').length, 0)
+})
+
+test('列：左/右列折叠 → 整列宽度 0、display:none；展开后恢复', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(textPanel('plug.tree', 'left', '结构树'))
+  shell.registerPanel(textPanel('plug.props', 'right', '属性'))
+
+  const leftCol = byClass(root, 'bio-col').find((column) => column.classList.contains('is-left'))
+  const rightCol = byClass(root, 'bio-col').find((column) => column.classList.contains('is-right'))
+  assert.ok(leftCol !== undefined)
+  assert.ok(rightCol !== undefined)
+  assert.equal(leftCol.style.display, '')
+  assert.equal(rightCol.style.display, '')
+
+  shell.setSlotVisible('left', false)
+  shell.setSlotVisible('right', false)
+  assert.equal(leftCol.classList.contains('is-hidden'), true)
+  assert.equal(leftCol.style.display, 'none', '折叠后整列不占位')
+  assert.equal(leftCol.style.width, '0px', '折叠后列宽归零（不留空条）')
+  assert.equal(rightCol.classList.contains('is-hidden'), true)
+  assert.equal(rightCol.style.display, 'none')
+  assert.equal(rightCol.style.width, '0px')
+
+  shell.setSlotVisible('left', true)
+  shell.setSlotVisible('right', true)
+  assert.equal(leftCol.style.display, '', '展开后交还给样式表的列宽规则')
+  assert.equal(leftCol.style.width, '')
+  assert.equal(rightCol.style.display, '')
+  assert.equal(rightCol.style.width, '')
+})
+
+test('列：拖动左/右分隔条改列宽并写进 bio-ui.layout.v1', () => {
+  const store = createMemoryLayoutStore()
+  const { doc, root, shell } = createHarness({ store })
+  shell.registerPanel(textPanel('plug.tree', 'left', '结构树'))
+  shell.registerPanel(textPanel('plug.props', 'right', '属性'))
+  const shellEl = byClassOne(root, 'bio-shell')
+  assert.ok(shellEl !== undefined)
+
+  const leftSplitter = byClassOne(root, 'bio-splitter-left')
+  const rightSplitter = byClassOne(root, 'bio-splitter-right')
+  assert.ok(leftSplitter !== undefined)
+  assert.ok(rightSplitter !== undefined)
+
+  // 左分隔条在左列右边缘：向右拖 40px → 左栏 248 + 40 = 288
+  leftSplitter.dispatch('mousedown', { clientX: 300, clientY: 400 })
+  doc.dispatch('mousemove', { clientX: 340, clientY: 400 })
+  doc.dispatch('mouseup', {})
+  assert.equal(shellEl.style.getPropertyValue('--bio-left-width'), '288px')
+  const persistedLeft = JSON.parse(store.get(LAYOUT_STORAGE_KEY) ?? '{}') as { left: number }
+  assert.equal(persistedLeft.left, 288)
+
+  // 右分隔条在右列左边缘：向左拖 40px → 右栏 312 + 40 = 352
+  rightSplitter.dispatch('mousedown', { clientX: 1000, clientY: 400 })
+  doc.dispatch('mousemove', { clientX: 960, clientY: 400 })
+  doc.dispatch('mouseup', {})
+  assert.equal(shellEl.style.getPropertyValue('--bio-right-width'), '352px')
+  const persistedRight = JSON.parse(store.get(LAYOUT_STORAGE_KEY) ?? '{}') as { right: number }
+  assert.equal(persistedRight.right, 352)
+})
+
+test('中列：position:relative（AI 抽屉锚定前提），AI 浮层在其中改为 absolute', () => {
+  assert.match(SHELL_STYLES, /\.bio-center\s*\{[^}]*position:\s*relative/)
+  assert.match(SHELL_STYLES, /\.bio-center \.bio-ai-drawer\s*\{[^}]*position:\s*absolute/)
+  assert.match(SHELL_STYLES, /\.bio-center \.bio-ai-proposal\s*\{[^}]*position:\s*absolute/)
+  // ai 槽位 body 改回 static，浮层的包含块才是 .bio-center（否则会被 38px 条裁掉）
+  assert.match(
+    SHELL_STYLES,
+    /\.bio-slot-ai > \.bio-slot-body\s*\{[^}]*position:\s*static/,
+  )
+  // 抽屉底边 = AI 条高度：状态栏是通宽的一行、不在中列内部
+  assert.match(SHELL_STYLES, /\.bio-center \.bio-ai-drawer\s*\{[^}]*bottom:\s*38px/)
+  // 锚定盒占满中列，抽屉本体封顶 760px 并水平居中
+  assert.match(SHELL_STYLES, /\.bio-center \.bio-ai-drawer\s*\{[^}]*width:\s*min\(760px, 100%\)/)
+  assert.match(SHELL_STYLES, /\.bio-center \.bio-ai-drawer\s*\{[^}]*margin:\s*0 auto/)
+})
+
+test('功能区：内容区带横向滚动标记（不换行、高度仍是 118 / 折叠 28）', () => {
+  const { root } = createHarness()
+  const body = byClassOne(root, 'bio-shell-ribbon-body')
+  assert.ok(body !== undefined)
+  assert.equal(body.classList.contains('bio-scroll-x'), true, '横向滚动是显式能力标记')
+  const ribbon = byClassOne(root, 'bio-shell-ribbon')
+  assert.ok(ribbon !== undefined)
+  // 折叠只改根节点 class 与内容区 hidden；内容区自身的滚动/高度契约由 ribbon.ts 的样式钉住
+  assert.equal(body.hidden, false)
+})
+
+test('品牌：title 画在功能区选项卡条最左，副标题只做 tooltip；左栏不再有品牌标题', () => {
+  const { root } = createHarness({ title: 'bio', subtitle: 'Building-in-One' })
+  const ribbon = byClassOne(root, 'bio-shell-ribbon')
+  const tabBar = byClassOne(root, 'bio-shell-ribbon-tabs')
+  const brand = byClassOne(root, 'bio-shell-ribbon-brand')
+  assert.ok(ribbon !== undefined)
+  assert.ok(tabBar !== undefined)
+  assert.ok(brand !== undefined, '传了 title 才有品牌字标')
+  assert.equal(brand.textContent, 'bio')
+  assert.equal(brand.title, 'Building-in-One', '副标题不占版面，只做 tooltip')
+  assert.equal(tabBar.childNodes[0], brand, '品牌字标在选项卡条最左侧')
+
+  // 左栏顶部只剩工作区行 + 设置按钮；旧标题/副标题元素不再渲染
+  const leftSlot = slotRoot(root, 'left')
+  assert.equal(byClass(leftSlot, 'bio-rail-title').length, 0)
+  assert.equal(byClass(leftSlot, 'bio-rail-subtitle').length, 0)
+  assert.equal(byClass(leftSlot, 'bio-rail-top').length, 1)
+  assert.equal(byClass(leftSlot, 'bio-workspace-select').length, 1)
+  assert.equal(byClass(leftSlot, 'bio-icon-button').length >= 2, true, '设置/收起按钮仍在顶行')
+})
+
+test('品牌：宿主没传 title 时功能区左侧不显示占位块', () => {
+  const doc = new StubDocument()
+  const root = doc.createElement('div')
+  createShell({
+    root: root as unknown as HTMLElement,
+    layoutStore: createMemoryLayoutStore(),
+  })
+  assert.equal(byClass(root, 'bio-shell-ribbon-brand').length, 0)
+  assert.equal(byClass(root, 'bio-shell-ribbon').length, 1, '没有 title 也照常创建功能区')
 })
 
 test('功能区：shell.registerRibbonCommand 注册的命令出现在对应分组；占位禁用、可执行触发 run', () => {
