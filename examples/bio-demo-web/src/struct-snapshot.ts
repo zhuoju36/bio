@@ -8,11 +8,15 @@
  *
  * ## 为什么要显式序列化，而不是直接 `JSON.stringify(analysis)`
  *
- * 1. **`SolveResult.cases[*].displacements/reactions` 是 `Float64Array`。**
+ * 1. **`SolveResult.cases[*]` 的位移/反力/弹簧反力是 `Float64Array`，
+ *    端力表 `localEndForces` 里还有 `Float64Array` + `Uint32Array`。**
  *    `JSON.stringify(new Float64Array([1, 2]))` 得到 `{"0":1,"1":2}`——**不是数组**，
  *    客户端 `splitMaxAbsComponent` 会看到 `length === undefined`，结果是
  *    "数组形状无法识别"，或者更糟：某天有人把索引键当数组用，读出错误的结点。
- *    所以在这里逐工况 `Array.from()`，把类型边界收在宿主侧。
+ *    所以在这里逐工况 `Array.from()`，把类型边界收在宿主侧。端力表的转换规则与
+ *    `/api/solve` 共用 `end-forces.ts`——两份手写规则漂移过一次，代价就是
+ *    构件表的 `N / V_y / M_z` 三列永远显示 `—`（真实截图
+ *    `docs/ui-mockups/real/portal4.png`）。
  * 2. **`CheckSpec` 带 `evaluate` 函数。** 函数不是 JSON 数据；直接序列化会丢掉它，
  *    但更糟的是把一份"看起来像规格表"的残缺对象发给界面。界面只需要知道
  *    "登记了几条规格"（区分"没装规范插件"与"全跳过"），所以只保留可序列化的元数据。
@@ -41,13 +45,29 @@ import type {
 } from '@zhuoju36/bio-plugin-struct-workbench'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
+import { endForcesOf } from './end-forces.ts'
+import type { SolvedLocalEndForces } from './end-forces.ts'
 import { serializeDocumentIssues } from './struct-events.ts'
 
-/** 一个工况的位移/反力，已转成普通数组（`Float64Array` 不能直接进 JSON）。 */
+/**
+ * 一个工况的位移/反力/端力，已转成普通数组（`Float64Array` / `Uint32Array`
+ * 不能直接进 JSON）。
+ *
+ * **缺省即"没算"，不是"为零"**：每个字段只在求解器给出该量时出现，绝不补空表。
+ * 端力列显示 `—` 的正确含义是"求解器没导出端力"，而不是"内力为零"。
+ */
 export interface SerializedCaseResult {
   readonly displacements?: readonly number[]
   readonly reactions?: readonly number[]
+  /** 弹簧支座反力；口径见 `CaseResult.springForces`（与固定支座反力反号）。 */
+  readonly springForces?: readonly number[]
   readonly mass?: readonly number[]
+  /**
+   * 逐单元端力表（CSR 切段）；形状与 `/api/solve` 的 `localEndForces` **逐字段相同**，
+   * 都由 `end-forces.ts` 的 {@link endForcesOf} 产出——界面构件表的
+   * `N / V_y / M_z` 三列就靠这份数据，两处规则不能各写一份。
+   */
+  readonly localEndForces?: SolvedLocalEndForces
 }
 
 /** 可序列化的求解结果。结构与 `SolveResult` 同形，只换了数组表示。 */
@@ -172,11 +192,17 @@ export function serializeAnalysisRun(run: AnalysisRun): SerializedAnalysisRun {
   for (const [name, caseResult] of Object.entries(run.result.cases)) {
     const displacements = numbersOf(caseResult.displacements)
     const reactions = numbersOf(caseResult.reactions)
+    const springForces = numbersOf(caseResult.springForces)
     const mass = numbersOf(caseResult.mass)
+    // 缺省 → `undefined` → 条件展开省略整个键。端力尤其不能补空表：
+    // 空的 `{ values: [], offsets: [0], … }` 会被客户端当成"每个单元内力为零"。
+    const localEndForces = endForcesOf(caseResult.localEndForces)
     cases[name] = {
       ...(displacements === undefined ? {} : { displacements }),
       ...(reactions === undefined ? {} : { reactions }),
+      ...(springForces === undefined ? {} : { springForces }),
       ...(mass === undefined ? {} : { mass }),
+      ...(localEndForces === undefined ? {} : { localEndForces }),
     }
   }
 

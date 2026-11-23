@@ -10,6 +10,8 @@ import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbenc
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import { loadProjectDocument } from './document.ts'
+import { endForcesOf } from './end-forces.ts'
+import type { SolvedLocalEndForces } from './end-forces.ts'
 import { buildWorkspace } from './model.ts'
 
 /**
@@ -51,29 +53,6 @@ export interface SolveRequest {
    * 里记一条说明，避免调用方以为"求解会宽容"。
    */
   readonly mode?: 'strict' | 'editable'
-}
-
-/**
- * 逐单元端力表（CSR 切段）的 JSON 形状。
- *
- * 字段名与 `bio-struct-analysis` 的 `ElementLocalEndForces` **完全一致**
- * （`values/offsets/elementIds/bases/types`）：视口与内力采样按同一套键读取，
- * 不必为"线上形状"再做一次重命名映射，否则改名处一定会漏一处。
- *
- * `values` / `offsets` / `elementIds` 是类型数组，直接 `JSON.stringify` 会得到
- * `{ "0": …, "1": … }` 对象而不是数组——客户端会看到 `length === undefined`，
- * 表现为"端力表长度不自洽"。所以这里逐项 `Array.from()`，把类型边界收在宿主侧。
- *
- * 口径提醒：表内**逐单元**带口径，`bases[i]` / `types[i]` 才是权威——
- * 线性模型里梁 + 板混合时，`frame3d` 段是局部 12 元组（`local`），
- * `shell4` 段是全局 24 元组（`global`）。**禁止**假设整表都是局部 12 元组。
- */
-export interface SolvedLocalEndForces {
-  readonly values: readonly number[]
-  readonly offsets: readonly number[]
-  readonly elementIds: readonly number[]
-  readonly bases: readonly string[]
-  readonly types: readonly string[]
 }
 
 /**
@@ -137,23 +116,14 @@ interface ResolvedInput {
   readonly migratedFrom?: 1
 }
 
-/** 端力表 → 普通数组（类型数组不能直接进 JSON；`bases/types` 也复制一份保持纯数组）。 */
-function endForcesOf(table: ElementLocalEndForces): SolvedLocalEndForces {
-  return {
-    values: Array.from(table.values),
-    offsets: Array.from(table.offsets),
-    elementIds: Array.from(table.elementIds),
-    bases: [...table.bases],
-    types: [...table.types],
-  }
-}
-
 /**
  * 把 `SolveResult.cases` 的索引结构转成有序数组。
  *
  * 位移/反力缺省时给空数组（历史行为，界面按"空数组 = 没有这个量"处理）；
  * 端力表**不同**：缺省时整个 `localEndForces` 键都不出现。原因见
- * {@link SolvedCase.localEndForces}——"没算端力"与"端力为零"必须可区分。
+ * {@link SolvedCase.localEndForces}——"没算端力"与"端力为零"必须可区分，
+ * 序列化规则（含这条省略规则）在 `end-forces.ts` 里只写一份，与
+ * `/api/struct/state` 的快照共用。
  */
 function casesOf(result: {
   readonly cases: Readonly<
@@ -167,14 +137,15 @@ function casesOf(result: {
     >
   >
 }): readonly SolvedCase[] {
-  return Object.entries(result.cases).map(([name, value]) => ({
-    name,
-    displacements: value.displacements ? Array.from(value.displacements) : [],
-    reactions: value.reactions ? Array.from(value.reactions) : [],
-    ...(value.localEndForces === undefined
-      ? {}
-      : { localEndForces: endForcesOf(value.localEndForces) }),
-  }))
+  return Object.entries(result.cases).map(([name, value]) => {
+    const localEndForces = endForcesOf(value.localEndForces)
+    return {
+      name,
+      displacements: value.displacements ? Array.from(value.displacements) : [],
+      reactions: value.reactions ? Array.from(value.reactions) : [],
+      ...(localEndForces === undefined ? {} : { localEndForces }),
+    }
+  })
 }
 
 /**

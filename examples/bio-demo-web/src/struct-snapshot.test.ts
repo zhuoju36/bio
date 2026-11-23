@@ -20,6 +20,7 @@ import type {
   StructDocumentChangedPayload,
   StructResultChangedPayload,
 } from '@zhuoju36/bio-plugin-struct-workbench'
+import { readEndForceTable, summarizeMemberForces } from '@zhuoju36/bio-plugin-struct-workbench/client/tables.js'
 
 import type { StructEventSource } from './struct-events.ts'
 import {
@@ -29,8 +30,10 @@ import {
   serializeDocumentChanged,
   serializeResultChanged,
 } from './struct-events.ts'
-import type { SerializedAnalysisRun, StructSnapshot } from './struct-snapshot.ts'
+import type { SerializedAnalysisRun, SerializedCaseResult, StructSnapshot } from './struct-snapshot.ts'
 import { buildStructSnapshot, serializeAnalysisRun } from './struct-snapshot.ts'
+import { solveRequest } from './solve.ts'
+import type { SolvedLocalEndForces } from './end-forces.ts'
 import {
   FEMRS_PATH,
   FEMRS_SKIP,
@@ -320,6 +323,78 @@ test('序列化：不丢工况/不把缺数组补成空数组（缺与空是两�
   assert.equal(serialized.result.cases['恒载']?.reactions, undefined)
   assert.deepEqual(serialized.result.cases['风载']?.reactions, [0, 0, 0, 0, 0, 0])
   assert.equal('reactions' in (serialized.result.cases['恒载'] ?? {}), false)
+})
+
+test('序列化：端力/弹簧反力逐项转成普通数组，客户端 readEndForceTable 能切段；缺省时整个键消失', () => {
+  // 一对 12 元组端力（frame3d 局部口径），让"切段 + 分下标"这条客户端路径真的被走到。
+  const values = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
+  const run = sampleRun({
+    result: {
+      cases: {
+        恒载: {
+          displacements: new Float64Array([0, 0, 0, 0, 0, 0]),
+          springForces: new Float64Array([0, 0, -3000, 0, 0, 0]),
+          localEndForces: {
+            values: new Float64Array(values),
+            offsets: new Uint32Array([0, values.length]),
+            elementIds: new Uint32Array([7]),
+            bases: ['local'],
+            types: ['frame3d'],
+          },
+        },
+        风载: {
+          displacements: new Float64Array([0, 0, 0, 0, 0, 0]),
+          // 端力/弹簧反力都缺省：不能补空表或空数组。
+        },
+      },
+      provenance: sampleRun().result.provenance,
+    },
+  })
+
+  const serialized = serializeAnalysisRun(run)
+  const dead = serialized.result.cases['恒载']
+  assert.ok(dead !== undefined)
+  assert.deepEqual(dead.springForces, [0, 0, -3000, 0, 0, 0])
+  assert.deepEqual(dead.localEndForces, {
+    values,
+    offsets: [0, values.length],
+    elementIds: [7],
+    bases: ['local'],
+    types: ['frame3d'],
+  })
+  // CSR 切段的前提：offsets 长度 = 单元数 + 1，末项 = values.length。
+  const offsets = dead.localEndForces?.offsets ?? []
+  assert.equal(offsets.length, (dead.localEndForces?.elementIds.length ?? 0) + 1)
+  assert.equal(offsets[offsets.length - 1], values.length)
+
+  // 全部落成普通数组：类型数组会被 JSON 变成 {"0":…}，客户端只认 Array。
+  assertJsonSafe(serialized)
+  assert.ok(Array.isArray(serialized.result.cases['恒载']?.localEndForces?.values))
+  assert.ok(Array.isArray(serialized.result.cases['恒载']?.localEndForces?.offsets))
+
+  // 用**客户端真实读取函数**验证跨包契约：切出的段与端力 12 元组一字不差，
+  // 构件表的内力列（N / V_y / M_z）读的就是这些值。
+  const table = readEndForceTable(serialized.result.cases['恒载']?.localEndForces)
+  assert.ok(table !== undefined)
+  if (table === undefined || 'problem' in table) {
+    assert.fail(`快照里的端力表形状客户端不认识：${JSON.stringify(table)}`)
+  }
+  assert.equal(table.segments.length, 1)
+  assert.deepEqual(
+    table.segments.map((segment) => ({
+      elementId: segment.elementId,
+      basis: segment.basis,
+      type: segment.type,
+      values: segment.values,
+    })),
+    [{ elementId: 7, basis: 'local', type: 'frame3d', values }],
+  )
+
+  // 缺省 ≠ 为零：没算端力的工况里连键都不能出现，否则界面会把"没算"画成一片零。
+  const wind = serialized.result.cases['风载']
+  assert.ok(wind !== undefined)
+  assert.equal('localEndForces' in wind, false)
+  assert.equal('springForces' in wind, false)
 })
 
 /* ───────────────────────────── 过期语义 ───────────────────────────── */
@@ -644,6 +719,114 @@ test('真机：门式刚架求解后的快照含普通数组结果，stale=false
 
   const restored = throughJson(snapshot)
   assert.deepEqual(displacementsOf(restored.run, '恒载'), withoutNegativeZero(displacements))
+})
+
+test('真机：快照的 localEndForces 与 /api/solve 逐字段相同；门式刚架 4 段 frame3d，内力列不再是 —', { skip: FEMRS_SKIP }, async (t) => {
+  const modulePath = FEMRS_PATH
+  if (modulePath === undefined) {
+    t.skip('未找到 femrs 产物')
+    return
+  }
+
+  const workbench = createTestWorkbench(modulePath)
+  // 与 `POST /api/solve {"workspace":"portal-frame"}` 走同一条服务端路径：
+  // 打开 → 求解 → 缓存，响应里的 cases 由 `solve.ts` 序列化。
+  const solved = await solveRequest(workbench, { workspace: 'portal-frame' })
+  // 快照读的是**同一份**缓存结果（`service.result()`），序列化由 `struct-snapshot.ts`
+  // 完成——两条通道只共用 `end-forces.ts` 一条规则，不允许有任何差异。
+  const snapshot = buildStructSnapshot(workbench)
+  assert.equal(snapshot.stale, false)
+  assert.ok(snapshot.run !== undefined, '求解后快照必须带 run')
+  assert.equal(snapshot.run.inputHash, solved.inputHash)
+  assertJsonSafe(snapshot)
+  const restored = throughJson(snapshot)
+  assert.ok(restored.run !== undefined)
+
+  // 门式刚架 = 4 根构件、各 1 个常截面 frame3d 单元（恒载 / 风载 / 基本组合都要有端力）。
+  assert.deepEqual(
+    solved.cases.map((solvedCase) => solvedCase.name),
+    ['恒载', '风载', '基本组合'],
+  )
+  for (const solvedCase of solved.cases) {
+    const expected = solvedCase.localEndForces
+    assert.ok(expected !== undefined, `工况 ${solvedCase.name}：/api/solve 响应里没有端力`)
+
+    // ① JSON 之前，逐个字段完全相等（值、CSR 偏移、单元 id、口径、类型）。
+    const rawCase: SerializedCaseResult | undefined = snapshot.run.result.cases[solvedCase.name]
+    assert.ok(rawCase !== undefined, `工况 ${solvedCase.name}：快照里没有这个工况`)
+    const raw: SolvedLocalEndForces | undefined = rawCase.localEndForces
+    assert.ok(raw !== undefined, `工况 ${solvedCase.name}：快照把端力丢了（构件表就会永远显示 —）`)
+    assert.deepEqual(raw, expected, `工况 ${solvedCase.name}：快照与 /api/solve 的端力表不一致`)
+
+    // ② JSON 之后（浏览器真正拿到的形状）：仍然是数组，且 CSR 末项自洽。
+    const json: SolvedLocalEndForces | undefined =
+      restored.run.result.cases[solvedCase.name]?.localEndForces
+    assert.ok(json !== undefined)
+    assert.ok(Array.isArray(json.values), 'values 必须是普通数组，不能是 {"0":…}')
+    assert.ok(Array.isArray(json.offsets))
+    assert.ok(Array.isArray(json.elementIds))
+    assert.deepEqual(json.offsets, expected.offsets)
+    assert.deepEqual(json.elementIds, expected.elementIds)
+    assert.deepEqual(json.bases, expected.bases)
+    assert.deepEqual(json.types, expected.types)
+    // 负零过不了 JSON（`JSON.stringify(-0) === "0"`），比对前归一；这不是数值被改。
+    assert.deepEqual(json.values, withoutNegativeZero(expected.values))
+
+    // 端力表形状：4 段、每段一个 frame3d 单元、offsets 末项 = values.length。
+    assert.equal(json.elementIds.length, 4)
+    assert.deepEqual(json.types, ['frame3d', 'frame3d', 'frame3d', 'frame3d'])
+    assert.equal(json.offsets.length, json.elementIds.length + 1)
+    assert.equal(json.offsets[json.offsets.length - 1], json.values.length)
+
+    // ③ 客户端真实读取函数能切出 4 段 12 元组（frame3d 局部口径）。
+    const table = readEndForceTable(json)
+    assert.ok(table !== undefined)
+    if (table === undefined || 'problem' in table) {
+      assert.fail(`客户端不认识快照里的端力表：${JSON.stringify(table)}`)
+    }
+    assert.equal(table.segments.length, 4)
+    for (const segment of table.segments) {
+      assert.equal(segment.values.length, 12, `单元 ${segment.elementId} 不是 frame3d 12 元组`)
+      assert.equal(segment.basis, 'local')
+      assert.equal(segment.type, 'frame3d')
+    }
+  }
+
+  // ④ 构件表的内力列（N / V_y / M_z）不再显示 `—`：用客户端真实汇总函数 +
+  //    快照里的构件→单元映射跑一遍。这里只验证"读得到数"，不假设每根构件的
+  //    竖弯分量都落在某个固定下标上——局部轴随构件方向变（口径由逐单元
+  //    `bases`/`types` 与内核的局部元组语义给出），换个方向就不再是同一分量。
+  assert.ok(snapshot.memberToElements !== undefined, '快照缺构件→单元映射，内力列仍会显示 —')
+  const memberToElements = new Map(
+    Object.entries(snapshot.memberToElements).map(([memberId, elementIds]) => [
+      Number(memberId),
+      [...elementIds],
+    ]),
+  )
+  for (const memberId of [1, 2, 3, 4]) {
+    const forces = summarizeMemberForces(
+      restored.run.result.cases['恒载']?.localEndForces,
+      memberToElements,
+      memberId,
+    )
+    assert.ok(forces !== undefined, `构件 ${memberId} 的内力读不到（仍会显示 —）`)
+    if ('problem' in forces) assert.fail(`构件 ${memberId} 的内力列仍会显示 —：${forces.problem}`)
+    for (const [name, value] of Object.entries(forces)) {
+      assert.ok(Number.isFinite(value), `构件 ${memberId} 的 ${name} 不是有限数：${value}`)
+    }
+  }
+  // 门式刚架恒载跨中 60 kN：两根柱的固定端必然有端弯矩（M_z 非零），
+  // 说明读到的不是一张全零表。
+  for (const memberId of [1, 4]) {
+    const forces = summarizeMemberForces(
+      restored.run.result.cases['恒载']?.localEndForces,
+      memberToElements,
+      memberId,
+    )
+    assert.ok(forces !== undefined)
+    if ('problem' in forces) assert.fail(forces.problem)
+    assert.ok(forces.Mz > 0, `构件 ${memberId} 的 M_z 应大于零（恒载跨中 60 kN）`)
+  }
 })
 
 test('真机：编辑文档 → stale=true 且结果清空；再 run → stale=false（事件按序发出）', { skip: FEMRS_SKIP }, async (t) => {
