@@ -3,8 +3,8 @@
  *
  * 只提供几样东西：
  *
- *  1. **布局**：三栏（结构树/画布/属性结果）+ 底部表格 + AI 条 + 状态栏，
- *     宽度/高度可拖、可折叠、可持久化；
+ *  1. **布局**：功能区（Ribbon）+ 三栏（结构树/画布/属性结果）+ 底部表格 + AI 条
+ *     + 状态栏，宽度/高度可拖、可折叠、可持久化；
  *  2. **槽位注册**：插件把面板挂进槽位，外壳负责标签、挂载与卸载；
  *  3. **组合点**：宿主面板声明区域，别的插件往里挂贡献（时序由外壳保证）；
  *  4. **设置页**：齿轮入口在左栏（平台所有），分区可由插件注册。
@@ -20,6 +20,7 @@ export * from './client-plugin.ts'
 export * from './layout.ts'
 export * from './regions.ts'
 export * from './namespace.ts'
+export * from './ribbon.ts'
 export { createShell } from './shell.ts'
 export { SHELL_STYLES } from './styles.ts'
 export { renderConfigForm } from './config-form.ts'

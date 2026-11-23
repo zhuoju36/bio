@@ -1310,3 +1310,86 @@ test('AI 槽：body 带上 .bio-ai-body（styles.ts 里的类名不悬空）', (
   assert.equal(aiBody.classList.contains('bio-ai-body'), true)
   assert.equal(aiBody.classList.contains('bio-slot-body'), true)
 })
+
+// ── 功能区（Ribbon） ──────────────────────────────────────────
+
+test('功能区：整宽一行位于主槽位之上，默认七个选项卡', () => {
+  const { root, shell } = createHarness()
+  const shellEl = byClassOne(root, 'bio-shell')
+  assert.ok(shellEl !== undefined)
+
+  const ribbon = byClassOne(root, 'bio-shell-ribbon')
+  assert.ok(ribbon !== undefined, '外壳要创建功能区')
+  assert.equal(shellEl.childNodes[0], ribbon, '功能区必须是 .bio-shell 的第一行')
+  const mainRow = byClassOne(root, 'bio-main-row')
+  assert.ok(mainRow !== undefined)
+  assert.equal(shellEl.childNodes[1], mainRow, '主槽位行紧随功能区（flex 下自动扣高，不叠放）')
+  assert.equal(shell.ribbon.root, ribbon as unknown as HTMLElement)
+
+  assert.deepEqual(
+    byClass(ribbon, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
+    ['建模', '定义', '荷载', '分析', '结果', '视图', '工具'],
+  )
+})
+
+test('功能区：shell.registerRibbonCommand 注册的命令出现在对应分组；占位禁用、可执行触发 run', () => {
+  const { root, shell } = createHarness()
+  const off = shell.registerRibbonCommand({
+    id: 'plug.model.member',
+    title: '构件',
+    tab: 'model',
+    group: '构件与板',
+    planned: '在 3D 中点击两点创建构件（A2 阶段）',
+  })
+  let runs = 0
+  shell.registerRibbonCommand({
+    id: 'plug.model.grid',
+    title: '轴网生成',
+    tab: 'model',
+    group: '生成',
+    run: () => {
+      runs += 1
+    },
+  })
+
+  const buttons = byClass(root, 'bio-shell-ribbon-button')
+  const placeholder = buttons.find((button) => button.dataset['command'] === 'plug.model.member')
+  const runnable = buttons.find((button) => button.dataset['command'] === 'plug.model.grid')
+  assert.ok(placeholder !== undefined)
+  assert.ok(runnable !== undefined)
+  assert.equal(placeholder.getAttribute('aria-disabled'), 'true')
+  assert.match(placeholder.title, /^规划中：/)
+  assert.equal(byClassOne(root, 'bio-shell-ribbon-group-label')?.textContent, '构件与板')
+
+  placeholder.dispatch('click')
+  assert.equal(runs, 0)
+  runnable.dispatch('click')
+  assert.equal(runs, 1)
+
+  off()
+  assert.equal(
+    byClass(root, 'bio-shell-ribbon-button').some(
+      (button) => button.dataset['command'] === 'plug.model.member',
+    ),
+    false,
+  )
+})
+
+test('功能区：选项卡与折叠状态写进 bio-ui.layout.v1，新外壳能恢复', () => {
+  const store = createMemoryLayoutStore()
+  const first = createHarness({ store })
+  first.shell.ribbon.setActiveTab('load')
+  first.shell.ribbon.setCollapsed(true)
+
+  const raw = store.get(LAYOUT_STORAGE_KEY)
+  assert.ok(raw !== null)
+  const persisted = JSON.parse(raw) as { ribbon: { tab: string; collapsed: boolean } }
+  assert.deepEqual(persisted.ribbon, { tab: 'load', collapsed: true })
+
+  const second = createHarness({ store })
+  assert.equal(second.shell.ribbon.activeTab, 'load', '刷新后回到上次的选项卡')
+  assert.equal(second.shell.ribbon.collapsed, true, '刷新后保持折叠')
+  const body = byClassOne(second.root, 'bio-shell-ribbon-body')
+  assert.ok(body !== undefined)
+  assert.equal(body.hidden, true)
+})

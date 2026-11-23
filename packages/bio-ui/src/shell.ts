@@ -14,6 +14,8 @@ import { createLocalStorageLayoutStore, createShellLayout } from './layout.ts'
 import type { ResizableSlotId, ShellLayout } from './layout.ts'
 import { closeAllDialogs, configureDialogs } from './dialog.ts'
 import { RegionRegistry } from './regions.ts'
+import { PLATFORM_RIBBON_TABS, createRibbon } from './ribbon.ts'
+import type { RibbonCommand } from './ribbon.ts'
 import { SHELL_STYLES } from './styles.ts'
 
 /**
@@ -371,7 +373,42 @@ export function createShell(options: ShellOptions): Shell {
   const statusToggles = h('div', 'bio-status-toggles')
   statusBar.append(statusText, statusToggles)
 
+  // ── 提示浮层（外壳与功能区命令共用） ──────────────────────────
+  const toasts = h('div', 'bio-toasts')
+  root.append(toasts)
+
+  /**
+   * 弹一条提示。
+   *
+   * 定义在功能区之前：`createRibbon` 的 `context.notify` 要指到这里，
+   * 让"命令执行了"和状态栏/toast 是同一套反馈，而不是功能区自己写 console。
+   */
+  const notify = (message: string, kind: 'info' | 'error' = 'info'): void => {
+    const toast = h('div', `bio-toast bio-toast-${kind}`, message)
+    toasts.append(toast)
+    setTimeout(() => {
+      toast.classList.add('is-leaving')
+      setTimeout(() => toast.remove(), 240)
+    }, 2600)
+  }
+
+  // ── 功能区（整宽一行，位于主槽位之上） ────────────────────────
+  //
+  // `.bio-shell` 是**纵向 flex**（不是 grid）：功能区作为第一个 flex 子项
+  // 由自身高度占位（`flex: 0 0 auto`），主槽位行 `flex: 1 1 auto`，画布高度
+  // 因此自动扣掉功能区的高度——不用绝对定位盖住画布，拾取/拖拽都不会被遮。
+  // 选项卡与折叠状态写进同一个布局持久化对象（bio-ui.layout.v1）。
+  const ribbon = createRibbon({
+    doc,
+    tabs: PLATFORM_RIBBON_TABS,
+    ...(layout.state.ribbon.tab !== '' ? { defaultTab: layout.state.ribbon.tab } : {}),
+    collapsed: layout.state.ribbon.collapsed,
+    notify: (message) => notify(message),
+    onStateChange: (state) => layout.setRibbonState(state),
+  })
+
   shellEl.append(
+    ribbon.root,
     mainRow,
     bottomSplitter,
     slots.bottom.root,
@@ -379,10 +416,6 @@ export function createShell(options: ShellOptions): Shell {
     statusBar,
   )
   root.append(shellEl)
-
-  // ── 提示浮层 ────────────────────────────────────────────────
-  const toasts = h('div', 'bio-toasts')
-  root.append(toasts)
 
   // ── 设置抽屉 ────────────────────────────────────────────────
   const settingsDrawer = h('div', 'bio-settings')
@@ -502,6 +535,9 @@ export function createShell(options: ShellOptions): Shell {
   }
 
   const applyLayout = (): void => {
+    // 功能区（ribbon）**不进** CSS 变量、也不靠绝对定位：它是 `.bio-shell` 的
+    // 第一个纵向 flex 子项，由自身 118/28px 高度占位，主槽位行 `flex: 1` 自动
+    // 让出高度。所以这里只写栏宽/底栏高，画布高度天然扣掉了功能区。
     shellEl.style.setProperty('--bio-left-width', `${layout.state.left}px`)
     shellEl.style.setProperty('--bio-right-width', `${layout.state.right}px`)
     shellEl.style.setProperty('--bio-bottom-height', `${layout.state.bottom}px`)
@@ -1108,6 +1144,10 @@ export function createShell(options: ShellOptions): Shell {
       return activeWorkspace
     },
 
+    get ribbon() {
+      return ribbon
+    },
+
     setWorkspaces(next) {
       workspaces = [...next]
       if (!activeWorkspace || !workspaces.some((w) => w.id === activeWorkspace!.id)) {
@@ -1149,6 +1189,10 @@ export function createShell(options: ShellOptions): Shell {
       applyVisibility()
 
       return () => unregisterPanel(normalized)
+    },
+
+    registerRibbonCommand(command: RibbonCommand) {
+      return ribbon.registerCommand(command)
     },
 
     registerRegionContribution(contribution: RegionContribution) {
@@ -1195,20 +1239,15 @@ export function createShell(options: ShellOptions): Shell {
       statusText.textContent = text
     },
 
-    notify(message, kind = 'info') {
-      const toast = h('div', `bio-toast bio-toast-${kind}`, message)
-      toasts.append(toast)
-      setTimeout(() => {
-        toast.classList.add('is-leaving')
-        setTimeout(() => toast.remove(), 240)
-      }, 2600)
-    },
+    notify,
 
     destroy() {
       // 对话框注册表是模块级的：外壳销毁时一并关掉，避免留下挂在已拆根节点上的窗口
       closeAllDialogs()
       disposeDialogHost()
       doc.removeEventListener('keydown', onKeyDown)
+      // 功能区自己解绑 Ctrl+F1/选项卡键盘监听并移除注入的样式
+      ribbon.destroy()
       unsubscribeLayout()
       for (const slot of Object.values(slots)) {
         if (slot.layout === 'stack') {
