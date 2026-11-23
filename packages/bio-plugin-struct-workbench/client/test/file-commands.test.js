@@ -248,10 +248,10 @@ test('文件命令：7 条的 id / tab / 分组 / order 与任务表一致', () 
     ['struct.file.open', '文件', 10, '打开…', 'large'],
     ['struct.file.save', '文件', 20, '保存', 'large'],
     ['struct.file.save-as', '文件', 30, '另存为…', 'large'],
-    ['struct.file.import', '导入', 10, '导入…', 'small'],
-    ['struct.file.import-library', '导入', 20, '库导入…', 'small'],
-    ['struct.file.export-results', '导出', 10, '结果 CSV', 'small'],
-    ['struct.file.export-model', '导出', 20, '模型 CSV', 'small'],
+    ['struct.file.import', '导入', 40, '导入…', 'small'],
+    ['struct.file.import-library', '导入', 50, '库导入…', 'small'],
+    ['struct.file.export-results', '导出', 60, '结果 CSV', 'small'],
+    ['struct.file.export-model', '导出', 70, '模型 CSV', 'small'],
   ]
   assert.equal(controller.commands.length, expected.length)
   const byId = new Map(controller.commands.map((command) => [command.id, command]))
