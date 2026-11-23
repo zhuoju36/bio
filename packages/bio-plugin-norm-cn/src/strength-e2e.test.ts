@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
@@ -231,7 +231,7 @@ test(
           `inputHash=${linearRun.inputHash}`,
       )
 
-      const linearTip = linearRun.result.cases[TIP_LOAD_CASE]?.displacements
+      const linearTip = caseResultOf(linearRun.result, TIP_LOAD_CASE)?.displacements
       assert.ok(linearTip, '线性结果应有位移')
       const linearTipUz = linearTip[nodeDof(2, 2, linearRun.dofs)] ?? Number.NaN
       assert.ok(Math.abs(linearTipUz) > 0, '端部竖向位移应非零')
@@ -274,7 +274,7 @@ test(
 
       const nonlinearRun = await ctx.structAnalysis.run()
       assert.equal(nonlinearRun.solverId, 'femrs')
-      const nonlinearCase = nonlinearRun.result.cases[TIP_LOAD_CASE]
+      const nonlinearCase = caseResultOf(nonlinearRun.result, TIP_LOAD_CASE)
       assert.ok(nonlinearCase, '非线性结果应有参考工况')
       const nonlinearTip = nonlinearCase.displacements
       assert.ok(nonlinearTip, '非线性结果应有位移')

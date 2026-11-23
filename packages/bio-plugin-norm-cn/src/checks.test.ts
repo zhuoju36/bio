@@ -70,6 +70,9 @@ const MODEL: AnalysisModel = { dofs: 6, nodes: [], elements: [] }
 
 const RESULT: SolveResult = {
   cases: {},
+  combinations: {},
+  statuses: {},
+  problems: {},
   provenance: {
     solverId: 'test-solver',
     solverVersion: '0.0.0',

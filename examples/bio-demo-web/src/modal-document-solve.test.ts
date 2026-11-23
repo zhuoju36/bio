@@ -11,7 +11,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { firstOutcomeOfKind } from '@zhuoju36/bio-struct-analysis'
+import type {
+  BucklingOutcome,
+  ModalOutcome,
+  ProjectDocument,
+  SolveResult,
+} from '@zhuoju36/bio-struct-analysis'
 
 import { portalFrameDocument } from './struct-wiring-test-helpers.ts'
 import { FEMRS_PATH, FEMRS_SKIP, createTestWorkbench } from './struct-wiring-test-helpers.ts'
@@ -58,6 +64,18 @@ function documentWithAnalysis(patch: {
   }
 }
 
+
+/** 取模态 / 屈曲的判别结果（v4：结果在 `cases` 里按 kind 判别）。 */
+function modalOf(result: SolveResult): ModalOutcome {
+  const modal = firstOutcomeOfKind(result, 'modal')?.modal
+  assert.ok(modal !== undefined, '应返回模态结果')
+  return modal
+}
+function bucklingOf(result: SolveResult): BucklingOutcome {
+  const buckling = firstOutcomeOfKind(result, 'buckling')?.buckling
+  assert.ok(buckling !== undefined, '应返回屈曲结果')
+  return buckling
+}
 test(
   '真机：文档 modal.numModes=3 → 返回 3 阶；10 阶受 rank(M) 限制且 inputHash 不同',
   { skip: FEMRS_SKIP },
@@ -69,24 +87,24 @@ test(
     three.open(documentWithAnalysis({ type: 'modal', modal: { numModes: 3 } }))
     const threeRun = await three.run()
     assert.equal(threeRun.analysisType, 'modal')
-    assert.ok(threeRun.result.modal !== undefined, '应返回模态结果')
+    assert.ok(threeRun !== undefined, '应返回模态结果')
     assert.equal(
-      threeRun.result.modal.frequencies.length,
+      modalOf(threeRun.result).frequencies.length,
       3,
       '文档写 3 阶，内核必须只提取 3 阶（不是永远 10 阶）',
     )
-    assert.equal(threeRun.result.modal.modes.length, 3)
+    assert.equal(modalOf(threeRun.result).modes.length, 3)
 
     const ten = createTestWorkbench(path)
     ten.open(documentWithAnalysis({ type: 'modal', modal: { numModes: 10 } }))
     const tenRun = await ten.run()
-    assert.ok(tenRun.result.modal !== undefined)
+    assert.ok(tenRun !== undefined)
     // 内核只返回 rank(M) 阶（门式刚架夹具是 9）：请求 10 阶最多给 9 阶，
     // 这**不是**"文档设置没生效"——请求 3 阶时确实只给 3 阶。
-    const available = tenRun.result.modal.frequencies.length
+    const available = modalOf(tenRun.result).frequencies.length
     assert.ok(available >= 3 && available <= 10, `返回阶数 ${available} 应在 3…10 之间`)
     assert.ok(
-      [...tenRun.result.modal.modes].length === available,
+      [...modalOf(tenRun.result).modes].length === available,
       '振型向量条数必须与频率条数一致',
     )
     assert.notEqual(
@@ -96,8 +114,8 @@ test(
     )
     // 同一阶次频率与阶数无关：3 阶结果必须是 10 阶结果的前三阶。
     assert.deepEqual(
-      [...threeRun.result.modal.frequencies],
-      [...tenRun.result.modal.frequencies].slice(0, 3),
+      [...modalOf(threeRun.result).frequencies],
+      [...modalOf(tenRun.result).frequencies].slice(0, 3),
     )
   },
 )
@@ -119,11 +137,11 @@ test(
       )
       const run = await workbench.run()
       assert.equal(run.analysisType, 'buckling')
-      assert.ok(run.result.buckling !== undefined, '应返回屈曲结果')
+      assert.ok(bucklingOf(run.result) !== undefined, '应返回屈曲结果')
       assert.deepEqual(
-        Object.keys(run.result.cases),
+        Object.keys(run.result.combinations),
         [],
-        '屈曲不按工况叠加：cases 为空是正常状态',
+        '屈曲不按组合叠加：combinations 为空是正常状态',
       )
       return run
     }
@@ -131,11 +149,11 @@ test(
     const dead = await solveWith('恒载')
     const wind = await solveWith('风载')
     assert.notEqual(dead.inputHash, wind.inputHash, '参考工况是输入的一部分，必须进 inputHash')
-    assert.ok((dead.result.buckling?.factors.length ?? 0) > 0)
-    assert.ok((wind.result.buckling?.factors.length ?? 0) > 0)
+    assert.ok((bucklingOf(dead.result)?.factors.length ?? 0) > 0)
+    assert.ok((bucklingOf(wind.result)?.factors.length ?? 0) > 0)
     // 竖向恒载与水平风载的屈曲模式不同：前两阶因子不应恰好相同。
-    const deadFactors = [...(dead.result.buckling?.factors ?? [])].slice(0, 2)
-    const windFactors = [...(wind.result.buckling?.factors ?? [])].slice(0, 2)
+    const deadFactors = [...(bucklingOf(dead.result)?.factors ?? [])].slice(0, 2)
+    const windFactors = [...(bucklingOf(wind.result)?.factors ?? [])].slice(0, 2)
     assert.notDeepEqual(deadFactors, windFactors)
   },
 )

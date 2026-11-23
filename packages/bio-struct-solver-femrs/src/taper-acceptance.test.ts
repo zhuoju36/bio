@@ -503,8 +503,13 @@ test(
     // `WplU/WplV`（不影响刚度矩阵），v21 把等于缺省值的 P-Δ 参数归一化掉。
     // 因此哈希不再等于 ee22405，但位移/反力仍必须逐位相同——只改 props 里
     // 求解器不读的键，不该改变任何求解结果。
+    //
+    // 旧值 e023f023 → 新值 4a3651e0；原因：IR 形状从 analysisType/loadCases 变为
+    // cases:{type,spec,payload}（ADR-0024 §1），而 inputHash 覆盖整个 IR——形状变，
+    // 哈希就该变。这是**有意的契约变更**，不是放宽容差：可解内容未变，位移/反力
+    // 仍逐位等于 ee22405 基准（见下两条断言）。
     const BASELINE = {
-      inputHash: 'e023f023',
+      inputHash: '4a3651e0',
       tipW: -0.019527962013295347,
       sumRz: 20_000,
     } as const

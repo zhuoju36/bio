@@ -5,6 +5,7 @@ import { newGuid } from '@zhuoju36/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  CaseResult,
   DocumentMember,
   Group,
   MetricResult,
@@ -89,10 +90,18 @@ function analysisModel(dofs: number, coords: readonly Point3[]): AnalysisModel {
 
 /** 按"工况名 → 扁平位移数组"造结果。 */
 function solveResult(cases: Readonly<Record<string, readonly number[]>>): SolveResult {
+  // v4：每条工况是一份按 kind 判别的 CaseOutcome（ADR-0024 §1）；指标只读静力类。
   const entries = Object.entries(cases).map(
-    ([name, values]) => [name, { displacements: new Float64Array(values) }] as const,
+    ([name, values]) =>
+      [name, { kind: 'static' as const, result: { displacements: new Float64Array(values) } }] as const,
   )
-  return { cases: Object.fromEntries(entries), provenance: PROVENANCE }
+  return {
+    cases: Object.fromEntries(entries),
+    combinations: {},
+    statuses: {},
+    problems: {},
+    provenance: PROVENANCE,
+  }
 }
 
 function valuesOf(results: readonly MetricResult[]): readonly MetricValue[] {
@@ -248,7 +257,14 @@ test('drift-ratio：层底没有结点 → skipped 说明缺的是层底', () =>
 test('drift-ratio：某工况没有位移结果 → 每层一条 skipped，带工况名', () => {
   const doc = twoStoreyDoc([], [storey(11, 0, 4), storey(12, 4, 4)])
   const model = analysisModel(6, [[0, 0, 0]])
-  const result: SolveResult = { cases: { 风载: {} }, provenance: PROVENANCE }
+  // 工况存在、但它的静力结果里没有位移场（不是"这条工况不是静力类"）。
+  const result: SolveResult = {
+    cases: { 风载: { kind: 'static', result: {} } },
+    combinations: {},
+    statuses: {},
+    problems: {},
+    provenance: PROVENANCE,
+  }
 
   const results = storeyDriftRatios(doc, model, result)
   assert.equal(valuesOf(results).length, 0)
@@ -428,7 +444,13 @@ test('drift-ratio：cases 为 null（畸形结果）不抛，按"没有工况"�
 test('drift-ratio：某工况 displacements 为 null 不抛，按"没有位移结果"给 skipped', () => {
   const doc = twoStoreyDoc([], [storey(11, 0, 4)])
   const result = malformed<SolveResult>({
-    cases: { 恒载: { displacements: null } },
+    cases: {
+      // 断言说明：本用例故意传 null 模拟畸形结果，校验的是指标不抛异常。
+      恒载: { kind: 'static', result: { displacements: null } as unknown as CaseResult },
+    },
+    combinations: {},
+    statuses: {},
+    problems: {},
     provenance: PROVENANCE,
   })
 

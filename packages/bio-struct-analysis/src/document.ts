@@ -1719,6 +1719,21 @@ export interface ResponseSpectrumCaseSpec {
   readonly damping: number
   /** 多方向合成（可选）；同一方向不得重复。 */
   readonly directions?: readonly SpectrumDirectionInput[]
+  /**
+   * 最多用多少阶（可选）。显式给出时就是**请求阶数**，且不再按参与比自动截断。
+   *
+   * 与模态工况的 `numModes` 是两件事：`numModes` 是"提取几阶"，
+   * `maxModes` 是"这条谱最多用几阶"。缺省时按 {@link targetMassRatio} 自动截断。
+   * 它决定结果（用了几阶参与组合），因此进 spec、进 `inputHash`。
+   */
+  readonly maxModes?: number
+  /**
+   * 累计质量参与比目标（缺省 0.90）。
+   *
+   * 未达到目标时结果是"精度不足"（warning），不是失败。它是**输入**：
+   * 同一份结构、同一个目标换一个值，用到的阶数与合成结果都会变。
+   */
+  readonly targetMassRatio?: number
 }
 
 /** 弹性屈曲工况：阶数 + 参考工况。 */

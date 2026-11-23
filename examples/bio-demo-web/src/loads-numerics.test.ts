@@ -34,6 +34,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
 import { test } from 'node:test'
 
 import type {
@@ -227,14 +228,14 @@ async function solve(document: ProjectDocument): Promise<RunContext> {
 
 /** 某个结点的某个平动分量。 */
 function translation(context: RunContext, nodeId: number, axis: 0 | 1 | 2): number {
-  const displacements = context.run.result.cases['恒载']?.displacements
+  const displacements = caseResultOf(context.run.result, '恒载')?.displacements
   assert.ok(displacements !== undefined, '静力求解必须给出位移')
   return displacements[(nodeId - 1) * context.dofs + axis] ?? Number.NaN
 }
 
 /** 某个结点的某个转动分量（dofs=6 时才有）。 */
 function rotation(context: RunContext, nodeId: number, axis: 'x' | 'y' | 'z'): number {
-  const displacements = context.run.result.cases['恒载']?.displacements
+  const displacements = caseResultOf(context.run.result, '恒载')?.displacements
   assert.ok(displacements !== undefined, '静力求解必须给出位移')
   const index = axis === 'x' ? 3 : axis === 'y' ? 4 : 5
   return displacements[(nodeId - 1) * context.dofs + index] ?? Number.NaN
@@ -242,7 +243,7 @@ function rotation(context: RunContext, nodeId: number, axis: 'x' | 'y' | 'z'): n
 
 /** 某个结点某个自由度上的支座反力。 */
 function reaction(context: RunContext, nodeId: number, dof: number): number {
-  const reactions = context.run.result.cases['恒载']?.reactions
+  const reactions = caseResultOf(context.run.result, '恒载')?.reactions
   assert.ok(reactions !== undefined, '静力求解必须给出反力')
   return reactions[(nodeId - 1) * context.dofs + dof] ?? Number.NaN
 }
@@ -252,7 +253,7 @@ function endForcesOf(
   context: RunContext,
   memberId: number,
 ): { readonly first: readonly number[]; readonly last: readonly number[] } | undefined {
-  const caseResult = context.run.result.cases['恒载']
+  const caseResult = caseResultOf(context.run.result, '恒载')
   assert.ok(caseResult?.localEndForces !== undefined, '需要端力')
   // `derivedModel()` 只转出 `{ model, fingerprint }`（服务面契约），构件→单元的
   // 映射在 DerivationResult 上；这里用纯函数重新派生一次取映射（不碰工作台状态）。
@@ -382,7 +383,7 @@ test(
       )
     }
     assert.equal(
-      context.run.result.cases['恒载']?.reactions?.length,
+      caseResultOf(context.run.result, '恒载')?.reactions?.length,
       context.nodeCount * context.dofs,
       '反力数组按完整自由度布局（含抗扭短梁的远端结点）',
     )

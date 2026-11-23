@@ -165,7 +165,11 @@ function driftRatioSolver(state: { ratio: number }): StructSolverService {
         displacements[index * model.dofs] = state.ratio * z
       }
       return {
-        cases: { 风载: { displacements } },
+        // v4：结果按 kind 判别（ADR-0024 §1）。
+        cases: { 风载: { kind: 'static', result: { displacements } } },
+        combinations: {},
+        statuses: {},
+        problems: {},
         provenance: {
           solverId: 'fake-drift',
           solverVersion: '0.0.0-test',
@@ -316,6 +320,9 @@ test('契约执行边界直接用真实规格也通过（spec 产出满足 check
     model: { dofs: 6, nodes: [], elements: [] },
     result: {
       cases: {},
+      combinations: {},
+      statuses: {},
+      problems: {},
       provenance: {
         solverId: 'none',
         solverVersion: '0',

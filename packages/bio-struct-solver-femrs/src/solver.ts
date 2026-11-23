@@ -522,7 +522,13 @@ export class FemrsSolver implements StructSolverService {
       const first = Object.values(result.problems)[0]
       if (first !== undefined) throw new Error(first.message)
     }
-    return result
+    // 编排层只知道 solverId / solverVersion / inputHash；**适配层自己的**溯源
+    // （派生指纹、规范清单、代码哈希）只有这里知道。丢掉了就再也没处补：
+    // provenance 的用途正是"这份结果由哪个实现、哪份派生、按哪些规范算的"。
+    return {
+      ...result,
+      provenance: this.#provenance(result.provenance.inputHash, result.provenance.elementTypes),
+    }
   }
 
   /**

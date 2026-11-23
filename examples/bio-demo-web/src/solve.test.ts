@@ -13,6 +13,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
 import { test } from 'node:test'
 
 import {
@@ -176,7 +177,9 @@ test('求解：localEndForces 转成普通数组，offsets 末项 = values 长�
       ...run,
       result: {
         ...run.result,
-        cases: { 恒载: { ...run.result.cases['恒载']!, localEndForces: endForces } },
+        cases: {
+          恒载: { kind: 'static', result: { ...caseResultOf(run.result, '恒载')!, localEndForces: endForces } },
+        },
       },
     }),
   })
@@ -232,8 +235,11 @@ test('求解：springForces 转成普通数组（与快照同口径，客户端�
         ...run.result,
         cases: {
           恒载: {
-            ...run.result.cases['恒载']!,
-            springForces: new Float64Array([0, 0, -3000, 0, 0, 0]),
+            kind: 'static',
+            result: {
+              ...caseResultOf(run.result, '恒载')!,
+              springForces: new Float64Array([0, 0, -3000, 0, 0, 0]),
+            },
           },
         },
       },

@@ -54,8 +54,10 @@
  * 会漏掉 `Iyz` 耦合，`stress.ts` 已明确要求承载力验算用 `normalWithIyz`。
  */
 
+import { staticResultOf } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  CaseOutcome,
   CaseResult,
   CheckContext,
   CheckResult,
@@ -734,11 +736,24 @@ function nodeCoordinates(model: AnalysisModel): ReadonlyMap<number, readonly [nu
 }
 
 function caseEntries(result: CheckContext['result']): readonly (readonly [string, CaseResult])[] {
+  // v4 的结果分成两张表（ADR-0024 §2）：`cases` 是按 kind 判别的工况结果，
+  // `combinations` 是组合结果。判据只读静力类端力；组合对验算与工况同权，
+  // 必须合并回来——否则"逐工况 + 组合"会静默少掉组合那一半。
+  const entries: [string, CaseResult][] = []
   const cases: unknown = result.cases
-  if (!isRecord(cases)) return []
-  return Object.entries(cases).filter(
-    (entry): entry is [string, CaseResult] => isRecord(entry[1]),
-  )
+  if (isRecord(cases)) {
+    for (const [name, outcome] of Object.entries(cases)) {
+      const staticResult = staticResultOf(outcome as CaseOutcome)
+      if (staticResult !== undefined) entries.push([name, staticResult])
+    }
+  }
+  const combinations: unknown = result.combinations
+  if (isRecord(combinations)) {
+    for (const [name, combination] of Object.entries(combinations)) {
+      if (isRecord(combination)) entries.push([name, combination as unknown as CaseResult])
+    }
+  }
+  return entries
 }
 
 function samePoint(a: readonly [number, number, number], b: readonly [number, number, number]): boolean {

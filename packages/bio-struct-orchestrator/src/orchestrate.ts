@@ -153,6 +153,22 @@ function problemOf(
  * @throws 模型无法哈希、请求了不存在的工况名、或求解器未实现 `solveCase` 时
  *         （这些是调用方的配置错误，不是"某条工况失败"）。
  */
+/**
+ * 把结果写进"按名字索引"的表，**不触发原型链 setter**。
+ *
+ * `record[name] = value` 遇到 `name === '__proto__'` 时改的是原型而不是自有键：
+ * 结果看起来"少了这条工况"，更糟的是让整张结果表的原型被替换。工况 / 组合名
+ * 来自文档（用户可写），必须按数据对待。与派生层组合用的 Object.fromEntries 同口径。
+ */
+function setOwnEntry<T>(record: Record<string, T>, name: string, value: T): void {
+  Object.defineProperty(record, name, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 export async function runAnalysis(
   solver: StructSolverService,
   model: AnalysisModel,
@@ -268,7 +284,7 @@ export async function runAnalysis(
       // 脱开接收者会把 `this` 变成 undefined，错误会被当成"这条工况求解失败"。
       // 断言说明：上面已确认 `solver.solveCase !== undefined`（plan.runOrder 非空时）。
       const outcome = await solver.solveCase!(model, name, {})
-      outcomes[name] = outcome
+      setOwnEntry(outcomes, name, outcome)
       statuses[name] = 'finished'
     } catch (error) {
       // 失败不中断整批：记录原文，其余无依赖工况继续跑。
@@ -323,7 +339,7 @@ export async function runAnalysis(
       continue
     }
     try {
-      combinations[name] = combineCaseResults(combination, sources)
+      setOwnEntry(combinations, name, combineCaseResults(combination, sources))
     } catch (error) {
       problems[name] = problemOf('not-run', 'combination-skipped', describeError(error))
     }

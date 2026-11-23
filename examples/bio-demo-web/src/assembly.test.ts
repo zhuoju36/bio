@@ -13,6 +13,7 @@ import {
   StructSolverRegistryImpl,
   hashAnalysisModel,
 } from '@zhuoju36/bio-struct-analysis'
+import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
 import type { AnalysisModel, SolveResult } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
@@ -95,7 +96,7 @@ function summarize(result: SolveResult, name: string): {
   sumRx: number
   sumRz: number
 } {
-  const caseResult = result.cases[name]
+  const caseResult = caseResultOf(result, name)
   if (caseResult === undefined) {
     throw new Error(`结果里没有工况 ${JSON.stringify(name)}；实际有 ${Object.keys(result.cases).join('、')}`)
   }
@@ -281,8 +282,10 @@ test('真机：As=∞ 复现迁移前的 Euler 基准（退化路径等价旧内
     const timoshenko = await solver.solve(modelOf(workspace, false))
 
     for (const baseline of EULER_ERA_BASELINES.filter((item) => item.workspace === workspace)) {
-      const eulerCase = euler.cases[baseline.caseName]
-      const timoshenkoCase = timoshenko.cases[baseline.caseName]
+      const eulerCase =
+        caseResultOf(euler, baseline.caseName) ?? euler.combinations[baseline.caseName]
+      const timoshenkoCase =
+        caseResultOf(timoshenko, baseline.caseName) ?? timoshenko.combinations[baseline.caseName]
       assert.ok(eulerCase !== undefined && timoshenkoCase !== undefined, `${workspace}/${baseline.caseName} 应有结果`)
 
       const eulerMaxU = maxAbs(eulerCase.displacements)

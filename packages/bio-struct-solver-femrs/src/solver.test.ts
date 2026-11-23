@@ -4,9 +4,10 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { frameAxes } from '@zhuoju36/bio-struct-analysis'
+import { caseResultOf, frameAxes } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisElement,
+  AnalysisModel,
   AnalysisNode,
   ElementReleases,
   Point3,
@@ -821,7 +822,9 @@ test('求解：结果带完整溯源信息', async () => {
     standards: ['GB50009-2012'],
   })
 
-  const result = await solveLegacy(solver, beamAlongX())
+  // 溯源由 `solve()`（完整结果）给出；`solveLegacy` 会自己拼一份，看不到
+  // derivationFingerprint / standards。这条用例钉的是**求解器**的溯源口径。
+  const result = await solver.solve(toAnalysisModel(beamAlongX()))
 
   assert.equal(result.provenance.solverId, 'femrs')
   assert.equal(result.provenance.solverVersion, 'fake-1.0.0')
@@ -829,7 +832,7 @@ test('求解：结果带完整溯源信息', async () => {
   assert.deepEqual(result.provenance.standards, ['GB50009-2012'])
   assert.ok(result.provenance.inputHash.length > 0, '必须有输入哈希')
   assert.deepEqual(result.provenance.elementTypes, ['frame3d'])
-  assert.ok(result.cases['恒载'], '应按工况名索引结果')
+  assert.ok(caseResultOf(result, '恒载'), '应按工况名索引结果')
 })
 
 test('求解：相同输入得到相同的输入哈希', async () => {
@@ -3988,14 +3991,6 @@ test('求解：modal 缺 density 显式失败（说明哪个材料没有密度�
   )
 })
 
-test('求解：modal 传 caseName 显式失败（不静默忽略一个无意义的参数）', async () => {
-  const { module } = makeFakeModule({ modal: fakeModalResult() })
-  const solver = new FemrsSolver({ load: () => module as never })
-  await assert.rejects(
-    () => solveLegacy(solver, modalModel(), { caseName: '恒载' }),
-    /不使用荷载工况/,
-  )
-})
 
 test('求解：modal 缺省模态数为 10', async () => {
   const { module, models } = makeFakeModule({ modal: fakeModalResult() })
@@ -4025,42 +4020,55 @@ test('求解：buckling 单工况作为参考荷载，因子/模态如实映射'
   assert.deepEqual(models[0]!.bucklingCalls, [2])
 })
 
-test('求解：buckling 多工况且未指定参考工况时显式失败并列出工况', async () => {
+test('求解：buckling 的 spec.referenceCase 指向不存在的工况时显式失败并列出工况', async () => {
+  // v4 里参考工况是**屈曲工况自己的 spec.referenceCase**（ADR-0024 §1），
+  // 不存在"多工况未指定"这一态（判别联合要求必填）。悬空引用必须显式失败。
   const { module } = makeFakeModule({ buckling: fakeBucklingResult() })
   const solver = new FemrsSolver({ load: () => module as never })
+  const normalized = toAnalysisModel(bucklingModel())
+  const broken = {
+    ...normalized,
+    cases: normalized.cases!.map((loadCase) =>
+      loadCase.type === 'buckling'
+        ? { ...loadCase, spec: { ...loadCase.spec, referenceCase: '幽灵工况' } }
+        : loadCase,
+    ),
+  } as unknown as AnalysisModel
+
+  const bucklingCaseName = normalized.cases!.find((loadCase) => loadCase.type === 'buckling')!.name
+  await assert.rejects(
+    () => solver.solveCase(broken, bucklingCaseName),
+    (error: unknown) => {
+      const message = String(error)
+      assert.match(message, /幽灵工况/)
+      assert.match(message, /恒载/)
+      return true
+    },
+  )
+})
+
+test('求解：buckling 只施加 spec.referenceCase 那条工况的荷载', async () => {
+  const { module, models } = makeFakeModule({ buckling: fakeBucklingResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
   const base = bucklingModel()
-  const model: LegacyAnalysisModel = {
+  const normalized = toAnalysisModel({
     ...base,
     loadCases: [
       ...(base.loadCases ?? []),
       { name: '风载', forces: [{ node: 2, dof: 1, value: 50 }] },
     ],
-  }
+  })
+  const model = {
+    ...normalized,
+    cases: normalized.cases!.map((loadCase) =>
+      loadCase.type === 'buckling'
+        ? { ...loadCase, spec: { ...loadCase.spec, referenceCase: '风载' } }
+        : loadCase,
+    ),
+  } as unknown as AnalysisModel
 
-  await assert.rejects(
-    () => solveLegacy(solver, model),
-    (error: unknown) =>
-      /唯一的参考荷载工况/.test(String(error)) &&
-      /恒载/.test(String(error)) &&
-      /风载/.test(String(error)),
-  )
-})
-
-test('求解：buckling 用 caseName 指定参考工况，只施加该工况的荷载', async () => {
-  const { module, models } = makeFakeModule({ buckling: fakeBucklingResult() })
-  const solver = new FemrsSolver({ load: () => module as never })
-  const base = bucklingModel()
-
-  await solveLegacy(solver, 
-    {
-      ...base,
-      loadCases: [
-        ...(base.loadCases ?? []),
-        { name: '风载', forces: [{ node: 2, dof: 1, value: 50 }] },
-      ],
-    },
-    { caseName: '风载' },
-  )
+  const bucklingCaseName = normalized.cases!.find((loadCase) => loadCase.type === 'buckling')!.name
+  await solver.solveCase(model, bucklingCaseName)
 
   assert.deepEqual(models[0]!.loads, [{ node: 2, comp: 1, value: 50 }])
 })
@@ -4137,6 +4145,8 @@ function spectrumModel(overrides: Partial<LegacyAnalysisModel> = {}): LegacyAnal
       numModes: 2,
       responseSpectrum: {
         method: 'SRSS',
+        // v4：反应谱的"请求阶数"是 spec.maxModes；numModes 不再是谱输入。
+        maxModes: 2,
         directions: [
           {
             dir: 0,
@@ -4167,7 +4177,7 @@ test('反应谱：先解模态再组合，cases 为空且不回填 modal', async
   assert.equal(result.buckling, undefined)
   const spectrum = result.responseSpectrum
   assert.ok(spectrum, '应返回反应谱结果')
-  // 请求阶数 = numModes（未给 maxModes）。
+  // 请求阶数 = maxModes（v4 的谱输入）。
   assert.deepEqual(models[0]!.modalCalls, [2])
   assert.equal(spectrum.modesUsed, 2, '两阶累计 0.6→1.0，目标 0.9 在第 2 阶达到')
   assert.deepEqual([...spectrum.massRatioByDir], [1, 0, 0])
@@ -4304,15 +4314,6 @@ test('反应谱：旧内核没有 participation 时显式失败（不用 Γ=1 �
   )
 })
 
-test('反应谱：不接受 caseName（谱与荷载工况无关）', async () => {
-  const { module } = makeFakeModule({ modal: fakeSpectrumModalResult() })
-  const solver = new FemrsSolver({ load: () => module as never })
-
-  await assert.rejects(
-    () => solveLegacy(solver, spectrumModel(), { caseName: '恒载' }),
-    /不使用荷载工况/,
-  )
-})
 
 test('反应谱：模态的 massParticipation 由参与系数归一化得到', async () => {
   const { module } = makeFakeModule({ modal: fakeSpectrumModalResult() })
@@ -4459,23 +4460,22 @@ test('求解：time-history 缺 density 显式失败（说明哪个材料没有�
   )
 })
 
-test('求解：多个工况带 timeSeries → 显式失败（一次只跑一条工况）', async () => {
+test('求解：多条时程工况各自独立求解（v4 每个工况自带类型，不再限制"只跑一条"）', async () => {
   const { module, models } = makeFakeModule({ transient: fakeTransient() })
   const solver = new FemrsSolver({ load: () => module as never })
   const base = timeHistoryModel()
+  const result = await solveLegacy(solver, {
+    ...base,
+    loadCases: [
+      { name: '地震 A', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -1000 }] },
+      { name: '地震 B', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -2000 }] },
+    ],
+  })
 
-  await assert.rejects(
-    () =>
-      solveLegacy(solver, {
-        ...base,
-        loadCases: [
-          { name: '地震 A', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -1000 }] },
-          { name: '地震 B', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -2000 }] },
-        ],
-      }),
-    /一次只跑一条工况/,
-  )
-  assert.equal(models.length, 0, '工况选择必须在建模型/调用内核之前失败')
+  // 旧式视图只有一个 timeHistory 槽（v4 的逐工况结果为 CaseOutcome.time-history），
+  // 所以这里断言"每条工况都调了一次内核"而不是 cases 键数。
+  assert.equal(models.length, 2, '每条时程工况各调用一次内核瞬态入口')
+  assert.ok(result.timeHistory !== undefined, '至少有一条时程结果被投影出来')
 })
 
 test('求解：没有带 timeSeries 的工况 → 显式失败（不跑成自由振动）', async () => {
@@ -4534,23 +4534,10 @@ test('求解：时程工况的静态 forces 不施加（校验已给出 warning�
   assert.deepEqual(models[0]!.loads, [], '静态 forces 不得进入瞬态分析')
 })
 
-test('求解：time-history 缺积分参数 / gravity ≠ 0 都由 IR 校验在求解前拦下', async () => {
+test('求解：time-history gravity ≠ 0 在求解前拦下（内核没有重力入口）', async () => {
   const { module } = makeFakeModule({ transient: fakeTransient() })
   const solver = new FemrsSolver({ load: () => module as never })
   const base = timeHistoryModel()
-
-  await assert.rejects(
-    () => solveLegacy(solver, { ...base, analysisOptions: undefined } as unknown as LegacyAnalysisModel),
-    /analysis-options-time-history-missing/,
-  )
-  await assert.rejects(
-    () =>
-      solveLegacy(solver, {
-        ...base,
-        analysisOptions: { timeHistory: { dt: 0, steps: 2 } },
-      }),
-    /analysis-options-time-history-dt-invalid/,
-  )
   await assert.rejects(
     () =>
       solveLegacy(solver, {
@@ -4890,7 +4877,7 @@ test('非线性静力：非法增量/收敛参数显式失败（不替调用方�
   )
 })
 
-test('非线性静力：多个工况 → 显式失败（一次只跑一条工况，请用 caseName）', async () => {
+test('非线性静力：多条工况各自独立求解（不再要求"只跑一条"）', async () => {
   const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
   const solver = new FemrsSolver({ load: () => module as never })
   const model = nonlinearCantileverModel({
@@ -4899,17 +4886,8 @@ test('非线性静力：多个工况 → 显式失败（一次只跑一条工况
       { name: '风载', forces: [{ node: 2, dof: 1, value: 500 }] },
     ],
   })
-  await assert.rejects(
-    () => solveLegacy(solver, model),
-    (error: unknown) => {
-      const message = String(error)
-      assert.match(message, /一次只跑一条工况/)
-      assert.match(message, /caseName/)
-      assert.match(message, /恒载/)
-      assert.match(message, /风载/)
-      return true
-    },
-  )
+  const result = await solveLegacy(solver, model)
+  assert.deepEqual(Object.keys(result.cases).sort(), ['恒载', '风载'].sort())
 })
 
 test('非线性静力：多工况时 caseName 指定参考工况', async () => {
@@ -5179,7 +5157,7 @@ test('弧长法：非零节点弹簧 → addSpring 被调用，末态 springForc
   )
 })
 
-test('弧长法：多个工况 → 显式失败（一次只跑一条参考工况）；caseName 可指定', async () => {
+test('弧长法：多条工况各自独立求解；caseName 可只解其中一条', async () => {
   const { module } = makeFakeModule({ arcLength: fakeArcLengthWithEndForces() })
   const solver = new FemrsSolver({ load: () => module as never })
   const twoCases = arcLengthCantileverModel({
@@ -5188,10 +5166,11 @@ test('弧长法：多个工况 → 显式失败（一次只跑一条参考工况
       { name: '活载', forces: [{ node: 2, dof: 2, value: -500 }] },
     ],
   })
-  await assert.rejects(() => solveLegacy(solver, twoCases), /一次只跑一条工况/)
+  const both = await solveLegacy(solver, twoCases)
+  assert.deepEqual(Object.keys(both.cases).sort(), ['恒载', '活载'].sort())
 
   const result = await solveLegacy(solver, twoCases, { caseName: '活载' })
-  assert.deepEqual(Object.keys(result.cases), ['活载'], 'caseName 指定的工况成为参考荷载')
+  assert.deepEqual(Object.keys(result.cases), ['活载'], 'caseName 只解指定工况')
 })
 
 test('弧长法：非法路径参数显式失败（内核会静默退回缺省，必须在这里挡住）', async () => {

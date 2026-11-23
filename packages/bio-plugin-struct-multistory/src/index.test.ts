@@ -134,7 +134,15 @@ test('登记进注册表的指标可经 ctx 直接计算（吃到 doc / model / 
     elements: [],
   }
   const result = {
-    cases: { 恒载: { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0]) } },
+    cases: {
+      恒载: {
+        kind: 'static' as const,
+        result: { displacements: new Float64Array([0, 0, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 0]) },
+      },
+    },
+    combinations: {},
+    statuses: {},
+    problems: {},
     provenance: {
       solverId: 'test',
       solverVersion: '0.0.0',

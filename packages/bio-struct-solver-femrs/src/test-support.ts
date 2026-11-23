@@ -132,6 +132,10 @@ function specFor(
         ...(spectrum?.directions === undefined
           ? {}
           : { directions: spectrum.directions }),
+        ...(spectrum?.maxModes === undefined ? {} : { maxModes: spectrum.maxModes }),
+        ...(spectrum?.targetMassRatio === undefined
+          ? {}
+          : { targetMassRatio: spectrum.targetMassRatio }),
       }
     }
     case 'nonlinear-static':
@@ -179,9 +183,52 @@ function specFor(
   }
 }
 
-/** 旧式 IR → v4 IR（`cases` 已存在时原样返回）。 */
+/**
+ * 旧式 IR → v4 IR。
+ *
+ * 判定"已是 v4"要看 `cases` **非空**：v4 的派生结果在文档没有工况时也会写
+ * `cases: []`，而旧式夹具是"展开派生结果 + 补 loadCases"。只看 `Array.isArray`
+ * 会把这类夹具误判成 v4，`loadCases` 被静默忽略、求解器收到"没有工况"。
+ */
 export function toAnalysisModel(model: LegacyAnalysisModel | AnalysisModel): AnalysisModel {
-  if (Array.isArray((model as AnalysisModel).cases)) return model as AnalysisModel
+  const existingCases = (model as AnalysisModel).cases
+  if (Array.isArray(existingCases) && existingCases.length > 0) {
+    const legacy = model as LegacyAnalysisModel
+    if (legacy.loadCases === undefined) return model as AnalysisModel
+    // 夹具常见写法：`{...derived.model, loadCases: [...]}`——派生结果已带 v4 的
+    // 工况（类型 / spec），这里只把 loadCases 当作**荷载覆盖**：同名工况沿用它的
+    // 类型与 spec、只换荷载字段；新名字沿用第一条工况的类型 / spec。
+    // 这是"荷载替换"的显式语义，不是猜类型。
+    const template = existingCases[0]!
+    const cases: AnalysisCase[] = legacy.loadCases.map((loadCase) => {
+      const matched = existingCases.find((candidate) => candidate.name === loadCase.name)
+      const root = matched ?? template
+      return { ...root, ...loadCase, type: root.type, spec: root.spec } as AnalysisCase
+    })
+    const {
+      loadCases: _loadCases,
+      analysisType: _analysisType,
+      analysisOptions: _analysisOptions,
+      combinations: legacyCombinations,
+      ...base
+    } = legacy
+    void _loadCases
+    void _analysisType
+    void _analysisOptions
+    return {
+      ...base,
+      cases,
+      ...(legacyCombinations === undefined
+        ? {}
+        : {
+            combinations: legacyCombinations.map((combination) => ({
+              name: combination.name,
+              kind: 'linear-add' as const,
+              factors: combination.factors,
+            })),
+          }),
+    }
+  }
   const legacy = model as LegacyAnalysisModel
   const analysisType = legacy.analysisType ?? 'linear'
   const firstCaseName = legacy.loadCases?.[0]?.name
@@ -247,9 +294,24 @@ export function toAnalysisModel(model: LegacyAnalysisModel | AnalysisModel): Ana
 /** 新结果 → 旧式结果视图（测试断言按旧字段读）。 */
 export function toLegacyResult(result: SolveResult): LegacySolveResult {
   const cases: Record<string, CaseResult> = {}
+  // 用 defineProperty 写自有键：工况名可能恰好是 `__proto__`（用户可写），
+  // `cases[name] = ...` 会改原型而不是加键，结果表看起来"少了这条工况"。
+  const setOwn = (name: string, value: CaseResult): void => {
+    Object.defineProperty(cases, name, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+  }
   for (const [name, outcome] of Object.entries(result.cases)) {
     const staticResult = staticResultOf(outcome)
-    if (staticResult !== undefined) cases[name] = staticResult
+    if (staticResult !== undefined) setOwn(name, staticResult)
+  }
+  // v4 把组合结果拆到 `combinations`；旧式视图（以及这些数值回归测试）按
+  // "工况名可索引的 CaseResult"读，合并回来才是等价投影。
+  for (const [name, combination] of Object.entries(result.combinations)) {
+    setOwn(name, combination)
   }
   return {
     cases,
@@ -304,7 +366,14 @@ export async function solveLegacy(
       : [options.caseName]
   const outcomes: Record<string, CaseOutcome> = {}
   for (const caseName of requested) {
-    outcomes[caseName] = await solver.solveCase(normalized, caseName, {})
+    const outcome = await solver.solveCase(normalized, caseName, {})
+    // 工况名可能是 `__proto__`（用户可写）：赋值会改原型而不是加自有键。
+    Object.defineProperty(outcomes, caseName, {
+      value: outcome,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
   }
   const staticResults: Record<string, CaseResult> = {}
   for (const [caseName, outcome] of Object.entries(outcomes)) {
@@ -317,8 +386,21 @@ export async function solveLegacy(
     const referenced = Object.keys(combination.factors)
     if (!referenced.every((name) => staticResults[name] !== undefined)) continue
     const sources: Record<string, CaseResult> = {}
-    for (const name of referenced) sources[name] = staticResults[name]!
-    combinations[combination.name] = combineCaseResults(combination, sources)
+    for (const name of referenced) {
+      Object.defineProperty(sources, name, {
+        value: staticResults[name]!,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
+    }
+    // 组合名同样可能恰好是 `__proto__`：赋值会改原型而不是加键。
+    Object.defineProperty(combinations, combination.name, {
+      value: combineCaseResults(combination, sources),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
   }
   return toLegacyResult({
     cases: outcomes,

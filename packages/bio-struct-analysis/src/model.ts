@@ -638,6 +638,12 @@ export function analysisOptionsOf(loadCase: AnalysisCase): AnalysisOptions {
           ...(spec.combination === 'cqc' ? { dampingRatio: spec.damping } : {}),
           directions:
             spec.directions === undefined ? [{ dir: 0, spectrum: inline }] : spec.directions,
+          // v4 的文档 spec 把这两个"谱用了多少阶"的输入还给了工况（它们决定结果）：
+          // 只在实际给出时转写，缺省由求解器按 maxModes ?? 模态阶数 / 0.90 截断。
+          ...(spec.maxModes === undefined ? {} : { maxModes: spec.maxModes }),
+          ...(spec.targetMassRatio === undefined
+            ? {}
+            : { targetMassRatio: spec.targetMassRatio }),
         },
       }
     }

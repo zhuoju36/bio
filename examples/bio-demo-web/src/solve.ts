@@ -1,8 +1,11 @@
+import { firstOutcomeOfKind, staticResultOf } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  CaseResult,
   ElementLocalEndForces,
   ProjectDocument,
   Provenance,
+  SolveResult,
 } from '@zhuoju36/bio-struct-analysis'
 // 编排服务面的类型住在 workbench（`ctx.structAnalysis` 就是它）；`import type` 运行时被擦除，
 // 所以这里只表达"我要的是编排服务"，不引入对工作台实现的运行时依赖。
@@ -185,20 +188,18 @@ interface ResolvedInput {
  * 与 `/api/struct/state` 的快照共用；弹簧反力同样逐项 `Array.from`，两条通道
  * 字段对称（快照有、`/api/solve` 也有），客户端两处读同一形状。
  */
-function casesOf(result: {
-  readonly cases: Readonly<
-    Record<
-      string,
-      {
-        readonly displacements?: Float64Array
-        readonly reactions?: Float64Array
-        readonly springForces?: Float64Array
-        readonly localEndForces?: ElementLocalEndForces
-      }
-    >
-  >
-}): readonly SolvedCase[] {
-  return Object.entries(result.cases).map(([name, value]) => {
+function casesOf(result: SolveResult): readonly SolvedCase[] {
+  // v4：逐工况结果是按 kind 判别的 CaseOutcome，组合在 `combinations`。
+  // HTTP 契约仍是"按名字索引的静力结果"（旧行为），这里合并成同一张表。
+  const staticCases: Record<string, CaseResult> = {}
+  for (const [name, outcome] of Object.entries(result.cases)) {
+    const staticResult = staticResultOf(outcome)
+    if (staticResult !== undefined) staticCases[name] = staticResult
+  }
+  for (const [name, combination] of Object.entries(result.combinations)) {
+    staticCases[name] = combination
+  }
+  return Object.entries(staticCases).map(([name, value]) => {
     const localEndForces = endForcesOf(value.localEndForces)
     const springForces = value.springForces
     return {
@@ -299,8 +300,11 @@ export async function solveRequest(
   // `buckling` 工况的 `spec.referenceCase`（派生层就是按它过滤 IR 的）。
   // 内核结果本身不携带工况名，不能凭"模型里只有一个工况"去猜。
   const declaredReferenceCase = bucklingReferenceCaseOf(input.document)
-  const modal = modalResultOf(run.result.modal)
-  const buckling = bucklingResultOf(run.result.buckling, run.caseName ?? declaredReferenceCase)
+  const modal = modalResultOf(firstOutcomeOfKind(run.result, 'modal')?.modal)
+  const buckling = bucklingResultOf(
+    firstOutcomeOfKind(run.result, 'buckling')?.buckling,
+    run.caseName ?? declaredReferenceCase,
+  )
 
   return {
     workspaceId: input.workspaceId,

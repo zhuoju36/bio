@@ -15,6 +15,8 @@ import { test } from 'node:test'
 
 import type {
   BucklingOutcome,
+  CaseOutcome,
+  CaseResult,
   ModalOutcome,
   ModalParticipation,
 } from '@zhuoju36/bio-struct-analysis'
@@ -72,6 +74,34 @@ function sampleBuckling(): BucklingOutcome {
 }
 
 /* ────────────────────────────── 模态 ────────────────────────────── */
+
+/**
+ * 测试夹具：v3 形状的 SolveResult（顶层 modal/buckling、cases 是 CaseResult）
+ * → v4 的逐工况 `CaseOutcome`（ADR-0024 §1）。传输边界测试只关心"序列化后
+ * 的形状"，用一层显式投影比在每个夹具里重复写 kind 更不容易漂移。
+ */
+function legacyResult(input: {
+  readonly cases?: Readonly<Record<string, CaseResult>>
+  readonly modal?: ModalOutcome
+  readonly buckling?: BucklingOutcome
+  readonly provenance: AnalysisRun['result']['provenance']
+}): AnalysisRun['result'] {
+  const cases: Record<string, CaseOutcome> = {}
+  for (const [name, result] of Object.entries(input.cases ?? {})) {
+    cases[name] = { kind: 'static', result }
+  }
+  if (input.modal !== undefined) cases['__modal__'] = { kind: 'modal', modal: input.modal }
+  if (input.buckling !== undefined) {
+    cases['__buckling__'] = { kind: 'buckling', buckling: input.buckling }
+  }
+  return {
+    cases,
+    combinations: {},
+    statuses: {},
+    problems: {},
+    provenance: input.provenance,
+  }
+}
 
 test('modalResultOf：Float64Array 全部转普通数组（JSON 往返仍是数组）', () => {
   const serialized = modalResultOf(sampleModal())
@@ -206,11 +236,7 @@ test('bucklingResultOf：模态超上限时 modesOmitted，因子仍保留', () 
 
 test('serializeAnalysisRun：模态结果写入 result.modal，cases 为空不伪造工况', () => {
   const run = sampleRun({
-    result: {
-      cases: {},
-      modal: sampleModal(),
-      provenance: sampleRun().result.provenance,
-    },
+    result: legacyResult({ modal: sampleModal(), provenance: sampleRun().result.provenance }),
   })
   const serialized = serializeAnalysisRun(run)
   assert.deepEqual(serialized.result.cases, {})
@@ -228,11 +254,7 @@ test('serializeAnalysisRun：没有模态/屈曲时两个键都不出现（旧�
 test('serializeAnalysisRun：屈曲参考工况取 run.caseName，不取"第一个工况"', () => {
   const run = sampleRun({
     caseName: '风载',
-    result: {
-      cases: {},
-      buckling: sampleBuckling(),
-      provenance: sampleRun().result.provenance,
-    },
+    result: legacyResult({ buckling: sampleBuckling(), provenance: sampleRun().result.provenance }),
   })
   const serialized = serializeAnalysisRun(run)
   assert.equal(serialized.result.buckling?.referenceCase, '风载')
@@ -240,11 +262,7 @@ test('serializeAnalysisRun：屈曲参考工况取 run.caseName，不取"第一�
 
 test('solveRequest：模态响应带 modal、cases 为空数组；Float64Array 已转数组', async () => {
   const modalRun: AnalysisRun = sampleRun({
-    result: {
-      cases: {},
-      modal: sampleModal(),
-      provenance: sampleRun().result.provenance,
-    },
+    result: legacyResult({ modal: sampleModal(), provenance: sampleRun().result.provenance }),
   })
   const service = fakeAnalysisService({ open: () => {}, run: async () => modalRun })
   const response = await solveRequest(service, { workspace: 'portal-frame' })
@@ -261,11 +279,7 @@ test('solveRequest：模态响应带 modal、cases 为空数组；Float64Array �
 test('solveRequest：屈曲响应带 buckling 与登记的参考工况', async () => {
   const bucklingRun: AnalysisRun = sampleRun({
     caseName: '恒载',
-    result: {
-      cases: {},
-      buckling: sampleBuckling(),
-      provenance: sampleRun().result.provenance,
-    },
+    result: legacyResult({ buckling: sampleBuckling(), provenance: sampleRun().result.provenance }),
   })
   const service = fakeAnalysisService({ open: () => {}, run: async () => bucklingRun })
   const response = await solveRequest(service, { workspace: 'portal-frame' })
@@ -303,11 +317,7 @@ function documentWithBucklingReference(referenceCase: string) {
 
 test('serializeAnalysisRun：没有 run.caseName 时用文档声明的参考工况（派生就是按它过滤的）', () => {
   const run = sampleRun({
-    result: {
-      cases: {},
-      buckling: sampleBuckling(),
-      provenance: sampleRun().result.provenance,
-    },
+    result: legacyResult({ buckling: sampleBuckling(), provenance: sampleRun().result.provenance }),
   })
   const serialized = serializeAnalysisRun(run, documentWithBucklingReference('风载'))
   assert.equal(serialized.result.buckling?.referenceCase, '风载')
@@ -316,11 +326,7 @@ test('serializeAnalysisRun：没有 run.caseName 时用文档声明的参考工�
 test('serializeAnalysisRun：run.caseName 优先于文档声明（本次显式指定的那条才算数）', () => {
   const run = sampleRun({
     caseName: '恒载',
-    result: {
-      cases: {},
-      buckling: sampleBuckling(),
-      provenance: sampleRun().result.provenance,
-    },
+    result: legacyResult({ buckling: sampleBuckling(), provenance: sampleRun().result.provenance }),
   })
   const serialized = serializeAnalysisRun(run, documentWithBucklingReference('风载'))
   assert.equal(serialized.result.buckling?.referenceCase, '恒载')
@@ -328,11 +334,7 @@ test('serializeAnalysisRun：run.caseName 优先于文档声明（本次显式�
 
 test('solveRequest：屈曲响应回填文档声明的参考工况', async () => {
   const bucklingRun: AnalysisRun = sampleRun({
-    result: {
-      cases: {},
-      buckling: sampleBuckling(),
-      provenance: sampleRun().result.provenance,
-    },
+    result: legacyResult({ buckling: sampleBuckling(), provenance: sampleRun().result.provenance }),
   })
   const service = fakeAnalysisService({ open: () => {}, run: async () => bucklingRun })
   const response = await solveRequest(service, {

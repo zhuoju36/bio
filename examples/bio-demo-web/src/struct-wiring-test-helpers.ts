@@ -104,10 +104,16 @@ export function sampleRun(overrides: Partial<AnalysisRun> = {}): AnalysisRun {
     result: {
       cases: {
         恒载: {
-          displacements: new Float64Array([0.000075, 0, 0, 0, 0, 0.00076]),
-          reactions: new Float64Array([0, 0, 90000, 0, 0, 12000]),
+          kind: 'static',
+          result: {
+            displacements: new Float64Array([0.000075, 0, 0, 0, 0, 0.00076]),
+            reactions: new Float64Array([0, 0, 90000, 0, 0, 12000]),
+          },
         },
       },
+      combinations: {},
+      statuses: {},
+      problems: {},
       provenance: {
         solverId: 'stub-solver',
         solverVersion: '0.0.0',

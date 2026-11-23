@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 import type { StructModel } from '@zhuoju36/bio-struct-model'
 import { createNodeLoader, FemrsSolver } from '@zhuoju36/bio-struct-solver-femrs'
@@ -131,7 +132,7 @@ test('端到端：T 形柱的派生 props 来自形状公式，且真机 femrs �
     derivationFingerprint: derived.fingerprint,
   })
   const result = await solver.solve(derived.model)
-  const caseResult = result.cases['恒载']
+  const caseResult = caseResultOf(result, '恒载')
   assert.ok(caseResult !== undefined, '应有「恒载」工况结果')
   const displacements = caseResult.displacements
   assert.ok(displacements !== undefined && displacements.length > 0, '应有位移结果')
