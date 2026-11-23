@@ -61,11 +61,18 @@ export interface SolveRequest {
  * `localEndForces` **只在求解器给出端力时出现**：缺省 = "没算"，不是"内力为零"。
  * 补一张空表会把"没算"伪装成"内力为零"，下游内力图/应力云图就会画出一片零，
  * 这正是本项目一路坚持的"缺字段 ≠ 零"。
+ *
+ * `springForces` 同理**只在求解器给出弹簧反力时出现**：缺省 = "求解器没导出 /
+ * 模型里没有弹簧反力这项"，不是"弹簧反力为零"。它与 `/api/struct/state` 的快照
+ * 用同一口径（`struct-snapshot.ts` 的 `SerializedCaseResult.springForces`），
+ * 客户端两处都按"键不存在 = 没有这项数据"处理。
  */
 export interface SolvedCase {
   readonly name: string
   readonly displacements: readonly number[]
   readonly reactions: readonly number[]
+  /** 弹簧支座反力（`k·u`，结构→地面，与固定支座 `reactions` 反号）；缺省 = 没导出。 */
+  readonly springForces?: readonly number[]
   readonly localEndForces?: SolvedLocalEndForces
 }
 
@@ -120,10 +127,11 @@ interface ResolvedInput {
  * 把 `SolveResult.cases` 的索引结构转成有序数组。
  *
  * 位移/反力缺省时给空数组（历史行为，界面按"空数组 = 没有这个量"处理）；
- * 端力表**不同**：缺省时整个 `localEndForces` 键都不出现。原因见
- * {@link SolvedCase.localEndForces}——"没算端力"与"端力为零"必须可区分，
- * 序列化规则（含这条省略规则）在 `end-forces.ts` 里只写一份，与
- * `/api/struct/state` 的快照共用。
+ * 弹簧反力与端力表**不同**：缺省时整个键都不出现。原因见
+ * {@link SolvedCase.springForces} / {@link SolvedCase.localEndForces}——
+ * "没算"与"结果为零"必须可区分。端力的序列化规则在 `end-forces.ts` 里只写一份，
+ * 与 `/api/struct/state` 的快照共用；弹簧反力同样逐项 `Array.from`，两条通道
+ * 字段对称（快照有、`/api/solve` 也有），客户端两处读同一形状。
  */
 function casesOf(result: {
   readonly cases: Readonly<
@@ -132,6 +140,7 @@ function casesOf(result: {
       {
         readonly displacements?: Float64Array
         readonly reactions?: Float64Array
+        readonly springForces?: Float64Array
         readonly localEndForces?: ElementLocalEndForces
       }
     >
@@ -139,10 +148,13 @@ function casesOf(result: {
 }): readonly SolvedCase[] {
   return Object.entries(result.cases).map(([name, value]) => {
     const localEndForces = endForcesOf(value.localEndForces)
+    const springForces = value.springForces
     return {
       name,
       displacements: value.displacements ? Array.from(value.displacements) : [],
       reactions: value.reactions ? Array.from(value.reactions) : [],
+      // 缺省 → 键不出现；`Array.from` 把 `Float64Array` 收在传输边界上。
+      ...(springForces === undefined ? {} : { springForces: Array.from(springForces) }),
       ...(localEndForces === undefined ? {} : { localEndForces }),
     }
   })

@@ -13,6 +13,7 @@ import {
   maxBendingMoment,
   readEndForceTable,
   summarizeMemberForces,
+  summarizeMemberForcesAcrossCases,
 } from '../tables.js'
 import { createWorkbenchStore, STRUCT_EVENTS } from '../store.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
@@ -49,11 +50,25 @@ function rowOf(table, id) {
   return row.cells.map((cell) => cell.text)
 }
 
-test('构件表：编号/类型/截面/材料/β/L 来自文档，N/V_y/M_z 来自端力表', () => {
+test('构件表：编号/类型/截面/材料/β/L 来自文档，六类内力来自端力表', () => {
   const table = buildMemberTable(memberView())
   assert.deepEqual(
     table.columns.map((column) => column.label),
-    ['编号', '类型', '截面', '材料', 'β', 'L / m', 'N / kN', 'V_y / kN', 'M_z / kN·m', '状态'],
+    [
+      '编号',
+      '类型',
+      '截面',
+      '材料',
+      'β',
+      'L / m',
+      'N / kN',
+      'V_y / kN',
+      'V_z / kN',
+      'T / kN·m',
+      'M_y / kN·m',
+      'M_z / kN·m',
+      '状态',
+    ],
   )
   assert.equal(table.rows.length, 4)
   assert.deepEqual(rowOf(table, 1), [
@@ -65,6 +80,9 @@ test('构件表：编号/类型/截面/材料/β/L 来自文档，N/V_y/M_z 来�
     '4 m',
     '90 kN',
     '17.9 kN',
+    '0 kN',
+    '0 kN·m',
+    '0 kN·m',
     '48.19 kN·m',
     '提示 1',
   ])
@@ -77,6 +95,9 @@ test('构件表：编号/类型/截面/材料/β/L 来自文档，N/V_y/M_z 来�
     '6 m',
     '12.4 kN',
     '15 kN',
+    '0 kN',
+    '0 kN·m',
+    '0 kN·m',
     '33.75 kN·m',
     'OK',
   ])
@@ -84,33 +105,49 @@ test('构件表：编号/类型/截面/材料/β/L 来自文档，N/V_y/M_z 来�
 
 test('构件表：校验问题按 member- 前缀与 subject 归到构件（error 红/ warning 黄不混）', () => {
   const table = buildMemberTable(memberView())
-  assert.equal(rowOf(table, 4)[9], '错误 1')
-  assert.equal(rowOf(table, 1)[9], '提示 1')
-  assert.equal(rowOf(table, 2)[9], 'OK')
+  assert.equal(rowOf(table, 4)[12], '错误 1')
+  assert.equal(rowOf(table, 1)[12], '提示 1')
+  assert.equal(rowOf(table, 2)[12], 'OK')
 })
 
 test('构件表：没有校验收据时状态列显示 —，不谎报 OK', () => {
   const table = buildMemberTable(memberView({ documentIssues: undefined }))
-  assert.equal(rowOf(table, 1)[9], '—')
+  assert.equal(rowOf(table, 1)[12], '—')
   assert.match(table.note, /数据源未提供校验问题/)
 })
 
-test('构件表：没有结果时内力列显示 —，并说明去求解', () => {
+test('构件表：没有结果时六列内力显示 —，title 说明去求解', () => {
   const table = buildMemberTable(memberView({ run: undefined, stale: false }))
-  assert.deepEqual(rowOf(table, 1).slice(6, 9), ['—', '—', '—'])
+  const cells = table.rows.find((row) => row.id === 1).cells
+  assert.deepEqual(
+    cells.slice(6, 12).map((cell) => cell.text),
+    ['—', '—', '—', '—', '—', '—'],
+  )
+  for (const cell of cells.slice(6, 12)) {
+    assert.match(cell.title, /尚未求解/)
+  }
   assert.match(table.note, /尚未求解/)
 })
 
 test('构件表：结果已过期时也不显示旧内力', () => {
   const table = buildMemberTable(memberView({ stale: true }))
-  assert.deepEqual(rowOf(table, 1).slice(6, 9), ['—', '—', '—'])
+  assert.deepEqual(
+    rowOf(table, 1).slice(6, 12),
+    ['—', '—', '—', '—', '—', '—'],
+  )
   assert.match(table.note, /尚未求解（或结果已过期）/)
 })
 
 test('构件表：没有"构件→单元"映射时不按 id 相等去猜，内力显示 —', () => {
   const table = buildMemberTable(memberView({ memberToElements: undefined }))
-  assert.deepEqual(rowOf(table, 1).slice(6, 9), ['—', '—', '—'])
+  assert.deepEqual(
+    rowOf(table, 1).slice(6, 12),
+    ['—', '—', '—', '—', '—', '—'],
+  )
   assert.match(table.note, /memberToElements/)
+  // 行级原因也写进 title（表格上方的 note 只留第一条）。
+  const cells = table.rows.find((row) => row.id === 1).cells
+  assert.match(cells[6].title, /memberToElements/)
 })
 
 test('构件表：当前施工阶段只列活动构件（前 k 阶段并集）', () => {
@@ -302,7 +339,7 @@ test('端力表：构件内力按单元两端取绝对值最大；非 frame3d �
     new Map([[1, [101]]]),
     1,
   )
-  assert.deepEqual(summary, { N: 90000, Vy: 17900, Mz: 48190 })
+  assert.deepEqual(summary, { N: 90000, Vy: 17900, Vz: 0, T: 0, My: 0, Mz: 48190 })
 
   const shell = readEndForceTable({
     values: new Array(24).fill(999),
@@ -324,6 +361,108 @@ test('端力表：构件内力按单元两端取绝对值最大；非 frame3d �
     1,
   )
   assert.match(skipped.problem, /没有该构件的杆单元端力/)
+})
+
+/** 由若干 12 元组造一张 frame3d / local 端力表（单元 id 从 101 起）。 */
+function endForceTableOf(...tuples) {
+  const values = tuples.flat()
+  return {
+    values,
+    offsets: [...tuples.map((_, index) => index * 12), values.length],
+    elementIds: tuples.map((_, index) => 101 + index),
+    bases: tuples.map(() => 'local'),
+    types: tuples.map(() => 'frame3d'),
+  }
+}
+
+test('内力六类：My=100、Mz=0 的 12 元组 → My=100、Mz=0（竖弯梁不显示成 0）', () => {
+  // 局部元组 = [N_i, Vy_i, Vz_i, T_i, My_i, Mz_i, N_j, …]：竖弯在 My（4/10）。
+  const tuple = [0, 0, 0, 0, 100, 0, 0, 0, 0, 0, -100, 0]
+  const summary = summarizeMemberForces(endForceTableOf(tuple), new Map([[1, [101]]]), 1)
+  assert.deepEqual(summary, { N: 0, Vy: 0, Vz: 0, T: 0, My: 100, Mz: 0 })
+})
+
+test('内力六类：My=0、Mz=100 的 12 元组 → My=0、Mz=100（柱的竖弯在 Mz）', () => {
+  const tuple = [0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, -100]
+  const summary = summarizeMemberForces(endForceTableOf(tuple), new Map([[1, [101]]]), 1)
+  assert.deepEqual(summary, { N: 0, Vy: 0, Vz: 0, T: 0, My: 0, Mz: 100 })
+})
+
+test('内力六类：六类全非零的夹具 → 六个分量各自取两端绝对值最大', () => {
+  const tuple = [1000, 300, 500, 700, 900, 1100, -2000, -400, -600, -800, -1000, -1200]
+  const summary = summarizeMemberForces(endForceTableOf(tuple), new Map([[1, [101]]]), 1)
+  assert.deepEqual(summary, {
+    N: 2000,
+    Vy: 400,
+    Vz: 600,
+    T: 800,
+    My: 1000,
+    Mz: 1200,
+  })
+})
+
+test('内力六类：跨工况包络对六个分量分别取最大（不按组合系数叠加）', () => {
+  const first = endForceTableOf([100, 200, 300, 400, 500, 600, 0, 0, 0, 0, 0, 0])
+  const second = endForceTableOf([700, 100, 100, 100, 100, 100, 0, 0, 0, 0, 0, 0])
+  const merged = summarizeMemberForcesAcrossCases(
+    [{ localEndForces: first }, { localEndForces: second }],
+    new Map([[1, [101]]]),
+    1,
+  )
+  assert.deepEqual(merged, { N: 700, Vy: 200, Vz: 300, T: 400, My: 500, Mz: 600 })
+})
+
+test('构件表：端力表畸形时六列显示 —，title 保留可读问题（不把坏值当零）', () => {
+  const broken = {
+    values: new Array(12).fill(0),
+    offsets: [0, 24],
+    elementIds: [101],
+    bases: ['local'],
+    types: ['frame3d'],
+  }
+  const summary = summarizeMemberForces(broken, new Map([[1, [101]]]), 1)
+  assert.match(summary.problem, /offsets 越界/)
+  assert.equal(summarizeMemberForces(undefined, new Map([[1, [101]]]), 1), undefined)
+
+  const base = sampleRunWithEndForces()
+  const table = buildMemberTable(
+    memberView({
+      run: {
+        ...base,
+        result: { ...base.result, cases: { 恒载: { localEndForces: broken } } },
+      },
+    }),
+  )
+  const cells = table.rows.find((row) => row.id === 1).cells
+  assert.deepEqual(
+    cells.slice(6, 12).map((cell) => cell.text),
+    ['—', '—', '—', '—', '—', '—'],
+  )
+  assert.match(cells[6].title, /offsets 越界/)
+})
+
+test('构件表：note 说明内力按单元局部轴给出（竖弯梁在 M_y、桁架式构件在 M_z）', () => {
+  const table = buildMemberTable(memberView())
+  assert.match(table.note, /内力按单元局部轴给出/)
+  assert.match(table.note, /竖弯梁的弯矩通常在 M_y/)
+  assert.match(table.note, /桁架式构件在 M_z/)
+  // 夹具没有 β≠0 的构件：不补那句"随 β 转"。
+  assert.doesNotMatch(table.note, /β≠0/)
+})
+
+test('构件表：有 β≠0 的构件时 note 补一句"M_y/M_z 随截面转角 β 转"', () => {
+  const base = sampleDocument()
+  const document = {
+    ...base,
+    members: base.members.map((member, index) =>
+      index === 0 ? { ...member, beta: Math.PI / 6 } : member,
+    ),
+  }
+  const table = buildMemberTable(memberView({ document }))
+  assert.match(table.note, /β≠0/)
+  assert.match(table.note, /M_y \/ M_z 随截面转角 β 转/)
+  // β 只影响口径说明，不改变读数的映射（同一根柱仍读 M_z）。
+  assert.equal(rowOf(table, 1)[11], '48.19 kN·m')
 })
 
 test('最大弯矩：取 My/Mz 的绝对值最大，并给出单元号', () => {

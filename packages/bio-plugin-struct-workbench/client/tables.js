@@ -24,6 +24,20 @@
  *
  * 数字列一律 `bio-num`（tabular-nums）+ 右对齐；单位在表头写一次
  * （`N / kN`），单元格只放数值文本——单位换算仍只在 `units.js` 里做。
+ *
+ * ## 内力列为什么要给满六类（不是只读 `M_z`）
+ *
+ * 端力是**单元局部坐标**的 12 元组：
+ * `[N_i, Vy_i, Vz_i, T_i, My_i, Mz_i, N_j, Vy_j, …]`。局部轴随构件方向变——
+ * 门式刚架里沿全局 X 的梁是 `e1 = X, e2 = Y, e3 = Z`，竖向弯曲绕局部 y，
+ * 落在 `My`（下标 4/10）；竖柱的同一个竖向弯曲却落在 `Mz`（5/11）。
+ * 只读一个弯矩分量，另一类构件的弯矩就会显示成 `0`，比显示 `—` 更危险：
+ * 用户会以为那根构件不受弯。同理不能省 `V_z`（梁的竖弯剪力常在 `V_z`，
+ * 柱的却在 `V_y`）与 `T`（扭矩的唯一出口）。
+ *
+ * 所以六类分量都给、默认全显示：底栏表格是整窗宽，六列数字放得下；
+ * 窄窗口靠内容区横向滚动（`overflow:auto`），不拿"隐藏列"换
+ * "看不见 = 不存在"——那正是这次要修的错误认知。
  */
 
 import { createPanel } from './panel.js'
@@ -180,17 +194,29 @@ function toPlainArray(value) {
   return undefined
 }
 
-/** 端力 12 元组里的分量下标（局部坐标，`frame3d`）。 */
-const FORCE_INDEX = {
-  axial: [0, 6],
-  shearY: [1, 7],
-  momentZ: [5, 11],
-}
+/**
+ * 端力 12 元组里的**六类**分量（局部坐标，`frame3d`）。
+ *
+ * 下标 i 端 0–5、j 端 6–11；`unit` 只决定显示格式（力 / 力矩），不参与求和。
+ * 顺序即构件表的列顺序，与 `struct.run` 摘要的口径一致（N / Vy / Vz / T / My / Mz）。
+ *
+ * 为什么六类都要：局部轴随构件方向变（见文件头），只取 `momentZ` 会让竖弯梁
+ * 显示 `M_z = 0`；只取 `shearY` 同样会让竖弯梁显示 `V_y = 0`。
+ */
+const FORCE_COMPONENTS = [
+  { key: 'N', positions: [0, 6], label: 'N / kN', unit: 'force' },
+  { key: 'Vy', positions: [1, 7], label: 'V_y / kN', unit: 'force' },
+  { key: 'Vz', positions: [2, 8], label: 'V_z / kN', unit: 'force' },
+  { key: 'T', positions: [3, 9], label: 'T / kN·m', unit: 'moment' },
+  { key: 'My', positions: [4, 10], label: 'M_y / kN·m', unit: 'moment' },
+  { key: 'Mz', positions: [5, 11], label: 'M_z / kN·m', unit: 'moment' },
+]
 
 /**
  * 一根构件的内力包络（各工况、各单元、两端取绝对值最大）。
  *
- * @returns {{ N: number, Vy: number, Mz: number } | { problem: string } | undefined}
+ * @returns {{ N: number, Vy: number, Vz: number, T: number, My: number, Mz: number }
+ *   | { problem: string } | undefined}
  *   `undefined` = 拿不到（无结果 / 无映射 / 单元不在端力表里），调用方显示 `—`。
  */
 export function summarizeMemberForces(localEndForces, memberToElements, memberId) {
@@ -224,9 +250,8 @@ export function summarizeMemberForces(localEndForces, memberToElements, memberId
     }
   }
 
-  let N = 0
-  let Vy = 0
-  let Mz = 0
+  const envelope = {}
+  for (const component of FORCE_COMPONENTS) envelope[component.key] = 0
   let found = 0
   for (const elementId of elements) {
     const segment = segmentsById.get(elementId)
@@ -235,17 +260,11 @@ export function summarizeMemberForces(localEndForces, memberToElements, memberId
     if (segment.basis !== undefined && segment.basis !== 'local') continue
     if (segment.type !== undefined && segment.type !== 'frame3d') continue
     found += 1
-    for (const position of FORCE_INDEX.axial) {
-      const value = Math.abs(segment.values[position])
-      if (value > N) N = value
-    }
-    for (const position of FORCE_INDEX.shearY) {
-      const value = Math.abs(segment.values[position])
-      if (value > Vy) Vy = value
-    }
-    for (const position of FORCE_INDEX.momentZ) {
-      const value = Math.abs(segment.values[position])
-      if (value > Mz) Mz = value
+    for (const component of FORCE_COMPONENTS) {
+      for (const position of component.positions) {
+        const value = Math.abs(segment.values[position])
+        if (value > envelope[component.key]) envelope[component.key] = value
+      }
     }
   }
   if (found === 0) {
@@ -254,7 +273,7 @@ export function summarizeMemberForces(localEndForces, memberToElements, memberId
         '结果里没有该构件的杆单元端力（求解器未导出，或构件是板/墙）；内力列显示 —。',
     }
   }
-  return { N, Vy, Mz }
+  return envelope
 }
 
 /** 文档校验问题里属于某根构件的问题数（`member-*` 的 subject 是构件 id）。 */
@@ -306,9 +325,12 @@ export function buildMemberTable(view) {
     { key: 'material', label: '材料' },
     { key: 'beta', label: 'β', numeric: true },
     { key: 'length', label: 'L / m', numeric: true },
-    { key: 'N', label: 'N / kN', numeric: true },
-    { key: 'Vy', label: 'V_y / kN', numeric: true },
-    { key: 'Mz', label: 'M_z / kN·m', numeric: true },
+    // 六类内力全给（见文件头）：单位写在表头，数字列右对齐。
+    ...FORCE_COMPONENTS.map((component) => ({
+      key: component.key,
+      label: component.label,
+      numeric: true,
+    })),
     { key: 'status', label: '状态' },
   ]
 
@@ -364,14 +386,23 @@ export function buildMemberTable(view) {
     }
 
     const length = memberLength(member)
-    const forceCell = (value) => ({
-      text: value === undefined ? '—' : toDisplayForce(value),
-      numeric: true,
-    })
-    const momentCell = (value) => ({
-      text: value === undefined ? '—' : toDisplayMoment(value),
-      numeric: true,
-    })
+    // 空值不是"零"：单元格给 `—` 的同时在 `title` 里写清"为什么没有数"，
+    // 悬停即可看到原因（表格上方的 note 只写第一条原因，行级的差异靠 title）。
+    const forceEmptyReason = !useForces
+      ? '尚未求解（或结果已过期）；点「求解」（F5）后出现内力。'
+      : forces !== undefined && 'problem' in forces
+        ? forces.problem
+        : '端力表里没有该构件的杆单元端力（求解器未导出，或构件是板/墙）。'
+    const forceCell = (component) => {
+      const value = forces !== undefined && component.key in forces ? forces[component.key] : undefined
+      if (value === undefined) {
+        return { text: '—', numeric: true, title: forceEmptyReason }
+      }
+      return {
+        text: component.unit === 'moment' ? toDisplayMoment(value) : toDisplayForce(value),
+        numeric: true,
+      }
+    }
 
     return {
       id: id ?? 0,
@@ -387,9 +418,7 @@ export function buildMemberTable(view) {
           text: length === undefined ? '—' : toDisplayMemberLength(length),
           numeric: true,
         },
-        forces !== undefined && 'N' in forces ? forceCell(forces.N) : { text: '—', numeric: true },
-        forces !== undefined && 'Vy' in forces ? forceCell(forces.Vy) : { text: '—', numeric: true },
-        forces !== undefined && 'Mz' in forces ? momentCell(forces.Mz) : { text: '—', numeric: true },
+        ...FORCE_COMPONENTS.map(forceCell),
         { text: status, title: statusTitle },
       ],
     }
@@ -402,10 +431,25 @@ export function buildMemberTable(view) {
       notes.push('内力列显示 —：尚未求解（或结果已过期）。点「求解」（F5）后出现。')
     } else if (forceProblem !== null) {
       notes.push(forceProblem)
-    } else if (caseResults.length > 1) {
+    } else {
+      if (caseResults.length > 1) {
+        notes.push(
+          `内力为 ${caseResults.length} 个工况端力的绝对值包络（各单元两端取最大），不按组合系数叠加。`,
+        )
+      }
+      // 六列同时给出来之后，用户必须知道"哪一列才是这根构件的弯曲"。
+      // 局部轴随构件方向变：同一个下标在梁和柱上不是同一个方向。
       notes.push(
-        `内力为 ${caseResults.length} 个工况端力的绝对值包络（各单元两端取最大），不按组合系数叠加。`,
+        '内力按单元局部轴给出；竖弯梁的弯矩通常在 M_y，桁架式构件在 M_z' +
+          '（局部轴随构件方向变，柱与梁的同一分量指向可能相反）。',
       )
+      const hasBeta = members.some((member) => {
+        const beta = finiteNumber(member?.beta)
+        return beta !== undefined && beta !== 0
+      })
+      if (hasBeta) {
+        notes.push('本模型有 β≠0 的构件：其 M_y / M_z 随截面转角 β 转，仍是同一局部轴口径。')
+      }
     }
     if (issues === undefined) {
       notes.push('状态列显示 —：数据源未提供校验问题（documentIssues），没有清单不等于"没有问题"。')
@@ -447,6 +491,9 @@ function caseResultsOf(run) {
  *
  * 只做"各工况取大"，**不做组合系数叠加**：结果里的每个工况是各自独立的求解，
  * 界面上没有"当前组合"这回事，按系数相加会让用户把包络误读成设计内力。
+ *
+ * @returns {{ N: number, Vy: number, Vz: number, T: number, My: number, Mz: number }
+ *   | { problem: string } | undefined}
  */
 export function summarizeMemberForcesAcrossCases(caseResults, memberToElements, memberId) {
   let merged
@@ -458,10 +505,9 @@ export function summarizeMemberForcesAcrossCases(caseResults, memberToElements, 
       problem ??= summary.problem
       continue
     }
-    merged = {
-      N: Math.max(merged?.N ?? 0, summary.N),
-      Vy: Math.max(merged?.Vy ?? 0, summary.Vy),
-      Mz: Math.max(merged?.Mz ?? 0, summary.Mz),
+    if (merged === undefined) merged = {}
+    for (const component of FORCE_COMPONENTS) {
+      merged[component.key] = Math.max(merged[component.key] ?? 0, summary[component.key])
     }
   }
   if (merged !== undefined) return merged

@@ -24,6 +24,10 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
+import {
+  buildMemberTable,
+  summarizeMemberForcesAcrossCases,
+} from '@zhuoju36/bio-plugin-struct-workbench/client/tables.js'
 
 import { buildWorkspace } from './model.ts'
 import { solveRequest } from './solve.ts'
@@ -216,6 +220,51 @@ test('求解：求解器没给端力时 localEndForces 缺省（不补空表）'
   assert.equal('localEndForces' in roundTripped, false, 'JSON 往返后也必须真的没有这个键')
 })
 
+/* ─────────────── 弹簧反力（springForces）的序列化契约 ─────────────── */
+
+test('求解：springForces 转成普通数组（与快照同口径，客户端两处都读）', async () => {
+  const run = sampleRun()
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async () => ({
+      ...run,
+      result: {
+        ...run.result,
+        cases: {
+          恒载: {
+            ...run.result.cases['恒载']!,
+            springForces: new Float64Array([0, 0, -3000, 0, 0, 0]),
+          },
+        },
+      },
+    }),
+  })
+
+  const response = await solveRequest(service, { workspace: 'portal-frame' })
+  const solved = response.cases[0]
+  assert.ok(solved !== undefined)
+  // `Float64Array` 直接 JSON 化会变成 `{"0":0,…}`；客户端只认普通数组。
+  assert.deepEqual(solved.springForces, [0, 0, -3000, 0, 0, 0])
+  assert.ok(Array.isArray(solved.springForces))
+  const roundTripped = JSON.parse(JSON.stringify(solved)) as Record<string, unknown>
+  assert.deepEqual(roundTripped['springForces'], [0, 0, -3000, 0, 0, 0])
+})
+
+test('求解：求解器没给弹簧反力时 springForces 缺省（不补零数组，字段与快照对称）', async () => {
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async () => sampleRun(),
+  })
+
+  const response = await solveRequest(service, { workspace: 'portal-frame' })
+  const solved = response.cases[0]
+  assert.ok(solved !== undefined)
+  // 缺省 = "求解器没导出"，不是"弹簧反力为零"；补零数组会让界面显示成 0。
+  assert.equal(Object.hasOwn(solved, 'springForces'), false)
+  const roundTripped = JSON.parse(JSON.stringify(solved)) as Record<string, unknown>
+  assert.equal('springForces' in roundTripped, false, 'JSON 往返后也必须真的没有这个键')
+})
+
 test(
   '真机：portal-frame 的求解响应带非空 localEndForces（局部 frame3d）',
   { skip: FEMRS_SKIP },
@@ -261,5 +310,116 @@ test(
       response.cases.some((solved) => (solved.localEndForces?.values.length ?? 0) > 0),
       '至少要有一个工况给出非空端力表，否则内力图仍然没有数据',
     )
+  },
+)
+
+/* ─────────── 真机：门式刚架六类内力列的局部轴口径 ─────────── */
+
+/**
+ * 真机回归：**竖弯梁的弯矩在 M_y，柱的弯矩在 M_z**。
+ *
+ * 这是"构件表只读 M_z"那个缺陷的直接证据：门式刚架的梁沿全局 X，
+ * 局部轴 `e1=X, e2=Y, e3=Z`，竖向弯曲绕局部 y，落在元组下标 4/10；
+ * 只取下标 5/11 的 `M_z` 就会让梁显示 `M_z = 0`，用户会以为梁不受弯。
+ *
+ * 用例走**真实链路**（文档 → 派生 → femrs → `/api/solve` 序列化），
+ * 再用客户端真实的 `summarizeMemberForcesAcrossCases` 汇总、用
+ * `buildMemberTable` 渲染，断言的是用户真正看到的单元格。
+ */
+test(
+  '真机：portal-frame 梁的竖弯在 M_y（Mz=0），柱的竖弯在 M_z（My=0）；构件表六列都显示',
+  { skip: FEMRS_SKIP },
+  async (t) => {
+    if (FEMRS_PATH === undefined) {
+      t.skip('未找到 femrs 产物')
+      return
+    }
+
+    const workspace = buildWorkspace('portal-frame')
+    const workbench = createTestWorkbench(FEMRS_PATH)
+    const response = await solveRequest(workbench, { workspace: 'portal-frame' })
+
+    // 构件 → 单元映射（与快照下发给浏览器的是同一份派生结果）。
+    const memberToElements = new Map(
+      [...workspace.derived.memberToElements.entries()].map(([memberId, elementIds]) => [
+        memberId,
+        [...elementIds],
+      ]),
+    )
+    const cases: Record<string, { localEndForces?: unknown }> = {}
+    for (const solved of response.cases) cases[solved.name] = solved
+
+    // 客户端真实的"各工况、各单元、两端绝对值最大"包络。
+    const forcesOf = (memberId: number) =>
+      summarizeMemberForcesAcrossCases(
+        Object.values(cases),
+        memberToElements,
+        memberId,
+      )
+
+    // portal-frame 的构件 id：1/4 是柱，2/3 是梁（见 src/model.ts）。
+    for (const memberId of [2, 3]) {
+      const forces = forcesOf(memberId)
+      assert.ok(forces !== undefined, `梁 ${memberId} 应能读到内力`)
+      if ('problem' in forces) assert.fail(forces.problem)
+      // 梁的竖向弯曲在局部 y：M_y 非零，M_z 精确为 0（面内荷载不产生面外弯矩）。
+      assert.ok(Math.abs(forces.My) > 0, `梁 ${memberId} 的 M_y 必须非零（竖弯）`)
+      assert.equal(forces.Mz, 0, `梁 ${memberId} 的 M_z 应为 0（竖弯不在 M_z）`)
+      // 同一个坑对剪力同样成立：梁的竖向剪力在 V_z，V_y 为 0。
+      assert.ok(Math.abs(forces.Vz) > 0, `梁 ${memberId} 的 V_z 必须非零（竖向剪力）`)
+      assert.equal(forces.Vy, 0, `梁 ${memberId} 的 V_y 应为 0`)
+      t.diagnostic(`梁 #${memberId}: M_y=${forces.My} M_z=${forces.Mz} V_y=${forces.Vy} V_z=${forces.Vz}`)
+    }
+    for (const memberId of [1, 4]) {
+      const forces = forcesOf(memberId)
+      assert.ok(forces !== undefined, `柱 ${memberId} 应能读到内力`)
+      if ('problem' in forces) assert.fail(forces.problem)
+      // 柱是竖向构件，同一弯曲落在局部 z：M_z 非零，M_y 为 0。
+      assert.ok(Math.abs(forces.Mz) > 0, `柱 ${memberId} 的 M_z 必须非零（竖弯）`)
+      assert.equal(forces.My, 0, `柱 ${memberId} 的 M_y 应为 0`)
+      t.diagnostic(`柱 #${memberId}: M_y=${forces.My} M_z=${forces.Mz} V_y=${forces.Vy} V_z=${forces.Vz}`)
+    }
+
+    // 用户看到的表格：六列都在，梁的 M_y 列不是 0，M_z 列是 0；
+    // 柱相反。这就是"只看一个分量"会误读成"梁不受弯"的地方。
+    const table = buildMemberTable({
+      document: workspace.document,
+      run: { result: { cases } },
+      stale: false,
+      memberToElements,
+      documentIssues: [],
+      selection: null,
+      currentStageId: null,
+    })
+    const labels = table.columns.map((column: { label: string }) => column.label)
+    assert.deepEqual(labels.slice(6, 12), [
+      'N / kN',
+      'V_y / kN',
+      'V_z / kN',
+      'T / kN·m',
+      'M_y / kN·m',
+      'M_z / kN·m',
+    ])
+    const rowOf = (id: number) => {
+      const row = table.rows.find((item: { id: number }) => item.id === id)
+      assert.ok(row, `构件表应有 #${id} 行`)
+      return row.cells.map((cell: { text: string }) => cell.text)
+    }
+    // 列顺序：0 编号 / 1 类型 / 2 截面 / 3 材料 / 4 β / 5 L / 6 N / 7 V_y / 8 V_z / 9 T / 10 M_y / 11 M_z / 12 状态
+    for (const memberId of [2, 3]) {
+      const cells = rowOf(memberId)
+      assert.notEqual(cells[10], '0 kN·m', `梁 ${memberId} 的 M_y 列不能显示成 0`)
+      assert.equal(cells[11], '0 kN·m', `梁 ${memberId} 的 M_z 列显示 0（竖弯不在 M_z）`)
+      assert.notEqual(cells[8], '0 kN', `梁 ${memberId} 的 V_z 列不能显示成 0`)
+    }
+    for (const memberId of [1, 4]) {
+      const cells = rowOf(memberId)
+      assert.notEqual(cells[11], '0 kN·m', `柱 ${memberId} 的 M_z 列不能显示成 0`)
+      assert.equal(cells[10], '0 kN·m', `柱 ${memberId} 的 M_y 列显示 0`)
+    }
+
+    // 表格上方必须解释"局部轴"口径，否则用户不知道要去哪一列看弯曲。
+    assert.match(table.note, /内力按单元局部轴给出/)
+    assert.match(table.note, /竖弯梁的弯矩通常在 M_y/)
   },
 )
