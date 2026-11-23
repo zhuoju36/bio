@@ -30,6 +30,7 @@
  * `store.applyEvent(event, payload)`；两条路径进同一套处理。
  */
 
+import { openGenerateDialog } from './generate-dialog.js'
 import { loadsPanel } from './loads.js'
 import { modelTreePanel } from './model-tree.js'
 import { propertiesPanel } from './properties.js'
@@ -55,6 +56,61 @@ export function resolveSource(api) {
     }
   }
   return undefined
+}
+
+/**
+ * 注册「轴网生成」真实命令（与骨架占位同 id：`struct.model.grid`）。
+ *
+ * ## 为什么用 try/catch
+ *
+ * `examples/bio-demo-web/public/ribbon-skeleton.js` 里仍有一条同 id 的占位。
+ * 功能区对重复 id **直接抛错**（这是占位机制的提醒），而那个文件不归本插件
+ * 所有、也不该由插件去改。合并时主分支删掉骨架占位即可；在它删除之前：
+ *
+ *  - 这里捕获重复 id，**显式提示**而不是静默跳过；
+ *  - 插件继续装配（五个面板不能因为一条命令注册失败就整体消失）。
+ *
+ * 命令注册失败时用户会在通知里看到原因，而不是"按钮点了没反应"。
+ */
+function registerGenerateCommand(api, source, disposers) {
+  const register = api.registerRibbonCommand
+  if (typeof register !== 'function') {
+    // 功能区是可选平台能力：没有它的宿主（测试替身 / 嵌入式装配）照常跑面板。
+    return
+  }
+  const icon =
+    '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16"/></svg>'
+  try {
+    disposers.push(
+      register({
+        id: 'struct.model.grid',
+        title: '轴网生成',
+        tab: 'model',
+        group: '生成',
+        order: 30,
+        size: 'large',
+        icon,
+        run: () => {
+          try {
+            openGenerateDialog(api, { source })
+          } catch (error) {
+            api.notify?.(
+              `轴网生成窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+              'error',
+            )
+          }
+        },
+      }),
+    )
+  } catch (error) {
+    api.notify?.(
+      `轴网生成命令注册失败：${error instanceof Error ? error.message : String(error)}。` +
+        '骨架占位（ribbon-skeleton.js 的 struct.model.grid）仍在时，合并时删除该占位即可。',
+      'error',
+    )
+  }
 }
 
 export const workbenchClient = {
@@ -89,6 +145,8 @@ export const workbenchClient = {
         'error',
       )
     }
+
+    registerGenerateCommand(api, source, disposers)
     return () => {
       for (const dispose of disposers) dispose()
     }
