@@ -4,24 +4,153 @@ import { test } from 'node:test'
 import { encodeIfcGuid } from '@zhuoju36/bio-core'
 
 import {
+  CASE_TYPES,
+  COMBINATION_KINDS,
   CONVENTIONS,
   FORMAT_VERSION,
   NODE_SNAP_TOLERANCE,
+  NOT_IMPLEMENTED_CASE_TYPES,
   allocateEntityId,
   displayValue,
+  isCaseType,
   isDerivedValueOverridden,
-  migrateDocumentV1ToV2,
+  isNotImplementedCaseType,
   nodeKey,
   recomputeDerivedValue,
   sectionHeight,
 } from './document.ts'
-import type { DerivedValue, LoadPattern, ProjectDocument, SectionDef } from './document.ts'
+import type {
+  CaseType,
+  DerivedValue,
+  DocumentLoadCase,
+  DocumentLoadCombination,
+  SectionDef,
+} from './document.ts'
 
 test('格式版本与约定版本是固定常量', () => {
-  // 加荷载样式层（v1 → v2）与施工阶段（v2 → v3）都是不兼容变更：
-  // 读到旧版本必须走迁移，不能按当前结构猜着读。
-  assert.equal(FORMAT_VERSION, 3)
+  // v3 → v4（工况即分析）是**破坏性**变更：读到旧版本必须显式拒绝，不做迁移。
+  assert.equal(FORMAT_VERSION, 4)
   assert.equal(CONVENTIONS, 'bio/v1')
+})
+
+test('schema v4：工况类型白名单与 NOT_IMPLEMENTED 子集是固定常量', () => {
+  assert.deepEqual(
+    [...CASE_TYPES],
+    [
+      'linear-static',
+      'nonlinear-static',
+      'staged-construction',
+      'modal',
+      'response-spectrum',
+      'buckling',
+      'time-history',
+      'moving-load',
+      'steady-state',
+      'psd',
+      'hyperstatic',
+    ],
+  )
+  assert.deepEqual(
+    [...NOT_IMPLEMENTED_CASE_TYPES],
+    ['moving-load', 'steady-state', 'psd', 'hyperstatic'],
+  )
+  // 运行时的类型守卫（外部文档的 type 不受类型约束）。
+  assert.equal(isCaseType('modal'), true)
+  assert.equal(isCaseType('p-delta'), false, 'v3 的模型级分析类型不再是工况类型')
+  assert.equal(isNotImplementedCaseType('moving-load'), true)
+  assert.equal(isNotImplementedCaseType('modal'), false)
+})
+
+test('schema v4：每条工况自带 type / spec / loads / continuesFrom（没有 id）', () => {
+  const loadCase: DocumentLoadCase = {
+    name: '恒载',
+    type: 'linear-static',
+    loads: [{ pattern: '恒载', factor: 1 }],
+    spec: { type: 'linear-static' },
+  }
+  assert.equal('id' in loadCase, false, 'v4 的工况按名字识别，没有实体 id')
+  assert.equal('patterns' in loadCase, false, 'v4 引用样式名，不是 patternId')
+
+  // 判别联合：`type` 收窄后 spec 的字段由类型检查保证（这里用运行时断言表达）。
+  const modal: DocumentLoadCase = {
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
+  }
+  assert.equal(modal.type, 'modal')
+  if (modal.type === 'modal') assert.equal(modal.spec.numModes, 10)
+})
+
+test('schema v4：组合声明数学种类 + 按工况名的系数对象', () => {
+  assert.deepEqual([...COMBINATION_KINDS], ['linear-add', 'envelope', 'absolute-add', 'srss'])
+  const combination: DocumentLoadCombination = {
+    name: '基本组合',
+    kind: 'linear-add',
+    factors: { 恒载: 1.2, 风载: 1.4 },
+  }
+  assert.equal(combination.kind, 'linear-add')
+  assert.deepEqual(combination.factors, { 恒载: 1.2, 风载: 1.4 })
+})
+
+test('schema v4：11 类工况的 spec 类型都要求与工况 type 一致（类型层面）', () => {
+  // 这段代码唯一的目的是让类型检查证明判别联合可用；运行时只做一个弱断言。
+  const specs: Record<CaseType, DocumentLoadCase> = {
+    'linear-static': { name: 'a', type: 'linear-static', spec: { type: 'linear-static' } },
+    'nonlinear-static': {
+      name: 'b',
+      type: 'nonlinear-static',
+      spec: {
+        type: 'nonlinear-static',
+        numSteps: 10,
+        tolerance: 1e-6,
+        maxIterations: 20,
+        loadApplication: 'full',
+      },
+    },
+    'staged-construction': {
+      name: 'c',
+      type: 'staged-construction',
+      spec: { type: 'staged-construction', stages: [{ name: 's1', activates: [1] }] },
+    },
+    modal: {
+      name: 'd',
+      type: 'modal',
+      spec: { type: 'modal', numModes: 3, massSource: 'dead+live', method: 'ritz' },
+    },
+    'response-spectrum': {
+      name: 'e',
+      type: 'response-spectrum',
+      spec: {
+        type: 'response-spectrum',
+        modalCase: 'd',
+        combination: 'srss',
+        damping: 0.05,
+        spectrum: {
+          kind: 'inline',
+          valueKind: 'acceleration',
+          points: [{ period: 0.1, value: 1 }],
+        },
+      },
+    },
+    buckling: {
+      name: 'f',
+      type: 'buckling',
+      spec: { type: 'buckling', numModes: 3, referenceCase: 'a' },
+    },
+    'time-history': {
+      name: 'g',
+      type: 'time-history',
+      spec: { type: 'time-history', method: 'direct', dt: 0.01, steps: 100 },
+    },
+    'moving-load': { name: 'h', type: 'moving-load', spec: { type: 'moving-load' } },
+    'steady-state': { name: 'i', type: 'steady-state', spec: { type: 'steady-state' } },
+    psd: { name: 'j', type: 'psd', spec: { type: 'psd' } },
+    hyperstatic: { name: 'k', type: 'hyperstatic', spec: { type: 'hyperstatic', fromCase: 'a' } },
+  }
+  for (const [type, loadCase] of Object.entries(specs)) {
+    assert.equal(loadCase.type, type)
+    assert.equal(loadCase.spec.type, type)
+  }
 })
 
 test('派生值展示：有 manual 时展示 manual', () => {
@@ -125,199 +254,6 @@ test('nodeKey 拒绝非正容差', () => {
   assert.throws(() => nodeKey([0, 0, 0], Number.NaN), /容差必须是正数/)
 })
 
-
-/* ───────────────────── v1 → v2 迁移（荷载样式层） ───────────────────── */
-
-/**
- * 一份 v1 文档：两个工况，一个带自重与线荷载，一个带结点荷载。
- * 这里刻意不追求业务自洽（例如截面/材料引用）——迁移只负责结构搬运，
- * 自洽性由 `validateProjectDocument` 负责。
- */
-function v1Document(): Record<string, unknown> {
-  return {
-    formatVersion: 1,
-    guid: encodeIfcGuid('00000000-0000-4000-8000-000000000001'),
-    name: 'v1 门式刚架',
-    units: 'SI',
-    conventions: 'bio/v1',
-    specializations: [],
-    codes: [],
-    nextId: 7,
-    members: [],
-    sections: [],
-    materials: [],
-    groups: [],
-    supports: [],
-    loadCases: [
-      {
-        id: 5,
-        name: '恒载',
-        kind: 'dead',
-        gravity: 1.2,
-        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -30_000 }],
-      },
-      {
-        id: 6,
-        name: '风载',
-        kind: 'wind',
-        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fx: 20_000 } }],
-      },
-    ],
-    loadCombinations: [
-      {
-        id: 9,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [
-          { caseId: 5, factor: 1.2 },
-          { caseId: 6, factor: 1.4 },
-        ],
-      },
-    ],
-    analysisConfig: {
-      type: 'linear',
-      discretization: { segmentsPerMember: 1 },
-      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
-    },
-  }
-}
-
-/** 迁移后第一个样式（测试夹具保证非空）。 */
-function firstPattern(doc: ProjectDocument): LoadPattern {
-  const [pattern] = doc.patterns
-  if (pattern === undefined) throw new Error('迁移结果没有任何荷载样式')
-  return pattern
-}
-
-test('迁移：每个 v1 工况生成同名、同 kind、同 gravity、同 loads 的样式，工况改为 factor 1 引用', () => {
-  const migrated = migrateDocumentV1ToV2(v1Document())
-
-  // v1 一步迁到**当前版本**（3）：v2 → v3 只增加可选的 documentStages，
-  // 没有要换算的数据，所以不存在"再跑一次 v2 → v3"。
-  assert.equal(migrated.formatVersion, FORMAT_VERSION)
-  assert.equal(migrated.patterns.length, 2)
-  assert.equal(migrated.loadCases.length, 2)
-
-  const deadPattern = firstPattern(migrated)
-  assert.equal(deadPattern.name, '恒载')
-  assert.equal(deadPattern.kind, 'dead')
-  assert.equal(deadPattern.selfWeightMultiplier, 1.2)
-  assert.deepEqual(deadPattern.loads, [
-    { kind: 'line', member: 1, direction: 'local-z', q: -30_000 },
-  ])
-
-  const windPattern = migrated.patterns[1]!
-  assert.equal(windPattern.name, '风载')
-  assert.equal(windPattern.kind, 'wind')
-  assert.deepEqual(windPattern.loads, [
-    { kind: 'nodal', member: 1, end: 'j', components: { fx: 20_000 } },
-  ])
-
-  // 工况保留原 id/name，只换成对样式的引用；组合仍按 caseId 5/6 绑定工况。
-  const deadCase = migrated.loadCases[0]!
-  assert.equal(deadCase.id, 5)
-  assert.equal(deadCase.name, '恒载')
-  assert.deepEqual(deadCase.patterns, [{ patternId: deadPattern.id, factor: 1 }])
-  assert.deepEqual(
-    migrated.loadCases[1]!.patterns,
-    [{ patternId: windPattern.id, factor: 1 }],
-  )
-  assert.deepEqual(migrated.loadCombinations[0]!.factors, [
-    { caseId: 5, factor: 1.2 },
-    { caseId: 6, factor: 1.4 },
-  ])
-})
-
-test('迁移：多个 v1 工况同名时给样式加后缀，任何荷载都不丢', () => {
-  const doc = v1Document()
-  const cases = doc['loadCases'] as Record<string, unknown>[]
-  const duplicated = [
-    { ...cases[0]!, id: 11, loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -1 }] },
-    { ...cases[0]!, id: 12, loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -2 }] },
-    { ...cases[0]!, id: 13, loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -3 }] },
-  ]
-  const migrated = migrateDocumentV1ToV2({ ...doc, loadCases: duplicated })
-
-  // 同名不再靠"后来者覆盖"：第一个保留原名，后面的加可区分后缀。
-  assert.deepEqual(
-    migrated.patterns.map((pattern) => pattern.name),
-    ['恒载', '恒载 (2)', '恒载 (3)'],
-  )
-  // 每条工况的荷载都还在（-1 / -2 / -3 各一份），没有被合并成一条。
-  assert.deepEqual(
-    migrated.patterns.map((pattern) => (pattern.loads[0] as { q: number }).q),
-    [-1, -2, -3],
-  )
-  assert.equal(migrated.loadCases.length, 3)
-})
-
-test('迁移：样式 id 从 nextId 续号，迁移后 nextId 前移，旧 id 不会被复用', () => {
-  const migrated = migrateDocumentV1ToV2(v1Document())
-
-  assert.deepEqual(
-    migrated.patterns.map((pattern) => pattern.id),
-    [7, 8],
-  )
-  // 7/8 已被样式占用；下一次分配从 9 开始，不会回头发 7/8。
-  assert.equal(migrated.nextId, 9)
-  assert.deepEqual(allocateEntityId(migrated), { id: 9, nextId: 10 })
-})
-
-test('迁移：v1 工况没有 gravity 时样式不带 selfWeightMultiplier（不猜一个 0 出来）', () => {
-  const migrated = migrateDocumentV1ToV2(v1Document())
-  const wind = migrated.patterns[1]!
-
-  assert.equal('selfWeightMultiplier' in wind, false)
-})
-
-test('迁移：v1 的 gravity = 0 原样保留为 0（与"没给"是两件事）', () => {
-  const doc = v1Document()
-  const cases = doc['loadCases'] as Record<string, unknown>[]
-  const migrated = migrateDocumentV1ToV2({
-    ...doc,
-    loadCases: [{ ...cases[0]!, gravity: 0 }],
-  })
-
-  assert.equal(firstPattern(migrated).selfWeightMultiplier, 0)
-})
-
-test('迁移：非 v1 文档显式拒绝（v2 不需要迁移，别的版本先升级程序）', () => {
-  assert.throws(() => migrateDocumentV1ToV2({ ...v1Document(), formatVersion: 2 }), /只能迁移 formatVersion=1/)
-  assert.throws(() => migrateDocumentV1ToV2({ ...v1Document(), formatVersion: 3 }), /只能迁移 formatVersion=1/)
-  assert.throws(() => migrateDocumentV1ToV2(null), /文档根必须是对象/)
-})
-
-test('迁移：文档里已带 patterns 时拒绝，不猜该保留哪一份', () => {
-  assert.throws(
-    () => migrateDocumentV1ToV2({ ...v1Document(), patterns: [] }),
-    /不应已有 patterns/,
-  )
-})
-
-test('迁移：未知 kind / loads 非数组 / nextId 非法都显式失败，不丢荷载', () => {
-  const doc = v1Document()
-  const cases = doc['loadCases'] as Record<string, unknown>[]
-  assert.throws(
-    () =>
-      migrateDocumentV1ToV2({
-        ...doc,
-        loadCases: [{ ...cases[0]!, kind: 'blast' }],
-      }),
-    /不被本程序识别/,
-  )
-  assert.throws(
-    () =>
-      migrateDocumentV1ToV2({
-        ...doc,
-        loadCases: [{ ...cases[0]!, loads: 'not-an-array' }],
-      }),
-    /loads 必须是数组/,
-  )
-  assert.throws(
-    () => migrateDocumentV1ToV2({ ...doc, nextId: 0 }),
-    /nextId=0/,
-  )
-})
 
 /* ─────────────── 温度梯度用的截面高度（sectionHeight） ─────────────── */
 

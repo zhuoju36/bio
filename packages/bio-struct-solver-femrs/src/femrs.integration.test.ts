@@ -2010,7 +2010,7 @@ function plasticColumnDocument(
       },
     ],
     analysisConfig: {
-      type: analysisType,
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
@@ -2447,7 +2447,7 @@ function thermalDocument(): StructModel {
         loads: [{ kind: 'temperature', member: 1, dtUniform: 20 }],
       },
     ],
-    loadCases: [{ id: 1, name: '升温工况', patterns: [{ patternId: 1, factor: 1 }] }],
+    loadCases: [{ name: '升温工况', type: 'linear-static', loads: [{ pattern: '升温', factor: 1  }], spec: { type: 'linear-static' } }],
   }
 }
 

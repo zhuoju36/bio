@@ -105,8 +105,8 @@ function portalFrameDocument(): ProjectDocument {
     },
   ]
   const loadCases: readonly DocumentLoadCase[] = [
-    { id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
-    { id: 11, name: '风载', patterns: [{ patternId: 11, factor: 1 }] },
+    { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } },
+    { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
 
   return {
@@ -171,7 +171,7 @@ function portalFrameDocument(): ProjectDocument {
       },
     ],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -354,7 +354,7 @@ function pDeltaColumnDocument(
         ],
       },
     ],
-    loadCases: [{ id: 10, name: '柱顶荷载', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '柱顶荷载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } }],
     // 组合存在但 P-Δ 不叠加：必须进 skippedCombinations（不能静默消失）。
     loadCombinations: [
       {

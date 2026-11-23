@@ -67,7 +67,7 @@ function baseDocument(): ProjectDocument {
     },
   ]
   const loadCases: readonly DocumentLoadCase[] = [
-    { id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
+    { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
   return {
     formatVersion: FORMAT_VERSION,
@@ -99,7 +99,7 @@ function baseDocument(): ProjectDocument {
     loadCases,
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,

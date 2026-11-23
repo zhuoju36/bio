@@ -158,7 +158,7 @@ function squareFloor(): StructModel {
         loads: [{ kind: 'surface', member: 1, direction: 'global-Z', q: -PRESSURE }],
       },
     ],
-    loadCases: [{ id: 10, name: '楼面荷载', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '楼面荷载', type: 'linear-static', loads: [{ pattern: '楼面荷载', factor: 1  }], spec: { type: 'linear-static' } }],
   }
 }
 

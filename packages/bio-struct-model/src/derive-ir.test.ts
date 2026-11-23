@@ -504,8 +504,8 @@ test('同一样式被两个工况以不同系数引用：结果各自正确且�
     frame({
       patterns: [pattern],
       loadCases: [
-        { id: 11, name: '工况 A', patterns: [{ patternId: 10, factor: 1 }] },
-        { id: 12, name: '工况 B', patterns: [{ patternId: 10, factor: 2 }] },
+        { name: '工况 A', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
+        { name: '工况 B', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 2  }], spec: { type: 'linear-static' } },
       ],
     }),
   )
@@ -550,7 +550,7 @@ test('工况 patterns 为空时显式失败（空工况会伪装成"已求解"�
   assert.throws(
     () =>
       deriveAnalysisModel(
-        frame({ patterns: [], loadCases: [{ id: 10, name: '空工况', patterns: [] }] }),
+        frame({ patterns: [], loadCases: [{ name: '空工况', type: 'linear-static', loads: [], spec: { type: 'linear-static' } }] }),
       ),
     /case-patterns-empty/,
   )
@@ -1037,10 +1037,10 @@ test('组合：factors 里的 caseId 指向组合 id 时报悬空 caseId（组�
         frame({
           ...combined(single(10, '恒载', []), single(11, '风载', [])),
           loadCombinations: [
-            { id: 20, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 10, factor: 1.2 }] },
+            { name: '基本组合', kind: 'linear-add', factors: { '空工况': 1.2 } },
             // 20 是**组合** id，不是工况 id：IR 的组合只按工况名索引，
             // 这里必须报"悬空的 caseId"，而不是把组合当工况静默展开。
-            { id: 21, name: '嵌套组合', kind: 'fundamental', factors: [{ caseId: 20, factor: 1 }] },
+            { name: '嵌套组合', kind: 'linear-add', factors: { '恒载': 1 } },
           ],
         }),
       ),
@@ -1083,7 +1083,7 @@ test('组合：factors 为空时显式失败（空组合会从结果里静默消
       deriveAnalysisModel(
         frame({
           ...single(10, '恒载', []),
-          loadCombinations: [{ id: 12, name: '基本组合', kind: 'fundamental', factors: [] }],
+          loadCombinations: [{ name: '基本组合', kind: 'linear-add', factors: {  } }],
         }),
       ),
     /combination-factors-empty/,
@@ -1440,9 +1440,9 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
     //  - 设计工况：两个样式各取不同系数（1.2 / 1.4）；
     //  - 自重×1.5：自重也按 ref.factor 缩放。
     loadCases: [
-      { id: 20, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
-      { id: 21, name: '恒载×1.2', patterns: [{ patternId: 10, factor: 1.2 }] },
-      { id: 22, name: '风载', patterns: [{ patternId: 11, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '恒载×1.2', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1.2  }], spec: { type: 'linear-static' } },
+      { name: '风载', type: 'linear-static', loads: [{ pattern: '风载样式', factor: 1  }], spec: { type: 'linear-static' } },
       {
         id: 23,
         name: '设计工况',
@@ -1451,8 +1451,8 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
           { patternId: 11, factor: 1.4 },
         ],
       },
-      { id: 24, name: '自重', patterns: [{ patternId: 13, factor: 1 }] },
-      { id: 25, name: '自重×1.5', patterns: [{ patternId: 13, factor: 1.5 }] },
+      { name: '自重', type: 'linear-static', loads: [{ pattern: '自重样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '自重×1.5', type: 'linear-static', loads: [{ pattern: '自重样式', factor: 1.5  }], spec: { type: 'linear-static' } },
     ],
     loadCombinations: [
       {

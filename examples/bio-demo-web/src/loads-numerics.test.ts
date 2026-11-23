@@ -134,10 +134,10 @@ function baseDocument(
     groups: [],
     supports,
     patterns: [{ id: 4, name: '恒载', kind: 'dead', loads }],
-    loadCases: [{ id: 5, name: '恒载', patterns: [{ patternId: 4, factor: 1 }] }],
+    loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } }],
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },

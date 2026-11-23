@@ -156,7 +156,7 @@ function staticDocument(): StructModel {
           ],
         },
       ],
-      loadCases: [{ id: 1, name: '静力', patterns: [{ patternId: 1, factor: 1 }] }],
+      loadCases: [{ name: '静力', type: 'linear-static', loads: [{ pattern: '柱顶静力', factor: 1  }], spec: { type: 'linear-static' } }],
     },
   )
 }

@@ -121,8 +121,8 @@ function beamDocument(groups: readonly Group[] = []): ProjectDocument {
       },
     ],
     loadCases: [
-      { id: 7, name: '恒载', patterns: [{ patternId: 6, factor: 1 }] },
-      { id: 9, name: '风载', patterns: [{ patternId: 8, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
     ],
     loadCombinations: [
       {
@@ -136,7 +136,7 @@ function beamDocument(groups: readonly Group[] = []): ProjectDocument {
       },
     ],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -2348,7 +2348,7 @@ function nonlinearDocument(): ProjectDocument {
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
       },
     ],
-    loadCases: [{ id: 7, name: '端部力', patterns: [{ patternId: 6, factor: 1 }] }],
+    loadCases: [{ name: '端部力', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } }],
     loadCombinations: [],
     analysisConfig: {
       type: 'nonlinear-static',

@@ -79,8 +79,8 @@ function loadedDocument(): ProjectDocument {
       },
     ],
     loadCases: [
-      { id: 5, name: '恒载', patterns: [{ patternId: 5, factor: 1 }] },
-      { id: 6, name: '风载', patterns: [{ patternId: 6, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
     ],
     loadCombinations: [
       {
@@ -134,7 +134,7 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -1875,7 +1875,7 @@ function nonlinearDocument(): ProjectDocument {
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
       },
     ],
-    loadCases: [{ id: 5, name: '端部力', patterns: [{ patternId: 5, factor: 1 }] }],
+    loadCases: [{ name: '端部力', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } }],
     loadCombinations: [],
     analysisConfig: NONLINEAR_ANALYSIS_CONFIG,
   })
@@ -1893,8 +1893,8 @@ function nonlinearDocumentWithCombinations(): ProjectDocument {
     ...nonlinearDocument(),
     nextId: 8,
     loadCombinations: [
-      { id: 6, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 5, factor: 1.2 }] },
-      { id: 7, name: '标准组合', kind: 'characteristic', factors: [{ caseId: 5, factor: 1.0 }] },
+      { name: '基本组合', kind: 'linear-add', factors: { '恒载': 1.2 } },
+      { name: '标准组合', kind: 'linear-add', factors: { '恒载': 1.0 } },
     ],
   }
 }
@@ -2237,7 +2237,7 @@ function arcLengthDocument(): ProjectDocument {
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
       },
     ],
-    loadCases: [{ id: 5, name: '顶点力', patterns: [{ patternId: 5, factor: 1 }] }],
+    loadCases: [{ name: '顶点力', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } }],
     loadCombinations: [],
     analysisConfig: ARC_LENGTH_ANALYSIS_CONFIG,
   })
@@ -2249,8 +2249,8 @@ function arcLengthDocumentWithCombinations(): ProjectDocument {
     ...arcLengthDocument(),
     nextId: 8,
     loadCombinations: [
-      { id: 6, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 5, factor: 1.2 }] },
-      { id: 7, name: '标准组合', kind: 'characteristic', factors: [{ caseId: 5, factor: 1.0 }] },
+      { name: '基本组合', kind: 'linear-add', factors: { '恒载': 1.2 } },
+      { name: '标准组合', kind: 'linear-add', factors: { '恒载': 1.0 } },
     ],
   }
 }
@@ -2472,7 +2472,7 @@ function pDeltaDocument(): ProjectDocument {
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
       },
     ],
-    loadCases: [{ id: 5, name: '端部力', patterns: [{ patternId: 5, factor: 1 }] }],
+    loadCases: [{ name: '端部力', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } }],
     loadCombinations: [],
     analysisConfig: PDELTA_ANALYSIS_CONFIG,
   })
@@ -2484,8 +2484,8 @@ function pDeltaDocumentWithCombinations(): ProjectDocument {
     ...pDeltaDocument(),
     nextId: 8,
     loadCombinations: [
-      { id: 6, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 5, factor: 1.2 }] },
-      { id: 7, name: '标准组合', kind: 'characteristic', factors: [{ caseId: 5, factor: 1.0 }] },
+      { name: '基本组合', kind: 'linear-add', factors: { '恒载': 1.2 } },
+      { name: '标准组合', kind: 'linear-add', factors: { '恒载': 1.0 } },
     ],
   }
 }

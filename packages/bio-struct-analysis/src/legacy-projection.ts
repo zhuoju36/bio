@@ -296,7 +296,10 @@ export function projectDocumentToLegacy(input: LegacyProjectionInput): LegacyPro
       // 只被当作振型来源的模态工况：是依赖，不是第二个分析主体。
       continue
     }
-    subjects.push(loadCase)
+    // 线性静力是 v3 的**基线**：它可以和任意一种分析主体共存（老夹具就是
+    // "modal 分析 + 两条线性荷载工况"），不算"第二种分析"。真正的冲突是
+    // 两个互不相干的主体（例如 modal + nonlinear-static）。
+    if (type !== 'linear-static') subjects.push(loadCase)
   }
 
   const distinctSubjects = new Set(subjects.map((loadCase) => loadCase.type))

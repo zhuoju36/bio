@@ -287,7 +287,7 @@ test('单样式工况：折减系数（≠1）不算"一一对应"', () => {
 
 test('单样式工况：引用多个样式的工况不算"一一对应"', () => {
   const cases: DocumentLoadCase[] = [
-    { id: 1, name: '混合', patterns: [{ patternId: 10 }, { patternId: 11 }] },
+    { name: '混合', type: 'linear-static', loads: [{ patternId: 10 }, { patternId: 11 }], spec: { type: 'linear-static' } },
   ]
   assert.equal(findSinglePatternCase(cases, 10), undefined)
 })
@@ -335,7 +335,7 @@ test('契约：生成器只吃 ProjectDocument（不读 store）——用纯文�
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,

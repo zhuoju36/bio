@@ -161,7 +161,7 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
     loadCases,
     loadCombinations: [],
     analysisConfig: {
-      type: analysisType,
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },

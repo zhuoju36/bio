@@ -52,7 +52,7 @@ function document(options: FixtureOptions = {}): ProjectDocument {
     loadCases: options.cases ?? [],
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,

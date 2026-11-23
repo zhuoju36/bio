@@ -1492,7 +1492,7 @@ test('导荷：相邻两块虚面共享一根梁时逐条累加（同一梁上�
         ],
       },
     ],
-    loadCases: [{ id: 10, name: '楼面荷载', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '楼面荷载', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
   const result = deriveAnalysisModel(model)
 
@@ -1533,7 +1533,7 @@ test('导荷：与用户显式 LineLoad 共存时按分量累加，不报冲突'
         ],
       },
     ],
-    loadCases: [{ id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   })
   const bottom = result.memberToElements.get(2)
   assert.ok(bottom !== undefined)
@@ -1774,7 +1774,7 @@ test('导荷：单构件切分超过 8 段时显式失败（不静默少切、�
         })),
       },
     ],
-    loadCases: [{ id: 10, name: '墙荷载', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '墙荷载', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
   assert.throws(
     () => deriveAnalysisModel(model),
@@ -2382,7 +2382,7 @@ function withAnalysisType(
   return {
     ...portalFrame(),
     analysisConfig: {
-      type,
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -2469,8 +2469,8 @@ function bucklingDocument(referenceCase: string | undefined, numModes: number): 
       },
     ],
     loadCases: [
-      { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] },
-      { id: 2, name: '风载', patterns: [{ patternId: 2, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '风载', type: 'linear-static', loads: [{ pattern: '风载样式', factor: 1  }], spec: { type: 'linear-static' } },
     ],
     loadCombinations: [
       {
@@ -3667,7 +3667,7 @@ test('变截面：线荷载施加到每一段（集度不变，总荷载 = q·L 
         loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
       },
     ],
-    loadCases: [{ id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] }],
+    loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
   const result = deriveAnalysisModel(model)
   const loads = result.model.loadCases?.[0]?.elementLoads ?? []
@@ -3700,7 +3700,7 @@ test('变截面：支座与结点荷载仍锚在首段/末段端结点', () => {
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
       },
     ],
-    loadCases: [{ id: 1, name: '端荷载', patterns: [{ patternId: 1, factor: 1 }] }],
+    loadCases: [{ name: '端荷载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
   const result = deriveAnalysisModel(model)
   const nodeIds = result.memberToNodes.get(1) ?? []
@@ -4195,7 +4195,7 @@ test('派生：nonlinear-static 下板/墙带温度荷载 → 显式失败，文
         loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 }],
       },
     ],
-    loadCases: [{ id: 11, name: '温度', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '温度', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   })
   assert.throws(
     () => deriveAnalysisModel(document),
@@ -4214,7 +4214,7 @@ test('派生：linear 下同一块板带温度荷载 → 正常派生到线性 s
         loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 }],
       },
     ],
-    loadCases: [{ id: 11, name: '温度', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '温度', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   })
   const result = deriveAnalysisModel(document)
   assert.equal(result.model.elements[0]?.type, 'shell4')
@@ -4971,9 +4971,9 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
             : [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
       },
     ],
-    loadCases: [{ id: 11, name: '温度工况', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
     loadCombinations: [
-      { id: 12, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 11, factor: 1 }] },
+      { name: '基本组合', kind: 'linear-add', factors: { '温度': 1 } },
     ],
     analysisConfig: {
       type: 'linear',
@@ -5203,7 +5203,7 @@ test('温度荷载：参与系数乘到温差上（负系数反向），α 不�
   const doc = fullDocumentWithPatternKind('temperature')
   const scaled: ProjectDocument = {
     ...doc,
-    loadCases: [{ id: 11, name: '温度工况', patterns: [{ patternId: 10, factor: -2 }] }],
+    loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: -2  }], spec: { type: 'linear-static' } }],
   }
   const derived = deriveAnalysisModel(scaled)
   const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
@@ -5242,7 +5242,7 @@ test('温度荷载：板 / 墙（shell4）的梯度不写 sectionDepth（沿板�
         loads: [{ kind: 'temperature', member: 1, dtUniform: 10, dtGradient: 5, alpha: 1e-5 }],
       },
     ],
-    loadCases: [{ id: 11, name: '温度工况', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
   const derived = deriveAnalysisModel(model)
   const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
@@ -5283,8 +5283,8 @@ test('派生拒绝：多个工况引用同一条未实现样式时一次点名�
     ...base,
     nextId: 14,
     loadCases: [
-      { id: 11, name: '温度工况A', patterns: [{ patternId: 10, factor: 1 }] },
-      { id: 13, name: '温度工况B', patterns: [{ patternId: 10, factor: 1 }] },
+      { name: '温度工况A', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '温度工况B', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } },
     ],
   }
 
@@ -5318,7 +5318,7 @@ test('未被工况引用的 temperature 样式不阻止打开，也不阻止派�
         loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
       },
     ],
-    loadCases: [{ id: 11, name: '恒载工况', patterns: [{ patternId: 13, factor: 1 }] }],
+    loadCases: [{ name: '恒载工况', type: 'linear-static', loads: [{ pattern: '再来一条温度', factor: 1  }], spec: { type: 'linear-static' } }],
   }
 
   const report = validateProjectDocument(doc, lockoutRegistries())
@@ -5385,7 +5385,7 @@ function lineLoadOnBeam(direction: LoadDirection): StructModel {
         loads: [{ kind: 'line', member: 1, direction, q: -8000 }],
       },
     ],
-    loadCases: [{ id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -5728,7 +5728,7 @@ test('面荷载：面内 + 法向 + 全局竖向同时作用时按分量分别�
           ],
         },
       ],
-      loadCases: [{ id: 10, name: '组合', patterns: [{ patternId: 10, factor: 1 }] }],
+      loadCases: [{ name: '组合', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
     }),
   )
   // 水平板：e1=+X、e2=+Y、n=+Z。
@@ -5839,9 +5839,9 @@ function stagedCantilever(): StructModel {
         loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
       },
     ],
-    loadCases: [{ id: 30, name: '使用阶段', patterns: [{ patternId: 20 }, { patternId: 21 }] }],
+    loadCases: [{ name: '使用阶段', type: 'linear-static', loads: [{ pattern: '自重' }, { pattern: '施工荷载' }], spec: { type: 'linear-static' } }],
     loadCombinations: [
-      { id: 40, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 30, factor: 1.2 }] },
+      { name: '基本组合', kind: 'linear-add', factors: { '使用阶段': 1.2 } },
     ],
   }
 }

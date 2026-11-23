@@ -103,7 +103,7 @@ function baseDocument(args: {
     loadCombinations: [],
     ...(args.documentStages === undefined ? {} : { documentStages: args.documentStages }),
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -542,7 +542,7 @@ function parallelBarsDocument(withStageTwoLoad: boolean): ProjectDocument {
   }
   const patterns: readonly LoadPattern[] = [thrust(10, 'P1'), thrust(11, 'ΔP'), combined]
   const loadCases: ProjectDocument['loadCases'] = [
-    { id: 20, name: '两根一根不落', patterns: [{ patternId: 12, factor: 1 }] },
+    { name: '两根一根不落', type: 'linear-static', loads: [{ pattern: 'P 合计', factor: 1  }], spec: { type: 'linear-static' } },
   ]
   const documentStages: readonly DocumentStage[] = [
     { id: 30, name: '阶段 1', activates: [1], loads: [{ patternId: 10, factor: 1 }] },
@@ -682,7 +682,7 @@ function selfWeightDocument(withStages: boolean): ProjectDocument {
     { id: 10, name: '自重', kind: 'dead', selfWeightMultiplier: 1, loads: [] },
   ]
   const loadCases: ProjectDocument['loadCases'] = [
-    { id: 20, name: '自重', patterns: [{ patternId: 10, factor: 1 }] },
+    { name: '自重', type: 'linear-static', loads: [{ pattern: '自重', factor: 1  }], spec: { type: 'linear-static' } },
   ]
   const documentStages: readonly DocumentStage[] = [
     { id: 30, name: '一次建成', activates: [1, 2, 3, 4, 5, 6, 7], loads: [{ patternId: 10, factor: 1 }] },

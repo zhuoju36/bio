@@ -58,7 +58,7 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,

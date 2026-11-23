@@ -107,9 +107,9 @@ function portalFrameDocument(): ProjectDocument {
     },
   ]
   const loadCases: readonly DocumentLoadCase[] = [
-    { id: 10, name: '恒载', patterns: [{ patternId: 10, factor: 1 }] },
-    { id: 11, name: '活载', patterns: [{ patternId: 11, factor: 1 }] },
-    { id: 12, name: '风载', patterns: [{ patternId: 12, factor: 1 }] },
+    { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } },
+    { name: '活载', type: 'linear-static', loads: [{ pattern: '活载', factor: 1  }], spec: { type: 'linear-static' } },
+    { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
   ]
 
   return {
@@ -164,7 +164,7 @@ function portalFrameDocument(): ProjectDocument {
     loadCases,
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,

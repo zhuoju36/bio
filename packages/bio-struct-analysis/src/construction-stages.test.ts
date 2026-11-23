@@ -109,9 +109,9 @@ function baseDocument(): ProjectDocument {
       { id: 7, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
     ],
     patterns: patterns(),
-    loadCases: [{ id: 30, name: '使用阶段', patterns: [{ patternId: 20 }, { patternId: 21 }] }],
+    loadCases: [{ name: '使用阶段', type: 'linear-static', loads: [{ pattern: '自重' }, { pattern: '施工荷载' }], spec: { type: 'linear-static' } }],
     loadCombinations: [
-      { id: 40, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 30, factor: 1.2 }] },
+      { name: '基本组合', kind: 'linear-add', factors: { '使用阶段': 1.2 } },
     ],
     analysisConfig: LINEAR_CONFIG,
   }

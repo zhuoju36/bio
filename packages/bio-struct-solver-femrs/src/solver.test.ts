@@ -2782,7 +2782,7 @@ function surfacePlateDocument(options: PlateOptions): StructModel {
     materials: [{ id: 2, name: '钢', kind: 'steel', E, nu }],
     members,
     patterns: [{ id: 10, name: '均布压力', kind: 'live', loads }],
-    loadCases: [{ id: 20, name: '均布压力', patterns: [{ patternId: 10 }] }],
+    loadCases: [{ name: '均布压力', type: 'linear-static', loads: [{ pattern: '均布压力' }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -3163,7 +3163,7 @@ function plateDocumentWithSurfaceLoad(direction: 'global-X' | 'local-x', q: numb
         loads: [{ kind: 'surface', member: 1, direction, q } satisfies SurfaceLoad],
       },
     ],
-    loadCases: [{ id: 20, name: '面内', patterns: [{ patternId: 10 }] }],
+    loadCases: [{ name: '面内', type: 'linear-static', loads: [{ pattern: '均布压力' }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -3324,7 +3324,7 @@ function wallDocumentWithSurfaceLoad(
         loads: [{ kind: 'surface', member: 1, direction, q } satisfies SurfaceLoad],
       },
     ],
-    loadCases: [{ id: 20, name: '风压', patterns: [{ patternId: 10 }] }],
+    loadCases: [{ name: '风压', type: 'linear-static', loads: [{ pattern: '均布压力' }], spec: { type: 'linear-static' } }],
   }
 }
 

@@ -106,7 +106,7 @@ function baseDocument(args: {
     loadCombinations: [],
     ...(args.documentStages === undefined ? {} : { documentStages: args.documentStages }),
     analysisConfig: {
-      type: args.analysisType,
+      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -243,7 +243,7 @@ function stagedDocument(analysisType: 'linear' | 'nonlinear-static'): ProjectDoc
     members: twoStoryMembers(),
     supports: [fixedSupport(5, 1, 'i')],
     patterns,
-    loadCases: [{ id: 20, name: '全套', patterns: [{ patternId: 10 }, { patternId: 11 }] }],
+    loadCases: [{ name: '全套', type: 'linear-static', loads: [{ patternId: 10 }, { patternId: 11 }], spec: { type: 'linear-static' } }],
     documentStages: [
       { id: 30, name: '第 1 阶段（下柱）', activates: [1], loads: [{ patternId: 10, factor: 1 }] },
       { id: 31, name: '第 2 阶段（上柱）', activates: [2], loads: [{ patternId: 11, factor: 1 }] },

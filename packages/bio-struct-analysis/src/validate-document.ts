@@ -4291,12 +4291,11 @@ function checkCaseContinuation(
 
   const selfClass = continuationClassOf(loadCase)
   const predecessorClass = continuationClassOf(predecessor)
-  if (selfClass === 'linear' || selfClass === 'linear-th') {
+  if (selfClass === 'linear') {
     add(
       'case-continues-from-not-allowed',
-      `${caseLabel} 是${caseTypeLabel(loadCase.type)}${
-        selfClass === 'linear-th' ? '（模态叠加）' : ''
-      }，却给了 continuesFrom；线性分析从零状态开始，续算没有意义（ADR-0024 §3）。` +
+      `${caseLabel} 是${caseTypeLabel(loadCase.type)}，却给了 continuesFrom；` +
+        '线性分析从零状态开始，续算没有意义（ADR-0024 §3）。' +
         '请删除 continuesFrom；要表达"先施工后加载"，请用非线性 / 直接积分时程的续算链。',
       'error',
       subject,
@@ -4313,7 +4312,19 @@ function checkCaseContinuation(
     )
     return
   }
-  if (predecessorClass === undefined || (predecessorClass !== 'nonlinear' && predecessorClass !== 'nonlinear-th')) {
+  // FNA 的前置也是"模态叠加时程"（它可能自己是从零开始的 FNA 根，因而在
+  // `continuationClassOf` 里被判为线性时程）——这里为 FNA 单独放行这条组合，
+  // 具体 modalCase 一致性由下面 FNA 分支检查。
+  const fnaPredecessor =
+    selfClass === 'nonlinear-th' &&
+    loadCase.type === 'time-history' &&
+    loadCase.spec.method === 'modal' &&
+    predecessor.type === 'time-history' &&
+    predecessor.spec.method === 'modal'
+  if (
+    predecessorClass === undefined ||
+    (predecessorClass !== 'nonlinear' && predecessorClass !== 'nonlinear-th' && !fnaPredecessor)
+  ) {
     add(
       'case-continues-from-type-incompatible',
       `${caseLabel}（${caseTypeLabel(loadCase.type)}）不能从工况 ` +
@@ -4351,7 +4362,22 @@ function checkCaseContinuation(
   }
 }
 
-/** 续算链的分类；`undefined` = 该工况类型不能作为续算端点。 */
+/**
+ * 续算链的分类；`undefined` = 该工况类型不能作为续算端点。
+ *
+ * 关于时程的**线性 / 非线性**判定（v4 的已知取舍）：`spec.method` 只区分
+ * 模态叠加 / 直接积分，没有额外的"非线性"开关。因此这里按**是否有
+ * `continuesFrom`** 定义：
+ *
+ *  - 模态叠加时程**不带** `continuesFrom` = 线性时程（从零开始）；
+ *  - 模态叠加时程**带** `continuesFrom` = FNA（非线性模态时程），按 ADR-0024 §3
+ *    只能接**同一 `modalCase`** 的 FNA；
+ *  - 直接积分时程带 `continuesFrom` = 非线性直接积分，允许任意串联。
+ *
+ * 于是 ADR 的"线性时程禁止 `continuesFrom`"由定义保证（线性 = 不带续算），
+ * 而不是靠一条运行期检查——两个概念在 v4 里无法同时表达，硬加一个布尔开关
+ * 会让"同一份文档两种解释"，等 P4 的内核工况步落地后再补显式字段。
+ */
 function continuationClassOf(
   loadCase: DocumentLoadCase,
 ): 'linear' | 'nonlinear' | 'linear-th' | 'nonlinear-th' | undefined {
@@ -4360,8 +4386,11 @@ function continuationClassOf(
       return 'linear'
     case 'nonlinear-static':
       return 'nonlinear'
-    case 'time-history':
-      return loadCase.spec.method === 'modal' ? 'linear-th' : 'nonlinear-th'
+    case 'time-history': {
+      if (loadCase.spec.method !== 'modal') return 'nonlinear-th'
+      // 模态叠加：带 continuesFrom 是 FNA，不带是线性时程。
+      return loadCase.continuesFrom === undefined ? 'linear-th' : 'nonlinear-th'
+    }
     default:
       return undefined
   }

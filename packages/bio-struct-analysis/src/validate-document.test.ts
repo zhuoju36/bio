@@ -103,8 +103,8 @@ function baseDocument(): ProjectDocument {
       },
     ],
     loadCases: [
-      { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] },
-      { id: 2, name: '活载', patterns: [{ patternId: 2, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '活载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
     ],
     loadCombinations: [
       {
@@ -118,7 +118,7 @@ function baseDocument(): ProjectDocument {
       },
     ],
     analysisConfig: {
-      type: 'linear',
+      
       // 派生层当前按每构件 1 段计算（segmentsPerMember 尚未参与派生）：
       // 基文档用**有效缺省值**，让不相关的用例继续只检查它们自己的判据。
       discretization: { segmentsPerMember: 1 },
@@ -1190,7 +1190,7 @@ test('NaN 在消息里显示成 NaN，而不是被 JSON.stringify 成 null', () 
     {
       ...doc,
       loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: Number.NaN }] },
+        { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: Number.NaN  }], spec: { type: 'linear-static' } },
         ...doc.loadCases.slice(1),
       ],
     },
@@ -1330,7 +1330,7 @@ test('只有被工况引用的自重样式才要求 density（与派生同口径
     ...doc,
     materials: [material],
     loadCases: [
-      { id: 1, name: '恒载工况甲', patterns: [{ patternId: 1, factor: 1 }] },
+      { name: '恒载工况甲', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
       ...doc.loadCases.slice(1),
     ],
   }
@@ -2260,7 +2260,7 @@ test('工况 patterns 为空被检出（空工况算出来是零，却会占一�
     {
       ...doc,
       loadCases: [
-        { id: 1, name: '恒载', patterns: [] },
+        { name: '恒载', type: 'linear-static', loads: [], spec: { type: 'linear-static' } },
         ...doc.loadCases.slice(1),
       ],
     },
@@ -2279,7 +2279,7 @@ test('工况引用悬空的 patternId 被检出', () => {
     {
       ...doc,
       loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 99 }] },
+        { name: '恒载', type: 'linear-static', loads: [{ patternId: 99 }], spec: { type: 'linear-static' } },
         ...doc.loadCases.slice(1),
       ],
     },
@@ -2298,7 +2298,7 @@ test('工况的 patternId 不是正整数被检出', () => {
     {
       ...doc,
       loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 1.5 }] },
+        { name: '恒载', type: 'linear-static', loads: [{ patternId: 1.5 }], spec: { type: 'linear-static' } },
         ...doc.loadCases.slice(1),
       ],
     },
@@ -2316,7 +2316,7 @@ test('工况系数为 NaN / 0 都被检出（0 等于不引用，会在结果里
     {
       ...doc,
       loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: Number.NaN }] },
+        { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: Number.NaN  }], spec: { type: 'linear-static' } },
         ...doc.loadCases.slice(1),
       ],
     },
@@ -2329,7 +2329,7 @@ test('工况系数为 NaN / 0 都被检出（0 等于不引用，会在结果里
     {
       ...doc,
       loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 0 }] },
+        { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 0  }], spec: { type: 'linear-static' } },
         ...doc.loadCases.slice(1),
       ],
     },
@@ -2526,8 +2526,8 @@ test('未被任何工况引用的 temperature 样式不报错（它不参与派�
     // 工况 1 改引活载样式（id 2），让 temperature 样式（id 1）不被任何工况引用；
     // 工况仍非空，不会顺带触发 case-patterns-empty。
     loadCases: [
-      { id: 1, name: '恒载', patterns: [{ patternId: 2, factor: 1 }] },
-      { id: 2, name: '活载', patterns: [{ patternId: 2, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '活载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
     ],
   })
 
@@ -2544,8 +2544,8 @@ test('未被引用的 seismic / prestress / moving 样式同样不报（口径�
     const doc = imported({
       patterns: [{ ...first(base.patterns), kind }, ...base.patterns.slice(1)],
       loadCases: [
-        { id: 1, name: '恒载', patterns: [{ patternId: 2, factor: 1 }] },
-        { id: 2, name: '活载', patterns: [{ patternId: 2, factor: 1 }] },
+        { name: '恒载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
+        { name: '活载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1  }], spec: { type: 'linear-static' } },
       ],
     })
     assert.deepEqual(validateProjectIssues(doc, baseRegistries()), [], `${kind} 不应被拦`)
@@ -2574,8 +2574,8 @@ test('多个工况引用同一个未实现样式只报一条，message 点名所
   const doc = imported({
     patterns: [{ ...first(base.patterns), kind: 'prestress' }, ...base.patterns.slice(1)],
     loadCases: [
-      { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] },
-      { id: 2, name: '活载', patterns: [{ patternId: 1, factor: 1 }] },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '活载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
     ],
   })
 
@@ -3397,7 +3397,7 @@ test('时程文档：dt 必须 > 0、steps 必须是正整数', () => {
 test('时程文档：没有任何工况带 timeSeries → error（时程分析需要时间序列荷载）', () => {
   const report = validateProjectDocument(
     timeHistoryDocument({
-      loadCases: [{ id: 1, name: '静力', patterns: [{ patternId: 1, factor: 1 }] }],
+      loadCases: [{ name: '静力', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } }],
     }),
     baseRegistries(),
   )
