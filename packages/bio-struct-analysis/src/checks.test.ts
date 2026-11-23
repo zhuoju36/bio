@@ -58,6 +58,9 @@ function blankModel(): AnalysisModel {
 function solveResult(): SolveResult {
   return {
     cases: {},
+    combinations: {},
+    statuses: {},
+    problems: {},
     provenance: {
       solverId: 'test-solver',
       solverVersion: '0.0.0',

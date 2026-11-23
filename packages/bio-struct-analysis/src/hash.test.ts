@@ -21,15 +21,24 @@ function baseModel(): AnalysisModel {
       },
     ],
     restraints: [{ node: 1, fixed: 0b111111 }],
-    loadCases: [
+    cases: [
       {
         name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
         forces: [{ node: 2, dof: 2, value: -1000 }],
         elementLoads: [{ element: 1, components: [0, -8000, 0, 0, 0, 0] }],
       },
-      { name: '活载', forces: [{ node: 2, dof: 2, value: -500 }] },
+      {
+        name: '活载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        forces: [{ node: 2, dof: 2, value: -500 }],
+      },
     ],
-    combinations: [{ name: '基本组合', factors: { 恒载: 1.2, 活载: 1.4 } }],
+    combinations: [
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
+    ],
   }
 }
 
@@ -52,14 +61,21 @@ test('哈希：同一模型两次结果相同，且是 8 位十六进制', () =>
 test('哈希：对象字面量的键顺序不影响结果', () => {
   const reordered: AnalysisModel = {
     // 顶层键、结点键、props 键、组合 factors 的键顺序都与 baseModel 不同
-    combinations: [{ factors: { 活载: 1.4, 恒载: 1.2 }, name: '基本组合' }],
-    loadCases: [
+    combinations: [{ factors: { 活载: 1.4, 恒载: 1.2 }, kind: 'linear-add', name: '基本组合' }],
+    cases: [
       {
         elementLoads: [{ components: [0, -8000, 0, 0, 0, 0], element: 1 }],
         name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
         forces: [{ value: -1000, dof: 2, node: 2 }],
       },
-      { name: '活载', forces: [{ node: 2, dof: 2, value: -500 }] },
+      {
+        name: '活载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        forces: [{ node: 2, dof: 2, value: -500 }],
+      },
     ],
     restraints: [{ fixed: 0b111111, node: 1 }],
     elements: [
@@ -126,12 +142,12 @@ test('哈希：restraint.springs 参与哈希（存在性与刚度值都要区�
 
 test('哈希：elementLoad.components 参与哈希', () => {
   const base = baseModel()
-  const loadCase = base.loadCases![0]!
+  const loadCase = base.cases![0]!
   const changed: AnalysisModel = {
     ...base,
-    loadCases: [
+    cases: [
       { ...loadCase, elementLoads: [{ element: 1, components: [0, 0, -9000, 0, 0, 0] }] },
-      base.loadCases![1]!,
+      base.cases![1]!,
     ],
   }
   assert.notEqual(hashAnalysisModel(changed), hashAnalysisModel(base))
@@ -141,29 +157,29 @@ test('哈希：elementLoad.ramp（j 端集度）参与哈希', () => {
   // ramp 改变的是梁跨内的荷载分布（梯形 vs 均布），弯矩图完全不同；
   // 若哈希不覆盖它，把均布改成梯形后旧结果会被误判为仍然有效。
   const base = baseModel()
-  const loadCase = base.loadCases![0]!
+  const loadCase = base.cases![0]!
   const ramped: AnalysisModel = {
     ...base,
-    loadCases: [
+    cases: [
       {
         ...loadCase,
         elementLoads: [
           { element: 1, components: [0, -8000, 0, 0, 0, 0], ramp: [0, -4000, 0, 0, 0, 0] },
         ],
       },
-      base.loadCases![1]!,
+      base.cases![1]!,
     ],
   }
   assert.notEqual(hashAnalysisModel(ramped), hashAnalysisModel(base))
   // 三角形（i 端 0、j 端非零）与「两端都是 0」必须区分：后者不是一条荷载。
   const triangle: AnalysisModel = {
     ...base,
-    loadCases: [
+    cases: [
       {
         ...loadCase,
         elementLoads: [{ element: 1, components: [0, 0, 0, 0, 0, 0], ramp: [0, -8000, 0, 0, 0, 0] }],
       },
-      base.loadCases![1]!,
+      base.cases![1]!,
     ],
   }
   assert.notEqual(hashAnalysisModel(triangle), hashAnalysisModel(ramped))
@@ -255,11 +271,11 @@ test('哈希：-0 与 0 归一为同一值', () => {
   const base = baseModel()
   const zero: AnalysisModel = {
     ...base,
-    loadCases: [{ name: '零', forces: [{ node: 2, dof: 2, value: 0 }] }],
+    cases: [{ name: '零', type: 'linear-static', spec: { type: 'linear-static' }, forces: [{ node: 2, dof: 2, value: 0 }] }],
   }
   const negativeZero: AnalysisModel = {
     ...base,
-    loadCases: [{ name: '零', forces: [{ node: 2, dof: 2, value: -0 }] }],
+    cases: [{ name: '零', type: 'linear-static', spec: { type: 'linear-static' }, forces: [{ node: 2, dof: 2, value: -0 }] }],
   }
   assert.equal(hashAnalysisModel(negativeZero), hashAnalysisModel(zero))
 })
@@ -280,9 +296,29 @@ function timeHistoryModel(
 ): AnalysisModel {
   return {
     ...baseModel(),
-    analysisType: 'time-history',
-    analysisOptions: { timeHistory },
-    loadCases: [{ name: '时程', timeSeries }],
+    cases: [
+      {
+        name: '时程',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: timeHistory.dt,
+          steps: timeHistory.steps,
+          ...(timeHistory.rayleighMass === undefined && timeHistory.rayleighStiffness === undefined
+            ? {}
+            : {
+                rayleigh: [
+                  timeHistory.rayleighMass ?? 0,
+                  timeHistory.rayleighStiffness ?? 0,
+                ] as const,
+              }),
+        },
+        timeSeries: [...timeSeries],
+      },
+    ],
+    combinations: [],
   }
 }
 
@@ -348,9 +384,9 @@ test('哈希：温度荷载进入 inputHash（Δt / ΔT / α / 截面高度任�
     const base = baseModel()
     return {
       ...base,
-      loadCases: [
-        { name: '恒载', temperatureLoads: [{ element: 1, dtUniform: 20, alpha: 1.2e-5, ...entry }] },
-        base.loadCases![1]!,
+      cases: [
+        { name: '恒载', type: 'linear-static', spec: { type: 'linear-static' }, temperatureLoads: [{ element: 1, dtUniform: 20, alpha: 1.2e-5, ...entry }] },
+        base.cases![1]!,
       ],
     }
   }

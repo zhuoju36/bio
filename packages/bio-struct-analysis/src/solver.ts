@@ -1,8 +1,10 @@
 import type { AnalysisType, ResponseSpectrumSpec, SpectrumCombineOptions } from './document.ts'
+import type { CaseStatus } from './case-graph.ts'
 import {
   DEFAULT_SPECTRUM_DAMPING_RATIO,
   DEFAULT_SPECTRUM_TARGET_MASS_RATIO,
 } from './model.ts'
+import { caseAnalysisType, supportingModalCaseNames } from './model.ts'
 import type { AnalysisModel } from './model.ts'
 
 /**
@@ -1013,70 +1015,209 @@ export interface ArcLengthOutcome {
 }
 
 /**
+ * 单个工况的求解结果（**按工况类型判别**，ADR-0024 §1）。
+ *
+ * ## 为什么必须是判别联合，而不是"`cases` 只装静力、其余挂顶层字段"
+ *
+ * 旧形状（P1 之前）把"模态 / 屈曲 / 时程 / 反应谱"放在 `SolveResult` 的**顶层**
+ * 字段上。那正是模型级分析类型的产物：一个模型只能有一种分析，所以顶层只要
+ * 一个 `modal` / 一个 `buckling` 就够了。v4 允许同一模型里模态与静力共存，
+ * 顶层单值字段已经无法表达"这三条工况各自是什么结果"——把它保留下来，
+ * 第二个模态工况的结果就只能覆盖第一个，而调用方看不出来。
+ *
+ * 因此每个工况名对应**一个** {@link CaseOutcome}，靠 `kind` 判别。
+ */
+export type CaseOutcome =
+  | { readonly kind: 'static'; readonly result: CaseResult }
+  | { readonly kind: 'modal'; readonly modal: ModalOutcome }
+  | { readonly kind: 'buckling'; readonly buckling: BucklingOutcome }
+  | { readonly kind: 'time-history'; readonly timeHistory: TimeHistoryOutcome }
+  | { readonly kind: 'response-spectrum'; readonly responseSpectrum: SpectrumOutcome }
+  /**
+   * 几何非线性静力（`solution: 'standard'`）：结果仍带一条参考工况的
+   * 位移 / 反力（`result`，端力在 `globalEndForces`），诊断在 `nonlinear`。
+   */
+  | {
+      readonly kind: 'nonlinear'
+      readonly result: CaseResult
+      readonly nonlinear: NonlinearOutcome
+    }
+  /** P-Δ（二阶）：`result` 与线性静力同口径（局部端力），诊断在 `pDelta`。 */
+  | { readonly kind: 'p-delta'; readonly result: CaseResult; readonly pDelta: PDeltaOutcome }
+  /** 弧长法：`result` 是**末态**（不对应设计荷载），整条路径在 `arcLength`。 */
+  | {
+      readonly kind: 'arc-length'
+      readonly result: CaseResult
+      readonly arcLength: ArcLengthOutcome
+    }
+  /**
+   * 施工阶段工况（按阶段序列求解）。
+   *
+   * 只由 `solveStaged` 产出；一次性 `run()` 不执行阶段工况（那是另一个入口）。
+   */
+  | { readonly kind: 'staged'; readonly staged: StagedSolveResult }
+
+/** 无法执行 / 未完成的工况原因（编排层写进 {@link SolveResult.statuses}）。 */
+export const CASE_PROBLEM_CODES = [
+  /** 前置工况未 `finished`（失败 / 未跑），本工况按规则**不执行**。 */
+  'predecessor-not-finished',
+  /** 工况类型已声明、求解器尚未实现（`moving-load` / `steady-state` / `psd` / `hyperstatic`）。 */
+  'not-implemented',
+  /** 续算链需要内核工况步（P4），当前不支持；**绝不**退化成"从零算"。 */
+  'continuation-requires-p4',
+  /** 求解抛出错误（错误原文保留在 `message`）。 */
+  'solve-failed',
+  /** 非收敛 / 未达终态（结果可能返回，但不得当作有效设计结果）。 */
+  'not-converged',
+  /** 组合引用了未完成的工况 / 不支持该 `kind` / 结果不可叠加。 */
+  'combination-skipped',
+  /** 文档里没有这条工况（悬空引用）。 */
+  'case-missing',
+  /** 依赖图有环 / 无法排序。 */
+  'cycle',
+] as const
+
+export type CaseProblemCode = (typeof CASE_PROBLEM_CODES)[number]
+
+/** 一条工况的状态说明：状态 + 机器可读原因 + 人读消息。 */
+export interface CaseProblem {
+  readonly status: CaseStatus
+  readonly code: CaseProblemCode
+  readonly message: string
+}
+
+/**
  * 求解结果。
  *
- * 按**工况名 / 组合名**索引。线性静力下，组合结果由各工况结果**叠加**得到
- * （叠加原理对线性问题成立）。**`mass` 是例外**：它是模型固有属性，不随组合
- * 系数变化，组合结果与各工况的质量相同（见 {@link CaseResult.mass}）。
+ * ## 形状（ADR-0024 §2 / §4）
  *
- * 模态 / 屈曲是**整体特征值分析**，不按工况叠加：此时 `cases` 为空对象，
- * 结果分别放在 {@link modal} / {@link buckling}。缺省（undefined）表示
- * "这次没有做该类分析"，**不是**"做了但结果为空"——后者会是空数组。
- * 时程分析同理：`cases` 为空、结果在 {@link timeHistory}；反应谱在
- * {@link responseSpectrum}（它内部先解模态，但**不**回填 `modal`，
- * 以免调用方把"顺带算的中间量"当成一次模态分析结果）。
- * 几何非线性静力不按工况叠加，但**保留一条参考工况**在 `cases` 里
- * （便于工具/结果统一读取位移与反力），诊断信息在 {@link nonlinear}。
+ * - {@link cases}：**每条工况一份**按类型判别的结果（静力 / 模态 / 屈曲 / 时程 /
+ *   反应谱 / 非线性 / 弧长 / 阶段）。不再有顶层 `modal` / `buckling` 字段；
+ * - {@link combinations}：只装**可叠加**的组合结果（`linear-add` / `absolute-add` /
+ *   `envelope`）。组合不进 `cases`——它没有"工况状态"，也不能被其它工况续算；
+ * - {@link statuses}：每条工况的状态机（ADR-0024 §2 的 Not Run / Could Not Start /
+ *   Not Finished / Finished）。失败不中断整批，所以"结果里没有某条工况"必须能从
+ *   状态表解释，而不是靠猜；
+ * - {@link problems}：`could-not-start` / `not-finished` 的**原因**（含原文错误消息）。
  */
 export interface SolveResult {
-  readonly cases: Readonly<Record<string, CaseResult>>
-  /** 模态结果；仅当模型 `analysisType === 'modal'` 时给出。 */
-  readonly modal?: ModalOutcome
-  /** 屈曲结果；仅当模型 `analysisType === 'buckling'` 时给出。 */
-  readonly buckling?: BucklingOutcome
-  /**
-   * 时程结果；仅当模型 `analysisType === 'time-history'` 时给出。
-   *
-   * 时程**不按工况叠加**：一次只跑一个带时间序列荷载的工况，`cases` 为空。
-   */
-  readonly timeHistory?: TimeHistoryOutcome
-  /**
-   * 几何非线性静力结果；仅当模型 `analysisType === 'nonlinear-static'` 时给出。
-   *
-   * `cases` 里同时给一条参考工况的位移 / 反力（以及**全局分量**端力，
-   * 见 {@link CaseResult.globalEndForces}），便于结果层统一读取；
-   * `nonlinear` 补充增量步、迭代数、收敛标记与残差历史。
-   */
-  readonly nonlinear?: NonlinearOutcome
-  /**
-   * P-Δ（二阶）结果；仅当模型 `analysisType === 'p-delta'` 时给出。
-   *
-   * `cases` 里同时给一条参考工况的位移 / 反力 / **局部**端力（`localEndForces`，
-   * 与线性静力同口径），`pDelta` 补充迭代轮数、收敛标记与近临界标记。
-   * 与 `nonlinear-static` 一样，结果**不按组合叠加**。
-   */
-  readonly pDelta?: PDeltaOutcome
-  /**
-   * 弧长法结果；仅当模型 `analysisType === 'arc-length'` 时给出。
-   *
-   * `cases` 里同时给一条参考工况的**末态**位移 / 反力（以及全局分量端力，
-   * 见 {@link CaseResult.globalEndForces}），便于结果层统一读取末态；
-   * `arcLength` 补充**整条路径**（每个点的 λ 与位移范数）、步骤数、收敛标记
-   * 与极限点。与 `nonlinear-static` 一样，结果**不按组合叠加**。
-   *
-   * ⚠️ 末态**不对应设计荷载**：要么还没加载到 1，要么已越过极限点。摘要层
-   * 必须把 `limitPoint` 与末态 λ 一起给出，不能只报位移/内力。
-   */
-  readonly arcLength?: ArcLengthOutcome
-  /**
-   * 反应谱结果；仅当模型 `analysisType === 'response-spectrum'` 时给出。
-   *
-   * 反应谱**不按工况 / 组合叠加**：谱代表地面运动，不是荷载工况；`cases` 为空。
-   * 求解器内部先解模态（与 `modal` 同一入口），再按用户给的谱与组合方法算响应。
-   */
-  readonly responseSpectrum?: SpectrumOutcome
-  /** 溯源信息。 */
+  readonly cases: Readonly<Record<string, CaseOutcome>>
+  readonly combinations: Readonly<Record<string, CaseResult>>
   readonly provenance: Provenance
+  readonly statuses: Readonly<Record<string, CaseStatus>>
+  /** 只对未完成 / 未启动的工况给出；`finished` 的不出现在这里。 */
+  readonly problems: Readonly<Record<string, CaseProblem>>
+}
+
+/**
+ * 取一条工况的**静力类**结果（`displacements` / `reactions` / 端力）。
+ *
+ * 哪些 `kind` 带 `CaseResult`：`static` / `nonlinear` / `p-delta` / `arc-length`
+ * （后三者各有一条参考工况的位移与反力）。模态 / 屈曲 / 时程 / 反应谱 / 阶段
+ * 没有"某条工况的位移场"，返回 `undefined`——不是"位移全为零"。
+ */
+export function staticResultOf(outcome: CaseOutcome | undefined): CaseResult | undefined {
+  if (outcome === undefined) return undefined
+  switch (outcome.kind) {
+    case 'static':
+    case 'nonlinear':
+    case 'p-delta':
+    case 'arc-length':
+      return outcome.result
+    case 'modal':
+    case 'buckling':
+    case 'time-history':
+    case 'response-spectrum':
+    case 'staged':
+      return undefined
+  }
+}
+
+/**
+ * 按工况名取静力结果；`SolveResult` 可能来自第三方求解器（形状按运行时数据对待）。
+ */
+export function caseResultOf(
+  result: SolveResult,
+  caseName: string,
+): CaseResult | undefined {
+  return staticResultOf(result.cases[caseName])
+}
+
+/**
+ * 取**任意一条**指定 kind 的工况结果。
+ *
+ * 用于"这次运行的主结果是什么"——例如工具摘要要展示模态频率时，需要在
+ * `cases` 里找模态工况，而不是假设它挂在某个顶层字段上。多条同 kind 时按键序
+ * 取第一条（稳定）；调用方若关心具体工况，请按名字用 `modalOf` / `bucklingOf` /
+ * `responseSpectrumOf` 取。
+ */
+export function firstOutcomeOfKind<K extends CaseOutcome['kind']>(
+  result: SolveResult,
+  kind: K,
+): Extract<CaseOutcome, { kind: K }> | undefined {
+  for (const outcome of Object.values(result.cases)) {
+    if (outcome.kind === kind) return outcome as Extract<CaseOutcome, { kind: K }>
+  }
+  return undefined
+}
+
+/**
+ * 模型里**主导的分析能力类型**（多工况模型的"这次分析算什么"）。
+ *
+ * 规则：
+ *  - 全是线性静力 → `'linear'`；
+ *  - 只有一种非线性的能力类型 → 它（modal / buckling / …；nonlinear-static 的
+ *    `solution` 也在这里收敛成 p-delta / arc-length）；
+ *  - 多种非线性能力类型共存 → `undefined`（模型确实是混合分析，没有"主导"可言）；
+ *  - **被反应谱 / 模态法时程引用的模态工况不算主导**：它只是依赖图上的振型来源，
+ *    真正的分析是引用它的那条（否则每份反应谱文档都会因为"模态 + 反应谱"两条
+ *    工况而被判成"混合分析"，摘要只能报 linear——ADR-0024 §2 的依赖边不是混合分析）。
+ *
+ * 这是**面向摘要/装配**的辅助函数，不是 IR 语义：IR 里每条工况各自带类型，
+ * 求解器按 `caseAnalysisType` 逐条分派，不读这个"主导类型"。
+ */
+export function primaryAnalysisTypeOf(model: AnalysisModel): AnalysisType | undefined {
+  const cases = model.cases ?? []
+  const supportingModalCases = supportingModalCaseNames(cases)
+
+  const types = new Set<AnalysisType>()
+  for (const loadCase of cases) {
+    try {
+      const type = caseAnalysisType(loadCase)
+      if (type === 'linear') continue
+      if (type === 'modal' && supportingModalCases.has(loadCase.name)) continue
+      types.add(type)
+    } catch {
+      // 畸形工况：IR 校验会报，不在这里抛。
+    }
+  }
+  if (types.size === 0) return 'linear'
+  if (types.size === 1) return [...types][0]
+  return undefined
+}
+
+/** 取反应谱结果（按工况名）；不是反应谱工况时缺省。 */
+export function responseSpectrumOf(
+  result: SolveResult,
+  caseName: string,
+): SpectrumOutcome | undefined {
+  const outcome = result.cases[caseName]
+  return outcome?.kind === 'response-spectrum' ? outcome.responseSpectrum : undefined
+}
+
+/** 取模态结果（按工况名）；不是模态工况时缺省。 */
+export function modalOf(result: SolveResult, caseName: string): ModalOutcome | undefined {
+  const outcome = result.cases[caseName]
+  return outcome?.kind === 'modal' ? outcome.modal : undefined
+}
+
+/** 取屈曲结果（按工况名）；不是屈曲工况时缺省。 */
+export function bucklingOf(
+  result: SolveResult,
+  caseName: string,
+): BucklingOutcome | undefined {
+  const outcome = result.cases[caseName]
+  return outcome?.kind === 'buckling' ? outcome.buckling : undefined
 }
 
 /**
@@ -1170,19 +1311,38 @@ export interface StructSolverService {
    * 写"缺省支持全部"会让本字段出现之前登记的静力求解器被选中去算模态，
    * 而它只能返回静力结果或抛错——那正是静默降级/难以理解的失败。
    *
-   * `pick` 只把模型交给声明支持 `model.analysisType`（缺省 linear）的求解器；
-   * 求解器自己仍必须在 `solve` 里对不支持的模型**显式失败**（`pick` 可能被绕过）。
+   * `pick` 只把模型交给声明支持**其工况类型**的求解器；求解器自己仍必须在
+   * `solveCase` 里对不支持的工况类型**显式失败**（`pick` 可能被绕过）。
    */
   readonly supportedAnalysisTypes?: readonly AnalysisType[]
   /**
-   * 求解。
+   * 跑**全部请求工况**的便捷入口（编排层 + 组合）。
    *
    * 实现必须：
-   *  - 按 `model.analysisType`（缺省 `'linear'`）分派；不认识的类型显式失败；
+   *  - 按 `model.cases` 里每条工况的 `type` 分派；不认识的类型显式失败；
    *  - 在求解前检查模型用到的单元类型是否全部被支持，不支持则**显式失败**；
-   *  - 返回带完整 {@link Provenance} 的结果。
+   *  - 返回带完整 {@link Provenance} 的结果，以及每条工况的状态 / 原因。
    */
   solve(model: AnalysisModel, options?: SolveOptions): Promise<SolveResult>
+  /**
+   * **单工况求解**（ADR-0024 §2 的编排单元）。
+   *
+   * 编排层（`bio-struct-orchestrator`）在跑完依赖图、确认某条工况可启动后，
+   * 用它执行**一条**工况；{@link solve} 是"跑全部请求工况"的便捷入口，内部
+   * 就是按这条入口逐工况调用 + 组合。
+   *
+   * 实现必须：
+   *  - 按 `model.cases` 里该工况的 `type` 分派（不是模型级类型）；
+   *  - `inputHash` **包含该工况的 `spec`**（换 `numModes` / `referenceCase` /
+   *    `dt` 必须变哈希，否则旧结果不会过期）；
+   *  - 不认识的类型 / 表达不了的参数**显式失败**（错误原文保留，不统一改写成
+   *    "求解失败"）；
+   *  - 带 `continuesFrom` 的工况在 P4 之前**显式拒绝**（绝不从零偷算）。
+   *
+   * 缺省（不实现）的求解器不能被编排层选中做多工况分析——编排层会显式失败，
+   * 不会退回 `solve()` 把一条结果复制给所有工况。
+   */
+  solveCase?(model: AnalysisModel, caseName: string, options?: SolveOptions): Promise<CaseOutcome>
   /**
    * **阶段化求解**（可选能力；ADR-0022 §三 / §六，T3）。
    *

@@ -201,7 +201,7 @@ function stagedFakeSolver(args: {
     solve: async (model, options) => {
       const index = calls.length
       calls.push({ model, options })
-      const caseName = model.loadCases?.[0]?.name
+      const caseName = model.cases?.[0]?.name
       if (caseName === undefined) {
         throw new Error('替身求解器：收到的模型没有工况（阶段提取应该总会给一个增量工况）')
       }
@@ -214,15 +214,21 @@ function stagedFakeSolver(args: {
       const result: SolveResult = {
         cases: {
           [caseName]: {
-            displacements: Float64Array.from(scripted.displacements),
-            ...(scripted.reactions === undefined
-              ? {}
-              : { reactions: Float64Array.from(scripted.reactions) }),
-            ...(scripted.endForces === undefined
-              ? {}
-              : { localEndForces: scripted.endForces(model) }),
+            kind: 'static',
+            result: {
+              displacements: Float64Array.from(scripted.displacements),
+              ...(scripted.reactions === undefined
+                ? {}
+                : { reactions: Float64Array.from(scripted.reactions) }),
+              ...(scripted.endForces === undefined
+                ? {}
+                : { localEndForces: scripted.endForces(model) }),
+            },
           },
         },
+        combinations: {},
+        statuses: {},
+        problems: {},
         provenance: {
           solverId: 'fake-staged',
           solverVersion: '9.9.9-test',
@@ -385,7 +391,7 @@ test('纯激活阶段（无荷载）：用空增量工况求零增量，不把"�
   )
   const pureActivationDocument = withStages(document, stages)
   const derived = deriveAnalysisModel(pureActivationDocument)
-  assert.equal(derived.stages?.[1]?.model.loadCases, undefined, '派生的纯激活阶段不生成工况')
+  assert.equal(derived.stages?.[1]?.model.cases, undefined, '派生的纯激活阶段不生成工况')
   const full = derived.model
   const solver = stagedFakeSolver({
     dofs: full.dofs,
@@ -398,7 +404,7 @@ test('纯激活阶段（无荷载）：用空增量工况求零增量，不把"�
   const run = await workbench.runStaged()
   // 编排层给纯激活阶段补了一条空增量工况（名字 = 阶段名），求解器能看到它。
   assert.deepEqual(
-    solver.calls.map((call) => call.model.loadCases?.[0]?.name),
+    solver.calls.map((call) => call.model.cases?.[0]?.name),
     ['阶段 1', '阶段 2'],
   )
   const stage2 = run.stages[1]

@@ -31,7 +31,9 @@
  * 只把数字标灰、却留着旧结果，等于换个地方继续展示过期数字。
  */
 
+import { firstOutcomeOfKind, staticResultOf } from '@zhuoju36/bio-struct-analysis'
 import type {
+  CaseResult,
   CheckResult,
   CheckSpec,
   DocumentIssue,
@@ -228,8 +230,18 @@ export function serializeAnalysisRun(
   run: AnalysisRun,
   document?: ProjectDocument,
 ): SerializedAnalysisRun {
+  // v4：`cases` 是按 kind 判别的工况结果，组合在 `combinations`；HTTP/客户端契约
+  // 仍是"按名字索引的静力结果"（旧行为），这里合并成同一张表。
+  const staticCases: Record<string, CaseResult> = {}
+  for (const [name, outcome] of Object.entries(run.result.cases)) {
+    const staticResult = staticResultOf(outcome)
+    if (staticResult !== undefined) staticCases[name] = staticResult
+  }
+  for (const [name, combination] of Object.entries(run.result.combinations)) {
+    staticCases[name] = combination
+  }
   const cases: Record<string, SerializedCaseResult> = {}
-  for (const [name, caseResult] of Object.entries(run.result.cases)) {
+  for (const [name, caseResult] of Object.entries(staticCases)) {
     const displacements = numbersOf(caseResult.displacements)
     const reactions = numbersOf(caseResult.reactions)
     const springForces = numbersOf(caseResult.springForces)
@@ -254,9 +266,9 @@ export function serializeAnalysisRun(
   //     （只把该工况交给屈曲求解），所以它就是这次实际用的参考荷载。
   // 内核结果本身不携带工况名，不能凭"模型里只有一个工况"去猜。
   const declaredReferenceCase = referenceCaseOf(document)
-  const modal = modalResultOf(run.result.modal)
+  const modal = modalResultOf(firstOutcomeOfKind(run.result, 'modal')?.modal)
   const buckling = bucklingResultOf(
-    run.result.buckling,
+    firstOutcomeOfKind(run.result, 'buckling')?.buckling,
     run.caseName ?? declaredReferenceCase,
   )
 

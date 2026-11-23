@@ -5,12 +5,14 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { frameAxes } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisModel, Point3 } from '@zhuoju36/bio-struct-analysis'
+import type { Point3 } from '@zhuoju36/bio-struct-analysis'
 import { deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
 import type { StructModel } from '@zhuoju36/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
+import { solveLegacy, solveStagedLegacy } from './test-support.ts'
+import type { LegacyAnalysisModel } from './test-support.ts'
 
 /**
  * `geometry.frameAxes` 与 femrs 内核局部轴的**交叉对拍**（ADR-0021 §5.1b）。
@@ -117,13 +119,13 @@ function beamModel(point: Point3): StructModel {
  * @param solver 复用同一个求解器实例（模块只加载一次）。
  */
 async function recoverKernelAxes(solver: FemrsSolver, point: Point3): Promise<KernelAxes> {
-  const derived: AnalysisModel = deriveAnalysisModel(beamModel(point)).model
+  const derived: LegacyAnalysisModel = deriveAnalysisModel(beamModel(point)).model
   const element = derived.elements[0]
   assert.ok(element !== undefined, '派生必须产出一个单元')
   const [iNode, jNode] = element.nodes
   assert.ok(iNode !== undefined && jNode !== undefined, 'frame3d 单元必须有两个结点')
 
-  const result = await solver.solve({
+  const result = await solveLegacy(solver, {
     ...derived,
     restraints: [{ node: iNode, fixed: 0b111111 }],
     loadCases: [

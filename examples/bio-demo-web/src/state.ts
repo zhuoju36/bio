@@ -200,7 +200,7 @@ export function buildStateResponse(
     nodes: analysis.nodes,
     members,
     restraints: analysis.restraints,
-    loadCases: (analysis.loadCases ?? []).map((item) => item.name),
+    loadCases: (analysis.cases ?? []).map((item) => item.name),
     combinations: (analysis.combinations ?? []).map((item) => item.name),
   }
 }

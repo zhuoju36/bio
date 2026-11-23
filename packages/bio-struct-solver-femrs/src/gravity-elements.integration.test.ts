@@ -4,10 +4,12 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import type { AnalysisModel, CaseResult } from '@zhuoju36/bio-struct-analysis'
+import type { CaseResult } from '@zhuoju36/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
+import { solveLegacy, solveStagedLegacy } from './test-support.ts'
+import type { LegacyAnalysisModel } from './test-support.ts'
 
 /**
  * 真机验收：`LoadCase.gravityElements`（ADR-0022 §二④）的自重范围。
@@ -68,7 +70,7 @@ function frameElement() {
 const SHELL_PROPS = { E: 3.0e10, nu: 0.2, thickness: 0.2, density: DENSITY } as const
 
 /** 两类单元**互不连接**地放在同一模型里：反力可逐分量相加，方便对拍。 */
-function mixedModel(): AnalysisModel {
+function mixedModel(): LegacyAnalysisModel {
   return {
     dofs: 6,
     nodes: [
@@ -92,7 +94,7 @@ function mixedModel(): AnalysisModel {
 }
 
 /** 只留杆件的单件模型（同一几何、同一约束）。 */
-function frameOnlyModel(): AnalysisModel {
+function frameOnlyModel(): LegacyAnalysisModel {
   const model = mixedModel()
   return {
     ...model,
@@ -103,7 +105,7 @@ function frameOnlyModel(): AnalysisModel {
 }
 
 /** 只留壳的单件模型。 */
-function shellOnlyModel(): AnalysisModel {
+function shellOnlyModel(): LegacyAnalysisModel {
   const model = mixedModel()
   return {
     ...model,
@@ -142,7 +144,7 @@ function close(actual: number, expected: number, message: string): void {
  * 必须按结点 id 对齐。
  */
 function reactionsByNode(
-  model: AnalysisModel,
+  model: LegacyAnalysisModel,
   result: { readonly cases: Readonly<Record<string, CaseResult>> },
   caseName: string,
 ): Map<number, readonly number[]> {
@@ -165,12 +167,12 @@ test('真机：gravityElements 只让列出的杆件产生自重（壳 0）', { 
     ...mixedModel(),
     loadCases: [{ name: '杆件自重', gravity: 1, gravityElements: [1] }],
   }
-  const mixedResult = await solver.solve(mixed)
+  const mixedResult = await solveLegacy(solver, mixed)
   const frameOnly = {
     ...frameOnlyModel(),
     loadCases: [{ name: '杆件自重', gravity: 1 }],
   }
-  const frameReference = await solver.solve(frameOnly)
+  const frameReference = await solveLegacy(solver, frameOnly)
 
   const actual = reactionsByNode(mixed, mixedResult, '杆件自重')
   const expected = reactionsByNode(frameOnly, frameReference, '杆件自重')
@@ -198,12 +200,12 @@ test('真机：gravityElements 只让列出的壳产生自重（杆件 0）', { 
     ...mixedModel(),
     loadCases: [{ name: '壳自重', gravity: 1, gravityElements: [2] }],
   }
-  const mixedResult = await solver.solve(mixed)
+  const mixedResult = await solveLegacy(solver, mixed)
   const shellOnly = {
     ...shellOnlyModel(),
     loadCases: [{ name: '壳自重', gravity: 1 }],
   }
-  const shellReference = await solver.solve(shellOnly)
+  const shellReference = await solveLegacy(solver, shellOnly)
 
   const actual = reactionsByNode(mixed, mixedResult, '壳自重')
   const expected = reactionsByNode(shellOnly, shellReference, '壳自重')
@@ -235,7 +237,7 @@ test('真机：gravityElements 缺省 = 全部单元，反力 = 两类自重之�
       { name: '全部', gravity: 1 },
     ],
   }
-  const result = await solver.solve(mixed)
+  const result = await solveLegacy(solver, mixed)
   const frame = caseOf(result, '杆件').reactions
   const shell = caseOf(result, '壳').reactions
   const all = caseOf(result, '全部').reactions

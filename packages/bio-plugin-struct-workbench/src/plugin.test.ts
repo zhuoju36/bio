@@ -89,6 +89,9 @@ function fakeSolver(): StructSolverService {
     supportedTypes: ['frame3d'],
     solve: async (_model: AnalysisModel): Promise<SolveResult> => ({
       cases: {},
+      combinations: {},
+      statuses: {},
+      problems: {},
       provenance: {
         solverId: 'fake',
         solverVersion: '0.0.0-test',

@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 
 import { Context } from 'cordis'
 
+import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
+import type { SolveResult } from '@zhuoju36/bio-struct-analysis'
 import { newGuid } from '@zhuoju36/bio-sdk'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -184,11 +186,10 @@ function sumReactions(reactions: Float64Array, dof: number): number {
   return total
 }
 
-function reactionsOf(
-  run: { readonly result: { readonly cases: Readonly<Record<string, { readonly reactions?: Float64Array }>> } },
-  name: string,
-): Float64Array {
-  const reactions = run.result.cases[name]?.reactions
+function reactionsOf(run: { readonly result: SolveResult }, name: string): Float64Array {
+  // v4：组合结果在 `combinations`，工况在 `cases`（按 kind 判别）。
+  const reactions =
+    caseResultOf(run.result, name)?.reactions ?? run.result.combinations[name]?.reactions
   if (reactions === undefined) throw new Error(`工况 ${name} 没有反力结果`)
   return reactions
 }
@@ -245,9 +246,9 @@ test('真机：自动组合 → run()，组合结果存在且系数被内核按�
       '准永久组合：恒+活',
     ]
     assert.deepEqual(
-      Object.keys(run.result.cases).sort(),
+      [...Object.keys(run.result.cases), ...Object.keys(run.result.combinations)].sort(),
       [...expectedNames].sort(),
-      '3 个工况 + 4 个生成的组合都要有结果',
+      '3 个工况 + 4 个生成的组合都要有结果（v4 组合在 combinations 里）',
     )
 
     // ── 反力按组合系数叠加 ────────────────────────────────────

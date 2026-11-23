@@ -495,6 +495,9 @@ test('计算进行中拒绝导入：运行期间文档必须保持不变', async
         release = () => {
           resolve({
             cases: {},
+            combinations: {},
+            statuses: {},
+            problems: {},
             provenance: {
               solverId: 'slow',
               solverVersion: '0.0.0-test',

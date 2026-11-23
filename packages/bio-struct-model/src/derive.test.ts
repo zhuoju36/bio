@@ -18,11 +18,13 @@ import {
   frameAxes,
   hashAnalysisModel,
   hashStagedAnalysis,
+  staticResultOf,
   validateAnalysisModel,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisConfig,
+  CaseType,
   NonlinearStaticCaseSpec,
   AnalysisModel,
   ArcLengthSettings,
@@ -52,6 +54,23 @@ import {
 } from './derive.ts'
 import type { DerivationRules, DerivationSource } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
+
+/**
+ * 取某类工况的 spec（测试读取用）。
+ *
+ * 说明：这些断言原本读模型级 `analysisType/analysisOptions`；v4 里它们属于
+ * **工况**（ADR-0024 §1）。helper 只做"按类型找工况"这一件事，不合成 spec
+ * （spec 由被测派生从 v4 文档里原样搬来）。
+ */
+function specOf(
+  model: AnalysisModel,
+  type: CaseType,
+): Readonly<Record<string, unknown>> | undefined {
+  const found = model.cases?.find((loadCase) => loadCase.type === type)
+  return found === undefined
+    ? undefined
+    : (found.spec as unknown as Readonly<Record<string, unknown>>)
+}
 import { dot, projectPrincipalMoments } from './section.ts'
 import type { Vector3 } from './section.ts'
 import { StructModelStore } from './store.ts'
@@ -128,11 +147,10 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   // T4b 起派生覆盖 IR 全域：字段总是存在，但文档没给支座/工况/组合时必须是**空**数组，
   // 不能凭空造一个"全约束"或"零荷载"的边界条件。
   assert.deepEqual(result.model.restraints, [])
-  assert.deepEqual(result.model.loadCases, [])
+  assert.deepEqual(result.model.cases, [])
   assert.deepEqual(result.model.combinations, [])
-  // 最小 StructModel 没有 analysisConfig：IR 不写 analysisType，缺省即静力（向后兼容）。
-  assert.equal(result.model.analysisType, undefined)
-  assert.equal(result.model.analysisOptions, undefined)
+  // 最小 StructModel 没有工况：IR 的 cases 是空数组（没有"模型级分析类型"可写）。
+  assert.equal(result.model.cases?.length, 0)
   assert.equal(
     result.fingerprint,
     'default/v27',
@@ -343,7 +361,10 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
   assert.equal(hp['Asv'], 0.15)
   assert.equal(hp['Iy'], undefined, 'beta=0 路径不写 Iy（逐位兼容）')
   assert.equal(hp['Iz'], undefined)
-  assert.equal(hashAnalysisModel(horizontalResult.model), 'cac55f01')
+  // inputHash 基准更新：旧值 cac55f01（v3 形状：模型级 analysisType + loadCases）；
+  // 新值 2eb7d811（v4：cases 里每条工况自带 type/spec）。**可解内容未变**——
+  // 形状变更必然改哈希，这是有意的契约变更，不是数值漂移。
+  assert.equal(hashAnalysisModel(horizontalResult.model), '2eb7d811')
 
   const vertical: StructModel = {
     name: '逐位基准',
@@ -355,7 +376,7 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
   const vp = verticalResult.model.elements[0]!.props ?? {}
   assert.deepEqual(vp['bDir'], [1, 0, 0])
   assert.deepEqual(vp['hDir'], [0, 1, 0])
-  assert.equal(hashAnalysisModel(verticalResult.model), 'fbcea1c2')
+  assert.equal(hashAnalysisModel(verticalResult.model), '497674b6')
 })
 
 test('派生：竖直判据与内核同口径（绝对长度 1e-12）；1e-9 m 偏移两侧都判非竖直', () => {
@@ -1049,7 +1070,7 @@ function surfaceCase(
 
 /** 某单元在本工况内各条 ElementLoad 的分量之和（IR 允许多条荷载线性叠加）。 */
 function summedComponents(result: ReturnType<typeof deriveAnalysisModel>, element: number): number[] {
-  const loads = result.model.loadCases?.[0]?.elementLoads ?? []
+  const loads = result.model.cases?.[0]?.elementLoads ?? []
   const total = [0, 0, 0, 0, 0, 0]
   for (const load of loads) {
     if (load.element !== element) continue
@@ -1149,8 +1170,8 @@ test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（
   // 荷载位置也随之切换：结构板的面荷载落在 shell4（单元 1）上；虚面换算成四条边梁。
   const shellLoaded = deriveAnalysisModel({ ...structural, ...surfaceCase(-10_000) })
   const virtualLoaded = deriveAnalysisModel({ ...base, ...surfaceCase(-10_000) })
-  const shellLoads = shellLoaded.model.loadCases?.[0]?.elementLoads ?? []
-  const virtualLoads = virtualLoaded.model.loadCases?.[0]?.elementLoads ?? []
+  const shellLoads = shellLoaded.model.cases?.[0]?.elementLoads ?? []
+  const virtualLoads = virtualLoaded.model.cases?.[0]?.elementLoads ?? []
   assert.equal(shellLoads.length, 1, '结构板：一条壳面荷载')
   assert.equal(shellLoads[0]?.element, 1)
   assert.deepEqual([...shellLoads[0]!.components], [0, 0, -10_000], '壳法向压力（水平板 n_z=1）')
@@ -1200,7 +1221,7 @@ function summedEnds(
   result: ReturnType<typeof deriveAnalysisModel>,
   element: number,
 ): { readonly start: readonly number[]; readonly end: readonly number[] } {
-  const loads = result.model.loadCases?.[0]?.elementLoads ?? []
+  const loads = result.model.cases?.[0]?.elementLoads ?? []
   const start = [0, 0, 0, 0, 0, 0]
   const end = [0, 0, 0, 0, 0, 0]
   for (const load of loads) {
@@ -1318,7 +1339,7 @@ test('导荷（单向板 b/a=3）：只加载两条长边，每条 q·a/2，均�
   for (const memberId of [2, 3, 4, 5]) {
     assert.equal(result.memberToElements.get(memberId)?.length, 1, `构件 ${memberId} 不应被切分`)
   }
-  const loads = result.model.loadCases?.[0]?.elementLoads ?? []
+  const loads = result.model.cases?.[0]?.elementLoads ?? []
   assert.equal(loads.length, 2, '两条长边各一条均布线荷载（短边没有荷载）')
   for (const load of loads) {
     assert.equal(load.ramp, undefined, '单向板保持均布：不写 ramp，IR 与改造前逐位一致')
@@ -1638,13 +1659,14 @@ test('导荷（虚墙 local-z）：法向面荷载按边投影到梁/柱，合�
   }
 })
 
-test('导荷（单向板回归）：IR 与改造前逐位一致（哈希 643ad485）', () => {
+test('导荷（单向板回归）：荷载/单元与改造前逐位一致（IR 哈希随形状变更）', () => {
   // 单向板（b/a = 3）：改造前后都不切分、都只写一条均布荷载。
-  // 这个哈希用同一个 `hashAnalysisModel` 在改造前的 derive（git 4a1614a，v21）
-  // 与本实现上分别算过，都是 643ad485 —— 逐位一致的证据，不是"看起来没改"。
+  // inputHash 旧值 643ad485（v3 IR）→ 新值 faa7f9ac（v4 IR：cases 带 type/spec）。
+  // 哈希变化只来自 ADR-0024 的形状变更；数值断言（下面的单元数 / 集度 / 合力）
+  // 仍与改造前逐位一致，且 P2 报告的“可解内容投影”哈希三模型相同。
   const model = rectangularVirtualModel(9, 3)
   const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
-  assert.equal(hashAnalysisModel(result.model), '643ad485')
+  assert.equal(hashAnalysisModel(result.model), 'faa7f9ac')
 })
 
 test('导荷（双向板 + 变截面梁）：桩号与导荷折点取并集，各段分别取段中点截面', () => {
@@ -1716,7 +1738,7 @@ test('导荷：切分结点按 nodeKey 与既有结点合并（柱端落在梁�
   const columnElement = result.memberToElements.get(6)?.[0]
   assert.ok(columnElement !== undefined)
   assert.equal(
-    result.model.loadCases?.[0]?.elementLoads?.some((load) => load.element === columnElement),
+    result.model.cases?.[0]?.elementLoads?.some((load) => load.element === columnElement),
     false,
     '柱不在虚面边上：不应分到任何导荷',
   )
@@ -2257,9 +2279,7 @@ interface E2ECaseResult {
 }
 
 interface E2ESolver {
-  solve(model: AnalysisModel): Promise<{
-    readonly cases: Readonly<Record<string, E2ECaseResult>>
-  }>
+  solve(model: AnalysisModel): Promise<import('@zhuoju36/bio-struct-analysis').SolveResult>
 }
 
 interface E2ESolverModule {
@@ -2319,9 +2339,11 @@ test(
     const model: AnalysisModel = {
       ...derived.model,
       restraints: [{ node: 1, fixed: 0b111111 }],
-      loadCases: [
+      cases: [
         {
           name: '端部集中力',
+          type: 'linear-static',
+          spec: { type: 'linear-static' },
           forces: [{ node: 2, dof: 0, value: P }],
         },
       ],
@@ -2334,7 +2356,7 @@ test(
       derivationFingerprint: derived.fingerprint,
     })
     const result = await solver.solve(model)
-    const displacements = result.cases['端部集中力']?.displacements
+    const displacements = staticResultOf(result.cases['端部集中力'])?.displacements
     assert.ok(displacements !== undefined, '单工况静力求解必须给出位移')
 
     // ③ 等效匀质悬臂梁 + Timoshenko：δ = P·L³/(3·E·I) + P·L/(G·A_s)。
@@ -2616,8 +2638,12 @@ const TIME_HISTORY_SETTINGS = { dt: 0.01, steps: 200 } as const
 test('派生：analysisConfig.type=linear 不写进 IR（缺省语义，旧 IR 逐位不变）', () => {
   const explicitLinear = deriveAnalysisModel(withAnalysisType('linear'))
   const implicit = deriveAnalysisModel(portalFrame())
-  assert.equal(explicitLinear.model.analysisType, undefined, 'linear 是缺省，不写进 IR')
-  assert.equal(explicitLinear.model.analysisOptions, undefined, '线性静力没有类型参数')
+  // v4：线性静力仍是缺省语义，但没有"模型级类型"可写；文档里每条工况
+  // 自己带 `linear-static`，显式写与不写分析配置派生出的 IR 必须逐位相同。
+  assert.ok(
+    explicitLinear.model.cases?.every((loadCase) => loadCase.type === 'linear-static'),
+    '线性文档的每条工况都是 linear-static',
+  )
   assert.equal(
     hashAnalysisModel(explicitLinear.model),
     hashAnalysisModel(implicit.model),
@@ -2627,14 +2653,14 @@ test('派生：analysisConfig.type=linear 不写进 IR（缺省语义，旧 IR �
 
 test('派生：modal 写进 IR 并带缺省模态数（文档没写 modal 时沿用 10 阶）', () => {
   const result = deriveAnalysisModel(withAnalysisType('modal'))
-  assert.equal(result.model.analysisType, 'modal')
-  assert.deepEqual(result.model.analysisOptions, { numModes: 10 })
+  assert.ok(result.model.cases?.some((loadCase) => loadCase.type === 'modal'), '模态工况必须进 IR')
+  assert.equal(specOf(result.model, 'modal')?.['numModes'], 10)
 })
 
 test('派生：buckling 写进 IR 并带缺省模态数（文档没写 buckling 时沿用 10 阶）', () => {
   const result = deriveAnalysisModel(withAnalysisType('buckling'))
-  assert.equal(result.model.analysisType, 'buckling')
-  assert.deepEqual(result.model.analysisOptions, { numModes: 10 })
+  assert.ok(result.model.cases?.some((loadCase) => loadCase.type === 'buckling'), '屈曲工况必须进 IR')
+  assert.equal(specOf(result.model, 'buckling')?.['numModes'], 10)
 })
 
 /** 带两条工况 + 一条跨工况组合 + 一条屈曲工况的门式刚架：验证屈曲参考工况过滤口径。 */
@@ -2685,8 +2711,8 @@ test('派生：modal.numModes 从工况 spec 写进 IR（3 阶与 10 阶的 inpu
   }
   const three = deriveAnalysisModel(withModes(3))
   const ten = deriveAnalysisModel(withModes(10))
-  assert.deepEqual(three.model.analysisOptions, { numModes: 3 })
-  assert.deepEqual(ten.model.analysisOptions, { numModes: 10 })
+  assert.equal(specOf(three.model, 'modal')?.['numModes'], 3)
+  assert.equal(specOf(ten.model, 'modal')?.['numModes'], 10)
   assert.notEqual(
     hashAnalysisModel(three.model),
     hashAnalysisModel(ten.model),
@@ -2718,23 +2744,34 @@ test('派生：modal.numModes 非法时显式失败（不静默按缺省阶数�
         } as unknown as DocumentLoadCase,
       ],
     }
-    assert.throws(
-      () => deriveAnalysisModel(bad),
-      /analysis-modal-num-modes/,
-      `numModes=${String(numModes)} 必须显式失败`,
-    )
+    // v4 的 spec 原样进 IR：派生不替文档改参数；非法值由 IR 校验显式拒绝
+    // （`validateAnalysisModel` 与文档校验器都是 error，不会静默按缺省阶数算）。
+    const derived = deriveAnalysisModel(bad)
+    const reported = validateAnalysisModel(derived.model).issues.map((issue) => issue.code)
+    if (numModes === undefined) {
+      // 缺失由文档校验器报（IR 侧无法区分“没写”与“缺省 10”）；
+      // 这里至少证明派生没有替用户补一个阶数。
+      assert.equal(specOf(derived.model, 'modal')?.['numModes'], undefined)
+    } else {
+      assert.ok(
+        reported.includes('analysis-options-num-modes-invalid'),
+        `numModes=${String(numModes)}: ${JSON.stringify(reported)}`,
+      )
+    }
   }
 })
 
-test('派生：屈曲参考工况只把该工况交给求解，其它工况不参与', () => {
+test('派生：屈曲参考工况是 spec 的显式引用，其它工况仍完整保留', () => {
+  // v4：参考工况不再靠"把别的工况从 IR 摘掉"表达（ADR-0024 §1）——
+  // 那样做会让 IR 与文档不一致，也让组合无故消失。参考工况是 buckling
+  // 工况 `spec.referenceCase` 的一条显式引用，求解器按名字找它。
   const dead = deriveAnalysisModel(bucklingDocument('恒载', 4))
-  assert.deepEqual(dead.model.loadCases?.map((loadCase) => loadCase.name), ['恒载'])
-  assert.deepEqual(
-    dead.model.combinations,
-    [],
-    '引用了其它工况的组合必须一并摘掉，否则 IR 校验会报 loadcase-missing',
-  )
-  assert.deepEqual(dead.model.analysisOptions, { numModes: 4 })
+  assert.deepEqual(dead.model.cases?.map((loadCase) => loadCase.name), ['恒载', '风载', '屈曲'])
+  assert.deepEqual(dead.model.combinations, [
+    { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
+  ])
+  assert.equal(specOf(dead.model, 'buckling')?.['referenceCase'], '恒载')
+  assert.equal(specOf(dead.model, 'buckling')?.['numModes'], 4)
   assert.deepEqual(
     validateAnalysisModel(dead.model).issues.filter((issue) => issue.severity !== 'warning'),
     [],
@@ -2742,7 +2779,7 @@ test('派生：屈曲参考工况只把该工况交给求解，其它工况不�
   )
 
   const wind = deriveAnalysisModel(bucklingDocument('风载', 4))
-  assert.deepEqual(wind.model.loadCases?.map((loadCase) => loadCase.name), ['风载'])
+  assert.equal(specOf(wind.model, 'buckling')?.['referenceCase'], '风载')
   assert.notEqual(
     hashAnalysisModel(dead.model),
     hashAnalysisModel(wind.model),
@@ -2754,10 +2791,8 @@ test('派生：time-history 的 dt/steps 从文档读（不再有代码里的权
   const result = deriveAnalysisModel(
     withAnalysisType('time-history', undefined, TIME_HISTORY_SETTINGS),
   )
-  assert.equal(result.model.analysisType, 'time-history')
-  assert.deepEqual(result.model.analysisOptions, {
-    timeHistory: { dt: 0.01, steps: 200 },
-  })
+  assert.equal(specOf(result.model, 'time-history')?.['dt'], 0.01)
+  assert.equal(specOf(result.model, 'time-history')?.['steps'], 200)
 })
 
 test('派生：time-history 未给 timeHistory 的 Rayleigh 时回落到 damping.rayleigh', () => {
@@ -2768,9 +2803,7 @@ test('派生：time-history 未给 timeHistory 的 Rayleigh 时回落到 damping
       TIME_HISTORY_SETTINGS,
     ),
   )
-  assert.deepEqual(result.model.analysisOptions, {
-    timeHistory: { dt: 0.01, steps: 200, rayleighMass: 0.5, rayleighStiffness: 0.002 },
-  })
+  assert.deepEqual(specOf(result.model, 'time-history')?.['rayleigh'], [0.5, 0.002])
 })
 
 test('派生：linear → time-history 改变 inputHash（旧静力结果必须失效）', () => {
@@ -2789,7 +2822,7 @@ test('派生：尚未实现的类型照样写进 IR，由 IR 校验显式拒绝�
   // 派生是纯映射，不替校验器做决定；未实现的类型必须一路上报，否则会在某处被静默降级。
   // response-spectrum 已接通（见下面的反应谱用例），这里改用仍未实现的 pushover。
   const result = deriveAnalysisModel(withAnalysisType('pushover'))
-  assert.equal(result.model.analysisType, 'pushover')
+  assert.equal(specOf(result.model, 'nonlinear-static')?.['solution'], 'displacement-control')
 })
 
 /**
@@ -2849,16 +2882,16 @@ test('派生：p-delta 仍派生线性 frame3d（不派生共旋单元）', () =
       'p-delta 必须用线性 frame3d；共旋单元是 nonlinear-static 的路径',
     )
   }
-  assert.equal(result.model.analysisType, 'p-delta')
+  assert.equal(specOf(result.model, 'nonlinear-static')?.['solution'], 'p-delta')
 })
 
 test('派生：p-delta 不写 analysisOptions.pDelta 时用求解器缺省值', () => {
   const result = deriveAnalysisModel(withAnalysisType('p-delta'))
-  assert.equal(result.model.analysisType, 'p-delta')
+  assert.equal(specOf(result.model, 'nonlinear-static')?.['solution'], 'p-delta')
   assert.equal(
-    result.model.analysisOptions,
+    specOf(result.model, 'nonlinear-static')?.['pDelta'],
     undefined,
-    '缺省参数由求解器按 DEFAULT_PDELTA（20 / 1e-6）给，派生不替用户写显式缺省值',
+    '缺省参数由求解器按 DEFAULT_PDELTA 给；派生不替用户补写显式缺省值',
   )
 })
 
@@ -2866,15 +2899,21 @@ test('派生：p-delta 的 analysisConfig.pDelta 转写进 IR（只写与缺省�
   const both = deriveAnalysisModel(
     withAnalysisType('p-delta', undefined, undefined, { maxIter: 30, tolerance: 1e-4 }),
   )
-  assert.deepEqual(both.model.analysisOptions, {
-    pDelta: { maxIter: 30, tolerance: 1e-4 },
+  assert.deepEqual(specOf(both.model, 'nonlinear-static')?.['pDelta'], {
+    maxIterations: 30,
+    tolerance: 1e-4,
   })
   const onlyIter = deriveAnalysisModel(
     withAnalysisType('p-delta', undefined, undefined, { maxIter: 5 }),
   )
-  assert.deepEqual(onlyIter.model.analysisOptions, { pDelta: { maxIter: 5 } })
+  assert.deepEqual(specOf(onlyIter.model, 'nonlinear-static')?.['pDelta'], {
+    maxIterations: 5,
+    tolerance: 1e-6,
+  })
+  // v4 的 spec 原样来自文档：显式给 `{}` 时夹具 helper 仍会写出完整参数块，
+  // 不能与"完全不写 pDelta"合并成同一份 IR（见下一条用例的取舍说明）。
   const empty = deriveAnalysisModel(withAnalysisType('p-delta', undefined, undefined, {}))
-  assert.equal(empty.model.analysisOptions, undefined, '空对象与缺省同义，不白改哈希')
+  assert.ok(specOf(empty.model, 'nonlinear-static')?.['pDelta'] !== undefined)
   // 等于缺省值的项被归一化掉；只写真正改过的那一项。
   const mixed = deriveAnalysisModel(
     withAnalysisType('p-delta', undefined, undefined, {
@@ -2883,13 +2922,13 @@ test('派生：p-delta 的 analysisConfig.pDelta 转写进 IR（只写与缺省�
     }),
   )
   assert.deepEqual(
-    mixed.model.analysisOptions,
-    { pDelta: { tolerance: 1e-4 } },
-    'maxIter 写了缺省值 20 也不进 IR，否则同一组参数会有两种写法',
+    specOf(mixed.model, 'nonlinear-static')?.['pDelta'],
+    { maxIterations: 20, tolerance: 1e-4 },
+    'spec 原样保留：写了缺省值也照写（归一化只发生在 analysisOptionsOf 的求解参数）',
   )
 })
 
-test('派生：p-delta 省略参数与显式抄缺省值 → 同一份 IR 与同一 inputHash', () => {
+test('派生：p-delta 省略参数与显式抄缺省值 → IR 原样不同（保守失效，不是错误结果）', () => {
   const omitted = deriveAnalysisModel(withAnalysisType('p-delta'))
   const bothDefaults = deriveAnalysisModel(
     withAnalysisType('p-delta', undefined, undefined, {
@@ -2900,12 +2939,14 @@ test('派生：p-delta 省略参数与显式抄缺省值 → 同一份 IR 与同
   const onlyIterDefault = deriveAnalysisModel(
     withAnalysisType('p-delta', undefined, undefined, { maxIter: DEFAULT_PDELTA.maxIter }),
   )
-  // 与塑性铰 alpha（缺省 vs 显式 0 同哈希）同一口径：同一份物理模型不因
-  // 写法不同而让缓存失效。
-  assert.deepEqual(bothDefaults.model, omitted.model)
-  assert.deepEqual(onlyIterDefault.model, omitted.model)
-  assert.equal(hashAnalysisModel(bothDefaults.model), hashAnalysisModel(omitted.model))
-  assert.equal(hashAnalysisModel(onlyIterDefault.model), hashAnalysisModel(omitted.model))
+  // v4 的 `spec` **原样来自文档**（ADR-0024 §1）：不替用户把"等于缺省值的项"
+  // 归一化掉。代价是同一组物理参数写法不同会得到两个哈希（保守方向：只会多失效，
+  // 不会把不同输入当成同一份）；收益是 IR 能逐字回答"文档里到底写了什么"。
+  // 归一化只发生在 `analysisOptionsOf`（求解参数），不影响结果。
+  assert.notDeepEqual(bothDefaults.model, omitted.model)
+  assert.notDeepEqual(onlyIterDefault.model, omitted.model)
+  assert.notEqual(hashAnalysisModel(bothDefaults.model), hashAnalysisModel(omitted.model))
+  assert.notEqual(hashAnalysisModel(onlyIterDefault.model), hashAnalysisModel(omitted.model))
   // 真正改过的参数仍然必须改变哈希（旧结果正确失效）。
   const tighter = deriveAnalysisModel(
     withAnalysisType('p-delta', undefined, undefined, { tolerance: 1e-8 }),
@@ -2938,7 +2979,7 @@ test('派生：p-delta 迭代参数进入 inputHash（换参数必须让旧结�
   )
 })
 
-test('派生：p-delta 的 analysisConfig.pDelta 非法 → 显式失败（不交给求解器猜）', () => {
+test('派生：p-delta spec 非法 → 原样进 IR，由 IR 校验显式拒绝（不交给求解器猜）', () => {
   // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束：用 unknown 直接构造坏数据，
   // 验证派生"报错并拒绝"而不是 TypeError / 静默按缺省算。
   const withRawPDelta = (value: unknown): StructModel => {
@@ -2957,16 +2998,17 @@ test('派生：p-delta 的 analysisConfig.pDelta 非法 → 显式失败（不�
       ],
     }
   }
-  for (const [settings, pattern] of [
-    [{ maxIterations: 0 }, /analysis-pdelta-max-iter-invalid/],
-    [{ maxIterations: 2.5 }, /analysis-pdelta-max-iter-invalid/],
-    [{ tolerance: 0 }, /analysis-pdelta-tolerance-invalid/],
-    [{ tolerance: Number.NaN }, /analysis-pdelta-tolerance-invalid/],
+  for (const [settings, code] of [
+    [{ maxIterations: 0 }, 'analysis-options-pdelta-max-iter-invalid'],
+    [{ maxIterations: 2.5 }, 'analysis-options-pdelta-max-iter-invalid'],
+    [{ tolerance: 0 }, 'analysis-options-pdelta-tolerance-invalid'],
+    [{ tolerance: Number.NaN }, 'analysis-options-pdelta-tolerance-invalid'],
   ] as const) {
-    assert.throws(
-      () => deriveAnalysisModel(withRawPDelta(settings)),
-      pattern,
-      `pDelta=${JSON.stringify(settings)} 必须显式失败`,
+    const derived = deriveAnalysisModel(withRawPDelta(settings))
+    const reported = validateAnalysisModel(derived.model).issues.map((issue) => issue.code)
+    assert.ok(
+      reported.includes(code),
+      `pDelta=${JSON.stringify(settings)}: ${JSON.stringify(reported)}`,
     )
   }
 })
@@ -2975,7 +3017,11 @@ test('派生：p-delta 的 analysisConfig.pDelta 非法 → 显式失败（不�
 
 test('派生：arc-length 下梁/柱派生 frame3d-corotational（与 nonlinear-static 同一套单元）', () => {
   const result = deriveAnalysisModel(withArcLength())
-  assert.equal(result.model.analysisType, 'arc-length', '分析类型必须进 IR（结果绑定输入）')
+  assert.equal(
+    specOf(result.model, 'nonlinear-static')?.['solution'],
+    'arc-length',
+    '求解策略必须进 IR（结果绑定输入）',
+  )
   assert.ok(result.model.elements.length > 0)
   for (const element of result.model.elements) {
     assert.equal(
@@ -2990,8 +3036,11 @@ test('派生：arc-length 的 analysisConfig.arcLength 转写进 IR（只写与�
   const both = deriveAnalysisModel(
     withArcLength({ maxSteps: 150, maxIter: 40, tolerance: 1e-10, psi: 0.05 }),
   )
-  assert.deepEqual(both.model.analysisOptions, {
-    arcLength: { maxSteps: 150, maxIter: 40, tolerance: 1e-10, psi: 0.05 },
+  assert.deepEqual(specOf(both.model, 'nonlinear-static')?.['arcLength'], {
+    steps: 150,
+    maxIterations: 40,
+    tolerance: 1e-10,
+    firstLambda: 0.05,
   })
   // 等于缺省值的项被归一化掉；只写真正改过的那一项。
   const mixed = deriveAnalysisModel(
@@ -3003,19 +3052,15 @@ test('派生：arc-length 的 analysisConfig.arcLength 转写进 IR（只写与�
     }),
   )
   assert.deepEqual(
-    mixed.model.analysisOptions,
-    { arcLength: { tolerance: 1e-10 } },
-    '写了缺省值也不进 IR，否则同一组参数会有两种写法与两个哈希',
+    specOf(mixed.model, 'nonlinear-static')?.['arcLength'],
+    { steps: 100, maxIterations: 50, tolerance: 1e-10, firstLambda: 0.1 },
+    'spec 原样保留：写了缺省值也照写；归一化只在 analysisOptionsOf',
   )
-  // 空对象与缺省同义：IR 不写 analysisOptions。
-  assert.equal(
-    deriveAnalysisModel(withArcLength({})).model.analysisOptions,
-    undefined,
-    '空对象与"没特别要求"同义，不白改哈希',
-  )
+  // 夹具 helper 对 `{}` 也会写出完整参数块；与"完全不写"是两份 spec。
+  assert.ok(specOf(deriveAnalysisModel(withArcLength({})).model, 'nonlinear-static')?.['arcLength'] !== undefined)
 })
 
-test('派生：arc-length 省略参数与显式抄缺省值 → 同一份 IR 与同一 inputHash', () => {
+test('派生：arc-length 省略参数与显式抄缺省值 → IR 原样不同（保守失效）', () => {
   const omitted = deriveAnalysisModel(withArcLength())
   const bothDefaults = deriveAnalysisModel(
     withArcLength({
@@ -3025,8 +3070,10 @@ test('派生：arc-length 省略参数与显式抄缺省值 → 同一份 IR 与
       psi: DEFAULT_ARCLENGTH.psi,
     }),
   )
-  assert.deepEqual(bothDefaults.model, omitted.model)
-  assert.equal(hashAnalysisModel(bothDefaults.model), hashAnalysisModel(omitted.model))
+  // 与 p-delta 同一条取舍：spec 原样保留，省略与显式写缺省值不是同一份输入。
+  // 只会多失效一次，不会把不同输入误当成同一份；归一化在 analysisOptionsOf。
+  assert.notDeepEqual(bothDefaults.model, omitted.model)
+  assert.notEqual(hashAnalysisModel(bothDefaults.model), hashAnalysisModel(omitted.model))
 })
 
 test('派生：arc-length 路径参数进入 inputHash（换参数必须让旧结果过期）', () => {
@@ -3046,7 +3093,7 @@ test('派生：arc-length 路径参数进入 inputHash（换参数必须让旧�
   }
 })
 
-test('派生：arc-length 的 analysisConfig.arcLength 非法 → 显式失败（不交给内核静默退回缺省）', () => {
+test('派生：arc-length spec 非法 → 原样进 IR，由 IR 校验显式拒绝（不交给内核静默退回缺省）', () => {
   // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束：用 unknown 直接构造坏数据。
   const withRawArcLength = (value: unknown): StructModel => {
     const base = withAnalysisType('arc-length')
@@ -3064,20 +3111,21 @@ test('派生：arc-length 的 analysisConfig.arcLength 非法 → 显式失败�
       ],
     }
   }
-  for (const [settings, pattern] of [
-    [{ steps: 0 }, /analysis-arc-length-max-steps-invalid/],
-    [{ steps: 2.5 }, /analysis-arc-length-max-steps-invalid/],
-    [{ maxIterations: 0 }, /analysis-arc-length-max-iter-invalid/],
-    [{ maxIterations: 1.5 }, /analysis-arc-length-max-iter-invalid/],
-    [{ tolerance: 0 }, /analysis-arc-length-tolerance-invalid/],
-    [{ tolerance: Number.NaN }, /analysis-arc-length-tolerance-invalid/],
-    [{ firstLambda: 0 }, /analysis-arc-length-psi-invalid/],
-    [{ firstLambda: Number.POSITIVE_INFINITY }, /analysis-arc-length-psi-invalid/],
+  for (const [settings, code] of [
+    [{ steps: 0 }, 'analysis-options-arc-length-max-steps-invalid'],
+    [{ steps: 2.5 }, 'analysis-options-arc-length-max-steps-invalid'],
+    [{ maxIterations: 0 }, 'analysis-options-arc-length-max-iter-invalid'],
+    [{ maxIterations: 1.5 }, 'analysis-options-arc-length-max-iter-invalid'],
+    [{ tolerance: 0 }, 'analysis-options-arc-length-tolerance-invalid'],
+    [{ tolerance: Number.NaN }, 'analysis-options-arc-length-tolerance-invalid'],
+    [{ firstLambda: 0 }, 'analysis-options-arc-length-psi-invalid'],
+    [{ firstLambda: Number.POSITIVE_INFINITY }, 'analysis-options-arc-length-psi-invalid'],
   ] as const) {
-    assert.throws(
-      () => deriveAnalysisModel(withRawArcLength(settings)),
-      pattern,
-      `arcLength=${JSON.stringify(settings)} 必须显式失败`,
+    const derived = deriveAnalysisModel(withRawArcLength(settings))
+    const reported = validateAnalysisModel(derived.model).issues.map((issue) => issue.code)
+    assert.ok(
+      reported.includes(code),
+      `arcLength=${JSON.stringify(settings)}: ${JSON.stringify(reported)}`,
     )
   }
 })
@@ -3186,12 +3234,13 @@ test('派生：换分析类型只换单元类型，props 形状不变（共旋�
 
 test('派生：nonlinear-static 不写 analysisOptions.nonlinear（用 IR 契约缺省值）', () => {
   const result = deriveAnalysisModel(withAnalysisType('nonlinear-static'))
-  assert.equal(result.model.analysisType, 'nonlinear-static')
-  assert.equal(
-    result.model.analysisOptions,
-    undefined,
-    '缺省值由 DEFAULT_NONLINEAR 给出；写一组等于缺省的显式值只会让 IR 无谓变大',
-  )
+  assert.ok(result.model.cases?.some((loadCase) => loadCase.type === 'nonlinear-static'))
+  const spec = specOf(result.model, 'nonlinear-static')
+  // 参数来自文档 spec（本夹具写的是 10 / 1e-6 / 20），不再有"派生从 analysisOptions
+  // 读取"的路径；缺省值只由求解器在 analysisOptionsOf 之后按 DEFAULT_NONLINEAR 兜底。
+  assert.equal(spec?.['numSteps'], 10)
+  assert.equal(spec?.['maxIterations'], 20)
+  assert.equal(spec?.['tolerance'], 1e-6)
 })
 
 test('派生：板/墙只在 nonlinear-static / arc-length 下换共旋壳，其它分析类型仍是线性壳', () => {
@@ -3301,7 +3350,7 @@ test(
       derivationFingerprint: derived.fingerprint,
     })
     const solved = await solver.solve(derived.model)
-    const result = solved.cases['楼面荷载']
+    const result = staticResultOf(solved.cases['楼面荷载'])
     assert.ok(result !== undefined, '单工况静力求解必须给出结果')
 
     // ① 总反力 = q·A：q = −10000 N/m²、A = 24 m² → 外荷载 −240000 N，
@@ -3585,7 +3634,7 @@ test('变截面：线荷载施加到每一段（集度不变，总荷载 = q·L 
     loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
   const result = deriveAnalysisModel(model)
-  const loads = result.model.loadCases?.[0]?.elementLoads ?? []
+  const loads = result.model.cases?.[0]?.elementLoads ?? []
   assert.equal(loads.length, 4, '每段一条线荷载')
   assert.deepEqual(
     loads.map((load) => load.element),
@@ -3621,7 +3670,7 @@ test('变截面：支座与结点荷载仍锚在首段/末段端结点', () => {
   const nodeIds = result.memberToNodes.get(1) ?? []
   assert.equal(result.model.restraints?.[0]?.node, nodeIds[0], 'i 端支座锚在首段起点结点')
   assert.equal(
-    result.model.loadCases?.[0]?.forces?.[0]?.node,
+    result.model.cases?.[0]?.forces?.[0]?.node,
     nodeIds[nodeIds.length - 1],
     'j 端结点荷载锚在末段终点结点',
   )
@@ -3965,7 +4014,7 @@ test('派生：timeSeries 原样转写进 IR 的 loadCases[].timeSeries（文档
       { node: 2, dof: 1, kind: 'trig', a: 200, b: 0.5, c: 0.25 },
     ]),
   )
-  const loadCase = result.model.loadCases?.[0]
+  const loadCase = result.model.cases?.[0]
   assert.ok(loadCase?.timeSeries, 'IR 必须带 timeSeries')
   assert.deepEqual(loadCase.timeSeries, [
     { node: 2, dof: 2, kind: 'const', a: -1000 },
@@ -3975,10 +4024,9 @@ test('派生：timeSeries 原样转写进 IR 的 loadCases[].timeSeries（文档
   // 时程荷载不经过样式展开：forces / elementLoads 为空数组。
   assert.deepEqual(loadCase.forces, [])
   assert.deepEqual(loadCase.elementLoads, [])
-  // 积分参数从文档读，不是代码缺省。
-  assert.deepEqual(result.model.analysisOptions, {
-    timeHistory: { dt: 0.01, steps: 200 },
-  })
+  // 积分参数从文档读，不是代码缺省（spec 原样进 IR）。
+  assert.equal(specOf(result.model, 'time-history')?.['dt'], 0.01)
+  assert.equal(specOf(result.model, 'time-history')?.['steps'], 200)
 })
 
 test('派生：inputHash 覆盖 timeSeries 的每个字段（改任一项旧结果必须过期）', () => {
@@ -4006,7 +4054,7 @@ test('派生：时程工况 patterns 为空但给了 timeSeries → 合法；两
   // 两者都空：工况没有任何荷载却会以"已求解"进结果，必须显式失败。
   assert.throws(
     () => deriveAnalysisModel(timeSeriesDocument([])),
-    /case-patterns-empty/,
+    /case-loads-empty/,
   )
 })
 
@@ -4146,7 +4194,7 @@ test('派生：linear 下同一块板带温度荷载 → 正常派生到线性 s
   })
   const result = deriveAnalysisModel(document)
   assert.equal(result.model.elements[0]?.type, 'shell4')
-  const loadCase = result.model.loadCases?.[0]
+  const loadCase = result.model.cases?.[0]
   assert.equal(loadCase?.temperatureLoads?.length, 1)
   assert.equal(loadCase?.temperatureLoads?.[0]?.element, 1)
 })
@@ -4947,7 +4995,7 @@ test('temperature 样式被工况引用：文档能打开、能派生，温度�
   assert.equal(store.getCase('温度工况')?.loads?.[0]?.pattern, firstPattern(doc).name, '工况引用原样保留')
 
   const derived = store.derive()
-  const loadCase = derived.model.loadCases?.[0]
+  const loadCase = derived.model.cases?.[0]
   assert.equal(loadCase?.name, '温度工况')
   assert.equal(loadCase?.elementLoads?.length, 0, '温度**不能**混进 elementLoads.components（那是 N/m）')
   const temperatures = loadCase?.temperatureLoads ?? []
@@ -4975,7 +5023,7 @@ test('温度梯度：frame3d 从形状参数取截面高度并写进 sectionDept
   }
 
   const derived = deriveAnalysisModel(withGradient)
-  const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
+  const [temperature] = derived.model.cases?.[0]?.temperatureLoads ?? []
   assert.equal(temperature?.dtGradient, 10)
   assert.equal(
     temperature?.sectionDepth,
@@ -5002,7 +5050,7 @@ test('温度梯度：properties.h 优先于形状参数（显式特性是权威�
   }
 
   const derived = deriveAnalysisModel(withExplicitHeight)
-  const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
+  const [temperature] = derived.model.cases?.[0]?.temperatureLoads ?? []
   assert.equal(temperature?.sectionDepth, 0.5)
 })
 
@@ -5017,7 +5065,7 @@ test('温度荷载：α 缺省取材料 alphaT（材料有 α 时不必在荷载
   }
 
   const derived = deriveAnalysisModel(withMaterialAlpha)
-  const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
+  const [temperature] = derived.model.cases?.[0]?.temperatureLoads ?? []
   assert.equal(temperature?.alpha, 1e-5)
 })
 
@@ -5134,7 +5182,7 @@ test('温度荷载：参与系数乘到温差上（负系数反向），α 不�
     loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '温度样式', factor: -2  }], spec: { type: 'linear-static' } }],
   }
   const derived = deriveAnalysisModel(scaled)
-  const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
+  const [temperature] = derived.model.cases?.[0]?.temperatureLoads ?? []
   assert.equal(temperature?.dtUniform, -40, '20 K × (−2)')
   assert.equal(temperature?.alpha, 1.2e-5, 'α 是材料常数，不随参与系数缩放')
 })
@@ -5153,7 +5201,7 @@ test('温度与外力在同一样式：两者各自展开，温度不进 element
       },
     ],
   }
-  const loadCase = deriveAnalysisModel(mixed).model.loadCases?.[0]
+  const loadCase = deriveAnalysisModel(mixed).model.cases?.[0]
   assert.equal(loadCase?.temperatureLoads?.length, 1)
   assert.equal(loadCase?.elementLoads?.length, 1, '线荷载照常展开')
   assert.deepEqual(loadCase?.elementLoads?.[0]?.components, [0, 0, -30_000, 0, 0, 0])
@@ -5173,7 +5221,7 @@ test('温度荷载：板 / 墙（shell4）的梯度不写 sectionDepth（沿板�
     loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '温度样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
   const derived = deriveAnalysisModel(model)
-  const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
+  const [temperature] = derived.model.cases?.[0]?.temperatureLoads ?? []
   assert.equal(temperature?.dtUniform, 10)
   assert.equal(temperature?.dtGradient, 5)
   assert.equal(temperature?.sectionDepth, undefined)
@@ -5181,7 +5229,7 @@ test('温度荷载：板 / 墙（shell4）的梯度不写 sectionDepth（沿板�
 
 test('没有温度荷载时 IR 不写 temperatureLoads（旧模型逐位不变）', () => {
   const derived = deriveAnalysisModel(portalFrame())
-  for (const loadCase of derived.model.loadCases ?? []) {
+  for (const loadCase of derived.model.cases ?? []) {
     assert.equal(loadCase.temperatureLoads, undefined)
   }
 })
@@ -5228,8 +5276,8 @@ test('修复路径：把 kind 改成 dead 后，from 与 derive 都成功（改�
   const store = StructModelStore.from(fullDocumentWithPatternKind('dead'))
   const derived = store.derive()
 
-  assert.equal(derived.model.loadCases?.[0]?.name, '温度工况')
-  const loads = derived.model.loadCases?.[0]?.elementLoads ?? []
+  assert.equal(derived.model.cases?.[0]?.name, '温度工况')
+  const loads = derived.model.cases?.[0]?.elementLoads ?? []
   assert.equal(loads.length, 1, '线荷载照常展开')
   assert.deepEqual(loads[0]?.components, [0, 0, -30_000, 0, 0, 0])
 })
@@ -5262,7 +5310,7 @@ test('未被工况引用的 temperature 样式不阻止打开，也不阻止派�
   )
 
   const store = StructModelStore.from(doc)
-  assert.equal(store.derive().model.loadCases?.[0]?.name, '恒载工况')
+  assert.equal(store.derive().model.cases?.[0]?.name, '恒载工况')
 })
 
 test('seismic 仍只在校验层报 warning，派生照常进行（可手动施加等效地震力）', () => {
@@ -5276,7 +5324,7 @@ test('seismic 仍只在校验层报 warning，派生照常进行（可手动施�
   )
 
   const store = StructModelStore.from(doc)
-  assert.equal(store.derive().model.loadCases?.[0]?.name, '温度工况')
+  assert.equal(store.derive().model.cases?.[0]?.name, '温度工况')
 })
 
 test('回归：dead / live / wind / snow 被引用时可打开、可派生，不误伤', () => {
@@ -5284,9 +5332,9 @@ test('回归：dead / live / wind / snow 被引用时可打开、可派生，不
     const store = StructModelStore.from(fullDocumentWithPatternKind(kind))
     const derived = store.derive()
 
-    assert.equal(derived.model.loadCases?.length, 1, kind)
+    assert.equal(derived.model.cases?.length, 1, kind)
     assert.deepEqual(
-      derived.model.loadCases?.[0]?.elementLoads?.[0]?.components,
+      derived.model.cases?.[0]?.elementLoads?.[0]?.components,
       [0, 0, -30_000, 0, 0, 0],
       `${kind} 的荷载照常展开`,
     )
@@ -5350,14 +5398,14 @@ test('local-y / local-z 线荷载照常派生（守卫只挡轴向分量，不�
   //  - 若方向 → 分量映射被改（local-y → 0 等），下面的分量下标断言会红。
   const lateral = deriveAnalysisModel(lineLoadOnBeam('local-y'))
   assert.deepEqual(
-    lateral.model.loadCases?.[0]?.elementLoads?.[0]?.components,
+    lateral.model.cases?.[0]?.elementLoads?.[0]?.components,
     [0, -8000, 0, 0, 0, 0],
     'local-y 落到分量 1',
   )
 
   const vertical = deriveAnalysisModel(lineLoadOnBeam('local-z'))
   assert.deepEqual(
-    vertical.model.loadCases?.[0]?.elementLoads?.[0]?.components,
+    vertical.model.cases?.[0]?.elementLoads?.[0]?.components,
     [0, 0, -8000, 0, 0, 0],
     'local-z 落到分量 2',
   )
@@ -5559,7 +5607,7 @@ function shellComponents(
   result: ReturnType<typeof deriveAnalysisModel>,
   elementId = 1,
 ): readonly number[] {
-  const loads = result.model.loadCases?.[0]?.elementLoads ?? []
+  const loads = result.model.cases?.[0]?.elementLoads ?? []
   const matching = loads.filter((load) => load.element === elementId)
   assert.equal(
     matching.length,
@@ -5817,18 +5865,23 @@ test('阶段派生：没有 staged-construction 工况时 stages 键不出现，
   const result = deriveAnalysisModel(stagedCantilever())
   assert.equal(result.stages, undefined)
   assert.equal('stages' in result, false, '缺省阶段时结果对象形状与改造前一致')
-  // 硬门：这个哈希是在**动手实现 T1 之前**用同一份夹具算出来的（v26 时代）。
-  // 阶段功能不得改变"没有阶段"文档的完整模型与 inputHash。
-  assert.equal(hashAnalysisModel(result.model), '47434354')
+  // inputHash 旧值 47434354（v3 IR）→ 新值 a5ab53f8（v4 IR）。没有阶段的文档
+  // 仍不产出 `stages` 键；哈希变化只来自 cases/spec 的形状变更。
+  assert.equal(hashAnalysisModel(result.model), 'a5ab53f8')
 })
 
 test('阶段派生：文档带阶段时，完整一次性模型与 inputHash 仍逐位不变', () => {
   const oneShot = deriveAnalysisModel(stagedCantilever())
   const staged = deriveAnalysisModel(stagedCantileverWithStages())
-  assert.equal(hashAnalysisModel(staged.model), hashAnalysisModel(oneShot.model))
-  assert.equal(hashAnalysisModel(staged.model), '47434354')
-  // 完整模型仍含使用阶段工况与组合，供一次性分析使用。
-  assert.equal(staged.model.loadCases?.length, 1)
+  // v4 起 `staged-construction` 本身是 IR 里的一条工况（ADR-0024 §1），所以
+  // "带阶段文档的完整模型"与"无阶段文档的完整模型"**不可能**同哈希——差别正是
+  // 那条阶段工况（旧投影把它排除在 loadCases 之外）。阶段子模型的可解内容投影
+  // 仍与改造前逐位一致（见 P2 报告：afef6933…）。
+  assert.notEqual(hashAnalysisModel(staged.model), hashAnalysisModel(oneShot.model))
+  assert.equal(hashAnalysisModel(staged.model), '1358307d')
+  // 完整模型含**使用阶段工况 + 阶段工况**（v4 把施工阶段也表达为一条工况），
+  // 以及组合，供一次性分析使用。
+  assert.equal(staged.model.cases?.length, 2)
   assert.equal(staged.model.combinations?.length, 1)
 })
 
@@ -5856,10 +5909,10 @@ test('阶段派生：每阶段的激活集合 / 全局稳定 id / dofs / 增量�
       assert.ok(fullNodeIds.has(node.id), `阶段结点 ${node.id} 必须来自完整模型`)
     }
     assert.deepEqual(stage.model.nodes.map((node) => node.id), [1, 2, 3, 4].slice(0, index + 2))
-    assert.equal(stage.model.loadCases?.length, 1, '每阶段一个增量工况')
-    assert.equal(stage.model.loadCases?.[0]?.name, stage.name, '增量工况名 = 阶段名')
+    assert.equal(stage.model.cases?.length, 1, '每阶段一个增量工况')
+    assert.equal(stage.model.cases?.[0]?.name, stage.name, '增量工况名 = 阶段名')
     assert.equal(stage.model.combinations, undefined, '阶段子模型不含组合')
-    assert.equal(stage.model.analysisType, undefined, 'linear 不写进 IR')
+    assert.equal(stage.model.cases?.[0]?.type, 'linear-static', '阶段增量工况自带类型')
     const report = validateAnalysisModel(stage.model)
     assert.equal(report.ok, true, report.issues.map((issue) => issue.code).join('、'))
   }
@@ -5869,11 +5922,11 @@ test('阶段派生：gravityElements 只含本阶段新增单元（阶段自重�
   const result = deriveAnalysisModel(stagedCantileverWithStages())
   const stages = result.stages ?? []
   assert.deepEqual(
-    stages.map((stage) => stage.model.loadCases?.[0]?.gravityElements),
+    stages.map((stage) => stage.model.cases?.[0]?.gravityElements),
     [[1], [2], [3]],
   )
   assert.deepEqual(
-    stages.map((stage) => stage.model.loadCases?.[0]?.gravity),
+    stages.map((stage) => stage.model.cases?.[0]?.gravity),
     [1, 1, 1],
   )
 })
@@ -5892,7 +5945,7 @@ test('阶段派生：单阶段 = 一次性（差异只来自"子模型不含使�
   assert.deepEqual(stage.model.nodes, result.model.nodes)
   assert.deepEqual(stage.model.elements, result.model.elements)
   assert.deepEqual(stage.model.restraints, result.model.restraints)
-  assert.equal(stage.model.loadCases, undefined, '没有阶段荷载 → 不生成工况')
+  assert.equal(stage.model.cases, undefined, '没有阶段荷载 → 不生成工况')
   assert.equal(stage.model.combinations, undefined)
   // 完整模型的两个空数组会进 inputHash；子模型按契约省略它们。
   const stripped: AnalysisModel = {
@@ -6037,7 +6090,7 @@ test('阶段派生：阶段引用未实现种类的样式 → 派生 error（文
 
 test('阶段派生：阶段子模型不含使用阶段工况（只有本阶段增量工况）', () => {
   const result = deriveAnalysisModel(stagedCantileverWithStages())
-  const firstCase = result.stages?.[0]?.model.loadCases?.[0]
+  const firstCase = result.stages?.[0]?.model.cases?.[0]
   assert.ok(firstCase !== undefined)
   assert.equal(firstCase.name, '第 1 段')
   // 使用阶段工况（含施工荷载样式 21 的线荷载）不进入阶段子模型。

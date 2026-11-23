@@ -36,7 +36,6 @@ import { fileURLToPath } from 'node:url'
 
 import { frameAxes } from '@zhuoju36/bio-struct-analysis'
 import type {
-  AnalysisModel,
   CaseResult,
   ElementLoad,
   MaterialDef,
@@ -47,6 +46,9 @@ import type { DerivationResult, DerivationRules, StructModel } from '@zhuoju36/b
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
+import type { AnalysisModel } from '@zhuoju36/bio-struct-analysis'
+import { solveLegacy, solveStagedLegacy } from './test-support.ts'
+
 
 /* ───────────────────── 内核产物探测（与 taper-acceptance 同口径）───────────────── */
 
@@ -221,12 +223,12 @@ function analyticMidspanDeflection(): number {
 
 /* ───────────────────────── 求解与结果读取 ───────────────────────── */
 
-async function solve(model: AnalysisModel): Promise<Readonly<Record<string, CaseResult>>> {
+async function solve(model: AnalysisModel | Parameters<typeof solveLegacy>[1]): Promise<Readonly<Record<string, CaseResult>>> {
   const solver = new FemrsSolver({
     load: createNodeLoader({ modulePath: FEMRS_PATH! }),
     derivationFingerprint: EULER_RULES.fingerprint,
   })
-  const solved = await solver.solve(model)
+  const solved = await solveLegacy(solver, model)
   return solved.cases
 }
 
@@ -377,7 +379,7 @@ test(
         const length = Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2])
         let q1 = 0
         let q2 = 0
-        for (const load of derived.model.loadCases?.[0]?.elementLoads ?? []) {
+        for (const load of derived.model.cases?.[0]?.elementLoads ?? []) {
           if (load.element !== elementId) continue
           q1 += load.components[2] ?? 0
           q2 += load.ramp?.[2] ?? load.components[2] ?? 0
@@ -445,7 +447,7 @@ test(
     }
     const uniformModel: AnalysisModel = {
       ...derived.model,
-      loadCases: (derived.model.loadCases ?? []).map((loadCase) => ({
+      cases: (derived.model.cases ?? []).map((loadCase) => ({
         ...loadCase,
         elementLoads: uniformLoads,
       })),
@@ -499,7 +501,7 @@ test('虚面导荷：派生出的梁单元确实按屈服线折点切分，且�
     assert.ok(elements !== undefined)
     assert.equal(elements.length, 2, `正方形板边梁按跨中折点切成两段，构件 ${memberId}`)
     for (const elementId of elements) {
-      const load = derived.model.loadCases
+      const load = derived.model.cases
         ?.flatMap((loadCase) => loadCase.elementLoads ?? [])
         .find((candidate) => candidate.element === elementId)
       assert.ok(load !== undefined, `单元 ${elementId} 应有一条导荷`)

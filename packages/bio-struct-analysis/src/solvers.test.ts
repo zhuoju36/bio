@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { primaryAnalysisTypeOf } from './solver.ts'
 import { test } from 'node:test'
 
 import type { AnalysisType } from './document.ts'
+import type { AnalysisCase } from './model.ts'
 import type { AnalysisModel } from './model.ts'
 import { hashAnalysisModel } from './solver.ts'
 import type { StructSolverService } from './solver.ts'
@@ -32,7 +34,71 @@ function solver(
 }
 
 /** 只按单元类型 / 分析类型构造模型：pick 只看这两样东西。 */
-function modelOfTypes(types: readonly string[], analysisType?: AnalysisType): AnalysisModel {
+/** 一条按求解能力类型构造的 IR 工况（v4：类型在工况上，ADR-0024 §1）。 */
+function analysisCaseOf(
+  analysisType: AnalysisType,
+  overrides: Record<string, unknown> = {},
+): AnalysisCase {
+  switch (analysisType) {
+    case 'linear':
+      return { name: '工况', type: 'linear-static', spec: { type: 'linear-static' } } as AnalysisCase
+    case 'modal':
+      return {
+        name: '工况',
+        type: 'modal',
+        spec: {
+          type: 'modal',
+          numModes: 10,
+          massSource: 'dead',
+          method: 'eigen',
+          ...overrides,
+        },
+      } as AnalysisCase
+    case 'buckling':
+      return {
+        name: '工况',
+        type: 'buckling',
+        spec: { type: 'buckling', numModes: 10, referenceCase: '恒载', ...overrides },
+      } as AnalysisCase
+    case 'arc-length':
+    case 'nonlinear-static':
+    case 'p-delta':
+    case 'pushover':
+      return {
+        name: '工况',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 20,
+          loadApplication: 'full',
+          ...(analysisType === 'nonlinear-static' ? {} : { solution: analysisType }),
+          ...(analysisType === 'arc-length'
+            ? {
+                arcLength: {
+                  steps: 100,
+                  maxIterations: 50,
+                  tolerance: 1e-8,
+                  firstLambda: 0.1,
+                },
+              }
+            : {}),
+          ...overrides,
+        },
+      } as AnalysisCase
+    case 'response-spectrum':
+    case 'time-history':
+      // 这两类的依赖图 / 参数不适合用来测 solver 选择；真要测由各自专项用例覆盖。
+      throw new Error(`modelOfTypes 不支持 ${analysisType}`)
+  }
+}
+
+function modelOfTypes(
+  types: readonly string[],
+  analysisType?: AnalysisType,
+  specOverrides: Record<string, unknown> = {},
+): AnalysisModel {
   return {
     dofs: 3,
     nodes: [
@@ -40,7 +106,9 @@ function modelOfTypes(types: readonly string[], analysisType?: AnalysisType): An
       { id: 2, coords: [1, 0, 0] },
     ],
     elements: types.map((type, index) => ({ id: index + 1, type, nodes: [1, 2] })),
-    ...(analysisType === undefined ? {} : { analysisType }),
+    ...(analysisType === undefined
+      ? {}
+      : { cases: [analysisCaseOf(analysisType, specOverrides)] }),
   }
 }
 
@@ -405,12 +473,51 @@ test('pick：屈曲模型同样按分析类型筛选', () => {
   assert.equal(result.solver.solverId, 'femrs')
 })
 
+test('primaryAnalysisTypeOf：被反应谱引用的模态工况不算"主导"——依赖边不是混合分析', () => {
+  const modal: AnalysisCase = {
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+  }
+  const spectrum: AnalysisCase = {
+    name: '反应谱',
+    type: 'response-spectrum',
+    spec: {
+      type: 'response-spectrum',
+      modalCase: '模态',
+      combination: 'srss',
+      damping: 0.05,
+      spectrum: {
+        kind: 'inline',
+        valueKind: 'acceleration',
+        points: [
+          { period: 0.1, value: 2 },
+          { period: 2, value: 0.5 },
+        ],
+      },
+    },
+  }
+  const onlySpectrum = primaryAnalysisTypeOf({ ...modelOfTypes(['frame3d']), cases: [modal, spectrum] })
+  assert.equal(
+    onlySpectrum,
+    'response-spectrum',
+    '模态只是振型来源：整份文档算的是反应谱，不能因为两条工况共存就退回 linear',
+  )
+
+  // 另有一条**独立**模态工况（没被谁的 modalCase 引用）时确实是混合分析。
+  const mixed = primaryAnalysisTypeOf({
+    ...modelOfTypes(['frame3d']),
+    cases: [modal, { ...modal, name: '独立模态' }, spectrum],
+  })
+  assert.equal(mixed, undefined, '独立模态 + 反应谱 = 真混合分析，没有主导类型')
+})
+
 // ── 分析类型进 inputHash ──────────────────────────────────────
 
 test('hash：analysisType 与 numModes 都参与 inputHash', () => {
   const line = modelOfTypes(['frame3d'])
-  const modal10 = { ...modelOfTypes(['frame3d'], 'modal'), analysisOptions: { numModes: 10 } }
-  const modal3 = { ...modelOfTypes(['frame3d'], 'modal'), analysisOptions: { numModes: 3 } }
+  const modal10 = modelOfTypes(['frame3d'], 'modal', { numModes: 10 })
+  const modal3 = modelOfTypes(['frame3d'], 'modal', { numModes: 3 })
 
   assert.notEqual(hashAnalysisModel(line), hashAnalysisModel(modal10))
   assert.notEqual(hashAnalysisModel(modal10), hashAnalysisModel(modal3))
@@ -442,18 +549,15 @@ test('pick：没有求解器声明 arc-length → no-solver（不按 nonlinear-s
 })
 
 test('hash：arcLength 路径参数参与 inputHash（换参数必须让旧路径过期）', () => {
-  const base = {
-    ...modelOfTypes(['frame3d-corotational'], 'arc-length'),
-    analysisOptions: { arcLength: { maxSteps: 20 } },
-  }
-  const moreSteps = {
-    ...base,
-    analysisOptions: { arcLength: { maxSteps: 40 } },
-  }
-  const otherPsi = {
-    ...base,
-    analysisOptions: { arcLength: { maxSteps: 20, psi: 0.05 } },
-  }
+  const base = modelOfTypes(['frame3d-corotational'], 'arc-length', {
+    arcLength: { steps: 20, maxIterations: 50, tolerance: 1e-8, firstLambda: 0.1 },
+  })
+  const moreSteps = modelOfTypes(['frame3d-corotational'], 'arc-length', {
+    arcLength: { steps: 40, maxIterations: 50, tolerance: 1e-8, firstLambda: 0.1 },
+  })
+  const otherPsi = modelOfTypes(['frame3d-corotational'], 'arc-length', {
+    arcLength: { steps: 20, maxIterations: 50, tolerance: 1e-8, firstLambda: 0.05 },
+  })
 
   assert.notEqual(hashAnalysisModel(base), hashAnalysisModel(moreSteps))
   assert.notEqual(hashAnalysisModel(base), hashAnalysisModel(otherPsi))

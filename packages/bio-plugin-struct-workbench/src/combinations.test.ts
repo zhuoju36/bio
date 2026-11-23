@@ -484,6 +484,9 @@ test('计算进行中拒绝生成组合：运行期间文档必须保持不变',
         release = () => {
           resolve({
             cases: {},
+            combinations: {},
+            statuses: {},
+            problems: {},
             provenance: {
               solverId: 'slow',
               solverVersion: '0.0.0-test',

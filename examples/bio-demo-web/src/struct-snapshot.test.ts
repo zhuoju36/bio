@@ -15,8 +15,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { DocumentIssue } from '@zhuoju36/bio-struct-analysis'
 import type {
+  BucklingOutcome,
+  CaseOutcome,
+  CaseResult,
+  DocumentIssue,
+  ModalOutcome,
+} from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisRun,
   StructDocumentChangedPayload,
   StructResultChangedPayload,
 } from '@zhuoju36/bio-plugin-struct-workbench'
@@ -96,6 +103,34 @@ function withoutNegativeZero(values: readonly number[]): readonly number[] {
 }
 
 /* ───────────────────────────── 快照形状 ───────────────────────────── */
+
+/**
+ * 测试夹具：v3 形状的 SolveResult（顶层 modal/buckling、cases 是 CaseResult）
+ * → v4 的逐工况 `CaseOutcome`（ADR-0024 §1）。传输边界测试只关心"序列化后
+ * 的形状"，用一层显式投影比在每个夹具里重复写 kind 更不容易漂移。
+ */
+function legacyResult(input: {
+  readonly cases?: Readonly<Record<string, CaseResult>>
+  readonly modal?: ModalOutcome
+  readonly buckling?: BucklingOutcome
+  readonly provenance: AnalysisRun['result']['provenance']
+}): AnalysisRun['result'] {
+  const cases: Record<string, CaseOutcome> = {}
+  for (const [name, result] of Object.entries(input.cases ?? {})) {
+    cases[name] = { kind: 'static', result }
+  }
+  if (input.modal !== undefined) cases['__modal__'] = { kind: 'modal', modal: input.modal }
+  if (input.buckling !== undefined) {
+    cases['__buckling__'] = { kind: 'buckling', buckling: input.buckling }
+  }
+  return {
+    cases,
+    combinations: {},
+    statuses: {},
+    problems: {},
+    provenance: input.provenance,
+  }
+}
 
 test('快照：文档/结果/规格/判据都在，形状与客户端期望一致', () => {
   const spec = sampleCheckSpec()
@@ -303,8 +338,7 @@ test('序列化：Float64Array → 普通数组，JSON 往返逐值不变，且�
 
 test('序列化：不丢工况/不把缺数组补成空数组（缺与空是两件事）', () => {
   const run = sampleRun({
-    result: {
-      cases: {
+    result: legacyResult({ cases: {
         恒载: {
           displacements: new Float64Array([0.001, 0, 0, 0, 0, 0]),
           // 反力缺省：不能补 `[]`，否则界面会显示"反力为空"而不是"求解器没给"。
@@ -313,9 +347,7 @@ test('序列化：不丢工况/不把缺数组补成空数组（缺与空是两�
           displacements: new Float64Array([0, 0, 0, 0, 0, 0]),
           reactions: new Float64Array([0, 0, 0, 0, 0, 0]),
         },
-      },
-      provenance: sampleRun().result.provenance,
-    },
+      }, provenance: sampleRun().result.provenance }),
   })
 
   const serialized = serializeAnalysisRun(run)
@@ -329,8 +361,7 @@ test('序列化：端力/弹簧反力逐项转成普通数组，客户端 readEn
   // 一对 12 元组端力（frame3d 局部口径），让"切段 + 分下标"这条客户端路径真的被走到。
   const values = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
   const run = sampleRun({
-    result: {
-      cases: {
+    result: legacyResult({ cases: {
         恒载: {
           displacements: new Float64Array([0, 0, 0, 0, 0, 0]),
           springForces: new Float64Array([0, 0, -3000, 0, 0, 0]),
@@ -346,9 +377,7 @@ test('序列化：端力/弹簧反力逐项转成普通数组，客户端 readEn
           displacements: new Float64Array([0, 0, 0, 0, 0, 0]),
           // 端力/弹簧反力都缺省：不能补空表或空数组。
         },
-      },
-      provenance: sampleRun().result.provenance,
-    },
+      }, provenance: sampleRun().result.provenance }),
   })
 
   const serialized = serializeAnalysisRun(run)

@@ -1,6 +1,10 @@
 import {
+  caseAnalysisType,
   hashAnalysisModel,
   hashStagedAnalysis,
+  firstOutcomeOfKind,
+  primaryAnalysisTypeOf,
+  staticResultOf,
   materialFromLibrary,
   runChecks as evaluateChecks,
   sameMaterialPhysics,
@@ -11,6 +15,7 @@ import {
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
+  AnalysisCase,
   AnalysisModel,
   AnalysisType,
   CheckContext,
@@ -31,9 +36,9 @@ import type {
   LibraryKind,
   LibraryRegistry,
   LibrarySpec,
-  LoadCombination,
   MetricRegistry,
   MetricResult,
+  CaseOutcome,
   CaseResult,
   ProjectDocument,
   SolveResult,
@@ -219,6 +224,17 @@ const NON_STACKING_COMBINATION_REASON =
  * 服务方法经代理调用时 `this` 是代理，JS 原生私有字段（`#x`）会直接抛错；
  * 本类的方法永远在真实实例上被调用，所以这里可以放心用 `#` 字段。
  */
+/**
+ * 工况 → 求解能力类型；畸形 spec 返回 `undefined`（IR 校验会报，这里不抛）。
+ */
+function caseAnalysisTypeOfCase(loadCase: AnalysisCase): AnalysisType | undefined {
+  try {
+    return caseAnalysisType(loadCase)
+  } catch {
+    return undefined
+  }
+}
+
 export class StructWorkbench implements StructAnalysisService {
   readonly #deps: WorkbenchDeps
   /**
@@ -1234,7 +1250,9 @@ export class StructWorkbench implements StructAnalysisService {
     // 一件求解器不该替它决定的事：模态 / 反应谱与 caseName 的语义冲突。
     // 模态不是"某工况的模态"、反应谱也不是"某工况的谱"（谱代表地面运动），
     // 静默忽略 caseName 会让调用方以为它生效了。
-    const analysisType: AnalysisType = model.analysisType ?? 'linear'
+    // ADR-0024：分析类型在**工况**上。`AnalysisRun.analysisType` 是面向摘要的
+    // "主导类型"（全线性 → linear；一种非线性 → 它；多种非线性共存 → 缺省）。
+    const analysisType: AnalysisType | undefined = primaryAnalysisTypeOf(model)
     if (analysisType === 'modal' && options.caseName !== undefined) {
       throw new Error(
         `模态分析不按荷载工况求解，不能传 caseName=${JSON.stringify(options.caseName)}：` +
@@ -1304,6 +1322,52 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
 
+    // ── 7a. 结果契约：本次分析类型必须返回对应的判别结果 ─────────
+    // v4 的结果是逐工况的判别联合（ADR-0024 §1）。求解器没返回对应 kind 时，
+    // 编排层读到的是"没有诊断信息"——把它当成功缓存，等于用一份缺结果的模型
+    // 冒充"算完了"。这里显式失败，错误里点名缺的是哪个字段（可操作）。
+    const expectedOutcome: readonly [AnalysisType, CaseOutcome['kind'], string] | undefined =
+      analysisType === 'nonlinear-static'
+        ? ['nonlinear-static', 'nonlinear', 'nonlinear']
+        : analysisType === 'p-delta'
+          ? ['p-delta', 'p-delta', 'pDelta']
+          : analysisType === 'arc-length'
+            ? ['arc-length', 'arc-length', 'arcLength']
+            : analysisType === 'response-spectrum'
+              ? ['response-spectrum', 'response-spectrum', 'responseSpectrum']
+              : undefined
+    if (expectedOutcome !== undefined) {
+      const [declared, kind, field] = expectedOutcome
+      // 只在该类型的工况**至少有一条 finished** 时要求对应判别结果：
+      // 该类型的工况全部失败时，失败原因已经在 statuses / problems 里，
+      // 不是"求解器漏返回结果"；这时再报契约错误会掩盖真正的失败。
+      const typeByCaseName = new Map((model.cases ?? []).map((item) => [item.name, item]))
+      const hasCaseOfType = [...typeByCaseName.values()].some(
+        (loadCase) => caseAnalysisTypeOfCase(loadCase) === declared,
+      )
+      let anyFinishedOfType = false
+      for (const [caseName, status] of Object.entries(result.statuses)) {
+        if (status !== 'finished') continue
+        const loadCase = typeByCaseName.get(caseName)
+        if (loadCase !== undefined && caseAnalysisTypeOfCase(loadCase) === declared) {
+          anyFinishedOfType = true
+          break
+        }
+      }
+      // 状态表为空 = 这个求解器没有走编排层（直接返回结果），此时只能按模型
+      // 声明的工况类型要求结果；状态表非空时以"该类型确实有 finished 工况"为准。
+      const requireOutcome =
+        hasCaseOfType && (anyFinishedOfType || Object.keys(result.statuses).length === 0)
+      if (requireOutcome && firstOutcomeOfKind(result, kind) === undefined) {
+        throw new Error(
+          `求解器没有返回 ${field} 字段：分析类型是 ${declared}，` +
+            '但结果里没有该分析类型的判别结果（ADR-0024 §1 的判别联合）。' +
+            '编排层不会把它当成"算完了"缓存（那会用一份缺诊断的结果冒充成功）；' +
+            '请检查求解器实现，或换一个声明支持该分析类型的求解器。',
+        )
+      }
+    }
+
     // ── 7b. 非线性静力：稳定性诊断分三级处理 ────────────────────
     // 求解器按契约返回 `converged=false` 的结果（残差与迭代数有诊断价值），
     // 但编排层不能把它当成"算完了"缓存下来：载荷因子停在 0.6 的位移
@@ -1317,14 +1381,8 @@ export class StructWorkbench implements StructAnalysisService {
     // 组合叠加**不需要在这里判定**：非线性不是线性叠加问题，求解器只返回
     // 一条参考工况（同 modal / 时程），`cases` 里不会出现组合。
     const analysisWarnings: string[] = []
-    if (analysisType === 'nonlinear-static') {
-      const nonlinear = result.nonlinear
-      if (nonlinear === undefined) {
-        throw new Error(
-          `分析类型是 nonlinear-static，但求解器 ${solver.solverId} 没有返回 nonlinear 字段：` +
-            '求解器没有按契约返回增量 / 收敛信息，结果无法判定是否收敛，因此不缓存。',
-        )
-      }
+    const nonlinear = firstOutcomeOfKind(result, 'nonlinear')?.nonlinear
+    if (nonlinear !== undefined) {
       if (!nonlinear.converged) {
         // 取末步残差序列的最后一个值：几何非线性不收敛时，它最接近"卡在哪个量级"。
         const lastSeries = nonlinear.residualHistory.at(-1) ?? []
@@ -1402,14 +1460,8 @@ export class StructWorkbench implements StructAnalysisService {
     // `1/(1−P/Pcr)` 的渐近段（内核在 `P/Pcr ≳ 0.6`、负主元或放大突然增大时置位），
     // 精度不足以做设计。此时**返回结果并带警告**，让用户能查看放大后的位移、
     // 同时被明确要求做屈曲分析确认临界荷载。
-    if (analysisType === 'p-delta') {
-      const pDelta = result.pDelta
-      if (pDelta === undefined) {
-        throw new Error(
-          `分析类型是 p-delta，但求解器 ${solver.solverId} 没有返回 pDelta 字段：` +
-            '求解器没有按契约返回迭代 / 收敛信息，结果无法判定是否收敛，因此不缓存。',
-        )
-      }
+    const pDelta = firstOutcomeOfKind(result, 'p-delta')?.pDelta
+    if (pDelta !== undefined) {
       if (!pDelta.converged) {
         // 末轮相对位移变化是"卡在哪一轮"的直接证据；缺失时如实写"未知"。
         const lastChange = pDelta.iterationHistory?.at(-1)
@@ -1445,14 +1497,8 @@ export class StructWorkbench implements StructAnalysisService {
     //    **不是设计荷载下的静力解**。它不能抛错——越过极限点恰恰是弧长法要回答的
     //    问题（极限荷载、后屈曲路径）；但必须 warning，否则用户会把峰后构形
     //    当成正常静力结果。
-    if (analysisType === 'arc-length') {
-      const arcLength = result.arcLength
-      if (arcLength === undefined) {
-        throw new Error(
-          `分析类型是 arc-length，但求解器 ${solver.solverId} 没有返回 arcLength 字段：` +
-            '求解器没有按契约返回路径 / 收敛信息，结果无法判定是否走完请求的步数，因此不缓存。',
-        )
-      }
+    const arcLength = firstOutcomeOfKind(result, 'arc-length')?.arcLength
+    if (arcLength !== undefined) {
       const finalLoadFactor = arcLength.path.at(-1)?.loadFactor
       if (!arcLength.converged) {
         throw new Error(
@@ -1488,14 +1534,8 @@ export class StructWorkbench implements StructAnalysisService {
     // 累计质量参与比不足目标**不抛错**："阶数不够"是精度问题，不是求解失败；
     // 但必须把求解器给的 warning 带到编排层结果（`AnalysisRun.warnings`），
     // 否则界面/工具只看到一组位移，不知道它没覆盖到 90% 的模态质量。
-    if (analysisType === 'response-spectrum') {
-      const spectrum = result.responseSpectrum
-      if (spectrum === undefined) {
-        throw new Error(
-          `分析类型是 response-spectrum，但求解器 ${solver.solverId} 没有返回 responseSpectrum 字段：` +
-            '求解器没有按契约返回谱组合结果，因此不缓存。',
-        )
-      }
+    const spectrum = firstOutcomeOfKind(result, 'response-spectrum')?.responseSpectrum
+    if (spectrum !== undefined) {
       for (const warning of spectrum.warnings) analysisWarnings.push(warning)
       // 编排层**自己也核对一遍**"阶数够不够"，不把这条判定完全托付给求解器：
       // 第三方求解器可能只返回结果、不返回 warning，而"用了多少阶 / 目标多少"
@@ -1530,7 +1570,7 @@ export class StructWorkbench implements StructAnalysisService {
       // 归成平动/转动（m/rad、N/N·m 是不同量纲，不能混着报）。
       dofs: model.dofs,
       // 分析类型与 dofs 同源：工具表据此决定摘要形状（频率 / 屈曲因子 / 位移）。
-      analysisType,
+      ...(analysisType === undefined ? {} : { analysisType }),
       derivedFingerprint: derived.fingerprint,
       result,
       elapsedMs: finishedAt - startedAt,
@@ -1622,7 +1662,7 @@ export class StructWorkbench implements StructAnalysisService {
     // ── 3. 分析类型：linear（逐阶段解）或 nonlinear-static（内核阶段求解） ──
     // 派生层已经对"没有阶段语义的类型 + 阶段"显式失败；这里再兜一层，因为文档的
     // analysisType 可能在 open 之后被编辑（派生期检查必然也拦）。
-    const analysisType: AnalysisType = fullModel.analysisType ?? 'linear'
+    const analysisType: AnalysisType = primaryAnalysisTypeOf(fullModel) ?? 'linear'
     if (analysisType !== 'linear' && analysisType !== 'nonlinear-static') {
       throw new Error(
         `stage-analysis-type-unsupported: 文档有施工阶段，但分析类型是 ${analysisType}；` +
@@ -1689,11 +1729,20 @@ export class StructWorkbench implements StructAnalysisService {
     let accumulator = emptyStagedAccumulator(fullModel)
     const stageResults: StagedStageResult[] = []
     for (const stage of stages) {
-      const hasLoadCase = (stage.model.loadCases ?? []).length > 0
+      const hasLoadCase = (stage.model.cases ?? []).length > 0
       // 纯激活阶段：用空增量工况求零增量（见本方法 JSDoc 的"纯激活阶段"）。
       const solveModel: AnalysisModel = hasLoadCase
         ? stage.model
-        : { ...stage.model, loadCases: [{ name: stage.name }] }
+        : {
+            ...stage.model,
+            cases: [
+              {
+                name: stage.name,
+                type: 'linear-static',
+                spec: { type: 'linear-static' },
+              },
+            ],
+          }
 
       let stageResult: SolveResult
       try {
@@ -1881,12 +1930,21 @@ export class StructWorkbench implements StructAnalysisService {
 
       // 阶段结果：`cases` 放**本阶段增量**（与线性路径同口径），
       // provenance 指向整条阶段序列（非线性没有"单阶段独立求解"这回事）。
-      const cases: Record<string, CaseResult> = Object.create(null) as Record<string, CaseResult>
+      const cases: Record<string, CaseOutcome> = Object.create(null) as Record<string, CaseOutcome>
       cases[stage.name] = {
-        displacements: incrementalDisplacements,
-        ...(incrementalReactions === undefined ? {} : { reactions: incrementalReactions }),
+        kind: 'static',
+        result: {
+          displacements: incrementalDisplacements,
+          ...(incrementalReactions === undefined ? {} : { reactions: incrementalReactions }),
+        },
       }
-      const stageResult: SolveResult = { cases, provenance: staged.provenance }
+      const stageResult: SolveResult = {
+        cases,
+        combinations: {},
+        provenance: staged.provenance,
+        statuses: { [stage.name]: 'finished' },
+        problems: {},
+      }
 
       const cumulative: StagedStageQuantities = {
         displacements: cumulativeDisplacements,
@@ -2063,10 +2121,10 @@ export class StructWorkbench implements StructAnalysisService {
   #solverInput(
     model: AnalysisModel,
     caseName: string | undefined,
-    analysisType: AnalysisType,
+    analysisType: AnalysisType | undefined,
   ): SolverInput {
     const combinations = model.combinations ?? []
-    const nonStacking = NON_STACKING_ANALYSIS_TYPES.includes(analysisType)
+    const nonStacking = analysisType !== undefined && NON_STACKING_ANALYSIS_TYPES.includes(analysisType)
     // 不叠加的组合：先全部记成"分析类型不叠加"，再按 caseName 分支补充工况过滤。
     const skippedCombinations: SkippedCombination[] = nonStacking
       ? combinations.map((combination) => ({
@@ -2088,7 +2146,7 @@ export class StructWorkbench implements StructAnalysisService {
       }
     }
 
-    const loadCases = model.loadCases ?? []
+    const loadCases = model.cases ?? []
     const requested = loadCases.find((loadCase) => loadCase.name === caseName)
     if (requested === undefined) {
       const available = loadCases.map((loadCase) => JSON.stringify(loadCase.name))
@@ -2100,7 +2158,11 @@ export class StructWorkbench implements StructAnalysisService {
       throw new Error(`工况 ${JSON.stringify(caseName)} 不存在，无法只解该工况。${detail}`)
     }
 
-    const keptCombinations: LoadCombination[] = []
+    // 只保留"完全由这条工况组成"的组合：其余组合引用了这次不跑的工况，
+    // 编排层不会合成它们，这里先把原因记进 skippedCombinations（结果缺项必须有解释）。
+    // 不裁剪 `cases`：请求工况的前置（屈曲的 referenceCase、反应谱的 modalCase 等）
+    // 必须一起交给编排层，否则"前置自动纳入"就无从发生。
+    const keptCombinations: DocumentLoadCombination[] = []
     if (!nonStacking) {
       for (const combination of combinations) {
         const unsolved = Object.keys(combination.factors).filter((name) => name !== caseName)
@@ -2118,9 +2180,6 @@ export class StructWorkbench implements StructAnalysisService {
     return {
       model: {
         ...model,
-        // 只把要解的工况交给求解器：其余工况与本次输入无关，
-        // 带着它们会让"实际算了什么"变得难以核对。
-        loadCases: [requested],
         ...(model.combinations === undefined ? {} : { combinations: keptCombinations }),
       },
       skippedCombinations,
@@ -2263,8 +2322,8 @@ function accumulateStagedStage(args: {
   }
 
   // ── 本阶段增量工况 ─────────────────────────────────────────────
-  const stageCase = stageResult.cases[stage.name]
-  if (stageCase === undefined) {
+  const stageOutcome = stageResult.cases[stage.name]
+  if (stageOutcome === undefined) {
     const available = Object.keys(stageResult.cases)
     throw new Error(
       `求解器没有返回施工阶段「${stage.name}」的增量工况结果` +
@@ -2272,6 +2331,16 @@ function accumulateStagedStage(args: {
           ? '（结果里没有任何工况）'
           : `（结果里有：${available.map((name) => JSON.stringify(name)).join('、')}）`) +
         '；阶段结果按阶段名取增量，名字对不上就无法把增量归到正确的阶段。',
+    )
+  }
+  // 阶段增量必须是**静力类**结果（位移 / 反力 / 端力）；模态 / 时程结果的
+  // 位移不是"加载到本阶段末的增量"，不能拿来累加。
+  const stageCase = staticResultOf(stageOutcome)
+  if (stageCase === undefined) {
+    throw new Error(
+      `施工阶段「${stage.name}」的结果是 ${stageOutcome.kind}（不是静力类）：` +
+        '阶段增量只能是静力解；模态 / 屈曲 / 时程 / 反应谱 / 嵌套阶段的结果没有' +
+        '"加载到本阶段末的位移增量"这个含义，不能用来累加。',
     )
   }
   const stageDisplacements = stageCase.displacements

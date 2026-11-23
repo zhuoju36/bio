@@ -13,6 +13,7 @@ import {
   FORMAT_VERSION,
   elementStressExtremes,
   envelopeElementForces,
+  staticResultOf,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   CaseResult,
@@ -478,7 +479,8 @@ test('真机：门式刚架经 struct.run 求解、struct.check 全跳过（不�
 
     // 摘要必须与原始数组一致：工具不得自己造数，也不得错位读取。
     for (const item of runValue.cases) {
-      const raw: CaseResult | undefined = run.result.cases[item.caseName]
+      const raw: CaseResult | undefined =
+        staticResultOf(run.result.cases[item.caseName]) ?? run.result.combinations[item.caseName]
       assert.ok(raw !== undefined, `原始结果里应有工况 ${item.caseName}`)
       assert.deepEqual(
         item.maxDisplacement,
@@ -728,7 +730,7 @@ test(
       const run = ctx.structAnalysis.result()
       assert.ok(run !== undefined, 'struct.run 之后应有结果')
       assert.equal(run.analysisType, 'nonlinear-static')
-      const caseResult = run.result.cases[PLASTIC_STORY_CASE]
+      const caseResult = staticResultOf(run.result.cases[PLASTIC_STORY_CASE])
       assert.ok(caseResult !== undefined, `结果里应有一条工况「${PLASTIC_STORY_CASE}」`)
 
       /* ── 端力确实在 globalEndForces（数值本身与下游口径无关，先取出来） ── */
@@ -976,7 +978,7 @@ test(
       const tipPosition = (tip.id - 1) * run.dofs + 2
 
       for (const caseName of ['恒载', '风载']) {
-        const raw = run.result.cases[caseName]
+        const raw = staticResultOf(run.result.cases[caseName])
         assert.ok(raw !== undefined, `结果里应有工况 ${caseName}`)
         const rawSpring = raw.springForces
         assert.ok(rawSpring !== undefined, `${caseName} 必须透出 springForces（真机）`)
@@ -1058,7 +1060,7 @@ test(
       assert.ok(tip !== undefined)
       const tipPosition = (tip.id - 1) * run.dofs + 4
 
-      const raw = run.result.cases['恒载']
+      const raw = staticResultOf(run.result.cases['恒载'])
       assert.ok(raw !== undefined)
       const rotation = raw.displacements?.[tipPosition]
       assert.ok(rotation !== undefined, '端部应有绕 Y 的转角')
@@ -1116,9 +1118,9 @@ test(
       assert.ok(run !== undefined)
       assert.equal(run.dofs, 6)
 
-      const dead = run.result.cases['恒载']?.springForces
-      const wind = run.result.cases['风载']?.springForces
-      const combined = run.result.cases['基本组合']?.springForces
+      const dead = staticResultOf(run.result.cases['恒载'])?.springForces
+      const wind = staticResultOf(run.result.cases['风载'])?.springForces
+      const combined = run.result.combinations['基本组合']?.springForces
       assert.ok(dead !== undefined, '恒载必须透出 springForces')
       assert.ok(wind !== undefined, '风载必须透出 springForces')
       assert.ok(combined !== undefined, '组合必须透出 springForces（按系数叠加）')
@@ -1279,7 +1281,7 @@ test(
       assert.ok(run !== undefined, 'struct.run 之后应有结果')
       assert.equal(run.dofs, 6)
 
-      const raw = run.result.cases[FORCE_CANTILEVER_CASE]
+      const raw = staticResultOf(run.result.cases[FORCE_CANTILEVER_CASE])
       assert.ok(raw !== undefined, `结果里应有工况「${FORCE_CANTILEVER_CASE}」`)
       assert.ok(raw.localEndForces !== undefined, '真机线性结果应带局部端力')
 

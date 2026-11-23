@@ -73,12 +73,18 @@
 
 import { defineTool } from '@zhuoju36/bio-sdk'
 import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
-import { localBasisEndForces, summarizeChecks } from '@zhuoju36/bio-struct-analysis'
+import {
+  firstOutcomeOfKind,
+  localBasisEndForces,
+  staticResultOf,
+  summarizeChecks,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
   CheckResult,
   CheckSummary,
   CaseResult,
   ElementLocalEndForces,
+  SolveResult,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisRun,
@@ -770,6 +776,32 @@ interface CaseSummary {
 }
 
 /**
+ * 结果里的**静力类**结果（位移 / 反力 / 端力）——工具摘要是按它逐条归纳的。
+ *
+ * v4 的 `cases` 是按类型判别的联合（ADR-0024 §1）：模态 / 屈曲 / 时程 / 反应谱 /
+ * 阶段结果没有"某条工况的位移场"，不能混进静力摘要（否则会读到 undefined 然后
+ * 补 0）。这里只挑出静力类结果，其余由各自的摘要函数处理。
+ *
+ * **组合也在 `combinations` 里**（ADR-0024 §2）：组合没有"工况状态"、不能被续算，
+ * 但对工具输出而言它和静力工况一样是一条可摘要的结果。旧形状把它们混在 `cases`，
+ * 用户可见的"逐工况摘要"一直包含组合；v4 拆分后必须显式合并回来，否则
+ * "未指定 caseName 时覆盖全部工况与组合"会静默少掉组合。
+ *
+ * 顺序：工况在前、组合在后（与旧 `solve()` 的追加顺序一致）。
+ */
+function staticCasesOf(result: SolveResult): Readonly<Record<string, CaseResult>> {
+  const cases: Record<string, CaseResult> = {}
+  for (const [caseName, outcome] of Object.entries(result.cases ?? {})) {
+    const staticResult = staticResultOf(outcome)
+    if (staticResult !== undefined) cases[caseName] = staticResult
+  }
+  for (const [combinationName, combination] of Object.entries(result.combinations ?? {})) {
+    cases[combinationName] = combination
+  }
+  return cases
+}
+
+/**
  * 逐工况归纳摘要。
  *
  * 工况顺序按 `SolveResult.cases` 的键序（求解器给的顺序）：编排层没有重排，
@@ -778,7 +810,7 @@ interface CaseSummary {
 function summarizeCases(run: AnalysisRun): readonly CaseSummary[] {
   // 类型上 `cases` 必有；第三方求解器的畸形结果不保证，退化成"没有工况"
   // 而不是 `Object.entries(null)` 的 TypeError。
-  const cases: Readonly<Record<string, CaseResult>> = run.result.cases ?? {}
+  const cases = staticCasesOf(run.result)
   const summaries: CaseSummary[] = []
 
   for (const [caseName, caseResult] of Object.entries(cases)) {
@@ -831,8 +863,9 @@ function describeRun(
   const runtime = `求解器 ${run.solverId}，耗时 ${run.elapsedMs} ms，inputHash ${run.inputHash}`
   const parts: string[] = []
 
-  if (analysisType === 'modal' && run.result.modal !== undefined) {
-    const modal = run.result.modal
+  const modalOutcome = firstOutcomeOfKind(run.result, 'modal')?.modal
+  if (analysisType === 'modal' && modalOutcome !== undefined) {
+    const modal = modalOutcome
     const lowest = modal.frequencies[0]
     parts.push(
       `模态分析：提取 ${modal.frequencies.length} 阶` +
@@ -840,8 +873,8 @@ function describeRun(
         (modal.converged ? '（已收敛）' : '（未收敛，频率只能作为参考）') +
         `（${runtime}）`,
     )
-  } else if (analysisType === 'buckling' && run.result.buckling !== undefined) {
-    const factors = run.result.buckling.factors
+  } else if (analysisType === 'buckling' && firstOutcomeOfKind(run.result, 'buckling') !== undefined) {
+    const factors = firstOutcomeOfKind(run.result, 'buckling')?.buckling.factors ?? []
     const lowest = factors[0]
     parts.push(
       '屈曲分析：' +
@@ -849,7 +882,7 @@ function describeRun(
         `（临界荷载 = 因子 × 参考工况荷载；${runtime}）`,
     )
   } else if (analysisType === 'time-history') {
-    const timeHistory = run.result.timeHistory
+    const timeHistory = firstOutcomeOfKind(run.result, 'time-history')?.timeHistory
     if (timeHistory === undefined) {
       // 走到这里说明 `timeHistorySummaryOf` 之外还有调用路径；如实说明，
       // 不把它说成"已求解 0 个工况"——那会让人以为模型本来就没有工况。
@@ -868,7 +901,7 @@ function describeRun(
       )
     }
   } else if (analysisType === 'nonlinear-static') {
-    const nonlinear = run.result.nonlinear
+    const nonlinear = firstOutcomeOfKind(run.result, 'nonlinear')?.nonlinear
     if (nonlinear === undefined) {
       // 同 time-history：走到这里说明摘要函数之外还有调用路径，如实说明。
       parts.push(`几何非线性静力：求解结果没有 nonlinear 字段（${runtime}）`)
@@ -889,7 +922,7 @@ function describeRun(
       // 集中塑性铰是局部 12 元组（已按局部元组摘要），共旋单元是全局节点分量
       // （不能按局部元组解释）。既不能说"当前不摘要"，也不能说成"求解器未返回"。
       const hasGlobalEndForces = Object.values(run.result.cases ?? {}).some(
-        (caseResult) => caseResult.globalEndForces !== undefined,
+        (outcome) => staticResultOf(outcome)?.globalEndForces !== undefined,
       )
       if (hasGlobalEndForces) {
         parts.push(
@@ -917,7 +950,7 @@ function describeRun(
       }
     }
   } else if (analysisType === 'p-delta') {
-    const pDelta = run.result.pDelta
+    const pDelta = firstOutcomeOfKind(run.result, 'p-delta')?.pDelta
     if (pDelta === undefined) {
       // 同 nonlinear / time-history：走到这里说明摘要函数之外还有调用路径，如实说明。
       parts.push(`P-Δ（二阶）分析：求解结果没有 pDelta 字段（${runtime}）`)
@@ -945,7 +978,7 @@ function describeRun(
       }
     }
   } else if (analysisType === 'arc-length') {
-    const arcLength = run.result.arcLength
+    const arcLength = firstOutcomeOfKind(run.result, 'arc-length')?.arcLength
     if (arcLength === undefined) {
       // 同 nonlinear / time-history：走到这里说明摘要函数之外还有调用路径，如实说明。
       parts.push(`弧长法：求解结果没有 arcLength 字段（${runtime}）`)
@@ -971,7 +1004,7 @@ function describeRun(
       }
     }
   } else if (analysisType === 'response-spectrum') {
-    const spectrum = run.result.responseSpectrum
+    const spectrum = firstOutcomeOfKind(run.result, 'response-spectrum')?.responseSpectrum
     if (spectrum === undefined) {
       // 同其它非静力分支：走到这里说明摘要函数之外还有调用路径，如实说明。
       parts.push(`反应谱：求解结果没有 responseSpectrum 字段（${runtime}）`)
@@ -2180,7 +2213,7 @@ function modalSummaryOf(
   analysisType: ReportedAnalysisType,
 ): { frequencies: number[]; numModes: number; converged: boolean } | undefined {
   if (analysisType !== 'modal') return undefined
-  const modal = run.result.modal
+  const modal = firstOutcomeOfKind(run.result, 'modal')?.modal
   if (modal === undefined) {
     throw new Error(
       '分析类型是 modal，但求解结果没有 modal 字段：求解器没有按契约返回模态结果，' +
@@ -2200,7 +2233,7 @@ function bucklingSummaryOf(
   analysisType: ReportedAnalysisType,
 ): { factors: number[] } | undefined {
   if (analysisType !== 'buckling') return undefined
-  const buckling = run.result.buckling
+  const buckling = firstOutcomeOfKind(run.result, 'buckling')?.buckling
   if (buckling === undefined) {
     throw new Error(
       '分析类型是 buckling，但求解结果没有 buckling 字段：求解器没有按契约返回屈曲结果，' +
@@ -2239,7 +2272,7 @@ function timeHistorySummaryOf(
   analysisType: ReportedAnalysisType,
 ): { dt: number; steps: number; peak: TimeHistoryPeak[] } | undefined {
   if (analysisType !== 'time-history') return undefined
-  const timeHistory = run.result.timeHistory
+  const timeHistory = firstOutcomeOfKind(run.result, 'time-history')?.timeHistory
   if (timeHistory === undefined) {
     throw new Error(
       '分析类型是 time-history，但求解结果没有 timeHistory 字段：' +
@@ -2295,7 +2328,7 @@ function nonlinearSummaryOf(
   }
 } | undefined {
   if (analysisType !== 'nonlinear-static') return undefined
-  const nonlinear = run.result.nonlinear
+  const nonlinear = firstOutcomeOfKind(run.result, 'nonlinear')?.nonlinear
   if (nonlinear === undefined) {
     throw new Error(
       '分析类型是 nonlinear-static，但求解结果没有 nonlinear 字段：' +
@@ -2354,7 +2387,7 @@ function pDeltaSummaryOf(
   iterationTail: number[]
 } | undefined {
   if (analysisType !== 'p-delta') return undefined
-  const pDelta = run.result.pDelta
+  const pDelta = firstOutcomeOfKind(run.result, 'p-delta')?.pDelta
   if (pDelta === undefined) {
     throw new Error(
       '分析类型是 p-delta，但求解结果没有 pDelta 字段：' +
@@ -2395,7 +2428,7 @@ function arcLengthSummaryOf(
   limitPoint?: { loadFactor: number; displacementNorm: number }
 } | undefined {
   if (analysisType !== 'arc-length') return undefined
-  const arcLength = run.result.arcLength
+  const arcLength = firstOutcomeOfKind(run.result, 'arc-length')?.arcLength
   if (arcLength === undefined) {
     throw new Error(
       '分析类型是 arc-length，但求解结果没有 arcLength 字段：' +
@@ -2449,7 +2482,7 @@ function responseSpectrumSummaryOf(
   warnings?: string[]
 } | undefined {
   if (analysisType !== 'response-spectrum') return undefined
-  const spectrum = run.result.responseSpectrum
+  const spectrum = firstOutcomeOfKind(run.result, 'response-spectrum')?.responseSpectrum
   if (spectrum === undefined) {
     throw new Error(
       '分析类型是 response-spectrum，但求解结果没有 responseSpectrum 字段：' +

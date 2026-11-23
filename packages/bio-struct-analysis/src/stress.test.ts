@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import type { AnalysisModel } from './model.ts'
+import { staticResultOf } from './solver.ts'
 import type { CaseResult, ElementEndForceBasis, SolveResult } from './solver.ts'
 import { elementStressExtremes, maxNormalStressByCase } from './stress.ts'
 import type { ElementStressComplete, ElementStressExtremes, ElementStressSkipped } from './stress.ts'
@@ -1038,14 +1039,14 @@ test(
     const model: AnalysisModel = {
       ...derived.model,
       restraints: [{ node: 1, fixed: 0b111111 }],
-      loadCases: [{ name: '端部荷载', forces: [{ node: 2, dof: 2, value: -P }] }],
+      cases: [{ name: '端部荷载', type: 'linear-static', spec: { type: 'linear-static' }, forces: [{ node: 2, dof: 2, value: -P }] }],
     }
 
     const solver = new solverModule.FemrsSolver({
       load: solverModule.createNodeLoader({ modulePath: FEMRS_PATH! }),
     })
     const result = await solver.solve(model)
-    const caseResult = result.cases['端部荷载']
+    const caseResult = staticResultOf(result.cases['端部荷载'])
     assert.ok(caseResult !== undefined, '应有「端部荷载」工况结果')
 
     const stress = expectComplete(elementStressExtremes(model, caseResult)[0])
@@ -1145,9 +1146,11 @@ test(
         { node: 1, fixed: 0b111111 },
         { node: 3, fixed: 0b111111 },
       ],
-      loadCases: [
+      cases: [
         {
           name: '均布',
+          type: 'linear-static',
+          spec: { type: 'linear-static' },
           elementLoads: [
             { element: 1, components: [0, 0, -w, 0, 0, 0] },
             { element: 2, components: [0, 0, -w, 0, 0, 0] },
@@ -1159,7 +1162,7 @@ test(
       load: solverModule.createNodeLoader({ modulePath: FEMRS_PATH! }),
     })
     const result = await solver.solve(model)
-    const caseResult = result.cases['均布']
+    const caseResult = staticResultOf(result.cases['均布'])
     assert.ok(caseResult !== undefined, '应有「均布」工况结果')
 
     const stresses = elementStressExtremes(model, caseResult)
@@ -1275,13 +1278,13 @@ test(
     const model: AnalysisModel = {
       ...derived.model,
       restraints: [{ node: 1, fixed: 0b111111 }],
-      loadCases: [{ name: '端部荷载', forces: [{ node: 2, dof: 2, value: -P }] }],
+      cases: [{ name: '端部荷载', type: 'linear-static', spec: { type: 'linear-static' }, forces: [{ node: 2, dof: 2, value: -P }] }],
     }
     const solver = new solverModule.FemrsSolver({
       load: solverModule.createNodeLoader({ modulePath: FEMRS_PATH! }),
     })
     const result = await solver.solve(model)
-    const caseResult = result.cases['端部荷载']
+    const caseResult = staticResultOf(result.cases['端部荷载'])
     assert.ok(caseResult !== undefined, '应有「端部荷载」工况结果')
 
     const stress = expectComplete(elementStressExtremes(model, caseResult)[0])

@@ -37,6 +37,7 @@ import type { DerivationResult, DerivationRules, StructModel } from '@zhuoju36/b
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
+import { solveLegacy, solveStagedLegacy } from './test-support.ts'
 
 /* ───────────────────────── 内核产物探测（与 solver.test.ts 同口径）─────────── */
 
@@ -322,7 +323,7 @@ test(
         taperedCantilever({ taperSegments: segments, tipLoad }),
         EULER_RULES,
       )
-      const result = await solver.solve(derived.model)
+      const result = await solveLegacy(solver, derived.model)
       const tip = displacement(caseResult(result, '工况'), tipNode(derived), 2)
       // 端部荷载向 −Z，挠度应为负（向下）；参照是幅值。
       assert.ok(tip < 0, `端部挠度应为负（向下），实际 ${tip}`)
@@ -357,7 +358,7 @@ test(
       const timoshenkoDerived = deriveAnalysisModel(
         taperedCantilever({ taperSegments: segments, tipLoad }),
       )
-      const timoshenkoResult = await solver.solve(timoshenkoDerived.model)
+      const timoshenkoResult = await solveLegacy(solver, timoshenkoDerived.model)
       const timoshenko = Math.abs(
         displacement(caseResult(timoshenkoResult, '工况'), tipNode(timoshenkoDerived), 2),
       )
@@ -365,7 +366,7 @@ test(
         taperedCantilever({ taperSegments: segments, tipLoad }),
         EULER_RULES,
       )
-      const eulerResult = await solver.solve(eulerDerived.model)
+      const eulerResult = await solveLegacy(solver, eulerDerived.model)
       const euler = Math.abs(displacement(caseResult(eulerResult, '工况'), tipNode(eulerDerived), 2))
       const shear = timoshenko - euler
       const shearError = relativeError(shear, shearReference)
@@ -389,7 +390,7 @@ test(
   async (t) => {
     const solver = createSolver()
     const derived = deriveAnalysisModel(taperedCantilever({ taperSegments: 4, selfWeight: true }))
-    const result = await solver.solve(derived.model)
+    const result = await solveLegacy(solver, derived.model)
     const sumRz = reactionSum(caseResult(result, '工况'), 2)
     const expected = selfWeightReference()
     const error = relativeError(sumRz, expected)
@@ -429,7 +430,7 @@ test(
 
     for (const item of cases) {
       const derived = deriveAnalysisModel(taperedCantilever(item.options))
-      const result = await solver.solve(derived.model)
+      const result = await solveLegacy(solver, derived.model)
       const found = caseResult(result, '工况')
       const sumRz = reactionSum(found, 2)
       const error = relativeError(sumRz, item.expected)
@@ -454,7 +455,7 @@ test(
     const segments = 8
     // 静力校核用正号幅值即可（反力/端力符号与荷载方向一致翻转）。
     const derived = deriveAnalysisModel(taperedCantilever({ taperSegments: segments, tipLoad }))
-    const result = await solver.solve(derived.model)
+    const result = await solveLegacy(solver, derived.model)
     const endForces = caseResult(result, '工况').localEndForces
     assert.ok(endForces !== undefined, '应有局部端力')
     assert.equal(endForces.elementIds.length, segments, '每段一个单元')
@@ -502,8 +503,13 @@ test(
     // `WplU/WplV`（不影响刚度矩阵），v21 把等于缺省值的 P-Δ 参数归一化掉。
     // 因此哈希不再等于 ee22405，但位移/反力仍必须逐位相同——只改 props 里
     // 求解器不读的键，不该改变任何求解结果。
+    //
+    // 旧值 e023f023 → 新值 4a3651e0；原因：IR 形状从 analysisType/loadCases 变为
+    // cases:{type,spec,payload}（ADR-0024 §1），而 inputHash 覆盖整个 IR——形状变，
+    // 哈希就该变。这是**有意的契约变更**，不是放宽容差：可解内容未变，位移/反力
+    // 仍逐位等于 ee22405 基准（见下两条断言）。
     const BASELINE = {
-      inputHash: 'e023f023',
+      inputHash: '4a3651e0',
       tipW: -0.019527962013295347,
       sumRz: 20_000,
     } as const
@@ -517,7 +523,7 @@ test(
     )
 
     const solver = createSolver()
-    const result = await solver.solve(derived.model)
+    const result = await solveLegacy(solver, derived.model)
     const found = caseResult(result, '端部荷载')
     const tip = displacement(found, tipNode(derived), 2)
     // 逐位相等（不是近似）：IR 逐位相同 + 内核相同 ⇒ 位移必须逐位相同。

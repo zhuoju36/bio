@@ -20,6 +20,9 @@
       "path": "packages/bio-struct-model"
     },
     {
+      "path": "packages/bio-struct-orchestrator"
+    },
+    {
       "path": "packages/bio-struct-solver-femrs"
     },
     {

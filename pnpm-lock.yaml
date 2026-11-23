@@ -301,6 +301,12 @@ importers:
         specifier: workspace:*
         version: link:../bio-struct-analysis
 
+  packages/bio-struct-orchestrator:
+    dependencies:
+      '@zhuoju36/bio-struct-analysis':
+        specifier: workspace:*
+        version: link:../bio-struct-analysis
+
   packages/bio-struct-solver-femrs:
     dependencies:
       '@zhuoju36/bio-sdk':
@@ -312,6 +318,9 @@ importers:
       '@zhuoju36/bio-struct-model':
         specifier: workspace:*
         version: link:../bio-struct-model
+      '@zhuoju36/bio-struct-orchestrator':
+        specifier: workspace:*
+        version: link:../bio-struct-orchestrator
 
   packages/bio-ui:
     dependencies:

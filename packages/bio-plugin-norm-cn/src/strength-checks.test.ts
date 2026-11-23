@@ -9,6 +9,7 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  CaseOutcome,
   CheckContext,
   DocumentMember,
   ElementLocalEndForces,
@@ -141,11 +142,22 @@ function endForces(moments: Moments, options: { readonly basis?: 'local' | 'glob
   }
 }
 
-function resultWith(cases: Record<string, { readonly localEndForces?: ElementLocalEndForces; readonly globalEndForces?: ElementLocalEndForces }>): SolveResult {
-  const solved: Record<string, { readonly localEndForces?: ElementLocalEndForces; readonly globalEndForces?: ElementLocalEndForces }> = {}
-  for (const [name, value] of Object.entries(cases)) solved[name] = value
+function resultWith(
+  cases: Record<
+    string,
+    { readonly localEndForces?: ElementLocalEndForces; readonly globalEndForces?: ElementLocalEndForces }
+  >,
+): SolveResult {
+  // v4：逐工况结果按 kind 判别；验算只读静力类（endForces）。
+  const solved: Record<string, CaseOutcome> = {}
+  for (const [name, value] of Object.entries(cases)) {
+    solved[name] = { kind: 'static', result: value }
+  }
   return {
     cases: solved,
+    combinations: {},
+    statuses: {},
+    problems: {},
     provenance: {
       solverId: 'test-solver',
       solverVersion: '0.0.0',

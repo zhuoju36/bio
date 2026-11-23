@@ -27,43 +27,42 @@ import {
   TAPER_STATION_MAX,
   TAPER_TOTAL_SEGMENTS_MAX,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
+  caseAnalysisType,
   createBuiltinSectionShapeRegistry,
   frameAxes,
   hashStagedAnalysis,
+  isCaseType,
+  isCombinationKind,
+  isNotImplementedCaseType,
   isShellElementType,
   isShellMemberKind,
   isTaperKind,
   isTimeSeriesKind,
   isValidPrincipalAngle,
   nodeKey,
-  projectDocumentToLegacy,
   sectionHeight,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
+  AnalysisCase,
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
   AnalysisType,
-  ArcLengthSettings,
+  CaseLoadRef,
+  CaseSpec,
+  CaseType,
+  DocumentLoadCase,
+  DocumentLoadCombination,
   DocumentLink,
+  DocumentTimeSeriesLoad,
   ElementLoad,
   ElementTemperature,
   FrameAxes,
-  // **P2 删除**：以下四个类型是 v3 的文档形状，本文件在 P1 期通过
-  // `projectDocumentToLegacy`（ADR-0024 P1 桥）在入口把 v4 文档投影成它们。
-  // P2 把派生改成按工况分派后，这些别名与投影一起删除。
-  LegacyAnalysisConfig as AnalysisConfig,
-  LegacyDocumentStage as DocumentStage,
-  LegacyLoadCase as DocumentLoadCase,
-  LegacyLoadCombination as DocumentLoadCombination,
-  LegacyLoadFactor as LoadFactor,
   LineLoad,
   Load,
   LoadCase,
-  LoadCombination,
   LoadEntry,
   LoadPattern,
-  LoadPatternRef,
   MaterialDef,
   MemberEnd,
   NodalLoad,
@@ -103,21 +102,12 @@ export type DerivationSource = StructModel & {
 }
 
 /**
- * 派生入口实际消费的**投影后**形状（P2 删除）。
+ * 派生入口实际消费的文档形状（v4，ADR-0024 §1）。
  *
- * v4 的 `loadCases` / `loadCombinations` / `analysisConfig` 在派生入口被
- * `projectDocumentToLegacy` 换成 v3 形状；`documentStages` 由
- * `staged-construction` 工况的 `spec.stages` 还原（v4 文档里没有这个字段）。
+ * 派生**不再**把 v4 投影回 v3：每条工况自带类型 / 专属参数 / 初始条件，
+ * 派生直接把这些字段搬进 IR 的 `AnalysisCase`（见 {@link deriveLoadCases}）。
  */
-type LegacyDerivationSource = Omit<
-  DerivationSource,
-  'loadCases' | 'loadCombinations' | 'analysisConfig'
-> & {
-  readonly loadCases: readonly DocumentLoadCase[]
-  readonly loadCombinations: readonly DocumentLoadCombination[]
-  readonly analysisConfig: AnalysisConfig
-  readonly documentStages?: readonly DocumentStage[]
-}
+type DerivationDocument = DerivationSource
 
 /**
  * 派生规则：工程模型 → 分析模型 IR 的映射。
@@ -1690,8 +1680,8 @@ export interface DerivationResult {
  * 约定的三个派生字段；`model` 是该阶段的完整子 IR。
  */
 export interface DerivedStage {
-  /** 文档层的阶段定义（按值引用，不复制构件 / 荷载）。 */
-  readonly stage: DocumentStage
+  /** 文档层的阶段计划（按值引用，不复制构件 / 荷载）。 */
+  readonly stage: StagedPlanStep
   /** 阶段名；**同时是**子 IR 的增量工况名，并进 `hashStagedAnalysis`。 */
   readonly name: string
   /** 本阶段**新增激活**的构件 id（文档 id，供界面与报告使用）。 */
@@ -2900,30 +2890,33 @@ function assertReferencedPatternKindsDerivable(
 ): void {
   // 先收集"样式 id → 引用它的工况名"：错误消息必须点名用户该去改哪条工况，
   // 而且多个工况引用同一样式时要一次列全，不让用户修一个再撞下一个。
-  const referencingCaseNames = new Map<number, string[]>()
+  const referencingCaseNames = new Map<string, string[]>()
   for (const loadCase of loadCases) {
     if (!isRecord(loadCase)) continue
-    const refs: unknown = loadCase['patterns']
+    // v4 工况按**样式名**引用（ADR-0024 §1）：样式名就是身份键，
+    // 不会出现 v3 那种"数字 id 被 String() 化"的引用错位。
+    const refs: unknown = loadCase['loads']
     if (!Array.isArray(refs)) continue
     const caseName: unknown = loadCase['name']
     const caseLabel =
       typeof caseName === 'string' && caseName.length > 0 ? caseName : '未命名工况'
     for (const ref of refs) {
       if (!isRecord(ref)) continue
-      const patternId: unknown = ref['patternId']
-      if (typeof patternId !== 'number' || !Number.isInteger(patternId)) continue
-      const names = referencingCaseNames.get(patternId)
-      if (names === undefined) referencingCaseNames.set(patternId, [caseLabel])
+      const patternName: unknown = ref['pattern']
+      if (typeof patternName !== 'string' || patternName.length === 0) continue
+      const names = referencingCaseNames.get(patternName)
+      if (names === undefined) referencingCaseNames.set(patternName, [caseLabel])
       else names.push(caseLabel)
     }
   }
 
   for (const pattern of patterns) {
     if (!isRecord(pattern)) continue
-    const id: unknown = pattern['id']
-    if (typeof id !== 'number') continue
-    const referencingCases = referencingCaseNames.get(id)
+    const patternName: unknown = pattern['name']
+    if (typeof patternName !== 'string') continue
+    const referencingCases = referencingCaseNames.get(patternName)
     if (referencingCases === undefined) continue
+    const id: unknown = pattern['id']
     const kind: unknown = pattern['kind']
     if (!isNotImplementedPatternKind(kind)) continue
     const reason = NOT_DERIVABLE_PATTERN_KIND_REASONS[kind]
@@ -4223,12 +4216,13 @@ function planLoadOnlySplits(
   members: ReadonlyMap<number, StructMember>,
   tolerance: number,
 ): ReadonlyMap<number, readonly number[]> {
-  const patternById = new Map<number, LoadPattern>()
+  // v4 按样式名引用：先建 name → pattern（重名由文档校验报，首个生效与 indexPatterns 一致）。
+  const patternByName = new Map<string, LoadPattern>()
   for (const pattern of patterns) {
     if (!isRecord(pattern)) continue
-    const id: unknown = pattern['id']
-    if (typeof id !== 'number' || patternById.has(id)) continue
-    patternById.set(id, pattern)
+    const name: unknown = pattern['name']
+    if (typeof name !== 'string' || patternByName.has(name)) continue
+    patternByName.set(name, pattern)
   }
   /** 构件 id → 折点参数（收集阶段未排序、未去重）。 */
   const collected = new Map<number, number[]>()
@@ -4237,13 +4231,13 @@ function planLoadOnlySplits(
 
   for (const loadCase of loadCases) {
     if (!isRecord(loadCase)) continue
-    const refs: unknown = loadCase['patterns']
+    const refs: unknown = loadCase['loads']
     if (!Array.isArray(refs)) continue
     for (const ref of refs) {
       if (!isRecord(ref)) continue
-      const patternId: unknown = ref['patternId']
-      if (typeof patternId !== 'number') continue
-      const pattern = patternById.get(patternId)
+      const patternName: unknown = ref['pattern']
+      if (typeof patternName !== 'string') continue
+      const pattern = patternByName.get(patternName)
       if (pattern === undefined) continue
       const loads: unknown = pattern.loads
       if (!Array.isArray(loads)) continue
@@ -4585,13 +4579,28 @@ function appendLoadOnlySurfaceLoad(
   }
 }
 
-/** 派生出的工况集合，以及组合需要的 `caseId → 工况名` 映射。 */
+/** 派生出的工况集合。 */
 interface DerivedLoadCases {
-  readonly cases: readonly LoadCase[]
-  /** 工况 id → 工况名（IR 的组合按**工况名**索引）。 */
-  readonly nameById: ReadonlyMap<number, string>
+  readonly cases: readonly AnalysisCase[]
   /** 工况名 → 贡献自重的样式说明（只含最终 gravity ≠ 0 的工况）。 */
   readonly gravityPatternsByCase: ReadonlyMap<string, readonly string[]>
+}
+
+/**
+ * 把**解析后的荷载**与文档工况的身份（`type` / `spec` / `continuesFrom`）合成 IR 工况。
+ *
+ * 为什么要一个工厂函数：`AnalysisCase` 是判别联合（`type` 与 `spec` 成对），
+ * 而这里把"身份"与"荷载"分开构造再合并——TS 无法跨两个变量保持相关性。
+ * 断言说明：两个字段取自**同一条** `AnalysisCase`（判别联合的同一分支），
+ * 合并后仍然是那一分支；不在这里做任何类型转换以外的语义改写。
+ */
+function withCaseIdentity(payload: LoadCase, source: AnalysisCase): AnalysisCase {
+  return {
+    ...payload,
+    type: source.type,
+    spec: source.spec,
+    ...(source.continuesFrom === undefined ? {} : { continuesFrom: source.continuesFrom }),
+  } as AnalysisCase
 }
 
 /**
@@ -4618,9 +4627,21 @@ interface DerivedLoadCases {
  * **全局方向线荷载仍然显式失败**：它需要单元局部轴（见 {@link LOCAL_LOAD_COMPONENT}），
  * 而派生层拿不到适配层的轴约定。静默丢弃任何一条都会得到"看起来正常、实际偏小"的结果。
  *
- * **时程荷载**（`loadCase.timeSeries`）原样转写进 IR 的同名字段（见
+ * **时程荷载**（`time-history` 的 `spec.loads`）原样转写进 IR 的 `timeSeries`（见
  * {@link deriveTimeSeries}）：时程分析的荷载不走样式展开，它是直接作用在
- * 结点自由度上的时间函数。带 timeSeries 的工况允许 `patterns` 为空。
+ * 结点自由度上的时间函数。带时程序列的工况允许 `loads` 为空。
+ *
+ * ## 每工况自带类型与参数（ADR-0024 §1）
+ *
+ * v4 的每条工况有 `type` / `spec` / `continuesFrom`；派生把它们**原样**放进
+ * `AnalysisCase`，并只对"施加载荷"的类型展开 `loads`：
+ *  - `linear-static` / `nonlinear-static`：必须引用至少一个样式；
+ *  - `time-history`：外载来自 `spec.loads`（时间序列），样式引用可选；
+ *  - `modal` / `buckling` / `response-spectrum` / `staged-construction`：不施加
+ *    静力荷载，`loads` 为空（阶段荷载在 `spec.stages` 里，由阶段派生展开）；
+ *  - 未实现的类型（`moving-load` / `steady-state` / `psd` / `hyperstatic`）：
+ *    派生仍产出这条工况（否则编排层无法报 `could-not-start` + 原因），
+ *    `loads` 为空。
  */
 function deriveLoadCases(
   input: readonly DocumentLoadCase[],
@@ -4641,8 +4662,14 @@ function deriveLoadCases(
   // 与入口调用同一个函数，口径不会分叉。
   assertReferencedPatternKindsDerivable(input, patterns)
   const patternById = indexPatterns(patterns)
-  const cases: LoadCase[] = []
-  const nameById = new Map<number, string>()
+  const patternIdByName = new Map<string, number>()
+  for (const pattern of patterns) {
+    const id: unknown = pattern.id
+    const patternName: unknown = pattern.name
+    if (typeof id !== 'number' || typeof patternName !== 'string') continue
+    if (!patternIdByName.has(patternName)) patternIdByName.set(patternName, id)
+  }
+  const cases: AnalysisCase[] = []
   const gravityPatternsByCase = new Map<string, readonly string[]>()
   const seenNames = new Set<string>()
 
@@ -4667,37 +4694,74 @@ function deriveLoadCases(
     }
     seenNames.add(name)
 
-    const caseId: unknown = loadCase.id
-    if (typeof caseId !== 'number' || !Number.isInteger(caseId) || caseId <= 0) {
+    // ── 类型与专属参数（ADR-0024 §1）──────────────────────────────
+    // 派生是公开入口：运行时可能是手改 JSON。类型 / spec 必须在这里再挡一次，
+    // 而且错误要点名"哪条工况的哪个字段"，不能等求解器抛一条无上下文的错。
+    const type: unknown = loadCase.type
+    if (!isCaseType(type)) {
       throw new Error(
-        `document-malformed: 荷载工况 ${name} 的 id ${describeValue(caseId)} 不是正整数；` +
-          '组合按 caseId 引用工况，非法 id 会让引用无法解析。',
+        `case-type-unknown: 荷载工况 ${JSON.stringify(name)} 的类型 ${describeValue(type)} 不被本程序识别；` +
+          '可用类型：linear-static / nonlinear-static / staged-construction / modal / ' +
+          'response-spectrum / buckling / time-history。请修正 type（不做"缺省按线性静力"猜测）。',
       )
     }
-    if (nameById.has(caseId)) {
+    const spec: unknown = loadCase['spec']
+    if (!isRecord(spec)) {
       throw new Error(
-        `loadcase-duplicate: 荷载工况 id ${caseId} 重复（${JSON.stringify(nameById.get(caseId))} 与 ` +
-          `${JSON.stringify(name)}）；组合按 id 绑定工况，重复 id 会让组合指向不确定的一条。`,
+        `case-spec-missing: 荷载工况 ${JSON.stringify(name)} 缺少 spec（类型专属参数）；` +
+          `type=${type} 要求给出对应的 spec 对象（判别式 spec.type 必须等于 ${type}）。`,
       )
+    }
+    const specType: unknown = spec['type']
+    if (specType !== type) {
+      throw new Error(
+        `case-spec-type-mismatch: 荷载工况 ${JSON.stringify(name)} 的 type=${type} 与 ` +
+          `spec.type=${describeValue(specType)} 不一致；两个字段分开写是为了让工况类型在顶层可见，` +
+          '不一致时会把错误的参数块当成本工况的参数。请改成一致。',
+      )
+    }
+    // 断言说明：`type` / `spec.type` 已确认是同一个已知 `CaseType`，文档校验器
+    // （及上面的守卫）保证 spec 是该类型的判别联合；这里只把判别结果交给 IR。
+    const analysisCase = loadCase as unknown as AnalysisCase
+
+    // 反应谱的具名谱函数需要注册表（ADR-0024 §1 注）；注册表不在本期。
+    // 派生期显式拒绝，而不是让 IR 里留一个"引用了一个谁也解析不了的名字"的谱：
+    // 那会让求解器只能用空谱 / 猜测算，结果看起来完整却无据。
+    if (type === 'response-spectrum') {
+      const spectrum: unknown = spec['spectrum']
+      if (isRecord(spectrum) && spectrum['kind'] === 'reference') {
+        throw new Error(
+          `spectrum-reference-not-implemented: 反应谱工况 ${JSON.stringify(name)} 引用具名谱函数 ` +
+            `${describeValue(spectrum['name'])}；谱函数注册表尚未落地（P2 之后）。` +
+            '请把谱数据内联成 `spectrum: { kind: \'inline\', points, valueKind }` 后重新派生。',
+        )
+      }
     }
 
-    // 时程荷载先解析：它决定"patterns 为空"是不是错误。
-    const timeSeries = deriveTimeSeries(loadCase, name, nodeCoords, dofs)
-    // `patterns` 在类型上是必填；运行时缺省/为空都意味着"这条工况没有任何荷载"，
-    // 必须显式失败——空工况的位移与内力全为零，却会以"已求解"的身份进结果。
-    // 例外：工况给了 timeSeries 时，外载来自时间序列，patterns 允许为空（缺省也按空处理）。
+    // 时程荷载先解析：它决定"loads 为空"是不是错误。
+    const timeSeries = deriveTimeSeries(analysisCase, name, nodeCoords, dofs)
+
+    // 施加载荷的类型：没有荷载的工况算出来是零，却会以"已求解"的身份进结果。
+    // 例外：时程外载来自 spec.loads（允许不带静态样式）；模态 / 屈曲 / 反应谱 /
+    // 施工阶段本来就不施加静力荷载（荷载在 spec.stages 或谱数据里）。
+    const appliesStaticLoads = type === 'linear-static' || type === 'nonlinear-static'
+    const rawRefs: unknown = loadCase.loads
     const refs =
-      loadCase.patterns === undefined && timeSeries !== undefined
+      rawRefs === undefined
         ? []
-        : requireCollection<LoadPatternRef>(
-            loadCase.patterns,
-            `loadCases[${String(caseId)}].patterns`,
-          )
-    if (refs.length === 0 && timeSeries === undefined) {
+        : requireCollection<CaseLoadRef>(rawRefs, `荷载工况 ${JSON.stringify(name)} 的 loads`)
+    if (appliesStaticLoads && refs.length === 0) {
       throw new Error(
-        `case-patterns-empty: 荷载工况 ${name} 没有引用任何荷载样式（patterns 为空）也没有时间序列荷载；` +
+        `case-loads-empty: 荷载工况 ${JSON.stringify(name)}（${type}）没有引用任何荷载样式（loads 为空）；` +
           '空工况算出来是零，却会以"已求解"的身份出现在结果里。' +
-          '请补上样式引用、给出 timeSeries，或删除该工况。',
+          '请补上样式引用、或删除该工况。',
+      )
+    }
+    if (type === 'time-history' && refs.length === 0 && timeSeries === undefined) {
+      throw new Error(
+        `case-loads-empty: 时程工况 ${JSON.stringify(name)} 既没有静态样式引用（loads）也没有 ` +
+          '时间序列荷载（spec.loads）；没有外载就只是自由振动。' +
+          '请给出至少一条 { node, dof, kind, a } 时程荷载。',
       )
     }
 
@@ -4726,18 +4790,25 @@ function deriveLoadCases(
           `document-malformed: 荷载工况 ${name} 的样式引用不是对象（实际 ${describeValue(ref)}）。`,
         )
       }
-      const patternId: unknown = ref.patternId
-      if (typeof patternId !== 'number' || !Number.isInteger(patternId)) {
+      // v4 按**样式名**引用（ADR-0024 §1）：名字是身份键，改名/重排不会让引用
+      // 静默指向另一条样式，这正是 v3 用数字 id 时最容易出错的地方。
+      const patternName: unknown = ref.pattern
+      if (typeof patternName !== 'string' || patternName.length === 0) {
         throw new Error(
-          `case-pattern-missing: 荷载工况 ${name} 引用了非整数样式 id ${describeValue(patternId)}；` +
-            '请给出文档里已有荷载样式的编号。',
+          `case-pattern-missing: 荷载工况 ${JSON.stringify(name)} 的样式引用缺少非空字符串 pattern ` +
+            `（实际 ${describeValue(patternName)}）；请给出文档里已有荷载样式的名字。`,
         )
       }
-      const pattern = patternById.get(patternId)
-      if (pattern === undefined) {
+      const patternId = patternIdByName.get(patternName)
+      const pattern = patternId === undefined ? undefined : patternById.get(patternId)
+      if (pattern === undefined || patternId === undefined) {
+        const available = patterns
+          .map((candidate) => JSON.stringify(candidate.name))
+          .join('、')
         throw new Error(
-          `case-pattern-missing: 荷载工况 ${name} 引用了不存在的荷载样式 id ${patternId}；` +
-            '工况按 id 绑定样式，样式被删掉后工况必须同步修正，否则这项引用会被静默忽略。',
+          `case-pattern-missing: 荷载工况 ${JSON.stringify(name)} 引用了不存在的荷载样式 ` +
+            `${JSON.stringify(patternName)}；工况按名字绑定样式，样式被删掉/改名后工况必须同步修正。` +
+            `现有样式：${available || '（空）'}。`,
         )
       }
 
@@ -4933,7 +5004,7 @@ function deriveLoadCases(
     // 都会在这里被发现，而且消息里能看到各自的样式名。
     assertNoNodalConflicts(groups, name)
 
-    cases.push({
+    const payload: LoadCase = {
       name,
       forces,
       elementLoads,
@@ -4946,12 +5017,12 @@ function deriveLoadCases(
       // gravity 为 0 时不写这个键：IR 的"没有自重"就是缺省，
       // 造一个 0 出来只会让零贡献的工况看起来也启用了自重。
       ...(gravityTotal === 0 ? {} : { gravity: gravityTotal }),
-    })
-    nameById.set(caseId, name)
+    }
+    cases.push(withCaseIdentity(payload, analysisCase))
     if (gravityTotal !== 0) gravityPatternsByCase.set(name, gravitySources)
   }
 
-  return { cases, nameById, gravityPatternsByCase }
+  return { cases, gravityPatternsByCase }
 }
 
 /**
@@ -4969,14 +5040,16 @@ function deriveLoadCases(
  * 同义（时程分析会因整份模型没有可跑的时间序列而显式失败，而不是静默算 0）。
  */
 function deriveTimeSeries(
-  loadCase: DocumentLoadCase,
+  loadCase: AnalysisCase,
   caseName: string,
   nodeCoords: NodeCoordinateMap,
   dofs: number,
 ): readonly TimeSeriesLoad[] | undefined {
-  // 文档类型标了 `readonly DocumentTimeSeriesLoad[]`，但文档来自磁盘 / 手改 JSON，
-  // 运行时形状不受 TS 约束，所以按 unknown 逐项检查。
-  const raw: unknown = loadCase.timeSeries
+  // 时程外载在 v4 的 `spec.loads`（ADR-0024 §1），不是工况顶层的 `timeSeries`。
+  // 只有 time-history 工况带它；其它类型即使给了 `spec.loads`（判别联合不允许）
+  // 也不会被读成时程荷载。
+  const raw: unknown =
+    loadCase.type === 'time-history' ? loadCase.spec.loads : undefined
   if (raw === undefined) return undefined
   if (!Array.isArray(raw)) {
     throw new Error(
@@ -5073,10 +5146,11 @@ function deriveTimeSeries(
  */
 function deriveCombinations(
   input: readonly DocumentLoadCombination[],
-  nameById: ReadonlyMap<number, string>,
-): readonly LoadCombination[] {
-  const combinations: LoadCombination[] = []
+  cases: readonly AnalysisCase[],
+): readonly DocumentLoadCombination[] {
+  const combinations: DocumentLoadCombination[] = []
   const seenNames = new Set<string>()
+  const caseNames = new Set(cases.map((loadCase) => loadCase.name))
 
   for (const [index, combination] of input.entries()) {
     if (!isRecord(combination)) {
@@ -5098,66 +5172,80 @@ function deriveCombinations(
     }
     seenNames.add(name)
 
-    const factors = requireCollection<LoadFactor>(
-      combination.factors,
-      `loadCombinations[${index}].factors`,
-    )
+    // 组合的 `kind` 是**求解语义**（ADR-0024 §4），不是展示分类：
+    // 它决定结果怎么合成（线性叠加 / 包络 / 绝对值叠加 / SRSS），必须显式给。
+    const kind: unknown = combination['kind']
+    if (!isCombinationKind(kind)) {
+      throw new Error(
+        `combination-kind-invalid: 荷载组合 ${JSON.stringify(name)} 的 kind ${describeValue(kind)} 不被识别；` +
+          '可用值：linear-add（线性叠加）/ envelope（包络）/ absolute-add（绝对值叠加）/ srss（仅模态 / 反应谱）。' +
+          '组合方式决定数值怎么合成，不能缺省成某一种。',
+      )
+    }
+
+    const rawFactors: unknown = combination.factors
+    if (!isRecord(rawFactors)) {
+      throw new Error(
+        `document-malformed: 荷载组合 ${name} 的 factors 必须是「工况名 → 系数」对象` +
+          `（实际 ${describeValue(rawFactors)}）。`,
+      )
+    }
+    const factors: [string, number][] = []
+    for (const [caseName, rawFactor] of Object.entries(rawFactors)) {
+      if (!caseNames.has(caseName)) {
+        const available = cases.map((loadCase) => JSON.stringify(loadCase.name)).join('、')
+        throw new Error(
+          `combination-case-missing: 荷载组合 ${JSON.stringify(name)} 引用了不存在的荷载工况 ` +
+            `${JSON.stringify(caseName)}；组合系数按工况名绑定，工况被删掉/改名后组合必须同步修正。` +
+            `现有工况：${available || '（空）'}。`,
+        )
+      }
+      if (typeof rawFactor !== 'number' || !Number.isFinite(rawFactor)) {
+        throw new Error(
+          `combination-factor-invalid: 荷载组合 ${name} 对工况 ${caseName} 的系数 ` +
+            `${describeValue(rawFactor)} 不是有限数值；NaN 会让整条组合结果失效。`,
+        )
+      }
+      if (rawFactor === 0) {
+        throw new Error(
+          `combination-factor-invalid: 荷载组合 ${name} 对工况 ${caseName} 的系数是 0；` +
+            '0 系数等于该项不参与组合，会让组合静默少算一项。不参与请从 factors 里删掉。',
+        )
+      }
+      factors.push([caseName, rawFactor])
+    }
     if (factors.length === 0) {
       throw new Error(
         `combination-factors-empty: 荷载组合 ${name} 没有任何分项（factors 为空）；` +
-          'IR 的组合至少要有一个工况系数，空组合在求解时不会产出结果、从结果里静默消失。' +
-          '请补上参与组合的工况与系数，或删除该组合。',
+          '空组合在求解时不会产出结果、从结果里静默消失。请补上参与组合的工况与系数，或删除该组合。',
       )
-    }
-    const seenCaseIds = new Set<number>()
-    const pairs: [string, number][] = []
-
-    for (const factor of factors) {
-      if (!isRecord(factor)) {
-        throw new Error(
-          `document-malformed: 荷载组合 ${name} 里有一条分项不是对象（实际 ${describeValue(factor)}）。`,
-        )
-      }
-      const caseId: unknown = factor.caseId
-      const value: unknown = factor.factor
-      if (typeof caseId !== 'number' || !Number.isInteger(caseId)) {
-        throw new Error(
-          `combination-case-missing: 荷载组合 ${name} 引用了非整数工况 id ${describeValue(caseId)}；` +
-            '组合系数按 caseId 绑定，请给出文档里已有工况的编号。',
-        )
-      }
-      const caseName = nameById.get(caseId)
-      if (caseName === undefined) {
-        throw new Error(
-          `combination-case-missing: 荷载组合 ${name} 引用了不存在的荷载工况 id ${caseId}；` +
-            '组合系数按 caseId 绑定，工况被删掉后组合必须同步修正，否则这一项会被静默忽略。',
-        )
-      }
-      if (typeof value !== 'number' || !Number.isFinite(value)) {
-        throw new Error(
-          `combination-factor-invalid: 荷载组合 ${name} 对工况 ${caseName}（id ${caseId}）的系数 ` +
-            `${describeValue(value)} 不是有限数值；NaN 会让整条组合结果失效。`,
-        )
-      }
-      if (seenCaseIds.has(caseId)) {
-        throw new Error(
-          `combination-factor-duplicate: 荷载组合 ${name} 对工况 ${caseName}（id ${caseId}）重复给出系数；` +
-            'IR 的组合按工况名索引，后一条会静默覆盖前一条。请只保留一条。',
-        )
-      }
-      seenCaseIds.add(caseId)
-      pairs.push([caseName, value])
     }
 
     // Object.fromEntries 用 DefineOwnProperty 写入，工况名恰好是 `__proto__` 时
     // 也不会改到原型链；普通对象字面量赋值做不到这一点。
-    combinations.push({ name, factors: Object.fromEntries(pairs) })
+    combinations.push({ name, kind, factors: Object.fromEntries(factors) })
   }
 
   return combinations
+
 }
 
 /* ───────────────────── 施工阶段子模型（ADR-0022 §二） ───────────────────── */
+
+/**
+ * 一个施工阶段的**派生用**计划步。
+ *
+ * 来自 v4 `staged-construction` 工况的 `spec.stages`（ADR-0024 §1）：v4 阶段没有
+ * 实体 id，这里按数组顺序发一个**合成 id**（1..n），只用于阶段结果与树节点身份。
+ * 合成 id 不写入文档、不参与阶段哈希（`hashStagedAnalysis` 只哈希名字 + 子模型）。
+ */
+interface StagedPlanStep {
+  readonly id: number
+  readonly name: string
+  readonly activates: readonly number[]
+  readonly deactivates?: readonly number[]
+  readonly loads: readonly CaseLoadRef[]
+}
 
 /**
  * 构造阶段子模型需要的派生上下文。
@@ -5168,7 +5256,7 @@ function deriveCombinations(
  * 两份实现迟早会在结点合并、虚面导荷、温度 α 缺省链上分叉。
  */
 interface StageBuildContext {
-  readonly stages: readonly DocumentStage[]
+  readonly stages: readonly StagedPlanStep[]
   /** 完整一次性模型（所有构件 / 单元 / 支座 / 使用阶段工况 / 组合）。 */
   readonly analysis: AnalysisModel
   readonly dofs: number
@@ -5188,6 +5276,100 @@ interface StageBuildContext {
   readonly supports: readonly Support[]
   /** 派生警告收集器（阶段自重的空操作警告追加到这里）。 */
   readonly warnings: DerivationWarning[]
+}
+
+/**
+ * 从 v4 文档取出**施工阶段计划**（`staged-construction` 工况的 `spec.stages`）。
+ *
+ * ## 为什么阶段计划不直接进 IR 的工况表
+ *
+ * 阶段是**一条工况内部的步骤**（ADR-0024 §1："施工阶段被重构为一类工况"），
+ * 不是并列的工况：每个阶段是同一套结点 / 单元上的增量荷载 + 激活集，
+ * 由 `DerivedStage` 承载（ADR-0022 §二）。所以 IR 的 `AnalysisCase` 只保留
+ * `type` / `spec`，阶段子模型由 `buildStagedModels` 单独产出。
+ *
+ * 合成阶段 id（1..n）只用于阶段结果与树节点身份；不写入文档、不进阶段哈希
+ * （{@link hashStagedAnalysis} 只哈希名字 + 子模型）。
+ *
+ * 多条 `staged-construction` 工况当前**显式拒绝**：一次求解只有一个阶段序列
+ * 能对应"阶段末状态"这一缓存槽，静默取第一条会让另一条的阶段结果无处安放。
+ */
+function stagedPlanSteps(
+  input: readonly DocumentLoadCase[],
+): readonly StagedPlanStep[] | undefined {
+  const stagedCases = input.filter(
+    (loadCase): loadCase is Extract<DocumentLoadCase, { type: 'staged-construction' }> =>
+      isRecord(loadCase) && loadCase.type === 'staged-construction',
+  )
+  if (stagedCases.length === 0) return undefined
+  if (stagedCases.length > 1) {
+    const names = stagedCases.map((loadCase) => JSON.stringify(loadCase.name)).join('、')
+    throw new Error(
+      `staged-multiple-cases: 文档有 ${stagedCases.length} 条施工阶段工况（${names}）；` +
+        '一次阶段化运行只能对应一条阶段序列（阶段末状态是唯一的缓存槽）。' +
+        '请只保留一条 staged-construction 工况，或分成多份文档。',
+    )
+  }
+  const stagedCase = stagedCases[0]
+  if (stagedCase === undefined) return undefined
+  const rawStages: unknown = stagedCase.spec.stages
+  if (!Array.isArray(rawStages)) {
+    throw new Error(
+      `document-malformed: 施工阶段工况 ${JSON.stringify(stagedCase.name)} 的 spec.stages 必须是数组` +
+        `（实际 ${describeValue(rawStages)}）；已拒绝派生，避免把坏数据当成"不分阶段"后按一次性分析算。`,
+    )
+  }
+  if (rawStages.length === 0) {
+    throw new Error(
+      `staged-empty: 施工阶段工况 ${JSON.stringify(stagedCase.name)} 的 spec.stages 为空；` +
+        '没有阶段的阶段化运行没有语义，派生不会把它当成"0 个阶段"继续。',
+    )
+  }
+  const steps: StagedPlanStep[] = []
+  for (const [index, raw] of rawStages.entries()) {
+    if (!isRecord(raw)) {
+      throw new Error(
+        `document-malformed: 施工阶段工况 ${JSON.stringify(stagedCase.name)} 的 spec.stages[${index}] ` +
+          `必须是阶段对象（实际 ${describeValue(raw)}）。`,
+      )
+    }
+    const name: unknown = raw['name']
+    if (typeof name !== 'string' || name.length === 0) {
+      throw new Error(
+        `stage-name-empty: 施工阶段工况 ${JSON.stringify(stagedCase.name)} 的 spec.stages[${index}].name ` +
+          '必须是非空字符串；阶段名是阶段结果的键（也是阶段增量工况名）。',
+      )
+    }
+    const activates: unknown = raw['activates']
+    if (activates !== undefined && !Array.isArray(activates)) {
+      throw new Error(
+        `document-malformed: 施工阶段 ${JSON.stringify(name)} 的 activates 必须是构件 id 数组` +
+          `（实际 ${describeValue(activates)}）。`,
+      )
+    }
+    const deactivates: unknown = raw['deactivates']
+    if (deactivates !== undefined && !Array.isArray(deactivates)) {
+      throw new Error(
+        `document-malformed: 施工阶段 ${JSON.stringify(name)} 的 deactivates 必须是构件 id 数组` +
+          `（实际 ${describeValue(deactivates)}）。`,
+      )
+    }
+    const loads: unknown = raw['loads']
+    if (loads !== undefined && !Array.isArray(loads)) {
+      throw new Error(
+        `document-malformed: 施工阶段 ${JSON.stringify(name)} 的 loads 必须是样式引用数组` +
+          `（实际 ${describeValue(loads)}）。`,
+      )
+    }
+    steps.push({
+      id: index + 1,
+      name,
+      activates: (activates ?? []) as readonly number[],
+      ...(deactivates === undefined ? {} : { deactivates: deactivates as readonly number[] }),
+      loads: (loads ?? []) as readonly CaseLoadRef[],
+    })
+  }
+  return steps
 }
 
 /**
@@ -5361,16 +5543,25 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
           `document-malformed: ${stageLabel} 的 loads 里有一条不是对象（实际 ${describeValue(rawRef)}）。`,
         )
       }
-      const rawPatternId: unknown = rawRef['patternId']
-      if (
-        typeof rawPatternId !== 'number' ||
-        !Number.isInteger(rawPatternId) ||
-        rawPatternId <= 0
-      ) {
+      // v4 阶段按**样式名**引用（与工况同一套身份键，ADR-0024 §1）。
+      const rawPatternName: unknown = rawRef['pattern']
+      if (typeof rawPatternName !== 'string' || rawPatternName.length === 0) {
         throw new Error(
-          `stage-pattern-missing: ${stageLabel} 的样式引用 patternId=${describeValue(rawPatternId)} 不是正整数。`,
+          `stage-pattern-missing: ${stageLabel} 的样式引用缺少非空字符串 pattern ` +
+            `（实际 ${describeValue(rawPatternName)}）；请给出文档里已有荷载样式的名字。`,
         )
       }
+      const patternByName = new Map<string, number>()
+      for (const [patternId, pattern] of patternById) patternByName.set(pattern.name, patternId)
+      const resolvedId = patternByName.get(rawPatternName)
+      if (resolvedId === undefined) {
+        const available = [...patternByName.keys()].map((name) => JSON.stringify(name)).join('、')
+        throw new Error(
+          `stage-pattern-missing: ${stageLabel} 引用了不存在的荷载样式 ${JSON.stringify(rawPatternName)}；` +
+            `现有样式：${available || '（空）'}。阶段按名字绑定样式，悬空引用会被静默忽略、少算一片荷载。`,
+        )
+      }
+      const rawPatternId: number = resolvedId
       if (stagePatternIds.has(rawPatternId)) {
         throw new Error(
           `stage-pattern-duplicate: ${stageLabel} 重复引用样式 ${rawPatternId}；同一批荷载会被静默相加。`,
@@ -5546,14 +5737,10 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
       restraints: (ctx.analysis.restraints ?? []).filter((restraint) =>
         activeNodes.has(restraint.node),
       ),
-      // 分析类型必须**随子模型一起**带出去（与完整模型同一条规则：linear 不写，
-      // 避免旧文档的哈希无谓失效）。这不是可选的元数据：阶段子模型里的单元类型
-      // 是按分析类型选的（nonlinear-static → 共旋 / 塑性铰单元），若子模型默认成
-      // linear，IR 校验会把共旋单元判成"线性分析里的共旋单元"而拒绝，
-      // 非线性阶段化根本走不到求解器。
-      ...(ctx.analysisType === 'linear' ? {} : { analysisType: ctx.analysisType }),
       // 阶段工况**不生成**时不写这个键（"没有荷载"就是缺省，与完整模型同口径）。
-      ...(stageCase === undefined ? {} : { loadCases: [stageCase] }),
+      // 工况自带类型（`linear-static`）：阶段子模型是一份完整、可独立求解的 IR，
+      // 不靠完整模型的模型级类型"暗示"它算什么。
+      ...(stageCase === undefined ? {} : { cases: [stageCase] }),
       // 阶段子模型**不含组合**（ADR-0022 §五：阶段分属不同刚度状态，加权没有物理意义）。
     }
 
@@ -5584,7 +5771,7 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
 function deriveStageLoadCase(
   ctx: StageBuildContext,
   args: {
-    readonly stage: DocumentStage
+    readonly stage: StagedPlanStep
     readonly stageName: string
     readonly stageLabel: string
     readonly stageMembers: readonly number[]
@@ -5592,13 +5779,16 @@ function deriveStageLoadCase(
     readonly activeElements: ReadonlySet<number>
     readonly newElementIds: readonly number[]
   },
-): LoadCase | undefined {
+): AnalysisCase | undefined {
   const { stage, stageLabel } = args
   if (stage.loads.length === 0) return undefined
+  // 阶段增量工况按 `linear-static` 展开：它只是一条荷载载体，真正的求解路径
+  // （线性逐阶段 / 非线性 solveStaged）由编排层按工序决定。
   const synthetic: DocumentLoadCase = {
-    id: stage.id,
     name: stage.name,
-    patterns: stage.loads,
+    type: 'linear-static',
+    loads: stage.loads,
+    spec: { type: 'linear-static' },
   }
   // deriveLoadCases 会校验样式种类（prestress / moving → 显式失败）。
   const { cases } = deriveLoadCases(
@@ -5647,7 +5837,7 @@ function deriveStageLoadCase(
   }
 
   const gravity = derived.gravity ?? 0
-  let result: LoadCase = derived
+  let result: AnalysisCase = derived
   if (gravity !== 0) {
     if (args.newElementIds.length === 0) {
       // 纯加载阶段的"自重"没有可作用的新增构件：自重是空操作。
@@ -5733,15 +5923,10 @@ export function deriveAnalysisModel(
   documentV4: DerivationSource,
   rules: DerivationRules = DEFAULT_RULES,
 ): DerivationResult {
-  // **P2 删除**：把 v4 文档投影回 v3 的派生形状（工况 id / patterns /
-  // 模型级 analysisType）。投影在表达不了 v4 语义时**显式失败**
-  // （多分析主体共存、续算链、阶段拆除、谱函数引用），不是静默近似。
-  //
-  // 先去掉三个被投影改写的字段再展开：这样不需要 `as` 断言——类型系统能证明
-  // `base` 不含 v4 的 `loadCases` / `loadCombinations` / `analysisConfig`。
-  const base: Omit<DerivationSource, 'loadCases' | 'loadCombinations' | 'analysisConfig'> =
-    documentV4
-  const model: LegacyDerivationSource = { ...base, ...projectDocumentToLegacy(documentV4) }
+  // ADR-0024 P2：**不再投影**。v4 文档的 `loadCases` / `loadCombinations` /
+  // `analysisConfig` 直接就是派生输入——每条工况自带类型与专属参数，
+  // 派生把它们原样搬进 IR 的 `AnalysisCase`（见 deriveLoadCases）。
+  const model: DerivationDocument = documentV4
   const dofs = resolveDofs(rules)
   const members = requireCollection<StructMember>(model.members, 'members')
   const sections =
@@ -5782,10 +5967,35 @@ export function deriveAnalysisModel(
   // 派生层不依赖文档校验：这是绕过 `StructModelStore.from()` 也拦得住的最后一道闸。
   assertReferencedPatternKindsDerivable(loadCasesInput, patterns)
 
-  // 分析类型必须在**选单元类型之前**确定：梁/柱在 nonlinear-static 下要换成共旋单元。
-  // 缺省 `linear`：文档层没有 analysisConfig（旧文档 / 最小模型）就是线性静力，
-  // 写进 IR 的规则见本函数末尾（linear 不写，避免所有旧文档的 inputHash 无谓失效）。
-  const declaredAnalysisType: AnalysisType = model.analysisConfig?.type ?? 'linear'
+  // 分析类型必须在**选单元类型之前**确定：梁/柱在 nonlinear-static / arc-length 下
+  // 要换成共旋单元（设铰的构件换成集中塑性铰单元）。
+  //
+  // v4 的类型是**逐工况**的，而当前 IR 只有一张单元表，所以派生必须声明
+  // "这套单元公式服务哪种分析"：有共旋类工况就派生共旋单元，否则派生线性单元。
+  // 一个模型同时含线性与共旋工况时，线性工况会因单元类型不匹配被 `solveCase`
+  // **显式拒绝**（"混合离散需要 P4 的按工况单元分派"），而不是静默用共旋单元
+  // 解一个线性题——那会给出不同的刚度却看起来正常。
+  const caseAnalysisTypes = new Set<AnalysisType>()
+  for (const loadCase of loadCasesInput) {
+    if (!isRecord(loadCase) || !isCaseType(loadCase.type)) continue
+    try {
+      // 断言说明：这里只读 `type` / `spec`；`caseAnalysisType` 是纯函数，
+      // 上游已确认 type 是已知 CaseType，spec 结构由文档校验与下面的派生兜底。
+      caseAnalysisTypes.add(caseAnalysisType(loadCase as unknown as AnalysisCase))
+    } catch {
+      // spec 畸形：派生会在 deriveLoadCases 里给出点名错误，这里不抢先失败。
+    }
+  }
+  const declaredAnalysisType: AnalysisType =
+    caseAnalysisTypes.has('nonlinear-static') || caseAnalysisTypes.has('arc-length')
+      ? caseAnalysisTypes.has('nonlinear-static')
+        ? 'nonlinear-static'
+        : 'arc-length'
+      : caseAnalysisTypes.has('p-delta')
+        ? 'p-delta'
+        : caseAnalysisTypes.has('pushover')
+          ? 'pushover'
+          : 'linear'
 
   const nodes: AnalysisNode[] = []
   const elements: AnalysisElement[] = []
@@ -6306,93 +6516,14 @@ export function deriveAnalysisModel(
     anchorContext,
     dofs,
   )
-  const { nameById, gravityPatternsByCase } = derivedCases
+  const { gravityPatternsByCase } = derivedCases
   assertSelfWeightMaterials(materialUse, derivedCases.cases, gravityPatternsByCase)
   let cases = derivedCases.cases
-  let combinations = deriveCombinations(combinationsInput, nameById)
+  let combinations = deriveCombinations(combinationsInput, cases)
 
-  // ── 屈曲参考工况 ───────────────────────────────────────────────
-  // IR 里**没有**"屈曲参考工况"字段：求解器入口是 `SolveOptions.caseName`
-  // （编排层按它构造子集），不是模型数据。所以把文档里的 `buckling.referenceCase`
-  // 表达为"只保留该工况的输入"——其它工况不参与屈曲求解，也不会让"多个工况却没
-  // 指定参考工况"退化成静默取第一条。
-  //
-  // 这个过滤必须发生在 IR 上（而不是只留在文档层）：参考工况换一条，屈曲因子就会
-  // 变，旧结果必须由 `inputHash` 判定为过期。过滤后的 IR 才是这次真正算的输入。
-  //
-  // 副作用：引用了被摘掉工况的荷载组合必须一并摘掉，否则 IR 校验会报
-  // `loadcase-missing`（组合引用了不存在的工况）。屈曲本来就不按组合叠加，
-  // 摘掉不会少算任何"屈曲结果"；仍保留在 IR 里的组合由编排层如实记入
-  // `skippedCombinations`。
-  const bucklingReferenceCase =
-    declaredAnalysisType === 'buckling'
-      ? bucklingReferenceCaseOf(model.analysisConfig)
-      : undefined
-  if (bucklingReferenceCase !== undefined) {
-    const keptCases = cases.filter((loadCase) => loadCase.name === bucklingReferenceCase)
-    if (keptCases.length === 0) {
-      const available = cases.map((loadCase) => JSON.stringify(loadCase.name))
-      throw new Error(
-        `buckling-reference-case-missing: 分析设置指定的屈曲参考工况 ` +
-          `${JSON.stringify(bucklingReferenceCase)} 不存在于文档的荷载工况里` +
-          (available.length === 0
-            ? '（文档没有任何荷载工况）。请先添加工况，或删除 analysisConfig.buckling.referenceCase。'
-            : `；现有工况：${available.join('、')}。请改成其中之一，或删除该设置。`),
-      )
-    }
-    cases = keptCases
-    combinations = combinations.filter((combination) =>
-      Object.keys(combination.factors).every((name) => name === bucklingReferenceCase),
-    )
-  }
-
-  // ── 分析类型 ──────────────────────────────────────────────────
-  // 必须写进 IR（而不是只留在文档层）：IR 是结果绑定的依据，分析类型会改变结果；
-  // 若 IR 不带它，把文档从 linear 改成 modal 后 inputHash 不变，旧静力结果
-  // 会被 `result()` 判为"仍然有效"——这就是要消灭的静默降级。
-  //
-  // 只有**非 linear** 才写进 IR：linear 就是缺省语义，写与不写对求解完全等价；
-  // 若把显式 linear 也写进去，所有既有文档的 inputHash 都会变、缓存全部失效，
-  // 却没有换来任何语义差异。关键性质仍然成立——linear ↔ modal/buckling 切换
-  // 必然改变 IR 与输入哈希，旧静力结果不会被误判为"没过期"。
-  const analysisType =
-    declaredAnalysisType === 'linear' ? undefined : declaredAnalysisType
-  // 模态数**从文档读**（`analysisConfig.modal.numModes` / `.buckling.numModes`）：
-  // 阶数决定提取哪些振型/屈曲模态，是求解输入的一部分；缺省才退回
-  // `DEFAULT_MODAL_COUNT`（旧文档 / 最小模型，逐位不变）。
-  // 时程积分参数**从文档读**（`analysisConfig.timeHistory`）：步长与步数决定结果，
-  // 文档没给就是显式失败，不再用"权宜缺省"顶替。阻尼来源见 `timeHistoryOptions`。
-  //
-  // nonlinear-static **不写** `analysisOptions.nonlinear`：三项都有 IR 契约里的
-  // 缺省值（`DEFAULT_NONLINEAR`），而文档层 `AnalysisConfig` 没有对应字段。
-  // 写一组等于缺省的显式值不会改变求解结果，只会让每个非线性文档的 IR 多出三个字段。
-  // 等文档层补上"载荷步数/迭代上限/容差"后，这里改为从文档读取。
-  //
-  // p-delta 同理，但更进一步：`pDeltaAnalysisOptions` 会把**等于缺省值的项
-  // 归一化掉**（省略与显式写 20 / 1e-6 得到同一份 IR），只有真正改过的参数才
-  // 进 IR。这与 nonlinear 的"缺省不进 IR"一致，保证"没特别要求"与"显式抄一遍
-  // 缺省值"不产生两个哈希——同一份物理模型不该因为写法不同而缓存失效。
-  //
-  // arc-length 与 p-delta 同一套归一化口径：四项都有 IR 缺省值
-  // （DEFAULT_ARCLENGTH：100 / 50 / 1e-8 / 0.1），只有真正改过的参数才进 IR。
-  //
-  // response-spectrum 从文档读谱数据与组合设置：谱是用户/规范插件给的**输入**，
-  // 不是平台内置的规范谱；换一条谱、改一个合成系数都必须改变 inputHash。
-  // `numModes` 写"请求阶数"（maxModes 优先），与 maxModes 同值，避免两个阶数来源。
-  const analysisOptions =
-    declaredAnalysisType === 'modal'
-      ? { numModes: modalCountOf(model.analysisConfig, 'modal') }
-      : declaredAnalysisType === 'buckling'
-        ? { numModes: modalCountOf(model.analysisConfig, 'buckling') }
-        : declaredAnalysisType === 'time-history'
-          ? { timeHistory: timeHistoryOptions(model.analysisConfig) }
-          : declaredAnalysisType === 'arc-length'
-            ? arcLengthAnalysisOptions(model.analysisConfig)
-            : declaredAnalysisType === 'p-delta'
-              ? pDeltaAnalysisOptions(model.analysisConfig)
-              : declaredAnalysisType === 'response-spectrum'
-                ? responseSpectrumAnalysisOptions(model.analysisConfig)
-                : undefined
+  // 屈曲参考工况现在由**屈曲工况自己的 spec.referenceCase** 表达（ADR-0024 §1），
+  // 不再需要"把其它工况从 IR 里摘掉"：参考工况是输入的一条显式引用，
+  // `solveCase` 直接按名字找它，找不到就显式失败（不会静默取第一条）。
 
   // ── 集中塑性铰与共旋单元混用：两套位移假定 ─────────────────────
   // `frame3d-plastic` 是**小位移**材料非线性（内核没有共旋 + 塑性铰的组合），
@@ -6439,10 +6570,10 @@ export function deriveAnalysisModel(
     nodes,
     elements,
     restraints,
-    loadCases: cases,
+    // 每条工况自带类型 / 专属参数 / 初始条件（ADR-0024 §1）。
+    cases,
+    // 组合原样保留 `kind`（ADR-0024 §4）：它是求解语义，不是展示分类。
     combinations,
-    ...(analysisType === undefined ? {} : { analysisType }),
-    ...(analysisOptions === undefined ? {} : { analysisOptions }),
   }
 
   // ── 施工阶段：完整模型之后，按阶段过滤出每阶段一份完整 IR ────────
@@ -6451,18 +6582,11 @@ export function deriveAnalysisModel(
   //
   // 缺省 / 空数组 = 不分阶段：`stages` 键根本不出现，派生结果与改造前逐位一致
   // （这是 T1 的硬门）。运行时的非数组按坏数据显式失败，不静默当成"没有阶段"。
-  const rawStages: unknown = model.documentStages
+  const stagedSteps = stagedPlanSteps(loadCasesInput)
   let stages: readonly DerivedStage[] | undefined
-  if (rawStages !== undefined) {
-    if (!Array.isArray(rawStages)) {
-      throw new Error(
-        `document-malformed: documentStages 必须是施工阶段数组（实际 ${describeValue(rawStages)}）；` +
-          '已拒绝派生，避免把坏数据当成"不分阶段"后按一次性分析算。',
-      )
-    }
-    if (rawStages.length > 0) {
+  if (stagedSteps !== undefined && stagedSteps.length > 0) {
       stages = buildStagedModels({
-        stages: rawStages as readonly DocumentStage[],
+        stages: stagedSteps,
         analysis,
         dofs,
         analysisType: declaredAnalysisType,
@@ -6481,7 +6605,6 @@ export function deriveAnalysisModel(
         supports,
         warnings,
       })
-    }
   }
 
   return {
@@ -6503,568 +6626,4 @@ export function deriveAnalysisModel(
  */
 export function isSupportedByDefaultRules(kind: MemberKind): boolean {
   return kind === 'beam' || kind === 'column' || isShellMemberKind(kind)
-}
-
-/**
- * 派生时程分析的积分参数：**从文档读取**，不再有代码里的"权宜缺省"。
- *
- * 步长与步数直接决定结果（精度 / 总时长），必须由文档显式给出；文档没给
- * （或给的是坏值）一律显式失败——"替你猜一组默认值"正是要消灭的静默降级。
- * 文档校验器也会报同一类问题，但派生层独立再挡一次（派生是公开入口）。
- *
- * 阻尼的取值顺序：
- *  1. `analysisConfig.timeHistory.rayleighMass / rayleighStiffness`：只要给了
- *     其中一个，就按"显式 Rayleigh 对"整体解读——缺的那个按 0（无该比例项）。
- *     这是时程分析的直接输入，优先级高于通用阻尼设置。
- *  2. 否则回落到 `damping.rayleigh = [α, β]`（通用阻尼设置），原样写进 IR。
- *  3. 只给了 `damping.ratio`（阻尼比 ζ）且非 0 且没有上两条 → **显式失败**：
- *     Rayleigh 系数要从 `ζ = α/(2ω) + βω/2` 反算，而 ω 要在派生之后由模态
- *     分析给出，派生阶段拿不到。静默按 0 阻尼算会得到一条"看起来正常、实际
- *     偏大"的位移历史，比报错危险得多。
- *  4. 都没给 → 无阻尼（IR 里不写 Rayleigh 键，缺省即 0）。
- */
-function timeHistoryOptions(
-  config: AnalysisConfig | undefined,
-): { dt: number; steps: number; rayleighMass?: number; rayleighStiffness?: number } {
-  // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束，按 unknown 逐项检查。
-  const settings: unknown = config?.timeHistory
-  if (!isRecord(settings)) {
-    throw new Error(
-      'analysis-time-history-missing: 分析类型是 time-history，但文档没有给出 ' +
-        'analysisConfig.timeHistory 积分参数（{ dt（s，> 0）, steps（≥ 1 的整数）, ' +
-        'rayleighMass?, rayleighStiffness? }）。时程分析必须显式给出步长与步数：' +
-        '没有它们就没有可执行的积分，派生不会替你猜一组默认值后继续算。',
-    )
-  }
-  const dt: unknown = settings['dt']
-  if (typeof dt !== 'number' || !Number.isFinite(dt) || dt <= 0) {
-    throw new Error(
-      `analysis-time-history-dt-invalid: analysisConfig.timeHistory.dt=${describeValue(dt)} 非法：` +
-        '必须是正的有限数（单位 s）。步长为 0 / 负数 / NaN 时积分没有定义。',
-    )
-  }
-  const steps: unknown = settings['steps']
-  if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1) {
-    throw new Error(
-      `analysis-time-history-steps-invalid: analysisConfig.timeHistory.steps=${describeValue(steps)} 非法：` +
-        '必须是 ≥ 1 的整数；步数决定总时长（dt × steps），0 / 小数 / NaN 会让时程长度失去意义。',
-    )
-  }
-
-  const massOverride: unknown = settings['rayleighMass']
-  const stiffnessOverride: unknown = settings['rayleighStiffness']
-  if (massOverride !== undefined || stiffnessOverride !== undefined) {
-    return {
-      dt,
-      steps,
-      rayleighMass: rayleighCoefficient(massOverride, 'rayleighMass'),
-      rayleighStiffness: rayleighCoefficient(stiffnessOverride, 'rayleighStiffness'),
-    }
-  }
-
-  const rayleigh = config?.damping?.rayleigh
-  if (rayleigh !== undefined) {
-    // `DampingSettings.rayleigh` 的类型是 `readonly [number, number]`，但文档来自
-    // JSON，运行时可能是短数组 / 非数字；这里逐项验，避免把 undefined 写进 IR
-    // 后被当成"没有阻尼"（那正是静默降级）。
-    const [mass, stiffness] = rayleigh
-    if (!Number.isFinite(mass) || !Number.isFinite(stiffness) || mass < 0 || stiffness < 0) {
-      throw new Error(
-        `分析设置 damping.rayleigh=[${String(mass)}, ${String(stiffness)}] 非法：` +
-          '必须是两个有限且 ≥ 0 的 Rayleigh 阻尼系数 [α, β]（C = αM + βK）。' +
-          '时程分析不会把非法系数当作"无阻尼"继续算。',
-      )
-    }
-    return { dt, steps, rayleighMass: mass, rayleighStiffness: stiffness }
-  }
-  const ratio = config?.damping?.ratio
-  if (ratio !== undefined && ratio !== 0) {
-    throw new Error(
-      `分析设置给了阻尼比 damping.ratio=${String(ratio)}，但时程分析需要 Rayleigh 系数：` +
-        'ζ → (α, β) 的换算依赖结构频率，派生阶段拿不到（ω 要由模态分析给出）。' +
-        '请改用 analysisConfig.timeHistory.rayleighMass / rayleighStiffness，' +
-        '或 damping.rayleigh = [α, β]（单位：α 为 1/s、β 为 s），' +
-        '或把 ratio 置 0 表示无阻尼；不会替你猜一个频率后按近似阻尼继续算。',
-    )
-  }
-  return { dt, steps }
-}
-
-/**
- * 读模态 / 屈曲阶数（`analysisConfig.modal.numModes` / `.buckling.numModes`）。
- *
- * 缺省（整个子对象省略）= 沿用 {@link DEFAULT_MODAL_COUNT}：旧文档与最小模型
- * 的 IR 逐位不变（不因为"没写阶数"产生第二个 inputHash）。
- *
- * 给了子对象却没给/写错 `numModes` 时**显式失败**，不静默退回缺省：
- * 用户以为自己设了 6 阶、实际按 10 阶算，是最难发现的一类静默降级。
- * 上限 {@link MAX_MODAL_COUNT} 与校验器同一常量（两处各写 200 必然漂移）。
- */
-function modalCountOf(
-  config: AnalysisConfig | undefined,
-  kind: 'modal' | 'buckling',
-): number {
-  const settings: unknown = config === undefined ? undefined : config[kind]
-  if (settings === undefined || settings === null) return DEFAULT_MODAL_COUNT
-  if (!isRecord(settings)) {
-    throw new Error(
-      `analysis-${kind}-invalid: analysisConfig.${kind}=${describeValue(settings)} 非法：` +
-        `必须是对象 { numModes: 1…${String(MAX_MODAL_COUNT)} 的整数` +
-        (kind === 'buckling' ? ', referenceCase? }' : ' }') +
-        '，或整个省略以使用缺省阶数。',
-    )
-  }
-  const rawModes: unknown = settings['numModes']
-  if (rawModes === undefined) {
-    throw new Error(
-      `analysis-${kind}-num-modes-missing: analysisConfig.${kind} 缺少 numModes；` +
-        `请给出 1…${String(MAX_MODAL_COUNT)} 的整数，或删除 analysisConfig.${kind} 以使用缺省阶数` +
-        `（${String(DEFAULT_MODAL_COUNT)} 阶）。`,
-    )
-  }
-  if (
-    typeof rawModes !== 'number' ||
-    !Number.isInteger(rawModes) ||
-    rawModes < 1 ||
-    rawModes > MAX_MODAL_COUNT
-  ) {
-    throw new Error(
-      `analysis-${kind}-num-modes-invalid: analysisConfig.${kind}.numModes=${describeValue(rawModes)} 非法：` +
-        `必须是 1…${String(MAX_MODAL_COUNT)} 的整数（0 / 负数 / 小数 / NaN / 过大都会让提取阶数无法定义）。`,
-    )
-  }
-  return rawModes
-}
-
-/**
- * 读屈曲参考工况名（`analysisConfig.buckling.referenceCase`）。
- *
- * 只做形状校验；"工况是否存在"由派生层按**实际派生出的荷载工况**判断
- * （文档校验器也查一遍，但派生是公开入口，不能假设一定过了校验器）。
- * 空字符串显式失败：它既不是"没指定"，也匹配不上任何工况。
- */
-function bucklingReferenceCaseOf(config: AnalysisConfig | undefined): string | undefined {
-  const settings: unknown = config === undefined ? undefined : config.buckling
-  if (settings === undefined || settings === null) return undefined
-  if (!isRecord(settings)) {
-    throw new Error(
-      `analysis-buckling-invalid: analysisConfig.buckling=${describeValue(settings)} 非法：` +
-        `必须是对象 { numModes: 1…${String(MAX_MODAL_COUNT)} 的整数, referenceCase?: 工况名 }。`,
-    )
-  }
-  const raw: unknown = settings['referenceCase']
-  if (raw === undefined) return undefined
-  if (typeof raw !== 'string' || raw === '') {
-    throw new Error(
-      `analysis-buckling-reference-case-invalid: analysisConfig.buckling.referenceCase=` +
-        `${describeValue(raw)} 非法：必须是非空的荷载工况名（留空请直接删除该字段，` +
-        '而不是写空字符串——后者既不是"没有指定"，也匹配不上任何工况）。',
-    )
-  }
-  return raw
-}
-
-/**
- * 派生 P-Δ 分析的迭代参数：**只转写与 IR 缺省值不同的项**。
- *
- * 与 `timeHistoryOptions` 的分工不同：时程的 dt/steps 无缺省（必须显式给出），
- * 而 P-Δ 的两项都有 IR 契约里的缺省值（`DEFAULT_PDELTA`：20 / 1e-6）。
- * 因此：
- *  - `analysisConfig.pDelta` 整个缺省 / 空对象 / 只有等于缺省值的项 → 返回
- *    `undefined`，IR 不写 `analysisOptions`（求解器读缺省值）；
- *  - 只给一项（且不等于缺省）时只写那一项，另一项仍由求解器按缺省处理。
- *
- * **等于缺省值的项在派生时归一化掉**：同一份物理模型不该因为"省略"与
- * "显式抄一遍缺省值"得到两个 inputHash（缓存失效）。这与塑性铰 `alpha`
- * 的处理一致——那里 0 与缺省等价，派生统一写 0。
- * 反过来，用户真的改了参数时 IR 与哈希都会变（旧结果正确失效）。
- *
- * 非法值在这里显式失败，不交给求解器猜：`maxIter` 非正整数会让内核少迭代、
- * `tolerance` 非正/非有限会让收敛判据失效，返回一份"看起来跑完了"的结果。
- */
-function pDeltaAnalysisOptions(
-  config: AnalysisConfig | undefined,
-): { pDelta: { maxIter?: number; tolerance?: number } } | undefined {
-  // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束，按 unknown 逐项检查。
-  const settings: unknown = config?.pDelta
-  if (settings === undefined || settings === null) return undefined
-  if (!isRecord(settings)) {
-    throw new Error(
-      `analysis-pdelta-invalid: analysisConfig.pDelta=${describeValue(settings)} 非法：` +
-        '必须是对象 { maxIter?（≥ 1 的整数）, tolerance?（正的有限数） }，或整个省略以使用缺省值。',
-    )
-  }
-  const rawMaxIter: unknown = settings['maxIter']
-  const rawTolerance: unknown = settings['tolerance']
-  if (rawMaxIter !== undefined) {
-    if (typeof rawMaxIter !== 'number' || !Number.isInteger(rawMaxIter) || rawMaxIter < 1) {
-      throw new Error(
-        `analysis-pdelta-max-iter-invalid: analysisConfig.pDelta.maxIter=${describeValue(rawMaxIter)} 非法：` +
-          '必须是 ≥ 1 的整数（几何刚度回代的最大轮数）；0 / 负数 / 小数 / NaN 都无法定义迭代。',
-      )
-    }
-  }
-  if (rawTolerance !== undefined) {
-    if (
-      typeof rawTolerance !== 'number' ||
-      !Number.isFinite(rawTolerance) ||
-      rawTolerance <= 0
-    ) {
-      throw new Error(
-        `analysis-pdelta-tolerance-invalid: analysisConfig.pDelta.tolerance=${describeValue(rawTolerance)} 非法：` +
-          '必须是正的有限数（相对位移收敛容差）；0 / 负数 / NaN / Infinity 会让收敛判据失效。',
-      )
-    }
-  }
-  // **归一化**：显式写一遍缺省值与省略它物理上完全等价（求解器都读同一个
-  // DEFAULT_PDELTA），不能因此产生第二个 inputHash。只保留真正改过的项。
-  const maxIter =
-    rawMaxIter === undefined || rawMaxIter === DEFAULT_PDELTA.maxIter
-      ? undefined
-      : rawMaxIter
-  const tolerance =
-    rawTolerance === undefined || rawTolerance === DEFAULT_PDELTA.tolerance
-      ? undefined
-      : rawTolerance
-  // 空对象 / 全部等于缺省：与"缺省"同义，IR 不写 analysisOptions.pDelta。
-  if (maxIter === undefined && tolerance === undefined) return undefined
-  return {
-    pDelta: {
-      ...(maxIter === undefined ? {} : { maxIter }),
-      ...(tolerance === undefined ? {} : { tolerance }),
-    },
-  }
-}
-
-/**
- * 派生弧长法参数：**只转写与 IR 缺省值不同的项**。
- *
- * 与 {@link pDeltaAnalysisOptions} 同一套归一化口径：四项都有 IR 契约里的缺省值
- * （`DEFAULT_ARCLENGTH`：100 / 50 / 1e-8 / 0.1），显式抄一遍缺省值与省略它物理上
- * 完全等价，不能因此产生第二个 `inputHash`（同一份物理模型不应因写法不同而缓存失效）。
- *
- * 非法值在这里显式失败，不交给内核猜：内核把 `maxSteps/maxIter ≤ 0` 解释为"用缺省"、
- * 把 `tolerance ≤ 0` 也退回缺省、把 `psi ≤ 0 / 非有限` 退回 0.1——静默替换用户
- * 写下的配置会让"路径为什么是这样"再也说不清。
- */
-function arcLengthAnalysisOptions(
-  config: AnalysisConfig | undefined,
-): { arcLength: ArcLengthSettings } | undefined {
-  // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束，按 unknown 逐项检查。
-  const settings: unknown = config?.arcLength
-  if (settings === undefined || settings === null) return undefined
-  if (!isRecord(settings)) {
-    throw new Error(
-      `analysis-arc-length-invalid: analysisConfig.arcLength=${describeValue(settings)} 非法：` +
-        '必须是对象 { maxSteps?（≥ 1 的整数）, maxIter?（≥ 1 的整数）, ' +
-        'tolerance?（正的有限数）, psi?（正的有限数） }，或整个省略以使用缺省值。',
-    )
-  }
-  const rawMaxSteps: unknown = settings['maxSteps']
-  const rawMaxIter: unknown = settings['maxIter']
-  const rawTolerance: unknown = settings['tolerance']
-  const rawPsi: unknown = settings['psi']
-  if (
-    rawMaxSteps !== undefined &&
-    (typeof rawMaxSteps !== 'number' || !Number.isInteger(rawMaxSteps) || rawMaxSteps < 1)
-  ) {
-    throw new Error(
-      `analysis-arc-length-max-steps-invalid: analysisConfig.arcLength.maxSteps=` +
-        `${describeValue(rawMaxSteps)} 非法：必须是 ≥ 1 的整数（最多走多少个路径点）；` +
-        '0 / 负数 / 小数 / NaN 会被内核静默当作缺省 100。',
-    )
-  }
-  if (
-    rawMaxIter !== undefined &&
-    (typeof rawMaxIter !== 'number' || !Number.isInteger(rawMaxIter) || rawMaxIter < 1)
-  ) {
-    throw new Error(
-      `analysis-arc-length-max-iter-invalid: analysisConfig.arcLength.maxIter=` +
-        `${describeValue(rawMaxIter)} 非法：必须是 ≥ 1 的整数（每个路径点的 Newton 迭代上限）。`,
-    )
-  }
-  if (
-    rawTolerance !== undefined &&
-    (typeof rawTolerance !== 'number' || !Number.isFinite(rawTolerance) || rawTolerance <= 0)
-  ) {
-    throw new Error(
-      `analysis-arc-length-tolerance-invalid: analysisConfig.arcLength.tolerance=` +
-        `${describeValue(rawTolerance)} 非法：必须是正的有限数（每个路径点的残差相对容差）。`,
-    )
-  }
-  if (
-    rawPsi !== undefined &&
-    (typeof rawPsi !== 'number' || !Number.isFinite(rawPsi) || rawPsi <= 0)
-  ) {
-    throw new Error(
-      `analysis-arc-length-psi-invalid: analysisConfig.arcLength.psi=` +
-        `${describeValue(rawPsi)} 非法：必须是正的有限数（首个增量步的载荷因子，经验值 0.05–0.2）；` +
-        '0 / 负数 / NaN 会被内核静默当作缺省 0.1。',
-    )
-  }
-  // **归一化**：等于缺省值的项不写，空对象 / 全部等于缺省 → 不写 analysisOptions。
-  const maxSteps =
-    rawMaxSteps === undefined || rawMaxSteps === DEFAULT_ARCLENGTH.maxSteps
-      ? undefined
-      : rawMaxSteps
-  const maxIter =
-    rawMaxIter === undefined || rawMaxIter === DEFAULT_ARCLENGTH.maxIter
-      ? undefined
-      : rawMaxIter
-  const tolerance =
-    rawTolerance === undefined || rawTolerance === DEFAULT_ARCLENGTH.tolerance
-      ? undefined
-      : rawTolerance
-  const psi =
-    rawPsi === undefined || rawPsi === DEFAULT_ARCLENGTH.psi ? undefined : rawPsi
-  if (
-    maxSteps === undefined &&
-    maxIter === undefined &&
-    tolerance === undefined &&
-    psi === undefined
-  ) {
-    return undefined
-  }
-  return {
-    arcLength: {
-      ...(maxSteps === undefined ? {} : { maxSteps }),
-      ...(maxIter === undefined ? {} : { maxIter }),
-      ...(tolerance === undefined ? {} : { tolerance }),
-      ...(psi === undefined ? {} : { psi }),
-    },
-  }
-}
-
-/** 单个 Rayleigh 系数：缺省 0；给出时必须有限且 ≥ 0。 */
-function rayleighCoefficient(value: unknown, field: string): number {
-  if (value === undefined) return 0
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    throw new Error(
-      `analysis-time-history-rayleigh-invalid: analysisConfig.timeHistory.${field}=` +
-        `${describeValue(value)} 非法：必须是有限且 ≥ 0 的 Rayleigh 阻尼系数（C = αM + βK）；` +
-        '非有限值会让位移历史变成 NaN，负阻尼会自激放大。',
-    )
-  }
-  return value
-}
-
-/**
- * 派生反应谱参数：把文档里的谱数据 / 组合设置转写成 IR 的 `analysisOptions.responseSpectrum`。
- *
- * 为什么**必须**从文档读而不是给平台缺省：
- *  - 谱是用户或规范插件给的**数据**（本平台不做规范谱），平台没有"合理的缺省谱"；
- *  - 组合方法与多方向系数直接决定结果，藏一个缺省值等于替用户做了规范决定。
- *
- * 归一化口径与 p-delta / arc-length 一致：`dampingRatio` / `targetMassRatio`
- * 等于契约缺省值时**不写**（省略与显式抄一遍缺省值物理上等价，不能产生两个
- * `inputHash`）。`factor` 不归一化：显式写 `factor: 1` 与省略在**结果**上等价，
- * 但语义不同——省略时组合函数会警告"多方向合成系数要用户给"，显式 1 表示
- * "确实按 1.0 合成"，不能被派生吞掉。
- *
- * `numModes` 写**请求阶数**：`maxModes` 优先，否则 {@link DEFAULT_MODAL_COUNT}。
- * 两个阶数字段同值时 IR 校验不会再报"阶数来源冲突"；而 maxModes 超过 `rank(M)`
- * 时由求解结果给 warning（用 rank），不是文档错误。
- */
-function responseSpectrumAnalysisOptions(
-  config: AnalysisConfig | undefined,
-): { numModes: number; responseSpectrum: SpectrumCombineOptions } {
-  // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束，按 unknown 逐项检查。
-  const settings: unknown = config?.responseSpectrum
-  if (settings === undefined || settings === null) {
-    throw new Error(
-      'analysis-response-spectrum-missing: analysisConfig.type 是 response-spectrum，' +
-        '但没有 analysisConfig.responseSpectrum。反应谱分析必须给出组合方法与至少一个方向的谱数据' +
-        '（{ method: \'SRSS\' | \'CQC\' | \'ABS\', directions: [{ dir, spectrum, factor? }] }）。' +
-        '谱由用户或规范插件提供——平台不内置任何规范谱，不会替你挑一条后继续算。',
-    )
-  }
-  if (!isRecord(settings)) {
-    throw new Error(
-      `analysis-response-spectrum-invalid: analysisConfig.responseSpectrum=` +
-        `${describeValue(settings)} 非法：必须是对象 { method, directions, dampingRatio?, maxModes?, targetMassRatio? }。`,
-    )
-  }
-  const method = settings['method']
-  if (method !== 'SRSS' && method !== 'CQC' && method !== 'ABS') {
-    throw new Error(
-      `analysis-response-spectrum-method-invalid: analysisConfig.responseSpectrum.method=` +
-        `${describeValue(method)} 非法：只接受 'SRSS'、'CQC'、'ABS'。`,
-    )
-  }
-
-  const rawDamping: unknown = settings['dampingRatio']
-  let dampingRatio: number | undefined
-  if (rawDamping !== undefined) {
-    if (
-      typeof rawDamping !== 'number' ||
-      !Number.isFinite(rawDamping) ||
-      rawDamping < 0 ||
-      rawDamping >= 1
-    ) {
-      throw new Error(
-        `analysis-response-spectrum-damping-invalid: analysisConfig.responseSpectrum.dampingRatio=` +
-          `${describeValue(rawDamping)} 非法：必须是 0 ≤ ζ < 1 的有限数（缺省 ` +
-          `${DEFAULT_SPECTRUM_DAMPING_RATIO}）。`,
-      )
-    }
-    if (rawDamping !== DEFAULT_SPECTRUM_DAMPING_RATIO) dampingRatio = rawDamping
-  }
-
-  const rawTarget: unknown = settings['targetMassRatio']
-  let targetMassRatio: number | undefined
-  if (rawTarget !== undefined) {
-    if (
-      typeof rawTarget !== 'number' ||
-      !Number.isFinite(rawTarget) ||
-      rawTarget <= 0 ||
-      rawTarget > 1
-    ) {
-      throw new Error(
-        `analysis-response-spectrum-target-invalid: analysisConfig.responseSpectrum.targetMassRatio=` +
-          `${describeValue(rawTarget)} 非法：必须是 0 < 目标 ≤ 1 的有限数（缺省 ` +
-          `${DEFAULT_SPECTRUM_TARGET_MASS_RATIO}）。`,
-      )
-    }
-    if (rawTarget !== DEFAULT_SPECTRUM_TARGET_MASS_RATIO) targetMassRatio = rawTarget
-  }
-
-  const rawMaxModes: unknown = settings['maxModes']
-  if (
-    rawMaxModes !== undefined &&
-    (typeof rawMaxModes !== 'number' || !Number.isInteger(rawMaxModes) || rawMaxModes < 1)
-  ) {
-    throw new Error(
-      `analysis-response-spectrum-max-modes-invalid: analysisConfig.responseSpectrum.maxModes=` +
-        `${describeValue(rawMaxModes)} 非法：必须是 ≥ 1 的整数。`,
-    )
-  }
-
-  const rawDirections: unknown = settings['directions']
-  if (!Array.isArray(rawDirections) || rawDirections.length === 0) {
-    throw new Error(
-      `analysis-response-spectrum-directions-invalid: analysisConfig.responseSpectrum.directions=` +
-        `${describeValue(rawDirections)} 非法：必须是至少含一条谱的数组 ` +
-        '[{ dir: 0|1|2, spectrum: { points, kind, interpolation? }, factor? }]。',
-    )
-  }
-  const seenDirs = new Set<number>()
-  const directions: SpectrumDirectionInput[] = []
-  for (let index = 0; index < rawDirections.length; index++) {
-    const rawEntry: unknown = rawDirections[index]
-    const path = `analysisConfig.responseSpectrum.directions[${index}]`
-    if (!isRecord(rawEntry)) {
-      throw new Error(`${path} 必须是对象 { dir, spectrum, factor? }（实际 ${describeValue(rawEntry)}）。`)
-    }
-    const dir = rawEntry['dir']
-    if (dir !== 0 && dir !== 1 && dir !== 2) {
-      throw new Error(`${path}.dir=${describeValue(dir)} 非法：只接受 0（X）/ 1（Y）/ 2（Z）。`)
-    }
-    if (seenDirs.has(dir)) {
-      throw new Error(
-        `${path}.dir=${dir} 重复：同一方向的多个谱既不是叠加也不是取大，` +
-          '请合并成一条谱，或分两次分析。',
-      )
-    }
-    seenDirs.add(dir)
-    const rawFactor: unknown = rawEntry['factor']
-    let factor: number | undefined
-    if (rawFactor !== undefined) {
-      if (typeof rawFactor !== 'number' || !Number.isFinite(rawFactor)) {
-        throw new Error(
-          `${path}.factor=${describeValue(rawFactor)} 非法：多方向合成系数必须是有限数。`,
-        )
-      }
-      factor = rawFactor
-    }
-    directions.push({
-      dir,
-      spectrum: responseSpectrumSpec(rawEntry['spectrum'], `${path}.spectrum`),
-      ...(factor === undefined ? {} : { factor }),
-    })
-  }
-
-  // 请求阶数：maxModes 优先（它同时是"最多用多少阶"），否则用缺省模态数。
-  const numModes = rawMaxModes === undefined ? DEFAULT_MODAL_COUNT : rawMaxModes
-  return {
-    numModes,
-    responseSpectrum: {
-      method,
-      directions,
-      ...(rawMaxModes === undefined ? {} : { maxModes: rawMaxModes }),
-      ...(dampingRatio === undefined ? {} : { dampingRatio }),
-      ...(targetMassRatio === undefined ? {} : { targetMassRatio }),
-    },
-  }
-}
-
-/** 派生层对一条谱的**显式失败**校验（不抛原生 TypeError，逐项点名）。 */
-function responseSpectrumSpec(raw: unknown, path: string): ResponseSpectrumSpec {
-  if (!isRecord(raw)) {
-    throw new Error(
-      `${path} 必须是对象 { points, kind, interpolation? }（实际 ${describeValue(raw)}）。`,
-    )
-  }
-  const kind = raw['kind']
-  if (kind !== 'acceleration' && kind !== 'displacement') {
-    throw new Error(
-      `${path}.kind=${describeValue(kind)} 非法：只接受 'acceleration'（m/s²）或 'displacement'（m）。`,
-    )
-  }
-  const interpolation = raw['interpolation']
-  if (
-    interpolation !== undefined &&
-    interpolation !== 'linear' &&
-    interpolation !== 'log-log'
-  ) {
-    throw new Error(
-      `${path}.interpolation=${describeValue(interpolation)} 非法：只接受 'linear' 或 'log-log'。`,
-    )
-  }
-  const effectiveInterpolation = interpolation === 'log-log' ? 'log-log' : 'linear'
-  const rawPoints = raw['points']
-  if (!Array.isArray(rawPoints) || rawPoints.length === 0) {
-    throw new Error(
-      `${path}.points 必须是非空数组（实际 ${describeValue(rawPoints)}）：` +
-        '至少一个 { period（s）, value } 数据点。',
-    )
-  }
-  const points: ResponseSpectrumPoint[] = []
-  let previousPeriod: number | undefined
-  for (let index = 0; index < rawPoints.length; index++) {
-    const rawPoint: unknown = rawPoints[index]
-    const pointPath = `${path}.points[${index}]`
-    if (!isRecord(rawPoint)) {
-      throw new Error(`${pointPath} 必须是对象 { period, value }（实际 ${describeValue(rawPoint)}）。`)
-    }
-    const period = rawPoint['period']
-    if (typeof period !== 'number' || !Number.isFinite(period) || period < 0) {
-      throw new Error(`${pointPath}.period=${describeValue(period)} 非法：必须是 ≥ 0 的有限数（s）。`)
-    }
-    if (previousPeriod !== undefined && !(period > previousPeriod)) {
-      throw new Error(
-        `${path}.points 的周期必须严格升序：${pointPath}.period=${String(period)} ` +
-          `不大于前一个 ${String(previousPeriod)}。乱序点列会让同一周期落在不同插值区间。`,
-      )
-    }
-    previousPeriod = period
-    const value = rawPoint['value']
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-      throw new Error(
-        `${pointPath}.value=${describeValue(value)} 非法：谱值是幅值，必须是有限非负数。`,
-      )
-    }
-    if (effectiveInterpolation === 'log-log' && (!(period > 0) || !(value > 0))) {
-      throw new Error(
-        `${path} 使用 log-log 插值，但 ${pointPath} 的 period=${String(period)}、` +
-          `value=${String(value)}：对数插值要求周期与谱值都 > 0。` +
-          '若谱在 T=0 处有值（如 PGA），请显式写 interpolation: \'linear\'。',
-      )
-    }
-    points.push({ period, value })
-  }
-  return {
-    points,
-    kind,
-    ...(interpolation === undefined ? {} : { interpolation }),
-  }
 }

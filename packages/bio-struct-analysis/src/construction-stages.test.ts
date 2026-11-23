@@ -28,7 +28,7 @@ function stageOneModel(): AnalysisModel {
       { id: 1, type: 'frame3d', nodes: [1, 2], props: { E: 3.0e10, A: 0.18 } },
     ],
     restraints: [{ node: 1, fixed: 0b111111 }],
-    loadCases: [{ name: '第 1 段', gravity: 1, gravityElements: [1] }],
+    cases: [{ name: '第 1 段', type: 'linear-static', spec: { type: 'linear-static' }, gravity: 1, gravityElements: [1] }],
   }
 }
 
@@ -46,7 +46,7 @@ function stageTwoModel(): AnalysisModel {
       { id: 2, type: 'frame3d', nodes: [2, 3], props: { E: 3.0e10, A: 0.18 } },
     ],
     restraints: [{ node: 1, fixed: 0b111111 }],
-    loadCases: [{ name: '第 2 段', gravity: 1, gravityElements: [2] }],
+    cases: [{ name: '第 2 段', type: 'linear-static', spec: { type: 'linear-static' }, gravity: 1, gravityElements: [2] }],
   }
 }
 
@@ -93,11 +93,11 @@ test('阶段哈希：阶段荷载（系数 / gravityElements）变化 → 哈希
   const base = stageOneModel()
   const heavier: AnalysisModel = {
     ...base,
-    loadCases: [{ name: '第 1 段', gravity: 2, gravityElements: [1] }],
+    cases: [{ name: '第 1 段', type: 'linear-static', spec: { type: 'linear-static' }, gravity: 2, gravityElements: [1] }],
   }
   const widerScope: AnalysisModel = {
     ...base,
-    loadCases: [{ name: '第 1 段', gravity: 1, gravityElements: [1, 2] }],
+    cases: [{ name: '第 1 段', type: 'linear-static', spec: { type: 'linear-static' }, gravity: 1, gravityElements: [1, 2] }],
   }
   assert.notEqual(
     hashStagedAnalysis([{ name: '第 1 段', model: base }]),

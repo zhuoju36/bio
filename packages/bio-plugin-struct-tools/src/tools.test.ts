@@ -14,7 +14,13 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
+  ArcLengthOutcome,
+  BucklingOutcome,
+  CaseOutcome,
   CaseResult,
+  ModalOutcome,
+  NonlinearOutcome,
+  PDeltaOutcome,
   CheckResult,
   CheckSpec,
   ElementLocalEndForces,
@@ -23,7 +29,9 @@ import type {
   ProjectDocument,
   SectionDef,
   SolveResult,
+  SpectrumOutcome,
   StructSolverService,
+  TimeHistoryOutcome,
 } from '@zhuoju36/bio-struct-analysis'
 import {
   PlasticHingeCapacityRegistryImpl,
@@ -193,9 +201,78 @@ class FakeSolver implements StructSolverService {
   }
 }
 
-function makeResult(cases: Readonly<Record<string, CaseResult>> = DEFAULT_CASES): SolveResult {
+/**
+ * 测试夹具：把 **v3 形状**的 SolveResult（顶层 modal / buckling / …）投影成
+ * v4 的逐工况 `CaseOutcome`。
+ *
+ * 这些用例钉的是**工具摘要挑哪些字段、怎么报错**，不是数值；用一层显式投影
+ * 避免在十几处重复手写 `kind` 标签。生产路径不读这些旧字段。
+ */
+interface LegacyResultShape {
+  readonly cases?: Readonly<Record<string, CaseResult>>
+  readonly modal?: ModalOutcome
+  readonly buckling?: BucklingOutcome
+  readonly timeHistory?: TimeHistoryOutcome
+  readonly responseSpectrum?: SpectrumOutcome
+  readonly nonlinear?: NonlinearOutcome
+  readonly pDelta?: PDeltaOutcome
+  readonly arcLength?: ArcLengthOutcome
+  readonly provenance?: SolveResult['provenance']
+}
+
+const LEGACY_PROVENANCE: SolveResult['provenance'] = {
+  solverId: 'fake',
+  solverVersion: '0.0.0-test',
+  inputHash: 'fake',
+  elementTypes: ['frame3d'],
+  timestamp: new Date(0).toISOString(),
+}
+
+function legacyResult(input: LegacyResultShape): SolveResult {
+  const cases: Record<string, CaseOutcome> = {}
+  for (const [name, result] of Object.entries(input.cases ?? {})) {
+    if (input.nonlinear !== undefined) {
+      cases[name] = { kind: 'nonlinear', result, nonlinear: input.nonlinear }
+    } else if (input.pDelta !== undefined) {
+      cases[name] = { kind: 'p-delta', result, pDelta: input.pDelta }
+    } else if (input.arcLength !== undefined) {
+      cases[name] = { kind: 'arc-length', result, arcLength: input.arcLength }
+    } else {
+      cases[name] = { kind: 'static', result }
+    }
+  }
+  // 模态 / 屈曲 / 时程 / 反应谱不按工况出"位移场"：用一个专用键承载，
+  // 工具用 `firstOutcomeOfKind` 取，不看键名。
+  if (input.modal !== undefined) cases['__modal__'] = { kind: 'modal', modal: input.modal }
+  if (input.buckling !== undefined) {
+    cases['__buckling__'] = { kind: 'buckling', buckling: input.buckling }
+  }
+  if (input.timeHistory !== undefined) {
+    cases['__time-history__'] = { kind: 'time-history', timeHistory: input.timeHistory }
+  }
+  if (input.responseSpectrum !== undefined) {
+    cases['__response-spectrum__'] = {
+      kind: 'response-spectrum',
+      responseSpectrum: input.responseSpectrum,
+    }
+  }
   return {
     cases,
+    combinations: {},
+    statuses: {},
+    problems: {},
+    provenance: input.provenance ?? LEGACY_PROVENANCE,
+  }
+}
+
+function makeResult(cases: Readonly<Record<string, CaseResult>> = DEFAULT_CASES): SolveResult {
+  return {
+    cases: Object.fromEntries(
+      Object.entries(cases).map(([name, result]) => [name, { kind: 'static' as const, result }]),
+    ),
+    combinations: {},
+    statuses: {},
+    problems: {},
     provenance: {
       solverId: 'fake',
       solverVersion: '0.0.0-test',
@@ -1155,9 +1232,7 @@ test('struct.run：塑性铰（globalEndForces + bases=local）给出 maxBending
   const run: AnalysisRun = {
     ...fakeRun(6, { 塑性铰: caseResult }),
     analysisType: 'nonlinear-static',
-    result: {
-      ...makeResult({ 塑性铰: caseResult }),
-      nonlinear: {
+    result: legacyResult({ cases: { 塑性铰: caseResult }, nonlinear: {
         loadSteps: 1,
         iterations: 3,
         converged: true,
@@ -1165,8 +1240,7 @@ test('struct.run：塑性铰（globalEndForces + bases=local）给出 maxBending
         residualHistory: [[1e-6]],
         stepIterations: [3],
         displacements: new Float64Array(6),
-      },
-    },
+      } }),
   }
   const tools = structTools({ analysis: fakeAnalysis(run) })
 
@@ -1202,9 +1276,7 @@ test('struct.run：同一 id 在 local 表标 global、在 global 表标 local �
   const run: AnalysisRun = {
     ...fakeRun(6, { 混合表: caseResult }),
     analysisType: 'nonlinear-static',
-    result: {
-      ...makeResult({ 混合表: caseResult }),
-      nonlinear: {
+    result: legacyResult({ cases: { 混合表: caseResult }, nonlinear: {
         loadSteps: 1,
         iterations: 3,
         converged: true,
@@ -1212,8 +1284,7 @@ test('struct.run：同一 id 在 local 表标 global、在 global 表标 local �
         residualHistory: [[1e-6]],
         stepIterations: [3],
         displacements: new Float64Array(6),
-      },
-    },
+      } }),
   }
   const tools = structTools({ analysis: fakeAnalysis(run) })
 
@@ -1240,9 +1311,7 @@ test('struct.run：同一非线性结果里塑性铰有值、共旋被跳过并�
   const run: AnalysisRun = {
     ...fakeRun(6, { 混合: caseResult }),
     analysisType: 'nonlinear-static',
-    result: {
-      ...makeResult({ 混合: caseResult }),
-      nonlinear: {
+    result: legacyResult({ cases: { 混合: caseResult }, nonlinear: {
         loadSteps: 1,
         iterations: 3,
         converged: true,
@@ -1250,8 +1319,7 @@ test('struct.run：同一非线性结果里塑性铰有值、共旋被跳过并�
         residualHistory: [[1e-6]],
         stepIterations: [3],
         displacements: new Float64Array(6),
-      },
-    },
+      } }),
   }
   const tools = structTools({ analysis: fakeAnalysis(run) })
 
@@ -1320,9 +1388,7 @@ test('struct.run：只有全局分量的共旋端力被跳过并给原因，不�
   const run: AnalysisRun = {
     ...fakeRun(6, { 端部力: caseResult }),
     analysisType: 'nonlinear-static',
-    result: {
-      ...makeResult({ 端部力: caseResult }),
-      nonlinear: {
+    result: legacyResult({ cases: { 端部力: caseResult }, nonlinear: {
         loadSteps: 1,
         iterations: 3,
         converged: true,
@@ -1330,8 +1396,7 @@ test('struct.run：只有全局分量的共旋端力被跳过并给原因，不�
         residualHistory: [[1e-6]],
         stepIterations: [3],
         displacements: new Float64Array(6),
-      },
-    },
+      } }),
   }
   const tools = structTools({ analysis: fakeAnalysis(run) })
 
@@ -2432,9 +2497,7 @@ function nonlinearDocument(): ProjectDocument {
 
 test('struct.run：modal 只给频率/模态数/收敛，不吐振型数组', async () => {
   const harness = createHarness()
-  harness.solver.result = {
-    cases: {},
-    modal: {
+  harness.solver.result = legacyResult({ modal: {
       frequencies: [1.25, 5, 11.25],
       eigenvalues: [1.25, 5, 11.25].map((frequency) => (2 * Math.PI * frequency) ** 2),
       // 振型给「长度 = 总自由度数」的真实形状；摘要里绝不能出现它。
@@ -2444,15 +2507,13 @@ test('struct.run：modal 只给频率/模态数/收敛，不吐振型数组', as
         new Float64Array([0, 0, 1, 0, 0, 0]),
       ],
       converged: true,
-    },
-    provenance: {
+    }, provenance: {
       solverId: 'fake',
       solverVersion: '0.0.0-test',
       inputHash: 'modal-input',
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
-    },
-  }
+    } })
   harness.analysis.open(documentWithAnalysisType('modal'))
 
   const outcome = await call(harness.tools, 'struct.run', {})
@@ -2476,20 +2537,16 @@ test('struct.run：modal 只给频率/模态数/收敛，不吐振型数组', as
 
 test('struct.run：buckling 给屈曲因子（临界荷载 = 因子 × 参考工况荷载）', async () => {
   const harness = createHarness()
-  harness.solver.result = {
-    cases: {},
-    buckling: {
+  harness.solver.result = legacyResult({ buckling: {
       factors: [12.5, 40],
       modes: [new Float64Array([1, 0, 0, 0, 0, 0]), new Float64Array([0, 1, 0, 0, 0, 0])],
-    },
-    provenance: {
+    }, provenance: {
       solverId: 'fake',
       solverVersion: '0.0.0-test',
       inputHash: 'buckling-input',
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
-    },
-  }
+    } })
   harness.analysis.open(documentWithAnalysisType('buckling'))
 
   const outcome = await call(harness.tools, 'struct.run', {})
@@ -2508,9 +2565,7 @@ test('struct.run：buckling 给屈曲因子（临界荷载 = 因子 × 参考工
 
 test('struct.run：response-spectrum 只给用了多少阶/累计参与比/合成最大位移，不吐响应数组', async () => {
   const harness = createHarness()
-  harness.solver.result = {
-    cases: {},
-    responseSpectrum: {
+  harness.solver.result = legacyResult({ responseSpectrum: {
       method: 'CQC',
       dampingRatio: 0.05,
       modesUsed: 3,
@@ -2533,15 +2588,13 @@ test('struct.run：response-spectrum 只给用了多少阶/累计参与比/合�
       directionalFactors: [{ dir: 0, factor: 1 }],
       combined: Float64Array.from([0.011, 0, 0.006, 0, 0, 0]),
       warnings: ['方向 Y 用 3 阶的累计质量参与比 0.9100 < 目标 0.9000'],
-    },
-    provenance: {
+    }, provenance: {
       solverId: 'fake',
       solverVersion: '0.0.0-test',
       inputHash: 'spectrum-input',
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
-    },
-  }
+    } })
   harness.analysis.open(documentWithAnalysisType('response-spectrum'))
 
   const outcome = await call(harness.tools, 'struct.run', {})
@@ -2580,16 +2633,13 @@ test('struct.run：response-spectrum 只给用了多少阶/累计参与比/合�
 
 test('struct.run：response-spectrum 但求解器没返回 responseSpectrum → 显式失败', async () => {
   const harness = createHarness()
-  harness.solver.result = {
-    cases: {},
-    provenance: {
+  harness.solver.result = legacyResult({ provenance: {
       solverId: 'fake',
       solverVersion: '0.0.0-test',
       inputHash: 'spectrum-missing',
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
-    },
-  }
+    } })
   harness.analysis.open(documentWithAnalysisType('response-spectrum'))
 
   const outcome = await call(harness.tools, 'struct.run', {})
@@ -2621,9 +2671,7 @@ test('struct.run：time-history 只给 dt/steps/峰值，不吐整条位移历�
     value: dof === 8 ? -0.005 : dof === 11 ? 0.004 : dof === 2 ? -0.003 : 0,
     time: dof === 8 ? 0.02 : dof === 11 ? 0.015 : dof === 2 ? 0.01 : 0,
   }))
-  harness.solver.result = {
-    cases: {},
-    timeHistory: {
+  harness.solver.result = legacyResult({ timeHistory: {
       dt: 0.01,
       steps: 2,
       times: [0, 0.01, 0.02],
@@ -2633,15 +2681,13 @@ test('struct.run：time-history 只给 dt/steps/峰值，不吐整条位移历�
         Float64Array.from({ length: 12 }, (_, index) => (index === 11 ? 0.004 : 0)),
       ],
       peak,
-    },
-    provenance: {
+    }, provenance: {
       solverId: 'fake',
       solverVersion: '0.0.0-test',
       inputHash: 'time-history-input',
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
-    },
-  }
+    } })
   harness.analysis.open(documentWithAnalysisType('time-history'))
 
   const outcome = await call(harness.tools, 'struct.run', {})
@@ -2689,13 +2735,9 @@ test('struct.run：time-history 结果缺 timeHistory 字段时显式失败（�
 
 test('struct.run：nonlinear-static 只给载荷因子/收敛/迭代数与末 3 个残差', async () => {
   const harness = createHarness()
-  harness.solver.result = {
-    cases: {
-      端部力: {
+  harness.solver.result = legacyResult({ cases: { 端部力: {
         displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.05 : 0)),
-      },
-    },
-    nonlinear: {
+      }, }, nonlinear: {
       loadSteps: 4,
       iterations: 23,
       converged: true,
@@ -2710,15 +2752,13 @@ test('struct.run：nonlinear-static 只给载荷因子/收敛/迭代数与末 3 
       stepIterations: [3, 2, 2, 4],
       displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.05 : 0)),
       reactions: new Float64Array(12),
-    },
-    provenance: {
+    }, provenance: {
       solverId: 'fake',
       solverVersion: '0.0.0-test',
       inputHash: 'nonlinear-input',
       elementTypes: ['frame3d-corotational'],
       timestamp: new Date(0).toISOString(),
-    },
-  }
+    } })
   harness.analysis.open(nonlinearDocument())
 
   const outcome = await call(harness.tools, 'struct.run', {})
@@ -2770,11 +2810,7 @@ test('struct.run：nonlinear-static 不收敛时如实返回标记（是否失�
       },
     }),
     analysisType: 'nonlinear-static',
-    result: {
-      ...makeResult({
-        端部力: { displacements: new Float64Array(6) },
-      }),
-      nonlinear: {
+    result: legacyResult({ cases: { 端部力: { displacements: new Float64Array(6) }, }, nonlinear: {
         loadSteps: 2,
         iterations: 30,
         converged: false,
@@ -2782,8 +2818,7 @@ test('struct.run：nonlinear-static 不收敛时如实返回标记（是否失�
         residualHistory: [[1e-1, 1e-2], [1e-1, 5e-2]],
         stepIterations: [2, 2],
         displacements: new Float64Array(6),
-      },
-    },
+      } }),
   }
   const tools = structTools({ analysis: fakeAnalysis(run) })
   const outcome = await call(tools, 'struct.run', {})
@@ -2802,9 +2837,7 @@ test('struct.run：nonlinear-static 摘要给稳定性结论，firstUnstableStep
       端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) },
     }),
     analysisType: 'nonlinear-static',
-    result: {
-      ...makeResult({ 端部力: { displacements: new Float64Array(6) } }),
-      nonlinear: {
+    result: legacyResult({ cases: { 端部力: { displacements: new Float64Array(6) } }, nonlinear: {
         loadSteps: 5,
         iterations: 20,
         converged: true,
@@ -2817,8 +2850,7 @@ test('struct.run：nonlinear-static 摘要给稳定性结论，firstUnstableStep
         instabilityDetected: true,
         snapThroughSuspected: true,
         instabilityWarning: '第 4 个成功增量步起切线刚度出现负主元',
-      },
-    },
+      } }),
   }
   const tools = structTools({ analysis: fakeAnalysis(run) })
   const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
@@ -2841,9 +2873,7 @@ test('struct.run：nonlinear-static 稳定结果给 detected=false / snapThrough
       端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) },
     }),
     analysisType: 'nonlinear-static',
-    result: {
-      ...makeResult({ 端部力: { displacements: new Float64Array(6) } }),
-      nonlinear: {
+    result: legacyResult({ cases: { 端部力: { displacements: new Float64Array(6) } }, nonlinear: {
         loadSteps: 3,
         iterations: 9,
         converged: true,
@@ -2854,8 +2884,7 @@ test('struct.run：nonlinear-static 稳定结果给 detected=false / snapThrough
         negativePivots: [0, 0, 0],
         instabilityDetected: false,
         snapThroughSuspected: false,
-      },
-    },
+      } }),
   }
   const tools = structTools({ analysis: fakeAnalysis(run) })
   const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
@@ -2873,9 +2902,7 @@ test('struct.run：nonlinear-static 峰后段（失稳但未跳支）在摘要�
       端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) },
     }),
     analysisType: 'nonlinear-static',
-    result: {
-      ...makeResult({ 端部力: { displacements: new Float64Array(6) } }),
-      nonlinear: {
+    result: legacyResult({ cases: { 端部力: { displacements: new Float64Array(6) } }, nonlinear: {
         loadSteps: 4,
         iterations: 12,
         converged: true,
@@ -2886,8 +2913,7 @@ test('struct.run：nonlinear-static 峰后段（失稳但未跳支）在摘要�
         negativePivots: [0, 0, 1, 1],
         instabilityDetected: true,
         snapThroughSuspected: false,
-      },
-    },
+      } }),
   }
   const tools = structTools({ analysis: fakeAnalysis(run) })
   const value = asRun(okValue(await call(tools, 'struct.run', {}), 'struct.run'))
@@ -2928,18 +2954,13 @@ function pDeltaRun(overrides: {
       端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) },
     }),
     analysisType: 'p-delta',
-    result: {
-      ...makeResult({
-        端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) },
-      }),
-      pDelta: {
+    result: legacyResult({ cases: { 端部力: { displacements: Float64Array.from({ length: 6 }, () => 0) }, }, pDelta: {
         iterations,
         converged: overrides.converged ?? true,
         nearCritical: overrides.nearCritical ?? false,
         iterationHistory:
           overrides.history ?? [2e-1, 5e-2, 1e-2, 1e-4, 1e-7],
-      },
-    },
+      } }),
   }
 }
 
@@ -3046,9 +3067,7 @@ function arcLengthRun(overrides: {
   return {
     ...fakeRun(6, { 顶点力: { displacements: finalDisplacements } }),
     analysisType: 'arc-length',
-    result: {
-      ...makeResult({ 顶点力: { displacements: finalDisplacements } }),
-      arcLength: {
+    result: legacyResult({ cases: { 顶点力: { displacements: finalDisplacements } }, arcLength: {
         steps,
         converged: overrides.converged ?? true,
         path,
@@ -3056,8 +3075,7 @@ function arcLengthRun(overrides: {
         finalReactions: new Float64Array(6),
         limitPointDetected: hasLimitPoint,
         ...(hasLimitPoint && limitPoint !== undefined ? { limitPoint } : {}),
-      },
-    },
+      } }),
   }
 }
 

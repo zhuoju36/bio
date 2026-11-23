@@ -5,11 +5,25 @@
     "outDir": "dist",
     "rootDir": "src"
   },
-  "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts"],
+  "include": [
+    "src/**/*.ts"
+  ],
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/test-support.ts"
+  ],
   "references": [
-    { "path": "../bio-sdk" },
-    { "path": "../bio-struct-analysis" },
-    { "path": "../bio-struct-model" }
+    {
+      "path": "../bio-struct-orchestrator"
+    },
+    {
+      "path": "../bio-sdk"
+    },
+    {
+      "path": "../bio-struct-analysis"
+    },
+    {
+      "path": "../bio-struct-model"
+    }
   ]
 }

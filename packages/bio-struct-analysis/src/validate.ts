@@ -1,13 +1,22 @@
-import { ANALYSIS_TYPES, SPECTRUM_METHODS } from './document.ts'
+import {
+  ANALYSIS_TYPES,
+  MAX_MODAL_COUNT,
+  SPECTRUM_METHODS,
+  isCaseType,
+  isNotImplementedCaseType,
+} from './document.ts'
+import type { CaseType } from './document.ts'
 import {
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   isShellElementType,
 } from './element-types.ts'
-import { TEMPERATURE_ELEMENT_TYPES } from './model.ts'
+import { TEMPERATURE_ELEMENT_TYPES, analysisOptionsOf, caseAnalysisType } from './model.ts'
 import type {
+  AnalysisCase,
   AnalysisElement,
   AnalysisModel,
+  AnalysisOptions,
   ElementLoad,
   Restraint,
   RotationDof,
@@ -204,11 +213,44 @@ export function validateAnalysisModel(
     issues.push(severity === 'warning' ? { ...issue, severity } : issue)
   }
 
-  // ── 分析类型 ────────────────────────────────────────────────────
-  // 放在最前面：类型不成立时后面的检查仍然要跑（校验器承诺"报问题并继续"），
-  // 但"未实现的分析类型"必须在进入任何求解之前被看见。
-  const declaredType = analysisTypeDeclaration(model.analysisType, add)
-  checkAnalysisOptions(model.analysisOptions, declaredType, add)
+  // ── 工况：类型 / 参数（ADR-0024 §1）────────────────────────────
+  // 分析类型是**每条工况**的属性，不再有模型级 `analysisType`：
+  // 先逐工况确认"类型认得、spec 与 type 一致"，再把 spec 映射成求解参数
+  // （映射只有一份：`analysisOptionsOf`），复用同一套参数合法性检查。
+  //
+  // 断言说明：`model.cases` 的静态类型就是 `AnalysisCase`，但 IR 可能来自手改
+  // JSON / 第三方求解器；下面每个函数都按运行时数据逐字段检查，不会因为类型
+  // 声明"看起来对"就跳过守卫。断言只是让逐字段读取不必到处转 unknown。
+  const cases: readonly AnalysisCase[] = Array.isArray(model.cases) ? model.cases : []
+  const analysisTypes = new Set<string>()
+  const analysisOptionsByCase = new Map<string, AnalysisOptions>()
+  for (const [index, loadCase] of cases.entries()) {
+    const declaredType = caseAnalysisDeclaration(loadCase, index, add)
+    if (declaredType === undefined) continue
+    analysisTypes.add(declaredType)
+    if (!isRecordValue((loadCase as unknown as Record<string, unknown>)['spec'])) {
+      add(
+        'case-spec-malformed',
+        `工况 ${describeValue(isRecordValue(loadCase) ? loadCase.name : undefined)} 的 spec 必须是对象` +
+          '（类型专属参数的判别联合）；没有 spec 就无法确定该工况怎么算。',
+        isRecordValue(loadCase) && typeof loadCase.name === 'string' ? loadCase.name : undefined,
+      )
+      continue
+    }
+    try {
+      const options = analysisOptionsOf(loadCase)
+      analysisOptionsByCase.set(loadCase.name, options)
+      checkAnalysisOptions(options, declaredType, add)
+    } catch (error) {
+      // `analysisOptionsOf` 会读 `spec` 的深层字段（例如 response-spectrum 的
+      // `spectrum`）。畸形 spec 在这里被报成一条问题，而不是让校验器抛 TypeError。
+      add(
+        'case-spec-malformed',
+        `工况 ${describeValue(loadCase.name)} 的 spec 无法解读：${describeError(error)}`,
+        typeof loadCase.name === 'string' ? loadCase.name : undefined,
+      )
+    }
+  }
 
   // ── 自由度 ──────────────────────────────────────────────────────
   if (!Number.isInteger(model.dofs) || model.dofs <= 0) {
@@ -333,8 +375,13 @@ export function validateAnalysisModel(
   // ── 共旋单元路径（nonlinear-static / arc-length）：能力边界 ──────
   // 放在单元循环之后单独判断，是为了让"释放写法本身是否合法"（上面的检查）
   // 与"共旋单元能不能表达释放"分开报：两者都坏时一次列全，而不是只报一个。
-  const corotationalPath = corotationalPathOf(declaredType)
-  if (corotationalPath !== undefined) {
+  // 一个模型可以同时有非线性 / 弧长 / 线性工况；能力边界按**存在该路径**判断，
+  // 只报一次（同一份单元表，重复报没有新信息）。
+  let hasArcLength = false
+  for (const declaredType of analysisTypes) {
+    const corotationalPath = corotationalPathOf(declaredType)
+    if (corotationalPath === undefined) continue
+    if (corotationalPath === 'arc-length') hasArcLength = true
     checkNonlinearReleases(model.elements, add, corotationalPath)
   }
 
@@ -501,13 +548,13 @@ export function validateAnalysisModel(
   // 与 `checkNonlinearReleases` 同一立场：内核表达不了的东西必须在 IR 校验期报，
   // 不能等适配层在求解中途拒绝。节点弹簧不在此列：内核 `ffa6890` 起非线性 /
   // 弧长的切线与残差都包含它，`Restraint.springs` 原样传入即可。
-  if (corotationalPath === 'arc-length') {
+  if (hasArcLength) {
     checkArcLengthSettlement(model.restraints ?? [], add)
   }
 
   // ── 荷载工况 ────────────────────────────────────────────────────
   const caseNames = new Set<string>()
-  for (const loadCase of model.loadCases ?? []) {
+  for (const loadCase of cases) {
     if (caseNames.has(loadCase.name)) {
       add('loadcase-duplicate', `荷载工况重名: ${loadCase.name}`, loadCase.name)
     }
@@ -551,17 +598,18 @@ export function validateAnalysisModel(
       }
     }
 
+    // 该工况自己的求解能力类型（不是模型级类型）：温度 / 时程序列 / 非线性 /
+    // P-Δ 的"是否适用"都由它决定，不能拿别的工况的类型来判。
+    const declaredType = declaredAnalysisTypeOf(loadCase)
     checkTemperatureLoads(loadCase, declaredType, elementIds, elementById, add)
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
     checkNonlinearLoadCase(loadCase, declaredType, elementById, add, options?.staged === true)
     checkPDeltaLoadCase(loadCase, declaredType, add)
     checkGravityElements(loadCase, elementIds, add)
+    // ── 时程结果的内存预算（逐工况）────────────────────────────────
+    // 放在荷载校验之后单独算：它同时依赖积分步数（该工况的 spec）、结点数与 dofs。
+    checkTimeHistoryMemory(model, declaredType, analysisOptionsByCase.get(loadCase.name), dofs, add)
   }
-  // ── 时程结果的内存预算 ──────────────────────────────────────────
-  // 放在荷载校验之后单独算：它同时依赖积分步数（分析参数）、结点数与 dofs，
-  // 三者都只在各自那一段里被确认过。**不阻断"能算"**是 warning 的职责，
-  // 但超过经验上限时报 error——那多半是 OOM，而不是"慢一点"。
-  checkTimeHistoryMemory(model, declaredType, dofs, add)
 
   // ── 荷载组合 ────────────────────────────────────────────────────
   // **IR 层与文档层同一套判定**：判定口径对齐 `validate-document.ts` 的
@@ -658,53 +706,102 @@ type AddIssue = (
 ) => void
 
 /**
- * 校验 `analysisType` 声明，返回**参与后续判断**的类型名。
+ * 校验**一条工况**的类型声明，返回它的求解能力类型（`AnalysisType`）。
  *
- * 返回的是原样声明（已确认是已知字符串），而不是收窄后的
- * {@link AnalysisType}：未实现的类型（反应谱 / pushover）
- * 已经报过错，但后面判断"模态数 / 时程参数是否有意义"时还需要知道用户声明的是哪一个，
- * 才能把 warning 写成"分析类型是 response-spectrum，numModes 无意义"而不是误称 linear。
+ * 三条独立的判定：
+ *  - `type` 必须是已知的 `CaseType`（`case-type-unknown`，error）；
+ *  - 已声明但未实现的工况类型（移动荷载 / 稳态 / PSD / 超静定）只报 **warning**：
+ *    IR 允许表达它们，执行时由编排层给 `could-not-start` + `NOT_IMPLEMENTED`
+ *    原因（ADR-0024 §1）。报 error 会让"打开一份含未实现工况的文档"连其它
+ *    工况都算不了——那正好违反"失败不中断整批"（ADR-0024 §2）；
+ *  - `spec.type` 必须与 `type` 一致（`case-spec-type-mismatch`，error）：两个字段
+ *    分开写是为了让工况类型在顶层可见，不一致时判别联合会指错一套参数。
  */
-function analysisTypeDeclaration(
-  raw: unknown,
+function caseAnalysisDeclaration(
+  raw: AnalysisCase,
+  index: number,
   add: AddIssue,
 ): string | undefined {
-  if (raw === undefined) return undefined
-  if (typeof raw !== 'string' || !(ANALYSIS_TYPES as readonly string[]).includes(raw)) {
+  if (!isRecordValue(raw)) {
+    add('case-malformed', `cases[${index}] 必须是工况对象（实际 ${describeValue(raw)}）。`)
+    return undefined
+  }
+  const name: unknown = raw.name
+  if (typeof name !== 'string' || name.length === 0) {
+    add('case-name-invalid', `cases[${index}].name 必须是非空字符串（实际 ${describeValue(name)}）。`)
+    return undefined
+  }
+  const type: unknown = raw.type
+  if (!isCaseType(type)) {
     add(
-      'analysis-type-unknown',
-      `分析类型 ${describeValue(raw)} 不被本程序识别；可用值：${ANALYSIS_TYPES.join('、')}` +
-        '（缺省按 linear 求解）。请修正 analysisConfig.type / IR 的 analysisType。',
-      'analysisType',
+      'case-type-unknown',
+      `工况 ${describeValue(name)} 的类型 ${describeValue(type)} 不被本程序识别；` +
+        '可用类型：linear-static / nonlinear-static / staged-construction / modal / ' +
+        'response-spectrum / buckling / time-history（以及声明但未实现的 moving-load / ' +
+        'steady-state / psd / hyperstatic）。',
+      name,
     )
     return undefined
   }
-  if (!(IMPLEMENTED_ANALYSIS_TYPES as readonly string[]).includes(raw)) {
-    // 只剩反应谱 / pushover 这类"文档能表达、本程序没接"的类型。
-    // 它们与已实现的类型分开报：一句泛泛的"未实现"不会告诉用户该改用哪一个，
-    // 也不会说明为什么不能按线性静力"凑合算"。
+  if (isNotImplementedCaseType(type)) {
     add(
-      'analysis-type-unimplemented',
-      `分析类型 ${raw} 当前求解器与派生都未实现：本版只支持 linear（线性静力）、` +
-        'nonlinear-static（几何非线性静力）、arc-length（弧长法，跟踪越过极限点的路径）、' +
-        'p-delta（二阶 / P-Δ）、modal（模态）、buckling（屈曲）、time-history（时程）、' +
-        'response-spectrum（反应谱，谱由用户/规范插件给数据）。' +
-        '请把分析类型改为这八者之一；' +
-        '不会按线性静力"凑合算"——那会把答非所问的结果当成有效结果。',
-      'analysisType',
+      'case-type-unimplemented',
+      `工况 ${describeValue(name)} 的类型 ${type} 已声明但本程序尚未实现：` +
+        '该工况执行时会得到 could-not-start（原因 NOT_IMPLEMENTED），不会按线性静力凑合算；' +
+        '其余工况照常执行。',
+      name,
+      'warning',
     )
   }
-  return raw
+  const spec: unknown = raw['spec']
+  if (isRecordValue(spec) && isCaseType(spec['type']) && spec['type'] !== type) {
+    add(
+      'case-spec-type-mismatch',
+      `工况 ${describeValue(name)} 的 type=${type} 与 spec.type=${String(spec['type'])} 不一致；` +
+        'spec 的判别联合必须与工况类型一致，否则会按错误的参数块解读。',
+      name,
+    )
+  }
+  return analysisTypeOfKnownCase(raw, type, name, add)
+}
+
+/** 已确认 `type` 是合法 `CaseType` 的工况 → 求解能力类型（畸形 spec 不抛异常）。 */
+function analysisTypeOfKnownCase(
+  raw: AnalysisCase,
+  type: CaseType,
+  name: string,
+  add: AddIssue,
+): string | undefined {
+  try {
+    return caseAnalysisType(raw)
+  } catch (error) {
+    add(
+      'case-spec-malformed',
+      `工况 ${describeValue(name)} 的类型是 ${type}，但 spec 无法解读：${describeError(error)}`,
+      name,
+    )
+    return undefined
+  }
+}
+
+/** 荷载循环里逐工况取求解能力类型；畸形输入返回 `undefined`（问题已在前一段报过）。 */
+function declaredAnalysisTypeOf(loadCase: AnalysisCase): string | undefined {
+  if (!isRecordValue(loadCase) || !isCaseType(loadCase.type)) return undefined
+  try {
+    return caseAnalysisType(loadCase)
+  } catch {
+    return undefined
+  }
 }
 
 /**
- * 校验 `analysisOptions`。
+ * 校验求解参数（`analysisOptionsOf` 的产物）。
  *
  * 三条不同的结论：
  *  - `numModes` 本身不合法（0 / 负数 / 小数 / NaN / 非数字）→ **error**：
  *    求解器无法提取负阶模态，继续只会以更难懂的方式失败；
  *  - 类型不是 modal / buckling / response-spectrum 却给了 `numModes` → **warning**：
- *    输入能算，但这个参数没有任何作用，多半是分析类型配错了；
+ *    输入能算，但这个参数没有任何作用，多半是工况类型配错了；
  *  - `timeHistory` 同理：类型是 `time-history` 却缺参数或参数非法 → **error**
  *    （没有 dt / steps 就没有可执行的积分）；类型不是时程却给了 → **warning**。
  *
@@ -986,11 +1083,17 @@ function checkNumModes(
   add: AddIssue,
 ): void {
   if (numModes === undefined) return
-  if (typeof numModes !== 'number' || !Number.isInteger(numModes) || numModes < 1) {
+  if (
+    typeof numModes !== 'number' ||
+    !Number.isInteger(numModes) ||
+    numModes < 1 ||
+    numModes > MAX_MODAL_COUNT
+  ) {
     add(
       'analysis-options-num-modes-invalid',
-      `analysisOptions.numModes 必须是 ≥ 1 的整数（实际 ${describeValue(numModes)}）：` +
-        '它是要提取的模态数，0 / 负数 / 小数 / NaN 都无法求解。',
+      `analysisOptions.numModes 必须是 1–${MAX_MODAL_COUNT} 的整数（实际 ${describeValue(numModes)}）：` +
+        '它是要提取的模态数，0 / 负数 / 小数 / NaN 无法求解；' +
+        `超过 ${MAX_MODAL_COUNT} 阶会让一次求解变成几分钟 / 几 GB，工程上没有意义。`,
       'analysisOptions',
     )
     return
@@ -1176,17 +1279,11 @@ function checkResponseSpectrumOptions(
           'NaN / Infinity 会让相关系数失效。',
         'analysisOptions',
       )
-    } else if (method !== 'CQC') {
-      // 阻尼比只进 CQC；SRSS / ABS 下它不改变结果，但用户可能以为自己设置了阻尼。
-      add(
-        'analysis-options-response-spectrum-damping-unused',
-        `组合方法是 ${typeof method === 'string' ? method : '（未给）'}，但给了 dampingRatio=${String(dampingRatio)}：` +
-          '模态阻尼比只参与 CQC 的相关系数计算，SRSS / ABS 不使用它，本次结果不会受它影响。' +
-          '若要考虑模态相关性，请把 method 改成 CQC。',
-        'analysisOptions',
-        'warning',
-      )
     }
+    // v4 起 `damping` 是 ResponseSpectrumCaseSpec 的**必填**字段（谱的阻尼是输入的
+    // 一部分，进 IR / 哈希）。因此 SRSS / ABS 下不再报“dampingRatio 无作用”的
+    // warning：那会把一条合规文档每条都标黄。CQC 之外的组合确实不用它算相关系数，
+    // 但它仍是"这条谱在什么阻尼下给出"的声明，保留即可。
   }
 
   const targetMassRatio = record['targetMassRatio']
@@ -1456,13 +1553,12 @@ function addResponseSpectrumMissing(add: AddIssue): void {
 function checkTimeHistoryMemory(
   model: AnalysisModel,
   declaredType: string | undefined,
+  analysisOptions: AnalysisOptions | undefined,
   dofs: number,
   add: AddIssue,
 ): void {
   if (declaredType !== 'time-history' || dofs <= 0) return
-  const options: unknown = model.analysisOptions
-  if (typeof options !== 'object' || options === null) return
-  const timeHistory: unknown = (options as Readonly<Record<string, unknown>>)['timeHistory']
+  const timeHistory: unknown = analysisOptions?.timeHistory
   if (typeof timeHistory !== 'object' || timeHistory === null) return
   const steps = (timeHistory as Readonly<Record<string, unknown>>)['steps']
   // steps 非法已由 checkTimeHistoryOptions 报过，这里不重复估算：
@@ -1532,7 +1628,7 @@ function formatBytes(bytes: number): string {
  * 由求解器在挑工况时显式失败（"一次只跑一条工况"的判定也在求解器）。
  */
 function checkTimeSeriesLoads(
-  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  loadCase: AnalysisCase,
   declaredType: string | undefined,
   nodeIds: ReadonlySet<number>,
   dofs: number,
@@ -1793,7 +1889,7 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
  * 同一工况同一单元只允许一条（内核 `setElementTemperature` 是覆盖语义）。
  */
 function checkTemperatureLoads(
-  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  loadCase: AnalysisCase,
   declaredType: string | undefined,
   elementIds: ReadonlySet<number>,
   elementById: ReadonlyMap<number, AnalysisElement>,
@@ -1995,7 +2091,7 @@ function checkTemperatureLoads(
  * 与"没有该字段"语义相同，不拦（本来也不产生任何荷载）。
  */
 function checkNonlinearLoadCase(
-  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  loadCase: AnalysisCase,
   declaredType: string | undefined,
   elementById: ReadonlyMap<number, AnalysisElement>,
   add: AddIssue,
@@ -2045,7 +2141,7 @@ function checkNonlinearLoadCase(
  * 不能让适配层假装做了。
  */
 function checkPDeltaLoadCase(
-  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  loadCase: AnalysisCase,
   declaredType: string | undefined,
   add: AddIssue,
 ): void {
@@ -2084,7 +2180,7 @@ function checkPDeltaLoadCase(
  * 本函数**不抛异常**（与整个校验器同一承诺）。
  */
 function checkGravityElements(
-  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  loadCase: AnalysisCase,
   elementIds: ReadonlySet<number>,
   add: AddIssue,
 ): void {
@@ -2233,6 +2329,10 @@ function nonlinearReleaseMessage(
 }
 
 /** 把未知值写成可读文本：`JSON.stringify` 对循环引用/大整数可能抛，必须兜住。 */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 function describeValue(value: unknown): string {
   if (value === undefined) return 'undefined'
   if (value === null) return 'null'
