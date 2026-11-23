@@ -24,13 +24,22 @@ const shell = createShell({
   subtitle: 'Building-in-One',
 })
 
-/** 提供给客户端插件的 facade：插件只依赖这些，不依赖应用内部模块。 */
+/**
+ * 提供给客户端插件的 facade：插件只依赖这些，不依赖应用内部模块。
+ *
+ * 外壳契约见 `packages/bio-ui/src/types.ts`：
+ * 面板用 `<plugin-id>.<name>` 作为 id 挂进 left/main/right/bottom/ai 槽位；
+ * 宿主面板声明 `regions`，别的插件用 `registerRegionContribution` 往里挂。
+ */
 const api = {
   shell,
   registerPanel: (panel) => shell.registerPanel(panel),
+  registerRegionContribution: (contribution) => shell.registerRegionContribution(contribution),
   registerSettingsSection: (section) => shell.registerSettingsSection(section),
   setWorkspaces: (workspaces) => shell.setWorkspaces(workspaces),
   onWorkspaceChange: (handler) => shell.onWorkspaceChange(handler),
+  // 槽位开关：底栏/左栏/右栏也可由插件按 profile 收放（ai 条常驻，可显式关掉）
+  setSlotVisible: (slotId, visible) => shell.setSlotVisible(slotId, visible),
   notify: (message, kind) => shell.notify(message, kind),
   setStatus: (text) => shell.setStatus(text),
   params,

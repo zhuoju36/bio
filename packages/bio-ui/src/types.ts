@@ -3,22 +3,55 @@
  *
  * 按 [ADR-0009](../../../docs/adr/0009-ui-shared-components.md)，
  * L5 分为三层，本文件定义的是**机制层**——它不知道"专业"是什么：
- * 它只知道有工作区、有槽位、有面板、有设置分区。
+ * 它只知道有工作区、有槽位、有面板、有区域、有设置分区。
  *
- * 布局：
+ * 布局（设计稿 `docs/ui-mockups/01-main.html`）：
  *
  * ```
  * ┌──────────┬────────────────────────┬──────────────┐
- * │ 左栏     │  主屏（槽位 + 标签页）   │ 右侧（槽位）  │
- * │ 平台所有  │  插件贡献面板            │ 插件贡献面板  │
+ * │ left     │        main            │    right     │
+ * │ 结构树    │        画布（3D）        │ 属性/分析/结果 │
  * ├──────────┴────────────────────────┴──────────────┤
- * │ 状态栏（平台所有）                                  │
+ * │ bottom（表格：构件/结果/校验/消息，默认展开）          │
+ * ├───────────────────────────────────────────────────┤
+ * │ ai（38px 自然语言输入条，常驻）                      │
+ * ├───────────────────────────────────────────────────┤
+ * │ status（26px）                                     │
  * └───────────────────────────────────────────────────┘
  * ```
+ *
+ * 槽位是**外壳与插件之间唯一的布局契约**；面板内部长什么样，外壳不管。
+ * 面板之间也不直接互相引用：宿主面板声明区域（`regions`），别的插件用
+ * {@link RegionContribution} 往里挂贡献，外壳负责时序与卸载。
  */
 
-/** 面板可以放进哪个槽位。 */
-export type SlotId = 'main' | 'right'
+import type { ShellLayoutStore } from './layout.ts'
+
+/**
+ * 面板可以放进哪个槽位。
+ *
+ * | 槽位     | 语义                          | 默认尺寸 | 可折叠 |
+ * |----------|-------------------------------|----------|--------|
+ * | `left`   | 结构树（顶部还有工作区/标题/设置） | 248px，可拖 180–420 | 是 |
+ * | `main`   | 画布（3D 视口）                | 自适应    | 否     |
+ * | `right`  | 属性 / 分析 / 结果（多标签）     | 312px，可拖 260–460 | 是 |
+ * | `bottom` | 表格（构件/结果/校验/消息）      | 148px，可拖 90–360  | 是（默认展开） |
+ * | `ai`     | 自然语言输入条                 | 38px    | 否（常驻） |
+ *
+ * 折叠快捷键：`F9` 左栏、`F10` 底栏、`F11` 右栏（`F5` 留给"求解"，外壳不绑定）。
+ *
+ * 几条布局约定：
+ *
+ *  - `left` 顶部固定有平台区（工作区下拉、标题/副标题、设置按钮），下面是面板；
+ *    多个 left 面板由活动栏（`icon` + 标题）切换，同一时刻只显示一个。
+ *  - `left`/`right`/`bottom` 没有面板时自动隐藏，不留空条；
+ *    `bottom` 默认展开（折叠状态持久化）。
+ *  - `ai` 槽只有 38px 高、外壳不画标签栏（同一时刻只显示一个 AI 面板）；
+ *    展开的会话抽屉由 AI 面板**自己**用 `position: fixed` 之类的布局画在条上方
+ *    （槽位 `overflow: hidden`，普通子元素溢出会被裁剪）。
+ *  - `main` 常显；`main` 只有一个面板时不画标签栏。
+ */
+export type SlotId = 'left' | 'main' | 'right' | 'bottom' | 'ai'
 
 /** 工作区：一个可打开的项目。 */
 export interface WorkspaceInfo {
@@ -28,12 +61,72 @@ export interface WorkspaceInfo {
   readonly description?: string
 }
 
-/** 面板挂载时拿到的上下文。 */
+/**
+ * 区域贡献拿到的上下文。
+ *
+ * 每次挂载/重挂时生成一份快照；`data` 是宿主面板通过
+ * {@link PanelContext.setData} 提供的数据（例如"当前结果"）。
+ */
+export interface RegionContext {
+  /** 当前工作区 id；未选择时为 `null`。 */
+  readonly workspaceId: string | null
+  /** 宿主面板可选提供的数据（例如当前结果、当前选择）。 */
+  readonly data: unknown
+}
+
+/**
+ * 向一个已声明（或尚未声明）的区域挂一块界面。
+ *
+ * ## 契约
+ *
+ * - `id` 必须是 `<plugin-id>.<name>`（见 `namespace.ts`）；重复注册抛错。
+ * - `to` 是**区域名**，由宿主面板在自己 `PanelDescriptor.regions` 里声明。
+ *   谁先谁后都行：贡献先注册就排队，宿主声明区域时立刻挂载。
+ * - `order` 小的在前，同 `order` 按 `id` 字典序（缺省 100）。
+ * - `render` 在区域容器里渲染，**必须返回卸载函数**（释放事件订阅、RAF、
+ *   WebGL 上下文……）。外壳在宿主面板卸载时统一调用它。
+ * - 宿主调用 `context.setData()` 时，外壳会**卸载并重挂**该区域内的所有贡献，
+ *   `render` 会以新 `data` 重新调用。因此贡献者**不要依赖跨 setData 存在的
+ *   内部 DOM 状态**（需要保活的状态放到插件自己的 store 里）。
+ */
+export interface RegionContribution {
+  /** 区域名，必须与某个宿主面板声明的 `regions` 一致（可以晚于本贡献声明）。 */
+  readonly to: string
+  /** 全局唯一，形如 `<plugin-id>.<name>`。 */
+  readonly id: string
+  /** 排序权重，小的在前；缺省 100。 */
+  readonly order?: number
+  render(container: HTMLElement, context: RegionContext): () => void
+}
+
+/**
+ * 面板挂载时拿到的上下文。
+ *
+ * 生命周期：`panel.mount(container, context)` 期间同步可用；
+ * `mount` 返回后，`region()` 不再接受调用（会抛错），`setData()` 允许被
+ * 异步晚到地调用（会被忽略），因为"数据回来时面板已经被切走"很常见。
+ */
 export interface PanelContext {
   /** 当前工作区 id；未选择时为 `null`。 */
   readonly workspaceId: string | null
   /** 通知外壳：本面板需要短暂高亮（例如数据更新）。 */
   readonly flash: () => void
+  /**
+   * 拿到本面板声明的区域容器（宿主面板把它 append 到自己的 DOM 里）。
+   *
+   * - 必须在 `mount` 期间调用；
+   * - `name` 必须出现在本面板的 `PanelDescriptor.regions` 里，否则抛错；
+   * - 同一区域重复调用返回**同一个**容器（不会重复挂载贡献）；
+   * - 返回时，此前排队的贡献已同步挂载完成。
+   */
+  region(name: string): HTMLElement
+  /**
+   * 通知区域内贡献者：宿主数据变了。
+   *
+   * 外壳会重挂该区域内的贡献（见 {@link RegionContribution} 的契约）。
+   * 在面板已卸载后调用是安全的：直接忽略。
+   */
+  setData(data: unknown): void
 }
 
 /**
@@ -43,14 +136,35 @@ export interface PanelContext {
  * 加一个标签、在切换时挂载/卸载。
  */
 export interface PanelDescriptor {
-  /** 全局唯一。 */
+  /**
+   * 全局唯一，形如 `<plugin-id>.<name>`（例如 `struct-workbench.model-tree`）。
+   *
+   * 兼容：不带点的老 id 由外壳自动加 `legacy.` 前缀并 `console.warn`，
+   * 不阻断既有插件加载（见 `namespace.ts`）。
+   */
   readonly id: string
   readonly title: string
   readonly slot: SlotId
   /** 排序权重，小的在前。 */
   readonly order?: number
-  /** 左栏活动项上的短标记（一到两个字符即可）。 */
+  /** 左栏活动项 / 标签上的短标记（一到两个字符即可）。 */
   readonly icon?: string
+  /**
+   * 槽位内分组。
+   *
+   * 右栏的约定分组是 `'properties' | 'analysis' | 'results'`；底栏可以是
+   * `'tables' | 'checks' | 'messages'`。外壳按组聚簇排标签：组的顺序取组内
+   * 最小 `order`，组内再按 `order`/标题排。组本身不改变"一次只显示一个面板"。
+   */
+  readonly group?: string
+  /**
+   * 本面板**暴露**的区域名（例如 `['results.sections', 'results.columns']`）。
+   *
+   * 区域名由宿主面板自定，约定 `<面板短名>.<区域>`；它不参与插件 id 的
+   * 命名空间强制（`RegionContribution.to` 直接写区域名）。未在这里声明的
+   * 区域名，`context.region()` 会抛错。
+   */
+  readonly regions?: readonly string[]
   /**
    * 挂载到容器。
    *
@@ -83,6 +197,12 @@ export interface ShellOptions {
   readonly workspaces?: readonly WorkspaceInfo[]
   /** 切换工作区时回调（等价于 `shell.onWorkspaceChange`）。 */
   readonly onWorkspaceChange?: (workspace: WorkspaceInfo) => void
+  /**
+   * 布局持久化替身；缺省用 `localStorage`，不可用（或测试里）时退化为内存。
+   */
+  readonly layoutStore?: ShellLayoutStore
+  /** 布局持久化 key 覆盖（默认 `bio-ui.layout.v1`）。 */
+  readonly layoutKey?: string
 }
 
 /** 外壳。 */
@@ -91,7 +211,7 @@ export interface Shell {
   readonly activeWorkspace: WorkspaceInfo | null
   /** 设置工作区列表（保留当前选中，若仍存在）。 */
   setWorkspaces(workspaces: readonly WorkspaceInfo[]): void
-  /** 切换到指定工作区。 */
+  /** 切换到指定工作区（活动面板会重挂，区域贡献随之重建）。 */
   selectWorkspace(id: string): void
   /**
    * 订阅工作区切换，返回注销函数。
@@ -100,14 +220,28 @@ export interface Shell {
    */
   onWorkspaceChange(handler: (workspace: WorkspaceInfo) => void): () => void
 
-  /** 注册一个面板，返回注销函数。 */
+  /** 注册一个面板，返回注销函数（重复 id 抛错）。 */
   registerPanel(panel: PanelDescriptor): () => void
+  /**
+   * 注册一块区域贡献，返回注销函数。
+   *
+   * 宿主面板还没声明目标区域时先排队；声明时立刻挂载。注销会从已挂载的
+   * 区域里卸载对应贡献。
+   */
+  registerRegionContribution(contribution: RegionContribution): () => void
   /** 注册一块设置分区，返回注销函数。 */
   registerSettingsSection(section: SettingsSection): () => void
 
-  /** 打开某个槽位里的指定面板（会切换标签）。 */
+  /** 打开某个槽位里的指定面板（会切换标签、展开被折叠/隐藏的槽位）。 */
   openPanel(panelId: string): void
-  /** 显示/隐藏某个槽位。 */
+  /**
+   * 显示/隐藏某个槽位。
+   *
+   * - `left`/`right`/`bottom`：等价于折叠/展开，并写入布局持久化；
+   * - `main`/`ai`：仅本次会话有效（`ai` 是常驻条，不提供折叠按钮）。
+   *
+   * 槽位里没有面板时不会凭空显示（不画空条）。
+   */
   setSlotVisible(slot: SlotId, visible: boolean): void
 
   /** 打开设置页。 */
@@ -120,6 +254,6 @@ export interface Shell {
   /** 弹一条提示。 */
   notify(message: string, kind?: 'info' | 'error'): void
 
-  /** 销毁外壳：卸载所有面板与分区，移除 DOM。 */
+  /** 销毁外壳：卸载所有面板、区域贡献与设置分区，移除 DOM 与键盘监听。 */
   destroy(): void
 }
