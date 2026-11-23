@@ -99,6 +99,53 @@ export interface RibbonCommand {
   readonly disabledReason?: (context: RibbonContext) => string
 }
 
+/**
+ * 下拉菜单里的一个候选项。
+ *
+ * `value` 是**稳定标识**（工况名 / 组合名 / 枚举值），`label` 是用户看到的文字。
+ * 两者分开而不是只给一个字符串：标签可能带类型后缀（`恒载 · 工况`），
+ * 而回写业务状态时必须用不带修饰的原始值。
+ */
+export interface RibbonChoice {
+  readonly value: string
+  readonly label: string
+}
+
+/**
+ * 下拉命令（功能区里除按钮外的第二种命令形态）。
+ *
+ * 为什么需要它：功能区原来的「一个命令 = 一次点击」表达不了"在一组互斥
+ * 状态里选一个"——结果页的工况/组合选择器如果做成 N 个按钮，按钮数量会随
+ * 求解结果变化，既不可预测也占不下 94px 的内容区。
+ *
+ * 与按钮命令的约定差异：
+ *
+ *  - `options()` / `selected()` 是**读函数**，`refresh()` 时重新求值
+ *    （工况列表会随求解变化，不能注册时拍快照）；
+ *  - `options()` 抛错**不静默**：按钮保持可用，菜单里显示
+ *    「选项加载失败：…」，让用户看得到是数据源坏了而不是"没有选项"；
+ *  - 选项为空时按钮禁用，tooltip 优先用命令自己的 `disabledReason()`
+ *    （例如「结果已过期，请重新求解」），没有时才退回「没有可选项」。
+ */
+export interface RibbonDropdownCommand extends RibbonCommand {
+  readonly kind: 'dropdown'
+  /** 候选项；每次 `refresh()` 重新求值（工况会随求解变化）。 */
+  options(): readonly RibbonChoice[]
+  /** 当前选中值（决定按钮文字）。 */
+  selected(): string | undefined
+  /** 选中回调。不负责刷新功能区——需要重画时调用方自己调 `ribbon.refresh()`。 */
+  select(value: string): void
+}
+
+/**
+ * 下拉按钮/菜单的浮层层级。
+ *
+ * 必须高于功能区内容区（功能区本身没有定位层级，内容区 `overflow:hidden`
+ * 会裁掉绝对定位子元素，所以菜单挂到 `document.body`），但**低于**对话框
+ * 的 40（`DIALOG_Z_INDEX`）：对话框打开时下拉菜单不该盖在遮罩上。
+ */
+const DROPDOWN_Z_INDEX = 30
+
 /** 命令执行时拿到的上下文。 */
 export interface RibbonContext {
   /** 当前选项卡 id。 */
@@ -183,9 +230,40 @@ export interface Ribbon {
   destroy(): void
 }
 
+/**
+ * 下拉命令的 DOM 与缓存状态。
+ *
+ * `options` / `selected` / `optionsError` 是**最近一次 refresh() 求值**的结果：
+ * 菜单打开期间不重复调用插件代码，避免鼠标移动/键盘导航时反复读数据源。
+ */
+interface DropdownControl {
+  readonly wrapper: HTMLElement
+  readonly button: HTMLButtonElement
+  /** 按钮文字节点；与普通按钮一样由 `refresh()` 直接改。 */
+  readonly label: HTMLElement
+  readonly menu: HTMLElement
+  /** 最近一次求值的候选项（已过滤掉畸形条目）。 */
+  options: RibbonChoice[]
+  selected: string | undefined
+  /** `options()` 抛错时的一句话原因；`null` = 没出错。 */
+  optionsError: string | null
+  /** 已经告警过的 options() 错误：同一句错误只告警一次，不刷屏。 */
+  optionsWarnedFor: string | null
+  /** selected() 抛错的去重键。 */
+  selectedWarnedFor: string | null
+  open: boolean
+  /** 键盘当前停留项（`↑/↓`），与鼠标 hover 无关。 */
+  activeIndex: number
+  items: HTMLButtonElement[]
+  /** 关闭菜单时摘掉 document 级 pointerdown 监听。 */
+  detachOutside: (() => void) | null
+}
+
 /** 注册到功能区里的一条命令（含解析后的归属与排序键）。 */
 interface CommandEntry {
   readonly command: RibbonCommand
+  /** 下拉命令的原始契约；普通按钮为 `null`。 */
+  readonly dropdownSpec: RibbonDropdownCommand | null
   readonly id: string
   /** 按钮文字节点；`refresh()` 直接改它，不靠 querySelector。 */
   label: HTMLElement | null
@@ -197,6 +275,8 @@ interface CommandEntry {
   readonly seq: number
   /** 当前渲染出来的按钮；命令所在选项卡还没激活过时为 `null`。 */
   button: HTMLButtonElement | null
+  /** 当前渲染出来的下拉控件；普通按钮或尚未渲染时为 `null`。 */
+  dropdown: DropdownControl | null
 }
 
 /** 一个选项卡的运行时状态。 */
@@ -254,6 +334,76 @@ function resolveTitle(command: RibbonCommand, id: string, warn: (m: string) => v
 }
 
 /**
+ * `node` 是否在 `ancestor` 的子树里。
+ *
+ * 不用 `Node.contains`：测试替身没有它，而且这里只需要沿 `parentNode` 往上走
+ * 的判定。`pointerdown` 的 target 可能是文本节点或 `null`（合成事件），
+ * 所以两种形态都要接受并**返回 false** 而不是抛错。
+ */
+function isWithin(node: unknown, ancestor: unknown): boolean {
+  let current: unknown = node
+  // 防御循环：DOM 正常时 parentNode 链必然终止于 null；测试替身/手写节点
+  // 若意外成环，不能让一次点击卡死界面。
+  for (let depth = 0; depth < 10_000; depth += 1) {
+    if (current === null || current === undefined || typeof current !== 'object') return false
+    if (current === ancestor) return true
+    // 断言说明：DOM 与测试替身都有 parentNode；这里按 unknown 读取，不存在时
+    // 下一轮返回 false，不需要依赖具体节点类型。
+    current = (current as { parentNode?: unknown }).parentNode
+  }
+  return false
+}
+
+/**
+ * 校验并读出一条候选项；畸形条目**跳过并告警**，不让插件的一个坏条目
+ * 把整个菜单变成空白。
+ */
+function readDropdownChoice(item: unknown, id: string, warn: (m: string) => void): RibbonChoice | null {
+  if (item === null || typeof item !== 'object') {
+    warn(`[bio-ui] 功能区命令 ${id} 的候选项不是对象，已跳过`)
+    return null
+  }
+  // 断言说明：只读未知对象的两个字段，下面逐项做运行时类型检查。
+  const value: unknown = (item as { value?: unknown }).value
+  const label: unknown = (item as { label?: unknown }).label
+  if (typeof value !== 'string' || value === '') {
+    warn(`[bio-ui] 功能区命令 ${id} 的候选项缺少非空 value，已跳过`)
+    return null
+  }
+  if (typeof label !== 'string' || label.trim() === '') {
+    warn(`[bio-ui] 功能区命令 ${id} 的候选项 ${value} 缺少 label，已跳过`)
+    return null
+  }
+  return { value, label }
+}
+
+/** 运行时识别下拉命令；注册参数来自插件（JS），不能只信 TypeScript 注解。 */
+function readDropdownSpec(
+  command: RibbonCommand | RibbonDropdownCommand,
+  warn: (m: string) => void,
+): RibbonDropdownCommand | null {
+  // 断言说明：`kind` 不在 RibbonCommand 上；先读未知字段判断形态，再决定是否
+  // 按下拉契约访问选项/选中函数。字段值必须逐项运行时检查。
+  const rawKind: unknown = (command as { kind?: unknown }).kind
+  if (rawKind === undefined) return null
+  if (rawKind !== 'dropdown') {
+    warn(`[bio-ui] 功能区命令 ${command.id} 的 kind=${JSON.stringify(rawKind)} 未知，按普通按钮处理`)
+    return null
+  }
+  const spec = command as RibbonDropdownCommand
+  if (typeof spec.options !== 'function') {
+    throw new Error(`功能区下拉命令 ${command.id} 缺少 options()（返回候选项数组）`)
+  }
+  if (typeof spec.selected !== 'function') {
+    throw new Error(`功能区下拉命令 ${command.id} 缺少 selected()（返回当前选中值）`)
+  }
+  if (typeof spec.select !== 'function') {
+    throw new Error(`功能区下拉命令 ${command.id} 缺少 select(value)（选中回调）`)
+  }
+  return spec
+}
+
+/**
  * 创建功能区。
  *
  * 返回的 `root` 由调用方放进布局：外壳把它作为 `.bio-shell` 的第一行
@@ -273,12 +423,16 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const globalDocument: Document | undefined = (
     globalThis as { document?: Document }
   ).document
-  const doc: Document | undefined = options.doc ?? globalDocument
-  if (doc === undefined) {
+  const requestedDocument: Document | undefined = options.doc ?? globalDocument
+  if (requestedDocument === undefined) {
     throw new Error(
       'createRibbon 需要一个 Document：请在浏览器里运行，或通过 options.doc 注入',
     )
   }
+  // 重新声明成非可选：下面的下拉辅助函数是嵌套函数声明，TypeScript 不会把
+  // 外层 `if (x === undefined) throw` 的窄化带进函数体，这里用一个已窄化的
+  // 别名避免在每一处都加非空断言。
+  const doc: Document = requestedDocument
 
   const style = doc.createElement('style')
   style.textContent = RIBBON_STYLES
@@ -442,9 +596,77 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   updateActiveTabUi()
 
   // ── 按钮渲染 ────────────────────────────────────────────────
+
+  /**
+   * 下拉命令的可用性 / tooltip。
+   *
+   * 三条规则（与任务契约一致）：
+   *  - 选项为空 → 禁用，原因优先用命令自己的 `disabledReason()`；
+   *  - `options()` 抛错 → **保持可用**，tooltip 说明加载失败——"数据源坏了"
+   *    不能让用户连原因都看不到；
+   *  - 正常 → tooltip 报当前选中文字（按钮本身已经显示选中值，tooltip 只补充
+   *    "这条命令是干什么的"）。
+   */
+  function evaluateDropdownState(entry: CommandEntry): ButtonState {
+    const command = entry.command
+    const ctx = context()
+    const control = entry.dropdown
+    const title = resolveTitle(command, entry.id, warn)
+
+    // `control === null` 只会出现在渲染前的瞬时状态：先按"没有选项"禁用，
+    // 等 `syncDropdown()` 拿到真实数据后会重算。
+    const hasOptions = control !== null && control.options.length > 0
+    const optionsError = control === null ? null : control.optionsError
+    let disabled = !hasOptions && optionsError === null
+    let reason: string | undefined
+
+    if (typeof command.enabled === 'function') {
+      try {
+        if (command.enabled(ctx) === false) disabled = true
+      } catch (error) {
+        disabled = true
+        reason = `可用性检查失败：${describeError(error)}`
+        warn(`[bio-ui] 功能区命令 ${entry.id} 的 enabled() 抛错：${describeError(error)}`)
+      }
+    }
+
+    if (disabled) {
+      if (reason === undefined && typeof command.disabledReason === 'function') {
+        try {
+          const custom = command.disabledReason(ctx)
+          if (typeof custom === 'string' && custom.trim() !== '') reason = custom
+        } catch (error) {
+          warn(
+            `[bio-ui] 功能区命令 ${entry.id} 的 disabledReason() 抛错：${describeError(error)}`,
+          )
+        }
+      }
+      if (reason === undefined) {
+        reason =
+          optionsError === null
+            ? '没有可选项'
+            : `选项加载失败：${optionsError}`
+      }
+      return { disabled: true, tooltip: reason }
+    }
+
+    if (optionsError !== null) {
+      return { disabled: false, tooltip: `${title}（选项加载失败：${optionsError}）` }
+    }
+
+    const selected = control?.selected
+    const selectedLabel =
+      control?.options.find((choice) => choice.value === selected)?.label ??
+      (selected !== undefined && selected !== '' ? selected : '未选择')
+    return { disabled: false, tooltip: `${title}（当前：${selectedLabel}）` }
+  }
+
   const evaluate = (entry: CommandEntry): ButtonState => {
     const command = entry.command
     const ctx = context()
+
+    // 下拉命令和按钮的"能不能点"是两套判定：没有 run 并不代表占位。
+    if (entry.dropdownSpec !== null) return evaluateDropdownState(entry)
 
     // 没有 run 一律按占位处理（planned 未定义也占位）：禁用但不隐藏
     if (typeof command.run !== 'function') {
@@ -516,6 +738,397 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     options.onCommand?.(entry.command)
   }
 
+  // ── 下拉命令 ────────────────────────────────────────────────
+  //
+  // 菜单挂在 `document.body` 上而不是按钮旁边：功能区内容区是
+  // `overflow: hidden`（.bio-shell-ribbon-body / .bio-shell-ribbon-items），
+  // 绝对定位在按钮下方的子元素会被裁掉，菜单根本看不见。挂到 body 后按
+  // `getBoundingClientRect()` 算页面坐标，并用 document 级 pointerdown 关闭。
+  // 这与视口右键菜单的 window pointerdown 是同一套思路：只在自己打开时挂监听，
+  // 关闭即摘，不与对话框/其它菜单抢事件。
+
+  /** 菜单的挂载点：优先 body；测试替身没有 body 时退回功能区根节点。 */
+  function dropdownHost(): HTMLElement {
+    return doc.body ?? root
+  }
+
+  /** 重新向命令求值候选项与选中值；错误只告警一次。 */
+  function syncDropdownOptions(entry: CommandEntry, control: DropdownControl): void {
+    const spec = entry.dropdownSpec
+    if (spec === null) return
+
+    let raw: unknown
+    let error: string | null = null
+    try {
+      raw = spec.options()
+    } catch (caught) {
+      error = describeError(caught)
+    }
+
+    const choices: RibbonChoice[] = []
+    if (error === null && !Array.isArray(raw)) error = 'options() 没有返回数组'
+    if (error === null) {
+      for (const item of raw as readonly unknown[]) {
+        const choice = readDropdownChoice(item, entry.id, warn)
+        if (choice !== null) choices.push(choice)
+      }
+    }
+
+    if (error !== null) {
+      if (control.optionsWarnedFor !== error) {
+        warn(`[bio-ui] 功能区命令 ${entry.id} 的 options() 抛错：${error}`)
+        control.optionsWarnedFor = error
+      }
+    } else {
+      control.optionsWarnedFor = null
+    }
+    control.options = choices
+    control.optionsError = error
+
+    let selected: string | undefined
+    try {
+      const rawSelected: unknown = spec.selected()
+      if (typeof rawSelected === 'string' && rawSelected !== '') selected = rawSelected
+    } catch (caught) {
+      const message = describeError(caught)
+      if (control.selectedWarnedFor !== message) {
+        warn(`[bio-ui] 功能区命令 ${entry.id} 的 selected() 抛错：${message}`)
+        control.selectedWarnedFor = message
+      }
+    }
+    if (selected !== undefined) control.selectedWarnedFor = null
+    control.selected = selected
+  }
+
+  /**
+   * 按钮文字：优先显示选中项标签；选中值不在候选项里时显示原始值
+   * （数据正在换代的瞬间，宁可显示旧工况名，也不要假装"未选择"）。
+   */
+  function dropdownText(entry: CommandEntry, control: DropdownControl): string {
+    const selected = control.selected
+    if (selected !== undefined) {
+      const found = control.options.find((choice) => choice.value === selected)
+      return found === undefined ? selected : found.label
+    }
+    return resolveTitle(entry.command, entry.id, warn)
+  }
+
+  /** refresh / 打开菜单前重算一次下拉状态（标签、可用性、已打开的菜单）。 */
+  function syncDropdown(entry: CommandEntry): void {
+    const control = entry.dropdown
+    if (control === null || entry.dropdownSpec === null) return
+    syncDropdownOptions(entry, control)
+
+    const text = dropdownText(entry, control)
+    if (control.label.textContent !== text) control.label.textContent = text
+
+    if (control.open) {
+      // 选项从"有"变成"没有"（例如结果过期）：菜单位置已经没意义，关掉，
+      // 让 tooltip 的禁用原因承担解释。选项加载失败则保留菜单显示错误。
+      if (control.options.length === 0 && control.optionsError === null) {
+        closeDropdown(entry, false)
+      } else {
+        rebuildMenu(entry, false)
+      }
+    }
+    applyButtonState(entry, control.button)
+  }
+
+  /** 菜单定位：绝对定位在按钮下方（页面坐标，随页面滚动仍贴着按钮）。 */
+  function placeDropdown(entry: CommandEntry): void {
+    const control = entry.dropdown
+    if (control === null) return
+    const menuStyle = control.menu.style
+    menuStyle.position = 'absolute'
+    menuStyle.zIndex = String(DROPDOWN_Z_INDEX)
+    // 测试替身没有布局：拿不到 rect 时保留 CSS 默认定位（菜单仍可交互）。
+    if (typeof control.button.getBoundingClientRect !== 'function') return
+    const rect = control.button.getBoundingClientRect()
+    // 测试替身没有 defaultView（运行时是 undefined，类型上是 Window | null）：
+    // 两种空值都按滚动量 0 处理。
+    const view = doc.defaultView
+    const scrollX =
+      view !== null && view !== undefined && Number.isFinite(view.scrollX) ? view.scrollX : 0
+    const scrollY =
+      view !== null && view !== undefined && Number.isFinite(view.scrollY) ? view.scrollY : 0
+    menuStyle.left = `${Math.round(rect.left + scrollX)}px`
+    menuStyle.top = `${Math.round(rect.bottom + scrollY)}px`
+    if (rect.width > 0) menuStyle.minWidth = `${Math.round(rect.width)}px`
+  }
+
+  /** 键盘焦点项：只改 class 与 activeIndex，不依赖 document.activeElement。 */
+  function setActiveItem(entry: CommandEntry, index: number): void {
+    const control = entry.dropdown
+    if (control === null) return
+    control.activeIndex = index
+    for (let position = 0; position < control.items.length; position += 1) {
+      control.items[position]?.classList.toggle('is-active', position === index)
+    }
+  }
+
+  /** `↑/↓`：在候选项之间循环；焦点跟着走（真 DOM 里键盘用户看得见）。 */
+  function moveActiveItem(entry: CommandEntry, step: number): void {
+    const control = entry.dropdown
+    if (control === null || control.items.length === 0) return
+    const total = control.items.length
+    const current = control.activeIndex < 0 ? (step > 0 ? -1 : 0) : control.activeIndex
+    const next = (current + step + total) % total
+    setActiveItem(entry, next)
+    const item = control.items[next]
+    if (item !== undefined && typeof item.focus === 'function') item.focus()
+  }
+
+  /** 重建菜单内容：正常选项 / 空提示 / 加载失败三态。 */
+  function rebuildMenu(entry: CommandEntry, focus: boolean): void {
+    const control = entry.dropdown
+    if (control === null) return
+    control.menu.textContent = ''
+    control.items = []
+
+    if (control.optionsError !== null) {
+      const error = doc.createElement('div')
+      error.className = 'bio-shell-ribbon-menu-error'
+      error.setAttribute('role', 'alert')
+      error.textContent = `选项加载失败：${control.optionsError}`
+      control.menu.append(error)
+      setActiveItem(entry, -1)
+      return
+    }
+
+    if (control.options.length === 0) {
+      const empty = doc.createElement('div')
+      empty.className = 'bio-shell-ribbon-menu-empty'
+      empty.textContent = '没有可选项'
+      control.menu.append(empty)
+      setActiveItem(entry, -1)
+      return
+    }
+
+    const selectedIndex = control.options.findIndex(
+      (choice) => choice.value === control.selected,
+    )
+    control.options.forEach((choice, index) => {
+      const item = doc.createElement('button')
+      item.type = 'button'
+      item.className = 'bio-shell-ribbon-menu-item'
+      item.dataset['value'] = choice.value
+      item.setAttribute('role', 'option')
+      item.setAttribute('aria-selected', String(index === selectedIndex))
+      if (index === selectedIndex) item.classList.add('is-selected')
+      item.textContent = choice.label
+      item.addEventListener('click', (event) => {
+        // 菜单项的 click 不该冒泡到功能区/文档的其它点击处理
+        event.stopPropagation?.()
+        chooseDropdown(entry, index)
+      })
+      control.menu.append(item)
+      control.items.push(item)
+    })
+
+    const initial = selectedIndex >= 0 ? selectedIndex : 0
+    setActiveItem(entry, initial)
+    if (focus) {
+      const item = control.items[initial]
+      if (item !== undefined && typeof item.focus === 'function') item.focus()
+    }
+  }
+
+  /** 关闭菜单并摘掉外面监听；`restoreFocus` 用于键盘关闭后焦点回到按钮。 */
+  function closeDropdown(entry: CommandEntry, restoreFocus: boolean): void {
+    const control = entry.dropdown
+    if (control === null || !control.open) return
+    control.open = false
+    control.button.setAttribute('aria-expanded', 'false')
+    control.wrapper.classList.remove('is-open')
+    control.menu.remove()
+    control.menu.hidden = true
+    if (control.detachOutside !== null) {
+      control.detachOutside()
+      control.detachOutside = null
+    }
+    if (restoreFocus && typeof control.button.focus === 'function') control.button.focus()
+  }
+
+  function closeAllDropdowns(except: CommandEntry | null): void {
+    for (const entry of commands.values()) {
+      if (entry === except) continue
+      if (entry.dropdown !== null) closeDropdown(entry, false)
+    }
+  }
+
+  function openDropdown(entry: CommandEntry): void {
+    const control = entry.dropdown
+    if (control === null) return
+    control.open = true
+    control.button.setAttribute('aria-expanded', 'true')
+    control.wrapper.classList.add('is-open')
+    rebuildMenu(entry, true)
+    control.menu.hidden = false
+    control.menu.remove()
+    dropdownHost().append(control.menu)
+    placeDropdown(entry)
+
+    // 菜单自身与按钮内部的 pointerdown 不关闭；其余任何地方按下都关闭。
+    // 用捕获阶段：对话框/右键菜单若也监听 pointerdown，下拉先关闭即可，
+    // 不调用 stopPropagation，冲突面最小。
+    const onPointerDown = (event: Event): void => {
+      if (isWithin(event.target, control.menu)) return
+      if (isWithin(event.target, control.wrapper)) return
+      closeDropdown(entry, false)
+    }
+    doc.addEventListener('pointerdown', onPointerDown, true)
+    control.detachOutside = () => doc.removeEventListener('pointerdown', onPointerDown, true)
+  }
+
+  function chooseDropdown(entry: CommandEntry, index: number): void {
+    const control = entry.dropdown
+    const spec = entry.dropdownSpec
+    if (control === null || spec === null) return
+    const option = control.options[index]
+    if (option === undefined) return
+    // 先关菜单再回调：`select()` 很可能触发 refresh()（重画按钮），
+    // 菜单留在 DOM 上会和新按钮的定位/状态打架。
+    closeDropdown(entry, true)
+    try {
+      spec.select(option.value)
+    } catch (error) {
+      const message = `命令「${resolveTitle(entry.command, entry.id, warn)}」选择失败：${describeError(error)}`
+      notify(message)
+      console.error(`[bio-ui] ${message}`)
+    }
+    // 与按钮命令同一个"执行出口"：埋点/测试能看到这一次选择
+    options.onCommand?.(entry.command)
+  }
+
+  function toggleDropdown(entry: CommandEntry): void {
+    const control = entry.dropdown
+    if (control === null) return
+    if (control.open) {
+      closeDropdown(entry, true)
+      return
+    }
+    // 点击时再求值一次：宿主不一定在数据变化后调 refresh()，用户点开菜单
+    // 看到的就是当下真实选项（与右键菜单同一取舍）。
+    syncDropdown(entry)
+    if (evaluate(entry).disabled) return
+    closeAllDropdowns(entry)
+    openDropdown(entry)
+  }
+
+  /** 创建下拉命令的 DOM（wrapper + button + 悬浮菜单）；状态由调用方接管。 */
+  function createDropdown(entry: CommandEntry): DropdownControl {
+    const command = entry.command
+    const size: RibbonButtonSize = command.size === 'small' ? 'small' : 'large'
+
+    const wrapper = doc.createElement('div')
+    wrapper.className = 'bio-shell-ribbon-dropdown'
+
+    const button = doc.createElement('button')
+    button.type = 'button'
+    button.className = `bio-shell-ribbon-button is-${size} is-dropdown`
+    button.dataset['command'] = entry.id
+    button.setAttribute('role', 'button')
+    button.setAttribute('aria-haspopup', 'listbox')
+    button.setAttribute('aria-expanded', 'false')
+
+    const icon = doc.createElement('span')
+    icon.className = 'bio-shell-ribbon-icon'
+    if (command.icon !== undefined && command.icon.trim() !== '') {
+      icon.classList.add('bio-shell-ribbon-icon-svg')
+      icon.innerHTML = command.icon
+    } else {
+      icon.classList.add('bio-shell-ribbon-icon-text')
+      icon.textContent = firstChar(resolveTitle(command, entry.id, warn))
+      icon.setAttribute('aria-hidden', 'true')
+    }
+
+    const label = doc.createElement('span')
+    label.className = 'bio-shell-ribbon-title'
+
+    const caret = doc.createElement('span')
+    caret.className = 'bio-shell-ribbon-caret'
+    caret.textContent = '▾'
+    caret.setAttribute('aria-hidden', 'true')
+
+    button.append(icon, label, caret)
+
+    const menu = doc.createElement('div')
+    menu.className = 'bio-shell-ribbon-menu'
+    menu.setAttribute('role', 'listbox')
+    menu.hidden = true
+
+    const control: DropdownControl = {
+      wrapper,
+      button,
+      label,
+      menu,
+      options: [],
+      selected: undefined,
+      optionsError: null,
+      optionsWarnedFor: null,
+      selectedWarnedFor: null,
+      open: false,
+      activeIndex: -1,
+      items: [],
+      detachOutside: null,
+    }
+
+    button.addEventListener('click', () => toggleDropdown(entry))
+    button.addEventListener('keydown', (event) => {
+      const key = event.key
+      if (key === 'ArrowDown' || key === 'ArrowUp') {
+        event.preventDefault()
+        if (!control.open) toggleDropdown(entry)
+        return
+      }
+      if (key === 'Escape' && control.open) {
+        event.preventDefault()
+        closeDropdown(entry, true)
+      }
+    })
+
+    menu.addEventListener('keydown', (event) => {
+      const key = event.key
+      if (key === 'Escape') {
+        event.preventDefault()
+        closeDropdown(entry, true)
+        return
+      }
+      if (key === 'Enter') {
+        event.preventDefault()
+        if (control.activeIndex >= 0) chooseDropdown(entry, control.activeIndex)
+        return
+      }
+      if (key === 'ArrowDown') {
+        event.preventDefault()
+        moveActiveItem(entry, 1)
+        return
+      }
+      if (key === 'ArrowUp') {
+        event.preventDefault()
+        moveActiveItem(entry, -1)
+      }
+    })
+
+    wrapper.append(button)
+    return control
+  }
+
+  /** 渲染一条命令：普通按钮或下拉 wrapper。 */
+  const createCommandNode = (entry: CommandEntry): HTMLElement => {
+    if (entry.dropdownSpec !== null) {
+      const control = createDropdown(entry)
+      entry.dropdown = control
+      entry.button = control.button
+      // 先接管 entry.dropdown 再求值，否则可用性判定会看到"没有控件"
+      syncDropdown(entry)
+      return control.wrapper
+    }
+    const button = createButton(entry)
+    entry.button = button
+    return button
+  }
+
   const createButton = (entry: CommandEntry): HTMLButtonElement => {
     const command = entry.command
     const size: RibbonButtonSize = command.size === 'small' ? 'small' : 'large'
@@ -567,8 +1180,13 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   }
 
   const renderAll = (): void => {
-    // 旧按钮全部作废：重建后 map 里只能指向当前 DOM
-    for (const entry of commands.values()) entry.button = null
+    // 旧按钮/菜单全部作废：重建后 map 里只能指向当前 DOM。
+    // 菜单先关闭（摘 document 监听、移出 body），否则重排后它会悬在旧按钮位置。
+    for (const entry of commands.values()) {
+      if (entry.dropdown !== null) closeDropdown(entry, false)
+      entry.button = null
+      entry.dropdown = null
+    }
     for (const tab of tabs) {
       const entries = [...commands.values()]
         .filter((entry) => entry.tab === tab.id)
@@ -585,9 +1203,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
         const items = doc.createElement('div')
         items.className = 'bio-shell-ribbon-items'
         for (const entry of groupEntries) {
-          const button = createButton(entry)
-          entry.button = button
-          items.append(button)
+          // 下拉命令有自己的 wrapper（按钮 + 悬浮菜单）；普通命令仍是裸按钮。
+          items.append(createCommandNode(entry))
         }
 
         const label = doc.createElement('div')
@@ -657,10 +1274,13 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     if (value === collapsed) return
     collapsed = value
     applyCollapsed()
+    // 折叠会把内容区整块隐藏：下拉菜单挂在 body 上不会跟着消失，
+    // 所以必须显式关闭，否则会留在画布上。
+    if (collapsed) closeAllDropdowns(null)
     emitState()
   }
 
-  const registerCommand = (command: RibbonCommand): () => void => {
+  const registerCommand = (command: RibbonCommand | RibbonDropdownCommand): () => void => {
     if (destroyed) throw new Error('功能区已销毁，不能再注册命令')
 
     // 参数来自插件（JS），逐个字段检查而不是信任 TypeScript 注解
@@ -694,6 +1314,10 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     if (commands.has(id)) {
       throw new Error(`功能区命令 id 重复：${id}`)
     }
+
+    // 下拉命令的要求比按钮多（options/selected/select 三个函数），注册时就检查：
+    // 等用户点开菜单才 TypeError 太晚，而且那时界面里已经有一个假按钮。
+    const dropdownSpec = readDropdownSpec(command, warn)
 
     // 未知选项卡不静默丢弃：告警后放到最后一个选项卡，命令仍然可见可排查
     const requested = typeof command.tab === 'string' ? command.tab.trim() : ''
@@ -731,6 +1355,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     }
     const entry: CommandEntry = {
       command: normalized,
+      dropdownSpec,
       id,
       label: null,
       tab: tabId,
@@ -738,6 +1363,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       order: readOrder(command.order, warn, `功能区命令 ${id}`),
       seq,
       button: null,
+      dropdown: null,
     }
     commands.set(id, entry)
     renderAll()
@@ -815,6 +1441,12 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const refresh = (): void => {
     if (destroyed) return
     for (const entry of commands.values()) {
+      // 下拉命令：refresh 重新求值 options()/selected()（工况会随求解变化），
+      // 标签与可用性都在 syncDropdown() 里一次算完。
+      if (entry.dropdownSpec !== null) {
+        if (entry.dropdown !== null) syncDropdown(entry)
+        continue
+      }
       const button = entry.button
       if (button === null) continue
       // 动态标题（"✓ 显示荷载"、"显示模式：点线"）在这里生效：
@@ -829,6 +1461,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const destroy = (): void => {
     if (destroyed) return
     destroyed = true
+    // 菜单在 body 上：先关闭（摘 document pointerdown、移出 DOM）。
+    closeAllDropdowns(null)
     doc.removeEventListener('keydown', onDocumentKeyDown)
     tabBar.removeEventListener('keydown', onTabBarKeyDown)
     commands.clear()
@@ -1158,5 +1792,111 @@ export const RIBBON_STYLES = `
 .bio-shell-ribbon-button.is-disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* ── 下拉命令（文字 + ▾） ─────────────────────────────────── */
+
+.bio-shell-ribbon-dropdown {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+}
+
+.bio-shell-ribbon-button.is-dropdown.is-small {
+  /* 选中值可能很长（"基本组合 · 组合"）：小按钮给一个上限，太长的文字省略，
+   * 完整选中值在 tooltip 与菜单里。 */
+  max-width: 180px;
+}
+
+.bio-shell-ribbon-button.is-dropdown .bio-shell-ribbon-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bio-shell-ribbon-caret {
+  flex: none;
+  margin-left: 2px;
+  font-size: 9px;
+  line-height: 1;
+  color: var(--bio-ribbon-muted);
+}
+
+.bio-shell-ribbon-dropdown.is-open .bio-shell-ribbon-caret {
+  color: var(--bio-ribbon-accent);
+}
+
+/* 菜单挂在 document.body 上（功能区内容区 overflow:hidden 会裁掉它），
+ * 所以这里只能用带兜底值的颜色变量：body 不是 .bio-shell-ribbon 的后代，
+ * 拿不到功能区自己定义的那组 --bio-ribbon-*。 */
+.bio-shell-ribbon-menu {
+  position: absolute;
+  /* 高于功能区内容区，低于对话框（DIALOG_Z_INDEX = 40）：对话框打开时
+   * 下拉菜单不该盖在遮罩上。 */
+  z-index: 30;
+  min-width: 120px;
+  max-width: 320px;
+  /* 选项过多时菜单内部滚动（任务要求 ~320px） */
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+  box-sizing: border-box;
+  background: var(--bio-panel, #161d26);
+  border: 1px solid var(--bio-line, #26313d);
+  border-radius: 4px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  color: var(--bio-text, #d8e2ec);
+  font: inherit;
+}
+
+.bio-shell-ribbon-menu[hidden] {
+  display: none;
+}
+
+.bio-shell-ribbon-menu-item {
+  display: block;
+  width: 100%;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bio-shell-ribbon-menu-item.is-active,
+.bio-shell-ribbon-menu-item:hover {
+  background: var(--bio-sel, #17384a);
+}
+
+.bio-shell-ribbon-menu-item.is-selected {
+  color: var(--bio-accent, #4cc2ff);
+}
+
+.bio-shell-ribbon-menu-item:focus-visible {
+  outline: 1px solid var(--bio-accent, #4cc2ff);
+  outline-offset: -1px;
+}
+
+/* 选项加载失败 / 没有选项：菜单里说明原因，而不是弹一个空框 */
+.bio-shell-ribbon-menu-error,
+.bio-shell-ribbon-menu-empty {
+  padding: 6px 10px;
+  max-width: 280px;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.bio-shell-ribbon-menu-error {
+  color: #e6c98f;
+}
+
+.bio-shell-ribbon-menu-empty {
+  color: var(--bio-muted, #7d8b9a);
 }
 `
