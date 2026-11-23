@@ -793,9 +793,9 @@ export const RIBBON_STYLES = `
   flex-direction: column;
   height: 118px; /* 28（选项卡）+ 90（内容）；折叠后 28 */
   min-height: 0;
+  overflow: hidden;
   background: var(--bio-ribbon-bg);
   color: var(--bio-ribbon-text);
-  border-bottom: 1px solid var(--bio-ribbon-line);
   user-select: none;
 }
 
@@ -878,8 +878,15 @@ export const RIBBON_STYLES = `
   gap: 0;
   padding: 4px 8px 0;
   box-sizing: border-box;
+  border-bottom: 1px solid var(--bio-ribbon-line);
   overflow-x: auto;
   overflow-y: hidden;
+}
+
+/* 折叠时内容区必须真的消失：作者样式 display:flex 会覆盖 UA 的 [hidden]，
+ * 所以这里显式按属性再关一次（否则折叠后 90px 的内容会从 28px 的根里溢出）。 */
+.bio-shell-ribbon-body[hidden] {
+  display: none;
 }
 
 .bio-shell-ribbon-panel {

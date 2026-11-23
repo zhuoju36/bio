@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createRibbon } from './ribbon.ts'
+import { RIBBON_STYLES, createRibbon } from './ribbon.ts'
 import type { Ribbon, RibbonCommand, RibbonState } from './ribbon.ts'
 
 /**
@@ -817,4 +817,14 @@ test('功能区：destroy 解绑 Ctrl+F1 与选项卡键盘监听，移除 DOM �
 
   // 幂等
   assert.doesNotThrow(() => ribbon.destroy())
+})
+
+test('功能区：样式钉住 28+90 的高度与折叠时的 [hidden] 内容区（不靠 UA 样式碰运气）', () => {
+  // 展开 118 = 28（选项卡）+ 90（内容），折叠 28
+  assert.match(RIBBON_STYLES, /height: 118px/)
+  assert.match(RIBBON_STYLES, /height: 90px/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon\.is-collapsed \{\s*height: 28px/)
+  // 作者样式 .bio-shell-ribbon-body{display:flex} 的优先级与 UA 的 [hidden] 相同，
+  // 必须显式再关一次，否则折叠后内容会溢出 28px 的根节点
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-body\[hidden\] \{\s*display: none/)
 })
