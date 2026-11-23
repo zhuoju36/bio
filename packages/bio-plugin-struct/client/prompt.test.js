@@ -3,12 +3,14 @@
  *
  * 这里钉住的是**用户能看到的行为与契约**，不是实现细节：
  *
- *  - 四态（idle / command / busy / error）各自的可点内容：idle 常驻文案、
- *    command 的步骤 chip + 可选项 + 取消 Esc、busy 的条件取消、error 的重试；
+ *  - **idle 整体隐藏**：画布上方只留 HUD，不再有"选择构件，或从功能区开始
+ *    一个新命令"这类常驻文案；
+ *  - command / busy / error 各自的可见内容：command 的步骤 chip + 可选项 +
+ *    取消 Esc、busy 的条件取消、error 的重试；
  *  - `steps` 渲染成 `label value ✓`，未完成步骤不画 ✓；
  *  - 选项/取消/重试**点下去真的回调**（disabled 的不回调，并带原因）；
  *  - clear/destroy 清空 DOM、隐藏带子、解绑 Esc；
- *  - 提示条**不改 host 的定位/高度**——46 + 32 → HUD 从 84 起的预留不能被它冲掉。
+ *  - 提示条**不改 host 的定位/高度**——HUD 10px、提示条 48px 的预留不能被它冲掉。
  *
  * DOM 替身只实现提示条用到的 API（没有 innerHTML / classList / querySelector）：
  * 提示条若用了没实现的 API，测试会以 TypeError 失败，而不是在浏览器里才崩。
@@ -16,12 +18,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import {
-  IDLE_EMPTY_TEXT,
-  PROMPT_STATES,
-  createPromptBar,
-  selectionPromptText,
-} from './prompt.js'
+import * as promptModule from './prompt.js'
+import { PROMPT_STATES, createPromptBar } from './prompt.js'
 
 /* ────────────────────────────── DOM 替身 ────────────────────────────── */
 
@@ -176,7 +174,7 @@ function mountBar() {
   const host = document.createElement('div')
   host.className = 'bio-vprompt'
   host.style.cssText =
-    'position:absolute;left:10px;right:10px;top:46px;height:32px;display:none;' +
+    'position:absolute;left:10px;right:10px;top:48px;height:32px;display:none;' +
     'pointer-events:none;z-index:14;'
   const bar = createPromptBar(host)
   return { document, host, bar }
@@ -201,15 +199,9 @@ function buttonWith(root, label) {
 
 /* ────────────────────────────── 纯函数 ────────────────────────────── */
 
-test('selectionPromptText：无选中给常驻提示，有选中给数量与可做的操作', () => {
-  assert.equal(selectionPromptText(null), IDLE_EMPTY_TEXT)
-  assert.equal(selectionPromptText(undefined), IDLE_EMPTY_TEXT)
-  assert.equal(selectionPromptText([]), IDLE_EMPTY_TEXT)
-  assert.equal(selectionPromptText([null, undefined]), IDLE_EMPTY_TEXT)
-  assert.equal(selectionPromptText(7), '已选 1 个构件：可改截面 / 加荷载 / 删除')
-  assert.equal(selectionPromptText([3, 9]), '已选 2 个构件：可改截面 / 加荷载 / 删除')
-  // 多选里有一个空位：数量按真实选中的构件算，不把 null 当第 2 个。
-  assert.equal(selectionPromptText([3, null]), '已选 1 个构件：可改截面 / 加荷载 / 删除')
+test('idle 文案已删除：常量与“选中上下文”helper 都不再导出（防止常驻提示又冒出来）', () => {
+  assert.equal('IDLE_EMPTY_TEXT' in promptModule, false)
+  assert.equal('selectionPromptText' in promptModule, false)
 })
 
 test('PROMPT_STATES：恰好四态', () => {
@@ -223,26 +215,30 @@ test('createPromptBar：没有合法容器直接给出可操作错误', () => {
 
 /* ────────────────────────────── idle ────────────────────────────── */
 
-test('idle：无上下文也显示常驻提示，不空着；不改 host 预留在 46px/32px 的定位', () => {
+test('idle：整体隐藏并清空，不显示“选择构件…”；不改 host 预留的 48px/32px 定位', () => {
   const { host, bar } = mountBar()
   bar.idle()
 
-  assert.equal(host.style.display, 'flex')
+  assert.equal(host.style.display, 'none', 'idle 必须整条隐藏，画布上方只留 HUD')
   assert.equal(host.dataset.state, 'idle')
-  assert.equal(host.getAttribute('role'), 'status')
-  assert.equal(host.getAttribute('aria-live'), 'polite')
-  assert.ok(host.textContent.includes(IDLE_EMPTY_TEXT), '没有选中时必须给常驻提示')
+  assert.equal(host.childNodes.length, 0)
+  assert.equal(host.textContent, '')
+  assert.ok(
+    !host.textContent.includes('选择构件，或从功能区开始一个新命令'),
+    '这句话不再出现在画布上方',
+  )
   assert.equal(buttons(host).length, 0, 'idle 不应该有按钮')
 
-  // 提示条只填内容：定位/高度还是视口写的那份（不然 HUD 的 84px 会让位给谁？）。
-  assert.match(host.style.cssText, /top:46px/)
+  // 旧调用方仍可能传上下文文案：idle 只表示“收起”，不能把它又画出来。
+  bar.idle('已选 2 个构件：可改截面 / 加荷载 / 删除')
+  assert.equal(host.style.display, 'none')
+  assert.equal(host.textContent, '')
+
+  // 提示条只填内容：定位/高度还是视口写的那份（HUD 在 10px，提示条在 48px）。
+  assert.match(host.style.cssText, /top:48px/)
   assert.match(host.style.cssText, /height:32px/)
   assert.equal(host.style.height, undefined, '提示条不得改写 host 高度')
   assert.equal(host.style.top, undefined, '提示条不得改写 host 定位')
-
-  bar.idle('已选 2 个构件：可改截面 / 加荷载 / 删除')
-  assert.ok(host.textContent.includes('已选 2 个构件'))
-  assert.equal(host.dataset.state, 'idle')
 })
 
 /* ────────────────────────────── command ────────────────────────────── */
@@ -380,14 +376,16 @@ test('set：四态切换都落到 host.dataset 与 aria 上', () => {
   assert.equal(bar.state, 'error')
 })
 
-test('set：畸形输入不抛异常（坏 state / 非数组 steps / 缺 label 的 option）', () => {
+test('set：畸形输入不抛异常（坏 state 收成隐藏的 idle；非数组 steps / 缺 label 的 option）', () => {
   const { host, bar } = mountBar()
   bar.set({ state: 'weird', message: '', steps: 'oops', options: [null, 7, { label: '' }] })
   assert.equal(host.dataset.state, 'idle')
-  assert.ok(host.textContent.includes(IDLE_EMPTY_TEXT))
+  assert.equal(host.style.display, 'none')
+  assert.equal(host.textContent, '')
 
   bar.set(null)
   assert.equal(host.dataset.state, 'idle')
+  assert.equal(host.style.display, 'none')
 
   bar.set({
     state: 'command',

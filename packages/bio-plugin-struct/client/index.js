@@ -20,12 +20,19 @@
  *
  * ## 命令反馈
  *
- * 命令结果写进画布顶部 32px 提示条（视口挂载时创建），1.5s 后回 idle。
- * 提示条拿不到时（视口还没挂载/被收掉）退回 toast，保持"命令执行了"可见。
+ * 命令结果写进画布顶部 32px 提示条（视口挂载时创建），1.5s 后回 idle——
+ * idle 是**整条隐藏**（用户裁决：画布上方只留 HUD），所以命令结果只作短暂
+ * 回声。提示条拿不到时（视口还没挂载/被收掉）退回 toast，保持"命令执行了"可见。
+ *
+ * ## 工作平面标题
+ *
+ * 工作平面是**视口会话态**，不进 store；但 Ribbon 的「工作平面」按钮标题要
+ * 永远显示当前平面与标高。视口通过 `viewportCommands.onWorkplaneChange`
+ * 在平面真的变了时通知这里，这里重跑 `viewCommands.sync()`——注册器只在
+ * **标题字符串变了**时注销重注册，不会平白重建按钮。
  */
 import { balanceContribution } from './balance-section.js'
 import { membersPanel } from './members.js'
-import { selectionPromptText } from './prompt.js'
 import { displaySettings } from './settings.js'
 import { store } from './store.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createViewCommandRegistrar } from './view-commands.js'
@@ -46,13 +53,13 @@ export default {
 
     // ── 画布顶部提示条 + 「视图」页 10 条真命令 ─────────────────
     //
-    // 命令结果只做**短暂回声**：提示条常驻的意义是"下一步是什么"，不是把
-    // "已缩放到全部"永远挂着。取消按钮让回声可以立刻收掉。
+    // 命令结果只做**短暂回声**：idle 态提示条整体隐藏（画布上方只留 HUD），
+    // 所以"已缩放到全部"这类结果只在 command 态停留 1.5s，取消按钮可立即收掉。
     let promptTimer = 0
     const idlePrompt = () => {
       clearTimeout(promptTimer)
       // 现取 prompt：1.5s 内视口可能被重挂，旧实例已经 destroy。
-      viewportCommands.prompt?.idle(selectionPromptText(store.selection))
+      viewportCommands.prompt?.idle()
     }
     const flash = (message) => {
       const prompt = viewportCommands.prompt
@@ -78,18 +85,13 @@ export default {
       viewCommands.dispose()
     })
 
+    // 工作平面标题跟着会话态走：键盘 W、相机预设 2/3、换工作区重置都会改它，
+    // 而这些都是视口内部状态，不会触发 store 变化，必须单独订阅。
+    disposers.push(viewportCommands.onWorkplaneChange(() => viewCommands.sync()))
+
     // 标题是**注册时快照**的（bio-ui 的 refresh 只重算 enabled/tooltip，
     // 不重建按钮文字），所以显示偏好一变就重注册改过标题的那几条。
-    // 选中变化则把提示条拉回当前上下文——"已选 N 个构件"要跟着选择走。
-    let lastSelection = store.selection
-    disposers.push(
-      store.subscribe(() => {
-        viewCommands.sync()
-        if (store.selection === lastSelection) return
-        lastSelection = store.selection
-        idlePrompt()
-      }),
-    )
+    disposers.push(store.subscribe(() => viewCommands.sync()))
 
     // 状态栏跟随数据
     disposers.push(store.subscribe((state) => api.setStatus(state.status || '就绪')))
