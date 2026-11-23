@@ -823,8 +823,8 @@ test('功能区：destroy 解绑 Ctrl+F1 与选项卡键盘监听，移除 DOM �
 
 test('功能区：样式钉住 28+90 的高度与折叠时的 [hidden] 内容区（不靠 UA 样式碰运气）', () => {
   // 展开 118 = 28（选项卡）+ 90（内容），折叠 28
-  assert.match(RIBBON_STYLES, /height: 118px/)
-  assert.match(RIBBON_STYLES, /height: 90px/)
+  assert.match(RIBBON_STYLES, /height: 122px/)
+  assert.match(RIBBON_STYLES, /height: 94px/)
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon\.is-collapsed \{\s*height: 28px/)
   // 作者样式 .bio-shell-ribbon-body{display:flex} 的优先级与 UA 的 [hidden] 相同，
   // 必须显式再关一次，否则折叠后内容会溢出 28px 的根节点
@@ -881,8 +881,8 @@ test('功能区：内容区横向滚动样式与分组留白（不换行、高�
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*padding:\s*0 10px/)
   // 组名与按钮之间 4–6px
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*gap:\s*4px/)
-  // 90px 内容区仍算得下：3（上边距）+ 70（按钮）+ 4（间隙）+ 12（组名）+ 1（线）
-  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-body \{[^}]*padding:\s*3px 8px 0/)
+  // 94px 内容区仍算得下：3（上边距）+ 70（按钮）+ 4（间隙）+ 12（组名）+ 4（下留白）+ 1（线）
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-body \{[^}]*padding:\s*3px 8px 4px/)
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group-label \{[^}]*flex:\s*0 0 12px/)
 })
 
@@ -945,4 +945,9 @@ test('功能区：标题函数在运行期抛错 → 告警并退回 id，按钮
     harness.warnings.some((message) => message.includes('标题函数抛错')),
     true,
   )
+})
+
+
+test('样式：内容区必须有底部留白（组名不能贴面板下边缘）', () => {
+  assert.match(RIBBON_STYLES, /padding: 3px 8px 4px/)
 })

@@ -316,7 +316,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   // ── 内容区 ──────────────────────────────────────────────────
   const body = doc.createElement('div')
   // `bio-scroll-x` 是**能力标记**：内容区横向滚动、绝不换行（换行会改变
-  // 118px 的总高度）。中间列被左右栏挤窄时（1600 屏约 1040px），7 个选项卡
+  // 122px 的总高度）。中间列被左右栏挤窄时（1600 屏约 1040px），7 个选项卡
   // 的按钮组放不下，于是整条内容区横滚，而不是把按钮折成两行。
   body.className = 'bio-shell-ribbon-body bio-scroll-x'
 
@@ -869,7 +869,12 @@ export const RIBBON_STYLES = `
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  height: 118px; /* 28（选项卡）+ 90（内容）；折叠后 28 */
+  /* 28（选项卡）+ **94**（内容）；折叠后 28。
+   *
+   * 内容区从 90 加到 94 的唯一原因：组名文字原来**贴着面板下边缘**
+   * （实测 label.bottom === panel.bottom，底部 padding = 0）。加 4px 底部
+   * 留白，按钮尺寸与组名↔按钮的 4px 间隙都不变。 */
+  height: 122px;
   min-height: 0;
   overflow: hidden;
   background: var(--bio-ribbon-bg);
@@ -963,17 +968,19 @@ export const RIBBON_STYLES = `
   border-color: var(--bio-ribbon-line);
 }
 
-/* ── 内容区（90px） ───────────────────────────────────────── */
+/* ── 内容区（94px） ───────────────────────────────────────── */
 
 .bio-shell-ribbon-body {
   flex: 1 1 auto;
-  height: 90px;
+  height: 94px;
   display: flex;
   align-items: stretch;
   gap: 0;
-  /* 上内边距 3px：给"组名与按钮之间 4px"腾出空间，总高仍是 90px
-   * （3 padding + 70 按钮 + 4 间隙 + 12 组名 + 1 分隔线 = 90）。 */
-  padding: 3px 8px 0;
+  /* 垂直分配：3（上）+ 70（按钮）+ 4（间隙）+ 12（组名）+ **4（下留白）** + 1 = 94。
+   *
+   * 底部这 4px 不是装饰：实测组名 label.bottom === panel.bottom，文字直接压在
+   * 面板下边缘上，看起来"没有 padding"。 */
+  padding: 3px 8px 4px;
   box-sizing: border-box;
   border-bottom: 1px solid var(--bio-ribbon-line);
   overflow: hidden;
@@ -1020,7 +1027,7 @@ export const RIBBON_STYLES = `
   flex: 0 0 auto;
   flex-direction: column;
   justify-content: space-between;
-  /* 4px 是组名与按钮之间的最小间隙（设计上 4–6px）；90px 内容区算得下，
+  /* 4px 是组名与按钮之间的最小间隙（设计上 4–6px）；94px 内容区算得下，
    * 不会把功能区撑高。 */
   gap: 4px;
   /* 左右 10px：组名文字离组边界/分组分隔线至少 10px，不再贴线 */
@@ -1035,7 +1042,7 @@ export const RIBBON_STYLES = `
 
 .bio-shell-ribbon-items {
   display: flex;
-  /* 按钮**不折行**：功能区高度是 118 = 28 + 90 的硬契约，折行会改变组内
+  /* 按钮**不折行**：功能区高度是 122 = 28 + 94 的硬契约，折行会改变组内
    * 排布；放不下时整条内容区横滚（见 .bio-scroll-x）。 */
   flex-wrap: nowrap;
   align-content: flex-start;
@@ -1046,7 +1053,7 @@ export const RIBBON_STYLES = `
 
 /* 分组标签贴在底部（11px）：AutoCAD/SAP2000 的显著记号。
  * 高度 12px（不是 14px）：把省下的 2px 给"按钮↔组名"的 4px 间隙，
- * 保证 70 + 4 + 12 + 3(padding-top) + 1(分隔线) = 90px 的契约不变。 */
+ * 保证 70 + 4 + 12 + 3(上) + 4(下) + 1(分隔线) = 94px 的契约不变。 */
 .bio-shell-ribbon-group-label {
   flex: 0 0 12px;
   text-align: center;
