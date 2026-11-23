@@ -30,15 +30,18 @@
  * `store.applyEvent(event, payload)`；两条路径进同一套处理。
  */
 
+import { createAnalysisCommands } from './analysis-commands.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { openGenerateDialog } from './generate-dialog.js'
+import { createLibraryCommands } from './library-commands.js'
+import { createLoadCommands } from './load-commands.js'
 import { openLoadEditorDialog } from './load-editor-dialog.js'
 import { loadsPanel } from './loads.js'
 import { modelTreePanel } from './model-tree.js'
 import { propertiesPanel } from './properties.js'
 import { resultsPanel } from './results.js'
 import { store } from './store.js'
-import { tablesPanel } from './tables.js'
+import { RESULT_TABLE_TAB, SHOW_TABLE_TAB_EVENT, showTablesTab, tablesPanel } from './tables.js'
 
 /** 从宿主 facade / 全局桥里找一个可用的数据源。 */
 export function resolveSource(api) {
@@ -297,6 +300,49 @@ function registerApplyLoadCommand(api, source, disposers) {
   }
 }
 
+/**
+ * 把一组命令注册进功能区，**一条失败不拖垮其余**。
+ *
+ * ## 为什么必须 try/catch
+ *
+ * `examples/bio-demo-web/public/ribbon-skeleton.js` 里仍有同 id 的骨架占位，
+ * 而功能区对重复 id 直接抛错（这正是占位机制的提醒）。那个文件不归本插件
+ * 所有，由主分支在合并时删除；在此之前：
+ *
+ *  - 捕获重复 id 并**显式提示要删哪些占位**，不静默跳过；
+ *  - 其余命令照常装配——一条命令注册失败不该让整个工作台消失。
+ *
+ * @param {object} api
+ * @param {object[]} commands
+ * @param {{ label: string, disposers: (() => void)[] }} options
+ * @returns {object[]} 注册失败的 `{ id, error }`
+ */
+function registerRibbonCommands(api, commands, { label, disposers }) {
+  const register = api.registerRibbonCommand
+  if (typeof register !== 'function') {
+    // 功能区是可选平台能力：没有它的宿主（测试替身 / 嵌入式装配）照常跑面板。
+    return []
+  }
+  const failed = []
+  for (const command of commands) {
+    try {
+      disposers.push(register(command))
+    } catch (error) {
+      failed.push({ id: command.id, error })
+    }
+  }
+  if (failed.length > 0) {
+    const first = failed[0]
+    api.notify?.(
+      `${label}命令注册失败（${failed.map((item) => item.id).join('、')}）：` +
+        `${first.error instanceof Error ? first.error.message : String(first.error)}。` +
+        '骨架占位（ribbon-skeleton.js）仍在时，合并到主分支时删除对应占位即可。',
+      'error',
+    )
+  }
+  return failed
+}
+
 export const workbenchClient = {
   id: 'bio-plugin-struct-workbench',
   apply(api) {
@@ -336,6 +382,32 @@ export const workbenchClient = {
     registerGenerateCommand(api, source, disposers)
     registerDefinitionCommands(api, source, disposers)
     registerApplyLoadCommand(api, source, disposers)
+
+    // ── 「分析」/「荷载」/「定义库」页真命令 ───────────────────────
+    const analysis = createAnalysisCommands({ api, source, store })
+    registerRibbonCommands(api, analysis.commands, { label: '分析', disposers })
+
+    const loads = createLoadCommands({ api, source, store })
+    registerRibbonCommands(api, loads.commands, { label: '荷载', disposers })
+
+    const libraryCommands = createLibraryCommands({ api, source })
+    registerRibbonCommands(api, libraryCommands, { label: '定义库', disposers })
+
+    // 「结果 → 结果表」命令在 bio-plugin-struct 里（视图命令与它同一页），
+    // 但表标签属于本插件的底栏面板：用一条平台窗口事件把两边接起来。
+    // 命令侧只有在 `detail.handled === true` 时才认为切换成功，否则提示用户
+    // 自己点底栏——**不假装切了**。
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const onShowTableTab = (event) => {
+        const detail = event?.detail
+        if (detail === null || typeof detail !== 'object') return
+        if (detail.tab !== RESULT_TABLE_TAB) return
+        if (showTablesTab(api, RESULT_TABLE_TAB)) detail.handled = true
+      }
+      window.addEventListener(SHOW_TABLE_TAB_EVENT, onShowTableTab)
+      disposers.push(() => window.removeEventListener(SHOW_TABLE_TAB_EVENT, onShowTableTab))
+    }
+
     return () => {
       for (const dispose of disposers) dispose()
     }
