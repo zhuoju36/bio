@@ -13,6 +13,7 @@ import {
   issueTarget,
   maxBendingMoment,
   readEndForceTable,
+  showTablesTab,
   summarizeMemberForces,
   summarizeMemberForcesAcrossCases,
 } from '../tables.js'
@@ -679,11 +680,70 @@ test('荷载表：切换到底栏荷载表标签后渲染表格内容', () => {
 
   const document = createStubDocument()
   const container = document.createElement('div')
-  createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
   const tabs = collectElements(container, (element) => element.dataset.tab !== undefined)
   tabs.find((element) => element.dataset.tab === 'loads').dispatch('click')
 
   assert.match(container.textContent, /恒载样式 #40/)
   assert.match(container.textContent, /-60 kN/)
   assert.match(container.textContent, /共 2 条荷载/)
+  unmount()
+})
+
+/* ───────────────────「结果表」命令的切换入口 ─────────────────── */
+
+function mountTablesPanel() {
+  const store = createWorkbenchStore()
+  const source = createFakeSource({
+    document: sampleDocument(),
+    run: sampleRunWithEndForces(),
+    documentIssues: sampleIssues(),
+    memberToElements: sampleMemberToElements(),
+  })
+  store.connect(source)
+  source.emit(STRUCT_EVENTS.documentChanged, { invalidated: [] })
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+  return { container, unmount }
+}
+
+/** 读底栏表格根节点当前活动标签（renderTables 把 tab 写进 dataset）。 */
+function activeTableTab(container) {
+  const root = collectElements(
+    container,
+    (element) =>
+      typeof element.className === 'string' && element.className.includes('bio-bottom-tables'),
+  )[0]
+  return root?.dataset?.tab
+}
+
+test('showTablesTab：真的切到结果表标签并顺带展开底栏面板', () => {
+  const { container, unmount } = mountTablesPanel()
+  const opened = []
+  const api = {
+    shell: {
+      openPanel(panelId) {
+        opened.push(panelId)
+      },
+    },
+  }
+  assert.equal(activeTableTab(container), 'members')
+  assert.equal(showTablesTab(api, 'results'), true)
+  assert.deepEqual(opened, ['struct-workbench.tables'])
+  assert.equal(activeTableTab(container), 'results')
+  unmount()
+})
+
+test('showTablesTab：非法标签返回 false；面板未挂载时记住请求，挂载即生效', () => {
+  const { container, unmount } = mountTablesPanel()
+  unmount()
+
+  assert.equal(showTablesTab({}, 'nope'), false)
+  // 没挂载：返回 false（命令侧据此提示），但请求被记住。
+  assert.equal(showTablesTab({}, 'results'), false)
+
+  const { container: remounted, unmount: unmount2 } = mountTablesPanel()
+  assert.equal(activeTableTab(remounted), 'results', '挂载时落到挂载前的请求标签')
+  unmount2()
 })
