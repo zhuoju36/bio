@@ -431,15 +431,16 @@ test('功能区：apply 注册 struct.model.grid（同 id 占位仍在时显式�
 
   const dispose = plugin.apply(api)
   assert.equal(typeof dispose, 'function')
-  assert.equal(commands.length, 1)
-  assert.equal(commands[0].id, 'struct.model.grid')
-  assert.equal(commands[0].title, '轴网生成')
-  assert.equal(commands[0].tab, 'model')
-  assert.equal(commands[0].group, '生成')
-  assert.equal(commands[0].size, 'large')
+  // 插件现在注册多条命令（轴网生成 + 材料/截面定义），这里只钉轴网生成这一条。
+  const grid = commands.find((command) => command.id === 'struct.model.grid')
+  assert.ok(grid !== undefined, '应注册 struct.model.grid')
+  assert.equal(grid.title, '轴网生成')
+  assert.equal(grid.tab, 'model')
+  assert.equal(grid.group, '生成')
+  assert.equal(grid.size, 'large')
 
   // 点击命令 → 打开对话框（命令里的 source 就是 api.structWorkbench）。
-  commands[0].run()
+  grid.run()
   assert.equal(host.opened.length, 1)
   assert.equal(host.opened[0].options.title, '轴网生成')
   host.last().handle.close()

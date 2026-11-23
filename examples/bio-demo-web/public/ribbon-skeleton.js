@@ -161,15 +161,6 @@ export const RIBBON_SKELETON_COMMANDS = [
 
   // ── 定义 ──────────────────────────────────────────────────
   {
-    id: 'struct.define.material',
-    title: '材料…',
-    tab: 'define',
-    group: '材料',
-    order: 10,
-    icon: ICONS.material,
-    planned: '编辑选中构件的材料与强度等级，对话框沿用非模态窗口（A3 阶段）',
-  },
-  {
     id: 'struct.define.material-library',
     title: '材料库…',
     tab: 'define',
@@ -177,15 +168,6 @@ export const RIBBON_SKELETON_COMMANDS = [
     order: 11,
     icon: ICONS.library,
     planned: '浏览并引用规范材料库（混凝土/钢材/砌体）（A3 阶段）',
-  },
-  {
-    id: 'struct.define.section',
-    title: '截面…',
-    tab: 'define',
-    group: '截面',
-    order: 20,
-    icon: ICONS.section,
-    planned: '编辑截面尺寸与截面特性（面积/惯性矩/扭转常数）（A3 阶段）',
   },
   {
     id: 'struct.define.section-library',

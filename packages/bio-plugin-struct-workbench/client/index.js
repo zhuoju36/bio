@@ -30,6 +30,7 @@
  * `store.applyEvent(event, payload)`；两条路径进同一套处理。
  */
 
+import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { openGenerateDialog } from './generate-dialog.js'
 import { loadsPanel } from './loads.js'
 import { modelTreePanel } from './model-tree.js'
@@ -58,20 +59,136 @@ export function resolveSource(api) {
   return undefined
 }
 
+/** 材料图标（与骨架占位同一形状，按钮外观连续）。 */
+const MATERIAL_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M12 3l8 5v8l-8 5-8-5V8z"/><path d="M4 8l8 5 8-5M12 13v8"/></svg>'
+
+/** 截面图标。 */
+const SECTION_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 6h16v12H4zM4 12h16M8 6v6"/></svg>'
+
 /**
- * 注册「轴网生成」真实命令（与骨架占位同 id：`struct.model.grid`）。
+ * 定义类命令的**函数式标题**：把当前文档里的定义数量标在按钮上。
+ *
+ * 用函数而不是字符串，是因为数量会随编辑变化：字符串标题只在注册时拍一张快照，
+ * 改完定义要重注册才能看到新数；函数标题由 `shell.ribbon.refresh()` 重新求值
+ * （app.js 在 `struct/document-changed` 时已经调用它）。
+ *
+ * 没有文档 / 数据源没连上时退化为不带计数的文字：读不到就显示"材料…"，
+ * 不编造一个 0。
+ */
+function definitionTitle(label, collection) {
+  return () => {
+    const document = store.state.document
+    const list = document === null || document === undefined ? undefined : document[collection]
+    if (!Array.isArray(list)) return label
+    return `${label}（${list.length}）`
+  }
+}
+
+/**
+ * 注册「材料…」「截面…」两条定义命令（与骨架占位同 id）。
  *
  * ## 为什么用 try/catch
  *
- * `examples/bio-demo-web/public/ribbon-skeleton.js` 里仍有一条同 id 的占位。
- * 功能区对重复 id **直接抛错**（这是占位机制的提醒），而那个文件不归本插件
- * 所有、也不该由插件去改。合并时主分支删掉骨架占位即可；在它删除之前：
+ * `examples/bio-demo-web/public/ribbon-skeleton.js` 里仍有同 id 的占位，
+ * 而功能区对重复 id **直接抛错**（这正是占位机制的提醒）。那个文件不归本插件
+ * 所有，也不该由插件去改；合并时由主分支删除占位即可。在此之前：
  *
- *  - 这里捕获重复 id，**显式提示**而不是静默跳过；
- *  - 插件继续装配（五个面板不能因为一条命令注册失败就整体消失）。
+ *  - 捕获重复 id 并**显式提示**要删哪个占位，而不是静默跳过；
+ *  - 五个面板与其余命令照常装配——一条命令注册失败不该让整个工作台消失。
  *
- * 命令注册失败时用户会在通知里看到原因，而不是"按钮点了没反应"。
+ * ## 数据源能力也要检查
+ *
+ * `enabled()` 检查数据源是否真的提供 `definitions` / `saveMaterial(section)`：
+ * 宿主没升级端点时按钮显示禁用 + 可操作原因，而不是点开一个永远保存失败的窗口。
  */
+function registerDefinitionCommands(api, source, disposers) {
+  const register = api.registerRibbonCommand
+  if (typeof register !== 'function') {
+    // 功能区是可选平台能力：没有它的宿主（测试替身 / 嵌入式装配）照常跑面板。
+    return
+  }
+
+  const canEditMaterial = () =>
+    source !== undefined &&
+    typeof source.definitions === 'function' &&
+    typeof source.saveMaterial === 'function'
+  const canEditSection = () =>
+    source !== undefined &&
+    typeof source.definitions === 'function' &&
+    typeof source.saveSection === 'function'
+  const missingReason = '当前宿主没有提供定义编辑接口（缺 /api/struct/definitions），请在宿主桥接定义命令。'
+
+  const commands = [
+    {
+      id: 'struct.define.material',
+      title: definitionTitle('材料…', 'materials'),
+      tab: 'define',
+      group: '材料',
+      order: 10,
+      icon: MATERIAL_ICON,
+      enabled: canEditMaterial,
+      disabledReason: () => missingReason,
+      run() {
+        try {
+          openMaterialDialog(api, { source })
+        } catch (error) {
+          api.notify?.(
+            `材料定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+    {
+      id: 'struct.define.section',
+      title: definitionTitle('截面…', 'sections'),
+      tab: 'define',
+      group: '截面',
+      order: 20,
+      icon: SECTION_ICON,
+      enabled: canEditSection,
+      disabledReason: () => missingReason,
+      run() {
+        try {
+          // 形状注册表按需动态加载（服务端下发的 bio-struct-analysis 构建产物）；
+          // 失败时对话框显式报"注册表不可用"，不是弹一个空表单。
+          openSectionDialog(api, { source, shapes: loadSectionShapesFromVendor })
+        } catch (error) {
+          api.notify?.(
+            `截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+  ]
+
+  const failed = []
+  for (const command of commands) {
+    try {
+      disposers.push(register(command))
+    } catch (error) {
+      failed.push({ id: command.id, error })
+    }
+  }
+  if (failed.length > 0) {
+    const first = failed[0]
+    api.notify?.(
+      `定义命令注册失败（${failed.map((item) => item.id).join('、')}）：` +
+        `${first.error instanceof Error ? first.error.message : String(first.error)}。` +
+        '骨架占位（ribbon-skeleton.js 里的 struct.define.material / struct.define.section）' +
+        '仍在时，合并到主分支时删除对应占位即可。',
+      'error',
+    )
+  }
+}
+
 function registerGenerateCommand(api, source, disposers) {
   const register = api.registerRibbonCommand
   if (typeof register !== 'function') {
@@ -147,6 +264,7 @@ export const workbenchClient = {
     }
 
     registerGenerateCommand(api, source, disposers)
+    registerDefinitionCommands(api, source, disposers)
     return () => {
       for (const dispose of disposers) dispose()
     }

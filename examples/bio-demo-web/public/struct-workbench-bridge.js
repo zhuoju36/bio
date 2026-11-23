@@ -627,6 +627,161 @@ export function createStructGenerationClient(options = {}) {
 }
 
 /**
+ * 把**定义编辑命令**挂到数据源上（与只读快照方法同挂在 `api.structWorkbench`）。
+ *
+ * 只读面回答"当前文档长什么样"；这里回答"改定义"——它必须走 HTTP，因为写文档
+ * 的入口是服务端的 `service.edit()`（撤销栈、`struct/document-changed`、与求解
+ * 互斥都在那一侧）。客户端不缓存定义，也不把列表拼成假数据：
+ *
+ * ```
+ * GET  /api/struct/definitions          → { materials, sections, usage }
+ * GET  /api/struct/libraries            → { libraries }
+ * POST /api/struct/definitions/material → { kind, action, id }
+ * POST /api/struct/definitions/section  → { kind, action, id }
+ * POST /api/struct/definitions/import   → { kind, id }
+ * ```
+ *
+ * ## 为什么失败也 resolve，不 throw
+ *
+ * 对话框要在**原地**显示"材料 C30 被 4 根构件引用，不能删除"这类中文原因，
+ * 并且**不关闭窗口**。抛出会让调用方多写一层 try/catch，还容易把业务失败
+ * 误当成程序缺陷；统一返回 `{ ok:false, error }` 与轴网生成的命令同形。
+ *
+ * ## 为什么用 `defineProperty` 而不是展开对象
+ *
+ * 数据源的 `stale` / `analysisBlocked` 是 **getter**：`{ ...source }` 会在展开
+ * 那一刻把它们的值固化成常量，之后永远返回首帧的布尔——界面会一直以为结果
+ * 过期 / 文档不能分析。这里逐个挂方法，不碰任何既有属性。
+ */
+export function attachDefinitionCommands(source, options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+
+  /** 统一请求：网络错误与 HTTP 错误都折成 `{ ok:false, error }`。 */
+  async function requestJson(path, init = {}) {
+    if (typeof fetchImpl !== 'function') {
+      return {
+        ok: false,
+        error: {
+          code: 'fetch-unavailable',
+          message: '当前环境没有 fetch，无法调用定义接口。',
+          field: 'environment',
+        },
+      }
+    }
+    let response
+    try {
+      response = await fetchImpl(`${baseUrl}${path}`, init)
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: 'network-error',
+          message: `读取 ${path} 失败：${error instanceof Error ? error.message : String(error)}`,
+          field: 'network',
+        },
+      }
+    }
+    let payload = null
+    try {
+      payload = await response.json()
+    } catch {
+      payload = null
+    }
+    if (!response.ok) {
+      const error = payload?.error
+      if (error !== null && typeof error === 'object' && typeof error.message === 'string') {
+        return {
+          ok: false,
+          error: {
+            code: typeof error.code === 'string' ? error.code : 'http-error',
+            message: error.message,
+            field: typeof error.field === 'string' ? error.field : 'body',
+          },
+        }
+      }
+      return {
+        ok: false,
+        error: {
+          code: 'http-error',
+          message: `${path} 返回 HTTP ${response.status}，但没有可读的错误原因。`,
+          field: 'body',
+        },
+      }
+    }
+    return { ok: true, payload }
+  }
+
+  function postJson(path, body) {
+    return requestJson(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(body ?? {}),
+    })
+  }
+
+  async function definitions() {
+    const result = await requestJson('/api/struct/definitions', {
+      headers: { accept: 'application/json' },
+    })
+    if (!result.ok) return result
+    return { ok: true, definitions: result.payload }
+  }
+
+  async function libraries() {
+    const result = await requestJson('/api/struct/libraries', {
+      headers: { accept: 'application/json' },
+    })
+    if (!result.ok) return result
+    return { ok: true, libraries: result.payload?.libraries ?? [] }
+  }
+
+  async function saveMaterial(payload) {
+    const result = await postJson('/api/struct/definitions/material', payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      kind: 'material',
+      action: result.payload?.action,
+      id: result.payload?.id,
+    }
+  }
+
+  async function saveSection(payload) {
+    const result = await postJson('/api/struct/definitions/section', payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      kind: 'section',
+      action: result.payload?.action,
+      id: result.payload?.id,
+    }
+  }
+
+  async function importDefinition(payload) {
+    const result = await postJson('/api/struct/definitions/import', payload)
+    if (!result.ok) return result
+    return { ok: true, kind: result.payload?.kind, id: result.payload?.id }
+  }
+
+  for (const [name, fn] of Object.entries({
+    definitions,
+    libraries,
+    saveMaterial,
+    saveSection,
+    importDefinition,
+  })) {
+    Object.defineProperty(source, name, {
+      value: fn,
+      enumerable: true,
+      configurable: true,
+      writable: false,
+    })
+  }
+  return source
+}
+
+/**
  * 面向本演示应用的数据源：`fetch` + `EventSource`。
  *
  * @param {{
@@ -698,12 +853,13 @@ export function createHttpStructWorkbenchSource(options = {}) {
   }
 
   const source = createStructWorkbenchSource({ load, subscribe })
-  const generation = createStructGenerationClient({ fetch: fetchImpl, baseUrl, source })
+  const withDefinitions = attachDefinitionCommands(source, { baseUrl, fetch: fetchImpl })
+  const generation = createStructGenerationClient({ fetch: fetchImpl, baseUrl, source: withDefinitions })
   // 用 defineProperties 而不是 `{ ...source }`：源上的 `stale` / `analysisBlocked`
   // 是 getter，展开会把它们求值成一帧快照，之后永远不再更新。
-  Object.defineProperties(source, {
+  Object.defineProperties(withDefinitions, {
     previewGeneration: { value: generation.previewGeneration, enumerable: true },
     generate: { value: generation.generate, enumerable: true },
   })
-  return source
+  return withDefinitions
 }

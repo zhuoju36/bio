@@ -1,0 +1,727 @@
+/**
+ * 定义对话框的 DOM 替身测试。
+ *
+ * 锁的是用户能看见的决策点（不是内部实现）：
+ *
+ *  - 材料：E 空 / E=-1 → 输入框红框 + 一行中文错误 + 「应用/确定」禁用；
+ *  - 材料：保存请求带的是**转成 Pa 的数值**（不是输入框里的 GPa 字符串）；
+ *  - 截面：切换形状后参数行按 `spec.params` 重建（矩形 2 行、H 型钢 6 行），
+ *    **同名参数值保留**；
+ *  - 截面：参数变化 → `compute()` 被调用、预览文字更新；
+ *  - 截面：`compute()` 抛错 → 预览区红字、提交被禁用（判断：参数非法不许写文档）；
+ *  - 删除被引用定义 → footer 显示服务端中文错误、**窗口不关闭**；
+ *  - 功能区：同 id 骨架占位还在时注册失败必须显式提示，插件仍完成装配。
+ *
+ * 对话框宿主是 `api.openDialog` 的替身（同形于 `bio-ui` 的 `DialogHandle`）：
+ * 客户端插件不 import `bio-ui`，替身正好锁住 facade 契约。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  DEFINITIONS_DIALOG_IDS,
+  loadSectionShapesFromVendor,
+  openMaterialDialog,
+  openSectionDialog,
+} from '../definitions-dialog.js'
+import plugin from '../index.js'
+import { createStubDocument, findByClass } from './dom-stub.js'
+import { sampleDocument } from './fixtures.js'
+
+/* ─────────────────────────── 夹具 ─────────────────────────── */
+
+/** 形状替身：矩形（2 个必填参数）。 */
+function rectSpec(compute) {
+  return {
+    kind: 'rect',
+    label: '矩形',
+    params: {
+      b: { label: '宽', unit: 'm', required: true, description: '截面宽' },
+      h: { label: '高', unit: 'm', required: true, description: '截面高' },
+    },
+    compute:
+      compute ??
+      ((params) => ({
+        A: params.b * params.h,
+        Iu: (params.b * params.h ** 3) / 12,
+        Iv: (params.h * params.b ** 3) / 12,
+        J: 1e-4,
+        Wu: (params.b * params.h ** 2) / 6,
+        WplU: (params.b * params.h ** 2) / 4,
+      })),
+  }
+}
+
+/** 形状替身：H 型钢（6 个参数，2 个可选）。 */
+function hSpec() {
+  const param = (label, required) => ({ label, unit: 'm', required, description: `${label}的说明` })
+  return {
+    kind: 'h',
+    label: 'H 型钢',
+    params: {
+      h: param('截面高', true),
+      b: param('上翼缘宽', true),
+      tw: param('腹板厚', true),
+      tf: param('上翼缘厚', true),
+      bb: param('下翼缘宽', false),
+      tb: param('下翼缘厚', false),
+    },
+    compute: () => ({ A: 0.02, Iu: 1e-3, Iv: 2e-4, J: 1e-5 }),
+  }
+}
+
+const MATERIALS = [
+  { id: 5, name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500, alphaT: 1e-5 },
+  { id: 6, name: 'C40', kind: 'concrete', E: 3.25e10, nu: 0.2, density: 2500 },
+]
+
+const SECTIONS = [
+  { id: 7, name: '400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } },
+  { id: 8, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+]
+
+const USAGE = { materials: { 5: 4, 6: 0 }, sections: { 7: 12, 8: 2 } }
+
+/**
+ * 一个最小"定义仓库"：支持 create/update/delete 并维护快照，
+ * 让对话框的"保存后重新读列表"走的是与生产一致的路径。
+ */
+function createDefinitionsStore(overrides = {}) {
+  const state = {
+    materials: MATERIALS.map((item) => ({ ...item })),
+    sections: SECTIONS.map((item) => ({ ...item })),
+    usage: { materials: { ...USAGE.materials }, sections: { ...USAGE.sections } },
+  }
+  let nextId = 100
+  function snapshot() {
+    return {
+      materials: state.materials.map((item) => ({ ...item, params: item.params ? { ...item.params } : undefined })),
+      sections: state.sections.map((item) => ({ ...item, params: { ...item.params } })),
+      usage: { materials: { ...state.usage.materials }, sections: { ...state.usage.sections } },
+    }
+  }
+  function apply(kind, payload) {
+    const list = kind === 'material' ? state.materials : state.sections
+    if (payload.action === 'delete') {
+      const index = list.findIndex((item) => item.id === payload.id)
+      if (index >= 0) list.splice(index, 1)
+      return { ok: true, kind, action: 'delete', id: payload.id }
+    }
+    if (payload.action === 'update') {
+      const index = list.findIndex((item) => item.id === payload.id)
+      if (index >= 0) list[index] = { ...payload[kind], id: payload.id }
+      return { ok: true, kind, action: 'update', id: payload.id }
+    }
+    const id = nextId++
+    list.push({ ...payload[kind], id })
+    return { ok: true, kind, action: 'create', id }
+  }
+  return {
+    state,
+    snapshot,
+    apply,
+    overrides,
+  }
+}
+
+/** 平台对话框替身：遵守 onBeforeClose / onClose / setTitleSuffix 契约。 */
+function createDialogHost(doc) {
+  const opened = []
+  function openDialog(options) {
+    const root = doc.createElement('div')
+    const body = doc.createElement('div')
+    const footer = doc.createElement('footer')
+    // 与真实 bio-ui 的 DialogHandle 同构：body/footer 是 root 的子节点。
+    // 不挂上去的话，测试用 handle.root 查元素会永远查不到（替身比真实 DOM 少结构）。
+    root.append(body, footer)
+    let closed = false
+    let titleSuffix = null
+    const handle = {
+      root,
+      body,
+      footer,
+      setTitleSuffix(node) {
+        titleSuffix = node
+      },
+      close() {
+        if (closed) return
+        if (typeof options.onBeforeClose === 'function' && options.onBeforeClose() === false) return
+        closed = true
+        options.onClose?.()
+      },
+    }
+    const record = {
+      options,
+      handle,
+      root,
+      body,
+      footer,
+      isClosed: () => closed,
+      titleSuffix: () => titleSuffix,
+    }
+    opened.push(record)
+    return handle
+  }
+  return { openDialog, opened, last: () => opened[opened.length - 1] }
+}
+
+/** 组装 facade 替身与假数据源。 */
+function makeApi(doc, source, extra = {}) {
+  const host = createDialogHost(doc)
+  const notifications = []
+  const statuses = []
+  const api = {
+    openDialog: host.openDialog,
+    notify(message, kind) {
+      notifications.push({ message, kind })
+    },
+    setStatus(text) {
+      statuses.push(text)
+    },
+    structWorkbench: source,
+    ...extra,
+  }
+  return { api, host, notifications, statuses }
+}
+
+/** 用仓库 + 可覆盖动作组装数据源。 */
+function createSource(store, overrides = {}) {
+  const calls = { definitions: 0, saveMaterial: [], saveSection: [], libraries: 0, importDefinition: [] }
+  const source = {
+    async definitions() {
+      calls.definitions += 1
+      if (typeof overrides.definitions === 'function') return overrides.definitions(store)
+      return { ok: true, definitions: store.snapshot() }
+    },
+    async saveMaterial(payload) {
+      calls.saveMaterial.push(payload)
+      if (typeof overrides.saveMaterial === 'function') return overrides.saveMaterial(payload, store)
+      return store.apply('material', payload)
+    },
+    async saveSection(payload) {
+      calls.saveSection.push(payload)
+      if (typeof overrides.saveSection === 'function') return overrides.saveSection(payload, store)
+      return store.apply('section', payload)
+    },
+    async libraries() {
+      calls.libraries += 1
+      if (typeof overrides.libraries === 'function') return overrides.libraries()
+      return { ok: true, libraries: [] }
+    },
+    async importDefinition(payload) {
+      calls.importDefinition.push(payload)
+      if (typeof overrides.importDefinition === 'function') return overrides.importDefinition(payload)
+      return { ok: true, kind: 'section', id: 77 }
+    },
+    document: () => overrides.document?.() ?? sampleDocument(),
+  }
+  return { source, calls }
+}
+
+/** 等微任务 / 一个定时器轮次。 */
+function flush(milliseconds = 0) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds))
+}
+
+/** 取唯一命中 class 的元素。 */
+function byClass(root, className) {
+  const found = findByClass(root, className)
+  assert.equal(found.length, 1, `期望恰好一个 .${className}，实际 ${found.length}`)
+  return found[0]
+}
+
+/** 按 dataset 找参数输入框。 */
+function paramInput(root, key) {
+  const found = findByClass(root, 'defs-param').filter((element) => element.dataset?.param === key)
+  assert.equal(found.length, 1, `期望恰好一个参数输入框 ${key}，实际 ${found.length}`)
+  return found[0]
+}
+
+/** 触发输入（真实浏览器里 input 事件带 target；替身补上，控件读自身 value）。 */
+function typeInto(element, value) {
+  element.value = value
+  element.dispatch('input')
+}
+
+/* ─────────────────────────── 材料对话框 ─────────────────────────── */
+
+test('材料对话框：打开后按当前定义填表（E 显示为 GPa），列表带引用数', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source } = createSource(store)
+  const { api, host } = makeApi(doc, source)
+
+  const handle = openMaterialDialog(api, { source })
+  assert.equal(host.opened.length, 1)
+  assert.equal(host.opened[0].options.title, '定义材料')
+  assert.equal(host.opened[0].options.width, 720)
+  assert.equal(host.opened[0].options.height, 520)
+  assert.equal(handle, host.opened[0].handle)
+
+  await flush()
+  assert.equal(byClass(handle.root, 'defs-name').value, 'C30')
+  assert.equal(byClass(handle.root, 'defs-E').value, '30')
+  assert.equal(byClass(handle.root, 'defs-nu').value, '0.2')
+  assert.equal(byClass(handle.root, 'defs-density').value, '2500')
+  assert.match(handle.root.textContent, /C30（4）/)
+  assert.match(handle.root.textContent, /C40（0）/)
+  assert.match(byClass(handle.root, 'defs-usage').textContent, /被 4 根构件引用/)
+})
+
+test('材料对话框：E 空 / E=-1 → 红框 + 中文错误 + 「应用/确定」禁用', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source })
+  await flush()
+
+  const e = byClass(handle.root, 'defs-E')
+  const apply = byClass(handle.footer, 'defs-apply')
+  const confirm = byClass(handle.footer, 'defs-confirm')
+  const errorLine = byClass(handle.root, 'defs-fields-error')
+  assert.equal(apply.disabled, false, '初始合法参数应可提交')
+
+  typeInto(e, '')
+  assert.equal(apply.disabled, true, 'E 为空时必须禁用提交')
+  assert.equal(confirm.disabled, true)
+  assert.match(errorLine.textContent, /弹性模量 E 必填/)
+  assert.match(e.className, /is-invalid/)
+  assert.equal(e.style.borderColor, '#e05c5c')
+
+  typeInto(e, '-1')
+  assert.equal(apply.disabled, true)
+  assert.match(errorLine.textContent, /必须为正（GPa），当前 -1/)
+
+  typeInto(e, '35')
+  assert.equal(apply.disabled, false, '改回合法值后应恢复提交')
+  assert.doesNotMatch(e.className, /is-invalid/)
+  assert.equal(errorLine.textContent, '')
+})
+
+test('材料对话框：「应用」保存但不关窗，请求体是 SI（GPa → Pa）', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source, calls } = createSource(store)
+  const { api, statuses } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source })
+  await flush()
+
+  typeInto(byClass(handle.root, 'defs-E'), '35')
+  const apply = byClass(handle.footer, 'defs-apply')
+  apply.dispatch('click')
+  await flush()
+
+  assert.equal(calls.saveMaterial.length, 1)
+  assert.deepEqual(calls.saveMaterial[0], {
+    action: 'update',
+    id: 5,
+    material: {
+      name: 'C30',
+      kind: 'concrete',
+      E: 35e9,
+      nu: 0.2,
+      density: 2500,
+      alphaT: 1e-5,
+    },
+  })
+  const record = calls.saveMaterial[0]
+  assert.equal(typeof record.material.E, 'number', '请求体必须是数字 Pa，不是输入框字符串')
+  assert.equal(statuses.length, 1)
+  assert.match(statuses[0], /已保存材料 C30/)
+})
+
+test('材料对话框：新建 → 名称/E 填好后「确定」保存并关窗', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source, calls } = createSource(store)
+  const { api, host } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source })
+  await flush()
+
+  byClass(handle.root, 'defs-new').dispatch('click')
+  assert.equal(byClass(handle.root, 'defs-name').value, '')
+  typeInto(byClass(handle.root, 'defs-name'), 'C50')
+  typeInto(byClass(handle.root, 'defs-E'), '34.5')
+  byClass(handle.footer, 'defs-confirm').dispatch('click')
+  await flush()
+
+  assert.equal(calls.saveMaterial.length, 1)
+  assert.equal(calls.saveMaterial[0].action, 'create')
+  assert.equal(calls.saveMaterial[0].id, undefined)
+  assert.equal(calls.saveMaterial[0].material.name, 'C50')
+  assert.equal(calls.saveMaterial[0].material.E, 34.5e9)
+  assert.equal(host.last().isClosed(), true)
+})
+
+test('材料对话框：服务端重名错误显示在 footer、窗口不关闭', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source } = createSource(store, {
+    saveMaterial: () => ({
+      ok: false,
+      error: {
+        code: 'material-name-duplicate',
+        message: '材料名称「C50」已存在，请换一个名字（重名会让构件引用无法区分）。',
+        field: 'material.name',
+      },
+    }),
+  })
+  const { api, host } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source })
+  await flush()
+
+  // 名字不与本地列表冲突（客户端校验放行），错误只可能来自服务端 → 验证 footer 通路。
+  typeInto(byClass(handle.root, 'defs-name'), 'C50')
+  typeInto(byClass(handle.root, 'defs-E'), '34')
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  assert.match(byClass(handle.footer, 'defs-footer-error').textContent, /C50.*已存在/)
+  assert.equal(host.last().isClosed(), false)
+})
+
+test('材料对话框：删除被引用定义 → 显示服务端错误、窗口不关闭', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source, calls } = createSource(store, {
+    saveMaterial: () => ({
+      ok: false,
+      error: {
+        code: 'definition-in-use',
+        message:
+          '材料 C30 被 4 根构件引用，不能删除。请先把这些构件的材料改到别的定义，再删除。',
+        field: 'id',
+      },
+    }),
+  })
+  const { api, host } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source, confirm: () => true })
+  await flush()
+
+  byClass(handle.root, 'defs-delete').dispatch('click')
+  await flush()
+
+  assert.equal(calls.saveMaterial.length, 1)
+  assert.deepEqual(calls.saveMaterial[0], { action: 'delete', id: 5 })
+  assert.match(
+    byClass(handle.footer, 'defs-footer-error').textContent,
+    /材料 C30 被 4 根构件引用，不能删除/,
+  )
+  assert.equal(host.last().isClosed(), false, '被引用不能删时窗口必须留着，让用户先改引用')
+})
+
+test('材料对话框：未应用修改时标题栏出现「未应用」；取消不保存', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source, calls } = createSource(store)
+  const { api, host } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source })
+  await flush()
+  assert.equal(host.last().titleSuffix(), null)
+
+  typeInto(byClass(handle.root, 'defs-E'), '32')
+  const suffix = host.last().titleSuffix()
+  assert.ok(suffix, '有未应用修改时标题栏应有标记')
+  assert.equal(suffix.textContent, '未应用')
+
+  byClass(handle.footer, 'defs-cancel').dispatch('click')
+  assert.equal(calls.saveMaterial.length, 0)
+  assert.equal(host.last().isClosed(), true)
+})
+
+/* ─────────────────────────── 截面对话框 ─────────────────────────── */
+
+test('截面对话框：参数行完全由 spec.params 生成——矩形 2 行、H 型钢 6 行，切换保留同名值', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const shapes = [rectSpec(), hSpec()]
+  const handle = openSectionDialog(api, { source, shapes })
+  await flush()
+
+  // 400×400（rect）→ 2 个参数行。
+  assert.equal(findByClass(handle.root, 'defs-param').length, 2)
+  assert.equal(paramInput(handle.root, 'b').value, '0.4')
+  assert.equal(paramInput(handle.root, 'h').value, '0.4')
+
+  // 切到 H 型钢 → 6 行；同名参数 b/h 的值保留。
+  const shape = byClass(handle.root, 'defs-shape')
+  shape.value = 'h'
+  shape.dispatch('change')
+  assert.equal(findByClass(handle.root, 'defs-param').length, 6)
+  assert.equal(paramInput(handle.root, 'b').value, '0.4')
+  assert.equal(paramInput(handle.root, 'h').value, '0.4')
+  assert.equal(paramInput(handle.root, 'tw').value, '')
+
+  // 切回矩形 → 只剩 2 行（H 独有的键不会漏进矩形表单）。
+  shape.value = 'rect'
+  shape.dispatch('change')
+  assert.equal(findByClass(handle.root, 'defs-param').length, 2)
+})
+
+test('截面对话框：参数变化即时调 compute() 并刷新预览文字', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source } = createSource(store)
+  const { api } = makeApi(doc, source)
+  let computeCalls = 0
+  const spec = rectSpec((params) => {
+    computeCalls += 1
+    return {
+      A: params.b * params.h,
+      Iu: (params.b * params.h ** 3) / 12,
+      Iv: (params.h * params.b ** 3) / 12,
+      J: 1e-4,
+    }
+  })
+  const handle = openSectionDialog(api, { source, shapes: [spec] })
+  await flush()
+
+  const callsAfterLoad = computeCalls
+  assert.ok(callsAfterLoad > 0, '打开对话框时至少算一次预览')
+  assert.match(byClass(handle.root, 'defs-preview-body').textContent, /面积 A 0\.16 m²/)
+  assert.match(byClass(handle.root, 'defs-preview-body').textContent, /惯性矩 Iu 2\.133e-3 m⁴/)
+
+  typeInto(paramInput(handle.root, 'h'), '0.6')
+  assert.ok(computeCalls > callsAfterLoad, '参数变化必须触发 compute()')
+  assert.match(byClass(handle.root, 'defs-preview-body').textContent, /面积 A 0\.24 m²/)
+  assert.match(byClass(handle.root, 'defs-preview-body').textContent, /惯性矩 Iu 7\.2e-3 m⁴/)
+})
+
+test('截面对话框：compute() 抛错 → 预览区红字、提交被禁用（参数非法不许写文档）', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const spec = rectSpec((params) => {
+    if (params.h > 1) throw new Error('h 超过允许高度')
+    return { A: params.b * params.h, Iu: 1e-3, Iv: 1e-3, J: 1e-4 }
+  })
+  const handle = openSectionDialog(api, { source, shapes: [spec] })
+  await flush()
+
+  typeInto(paramInput(handle.root, 'h'), '2')
+  const error = byClass(handle.root, 'defs-preview-error')
+  assert.equal(error.style.display, 'block')
+  assert.match(error.textContent, /h 超过允许高度/)
+  assert.equal(byClass(handle.footer, 'defs-confirm').disabled, true)
+  assert.equal(byClass(handle.footer, 'defs-apply').disabled, true)
+
+  typeInto(paramInput(handle.root, 'h'), '0.4')
+  assert.equal(error.style.display, 'none')
+  assert.equal(byClass(handle.footer, 'defs-confirm').disabled, false)
+})
+
+test('截面对话框：保存带正确的 shape/params（米），并显示引用数', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source, calls } = createSource(store)
+  const { api, statuses } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()] })
+  await flush()
+
+  assert.match(byClass(handle.root, 'defs-usage').textContent, /被 12 根构件引用/)
+  typeInto(paramInput(handle.root, 'h'), '0.5')
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  assert.equal(calls.saveSection.length, 1)
+  assert.deepEqual(calls.saveSection[0], {
+    action: 'update',
+    id: 7,
+    section: { name: '400×400', shape: 'rect', params: { b: 0.4, h: 0.5 } },
+  })
+  assert.match(statuses[0], /已保存截面 400×400/)
+})
+
+test('截面对话框：polygon 等需要额外数据的形状明确说明不能在此编辑，并禁用提交', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  store.state.sections.push({
+    id: 9,
+    name: '多边形截面',
+    shape: 'polygon',
+    params: { t: 0.01 },
+    outline: [[0, 0], [1, 0], [1, 1]],
+  })
+  const { source } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()] })
+  await flush()
+
+  // 选中第三个（polygon）列表项：列表按文档顺序，点最后一项。
+  const rows = findByClass(handle.root, 'defs-list-item')
+  assert.equal(rows.length, 3)
+  rows[2].dispatch('click')
+  assert.match(handle.root.textContent, /需要轮廓\/分区数据，不能在本对话框里编辑/)
+  assert.equal(byClass(handle.footer, 'defs-confirm').disabled, true)
+})
+
+test('截面对话框：「从库导入…」没有可用库时给可操作提示（不弹空选择框）', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source, calls } = createSource(store)
+  const { api, notifications } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()] })
+  await flush()
+
+  byClass(handle.root, 'defs-import').dispatch('click')
+  await flush()
+  assert.equal(calls.libraries, 1)
+  assert.equal(findByClass(handle.root, 'defs-library').length, 0)
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].message, /没有装配可用的截面库插件/)
+})
+
+test('截面对话框：从库导入成功 → 调 importDefinition 并重新选中导入的截面', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const libraries = [
+    {
+      kind: 'section',
+      id: 'gb-cn',
+      label: 'GB 截面',
+      version: '2024-11',
+      entries: [{ entryId: 'HW300', name: 'HW300×300' }],
+    },
+  ]
+  const { source, calls } = createSource(store, {
+    libraries: () => ({ ok: true, libraries }),
+    importDefinition: () => {
+      store.state.sections.push({ id: 77, name: 'HW300×300', shape: 'h', params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 } })
+      return { ok: true, kind: 'section', id: 77 }
+    },
+  })
+  const { api, host } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec(), hSpec()] })
+  await flush()
+
+  byClass(handle.root, 'defs-import').dispatch('click')
+  await flush()
+  const picker = byClass(handle.root, 'defs-library')
+  assert.equal(picker.value, 'gb-cn\u0000HW300')
+  byClass(handle.root, 'defs-import-confirm').dispatch('click')
+  await flush()
+
+  assert.deepEqual(calls.importDefinition[0], { kind: 'section', libraryId: 'gb-cn', entryId: 'HW300' })
+  assert.equal(byClass(handle.root, 'defs-name').value, 'HW300×300')
+  assert.match(handle.root.textContent, /HW300×300（0）/)
+})
+
+test('截面对话框：形状注册表不可用时显式报错、禁用提交，而不是空白表单', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, {
+    source,
+    shapes: () => Promise.reject(new Error('缺少 /vendor/bio-struct-analysis/index.js')),
+  })
+  await flush()
+
+  assert.match(byClass(handle.footer, 'defs-footer-error').textContent, /截面形状注册表不可用/)
+  assert.equal(byClass(handle.footer, 'defs-confirm').disabled, true)
+})
+
+test('宿主没有定义编辑接口时：notify 可操作原因、不开窗口', () => {
+  const doc = createStubDocument()
+  const { api, notifications } = makeApi(doc, {})
+  const result = openMaterialDialog(api, { source: {} })
+  assert.equal(result, undefined)
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].message, /没有定义编辑能力/)
+})
+
+test('loadSectionShapesFromVendor 在非浏览器环境失败时把原因抛给调用方（不吞）', async () => {
+  await assert.rejects(
+    () => loadSectionShapesFromVendor('/definitely-not-a-real-module.js'),
+    (error) => {
+      assert.ok(error instanceof Error)
+      return true
+    },
+  )
+})
+
+/* ─────────────────────────── 功能区注册 ─────────────────────────── */
+
+/** 记录注册命令的 facade（`existing` 里的 id 模拟骨架占位仍存在 → 抛错）。 */
+function createRibbonApi(existing = new Set()) {
+  const commands = new Map()
+  const notifications = []
+  const api = {
+    registerPanel: () => () => {},
+    registerRibbonCommand(command) {
+      if (existing.has(command.id)) {
+        throw new Error(`功能区命令 id ${command.id} 已存在（骨架占位仍在）`)
+      }
+      commands.set(command.id, command)
+      return () => commands.delete(command.id)
+    },
+    notify(message, kind) {
+      notifications.push({ message, kind })
+    },
+    setStatus() {},
+    structWorkbench: undefined,
+  }
+  return { api, commands, notifications }
+}
+
+test('功能区：注册 struct.define.material / struct.define.section 两条真命令', () => {
+  const { api, commands } = createRibbonApi()
+  api.structWorkbench = { document: () => sampleDocument() }
+  plugin.apply(api)
+  assert.ok(commands.has('struct.define.material'))
+  assert.ok(commands.has('struct.define.section'))
+  // 库命令暂不做：不得注册（骨架占位保留）。
+  assert.equal(commands.has('struct.define.material-library'), false)
+  assert.equal(commands.has('struct.define.section-library'), false)
+  assert.equal(commands.get('struct.define.material').tab, 'define')
+  assert.equal(commands.get('struct.define.section').group, '截面')
+  // 标题是函数（ribbon.refresh() 会重算文字）：读得到文档时带定义数量，
+  // 数据源没连上/没打开文档时退化为不带计数的文字（见 definitionTitle）。
+  assert.equal(typeof commands.get('struct.define.material').title, 'function')
+  assert.equal(commands.get('struct.define.material').title(), '材料…（1）')
+  assert.equal(commands.get('struct.define.section').title(), '截面…（2）')
+})
+
+test('功能区：同 id 骨架占位仍在时注册失败必须显式提示，插件仍完成装配', () => {
+  const { api, notifications } = createRibbonApi(
+    new Set(['struct.define.material', 'struct.define.section']),
+  )
+  api.structWorkbench = { document: () => sampleDocument() }
+  const dispose = plugin.apply(api)
+  assert.equal(typeof dispose, 'function')
+  // 两条失败合成一条通知：用户不需要为同一个原因滚屏看两遍。
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].message, /定义命令注册失败/)
+  assert.match(notifications[0].message, /struct\.define\.material/)
+  assert.match(notifications[0].message, /struct\.define\.section/)
+  assert.match(notifications[0].message, /ribbon-skeleton\.js/)
+})
+
+test('功能区：命令 run 打开对应对话框（数据源由宿主注入）', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source } = createSource(store)
+  const host = createDialogHost(doc)
+  const { api: ribbonApi, commands } = createRibbonApi()
+  const api = {
+    ...ribbonApi,
+    openDialog: host.openDialog,
+    structWorkbench: source,
+  }
+  plugin.apply(api)
+
+  commands.get('struct.define.material').run()
+  await flush()
+  assert.equal(host.opened.length, 1)
+  assert.equal(host.opened[0].options.id, DEFINITIONS_DIALOG_IDS.material)
+
+  commands.get('struct.define.section').run()
+  await flush()
+  assert.equal(host.opened.length, 2)
+  assert.equal(host.opened[1].options.id, DEFINITIONS_DIALOG_IDS.section)
+})

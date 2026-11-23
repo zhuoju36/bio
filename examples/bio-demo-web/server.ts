@@ -41,11 +41,18 @@ import {
   resolveBenchPreset,
 } from './src/bench.ts'
 import type { BenchPresetId } from './src/bench.ts'
+import { generateRequest, previewGenerationRequest } from './src/generate-endpoint.ts'
+import type { GenerateRequestBody } from './src/generate-endpoint.ts'
+import {
+  definitionsSnapshot,
+  importDefinitionRequest,
+  librariesSnapshot,
+  materialDefinitionRequest,
+  sectionDefinitionRequest,
+} from './src/definitions.ts'
 import { PROFILES, findProfile } from './src/profiles.ts'
 import { solveRequest } from './src/solve.ts'
 import { buildStateResponse } from './src/state.ts'
-import { generateRequest, previewGenerationRequest } from './src/generate-endpoint.ts'
-import type { GenerateRequestBody } from './src/generate-endpoint.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
@@ -68,6 +75,16 @@ const THREE_JSM = join(THREE_ROOT, 'examples/jsm')
 const BIO_UI_DIST = join(HERE, '../../packages/bio-ui/dist')
 /** 核心包：浏览器侧复用 core 的 CommandStack，不重写撤销栈。 */
 const BIO_CORE_DIST = join(HERE, '../../packages/bio-core/dist')
+/**
+ * 结构分析包：截面形状注册表（`SectionShapeSpec.params` + `compute()`）的**唯一来源**。
+ *
+ * 定义对话框要按 schema 生成参数行、并在每次输入后即时算特性，因此浏览器必须
+ * 拿到同一份形状公式。这里把它按 `/vendor/bio-struct-analysis/` 静态下发：
+ * 该包的 dist 只依赖 `@zhuoju36/bio-core`（页面 importmap 已映射），没有
+ * Node 专用导入，可以直接在浏览器里跑。**不能让前端自己写一套公式**——
+ * 预览数字与派生结果必须出自同一份代码。
+ */
+const BIO_STRUCT_ANALYSIS_DIST = join(HERE, '../../packages/bio-struct-analysis/dist')
 
 /** femrs WASM 产物：构建物，不入库，按多个候选路径探测。 */
 const FEMRS_CANDIDATES = [
@@ -79,6 +96,7 @@ const FEMRS_CANDIDATES = [
 for (const [label, path] of [
   ['three 的浏览器构建', join(THREE_BUILD, 'three.module.js')],
   ['UI 外壳构建产物', join(BIO_UI_DIST, 'index.js')],
+  ['结构分析构建产物', join(BIO_STRUCT_ANALYSIS_DIST, 'index.js')],
 ] as const) {
   if (!existsSync(path)) {
     console.error(`找不到${label}：${path}\n请先在仓库根目录执行 pnpm run build`)
@@ -1091,6 +1109,160 @@ const server = createServer(async (request, response) => {
       return
     }
 
+    // ── 材料 / 截面**定义**：编辑端点（建模闭环的最后一块） ────────────
+    //
+    // 与"改构件引用哪个定义"不同，这里改的是定义本身（材料的 E、截面的 b×h）。
+    // 全部走 `service.edit()`：可撤销、发 `struct/document-changed`、与求解互斥。
+    // 具体校验/删除保护在 `src/definitions.ts`（HTTP 无关、可直接测）；这里只做
+    // 请求体解析与状态码映射：
+    //
+    //  - 200：`{ kind, action, id }`（导入是 `{ kind, id }`）；
+    //  - 400：`{ error: { code, message, field } }`，message 是中文可操作文本，
+    //    field 指到具体输入（material.E / section.params.b / id…）。
+    if (url.pathname === '/api/struct/definitions' || url.pathname === '/api/struct/libraries') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），读不到定义。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (url.pathname === '/api/struct/libraries') {
+        // 库注册表由同一个 workbench 插件 provide；理论上与 structAnalysis 同生同灭，
+        // 但仍按"读不到就是没有"处理，而不是让一次属性访问把进程带崩。
+        let registry: import('@zhuoju36/bio-struct-analysis').LibraryRegistry | undefined
+        try {
+          registry = host.ctx.structLibraries
+        } catch {
+          registry = undefined
+        }
+        json(response, 200, librariesSnapshot(registry))
+        return
+      }
+      try {
+        json(response, 200, definitionsSnapshot(host.ctx.structAnalysis))
+      } catch (error) {
+        json(response, 400, {
+          error: {
+            code: 'document-missing',
+            message:
+              `读取定义失败：${error instanceof Error ? error.message : String(error)}。` +
+              '请先在演示页打开一个工作区（或调用 POST /api/struct/open）。',
+            field: 'document',
+          },
+        })
+      }
+      return
+    }
+
+    for (const endpoint of [
+      '/api/struct/definitions/material',
+      '/api/struct/definitions/section',
+      '/api/struct/definitions/import',
+    ] as const) {
+      if (url.pathname !== endpoint || request.method !== 'POST') continue
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法编辑定义。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const attempt =
+        endpoint === '/api/struct/definitions/material'
+          ? materialDefinitionRequest(host.ctx.structAnalysis, payload)
+          : endpoint === '/api/struct/definitions/section'
+            ? sectionDefinitionRequest(host.ctx.structAnalysis, payload)
+            : undefined
+      if (attempt !== undefined) {
+        if (attempt.ok) {
+          json(response, 200, { kind: attempt.kind, action: attempt.action, id: attempt.id })
+        } else {
+          json(response, 400, { error: attempt.error })
+        }
+      } else {
+        const imported = importDefinitionRequest(host.ctx.structAnalysis, payload)
+        if (imported.ok) json(response, 200, { kind: imported.kind, id: imported.id })
+        else json(response, 400, { error: imported.error })
+      }
+      return
+    }
+
+    if (url.pathname === '/api/state') {
+      const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
+      // 响应构造放在 `src/state.ts`：完整文档（`projectDocument`）与显示摘要
+      // 各是什么口径、为什么两个都要，注释在那边。这里只负责 HTTP 帧。
+      json(response, 200, buildStateResponse(workspaceId))
+      return
+    }
+
+    if (url.pathname === '/api/solve' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error:
+            `当前 profile（${profile.id}）没有装配结构工作台` +
+            '（bio-plugin-struct-workbench），无法求解。',
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: {
+        workspace?: string
+        sections?: Record<string, string>
+        document?: unknown
+        mode?: unknown
+      }
+      try {
+        payload = body ? (JSON.parse(body) as typeof payload) : {}
+      } catch {
+        json(response, 400, { error: '请求体不是合法 JSON' })
+        return
+      }
+      try {
+        // 求解链路的唯一入口：**文档** → 工作台（检查 → 派生 → 选求解器 → 求解 → 缓存）。
+        // 这里不再手工拼 IR 交给某个插件，也不缓存"上次算过"——结果是否过期由工作台
+        // 按 inputHash 判定（ADR-0017 §一）。
+        // 请求体里的 `document` 走同一道版本门（v1 自动升级，响应带 migratedFrom）。
+        // `mode` **不改变**求解路径：求解永远严格打开。只有显式 `'editable'` 会被
+        // 原样传给 solveRequest，由它忽略并在响应 notes 里说明——静默丢弃会让
+        // 调用方误以为宽打开生效了。未知值直接不传，不猜。
+        const mode =
+          payload.mode === 'editable' || payload.mode === 'strict' ? payload.mode : undefined
+        const solved = await solveRequest(host.ctx.structAnalysis, {
+          ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
+          ...(payload.sections === undefined ? {} : { sections: payload.sections }),
+          ...(payload.document === undefined ? {} : { document: payload.document }),
+          ...(mode === undefined ? {} : { mode }),
+        })
+        json(response, 200, solved)
+      } catch (error) {
+        // 文档不自洽 / 选不出求解器 / 求解器报错都是**可操作**的失败，
+        // 用 422 而不是笼统的 500，消息原样透给界面。
+        json(response, 422, { error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
     // ── 静态文件 ─────────────────────────────────────────────
     const resolveStatic = (pathname: string): string | null => {
       const safe = (text: string): string | null => (text.includes('..') ? null : normalize(text))
@@ -1102,6 +1274,12 @@ const server = createServer(async (request, response) => {
       if (pathname.startsWith('/vendor/bio-ui/')) {
         const name = safe(pathname.slice('/vendor/bio-ui/'.length))
         return name === null ? null : join(BIO_UI_DIST, name)
+      }
+      // 截面形状注册表（定义对话框的 schema 与实时预览用）。与 bio-ui 同样是
+      // "构建产物由服务端下发"，浏览器不参与 TypeScript 工程。
+      if (pathname.startsWith('/vendor/bio-struct-analysis/')) {
+        const name = safe(pathname.slice('/vendor/bio-struct-analysis/'.length))
+        return name === null ? null : join(BIO_STRUCT_ANALYSIS_DIST, name)
       }
       if (pathname.startsWith('/plugins/')) {
         // /plugins/<id>/<任意相对路径> → 该插件客户端目录下的文件

@@ -1,0 +1,852 @@
+/**
+ * 材料 / 截面**定义**的编辑端点：与 HTTP 无关的纯函数。
+ *
+ * 界面现在能改"构件引用哪个定义"，但改不了定义本身（材料的 `E`、截面的
+ * `b×h`）。本文件把那份能力做成三个可测试的函数，HTTP 层只负责解析请求体、
+ * 把 `{ ok:false, error }` 翻成 400（见 `server.ts`）：
+ *
+ * ```
+ * GET  /api/struct/definitions         → definitionsSnapshot()
+ * POST /api/struct/definitions/material → materialDefinitionRequest()
+ * POST /api/struct/definitions/section  → sectionDefinitionRequest()
+ * ```
+ *
+ * ## 为什么全部走 `edit()`
+ *
+ * 定义也是文档的一部分：改完要能 Ctrl+Z 撤销、要触发 `struct/document-changed`
+ * （画布与面板据此重建），还要与求解互斥。服务面的 `edit()` 是唯一同时满足
+ * 这三条的入口（ADR-0017 §一：编辑不自动重算）。这里**不**直接拿 store 写文档，
+ * 否则撤销栈与失效通知都会绕过。
+ *
+ * ## 校验在 `edit()` 之前
+ *
+ * `edit()` 的回调里抛错时，前面的写入已经进了命令栈——"改了一半再报错"会让
+ * 撤销的粒度与用户的预期对不上。所以字段级校验（缺名、`E ≤ 0`、`b ≤ 0`、
+ * 重名）全部在调用 `edit()` 之前完成，错误消息指出**具体字段**。
+ *
+ * ## 删除保护
+ *
+ * 仍被构件引用的定义**拒绝删除**并带上引用数（"材料 C30 被 18 根构件引用"）。
+ * 级联清空引用会让二十根梁悄悄变成"没有材料"，下一次派生才炸，报告里还看不出
+ * 是谁删的。store 自己也有同一道守卫，这里先查是为了给出带引用数、指向具体
+ * 定义名的消息（store 的消息列的是构件清单，量级大时不适合直接当界面提示）。
+ *
+ * ## 名称唯一性
+ *
+ * store 不校验重名（两个" C30 "是合法的不同实体），但界面上按名字选材料时
+ * 重名等于无法区分。端点是所有写路径的公共入口，所以唯一性在这里兜住；
+ * 客户端对话框也做同一份校验（即时反馈），两处措辞一致。
+ */
+
+import {
+  MATERIAL_KINDS,
+  SECTION_SHAPE_KINDS,
+  createBuiltinSectionShapeRegistry,
+} from '@zhuoju36/bio-struct-analysis'
+import type {
+  LibraryRegistry,
+  MaterialDef,
+  MaterialKind,
+  ProjectDocument,
+  SectionDef,
+  SectionParamSpec,
+  SectionShape,
+} from '@zhuoju36/bio-struct-analysis'
+import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+
+/**
+ * 本模块**真正用到**的服务面（`ctx.structAnalysis` 与测试替身都满足）。
+ *
+ * 不直接声明 `StructAnalysisService`：端点只关心"读文档 / 走编辑事务 / 从库导入"
+ * 四件事，依赖整张服务面会让测试必须伪造三十个用不到的方法，也会把 UI 端点
+ * 与编排层的演进绑死。窄接口是结构兼容的，服务面可以直接传进来。
+ */
+export interface DefinitionService {
+  /** 当前文档（深副本）。未打开时抛可操作错误。 */
+  document(): ProjectDocument
+  /** 一次可撤销编辑；回调里抛错时不吞异常。 */
+  edit(mutate: (store: StructModelStore) => void): void
+  /** 从材料库导入，返回新实体 id（ADR-0019）。 */
+  importMaterial(libraryId: string, entryId: string): number
+  /** 从截面库导入，返回新实体 id（ADR-0019）。 */
+  importSection(libraryId: string, entryId: string): number
+}
+
+/** 定义种类。 */
+export type DefinitionKind = 'material' | 'section'
+
+/** 编辑动作。 */
+export type DefinitionAction = 'create' | 'update' | 'delete'
+
+/**
+ * 一条可操作错误。
+ *
+ * `field` 是**客户端定位输入框**用的路径（`material.E`、`section.params.b`、
+ * `id`、`action`、`body`）：只给一句"参数不合法"等于让用户自己猜是哪一格。
+ */
+export interface DefinitionError {
+  readonly code: string
+  readonly message: string
+  readonly field: string
+}
+
+/** 一次定义编辑的结果。 */
+export type DefinitionMutation =
+  | {
+      readonly ok: true
+      readonly kind: DefinitionKind
+      readonly action: DefinitionAction
+      readonly id: number
+    }
+  | { readonly ok: false; readonly error: DefinitionError }
+
+/** 定义的使用计数（键是定义 id 的字符串形式：JSON 对象的键只能是字符串）。 */
+export interface DefinitionUsage {
+  readonly materials: Readonly<Record<string, number>>
+  readonly sections: Readonly<Record<string, number>>
+}
+
+/** `GET /api/struct/definitions` 的载荷。 */
+export interface DefinitionsSnapshot {
+  readonly materials: readonly MaterialDef[]
+  readonly sections: readonly SectionDef[]
+  readonly usage: DefinitionUsage
+}
+
+/** 一条库条目的摘要（只给选择列表用；物理量留在服务端）。 */
+export interface LibraryEntrySummary {
+  readonly entryId: string
+  readonly name: string
+}
+
+/** 一个库的摘要。 */
+export interface LibrarySummary {
+  readonly kind: DefinitionKind
+  readonly id: string
+  readonly label: string
+  readonly version: string
+  readonly entries: readonly LibraryEntrySummary[]
+}
+
+/** `GET /api/struct/libraries` 的载荷。 */
+export interface LibrariesSnapshot {
+  readonly libraries: readonly LibrarySummary[]
+}
+
+/** 一次"从库导入"的结果。 */
+export type ImportResult =
+  | { readonly ok: true; readonly kind: DefinitionKind; readonly id: number }
+  | { readonly ok: false; readonly error: DefinitionError }
+
+/* ────────────────────────────── 小工具 ────────────────────────────── */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+function isPositiveFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+/** 正整数 id；`0` / 负数 / 小数 / 非数一律不是合法实体 id。 */
+function isEntityId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+}
+
+/** 安全地把未知值写进错误消息（不依赖可能抛错的 ToPrimitive）。 */
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  if (typeof value === 'string') return JSON.stringify(value)
+  try {
+    const json = JSON.stringify(value)
+    if (json !== undefined) return json
+  } catch {
+    // BigInt / 循环引用 / 被破坏的 toJSON
+  }
+  return `<${typeof value}>`
+}
+
+function fail(code: string, message: string, field: string): DefinitionMutation {
+  return { ok: false, error: { code, message, field } }
+}
+
+/** 把异常折成可显示文本（服务层的错误已经是中文可操作的）。 */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 读当前文档；未打开时返回可操作错误。 */
+function currentDocument(
+  service: DefinitionService,
+): { readonly ok: true; readonly document: ProjectDocument } | { readonly ok: false; readonly error: DefinitionError } {
+  try {
+    return { ok: true, document: service.document() }
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        code: 'document-missing',
+        message:
+          `还没有打开项目文档，无法编辑定义：${messageOf(error)}。` +
+          '请先在演示页打开一个工作区（或调用 POST /api/struct/open）。',
+        field: 'document',
+      },
+    }
+  }
+}
+
+/* ─────────────────────────── 使用计数 ─────────────────────────── */
+
+/**
+ * 按构件引用统计每个定义的使用次数。
+ *
+ * 只看 `members[].materialId` / `.sectionId`（文档层的引用关系），
+ * **不沿用任何缓存**：定义被改后计数不变、被删/新建时清单要跟着变，
+ * 现算一次是 O(构件数)，比维护一致性便宜得多。
+ */
+export function definitionUsage(document: ProjectDocument): DefinitionUsage {
+  const materials: Record<string, number> = {}
+  const sections: Record<string, number> = {}
+  for (const member of document.members) {
+    const materialId = member.materialId
+    if (isEntityId(materialId)) {
+      const key = String(materialId)
+      materials[key] = (materials[key] ?? 0) + 1
+    }
+    const sectionId = member.sectionId
+    if (isEntityId(sectionId)) {
+      const key = String(sectionId)
+      sections[key] = (sections[key] ?? 0) + 1
+    }
+  }
+  return { materials, sections }
+}
+
+/** 读一次定义快照（材料 / 截面 / 使用计数）。 */
+export function definitionsSnapshot(service: DefinitionService): DefinitionsSnapshot {
+  const document = service.document()
+  return {
+    materials: document.materials,
+    sections: document.sections,
+    usage: definitionUsage(document),
+  }
+}
+
+/* ─────────────────────────── 材料 ─────────────────────────── */
+
+/** 解析 `material` 对象并校验物理量；失败返回第一条可操作错误。 */
+function parseMaterialDefinition(
+  raw: unknown,
+  existing: readonly MaterialDef[],
+  selfId: number | undefined,
+): { readonly ok: true; readonly value: Omit<MaterialDef, 'id'> } | { readonly ok: false; readonly error: DefinitionError } {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      error: {
+        code: 'material-invalid',
+        message: '缺少 material 对象：请求体应形如 {"action":"create","material":{...}}。',
+        field: 'material',
+      },
+    }
+  }
+
+  const name = isNonEmptyString(raw['name']) ? raw['name'].trim() : ''
+  if (name === '') {
+    return {
+      ok: false,
+      error: { code: 'material-name-invalid', message: '材料名称不能为空。', field: 'material.name' },
+    }
+  }
+  if (existing.some((item) => item.id !== selfId && item.name.trim() === name)) {
+    return {
+      ok: false,
+      error: {
+        code: 'material-name-duplicate',
+        message: `材料名称「${name}」已存在，请换一个名字（重名会让构件引用无法区分）。`,
+        field: 'material.name',
+      },
+    }
+  }
+
+  const kind = raw['kind']
+  if (typeof kind !== 'string' || !(MATERIAL_KINDS as readonly string[]).includes(kind)) {
+    return {
+      ok: false,
+      error: {
+        code: 'material-kind-invalid',
+        message: `材料种类必须是 ${MATERIAL_KINDS.join(' / ')} 之一，实际 ${describeValue(kind)}。`,
+        field: 'material.kind',
+      },
+    }
+  }
+
+  const E = raw['E']
+  if (!isPositiveFinite(E)) {
+    return {
+      ok: false,
+      error: {
+        code: 'material-E-invalid',
+        message: `弹性模量 E 必填且必须为正（Pa），实际 ${describeValue(E)}。`,
+        field: 'material.E',
+      },
+    }
+  }
+
+  const nu = raw['nu']
+  if (nu !== undefined && nu !== null) {
+    if (typeof nu !== 'number' || !Number.isFinite(nu) || nu <= 0 || nu >= 0.5) {
+      return {
+        ok: false,
+        error: {
+          code: 'material-nu-invalid',
+          message: `泊松比 ν 必须在 (0, 0.5) 之间，实际 ${describeValue(nu)}。`,
+          field: 'material.nu',
+        },
+      }
+    }
+  }
+
+  const density = raw['density']
+  if (density !== undefined && density !== null && !isPositiveFinite(density)) {
+    return {
+      ok: false,
+      error: {
+        code: 'material-density-invalid',
+        message: `密度 ρ 必须为正（kg/m³），实际 ${describeValue(density)}。`,
+        field: 'material.density',
+      },
+    }
+  }
+
+  const alphaT = raw['alphaT']
+  if (alphaT !== undefined && alphaT !== null && !isPositiveFinite(alphaT)) {
+    return {
+      ok: false,
+      error: {
+        code: 'material-alphaT-invalid',
+        message: `线膨胀系数 αT 必须为正（1/K），实际 ${describeValue(alphaT)}。`,
+        field: 'material.alphaT',
+      },
+    }
+  }
+
+  return {
+    ok: true,
+    value: {
+      name,
+      kind: kind as MaterialKind,
+      E,
+      ...(nu === undefined || nu === null ? {} : { nu }),
+      ...(density === undefined || density === null ? {} : { density }),
+      ...(alphaT === undefined || alphaT === null ? {} : { alphaT }),
+    },
+  }
+}
+
+/**
+ * 处理一次材料定义编辑（create / update / delete）。
+ *
+ * 名称唯一、物理量合法、被引用时拒绝删除；成功时返回文档内 id
+ * （create 是新 id，update/delete 是传入的 id）。
+ */
+export function materialDefinitionRequest(
+  service: DefinitionService,
+  payload: unknown,
+): DefinitionMutation {
+  if (!isRecord(payload)) {
+    return fail('invalid-request', '请求体必须是对象。', 'body')
+  }
+  const action = payload['action']
+  if (action !== 'create' && action !== 'update' && action !== 'delete') {
+    return fail(
+      'action-invalid',
+      `action 必须是 create / update / delete 之一，实际 ${describeValue(action)}。`,
+      'action',
+    )
+  }
+
+  const document = currentDocument(service)
+  if (!document.ok) return { ok: false, error: document.error }
+  const materials = document.document.materials
+
+  if (action === 'delete') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail('id-invalid', `删除材料需要正整数 id，实际 ${describeValue(id)}。`, 'id')
+    }
+    const material = materials.find((item) => item.id === id)
+    if (material === undefined) {
+      return fail('material-not-found', `材料 id ${id} 不在当前文档中，可能已被删除。`, 'id')
+    }
+    const references = document.document.members.filter((member) => member.materialId === id)
+    if (references.length > 0) {
+      return fail(
+        'definition-in-use',
+        `材料 ${material.name} 被 ${references.length} 根构件引用，不能删除。` +
+          '请先把这些构件的材料改到别的定义，再删除。',
+        'id',
+      )
+    }
+    try {
+      service.edit((store) => {
+        store.removeMaterial(id)
+      })
+    } catch (error) {
+      return fail('material-delete-failed', messageOf(error), 'id')
+    }
+    return { ok: true, kind: 'material', action, id }
+  }
+
+  // 先收窄再落到 `number | undefined`：`action === 'update'` 与 id 校验写在同一个
+  // `&&` 里时，TS 不会把 `payload['id']`（unknown）收窄到 number。
+  const rawTargetId = action === 'update' ? payload['id'] : undefined
+  const targetId = action === 'update' && isEntityId(rawTargetId) ? rawTargetId : undefined
+  if (action === 'update' && targetId === undefined) {
+    return fail('id-invalid', `更新材料需要正整数 id，实际 ${describeValue(rawTargetId)}。`, 'id')
+  }
+  const existingMaterial =
+    targetId === undefined ? undefined : materials.find((item) => item.id === targetId)
+  if (action === 'update' && existingMaterial === undefined) {
+    return fail('material-not-found', `材料 id ${describeValue(targetId)} 不在当前文档中，可能已被删除。`, 'id')
+  }
+
+  const parsed = parseMaterialDefinition(payload['material'], materials, targetId)
+  if (!parsed.ok) return { ok: false, error: parsed.error }
+
+  // 来源只做溯源：新建记为手工填写；更新时**保留**原来源（库导入的材料被手工
+  // 改过之后，仍应看得出它从哪来）。客户端提交的 origin 一律忽略——否则
+  // 任意请求都能伪造"这条数据来自某个库"。
+  const origin =
+    action === 'update' ? existingMaterial?.origin : ({ kind: 'manual' } as const)
+
+  const definition: Omit<MaterialDef, 'id'> = {
+    ...parsed.value,
+    ...(origin === undefined ? {} : { origin }),
+  }
+
+  try {
+    if (action === 'create') {
+      let createdId = 0
+      service.edit((store) => {
+        createdId = store.addMaterial(definition)
+      })
+      return { ok: true, kind: 'material', action, id: createdId }
+    }
+    if (targetId === undefined) {
+      // `update` 的 id 已在上面校验过；这里是给类型系统的显式出口，
+      // 顺带保证将来改动分支时不会把 `undefined` 写进 store。
+      return fail('id-invalid', '更新材料需要正整数 id。', 'id')
+    }
+    service.edit((store) => {
+      store.updateMaterial(targetId, definition)
+    })
+    return { ok: true, kind: 'material', action, id: targetId }
+  } catch (error) {
+    return fail(`${action}-material-failed`, messageOf(error), 'material')
+  }
+}
+
+/* ─────────────────────────── 截面 ─────────────────────────── */
+
+/** 内置形状注册表：参数表与 `compute()` 的唯一来源（与派生层同一份）。 */
+const SECTION_SHAPES = createBuiltinSectionShapeRegistry()
+
+/** 板 / 墙截面的壳厚参数键（见 `SectionDef.params` 的说明）。 */
+const SHELL_THICKNESS_PARAM = 'thickness'
+
+/**
+ * 校验形状参数（键集、必填、正值），再用形状公式算一次。
+ *
+ * `compute()` 抛错是**几何不成立**（腹板净高 ≤ 0、圆管内径 < 0……），
+ * 与"参数漏填"一样都是 400：不拦会把一个算不出来的截面写进文档，
+ * 直到下一次派生才炸，而那时用户已经找不到是哪次编辑造成的。
+ */
+function validateSectionParams(
+  shape: SectionShape,
+  raw: unknown,
+  preservedThickness: number | undefined,
+): { readonly ok: true; readonly params: Readonly<Record<string, number>> } | { readonly ok: false; readonly error: DefinitionError } {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      error: {
+        code: 'section-params-invalid',
+        message: '缺少 section.params 对象：形状参数必须以 { "b": 0.3, "h": 0.6 } 的形式给出（单位米）。',
+        field: 'section.params',
+      },
+    }
+  }
+
+  const spec = SECTION_SHAPES.get(shape)
+  if (spec === undefined) {
+    return {
+      ok: false,
+      error: {
+        code: 'section-shape-unsupported',
+        message: `形状 ${describeValue(shape)} 没有内置公式，无法校验参数。` +
+          `可编辑的形状：${SECTION_SHAPE_KINDS.join(' / ')}。`,
+        field: 'section.shape',
+      },
+    }
+  }
+
+  const params: Record<string, number> = {}
+  // 断言只为拿到 `[键, 参数元数据]` 的元组类型：`Object.entries` 在
+  // `noUncheckedIndexedAccess` 下会退化成 `[string, unknown][]`，而
+  // `SectionShapeSpec.params` 的每个值都是 `SectionParamSpec`（契约保证）。
+  for (const [key, meta] of Object.entries(spec.params) as [string, SectionParamSpec][]) {
+    const value = raw[key]
+    if (value === undefined || value === null) {
+      if (meta.required) {
+        return {
+          ok: false,
+          error: {
+            code: 'section-param-missing',
+            message: `截面形状 ${shape}（${spec.label}）的参数「${meta.label}」必填（${meta.unit}）。`,
+            field: `section.params.${key}`,
+          },
+        }
+      }
+      continue
+    }
+    if (!isPositiveFinite(value)) {
+      return {
+        ok: false,
+        error: {
+          code: 'section-param-invalid',
+          message: `参数「${meta.label}」必须为正（${meta.unit}），实际 ${describeValue(value)}。`,
+          field: `section.params.${key}`,
+        },
+      }
+    }
+    params[key] = value
+  }
+
+  // 未知键很可能是拼写错误（`t_w` 不会被公式读到，截面会按缺省值算）。
+  // 显式拒绝，别让用户以为它生效了。`thickness` 是形状参数表之外的契约键。
+  const known = new Set([...Object.keys(spec.params), SHELL_THICKNESS_PARAM])
+  for (const key of Object.keys(raw)) {
+    if (known.has(key)) continue
+    return {
+      ok: false,
+      error: {
+        code: 'section-param-unknown',
+        message:
+          `截面形状 ${spec.label} 没有参数「${key}」。可用参数：` +
+          `${Object.keys(spec.params).join(' / ')}（另可带 ${SHELL_THICKNESS_PARAM} 供板/墙使用）。`,
+        field: `section.params.${key}`,
+      },
+    }
+  }
+
+  // 壳厚不是形状参数，但板/墙引用它时必须保留；只接受正值。
+  const thickness = raw[SHELL_THICKNESS_PARAM]
+  if (thickness !== undefined && thickness !== null) {
+    if (!isPositiveFinite(thickness)) {
+      return {
+        ok: false,
+        error: {
+          code: 'section-thickness-invalid',
+          message: `板/墙截面厚度 ${SHELL_THICKNESS_PARAM} 必须为正（m），实际 ${describeValue(thickness)}。`,
+          field: `section.params.${SHELL_THICKNESS_PARAM}`,
+        },
+      }
+    }
+    params[SHELL_THICKNESS_PARAM] = thickness
+  } else if (preservedThickness !== undefined) {
+    // 对话框只编辑形状尺寸；把已有的壳厚带上，否则改一次 `b` 就把板/墙截面
+    // 的厚度弄丢了，派生立刻报缺少 thickness。
+    params[SHELL_THICKNESS_PARAM] = preservedThickness
+  }
+
+  try {
+    const computed = spec.compute(params)
+    if (
+      !isPositiveFinite(computed.A) ||
+      !isPositiveFinite(computed.Iu) ||
+      !isPositiveFinite(computed.Iv) ||
+      !isPositiveFinite(computed.J)
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: 'section-properties-invalid',
+          message:
+            `截面形状 ${spec.label} 算出的特性不是正的有限数（A/Iu/Iv/J），` +
+            '请检查尺寸是否合理。',
+          field: 'section.params',
+        },
+      }
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        code: 'section-geometry-invalid',
+        message: `截面参数不成立：${messageOf(error)}`,
+        field: 'section.params',
+      },
+    }
+  }
+
+  return { ok: true, params }
+}
+
+/**
+ * 处理一次截面定义编辑（create / update / delete）。
+ *
+ * 参数表与公式来自 `section-shapes.ts`（不在这里复制形状清单）；显式给定的
+ * `properties` / `outline` / `parts` 属于本端点之外的编辑形态：
+ *
+ *  - `properties`：几何改了之后旧的显式特性会与 `params` 矛盾，所以本端点
+ *    **不写** `properties`，让派生按公式算——这正是对话框预览的数字；
+ *    更新时若几何未变，保留原 `properties`（例如只改名字，不应让型钢表的
+ *    精确值悄悄退回公式近似）；
+ *  - `outline` / `parts`：多边形与组合截面需要它们，对话框不编辑，因此
+ *    本端点拒绝这两种形状（错误指出改由文档层编辑），避免写出一张空壳。
+ */
+export function sectionDefinitionRequest(
+  service: DefinitionService,
+  payload: unknown,
+): DefinitionMutation {
+  if (!isRecord(payload)) {
+    return fail('invalid-request', '请求体必须是对象。', 'body')
+  }
+  const action = payload['action']
+  if (action !== 'create' && action !== 'update' && action !== 'delete') {
+    return fail(
+      'action-invalid',
+      `action 必须是 create / update / delete 之一，实际 ${describeValue(action)}。`,
+      'action',
+    )
+  }
+
+  const document = currentDocument(service)
+  if (!document.ok) return { ok: false, error: document.error }
+  const sections = document.document.sections
+
+  if (action === 'delete') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail('id-invalid', `删除截面需要正整数 id，实际 ${describeValue(id)}。`, 'id')
+    }
+    const section = sections.find((item) => item.id === id)
+    if (section === undefined) {
+      return fail('section-not-found', `截面 id ${id} 不在当前文档中，可能已被删除。`, 'id')
+    }
+    const references = document.document.members.filter((member) => member.sectionId === id)
+    if (references.length > 0) {
+      return fail(
+        'definition-in-use',
+        `截面 ${section.name} 被 ${references.length} 根构件引用，不能删除。` +
+          '请先把这些构件的截面改到别的定义，再删除。',
+        'id',
+      )
+    }
+    try {
+      service.edit((store) => {
+        store.removeSection(id)
+      })
+    } catch (error) {
+      return fail('section-delete-failed', messageOf(error), 'id')
+    }
+    return { ok: true, kind: 'section', action, id }
+  }
+
+  const rawTargetId = action === 'update' ? payload['id'] : undefined
+  const targetId = action === 'update' && isEntityId(rawTargetId) ? rawTargetId : undefined
+  if (action === 'update' && targetId === undefined) {
+    return fail('id-invalid', `更新截面需要正整数 id，实际 ${describeValue(rawTargetId)}。`, 'id')
+  }
+  const existing = targetId === undefined ? undefined : sections.find((item) => item.id === targetId)
+  if (action === 'update' && existing === undefined) {
+    return fail('section-not-found', `截面 id ${describeValue(targetId)} 不在当前文档中，可能已被删除。`, 'id')
+  }
+
+  const raw = payload['section']
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      error: {
+        code: 'section-invalid',
+        message: '缺少 section 对象：请求体应形如 {"action":"create","section":{...}}。',
+        field: 'section',
+      },
+    }
+  }
+
+  const name = isNonEmptyString(raw['name']) ? raw['name'].trim() : ''
+  if (name === '') {
+    return fail('section-name-invalid', '截面名称不能为空。', 'section.name')
+  }
+  if (sections.some((item) => item.id !== existing?.id && item.name.trim() === name)) {
+    return fail(
+      'section-name-duplicate',
+      `截面名称「${name}」已存在，请换一个名字（重名会让构件引用无法区分）。`,
+      'section.name',
+    )
+  }
+
+  const shape = raw['shape']
+  if (typeof shape !== 'string' || !(SECTION_SHAPE_KINDS as readonly string[]).includes(shape)) {
+    return fail(
+      'section-shape-invalid',
+      `截面形状必须是 ${SECTION_SHAPE_KINDS.join(' / ')} 之一，实际 ${describeValue(shape)}。` +
+        '（多边形与组合截面需要轮廓/分区数据，不在这里编辑。）',
+      'section.shape',
+    )
+  }
+  // `SECTION_SHAPE_KINDS` 的成员与 `SectionShape` 联合类型逐一对应（见
+  // `section-shapes.ts` 的说明），上面的 includes 已经把拼错的形状挡掉了。
+  const shapeKind = shape as SectionShape
+
+  const preservedThickness = existing?.params[SHELL_THICKNESS_PARAM]
+  const checked = validateSectionParams(
+    shapeKind,
+    raw['params'],
+    typeof preservedThickness === 'number' ? preservedThickness : undefined,
+  )
+  if (!checked.ok) return { ok: false, error: checked.error }
+
+  const geometryUnchanged =
+    existing !== undefined &&
+    existing.shape === shapeKind &&
+    sameParams(existing.params, checked.params)
+
+  const definition: Omit<SectionDef, 'id'> = {
+    name,
+    shape: shapeKind,
+    params: checked.params,
+    // 几何没变（例如只改名字）时保留显式特性：库导入的型钢表值可能比名义尺寸
+    // 公式更精确，不该因为一次改名悄悄退回近似值。
+    ...(geometryUnchanged && existing?.properties !== undefined
+      ? { properties: existing.properties }
+      : {}),
+    ...(geometryUnchanged && existing?.principalAngle !== undefined
+      ? { principalAngle: existing.principalAngle }
+      : {}),
+    ...(existing?.origin === undefined ? {} : { origin: existing.origin }),
+  }
+
+  try {
+    if (action === 'create') {
+      let createdId = 0
+      service.edit((store) => {
+        createdId = store.addSection(definition)
+      })
+      return { ok: true, kind: 'section', action, id: createdId }
+    }
+    if (targetId === undefined) {
+      // `update` 的 id 已在上面校验过；显式出口保证不会把 undefined 写进 store。
+      return fail('id-invalid', '更新截面需要正整数 id。', 'id')
+    }
+    service.edit((store) => {
+      store.updateSection(targetId, definition)
+    })
+    return { ok: true, kind: 'section', action, id: targetId }
+  } catch (error) {
+    return fail(`${action}-section-failed`, messageOf(error), 'section')
+  }
+}
+
+/**
+ * 两个参数表在**几何意义上**是否相同（形状公式只看这些键）。
+ *
+ * 用键排序后的比较而不是 `JSON.stringify` 原样比较：对象字面量的键序在两次
+ * 请求之间不保证一致，键序不同不该被当成"几何变了"。
+ */
+function sameParams(
+  left: Readonly<Record<string, number>>,
+  right: Readonly<Record<string, number>>,
+): boolean {
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+  for (const key of keys) {
+    if (left[key] !== right[key]) return false
+  }
+  return true
+}
+
+/* ─────────────────────────── 从库导入 ─────────────────────────── */
+
+/** 读当前已登记的库（材料库 / 截面库各自命名空间）。 */
+export function librariesSnapshot(registry: LibraryRegistry | undefined): LibrariesSnapshot {
+  if (registry === undefined) return { libraries: [] }
+  const libraries: LibrarySummary[] = []
+  for (const kind of ['material', 'section'] as const) {
+    for (const library of registry.list(kind)) {
+      libraries.push({
+        kind,
+        id: library.id,
+        label: library.label,
+        version: library.version,
+        entries: library.list().map((entry) => ({ entryId: entry.entryId, name: entry.name })),
+      })
+    }
+  }
+  return { libraries }
+}
+
+/**
+ * 处理一次"从库导入"。导入走服务面的 `importMaterial` / `importSection`
+ * （内部是 `StructModelStore.add*`，可撤销、导入即快照，ADR-0019 §三）。
+ */
+export function importDefinitionRequest(
+  service: DefinitionService,
+  payload: unknown,
+): ImportResult {
+  if (!isRecord(payload)) {
+    return { ok: false, error: { code: 'invalid-request', message: '请求体必须是对象。', field: 'body' } }
+  }
+  const kind = payload['kind']
+  if (kind !== 'material' && kind !== 'section') {
+    return {
+      ok: false,
+      error: {
+        code: 'kind-invalid',
+        message: `kind 必须是 material / section 之一，实际 ${describeValue(kind)}。`,
+        field: 'kind',
+      },
+    }
+  }
+  const libraryId = payload['libraryId']
+  if (!isNonEmptyString(libraryId)) {
+    return {
+      ok: false,
+      error: {
+        code: 'library-id-invalid',
+        message: 'libraryId 必须是非空字符串（见 GET /api/struct/libraries）。',
+        field: 'libraryId',
+      },
+    }
+  }
+  const entryId = payload['entryId']
+  if (!isNonEmptyString(entryId)) {
+    return {
+      ok: false,
+      error: {
+        code: 'entry-id-invalid',
+        message: 'entryId 必须是非空字符串（见 GET /api/struct/libraries）。',
+        field: 'entryId',
+      },
+    }
+  }
+
+  try {
+    const id =
+      kind === 'material'
+        ? service.importMaterial(libraryId, entryId)
+        : service.importSection(libraryId, entryId)
+    return { ok: true, kind, id }
+  } catch (error) {
+    // 服务面的消息已经指出"哪个库没登记、可用的是哪些"，原样透出即可。
+    return {
+      ok: false,
+      error: { code: 'import-failed', message: messageOf(error), field: 'libraryId' },
+    }
+  }
+}
