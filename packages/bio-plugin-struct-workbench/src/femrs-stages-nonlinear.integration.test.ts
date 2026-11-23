@@ -57,6 +57,12 @@ const SKIP =
     ? '未找到 femrs 的 WASM 产物（先在其仓库执行 wasm-pack build --target nodejs，或设 FEMRS_MODULE）'
     : false
 
+/** 断言产物路径存在（`skip: false` 时它必然存在；这里把类型收窄成 string）。 */
+function femrsModulePath(): string {
+  if (FEMRS_PATH === undefined) throw new Error('未找到 femrs 产物')
+  return FEMRS_PATH
+}
+
 const E = 200e9
 /** 柱截面：A = 0.02 m²、Iu = Iv = 2e-4 m⁴、J = 1e-4 m⁴（与内核阶段测试同参数）。 */
 const COLUMN_SECTION: SectionDef = {
@@ -216,7 +222,10 @@ test('编排验收 1：单阶段非线性 runStaged 与一次性 run 逐位相�
     assert.match(staged.inputHash, /^[0-9a-f]{8}$/)
     assert.notEqual(staged.inputHash, oneShot.result.provenance.inputHash)
     // 结果槽独立：两种运行模式不互相顶替。
-    assert.equal(harness.ctx.structAnalysis.stagedResult()?.inputHash, staged.inputHash)
+    const service = harness.ctx.structAnalysis
+    const stagedResult = service.stagedResult
+    assert.ok(stagedResult !== undefined, 'workbench 插件应提供 stagedResult')
+    assert.equal(stagedResult.call(service)?.inputHash, staged.inputHash)
   } finally {
     await harness.dispose()
   }
@@ -346,7 +355,7 @@ async function openHarnessExpectingFailure(document: ProjectDocument): Promise<{
 }> {
   const ctx = new Context()
   const workbench = await ctx.plugin(structWorkbenchPlugin)
-  const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: FEMRS_PATH })
+  const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: femrsModulePath() })
   const dispose = async (): Promise<void> => {
     await femrs.dispose()
     await workbench.dispose()
@@ -384,7 +393,7 @@ async function openHarnessExpectingFailure2(document: ProjectDocument): Promise<
 }> {
   const ctx = new Context()
   const workbench = await ctx.plugin(structWorkbenchPlugin)
-  const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: FEMRS_PATH })
+  const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: femrsModulePath() })
   const dispose = async (): Promise<void> => {
     await femrs.dispose()
     await workbench.dispose()
@@ -416,10 +425,9 @@ interface Harness {
 }
 
 async function openHarness(document: ProjectDocument): Promise<Harness> {
-  if (FEMRS_PATH === undefined) throw new Error('未找到 femrs 产物')
   const ctx = new Context()
   const workbench = await ctx.plugin(structWorkbenchPlugin)
-  const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: FEMRS_PATH })
+  const femrs = await ctx.plugin(FemrsSolverPlugin, { femrsModule: femrsModulePath() })
   const dispose = async (): Promise<void> => {
     await femrs.dispose()
     await workbench.dispose()
