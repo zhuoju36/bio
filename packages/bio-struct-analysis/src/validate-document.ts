@@ -24,6 +24,7 @@ import {
   LOAD_COMBINATION_KINDS,
   LOAD_DIRECTIONS,
   MATERIAL_KINDS,
+  MAX_MODAL_COUNT,
   MEMBER_BEHAVIORS,
   MEMBER_ENDS,
   MEMBER_KINDS,
@@ -3758,8 +3759,19 @@ export function validateProjectDocument(
       add(
         'analysis-segments-invalid',
         `离散化设置 segmentsPerMember=${describeValue(segments)} 必须是 ≥1 的整数；` +
-          '它直接进入 inputHash，非法值会让结果不可复现。',
+          '非法值会让"每构件几段"无法定义（本字段当前尚未参与派生，见下一条 warning）。',
         'error',
+        'analysisConfig.discretization.segmentsPerMember',
+      )
+    } else if (segments > 1) {
+      // 如实说明：校验器曾经写"它直接进入 inputHash"，但派生层至今仍按每构件
+      // 1 段派生（变截面构件按桩号细分）。让它看起来生效，比不支持更危险。
+      add(
+        'analysis-segments-not-applied',
+        `离散化设置 segmentsPerMember=${String(segments)} 已写入文档，但当前版本派生层` +
+          '仍按每构件 1 段计算（变截面构件按桩号细分）：该设置**不参与派生、不影响结果**，' +
+          '也不会改变 inputHash。需要按分段出结果时，请把构件拆成多根（或等派生层实现细分）。',
+        'warning',
         'analysisConfig.discretization.segmentsPerMember',
       )
     }
@@ -3775,6 +3787,144 @@ export function validateProjectDocument(
         'error',
         'analysisConfig.discretization.shellTargetSize',
       )
+    }
+  }
+  if (analysisConfig !== undefined) {
+    // ── 质量源：类型错误报 error；`dead+live` 目前只是**存着** ────────
+    // 派生层只按材料密度形成质量，活载没有折算成质量。写"已生效"会让用户
+    // 以为模态周期考虑了活载，所以对非缺省值给出显式 warning。
+    const massSource = analysisConfig['massSource']
+    if (massSource !== undefined) {
+      if (massSource !== 'dead' && massSource !== 'dead+live') {
+        add(
+          'analysis-mass-source-invalid',
+          `质量源 massSource=${describeValue(massSource)} 不被本程序识别；` +
+            '可用值：dead（仅恒载）/ dead+live（恒载 + 活载）。请修正该值。',
+          'error',
+          'analysisConfig.massSource',
+        )
+      } else if (massSource === 'dead+live') {
+        add(
+          'analysis-mass-source-not-applied',
+          '质量源 dead+live 已写入文档，但当前版本派生层只按材料密度形成质量' +
+            '（活载尚未折算为质量）：该设置**不参与派生、不影响结果**，也不会改变 inputHash。' +
+            '因此模态分析会少掉活载那部分质量，周期可能偏短；需要计入活载质量时请等待派生层实现。',
+          'warning',
+          'analysisConfig.massSource',
+        )
+      }
+    }
+
+    const declaredType = analysisConfig['type']
+
+    // ── 模态阶数（analysisConfig.modal.numModes） ──────────────────
+    const modalSettings = analysisConfig['modal']
+    if (modalSettings !== undefined) {
+      if (!isRecord(modalSettings)) {
+        add(
+          'document-malformed',
+          '文档的 analysisConfig.modal 必须是对象 { numModes: 正整数 }；已跳过模态设置检查。',
+          'error',
+          'analysisConfig.modal',
+        )
+      } else {
+        const numModes = modalSettings['numModes']
+        if (
+          typeof numModes !== 'number' ||
+          !Number.isInteger(numModes) ||
+          numModes < 1 ||
+          numModes > MAX_MODAL_COUNT
+        ) {
+          add(
+            'analysis-modal-num-modes-invalid',
+            `模态阶数 modal.numModes=${describeValue(numModes)} 非法：必须是 1…${String(MAX_MODAL_COUNT)} 的整数；` +
+              '0 / 负数 / 小数 / 过大都无法定义"提取几阶"（阶数会进 IR 与 inputHash）。',
+            'error',
+            'analysisConfig.modal.numModes',
+          )
+        }
+        if (declaredType !== 'modal') {
+          add(
+            'analysis-modal-not-applied',
+            `分析类型是 ${describeValue(declaredType)}，analysisConfig.modal 保存了但本次不生效：` +
+              '只有 type="modal" 时才会使用模态阶数。请确认分析类型是否选错，' +
+              '或删除该设置以免误以为已经按模态计算。',
+            'warning',
+            'analysisConfig.modal',
+          )
+        }
+      }
+    }
+
+    // ── 屈曲阶数与参考工况（analysisConfig.buckling） ───────────────
+    const bucklingSettings = analysisConfig['buckling']
+    if (bucklingSettings !== undefined) {
+      if (!isRecord(bucklingSettings)) {
+        add(
+          'document-malformed',
+          '文档的 analysisConfig.buckling 必须是对象 { numModes: 正整数, referenceCase?: 工况名 }；' +
+            '已跳过屈曲设置检查。',
+          'error',
+          'analysisConfig.buckling',
+        )
+      } else {
+        const numModes = bucklingSettings['numModes']
+        if (
+          typeof numModes !== 'number' ||
+          !Number.isInteger(numModes) ||
+          numModes < 1 ||
+          numModes > MAX_MODAL_COUNT
+        ) {
+          add(
+            'analysis-buckling-num-modes-invalid',
+            `屈曲阶数 buckling.numModes=${describeValue(numModes)} 非法：必须是 1…${String(MAX_MODAL_COUNT)} 的整数；` +
+              '0 / 负数 / 小数 / 过大都无法定义"提取几阶"（阶数会进 IR 与 inputHash）。',
+            'error',
+            'analysisConfig.buckling.numModes',
+          )
+        }
+        const referenceCase = bucklingSettings['referenceCase']
+        if (referenceCase !== undefined) {
+          if (typeof referenceCase !== 'string' || referenceCase === '') {
+            add(
+              'analysis-buckling-reference-case-invalid',
+              `屈曲参考工况 buckling.referenceCase=${describeValue(referenceCase)} 非法：必须是非空工况名；` +
+                '没有参考工况时请删除该字段，而不是写空字符串。',
+              'error',
+              'analysisConfig.buckling.referenceCase',
+            )
+          } else {
+            const names = new Set(
+              loadCases
+                .map((loadCase) => (isRecord(loadCase) ? loadCase['name'] : undefined))
+                .filter((name): name is string => typeof name === 'string' && name !== ''),
+            )
+            if (!names.has(referenceCase)) {
+              add(
+                'buckling-reference-case-missing',
+                `屈曲参考工况 ${JSON.stringify(referenceCase)} 不存在于文档的荷载工况` +
+                  (names.size === 0
+                    ? '（文档没有任何荷载工况）'
+                    : `（现有：${[...names].map((name) => JSON.stringify(name)).join('、')}）`) +
+                  '；屈曲因子 = 临界荷载 ÷ 参考工况荷载，参考工况不存在就无法定义临界荷载。' +
+                  '请改成现有工况之一，或删除该设置。',
+                'error',
+                'analysisConfig.buckling.referenceCase',
+              )
+            }
+          }
+        }
+        if (declaredType !== 'buckling') {
+          add(
+            'analysis-buckling-not-applied',
+            `分析类型是 ${describeValue(declaredType)}，analysisConfig.buckling 保存了但本次不生效：` +
+              '只有 type="buckling" 时才会使用屈曲阶数与参考工况。请确认分析类型是否选错，' +
+              '或删除该设置以免误以为已经按屈曲计算。',
+            'warning',
+            'analysisConfig.buckling',
+          )
+        }
+      }
     }
   }
   if (analysisConfig !== undefined) {

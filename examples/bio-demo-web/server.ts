@@ -49,6 +49,7 @@ import {
   resolveBenchPreset,
 } from './src/bench.ts'
 import type { BenchPresetId } from './src/bench.ts'
+import { analysisSettingsRequest } from './src/analysis-settings.ts'
 import { generateRequest, previewGenerationRequest } from './src/generate-endpoint.ts'
 import type { GenerateRequestBody } from './src/generate-endpoint.ts'
 import {
@@ -1372,6 +1373,42 @@ const server = createServer(async (request, response) => {
         // 用 422 而不是笼统的 500，消息原样透给界面。
         json(response, 422, { error: error instanceof Error ? error.message : String(error) })
       }
+      return
+    }
+
+    // ── 求解设置：`POST /api/struct/analysis-settings` ──────────────────
+    //
+    // 只写 `analysisConfig`（分析类型 / 离散化 / 质量源 / 模态与屈曲设置），
+    // **不整份替换文档**：整份替换（`/api/struct/document/open`）会清空撤销栈。
+    // 逻辑与校验在 `src/analysis-settings.ts`（可单测）；这里只做能力检查与 HTTP 帧。
+    //
+    // 状态码口径：200 = 已写入（可能带 warning）；400 = 请求/设置不合法（未写入）；
+    // 503 = 当前 profile 没装结构工作台。
+    if (url.pathname === '/api/struct/analysis-settings' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法保存求解设置。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const attempt = analysisSettingsRequest(host.ctx.structAnalysis, payload)
+      json(response, attempt.ok ? 200 : 400, attempt)
       return
     }
 

@@ -119,7 +119,9 @@ function baseDocument(): ProjectDocument {
     ],
     analysisConfig: {
       type: 'linear',
-      discretization: { segmentsPerMember: 2 },
+      // 派生层当前按每构件 1 段计算（segmentsPerMember 尚未参与派生）：
+      // 基文档用**有效缺省值**，让不相关的用例继续只检查它们自己的判据。
+      discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: true, planeSection: true, slabInplaneStiffness: true },
     },
   }
@@ -2166,7 +2168,7 @@ test('nextId 不是正整数被检出', () => {
   assert.match(issue?.message ?? '', /≥1/)
 })
 
-test('离散化段数非法被检出（它直接进入 inputHash）', () => {
+test('离散化段数非法被检出（当前尚未参与派生，但仍是文档错误）', () => {
   const doc = baseDocument()
   const issues = validateProjectIssues(
     {
@@ -2179,7 +2181,26 @@ test('离散化段数非法被检出（它直接进入 inputHash）', () => {
   const issue = issues.find((candidate) => candidate.code === 'analysis-segments-invalid')
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 'analysisConfig.discretization.segmentsPerMember')
-  assert.match(issue?.message ?? '', /inputHash/)
+  assert.match(issue?.message ?? '', /尚未参与派生/)
+})
+
+test('离散化段数 > 1：明确告警"当前版本不参与派生、不影响结果"', () => {
+  const doc = baseDocument()
+  const issues = validateProjectIssues(
+    {
+      ...doc,
+      analysisConfig: {
+        ...doc.analysisConfig,
+        discretization: { segmentsPerMember: 4 },
+      },
+    },
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'analysis-segments-not-applied')
+  assert.equal(issue?.severity, 'warning')
+  assert.equal(issue?.subject, 'analysisConfig.discretization.segmentsPerMember')
+  assert.match(issue?.message ?? '', /不参与派生/)
+  assert.match(issue?.message ?? '', /不影响结果/)
 })
 
 test('壳目标尺寸非法被检出', () => {
@@ -2189,7 +2210,7 @@ test('壳目标尺寸非法被检出', () => {
       ...doc,
       analysisConfig: {
         ...doc.analysisConfig,
-        discretization: { segmentsPerMember: 2, shellTargetSize: 0 },
+        discretization: { segmentsPerMember: 1, shellTargetSize: 0 },
       },
     },
     baseRegistries(),
@@ -4480,4 +4501,160 @@ test('properties.h：非正 / 非有限 → error（温度梯度用的高度必�
     )
     assert.equal(issue?.severity, 'error', `h=${String(h)}`)
   }
+})
+
+/* ─────────────── 分析设置：质量源 / 模态阶数 / 屈曲参考工况 ─────────────── */
+
+test('质量源：dead 合法；非法值报 error；dead+live 报"存着但不生效"warning', () => {
+  const doc = baseDocument()
+  const withSource = (massSource: unknown): ProjectDocument =>
+    imported({
+      analysisConfig: { ...doc.analysisConfig, massSource },
+    })
+
+  assert.equal(
+    issuesOf(withSource('dead')).filter((issue) =>
+      issue.code.startsWith('analysis-mass-source'),
+    ).length,
+    0,
+  )
+
+  const invalid = issuesOf(withSource('live-only'))
+  const invalidIssue = invalid.find((issue) => issue.code === 'analysis-mass-source-invalid')
+  assert.equal(invalidIssue?.severity, 'error')
+  assert.equal(invalidIssue?.subject, 'analysisConfig.massSource')
+  assert.match(invalidIssue?.message ?? '', /dead/)
+
+  const notApplied = issuesOf(withSource('dead+live'))
+  const warning = notApplied.find((issue) => issue.code === 'analysis-mass-source-not-applied')
+  assert.equal(warning?.severity, 'warning')
+  assert.match(warning?.message ?? '', /不参与派生/)
+  assert.match(warning?.message ?? '', /不影响结果/)
+  assert.match(warning?.message ?? '', /inputHash/)
+})
+
+test('模态设置：合法阶数不报问题；0 / 201 / 小数 / 非数都报 error', () => {
+  const doc = baseDocument()
+  const withModal = (modal: unknown, type: string = 'modal'): ProjectDocument =>
+    imported({
+      analysisConfig: { ...doc.analysisConfig, type, modal },
+    })
+
+  const ok = issuesOf(withModal({ numModes: 6 }))
+  assert.equal(
+    ok.filter((issue) => issue.code.startsWith('analysis-modal')).length,
+    0,
+    'type=modal + numModes=6 不应产生模态设置问题',
+  )
+
+  for (const numModes of [0, -1, 1.5, 201, Number.NaN, '6']) {
+    const issues = issuesOf(withModal({ numModes }))
+    const issue = issues.find((candidate) => candidate.code === 'analysis-modal-num-modes-invalid')
+    assert.equal(issue?.severity, 'error', `numModes=${String(numModes)} 必须报 error`)
+    assert.equal(issue?.subject, 'analysisConfig.modal.numModes')
+    assert.match(issue?.message ?? '', /200/)
+  }
+})
+
+test('模态设置：缺 numModes / 非对象报 error（不静默按缺省阶数算）', () => {
+  const doc = baseDocument()
+  const missing = issuesOf(
+    imported({ analysisConfig: { ...doc.analysisConfig, type: 'modal', modal: {} } }),
+  ).find((issue) => issue.code === 'analysis-modal-num-modes-invalid')
+  assert.equal(missing?.severity, 'error')
+
+  const malformed = issuesOf(
+    imported({ analysisConfig: { ...doc.analysisConfig, type: 'modal', modal: 'six' } }),
+  ).find((issue) => issue.code === 'analysis-modal-not-applied')
+  // 非对象时走 document-malformed 分支，不再检查类型是否匹配。
+  assert.equal(malformed, undefined)
+  const shape = issuesOf(
+    imported({ analysisConfig: { ...doc.analysisConfig, type: 'modal', modal: 'six' } }),
+  ).find((issue) => issue.code === 'document-malformed')
+  assert.match(shape?.message ?? '', /analysisConfig\.modal/)
+})
+
+test('模态设置出现在非 modal 类型下：warning（存着但不生效）', () => {
+  const doc = baseDocument()
+  const issues = issuesOf(
+    imported({ analysisConfig: { ...doc.analysisConfig, type: 'linear', modal: { numModes: 6 } } }),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'analysis-modal-not-applied')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /不生效/)
+  // 值本身合法：不因为"没被使用"升级成 error。
+  assert.equal(
+    issues.filter((candidate) => candidate.code === 'analysis-modal-num-modes-invalid').length,
+    0,
+  )
+})
+
+test('屈曲设置：合法阶数 + 存在的参考工况不报问题；缺 numModes / 非法阶数报 error', () => {
+  const doc = baseDocument()
+  const withBuckling = (buckling: unknown, type: string = 'buckling'): ProjectDocument =>
+    imported({
+      analysisConfig: { ...doc.analysisConfig, type, buckling },
+    })
+
+  const ok = issuesOf(withBuckling({ numModes: 4, referenceCase: '恒载' }))
+  assert.equal(
+    ok.filter((issue) => issue.code.startsWith('analysis-buckling') || issue.code === 'buckling-reference-case-missing').length,
+    0,
+  )
+
+  for (const numModes of [0, 201, Number.NaN]) {
+    const issue = issuesOf(withBuckling({ numModes })).find(
+      (candidate) => candidate.code === 'analysis-buckling-num-modes-invalid',
+    )
+    assert.equal(issue?.severity, 'error')
+    assert.equal(issue?.subject, 'analysisConfig.buckling.numModes')
+  }
+})
+
+test('屈曲参考工况不存在：error（不静默取第一条工况）', () => {
+  const doc = baseDocument()
+  const issues = issuesOf(
+    imported({
+      analysisConfig: {
+        ...doc.analysisConfig,
+        type: 'buckling',
+        buckling: { numModes: 4, referenceCase: '不存在的工况' },
+      },
+    }),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'buckling-reference-case-missing')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 'analysisConfig.buckling.referenceCase')
+  assert.match(issue?.message ?? '', /恒载/)
+  assert.match(issue?.message ?? '', /临界荷载/)
+})
+
+test('屈曲参考工况写空字符串：error（既不是"没指定"也匹配不上任何工况）', () => {
+  const doc = baseDocument()
+  const issue = issuesOf(
+    imported({
+      analysisConfig: {
+        ...doc.analysisConfig,
+        type: 'buckling',
+        buckling: { numModes: 4, referenceCase: '' },
+      },
+    }),
+  ).find((candidate) => candidate.code === 'analysis-buckling-reference-case-invalid')
+  assert.equal(issue?.severity, 'error')
+})
+
+test('屈曲设置出现在非 buckling 类型下：warning（存着但不生效）', () => {
+  const doc = baseDocument()
+  const issues = issuesOf(
+    imported({
+      analysisConfig: {
+        ...doc.analysisConfig,
+        type: 'linear',
+        buckling: { numModes: 4, referenceCase: '恒载' },
+      },
+    }),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'analysis-buckling-not-applied')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /不生效/)
 })

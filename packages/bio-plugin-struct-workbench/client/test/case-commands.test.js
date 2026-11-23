@@ -361,3 +361,35 @@ test('store 的 run/stale 变化时主动刷新功能区（不依赖宿主事件
   for (const listener of [...listeners]) listener(store.state)
   assert.equal(refreshCount(), 2)
 })
+
+test('模态 / 屈曲结果没有工况：禁用并说明"这类分析不按工况给出结果"', () => {
+  const { api } = createApi()
+  const modalRun = {
+    ...caseRun(),
+    result: {
+      cases: {},
+      modal: { frequencies: [1.5], eigenvalues: [88.8], modes: [[0]], converged: true },
+    },
+  }
+  const modal = createCaseCommands({
+    api,
+    store: createStore({ run: modalRun }),
+    targetWindow: createWindow(),
+  })
+  assert.deepEqual(modal.options(), [])
+  assert.equal(modal.commands[0].enabled(), false)
+  assert.equal(modal.commands[0].disabledReason(), '本次为模态分析：结果不按工况 / 组合给出')
+
+  const bucklingRun = {
+    ...caseRun(),
+    result: { cases: {}, buckling: { factors: [3.2] } },
+  }
+  const buckling = createCaseCommands({
+    api,
+    store: createStore({ run: bucklingRun }),
+    targetWindow: createWindow(),
+  })
+  assert.deepEqual(buckling.options(), [])
+  assert.equal(buckling.commands[0].enabled(), false)
+  assert.equal(buckling.commands[0].disabledReason(), '本次为屈曲分析：结果不按工况 / 组合给出')
+})

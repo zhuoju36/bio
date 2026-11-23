@@ -103,6 +103,10 @@ export function caseEntries(run, document) {
  * `stale` 优先于"没有 run"：store 的契约里过期时 `result()` 可能直接返回
  * undefined，此时用户最需要看到的是「结果已过期」而不是「尚未求解」。
  *
+ * 模态 / 屈曲是**整体特征值分析**，结果里没有工况（`cases` 为空是正常状态）：
+ * 这里给出具体原因，而不是笼统的"结果里没有工况或组合"——后者会让用户以为
+ * 求解出了问题，实际是这类分析本来就不按工况给出结果。
+ *
  * @param {object|undefined|null} state 工作台 store 快照
  * @returns {string|null}
  */
@@ -110,6 +114,15 @@ export function caseAvailability(state) {
   if (state === null || state === undefined || typeof state !== 'object') return '尚未求解'
   if (state.stale === true) return '结果已过期，请重新求解'
   if (state.run === null || state.run === undefined) return '尚未求解'
+  const result = state.run.result
+  if (result !== null && typeof result === 'object') {
+    if (result.modal !== undefined && result.modal !== null) {
+      return '本次为模态分析：结果不按工况 / 组合给出'
+    }
+    if (result.buckling !== undefined && result.buckling !== null) {
+      return '本次为屈曲分析：结果不按工况 / 组合给出'
+    }
+  }
   return null
 }
 

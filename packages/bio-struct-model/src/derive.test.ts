@@ -26,6 +26,7 @@ import type {
   AnalysisModel,
   ArcLengthSettings,
   DocumentLoadCase,
+  DocumentLoadCombination,
   LoadCaseKind,
   LoadDirection,
   LoadPattern,
@@ -2436,16 +2437,137 @@ test('派生：analysisConfig.type=linear 不写进 IR（缺省语义，旧 IR �
   )
 })
 
-test('派生：modal 写进 IR 并带缺省模态数（文档层目前没有模数字段）', () => {
+test('派生：modal 写进 IR 并带缺省模态数（文档没写 modal 时沿用 10 阶）', () => {
   const result = deriveAnalysisModel(withAnalysisType('modal'))
   assert.equal(result.model.analysisType, 'modal')
   assert.deepEqual(result.model.analysisOptions, { numModes: 10 })
 })
 
-test('派生：buckling 写进 IR 并带缺省模态数', () => {
+test('派生：buckling 写进 IR 并带缺省模态数（文档没写 buckling 时沿用 10 阶）', () => {
   const result = deriveAnalysisModel(withAnalysisType('buckling'))
   assert.equal(result.model.analysisType, 'buckling')
   assert.deepEqual(result.model.analysisOptions, { numModes: 10 })
+})
+
+/** 带两条工况 + 一条跨工况组合的门式刚架：用来验证屈曲参考工况的过滤口径。 */
+function bucklingDocument(referenceCase: string | undefined, numModes: number): StructModel {
+  const base = withAnalysisType('buckling')
+  return {
+    ...base,
+    patterns: [
+      {
+        id: 1,
+        name: '恒载样式',
+        kind: 'dead',
+        loads: [{ kind: 'nodal', member: 3, end: 'j', components: { fz: -1000 } }],
+      },
+      {
+        id: 2,
+        name: '风载样式',
+        kind: 'wind',
+        loads: [{ kind: 'nodal', member: 3, end: 'j', components: { fx: 1000 } }],
+      },
+    ],
+    loadCases: [
+      { id: 1, name: '恒载', patterns: [{ patternId: 1, factor: 1 }] },
+      { id: 2, name: '风载', patterns: [{ patternId: 2, factor: 1 }] },
+    ],
+    loadCombinations: [
+      {
+        id: 1,
+        name: '基本组合',
+        kind: 'fundamental',
+        factors: [
+          { caseId: 1, factor: 1.2 },
+          { caseId: 2, factor: 1.4 },
+        ],
+      } satisfies DocumentLoadCombination,
+    ],
+    analysisConfig: {
+      ...base.analysisConfig!,
+      buckling: {
+        numModes,
+        ...(referenceCase === undefined ? {} : { referenceCase }),
+      },
+    },
+  }
+}
+
+test('派生：modal.numModes 从文档写进 IR（3 阶与 10 阶的 inputHash 不同）', () => {
+  const base = withAnalysisType('modal')
+  const withModes = (numModes: number): StructModel => ({
+    ...base,
+    analysisConfig: { ...base.analysisConfig!, modal: { numModes } },
+  })
+  const three = deriveAnalysisModel(withModes(3))
+  const ten = deriveAnalysisModel(withModes(10))
+  assert.deepEqual(three.model.analysisOptions, { numModes: 3 })
+  assert.deepEqual(ten.model.analysisOptions, { numModes: 10 })
+  assert.notEqual(
+    hashAnalysisModel(three.model),
+    hashAnalysisModel(ten.model),
+    '阶数改变提取的模态数：旧结果必须由 inputHash 判定为过期',
+  )
+  // 省略 modal 与显式写缺省 10 阶等价：同一物理输入不能有两份哈希。
+  assert.equal(
+    hashAnalysisModel(deriveAnalysisModel(base).model),
+    hashAnalysisModel(ten.model),
+  )
+})
+
+test('派生：modal.numModes 非法或缺失时显式失败（不静默按缺省阶数算）', () => {
+  const base = withAnalysisType('modal')
+  // 断言说明：这几份是"绕过 TS 的坏文档"（缺字段 / 越界 / 小数），
+  // 正是派生层要挡住的运行时形状；测试必须能构造它们。
+  const badModals = [{ numModes: 0 }, { numModes: 201 }, { numModes: 1.5 }, {}]
+  for (const modal of badModals) {
+    const config: AnalysisConfig = {
+      ...base.analysisConfig!,
+      modal: modal as unknown as NonNullable<AnalysisConfig['modal']>,
+    }
+    assert.throws(
+      () => deriveAnalysisModel({ ...base, analysisConfig: config }),
+      /analysis-modal-num-modes/,
+      `modal=${JSON.stringify(modal)} 必须显式失败`,
+    )
+  }
+})
+
+test('派生：屈曲参考工况只把该工况交给求解，其它工况不参与', () => {
+  const dead = deriveAnalysisModel(bucklingDocument('恒载', 4))
+  assert.deepEqual(dead.model.loadCases?.map((loadCase) => loadCase.name), ['恒载'])
+  assert.deepEqual(
+    dead.model.combinations,
+    [],
+    '引用了其它工况的组合必须一并摘掉，否则 IR 校验会报 loadcase-missing',
+  )
+  assert.deepEqual(dead.model.analysisOptions, { numModes: 4 })
+  assert.deepEqual(
+    validateAnalysisModel(dead.model).issues.filter((issue) => issue.severity !== 'warning'),
+    [],
+    '过滤后的输入必须能通过 IR 自洽校验',
+  )
+
+  const wind = deriveAnalysisModel(bucklingDocument('风载', 4))
+  assert.deepEqual(wind.model.loadCases?.map((loadCase) => loadCase.name), ['风载'])
+  assert.notEqual(
+    hashAnalysisModel(dead.model),
+    hashAnalysisModel(wind.model),
+    '换参考工况会改变屈曲因子：旧结果必须由 inputHash 判定为过期',
+  )
+})
+
+test('派生：buckling.referenceCase 不存在时显式失败（不静默取第一条工况）', () => {
+  assert.throws(
+    () => deriveAnalysisModel(bucklingDocument('不存在的工况', 4)),
+    /buckling-reference-case-missing/,
+  )
+})
+
+test('派生：buckling 没写参考工况时保留全部工况（交由求解器按"恰好一个"显式失败）', () => {
+  const result = deriveAnalysisModel(bucklingDocument(undefined, 2))
+  assert.deepEqual(result.model.loadCases?.map((loadCase) => loadCase.name), ['恒载', '风载'])
+  assert.deepEqual(result.model.analysisOptions, { numModes: 2 })
 })
 
 test('派生：time-history 的 dt/steps 从文档读（不再有代码里的权宜缺省）', () => {

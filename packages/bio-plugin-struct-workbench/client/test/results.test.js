@@ -306,3 +306,178 @@ test('结果：极小残差按 0.000 显示（2.9e-11 N 的水平反力不显示
   assert.match(text, /0\.000 kN/)
   assert.doesNotMatch(text, /e-1[0-9]/, '显示层不出现科学计数残差')
 })
+
+/* ────────────────────── 模态 / 屈曲：按分析类型分支 ────────────────────── */
+
+/** 一份模态 run（无工况，结果在 modal 里；与 /api/solve 的序列化形状一致）。 */
+function modalRun(overrides = {}) {
+  const base = sampleRun()
+  return {
+    ...base,
+    ...overrides,
+    result: {
+      cases: {},
+      modal: {
+        frequencies: [1.5, 4.25],
+        eigenvalues: [88.83, 713.7],
+        modes: [
+          [0.1, -0.2, 0.3],
+          [-0.4, 0.5, -0.6],
+        ],
+        massParticipation: [
+          { direction: 0, ratios: [0.6, 0.25] },
+          { direction: 1, ratios: [0.7, 0.15] },
+          { direction: 2, ratios: [0.01, 0.02] },
+        ],
+        converged: true,
+        ...overrides.modal,
+      },
+      provenance: base.result.provenance,
+    },
+  }
+}
+
+/** 一份屈曲 run（同样没有工况）。 */
+function bucklingRun(overrides = {}) {
+  const base = sampleRun()
+  return {
+    ...base,
+    result: {
+      cases: {},
+      buckling: { factors: [3.2, 7.5], ...overrides.buckling },
+      provenance: base.result.provenance,
+    },
+  }
+}
+
+test('结果分支：模态结果渲染频率/周期/参与质量表，不套静力工况极值', () => {
+  const results = buildResults(view({ run: modalRun() }))
+  assert.equal(results.state, 'ready')
+  assert.equal(results.analysis.kind, 'modal')
+  assert.deepEqual(results.cases, [])
+  assert.equal(results.analysis.rows.length, 2)
+  assert.deepEqual(results.analysis.rows[0], {
+    order: '1',
+    frequency: '1.5',
+    period: '0.667',
+    ratioX: '0.6',
+    ratioY: '0.7',
+    ratioZ: '0.01',
+  })
+
+  const text = textOf({ run: modalRun() })
+  assert.match(text, /自振模态/)
+  assert.match(text, /阶次/)
+  assert.match(text, /频率 f \(Hz\)/)
+  assert.match(text, /周期 T \(s\)/)
+  assert.match(text, /参与质量比 X/)
+  assert.match(text, /0\.667/)
+  assert.doesNotMatch(text, /平动最大值/)
+  assert.doesNotMatch(text, /没有返回任何工况结果/, '模态本来就没有工况，不能报成"求解器漏了"')
+})
+
+test('结果分支：模态缺参与质量时显示"—"并说明"内核没有返回"，不显示 0', () => {
+  const run = modalRun()
+  delete run.result.modal.massParticipation
+  const text = textOf({ run })
+  assert.match(text, /参与质量比 X/)
+  assert.match(text, /内核没有返回振型参与质量/)
+  assert.match(text, /不补 0/)
+  // 表格单元格里不能出现参与质量 0（0.000 只可能来自频率/周期列，这里断言列标题后的内容）
+  assert.doesNotMatch(text, /1 \| 1\.5 \| 0\.667 \| 0\.000/)
+})
+
+test('结果分支：模态频率极小残差按 displayNumber 归零（1e-9 阈值）', () => {
+  const run = modalRun()
+  run.result.modal.frequencies = [2.9e-11, 0]
+  run.result.modal.eigenvalues = [0, 0]
+  const results = buildResults(view({ run }))
+  // 2.9e-11 Hz 是数值残差：按 1e-9 阈值显示成 0.000（但周期仍可由它算出，
+  // 那是真实的倒数关系——不能为了"好看"把周期也归零）。
+  assert.equal(results.analysis.rows[0].frequency, '0.000')
+  assert.notEqual(results.analysis.rows[0].period, '—')
+  // 频率严格为 0 时周期无定义：给"—"，不编一个 Infinity。
+  assert.equal(results.analysis.rows[1].frequency, '0.000')
+  assert.equal(results.analysis.rows[1].period, '—')
+})
+
+test('结果分支：模态缺频率时不给数字，并说明缺的是什么', () => {
+  const run = modalRun()
+  delete run.result.modal.frequencies
+  const results = buildResults(view({ run }))
+  assert.deepEqual(results.analysis.rows, [])
+  assert.match(textOf({ run }), /内核没有返回固有频率/)
+})
+
+test('结果分支：振型过大被截断时说明原因（频率仍照常显示）', () => {
+  const run = modalRun()
+  delete run.result.modal.modes
+  run.result.modal.modesOmitted = true
+  run.result.modal.modesOmittedReason = '振型数据过大（2001 阶共 2001000 个数，上限 2000000）：暂不传输。'
+  const text = textOf({ run })
+  assert.match(text, /振型未随结果传输/)
+  assert.match(text, /振型数据过大/)
+  assert.match(text, /1\.5/)
+})
+
+test('结果分支：模态未收敛时明确标注（频率不是可信最终解）', () => {
+  const run = modalRun()
+  run.result.modal.converged = false
+  assert.match(textOf({ run }), /未收敛/)
+})
+
+test('结果分支：模态的序列化问题原样显示在面板上', () => {
+  const run = modalRun()
+  run.result.modal.problems = ['参与系数（participation.factors）不是有限数值数组，未随响应传输。']
+  assert.match(textOf({ run }), /participation\.factors/)
+})
+
+test('结果分支：屈曲结果渲染因子表，并说明参考工况与"不给临界荷载"的原因', () => {
+  const run = bucklingRun()
+  run.result.buckling.referenceCase = '恒载'
+  const results = buildResults(view({ run }))
+  assert.equal(results.analysis.kind, 'buckling')
+  assert.deepEqual(results.analysis.rows, [
+    { order: '1', factor: '3.2' },
+    { order: '2', factor: '7.5' },
+  ])
+  const text = textOf({ run })
+  assert.match(text, /弹性屈曲/)
+  assert.match(text, /屈曲因子/)
+  assert.match(text, /参考工况：恒载/)
+  assert.match(text, /不含参考工况的构件轴力/)
+  assert.doesNotMatch(text, /平动最大值/)
+  assert.doesNotMatch(text, /没有返回任何工况结果/)
+})
+
+test('结果分支：屈曲没有登记参考工况时不猜第一条，明确说"未登记"', () => {
+  const text = textOf({ run: bucklingRun() })
+  assert.match(text, /参考工况未登记/)
+  assert.doesNotMatch(text, /参考工况：恒载/)
+})
+
+test('结果分支：屈曲因子缺省时不给数字，说明缺的是哪一项', () => {
+  const run = bucklingRun()
+  delete run.result.buckling.factors
+  const results = buildResults(view({ run }))
+  assert.deepEqual(results.analysis.rows, [])
+  assert.match(textOf({ run }), /没有返回屈曲因子/)
+})
+
+test('结果分支：modal 形状坏掉时明确报"无法读取"，不显示数字也不崩', () => {
+  const run = {
+    ...sampleRun(),
+    result: { cases: {}, modal: 'bad', provenance: sampleRun().result.provenance },
+  }
+  const results = buildResults(view({ run }))
+  assert.equal(results.analysis.kind, 'modal')
+  assert.match(results.analysis.problems[0], /modal 不是对象/)
+  assert.doesNotMatch(textOf({ run }), /mm/)
+})
+
+test('结果分支：切回线性静力仍显示工况极值（模态字段缺省 → 静力布局）', () => {
+  const text = textOf()
+  assert.match(text, /平动最大值/)
+  assert.doesNotMatch(text, /自振模态/)
+  assert.doesNotMatch(text, /弹性屈曲/)
+})

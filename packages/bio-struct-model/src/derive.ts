@@ -10,6 +10,7 @@ import {
   FRAME3D_PLASTIC_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
   LOAD_DIRECTIONS,
+  MAX_MODAL_COUNT,
   NOT_IMPLEMENTED_PATTERN_KINDS,
   PRINCIPAL_ANGLE_RANGE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
@@ -6268,7 +6269,7 @@ export function deriveAnalysisModel(
     tolerance: rules.nodeTolerance,
   }
   const restraints = deriveRestraints(supports, memberById, anchorContext, dofs)
-  const { cases, nameById, gravityPatternsByCase } = deriveLoadCases(
+  const derivedCases = deriveLoadCases(
     loadCasesInput,
     patterns,
     memberById,
@@ -6282,8 +6283,45 @@ export function deriveAnalysisModel(
     anchorContext,
     dofs,
   )
-  assertSelfWeightMaterials(materialUse, cases, gravityPatternsByCase)
-  const combinations = deriveCombinations(combinationsInput, nameById)
+  const { nameById, gravityPatternsByCase } = derivedCases
+  assertSelfWeightMaterials(materialUse, derivedCases.cases, gravityPatternsByCase)
+  let cases = derivedCases.cases
+  let combinations = deriveCombinations(combinationsInput, nameById)
+
+  // ── 屈曲参考工况 ───────────────────────────────────────────────
+  // IR 里**没有**"屈曲参考工况"字段：求解器入口是 `SolveOptions.caseName`
+  // （编排层按它构造子集），不是模型数据。所以把文档里的 `buckling.referenceCase`
+  // 表达为"只保留该工况的输入"——其它工况不参与屈曲求解，也不会让"多个工况却没
+  // 指定参考工况"退化成静默取第一条。
+  //
+  // 这个过滤必须发生在 IR 上（而不是只留在文档层）：参考工况换一条，屈曲因子就会
+  // 变，旧结果必须由 `inputHash` 判定为过期。过滤后的 IR 才是这次真正算的输入。
+  //
+  // 副作用：引用了被摘掉工况的荷载组合必须一并摘掉，否则 IR 校验会报
+  // `loadcase-missing`（组合引用了不存在的工况）。屈曲本来就不按组合叠加，
+  // 摘掉不会少算任何"屈曲结果"；仍保留在 IR 里的组合由编排层如实记入
+  // `skippedCombinations`。
+  const bucklingReferenceCase =
+    declaredAnalysisType === 'buckling'
+      ? bucklingReferenceCaseOf(model.analysisConfig)
+      : undefined
+  if (bucklingReferenceCase !== undefined) {
+    const keptCases = cases.filter((loadCase) => loadCase.name === bucklingReferenceCase)
+    if (keptCases.length === 0) {
+      const available = cases.map((loadCase) => JSON.stringify(loadCase.name))
+      throw new Error(
+        `buckling-reference-case-missing: 分析设置指定的屈曲参考工况 ` +
+          `${JSON.stringify(bucklingReferenceCase)} 不存在于文档的荷载工况里` +
+          (available.length === 0
+            ? '（文档没有任何荷载工况）。请先添加工况，或删除 analysisConfig.buckling.referenceCase。'
+            : `；现有工况：${available.join('、')}。请改成其中之一，或删除该设置。`),
+      )
+    }
+    cases = keptCases
+    combinations = combinations.filter((combination) =>
+      Object.keys(combination.factors).every((name) => name === bucklingReferenceCase),
+    )
+  }
 
   // ── 分析类型 ──────────────────────────────────────────────────
   // 必须写进 IR（而不是只留在文档层）：IR 是结果绑定的依据，分析类型会改变结果；
@@ -6296,9 +6334,9 @@ export function deriveAnalysisModel(
   // 必然改变 IR 与输入哈希，旧静力结果不会被误判为"没过期"。
   const analysisType =
     declaredAnalysisType === 'linear' ? undefined : declaredAnalysisType
-  // 模态数：文档层 `AnalysisConfig` 目前没有模数字段（数据清单 §2⑤ 未列），
-  // 因此这里写缺省值。等文档层补上字段后改为从文档读取——JSDoc 见
-  // `AnalysisOptions.numModes` 与 `DEFAULT_MODAL_COUNT`。
+  // 模态数**从文档读**（`analysisConfig.modal.numModes` / `.buckling.numModes`）：
+  // 阶数决定提取哪些振型/屈曲模态，是求解输入的一部分；缺省才退回
+  // `DEFAULT_MODAL_COUNT`（旧文档 / 最小模型，逐位不变）。
   // 时程积分参数**从文档读**（`analysisConfig.timeHistory`）：步长与步数决定结果，
   // 文档没给就是显式失败，不再用"权宜缺省"顶替。阻尼来源见 `timeHistoryOptions`。
   //
@@ -6319,17 +6357,19 @@ export function deriveAnalysisModel(
   // 不是平台内置的规范谱；换一条谱、改一个合成系数都必须改变 inputHash。
   // `numModes` 写"请求阶数"（maxModes 优先），与 maxModes 同值，避免两个阶数来源。
   const analysisOptions =
-    declaredAnalysisType === 'modal' || declaredAnalysisType === 'buckling'
-      ? { numModes: DEFAULT_MODAL_COUNT }
-      : declaredAnalysisType === 'time-history'
-        ? { timeHistory: timeHistoryOptions(model.analysisConfig) }
-        : declaredAnalysisType === 'arc-length'
-          ? arcLengthAnalysisOptions(model.analysisConfig)
-          : declaredAnalysisType === 'p-delta'
-            ? pDeltaAnalysisOptions(model.analysisConfig)
-            : declaredAnalysisType === 'response-spectrum'
-              ? responseSpectrumAnalysisOptions(model.analysisConfig)
-              : undefined
+    declaredAnalysisType === 'modal'
+      ? { numModes: modalCountOf(model.analysisConfig, 'modal') }
+      : declaredAnalysisType === 'buckling'
+        ? { numModes: modalCountOf(model.analysisConfig, 'buckling') }
+        : declaredAnalysisType === 'time-history'
+          ? { timeHistory: timeHistoryOptions(model.analysisConfig) }
+          : declaredAnalysisType === 'arc-length'
+            ? arcLengthAnalysisOptions(model.analysisConfig)
+            : declaredAnalysisType === 'p-delta'
+              ? pDeltaAnalysisOptions(model.analysisConfig)
+              : declaredAnalysisType === 'response-spectrum'
+                ? responseSpectrumAnalysisOptions(model.analysisConfig)
+                : undefined
 
   // ── 集中塑性铰与共旋单元混用：两套位移假定 ─────────────────────
   // `frame3d-plastic` 是**小位移**材料非线性（内核没有共旋 + 塑性铰的组合），
@@ -6525,6 +6565,80 @@ function timeHistoryOptions(
     )
   }
   return { dt, steps }
+}
+
+/**
+ * 读模态 / 屈曲阶数（`analysisConfig.modal.numModes` / `.buckling.numModes`）。
+ *
+ * 缺省（整个子对象省略）= 沿用 {@link DEFAULT_MODAL_COUNT}：旧文档与最小模型
+ * 的 IR 逐位不变（不因为"没写阶数"产生第二个 inputHash）。
+ *
+ * 给了子对象却没给/写错 `numModes` 时**显式失败**，不静默退回缺省：
+ * 用户以为自己设了 6 阶、实际按 10 阶算，是最难发现的一类静默降级。
+ * 上限 {@link MAX_MODAL_COUNT} 与校验器同一常量（两处各写 200 必然漂移）。
+ */
+function modalCountOf(
+  config: AnalysisConfig | undefined,
+  kind: 'modal' | 'buckling',
+): number {
+  const settings: unknown = config === undefined ? undefined : config[kind]
+  if (settings === undefined || settings === null) return DEFAULT_MODAL_COUNT
+  if (!isRecord(settings)) {
+    throw new Error(
+      `analysis-${kind}-invalid: analysisConfig.${kind}=${describeValue(settings)} 非法：` +
+        `必须是对象 { numModes: 1…${String(MAX_MODAL_COUNT)} 的整数` +
+        (kind === 'buckling' ? ', referenceCase? }' : ' }') +
+        '，或整个省略以使用缺省阶数。',
+    )
+  }
+  const rawModes: unknown = settings['numModes']
+  if (rawModes === undefined) {
+    throw new Error(
+      `analysis-${kind}-num-modes-missing: analysisConfig.${kind} 缺少 numModes；` +
+        `请给出 1…${String(MAX_MODAL_COUNT)} 的整数，或删除 analysisConfig.${kind} 以使用缺省阶数` +
+        `（${String(DEFAULT_MODAL_COUNT)} 阶）。`,
+    )
+  }
+  if (
+    typeof rawModes !== 'number' ||
+    !Number.isInteger(rawModes) ||
+    rawModes < 1 ||
+    rawModes > MAX_MODAL_COUNT
+  ) {
+    throw new Error(
+      `analysis-${kind}-num-modes-invalid: analysisConfig.${kind}.numModes=${describeValue(rawModes)} 非法：` +
+        `必须是 1…${String(MAX_MODAL_COUNT)} 的整数（0 / 负数 / 小数 / NaN / 过大都会让提取阶数无法定义）。`,
+    )
+  }
+  return rawModes
+}
+
+/**
+ * 读屈曲参考工况名（`analysisConfig.buckling.referenceCase`）。
+ *
+ * 只做形状校验；"工况是否存在"由派生层按**实际派生出的荷载工况**判断
+ * （文档校验器也查一遍，但派生是公开入口，不能假设一定过了校验器）。
+ * 空字符串显式失败：它既不是"没指定"，也匹配不上任何工况。
+ */
+function bucklingReferenceCaseOf(config: AnalysisConfig | undefined): string | undefined {
+  const settings: unknown = config === undefined ? undefined : config.buckling
+  if (settings === undefined || settings === null) return undefined
+  if (!isRecord(settings)) {
+    throw new Error(
+      `analysis-buckling-invalid: analysisConfig.buckling=${describeValue(settings)} 非法：` +
+        `必须是对象 { numModes: 1…${String(MAX_MODAL_COUNT)} 的整数, referenceCase?: 工况名 }。`,
+    )
+  }
+  const raw: unknown = settings['referenceCase']
+  if (raw === undefined) return undefined
+  if (typeof raw !== 'string' || raw === '') {
+    throw new Error(
+      `analysis-buckling-reference-case-invalid: analysisConfig.buckling.referenceCase=` +
+        `${describeValue(raw)} 非法：必须是非空的荷载工况名（留空请直接删除该字段，` +
+        '而不是写空字符串——后者既不是"没有指定"，也匹配不上任何工况）。',
+    )
+  }
+  return raw
 }
 
 /**

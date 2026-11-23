@@ -1672,18 +1672,57 @@ export const ANALYSIS_TYPES = [
 
 export type AnalysisType = (typeof ANALYSIS_TYPES)[number]
 
+/**
+ * 模态阶数上限（`modal.numModes` / `buckling.numModes`）。
+ *
+ * 取 200：模态提取的成本随阶数上升，而工程上判断"取多少阶够"用的是**累计质量
+ * 参与比**（90% 量级）——200 阶已经远超常见建筑结构的需求量级。上限的作用是
+ * 挡住"手滑填 10000 阶"把一次求解变成几分钟/几 GB，而不是替用户判断够不够。
+ */
+export const MAX_MODAL_COUNT = 200
+
 /** 质量源。模态 / 地震分析要用。 */
 export type MassSource = 'dead' | 'dead+live'
 
 /**
+ * 模态分析设置（`analysisConfig.type === 'modal'` 时生效）。
+ *
+ * 这是**用户的求解参数**，不是派生默认值：换阶数必须改变 `inputHash` 并让旧结果
+ * 过期（"半年后算不出同样的结果"是最难查的一类问题）。
+ */
+export interface ModalSettings {
+  /** 要提取的模态阶数，≥1 的整数且 ≤ {@link MAX_MODAL_COUNT}。 */
+  readonly numModes: number
+}
+
+/**
+ * 弹性屈曲设置（`analysisConfig.type === 'buckling'` 时生效）。
+ *
+ * 屈曲因子 = 临界荷载 ÷ **参考工况荷载**，所以参考工况本身就是输入的一部分：
+ * 换一条参考工况，同一结构会得到不同的因子。它必须进文档、进 `inputHash`。
+ */
+export interface BucklingSettings {
+  /** 要提取的屈曲阶数，≥1 的整数且 ≤ {@link MAX_MODAL_COUNT}。 */
+  readonly numModes: number
+  /**
+   * 参考工况名（必须存在于 `document.loadCases`）。
+   *
+   * 缺省时屈曲求解要求模型**恰好一个**工况；多工况又没指定参考工况会显式失败，
+   * 平台不替用户在"第一条"与"最不利"之间做选择。
+   */
+  readonly referenceCase?: string
+}
+
+/**
  * 离散化设置。
  *
- * **必须进文档、必须进 `inputHash`**（数据清单 §4.3）：同一根梁划 1 段与 4 段，
- * 跨中弯矩会差几个百分点。若"每构件几段"是隐式默认值，
- * 半年后重算得不到同样的结果。
+ * ⚠️ **现状（2026-11）**：`segmentsPerMember` 只被校验、**尚未参与派生**——
+ * 每构件仍按 1 段派生（变截面构件按桩号细分）。校验器会对此给出 warning
+ * （"当前版本不参与派生，不影响结果"），不让它看起来已经生效。
+ * 数据清单 §4.3 的目标（分段数进 inputHash）要等派生层实现细分后才成立。
  */
 export interface DiscretizationSettings {
-  /** 每构件划分段数，≥1 的整数。 */
+  /** 每构件划分段数，≥1 的整数（**当前版本派生层尚未读取**，见接口注释）。 */
   readonly segmentsPerMember: number
   /** 壳单元的目标边长（米）；不适用时缺省。 */
   readonly shellTargetSize?: number
@@ -1954,6 +1993,21 @@ export interface AnalysisConfig {
    * 谱是**用户/规范插件给的数据**，不是本平台内置的规范谱。
    */
   readonly responseSpectrum?: SpectrumCombineOptions
+  /**
+   * 模态分析阶数（`type: 'modal'` 时生效）。
+   *
+   * 缺省 = 沿用派生层缺省阶数（`DEFAULT_MODAL_COUNT`，当前 10）。给出时必须是
+   * ≥1 的整数且 ≤ {@link MAX_MODAL_COUNT}；它进 IR 的 `analysisOptions.numModes`，
+   * 因此换阶数会改变 `inputHash`、旧结果按过期处理。
+   */
+  readonly modal?: ModalSettings
+  /**
+   * 弹性屈曲阶数与参考工况（`type: 'buckling'` 时生效）。
+   *
+   * `referenceCase` 缺省时沿用求解器口径（模型必须恰好一个工况）；给出时必须
+   * 存在于 `loadCases`，否则校验器报 error、派生层显式失败——不会静默取第一条。
+   */
+  readonly buckling?: BucklingSettings
 }
 
 /**
