@@ -229,6 +229,9 @@ test('生成后 check() 无 error、可派生、派生结果与报告数量一�
     '生成出来的文档必须是可分析的自洽文档',
   )
 
+  // 批量写入不立即派生（十万级一次派生要数秒）：派生缓存必须是"还没派生"，
+  // 而不是上一份与当前文档对不上的 IR。
+  assert.equal(store.derived, undefined)
   const derived = store.derive()
   assert.equal(derived.model.nodes.length, report.nodes)
   assert.equal(derived.model.elements.length, report.members)

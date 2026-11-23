@@ -994,6 +994,10 @@ export class StructModelStore {
       return
     }
     this.#clearGraphEdges()
+    // 没有重新派生时必须把派生缓存清掉：留着上一份 IR，`derived` 会在文档已经
+    // 变了之后继续返回"看起来有效"的模型——那正是 ADR-0017 §一 要消灭的静默错误。
+    // 返回 undefined（"还没派生"）比返回一份对不上的旧 IR 安全。
+    this.#derived = undefined
     this.#invalidateResult()
   }
 
