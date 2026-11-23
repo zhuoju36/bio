@@ -98,8 +98,14 @@ function createGenerationSource(overrides = {}) {
 function makeApi(doc, source, extra = {}) {
   const host = createDialogHost(doc)
   const statuses = []
+  const shellStatuses = []
   const notifications = []
   const api = {
+    shell: {
+      setStatus(text) {
+        shellStatuses.push(text)
+      },
+    },
     openDialog: host.openDialog,
     setStatus(text) {
       statuses.push(text)
@@ -110,7 +116,7 @@ function makeApi(doc, source, extra = {}) {
     structWorkbench: source,
     ...extra,
   }
-  return { api, host, statuses, notifications }
+  return { api, host, statuses, shellStatuses, notifications }
 }
 
 /** 等微任务 / 一个定时器轮次跑完。 */
@@ -263,7 +269,7 @@ test('跨数变化：动态增删跨度输入框，新跨默认 6 m / 5 m，标�
 test('生成成功：关闭窗口、状态栏统计、请求参数已从工程单位换成 SI', async () => {
   const doc = createStubDocument()
   const { source, calls } = createGenerationSource()
-  const { api, host, statuses } = makeApi(doc, source)
+  const { api, host, statuses, shellStatuses } = makeApi(doc, source)
   const handle = openGenerateDialog(api, { source, debounceMs: 1 })
   await flush(5)
 
@@ -275,7 +281,10 @@ test('生成成功：关闭窗口、状态栏统计、请求参数已从工程�
   assert.equal(calls.generate.length, 1)
   assert.equal(calls.generate[0].load, undefined)
   assert.equal(host.last().isClosed(), true)
-  assert.deepEqual(statuses, ['已生成 48 结点 / 87 构件（Ctrl+Z 撤销）'])
+  const expected = '已生成 48 结点 / 87 构件（Ctrl+Z 撤销）'
+  assert.deepEqual(statuses, [expected])
+  // 宿主的 api.setStatus 会被工作台状态覆盖，所以还要直接写外壳状态栏。
+  assert.deepEqual(shellStatuses, [expected])
 })
 
 test('生成成功：勾楼板 + 恒载 2.0 kN/m² 时，请求里是 2000 N/m²（SI）', async () => {

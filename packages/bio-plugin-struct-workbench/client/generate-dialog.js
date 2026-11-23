@@ -926,6 +926,11 @@ export function openGenerateDialog(api, options = {}) {
     const report = result.report ?? {}
     const text = `已生成 ${report.nodes} 结点 / ${report.members} 构件（Ctrl+Z 撤销）`
     api.setStatus?.(text)
+    // 演示宿主的 `api.setStatus` 会被"工作台状态"（派生指纹/求解耗时）优先覆盖
+    // （见 public/struct-workspace-open.js 的 selectStatusText）。生成结果是对
+    // 用户的**直接反馈**，所以再显式写一次外壳状态栏；下一次工作台状态事件会
+    // 正常覆盖它。没有 shell 的宿主（测试替身）跳过。
+    api.shell?.setStatus?.(text)
     api.notify?.(text, 'info')
     options.onGenerated?.(result)
     handle.close()
