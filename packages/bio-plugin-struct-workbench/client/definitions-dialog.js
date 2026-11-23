@@ -5,7 +5,7 @@
  *
  * | 对话框 | 字段 | 校验 |
  * |---|---|---|
- * | 材料 | 名称 / 种类 / E(GPa) / ν / ρ / αT / 规范身份（灰显） | E>0、ν∈(0,0.5)、ρ>0、αT>0、名称非空且不重名 |
+ * | 材料 | 名称 / 种类 / E(GPa) / ν / ρ / αT / 规范身份（灰显） / 从库导入 | E>0、ν∈(0,0.5)、ρ>0、αT>0、名称非空且不重名 |
  * | 截面 | 名称 / 形状 / 参数（由 schema 生成）/ 特性预览 / 从库导入 | 参数必填且为正、compute() 不抛错、名称非空且不重名 |
  *
  * ## 为什么是"左列表 + 右表单"
@@ -308,7 +308,8 @@ function renderDefinitionList(frame, definitions, usage, kind, currentId, onSele
  * 打开材料定义对话框。
  *
  * @param {object} api 客户端插件 facade（必须有 `openDialog`；`notify`/`setStatus` 可选）
- * @param {{source?: object, confirm?: (message: string) => boolean}} [options]
+ * @param {{source?: object, confirm?: (message: string) => boolean,
+ *   openLibrary?: boolean}} [options] `openLibrary: true` 时打开后直接展开「从库导入」
  * @returns {object | undefined} 平台对话框句柄；宿主不支持编辑时返回 undefined
  */
 export function openMaterialDialog(api, options = {}) {
@@ -402,6 +403,21 @@ export function openMaterialDialog(api, options = {}) {
 
   const usageText = noteLine(doc, 'defs-usage', '')
 
+  /**
+   * 「从库导入」：与截面对话框同一个入口。
+   *
+   * 材料库条目同样来自 `GET /api/struct/libraries`（`kind === 'material'`）。
+   * 没有这个按钮时，"材料库…"命令只能开一个空表单，用户还得按记忆把
+   * C30 的 E / ν / ρ 抄进去——那正是库要消灭的重复劳动。
+   */
+  const importButton = el(doc, 'button', 'defs-import', '从库导入…')
+  importButton.type = 'button'
+  importButton.style.cssText =
+    'height:22px;padding:0 10px;border:1px solid #26313d;border-radius:4px;' +
+    'background:#121922;color:#d8e2ec;font:inherit;font-size:11px;cursor:pointer;align-self:flex-start'
+  const importArea = el(doc, 'div', 'defs-import-area')
+  importArea.style.cssText = 'display:flex;flex-direction:column;gap:4px'
+
   frame.formPane.append(
     fieldRow(doc, '名称', nameInput),
     fieldRow(doc, '种类', kindSelect),
@@ -414,6 +430,8 @@ export function openMaterialDialog(api, options = {}) {
     sectionTitle(doc, '规范身份（只做标注，不影响求解）'),
     normRow,
     normNote,
+    importButton,
+    importArea,
     usageText,
   )
 
@@ -447,6 +465,9 @@ export function openMaterialDialog(api, options = {}) {
   frame.confirmButton.addEventListener('click', () => {
     void save(true)
   })
+  importButton.addEventListener('click', () => {
+    void openLibraryPicker()
+  })
 
   function currentValidation() {
     return validateMaterialDraft(draft, {
@@ -464,6 +485,7 @@ export function openMaterialDialog(api, options = {}) {
     frame.confirmButton.textContent = saving ? '保存中…' : '确定'
     frame.copyButton.disabled = saving
     frame.deleteButton.disabled = saving || currentId === null
+    importButton.disabled = saving
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     updateUsage()
   }
@@ -603,11 +625,89 @@ export function openMaterialDialog(api, options = {}) {
     api.setStatus?.(`已删除材料 ${name}（Ctrl+Z 撤销）`)
   }
 
+  /**
+   * `[从库导入…]`：先列材料库条目，选中后调 `source.importDefinition`
+   * （服务端 importMaterial）。
+   *
+   * 为什么先读清单再导入、而不是直接 import：库条目有多个来源（国标混凝土、
+   * 钢材…），用户必须先看到"要导入的是哪一条"；预选第一条只省一次点击，
+   * 不替用户做决定。
+   */
+  async function openLibraryPicker() {
+    if (saving) return
+    importArea.replaceChildren()
+    frame.footerError.textContent = ''
+    if (typeof source.importDefinition !== 'function' || typeof source.libraries !== 'function') {
+      frame.footerError.textContent =
+        '当前宿主没有提供库接口（缺 libraries / importDefinition），无法从库导入。'
+      return
+    }
+    const libraries = await source.libraries()
+    if (!libraries?.ok) {
+      frame.footerError.textContent = libraries?.error?.message ?? '读取库清单失败。'
+      return
+    }
+    const choices = libraryChoices(libraries.libraries, 'material')
+    if (choices.length === 0) {
+      api.notify?.(
+        '当前 profile 没有装配可用的材料库插件（如 @zhuoju36/bio-plugin-library-cn），' +
+          '所以「从库导入」没有条目可选。',
+        'info',
+      )
+      return
+    }
+    const picker = select(doc, 'defs-library-material', choices, choices[0].value)
+    picker.style.width = '260px'
+    const confirmImport = el(doc, 'button', 'defs-import-confirm-material', '导入')
+    confirmImport.type = 'button'
+    const cancelImport = el(doc, 'button', 'defs-import-cancel-material', '取消')
+    cancelImport.type = 'button'
+    const row = el(doc, 'div', 'defs-import-row-material')
+    row.style.cssText = 'display:flex;align-items:center;gap:6px'
+    row.append(picker, confirmImport, cancelImport)
+    importArea.append(row)
+    cancelImport.addEventListener('click', () => importArea.replaceChildren())
+    confirmImport.addEventListener('click', () => {
+      void runImport(parseLibraryChoice(picker.value))
+    })
+  }
+
+  async function runImport(choice) {
+    if (choice === undefined || saving) return
+    saving = true
+    refresh()
+    frame.footerError.textContent = ''
+    let result
+    try {
+      result = await source.importDefinition({ kind: 'material', ...choice })
+    } catch (error) {
+      result = { ok: false, error: { code: 'import-failed', message: messageOf(error), field: 'libraryId' } }
+    }
+    saving = false
+    if (!result?.ok) {
+      frame.footerError.textContent = result?.error?.message ?? '导入失败，但服务端没有给出原因。'
+      refresh()
+      return
+    }
+    importArea.replaceChildren()
+    await reload(result.id)
+    api.setStatus?.(`已从库导入材料 #${result.id}（Ctrl+Z 撤销）`)
+  }
+
   /* ── 初始化 ───────────────────────────────────────────── */
 
   renderForm()
   frame.listNode.append(noteLine(doc, 'defs-list-loading', '正在读取定义…'))
-  void reload()
+  void (async () => {
+    try {
+      await reload()
+      // 「材料库…」命令要求**直接落到**从库导入：先读定义清单（对话框骨架已经
+      // 画出来），再自动展开库选择行。读失败时只留错误，不再叠一个空的导入区。
+      if (options.openLibrary === true && !closed) await openLibraryPicker()
+    } catch (error) {
+      frame.footerError.textContent = `读取定义失败：${messageOf(error)}`
+    }
+  })()
 
   return frame.handle
 }
@@ -661,7 +761,8 @@ async function resolveShapes(input) {
  *   source?: object,
  *   shapes?: object[] | { list(): object[] } | (() => object[] | Promise<object[]>),
  *   confirm?: (message: string) => boolean,
- * }} [options]
+ *   openLibrary?: boolean,
+ * }} [options] `openLibrary: true` 时打开后直接展开「从库导入」
  * @returns {object | undefined} 平台对话框句柄；宿主不支持编辑时返回 undefined
  */
 export function openSectionDialog(api, options = {}) {
@@ -1167,7 +1268,14 @@ export function openSectionDialog(api, options = {}) {
     }
     draft = blankSectionDraft(shapes)
     renderForm()
-    void reload()
+    try {
+      await reload()
+      // 「截面库…」命令要求打开后**直接落到**从库导入（形状注册表就绪、定义
+      // 清单已读，导入完成后的刷新路径才是完整的）。
+      if (options.openLibrary === true && !closed) await openLibraryPicker()
+    } catch (error) {
+      frame.footerError.textContent = `读取定义失败：${messageOf(error)}`
+    }
   })()
 
   return frame.handle

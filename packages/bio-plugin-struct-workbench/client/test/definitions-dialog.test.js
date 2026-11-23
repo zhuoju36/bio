@@ -611,6 +611,98 @@ test('截面对话框：从库导入成功 → 调 importDefinition 并重新选
   assert.match(handle.root.textContent, /HW300×300（0）/)
 })
 
+test('材料对话框：「从库导入…」没有可用库时给可操作提示（不弹空选择框）', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const { source, calls } = createSource(store)
+  const { api, notifications } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source })
+  await flush()
+
+  byClass(handle.root, 'defs-import').dispatch('click')
+  await flush()
+  assert.equal(calls.libraries, 1)
+  assert.equal(findByClass(handle.root, 'defs-library-material').length, 0)
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].message, /没有装配可用的材料库插件/)
+})
+
+test('材料对话框：从库导入成功 → importDefinition({kind:\'material\'}) 并选中导入的材料', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const libraries = [
+    {
+      kind: 'material',
+      id: 'gb-material',
+      label: 'GB 材料',
+      version: '2024-11',
+      entries: [{ entryId: 'C40', name: 'C40 混凝土' }],
+    },
+  ]
+  const { source, calls } = createSource(store, {
+    libraries: () => ({ ok: true, libraries }),
+    importDefinition: () => {
+      store.state.materials.push({
+        id: 78,
+        name: 'C40 混凝土',
+        kind: 'concrete',
+        E: 3.25e10,
+        nu: 0.2,
+        density: 2500,
+      })
+      return { ok: true, kind: 'material', id: 78 }
+    },
+  })
+  const { api, statuses } = makeApi(doc, source)
+  const handle = openMaterialDialog(api, { source })
+  await flush()
+
+  byClass(handle.root, 'defs-import').dispatch('click')
+  await flush()
+  const picker = byClass(handle.root, 'defs-library-material')
+  assert.equal(picker.value, 'gb-material\u0000C40')
+  byClass(handle.root, 'defs-import-confirm-material').dispatch('click')
+  await flush()
+
+  assert.deepEqual(calls.importDefinition[0], {
+    kind: 'material',
+    libraryId: 'gb-material',
+    entryId: 'C40',
+  })
+  // 导入成功后对话框选中新材料（名称 + E 都来自服务端返回值）。
+  assert.equal(byClass(handle.root, 'defs-name').value, 'C40 混凝土')
+  assert.match(statuses.at(-1), /已从库导入材料 #78/)
+})
+
+test('openLibrary:true：材料/截面库命令打开后直接展开「从库导入」', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  const libraries = [
+    {
+      kind: 'material',
+      id: 'gb-material',
+      label: 'GB 材料',
+      entries: [{ entryId: 'C30', name: 'C30 混凝土' }],
+    },
+    {
+      kind: 'section',
+      id: 'gb-cn',
+      label: 'GB 截面',
+      entries: [{ entryId: 'HW300', name: 'HW300×300' }],
+    },
+  ]
+  const { source } = createSource(store, { libraries: () => ({ ok: true, libraries }) })
+  const { api } = makeApi(doc, source)
+
+  const material = openMaterialDialog(api, { source, openLibrary: true })
+  await flush()
+  assert.equal(findByClass(material.root, 'defs-library-material').length, 1)
+
+  const section = openSectionDialog(api, { source, shapes: [rectSpec()], openLibrary: true })
+  await flush()
+  assert.equal(findByClass(section.root, 'defs-library').length, 1)
+})
+
 test('截面对话框：形状注册表不可用时显式报错、禁用提交，而不是空白表单', async () => {
   const doc = createStubDocument()
   const store = createDefinitionsStore()
@@ -669,15 +761,15 @@ function createRibbonApi(existing = new Set()) {
   return { api, commands, notifications }
 }
 
-test('功能区：注册 struct.define.material / struct.define.section 两条真命令', () => {
+test('功能区：注册 struct.define.material / section / 材料库 / 截面库', () => {
   const { api, commands } = createRibbonApi()
   api.structWorkbench = { document: () => sampleDocument() }
   plugin.apply(api)
   assert.ok(commands.has('struct.define.material'))
   assert.ok(commands.has('struct.define.section'))
-  // 库命令暂不做：不得注册（骨架占位保留）。
-  assert.equal(commands.has('struct.define.material-library'), false)
-  assert.equal(commands.has('struct.define.section-library'), false)
+  // 「材料库… / 截面库…」本轮已接真命令（打开对话框并直接落到「从库导入」）。
+  assert.ok(commands.has('struct.define.material-library'))
+  assert.ok(commands.has('struct.define.section-library'))
   assert.equal(commands.get('struct.define.material').tab, 'define')
   assert.equal(commands.get('struct.define.section').group, '截面')
   // 标题是函数（ribbon.refresh() 会重算文字）：读得到文档时带定义数量，

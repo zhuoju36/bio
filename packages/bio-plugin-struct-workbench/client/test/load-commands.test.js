@@ -1,0 +1,406 @@
+/**
+ * 「荷载」页命令的单元测试（`node --test`，替身对话框 / 数据源）。
+ *
+ * 钉住：
+ *
+ *  1. 样式/工况/组合命令直接打开对应对话框（传 `source` 与 `onSaved`）；
+ *  2. 删除荷载**没有选中就什么都不删**，有选中才按 `(patternId, loadIndex)` 删；
+ *     服务端拒绝时原文显示；
+ *  3. 生成组合：优先从 `source.combinationGenerators()` 列清单并用非模态对话框；
+ *     宿主没有清单时退回 prompt；生成后报"已生成 N 个组合"；
+ *  4. 畸形清单/选中不猜（`normalizeGenerators` / `selectedLoadOf`）。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import {
+  createLoadCommands,
+  normalizeGenerators,
+  readCombinationGenerators,
+  selectedLoadOf,
+} from '../load-commands.js'
+import { click, collectElements, createStubDocument } from './dom-stub.js'
+import { sampleDocument } from './fixtures.js'
+
+/* ────────────────────────────── 夹具 ────────────────────────────── */
+
+function createApi({ openDialog } = {}) {
+  const notifications = []
+  const statuses = []
+  return {
+    notifications,
+    statuses,
+    api: {
+      notify(message, kind = 'info') {
+        notifications.push({ message, kind })
+      },
+      setStatus(text) {
+        statuses.push(text)
+      },
+      ...(openDialog === undefined ? {} : { openDialog }),
+    },
+  }
+}
+
+function createStore({ document = sampleDocument(), selection = null } = {}) {
+  let refreshes = 0
+  return {
+    state: { document, selection },
+    get refreshes() {
+      return refreshes
+    },
+    refresh() {
+      refreshes += 1
+    },
+  }
+}
+
+function createDialogs() {
+  const calls = []
+  return {
+    calls,
+    dialogs: {
+      openPatternDialog(api, options) {
+        calls.push({ name: 'pattern', options })
+        return { hold: true }
+      },
+      openCaseDialog(api, options) {
+        calls.push({ name: 'case', options })
+        return { hold: true }
+      },
+      openCombinationDialog(api, options) {
+        calls.push({ name: 'combination', options })
+        return { hold: true }
+      },
+    },
+  }
+}
+
+function sourceWith(overrides = {}) {
+  const calls = []
+  return { calls, source: { ...overrides } }
+}
+
+/* ────────────────────────────── 纯函数 ────────────────────────────── */
+
+test('normalizeGenerators：接受数组 / {generators} / {list} / 字符串项，坏条目丢弃', () => {
+  assert.deepEqual(normalizeGenerators([{ id: 'a', label: 'A' }, 'b']), [
+    { id: 'a', label: 'A' },
+    { id: 'b', label: 'b' },
+  ])
+  assert.deepEqual(normalizeGenerators({ generators: [{ id: 'x' }] }), [
+    { id: 'x', label: 'x' },
+  ])
+  assert.deepEqual(normalizeGenerators({ list: ['y'] }), [{ id: 'y', label: 'y' }])
+  // 有空条目就不算"空清单"；全坏才是 undefined。
+  assert.deepEqual(normalizeGenerators([null, { id: '' }, 3]), undefined)
+  assert.equal(normalizeGenerators(undefined), undefined)
+  assert.equal(normalizeGenerators({}), undefined)
+})
+
+test('readCombinationGenerators：读第一个可用清单方法；抛错返回 undefined', async () => {
+  const empty = await readCombinationGenerators({})
+  assert.equal(empty, undefined)
+
+  const fromRegistry = await readCombinationGenerators({
+    combinationGenerators() {
+      return [{ id: 'gb50068-auto', label: 'GB 50068 自动组合' }]
+    },
+  })
+  assert.deepEqual(fromRegistry, [{ id: 'gb50068-auto', label: 'GB 50068 自动组合' }])
+
+  const thrown = await readCombinationGenerators({
+    combinationGenerators() {
+      throw new Error('注册表不可用')
+    },
+  })
+  assert.equal(thrown, undefined)
+})
+
+test('selectedLoadOf：只认 kind=load 且 loadIndex 为非负整数', () => {
+  assert.deepEqual(
+    selectedLoadOf({ state: { selection: { kind: 'load', patternId: 40, loadIndex: 1 } } }),
+    { patternId: 40, loadIndex: 1 },
+  )
+  // 表格把 patternId 写进 id 的既有约定。
+  assert.deepEqual(
+    selectedLoadOf({ state: { selection: { kind: 'load', id: 41, loadIndex: 0 } } }),
+    { patternId: 41, loadIndex: 0 },
+  )
+  assert.equal(
+    selectedLoadOf({ state: { selection: { kind: 'load', patternId: 40, loadIndex: -1 } } }),
+    undefined,
+  )
+  assert.equal(
+    selectedLoadOf({ state: { selection: { kind: 'load', patternId: 40, loadIndex: 1.5 } } }),
+    undefined,
+  )
+  assert.equal(selectedLoadOf({ state: { selection: { kind: 'member', id: 1 } } }), undefined)
+  assert.equal(selectedLoadOf({ state: { selection: null } }), undefined)
+})
+
+/* ────────────────────────────── 注册与对话框 ────────────────────────────── */
+
+test('命令注册：5 条荷载命令的 id / tab / group / order 与骨架占位一致', () => {
+  const { api } = createApi()
+  const { commands } = createLoadCommands({ api, source: {}, store: createStore() })
+  const byId = new Map(commands.map((command) => [command.id, command]))
+  assert.equal(byId.size, 5)
+  const expected = [
+    ['struct.load.style', '荷载定义', 10],
+    ['struct.load.case', '荷载定义', 11],
+    ['struct.load.combination', '荷载定义', 12],
+    ['struct.load.generate-combinations', '荷载定义', 13],
+    ['struct.load.remove', '施加', 21],
+  ]
+  for (const [id, group, order] of expected) {
+    const command = byId.get(id)
+    assert.ok(command !== undefined, `缺少命令 ${id}`)
+    assert.equal(command.tab, 'load')
+    assert.equal(command.group, group)
+    assert.equal(command.order, order)
+    assert.equal(typeof command.run, 'function')
+  }
+})
+
+test('样式/工况/组合：直接打开对应对话框并带上数据源与 onSaved', () => {
+  const { api } = createApi()
+  const { calls, dialogs } = createDialogs()
+  const store = createStore()
+  const source = {}
+  const { commands } = createLoadCommands({ api, source, store, dialogs })
+  const byId = new Map(commands.map((command) => [command.id, command]))
+
+  byId.get('struct.load.style').run()
+  byId.get('struct.load.case').run()
+  byId.get('struct.load.combination').run()
+
+  assert.deepEqual(
+    calls.map((call) => call.name),
+    ['pattern', 'case', 'combination'],
+  )
+  for (const call of calls) {
+    assert.equal(call.options.source, source)
+    assert.equal(typeof call.options.onSaved, 'function')
+  }
+  // onSaved 应该刷新面板（写操作后由对话框回调）。
+  calls[0].options.onSaved()
+  assert.equal(store.refreshes, 1)
+})
+
+test('样式对话框抛错时提示"窗口打不开"，不静默', () => {
+  const { api, notifications } = createApi()
+  const { commands } = createLoadCommands({
+    api,
+    source: {},
+    store: createStore(),
+    dialogs: {
+      openPatternDialog() {
+        throw new Error('宿主没有 openDialog')
+      },
+    },
+  })
+  commands.find((command) => command.id === 'struct.load.style').run()
+  assert.match(notifications[0].message, /荷载编辑窗口打不开/)
+  assert.match(notifications[0].message, /宿主没有 openDialog/)
+})
+
+/* ────────────────────────────── 删除荷载 ────────────────────────────── */
+
+test('删除荷载：没有选中时什么都不删，并提示去哪选', async () => {
+  const { api, notifications } = createApi()
+  const { calls, source } = sourceWith({
+    saveLoad(payload) {
+      calls.push(payload)
+      return { ok: true }
+    },
+  })
+  const controller = createLoadCommands({ api, source, store: createStore() })
+  assert.equal(await controller.removeSelected(), false)
+  assert.deepEqual(calls, [])
+  assert.match(notifications[0].message, /先在右栏或荷载表里选中一条荷载/)
+})
+
+test('删除荷载：有选中时按 patternId + loadIndex 删除并刷新', async () => {
+  const { api, statuses } = createApi()
+  const { calls, source } = sourceWith({
+    saveLoad(payload) {
+      calls.push(payload)
+      return { ok: true }
+    },
+    reload() {
+      calls.push({ reload: true })
+    },
+  })
+  const store = createStore({
+    selection: { kind: 'load', patternId: 40, loadIndex: 1 },
+  })
+  const controller = createLoadCommands({ api, source, store })
+  assert.equal(await controller.removeSelected(), true)
+  // 打开生成器清单不会被调用；这里只关心删除请求。
+  assert.deepEqual(calls[0], { action: 'remove', patternId: 40, loadIndex: 1 })
+  assert.equal(calls[1].reload, true)
+  assert.equal(store.refreshes, 1)
+  assert.match(statuses.at(-1), /荷载已删除/)
+})
+
+test('删除荷载：服务端拒绝时原文显示（不改写）', async () => {
+  const { api, notifications } = createApi()
+  const { source } = sourceWith({
+    saveLoad() {
+      return { ok: false, error: { message: '样式 #40 不存在' } }
+    },
+  })
+  const store = createStore({
+    selection: { kind: 'load', patternId: 40, loadIndex: 0 },
+  })
+  const controller = createLoadCommands({ api, source, store })
+  assert.equal(await controller.removeSelected(), false)
+  assert.deepEqual(notifications, [{ message: '样式 #40 不存在', kind: 'error' }])
+})
+
+/* ────────────────────────────── 生成组合 ────────────────────────────── */
+
+test('生成组合：宿主没有 generateCombinations 时明说缺什么', async () => {
+  const { api, notifications } = createApi()
+  const controller = createLoadCommands({ api, source: {}, store: createStore() })
+  assert.equal(await controller.generate('gb50068-auto'), false)
+  assert.match(notifications[0].message, /source\.generateCombinations/)
+})
+
+test('生成组合：没有生成器清单时退回 prompt，生成后报"已生成 N 个组合"', async () => {
+  const { api, statuses } = createApi()
+  const asked = []
+  const generated = []
+  const { source } = sourceWith({
+    generateCombinations(generatorId) {
+      generated.push(generatorId)
+      return { added: [1, 2], skipped: [{}, {}], notes: ['按 GB 50068'] }
+    },
+    reload() {},
+  })
+  const controller = createLoadCommands({
+    api,
+    source,
+    store: createStore(),
+    prompt(message, initial) {
+      asked.push({ message, initial })
+      return ' gb50068-auto '
+    },
+  })
+  assert.equal(await controller.generate(), true)
+  assert.deepEqual(generated, ['gb50068-auto'], 'prompt 输入的空白要 trim')
+  assert.equal(asked[0].initial, 'gb50068-auto')
+  assert.match(statuses.at(-1), /已生成 2 个组合，跳过 2 个/)
+})
+
+test('生成组合：取消 prompt 时不发请求', async () => {
+  const { api } = createApi()
+  let calls = 0
+  const controller = createLoadCommands({
+    api,
+    source: {
+      generateCombinations() {
+        calls += 1
+        return { added: [] }
+      },
+    },
+    store: createStore(),
+    prompt: () => null,
+  })
+  assert.equal(await controller.generate(), false)
+  assert.equal(calls, 0)
+})
+
+test('生成组合：有生成器清单时用非模态对话框下拉，确认后调用对应 id', async () => {
+  const doc = createStubDocument()
+  const dialogs = []
+  const openDialog = (options) => {
+    const body = doc.createElement('div')
+    const root = doc.createElement('div')
+    const footer = doc.createElement('div')
+    const handle = {
+      options,
+      body,
+      root,
+      footer,
+      close() {
+        handle.closed = true
+      },
+    }
+    dialogs.push(handle)
+    return handle
+  }
+  const { api } = createApi({ openDialog })
+  const generated = []
+  const source = {
+    combinationGenerators() {
+      return [
+        { id: 'gb50068-auto', label: 'GB 50068 自动组合' },
+        { id: 'custom', label: '自定义组合' },
+      ]
+    },
+    generateCombinations(generatorId) {
+      generated.push(generatorId)
+      return { added: [1], skipped: [] }
+    },
+    reload() {},
+  }
+  const controller = createLoadCommands({ api, source, store: createStore() })
+  const pending = controller.generate()
+  // 先 await 一次：`generate()` 先读生成器清单（async），对话框在微任务后才建。
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(dialogs.length, 1)
+  assert.equal(dialogs[0].options.modal, false)
+  const selects = collectElements(
+    dialogs[0].body,
+    (element) => element.tagName === 'SELECT',
+  )
+  assert.equal(selects.length, 1)
+  selects[0].value = 'custom'
+  const confirm = collectElements(
+    dialogs[0].body,
+    (element) => element.className.includes('bio-generate-combinations-confirm'),
+  )[0]
+  assert.ok(confirm !== undefined)
+  click(confirm)
+  assert.equal(await pending, true)
+  assert.deepEqual(generated, ['custom'])
+  assert.equal(dialogs[0].closed, true)
+})
+
+test('生成组合：服务端拒绝时原文显示', async () => {
+  const { api, notifications } = createApi()
+  const controller = createLoadCommands({
+    api,
+    source: {
+      generateCombinations() {
+        return { ok: false, error: { message: '文档里没有恒载工况，无法判定分项系数' } }
+      },
+    },
+    store: createStore(),
+    prompt: () => 'gb50068-auto',
+  })
+  assert.equal(await controller.generate(), false)
+  assert.deepEqual(notifications, [
+    { message: '文档里没有恒载工况，无法判定分项系数', kind: 'error' },
+  ])
+})
+
+test('生成组合：抛错时原样显示异常消息', async () => {
+  const { api, notifications } = createApi()
+  const controller = createLoadCommands({
+    api,
+    source: {
+      generateCombinations() {
+        throw new Error('注册表里没有生成器 gb50068-auto')
+      },
+    },
+    store: createStore(),
+    prompt: () => 'gb50068-auto',
+  })
+  assert.equal(await controller.generate(), false)
+  assert.deepEqual(notifications, [
+    { message: '注册表里没有生成器 gb50068-auto', kind: 'error' },
+  ])
+})
