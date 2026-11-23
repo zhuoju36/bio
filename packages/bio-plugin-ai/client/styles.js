@@ -1,0 +1,472 @@
+/**
+ * AI 常驻条 / 提案卡 / 会话抽屉的样式。
+ *
+ * 外壳只画 38px 的条、`✦` 和 `.bio-ai-body` 容器；输入框、上下文 chip、提案卡、
+ * 抽屉都由本插件画。`ai` 槽位是 `overflow: hidden` 的，所以浮在条上方的两块
+ * **必须 `position: fixed`**（见 `packages/bio-ui/src/types.ts` 的槽位约定）——
+ * 普通子元素溢出会被裁剪，画不出来。
+ *
+ * 颜色一律走外壳的 CSS 变量（`--bio-line` / `--bio-accent` / …），
+ * 只有少数设计稿里外壳没有对应变量的取值才写死，避免两套主题色。
+ *
+ * 尺寸：
+ *
+ * | 块 | 高度 | 溢出策略 |
+ * |---|---|---|
+ * | 输入条 | 38px（外壳给） | 横向 `flex`，输入框 `flex:1;min-width:0`；chip 不换行 |
+ * | 提案卡 | 内容自适应，上限 168px | 字段多时 `.bio-ai-proposal-body` 纵向滚动 |
+ * | 会话抽屉 | 340px（小屏 `55vh`） | 对话区与右侧上下文各自滚动 |
+ *
+ * 两块浮层都贴在输入条上沿（`bottom: 38px + 26px`：AI 条 + 状态栏），
+ * 不遮画布中心，也不用 modal/遮罩——用户仍然可以点画布（见任务书 §1）。
+ */
+export const ASSISTANT_STYLES = `
+.bio-ai-assistant {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+
+.bio-ai-form {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+/* 外壳已定义 .bio-ai-input；这里只补占满与选中态，避免覆盖外壳的配色 */
+.bio-ai-form .bio-ai-input {
+  flex: 1 1 auto;
+  min-width: 60px;
+}
+
+.bio-ai-form .bio-ai-input::placeholder {
+  color: var(--bio-muted, #7d8b9a);
+}
+
+.bio-ai-chips {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.bio-ai-chip {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bio-ai-chip.is-warn {
+  border-color: #5a4520;
+  color: #ffd9a0;
+}
+
+.bio-ai-slash {
+  flex: none;
+  color: var(--bio-muted, #7d8b9a);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* ── 提案卡：浮在输入条上方 ─────────────────────────────── */
+
+.bio-ai-proposal {
+  position: fixed;
+  left: 50%;
+  bottom: 64px;
+  transform: translateX(-50%);
+  width: min(760px, calc(100vw - 24px));
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #2a6a8c;
+  border-radius: 9px;
+  background: #0e1a24;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), inset 0 0 0 1px #12313f;
+  overflow: hidden;
+}
+
+.bio-ai-proposal.is-hidden {
+  display: none;
+}
+
+.bio-ai-proposal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 11px;
+  background: #12313f;
+  color: #bfe6ff;
+  font-size: 12px;
+}
+
+.bio-ai-proposal-count {
+  color: #9fd0ea;
+  font-variant-numeric: tabular-nums;
+}
+
+.bio-ai-proposal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 168px;
+  overflow: auto;
+  padding: 9px 11px;
+}
+
+.bio-ai-proposal-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font: 12.5px/1.55 ui-monospace, Menlo, Consolas, monospace;
+}
+
+.bio-ai-proposal-label {
+  color: var(--bio-muted, #7d8b9a);
+  flex: none;
+}
+
+.bio-ai-proposal-value {
+  color: var(--bio-text, #d8e2ec);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.bio-ai-proposal-warn {
+  margin: 0 11px 8px;
+  padding: 6px 9px;
+  border: 1px solid #4a3a1c;
+  border-radius: 6px;
+  background: #2a2418;
+  color: #ffd9a0;
+  font-size: 12px;
+}
+
+.bio-ai-proposal-warn.is-hidden {
+  display: none;
+}
+
+.bio-ai-proposal-evidence {
+  margin: 0 11px 8px;
+  max-height: 150px;
+  overflow: auto;
+  border: 1px solid var(--bio-line, #26313d);
+  border-radius: 6px;
+  background: #0b1118;
+}
+
+.bio-ai-proposal-evidence.is-hidden {
+  display: none;
+}
+
+.bio-ai-proposal-evidence pre {
+  margin: 0;
+  padding: 8px 10px;
+  color: #a9b8c6;
+  font: 11.5px/1.55 ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+}
+
+.bio-ai-proposal-acts {
+  display: flex;
+  gap: 8px;
+  padding: 0 11px 11px;
+}
+
+.bio-ai-btn {
+  padding: 5px 12px;
+  border: 1px solid var(--bio-line, #26313d);
+  border-radius: 6px;
+  background: #141c25;
+  color: var(--bio-text, #d8e2ec);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.bio-ai-btn.is-primary {
+  border-color: #2a8fbf;
+  background: #1c5f83;
+  color: #eaf8ff;
+  font-weight: 600;
+}
+
+.bio-ai-btn.is-ghost {
+  background: transparent;
+  color: var(--bio-muted, #7d8b9a);
+}
+
+/* ── 会话抽屉：向上占用画布下方空间，不做 modal、不加遮罩 ── */
+
+.bio-ai-drawer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 64px;
+  height: min(340px, 55vh);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: #0c1117;
+  border-top: 1px solid var(--bio-line, #26313d);
+  box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.35);
+}
+
+.bio-ai-drawer.is-hidden {
+  display: none;
+}
+
+.bio-ai-drawer-head {
+  flex: none;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--bio-line, #26313d);
+  color: var(--bio-muted, #7d8b9a);
+  font-size: 11.5px;
+}
+
+.bio-ai-legend {
+  color: var(--bio-ok, #5dd39e);
+}
+
+.bio-ai-status {
+  color: var(--bio-muted, #7d8b9a);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bio-ai-spacer {
+  flex: 1 1 auto;
+}
+
+.bio-ai-model {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bio-ai-head-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.bio-ai-head-btn:hover {
+  color: var(--bio-text, #d8e2ec);
+}
+
+.bio-ai-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.bio-ai-chat {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.bio-ai-msg {
+  display: flex;
+  gap: 9px;
+  max-width: 900px;
+}
+
+.bio-ai-av {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+}
+
+.bio-ai-av.is-me {
+  background: #1b2836;
+  color: #a9b8c6;
+}
+
+.bio-ai-av.is-ai {
+  background: #12313f;
+  color: var(--bio-accent, #4cc2ff);
+  box-shadow: inset 0 0 0 1px #1d4a63;
+}
+
+.bio-ai-bubble {
+  min-width: 0;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bio-ai-msg.is-error .bio-ai-bubble {
+  color: var(--bio-error, #ff6b6b);
+}
+
+.bio-ai-tool {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 9px;
+  border: 1px solid var(--bio-line, #26313d);
+  border-radius: 7px;
+  background: #111923;
+  color: #a9b8c6;
+  font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace;
+}
+
+.bio-ai-tool-name {
+  color: var(--bio-accent, #4cc2ff);
+}
+
+.bio-ai-tool-msg {
+  overflow-wrap: anywhere;
+}
+
+.bio-ai-tool-tag {
+  margin-left: auto;
+  font-size: 11px;
+}
+
+.bio-ai-tool-tag.is-ok {
+  color: var(--bio-ok, #5dd39e);
+}
+
+.bio-ai-tool-tag.is-warn {
+  color: var(--bio-warn, #ffb454);
+}
+
+/* 二次确认（不可撤销操作）：在对话里占一行，不用浏览器 confirm */
+.bio-ai-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid rgba(255, 208, 143, 0.45);
+  border-radius: 7px;
+  background: #1b1710;
+}
+
+.bio-ai-confirm-text {
+  color: #ffd08f;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bio-ai-confirm-acts {
+  display: flex;
+  gap: 6px;
+}
+
+/* 右侧：本轮上下文 / 可调用工具 */
+
+.bio-ai-ctx {
+  flex: 0 0 336px;
+  min-width: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  border-left: 1px solid var(--bio-line, #26313d);
+}
+
+.bio-ai-ctx h5 {
+  margin: 0 0 7px;
+  color: var(--bio-muted, #7d8b9a);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+
+.bio-ai-ctx h5 + h5 {
+  margin-top: 12px;
+}
+
+.bio-ai-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 0;
+  border-bottom: 1px dashed #18212b;
+  font-size: 12px;
+}
+
+.bio-ai-kv span:first-child {
+  color: var(--bio-muted, #7d8b9a);
+}
+
+.bio-ai-kv span:last-child {
+  text-align: right;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.bio-ai-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.bio-ai-tool-chip {
+  padding: 4px 7px;
+  border: 1px solid var(--bio-line, #26313d);
+  border-radius: 5px;
+  background: #131c26;
+  color: #a9b8c6;
+  font: 11.5px/1 ui-monospace, Menlo, Consolas, monospace;
+}
+
+.bio-ai-tool-chip.is-read {
+  border-color: #2a6a8c;
+  color: #bfe6ff;
+  background: #12313f;
+}
+
+.bio-ai-tool-chip.is-warn {
+  border-color: #5a4520;
+  color: #ffd9a0;
+}
+
+.bio-ai-ctx-hint {
+  margin: 10px 0 0;
+  color: var(--bio-muted, #7d8b9a);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.bio-ai-ctx-warn {
+  margin: 4px 0 0;
+  color: #ffd9a0;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+@media (max-width: 900px) {
+  .bio-ai-ctx {
+    display: none;
+  }
+}
+`
