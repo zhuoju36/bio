@@ -17,8 +17,21 @@
  * | 客户端要的 | 浏览器里的来源 |
  * |---|---|
  * | `document()` / `result()` / `stale` / `analysisBlocked` / `checkSpecs()` / `runChecks()` | `GET /api/struct/state`（快照） |
- * | `documentIssues()` / `memberToElements()` | 同一份快照的对应字段（`undefined` = 读不到，**不是**空值） |
+ * | `documentIssues()` / `memberToElements()` / `derivationFingerprint` | 同一份快照的对应字段（`undefined` = 读不到，**不是**空值） |
  * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
+ *
+ * ## 宿主主动刷新：`reload()` 与 `reset()`
+ *
+ * SSE 只回答"工作台自己变了"。**工作区切换**是宿主的动作：它先 `POST
+ * /api/struct/open` 把新文档交给工作台，再让面板重画。这条路径没有 SSE
+ * 事件可等，所以数据源必须提供两个显式动作：
+ *
+ *  - `reset()`：丢掉当前快照并通知面板。**先清空再加载**，否则切换期间面板
+ *    会继续显示上一个工作区的模型树——切错的树比空树更危险。
+ *  - `reload()`：重读一次快照，成功/失败都通知面板（失败时快照已被清空，
+ *    面板显示"读不到"，而不是继续画旧数字）。
+ *
+ * 两者都走同一条串行队列：与 SSE 事件竞争时不会出现"旧快照覆盖新快照"。
  *
  * `analysisBlocked` 是**打开时判定的分析禁令**（工作台在 `open(document, {mode})`
  * 那一刻算出的值）：`true` 表示"只能编辑、不能求解/验算"。它与快照里
@@ -304,6 +317,45 @@ export function createStructWorkbenchSource(options) {
     }
   }
 
+  /**
+   * 丢掉当前快照并通知面板。
+   *
+   * 用于**切换工作区**：宿主要在打开新文档之前先把旧树清掉。这里不读网络，
+   * `loadError` 一并清空（切换不是"读取失败"，别把上一次的错误留在界面上）。
+   *
+   * 同步执行：`document()` 立即变成"快照尚未载入"，面板收到通知后重画时
+   * 不会再拿到上一份文档。真正的加载由随后的 {@link reload} 完成。
+   */
+  function reset() {
+    if (disposed) return
+    snapshot = null
+    loadError = null
+    dispatch(STRUCT_EVENT_NAMES.documentChanged, { invalidated: [] })
+  }
+
+  /**
+   * 主动重读一次快照并通知面板（宿主打开/切换文档后调用）。
+   *
+   * 与 SSE 路径同一条队列：先装新快照、再通知。读失败时快照已被清空，
+   * 通知仍然发出——面板应显示"读不到"，而不是继续画可能过期的数据。
+   *
+   * 返回的 promise 在"通知已发完"后 resolve（不等面板自己的异步动作），
+   * 调用方可以据此决定何时更新状态栏。
+   */
+  function reload() {
+    if (disposed) return Promise.resolve()
+    start()
+    const task = enqueueLoad()
+    return task.then(
+      () => {
+        if (!disposed) dispatch(STRUCT_EVENT_NAMES.documentChanged, { invalidated: [] })
+      },
+      () => {
+        if (!disposed) dispatch(STRUCT_EVENT_NAMES.documentChanged, { invalidated: [] })
+      },
+    )
+  }
+
   function dispose() {
     if (disposed) return
     disposed = true
@@ -326,7 +378,15 @@ export function createStructWorkbenchSource(options) {
     runChecks,
     on,
     ready,
+    reload,
+    reset,
     dispose,
+    get derivationFingerprint() {
+      // 读不到时返回 undefined：状态栏据此显示"派生 —"，不编造指纹。
+      if (snapshot === null) return undefined
+      const fingerprint = snapshot.derivationFingerprint
+      return typeof fingerprint === 'string' && fingerprint.length > 0 ? fingerprint : undefined
+    },
     get stale() {
       // 没有快照时按过期处理：宁可显示"结果不可用"，也不让界面误信旧值。
       return snapshot === null ? true : snapshot.stale === true

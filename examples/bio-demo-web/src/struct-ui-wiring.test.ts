@@ -380,6 +380,79 @@ test('桥：快照里的 checks/checkSpecs 接到 store，三种 verdict 文案�
   }
 })
 
+/* ─────────────── 宿主主动刷新：reset() 清空、reload() 重读 ─────────────── */
+
+test('桥：reset() 先清空、reload() 再装新快照，面板不会停留在上一份文档', async () => {
+  let current = snapshotWith({})
+  const source = createStructWorkbenchSource({ load: async () => current })
+  await source.ready()
+  const store = createWorkbenchStore()
+  // 断言依据：`store.js` 是浏览器模块（无 .d.ts），allowJs 把 `document: null`
+  // 推断成字面量 null；这里按文件头契约声明只读形状。
+  const state = store.state as WorkbenchView
+  const dispose = store.connect(source)
+  try {
+    assert.equal(state.document?.name, '门式刚架')
+    assert.equal(source.derivationFingerprint, 'default/v27', '快照应带派生指纹（状态栏要它）')
+
+    // 宿主切换工作区：先 reset()。面板应立即看不到旧文档，而不是继续画旧树。
+    source.reset()
+    // 先读进局部变量再断言：`assert.equal(x, null)` / `assert.ok(x === null)`
+    // 的类型签名会把 `state.document` 收窄成字面量 null，后面的
+    // `state.document?.name` 就成 never。
+    const cleared = state.document
+    assert.ok(cleared === null)
+    assert.match(state.documentError ?? '', /尚未载入/)
+
+    // 新工作区已打开：reload() 之后面板拿到新文档。
+    current = snapshotWith({
+      document: { ...portalFrameDocument(), name: '悬臂梁' },
+      run: undefined,
+      stale: false,
+      checks: undefined,
+      resultError: null,
+      derivationFingerprint: 'default/v26',
+    })
+    await source.reload()
+    assert.equal(state.document?.name, '悬臂梁')
+    assert.equal(state.documentError, null)
+    assert.equal(source.derivationFingerprint, 'default/v26')
+    assert.match(vnodeText(renderResults(state)), /尚未求解/)
+  } finally {
+    dispose()
+    source.dispose()
+  }
+})
+
+test('桥：reload() 读取失败时通知面板"读不到"，不保留旧数字', async () => {
+  let current = snapshotWith({})
+  let fail = false
+  const source = createStructWorkbenchSource({
+    load: async () => {
+      if (fail) throw new Error('HTTP 503：结构工作台未装配')
+      return current
+    },
+  })
+  await source.ready()
+  const store = createWorkbenchStore()
+  // 断言依据：`store.js` 是浏览器模块（无 .d.ts），参照上面的只读形状。
+  const state = store.state as WorkbenchView
+  const dispose = store.connect(source)
+  try {
+    assert.match(vnodeText(renderResults(state)), /0\.075 mm/)
+
+    fail = true
+    await source.reload()
+    assert.equal(state.document, null)
+    assert.match(state.documentError ?? '', /HTTP 503/)
+    // 旧数字不能留：结果面板显示"读不到/尚未求解"，不能继续显示 0.075 mm。
+    assert.doesNotMatch(vnodeText(renderResults(state)), /0\.075 mm/)
+  } finally {
+    dispose()
+    source.dispose()
+  }
+})
+
 test('桥：事件载荷原样交给 store.applyEvent（invalidated 面不会被吞掉）', async () => {
   const snapshot = snapshotWith({})
   const channel: { handlers: BridgeHandlers | null } = { handlers: null }
