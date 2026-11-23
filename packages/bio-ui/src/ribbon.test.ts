@@ -863,6 +863,29 @@ test('功能区：没传 brand 时选项卡条没有品牌块（宿主没标题�
   assert.equal(bar.childNodes[0], tabButton(root, 'model'), '第一个子节点直接是选项卡')
 })
 
+test('功能区：内容区横向滚动样式与分组留白（不换行、高度契约不变）', () => {
+  // 横向滚动 + 细滚动条：窄屏下整条内容区横滚，按钮组不折行
+  assert.match(
+    RIBBON_STYLES,
+    /\.bio-shell-ribbon-body\.bio-scroll-x \{[^}]*overflow-x:\s*auto/,
+  )
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-body\.bio-scroll-x \{[^}]*overflow-y:\s*hidden/)
+  assert.match(RIBBON_STYLES, /scrollbar-width:\s*thin/)
+
+  // 内容区不提交宽度给 flex 压缩：面板/分组/按钮都不折行，多了就横滚
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-panel \{[^}]*flex:\s*0 0 auto/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*flex:\s*0 0 auto/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*flex-wrap:\s*nowrap/)
+
+  // 分组名的左右留白 ≥ 10px（文字不再贴分隔线）
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*padding:\s*0 10px/)
+  // 组名与按钮之间 4–6px
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*gap:\s*4px/)
+  // 90px 内容区仍算得下：3（上边距）+ 70（按钮）+ 4（间隙）+ 12（组名）+ 1（线）
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-body \{[^}]*padding:\s*3px 8px 0/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group-label \{[^}]*flex:\s*0 0 12px/)
+})
+
 test('功能区：标题可以是函数，refresh() 重新求值并更新文字（不重建按钮）', () => {
   const harness = createHarness()
   let checked = false

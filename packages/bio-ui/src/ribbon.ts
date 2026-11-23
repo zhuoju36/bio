@@ -308,8 +308,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   // ── 内容区 ──────────────────────────────────────────────────
   const body = doc.createElement('div')
   // `bio-scroll-x` 是**能力标记**：内容区横向滚动、绝不换行（换行会改变
-  // 118px 的总高度）。窗口变窄或命令很多、按钮组放不下时，整条内容区横滚，
-  // 而不是把按钮折成两行。
+  // 118px 的总高度）。中间列被左右栏挤窄时（1600 屏约 1040px），7 个选项卡
+  // 的按钮组放不下，于是整条内容区横滚，而不是把按钮折成两行。
   body.className = 'bio-shell-ribbon-body bio-scroll-x'
 
   root.append(tabBar, body)
@@ -963,11 +963,29 @@ export const RIBBON_STYLES = `
   display: flex;
   align-items: stretch;
   gap: 0;
-  padding: 4px 8px 0;
+  /* 上内边距 3px：给"组名与按钮之间 4px"腾出空间，总高仍是 90px
+   * （3 padding + 70 按钮 + 4 间隙 + 12 组名 + 1 分隔线 = 90）。 */
+  padding: 3px 8px 0;
   box-sizing: border-box;
   border-bottom: 1px solid var(--bio-ribbon-line);
+  overflow: hidden;
+}
+
+/* 横向滚动（能力标记见 ribbon.ts 的 \`bio-scroll-x\`）。
+ *
+ * 功能区通宽，但窄窗口或命令很多时按钮组仍可能放不下。这里让**整条内容区
+ * 横滚**，而不是把太宽的分组折到第二行——折行会把 90px 的内容区撑高，
+ * 破坏 28 + 90 / 折叠 28 的高度契约。
+ *
+ * \`scrollbar-width: thin\`：只有真的溢出时才出现，且只占几个像素；不溢出时
+ * 不显示（也不预留）滚动条。\`overscroll-behavior-x: contain\` 防止滚到尽头
+ * 时把滚动传给页面。
+ */
+.bio-shell-ribbon-body.bio-scroll-x {
   overflow-x: auto;
   overflow-y: hidden;
+  scrollbar-width: thin;
+  overscroll-behavior-x: contain;
 }
 
 /* 折叠时内容区必须真的消失：作者样式 display:flex 会覆盖 UA 的 [hidden]，
@@ -979,6 +997,10 @@ export const RIBBON_STYLES = `
 .bio-shell-ribbon-panel {
   display: flex;
   align-items: stretch;
+  /* 选项卡内容**不压缩**：内容多宽就多宽，多出来的交给内容区横向滚动。
+   * 允许压缩时 flex 会挤窄分组、把按钮折行藏进 70px 里——那正是要避免的
+   * "看不见 = 不存在"，而且容易误以为功能区变高了。 */
+  flex: 0 0 auto;
 }
 
 .bio-shell-ribbon-panel[hidden] {
@@ -987,10 +1009,14 @@ export const RIBBON_STYLES = `
 
 .bio-shell-ribbon-group {
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   justify-content: space-between;
-  gap: 2px;
-  padding: 0 8px;
+  /* 4px 是组名与按钮之间的最小间隙（设计上 4–6px）；90px 内容区算得下，
+   * 不会把功能区撑高。 */
+  gap: 4px;
+  /* 左右 10px：组名文字离组边界/分组分隔线至少 10px，不再贴线 */
+  padding: 0 10px;
   border-right: 1px solid var(--bio-ribbon-line);
   min-width: 0;
 }
@@ -1001,19 +1027,23 @@ export const RIBBON_STYLES = `
 
 .bio-shell-ribbon-items {
   display: flex;
-  flex-wrap: wrap;
+  /* 按钮**不折行**：功能区高度是 118 = 28 + 90 的硬契约，折行会改变组内
+   * 排布；放不下时整条内容区横滚（见 .bio-scroll-x）。 */
+  flex-wrap: nowrap;
   align-content: flex-start;
   gap: 2px;
   height: 70px;
   overflow: hidden;
 }
 
-/* 分组标签贴在底部（11px）：AutoCAD/SAP2000 的显著记号 */
+/* 分组标签贴在底部（11px）：AutoCAD/SAP2000 的显著记号。
+ * 高度 12px（不是 14px）：把省下的 2px 给"按钮↔组名"的 4px 间隙，
+ * 保证 70 + 4 + 12 + 3(padding-top) + 1(分隔线) = 90px 的契约不变。 */
 .bio-shell-ribbon-group-label {
-  flex: 0 0 14px;
+  flex: 0 0 12px;
   text-align: center;
   font-size: 11px;
-  line-height: 14px;
+  line-height: 12px;
   color: var(--bio-ribbon-muted);
   letter-spacing: 0.02em;
   white-space: nowrap;
