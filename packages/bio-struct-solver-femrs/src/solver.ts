@@ -27,13 +27,21 @@ import {
   validateAnalysisModel,
   hashStagedAnalysis,
   computeSpectrumResponse,
+  analysisOptionsOf,
+  caseAnalysisType,
+  isCaseType,
+  isNotImplementedCaseType,
 } from '@zhuoju36/bio-struct-analysis'
+import { runAnalysis } from '@zhuoju36/bio-struct-orchestrator'
 import type {
+  AnalysisCase,
   AnalysisElement,
   AnalysisModel,
+  AnalysisOptions,
   AnalysisType,
   ArcLengthOutcome,
   BucklingOutcome,
+  CaseOutcome,
   CaseResult,
   ElementEndForceBasis,
   ElementLocalEndForces,
@@ -374,6 +382,44 @@ const DEFAULT_GRAVITY_ACCELERATION = 9.80665
 type RestraintPath = 'linear' | 'nonlinear' | 'arc-length' | 'transient'
 
 /**
+ * **单工况求解视图**：把"公共 IR（结点 / 单元 / 约束 / 工况表）"适配成
+ * "一条工况 + 它的求解参数"。
+ *
+ * ## 为什么要有这层内部视图
+ *
+ * 内核入口按**分析类型**分派（`solveModal` / `solveNonlinear` / `solveTransient` …），
+ * 而 v4 的分析类型在**工况**上（ADR-0024 §1）。既有的全部装配代码（`#buildGeometry`
+ * / `#applyLoads` / `#applyRestraints` / 各 `#solve*`）都按"一个模型一种分析、
+ * 一条参考工况"写的——它们本身是对的，错的只是"分析类型从模型读"。
+ *
+ * 这层视图只做**投影**，不改写任何数值语义：
+ *  - `loadCases` = 这一条工况（内核入口一次只解一条）；
+ *  - `analysisType` = `caseAnalysisType(该工况)`（nonlinear-static 的 solution
+ *    也在这里收敛成内核入口类型：p-delta / arc-length / nonlinear-static）；
+ *  - `analysisOptions` = `analysisOptionsOf(该工况)`（spec → 求解参数的唯一映射）。
+ *
+ * 它是**私有的**：对外契约（`AnalysisModel` / `SolveResult`）没有模型级分析类型。
+ * 视图只活在 `solveCase` 内部，不参与 `hashAnalysisModel`——哈希绑定的是
+ * **含 spec 的公共 IR**（换 `numModes` / `dt` 必然变哈希）。
+ */
+interface CaseSolveView extends AnalysisModel {
+  readonly loadCases: readonly AnalysisCase[]
+  readonly analysisType: AnalysisType
+  readonly analysisOptions: AnalysisOptions
+}
+
+/** 由公共 IR + 一条工况构造求解视图（见 {@link CaseSolveView}）。 */
+function caseSolveView(model: AnalysisModel, loadCase: AnalysisCase): CaseSolveView {
+  return {
+    ...model,
+    // 一条工况：内核入口一次只解一条参考工况；多条时由编排层分别调用。
+    loadCases: [loadCase],
+    analysisType: caseAnalysisType(loadCase),
+    analysisOptions: analysisOptionsOf(loadCase),
+  }
+}
+
+/**
  * femrs 求解器适配。
  *
  * 它做三件事：
@@ -458,19 +504,107 @@ export class FemrsSolver implements StructSolverService {
     this.#types.register(LINK_ELEMENT_TYPE)
   }
 
+  /**
+   * **跑全部请求工况**（便捷入口）。
+   *
+   * 内部就是编排层：`runAnalysis` 建依赖图、按拓扑序逐工况调 {@link solveCase}、
+   * 最后合成组合。这样"单工况"与"跑全部"共享同一条分派与同一份组合实现，
+   * 不存在"两个入口算出两套数"。
+   *
+   * 错误口径：全部请求工况都没能完成时**抛出第一条原始错误**（单工况调用的常见
+   * 情形，调用方期望 `rejects`）；只要有一条完成就返回部分结果 + `statuses` /
+   * `problems`——失败不中断整批（ADR-0024 §2），但"一条都没成"返回空结果会让
+   * 调用方以为"没有工况"，所以必须抛。
+   */
   async solve(model: AnalysisModel, options: SolveOptions = {}): Promise<SolveResult> {
-    // ── 0. 先算输入哈希 ──────────────────────────────────────
-    // 放在加载内核之前：IR 里若混入 Map/Date/类实例等无法规范化的东西，
-    // 这里立刻失败，而不是算完一遍、拼 provenance 时才发现。
-    // 同时避免大模型白算一遍——哈希只算一次，随后直接复用。
-    const inputHash = hashAnalysisModel(model)
-    // 缺省 linear：本字段引入之前的 IR 都是静力模型。
-    const analysisType: AnalysisType = model.analysisType ?? 'linear'
+    const result = await runAnalysis(this, model, options)
+    if (Object.keys(result.cases).length === 0 && Object.keys(result.combinations).length === 0) {
+      const first = Object.values(result.problems)[0]
+      if (first !== undefined) throw new Error(first.message)
+    }
+    return result
+  }
 
+  /**
+   * **单工况求解**（ADR-0024 §2 的编排单元）。
+   *
+   * 分派链：
+   *
+   * ```text
+   * solveCase(model, caseName)
+   *   → 找工况（找不到显式失败）
+   *   → 续算：P4 之前拒绝（绝不再从零算）
+   *   → 未实现类型：拒绝（编排层也会先拦）
+   *   → 公共校验（哈希 / 单元类型 / IR 自洽）
+   *   → caseSolveView → 按 caseAnalysisType 分派到既有内核入口
+   * ```
+   *
+   * `inputHash` 用**公共 IR**（含该工况的 `spec`）计算：换 `numModes` /
+   * `referenceCase` / `dt` 必然改变哈希，旧结果才能正确过期。
+   * 错误原文原样冒泡——各分支的消息由内核能力边界决定，统一改写成"求解失败"
+   * 会把"为什么算不了"抹掉。
+   */
+  async solveCase(
+    model: AnalysisModel,
+    caseName: string,
+    _options: SolveOptions = {},
+  ): Promise<CaseOutcome> {
+    const loadCase = (model.cases ?? []).find((candidate) => candidate.name === caseName)
+    if (loadCase === undefined) {
+      const available = (model.cases ?? []).map((candidate) => JSON.stringify(candidate.name))
+      throw new Error(
+        `模型中没有工况 ${JSON.stringify(caseName)}；` +
+          (available.length === 0 ? '当前模型没有任何工况。' : `现有工况：${available.join('、')}。`),
+      )
+    }
+    if (!isCaseType(loadCase.type)) {
+      throw new Error(
+        `工况 ${JSON.stringify(caseName)} 的类型 ${String(loadCase.type)} 不被本程序识别；` +
+          '可用类型：linear-static / nonlinear-static / staged-construction / modal / ' +
+          'response-spectrum / buckling / time-history。',
+      )
+    }
+    if (isNotImplementedCaseType(loadCase.type)) {
+      throw new Error(
+        `工况 ${JSON.stringify(caseName)} 的类型 ${loadCase.type} 尚未实现（NOT_IMPLEMENTED）：` +
+          '不会按线性静力凑合算。',
+      )
+    }
+    if (loadCase.continuesFrom !== undefined) {
+      // 编排层也会拦；这里再兜一层，防止调用方绕过编排直接解 IR。
+      throw new Error(
+        `工况 ${JSON.stringify(caseName)} 声明了 continuesFrom=${JSON.stringify(loadCase.continuesFrom)}：` +
+          '续算链需要内核工况步（P4），当前不支持；**不会**退化成从零计算。',
+      )
+    }
+    if (loadCase.type === 'staged-construction') {
+      throw new Error(
+        `工况 ${JSON.stringify(caseName)} 是施工阶段（staged-construction）：` +
+          '阶段序列由 `solveStaged` 一次算完（阶段之间的状态传递与安装构形必须由内核处理），' +
+          '不能用单工况入口逐阶段独立求解。请通过阶段化入口执行，或删除阶段工况。',
+      )
+    }
+
+    const { module } = await this.#preflight(model)
+    const view = caseSolveView(model, loadCase)
+    return this.#solveOneCase(module, view)
+  }
+
+  /**
+   * 公共预检：输入哈希、内核加载、单元类型支持、IR 自洽性。
+   *
+   * 放在**每条工况求解之前**而不是每批一次：
+   *  - `solveCase` 是公开入口，调用方可以只解一条（编排层就是这么用的），
+   *    不能依赖"某次 solve() 已经校验过"；
+   *  - 校验是纯 CPU 的线性扫描，相对内核求解可以忽略；
+   *  - 早失败：模型不自洽时不应该先跑完一条工况再报。
+   */
+  async #preflight(model: AnalysisModel): Promise<{ readonly module: FemrsModule; readonly inputHash: string }> {
+    // 先算哈希：IR 里若混入 Map/Date/类实例，立刻失败，而不是算完才发现。
+    const inputHash = hashAnalysisModel(model)
     const module = await this.#load()
     this.#version = module.version()
 
-    // ── 1. 校验：单元类型支持性 ────────────────────────────────
     const support = checkTypeSupport(model, this.#types)
     if (!support.ok) {
       throw new Error(
@@ -478,97 +612,78 @@ export class FemrsSolver implements StructSolverService {
           `femrs 当前只提供 ${FEMRS_SUPPORTED_TYPES.join(', ')}。`,
       )
     }
-
-    // ── 2. 校验：模型自洽性 ──────────────────────────────────
-    // warning（例如给静力模型配了模态数）不阻断求解：它只是"配置多半写错了"的提示。
-    // 只有 error 拒绝，并且一次列全。
     const validation = validateAnalysisModel(model, this.#types)
     const validationErrors = validation.issues.filter((issue) => issue.severity !== 'warning')
     if (validationErrors.length > 0) {
       const detail = validationErrors.map((i) => `${i.code}: ${i.message}`).join('; ')
       throw new Error(`分析模型不自洽，拒绝求解：${detail}`)
     }
+    return { module, inputHash }
+  }
 
-    // ── 2b. 求解器能力：指定位移的路径差异 ──────────────────────
-    // 约束在**求解时**才展开（`#applyRestraints`）：
-    //  - 节点弹簧：线性 / 模态 / 屈曲 / 时程 / P-Δ / 非线性静力 / 弧长法
-    //    的内核装配都包含它，一律原样传入；
-    //  - 指定位移：线性/屈曲/非线性会用它的值，时程以零初始构形积分、只当固定，
-    //    弧长法要求单一参考荷载比例加载。这两条由 `#applyRestraints` 按路径显式
-    //    拒绝，不会静默忽略。
-
-    const provenance = this.#provenance(inputHash, support.required)
-
-    // ── 3. 按分析类型分派 ────────────────────────────────────
-    // 未实现的类型已由 IR 校验拒绝；这里再兜一层，防止调用方绕过校验直接解 IR。
-    // 绝不在 default 里退回静力：那正是"选了 modal、实际做静力"的静默降级。
-    switch (analysisType) {
+  /**
+   * 按**求解视图**的分派（既有 `#solve*` 装配的入口）。
+   *
+   * 这里不复制任何数值逻辑：每个分支只是把"既有方法返回的旧形状"包成
+   * `CaseOutcome`（判别联合），并保留各分支原本的结果字段。
+   */
+  #solveOneCase(module: FemrsModule, view: CaseSolveView): CaseOutcome {
+    switch (view.analysisType) {
       case 'linear':
-        return { cases: this.#solveLinear(module, model, options), provenance }
+        return { kind: 'static', result: this.#solveCaseStatic(module, view) }
       case 'modal':
-        return {
-          cases: emptyCases(),
-          modal: this.#solveModal(module, model, options),
-          provenance,
-        }
+        return { kind: 'modal', modal: this.#solveModal(module, view, {}) }
       case 'buckling':
-        return {
-          cases: emptyCases(),
-          buckling: this.#solveBuckling(module, model, options),
-          provenance,
-        }
+        return { kind: 'buckling', buckling: this.#solveBuckling(module, view, {}) }
       case 'time-history':
-        return {
-          cases: emptyCases(),
-          timeHistory: this.#solveTimeHistory(module, model, options),
-          provenance,
-        }
-      case 'nonlinear-static': {
-        const outcome = this.#solveNonlinearStatic(module, model, options)
-        return {
-          // 非线性不按工况叠加，但**保留一条参考工况**，让工具/结果统一读取位移与反力。
-          cases: outcome.cases,
-          nonlinear: outcome.nonlinear,
-          provenance,
-        }
-      }
-      case 'arc-length': {
-        const outcome = this.#solveArcLength(module, model, options)
-        return {
-          // 弧长法同样不按工况叠加，`cases` 只保留一条参考工况的**末态**，
-          // 供应力/验算复用现有链路；整条路径在 `arcLength.path`（只含 λ 与范数）。
-          cases: outcome.cases,
-          arcLength: outcome.arcLength,
-          provenance,
-        }
-      }
-      case 'p-delta': {
-        const outcome = this.#solvePDelta(module, model, options)
-        // P-Δ 与线性同口径的端力进 `localEndForces`（不是 nonlinear 的 globalEndForces），
-        // 同时也只保留一条参考工况——它同样不按组合叠加。
-        return {
-          cases: outcome.cases,
-          pDelta: outcome.pDelta,
-          provenance,
-        }
-      }
+        return { kind: 'time-history', timeHistory: this.#solveTimeHistory(module, view, {}) }
       case 'response-spectrum':
         return {
-          // 反应谱不是"某工况的响应"：谱代表地面运动，`cases` 必须为空。
-          // 模态结果只在内部使用，**不回填** `modal`——避免调用方把"顺带算的
-          // 中间量"当成一次模态分析结果（modal 字段的契约是
-          // analysisType === 'modal' 才给）。
-          cases: emptyCases(),
-          responseSpectrum: this.#solveResponseSpectrum(module, model, options),
-          provenance,
+          kind: 'response-spectrum',
+          responseSpectrum: this.#solveResponseSpectrum(module, view, {}),
         }
-      default:
+      case 'nonlinear-static': {
+        const outcome = this.#solveNonlinearStatic(module, view, {})
+        const result = outcome.cases[view.loadCases[0]?.name ?? '']
+        if (result === undefined) {
+          throw new Error(
+            '几何非线性静力没有产出参考工况结果：适配层内部不一致，请报告这个缺陷。',
+          )
+        }
+        return { kind: 'nonlinear', result, nonlinear: outcome.nonlinear }
+      }
+      case 'p-delta': {
+        const outcome = this.#solvePDelta(module, view, {})
+        const result = outcome.cases[view.loadCases[0]?.name ?? '']
+        if (result === undefined) {
+          throw new Error('P-Δ 分析没有产出参考工况结果：适配层内部不一致，请报告这个缺陷。')
+        }
+        return { kind: 'p-delta', result, pDelta: outcome.pDelta }
+      }
+      case 'arc-length': {
+        const outcome = this.#solveArcLength(module, view, {})
+        const result = outcome.cases[view.loadCases[0]?.name ?? '']
+        if (result === undefined) {
+          throw new Error('弧长法分析没有产出参考工况结果：适配层内部不一致，请报告这个缺陷。')
+        }
+        return { kind: 'arc-length', result, arcLength: outcome.arcLength }
+      }
+      case 'pushover':
         throw new Error(
-          `femrs 适配层不支持分析类型 ${String(analysisType)}：` +
-            `只支持 ${FEMRS_SUPPORTED_ANALYSIS_TYPES.join(' / ')}。` +
-            '请把文档的分析类型改成这八者之一（不会按线性静力凑合算）。',
+          '位移控制（pushover）工况尚未接通求解器入口：nonlinear-static 的 ' +
+            "solution: 'displacement-control' 需要目标位移与侧向力模式，内核当前没有对应入口。" +
+            '请改用 standard / p-delta / arc-length，或等 pushover 落地。',
         )
     }
+  }
+
+  /** 线性静力：解**一条**工况（组合由编排层做，不在求解器里叠加）。 */
+  #solveCaseStatic(module: FemrsModule, view: CaseSolveView): CaseResult {
+    const loadCase = view.loadCases[0]
+    if (loadCase === undefined) {
+      throw new Error('线性静力求解缺少工况：求解视图必须恰好含一条工况。')
+    }
+    return this.#solveCase(module, view, loadCase)
   }
 
   /**
@@ -624,8 +739,13 @@ export class FemrsSolver implements StructSolverService {
   ): Promise<StagedSolveResult> {
     const fullModel = input.model
     // ── 0. 分析类型：阶段化只有非线性静力走这条入口 ──────────────
-    // 线性阶段化是编排层逐阶段 `solve`（T2），不走这里；其它类型没有阶段语义。
-    const analysisType: AnalysisType = fullModel.analysisType ?? 'linear'
+    // v4 没有模型级分析类型（ADR-0024 §1）：阶段序列走内核入口的判据是
+    // "模型里有一条 nonlinear-static 工况"。线性阶段化是编排层逐阶段 `solve`
+    // （T2），不走这里；其它类型没有阶段语义。
+    const nonlinearCase = (fullModel.cases ?? []).find(
+      (candidate) => isCaseType(candidate.type) && caseAnalysisType(candidate) === 'nonlinear-static',
+    )
+    const analysisType: AnalysisType = nonlinearCase === undefined ? 'linear' : 'nonlinear-static'
     if (analysisType !== 'nonlinear-static') {
       throw new Error(
         `solveStaged 只处理「施工阶段 + nonlinear-static」，本次模型的分析类型是 ${analysisType}。` +
@@ -716,7 +836,7 @@ export class FemrsSolver implements StructSolverService {
 
     for (const [index, stage] of input.stages.entries()) {
       const stageModel = stage.model
-      const loadCases = stageModel.loadCases ?? []
+      const loadCases = stageModel.cases ?? []
       if (loadCases.length > 1) {
         throw new Error(
           `施工阶段「${stage.name}」有 ${loadCases.length} 个荷载工况：阶段化一次只解**一条**增量工况` +
@@ -811,7 +931,12 @@ export class FemrsSolver implements StructSolverService {
     }
 
     // ── 6. 求解 ────────────────────────────────────────────────────
-    const parameters = this.#nonlinearParameters(fullModel)
+    if (nonlinearCase === undefined) {
+      throw new Error(
+        '阶段化求解缺少 nonlinear-static 工况：内核入口需要它的增量 / 收敛参数。',
+      )
+    }
+    const parameters = this.#nonlinearParameters(caseSolveView(fullModel, nonlinearCase))
     let result
     try {
       result = stagedModel.solve(parameters.maxIter, parameters.tolerance, parameters.loadSteps)
@@ -1030,33 +1155,6 @@ export class FemrsSolver implements StructSolverService {
     }
   }
 
-  /** 线性静力：逐工况求解 + 按叠加原理得到组合结果（行为与分派之前逐位一致）。 */
-  #solveLinear(
-    module: FemrsModule,
-    model: AnalysisModel,
-    options: SolveOptions,
-  ): Record<string, CaseResult> {
-    const caseNames = this.#caseNames(model, options)
-    // null 原型：工况名来自文档字符串，`__proto__` 这类键用普通对象赋值会改原型，
-    // 让工况从 `Object.keys` / 组合查找里静默消失。结果对象只当字典用，不需要原型。
-    const cases = emptyCases()
-
-    // ── 逐工况求解 ────────────────────────────────────────────
-    for (const name of caseNames) {
-      const loadCase = model.loadCases?.find((c) => c.name === name)
-      if (!loadCase) continue
-      cases[name] = this.#solveCase(module, model, loadCase)
-    }
-
-    // ── 组合：线性叠加 ────────────────────────────────────────
-    for (const combination of model.combinations ?? []) {
-      const combined = this.#superpose(cases, combination.factors, combination.name)
-      if (combined) cases[combination.name] = combined
-    }
-
-    return cases
-  }
-
   /**
    * 模态分析：整体特征值问题，**不按工况叠加**。
    *
@@ -1066,7 +1164,7 @@ export class FemrsSolver implements StructSolverService {
    */
   #solveModal(
     module: FemrsModule,
-    model: AnalysisModel,
+    model: CaseSolveView,
     options: SolveOptions,
   ): ModalOutcome {
     if (options.caseName !== undefined) {
@@ -1110,7 +1208,7 @@ export class FemrsSolver implements StructSolverService {
    */
   #solveResponseSpectrum(
     module: FemrsModule,
-    model: AnalysisModel,
+    model: CaseSolveView,
     options: SolveOptions,
   ): SpectrumOutcome {
     if (options.caseName !== undefined) {
@@ -1174,7 +1272,7 @@ export class FemrsSolver implements StructSolverService {
    */
   #solveBuckling(
     module: FemrsModule,
-    model: AnalysisModel,
+    model: CaseSolveView,
     options: SolveOptions,
   ): BucklingOutcome {
     const reference = this.#referenceCase(model, options)
@@ -1215,7 +1313,7 @@ export class FemrsSolver implements StructSolverService {
    */
   #solveTimeHistory(
     module: FemrsModule,
-    model: AnalysisModel,
+    model: CaseSolveView,
     options: SolveOptions,
   ): TimeHistoryOutcome {
     const loadCase = this.#timeHistoryCase(model, options)
@@ -1308,7 +1406,7 @@ export class FemrsSolver implements StructSolverService {
    */
   #solveNonlinearStatic(
     module: FemrsModule,
-    model: AnalysisModel,
+    model: CaseSolveView,
     options: SolveOptions,
   ): { cases: Record<string, CaseResult>; nonlinear: NonlinearOutcome } {
     const loadCase = this.#nonlinearCase(model, options)
@@ -1393,7 +1491,7 @@ export class FemrsSolver implements StructSolverService {
    */
   #solveArcLength(
     module: FemrsModule,
-    model: AnalysisModel,
+    model: CaseSolveView,
     options: SolveOptions,
   ): { cases: Record<string, CaseResult>; arcLength: ArcLengthOutcome } {
     const loadCase = this.#nonlinearCase(model, options, '弧长法（arc-length）分析')
@@ -1466,7 +1564,7 @@ export class FemrsSolver implements StructSolverService {
    */
   #solvePDelta(
     module: FemrsModule,
-    model: AnalysisModel,
+    model: CaseSolveView,
     options: SolveOptions,
   ): { cases: Record<string, CaseResult>; pDelta: PDeltaOutcome } {
     const loadCase = this.#nonlinearCase(model, options, 'P-Δ（二阶）分析')
@@ -1551,7 +1649,7 @@ export class FemrsSolver implements StructSolverService {
    * `solve` 已先跑 IR 校验，但契约允许外部直接解 IR，且这些值直接决定
    * "在哪一轮停止 / 是否判成收敛"，错值会变成一次假的收敛结果。
    */
-  #pDeltaParameters(model: AnalysisModel): { maxIter: number; tolerance: number } {
+  #pDeltaParameters(model: CaseSolveView): { maxIter: number; tolerance: number } {
     const raw: unknown = model.analysisOptions?.pDelta
     // null 与 undefined 同义：JSON 存盘把"没有值"写成 null，按"未指定"处理。
     if (raw === undefined || raw === null) return { ...DEFAULT_PDELTA }
@@ -1589,10 +1687,10 @@ export class FemrsSolver implements StructSolverService {
    * @param label 分析名称，用于把错误写成"P-Δ（二阶）分析需要…"而不是误称非线性。
    */
   #nonlinearCase(
-    model: AnalysisModel,
+    model: CaseSolveView,
     options: SolveOptions,
     label = '几何非线性静力',
-  ): NonNullable<AnalysisModel['loadCases']>[number] {
+  ): AnalysisCase {
     const cases = model.loadCases ?? []
     if (options.caseName !== undefined) {
       const found = cases.find((candidate) => candidate.name === options.caseName)
@@ -1636,7 +1734,7 @@ export class FemrsSolver implements StructSolverService {
    * `solve` 已先跑 IR 校验，但契约允许外部直接解 IR，且这些值直接决定
    * "能不能收敛"，错值会变成长时间空转或一份假的收敛结果。
    */
-  #nonlinearParameters(model: AnalysisModel): {
+  #nonlinearParameters(model: CaseSolveView): {
     loadSteps: number
     maxIter: number
     tolerance: number
@@ -1683,7 +1781,7 @@ export class FemrsSolver implements StructSolverService {
    * **静默退回缺省**（`max_steps = 0 → 100`、`psi ≤ 0 → 0.1`）：
    * 用户以为改过的参数实际没生效，路径却看起来算完了。适配层不替内核做这件事。
    */
-  #arcLengthParameters(model: AnalysisModel): {
+  #arcLengthParameters(model: CaseSolveView): {
     maxSteps: number
     maxIter: number
     tolerance: number
@@ -1740,9 +1838,9 @@ export class FemrsSolver implements StructSolverService {
    * 这样一份"恒载 + 地震时程"的文档不会因为恒载工况的存在而无法做时程分析。
    */
   #timeHistoryCase(
-    model: AnalysisModel,
+    model: CaseSolveView,
     options: SolveOptions,
-  ): NonNullable<AnalysisModel['loadCases']>[number] {
+  ): AnalysisCase {
     const cases = model.loadCases ?? []
     if (options.caseName !== undefined) {
       const found = cases.find((candidate) => candidate.name === options.caseName)
@@ -1787,7 +1885,7 @@ export class FemrsSolver implements StructSolverService {
    * 缺参数时**不猜默认值**：dt / steps 直接决定结果，编一个默认值会让
    * "跑了 1 秒"与"跑了 10 秒"看起来一样。
    */
-  #timeHistoryParameters(model: AnalysisModel): {
+  #timeHistoryParameters(model: CaseSolveView): {
     dt: number
     steps: number
     rayleighMass: number
@@ -1828,25 +1926,13 @@ export class FemrsSolver implements StructSolverService {
     return { dt: raw.dt, steps: raw.steps, rayleighMass, rayleighStiffness }
   }
 
-  /** 本次要解的工况名。 */
-  #caseNames(model: AnalysisModel, options: SolveOptions): readonly string[] {
-    const all = (model.loadCases ?? []).map((c) => c.name)
-    if (options.caseName !== undefined) {
-      if (!all.includes(options.caseName)) {
-        throw new Error(`模型中没有工况 ${options.caseName}`)
-      }
-      return [options.caseName]
-    }
-    return all
-  }
-
   /**
    * 模态数：`analysisOptions.numModes`，缺省 {@link DEFAULT_MODAL_COUNT}。
    *
    * IR 校验已拦非法值；这里再兜一层，因为 `solve` 可能被绕开校验直接调用
    * （契约允许外部自己解 IR），而内核收到 0/负数会静默返回空结果。
    */
-  #numModes(model: AnalysisModel): number {
+  #numModes(model: CaseSolveView): number {
     const raw = model.analysisOptions?.numModes
     if (raw === undefined) return DEFAULT_MODAL_COUNT
     if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1) {
@@ -1896,42 +1982,40 @@ export class FemrsSolver implements StructSolverService {
    * 参考错一条工况，结论会看起来完整却答非所问。
    */
   #referenceCase(
-    model: AnalysisModel,
+    model: CaseSolveView,
     options: SolveOptions,
-  ): NonNullable<AnalysisModel['loadCases']>[number] {
-    const cases = model.loadCases ?? []
-    if (options.caseName !== undefined) {
-      const found = cases.find((candidate) => candidate.name === options.caseName)
-      if (found === undefined) {
-        const available = cases.map((candidate) => JSON.stringify(candidate.name))
-        throw new Error(
-          `模型中没有工况 ${JSON.stringify(options.caseName)}，无法作为屈曲参考工况。` +
-            (available.length === 0
-              ? '当前模型没有任何荷载工况；屈曲分析至少需要一个参考工况。'
-              : `当前模型有：${available.join('、')}。请检查工况名是否拼错。`),
-        )
-      }
-      return found
-    }
-    if (cases.length === 0) {
+  ): AnalysisCase {
+    // v4：参考工况是**屈曲工况自己的 `spec.referenceCase`**（ADR-0024 §1），
+    // 不再是"模型里唯一的工况"。`options.caseName` 只允许与它一致——不接受
+    // "调用方临时换一个参考工况"，那会让结果与文档声明的输入脱钩。
+    const bucklingCase = model.loadCases[0]
+    if (bucklingCase === undefined || bucklingCase.type !== 'buckling') {
       throw new Error(
-        '屈曲分析需要一个参考荷载工况，但模型没有荷载工况：' +
-          '屈曲因子是"该工况荷载的放大倍数"，没有参考荷载就无从定义。请先添加一个荷载工况。',
+        '屈曲分析缺少 buckling 工况：适配层内部不一致（求解视图里应恰好有一条 buckling 工况），' +
+          '请报告这个缺陷。',
       )
     }
-    if (cases.length > 1) {
-      const names = cases.map((candidate) => JSON.stringify(candidate.name))
+    const referenceName = bucklingCase.spec.referenceCase
+    if (options.caseName !== undefined && options.caseName !== referenceName) {
       throw new Error(
-        `屈曲分析需要唯一的参考荷载工况：模型有 ${cases.length} 个（${names.join('、')}）。` +
-          '请用 options.caseName 指定参考工况，或只保留一个工况——' +
-          '求解器不会替你挑一个："参考的是哪个工况"必须由调用方决定。',
+        `屈曲工况 ${JSON.stringify(bucklingCase.name)} 声明参考工况 ` +
+          `${JSON.stringify(referenceName)}，但调用方传了 caseName=${JSON.stringify(options.caseName)}：` +
+          '参考工况是文档里写死的输入，不能由调用方临时替换（换了参考工况，屈曲因子的含义就变了）。' +
+          '请修改工况的 spec.referenceCase 后重新派生。',
       )
     }
-    const only = cases[0]
-    if (only === undefined) {
-      throw new Error('屈曲分析需要参考荷载工况，但取不到第一个工况（模型数据异常）。')
+    const found = (model.cases ?? []).find((candidate) => candidate.name === referenceName)
+    if (found === undefined) {
+      const available = (model.cases ?? []).map((candidate) => JSON.stringify(candidate.name))
+      throw new Error(
+        `屈曲参考工况 ${JSON.stringify(referenceName)} 不存在于模型里（由工况 ` +
+          `${JSON.stringify(bucklingCase.name)} 的 spec.referenceCase 指定）；` +
+          (available.length === 0
+            ? '当前模型没有任何荷载工况；屈曲分析至少需要一个参考工况。'
+            : `当前模型有：${available.join('、')}。请检查工况名是否拼错，或修正 spec.referenceCase。`),
+      )
     }
-    return only
+    return found
   }
 
   /**
@@ -1942,7 +2026,7 @@ export class FemrsSolver implements StructSolverService {
    * 但必须由调用方显式完成，不能由适配层假装做了。
    */
   #assertNoGravityForBuckling(
-    reference: NonNullable<AnalysisModel['loadCases']>[number],
+    reference: AnalysisCase,
   ): void {
     const factor = reference.gravity ?? 0
     if (factor === 0) return
@@ -1964,7 +2048,7 @@ export class FemrsSolver implements StructSolverService {
    */
   #gravityElementFilter(
     model: AnalysisModel,
-    loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+    loadCase: AnalysisCase,
   ): ReadonlySet<number> | undefined {
     return gravityElementFilterOf(loadCase, new Set(model.elements.map((element) => element.id)))
   }
@@ -1973,7 +2057,7 @@ export class FemrsSolver implements StructSolverService {
   #solveCase(
     module: FemrsModule,
     model: AnalysisModel,
-    loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+    loadCase: AnalysisCase,
   ): CaseResult {
     const femrsModel = new module.FemModel(model.dofs)
     // 自重范围先于几何：单元密度要按它过滤（见 #gravityElementFilter）。
@@ -2089,7 +2173,7 @@ export class FemrsSolver implements StructSolverService {
   #buildGeometry(
     femrsModel: FemrsModel,
     model: AnalysisModel,
-    loadCase: NonNullable<AnalysisModel['loadCases']>[number] | undefined,
+    loadCase: AnalysisCase | undefined,
     mode: 'linear' | 'nonlinear' = 'linear',
     /**
      * 自重作用范围（`LoadCase.gravityElements`）：`undefined` = 全部单元；
@@ -2980,7 +3064,7 @@ export class FemrsSolver implements StructSolverService {
   #applyLoads(
     femrsModel: FemrsModel,
     model: AnalysisModel,
-    loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+    loadCase: AnalysisCase,
     extraNodalLoads?: readonly NodalLoadContribution[],
   ): void {
     if (extraNodalLoads === undefined) {
@@ -3050,7 +3134,7 @@ export class FemrsSolver implements StructSolverService {
   #applyTemperatures(
     femrsModel: FemrsModel,
     model: AnalysisModel,
-    loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+    loadCase: AnalysisCase,
   ): void {
     const temperatures: readonly ElementTemperature[] = loadCase.temperatureLoads ?? []
     if (temperatures.length === 0) return
@@ -3144,175 +3228,6 @@ export class FemrsSolver implements StructSolverService {
 
       setTemperature.call(femrsModel, thermal.element, thermal.dtUniform, dtGradient, thermal.alpha)
     }
-  }
-
-  /**
-   * 线性叠加：由各工况结果按系数合成组合结果。
-   *
-   * ## 哪些量叠加、哪些不叠加
-   *
-   * 叠加原理只对"与荷载成线性关系的量"成立：
-   *
-   *  - ✅ `displacements`：逐分量按系数累加；
-   *  - ✅ `reactions`：支座反力是位移的线性函数，逐分量累加；
-   *  - ✅ `springForces`：`springForces = k·u`，同样是位移的线性函数；
-   *  - ✅ `localEndForces`：线性静力下端力同样是位移的线性函数，逐分量累加；
-   *  - ❌ `mass`：**模型的固有属性**（材料密度 × 体积），与荷载、组合系数无关。
-   *    组合结果取任一来源的 `mass`（同一模型各工况必须逐位相同），**绝不**
-   *    `Σ 系数 × mass`——门式刚架「1.2 恒载 + 1.4 风载」曾因此报出
-   *    2.6 × 5900 kg 的假质量。各来源不一致 → 显式失败；全缺 → 组合也不给；
-   *    部分缺 → 显式失败（无法确认同属一个模型）；
-   *  - ❌ `globalEndForces`：几何非线性参考工况的端力，不属于可叠加的线性结果，
-   *    本函数**根本不读**它——组合结果不会凭空多出一份非线性端力；
-   *  - ❌ `localEndForcesOmission`：它是**组合过程产出的标记**，不是可叠加的
-   *    物理量；由本函数按"哪些来源缺端力"重新生成。
-   *
-   * 质量一致性用**逐位**比较（见 {@link assertSameMass}）：同一模型的集中质量
-   * 由同一组输入算出，任何数值差异都说明来源不是同一模型/同一次求解；
-   * 引入容差只会把"不同模型"的差异当成可接受漂移。
-   *
-   * ## 端力的额外规矩
-   *
-   *  - 某个来源工况**没有端力**（旧求解器、替身、或早于端力导出的缓存）时，
-   *    **整条组合都不给端力**，并留下 {@link CaseResult.localEndForcesOmission}。
-   *    缺端力按 0 叠加会得到"部分真实 + 部分为零"的假端力：它看起来是一条完整的
-   *    组合端力，实际把"没算"写成了"内力为零"——这是最容易被当真的一类静默错误。
-   *  - 各来源的 `offsets` / `elementIds` 必须逐项一致（同一模型的各工况本来就该一致）。
-   *    不一致时显式失败，不按下标硬加：那会把不同单元的端力加到一起。
-   */
-  #superpose(
-    cases: Readonly<Record<string, CaseResult>>,
-    factors: Readonly<Record<string, number>>,
-    combinationName: string,
-  ): CaseResult | undefined {
-    const entries = Object.entries(factors)
-    if (entries.length === 0) return undefined
-
-    let displacements: Float64Array | undefined
-    let reactions: Float64Array | undefined
-    // 质量**不叠加**：只保留首个有质量的来源作基准，其余来源逐位核对（见函数头）。
-    // 用对象而不是两个平行变量，是为了在收窄分支里直接拿到 caseName 与数组，
-    // 不必对 `caseName | undefined` 做类型断言。
-    let massReference: { readonly caseName: string; readonly values: Float64Array } | undefined
-    const massMissingCases: string[] = []
-    let springForces: Float64Array | undefined
-    let springForcesMissing = false
-    let endForceValues: Float64Array | undefined
-    let endForceOffsets: Uint32Array | undefined
-    let endForceElementIds: Uint32Array | undefined
-    let endForceBases: readonly ElementEndForceBasis[] | undefined
-    let endForceTypes: readonly string[] | undefined
-    const endForceMissingCases: string[] = []
-
-    for (const [caseName, factor] of entries) {
-      const source = cases[caseName]
-      if (!source) {
-        throw new Error(`组合引用了未求解的工况 ${caseName}`)
-      }
-      displacements = accumulate(displacements, source.displacements, factor)
-      reactions = accumulate(reactions, source.reactions, factor)
-      // 质量是模型固有属性，与组合系数无关：**不做 accumulate**。
-      // 取首个来源作基准并复制一份（组合结果不与来源共享缓冲区），
-      // 其余来源逐位核对；不一致时显式失败，绝不"取第一个/最后一个"凑合。
-      if (source.mass === undefined) {
-        massMissingCases.push(caseName)
-      } else if (massReference === undefined) {
-        massReference = { caseName, values: source.mass.slice() }
-      } else {
-        assertSameMass(combinationName, caseName, massReference, source.mass)
-      }
-      // 弹簧反力同样是位移的线性函数（springForces = k·u），可按组合系数叠加。
-      // 但**缺字段不按 0 叠加**：那会把"该工况没导出弹簧反力"写成"弹簧力为零"。
-      if (source.springForces === undefined) springForcesMissing = true
-      else springForces = accumulate(springForces, source.springForces, factor)
-
-      const sourceEndForces = source.localEndForces
-      if (sourceEndForces === undefined) {
-        endForceMissingCases.push(caseName)
-        continue
-      }
-      if (
-        endForceValues === undefined ||
-        endForceOffsets === undefined ||
-        endForceElementIds === undefined ||
-        endForceBases === undefined ||
-        endForceTypes === undefined
-      ) {
-        endForceOffsets = sourceEndForces.offsets
-        endForceElementIds = sourceEndForces.elementIds
-        // 口径/类型只取决于模型与单元类型，各工况必然相同；从首个来源原样带出，
-        // 后续来源由 assertSameEndForceLayout 逐项核对，绝不"顺手取后者"。
-        endForceBases = sourceEndForces.bases
-        endForceTypes = sourceEndForces.types
-        endForceValues = sourceEndForces.values.map((value) => value * factor)
-        continue
-      }
-      assertSameEndForceLayout(combinationName, caseName, {
-        offsets: endForceOffsets,
-        elementIds: endForceElementIds,
-        values: endForceValues,
-        bases: endForceBases,
-        types: endForceTypes,
-      }, sourceEndForces)
-      for (let i = 0; i < endForceValues.length; i++) {
-        // 两端数组长度已由 assertSameEndForceLayout 逐项确认一致；
-        // `!` 只为把 noUncheckedIndexedAccess 下的 `number | undefined` 收窄。
-        endForceValues[i]! += sourceEndForces.values[i]! * factor
-      }
-    }
-
-    // 部分来源有质量、部分没有：不能拿有值的那一份凑成组合质量（无法确认
-    // 它们同属一个模型），也不补 0。同一求解器对同一模型的所有工况要么都导出
-    // 质量、要么都不导出；混合只说明来源/求解器不一致，显式失败。
-    if (massReference !== undefined && massMissingCases.length > 0) {
-      throw new Error(
-        `组合「${combinationName}」的质量来源不一致：工况「` +
-          `${massMissingCases.join('」「')}」没有 mass，而「${massReference.caseName}」有。` +
-          '质量是模型固有属性，同一模型的各工况必须**一致地**导出（要么都有、要么都没有）；' +
-          '只有部分来源有质量时，无法确认组合的质量与其余来源同属一个模型。' +
-          '不会拿有值的那一份凑成组合质量，也不会补 0。' +
-          '请用统一导出 mass 的求解器重算这些工况，或只查看单工况结果。',
-      )
-    }
-
-    const result: CaseResult = {}
-    if (displacements) Object.assign(result, { displacements })
-    if (reactions) Object.assign(result, { reactions })
-    // 全缺 mass 时 massReference 仍是 undefined → 组合也不给 mass（不补 0）。
-    if (massReference !== undefined) Object.assign(result, { mass: massReference.values })
-    // 任一来源缺弹簧反力就不给组合的：部分真实 + 部分为零的"弹簧反力"比缺省更危险。
-    if (springForces && !springForcesMissing) Object.assign(result, { springForces })
-
-    if (endForceMissingCases.length > 0) {
-      const omission: LocalEndForcesOmission = {
-        reason:
-          `组合「${combinationName}」的端力被整条跳过：工况「` +
-          `${endForceMissingCases.join('」「')}」没有端力（求解器未返回）。` +
-          '缺端力不能按 0 参与叠加——那会把“没算”写成“内力为零”，' +
-          '再被当成一条完整的组合端力使用。请用提供端力的求解器重算这些工况，' +
-          '或只单独查看有端力的工况结果。',
-        sourceCases: endForceMissingCases,
-      }
-      Object.assign(result, { localEndForcesOmission: omission })
-    } else if (
-      endForceValues &&
-      endForceOffsets &&
-      endForceElementIds &&
-      endForceBases &&
-      endForceTypes
-    ) {
-      Object.assign(result, {
-        localEndForces: {
-          values: endForceValues,
-          offsets: endForceOffsets,
-          elementIds: endForceElementIds,
-          bases: endForceBases,
-          types: endForceTypes,
-        },
-      })
-    }
-
-    return result
   }
 
   async #load(): Promise<FemrsModule> {
@@ -4250,7 +4165,7 @@ function endForceBasisOf(
  * 机械拒绝，不会走到这里。
  */
 function elementDistributedLoadByElement(
-  loadCase: NonNullable<AnalysisModel['loadCases']>[number] | undefined,
+  loadCase: AnalysisCase | undefined,
 ): ReadonlyMap<number, ElementDistributedLoad> {
   const byElement = new Map<number, ElementDistributedLoad>()
   // undefined = 本分析不施加任何荷载（模态），不是"荷载为零"的工况。
@@ -4341,7 +4256,7 @@ interface ShellSurfaceLoad {
  * 它对结果没有任何作用，写进去只会让"零荷载"看起来像"施加了荷载"。
  */
 function elementShellSurfaceLoadByElement(
-  loadCase: NonNullable<AnalysisModel['loadCases']>[number] | undefined,
+  loadCase: AnalysisCase | undefined,
 ): ReadonlyMap<number, ShellSurfaceLoad> {
   const byElement = new Map<number, ShellSurfaceLoad>()
   // undefined = 本分析不施加任何荷载（模态）。
@@ -4403,70 +4318,6 @@ function endIsHinge(element: AnalysisElement, end: 'i' | 'j'): boolean {
  * 按下标累加会把不同单元的端力加到一起、或把不同口径的分量混成一段，
  * 而且不报任何错。宁可显式失败。
  */
-function assertSameEndForceLayout(
-  combinationName: string,
-  caseName: string,
-  reference: {
-    readonly offsets: Uint32Array
-    readonly elementIds: Uint32Array
-    readonly values: Float64Array
-    readonly bases: readonly ElementEndForceBasis[]
-    readonly types: readonly string[]
-  },
-  other: ElementLocalEndForces,
-): void {
-  const layoutHint =
-    `组合「${combinationName}」里的工况「${caseName}」与首个参与叠加的工况端力布局不一致。` +
-    '同一模型各工况必须给出逐项相同的单元 id、CSR 偏移、端力口径与单元类型；' +
-    '否则按下标叠加会把不同单元/不同口径的端力加到一起。' +
-    '请确认这些结果来自同一次模型求解。'
-
-  if (other.elementIds.length !== reference.elementIds.length) {
-    throw new Error(
-      `${layoutHint}单元数 ${other.elementIds.length} ≠ ${reference.elementIds.length}。`,
-    )
-  }
-  if (other.offsets.length !== reference.offsets.length) {
-    throw new Error(
-      `${layoutHint}偏移数组长度 ${other.offsets.length} ≠ ${reference.offsets.length}。`,
-    )
-  }
-  for (let i = 0; i < reference.elementIds.length; i++) {
-    // 布局一致时两次下标都在界内；不一致会在下面的比较里抛错。
-    // `!` 只为把 noUncheckedIndexedAccess 下的 `number | undefined` 收窄。
-    if (reference.elementIds[i] !== other.elementIds[i]) {
-      throw new Error(
-        `${layoutHint}第 ${i} 个单元 id ${String(other.elementIds[i])} ≠ ` +
-          `${String(reference.elementIds[i])}。`,
-      )
-    }
-    if (reference.offsets[i] !== other.offsets[i]) {
-      throw new Error(
-        `${layoutHint}第 ${i} 个单元的开始偏移 ${String(other.offsets[i])} ≠ ` +
-          `${String(reference.offsets[i])}。`,
-      )
-    }
-    if (reference.offsets[i + 1] !== other.offsets[i + 1]) {
-      throw new Error(
-        `${layoutHint}第 ${i} 个单元的结束偏移 ${String(other.offsets[i + 1])} ≠ ` +
-          `${String(reference.offsets[i + 1])}。`,
-      )
-    }
-    // 口径/类型不一致 = 同一段在不同来源里被解释成不同坐标，叠加结果没有物理意义。
-    if (reference.bases[i] !== other.bases[i]) {
-      throw new Error(
-        `${layoutHint}第 ${i} 个单元的端力口径 ${String(other.bases[i])} ≠ ` +
-          `${String(reference.bases[i])}。`,
-      )
-    }
-    if (reference.types[i] !== other.types[i]) {
-      throw new Error(
-        `${layoutHint}第 ${i} 个单元的类型 ${String(other.types[i])} ≠ ` +
-          `${String(reference.types[i])}。`,
-      )
-    }
-  }
-}
 
 /**
  * 组合里各来源质量的一致性检查（**逐位**，不按系数、不带容差）。
@@ -4486,45 +4337,8 @@ function assertSameEndForceLayout(
  *  - 两侧同为 `NaN` 视为"一致"：同一份坏结果不该在这里被误报成"来源不同"，
  *    让下游摘要去报"含非有限值"（它本来就有这条明确结论）。
  */
-function assertSameMass(
-  combinationName: string,
-  caseName: string,
-  reference: { readonly caseName: string; readonly values: Float64Array },
-  other: Float64Array,
-): void {
-  const hint =
-    `组合「${combinationName}」里的工况「${caseName}」与「${reference.caseName}」的质量不一致：` +
-    '同一模型不同工况的质量必须逐位相同（质量是模型固有属性，不随荷载或组合系数变化），' +
-    '不一致说明求解器或模型有问题，或这些结果不是同一模型的同一次求解。' +
-    '组合结果不会挑一个来源的质量凑合，也不会按组合系数叠加质量；' +
-    '请确认这些结果来自同一模型，并检查质量导出（材料密度 / 单元体积）后重算。'
-
-  if (other.length !== reference.values.length) {
-    throw new Error(`${hint}长度 ${other.length} ≠ ${reference.values.length}。`)
-  }
-  for (let i = 0; i < reference.values.length; i++) {
-    const a = reference.values[i]
-    const b = other[i]
-    // 两侧同为 NaN 时上面的 `===` 为 false，单独认作"同一份坏结果"（见函数头）。
-    if (a === b || (a !== a && b !== b)) continue
-    throw new Error(`${hint}首个不一致的分量 ${i}：${String(b)} ≠ ${String(a)}。`)
-  }
-}
 
 /** 数组按系数累加。 */
-function accumulate(
-  target: Float64Array | undefined,
-  source: Float64Array | undefined,
-  factor: number,
-): Float64Array | undefined {
-  if (!source) return target
-  if (!target) return source.map((v) => v * factor)
-  const result = new Float64Array(target.length)
-  for (let i = 0; i < target.length; i++) {
-    result[i] = target[i]! + source[i]! * factor
-  }
-  return result
-}
 
 /**
  * 两结点杆单元的端点与坐标（共旋梁柱 / 共旋桁架共用）。
