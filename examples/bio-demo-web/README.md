@@ -99,6 +99,8 @@ shell.registerSettingsSection({
 |---|---|---|
 | `portal-frame` | 门式刚架 | 6 m 跨、4 m 高；梁分两段以产生跨中结点 |
 | `cantilever` | 悬臂梁 | 6 m 悬臂，端部 20 kN；解析解 δ = PL³/3EI |
+| `plate` | 四边简支方板 | 4 m × 4 m、板厚 150 mm（4×4 网格 = 16 个 `shell4` + 边梁）；四边简支、面荷载 10 kN/m² |
+| `two-story-staged` | 两层框架（三阶段） | 两层（每层 3 m）、6 m × 4 m；三阶段施工：一层 → 二层 → 楼面梁格 + 板自重 |
 
 ```bash
 # URL 参数便于分享与截图
