@@ -62,6 +62,14 @@ import { PROFILES, findProfile } from './src/profiles.ts'
 import { solveRequest } from './src/solve.ts'
 import { buildStateResponse } from './src/state.ts'
 import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
+import {
+  documentJsonResponse,
+  documentOpenResponse,
+  documentValidateResponse,
+  modelCsvResponse,
+  resultsCsvResponse,
+} from './src/document-api.ts'
+import type { ApiResponse } from './src/document-api.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
@@ -280,6 +288,20 @@ function json(response: import('node:http').ServerResponse, status: number, payl
     'cache-control': 'no-store',
   })
   response.end(JSON.stringify(payload))
+}
+
+/**
+ * 发送一个由 `src/document-api.ts` 构造好的响应。
+ *
+ * 下载端点（JSON / CSV）的响应头里带 `Content-Disposition`，不能走上面的
+ * `json()`（它会覆盖 content-type）；这里只做 HTTP 帧，判定/序列化都在纯函数里。
+ */
+function respond(
+  response: import('node:http').ServerResponse,
+  result: ApiResponse,
+): void {
+  response.writeHead(result.status, result.headers)
+  response.end(result.body)
 }
 
 /** 基准端点的规模参数：`?preset=` 只认四个预设，不猜。 */
@@ -1006,6 +1028,105 @@ const server = createServer(async (request, response) => {
       // 失败响应已经带 `{ ok: false, error, issues }`，与 solve 的错误风格一致：
       // 错误消息原样透出，不在这里改写成笼统的 500。
       json(response, attempt.ok ? 200 : 400, attempt)
+      return
+    }
+
+    // ── 文件页（Ribbon「文件」）：打开 / 下载 / 导出 ──────────────
+    //
+    // 全部只读或走既有写路径：
+    //  - document.json 只读当前工作台文档；
+    //  - document/open 就是宽松打开（`open({mode:'editable'})`），不新增写路径；
+    //  - validate 只校验、不调用 open（不替换文档、不发事件）；
+    //  - 两个 CSV 只读快照/文档，不求解、不缓存。
+    //
+    // 响应构造在 `src/document-api.ts`（可单测）；这里只做能力检查与 HTTP 帧。
+    if (url.pathname === '/api/struct/document.json' && request.method === 'GET') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              '没有可下载的文档。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      respond(response, documentJsonResponse(readWorkbenchDocument(host.ctx)))
+      return
+    }
+
+    if (url.pathname === '/api/struct/document/open' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              '无法打开文档。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      // 打开会换掉工作台里的文档：与 `/api/struct/open` 一样先留旧文档，
+      // 供"替换模型后 Ctrl+Z"恢复（见 `DocumentSession.recordOpen`）。
+      const previous = readWorkbenchDocument(host.ctx)
+      respond(
+        response,
+        documentOpenResponse(host.ctx.structAnalysis, body, {
+          opened: (document) => documentSession.recordOpen(previous, document),
+        }),
+      )
+      return
+    }
+
+    // 只校验不打开：不需要能力检查（纯校验器 + 空特化注册表），也不改任何状态。
+    if (url.pathname === '/api/struct/document/validate' && request.method === 'POST') {
+      respond(response, documentValidateResponse(await readBody(request)))
+      return
+    }
+
+    if (url.pathname === '/api/struct/export/results.csv' && request.method === 'GET') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              '没有可导出的结果。',
+            field: 'case',
+          },
+        })
+        return
+      }
+      // 与 `/api/struct/state` 同一份快照：导出的数字必须就是界面正在显示的那一份。
+      respond(
+        response,
+        resultsCsvResponse(
+          buildStructSnapshot(host.ctx.structAnalysis),
+          url.searchParams.get('case') ?? '',
+        ),
+      )
+      return
+    }
+
+    if (url.pathname === '/api/struct/export/model.csv' && request.method === 'GET') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              '没有可导出的模型。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      respond(response, modelCsvResponse(readWorkbenchDocument(host.ctx)))
       return
     }
 
