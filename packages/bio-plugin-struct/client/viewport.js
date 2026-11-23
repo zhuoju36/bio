@@ -2496,6 +2496,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       gizmo.dispose()
       if (background !== null) background.dispose()
       renderer.dispose()
+      // `dispose()` 只释放 GPU 资源，**不释放 WebGL 上下文**：浏览器每页有
+      // 上下文数量上限（常见 16 个），反复切工作区/重挂面板时上下文会累积，
+      // 到顶后浏览器丢弃最老的上下文——表现为画布突然变白、控制台
+      // `Too many active WebGL contexts`。显式丢失上下文才会真正回收。
+      renderer.forceContextLoss()
       renderer.domElement.remove()
       wrapper.remove()
     }
