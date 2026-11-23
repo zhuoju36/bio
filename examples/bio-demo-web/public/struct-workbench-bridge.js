@@ -19,7 +19,15 @@
  * | `document()` / `result()` / `stale` / `analysisBlocked` / `checkSpecs()` / `runChecks()` | `GET /api/struct/state`（快照） |
  * | `documentIssues()` / `memberToElements()` / `derivationFingerprint` | 同一份快照的对应字段（`undefined` = 读不到，**不是**空值） |
  * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
- * | `previewGeneration(options)` / `generate(options)` | `POST /api/struct/preview-generate` / `POST /api/struct/generate`（公式只在服务端；生成后打开 + `reload()`） |
+ * | `previewGeneration(options)` / `generate(options)` | `POST /api/struct/preview-generate` / `POST /api/struct/generate`（公式只在服务端；生成后打开 + `reload()` + 广播 `bio:document-replaced`） |
+ * | `undo()` | `POST /api/struct/undo`（文档级单步撤销；成功后 `reload()` + 广播同一事件） |
+ *
+ * ## 广播 `bio:document-replaced`
+ *
+ * 工作台面板通过 SSE 自己刷新，但 3D 视口的几何来自 `/api/state`——两条通道。
+ * 生成/撤销都**整份替换**了工作台文档，视口必须重拉 `/api/state` 并重新求解，
+ * 否则就是这次要修的"树 105 构件、画布还是旧门式刚架"。用一条窗口事件通知，
+ * 不新增轮询：监听方见 `@zhuoju36/bio-plugin-struct` 的 `client/store.js`。
  *
  * ## 宿主主动刷新：`reload()` 与 `reset()`
  *
@@ -407,6 +415,38 @@ export const GENERATE_ENDPOINTS = {
   preview: '/api/struct/preview-generate',
   generate: '/api/struct/generate',
   open: '/api/struct/open',
+  undo: '/api/struct/undo',
+}
+
+/**
+ * 文档被**整份替换**（生成成功 / 撤销成功）时广播的窗口事件。
+ *
+ * 工作台面板已经通过 SSE 自己刷新了，但 3D 视口的几何来自 `/api/state`：
+ * 它不订阅工作台事件，也没有理由知道"轴网生成对话框"存在。用一条平台级
+ * 窗口事件把两件事接起来，**不加轮询**——生成/撤销各只发生一次。
+ *
+ * 监听方是 `@zhuoju36/bio-plugin-struct` 的 `client/store.js`：收到后重新
+ * `openWorkspace(当前工作区)`（重拉 `/api/state` + 重新求解）。
+ */
+export const DOCUMENT_REPLACED_EVENT = 'bio:document-replaced'
+
+/**
+ * 广播"文档已整份替换"。浏览器里走 `window`；Node（测试/服务端渲染）里
+ * 什么都不做，返回 `false`。
+ *
+ * @param {{ origin?: 'workbench' | 'fixture' }} [detail]
+ * @returns {boolean} 是否真的广播了
+ */
+export function dispatchDocumentReplaced(detail = {}) {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return false
+  // `CustomEvent` 在极老的浏览器/测试替身里可能缺失：退回普通 Event。
+  // 监听方只关心"发生了什么"，detail 是可选的诊断信息。
+  const event =
+    typeof CustomEvent === 'function'
+      ? new CustomEvent(DOCUMENT_REPLACED_EVENT, { detail })
+      : new Event(DOCUMENT_REPLACED_EVENT)
+  window.dispatchEvent(event)
+  return true
 }
 
 /** 把响应里的 `error` 折成结构化错误（缺字段时给可操作的兜底文案）。 */
@@ -499,11 +539,16 @@ async function postJson(fetchImpl, url, body, label) {
  *
  * 打开失败时**不**返回成功：生成成功但界面看不到模型，对用户等于失败。
  *
+ * 打开并重读快照之后，还要广播 {@link DOCUMENT_REPLACED_EVENT}：3D 视口的
+ * 几何来自 `/api/state`，不广播的话"面板已是新模型、画布还是旧模型"——正是
+ * 这次要修的那种不一致。广播发生在 `reload()` 之后，监听方读到的快照已是新的。
+ *
  * @param {{
  *   fetch?: typeof fetch,
  *   baseUrl?: string,
  *   source?: object,          // 生成后需要 source.reload()
  *   endpoints?: Partial<typeof GENERATE_ENDPOINTS>,
+ *   notifyDocumentReplaced?: (detail: { origin: 'workbench' | 'fixture' }) => void,
  * }} [options]
  */
 export function createStructGenerationClient(options = {}) {
@@ -511,6 +556,10 @@ export function createStructGenerationClient(options = {}) {
   const fetchImpl = options.fetch ?? globalThis.fetch
   const source = options.source
   const endpoints = { ...GENERATE_ENDPOINTS, ...(options.endpoints ?? {}) }
+  const notifyDocumentReplaced =
+    typeof options.notifyDocumentReplaced === 'function'
+      ? options.notifyDocumentReplaced
+      : dispatchDocumentReplaced
 
   /**
    * 预览：只回统计与轴网坐标，不写任何状态。
@@ -615,6 +664,10 @@ export function createStructGenerationClient(options = {}) {
       await source.reload()
     }
 
+    // 面板已经重读；再让 3D 视口按同一份文档重拉 `/api/state` 并重新求解。
+    // 先 reload 再广播：监听方读到的快照已经是新的，不会"收到变更却显示旧结果"。
+    notifyDocumentReplaced({ origin: 'workbench' })
+
     return {
       ok: true,
       report,
@@ -624,6 +677,75 @@ export function createStructGenerationClient(options = {}) {
   }
 
   return { previewGeneration, generate }
+}
+
+/* ─────────────────────────── 撤销命令 ─────────────────────────── */
+
+/**
+ * 撤销客户端：发 `POST /api/struct/undo`，成功后让面板与视口同步回退。
+ *
+ * 服务端只保留**一次**"替换模型"的撤销点（边界见 `src/struct-undo.ts`）。
+ * 这里不猜——没有可撤销的操作时服务端回 409 + 结构化错误，原样交给界面。
+ *
+ * @param {{
+ *   fetch?: typeof fetch,
+ *   baseUrl?: string,
+ *   source?: object,          // 撤销后需要 source.reload()
+ *   endpoint?: string,
+ *   notifyDocumentReplaced?: (detail: { origin: 'workbench' | 'fixture' }) => void,
+ * }} [options]
+ */
+export function createStructUndoClient(options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const source = options.source
+  const endpoint = typeof options.endpoint === 'string' ? options.endpoint : GENERATE_ENDPOINTS.undo
+  const notifyDocumentReplaced =
+    typeof options.notifyDocumentReplaced === 'function'
+      ? options.notifyDocumentReplaced
+      : dispatchDocumentReplaced
+
+  /**
+   * 撤销一次"替换模型"。**不抛**：失败折成 `{ ok: false, error }`，
+   * 键盘处理器才能统一交给提示条。
+   *
+   * @returns {Promise<{ ok: true, origin?: string, members?: number }
+   *   | { ok: false, error: { code: string, message: string, field: string } }>}
+   */
+  async function undo() {
+    const posted = await postJson(fetchImpl, `${baseUrl}${endpoint}`, {}, '撤销')
+    if (!posted.ok) return posted
+
+    const payload = posted.payload
+    if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
+      return {
+        ok: false,
+        error: {
+          code: 'undo-rejected',
+          message:
+            typeof payload?.error === 'string' && payload.error !== ''
+              ? payload.error
+              : '撤销被服务端拒绝，但没有给出原因。',
+          field: 'document',
+        },
+      }
+    }
+
+    if (source !== null && typeof source === 'object' && typeof source.reload === 'function') {
+      await source.reload()
+    }
+    // 撤销也是一次"整份文档被换掉"：视口必须重拉 `/api/state`，否则树回到 4 构件、
+    // 画布还停在 105。
+    notifyDocumentReplaced({ origin: typeof payload.origin === 'string' ? payload.origin : 'fixture' })
+
+    return {
+      ok: true,
+      origin: payload.origin,
+      members: typeof payload.members === 'number' ? payload.members : undefined,
+    }
+  }
+
+  return { undo }
 }
 
 /**
@@ -854,12 +976,18 @@ export function createHttpStructWorkbenchSource(options = {}) {
 
   const source = createStructWorkbenchSource({ load, subscribe })
   const withDefinitions = attachDefinitionCommands(source, { baseUrl, fetch: fetchImpl })
-  const generation = createStructGenerationClient({ fetch: fetchImpl, baseUrl, source: withDefinitions })
+  const generation = createStructGenerationClient({
+    fetch: fetchImpl,
+    baseUrl,
+    source: withDefinitions,
+  })
+  const undoer = createStructUndoClient({ fetch: fetchImpl, baseUrl, source: withDefinitions })
   // 用 defineProperties 而不是 `{ ...source }`：源上的 `stale` / `analysisBlocked`
   // 是 getter，展开会把它们求值成一帧快照，之后永远不再更新。
   Object.defineProperties(withDefinitions, {
     previewGeneration: { value: generation.previewGeneration, enumerable: true },
     generate: { value: generation.generate, enumerable: true },
+    undo: { value: undoer.undo, enumerable: true },
   })
   return withDefinitions
 }

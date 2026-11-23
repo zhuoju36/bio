@@ -9,10 +9,11 @@ import type {
 import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
+import type { DocumentOrigin, DocumentSession } from './current-document.ts'
+import { resolveCurrentDocument } from './current-document.ts'
 import { loadProjectDocument } from './document.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
-import { buildWorkspace } from './model.ts'
 
 /**
  * 演示的求解请求/响应：**服务端逻辑**，与 HTTP 分开，便于直接测试。
@@ -92,6 +93,14 @@ export interface SolvedDocument {
 /** 一次求解的完整响应。 */
 export interface SolveResponse {
   readonly workspaceId: string
+  /**
+   * 这次求解用的文档**从哪来**：
+   *  - `'workbench'`：结构工作台当前文档（生成/编辑后的模型）或请求显式提交的文档；
+   *  - `'fixture'`：演示夹具（工作台没有打开当前工作区的文档）。
+   *
+   * 与 `/api/state` 同名字段同口径：两边不一致就意味着"画布与结果不是同一份模型"。
+   */
+  readonly origin: DocumentOrigin
   /** 实际打开的文档描述；界面据此显示文档名与版本。 */
   readonly document: SolvedDocument
   readonly dofs: number
@@ -115,11 +124,29 @@ export interface SolveResponse {
   readonly notes: readonly string[]
 }
 
+/** 求解端点的会话上下文（服务端注入；测试可省略）。 */
+export interface SolveContext {
+  /**
+   * 文档归属登记：让 `/api/solve` 与 `/api/state` 对"当前文档属于哪个工作区"
+   * 达成一致。省略时按"工作台有文档就用它"的简单规则（测试/单进程调用）。
+   */
+  readonly session?: DocumentSession
+}
+
 /** 求解前的输入：文档 + 供界面显示的 IR。 */
 interface ResolvedInput {
   readonly workspaceId: string
   readonly document: ProjectDocument
   readonly analysis: AnalysisModel
+  /** 这份输入是怎么来的（决定响应里的 `origin`）。 */
+  readonly origin: DocumentOrigin
+  /**
+   * 是否从工作区解析而来（决定要不要回写会话归属）。
+   *
+   * 显式提交 `document` 的请求不改会话：那份文档可能与任何工作区都无关，
+   * 把它记成"当前工作区文档"会让 `/api/state` 认错归属。
+   */
+  readonly fromWorkspace: boolean
   readonly migratedFrom?: 1
 }
 
@@ -163,11 +190,18 @@ function casesOf(result: {
 /**
  * 把请求解析成一份可打开的 v2 文档。
  *
- * 两条入口共用同一道版本门：工作区模板与直接提交的原始文档都过
- * {@link loadProjectDocument}，因此"v1 自动升级 / v2 直接打开 / 其它版本报错"
- * 只有一个实现。
+ * 两条入口共用同一道版本门：工作区解析（`resolveCurrentDocument`）与直接提交的
+ * 原始文档都过 {@link loadProjectDocument}，因此"v1 自动升级 / v2 直接打开 /
+ * 其它版本报错"只有一个实现。
+ *
+ * **工作区入口不再直接读夹具**：它走 `/api/state` 同一条解析（工作台文档优先），
+ * 所以"生成之后求解还是旧模型"不会再发生。
  */
-function resolveInput(request: SolveRequest): ResolvedInput {
+function resolveInput(
+  service: StructAnalysisService,
+  request: SolveRequest,
+  session: DocumentSession | undefined,
+): ResolvedInput {
   if (request.document !== undefined) {
     const loaded = loadProjectDocument(request.document)
     // 严格打开 + 派生一次：这份 IR 只用于响应里的结点表与自由度，
@@ -177,16 +211,29 @@ function resolveInput(request: SolveRequest): ResolvedInput {
       workspaceId: request.workspace ?? loaded.document.name,
       document: loaded.document,
       analysis: derived.model,
+      // 调用方显式提交的文档就是"工作台要用的那份文档"：来源按工作台记。
+      origin: 'workbench',
+      fromWorkspace: false,
       ...(loaded.migratedFrom === undefined ? {} : { migratedFrom: loaded.migratedFrom }),
     }
   }
 
-  const workspace = buildWorkspace(request.workspace ?? 'portal-frame', request.sections ?? {})
+  const workspace = request.workspace ?? 'portal-frame'
+  const resolved = resolveCurrentDocument(
+    { structAnalysis: service },
+    workspace,
+    request.sections ?? {},
+    session,
+  )
   return {
-    workspaceId: workspace.info.id,
-    document: workspace.document,
-    analysis: workspace.analysis,
-    ...(workspace.migratedFrom === undefined ? {} : { migratedFrom: workspace.migratedFrom }),
+    workspaceId: resolved.info.id,
+    document: resolved.document,
+    // 派生已经由解析器做了（夹具路径复用 `buildWorkspace` 那一份），
+    // 这里只取 IR 用于响应的结点表与自由度。
+    analysis: resolved.derived.model,
+    origin: resolved.origin,
+    fromWorkspace: true,
+    ...(resolved.migratedFrom === undefined ? {} : { migratedFrom: resolved.migratedFrom }),
   }
 }
 
@@ -199,8 +246,9 @@ function resolveInput(request: SolveRequest): ResolvedInput {
 export async function solveRequest(
   service: StructAnalysisService,
   request: SolveRequest = {},
+  context: SolveContext = {},
 ): Promise<SolveResponse> {
-  const input = resolveInput(request)
+  const input = resolveInput(service, request, context.session)
 
   // 求解入口**不**支持宽松打开：坏文档在这里就该被拒绝，不能"先打开再算"。
   // 但调用方可能显式传了 `mode: 'editable'`（例如复用了编辑端的请求体）；
@@ -216,10 +264,14 @@ export async function solveRequest(
   // 打开的是**文档**：工作台自己派生 IR、算 inputHash、选求解器。
   // 调用方手里的 `input.analysis` 只用于界面显示（结点表 / 自由度），不参与求解。
   service.open(input.document)
+  // 工作区入口打开的文档要回写会话归属：下一次 `/api/state` 才能把工作台里
+  // 这份文档认成"当前工作区的那一份"（否则会退回夹具，画布与结果又分叉）。
+  if (input.fromWorkspace) context.session?.noteOpened(input.document, input.workspaceId)
   const run = await service.run()
 
   return {
     workspaceId: input.workspaceId,
+    origin: input.origin,
     document: {
       formatVersion: input.document.formatVersion,
       guid: input.document.guid,

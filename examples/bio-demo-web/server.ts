@@ -53,9 +53,13 @@ import {
 import { PROFILES, findProfile } from './src/profiles.ts'
 import { solveRequest } from './src/solve.ts'
 import { buildStateResponse } from './src/state.ts'
+import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
+import { generateRequest, previewGenerationRequest } from './src/generate-endpoint.ts'
+import type { GenerateRequestBody } from './src/generate-endpoint.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
+import { undoRequest } from './src/struct-undo.ts'
 import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
 
 
@@ -226,6 +230,15 @@ const structEvents = new StructEventHub()
 const detachStructEvents = capabilities.structAnalysis
   ? bridgeStructEvents(host.ctx, structEvents)
   : () => {}
+
+/**
+ * "工作台里现在是哪份文档、属于哪个工作区、从哪来"的会话登记。
+ *
+ * 每个进程一个：`/api/state` 与 `/api/solve` 靠它把"工作台当前文档"与
+ * "请求的工作区"对上；撤销点也记在这里（见 `src/current-document.ts`）。
+ * 这不是缓存——它只记 guid/工作区/来源与一份撤销用的旧文档，不复制当前模型。
+ */
+const documentSession = new DocumentSession()
 
 /** 进程退出时解除事件订阅（对长时间运行的演示进程是整洁，对测试是防泄漏）。 */
 function shutdown(): void {
@@ -978,10 +991,40 @@ const server = createServer(async (request, response) => {
         json(response, 400, { error: '请求体不是合法 JSON' })
         return
       }
-      const attempt = openRequest(host.ctx.structAnalysis, payload)
+      // 打开会**换掉**工作台里的文档：先留一份旧的，供"替换模型后 Ctrl+Z"恢复
+      // （撤销点的判定在 `DocumentSession.recordOpen` 里：切工作区不留撤销点）。
+      const previous = readWorkbenchDocument(host.ctx)
+      const attempt = openRequest(host.ctx.structAnalysis, payload, {
+        opened: (document) => documentSession.recordOpen(previous, document),
+      })
       // 失败响应已经带 `{ ok: false, error, issues }`，与 solve 的错误风格一致：
       // 错误消息原样透出，不在这里改写成笼统的 500。
       json(response, attempt.ok ? 200 : 400, attempt)
+      return
+    }
+
+    // 撤销"用生成结果替换当前模型"这一步（生成对话框承诺的 Ctrl+Z）。
+    //
+    // 为什么是文档级撤销、边界在哪，见 `src/struct-undo.ts` 文件头：在当前文件
+    // 所有权下改不了工作台的命令栈（`edit()` 不做事务分组、`transaction()`
+    // 不允许嵌套，而生成器自带一个事务）。这里只是 HTTP 帧。
+    //
+    // 409 而不是 400：请求本身合法，只是"此刻没有可撤销的替换"。
+    if (url.pathname === '/api/struct/undo' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），没有可撤销的文档。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const attempt = undoRequest(host.ctx.structAnalysis, documentSession)
+      json(response, attempt.ok ? 200 : 409, attempt)
       return
     }
 
@@ -1058,7 +1101,20 @@ const server = createServer(async (request, response) => {
       const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
       // 响应构造放在 `src/state.ts`：完整文档（`projectDocument`）与显示摘要
       // 各是什么口径、为什么两个都要，注释在那边。这里只负责 HTTP 帧。
-      json(response, 200, buildStateResponse(workspaceId))
+      //
+      // 数据来源是 `src/current-document.ts`：工作台打开了**当前工作区**的文档
+      // 就用它（生成后的 105 构件因此会出现在画布上），否则退回该工作区的夹具。
+      try {
+        json(
+          response,
+          200,
+          buildStateResponse(workspaceId, {}, { workbench: host.ctx, session: documentSession }),
+        )
+      } catch (error) {
+        // 未知工作区是**请求**问题（400）；其余（工作台文档无法派生等）是 500。
+        const status = error instanceof UnknownWorkspaceError ? 400 : 500
+        json(response, status, { error: error instanceof Error ? error.message : String(error) })
+      }
       return
     }
 
@@ -1094,12 +1150,18 @@ const server = createServer(async (request, response) => {
         // 调用方误以为宽打开生效了。未知值直接不传，不猜。
         const mode =
           payload.mode === 'editable' || payload.mode === 'strict' ? payload.mode : undefined
-        const solved = await solveRequest(host.ctx.structAnalysis, {
-          ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
-          ...(payload.sections === undefined ? {} : { sections: payload.sections }),
-          ...(payload.document === undefined ? {} : { document: payload.document }),
-          ...(mode === undefined ? {} : { mode }),
-        })
+        const solved = await solveRequest(
+          host.ctx.structAnalysis,
+          {
+            ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
+            ...(payload.sections === undefined ? {} : { sections: payload.sections }),
+            ...(payload.document === undefined ? {} : { document: payload.document }),
+            ...(mode === undefined ? {} : { mode }),
+          },
+          // 与 `/api/state` 共用同一份归属登记：求解读的文档必须就是画布/面板
+          // 正在显示的那份，否则"生成后求解还是旧模型"会从另一条路回来。
+          { session: documentSession },
+        )
         json(response, 200, solved)
       } catch (error) {
         // 文档不自洽 / 选不出求解器 / 求解器报错都是**可操作**的失败，

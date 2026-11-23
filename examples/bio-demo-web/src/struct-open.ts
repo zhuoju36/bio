@@ -91,6 +91,22 @@ export interface OpenFailure {
 
 export type OpenAttempt = OpenSuccess | OpenFailure
 
+/**
+ * 打开成功的**旁路观察者**。
+ *
+ * 服务端要拿"已经过版本门、真正交给工作台的那份文档"做两件事：登记工作区归属、
+ * 记一个撤销点（见 `current-document.ts` 的 `DocumentSession`）。让它把文档再读
+ * 一遍（`document()` 是深副本）既浪费又容易读到"打开之后又被换掉"的版本，所以
+ * 在 `open` 成功的那一刻交出去。
+ *
+ * 观察者**不参与打开判定**：它抛错不影响已经成功的打开（只记日志），否则一次
+ * 记账失败会让用户看到"文档打不开"——而实际上文档已经打开了。
+ */
+export interface OpenObserver {
+  /** 打开成功后调用，参数是 `POST /api/struct/open` 实际交给工作台的文档。 */
+  readonly opened?: (document: ProjectDocument) => void
+}
+
 /** 任意异常 → 可显示的一行文本（`String` 对畸形对象可能抛）。 */
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -149,6 +165,7 @@ function collectDecisionIssues(raw: unknown): readonly DocumentIssue[] {
 export function openRequest(
   service: StructAnalysisService,
   request: OpenRequestBody,
+  observer: OpenObserver = {},
 ): OpenAttempt {
   const mode = parseMode(request.mode)
   if (mode === undefined) {
@@ -195,6 +212,16 @@ export function openRequest(
       ok: false,
       error: messageOf(error),
       issues: serializeDocumentIssues(collectDecisionIssues(loaded)),
+    }
+  }
+
+  // 打开已经成功：把实际交给工作台的文档交给旁路观察者（归属/撤销点记账）。
+  // 记账失败不能反过来否定一次成功的打开——文档已经在工作台里了。
+  if (observer.opened !== undefined) {
+    try {
+      observer.opened(loaded)
+    } catch (error) {
+      console.error('[bio-demo] 打开文档后的会话记账失败', error)
     }
   }
 

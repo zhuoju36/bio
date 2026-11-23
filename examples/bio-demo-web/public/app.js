@@ -166,6 +166,40 @@ async function assemble() {
     // facade 的契约是「插件只依赖这些」；structWorkbench 是宿主对它的显式扩展。
     api.structWorkbench = structWorkbench
 
+    // ── Ctrl+Z：撤销"用生成结果替换当前模型"这一步 ──────────────────
+    //
+    // 生成对话框承诺了 Ctrl+Z。工作台 `open()` 是换文档（命令栈从零开始），
+    // 所以撤销由服务端以**文档级单步撤销**实现（边界见 src/struct-undo.ts）：
+    // 撤销成功后桥接层会广播 `bio:document-replaced`，视口与面板一起回退。
+    //
+    // 只在焦点不在输入控件时接管：生成对话框里的 Ctrl+Z 必须留给输入框
+    // （用户想撤的是刚改的跨度，不是整份模型）。
+    window.addEventListener('keydown', (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+      if (typeof event.key !== 'string' || event.key.toLowerCase() !== 'z') return
+      const target = event.target
+      if (target instanceof HTMLElement) {
+        const tag = target.tagName
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return
+        }
+      }
+      if (typeof structWorkbench.undo !== 'function') return
+      event.preventDefault()
+      structWorkbench.undo().then(
+        (result) => {
+          if (result?.ok === true) {
+            const count = typeof result.members === 'number' ? `（${result.members} 个构件）` : ''
+            api.notify(`已撤销：回到生成前的模型${count}`, 'info')
+          } else if (typeof result?.error?.message === 'string' && result.error.message !== '') {
+            // "没有可撤销的操作"等也要让用户看见：不响应与失败是两件事。
+            api.notify(result.error.message, 'info')
+          }
+        },
+        (error) => api.notify(`撤销失败：${error.message}`, 'error'),
+      )
+    })
+
     // 结构 profile 下**状态栏由工作台状态主导**（见 selectStatusText 的注释）。
     // 插件仍可以通过 api.setStatus 反馈过程（"正在求解…"），但不能盖掉"只能编辑"。
     let workbenchStatusText = ''

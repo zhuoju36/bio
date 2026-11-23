@@ -67,6 +67,14 @@ export const store = {
    */
   document: null,
   documentError: null,
+  /**
+   * `/api/state` 与 `/api/solve` 告诉我们的**文档来源**：`'workbench'` = 工作台
+   * 当前文档（生成/编辑后的真实模型），`'fixture'` = 演示夹具。
+   *
+   * 只做诊断/调试用，不参与计算——真值仍以服务端响应为准。留着它是因为
+   * "画布与面板不是同一份文档"这类问题靠状态栏看不出来，得能一眼看到来源。
+   */
+  documentOrigin: null,
   /** 每次读文档自增；旧响应回来时据此丢弃，避免切工作区串数据。 */
   documentToken: 0,
   /** 每个工作区各自记住截面覆写：`{ [workspaceId]: { [memberId]: section } }` */
@@ -104,6 +112,7 @@ export const store = {
     this.workspace = null
     this.document = null
     this.documentError = null
+    this.documentOrigin = null
     this.documentToken += 1
     this.selection = null
     this.solution = null
@@ -116,6 +125,9 @@ export const store = {
     if (!response.ok) throw new Error('读取模型失败')
     this.geometry = await response.json()
     this.workspace = this.geometry.workspace
+    // 几何来源（工作台当前文档 / 夹具）：与 `/api/solve` 同名字段同口径。
+    this.documentOrigin =
+      typeof this.geometry.origin === 'string' ? this.geometry.origin : null
     this.emit()
 
     await this.solve()
@@ -344,4 +356,57 @@ export const store = {
     }
     return { millimetres: max * 1000, nodeId }
   },
+}
+
+/* ──────────────── 工作台整份替换文档 → 视口重拉 ──────────────── */
+
+/**
+ * 事件名：宿主在"生成成功 / 撤销成功"后广播（见 `public/struct-workbench-bridge.js`）。
+ *
+ * 为什么视口需要它：3D 几何来自 `/api/state`，与工作台面板的 SSE 是两条通道。
+ * 生成后服务端已经把工作台文档换成新模型（树/表立刻变），但视口不会自己知道，
+ * 于是出现"树 105 构件、画布还是旧门式刚架"。这条事件是**事件驱动**的通知，
+ * **不新增轮询**：生成/撤销各只发生一次。
+ */
+export const DOCUMENT_REPLACED_EVENT = 'bio:document-replaced'
+
+/**
+ * 串行重载链：两次替换事件挨得很近时，后一次不能与前一次并发抢同一份状态。
+ *
+ * 这里只负责"排队"，不负责去重——去重由 `workspaceId` 是否变化决定（见下）。
+ */
+let reloadChain = Promise.resolve()
+
+/**
+ * 文档被整份替换后，重新打开当前工作区：重拉 `/api/state` + 重新求解。
+ *
+ * 为什么是 `openWorkspace` 而不是只 `refreshDocument()`：`refreshDocument()`
+ * 只读工作台快照（树/表的文档），**不重拉几何**，也不重新求解；画布需要的正是
+ * `/api/state` 的结点/构件与 `/api/solve` 的新结果。
+ *
+ * @returns {Promise<boolean>} 是否真的重载了（工作区在这期间被切走时为 false）
+ */
+export function reloadAfterDocumentReplaced() {
+  const workspaceId = store.workspaceId
+  if (typeof workspaceId !== 'string' || workspaceId === '') return Promise.resolve(false)
+  const run = reloadChain.then(async () => {
+    // 排队期间用户可能已经切走工作区：此时不能再把视口拉回旧工作区。
+    if (store.workspaceId !== workspaceId) return false
+    await store.openWorkspace(workspaceId)
+    return true
+  })
+  reloadChain = run.then(
+    () => {},
+    () => {},
+  )
+  return run
+}
+
+// 浏览器里才挂监听：Node 测试（`node --test`）直接 import 本模块时没有 window。
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener(DOCUMENT_REPLACED_EVENT, () => {
+    reloadAfterDocumentReplaced().catch((error) => {
+      console.error('[bio-demo] 文档替换后刷新视口失败', error)
+    })
+  })
 }
