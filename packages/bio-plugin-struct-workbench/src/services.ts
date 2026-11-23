@@ -8,6 +8,7 @@ import type {
   CombinationGeneratorSpec,
   DocumentIssue,
   DocumentValidationReport,
+  ElementLocalEndForces,
   LibraryRegistry,
   MetricRegistry,
   ProjectDocument,
@@ -500,6 +501,130 @@ export interface AnalysisRun {
   readonly warnings?: readonly string[]
 }
 
+/** 施工阶段的一次求解选项（ADR-0022 §五 / §七，T2）。 */
+export interface RunStagedOptions {
+  /**
+   * 显式指定求解器（对拍时用作基准）。
+   *
+   * 与 {@link RunOptions.solverId} 同一语义：给了就**只认它**，它算不了阶段子模型
+   * 时显式失败，不会退回别的候选。**整次阶段运行共用一个求解器**——
+   * 逐阶段换求解器会让"第 k 阶段的增量在谁的刚度上解出来的"不可判定。
+   */
+  readonly solverId?: string
+}
+
+/**
+ * 一个阶段的**某类量**（累计 / 增量共用一个形状）。
+ *
+ * 数组都按**完整模型的扁平自由度布局**给出（`displacements[nodeIndex * dofs + k]`），
+ * 尚未激活的结点分量为 0——这样"同一根柱在第 1/2/3 阶段的位移"可以按 id
+ * 直接比较，不必维护逐阶段的重编号映射（ADR-0022 §二③）。
+ *
+ * **缺省 ≠ 零**：求解器没有导出该量时字段缺省，而不是补一组 0。
+ */
+export interface StagedStageQuantities {
+  /**
+   * 位移（m / rad，随自由度）。
+   *
+   * `cumulative` 是阶段末的**总量**（含前序阶段、含新结点的刚体延伸）；
+   * `incremental` 是相对**阶段开始构形**的增量——对新结点而言它是"安装之后
+   * 的变形"，不含刚体延伸。
+   */
+  readonly displacements: Float64Array
+  /** 支座反力（N / N·m）；求解器没导出时缺省。 */
+  readonly reactions?: Float64Array
+  /**
+   * 逐单元端力表（`bases` 逐单元口径，与 `CaseResult.localEndForces` 同形状）。
+   *
+   * `incremental` 就是本阶段子模型求解给出的端力（它天然等于 `K_e·Δu − f_eq`）；
+   * `cumulative` 是按单元 id 把各阶段增量**累加**后的总量。新单元只有本阶段起
+   * 才有端力（前序阶段对它是 0）。
+   *
+   * 求解器没导出端力、或端力表没覆盖本阶段全部活动单元时缺省——
+   * "没算"不能写成"内力为零"。
+   */
+  readonly endForces?: ElementLocalEndForces
+}
+
+/**
+ * 一个施工阶段的求解结果（ADR-0022 §五 / §七，T2）。
+ *
+ * ## 物理语义（ADR-0022 §三）
+ *
+ * 第 k 阶段的增量方程是 `K(E_k)·Δu_k = ΔF_k`（`E_k` = 累计活动集），
+ * 本阶段子模型**独立求解**得到的就是 `Δu_k` 与增量端力；编排层负责：
+ *
+ *  - 把子模型位移按全局结点 id 散射到完整模型布局；
+ *  - 给新激活结点补上**刚体延伸**（安装构形），得到 `cumulative.displacements`；
+ *  - 把增量端力、反力按 id 累加到前序阶段。
+ *
+ * 因此"新构件出生无应力"由构造保证：新单元在子模型里从参考构形（无初始应力）
+ * 开始，而它的安装位移 `u_act` 恰好是刚体延伸（对单元而言是刚体运动、不产生应变）。
+ */
+export interface StagedStageResult {
+  /** 文档层阶段 id（只做身份，不进阶段哈希）。 */
+  readonly stageId: number
+  /** 阶段名（= 阶段子 IR 的增量工况名，进阶段哈希）。 */
+  readonly name: string
+  /** 该阶段**子 IR** 的 `hashAnalysisModel`——结果溯源用。 */
+  readonly inputHash: string
+  /** 本阶段新增激活的构件 id（文档 id）。 */
+  readonly members: readonly number[]
+  /** 本阶段新增激活的单元 id（与完整模型同一套编号）。 */
+  readonly elements: readonly number[]
+  /**
+   * 本阶段子模型的原始求解结果（`cases` 以阶段名为键）。
+   *
+   * ⚠️ **纯激活阶段**（本阶段没有任何荷载）的增量恒为零。为了让端力/反力有
+   * 正确的逐单元元组长度，编排层用一条**空增量工况**求解该阶段子模型；
+   * 此时 `result.provenance.inputHash` 是那条空工况模型的哈希，而
+   * {@link inputHash} 仍是不含空工况的阶段子 IR 哈希（零荷载，两者语义等价）。
+   */
+  readonly result: SolveResult
+  /** 累计量（阶段末，含前序阶段）。 */
+  readonly cumulative: StagedStageQuantities
+  /** 本阶段增量（不含前序）。 */
+  readonly incremental: StagedStageQuantities
+  /** 本阶段的非致命提示（例如求解器没导出端力/反力）。 */
+  readonly warnings: readonly string[]
+}
+
+/**
+ * 一次**阶段化**求解的完整记录（ADR-0022 §五"结果缓存"）。
+ *
+ * 与 {@link AnalysisRun} 是**两个缓存槽**：
+ *
+ *  - `AnalysisRun` 绑定 `hashAnalysisModel(完整模型)`（一次性分析）；
+ *  - `StagedAnalysisRun` 绑定 `hashStagedAnalysis(阶段子模型序列)`（逐阶段分析）。
+ *
+ * 两种运行模式**不能互相顶替**：同一份文档先算一次性、再算阶段化，各自的结果
+ * 必须留在自己的槽里；否则"我明明算了阶段"会拿到一次性结果（反之亦然），
+ * 那是数字对但题不对的最危险情形。
+ */
+export interface StagedAnalysisRun {
+  /** 实际使用的求解器 id（整次运行共用一个）。 */
+  readonly solverId: string
+  /**
+   * `hashStagedAnalysis(阶段子模型)`：阶段结果的输入哈希。
+   *
+   * 它覆盖**有序**阶段序列（阶段顺序 / 激活集合 / 阶段荷载 / 阶段名），
+   * 不覆盖阶段 id。与 `hashAnalysisModel(完整模型)` 不同槽。
+   */
+  readonly inputHash: string
+  /** 完整模型的每结点自由度数（结果数组按它归到平动/转动）。 */
+  readonly dofs: number
+  /** 派生规则指纹（规则变了但 IR 未变时，仍能看出结果来自哪套规则）。 */
+  readonly derivedFingerprint: string
+  /** 按施工顺序排列的阶段结果。 */
+  readonly stages: readonly StagedStageResult[]
+  /** 本次运行耗时（毫秒；含检查/派生/校验/逐阶段求解/累加）。 */
+  readonly elapsedMs: number
+  /** 求解完成的时刻（ISO-8601）。 */
+  readonly ranAt: string
+  /** 所有阶段的非致命提示的汇总（缺省 = 没有提示，不是空数组）。 */
+  readonly warnings?: readonly string[]
+}
+
 /**
  * `ctx.structAnalysis` 的服务面——**编排，不含 UI**。
  *
@@ -711,6 +836,68 @@ export interface StructAnalysisService {
    *   就无法证明那份结果还对应当前模型。
    */
   readonly stale: boolean
+
+  /**
+   * **逐阶段**求解（ADR-0022 §三 / §五，T2）：线性施工阶段的增量重解。
+   *
+   * 与 {@link run} **并列**，且不改变 `run()` 的任何语义：
+   *
+   *  - `run()` 解的是完整模型（使用阶段、一次性加载）；
+   *  - `runStaged()` 解派生出的**阶段子模型序列**（`DerivationResult.stages`），
+   *    每阶段一次线性解，再在编排层把增量累加成阶段末的总量。
+   *
+   * ## 算法（为什么这样能保证"新构件出生无应力"）
+   *
+   * 第 k 阶段子模型包含**全部已激活单元**（刚度必须全量），其增量工况只施加
+   * 本阶段的新增荷载（含本阶段新增构件的自重 `gravityElements`）。因此求解
+   * `K(E_k)·v_k = ΔF_k` 得到的 `v_k` 就是**增量位移 `Δu_k`**：
+   *
+   *  - 对已建结点：`u_k = u_{k-1} + v_k`（安装前已有位移保留）；
+   *  - 对新结点：`u_k = a_k + v_k`，其中 `a_k` 是上一阶段末构形经**刚体延伸**
+   *    得到的安装位移（接点平动 + 接点转角 × 杆件偏移），所以新单元在安装时刻
+   *    无应变——子模型从参考构形开始解，而 `a_k` 对它恰好是刚体运动；
+   *  - 新单元端力 = `K_e·v_k`（`f_eq` 已由子模型自己扣掉），即 `Δf_{e,k}`；
+   *    旧单元端力累加：`f_{e,k} = f_{e,k-1} + Δf_{e,k}`。
+   *
+   * 静定结构下最终结果必须与一次性完全一致（算例 A），超静定下必须**不同**
+   * 且等于逐阶段增量解（算例 B）——这正是 ADR §八 的判据。
+   *
+   * ## 不支持的东西一律显式失败
+   *
+   *  - 非线性 / P-Δ / 弧长 / 模态 / 时程 / 反应谱 / 屈曲 + 阶段：派生期就拒绝
+   *    （v1 只做线性阶段化，ADR-0022 §六）；`runStaged()` 不降级成线性静力；
+   *  - 板/墙（壳）必须第 1 阶段激活、支座必须在第 1 阶段生效、不许拆除 / 体系转换 /
+   *    龄期：全部由 T1 的校验与派生显式拒绝（文档层 error），本方法不另作判断；
+   *  - 文档没有 `documentStages`：显式失败（"没有阶段的阶段化运行"没有语义）。
+   *
+   * ## 结果缓存：与一次性结果**分开**
+   *
+   * `inputHash` 是 `hashStagedAnalysis(stages)`；结果只写阶段槽
+   * （{@link stagedResult}），不碰 {@link result}。两种运行模式互相不能顶替。
+   *
+   * `runChecks()` 对阶段结果一律 `skipped` + 原因（施工阶段内力不喂使用阶段验算，
+   * ADR-0022 §五）：要验算请先 `run()` 做一次性分析。
+   *
+   * @throws 未打开文档、已有一次计算在跑、文档有 error、派生失败、IR 不自洽、
+   *         没有施工阶段、阶段子模型不可解、或求解器返回缺字段。
+   */
+  runStaged?(options?: RunStagedOptions): Promise<StagedAnalysisRun>
+
+  /**
+   * 最近一次**成功的阶段化**结果；与当前文档的阶段哈希不一致时返回 `undefined`。
+   *
+   * 与 {@link result} 同一立场：不返回过期结果；`analysisBlocked()` 或文档没有
+   * 施工阶段时返回 `undefined`（查询不抛异常）。
+   */
+  stagedResult?(): StagedAnalysisRun | undefined
+
+  /**
+   * 阶段化结果是否已过期（与 {@link AnalysisRun} 的 `stale` 同义，但用阶段哈希判定）。
+   *
+   * 从未做过阶段化运行 / 文档没有阶段 / `analysisBlocked()` 时为 `false`
+   * （没有"旧阶段结果"这回事，`stagedResult()` 已返回 `undefined` 表达"没有"）。
+   */
+  readonly stagedStale?: boolean
 
   /**
    * 已登记的验算规格（按注册顺序，即计算书章节顺序）。

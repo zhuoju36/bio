@@ -38,6 +38,8 @@ import type {
   PlasticHingeProposalsOptions,
   RunChecksOptions,
   RunOptions,
+  RunStagedOptions,
+  StagedAnalysisRun,
   StructAnalysisService,
   StructChecksService,
   StructCombinationGeneratorsService,
@@ -411,8 +413,20 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.run(options)
   }
 
+  runStaged(options?: RunStagedOptions): Promise<StagedAnalysisRun> {
+    return this.impl.runStaged(options)
+  }
+
   result(): AnalysisRun | undefined {
     return this.impl.result()
+  }
+
+  stagedResult(): StagedAnalysisRun | undefined {
+    return this.impl.stagedResult()
+  }
+
+  get stagedStale(): boolean {
+    return this.impl.stagedStale
   }
 
   get stale(): boolean {
