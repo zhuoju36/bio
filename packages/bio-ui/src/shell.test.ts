@@ -1410,8 +1410,9 @@ test('结构：画布 / 底栏 / AI 条在中列内，状态栏在通宽宿主�
   assert.equal(centerChildren[2]!.classList.contains('bio-slot-bottom'), true)
   assert.equal(centerChildren[3]!.classList.contains('bio-slot-ai'), true)
 
-  // 底栏：外壳不再画第二层标签（面板自己的四标签在面板里）
+  // 底栏：外壳不再画第二层标签（面板自己的四标签在面板里），也不建不可见的标签按钮
   assert.equal(byClass(slotRoot(root, 'bottom'), 'bio-slot-head').length, 0)
+  assert.equal(byClass(slotRoot(root, 'bottom'), 'bio-tab').length, 0)
 })
 
 test('列：左/右列折叠 → 整列宽度 0、display:none；展开后恢复', () => {

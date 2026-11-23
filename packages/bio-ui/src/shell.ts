@@ -1000,6 +1000,13 @@ export function createShell(options: ShellOptions): Shell {
       slot.header.style.display = 'none'
       return
     }
+    // 底栏外壳标题行不挂进 DOM（面板自带四标签），所以也不为它建不可见的
+    // 标签按钮；槽位仍可折叠（F10 / 状态栏开关），面板的 flash() 退化为无操作。
+    if (slot.id === 'bottom') {
+      slot.tabs.textContent = ''
+      slot.tabButtons.clear()
+      return
+    }
     slot.tabs.textContent = ''
     slot.tabButtons.clear()
     for (const panel of slot.panels) {
