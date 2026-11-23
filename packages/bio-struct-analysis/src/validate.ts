@@ -1,5 +1,6 @@
 import {
   ANALYSIS_TYPES,
+  MAX_MODAL_COUNT,
   SPECTRUM_METHODS,
   isCaseType,
   isNotImplementedCaseType,
@@ -1082,11 +1083,17 @@ function checkNumModes(
   add: AddIssue,
 ): void {
   if (numModes === undefined) return
-  if (typeof numModes !== 'number' || !Number.isInteger(numModes) || numModes < 1) {
+  if (
+    typeof numModes !== 'number' ||
+    !Number.isInteger(numModes) ||
+    numModes < 1 ||
+    numModes > MAX_MODAL_COUNT
+  ) {
     add(
       'analysis-options-num-modes-invalid',
-      `analysisOptions.numModes 必须是 ≥ 1 的整数（实际 ${describeValue(numModes)}）：` +
-        '它是要提取的模态数，0 / 负数 / 小数 / NaN 都无法求解。',
+      `analysisOptions.numModes 必须是 1–${MAX_MODAL_COUNT} 的整数（实际 ${describeValue(numModes)}）：` +
+        '它是要提取的模态数，0 / 负数 / 小数 / NaN 无法求解；' +
+        `超过 ${MAX_MODAL_COUNT} 阶会让一次求解变成几分钟 / 几 GB，工程上没有意义。`,
       'analysisOptions',
     )
     return

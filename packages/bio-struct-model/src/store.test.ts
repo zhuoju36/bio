@@ -1022,14 +1022,14 @@ test('往返：改样式后重新派生，工况展开出的 IR 荷载随之变�
   const store = createStore()
   const patternId = store.addPattern(newPattern())
   store.addCase(newCase('恒载', ['恒载样式']))
-  const before = store.derive().model.loadCases?.[0]?.elementLoads?.[0]?.components?.[2]
+  const before = store.derive().model.cases?.[0]?.elementLoads?.[0]?.components?.[2]
   assert.equal(before, -30_000)
 
   store.updatePattern(patternId, {
     ...newPattern(),
     loads: [{ kind: 'line', member: 3, direction: 'local-z', q: -60_000 }],
   })
-  const after = store.derive().model.loadCases?.[0]?.elementLoads?.[0]?.components?.[2]
+  const after = store.derive().model.cases?.[0]?.elementLoads?.[0]?.components?.[2]
   assert.equal(after, -60_000, '改样式必须改变引用它的工况派生结果')
 })
 

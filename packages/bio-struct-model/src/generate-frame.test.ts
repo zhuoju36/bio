@@ -341,7 +341,7 @@ test('生成楼板 + 恒载：同时建静力工况（1.0 × 样式）与基本�
   // 派生必须能吃下这条工况（结果按工况名索引，重名会在派生阶段失败）。
   const derived = store.derive()
   assert.deepEqual(
-    derived.model.loadCases?.map((item) => item.name),
+    derived.model.cases?.map((item) => item.name),
     ['恒载'],
   )
   assert.deepEqual(
