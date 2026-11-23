@@ -674,9 +674,15 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
   if (action === 'update') {
     const parsed = readCaseDefinition(payload['loadCase'])
     if (!parsed.ok) return parsed
+    // 整体替换必须**保留**请求体没覆盖的字段：工况还可能有 `timeSeries`
+    // （时程荷载）。只写 name/patterns 会把时程荷载静默抹掉——用户只是改了工况名，
+    // 却丢掉整条时程曲线。updatePattern 同理（样式的字段都在表单里，无需保留）。
+    const existingCase = current.document.loadCases.find((candidate) => candidate.id === caseId)
+    const preserved =
+      existingCase?.timeSeries === undefined ? {} : { timeSeries: existingCase.timeSeries }
     try {
       service.edit((store) => {
-        store.updateCase(caseId, parsed.definition)
+        store.updateCase(caseId, { ...parsed.definition, ...preserved })
       })
     } catch (error) {
       const message = messageOf(error)

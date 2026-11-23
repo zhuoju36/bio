@@ -592,3 +592,25 @@ test('组合：新建 / 修改 / 删除都走 edit()，种类非法时带字段�
   assert.deepEqual(removed, { ok: true, action: 'remove', combinationId: 12 })
   assert.equal(service.store.getCombination(12), undefined)
 })
+
+test('改工况：请求体没带的时程荷载必须保留（不静默抹掉）', () => {
+  const service = createService()
+  // 先给工况 10 加一条时程荷载（时程分析才用；改工况名不应该丢它）。
+  service.store.updateCase(10, {
+    name: '恒载',
+    patterns: [{ patternId: 10, factor: 1 }],
+    timeSeries: [{ node: 1, dof: 2, kind: 'const', a: -1_000 }],
+  })
+  assert.equal(service.store.getCase(10)?.timeSeries?.length, 1)
+
+  const updated = caseRequest(service, {
+    action: 'update',
+    caseId: 10,
+    loadCase: { name: '恒载（改名）', patterns: [{ patternId: 10, factor: 1 }] },
+  })
+  assert.equal(updated.ok, true)
+  assert.equal(service.store.getCase(10)?.name, '恒载（改名）')
+  assert.deepEqual(service.store.getCase(10)?.timeSeries, [
+    { node: 1, dof: 2, kind: 'const', a: -1_000 },
+  ])
+})

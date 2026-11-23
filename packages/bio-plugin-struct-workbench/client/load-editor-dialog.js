@@ -483,7 +483,6 @@ export function openLoadEditorDialog(api, options = {}) {
   }
 
   const confirm = resolveConfirm(options.confirm)
-  const displayMode = typeof options.displayMode === 'function' ? options.displayMode : undefined
   const initialPatternId =
     options.initial?.patternId ??
     (Array.isArray(document_.patterns) ? document_.patterns[0]?.id : undefined) ??
@@ -835,11 +834,10 @@ export function openLoadEditorDialog(api, options = {}) {
     renderPatterns()
     draft.patternId = savedPatternId
     styleSelect.value = String(savedPatternId)
-    const mode = displayMode?.()
-    const hint =
-      mode === 'wire' || mode === undefined
-        ? '荷载已施加（切实体显示可看到箭头；画布为点线显示时按 M 切换）'
-        : '荷载已施加'
+    // 本仓库视口的荷载箭头只受「显示荷载」开关控制，点线/实体两种模式都画
+    // （viewport.js::rebuildLoads 不按 displayMode 分支），所以这里不再说
+    // "切实体才看得到"。
+    const hint = '荷载已施加（若画布看不到箭头，请确认「显示荷载」开关已打开）'
     statusLine.textContent = hint
     api.setStatus?.(hint)
     refresh()

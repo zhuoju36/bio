@@ -262,8 +262,9 @@ function registerApplyLoadCommand(api, source, disposers) {
         id: 'struct.load.apply',
         title: '施加荷载',
         tab: 'load',
-        group: '荷载',
-        order: 5,
+        // 与骨架占位（group「施加」/ order 20）同位：合并时删掉占位后按钮不会换位置。
+        group: '施加',
+        order: 20,
         icon,
         enabled: () => canApply,
         disabledReason: () => missingReason,
