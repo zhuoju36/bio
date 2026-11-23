@@ -406,8 +406,6 @@ export function applySolutionPayload(payload) {
     store.caseName = names[0] ?? null
   }
   const provenance = isRecord(payload.provenance) ? payload.provenance : {}
-  const solverId = typeof provenance.solverId === 'string' ? provenance.solverId : '求解器'
-  const version = typeof provenance.solverVersion === 'string' ? ` ${provenance.solverVersion}` : ''
   const elapsed = typeof payload.elapsedMs === 'number' && Number.isFinite(payload.elapsedMs)
     ? Math.round(payload.elapsedMs)
     : undefined
@@ -417,10 +415,10 @@ export function applySolutionPayload(payload) {
       : typeof provenance.inputHash === 'string' && provenance.inputHash !== ''
         ? provenance.inputHash
         : undefined
-  store.setStatus(
-    `${solverId}${version} · ${elapsed === undefined ? '—' : String(elapsed)} ms · ` +
-      `输入哈希 ${hash ?? '—'}`,
-  )
+  // 与功能区「求解」命令的文案一致：`求解 N ms · 输入哈希 hash`。
+  // 两处若各写一套，状态栏就会在命令结果与视口结果之间来回跳字；
+  // 求解器 id/版本由结果面板承担（这里放不下也不该抢）。
+  store.setStatus(`求解 ${elapsed === undefined ? '—' : String(elapsed)} ms · 输入哈希 ${hash ?? '—'}`)
   store.emit()
   return true
 }

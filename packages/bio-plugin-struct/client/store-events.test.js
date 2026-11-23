@@ -40,13 +40,13 @@ function solutionPayload(overrides = {}) {
   }
 }
 
-test('applySolutionPayload：落地结果、切默认工况、状态栏报求解器/耗时/哈希', () => {
+test('applySolutionPayload：落地结果、切默认工况、状态栏报「求解 N ms · 输入哈希」', () => {
   resetStore()
   const payload = solutionPayload()
   assert.equal(applySolutionPayload(payload), true)
   assert.equal(store.solution, payload)
   assert.equal(store.caseName, '恒载')
-  assert.match(store.status, /femrs 0\.1\.0 · 12 ms · 输入哈希 hash-abc/)
+  assert.match(store.status, /^求解 12 ms · 输入哈希 hash-abc$/)
 
   // 已有工况仍在结果里：不要换。
   store.caseName = '风载'
@@ -80,7 +80,7 @@ test('applySolutionPayload：缺 provenance / 缺 elapsedMs 时用破折号而�
     applySolutionPayload({ cases: [{ name: 'A' }] }),
     true,
   )
-  assert.match(store.status, /求解器 · — ms · 输入哈希 —/)
+  assert.match(store.status, /^求解 — ms · 输入哈希 —$/)
 })
 
 test('applyStageInactiveMembers：只接收有限数字 id；畸形输入清空幽灵', () => {
