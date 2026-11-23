@@ -1,0 +1,327 @@
+/**
+ * 显示模式契约与偏好持久化的单元测试（node --test，无 DOM、无 three）。
+ *
+ * 这里钉住两件事：
+ *
+ *  1. **决策点**：`wire` 路径一次也不碰实体 builder（用计数替身断言
+ *     `buildMemberMesh` 的调用次数为 0）——这是"默认视图能打开 10 万构件"
+ *     的前提，不能只靠读代码保证；
+ *  2. **默认值与持久化**：默认 `wire`、荷载/标签/支座默认关、网格默认开；
+ *     坏 JSON / 坏字段 / 抛错的 storage 都回落默认值而不是把界面弄崩。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import {
+  DEFAULT_DISPLAY_MODE,
+  DISPLAY_MODES,
+  DISPLAY_MODE_LABELS,
+  buildModelDisplay,
+  displayPath,
+  isDisplayMode,
+} from './display.js'
+import {
+  DEFAULT_DISPLAY_SETTINGS,
+  DISPLAY_STORAGE_KEY,
+  createDisplayPersistence,
+  normalizeDisplaySettings,
+} from './persist.js'
+import { store } from './store.js'
+
+const MEMBERS = [
+  { id: 1, from: [0, 0, 0], to: [0, 0, 3], kindName: 'column' },
+  { id: 2, from: [0, 0, 3], to: [4, 0, 3], kindName: 'beam' },
+]
+const PLATE = {
+  kind: 'plate',
+  member: { id: 9 },
+  corners: [
+    [0, 0, 3],
+    [4, 0, 3],
+    [4, 3, 3],
+    [0, 3, 3],
+  ],
+  thickness: 0.15,
+}
+const NODES = [
+  { id: 1, coords: [0, 0, 0] },
+  { id: 2, coords: [0, 0, 3] },
+]
+
+/** 计数替身：只回答"被调了几次、收到了什么"，不建任何对象。 */
+function createCountingBuilders() {
+  const calls = {
+    solidMember: 0,
+    solidPlate: 0,
+    markInactive: 0,
+    wireMembers: 0,
+    wireNodes: 0,
+    wirePlates: 0,
+  }
+  const received = { wireMembers: null, wireNodes: null, wirePlates: null }
+  return {
+    calls,
+    received,
+    builders: {
+      solidMember(visual) {
+        calls.solidMember += 1
+        return { kind: 'solid-member', id: visual.member.id }
+      },
+      solidPlate(visual) {
+        calls.solidPlate += 1
+        return { kind: 'solid-plate', id: visual.member.id }
+      },
+      markInactive() {
+        calls.markInactive += 1
+      },
+      wireMembers(members, options) {
+        calls.wireMembers += 1
+        received.wireMembers = { members, options }
+        return { kind: 'wire-members', count: members.length }
+      },
+      wireNodes(nodes, options) {
+        calls.wireNodes += 1
+        received.wireNodes = { nodes, options }
+        return { kind: 'wire-nodes', count: nodes.length }
+      },
+      wirePlates(plates, options) {
+        calls.wirePlates += 1
+        received.wirePlates = { plates, options }
+        return { kind: 'wire-plates', count: plates.length }
+      },
+    },
+  }
+}
+
+test('isDisplayMode / displayPath：只有 solid 走实体，其余一律按默认点线', () => {
+  assert.deepEqual([...DISPLAY_MODES], ['wire', 'solid'])
+  assert.equal(DEFAULT_DISPLAY_MODE, 'wire')
+  assert.equal(DISPLAY_MODE_LABELS.wire, '点线')
+  assert.equal(isDisplayMode('wire'), true)
+  assert.equal(isDisplayMode('solid'), true)
+  for (const bad of ['', 'WIRE', null, undefined, 0, {}, 'shaded']) {
+    assert.equal(isDisplayMode(bad), false)
+    assert.equal(displayPath(bad), 'wire', '坏值不能把 10 万构件拖去建实体')
+  }
+  assert.equal(displayPath('solid'), 'solid')
+})
+
+test('buildModelDisplay(wire)：只调线框 builder，实体 builder 调用次数为 0', () => {
+  const harness = createCountingBuilders()
+  const result = buildModelDisplay(
+    {
+      mode: 'wire',
+      visuals: [
+        { kind: 'member', member: MEMBERS[0], size: { b: 0.4, h: 0.4 }, kindName: 'column' },
+        { kind: 'member', member: MEMBERS[1], size: { b: 0.3, h: 0.6 }, kindName: 'beam' },
+        PLATE,
+      ],
+      nodes: NODES,
+      selectedId: 2,
+      selectedNodeIds: [1, 2],
+    },
+    harness.builders,
+  )
+
+  assert.equal(result.path, 'wire')
+  assert.equal(harness.calls.solidMember, 0, 'wire 模式绝不能建 BoxGeometry')
+  assert.equal(harness.calls.solidPlate, 0, 'wire 模式绝不能建板棱柱')
+  assert.equal(harness.calls.wireMembers, 1, '全部构件必须合成一个批次')
+  assert.equal(harness.calls.wireNodes, 1, '全部结点必须合成一个 Points 批次')
+  assert.equal(harness.calls.wirePlates, 1, '全部板必须合成一个轮廓批次')
+  assert.equal(result.memberObjects.length, 0)
+  assert.equal(result.plateObjects.length, 0)
+  assert.equal(result.wire.members.count, 2)
+  assert.equal(result.wire.nodes.count, 2)
+  assert.equal(result.wire.plates.count, 1)
+
+  // 传下去的构件描述符带到端点、柱梁类型与选中态。
+  const [first, second] = harness.received.wireMembers.members
+  assert.deepEqual(first, { id: 1, from: [0, 0, 0], to: [0, 0, 3], kind: 'column', inactive: false })
+  assert.deepEqual(second, { id: 2, from: [0, 0, 3], to: [4, 0, 3], kind: 'beam', inactive: false })
+  assert.equal(harness.received.wireMembers.options.selectedId, 2)
+  assert.deepEqual(harness.received.wirePlates.plates[0].corners, PLATE.corners)
+})
+
+test('buildModelDisplay(solid)：逐构件建实体，线框 builder 一次也不调', () => {
+  const harness = createCountingBuilders()
+  const result = buildModelDisplay(
+    {
+      mode: 'solid',
+      visuals: [
+        { kind: 'member', member: MEMBERS[0], size: { b: 0.4, h: 0.4 } },
+        { kind: 'member', member: MEMBERS[1], size: { b: 0.3, h: 0.6 } },
+        PLATE,
+      ],
+      inactiveIds: [9],
+    },
+    harness.builders,
+  )
+  assert.equal(result.path, 'solid')
+  assert.equal(harness.calls.solidMember, 2)
+  assert.equal(harness.calls.solidPlate, 1)
+  assert.equal(harness.calls.markInactive, 1, '未激活的板要走幽灵样式钩子')
+  assert.equal(harness.calls.wireMembers, 0)
+  assert.equal(harness.calls.wireNodes, 0)
+  assert.equal(harness.calls.wirePlates, 0)
+  assert.equal(result.memberObjects.length, 2)
+  assert.equal(result.plateObjects.length, 0)
+  assert.equal(result.inactiveObjects.length, 1)
+})
+
+test('buildModelDisplay：坏输入不抛，空数组返回空批次，坏构件计入 skipped', () => {
+  const harness = createCountingBuilders()
+  for (const input of [null, undefined, {}, { mode: 'wire' }]) {
+    const result = buildModelDisplay(input, harness.builders)
+    assert.equal(result.path, 'wire')
+    assert.deepEqual(result.memberObjects, [])
+    assert.deepEqual(result.plateObjects, [])
+    assert.equal(result.wire.members, null)
+    assert.equal(result.wire.nodes, null)
+    assert.equal(result.wire.plates, null)
+  }
+  assert.equal(harness.calls.wireMembers, 0, '没有构件时不该建空批次')
+  assert.equal(harness.calls.solidMember, 0)
+
+  const broken = buildModelDisplay(
+    {
+      mode: 'wire',
+      visuals: [
+        null,
+        { kind: 'member', member: null },
+        { kind: 'member', member: { id: 3, from: [0, 0, 0], to: [0, 0, 0] } },
+        { kind: 'plate', member: { id: 4 }, corners: [[0, 0, 0]] },
+      ],
+    },
+    harness.builders,
+  )
+  assert.equal(broken.skipped, 4)
+  assert.equal(broken.wire.members, null)
+  assert.equal(broken.wire.plates, null)
+})
+
+test('store：默认显示模式是 wire，荷载/标签/支座默认关、网格默认开', () => {
+  // 全新进程里 store 是模块单例：默认值必须与用户裁决一致。
+  assert.equal(store.displayMode, 'wire')
+  assert.equal(store.showLoads, false)
+  assert.equal(store.showLabels, false)
+  assert.equal(store.showSupports, false)
+  assert.equal(store.showGrid, true)
+  assert.equal(DEFAULT_DISPLAY_SETTINGS.displayMode, 'wire')
+})
+
+test('store：setDisplayMode/toggleDisplayMode 生效，非法模式被忽略', () => {
+  const events = []
+  const unsubscribe = store.subscribe(() => events.push(store.displayMode))
+  store.setDisplayMode('solid')
+  assert.equal(store.displayMode, 'solid')
+  store.toggleDisplayMode()
+  assert.equal(store.displayMode, 'wire')
+  // 重复设置同一个值不 emit（快捷键与菜单可能同时触发）。
+  const before = events.length
+  store.setDisplayMode('wire')
+  assert.equal(events.length, before)
+  // 非法值不改状态、不 emit。
+  store.setDisplayMode('shaded')
+  assert.equal(store.displayMode, 'wire')
+  assert.equal(events.length, before)
+  unsubscribe()
+  store.setDisplayMode('wire')
+})
+
+test('store：显示开关都是布尔，并在 emit 前生效', () => {
+  const seen = []
+  const unsubscribe = store.subscribe(() => {
+    seen.push({ labels: store.showLabels, supports: store.showSupports, grid: store.showGrid })
+  })
+  store.setShowLabels(true)
+  store.setShowSupports(true)
+  store.setShowGrid(false)
+  assert.deepEqual(seen, [
+    { labels: true, supports: false, grid: true },
+    { labels: true, supports: true, grid: true },
+    { labels: true, supports: true, grid: false },
+  ])
+  unsubscribe()
+  store.setShowLabels(false)
+  store.setShowSupports(false)
+  store.setShowGrid(true)
+})
+
+test('normalizeDisplaySettings：只认已知字段，坏值/未知模式回落默认', () => {
+  assert.deepEqual(normalizeDisplaySettings(null), { ...DEFAULT_DISPLAY_SETTINGS })
+  assert.deepEqual(normalizeDisplaySettings('wire'), { ...DEFAULT_DISPLAY_SETTINGS })
+  assert.deepEqual(normalizeDisplaySettings({ displayMode: 'shaded' }), {
+    ...DEFAULT_DISPLAY_SETTINGS,
+  })
+  const normalized = normalizeDisplaySettings({
+    displayMode: 'solid',
+    showLoads: true,
+    showLabels: 'yes',
+    showGravity: 1,
+    showSupports: true,
+    showGrid: false,
+    futureField: 42,
+  })
+  assert.equal(normalized.displayMode, 'solid')
+  assert.equal(normalized.showLoads, true)
+  assert.equal(normalized.showLabels, false, '非布尔值回落默认')
+  assert.equal(normalized.showGravity, false)
+  assert.equal(normalized.showSupports, true)
+  assert.equal(normalized.showGrid, false)
+  assert.equal('futureField' in normalized, false, '未知字段不写进偏好')
+})
+
+/** 内存里的 `Storage` 替身（与 `localStorage` 同形）。 */
+function memoryStorage(initialText = null) {
+  const values = new Map()
+  if (initialText !== null) values.set(DISPLAY_STORAGE_KEY, initialText)
+  return {
+    values,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => {
+      values.set(key, value)
+    },
+  }
+}
+
+test('持久化：写入后读回同一组偏好；没有存储时读默认值、写返回 false', () => {
+  const storage = memoryStorage()
+  const persistence = createDisplayPersistence(storage)
+  assert.deepEqual(persistence.load(), { ...DEFAULT_DISPLAY_SETTINGS })
+
+  const saved = persistence.save({ ...DEFAULT_DISPLAY_SETTINGS, displayMode: 'solid', showLabels: true })
+  assert.equal(saved, true)
+  const loaded = persistence.load()
+  assert.equal(loaded.displayMode, 'solid')
+  assert.equal(loaded.showLabels, true)
+
+  const none = createDisplayPersistence(null)
+  assert.deepEqual(none.load(), { ...DEFAULT_DISPLAY_SETTINGS })
+  assert.equal(none.save({ displayMode: 'solid' }), false)
+})
+
+test('持久化：坏 JSON / 坏字段 / 抛错的 storage 都回落默认值，不抛', () => {
+  const corrupt = createDisplayPersistence(memoryStorage('{not json'))
+  assert.deepEqual(corrupt.load(), { ...DEFAULT_DISPLAY_SETTINGS })
+
+  const wrongShape = createDisplayPersistence(memoryStorage('{"displayMode":42,"showGrid":"no"}'))
+  assert.deepEqual(wrongShape.load(), { ...DEFAULT_DISPLAY_SETTINGS })
+
+  const partial = createDisplayPersistence(memoryStorage('{"displayMode":"solid"}'))
+  const loaded = partial.load()
+  assert.equal(loaded.displayMode, 'solid')
+  assert.equal(loaded.showLoads, DEFAULT_DISPLAY_SETTINGS.showLoads, '缺字段保留默认值')
+
+  const throwing = {
+    getItem() {
+      throw new Error('SecurityError')
+    },
+    setItem() {
+      throw new Error('QuotaExceededError')
+    },
+  }
+  const guarded = createDisplayPersistence(throwing)
+  assert.deepEqual(guarded.load(), { ...DEFAULT_DISPLAY_SETTINGS })
+  assert.equal(guarded.save({ displayMode: 'solid' }), false)
+})

@@ -1,9 +1,10 @@
 /**
  * 结构插件的设置分区（本地界面部分）。
  *
- * 变形放大、原始构架显隐、荷载显示、结果视图都属于**结构视图**的偏好，
- * 因此归结构插件自己。插件配置参数不在这里——那些由后端 schema 派生，
- * 见 ADR-0013。
+ * 变形放大、显示模式、原始构架显隐、荷载/标签/支座/网格开关、结果视图
+ * 都属于**结构视图**的偏好，因此归结构插件自己。偏好经 `store` 落到
+ * `localStorage`（见 `persist.js`）；插件配置参数不在这里——那些由后端
+ * schema 派生，见 ADR-0013。
  */
 import { store } from './store.js'
 
@@ -14,6 +15,15 @@ const VIEW_OPTIONS = [
   ['shear', '剪力 V'],
   ['axial', '轴力 N'],
   ['stress', '应力 / 利用率'],
+]
+
+/**
+ * 显示模式选项。`wire` 在前：默认值与用户裁决一致，打开设置第一眼看到
+ * 的就是"点线（默认）"。
+ */
+const DISPLAY_MODE_OPTIONS = [
+  ['wire', '点线（默认，适合大模型）'],
+  ['solid', '实体（按真实截面尺寸）'],
 ]
 
 /** 一行带标题的控件（标题在前、控件在后）。 */
@@ -46,6 +56,18 @@ export const displaySettings = {
   description: '只影响本地视图，不改变模型。',
   order: 10,
   render(container) {
+    // ── 显示模式 ─────────────────────────────────────────
+    const modeSelect = document.createElement('select')
+    for (const [value, text] of DISPLAY_MODE_OPTIONS) {
+      const option = document.createElement('option')
+      option.value = value
+      option.textContent = text
+      modeSelect.append(option)
+    }
+    modeSelect.value = store.displayMode
+    modeSelect.addEventListener('change', () => store.setDisplayMode(modeSelect.value))
+    const mode = field('显示模式（快捷键 M）', modeSelect)
+
     // ── 变形放大 ─────────────────────────────────────────
     const scaleInput = document.createElement('input')
     scaleInput.type = 'range'
@@ -69,6 +91,18 @@ export const displaySettings = {
     loads.input.checked = store.showLoads
     loads.input.addEventListener('change', () => store.setShowLoads(loads.input.checked))
 
+    const labels = toggle('显示信息标签（集中力数值等）')
+    labels.input.checked = store.showLabels
+    labels.input.addEventListener('change', () => store.setShowLabels(labels.input.checked))
+
+    const supports = toggle('显示支座符号')
+    supports.input.checked = store.showSupports
+    supports.input.addEventListener('change', () => store.setShowSupports(supports.input.checked))
+
+    const grid = toggle('显示工作平面网格')
+    grid.input.checked = store.showGrid
+    grid.input.addEventListener('change', () => store.setShowGrid(grid.input.checked))
+
     const gravity = toggle('显示自重箭头（体积力，按相对重量）')
     gravity.input.checked = store.showGravity
     gravity.input.addEventListener('change', () => store.setShowGravity(gravity.input.checked))
@@ -85,14 +119,28 @@ export const displaySettings = {
     viewSelect.addEventListener('change', () => store.setResultView(viewSelect.value))
     const view = field('结果视图', viewSelect)
 
-    container.append(scale.label, ghost.row, loads.row, gravity.row, view.label)
+    container.append(
+      mode.label,
+      grid.row,
+      ghost.row,
+      loads.row,
+      labels.row,
+      supports.row,
+      gravity.row,
+      scale.label,
+      view.label,
+    )
 
     const unsubscribe = store.subscribe(() => {
       syncScaleLabel()
       if (scaleInput.value !== String(store.scale)) scaleInput.value = String(store.scale)
       if (ghost.input.checked !== store.showUndeformed) ghost.input.checked = store.showUndeformed
       if (loads.input.checked !== store.showLoads) loads.input.checked = store.showLoads
+      if (labels.input.checked !== store.showLabels) labels.input.checked = store.showLabels
+      if (supports.input.checked !== store.showSupports) supports.input.checked = store.showSupports
+      if (grid.input.checked !== store.showGrid) grid.input.checked = store.showGrid
       if (gravity.input.checked !== store.showGravity) gravity.input.checked = store.showGravity
+      if (modeSelect.value !== store.displayMode) modeSelect.value = store.displayMode
       if (viewSelect.value !== store.resultView) viewSelect.value = store.resultView
     })
     return () => unsubscribe()
