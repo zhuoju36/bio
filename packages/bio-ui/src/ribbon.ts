@@ -61,7 +61,14 @@ export const PLATFORM_RIBBON_TABS: readonly { id: string; title: string }[] = [
 export interface RibbonCommand {
   /** 全局唯一，形如 `struct.model.member`（命名空间规则同面板 id）。 */
   readonly id: string
-  readonly title: string
+  /**
+   * 按钮文字。可以是**函数**：勾选态/模式类命令（`✓ 显示荷载`、`显示模式：点线`）
+   * 需要在状态变化后换文字，`refresh()` 会重新求值。
+   *
+   * 之前只允许字符串，`refresh()` 也只能重算 enabled/tooltip，于是插件只能
+   * "注销 + 用新标题重注册"来换文字——那会在点击瞬间重建按钮、丢焦点。
+   */
+  readonly title: string | (() => string)
   /** 所属选项卡，例如 `model` | `define` | `load` | `analysis` | `result` | `view` | `tools`。 */
   readonly tab: string
   /** 分组名，例如 `构件与板`、`结点与支座`。 */
@@ -165,6 +172,8 @@ export interface Ribbon {
 interface CommandEntry {
   readonly command: RibbonCommand
   readonly id: string
+  /** 按钮文字节点；`refresh()` 直接改它，不靠 querySelector。 */
+  label: HTMLElement | null
   /** 解析后的选项卡 id；选项卡被注销时会被改到最后一个选项卡。 */
   tab: string
   readonly group: string
@@ -213,6 +222,20 @@ function firstChar(title: string): string {
 /** 把异常转成一句可操作的话（命令抛错时进 toast）。 */
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** 取按钮当前文字：字符串原样，函数则现算（抛错不拖垮界面）。 */
+function resolveTitle(command: RibbonCommand, id: string, warn: (m: string) => void): string {
+  const title = command.title
+  if (typeof title === 'string') return title
+  try {
+    const text = title()
+    if (typeof text === 'string' && text.trim() !== '') return text
+    warn(`[bio-ui] 功能区命令 ${id} 的标题函数返回空值，已退回 id`)
+  } catch (error) {
+    warn(`[bio-ui] 功能区命令 ${id} 的标题函数抛错：${describeError(error)}`)
+  }
+  return id
 }
 
 /**
@@ -429,8 +452,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
         ? `（${command.shortcut}）`
         : ''
     const tooltip = disabled
-      ? (reason ?? `${command.title}（当前不可用）`)
-      : `${command.title}${shortcut}`
+      ? (reason ?? `${resolveTitle(command, entry.id, warn)}（当前不可用）`)
+      : `${resolveTitle(command, entry.id, warn)}${shortcut}`
     return { disabled, tooltip }
   }
 
@@ -475,14 +498,15 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       icon.innerHTML = command.icon
     } else {
       icon.classList.add('bio-shell-ribbon-icon-text')
-      icon.textContent = firstChar(command.title)
+      icon.textContent = firstChar(resolveTitle(command, entry.id, warn))
       icon.setAttribute('aria-hidden', 'true')
     }
 
     const title = doc.createElement('span')
     title.className = 'bio-shell-ribbon-title'
-    title.textContent = command.title
+    title.textContent = resolveTitle(command, entry.id, warn)
 
+    entry.label = title
     button.append(icon, title)
     button.addEventListener('click', () => handleClick(entry))
     applyButtonState(entry, button)
@@ -614,7 +638,18 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     }
     const id = normalizeNamespacedId(rawId, { kind: '功能区命令 id', warn })
     const rawTitle: unknown = command.title
-    if (typeof rawTitle !== 'string' || rawTitle.trim() === '') {
+    const titleIsFunction = typeof rawTitle === 'function'
+    if (titleIsFunction) {
+      // 先探一次：注册时就报错，而不是等用户看到空白按钮
+      try {
+        const probe = (rawTitle as () => unknown)()
+        if (typeof probe !== 'string' || probe.trim() === '') {
+          throw new Error('title() 返回空值')
+        }
+      } catch (error) {
+        throw new Error(`功能区命令 ${id} 的标题函数不可用：${describeError(error)}`)
+      }
+    } else if (typeof rawTitle !== 'string' || rawTitle.trim() === '') {
       throw new Error(`功能区命令 ${id} 缺少标题`)
     }
     const group = typeof command.group === 'string' ? command.group.trim() : ''
@@ -655,13 +690,14 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     const normalized: RibbonCommand = {
       ...command,
       id,
-      title: rawTitle.trim(),
+      title: titleIsFunction ? (rawTitle as () => string) : (rawTitle as string).trim(),
       group,
       ...(size === command.size ? {} : { size }),
     }
     const entry: CommandEntry = {
       command: normalized,
       id,
+      label: null,
       tab: tabId,
       group,
       order: readOrder(command.order, warn, `功能区命令 ${id}`),
@@ -744,7 +780,14 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const refresh = (): void => {
     if (destroyed) return
     for (const entry of commands.values()) {
-      if (entry.button !== null) applyButtonState(entry, entry.button)
+      const button = entry.button
+      if (button === null) continue
+      // 动态标题（"✓ 显示荷载"、"显示模式：点线"）在这里生效：
+      // 只在文字真的变了才写 DOM，避免每次 refresh 都触发布局。
+      const label = entry.label
+      const next = resolveTitle(entry.command, entry.id, warn)
+      if (label !== null && label.textContent !== next) label.textContent = next
+      applyButtonState(entry, button)
     }
   }
 

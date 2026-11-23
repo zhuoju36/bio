@@ -828,3 +828,64 @@ test('功能区：样式钉住 28+90 的高度与折叠时的 [hidden] 内容区
   // 必须显式再关一次，否则折叠后内容会溢出 28px 的根节点
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-body\[hidden\] \{\s*display: none/)
 })
+
+test('功能区：标题可以是函数，refresh() 重新求值并更新文字（不重建按钮）', () => {
+  const harness = createHarness()
+  let checked = false
+  harness.ribbon.registerCommand({
+    id: 'p.loads',
+    title: () => (checked ? '✓ 显示荷载' : '显示荷载'),
+    tab: 'model',
+    group: '显示',
+  })
+  const button = commandButton(harness.root, 'p.loads')
+  assert.ok(button !== undefined)
+  assert.equal(button.textContent?.includes('显示荷载'), true)
+  assert.equal(button.textContent?.includes('✓'), false)
+
+  checked = true
+  harness.ribbon.refresh()
+  assert.equal(button.textContent?.includes('✓ 显示荷载'), true)
+  // 同一个 DOM 节点：refresh 不该重建按钮（否则点击瞬间丢焦点）
+  assert.equal(commandButton(harness.root, 'p.loads'), button)
+})
+
+test('功能区：标题函数在注册时抛错 → 直接拒绝注册（fail fast）', () => {
+  const harness = createHarness()
+  assert.throws(
+    () =>
+      harness.ribbon.registerCommand({
+        id: 'p.broken',
+        title: () => {
+          throw new Error('boom')
+        },
+        tab: 'model',
+        group: '显示',
+      }),
+    /标题函数不可用/,
+  )
+})
+
+test('功能区：标题函数在运行期抛错 → 告警并退回 id，按钮不消失', () => {
+  const harness = createHarness()
+  let broken = false
+  harness.ribbon.registerCommand({
+    id: 'p.later',
+    title: () => {
+      if (broken) throw new Error('later boom')
+      return '显示荷载'
+    },
+    tab: 'model',
+    group: '显示',
+  })
+  const button = commandButton(harness.root, 'p.later')
+  assert.ok(button !== undefined)
+
+  broken = true
+  harness.ribbon.refresh()
+  assert.equal(button.textContent?.includes('p.later'), true)
+  assert.equal(
+    harness.warnings.some((message) => message.includes('标题函数抛错')),
+    true,
+  )
+})
