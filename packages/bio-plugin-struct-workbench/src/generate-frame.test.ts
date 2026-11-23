@@ -161,7 +161,7 @@ test('generateFrame：失败不留半成品，错误指向具体输入', () => {
   }
   assert.throws(
     () => workbench.generateFrame(options),
-    /第 2 层高 = 0，必须为正的有限数/,
+    /第 2 层高必须为正，当前 0/,
   )
   assert.deepEqual(workbench.document(), before, '失败后文档必须原封不动')
 })

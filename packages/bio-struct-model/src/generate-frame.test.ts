@@ -14,7 +14,7 @@ import { StructSpecializationRegistry, validateProjectDocument } from '@zhuoju36
 import type { DocumentMember, Point3, ProjectDocument, Support } from '@zhuoju36/bio-struct-analysis'
 
 import type { FrameGenerationOptions } from './generate-frame.ts'
-import { generateFrame } from './generate-frame.ts'
+import { generateFrame, previewFrameGeneration } from './generate-frame.ts'
 import { StructModelStore } from './store.ts'
 
 /** 空仓库：生成器要能把规则框架加进一份还没有任何实体的文档。 */
@@ -365,21 +365,35 @@ test('非法输入：抛可操作错误、文档与撤销栈都不变（没有�
       mutate: (options) => {
         options.axisX.spans = []
       },
-      pattern: /axisX\.spans 必须是非空数组/,
+      pattern: /X 向轴网至少需要 1 跨/,
     },
     {
       label: '跨度为 0',
       mutate: (options) => {
         options.axisX.spans = [6, 0, 6]
       },
-      pattern: /axisX\.spans\[1\] = 0，必须为正/,
+      pattern: /X 向第 2 跨跨度必须为正，当前 0/,
+    },
+    {
+      label: '负跨度',
+      mutate: (options) => {
+        options.axisX.spans = [6, 6, -6]
+      },
+      pattern: /X 向第 3 跨跨度必须为正，当前 -6/,
+    },
+    {
+      label: '层数为 0',
+      mutate: (options) => {
+        options.stories.heights = []
+      },
+      pattern: /层数至少 1 层/,
     },
     {
       label: '负层高',
       mutate: (options) => {
         options.stories.heights = [3.6, -1, 3.6]
       },
-      pattern: /第 2 层高 = -1，必须为正/,
+      pattern: /第 2 层高必须为正，当前 -1/,
     },
     {
       label: '自定义截面不存在',
@@ -393,14 +407,14 @@ test('非法输入：抛可操作错误、文档与撤销栈都不变（没有�
       mutate: (options) => {
         options.want = { columns: false }
       },
-      pattern: /want\.supports = true 但 want\.columns = false/,
+      pattern: /支座需要首层柱脚才能生成/,
     },
     {
       label: 'floorDead 为负',
       mutate: (options) => {
         options.load = { floorDead: -1 }
       },
-      pattern: /load\.floorDead = -1/,
+      pattern: /楼面恒载必须为正，当前 -1/,
     },
   ]
 
@@ -421,12 +435,87 @@ test('全部 want 关闭：不写任何实体，也不占用撤销步', () => {
   const options = baseOptions()
   options.want = { columns: false, beams: false, slabs: false, supports: false }
   const report = generateFrame(store, options)
+  assert.equal(report.nodes, 0, '没有构件就没有结点：首层地面也只在有柱时才算一层')
   assert.equal(report.members, 0)
   assert.equal(report.supports, 0)
   assert.equal(report.slabs, 0)
   assert.equal(store.snapshot().members.length, 0)
   assert.equal(store.commands.size, 0)
   assert.ok(report.notes.some((note) => note.includes('没有勾选任何生成内容')))
+})
+
+/* ─────────────────────────── 预演（对话框用） ─────────────────────────── */
+
+test('previewFrameGeneration：数量与轴网坐标，空文档列出全部将新建的定义', () => {
+  const store = emptyStore()
+  const document = store.snapshot()
+  const before = structuredClone(document)
+
+  const preview = previewFrameGeneration(document, baseOptions())
+  assert.deepEqual(
+    {
+      nodes: preview.nodes,
+      members: preview.members,
+      supports: preview.supports,
+      slabs: preview.slabs,
+      stories: preview.stories,
+    },
+    { nodes: 48, members: 105, supports: 12, slabs: 18, stories: 3 },
+  )
+  assert.deepEqual(preview.axisX, [0, 6, 12, 18])
+  assert.deepEqual(preview.axisY, [0, 5, 10])
+  // 标高是逐层累加的结果（不是 base + Σ 层高的乘法：两者在浮点下可能差最后一位，
+  // 生成器用累加，预演必须给同一组数，对话框画的标高才对得上生成的柱顶）。
+  assert.deepEqual(preview.elevations, [0, 3.6, 7.2, 10.8])
+  assert.deepEqual(preview.creates, ['C30', '柱 400×400', '梁 300×600', '板 150', '恒载'])
+  assert.deepEqual(document, before, '预演必须是纯函数：文档不能被改')
+
+  // 预演与生成共用同一套计数：生成出来的报告必须与预演逐项相等。
+  const report = generateFrame(store, baseOptions())
+  assert.deepEqual(
+    {
+      nodes: report.nodes,
+      members: report.members,
+      supports: report.supports,
+      slabs: report.slabs,
+      stories: report.stories,
+    },
+    {
+      nodes: preview.nodes,
+      members: preview.members,
+      supports: preview.supports,
+      slabs: preview.slabs,
+      stories: preview.stories,
+    },
+  )
+})
+
+test('previewFrameGeneration：已有 C30 / 已有支座时只报告真正会新建和会新增的部分', () => {
+  const store = emptyStore()
+  store.addMaterial({ name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 })
+  const preview = previewFrameGeneration(store.snapshot(), baseOptions())
+  assert.deepEqual(
+    preview.creates,
+    ['柱 400×400', '梁 300×600', '板 150', '恒载'],
+    '已有 C30 就不该再提示新建材料',
+  )
+
+  generateFrame(store, baseOptions())
+  const after = previewFrameGeneration(store.snapshot(), baseOptions())
+  assert.deepEqual(after.creates, [], '定义与荷载样式都已存在时不应提示新建任何东西')
+  assert.equal(after.members, 105, '预演的是"这一次"会新增的构件')
+  assert.equal(after.supports, 0, '已有支座占用的柱脚会被跳过：预演必须与生成一致')
+})
+
+test('previewFrameGeneration：非法输入抛与生成相同的可操作错误', () => {
+  const store = emptyStore()
+  const options = baseOptions()
+  options.stories.heights = [3.6, 0]
+  assert.throws(
+    () => previewFrameGeneration(store.snapshot(), options),
+    /第 2 层高必须为正，当前 0/,
+  )
+  assert.equal(store.snapshot().members.length, 0)
 })
 
 /* ─────────────────────────── 规模冒烟 ─────────────────────────── */

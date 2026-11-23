@@ -31,7 +31,11 @@ import type { Disposable } from '@zhuoju36/bio-sdk'
  * `bio-struct-model` 才能构造参数——工具层（ADR-0016）很难搞清包边界，
  * 少一个 import 就少一处版本漂移。
  */
-export type { FrameGenerationOptions, FrameGenerationReport } from '@zhuoju36/bio-struct-model'
+export type {
+  FrameGenerationOptions,
+  FrameGenerationPreview,
+  FrameGenerationReport,
+} from '@zhuoju36/bio-struct-model'
 
 /**
  * `ctx.structSolvers` 的服务面。
@@ -1095,7 +1099,7 @@ export interface StructAnalysisService {
    * 整个生成（材料 / 截面 / 构件 / 支座 / 荷载样式）在**一个事务**里完成，
    * 命令栈只 +1：撤销一次回到生成前。任一步失败（输入非法、定义不存在、
    * 仓库守卫拒绝）都会回滚这次生成的所有写入，并抛出可操作错误
-   * （例如"第 2 层高 = 0，必须为正的有限数（米）"）。
+   * （例如"第 2 层高必须为正，当前 0（单位：米）"）。
    *
    * ## 生成后**不自动求解**
    *
