@@ -15,6 +15,11 @@
  *  - 第二个小场景：右下角三维坐标轴 gizmo。它是**真三维**（独立的 scene +
  *    正交相机，每帧复制主相机朝向），不是一张固定方向的小图。
  *  - 组：构件 / 板墙 / 未激活幽灵 / 支座 / 荷载 / 标签 / 变形 / 内力旗 / 选中。
+ *  - 画布顶部 32px 状态提示条（`prompt.js`）：命令的下一步/已完成步骤/可选项
+ *    与取消都在这里，和底部 `✦` AI 条分工（结构化命令 vs 自然语言）。
+ *    顶部的 46px 工具条 + 32px 提示条把 HUD 顶到 84px 起。
+ *  - 对外命令入口：`viewportCommands`（模块级注册表）。功能区「视图」命令在
+ *    `index.js` 里注册，通过它调用当前视口实例，不需要跨包、也不会循环 import。
  *
  * ## 数据从哪里来
  *
@@ -44,6 +49,7 @@ import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
 import * as G from './geometry.js'
 import * as L from './loads.js'
 import { createViewportPanel } from './panel-meta.js'
+import { createPromptBar, selectionPromptText } from './prompt.js'
 import {
   buildArrowRow,
   buildForceFlag,
@@ -78,6 +84,58 @@ import {
   projectToPlane,
   workplaneGridLayout,
 } from './workplane.js'
+
+/**
+ * 视口命令注册表（模块级）：`index.js` 注册功能区「视图」命令时通过它调用视口能力。
+ *
+ * ## 为什么是注册表而不是直接导出函数
+ *
+ * 相机、场景、`applyPreset` / `fitToView` / `cycleWorkplane` 全是 `mount` 闭包里的
+ * 局部函数；模块加载时还没有视口实例，导出不了。这里只在 `mount` 时把**当前实例**
+ * 的薄包装填进来，卸载时清掉——功能区命令点下去拿到的永远是"当前挂着的视口"，
+ * 不会打到已经 dispose 的旧相机上。
+ *
+ * ## 为什么不会循环 import
+ *
+ * `index.js` 已经 import 了本文件的 `viewportPanel`；本文件**不 import index.js**，
+ * 所以 index.js → prompt.js / view-commands.js / viewport.js 是单向依赖，没有环。
+ *
+ * 返回值约定：`preset`/`fit` 返回是否真的动了相机（没有模型时 false），
+ * `cycleWorkplane` 返回新工作平面的界面名，供提示条回报。
+ */
+let activeViewportCommands = null
+
+export const viewportCommands = {
+  /** @param {number} preset 1 透视 / 2 立面 / 3 平面 */
+  preset(preset) {
+    return activeViewportCommands?.preset(preset) ?? false
+  },
+  fit() {
+    return activeViewportCommands?.fit() ?? false
+  },
+  /** @returns {string|null} 新工作平面名；没有视口时 null */
+  cycleWorkplane() {
+    return activeViewportCommands?.cycleWorkplane() ?? null
+  },
+  /** 画布顶部提示条实例；视口尚未挂载时为 null。 */
+  get prompt() {
+    return activeViewportCommands?.prompt ?? null
+  },
+}
+
+/**
+ * 填充注册表；返回的函数只清**自己填的**那一份（面板重挂时新旧实例交替，
+ * 旧实例的卸载不能把新实例的命令抹掉）。
+ *
+ * @param {{preset: Function, fit: Function, cycleWorkplane: Function, prompt: object}} commands
+ * @returns {() => void}
+ */
+function setViewportCommands(commands) {
+  activeViewportCommands = commands
+  return () => {
+    if (activeViewportCommands === commands) activeViewportCommands = null
+  }
+}
 
 /** 右下角 gizmo 的像素尺寸与边距（与 CSS 图例错开）。 */
 const GIZMO_SIZE = 92
@@ -164,9 +222,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     toolbar.append(toolLeft, toolRight)
 
     /**
-     * 下一阶段的 32px 状态提示条（「指定构件起点… [截面…] [正交锁] [取消 Esc]」）
-     * 的位置。本阶段**只留位不实现**：HUD/提示从 84px 起，这条带子空着；
-     * `display:none` 让下一阶段接管时直接填内容即可，不需要挪别人的定位。
+     * 画布顶部的 **32px 状态提示条**（工具条 46px 下方）。
+     *
+     * 位置与高度由视口预留（46 + 32 → HUD 从 84px 起），内容由
+     * `prompt.js` 的 `createPromptBar` 填：命令下一步、已完成步骤、可选项、
+     * 取消/重试都在这里。`display:none` 只是首帧占位，提示条一创建就接管
+     * 成 idle 常驻（用户裁决：无命令时也要有上下文提示，不空着）。
      */
     const promptBar = document.createElement('div')
     promptBar.className = 'bio-vprompt'
@@ -174,6 +235,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'position:absolute;left:10px;right:10px;top:46px;height:32px;display:none;' +
       'pointer-events:none;z-index:14;'
     wrapper.append(promptBar)
+
+    /** 状态提示条实例：其余模块通过 `viewportCommands.prompt` 拿到它。 */
+    const prompt = createPromptBar(promptBar)
+    prompt.idle(selectionPromptText(store.selection))
 
     /** 顶部的工作平面下拉（右侧工具组）。标签 + 选项拼起来就是任务要的状态：`工作平面：世界 XY（Z = 3.000）`。 */
     const planeLabel = document.createElement('span')
@@ -635,8 +700,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return fallback.isEmpty() ? null : fallback
     }
 
+    /**
+     * 把相机贴到包围盒上。
+     *
+     * @returns {boolean} 真的动了相机才 true——功能区「缩放到全部」据此给
+     *   "已缩放到全部 / 没有可缩放的模型"，而不是假装成功。
+     */
     const applyFit = (box, animate) => {
-      if (box === null) return
+      if (box === null) return false
       const sphere = box.getBoundingSphere(new THREE.Sphere())
       const radius = Math.max(sphere.radius, 0.5)
       const distance = G.fitDistance(radius, camera.fov, camera.aspect, 1.2)
@@ -656,6 +727,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         controls.update()
         requestRender()
       }
+      return true
     }
 
     /**
@@ -687,18 +759,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return box.isEmpty() ? null : box
     }
 
+    /** @returns {boolean} 是否真的调整了相机（见 `applyFit`） */
     const fitToView = (scope = 'all', animate = true) => {
       if (scope === 'selection') {
         // 选中对象不存在时退回全局，避免相机原地不动（与原来行为一致）。
-        applyFit(selectionBounds() ?? boundsOf(pickables), animate)
-        return
+        return applyFit(selectionBounds() ?? boundsOf(pickables), animate)
       }
-      applyFit(boundsOf(pickables), animate)
+      return applyFit(boundsOf(pickables), animate)
     }
 
+    /**
+     * 相机预设：1 透视 / 2 立面 / 3 平面（与键盘 `1/2/3` 同一实现）。
+     *
+     * @returns {boolean} 没有可画的几何时 false（功能区据此提示"没有可显示的模型"）
+     */
     const applyPreset = (preset) => {
       const box = boundsOf(pickables)
-      if (box === null) return
+      if (box === null) return false
       const sphere = box.getBoundingSphere(new THREE.Sphere())
       const radius = Math.max(sphere.radius, 0.5)
       const distance = G.fitDistance(radius, camera.fov, camera.aspect, 1.25)
@@ -721,7 +798,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         3: new THREE.Vector3(0, 1, 0),
       }
       const direction = directions[preset]
-      if (direction === undefined) return
+      if (direction === undefined) return false
       const up = ups[preset]
       if (up !== undefined) camera.up.copy(up)
       const position = sphere.center.clone().addScaledVector(direction.normalize(), distance)
@@ -733,6 +810,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 透视（1）保持当前平面，避免用户刚锁的楼层/立面被一次"转回 3D"重置。
       if (preset === 2) applyWorkplane({ axis: 'xz' })
       else if (preset === 3) applyWorkplane({ axis: 'xy' })
+      return true
     }
 
     // ── 清空 / 释放 ────────────────────────────────────────
@@ -1218,11 +1296,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       updateCursorReadout()
     }
 
-    /** W：世界 XY → 世界 XZ → 世界 YZ → 世界 XY；回 XY 时保留用户锁的标高。 */
+    /**
+     * W：世界 XY → 世界 XZ → 世界 YZ → 世界 XY；回 XY 时保留用户锁的标高。
+     *
+     * @returns {string} 切换后的工作平面界面名（功能区命令用它回报当前平面）
+     */
     const cycleWorkplane = () => {
       const order = ['xy', 'xz', 'yz']
       const index = order.indexOf(workplaneState.axis)
       applyWorkplane({ axis: order[(index + 1) % order.length] ?? 'xy' })
+      return workplaneLabel()
     }
 
     let customActive = false
@@ -2468,11 +2551,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       requestRender()
     }
 
+    // 把当前实例的命令入口交给功能区（见文件顶部的 `viewportCommands`）。
+    // 必须在 `sync()` 之前填好：首帧之后就可能有人点功能区命令。
+    const detachViewportCommands = setViewportCommands({
+      preset: (preset) => applyPreset(preset),
+      fit: () => fitToView('all', true),
+      cycleWorkplane: () => cycleWorkplane(),
+      prompt,
+    })
+
     const unsubscribe = store.subscribe(sync)
     sync()
 
     return () => {
       disposed = true
+      // 先摘命令入口：之后功能区命令拿到的 prompt 为 null，会退回 toast，
+      // 而不是继续操作一个正在销毁的相机/提示条。
+      detachViewportCommands()
+      prompt.destroy()
       if (rafId !== 0) cancelAnimationFrame(rafId)
       observer.disconnect()
       window.removeEventListener('resize', resize)
