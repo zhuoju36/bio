@@ -1079,6 +1079,82 @@ export interface SolveResult {
   readonly provenance: Provenance
 }
 
+/**
+ * **阶段化求解**的一个阶段（ADR-0022 §二/§三，T3）。
+ *
+ * 与 T2 的线性阶段化不同：线性是编排层逐阶段调 `solve` 再累加（叠加原理成立），
+ * 非线性必须把**整个阶段序列**交给求解器一次算完——"增量续算 + 单元出生 +
+ * 状态跨阶段"是内核 `solve_staged_nonlinear` 的入口语义，拆成多次 `solve`
+ * 会丢掉 `u_act`（安装构形）与塑性铰状态（ADR-0022 §六）。
+ */
+export interface StagedSolveStage {
+  /** 阶段名（= 该阶段增量工况名，也是结果里 `cases` 的键）。 */
+  readonly name: string
+  /**
+   * 该阶段的**活动子模型**：包含"截至本阶段"的全部单元与结点（不是只含新增的）。
+   *
+   * 内核要求每个阶段模型都按同一套参数重建旧单元（截面 / 分布荷载 / …），
+   * 否则反力与端力会少掉旧单元那一份 `f_equiv`；子模型由派生层产出，求解器
+   * 只负责搬运。增量荷载写在该子模型的工况里（`loadCases`），不是"累计荷载"。
+   */
+  readonly model: AnalysisModel
+}
+
+/** 阶段化求解的输入。 */
+export interface StagedSolveInput {
+  /**
+   * **完整模型**（一次性模型）。
+   *
+   * 阶段子模型是它的子集，但求解器需要完整模型来固定两件东西：
+   *  - **全局自由度布局**：内核要求每阶段模型的 `ndf` / 结点表 / `n_dofs` /
+   *    结点 id 顺序**完全一致**，而派生出的阶段子模型只含已激活结点；
+   *  - **求解参数**：`analysisOptions.nonlinear`（缺省 {@link DEFAULT_NONLINEAR}）。
+   *
+   * 它还提供约束（支座）——阶段化 v1 要求支座从第 1 阶段起生效且不变。
+   */
+  readonly model: AnalysisModel
+  /** 按**施工顺序**排列的阶段（数组顺序 = 施工顺序，不是 `id` 顺序）。 */
+  readonly stages: readonly StagedSolveStage[]
+}
+
+/** 一个阶段的阶段化求解结果（**累计量**，按完整模型的自由度布局）。 */
+export interface StagedSolveStageOutcome {
+  /** 阶段名（与输入一一对应）。 */
+  readonly name: string
+  /**
+   * 该阶段末的**累计**位移（完整模型布局，长度 = 完整模型结点数 × dofs）。
+   *
+   * 非线性路径下这是**构形**（含新结点的安装位移 `u_act`），不是"相对上一阶段的增量"；
+   * 增量请由编排层相减。与 T2 线性路径的 `cases[name].displacements`（增量）**不同**，
+   * 原因见 {@link StagedSolveResult}。
+   */
+  readonly displacements: Float64Array
+  /** 该阶段末的**累计**支座反力；求解器不导出时缺省（缺省 ≠ 0）。 */
+  readonly reactions?: Float64Array
+  /**
+   * 该阶段末的**累计**逐单元端力表；内核产物没导出端力时缺省（缺省 ≠ 端力为 0）。
+   *
+   * 口径与 {@link CaseResult.globalEndForces} 同类问题：非线性阶段解的端力
+   * 由单元的 `u_act` 与塑性状态决定，**无法**在外部按位移复算，必须由求解器给。
+   * 逐单元口径仍由 `bases` / `types` 标注（共旋是全局分量、塑性铰是局部 12 元组）。
+   */
+  readonly endForces?: ElementLocalEndForces
+  /** 本阶段**新激活**的单元 id（相对上一阶段新增；内核 `activated`）。 */
+  readonly activated: readonly number[]
+  /** 本阶段 Newton 迭代总次数（含自动折半重试，内核口径）。 */
+  readonly iterations: number
+}
+
+/** 阶段化求解的结果。 */
+export interface StagedSolveResult {
+  /** 逐阶段结果，顺序与输入一致。 */
+  readonly stages: readonly StagedSolveStageOutcome[]
+  /** 所有阶段是否都收敛（成功返回时恒为 `true`；不收敛应抛错，不该返回假结果）。 */
+  readonly converged: boolean
+  /** 溯源信息；`inputHash` 绑定**有序阶段序列**（{@link hashStagedAnalysis}）。 */
+  readonly provenance: Provenance
+}
+
 /** 结构求解器服务。 */
 export interface StructSolverService {
   /** 求解器标识，如 `femrs`。 */
@@ -1107,6 +1183,23 @@ export interface StructSolverService {
    *  - 返回带完整 {@link Provenance} 的结果。
    */
   solve(model: AnalysisModel, options?: SolveOptions): Promise<SolveResult>
+  /**
+   * **阶段化求解**（可选能力；ADR-0022 §三 / §六，T3）。
+   *
+   * 只有"非线性阶段"需要它：线性阶段化由编排层逐阶段调 {@link solve} 再累加
+   * （叠加原理成立，`K(E_k)·Δu_k = ΔF_k`）。非线性下阶段之间**不满足叠加**，
+   * 必须由求解器一次推进整条路径（单元出生 + 状态跨阶段）。
+   *
+   * 不声明本方法的求解器**不能**被选中做非线性阶段化——编排层会显式失败，
+   * 不会退回逐阶段 `solve`（那会丢掉 `u_act`，得到"新构件一出生就带着前期变形"的结果）。
+   *
+   * 实现必须：
+   *  - 只接受有阶段语义的分析类型（当前只有 `nonlinear-static`），其余显式失败；
+   *  - 检查每个阶段子模型的单元类型是否被支持，不支持则显式失败并点名能力边界
+   *    （壳 / Link / 节点弹簧 / MPC / 支座移动在阶段化里是内核 NOT_IMPLEMENTED）；
+   *  - 返回**累计**量（阶段末状态），不做"增量"折算——那是编排层的职责。
+   */
+  solveStaged?(input: StagedSolveInput, options?: SolveOptions): Promise<StagedSolveResult>
 }
 
 /**

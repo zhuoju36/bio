@@ -25,6 +25,7 @@ import {
   sectionAxesProblem,
   isShellElementType,
   validateAnalysisModel,
+  hashStagedAnalysis,
   computeSpectrumResponse,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -44,9 +45,13 @@ import type {
   NonlinearOutcome,
   PDeltaOutcome,
   Provenance,
+  Restraint,
   SolveOptions,
   SolveResult,
   SpectrumOutcome,
+  StagedSolveInput,
+  StagedSolveResult,
+  StagedSolveStageOutcome,
   StructSolverService,
   TimeHistoryOutcome,
 } from '@zhuoju36/bio-struct-analysis'
@@ -62,6 +67,7 @@ import type {
   FemrsModule,
   FemrsNonlinearResult,
   FemrsPDeltaResult,
+  FemrsStagedModel,
   FemrsTransientResult,
 } from './module.ts'
 
@@ -158,6 +164,125 @@ export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
   'time-history',
   'response-spectrum',
 ] as const
+
+/**
+ * 阶段化非线性分析（T3）可以使用的单元类型。
+ *
+ * 内核 `StagedFemModel` 的建模器本身还支持 `frame3d`（线性弹性）、`truss`、
+ * `cable`，但**本适配层在 `nonlinear-static` 下不接受它们**：
+ *
+ *  - `frame3d`：切线在零构形上取一次就固定，放进"非线性"里等价于一根线性
+ *    Euler–Bernoulli 梁——"算完了"却没有几何非线性（与一次性非线性路径的拒绝
+ *    理由完全相同，见 `#buildGeometry` 的 `mode === 'nonlinear'` 分支）；
+ *  - `truss` / `cable`：bio 的派生层**不产出**这两种类型（没有对应的构件种类 /
+ *    单元声明），所以这里不写它们的建模分支。等 bio 支持它们时再补——
+ *    现在写分支就是"永远不会执行、也就永远不会被验证"的代码。
+ *
+ * 壳 / Link 也不在集合里：内核 `solve_staged_nonlinear` 对它们直接
+ * NOT_IMPLEMENTED（壳的 `u_act` 涉及翘曲法向、Link 没有出生构形）。
+ */
+export const FEMRS_STAGED_TYPES = [
+  FRAME3D_COROTATIONAL_ELEMENT_TYPE.id,
+  FRAME3D_PLASTIC_ELEMENT_TYPE.id,
+  TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
+] as const
+
+/** 阶段化支持的单元类型集合（查表用，避免每次 `includes`）。 */
+const STAGED_TYPE_SET: ReadonlySet<string> = new Set(FEMRS_STAGED_TYPES)
+
+/**
+ * 阶段化建模前的能力检查：只允许 {@link FEMRS_STAGED_TYPES}。
+ *
+ * 每一次拒绝都点名"内核支持什么、bio 为什么不接受"，而不是让内核抛一条
+ * 没有上下文的 `NOT_IMPLEMENTED`——这是"不静默降级"的另一半：**显式失败也要可操作**。
+ */
+function assertStagedElementTypes(model: AnalysisModel): void {
+  for (const element of model.elements) {
+    if (STAGED_TYPE_SET.has(element.type)) continue
+    if (isShellElementType(element.type)) {
+      throw new Error(
+        `单元 ${element.id}（${element.type}）是壳，但本次是「施工阶段 + nonlinear-static」：` +
+          '**内核已支持非线性阶段，但不支持壳的阶段化**（新壳片的无应力安装构形要连法向翘曲一起定，' +
+          '`solve_staged_nonlinear` 对壳直接 NOT_IMPLEMENTED）。' +
+          '改法：把分析类型改回 linear（壳必须第 1 阶段激活），或删除施工阶段做一次性非线性分析。',
+      )
+    }
+    if (element.type === LINK_ELEMENT_TYPE.id) {
+      throw new Error(
+        `单元 ${element.id} 是 Link，但本次是「施工阶段 + nonlinear-static」：` +
+          '**内核已支持非线性阶段，但不支持 Link 的阶段化**（Link 没有出生构形，直接 NOT_IMPLEMENTED）。' +
+          '改法：把分析类型改回 linear，或删除 Link 改用刚性梁 / 桁架单元显式建模。',
+      )
+    }
+    if (element.type === FRAME3D_ELEMENT_TYPE.id) {
+      throw new Error(
+        `单元 ${element.id} 是线性 frame3d，但本次是「施工阶段 + nonlinear-static」：` +
+          '线性 frame3d 的切线在零构形上取一次就固定，逐阶段加载不会得到几何非线性' +
+          '（等价于一根线性梁，新单元出生时的安装构形也只剩一阶近似）。' +
+          '非线性梁柱请用共旋单元（frame3d-corotational）或集中塑性铰单元（frame3d-plastic）。' +
+          '请重新派生（把文档分析类型设为 nonlinear-static），或改用 linear 分析。',
+      )
+    }
+    throw new Error(
+      `单元 ${element.id}（${element.type}）不支持阶段化非线性分析：` +
+        `内核的阶段建模器只提供 2 结点杆系单元（共旋梁柱 / 塑性铰 / 桁架），` +
+        `本适配层接受 ${FEMRS_STAGED_TYPES.join(' / ')}。`,
+    )
+  }
+}
+
+/**
+ * 阶段化建模不接受**端部释放**。
+ *
+ * `StagedFemModel.addFrame3DCorotational` / `addFrame3DPlastic` 没有 `hinge1/hinge2`
+ * 参数（不像 `FemModel.addFrame3D`），而释放会改变单元的刚体模式与 `u_act` 的采样，
+ * 不能静默忽略。IR 校验对非线性路径已拒绝释放（`element-release-in-nonlinear`），
+ * 这里再挡一次，因为 `solveStaged` 允许绕过校验被直接调用。
+ */
+function assertNoStagedReleases(element: AnalysisElement): void {
+  const ends: ('i' | 'j')[] = []
+  for (const end of ['i', 'j'] as const) {
+    const released = element.releases?.[end]
+    if (Array.isArray(released) && released.length > 0) ends.push(end)
+  }
+  if (ends.length === 0) return
+  throw new Error(
+    `单元 ${element.id}（${element.type}）的 ${ends.join(' / ')} 端有释放 [${ends
+      .map((end) => (element.releases?.[end] ?? []).join(', '))
+      .join(' | ')}]，但阶段化的共旋 / 塑性铰单元没有铰参数：` +
+      '释放会改变单元刚体模式与安装构形 u_act 的采样，内核的阶段建模器没有表达它的地方。' +
+      '请把铰接处拆成两个结点（此时释放为 0，模型完全精确），或改用 linear 分析。',
+  )
+}
+
+/**
+ * 阶段化的约束能力边界：**只接受零位移约束**。
+ *
+ * 内核 `StagedFemModel.fixNode` 只有"约束到 0"：
+ *  - 节点弹簧 → `solve_staged_nonlinear` 的阶段装配直接 NOT_IMPLEMENTED；
+ *  - 非零沉降 / 支座移动 → 内核明确要求"对每个阶段单独调用
+ *    `solve_static_nonlinear_from`"，阶段化 v1 不支持。
+ *
+ * 两处都在这里**显式失败**并给出改法，而不是让内核抛一条没有上下文的错误。
+ */
+function assertStagedRestraintSupported(restraint: Restraint, where: string): void {
+  const springs = restraint.springs
+  if (Array.isArray(springs) && springs.some((stiffness) => stiffness !== 0)) {
+    throw new Error(
+      `${where}结点 ${restraint.node} 带节点弹簧刚度 [${springs.join(', ')}]，但本次是阶段化非线性分析：` +
+        '内核的阶段装配只接受零位移约束，节点弹簧直接 NOT_IMPLEMENTED。' +
+        '请把弹簧改用显式的 Link / 杆单元，或把分析类型改回 linear（线性阶段化支持弹簧）。',
+    )
+  }
+  const settlement = restraint.settlement
+  if (Array.isArray(settlement) && settlement.some((value) => value !== 0)) {
+    throw new Error(
+      `${where}结点 ${restraint.node} 有非零沉降 [${settlement.join(', ')}]，但本次是阶段化非线性分析：` +
+        '内核 v1 不支持"在某一阶段施加强制位移 / 支座移动"，`StagedFemModel` 只有零位移约束。' +
+        '请把沉降置 0，或删除施工阶段做一次性分析。',
+    )
+  }
+}
 
 /**
  * `LoadCase.gravityElements` 的**有效自重范围**（ADR-0022 §二④）。
@@ -443,6 +568,433 @@ export class FemrsSolver implements StructSolverService {
             `只支持 ${FEMRS_SUPPORTED_ANALYSIS_TYPES.join(' / ')}。` +
             '请把文档的分析类型改成这八者之一（不会按线性静力凑合算）。',
         )
+    }
+  }
+
+  /**
+   * **阶段化求解**（ADR-0022 §三 / §六，T3）：整条阶段序列交给内核
+   * `StagedFemModel`（`solve_staged_nonlinear`）一次算完。
+   *
+   * ## 为什么必须一次算完
+   *
+   * 线性阶段化可以"逐阶段解子模型再累加"（叠加原理）。非线性下不行：
+   * 新单元出生时要固定**安装构形** `u_act`（阶段起点位移在单元自由度上的采样），
+   * 塑性铰的 `θp` 要跨阶段累积——这两件事只有内核的阶段求解器知道，拆成多次
+   * `solve` 会得到"新构件一出生就带着前期变形"和"每个阶段从零屈服"的假结果。
+   *
+   * ## 本方法的建模序列（与内核调用约定逐条对应）
+   *
+   * 1. **全部结点**（完整模型的结点表，含尚未激活的）一次 `addNode`：
+   *    内核要求每阶段模型的 `ndf` / 结点数 / `n_dofs` / 结点 id 顺序**完全一致**，
+   *    所以不能只加"本阶段活动"的结点；
+   * 2. 约束一次 `fixNode`（阶段化 v1 只有零位移约束）；
+   * 3. 逐阶段 `beginStage(gravity)` + 只 `add*` **本阶段新出现的单元**；
+   *    内核在之后每个阶段模型里按同一套参数重放它们（这就是"每阶段重建全部活动
+   *    单元"的实现方式——不是我们在 JS 里重复 add，而是内核的 build_stage 重放）；
+   * 4. 单元的分布荷载：内核 `add*` 没有 udl 参数，只有 `setFrameLoad(id, comp, q1, q2)`。
+   *    但 `frame3d-corotational` / `frame3d-plastic` 的 `set_element_local_distributed_load`
+   *    在核心里是 NOT_IMPLEMENTED（与一次性非线性路径同一处境），所以这两类单元的
+   *    udl 按**参考构形**折算成 Hermite 一致节点力（死荷载），在**出生阶段**用
+   *    `addLoad` 施加——与 `#solveNonlinearStatic` 对同两类单元的处理完全一致；
+   * 5. 结点荷载：`addLoad` **只加本阶段新增的**（内核语义：增量）。
+   *
+   * ## 阶段自重的现状（⚠️ 内核产物缺口，不是本适配层的取舍）
+   *
+   * `beginStage(gravity)` 的内核语义是**增量**：只对本阶段新激活单元调用
+   * `Element::self_weight`。但当前 wasm 建模器的 `StagedElem::build()` 从不给单元
+   * 传 `density`（`addFrame3D` 等入口也没有这个参数），而 `Frame3D::self_weight`
+   * 在 `density <= 0` 时直接返回零——**本次构建的产物里阶段自重会是 0**。
+   * 适配层照内核契约传 `beginStage(gravity·g)`（系数 × 重力加速度），不自己折算成
+   * 结点力（ADR-0022 §二④：自重装配只有内核一份实现，重写必然漂移）。
+   *
+   * 解除条件（femrs 侧）：`StagedElem` 各变体加 `density` 并在 `build()` 里
+   * `with_density`、wasm `addFrame3D` / `addTruss` / `addCable` 增可选末位 `density`。
+   * 产物到位后本方法**无需改动**即生效（重力加速度已经在传）。
+   *
+   * ## 结果口径
+   *
+   * 返回**逐阶段累计量**（内核就是累计量），不折算增量：增量 = 相邻两阶段相减，
+   * 由编排层做（`StagedAnalysisRun.incremental`）。端力目前**缺省**——内核 Rust 侧
+   * 有 `element_forces`，但 wasm 绑定还没导出（见 `FemrsStagedResult.elementForces`
+   * 的说明）；不补 0，也不在外部按位移复算（共旋单元端力取决于 `u_act` 与塑性状态）。
+   */
+  async solveStaged(
+    input: StagedSolveInput,
+    _options: SolveOptions = {},
+  ): Promise<StagedSolveResult> {
+    const fullModel = input.model
+    // ── 0. 分析类型：阶段化只有非线性静力走这条入口 ──────────────
+    // 线性阶段化是编排层逐阶段 `solve`（T2），不走这里；其它类型没有阶段语义。
+    const analysisType: AnalysisType = fullModel.analysisType ?? 'linear'
+    if (analysisType !== 'nonlinear-static') {
+      throw new Error(
+        `solveStaged 只处理「施工阶段 + nonlinear-static」，本次模型的分析类型是 ${analysisType}。` +
+          '线性阶段化由编排层逐阶段调用 solve 再累加（T2），不需要本入口；' +
+          'p-Δ / 弧长 / 模态 / 屈曲 / 时程 / 反应谱 没有阶段语义，不该走到这里。',
+      );
+    }
+    if (input.stages.length === 0) {
+      throw new Error(
+        'solveStaged 需要至少一个施工阶段：空阶段序列没有"阶段化分析"可言' +
+          '（把"没有阶段"当成"0 个阶段"会让结果归属不可判定）。',
+      );
+    }
+
+    // ── 1. 输入哈希：绑定**有序阶段序列**（早失败，复用给 provenance） ──
+    const inputHash = hashStagedAnalysis(input.stages)
+    const module = await this.#load()
+    this.#version = module.version()
+    const StagedModel = module.StagedFemModel
+    if (StagedModel === undefined) {
+      throw new Error(
+        '当前 femrs 产物没有 `StagedFemModel`：这个内核版本不支持非线性阶段化。' +
+          '请升级并重建 femrs 的 WASM 产物（本适配层需要 `StagedFemModel`，' +
+          '对应内核 `solve_staged_nonlinear`）。不会退回"逐阶段 solve"——' +
+          '那会丢掉安装构形 u_act 与塑性铰状态，结果看起来完整却物理错误。',
+      )
+    }
+
+    // ── 2. 单元类型能力：逐阶段检查（阶段子模型的单元集是累计的，检查全序列） ──
+    const elementTypes = new Set<string>()
+    for (const stage of input.stages) {
+      assertStagedElementTypes(stage.model)
+      for (const element of stage.model.elements) elementTypes.add(element.type)
+    }
+
+    // ── 3. 逐阶段 IR 自洽性（与一次性同口径，但允许阶段工况带 gravity） ──
+    for (const stage of input.stages) {
+      const report = validateAnalysisModel(stage.model, this.#types, { staged: true })
+      const errors = report.issues.filter((issue) => issue.severity !== 'warning')
+      if (errors.length > 0) {
+        const detail = errors.map((issue) => `${issue.code}: ${issue.message}`).join('; ')
+        throw new Error(`施工阶段「${stage.name}」的分析模型不自洽，拒绝阶段化求解：${detail}`)
+      }
+    }
+
+    // ── 4. 建模：全部结点 + 全局约束（一次建好，所有阶段共用） ──────
+    const dofs = fullModel.dofs
+    const nodeById = new Map<number, AnalysisModel['nodes'][number]>()
+    for (const node of fullModel.nodes) nodeById.set(node.id, node)
+    const stagedModel = new StagedModel(dofs)
+    for (const node of fullModel.nodes) {
+      stagedModel.addNode(node.id, node.coords[0], node.coords[1], node.coords[2])
+    }
+    // 阶段子模型的结点必须是完整模型的子集：内核按**结点位置**算自由度，
+    // 子模型里冒出一个完整模型没有的结点，位移就无法按 id 归位。
+    for (const stage of input.stages) {
+      for (const node of stage.model.nodes) {
+        if (!nodeById.has(node.id)) {
+          throw new Error(
+            `施工阶段「${stage.name}」的结点 ${node.id} 不在完整模型里：` +
+              '阶段子模型必须用完整模型的那套结点 id，否则求解结果无法按 id 归位。',
+          )
+        }
+      }
+    }
+    this.#applyStagedRestraints(stagedModel, fullModel, dofs, input.stages)
+
+    // ── 5. 逐阶段：beginStage + 只加新增单元 / 新增荷载 ────────────
+    const gravityAcceleration =
+      this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION
+    const previousElementIds = new Set<number>()
+    const previousNodeIds = new Set<number>()
+
+    for (const [index, stage] of input.stages.entries()) {
+      const stageModel = stage.model
+      const loadCases = stageModel.loadCases ?? []
+      if (loadCases.length > 1) {
+        throw new Error(
+          `施工阶段「${stage.name}」有 ${loadCases.length} 个荷载工况：阶段化一次只解**一条**增量工况` +
+            '（阶段内多条荷载工况应当先合并成一条——同一活动集、同一刚度，线性可叠加；' +
+            '非线性下多条工况没有"先后顺序"的定义）。',
+        )
+      }
+      const incrementalCase = loadCases[0]
+
+      // 活动集单调增长（内核也会查，这里给出更有上下文的说明）。
+      for (const elementId of previousElementIds) {
+        if (!stageModel.elements.some((element) => element.id === elementId)) {
+          throw new Error(
+            `施工阶段「${stage.name}」少了前序阶段的单元 ${elementId}：` +
+              '阶段化 v1 只支持"新增单元"，不支持拆除 / 钝化（内核 check_monotone_growth 会报 INVALID_MODEL）。',
+          )
+        }
+      }
+      const nodeIds = new Set(stageModel.nodes.map((node) => node.id))
+      for (const nodeId of previousNodeIds) {
+        if (!nodeIds.has(nodeId)) {
+          throw new Error(
+            `施工阶段「${stage.name}」少了前序阶段的结点 ${nodeId}：` +
+              '活动集只能"只增不减"（v1 不支持拆除 / 钝化）。',
+          )
+        }
+      }
+
+      // 阶段自重：内核语义 = 本阶段**新激活单元**的自重加速度（增量，不是整模型）。
+      const gravityFactor = incrementalCase?.gravity ?? 0
+      // 语义：本阶段**新激活单元**的自重加速度（增量）。当前产物的 density 缺口见方法 JSDoc。
+      stagedModel.beginStage(gravityFactor * gravityAcceleration)
+
+      const distributedLoads = elementDistributedLoadByElement(incrementalCase)
+      const newElements = stageModel.elements.filter(
+        (element) => !previousElementIds.has(element.id),
+      )
+      const newElementIds = new Set(newElements.map((element) => element.id))
+      // 旧单元在本阶段**不能**再被施加分布荷载：内核的 udl 是单元属性、只在出生阶段
+      // 计入增量（后来加 / 改会出现在 f_int 里却不在 F_prev 里，等于凭空多一份内力）。
+      for (const elementId of distributedLoads.keys()) {
+        if (!newElementIds.has(elementId)) {
+          throw new Error(
+            `施工阶段「${stage.name}」给前序阶段已建成的单元 ${elementId} 施加了分布荷载：` +
+              '内核的阶段求解把单元分布荷载当作**出生阶段**的属性（`setFrameLoad` 在每个阶段模型里' +
+              '重放，但增量荷载只取新增单元的 `f_equiv`），后期再加会只进内力、不进外荷载，' +
+              '等于凭空多一份约束力。请把该荷载移到单元出生的阶段。',
+          )
+        }
+      }
+      if ((incrementalCase?.temperatureLoads ?? []).length > 0) {
+        throw new Error(
+          `施工阶段「${stage.name}」带温度荷载：内核的阶段建模器没有温度入口` +
+            '（`StagedFemModel` 没有 `setTemperature`），阶段化温度无法表达。' +
+            '请把温度荷载放到一次性分析，或从阶段工况里去掉。',
+        )
+      }
+
+      // 坐标表（单元构造与死荷载折算都要）。
+      const coords = new Map<number, Vector3>()
+      for (const node of stageModel.nodes) {
+        coords.set(node.id, [node.coords[0], node.coords[1], node.coords[2]])
+      }
+      const dense = new Map<number, FrameDeadLoad>()
+      for (const element of newElements) {
+        this.#addStagedElement(stagedModel, element, coords, distributedLoads, dense)
+      }
+
+      // ── 结点荷载 = 本阶段工况的 forces + （新单元分布荷载折算出的）死荷载 ──
+      // `addLoad` 在 FemModel 上是覆盖语义，在 `StagedFemModel` 上是按
+      // (stage, node, comp) 累加的；两者都要求**先合并再施加**，否则相邻单元在
+      // 共享结点上的贡献会互相顶掉（内核实测：4 单元悬臂反力 400 → 250，不报错）。
+      const merged = new Map<string, NodalLoadContribution>()
+      const pushLoad = (contribution: NodalLoadContribution): void => {
+        const key = `${contribution.node}:${contribution.dof}`
+        const existing = merged.get(key)
+        if (existing === undefined) merged.set(key, contribution)
+        else merged.set(key, { node: contribution.node, dof: contribution.dof, value: existing.value + contribution.value })
+      }
+      for (const force of incrementalCase?.forces ?? []) {
+        pushLoad({ node: force.node, dof: force.dof, value: force.value })
+      }
+      if (dense.size > 0) {
+        for (const contribution of nodalLoadsOfFrameDeadLoads(stageModel, dense)) pushLoad(contribution)
+      }
+      for (const contribution of merged.values()) {
+        stagedModel.addLoad(contribution.node, contribution.dof, contribution.value)
+      }
+
+      for (const elementId of newElementIds) previousElementIds.add(elementId)
+      for (const nodeId of nodeIds) previousNodeIds.add(nodeId)
+    }
+
+    // ── 6. 求解 ────────────────────────────────────────────────────
+    const parameters = this.#nonlinearParameters(fullModel)
+    let result
+    try {
+      result = stagedModel.solve(parameters.maxIter, parameters.tolerance, parameters.loadSteps)
+    } catch (error) {
+      // 内核的错误码（INVALID_MODEL / NOT_IMPLEMENTED / MATRIX_SINGULAR …）原样带出，
+      // 前面补上"阶段化"上下文，否则用户只看到一句没有上下文的 Rust 错误。
+      throw new Error(
+        `施工阶段非线性求解失败（内核 solve_staged_nonlinear）：${describeError(error)}`,
+        { cause: error },
+      )
+    }
+
+    // ── 7. 结果映射：逐阶段切片（内核给累计量） ────────────────────
+    const expectedDofs = fullModel.nodes.length * dofs
+    if (result.dofs !== expectedDofs) {
+      throw new Error(
+        `内核对阶段模型报告 ${result.dofs} 个自由度，但完整模型是 ` +
+          `${fullModel.nodes.length} 个结点 × ${dofs} = ${expectedDofs}：` +
+          '自由度布局对不上，位移无法按 id 归位（不会按错位的数据切片）。',
+      )
+    }
+    if (result.stageCount !== input.stages.length) {
+      throw new Error(
+        `内核返回 ${result.stageCount} 个阶段，输入是 ${input.stages.length} 个：阶段结果无法按名字对应。`,
+      )
+    }
+    const stageOutcomes: StagedSolveStageOutcome[] = []
+    for (const [index, stage] of input.stages.entries()) {
+      const start = index * expectedDofs
+      const activatedStart = result.activatedOffsets[index] ?? 0
+      const activatedEnd = result.activatedOffsets[index + 1] ?? activatedStart
+      stageOutcomes.push({
+        name: stage.name,
+        displacements: result.displacements.slice(start, start + expectedDofs),
+        reactions: result.reactions.slice(start, start + expectedDofs),
+        activated: Array.from(result.activated.subarray(activatedStart, activatedEnd)),
+        iterations: result.iterations[index] ?? 0,
+        // ⚠️ 端力：内核 Rust 有 element_forces，wasm 绑定还没导出。
+        // 产物补齐后在这里按 `result.elementForces / Offsets / Ids / Bases / Types`
+        // 拼 ElementLocalEndForces（与 elementEndForcesOf 同构）；现在**不补 0**。
+      })
+    }
+    return {
+      stages: stageOutcomes,
+      converged: result.converged,
+      provenance: this.#provenance(inputHash, [...elementTypes].sort()),
+    }
+  }
+
+  /**
+   * 阶段化建模：把**一个**单元加进 `StagedFemModel`（只加新单元）。
+   *
+   * 能力边界与一次性非线性路径**同一份**实现口径（`#buildGeometry('nonlinear')`）：
+   * 共旋 / 塑性铰单元没有 udl 入口 → 分布荷载折算成一致节点力（返回 `dense`）；
+   * 端部释放 / 刚臂 / 剪切面积 / Iyz 没有参数 → 显式失败。这里不重复写一遍
+   * 数学，只复用 {@link frameDeadLoadOf} 与已有的属性解析。
+   */
+  #addStagedElement(
+    stagedModel: FemrsStagedModel,
+    element: AnalysisElement,
+    coords: ReadonlyMap<number, Vector3>,
+    distributedLoads: ReadonlyMap<number, ElementDistributedLoad>,
+    dense: Map<number, FrameDeadLoad>,
+  ): void {
+    const distributed = distributedLoads.get(element.id)
+    if (element.type === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id) {
+      const endpoints = frameEndpoints(element, coords)
+      const properties = this.#sectionProperties(element, endpoints.p1, endpoints.p2)
+      if (properties.iyz !== undefined) {
+        throw new Error(
+          `${describeUnit(element, element.props ?? {})} 是共旋单元，但 props 给出非零惯性积 ` +
+            `Iyz=${describeValue(properties.iyz)}：共旋刚度是对角的 EIy/EIz，` +
+            '内核报 NOT_IMPLEMENTED。请把构件 beta 取 0，或改用 linear 分析。',
+        )
+      }
+      const offsets = frameOffsets(element)
+      if (offsets.i !== undefined || offsets.j !== undefined) {
+        throw new Error(
+          `${describeUnit(element, element.props ?? {})} 是共旋单元，但 props 给出端部刚臂偏移 ` +
+            'offI/offJ：共旋构形下刚臂运动学没有定义（内核 NOT_IMPLEMENTED）。' +
+            '请在偏移点建结点（此时偏移为 0，模型完全精确）。',
+        )
+      }
+      assertNoStagedReleases(element)
+      stagedModel.addFrame3DCorotational(
+        element.id,
+        endpoints.n1,
+        endpoints.n2,
+        properties.E,
+        properties.A,
+        properties.Iy,
+        properties.Iz,
+        properties.J,
+        // wasm 的阶段建模器把 nu 声明为必传 f64（不像 FemModel 的 `nu?`）：
+        // 缺省取 0.3，与 `addFrame3D` 的 wasm 缺省一致，保证两种单元同一个 G。
+        properties.nu ?? 0.3,
+      )
+      if (distributed !== undefined) {
+        dense.set(
+          element.id,
+          frameDeadLoadOf(element, endpoints.p1, endpoints.p2, distributed),
+        )
+      }
+      return
+    }
+    if (element.type === FRAME3D_PLASTIC_ELEMENT_TYPE.id) {
+      const endpoints = frameEndpoints(element, coords)
+      const properties = this.#sectionProperties(element, endpoints.p1, endpoints.p2)
+      if (properties.iyz !== undefined) {
+        throw new Error(
+          `${describeUnit(element, element.props ?? {})} 是集中塑性铰单元，但 props 给出非零惯性积 ` +
+            `Iyz=${describeValue(properties.iyz)}：内核 frame3d_plastic 只做主轴弯曲（NOT_IMPLEMENTED）。`,
+        )
+      }
+      const offsets = frameOffsets(element)
+      if (offsets.i !== undefined || offsets.j !== undefined) {
+        throw new Error(
+          `${describeUnit(element, element.props ?? {})} 是集中塑性铰单元，但 props 给出端部刚臂偏移：` +
+            'wasm `addFrame3DPlastic` 不暴露偏移参数（内核 NOT_IMPLEMENTED）。请在偏移点建结点。',
+        )
+      }
+      assertNoStagedReleases(element)
+      this.#assertPlasticHingeShearAreas(element, properties)
+      const plastic = this.#plasticHingeParameters(element)
+      stagedModel.addFrame3DPlastic(
+        element.id,
+        endpoints.n1,
+        endpoints.n2,
+        properties.E,
+        properties.A,
+        properties.Iy,
+        properties.Iz,
+        properties.J,
+        // 与 `#buildGeometry` 同一口径：wasm 把 nu 声明为必传 f64，
+        // 缺省取 0.3，保证与线性单元的 G 一致。
+        properties.nu ?? 0.3,
+        plastic.myI,
+        plastic.mzI,
+        plastic.myJ,
+        plastic.mzJ,
+        plastic.alpha,
+      )
+      if (distributed !== undefined) {
+        dense.set(
+          element.id,
+          frameDeadLoadOf(element, endpoints.p1, endpoints.p2, distributed),
+        )
+      }
+      return
+    }
+    if (element.type === TRUSS_COROTATIONAL_ELEMENT_TYPE.id) {
+      const endpoints = frameEndpoints(element, coords)
+      const truss = this.#trussProperties(element)
+      assertNoStagedReleases(element)
+      if (distributed !== undefined) {
+        throw new Error(
+          `施工阶段里的共旋桁架单元 ${element.id} 有分布荷载：桁架只承轴力，内核没有 udl 入口。`,
+        )
+      }
+      stagedModel.addTrussCorotational(element.id, endpoints.n1, endpoints.n2, truss.E, truss.A)
+      return
+    }
+    // 其余类型在校验阶段已经拒绝（见 assertStagedElementTypes），走到这里是缺陷。
+    throw new Error(`阶段化建模不支持单元类型 ${element.type}（单元 ${element.id}），本应被前置校验拦下。`)
+  }
+
+  /**
+   * 阶段建模的约束：**只接受零位移约束**。
+   *
+   * 内核 `StagedFemModel.fixNode` 只有"约束到 0"，没有 `setConstraint` / `addSpring`：
+   *  - 节点弹簧 → `solve_staged_nonlinear` 的装配直接 NOT_IMPLEMENTED；
+   *  - 非零沉降 / 支座移动 → 内核明确要求"对每个阶段单独调用
+   *    `solve_static_nonlinear_from`"，阶段化 v1 不支持。
+   *
+   * 两处都在这里**显式失败**并给出改法，而不是让内核抛一条没有上下文的错误。
+   */
+  #applyStagedRestraints(
+    stagedModel: FemrsStagedModel,
+    model: AnalysisModel,
+    dofs: number,
+    stages: readonly { readonly name: string; readonly model: AnalysisModel }[],
+  ): void {
+    // 约束是**全局**的：只按完整模型施加（阶段子模型的 restraints 是它的子集）。
+    // 但弹簧 / 沉降要在**所有**阶段子模型里查一遍——手写 IR 可能只在某个阶段子模型里
+    // 写了弹簧，静默忽略它等于换了一个结构。
+    for (const stage of stages) {
+      for (const restraint of stage.model.restraints ?? []) {
+        assertStagedRestraintSupported(restraint, `施工阶段「${stage.name}」`)
+      }
+    }
+    for (const restraint of model.restraints ?? []) {
+      assertStagedRestraintSupported(restraint, '完整模型')
+      const comps: number[] = []
+      const fixed = restraint.fixed ?? 0
+      for (let component = 0; component < dofs; component++) {
+        if (((fixed >> component) & 1) === 1) comps.push(component)
+      }
+      if (comps.length > 0) stagedModel.fixNode(restraint.node, comps)
     }
   }
 
@@ -4014,6 +4566,12 @@ const EXPLICIT_SECTION_PROPERTY_KEYS = ['A', 'Iu', 'Iv', 'J'] as const
  * `String()` 对 `Object.create(null)` 这类无原型对象会抛 TypeError；
  * 诊断消息本身不该再制造异常（IR 可能来自外部文档，值不一定是数字）。
  */
+/** 把 catch 到的未知错误压成一句可读文案（与编排层的同名工具同口径）。 */
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
 function describeValue(value: unknown): string {
   if (value === undefined) return 'undefined'
   if (typeof value === 'number') return String(value)

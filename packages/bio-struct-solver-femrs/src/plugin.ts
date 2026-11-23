@@ -5,6 +5,8 @@ import type {
   AnalysisType,
   SolveOptions,
   SolveResult,
+  StagedSolveInput,
+  StagedSolveResult,
   StructSolverRegistry,
   StructSolverService,
 } from '@zhuoju36/bio-struct-analysis'
@@ -155,5 +157,17 @@ export class FemrsSolverPlugin extends Service implements StructSolverService {
 
   solve(model: AnalysisModel, options?: SolveOptions): Promise<SolveResult> {
     return this.solver.solve(model, options)
+  }
+
+  /**
+   * **阶段化求解**（ADR-0022 §六，T3）：转发给适配层的 `solveStaged`。
+   *
+   * 为什么必须在这里显式转发：注册进 `ctx.structSolvers` 的是**插件实例**，
+   * 编排层只认它声明的方法。少这一个转发，真实装配下
+   * `stage-solver-capability-missing`——而"直接 new FemrsSolver"的测试会全部通过
+   * （与 `supportedAnalysisTypes` 曾经漏转发是同一类坑，见类文档）。
+   */
+  solveStaged(input: StagedSolveInput, options?: SolveOptions): Promise<StagedSolveResult> {
+    return this.solver.solveStaged(input, options)
   }
 }
