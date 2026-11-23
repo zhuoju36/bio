@@ -43,6 +43,31 @@
  *    global-Z 正向朝上，所以向下荷载写作负值。样式按名字复用，已存在则把
  *    本批面荷载**追加**进去。
  *
+ * ## 荷载 → 工况 → 组合：为什么生成器要一起建
+ *
+ * 荷载样式只是"一组可复用的荷载"，**求解器算的是工况**：只有样式、没有工况时
+ * 派生出的 IR 里没有工况（`AnalysisModel.loadCases` 为空），求解器没有任何可解
+ * 的对象，结果面板一片空、内力列全是 `—`，而文档看起来"荷载已经加上了"——
+ * 这正是本模块要消灭的"能看不能算"。所以只要本次生成了荷载样式，就必须同时
+ * 建一条静力工况引用它。
+ *
+ *  - **工况**：名字 `options.load.caseName ?? '恒载'`，以系数 `1.0` 引用样式。
+ *    样式与工况是两类实体、各有命名空间，同名（缺省都叫 `恒载`）不冲突；
+ *    但**工况之间不能重名**（IR 与结果按工况名索引，派生会报
+ *    `loadcase-duplicate`），所以同名时**复用**已有工况，而不是再建一条。
+ *    复用且它没有引用本次样式时，追加一条 `1.0` 引用——否则本次荷载不在
+ *    任何工况里，等于没加。
+ *  - **组合**：名字 `options.load.combinationName ?? '基本组合'`，
+ *    `1.0 × 工况`，种类 `fundamental`。已有同名组合则复用；**不往里加本次
+ *    工况**——组合是规范权重，擅自加项会把既有组合结果改大。它是否包含本次
+ *    工况只在 `notes` 里说明，由用户在组合页确认。
+ *  - 本次**没有任何荷载样式**（没勾楼板 / 没给 `floorDead`）时不建工况、
+ *    不建组合，并在 `report.notes` 里说明"求解会得到空结果"，而不是让用户
+ *    对着空结果猜原因。
+ *  - **幂等**：同一份 options 连续生成两次，材料 / 截面 / 样式 / 工况 / 组合
+ *    都按名复用（构件仍会叠加，那是生成器的既有语义）；`report.created` 只列
+ *    **本次新建**的名字，对话框据此显示"将新建 / 已复用"。
+ *
  * ## 确定性
  *
  * 同样的 options 生成同样的坐标与拓扑（构件顺序、id 由 store 的 `nextId` 递增，
@@ -69,6 +94,8 @@ import {
   nodeKey,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
+  DocumentLoadCase,
+  DocumentLoadCombination,
   DocumentMember,
   LoadPattern,
   MaterialDef,
@@ -103,6 +130,19 @@ export const DEFAULT_BEAM_SECTION = '梁 300×600'
 
 /** 缺省荷载样式名。 */
 export const DEFAULT_FLOOR_LOAD_PATTERN = '恒载'
+
+/**
+ * 缺省静力工况名。
+ *
+ * 与缺省样式名相同，但这是**巧合而非绑定**：样式与工况是两类实体、各有命名
+ * 空间，同名不冲突。工况名进结果的 `cases` 键（IR / 结果都按名字索引），
+ * 所以不随 `load.patternName` 改名——样式改名不该让结果键跟着变。要别的
+ * 工况名请显式给 `load.caseName`。
+ */
+export const DEFAULT_FLOOR_LOAD_CASE = '恒载'
+
+/** 缺省荷载组合名（`1.0 × 工况`，种类 `fundamental`）。 */
+export const DEFAULT_LOAD_COMBINATION = '基本组合'
 
 /** 缺省生成批次名（用于撤销步描述，不改已有文档的 `name`）。 */
 export const DEFAULT_FRAME_NAME = '规则框架'
@@ -178,7 +218,56 @@ export interface FrameGenerationOptions {
     readonly floorDead?: number
     /** 荷载样式名，缺省 `恒载`；已存在则把本批面荷载追加进去。 */
     readonly patternName?: string
+    /**
+     * 静力工况名，缺省 `恒载`（{@link DEFAULT_FLOOR_LOAD_CASE}）。
+     *
+     * 工况只引用样式、系数 `1.0`，**不持有荷载**：同一组荷载要在多个工况里
+     * 以不同系数出现时，改工况引用即可，不必复制荷载。
+     * 已有同名工况时**复用**（工况之间不能重名：结果按工况名索引）；若它还没
+     * 引用本样式，会追加一条 `1.0` 引用并写 note。
+     */
+    readonly caseName?: string
+    /**
+     * 荷载组合名，缺省 `基本组合`（{@link DEFAULT_LOAD_COMBINATION}）。
+     *
+     * 组合是 `1.0 × 工况` 的线性组合（种类 `fundamental`）。已有同名组合时
+     * **复用，不往里追加本次工况**：组合是规范权重，擅自加项会改变既有组合的
+     * 结果。它是否包含本次工况只写进 `notes`。
+     */
+    readonly combinationName?: string
   }
+}
+
+/**
+ * 本次生成**新建**了哪些定义（按实体种类分组）。
+ *
+ * 复用的同名定义**不算**：连续生成两次时第二次各数组应为空（构件仍会叠加，
+ * 那是生成器"追加模型"的既有语义，不属于"定义被重复创建"）。对话框用它把
+ * "将新建"与"已复用"分开显示。
+ *
+ * 名字而不是 id：id 由 store 的 `nextId` 分配，预演阶段还不知道；而用户识别
+ * 这些定义也正是靠名字。
+ */
+export interface FrameGenerationCreated {
+  readonly materials: readonly string[]
+  readonly sections: readonly string[]
+  readonly patterns: readonly string[]
+  readonly cases: readonly string[]
+  readonly combinations: readonly string[]
+}
+
+/**
+ * 生成 / 预演过程中**收集**新建名字用的可变版本（对外只暴露
+ * {@link FrameGenerationCreated}）。
+ *
+ * 收集必须是可变的（边解析边 push），而报告一旦返回就不该再被改，
+ * 所以出口类型只读、内部类型可变。用映射类型而不是两份手写接口：
+ * 给 `FrameGenerationCreated` 加一个字段时这里自动跟上。
+ */
+type MutableCreated = { -readonly [K in keyof FrameGenerationCreated]: string[] }
+
+function emptyCreated(): MutableCreated {
+  return { materials: [], sections: [], patterns: [], cases: [], combinations: [] }
 }
 
 /** 一次生成的结果统计。 */
@@ -199,6 +288,8 @@ export interface FrameGenerationReport {
   readonly slabs: number
   /** 层数（= `stories.heights.length`）。 */
   readonly stories: number
+  /** 本次**新建**的定义名（按种类分组）；复用的同名定义不计入。 */
+  readonly created: FrameGenerationCreated
   /** 说明性告警（不阻断）：例如"未勾选楼板，荷载未施加"。 */
   readonly notes: readonly string[]
 }
@@ -219,8 +310,22 @@ export interface FrameGenerationPreview {
   readonly axisX: readonly number[]
   readonly axisY: readonly number[]
   readonly elevations: readonly number[]
-  /** 会新建的定义（材料/截面/荷载样式名），用于提示"将自动新建 C30 / 柱 400×400"。 */
+  /**
+   * 会新建的定义（**扁平**列表，按生成顺序：材料 → 柱截面 → 梁截面 →
+   * 板截面 → 荷载样式 → `工况 <名>` → `组合 <名>`）。
+   *
+   * 工况 / 组合带类型前缀是因为它们与样式常常同名（缺省都是 `恒载`），
+   * 不前缀就分不清"将新建一个样式"还是"再建一个同名工况"。
+   */
   readonly creates: readonly string[]
+  /**
+   * 会新建的定义（**分组**版，与 {@link FrameGenerationReport.created} 同构）。
+   *
+   * 与 {@link creates} 同源、不重复计算：`creates` 是给"一行一条"的既有对话框
+   * 用的扁平展示，`created` 是给"按种类分组 / 做差"的调用方用的。两者名字
+   * 集合相同（工况 / 组合在 `creates` 里多一个类型前缀）。
+   */
+  readonly created: FrameGenerationCreated
 }
 
 /* ─────────────────────────── 输入校验 ─────────────────────────── */
@@ -242,6 +347,8 @@ interface ValidatedOptions {
   readonly wantSupports: boolean
   readonly floorDead: number | undefined
   readonly patternName: string
+  readonly caseName: string
+  readonly combinationName: string
 }
 
 function show(value: unknown): string {
@@ -387,6 +494,9 @@ function validateOptions(options: FrameGenerationOptions): ValidatedOptions {
   }
   const patternName =
     optionalString(load['patternName'], 'load.patternName') ?? DEFAULT_FLOOR_LOAD_PATTERN
+  const caseName = optionalString(load['caseName'], 'load.caseName') ?? DEFAULT_FLOOR_LOAD_CASE
+  const combinationName =
+    optionalString(load['combinationName'], 'load.combinationName') ?? DEFAULT_LOAD_COMBINATION
 
   const name = optionalString(record['name'], 'name') ?? DEFAULT_FRAME_NAME
 
@@ -406,6 +516,8 @@ function validateOptions(options: FrameGenerationOptions): ValidatedOptions {
     wantSupports,
     floorDead,
     patternName,
+    caseName,
+    combinationName,
   }
 }
 
@@ -584,6 +696,19 @@ function findPattern(document: ProjectDocument, name: string): LoadPattern | und
   return document.patterns.find((pattern) => pattern.name === name)
 }
 
+/** 按名字找荷载工况；同名多条时取第一条（派生会报 `loadcase-duplicate`）。 */
+function findCase(document: ProjectDocument, name: string): DocumentLoadCase | undefined {
+  return document.loadCases.find((loadCase) => loadCase.name === name)
+}
+
+/** 按名字找荷载组合；同名多条时取第一条（结果按组合名索引）。 */
+function findCombination(
+  document: ProjectDocument,
+  name: string,
+): DocumentLoadCombination | undefined {
+  return document.loadCombinations.find((combination) => combination.name === name)
+}
+
 /** 缺省材料 C30 的物理量：E = 30 GPa、ν = 0.2、ρ = 2500 kg/m³。 */
 const DEFAULT_MATERIAL_PHYSICS: Omit<MaterialDef, 'id' | 'name'> = {
   kind: 'concrete',
@@ -735,32 +860,53 @@ function planSlabSection(
   return createPlan({ name, shape: 'rect', params: { [SHELL_THICKNESS_PARAM]: thickness } })
 }
 
-/** 荷载样式计划：`undefined` 表示本次不施加楼面荷载。 */
-interface LoadPatternPlan {
+/**
+ * 荷载层计划：样式 → 工况 → 组合。
+ *
+ * `undefined` 表示本次**不写荷载层**（没勾楼板或没给 `floorDead`）。
+ * 三个 `existing` 字段是"按名字复用"的判断来源：为 `undefined` 才需要新建，
+ * `report.created` / `preview.created` 只看这里，不在事务里另记一份（否则
+ * 预演与生成会各有一套"会不会新建"的结论）。
+ */
+interface LoadLayerPlan {
   /** 要追加荷载的已有样式；`undefined` 表示新建。 */
-  readonly existing: LoadPattern | undefined
+  readonly existingPattern: LoadPattern | undefined
+  readonly caseName: string
+  readonly existingCase: DocumentLoadCase | undefined
+  readonly combinationName: string
+  readonly existingCombination: DocumentLoadCombination | undefined
 }
 
 /**
- * 解析荷载样式：只有"生成楼板 + 给了 floorDead"才需要。
+ * 解析荷载层：只有"生成楼板 + 给了 floorDead"才需要。
  *
  * 同名样式已存在时要求它是 `dead`：把恒载追加进活载 / 风载样式会让"恒载样式"
  * 名不副实，而且用户无法从界面看出荷载被算进了哪一类。
+ *
+ * 工况 / 组合只按名字找已有实体（同名复用）；找到后**怎么用**由写入阶段决定：
+ * 工况缺本次样式引用就补一条 1.0 引用（否则本次荷载不在任何工况里），
+ * 组合则绝不修改、只在 notes 里说明它是否包含本次工况。
  */
-function planLoadPattern(
+function planLoadLayer(
   document: ProjectDocument,
   config: ValidatedOptions,
-): LoadPatternPlan | undefined {
+): LoadLayerPlan | undefined {
   if (!config.wantSlabs || config.floorDead === undefined) return undefined
-  const existing = findPattern(document, config.patternName)
-  if (existing !== undefined && existing.kind !== 'dead') {
+  const existingPattern = findPattern(document, config.patternName)
+  if (existingPattern !== undefined && existingPattern.kind !== 'dead') {
     throw new Error(
       `荷载样式 ${JSON.stringify(config.patternName)} 已存在，但种类是 ` +
-        `${show(existing.kind)} 而不是 dead：楼面恒载不能追加到别的荷载种类里` +
+        `${show(existingPattern.kind)} 而不是 dead：楼面恒载不能追加到别的荷载种类里` +
         '（会让"恒载样式"混进活载 / 风载）。请改用另一个 load.patternName。',
     )
   }
-  return { existing }
+  return {
+    existingPattern,
+    caseName: config.caseName,
+    existingCase: findCase(document, config.caseName),
+    combinationName: config.combinationName,
+    existingCombination: findCombination(document, config.combinationName),
+  }
 }
 
 /* ─────────────────────────── 已有支座占用的结点 ─────────────────────────── */
@@ -815,12 +961,19 @@ export function generateFrame(
   const document = store.snapshot()
   const plan = planFrame(document, config)
   const notes: string[] = []
+  /**
+   * 本次**新建**的定义名。在事务之前按计划填好：会不会新建由 `plan*` 的
+   * `create` / `existing` 决定，事务里不再另判一次（预演与生成必须同一口径）。
+   * 事务失败时整个 report 不返回，这份预填不会误报。
+   */
+  const created = emptyCreated()
   const report = {
     nodes: plan.nodes,
     members: 0,
     supports: 0,
     slabs: 0,
     stories: config.storyCount,
+    created,
     notes,
   }
 
@@ -844,9 +997,25 @@ export function generateFrame(
   const slabSectionPlan = config.wantSlabs
     ? planSlabSection(document, config.slabThickness)
     : undefined
-  const patternPlan = planLoadPattern(document, config)
+  const loadLayer = planLoadLayer(document, config)
   for (const definitionPlan of [materialPlan, columnPlan, beamPlan, slabSectionPlan]) {
     if (definitionPlan?.note !== undefined) notes.push(definitionPlan.note)
+  }
+
+  if (materialPlan.create !== undefined) created.materials.push(materialPlan.create.name)
+  for (const sectionPlan of [columnPlan, beamPlan, slabSectionPlan]) {
+    if (sectionPlan?.create !== undefined) created.sections.push(sectionPlan.create.name)
+  }
+  if (loadLayer !== undefined) {
+    if (loadLayer.existingPattern === undefined) created.patterns.push(config.patternName)
+    if (loadLayer.existingCase === undefined) created.cases.push(loadLayer.caseName)
+    if (loadLayer.existingCombination === undefined) {
+      created.combinations.push(loadLayer.combinationName)
+    }
+  } else if (document.loadCases.length === 0) {
+    // 没有本次荷载、文档里也没有任何工况：求解器没有可解的工况。
+    // 必须说明原因——否则用户只能看到"结果为空"并怀疑软件坏了。
+    notes.push('未生成荷载，因此不建工况；求解会得到空结果。')
   }
 
   const nx = plan.nx
@@ -995,9 +1164,9 @@ export function generateFrame(
       }
     }
 
-    // 楼面恒载：只有"生成了楼板 + 给了 floorDead"才写。
+    // 荷载层（样式 → 工况 → 组合）：只有"生成了楼板 + 给了 floorDead"才写。
     const floorDead = config.floorDead
-    if (patternPlan !== undefined && floorDead !== undefined) {
+    if (loadLayer !== undefined && floorDead !== undefined) {
       // 楼板是最后写入的一批（柱 → 梁 → 板），所以板 id 就是 memberIds 的末段。
       const slabIds = memberIds.slice(memberIds.length - plan.slabs)
       const loads: SurfaceLoad[] = slabIds.map((member) => ({
@@ -1007,18 +1176,76 @@ export function generateFrame(
         // floorDead 约定正值向下；SurfaceLoad.q 沿 global-Z 正向为正，故取负。
         q: -floorDead,
       }))
-      const existing = patternPlan.existing
-      if (existing === undefined) {
-        editable.addPattern({ name: config.patternName, kind: 'dead', loads })
-      } else {
-        editable.updatePattern(existing.id, {
-          name: existing.name,
-          kind: existing.kind,
-          ...(existing.selfWeightMultiplier === undefined
-            ? {}
-            : { selfWeightMultiplier: existing.selfWeightMultiplier }),
-          loads: [...existing.loads, ...loads],
+      // 样式：已有则追加本批面荷载，否则新建。
+      const existingPattern = loadLayer.existingPattern
+      let patternId: number
+      if (existingPattern === undefined) {
+        patternId = editable.addPattern({
+          name: config.patternName,
+          kind: 'dead',
+          loads,
         })
+      } else {
+        patternId = existingPattern.id
+        editable.updatePattern(existingPattern.id, {
+          name: existingPattern.name,
+          kind: existingPattern.kind,
+          ...(existingPattern.selfWeightMultiplier === undefined
+            ? {}
+            : { selfWeightMultiplier: existingPattern.selfWeightMultiplier }),
+          loads: [...existingPattern.loads, ...loads],
+        })
+      }
+
+      // 工况：样式本身不进求解，必须有工况引用它才有结果可算。
+      // 已有同名工况则复用（工况名是结果键，重名会让派生拒绝）。
+      const existingCase = loadLayer.existingCase
+      let caseId: number
+      if (existingCase === undefined) {
+        caseId = editable.addCase({
+          name: loadLayer.caseName,
+          patterns: [{ patternId, factor: 1 }],
+        })
+      } else {
+        caseId = existingCase.id
+        const referencesPattern = existingCase.patterns.some(
+          (reference) => reference.patternId === patternId,
+        )
+        if (!referencesPattern) {
+          // 复用的同名工况没引用本次样式：不补这一条，本次荷载就不在任何工况里，
+          // 求解器仍然没有可解的东西——那正是要修的缺陷。
+          editable.updateCase(existingCase.id, {
+            name: existingCase.name,
+            patterns: [...existingCase.patterns, { patternId, factor: 1 }],
+            ...(existingCase.timeSeries === undefined
+              ? {}
+              : { timeSeries: existingCase.timeSeries }),
+          })
+          notes.push(
+            `已有同名工况 ${JSON.stringify(existingCase.name)} 没有引用荷载样式 ` +
+              `${JSON.stringify(config.patternName)}：已追加一条 1.0 引用，` +
+              '使本次荷载进入可求解的工况（没有覆盖原工况的其它引用）。',
+          )
+        }
+      }
+
+      // 组合：`1.0 × 工况`，只给"分析 → 求解 / 结果"一个明确入口。
+      // 已有同名组合则复用，**不往里加本次工况**（理由见 {@link LoadLayerPlan}）。
+      const existingCombination = loadLayer.existingCombination
+      if (existingCombination === undefined) {
+        editable.addCombination({
+          name: loadLayer.combinationName,
+          kind: 'fundamental',
+          factors: [{ caseId, factor: 1 }],
+        })
+      } else if (
+        !existingCombination.factors.some((factor) => factor.caseId === caseId)
+      ) {
+        notes.push(
+          `已有同名荷载组合 ${JSON.stringify(existingCombination.name)} 没有包含本次工况 ` +
+            `${JSON.stringify(loadLayer.caseName)}（id ${caseId}）：已复用该组合、没有修改它。` +
+            '请在组合页确认这项荷载是否应参与该组合。',
+        )
       }
     }
 
@@ -1049,8 +1276,9 @@ export function generateFrame(
  * 抛同一条可操作错误，对话框直接展示即可。
  *
  * `creates` 是**按生成顺序**列出的名字（材料 → 柱截面 → 梁截面 → 板截面 →
- * 荷载样式）。已经存在的定义不会出现；自定义名不存在会先抛错，因此不会把
- * "其实要报错"的项误报成"将新建"。
+ * 荷载样式 → 工况 → 组合）。已经存在的定义不会出现；自定义名不存在会先抛错，
+ * 因此不会把"其实要报错"的项误报成"将新建"。工况 / 组合带类型前缀，因为
+ * 它们与荷载样式常常同名（缺省都叫 `恒载`）。
  */
 export function previewFrameGeneration(
   document: ProjectDocument,
@@ -1059,26 +1287,50 @@ export function previewFrameGeneration(
   const config = validateOptions(options)
   const plan = planFrame(document, config)
   const creates: string[] = []
+  const created = emptyCreated()
 
   const anyStructuralMember = config.wantColumns || config.wantBeams || config.wantSlabs
   if (anyStructuralMember) {
     const materialPlan = planMaterial(document, config.materialName)
-    if (materialPlan.create !== undefined) creates.push(materialPlan.create.name)
+    if (materialPlan.create !== undefined) {
+      creates.push(materialPlan.create.name)
+      created.materials.push(materialPlan.create.name)
+    }
     if (config.wantColumns) {
       const columnPlan = planFrameSection(document, config.columnSectionName, 'column')
-      if (columnPlan.create !== undefined) creates.push(columnPlan.create.name)
+      if (columnPlan.create !== undefined) {
+        creates.push(columnPlan.create.name)
+        created.sections.push(columnPlan.create.name)
+      }
     }
     if (config.wantBeams) {
       const beamPlan = planFrameSection(document, config.beamSectionName, 'beam')
-      if (beamPlan.create !== undefined) creates.push(beamPlan.create.name)
+      if (beamPlan.create !== undefined) {
+        creates.push(beamPlan.create.name)
+        created.sections.push(beamPlan.create.name)
+      }
     }
     if (config.wantSlabs) {
       const slabPlan = planSlabSection(document, config.slabThickness)
-      if (slabPlan.create !== undefined) creates.push(slabPlan.create.name)
+      if (slabPlan.create !== undefined) {
+        creates.push(slabPlan.create.name)
+        created.sections.push(slabPlan.create.name)
+      }
     }
-    const patternPlan = planLoadPattern(document, config)
-    if (patternPlan !== undefined && patternPlan.existing === undefined) {
-      creates.push(config.patternName)
+    const loadLayer = planLoadLayer(document, config)
+    if (loadLayer !== undefined) {
+      if (loadLayer.existingPattern === undefined) {
+        creates.push(config.patternName)
+        created.patterns.push(config.patternName)
+      }
+      if (loadLayer.existingCase === undefined) {
+        creates.push(`工况 ${loadLayer.caseName}`)
+        created.cases.push(loadLayer.caseName)
+      }
+      if (loadLayer.existingCombination === undefined) {
+        creates.push(`组合 ${loadLayer.combinationName}`)
+        created.combinations.push(loadLayer.combinationName)
+      }
     }
   }
 
@@ -1092,5 +1344,6 @@ export function previewFrameGeneration(
     axisY: config.ys,
     elevations: config.zs,
     creates,
+    created,
   }
 }
