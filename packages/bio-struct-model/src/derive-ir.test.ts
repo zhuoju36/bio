@@ -546,7 +546,7 @@ test('工况系数为 0 / 非有限 / 引用悬空 / 重复引用样式时都显
   )
   assert.throws(
     () => derive([pattern], [{ pattern: '其他样式', factor: 1 }]),
-    /case-pattern-missing[\s\S]*不存在的荷载样式/,
+    /不存在的荷载样式 "其他样式"/,
   )
   assert.throws(
     () =>

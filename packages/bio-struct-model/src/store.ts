@@ -1686,6 +1686,21 @@ export class StructModelStore {
     const previous = this.getPattern(id)
     if (!previous) throw new Error(`未知荷载样式: ${id}`)
     this.#assertPatternDefinition(definition)
+    if (definition.name !== previous.name) {
+      // v4 的工况按**名字**引用样式：改名会让这些引用悬空。与 updateCase 同理，
+      // 不支持"隐式跟随改名"——那会让结果悄悄变而不出现在命令描述里。
+      const references = this.#doc.loadCases.filter((loadCase) =>
+        (loadCase.loads ?? []).some((ref) => ref.pattern === previous.name),
+      )
+      if (references.length > 0) {
+        throw new Error(
+          `荷载样式 ${previous.name}（id ${id}）仍被 ${references.length} 个荷载工况引用：` +
+            references.map((loadCase) => JSON.stringify(loadCase.name)).join('、') +
+            '。v4 的工况按名字引用样式，改名会让这些引用悬空。' +
+            '请先改工况的 loads，或不要改名。',
+        )
+      }
+    }
     const next: LoadPattern = { ...definition, id }
 
     this.#runCommand(
@@ -1870,7 +1885,7 @@ export class StructModelStore {
           '请换一个名字，或修改已有工况。',
       )
     }
-    this.#assertPatternRefs(definition.loads)
+    this.#assertPatternRefs(definition.loads, definition.type)
 
     this.#runCommand(
       defineCommand(`新建荷载工况 ${name}`, () => {
@@ -1902,7 +1917,7 @@ export class StructModelStore {
           '请新建一条工况、把引用改过去，再删除旧工况。',
       )
     }
-    this.#assertPatternRefs(definition.loads)
+    this.#assertPatternRefs(definition.loads, definition.type)
 
     this.#runCommand(
       defineCommand(`改荷载工况 ${name}`, () => {
@@ -2171,9 +2186,13 @@ export class StructModelStore {
         }
         this.#invalidateResult()
         return () => {
+          // 撤销必须按**改写后的名字**定位（允许改名的整体替换）：
+          // 按旧名字找会找不到，撤销后旧组合仍然缺席。
           this.#doc = {
             ...this.#doc,
-            loadCombinations: replaceByName(this.#doc.loadCombinations, previous),
+            loadCombinations: this.#doc.loadCombinations.map((candidate) =>
+              candidate.name === definition.name ? previous : candidate,
+            ),
           }
           this.#invalidateResult()
         }
@@ -2817,8 +2836,23 @@ export class StructModelStore {
    * 所以"非空"只对线性 / 非线性静力与时程工况强制——与校验器 `case-loads-empty`
    * 同口径；那些"分析参数类"工况传 `undefined`。
    */
-  #assertPatternRefs(refs: readonly { readonly pattern: string; readonly factor?: number }[] | undefined): void {
-    if (refs === undefined) return
+  #assertPatternRefs(
+    refs: readonly { readonly pattern: string; readonly factor?: number }[] | undefined,
+    type?: string,
+  ): void {
+    // 荷载工况（线性 / 非线性静力）必须有荷载；模态 / 屈曲 / 反应谱 / 施工阶段
+    // 可以没有静态荷载（它们不靠静态样式施加外力）。
+    const requiresLoads =
+      type === undefined || type === 'linear-static' || type === 'nonlinear-static'
+    if (refs === undefined || refs.length === 0) {
+      if (requiresLoads) {
+        throw new Error(
+          '荷载工况必须至少引用一个荷载样式（loads 不能为空）：' +
+            '空工况算出来是零，却会以"已求解"的身份出现在结果里。',
+        )
+      }
+      return
+    }
     if (!Array.isArray(refs)) {
       throw new Error('荷载工况的 loads 必须是数组（每项 { pattern: 样式名, factor?: 系数 }）。')
     }

@@ -218,7 +218,7 @@ test('失败：批内两条重名 → 整体失败并点名是第几条', () => 
 
   assert.throws(
     () => store.addCombinations([combination('同名'), combination('同名')]),
-    /definitions\[1\].*与本次的 0 条重名/s,
+    /definitions\[1\].*与本次的其它条目重名/s,
   )
   assert.deepEqual(store.snapshot().loadCombinations, before.loadCombinations)
 })

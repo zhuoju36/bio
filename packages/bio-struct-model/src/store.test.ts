@@ -895,21 +895,22 @@ test('工况：整体替换可撤销；改名与悬空样式引用都拒绝', ()
   const before = store.getCase('恒载')!
 
   store.updateCase('恒载', newCase('恒载', ['恒载样式'], [2]))
-  assert.deepEqual(store.getCase('恒载')?.loads, [{ pattern: '恒载样式', factor: 2 }])
+  const afterUpdate = store.getCase('恒载')!
+  assert.deepEqual(afterUpdate.loads, [{ pattern: '恒载样式', factor: 2 }])
 
   assert.throws(
-    () => store.updateCase('恒载', newCase('坏', ['不存在的样式'])),
+    () => store.updateCase('恒载', newCase('恒载', ['不存在的样式'])),
     /不能引用不存在的荷载样式/,
   )
   assert.throws(
     () => store.updateCase('恒载', newCase('改名', ['恒载样式'])),
     /不支持直接改工况名/,
   )
-  assert.deepEqual(store.getCase('恒载'), before, '失败的编辑不得改动工况')
+  assert.deepEqual(store.getCase('恒载'), afterUpdate, '失败的编辑不得改动工况')
 
   store.updateCase('恒载', newCase('恒载', ['恒载样式'], [3]))
   store.undo()
-  assert.deepEqual(store.getCase('恒载'), before)
+  assert.deepEqual(store.getCase('恒载'), afterUpdate, '撤销恢复上一次成功写入的内容')
 })
 
 test('删除守卫：仍被组合 / 其它工况引用的工况拒绝删除并列出引用', () => {
@@ -990,7 +991,7 @@ test('依赖图：样式/工况/组合的编辑让结果失效（荷载层不在
   assert.deepEqual(store.affected(), [NODES.result], '组合变化必须让结果失效')
 
   store.clearInvalidation()
-  store.updatePattern(patternId, newPattern('改名样式'))
+  store.updatePattern(patternId, newPattern())
   assert.deepEqual(store.affected(), [NODES.result])
 
   store.clearInvalidation()
