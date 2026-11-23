@@ -139,15 +139,6 @@ export const RIBBON_SKELETON_COMMANDS = [
     planned: '为选中结点施加固定/铰接/弹簧支座，并显示约束符号（A2 阶段）',
   },
   {
-    id: 'struct.model.grid',
-    title: '轴网生成',
-    tab: 'model',
-    group: '生成',
-    order: 30,
-    icon: ICONS.grid,
-    planned: '按开间/进深参数生成正交轴网，作为建模与出图的基准（A2 阶段）',
-  },
-  {
     id: 'struct.model.copy-story',
     title: '标准层复制',
     tab: 'model',
