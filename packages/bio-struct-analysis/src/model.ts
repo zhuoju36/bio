@@ -536,6 +536,25 @@ export function caseAnalysisType(loadCase: AnalysisCase): AnalysisType {
 }
 
 /**
+ * 被别的工况当作**振型来源**引用的模态工况名。
+ *
+ * 反应谱 / 模态法时程在依赖图上有"模态"这一条边（ADR-0024 §2），但它是
+ * **求解器内部的中间量**：候选筛选与"主导类型"都应按终端分析（反应谱 / 时程）
+ * 判断，而不是要求求解器额外声明 modal 能力、或把文档误判成混合分析。
+ */
+export function supportingModalCaseNames(cases: readonly AnalysisCase[]): ReadonlySet<string> {
+  const names = new Set<string>()
+  for (const loadCase of cases) {
+    if (loadCase.type === 'response-spectrum') {
+      names.add(loadCase.spec.modalCase)
+    } else if (loadCase.type === 'time-history' && loadCase.spec.method === 'modal') {
+      if (loadCase.spec.modalCase !== undefined) names.add(loadCase.spec.modalCase)
+    }
+  }
+  return names
+}
+
+/**
  * 一条 IR 工况的类型专属参数 → 求解器参数（`AnalysisOptions`）。
  *
  * 这是**唯一**的"`CaseSpec` → 求解参数"映射点：派生、IR 校验、适配层都调它。

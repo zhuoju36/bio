@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { primaryAnalysisTypeOf } from './solver.ts'
 import { test } from 'node:test'
 
 import type { AnalysisType } from './document.ts'
@@ -470,6 +471,45 @@ test('pick：屈曲模型同样按分析类型筛选', () => {
   assert.equal(result.ok, true)
   if (!result.ok) return
   assert.equal(result.solver.solverId, 'femrs')
+})
+
+test('primaryAnalysisTypeOf：被反应谱引用的模态工况不算"主导"——依赖边不是混合分析', () => {
+  const modal: AnalysisCase = {
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+  }
+  const spectrum: AnalysisCase = {
+    name: '反应谱',
+    type: 'response-spectrum',
+    spec: {
+      type: 'response-spectrum',
+      modalCase: '模态',
+      combination: 'srss',
+      damping: 0.05,
+      spectrum: {
+        kind: 'inline',
+        valueKind: 'acceleration',
+        points: [
+          { period: 0.1, value: 2 },
+          { period: 2, value: 0.5 },
+        ],
+      },
+    },
+  }
+  const onlySpectrum = primaryAnalysisTypeOf({ ...modelOfTypes(['frame3d']), cases: [modal, spectrum] })
+  assert.equal(
+    onlySpectrum,
+    'response-spectrum',
+    '模态只是振型来源：整份文档算的是反应谱，不能因为两条工况共存就退回 linear',
+  )
+
+  // 另有一条**独立**模态工况（没被谁的 modalCase 引用）时确实是混合分析。
+  const mixed = primaryAnalysisTypeOf({
+    ...modelOfTypes(['frame3d']),
+    cases: [modal, { ...modal, name: '独立模态' }, spectrum],
+  })
+  assert.equal(mixed, undefined, '独立模态 + 反应谱 = 真混合分析，没有主导类型')
 })
 
 // ── 分析类型进 inputHash ──────────────────────────────────────

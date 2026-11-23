@@ -776,17 +776,27 @@ interface CaseSummary {
 }
 
 /**
- * 结果里的**静力类**工况（位移 / 反力 / 端力）——工具摘要是按它逐工况归纳的。
+ * 结果里的**静力类**结果（位移 / 反力 / 端力）——工具摘要是按它逐条归纳的。
  *
  * v4 的 `cases` 是按类型判别的联合（ADR-0024 §1）：模态 / 屈曲 / 时程 / 反应谱 /
  * 阶段结果没有"某条工况的位移场"，不能混进静力摘要（否则会读到 undefined 然后
  * 补 0）。这里只挑出静力类结果，其余由各自的摘要函数处理。
+ *
+ * **组合也在 `combinations` 里**（ADR-0024 §2）：组合没有"工况状态"、不能被续算，
+ * 但对工具输出而言它和静力工况一样是一条可摘要的结果。旧形状把它们混在 `cases`，
+ * 用户可见的"逐工况摘要"一直包含组合；v4 拆分后必须显式合并回来，否则
+ * "未指定 caseName 时覆盖全部工况与组合"会静默少掉组合。
+ *
+ * 顺序：工况在前、组合在后（与旧 `solve()` 的追加顺序一致）。
  */
 function staticCasesOf(result: SolveResult): Readonly<Record<string, CaseResult>> {
   const cases: Record<string, CaseResult> = {}
   for (const [caseName, outcome] of Object.entries(result.cases ?? {})) {
     const staticResult = staticResultOf(outcome)
     if (staticResult !== undefined) cases[caseName] = staticResult
+  }
+  for (const [combinationName, combination] of Object.entries(result.combinations ?? {})) {
+    cases[combinationName] = combination
   }
   return cases
 }

@@ -10,21 +10,34 @@ import {
   MetricRegistry,
   StructSpecializationRegistry,
   StructSolverRegistryImpl,
+  analysisOptionsOf,
+  staticResultOf,
+  firstOutcomeOfKind,
+  primaryAnalysisTypeOf,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
   AnalysisType,
+  ArcLengthOutcome,
+  BucklingOutcome,
+  CaseOutcome,
+  CaseResult,
   CheckResult,
   CheckSpec,
   MaterialDef,
   MetricResult,
+  ModalOutcome,
+  NonlinearOutcome,
+  PDeltaOutcome,
   MetricValue,
   ProjectDocument,
   SectionDef,
   SolveOptions,
   SolveResult,
+  SpectrumOutcome,
   StructSolverRegistry,
   StructSolverService,
+  TimeHistoryOutcome,
 } from '@zhuoju36/bio-struct-analysis'
 
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
@@ -174,7 +187,7 @@ function fakeSolver(options: FakeSolverOptions = {}): FakeSolver {
 
 /** 最小可用的求解结果：只要求 provenance 字段齐全。 */
 function fakeResult(solverId: string): SolveResult {
-  return {
+  return legacyResult({
     cases: { 恒载: { displacements: new Float64Array([0, 0, 0]) } },
     provenance: {
       solverId,
@@ -183,7 +196,77 @@ function fakeResult(solverId: string): SolveResult {
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
     },
+  })
+}
+
+/**
+ * 测试夹具：v3 形状的 SolveResult（顶层 modal / buckling / …）→ v4 的逐工况
+ * `CaseOutcome`。这些用例钉的是**编排语义**（缓存、过期、警告、跳过组合），
+ * 不是数值；用一层显式投影避免在每个替身结果里重复写 `kind`。
+ */
+interface LegacyResultShape {
+  readonly cases?: Readonly<Record<string, CaseResult>>
+  readonly modal?: ModalOutcome
+  readonly buckling?: BucklingOutcome
+  readonly timeHistory?: TimeHistoryOutcome
+  readonly responseSpectrum?: SpectrumOutcome
+  readonly nonlinear?: NonlinearOutcome
+  readonly pDelta?: PDeltaOutcome
+  readonly arcLength?: ArcLengthOutcome
+  readonly provenance: SolveResult['provenance']
+}
+
+function legacyResult(input: LegacyResultShape): SolveResult {
+  const cases: Record<string, CaseOutcome> = {}
+  for (const [name, result] of Object.entries(input.cases ?? {})) {
+    if (input.nonlinear !== undefined) {
+      cases[name] = { kind: 'nonlinear', result, nonlinear: input.nonlinear }
+    } else if (input.pDelta !== undefined) {
+      cases[name] = { kind: 'p-delta', result, pDelta: input.pDelta }
+    } else if (input.arcLength !== undefined) {
+      cases[name] = { kind: 'arc-length', result, arcLength: input.arcLength }
+    } else {
+      cases[name] = { kind: 'static', result }
+    }
   }
+  if (input.modal !== undefined) cases['__modal__'] = { kind: 'modal', modal: input.modal }
+  if (input.buckling !== undefined) {
+    cases['__buckling__'] = { kind: 'buckling', buckling: input.buckling }
+  }
+  if (input.timeHistory !== undefined) {
+    cases['__time-history__'] = { kind: 'time-history', timeHistory: input.timeHistory }
+  }
+  if (input.responseSpectrum !== undefined) {
+    cases['__response-spectrum__'] = {
+      kind: 'response-spectrum',
+      responseSpectrum: input.responseSpectrum,
+    }
+  }
+  return {
+    cases,
+    combinations: {},
+    statuses: {},
+    problems: {},
+    provenance: input.provenance,
+  }
+}
+
+/** 结果里**静力类**工况名（有位移场的那些）；模态 / 屈曲 / 时程 / 反应谱不算。 */
+function staticCases(result: SolveResult): readonly string[] {
+  return Object.entries(result.cases)
+    .filter(([, outcome]) => staticResultOf(outcome) !== undefined)
+    .map(([name]) => name)
+}
+
+/** 取一条指定 kind 的工况结果；缺了就让断言给出可读原因（不返回 undefined 到调用方）。 */
+function outcomeOf<K extends CaseOutcome['kind']>(
+  result: SolveResult,
+  kind: K,
+  label: string,
+): Extract<CaseOutcome, { kind: K }> {
+  const outcome = firstOutcomeOfKind(result, kind)
+  assert.ok(outcome !== undefined, label)
+  return outcome as Extract<CaseOutcome, { kind: K }>
 }
 
 interface Harness {
@@ -1077,13 +1160,18 @@ test('caseName 只解指定工况：过滤掉引用其他工况的组合并如�
 
   const run = await workbench.run({ caseName: '恒载' })
 
-  // 求解器只看到被解的工况与仍然成立的组合——而不是把整份模型丢给内核再让它报错。
+  // v4 的 `cases` **不裁剪**：请求工况的前置（屈曲的 referenceCase、反应谱的
+  // modalCase、续算链）必须一起交给求解层。本次只解哪一条由 `options.caseName`
+  // 表达；组合仍按"是否只引用被解工况"过滤，避免求解器报"组合引用未解工况"。
+  // 两者合起来才是"只解指定工况"的完整语义。
   const input = solver.calls[0]?.model
   assert.ok(input)
   assert.deepEqual(
-    input.loadCases?.map((loadCase) => loadCase.name),
-    ['恒载'],
+    input.cases?.map((loadCase) => loadCase.name),
+    ['恒载', '风载'],
+    '工况表不裁剪：前置工况必须随模型一起交给求解层',
   )
+  assert.equal(solver.calls[0]?.options?.caseName, '恒载', '选哪个工况由 options.caseName 表达')
   assert.deepEqual(
     input.combinations?.map((combination) => combination.name),
     ['恒载组合'],
@@ -1560,7 +1648,7 @@ const MODAL_ANALYSIS_CONFIG = {
 
 /** 模态结果替身：模态/屈曲是整体分析，cases 为空。 */
 function modalResult(solverId: string): SolveResult {
-  return {
+  return legacyResult({
     cases: {},
     modal: {
       frequencies: [1.25, 5, 11.25],
@@ -1575,11 +1663,11 @@ function modalResult(solverId: string): SolveResult {
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
     },
-  }
+  })
 }
 
 function bucklingResult(solverId: string): SolveResult {
-  return {
+  return legacyResult({
     cases: {},
     buckling: {
       factors: [12.5, 40],
@@ -1592,7 +1680,7 @@ function bucklingResult(solverId: string): SolveResult {
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
     },
-  }
+  })
 }
 
 test('run：modal 模型走同一条管线，返回模态结果、cases 为空、analysisType=modal', async () => {
@@ -1608,12 +1696,12 @@ test('run：modal 模型走同一条管线，返回模态结果、cases 为空�
   const run = await workbench.run()
 
   assert.equal(run.analysisType, 'modal')
-  assert.equal(Object.keys(run.result.cases).length, 0, '模态不按工况叠加')
-  assert.ok(run.result.modal, '应缓存模态结果')
-  assert.deepEqual([...run.result.modal.frequencies], [1.25, 5, 11.25])
-  assert.equal(run.result.buckling, undefined)
+  assert.deepEqual(staticCases(run.result), [], '模态不按工况叠加（没有静力位移场）')
+  assert.ok(outcomeOf(run.result, 'modal', '应缓存模态结果').modal, '应缓存模态结果')
+  assert.deepEqual([...outcomeOf(run.result, 'modal', '应缓存模态结果').modal.frequencies], [1.25, 5, 11.25])
+  assert.equal(firstOutcomeOfKind(run.result, 'buckling'), undefined)
   // 派生出的 IR 必须带分析类型：否则 linear → modal 的输入哈希不变，旧结果不会过期。
-  assert.equal(solver.calls[0]!.model.analysisType, 'modal')
+  assert.equal(primaryAnalysisTypeOf(solver.calls[0]!.model), 'modal')
 })
 
 test('run：只支持 linear 的求解器遇到 modal 模型显式失败（no-solver，消息含 modal）', async () => {
@@ -1670,7 +1758,7 @@ function spectrumResult(
   solverId: string,
   warnings: readonly string[] = [],
 ): SolveResult {
-  return {
+  return legacyResult({
     cases: {},
     responseSpectrum: {
       method: 'SRSS',
@@ -1703,7 +1791,7 @@ function spectrumResult(
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
     },
-  }
+  })
 }
 
 test('run：response-spectrum 缓存结果、组合不交给求解器并如实报告跳过', async () => {
@@ -1720,10 +1808,10 @@ test('run：response-spectrum 缓存结果、组合不交给求解器并如实�
   const run = await workbench.run()
 
   assert.equal(run.analysisType, 'response-spectrum')
-  assert.equal(Object.keys(run.result.cases).length, 0, '反应谱不按工况叠加')
-  assert.ok(run.result.responseSpectrum, '应缓存反应谱结果')
+  assert.deepEqual(staticCases(run.result), [], '反应谱不按工况叠加（没有静力位移场）')
+  assert.ok(outcomeOf(run.result, 'response-spectrum', '应缓存反应谱结果').responseSpectrum, '应缓存反应谱结果')
   assert.deepEqual(
-    [...run.result.responseSpectrum.massRatioByDir],
+    [...outcomeOf(run.result, 'response-spectrum', '应缓存反应谱结果').responseSpectrum.massRatioByDir],
     [0.95, 0.91, 0.2],
   )
   // 组合是文档里的正常内容：反应谱没有工况概念，两条组合都跳过并给出原因。
@@ -1734,7 +1822,7 @@ test('run：response-spectrum 缓存结果、组合不交给求解器并如实�
   // 交给求解器的输入不带组合，且分析类型是 response-spectrum（派生出来的 IR）。
   const passed = solver.calls[0]!.model
   assert.deepEqual(passed.combinations, [])
-  assert.equal(passed.analysisType, 'response-spectrum')
+  assert.equal(primaryAnalysisTypeOf(passed), 'response-spectrum')
 })
 
 test('run：反应谱的求解器警告原样带进 AnalysisRun.warnings（阶数不够不报错）', async () => {
@@ -1752,23 +1840,23 @@ test('run：反应谱的求解器警告原样带进 AnalysisRun.warnings（阶�
   const run = await workbench.run()
 
   assert.deepEqual(run.warnings, [warning], '结果仍要返回；警告必须随摘要带出')
-  assert.ok(run.result.responseSpectrum, '警告不阻止缓存结果')
+  assert.ok(outcomeOf(run.result, 'response-spectrum', '应缓存反应谱结果').responseSpectrum, '警告不阻止缓存结果')
 })
 
 test('run：求解器没给参与比警告时，编排层自己核对累计参与比并补 warning', async () => {
   const { workbench, solvers } = createHarness()
   // 结果是"已经算完但阶数不够"：没有 warnings，但 byDirection.massRatio 低于目标。
   const result = spectrumResult('spectrum-solver')
+  const spectrum = outcomeOf(result, 'response-spectrum', '替身应带反应谱结果').responseSpectrum
   const low = {
-    ...result.responseSpectrum!,
-    byDirection: [
-      { ...result.responseSpectrum!.byDirection[0]!, massRatio: 0.72 },
-    ],
+    ...spectrum,
+    byDirection: [{ ...spectrum.byDirection[0]!, massRatio: 0.72 }],
   }
   const solver = fakeSolver({
     solverId: 'spectrum-solver',
     supportedAnalysisTypes: ['linear', 'response-spectrum'],
-    solve: async () => ({ ...spectrumResult('spectrum-solver'), responseSpectrum: low }),
+    solve: async () =>
+      legacyResult({ responseSpectrum: low, provenance: result.provenance }),
   })
   solvers.register(solver)
   workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
@@ -1778,7 +1866,7 @@ test('run：求解器没给参与比警告时，编排层自己核对累计参�
   assert.equal(run.warnings?.length, 1, '编排层必须自己补一条警告，而不是静默返回')
   assert.match(run.warnings![0]!, /累计质量参与比未达目标/)
   assert.match(run.warnings![0]!, /X 向 0\.72/)
-  assert.ok(run.result.responseSpectrum, '阶数不够是精度问题：结果仍要返回')
+  assert.ok(outcomeOf(run.result, 'response-spectrum', '应缓存反应谱结果').responseSpectrum, '阶数不够是精度问题：结果仍要返回')
 })
 
 test('run：response-spectrum 但求解器没返回 responseSpectrum 字段 → 显式失败', async () => {
@@ -1823,17 +1911,22 @@ test('run：buckling 的 caseName 作为参考工况，其余工况被过滤且�
   const run = await workbench.run({ caseName: '恒载' })
 
   assert.equal(run.analysisType, 'buckling')
-  assert.equal(Object.keys(run.result.cases).length, 0, '屈曲不按工况叠加')
-  assert.deepEqual([...run.result.buckling!.factors], [12.5, 40])
+  assert.deepEqual(staticCases(run.result), [], '屈曲不按工况叠加（没有静力位移场）')
+  assert.deepEqual([...outcomeOf(run.result, 'buckling', '应缓存屈曲结果').buckling!.factors], [12.5, 40])
   assert.equal(run.caseName, '恒载')
-  // 交给求解器的输入只含参考工况；屈曲**不按组合叠加**，所以组合一条都不交给
-  // 求解器——包括只引用参考工况的「恒载组合」，它同样不会被计算。
+  // v4 的工况表不裁剪（前置工况随模型一起交给求解层）；"屈曲参考哪条静力工况"
+  // 由 `options.caseName` 表达。屈曲**不按组合叠加**，所以组合一条都不交给求解器
+  // ——包括只引用参考工况的「恒载组合」，它同样不会被计算。
   const passed = solver.calls[0]!.model
-  assert.deepEqual(passed.loadCases?.map((loadCase) => loadCase.name), ['恒载'])
+  assert.equal(solver.calls[0]?.options?.caseName, '恒载', '参考工况由 options.caseName 表达')
+  assert.ok(
+    passed.cases?.some((loadCase) => loadCase.type === 'buckling'),
+    '屈曲工况本身必须随模型交给求解层',
+  )
   assert.deepEqual(passed.combinations, [])
-  // 屈曲会按参考工况过滤 IR：引用了被过滤工况的「基本组合」在派生期就不在 IR 里，
-  // 能报告的是仍留在 IR 的「恒载组合」。原因是"分析类型不叠加"。
-  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['恒载组合'])
+  // v4 的派生不再按参考工况裁剪 `cases`：IR 里所有组合都在，屈曲**一条都不叠加**，
+  // 所以两条组合都要如实报告"被跳过"（少报一条 = 结果缺项没有解释）。
+  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合', '恒载组合'])
   for (const skipped of run.skippedCombinations ?? []) {
     assert.match(skipped.reason, /不按荷载组合叠加/)
   }
@@ -1862,7 +1955,7 @@ function timeHistoryDocument(): ProjectDocument {
 
 /** 时程结果替身：时程不按工况叠加，cases 为空。 */
 function timeHistoryResult(solverId: string): SolveResult {
-  return {
+  return legacyResult({
     cases: {},
     timeHistory: {
       dt: 0.01,
@@ -1886,7 +1979,7 @@ function timeHistoryResult(solverId: string): SolveResult {
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
     },
-  }
+  })
 }
 
 test('run：time-history 模型走同一条管线，返回时程结果、cases 为空、analysisType=time-history', async () => {
@@ -1902,19 +1995,21 @@ test('run：time-history 模型走同一条管线，返回时程结果、cases �
   const run = await workbench.run()
 
   assert.equal(run.analysisType, 'time-history')
-  assert.equal(Object.keys(run.result.cases).length, 0, '时程不按工况叠加')
-  assert.ok(run.result.timeHistory, '应缓存时程结果')
-  assert.equal(run.result.timeHistory.dt, 0.01)
-  assert.equal(run.result.timeHistory.steps, 2)
-  assert.equal(run.result.timeHistory.peak[8]!.value, -0.003)
-  assert.equal(run.result.modal, undefined)
-  assert.equal(run.result.buckling, undefined)
+  assert.deepEqual(staticCases(run.result), [], '时程不按工况叠加（没有静力位移场）')
+  assert.ok(outcomeOf(run.result, 'time-history', '应缓存时程结果').timeHistory, '应缓存时程结果')
+  assert.equal(outcomeOf(run.result, 'time-history', '应缓存时程结果').timeHistory.dt, 0.01)
+  assert.equal(outcomeOf(run.result, 'time-history', '应缓存时程结果').timeHistory.steps, 2)
+  assert.equal(outcomeOf(run.result, 'time-history', '应缓存时程结果').timeHistory.peak[8]!.value, -0.003)
+  assert.equal(firstOutcomeOfKind(run.result, 'modal'), undefined)
+  assert.equal(firstOutcomeOfKind(run.result, 'buckling'), undefined)
 
   // 派生出的 IR 必须带分析类型与积分参数：否则 linear → time-history 的输入哈希
   // 可能不变，旧结果不会被判为过期（静默降级）。
   const passed = solver.calls[0]!.model
-  assert.equal(passed.analysisType, 'time-history')
-  assert.deepEqual(passed.analysisOptions, { timeHistory: { dt: 0.01, steps: 100 } })
+  assert.equal(primaryAnalysisTypeOf(passed), 'time-history')
+  assert.deepEqual(analysisOptionsOf(passed.cases![0]!), {
+    timeHistory: { dt: 0.01, steps: 100 },
+  })
 })
 
 test('run：time-history 传 caseName 只把该工况交给求解器，组合如实报告跳过', async () => {
@@ -1931,11 +2026,15 @@ test('run：time-history 传 caseName 只把该工况交给求解器，组合如
 
   assert.equal(run.analysisType, 'time-history')
   assert.equal(run.caseName, '恒载')
-  assert.equal(Object.keys(run.result.cases).length, 0)
+  assert.deepEqual(staticCases(run.result), [])
   // 时程不按组合叠加：组合一条都不交给求解器；两条组合都必须如实报告跳过
   //（包括只引用被解工况的那条——时程同样不会计算组合）。
   const passed = solver.calls[0]!.model
-  assert.deepEqual(passed.loadCases?.map((loadCase) => loadCase.name), ['恒载'])
+  assert.equal(solver.calls[0]?.options?.caseName, '恒载', '只解哪条工况由 options.caseName 表达')
+  assert.ok(
+    passed.cases?.some((loadCase) => loadCase.type === 'time-history'),
+    '时程工况本身必须随模型交给求解层（前置 / 选哪条由 options 表达）',
+  )
   assert.deepEqual(passed.combinations, [])
   assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合', '恒载组合'])
   for (const skipped of run.skippedCombinations ?? []) {
@@ -2054,7 +2153,7 @@ function nonlinearResult(
             ? {}
             : { instabilityWarning: overrides.instabilityWarning }),
         }
-  return {
+  return legacyResult({
     cases: {
       端部力: {
         displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.05 : 0)),
@@ -2079,7 +2178,7 @@ function nonlinearResult(
       elementTypes: ['frame3d-corotational'],
       timestamp: new Date(0).toISOString(),
     },
-  }
+  })
 }
 
 test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只有一条参考工况', async () => {
@@ -2096,24 +2195,24 @@ test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只�
   const run = await workbench.run()
 
   assert.equal(run.analysisType, 'nonlinear-static')
-  assert.ok(run.result.nonlinear, '应缓存非线性结果')
-  assert.equal(run.result.nonlinear.converged, true)
-  assert.equal(run.result.nonlinear.loadFactor, 1)
-  assert.equal(run.result.nonlinear.iterations, 42)
+  assert.ok(outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear, '应缓存非线性结果')
+  assert.equal(outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear.converged, true)
+  assert.equal(outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear.loadFactor, 1)
+  assert.equal(outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear.iterations, 42)
   assert.deepEqual(
     Object.keys(run.result.cases),
     ['端部力'],
     '非线性不按工况叠加，只保留一条参考工况',
   )
-  assert.equal(run.result.modal, undefined)
-  assert.equal(run.result.buckling, undefined)
-  assert.equal(run.result.timeHistory, undefined)
+  assert.equal(firstOutcomeOfKind(run.result, 'modal'), undefined)
+  assert.equal(firstOutcomeOfKind(run.result, 'buckling'), undefined)
+  assert.equal(firstOutcomeOfKind(run.result, 'time-history'), undefined)
   assert.equal(resultChanged.length, 1, '成功求解后应发一次 result-changed')
   assert.equal(run.warnings, undefined, '稳定路径不应凭空产生警告（缺省 ≠ 空数组）')
 
   // 派生：单元类型必须已换成共旋单元、分析类型与参数写进 IR。
   const passed = solver.calls[0]!.model
-  assert.equal(passed.analysisType, 'nonlinear-static')
+  assert.equal(primaryAnalysisTypeOf(passed), 'nonlinear-static')
   assert.deepEqual(
     passed.elements.map((element) => element.type),
     ['frame3d-corotational'],
@@ -2232,9 +2331,9 @@ test('run：nonlinear-static 越过极限点但未跳支（峰后段）→ 返�
 
   const run = await workbench.run()
 
-  assert.ok(run.result.nonlinear !== undefined, '峰后段结果仍然返回（路径连续）')
-  assert.equal(run.result.nonlinear.snapThroughSuspected, false)
-  assert.equal(run.result.nonlinear.instabilityDetected, true)
+  assert.ok(outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear !== undefined, '峰后段结果仍然返回（路径连续）')
+  assert.equal(outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear.snapThroughSuspected, false)
+  assert.equal(outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear.instabilityDetected, true)
   assert.equal(run.warnings?.length, 2, '一条编排层说明 + 一条内核 warning')
   assert.match(run.warnings?.[0] ?? '', /已越过极限点/)
   assert.match(run.warnings?.[0] ?? '', /峰后段/)
@@ -2258,9 +2357,9 @@ test('run：nonlinear-static 旧内核缺 snapThroughSuspected → warnings 显�
 
   const run = await workbench.run()
 
-  assert.ok(run.result.nonlinear !== undefined)
+  assert.ok(outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear !== undefined)
   assert.equal(
-    run.result.nonlinear.snapThroughSuspected,
+    outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear.snapThroughSuspected,
     undefined,
     '缺字段保持未知，不能折成 false',
   )
@@ -2286,10 +2385,10 @@ test('run：nonlinear-static 只给部分稳定性诊断 → warning 说明"无�
 
   const run = await workbench.run()
 
-  assert.ok(run.result.nonlinear !== undefined)
-  assert.equal(run.result.nonlinear.snapThroughSuspected, false)
+  assert.ok(outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear !== undefined)
+  assert.equal(outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear.snapThroughSuspected, false)
   assert.equal(
-    run.result.nonlinear.instabilityDetected,
+    outcomeOf(run.result, 'nonlinear', '应缓存非线性结果').nonlinear.instabilityDetected,
     undefined,
     '缺字段保持未知，不能折成 false',
   )
@@ -2310,7 +2409,7 @@ test('run：nonlinear-static 但求解器没返回 nonlinear 字段 → 显式�
     supportedTypes: ['frame3d-corotational'],
     supportedAnalysisTypes: ['linear', 'nonlinear-static'],
     // 只给一条工况结果、缺 nonlinear：求解器没有按契约报告收敛性。
-    solve: async () => ({
+    solve: async () => legacyResult({
       cases: { 端部力: { displacements: new Float64Array(12) } },
       provenance: {
         solverId: 'nonlinear-solver',
@@ -2414,7 +2513,7 @@ function arcLengthResult(
     }
   }
   const finalPoint = path.at(-1) ?? { loadFactor: 0, displacementNorm: 0 }
-  return {
+  return legacyResult({
     cases: {
       顶点力: {
         displacements: Float64Array.from({ length: 12 }, (_, index) =>
@@ -2442,7 +2541,7 @@ function arcLengthResult(
       elementTypes: ['frame3d-corotational'],
       timestamp: new Date(0).toISOString(),
     },
-  }
+  })
 }
 
 test('run：arc-length 走同一条管线，返回路径摘要、cases 只有一条参考工况、单元为共旋', async () => {
@@ -2460,20 +2559,20 @@ test('run：arc-length 走同一条管线，返回路径摘要、cases 只有一
   const run = await workbench.run()
 
   assert.equal(run.analysisType, 'arc-length')
-  assert.ok(run.result.arcLength, '应缓存弧长法结果')
-  assert.equal(run.result.arcLength.converged, true)
-  assert.equal(run.result.arcLength.steps, 20)
+  assert.ok(outcomeOf(run.result, 'arc-length', '应缓存弧长法结果').arcLength, '应缓存弧长法结果')
+  assert.equal(outcomeOf(run.result, 'arc-length', '应缓存弧长法结果').arcLength.converged, true)
+  assert.equal(outcomeOf(run.result, 'arc-length', '应缓存弧长法结果').arcLength.steps, 20)
   assert.deepEqual(
     Object.keys(run.result.cases),
     ['顶点力'],
     '弧长法不按工况叠加，cases 只保留一条参考工况（末态）',
   )
-  assert.equal(run.result.nonlinear, undefined, '不能把弧长法结果塞进 nonlinear（形状不同）')
+  assert.equal(firstOutcomeOfKind(run.result, 'nonlinear'), undefined, '不能把弧长法结果塞进 nonlinear（形状不同）')
   assert.equal(run.warnings, undefined, '未越过极限点时不凭空产生警告（缺省 ≠ 空数组）')
   assert.equal(resultChanged.length, 1)
 
   const passed = solver.calls[0]!.model
-  assert.equal(passed.analysisType, 'arc-length')
+  assert.equal(primaryAnalysisTypeOf(passed), 'arc-length')
   assert.deepEqual(
     passed.elements.map((element) => element.type),
     ['frame3d-corotational'],
@@ -2496,7 +2595,7 @@ test('run：arc-length 越过极限点 → 返回结果 + warning（末态不是
   const run = await workbench.run()
 
   // 越过极限点不是失败：那正是弧长法要回答的问题；但结果必须带警告。
-  assert.equal(run.result.arcLength?.limitPointDetected, true)
+  assert.equal(outcomeOf(run.result, 'arc-length', '应缓存弧长法结果').arcLength?.limitPointDetected, true)
   assert.ok(run.warnings !== undefined && run.warnings.length > 0, '越过极限点必须给 warning')
   const warning = run.warnings.join('\n')
   assert.match(warning, /越过极限点/)
@@ -2559,7 +2658,7 @@ test('run：arc-length 但求解器没返回 arcLength 字段 → 显式失败�
     solverId: 'arc-solver',
     supportedTypes: ['frame3d-corotational'],
     supportedAnalysisTypes: ['linear', 'arc-length'],
-    solve: async () => ({
+    solve: async () => legacyResult({
       cases: { 顶点力: { displacements: new Float64Array(12) } },
       provenance: {
         solverId: 'arc-solver',
@@ -2636,7 +2735,7 @@ function pDeltaSolveResult(
   const converged = overrides.converged ?? true
   const iterations = overrides.iterations ?? 3
   const lastChange = overrides.lastChange ?? 1e-7
-  return {
+  return legacyResult({
     cases: {
       端部力: {
         displacements: Float64Array.from({ length: 12 }, (_, index) => (index === 8 ? -0.02 : 0)),
@@ -2657,7 +2756,7 @@ function pDeltaSolveResult(
       elementTypes: ['frame3d'],
       timestamp: new Date(0).toISOString(),
     },
-  }
+  })
 }
 
 function pDeltaSolver(
@@ -2681,24 +2780,28 @@ test('run：p-delta 走同一条管线，返回 pDelta、cases 只有一条参�
   const run = await workbench.run()
 
   assert.equal(run.analysisType, 'p-delta')
-  assert.ok(run.result.pDelta, '应缓存 P-Δ 诊断')
-  assert.equal(run.result.pDelta.iterations, 3)
-  assert.equal(run.result.pDelta.converged, true)
-  assert.equal(run.result.pDelta.nearCritical, false)
-  assert.equal(run.result.nonlinear, undefined, 'P-Δ 不是 nonlinear-static')
+  assert.ok(outcomeOf(run.result, 'p-delta', '应缓存 P-Δ 诊断').pDelta, '应缓存 P-Δ 诊断')
+  assert.equal(outcomeOf(run.result, 'p-delta', '应缓存 P-Δ 诊断').pDelta.iterations, 3)
+  assert.equal(outcomeOf(run.result, 'p-delta', '应缓存 P-Δ 诊断').pDelta.converged, true)
+  assert.equal(outcomeOf(run.result, 'p-delta', '应缓存 P-Δ 诊断').pDelta.nearCritical, false)
+  assert.equal(firstOutcomeOfKind(run.result, 'nonlinear'), undefined, 'P-Δ 不是 nonlinear-static')
   assert.deepEqual(Object.keys(run.result.cases), ['端部力'], 'P-Δ 不按工况叠加')
   assert.equal(resultChanged.length, 1)
   assert.equal(run.warnings, undefined, '稳定且远离临界时不应凭空产生警告')
 
   // 派生：p-delta 仍用线性单元（不是共旋单元），参数缺省时不写 analysisOptions。
   const passed = solver.calls[0]!.model
-  assert.equal(passed.analysisType, 'p-delta')
+  assert.equal(primaryAnalysisTypeOf(passed), 'p-delta')
   assert.deepEqual(
     passed.elements.map((element) => element.type),
     ['frame3d'],
     'P-Δ 的几何刚度由求解器迭代，不派生共旋单元',
   )
-  assert.equal(passed.analysisOptions, undefined, '缺省参数由求解器按 DEFAULT_PDELTA 给')
+  assert.equal(
+    analysisOptionsOf(passed.cases![0]!).pDelta,
+    undefined,
+    '缺省参数由求解器按 DEFAULT_PDELTA 给',
+  )
   assert.equal(run.derivedFingerprint, 'default/v27')
 })
 
@@ -2760,8 +2863,8 @@ test('run：p-delta converged=true 但 nearCritical=true → 返回结果 + warn
 
   const run = await workbench.run()
 
-  assert.equal(run.result.pDelta?.converged, true)
-  assert.equal(run.result.pDelta?.nearCritical, true)
+  assert.equal(outcomeOf(run.result, 'p-delta', '应缓存 P-Δ 诊断').pDelta?.converged, true)
+  assert.equal(outcomeOf(run.result, 'p-delta', '应缓存 P-Δ 诊断').pDelta?.nearCritical, true)
   assert.equal(run.warnings?.length, 1)
   assert.match(run.warnings?.[0] ?? '', /位移放大接近临界/)
   assert.match(run.warnings?.[0] ?? '', /结果精度不足/)
@@ -2772,7 +2875,7 @@ test('run：p-delta converged=true 但 nearCritical=true → 返回结果 + warn
 
 test('run：p-delta 但求解器没返回 pDelta 字段 → 显式失败（契约不一致）', async () => {
   const { workbench, solvers } = createHarness()
-  const solver = pDeltaSolver(async () => ({
+  const solver = pDeltaSolver(async () => legacyResult({
     cases: { 端部力: { displacements: new Float64Array(12) } },
     provenance: {
       solverId: 'pdelta-solver',

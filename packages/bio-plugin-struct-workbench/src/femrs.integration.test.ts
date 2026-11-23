@@ -7,13 +7,19 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  caseResultOf,
+  firstOutcomeOfKind,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentLoadCase,
   LoadPattern,
   MaterialDef,
   ProjectDocument,
   SectionDef,
+  SolveResult,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
@@ -183,8 +189,9 @@ function sumReactions(reactions: Float64Array, dof: number): number {
   return total
 }
 
-function reactionsOf(run: { readonly result: { readonly cases: Readonly<Record<string, { readonly reactions?: Float64Array }>> } }, name: string): Float64Array {
-  const reactions = run.result.cases[name]?.reactions
+function reactionsOf(run: { readonly result: SolveResult }, name: string): Float64Array {
+  const reactions =
+    caseResultOf(run.result, name)?.reactions ?? run.result.combinations[name]?.reactions
   if (reactions === undefined) throw new Error(`工况 ${name} 没有反力结果`)
   return reactions
 }
@@ -224,9 +231,9 @@ test('真机：门式刚架经 workbench 求解，反力平衡', { skip: SKIP },
 
     // ── 结果覆盖全部工况与组合 ────────────────────────────────
     assert.deepEqual(
-      Object.keys(run.result.cases).sort(),
+      [...Object.keys(run.result.cases), ...Object.keys(run.result.combinations)].sort(),
       ['基本组合', '恒载', '风载'].sort(),
-      '未指定 caseName 时应解全部工况与组合',
+      '未指定 caseName 时应解全部工况与组合（组合在 v4 的 combinations 里）',
     )
 
     // ── 反力平衡 ──────────────────────────────────────────────
@@ -405,23 +412,23 @@ test('真机：P-Δ 端到端（文档 → 派生 → 求解），放大系数�
     ctx.structAnalysis.open(pDeltaColumnDocument('linear', 0.5))
     const linear = await ctx.structAnalysis.run()
     const uLinear = Math.abs(
-      linear.result.cases['柱顶荷载']?.displacements?.[6] ?? Number.NaN,
+      caseResultOf(linear.result, '柱顶荷载')?.displacements?.[6] ?? Number.NaN,
     )
 
     ctx.structAnalysis.open(pDeltaColumnDocument('p-delta', 0.5))
     const run = await ctx.structAnalysis.run()
-    const pd = run.result.pDelta
+    const pd = firstOutcomeOfKind(run.result, 'p-delta')?.pDelta
     assert.ok(pd !== undefined, 'P-Δ 结果必须带 pDelta 诊断')
     assert.equal(pd.converged, true)
     assert.equal(pd.nearCritical, false)
-    assert.equal(run.result.nonlinear, undefined)
+    assert.equal(firstOutcomeOfKind(run.result, 'nonlinear'), undefined)
     assert.equal(run.warnings, undefined)
 
     // 组合不叠加：文档里的基本组合必须如实记录为跳过。
     assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合'])
     assert.match(run.skippedCombinations?.[0]?.reason ?? '', /不按荷载组合叠加/)
 
-    const uPD = Math.abs(run.result.cases['柱顶荷载']?.displacements?.[6] ?? Number.NaN)
+    const uPD = Math.abs(caseResultOf(run.result, '柱顶荷载')?.displacements?.[6] ?? Number.NaN)
     const ratio = uPD / uLinear
     // 工程近似 1/(1−0.5) = 2；P-Δ 与精确梁柱解都略低于 2（1.99 量级），
     // 再加上 Timoshenko 剪切让有效 P/Pcr 略高，按 2% 容差对拍。
@@ -434,7 +441,7 @@ test('真机：P-Δ 端到端（文档 → 派生 → 求解），放大系数�
     assert.ok(error < 0.02, `放大系数 ${ratio.toFixed(6)} 与 2 的偏差应 < 2%`)
 
     // 端力与线性同口径：frame3d 是局部 12 元组（types 与 bases 由求解器逐单元标注）。
-    const endForces = run.result.cases['柱顶荷载']?.localEndForces
+    const endForces = caseResultOf(run.result, '柱顶荷载')?.localEndForces
     assert.ok(endForces !== undefined, 'P-Δ 应给出与线性同口径的端力表')
     assert.deepEqual(endForces.bases, ['local'])
     assert.deepEqual(endForces.types, ['frame3d'])

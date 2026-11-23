@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 
 import { newGuid } from '@zhuoju36/bio-sdk'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
   StagedConstructionStage,
@@ -321,7 +321,7 @@ test('算例 A（真机）：三段悬臂——阶段弯矩/挠度 = 闭式值�
 
     // ── 最终阶段 = 一次性（静定：必须完全相同） ──────────────────
     const oneShot = await harness.run()
-    const oneShotCase = oneShot.result.cases['全套']
+    const oneShotCase = caseResultOf(oneShot.result, '全套')
     assert.ok(oneShotCase?.displacements !== undefined && oneShotCase.localEndForces !== undefined)
     const finalStage = run.stages[2]
     assert.ok(finalStage !== undefined)
@@ -441,7 +441,7 @@ test('算例 B（真机）：两层框架——下柱柱顶 15.000→12.391、�
   try {
     const run = await harness.runStaged()
     const oneShot = await harness.run()
-    const oneShotCase = oneShot.result.cases['两层']
+    const oneShotCase = caseResultOf(oneShot.result, '两层')
     assert.ok(oneShotCase?.localEndForces !== undefined)
 
     const lowerColumn = derived.memberToElements.get(1)?.[0]
@@ -592,7 +592,7 @@ test('算例 C（真机）：出生即无应力——构件内力 150 / 50（不
 
     // 一次性对照：两根从开始就在，各 100 kN。
     const oneShot = await harness.run()
-    const oneShotCase = oneShot.result.cases['两根一根不落']
+    const oneShotCase = caseResultOf(oneShot.result, '两根一根不落')
     assert.ok(oneShotCase?.localEndForces !== undefined)
     close(abs(endForceComponent(oneShotCase.localEndForces, bar1, 0)), 100_000, '一次性构件 1 轴力')
     close(abs(endForceComponent(oneShotCase.localEndForces, bar2, 0)), 100_000, '一次性构件 2 轴力')
@@ -722,7 +722,7 @@ test('算例 D（真机）：单阶段自重 ≡ 一次性 gravity（位移/反�
     // 换成一次性文档重开（同一份几何/材料/自重样式，只是没有阶段）。
     harness.ctx.structAnalysis.open(oneShotDoc)
     const oneShot = await harness.ctx.structAnalysis.run()
-    const oneShotCase = oneShot.result.cases['自重']
+    const oneShotCase = caseResultOf(oneShot.result, '自重')
     assert.ok(
       oneShotCase?.displacements !== undefined &&
         oneShotCase.reactions !== undefined &&

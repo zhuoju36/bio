@@ -1309,6 +1309,32 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
 
+    // ── 7a. 结果契约：本次分析类型必须返回对应的判别结果 ─────────
+    // v4 的结果是逐工况的判别联合（ADR-0024 §1）。求解器没返回对应 kind 时，
+    // 编排层读到的是"没有诊断信息"——把它当成功缓存，等于用一份缺结果的模型
+    // 冒充"算完了"。这里显式失败，错误里点名缺的是哪个字段（可操作）。
+    const expectedOutcome: readonly [AnalysisType, CaseOutcome['kind'], string] | undefined =
+      analysisType === 'nonlinear-static'
+        ? ['nonlinear-static', 'nonlinear', 'nonlinear']
+        : analysisType === 'p-delta'
+          ? ['p-delta', 'p-delta', 'pDelta']
+          : analysisType === 'arc-length'
+            ? ['arc-length', 'arc-length', 'arcLength']
+            : analysisType === 'response-spectrum'
+              ? ['response-spectrum', 'response-spectrum', 'responseSpectrum']
+              : undefined
+    if (expectedOutcome !== undefined) {
+      const [declared, kind, field] = expectedOutcome
+      if (firstOutcomeOfKind(result, kind) === undefined) {
+        throw new Error(
+          `求解器没有返回 ${field} 字段：分析类型是 ${declared}，` +
+            '但结果里没有该分析类型的判别结果（ADR-0024 §1 的判别联合）。' +
+            '编排层不会把它当成"算完了"缓存（那会用一份缺诊断的结果冒充成功）；' +
+            '请检查求解器实现，或换一个声明支持该分析类型的求解器。',
+        )
+      }
+    }
+
     // ── 7b. 非线性静力：稳定性诊断分三级处理 ────────────────────
     // 求解器按契约返回 `converged=false` 的结果（残差与迭代数有诊断价值），
     // 但编排层不能把它当成"算完了"缓存下来：载荷因子停在 0.6 的位移

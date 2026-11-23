@@ -5,6 +5,7 @@ import { Context } from 'cordis'
 
 import { StructSolverRegistryImpl } from '@zhuoju36/bio-struct-analysis'
 import type {
+  AnalysisCase,
   AnalysisModel,
   AnalysisType,
   StructSolverService,
@@ -41,6 +42,50 @@ const ANALYSIS_TYPES: readonly AnalysisType[] = [
   'time-history',
 ]
 
+/** 按求解能力类型构造一条 IR 工况（v4：类型在工况上）。 */
+function caseOf(analysisType: AnalysisType): AnalysisCase {
+  switch (analysisType) {
+    case 'linear':
+      return { name: '工况', type: 'linear-static', spec: { type: 'linear-static' } } as AnalysisCase
+    case 'modal':
+      return {
+        name: '工况',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+      } as AnalysisCase
+    case 'buckling':
+      return {
+        name: '工况',
+        type: 'buckling',
+        spec: { type: 'buckling', numModes: 3, referenceCase: '参考' },
+      } as AnalysisCase
+    case 'time-history':
+      return {
+        name: '工况',
+        type: 'time-history',
+        spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 10 },
+      } as AnalysisCase
+    case 'nonlinear-static':
+    case 'p-delta':
+    case 'arc-length':
+    case 'pushover':
+      return {
+        name: '工况',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 20,
+          loadApplication: 'full',
+          ...(analysisType === 'nonlinear-static' ? {} : { solution: analysisType }),
+        },
+      } as AnalysisCase
+    default:
+      throw new Error(`modelOf 不支持 ${analysisType}`)
+  }
+}
+
 function modelOf(analysisType: AnalysisType): AnalysisModel {
   return {
     dofs: 6,
@@ -56,7 +101,7 @@ function modelOf(analysisType: AnalysisType): AnalysisModel {
         props: { E: 3.0e10, bDir: [1, 0, 0], hDir: [0, 1, 0] },
       },
     ],
-    analysisType,
+    cases: [caseOf(analysisType)],
   }
 }
 

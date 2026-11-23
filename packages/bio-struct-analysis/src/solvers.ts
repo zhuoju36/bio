@@ -3,7 +3,7 @@ import type { Disposable } from '@zhuoju36/bio-core'
 
 import type { AnalysisType } from './document.ts'
 import { collectRequiredTypes } from './element-types.ts'
-import { caseAnalysisType } from './model.ts'
+import { caseAnalysisType, supportingModalCaseNames } from './model.ts'
 import type { AnalysisModel } from './model.ts'
 import type { StructSolverService } from './solver.ts'
 
@@ -339,10 +339,17 @@ function analysisTypeHint(type: AnalysisType): string {
  * 求解器选择不该先把会话打断。
  */
 export function analysisTypesOf(model: AnalysisModel): readonly AnalysisType[] {
+  const cases = model.cases ?? []
+  // 被反应谱 / 模态法时程引用的模态工况由求解器内部执行（振型来源），
+  // 不要求求解器额外声明 modal 能力——否则"支持 response-spectrum"的求解器
+  // 会在一份合法的反应谱文档上被判成 no-solver。
+  const supportingModalCases = supportingModalCaseNames(cases)
   const types = new Set<AnalysisType>()
-  for (const loadCase of model.cases ?? []) {
+  for (const loadCase of cases) {
     try {
-      types.add(caseAnalysisType(loadCase))
+      const type = caseAnalysisType(loadCase)
+      if (type === 'modal' && supportingModalCases.has(loadCase.name)) continue
+      types.add(type)
     } catch {
       // 畸形 spec：IR 校验会报，不在这里抛。
     }

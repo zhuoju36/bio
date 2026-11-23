@@ -4,7 +4,7 @@ import {
   DEFAULT_SPECTRUM_DAMPING_RATIO,
   DEFAULT_SPECTRUM_TARGET_MASS_RATIO,
 } from './model.ts'
-import { caseAnalysisType } from './model.ts'
+import { caseAnalysisType, supportingModalCaseNames } from './model.ts'
 import type { AnalysisModel } from './model.ts'
 
 /**
@@ -1168,17 +1168,25 @@ export function firstOutcomeOfKind<K extends CaseOutcome['kind']>(
  *  - 全是线性静力 → `'linear'`；
  *  - 只有一种非线性的能力类型 → 它（modal / buckling / …；nonlinear-static 的
  *    `solution` 也在这里收敛成 p-delta / arc-length）；
- *  - 多种非线性能力类型共存 → `undefined`（模型确实是混合分析，没有"主导"可言）。
+ *  - 多种非线性能力类型共存 → `undefined`（模型确实是混合分析，没有"主导"可言）；
+ *  - **被反应谱 / 模态法时程引用的模态工况不算主导**：它只是依赖图上的振型来源，
+ *    真正的分析是引用它的那条（否则每份反应谱文档都会因为"模态 + 反应谱"两条
+ *    工况而被判成"混合分析"，摘要只能报 linear——ADR-0024 §2 的依赖边不是混合分析）。
  *
  * 这是**面向摘要/装配**的辅助函数，不是 IR 语义：IR 里每条工况各自带类型，
  * 求解器按 `caseAnalysisType` 逐条分派，不读这个"主导类型"。
  */
 export function primaryAnalysisTypeOf(model: AnalysisModel): AnalysisType | undefined {
+  const cases = model.cases ?? []
+  const supportingModalCases = supportingModalCaseNames(cases)
+
   const types = new Set<AnalysisType>()
-  for (const loadCase of model.cases ?? []) {
+  for (const loadCase of cases) {
     try {
       const type = caseAnalysisType(loadCase)
-      if (type !== 'linear') types.add(type)
+      if (type === 'linear') continue
+      if (type === 'modal' && supportingModalCases.has(loadCase.name)) continue
+      types.add(type)
     } catch {
       // 畸形工况：IR 校验会报，不在这里抛。
     }
