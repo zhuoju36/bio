@@ -831,7 +831,7 @@ export function renderModelTree(view) {
       class: 'bio-model-tree',
       // 左栏高度由外壳的 .bio-slot-body 决定；这里接一条确定高度的 flex 链，
       // 下面的滚动区才有上界（否则占位高度会把它撑到 count×rowHeight）。
-      style: 'display:flex;flex-direction:column;height:100%;min-height:0',
+      style: 'display:flex;flex-direction:column;height:100%;min-height:0;flex:1 1 auto',
     },
     h('h3', { style: HEADING_STYLE }, '模型'),
     h('p', { style: NOTE_STYLE }, model.summary),

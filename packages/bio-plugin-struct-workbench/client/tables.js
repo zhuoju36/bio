@@ -107,7 +107,7 @@ const CELL_CLIP_STYLE = 'overflow:hidden;text-overflow:ellipsis'
 const TABLE_FALLBACK_VIEWPORT = 320
 
 /** 表格容器：底栏高度固定，表格自己滚（表头 sticky 才有意义）。 */
-const ROOT_STYLE = 'display:flex;flex-direction:column;height:100%;min-height:0'
+const ROOT_STYLE = 'display:flex;flex-direction:column;height:100%;min-height:0;flex:1 1 auto'
 const TABS_STYLE =
   'display:flex;align-items:flex-end;gap:2px;padding:0 8px;border-bottom:1px solid #26313d;' +
   'background:#161d26;flex:0 0 30px'
