@@ -18,8 +18,9 @@ import {
 import type { DerivedValue, LoadPattern, ProjectDocument, SectionDef } from './document.ts'
 
 test('格式版本与约定版本是固定常量', () => {
-  // 加荷载样式层是不兼容变更：读 v1 必须走迁移，不能按 v2 结构猜着读。
-  assert.equal(FORMAT_VERSION, 2)
+  // 加荷载样式层（v1 → v2）与施工阶段（v2 → v3）都是不兼容变更：
+  // 读到旧版本必须走迁移，不能按当前结构猜着读。
+  assert.equal(FORMAT_VERSION, 3)
   assert.equal(CONVENTIONS, 'bio/v1')
 })
 
@@ -191,7 +192,9 @@ function firstPattern(doc: ProjectDocument): LoadPattern {
 test('迁移：每个 v1 工况生成同名、同 kind、同 gravity、同 loads 的样式，工况改为 factor 1 引用', () => {
   const migrated = migrateDocumentV1ToV2(v1Document())
 
-  assert.equal(migrated.formatVersion, 2)
+  // v1 一步迁到**当前版本**（3）：v2 → v3 只增加可选的 documentStages，
+  // 没有要换算的数据，所以不存在"再跑一次 v2 → v3"。
+  assert.equal(migrated.formatVersion, FORMAT_VERSION)
   assert.equal(migrated.patterns.length, 2)
   assert.equal(migrated.loadCases.length, 2)
 

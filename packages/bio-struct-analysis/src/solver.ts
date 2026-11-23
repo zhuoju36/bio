@@ -1137,7 +1137,98 @@ export function hashAnalysisModel(model: AnalysisModel): string {
 }
 
 /**
+ * 施工阶段（ADR-0022）的输入哈希：**有序**阶段子模型的再哈希。
+ *
+ * ```text
+ * hashStagedAnalysis(stages)
+ *   = fnv1a(canonicalize(stages.map(({ name, model }) => ({ name, hash: hashAnalysisModel(model) }))))
+ * ```
+ *
+ * 与 {@link hashAnalysisModel} 同一套规范化 + FNV-1a，**不另写一份"阶段专用"
+ * 规范化**：手维护的规范化/字段清单必然漂移（AGENTS.md §6）。
+ *
+ * 进哈希的东西（ADR-0022 §五「`inputHash` 具体怎么变」）：
+ *  - **阶段顺序**：数组顺序即施工顺序，交换两个阶段 → 顺序变 → 哈希变；
+ *  - **激活集合**：阶段子 IR 的 `nodes` / `elements` 就是激活集，移一根梁到
+ *    后一个阶段会让两份子 IR 的哈希都变；
+ *  - **每阶段荷载引用**：子 IR 的 `loadCases`（含 `gravity` / `gravityElements`）
+ *    是 IR 的一部分，系数 / 样式 / 自重范围一变，该阶段哈希变；
+ *  - **阶段名**：同时是子 IR 的工况名与元组的 `name`，改名 = 哈希变
+ *    （偏保守，与"工况名进 IR 哈希"同口径）。
+ *
+ * **不进**哈希：阶段 `id`（只做身份，改编号不应让结果失效）、`nextId`、
+ * 文档 `guid`、编辑历史——它们不影响求解结果。
+ *
+ * **一次性 vs 阶段化是两份不同的输入**：调用方必须把阶段结果与
+ * `hashAnalysisModel(完整模型)` 分开缓存（ADR-0022 §五"结果缓存"），
+ * 用同一个槽位会让两种运行模式互相顶替结果。
+ *
+ * 空数组是合法输入（"没有阶段"），但它**不是**一次性分析的哈希；不要拿它
+ * 与 `hashAnalysisModel(model)` 比较是否相等——两者含义本就不同。
+ */
+/**
+ * {@link hashStagedAnalysis} 接受的最小阶段形状。
+ *
+ * 只要求"名字 + 一份完整子 IR"：派生结果里的阶段（`DerivedStage`）还有
+ * `members` / `elements` / `stage` 等仅供界面与报告使用的字段，它们要么已经
+ * 包含在 IR 里，要么不影响求解结果，所以**不参与哈希**（多传字段不会被哈希，
+ * 这由本函数按 `{name, hash}` 元组重建输入保证）。
+ */
+export interface StagedAnalysisStage {
+  /** 阶段名（= 子 IR 的增量工况名）；进哈希。 */
+  readonly name: string
+  /** 该阶段的完整子 IR；其 `hashAnalysisModel` 进哈希。 */
+  readonly model: AnalysisModel
+}
+
+/**
+ * 施工阶段（ADR-0022）的输入哈希：**有序**阶段子模型的再哈希。
+ *
+ * ```text
+ * hashStagedAnalysis(stages)
+ *   = fnv1a(canonicalize(stages.map(({ name, model }) => ({ name, hash: hashAnalysisModel(model) }))))
+ * ```
+ *
+ * 与 {@link hashAnalysisModel} 同一套规范化 + FNV-1a，**不另写一份"阶段专用"
+ * 规范化**：手维护的规范化/字段清单必然漂移（AGENTS.md §6）。
+ *
+ * 进哈希的东西（ADR-0022 §五「`inputHash` 具体怎么变」）：
+ *  - **阶段顺序**：数组顺序即施工顺序，交换两个阶段 → 顺序变 → 哈希变；
+ *  - **激活集合**：阶段子 IR 的 `nodes` / `elements` 就是激活集，移一根梁到
+ *    后一个阶段会让两份子 IR 的哈希都变；
+ *  - **每阶段荷载引用**：子 IR 的 `loadCases`（含 `gravity` / `gravityElements`）
+ *    是 IR 的一部分，系数 / 样式 / 自重范围一变，该阶段哈希变；
+ *  - **阶段名**：同时是子 IR 的工况名与元组的 `name`，改名 = 哈希变
+ *    （偏保守，与"工况名进 IR 哈希"同口径）。
+ *
+ * **不进**哈希：阶段 `id`（只做身份，改编号不应让结果失效）、`nextId`、
+ * 文档 `guid`、编辑历史——它们不影响求解结果。
+ *
+ * **一次性 vs 阶段化是两份不同的输入**：调用方必须把阶段结果与
+ * `hashAnalysisModel(完整模型)` 分开缓存（ADR-0022 §五"结果缓存"），
+ * 用同一个槽位会让两种运行模式互相顶替结果。
+ *
+ * 空数组是合法输入（"没有阶段"），但它**不是**一次性分析的哈希；不要拿它
+ * 与 `hashAnalysisModel(model)` 比较是否相等——两者含义本就不同。
+ */
+export function hashStagedAnalysis(
+  stages: readonly StagedAnalysisStage[],
+): string {
+  // 阶段名与子模型哈希组成一个有字段名的元组：把 name 显式并入规范化输入，
+  // 而不是只拼子模型哈希（否则改名不改变哈希）。
+  return fnv1a(
+    canonicalizeIr(
+      stages.map(({ name, model }) => ({ name, hash: hashAnalysisModel(model) })),
+    ),
+  )
+}
+
+/**
  * 把 IR 规范化成稳定的字符串。
+ *
+ * **公开导出是为了让阶段哈希复用同一份实现**（{@link hashStagedAnalysis}，
+ * ADR-0022 §五）：另写一份"阶段专用"的规范化就是 AGENTS.md §6 禁止的手维护清单，
+ * 两份实现迟早分叉成"同一输入、两个哈希"。
  *
  * - **对象键排序**：字面量、JSON、插件产出的键顺序可能不同，但语义相同；
  * - **数字 `toPrecision(12)`，`-0` 归一为 `0`**：消除浮点末位噪声与 `-0`/`0` 的伪差异；
@@ -1149,7 +1240,7 @@ export function hashAnalysisModel(model: AnalysisModel): string {
  * - **非普通对象直接抛错**：`Map`/`Set`/`Date`/类实例只有自有可枚举字段（通常为空），
  *   折成 `{}` 会让两个不同模型同哈希。IR 契约要求 JSON 可序列化，这里不做静默降级。
  */
-function canonicalizeIr(value: unknown): string {
+export function canonicalizeIr(value: unknown): string {
   if (value === null) return 'null'
   switch (typeof value) {
     case 'number': {

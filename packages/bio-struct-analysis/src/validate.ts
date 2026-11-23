@@ -536,6 +536,7 @@ export function validateAnalysisModel(
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
     checkNonlinearLoadCase(loadCase, declaredType, elementById, add)
     checkPDeltaLoadCase(loadCase, declaredType, add)
+    checkGravityElements(loadCase, elementIds, add)
   }
   // ── 时程结果的内存预算 ──────────────────────────────────────────
   // 放在荷载校验之后单独算：它同时依赖积分步数（分析参数）、结点数与 dofs，
@@ -2027,6 +2028,96 @@ function checkPDeltaLoadCase(
         '自重轴力会被**静默丢掉**；而 P-Δ 的几何刚度由轴力驱动，少掉自重会让二阶效应偏小。' +
         '请把自重折算成等效结点力写入工况的 forces，或把 gravity 置 0 后重算。',
       loadCase.name,
+    )
+  }
+}
+
+/**
+ * 自重范围 `gravityElements`（ADR-0022 §二④）的 IR 合法性。
+ *
+ * 它决定**哪些单元**被施加自重，因此直接影响结果、必须进 `inputHash`
+ * （随整个 IR 规范化自动覆盖）。这里拦四类会让自重静默出错的写法：
+ *
+ *  - **不是数组 / 元素不是正整数**：`for...of` 会抛原生 TypeError 或让求解侧
+ *    按 NaN 查单元；报 `loadcase-gravity-elements-invalid` 并继续；
+ *  - **重复 id**：内核按单元逐个施加，重复不会让结果翻倍（装配按单元遍历），
+ *    但"写了两次"说明作者以为它会累加——显式报出，避免同一份数据两种理解；
+ *  - **空数组**：契约规定"缺省 = 全部单元"，空数组会被理解成"没有任何构件
+ *    自重"——自重被静默丢掉。要施加到全部单元请省略该字段，要不施加自重请把
+ *    `gravity` 置 0；
+ *  - **引用不存在的单元**：那一条自重会被静默忽略（结果偏小）。
+ *
+ * 另有一条 warning：给了 `gravityElements` 但 `gravity = 0`（或未给）——
+ * 这个字段不会被任何求解路径读取，用户以为改了自重范围、实际没有。
+ *
+ * 本函数**不抛异常**（与整个校验器同一承诺）。
+ */
+function checkGravityElements(
+  loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  elementIds: ReadonlySet<number>,
+  add: AddIssue,
+): void {
+  const raw: unknown = loadCase.gravityElements
+  if (raw === undefined) return
+  const gravity = loadCase.gravity ?? 0
+  const label = `工况「${loadCase.name}」`
+  if (!Array.isArray(raw)) {
+    add(
+      'loadcase-gravity-elements-invalid',
+      `${label} 的 gravityElements=${describeValue(raw)} 非法：必须是单元 id 数组（正整数、不重复）；` +
+        '它决定自重作用范围，非法值会让求解侧无法确定施加到哪些单元。' +
+        '不限制范围内请省略该字段（缺省 = 全部单元）。',
+      loadCase.name,
+    )
+    return
+  }
+  if (raw.length === 0) {
+    add(
+      'loadcase-gravity-elements-empty',
+      `${label} 的 gravityElements 是空数组：契约里"缺省 = 全部单元"，空数组等于` +
+        '"没有任何构件自重"，自重会被静默丢掉。要施加到全部单元请省略该字段；' +
+        '不施加自重请把 gravity 置 0（或省略 gravity）。',
+      loadCase.name,
+    )
+  }
+  const seen = new Set<number>()
+  for (const value of raw as readonly unknown[]) {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+      add(
+        'loadcase-gravity-elements-invalid',
+        `${label} 的 gravityElements 含非法单元 id ${describeValue(value)}：必须是正整数。` +
+          '非正/非整数 id 无法定位单元，自重的施加范围会失去意义。',
+        loadCase.name,
+      )
+      continue
+    }
+    if (seen.has(value)) {
+      add(
+        'loadcase-gravity-elements-invalid',
+        `${label} 的 gravityElements 重复给出单元 ${value}：同一单元被列了两次。` +
+          '自重按单元施加一次，重复不会翻倍，但会让"这份数据到底想施加重几次"无法解释；请去重。',
+        loadCase.name,
+      )
+    }
+    seen.add(value)
+    if (!elementIds.has(value)) {
+      add(
+        'loadcase-gravity-elements-unknown',
+        `${label} 的 gravityElements 引用了不存在的单元 ${value}；` +
+          '自重的展开按单元定位，悬空 id 会被静默忽略，导致自重偏小。' +
+          '请删除该 id，或确认模型是否少了那根构件。',
+        loadCase.name,
+      )
+    }
+  }
+  if (gravity === 0) {
+    add(
+      'loadcase-gravity-elements-without-gravity',
+      `${label} 给出了 gravityElements，但 gravity=${gravity}（或未给）：` +
+        '没有自重系数就没有自重可施加，这个范围不会被任何求解路径读取。' +
+        '请补上非零 gravity，或删除 gravityElements。',
+      loadCase.name,
+      'warning',
     )
   }
 }
