@@ -4216,12 +4216,13 @@ function planLoadOnlySplits(
   members: ReadonlyMap<number, StructMember>,
   tolerance: number,
 ): ReadonlyMap<number, readonly number[]> {
-  const patternById = new Map<number, LoadPattern>()
+  // v4 按样式名引用：先建 name → pattern（重名由文档校验报，首个生效与 indexPatterns 一致）。
+  const patternByName = new Map<string, LoadPattern>()
   for (const pattern of patterns) {
     if (!isRecord(pattern)) continue
-    const id: unknown = pattern['id']
-    if (typeof id !== 'number' || patternById.has(id)) continue
-    patternById.set(id, pattern)
+    const name: unknown = pattern['name']
+    if (typeof name !== 'string' || patternByName.has(name)) continue
+    patternByName.set(name, pattern)
   }
   /** 构件 id → 折点参数（收集阶段未排序、未去重）。 */
   const collected = new Map<number, number[]>()
@@ -4230,13 +4231,13 @@ function planLoadOnlySplits(
 
   for (const loadCase of loadCases) {
     if (!isRecord(loadCase)) continue
-    const refs: unknown = loadCase['patterns']
+    const refs: unknown = loadCase['loads']
     if (!Array.isArray(refs)) continue
     for (const ref of refs) {
       if (!isRecord(ref)) continue
-      const patternId: unknown = ref['patternId']
-      if (typeof patternId !== 'number') continue
-      const pattern = patternById.get(patternId)
+      const patternName: unknown = ref['pattern']
+      if (typeof patternName !== 'string') continue
+      const pattern = patternByName.get(patternName)
       if (pattern === undefined) continue
       const loads: unknown = pattern.loads
       if (!Array.isArray(loads)) continue
