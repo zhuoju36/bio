@@ -1381,12 +1381,12 @@ test('未打开文档时 runChecks / checkSpecs 都给出可操作错误或空�
   assert.deepEqual(workbench.checkSpecs(), [])
 })
 
-/* ───────────── v3 分析设置 → v4 工况（测试专用投影，P2 删除） ───────────── */
+/* ───────────── 测试夹具：v3 分析设置 → v4 工况 ───────────── */
 
 /**
  * 测试夹具仍在用 v3 的"模型级分析设置"描述"要哪种分析"。v4 里分析类型是
- * **工况**属性，这个 helper 把 v3 形状投影成 v4 工况（只服务测试夹具；
- * 生产代码的分析类型只来自工况）。
+ * **工况**属性，这个 helper 把测试的配置形状转成 v4 工况——它不是生产投影
+ * （生产派生只读文档里的 `loadCases`），只是让既有夹具配置保持可读。
  */
 interface LegacyAnalysisConfig {
   readonly type?: string
