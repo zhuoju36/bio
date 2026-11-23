@@ -124,8 +124,13 @@ function applyUrlParams() {
     members: 'struct-members',
     draft: 'draft-viewport',
     layers: 'draft-layers',
-    results: 'struct-results',
+    results: 'struct-workbench.results',
     viewport: 'struct-viewport',
+    tree: 'struct-workbench.model-tree',
+    properties: 'struct-workbench.properties',
+    loads: 'struct-workbench.loads',
+    tables: 'struct-workbench.tables',
+    ai: 'bio-plugin-ai.assistant',
   }
   const tab = params.get('tab')
   if (tab !== null) {
