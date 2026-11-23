@@ -5,11 +5,11 @@
  *
  *  - `solve.ts`（`POST /api/solve` 的响应）；
  *  - `struct-snapshot.ts`（`GET /api/struct/state` 的快照，界面构件表的
- *    `N / V_y / M_z` 列从 `run.result.cases[*].localEndForces` 读）。
+ *    `N / V_y / V_z / T / M_y / M_z` 六列从 `run.result.cases[*].localEndForces` 读）。
  *
  * 两份手写序列化必然漂移：某天有人给 `solve.ts` 加了字段、忘了快照，界面就会出现
  * "接口有内力、面板全是 `—`"——这正是本模块出现的原因（真实页面
- * `docs/ui-mockups/real/portal4.png` 的构件表三列全 `—`）。所以规则只写一份。
+ * `docs/ui-mockups/real/portal4.png` 的构件表内力列全 `—`）。所以规则只写一份。
  *
  * ## 两条必须守住的边界
  *

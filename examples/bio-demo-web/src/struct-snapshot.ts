@@ -15,7 +15,7 @@
  *    "数组形状无法识别"，或者更糟：某天有人把索引键当数组用，读出错误的结点。
  *    所以在这里逐工况 `Array.from()`，把类型边界收在宿主侧。端力表的转换规则与
  *    `/api/solve` 共用 `end-forces.ts`——两份手写规则漂移过一次，代价就是
- *    构件表的 `N / V_y / M_z` 三列永远显示 `—`（真实截图
+ *    构件表的内力列（当时是 `N / V_y / M_z` 三列，现已扩到六列）永远显示 `—`（真实截图
  *    `docs/ui-mockups/real/portal4.png`）。
  * 2. **`CheckSpec` 带 `evaluate` 函数。** 函数不是 JSON 数据；直接序列化会丢掉它，
  *    但更糟的是把一份"看起来像规格表"的残缺对象发给界面。界面只需要知道
@@ -65,7 +65,7 @@ export interface SerializedCaseResult {
   /**
    * 逐单元端力表（CSR 切段）；形状与 `/api/solve` 的 `localEndForces` **逐字段相同**，
    * 都由 `end-forces.ts` 的 {@link endForcesOf} 产出——界面构件表的
-   * `N / V_y / M_z` 三列就靠这份数据，两处规则不能各写一份。
+   * `N / V_y / V_z / T / M_y / M_z` 六列就靠这份数据，两处规则不能各写一份。
    */
   readonly localEndForces?: SolvedLocalEndForces
 }
