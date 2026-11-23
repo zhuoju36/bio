@@ -445,6 +445,62 @@ export function sectionForcesFromTuple(tuple) {
   }
 }
 
+/**
+ * 弯矩图应当画哪个分量、画在哪个方向——**按"受拉侧"约定**。
+ *
+ * ## 两个必须分开的问题
+ *
+ * 1. **哪个分量承载竖向弯曲**：取决于杆轴方向。2D 框架里竖向弯曲绕**全局 Y**：
+ *    - 梁（e1=+X）：局部 y = 全局 Y → 弯曲是 **My**；
+ *    - 柱（e1=+Z）：局部 z = 全局 Y → 弯曲是 **Mz**。
+ *    所以固定用 Mz 会让梁的弯矩图恒为零（实测：悬臂 P=20kN/L=6m，
+ *    `My(i)=120000`、`Mz=0`），这正是"弯矩图不显示"的原因。
+ *
+ * 2. **画在哪一侧**：内力图按工程习惯画在**受拉侧**。由应力约定
+ *    `σ = N/A + My·z/Iy − Mz·y/Iz`（见 `bio-struct-analysis/src/stress.ts`）：
+ *    - `My > 0` → `z > 0` 一侧受拉 → 沿局部 **+z**（height）画，符号 +1；
+ *    - `Mz > 0` → `y < 0` 一侧受拉 → 沿局部 **−y**（width）画，符号 **−1**。
+ *    旧实现沿 +y 画 Mz，等于画在**受压侧**（镜像），柱的弯矩图因此左右反了。
+ *
+ * @param {object|null} localEndForces
+ * @param {number} elementId
+ * @param {number} [samples]
+ * @returns {{component:'My'|'Mz', axis:'height'|'width', sign:1|-1,
+ *            stations:{s:number,value:number}[], maxAbs:number, error:null}
+ *          |{component:null, axis:null, sign:0, stations:null, maxAbs:0, error:string}}
+ */
+export function momentViewFor(localEndForces, elementId, samples = 10) {
+  const my = internalForceSamples(localEndForces, elementId, 'My', samples)
+  const mz = internalForceSamples(localEndForces, elementId, 'Mz', samples)
+  if (my.stations === null && mz.stations === null) {
+    return {
+      component: null,
+      axis: null,
+      sign: 0,
+      stations: null,
+      maxAbs: 0,
+      error: my.error ?? mz.error ?? '端力里没有弯矩分量。',
+    }
+  }
+  // 取控制分量（绝对值大的那个）；两者都为 0 时仍选 My，画出来是一条零线，
+  // 这样"确实没有弯矩"与"画不出来"在界面上可以区分。
+  const useMy = my.stations !== null && (mz.stations === null || my.maxAbs >= mz.maxAbs)
+  const chosen = useMy ? my : mz
+  const sign = useMy ? 1 : -1
+  const stations = (chosen.stations ?? []).map((station) => ({
+    s: station.s,
+    value: station.value * sign,
+  }))
+  return {
+    component: useMy ? 'My' : 'Mz',
+    axis: useMy ? 'height' : 'width',
+    sign,
+    stations,
+    maxAbs: chosen.maxAbs,
+    error: null,
+  }
+}
+
 /** 结果视图 → 端力分量。 */
 export const VIEW_COMPONENT = {
   moment: 'Mz',

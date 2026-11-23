@@ -1566,6 +1566,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       let rendered = 0
       let skippedByLoads = 0
       let firstError = ''
+      /** 弯矩图实际用到哪些分量（My / Mz），用于底部说明——不写清楚用户会以为口径不一致。 */
+      const momentComponents = new Set()
       const maxOffset = Math.max(0.18, extent * 0.12)
       // 线框模式只画曲线、不画三角带填充：旗帜是"面"，会把线框盖住。
       const wire = store.displayMode === 'wire'
@@ -1596,9 +1598,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             stations = sampled.stations
           }
         }
+        // 弯矩图：按**控制分量**（My 或 Mz）画，并换算到**受拉侧**。
+        // 固定用 Mz 会让梁（e1=+X，竖向弯曲是 My）的弯矩图恒为零；
+        // 且 Mz 受拉在 −y 侧，直接沿 +y 画等于画在受压侧（柱会镜像）。
+        let planeKey = COMPONENT_PLANE[component] ?? 'width'
+        if (
+          explicit === null &&
+          localEndForces !== null &&
+          Number.isFinite(member.elementId) &&
+          (component === 'Mz' || component === 'My')
+        ) {
+          const view = L.momentViewFor(localEndForces, member.elementId)
+          if (view.stations === null) {
+            firstError ||= view.error
+            continue
+          }
+          stations = view.stations
+          planeKey = view.axis ?? planeKey
+          momentComponents.add(view.component ?? '')
+        }
         if (stations === null) continue
         const basis = G.memberBasis(member.from, member.to, member.bDir)
-        const planeDir = basis[COMPONENT_PLANE[component] ?? 'width']
+        const planeDir = basis[planeKey]
         const flag = G.internalForceFlag({
           from: member.from,
           to: member.to,
@@ -1635,8 +1656,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
         }
       } else {
+        const planeText =
+          component === 'Mz' || component === 'My'
+            ? `弯矩画在受拉侧（${[...momentComponents].filter(Boolean).sort().join('/') || 'My/Mz'} 按控制分量选取）`
+            : COMPONENT_PLANE[component] === 'width'
+              ? '局部 y 平面'
+              : '局部 z 平面'
         notes.results.push(
-          `内力图：${rendered} 根构件（${COMPONENT_PLANE[component] === 'width' ? '局部 y' : '局部 z'} 平面，` +
+          `内力图：${rendered} 根构件（${planeText}，` +
             `${wire ? '点线：仅曲线、无填充带' : '正/负两色填充带'}，最大偏移 ${maxOffset.toFixed(2)} m）`,
         )
         if (skippedByLoads > 0) {

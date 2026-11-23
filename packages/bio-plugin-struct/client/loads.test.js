@@ -12,6 +12,7 @@ import {
   expandCaseLoads,
   formatMagnitude,
   internalForceSamples,
+  momentViewFor,
   localElementEndForces,
   loadLabel,
   maxLoadMagnitudes,
@@ -275,4 +276,52 @@ test('internalForceSamples：缺表/缺单元/口径不对都给原因', () => {
   const ok = localElementEndForces(END_FORCES, 7)
   assert.equal(ok.error, null)
   assert.equal(ok.tuple.length, 12)
+})
+
+
+/* ───────────── 弯矩图：控制分量与受拉侧 ───────────── */
+
+function endForcesOf(tuple, elementId = 7) {
+  return {
+    values: tuple,
+    offsets: [0, tuple.length],
+    elementIds: [elementId],
+    bases: ['local'],
+    types: ['frame3d'],
+  }
+}
+
+test('momentViewFor：梁（竖向弯曲是 My）选 My、沿 +z、正号', () => {
+  // 悬臂端 20kN、L=6m：内核元组 local[4] = -120000 → 截面 My(i) = +120000
+  const table = endForcesOf([0, 0, 20000, 0, -120000, 0, 0, 0, -20000, 0, 0, 0])
+  const view = momentViewFor(table, 7)
+  assert.equal(view.component, 'My')
+  assert.equal(view.axis, 'height')
+  assert.equal(view.sign, 1)
+  assert.ok(view.maxAbs > 119999)
+  // 固定端（s=0）弯矩最大、为正值（沿 +z 画 = 顶面受拉，与悬臂物理一致）
+  assert.ok(view.stations[0].value > 119999)
+})
+
+test('momentViewFor：柱（Mz）沿 −y 画（受拉侧），符号取反', () => {
+  // 柱 Mz = +100：应力约定 σ = N/A − Mz·y/Iz → y<0 侧受拉 → 必须画在 −y
+  const table = endForcesOf([0, 0, 0, 0, 0, -100, 0, 0, 0, 0, 0, 100])
+  const view = momentViewFor(table, 7)
+  assert.equal(view.component, 'Mz')
+  assert.equal(view.axis, 'width')
+  assert.equal(view.sign, -1)
+  assert.ok(view.stations[0].value < -99, 'Mz>0 应画到 −y（受拉侧）')
+})
+
+test('momentViewFor：没有弯矩时仍返回 My（零线），不报错', () => {
+  const table = endForcesOf(new Array(12).fill(0))
+  const view = momentViewFor(table, 7)
+  assert.equal(view.component, 'My')
+  assert.equal(view.maxAbs, 0)
+  assert.equal(view.error, null)
+})
+
+test('momentViewFor：缺表/缺单元给原因', () => {
+  assert.match(momentViewFor(null, 7).error, /没有端力表/)
+  assert.match(momentViewFor(endForcesOf(new Array(12).fill(0)), 99).error, /没有单元/)
 })
