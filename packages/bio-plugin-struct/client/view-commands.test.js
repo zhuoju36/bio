@@ -1,0 +1,402 @@
+/**
+ * 「视图」页 10 条真命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
+ *
+ * 这里钉住四个决策点：
+ *
+ *  1. **契约**：id 与骨架占位同一套、tab/group/order 与视图页布局一致；
+ *  2. **行为**：run 必须调到对应的 store/viewport 函数，并给出提示条文案；
+ *  3. **勾选态**：`✓` 前缀来自 store 的**当前值**，不是注册时快照；重注册后
+ *     按钮文字才变（bio-ui 的 refresh 不重建按钮文字，见实现文件头）；
+ *  4. **占位冲突**：同 id 已存在时只告警一次、不打断其它命令注册，并明确写出
+ *     "合并后要删 examples 里的 10 条占位"。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import {
+  VIEW_COMMAND_FEEDBACK_MS,
+  VIEW_TAB,
+  checkedTitle,
+  createViewCommandRegistrar,
+  createViewCommands,
+  displayModeLabel,
+  displayModeTitle,
+} from './view-commands.js'
+
+/* ────────────────────────────── 夹具 ────────────────────────────── */
+
+/** 结构数据层替身：字段是 getter（run 里现读），setter 记录调用。 */
+function createStore(initial = {}) {
+  const values = {
+    displayMode: 'wire',
+    showLoads: false,
+    showLabels: false,
+    showSupports: false,
+    showGrid: true,
+    ...initial,
+  }
+  const calls = []
+  return {
+    calls,
+    get displayMode() {
+      return values.displayMode
+    },
+    get showLoads() {
+      return values.showLoads
+    },
+    get showLabels() {
+      return values.showLabels
+    },
+    get showSupports() {
+      return values.showSupports
+    },
+    get showGrid() {
+      return values.showGrid
+    },
+    toggleDisplayMode() {
+      calls.push('toggleDisplayMode')
+      values.displayMode = values.displayMode === 'wire' ? 'solid' : 'wire'
+    },
+    setShowLoads(value) {
+      calls.push(`setShowLoads:${String(value)}`)
+      values.showLoads = Boolean(value)
+    },
+    setShowLabels(value) {
+      calls.push(`setShowLabels:${String(value)}`)
+      values.showLabels = Boolean(value)
+    },
+    setShowSupports(value) {
+      calls.push(`setShowSupports:${String(value)}`)
+      values.showSupports = Boolean(value)
+    },
+    setShowGrid(value) {
+      calls.push(`setShowGrid:${String(value)}`)
+      values.showGrid = Boolean(value)
+    },
+  }
+}
+
+/** 视口命令替身（真实实现是 viewport.js 里的注册表）。 */
+function createViewport({ preset = true, fit = true, workplane = '世界 XZ（立面）' } = {}) {
+  const calls = []
+  return {
+    calls,
+    preset(index) {
+      calls.push(`preset:${String(index)}`)
+      return preset
+    },
+    fit() {
+      calls.push('fit')
+      return fit
+    },
+    cycleWorkplane() {
+      calls.push('cycleWorkplane')
+      return workplane
+    },
+  }
+}
+
+/** 宿主 api 替身：重复 id 与真实 ribbon 一样抛错。 */
+function createApi(seeded = []) {
+  const registered = new Map()
+  const calls = []
+  for (const command of seeded) registered.set(command.id, command)
+  return {
+    registered,
+    calls,
+    registerRibbonCommand(command) {
+      if (registered.has(command.id)) throw new Error(`功能区命令 id 重复：${command.id}`)
+      registered.set(command.id, command)
+      calls.push(`register:${command.id}`)
+      return () => {
+        registered.delete(command.id)
+        calls.push(`unregister:${command.id}`)
+      }
+    },
+  }
+}
+
+/** 一次性的命令生成器：返回 {commands, report, store, viewport}。 */
+function build(storeOptions = {}, viewportOptions = {}) {
+  const store = createStore(storeOptions)
+  const viewport = createViewport(viewportOptions)
+  const reports = []
+  const commands = createViewCommands({
+    store,
+    viewport,
+    report: (message) => reports.push(message),
+  })
+  return { store, viewport, reports, commands }
+}
+
+const byId = (commands, id) => {
+  const command = commands.find((item) => item.id === id)
+  assert.ok(command, `缺少命令 ${id}`)
+  return command
+}
+
+/* ────────────────────────────── 契约 ────────────────────────────── */
+
+const EXPECTED = [
+  ['struct.view.display-mode', '显示', 10],
+  ['struct.view.loads', '显示', 11],
+  ['struct.view.labels', '显示', 12],
+  ['struct.view.supports', '显示', 13],
+  ['struct.view.grid', '显示', 14],
+  ['struct.view.perspective', '视图', 20],
+  ['struct.view.elevation', '视图', 21],
+  ['struct.view.plan', '视图', 22],
+  ['struct.view.zoom-fit', '视图', 23],
+  ['struct.view.work-plane', '视图', 24],
+]
+
+test('10 条视图命令：id / tab / group / order 与视图页布局一致，全部可执行（不是占位）', () => {
+  const { commands } = build()
+  assert.equal(commands.length, 10)
+  assert.deepEqual(
+    commands.map((command) => [command.id, command.group, command.order]),
+    EXPECTED,
+  )
+  for (const command of commands) {
+    assert.equal(command.tab, VIEW_TAB)
+    assert.equal(command.tab, 'view')
+    assert.equal(command.size, 'small')
+    assert.equal(typeof command.run, 'function', `${command.id} 必须是真命令`)
+    assert.equal('planned' in command, false, `${command.id} 不能还是占位`)
+    // 勾选态不能用 enabled 表达：那在 bio-ui 里等于"禁用"。
+    assert.equal('enabled' in command, false, `${command.id} 不应使用 enabled 表达勾选态`)
+    assert.match(command.icon, /^<svg /)
+  }
+  // 顺序在组内单调递增，bio-ui 按 order 排按钮。
+  const orders = EXPECTED.map(([, , order]) => order)
+  assert.deepEqual(orders, [...orders].sort((a, b) => a - b))
+})
+
+test('快捷键只进 tooltip：command.shortcut 有值，但 run 不绑定键盘', () => {
+  const { commands } = build()
+  const shortcuts = Object.fromEntries(
+    commands
+      .filter((command) => command.shortcut !== undefined)
+      .map((command) => [command.id, command.shortcut]),
+  )
+  assert.deepEqual(shortcuts, {
+    'struct.view.display-mode': 'M',
+    'struct.view.perspective': '1',
+    'struct.view.elevation': '2',
+    'struct.view.plan': '3',
+    'struct.view.zoom-fit': 'F',
+    'struct.view.work-plane': 'W',
+  })
+})
+
+test('displayModeTitle / checkedTitle：文案是本插件唯一来源', () => {
+  assert.equal(displayModeLabel('wire'), '点线')
+  assert.equal(displayModeLabel('solid'), '实体')
+  assert.equal(displayModeLabel('bogus'), '点线')
+  assert.equal(displayModeTitle('wire'), '显示模式：点线')
+  assert.equal(displayModeTitle('solid'), '显示模式：实体')
+  assert.equal(checkedTitle('显示荷载', true), '✓ 显示荷载')
+  assert.equal(checkedTitle('显示荷载', false), '显示荷载')
+  assert.equal(VIEW_COMMAND_FEEDBACK_MS, 1500)
+})
+
+/* ────────────────────────────── 行为 ────────────────────────────── */
+
+test('display-mode：调 toggleDisplayMode，标题与提示条文案跟着新状态走', () => {
+  const { store, reports, commands } = build()
+  const command = byId(commands, 'struct.view.display-mode')
+  assert.equal(command.title, '显示模式：点线')
+  assert.equal(command.run(), '已切换到实体显示')
+  assert.deepEqual(store.calls, ['toggleDisplayMode'])
+  assert.deepEqual(reports, ['已切换到实体显示'])
+
+  // 重新生成（= 重新注册）后才拿到新标题：bio-ui 不重建旧按钮的文字。
+  const next = createViewCommands({ store, viewport: createViewport() })
+  assert.equal(byId(next, 'struct.view.display-mode').title, '显示模式：实体')
+  assert.equal(byId(next, 'struct.view.display-mode').run(), '已切换到点线显示')
+  assert.equal(store.displayMode, 'wire')
+})
+
+const TOGGLES = [
+  ['struct.view.loads', 'showLoads', 'setShowLoads', '显示荷载', '荷载', false],
+  ['struct.view.labels', 'showLabels', 'setShowLabels', '显示标签', '标签', false],
+  ['struct.view.supports', 'showSupports', 'setShowSupports', '显示支座', '支座', false],
+  ['struct.view.grid', 'showGrid', 'setShowGrid', '网格', '网格', true],
+]
+
+for (const [id, key, method, label, noun, initial] of TOGGLES) {
+  test(`${id}：切 ${key}，勾选态用 ✓ 前缀而不是 enabled`, () => {
+    const { store, reports, commands } = build()
+    const command = byId(commands, id)
+    assert.equal(command.title, initial ? `✓ ${label}` : label)
+
+    assert.equal(command.run(), initial ? `已隐藏${noun}` : `已显示${noun}`)
+    assert.equal(store[key], !initial)
+    assert.deepEqual(store.calls, [`${method}:${String(!initial)}`])
+    assert.deepEqual(reports, [initial ? `已隐藏${noun}` : `已显示${noun}`])
+
+    // 重新生成后标题变成相反状态。
+    const next = createViewCommands({ store, viewport: createViewport() })
+    assert.equal(byId(next, id).title, initial ? label : `✓ ${label}`)
+  })
+}
+
+test('图层开关：run 现读 store，不用注册时快照（连点两次不会都变成同一个值）', () => {
+  const { store, commands } = build()
+  const command = byId(commands, 'struct.view.loads')
+  // 注册后、点击前，数据层被别处（设置面板/快捷键）改了：run 必须取当前值取反。
+  store.setShowLoads(true)
+  command.run()
+  assert.equal(store.showLoads, false, 'run 必须基于当前值取反，而不是注册时的 false → true')
+})
+
+test('perspective / elevation / plan：等价按 1/2/3（调用视口 preset）', () => {
+  const { viewport, reports, commands } = build()
+  const cases = [
+    ['struct.view.perspective', 1, '已切换到透视视图'],
+    ['struct.view.elevation', 2, '已切换到立面视图'],
+    ['struct.view.plan', 3, '已切换到平面视图'],
+  ]
+  for (const [id, index, message] of cases) {
+    const command = byId(commands, id)
+    assert.equal(command.run(), message)
+    assert.deepEqual(reports.at(-1), message)
+    assert.equal(viewport.calls.at(-1), `preset:${String(index)}`)
+  }
+})
+
+test('perspective / elevation / plan：视口没有模型时给可操作提示，而不是假装切了', () => {
+  const { viewport, reports, commands } = build({}, { preset: false })
+  for (const id of ['struct.view.perspective', 'struct.view.elevation', 'struct.view.plan']) {
+    assert.equal(byId(commands, id).run(), '没有可显示的模型')
+  }
+  assert.deepEqual(viewport.calls, ['preset:1', 'preset:2', 'preset:3'])
+  assert.deepEqual(reports, ['没有可显示的模型', '没有可显示的模型', '没有可显示的模型'])
+})
+
+test('zoom-fit：等价按 F（调用视口 fit），成功后提示"已缩放到全部"', () => {
+  const { viewport, reports, commands } = build()
+  const command = byId(commands, 'struct.view.zoom-fit')
+  assert.equal(command.title, '缩放到全部')
+  assert.equal(command.run(), '已缩放到全部')
+  assert.deepEqual(viewport.calls, ['fit'])
+  assert.deepEqual(reports, ['已缩放到全部'])
+
+  const empty = build({}, { fit: false })
+  assert.equal(byId(empty.commands, 'struct.view.zoom-fit').run(), '没有可缩放的模型')
+  assert.deepEqual(empty.reports, ['没有可缩放的模型'])
+})
+
+test('work-plane：等价按 W（循环工作平面），提示条回报新平面', () => {
+  const { viewport, reports, commands } = build()
+  assert.equal(byId(commands, 'struct.view.work-plane').run(), '工作平面：世界 XZ（立面）')
+  assert.deepEqual(viewport.calls, ['cycleWorkplane'])
+  assert.deepEqual(reports, ['工作平面：世界 XZ（立面）'])
+
+  const noViewport = build({}, { workplane: null })
+  assert.equal(
+    byId(noViewport.commands, 'struct.view.work-plane').run(),
+    '工作平面未切换（视口尚未挂载）',
+  )
+})
+
+test('createViewCommands：缺 store / 视口直接给出可操作错误（装配错误不该静默）', () => {
+  assert.throws(() => createViewCommands(), /store/)
+  assert.throws(() => createViewCommands({ store: createStore() }), /viewportCommands/)
+})
+
+/* ────────────────────────────── 注册器 ────────────────────────────── */
+
+test('注册器：首次 sync 注册 10 条；状态没变时重复 sync 不重建按钮', () => {
+  const api = createApi()
+  const store = createStore()
+  const registrar = createViewCommandRegistrar({
+    api,
+    store,
+    viewport: createViewport(),
+    warn: () => assert.fail('正常注册不应告警'),
+  })
+  registrar.sync()
+  assert.equal(api.registered.size, 10)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 10)
+
+  registrar.sync()
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 10, '不该无谓重注册')
+
+  registrar.dispose()
+  assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
+})
+
+test('注册器：显示偏好变化只重注册标题变了的命令，且新标题真的进了 ribbon', () => {
+  const api = createApi()
+  const store = createStore()
+  const registrar = createViewCommandRegistrar({ api, store, viewport: createViewport() })
+  registrar.sync()
+
+  store.setShowLoads(true)
+  registrar.sync()
+
+  const callsAfter = api.calls.slice(10)
+  assert.deepEqual(callsAfter, [
+    'unregister:struct.view.loads',
+    'register:struct.view.loads',
+  ])
+  assert.equal(api.registered.get('struct.view.loads').title, '✓ 显示荷载')
+  assert.equal(api.registered.size, 10)
+
+  // 显示模式也跟着变。
+  store.toggleDisplayMode()
+  registrar.sync()
+  assert.equal(api.registered.get('struct.view.display-mode').title, '显示模式：实体')
+  registrar.dispose()
+})
+
+test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并后删 examples 占位"', () => {
+  const skeleton = EXPECTED.map(([id]) => ({ id, title: '规划中' }))
+  const api = createApi(skeleton)
+  const warnings = []
+  const registrar = createViewCommandRegistrar({
+    api,
+    store: createStore(),
+    viewport: createViewport(),
+    warn: (message) => warnings.push(message),
+  })
+
+  registrar.sync()
+  assert.equal(warnings.length, 1, '10 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /10 条/)
+  assert.match(warnings[0], /ribbon-skeleton\.js/)
+  assert.match(warnings[0], /合并/)
+  assert.equal(api.registered.size, 10, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.get('struct.view.loads').title, '规划中')
+
+  registrar.sync()
+  assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
+  registrar.dispose()
+  assert.equal(api.registered.size, 10, 'dispose 不能误删骨架占位的命令')
+})
+
+test('注册器：只冲突一部分时，其余 9 条照常注册（失败不拖垮整体）', () => {
+  const api = createApi([{ id: 'struct.view.display-mode', title: '规划中' }])
+  const warnings = []
+  const registrar = createViewCommandRegistrar({
+    api,
+    store: createStore(),
+    viewport: createViewport(),
+    warn: (message) => warnings.push(message),
+  })
+  registrar.sync()
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /1 条/)
+  assert.equal(api.registered.size, 10)
+  assert.equal(api.registered.get('struct.view.display-mode').title, '规划中')
+  assert.equal(api.registered.get('struct.view.loads').title, '显示荷载')
+  registrar.dispose()
+})
+
+test('注册器：宿主没有 registerRibbonCommand 时在装配期就报错，而不是点按钮才炸', () => {
+  assert.throws(
+    () => createViewCommandRegistrar({ api: {}, store: createStore(), viewport: createViewport() }),
+    /registerRibbonCommand/,
+  )
+})
