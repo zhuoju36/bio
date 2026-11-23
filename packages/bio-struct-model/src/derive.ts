@@ -5200,16 +5200,23 @@ interface StageBuildContext {
  * ## 显式失败（不静默丢阶段）
  *
  * 文档校验器会拦下大部分错误，但派生是**公开入口**（AGENTS §3）：畸形阶段、
- * 悬空 / 重复 / 漏分配的构件、作用在未激活构件上的荷载、阶段孤岛、非 linear
- * 分析类型、支座 / Link 在第 1 阶段之后才生效——一律抛错并点名原因。
+ * 悬空 / 重复 / 漏分配的构件、作用在未激活构件上的荷载、阶段孤岛、
+ * 没有阶段语义的分析类型、支座 / Link 在第 1 阶段之后才生效——一律抛错并点名原因。
  */
 function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
-  if (ctx.analysisType !== 'linear') {
+  // 阶段化只对**有阶段语义**的分析类型成立（T3 起）：
+  //  - `linear`：编排层逐阶段解子模型再累加（T2）；
+  //  - `nonlinear-static`：内核 `solve_staged_nonlinear` 做"增量续算 + 单元出生 +
+  //    状态跨阶段"（T3），阶段子模型就是它的每阶段活动模型。
+  // 其余类型仍显式失败：p-Δ / 弧长 / 模态 / 屈曲 / 时程 / 反应谱 的结果
+  // **不是**"某一阶段末的状态"，按阶段顺序驱动它们只会得到一份无法解释的结果。
+  if (ctx.analysisType !== 'linear' && ctx.analysisType !== 'nonlinear-static') {
     throw new Error(
       `stage-analysis-type-unsupported: 文档有施工阶段，但分析类型是 ${ctx.analysisType}；` +
-        'v1 的阶段化只支持 linear 分析。**内置非线性阶段的求解器语义尚未实现**' +
-        '（ADR-0022 §六：增量加载路径 / 单元出生语义 / 状态跨模型保留），' +
-        '请把分析类型改成 linear，或删除 documentStages 做一次性分析。',
+        '阶段化只支持 linear（逐阶段线性增量）与 nonlinear-static' +
+        '（内核 solve_staged_nonlinear：增量续算 + 单元出生 + 状态跨阶段）。' +
+        `${ctx.analysisType} 没有阶段语义。` +
+        '请把分析类型改成 linear / nonlinear-static，或删除 documentStages 做一次性分析。',
     )
   }
 
@@ -5524,6 +5531,12 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
       restraints: (ctx.analysis.restraints ?? []).filter((restraint) =>
         activeNodes.has(restraint.node),
       ),
+      // 分析类型必须**随子模型一起**带出去（与完整模型同一条规则：linear 不写，
+      // 避免旧文档的哈希无谓失效）。这不是可选的元数据：阶段子模型里的单元类型
+      // 是按分析类型选的（nonlinear-static → 共旋 / 塑性铰单元），若子模型默认成
+      // linear，IR 校验会把共旋单元判成"线性分析里的共旋单元"而拒绝，
+      // 非线性阶段化根本走不到求解器。
+      ...(ctx.analysisType === 'linear' ? {} : { analysisType: ctx.analysisType }),
       // 阶段工况**不生成**时不写这个键（"没有荷载"就是缺省，与完整模型同口径）。
       ...(stageCase === undefined ? {} : { loadCases: [stageCase] }),
       // 阶段子模型**不含组合**（ADR-0022 §五：阶段分属不同刚度状态，加权没有物理意义）。

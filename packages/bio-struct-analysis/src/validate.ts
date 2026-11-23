@@ -128,6 +128,23 @@ function maskWidth(mask: number): number {
 }
 
 /**
+ * {@link validateAnalysisModel} 的可选上下文。
+ *
+ * 目前只有一个字段，但它决定了两个**语义相反**的调用的区别：
+ * 同一个 IR（nonlinear-static + 工况带 gravity）在**一次性**分析里必须被拒绝
+ * （内核没有重力入口），在**施工阶段子模型**里必须被接受（`beginStage(gravity)`）。
+ * 用参数而不是"按模型字段猜"：判定依据是**谁来解它**，不是 IR 长什么样。
+ */
+export interface ValidateAnalysisModelOptions {
+  /**
+   * 被校验的是**施工阶段子模型**（逐阶段校验，ADR-0022 T3）。
+   *
+   * `true` 时放宽"非线性工况不得带 gravity"这一条；其余规则不变。
+   */
+  readonly staged?: boolean
+}
+
+/**
  * 校验分析模型的自洽性。
  *
  * 这些检查全是**求解前必须成立**的条件：
@@ -168,10 +185,12 @@ function maskWidth(mask: number): number {
  *              包括结点个数、必需属性、均布荷载分量个数、分量支持范围
  *              及其声明合法性。不传注册表就没法知道类型的能力声明，
  *              这些检查无从谈起（现网调用方都应传）。
+ * @param options {@link ValidateAnalysisModelOptions}
  */
 export function validateAnalysisModel(
   model: AnalysisModel,
   types?: ElementTypeRegistry,
+  options?: ValidateAnalysisModelOptions,
 ): ValidationReport {
   const issues: ValidationIssue[] = []
   const add = (
@@ -534,7 +553,7 @@ export function validateAnalysisModel(
 
     checkTemperatureLoads(loadCase, declaredType, elementIds, elementById, add)
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
-    checkNonlinearLoadCase(loadCase, declaredType, elementById, add)
+    checkNonlinearLoadCase(loadCase, declaredType, elementById, add, options?.staged === true)
     checkPDeltaLoadCase(loadCase, declaredType, add)
     checkGravityElements(loadCase, elementIds, add)
   }
@@ -1980,12 +1999,24 @@ function checkNonlinearLoadCase(
   declaredType: string | undefined,
   elementById: ReadonlyMap<number, AnalysisElement>,
   add: AddIssue,
+  /**
+   * 本次校验的是**施工阶段子模型**（ADR-0022 T3）。
+   *
+   * 一次性非线性 / 弧长法确实没有重力入口，工况带 `gravity` 会被静默丢弃；
+   * 但**阶段子模型**的自重走另一条路：适配层把工况的 `gravity` 系数 × 重力加速度
+   * 翻成内核 `StagedFemModel.beginStage(gravity)`（只作用于本阶段新增单元），
+   * 求解器 `solve_staged_nonlinear` 有 `gravity` 参数。所以这里**不能**一刀切拒绝，
+   * 否则"阶段 + 自重"这条最常用的组合永远进不了分析。
+   *
+   * 默认 `false`：只有编排层在逐阶段校验时显式传 `true`，一次性路径语义不变。
+   */
+  staged = false,
 ): void {
   const path = corotationalPathOf(declaredType)
   if (path === undefined) return
   const label = corotationalPathLabel(path)
   const gravity = loadCase.gravity ?? 0
-  if (gravity !== 0) {
+  if (gravity !== 0 && !staged) {
     add(
       'loadcase-gravity-in-nonlinear',
       `工况「${loadCase.name}」在${label}分析中带 gravity=${gravity}：` +
