@@ -316,6 +316,7 @@ interface HarnessOptions {
   readonly tabs?: readonly { id: string; title: string }[]
   readonly defaultTab?: string
   readonly collapsed?: boolean
+  readonly brand?: { readonly label: string; readonly title?: string }
 }
 
 function createHarness(options: HarnessOptions = {}): Harness {
@@ -329,6 +330,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
     tabs: options.tabs ?? TABS,
     ...(options.defaultTab !== undefined ? { defaultTab: options.defaultTab } : {}),
     ...(options.collapsed !== undefined ? { collapsed: options.collapsed } : {}),
+    ...(options.brand !== undefined ? { brand: options.brand } : {}),
     warn: (message) => warnings.push(message),
     notify: (message) => notices.push(message),
     onStateChange: (state) => states.push(state),
@@ -827,6 +829,38 @@ test('功能区：样式钉住 28+90 的高度与折叠时的 [hidden] 内容区
   // 作者样式 .bio-shell-ribbon-body{display:flex} 的优先级与 UA 的 [hidden] 相同，
   // 必须显式再关一次，否则折叠后内容会溢出 28px 的根节点
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-body\[hidden\] \{\s*display: none/)
+})
+
+test('功能区：品牌字标画在选项卡条最左，选项卡增删后仍在最左；无 tooltip 时不写 title', () => {
+  const harness = createHarness({ brand: { label: 'bio', title: 'Building-in-One' } })
+  const bar = byClassOne(harness.root, 'bio-shell-ribbon-tabs')
+  const brand = byClassOne(harness.root, 'bio-shell-ribbon-brand')
+  assert.ok(bar !== undefined)
+  assert.ok(brand !== undefined)
+  assert.equal(brand.textContent, 'bio')
+  assert.equal(brand.title, 'Building-in-One')
+  assert.equal(bar.childNodes[0], brand, '品牌字标在选项卡最左')
+
+  // 新增/注销选项卡都会重建选项卡条：品牌字标不能被挤到后面，也不能消失
+  const off = harness.ribbon.registerTab({ id: 'extra', title: '扩展' })
+  assert.equal(bar.childNodes[0], brand, '新增选项卡后品牌字标仍在最左')
+  off()
+  assert.equal(bar.childNodes[0], brand, '注销选项卡后品牌字标仍在最左')
+
+  const fresh = createHarness({ brand: { label: 'bio' } })
+  assert.equal(
+    byClassOne(fresh.root, 'bio-shell-ribbon-brand')?.getAttribute('title'),
+    null,
+    '没有 tooltip 时不写 title 属性',
+  )
+})
+
+test('功能区：没传 brand 时选项卡条没有品牌块（宿主没标题不留占位）', () => {
+  const { root } = createHarness()
+  assert.equal(byClass(root, 'bio-shell-ribbon-brand').length, 0)
+  const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
+  assert.ok(bar !== undefined)
+  assert.equal(bar.childNodes[0], tabButton(root, 'model'), '第一个子节点直接是选项卡')
 })
 
 test('功能区：标题可以是函数，refresh() 重新求值并更新文字（不重建按钮）', () => {

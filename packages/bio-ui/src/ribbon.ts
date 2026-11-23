@@ -119,6 +119,13 @@ export interface RibbonOptions {
   readonly defaultTab?: string
   /** 初始是否折叠；缺省展开。 */
   readonly collapsed?: boolean
+  /**
+   * 品牌字标：画在选项卡条最左侧（Office 那种"产品名 + 选项卡"排法）。
+   *
+   * 外壳把 `ShellOptions.title` 转成它；**缺省不画**——宿主没传标题时不留
+   * 空白块。`title` 是可选 tooltip（外壳把副标题放这里，副标题因此不占版面）。
+   */
+  readonly brand?: { readonly label: string; readonly title?: string }
   /** 统一出口：点击非占位、可用的命令后触发一次（便于埋点/测试）。 */
   readonly onCommand?: (command: RibbonCommand) => void
   /**
@@ -284,9 +291,26 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   collapseButton.className = 'bio-shell-ribbon-collapse'
   collapseButton.addEventListener('click', () => setCollapsed(!collapsed))
 
+  // 品牌字标：只在宿主给了非空 label 时才真的插进选项卡条（没传 title 的
+  // 宿主不该看到一块空白）。`title` 是可选的 tooltip，外壳把"副标题"放这里，
+  // 副标题因此不占版面高度。
+  const brandLabel =
+    typeof options.brand?.label === 'string' ? options.brand.label.trim() : ''
+  const brandEl = doc.createElement('span')
+  brandEl.className = 'bio-shell-ribbon-brand'
+  if (brandLabel !== '') {
+    brandEl.textContent = brandLabel
+    const brandTitle =
+      typeof options.brand?.title === 'string' ? options.brand.title.trim() : ''
+    if (brandTitle !== '') brandEl.title = brandTitle
+  }
+
   // ── 内容区 ──────────────────────────────────────────────────
   const body = doc.createElement('div')
-  body.className = 'bio-shell-ribbon-body'
+  // `bio-scroll-x` 是**能力标记**：内容区横向滚动、绝不换行（换行会改变
+  // 118px 的总高度）。窗口变窄或命令很多、按钮组放不下时，整条内容区横滚，
+  // 而不是把按钮折成两行。
+  body.className = 'bio-shell-ribbon-body bio-scroll-x'
 
   root.append(tabBar, body)
 
@@ -319,8 +343,11 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   }
 
   const syncTabBar = (): void => {
+    // 顺序固定：品牌字标 → 选项卡 → 折叠按钮（折叠按钮永远最右）。
+    // 重建而不是追加：品牌块只能在最左，选项卡增删后也不能把它挤开。
+    tabBar.textContent = ''
+    if (brandLabel !== '') tabBar.append(brandEl)
     for (const tab of tabs) tabBar.append(tab.button)
-    // 折叠按钮永远最右：先重排选项卡，再把折叠按钮挪回末尾
     tabBar.append(collapseButton)
   }
 
@@ -886,6 +913,23 @@ export const RIBBON_STYLES = `
 .bio-shell-ribbon-tab:focus-visible {
   outline: 1px solid var(--bio-ribbon-accent);
   outline-offset: -2px;
+}
+
+/* 品牌字标：选项卡条最左侧（Office 的"产品名 + 选项卡"）。
+ * 只有宿主传了 title 才渲染这个元素；没传时选项卡条从 8px padding 开始，
+ * 不留任何空白块。 */
+.bio-shell-ribbon-brand {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  margin-right: 6px;
+  border-right: 1px solid var(--bio-ribbon-line);
+  color: var(--bio-ribbon-accent);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 /* 折叠按钮固定在右侧：选项卡条用 margin-left:auto 把它推到最右 */
