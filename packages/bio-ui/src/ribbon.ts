@@ -1038,26 +1038,24 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     button.setAttribute('aria-haspopup', 'listbox')
     button.setAttribute('aria-expanded', 'false')
 
-    const icon = doc.createElement('span')
-    icon.className = 'bio-shell-ribbon-icon'
-    if (command.icon !== undefined && command.icon.trim() !== '') {
-      icon.classList.add('bio-shell-ribbon-icon-svg')
-      icon.innerHTML = command.icon
-    } else {
-      icon.classList.add('bio-shell-ribbon-icon-text')
-      icon.textContent = firstChar(resolveTitle(command, entry.id, warn))
-      icon.setAttribute('aria-hidden', 'true')
-    }
-
     const label = doc.createElement('span')
     label.className = 'bio-shell-ribbon-title'
 
     const caret = doc.createElement('span')
     caret.className = 'bio-shell-ribbon-caret'
     caret.textContent = '▾'
+
+    // 下拉按钮**不**做"首个字当图标"的回退：`工况 / 组合` 会渲染成 `工` +
+    // 选中值，读起来像文字被截断（实测截图确认）。没有图标就只放文字 + ▾。
+    if (command.icon !== undefined && command.icon.trim() !== '') {
+      const icon = doc.createElement('span')
+      icon.className = 'bio-shell-ribbon-icon bio-shell-ribbon-icon-svg'
+      icon.innerHTML = command.icon
+      button.append(icon)
+    }
     caret.setAttribute('aria-hidden', 'true')
 
-    button.append(icon, label, caret)
+    button.append(label, caret)
 
     const menu = doc.createElement('div')
     menu.className = 'bio-shell-ribbon-menu'

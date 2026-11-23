@@ -1285,3 +1285,29 @@ test('样式：下拉菜单内部滚动上限约 320px，且层级低于对话�
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-menu \{[^}]*overflow-y:\s*auto/)
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-menu \{[^}]*z-index:\s*30/)
 })
+
+
+test('下拉按钮：没有图标时不留"首字当图标"的回退（否则像文字被截断）', () => {
+  const doc = new StubDocument()
+  const ribbon = createRibbon({ doc: doc as unknown as Document, tabs: TABS })
+  ribbon.registerCommand({
+    id: 'demo.case',
+    title: '工况 / 组合',
+    tab: 'result',
+    group: '工况',
+    size: 'small',
+    kind: 'dropdown',
+    options: () => [{ value: 'a', label: '恒载 · 工况' }],
+    selected: () => 'a',
+    select: () => {},
+  })
+  ribbon.refresh()
+  const button = commandButton(ribbon.root as unknown as StubElement, 'demo.case')
+  assert.ok(button !== undefined)
+  assert.equal(
+    byClass(button, 'bio-shell-ribbon-icon-text').length,
+    0,
+    '下拉按钮不应有文字回退图标',
+  )
+  assert.match(button.textContent ?? '', /恒载 · 工况/)
+})
