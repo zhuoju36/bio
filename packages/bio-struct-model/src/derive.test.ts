@@ -17,6 +17,7 @@ import {
   StructSpecializationRegistry,
   frameAxes,
   hashAnalysisModel,
+  hashStagedAnalysis,
   validateAnalysisModel,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
@@ -43,10 +44,11 @@ import {
   DEFAULT_RULES,
   defaultSectionFrame,
   deriveAnalysisModel,
+  deriveStages,
   isSupportedByDefaultRules,
   soleElementOf,
 } from './derive.ts'
-import type { DerivationRules } from './derive.ts'
+import type { DerivationRules, DerivationSource } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
 import { dot, projectPrincipalMoments } from './section.ts'
 import type { Vector3 } from './section.ts'
@@ -131,7 +133,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v26',
+    'default/v27',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
@@ -146,7 +148,9 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
       'v24 = 弧长法分析类型（arc-length 派生共旋单元 + analysisConfig.arcLength 转写进 IR）；' +
       'v25 = 温度荷载进入 IR（LoadCase.temperatureLoads，温度是约束应变而非外力）；' +
       'v26 = 板/墙在 nonlinear-static / arc-length 下派生共旋壳（shell4-corotational），' +
-      '并删除不再成立的"板墙仍是线性壳"警告',
+      '并删除不再成立的"板墙仍是线性壳"警告；' +
+      'v27 = 施工阶段子模型进入派生结果（每阶段一份完整 IR + gravityElements + 阶段哈希），' +
+      '无阶段文档的 IR 逐位不变',
   )
 })
 
@@ -5665,4 +5669,332 @@ test('面荷载：派生出的面内牵引 ElementLoad 通过 IR 校验（能力
   registry.register(SHELL4_ELEMENT_TYPE)
   const report = validateAnalysisModel(result.model, registry)
   assert.deepEqual(report, { ok: true, issues: [] })
+})
+
+/* ───────────── 施工阶段（ADR-0022 T1）：派生 + 阶段哈希 ───────────── */
+
+/**
+ * 三段悬臂夹具：与 `construction-stages.test.ts` 的文档夹具同一几何 / 荷载，
+ * 三个构件同截面同材料，三个施工阶段逐段激活并施加该段自重（ADR-0022 §八
+ * 算例 A 的模型；本文件只验派生结构，不求解）。
+ */
+const STAGE_SECTION: SectionDef = {
+  id: 4,
+  // 注意：截面名进单元 props（`section`），因此它参与 inputHash；
+  // 下面的 47434354 基线是用这个名字抓的，改名会让基线失去意义。
+  name: '梁 300x600',
+  shape: 'rect',
+  params: { b: 0.3, h: 0.6 },
+}
+
+const STAGE_MATERIAL: MaterialDef = {
+  id: 6,
+  name: 'C30',
+  kind: 'concrete',
+  E: 3.0e10,
+  density: 2500,
+}
+
+function stagedCantilever(): StructModel {
+  return {
+    name: '三段悬臂（阶段）',
+    sections: [STAGE_SECTION],
+    materials: [STAGE_MATERIAL],
+    members: [
+      { id: 1, kind: 'beam', sectionId: 4, materialId: 6, points: [[0, 0, 0], [3, 0, 0]] },
+      { id: 2, kind: 'beam', sectionId: 4, materialId: 6, points: [[3, 0, 0], [6, 0, 0]] },
+      { id: 3, kind: 'beam', sectionId: 4, materialId: 6, points: [[6, 0, 0], [9, 0, 0]] },
+    ],
+    supports: [
+      { id: 7, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+    ],
+    patterns: [
+      { id: 20, name: '自重', kind: 'dead', selfWeightMultiplier: 1, loads: [] },
+      {
+        id: 21,
+        name: '施工荷载',
+        kind: 'live',
+        loads: [{ kind: 'line', member: 1, direction: 'local-z', q: -10_000 }],
+      },
+    ],
+    loadCases: [{ id: 30, name: '使用阶段', patterns: [{ patternId: 20 }, { patternId: 21 }] }],
+    loadCombinations: [
+      { id: 40, name: '基本组合', kind: 'fundamental', factors: [{ caseId: 30, factor: 1.2 }] },
+    ],
+  }
+}
+
+function stagedCantileverWithStages(): DerivationSource {
+  return {
+    ...stagedCantilever(),
+    documentStages: [
+      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 20 }] },
+      { id: 52, name: '第 2 段', activates: [2], loads: [{ patternId: 20 }] },
+      { id: 53, name: '第 3 段', activates: [3], loads: [{ patternId: 20 }] },
+    ],
+  }
+}
+
+test('阶段派生：documentStages 缺省时 stages 键不出现，且 inputHash 与改造前逐位一致', () => {
+  const result = deriveAnalysisModel(stagedCantilever())
+  assert.equal(result.stages, undefined)
+  assert.equal('stages' in result, false, '缺省阶段时结果对象形状与改造前一致')
+  // 硬门：这个哈希是在**动手实现 T1 之前**用同一份夹具算出来的（v26 时代）。
+  // 阶段功能不得改变"没有阶段"文档的完整模型与 inputHash。
+  assert.equal(hashAnalysisModel(result.model), '47434354')
+})
+
+test('阶段派生：文档带阶段时，完整一次性模型与 inputHash 仍逐位不变', () => {
+  const oneShot = deriveAnalysisModel(stagedCantilever())
+  const staged = deriveAnalysisModel(stagedCantileverWithStages())
+  assert.equal(hashAnalysisModel(staged.model), hashAnalysisModel(oneShot.model))
+  assert.equal(hashAnalysisModel(staged.model), '47434354')
+  // 完整模型仍含使用阶段工况与组合，供一次性分析使用。
+  assert.equal(staged.model.loadCases?.length, 1)
+  assert.equal(staged.model.combinations?.length, 1)
+})
+
+test('阶段派生：每阶段的激活集合 / 全局稳定 id / dofs / 增量工况 / 不含组合', () => {
+  const result = deriveAnalysisModel(stagedCantileverWithStages())
+  const stages = result.stages
+  assert.ok(stages !== undefined)
+  assert.deepEqual(stages.map((stage) => stage.name), ['第 1 段', '第 2 段', '第 3 段'])
+
+  const full = result.model
+  const fullDofs = full.dofs
+  // 每阶段累计的活动集：第 k 阶段包含前 k 段的单元，id 取自完整模型。
+  for (const [index, stage] of stages.entries()) {
+    assert.equal(stage.model.dofs, fullDofs, 'dofs 取完整模型值（全局稳定）')
+    assert.deepEqual(stage.members, [index + 1])
+    assert.deepEqual(stage.elements, [index + 1], '本阶段**新增**单元 id 取自完整模型')
+    assert.deepEqual(
+      stage.model.elements?.map((element) => element.id),
+      Array.from({ length: index + 1 }, (_, offset) => offset + 1),
+      '子模型包含全部已建单元（不是只含新增单元）',
+    )
+    // 子模型结点是完整模型的子集，且 id 不变。
+    const fullNodeIds = new Set(full.nodes.map((node) => node.id))
+    for (const node of stage.model.nodes) {
+      assert.ok(fullNodeIds.has(node.id), `阶段结点 ${node.id} 必须来自完整模型`)
+    }
+    assert.deepEqual(stage.model.nodes.map((node) => node.id), [1, 2, 3, 4].slice(0, index + 2))
+    assert.equal(stage.model.loadCases?.length, 1, '每阶段一个增量工况')
+    assert.equal(stage.model.loadCases?.[0]?.name, stage.name, '增量工况名 = 阶段名')
+    assert.equal(stage.model.combinations, undefined, '阶段子模型不含组合')
+    assert.equal(stage.model.analysisType, undefined, 'linear 不写进 IR')
+    const report = validateAnalysisModel(stage.model)
+    assert.equal(report.ok, true, report.issues.map((issue) => issue.code).join('、'))
+  }
+})
+
+test('阶段派生：gravityElements 只含本阶段新增单元（阶段自重不重复施加）', () => {
+  const result = deriveAnalysisModel(stagedCantileverWithStages())
+  const stages = result.stages ?? []
+  assert.deepEqual(
+    stages.map((stage) => stage.model.loadCases?.[0]?.gravityElements),
+    [[1], [2], [3]],
+  )
+  assert.deepEqual(
+    stages.map((stage) => stage.model.loadCases?.[0]?.gravity),
+    [1, 1, 1],
+  )
+})
+
+test('阶段派生：单阶段 = 一次性（差异只来自"子模型不含使用阶段工况 / 组合"）', () => {
+  // 不加载任何使用阶段工况 / 组合的单阶段文档：阶段子模型与完整模型只差
+  // 两个**空**字段（loadCases / combinations）。这是 ADR-0022 §七 的口径：
+  // 阶段无荷载不生成工况、阶段子模型不含组合；其余 IR 必须逐位一致。
+  const doc: DerivationSource = {
+    ...stagedCantilever(),
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+    documentStages: [{ id: 51, name: '一次建成', activates: [1, 2, 3], loads: [] }],
+  }
+  const result = deriveAnalysisModel(doc)
+  const stage = result.stages?.[0]
+  assert.ok(stage !== undefined)
+  assert.deepEqual(stage.model.nodes, result.model.nodes)
+  assert.deepEqual(stage.model.elements, result.model.elements)
+  assert.deepEqual(stage.model.restraints, result.model.restraints)
+  assert.equal(stage.model.loadCases, undefined, '没有阶段荷载 → 不生成工况')
+  assert.equal(stage.model.combinations, undefined)
+  // 完整模型的两个空数组会进 inputHash；子模型按契约省略它们。
+  const stripped: AnalysisModel = {
+    dofs: result.model.dofs,
+    nodes: result.model.nodes,
+    elements: result.model.elements,
+    restraints: result.model.restraints ?? [],
+  }
+  assert.equal(
+    hashAnalysisModel(stage.model),
+    hashAnalysisModel(stripped),
+    '差异**只**来自 loadCases / combinations 两个空字段的省略',
+  )
+  assert.notEqual(
+    hashAnalysisModel(stage.model),
+    hashAnalysisModel(result.model),
+    '完整模型含空的 loadCases / combinations，哈希必然不同',
+  )
+})
+
+test('阶段派生：deriveStages 无阶段时显式失败，有阶段时 hash = hashStagedAnalysis(stages)', () => {
+  assert.throws(() => deriveStages(stagedCantilever()), /documentStages-missing/)
+  const staged = deriveStages(stagedCantileverWithStages())
+  const derivation = deriveAnalysisModel(stagedCantileverWithStages())
+  assert.equal(staged.hash, hashStagedAnalysis(derivation.stages ?? []))
+  assert.equal(staged.stages.length, 3)
+})
+
+test('阶段哈希（派生级）：改阶段 id 不变；改顺序 / 激活 / 荷载 / 名称都变', () => {
+  // 哈希敏感性不关心支座；去掉支座才能自由交换阶段顺序
+  // （v1 要求支座锚固构件在第 1 阶段激活）。
+  const stagesDoc = (): DerivationSource => ({
+    ...stagedCantileverWithStages(),
+    supports: [],
+  })
+  const stagesOf = (doc: DerivationSource) => doc.documentStages ?? []
+  const base = deriveStages(stagesDoc()).hash
+
+  // 只改阶段 id：身份字段不进哈希。
+  const renamedIds: DerivationSource = {
+    ...stagesDoc(),
+    documentStages: stagesOf(stagesDoc()).map((stage, index) => ({ ...stage, id: 90 + index })),
+  }
+  assert.equal(deriveStages(renamedIds).hash, base, '改阶段 id 不应让阶段结果失效')
+
+  // 交换顺序：施工顺序变了，结果不同。
+  const reversed: DerivationSource = {
+    ...stagesDoc(),
+    documentStages: [...stagesOf(stagesDoc())].reverse(),
+  }
+  assert.notEqual(deriveStages(reversed).hash, base)
+
+  // 改激活集合：把构件 3 提前到第 2 阶段（结构顺序变了）。
+  const moved: DerivationSource = {
+    ...stagesDoc(),
+    documentStages: [
+      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 20 }] },
+      { id: 52, name: '第 2 段', activates: [2, 3], loads: [{ patternId: 20 }] },
+    ],
+  }
+  assert.notEqual(deriveStages(moved).hash, base)
+
+  // 改阶段荷载系数：第 1 阶段自重取 0.5。
+  const lighter: DerivationSource = {
+    ...stagesDoc(),
+    documentStages: stagesOf(stagesDoc()).map((stage, index) =>
+      index === 0 ? { ...stage, loads: [{ patternId: 20, factor: 0.5 }] } : stage,
+    ),
+  }
+  assert.notEqual(deriveStages(lighter).hash, base)
+
+  // 改阶段名：改名 = 哈希变（与"工况名进 IR 哈希"同口径）。
+  const renamed: DerivationSource = {
+    ...stagesDoc(),
+    documentStages: stagesOf(stagesDoc()).map((stage, index) =>
+      index === 1 ? { ...stage, name: '第 2 段（改名）' } : stage,
+    ),
+  }
+  assert.notEqual(deriveStages(renamed).hash, base)
+})
+
+test('阶段派生：非线性分析类型 + 阶段显式失败（内置非线性阶段语义未实现）', () => {
+  const doc: DerivationSource = {
+    ...stagedCantileverWithStages(),
+    analysisConfig: {
+      type: 'nonlinear-static',
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: true },
+    },
+  }
+  assert.throws(() => deriveAnalysisModel(doc), /stage-analysis-type-unsupported.*内置非线性阶段的求解器语义尚未实现/s)
+})
+
+test('阶段派生：stage-island——第 2 阶段新增构件与已建结构无共用结点时显式失败', () => {
+  // 构件 4 悬在远处（10..12 m），只在第 2 阶段激活。
+  const doc: DerivationSource = {
+    ...stagedCantilever(),
+    members: [
+      ...stagedCantilever().members,
+      { id: 4, kind: 'beam', sectionId: 4, materialId: 6, points: [[10, 0, 0], [12, 0, 0]] },
+    ],
+    documentStages: [
+      { id: 51, name: '第 1 段', activates: [1], loads: [] },
+      { id: 52, name: '第 2 段', activates: [2, 3, 4], loads: [] },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(doc), /stage-island/)
+})
+
+test('阶段派生：阶段荷载落在尚未激活的单元上显式失败', () => {
+  // 样式 21 的线荷载作用在构件 2 上；第 1 阶段只激活构件 1，却引用了它。
+  const doc: DerivationSource = {
+    ...stagedCantilever(),
+    patterns: [
+      { id: 20, name: '自重', kind: 'dead', selfWeightMultiplier: 1, loads: [] },
+      {
+        id: 21,
+        name: '施工荷载',
+        kind: 'live',
+        loads: [{ kind: 'line', member: 2, direction: 'local-z', q: -10_000 }],
+      },
+    ],
+    documentStages: [
+      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 21 }] },
+      { id: 52, name: '第 2 段', activates: [2, 3], loads: [] },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(doc), /stage-load-inactive-member/)
+})
+
+test('阶段派生：阶段自重作用到的材料缺 density 时显式失败', () => {
+  const doc: DerivationSource = {
+    ...stagedCantileverWithStages(),
+    // 去掉使用阶段工况：否则完整模型的"重力工况缺 density"会先报
+    // （gravity-without-density），这里要验证的是**阶段自重**那一道闸。
+    loadCases: [],
+    loadCombinations: [],
+    materials: [{ id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+  }
+  assert.throws(() => deriveAnalysisModel(doc), /stage-selfweight-no-density/)
+})
+
+test('阶段派生：阶段引用未实现种类的样式 → 派生 error（文档层 warning 之外的最后一道闸）', () => {
+  const doc: DerivationSource = {
+    ...stagedCantilever(),
+    patterns: [
+      ...(stagedCantilever().patterns ?? []),
+      { id: 22, name: '预应力', kind: 'prestress', loads: [] },
+    ],
+    documentStages: [
+      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 22 }] },
+      { id: 52, name: '第 2 段', activates: [2, 3], loads: [] },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(doc), /pattern-kind-not-derivable|prestress/)
+})
+
+test('阶段派生：阶段子模型不含使用阶段工况（只有本阶段增量工况）', () => {
+  const result = deriveAnalysisModel(stagedCantileverWithStages())
+  const firstCase = result.stages?.[0]?.model.loadCases?.[0]
+  assert.ok(firstCase !== undefined)
+  assert.equal(firstCase.name, '第 1 段')
+  // 使用阶段工况（含施工荷载样式 21 的线荷载）不进入阶段子模型。
+  assert.equal(
+    (firstCase.elementLoads ?? []).some((load) => load.element === 1),
+    false,
+    '第 1 阶段只引用自重样式，不该混入使用阶段工况的外力',
+  )
+})
+
+test('阶段派生：阶段引用悬空样式 → 派生期 stage-pattern-missing（不静默丢荷载）', () => {
+  const doc: DerivationSource = {
+    ...stagedCantileverWithStages(),
+    documentStages: [
+      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 99 }] },
+      { id: 52, name: '第 2 段', activates: [2, 3], loads: [] },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(doc), /stage-pattern-missing/)
 })

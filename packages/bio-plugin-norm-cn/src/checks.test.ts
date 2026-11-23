@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@zhuoju36/bio-sdk'
-import { runChecks } from '@zhuoju36/bio-struct-analysis'
+import { FORMAT_VERSION, runChecks } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
   CheckContext,
@@ -42,7 +42,7 @@ import {
 
 function blankDocument(): ProjectDocument {
   return {
-    formatVersion: 2,
+    formatVersion: FORMAT_VERSION,
     guid: newGuid(),
     name: '规范判据测试',
     units: 'SI',

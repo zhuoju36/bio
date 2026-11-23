@@ -1,6 +1,6 @@
 # 结构设计数据清单
 
-> 状态：**v0.1**（2026-11-20）
+> 状态：**v0.1**（2026-11-20；2026-11-23 补施工阶段 T1，见 §2 ④b）
 > 依据：[ADR-0017](adr/0017-struct-core-and-specializations.md)（三层数据与特化插件）、
 > [ADR-0007](adr/0007-engineering-model-vs-analysis-model.md)（工程模型 vs 分析模型）
 > 用途：数据层实体的清单来源。**ADR 只放判据与决策，字段级细节放这里。**
@@ -25,6 +25,7 @@
 | ② | 材料与截面 | 文档 | 人（选库） | ✅ | 🔶 |
 | ③ | 边界与连接 | 文档 | 人 | ✅ | 🔶 |
 | ④ | 荷载与组合 | 文档 | 人 + 规范/特化 | ✅ | 🔶 |
+| ④b | 施工阶段 | 文档（计划）+ **分析层**（每阶段 IR）+ **结果层**（每阶段结果） | 人 + 派生 | ✅ | 🔶 文档 / 派生 / 哈希（T1）已实现；阶段求解（T2）与非线性阶段（T3）未做 |
 | ⑤ | 分析设置 | 文档（配置） | 人 + 特化 | ✅ | ❌ |
 | ⑥ | 分析结果 | **结果层** | 求解器 | ❌ | 🔶 |
 | ⑦ | 验算与配筋 | **结果层** | 验算 / 配筋插件 | ⚠️ 见 §5 | ❌ |
@@ -91,6 +92,26 @@
 | 取值依据 | 风：`w0, roughness, muS`；地震：`intensity, siteCategory, group, damping, periodReduction` | **不是荷载条目**，是生成荷载的输入 | ❌（应归特化/规范插件） |
 | 组合 | `id, name, type(基本/标准/准永久/偶然), factors(caseId→系数)` | 见 §4.2 | 🔶 IR 有，按 name 索引 |
 | 包络 | `envelopeElementForces(cases)` | 结果层纯函数（库可用；工作台/计算书尚无调用方） | ⚠️ |
+
+### ④b 施工阶段（[ADR-0022](adr/0022-construction-stages.md)，T1）
+
+**三层各回答一个问题，不把三种含义塞进一个字段**（ADR-0022 §二回答本清单原 Q3）：
+
+| 层 | 内容 | 字段 | 现状 |
+|---|---|---|---|
+| 文档层 | **一个模型 + 一份施工计划** | `ProjectDocument.documentStages?: DocumentStage[]`；`DocumentStage { id, name, activates: memberId[], loads: LoadPatternRef[] }`（数组顺序 = 施工顺序；无 `deactivates`、无阶段改截面） | ✅ `FORMAT_VERSION` 2 → 3；`migrateDocumentV2ToV3` 只升版本；缺省 / 空数组 = 不分阶段（旧语义逐位不变） |
+| 分析层 | **每阶段一份完整 IR** | `DerivationResult.stages?: DerivedStage[]`，`DerivedStage { stage, name, members[], elements[], model: AnalysisModel }`；子模型：全局稳定结点 / 单元 id（取自完整模型）、全活动集、`dofs` 取完整模型值、每阶段**一个增量工况**（名字 = 阶段名）、不含组合 | ✅ `deriveAnalysisModel` 产出；`deriveStages()` 只产出阶段 IR + 哈希，**不调用求解器**；阶段无荷载不生成工况 |
+| 分析层 | **阶段自重只作用于新增构件** | `LoadCase.gravityElements?: elementId[]`（缺省 = 全部单元）；阶段工况写"本阶段新增单元" | ✅ 派生写入、IR 校验、进 `inputHash`；求解侧装配归 T2 |
+| 结果层 | **每阶段一份结果** | 阶段结果按 `hashStagedAnalysis(stages)` 绑定，与一次性结果**不共享缓存槽**；每阶段累计 / 增量位移、反力、端力、激活集 | ❌ T2（线性阶段求解）；T1 只到 IR + 哈希 |
+| 校验 | 阶段计划的自洽性 | 悬空 / 重复 / 漏分配构件、悬空 / 重复样式、未实现种类（两级）、壳 / 支座 / Link 不得晚于第 1 阶段、非零沉降、`rigidDiaphragm`、非 linear 分析类型、阶段自重缺 density、阶段孤岛 | ✅ 文档层 `stage-*` error/warning + 派生层显式失败 |
+
+**v1 的边界（显式失败，不静默降级）**：无龄期 / 徐变 / 收缩（没有时间轴）、无拆除 / 钝化、
+无支座变化 / 体系转换、无壳阶段化（板 / 墙必须第 1 阶段激活）、无非线性阶段化
+（`nonlinear-static` / `arc-length` + 阶段报"内置非线性阶段的求解器语义尚未实现"）、
+阶段结果不进组合 / 使用阶段验算、阶段指标不算。
+
+**阶段哈希进什么**：阶段顺序、激活集合、每阶段荷载引用（含 `gravityElements`）、阶段名；
+**不进**：阶段 `id`、`nextId`、`guid`、编辑历史（ADR-0022 §五）。
 
 ### ⑤ 分析设置
 
@@ -167,9 +188,13 @@
 ```
 
 ```
-通用（任何结构都有）  构件、节点、截面、材料、支座、工况、组合
-特化（只有某些有）    楼层、跨、节间、阵列；移动荷载、施工阶段
+通用（任何结构都有）  构件、节点、截面、材料、支座、工况、组合、施工阶段
+特化（只有某些有）    楼层、跨、节间、阵列；移动荷载
 ```
+
+> 施工阶段原来列在「特化」：ADR-0022 修订了这条口径——阶段化是**通用求解能力**
+> （与 `nonlinear-static` 同级），桥梁 / 多高层特化只提供"阶段模板 / 生成器"。
+> 与 ADR-0018 把 `checks` 从特化拆出去是同一个判断。
 
 ---
 
@@ -240,6 +265,10 @@ interface DerivedValue<T> {
                                      ⑧ 计算书 / 图纸 / 材料表
 ```
 
+**阶段化（ADR-0022）不改变上面这条链**，只在「派生」与「结果」各多一层维度：
+同一份文档 → 完整模型（一次性分析用）+ **每阶段一份完整子 IR** → **每阶段一份结果**。
+文档层始终只有一个模型 + 一份计划；阶段只引用构件 / 样式，不复制几何、截面、材料、支座。
+
 ---
 
 ## 7. 与现有代码的映射
@@ -252,6 +281,8 @@ interface DerivedValue<T> {
 | 支座 | IR `Restraint` | 工程层实体 + 预设 + 弹簧 + 沉降 |
 | 荷载 | IR `LoadCase`（点荷载 + 自重） | 线荷载、面荷载、取值依据 |
 | 组合 | IR `LoadCombination` | 组合类型、包络、按 id 索引 |
+| 施工阶段（文档） | `ProjectDocument.documentStages`（`bio-struct-analysis/src/document.ts`，`FORMAT_VERSION` 3） | 阶段编辑器 / 阶段模板生成器（桥梁、多高层特化） |
+| 施工阶段（派生） | `DerivationResult.stages` / `DerivedStage` / `deriveStages()`（`bio-struct-model/src/derive.ts`）；`LoadCase.gravityElements`（IR）；`hashStagedAnalysis`（`bio-struct-analysis/src/solver.ts`） | 阶段求解（T2：`gravityElements` 的等价节点力装配、`runStaged()`、阶段结果缓存）；非线性阶段（T3，等内核能力） |
 | 分析设置 | 无 | 全部 |
 | 结果 | `CaseResult`（位移/反力/质量/springForces/localEndForces/globalEndForces） | 应力（库可用未接工具）、包络（库可用无调用方）、模态/屈曲/时程/非线性（已接）；`struct.run` 的逐工况摘要已接位移/反力/弹簧/六类内力/质量 |
 | 验算 | 无 | 全部；由独立的规范验算插件产出（ADR-0018） |
@@ -266,7 +297,7 @@ interface DerivedValue<T> {
 |---|---|---|
 | Q1 | ~~端力由 femrs 导出，还是 bio 侧重算？~~ | ✅ 已定：内核导出（`40474fb`），bio 只做口径标记与后处理 |
 | Q2 | 移动荷载 / 影响线是否进 IR，还是留在桥梁特化？ | IR 扩展需 RFC |
-| Q3 | 施工阶段是"多个模型"还是"一个模型多阶段"？ | 影响文档层与结果层形状 |
+| Q3 | ~~施工阶段是"多个模型"还是"一个模型多阶段"？~~ | ✅ 已定（[ADR-0022](adr/0022-construction-stages.md) §二）：**文档层一个模型 + 一份计划；分析层每阶段一份完整 IR；结果层每阶段一份结果**。T1（文档 / 派生 / 哈希）已实现；线性阶段求解（T2）与非线性阶段（T3，等内核）待做 |
 | Q4 | 半刚性节点何时引入？ | 与端部释放的关系需先理清 |
 | Q5 | 组合按 id 还是 name 索引（IR 层）？ | ADR-0017 已定：暂不改，但存历史结果前必须定 |
 | Q6 | 条文文本的许可证：规范插件是用户自带，核心要不要提供"条文元数据"（编号/名称/限值类型的 schema）？ | 提供 schema 不涉著作权，但会把核心拖进规范细节 |

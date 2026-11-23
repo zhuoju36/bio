@@ -2049,7 +2049,7 @@ test(
         alpha: PLASTIC_ALPHA,
       }),
     ).derive()
-    assert.equal(derived.fingerprint, 'default/v26')
+    assert.equal(derived.fingerprint, 'default/v27')
     assert.equal(derived.model.analysisType, 'nonlinear-static')
     assert.equal(derived.model.elements[0]?.type, 'frame3d-plastic')
     assert.deepEqual(

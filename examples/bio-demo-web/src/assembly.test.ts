@@ -149,12 +149,13 @@ test('版本门：v1 fixture 升级为 v2，返回 migratedFrom=1 且不丢荷�
 
 test('版本门：不支持的版本显式失败并说明支持范围', () => {
   assert.throws(
-    () => loadProjectDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 3 }),
+    // 3 是当前受支持版本：用一个必然不支持的版本号验版本门。
+    () => loadProjectDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 4 }),
     (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /format-version-unsupported/)
-      assert.match(error.message, /支持 2/)
-      assert.match(error.message, /1（读取时自动升级到 2）/)
+      assert.match(error.message, /支持 3/)
+      assert.match(error.message, /1（读取时自动升级到 3）/)
       return true
     },
   )
@@ -166,7 +167,7 @@ test('版本门：v1 迁移失败时把原因带出来，而不是按空数组�
     () => loadProjectDocument({ ...(LEGACY_CANTILEVER_V1 as object), loadCases: '不是数组' }),
     (error: unknown) => {
       assert.ok(error instanceof Error)
-      assert.match(error.message, /自动升级到 2 失败/)
+      assert.match(error.message, /自动升级到 3 失败/)
       assert.match(error.message, /loadCases 必须是数组/)
       return true
     },

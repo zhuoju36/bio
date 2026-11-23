@@ -34,8 +34,15 @@ import type { Guid } from '@zhuoju36/bio-core'
  * 「荷载样式持有荷载与自重系数，工况只按系数引用样式」。这是**不兼容变更**：
  * 旧文档不会被当作新结构解释，必须经 {@link migrateDocumentV1ToV2} 迁移。
  * 迁移只做结构搬运、不猜数据——任何荷载都不会被静默丢掉。
+ *
+ * `2 → 3`：文档增加可选的 `documentStages`（施工阶段，见 {@link DocumentStage}，
+ * ADR-0022）。**必须升版本**而不是保持 2：v2 读取方不认识该字段，会**静默忽略
+ * 施工阶段、按一次性分析算**——把施工阶段结果当使用阶段结果，正是 ADR-0022 §一
+ * 要消灭的那类静默降级。升到 3 后，旧读取方在 `format-version-unsupported` 处
+ * 显式拒绝。**没有要换算的数据**（阶段是可选字段，旧文档缺省 = 不分阶段），
+ * 所以 {@link migrateDocumentV2ToV3} 只改版本号。
  */
-export const FORMAT_VERSION = 2
+export const FORMAT_VERSION = 3
 
 /**
  * 当前符号约定版本（坐标系、局部轴、弯矩与荷载正负号）。
@@ -1482,6 +1489,81 @@ export interface DocumentLoadCombination {
 }
 
 /**
+ * 施工阶段：文档里的**施工计划**，不是第二份模型。
+ *
+ * ## 语义（ADR-0022 §一）
+ *
+ * 阶段只回答"先建什么、每次加多少荷载"，**不复制**几何 / 截面 / 材料 / 支座：
+ * 最终模型仍由 `members` / `sections` / `supports` … 定义一次，阶段只按 id 引用。
+ * 复制一份阶段模型会让两份数据迟早漂移，而且没有任何机制能保证它们是同一份。
+ *
+ * ## 数组顺序 = 施工顺序
+ *
+ * `ProjectDocument.documentStages` 的**数组顺序**就是施工顺序，不另设 `order`
+ * 字段：数组本身有序，再加一个数字会立刻出现"两者不一致时听谁的"。
+ * 阶段 `id` 只做身份（结果 / 外部引用），**不参与排序**。
+ *
+ * ## 阶段只写"增量"
+ *
+ * - `activates`：本阶段**新增**激活的构件 id；之前阶段已激活的一直有效。
+ *   顺序无关；第 1 阶段必须非空，后续阶段可以为空（纯加载阶段）。
+ * - `loads`：本阶段**新加**的荷载样式及系数；第 k 阶段末的总荷载 =
+ *   前 k 个阶段荷载之和（增量语义，累计自动成立）。
+ *
+ * ## v1 明确没有的东西
+ *
+ * **没有 `deactivates`**（拆除 / 钝化）、**没有阶段改截面**（`sections`）、
+ * **没有时间轴**（龄期 / 徐变 / 收缩）、**没有支座变化**。这些各有独立的硬前置
+ * （单元移除与状态处理、叠合截面、应力历史、体系转换），v1 不写半成品占位字段
+ * （AGENTS.md §7）：将来加时是显式字段 + 校验 + 内核能力，不是把"永远被拒绝的
+ * 字段"先塞进类型。
+ *
+ * ## 缺省 = 一次性分析（完全兼容）
+ *
+ * `ProjectDocument.documentStages` **缺失**（或空数组）= 不分阶段，现有行为
+ * 逐位不变；**存在** = 必须逐阶段派生与求解，"一次性分析"不再等价。
+ */
+export interface DocumentStage {
+  /**
+   * 阶段编号，与其它实体同一 id 空间（`nextId` 分配）；删除不复用。
+   *
+   * **只做身份**：不参与排序、**不进阶段分析哈希**（改 id 不应让阶段结果失效）。
+   */
+  readonly id: number
+  /**
+   * 阶段名，文档内唯一。
+   *
+   * 它是**阶段结果的键**（与荷载工况名同级，但属于独立命名空间）：阶段子模型的
+   * 增量工况名就是它。改名 = 阶段哈希变（与"工况名进 IR 哈希"同口径，偏保守）。
+   */
+  readonly name: string
+  /**
+   * 本阶段**新增激活**的构件 id（文档层构件 id，不是派生后的单元 id）。
+   *
+   * - **顺序无关**：派生按 id 集合处理，不按写入顺序；
+   * - **不得重复**：同一构件只能在一个阶段激活一次（重复由文档校验报
+   *   `stage-member-duplicate`）；
+   * - 只能引用**能派生单元**的构件：`behavior: 'load-only'` 的虚面没有单元，
+   *   不能也不需要被激活（`stage-member-not-structural`）；
+   * - 第 2 阶段起，新增构件必须与已建结构有共用结点，否则派生报 `stage-island`
+   *   （没有"已建结构"就定义不出无应力安装构形）。
+   */
+  readonly activates: readonly number[]
+  /**
+   * 本阶段（**增量**）施加的荷载样式及系数。
+   *
+   * 只引用样式、不复制荷载（ADR-0020）：悬空 / 重复 / 系数为 0 或非有限 /
+   * 未实现种类的拦截与 `DocumentLoadCase.patterns` 走同一套规则。
+   *
+   * 样式里的 `selfWeightMultiplier` 在**阶段工况**里改变作用域：自重只作用于
+   * 本阶段新增激活的构件（派生写成 IR 的 `gravityElements`），不会把已建部分的
+   * 自重重复施加一遍。**阶段自重是显式的**：阶段不引用自重样式就不施加，
+   * 派生层不会"自动补"。
+   */
+  readonly loads: readonly LoadPatternRef[]
+}
+
+/**
  * 通用分组。
  *
  * 核心不定义"楼层"：只定义分组，`kind` 与 `attributes` 的解释权归特化插件
@@ -1938,6 +2020,20 @@ export interface ProjectDocument {
   readonly patterns: readonly LoadPattern[]
   readonly loadCases: readonly DocumentLoadCase[]
   readonly loadCombinations: readonly DocumentLoadCombination[]
+  /**
+   * 施工阶段（**可选**，ADR-0022）。
+   *
+   * - **缺省 / 空数组 = 一次性分析**：旧语义，派生结果与输入哈希逐位不变
+   *   （本字段引入之前的文档没有它，读取方必须按"不分阶段"处理）；
+   * - **存在 = 必须逐阶段派生与求解**：每阶段一份完整 IR、每阶段一份结果，
+   *   一次性分析不再等价（静定结构才碰巧相同，超静定会差几十个百分点）。
+   *
+   * 数组顺序 = 施工顺序（见 {@link DocumentStage}）；阶段 `id` 只做身份。
+   *
+   * 格式版本 v3 才允许本字段：v2 读取方必须显式拒绝含阶段的文档（不能静默按
+   * 一次性分析算）。
+   */
+  readonly documentStages?: readonly DocumentStage[]
   readonly analysisConfig: AnalysisConfig
 }
 
@@ -2094,8 +2190,13 @@ function uniquePatternName(base: string, used: Set<string>): string {
 }
 
 /**
- * 把 v1 文档迁移成 v2：**每个工况生成一个同名、同 `kind`、同 `gravity`、
+ * 把 v1 文档迁移成**当前格式版本**：**每个工况生成一个同名、同 `kind`、同 `gravity`、
  * 同 `loads` 的荷载样式**，工况改为按 `factor: 1` 引用它。
+ *
+ * 本函数的名字保留了历史上的 "V1ToV2"（它是 v1 荷载模型的那次不兼容迁移），
+ * 但 v2 → v3 只增加可选的 `documentStages`、**没有要换算的数据**，所以迁移
+ * 直接落到 {@link FORMAT_VERSION}（3）：一份 v1 文档迁移后就是 v3 文档，
+ * `documentStages` 缺省 = 不分阶段。不存在"再跑一次 v2 → v3"的必要。
  *
  * 迁移策略（"迁移不猜"）：
  *  - **不猜数据**：`kind` / `gravity` / `loads` 原样搬进样式；`loads` 的每一条
@@ -2123,7 +2224,7 @@ export function migrateDocumentV1ToV2(doc: unknown): ProjectDocument {
   if (doc['formatVersion'] !== 1) {
     throw new Error(
       `migrateDocumentV1ToV2: 只能迁移 formatVersion=1 的文档，实际 ${describeUnknown(doc['formatVersion'])}；` +
-        'v2 文档不需要迁移，其它版本请先升级程序。',
+        'v2 / v3 文档不需要迁移，其它版本请先升级程序。',
     )
   }
   if (doc['patterns'] !== undefined) {
@@ -2171,4 +2272,46 @@ export function migrateDocumentV1ToV2(doc: unknown): ProjectDocument {
     patterns,
     loadCases: migratedCases,
   } as unknown as ProjectDocument
+}
+
+/* ───────────────────────── v2 → v3 文档迁移 ───────────────────────── */
+
+/**
+ * 把 v2 文档迁移成 v3：**只改版本号**。
+ *
+ * v2 → v3 的唯一变更是文档增加**可选**字段 {@link ProjectDocument.documentStages}
+ * （施工阶段，ADR-0022）。可选字段缺省即"不分阶段"，与 v2 的语义逐位相同，
+ * 因此没有要换算 / 搬运的数据——这正是这里不做任何业务改写的原因。
+ *
+ * 迁移策略（与 v1 → v2 同一立场，"不装作兼容"）：
+ *  - `formatVersion !== 2` 显式拒绝：v1 请先走 {@link migrateDocumentV1ToV2}
+ *    （它已直接落到当前版本；对 v1 再调本函数只会得到"版本不是 2"）；
+ *  - v2 文档里已经带了 `documentStages` 时显式拒绝：版本号与实际结构不一致，
+ *    继续升版本等于把一个"v3 才允许的字段"标成 v2，读的人无法判断该信哪个；
+ *  - 其余字段原样结转，完整自洽性仍由 `validateProjectDocument` 负责。
+ *
+ * @throws 文档不是对象、版本不是 2、或已含 `documentStages` 时抛出。
+ */
+export function migrateDocumentV2ToV3(doc: unknown): ProjectDocument {
+  if (!isRecordValue(doc)) {
+    throw new Error(
+      `migrateDocumentV2ToV3: 文档根必须是对象（实际 ${describeUnknown(doc)}）；无法迁移。`,
+    )
+  }
+  if (doc['formatVersion'] !== 2) {
+    throw new Error(
+      `migrateDocumentV2ToV3: 只能迁移 formatVersion=2 的文档，实际 ${describeUnknown(doc['formatVersion'])}；` +
+        'v1 文档请用 migrateDocumentV1ToV2（它直接迁移到当前版本），v3 文档不需要迁移。',
+    )
+  }
+  if (doc['documentStages'] !== undefined) {
+    throw new Error(
+      'migrateDocumentV2ToV3: formatVersion=2 的文档不应已有 documentStages；' +
+        '施工阶段是 v3 才允许的字段。版本号与实际结构不一致，无法确定该信哪个。' +
+        '请先确认文档版本（若它确实是 v3 文档，把 formatVersion 改成 3）。',
+    )
+  }
+  // 断言说明：本函数只改写 formatVersion 一个字段，且已校验版本与"不得已有
+  // documentStages"；其余字段原样结转。完整自洽性由 validateProjectDocument 负责。
+  return { ...doc, formatVersion: FORMAT_VERSION } as unknown as ProjectDocument
 }
