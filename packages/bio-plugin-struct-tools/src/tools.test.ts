@@ -3268,6 +3268,7 @@ function stagedStage(overrides: Partial<StagedStageResult> = {}): StagedStageRes
     inputHash: 'aaaa1111',
     members: [1],
     elements: [1],
+    activeElements: [1],
     // 结果内容不参与工具摘要，但类型要完整。
     result: makeResult(),
     cumulative: {
@@ -3319,6 +3320,7 @@ function stagedRun(): StagedAnalysisRun {
         inputHash: 'bbbb2222',
         members: [2],
         elements: [2],
+        activeElements: [1, 2],
         warnings: ['本阶段没有新荷载（纯激活）'],
       }),
     ],
@@ -3344,6 +3346,7 @@ test('struct.run_staged：返回阶段摘要（阶段数/累计最大位移/反�
   assert.equal(first['activeMembers'], 1)
   assert.equal(first['newElementCount'], 1)
   assert.equal(first['activeElementCount'], 1)
+  assert.equal((stages[1]!['activeElementCount'] as number), 2, '累计活动单元数含前序阶段')
   // 位移/反力最大值分平动、转动并带单位。
   const maxDisplacement = first['maxDisplacement'] as {
     translation?: { value: number; unit: string }

@@ -3085,7 +3085,7 @@ function summarizeStage(stage: StagedStageResult, dofs: number): StageSummary {
     name: stage.name,
     inputHash: stage.inputHash,
     activeMembers: stage.members.length,
-    activeElementCount: (stage.cumulative.endForces?.elementIds.length) ?? 0,
+    activeElementCount: stage.activeElements.length,
     newElementCount: stage.elements.length,
     ...(maxDisplacement === undefined ? {} : { maxDisplacement }),
     ...(maxReaction === undefined ? {} : { maxReaction }),
@@ -3187,7 +3187,7 @@ function runStagedTool(deps: StructToolDeps): ToolDescriptor {
                   type: 'number',
                   integer: true,
                   required: true,
-                  description: '阶段末累计端力表里的单元数（0 = 求解器没给端力）',
+                  description: '阶段末的累计活动单元数（含前序阶段）',
                 },
                 maxDisplacement: {
                   type: 'object',

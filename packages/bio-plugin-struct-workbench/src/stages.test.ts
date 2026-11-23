@@ -331,11 +331,15 @@ test('阶段求解：端力按单元 id 累加，新单元只有本阶段起才�
   const [stage1, stage2] = run.stages
   assert.ok(stage1 !== undefined && stage2 !== undefined)
 
+  assert.deepEqual(stage1.elements, [1], '本阶段新增激活的单元')
+  assert.deepEqual(stage1.activeElements, [1], '阶段末累计活动单元')
   assert.deepEqual(Array.from(stage1.incremental.endForces?.elementIds ?? []), [1])
   assert.deepEqual(Array.from(stage1.cumulative.endForces?.elementIds ?? []), [1])
   assert.equal(stage1.cumulative.endForces?.values[4], 45_000)
 
   // 阶段 2：单元 1 累加（45 000 + 135 000），单元 2 只有本阶段（180 000）。
+  assert.deepEqual(stage2.elements, [2])
+  assert.deepEqual(stage2.activeElements, [1, 2], '累计活动单元只增不减')
   assert.deepEqual(Array.from(stage2.incremental.endForces?.elementIds ?? []), [1, 2])
   assert.deepEqual(Array.from(stage2.cumulative.endForces?.elementIds ?? []), [1, 2])
   const cumulative = stage2.cumulative.endForces

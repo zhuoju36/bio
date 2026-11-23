@@ -2206,6 +2206,7 @@ function accumulateStagedStage(args: {
       inputHash: hashAnalysisModel(stage.model),
       members: stage.members,
       elements: stage.elements,
+      activeElements: stageModel.elements.map((element) => element.id),
       result: stageResult,
       cumulative,
       incremental,

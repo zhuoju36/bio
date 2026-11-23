@@ -573,6 +573,13 @@ export interface StagedStageResult {
   /** 本阶段新增激活的单元 id（与完整模型同一套编号）。 */
   readonly elements: readonly number[]
   /**
+   * 本阶段末的**累计活动单元** id（含前序阶段；与完整模型同一套编号）。
+   *
+   * `elements` 只是本阶段**新增**的单元；要按"阶段末还剩哪些构件在参与刚度"
+   * 做查询 / 出图，请用本字段（阶段只增不减，所以它就是前 k 个阶段 `elements` 的并集）。
+   */
+  readonly activeElements: readonly number[]
+  /**
    * 本阶段子模型的原始求解结果（`cases` 以阶段名为键）。
    *
    * ⚠️ **纯激活阶段**（本阶段没有任何荷载）的增量恒为零。为了让端力/反力有
