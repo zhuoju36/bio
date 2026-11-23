@@ -29,8 +29,37 @@ import { HEADING_STYLE, LIST_STYLE, NOTE_STYLE } from './styles.js'
 import { toDisplayAngle, toDisplayPoint } from './units.js'
 import { h } from './vdom.js'
 
-/** 默认折叠的分组（与设计稿 01 的 ▸ 一致；结点/构件/支座/约束/荷载默认展开）。 */
-export const DEFAULT_COLLAPSED = ['slabs', 'prestress', 'stages']
+/**
+ * 默认折叠的分组：只有「构件」默认展开。
+ *
+ * 结点（17 个）必须默认折叠：左栏高度有限，展开后会把构件/荷载/施工阶段
+ * 全挤到看不见的底部。结点标题上的计数已经说明有多少个，需要时点开即可。
+ * 施工阶段是**动态**的（见 {@link isCollapsedByDefault}）：有阶段时默认展开。
+ */
+export const DEFAULT_COLLAPSED = [
+  'nodes',
+  'slabs',
+  'supports',
+  'constraints',
+  'prestress',
+  'loads',
+  'stages',
+]
+
+/**
+ * 某一组在用户没手动开关过时是否折叠。
+ *
+ * 施工阶段是唯一按内容变化的组：文档定义了阶段就默认展开——分阶段工作区的
+ * 第一件事就是切阶段，把它折起来等于把关键入口藏起来。没有阶段时仍折叠，
+ * 因为展开只剩一条"一次成型"。
+ *
+ * @param {{key?:string, count?:number}} group
+ * @returns {boolean}
+ */
+export function isCollapsedByDefault(group) {
+  if (group?.key === 'stages') return (group?.count ?? 0) === 0
+  return typeof group?.key === 'string' && DEFAULT_COLLAPSED.includes(group.key)
+}
 
 const GROUP_KIND_LABELS = {
   storey: '楼层',
@@ -370,6 +399,8 @@ export function buildModelTree(view) {
       key: 'stages',
       label: '施工阶段',
       count: stages.length,
+      // 阶段是这个工作区的关键：标题写「3 个阶段」比裸计数 3 更清楚。
+      countLabel: stages.length > 0 ? `${stages.length} 个阶段` : undefined,
       items: stageItems,
       empty: '文档没有定义施工阶段（按一次成型分析）。',
     },
@@ -418,6 +449,21 @@ function rowStyle(selected) {
 
 function renderBadge(badge) {
   return badge === undefined ? null : h('span', { style: BADGE_STYLE }, badge)
+}
+
+/**
+ * 分组标题右侧的徽标文本。
+ *
+ * 只显示**有内容**的计数：折叠状态下 `板 / 墙 0`、`支座 0` 这一串零会白占
+ * 左栏宽度。`countLabel` 优先（施工阶段用 `3 个阶段`，构件的阶段筛选用
+ * `3 / 4 激活`），它本身就是"有内容"的表达。
+ */
+function groupBadge(group) {
+  if (typeof group?.countLabel === 'string' && group.countLabel.length > 0) {
+    return group.countLabel
+  }
+  const count = group?.count
+  return typeof count === 'number' && count > 0 ? String(count) : undefined
 }
 
 function renderTreeItem(item, view) {
@@ -513,7 +559,8 @@ export function renderModelTree(view) {
     )
   }
 
-  const collapsed = (key) => view?.ui?.isCollapsed?.(key) === true
+  // 传整组而不是 key：施工阶段是否默认展开取决于它有没有内容。
+  const collapsed = (group) => view?.ui?.isCollapsed?.(group) === true
 
   return h(
     'section',
@@ -545,7 +592,7 @@ export function renderModelTree(view) {
           ),
         ),
     ...model.groups.map((group) => {
-      const isCollapsed = collapsed(group.key)
+      const isCollapsed = collapsed(group)
       return h(
         'section',
         { class: 'bio-tree-group', dataset: { groupKey: group.key } },
@@ -555,11 +602,11 @@ export function renderModelTree(view) {
             class: 'bio-tree-group-header',
             style: rowStyle(false) + ';cursor:pointer',
             dataset: { groupHeader: group.key },
-            onClick: () => view?.ui?.toggleGroup?.(group.key),
+            onClick: () => view?.ui?.toggleGroup?.(group),
           },
           h('span', { style: 'width:12px;color:#7d8b9a;font-size:10px' }, isCollapsed ? '▸' : '▾'),
           group.label,
-          renderBadge(group.countLabel ?? String(group.count)),
+          renderBadge(groupBadge(group)),
         ),
         isCollapsed
           ? null
@@ -589,17 +636,61 @@ export function renderModelTree(view) {
   )
 }
 
-/** 面板自己的折叠状态：只重画这一个面板，不广播给别的面板。 */
-function createModelTreeUi(repaint) {
-  const collapsed = new Set(DEFAULT_COLLAPSED)
+/**
+ * 面板自己的折叠状态：只重画这一个面板，不广播给别的面板。
+ *
+ * 只记**用户手动切换过**的组（key → 折叠?），没动过的组每次按
+ * {@link isCollapsedByDefault} 算——施工阶段是否展开要跟着文档内容走。
+ *
+ * 重置时机：换工作区。文档 `guid` 是跨重画的稳定身份，编辑（guid 不变）
+ * 不该丢掉用户已经打开的组；切到另一份文档（guid 变了）则回到默认，
+ * 否则 A 工作区手动展开的结点组会在 B 工作区里莫名其妙地展开。
+ *
+ * @param {() => void} repaint
+ * @param {ReturnType<typeof import('./store.js').createWorkbenchStore>} [store]
+ */
+function createModelTreeUi(repaint, store) {
+  const overrides = new Map()
+  let identityInitialized = false
+  let lastIdentity = null
+
+  const documentIdentity = () => {
+    const document = store?.state?.document
+    if (document === null || document === undefined) return null
+    return typeof document.guid === 'string' && document.guid.length > 0
+      ? document.guid
+      : document
+  }
+
+  /** 换工作区时清空手动状态；同一文档（含编辑）保留。 */
+  const syncDocument = () => {
+    const identity = documentIdentity()
+    if (!identityInitialized || identity !== lastIdentity) {
+      identityInitialized = true
+      lastIdentity = identity
+      overrides.clear()
+    }
+  }
+
+  const collapsedNow = (group) => {
+    const key = typeof group === 'string' ? group : group?.key
+    if (typeof key !== 'string') return false
+    if (overrides.has(key)) return overrides.get(key)
+    return typeof group === 'string'
+      ? DEFAULT_COLLAPSED.includes(group)
+      : isCollapsedByDefault(group)
+  }
+
   return {
-    isCollapsed(key) {
-      return collapsed.has(key)
+    isCollapsed(group) {
+      syncDocument()
+      return collapsedNow(group)
     },
-    toggleGroup(key) {
+    toggleGroup(group) {
+      const key = typeof group === 'string' ? group : group?.key
       if (typeof key !== 'string') return
-      if (collapsed.has(key)) collapsed.delete(key)
-      else collapsed.add(key)
+      syncDocument()
+      overrides.set(key, !collapsedNow(group))
       repaint()
     },
   }
