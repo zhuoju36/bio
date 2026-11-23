@@ -623,10 +623,25 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const directions = {
         1: new THREE.Vector3(0.75, -0.85, 0.6), // 透视（西南等轴）
         2: new THREE.Vector3(0, -1, 0), // 立面 X：沿 +Y 看 XZ 平面
-        3: new THREE.Vector3(0.0001, -0.0001, 1), // 平面：俯视，留极小偏移避免 lookAt 退化
+        3: new THREE.Vector3(0, 0, 1), // 平面：俯视（正上方）
+      }
+      /**
+       * 屏幕上方向（`camera.up`）。
+       *
+       * **俯视必须换一个 up**：世界 Z-up 时相机沿 +Z 看下，`up` 与视线平行会让
+       * `lookAt` 退化——three 会给出一个任意的横滚，画面里的模型会斜成 45°（实测）。
+       * 平面图约定"屏幕向上 = +Y（北）、向右 = +X"，所以俯视时 `up = +Y`；
+       * 立面与透视仍用世界 `+Z` 向上。
+       */
+      const ups = {
+        1: new THREE.Vector3(0, 0, 1),
+        2: new THREE.Vector3(0, 0, 1),
+        3: new THREE.Vector3(0, 1, 0),
       }
       const direction = directions[preset]
       if (direction === undefined) return
+      const up = ups[preset]
+      if (up !== undefined) camera.up.copy(up)
       const position = sphere.center.clone().addScaledVector(direction.normalize(), distance)
       camera.near = Math.max(0.02, radius * 0.01)
       camera.far = Math.max(400, radius * 200)
@@ -1851,7 +1866,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     canvas.addEventListener('pointerleave', onPointerLeave)
     canvas.addEventListener('dblclick', onDoubleClick)
     canvas.addEventListener('contextmenu', onContextMenu)
-    canvas.addEventListener('keydown', onKeyDown)
+    /**
+     * 键盘绑在 **window** 上而不是 canvas 上。
+     *
+     * 绑 canvas 的前提是"画布已聚焦"——但用鼠标点一下画布并不会稳定地给它焦点
+     * （实测 `activeElement` 仍是 `BODY`，`1/2/3`、`F`、`W` 全都不响应）。
+     * 改成 window 监听后，只要焦点不在输入框里就生效。
+     */
+    const onKeyDownWindow = (event) => {
+      // 面板被卸载/替换后，这个闭包可能还挂在 window 上（外壳重挂时不一定
+      // 调 dispose）。画布已摘出文档就说明是旧实例，直接忽略，避免它去改
+      // 一个已经不在屏幕上的相机。
+      if (!canvas.isConnected) return
+      const target = event.target
+      if (target instanceof HTMLElement) {
+        const tag = target.tagName
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return
+        }
+      }
+      onKeyDown(event)
+    }
+    window.addEventListener('keydown', onKeyDownWindow)
     window.addEventListener('pointerdown', onWindowPointerDownHide, true)
 
     // 工作平面初始状态：世界 XY @ 0。几何到达后 `sync()` 会补上楼层选项
@@ -1983,7 +2019,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       canvas.removeEventListener('pointerleave', onPointerLeave)
       canvas.removeEventListener('dblclick', onDoubleClick)
       canvas.removeEventListener('contextmenu', onContextMenu)
-      canvas.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keydown', onKeyDownWindow)
       window.clearTimeout(toastTimer)
       gridTween = null
       lastPointer = null

@@ -55,5 +55,30 @@ export const membersPanelMeta = {
  * id/group/order，而不必为了几条断言把 WebGL 拖进测试。
  */
 export function createViewportPanel(mount) {
-  return { ...viewportPanelMeta, mount }
+  return {
+    ...viewportPanelMeta,
+    mount(container, context) {
+      // 外壳重挂面板时不一定先调上一个实例的 uninstall；不主动释放会留下
+      // 一个仍在跑的 WebGL 上下文 + 一组仍在 window 上的键盘监听。
+      // 实测症状：按 `1/2/3` 看似无反应——其实是**旧实例**在处理按键，
+      // 它改的是一台已经不在屏幕上的相机。
+      const previous = globalThis.__bioViewportDispose
+      if (typeof previous === 'function') {
+        try {
+          previous()
+        } catch (error) {
+          console.warn('[bio-plugin-struct] 释放上一个视口失败:', error)
+        }
+      }
+      const dispose = mount(container, context)
+      if (typeof dispose === 'function') {
+        globalThis.__bioViewportDispose = dispose
+        return () => {
+          if (globalThis.__bioViewportDispose === dispose) delete globalThis.__bioViewportDispose
+          dispose()
+        }
+      }
+      return dispose
+    },
+  }
 }
