@@ -274,6 +274,8 @@ export function createFakeSource(options = {}) {
   let checkSpecs = options.checkSpecs
   let checksError = options.checksError ?? null
   let shouldThrowOnChecks = options.throwOnChecks === true
+  let documentIssues = options.documentIssues
+  let memberToElements = options.memberToElements
   const handlers = new Map()
 
   return {
@@ -283,9 +285,17 @@ export function createFakeSource(options = {}) {
       return stale
     },
     checkSpecs: () => checkSpecs,
+    documentIssues: () => documentIssues,
+    memberToElements: () => memberToElements,
     runChecks: () => {
       if (shouldThrowOnChecks) throw new Error(checksError ?? '验算执行失败')
       return checks ?? []
+    },
+    setDocumentIssues(next) {
+      documentIssues = next
+    },
+    setMemberToElements(next) {
+      memberToElements = next
     },
     on(event, handler) {
       const list = handlers.get(event) ?? []
@@ -321,4 +331,99 @@ export function createFakeSource(options = {}) {
       shouldThrowOnChecks = value
     },
   }
+}
+
+/** 三段施工阶段（ADR-0022：每阶段只写增量激活）。 */
+export function sampleStages() {
+  return [
+    { id: 70, name: '柱施工', activates: [1, 2], loads: [] },
+    { id: 71, name: '梁施工', activates: [3], loads: [] },
+    { id: 72, name: '悬空梁安装', activates: [4], loads: [] },
+  ]
+}
+
+/** 带施工阶段的文档：阶段 1 激活两根柱、阶段 2 激活梁 3、阶段 3 激活梁 4。 */
+export function sampleDocumentWithStages(overrides = {}) {
+  return sampleDocument({ documentStages: sampleStages(), ...overrides })
+}
+
+/**
+ * 文档校验问题（`/api/struct/state` 的 issues）。
+ *
+ * 覆盖两种级别与两种可关联对象（构件 / 截面），以及一条没有可关联对象的问题。
+ */
+export function sampleIssues() {
+  return [
+    {
+      code: 'member-corners-missing',
+      severity: 'error',
+      subject: 4,
+      message: '构件 4（beam）派生为 shell4 的角点缺失；请补 corners 或改 behavior。',
+    },
+    {
+      code: 'member-corners-non-planar',
+      severity: 'warning',
+      subject: 1,
+      message: '构件 1 的四个 corners 不共面（容差内可接受，翘曲会被抹平）。',
+    },
+    {
+      code: 'section-params-missing',
+      severity: 'error',
+      subject: 10,
+      message: '截面 10 缺少必需参数 h；请补上尺寸（米）。',
+    },
+    {
+      code: 'analysis-rigid-diaphragm',
+      severity: 'warning',
+      message: '刚性楼板假定未启用；层间变形按柔性楼板计算。',
+    },
+  ]
+}
+
+/**
+ * 逐单元端力表（`localEndForces` 的 JSON 形状：数组而不是 TypedArray）。
+ *
+ * 单元 101/102 属柱、103/104 属梁；每个单元是 12 元组局部坐标：
+ * `[N_i, Vy_i, Vz_i, T_i, My_i, Mz_i, N_j, …]`。
+ */
+export function sampleEndForces() {
+  const column = [-90000, 17900, 0, 0, 0, 48190, 90000, -17900, 0, 0, 0, -48190]
+  const column2 = [-90000, -17900, 0, 0, 0, -48190, 90000, 17900, 0, 0, 0, 48190]
+  const beam = [-12400, 15000, 0, 0, 0, 33750, 12400, -15000, 0, 0, 0, -33750]
+  const beam2 = [-12400, -15000, 0, 0, 0, -33750, 12400, 15000, 0, 0, 0, 33750]
+  return {
+    values: [...column, ...column2, ...beam, ...beam2],
+    offsets: [0, 12, 24, 36, 48],
+    elementIds: [101, 102, 103, 104],
+    bases: ['local', 'local', 'local', 'local'],
+    types: ['frame3d', 'frame3d', 'frame3d', 'frame3d'],
+  }
+}
+
+/** 构件 → 派生单元映射（宿主桥接的 `memberToElements`）。 */
+export function sampleMemberToElements() {
+  return new Map([
+    [1, [101]],
+    [2, [102]],
+    [3, [103]],
+    [4, [104]],
+  ])
+}
+
+/** 带端力的求解结果：构件表/结果表的内力列需要它。 */
+export function sampleRunWithEndForces(overrides = {}) {
+  const base = sampleRun()
+  const cases = {}
+  for (const [name, caseResult] of Object.entries(base.result.cases)) {
+    cases[name] = { ...caseResult, localEndForces: sampleEndForces() }
+  }
+  return { ...base, result: { ...base.result, cases }, ...overrides }
+}
+
+/** 消息表用的固定事件序列（时间戳固定，断言不依赖运行时刻）。 */
+export function sampleEvents() {
+  return [
+    { event: 'struct/document-changed', at: Date.UTC(2026, 10, 20, 4, 0, 0), invalidatedCount: 2 },
+    { event: 'struct/result-changed', at: Date.UTC(2026, 10, 20, 4, 1, 30) },
+  ]
 }

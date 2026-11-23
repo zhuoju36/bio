@@ -67,6 +67,21 @@ class StubElement {
     }
   }
 
+  /**
+   * 与真实 DOM 的 `children` 对齐：区域注册表用 DOM 顺序报告已挂载贡献。
+   * 替身里元素节点只有 `childNodes`（含文本），这里过滤出元素。
+   */
+  get children() {
+    return this.childNodes.filter((child) => child.nodeType === 1)
+  }
+
+  insertBefore(node, reference) {
+    const index = this.childNodes.indexOf(reference)
+    node.parentNode = this
+    if (index < 0) this.childNodes.push(node)
+    else this.childNodes.splice(index, 0, node)
+  }
+
   replaceChildren(...nodes) {
     for (const child of this.childNodes) child.parentNode = null
     this.childNodes = []

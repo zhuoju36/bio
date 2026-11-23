@@ -59,7 +59,7 @@ function mountPanel(panel) {
   return { container, unmount, flushes: () => flushes }
 }
 
-test('客户端模块：默认导出 id/apply，apply 注册四个面板并返回卸载函数', () => {
+test('客户端模块：默认导出 id/apply，apply 注册五个面板并返回卸载函数', () => {
   assert.equal(plugin.id, 'bio-plugin-struct-workbench')
   assert.equal(typeof plugin.apply, 'function')
 
@@ -68,15 +68,24 @@ test('客户端模块：默认导出 id/apply，apply 注册四个面板并返�
   assert.deepEqual(
     panels.map((panel) => panel.id),
     [
-      'struct-workbench-model-tree',
-      'struct-workbench-properties',
-      'struct-workbench-loads',
-      'struct-workbench-results',
+      'struct-workbench.model-tree',
+      'struct-workbench.properties',
+      'struct-workbench.loads',
+      'struct-workbench.results',
+      'struct-workbench.tables',
     ],
   )
   assert.deepEqual(
     panels.map((panel) => panel.slot),
-    ['main', 'right', 'main', 'right'],
+    ['left', 'right', 'right', 'right', 'bottom'],
+  )
+  assert.deepEqual(
+    panels.map((panel) => panel.group),
+    [undefined, 'properties', 'analysis', 'results', 'tables'],
+  )
+  assert.deepEqual(
+    panels.map((panel) => panel.order),
+    [10, 10, 20, 30, 10],
   )
   assert.equal(typeof dispose, 'function')
   dispose()
@@ -85,7 +94,7 @@ test('客户端模块：默认导出 id/apply，apply 注册四个面板并返�
 test('客户端模块：没有数据源时如实提示，不假装已加载', () => {
   const { api, panels, notifications, statuses } = makeApi()
   const dispose = plugin.apply(api)
-  assert.equal(panels.length, 4)
+  assert.equal(panels.length, 5)
   assert.equal(notifications.length, 1)
   assert.match(notifications[0].message, /未连接数据源/)
   assert.match(statuses[0], /未连接数据源/)
@@ -106,16 +115,16 @@ test('resolveSource：优先 api.structWorkbench，其次全局桥', () => {
   }
 })
 
-test('面板：模型树挂载后显示楼层、构件与未分组构件', () => {
+test('面板：模型树挂载后按类型分组显示结点与构件', () => {
   const state = createWorkbenchStore()
   state.setDocument(sampleDocument())
   const { container, unmount, flushes } = mountPanel(createModelTreePanel(state))
 
   const text = container.textContent
-  assert.match(text, /1层/)
-  assert.match(text, /2层/)
+  assert.match(text, /结点/)
+  assert.match(text, /构件/)
+  assert.match(text, /板 \/ 墙/)
   assert.match(text, /C1/)
-  assert.match(text, /未分组构件（1）/)
   assert.match(text, /B2 悬空/)
   assert.equal(flushes(), 1, '首次挂载闪一下标签页')
 
@@ -123,7 +132,7 @@ test('面板：模型树挂载后显示楼层、构件与未分组构件', () =>
   assert.equal(container.childNodes.length, 0, '卸载必须移除自己创建的 DOM')
 })
 
-test('面板：点击模型树构件 → 属性面板显示该构件的 mm 尺寸与 E', () => {
+test('面板：点击模型树构件 → 属性面板显示该构件的紧凑字段', () => {
   const state = createWorkbenchStore()
   state.setDocument(sampleDocument())
 
@@ -133,16 +142,29 @@ test('面板：点击模型树构件 → 属性面板显示该构件的 mm 尺�
 
   const memberRow = collectElements(
     tree.container,
-    (element) => element.dataset.memberId === '1',
+    (element) => element.dataset.itemKind === 'member' && element.dataset.itemId === '1',
   )[0]
   assert.ok(memberRow, '应能找到构件 #1 的行')
   memberRow.dispatch('click')
 
-  const text = properties.container.textContent
+  let text = properties.container.textContent
   assert.match(text, /构件 #1/)
   assert.match(text, /C1/)
-  assert.match(text, /宽 300 mm × 高 600 mm/)
+  assert.match(text, /KL-1 300×600 #10/)
+  assert.match(text, /β0°/)
+  assert.match(text, /更多属性…/)
+  assert.doesNotMatch(text, /3e7 kN\/m²/, '紧凑形态默认不展开 E/密度')
+
+  const more = collectElements(
+    properties.container,
+    (element) => element.dataset.action === 'toggle-more',
+  )[0]
+  assert.ok(more, '"更多属性…"必须是可点的，而不是一句死文案')
+  more.dispatch('click')
+  text = properties.container.textContent
+  assert.match(text, /更多属性/)
   assert.match(text, /3e7 kN\/m²/)
+  assert.match(text, /宽 300 mm × 高 600 mm/)
 })
 
 test('面板：切换选中构件后属性面板重画（不是只在首次渲染时算一次）', () => {
@@ -163,17 +185,29 @@ test('事件：struct/document-changed 后模型树重渲染（重新读源）',
   const source = createFakeSource({ document: sampleDocument() })
   state.connect(source)
   const { container } = mountPanel(createModelTreePanel(state))
-  assert.match(container.textContent, /1层/)
+  assert.match(container.textContent, /B2 悬空/)
 
   source.setDocument(
     sampleDocument({
-      groups: [{ id: 90, kind: 'storey', name: '屋面层', order: 1, attributes: { elevation: 0, height: 20 } }],
+      members: [
+        {
+          id: 9,
+          kind: 'beam',
+          name: '屋面梁',
+          sectionId: 10,
+          materialId: 20,
+          points: [
+            [0, 0, 8],
+            [6, 0, 8],
+          ],
+        },
+      ],
     }),
   )
   source.emit(STRUCT_EVENTS.documentChanged, { invalidated: ['member:1'] })
 
-  assert.match(container.textContent, /屋面层/)
-  assert.doesNotMatch(container.textContent, /1层/)
+  assert.match(container.textContent, /屋面梁/)
+  assert.doesNotMatch(container.textContent, /B2 悬空/)
 })
 
 test('事件：struct/result-changed 后结果面板显示新数值', () => {
@@ -275,14 +309,14 @@ test('装配：apply(api) 拿到数据源后，注册的面板能显示文档并
   const { api, panels } = makeApi({ structWorkbench: source })
 
   const dispose = plugin.apply(api)
-  const treePanel = panels.find((panel) => panel.id === 'struct-workbench-model-tree')
+  const treePanel = panels.find((panel) => panel.id === 'struct-workbench.model-tree')
   const { container } = mountPanel(treePanel)
-  assert.match(container.textContent, /1层/)
+  assert.match(container.textContent, /C1/)
   assert.equal(source.listenerCount(STRUCT_EVENTS.documentChanged), 1)
 
-  source.setDocument(sampleDocument({ groups: [] }))
+  source.setDocument(sampleDocument({ members: [], supports: [] }))
   source.emit(STRUCT_EVENTS.documentChanged, { invalidated: [] })
-  assert.match(container.textContent, /未分组构件（4）/)
+  assert.match(container.textContent, /文档里没有构件/)
 
   dispose()
   assert.equal(source.listenerCount(STRUCT_EVENTS.documentChanged), 0)
@@ -307,10 +341,11 @@ test('装配：现有加载器（bio-ui loadClientPlugins）能动态挂载本�
   assert.deepEqual(
     panels.map((panel) => panel.id),
     [
-      'struct-workbench-model-tree',
-      'struct-workbench-properties',
-      'struct-workbench-loads',
-      'struct-workbench-results',
+      'struct-workbench.model-tree',
+      'struct-workbench.properties',
+      'struct-workbench.loads',
+      'struct-workbench.results',
+      'struct-workbench.tables',
     ],
   )
 })

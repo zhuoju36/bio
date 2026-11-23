@@ -1,53 +1,37 @@
 /**
- * 模型树面板：楼层（`kind === 'storey'` 的分组）+ 构件按层分组 + 未分组构件。
+ * 模型树面板（左栏）：按设计稿分八组，每组可折叠、带计数徽标。
  *
- * ## 成员归属从哪来（一个刻意的回退）
+ * ```
+ * 结点 / 构件 / 板·墙 / 支座 / 约束 / 预应力·索 / 荷载（样式→工况→组合）/ 施工阶段
+ * ```
  *
- * 按 ADR-0017 §三，成员归属**不存**，由特化插件的 `GroupKindSpec.resolve()`
- * 在查询时算。浏览器里的面板拿不到服务端的特化注册表，所以正确的数据来源是
- * 宿主把 `resolve()` 的结果桥接进来（`store.setGroupMembersResolver(fn)`）。
+ * 为什么**不再按楼层分组**：设计稿左栏是"按对象类型找东西"的导航（用户点
+ * 构件看属性、点阶段看活动集），楼层层级属于"分组"这一特化概念，
+ * 由 `bio-plugin-struct-multistory` 的服务端 `resolve()` 决定、并按 ADR-0017 §三
+ * **不存进文档**。浏览器拿不到那份注册表时按标高回退会造出第二套权威
+ * （规则一变，树与真实分组就分叉）。所以 v2 的树只列文档里**确有的实体**，
+ * 不再替特化插件解释"哪根构件属于哪一层"。
  *
- * 没有宿主解析器时，本文件**只对 `storey` 做一次几何回退**：按构件最低控制点
- * 标高落在 `[elevation, elevation + height)` 带内归层——与
- * `bio-plugin-struct-multistory/src/storey.ts` 的规则一致（1 mm 容差、
- * 半开区间、零高度层按标高带）。这是**只读显示的镜像**，不是第二份权威：
- * 规则若变化，这里要同步；能拿到宿主解析器时绝不使用回退。
+ * 施工阶段是例外：`documentStages` 是文档里的显式数据（ADR-0022），
+ * 阶段活动集 = 前 k 阶段 `activates` 的并集（见 `stages.js`，不是本阶段增量）。
+ * 点阶段只改**视图**：树/底栏构件表过滤到活动集，不求解、不改文档。
  *
- * 其他分组种类（`span` / `panel` / …）不认识就不猜：显式列成"未解析的分组，
- * 本 profile 未提供该 kind 的解析器"，而不是把成员悄悄塞进"未分组"。
+ * 结点是派生产物（文档没有结点实体），由 `nodes.js` 按结点容差合并；
+ * 结点 id 只是本次视图的顺序号，不是持久身份。
  */
 
+import { memberLabel, isShellKind, labelFor, sectionLabel } from './labels.js'
 import { createPanel } from './panel.js'
+import { deriveNodes } from './nodes.js'
+import { activeMemberIdSet, readStages } from './stages.js'
 import { store as defaultStore } from './store.js'
-import {
-  HEADING_STYLE,
-  LIST_STYLE,
-  NOTE_STYLE,
-  SUBHEADING_STYLE,
-} from './styles.js'
-import { toDisplayElevation } from './units.js'
+import { HEADING_STYLE, LIST_STYLE, NOTE_STYLE } from './styles.js'
+import { toDisplayAngle, toDisplayPoint } from './units.js'
 import { h } from './vdom.js'
 
-/**
- * 楼层标高容差（米）。
- *
- * 与特化插件一致取 1 mm：楼层标高是工程值（3.5995 / 3.600），不是结点坐标的
- * 浮点尾差；用 1 µm 会把差 0.5 mm 的两根梁分到不同层。
- */
-const STOREY_ELEVATION_TOLERANCE = 1e-3
+/** 默认折叠的分组（与设计稿 01 的 ▸ 一致；结点/构件/支座/约束/荷载默认展开）。 */
+export const DEFAULT_COLLAPSED = ['slabs', 'prestress', 'stages']
 
-/** 构件种类显示名。未知种类原样显示，不猜。 */
-const MEMBER_KIND_LABELS = {
-  beam: '梁',
-  column: '柱',
-  brace: '支撑',
-  wall: '墙',
-  slab: '板',
-  foundation: '基础',
-  truss: '桁架杆',
-}
-
-/** 分组种类显示名。 */
 const GROUP_KIND_LABELS = {
   storey: '楼层',
   span: '跨',
@@ -55,8 +39,30 @@ const GROUP_KIND_LABELS = {
   array: '阵列',
 }
 
-function labelFor(map, kind) {
-  return map[kind] ?? String(kind)
+const SUPPORT_PRESET_LABELS = {
+  fixed: '固接',
+  pinned: '铰接',
+  roller: '滚动',
+  spring: '弹簧',
+  'one-way': '单向',
+}
+
+const LOAD_CASE_KIND_LABELS = {
+  dead: '恒载',
+  live: '活载',
+  wind: '风载',
+  snow: '雪载',
+  seismic: '地震',
+  temperature: '温度',
+  prestress: '预应力',
+  moving: '移动荷载',
+}
+
+const LOAD_COMBINATION_KIND_LABELS = {
+  fundamental: '基本组合',
+  characteristic: '标准组合',
+  'quasi-permanent': '准永久组合',
+  accidental: '偶然组合',
 }
 
 function asArray(value) {
@@ -67,112 +73,44 @@ function finiteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-/**
- * 读出楼层几何（层底标高、层高），畸形属性返回 `undefined` 而不是抛异常。
- *
- * `attributes` 的解释权归特化插件（ADR-0017 §三）；核心与界面只负责显示。
- * 用户可能正只读打开一份坏文档，属性缺失/字符串/NaN 不该让模型树崩掉。
- */
-export function storeyGeometry(group) {
-  const attributes = group?.attributes ?? {}
-  const elevation = finiteNumber(attributes['elevation'])
-  const height = finiteNumber(attributes['height'])
-  if (elevation === undefined || height === undefined || height < 0) return undefined
-  return { elevation, height }
+function textOf(value) {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
-/** 构件的最低控制点标高（米）；没有有限 z 坐标时返回 `undefined`。 */
-export function lowestControlPointElevation(member) {
-  const points = asArray(member?.points)
-  let lowest
-  for (const point of points) {
-    const z = Array.isArray(point) ? point[2] : undefined
-    if (!Number.isFinite(z)) continue
-    if (lowest === undefined || z < lowest) lowest = z
-  }
-  return lowest
+/** 构件行右侧的截面短标签；`undefined` 表示不显示徽标。 */
+function memberBadge(document, member) {
+  const label = sectionLabel(document, member)
+  return label === '未指定' ? undefined : label
 }
 
-/**
- * 标高是否落在楼层带内（与 multistory 的 `storeyBandContains` 同语义）。
- *
- * 上界减容差是刻意的：楼面上的梁归**下方楼层**（该楼面是下一层的层底），
- * 相邻两层不能同时包含同一根梁。
- */
-export function storeyBandContains(elevation, height, z) {
-  if (!Number.isFinite(elevation) || !Number.isFinite(height) || !Number.isFinite(z)) return false
-  if (height < 0) return false
-  const tolerance = STOREY_ELEVATION_TOLERANCE
-  if (height === 0) return Math.abs(z - elevation) <= tolerance
-  return z >= elevation - tolerance && z < elevation + height - tolerance
+/** 支座目标的可读写法：`构件 #3 j 端`。 */
+function supportTargetText(support) {
+  const member = finiteNumber(support?.target?.member)
+  const end = support?.target?.end
+  if (member === undefined) return '目标缺失'
+  return `构件 #${String(member)} ${typeof end === 'string' ? end : '?'} 端`
+}
+
+/** 支座预设 + 弹簧的可读写法。 */
+function supportPresetText(support) {
+  const preset = labelFor(SUPPORT_PRESET_LABELS, support?.preset)
+  const springs = asArray(support?.springs).filter((value) => finiteNumber(value) !== undefined)
+  if (springs.length === 0) return preset
+  return `${preset}（弹簧 ${springs.join(' / ')}）`
+}
+
+/** β 显示：文档缺省 0。 */
+function betaText(member) {
+  if (member?.beta === undefined) return undefined
+  return toDisplayAngle(member.beta)
 }
 
 /**
- * 按几何推断某层的构件 id（仅 `storey` 的回退路径）。
- *
- * 返回 `undefined` 表示"这层属性坏了、推不出来"——调用方据此把分组列为未解析，
- * 而不是把它当成"这层没有构件"（后者会让构件错误地出现在"未分组"里）。
- */
-export function inferStoreyMemberIds(group, members) {
-  const geometry = storeyGeometry(group)
-  if (geometry === undefined) return undefined
-  const ids = []
-  for (const member of members) {
-    const z = lowestControlPointElevation(member)
-    if (z === undefined) continue
-    if (storeyBandContains(geometry.elevation, geometry.height, z)) ids.push(member.id)
-  }
-  return ids
-}
-
-/** 楼层排序：先 `order`，再 `elevation`，最后 id（`order` 只出现在一边时优先有 order 的）。 */
-function compareStoreyEntries(left, right) {
-  const leftOrder = finiteNumber(left.group?.order)
-  const rightOrder = finiteNumber(right.group?.order)
-  if (leftOrder !== undefined && rightOrder !== undefined && leftOrder !== rightOrder) {
-    return leftOrder - rightOrder
-  }
-  if (leftOrder !== undefined && rightOrder === undefined) return -1
-  if (leftOrder === undefined && rightOrder !== undefined) return 1
-
-  const leftElevation = left.geometry?.elevation
-  const rightElevation = right.geometry?.elevation
-  if (
-    leftElevation !== undefined &&
-    rightElevation !== undefined &&
-    leftElevation !== rightElevation
-  ) {
-    return leftElevation - rightElevation
-  }
-  if (leftElevation !== undefined && rightElevation === undefined) return -1
-  if (leftElevation === undefined && rightElevation !== undefined) return 1
-
-  return (finiteNumber(left.group?.id) ?? 0) - (finiteNumber(right.group?.id) ?? 0)
-}
-
-/** 分组排序：楼层按 order/elevation 排在前，其他分组保持文档顺序排在后。 */
-function compareGroups(left, right) {
-  const leftStorey = left.group?.kind === 'storey'
-  const rightStorey = right.group?.kind === 'storey'
-  if (leftStorey && rightStorey) return compareStoreyEntries(left, right)
-  if (leftStorey) return -1
-  if (rightStorey) return 1
-  return 0
-}
-
-function memberLabel(member) {
-  const id = finiteNumber(member?.id) ?? '?'
-  const kind = labelFor(MEMBER_KIND_LABELS, member?.kind)
-  const name = typeof member?.name === 'string' && member.name.length > 0 ? member.name : undefined
-  return name === undefined ? `#${id} ${kind}` : `#${id} ${name} · ${kind}`
-}
-
-/**
- * 纯函数：把视图状态算成模型树。
+ * 纯函数：视图状态 → 模型树数据。
  *
  * @param {{ document: object | null, documentError?: string | null,
- *           resolveGroup?: ((group: object) => readonly number[] | undefined) | null,
- *           selection?: { kind: string, id: number } | null }} view
+ *           selection?: { kind: string, id: number } | null,
+ *           currentStageId?: number | null }} view
  */
 export function buildModelTree(view) {
   const document = view?.document
@@ -181,248 +119,505 @@ export function buildModelTree(view) {
       empty: true,
       message: view?.documentError ?? '尚未打开项目文档。',
       summary: '',
-      entries: [],
-      unresolved: [],
-      ungrouped: [],
+      stage: null,
+      stageProblem: null,
+      groups: [],
     }
   }
 
   const members = asArray(document.members)
-  const groups = asArray(document.groups)
-  const memberById = new Map()
-  for (const member of members) {
+  const selection = view?.selection
+  const selectionKind = typeof selection?.kind === 'string' ? selection.kind : undefined
+  const selectionId = finiteNumber(selection?.id)
+  const isSelected = (kind, id) =>
+    selectionKind === kind && selectionId !== undefined && selectionId === id
+
+  // 当前施工阶段：活动集 = 前 k 阶段并集；阶段不存在时回到"全部构件"并说明。
+  let stage = null
+  let stageProblem = null
+  let activeIds = null
+  const requestedStageId = view?.currentStageId
+  if (requestedStageId !== null && requestedStageId !== undefined) {
+    const active = activeMemberIdSet(document, requestedStageId)
+    if (active === null) {
+      stageProblem = `当前阶段 #${String(requestedStageId)} 不在当前文档中，已显示全部构件。`
+    } else {
+      activeIds = active.memberIds
+      const activeMembers = members.filter((member) => {
+        const id = finiteNumber(member?.id)
+        return id !== undefined && activeIds.has(id)
+      })
+      stage = {
+        id: active.stage.id,
+        index: active.stage.index,
+        name: active.stage.name,
+        activeCount: activeMembers.length,
+        totalCount: members.length,
+      }
+    }
+  }
+
+  const memberVisible = (member) => {
+    if (activeIds === null) return true
     const id = finiteNumber(member?.id)
-    if (id !== undefined) memberById.set(id, member)
+    return id !== undefined && activeIds.has(id)
   }
+  const visibleMembers = members.filter(memberVisible)
+  const frameMembers = visibleMembers.filter((member) => !isShellKind(member?.kind))
+  const shellMembers = visibleMembers.filter((member) => isShellKind(member?.kind))
 
-  const resolveGroup = typeof view?.resolveGroup === 'function' ? view.resolveGroup : undefined
-  const entries = []
-  const unresolved = []
-  const assigned = new Set()
+  // ── 结点 ────────────────────────────────────────────────────
+  const derivedNodes = deriveNodes(document).nodes
+  const visibleNodes =
+    activeIds === null
+      ? derivedNodes
+      : derivedNodes.filter((node) => node.memberIds.some((id) => activeIds.has(id)))
+  const nodeItems = visibleNodes.map((node) => ({
+    kind: 'node',
+    id: node.id,
+    label: `#${String(node.id)}`,
+    detail: toDisplayPoint(node.point),
+    badge: node.supportIds.length > 0 ? '支座' : undefined,
+    selected: isSelected('node', node.id),
+  }))
 
-  for (const group of groups) {
-    const groupId = finiteNumber(group?.id)
-    const kind = group?.kind
-    let resolvedIds
-    let problem
-
-    if (resolveGroup !== undefined) {
-      try {
-        resolvedIds = resolveGroup(group)
-      } catch (error) {
-        resolvedIds = undefined
-        problem = `宿主的分组解析器对「${String(group?.name ?? groupId)}」抛错：${
-          error instanceof Error ? error.message : String(error)
-        }`
-      }
-      if (resolvedIds !== undefined && !Array.isArray(resolvedIds)) {
-        resolvedIds = undefined
-        problem = '宿主的分组解析器没有返回 id 数组，无法列出成员。'
-      }
-    }
-
-    if (resolvedIds === undefined && problem === undefined) {
-      if (kind === 'storey') {
-        resolvedIds = inferStoreyMemberIds(group, members)
-        if (resolvedIds === undefined) {
-          problem = '楼层属性无效（缺少 elevation/height 或不是有限数值），无法列出成员。'
-        }
-      } else {
-        problem = `本 profile 未提供 ${String(kind)} 分组种类的解析器，无法列出成员。`
-      }
-    }
-
-    if (resolvedIds === undefined) {
-      unresolved.push({ group, problem: problem ?? '无法解析成员。' })
-      continue
-    }
-
-    const memberIds = []
-    const seen = new Set()
-    for (const rawId of resolvedIds) {
-      const id = finiteNumber(rawId)
-      if (id === undefined || seen.has(id) || !memberById.has(id)) continue
-      seen.add(id)
-      memberIds.push(id)
-      assigned.add(id)
-    }
-
-    entries.push({
-      group,
-      geometry: kind === 'storey' ? storeyGeometry(group) : undefined,
-      memberIds,
-      members: memberIds.map((id) => memberById.get(id)),
-    })
-  }
-
-  entries.sort(compareGroups)
-
-  const ungroupedIds = []
-  for (const member of members) {
+  // ── 构件 / 板墙 ─────────────────────────────────────────────
+  const memberItem = (member) => {
     const id = finiteNumber(member?.id)
-    if (id !== undefined && !assigned.has(id)) ungroupedIds.push(id)
+    const detailParts = []
+    const beta = betaText(member)
+    if (beta !== undefined) detailParts.push(`β ${beta}`)
+    const behavior = member?.behavior
+    if (behavior === 'load-only') detailParts.push('虚面（只导荷）')
+    return {
+      kind: 'member',
+      id: id ?? 0,
+      label: memberLabel(member),
+      detail: detailParts.length === 0 ? undefined : detailParts.join(' · '),
+      badge: memberBadge(document, member),
+      selected: id !== undefined && isSelected('member', id),
+    }
   }
+  const memberItems = frameMembers.map(memberItem)
+  const shellItems = shellMembers.map(memberItem)
 
-  const storeyCount = entries.filter((entry) => entry.group?.kind === 'storey').length
+  // ── 支座 ────────────────────────────────────────────────────
+  const supports = asArray(document.supports).filter((support) => {
+    if (activeIds === null) return true
+    const memberId = finiteNumber(support?.target?.member)
+    return memberId !== undefined && activeIds.has(memberId)
+  })
+  const supportItems = supports.map((support) => ({
+    kind: 'support',
+    id: finiteNumber(support?.id) ?? 0,
+    label: `#${String(finiteNumber(support?.id) ?? '?')} ${supportPresetText(support)}`,
+    detail: supportTargetText(support),
+    selected: false,
+  }))
+
+  // ── 约束（刚性楼板假定 + 两结点 Link） ───────────────────────
+  const rigidDiaphragm = document?.analysisConfig?.assumptions?.rigidDiaphragm === true
+  const links = asArray(document.links)
+  const constraintItems = [
+    ...(rigidDiaphragm
+      ? [
+          {
+            kind: 'info',
+            id: 0,
+            label: '刚性楼板假定',
+            detail: 'analysisConfig.assumptions.rigidDiaphragm = true',
+            selected: false,
+          },
+        ]
+      : []),
+    ...links.map((link) => ({
+      kind: 'info',
+      id: finiteNumber(link?.id) ?? 0,
+      label: `连接 #${String(finiteNumber(link?.id) ?? '?')}${textOf(link?.name) === undefined ? '' : ` · ${textOf(link?.name)}`}`,
+      detail: '两结点线性连接（Link）',
+      selected: false,
+    })),
+  ]
+
+  // ── 预应力 / 索 ─────────────────────────────────────────────
+  const prestressPatterns = asArray(document.patterns).filter(
+    (pattern) => pattern?.kind === 'prestress',
+  )
+  const prestressItems = prestressPatterns.map((pattern) => ({
+    kind: 'info',
+    id: finiteNumber(pattern?.id) ?? 0,
+    label: `样式 #${String(finiteNumber(pattern?.id) ?? '?')} · ${textOf(pattern?.name) ?? '未命名'}`,
+    detail: '预应力样式（当前内核没有索单元，按样式编辑荷载）',
+    selected: false,
+  }))
+
+  // ── 荷载：样式 → 工况 → 组合 ─────────────────────────────────
+  const patterns = asArray(document.patterns)
+  const loadCases = asArray(document.loadCases)
+  const loadCombinations = asArray(document.loadCombinations)
+  const namedItem = (kindLabel, entity) => ({
+    kind: 'info',
+    id: finiteNumber(entity?.id) ?? 0,
+    label: `${kindLabel} #${String(finiteNumber(entity?.id) ?? '?')} · ${textOf(entity?.name) ?? '未命名'}`,
+    selected: false,
+  })
+  const loadChildren = [
+    {
+      key: 'patterns',
+      label: '样式',
+      count: patterns.length,
+      items: patterns.map((pattern) =>
+        namedItem(labelFor(LOAD_CASE_KIND_LABELS, pattern?.kind), pattern),
+      ),
+      empty: '没有荷载样式。',
+    },
+    {
+      key: 'loadCases',
+      label: '工况',
+      count: loadCases.length,
+      items: loadCases.map((loadCase) => namedItem('工况', loadCase)),
+      empty: '没有荷载工况。',
+    },
+    {
+      key: 'loadCombinations',
+      label: '组合',
+      count: loadCombinations.length,
+      items: loadCombinations.map((combination) =>
+        namedItem(labelFor(LOAD_COMBINATION_KIND_LABELS, combination?.kind), combination),
+      ),
+      empty: '没有荷载组合。',
+    },
+  ]
+
+  // ── 施工阶段 ────────────────────────────────────────────────
+  const stages = readStages(document)
+  const stageItems = [
+    {
+      kind: 'stage-all',
+      id: 0,
+      label: '一次成型（全部构件）',
+      detail: stages.length === 0 ? '文档没有定义施工阶段' : `当前 ${members.length} 根构件都参与`,
+      selected: stage === null && stageProblem === null,
+    },
+    ...stages.map((entry) => ({
+      kind: 'stage',
+      id: entry.id ?? 0,
+      label: `阶段 ${entry.index + 1} · ${entry.name}`,
+      detail: `${entry.activates.length} 根新增构件`,
+      selectable: entry.id !== undefined,
+      selected: stage !== null && stage.id === entry.id,
+    })),
+  ]
+
+  const groups = [
+    {
+      key: 'nodes',
+      label: '结点',
+      count: nodeItems.length,
+      items: nodeItems,
+      empty: '文档里没有可显示的结点（构件缺少有效控制点）。',
+      selectable: true,
+    },
+    {
+      key: 'members',
+      label: '构件',
+      count: memberItems.length,
+      countLabel:
+        stage === null
+          ? undefined
+          : `${stage.activeCount} / ${stage.totalCount} 激活`,
+      items: memberItems,
+      empty:
+        stage === null ? '文档里没有杆系构件。' : '当前阶段没有活动的杆系构件。',
+      selectable: true,
+    },
+    {
+      key: 'slabs',
+      label: '板 / 墙',
+      count: shellItems.length,
+      items: shellItems,
+      empty: stage === null ? '文档里没有板或墙。' : '当前阶段没有活动的板或墙。',
+      selectable: true,
+    },
+    {
+      key: 'supports',
+      label: '支座',
+      count: supportItems.length,
+      items: supportItems,
+      empty: '文档里没有支座。',
+    },
+    {
+      key: 'constraints',
+      label: '约束',
+      count: constraintItems.length,
+      items: constraintItems,
+      empty: '没有刚性楼板假定，也没有两结点连接（按柔性楼板计算）。',
+    },
+    {
+      key: 'prestress',
+      label: '预应力 / 索',
+      count: prestressItems.length,
+      items: prestressItems,
+      empty: '当前文档没有预应力样式。',
+    },
+    {
+      key: 'loads',
+      label: '荷载',
+      count: patterns.length + loadCases.length + loadCombinations.length,
+      children: loadChildren,
+    },
+    {
+      key: 'stages',
+      label: '施工阶段',
+      count: stages.length,
+      items: stageItems,
+      empty: '文档没有定义施工阶段（按一次成型分析）。',
+    },
+  ]
+
   const summaryParts = [
     `共 ${members.length} 根构件`,
-    `${groups.length} 个分组（${storeyCount} 层）`,
-    `${ungroupedIds.length} 根未分组`,
+    `${derivedNodes.length} 个结点`,
+    `${asArray(document.supports).length} 个支座`,
   ]
-  if (unresolved.length > 0) summaryParts.push(`${unresolved.length} 个分组未解析`)
+  if (stages.length > 0) summaryParts.push(`${stages.length} 个施工阶段`)
+  if (stage !== null) {
+    summaryParts.push(`阶段 ${stage.index + 1} 活动 ${stage.activeCount} 根`)
+  }
 
   return {
     empty: false,
-    message: members.length === 0 && groups.length === 0 ? '文档里没有构件或分组。' : '',
+    message:
+      members.length === 0 && derivedNodes.length === 0 && asArray(document.supports).length === 0
+        ? '文档里没有构件、结点或支座。'
+        : '',
     summary: summaryParts.join(' · '),
-    entries,
-    unresolved,
-    ungrouped: ungroupedIds.map((id) => memberById.get(id)),
+    stage,
+    stageProblem,
+    groups,
+    // 供测试/诊断：分组种类（楼层/跨/…）只在文档里，树不再解释成员归属。
+    groupCount: asArray(document.groups).length,
+    groupKinds: [
+      ...new Set(asArray(document.groups).map((group) => labelFor(GROUP_KIND_LABELS, group?.kind))),
+    ],
   }
 }
 
-function renderMemberItem(member, view, selected) {
+// ── 渲染 ──────────────────────────────────────────────────────
+
+const ROW_STYLE =
+  'display:flex;align-items:center;gap:6px;min-height:24px;padding:3px 10px;' +
+  'font-size:12.5px;line-height:1.4;border-radius:0;color:#c3cfdb'
+const SELECTED_STYLE = ';background:#17384a;box-shadow:inset 2px 0 0 #4cc2ff;color:#eaf6ff'
+const BADGE_STYLE = 'margin-left:auto;color:#7d8b9a;font-size:11px;white-space:nowrap'
+const DETAIL_STYLE = 'color:#7d8b9a;font-size:11px;white-space:nowrap'
+
+function rowStyle(selected) {
+  return ROW_STYLE + (selected ? SELECTED_STYLE : '')
+}
+
+function renderBadge(badge) {
+  return badge === undefined ? null : h('span', { style: BADGE_STYLE }, badge)
+}
+
+function renderTreeItem(item, view) {
+  // 只有结点/构件行是可选的；支座、约束、荷载等行点不出属性（不假装可点）。
+  const selectable = item.kind === 'node' || item.kind === 'member'
+  const onClick =
+    selectable && typeof view?.onSelect === 'function'
+      ? () => {
+          if (item.kind === 'node') view.onSelect({ kind: 'node', id: item.id })
+          else view.onSelect({ kind: 'member', id: item.id })
+        }
+      : undefined
   return h(
     'li',
     {
-      class: `bio-model-tree-member${selected ? ' is-selected' : ''}`,
-      style:
-        'padding:3px 6px;border-radius:4px;cursor:pointer;background:' +
-        (selected ? '#1d4a63' : 'transparent') +
-        ';border:1px solid ' +
-        (selected ? '#4cc2ff' : 'transparent'),
-      dataset: { memberId: String(member?.id ?? '') },
-      onClick:
-        typeof view?.onSelect === 'function'
-          ? () => view.onSelect({ kind: 'member', id: member.id })
-          : undefined,
+      class: `bio-tree-item${item.selected ? ' is-selected' : ''}`,
+      style: rowStyle(item.selected) + ';padding-left:26px' + (onClick === undefined ? '' : ';cursor:pointer'),
+      dataset: { itemKind: item.kind, itemId: String(item.id) },
+      onClick,
     },
-    memberLabel(member),
+    item.label,
+    item.detail === undefined ? null : h('span', { style: DETAIL_STYLE }, item.detail),
+    renderBadge(item.badge),
   )
 }
 
-function renderGroupEntry(entry, view) {
-  const group = entry.group
-  const kindLabel = labelFor(GROUP_KIND_LABELS, group?.kind)
-  const id = finiteNumber(group?.id) ?? '?'
-  const headerText =
-    group?.kind === 'storey'
-      ? `${String(group?.name ?? '未命名楼层')} · ${kindLabel} #${id}`
-      : `${String(group?.name ?? '未命名分组')} · ${kindLabel} #${id}`
-
-  const detailParts = []
-  if (entry.geometry !== undefined) {
-    detailParts.push(`标高 ${toDisplayElevation(entry.geometry.elevation)}`)
-    detailParts.push(`层高 ${toDisplayElevation(entry.geometry.height)}`)
-  }
-  detailParts.push(`${entry.members.length} 根构件`)
-
-  const selectedId =
-    view?.selection?.kind === 'member' && Number.isFinite(view.selection.id)
-      ? view.selection.id
+function renderStageItem(item, view) {
+  const onClick =
+    typeof view?.onStageChange === 'function'
+      ? () => {
+          if (item.kind === 'stage-all') view.onStageChange(null)
+          else if (item.kind === 'stage' && item.selectable !== false) view.onStageChange(item.id)
+        }
       : undefined
-
   return h(
-    'section',
-    { class: 'bio-model-tree-group', dataset: { groupId: String(id) } },
-    h('h4', { style: SUBHEADING_STYLE }, headerText),
-    h('p', { style: NOTE_STYLE }, detailParts.join(' · ')),
-    entry.members.length === 0
-      ? h('p', { style: NOTE_STYLE }, '本层没有构件。')
-      : h(
-          'ul',
-          { style: LIST_STYLE },
-          ...entry.members.map((member) =>
-            renderMemberItem(member, view, selectedId !== undefined && member?.id === selectedId),
-          ),
-        ),
+    'li',
+    {
+      class: `bio-tree-stage${item.selected ? ' is-active' : ''}`,
+      style:
+        rowStyle(item.selected) +
+        ';padding-left:26px' +
+        (onClick === undefined ? '' : ';cursor:pointer'),
+      dataset: { itemKind: item.kind, itemId: String(item.id) },
+      onClick,
+    },
+    item.label,
+    item.detail === undefined ? null : h('span', { style: DETAIL_STYLE }, item.detail),
   )
 }
 
-function renderUnresolved(unresolved) {
+function renderGroupChildren(group, view) {
   return h(
-    'section',
-    { class: 'bio-model-tree-unresolved' },
-    h('h4', { style: SUBHEADING_STYLE }, `未解析的分组（${unresolved.length}）`),
-    h(
-      'ul',
-      { style: LIST_STYLE },
-      ...unresolved.map((item) =>
+    'div',
+    null,
+    ...group.children.map((child) => {
+      const items =
+        child.items.length === 0
+          ? [h('li', { style: NOTE_STYLE + ';padding-left:44px' }, child.empty)]
+          : child.items.map((item) =>
+              h(
+                'li',
+                {
+                  style: rowStyle(false) + ';padding-left:44px',
+                  class: 'bio-tree-item',
+                  dataset: { itemKind: item.kind, itemId: String(item.id) },
+                },
+                item.label,
+              ),
+            )
+      return h(
+        'div',
+        null,
         h(
-          'li',
-          { style: NOTE_STYLE },
-          `「${String(item.group?.name ?? '未命名分组')}」` +
-            `（${labelFor(GROUP_KIND_LABELS, item.group?.kind)} #${String(item.group?.id ?? '?')}）：` +
-            item.problem,
+          'div',
+          { style: NOTE_STYLE + ';padding:4px 10px 0 26px;color:#9fb0c0' },
+          `${child.label}（${child.count}）`,
         ),
-      ),
-    ),
+        h('ul', { style: LIST_STYLE }, ...items),
+      )
+    }),
   )
 }
 
-function renderUngrouped(model, view) {
-  const caveat =
-    model.unresolved.length === 0
-      ? ''
-      : `（另有 ${model.unresolved.length} 个分组未解析，其中的构件可能也在这里）`
-  return h(
-    'section',
-    { class: 'bio-model-tree-ungrouped' },
-    h('h4', { style: SUBHEADING_STYLE }, `未分组构件（${model.ungrouped.length}）${caveat}`),
-    h(
-      'ul',
-      { style: LIST_STYLE },
-      ...model.ungrouped.map((member) => {
-        const selected =
-          view?.selection?.kind === 'member' && view.selection.id === member?.id
-        return renderMemberItem(member, view, selected)
-      }),
-    ),
-  )
-}
-
-/**
- * 纯函数：视图状态 → 模型树 vnode。
- *
- * 不读全局 `document`、不发请求、不改状态；`onSelect` 只声明"点了要通知谁"。
- */
+/** 纯函数：视图状态 → 模型树 vnode。 */
 export function renderModelTree(view) {
   const model = buildModelTree(view)
   if (model.empty) {
     return h(
       'section',
       { class: 'bio-model-tree' },
-      h('h3', { style: HEADING_STYLE }, '模型树'),
+      h('h3', { style: HEADING_STYLE }, '模型'),
       h('p', { style: NOTE_STYLE }, model.message),
     )
   }
 
+  const collapsed = (key) => view?.ui?.isCollapsed?.(key) === true
+
   return h(
     'section',
     { class: 'bio-model-tree' },
-    h('h3', { style: HEADING_STYLE }, '模型树'),
+    h('h3', { style: HEADING_STYLE }, '模型'),
     h('p', { style: NOTE_STYLE }, model.summary),
-    ...(model.message === '' ? [] : [h('p', { style: NOTE_STYLE }, model.message)]),
-    ...model.entries.map((entry) => renderGroupEntry(entry, view)),
-    ...(model.unresolved.length === 0 ? [] : [renderUnresolved(model.unresolved)]),
-    ...(model.ungrouped.length === 0 ? [] : [renderUngrouped(model, view)]),
+    model.message === '' ? null : h('p', { style: NOTE_STYLE }, model.message),
+    model.stageProblem === null ? null : h('p', { style: NOTE_STYLE }, model.stageProblem),
+    model.stage === null
+      ? null
+      : h(
+          'div',
+          {
+            class: 'bio-tree-stage-banner',
+            style:
+              'margin:6px 10px;padding:5px 8px;border:1px solid #2a6a8c;border-radius:4px;' +
+              'background:#17384a;color:#bfe6ff;font-size:11.5px;display:flex;gap:8px;align-items:center',
+          },
+          `当前阶段：阶段 ${model.stage.index + 1} · ${model.stage.name}` +
+            `（${model.stage.activeCount} / ${model.stage.totalCount} 构件）`,
+          h(
+            'span',
+            {
+              style: 'margin-left:auto;cursor:pointer;text-decoration:underline dotted',
+              onClick: () => view?.onStageChange?.(null),
+              dataset: { action: 'show-all-stages' },
+            },
+            '显示全部',
+          ),
+        ),
+    ...model.groups.map((group) => {
+      const isCollapsed = collapsed(group.key)
+      return h(
+        'section',
+        { class: 'bio-tree-group', dataset: { groupKey: group.key } },
+        h(
+          'div',
+          {
+            class: 'bio-tree-group-header',
+            style: rowStyle(false) + ';cursor:pointer',
+            dataset: { groupHeader: group.key },
+            onClick: () => view?.ui?.toggleGroup?.(group.key),
+          },
+          h('span', { style: 'width:12px;color:#7d8b9a;font-size:10px' }, isCollapsed ? '▸' : '▾'),
+          group.label,
+          renderBadge(group.countLabel ?? String(group.count)),
+        ),
+        isCollapsed
+          ? null
+          : group.children !== undefined
+            ? renderGroupChildren(group, view)
+            : h(
+                'ul',
+                { style: LIST_STYLE },
+                group.items.length === 0
+                  ? [h('li', { style: NOTE_STYLE + ';padding-left:26px' }, group.empty)]
+                  : group.items.map((item) =>
+                      item.kind === 'stage' || item.kind === 'stage-all'
+                        ? renderStageItem(item, view)
+                        : renderTreeItem(item, view),
+                    ),
+              ),
+      )
+    }),
+    h(
+      'p',
+      { style: NOTE_STYLE },
+      model.groupCount === 0
+        ? '文档里没有分组（楼层/跨由特化插件解释，树不再按楼层分）。'
+        : `文档里另有 ${model.groupCount} 个分组（${model.groupKinds.join(' / ')}），` +
+            '成员归属由特化插件在查询时算，树只列实体本身。',
+    ),
   )
 }
 
-/**
- * 造一个绑定指定 store 的模型树面板（测试用；生产用下面绑单例的那个）。
- */
+/** 面板自己的折叠状态：只重画这一个面板，不广播给别的面板。 */
+function createModelTreeUi(repaint) {
+  const collapsed = new Set(DEFAULT_COLLAPSED)
+  return {
+    isCollapsed(key) {
+      return collapsed.has(key)
+    },
+    toggleGroup(key) {
+      if (typeof key !== 'string') return
+      if (collapsed.has(key)) collapsed.delete(key)
+      else collapsed.add(key)
+      repaint()
+    },
+  }
+}
+
+/** 造一个绑定指定 store 的模型树面板（测试用）。 */
 export function createModelTreePanel(store) {
   return createPanel({
-    id: 'struct-workbench-model-tree',
+    id: 'struct-workbench.model-tree',
     title: '模型树',
-    slot: 'main',
+    slot: 'left',
     order: 10,
     icon: '▤',
     store,
     render: renderModelTree,
+    createUi: createModelTreeUi,
   })
 }
 
-/** 客户端插件注册的模型树面板（主屏槽位）。 */
+/** 客户端插件注册的模型树面板（左栏槽位）。 */
 export const modelTreePanel = createModelTreePanel(defaultStore)

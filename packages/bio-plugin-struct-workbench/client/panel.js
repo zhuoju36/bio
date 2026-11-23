@@ -1,11 +1,31 @@
 /**
  * 面板挂载的共用机制。
  *
- * 面板描述符必须实现 `mount(container) => 卸载函数`（`bio-ui/src/types.ts`）。
- * 这里只做三件事：建一个 `bio-panel-pad` 容器、订阅 store、每次通知重新渲染。
+ * 面板描述符必须实现 `mount(container, context) => 卸载函数`（`bio-ui/src/types.ts`）。
+ * 这里做四件事：建一个挂载容器、订阅 store、每次通知重新渲染、
+ * 把面板**声明**的区域容器挂到自己的 DOM 里。
  *
  * 渲染函数仍然是纯函数（状态 → vnode）；`panel.js` 是唯一碰真实 DOM 的地方。
  * 这样 Node 测试可以用 DOM 替身覆盖挂载与事件，而不需要浏览器。
+ *
+ * ## 槽位与分组
+ *
+ * 外壳只按 `slot` 放面板、按 `group` 把标签聚簇；面板内部长什么样外壳不管。
+ * 本文件把 `slot` / `group` / `order` / `icon` / `regions` 原样带进描述符，
+ * 不在面板里另写一份布局约定。
+ *
+ * ## 区域（组合点）的时序
+ *
+ * 宿主面板在 `mount` 期间调 `context.region(name)` 拿到容器，把它 append 到
+ * 自己的 DOM；外壳负责把已注册的贡献挂进那个容器。**区域容器不参与重绘**：
+ * 每次状态变化只替换 `body` 的内容，区域容器留在原位——否则一次重绘就会把
+ * 别的插件挂进来的界面删掉。
+ *
+ * 数据变化时调 `context.setData()`：外壳会**卸载并重挂**该面板所有区域里的
+ * 贡献，把新的 `data` 送进 `RegionContribution.render`。因此写贡献的人
+ * **不要依赖跨 setData 存在的 DOM 状态**（输入框焦点、展开状态、滚动位置都会丢；
+ * 需要保活的状态放到插件自己的 store 里）。这条契约在 `bio-ui/src/types.ts`，
+ * 这里重复一遍是因为它最容易在"我加个输入框"时被忘掉。
  *
  * ## 渲染失败也要显示出来
  *
@@ -15,49 +35,138 @@
 
 import { renderDom } from './vdom.js'
 
+/** 把任意异常折成可显示的一行文本。 */
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
 /**
  * @param {{
  *   id: string,
  *   title: string,
- *   slot: 'main' | 'right',
- *   order: number,
- *   icon: string,
+ *   slot: 'left' | 'main' | 'right' | 'bottom' | 'ai',
+ *   order?: number,
+ *   icon?: string,
+ *   group?: string,
+ *   regions?: readonly string[],
+ *   padClass?: string,
  *   store: ReturnType<typeof import('./store.js').createWorkbenchStore>,
  *   render: (view: object) => object,
+ *   createUi?: (repaint: () => void) => object,
  * }} options
  */
 export function createPanel(options) {
-  const { id, title, slot, order, icon, store, render } = options
+  const { id, title, slot, group, order, icon, regions, padClass, store, render, createUi } =
+    options
 
+  if (typeof render !== 'function') {
+    throw new Error(`面板 ${String(id)} 缺少 render 函数：无法渲染任何内容。`)
+  }
+  const declaredRegions = Array.isArray(regions) ? [...regions] : undefined
+
+  /**
+   * `ui` 是**面板自己的界面状态**（展开/折叠、当前标签页），不是文档数据。
+   *
+   * 它由 `createUi(repaint)` 建一次，跨重绘保留；面板的渲染函数通过
+   * `view.ui` 读它、改它（改完调 `repaint`）。放在这里而不是 store 里，
+   * 是因为"用户切到了消息标签"不该让别的面板重画，也不该进任何持久化。
+   */
   return {
     id,
     title,
     slot,
-    order,
-    icon,
+    ...(order === undefined ? {} : { order }),
+    ...(icon === undefined ? {} : { icon }),
+    ...(group === undefined ? {} : { group }),
+    ...(declaredRegions === undefined ? {} : { regions: declaredRegions }),
     mount(container, context) {
       const ownerDocument = container.ownerDocument ?? globalThis.document
       const pad = ownerDocument.createElement('div')
-      pad.className = 'bio-panel-pad'
+      pad.className = padClass ?? 'bio-panel-pad'
       container.append(pad)
 
-      const viewOf = () => ({
-        ...store.state,
-        // 特化插件的 resolve() 由宿主桥接；没有时模型树自己按标高回退。
-        resolveGroup: store.groupMembersResolver,
-        // 选中是界面状态，不进文档；点击构件只通知 store。
-        onSelect: (selection) => store.select(selection),
-      })
+      // 重绘只替换 body；区域容器是它的兄弟节点，不参与替换。
+      const body = ownerDocument.createElement('div')
+      body.className = 'bio-panel-body'
+      pad.append(body)
 
-      const paint = () => {
-        try {
-          pad.replaceChildren(renderDom(render(viewOf()), ownerDocument))
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          pad.replaceChildren(ownerDocument.createTextNode(`面板渲染失败：${message}`))
+      let regionHost = null
+      if (declaredRegions !== undefined && declaredRegions.length > 0) {
+        regionHost = ownerDocument.createElement('div')
+        regionHost.className = 'bio-panel-regions'
+        pad.append(regionHost)
+        for (const name of declaredRegions) {
+          if (typeof context?.region !== 'function') {
+            // 旧外壳没有区域能力：显式说明组合点不可用，而不是静默少一块界面。
+            const note = ownerDocument.createElement('div')
+            note.className = 'bio-panel-region-error'
+            note.textContent =
+              `当前外壳不支持区域（context.region 缺失），面板声明的区域「${name}」不可用。`
+            regionHost.append(note)
+            console.warn(`[bio-workbench-client] 面板 ${id} 需要 region(${name})，但外壳没有提供`)
+            break
+          }
+          try {
+            regionHost.append(context.region(name))
+          } catch (error) {
+            const note = ownerDocument.createElement('div')
+            note.className = 'bio-panel-region-error'
+            note.textContent = `区域「${name}」挂载失败：${messageOf(error)}`
+            regionHost.append(note)
+            console.error(`[bio-workbench-client] 面板 ${id} 的区域 ${name} 挂载失败`, error)
+          }
         }
       }
 
+      /** 面板自己的界面状态；在 `paint` 定义之后创建，避免重绘回调踩到 TDZ。 */
+      let ui
+
+      const viewOf = () => ({
+        ...store.state,
+        // 特化插件的 resolve() 由宿主桥接；没有时模型树不再依赖分组解析。
+        resolveGroup: store.groupMembersResolver,
+        // 选中与当前施工阶段是界面状态，不进文档。
+        onSelect: (selection) => store.select(selection),
+        onStageChange: (stageId) => store.setCurrentStage(stageId),
+        ui,
+      })
+
+      let painting = false
+      let notifying = false
+
+      const paint = () => {
+        // 防止 store 订阅者（或区域贡献）在渲染期间再触发一次渲染。
+        // 外层这一次会用最新状态重画，内层直接跳过是安全的。
+        if (painting) return
+        painting = true
+
+        let view
+        try {
+          view = viewOf()
+          body.replaceChildren(renderDom(render(view), ownerDocument))
+        } catch (error) {
+          const message = messageOf(error)
+          body.replaceChildren(ownerDocument.createTextNode(`面板渲染失败：${message}`))
+        } finally {
+          painting = false
+        }
+
+        if (view !== undefined && regionHost !== null && typeof context?.setData === 'function') {
+          // 区域贡献只拿到一份快照，没有"更新"回调；重挂是唯一把新数据送进去的方式。
+          // 同步重挂期间贡献若改了 store，会再触发一次 paint；这里避免重入。
+          if (notifying) return
+          notifying = true
+          try {
+            context.setData(view)
+          } catch (error) {
+            console.error(`[bio-workbench-client] 面板 ${id} 的区域数据更新失败`, error)
+          } finally {
+            notifying = false
+          }
+        }
+      }
+
+      ui = typeof createUi === 'function' ? createUi(paint) : undefined
       const unsubscribe = store.subscribe(paint)
       paint()
       // 面板第一次画出来时闪一下标签页：用户在别的面板上也能看到数据到了。

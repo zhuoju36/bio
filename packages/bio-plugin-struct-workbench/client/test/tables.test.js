@@ -1,0 +1,398 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  TABLE_TABS,
+  buildIssueTable,
+  buildMemberTable,
+  buildMessageTable,
+  buildResultTable,
+  buildTables,
+  createTablesPanel,
+  issueTarget,
+  maxBendingMoment,
+  readEndForceTable,
+  summarizeMemberForces,
+} from '../tables.js'
+import { createWorkbenchStore, STRUCT_EVENTS } from '../store.js'
+import { collectElements, createStubDocument } from './dom-stub.js'
+import {
+  createFakeSource,
+  sampleDocument,
+  sampleDocumentWithStages,
+  sampleEndForces,
+  sampleEvents,
+  sampleIssues,
+  sampleMemberToElements,
+  sampleRun,
+  sampleRunWithEndForces,
+} from './fixtures.js'
+
+/** 构件表的固定视图（结果、映射、校验问题都给全）。 */
+function memberView(overrides = {}) {
+  return {
+    document: sampleDocument(),
+    run: sampleRunWithEndForces(),
+    stale: false,
+    memberToElements: sampleMemberToElements(),
+    documentIssues: sampleIssues(),
+    selection: null,
+    currentStageId: null,
+    ...overrides,
+  }
+}
+
+/** 取某一行的文本数组。 */
+function rowOf(table, id) {
+  const row = table.rows.find((item) => item.id === id)
+  assert.ok(row, `应有 id=${String(id)} 的行`)
+  return row.cells.map((cell) => cell.text)
+}
+
+test('构件表：编号/类型/截面/材料/β/L 来自文档，N/V_y/M_z 来自端力表', () => {
+  const table = buildMemberTable(memberView())
+  assert.deepEqual(
+    table.columns.map((column) => column.label),
+    ['编号', '类型', '截面', '材料', 'β', 'L / m', 'N / kN', 'V_y / kN', 'M_z / kN·m', '状态'],
+  )
+  assert.equal(table.rows.length, 4)
+  assert.deepEqual(rowOf(table, 1), [
+    '#1',
+    '柱',
+    '300×600',
+    'C30',
+    '0°',
+    '4 m',
+    '90 kN',
+    '17.9 kN',
+    '48.19 kN·m',
+    '提示 1',
+  ])
+  assert.deepEqual(rowOf(table, 3), [
+    '#3',
+    '梁',
+    '300×600',
+    'C30',
+    '0°',
+    '6 m',
+    '12.4 kN',
+    '15 kN',
+    '33.75 kN·m',
+    'OK',
+  ])
+})
+
+test('构件表：校验问题按 member- 前缀与 subject 归到构件（error 红/ warning 黄不混）', () => {
+  const table = buildMemberTable(memberView())
+  assert.equal(rowOf(table, 4)[9], '错误 1')
+  assert.equal(rowOf(table, 1)[9], '提示 1')
+  assert.equal(rowOf(table, 2)[9], 'OK')
+})
+
+test('构件表：没有校验收据时状态列显示 —，不谎报 OK', () => {
+  const table = buildMemberTable(memberView({ documentIssues: undefined }))
+  assert.equal(rowOf(table, 1)[9], '—')
+  assert.match(table.note, /数据源未提供校验问题/)
+})
+
+test('构件表：没有结果时内力列显示 —，并说明去求解', () => {
+  const table = buildMemberTable(memberView({ run: undefined, stale: false }))
+  assert.deepEqual(rowOf(table, 1).slice(6, 9), ['—', '—', '—'])
+  assert.match(table.note, /尚未求解/)
+})
+
+test('构件表：结果已过期时也不显示旧内力', () => {
+  const table = buildMemberTable(memberView({ stale: true }))
+  assert.deepEqual(rowOf(table, 1).slice(6, 9), ['—', '—', '—'])
+  assert.match(table.note, /尚未求解（或结果已过期）/)
+})
+
+test('构件表：没有"构件→单元"映射时不按 id 相等去猜，内力显示 —', () => {
+  const table = buildMemberTable(memberView({ memberToElements: undefined }))
+  assert.deepEqual(rowOf(table, 1).slice(6, 9), ['—', '—', '—'])
+  assert.match(table.note, /memberToElements/)
+})
+
+test('构件表：当前施工阶段只列活动构件（前 k 阶段并集）', () => {
+  const table = buildMemberTable(
+    memberView({ document: sampleDocumentWithStages(), currentStageId: 71 }),
+  )
+  assert.deepEqual(
+    table.rows.map((row) => row.id),
+    [1, 2, 3],
+  )
+})
+
+test('构件表：文档为空时给可操作空态，不是空白', () => {
+  const table = buildMemberTable({ document: sampleDocument({ members: [] }) })
+  assert.equal(table.rows.length, 0)
+  assert.match(table.empty.title, /文档里没有构件/)
+  assert.match(table.empty.hint, /创建构件/)
+})
+
+test('构件表：未打开文档时提示打开文档', () => {
+  const table = buildMemberTable({ document: null })
+  assert.match(table.empty.title, /尚未打开项目文档/)
+})
+
+test('构件表：点击行 → store.select(member)', () => {
+  const store = createWorkbenchStore()
+  const source = createFakeSource({
+    document: sampleDocument(),
+    run: sampleRunWithEndForces(),
+    documentIssues: sampleIssues(),
+    memberToElements: sampleMemberToElements(),
+  })
+  store.connect(source)
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+
+  const row = collectElements(
+    container,
+    (element) => element.dataset.rowKind === 'member' && element.dataset.rowId === '3',
+  )[0]
+  assert.ok(row, '构件 #3 的行应存在')
+  row.dispatch('click')
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 3 })
+  unmount()
+})
+
+test('结果表：每工况最大位移/位置/最大弯矩/位置/支座反力', () => {
+  const table = buildResultTable({
+    document: sampleDocument(),
+    run: sampleRunWithEndForces(),
+    stale: false,
+  })
+  assert.deepEqual(
+    table.columns.map((column) => column.label),
+    ['工况', '最大位移', '位置', '最大弯矩', '位置', '支座反力'],
+  )
+  assert.deepEqual(rowOf(table, '恒载'), [
+    '恒载',
+    '0.075 mm',
+    '结点 1',
+    '48.19 kN·m',
+    '单元 #101',
+    '90 kN',
+  ])
+  assert.deepEqual(rowOf(table, '风载'), [
+    '风载',
+    '2.1 mm',
+    '结点 1',
+    '48.19 kN·m',
+    '单元 #101',
+    '30 kN',
+  ])
+})
+
+test('结果表：没有结果时显示"尚未求解"，过期时不显示旧数字', () => {
+  const waiting = buildResultTable({ document: sampleDocument() })
+  assert.match(waiting.empty.title, /尚未求解/)
+  const expired = buildResultTable({
+    document: sampleDocument(),
+    run: sampleRunWithEndForces(),
+    stale: true,
+  })
+  assert.match(expired.empty.title, /结果已过期/)
+  assert.equal(expired.rows.length, 0)
+})
+
+test('结果表：没有端力表时最大弯矩是 —，并说明原因', () => {
+  const table = buildResultTable({ document: sampleDocument(), run: sampleRun(), stale: false })
+  assert.equal(rowOf(table, '恒载')[3], '—')
+  assert.match(table.note, /localEndForces/)
+})
+
+test('结果表：位移数组坏掉时该工况不给最大值（不猜）', () => {
+  const base = sampleRunWithEndForces()
+  const run = sampleRunWithEndForces({
+    result: { ...base.result, cases: { 恒载: { localEndForces: sampleEndForces() } } },
+  })
+  const table = buildResultTable({ document: sampleDocument(), run })
+  assert.deepEqual(rowOf(table, '恒载').slice(1, 2), ['—'])
+})
+
+test('校验问题表：code/severity/message/subject 映射；可关联对象给选择目标', () => {
+  const table = buildIssueTable({ document: sampleDocument(), documentIssues: sampleIssues() })
+  assert.equal(table.rows.length, 4)
+  assert.deepEqual(rowOf(table, 0), [
+    '错误',
+    'member-corners-missing',
+    '构件 4（beam）派生为 shell4 的角点缺失；请补 corners 或改 behavior。',
+    'member #4',
+  ])
+  assert.deepEqual(table.rows[0].selection, { kind: 'member', id: 4 })
+  assert.equal(table.rows[2].selection.kind, 'section')
+  assert.equal(table.rows[3].selection, undefined, '没有 subject 的问题不可选')
+  assert.match(table.note, /2 条错误、2 条警告/)
+})
+
+test('校验问题表：读不到清单时明确"无法读取"，不显示成"没有问题"', () => {
+  const table = buildIssueTable({ document: sampleDocument(), documentIssues: undefined })
+  assert.match(table.empty.title, /无法读取校验问题/)
+  assert.match(table.empty.hint, /没有清单不等于/)
+})
+
+test('校验问题表：没有问题时仍提醒"不等于可以分析"', () => {
+  const table = buildIssueTable({ document: sampleDocument(), documentIssues: [] })
+  assert.match(table.empty.title, /没有校验问题/)
+  assert.match(table.empty.hint, /不代表"可以分析"/)
+})
+
+test('issueTarget：按 code 前缀推断实体类型，前缀不认识就不猜', () => {
+  assert.deepEqual(issueTarget({ code: 'member-x', subject: 3 }), { kind: 'member', id: 3 })
+  assert.deepEqual(issueTarget({ code: 'section-x', subject: 4 }), { kind: 'section', id: 4 })
+  assert.deepEqual(issueTarget({ code: 'material-x', subject: 5 }), { kind: 'material', id: 5 })
+  assert.deepEqual(issueTarget({ code: 'group-x', subject: 6 }), { kind: 'group', id: 6 })
+  assert.equal(issueTarget({ code: 'load-member-missing', subject: 7 }), undefined)
+  assert.equal(issueTarget({ code: 'member-x', subject: Number.NaN }), undefined)
+})
+
+test('消息表：事件名/说明/时间倒序（新的在前）', () => {
+  const table = buildMessageTable({ events: sampleEvents() })
+  assert.equal(table.rows.length, 2)
+  assert.equal(rowOf(table, '1')[1], 'struct/result-changed')
+  assert.equal(rowOf(table, '1')[2], '结果已更新')
+  assert.equal(rowOf(table, '2')[1], 'struct/document-changed')
+  assert.equal(rowOf(table, '2')[2], '文档已变更（2 项失效）')
+  assert.match(rowOf(table, '2')[0], /^\d{2}:\d{2}:\d{2}$/)
+})
+
+test('消息表：空态说明事件来自 SSE，不是"没有消息"了事', () => {
+  const table = buildMessageTable({ events: [] })
+  assert.match(table.empty.title, /还没有收到结构事件/)
+  assert.match(table.empty.hint, /\/api\/struct\/events/)
+})
+
+test('消息：store 只保留最近 50 条事件，新事件在后', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  for (let index = 0; index < 60; index += 1) {
+    store.applyEvent(STRUCT_EVENTS.documentChanged, { invalidated: [`member:${index}`] })
+  }
+  assert.equal(store.state.events.length, 50)
+  assert.equal(store.state.events[49].invalidatedCount, 1)
+  assert.equal(store.state.lastEvent, STRUCT_EVENTS.documentChanged)
+})
+
+test('端力表：形状/offset 坏掉时不硬切（返回可显示的问题）', () => {
+  assert.equal(readEndForceTable(undefined), undefined)
+  assert.equal(readEndForceTable({ values: [1, 2] }), undefined)
+  const broken = readEndForceTable({
+    values: new Array(12).fill(0),
+    offsets: [0, 24],
+    elementIds: [1],
+  })
+  assert.match(broken.problem, /offsets 越界/)
+
+  const nonFinite = readEndForceTable({
+    values: [Number.NaN, ...new Array(11).fill(0)],
+    offsets: [0, 12],
+    elementIds: [1],
+  })
+  assert.match(nonFinite.problem, /非有限值/)
+})
+
+test('端力表：构件内力按单元两端取绝对值最大；非 frame3d 单元跳过', () => {
+  const table = readEndForceTable(sampleEndForces())
+  assert.equal(table.segments.length, 4)
+  const summary = summarizeMemberForces(
+    sampleEndForces(),
+    new Map([[1, [101]]]),
+    1,
+  )
+  assert.deepEqual(summary, { N: 90000, Vy: 17900, Mz: 48190 })
+
+  const shell = readEndForceTable({
+    values: new Array(24).fill(999),
+    offsets: [0, 24],
+    elementIds: [9],
+    bases: ['global'],
+    types: ['shell4'],
+  })
+  assert.equal(shell.segments[0].type, 'shell4')
+  const skipped = summarizeMemberForces(
+    {
+      values: new Array(24).fill(999),
+      offsets: [0, 24],
+      elementIds: [9],
+      bases: ['global'],
+      types: ['shell4'],
+    },
+    new Map([[1, [9]]]),
+    1,
+  )
+  assert.match(skipped.problem, /没有该构件的杆单元端力/)
+})
+
+test('最大弯矩：取 My/Mz 的绝对值最大，并给出单元号', () => {
+  const moment = maxBendingMoment(sampleEndForces())
+  assert.equal(moment.value, 48190)
+  assert.equal(moment.elementId, 101)
+  assert.equal(maxBendingMoment(undefined), undefined)
+})
+
+test('底栏面板：四个标签都在，切换标签后渲染对应表格', () => {
+  assert.deepEqual(
+    TABLE_TABS.map((tab) => tab.id),
+    ['members', 'results', 'issues', 'messages'],
+  )
+  const store = createWorkbenchStore()
+  const source = createFakeSource({
+    document: sampleDocument(),
+    run: sampleRunWithEndForces(),
+    documentIssues: sampleIssues(),
+    memberToElements: sampleMemberToElements(),
+  })
+  store.connect(source)
+  source.emit(STRUCT_EVENTS.documentChanged, { invalidated: ['member:1'] })
+
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+
+  assert.match(container.textContent, /构件表/)
+  assert.match(container.textContent, /结果表/)
+  assert.match(container.textContent, /校验问题 4/)
+  assert.match(container.textContent, /消息 1/)
+  assert.match(container.textContent, /#1/)
+  assert.match(container.textContent, /90 kN/)
+
+  const tabs = collectElements(container, (element) => element.dataset.tab !== undefined)
+  const tab = (id) => tabs.find((element) => element.dataset.tab === id)
+
+  tab('results').dispatch('click')
+  assert.match(container.textContent, /恒载/)
+  assert.match(container.textContent, /0\.075 mm/)
+  assert.match(container.textContent, /单元 #101/)
+
+  tab('issues').dispatch('click')
+  assert.match(container.textContent, /member-corners-missing/)
+  assert.match(container.textContent, /member #4/)
+
+  tab('messages').dispatch('click')
+  assert.match(container.textContent, /struct\/document-changed/)
+  assert.match(container.textContent, /文档已变更（1 项失效）/)
+
+  unmount()
+  assert.equal(container.childNodes.length, 0)
+})
+
+test('底栏面板：结果表无结果时渲染"尚未求解"空态', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+  const tabs = collectElements(container, (element) => element.dataset.tab !== undefined)
+  tabs.find((element) => element.dataset.tab === 'results').dispatch('click')
+  assert.match(container.textContent, /尚未求解/)
+  assert.doesNotMatch(container.textContent, /0 mm/)
+  unmount()
+})
+
+test('buildTables：未知标签回退到构件表（不白屏）', () => {
+  const view = memberView({ run: undefined })
+  assert.equal(buildTables(view, 'nope').columns[0].label, '编号')
+})

@@ -1,131 +1,287 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import {
-  buildModelTree,
-  lowestControlPointElevation,
-  renderModelTree,
-  storeyBandContains,
-} from '../model-tree.js'
-import { vnodeText } from './dom-stub.js'
-import { sampleDocument } from './fixtures.js'
+import { buildModelTree, createModelTreePanel, renderModelTree } from '../model-tree.js'
+import { createWorkbenchStore } from '../store.js'
+import { collectElements, createStubDocument, vnodeText } from './dom-stub.js'
+import { sampleDocument, sampleDocumentWithStages, sampleStages } from './fixtures.js'
 
-/** 取某层的构件 id。 */
-function idsOf(model, name) {
-  return model.entries.find((entry) => entry.group.name === name)?.memberIds ?? []
+/** 取某个分组。 */
+function groupOf(model, key) {
+  return model.groups.find((group) => group.key === key)
 }
 
-test('模型树：楼层按 order 排序（文档写入顺序相反也不影响）', () => {
+/** 取分组里的条目（标签）。 */
+function labelsOf(model, key) {
+  return (groupOf(model, key)?.items ?? []).map((item) => item.label)
+}
+
+/** 挂载模型树，返回容器与卸载函数。 */
+function mountTree(store) {
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const unmount = createModelTreePanel(store).mount(container, {
+    workspaceId: null,
+    flash() {},
+  })
+  return { container, unmount }
+}
+
+/** 按 dataset 找元素。 */
+function findElement(node, datasetKey, datasetValue) {
+  return collectElements(node, (element) => element.dataset[datasetKey] === datasetValue)[0]
+}
+
+function click(element) {
+  assert.ok(element, '要点击的元素应存在')
+  element.dispatch('click')
+}
+
+test('模型树：八个分组按设计稿顺序出现，都带计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
   assert.deepEqual(
-    model.entries.map((entry) => entry.group.name),
-    ['1层', '2层'],
+    model.groups.map((group) => group.key),
+    ['nodes', 'members', 'slabs', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+  )
+  assert.deepEqual(
+    model.groups.map((group) => group.label),
+    ['结点', '构件', '板 / 墙', '支座', '约束', '预应力 / 索', '荷载', '施工阶段'],
+  )
+  for (const group of model.groups) {
+    assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
+  }
+})
+
+test('模型树：结点由构件控制点按容差合并派生（6 个唯一结点）', () => {
+  const model = buildModelTree({ document: sampleDocument() })
+  const nodes = groupOf(model, 'nodes')
+  assert.equal(nodes.count, 6)
+  // 结点 id 只是本次视图顺序号，不是文档身份。
+  assert.deepEqual(
+    nodes.items.map((item) => item.detail),
+    ['(0, 0, 0)', '(0, 0, 4)', '(6, 0, 0)', '(6, 0, 4)', '(0, 0, 9)', '(6, 0, 9)'],
   )
 })
 
-test('模型树：同一 order 时按 elevation 排序；没有 order 时也按 elevation', () => {
+test('模型树：构件与板墙分开；构件带截面徽标', () => {
+  const model = buildModelTree({ document: sampleDocument() })
+  const members = groupOf(model, 'members')
+  assert.equal(members.count, 4, '梁/柱都在"构件"组')
+  assert.equal(groupOf(model, 'slabs').count, 0)
+  assert.deepEqual(labelsOf(model, 'members'), [
+    '柱 #1 · C1',
+    '柱 #2 · C2',
+    '梁 #3 · B1',
+    '梁 #4 · B2 悬空',
+  ])
+  assert.equal(members.items[0].badge, '300×600')
+})
+
+test('模型树：板 / 墙进独立分组', () => {
   const document = sampleDocument({
-    groups: [
-      { id: 31, kind: 'storey', name: '3层', attributes: { elevation: 8, height: 3 } },
-      { id: 32, kind: 'storey', name: '2层', attributes: { elevation: 4, height: 4 } },
-      { id: 33, kind: 'storey', name: '1层', attributes: { elevation: 0, height: 4 } },
+    members: [
+      {
+        id: 9,
+        kind: 'slab',
+        name: '楼板',
+        points: [
+          [0, 0, 0],
+          [4, 0, 4],
+        ],
+        corners: [
+          [0, 0, 0],
+          [4, 0, 0],
+          [4, 0, 4],
+          [0, 0, 4],
+        ],
+      },
     ],
   })
   const model = buildModelTree({ document })
-  assert.deepEqual(
-    model.entries.map((entry) => entry.group.name),
-    ['1层', '2层', '3层'],
-  )
+  assert.equal(groupOf(model, 'members').count, 0)
+  assert.equal(groupOf(model, 'slabs').count, 1)
+  assert.match(labelsOf(model, 'slabs')[0], /板 #9/)
 })
 
-test('模型树：构件按最低控制点标高归层——柱归柱底那层，楼面梁归上一层', () => {
+test('模型树：荷载组按"样式 → 工况 → 组合"三层计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
-  assert.deepEqual(idsOf(model, '1层'), [1, 2], '两根柱的柱底在 0 m')
-  assert.deepEqual(idsOf(model, '2层'), [3], 'z=4 m 的梁属于 [4, 7.6) 的 2 层')
-})
-
-test('模型树：不属于任何楼层带的构件单独列入"未分组构件"', () => {
-  const model = buildModelTree({ document: sampleDocument() })
+  const loads = groupOf(model, 'loads')
+  assert.equal(loads.count, 2 + 3 + 2)
   assert.deepEqual(
-    model.ungrouped.map((member) => member.id),
-    [4],
-    'z=9 m 的构件不在 1 层或 2 层的带内，不能被强行塞进顶层',
-  )
-  const text = vnodeText(renderModelTree({ document: sampleDocument() }))
-  assert.match(text, /未分组构件（1）/)
-  assert.match(text, /B2 悬空/)
-})
-
-test('模型树：空文档不崩，显示明确的"没有构件或分组"', () => {
-  const document = { members: [], groups: [], sections: [], materials: [] }
-  assert.doesNotThrow(() => renderModelTree({ document }))
-  const text = vnodeText(renderModelTree({ document }))
-  assert.match(text, /模型树/)
-  assert.match(text, /文档里没有构件或分组/)
-})
-
-test('模型树：从未打开文档时显示等待提示，不崩', () => {
-  const text = vnodeText(renderModelTree({ document: null, documentError: null }))
-  assert.match(text, /尚未打开项目文档/)
-})
-
-test('模型树：宿主提供的解析器优先于按标高回退', () => {
-  const model = buildModelTree({
-    document: sampleDocument(),
-    resolveGroup: (group) => (group.id === 30 ? [4] : []),
-  })
-  assert.deepEqual(idsOf(model, '2层'), [4], '宿主说 B2 属于 2 层，就按宿主的来')
-  assert.deepEqual(idsOf(model, '1层'), [])
-  assert.deepEqual(model.ungrouped.map((member) => member.id), [1, 2, 3])
-})
-
-test('模型树：解析器抛错时该分组列为未解析，其余分组照常显示', () => {
-  const model = buildModelTree({
-    document: sampleDocument(),
-    resolveGroup: (group) => {
-      if (group.id === 30) throw new Error('解析器坏了')
-      return [1, 2]
-    },
-  })
-  assert.equal(model.entries.length, 1)
-  assert.equal(model.entries[0].group.name, '1层')
-  assert.equal(model.unresolved.length, 1)
-  assert.match(model.unresolved[0].problem, /解析器坏了/)
-})
-
-test('模型树：楼层属性缺失/非法时如实报未解析，不抛 TypeError', () => {
-  const document = sampleDocument({
-    groups: [
-      { id: 30, kind: 'storey', name: '坏层', order: 1, attributes: { elevation: 'x', height: 4 } },
+    loads.children.map((child) => [child.key, child.label, child.count]),
+    [
+      ['patterns', '样式', 2],
+      ['loadCases', '工况', 3],
+      ['loadCombinations', '组合', 2],
     ],
+  )
+})
+
+test('模型树：施工阶段列出"阶段 N · 名称"，并给出一次成型入口', () => {
+  const model = buildModelTree({ document: sampleDocumentWithStages() })
+  const stages = groupOf(model, 'stages')
+  assert.equal(stages.count, 3)
+  assert.deepEqual(
+    stages.items.map((item) => item.label),
+    ['一次成型（全部构件）', '阶段 1 · 柱施工', '阶段 2 · 梁施工', '阶段 3 · 悬空梁安装'],
+  )
+})
+
+test('模型树：当前阶段的活动集是前 k 阶段并集，不是本阶段增量', () => {
+  const document = sampleDocumentWithStages()
+  const stage2 = buildModelTree({ document, currentStageId: 71 })
+  assert.deepEqual(
+    groupOf(stage2, 'members').items.map((item) => item.id),
+    [1, 2, 3],
+    '阶段 2 应包含阶段 1 已激活的两根柱',
+  )
+  assert.equal(stage2.stage.activeCount, 3)
+  assert.equal(stage2.stage.totalCount, 4)
+  assert.equal(groupOf(stage2, 'members').countLabel, '3 / 4 激活')
+
+  const stage3 = buildModelTree({ document, currentStageId: 72 })
+  assert.deepEqual(
+    groupOf(stage3, 'members').items.map((item) => item.id),
+    [1, 2, 3, 4],
+  )
+  assert.equal(stage3.stage.activeCount, 4)
+})
+
+test('模型树：阶段切换后结点也只显示活动构件上的结点', () => {
+  const document = sampleDocumentWithStages()
+  const stage1 = buildModelTree({ document, currentStageId: 70 })
+  assert.equal(groupOf(stage1, 'nodes').count, 4, '两根柱的 4 个端点')
+  const stage3 = buildModelTree({ document, currentStageId: 72 })
+  assert.equal(groupOf(stage3, 'nodes').count, 6)
+})
+
+test('模型树：当前阶段 id 不在文档中时如实说明并显示全部构件', () => {
+  const model = buildModelTree({ document: sampleDocument(), currentStageId: 999 })
+  assert.match(model.stageProblem, /阶段 #999 不在当前文档中/)
+  assert.equal(model.stage, null)
+  assert.equal(groupOf(model, 'members').count, 4)
+})
+
+test('模型树：选中的构件/结点带 selected 标记', () => {
+  const model = buildModelTree({
+    document: sampleDocument(),
+    selection: { kind: 'member', id: 3 },
   })
-  const model = buildModelTree({ document })
-  assert.equal(model.unresolved.length, 1)
-  assert.match(model.unresolved[0].problem, /楼层属性无效/)
+  const selected = groupOf(model, 'members').items.filter((item) => item.selected)
+  assert.deepEqual(
+    selected.map((item) => item.id),
+    [3],
+  )
+
+  const nodeModel = buildModelTree({
+    document: sampleDocument(),
+    selection: { kind: 'node', id: 2 },
+  })
+  assert.equal(groupOf(nodeModel, 'nodes').items.filter((item) => item.selected).length, 1)
+})
+
+test('模型树：空文档 / 未打开文档不崩，提示可操作', () => {
+  const empty = buildModelTree({
+    document: { members: [], groups: [], sections: [], materials: [], supports: [] },
+  })
+  assert.equal(empty.empty, false)
+  assert.match(empty.message, /文档里没有构件、结点或支座/)
+  assert.match(vnodeText(renderModelTree({ document: emptyDoc() })), /模型/)
+
+  const waiting = vnodeText(renderModelTree({ document: null, documentError: null }))
+  assert.match(waiting, /尚未打开项目文档/)
+})
+
+test('模型树：畸形实体不抛异常（缺 points、NaN id、unknown kind）', () => {
+  const document = {
+    members: [
+      null,
+      { id: Number.NaN, kind: 'beam', points: null },
+      { id: 2, kind: '外星构件', points: [[0, 0, Number.NaN]] },
+      { id: 3, kind: 'column', points: [] },
+    ],
+    supports: [null, { id: Number.NaN, target: null }],
+    links: [null],
+    patterns: [null],
+    loadCases: [null],
+    loadCombinations: [null],
+    groups: [null],
+    analysisConfig: null,
+  }
+  assert.doesNotThrow(() => buildModelTree({ document }))
   const text = vnodeText(renderModelTree({ document }))
-  assert.match(text, /未解析的分组（1）/)
+  assert.match(text, /外星构件/)
+  assert.doesNotMatch(text, /NaN|undefined/)
 })
 
-test('模型树：不认识的分组种类不猜成员，列为未解析', () => {
-  const document = sampleDocument({
-    groups: [{ id: 40, kind: 'span', name: '第一跨', attributes: {} }],
-  })
-  const model = buildModelTree({ document })
-  assert.equal(model.unresolved.length, 1)
-  assert.match(model.unresolved[0].problem, /未提供 span 分组种类的解析器/)
+test('面板：点击构件行 → store.select(member)；点结点 → store.select(node)', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const { container, unmount } = mountTree(store)
+
+  click(findElement(container, 'itemKind', 'member'))
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
+
+  click(findElement(container, 'itemKind', 'node'))
+  assert.deepEqual(store.state.selection, { kind: 'node', id: 1 })
+  unmount()
 })
 
-test('模型树：楼层带的边界（半开区间、零高度层）与特化规则一致', () => {
-  assert.equal(storeyBandContains(0, 4, 0), true)
-  assert.equal(storeyBandContains(0, 4, 3.998), true)
-  assert.equal(storeyBandContains(0, 4, 4), false, '楼面标高归上一层，两层不能重叠')
-  assert.equal(storeyBandContains(0, 0, 0), true, '零高度层按 ±1 mm 标高带吸附')
-  assert.equal(storeyBandContains(0, 0, 0.002), false)
-  assert.equal(storeyBandContains(Number.NaN, 4, 0), false)
+test('面板：分组可折叠（▸/▾），折叠后内容收起、计数仍在', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const { container, unmount } = mountTree(store)
+
+  // 构件组默认展开
+  assert.match(container.textContent, /柱 #1/)
+  const header = findElement(container, 'groupHeader', 'members')
+  click(header)
+  assert.doesNotMatch(container.textContent, /柱 #1/, '折叠后不再列出构件')
+  assert.match(container.textContent, /构件/, '分组标题与计数始终可见')
+
+  click(findElement(container, 'groupHeader', 'members'))
+  assert.match(container.textContent, /柱 #1/, '再点一次展开')
+  unmount()
 })
 
-test('模型树：没有有限 z 坐标的构件不参与归层、也不崩', () => {
-  assert.equal(lowestControlPointElevation({ points: [] }), undefined)
-  assert.equal(lowestControlPointElevation({ points: [[0, 0, Number.NaN]] }), undefined)
-  assert.equal(lowestControlPointElevation({ points: null }), undefined)
+test('面板：施工阶段默认折叠；展开后点阶段切换当前阶段，再点"显示全部"清除', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocumentWithStages())
+  const { container, unmount } = mountTree(store)
+
+  assert.doesNotMatch(container.textContent, /柱施工/, '施工阶段默认折叠')
+  click(findElement(container, 'groupHeader', 'stages'))
+  assert.match(container.textContent, /阶段 1 · 柱施工/)
+
+  click(findElement(container, 'itemKind', 'stage'))
+  assert.equal(store.state.currentStageId, 70)
+  assert.match(container.textContent, /当前阶段：阶段 1 · 柱施工/)
+  assert.match(container.textContent, /2 \/ 4 构件/)
+  assert.doesNotMatch(container.textContent, /B1/, '阶段 1 只有两根柱')
+
+  click(findElement(container, 'action', 'show-all-stages'))
+  assert.equal(store.state.currentStageId, null)
+  assert.match(container.textContent, /B1/)
+  unmount()
 })
+
+test('面板：文档变更后阶段 id 失效会自动回到一次成型（不空筛选）', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocumentWithStages())
+  store.setCurrentStage(71)
+  store.setDocument(sampleDocument())
+  assert.equal(store.state.currentStageId, null, '新文档没有阶段 71，不能继续过滤')
+})
+
+function emptyDoc() {
+  return {
+    members: [],
+    groups: [],
+    sections: [],
+    materials: [],
+    supports: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+  }
+}
