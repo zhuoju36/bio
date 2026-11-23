@@ -320,15 +320,15 @@ test('生成楼板 + 恒载：同时建静力工况（1.0 × 样式）与基本�
   const loadCase = document.loadCases[0]
   assert.ok(loadCase, '有荷载样式却没有工况：求解器会没有可解的工况')
   assert.equal(loadCase.name, '恒载')
-  assert.deepEqual(loadCase.patterns, [{ patternId: pattern.id, factor: 1 }])
-  assert.equal(loadCase.timeSeries, undefined)
+  assert.deepEqual(loadCase.loads, [{ pattern: pattern.name, factor: 1 }])
+  assert.equal(loadCase.type, 'linear-static')
 
   assert.equal(document.loadCombinations.length, 1)
   const combination = document.loadCombinations[0]
   assert.ok(combination)
   assert.equal(combination.name, '基本组合')
-  assert.equal(combination.kind, 'fundamental')
-  assert.deepEqual(combination.factors, [{ caseId: loadCase.id, factor: 1 }])
+  assert.equal(combination.kind, 'linear-add')
+  assert.deepEqual(combination.factors, { 恒载: 1 })
 
   assert.deepEqual(report.created, {
     materials: ['C30'],
@@ -403,21 +403,23 @@ test('自定义工况名 / 组合名：按给定名字建，连续生成仍复�
 test('已有同名工况但没引用本次样式：追加 1.0 引用并写 note，不覆盖原有引用', () => {
   const store = emptyStore()
   // 用户先手建了一个同名工况，引用的是另一组样式（空荷载的样式足够表达"引用关系"）。
-  const other = store.addPattern({ name: '别的恒载', kind: 'dead', loads: [] })
-  const caseId = store.addCase({ name: '恒载', patterns: [{ patternId: other, factor: 1 }] })
-  assert.ok(caseId > 0)
+  store.addPattern({ name: '别的恒载', kind: 'dead', loads: [] })
+  store.addCase({
+    name: '恒载',
+    type: 'linear-static',
+    loads: [{ pattern: '别的恒载', factor: 1 }],
+    spec: { type: 'linear-static' },
+  })
 
   const report = generateFrame(store, baseOptions())
   const document = store.snapshot()
   assert.equal(document.loadCases.length, 1, '同名工况必须复用，不能建第二条')
   const loadCase = document.loadCases[0]
   assert.ok(loadCase)
-  assert.equal(loadCase.id, caseId)
-  assert.equal(loadCase.patterns.length, 2)
-  assert.deepEqual(loadCase.patterns[0], { patternId: other, factor: 1 })
-  const pattern = document.patterns.find((candidate) => candidate.name === '恒载')
-  assert.ok(pattern)
-  assert.deepEqual(loadCase.patterns[1], { patternId: pattern.id, factor: 1 })
+  assert.equal(loadCase.name, '恒载')
+  assert.equal(loadCase.loads?.length, 2)
+  assert.deepEqual(loadCase.loads?.[0], { pattern: '别的恒载', factor: 1 })
+  assert.deepEqual(loadCase.loads?.[1], { pattern: '恒载', factor: 1 })
   assert.deepEqual(report.created.cases, [], '复用的工况不算新建')
   assert.ok(
     report.notes.some((note) => note.includes('没有引用荷载样式')),
@@ -428,15 +430,21 @@ test('已有同名工况但没引用本次样式：追加 1.0 引用并写 note�
 test('已有同名组合但不含本次工况：复用组合、不修改它，并写 note 提示确认', () => {
   const store = emptyStore()
   // 模拟"用户已有自己的基本组合"：一条恒载样式 + 工况，另一条活载工况进了组合。
-  const patternId = store.addPattern({ name: '恒载', kind: 'dead', loads: [] })
-  const caseId = store.addCase({ name: '恒载', patterns: [{ patternId, factor: 1 }] })
-  const otherPattern = store.addPattern({ name: '活载', kind: 'live', loads: [] })
-  const otherCase = store.addCase({ name: '活载', patterns: [{ patternId: otherPattern, factor: 1 }] })
-  store.addCombination({
-    name: '基本组合',
-    kind: 'fundamental',
-    factors: [{ caseId: otherCase, factor: 1 }],
+  store.addPattern({ name: '恒载', kind: 'dead', loads: [] })
+  store.addCase({
+    name: '恒载',
+    type: 'linear-static',
+    loads: [{ pattern: '恒载', factor: 1 }],
+    spec: { type: 'linear-static' },
   })
+  store.addPattern({ name: '活载', kind: 'live', loads: [] })
+  store.addCase({
+    name: '活载',
+    type: 'linear-static',
+    loads: [{ pattern: '活载', factor: 1 }],
+    spec: { type: 'linear-static' },
+  })
+  store.addCombination({ name: '基本组合', kind: 'linear-add', factors: { 活载: 1 } })
 
   const report = generateFrame(store, baseOptions())
   const document = store.snapshot()
@@ -445,7 +453,7 @@ test('已有同名组合但不含本次工况：复用组合、不修改它，�
   assert.ok(combination)
   assert.deepEqual(
     combination.factors,
-    [{ caseId: otherCase, factor: 1 }],
+    { 活载: 1 },
     '组合是规范权重：生成器不能擅自把本次工况加进去',
   )
   assert.deepEqual(report.created.combinations, [])
@@ -456,8 +464,8 @@ test('已有同名组合但不含本次工况：复用组合、不修改它，�
   // 工况自己被复用，并且已经引用了本次样式（seed 里已有该引用，不重复追加）。
   const loadCase = document.loadCases.find((candidate) => candidate.name === '恒载')
   assert.ok(loadCase)
-  assert.equal(loadCase.id, caseId)
-  assert.equal(loadCase.patterns.length, 1)
+  assert.equal(loadCase.name, '恒载')
+  assert.equal(loadCase.loads?.length, 1)
 })
 
 

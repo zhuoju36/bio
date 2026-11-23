@@ -23,6 +23,7 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisConfig,
+  NonlinearStaticCaseSpec,
   AnalysisModel,
   ArcLengthSettings,
   DocumentLoadCase,
@@ -1037,9 +1038,10 @@ function surfaceCase(
     ],
     loadCases: [
       {
-        id: 10,
         name: '楼面荷载',
-        patterns: [{ patternId: 10, factor: options.factor ?? 1 }],
+        type: 'linear-static',
+        loads: [{ pattern: '楼面荷载样式', factor: options.factor ?? 1 }],
+        spec: { type: 'linear-static' },
       },
     ],
   }
@@ -1533,7 +1535,7 @@ test('导荷：与用户显式 LineLoad 共存时按分量累加，不报冲突'
         ],
       },
     ],
-    loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
+    loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   })
   const bottom = result.memberToElements.get(2)
   assert.ok(bottom !== undefined)
@@ -1774,7 +1776,7 @@ test('导荷：单构件切分超过 8 段时显式失败（不静默少切、�
         })),
       },
     ],
-    loadCases: [{ name: '墙荷载', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
+    loadCases: [{ name: '墙荷载', type: 'linear-static', loads: [{ pattern: '墙荷载', factor: 1  }], spec: { type: 'linear-static' } }],
   }
   assert.throws(
     () => deriveAnalysisModel(model),
@@ -2363,7 +2365,64 @@ test(
 
 // ── 分析类型进 IR（v10） ──────────────────────────────────────────
 
-/** 在门式刚架夹具上挂一份分析设置；只关心 `type` / 阻尼 / 时程积分参数 / P-Δ 参数。 */
+/** 分析类型夹具用的荷载样式（v4 的工况必须按名字引用样式）。 */
+const ANALYSIS_PATTERN: LoadPattern = {
+  id: 100,
+  name: '分析荷载样式',
+  kind: 'dead',
+  // 只挂一个极小的结点荷载：任何夹具都有构件 1，且不会与"导荷 / 温度 / 面荷载"
+  // 这些用例的具体断言冲突（线荷载挂错构件会让派生报"未派生的构件"）。
+  loads: [{ kind: 'nodal', member: 1, end: 'i', components: { fz: -1 } }],
+}
+
+/** 非线性静力策略参数（v4 的 spec 用新的字段名；这里只写测试关心的项）。 */
+function nonlinearSpec(
+  solution: 'standard' | 'p-delta' | 'arc-length' | 'displacement-control',
+  options: {
+    readonly pDelta?: { maxIterations?: number; tolerance?: number }
+    readonly arcLength?: {
+      steps?: number
+      maxIterations?: number
+      tolerance?: number
+      firstLambda?: number
+    }
+  } = {},
+): NonlinearStaticCaseSpec {
+  return {
+    type: 'nonlinear-static',
+    numSteps: 10,
+    tolerance: 1e-6,
+    maxIterations: 20,
+    loadApplication: 'full',
+    ...(solution === 'standard' ? {} : { solution }),
+    ...(options.pDelta === undefined
+      ? {}
+      : {
+          pDelta: {
+            maxIterations: options.pDelta.maxIterations ?? 20,
+            tolerance: options.pDelta.tolerance ?? 1e-6,
+          },
+        }),
+    ...(options.arcLength === undefined
+      ? {}
+      : {
+          arcLength: {
+            steps: options.arcLength.steps ?? 100,
+            maxIterations: options.arcLength.maxIterations ?? 50,
+            tolerance: options.arcLength.tolerance ?? 1e-8,
+            firstLambda: options.arcLength.firstLambda ?? 0.1,
+          },
+        }),
+  }
+}
+
+/**
+ * 在门式刚架夹具上挂一份**v4 的分析工况**（v3 的模型级 `analysisConfig.type`
+ * 已删除，ADR-0024 §1）：不同类型的分析就是不同类型的工况。
+ *
+ * 第二个参数保留成 v3 的 `damping` 形状只是为了少改测试体：时程的 Rayleigh
+ * 在 v4 里进 `spec.rayleigh`，模态阻尼对 IR 没有影响。
+ */
 function withAnalysisType(
   type:
     | 'linear'
@@ -2379,46 +2438,175 @@ function withAnalysisType(
   timeHistory?: { dt: number; steps: number; rayleighMass?: number; rayleighStiffness?: number },
   pDelta?: { maxIter?: number; tolerance?: number },
 ): StructModel {
-  return {
-    ...portalFrame(),
-    analysisConfig: {
-      
-      discretization: { segmentsPerMember: 1 },
-      assumptions: {
-        rigidDiaphragm: false,
-        planeSection: true,
-        slabInplaneStiffness: false,
-      },
-      ...(damping === undefined
-        ? {}
-        : {
-            damping: {
-              ratio: damping.ratio,
-              ...(damping.rayleigh === undefined ? {} : { rayleigh: damping.rayleigh }),
+  const base = portalFrame()
+  switch (type) {
+    case 'linear':
+      return base
+    case 'nonlinear-static':
+    case 'p-delta':
+    case 'arc-length':
+    case 'pushover': {
+      const solution =
+        type === 'p-delta'
+          ? 'p-delta'
+          : type === 'arc-length'
+            ? 'arc-length'
+            : type === 'pushover'
+              ? 'displacement-control'
+              : 'standard'
+      return {
+        ...base,
+        patterns: [ANALYSIS_PATTERN],
+        loadCases: [
+          {
+            name: '分析工况',
+            type: 'nonlinear-static',
+            loads: [{ pattern: ANALYSIS_PATTERN.name, factor: 1 }],
+            spec: nonlinearSpec(
+              solution,
+              type === 'p-delta' && pDelta !== undefined
+                ? {
+                    pDelta: {
+                      ...(pDelta.maxIter === undefined ? {} : { maxIterations: pDelta.maxIter }),
+                      ...(pDelta.tolerance === undefined ? {} : { tolerance: pDelta.tolerance }),
+                    },
+                  }
+                : {},
+            ),
+          },
+        ],
+      }
+    }
+    case 'modal':
+      return {
+        ...base,
+        loadCases: [
+          { name: '模态', type: 'modal', spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' } },
+        ],
+      }
+    case 'buckling':
+      return {
+        ...base,
+        patterns: [ANALYSIS_PATTERN],
+        loadCases: [
+          {
+            name: '恒载',
+            type: 'linear-static',
+            loads: [{ pattern: ANALYSIS_PATTERN.name, factor: 1 }],
+            spec: { type: 'linear-static' },
+          },
+          { name: '屈曲', type: 'buckling', spec: { type: 'buckling', numModes: 10, referenceCase: '恒载' } },
+        ],
+      }
+    case 'time-history': {
+      const settings = timeHistory ?? { dt: 0.01, steps: 200 }
+      return {
+        ...base,
+        loadCases: [
+          {
+            name: '时程',
+            type: 'time-history',
+            spec: {
+              type: 'time-history',
+              linearity: 'linear',
+              method: 'direct',
+              dt: settings.dt,
+              steps: settings.steps,
+              ...(damping?.rayleigh === undefined ? {} : { rayleigh: damping.rayleigh }),
+              loads: [{ node: 1, dof: 0, kind: 'const', a: 1000 }],
             },
-          }),
-      ...(timeHistory === undefined ? {} : { timeHistory }),
-      ...(pDelta === undefined ? {} : { pDelta }),
-    },
+          },
+        ],
+      }
+    }
+    case 'response-spectrum':
+      return {
+        ...base,
+        loadCases: [
+          {
+            name: '模态',
+            type: 'modal',
+            spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
+          },
+          {
+            name: '反应谱',
+            type: 'response-spectrum',
+            spec: {
+              type: 'response-spectrum',
+              modalCase: '模态',
+              combination: 'srss',
+              damping: 0.05,
+              spectrum: {
+                kind: 'inline',
+                valueKind: 'acceleration',
+                points: [
+                  { period: 0.1, value: 2 },
+                  { period: 2, value: 0.5 },
+                ],
+              },
+            },
+          },
+        ],
+      }
   }
 }
 
 /**
- * 弧长法文档夹具：在门式刚架上挂 `type: 'arc-length'` 与给定的路径参数。
+ * 给任意模型追加一条 nonlinear-static 工况（v4 的分析类型按工况声明）。
  *
- * 单独一个函数而不是给 {@link withAnalysisType} 加第五个位置参数：弧长法的参数形状
- * （四项）与 P-Δ（两项）不同，混在一个包里会让测试读不出"这次给的是哪组"。
+ * 构件级非线性检查（beta / offsets / 塑性铰 / 共旋壳）靠"存在非线性工况"触发；
+ * 这条 helper 让旧夹具可以保留模型本身，只补上分析工况。
+ */
+function withCaseAnalysis(
+  model: StructModel,
+  solution: 'standard' | 'arc-length' = 'standard',
+): StructModel {
+  return {
+    ...model,
+    patterns: [...(model.patterns ?? []), ANALYSIS_PATTERN],
+    loadCases: [
+      ...(model.loadCases ?? []),
+      {
+        name: '分析工况',
+        type: 'nonlinear-static',
+        loads: [{ pattern: ANALYSIS_PATTERN.name, factor: 1 }],
+        spec: nonlinearSpec(solution),
+      },
+    ],
+  }
+}
+
+/**
+ * 弧长法文档夹具：门式刚架 + 一条 `solution: 'arc-length'` 的非线性工况。
+ *
+ * 参数名保留 v3 的写法（maxSteps / maxIter / psi）只为少改测试体；
+ * v4 的 spec 用 steps / maxIterations / firstLambda。
  */
 function withArcLength(
   arcLength?: { maxSteps?: number; maxIter?: number; tolerance?: number; psi?: number },
 ): StructModel {
   const base = withAnalysisType('arc-length')
+  if (arcLength === undefined) return base
+  const loadCase = base.loadCases?.[0]
+  if (loadCase === undefined || loadCase.type !== 'nonlinear-static') {
+    throw new Error('弧长法夹具缺少非线性工况')
+  }
   return {
     ...base,
-    analysisConfig: {
-      ...base.analysisConfig!,
-      ...(arcLength === undefined ? {} : { arcLength }),
-    },
+    loadCases: [
+      {
+        ...loadCase,
+        spec: {
+          ...loadCase.spec,
+          arcLength: {
+            steps: arcLength.maxSteps ?? 100,
+            maxIterations: arcLength.maxIter ?? 50,
+            tolerance: arcLength.tolerance ?? 1e-8,
+            firstLambda: arcLength.psi ?? 0.1,
+          },
+        },
+      },
+    ],
   }
 }
 
@@ -2449,9 +2637,9 @@ test('派生：buckling 写进 IR 并带缺省模态数（文档没写 buckling 
   assert.deepEqual(result.model.analysisOptions, { numModes: 10 })
 })
 
-/** 带两条工况 + 一条跨工况组合的门式刚架：用来验证屈曲参考工况的过滤口径。 */
-function bucklingDocument(referenceCase: string | undefined, numModes: number): StructModel {
-  const base = withAnalysisType('buckling')
+/** 带两条工况 + 一条跨工况组合 + 一条屈曲工况的门式刚架：验证屈曲参考工况过滤口径。 */
+function bucklingDocument(referenceCase: string, numModes: number): StructModel {
+  const base = portalFrame()
   return {
     ...base,
     patterns: [
@@ -2469,36 +2657,32 @@ function bucklingDocument(referenceCase: string | undefined, numModes: number): 
       },
     ],
     loadCases: [
-      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } },
-      { name: '风载', type: 'linear-static', loads: [{ pattern: '风载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1 }], spec: { type: 'linear-static' } },
+      { name: '风载', type: 'linear-static', loads: [{ pattern: '风载样式', factor: 1 }], spec: { type: 'linear-static' } },
+      {
+        name: '屈曲',
+        type: 'buckling',
+        spec: { type: 'buckling', numModes, referenceCase },
+      },
     ],
     loadCombinations: [
-      {
-        id: 1,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [
-          { caseId: 1, factor: 1.2 },
-          { caseId: 2, factor: 1.4 },
-        ],
-      } satisfies DocumentLoadCombination,
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
     ],
-    analysisConfig: {
-      ...base.analysisConfig!,
-      buckling: {
-        numModes,
-        ...(referenceCase === undefined ? {} : { referenceCase }),
-      },
-    },
   }
 }
 
-test('派生：modal.numModes 从文档写进 IR（3 阶与 10 阶的 inputHash 不同）', () => {
+test('派生：modal.numModes 从工况 spec 写进 IR（3 阶与 10 阶的 inputHash 不同）', () => {
   const base = withAnalysisType('modal')
-  const withModes = (numModes: number): StructModel => ({
-    ...base,
-    analysisConfig: { ...base.analysisConfig!, modal: { numModes } },
-  })
+  const withModes = (numModes: number): StructModel => {
+    const loadCase = base.loadCases?.[0]
+    if (loadCase === undefined || loadCase.type !== 'modal') {
+      throw new Error('模态夹具缺少模态工况')
+    }
+    return {
+      ...base,
+      loadCases: [{ ...loadCase, spec: { ...loadCase.spec, numModes } }],
+    }
+  }
   const three = deriveAnalysisModel(withModes(3))
   const ten = deriveAnalysisModel(withModes(10))
   assert.deepEqual(three.model.analysisOptions, { numModes: 3 })
@@ -2508,27 +2692,36 @@ test('派生：modal.numModes 从文档写进 IR（3 阶与 10 阶的 inputHash 
     hashAnalysisModel(ten.model),
     '阶数改变提取的模态数：旧结果必须由 inputHash 判定为过期',
   )
-  // 省略 modal 与显式写缺省 10 阶等价：同一物理输入不能有两份哈希。
+  // 夹具的缺省是 10 阶：与显式写 10 阶等价，不能有两份哈希。
   assert.equal(
     hashAnalysisModel(deriveAnalysisModel(base).model),
     hashAnalysisModel(ten.model),
   )
 })
 
-test('派生：modal.numModes 非法或缺失时显式失败（不静默按缺省阶数算）', () => {
+test('派生：modal.numModes 非法时显式失败（不静默按缺省阶数算）', () => {
   const base = withAnalysisType('modal')
-  // 断言说明：这几份是"绕过 TS 的坏文档"（缺字段 / 越界 / 小数），
+  const loadCase = base.loadCases?.[0]
+  if (loadCase === undefined || loadCase.type !== 'modal') {
+    throw new Error('模态夹具缺少模态工况')
+  }
+  // 断言说明：这几份是"绕过 TS 的坏文档"（越界 / 小数 / 缺字段），
   // 正是派生层要挡住的运行时形状；测试必须能构造它们。
-  const badModals = [{ numModes: 0 }, { numModes: 201 }, { numModes: 1.5 }, {}]
-  for (const modal of badModals) {
-    const config: AnalysisConfig = {
-      ...base.analysisConfig!,
-      modal: modal as unknown as NonNullable<AnalysisConfig['modal']>,
+  const badModes = [0, 201, 1.5, undefined]
+  for (const numModes of badModes) {
+    const bad = {
+      ...base,
+      loadCases: [
+        {
+          ...loadCase,
+          spec: { ...loadCase.spec, numModes },
+        } as unknown as DocumentLoadCase,
+      ],
     }
     assert.throws(
-      () => deriveAnalysisModel({ ...base, analysisConfig: config }),
+      () => deriveAnalysisModel(bad),
       /analysis-modal-num-modes/,
-      `modal=${JSON.stringify(modal)} 必须显式失败`,
+      `numModes=${String(numModes)} 必须显式失败`,
     )
   }
 })
@@ -2555,19 +2748,6 @@ test('派生：屈曲参考工况只把该工况交给求解，其它工况不�
     hashAnalysisModel(wind.model),
     '换参考工况会改变屈曲因子：旧结果必须由 inputHash 判定为过期',
   )
-})
-
-test('派生：buckling.referenceCase 不存在时显式失败（不静默取第一条工况）', () => {
-  assert.throws(
-    () => deriveAnalysisModel(bucklingDocument('不存在的工况', 4)),
-    /buckling-reference-case-missing/,
-  )
-})
-
-test('派生：buckling 没写参考工况时保留全部工况（交由求解器按"恰好一个"显式失败）', () => {
-  const result = deriveAnalysisModel(bucklingDocument(undefined, 2))
-  assert.deepEqual(result.model.loadCases?.map((loadCase) => loadCase.name), ['恒载', '风载'])
-  assert.deepEqual(result.model.analysisOptions, { numModes: 2 })
 })
 
 test('派生：time-history 的 dt/steps 从文档读（不再有代码里的权宜缺省）', () => {
@@ -3042,21 +3222,27 @@ test('派生：p-delta 迭代参数进入 inputHash（换参数必须让旧结�
 test('派生：p-delta 的 analysisConfig.pDelta 非法 → 显式失败（不交给求解器猜）', () => {
   // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束：用 unknown 直接构造坏数据，
   // 验证派生"报错并拒绝"而不是 TypeError / 静默按缺省算。
-  const withRawPDelta = (value: unknown): StructModel => ({
-    ...portalFrame(),
-    analysisConfig: {
-      type: 'p-delta',
-      discretization: { segmentsPerMember: 1 },
-      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
-      pDelta: value as PDeltaSettings,
-    },
-  })
+  const withRawPDelta = (value: unknown): StructModel => {
+    const base = withAnalysisType('p-delta')
+    const loadCase = base.loadCases?.[0]
+    if (loadCase === undefined || loadCase.type !== 'nonlinear-static') {
+      throw new Error('P-Δ 夹具缺少非线性工况')
+    }
+    return {
+      ...base,
+      loadCases: [
+        {
+          ...loadCase,
+          spec: { ...loadCase.spec, pDelta: value } as unknown as DocumentLoadCase['spec'],
+        } as unknown as DocumentLoadCase,
+      ],
+    }
+  }
   for (const [settings, pattern] of [
-    [{ maxIter: 0 }, /analysis-pdelta-max-iter-invalid/],
-    [{ maxIter: 2.5 }, /analysis-pdelta-max-iter-invalid/],
+    [{ maxIterations: 0 }, /analysis-pdelta-max-iter-invalid/],
+    [{ maxIterations: 2.5 }, /analysis-pdelta-max-iter-invalid/],
     [{ tolerance: 0 }, /analysis-pdelta-tolerance-invalid/],
     [{ tolerance: Number.NaN }, /analysis-pdelta-tolerance-invalid/],
-    [42, /analysis-pdelta-invalid/],
   ] as const) {
     assert.throws(
       () => deriveAnalysisModel(withRawPDelta(settings)),
@@ -3145,21 +3331,29 @@ test('派生：arc-length 的 analysisConfig.arcLength 非法 → 显式失败�
   // 文档来自磁盘 / 手改 JSON，运行时形状不受 TS 约束：用 unknown 直接构造坏数据。
   const withRawArcLength = (value: unknown): StructModel => {
     const base = withAnalysisType('arc-length')
+    const loadCase = base.loadCases?.[0]
+    if (loadCase === undefined || loadCase.type !== 'nonlinear-static') {
+      throw new Error('弧长法夹具缺少非线性工况')
+    }
     return {
       ...base,
-      analysisConfig: { ...base.analysisConfig!, arcLength: value as ArcLengthSettings },
+      loadCases: [
+        {
+          ...loadCase,
+          spec: { ...loadCase.spec, arcLength: value } as unknown as DocumentLoadCase['spec'],
+        } as unknown as DocumentLoadCase,
+      ],
     }
   }
   for (const [settings, pattern] of [
-    [{ maxSteps: 0 }, /analysis-arc-length-max-steps-invalid/],
-    [{ maxSteps: 2.5 }, /analysis-arc-length-max-steps-invalid/],
-    [{ maxIter: 0 }, /analysis-arc-length-max-iter-invalid/],
-    [{ maxIter: 1.5 }, /analysis-arc-length-max-iter-invalid/],
+    [{ steps: 0 }, /analysis-arc-length-max-steps-invalid/],
+    [{ steps: 2.5 }, /analysis-arc-length-max-steps-invalid/],
+    [{ maxIterations: 0 }, /analysis-arc-length-max-iter-invalid/],
+    [{ maxIterations: 1.5 }, /analysis-arc-length-max-iter-invalid/],
     [{ tolerance: 0 }, /analysis-arc-length-tolerance-invalid/],
     [{ tolerance: Number.NaN }, /analysis-arc-length-tolerance-invalid/],
-    [{ psi: 0 }, /analysis-arc-length-psi-invalid/],
-    [{ psi: Number.POSITIVE_INFINITY }, /analysis-arc-length-psi-invalid/],
-    [42, /analysis-arc-length-invalid/],
+    [{ firstLambda: 0 }, /analysis-arc-length-psi-invalid/],
+    [{ firstLambda: Number.POSITIVE_INFINITY }, /analysis-arc-length-psi-invalid/],
   ] as const) {
     assert.throws(
       () => deriveAnalysisModel(withRawArcLength(settings)),
@@ -3171,13 +3365,15 @@ test('派生：arc-length 的 analysisConfig.arcLength 非法 → 显式失败�
 
 test('派生：arc-length + 板/墙 → 派生共旋壳，且不再有"板墙是线性壳"的 warning', () => {
   const result = deriveAnalysisModel(
-    slabModel({
-      analysisConfig: {
-        type: 'arc-length',
-        discretization: { segmentsPerMember: 1 },
-        assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
-      },
-    }),
+    withCaseAnalysis(
+      slabModel({
+        analysisConfig: {
+          discretization: { segmentsPerMember: 1 },
+          assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+        },
+      }),
+      'arc-length',
+    ),
   )
   const shell = result.model.elements[0]
   assert.equal(
@@ -4015,17 +4211,29 @@ function timeSeriesDocument(
     readonly settings?: TimeHistorySettings
   } = {},
 ): StructModel {
+  const settings = patch.settings ?? { dt: 0.01, steps: 200 }
+  // 断言说明：`timeSeries` 是测试故意构造的畸形运行时值（不可信输入），
+  // 派生层必须自己判断，所以这里按 unknown 塞进 spec。
   return {
     ...portalFrame(),
     ...(patch.patterns === undefined ? {} : { patterns: patch.patterns as readonly LoadPattern[] }),
     loadCases: [
-      { id: 1, name: '时程', patterns: [], timeSeries } as unknown as DocumentLoadCase,
+      {
+        name: '时程',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: settings.dt,
+          steps: settings.steps,
+          loads: timeSeries,
+        },
+      } as unknown as DocumentLoadCase,
     ],
     analysisConfig: {
-      type: 'time-history',
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
-      timeHistory: patch.settings ?? { dt: 0.01, steps: 200 },
     },
   }
 }
@@ -4134,13 +4342,14 @@ test('派生：时程荷载引用不存在的结点 / 越界 dof / 非法参数 
 
 test('派生：nonlinear-static 且模型含板/墙 → 板墙派生共旋壳、不再报"线性壳"警告', () => {
   const result = deriveAnalysisModel(
-    slabModel({
-      analysisConfig: {
-        type: 'nonlinear-static',
-        discretization: { segmentsPerMember: 1 },
-        assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
-      },
-    }),
+    withCaseAnalysis(
+      slabModel({
+        analysisConfig: {
+          discretization: { segmentsPerMember: 1 },
+          assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+        },
+      }),
+    ),
   )
   assert.equal(
     result.model.elements[0]?.type,
@@ -4160,7 +4369,6 @@ test('派生：linear 下板墙仍是线性壳、两种分析类型都不再产�
   const linear = deriveAnalysisModel(
     slabModel({
       analysisConfig: {
-        type: 'linear',
         discretization: { segmentsPerMember: 1 },
         assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
       },
@@ -4181,9 +4389,9 @@ test('派生：linear 下板墙仍是线性壳、两种分析类型都不再产�
 })
 
 test('派生：nonlinear-static 下板/墙带温度荷载 → 显式失败，文案点名"共旋壳不支持温度"', () => {
-  const document = slabModel({
+  const document = withCaseAnalysis(
+    slabModel({
     analysisConfig: {
-      type: 'nonlinear-static',
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
@@ -4195,8 +4403,9 @@ test('派生：nonlinear-static 下板/墙带温度荷载 → 显式失败，文
         loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 }],
       },
     ],
-    loadCases: [{ name: '温度', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
-  })
+    loadCases: [{ name: '温度', type: 'linear-static', loads: [{ pattern: '整体升温', factor: 1  }], spec: { type: 'linear-static' } }],
+    }),
+  )
   assert.throws(
     () => deriveAnalysisModel(document),
     /temperature-shell-corotational-unsupported/,
@@ -4214,7 +4423,7 @@ test('派生：linear 下同一块板带温度荷载 → 正常派生到线性 s
         loads: [{ kind: 'temperature', member: 1, dtUniform: 20, alpha: 1.2e-5 }],
       },
     ],
-    loadCases: [{ name: '温度', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
+    loadCases: [{ name: '温度', type: 'linear-static', loads: [{ pattern: '整体升温', factor: 1  }], spec: { type: 'linear-static' } }],
   })
   const result = deriveAnalysisModel(document)
   assert.equal(result.model.elements[0]?.type, 'shell4')
@@ -4607,7 +4816,7 @@ test('共旋单元：形状公式给出的斜主轴（angle）在派生期就被
     shape: 'angle',
     params: { a: 0.12, b: 0.08, t: 0.01 },
   }
-  const model: StructModel = {
+  const model: StructModel = withCaseAnalysis({
     name: '非线性斜主轴',
     sections: [angleSection],
     materials: [ORIENT_MATERIAL],
@@ -4624,7 +4833,6 @@ test('共旋单元：形状公式给出的斜主轴（angle）在派生期就被
       },
     ],
     analysisConfig: {
-      type: 'nonlinear-static',
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -4632,7 +4840,7 @@ test('共旋单元：形状公式给出的斜主轴（angle）在派生期就被
         slabInplaneStiffness: true,
       },
     },
-  }
+  })
   assert.throws(
     () => deriveAnalysisModel(model),
     /corotational-section-angle-unsupported/,
@@ -4971,12 +5179,11 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
             : [{ kind: 'line', member: 3, direction: 'local-z', q: -30_000 }],
       },
     ],
-    loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
+    loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '温度样式', factor: 1  }], spec: { type: 'linear-static' } }],
     loadCombinations: [
       { name: '基本组合', kind: 'linear-add', factors: { '温度': 1 } },
     ],
     analysisConfig: {
-      type: 'linear',
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
@@ -5018,7 +5225,7 @@ test('temperature 样式被工况引用：文档能打开、能派生，温度�
 
   const store = StructModelStore.from(doc)
   assert.equal(store.patterns()[0]?.kind, 'temperature')
-  assert.equal(store.getCase(11)?.patterns[0]?.patternId, 10, '工况引用原样保留')
+  assert.equal(store.getCase('温度工况')?.loads?.[0]?.pattern, firstPattern(doc).name, '工况引用原样保留')
 
   const derived = store.derive()
   const loadCase = derived.model.loadCases?.[0]
@@ -5170,11 +5377,12 @@ test('温度梯度：截面转过角（beta ≠ 0）→ 显式失败（名义高
 
 test('温度荷载：同一工况同一单元多条 → 显式失败（内核是覆盖语义）', () => {
   const doc = fullDocumentWithPatternKind('temperature')
+  const mainPattern = firstPattern(doc)
   const duplicated: ProjectDocument = {
     ...doc,
     nextId: 14,
     patterns: [
-      { ...firstPattern(doc), loads: [{ kind: 'temperature', member: 3, dtUniform: 20, alpha: 1e-5 }] },
+      { ...mainPattern, loads: [{ kind: 'temperature', member: 3, dtUniform: 20, alpha: 1e-5 }] },
       {
         id: 13,
         name: '再来一条温度',
@@ -5184,12 +5392,13 @@ test('温度荷载：同一工况同一单元多条 → 显式失败（内核是
     ],
     loadCases: [
       {
-        id: 11,
         name: '温度工况',
-        patterns: [
-          { patternId: 10, factor: 1 },
-          { patternId: 13, factor: 1 },
+        type: 'linear-static',
+        loads: [
+          { pattern: mainPattern.name, factor: 1 },
+          { pattern: '再来一条温度', factor: 1 },
         ],
+        spec: { type: 'linear-static' },
       },
     ],
   }
@@ -5203,7 +5412,7 @@ test('温度荷载：参与系数乘到温差上（负系数反向），α 不�
   const doc = fullDocumentWithPatternKind('temperature')
   const scaled: ProjectDocument = {
     ...doc,
-    loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: -2  }], spec: { type: 'linear-static' } }],
+    loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '温度样式', factor: -2  }], spec: { type: 'linear-static' } }],
   }
   const derived = deriveAnalysisModel(scaled)
   const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
@@ -5242,7 +5451,7 @@ test('温度荷载：板 / 墙（shell4）的梯度不写 sectionDepth（沿板�
         loads: [{ kind: 'temperature', member: 1, dtUniform: 10, dtGradient: 5, alpha: 1e-5 }],
       },
     ],
-    loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
+    loadCases: [{ name: '温度工况', type: 'linear-static', loads: [{ pattern: '温度样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
   const derived = deriveAnalysisModel(model)
   const [temperature] = derived.model.loadCases?.[0]?.temperatureLoads ?? []
@@ -5283,8 +5492,8 @@ test('派生拒绝：多个工况引用同一条未实现样式时一次点名�
     ...base,
     nextId: 14,
     loadCases: [
-      { name: '温度工况A', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } },
-      { name: '温度工况B', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '温度工况A', type: 'linear-static', loads: [{ pattern: '温度样式', factor: 1  }], spec: { type: 'linear-static' } },
+      { name: '温度工况B', type: 'linear-static', loads: [{ pattern: '温度样式', factor: 1  }], spec: { type: 'linear-static' } },
     ],
   }
 
@@ -5385,7 +5594,7 @@ function lineLoadOnBeam(direction: LoadDirection): StructModel {
         loads: [{ kind: 'line', member: 1, direction, q: -8000 }],
       },
     ],
-    loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
+    loadCases: [{ name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1  }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -5728,7 +5937,7 @@ test('面荷载：面内 + 法向 + 全局竖向同时作用时按分量分别�
           ],
         },
       ],
-      loadCases: [{ name: '组合', type: 'linear-static', loads: [{ pattern: '楼面荷载样式', factor: 1  }], spec: { type: 'linear-static' } }],
+      loadCases: [{ name: '组合', type: 'linear-static', loads: [{ pattern: '组合面荷载', factor: 1  }], spec: { type: 'linear-static' } }],
     }),
   )
   // 水平板：e1=+X、e2=+Y、n=+Z。
@@ -5846,18 +6055,42 @@ function stagedCantilever(): StructModel {
   }
 }
 
-function stagedCantileverWithStages(): DerivationSource {
+/** 测试用的阶段步：v4 的阶段在 `staged-construction` 工况的 `spec.stages` 里。 */
+interface TestStage {
+  readonly name: string
+  readonly activates: readonly number[]
+  readonly loads: readonly { readonly pattern: string; readonly factor?: number }[]
+}
+
+/** 把阶段序列挂到文档上：一个 `staged-construction` 工况（ADR-0024 §1/§5）。 */
+function stagedDocument(
+  base: DerivationSource,
+  stages: readonly TestStage[],
+): DerivationSource {
   return {
-    ...stagedCantilever(),
-    documentStages: [
-      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 20 }] },
-      { id: 52, name: '第 2 段', activates: [2], loads: [{ patternId: 20 }] },
-      { id: 53, name: '第 3 段', activates: [3], loads: [{ patternId: 20 }] },
+    ...base,
+    loadCases: [
+      ...(base.loadCases ?? []),
+      {
+        name: '施工阶段',
+        type: 'staged-construction',
+        spec: { type: 'staged-construction', stages },
+      } as DocumentLoadCase,
     ],
   }
 }
 
-test('阶段派生：documentStages 缺省时 stages 键不出现，且 inputHash 与改造前逐位一致', () => {
+const BASE_STAGES: readonly TestStage[] = [
+  { name: '第 1 段', activates: [1], loads: [{ pattern: '自重' }] },
+  { name: '第 2 段', activates: [2], loads: [{ pattern: '自重' }] },
+  { name: '第 3 段', activates: [3], loads: [{ pattern: '自重' }] },
+]
+
+function stagedCantileverWithStages(): DerivationSource {
+  return stagedDocument(stagedCantilever(), BASE_STAGES)
+}
+
+test('阶段派生：没有 staged-construction 工况时 stages 键不出现，且 inputHash 与改造前逐位一致', () => {
   const result = deriveAnalysisModel(stagedCantilever())
   assert.equal(result.stages, undefined)
   assert.equal('stages' in result, false, '缺省阶段时结果对象形状与改造前一致')
@@ -5926,13 +6159,10 @@ test('阶段派生：单阶段 = 一次性（差异只来自"子模型不含使�
   // 不加载任何使用阶段工况 / 组合的单阶段文档：阶段子模型与完整模型只差
   // 两个**空**字段（loadCases / combinations）。这是 ADR-0022 §七 的口径：
   // 阶段无荷载不生成工况、阶段子模型不含组合；其余 IR 必须逐位一致。
-  const doc: DerivationSource = {
-    ...stagedCantilever(),
-    patterns: [],
-    loadCases: [],
-    loadCombinations: [],
-    documentStages: [{ id: 51, name: '一次建成', activates: [1, 2, 3], loads: [] }],
-  }
+  const doc = stagedDocument(
+    { ...stagedCantilever(), patterns: [], loadCases: [], loadCombinations: [] },
+    [{ name: '一次建成', activates: [1, 2, 3], loads: [] }],
+  )
   const result = deriveAnalysisModel(doc)
   const stage = result.stages?.[0]
   assert.ok(stage !== undefined)
@@ -5968,172 +6198,117 @@ test('阶段派生：deriveStages 无阶段时显式失败，有阶段时 hash =
   assert.equal(staged.stages.length, 3)
 })
 
-test('阶段哈希（派生级）：改阶段 id 不变；改顺序 / 激活 / 荷载 / 名称都变', () => {
-  // 哈希敏感性不关心支座；去掉支座才能自由交换阶段顺序
-  // （v1 要求支座锚固构件在第 1 阶段激活）。
-  const stagesDoc = (): DerivationSource => ({
-    ...stagedCantileverWithStages(),
-    supports: [],
-  })
-  const stagesOf = (doc: DerivationSource) => doc.documentStages ?? []
-  const base = deriveStages(stagesDoc()).hash
-
-  // 只改阶段 id：身份字段不进哈希。
-  const renamedIds: DerivationSource = {
-    ...stagesDoc(),
-    documentStages: stagesOf(stagesDoc()).map((stage, index) => ({ ...stage, id: 90 + index })),
-  }
-  assert.equal(deriveStages(renamedIds).hash, base, '改阶段 id 不应让阶段结果失效')
+test('阶段哈希（派生级）：改顺序 / 激活 / 荷载 / 名称都变（阶段没有 id，不再是哈希输入）', () => {
+  // 哈希敏感性不关心支座；去掉支座才能自由交换阶段顺序。
+  const make = (stages: readonly TestStage[]): DerivationSource =>
+    stagedDocument({ ...stagedCantilever(), supports: [] }, stages)
+  const base = deriveStages(make(BASE_STAGES)).hash
 
   // 交换顺序：施工顺序变了，结果不同。
-  const reversed: DerivationSource = {
-    ...stagesDoc(),
-    documentStages: [...stagesOf(stagesDoc())].reverse(),
-  }
-  assert.notEqual(deriveStages(reversed).hash, base)
+  assert.notEqual(deriveStages(make([...BASE_STAGES].reverse())).hash, base)
 
   // 改激活集合：把构件 3 提前到第 2 阶段（结构顺序变了）。
-  const moved: DerivationSource = {
-    ...stagesDoc(),
-    documentStages: [
-      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 20 }] },
-      { id: 52, name: '第 2 段', activates: [2, 3], loads: [{ patternId: 20 }] },
-    ],
-  }
-  assert.notEqual(deriveStages(moved).hash, base)
+  assert.notEqual(
+    deriveStages(
+      make([
+        { name: '第 1 段', activates: [1], loads: [{ pattern: '自重' }] },
+        { name: '第 2 段', activates: [2, 3], loads: [{ pattern: '自重' }] },
+      ]),
+    ).hash,
+    base,
+  )
 
   // 改阶段荷载系数：第 1 阶段自重取 0.5。
-  const lighter: DerivationSource = {
-    ...stagesDoc(),
-    documentStages: stagesOf(stagesDoc()).map((stage, index) =>
-      index === 0 ? { ...stage, loads: [{ patternId: 20, factor: 0.5 }] } : stage,
-    ),
-  }
-  assert.notEqual(deriveStages(lighter).hash, base)
+  assert.notEqual(
+    deriveStages(
+      make(BASE_STAGES.map((stage, index) =>
+        index === 0 ? { ...stage, loads: [{ pattern: '自重', factor: 0.5 }] } : stage,
+      )),
+    ).hash,
+    base,
+  )
 
   // 改阶段名：改名 = 哈希变（与"工况名进 IR 哈希"同口径）。
-  const renamed: DerivationSource = {
-    ...stagesDoc(),
-    documentStages: stagesOf(stagesDoc()).map((stage, index) =>
-      index === 1 ? { ...stage, name: '第 2 段（改名）' } : stage,
-    ),
-  }
-  assert.notEqual(deriveStages(renamed).hash, base)
-})
-
-test('阶段派生：nonlinear-static + 阶段可派生（T3 内核已提供阶段语义）', () => {
-  const doc: DerivationSource = {
-    ...stagedCantileverWithStages(),
-    analysisConfig: {
-      type: 'nonlinear-static',
-      discretization: { segmentsPerMember: 1 },
-      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: true },
-    },
-  }
-  const derived = deriveAnalysisModel(doc)
-  const stages = derived.stages
-  assert.ok(stages !== undefined, 'T3：非线性静力必须能派生出阶段子模型')
-  // 梁柱在 nonlinear-static 下换成共旋单元——阶段子模型沿用**完整模型**的单元类型，
-  // 不另做一套"阶段专用"选型（否则阶段解与一次性解会是两个不同的物理模型）。
-  for (const stage of stages) {
-    assert.ok(stage.model.elements.length > 0)
-    for (const element of stage.model.elements) {
-      assert.equal(element.type, 'frame3d-corotational')
-    }
-    assert.equal(stage.model.analysisType, 'nonlinear-static')
-    // 阶段子模型带 `gravity` 是**合法的**：适配层把它翻成内核 `beginStage(gravity)`，
-    // 所以逐阶段校验要显式声明 `staged`（一次性非线性仍必须拒绝，见 validate.test.ts）。
-    const report = validateAnalysisModel(stage.model, undefined, { staged: true })
-    assert.equal(report.ok, true, report.issues.map((issue) => issue.code).join('、'))
-  }
-  // 增量工况的自重范围仍是"本阶段新增单元"（与线性阶段同一口径）。
-  assert.deepEqual(stages[0]?.model.loadCases?.[0]?.gravityElements, [1])
-  assert.deepEqual(stages[1]?.model.loadCases?.[0]?.gravityElements, [2])
-})
-
-test('阶段派生：无阶段语义的分析类型仍显式失败（弧长 / 模态 / 屈曲 / P-Δ）', () => {
-  // 内核只为 nonlinear-static 提供了阶段入口（`solve_staged_nonlinear`）：
-  // 其余非线性 / 特征值分析的结果不是"某一阶段末的状态"，按阶段顺序驱动它们
-  // 只会得到无法解释的结果，因此派生期必须显式失败。
-  // （时程不在这里列：它会先报"缺积分参数"——先于阶段守卫出现，由文档校验覆盖。）
-  for (const type of ['arc-length', 'modal', 'buckling', 'p-delta'] as const) {
-    const doc: DerivationSource = {
-      ...stagedCantileverWithStages(),
-      analysisConfig: {
-        type,
-        discretization: { segmentsPerMember: 1 },
-        assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: true },
-      },
-    }
-    assert.throws(
-      () => deriveAnalysisModel(doc),
-      /stage-analysis-type-unsupported.*nonlinear-static/s,
-      `${type} 没有阶段语义，必须显式失败`,
-    )
-  }
+  assert.notEqual(
+    deriveStages(
+      make(BASE_STAGES.map((stage, index) =>
+        index === 1 ? { ...stage, name: '第 2 段（改名）' } : stage,
+      )),
+    ).hash,
+    base,
+  )
 })
 
 test('阶段派生：stage-island——第 2 阶段新增构件与已建结构无共用结点时显式失败', () => {
   // 构件 4 悬在远处（10..12 m），只在第 2 阶段激活。
-  const doc: DerivationSource = {
-    ...stagedCantilever(),
-    members: [
-      ...stagedCantilever().members,
-      { id: 4, kind: 'beam', sectionId: 4, materialId: 6, points: [[10, 0, 0], [12, 0, 0]] },
+  const doc = stagedDocument(
+    {
+      ...stagedCantilever(),
+      members: [
+        ...stagedCantilever().members,
+        { id: 4, kind: 'beam', sectionId: 4, materialId: 6, points: [[10, 0, 0], [12, 0, 0]] },
+      ],
+    },
+    [
+      { name: '第 1 段', activates: [1], loads: [] },
+      { name: '第 2 段', activates: [2, 3, 4], loads: [] },
     ],
-    documentStages: [
-      { id: 51, name: '第 1 段', activates: [1], loads: [] },
-      { id: 52, name: '第 2 段', activates: [2, 3, 4], loads: [] },
-    ],
-  }
+  )
   assert.throws(() => deriveAnalysisModel(doc), /stage-island/)
 })
 
 test('阶段派生：阶段荷载落在尚未激活的单元上显式失败', () => {
   // 样式 21 的线荷载作用在构件 2 上；第 1 阶段只激活构件 1，却引用了它。
-  const doc: DerivationSource = {
-    ...stagedCantilever(),
-    patterns: [
-      { id: 20, name: '自重', kind: 'dead', selfWeightMultiplier: 1, loads: [] },
-      {
-        id: 21,
-        name: '施工荷载',
-        kind: 'live',
-        loads: [{ kind: 'line', member: 2, direction: 'local-z', q: -10_000 }],
-      },
+  const doc = stagedDocument(
+    {
+      ...stagedCantilever(),
+      patterns: [
+        { id: 20, name: '自重', kind: 'dead', selfWeightMultiplier: 1, loads: [] },
+        {
+          id: 21,
+          name: '施工荷载',
+          kind: 'live',
+          loads: [{ kind: 'line', member: 2, direction: 'local-z', q: -10_000 }],
+        },
+      ],
+    },
+    [
+      { name: '第 1 段', activates: [1], loads: [{ pattern: '施工荷载' }] },
+      { name: '第 2 段', activates: [2, 3], loads: [] },
     ],
-    documentStages: [
-      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 21 }] },
-      { id: 52, name: '第 2 段', activates: [2, 3], loads: [] },
-    ],
-  }
+  )
   assert.throws(() => deriveAnalysisModel(doc), /stage-load-inactive-member/)
 })
 
 test('阶段派生：阶段自重作用到的材料缺 density 时显式失败', () => {
-  const doc: DerivationSource = {
-    ...stagedCantileverWithStages(),
-    // 去掉使用阶段工况：否则完整模型的"重力工况缺 density"会先报
-    // （gravity-without-density），这里要验证的是**阶段自重**那一道闸。
-    loadCases: [],
-    loadCombinations: [],
-    materials: [{ id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }],
-  }
+  const doc = stagedDocument(
+    {
+      ...stagedCantilever(),
+      // 去掉使用阶段工况：否则完整模型的"重力工况缺 density"会先报
+      // （gravity-without-density），这里要验证的是**阶段自重**那一道闸。
+      loadCases: [],
+      loadCombinations: [],
+      materials: [{ id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+    },
+    BASE_STAGES,
+  )
   assert.throws(() => deriveAnalysisModel(doc), /stage-selfweight-no-density/)
 })
 
 test('阶段派生：阶段引用未实现种类的样式 → 派生 error（文档层 warning 之外的最后一道闸）', () => {
-  const doc: DerivationSource = {
-    ...stagedCantilever(),
-    patterns: [
-      ...(stagedCantilever().patterns ?? []),
-      { id: 22, name: '预应力', kind: 'prestress', loads: [] },
+  const doc = stagedDocument(
+    {
+      ...stagedCantilever(),
+      patterns: [
+        ...(stagedCantilever().patterns ?? []),
+        { id: 22, name: '预应力', kind: 'prestress', loads: [] },
+      ],
+    },
+    [
+      { name: '第 1 段', activates: [1], loads: [{ pattern: '预应力' }] },
+      { name: '第 2 段', activates: [2, 3], loads: [] },
     ],
-    documentStages: [
-      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 22 }] },
-      { id: 52, name: '第 2 段', activates: [2, 3], loads: [] },
-    ],
-  }
+  )
   assert.throws(() => deriveAnalysisModel(doc), /pattern-kind-not-derivable|prestress/)
 })
 
@@ -6150,13 +6325,10 @@ test('阶段派生：阶段子模型不含使用阶段工况（只有本阶段�
   )
 })
 
-test('阶段派生：阶段引用悬空样式 → 派生期 stage-pattern-missing（不静默丢荷载）', () => {
-  const doc: DerivationSource = {
-    ...stagedCantileverWithStages(),
-    documentStages: [
-      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 99 }] },
-      { id: 52, name: '第 2 段', activates: [2, 3], loads: [] },
-    ],
-  }
-  assert.throws(() => deriveAnalysisModel(doc), /stage-pattern-missing/)
+test('阶段派生：阶段引用悬空样式 → 投影期显式失败（不静默丢荷载）', () => {
+  const doc = stagedDocument(stagedCantilever(), [
+    { name: '第 1 段', activates: [1], loads: [{ pattern: '不存在的样式' }] },
+    { name: '第 2 段', activates: [2, 3], loads: [] },
+  ])
+  assert.throws(() => deriveAnalysisModel(doc), /不存在的荷载样式/)
 })

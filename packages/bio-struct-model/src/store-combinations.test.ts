@@ -20,7 +20,11 @@ import { StructModelStore } from './store.ts'
  *
  * 这个入口是为自动组合生成（以及后续导荷）补的原语，它的全部价值就在
  * "要么整批成功、要么什么都没发生"——所以这里断言的重点不是"能建几条"，
- * 而是失败时**文档、撤销栈、id 计数器三者都不动**。
+ * 而是失败时**文档与撤销栈都不动**。
+ *
+ * v4（ADR-0024 §4）：组合按**名字**识别（没有实体 id），`factors` 是
+ * "工况名 → 系数"的对象，所以批量入口一次写完 N 条组合**不消耗 id 计数器**，
+ * "同名工况给两次系数"这一旧问题在 JSON 对象里也不存在了。
  */
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
@@ -42,8 +46,6 @@ const SUPPORT: Support = {
 
 /**
  * 一份最小可派生文档：一根柱、一个恒载样式与一个活载样式、各自的单样式工况。
- *
- * 组合不分项校验会检查 `caseId` 是否存在，所以工况必须真的建出来。
  */
 function baseDocument(): ProjectDocument {
   const patterns: readonly LoadPattern[] = [
@@ -61,8 +63,18 @@ function baseDocument(): ProjectDocument {
     },
   ]
   const loadCases: readonly DocumentLoadCase[] = [
-    { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } },
-    { name: '活载', type: 'linear-static', loads: [{ pattern: '活载', factor: 1  }], spec: { type: 'linear-static' } },
+    {
+      name: '恒载',
+      type: 'linear-static',
+      loads: [{ pattern: '恒载', factor: 1 }],
+      spec: { type: 'linear-static' },
+    },
+    {
+      name: '活载',
+      type: 'linear-static',
+      loads: [{ pattern: '活载', factor: 1 }],
+      spec: { type: 'linear-static' },
+    },
   ]
 
   return {
@@ -95,7 +107,6 @@ function baseDocument(): ProjectDocument {
     loadCases,
     loadCombinations: [],
     analysisConfig: {
-      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -108,67 +119,54 @@ function baseDocument(): ProjectDocument {
 
 function combination(
   name: string,
-  kind: DocumentLoadCombination['kind'] = 'fundamental',
-): Omit<DocumentLoadCombination, 'id'> {
-  return {
-    name,
-    kind,
-    factors: [
-      { caseId: 10, factor: 1.3 },
-      { caseId: 11, factor: 1.5 },
-    ],
-  }
+  kind: DocumentLoadCombination['kind'] = 'linear-add',
+): DocumentLoadCombination {
+  return { name, kind, factors: { 恒载: 1.3, 活载: 1.5 } }
 }
 
 /* ─────────────────────────── 成功路径 ─────────────────────────── */
 
-test('成功：3 条一次写入，命令栈只 +1，id 顺序与入参一致', () => {
+test('成功：3 条一次写入，命令栈只 +1，返回名字与入参顺序一致', () => {
   const store = StructModelStore.from(baseDocument())
   const before = store.snapshot()
   const commandsBefore = store.commands.size
 
-  const ids = store.addCombinations([
+  const names = store.addCombinations([
     combination('基本组合 1'),
     combination('基本组合 2'),
-    combination('标准组合', 'characteristic'),
+    combination('标准组合'),
   ])
 
   const after = store.snapshot()
-  assert.equal(ids.length, 3)
+  assert.equal(names.length, 3)
+  assert.deepEqual(names, ['基本组合 1', '基本组合 2', '标准组合'])
   assert.equal(after.loadCombinations.length, before.loadCombinations.length + 3)
   assert.deepEqual(
-    ids,
-    [before.nextId, before.nextId + 1, before.nextId + 2],
-    'id 连续分配，顺序与入参一致',
-  )
-  assert.deepEqual(
-    after.loadCombinations.map((item) => item.id),
-    [...ids],
+    after.loadCombinations.map((item) => item.name),
+    [...names],
     '写入顺序 = 返回顺序',
   )
-  assert.equal(after.nextId, before.nextId + 3, 'nextId 一次前移 N')
+  assert.equal(after.nextId, before.nextId, 'v4 的组合没有实体 id，不消耗 nextId')
   assert.equal(store.commands.size, commandsBefore + 1, 'N 条组合共用一个撤销步')
 })
 
-test('成功：一次 undo 把组合与 nextId 一起还原（逐字段一致）', () => {
+test('成功：一次 undo 把组合逐字段还原，redo 再写回', () => {
   const store = StructModelStore.from(baseDocument())
   const before = store.snapshot()
 
   store.addCombinations([
     combination('基本组合 1'),
     combination('基本组合 2'),
-    combination('标准组合', 'characteristic'),
+    combination('标准组合'),
   ])
   assert.equal(store.snapshot().loadCombinations.length, 3, '先确认真的写进去了')
 
   assert.equal(store.undo(), true)
-  const restored = store.snapshot()
-  assert.deepEqual(restored.loadCombinations, before.loadCombinations, '一次撤销全撤')
-  assert.equal(restored.nextId, before.nextId, 'id 计数器也回到调用前，不留空洞')
+  assert.deepEqual(store.snapshot().loadCombinations, before.loadCombinations, '一次撤销全撤')
+  assert.equal(store.snapshot().nextId, before.nextId)
 
   assert.equal(store.redo(), true, '批量写入同样支持重做')
   assert.equal(store.snapshot().loadCombinations.length, 3)
-  assert.equal(store.snapshot().nextId, before.nextId + 3)
 })
 
 test('成功：批量写入让结果失效（与单条新建同一依赖语义）', () => {
@@ -181,7 +179,7 @@ test('成功：批量写入让结果失效（与单条新建同一依赖语义�
 
 /* ─────────────────────────── 失败路径：整体拒绝 ─────────────────────────── */
 
-test('失败：第 2 条非法 → 一条都不写、命令栈与 nextId 都不变', () => {
+test('失败：第 2 条非法 → 一条都不写、命令栈不变', () => {
   const store = StructModelStore.from(baseDocument())
   const before = store.snapshot()
   const commandsBefore = store.commands.size
@@ -190,23 +188,16 @@ test('失败：第 2 条非法 → 一条都不写、命令栈与 nextId 都不�
     () =>
       store.addCombinations([
         combination('合法组合'),
-        {
-          name: '坏组合',
-          kind: 'fundamental',
-          // 悬空工况：这条必须让整批失败。
-          factors: [{ caseId: 999, factor: 1 }],
-        },
+        { name: '坏组合', kind: 'linear-add', factors: { 不存在: 1 } },
       ]),
     /一条都没有写入/,
   )
 
-  const after = store.snapshot()
-  assert.deepEqual(after.loadCombinations, before.loadCombinations, '合法的那条也不能留下')
-  assert.equal(after.nextId, before.nextId, '不许"分配了 id 但没写"')
+  assert.deepEqual(store.snapshot().loadCombinations, before.loadCombinations, '合法的那条也不能留下')
   assert.equal(store.commands.size, commandsBefore, '失败的批量不占撤销步')
 })
 
-test('失败：重名与合法混在一起 → 整体失败，不是"跳过非法的写合法的"', () => {
+test('失败：与已有组合重名 → 整体失败，不是"跳过非法的写合法的"', () => {
   const store = StructModelStore.from(baseDocument())
   store.addCombinations([combination('已有组合')])
   const before = store.snapshot()
@@ -217,9 +208,7 @@ test('失败：重名与合法混在一起 → 整体失败，不是"跳过非�
     /与文档已有组合.*重名/s,
   )
 
-  const after = store.snapshot()
-  assert.deepEqual(after.loadCombinations, before.loadCombinations, '一条都不许写')
-  assert.equal(after.nextId, before.nextId)
+  assert.deepEqual(store.snapshot().loadCombinations, before.loadCombinations, '一条都不许写')
   assert.equal(store.commands.size, commandsBefore)
 })
 
@@ -240,25 +229,23 @@ test('失败：问题一次列全（不是遇到第一条就停）', () => {
   assert.throws(
     () =>
       store.addCombinations([
-        { name: '', kind: 'fundamental', factors: [] },
+        { name: '', kind: 'linear-add', factors: {} },
         {
           name: '组合 2',
-          kind: 'fundamental',
-          factors: [
-            { caseId: 999, factor: 1 },
-            { caseId: 11, factor: Number.NaN },
-            { caseId: 11, factor: 1.5 },
-          ],
+          kind: 'linear-add',
+          factors: { 不存在: 1, 恒载: Number.NaN, 活载: 0 },
         },
+        { name: '组合 3', kind: 'magic' as DocumentLoadCombination['kind'], factors: { 恒载: 1 } },
       ]),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error)
-      // 名字空、分项空、工况悬空、系数非有限、批内同工况重复 —— 至少五条都要出现。
+      // 名字空、分项空、工况悬空、系数非有限、系数为 0、kind 未知 —— 一次列全。
       assert.match(message, /definitions\[0\]\.name/)
       assert.match(message, /definitions\[0\]\.factors 必须/)
-      assert.match(message, /caseId=999/)
-      assert.match(message, /factor 必须是有限数值/)
-      assert.match(message, /caseId=11 在同一组合里重复出现/)
+      assert.match(message, /factors\["不存在"\] 引用了不存在的荷载工况/)
+      assert.match(message, /factors\["恒载"\] 必须是有限数值/)
+      assert.match(message, /factors\["活载"\]=0 等于不参与组合/)
+      assert.match(message, /definitions\[2\]\.kind/)
       return true
     },
   )
@@ -272,15 +259,14 @@ test('失败：空数组不是合法调用（不占用撤销步）', () => {
   assert.equal(store.commands.size, commandsBefore)
 })
 
-test('失败：nextId 高水位坏了 → 拒绝写入并指出该提到多少', () => {
-  // 走构造函数（`from` 会用校验器挡掉坏水位，这里要测存储层自己的守卫）。
-  const document = baseDocument()
-  const store = new StructModelStore({ ...document, nextId: 11 })
-  const before = store.snapshot()
-
+test('失败：畸形输入（非对象 / 缺 factors）逐条报问题，不抛 TypeError 之外的意外', () => {
+  const store = StructModelStore.from(baseDocument())
   assert.throws(
-    () => store.addCombinations([combination('组合')]),
-    /nextId=11 不大于现有最大实体 id 11/,
+    () =>
+      store.addCombinations([
+        null as unknown as DocumentLoadCombination,
+        { name: '缺分项', kind: 'linear-add' } as unknown as DocumentLoadCombination,
+      ]),
+    /definitions\[0\] 必须是荷载组合对象[\s\S]*definitions\[1\]\.factors 必须是/,
   )
-  assert.deepEqual(store.snapshot().loadCombinations, before.loadCombinations)
 })
