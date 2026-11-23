@@ -11,7 +11,13 @@
  *
  * 这是 ADR-0015 的落地：**换 profile 换掉的不只是接口，还有界面**。
  */
-import { createShell, loadClientPlugins } from '/vendor/bio-ui/index.js'
+import {
+  createShell,
+  listDialogs,
+  closeDialog,
+  loadClientPlugins,
+  openDialog,
+} from '/vendor/bio-ui/index.js'
 
 import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
 import { STRUCT_EVENT_NAMES, createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
@@ -44,6 +50,16 @@ const api = {
   notify: (message, kind) => shell.notify(message, kind),
   setStatus: (text) => shell.setStatus(text),
   params,
+  // 非模态对话框（平台能力，见 packages/bio-ui/src/dialog.ts）。
+  //
+  // 为什么走 facade 而不是让插件 `import '@zhuoju36/bio-ui'`：客户端插件是
+  // 服务端原样下发的浏览器模块（`/plugins/<id>/*.js`），只 import 相对路径，
+  // 不参与本仓的 TS 工程/打包；它们的**唯一**契约就是这个 api 对象。
+  // 所以在 facade 上转发三个函数，插件用 `api.openDialog({...})` 即可，
+  // 而 `ClientPluginApi` 接口本身不加新方法（对话框是平台机制，不是插件契约）。
+  openDialog,
+  closeDialog,
+  listDialogs,
 }
 
 // 应用级设置（平台约定与插件配置两类的后者由 /api/settings 驱动）

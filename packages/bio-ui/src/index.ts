@@ -24,3 +24,23 @@ export { createShell } from './shell.ts'
 export { SHELL_STYLES } from './styles.ts'
 export { renderConfigForm } from './config-form.ts'
 export type { ConfigFormHandle, ConfigFormOptions } from './config-form.ts'
+export {
+  DIALOG_DEFAULT_HEIGHT,
+  DIALOG_DEFAULT_WIDTH,
+  DIALOG_MIN_VISIBLE,
+  DIALOG_STYLES,
+  DIALOG_Z_INDEX,
+  clampDialogGeometry,
+  closeAllDialogs,
+  closeDialog,
+  configureDialogs,
+  listDialogs,
+  openDialog,
+} from './dialog.ts'
+export type {
+  DialogHandle,
+  DialogHostOptions,
+  DialogOptions,
+  DialogResizeTarget,
+  DialogViewport,
+} from './dialog.ts'

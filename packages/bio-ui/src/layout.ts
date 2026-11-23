@@ -17,6 +17,27 @@ export type ResizableSlotId = 'left' | 'right' | 'bottom'
 /** 持久化 key（带版本前缀）。 */
 export const LAYOUT_STORAGE_KEY = 'bio-ui.layout.v1'
 
+/**
+ * 对话框的位置/尺寸（CSS px）。
+ *
+ * `left`/`top` 允许为负：用户可以把窗口拖到只露出标题栏（非模态窗口要能
+ * 让出画布）。`width`/`height` 必须为正，解析时夹到 {@link DIALOG_MIN_SIZE}。
+ */
+export interface DialogGeometry {
+  readonly left: number
+  readonly top: number
+  readonly width: number
+  readonly height: number
+}
+
+/**
+ * 对话框最小尺寸（px）。
+ *
+ * 比这个更小的"窗口"既放不下左右两栏的表单，也没法再拖回来；
+ * 用户在窄视口里拖到极限时，宁可让窗口占满视口，也不记一个 80px 的宽度。
+ */
+export const DIALOG_MIN_SIZE = { width: 200, height: 160 } as const
+
 /** 拖拽范围（px）。 */
 export const SLOT_SIZE_LIMITS = {
   left: { min: 180, max: 420 },
@@ -44,6 +65,14 @@ export interface SlotLayoutState {
   readonly bottom: number
   readonly collapsed: Readonly<Record<ResizableSlotId, boolean>>
   readonly collapsedSections: Readonly<Record<string, boolean>>
+  /**
+   * 对话框位置/尺寸记忆：`id → 几何`。
+   *
+   * 与槽位尺寸存在**同一个** storage 对象里（同一个 key），因为两者都是
+   * "窗口怎么摆"的状态；分成两个 key 时，清掉其中一个会让界面回到半默认态。
+   * 没开过（或从没拖过）的 id 不出现——值越小越不容易被误读。
+   */
+  readonly dialogs: Readonly<Record<string, DialogGeometry>>
 }
 
 /**
@@ -92,6 +121,13 @@ export interface ShellLayout {
   setSectionCollapsed(section: string, collapsed: boolean): void
   /** 翻转分区折叠状态，返回新状态。 */
   toggleSection(section: string): boolean
+  /**
+   * 记住某个对话框的位置/尺寸。
+   *
+   * 与 `setSize` 一样**畸形输入不抛错**：`id` 为空、几何含非有限值、
+   * 宽高非正时告警并忽略，而不是让拖动把整个布局写坏。
+   */
+  setDialogGeometry(id: string, geometry: DialogGeometry): void
   /** 订阅变更，返回注销函数。 */
   subscribe(listener: LayoutListener): () => void
 }
@@ -104,6 +140,7 @@ export function defaultLayoutState(): SlotLayoutState {
     bottom: DEFAULT_SLOT_SIZES.bottom,
     collapsed: { left: false, right: false, bottom: false },
     collapsedSections: {},
+    dialogs: {},
   }
 }
 
@@ -117,6 +154,36 @@ export function clampSlotSize(slot: ResizableSlotId, value: number): number {
   const limits = SLOT_SIZE_LIMITS[slot]
   if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_SLOT_SIZES[slot]
   return Math.min(limits.max, Math.max(limits.min, Math.round(value)))
+}
+
+/**
+ * 读取一个对话框几何。
+ *
+ * 与其它 `parse*` 一样对畸形输入**返回 `null` 而不是抛错**：调用方告警后
+ * 忽略这一项，其它对话框和布局字段照常恢复。`left`/`top` 允许为负（窗口
+ * 可以贴边/部分出界），`width`/`height` 必须有限且为正，否则这一项不可信。
+ */
+function readDialogGeometry(value: unknown): DialogGeometry | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const left = record['left']
+  const top = record['top']
+  const width = record['width']
+  const height = record['height']
+  if (!isFiniteNumber(left) || !isFiniteNumber(top)) return null
+  if (!isFiniteNumber(width) || !isFiniteNumber(height)) return null
+  if (width <= 0 || height <= 0) return null
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    width: Math.max(DIALOG_MIN_SIZE.width, Math.round(width)),
+    height: Math.max(DIALOG_MIN_SIZE.height, Math.round(height)),
+  }
+}
+
+/** `typeof number` + 有限性检查；`NaN`/`Infinity` 都不算数。 */
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
 }
 
 /**
@@ -198,6 +265,36 @@ export function parseLayoutState(
     return result
   }
 
+  /**
+   * 对话框位置/尺寸：与槽位尺寸同一次提交、同一个持久化对象。
+   *
+   * 只记录"用户摆过"的窗口；解析时坏项逐条告警跳过，不影响其它窗口。
+   */
+  const readDialogs = (): Record<string, DialogGeometry> => {
+    const value = record['dialogs']
+    if (value === undefined) return {}
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      warn('[bio-ui] 对话框几何字段 dialogs 不是对象，已忽略')
+      return {}
+    }
+    const result: Record<string, DialogGeometry> = {}
+    for (const [id, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (id.trim() === '') {
+        warn('[bio-ui] 对话框几何含空 id，已忽略')
+        continue
+      }
+      const geometry = readDialogGeometry(entry)
+      if (geometry === null) {
+        warn(
+          `[bio-ui] 对话框 ${id} 的几何无效（需要有限的 left/top 与正的 width/height），已忽略`,
+        )
+        continue
+      }
+      result[id] = geometry
+    }
+    return result
+  }
+
   return {
     left: readSize('left'),
     right: readSize('right'),
@@ -208,6 +305,7 @@ export function parseLayoutState(
       bottom: readCollapsed('bottom'),
     },
     collapsedSections: readCollapsedSections(),
+    dialogs: readDialogs(),
   }
 }
 
@@ -334,6 +432,31 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
       const next = current.collapsedSections[section] !== true
       this.setSectionCollapsed(section, next)
       return next
+    },
+
+    setDialogGeometry(id, geometry) {
+      if (typeof id !== 'string' || id.trim() === '') {
+        warn('[bio-ui] 对话框 id 不能为空，忽略几何变更')
+        return
+      }
+      const normalized = readDialogGeometry(geometry)
+      if (normalized === null) {
+        warn(
+          `[bio-ui] 对话框 ${id} 的几何无效（需要有限的 left/top 与正的 width/height），忽略`,
+        )
+        return
+      }
+      const previous = current.dialogs[id]
+      if (
+        previous !== undefined &&
+        previous.left === normalized.left &&
+        previous.top === normalized.top &&
+        previous.width === normalized.width &&
+        previous.height === normalized.height
+      ) {
+        return
+      }
+      commit({ ...current, dialogs: { ...current.dialogs, [id]: normalized } })
     },
 
     subscribe(listener) {
