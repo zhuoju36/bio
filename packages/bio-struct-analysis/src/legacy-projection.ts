@@ -314,7 +314,34 @@ export function projectDocumentToLegacy(input: LegacyProjectionInput): LegacyPro
 
   const primaryType: CaseType = [...distinctSubjects][0] ?? 'linear-static'
   const primaryCase = subjects.find((loadCase) => loadCase.type === primaryType)
-  const analysisType = ANALYSIS_TYPE_OF[primaryType]
+  /**
+   * v3 的 `analysisType`。非线性静力的**求解策略**要映射回 v3 的独立分析类型
+   * （p-delta / arc-length / pushover），因为 P2 之前的派生与求解器按它分派。
+   * 映射：
+   *  - standard → nonlinear-static
+   *  - p-delta → p-delta
+   *  - arc-length → arc-length
+   *  - displacement-control → pushover
+   */
+  let analysisType = ANALYSIS_TYPE_OF[primaryType]
+  if (primaryType === 'nonlinear-static' && primaryCase !== undefined && primaryCase.type === 'nonlinear-static') {
+    const solution = primaryCase.spec.solution ?? 'standard'
+    analysisType =
+      solution === 'p-delta'
+        ? 'p-delta'
+        : solution === 'arc-length'
+          ? 'arc-length'
+          : solution === 'displacement-control'
+            ? 'pushover'
+            : solution === 'standard'
+              ? 'nonlinear-static'
+              : (() => {
+                  throw projectionNotImplemented(
+                    `非线性静力工况 ${JSON.stringify(primaryCase.name)} 的 spec.solution=` +
+                      `${describe(solution)} 不被本程序识别。`,
+                  )
+                })()
+  }
 
   // ── 3. 分析设置（模型级只剩离散化 / 假设） ──────────────────────
   // 最小模型可以没有 analysisConfig（派生入口一直容忍它）：缺省 = 每构件 1 段、
@@ -347,6 +374,8 @@ export function projectDocumentToLegacy(input: LegacyProjectionInput): LegacyPro
     convergence?: LegacyAnalysisConfig['convergence']
     timeHistory?: LegacyAnalysisConfig['timeHistory']
     responseSpectrum?: LegacyAnalysisConfig['responseSpectrum']
+    pDelta?: LegacyAnalysisConfig['pDelta']
+    arcLength?: LegacyAnalysisConfig['arcLength']
   } = {}
 
   if (primaryCase !== undefined) {
@@ -373,6 +402,23 @@ export function projectDocumentToLegacy(input: LegacyProjectionInput): LegacyPro
           maxIterations: narrowed.spec.maxIterations,
           tolerance: narrowed.spec.tolerance,
         }
+        // 策略参数：v3 的字段名与 v4 不同，逐个映射（P2 删除）。
+        if (narrowed.spec.pDelta !== undefined) {
+          analysisParams.pDelta = {
+            maxIter: narrowed.spec.pDelta.maxIterations,
+            tolerance: narrowed.spec.pDelta.tolerance,
+          }
+        }
+        if (narrowed.spec.arcLength !== undefined) {
+          analysisParams.arcLength = {
+            maxSteps: narrowed.spec.arcLength.steps,
+            maxIter: narrowed.spec.arcLength.maxIterations,
+            tolerance: narrowed.spec.arcLength.tolerance,
+            psi: narrowed.spec.arcLength.firstLambda,
+          }
+        }
+        // `displacement-control`（pushover）在 v3 的 AnalysisConfig 里没有参数块：
+        // 旧夹具只声明 analysisType='pushover'，目标位移由编排层给定。
         break
       }
       case 'time-history': {
@@ -450,6 +496,8 @@ export function projectDocumentToLegacy(input: LegacyProjectionInput): LegacyPro
     ...(analysisParams.responseSpectrum === undefined
       ? {}
       : { responseSpectrum: analysisParams.responseSpectrum }),
+    ...(analysisParams.pDelta === undefined ? {} : { pDelta: analysisParams.pDelta }),
+    ...(analysisParams.arcLength === undefined ? {} : { arcLength: analysisParams.arcLength }),
   }
 
   // ── 4. 荷载工况（v3 形状）：分析参数类工况不进 IR 的荷载工况表 ───

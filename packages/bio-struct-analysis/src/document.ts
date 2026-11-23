@@ -1534,12 +1534,83 @@ export const TIME_HISTORY_METHODS = ['modal', 'direct'] as const
 
 export type TimeHistoryMethod = (typeof TIME_HISTORY_METHODS)[number]
 
+/**
+ * 时程的线性 / 非线性（ADR-0024 §3）。
+ *
+ * 这不是可选项而是**续算合法性的判据**：
+ *  - `'linear'`：从零状态开始，**禁止** `continuesFrom`；
+ *  - `'nonlinear'`：可以续算（模态叠加时即 FNA，只能接同一 `modalCase` 的 FNA）。
+ *
+ * v3 没有这个字段，靠"是否带 continuesFrom"隐式区分；那等于让同一个字段
+ * 有两种解释。显式写进 spec 之后，校验错误是可测的、界面也能如实展示。
+ */
+export const TIME_HISTORY_LINEARITIES = ['linear', 'nonlinear'] as const
+
+export type TimeHistoryLinearity = (typeof TIME_HISTORY_LINEARITIES)[number]
+
 /** 线性静力：没有专属参数，`loads` 足够。 */
 export interface LinearStaticCaseSpec {
   readonly type: 'linear-static'
 }
 
-/** 非线性静力（材料/几何非线性）的增量与收敛参数。 */
+/**
+ * 非线性静力的**求解策略**（P1 增补，ADR-0024 的后续裁决）。
+ *
+ * 这四个策略是内核**已实现且有对拍**的能力，区别不是"参数开关"：
+ *  - `standard`：力控制 Newton 增量（目标 λ=1，给一个终态）；
+ *  - `p-delta`：线性 `frame3d` + 几何刚度 `K_g` 回代，把小转角二阶效应压缩成
+ *    "轴力对横向刚度的折减"；
+ *  - `arc-length`：共旋单元 + Crisfield 球面弧长约束，能跟踪越过极限点之后的
+ *    完整平衡路径（λ 可以下降甚至反号）；
+ *  - `displacement-control`：位移控制（pushover），按目标位移推进。
+ *
+ * 为什么写进 `nonlinear-static` 的 spec 而不是恢复 v3 的独立 `AnalysisType`：
+ * 它们共享同一套非线性静力输入（荷载、增量、收敛），差别只在**路径推进方式**；
+ * 恢复模型级类型会让"同一模型只能有一种分析"，正是 ADR-0024 要消灭的。
+ */
+export const NONLINEAR_SOLUTIONS = [
+  'standard',
+  'p-delta',
+  'arc-length',
+  'displacement-control',
+] as const
+
+export type NonlinearSolution = (typeof NONLINEAR_SOLUTIONS)[number]
+
+/** P-Δ 迭代参数（`solution: 'p-delta'`）。缺省由 IR 契约给（20 / 1e-6）。 */
+export interface PDeltaCaseOptions {
+  /** 几何刚度回代的最大迭代轮数，≥1 的整数。 */
+  readonly maxIterations: number
+  /** 相对位移收敛容差，正的有限数。 */
+  readonly tolerance: number
+}
+
+/**
+ * 弧长法路径参数（`solution: 'arc-length'`）。
+ *
+ * 四项都有 IR 缺省值（100 / 50 / 1e-8 / 0.1）；这里给出时**必须是有效值**：
+ * 内核会把非法值静默退回缺省，那等于丢掉用户写下的配置，所以校验器报 error。
+ */
+export interface ArcLengthCaseOptions {
+  /** 最大增量步数，≥1 的整数。 */
+  readonly steps: number
+  /** 每步 Newton 迭代上限，≥1 的整数。 */
+  readonly maxIterations: number
+  /** 残差相对容差，正的有限数。 */
+  readonly tolerance: number
+  /** 首个增量步的载荷因子 Δλ，正的有限数（经验值 0.05–0.2）。 */
+  readonly firstLambda: number
+}
+
+/** 位移控制（pushover）参数（`solution: 'displacement-control'`）。 */
+export interface DisplacementControlCaseOptions {
+  /** 目标位移（m），正的有限数。 */
+  readonly targetDisplacement: number
+  /** 加载步数，≥1 的整数。 */
+  readonly steps: number
+}
+
+/** 非线性静力（材料/几何非线性）的增量、收敛与**求解策略**参数。 */
 export interface NonlinearStaticCaseSpec {
   readonly type: 'nonlinear-static'
   /**
@@ -1555,6 +1626,20 @@ export interface NonlinearStaticCaseSpec {
   readonly maxIterations: number
   /** 荷载施加方式，见 {@link LoadApplication}。 */
   readonly loadApplication: LoadApplication
+  /**
+   * 求解策略；缺省 `'standard'`（力控制 Newton 增量）。
+   *
+   * 选 `'p-delta'` / `'arc-length'` / `'displacement-control'` 时，对应的
+   * 参数块给出则覆盖 IR 缺省值，省略则用契约缺省——与 P2 之前的归一化口径一致
+   * （"没特别要求"与"显式抄一遍缺省值"不应产生两个输入哈希）。
+   */
+  readonly solution?: NonlinearSolution
+  /** P-Δ 迭代参数；只在 `solution: 'p-delta'` 时生效。 */
+  readonly pDelta?: PDeltaCaseOptions
+  /** 弧长法路径参数；只在 `solution: 'arc-length'` 时生效。 */
+  readonly arcLength?: ArcLengthCaseOptions
+  /** 位移控制参数；只在 `solution: 'displacement-control'` 时生效。 */
+  readonly displacementControl?: DisplacementControlCaseOptions
 }
 
 /**
@@ -1650,9 +1735,11 @@ export interface BucklingCaseSpec {
   readonly referenceCase: string
 }
 
-/** 时程工况的积分参数与初始条件。 */
+/** 时程工况的积分参数、线性与初始条件。 */
 export interface TimeHistoryCaseSpec {
   readonly type: 'time-history'
+  /** 线性 / 非线性；决定是否允许续算（ADR-0024 §3）。 */
+  readonly linearity: TimeHistoryLinearity
   /** 积分方法：模态叠加 / 直接积分。 */
   readonly method: TimeHistoryMethod
   /** 模态叠加法使用的模态工况名（`method: 'modal'` 时**必填**）。 */

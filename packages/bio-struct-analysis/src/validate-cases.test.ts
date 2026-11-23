@@ -111,6 +111,7 @@ function nonlinearCase(name: string, continuesFrom?: string): DocumentLoadCase {
 function timeHistoryCase(
   name: string,
   options: {
+    linearity?: 'linear' | 'nonlinear'
     method?: 'modal' | 'direct'
     modalCase?: string
     continuesFrom?: string
@@ -125,6 +126,7 @@ function timeHistoryCase(
     ...(options.continuesFrom === undefined ? {} : { continuesFrom: options.continuesFrom }),
     spec: {
       type: 'time-history',
+      linearity: options.linearity ?? 'linear',
       method,
       ...(options.modalCase === undefined ? {} : { modalCase: options.modalCase }),
       dt: options.dt ?? 0.01,
@@ -277,21 +279,32 @@ test('R3 反例：线性静力带 continuesFrom → error（线性从零开始�
   assertHasError(report, 'case-continues-from-not-allowed', '线性静力续算')
 })
 
-test('R3 反例：线性时程（模态叠加、不带续算）本身合法；从线性静力末态续算是错的', () => {
-  // 线性时程 = 从零开始（没有 continuesFrom）。它本身必须合法。
-  const linearTimeHistory = baseDocument([
-    modalCase('模态'),
-    timeHistoryCase('线性时程', { method: 'modal', modalCase: '模态' }),
-  ])
-  assertOk(validateProjectDocument(linearTimeHistory, REGISTRIES), '线性时程从零开始')
+test('R3 反例：线性时程带 continuesFrom → error（不许靠定义保证）', () => {
+  // 线性时程从零开始：显式 linearity: 'linear' + continuesFrom 必须被拒绝。
+  const linearFromStatic = validateProjectDocument(
+    baseDocument([
+      linearCase('恒载工况'),
+      timeHistoryCase('线性时程', {
+        linearity: 'linear',
+        method: 'direct',
+        continuesFrom: '恒载工况',
+      }),
+    ]),
+    REGISTRIES,
+  )
+  assertHasError(
+    linearFromStatic,
+    'case-continues-from-linear-time-history',
+    '线性时程续算',
+  )
 
-  // 反过来：带 continuesFrom 的模态叠加时程是 FNA，只能接同一模态工况的 FNA；
-  // 接线性静力必须报错（类型不兼容）。
-  const report = validateProjectDocument(
+  // 非线性 FNA 接线性静力同样是类型不兼容（前置必须是非线性工况）。
+  const fnaFromStatic = validateProjectDocument(
     baseDocument([
       linearCase('恒载工况'),
       modalCase('模态'),
       timeHistoryCase('FNA', {
+        linearity: 'nonlinear',
         method: 'modal',
         modalCase: '模态',
         continuesFrom: '恒载工况',
@@ -299,7 +312,7 @@ test('R3 反例：线性时程（模态叠加、不带续算）本身合法；�
     ]),
     REGISTRIES,
   )
-  assertHasError(report, 'case-continues-from-type-incompatible', 'FNA 接线性静力')
+  assertHasError(fnaFromStatic, 'case-continues-from-type-incompatible', 'FNA 接线性静力')
 })
 
 test('R3 反例：从线性静力末态续算非线性（类型不兼容）', () => {
@@ -315,7 +328,7 @@ test('R3 反例：从线性静力末态续算非线性（类型不兼容）', ()
 test('R3 正例：非线性静力 ↔ 直接积分时程任意串联；反例：FNA 的 modalCase 必须一致', () => {
   const legal = baseDocument([
     nonlinearCase('A'),
-    timeHistoryCase('B', { continuesFrom: 'A' }),
+    timeHistoryCase('B', { linearity: 'nonlinear', continuesFrom: 'A' }),
     nonlinearCase('C', 'A'),
   ])
   assertOk(validateProjectDocument(legal, REGISTRIES), '非线性 ↔ 直接积分时程')
@@ -324,12 +337,154 @@ test('R3 正例：非线性静力 ↔ 直接积分时程任意串联；反例：
     baseDocument([
       modalCase('模态1'),
       modalCase('模态2'),
-      timeHistoryCase('FNA1', { method: 'modal', modalCase: '模态1' }),
-      timeHistoryCase('FNA2', { method: 'modal', modalCase: '模态2', continuesFrom: 'FNA1' }),
+      timeHistoryCase('FNA1', { linearity: 'nonlinear', method: 'modal', modalCase: '模态1' }),
+      timeHistoryCase('FNA2', {
+        linearity: 'nonlinear',
+        method: 'modal',
+        modalCase: '模态2',
+        continuesFrom: 'FNA1',
+      }),
     ]),
     REGISTRIES,
   )
   assertHasError(mismatch, 'case-continues-from-fna-mismatch', 'FNA modalCase 不一致')
+})
+
+/* ── A：非线性静力的求解策略（p-delta / arc-length / pushover） ────── */
+
+test('A 正例：四种 solution 及对应参数块都通过保存级校验', () => {
+  const withSolution = (
+    solution: 'standard' | 'p-delta' | 'arc-length' | 'displacement-control',
+  ): DocumentLoadCase => ({
+    name: `推覆-${solution}`,
+    type: 'nonlinear-static',
+    loads: [{ pattern: '恒载', factor: 1 }],
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 10,
+      tolerance: 1e-6,
+      maxIterations: 20,
+      loadApplication: 'full',
+      solution,
+      ...(solution === 'p-delta'
+        ? { pDelta: { maxIterations: 30, tolerance: 1e-5 } }
+        : {}),
+      ...(solution === 'arc-length'
+        ? { arcLength: { steps: 100, maxIterations: 50, tolerance: 1e-8, firstLambda: 0.1 } }
+        : {}),
+      ...(solution === 'displacement-control'
+        ? { displacementControl: { targetDisplacement: 0.1, steps: 50 } }
+        : {}),
+    },
+  })
+  const document = baseDocument([
+    withSolution('standard'),
+    withSolution('p-delta'),
+    withSolution('arc-length'),
+    withSolution('displacement-control'),
+  ])
+  assertOk(validateProjectDocument(document, REGISTRIES), '四种求解策略')
+})
+
+test('A 反例：未知 solution / 非法策略参数被检出；参数用错策略只 warning', () => {
+  const badSolution = {
+    name: '怪策略',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '恒载', factor: 1 }],
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 10,
+      tolerance: 1e-6,
+      maxIterations: 20,
+      loadApplication: 'full',
+      solution: 'magic',
+    },
+  } as unknown as DocumentLoadCase
+  assertHasError(
+    validateProjectDocument(baseDocument([badSolution]), REGISTRIES),
+    'case-field-invalid',
+    '未知 solution',
+  )
+
+  const badArc = {
+    name: '坏弧长',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '恒载', factor: 1 }],
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 10,
+      tolerance: 1e-6,
+      maxIterations: 20,
+      loadApplication: 'full',
+      solution: 'arc-length',
+      arcLength: { steps: 0, maxIterations: 50, tolerance: 1e-8, firstLambda: 0.1 },
+    },
+  } as unknown as DocumentLoadCase
+  assertHasError(
+    validateProjectDocument(baseDocument([badArc]), REGISTRIES),
+    'case-field-invalid',
+    '弧长法 steps=0',
+  )
+
+  const unusedParam = {
+    name: '参数用错策略',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '恒载', factor: 1 }],
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 10,
+      tolerance: 1e-6,
+      maxIterations: 20,
+      loadApplication: 'full',
+      solution: 'standard',
+      arcLength: { steps: 100, maxIterations: 50, tolerance: 1e-8, firstLambda: 0.1 },
+    },
+  } as unknown as DocumentLoadCase
+  const report = validateProjectDocument(baseDocument([unusedParam]), REGISTRIES)
+  assertOk(report, '参数用错策略不应阻断打开')
+  assert.ok(
+    report.issues.some((issue) => issue.code === 'case-solution-param-unused'),
+    '必须让用户看到"这份参数不生效"',
+  )
+})
+
+/* ── B：时程的线性 / 非线性是显式字段 ───────────────────────────── */
+
+test('B 正例：线性时程（不带续算）与非线性直接积分时程都通过', () => {
+  assertOk(
+    validateProjectDocument(
+      baseDocument([timeHistoryCase('线性时程', { linearity: 'linear', method: 'direct' })]),
+      REGISTRIES,
+    ),
+    '线性时程',
+  )
+  assertOk(
+    validateProjectDocument(
+      baseDocument([
+        nonlinearCase('A'),
+        timeHistoryCase('非线性时程', { linearity: 'nonlinear', method: 'direct', continuesFrom: 'A' }),
+      ]),
+      REGISTRIES,
+    ),
+    '非线性直接积分续算',
+  )
+})
+
+test('B 反例：续算必须显式声明 nonlinear（linear 一律拒绝，无论方法）', () => {
+  for (const method of ['modal', 'direct'] as const) {
+    const report = validateProjectDocument(
+      baseDocument([
+        nonlinearCase('A'),
+        timeHistoryCase('线性时程', { linearity: 'linear', method, continuesFrom: 'A' }),
+      ]),
+      REGISTRIES,
+    )
+    assertHasError(
+      report,
+      'case-continues-from-linear-time-history',
+      `linearity=linear + method=${method}`,
+    )
+  }
 })
 
 /* ── 规则 4：modalCase / referenceCase 必须存在且类型正确 ────────── */
@@ -340,7 +495,7 @@ test('R4 正例：反应谱 → 模态、屈曲 → 静力、模态时程 → �
     modalCase('模态'),
     spectrumCase('反应谱', '模态'),
     bucklingCase('屈曲', '恒载工况'),
-    timeHistoryCase('FNA', { method: 'modal', modalCase: '模态' }),
+    timeHistoryCase('FNA', { linearity: 'nonlinear', method: 'modal', modalCase: '模态' }),
   ])
   assertOk(validateProjectDocument(document, REGISTRIES), '正确的依赖引用')
 })
@@ -375,7 +530,7 @@ test('R4 反例：屈曲的 referenceCase 缺失 / 指向模态工况', () => {
 
 test('R4 反例：模态叠加时程缺 modalCase', () => {
   const report = validateProjectDocument(
-    baseDocument([timeHistoryCase('FNA', { method: 'modal' })]),
+    baseDocument([timeHistoryCase('FNA', { linearity: 'nonlinear', method: 'modal' })]),
     REGISTRIES,
   )
   assertHasError(report, 'case-reference-missing', 'FNA 缺 modalCase')

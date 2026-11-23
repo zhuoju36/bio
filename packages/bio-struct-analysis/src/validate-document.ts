@@ -23,6 +23,7 @@ import {
   COMBINATION_KINDS,
   CONVENTIONS,
   FORMAT_VERSION,
+  NONLINEAR_SOLUTIONS,
   LOAD_CASE_KINDS,
   LOAD_DIRECTIONS,
   MATERIAL_KINDS,
@@ -3943,6 +3944,7 @@ function checkCaseSpec(
           subject,
         )
       }
+      checkNonlinearSolution(spec, caseLabel, subject, add)
       return
     }
 
@@ -4123,6 +4125,16 @@ function checkCaseSpec(
     }
 
     case 'time-history': {
+      const linearity: unknown = spec['linearity']
+      if (linearity !== 'linear' && linearity !== 'nonlinear') {
+        add(
+          'case-field-invalid',
+          `${caseLabel} 的 spec.linearity=${describeValue(linearity)} 非法；` +
+            "只接受 'linear'（从零开始、禁止续算）或 'nonlinear'（可续算）。",
+          'error',
+          subject,
+        )
+      }
       const method: unknown = spec['method']
       if (method !== 'modal' && method !== 'direct') {
         add(
@@ -4241,6 +4253,149 @@ function checkCaseSpec(
 }
 
 /**
+ * 非线性静力的求解策略与策略参数（P1 增补）。
+ *
+ * 策略本身是**已实现能力**（内核 pdelta.rs / arclength.rs / 位移控制），所以
+ * 未知策略是 error；参数块只在对应策略下有意义，给了别的策略时给 warning
+ * （文档仍能算，但参数不会生效，绝不能让用户以为它生效了）。
+ */
+function checkNonlinearSolution(
+  spec: Readonly<Record<string, unknown>>,
+  caseLabel: string,
+  subject: string,
+  add: AddIssue,
+): void {
+  const solution = spec['solution']
+  const effective: string =
+    solution === undefined ? 'standard' : typeof solution === 'string' ? solution : ''
+  if (solution !== undefined && !(NONLINEAR_SOLUTIONS as readonly unknown[]).includes(solution)) {
+    add(
+      'case-field-invalid',
+      `${caseLabel} 的 spec.solution=${describeValue(solution)} 非法；` +
+        `可用值：${NONLINEAR_SOLUTIONS.join(' / ')}。`,
+      'error',
+      subject,
+    )
+  }
+
+  const pDelta: unknown = spec['pDelta']
+  if (pDelta !== undefined) {
+    if (!isRecord(pDelta)) {
+      add(
+        'case-field-invalid',
+        `${caseLabel} 的 spec.pDelta 必须是对象 { maxIterations, tolerance }。`,
+        'error',
+        subject,
+      )
+    } else {
+      checkPositiveIntegerField(
+        pDelta['maxIterations'],
+        'spec.pDelta.maxIterations',
+        caseLabel,
+        subject,
+        add,
+      )
+      checkPositiveNumberField(
+        pDelta['tolerance'],
+        'spec.pDelta.tolerance',
+        caseLabel,
+        subject,
+        add,
+      )
+    }
+    if (effective !== 'p-delta') {
+      add(
+        'case-solution-param-unused',
+        `${caseLabel} 的 spec.pDelta 只在 solution: 'p-delta' 时生效（当前是 ${describeValue(solution)}）；` +
+          '本次分析会忽略它。请删除该字段，或把 solution 改成 p-delta。',
+        'warning',
+        subject,
+      )
+    }
+  }
+
+  const arcLength: unknown = spec['arcLength']
+  if (arcLength !== undefined) {
+    if (!isRecord(arcLength)) {
+      add(
+        'case-field-invalid',
+        `${caseLabel} 的 spec.arcLength 必须是对象 { steps, maxIterations, tolerance, firstLambda }。`,
+        'error',
+        subject,
+      )
+    } else {
+      checkPositiveIntegerField(arcLength['steps'], 'spec.arcLength.steps', caseLabel, subject, add)
+      checkPositiveIntegerField(
+        arcLength['maxIterations'],
+        'spec.arcLength.maxIterations',
+        caseLabel,
+        subject,
+        add,
+      )
+      checkPositiveNumberField(
+        arcLength['tolerance'],
+        'spec.arcLength.tolerance',
+        caseLabel,
+        subject,
+        add,
+      )
+      checkPositiveNumberField(
+        arcLength['firstLambda'],
+        'spec.arcLength.firstLambda',
+        caseLabel,
+        subject,
+        add,
+      )
+    }
+    if (effective !== 'arc-length') {
+      add(
+        'case-solution-param-unused',
+        `${caseLabel} 的 spec.arcLength 只在 solution: 'arc-length' 时生效（当前是 ${describeValue(solution)}）；` +
+          '本次分析会忽略它。',
+        'warning',
+        subject,
+      )
+    }
+  }
+
+  const displacementControl: unknown = spec['displacementControl']
+  if (displacementControl !== undefined) {
+    if (!isRecord(displacementControl)) {
+      add(
+        'case-field-invalid',
+        `${caseLabel} 的 spec.displacementControl 必须是对象 { targetDisplacement, steps }。`,
+        'error',
+        subject,
+      )
+    } else {
+      checkPositiveNumberField(
+        displacementControl['targetDisplacement'],
+        'spec.displacementControl.targetDisplacement',
+        caseLabel,
+        subject,
+        add,
+      )
+      checkPositiveIntegerField(
+        displacementControl['steps'],
+        'spec.displacementControl.steps',
+        caseLabel,
+        subject,
+        add,
+      )
+    }
+    if (effective !== 'displacement-control') {
+      add(
+        'case-solution-param-unused',
+        `${caseLabel} 的 spec.displacementControl 只在 solution: 'displacement-control' 时生效` +
+          `（当前是 ${describeValue(solution)}）；本次分析会忽略它。`,
+        'warning',
+        subject,
+      )
+    }
+  }
+}
+
+/**
  * 续算合法性（ADR-0024 §3，R2 / R3）。
  *
  * 允许的续算对只有：
@@ -4291,6 +4446,17 @@ function checkCaseContinuation(
 
   const selfClass = continuationClassOf(loadCase)
   const predecessorClass = continuationClassOf(predecessor)
+  if (selfClass === 'linear-th') {
+    add(
+      'case-continues-from-linear-time-history',
+      `${caseLabel} 是**线性**时程（spec.linearity: 'linear'），却给了 continuesFrom；` +
+        '线性时程从零状态开始，禁止续算（ADR-0024 §3：续算必须显式选择非线性）。' +
+        "要继承前置状态，请把 spec.linearity 改成 'nonlinear'（模态叠加即 FNA）。",
+      'error',
+      subject,
+    )
+    return
+  }
   if (selfClass === 'linear') {
     add(
       'case-continues-from-not-allowed',
@@ -4312,18 +4478,9 @@ function checkCaseContinuation(
     )
     return
   }
-  // FNA 的前置也是"模态叠加时程"（它可能自己是从零开始的 FNA 根，因而在
-  // `continuationClassOf` 里被判为线性时程）——这里为 FNA 单独放行这条组合，
-  // 具体 modalCase 一致性由下面 FNA 分支检查。
-  const fnaPredecessor =
-    selfClass === 'nonlinear-th' &&
-    loadCase.type === 'time-history' &&
-    loadCase.spec.method === 'modal' &&
-    predecessor.type === 'time-history' &&
-    predecessor.spec.method === 'modal'
   if (
     predecessorClass === undefined ||
-    (predecessorClass !== 'nonlinear' && predecessorClass !== 'nonlinear-th' && !fnaPredecessor)
+    (predecessorClass !== 'nonlinear' && predecessorClass !== 'nonlinear-th')
   ) {
     add(
       'case-continues-from-type-incompatible',
@@ -4365,18 +4522,9 @@ function checkCaseContinuation(
 /**
  * 续算链的分类；`undefined` = 该工况类型不能作为续算端点。
  *
- * 关于时程的**线性 / 非线性**判定（v4 的已知取舍）：`spec.method` 只区分
- * 模态叠加 / 直接积分，没有额外的"非线性"开关。因此这里按**是否有
- * `continuesFrom`** 定义：
- *
- *  - 模态叠加时程**不带** `continuesFrom` = 线性时程（从零开始）；
- *  - 模态叠加时程**带** `continuesFrom` = FNA（非线性模态时程），按 ADR-0024 §3
- *    只能接**同一 `modalCase`** 的 FNA；
- *  - 直接积分时程带 `continuesFrom` = 非线性直接积分，允许任意串联。
- *
- * 于是 ADR 的"线性时程禁止 `continuesFrom`"由定义保证（线性 = 不带续算），
- * 而不是靠一条运行期检查——两个概念在 v4 里无法同时表达，硬加一个布尔开关
- * 会让"同一份文档两种解释"，等 P4 的内核工况步落地后再补显式字段。
+ * 线性 / 非线性由 `spec.linearity` **显式**给出（ADR-0024 §3）：
+ *  - `'linear'`：从零开始，禁止续算；
+ *  - `'nonlinear'`：可续算；模态叠加时即 FNA，只能接同一 `modalCase` 的 FNA。
  */
 function continuationClassOf(
   loadCase: DocumentLoadCase,
@@ -4386,11 +4534,10 @@ function continuationClassOf(
       return 'linear'
     case 'nonlinear-static':
       return 'nonlinear'
-    case 'time-history': {
-      if (loadCase.spec.method !== 'modal') return 'nonlinear-th'
-      // 模态叠加：带 continuesFrom 是 FNA，不带是线性时程。
-      return loadCase.continuesFrom === undefined ? 'linear-th' : 'nonlinear-th'
-    }
+    case 'time-history':
+      // 由**显式** linearity 决定（ADR-0024 §3）：线性时程禁止续算，
+      // 非线性时程（含 FNA）可以续算。不再靠"是否带 continuesFrom"猜。
+      return loadCase.spec.linearity === 'linear' ? 'linear-th' : 'nonlinear-th'
     default:
       return undefined
   }

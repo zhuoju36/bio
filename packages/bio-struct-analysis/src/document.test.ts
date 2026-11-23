@@ -140,7 +140,7 @@ test('schema v4：11 类工况的 spec 类型都要求与工况 type 一致（�
     'time-history': {
       name: 'g',
       type: 'time-history',
-      spec: { type: 'time-history', method: 'direct', dt: 0.01, steps: 100 },
+      spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 100 },
     },
     'moving-load': { name: 'h', type: 'moving-load', spec: { type: 'moving-load' } },
     'steady-state': { name: 'i', type: 'steady-state', spec: { type: 'steady-state' } },

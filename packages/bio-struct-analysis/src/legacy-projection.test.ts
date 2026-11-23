@@ -250,6 +250,7 @@ test('投影：时程工况的 spec.loads 转写为 v3 的 timeSeries，dt/steps
     type: 'time-history',
     spec: {
       type: 'time-history',
+      linearity: 'nonlinear',
       method: 'direct',
       dt: 0.02,
       steps: 500,
