@@ -206,7 +206,7 @@ export interface CombinationSkip {
  *
  * | 字段 | 回答 |
  * |---|---|
- * | `added` | 实际写进文档的是哪几条（id 按写入顺序） |
+ * | `added` | 实际写进文档的是哪几条（组合名，按写入顺序） |
  * | `skipped` | 生成器建议了、但**没有写**的是哪几条、为什么 |
  * | `notes` | 生成器整体上少生成了什么（缺单样式工况、某类系数本期没有） |
  *
@@ -214,8 +214,8 @@ export interface CombinationSkip {
  * 一条都没生成，这时 `notes` 会说明原因（见 `generateCombinations` 的契约）。
  */
 export interface CombinationGenerationResult {
-  /** 新写入文档的组合 id，**按写入顺序**（= 生成器返回的组合顺序）。 */
-  readonly added: readonly number[]
+  /** 新写入文档的组合名，**按写入顺序**（= 生成器返回的组合顺序）。 */
+  readonly added: readonly string[]
   /** 被跳过（没有写入）的组合及原因。 */
   readonly skipped: readonly CombinationSkip[]
   /** 生成器返回的说明（缺少什么、用了哪组系数）；原样转述，不改写。 */

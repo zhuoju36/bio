@@ -3,8 +3,8 @@ import { defineCommand } from '@zhuoju36/bio-core'
 import type { CommandEntry } from '@zhuoju36/bio-core'
 import {
   CONVENTIONS,
+  COMBINATION_KINDS,
   FORMAT_VERSION,
-  LOAD_COMBINATION_KINDS,
   LOAD_DIRECTIONS,
   MEMBER_ENDS,
   NODE_SNAP_TOLERANCE,
@@ -22,9 +22,7 @@ import type {
   DocumentMember,
   Group,
   Load,
-  LoadFactor,
   LoadPattern,
-  LoadPatternRef,
   MaterialDef,
   MemberEnd,
   Point3,
@@ -150,7 +148,6 @@ export const NODES = {
  * 所以不能藏在派生/求解代码里；这里只给一个保守的起点，由界面或特化改写。
  */
 const DEFAULT_ANALYSIS_CONFIG: AnalysisConfig = {
-  type: 'linear',
   discretization: { segmentsPerMember: 1 },
   assumptions: {
     rigidDiaphragm: false,
@@ -406,12 +403,8 @@ function maxEntityId(model: StructModel): number {
     model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
     model.supports === undefined ? [] : requireCollection(model.supports, 'supports'),
     model.patterns === undefined ? [] : requireCollection(model.patterns, 'patterns'),
-    model.loadCases === undefined
-      ? []
-      : requireCollection(model.loadCases, 'loadCases'),
-    model.loadCombinations === undefined
-      ? []
-      : requireCollection(model.loadCombinations, 'loadCombinations'),
+    // 工况与组合在 v4 里**没有实体 id**（ADR-0024 §1/§4）：名字就是身份键，
+    // 不参与 nextId 高水位，也不参与 id 查重。
   ] as readonly (readonly { readonly id: number }[])[]
   for (const collection of collections) {
     for (const entity of collection) {
@@ -477,6 +470,30 @@ function findBy<T extends { readonly id: number }>(
   id: number,
 ): T | undefined {
   return entities.find((candidate) => candidate.id === id)
+}
+
+/** 按名字查找实体（工况 / 组合在 v4 里以名字为身份键）。 */
+function findByName<T extends { readonly name: string }>(
+  entities: readonly T[],
+  name: string,
+): T | undefined {
+  return entities.find((candidate) => candidate.name === name)
+}
+
+/** 按名字替换数组里的一个实体；顺序保持不变。 */
+function replaceByName<T extends { readonly name: string }>(
+  entities: readonly T[],
+  entity: T,
+): readonly T[] {
+  return entities.map((candidate) => (candidate.name === entity.name ? entity : candidate))
+}
+
+/** 按名字删除数组里的一个实体。 */
+function removeByName<T extends { readonly name: string }>(
+  entities: readonly T[],
+  name: string,
+): readonly T[] {
+  return entities.filter((candidate) => candidate.name !== name)
 }
 
 /**
@@ -815,9 +832,9 @@ export class StructModelStore {
     return this.#doc.loadCases
   }
 
-  /** 按 id 取荷载工况。 */
-  getCase(id: number): DocumentLoadCase | undefined {
-    return findBy(this.#doc.loadCases, id)
+  /** 按**名字**取荷载工况（v4 里工况没有实体 id）。 */
+  getCase(name: string): DocumentLoadCase | undefined {
+    return findByName(this.#doc.loadCases, name)
   }
 
   /** 全部荷载组合。 */
@@ -825,9 +842,9 @@ export class StructModelStore {
     return this.#doc.loadCombinations
   }
 
-  /** 按 id 取荷载组合。 */
-  getCombination(id: number): DocumentLoadCombination | undefined {
-    return findBy(this.#doc.loadCombinations, id)
+  /** 按**名字**取荷载组合（v4 里组合没有实体 id）。 */
+  getCombination(name: string): DocumentLoadCombination | undefined {
+    return findByName(this.#doc.loadCombinations, name)
   }
 
   /** 全部支座。 */
@@ -1693,15 +1710,13 @@ export class StructModelStore {
     const pattern = this.getPattern(id)
     if (!pattern) throw new Error(`未知荷载样式: ${id}`)
     const references = this.#doc.loadCases.filter((loadCase) =>
-      loadCase.patterns.some((ref) => ref.patternId === id),
+      (loadCase.loads ?? []).some((ref) => ref.pattern === pattern.name),
     )
     if (references.length > 0) {
-      const names = references
-        .map((loadCase) => `${loadCase.id}（${loadCase.name}）`)
-        .join('、')
+      const names = references.map((loadCase) => JSON.stringify(loadCase.name)).join('、')
       throw new Error(
         `荷载样式 ${pattern.name}（id ${id}）仍被 ${references.length} 个荷载工况引用：${names}。` +
-          '请先把这些工况的 patterns 改到别的样式或删除该引用，再删除这个样式。',
+          '请先把这些工况的 loads 改到别的样式或删除该引用，再删除这个样式。',
       )
     }
     const before = this.#doc.patterns
@@ -1839,53 +1854,65 @@ export class StructModelStore {
   /* ─────────────────────────── 荷载工况 CRUD ─────────────────────────── */
 
   /**
-   * 新建荷载工况，返回分配到的 id。
+   * 新建荷载工况（v4：按名字识别，**没有实体 id**）。
    *
-   * 工况**必须引用至少一个样式**，且同一样式只能出现一次（重复会被静默相加）：
-   * 这两条与校验器同口径，在编辑入口就拦下，用户不必等"运行分析"才看到问题。
+   * 名字必须唯一：它是依赖图、组合与结果的键。样式引用按名字，必须存在且不重复，
+   * 与校验器同口径——在编辑入口就拦下，用户不必等"运行分析"才看到问题。
    */
-  addCase(definition: Omit<DocumentLoadCase, 'id'>): number {
-    this.#assertPatternRefs(definition.patterns)
-    this.#assertNextIdFresh()
-    let createdId = 0
+  addCase(definition: DocumentLoadCase): void {
+    const name = definition.name
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new Error('荷载工况必须有非空名字：工况名是结果与依赖图的键，不能为空。')
+    }
+    if (this.getCase(name) !== undefined) {
+      throw new Error(
+        `荷载工况 ${JSON.stringify(name)} 已存在：v4 的工况按名字识别，名字必须唯一。` +
+          '请换一个名字，或修改已有工况。',
+      )
+    }
+    this.#assertPatternRefs(definition.loads)
+
     this.#runCommand(
-      defineCommand(`新建荷载工况 ${definition.name}`, () => {
+      defineCommand(`新建荷载工况 ${name}`, () => {
         const before = this.#doc
-        const allocation = allocateEntityId(before)
-        createdId = allocation.id
-        const loadCase: DocumentLoadCase = { ...definition, id: allocation.id }
-        this.#doc = {
-          ...before,
-          nextId: allocation.nextId,
-          loadCases: [...before.loadCases, loadCase],
-        }
+        this.#doc = { ...before, loadCases: [...before.loadCases, definition] }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            nextId: before.nextId,
-            loadCases: removeById(this.#doc.loadCases, allocation.id),
-          }
+          this.#doc = { ...this.#doc, loadCases: before.loadCases }
           this.#invalidateResult()
         }
       }),
     )
-    return createdId
   }
 
-  /** 整体替换一个荷载工况——可撤销；样式引用非法时显式失败。 */
-  updateCase(id: number, definition: Omit<DocumentLoadCase, 'id'>): void {
-    const previous = this.getCase(id)
-    if (!previous) throw new Error(`未知荷载工况: ${id}`)
-    this.#assertPatternRefs(definition.patterns)
-    const next: DocumentLoadCase = { ...definition, id }
+  /**
+   * 整体替换一个荷载工况——可撤销；样式引用非法时显式失败。
+   *
+   * **不支持改名**：工况名是组合、续算链与结果的键，改名必须同时改所有引用
+   * （本期没有"改引用"的原子命令）。要改名请新建 + 修正引用 + 删除旧工况，
+   * 这样每一步都看得见改了什么。
+   */
+  updateCase(name: string, definition: DocumentLoadCase): void {
+    const previous = this.getCase(name)
+    if (!previous) throw new Error(`未知荷载工况: ${JSON.stringify(name)}`)
+    if (definition.name !== name) {
+      throw new Error(
+        `不支持直接改工况名（${JSON.stringify(name)} → ${JSON.stringify(definition.name)}）：` +
+          '工况名是组合 / 续算链 / 结果的键，改名必须同时改所有引用。' +
+          '请新建一条工况、把引用改过去，再删除旧工况。',
+      )
+    }
+    this.#assertPatternRefs(definition.loads)
 
     this.#runCommand(
-      defineCommand(`改荷载工况 ${id}`, () => {
-        this.#doc = { ...this.#doc, loadCases: replaceById(this.#doc.loadCases, next) }
+      defineCommand(`改荷载工况 ${name}`, () => {
+        this.#doc = { ...this.#doc, loadCases: replaceByName(this.#doc.loadCases, definition) }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, loadCases: replaceById(this.#doc.loadCases, previous) }
+          this.#doc = {
+            ...this.#doc,
+            loadCases: replaceByName(this.#doc.loadCases, previous),
+          }
           this.#invalidateResult()
         }
       }),
@@ -1895,29 +1922,50 @@ export class StructModelStore {
   /**
    * 删除荷载工况——可撤销。
    *
-   * **仍被组合引用时拒绝删除**并列出这些组合：组合按 `caseId` 绑定工况，
-   * 级联清理会让组合悄悄少一项分项，结果偏小却没有提示。
+   * **仍被组合 / 其它工况引用时拒绝删除**并列出这些引用：级联清理会让组合悄悄
+   * 少一项分项、续算链悄悄失去初始状态，结果偏小或初始条件错误却没有提示。
    */
-  removeCase(id: number): void {
-    const loadCase = this.getCase(id)
-    if (!loadCase) throw new Error(`未知荷载工况: ${id}`)
-    const references = this.#doc.loadCombinations.filter((combination) =>
-      combination.factors.some((factor) => factor.caseId === id),
+  removeCase(name: string): void {
+    const loadCase = this.getCase(name)
+    if (!loadCase) throw new Error(`未知荷载工况: ${JSON.stringify(name)}`)
+    const combinations = this.#doc.loadCombinations.filter(
+      (combination) => combination.factors[name] !== undefined,
     )
-    if (references.length > 0) {
-      const names = references
-        .map((combination) => `${combination.id}（${combination.name}）`)
-        .join('、')
+    const dependents = this.#doc.loadCases.filter((candidate) => {
+      if (candidate.name === name) return false
+      if (candidate.continuesFrom === name) return true
+      const spec: unknown = candidate.spec
+      if (!isRecord(spec)) return false
+      return (
+        spec['modalCase'] === name ||
+        spec['referenceCase'] === name ||
+        spec['fromCase'] === name
+      )
+    })
+    if (combinations.length > 0 || dependents.length > 0) {
+      const parts: string[] = []
+      if (combinations.length > 0) {
+        parts.push(
+          `${combinations.length} 个荷载组合：` +
+            combinations.map((combination) => JSON.stringify(combination.name)).join('、'),
+        )
+      }
+      if (dependents.length > 0) {
+        parts.push(
+          `${dependents.length} 条工况：` +
+            dependents.map((candidate) => JSON.stringify(candidate.name)).join('、'),
+        )
+      }
       throw new Error(
-        `荷载工况 ${loadCase.name}（id ${id}）仍被 ${references.length} 个荷载组合引用：${names}。` +
-          '请先把这些组合的 factors 改到别的工况或删除该项，再删除这个工况。',
+        `荷载工况 ${JSON.stringify(name)} 仍被 ${parts.join('；')} 引用。` +
+          '请先把这些引用改到别的工况或删除该项，再删除这个工况。',
       )
     }
     const before = this.#doc.loadCases
 
     this.#runCommand(
-      defineCommand(`删荷载工况 ${id}`, () => {
-        this.#doc = { ...this.#doc, loadCases: removeById(this.#doc.loadCases, id) }
+      defineCommand(`删荷载工况 ${name}`, () => {
+        this.#doc = { ...this.#doc, loadCases: removeByName(this.#doc.loadCases, name) }
         this.#invalidateResult()
         return () => {
           this.#doc = { ...this.#doc, loadCases: before }
@@ -1929,34 +1977,37 @@ export class StructModelStore {
 
   /* ─────────────────────────── 荷载组合 CRUD ─────────────────────────── */
 
-  /** 新建荷载组合，返回分配到的 id；工况引用与系数先校验再入栈。 */
-  addCombination(definition: Omit<DocumentLoadCombination, 'id'>): number {
+  /** 新建荷载组合（v4：按名字识别，没有实体 id）；工况引用与系数先校验再入栈。 */
+  addCombination(definition: DocumentLoadCombination): void {
+    const name = definition.name
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new Error('荷载组合必须有非空名字：组合名是结果的键。')
+    }
+    if (this.getCombination(name) !== undefined) {
+      throw new Error(`荷载组合 ${JSON.stringify(name)} 已存在：组合按名字识别，名字必须唯一。`)
+    }
+    if (!(COMBINATION_KINDS as readonly string[]).includes(definition.kind)) {
+      throw new Error(
+        `荷载组合 ${JSON.stringify(name)} 的种类 ${describeValue(definition.kind)} 不被本程序识别；` +
+          `可用值：${COMBINATION_KINDS.join(' / ')}。`,
+      )
+    }
     this.#assertCombinationFactors(definition.factors)
-    this.#assertNextIdFresh()
-    let createdId = 0
+
     this.#runCommand(
-      defineCommand(`新建荷载组合 ${definition.name}`, () => {
+      defineCommand(`新建荷载组合 ${name}`, () => {
         const before = this.#doc
-        const allocation = allocateEntityId(before)
-        createdId = allocation.id
-        const combination: DocumentLoadCombination = { ...definition, id: allocation.id }
         this.#doc = {
           ...before,
-          nextId: allocation.nextId,
-          loadCombinations: [...before.loadCombinations, combination],
+          loadCombinations: [...before.loadCombinations, definition],
         }
         this.#invalidateResult()
         return () => {
-          this.#doc = {
-            ...this.#doc,
-            nextId: before.nextId,
-            loadCombinations: removeById(this.#doc.loadCombinations, allocation.id),
-          }
+          this.#doc = { ...this.#doc, loadCombinations: before.loadCombinations }
           this.#invalidateResult()
         }
       }),
     )
-    return createdId
   }
 
   /**
@@ -1965,24 +2016,21 @@ export class StructModelStore {
    * 与逐条 {@link addCombination} 的区别不只是省循环：
    *
    *  - **先全量校验、再写入**：任何一条非法（名字空、`kind` 未知、分项为空、
-   *    工况悬空、系数非有限/为零/重复、批内重名、与文档已有组合重名）都
+   *    工况悬空、系数非有限/为零、批内重名、与文档已有组合重名）都
    *    **一条都不写**，`commands.size` 不变，错误一次列全；
-   *    逐条调用时第 2 条失败会在文档里留下第 1 条，调用方无法判断"现在处于什么状态"；
-   *  - **一次撤销全撤**：N 条组合共用一个撤销步，撤销后 `nextId` 与
-   *    `loadCombinations` 逐字段回到调用前；
-   *  - 返回的 id 数组**与入参顺序一致**，调用方可以直接拿它回填引用。
+   *  - **一次撤销全撤**：N 条组合共用一个撤销步。
    *
-   * 为什么重名在这里是 error：荷载组合在 IR 里按**名字**进结果（`LoadCombination.name`
-   * 是结果 `cases` 的键），两条同名组合会在结果里互相覆盖——文档层却看起来
-   * 有两条。单条 {@link addCombination} 为了不改变既有语义没有加这条检查，
-   * 批量入口是新增 API，从第一天就收紧。
+   * 为什么重名在这里是 error：荷载组合在 IR 与结果里按**名字**索引
+   * （`LoadCombination.name`），两条同名组合会在结果里互相覆盖——文档层却看起来
+   * 有两条。批量入口从第一天就收紧。
    *
-   * 这个原语是为**自动组合生成**补的；后续导荷（楼面荷载 → 多条线荷载/多个样式）
-   * 需要同一模式（一次校验、一条命令、失败整体回滚），届时复用它，不再各自造一份。
+   * 返回本次写入的组合名（与入参顺序一致），调用方可以直接拿去展示 / 定位。
    *
    * @throws 任意一条非法时抛出（消息列出全部问题）；此时文档与命令栈都没有变化。
    */
-  addCombinations(definitions: readonly Omit<DocumentLoadCombination, 'id'>[]): readonly number[] {
+  addCombinations(
+    definitions: readonly DocumentLoadCombination[],
+  ): readonly string[] {
     if (!Array.isArray(definitions) || definitions.length === 0) {
       throw new Error(
         '批量新建荷载组合必须至少给出一条组合（definitions 不能是空数组）；' +
@@ -1991,14 +2039,11 @@ export class StructModelStore {
     }
 
     // ── 1. 全量校验：**先收集全部问题**，不在第一条就抛 ──────────────
-    // 逐条 addCombination 的错误是"遇到第一条就停"；批量入口如果也这样，
-    // 用户修完第 2 条还要再撞第 3 条，而每一次都拿不到完整清单。
     const problems: string[] = []
-    const existingNames = new Map<string, number>()
-    for (const combination of this.#doc.loadCombinations) {
-      existingNames.set(combination.name, combination.id)
-    }
-    const batchNames = new Map<string, number>()
+    const existingNames = new Set(
+      this.#doc.loadCombinations.map((combination) => combination.name),
+    )
+    const batchNames = new Set<string>()
 
     for (const [index, definition] of definitions.entries()) {
       const position = `definitions[${index}]`
@@ -2007,45 +2052,34 @@ export class StructModelStore {
         continue
       }
 
-      const name = definition.name
+      const name: unknown = definition['name']
       if (typeof name !== 'string' || name.trim().length === 0) {
         problems.push(`${position}.name 必须是非空字符串（实际 ${describeValue(name)}）。`)
       } else {
-        const existingId = existingNames.get(name)
-        if (existingId !== undefined) {
+        if (existingNames.has(name)) {
           problems.push(
-            `${position}.name=${JSON.stringify(name)} 与文档已有组合（id ${existingId}）重名；` +
+            `${position}.name=${JSON.stringify(name)} 与文档已有组合重名；` +
               '同名组合在结果里按名字索引，后写入的会静默覆盖前一条。',
           )
         }
-        const previous = batchNames.get(name)
-        if (previous !== undefined) {
+        if (batchNames.has(name)) {
           problems.push(
-            `${position}.name=${JSON.stringify(name)} 与本次的 ${previous} 条重名；` +
+            `${position}.name=${JSON.stringify(name)} 与本次的其它条目重名；` +
               '同一批里不允许两条同名组合。',
           )
         }
-        batchNames.set(name, index)
+        batchNames.add(name)
       }
 
-      if (!LOAD_COMBINATION_KINDS.some((candidate) => candidate === definition.kind)) {
+      const kind: unknown = definition['kind']
+      if (typeof kind !== 'string' || !(COMBINATION_KINDS as readonly string[]).includes(kind)) {
         problems.push(
-          `${position}.kind=${describeValue(definition.kind)} 不被本程序识别；` +
-            `可用值：${LOAD_COMBINATION_KINDS.join(' / ')}。`,
+          `${position}.kind=${describeValue(kind)} 不被本程序识别；` +
+            `可用值：${COMBINATION_KINDS.join(' / ')}。`,
         )
       }
 
       problems.push(...this.#combinationFactorProblems(definition.factors, position))
-    }
-
-    // id 高水位：nextId 必须大于全部现有实体 id，否则这一批会发出已占用的编号。
-    const max = maxEntityId(this.#doc)
-    const nextId = this.#doc.nextId
-    if (!Number.isInteger(nextId) || nextId <= max) {
-      problems.push(
-        `文档的 id 计数器 nextId=${String(nextId)} 不大于现有最大实体 id ${max}；` +
-          `据此分配会发出已占用的编号。请把 nextId 提到 ${max + 1} 以上。`,
-      )
     }
 
     if (problems.length > 0) {
@@ -2056,91 +2090,52 @@ export class StructModelStore {
       )
     }
 
-    // ── 2. 一次命令写入：id 顺序分配、nextId 前移 N、撤销整批回滚 ──────
-    let createdIds: readonly number[] = []
+    // ── 2. 一次命令写入：撤销整批回滚 ──────────────────────────────
     this.#runCommand(
       defineCommand(`批量新建 ${definitions.length} 条荷载组合`, () => {
         const before = this.#doc
-        const ids: number[] = []
-        const added: DocumentLoadCombination[] = []
-        let cursor = before.nextId
-        for (const definition of definitions) {
-          // 用与单条入口同一个发号函数：编号规则只能有一份实现。
-          const allocation = allocateEntityId({ nextId: cursor })
-          ids.push(allocation.id)
-          added.push({
-            ...definition,
-            // 运行时对象可能残留一个 `id` 字段（调用方从文档里复制出来时很常见）；
-            // 展开顺序保证发号结果覆盖它，而不是把旧 id 写进来。
-            id: allocation.id,
-          })
-          cursor = allocation.nextId
-        }
         this.#doc = {
           ...before,
-          nextId: cursor,
-          loadCombinations: [...before.loadCombinations, ...added],
+          loadCombinations: [...before.loadCombinations, ...definitions],
         }
         this.#invalidateResult()
-        createdIds = ids
         return () => {
-          // 整体恢复而不是逐条 removeById：撤销后的文档必须与调用前**逐字段一致**
-          // （包括 nextId），逐条删除会留下编号空洞。
-          this.#doc = {
-            ...this.#doc,
-            nextId: before.nextId,
-            loadCombinations: before.loadCombinations,
-          }
+          this.#doc = { ...this.#doc, loadCombinations: before.loadCombinations }
           this.#invalidateResult()
         }
       }),
     )
-    return createdIds
+    return definitions.map((definition) => definition.name)
   }
 
   /** 组合分项的问题清单（批量入口用；单条入口仍走 `#assertCombinationFactors`）。 */
   #combinationFactorProblems(factors: unknown, position: string): readonly string[] {
-    if (!Array.isArray(factors) || factors.length === 0) {
+    if (!isRecord(factors)) {
       return [
-        `${position}.factors 必须是至少一个分项的数组；空组合会在结果里静默消失。`,
+        `${position}.factors 必须是"工况名 → 系数"的对象（实际 ${describeValue(factors)}）；` +
+          '空组合会在结果里静默消失。',
       ]
     }
+    const entries = Object.entries(factors)
+    if (entries.length === 0) {
+      return [`${position}.factors 必须至少有一个分项；空组合会在结果里静默消失。`]
+    }
     const problems: string[] = []
-    const seen = new Set<number>()
-    for (const [index, factor] of factors.entries()) {
-      const factorPosition = `${position}.factors[${index}]`
-      if (!isRecord(factor)) {
+    for (const [caseName, coefficient] of entries) {
+      const factorPosition = `${position}.factors[${JSON.stringify(caseName)}]`
+      if (this.getCase(caseName) === undefined) {
         problems.push(
-          `${factorPosition} 必须是 { caseId, factor } 对象（实际 ${describeValue(factor)}）。`,
+          `${factorPosition} 引用了不存在的荷载工况；请先创建该工况，或改引用到已有工况。`,
         )
-        continue
       }
-      const caseId = factor['caseId']
-      if (typeof caseId !== 'number' || !Number.isInteger(caseId)) {
-        problems.push(`${factorPosition}.caseId 必须是整数（实际 ${describeValue(caseId)}）。`)
-      } else if (this.getCase(caseId) === undefined) {
-        problems.push(
-          `${factorPosition}.caseId=${caseId} 引用了不存在的荷载工况；` +
-            '请先创建该工况，或改引用到已有工况。',
-        )
-      } else if (seen.has(caseId)) {
-        problems.push(
-          `${factorPosition}.caseId=${caseId} 在同一组合里重复出现；` +
-            'IR 的组合按工况名索引，后一条会静默覆盖前一条。',
-        );
-      } else {
-        seen.add(caseId)
-      }
-
-      const coefficient = factor['factor']
       if (typeof coefficient !== 'number' || !Number.isFinite(coefficient)) {
         problems.push(
-          `${factorPosition}.factor 必须是有限数值（实际 ${describeValue(coefficient)}）；` +
+          `${factorPosition} 必须是有限数值（实际 ${describeValue(coefficient)}）；` +
             'NaN 会让整条组合结果失效。',
         )
       } else if (coefficient === 0) {
         problems.push(
-          `${factorPosition}.factor=0 等于不参与组合，会在结果里静默消失；` +
+          `${factorPosition}=0 等于不参与组合，会在结果里静默消失；` +
             '不参与的工况应当从 factors 里删掉。',
         )
       }
@@ -2149,23 +2144,36 @@ export class StructModelStore {
   }
 
   /** 整体替换一个荷载组合——可撤销；工况引用非法时显式失败。 */
-  updateCombination(id: number, definition: Omit<DocumentLoadCombination, 'id'>): void {
-    const previous = this.getCombination(id)
-    if (!previous) throw new Error(`未知荷载组合: ${id}`)
+  updateCombination(name: string, definition: DocumentLoadCombination): void {
+    const previous = this.getCombination(name)
+    if (!previous) throw new Error(`未知荷载组合: ${JSON.stringify(name)}`)
+    if (!(COMBINATION_KINDS as readonly string[]).includes(definition.kind)) {
+      throw new Error(
+        `荷载组合 ${JSON.stringify(definition.name)} 的种类 ${describeValue(definition.kind)} 不被本程序识别；` +
+          `可用值：${COMBINATION_KINDS.join(' / ')}。`,
+      )
+    }
+    const duplicate = this.getCombination(definition.name)
+    if (duplicate !== undefined && definition.name !== name) {
+      throw new Error(
+        `荷载组合名 ${JSON.stringify(definition.name)} 已被占用：组合按名字识别，名字必须唯一。`,
+      )
+    }
     this.#assertCombinationFactors(definition.factors)
-    const next: DocumentLoadCombination = { ...definition, id }
 
     this.#runCommand(
-      defineCommand(`改荷载组合 ${id}`, () => {
+      defineCommand(`改荷载组合 ${name}`, () => {
         this.#doc = {
           ...this.#doc,
-          loadCombinations: replaceById(this.#doc.loadCombinations, next),
+          loadCombinations: this.#doc.loadCombinations.map((candidate) =>
+            candidate.name === name ? definition : candidate,
+          ),
         }
         this.#invalidateResult()
         return () => {
           this.#doc = {
             ...this.#doc,
-            loadCombinations: replaceById(this.#doc.loadCombinations, previous),
+            loadCombinations: replaceByName(this.#doc.loadCombinations, previous),
           }
           this.#invalidateResult()
         }
@@ -2174,16 +2182,16 @@ export class StructModelStore {
   }
 
   /** 删除荷载组合——可撤销；没有别的实体引用组合，因此无删除守卫。 */
-  removeCombination(id: number): void {
-    const combination = this.getCombination(id)
-    if (!combination) throw new Error(`未知荷载组合: ${id}`)
+  removeCombination(name: string): void {
+    const combination = this.getCombination(name)
+    if (!combination) throw new Error(`未知荷载组合: ${JSON.stringify(name)}`)
     const before = this.#doc.loadCombinations
 
     this.#runCommand(
-      defineCommand(`删荷载组合 ${id}`, () => {
+      defineCommand(`删荷载组合 ${name}`, () => {
         this.#doc = {
           ...this.#doc,
-          loadCombinations: removeById(this.#doc.loadCombinations, id),
+          loadCombinations: removeByName(this.#doc.loadCombinations, name),
         }
         this.#invalidateResult()
         return () => {
@@ -2802,82 +2810,91 @@ export class StructModelStore {
     }
   }
 
-  /** 工况的样式引用：非空、正整数、存在、系数有限且非零、同一工况不重复。 */
-  #assertPatternRefs(refs: readonly LoadPatternRef[]): void {
-    if (!Array.isArray(refs) || refs.length === 0) {
-      throw new Error(
-        '荷载工况必须至少引用一个荷载样式（patterns 不能为空）：' +
-          '空工况算出来是零，却会以"已求解"的身份出现在结果里。',
-      )
+  /**
+   * 工况的样式引用（v4：按**样式名**）：非空、存在、系数有限且非零、不重复。
+   *
+   * 模态 / 屈曲 / 反应谱工况可以没有荷载样式（它们不施加静力荷载），
+   * 所以"非空"只对线性 / 非线性静力与时程工况强制——与校验器 `case-loads-empty`
+   * 同口径；那些"分析参数类"工况传 `undefined`。
+   */
+  #assertPatternRefs(refs: readonly { readonly pattern: string; readonly factor?: number }[] | undefined): void {
+    if (refs === undefined) return
+    if (!Array.isArray(refs)) {
+      throw new Error('荷载工况的 loads 必须是数组（每项 { pattern: 样式名, factor?: 系数 }）。')
     }
-    const seen = new Set<number>()
+    const seen = new Set<string>()
     for (const ref of refs) {
-      if (
-        typeof ref.patternId !== 'number' ||
-        !Number.isInteger(ref.patternId) ||
-        ref.patternId <= 0
-      ) {
+      if (typeof ref.pattern !== 'string' || ref.pattern.trim().length === 0) {
         throw new Error(
-          `样式引用 patternId=${String(ref.patternId)} 不是正整数；请改成已有荷载样式的编号。`,
+          `样式引用 pattern=${String(ref.pattern)} 必须是荷载样式名；v4 按名字引用，不能用样式 id。`,
         )
       }
-      if (this.getPattern(ref.patternId) === undefined) {
+      if (this.#doc.patterns.every((pattern) => pattern.name !== ref.pattern)) {
+        const available = this.#doc.patterns.map((pattern) => JSON.stringify(pattern.name))
         throw new Error(
-          `工况不能引用不存在的荷载样式 ${ref.patternId}：请先创建该样式，或改引用到已有样式。`,
+          `工况不能引用不存在的荷载样式 ${JSON.stringify(ref.pattern)}：` +
+            (available.length > 0
+              ? `现有样式：${available.join('、')}。`
+              : '文档里还没有任何荷载样式，请先创建。'),
         )
       }
       const factor = ref.factor ?? 1
       if (!Number.isFinite(factor)) {
         throw new Error(
-          `样式 ${ref.patternId} 的参与系数 ${String(ref.factor)} 不是有限数值；` +
+          `样式 ${JSON.stringify(ref.pattern)} 的参与系数 ${String(ref.factor)} 不是有限数值；` +
             'NaN / Infinity 会污染整条工况。',
         )
       }
       if (factor === 0) {
         throw new Error(
-          `样式 ${ref.patternId} 的参与系数是 0：系数 0 等于不引用该样式，` +
+          `样式 ${JSON.stringify(ref.pattern)} 的参与系数是 0：系数 0 等于不引用该样式，` +
             '它会在结果里静默消失。要排除该样式请删除这条引用。',
         )
       }
-      if (seen.has(ref.patternId)) {
+      if (seen.has(ref.pattern)) {
         throw new Error(
-          `工况重复引用样式 ${ref.patternId}：同一批荷载会被静默相加，` +
+          `工况重复引用样式 ${JSON.stringify(ref.pattern)}：同一批荷载会被静默相加，` +
             '请合并成一条引用（系数相加）或删掉多余的一条。',
         )
       }
-      seen.add(ref.patternId)
+      seen.add(ref.pattern)
     }
   }
 
-  /** 组合的工况系数：非空、工况存在、系数有限、同一工况不重复。 */
-  #assertCombinationFactors(factors: readonly LoadFactor[]): void {
-    if (!Array.isArray(factors) || factors.length === 0) {
+  /** 组合的工况系数（v4：工况名 → 系数）：非空、工况存在、系数有限且非零。 */
+  #assertCombinationFactors(factors: unknown): void {
+    if (!isRecord(factors)) {
+      throw new Error(
+        '荷载组合的 factors 必须是"工况名 → 系数"的对象；' +
+          '空组合在求解时不会产出结果、会从结果里静默消失。',
+      )
+    }
+    const entries = Object.entries(factors)
+    if (entries.length === 0) {
       throw new Error(
         '荷载组合必须至少有一个工况分项（factors 不能为空）：' +
           '空组合在求解时不会产出结果、会从结果里静默消失。',
       )
     }
-    const seen = new Set<number>()
-    for (const factor of factors) {
-      if (this.getCase(factor.caseId) === undefined) {
+    for (const [caseName, coefficient] of entries) {
+      if (this.getCase(caseName) === undefined) {
         throw new Error(
-          `荷载组合引用了不存在的荷载工况 ${String(factor.caseId)}：` +
+          `荷载组合引用了不存在的荷载工况 ${JSON.stringify(caseName)}：` +
             '请先创建该工况，或改引用到已有工况。',
         )
       }
-      if (!Number.isFinite(factor.factor)) {
+      if (typeof coefficient !== 'number' || !Number.isFinite(coefficient)) {
         throw new Error(
-          `荷载组合对工况 ${factor.caseId} 的系数 ${String(factor.factor)} 不是有限数值；` +
+          `荷载组合对工况 ${JSON.stringify(caseName)} 的系数 ${String(coefficient)} 不是有限数值；` +
             'NaN 会让整条组合结果失效。',
         )
       }
-      if (seen.has(factor.caseId)) {
+      if (coefficient === 0) {
         throw new Error(
-          `荷载组合对工况 ${factor.caseId} 重复给出系数：IR 的组合按工况名索引，` +
-            '后一条会静默覆盖前一条。请只保留一条。',
+          `荷载组合对工况 ${JSON.stringify(caseName)} 的系数是 0：等于不参与组合，` +
+            '会在结果里静默消失。不参与的工况应当从 factors 里删掉。',
         )
       }
-      seen.add(factor.caseId)
     }
   }
 

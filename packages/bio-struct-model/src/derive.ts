@@ -36,28 +36,32 @@ import {
   isTimeSeriesKind,
   isValidPrincipalAngle,
   nodeKey,
+  projectDocumentToLegacy,
   sectionHeight,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
-  AnalysisConfig,
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
   AnalysisType,
   ArcLengthSettings,
   DocumentLink,
-  DocumentLoadCase,
-  DocumentLoadCombination,
-  DocumentStage,
   ElementLoad,
   ElementTemperature,
   FrameAxes,
+  // **P2 删除**：以下四个类型是 v3 的文档形状，本文件在 P1 期通过
+  // `projectDocumentToLegacy`（ADR-0024 P1 桥）在入口把 v4 文档投影成它们。
+  // P2 把派生改成按工况分派后，这些别名与投影一起删除。
+  LegacyAnalysisConfig as AnalysisConfig,
+  LegacyDocumentStage as DocumentStage,
+  LegacyLoadCase as DocumentLoadCase,
+  LegacyLoadCombination as DocumentLoadCombination,
+  LegacyLoadFactor as LoadFactor,
   LineLoad,
   Load,
   LoadCase,
   LoadCombination,
   LoadEntry,
-  LoadFactor,
   LoadPattern,
   LoadPatternRef,
   MaterialDef,
@@ -96,12 +100,22 @@ import type { MemberKind, StructMember, StructModel } from './model.ts'
 export type DerivationSource = StructModel & {
   /** 两结点之间的线性连接；缺省 = 没有 Link（与旧文档的派生结果逐位一致）。 */
   readonly links?: readonly DocumentLink[]
-  /**
-   * 施工阶段计划（ADR-0022）；缺省 / 空数组 = 不分阶段，派生结果逐位不变。
-   *
-   * 与 `links` 同一做法：`StructModel` 定义在 `model.ts`（不在本任务的文件
-   * 所有权内），所以在派生入口用交叉类型补字段，而不改那个文件。
-   */
+}
+
+/**
+ * 派生入口实际消费的**投影后**形状（P2 删除）。
+ *
+ * v4 的 `loadCases` / `loadCombinations` / `analysisConfig` 在派生入口被
+ * `projectDocumentToLegacy` 换成 v3 形状；`documentStages` 由
+ * `staged-construction` 工况的 `spec.stages` 还原（v4 文档里没有这个字段）。
+ */
+type LegacyDerivationSource = Omit<
+  DerivationSource,
+  'loadCases' | 'loadCombinations' | 'analysisConfig'
+> & {
+  readonly loadCases: readonly DocumentLoadCase[]
+  readonly loadCombinations: readonly DocumentLoadCombination[]
+  readonly analysisConfig: AnalysisConfig
   readonly documentStages?: readonly DocumentStage[]
 }
 
@@ -5716,9 +5730,18 @@ function deriveStageLoadCase(
  * > 当前一律按"同心、共结点"处理。需要时应扩展派生规则。
  */
 export function deriveAnalysisModel(
-  model: DerivationSource,
+  documentV4: DerivationSource,
   rules: DerivationRules = DEFAULT_RULES,
 ): DerivationResult {
+  // **P2 删除**：把 v4 文档投影回 v3 的派生形状（工况 id / patterns /
+  // 模型级 analysisType）。投影在表达不了 v4 语义时**显式失败**
+  // （多分析主体共存、续算链、阶段拆除、谱函数引用），不是静默近似。
+  //
+  // 先去掉三个被投影改写的字段再展开：这样不需要 `as` 断言——类型系统能证明
+  // `base` 不含 v4 的 `loadCases` / `loadCombinations` / `analysisConfig`。
+  const base: Omit<DerivationSource, 'loadCases' | 'loadCombinations' | 'analysisConfig'> =
+    documentV4
+  const model: LegacyDerivationSource = { ...base, ...projectDocumentToLegacy(documentV4) }
   const dofs = resolveDofs(rules)
   const members = requireCollection<StructMember>(model.members, 'members')
   const sections =

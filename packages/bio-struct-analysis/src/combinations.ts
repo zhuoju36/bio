@@ -51,7 +51,7 @@
 import { createDisposable } from '@zhuoju36/bio-core'
 import type { Disposable } from '@zhuoju36/bio-core'
 
-import { LOAD_COMBINATION_KINDS } from './document.ts'
+import { COMBINATION_KINDS } from './document.ts'
 import type {
   DocumentLoadCombination,
   DocumentLoadCase,
@@ -61,18 +61,17 @@ import type {
 /**
  * 一次组合生成的结果。
  *
- * `combinations` 不带 `id`：**发号是调用方的事**。生成器只回答"该有哪些组合"，
- * id 由文档的 `nextId` 高水位统一分配（ADR-0017 §一：删除不复用、跨类不重号）。
- * 让生成器自己编号，多一次生成就会与已有实体撞号或出现空洞。
+ * v4 的组合**没有实体 id**（ADR-0024 §4）：组合按名字索引，`factors` 是
+ * "工况名 → 系数"的对象。生成器只回答"该有哪些组合"，不负责发号。
  */
 export interface CombinationGeneration {
   /**
-   * 生成的组合（**不含 `id`**，由调用方分配）。
+   * 生成的组合。
    *
    * 顺序就是写入顺序，也是界面上"这次生成了什么"的展示顺序；同样输入必须给同样顺序，
    * 否则每次生成出来的组合排列不同，diff 与审查都没法做。
    */
-  readonly combinations: readonly Omit<DocumentLoadCombination, 'id'>[]
+  readonly combinations: readonly DocumentLoadCombination[]
   /**
    * 生成过程中跳过的原因（缺某种荷载、无法确定系数、没有对应的单样式工况……）。
    *
@@ -191,14 +190,13 @@ export class CombinationGeneratorRegistryImpl implements CombinationGeneratorReg
  * 检查项（顺序稳定，便于测试与阅读）：
  *
  *  1. 顶层 `combinations` / `notes` / `problems` 是不是数组、`notes`/`problems` 的项是不是字符串；
- *  2. 每条组合的 `name` 非空、`kind` 是 `LOAD_COMBINATION_KINDS` 之一；
- *  3. `factors` 非空；每项 `caseId` 是文档里存在的工况；系数有限且非零；
- *     同一 `caseId` 不重复（重复会被 IR 按工况名索引后静默覆盖）。
+ *  2. 每条组合的 `name` 非空、`kind` 是 `COMBINATION_KINDS` 之一；
+ *  3. `factors` 非空；每个键是文档里存在的工况名；系数有限且非零。
  *
  * 只读 `document.loadCases`：生成器不依赖 store，校验器也不需要。
  *
  * @param generation 生成器的返回值（按未知值处理）
- * @param document 生成所依据的文档（用于判断 `caseId` 是否存在）
+ * @param document 生成所依据的文档（用于判断工况名是否存在）
  */
 export function validateCombinationGeneration(
   generation: unknown,
@@ -233,11 +231,15 @@ export function validateCombinationGeneration(
   }
 
   const cases = Array.isArray(document?.loadCases) ? document.loadCases : []
-  const caseIds = new Set(cases.map((loadCase) => loadCase.id))
+  const caseNames = new Set(
+    cases
+      .map((loadCase) => loadCase.name)
+      .filter((name): name is string => typeof name === 'string' && name.length > 0),
+  )
 
   if (Array.isArray(combinations)) {
     for (const [index, combination] of combinations.entries()) {
-      problems.push(...combinationProblems(combination, index, caseIds))
+      problems.push(...combinationProblems(combination, index, caseNames))
     }
   }
 
@@ -248,7 +250,7 @@ export function validateCombinationGeneration(
 function combinationProblems(
   combination: unknown,
   index: number,
-  caseIds: ReadonlySet<number>,
+  caseNames: ReadonlySet<string>,
 ): readonly string[] {
   const position = `combinations[${index}]`
   if (typeof combination !== 'object' || combination === null || Array.isArray(combination)) {
@@ -265,52 +267,44 @@ function combinationProblems(
   const kind = record['kind']
   if (
     typeof kind !== 'string' ||
-    !LOAD_COMBINATION_KINDS.some((candidate) => candidate === kind)
+    !COMBINATION_KINDS.some((candidate) => candidate === kind)
   ) {
     problems.push(
-      `${position}.kind 必须是 ${LOAD_COMBINATION_KINDS.join(' / ')} 之一（实际 ${describeValue(kind)}）。`,
+      `${position}.kind 必须是 ${COMBINATION_KINDS.join(' / ')} 之一（实际 ${describeValue(kind)}）。`,
     )
   }
 
   const factors = record['factors']
-  if (!Array.isArray(factors) || factors.length === 0) {
-    problems.push(`${position}.factors 必须是至少一个分项的数组；空组合会在结果里静默消失。`)
+  if (typeof factors !== 'object' || factors === null || Array.isArray(factors)) {
+    problems.push(
+      `${position}.factors 必须是"工况名 → 系数"的对象（实际 ${describeValue(factors)}）；` +
+        '空组合会在结果里静默消失。',
+    )
     return problems
   }
-
-  const seen = new Set<number>()
-  for (const [factorIndex, factor] of factors.entries()) {
-    const factorPosition = `${position}.factors[${factorIndex}]`
-    if (typeof factor !== 'object' || factor === null || Array.isArray(factor)) {
-      problems.push(`${factorPosition} 必须是 { caseId, factor } 对象（实际 ${describeValue(factor)}）。`)
-      continue
-    }
-    const factorRecord = factor as Record<string, unknown>
-    const caseId = factorRecord['caseId']
-    if (typeof caseId !== 'number' || !Number.isInteger(caseId) || caseId <= 0) {
-      problems.push(`${factorPosition}.caseId 必须是正整数（实际 ${describeValue(caseId)}）。`)
-    } else if (!caseIds.has(caseId)) {
+  const factorRecord = factors as Record<string, unknown>
+  const entries = Object.entries(factorRecord)
+  if (entries.length === 0) {
+    problems.push(`${position}.factors 必须至少有一个分项；空组合会在结果里静默消失。`)
+    return problems
+  }
+  for (const [caseName, coefficient] of entries) {
+    const factorPosition = `${position}.factors[${JSON.stringify(caseName)}]`
+    if (caseName.trim().length === 0) {
+      problems.push(`${position}.factors 含空工况名。`)
+    } else if (!caseNames.has(caseName)) {
       problems.push(
-        `${factorPosition}.caseId=${caseId} 不是文档里的荷载工况；` +
+        `${factorPosition} 指向的工况不在文档里；` +
           '请先生成该工况，或让生成器跳过引用它的组合。',
       )
-    } else if (seen.has(caseId)) {
-      problems.push(
-        `${factorPosition}.caseId=${caseId} 在同一组合里重复出现；` +
-          'IR 的组合按工况名索引，后一条会静默覆盖前一条。',
-      )
-    } else {
-      seen.add(caseId)
     }
-
-    const coefficient = factorRecord['factor']
     if (typeof coefficient !== 'number' || !Number.isFinite(coefficient)) {
       problems.push(
-        `${factorPosition}.factor 必须是有限数值（实际 ${describeValue(coefficient)}）。`,
+        `${factorPosition} 必须是有限数值（实际 ${describeValue(coefficient)}）。`,
       )
     } else if (coefficient === 0) {
       problems.push(
-        `${factorPosition}.factor=0 等于不参与组合，会在结果里静默消失；` +
+        `${factorPosition}=0 等于不参与组合，会在结果里静默消失；` +
           '不参与的工况应当从 factors 里删掉。',
       )
     }
@@ -337,11 +331,11 @@ function describeValue(value: unknown): string {
 }
 
 /**
- * 找"只引用这一个样式、系数为 1"的工况。
+ * 找"只引用这一个样式、系数为 1"的工况，返回**工况名**。
  *
- * 组合引用的是**工况**（`caseId`），所以自动生成必须先有一个"每种样式一条、
- * 系数为 1"的工况约定。这不是新增限制：ADR-0020 §五 的 v1 迁移就是按这个口径
- * 给每个样式造工况的，SAP2000 里 `Load Pattern → Load Case` 也是同样的一一对应。
+ * 组合引用的是**工况名**，所以自动生成必须先有一个"每种样式一条、系数为 1"的
+ * 工况约定。这不是新增限制：v3 → v4 的夹具与 SAP2000 的
+ * `Load Pattern → Load Case` 都是同样的一一对应。
  *
  * 为什么不去猜"引用多个样式但其中一个是 1"的工况：那会把"系数 1 的样式"
  * 与"同工况里别的样式"混在一起，生成出来的组合会在用户不知情时多带荷载。
@@ -351,19 +345,19 @@ function describeValue(value: unknown): string {
  */
 export function findSinglePatternCase(
   loadCases: readonly DocumentLoadCase[],
-  patternId: number,
-): number | undefined {
+  patternName: string,
+): string | undefined {
   if (!Array.isArray(loadCases)) return undefined
   for (const loadCase of loadCases) {
-    const refs = Array.isArray(loadCase.patterns) ? loadCase.patterns : []
+    const refs = Array.isArray(loadCase.loads) ? loadCase.loads : []
     if (refs.length !== 1) continue
     const ref = refs[0]
     if (ref === undefined) continue
-    if (ref.patternId !== patternId) continue
+    if (ref.pattern !== patternName) continue
     // `factor` 缺省即 1；显式给了就必须恰好是 1（0.9/1.1 说明这是"折减工况"，
     // 引用它生成组合会把折减算两次）。
     if (ref.factor !== undefined && ref.factor !== 1) continue
-    return loadCase.id
+    return loadCase.name
   }
   return undefined
 }

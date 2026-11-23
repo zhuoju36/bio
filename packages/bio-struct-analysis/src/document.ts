@@ -31,18 +31,27 @@ import type { Guid } from '@zhuoju36/bio-core'
  * 猜错的代价是字段错位后仍然能算出数——这种错误没有任何地方会报警。
  *
  * `1 → 2`：荷载从「工况直接持有 `loads` / `kind` / `gravity`」改为
- * 「荷载样式持有荷载与自重系数，工况只按系数引用样式」。这是**不兼容变更**：
- * 旧文档不会被当作新结构解释，必须经 {@link migrateDocumentV1ToV2} 迁移。
- * 迁移只做结构搬运、不猜数据——任何荷载都不会被静默丢掉。
+ * 「荷载样式持有荷载与自重系数，工况只按系数引用样式」。
  *
- * `2 → 3`：文档增加可选的 `documentStages`（施工阶段，见 {@link DocumentStage}，
- * ADR-0022）。**必须升版本**而不是保持 2：v2 读取方不认识该字段，会**静默忽略
- * 施工阶段、按一次性分析算**——把施工阶段结果当使用阶段结果，正是 ADR-0022 §一
- * 要消灭的那类静默降级。升到 3 后，旧读取方在 `format-version-unsupported` 处
- * 显式拒绝。**没有要换算的数据**（阶段是可选字段，旧文档缺省 = 不分阶段），
- * 所以 {@link migrateDocumentV2ToV3} 只改版本号。
+ * `2 → 3`：文档增加可选的 `documentStages`（施工阶段，ADR-0022）。
+ *
+ * `3 → 4`：**工况即分析**（ADR-0024）。每条工况自带分析类型（{@link CaseType}）、
+ * 类型专属参数（{@link CaseSpec}）与初始条件（`continuesFrom`）；模型级
+ * `analysisConfig.type` / `.modal` / `.buckling` 删除；施工阶段从模型级
+ * `documentStages` 改为 `staged-construction` 工况的 `spec.stages`；
+ * 工况与组合改为**按名引用**（不再有实体 id）。
+ *
+ * **v3 → v4 不提供迁移**（用户明确要求"破坏性重构，不考虑向后兼容"）：
+ * 读到旧版本直接显式拒绝，见 `validate-document.ts` 的 `format-version-unsupported`。
+ * 迁移会把"我不知道这是什么"（v3 的模型级分析类型）伪装成确定的语义
+ * （"全部 linear-static"），那比打不开危险得多——ADR-0024"被否方案"。
  */
-export const FORMAT_VERSION = 3
+export const FORMAT_VERSION = 4
+
+/** 普通对象守卫（外部文档 / 磁盘 JSON 运行时不可信）。 */
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
 /**
  * 当前符号约定版本（坐标系、局部轴、弯矩与荷载正负号）。
@@ -1424,144 +1433,378 @@ export interface DocumentTimeSeriesLoad {
 }
 
 /**
- * 荷载工况：样式的**线性组合**。
+ * 工况对**荷载样式**的引用。
  *
- * v1 的 `kind` / `gravity` / `loads` 已全部移到 {@link LoadPattern}：
- * "这组荷载是风还是活载"本来就是样式的属性，工况只决定"哪些样式、各取多少系数"。
+ * 按**名字**引用（ADR-0024 §1）：工况与组合在 v4 里不再有实体 id，名字就是身份键。
+ * 这与 IR 层一致——IR 的 `LoadCase.name` / `LoadCombination.factors` 一直按名字索引；
+ * v3 的"文档按 id 引用、IR 按名字索引"是两套身份，改名 / 删改顺序都容易错位。
  *
- * `patterns` **不得为空**：没有荷载的工况算出来是零，却会在结果里占据一个
- * "已求解"的位置——要么删掉该工况，要么补上参与的样式。
- *
- * 例外是**时程工况**：它可以用 {@link DocumentLoadCase.timeSeries} 表达外载，
- * 此时 `patterns` 可以为空（时程分析只施加时间序列荷载，静态样式展开值会被忽略）。
+ * 名字必须**唯一**（校验器报 `pattern-name-duplicate`）：重名让引用指向不确定的一条，
+ * 而"引用哪条样式"直接决定荷载。
  */
-export interface DocumentLoadCase {
-  /** 工况编号，同一类实体中唯一，删除不复用。 */
-  readonly id: number
-  readonly name: string
-  readonly patterns: readonly LoadPatternRef[]
+export interface CaseLoadRef {
+  /** 引用的荷载样式名（必须存在于 `document.patterns`）。 */
+  readonly pattern: string
   /**
-   * 结点**时间序列荷载**；只在 `analysisConfig.type === 'time-history'` 时生效。
+   * 参与系数，缺省 `1`。
    *
-   * ⚠️ 时程分析一次只跑一条带 `timeSeries` 的工况，多条时求解器显式失败。
-   * 与 `patterns` 同时给出时，样式展开出的静态荷载（IR 的 `forces` /
-   * `elementLoads`）会被**忽略**——校验器对此报 warning，绝不静默相加。
+   * **必须有限且非零**：`0` 等于不引用，会在结果里静默消失；
+   * NaN / Infinity 会污染整条工况。
    */
-  readonly timeSeries?: readonly DocumentTimeSeriesLoad[]
+  readonly factor?: number
 }
 
-/** 组合种类：基本 / 标准 / 准永久 / 偶然。 */
-export const LOAD_COMBINATION_KINDS = [
-  'fundamental',
-  'characteristic',
-  'quasi-permanent',
-  'accidental',
+/**
+ * 工况类型（ADR-0024 §1）。
+ *
+ * 与 v3 的模型级 `AnalysisType` 是**两件事**：
+ *  - `AnalysisType` 是**求解器**的能力声明（IR 层仍用它分派，见 `model.ts`）；
+ *  - `CaseType` 是**文档层**的工况种类，一种工况类型对应一组专属参数
+ *    （{@link CaseSpec}）与一套续算合法性规则。
+ *
+ * `p-delta` / `arc-length` / `pushover` 不在 v4 的工况类型里：P-Δ 是
+ * `nonlinear-static` 的数值手段而不是一种分析，弧长法同理；pushover 需要
+ * 侧向力模式与目标位移，不在本期。它们仍在 IR 的 `AnalysisType` 里，
+ * 供既有求解器适配层（P2 重写）继续识别。
+ */
+export const CASE_TYPES = [
+  'linear-static',
+  'nonlinear-static',
+  'staged-construction',
+  'modal',
+  'response-spectrum',
+  'buckling',
+  'time-history',
+  // 已声明但 NOT_IMPLEMENTED：**保存时允许、分析时拒绝**
+  // （见 `validate-document.ts` 的 `validateForAnalysis`）。显式拒绝而不是
+  // 静默降级——"选了移动荷载、实际只做了静力"是最危险的一类错误。
+  'moving-load',
+  'steady-state',
+  'psd',
+  'hyperstatic',
 ] as const
 
-export type LoadCombinationKind = (typeof LOAD_COMBINATION_KINDS)[number]
+export type CaseType = (typeof CASE_TYPES)[number]
 
-/**
- * 组合里的一个分项。
- *
- * 用数组而不是 `Record<number, number>` 是刻意的：JSON 的对象键只能是字符串，
- * 数字键会被静默 `String()` 化，`1` 与 `'1'` 的比较、键序、重复键都会出问题。
- * 数组既保住顺序，也让"同一工况给了两次系数"可以被校验出来。
- */
-export interface LoadFactor {
-  /** 参与组合的工况 id。 */
-  readonly caseId: number
-  /** 组合系数。 */
-  readonly factor: number
+/** 只有类型、还没有求解实现的工况类型（ADR-0024 §1）。 */
+export const NOT_IMPLEMENTED_CASE_TYPES = [
+  'moving-load',
+  'steady-state',
+  'psd',
+  'hyperstatic',
+] as const
+
+export type NotImplementedCaseType = (typeof NOT_IMPLEMENTED_CASE_TYPES)[number]
+
+/** 运行时值是否已登记的工况类型（外部文档的 `type` 不受类型约束）。 */
+export function isCaseType(value: unknown): value is CaseType {
+  return typeof value === 'string' && (CASE_TYPES as readonly string[]).includes(value)
+}
+
+/** 运行时值是否是"已声明但未实现"的工况类型。 */
+export function isNotImplementedCaseType(value: unknown): value is NotImplementedCaseType {
+  return (
+    typeof value === 'string' &&
+    (NOT_IMPLEMENTED_CASE_TYPES as readonly string[]).includes(value)
+  )
 }
 
 /**
- * 荷载组合。
+ * 荷载施加方式（非线性静力）。
  *
- * 组合规则（哪些工况参与、系数多少）来自规范插件；文档只表达
- * "组合 = 工况的线性加权"这一结果，生成过程可撤销。
+ * `full` = 一步施加全部荷载（求解器按 `numSteps` 自动分级）；
+ * `incremental` = 荷载是相对前置工况末态的**增量**（ADR-0024 §3）。
+ */
+export const LOAD_APPLICATION_MODES = ['full', 'incremental'] as const
+
+export type LoadApplication = (typeof LOAD_APPLICATION_MODES)[number]
+
+/** 模态提取方法。 */
+export const MODAL_METHODS = ['eigen', 'ritz'] as const
+
+export type ModalMethod = (typeof MODAL_METHODS)[number]
+
+/** 反应谱模态组合方式（小写，与 ADR-0024 §1 的表一致）。 */
+export const CASE_SPECTRUM_COMBINATIONS = ['cqc', 'srss', 'abs'] as const
+
+export type CaseSpectrumCombination = (typeof CASE_SPECTRUM_COMBINATIONS)[number]
+
+/** 时程积分方法：模态叠加 / 直接积分。 */
+export const TIME_HISTORY_METHODS = ['modal', 'direct'] as const
+
+export type TimeHistoryMethod = (typeof TIME_HISTORY_METHODS)[number]
+
+/** 线性静力：没有专属参数，`loads` 足够。 */
+export interface LinearStaticCaseSpec {
+  readonly type: 'linear-static'
+}
+
+/** 非线性静力（材料/几何非线性）的增量与收敛参数。 */
+export interface NonlinearStaticCaseSpec {
+  readonly type: 'nonlinear-static'
+  /**
+   * 加载步数，≥1 的整数。
+   *
+   * 决定"荷载分几步加上去"：步数影响能不能跨过失稳点，是**求解输入**，
+   * 因此必须进文档、进 `inputHash`。
+   */
+  readonly numSteps: number
+  /** 每步 Newton 迭代的收敛容差，> 0 的有限数。 */
+  readonly tolerance: number
+  /** 每步 Newton 迭代上限，≥1 的整数。 */
+  readonly maxIterations: number
+  /** 荷载施加方式，见 {@link LoadApplication}。 */
+  readonly loadApplication: LoadApplication
+}
+
+/**
+ * 施工阶段的一个阶段步（`staged-construction` 的 `spec.stages[]`）。
+ *
+ * 阶段**只写增量**：`activates` 是本阶段新增激活的构件，`loads` 是本阶段新增的
+ * 荷载样式（第 k 阶段末的总荷载 = 前 k 个阶段之和）。数组顺序 = 施工顺序。
+ *
+ * 与 v3 的 `documentStages` 相比：去掉了实体 id（阶段只做顺序与名字身份）、
+ * 增加了 `deactivates`（拆除 / 钝化，ADR-0024 §5 的"工况步"需要它）。
+ */
+export interface StagedConstructionStage {
+  /** 阶段名，本工况内唯一；阶段结果的键。 */
+  readonly name: string
+  /** 本阶段**新增激活**的构件 id（文档层构件 id）。 */
+  readonly activates?: readonly number[]
+  /** 本阶段**拆除**的构件 id；不得与已激活集合冲突（校验器报错）。 */
+  readonly deactivates?: readonly number[]
+  /** 本阶段**增量**施加的荷载样式及系数。 */
+  readonly loads?: readonly CaseLoadRef[]
+}
+
+/** 施工阶段工况：阶段序列是这份工况的专属参数。 */
+export interface StagedConstructionCaseSpec {
+  readonly type: 'staged-construction'
+  /** 阶段序列；**至少一个**，数组顺序 = 施工顺序。 */
+  readonly stages: readonly StagedConstructionStage[]
+}
+
+/** 模态工况：阶数、质量源与提取方法。 */
+export interface ModalCaseSpec {
+  readonly type: 'modal'
+  /** 提取阶数，≥1 的整数且 ≤ {@link MAX_MODAL_COUNT}。 */
+  readonly numModes: number
+  /** 质量源：只取恒载 / 恒载 + 活载。 */
+  readonly massSource: MassSource
+  /** 提取方法。 */
+  readonly method: ModalMethod
+}
+
+/**
+ * 反应谱的谱数据来源。
+ *
+ * `inline` = 文档内直接给点列；`reference` = 引用一个具名谱函数
+ * （谱函数注册表属于 P2；本期只校验名字非空，不校验"能不能解析到"）。
+ * 两者都进 `inputHash`：换一条谱必须让旧结果过期。
+ */
+export type SpectrumInput =
+  | {
+      readonly kind: 'inline'
+      readonly points: readonly ResponseSpectrumPoint[]
+      readonly interpolation?: ResponseSpectrumInterpolation
+      /** 谱值量纲，语义同 {@link ResponseSpectrumSpec.kind}。 */
+      readonly valueKind: 'acceleration' | 'displacement'
+    }
+  | {
+      readonly kind: 'reference'
+      /** 谱函数名（P2 注册表按它解析）。 */
+      readonly name: string
+    }
+
+/**
+ * 反应谱工况。
+ *
+ * `modalCase` 必须存在且类型为 `modal`（ADR-0024 §2 的依赖边）：
+ * 反应谱按模态结果组合，没有模态工况就没有可组合的量。
+ */
+export interface ResponseSpectrumCaseSpec {
+  readonly type: 'response-spectrum'
+  /** 提供振型的模态工况名（必须存在且 `type === 'modal'`）。 */
+  readonly modalCase: string
+  /** 谱数据（内联点列或具名谱函数引用）。 */
+  readonly spectrum: SpectrumInput
+  /** 振型组合方式。 */
+  readonly combination: CaseSpectrumCombination
+  /** 模态阻尼比，`0 ≤ ζ < 1`；CQC 的相关性系数用它。 */
+  readonly damping: number
+  /** 多方向合成（可选）；同一方向不得重复。 */
+  readonly directions?: readonly SpectrumDirectionInput[]
+}
+
+/** 弹性屈曲工况：阶数 + 参考工况。 */
+export interface BucklingCaseSpec {
+  readonly type: 'buckling'
+  /** 屈曲模态阶数，≥1 的整数且 ≤ {@link MAX_MODAL_COUNT}。 */
+  readonly numModes: number
+  /**
+   * 参考工况名（必须存在）。
+   *
+   * 屈曲因子 = 临界荷载 ÷ 参考工况荷载，所以参考工况本身就是输入；
+   * 不存在时校验器报 error，不静默取第一条。
+   */
+  readonly referenceCase: string
+}
+
+/** 时程工况的积分参数与初始条件。 */
+export interface TimeHistoryCaseSpec {
+  readonly type: 'time-history'
+  /** 积分方法：模态叠加 / 直接积分。 */
+  readonly method: TimeHistoryMethod
+  /** 模态叠加法使用的模态工况名（`method: 'modal'` 时**必填**）。 */
+  readonly modalCase?: string
+  /** 时间步长（s），> 0。 */
+  readonly dt: number
+  /** 步数，≥1 的整数；总时长 = `dt × steps`。 */
+  readonly steps: number
+  /** Rayleigh 阻尼系数 `(α, β)`（`C = αM + βK`）；缺省 = 无阻尼。 */
+  readonly rayleigh?: readonly [number, number]
+  /** 结点时间序列荷载（时程分析的外载）。 */
+  readonly loads?: readonly DocumentTimeSeriesLoad[]
+}
+
+/**
+ * 超静定（一次性加载路径上的内力重分布）工况。
+ *
+ * ⚠️ **NOT_IMPLEMENTED**：类型与参数已按 ADR-0024 §1 声明，
+ * `validateForAnalysis` 显式拒绝；本期只允许存盘。
+ */
+export interface HyperstaticCaseSpec {
+  readonly type: 'hyperstatic'
+  /** 承接哪一个工况的末态。 */
+  readonly fromCase: string
+}
+
+/** 移动荷载工况（NOT_IMPLEMENTED：需要影响线 / 车辆荷载定义）。 */
+export interface MovingLoadCaseSpec {
+  readonly type: 'moving-load'
+  /** P2 的参考工况（影响线所基于的静力工况）。 */
+  readonly referenceCase?: string
+}
+
+/** 稳态（频域）分析工况（NOT_IMPLEMENTED：需要频率扫描定义）。 */
+export interface SteadyStateCaseSpec {
+  readonly type: 'steady-state'
+  readonly frequencyFrom?: number
+  readonly frequencyTo?: number
+  readonly frequencyCount?: number
+}
+
+/** 功率谱密度（PSD）分析工况（NOT_IMPLEMENTED：需要随机振动谱定义）。 */
+export interface PsdCaseSpec {
+  readonly type: 'psd'
+  readonly modalCase?: string
+}
+
+/**
+ * 工况类型 → 专属参数（判别联合）。
+ *
+ * 判别式是 `spec.type`，必须与 `DocumentLoadCase.type` 一致
+ * （校验器报 `case-spec-type-mismatch`）：两个字段分开写是为了让
+ * "工况类型"这一身份在文档顶层可见（列表 / 树 / 过滤都直接读它），
+ * 同时让 `spec` 的字段由类型检查保证。
+ */
+export interface CaseSpecByType {
+  'linear-static': LinearStaticCaseSpec
+  'nonlinear-static': NonlinearStaticCaseSpec
+  'staged-construction': StagedConstructionCaseSpec
+  modal: ModalCaseSpec
+  'response-spectrum': ResponseSpectrumCaseSpec
+  buckling: BucklingCaseSpec
+  'time-history': TimeHistoryCaseSpec
+  'moving-load': MovingLoadCaseSpec
+  'steady-state': SteadyStateCaseSpec
+  psd: PsdCaseSpec
+  hyperstatic: HyperstaticCaseSpec
+}
+
+export type CaseSpec = CaseSpecByType[CaseType]
+
+/** 某一工况类型对应的参数类型（用例：`CaseSpecFor<'modal'>`）。 */
+export type CaseSpecFor<T extends CaseType> = CaseSpecByType[T]
+
+/** 工况的公共字段。 */
+interface DocumentLoadCaseBase<T extends CaseType> {
+  /**
+   * 工况名，文档内唯一；**身份键**（结果、组合、依赖图都按名字索引）。
+   *
+   * 改名等于换一条工况：所有引用它名字的地方都会变成悬空（校验器报错），
+   * 这正是"显式"要的——不让引用静默跟随改名漂移。
+   */
+  readonly name: string
+  /** 工况类型；与 `spec.type` 必须一致。 */
+  readonly type: T
+  /** 施加哪些荷载样式；按系数。缺省 = 空（模态 / 屈曲可为空）。 */
+  readonly loads?: readonly CaseLoadRef[]
+  /**
+   * 初始条件：缺省 = 从零（无应力）。
+   *
+   * 给出时 = 继承该工况末态（位移 / 应力 / 内力 / 非线性历史），
+   * 本工况荷载是**增量**（ADR-0024 §3）。
+   */
+  readonly continuesFrom?: string
+  /** 按类型的专属参数。 */
+  readonly spec: CaseSpecFor<T>
+}
+
+/**
+ * 荷载工况：**分析单元**（ADR-0024 §1）。
+ *
+ * 每条工况自带类型、专属参数与初始条件——同一个模型里可以同时有线性静力、
+ * 模态、时程……（SAP2000 的心智模型）。v3 的模型级 `analysisConfig.type`
+ * 已被删除。
+ *
+ * **按名字引用、没有实体 id**：工况是"分析计划"的一部分，不是有生命周期的实体；
+ * 名字由用户起、校验唯一，改名 = 换一条工况。
+ *
+ * 判别联合的做法：{@link DocumentLoadCaseBase} 对每种 `type` 分布展开成
+ * `{ type: 'modal', spec: ModalCaseSpec } | …`，于是 `if (c.type === 'modal')`
+ * 会自动把 `c.spec` 收窄成 `ModalCaseSpec`，不需要 `as` 断言。
+ */
+export type DocumentLoadCase = { [T in CaseType]: DocumentLoadCaseBase<T> }[CaseType]
+
+/**
+ * 组合的**数学**种类（ADR-0024 §4）。
+ *
+ * 与 v3 的 `fundamental / characteristic / quasi-permanent / accidental`
+ * （**规范**分类）不是一回事：后者决定"分项系数怎么取"，属于规范插件；
+ * 这里决定"算出来的数怎么叠加"，属于求解语义，必须由文档显式声明。
+ */
+export const COMBINATION_KINDS = ['linear-add', 'envelope', 'absolute-add', 'srss'] as const
+
+export type CombinationKind = (typeof COMBINATION_KINDS)[number]
+
+/** 运行时值是否是已登记的组合种类。 */
+export function isCombinationKind(value: unknown): value is CombinationKind {
+  return typeof value === 'string' && (COMBINATION_KINDS as readonly string[]).includes(value)
+}
+
+/**
+ * 荷载组合：工况结果的**组合方式** + 系数。
+ *
+ * - `linear-add` / `absolute-add` / `envelope` 可以跨工况类型叠加 / 取包络；
+ * - `linear-add` 引用**非线性 / 时程**工况是 **error**：叠加在物理上无效，
+ *   必须串联（`continuesFrom`）而不是相加（ADR-0024 §4）；
+ * - `srss` 只对模态 / 反应谱结果有意义。
+ *
+ * `factors` 用 `Record<string, number>`（工况**名** → 系数）：JSON 对象键只能是
+ * 字符串，名字本来就是字符串，不会再出现 v3 那种"数字键被静默 String() 化"。
+ * 重复键在 JSON 里就会被解析器合并掉，校验层**检查不到**——所以组合的
+ * "同名工况给两次系数"这一旧问题在新格式下不存在。
  */
 export interface DocumentLoadCombination {
-  /** 组合编号，同一类实体中唯一，删除不复用。 */
-  readonly id: number
+  /** 组合名，文档内唯一（结果按名字索引）。 */
   readonly name: string
-  readonly kind: LoadCombinationKind
-  readonly factors: readonly LoadFactor[]
+  /** 组合的数学种类，见 {@link CombinationKind}。 */
+  readonly kind: CombinationKind
+  /** 工况名 → 系数；**至少一项**，名字必须存在于 `loadCases`。 */
+  readonly factors: Readonly<Record<string, number>>
 }
 
-/**
- * 施工阶段：文档里的**施工计划**，不是第二份模型。
- *
- * ## 语义（ADR-0022 §一）
- *
- * 阶段只回答"先建什么、每次加多少荷载"，**不复制**几何 / 截面 / 材料 / 支座：
- * 最终模型仍由 `members` / `sections` / `supports` … 定义一次，阶段只按 id 引用。
- * 复制一份阶段模型会让两份数据迟早漂移，而且没有任何机制能保证它们是同一份。
- *
- * ## 数组顺序 = 施工顺序
- *
- * `ProjectDocument.documentStages` 的**数组顺序**就是施工顺序，不另设 `order`
- * 字段：数组本身有序，再加一个数字会立刻出现"两者不一致时听谁的"。
- * 阶段 `id` 只做身份（结果 / 外部引用），**不参与排序**。
- *
- * ## 阶段只写"增量"
- *
- * - `activates`：本阶段**新增**激活的构件 id；之前阶段已激活的一直有效。
- *   顺序无关；第 1 阶段必须非空，后续阶段可以为空（纯加载阶段）。
- * - `loads`：本阶段**新加**的荷载样式及系数；第 k 阶段末的总荷载 =
- *   前 k 个阶段荷载之和（增量语义，累计自动成立）。
- *
- * ## v1 明确没有的东西
- *
- * **没有 `deactivates`**（拆除 / 钝化）、**没有阶段改截面**（`sections`）、
- * **没有时间轴**（龄期 / 徐变 / 收缩）、**没有支座变化**。这些各有独立的硬前置
- * （单元移除与状态处理、叠合截面、应力历史、体系转换），v1 不写半成品占位字段
- * （AGENTS.md §7）：将来加时是显式字段 + 校验 + 内核能力，不是把"永远被拒绝的
- * 字段"先塞进类型。
- *
- * ## 缺省 = 一次性分析（完全兼容）
- *
- * `ProjectDocument.documentStages` **缺失**（或空数组）= 不分阶段，现有行为
- * 逐位不变；**存在** = 必须逐阶段派生与求解，"一次性分析"不再等价。
- */
-export interface DocumentStage {
-  /**
-   * 阶段编号，与其它实体同一 id 空间（`nextId` 分配）；删除不复用。
-   *
-   * **只做身份**：不参与排序、**不进阶段分析哈希**（改 id 不应让阶段结果失效）。
-   */
-  readonly id: number
-  /**
-   * 阶段名，文档内唯一。
-   *
-   * 它是**阶段结果的键**（与荷载工况名同级，但属于独立命名空间）：阶段子模型的
-   * 增量工况名就是它。改名 = 阶段哈希变（与"工况名进 IR 哈希"同口径，偏保守）。
-   */
-  readonly name: string
-  /**
-   * 本阶段**新增激活**的构件 id（文档层构件 id，不是派生后的单元 id）。
-   *
-   * - **顺序无关**：派生按 id 集合处理，不按写入顺序；
-   * - **不得重复**：同一构件只能在一个阶段激活一次（重复由文档校验报
-   *   `stage-member-duplicate`）；
-   * - 只能引用**能派生单元**的构件：`behavior: 'load-only'` 的虚面没有单元，
-   *   不能也不需要被激活（`stage-member-not-structural`）；
-   * - 第 2 阶段起，新增构件必须与已建结构有共用结点，否则派生报 `stage-island`
-   *   （没有"已建结构"就定义不出无应力安装构形）。
-   */
-  readonly activates: readonly number[]
-  /**
-   * 本阶段（**增量**）施加的荷载样式及系数。
-   *
-   * 只引用样式、不复制荷载（ADR-0020）：悬空 / 重复 / 系数为 0 或非有限 /
-   * 未实现种类的拦截与 `DocumentLoadCase.patterns` 走同一套规则。
-   *
-   * 样式里的 `selfWeightMultiplier` 在**阶段工况**里改变作用域：自重只作用于
-   * 本阶段新增激活的构件（派生写成 IR 的 `gravityElements`），不会把已建部分的
-   * 自重重复施加一遍。**阶段自重是显式的**：阶段不引用自重样式就不施加，
-   * 派生层不会"自动补"。
-   */
-  readonly loads: readonly LoadPatternRef[]
-}
 
 /**
  * 通用分组。
@@ -1969,45 +2212,20 @@ export interface SpectrumCombineOptions {
 }
 
 /**
- * 分析设置。
+ * 分析设置——**模型级只剩"怎么算"无关的公共设置**（ADR-0024 §1）。
  *
- * 这是特化插件可以给默认值的四项能力之一（ADR-0017 §四），但默认值一旦落进文档
- * 就是文档的一部分，改它等于改输入、必须重算。
+ * v3 的 `type` / `modal` / `buckling` / `timeHistory` / `pDelta` / `arcLength` /
+ * `responseSpectrum` / `convergence` / `massSource` / `damping` **全部删除**：
+ * 它们都是"这条工况怎么算"，已按类型搬进 {@link CaseSpecByType}。
+ * 留在模型级会让同一模型只能有一种分析，并让"换阶数/换谱"这类输入无法按工况
+ * 过期——这正是 ADR-0024 要消灭的东西。
+ *
+ * 这里保留的是**与具体分析无关**、且**影响派生几何**的设置：
+ * 离散化（划分多少段）与分析假定（刚性楼板 / 平截面 / 板面内刚度）。
  */
 export interface AnalysisConfig {
-  readonly type: AnalysisType
   readonly discretization: DiscretizationSettings
   readonly assumptions: AnalysisAssumptions
-  readonly massSource?: MassSource
-  readonly damping?: DampingSettings
-  readonly convergence?: ConvergenceSettings
-  /** 时程积分参数；`type: 'time-history'` 时**必填**（校验器报 error）。 */
-  readonly timeHistory?: TimeHistorySettings
-  /** P-Δ 迭代参数（`type: 'p-delta'`）；缺省由求解器按 20 / 1e-6 给。 */
-  readonly pDelta?: PDeltaSettings
-  /** 弧长法路径参数（`type: 'arc-length'`）；缺省由求解器按 100 / 50 / 1e-8 / 0.1 给。 */
-  readonly arcLength?: ArcLengthSettings
-  /**
-   * 反应谱组合设置；`type: 'response-spectrum'` 时**必填**（校验器报 error）。
-   *
-   * 谱是**用户/规范插件给的数据**，不是本平台内置的规范谱。
-   */
-  readonly responseSpectrum?: SpectrumCombineOptions
-  /**
-   * 模态分析阶数（`type: 'modal'` 时生效）。
-   *
-   * 缺省 = 沿用派生层缺省阶数（`DEFAULT_MODAL_COUNT`，当前 10）。给出时必须是
-   * ≥1 的整数且 ≤ {@link MAX_MODAL_COUNT}；它进 IR 的 `analysisOptions.numModes`，
-   * 因此换阶数会改变 `inputHash`、旧结果按过期处理。
-   */
-  readonly modal?: ModalSettings
-  /**
-   * 弹性屈曲阶数与参考工况（`type: 'buckling'` 时生效）。
-   *
-   * `referenceCase` 缺省时沿用求解器口径（模型必须恰好一个工况）；给出时必须
-   * 存在于 `loadCases`，否则校验器报 error、派生层显式失败——不会静默取第一条。
-   */
-  readonly buckling?: BucklingSettings
 }
 
 /**
@@ -2074,20 +2292,8 @@ export interface ProjectDocument {
   readonly patterns: readonly LoadPattern[]
   readonly loadCases: readonly DocumentLoadCase[]
   readonly loadCombinations: readonly DocumentLoadCombination[]
-  /**
-   * 施工阶段（**可选**，ADR-0022）。
-   *
-   * - **缺省 / 空数组 = 一次性分析**：旧语义，派生结果与输入哈希逐位不变
-   *   （本字段引入之前的文档没有它，读取方必须按"不分阶段"处理）；
-   * - **存在 = 必须逐阶段派生与求解**：每阶段一份完整 IR、每阶段一份结果，
-   *   一次性分析不再等价（静定结构才碰巧相同，超静定会差几十个百分点）。
-   *
-   * 数组顺序 = 施工顺序（见 {@link DocumentStage}）；阶段 `id` 只做身份。
-   *
-   * 格式版本 v3 才允许本字段：v2 读取方必须显式拒绝含阶段的文档（不能静默按
-   * 一次性分析算）。
-   */
-  readonly documentStages?: readonly DocumentStage[]
+  // v3 的 `documentStages` 已删除：施工阶段是 `staged-construction` 工况的
+  // `spec.stages`（ADR-0024 §1/§5）。模型级不再有"阶段"这一独立机制。
   readonly analysisConfig: AnalysisConfig
 }
 
@@ -2117,255 +2323,4 @@ export function allocateEntityId(document: Pick<ProjectDocument, 'nextId'>): IdA
     throw new Error(`文档的 id 计数器非法: ${String(id)}`)
   }
   return { id, nextId: id + 1 }
-}
-
-/* ───────────────────────── v1 → v2 文档迁移 ───────────────────────── */
-
-/** v1 工况里迁移**解释**的字段；其余字段原样结转（不猜、不丢）。 */
-interface LoadCaseV1 {
-  readonly id: number
-  readonly name: string
-  readonly kind: LoadCaseKind
-  readonly gravity?: number
-  readonly loads: readonly Load[]
-}
-
-/** 普通对象守卫（迁移入口的 doc 来自磁盘，运行时不可信）。 */
-function isRecordValue(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/** 安全地写出未知值（`String` / 模板插值对畸形对象可能抛）。 */
-function describeUnknown(value: unknown): string {
-  if (value === undefined) return 'undefined'
-  try {
-    const json = JSON.stringify(value)
-    if (json !== undefined) return json
-  } catch {
-    // BigInt / 循环引用 / 被破坏的 toJSON：退回类型名。
-  }
-  return `<${typeof value}>`
-}
-
-/** 枚举守卫：运行时值不在白名单里就拒绝，而不是按默认值猜。 */
-function isLoadCaseKind(value: unknown): value is LoadCaseKind {
-  return typeof value === 'string' && LOAD_CASE_KINDS.some((kind) => kind === value)
-}
-
-/**
- * 读取 v1 的 `loadCases`。
- *
- * 只检查**迁移需要用到**的字段：`id` / `name` / `kind` / `gravity` / `loads`。
- * `loads` 的每一条原样搬进样式、逐条校验交给 `validateProjectDocument`——
- * 迁移的职责是搬运，不是裁决；在这里过滤掉"看起来不对"的荷载，
- * 等于静默丢荷载，那正是本函数明确承诺不做的事。
- */
-function readLoadCasesV1(value: unknown): readonly LoadCaseV1[] {
-  if (!Array.isArray(value)) {
-    throw new Error(
-      `migrateDocumentV1ToV2: v1 文档的 loadCases 必须是数组（实际 ${describeUnknown(value)}）；` +
-        '无法迁移，请先修正文档结构。',
-    )
-  }
-  return value.map((item, index) => {
-    if (!isRecordValue(item)) {
-      throw new Error(
-        `migrateDocumentV1ToV2: loadCases[${index}] 必须是工况对象（实际 ${describeUnknown(item)}）；` +
-          '无法迁移。',
-      )
-    }
-    const id = item['id']
-    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
-      throw new Error(
-        `migrateDocumentV1ToV2: loadCases[${index}].id=${describeUnknown(id)} 不是正整数；` +
-          '工况 id 是组合引用的依据，无法安全迁移。',
-      )
-    }
-    const name = item['name']
-    if (typeof name !== 'string' || name.length === 0) {
-      throw new Error(
-        `migrateDocumentV1ToV2: loadCases[${index}].name 必须是非空字符串（实际 ${describeUnknown(name)}）；` +
-          '迁移会用工况名生成样式名，缺名字无法迁移。',
-      )
-    }
-    const kind = item['kind']
-    if (!isLoadCaseKind(kind)) {
-      throw new Error(
-        `migrateDocumentV1ToV2: 工况 ${JSON.stringify(name)} 的种类 ${describeUnknown(kind)} 不被本程序识别；` +
-          `可用值：${LOAD_CASE_KINDS.join(' / ')}。迁移不猜一个种类，请先修正该字段。`,
-      )
-    }
-    const gravity = item['gravity']
-    if (
-      gravity !== undefined &&
-      (typeof gravity !== 'number' || !Number.isFinite(gravity))
-    ) {
-      throw new Error(
-        `migrateDocumentV1ToV2: 工况 ${JSON.stringify(name)} 的 gravity=${describeUnknown(gravity)} ` +
-          '不是有限数值；它会成为样式的 selfWeightMultiplier，无法安全迁移。',
-      )
-    }
-    const loads = item['loads']
-    if (!Array.isArray(loads)) {
-      throw new Error(
-        `migrateDocumentV1ToV2: 工况 ${JSON.stringify(name)} 的 loads 必须是数组` +
-          `（实际 ${describeUnknown(loads)}）；迁移不丢荷载，因此不允许按空数组猜。`,
-      )
-    }
-    return {
-      id,
-      name,
-      kind,
-      ...(gravity === undefined ? {} : { gravity }),
-      // 元素级合法性由 validateProjectDocument 负责；这里只搬移，不筛选。
-      loads: loads as readonly Load[],
-    }
-  })
-}
-
-/**
- * 生成迁移后的样式名：与已有名字冲突时加 ` (2)` / ` (3)` 后缀。
- *
- * v1 允许两个工况重名（校验器当时不查工况名），迁移后每个工况都会变成
- * 一个同名样式。若直接沿用名字，就会出现两个同名样式，用户无法区分
- * 哪个对应哪个工况。加后缀是**可逆的信息保留**：原名仍在前缀里，
- * 同时保证每个样式名在文档内唯一。
- */
-function uniquePatternName(base: string, used: Set<string>): string {
-  if (!used.has(base)) {
-    used.add(base)
-    return base
-  }
-  let suffix = 2
-  while (used.has(`${base} (${suffix})`)) suffix += 1
-  const name = `${base} (${suffix})`
-  used.add(name)
-  return name
-}
-
-/**
- * 把 v1 文档迁移成**当前格式版本**：**每个工况生成一个同名、同 `kind`、同 `gravity`、
- * 同 `loads` 的荷载样式**，工况改为按 `factor: 1` 引用它。
- *
- * 本函数的名字保留了历史上的 "V1ToV2"（它是 v1 荷载模型的那次不兼容迁移），
- * 但 v2 → v3 只增加可选的 `documentStages`、**没有要换算的数据**，所以迁移
- * 直接落到 {@link FORMAT_VERSION}（3）：一份 v1 文档迁移后就是 v3 文档，
- * `documentStages` 缺省 = 不分阶段。不存在"再跑一次 v2 → v3"的必要。
- *
- * 迁移策略（"迁移不猜"）：
- *  - **不猜数据**：`kind` / `gravity` / `loads` 原样搬进样式；`loads` 的每一条
- *    都保留，哪怕它看起来不合法——合法性是 `validateProjectDocument` 的事，
- *    迁移把问题带到新结构里，用户才会看见它，而不是在这里被悄悄删掉。
- *  - **不猜名字**：工况名直接成为样式名；若多个工况重名（v1 允许），
- *    后出现的样式加 ` (2)` / ` (3)` 后缀，**任何荷载都不丢**。
- *  - **不猜 id**：样式的 id 从文档的 `nextId` 续号，迁移后 `nextId` 前移
- *    `工况数`。删除不复用、已删除编号不再发出的约定照旧。
- *  - **不装作兼容**：`formatVersion !== 1` 或文档里已经带了 `patterns`
- *    都显式拒绝——那说明版本号与实际结构已经不一致，继续迁移只会猜错。
- *
- * 迁移结果**仍需**经过 `validateProjectDocument`：v1 文档里本来就不自洽的
- * 部分（悬空引用、重复 id……）会被原样带到 v2，并在校验时报出来。
- *
- * @throws 文档不是对象、版本不是 1、已含 `patterns`、`nextId` 非法，
- *         或任一工况缺少迁移必需的字段时抛出（消息指出具体字段）。
- */
-export function migrateDocumentV1ToV2(doc: unknown): ProjectDocument {
-  if (!isRecordValue(doc)) {
-    throw new Error(
-      `migrateDocumentV1ToV2: 文档根必须是对象（实际 ${describeUnknown(doc)}）；无法迁移。`,
-    )
-  }
-  if (doc['formatVersion'] !== 1) {
-    throw new Error(
-      `migrateDocumentV1ToV2: 只能迁移 formatVersion=1 的文档，实际 ${describeUnknown(doc['formatVersion'])}；` +
-        'v2 / v3 文档不需要迁移，其它版本请先升级程序。',
-    )
-  }
-  if (doc['patterns'] !== undefined) {
-    throw new Error(
-      'migrateDocumentV1ToV2: formatVersion=1 的文档不应已有 patterns；' +
-        '版本号与实际结构不一致，无法确定该保留哪一份样式。请先确认文档版本。',
-    )
-  }
-  const rawNextId = doc['nextId']
-  if (typeof rawNextId !== 'number' || !Number.isInteger(rawNextId) || rawNextId < 1) {
-    throw new Error(
-      `migrateDocumentV1ToV2: nextId=${describeUnknown(rawNextId)} 必须是 ≥1 的整数；` +
-        '样式 id 从这个计数器续号，非法值会让迁移后的引用不可靠。',
-    )
-  }
-
-  const loadCases = readLoadCasesV1(doc['loadCases'])
-  const patterns: LoadPattern[] = []
-  const migratedCases: DocumentLoadCase[] = []
-  const usedNames = new Set<string>()
-
-  for (const [offset, loadCase] of loadCases.entries()) {
-    const patternId = rawNextId + offset
-    patterns.push({
-      id: patternId,
-      name: uniquePatternName(loadCase.name, usedNames),
-      kind: loadCase.kind,
-      ...(loadCase.gravity === undefined ? {} : { selfWeightMultiplier: loadCase.gravity }),
-      loads: [...loadCase.loads],
-    })
-    migratedCases.push({
-      id: loadCase.id,
-      name: loadCase.name,
-      patterns: [{ patternId, factor: 1 }],
-    })
-  }
-
-  // 断言说明：本函数只改写 formatVersion / nextId / patterns / loadCases 四个字段，
-  // 且已逐一校验它们；其余字段（members、sections……）原样结转。完整自洽性由
-  // validateProjectDocument 负责，这里不做、也不假装做了业务校验。
-  return {
-    ...doc,
-    formatVersion: FORMAT_VERSION,
-    nextId: rawNextId + loadCases.length,
-    patterns,
-    loadCases: migratedCases,
-  } as unknown as ProjectDocument
-}
-
-/* ───────────────────────── v2 → v3 文档迁移 ───────────────────────── */
-
-/**
- * 把 v2 文档迁移成 v3：**只改版本号**。
- *
- * v2 → v3 的唯一变更是文档增加**可选**字段 {@link ProjectDocument.documentStages}
- * （施工阶段，ADR-0022）。可选字段缺省即"不分阶段"，与 v2 的语义逐位相同，
- * 因此没有要换算 / 搬运的数据——这正是这里不做任何业务改写的原因。
- *
- * 迁移策略（与 v1 → v2 同一立场，"不装作兼容"）：
- *  - `formatVersion !== 2` 显式拒绝：v1 请先走 {@link migrateDocumentV1ToV2}
- *    （它已直接落到当前版本；对 v1 再调本函数只会得到"版本不是 2"）；
- *  - v2 文档里已经带了 `documentStages` 时显式拒绝：版本号与实际结构不一致，
- *    继续升版本等于把一个"v3 才允许的字段"标成 v2，读的人无法判断该信哪个；
- *  - 其余字段原样结转，完整自洽性仍由 `validateProjectDocument` 负责。
- *
- * @throws 文档不是对象、版本不是 2、或已含 `documentStages` 时抛出。
- */
-export function migrateDocumentV2ToV3(doc: unknown): ProjectDocument {
-  if (!isRecordValue(doc)) {
-    throw new Error(
-      `migrateDocumentV2ToV3: 文档根必须是对象（实际 ${describeUnknown(doc)}）；无法迁移。`,
-    )
-  }
-  if (doc['formatVersion'] !== 2) {
-    throw new Error(
-      `migrateDocumentV2ToV3: 只能迁移 formatVersion=2 的文档，实际 ${describeUnknown(doc['formatVersion'])}；` +
-        'v1 文档请用 migrateDocumentV1ToV2（它直接迁移到当前版本），v3 文档不需要迁移。',
-    )
-  }
-  if (doc['documentStages'] !== undefined) {
-    throw new Error(
-      'migrateDocumentV2ToV3: formatVersion=2 的文档不应已有 documentStages；' +
-        '施工阶段是 v3 才允许的字段。版本号与实际结构不一致，无法确定该信哪个。' +
-        '请先确认文档版本（若它确实是 v3 文档，把 formatVersion 改成 3）。',
-    )
-  }
-  // 断言说明：本函数只改写 formatVersion 一个字段，且已校验版本与"不得已有
-  // documentStages"；其余字段原样结转。完整自洽性由 validateProjectDocument 负责。
-  return { ...doc, formatVersion: FORMAT_VERSION } as unknown as ProjectDocument
 }

@@ -1199,27 +1199,31 @@ export function generateFrame(
 
       // 工况：样式本身不进求解，必须有工况引用它才有结果可算。
       // 已有同名工况则复用（工况名是结果键，重名会让派生拒绝）。
+      //
+      // v4：工况按**名字**引用样式（loads[].pattern），且自带分析类型。
+      // 生成器产出的工况一律是 `linear-static`（一次性加载）；
+      // 需要非线性 / 时程时，用户应在工况页里改类型并补 spec。
       const existingCase = loadLayer.existingCase
-      let caseId: number
       if (existingCase === undefined) {
-        caseId = editable.addCase({
+        editable.addCase({
           name: loadLayer.caseName,
-          patterns: [{ patternId, factor: 1 }],
+          type: 'linear-static',
+          loads: [{ pattern: config.patternName, factor: 1 }],
+          spec: { type: 'linear-static' },
         })
       } else {
-        caseId = existingCase.id
-        const referencesPattern = existingCase.patterns.some(
-          (reference) => reference.patternId === patternId,
+        const referencesPattern = (existingCase.loads ?? []).some(
+          (reference) => reference.pattern === config.patternName,
         )
         if (!referencesPattern) {
           // 复用的同名工况没引用本次样式：不补这一条，本次荷载就不在任何工况里，
           // 求解器仍然没有可解的东西——那正是要修的缺陷。
-          editable.updateCase(existingCase.id, {
-            name: existingCase.name,
-            patterns: [...existingCase.patterns, { patternId, factor: 1 }],
-            ...(existingCase.timeSeries === undefined
-              ? {}
-              : { timeSeries: existingCase.timeSeries }),
+          editable.updateCase(existingCase.name, {
+            ...existingCase,
+            loads: [
+              ...(existingCase.loads ?? []),
+              { pattern: config.patternName, factor: 1 },
+            ],
           })
           notes.push(
             `已有同名工况 ${JSON.stringify(existingCase.name)} 没有引用荷载样式 ` +
@@ -1235,15 +1239,13 @@ export function generateFrame(
       if (existingCombination === undefined) {
         editable.addCombination({
           name: loadLayer.combinationName,
-          kind: 'fundamental',
-          factors: [{ caseId, factor: 1 }],
+          kind: 'linear-add',
+          factors: { [loadLayer.caseName]: 1 },
         })
-      } else if (
-        !existingCombination.factors.some((factor) => factor.caseId === caseId)
-      ) {
+      } else if (existingCombination.factors[loadLayer.caseName] === undefined) {
         notes.push(
           `已有同名荷载组合 ${JSON.stringify(existingCombination.name)} 没有包含本次工况 ` +
-            `${JSON.stringify(loadLayer.caseName)}（id ${caseId}）：已复用该组合、没有修改它。` +
+            `${JSON.stringify(loadLayer.caseName)}：已复用该组合、没有修改它。` +
             '请在组合页确认这项荷载是否应参与该组合。',
         )
       }

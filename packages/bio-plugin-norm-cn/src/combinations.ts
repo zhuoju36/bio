@@ -65,7 +65,6 @@ import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   LoadCaseKind,
-  LoadFactor,
   LoadPattern,
   ProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
@@ -183,21 +182,23 @@ function groupPatterns(
  * 在调用方边界上失败，错误却指向生成器内部）。
  */
 class CombinationBuilder {
-  readonly #factors: LoadFactor[] = []
+  readonly #factors: Record<string, number> = {}
   readonly #missing: LoadPattern[] = []
-  readonly #caseOf: ReadonlyMap<number, number>
+  readonly #caseOf: ReadonlyMap<number, string>
 
-  constructor(caseOf: ReadonlyMap<number, number>) {
+  constructor(caseOf: ReadonlyMap<number, string>) {
     this.#caseOf = caseOf
   }
 
   /** 加入一个样式的分项；没有对应工况时记下来，不写分项。 */
   add(pattern: LoadPattern, factor: number): this {
-    const caseId = this.#caseOf.get(pattern.id)
-    if (caseId === undefined) {
+    const caseName = this.#caseOf.get(pattern.id)
+    if (caseName === undefined) {
       this.#missing.push(pattern)
     } else {
-      this.#factors.push({ caseId, factor })
+      // 同一工况被两个样式映射到时系数相加：v4 的组合是"工况名 → 系数"，
+      // 重复键会互相覆盖，所以必须先合并（v3 的数组形式靠调用方保证不重复）。
+      this.#factors[caseName] = (this.#factors[caseName] ?? 0) + factor
     }
     return this
   }
@@ -208,7 +209,7 @@ class CombinationBuilder {
   }
 
   /** 构造分项；没有缺失时才有意义。 */
-  get factors(): readonly LoadFactor[] {
+  get factors(): Readonly<Record<string, number>> {
     return this.#factors
   }
 }
@@ -251,23 +252,23 @@ function generate(doc: ProjectDocument): CombinationGeneration {
   }
 
   // ── 每种样式找"只引用它、系数为 1"的工况 ────────────────────────
-  const caseOf = new Map<number, number>()
+  const caseOf = new Map<number, string>()
   for (const pattern of [...dead, ...variables]) {
-    const caseId = findSinglePatternCase(loadCases, pattern.id)
-    if (caseId === undefined) {
+    const caseName = findSinglePatternCase(loadCases, pattern.name)
+    if (caseName === undefined) {
       notes.push(
         `没有与样式 ${pattern.name}（id ${pattern.id}）一一对应的工况（只引用它、且系数为 1），` +
           '无法生成引用它的组合。请为该样式单独建一个系数 1 的工况。',
       )
     } else {
-      caseOf.set(pattern.id, caseId)
+      caseOf.set(pattern.id, caseName)
     }
   }
 
-  const combinations: Omit<DocumentLoadCombination, 'id'>[] = []
+  const combinations: DocumentLoadCombination[] = []
   /** 已用过的组合名：样式重名时生成器自己也要挡住，不能把责任全推给调用方。 */
   const usedNames = new Set<string>()
-  const push = (combination: Omit<DocumentLoadCombination, 'id'>): void => {
+  const push = (combination: DocumentLoadCombination): void => {
     if (usedNames.has(combination.name)) {
       notes.push(
         `跳过多生成的一条同名组合「${combination.name}」：` +
@@ -298,7 +299,7 @@ function generate(doc: ProjectDocument): CombinationGeneration {
     }
     push({
       name: fundamentalName(leading),
-      kind: 'fundamental',
+      kind: 'linear-add',
       factors: builder.factors,
     })
   }
@@ -331,7 +332,7 @@ function generate(doc: ProjectDocument): CombinationGeneration {
     } else {
       push({
         name: '标准组合：恒+活（+0.6 风）',
-        kind: 'characteristic',
+        kind: 'linear-add',
         factors: builder.factors,
       })
     }
@@ -363,7 +364,7 @@ function generate(doc: ProjectDocument): CombinationGeneration {
     } else {
       push({
         name: '准永久组合：恒+活',
-        kind: 'quasi-permanent',
+        kind: 'linear-add',
         factors: builder.factors,
       })
     }
