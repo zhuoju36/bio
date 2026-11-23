@@ -283,9 +283,16 @@ export async function solveRequest(
 
   // 模态 / 屈曲是整体特征值分析，`cases` 为空是正常状态；结果放在这两个键里。
   // 缺省时条件展开让键整个消失（旧产物兼容），绝不补空对象。
-  // 屈曲的参考工况只认本次求解**登记过**的 `caseName`——内核结果不携带工况名。
+  // 屈曲的参考工况：本次求解登记的 `caseName` 优先；否则取文档声明的
+  // `analysisConfig.buckling.referenceCase`（派生层就是按它过滤 IR 的）。
+  // 内核结果本身不携带工况名，不能凭"模型里只有一个工况"去猜。
+  const declaredBuckling = input.document.analysisConfig?.buckling
+  const declaredReferenceCase =
+    typeof declaredBuckling?.referenceCase === 'string' && declaredBuckling.referenceCase !== ''
+      ? declaredBuckling.referenceCase
+      : undefined
   const modal = modalResultOf(run.result.modal)
-  const buckling = bucklingResultOf(run.result.buckling, run.caseName)
+  const buckling = bucklingResultOf(run.result.buckling, run.caseName ?? declaredReferenceCase)
 
   return {
     workspaceId: input.workspaceId,

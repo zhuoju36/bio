@@ -194,11 +194,32 @@ function numbersOf(values: Float64Array | undefined): readonly number[] | undefi
 }
 
 /**
+ * 文档声明的屈曲参考工况（只接受非空字符串；坏文档按"没有声明"处理）。
+ *
+ * 快照是只读通道：文档字段形状坏掉时不应该让整个快照失败——参考工况只是结果
+ * 面板上的一行说明，缺了它会显示"未登记"，比丢掉整份结果好。
+ */
+function referenceCaseOf(document: ProjectDocument | undefined): string | undefined {
+  if (document === undefined || document === null) return undefined
+  try {
+    const settings: unknown = document.analysisConfig?.buckling
+    if (settings === null || typeof settings !== 'object') return undefined
+    const referenceCase = (settings as { readonly referenceCase?: unknown }).referenceCase
+    return typeof referenceCase === 'string' && referenceCase !== '' ? referenceCase : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * 把一次求解记录转成 JSON 安全的形状。
  *
  * `provenance` 原样保留：它是计算书要引用的溯源信息，且本来就是普通数据。
  */
-export function serializeAnalysisRun(run: AnalysisRun): SerializedAnalysisRun {
+export function serializeAnalysisRun(
+  run: AnalysisRun,
+  document?: ProjectDocument,
+): SerializedAnalysisRun {
   const cases: Record<string, SerializedCaseResult> = {}
   for (const [name, caseResult] of Object.entries(run.result.cases)) {
     const displacements = numbersOf(caseResult.displacements)
@@ -219,9 +240,17 @@ export function serializeAnalysisRun(run: AnalysisRun): SerializedAnalysisRun {
 
   // 模态 / 屈曲是整体特征值分析：`cases` 为空是正常状态，结果放在这两个键里。
   // 缺省时条件展开让键整个消失（旧产物兼容），绝不补 `{}` / 空数组。
-  // 屈曲的参考工况只认本次求解**登记过**的 `caseName`——内核结果不携带工况名。
+  // 屈曲的参考工况有两处来源，按可信度取：
+  //  1. 本次求解显式登记的 `run.caseName`（单工况求解）；
+  //  2. 文档里声明的 `analysisConfig.buckling.referenceCase`——派生层就是按它
+  //     过滤 IR 的（只把该工况交给屈曲求解），所以它就是这次实际用的参考荷载。
+  // 内核结果本身不携带工况名，不能凭"模型里只有一个工况"去猜。
+  const declaredReferenceCase = referenceCaseOf(document)
   const modal = modalResultOf(run.result.modal)
-  const buckling = bucklingResultOf(run.result.buckling, run.caseName)
+  const buckling = bucklingResultOf(
+    run.result.buckling,
+    run.caseName ?? declaredReferenceCase,
+  )
 
   return {
     solverId: run.solverId,
@@ -337,7 +366,7 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
   }
   if (rawRun !== undefined) {
     try {
-      run = serializeAnalysisRun(rawRun)
+      run = serializeAnalysisRun(rawRun, document ?? undefined)
     } catch (error) {
       // 结果存在但形状坏掉：如实报告，不给界面一份半截结果。
       resultError = messageOf(error)

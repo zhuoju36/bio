@@ -27,7 +27,11 @@ import {
 } from './modal-results.ts'
 import { serializeAnalysisRun } from './struct-snapshot.ts'
 import { solveRequest } from './solve.ts'
-import { fakeAnalysisService, sampleRun } from './struct-wiring-test-helpers.ts'
+import {
+  fakeAnalysisService,
+  portalFrameDocument,
+  sampleRun,
+} from './struct-wiring-test-helpers.ts'
 
 /** 2 阶、3 自由度的模态结果（数值小是刻意的：显示层归零规则另测）。 */
 function sampleModal(): ModalOutcome {
@@ -277,4 +281,59 @@ test('solveRequest：线性静力响应不出现 modal/buckling 键', async () =
   assert.equal('modal' in response, false)
   assert.equal('buckling' in response, false)
   assert.equal(response.cases.length > 0, true)
+})
+
+/* ─────────── 参考工况：run.caseName 与文档声明的优先级 ─────────── */
+
+/** 在演示文档上声明屈曲参考工况（`analysisConfig.buckling.referenceCase`）。 */
+function documentWithBucklingReference(referenceCase: string) {
+  const base = portalFrameDocument()
+  return {
+    ...base,
+    analysisConfig: {
+      ...base.analysisConfig,
+      type: 'buckling' as const,
+      buckling: { numModes: 2, referenceCase },
+    },
+  }
+}
+
+test('serializeAnalysisRun：没有 run.caseName 时用文档声明的参考工况（派生就是按它过滤的）', () => {
+  const run = sampleRun({
+    result: {
+      cases: {},
+      buckling: sampleBuckling(),
+      provenance: sampleRun().result.provenance,
+    },
+  })
+  const serialized = serializeAnalysisRun(run, documentWithBucklingReference('风载'))
+  assert.equal(serialized.result.buckling?.referenceCase, '风载')
+})
+
+test('serializeAnalysisRun：run.caseName 优先于文档声明（本次显式指定的那条才算数）', () => {
+  const run = sampleRun({
+    caseName: '恒载',
+    result: {
+      cases: {},
+      buckling: sampleBuckling(),
+      provenance: sampleRun().result.provenance,
+    },
+  })
+  const serialized = serializeAnalysisRun(run, documentWithBucklingReference('风载'))
+  assert.equal(serialized.result.buckling?.referenceCase, '恒载')
+})
+
+test('solveRequest：屈曲响应回填文档声明的参考工况', async () => {
+  const bucklingRun: AnalysisRun = sampleRun({
+    result: {
+      cases: {},
+      buckling: sampleBuckling(),
+      provenance: sampleRun().result.provenance,
+    },
+  })
+  const service = fakeAnalysisService({ open: () => {}, run: async () => bucklingRun })
+  const response = await solveRequest(service, {
+    document: documentWithBucklingReference('恒载'),
+  })
+  assert.equal(response.buckling?.referenceCase, '恒载')
 })
