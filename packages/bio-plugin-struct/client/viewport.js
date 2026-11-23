@@ -49,6 +49,7 @@ import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
 import { createWarnOnce, displacedPoint, displacementMismatch, hermiteTangents, rotationAt } from './deformation.js'
 import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
+import { formatReadout, isNegligible, zeroText } from './display-number.js'
 import * as G from './geometry.js'
 import * as L from './loads.js'
 import { createViewportPanel } from './panel-meta.js'
@@ -442,8 +443,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 上一个工作区 id：换了工作区就把工作平面重置为世界 XY @ 0。 */
     let lastWorkspaceId
 
-    /** 标高显示：界面用 m、三位小数（与任务示例 `Z = 3.000` 一致）。 */
-    const formatMetres = (millimetres) => (millimetres / MM_PER_METRE).toFixed(3)
+    /**
+     * 标高显示：界面用 m、三位小数（与任务示例 `Z = 3.000` 一致）。
+     * 小于 1e-9 m 的浮点残差写 0.000（用户裁决：小数量级归零）。
+     */
+    const formatMetres = (millimetres) =>
+      isNegligible(millimetres / MM_PER_METRE)
+        ? zeroText()
+        : (millimetres / MM_PER_METRE).toFixed(3)
 
     /**
      * 当前工作平面的显示名（不含前缀"工作平面："）。
@@ -1658,7 +1665,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       } else {
         // 底部说明按视图分别写：弯矩说受拉侧、剪力说正负、扭矩声明不表示受扭侧。
         const offsetText =
-          zeroMembers === rendered ? '全部为 0：画零线' : `最大偏移 ${maxOffset.toFixed(2)} m`
+          zeroMembers === rendered
+            ? '全部为 0：画零线'
+            : `最大偏移 ${formatReadout(maxOffset, { digits: 2 })} m`
         notes.results.push(
           `${spec.label}：${rendered} 根构件（${spec.note}，` +
             `${wire ? '点线：仅曲线、无填充带' : '正/负两色填充带'}，${offsetText}）`,
@@ -1683,6 +1692,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 无结果也允许切视图（Ribbon 不禁用）：明确说"暂无结果"，不画空场景。
         const label = VIEW_LABEL[store.resultView] ?? store.resultView
         notes.results.push(`${label}：暂无结果（先求解后显示）`)
+      } else if (caseResult === null) {
+        // 有结果、但当前工况不在结果里（下拉选了一个未求解的工况，或求解后
+        // 结果被替换）。不报错、不画上一工况的图：明确说"暂无结果"。
+        const label = VIEW_LABEL[store.resultView] ?? store.resultView
+        const caseName = store.caseName === null ? '—' : store.caseName
+        notes.results.push(
+          `${label}：暂无结果（当前工况「${caseName}」不在求解结果里；` +
+            '换一个有结果的工况，或重新求解）',
+        )
       } else if (store.resultView === 'deformation') {
         if (caseResult !== null) rebuildDeformation(caseResult)
       } else if (L.isForceView(store.resultView)) {
@@ -1695,7 +1713,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
         } else {
           notes.results.push(
-            `云图：${cloudValues.map.size} 根构件（${cloudValues.min.toFixed(3)} – ${cloudValues.max.toFixed(3)}，` +
+            `云图：${cloudValues.map.size} 根构件（${formatReadout(cloudValues.min)} – ${formatReadout(cloudValues.max)}，` +
               '蓝→绿→黄→红，超界夹紧）',
           )
         }
@@ -1844,7 +1862,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           '<span>利用率 / 应力</span><span style="color:#d8e2ec">云图</span></div>' +
           `<div style="height:9px;border-radius:2px;background:linear-gradient(90deg,${stops})"></div>` +
           `<div style="display:flex;justify-content:space-between;margin-top:4px;font-size:10px">` +
-          `<span>${cloudValues.min.toFixed(3)}</span><span>${cloudValues.max.toFixed(3)}</span></div>`
+          `<span>${formatReadout(cloudValues.min)}</span><span>${formatReadout(cloudValues.max)}</span></div>`
         colorbar.style.display = 'block'
       } else {
         colorbar.style.display = 'none'
@@ -2017,9 +2035,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (let index = 0; index < axes.length; index += 1) {
         // 0.1 mm 精度足够表达"吸附前"的连续值，又不会让读数一直抖小数。
         const millimetres = Math.round(point[index] * 10) / 10
-        readoutValues[axes[index]].textContent = String(
-          Object.is(millimetres, -0) ? 0 : millimetres,
-        )
+        // 世界坐标是 SI 米：1e-9 m 以下的残差写 0.000（不显示 2.9e-8 这类读数）
+        readoutValues[axes[index]].textContent = isNegligible(point[index])
+          ? zeroText()
+          : String(Object.is(millimetres, -0) ? 0 : millimetres)
       }
     }
 

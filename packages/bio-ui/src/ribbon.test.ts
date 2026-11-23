@@ -2,7 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { RIBBON_STYLES, createRibbon } from './ribbon.ts'
-import type { Ribbon, RibbonCommand, RibbonState } from './ribbon.ts'
+import type {
+  Ribbon,
+  RibbonChoice,
+  RibbonCommand,
+  RibbonDropdownCommand,
+  RibbonState,
+} from './ribbon.ts'
 
 /**
  * 功能区测试用的最小 DOM 替身。
@@ -12,6 +18,15 @@ import type { Ribbon, RibbonCommand, RibbonState } from './ribbon.ts'
  * 刻意不实现 querySelector/innerText 之类——组件一旦悄悄用了替身没有的 API，
  * 测试会以 TypeError 失败，而不是等浏览器里才发现。
  */
+/** 内联样式的最小替身：下拉菜单会写 position/left/top/zIndex/minWidth。 */
+class StubStyle {
+  position = ''
+  left = ''
+  top = ''
+  zIndex = ''
+  minWidth = ''
+}
+
 class StubClassList {
   private readonly element: StubElement
 
@@ -72,6 +87,7 @@ class StubElement {
   hidden = false
   /** focus() 被调用的次数：选项卡键盘切换的断言用 */
   focusCount = 0
+  readonly style = new StubStyle()
   readonly dataset: Record<string, string> = {}
   readonly classList: StubClassList
   private readonly attributes = new Map<string, string>()
@@ -950,4 +966,322 @@ test('功能区：标题函数在运行期抛错 → 告警并退回 id，按钮
 
 test('样式：内容区必须有底部留白（组名不能贴面板下边缘）', () => {
   assert.match(RIBBON_STYLES, /padding: 3px 8px 4px/)
+})
+
+// ── 下拉命令 ──────────────────────────────────────────────────
+
+interface DropdownFixture {
+  readonly command: RibbonDropdownCommand
+  readonly selectedCalls: string[]
+  setChoices(choices: readonly RibbonChoice[]): void
+  setSelected(value: string | undefined): void
+  fail(message: string | null): void
+}
+
+/**
+ * 造一条可变的下拉命令：测试通过闭包改 choices/selected/抛错开关，
+ * 再调 `ribbon.refresh()` 验证功能区是否重新求值。
+ */
+function dropdownFixture(overrides: Partial<RibbonDropdownCommand> = {}): DropdownFixture {
+  const selectedCalls: string[] = []
+  let choices: RibbonChoice[] = [
+    { value: 'dead', label: '恒载 · 工况' },
+    { value: 'wind', label: '风载 · 工况' },
+    { value: 'combo', label: '基本组合 · 组合' },
+  ]
+  let selected: string | undefined = 'dead'
+  let failure: string | null = null
+
+  const command: RibbonDropdownCommand = {
+    id: 'plug.result.case',
+    kind: 'dropdown',
+    title: '工况 / 组合',
+    tab: 'result',
+    group: '工况',
+    order: 90,
+    size: 'small',
+    options: () => {
+      if (failure !== null) throw new Error(failure)
+      return choices
+    },
+    selected: () => selected,
+    select: (value) => {
+      selectedCalls.push(value)
+      selected = value
+    },
+    ...overrides,
+  }
+
+  return {
+    command,
+    selectedCalls,
+    setChoices(next) {
+      choices = [...next]
+    },
+    setSelected(value) {
+      selected = value
+    },
+    fail(message) {
+      failure = message
+    },
+  }
+}
+
+function menuOf(doc: StubDocument): StubElement | undefined {
+  return byClassOne(doc.body, 'bio-shell-ribbon-menu')
+}
+
+function menuItems(doc: StubDocument): StubElement[] {
+  return byClass(doc.body, 'bio-shell-ribbon-menu-item')
+}
+
+test('下拉：渲染成按钮 + ▾，按钮文字是当前选中项标签', () => {
+  const harness = createHarness()
+  const fixture = dropdownFixture()
+  harness.ribbon.registerCommand(fixture.command)
+
+  const button = commandButton(harness.root, 'plug.result.case')
+  assert.ok(button !== undefined)
+  assert.equal(button.classList.contains('is-dropdown'), true)
+  assert.equal(button.getAttribute('aria-haspopup'), 'listbox')
+  assert.equal(button.getAttribute('aria-expanded'), 'false')
+  // 选中值决定按钮文字；标签里的类型后缀来自选项本身
+  assert.match(button.textContent ?? '', /恒载 · 工况/)
+  assert.match(button.textContent ?? '', /▾/)
+  // 未打开时菜单不在文档里（不占用 body，也不会被误当可见）
+  assert.equal(menuOf(harness.doc), undefined)
+  assert.equal(harness.warnings.length, 0)
+})
+
+test('下拉：点击打开菜单，选项按顺序渲染，当前项有 is-selected', () => {
+  const harness = createHarness()
+  const fixture = dropdownFixture()
+  harness.ribbon.registerCommand(fixture.command)
+  const button = commandButton(harness.root, 'plug.result.case')
+  assert.ok(button !== undefined)
+
+  button.dispatch('click')
+  const menu = menuOf(harness.doc)
+  assert.ok(menu !== undefined, '点击后菜单应挂到 document.body')
+  assert.equal(menu.hidden, false)
+  assert.equal(button.getAttribute('aria-expanded'), 'true')
+  assert.equal(menu.style.position, 'absolute', '菜单绝对定位在按钮下方')
+  assert.equal(menu.style.zIndex, '30', '高于功能区内容区、低于对话框（40）')
+  assert.deepEqual(
+    menuItems(harness.doc).map((item) => item.textContent),
+    ['恒载 · 工况', '风载 · 工况', '基本组合 · 组合'],
+  )
+  assert.deepEqual(
+    menuItems(harness.doc).map((item) => item.getAttribute('aria-selected')),
+    ['true', 'false', 'false'],
+  )
+
+  // 再点一次关闭
+  button.dispatch('click')
+  assert.equal(menuOf(harness.doc), undefined)
+  assert.equal(button.getAttribute('aria-expanded'), 'false')
+})
+
+test('下拉：点击选项调用 select(value)，关闭菜单并保持按钮文字同步', () => {
+  const harness = createHarness()
+  const fixture = dropdownFixture()
+  harness.ribbon.registerCommand(fixture.command)
+  commandButton(harness.root, 'plug.result.case')?.dispatch('click')
+
+  const wind = menuItems(harness.doc).find((item) => item.dataset['value'] === 'wind')
+  assert.ok(wind !== undefined)
+  wind.dispatch('click')
+
+  assert.deepEqual(fixture.selectedCalls, ['wind'])
+  assert.equal(menuOf(harness.doc), undefined, '选中后菜单关闭')
+  harness.ribbon.refresh()
+  const button = commandButton(harness.root, 'plug.result.case')
+  assert.ok(button !== undefined)
+  assert.match(button.textContent ?? '', /风载 · 工况/)
+  assert.equal(harness.clicked.length, 1, '选中也走 onCommand 出口（埋点一次）')
+})
+
+test('下拉：↑/↓ 移动、Enter 选中、Esc 关闭并回到按钮', () => {
+  const harness = createHarness()
+  const fixture = dropdownFixture()
+  harness.ribbon.registerCommand(fixture.command)
+  commandButton(harness.root, 'plug.result.case')?.dispatch('click')
+  const menu = menuOf(harness.doc)
+  assert.ok(menu !== undefined)
+
+  // 初始焦点在选中项（恒载）；↓ 到风载，↓ 到基本组合，↑ 回到风载
+  const activeItemText = () =>
+    menuItems(harness.doc).find((item) => item.classList.contains('is-active'))?.textContent
+  menu.dispatch('keydown', { key: 'ArrowDown' })
+  assert.equal(activeItemText(), '风载 · 工况')
+  menu.dispatch('keydown', { key: 'ArrowDown' })
+  assert.equal(activeItemText(), '基本组合 · 组合')
+  menu.dispatch('keydown', { key: 'ArrowUp' })
+  assert.equal(activeItemText(), '风载 · 工况')
+
+  const enter = menu.dispatch('keydown', { key: 'Enter' })
+  assert.equal(enter.defaultPrevented, true)
+  assert.deepEqual(fixture.selectedCalls, ['wind'])
+  assert.equal(menuOf(harness.doc), undefined)
+
+  // Esc：打开后按 Esc 关闭，不选中
+  commandButton(harness.root, 'plug.result.case')?.dispatch('click')
+  const reopened = menuOf(harness.doc)
+  assert.ok(reopened !== undefined)
+  const escape = reopened.dispatch('keydown', { key: 'Escape' })
+  assert.equal(escape.defaultPrevented, true)
+  assert.equal(menuOf(harness.doc), undefined)
+  assert.deepEqual(fixture.selectedCalls, ['wind'])
+})
+
+test('下拉：refresh() 重算 options()/selected()，标签与打开的菜单一起更新', () => {
+  const harness = createHarness()
+  const fixture = dropdownFixture()
+  harness.ribbon.registerCommand(fixture.command)
+  commandButton(harness.root, 'plug.result.case')?.dispatch('click')
+
+  fixture.setChoices([
+    { value: 'dead', label: '恒载 · 工况' },
+    { value: 'seismic', label: '地震 · 工况' },
+  ])
+  fixture.setSelected('seismic')
+  harness.ribbon.refresh()
+
+  assert.deepEqual(
+    menuItems(harness.doc).map((item) => item.dataset['value']),
+    ['dead', 'seismic'],
+    'refresh 不重建按钮，但菜单内容要跟着选项变',
+  )
+  assert.deepEqual(
+    menuItems(harness.doc).map((item) => item.getAttribute('aria-selected')),
+    ['false', 'true'],
+  )
+  assert.match(
+    commandButton(harness.root, 'plug.result.case')?.textContent ?? '',
+    /地震 · 工况/,
+  )
+})
+
+test('下拉：选项为空 → 按钮禁用，tooltip 写 disabledReason（无则写"没有可选项"）', () => {
+  const harness = createHarness()
+  const fixture = dropdownFixture()
+  const withReason = dropdownFixture({
+    id: 'plug.result.case2',
+    enabled: () => false,
+    disabledReason: () => '结果已过期，请重新求解',
+  })
+  // 第二个命令用同一份可变数据（先注册第一条再清空选项）
+  fixture.setChoices([])
+  harness.ribbon.registerCommand(fixture.command)
+  harness.ribbon.registerCommand(withReason.command)
+
+  const disabled = commandButton(harness.root, 'plug.result.case')
+  assert.ok(disabled !== undefined)
+  assert.equal(disabled.classList.contains('is-disabled'), true)
+  assert.equal(disabled.getAttribute('aria-disabled'), 'true')
+  assert.match(disabled.title, /没有可选项/)
+
+  // 点禁用按钮不打开菜单
+  disabled.dispatch('click')
+  assert.equal(menuOf(harness.doc), undefined)
+
+  // 命令自己给出禁用原因时优先用它（例如"结果已过期"）
+  const reasonButton = commandButton(harness.root, 'plug.result.case2')
+  assert.ok(reasonButton !== undefined)
+  assert.equal(reasonButton.classList.contains('is-disabled'), true)
+  assert.equal(reasonButton.title, '结果已过期，请重新求解')
+})
+
+test('下拉：options() 抛错 → 按钮仍可用，菜单显示「选项加载失败」，同一错误只告警一次', () => {
+  const harness = createHarness()
+  const fixture = dropdownFixture()
+  harness.ribbon.registerCommand(fixture.command)
+  fixture.fail('数据源离线')
+  harness.ribbon.refresh()
+  harness.ribbon.refresh()
+
+  const button = commandButton(harness.root, 'plug.result.case')
+  assert.ok(button !== undefined)
+  assert.equal(button.classList.contains('is-disabled'), false, '加载失败不能把按钮禁掉')
+  assert.match(button.title, /选项加载失败：数据源离线/)
+
+  const warnings = harness.warnings.filter((message) => message.includes('options() 抛错'))
+  assert.equal(warnings.length, 1, '同一句错误只告警一次')
+
+  button.dispatch('click')
+  const menu = menuOf(harness.doc)
+  assert.ok(menu !== undefined)
+  assert.match(menu.textContent ?? '', /选项加载失败：数据源离线/)
+
+  // 恢复正常后：错误提示消失，菜单重新列出选项
+  fixture.fail(null)
+  harness.ribbon.refresh()
+  const recovered = menuOf(harness.doc)
+  assert.ok(recovered !== undefined)
+  assert.match(recovered.textContent ?? '', /恒载 · 工况/)
+})
+
+test('下拉：点击菜单外关闭；点击按钮/菜单内部不关闭', () => {
+  const harness = createHarness()
+  const fixture = dropdownFixture()
+  harness.ribbon.registerCommand(fixture.command)
+  const button = commandButton(harness.root, 'plug.result.case')
+  assert.ok(button !== undefined)
+
+  button.dispatch('click')
+  const menu = menuOf(harness.doc)
+  assert.ok(menu !== undefined)
+
+  // 菜单内部：不关闭（菜单项自己的 click 负责关闭）
+  harness.doc.dispatch('pointerdown', { target: menu })
+  assert.ok(menuOf(harness.doc) !== undefined)
+
+  // 功能区按钮：不关闭（随后 click 会 toggle）
+  harness.doc.dispatch('pointerdown', { target: button })
+  assert.ok(menuOf(harness.doc) !== undefined)
+
+  // 别处按下：关闭
+  harness.doc.dispatch('pointerdown', { target: harness.doc.body })
+  assert.equal(menuOf(harness.doc), undefined)
+  assert.equal(button.getAttribute('aria-expanded'), 'false')
+})
+
+test('下拉：折叠（setCollapsed / Ctrl+F1）时关闭菜单', () => {
+  const harness = createHarness()
+  harness.ribbon.registerCommand(dropdownFixture().command)
+  commandButton(harness.root, 'plug.result.case')?.dispatch('click')
+  assert.ok(menuOf(harness.doc) !== undefined)
+
+  harness.ribbon.setCollapsed(true)
+  assert.equal(menuOf(harness.doc), undefined, '折叠后菜单不能留在画布上')
+
+  // Ctrl+F1 走同一条 setCollapsed 路径
+  harness.ribbon.setCollapsed(false)
+  commandButton(harness.root, 'plug.result.case')?.dispatch('click')
+  assert.ok(menuOf(harness.doc) !== undefined)
+  harness.doc.dispatch('keydown', { key: 'F1', ctrlKey: true })
+  assert.equal(menuOf(harness.doc), undefined)
+})
+
+test('下拉：注册时缺 options/selected/select 抛可操作错误', () => {
+  const harness = createHarness()
+  const broken = {
+    id: 'plug.result.broken',
+    kind: 'dropdown',
+    title: '坏下拉',
+    tab: 'result',
+    group: '工况',
+    selected: () => undefined,
+    select: () => {},
+  }
+  assert.throws(
+    () => harness.ribbon.registerCommand(broken as unknown as RibbonDropdownCommand),
+    /缺少 options\(\)/,
+  )
+})
+
+test('样式：下拉菜单内部滚动上限约 320px，且层级低于对话框', () => {
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-menu \{[^}]*max-height:\s*320px/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-menu \{[^}]*overflow-y:\s*auto/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-menu \{[^}]*z-index:\s*30/)
 })

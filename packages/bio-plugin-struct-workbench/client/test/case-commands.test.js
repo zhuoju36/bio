@@ -1,0 +1,363 @@
+/**
+ * 工况/组合下拉命令的单元测试（`node --test`，替身 api / store / window）。
+ *
+ * 钉住的决策点：
+ *
+ *  1. **选项来源**：`run.result.cases` 的键，顺序保持求解器返回顺序（首项
+ *     要和视口默认显示一致）；文档里的 loadCases/loadCombinations 只补类型
+ *     后缀，缺文档/名字对不上时只显示名字，不猜；
+ *  2. **过期态**：`run` 不存在 → 「尚未求解」；`stale` → 「结果已过期」，
+ *     两种都**不给选项**；
+ *  3. **切换**：派发 `bio:struct-set-case`，本地下拉值立即更新；
+ *     收到 `bio:struct-case-changed` 时同步，且不回声；
+ *  4. **畸形输入**：空/非字符串 caseName 不写坏当前值。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import {
+  CASE_CHANGED_EVENT,
+  CASE_COMMAND_GROUP,
+  CASE_COMMAND_ID,
+  CASE_COMMAND_ORDER,
+  CASE_COMMAND_TAB,
+  CASE_SET_EVENT,
+  caseAvailability,
+  caseEntries,
+  createCaseCommands,
+} from '../case-commands.js'
+import { sampleDocument } from './fixtures.js'
+
+/* ────────────────────────────── 夹具 ────────────────────────────── */
+
+/** 一份含三条结果（两条工况 + 一条组合）的 run。 */
+function caseRun() {
+  return {
+    solverId: 'femrs',
+    inputHash: 'hash-case',
+    dofs: 6,
+    result: {
+      cases: {
+        恒载: { displacements: [0], reactions: [0] },
+        风载: { displacements: [0], reactions: [0] },
+        基本组合: { displacements: [0], reactions: [0] },
+      },
+    },
+  }
+}
+
+function createStore({ document = sampleDocument(), run, stale = false } = {}) {
+  return { state: { document, run, stale } }
+}
+
+function createApi() {
+  const notifications = []
+  let refreshes = 0
+  return {
+    api: {
+      notify(message, kind = 'info') {
+        notifications.push({ message, kind })
+      },
+      shell: {
+        ribbon: {
+          refresh() {
+            refreshes += 1
+          },
+        },
+      },
+    },
+    notifications,
+    refreshCount: () => refreshes,
+  }
+}
+
+/** 最小 window 替身：记录派发的事件，并允许测试手动投递 inbound 事件。 */
+function createWindow() {
+  const listeners = new Map()
+  const dispatched = []
+  return {
+    dispatched,
+    dispatchEvent(event) {
+      dispatched.push(event)
+      return true
+    },
+    addEventListener(type, handler) {
+      const list = listeners.get(type) ?? []
+      list.push(handler)
+      listeners.set(type, list)
+    },
+    removeEventListener(type, handler) {
+      listeners.set(
+        type,
+        (listeners.get(type) ?? []).filter((item) => item !== handler),
+      )
+    },
+    /** 模拟视口广播一个事件（不经过 CustomEvent，直接调用监听器）。 */
+    emit(type, detail) {
+      for (const handler of [...(listeners.get(type) ?? [])]) handler({ type, detail })
+    },
+    listenerCount(type) {
+      return (listeners.get(type) ?? []).length
+    },
+  }
+}
+
+/* ────────────────────────────── 选项来源 ────────────────────────────── */
+
+test('caseEntries：结果 cases 的键按原顺序，文档名字补「工况 / 组合」后缀', () => {
+  const entries = caseEntries(caseRun(), sampleDocument())
+  assert.deepEqual(entries, [
+    { value: '恒载', label: '恒载 · 工况' },
+    { value: '风载', label: '风载 · 工况' },
+    { value: '基本组合', label: '基本组合 · 组合' },
+  ])
+})
+
+test('caseEntries：文档缺失 / 名字对不上时只显示名字，不猜类型', () => {
+  const entries = caseEntries(caseRun(), undefined)
+  assert.deepEqual(
+    entries.map((entry) => entry.label),
+    ['恒载', '风载', '基本组合'],
+  )
+
+  const unknown = caseEntries(caseRun(), { loadCases: [], loadCombinations: [] })
+  assert.deepEqual(
+    unknown.map((entry) => entry.label),
+    ['恒载', '风载', '基本组合'],
+  )
+})
+
+test('caseEntries：畸形的 run / cases / 文档条目都不抛异常', () => {
+  for (const bad of [undefined, null, {}, { result: null }, { result: { cases: null } }, { result: { cases: 'nope' } }]) {
+    assert.deepEqual(caseEntries(bad, sampleDocument()), [], `应忽略 ${JSON.stringify(bad)}`)
+  }
+  assert.deepEqual(
+    caseEntries(caseRun(), { loadCases: [null, 3, { name: 7 }, { name: '恒载' }] }).map(
+      (entry) => entry.label,
+    ),
+    ['恒载 · 工况', '风载', '基本组合'],
+  )
+})
+
+/* ────────────────────────────── 过期态 ────────────────────────────── */
+
+test('caseAvailability：尚未求解 / 结果已过期 / 可用的三态文案', () => {
+  assert.equal(caseAvailability({ run: undefined, stale: false }), '尚未求解')
+  assert.equal(caseAvailability({ run: undefined, stale: true }), '结果已过期，请重新求解')
+  assert.equal(caseAvailability({ run: caseRun(), stale: true }), '结果已过期，请重新求解')
+  assert.equal(caseAvailability({ run: caseRun(), stale: false }), null)
+  assert.equal(caseAvailability(undefined), '尚未求解')
+})
+
+/* ────────────────────────────── 命令行为 ────────────────────────────── */
+
+test('createCaseCommands：命令契约（结果页 / 工况组 / order 90 / 小按钮 / 下拉）', () => {
+  const { api } = createApi()
+  const controller = createCaseCommands({
+    api,
+    store: createStore({ run: caseRun() }),
+    targetWindow: createWindow(),
+  })
+  assert.equal(controller.commands.length, 1)
+  const command = controller.commands[0]
+  assert.equal(command.id, CASE_COMMAND_ID)
+  assert.equal(command.kind, 'dropdown')
+  assert.equal(command.tab, CASE_COMMAND_TAB)
+  assert.equal(command.group, CASE_COMMAND_GROUP)
+  assert.equal(command.order, CASE_COMMAND_ORDER)
+  assert.equal(command.size, 'small')
+  assert.equal(command.enabled(), true)
+})
+
+test('选项初始化选中 cases[0]；selected() 返回当前值', () => {
+  const { api } = createApi()
+  const controller = createCaseCommands({
+    api,
+    store: createStore({ run: caseRun() }),
+    targetWindow: createWindow(),
+  })
+  assert.equal(controller.selected(), undefined, '未读选项前不编造选中值')
+  assert.deepEqual(
+    controller.options().map((entry) => entry.value),
+    ['恒载', '风载', '基本组合'],
+  )
+  assert.equal(controller.selected(), '恒载')
+})
+
+test('select：派发 bio:struct-set-case，本地值立即更新并刷新功能区', () => {
+  const { api, refreshCount } = createApi()
+  const targetWindow = createWindow()
+  const controller = createCaseCommands({
+    api,
+    store: createStore({ run: caseRun() }),
+    targetWindow,
+  })
+  controller.options()
+
+  controller.select('风载')
+  assert.equal(controller.selected(), '风载')
+  assert.equal(targetWindow.dispatched.length, 1)
+  assert.equal(targetWindow.dispatched[0].type, CASE_SET_EVENT)
+  assert.deepEqual(targetWindow.dispatched[0].detail, { caseName: '风载' })
+  assert.equal(refreshCount(), 1, '按钮文字要立刻跟着改')
+
+  // 不在选项里的名字：忽略，不派发、不写坏当前值
+  controller.select('不存在')
+  controller.select('')
+  controller.select(3)
+  assert.equal(controller.selected(), '风载')
+  assert.equal(targetWindow.dispatched.length, 1)
+})
+
+test('收到 bio:struct-case-changed 时同步当前值；相同值不重复刷新（不回声）', () => {
+  const { api, refreshCount } = createApi()
+  const targetWindow = createWindow()
+  const controller = createCaseCommands({
+    api,
+    store: createStore({ run: caseRun() }),
+    targetWindow,
+  })
+  controller.options()
+
+  targetWindow.emit(CASE_CHANGED_EVENT, { caseName: '基本组合' })
+  assert.equal(controller.selected(), '基本组合')
+  assert.equal(refreshCount(), 1)
+
+  // 自己派发后视口确认同一个值：不重复刷新
+  targetWindow.emit(CASE_CHANGED_EVENT, { caseName: '基本组合' })
+  assert.equal(refreshCount(), 1)
+
+  // 畸形确认：忽略
+  targetWindow.emit(CASE_CHANGED_EVENT, { caseName: '' })
+  targetWindow.emit(CASE_CHANGED_EVENT, null)
+  targetWindow.emit(CASE_CHANGED_EVENT, { caseName: 5 })
+  assert.equal(controller.selected(), '基本组合')
+})
+
+test('过期 / 尚未求解：选项为空、禁用，tooltip 写原因', () => {
+  const { api } = createApi()
+
+  const expired = createCaseCommands({
+    api,
+    store: createStore({ run: caseRun(), stale: true }),
+    targetWindow: createWindow(),
+  })
+  assert.deepEqual(expired.options(), [])
+  assert.equal(expired.commands[0].enabled(), false)
+  assert.equal(expired.commands[0].disabledReason(), '结果已过期，请重新求解')
+  assert.equal(expired.selected(), undefined)
+
+  const unsolved = createCaseCommands({
+    api,
+    store: createStore({ run: undefined }),
+    targetWindow: createWindow(),
+  })
+  assert.deepEqual(unsolved.options(), [])
+  assert.equal(unsolved.commands[0].enabled(), false)
+  assert.equal(unsolved.commands[0].disabledReason(), '尚未求解')
+})
+
+test('结果存在但没有工况：禁用并说明"结果里没有工况或组合"', () => {
+  const { api } = createApi()
+  const emptyRun = { ...caseRun(), result: { cases: {} } }
+  const controller = createCaseCommands({
+    api,
+    store: createStore({ run: emptyRun }),
+    targetWindow: createWindow(),
+  })
+  assert.deepEqual(controller.options(), [])
+  assert.equal(controller.commands[0].enabled(), false)
+  assert.equal(controller.commands[0].disabledReason(), '结果里没有工况或组合')
+})
+
+test('选项换代：旧选中值仍在则保留；不在了回落到第一条', () => {
+  const { api } = createApi()
+  const store = createStore({ run: caseRun() })
+  const controller = createCaseCommands({ api, store, targetWindow: createWindow() })
+  controller.options()
+  controller.select('风载')
+
+  // 新结果仍含风载：保留用户选择
+  store.state.run = { ...caseRun(), inputHash: 'hash-new' }
+  controller.options()
+  assert.equal(controller.selected(), '风载')
+
+  // 新结果没有风载：回落到第一条，而不是留下一个不存在的名字
+  store.state.run = {
+    ...caseRun(),
+    result: { cases: { 恒载: {}, 基本组合: {} } },
+  }
+  controller.options()
+  assert.equal(controller.selected(), '恒载')
+})
+
+test('dispose：摘掉 bio:struct-case-changed 监听', () => {
+  const { api } = createApi()
+  const targetWindow = createWindow()
+  const controller = createCaseCommands({
+    api,
+    store: createStore({ run: caseRun() }),
+    targetWindow,
+  })
+  assert.equal(targetWindow.listenerCount(CASE_CHANGED_EVENT), 1)
+  controller.dispose()
+  assert.equal(targetWindow.listenerCount(CASE_CHANGED_EVENT), 0)
+
+  targetWindow.emit(CASE_CHANGED_EVENT, { caseName: '风载' })
+  assert.equal(controller.selected(), undefined)
+})
+
+test('没有 window 时命令仍可用（只切本地值，不派发）', () => {
+  const { api } = createApi()
+  const controller = createCaseCommands({
+    api,
+    store: createStore({ run: caseRun() }),
+    targetWindow: undefined,
+  })
+  controller.options()
+  controller.select('风载')
+  assert.equal(controller.selected(), '风载')
+  controller.dispose()
+})
+
+test('事件名与视口侧在同一套契约上（拼写错了切换不会生效）', () => {
+  assert.equal(CASE_SET_EVENT, 'bio:struct-set-case')
+  assert.equal(CASE_CHANGED_EVENT, 'bio:struct-case-changed')
+})
+
+test('store 的 run/stale 变化时主动刷新功能区（不依赖宿主事件顺序）', () => {
+  const { api, refreshCount } = createApi()
+  const listeners = []
+  const store = createStore({ run: undefined })
+  store.subscribe = (listener) => {
+    listeners.push(listener)
+    return () => {
+      const index = listeners.indexOf(listener)
+      if (index >= 0) listeners.splice(index, 1)
+    }
+  }
+  const controller = createCaseCommands({ api, store, targetWindow: createWindow() })
+
+  // 求解完成：store 换了 run，功能区的下拉应立刻拿到选项
+  store.state = { document: sampleDocument(), run: caseRun(), stale: false }
+  for (const listener of [...listeners]) listener(store.state)
+  assert.equal(refreshCount(), 1)
+  controller.options()
+  assert.equal(controller.selected(), '恒载')
+
+  // 同样的 run/stale 再通知一次：不重复刷新
+  for (const listener of [...listeners]) listener(store.state)
+  assert.equal(refreshCount(), 1)
+
+  // 文档被改：stale 变 true → 触发刷新，按钮随后禁用
+  store.state = { ...store.state, stale: true }
+  for (const listener of [...listeners]) listener(store.state)
+  assert.equal(refreshCount(), 2)
+  assert.equal(controller.commands[0].enabled(), false)
+
+  // dispose 后不再响应 store 变化
+  controller.dispose()
+  store.state = { ...store.state, stale: false }
+  for (const listener of [...listeners]) listener(store.state)
+  assert.equal(refreshCount(), 2)
+})

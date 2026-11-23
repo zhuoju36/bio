@@ -784,3 +784,24 @@ test('荷载表：点一条荷载行同时记下「这条荷载」与「它作�
   assert.match(row().className, /is-selected/)
   unmount()
 })
+
+test('结果表：极小残差按 0.000 显示（2.9e-11 N → 0.000 kN，不出现 e-14）', () => {
+  const base = sampleRunWithEndForces()
+  const reactions = new Array(12).fill(0)
+  reactions[0] = 2.9e-11
+  const displacements = new Array(12).fill(0)
+  displacements[0] = 2.9e-11
+  const cases = {
+    ...base.result.cases,
+    恒载: {
+      ...base.result.cases['恒载'],
+      displacements,
+      reactions,
+    },
+  }
+  const run = { ...base, result: { ...base.result, cases } }
+  const table = buildResultTable({ document: sampleDocument(), run, stale: false })
+  const row = rowOf(table, '恒载')
+  assert.equal(row[1], '0.000 mm')
+  assert.equal(row[5], '0.000 kN')
+})
