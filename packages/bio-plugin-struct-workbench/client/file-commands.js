@@ -738,7 +738,14 @@ export function downloadFile({
   ) {
     throw new Error('当前环境没有 document，无法触发下载。')
   }
-  if (urlApi === null || typeof urlApi !== 'object' || typeof urlApi.createObjectURL !== 'function') {
+  // `URL` 是**函数**（构造函数），不是对象：只判 `typeof === 'object'` 会把浏览器里
+  // 这个对象当成"不存在"，保存/导出全部报「当前环境没有 URL.createObjectURL」。
+  // 实测踩过（Playwright 点「文件→保存」直接失败），所以这里接受 object 或 function。
+  if (
+    urlApi === null ||
+    (typeof urlApi !== 'object' && typeof urlApi !== 'function') ||
+    typeof urlApi.createObjectURL !== 'function'
+  ) {
     throw new Error('当前环境没有 URL.createObjectURL，无法触发下载。')
   }
   if (typeof BlobCtor !== 'function') {

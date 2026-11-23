@@ -1108,14 +1108,42 @@ test('downloadFile：没有 document / URL / Blob 时抛出可操作错误', () 
   )
   assert.throws(
     () =>
+      // 传一个**真的没有** createObjectURL 的对象；不要用 `urlApi: undefined`
+      //（那会触发默认参数 globalThis.URL，在浏览器里是存在的）。
       downloadFile({
         fileName: 'x',
         text: '',
         documentRef: { createElement: () => ({}) },
-        urlApi: undefined,
+        urlApi: {},
       }),
     /createObjectURL/,
   )
+})
+
+test('downloadFile：URL 是函数（构造函数）时也必须被接受', () => {
+  // 浏览器里 `typeof URL === 'function'`。旧实现只认 `typeof === 'object'`，
+  // 于是保存/导出全部报「当前环境没有 URL.createObjectURL」——实测踩过。
+  const created = []
+  const documentRef = {
+    createElement: () => ({ style: {}, click() {}, remove() {} }),
+    body: { append() {}, removeChild() {} },
+  }
+  const classList = () => ({})
+  function FakeURL() {}
+  FakeURL.createObjectURL = (blob) => {
+    created.push(blob)
+    return 'blob:fake'
+  }
+  FakeURL.revokeObjectURL = () => {}
+  downloadFile({
+    fileName: 'x.json',
+    text: '{}',
+    documentRef,
+    urlApi: FakeURL,
+    BlobCtor: globalThis.Blob,
+    setTimeoutFn: () => {},
+  })
+  assert.equal(created.length, 1, '应当真的创建了一个 blob URL')
 })
 
 test('pickJsonFile：accept 过滤 .json，读出文本；取消返回 undefined', async () => {
