@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>bio UI 设计稿 · 01 主界面</title>
+<style>
+  :root{
+    --bg:#10151c; --panel:#161d26; --line:#26313d; --text:#d8e2ec; --muted:#7d8b9a;
+    --accent:#4cc2ff; --accent-dim:#1d4a63; --warn:#ffb454; --error:#ff6b6b; --ok:#5dd39e;
+    --row:#141b23; --row-alt:#121820; --sel:#17384a;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  .num{font-variant-numeric:tabular-nums}
+
+  /* ── 整体网格：顶栏 / 主体 / 表格 / AI / 状态 ── */
+  .app{height:100vh;display:grid;
+    grid-template-rows:44px 1fr 148px 38px 26px;
+    grid-template-columns:248px 1fr 312px;
+    grid-template-areas:
+      "top   top   top"
+      "left  canvas right"
+      "table table table"
+      "ai    ai    ai"
+      "status status status";
+    gap:1px;background:var(--line)}
+  .pane{background:var(--panel);min-width:0;min-height:0;overflow:hidden}
+
+  /* ── 顶栏 ── */
+  .top{grid-area:top;display:flex;align-items:center;gap:14px;padding:0 12px;background:var(--panel)}
+  .brand{font-weight:650;letter-spacing:.3px}
+  .brand i{color:var(--accent);font-style:normal}
+  .sub{color:var(--muted);font-size:12px}
+  .ws{display:flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid var(--line);
+      border-radius:6px;background:#121922;color:var(--text)}
+  .ws span.caret{color:var(--muted);font-size:10px}
+  .top .spacer{flex:1}
+  .cmd{padding:4px 9px;border-radius:6px;border:1px solid transparent;color:var(--muted);cursor:default}
+  .cmd:hover{border-color:var(--line);color:var(--text)}
+  .cmd.primary{background:var(--accent-dim);border-color:#2a6a8c;color:#dff3ff}
+  kbd{font:11px/1 ui-monospace,Menlo,Consolas,monospace;background:#1b242f;border:1px solid var(--line);
+      border-bottom-width:2px;border-radius:4px;padding:2px 4px;color:var(--muted)}
+
+  /* ── 左树 ── */
+  .left{grid-area:left;display:flex;flex-direction:column}
+  .pane-h{height:30px;display:flex;align-items:center;justify-content:space-between;
+    padding:0 10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px;letter-spacing:.4px}
+  .tree{overflow:auto;padding:6px 0}
+  .node{display:flex;align-items:center;gap:6px;height:24px;padding:0 10px;color:var(--text);cursor:default}
+  .node:hover{background:#1a2430}
+  .node.lv2{padding-left:26px;color:#c3cfdb}
+  .node.lv3{padding-left:44px;color:var(--muted);font-size:12.5px}
+  .node.act{background:var(--sel);box-shadow:inset 2px 0 0 var(--accent)}
+  .node .tw{width:12px;color:var(--muted);font-size:10px}
+  .node .badge{margin-left:auto;color:var(--muted);font-size:11px}
+  .node .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);margin-left:auto}
+
+  /* ── 画布 ── */
+  .canvas{grid-area:canvas;display:flex;flex-direction:column;background:#0d1218}
+  .vtool{height:38px;display:flex;align-items:center;gap:4px;padding:0 8px;
+    border-bottom:1px solid var(--line);background:var(--panel)}
+  .vtool .sep{width:1px;height:18px;background:var(--line);margin:0 4px}
+  .vtool .t{padding:3px 8px;border-radius:5px;color:var(--muted);cursor:default}
+  .vtool .t.on{background:#1b2836;color:var(--accent);box-shadow:inset 0 0 0 1px #23405a}
+  .view{flex:1;position:relative;overflow:hidden}
+  .view svg{position:absolute;inset:0;width:100%;height:100%}
+  .hud{position:absolute;left:10px;bottom:10px;color:var(--muted);font-size:11px;
+    background:#0d1218cc;border:1px solid var(--line);border-radius:6px;padding:4px 7px}
+  .hud b{color:var(--text);font-weight:500}
+  .axis{position:absolute;right:10px;bottom:10px;width:64px;height:64px;opacity:.85}
+
+  /* ── 右栏 ── */
+  .right{grid-area:right;display:flex;flex-direction:column;overflow:hidden}
+  .sect{border-bottom:1px solid var(--line)}
+  .sect-h{height:28px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;
+    color:var(--muted);font-size:11.5px;letter-spacing:.6px;text-transform:uppercase;cursor:default}
+  .sect-b{padding:8px 10px 10px;display:flex;flex-direction:column;gap:7px}
+  .kv{display:grid;grid-template-columns:64px 1fr;gap:6px;align-items:center}
+  .kv label{color:var(--muted);font-size:12px}
+  .kv .v{padding:2px 6px;border:1px solid var(--line);border-radius:5px;background:#121922;
+    display:flex;justify-content:space-between;gap:6px}
+  .kv .v em{color:var(--muted);font-style:normal;font-size:11px}
+  .more{margin-top:2px;padding:4px 8px;border:1px dashed #2c3a48;border-radius:5px;
+    color:var(--muted);font-size:12px;text-align:center;cursor:default}
+  .res{display:flex;flex-direction:column;gap:5px}
+  .res .row{display:flex;justify-content:space-between;gap:8px;font-size:12.5px}
+  .res .row span:first-child{color:var(--muted)}
+  .res .big{font-size:15px;color:var(--accent)}
+  .note{color:var(--muted);font-size:11.5px}
+
+  /* ── 底部表格 ── */
+  .table{grid-area:table;display:flex;flex-direction:column;overflow:hidden}
+  .tabs{height:30px;display:flex;align-items:flex-end;gap:2px;padding:0 8px;
+    border-bottom:1px solid var(--line);background:var(--panel)}
+  .tab{padding:5px 11px;border:1px solid transparent;border-bottom:none;border-radius:6px 6px 0 0;
+    color:var(--muted);font-size:12px;cursor:default}
+  .tab.on{background:var(--bg);border-color:var(--line);color:var(--text);margin-bottom:-1px}
+  .tb{flex:1;overflow:auto;background:var(--bg)}
+  table{border-collapse:collapse;width:100%;font-size:12.5px}
+  th,td{padding:5px 10px;border-bottom:1px solid #1b232d;text-align:left;white-space:nowrap}
+  th{position:sticky;top:0;background:#141b23;color:var(--muted);font-weight:500;font-size:11.5px;
+    letter-spacing:.3px}
+  tr:nth-child(even) td{background:var(--row-alt)}
+  tr.sel td{background:var(--sel)}
+  td .edit{color:var(--accent);text-decoration:underline dotted;text-underline-offset:2px}
+
+  /* ── AI 命令行 ── */
+  .ai{grid-area:ai;display:flex;align-items:center;gap:8px;padding:0 10px;background:#0f1620;
+    border-top:1px solid #1d4a63;box-shadow:0 -1px 0 #1d4a63}
+  .ai .star{color:var(--accent);font-size:15px}
+  .ai .ph{color:var(--muted)}
+  .ctx{display:flex;gap:5px;margin-left:auto;align-items:center}
+  .chip{padding:2px 7px;border:1px solid var(--line);border-radius:999px;background:#131c26;
+    color:#a9b8c6;font-size:11.5px}
+  .chip.acc{border-color:#2a6a8c;color:#bfe6ff}
+  .slash{color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:11px}
+
+  /* ── 状态栏 ── */
+  .status{grid-area:status;display:flex;align-items:center;gap:14px;padding:0 10px;
+    background:#0c1117;color:var(--muted);font-size:11.5px;border-top:1px solid var(--line)}
+  .status .warn{color:var(--warn)}
+  .status .ok{color:var(--ok)}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- 顶栏 -->
+  <div class="pane top">
+    <div><div class="brand">bio <i>·</i> Building-in-One</div><div class="sub">结构设计 · 门式刚架</div></div>
+    <div class="ws">门式刚架 <span class="caret">▾</span></div>
+    <div class="spacer"></div>
+    <div class="cmd">文件</div>
+    <div class="cmd">编辑</div>
+    <div class="cmd">视图</div>
+    <div class="cmd">荷载</div>
+    <div class="cmd">分析</div>
+    <div class="cmd">结果</div>
+    <div class="cmd">工具</div>
+    <div class="cmd primary">▶ 求解 <kbd>F5</kbd></div>
+  </div>
+
+  <!-- 左树 -->
+  <div class="pane left">
+    <div class="pane-h"><span>模型</span><span>⌕</span></div>
+    <div class="tree">
+      <div class="node"><span class="tw">▾</span> 结点 <span class="badge">6</span></div>
+      <div class="node lv2"><span class="tw"></span> #1 (0, 0, 0)</div>
+      <div class="node lv2"><span class="tw"></span> #2 (0, 0, 4)</div>
+      <div class="node lv2"><span class="tw"></span> #3 (3, 0, 4)</div>
+
+      <div class="node"><span class="tw">▾</span> 构件 <span class="badge">4</span></div>
+      <div class="node lv2 act"><span class="tw"></span> 柱 #1 <span class="badge">400×400</span></div>
+      <div class="node lv2"><span class="tw"></span> 柱 #5 <span class="badge">400×400</span></div>
+      <div class="node lv2"><span class="tw"></span> 梁 #2 <span class="badge">300×600</span></div>
+      <div class="node lv2"><span class="tw"></span> 梁 #3 <span class="badge">300×600</span></div>
+
+      <div class="node"><span class="tw">▸</span> 板 / 墙 <span class="badge">1</span></div>
+      <div class="node"><span class="tw">▾</span> 支座 <span class="badge">2</span></div>
+      <div class="node lv2"><span class="tw"></span> #1 固接（6 向）</div>
+      <div class="node lv2"><span class="tw"></span> #5 固接 + 弹簧 kz 2e5</div>
+
+      <div class="node"><span class="tw">▾</span> 约束</div>
+      <div class="node lv2"><span class="tw"></span> 刚性楼板（未定义）</div>
+
+      <div class="node"><span class="tw">▸</span> 预应力 / 索 <span class="badge">0</span></div>
+
+      <div class="node"><span class="tw">▾</span> 荷载</div>
+      <div class="node lv2"><span class="tw"></span> 样式：恒载 / 风载 / 温度</div>
+      <div class="node lv2"><span class="tw"></span> 工况：恒载 / 风载</div>
+      <div class="node lv2"><span class="tw"></span> 组合：1.2 恒 + 1.4 风</div>
+
+      <div class="node"><span class="tw">▸</span> 施工阶段 <span class="badge">3</span></div>
+    </div>
+  </div>
+
+  <!-- 画布 -->
+  <div class="pane canvas">
+    <div class="vtool">
+      <div class="t on">选择</div>
+      <div class="t">构件</div>
+      <div class="t">面</div>
+      <div class="t">荷载</div>
+      <div class="sep"></div>
+      <div class="t on">透视</div>
+      <div class="t">立面 X</div>
+      <div class="t">平面</div>
+      <div class="sep"></div>
+      <div class="t">显示 ▾</div>
+    </div>
+    <div class="view">
+      <svg viewBox="0 0 900 520" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <pattern id="grid" width="34" height="34" patternUnits="userSpaceOnUse">
+            <path d="M34 0H0V34" fill="none" stroke="#151d26" stroke-width="1"/>
+          </pattern>
+          <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#0d1218"/><stop offset="1" stop-color="#0b1015"/>
+          </linearGradient>
+        </defs>
+        <rect width="900" height="520" fill="url(#sky)"/>
+        <rect width="900" height="520" fill="url(#grid)"/>
+
+        <!-- 地面 -->
+        <line x1="60" y1="430" x2="840" y2="430" stroke="#1e2833" stroke-width="1.5"/>
+        <g stroke="#1a232c" stroke-width="1">
+          <path d="M90 430 l-12 16 M120 430 l-12 16 M150 430 l-12 16 M180 430 l-12 16
+                   M210 430 l-12 16 M240 430 l-12 16 M270 430 l-12 16 M300 430 l-12 16
+                   M330 430 l-12 16 M360 430 l-12 16 M390 430 l-12 16 M420 430 l-12 16
+                   M450 430 l-12 16 M480 430 l-12 16 M510 430 l-12 16 M540 430 l-12 16
+                   M570 430 l-12 16 M600 430 l-12 16 M630 430 l-12 16 M660 430 l-12 16
+                   M690 430 l-12 16 M720 430 l-12 16 M750 430 l-12 16 M780 430 l-12 16"/>
+        </g>
+
+        <!-- 刚架：柱 1-2, 梁 2-3-4, 柱 4-5（跨 6 m，高 4 m，梁分两段） -->
+        <g stroke="#8fa2b6" stroke-width="3.2" stroke-linecap="square" fill="none">
+          <line x1="230" y1="430" x2="230" y2="250"/>
+          <line x1="230" y1="250" x2="450" y2="250"/>
+          <line x1="450" y1="250" x2="670" y2="250"/>
+          <line x1="670" y1="250" x2="670" y2="430"/>
+        </g>
+        <!-- 选中构件高亮 -->
+        <line x1="230" y1="430" x2="230" y2="250" stroke="#4cc2ff" stroke-width="4.5"
+              stroke-linecap="square" filter="none"/>
+        <!-- 结点 -->
+        <g fill="#0d1218" stroke="#9db0c4" stroke-width="1.6">
+          <circle cx="230" cy="430" r="4.6"/><circle cx="230" cy="250" r="4.6"/>
+          <circle cx="450" cy="250" r="4.6"/><circle cx="670" cy="250" r="4.6"/>
+          <circle cx="670" cy="430" r="4.6"/>
+        </g>
+        <!-- 选中结点高亮的末端抓手 -->
+        <circle cx="230" cy="250" r="6.5" fill="none" stroke="#4cc2ff" stroke-width="1.6"/>
+        <!-- 支座（固接三角） -->
+        <g fill="#7d8b9a" stroke="#7d8b9a">
+          <path d="M212 430 h36 l-18 20 z"/><path d="M652 430 h36 l-18 20 z"/>
+        </g>
+        <!-- 弹簧 -->
+        <g stroke="#5dd39e" stroke-width="1.4" fill="none">
+          <path d="M670 436 l6 3 l-12 6 l12 6 l-12 6 l12 6 l-6 3"/>
+        </g>
+        <!-- 尺寸线 -->
+        <g stroke="#3a4b5c" stroke-width="1" fill="#7d8b9a" font-size="11">
+          <line x1="230" y1="474" x2="670" y2="474"/>
+          <path d="M230 470 v8 M670 470 v8"/>
+          <text x="450" y="490" text-anchor="middle" stroke="none">6 000</text>
+          <line x1="192" y1="430" x2="192" y2="250"/>
+          <path d="M188 430 h8 M188 250 h8"/>
+          <text x="182" y="344" text-anchor="middle" stroke="none" transform="rotate(-90 182 344)">4 000</text>
+        </g>
+        <!-- 荷载示意：梁上均布 -->
+        <g stroke="#ffb454" stroke-width="1.3">
+          <line x1="236" y1="232" x2="664" y2="232"/>
+          <path d="M256 232 v10 M296 232 v10 M336 232 v10 M376 232 v10 M416 232 v10
+                   M456 232 v10 M496 232 v10 M536 232 v10 M576 232 v10 M616 232 v10"/>
+          <text x="450" y="224" text-anchor="middle" fill="#ffb454" stroke="none"
+                font-size="11">q = 10 kN/m</text>
+        </g>
+      </svg>
+
+      <div class="hud">
+        选中 <b>柱 #1</b> · 400×400 · C30 · 长 <b class="num">4.000 m</b> ·
+        <span style="color:#5dd39e">派生 v27</span>
+      </div>
+      <svg class="axis" viewBox="0 0 64 64">
+        <g stroke-width="1.6">
+          <line x1="12" y1="52" x2="46" y2="52" stroke="#ff6b6b"/>
+          <line x1="12" y1="52" x2="12" y2="18" stroke="#5dd39e"/>
+          <line x1="12" y1="52" x2="32" y2="62" stroke="#4cc2ff"/>
+        </g>
+        <g fill="#7d8b9a" font-size="9">
+          <text x="48" y="55">X</text><text x="9" y="15">Z</text><text x="34" y="62">Y</text>
+        </g>
+      </svg>
+    </div>
+  </div>
+
+  <!-- 右栏 -->
+  <div class="pane right">
+    <div class="sect">
+      <div class="sect-h"><span>属性</span><span>柱 #1</span></div>
+      <div class="sect-b">
+        <div class="kv"><label>截面</label><div class="v">400×400 <em>▾</em></div></div>
+        <div class="kv"><label>材料</label><div class="v">C30 <em>▾</em></div></div>
+        <div class="kv"><label>β</label><div class="v num">0° <em>改</em></div></div>
+        <div class="kv"><label>释放</label><div class="v">两端固接 <em>▾</em></div></div>
+        <div class="kv"><label>偏心</label><div class="v num">0, 0, 0</div></div>
+        <div class="more">更多属性…（截面设计器 / 塑性铰 / 温度参数）</div>
+      </div>
+    </div>
+
+    <div class="sect">
+      <div class="sect-h"><span>分析</span><span>线性静力</span></div>
+      <div class="sect-b">
+        <div class="kv"><label>类型</label><div class="v">线性静力 <em>▾</em></div></div>
+        <div class="kv"><label>工况</label><div class="v">恒载 / 风载 <em>▾</em></div></div>
+        <div class="note">组合：1.2 恒 + 1.4 风（自动生成）</div>
+      </div>
+    </div>
+
+    <div class="sect" style="flex:1;overflow:auto">
+      <div class="sect-h"><span>结果</span><span style="color:#5dd39e">已求解 · 70 ms</span></div>
+      <div class="sect-b">
+        <div class="res">
+          <div class="row"><span>最大位移</span><span class="num big">4.111e-4 m</span></div>
+          <div class="row"><span></span><span class="note">结点 3 · Z 向</span></div>
+          <div class="row"><span>最大弯矩</span><span class="num">48.19 kN·m</span></div>
+          <div class="row"><span></span><span class="note">梁 #2 · 跨中</span></div>
+          <div class="row"><span>最大剪力</span><span class="num">17.90 kN</span></div>
+          <div class="row"><span>支座反力</span><span class="num">−30.00 / −30.00 kN</span></div>
+          <div class="row"><span>弹簧反力</span><span class="num">−82.22 N</span></div>
+          <div class="row"><span>总质量</span><span class="num">5 900 kg</span></div>
+        </div>
+        <div class="note" style="margin-top:6px">
+          inputHash 0ee938ff · 派生 v27 · solver femrs 0.4
+        </div>
+        <div class="more">影响线 / 移动荷载包络…</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 底部表格 -->
+  <div class="pane table">
+    <div class="tabs">
+      <div class="tab on">构件表</div>
+      <div class="tab">结点表</div>
+      <div class="tab">荷载表</div>
+      <div class="tab">校验问题 <span style="color:#ffb454">2</span></div>
+      <div class="tab">消息</div>
+    </div>
+    <div class="tb">
+      <table>
+        <thead><tr>
+          <th>#</th><th>类型</th><th>截面</th><th>材料</th><th>β</th><th>L / m</th>
+          <th>N / kN</th><th>V_y / kN</th><th>M_z / kN·m</th><th>状态</th>
+        </tr></thead>
+        <tbody>
+          <tr class="sel"><td>1</td><td>柱</td><td><span class="edit">400×400</span></td><td>C30</td>
+            <td class="num">0°</td><td class="num">4.000</td><td class="num">−90.00</td>
+            <td class="num">17.90</td><td class="num">48.19</td><td style="color:#5dd39e">OK</td></tr>
+          <tr><td>2</td><td>梁</td><td>300×600</td><td>C30</td><td class="num">0°</td>
+            <td class="num">3.000</td><td class="num">−12.40</td><td class="num">15.00</td>
+            <td class="num">33.75</td><td style="color:#5dd39e">OK</td></tr>
+          <tr><td>3</td><td>梁</td><td>300×600</td><td>C30</td><td class="num">0°</td>
+            <td class="num">3.000</td><td class="num">−12.40</td><td class="num">15.00</td>
+            <td class="num">33.75</td><td style="color:#5dd39e">OK</td></tr>
+          <tr><td>4</td><td>柱</td><td>400×400</td><td>C30</td><td class="num">0°</td>
+            <td class="num">4.000</td><td class="num">−90.00</td><td class="num">−17.90</td>
+            <td class="num">−48.19</td><td style="color:#5dd39e">OK</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- AI 命令行 -->
+  <div class="pane ai">
+    <span class="star">✦</span>
+    <span class="ph">用自然语言操作…　试试「把选中的柱改成 C40」「求解并给我最大位移」</span>
+    <div class="ctx">
+      <span class="chip">门式刚架</span>
+      <span class="chip acc">选中 1 构件</span>
+      <span class="chip num">m·kN</span>
+      <span class="chip">派生 v27</span>
+      <span class="slash">/</span>
+    </div>
+  </div>
+
+  <!-- 状态栏 -->
+  <div class="pane status">
+    <span>就绪</span>
+    <span>6 结点 · 4 构件</span>
+    <span>派生 v27</span>
+    <span>求解 70 ms</span>
+    <span class="warn">⚠ 2 个提示</span>
+    <span style="margin-left:auto">单位 m · kN</span>
+    <span>femrs 0.4</span>
+  </div>
+</div>
+</body>
+</html>

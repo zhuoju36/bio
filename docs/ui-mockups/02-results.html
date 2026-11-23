@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>bio UI 设计稿 · 02 结果模式</title>
+<style>
+  :root{
+    --bg:#10151c; --panel:#161d26; --line:#26313d; --text:#d8e2ec; --muted:#7d8b9a;
+    --accent:#4cc2ff; --accent-dim:#1d4a63; --warn:#ffb454; --error:#ff6b6b; --ok:#5dd39e; --sel:#17384a;
+  }
+  *{box-sizing:border-box} html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .num{font-variant-numeric:tabular-nums}
+  .app{height:100vh;display:grid;grid-template-rows:44px 1fr 150px 38px 26px;
+    grid-template-columns:248px 1fr 312px;
+    grid-template-areas:"top top top" "left canvas right" "table table table" "ai ai ai" "status status status";
+    gap:1px;background:var(--line)}
+  .pane{background:var(--panel);min-width:0;min-height:0;overflow:hidden}
+  .top{grid-area:top;display:flex;align-items:center;gap:12px;padding:0 12px}
+  .brand{font-weight:650}.brand i{color:var(--accent);font-style:normal}
+  .sub{color:var(--muted);font-size:12px}
+  .spacer{flex:1}
+  .cmd{padding:4px 9px;border-radius:6px;color:var(--muted);cursor:default}
+  .cmd.primary{background:var(--accent-dim);border:1px solid #2a6a8c;color:#dff3ff}
+  .cmd.rs{background:#17384a;border:1px solid #2a6a8c;color:#bfe6ff;font-weight:600}
+  kbd{font:11px/1 ui-monospace,Menlo,Consolas,monospace;background:#1b242f;border:1px solid var(--line);
+    border-bottom-width:2px;border-radius:4px;padding:2px 4px;color:var(--muted)}
+
+  .left{grid-area:left;display:flex;flex-direction:column}
+  .pane-h{height:30px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;
+    border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
+  .tree{overflow:auto;padding:6px 0}
+  .node{display:flex;align-items:center;gap:6px;height:24px;padding:0 10px;cursor:default}
+  .node.lv2{padding-left:26px;color:#c3cfdb}.node.lv3{padding-left:44px;color:var(--muted);font-size:12.5px}
+  .node.act{background:var(--sel);box-shadow:inset 2px 0 0 var(--accent)}
+  .node .tw{width:12px;color:var(--muted);font-size:10px}
+  .node .badge{margin-left:auto;color:var(--muted);font-size:11px}
+
+  .canvas{grid-area:canvas;display:flex;flex-direction:column;background:#0d1218}
+  .vtool{height:38px;display:flex;align-items:center;gap:4px;padding:0 8px;
+    border-bottom:1px solid var(--line);background:var(--panel)}
+  .vtool .t{padding:3px 8px;border-radius:5px;color:var(--muted);cursor:default}
+  .vtool .t.on{background:#1b2836;color:var(--accent);box-shadow:inset 0 0 0 1px #23405a}
+  .vtool .sep{width:1px;height:18px;background:var(--line);margin:0 4px}
+  .view{flex:1;position:relative;overflow:hidden}
+  .view svg{position:absolute;inset:0;width:100%;height:100%}
+
+  /* 结果图例（右下方，色标） */
+  .legend{position:absolute;right:12px;top:12px;width:186px;background:#0d1218e6;
+    border:1px solid var(--line);border-radius:8px;padding:9px 10px}
+  .legend h4{margin:0 0 7px;font-size:11.5px;color:var(--muted);font-weight:500;letter-spacing:.5px}
+  .bar{height:10px;border-radius:3px;
+    background:linear-gradient(90deg,#2f6fd0,#39b0c8,#5dd39e,#ffd166,#ff8a5c,#ff5252)}
+  .scale{display:flex;justify-content:space-between;color:var(--muted);font-size:10.5px;margin-top:3px}
+  .legend .row{display:flex;justify-content:space-between;font-size:11.5px;margin-top:6px}
+  .legend .row span:first-child{color:var(--muted)}
+  .hud{position:absolute;left:10px;bottom:10px;color:var(--muted);font-size:11px;
+    background:#0d1218cc;border:1px solid var(--line);border-radius:6px;padding:4px 7px}
+  .hud b{color:var(--accent);font-weight:600}
+
+  .right{grid-area:right;display:flex;flex-direction:column;overflow:hidden}
+  .sect{border-bottom:1px solid var(--line)}
+  .sect-h{height:28px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;
+    color:var(--muted);font-size:11.5px;letter-spacing:.6px;text-transform:uppercase}
+  .sect-b{padding:8px 10px 10px;display:flex;flex-direction:column;gap:6px}
+  .row{display:flex;justify-content:space-between;gap:8px;font-size:12.5px}
+  .row span:first-child{color:var(--muted)}
+  .big{font-size:15px;color:var(--accent)}
+  .note{color:var(--muted);font-size:11.5px}
+  .more{margin-top:4px;padding:4px 8px;border:1px dashed #2c3a48;border-radius:5px;color:var(--muted);
+    font-size:12px;text-align:center}
+
+  .table{grid-area:table;display:flex;flex-direction:column;overflow:hidden}
+  .tabs{height:30px;display:flex;align-items:flex-end;gap:2px;padding:0 8px;border-bottom:1px solid var(--line)}
+  .tab{padding:5px 11px;border:1px solid transparent;border-bottom:none;border-radius:6px 6px 0 0;
+    color:var(--muted);font-size:12px}
+  .tab.on{background:var(--bg);border-color:var(--line);color:var(--text);margin-bottom:-1px}
+  .tb{flex:1;overflow:auto;background:var(--bg)}
+  table{border-collapse:collapse;width:100%;font-size:12.5px}
+  th,td{padding:5px 10px;border-bottom:1px solid #1b232d;text-align:left;white-space:nowrap}
+  th{position:sticky;top:0;background:#141b23;color:var(--muted);font-weight:500;font-size:11.5px}
+  tr:nth-child(even) td{background:#121820}
+  tr.max td{background:#1d2a20}
+  tr.min td{background:#2a1d1d}
+
+  .ai{grid-area:ai;display:flex;align-items:center;gap:8px;padding:0 10px;background:#0f1620;
+    border-top:1px solid #1d4a63}
+  .ai .star{color:var(--accent);font-size:15px}
+  .ai .ph{color:var(--muted)}
+  .ctx{display:flex;gap:5px;margin-left:auto}
+  .chip{padding:2px 7px;border:1px solid var(--line);border-radius:999px;background:#131c26;
+    color:#a9b8c6;font-size:11.5px}
+  .chip.acc{border-color:#2a6a8c;color:#bfe6ff}
+
+  .status{grid-area:status;display:flex;align-items:center;gap:14px;padding:0 10px;
+    background:#0c1117;color:var(--muted);font-size:11.5px;border-top:1px solid var(--line)}
+  .status .ok{color:var(--ok)}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="pane top">
+    <div><div class="brand">bio <i>·</i> Building-in-One</div><div class="sub">结构设计 · 门式刚架</div></div>
+    <div class="spacer"></div>
+    <div class="cmd">文件</div><div class="cmd">编辑</div><div class="cmd">视图</div>
+    <div class="cmd">荷载</div><div class="cmd">分析</div>
+    <div class="cmd rs">结果模式 <kbd>R</kbd></div>
+    <div class="cmd primary">▶ 重算 <kbd>F5</kbd></div>
+  </div>
+
+  <div class="pane left">
+    <div class="pane-h"><span>结果导航</span><span>⌕</span></div>
+    <div class="tree">
+      <div class="node"><span class="tw">▾</span> 位移</div>
+      <div class="node lv2"><span class="tw"></span> 合位移</div>
+      <div class="node lv2 act"><span class="tw"></span> Z 向挠度</div>
+      <div class="node lv2"><span class="tw"></span> 层间位移角</div>
+
+      <div class="node"><span class="tw">▾</span> 内力</div>
+      <div class="node lv2"><span class="tw"></span> 弯矩 M</div>
+      <div class="node lv2"><span class="tw"></span> 剪力 V</div>
+      <div class="node lv2"><span class="tw"></span> 轴力 N</div>
+      <div class="node lv2"><span class="tw"></span> 扭矩 T</div>
+
+      <div class="node"><span class="tw">▾</span> 支座</div>
+      <div class="node lv2"><span class="tw"></span> 反力</div>
+      <div class="node lv2"><span class="tw"></span> 弹簧反力</div>
+
+      <div class="node"><span class="tw">▾</span> 其他</div>
+      <div class="node lv2"><span class="tw"></span> 影响线 / 包络</div>
+      <div class="node lv2"><span class="tw"></span> 施工阶段</div>
+    </div>
+  </div>
+
+  <div class="pane canvas">
+    <div class="vtool">
+      <div class="t on">Z 向挠度</div>
+      <div class="t">弯矩 M</div>
+      <div class="t">剪力 V</div>
+      <div class="sep"></div>
+      <div class="t on">变形放大 ×50</div>
+      <div class="t">原始构形</div>
+      <div class="sep"></div>
+      <div class="t">工况：基本组合 ▾</div>
+    </div>
+    <div class="view">
+      <svg viewBox="0 0 900 520" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <pattern id="g2" width="34" height="34" patternUnits="userSpaceOnUse">
+            <path d="M34 0H0V34" fill="none" stroke="#151d26"/>
+          </pattern>
+        </defs>
+        <rect width="900" height="520" fill="#0b1015"/>
+        <rect width="900" height="520" fill="url(#g2)"/>
+        <line x1="60" y1="430" x2="840" y2="430" stroke="#1e2833"/>
+
+        <!-- 原始构形（虚影） -->
+        <g stroke="#2c3a48" stroke-width="2" fill="none" stroke-dasharray="5 4">
+          <line x1="230" y1="430" x2="230" y2="250"/>
+          <line x1="230" y1="250" x2="450" y2="250"/>
+          <line x1="450" y1="250" x2="670" y2="250"/>
+          <line x1="670" y1="250" x2="670" y2="430"/>
+        </g>
+
+        <!-- 变形构形（挠曲，放大 50×） -->
+        <g fill="none" stroke-linecap="round">
+          <path d="M230 430 L236 250" stroke="#4cc2ff" stroke-width="3.2"/>
+          <path d="M236 250 Q343 268 450 268" stroke="#4cc2ff" stroke-width="3.2"/>
+          <path d="M450 268 Q557 268 664 250" stroke="#4cc2ff" stroke-width="3.2"/>
+          <path d="M664 250 L670 430" stroke="#4cc2ff" stroke-width="3.2"/>
+        </g>
+
+        <!-- 弯矩示意（梁上两条曲线，上下缘） -->
+        <g fill="none" stroke-width="1.6" opacity=".85">
+          <path d="M236 250 Q343 226 450 226 Q557 226 664 250" stroke="#ffd166"/>
+          <path d="M236 250 Q343 292 450 292 Q557 292 664 250" stroke="#ff8a5c"/>
+        </g>
+
+        <!-- 极值标注 -->
+        <g font-size="11">
+          <circle cx="450" cy="268" r="4" fill="#0b1015" stroke="#4cc2ff" stroke-width="1.6"/>
+          <text x="458" y="284" fill="#4cc2ff">δ = 4.111e-4 m（×50）</text>
+          <circle cx="450" cy="226" r="3.4" fill="#0b1015" stroke="#ffd166" stroke-width="1.4"/>
+          <text x="458" y="220" fill="#ffd166">M⁻ = −33.75 kN·m</text>
+          <circle cx="236" cy="250" r="3.4" fill="#0b1015" stroke="#ff8a5c" stroke-width="1.4"/>
+          <text x="150" y="242" fill="#ff8a5c">M⁺ = +48.19 kN·m</text>
+        </g>
+
+        <!-- 支座 -->
+        <g fill="#7d8b9a"><path d="M212 430 h36 l-18 20 z"/><path d="M652 430 h36 l-18 20 z"/></g>
+
+        <!-- 尺寸与轴 -->
+        <g stroke="#3a4b5c" fill="#7d8b9a" font-size="11">
+          <line x1="230" y1="474" x2="670" y2="474"/><path d="M230 470 v8 M670 470 v8"/>
+          <text x="450" y="490" text-anchor="middle" stroke="none">6 000</text>
+        </g>
+      </svg>
+
+      <div class="legend">
+        <h4>Z 向挠度 · mm</h4>
+        <div class="bar"></div>
+        <div class="scale"><span>0.000</span><span>0.205</span><span>0.411</span></div>
+        <div class="row"><span>最大值</span><span class="num" style="color:var(--accent)">0.411 mm</span></div>
+        <div class="row"><span>位置</span><span class="num">结点 3</span></div>
+        <div class="row"><span>工况</span><span class="num">基本组合</span></div>
+      </div>
+
+      <div class="hud">
+        结果模式 · 工况 <b>基本组合</b> · 变形放大 <b>×50</b> ·
+        <span style="color:#5dd39e">inputHash 0ee938ff</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="pane right">
+    <div class="sect">
+      <div class="sect-h"><span>当前显示</span><span>Z 向挠度</span></div>
+      <div class="sect-b">
+        <div class="row"><span>变形放大</span><span class="num">×50</span></div>
+        <div class="row"><span>叠加原构形</span><span class="num">是</span></div>
+        <div class="row"><span>色标</span><span class="num">6 段</span></div>
+      </div>
+    </div>
+    <div class="sect" style="flex:1;overflow:auto">
+      <div class="sect-h"><span>极值</span><span style="color:#5dd39e">已收敛</span></div>
+      <div class="sect-b">
+        <div class="row"><span>最大位移</span><span class="num big">4.111e-4 m</span></div>
+        <div class="row"><span>最大弯矩</span><span class="num">48.19 kN·m</span></div>
+        <div class="row"><span>最大剪力</span><span class="num">17.90 kN</span></div>
+        <div class="row"><span>最大轴力</span><span class="num">−90.00 kN</span></div>
+        <div class="row"><span>弯矩包络</span><span class="num">±48.19 kN·m</span></div>
+        <div class="more">导出计算书用表格…</div>
+        <div class="note" style="margin-top:6px">
+          数值来自 status 面板可核对的同一次求解（inputHash 0ee938ff）。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="pane table">
+    <div class="tabs">
+      <div class="tab on">结果表</div>
+      <div class="tab">构件表</div>
+      <div class="tab">校验问题 <span style="color:#ffb454">2</span></div>
+      <div class="tab">消息</div>
+    </div>
+    <div class="tb">
+      <table>
+        <thead><tr>
+          <th>工况</th><th>最大位移 / mm</th><th>位置</th><th>最大弯矩 / kN·m</th>
+          <th>位置</th><th>支座反力 / kN</th><th>备注</th>
+        </tr></thead>
+        <tbody>
+          <tr><td>恒载</td><td class="num">0.312</td><td>结点 3</td><td class="num">33.75</td>
+            <td>梁 #2 跨中</td><td class="num">−30.00</td><td></td></tr>
+          <tr><td>风载</td><td class="num">0.099</td><td>结点 3</td><td class="num">−14.44</td>
+            <td>柱 #1 顶</td><td class="num">−9.80</td><td></td></tr>
+          <tr class="max"><td>基本组合</td><td class="num">0.411</td><td>结点 3</td>
+            <td class="num">48.19</td><td>梁 #2 跨中</td><td class="num">−51.72</td>
+            <td style="color:var(--accent)">当前显示</td></tr>
+          <tr><td>标准组合</td><td class="num">0.371</td><td>结点 3</td>
+            <td class="num">43.10</td><td>梁 #2 跨中</td><td class="num">−44.60</td><td></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="pane ai">
+    <span class="star">✦</span>
+    <span class="ph">用自然语言操作…　试试「这个组合的挠度超限了吗」</span>
+    <div class="ctx">
+      <span class="chip">门式刚架</span><span class="chip acc">结果模式</span>
+      <span class="chip num">基本组合</span><span class="chip">m·kN</span>
+    </div>
+  </div>
+
+  <div class="pane status">
+    <span>结果模式</span><span>6 结点 · 4 构件</span><span>派生 v27</span>
+    <span>求解 70 ms</span><span class="ok">✓ 已收敛</span>
+    <span style="margin-left:auto">单位 m · kN</span><span>femrs 0.4</span>
+  </div>
+</div>
+</body>
+</html>
