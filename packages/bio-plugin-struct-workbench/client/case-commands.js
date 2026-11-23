@@ -224,18 +224,43 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
 
   const listenerTarget =
     targetWindow === undefined ? globalThis.window : targetWindow
-  let dispose = () => {}
+  let disposeWindow = () => {}
   if (
     listenerTarget !== null &&
     listenerTarget !== undefined &&
     typeof listenerTarget.addEventListener === 'function'
   ) {
     listenerTarget.addEventListener(CASE_CHANGED_EVENT, onCaseChanged)
-    dispose = () => {
+    disposeWindow = () => {
       if (typeof listenerTarget.removeEventListener === 'function') {
         listenerTarget.removeEventListener(CASE_CHANGED_EVENT, onCaseChanged)
       }
     }
+  }
+
+  /**
+   * 快照里的 `run` / `stale` 一变就重算按钮。
+   *
+   * 不能只依赖宿主在 `struct/result-changed` 时调 `ribbon.refresh()`：事件
+   * 监听器的执行顺序不保证"先刷新 store 再刷新功能区"，否则下拉可能短暂
+   * 显示旧工况列表。这里在 store 自己通知后补一次（同值不重刷，避免每帧刷新）。
+   */
+  let disposeStore = () => {}
+  if (typeof store.subscribe === 'function') {
+    let lastRun = stateOf().run
+    let lastStale = stateOf().stale
+    const off = store.subscribe((state) => {
+      if (state.run === lastRun && state.stale === lastStale) return
+      lastRun = state.run
+      lastStale = state.stale
+      refreshRibbon()
+    })
+    if (typeof off === 'function') disposeStore = off
+  }
+
+  const dispose = () => {
+    disposeWindow()
+    disposeStore()
   }
 
   const command = {

@@ -324,3 +324,40 @@ test('事件名与视口侧在同一套契约上（拼写错了切换不会生�
   assert.equal(CASE_SET_EVENT, 'bio:struct-set-case')
   assert.equal(CASE_CHANGED_EVENT, 'bio:struct-case-changed')
 })
+
+test('store 的 run/stale 变化时主动刷新功能区（不依赖宿主事件顺序）', () => {
+  const { api, refreshCount } = createApi()
+  const listeners = []
+  const store = createStore({ run: undefined })
+  store.subscribe = (listener) => {
+    listeners.push(listener)
+    return () => {
+      const index = listeners.indexOf(listener)
+      if (index >= 0) listeners.splice(index, 1)
+    }
+  }
+  const controller = createCaseCommands({ api, store, targetWindow: createWindow() })
+
+  // 求解完成：store 换了 run，功能区的下拉应立刻拿到选项
+  store.state = { document: sampleDocument(), run: caseRun(), stale: false }
+  for (const listener of [...listeners]) listener(store.state)
+  assert.equal(refreshCount(), 1)
+  controller.options()
+  assert.equal(controller.selected(), '恒载')
+
+  // 同样的 run/stale 再通知一次：不重复刷新
+  for (const listener of [...listeners]) listener(store.state)
+  assert.equal(refreshCount(), 1)
+
+  // 文档被改：stale 变 true → 触发刷新，按钮随后禁用
+  store.state = { ...store.state, stale: true }
+  for (const listener of [...listeners]) listener(store.state)
+  assert.equal(refreshCount(), 2)
+  assert.equal(controller.commands[0].enabled(), false)
+
+  // dispose 后不再响应 store 变化
+  controller.dispose()
+  store.state = { ...store.state, stale: false }
+  for (const listener of [...listeners]) listener(store.state)
+  assert.equal(refreshCount(), 2)
+})
