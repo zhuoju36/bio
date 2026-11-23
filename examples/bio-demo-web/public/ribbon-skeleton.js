@@ -238,15 +238,6 @@ export const RIBBON_SKELETON_COMMANDS = [
     planned: '按《荷载规范》自动生成荷载组合（A4 阶段）',
   },
   {
-    id: 'struct.load.apply',
-    title: '施加荷载',
-    tab: 'load',
-    group: '施加',
-    order: 20,
-    icon: ICONS.load,
-    planned: '在构件/板/结点上施加分布或集中荷载（A4 阶段）',
-  },
-  {
     id: 'struct.load.remove',
     title: '删除荷载',
     tab: 'load',
