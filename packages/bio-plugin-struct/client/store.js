@@ -16,6 +16,7 @@
  */
 import { isContourMode } from './deformation-contour.js'
 import { RESULT_VIEWS } from './loads.js'
+import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
 import { createDefaultDisplayPersistence } from './persist.js'
 
 const listeners = new Set()
@@ -56,8 +57,24 @@ export const store = {
   showGrid: storedDisplay.showGrid,
   /** 自重箭头（体积力）开关；默认关，避免画面一上来全是箭头。 */
   showGravity: storedDisplay.showGravity,
-  /** 结果视图：变形 / 弯矩 My·Mz / 剪力 Vy·Vz / 轴力 / 扭矩 / 应力云图。 */
+  /** 结果视图：变形 / 弯矩 My·Mz / 剪力 Vy·Vz / 轴力 / 扭矩 / 应力云图 / 振型。 */
   resultView: 'deformation',
+  /**
+   * 模态分析结果（`/api/solve` 或 `/api/struct/state` 的 `modal`，已由
+   * `normalizeModal` 收敛）。`null` = 当前结果没有模态数据。
+   *
+   * 为什么不直接从 `solution.modal` 读：同一份显示状态有两个来源
+   * （求解响应 / 工作台快照），两者到达顺序不确定；收敛到 store 一个字段，
+   * 视口与下拉只认这一份，避免"按钮说没有、画布却在画"。
+   */
+  modal: null,
+  /** 屈曲分析结果（`buckling`，已收敛）；当前只有因子，没有模态向量。 */
+  buckling: null,
+  /**
+   * 当前振型阶次（1 起）。默认第 1 阶；模态数据换代后越界会**回退到第 1 阶**
+   * （见 `setModeOrder`），不夹到最后一阶——跳到一个用户没选过的阶次更难理解。
+   */
+  modeOrder: 1,
   /**
    * 变形着色模式：`'magnitude'`（合位移 |u|，默认）/ `'ux'` / `'uy'` / `'uz'`。
    *
@@ -127,6 +144,9 @@ export const store = {
     this.documentToken += 1
     this.selection = null
     this.solution = null
+    this.modal = null
+    this.buckling = null
+    this.modeOrder = 1
     this.geometry = null
     this.inactiveMemberIds = []
     this.setStatus('正在加载模型…')
@@ -162,6 +182,10 @@ export const store = {
       throw new Error(payload.error ?? '求解失败')
     }
     this.solution = await response.json()
+    // 每次求解都**整份替换**模态数据：新结果没有 modal 时必须清空，
+    // 否则线性静力结果会沿用上一次模态分析的振型（画出一份不存在的图）。
+    this.setModal(this.solution.modal)
+    this.setBuckling(this.solution.buckling)
     const names = this.solution.cases.map((c) => c.name)
     if (!this.caseName || !names.includes(this.caseName)) {
       this.caseName = names[0] ?? null
@@ -209,6 +233,15 @@ export const store = {
                 ? snapshot.documentError
                 : '结构工作台尚未打开文档')
             : null
+        // `/api/struct/state` 也可能带模态数据。只在它**真的给了**对象时采用：
+        // 快照的本职是文档，`modal: null` 不代表"新的求解结果是静力的"，把它
+        // 当成清空信号会误删刚到达的求解模态数据（求解响应与快照是两条通道）。
+        if (snapshot !== null && typeof snapshot === 'object' && isRecord(snapshot.modal)) {
+          this.setModal(snapshot.modal)
+        }
+        if (snapshot !== null && typeof snapshot === 'object' && isRecord(snapshot.buckling)) {
+          this.setBuckling(snapshot.buckling)
+        }
       }
     } catch (error) {
       if (token !== this.documentToken || workspaceId !== this.workspaceId) return
@@ -331,6 +364,49 @@ export const store = {
   },
 
   /**
+   * 落地模态数据（`/api/solve` / `/api/struct/state` 的 `modal`）。
+   *
+   * 畸形输入收敛成 `null`（= 没有模态数据），而不是把坏对象留在 store 里让
+   * 视口逐字段猜。阶次在数据换代后可能越界：这里同步回退到第 1 阶，但**不
+   * emit**——调用方（solve / 快照刷新）随后本来就会 emit 一次，避免同一份
+   * 数据触发两轮重建。
+   *
+   * @param {unknown} modal
+   */
+  setModal(modal) {
+    this.modal = normalizeModal(modal)
+    const count = modeCount(this.modal)
+    if (count > 0 && this.modeOrder > count) this.modeOrder = 1
+  },
+
+  /**
+   * 落地屈曲数据（当前只有因子，没有模态向量）。
+   *
+   * @param {unknown} buckling
+   */
+  setBuckling(buckling) {
+    this.buckling = normalizeBuckling(buckling)
+  },
+
+  /**
+   * 切换振型阶次。**非法值直接忽略**，同一值重复设置不 emit（与显示模式
+   * 同一取舍：下拉与脚本可能都调它，重复重建振型图没有意义）。
+   *
+   * 越界（`modeOrder > 阶次数`）回退到第 1 阶：模态结果换了一份、阶次变少时，
+   * 用户需要看到一个**确定存在**的振型，而不是空画布。
+   *
+   * @param {number} order 1 起的整数
+   */
+  setModeOrder(order) {
+    if (!Number.isInteger(order) || order < 1) return
+    const count = modeCount(this.modal)
+    const next = count > 0 && order > count ? 1 : order
+    if (this.modeOrder === next) return
+    this.modeOrder = next
+    this.emit()
+  },
+
+  /**
    * 切换变形着色模式（合位移 / Ux / Uy / Uz）。
    *
    * 非法值直接忽略（不写坏状态、不让视口去猜）；同一值重复设置不 emit——
@@ -442,6 +518,9 @@ function isRecord(value) {
 export function applySolutionPayload(payload) {
   if (!isRecord(payload) || !Array.isArray(payload.cases)) return false
   store.solution = payload
+  // 与 `store.solve()` 同口径：整份替换模态数据，新结果没有 modal 就清空。
+  store.setModal(payload.modal)
+  store.setBuckling(payload.buckling)
   const names = payload.cases
     .map((item) => (isRecord(item) && typeof item.name === 'string' ? item.name : undefined))
     .filter((name) => name !== undefined)

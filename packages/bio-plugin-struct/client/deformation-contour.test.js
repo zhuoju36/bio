@@ -13,12 +13,14 @@ import {
   colorScale,
 } from './geometry.js'
 import {
+  COMPONENT_CONTOUR_MODE,
   DEGENERATE_COLOR,
   DIVERGING_STOPS,
   contourColor,
   contourRange,
   formatContourLegend,
   formatContourValue,
+  formatNormalizedValue,
   gradientVertexColors,
   isContourMode,
   nodalComponent,
@@ -325,4 +327,57 @@ test('formatContourLegend：分量模式标题带 Ux、三档刻度、右侧 ±r
 test('formatContourLegend：未传 mode 时回退到 range.mode（由 contourRange 带上）', () => {
   const legend = formatContourLegend(contourRange([-0.001, 0.001], { mode: 'uz' }))
   assert.match(legend.title, /Uz/)
+})
+
+/* ───────────────────── 振型主方向分量（component） ───────────────────── */
+
+test('contourRange：component 与分量模式一样是**对称**范围，0 在中点', () => {
+  const range = contourRange([-4, 2, 0], { mode: COMPONENT_CONTOUR_MODE })
+  assert.equal(range.symmetric, true)
+  assert.equal(range.min, -4)
+  assert.equal(range.max, 4)
+  assert.equal(range.mode, 'component')
+  // 显式 min/max 被忽略：对称范围是"0 在色标中点"的保证。
+  const locked = contourRange([-4, 2], { mode: COMPONENT_CONTOUR_MODE, min: 0, max: 1 })
+  assert.equal(locked.min, -4)
+  assert.equal(locked.max, 4)
+})
+
+test('contourColor：component 负端蓝、0 中性、正端红（与 Ux 同一套发散色阶）', () => {
+  const range = contourRange([-4, 2, 0], { mode: COMPONENT_CONTOUR_MODE })
+  const negative = contourColor(-4, range)
+  const zero = contourColor(0, range)
+  const positive = contourColor(4, range)
+  closeVec(negative, DIVERGING_STOPS[0], 1e-7)
+  closeVec(zero, DIVERGING_STOPS[1], 1e-7)
+  closeVec(positive, DIVERGING_STOPS[2], 1e-7)
+  // 正负要能看出来：端点颜色不同，且 0 不与任一端同色。
+  assert.notDeepEqual(negative, positive)
+  assert.notDeepEqual(zero, positive)
+})
+
+test('component 不进变形视图的 CONTOUR_MODES（设置下拉不出现无意义选项）', () => {
+  // 它只扩展"哪些模式走发散色阶"，不是变形着色下拉的一项。
+  assert.equal(isContourMode('component'), false)
+  // `nodalComponent` 取的是平动分量下标，`component` 没有对应下标 → undefined。
+  assert.equal(nodalComponent([1, 2, 3, 4, 5, 6], 6, 1, 'component'), undefined)
+})
+
+test('formatContourLegend：component 标题是振型、刻度无量纲（不写 mm）', () => {
+  const range = contourRange([-2, 1], { mode: COMPONENT_CONTOUR_MODE })
+  const legend = formatContourLegend(range)
+  assert.match(legend.title, /振型 φ/)
+  assert.doesNotMatch(legend.title, /mm/)
+  assert.equal(legend.minText, '-2.000')
+  assert.equal(legend.midText, '0.000')
+  assert.equal(legend.maxText, '+2.000')
+  assert.equal(legend.rightText, '±2.000')
+  assert.equal(legend.symmetric, true)
+})
+
+test('formatNormalizedValue：无量纲、三位小数、坏值给 —', () => {
+  assert.equal(formatNormalizedValue(1.23456), '1.235')
+  assert.equal(formatNormalizedValue(-0.5), '-0.500')
+  assert.equal(formatNormalizedValue(Number.NaN), '—')
+  assert.equal(formatNormalizedValue(Number.POSITIVE_INFINITY), '—')
 })

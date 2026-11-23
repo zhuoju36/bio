@@ -11,6 +11,12 @@
  *
  * 这体现 ADR-0012：换 profile 换掉的不只是接口，还有界面。
  *
+ * ## 「结果」页的振型命令
+ *
+ * 振型视图按钮 `struct.result.mode` + 阶次下拉 `struct.result.mode-order`
+ * 由 `mode-commands.js` 生成（数据依赖强，单独一个注册器）；它们与其它结果
+ * 视图共用「结果」选项卡的「显示」分组。
+ *
  * ## 「视图」页真命令
  *
  * 10 条 `struct.view.*` 命令在这里注册（`view-commands.js` 只生成描述符，
@@ -33,6 +39,7 @@
  */
 import { balanceContribution } from './balance-section.js'
 import { membersPanel } from './members.js'
+import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
 import { store } from './store.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
@@ -86,12 +93,23 @@ export default {
       commands: () => createResultCommands({ store, report: flash }),
       label: '「结果」',
     })
+    // 「结果 · 振型」：振型视图 + 阶次下拉。数据依赖（modal）与静态视图命令
+    // 分开注册，见 `mode-commands.js` 文件头。
+    const modeCommands = createModeCommands({ store, report: flash, api })
+    const modeCommandRegistrar = createRibbonCommandRegistrar({
+      api,
+      commands: () => modeCommands.commands,
+      label: '「结果 · 振型」',
+    })
     viewCommands.sync()
     resultCommands.sync()
+    modeCommandRegistrar.sync()
     disposers.push(() => {
       clearTimeout(promptTimer)
       viewCommands.dispose()
       resultCommands.dispose()
+      modeCommandRegistrar.dispose()
+      modeCommands.dispose()
     })
 
     // 工作平面标题跟着会话态走：键盘 W、相机预设 2/3、换工作区重置都会改它，
@@ -104,6 +122,7 @@ export default {
       store.subscribe(() => {
         viewCommands.sync()
         resultCommands.sync()
+        modeCommandRegistrar.sync()
       }),
     )
 
