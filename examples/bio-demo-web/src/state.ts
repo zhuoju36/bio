@@ -1,0 +1,173 @@
+/**
+ * `GET /api/state?workspace=` 的**响应构造**（与 HTTP 分开，便于直接测试）。
+ *
+ * ## 为什么要下发**完整**文档（`projectDocument`）
+ *
+ * 结构工作台的面板（模型树 / 属性 / 荷载 / 底栏表格）读的是
+ * `ctx.structAnalysis` 里的**文档**，而浏览器拿不到进程内对象：它只有快照
+ * （`/api/struct/state`）。快照的前提是工作台已经 `open()` 过一份文档，
+ * 而打开文档的唯一入口 `POST /api/struct/open` 要的是**完整 `ProjectDocument`**。
+ *
+ * `/api/state` 原本只给摘要（`formatVersion` / `name` / `guid`），这足以让界面
+ * 显示"算的是哪份文档"，却**不足以**把文档交给工作台打开——摘要不是文档，
+ * 补字段也没有意义。所以这里新增 `projectDocument`，与摘要并列：
+ *
+ *  | 字段 | 用途 |
+ *  |---|---|
+ *  | `document` | 显示用摘要：版本、名称、`migratedFrom`（ADR-0020 §五） |
+ *  | `projectDocument` | 打开用正文：原样可被 `POST /api/struct/open` 接受 |
+ *
+ * **不把摘要换成正文**：`document` 是既有客户端（视口 / 状态栏）读的形状，
+ * 换掉字段类型会让"旧客户端读一个几 KB 的对象当摘要"。新增字段是加法，
+ * 老消费者不受影响。
+ *
+ * ## 为什么正文要逐字段先过一遍
+ *
+ * 响应是**传输边界**：`props` 在 IR 里是 `Record<string, unknown>`（派生规则
+ * 可以放任意附加属性），直接透出会让 `b` / `bDir` 这类界面要用的字段变成
+ * `unknown`，客户端只好自己猜类型。这里把"界面要用的四个属性"规范成
+ * 明确类型，其余字段（截面 / 材料定义、荷载、阶段）保持文档原样。
+ *
+ * 与 `/api/solve` 不同：这里**不求解、不打开工作台**。`buildWorkspace` 只做
+ * 版本门 + 派生一次（显示用 IR），打开动作由调用方按用户操作触发。
+ */
+
+import type { AnalysisModel, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+
+import { buildWorkspace } from './model.ts'
+import type { WorkspaceInfo } from './model.ts'
+
+/**
+ * 传输层的构件行（与 `AnalysisElement` 的一对一投影）。
+ *
+ * 一根变截面 / 被细分加载的构件会派生多个单元：`id` 是**文档构件 id**，
+ * `elementId` 是**单元 id**。界面按构件选、按单元查端力，两个 id 都要给。
+ */
+export interface StateMember {
+  /** 文档构件 id（选中、属性面板用）。 */
+  readonly id: number
+  /** 派生出的单元 id（`db` 里 `element.nodes` 对应的那个）。 */
+  readonly elementId: number
+  readonly type: string
+  /** 截面 / 材料的**名称**（文档里是 id 引用，显示需要名称）。 */
+  readonly section: string
+  readonly material: string
+  readonly from: readonly number[]
+  readonly to: readonly number[]
+  readonly nodeIds: readonly number[]
+  /** 截面宽 / 高（米），视口按真实尺寸画盒子用。 */
+  readonly b: number
+  readonly h: number
+  /** 截面宽方向（局部），三维盒子的朝向。 */
+  readonly bDir: readonly number[]
+}
+
+/** 显示用文档摘要。字段与派生它的 `ProjectDocument` / 迁移信息一一对应。 */
+export interface StateDocumentSummary {
+  readonly formatVersion: number
+  readonly name: string
+  readonly guid: string
+  /** 出现即"这份文档由 v1 自动升级而来"（ADR-0020 §五）。 */
+  readonly migratedFrom?: 1
+}
+
+/** `GET /api/state` 的完整响应体。 */
+export interface StateResponse {
+  readonly workspace: WorkspaceInfo
+  /** 显示用摘要。 */
+  readonly document: StateDocumentSummary
+  /**
+   * 打开用正文：可**原样**放进 `POST /api/struct/open` 的 `document` 字段。
+   *
+   * 版本门已经在 {@link buildWorkspace} 里过了一遍（v1 已升级到当前版本），
+   * 所以这里给的是"当前版本、可直接打开"的文档；`migratedFrom` 只在摘要里。
+   */
+  readonly projectDocument: ProjectDocument
+  readonly dofs: number
+  readonly nodes: AnalysisModel['nodes']
+  readonly members: readonly StateMember[]
+  readonly restraints: AnalysisModel['restraints']
+  readonly loadCases: readonly string[]
+  readonly combinations: readonly string[]
+}
+
+/** `props[key]` 读成有限数字；缺失 / 形状不对时用 `fallback`。 */
+function propNumber(props: Readonly<Record<string, unknown>>, key: string, fallback: number): number {
+  const value = props[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+/** `props[key]` 读成字符串；缺失 / 形状不对时给空串（界面显示 `—`）。 */
+function propText(props: Readonly<Record<string, unknown>>, key: string): string {
+  const value = props[key]
+  return typeof value === 'string' ? value : ''
+}
+
+/** `props[key]` 读成数字数组；缺失 / 形状不对时给 `fallback`（不把坏值当方向）。 */
+function propVector(
+  props: Readonly<Record<string, unknown>>,
+  key: string,
+  fallback: readonly number[],
+): readonly number[] {
+  const value = props[key]
+  if (!Array.isArray(value)) return fallback
+  const numbers = value.filter((item): item is number => typeof item === 'number' && Number.isFinite(item))
+  // 方向向量必须是 3 个分量：缺分量时补 0 会把"退化方向"伪装成有效朝向。
+  return numbers.length === 3 ? numbers : fallback
+}
+
+/**
+ * 一个工作区的 `/api/state` 响应。
+ *
+ * @throws 未知工作区（消息来自 `buildWorkspace`）、或文档无法装配 / 派生时抛出；
+ *         由 HTTP 层转成 500，消息原样透出（不做笼统包装）。
+ */
+export function buildStateResponse(
+  workspaceId: string,
+  sections: Readonly<Record<string, string>> = {},
+): StateResponse {
+  const { info, document, migratedFrom, analysis, derived } = buildWorkspace(workspaceId, sections)
+
+  const members = analysis.elements.map((element) => {
+    // 变截面构件按段派生：一根构件对应多个单元，这里反查"这个单元属于哪根构件"。
+    // 找不到映射时退回 `element.id`：与既有行为一致，且 `null` 会让底栏整行失去 id。
+    const memberId =
+      [...derived.memberToElements.entries()].find(([, elementIds]) =>
+        elementIds.includes(element.id),
+      )?.[0] ?? element.id
+    const nodes = element.nodes.map((id) => analysis.nodes.find((node) => node.id === id))
+    const props = element.props ?? {}
+    return {
+      id: memberId,
+      elementId: element.id,
+      type: element.type,
+      section: propText(props, 'section'),
+      material: propText(props, 'material'),
+      from: nodes[0]?.coords ?? [],
+      to: nodes[1]?.coords ?? [],
+      nodeIds: element.nodes,
+      b: propNumber(props, 'b', 0),
+      h: propNumber(props, 'h', 0),
+      bDir: propVector(props, 'bDir', [1, 0, 0]),
+    }
+  })
+
+  return {
+    workspace: info,
+    // 文档版本随几何一起下发：客户端拿到 `document.migratedFrom`
+    // 就能提示"这份文档已升级"，不需要再发一次请求。
+    document: {
+      formatVersion: document.formatVersion,
+      name: document.name,
+      guid: document.guid,
+      ...(migratedFrom === undefined ? {} : { migratedFrom }),
+    },
+    projectDocument: document,
+    dofs: analysis.dofs,
+    nodes: analysis.nodes,
+    members,
+    restraints: analysis.restraints,
+    loadCases: (analysis.loadCases ?? []).map((item) => item.name),
+    combinations: (analysis.combinations ?? []).map((item) => item.name),
+  }
+}
