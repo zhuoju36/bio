@@ -1686,29 +1686,39 @@ export class StructModelStore {
     const previous = this.getPattern(id)
     if (!previous) throw new Error(`未知荷载样式: ${id}`)
     this.#assertPatternDefinition(definition)
-    if (definition.name !== previous.name) {
-      // v4 的工况按**名字**引用样式：改名会让这些引用悬空。与 updateCase 同理，
-      // 不支持"隐式跟随改名"——那会让结果悄悄变而不出现在命令描述里。
-      const references = this.#doc.loadCases.filter((loadCase) =>
-        (loadCase.loads ?? []).some((ref) => ref.pattern === previous.name),
-      )
-      if (references.length > 0) {
-        throw new Error(
-          `荷载样式 ${previous.name}（id ${id}）仍被 ${references.length} 个荷载工况引用：` +
-            references.map((loadCase) => JSON.stringify(loadCase.name)).join('、') +
-            '。v4 的工况按名字引用样式，改名会让这些引用悬空。' +
-            '请先改工况的 loads，或不要改名。',
-        )
-      }
-    }
     const next: LoadPattern = { ...definition, id }
+    // v4 的工况按**名字**引用样式：改名必须**同一条命令内**把引用一起改掉。
+    // 只改样式会让工况引用悬空；先拒绝改名则会逼用户手工逐条改引用（P3 的
+    // 重命名对话框同样需要这个原子语义）。
+    const renamed = definition.name !== previous.name
+    const renamedCases = renamed
+      ? this.#doc.loadCases.map((loadCase) =>
+          loadCase.loads === undefined
+            ? loadCase
+            : {
+                ...loadCase,
+                loads: loadCase.loads.map((ref) =>
+                  ref.pattern === previous.name ? { ...ref, pattern: definition.name } : ref,
+                ),
+              },
+        )
+      : this.#doc.loadCases
+    const previousCases = this.#doc.loadCases
 
     this.#runCommand(
       defineCommand(`改荷载样式 ${id}`, () => {
-        this.#doc = { ...this.#doc, patterns: replaceById(this.#doc.patterns, next) }
+        this.#doc = {
+          ...this.#doc,
+          patterns: replaceById(this.#doc.patterns, next),
+          ...(renamed ? { loadCases: renamedCases } : {}),
+        }
         this.#invalidateResult()
         return () => {
-          this.#doc = { ...this.#doc, patterns: replaceById(this.#doc.patterns, previous) }
+          this.#doc = {
+            ...this.#doc,
+            patterns: replaceById(this.#doc.patterns, previous),
+            ...(renamed ? { loadCases: previousCases } : {}),
+          }
           this.#invalidateResult()
         }
       }),

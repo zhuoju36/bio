@@ -160,15 +160,7 @@ function portalFrameDocument(): ProjectDocument {
     patterns: loadPatterns,
     loadCases,
     loadCombinations: [
-      {
-        id: 9,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [
-          { caseId: 10, factor: 1.2 },
-          { caseId: 11, factor: 1.4 },
-        ],
-      },
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
     ],
     analysisConfig: {
       
@@ -354,26 +346,42 @@ function pDeltaColumnDocument(
         ],
       },
     ],
-    loadCases: [{ name: '柱顶荷载', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } }],
+    loadCases: [
+      // v4：分析类型按工况声明。p-delta 是 nonlinear-static 的求解策略。
+      analysisType === 'p-delta'
+        ? {
+            name: '柱顶荷载',
+            type: 'nonlinear-static',
+            loads: [{ pattern: '柱顶荷载', factor: 1 }],
+            spec: {
+              type: 'nonlinear-static',
+              numSteps: 10,
+              tolerance: 1e-6,
+              maxIterations: 20,
+              loadApplication: 'full',
+              solution: 'p-delta',
+              // 显式参数只为覆盖"文档 → 派生 → IR → 内核"这条转写链。
+              pDelta: { maxIterations: 30, tolerance: 1e-8 },
+            },
+          }
+        : {
+            name: '柱顶荷载',
+            type: 'linear-static',
+            loads: [{ pattern: '柱顶荷载', factor: 1 }],
+            spec: { type: 'linear-static' },
+          },
+    ],
     // 组合存在但 P-Δ 不叠加：必须进 skippedCombinations（不能静默消失）。
     loadCombinations: [
-      {
-        id: 11,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [{ caseId: 10, factor: 1.2 }],
-      },
+      { name: '基本组合', kind: 'envelope', factors: { 柱顶荷载: 1.2 } },
     ],
     analysisConfig: {
-      type: analysisType,
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,
         slabInplaneStiffness: false,
       },
-      // 显式参数只为覆盖"文档 → 派生 → IR → 内核"这条转写链。
-      ...(analysisType === 'p-delta' ? { pDelta: { maxIter: 30, tolerance: 1e-8 } } : {}),
     },
   }
 }

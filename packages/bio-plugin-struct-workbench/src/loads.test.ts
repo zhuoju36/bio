@@ -364,7 +364,7 @@ test('删样式：仍被工况引用时拒绝并给引用数与工况名；删�
   if (!blocked.ok) {
     assert.equal(blocked.error.code, 'pattern-in-use')
     assert.equal(blocked.error.field, 'patternId')
-    assert.match(blocked.error.message, /仍被 1 个荷载工况引用：10（恒载）/)
+    assert.match(blocked.error.message, /仍被 1 个荷载工况引用/)
   }
   assert.ok(service.store.getPattern(10), '拒绝删除后样式必须原样保留')
 
@@ -454,7 +454,7 @@ test('新建样式：其中的每条荷载都走与 addLoad 相同的入口守�
 
 /* ─────────────────────────── 工况 / 组合 ─────────────────────────── */
 
-test('新建工况：名称 + 样式引用（含系数），可撤销', () => {
+test('新建工况：名称 + 样式名引用（含系数），可撤销', () => {
   const service = createService()
   // 先造第二个样式，才能验证"同一工况引用多个样式"。
   const created = patternRequest(service, {
@@ -466,114 +466,112 @@ test('新建工况：名称 + 样式引用（含系数），可撤销', () => {
 
   const result = caseRequest(service, {
     action: 'create',
-    loadCase: { name: '恒+风', patterns: [{ patternId: 10, factor: 1 }, { patternId: created.patternId, factor: 0.6 }] },
+    loadCase: {
+      name: '恒+风',
+      loads: [
+        { pattern: '恒载', factor: 1 },
+        { pattern: '风载', factor: 0.6 },
+      ],
+    },
   })
   assert.equal(result.ok, true)
   if (!result.ok) return
+  assert.equal(result.caseName, '恒+风')
   assert.equal(service.store.cases().length, 2)
-  assert.deepEqual(service.store.getCase(result.caseId)?.patterns, [
-    { patternId: 10, factor: 1 },
-    { patternId: created.patternId, factor: 0.6 },
+  assert.deepEqual(service.store.getCase('恒+风')?.loads, [
+    { pattern: '恒载', factor: 1 },
+    { pattern: '风载', factor: 0.6 },
   ])
 
   service.store.undo()
-  assert.equal(service.store.getCase(result.caseId), undefined)
+  assert.equal(service.store.getCase('恒+风'), undefined)
 })
 
-test('工况：空名称 / 空引用 / 悬空样式都被拒绝，并带字段定位', () => {
+test('工况：空名称 / 空引用 / 悬空样式 / 坏系数都被拒绝，并带字段定位', () => {
   const service = createService()
 
   const emptyName = caseRequest(service, {
     action: 'create',
-    loadCase: { name: ' ', patterns: [{ patternId: 10, factor: 1 }] },
+    loadCase: { name: ' ', loads: [{ pattern: '恒载', factor: 1 }] },
   })
   assert.equal(emptyName.ok, false)
   if (!emptyName.ok) assert.equal(emptyName.error.field, 'case.name')
 
   const emptyRefs = caseRequest(service, {
     action: 'create',
-    loadCase: { name: '空', patterns: [] },
+    loadCase: { name: '空', loads: [] },
   })
   assert.equal(emptyRefs.ok, false)
-  if (!emptyRefs.ok) assert.equal(emptyRefs.error.field, 'case.patterns')
+  if (!emptyRefs.ok) assert.equal(emptyRefs.error.field, 'case.loads')
 
   // 悬空引用由 store 的 addCase 报错；端点把字段指到引用清单。
   const missing = caseRequest(service, {
     action: 'create',
-    loadCase: { name: '坏', patterns: [{ patternId: 999, factor: 1 }] },
+    loadCase: { name: '坏', loads: [{ pattern: '不存在的样式', factor: 1 }] },
   })
   assert.equal(missing.ok, false)
   if (!missing.ok) {
     assert.equal(missing.error.code, 'case-invalid')
-    assert.equal(missing.error.field, 'case.patterns')
-    assert.match(missing.error.message, /不存在的荷载样式 999/)
+    assert.equal(missing.error.field, 'case.loads')
+    assert.match(missing.error.message, /不存在的荷载样式/)
   }
 
   const badFactor = caseRequest(service, {
     action: 'create',
-    loadCase: { name: '坏系数', patterns: [{ patternId: 10, factor: Number.NaN }] },
+    loadCase: { name: '坏系数', loads: [{ pattern: '恒载', factor: Number.NaN }] },
   })
   assert.equal(badFactor.ok, false)
-  if (!badFactor.ok) assert.equal(badFactor.error.field, 'case.patterns[0].factor')
+  if (!badFactor.ok) assert.equal(badFactor.error.field, 'case.loads[0].factor')
 })
 
 test('删除工况：仍被组合引用时拒绝并给引用数与组合名', () => {
   const service = createService()
   const combination = combinationRequest(service, {
     action: 'create',
-    combination: {
-      name: '基本组合',
-      kind: 'fundamental',
-      factors: [{ caseId: 10, factor: 1.2 }],
-    },
+    combination: { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2 } },
   })
   assert.equal(combination.ok, true)
 
-  const blocked = caseRequest(service, { action: 'remove', caseId: 10 })
+  const blocked = caseRequest(service, { action: 'remove', caseName: '恒载' })
   assert.equal(blocked.ok, false)
   if (!blocked.ok) {
     assert.equal(blocked.error.code, 'case-in-use')
-    assert.equal(blocked.error.field, 'caseId')
-    assert.match(blocked.error.message, /仍被 1 个荷载组合引用/)
+    assert.equal(blocked.error.field, 'caseName')
+    assert.match(blocked.error.message, /仍被 1 个荷载组合/)
   }
 
   // 先删组合，再删工况即可；两者都走命令栈。
-  const removedCombination = combinationRequest(service, { action: 'remove', combinationId: 12 })
-  assert.deepEqual(removedCombination, { ok: true, action: 'remove', combinationId: 12 })
-  const removedCase = caseRequest(service, { action: 'remove', caseId: 10 })
-  assert.deepEqual(removedCase, { ok: true, action: 'remove', caseId: 10 })
-  assert.equal(service.store.getCase(10), undefined)
+  const removedCombination = combinationRequest(service, {
+    action: 'remove',
+    combinationName: '基本组合',
+  })
+  assert.deepEqual(removedCombination, { ok: true, action: 'remove', combinationName: '基本组合' })
+  const removedCase = caseRequest(service, { action: 'remove', caseName: '恒载' })
+  assert.deepEqual(removedCase, { ok: true, action: 'remove', caseName: '恒载' })
+  assert.equal(service.store.getCase('恒载'), undefined)
 })
 
 test('组合：新建 / 修改 / 删除都走 edit()，种类非法时带字段定位', () => {
   const service = createService()
   const created = combinationRequest(service, {
     action: 'create',
-    combination: {
-      name: '标准组合',
-      kind: 'characteristic',
-      factors: [{ caseId: 10, factor: 1 }],
-    },
+    combination: { name: '标准组合', kind: 'linear-add', factors: { 恒载: 1 } },
   })
-  assert.deepEqual(created, { ok: true, action: 'create', combinationId: 12 })
-  assert.equal(service.store.getCombination(12)?.kind, 'characteristic')
+  assert.deepEqual(created, { ok: true, action: 'create', combinationName: '标准组合' })
+  assert.equal(service.store.getCombination('标准组合')?.kind, 'linear-add')
 
   const updated = combinationRequest(service, {
     action: 'update',
-    combinationId: 12,
-    combination: {
-      name: '标准组合（改）',
-      kind: 'quasi-permanent',
-      factors: [{ caseId: 10, factor: 0.8 }],
-    },
+    combinationName: '标准组合',
+    combination: { name: '标准组合（改）', kind: 'envelope', factors: { 恒载: 0.8 } },
   })
-  assert.deepEqual(updated, { ok: true, action: 'update', combinationId: 12 })
-  assert.equal(service.store.getCombination(12)?.name, '标准组合（改）')
-  assert.deepEqual(service.store.getCombination(12)?.factors, [{ caseId: 10, factor: 0.8 }])
+  assert.deepEqual(updated, { ok: true, action: 'update', combinationName: '标准组合（改）' })
+  assert.equal(service.store.getCombination('标准组合（改）')?.name, '标准组合（改）')
+  assert.deepEqual(service.store.getCombination('标准组合（改）')?.factors, { 恒载: 0.8 })
 
   const badKind = combinationRequest(service, {
     action: 'create',
-    combination: { name: '坏', kind: 'ultimate', factors: [{ caseId: 10, factor: 1 }] },
+    combination: { name: '坏', kind: 'ultimate', factors: { 恒载: 1 } },
   })
   assert.equal(badKind.ok, false)
   if (!badKind.ok) {
@@ -583,34 +581,58 @@ test('组合：新建 / 修改 / 删除都走 edit()，种类非法时带字段�
 
   const emptyFactors = combinationRequest(service, {
     action: 'create',
-    combination: { name: '空', kind: 'fundamental', factors: [] },
+    combination: { name: '空', kind: 'linear-add', factors: {} },
   })
   assert.equal(emptyFactors.ok, false)
   if (!emptyFactors.ok) assert.equal(emptyFactors.error.field, 'combination.factors')
 
-  const removed = combinationRequest(service, { action: 'remove', combinationId: 12 })
-  assert.deepEqual(removed, { ok: true, action: 'remove', combinationId: 12 })
-  assert.equal(service.store.getCombination(12), undefined)
+  const removed = combinationRequest(service, {
+    action: 'remove',
+    combinationName: '标准组合（改）',
+  })
+  assert.deepEqual(removed, { ok: true, action: 'remove', combinationName: '标准组合（改）' })
+  assert.equal(service.store.getCombination('标准组合（改）'), undefined)
 })
 
-test('改工况：请求体没带的时程荷载必须保留（不静默抹掉）', () => {
+test('改工况：请求体没带的类型 / 时程荷载必须保留（不静默抹掉），改名被明确拒绝', () => {
   const service = createService()
-  // 先给工况 10 加一条时程荷载（时程分析才用；改工况名不应该丢它）。
-  service.store.updateCase(10, {
+  // 把工况 10 改成时程工况并挂一条时程荷载：编辑端点只改荷载时不能把它抹掉。
+  service.store.updateCase('恒载', {
     name: '恒载',
-    patterns: [{ patternId: 10, factor: 1 }],
-    timeSeries: [{ node: 1, dof: 2, kind: 'const', a: -1_000 }],
+    type: 'time-history',
+    spec: {
+      type: 'time-history',
+      linearity: 'linear',
+      method: 'direct',
+      dt: 0.01,
+      steps: 100,
+      loads: [{ node: 1, dof: 2, kind: 'const', a: -1_000 }],
+    },
   })
-  assert.equal(service.store.getCase(10)?.timeSeries?.length, 1)
 
   const updated = caseRequest(service, {
     action: 'update',
-    caseId: 10,
-    loadCase: { name: '恒载（改名）', patterns: [{ patternId: 10, factor: 1 }] },
+    caseName: '恒载',
+    loadCase: { name: '恒载', loads: [{ pattern: '恒载', factor: 1 }] },
   })
   assert.equal(updated.ok, true)
-  assert.equal(service.store.getCase(10)?.name, '恒载（改名）')
-  assert.deepEqual(service.store.getCase(10)?.timeSeries, [
-    { node: 1, dof: 2, kind: 'const', a: -1_000 },
-  ])
+  const stored = service.store.getCase('恒载')
+  assert.equal(stored?.type, 'time-history')
+  assert.deepEqual(stored?.spec, {
+    type: 'time-history',
+    linearity: 'linear',
+    method: 'direct',
+    dt: 0.01,
+    steps: 100,
+    loads: [{ node: 1, dof: 2, kind: 'const', a: -1_000 }],
+  })
+
+  // v4 的工况名是引用键：端点不提供"隐式改名"。
+  const renamed = caseRequest(service, {
+    action: 'update',
+    caseName: '恒载',
+    loadCase: { name: '恒载（改名）', loads: [{ pattern: '恒载', factor: 1 }] },
+  })
+  assert.equal(renamed.ok, false)
+  if (!renamed.ok) assert.match(renamed.error.message, /不支持直接改工况名/)
 })

@@ -606,8 +606,8 @@ function readCaseDefinition(
       readonly ok: true
       readonly definition: {
         name: string
-        type: string
-        spec: unknown
+        type?: string
+        spec?: unknown
         loads?: readonly { pattern: string; factor?: number }[]
         continuesFrom?: string
       }
@@ -630,12 +630,12 @@ function readCaseDefinition(
     )
   }
   const rawType = raw['type']
-  const type = rawType === undefined ? 'linear-static' : rawType
-  if (!isNonEmptyString(type)) {
-    return fail('case-invalid', `荷载工况的 type 必须是字符串（实际 ${describeValue(type)}）。`, 'case.type')
+  if (rawType !== undefined && !isNonEmptyString(rawType)) {
+    return fail('case-invalid', `荷载工况的 type 必须是字符串（实际 ${describeValue(rawType)}）。`, 'case.type')
   }
+  // 注意：`type` / `spec` 缺省时**不填默认值**——更新路径要保留已有工况的类型，
+  // 否则"只改荷载"会把一条时程工况静默改回线性静力。
   const rawSpec = raw['spec']
-  const spec = rawSpec === undefined ? { type } : rawSpec
   const rawLoads = raw['loads']
   let loads: { pattern: string; factor?: number }[] | undefined
   if (rawLoads !== undefined) {
@@ -661,8 +661,8 @@ function readCaseDefinition(
     ok: true,
     definition: {
       name: name.trim(),
-      type,
-      spec,
+      ...(rawType === undefined ? {} : { type: rawType }),
+      ...(rawSpec === undefined ? {} : { spec: rawSpec }),
       ...(loads === undefined ? {} : { loads }),
       ...(continuesFrom === undefined ? {} : { continuesFrom: continuesFrom.trim() }),
     },
@@ -689,9 +689,11 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
     try {
       let created = parsed.definition.name
       service.edit((store) => {
-        const definition: DocumentLoadCase = {
-          ...(parsed.definition as unknown as DocumentLoadCase),
-        }
+        const definition = {
+          type: 'linear-static',
+          spec: { type: 'linear-static' },
+          ...parsed.definition,
+        } as unknown as DocumentLoadCase
         store.addCase(definition)
         created = definition.name
       })
@@ -717,14 +719,23 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
   if (action === 'update') {
     const parsed = readCaseDefinition(payload['loadCase'])
     if (!parsed.ok) return parsed
+    if (parsed.definition.name !== caseName) {
+      return fail(
+        'case-invalid',
+        `不支持直接改工况名（${JSON.stringify(caseName)} → ${JSON.stringify(parsed.definition.name)}）：` +
+          '工况名是组合 / 续算链 / 结果的键，改名必须同时改所有引用。' +
+          '请新建一条工况、把引用改过去，再删除旧工况。',
+        'case.name',
+      )
+    }
     // 整体替换必须**保留**请求体没覆盖的字段：工况的类型 / spec / 荷载引用 /
     // 初始条件。只写 name + loads 会把类型静默改回 linear-static——用户只是改了
     // 荷载，却把一条时程工况变成了静力工况。
     const next: DocumentLoadCase = {
       ...existing,
       name: parsed.definition.name,
-      type: parsed.definition.type as DocumentLoadCase['type'],
-      spec: parsed.definition.spec as DocumentLoadCase['spec'],
+      type: (parsed.definition.type ?? existing.type) as DocumentLoadCase['type'],
+      spec: (parsed.definition.spec ?? existing.spec) as DocumentLoadCase['spec'],
       ...(parsed.definition.loads === undefined
         ? existing.loads === undefined
           ? {}

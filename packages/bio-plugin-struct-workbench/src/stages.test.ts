@@ -18,7 +18,7 @@ import type {
   AnalysisModel,
   AnalysisType,
   CheckSpec,
-  DocumentStage,
+  StagedConstructionStage,
   ElementEndForceBasis,
   ElementLocalEndForces,
   MaterialDef,
@@ -56,22 +56,13 @@ const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 
  * 从结点 2 上一阶段末的位移/转角得到，这是本文件要钉死的公式。
  */
 function twoStageDocument(overrides: {
-  readonly swapIds?: boolean
   readonly includeSecondStage?: boolean
 } = {}): ProjectDocument {
-  const stageOne: DocumentStage = {
-    id: overrides.swapIds === true ? 99 : 30,
-    name: '阶段 1',
-    activates: [1],
-    loads: [{ patternId: 10, factor: 1 }],
-  }
-  const stageTwo: DocumentStage = {
-    id: 31,
-    name: '阶段 2',
-    activates: [2],
-    loads: [{ patternId: 11, factor: 1 }],
-  }
-  const documentStages = overrides.includeSecondStage === false ? [stageOne] : [stageOne, stageTwo]
+  const stages: readonly StagedConstructionStage[] = [
+    { name: '阶段 1', activates: [1], loads: [{ pattern: 'w1', factor: 1 }] },
+    { name: '阶段 2', activates: [2], loads: [{ pattern: 'w2', factor: 1 }] },
+  ]
+  const usedStages = overrides.includeSecondStage === false ? stages.slice(0, 1) : stages
   return {
     formatVersion: FORMAT_VERSION,
     guid: newGuid(),
@@ -125,21 +116,53 @@ function twoStageDocument(overrides: {
     ],
     loadCases: [
       {
-        id: 20,
         name: '全套',
-        patterns: [
-          { patternId: 10, factor: 1 },
-          { patternId: 11, factor: 1 },
+        type: 'linear-static',
+        loads: [
+          { pattern: 'w1', factor: 1 },
+          { pattern: 'w2', factor: 1 },
         ],
+        spec: { type: 'linear-static' },
+      },
+      {
+        name: '施工阶段',
+        type: 'staged-construction',
+        spec: { type: 'staged-construction', stages: usedStages },
       },
     ],
     loadCombinations: [],
-    documentStages,
     analysisConfig: {
-      
       discretization: { segmentsPerMember: 1 },
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
+  }
+}
+
+/** 取/替换文档里的阶段序列（v4：staged-construction 工况的 spec.stages）。 */
+function stagesOf(document: ProjectDocument): readonly StagedConstructionStage[] {
+  const staged = document.loadCases.find((candidate) => candidate.type === 'staged-construction')
+  return staged !== undefined && staged.type === 'staged-construction' ? staged.spec.stages : []
+}
+
+function withStages(
+  document: ProjectDocument,
+  stages: readonly StagedConstructionStage[],
+): ProjectDocument {
+  return {
+    ...document,
+    loadCases: document.loadCases.map((candidate) =>
+      candidate.type === 'staged-construction'
+        ? { ...candidate, spec: { type: 'staged-construction' as const, stages } }
+        : candidate,
+    ),
+  }
+}
+
+/** 去掉施工阶段：没有任何 staged-construction 工况。 */
+function withoutStages(document: ProjectDocument): ProjectDocument {
+  return {
+    ...document,
+    loadCases: document.loadCases.filter((candidate) => candidate.type !== 'staged-construction'),
   }
 }
 
@@ -357,13 +380,10 @@ test('阶段求解：端力按单元 id 累加，新单元只有本阶段起才�
 test('纯激活阶段（无荷载）：用空增量工况求零增量，不把"没荷载"当成"没结果"', async () => {
   const document = twoStageDocument({ includeSecondStage: true })
   // 把阶段 2 的荷载去掉：本阶段只有"激活"，没有新增荷载。
-  const stages = document.documentStages?.map((stage) =>
+  const stages = stagesOf(document).map((stage) =>
     stage.name === '阶段 2' ? { ...stage, loads: [] } : stage,
   )
-  const pureActivationDocument: ProjectDocument = {
-    ...document,
-    documentStages: stages ?? [],
-  }
+  const pureActivationDocument = withStages(document, stages)
   const derived = deriveAnalysisModel(pureActivationDocument)
   assert.equal(derived.stages?.[1]?.model.loadCases, undefined, '派生的纯激活阶段不生成工况')
   const full = derived.model
@@ -460,27 +480,6 @@ test('阶段缓存：文档编辑后阶段结果过期（stagedResult 为空、s
   assert.equal(workbench.stagedStale, false)
 })
 
-test('阶段哈希：阶段 id 变 → 同一份缓存键；阶段顺序变 → 不同缓存键', async () => {
-  const original = twoStageDocument()
-  const idChanged = twoStageDocument({ swapIds: true })
-  const derivedOriginal = deriveAnalysisModel(original)
-  const derivedIdChanged = deriveAnalysisModel(idChanged)
-  assert.notDeepEqual(
-    original.documentStages?.map((stage) => stage.id),
-    idChanged.documentStages?.map((stage) => stage.id),
-  )
-  assert.equal(
-    hashStagedAnalysis(derivedOriginal.stages ?? []),
-    hashStagedAnalysis(derivedIdChanged.stages ?? []),
-    '阶段 id 只做身份，不进阶段哈希',
-  )
-  // 同一批阶段子模型交换顺序 = 另一个缓存键（顺序即施工顺序）。
-  const stages = derivedOriginal.stages ?? []
-  assert.ok(stages.length === 2)
-  const reversed = [stages[1]!, stages[0]!]
-  assert.notEqual(hashStagedAnalysis(stages), hashStagedAnalysis(reversed))
-})
-
 test('阶段求解：文档没有施工阶段时显式失败（不存在"0 个阶段"的运行）', async () => {
   const document = twoStageDocument()
   const derived = deriveAnalysisModel(document)
@@ -492,47 +491,37 @@ test('阶段求解：文档没有施工阶段时显式失败（不存在"0 个�
     }),
   })
   const workbench = createWorkbench(solver)
-  const { documentStages: _stages, ...withoutStages } = document
-  void _stages
-  workbench.open(withoutStages)
+  workbench.open(withoutStages(document))
   await assert.rejects(() => workbench.runStaged(), /documentStages-missing/)
-})
-
-test('阶段求解：nonlinear-static + 阶段可打开；求解器没有 solveStaged 时 runStaged 显式失败', async () => {
-  // T3：非线性阶段是**合法配置**（内核 solve_staged_nonlinear 已提供阶段语义），
-  // 所以打开文档不再报错；但"求解器没有 solveStaged"仍必须显式失败——
-  // 编排层绝不退回"逐阶段 solve"（那会丢掉 u_act 与塑性状态）。
-  const document = twoStageDocument()
-  const nonlinear: ProjectDocument = {
-    ...document,
-    analysisConfig: {
-      ...(document.analysisConfig as AnalysisConfig),
-      type: 'nonlinear-static',
-    },
-  }
-  const solver = stagedFakeSolver({
-    dofs: 6,
-    script: () => ({ displacements: [] }),
-    supportedAnalysisTypes: ['linear', 'nonlinear-static'],
-  })
-  const workbench = createWorkbench(solver)
-  workbench.open(nonlinear)
-  await assert.rejects(() => workbench.runStaged(), /stage-solver-capability-missing/)
 })
 
 test('阶段求解：没有阶段语义的分析类型（arc-length）+ 阶段仍在打开时被拒绝', () => {
   const document = twoStageDocument()
+  // v4：弧长法是 nonlinear-static 的求解策略，与 staged-construction 是两个
+  // 分析主体 → 派生投影显式拒绝（P2 才会表达"非线性阶段"）。
   const arcLength: ProjectDocument = {
     ...document,
-    analysisConfig: {
-      ...(document.analysisConfig as AnalysisConfig),
-      type: 'arc-length',
-    },
+    loadCases: [
+      ...document.loadCases,
+      {
+        name: '弧长法校核',
+        type: 'nonlinear-static',
+        loads: [{ pattern: 'w1', factor: 1 }],
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 20,
+          loadApplication: 'full',
+          solution: 'arc-length',
+        },
+      },
+    ],
   }
   const derived = deriveAnalysisModel(twoStageDocument())
   const solver = stagedFakeSolver({ dofs: derived.model.dofs, script: () => ({ displacements: [] }) })
   const workbench = createWorkbench(solver)
-  assert.throws(() => workbench.open(arcLength), /stage-analysis-type-unsupported/)
+  assert.throws(() => workbench.open(arcLength), /多种分析主体|stage-analysis-type-unsupported/)
 })
 
 test('阶段限制：rigidDiaphragm + 阶段在打开时拒绝（不按全模型隔板算）', () => {

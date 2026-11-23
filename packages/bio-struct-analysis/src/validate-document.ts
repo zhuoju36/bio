@@ -3461,7 +3461,32 @@ export function validateProjectDocument(
       )
     }
 
-    // ── R2 / R3：初始条件与续算合法性 ──────────────────────────────
+      // ── 施工阶段与其它分析主体共存 / 刚性隔板：v4 仍显式拒绝 ─────────
+    // 阶段语义只对线性逐阶段求解成立；把 staged-construction 与非线性 / 特征值
+    // 工况混在同一模型里，没有"先施工再模态"这种可解释的结果。
+    if (type === 'staged-construction') {
+      for (const otherType of [
+        'nonlinear-static',
+        'modal',
+        'buckling',
+        'time-history',
+        'response-spectrum',
+      ] as const) {
+        if (declaredCaseTypes.has(otherType)) {
+          add(
+            'stage-analysis-type-unsupported',
+            `${caseLabel} 是施工阶段工况，但文档里还有 ${otherType} 工况；` +
+              '阶段化只支持线性逐阶段求解（非线性阶段要等 P4 的工况步）。' +
+              '请把分析分开做，或删除其中一类工况。',
+            'error',
+            subject,
+          )
+          break
+        }
+      }
+    }
+
+  // ── R2 / R3：初始条件与续算合法性 ──────────────────────────────
     checkCaseContinuation(loadCase, caseLabel, subject, caseByName, add)
 
     // ── 施工阶段工况的阶段序列 ─────────────────────────────────────
@@ -3757,6 +3782,19 @@ export function validateProjectDocument(
   }
   if (analysisConfig !== undefined) {
     const assumptions = analysisConfig['assumptions']
+    if (isRecord(assumptions) && assumptions['rigidDiaphragm'] === true) {
+      const hasStaged = loadCases.some((loadCase) => loadCase.type === 'staged-construction')
+      if (hasStaged) {
+        add(
+          'stage-with-rigid-diaphragm',
+          '文档既有施工阶段、又开了 analysisConfig.assumptions.rigidDiaphragm；' +
+            '刚性隔板（MPC）只能在楼板浇筑之后生效，活动集必须随阶段变化，' +
+            '而内核当前没有实现它。请关闭 rigidDiaphragm，或删除施工阶段。',
+          'error',
+          'analysisConfig.assumptions.rigidDiaphragm',
+        )
+      }
+    }
     if (isRecord(assumptions)) {
       for (const key of ['rigidDiaphragm', 'planeSection', 'slabInplaneStiffness'] as const) {
         if (typeof assumptions[key] !== 'boolean') {

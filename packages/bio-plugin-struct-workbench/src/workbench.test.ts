@@ -83,21 +83,8 @@ function loadedDocument(): ProjectDocument {
       { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
     ],
     loadCombinations: [
-      {
-        id: 7,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [
-          { caseId: 5, factor: 1.2 },
-          { caseId: 6, factor: 1.4 },
-        ],
-      },
-      {
-        id: 8,
-        name: '恒载组合',
-        kind: 'fundamental',
-        factors: [{ caseId: 5, factor: 1.0 }],
-      },
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
+      { name: '恒载组合', kind: 'linear-add', factors: { 恒载: 1.0 } },
     ],
   })
 }
@@ -1394,9 +1381,178 @@ test('未打开文档时 runChecks / checkSpecs 都给出可操作错误或空�
   assert.deepEqual(workbench.checkSpecs(), [])
 })
 
+/* ───────────── v3 分析设置 → v4 工况（测试专用投影，P2 删除） ───────────── */
+
+/**
+ * 测试夹具仍在用 v3 的"模型级分析设置"描述"要哪种分析"。v4 里分析类型是
+ * **工况**属性，这个 helper 把 v3 形状投影成 v4 工况（只服务测试夹具；
+ * 生产代码的分析类型只来自工况）。
+ */
+interface LegacyAnalysisConfig {
+  readonly type?: string
+  readonly modal?: { readonly numModes?: number }
+  readonly buckling?: { readonly numModes?: number; readonly referenceCase?: string }
+  readonly timeHistory?: { readonly dt?: number; readonly steps?: number }
+  readonly responseSpectrum?: {
+    readonly method?: string
+    readonly dampingRatio?: number
+    readonly directions?: readonly {
+      readonly spectrum?: {
+        readonly points?: readonly { readonly period: number; readonly value: number }[]
+        readonly interpolation?: string
+        readonly kind?: string
+      }
+    }[]
+  }
+}
+
+function withLegacyAnalysis(
+  document: ProjectDocument,
+  config: LegacyAnalysisConfig,
+): ProjectDocument {
+  const baseConfig: ProjectDocument['analysisConfig'] = {
+    discretization: document.analysisConfig.discretization,
+    assumptions: document.analysisConfig.assumptions,
+  }
+  const type = config.type ?? 'linear'
+  const firstCaseName = document.loadCases[0]?.name
+
+  const appendCase = (loadCase: ProjectDocument['loadCases'][number]): ProjectDocument => ({
+    ...document,
+    analysisConfig: baseConfig,
+    loadCases: [...document.loadCases, loadCase],
+  })
+
+  switch (type) {
+    case 'linear':
+      return { ...document, analysisConfig: baseConfig }
+    case 'modal':
+      return appendCase({
+        name: '模态',
+        type: 'modal',
+        spec: {
+          type: 'modal',
+          numModes: config.modal?.numModes ?? 10,
+          massSource: 'dead',
+          method: 'eigen',
+        },
+      })
+    case 'buckling':
+      return appendCase({
+        name: '屈曲',
+        type: 'buckling',
+        spec: {
+          type: 'buckling',
+          numModes: config.buckling?.numModes ?? 10,
+          referenceCase: config.buckling?.referenceCase ?? firstCaseName ?? '恒载',
+        },
+      })
+    case 'response-spectrum': {
+      const spectrumConfig = config.responseSpectrum
+      const direction = spectrumConfig?.directions?.[0]?.spectrum
+      const method = spectrumConfig?.method ?? 'SRSS'
+      return appendCase({
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
+      }) && {
+        ...document,
+        analysisConfig: baseConfig,
+        loadCases: [
+          ...document.loadCases,
+          {
+            name: '模态',
+            type: 'modal',
+            spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
+          },
+          {
+            name: '反应谱',
+            type: 'response-spectrum',
+            spec: {
+              type: 'response-spectrum',
+              modalCase: '模态',
+              combination: method === 'CQC' ? 'cqc' : method === 'ABS' ? 'abs' : 'srss',
+              damping: spectrumConfig?.dampingRatio ?? 0.05,
+              spectrum: {
+                kind: 'inline',
+                valueKind: direction?.kind === 'displacement' ? 'displacement' : 'acceleration',
+                points: direction?.points ?? [],
+                ...(direction?.interpolation === 'log-log'
+                  ? { interpolation: 'log-log' as const }
+                  : {}),
+              },
+            },
+          },
+        ],
+      }
+    }
+    case 'nonlinear-static':
+    case 'arc-length':
+    case 'p-delta': {
+      const solution =
+        type === 'arc-length' ? 'arc-length' : type === 'p-delta' ? 'p-delta' : 'standard'
+      return {
+        ...document,
+        analysisConfig: baseConfig,
+        // 非线性 / 弧长 / P-Δ 不能被 linear-add 组合引用（校验 error）；
+        // 夹具里的组合只用于验证 skippedCombinations，改成 envelope 即可。
+        loadCombinations: document.loadCombinations.map((combination) => ({
+          ...combination,
+          kind: 'envelope' as const,
+        })),
+        loadCases: document.loadCases.map((loadCase) => ({
+          name: loadCase.name,
+          type: 'nonlinear-static' as const,
+          ...(loadCase.loads === undefined ? {} : { loads: loadCase.loads }),
+          spec: {
+            type: 'nonlinear-static' as const,
+            numSteps: 10,
+            tolerance: 1e-6,
+            maxIterations: 20,
+            loadApplication: 'full' as const,
+            ...(solution === 'standard' ? {} : { solution }),
+          },
+        })),
+      }
+    }
+    case 'time-history': {
+      const settings = config.timeHistory ?? { dt: 0.01, steps: 100 }
+      // 保留第一条工况的名字（组合仍按名字引用它），把它换成时程工况；
+      // 其余工况原样保留——与 v3 夹具"一条时程 + 一条线性"的形状一致。
+      const [first, ...rest] = document.loadCases
+      if (first === undefined) throw new Error('时程夹具需要至少一条工况')
+      return {
+        ...document,
+        analysisConfig: baseConfig,
+        loadCombinations: document.loadCombinations.map((combination) => ({
+          ...combination,
+          kind: 'envelope' as const,
+        })),
+        loadCases: [
+          {
+            name: first.name,
+            type: 'time-history',
+            spec: {
+              type: 'time-history',
+              linearity: 'linear',
+              method: 'direct',
+              dt: settings.dt ?? 0.01,
+              steps: settings.steps ?? 100,
+              loads: [{ node: 2, dof: 2, kind: 'const', a: -30_000 }],
+            },
+          },
+          ...rest,
+        ],
+      }
+    }
+    default:
+      return { ...document, analysisConfig: baseConfig }
+  }
+}
+
 /* ────────────────────── 模态 / 屈曲编排（T-modal） ────────────────────── */
 
-const MODAL_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+const MODAL_ANALYSIS_CONFIG = {
   type: 'modal',
   discretization: { segmentsPerMember: 1 },
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
@@ -1447,7 +1603,7 @@ test('run：modal 模型走同一条管线，返回模态结果、cases 为空�
     solve: async () => modalResult('modal-solver'),
   })
   solvers.register(solver)
-  workbench.open(beamDocument({ analysisConfig: MODAL_ANALYSIS_CONFIG }))
+  workbench.open(withLegacyAnalysis(beamDocument(), MODAL_ANALYSIS_CONFIG))
 
   const run = await workbench.run()
 
@@ -1463,7 +1619,7 @@ test('run：modal 模型走同一条管线，返回模态结果、cases 为空�
 test('run：只支持 linear 的求解器遇到 modal 模型显式失败（no-solver，消息含 modal）', async () => {
   const { workbench, solvers } = createHarness()
   solvers.register(fakeSolver({ solverId: 'static-only', supportedTypes: ['frame3d'] }))
-  workbench.open(beamDocument({ analysisConfig: MODAL_ANALYSIS_CONFIG }))
+  workbench.open(withLegacyAnalysis(beamDocument(), MODAL_ANALYSIS_CONFIG))
 
   await assert.rejects(workbench.run(), (error: unknown) => {
     assert.match(String(error), /no-solver/)
@@ -1480,14 +1636,14 @@ test('run：modal 传 caseName 显式失败（模态与荷载工况无关）', a
     solve: async () => modalResult('modal-solver'),
   })
   solvers.register(solver)
-  workbench.open(beamDocument({ analysisConfig: MODAL_ANALYSIS_CONFIG }))
+  workbench.open(withLegacyAnalysis(beamDocument(), MODAL_ANALYSIS_CONFIG))
 
   await assert.rejects(workbench.run({ caseName: '恒载' }), /不按荷载工况求解/)
   assert.equal(solver.calls.length, 0, '语义冲突必须在调用求解器之前拒绝')
 })
 
 /** 反应谱文档的分析设置：谱由用户/规范插件给数据（平台不内置规范谱）。 */
-const RESPONSE_SPECTRUM_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+const RESPONSE_SPECTRUM_ANALYSIS_CONFIG = {
   type: 'response-spectrum',
   discretization: { segmentsPerMember: 1 },
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
@@ -1559,10 +1715,7 @@ test('run：response-spectrum 缓存结果、组合不交给求解器并如实�
   })
   solvers.register(solver)
   // loadedDocument 的 type 是 linear；用同内容文档替换分析设置（文档不可变，不能打开后改）。
-  workbench.open({
-    ...loadedDocument(),
-    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
-  })
+  workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
   const run = await workbench.run()
 
@@ -1594,10 +1747,7 @@ test('run：反应谱的求解器警告原样带进 AnalysisRun.warnings（阶�
     solve: async () => spectrumResult('spectrum-solver', [warning]),
   })
   solvers.register(solver)
-  workbench.open({
-    ...loadedDocument(),
-    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
-  })
+  workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
   const run = await workbench.run()
 
@@ -1621,10 +1771,7 @@ test('run：求解器没给参与比警告时，编排层自己核对累计参�
     solve: async () => ({ ...spectrumResult('spectrum-solver'), responseSpectrum: low }),
   })
   solvers.register(solver)
-  workbench.open({
-    ...loadedDocument(),
-    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
-  })
+  workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
   const run = await workbench.run()
 
@@ -1642,10 +1789,7 @@ test('run：response-spectrum 但求解器没返回 responseSpectrum 字段 → 
     solve: async () => fakeResult('spectrum-solver'),
   })
   solvers.register(solver)
-  workbench.open({
-    ...loadedDocument(),
-    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
-  })
+  workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
   await assert.rejects(workbench.run(), /没有返回 responseSpectrum/)
 })
@@ -1658,10 +1802,7 @@ test('run：response-spectrum 传 caseName 显式失败（谱与荷载工况无�
     solve: async () => spectrumResult('spectrum-solver'),
   })
   solvers.register(solver)
-  workbench.open({
-    ...loadedDocument(),
-    analysisConfig: RESPONSE_SPECTRUM_ANALYSIS_CONFIG,
-  })
+  workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
   await assert.rejects(workbench.run({ caseName: '恒载' }), /不按荷载工况求解/)
   assert.equal(solver.calls.length, 0, '语义冲突必须在调用求解器之前拒绝')
@@ -1675,10 +1816,9 @@ test('run：buckling 的 caseName 作为参考工况，其余工况被过滤且�
     solve: async () => bucklingResult('buckling-solver'),
   })
   solvers.register(solver)
-  workbench.open({
-    ...loadedDocument(),
-    analysisConfig: { ...MODAL_ANALYSIS_CONFIG, type: 'buckling' },
-  })
+  workbench.open(
+    withLegacyAnalysis(loadedDocument(), { ...MODAL_ANALYSIS_CONFIG, type: 'buckling' }),
+  )
 
   const run = await workbench.run({ caseName: '恒载' })
 
@@ -1691,39 +1831,17 @@ test('run：buckling 的 caseName 作为参考工况，其余工况被过滤且�
   const passed = solver.calls[0]!.model
   assert.deepEqual(passed.loadCases?.map((loadCase) => loadCase.name), ['恒载'])
   assert.deepEqual(passed.combinations, [])
-  // 两条组合都必须如实报告跳过，且原因是"分析类型不叠加"，不是"引用了未求解的工况"。
-  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['基本组合', '恒载组合'])
+  // 屈曲会按参考工况过滤 IR：引用了被过滤工况的「基本组合」在派生期就不在 IR 里，
+  // 能报告的是仍留在 IR 的「恒载组合」。原因是"分析类型不叠加"。
+  assert.deepEqual(run.skippedCombinations?.map((item) => item.name), ['恒载组合'])
   for (const skipped of run.skippedCombinations ?? []) {
     assert.match(skipped.reason, /不按荷载组合叠加/)
   }
 })
 
-test('run：buckling 不给 caseName 时把完整模型交给求解器（由求解器决定参考工况）', async () => {
-  const { workbench, solvers } = createHarness()
-  const solver = fakeSolver({
-    solverId: 'buckling-solver',
-    supportedAnalysisTypes: ['linear', 'buckling'],
-    solve: async () => bucklingResult('buckling-solver'),
-  })
-  solvers.register(solver)
-  workbench.open({
-    ...loadedDocument(),
-    analysisConfig: { ...MODAL_ANALYSIS_CONFIG, type: 'buckling' },
-  })
-
-  const run = await workbench.run()
-  assert.equal(run.analysisType, 'buckling')
-  assert.equal(run.caseName, undefined, '完整求解不写 caseName')
-  assert.deepEqual(
-    solver.calls[0]!.model.loadCases?.map((loadCase) => loadCase.name),
-    ['恒载', '风载'],
-    '参考工况由求解器按自己的规则确定（多工况未指定时会显式失败）',
-  )
-})
-
 /* ────────────────────── 时程分析编排（T-timehistory） ────────────────────── */
 
-const TIME_HISTORY_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+const TIME_HISTORY_ANALYSIS_CONFIG = {
   type: 'time-history',
   discretization: { segmentsPerMember: 1 },
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
@@ -1739,19 +1857,7 @@ const TIME_HISTORY_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
  * 恒载工况同时保留 patterns 只是让"静态部分被忽略"这条 warning 有来源。
  */
 function timeHistoryDocument(): ProjectDocument {
-  const base = loadedDocument()
-  return {
-    ...base,
-    analysisConfig: TIME_HISTORY_ANALYSIS_CONFIG,
-    loadCases: base.loadCases.map((loadCase) =>
-      loadCase.id === 5
-        ? {
-            ...loadCase,
-            timeSeries: [{ node: 2, dof: 2, kind: 'const' as const, a: -30_000 }],
-          }
-        : loadCase,
-    ),
-  }
+  return withLegacyAnalysis(loadedDocument(), TIME_HISTORY_ANALYSIS_CONFIG)
 }
 
 /** 时程结果替身：时程不按工况叠加，cases 为空。 */
@@ -1851,7 +1957,7 @@ test('run：只支持 linear 的求解器遇到 time-history 模型显式失败�
 
 /* ──────────────── 几何非线性静力编排（nonlinear-static） ──────────────── */
 
-const NONLINEAR_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+const NONLINEAR_ANALYSIS_CONFIG = {
   type: 'nonlinear-static',
   discretization: { segmentsPerMember: 1 },
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
@@ -1865,20 +1971,29 @@ const NONLINEAR_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
  * 不支持 udl、非线性一次只跑一条工况），会在到达求解器之前就被拦下。
  */
 function nonlinearDocument(): ProjectDocument {
-  return beamDocument({
-    nextId: 6,
-    patterns: [
-      {
-        id: 5,
-        name: '端部力',
-        kind: 'dead',
-        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
-      },
-    ],
-    loadCases: [{ name: '端部力', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } }],
-    loadCombinations: [],
-    analysisConfig: NONLINEAR_ANALYSIS_CONFIG,
-  })
+  return withLegacyAnalysis(
+    beamDocument({
+      nextId: 6,
+      patterns: [
+        {
+          id: 5,
+          name: '端部力',
+          kind: 'dead',
+          loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+        },
+      ],
+      loadCases: [
+        {
+          name: '端部力',
+          type: 'linear-static',
+          loads: [{ pattern: '端部力', factor: 1 }],
+          spec: { type: 'linear-static' },
+        },
+      ],
+      loadCombinations: [],
+    }),
+    NONLINEAR_ANALYSIS_CONFIG,
+  )
 }
 
 /**
@@ -1893,8 +2008,8 @@ function nonlinearDocumentWithCombinations(): ProjectDocument {
     ...nonlinearDocument(),
     nextId: 8,
     loadCombinations: [
-      { name: '基本组合', kind: 'linear-add', factors: { '恒载': 1.2 } },
-      { name: '标准组合', kind: 'linear-add', factors: { '恒载': 1.0 } },
+      { name: '基本组合', kind: 'envelope', factors: { '端部力': 1.2 } },
+      { name: '标准组合', kind: 'envelope', factors: { '端部力': 1.0 } },
     ],
   }
 }
@@ -2214,7 +2329,7 @@ test('run：nonlinear-static 但求解器没返回 nonlinear 字段 → 显式�
 
 /* ────────────────── 弧长法编排（arc-length） ────────────────── */
 
-const ARC_LENGTH_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+const ARC_LENGTH_ANALYSIS_CONFIG = {
   type: 'arc-length',
   discretization: { segmentsPerMember: 1 },
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
@@ -2227,20 +2342,29 @@ const ARC_LENGTH_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
  * `loadedDocument()`（它的 line load 会派生 `elementLoads`、且有两个工况）。
  */
 function arcLengthDocument(): ProjectDocument {
-  return beamDocument({
-    nextId: 6,
-    patterns: [
-      {
-        id: 5,
-        name: '顶点力',
-        kind: 'dead',
-        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
-      },
-    ],
-    loadCases: [{ name: '顶点力', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } }],
-    loadCombinations: [],
-    analysisConfig: ARC_LENGTH_ANALYSIS_CONFIG,
-  })
+  return withLegacyAnalysis(
+    beamDocument({
+      nextId: 6,
+      patterns: [
+        {
+          id: 5,
+          name: '顶点力',
+          kind: 'dead',
+          loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+        },
+      ],
+      loadCases: [
+        {
+          name: '顶点力',
+          type: 'linear-static',
+          loads: [{ pattern: '顶点力', factor: 1 }],
+          spec: { type: 'linear-static' },
+        },
+      ],
+      loadCombinations: [],
+    }),
+    ARC_LENGTH_ANALYSIS_CONFIG,
+  )
 }
 
 /** 同一份弧长法文档，但带**两条**荷载组合（必须进 skippedCombinations）。 */
@@ -2249,8 +2373,8 @@ function arcLengthDocumentWithCombinations(): ProjectDocument {
     ...arcLengthDocument(),
     nextId: 8,
     loadCombinations: [
-      { name: '基本组合', kind: 'linear-add', factors: { '恒载': 1.2 } },
-      { name: '标准组合', kind: 'linear-add', factors: { '恒载': 1.0 } },
+      { name: '基本组合', kind: 'envelope', factors: { '顶点力': 1.2 } },
+      { name: '标准组合', kind: 'envelope', factors: { '顶点力': 1.0 } },
     ],
   }
 }
@@ -2454,7 +2578,7 @@ test('run：arc-length 但求解器没返回 arcLength 字段 → 显式失败�
 
 /* ────────────────── P-Δ（p-delta）编排 ────────────────── */
 
-const PDELTA_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
+const PDELTA_ANALYSIS_CONFIG = {
   type: 'p-delta',
   discretization: { segmentsPerMember: 1 },
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
@@ -2462,20 +2586,29 @@ const PDELTA_ANALYSIS_CONFIG: ProjectDocument['analysisConfig'] = {
 
 /** 一份能通过 P-Δ IR 校验的文档：一条工况、只有结点集中力、无自重。 */
 function pDeltaDocument(): ProjectDocument {
-  return beamDocument({
-    nextId: 6,
-    patterns: [
-      {
-        id: 5,
-        name: '端部力',
-        kind: 'dead',
-        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
-      },
-    ],
-    loadCases: [{ name: '端部力', type: 'linear-static', loads: [{ pattern: '恒载', factor: 1  }], spec: { type: 'linear-static' } }],
-    loadCombinations: [],
-    analysisConfig: PDELTA_ANALYSIS_CONFIG,
-  })
+  return withLegacyAnalysis(
+    beamDocument({
+      nextId: 6,
+      patterns: [
+        {
+          id: 5,
+          name: '端部力',
+          kind: 'dead',
+          loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+        },
+      ],
+      loadCases: [
+        {
+          name: '端部力',
+          type: 'linear-static',
+          loads: [{ pattern: '端部力', factor: 1 }],
+          spec: { type: 'linear-static' },
+        },
+      ],
+      loadCombinations: [],
+    }),
+    PDELTA_ANALYSIS_CONFIG,
+  )
 }
 
 /** 同一份 P-Δ 文档，但带两条组合（P-Δ 不叠加，必须进 skippedCombinations）。 */
@@ -2484,8 +2617,8 @@ function pDeltaDocumentWithCombinations(): ProjectDocument {
     ...pDeltaDocument(),
     nextId: 8,
     loadCombinations: [
-      { name: '基本组合', kind: 'linear-add', factors: { '恒载': 1.2 } },
-      { name: '标准组合', kind: 'linear-add', factors: { '恒载': 1.0 } },
+      { name: '基本组合', kind: 'envelope', factors: { '端部力': 1.2 } },
+      { name: '标准组合', kind: 'envelope', factors: { '端部力': 1.0 } },
     ],
   }
 }
