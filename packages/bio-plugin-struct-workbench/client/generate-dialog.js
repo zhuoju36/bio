@@ -76,7 +76,9 @@ function setNumber(node, name, value) {
 /** SVG 文本元素：必须用 SVG 命名空间创建，否则浏览器里不渲染。 */
 function svgText(doc, text, className) {
   const node = svgEl(doc, 'text')
-  if (className) node.className = className
+  // SVGElement.className 是 SVGAnimatedString（只读），不能像 HTML 那样赋值；
+  // 统一走 setAttribute('class')。
+  if (className) node.setAttribute('class', className)
   node.textContent = text
   return node
 }
