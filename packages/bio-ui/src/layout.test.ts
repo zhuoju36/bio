@@ -92,6 +92,7 @@ test('布局：持久化值损坏时退回默认布局并告警，不抛错', ()
     right: 312,
     bottom: 148,
     collapsed: { left: false, right: false, bottom: false },
+    collapsedSections: {},
   })
   assert.equal(warnings.length, 1)
 
@@ -149,4 +150,69 @@ test('布局：存储 set 抛错时仍更新内存状态（隐私模式不崩）
   layout.setSize('right', 380)
   assert.equal(layout.state.right, 380)
   assert.ok(warnings.some((message) => message.includes('无法持久化')))
+})
+
+// ── 堆叠槽位的分区折叠 ────────────────────────────────────────
+
+test('布局：分区折叠状态与尺寸/槽位折叠存在同一个 storage 对象里', () => {
+  const store = createMemoryLayoutStore()
+  const first = createShellLayout({ store })
+
+  first.setSectionCollapsed('properties', true)
+  first.setSectionCollapsed('results', true)
+
+  const raw = store.get(LAYOUT_STORAGE_KEY)
+  assert.ok(raw !== null)
+  const persisted = JSON.parse(raw) as {
+    left: number
+    collapsed: Record<string, boolean>
+    collapsedSections: Record<string, boolean>
+  }
+  // 同一个 key、同一个 JSON 对象：不新开 storage key，刷新不会读到两份彼此打架的布局
+  assert.equal(persisted.collapsedSections['properties'], true)
+  assert.equal(persisted.collapsedSections['results'], true)
+  assert.equal('properties' in persisted.collapsed, false, '分区折叠不混进槽位折叠')
+
+  const second = createShellLayout({ store })
+  assert.equal(second.state.collapsedSections['properties'], true)
+  assert.equal(second.state.collapsedSections['results'], true)
+  assert.equal(second.state.collapsedSections['analysis'], undefined, '没折叠过的分区不该出现')
+
+  // 展开后从持久化值里删掉，而不是留一个 false（值越小越不容易被误读）
+  second.toggleSection('properties')
+  assert.equal(second.toggleSection('results'), false)
+  assert.equal(second.state.collapsedSections['properties'], undefined)
+  const third = createShellLayout({ store })
+  assert.deepEqual(third.state.collapsedSections, {})
+})
+
+test('布局：collapsedSections 畸形输入逐项告警并继续，不抛错', () => {
+  const warnings: string[] = []
+  const state = parseLayoutState(
+    JSON.stringify({
+      collapsedSections: { properties: true, analysis: 'yes', '': true, results: 1 },
+    }),
+    (message) => warnings.push(message),
+  )
+
+  assert.equal(state.collapsedSections['properties'], true)
+  assert.equal(state.collapsedSections['analysis'], undefined)
+  assert.equal(state.collapsedSections[''], undefined)
+  assert.equal(state.collapsedSections['results'], undefined)
+  assert.ok(warnings.length >= 3, `应逐项报告畸形分区，实际：${warnings.join(' | ')}`)
+
+  // 整体不是对象/是数组：当作没存过，而不是让应用起不来
+  const arrayValue = parseLayoutState(
+    JSON.stringify({ collapsedSections: ['properties'] }),
+    () => {},
+  )
+  assert.deepEqual(arrayValue.collapsedSections, {})
+})
+
+test('布局：分区 key 为空时忽略并告警', () => {
+  const warnings: string[] = []
+  const layout = createShellLayout({ warn: (message) => warnings.push(message) })
+  layout.setSectionCollapsed('', true)
+  assert.deepEqual(layout.state.collapsedSections, {})
+  assert.ok(warnings.some((message) => message.includes('分区 key 不能为空')))
 })

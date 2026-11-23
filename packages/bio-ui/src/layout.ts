@@ -31,12 +31,19 @@ export const DEFAULT_SLOT_SIZES = {
   bottom: 148,
 } as const satisfies Record<ResizableSlotId, number>
 
-/** 布局状态快照（不可变，变更时整体替换）。 */
+/**
+ * 布局状态快照（不可变，变更时整体替换）。
+ *
+ * `collapsedSections` 是**堆叠槽位里的分区**（右栏默认：属性/分析/结果）的折叠状态。
+ * 只记录折叠为 `true` 的键——键是分区 key（分组名，或未分组面板的面板 id），
+ * 展开时直接删掉，持久化值因此只有用户真正折起来的几项。
+ */
 export interface SlotLayoutState {
   readonly left: number
   readonly right: number
   readonly bottom: number
   readonly collapsed: Readonly<Record<ResizableSlotId, boolean>>
+  readonly collapsedSections: Readonly<Record<string, boolean>>
 }
 
 /**
@@ -76,6 +83,15 @@ export interface ShellLayout {
   setCollapsed(slot: ResizableSlotId, collapsed: boolean): void
   /** 翻转折叠状态，返回新状态。 */
   toggle(slot: ResizableSlotId): boolean
+  /**
+   * 设置堆叠槽位里某个分区的折叠状态。
+   *
+   * `section` 是分区 key（分组名或未分组面板 id）；空名忽略并告警，
+   * 因为分区 key 来自插件，畸形值不该让界面炸掉。
+   */
+  setSectionCollapsed(section: string, collapsed: boolean): void
+  /** 翻转分区折叠状态，返回新状态。 */
+  toggleSection(section: string): boolean
   /** 订阅变更，返回注销函数。 */
   subscribe(listener: LayoutListener): () => void
 }
@@ -87,6 +103,7 @@ export function defaultLayoutState(): SlotLayoutState {
     right: DEFAULT_SLOT_SIZES.right,
     bottom: DEFAULT_SLOT_SIZES.bottom,
     collapsed: { left: false, right: false, bottom: false },
+    collapsedSections: {},
   }
 }
 
@@ -153,6 +170,34 @@ export function parseLayoutState(
     return value
   }
 
+  /**
+   * 分区折叠状态：只保留 `true`。
+   *
+   * 与其它字段一样**畸形输入报问题并继续**：值不是对象就当没存过；
+   * 单个分区值不是布尔就跳过该项，不影响其它分区和其它布局字段。
+   */
+  const readCollapsedSections = (): Record<string, boolean> => {
+    const value = record['collapsedSections']
+    if (value === undefined) return {}
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      warn('[bio-ui] 分区折叠字段 collapsedSections 不是对象，已忽略')
+      return {}
+    }
+    const result: Record<string, boolean> = {}
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (key.trim() === '') {
+        warn('[bio-ui] 分区折叠字段含空分区名，已忽略')
+        continue
+      }
+      if (typeof entry !== 'boolean') {
+        warn(`[bio-ui] 分区 ${key} 的折叠状态不是布尔值，已按展开处理`)
+        continue
+      }
+      if (entry) result[key] = true
+    }
+    return result
+  }
+
   return {
     left: readSize('left'),
     right: readSize('right'),
@@ -162,6 +207,7 @@ export function parseLayoutState(
       right: readCollapsed('right'),
       bottom: readCollapsed('bottom'),
     },
+    collapsedSections: readCollapsedSections(),
   }
 }
 
@@ -268,6 +314,25 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
     toggle(slot) {
       const next = !current.collapsed[slot]
       this.setCollapsed(slot, next)
+      return next
+    },
+
+    setSectionCollapsed(section, collapsed) {
+      if (typeof section !== 'string' || section.trim() === '') {
+        warn('[bio-ui] 分区 key 不能为空，忽略折叠变更')
+        return
+      }
+      const wasCollapsed = current.collapsedSections[section] === true
+      if (wasCollapsed === collapsed) return
+      const next: Record<string, boolean> = { ...current.collapsedSections }
+      if (collapsed) next[section] = true
+      else delete next[section]
+      commit({ ...current, collapsedSections: next })
+    },
+
+    toggleSection(section) {
+      const next = current.collapsedSections[section] !== true
+      this.setSectionCollapsed(section, next)
       return next
     },
 
