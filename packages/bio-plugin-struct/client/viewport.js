@@ -369,7 +369,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const sectionSizeOf = (member) => G.sectionSize(member, store.document?.sections)
-    const thicknessOf = (member) => G.plateThickness(member, store.document?.sections)
+    // `/api/state` 的构件行不带 `sectionId`（那是文档成员的字段），所以第二个来源
+    // 必须经 `docMemberOf` 把单元接回文档，否则 16 块板都会退回默认 0.2 m。
+    const thicknessOf = (member) =>
+      G.plateThickness(member, store.document?.sections, docMemberOf(member))
     const memberKindOf = (member) => {
       if (isPlateMember(member)) return 'slab'
       const kind = docMemberOf(member)?.kind
@@ -646,7 +649,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         )
       }
       if (fallbackThickness > 0) {
-        notes.model.push(`${fallbackThickness} 块板/墙缺少壳厚，按 0.2 m 显示`)
+        notes.model.push(G.fallbackThicknessNote(fallbackThickness))
       }
       if (invalidMembers > 0) {
         notes.model.push(`${invalidMembers} 个构件几何无效，已跳过绘制`)

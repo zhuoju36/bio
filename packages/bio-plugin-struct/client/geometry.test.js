@@ -15,6 +15,7 @@ import {
   arrowsAlong,
   arrowsOnQuad,
   colorScale,
+  fallbackThicknessNote,
   fitDistance,
   forceArrow,
   hermiteCurvePoints,
@@ -145,12 +146,45 @@ test('sectionSize：来源优先级 member > section > 名称 > 兜底', () => {
   assert.equal(sectionSize(null, null).source, 'fallback')
 })
 
-test('plateThickness：优先文档壳厚，缺失时兜底并标来源', () => {
+test('plateThickness：文档 Slab 的截面厚度能送到棱柱（0.15 m，不是默认 0.2）', () => {
+  // 这份 doc 与 examples/bio-demo-web 的四边简支方板同形：板构件引用
+  // sectionId=3，截面的 params.thickness=0.15；`/api/state` 的构件行没有
+  // sectionId，必须靠 documentMember 接回文档。
+  const document = {
+    members: [{ id: 1, kind: 'slab', sectionId: 3 }],
+    sections: [{ id: 3, name: '板 150', shape: 'rect', params: { thickness: 0.15 } }],
+  }
+  const member = { id: 1, type: 'shell4' }
+  const thickness = plateThickness(member, document.sections, document.members[0])
+  assert.deepEqual(thickness, { thickness: 0.15, source: 'section' })
+  // 棱柱真的用了 0.15（plateSolid 的默认值同样是 0.2，单独断言它不吃默认值）。
+  const solid = plateSolid([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], thickness.thickness)
+  close(solid.thickness, 0.15)
+})
+
+test('plateThickness：壳单元 props.thickness 优先于文档（更贴近求解器实际值）', () => {
+  const document = {
+    sections: [{ id: 3, params: { thickness: 0.15 } }],
+  }
   assert.deepEqual(
-    plateThickness({ sectionId: 9 }, [{ id: 9, params: { thickness: 0.12 } }]),
-    { thickness: 0.12, source: 'section' },
+    plateThickness({ thickness: 0.12 }, document.sections, { sectionId: 3 }),
+    { thickness: 0.12, source: 'unit' },
   )
+  assert.deepEqual(
+    plateThickness({ props: { thickness: 0.18 } }, document.sections, { sectionId: 3 }),
+    { thickness: 0.18, source: 'unit' },
+  )
+})
+
+test('plateThickness：空 doc / 坏数据兜底 0.2 并给一条可操作 note', () => {
   assert.deepEqual(plateThickness({}, []), { thickness: 0.2, source: 'fallback' })
+  // 缺字段、NaN、非正厚度都继续往下找来源，不抛异常。
+  assert.deepEqual(plateThickness(null, null, null), { thickness: 0.2, source: 'fallback' })
+  assert.equal(plateThickness({ thickness: Number.NaN }, []).source, 'fallback')
+  assert.equal(plateThickness({ thickness: 0 }, []).source, 'fallback')
+  assert.match(fallbackThicknessNote(16), /16 块板\/墙缺少板厚（按 0\.2 m 显示）/)
+  assert.equal(fallbackThicknessNote(0), '', '没有缺失时不能push一条空提示')
+  assert.equal(fallbackThicknessNote(Number.NaN), '')
 })
 
 test('plateAxes / plateSolid：法向、面积与 8 顶点棱柱', () => {
