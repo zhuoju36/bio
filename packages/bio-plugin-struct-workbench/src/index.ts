@@ -56,6 +56,8 @@ import { PlasticHingeCapacityRegistryImpl } from './services.ts'
 import { StructWorkbench } from './workbench.ts'
 
 export * from './services.ts'
+// 荷载 / 模板样式编辑端点（HTTP 无关的纯函数，见 src/loads.ts）。
+export * from './loads.ts'
 export { StructWorkbench } from './workbench.ts'
 export type { WorkbenchDeps } from './workbench.ts'
 

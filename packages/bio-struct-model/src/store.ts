@@ -1693,6 +1693,20 @@ export class StructModelStore {
     )
   }
 
+  /**
+   * 校验一条荷载条目（**不写文档**）。
+   *
+   * 给"整体替换样式"的调用方复用同一套入口守卫：`addPattern` / `updatePattern`
+   * 按既有语义只校验样式字段、不校验 `loads`；而 HTTP 端点允许一次创建/替换
+   * 整个样式，那里的每条荷载必须走与 `addLoad` 完全相同的校验——否则客户端
+   * 可以绕过 `addLoad` 写进一条悬空引用的荷载。
+   *
+   * @throws 目标构件不存在、种类未知、数值非有限、分量全零时抛可操作错误。
+   */
+  assertLoad(load: Load): void {
+    this.#assertLoadEntry(load)
+  }
+
   /* ─────────────────────────── 荷载条目 CRUD ─────────────────────────── */
 
   /**
