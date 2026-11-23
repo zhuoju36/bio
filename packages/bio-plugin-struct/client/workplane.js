@@ -226,6 +226,40 @@ export function pointOnPlane(plane, a, b) {
 }
 
 /**
+ * 工作平面网格的布局：以 `spacing` 为基本格，模型太大时按 1→2→5→10… 加粗，
+ * 让网格保持"看得清又不糊成一片"。
+ *
+ * 单位随调用方（视口用米）：`span` 是模型在平面里的跨度，`spacing` 是格距。
+ * 返回值同样用该单位：`half` 是网格半边长，`cell` 是实际格距。
+ *
+ * 为什么不直接复用 `niceGridSize`：那个是给"永远水平的地面"按 20 格
+ * 推的，不保证格距是 1 m；楼层锁定要的是**1 m 一格**（`gridSpacing` 的
+ * 默认 1000 mm），只在模型过大时才按整数倍放粗。
+ *
+ * @param {number} span 模型在平面里的最大跨度
+ * @param {number} spacing 基本格距（米），来自 `floorWorkplane` 的 mm/1000
+ * @param {number} [maxDivisions=60] 半边长最多多少格（控制顶点数）
+ * @returns {{cell:number, half:number, divisions:number}}
+ */
+export function workplaneGridLayout(span, spacing, maxDivisions = 60) {
+  const base = Number.isFinite(spacing) && spacing > 0 ? spacing : 1
+  const limit = Number.isFinite(maxDivisions) && maxDivisions >= 4 ? Math.floor(maxDivisions) : 60
+  const modelSpan = Number.isFinite(span) && span > 0 ? span : base * 8
+  // 目标半边长取模型半跨的 0.8 倍（整张网格约为模型跨度 1.6 倍），
+  // 边缘才不会正好切在构件上。
+  const target = Math.max(modelSpan * 0.8, base * 4)
+  const factors = [2, 2.5, 2]
+  let cell = base
+  let guard = 0
+  while (target / cell > limit && guard < 64) {
+    cell *= factors[guard % factors.length]
+    guard += 1
+  }
+  const divisions = Math.min(Math.max(Math.ceil(target / cell), 4), limit)
+  return { cell, half: divisions * cell, divisions }
+}
+
+/**
  * 楼层锁定：世界 XY 平面在给定 Z 处的实例。
  *
  * 多带两件**只用于显示**的元数据：

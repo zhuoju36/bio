@@ -15,6 +15,7 @@ import {
   intersectRay,
   pointOnPlane,
   projectToPlane,
+  workplaneGridLayout,
 } from './workplane.js'
 
 const close = (actual, expected, tolerance = 1e-9) =>
@@ -221,4 +222,35 @@ test('floorWorkplane：网格间距可传，非法输入返回 undefined', () =>
   assert.equal(floorWorkplane(0, 0), undefined)
   assert.equal(floorWorkplane(0, -1000), undefined)
   assert.equal(floorWorkplane(0, Number.POSITIVE_INFINITY), undefined)
+})
+
+test('workplaneGridLayout：默认 1 m 格距随模型跨度取整，格距保持 1→2→5→10 序列', () => {
+  const small = workplaneGridLayout(6, 1)
+  assert.equal(small.cell, 1)
+  assert.equal(small.divisions, 5)
+  close(small.half, small.cell * small.divisions)
+
+  // 120 m 的模型在 60 格上限下必须放粗到 2 m 格，否则一条线一根像素。
+  const large = workplaneGridLayout(120, 1)
+  assert.equal(large.cell, 2)
+  assert.ok(large.divisions <= 60)
+  close(large.half, large.cell * large.divisions)
+  assert.ok(large.half >= 120 * 0.8)
+
+  // 600 m 时格距沿 1 → 2 → 5 → 10 走，不是任意浮点数。
+  assert.equal(workplaneGridLayout(600, 1).cell, 10)
+  // 0.5 m 格距（gridSpacing = 500 mm）保持半米格。
+  assert.equal(workplaneGridLayout(6, 0.5).cell, 0.5)
+})
+
+test('workplaneGridLayout：maxDivisions 是硬上限，畸形输入不抛异常', () => {
+  const tight = workplaneGridLayout(1000, 1, 10)
+  assert.ok(tight.divisions <= 10)
+  close(tight.half, tight.cell * tight.divisions)
+  assert.ok(tight.half >= 1000 * 0.8)
+
+  const fallback = workplaneGridLayout(Number.NaN, Number.NaN)
+  assert.ok(fallback.cell > 0)
+  assert.ok(fallback.half > 0)
+  assert.ok(fallback.divisions >= 4)
 })
