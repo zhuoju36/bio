@@ -34,9 +34,11 @@ import type {
   LoadCombination,
   MetricRegistry,
   MetricResult,
+  CaseResult,
   ProjectDocument,
   SolveResult,
   StructSolverRegistry,
+  StructSolverService,
   StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore, deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
@@ -1578,21 +1580,27 @@ export class StructWorkbench implements StructAnalysisService {
       )
     }
 
-    // ── 3. 分析类型：v1 只做线性阶段化（ADR-0022 §六/§七） ────────
-    // 派生层已经对"非 linear + 阶段"显式失败；这里再兜一层，因为文档的
+    // ── 3. 分析类型：linear（逐阶段解）或 nonlinear-static（内核阶段求解） ──
+    // 派生层已经对"没有阶段语义的类型 + 阶段"显式失败；这里再兜一层，因为文档的
     // analysisType 可能在 open 之后被编辑（派生期检查必然也拦）。
     const analysisType: AnalysisType = fullModel.analysisType ?? 'linear'
-    if (analysisType !== 'linear') {
+    if (analysisType !== 'linear' && analysisType !== 'nonlinear-static') {
       throw new Error(
         `stage-analysis-type-unsupported: 文档有施工阶段，但分析类型是 ${analysisType}；` +
-          'v1 的阶段化只支持 linear。非线性阶段化需要内核的增量加载路径 / 单元出生语义 /' +
-          '状态跨模型保留（ADR-0022 §六），当前没有——不会静默退回线性或一次性。',
+          '阶段化只支持 linear（逐阶段线性增量）与 nonlinear-static' +
+          '（内核 solve_staged_nonlinear：增量续算 + 单元出生 + 状态跨阶段）。' +
+          '不会静默退回线性或一次性。',
       )
     }
+    const stagedNonlinear = analysisType === 'nonlinear-static'
 
     // ── 4. 逐阶段 IR 校验（与 run() 对完整模型同一口径） ──────────
+    // 非线性阶段子模型的工况带 gravity 是**合法**的（适配层翻成 `beginStage(gravity)`），
+    // 所以逐阶段校验要显式声明 `staged`——一次性非线性仍必须拒绝它（见 validate.ts）。
     for (const stage of stages) {
-      const report = validateAnalysisModel(stage.model)
+      const report = stagedNonlinear
+        ? validateAnalysisModel(stage.model, undefined, { staged: true })
+        : validateAnalysisModel(stage.model)
       const errors = report.issues.filter((issue) => issue.severity !== 'warning')
       if (errors.length > 0) {
         throw new Error(
@@ -1625,7 +1633,20 @@ export class StructWorkbench implements StructAnalysisService {
     }
     const solver = pick.solver
 
-    // ── 7. 逐阶段求解 + 累加 ─────────────────────────────────────
+    // ── 7. 非线性阶段：整条序列交给内核（不做逐阶段 solve + 累加） ──
+    if (stagedNonlinear) {
+      return await this.#executeStagedNonlinear({
+        derived,
+        fullModel,
+        stages,
+        solver,
+        inputHash,
+        startedAt,
+        store,
+      })
+    }
+
+    // ── 7'. 线性阶段：逐阶段求解 + 累加（T2，行为不变） ─────────────
     let accumulator = emptyStagedAccumulator(fullModel)
     const stageResults: StagedStageResult[] = []
     for (const stage of stages) {
@@ -1673,6 +1694,201 @@ export class StructWorkbench implements StructAnalysisService {
     // 本次阶段化运行已经覆盖到当前文档，纵向失效标记可以清了
     // （与 #execute 同一语义：编辑之后的下一次 document-changed 才报新影响面）。
     store.clearInvalidation()
+    this.#lastStagedRun = run
+    return run
+  }
+
+  /**
+   * **非线性阶段**求解（ADR-0022 §六，T3）：把整条阶段序列交给求解器的
+   * `solveStaged`，一次算完，再把内核的**累计量**翻译成 `StagedAnalysisRun`。
+   *
+   * ## 为什么不能复用 T2 的"逐阶段 solve + 累加"
+   *
+   * T2 的线性路径成立的前提是叠加原理：`K(E_k)·Δu_k = ΔF_k`，各阶段相互独立。
+   * 非线性下两个前提都没了：
+   *  - 新单元的**安装构形** `u_act` 是"阶段起点位移在该单元自由度上的采样"，
+   *    只有内核知道（它要在每阶段起点做刚体延伸）；
+   *  - 塑性铰的 `θp` 要跨阶段累积。
+   * 逐阶段 `solve` 会让新单元"一出生就带着前期变形"（ADR-0022 §八 算例 C 的
+   * 100/100 而不是 150/50），而且每个阶段从零屈服。所以这里必须调
+   * `solveStaged`；求解器没有这个能力时**显式失败**，不退回逐阶段解。
+   *
+   * ## 累计 / 增量
+   *
+   * 内核逐阶段给的是**阶段末累计**（同一套全局自由度上的位移/反力）。本方法：
+   *  - `cumulative` 直接用内核值；
+   *  - `incremental` = 本阶段累计 − 上一阶段累计。⚠️ 与线性路径的
+   *    `incremental` 有一处**口径差别**：线性路径的新结点增量"不含刚体延伸"
+   *    （编排层自己算了安装位移场），而内核不导出 `u_act`，所以非线性路径的
+   *    新结点增量里**含**安装位移。差别只影响新结点，且 `cumulative` 两者一致；
+   *    详见 `services.ts` 中 `StagedStageQuantities.displacements` 的说明。
+   *
+   * ## 端力
+   *
+   * 内核 Rust 侧有 `StagedNonlinearStageResult.element_forces`，但当前 wasm
+   * 绑定还没导出（见 `FemrsStagedResult.elementForces`）。这里**缺省 + 警告**，
+   * 不补 0、也不在外部按位移复算（共旋端力取决于 `u_act` 与塑性状态）。
+   */
+  async #executeStagedNonlinear(args: {
+    readonly derived: DerivationResult
+    readonly fullModel: AnalysisModel
+    readonly stages: readonly DerivedStage[]
+    readonly solver: StructSolverService
+    readonly inputHash: string
+    readonly startedAt: number
+    readonly store: StructModelStore
+  }): Promise<StagedAnalysisRun> {
+    const { fullModel, stages, solver } = args
+    const solveStaged = solver.solveStaged
+    if (solveStaged === undefined) {
+      throw new Error(
+        `stage-solver-capability-missing: 求解器 ${solver.solverId} 没有 solveStaged 能力，` +
+          '无法做「施工阶段 + nonlinear-static」。非线性阶段化必须由求解器**一次**推进' +
+          '整条路径（单元出生 + 安装构形 + 状态跨阶段）；逐阶段调用 solve 会丢掉 u_act 与' +
+          '塑性铰状态，得到"新构件一出生就带着前期变形"的假结果。' +
+          '请换一个声明 solveStaged 的求解器（femrs 适配层已提供）。',
+      )
+    }
+
+    let staged
+    try {
+      staged = await solveStaged.call(solver, {
+        model: fullModel,
+        stages: stages.map((stage) => ({ name: stage.name, model: stage.model })),
+      })
+    } catch (error) {
+      throw new Error(
+        `施工阶段非线性求解失败（求解器 ${solver.solverId}）：${describeError(error)}`,
+        { cause: error },
+      )
+    }
+    if (staged.stages.length !== stages.length) {
+      throw new Error(
+        `求解器返回 ${staged.stages.length} 个阶段结果，输入是 ${stages.length} 个阶段：` +
+          '阶段结果无法按顺序对应，拒绝按错位的数据拼阶段结果。',
+      )
+    }
+
+    const dofs = fullModel.dofs
+    const total = fullModel.nodes.length * dofs
+    // 显式标注宽类型：内核结果数组是 `Float64Array<ArrayBufferLike>`，
+    // 而 `new Float64Array(n)` 在 TS 5.7 的 lib 里是 `Float64Array<ArrayBuffer>`。
+    let previousDisplacements: Float64Array = new Float64Array(total)
+    /** 上一阶段的累计反力；某阶段求解器没给反力后保持 `undefined`（缺省 ≠ 0）。 */
+    let previousReactions: Float64Array | undefined = new Float64Array(total)
+    const stageResults: StagedStageResult[] = []
+
+    for (const [index, stage] of stages.entries()) {
+      const outcome = staged.stages[index]
+      if (outcome === undefined) {
+        throw new Error(
+          `求解器没有返回第 ${index + 1} 个施工阶段「${stage.name}」的结果（内部缺陷：阶段数已核对）。`,
+        )
+      }
+      if (outcome.displacements.length !== total) {
+        throw new Error(
+          `施工阶段「${stage.name}」的位移数组长度 ${outcome.displacements.length} 与完整模型` +
+            `（${fullModel.nodes.length} 个结点 × ${dofs} 自由度 = ${total}）不一致：` +
+            '不能按错位的数据出阶段结果。',
+        )
+      }
+      const warnings: string[] = []
+      if (outcome.endForces === undefined) {
+        warnings.push(
+          `施工阶段「${stage.name}」：求解器没有导出阶段端力（内核 wasm 绑定尚未导出 ` +
+            '`element_forces`），累计端力不可用（缺省 ≠ 端力为 0）。',
+        )
+      }
+
+      // ── 位移：内核给累计，增量由相邻阶段相减 ──────────────────
+      const cumulativeDisplacements = outcome.displacements
+      const incrementalDisplacements = new Float64Array(total)
+      for (let position = 0; position < total; position++) {
+        incrementalDisplacements[position] =
+          (cumulativeDisplacements[position] ?? 0) - (previousDisplacements[position] ?? 0)
+      }
+
+      // ── 反力：内核同样给累计；增量需要上一阶段的反力 ───────────
+      let cumulativeReactions: Float64Array | undefined
+      let incrementalReactions: Float64Array | undefined
+      const rawReactions = outcome.reactions
+      if (rawReactions === undefined) {
+        warnings.push(
+          `施工阶段「${stage.name}」：求解器没有导出反力（reactions），` +
+            '本阶段累计反力与增量反力不可用（缺省 ≠ 反力为 0）。',
+        )
+      } else if (rawReactions.length !== total) {
+        throw new Error(
+          `施工阶段「${stage.name}」的反力数组长度 ${rawReactions.length} 与完整模型` +
+            `（${total} 自由度）不一致。`,
+        )
+      } else {
+        cumulativeReactions = rawReactions
+        if (previousReactions === undefined) {
+          warnings.push(
+            `施工阶段「${stage.name}」：前序阶段缺反力，本阶段增量反力不完整，因此不给出（缺省 ≠ 0）。`,
+          )
+        } else {
+          const diff = new Float64Array(total)
+          for (let position = 0; position < total; position++) {
+            diff[position] = (rawReactions[position] ?? 0) - (previousReactions[position] ?? 0)
+          }
+          incrementalReactions = diff
+        }
+      }
+
+      // ── 端力：产物导出后按累计口径给出（当前产物没有；见方法 JSDoc） ──
+      const cumulativeEndForces = outcome.endForces
+
+      // 阶段结果：`cases` 放**本阶段增量**（与线性路径同口径），
+      // provenance 指向整条阶段序列（非线性没有"单阶段独立求解"这回事）。
+      const cases: Record<string, CaseResult> = Object.create(null) as Record<string, CaseResult>
+      cases[stage.name] = {
+        displacements: incrementalDisplacements,
+        ...(incrementalReactions === undefined ? {} : { reactions: incrementalReactions }),
+      }
+      const stageResult: SolveResult = { cases, provenance: staged.provenance }
+
+      const cumulative: StagedStageQuantities = {
+        displacements: cumulativeDisplacements,
+        ...(cumulativeReactions === undefined ? {} : { reactions: cumulativeReactions }),
+        ...(cumulativeEndForces === undefined ? {} : { endForces: cumulativeEndForces }),
+      }
+      const incremental: StagedStageQuantities = {
+        displacements: incrementalDisplacements,
+        ...(incrementalReactions === undefined ? {} : { reactions: incrementalReactions }),
+      }
+
+      stageResults.push({
+        stageId: stage.stage.id,
+        name: stage.name,
+        inputHash: hashAnalysisModel(stage.model),
+        members: stage.members,
+        elements: stage.elements,
+        activeElements: stage.model.elements.map((element) => element.id),
+        result: stageResult,
+        cumulative,
+        incremental,
+        iterations: outcome.iterations,
+        warnings,
+      })
+      previousDisplacements = cumulativeDisplacements
+      previousReactions = cumulativeReactions
+    }
+
+    const finishedAt = this.#now()
+    const warnings = stageResults.flatMap((stage) => stage.warnings)
+    const run: StagedAnalysisRun = {
+      solverId: solver.solverId,
+      inputHash: args.inputHash,
+      dofs: fullModel.dofs,
+      derivedFingerprint: args.derived.fingerprint,
+      stages: stageResults,
+      elapsedMs: finishedAt - args.startedAt,
+      ranAt: new Date(finishedAt).toISOString(),
+      ...(warnings.length > 0 ? { warnings } : {}),
+    }
+    args.store.clearInvalidation()
     this.#lastStagedRun = run
     return run
   }

@@ -526,9 +526,16 @@ export interface StagedStageQuantities {
   /**
    * 位移（m / rad，随自由度）。
    *
-   * `cumulative` 是阶段末的**总量**（含前序阶段、含新结点的刚体延伸）；
-   * `incremental` 是相对**阶段开始构形**的增量——对新结点而言它是"安装之后
-   * 的变形"，不含刚体延伸。
+   * `cumulative` 是阶段末的**总量**（含前序阶段、含新结点的安装位移）。
+   *
+   * `incremental` 的**口径随分析类型**（唯一的差别，新结点才有）：
+   *  - **线性阶段**（T2）：编排层自己算安装位移场，所以新结点的增量是"安装之后
+   *    的变形"、**不含**刚体延伸；
+   *  - **非线性阶段**（T3）：内核只给累计量、不导出各单元的 `u_act`，所以
+   *    `incremental = 本阶段累计 − 上一阶段累计`，新结点的增量里**含**安装位移。
+   *
+   * 两者的 `cumulative` 完全一致，"阶段末构形"不受影响；需要"安装后的变形"时
+   * 必须用非线性结果时请用 `cumulative` 减去安装前的构形（或直接读端力）。
    */
   readonly displacements: Float64Array
   /** 支座反力（N / N·m）；求解器没导出时缺省。 */
@@ -580,12 +587,17 @@ export interface StagedStageResult {
    */
   readonly activeElements: readonly number[]
   /**
-   * 本阶段子模型的原始求解结果（`cases` 以阶段名为键）。
+   * 本阶段的求解结果（`cases` 以阶段名为键）。
    *
-   * ⚠️ **纯激活阶段**（本阶段没有任何荷载）的增量恒为零。为了让端力/反力有
-   * 正确的逐单元元组长度，编排层用一条**空增量工况**求解该阶段子模型；
-   * 此时 `result.provenance.inputHash` 是那条空工况模型的哈希，而
-   * {@link inputHash} 仍是不含空工况的阶段子 IR 哈希（零荷载，两者语义等价）。
+   * - **线性阶段**（T2）：本阶段子模型的**原始**求解结果。⚠️ **纯激活阶段**
+   *   （本阶段没有任何荷载）的增量恒为零；为了让端力/反力有正确的逐单元元组长度，
+   *   编排层用一条**空增量工况**求解该阶段子模型，此时
+   *   `result.provenance.inputHash` 是那条空工况模型的哈希，而 {@link inputHash}
+   *   仍是不含空工况的阶段子 IR 哈希（零荷载，两者语义等价）。
+   * - **非线性阶段**（T3）：**编排层合成**的结果——非线性没有"单阶段独立求解"
+   *   这回事（一次推进整条序列）。`cases[阶段名]` 给的是本阶段**增量**
+   *   （累计相减，与线性路径同名的量同口径），`provenance` 指向**整条阶段序列**
+   *   （`inputHash = hashStagedAnalysis(阶段序列)`）。
    */
   readonly result: SolveResult
   /** 累计量（阶段末，含前序阶段）。 */
@@ -594,6 +606,14 @@ export interface StagedStageResult {
   readonly incremental: StagedStageQuantities
   /** 本阶段的非致命提示（例如求解器没导出端力/反力）。 */
   readonly warnings: readonly string[]
+  /**
+   * 本阶段的 **Newton 迭代总次数**（含自动折半重试）。
+   *
+   * **只对非线性阶段（T3）给出**：线性阶段是"解一次方程"，没有迭代这回事，
+   * 缺省就是缺省（不是 0 次）——0 次迭代在非线性里是一个有意义的结论
+   * （本阶段外荷载为零、上一阶段已平衡，见 ADR-0022 §八 算例 C）。
+   */
+  readonly iterations?: number
 }
 
 /**
