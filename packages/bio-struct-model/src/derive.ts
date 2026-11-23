@@ -5221,6 +5221,11 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
   const activatedMembers: number[][] = []
   /** 第 1 阶段激活的构件 id。 */
   const stageOneMembers = new Set<number>()
+  /** 样式 id → 样式；阶段引用悬空必须在派生期显式失败（不静默丢荷载）。 */
+  const patternById = new Map<number, LoadPattern>()
+  for (const pattern of ctx.patterns) {
+    if (!patternById.has(pattern.id)) patternById.set(pattern.id, pattern)
+  }
 
   // ── 逐阶段校验形状 / 引用 ────────────────────────────────────────
   for (const [index, stage] of ctx.stages.entries()) {
@@ -5347,6 +5352,12 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
       if (stagePatternIds.has(rawPatternId)) {
         throw new Error(
           `stage-pattern-duplicate: ${stageLabel} 重复引用样式 ${rawPatternId}；同一批荷载会被静默相加。`,
+        )
+      }
+      if (!patternById.has(rawPatternId)) {
+        throw new Error(
+          `stage-pattern-missing: ${stageLabel} 引用了不存在的荷载样式 id ${rawPatternId}；` +
+            '阶段按 id 绑定样式，悬空引用会被静默忽略、少算一片荷载。',
         )
       }
       const rawFactor: unknown = rawRef['factor']

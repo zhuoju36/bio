@@ -5987,3 +5987,14 @@ test('阶段派生：阶段子模型不含使用阶段工况（只有本阶段�
     '第 1 阶段只引用自重样式，不该混入使用阶段工况的外力',
   )
 })
+
+test('阶段派生：阶段引用悬空样式 → 派生期 stage-pattern-missing（不静默丢荷载）', () => {
+  const doc: DerivationSource = {
+    ...stagedCantileverWithStages(),
+    documentStages: [
+      { id: 51, name: '第 1 段', activates: [1], loads: [{ patternId: 99 }] },
+      { id: 52, name: '第 2 段', activates: [2, 3], loads: [] },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(doc), /stage-pattern-missing/)
+})
