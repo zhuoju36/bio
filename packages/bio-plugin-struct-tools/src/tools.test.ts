@@ -33,6 +33,8 @@ import type {
   AnalysisRun,
   PlasticHingeCapacityProposal,
   PlasticHingeCapacityProvider,
+  StagedAnalysisRun,
+  StagedStageResult,
   StructAnalysisService,
 } from '@zhuoju36/bio-plugin-struct-workbench'
 
@@ -616,12 +618,12 @@ function skippedSpec(id: string, reason: string): CheckSpec {
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：按 id 提供四个服务端只读工具', () => {
+test('工具表：按 id 提供五个服务端只读工具', () => {
   const { tools } = createHarness()
 
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ['struct.run', 'struct.check', 'struct.query_result', 'struct.capacity'],
+    ['struct.run', 'struct.check', 'struct.query_result', 'struct.capacity', 'struct.run_staged'],
     '顺序是稳定的：工具定义一变动，模型侧 KV 缓存从第一个变化处失效（ADR-0016 §七）',
   )
   for (const tool of tools) {
@@ -634,7 +636,7 @@ test('工具表：按 id 提供四个服务端只读工具', () => {
   assert.deepEqual(toolNamed(tools, 'struct.query_result').parameters, {}, '查状态不需要参数')
 })
 
-test('工具表：四个工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
+test('工具表：五个工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
   const harness = createHarness()
   harness.analysis.open(beamDocument())
 
@@ -3247,4 +3249,151 @@ test('struct.capacity：render 给出逐构件容量与 notes（模型能直接�
   assert.match(text, /构件 1（B1，HW300×300，Q355）/)
   assert.match(text, /status=consistent/)
   assert.match(text, /注意：构件 2：没有显式牌号/)
+})
+
+/* ──────────────────────── struct.run_staged ──────────────────────── */
+
+/** 构造一个阶段结果（frame3d：1 结点 6 自由度，端力 12 元组）。 */
+function stagedStage(overrides: Partial<StagedStageResult> = {}): StagedStageResult {
+  const endForces: ElementLocalEndForces = {
+    values: Float64Array.from([0, 0, 0, 0, 30_000, 0, 0, 0, 0, 0, 0, 0]),
+    offsets: Uint32Array.from([0, 12]),
+    elementIds: Uint32Array.from([1]),
+    bases: ['local'],
+    types: ['frame3d'],
+  }
+  return {
+    stageId: 30,
+    name: '阶段 1',
+    inputHash: 'aaaa1111',
+    members: [1],
+    elements: [1],
+    // 结果内容不参与工具摘要，但类型要完整。
+    result: makeResult(),
+    cumulative: {
+      displacements: Float64Array.from([0, 0, -0.001, 0.0004, 0, 0]),
+      reactions: Float64Array.from([0, 0, 90_000, 0, 12_000, 0]),
+      endForces,
+    },
+    incremental: {
+      displacements: Float64Array.from([0, 0, -0.001, 0.0004, 0, 0]),
+    },
+    warnings: [],
+    ...overrides,
+  }
+}
+
+function fakeStagedAnalysis(
+  staged: StagedAnalysisRun,
+  options: { readonly stale?: boolean; readonly withRunStaged?: boolean } = {},
+): StructAnalysisService {
+  const notUsed =
+    (name: string) =>
+    (): never => {
+      throw new Error(`测试替身未实现 ${name}`)
+    }
+  const base = fakeAnalysis(fakeRun(6, DEFAULT_CASES))
+  return {
+    ...base,
+    ...(options.withRunStaged === false
+      ? {}
+      : {
+          runStaged: async () => staged,
+          stagedResult: () => staged,
+          stagedStale: options.stale ?? false,
+        }),
+  }
+}
+
+function stagedRun(): StagedAnalysisRun {
+  return {
+    solverId: 'femrs',
+    inputHash: 'deadbeef',
+    dofs: 6,
+    derivedFingerprint: 'default/v27',
+    stages: [
+      stagedStage(),
+      stagedStage({
+        stageId: 31,
+        name: '阶段 2',
+        inputHash: 'bbbb2222',
+        members: [2],
+        elements: [2],
+        warnings: ['本阶段没有新荷载（纯激活）'],
+      }),
+    ],
+    elapsedMs: 12,
+    ranAt: new Date(0).toISOString(),
+  }
+}
+
+test('struct.run_staged：返回阶段摘要（阶段数/累计最大位移/反力/弯矩/轴力），不吐原始数组', async () => {
+  const staged = stagedRun()
+  const tools = structTools({ analysis: fakeStagedAnalysis(staged) })
+  const outcome = await call(tools, 'struct.run_staged', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = outcome.value as Record<string, unknown>
+  assert.equal(value['stageCount'], 2)
+  assert.equal(value['inputHash'], 'deadbeef')
+  assert.equal(value['stale'], false)
+  const stages = value['stages'] as Record<string, unknown>[]
+  assert.equal(stages.length, 2)
+  const first = stages[0]!
+  assert.equal(first['name'], '阶段 1')
+  assert.equal(first['activeMembers'], 1)
+  assert.equal(first['newElementCount'], 1)
+  assert.equal(first['activeElementCount'], 1)
+  // 位移/反力最大值分平动、转动并带单位。
+  const maxDisplacement = first['maxDisplacement'] as {
+    translation?: { value: number; unit: string }
+    rotation?: { value: number; unit: string }
+  }
+  assert.equal(Math.abs(maxDisplacement.translation?.value ?? 0), 0.001)
+  assert.equal(maxDisplacement.translation?.unit, 'm')
+  assert.equal(maxDisplacement.rotation?.unit, 'rad')
+  const maxReaction = first['maxReaction'] as { translation?: { unit: string } }
+  assert.equal(maxReaction.translation?.unit, 'N')
+  // 端力：i 端分量 4 的 30 kN·m。
+  const moment = first['maxBendingMoment'] as {
+    value: number
+    componentIndex: number
+    elementId: number
+    unit: string
+  }
+  assert.equal(moment.value, 30_000)
+  assert.equal(moment.componentIndex, 4)
+  assert.equal(moment.elementId, 1)
+  assert.equal(moment.unit, 'N·m')
+  // 原始数组不进摘要：JSON 里不应出现位移数组字段。
+  assert.equal(JSON.stringify(value).includes('"displacements"'), false)
+  assert.equal(JSON.stringify(value).includes('"endForces"'), false)
+
+  const text = outcome.content
+    .map((content) => (content.type === 'text' ? content.text : ''))
+    .join('\n')
+  assert.match(text, /2 个施工阶段已求解/)
+  assert.match(text, /阶段 1（阶段 30，新增构件 1）/)
+  assert.match(text, /阶段 2（阶段 31，新增构件 1）/)
+})
+
+test('struct.run_staged：阶段结果过期时如实报告 stale', async () => {
+  const tools = structTools({ analysis: fakeStagedAnalysis(stagedRun(), { stale: true }) })
+  const outcome = await call(tools, 'struct.run_staged', {})
+  assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.error)
+  if (!outcome.ok) return
+  const value = outcome.value as Record<string, unknown>
+  assert.equal(value['stale'], true)
+  assert.match(String(value['note']), /过期/)
+})
+
+test('struct.run_staged：装配没有阶段化能力时显式失败（不用一次性结果冒充）', async () => {
+  const tools = structTools({
+    analysis: fakeStagedAnalysis(stagedRun(), { withRunStaged: false }),
+  })
+  const outcome = await call(tools, 'struct.run_staged', {})
+  assert.equal(outcome.ok, false)
+  if (outcome.ok) return
+  assert.match(outcome.error, /没有阶段化求解能力/)
+  assert.match(outcome.error, /bio-plugin-struct-workbench/)
 })

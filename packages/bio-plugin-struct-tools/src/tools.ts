@@ -78,8 +78,14 @@ import type {
   CheckResult,
   CheckSummary,
   CaseResult,
+  ElementLocalEndForces,
 } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisRun, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import type {
+  AnalysisRun,
+  StagedAnalysisRun,
+  StagedStageResult,
+  StructAnalysisService,
+} from '@zhuoju36/bio-plugin-struct-workbench'
 
 /* ────────────────────────────── 依赖 ────────────────────────────── */
 
@@ -117,6 +123,9 @@ const SPECTRUM_DIR_NAMES = ['X', 'Y', 'Z'] as const
 
 /** 容量提案工具名；错误消息与定义处用同一份。 */
 const CAPACITY_TOOL_NAME = 'struct.capacity'
+
+/** 阶段化求解工具名。 */
+const RUN_STAGED_TOOL = 'struct.run_staged'
 
 /* ────────────────────────────── 极值摘要 ────────────────────────────── */
 
@@ -3018,6 +3027,270 @@ function capacityTool(deps: StructToolDeps): ToolDescriptor {
   })
 }
 
+/* ────────────────────────── struct.run_staged ────────────────────────── */
+
+/** 一阶段摘要（工具输出；不吐原始位移/端力数组）。 */
+interface StageSummary {
+  readonly stageId: number
+  readonly name: string
+  readonly inputHash: string
+  readonly activeMembers: number
+  readonly activeElementCount: number
+  readonly newElementCount: number
+  readonly maxDisplacement?: ExtremumSummary
+  readonly maxReaction?: ExtremumSummary
+  readonly maxBendingMoment?: EndForceExtremum
+  readonly maxAxialForce?: EndForceExtremum
+  readonly notes?: string
+  readonly warnings?: readonly string[]
+}
+
+/** 阶段累计量的极值摘要；端力经统一入口过滤口径（与 struct.run 同一套）。 */
+function summarizeStage(stage: StagedStageResult, dofs: number): StageSummary {
+  const displacement = splitMaxAbsComponent(stage.cumulative.displacements, dofs, '位移')
+  const maxDisplacement = toExtremumSummary(
+    displacement,
+    DISPLACEMENT_TRANSLATION_UNIT,
+    DISPLACEMENT_ROTATION_UNIT,
+  )
+
+  const notes: string[] = []
+  if (displacement.problem !== undefined) notes.push(displacement.problem)
+
+  let maxReaction: ExtremumSummary | undefined
+  if (stage.cumulative.reactions === undefined) {
+    notes.push('求解器没有导出本阶段累计反力（缺省 ≠ 0）')
+  } else {
+    const reaction = splitMaxAbsComponent(stage.cumulative.reactions, dofs, '反力')
+    maxReaction = toExtremumSummary(reaction, REACTION_TRANSLATION_UNIT, REACTION_ROTATION_UNIT)
+    if (reaction.problem !== undefined) notes.push(reaction.problem)
+  }
+
+  let maxBendingMoment: EndForceExtremum | undefined
+  let maxAxialForce: EndForceExtremum | undefined
+  if (stage.cumulative.endForces === undefined) {
+    notes.push('求解器没有导出本阶段累计端力（缺省 ≠ 0）')
+  } else {
+    // 复用 struct.run 的端力摘要：同一套"只对局部元组取极值、跳过全局分量"的规则。
+    const table: ElementLocalEndForces = stage.cumulative.endForces
+    const endForces = summarizeEndForces({ localEndForces: table })
+    maxBendingMoment = endForces.maxBendingMoment
+    maxAxialForce = endForces.maxAxialForce
+    const note = endForces.problem ?? endForces.note
+    if (note !== undefined) notes.push(note)
+  }
+
+  return {
+    stageId: stage.stageId,
+    name: stage.name,
+    inputHash: stage.inputHash,
+    activeMembers: stage.members.length,
+    activeElementCount: (stage.cumulative.endForces?.elementIds.length) ?? 0,
+    newElementCount: stage.elements.length,
+    ...(maxDisplacement === undefined ? {} : { maxDisplacement }),
+    ...(maxReaction === undefined ? {} : { maxReaction }),
+    ...(maxBendingMoment === undefined ? {} : { maxBendingMoment }),
+    ...(maxAxialForce === undefined ? {} : { maxAxialForce }),
+    ...(notes.length === 0 ? {} : { notes: notes.join('；') }),
+    ...(stage.warnings.length === 0 ? {} : { warnings: [...stage.warnings] }),
+  }
+}
+
+/**
+ * `struct.run_staged`——逐阶段（施工阶段）求解，返回**阶段摘要**。
+ *
+ * 只读、幂等：结果不入文档，按阶段哈希绑定输入；改了模型之后必须重新调用。
+ * 摘要给"阶段数 + 每阶段累计最大位移 / 最大反力 / 最大弯矩 / 最大轴力 +
+ * 激活构件数 + 警告"，**不吐**原始位移与端力数组（几万个数塞不进上下文）。
+ *
+ * 与 `struct.run` 的关系：两者是并列的两条运行路径（ADR-0022 §五），
+ * 结果分槽缓存、互不顶替。**阶段结果不喂使用阶段验算**：`struct.check` 对
+ * 阶段结果一律返回 `skipped` + 原因，要验算请先 `struct.run`。
+ */
+function runStagedTool(deps: StructToolDeps): ToolDescriptor {
+  return defineTool({
+    name: RUN_STAGED_TOOL,
+    impact: 'read',
+    description:
+      '对当前已打开的结构项目做**逐阶段（施工阶段）**求解（ADR-0022）：每个阶段解一次' +
+      '增量问题并把增量累加成阶段末总量（新结点的刚体延伸、端力按单元累加都在编排层完成）。' +
+      '返回阶段数、阶段哈希、每阶段的累计最大位移/最大反力/最大弯矩/最大轴力、' +
+      '新增激活构件数与警告；不吐原始位移/端力数组。' +
+      '与 struct.run 并列：一次性结果与阶段结果分槽缓存、互不顶替；' +
+      '文档没有施工阶段、或分析类型不是 linear 时会显式失败（非线性阶段化未实现）。' +
+      '**阶段结果不喂使用阶段验算**：struct.check 对它一律 skipped + 原因，要验算请先 struct.run。' +
+      '本工具不修改文档，可安全重试。',
+    parameters: {
+      solverId: {
+        type: 'string',
+        description:
+          '指定求解器 id（对拍时用作基准）；省略则按完整模型与已登记求解器自动选一个。' +
+          '整次阶段运行共用一个求解器；指定的求解器算不了时显式失败，不会悄悄换一个',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          stageCount: { type: 'number', integer: true, required: true, description: '阶段数' },
+          inputHash: {
+            type: 'string',
+            required: true,
+            description: 'hashStagedAnalysis(阶段子模型)：阶段结果与输入的绑定凭据',
+          },
+          solverId: { type: 'string', required: true, description: '实际使用的求解器 id' },
+          derivedFingerprint: {
+            type: 'string',
+            required: true,
+            description: '派生规则指纹（规则变了但 IR 未变时也能看出来）',
+          },
+          elapsedMs: { type: 'number', required: true, description: '本次阶段化运行耗时（毫秒）' },
+          ranAt: { type: 'string', required: true, description: '完成时刻（ISO-8601）' },
+          stale: {
+            type: 'boolean',
+            required: true,
+            description: '阶段结果是否已过期；刚算完应为 false（若为 true 请重新调用它）',
+          },
+          note: { type: 'string', required: true, description: '一句话结论（阶段数、警告数）' },
+          warnings: {
+            type: 'array',
+            description: '所有阶段的非致命提示（缺省 = 没有提示，不是空数组）',
+            items: { type: 'string' },
+          },
+          stages: {
+            type: 'array',
+            required: true,
+            description: '按施工顺序的阶段摘要；不含原始位移/反力/端力数组',
+            items: {
+              type: 'object',
+              properties: {
+                stageId: { type: 'number', integer: true, required: true, description: '文档层阶段 id' },
+                name: { type: 'string', required: true, description: '阶段名（结果的键）' },
+                inputHash: {
+                  type: 'string',
+                  required: true,
+                  description: '该阶段子 IR 的 hashAnalysisModel（溯源用）',
+                },
+                activeMembers: {
+                  type: 'number',
+                  integer: true,
+                  required: true,
+                  description: '本阶段新增激活的构件数',
+                },
+                newElementCount: {
+                  type: 'number',
+                  integer: true,
+                  required: true,
+                  description: '本阶段新增激活的单元数',
+                },
+                activeElementCount: {
+                  type: 'number',
+                  integer: true,
+                  required: true,
+                  description: '阶段末累计端力表里的单元数（0 = 求解器没给端力）',
+                },
+                maxDisplacement: {
+                  type: 'object',
+                  description: '**累计**位移的绝对值最大分量（分平动/转动，含单位）',
+                  properties: EXTREMUM_PROPERTIES,
+                },
+                maxReaction: {
+                  type: 'object',
+                  description: '**累计**反力的绝对值最大分量（分平动/转动，含单位）',
+                  properties: EXTREMUM_PROPERTIES,
+                },
+                maxBendingMoment: {
+                  type: 'object',
+                  description: '**累计**端力里最大的端弯矩（绝对值；带单元 id 与分量下标）',
+                  properties: END_FORCE_EXTREMUM_PROPERTIES,
+                },
+                maxAxialForce: {
+                  type: 'object',
+                  description: '**累计**端力里最大的轴力（绝对值；带单元 id 与分量下标）',
+                  properties: END_FORCE_EXTREMUM_PROPERTIES,
+                },
+                notes: {
+                  type: 'string',
+                  description: '给不出某些摘要时的可读原因（缺省 = 没有原因，不是"都是 0"）',
+                },
+                warnings: {
+                  type: 'array',
+                  description: '本阶段的非致命提示',
+                  items: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+      },
+      render: (_args, value) => {
+        const lines: string[] = [value.note]
+        for (const stage of value.stages) {
+          const displacement =
+            stage.maxDisplacement === undefined
+              ? '位移最大值缺失'
+              : describeExtremumPair(stage.maxDisplacement, '位移最大值缺失')
+          const reaction =
+            stage.maxReaction === undefined
+              ? '反力最大值缺失'
+              : describeExtremumPair(stage.maxReaction, '反力最大值缺失')
+          const endForces = describeEndForceExtrema({
+            caseName: stage.name,
+            ...(stage.maxBendingMoment === undefined
+              ? {}
+              : { maxBendingMoment: stage.maxBendingMoment }),
+            ...(stage.maxAxialForce === undefined
+              ? {}
+              : { maxAxialForce: stage.maxAxialForce }),
+          })
+          const notes = stage.notes === undefined ? '' : `（${stage.notes}）`
+          lines.push(
+            `${stage.name}（阶段 ${stage.stageId}，新增构件 ${stage.activeMembers}）：` +
+              `累计位移 ${displacement}；累计反力 ${reaction}${endForces}${notes}`,
+          )
+          for (const warning of stage.warnings ?? []) lines.push(`警告：${warning}`)
+        }
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    async execute(args) {
+      const analysis = deps.analysis
+      const runStaged = analysis.runStaged
+      if (runStaged === undefined) {
+        throw new Error(
+          `本次装配没有阶段化求解能力（上下文服务没有 ${RUN_STAGED_TOOL} 需要的 runStaged）：` +
+            '请装配 @zhuoju36/bio-plugin-struct-workbench 的工作台服务。' +
+            '不会用一次性结果冒充阶段结果。',
+        )
+      }
+      // 编排层的错误（没有阶段 / 非线性 + 阶段 / 派生失败 / 并发）原样透传。
+      const run: StagedAnalysisRun = await runStaged.call(analysis, args)
+      const stages = run.stages.map((stage) => summarizeStage(stage, run.dofs))
+      const stale = analysis.stagedStale ?? false
+      const warnings = run.warnings ?? []
+      const note =
+        `${stages.length} 个施工阶段已求解（求解器 ${run.solverId}，耗时 ${run.elapsedMs} ms，` +
+        `阶段哈希 ${run.inputHash}）` +
+        (warnings.length === 0 ? '' : `；${warnings.length} 条警告（见 warnings）`) +
+        '；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 struct.run' +
+        (stale ? '；⚠️ 返回时阶段结果已被判定为过期，请重新调用它' : '') +
+        '。'
+      return {
+        stageCount: stages.length,
+        inputHash: run.inputHash,
+        solverId: run.solverId,
+        derivedFingerprint: run.derivedFingerprint,
+        elapsedMs: run.elapsedMs,
+        ranAt: run.ranAt,
+        stale,
+        note,
+        stages,
+        ...(warnings.length === 0 ? {} : { warnings: [...warnings] }),
+      }
+    },
+  })
+}
+
 /* ────────────────────────────── 组装 ────────────────────────────── */
 
 /**
@@ -3028,5 +3301,11 @@ function capacityTool(deps: StructToolDeps): ToolDescriptor {
  * 因此同一组依赖每次必须给出同样的顺序。
  */
 export function structTools(deps: StructToolDeps): readonly ToolDescriptor[] {
-  return [runTool(deps), checkTool(deps), queryResultTool(deps), capacityTool(deps)]
+  return [
+    runTool(deps),
+    checkTool(deps),
+    queryResultTool(deps),
+    capacityTool(deps),
+    runStagedTool(deps),
+  ]
 }
