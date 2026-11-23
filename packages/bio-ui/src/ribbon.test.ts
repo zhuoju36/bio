@@ -1,0 +1,820 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { createRibbon } from './ribbon.ts'
+import type { Ribbon, RibbonCommand, RibbonState } from './ribbon.ts'
+
+/**
+ * 功能区测试用的最小 DOM 替身。
+ *
+ * 只实现 `ribbon.ts` 真正用到的 API：创建元素、class/dataset/attributes、
+ * append/insertBefore/remove、textContent/innerHTML、事件派发与 focus。
+ * 刻意不实现 querySelector/innerText 之类——组件一旦悄悄用了替身没有的 API，
+ * 测试会以 TypeError 失败，而不是等浏览器里才发现。
+ */
+class StubClassList {
+  private readonly element: StubElement
+
+  constructor(element: StubElement) {
+    this.element = element
+  }
+
+  private tokens(): string[] {
+    return this.element.className.split(/\s+/).filter(Boolean)
+  }
+
+  contains(token: string): boolean {
+    return this.tokens().includes(token)
+  }
+
+  add(...tokens: string[]): void {
+    const set = new Set(this.tokens())
+    for (const token of tokens) set.add(token)
+    this.element.className = [...set].join(' ')
+  }
+
+  remove(...tokens: string[]): void {
+    const set = new Set(this.tokens())
+    for (const token of tokens) set.delete(token)
+    this.element.className = [...set].join(' ')
+  }
+
+  toggle(token: string, force?: boolean): boolean {
+    const shouldAdd = force ?? !this.contains(token)
+    if (shouldAdd) this.add(token)
+    else this.remove(token)
+    return shouldAdd
+  }
+}
+
+interface StubEvent {
+  readonly type: string
+  readonly target: unknown
+  readonly [key: string]: unknown
+  defaultPrevented: boolean
+  preventDefault(): void
+}
+
+type Listener = (event: StubEvent) => void
+
+class StubElement {
+  readonly nodeType = 1
+  readonly tagName: string
+  readonly ownerDocument: StubDocument
+  parentNode: StubElement | null = null
+  childNodes: Array<StubElement | StubText> = []
+  className = ''
+  title = ''
+  type = ''
+  value = ''
+  selected = false
+  disabled = false
+  hidden = false
+  /** focus() 被调用的次数：选项卡键盘切换的断言用 */
+  focusCount = 0
+  readonly dataset: Record<string, string> = {}
+  readonly classList: StubClassList
+  private readonly attributes = new Map<string, string>()
+  private readonly listeners = new Map<string, Listener[]>()
+  private ownText = ''
+  private html = ''
+
+  constructor(tagName: string, ownerDocument: StubDocument) {
+    this.tagName = tagName.toUpperCase()
+    this.ownerDocument = ownerDocument
+    this.classList = new StubClassList(this)
+  }
+
+  get firstChild(): StubElement | StubText | null {
+    return this.childNodes[0] ?? null
+  }
+
+  get textContent(): string {
+    return this.ownText + this.childNodes.map((child) => child.textContent).join('')
+  }
+
+  set textContent(value: string) {
+    this.ownText = String(value)
+    this.childNodes = []
+  }
+
+  get innerHTML(): string {
+    return this.html
+  }
+
+  set innerHTML(value: string) {
+    this.html = String(value)
+    this.childNodes = []
+  }
+
+  appendChild(node: StubElement | StubText): void {
+    this.append(node)
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, String(value))
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null
+  }
+
+  append(...nodes: Array<StubElement | StubText | string>): void {
+    for (const node of nodes) {
+      const child = typeof node === 'string' ? new StubText(node, this.ownerDocument) : node
+      // 与真实 DOM 一致：append 是"移动"而不是复制——重排选项卡时不能留下旧节点
+      detach(child)
+      child.parentNode = this
+      this.childNodes.push(child)
+    }
+  }
+
+  insertBefore(node: StubElement | StubText, reference: StubElement | StubText | null): void {
+    detach(node)
+    const index = reference === null ? -1 : this.childNodes.indexOf(reference)
+    node.parentNode = this
+    if (index < 0) this.childNodes.push(node)
+    else this.childNodes.splice(index, 0, node)
+  }
+
+  remove(): void {
+    if (this.parentNode === null) return
+    const siblings = this.parentNode.childNodes
+    const index = siblings.indexOf(this)
+    if (index >= 0) siblings.splice(index, 1)
+    this.parentNode = null
+  }
+
+  addEventListener(type: string, handler: Listener): void {
+    const list = this.listeners.get(type) ?? []
+    list.push(handler)
+    this.listeners.set(type, list)
+  }
+
+  removeEventListener(type: string, handler: Listener): void {
+    this.listeners.set(
+      type,
+      (this.listeners.get(type) ?? []).filter((item) => item !== handler),
+    )
+  }
+
+  focus(): void {
+    this.focusCount += 1
+  }
+
+  dispatch(type: string, props: Record<string, unknown> = {}): StubEvent {
+    const event: StubEvent = {
+      type,
+      target: this,
+      defaultPrevented: false,
+      preventDefault: () => {
+        event.defaultPrevented = true
+      },
+      ...props,
+    }
+    for (const handler of [...(this.listeners.get(type) ?? [])]) handler(event)
+    return event
+  }
+}
+
+function detach(node: StubElement | StubText): void {
+  const parent = node.parentNode
+  if (parent === null) return
+  const index = parent.childNodes.indexOf(node)
+  if (index >= 0) parent.childNodes.splice(index, 1)
+  node.parentNode = null
+}
+
+class StubText {
+  readonly nodeType = 3
+  text: string
+  parentNode: StubElement | null = null
+  readonly ownerDocument: StubDocument
+
+  constructor(text: string, ownerDocument: StubDocument) {
+    this.text = text
+    this.ownerDocument = ownerDocument
+  }
+
+  get textContent(): string {
+    return this.text
+  }
+}
+
+class StubDocument {
+  readonly head = new StubElement('head', this)
+  readonly body = new StubElement('body', this)
+  private readonly listeners = new Map<string, Listener[]>()
+
+  createElement(tagName: string): StubElement {
+    return new StubElement(tagName, this)
+  }
+
+  addEventListener(type: string, handler: Listener): void {
+    const list = this.listeners.get(type) ?? []
+    list.push(handler)
+    this.listeners.set(type, list)
+  }
+
+  removeEventListener(type: string, handler: Listener): void {
+    this.listeners.set(
+      type,
+      (this.listeners.get(type) ?? []).filter((item) => item !== handler),
+    )
+  }
+
+  dispatch(type: string, props: Record<string, unknown> = {}): StubEvent {
+    const event: StubEvent = {
+      type,
+      target: this,
+      defaultPrevented: false,
+      preventDefault: () => {
+        event.defaultPrevented = true
+      },
+      ...props,
+    }
+    for (const handler of [...(this.listeners.get(type) ?? [])]) handler(event)
+    return event
+  }
+}
+
+// ── 查询辅助 ──────────────────────────────────────────────────
+
+function allElements(node: StubElement): StubElement[] {
+  const result: StubElement[] = []
+  const visit = (current: StubElement | StubText): void => {
+    if (current instanceof StubElement) {
+      result.push(current)
+      for (const child of current.childNodes) visit(child)
+    }
+  }
+  visit(node)
+  return result
+}
+
+function byClass(node: StubElement, className: string): StubElement[] {
+  return allElements(node).filter((element) => element.classList.contains(className))
+}
+
+function byClassOne(node: StubElement, className: string): StubElement | undefined {
+  return byClass(node, className)[0]
+}
+
+function tabButton(root: StubElement, tabId: string): StubElement {
+  const found = byClass(root, 'bio-shell-ribbon-tab').find(
+    (element) => element.dataset['tab'] === tabId,
+  )
+  assert.ok(found !== undefined, `找不到选项卡按钮 ${tabId}`)
+  return found
+}
+
+function tabPanel(root: StubElement, tabId: string): StubElement {
+  const found = byClass(root, 'bio-shell-ribbon-panel').find(
+    (element) => element.dataset['tab'] === tabId,
+  )
+  assert.ok(found !== undefined, `找不到选项卡面板 ${tabId}`)
+  return found
+}
+
+function commandButton(root: StubElement, commandId: string): StubElement | undefined {
+  return byClass(root, 'bio-shell-ribbon-button').find(
+    (element) => element.dataset['command'] === commandId,
+  )
+}
+
+function groupLabels(panel: StubElement): string[] {
+  return byClass(panel, 'bio-shell-ribbon-group-label').map((element) => element.textContent)
+}
+
+function buttonsOfGroup(panel: StubElement, label: string): StubElement[] {
+  const group = byClass(panel, 'bio-shell-ribbon-group').find(
+    (element) => byClassOne(element, 'bio-shell-ribbon-group-label')?.textContent === label,
+  )
+  assert.ok(group !== undefined, `找不到分组 ${label}`)
+  return byClass(group, 'bio-shell-ribbon-button')
+}
+
+// ── 测试夹具 ──────────────────────────────────────────────────
+
+const TABS = [
+  { id: 'model', title: '建模' },
+  { id: 'load', title: '荷载' },
+  { id: 'result', title: '结果' },
+] as const
+
+interface Harness {
+  readonly doc: StubDocument
+  readonly ribbon: Ribbon
+  readonly root: StubElement
+  readonly warnings: string[]
+  readonly states: RibbonState[]
+  readonly clicked: RibbonCommand[]
+  readonly notices: string[]
+}
+
+interface HarnessOptions {
+  readonly tabs?: readonly { id: string; title: string }[]
+  readonly defaultTab?: string
+  readonly collapsed?: boolean
+}
+
+function createHarness(options: HarnessOptions = {}): Harness {
+  const doc = new StubDocument()
+  const warnings: string[] = []
+  const states: RibbonState[] = []
+  const clicked: RibbonCommand[] = []
+  const notices: string[] = []
+  const ribbon = createRibbon({
+    doc: doc as unknown as Document,
+    tabs: options.tabs ?? TABS,
+    ...(options.defaultTab !== undefined ? { defaultTab: options.defaultTab } : {}),
+    ...(options.collapsed !== undefined ? { collapsed: options.collapsed } : {}),
+    warn: (message) => warnings.push(message),
+    notify: (message) => notices.push(message),
+    onStateChange: (state) => states.push(state),
+    onCommand: (command) => clicked.push(command),
+  })
+  const root = ribbon.root as unknown as StubElement
+  doc.body.append(root)
+  return { doc, ribbon, root, warnings, states, clicked, notices }
+}
+
+function command(overrides: Partial<RibbonCommand> & Pick<RibbonCommand, 'id'>): RibbonCommand {
+  return {
+    title: overrides.id.split('.').at(-1) ?? overrides.id,
+    tab: 'model',
+    group: '默认组',
+    ...overrides,
+  }
+}
+
+// ── 选项卡 ────────────────────────────────────────────────────
+
+test('功能区：按 options 顺序渲染选项卡，默认激活第一个', () => {
+  const { root, ribbon } = createHarness()
+  const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
+  assert.ok(bar !== undefined)
+  assert.equal(bar.getAttribute('role'), 'tablist')
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((element) => element.textContent),
+    ['建模', '荷载', '结果'],
+  )
+  assert.equal(ribbon.activeTab, 'model')
+  assert.equal(tabButton(root, 'model').getAttribute('aria-selected'), 'true')
+  assert.equal(tabButton(root, 'model').getAttribute('tabindex'), '0')
+  assert.equal(tabButton(root, 'load').getAttribute('aria-selected'), 'false')
+  assert.equal(tabButton(root, 'load').getAttribute('tabindex'), '-1')
+  assert.equal(tabPanel(root, 'model').hidden, false)
+  assert.equal(tabPanel(root, 'load').hidden, true)
+})
+
+test('功能区：切换选项卡更新 aria/面板，并通过 onStateChange 通知', () => {
+  const { root, ribbon, states } = createHarness()
+  ribbon.setActiveTab('load')
+
+  assert.equal(ribbon.activeTab, 'load')
+  assert.equal(tabButton(root, 'load').getAttribute('aria-selected'), 'true')
+  assert.equal(tabButton(root, 'model').getAttribute('aria-selected'), 'false')
+  assert.equal(tabPanel(root, 'load').hidden, false)
+  assert.equal(tabPanel(root, 'model').hidden, true)
+  assert.deepEqual(states, [{ tab: 'load', collapsed: false }])
+
+  // 相同选项卡不重复通知
+  ribbon.setActiveTab('load')
+  assert.equal(states.length, 1)
+})
+
+test('功能区：未知选项卡告警且不改变状态', () => {
+  const { ribbon, states, warnings } = createHarness()
+  ribbon.setActiveTab('nope')
+  assert.equal(ribbon.activeTab, 'model')
+  assert.deepEqual(states, [])
+  assert.ok(warnings.some((message) => message.includes('未知功能区选项卡')))
+})
+
+test('功能区：→/← 在选项卡条上循环切换并移动焦点', () => {
+  const { root, ribbon } = createHarness()
+  const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
+  assert.ok(bar !== undefined)
+
+  bar.dispatch('keydown', { key: 'ArrowRight' })
+  assert.equal(ribbon.activeTab, 'load')
+  assert.equal(tabButton(root, 'load').focusCount, 1)
+
+  bar.dispatch('keydown', { key: 'ArrowLeft' })
+  assert.equal(ribbon.activeTab, 'model')
+
+  // 从第一个往左回绕到最后一个
+  bar.dispatch('keydown', { key: 'ArrowLeft' })
+  assert.equal(ribbon.activeTab, 'result')
+
+  // 非方向键不处理
+  const event = bar.dispatch('keydown', { key: 'a' })
+  assert.equal(event.defaultPrevented, false)
+  assert.equal(ribbon.activeTab, 'result')
+})
+
+// ── 折叠 ──────────────────────────────────────────────────────
+
+test('功能区：setCollapsed 更新根节点/内容区/右侧按钮并通知', () => {
+  const { root, ribbon, states } = createHarness()
+  const body = byClassOne(root, 'bio-shell-ribbon-body')
+  const collapse = byClassOne(root, 'bio-shell-ribbon-collapse')
+  assert.ok(body !== undefined)
+  assert.ok(collapse !== undefined)
+  assert.equal(ribbon.collapsed, false)
+  assert.equal(collapse.textContent, '⌃')
+
+  ribbon.setCollapsed(true)
+  assert.equal(ribbon.collapsed, true)
+  assert.equal(root.classList.contains('is-collapsed'), true)
+  assert.equal(body.hidden, true)
+  assert.equal(collapse.textContent, '⌄')
+  assert.match(collapse.title, /展开功能区/)
+  assert.deepEqual(states, [{ tab: 'model', collapsed: true }])
+
+  ribbon.setCollapsed(true)
+  assert.equal(states.length, 1, '相同折叠状态不重复通知')
+})
+
+test('功能区：Ctrl+F1 折叠/展开，普通 F1 不拦截', () => {
+  const { doc, ribbon } = createHarness()
+
+  const plain = doc.dispatch('keydown', { key: 'F1' })
+  assert.equal(plain.defaultPrevented, false)
+  assert.equal(ribbon.collapsed, false)
+
+  const event = doc.dispatch('keydown', { key: 'F1', ctrlKey: true })
+  assert.equal(event.defaultPrevented, true, 'Ctrl+F1 要吃掉浏览器默认的 F1 帮助')
+  assert.equal(ribbon.collapsed, true)
+
+  doc.dispatch('keydown', { key: 'F1', ctrlKey: true })
+  assert.equal(ribbon.collapsed, false)
+
+  // Ctrl+Shift+F1 不是这个快捷键，不处理
+  doc.dispatch('keydown', { key: 'F1', ctrlKey: true, shiftKey: true })
+  assert.equal(ribbon.collapsed, false)
+})
+
+test('功能区：双击选项卡折叠/展开，单击只切换选项卡', () => {
+  const { root, ribbon } = createHarness()
+  tabButton(root, 'load').dispatch('click')
+  assert.equal(ribbon.activeTab, 'load')
+  assert.equal(ribbon.collapsed, false, '单击不能折叠')
+
+  tabButton(root, 'load').dispatch('dblclick')
+  assert.equal(ribbon.collapsed, true)
+  assert.equal(ribbon.activeTab, 'load')
+
+  tabButton(root, 'model').dispatch('dblclick')
+  assert.equal(ribbon.collapsed, false)
+  assert.equal(ribbon.activeTab, 'load', '双击另一个选项卡不切换（双击本身不是切换动作）')
+})
+
+test('功能区：右侧按钮随折叠状态切换文案并点击切换', () => {
+  const { root, ribbon } = createHarness()
+  const collapse = byClassOne(root, 'bio-shell-ribbon-collapse')
+  assert.ok(collapse !== undefined)
+  collapse.dispatch('click')
+  assert.equal(ribbon.collapsed, true)
+  assert.match(collapse.title, /展开功能区/)
+  collapse.dispatch('click')
+  assert.equal(ribbon.collapsed, false)
+  assert.match(collapse.title, /折叠功能区/)
+})
+
+// ── 命令注册与排序 ────────────────────────────────────────────
+
+test('功能区：命令出现在对应选项卡与分组，按钮按 order 排序', () => {
+  const { root, ribbon } = createHarness()
+  ribbon.registerCommand(
+    command({ id: 'plug.model.b', tab: 'model', group: '构件与板', order: 20, planned: 'B' }),
+  )
+  ribbon.registerCommand(
+    command({ id: 'plug.model.a', tab: 'model', group: '构件与板', order: 10, planned: 'A' }),
+  )
+  ribbon.registerCommand(
+    command({ id: 'plug.model.c', tab: 'model', group: '结点与支座', order: 5, planned: 'C' }),
+  )
+  ribbon.registerCommand(
+    command({ id: 'plug.load.a', tab: 'load', group: '荷载定义', order: 10, planned: 'L' }),
+  )
+
+  const model = tabPanel(root, 'model')
+  assert.deepEqual(groupLabels(model), ['结点与支座', '构件与板'], '组顺序取组内最小 order')
+  assert.deepEqual(
+    buttonsOfGroup(model, '构件与板').map((button) => button.dataset['command']),
+    ['plug.model.a', 'plug.model.b'],
+  )
+  assert.deepEqual(
+    buttonsOfGroup(model, '结点与支座').map((button) => button.dataset['command']),
+    ['plug.model.c'],
+  )
+
+  // 命令只在所属选项卡的面板里出现一次
+  assert.equal(commandButton(model, 'plug.load.a'), undefined)
+  assert.equal(
+    buttonsOfGroup(tabPanel(root, 'load'), '荷载定义').length,
+    1,
+  )
+})
+
+test('功能区：相同 order 按注册顺序稳定排列', () => {
+  const { root, ribbon } = createHarness()
+  ribbon.registerCommand(command({ id: 'plug.model.first', group: 'G', order: 10 }))
+  ribbon.registerCommand(command({ id: 'plug.model.second', group: 'G', order: 10 }))
+  ribbon.registerCommand(command({ id: 'plug.model.third', group: 'G', order: 10 }))
+  assert.deepEqual(
+    buttonsOfGroup(tabPanel(root, 'model'), 'G').map((button) => button.dataset['command']),
+    ['plug.model.first', 'plug.model.second', 'plug.model.third'],
+  )
+})
+
+test('功能区：未知选项卡的命令告警并放到最后一个选项卡（不静默丢弃）', () => {
+  const { root, ribbon, warnings } = createHarness()
+  ribbon.registerCommand(
+    command({ id: 'plug.model.lost', tab: 'not-a-tab', group: '孤儿组', planned: 'X' }),
+  )
+
+  assert.ok(
+    warnings.some((message) => message.includes('不存在') && message.includes('最后一个选项卡')),
+    `应告警未知选项卡，实际：${warnings.join(' | ')}`,
+  )
+  // 最后一个选项卡是 result
+  assert.equal(commandButton(tabPanel(root, 'result'), 'plug.model.lost')?.dataset['command'], 'plug.model.lost')
+  assert.equal(commandButton(tabPanel(root, 'model'), 'plug.model.lost'), undefined)
+})
+
+test('功能区：命令 id 重复、空 id、缺标题、缺分组都抛可操作的错误', () => {
+  const { ribbon } = createHarness()
+  ribbon.registerCommand(command({ id: 'plug.model.member', group: 'G' }))
+  assert.throws(
+    () => ribbon.registerCommand(command({ id: 'plug.model.member', group: 'G' })),
+    /重复/,
+  )
+  assert.throws(() => ribbon.registerCommand(command({ id: '', group: 'G' })), /不能为空/)
+  assert.throws(
+    () => ribbon.registerCommand(command({ id: 'plug.model.blank', title: '  ', group: 'G' })),
+    /缺少标题/,
+  )
+  assert.throws(
+    () => ribbon.registerCommand(command({ id: 'plug.model.nogroup', group: '   ' })),
+    /缺少分组名/,
+  )
+})
+
+test('功能区：没有选项卡时注册命令只告警，不抛错', () => {
+  const { ribbon, warnings } = createHarness({ tabs: [] })
+  assert.equal(ribbon.activeTab, '')
+  assert.doesNotThrow(() =>
+    ribbon.registerCommand(command({ id: 'plug.model.member', planned: 'X' })),
+  )
+  assert.ok(warnings.some((message) => message.includes('还没有任何选项卡')))
+})
+
+test('功能区：默认选项卡不存在时告警并退回第一个', () => {
+  const { ribbon, warnings } = createHarness({ defaultTab: 'gone' })
+  assert.equal(ribbon.activeTab, 'model')
+  assert.ok(warnings.some((message) => message.includes('默认选项卡 gone 不存在')))
+})
+
+// ── 占位按钮 ──────────────────────────────────────────────────
+
+test('功能区：无 run 的命令是占位按钮——禁用但不隐藏，tooltip 含「规划中」', () => {
+  const { root, ribbon } = createHarness()
+  ribbon.registerCommand(
+    command({
+      id: 'plug.model.member',
+      tab: 'model',
+      group: '构件与板',
+      title: '构件',
+      planned: '在 3D 中点击两点创建构件（A2 阶段）',
+      shortcut: 'Ctrl+M',
+    }),
+  )
+
+  const button = commandButton(root, 'plug.model.member')
+  assert.ok(button !== undefined)
+  assert.equal(button.classList.contains('is-disabled'), true)
+  assert.equal(button.getAttribute('aria-disabled'), 'true')
+  assert.match(button.title, /^规划中：在 3D 中点击两点创建构件（A2 阶段）/)
+  assert.match(button.title, /Ctrl\+M/, '快捷键提示只显示，也要能看到')
+  // 仍在 DOM 里：占位按钮不隐藏，用户要看到将来有什么
+  assert.equal(button.parentNode !== null, true)
+})
+
+test('功能区：占位按钮没有 planned 文案时也按占位处理', () => {
+  const { root, ribbon } = createHarness()
+  ribbon.registerCommand(command({ id: 'plug.model.unknown', group: 'G' }))
+  const button = commandButton(root, 'plug.model.unknown')
+  assert.ok(button !== undefined)
+  assert.equal(button.getAttribute('aria-disabled'), 'true')
+  assert.match(button.title, /^规划中：功能待接入/)
+})
+
+test('功能区：占位按钮仍在 Tab 序列（没有 disabled 属性），但点击不触发 onCommand', () => {
+  const { root, ribbon, clicked } = createHarness()
+  ribbon.registerCommand(
+    command({ id: 'plug.model.member', group: 'G', planned: '将来做构件' }),
+  )
+  const button = commandButton(root, 'plug.model.member')
+  assert.ok(button !== undefined)
+  // 用 aria-disabled 而不是 HTML disabled：disabled 会让按钮无法聚焦、读不到 tooltip
+  assert.equal(button.disabled, false)
+  assert.equal(button.getAttribute('disabled'), null)
+  button.dispatch('click')
+  button.dispatch('keydown', { key: 'Enter' })
+  assert.equal(clicked.length, 0)
+})
+
+// ── 可执行命令 / enabled / refresh ────────────────────────────
+
+test('功能区：点击可执行命令调用 run 与 onCommand 各一次，context 带 activeTab 与 notify', () => {
+  const { root, ribbon, clicked, notices } = createHarness()
+  const contexts: Array<{ tab: string }> = []
+  ribbon.registerCommand(
+    command({
+      id: 'plug.model.member',
+      group: 'G',
+      title: '构件',
+      run: (context) => {
+        contexts.push({ tab: context.activeTab })
+        context.notify('已进入构件命令')
+      },
+    }),
+  )
+
+  const button = commandButton(root, 'plug.model.member')
+  assert.ok(button !== undefined)
+  assert.equal(button.getAttribute('aria-disabled'), 'false')
+  button.dispatch('click')
+
+  assert.deepEqual(contexts, [{ tab: 'model' }])
+  assert.deepEqual(notices, ['已进入构件命令'])
+  assert.deepEqual(clicked.map((item) => item.id), ['plug.model.member'])
+})
+
+test('功能区：enabled() 返回 false 时禁用、tooltip 取 disabledReason；refresh 后无需重注册', () => {
+  const { root, ribbon, clicked } = createHarness()
+  let available = false
+  const runs: string[] = []
+  ribbon.registerCommand(
+    command({
+      id: 'plug.model.member',
+      group: 'G',
+      title: '构件',
+      shortcut: 'Ctrl+M',
+      run: () => runs.push('run'),
+      enabled: () => available,
+      disabledReason: () => '请先选择一个构件',
+    }),
+  )
+
+  const button = commandButton(root, 'plug.model.member')
+  assert.ok(button !== undefined)
+  assert.equal(button.getAttribute('aria-disabled'), 'true')
+  assert.equal(button.title, '请先选择一个构件', '禁用时 tooltip 就是 disabledReason')
+  button.dispatch('click')
+  assert.equal(runs.length, 0)
+
+  available = true
+  ribbon.refresh()
+  assert.equal(button.getAttribute('aria-disabled'), 'false')
+  assert.equal(button.title, '构件（Ctrl+M）')
+  button.dispatch('click')
+  assert.equal(runs.length, 1)
+  assert.equal(clicked.length, 1)
+})
+
+test('功能区：enabled() 抛错时禁用并告警，点击不会把异常抛给调用方', () => {
+  const { root, ribbon, warnings, clicked } = createHarness()
+  ribbon.registerCommand(
+    command({
+      id: 'plug.model.member',
+      group: 'G',
+      enabled: () => {
+        throw new Error('求解器状态读取失败')
+      },
+      run: () => {},
+    }),
+  )
+  const button = commandButton(root, 'plug.model.member')
+  assert.ok(button !== undefined)
+  assert.equal(button.getAttribute('aria-disabled'), 'true')
+  assert.match(button.title, /可用性检查失败/)
+  assert.ok(warnings.some((message) => message.includes('enabled() 抛错')))
+  assert.doesNotThrow(() => button.dispatch('click'))
+  assert.equal(clicked.length, 0)
+})
+
+test('功能区：run 抛错时 notify 报告失败，onCommand 仍触发一次', () => {
+  const { root, ribbon, notices, clicked } = createHarness()
+  const originalError = console.error
+  console.error = () => {}
+  try {
+    ribbon.registerCommand(
+      command({
+        id: 'plug.model.member',
+        group: 'G',
+        title: '构件',
+        run: () => {
+          throw new Error('后端没有响应')
+        },
+      }),
+    )
+    const button = commandButton(root, 'plug.model.member')
+    assert.ok(button !== undefined)
+    button.dispatch('click')
+    assert.equal(notices.length, 1)
+    assert.match(notices[0] ?? '', /命令「构件」执行失败：后端没有响应/)
+    assert.equal(clicked.length, 1, '点击出口只报一次，不因命令失败而丢埋点')
+  } finally {
+    console.error = originalError
+  }
+})
+
+// ── 注销 / 选项卡注册 / destroy ───────────────────────────────
+
+test('功能区：off() 从 DOM 移除命令，重复注销无副作用，旧按钮不再触发', () => {
+  const { root, ribbon, clicked } = createHarness()
+  let runs = 0
+  const off = ribbon.registerCommand(
+    command({ id: 'plug.model.member', group: 'G', run: () => runs += 1 }),
+  )
+  const button = commandButton(root, 'plug.model.member')
+  assert.ok(button !== undefined)
+  off()
+  assert.equal(commandButton(root, 'plug.model.member'), undefined, '注销后 DOM 必须移除')
+  off()
+
+  // 旧引用上的监听器不能把已注销的命令再执行一次
+  button.dispatch('click')
+  assert.equal(runs, 0)
+  assert.equal(clicked.length, 0)
+})
+
+test('功能区：registerTab 按 order 插入、可切换；注销活动选项卡后回退到第一个', () => {
+  const { root, ribbon, states, warnings } = createHarness()
+  ribbon.registerTab({ id: 'define', title: '定义', order: 50 })
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((element) => element.dataset['tab']),
+    ['define', 'model', 'load', 'result'],
+    'order 50 的新选项卡排在默认 order 100 的选项卡之前',
+  )
+  // 新选项卡排在折叠按钮之前
+  const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
+  assert.ok(bar !== undefined)
+  assert.equal(bar.childNodes.at(-1), byClassOne(root, 'bio-shell-ribbon-collapse'))
+
+  ribbon.setActiveTab('define')
+  assert.equal(ribbon.activeTab, 'define')
+
+  const off = ribbon.registerCommand(
+    command({ id: 'plug.define.material', tab: 'define', group: '材料', planned: 'X' }),
+  )
+  assert.equal(commandButton(root, 'plug.define.material') !== undefined, true)
+
+  off()
+  const offTab = ribbon.registerTab({ id: 'temp', title: '临时', order: 200 })
+  ribbon.setActiveTab('temp')
+  offTab()
+  assert.equal(ribbon.activeTab, 'define', '注销当前选项卡后回到第一个')
+  assert.equal(byClass(root, 'bio-shell-ribbon-tab').length, 4)
+  assert.ok(states.some((state) => state.tab === 'define'))
+})
+
+test('功能区：注销选项卡时它上面的命令移到最后一个选项卡并告警', () => {
+  const { root, ribbon, warnings } = createHarness()
+  const offTab = ribbon.registerTab({ id: 'temp', title: '临时', order: 200 })
+  ribbon.registerCommand(
+    command({ id: 'plug.temp.thing', tab: 'temp', group: '临时组', planned: 'X' }),
+  )
+  offTab()
+  assert.equal(
+    commandButton(tabPanel(root, 'result'), 'plug.temp.thing')?.dataset['command'],
+    'plug.temp.thing',
+  )
+  assert.ok(warnings.some((message) => message.includes('已移到')))
+})
+
+test('功能区：destroy 解绑 Ctrl+F1 与选项卡键盘监听，移除 DOM 与样式', () => {
+  const { doc, root, ribbon } = createHarness()
+  const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
+  assert.ok(bar !== undefined)
+  const styleCount = doc.head.childNodes.length
+  assert.ok(styleCount >= 1)
+
+  ribbon.destroy()
+  assert.equal(root.parentNode, null, '根节点要从文档里移除')
+  assert.ok(doc.head.childNodes.length < styleCount, '注入的样式要移除')
+
+  // 解绑：折叠快捷键不再生效，选项卡键盘也不再切换
+  const event = doc.dispatch('keydown', { key: 'F1', ctrlKey: true })
+  assert.equal(event.defaultPrevented, false)
+  assert.equal(ribbon.collapsed, false)
+  bar.dispatch('keydown', { key: 'ArrowRight' })
+  assert.equal(ribbon.activeTab, 'model')
+
+  // 幂等
+  assert.doesNotThrow(() => ribbon.destroy())
+})
