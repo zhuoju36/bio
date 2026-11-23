@@ -1,0 +1,270 @@
+/**
+ * 「结果」页的**工况 / 组合选择器**（功能区下拉命令，`struct.result.case`）。
+ *
+ * ## 为什么需要它
+ *
+ * 求解器返回多个工况/组合时，视口原来永远显示 `cases[0]`（见
+ * `bio-plugin-struct/client/store.js` 的 `setCase`：方法存在，但除测试外没有
+ * 调用方）。用户看不到「风载」「基本组合」，而且界面**没有任何提示**说还有
+ * 别的结果。这个下拉把"结果里有哪几条、现在看的是哪一条"变成可见操作。
+ *
+ * ## 选项从哪来
+ *
+ * 直接读工作台快照 `state.run.result.cases` 的键：工况与组合在**结果层**
+ * 是同一类实体（每个键对应一份位移/反力），所以一个下拉就够了。文档里的
+ * `loadCases` / `loadCombinations` 只用来给标签加类型后缀：
+ * `恒载 · 工况`、`基本组合 · 组合`；文档缺失或名字对不上时**只显示名字**，
+ * 不猜类型。
+ *
+ * ## 过期 / 未求解
+ *
+ * `run` 不存在 → 选项为空、按钮禁用、tooltip「尚未求解」；
+ * `stale` 为真 → 选项为空、tooltip「结果已过期，请重新求解」。过期结果连
+ * 工况列表都不给：列表本身会让人以为"选一条就能看"（ADR-0017 §一）。
+ *
+ * ## 与视口的分工
+ *
+ * 本模块只保存"当前选中的名字"并派发 `bio:struct-set-case`；视口 store 负责
+ * 真正切换并广播 `bio:struct-case-changed`，本模块收到确认后再同步一次。
+ * 两个客户端插件互不依赖，窗口事件是仓库已有的跨包通道（与施工阶段幽灵同构）。
+ */
+
+/** 请求视口切换工况（`detail = { caseName }`）。 */
+export const CASE_SET_EVENT = 'bio:struct-set-case'
+/** 视口确认工况已切换（`detail = { caseName }`）。 */
+export const CASE_CHANGED_EVENT = 'bio:struct-case-changed'
+
+/** 命令 id / 页签 / 分组（与骨架占位同一命名空间，重复注册可被功能区检出）。 */
+export const CASE_COMMAND_ID = 'struct.result.case'
+export const CASE_COMMAND_TAB = 'result'
+export const CASE_COMMAND_GROUP = '工况'
+export const CASE_COMMAND_ORDER = 90
+
+/** 结果层两条实体在标签里的后缀。 */
+export const CASE_KIND_LABELS = Object.freeze({
+  loadCase: '工况',
+  combination: '组合',
+})
+
+/**
+ * 取文档里某一类实体的名字集合。
+ *
+ * 对畸形文档（`loadCases` 不是数组、条目是 null、名字是数字）**不抛异常**：
+ * 类型后缀只是显示修饰，读不到就退化为不带后缀的名字。
+ *
+ * @param {unknown} list
+ * @returns {Set<string>}
+ */
+function caseNamesOf(list) {
+  const names = new Set()
+  if (!Array.isArray(list)) return names
+  for (const item of list) {
+    if (item === null || typeof item !== 'object') continue
+    if (typeof item.name === 'string' && item.name !== '') names.add(item.name)
+  }
+  return names
+}
+
+/**
+ * 从结果对象里按顺序取工况/组合名。
+ *
+ * 用 `Object.keys` 保持求解器返回的顺序（`cases[0]` 是视口默认显示的那条，
+ * 顺序一旦被排序打乱，"初始选中"就和画布对不上了）。
+ *
+ * @param {unknown} run `AnalysisRun`
+ * @returns {{ value: string, label: string }[]}
+ */
+export function caseEntries(run, document) {
+  const casesRecord =
+    run !== null && typeof run === 'object' && run.result !== null && typeof run.result === 'object'
+      ? run.result.cases
+      : undefined
+  if (casesRecord === null || casesRecord === undefined || typeof casesRecord !== 'object') {
+    return []
+  }
+
+  const documentCases = caseNamesOf(document?.loadCases)
+  const documentCombinations = caseNamesOf(document?.loadCombinations)
+
+  const entries = []
+  for (const name of Object.keys(casesRecord)) {
+    if (typeof name !== 'string' || name === '') continue
+    let label = name
+    if (documentCombinations.has(name)) label = `${name} · ${CASE_KIND_LABELS.combination}`
+    else if (documentCases.has(name)) label = `${name} · ${CASE_KIND_LABELS.loadCase}`
+    entries.push({ value: name, label })
+  }
+  return entries
+}
+
+/**
+ * 为什么现在没有选项（`null` = 有可用结果）。
+ *
+ * `stale` 优先于"没有 run"：store 的契约里过期时 `result()` 可能直接返回
+ * undefined，此时用户最需要看到的是「结果已过期」而不是「尚未求解」。
+ *
+ * @param {object|undefined|null} state 工作台 store 快照
+ * @returns {string|null}
+ */
+export function caseAvailability(state) {
+  if (state === null || state === undefined || typeof state !== 'object') return '尚未求解'
+  if (state.stale === true) return '结果已过期，请重新求解'
+  if (state.run === null || state.run === undefined) return '尚未求解'
+  return null
+}
+
+/** 派发一个窗口事件；没有 window（Node 测试 / 服务端渲染）时静默跳过。 */
+function dispatchWindowEvent(targetWindow, name, detail) {
+  if (
+    targetWindow === null ||
+    targetWindow === undefined ||
+    typeof targetWindow.dispatchEvent !== 'function'
+  ) {
+    return false
+  }
+  try {
+    const event =
+      typeof CustomEvent === 'function'
+        ? new CustomEvent(name, { detail })
+        : new Event(name)
+    if (typeof CustomEvent !== 'function') event.detail = detail
+    targetWindow.dispatchEvent(event)
+    return true
+  } catch (error) {
+    console.warn(`[bio-workbench-client] 广播 ${name} 失败`, error)
+    return false
+  }
+}
+
+/**
+ * 造工况/组合下拉命令。
+ *
+ * 返回 `{ commands, dispose, options, selected, select }`：命令数组直接交给
+ * `registerRibbonCommands`；`dispose` 摘掉 `bio:struct-case-changed` 监听。
+ * 纯读函数（`caseEntries` / `caseAvailability`）单独导出，便于不建 store 就测。
+ *
+ * @param {{
+ *   api?: object,
+ *   store: object,
+ *   targetWindow?: object,
+ * }} options
+ */
+export function createCaseCommands({ api, store, targetWindow } = {}) {
+  if (store === null || typeof store !== 'object' || store.state === undefined) {
+    throw new Error('createCaseCommands 需要结构工作台 store（读 run/result 与文档）')
+  }
+
+  /**
+   * 当前选中的工况/组合名。
+   *
+   * 初始从 `cases[0]` 取（与视口求解后的默认值一致）；选项换代后如果旧名字
+   * 不在了，下一次 `options()` 会自动回落到第一条——不把用户留在"选中的工况
+   * 已经不存在"的空态里。
+   */
+  let selectedCase = null
+
+  const stateOf = () => store.state
+  const currentEntries = () => {
+    const state = stateOf()
+    return caseAvailability(state) === null ? caseEntries(state.run, state.document) : []
+  }
+
+  /** 选项换代时校正选中值：旧名字仍在就保留，否则回落到第一条。 */
+  function reconcile(entries) {
+    if (selectedCase !== null && entries.some((entry) => entry.value === selectedCase)) return
+    selectedCase = entries[0] === undefined ? null : entries[0].value
+  }
+
+  const options = () => {
+    const entries = currentEntries()
+    reconcile(entries)
+    return entries
+  }
+
+  const selected = () => (selectedCase === null ? undefined : selectedCase)
+
+  /** 功能区命令文字/可用性依赖外部状态：派发/确认后主动重算一次。 */
+  function refreshRibbon() {
+    try {
+      api?.shell?.ribbon?.refresh?.()
+    } catch (error) {
+      // 功能区是可选平台能力：没有它只是按钮文字不更新，不影响事件派发。
+      console.warn('[bio-workbench-client] 刷新功能区失败', error)
+    }
+  }
+
+  /**
+   * 选中一条工况：先写本地值（按钮立刻有反馈），再请视口切换。
+   *
+   * 不在 `value` 不在当前选项里时静默忽略：菜单只可能点到存在的选项；
+   * 脚本调用一个过期名字时，把它写进 `selectedCase` 会让按钮显示一个
+   * 视口根本没有的工况。
+   */
+  function select(value) {
+    if (typeof value !== 'string' || value === '') return
+    const entries = currentEntries()
+    if (!entries.some((entry) => entry.value === value)) return
+    selectedCase = value
+    dispatchWindowEvent(
+      targetWindow === undefined ? globalThis.window : targetWindow,
+      CASE_SET_EVENT,
+      { caseName: value },
+    )
+    refreshRibbon()
+  }
+
+  /** 视口确认后同步按钮文字（`bio:struct-case-changed`）。 */
+  function onCaseChanged(event) {
+    const caseName = event?.detail?.caseName
+    if (typeof caseName !== 'string' || caseName === '') return
+    if (caseName === selectedCase) return
+    selectedCase = caseName
+    refreshRibbon()
+  }
+
+  const listenerTarget =
+    targetWindow === undefined ? globalThis.window : targetWindow
+  let dispose = () => {}
+  if (
+    listenerTarget !== null &&
+    listenerTarget !== undefined &&
+    typeof listenerTarget.addEventListener === 'function'
+  ) {
+    listenerTarget.addEventListener(CASE_CHANGED_EVENT, onCaseChanged)
+    dispose = () => {
+      if (typeof listenerTarget.removeEventListener === 'function') {
+        listenerTarget.removeEventListener(CASE_CHANGED_EVENT, onCaseChanged)
+      }
+    }
+  }
+
+  const command = {
+    id: CASE_COMMAND_ID,
+    // 下拉是功能区平台能力（bio-ui）。宿主若还是旧版功能区，注册时会因为
+    // 不认识 kind 告警并按普通按钮处理——按钮仍可见，不会静默消失。
+    kind: 'dropdown',
+    title: '工况 / 组合',
+    tab: CASE_COMMAND_TAB,
+    group: CASE_COMMAND_GROUP,
+    order: CASE_COMMAND_ORDER,
+    // 与结果视图命令同尺寸：结果页的按钮都是小按钮（大按钮 56px 会截断文字）
+    size: 'small',
+    options,
+    selected,
+    select,
+    enabled: () => caseAvailability(stateOf()) === null && currentEntries().length > 0,
+    disabledReason: () => caseAvailability(stateOf()) ?? '结果里没有工况或组合',
+  }
+
+  return {
+    commands: [command],
+    dispose,
+    options,
+    selected,
+    select,
+    /** 当前值（测试与宿主诊断用；不要据此绕过 `selected()`）。 */
+    get selectedCase() {
+      return selectedCase
+    },
+  }
+}

@@ -31,6 +31,7 @@
  */
 
 import { createAnalysisCommands } from './analysis-commands.js'
+import { createCaseCommands } from './case-commands.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { createFileCommands } from './file-commands.js'
 import { openGenerateDialog } from './generate-dialog.js'
@@ -387,6 +388,12 @@ export const workbenchClient = {
     // ── 「分析」/「荷载」/「定义库」/「文件」页真命令 ───────────────
     const analysis = createAnalysisCommands({ api, source, store })
     registerRibbonCommands(api, analysis.commands, { label: '分析', disposers })
+
+    // 「结果」页的工况/组合选择器：选项来自 `run.result.cases`，切换通过
+    // `bio:struct-set-case` 交给视口（本插件不直接依赖 bio-plugin-struct）。
+    const caseCommands = createCaseCommands({ api, store })
+    registerRibbonCommands(api, caseCommands.commands, { label: '结果（工况/组合）', disposers })
+    disposers.push(() => caseCommands.dispose())
 
     const loads = createLoadCommands({ api, source, store })
     registerRibbonCommands(api, loads.commands, { label: '荷载', disposers })
