@@ -39,6 +39,7 @@ import {
 } from './styles.js'
 import { store as defaultStore } from './store.js'
 import {
+  displayNumber,
   toDisplayForce,
   toDisplayLength,
   toDisplayMeasure,
@@ -49,6 +50,14 @@ import { h } from './vdom.js'
 
 /** 每个结点前 3 个自由度是平动（`ux/uy/uz`），之后才是转动（`rx/ry/rz`）。 */
 const TRANSLATION_DOF_COUNT = 3
+
+/** 结果表的观感（与底栏表格同一套变量；结果面板只有摘要卡片，不引表格组件）。 */
+const TABLE_STYLE = 'width:100%;border-collapse:collapse;font:12px system-ui,sans-serif'
+const TABLE_HEAD_STYLE =
+  'text-align:right;padding:4px 6px;border-bottom:1px solid #26313d;' +
+  'color:#9fb3c6;font-weight:600;white-space:nowrap'
+const TABLE_CELL_STYLE =
+  'text-align:right;padding:3px 6px;border-bottom:1px solid #1c2732;color:#d8e2ec'
 
 /** 没有比约定更宽泛的"未知状态"：三态之外一律当 skipped 计数，绝不并入 pass。 */
 function asArray(value) {
@@ -240,6 +249,188 @@ function buildCheckItem(result, document) {
 }
 
 /**
+ * 把 `massParticipation` 折成 `方向 → 逐阶比值数组`。
+ *
+ * 方向只认 0/1/2（X/Y/Z）。条目形状不对就**跳过这一条**，不猜方向、不补 0；
+ * 全部无效时返回空 Map，由调用方说明"内核没有返回参与质量"。
+ */
+function ratiosByDirection(massParticipation) {
+  const byDirection = new Map()
+  for (const entry of asArray(massParticipation)) {
+    const direction = entry?.direction
+    if (direction !== 0 && direction !== 1 && direction !== 2) continue
+    if (!Array.isArray(entry.ratios)) continue
+    byDirection.set(direction, entry.ratios)
+  }
+  return byDirection
+}
+
+/** 只保留字符串型的 `problems`：形状不对的条目不能变成 "[object Object]"。 */
+function problemsOf(value) {
+  return asArray(value).filter((item) => typeof item === 'string' && item.length > 0)
+}
+
+/**
+ * 模态结果的表格视图。
+ *
+ * 模态是**整体特征值分析**，没有工况：右栏不能套静力布局（工况极值），
+ * 否则用户会看到"没有可显示的工况结果"，而实际上频率表就在结果里。
+ *
+ * 缺数据时的规则（与 `results.js` 文件头一致）：
+ *  - 频率缺省 → 不给周期（周期由频率算，不另编一个数）；
+ *  - 参与质量缺省 → 该列显示 `—` 并说明"内核没有返回参与质量"，绝不显示 0；
+ *  - 振型被体积上限截掉 → 说明原因（图形显示不可用，频率/周期仍有效）。
+ */
+function buildModalView(modal) {
+  const problems = problemsOf(modal?.problems)
+  const notes = []
+  if (modal === null || typeof modal !== 'object' || Array.isArray(modal)) {
+    return {
+      kind: 'modal',
+      rows: [],
+      problems: ['求解器返回的 modal 不是对象：无法读取频率 / 振型，请重新求解或升级内核。'],
+      notes: [],
+      emptyText: '没有可显示的模态结果。',
+    }
+  }
+
+  const frequencies = Array.isArray(modal.frequencies) ? modal.frequencies : undefined
+  const byDirection = ratiosByDirection(modal.massParticipation)
+  const rows = []
+  if (frequencies !== undefined) {
+    for (let index = 0; index < frequencies.length; index += 1) {
+      const frequency = frequencies[index]
+      const period =
+        typeof frequency === 'number' && Number.isFinite(frequency) && frequency > 0
+          ? 1 / frequency
+          : undefined
+      rows.push({
+        order: String(index + 1),
+        // `displayNumber` 负责 1e-9 归零；缺值 / 非数给 `—`，不显示 0。
+        frequency: displayNumber(frequency),
+        period: displayNumber(period),
+        ratioX: displayNumber(byDirection.get(0)?.[index]),
+        ratioY: displayNumber(byDirection.get(1)?.[index]),
+        ratioZ: displayNumber(byDirection.get(2)?.[index]),
+      })
+    }
+  }
+
+  if (frequencies === undefined) {
+    notes.push(
+      '内核没有返回固有频率（modal.frequencies 缺省）：这一份结果里没有频率 / 周期可显示。',
+    )
+  } else if (frequencies.length === 0) {
+    notes.push('内核返回的固有频率数组为空：无法显示任何阶次，这不等于"频率为 0"。')
+  }
+  if (byDirection.size === 0) {
+    notes.push(
+      '内核没有返回振型参与质量（modal.massParticipation 缺省）：X / Y / Z 列显示「—」，' +
+        '不补 0（"没返回"与"参与质量为零"是两件事）。',
+    )
+  }
+  if (modal.modesOmitted === true) {
+    notes.push(
+      `${typeof modal.modesOmittedReason === 'string' ? `振型未随结果传输：${modal.modesOmittedReason}` : '振型未随结果传输（数据过大）。'}`,
+    )
+  }
+  if (modal.modes === undefined && modal.modesOmitted !== true && modal.modes !== null) {
+    notes.push('内核没有返回振型向量（modal.modes 缺省）：波形图不可用，频率表不受影响。')
+  }
+  if (modal.converged === false) {
+    notes.push('本次模态求解未收敛（converged=false）：频率可用于判断量级，但不是可信的最终解。')
+  }
+
+  return {
+    kind: 'modal',
+    rows,
+    problems,
+    notes,
+    emptyText: '没有可显示的固有频率：内核没有返回 modal.frequencies。',
+  }
+}
+
+/**
+ * 屈曲结果的表格视图。
+ *
+ * 屈曲因子 = 临界荷载 ÷ **参考工况荷载**。结果里**没有**参考工况的轴力，
+ * 所以这里只给因子，不编"临界荷载"列：
+ * 用因子 × 轴力去算临界荷载需要构件轴力，而屈曲结果不含工况内力（`cases` 为空）。
+ */
+function buildBucklingView(buckling) {
+  const problems = problemsOf(buckling?.problems)
+  const notes = []
+  if (buckling === null || typeof buckling !== 'object' || Array.isArray(buckling)) {
+    return {
+      kind: 'buckling',
+      rows: [],
+      problems: ['求解器返回的 buckling 不是对象：无法读取屈曲因子，请重新求解或升级内核。'],
+      notes: [],
+      emptyText: '没有可显示的屈曲结果。',
+    }
+  }
+
+  const factors = Array.isArray(buckling.factors) ? buckling.factors : undefined
+  const rows = []
+  if (factors !== undefined) {
+    for (let index = 0; index < factors.length; index += 1) {
+      rows.push({
+        order: String(index + 1),
+        factor: displayNumber(factors[index]),
+      })
+    }
+  }
+
+  if (factors === undefined) {
+    notes.push('内核没有返回屈曲因子（buckling.factors 缺省）：没有阶次可显示。')
+  } else if (factors.length === 0) {
+    notes.push('内核返回的屈曲因子数组为空：不能据此认为"没有屈曲风险"。')
+  }
+  const referenceCase =
+    typeof buckling.referenceCase === 'string' && buckling.referenceCase !== ''
+      ? buckling.referenceCase
+      : undefined
+  if (referenceCase === undefined) {
+    notes.push(
+      '参考工况未登记：求解器没有返回参考工况名，屈曲因子对应的荷载请按本次求解的约定理解，' +
+        '不要假定是文档里的第一条工况。',
+    )
+  } else {
+    notes.push(`参考工况：${referenceCase}（屈曲因子 = 临界荷载 ÷ 该工况荷载）。`)
+  }
+  notes.push(
+    '屈曲结果不含参考工况的构件轴力，因此不显示"临界荷载 = 因子 × 轴力"；' +
+      '需要临界荷载时请用因子乘以该工况下对应构件的轴力。',
+  )
+  if (buckling.modesOmitted === true) {
+    notes.push(
+      `${typeof buckling.modesOmittedReason === 'string' ? `屈曲模态未随结果传输：${buckling.modesOmittedReason}` : '屈曲模态未随结果传输（数据过大）。'}`,
+    )
+  }
+
+  return {
+    kind: 'buckling',
+    rows,
+    problems,
+    notes,
+    emptyText: '没有可显示的屈曲因子：内核没有返回 buckling.factors。',
+  }
+}
+
+/**
+ * 结果里"整体特征值分析"（模态 / 屈曲）的分支。
+ *
+ * 按**结果里的字段**判断，而不是按 `analysisType` 字符串：`modal` / `buckling`
+ * 出现即代表求解器确实做了那类分析（契约见 `SolveResult`）；用文档里的类型判断
+ * 会让"文档写着 modal、结果其实是旧静力"显示成模态面板。
+ */
+function buildAnalysisView(result) {
+  if (result.modal !== undefined && result.modal !== null) return buildModalView(result.modal)
+  if (result.buckling !== undefined && result.buckling !== null) return buildBucklingView(result.buckling)
+  return null
+}
+
+/**
  * 纯函数：视图状态 → 结果视图数据。
  *
  * 三态先于一切：`unsolved`（没有 run、也不 stale）/ `expired`（stale）/
@@ -248,6 +439,9 @@ function buildCheckItem(result, document) {
  *
  * `state: 'invalid'` 是第四种**防御**状态（run 存在但形状坏掉），不属于用户
  * 视角的三态；它同样不给数字。
+ *
+ * `ready` 时按**结果形状**分派：模态 / 屈曲给 `analysis`（表格），其余给
+ * `cases`（工况极值）。两条分支互斥，静力布局不会被套到模态结果上。
  */
 export function buildResults(view) {
   const stale = view?.stale === true
@@ -265,6 +459,7 @@ export function buildResults(view) {
       message: '尚未求解',
       detail: `点「求解」（F5）后这里显示结果。${readError}`,
       run: null,
+      analysis: null,
       cases: [],
       checks: null,
       notices: [],
@@ -284,6 +479,7 @@ export function buildResults(view) {
         '界面不显示任何旧数值，也不显示由旧结果算出的规范判据。' +
         reason,
       run: null,
+      analysis: null,
       cases: [],
       checks: null,
       notices: [],
@@ -297,6 +493,7 @@ export function buildResults(view) {
       message: '结果数据不完整：求解器没有返回 result。',
       detail: '没有可显示的数字；请重新运行分析。',
       run: null,
+      analysis: null,
       cases: [],
       checks: null,
       notices: [],
@@ -310,18 +507,25 @@ export function buildResults(view) {
       message: '结果数据不完整：求解器没有返回 cases。',
       detail: '没有可显示的数字；请重新运行分析。',
       run: null,
+      analysis: null,
       cases: [],
       checks: null,
       notices: [],
     }
   }
 
-  const cases = Object.entries(casesRecord).map(([name, caseResult]) =>
-    buildCaseView(name, caseResult, run.dofs),
-  )
+  // 先分支：模态 / 屈曲结果是**整体特征值分析**，没有工况。不能先按下标遍历
+  // `cases` 再补一句"没有工况"——那会把"频率表就在手边"显示成"什么也没有"。
+  const analysis = buildAnalysisView(result)
+  const cases =
+    analysis === null
+      ? Object.entries(casesRecord).map(([name, caseResult]) =>
+          buildCaseView(name, caseResult, run.dofs),
+        )
+      : []
 
   const notices = []
-  if (cases.length === 0) {
+  if (analysis === null && cases.length === 0) {
     notices.push('求解器没有返回任何工况结果；不能据此认为"没有位移/反力"。')
   }
   if (run.caseName !== undefined) {
@@ -346,6 +550,7 @@ export function buildResults(view) {
       inputHash: typeof run.inputHash === 'string' ? run.inputHash : undefined,
       ranAt: typeof run.ranAt === 'string' ? run.ranAt : undefined,
     },
+    analysis,
     cases,
     checks: buildChecksView(view),
     notices,
@@ -553,6 +758,70 @@ function renderChecks(checks) {
   )
 }
 
+/** 结果表：表头写清量纲，数字由 `displayNumber` 负责归零 / 缺值。 */
+function renderTable(headers, rows) {
+  return h(
+    'table',
+    { class: 'bio-result-table', style: TABLE_STYLE },
+    h(
+      'thead',
+      null,
+      h(
+        'tr',
+        null,
+        ...headers.map((text) => h('th', { style: TABLE_HEAD_STYLE }, text)),
+      ),
+    ),
+    h(
+      'tbody',
+      null,
+      ...rows.map((row) =>
+        h(
+          'tr',
+          null,
+          ...row.map((text) => h('td', { style: TABLE_CELL_STYLE }, text)),
+        ),
+      ),
+    ),
+  )
+}
+
+/**
+ * 模态 / 屈曲结果扇区。
+ *
+ * 表格列写死在这里（而不是用 `results.columns` 组合点）：这两类结果的列由
+ * 契约决定（阶次/频率/周期/参与质量、阶次/因子），别的插件目前没有它们的列。
+ */
+function renderAnalysis(analysis) {
+  const headers =
+    analysis.kind === 'modal'
+      ? ['阶次', '频率 f (Hz)', '周期 T (s)', '参与质量比 X', '参与质量比 Y', '参与质量比 Z']
+      : ['阶次', '屈曲因子']
+  const rows = analysis.rows.map((row) =>
+    analysis.kind === 'modal'
+      ? [row.order, row.frequency, row.period, row.ratioX, row.ratioY, row.ratioZ]
+      : [row.order, row.factor],
+  )
+
+  return h(
+    'section',
+    {
+      class: `bio-result-analysis kind-${analysis.kind}`,
+      dataset: { analysis: analysis.kind },
+    },
+    h(
+      'h4',
+      { style: SUBHEADING_STYLE },
+      analysis.kind === 'modal' ? '自振模态' : '弹性屈曲',
+    ),
+    rows.length === 0
+      ? h('p', { style: NOTE_STYLE }, analysis.emptyText)
+      : renderTable(headers, rows),
+    ...analysis.problems.map((problem) => h('p', { style: ALERT_STYLE }, problem)),
+    ...analysis.notes.map((note) => h('p', { style: NOTE_STYLE }, note)),
+  )
+}
+
 /** 纯函数：视图状态 → 结果面板 vnode。 */
 export function renderResults(view) {
   const results = buildResults(view)
@@ -566,13 +835,23 @@ export function renderResults(view) {
 
   return h(
     'section',
-    { class: 'bio-results', dataset: { state: 'ready' } },
+    {
+      class: 'bio-results',
+      dataset: {
+        state: 'ready',
+        ...(results.analysis === null ? {} : { analysis: results.analysis.kind }),
+      },
+    },
     h('h3', { style: HEADING_STYLE }, '结果'),
     h('p', { style: NOTE_STYLE }, metaParts.join(' · ')),
     ...results.notices.map((notice) => h('p', { style: NONE_STYLE }, notice)),
-    ...(results.cases.length === 0
-      ? [h('p', { style: NOTE_STYLE }, '没有可显示的工况结果。')]
-      : results.cases.map((item) => renderCase(item, run.dofs))),
+    // 模态 / 屈曲：整体特征值分析，没有工况极值可言，走表格分支。
+    results.analysis === null ? null : renderAnalysis(results.analysis),
+    ...(results.analysis === null
+      ? results.cases.length === 0
+        ? [h('p', { style: NOTE_STYLE }, '没有可显示的工况结果。')]
+        : results.cases.map((item) => renderCase(item, run.dofs))
+      : []),
     results.checks === null ? null : renderChecks(results.checks),
   )
 }
