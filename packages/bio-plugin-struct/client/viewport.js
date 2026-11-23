@@ -1423,7 +1423,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 把异常变成画布角落的一条提示，本次重建的其余部分照常收尾。
       try {
         if (geometryChanged || documentChanged || inactiveChanged || cloudChanged || needsCloudRepaint) {
-          if (geometryChanged) indexNodes()
+          // 文档与几何是**两条异步到达的数据**（`/api/state` 先到、求解后的
+          // `/api/struct/state` 后到）。文档晚到时必须重建 docMembers，否则
+          // `docMemberOf()` 永远查不到板构件，板厚/角点都退回默认——这正是
+          // "16 块板按 0.2 m 显示"的直接原因。
+          if (geometryChanged || documentChanged) indexNodes()
           rebuildModel()
           rebuildLoads()
           rebuildResults()
