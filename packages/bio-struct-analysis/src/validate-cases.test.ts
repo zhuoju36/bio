@@ -192,26 +192,34 @@ function assertHasError(
 /* ── 规则 1：类型白名单；NOT_IMPLEMENTED 保存允许、分析拒绝 ────────── */
 
 test('R1 正例：已实现的 7 类工况（各自合法参数）通过保存级校验', () => {
-  const report = validateProjectDocument(
-    baseDocument([
-      linearCase('恒载工况'),
-      nonlinearCase('推覆'),
-      {
-        name: '施工',
-        type: 'staged-construction',
-        spec: {
-          type: 'staged-construction',
-          stages: [{ name: '一次建成', activates: [1], loads: [{ pattern: '恒载', factor: 1 }] }],
-        },
-      },
-      modalCase('模态'),
-      spectrumCase('反应谱', '模态'),
-      bucklingCase('屈曲', '恒载工况'),
-      timeHistoryCase('时程'),
-    ]),
-    REGISTRIES,
+  // 施工阶段与其它分析主体**不能同文档共存**（stage-analysis-type-unsupported：
+  // "先施工再模态"没有可解释的语义），所以拆成两份正例。
+  const staged: DocumentLoadCase = {
+    name: '施工',
+    type: 'staged-construction',
+    spec: {
+      type: 'staged-construction',
+      stages: [{ name: '一次建成', activates: [1], loads: [{ pattern: '恒载', factor: 1 }] }],
+    },
+  }
+  assertOk(
+    validateProjectDocument(
+      baseDocument([
+        linearCase('恒载工况'),
+        nonlinearCase('推覆'),
+        modalCase('模态'),
+        spectrumCase('反应谱', '模态'),
+        bucklingCase('屈曲', '恒载工况'),
+        timeHistoryCase('时程'),
+      ]),
+      REGISTRIES,
+    ),
+    '6 类非阶段工况',
   )
-  assertOk(report, '7 类实现工况')
+  assertOk(
+    validateProjectDocument(baseDocument([staged]), REGISTRIES),
+    '施工阶段工况（单独）',
+  )
 })
 
 test('R1 反例：未知工况类型被检出（即便 spec 形状看着像）', () => {
