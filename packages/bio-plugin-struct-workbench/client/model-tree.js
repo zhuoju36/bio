@@ -636,6 +636,11 @@ function resetSpan(span) {
   span.style.marginLeft = ''
 }
 
+/** 四位以上按三位一组加空格（「还有 99 500 个」比 99500 好读）。 */
+function formatCount(value) {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')
+}
+
 const TREE_DATASET_KEYS = [
   'groupHeader',
   'groupChild',
@@ -775,7 +780,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       style.cursor = 'pointer'
       style.color = '#4cc2ff'
       arrow.style.display = 'none'
-      label.textContent = `显示更多（还有 ${String(model.remaining)} 个）…`
+      label.textContent = `显示更多（还有 ${formatCount(model.remaining)} 个）…`
       return element
     }
 
