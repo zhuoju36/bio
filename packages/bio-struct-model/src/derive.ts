@@ -5528,16 +5528,25 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
           `document-malformed: ${stageLabel} 的 loads 里有一条不是对象（实际 ${describeValue(rawRef)}）。`,
         )
       }
-      const rawPatternId: unknown = rawRef['patternId']
-      if (
-        typeof rawPatternId !== 'number' ||
-        !Number.isInteger(rawPatternId) ||
-        rawPatternId <= 0
-      ) {
+      // v4 阶段按**样式名**引用（与工况同一套身份键，ADR-0024 §1）。
+      const rawPatternName: unknown = rawRef['pattern']
+      if (typeof rawPatternName !== 'string' || rawPatternName.length === 0) {
         throw new Error(
-          `stage-pattern-missing: ${stageLabel} 的样式引用 patternId=${describeValue(rawPatternId)} 不是正整数。`,
+          `stage-pattern-missing: ${stageLabel} 的样式引用缺少非空字符串 pattern ` +
+            `（实际 ${describeValue(rawPatternName)}）；请给出文档里已有荷载样式的名字。`,
         )
       }
+      const patternByName = new Map<string, number>()
+      for (const [patternId, pattern] of patternById) patternByName.set(pattern.name, patternId)
+      const resolvedId = patternByName.get(rawPatternName)
+      if (resolvedId === undefined) {
+        const available = [...patternByName.keys()].map((name) => JSON.stringify(name)).join('、')
+        throw new Error(
+          `stage-pattern-missing: ${stageLabel} 引用了不存在的荷载样式 ${JSON.stringify(rawPatternName)}；` +
+            `现有样式：${available || '（空）'}。阶段按名字绑定样式，悬空引用会被静默忽略、少算一片荷载。`,
+        )
+      }
+      const rawPatternId: number = resolvedId
       if (stagePatternIds.has(rawPatternId)) {
         throw new Error(
           `stage-pattern-duplicate: ${stageLabel} 重复引用样式 ${rawPatternId}；同一批荷载会被静默相加。`,
