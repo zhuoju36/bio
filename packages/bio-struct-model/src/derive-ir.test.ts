@@ -1242,7 +1242,7 @@ test('自检：带支座、荷载与组合的派生结果通过 validateAnalysis
         {
           name: '基本组合',
           kind: 'linear-add',
-          factors: { 恒载: 1.2, 风载: 1.4 },
+          factors: { 恒载: 1.2, 活载: 1.4 },
         },
       ],
     }),
