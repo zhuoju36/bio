@@ -3,7 +3,16 @@
  *
  * 显示当前工况/组合的关键数值、整体平衡校核与溯源信息。
  * 数值全部来自 `/api/solve`，面板本身不做任何计算——除了把反力求和做平衡校核。
+ *
+ * ## 与工作台结果面板的分工
+ *
+ * 求解结果的**主视图**已经由 `bio-plugin-struct-workbench` 的
+ * `struct-workbench.results` 提供（每工况极值 + 规范验算）。本面板保留的是它
+ * 没有的两块内容：**整体平衡校核**与**溯源**（求解器版本 / 输入哈希 /
+ * 派生指纹 / 单元类型 / 规范）。因此它降级到同一 `results` 组的 `order: 90`，
+ * 标题也不再叫「求解结果」——见 `panel-meta.js` 的说明。
  */
+import { resultsPanelMeta } from './panel-meta.js'
 import { store } from './store.js'
 
 function kv(pairs) {
@@ -77,11 +86,7 @@ function equilibrium() {
 }
 
 export const resultsPanel = {
-  id: 'struct-results',
-  title: '求解结果',
-  slot: 'right',
-  order: 10,
-  icon: '∑',
+  ...resultsPanelMeta,
   mount(container) {
     const pad = document.createElement('div')
     pad.className = 'bio-panel-pad'

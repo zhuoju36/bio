@@ -3,15 +3,18 @@
  *
  * 构件列表 + 选中构件属性 + 改截面重算。
  * 改截面会走真实的"派生 → 求解"链路，并把覆写按工作区记住。
+ *
+ * ## 与工作台属性面板的分工
+ *
+ * `struct-workbench.properties`（只读）已经覆盖了"看属性"；本面板独有的是
+ * **编辑**：改截面 → 重新派生 → 求解。所以它降级到同一 `properties` 组的
+ * `order: 90`，排在工作台「属性」之后，标题保留「构件与截面」以说明差异。
  */
+import { membersPanelMeta } from './panel-meta.js'
 import { store } from './store.js'
 
 export const membersPanel = {
-  id: 'struct-members',
-  title: '构件与截面',
-  slot: 'right',
-  order: 20,
-  icon: '▤',
+  ...membersPanelMeta,
   mount(container) {
     const pad = document.createElement('div')
     pad.className = 'bio-panel-pad'
