@@ -1,5 +1,12 @@
 /**
- * 「视图」选项卡的 **10 条真命令**（功能区 → 视口 / 显示偏好）。
+ * 「视图」选项卡的 **10 条真命令** 与「结果」选项卡的 **6 条真命令 + 1 个占位**。
+ *
+ * | 页 | 命令 | 行为 |
+ * |---|---|---|
+ * | 视图 | `struct.view.*` ×10 | 显示模式 / 4 个图层开关 / 3 个相机预设 / 缩放 / 工作平面 |
+ * | 结果 | `struct.result.deformation|moment|shear|axial|stress` | `store.setResultView(...)`，标题 `✓ 弯矩` |
+ * | 结果 | `struct.result.table` | 请求底栏切到「结果表」；宿主没入口就明确提示 |
+ * | 结果 | `struct.result.report` | **占位**（`planned: '后续阶段'`） |
  *
  * ## 为什么单独一个模块
  *
@@ -16,26 +23,26 @@
  *
  *  - `display-mode`：标题直接写当前状态 `显示模式：点线` / `显示模式：实体`；
  *  - 4 个图层开关：勾选时标题加 `✓ ` 前缀，例如 `✓ 显示荷载`；
+ *  - 结果视图：当前视图标题加 `✓ ` 前缀，例如 `✓ 弯矩`（无结果也允许切换）；
  *  - `work-plane`：标题直接写当前平面 `工作平面：世界 XY（Z = 3.000）`
  *    （画布上方的工具条/下拉已删除，Ribbon 是唯一的状态出口）。
  *
- * 标题是**注册时快照**的（`bio-ui` 的 `registerCommand` 会 `{...command}` 复制
- * 一份，`refresh()` 只重算 enabled/tooltip，不重建按钮文字——见
- * `packages/bio-ui/src/ribbon.ts`）。所以状态一变，`index.js` 必须用返回的
- * disposer 注销后**重新注册**，新标题才会出现在按钮上。`createViewCommandRegistrar`
- * 把这件事封装起来：只在标题真的变了时重注册，不做无意义的重建。
+ * 标题用**函数**时 `refresh()` 直接重新求值；用字符串时是注册时快照。注册器
+ * 统一按"解析后的标题文本"比较，只有真的变了才注销重注册。
  *
  * ## 快捷键
  *
  * 只填 `shortcut` 供 bio-ui 放进 tooltip——真正的按键绑定在视口里（`M/W/F/1/2/3`），
  * 功能区不抢键盘。这是用户裁决："快捷键只作加速器、只进 tooltip"。
+ * 求解的 F5 是例外：它是**全局命令**，绑定在宿主 `app.js`（见 workbench 的
+ * `shortcuts.js`），不归视口。
  *
  * ## 和骨架占位的关系
  *
- * 这 10 个 id 与 `examples/bio-demo-web/public/ribbon-skeleton.js` 里的视图
- * 占位**故意同 id**：接真命令时应当删掉占位。本分支不能改 `examples/**`，
- * 所以 `createViewCommandRegistrar` 用 try/catch 兜住重复注册，并把"合并后必须
- * 删占位"写进告警——见 `registerViewCommands` 的注释。
+ * 这些 id 与 `examples/bio-demo-web/public/ribbon-skeleton.js` 里的占位
+ * **故意同 id**：接真命令时应当删掉占位。本分支不能改 `examples/**`，
+ * 所以 `createRibbonCommandRegistrar` 用 try/catch 兜住重复注册，并把"合并后必须
+ * 删占位"写进告警——见 `createRibbonCommandRegistrar` 的注释。
  */
 import { DISPLAY_MODE_LABELS } from './display.js'
 
@@ -69,6 +76,17 @@ const ICONS = {
   plan: svg('<path d="M4 4h16v16H4zM9 9h6v6H9z"/>'),
   zoom: svg('<circle cx="10" cy="10" r="5"/><path d="M14 14l6 6M8 10h4M10 8v4"/>'),
   plane: svg('<path d="M3 9l9-5 9 5-9 5zM3 9v6l9 5 9-5V9"/>'),
+  // 「结果」页图标：与 ribbon-skeleton.js 的占位同形（删占位后外观不跳变）。
+  deformation: svg('<path d="M3 17c4-10 14-10 18 0"/>'),
+  moment: svg('<path d="M3 12c2-7 5-7 7 0s5 7 7 0 4 0 4 0"/>'),
+  shear: svg('<path d="M4 8h16M4 16h16M12 8v8M9 11l3 3 3-3"/>'),
+  axial: svg('<path d="M12 4v16M7 9l5-5 5 5M7 15l5 5 5-5"/>'),
+  stress: svg(
+    '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="1.6"/>' +
+      '<circle cx="12" cy="12" r="1.6"/><circle cx="16" cy="18" r="1.6"/>',
+  ),
+  table: svg('<path d="M4 5h16v14H4zM4 10h16M4 15h16M10 5v14"/>'),
+  report: svg('<path d="M6 3h9l3 3v15H6zM9 12h6M9 16h6M9 8h3"/>'),
 }
 
 /** 显示模式的界面名（与设置分区、视口菜单共用一份文案）。 */
@@ -303,6 +321,132 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   ]
 }
 
+/* ─────────────────────────── 「结果」页命令 ─────────────────────────── */
+
+/** 结果命令都挂在 `result` 选项卡。 */
+export const RESULT_TAB = 'result'
+
+/**
+ * 结果视图命令清单。
+ *
+ * `store.setResultView(view)` 是**纯视图状态**：无结果时也允许切——视口会显示
+ * "暂无结果"，而模型/荷载仍然可看。禁用按钮反而会让用户以为"结果视图坏了"。
+ */
+export const RESULT_VIEW_COMMANDS = [
+  { id: 'struct.result.deformation', view: 'deformation', label: '变形', order: 10 },
+  { id: 'struct.result.moment', view: 'moment', label: '弯矩', order: 11 },
+  { id: 'struct.result.shear', view: 'shear', label: '剪力', order: 12 },
+  { id: 'struct.result.axial', view: 'axial', label: '轴力', order: 13 },
+  { id: 'struct.result.stress', view: 'stress', label: '应力', order: 14 },
+]
+
+/**
+ * 「结果」页里跨包的那个标签 id 与事件名。
+ *
+ * 表在 `bio-plugin-struct-workbench`（底栏面板），命令在本包；两个客户端
+ * 插件互不依赖，用窗口事件是仓库既有的跨包通道。契约与 workbench 的
+ * `tables.js` 逐字一致：命令侧派发 `{ tab }`，对方**真的切了**才把
+ * `detail.handled` 置 true。
+ */
+export const SHOW_TABLE_TAB_EVENT = 'bio:struct-show-table-tab'
+export const RESULT_TABLE_TAB = 'results'
+
+/** 结果视图的勾选态标题：`✓ 弯矩`（`✓ ` 前缀 = 当前视图，不是禁用）。 */
+export function resultViewTitle(label, view, currentView) {
+  return view === currentView ? `✓ ${label}` : label
+}
+
+/**
+ * 请求把底栏切到某个标签。
+ *
+ * @param {string} tab
+ * @param {EventTarget|undefined|null} target 缺省 `globalThis`（浏览器里是 window）
+ * @returns {boolean} 是否真的切了；没有监听器 / 没挂载时为 false
+ */
+export function requestTableTab(tab, target = globalThis) {
+  if (target === null || target === undefined || typeof target.dispatchEvent !== 'function') {
+    return false
+  }
+  if (typeof CustomEvent !== 'function') return false
+  const detail = { tab, handled: false }
+  try {
+    target.dispatchEvent(new CustomEvent(SHOW_TABLE_TAB_EVENT, { detail }))
+  } catch {
+    return false
+  }
+  return detail.handled === true
+}
+
+/**
+ * 生成「结果」页命令（5 条视图 + 结果表 + 报告占位）。
+ *
+ * @param {{
+ *   store: object,
+ *   report?: (message: string) => void,
+ *   target?: EventTarget,
+ * }} options
+ * @returns {object[]} `bio-ui` 的 `RibbonCommand` 数组
+ */
+export function createResultCommands({ store, report = () => {}, target = globalThis } = {}) {
+  if (store === null || typeof store !== 'object') {
+    throw new Error('createResultCommands 需要结构数据层 store（读/写 resultView）')
+  }
+
+  const say = (message) => {
+    report(message)
+    return message
+  }
+
+  const viewCommands = RESULT_VIEW_COMMANDS.map(({ id, view, label, order }) => ({
+    id,
+    // 函数标题：`refresh()` 会在结果视图变化后重新求值（不需要重注册）。
+    title: () => resultViewTitle(label, view, store.resultView),
+    tab: RESULT_TAB,
+    group: '显示',
+    order,
+    icon: ICONS[view],
+    run() {
+      // 无结果也允许切：视口显示"暂无结果"，模型与荷载仍可查看。
+      store.setResultView(view)
+      return say(`结果视图：${label}`)
+    },
+  }))
+
+  const table = {
+    id: 'struct.result.table',
+    title: '结果表',
+    tab: RESULT_TAB,
+    group: '输出',
+    order: 20,
+    icon: ICONS.table,
+    run() {
+      const switched = requestTableTab(RESULT_TABLE_TAB, target)
+      return say(
+        switched
+          ? '已切到底栏「结果表」'
+          : '请在底栏点「结果表」（当前宿主没有提供从命令切换底栏标签的入口）',
+      )
+    },
+  }
+
+  /**
+   * 「报告…」：**本轮不实现**，但保留为显式占位而不是悄悄消失。
+   *
+   * 没有 `run` 的命令在功能区里是占位（禁用 + `planned` 进 tooltip）。
+   */
+  const reportCommand = {
+    id: 'struct.result.report',
+    title: '报告…',
+    tab: RESULT_TAB,
+    group: '输出',
+    order: 21,
+    icon: ICONS.report,
+    planned: '后续阶段',
+  }
+
+  return [...viewCommands, table, reportCommand]
+}
+
 /**
  * 把 10 条视图命令注册进功能区，并在显示偏好变化时**重注册改过标题的那几条**。
  *
@@ -312,6 +456,98 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
  *  - 同 id 的骨架占位会抛错。本分支不能改 `examples/**`，所以这里 try/catch：
  *    注册失败的命令记进 `blocked`，**每个 id 只告警一次**，避免每次 store 变化
  *    都刷一条同样的错误；合并主分支删掉占位后自然恢复。
+ *
+ * 通用版本（`createRibbonCommandRegistrar`）也供「结果」页使用：两页共用
+ * "标题变了才重注册 + 同 id 占位只告警一次"这套逻辑。
+ *
+ * @param {{
+ *   api: {registerRibbonCommand: (command: object) => () => void},
+ *   commands: () => object[],
+ *   label?: string,
+ *   warn?: (message: string) => void,
+ * }} options
+ * @returns {{sync: () => void, dispose: () => void}}
+ */
+export function createRibbonCommandRegistrar({
+  api,
+  commands,
+  label = '视图',
+  warn = (message) => console.warn(message),
+} = {}) {
+  if (api === null || typeof api !== 'object' || typeof api.registerRibbonCommand !== 'function') {
+    throw new Error('功能区命令注册器需要带 registerRibbonCommand 的宿主 api')
+  }
+  if (typeof commands !== 'function') {
+    throw new Error('功能区命令注册器需要 commands()：它返回本次要注册的命令数组')
+  }
+
+  /** id → 注销函数（只在注册成功时存在）。 */
+  const disposers = new Map()
+  /** id → 注册时的**标题文本**；标题没变就不用重注册。 */
+  const titles = new Map()
+  /** 因同 id 占位而注册失败的 id；不再重试，避免无意义地反复抛错。 */
+  const blocked = new Set()
+
+  /** 取标题文本（函数标题要现算；抛错当作空串，交给 ribbon 自己兜底）。 */
+  const titleOf = (command) => {
+    const title = command.title
+    if (typeof title === 'string') return title
+    if (typeof title === 'function') {
+      try {
+        return String(title())
+      } catch {
+        return ''
+      }
+    }
+    return ''
+  }
+
+  const sync = () => {
+    const list = commands()
+    const failed = []
+    for (const command of list) {
+      if (blocked.has(command.id)) continue
+      const title = titleOf(command)
+      if (disposers.has(command.id) && titles.get(command.id) === title) continue
+
+      // 标题变了：先注销旧命令，ribbon 里同名按钮会被新注册替换，文字才更新。
+      disposers.get(command.id)?.()
+      disposers.delete(command.id)
+
+      try {
+        disposers.set(command.id, api.registerRibbonCommand(command))
+        titles.set(command.id, title)
+      } catch (error) {
+        blocked.add(command.id)
+        titles.delete(command.id)
+        failed.push({ id: command.id, error })
+      }
+    }
+
+    if (failed.length > 0) {
+      const first = failed[0]
+      const reason = first.error instanceof Error ? first.error.message : String(first.error)
+      warn(
+        `[bio-plugin-struct] ${String(failed.length)} 条${label}命令未能注册（首个：${first.id}：${reason}）。` +
+          '同 id 的骨架占位仍占着功能区；合并到主分支时必须删除 ' +
+          'examples/bio-demo-web/public/ribbon-skeleton.js 里同 id 的占位' +
+          '（或让骨架暴露 unregister），否则这些真命令在演示页里仍是禁用占位。',
+      )
+    }
+  }
+
+  const dispose = () => {
+    for (const unregister of disposers.values()) unregister()
+    disposers.clear()
+    titles.clear()
+    blocked.clear()
+  }
+
+  return { sync, dispose }
+}
+
+/**
+ * 「视图」页的注册器（保持原调用形状，内部走通用注册器）。
  *
  * @param {{
  *   api: {registerRibbonCommand: (command: object) => () => void},
@@ -329,56 +565,11 @@ export function createViewCommandRegistrar({
   report = () => {},
   warn = (message) => console.warn(message),
 } = {}) {
-  if (api === null || typeof api !== 'object' || typeof api.registerRibbonCommand !== 'function') {
-    throw new Error('createViewCommandRegistrar 需要带 registerRibbonCommand 的宿主 api')
-  }
-
-  /** id → 注销函数（只在注册成功时存在）。 */
-  const disposers = new Map()
-  /** id → 注册时的标题快照；标题没变就不用重注册。 */
-  const titles = new Map()
-  /** 因同 id 占位而注册失败的 id；不再重试，避免无意义地反复抛错。 */
-  const blocked = new Set()
-
-  const sync = () => {
-    const commands = createViewCommands({ store, viewport, report })
-    const failed = []
-    for (const command of commands) {
-      if (blocked.has(command.id)) continue
-      if (disposers.has(command.id) && titles.get(command.id) === command.title) continue
-
-      // 标题变了：先注销旧命令，ribbon 里同名按钮会被新注册替换，文字才更新。
-      disposers.get(command.id)?.()
-      disposers.delete(command.id)
-
-      try {
-        disposers.set(command.id, api.registerRibbonCommand(command))
-        titles.set(command.id, command.title)
-      } catch (error) {
-        blocked.add(command.id)
-        titles.delete(command.id)
-        failed.push({ id: command.id, error })
-      }
-    }
-
-    if (failed.length > 0) {
-      const first = failed[0]
-      const reason = first.error instanceof Error ? first.error.message : String(first.error)
-      warn(
-        `[bio-plugin-struct] ${String(failed.length)} 条「视图」命令未能注册（首个：${first.id}：${reason}）。` +
-          '同 id 的骨架占位仍占着功能区；合并到主分支时必须删除 ' +
-          'examples/bio-demo-web/public/ribbon-skeleton.js 里 struct.view.* 的 10 条占位' +
-          '（或让骨架暴露 unregister），否则这 10 条真命令在演示页里仍是禁用占位。',
-      )
-    }
-  }
-
-  const dispose = () => {
-    for (const unregister of disposers.values()) unregister()
-    disposers.clear()
-    titles.clear()
-    blocked.clear()
-  }
-
-  return { sync, dispose }
+  return createRibbonCommandRegistrar({
+    api,
+    commands: () => createViewCommands({ store, viewport, report }),
+    label: '「视图」',
+    warn,
+  })
 }
+

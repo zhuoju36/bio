@@ -35,7 +35,7 @@ import { balanceContribution } from './balance-section.js'
 import { membersPanel } from './members.js'
 import { displaySettings } from './settings.js'
 import { store } from './store.js'
-import { VIEW_COMMAND_FEEDBACK_MS, createViewCommandRegistrar } from './view-commands.js'
+import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
 import { viewportCommands, viewportPanel } from './viewport.js'
 
 export default {
@@ -79,19 +79,33 @@ export default {
       viewport: viewportCommands,
       report: flash,
     })
+    // 「结果」页（5 条结果视图 + 结果表 + 报告占位）：与视图命令共用注册器逻辑
+    // （标题变了才重注册；同 id 骨架占位只告警一次）。
+    const resultCommands = createRibbonCommandRegistrar({
+      api,
+      commands: () => createResultCommands({ store, report: flash }),
+      label: '「结果」',
+    })
     viewCommands.sync()
+    resultCommands.sync()
     disposers.push(() => {
       clearTimeout(promptTimer)
       viewCommands.dispose()
+      resultCommands.dispose()
     })
 
     // 工作平面标题跟着会话态走：键盘 W、相机预设 2/3、换工作区重置都会改它，
     // 而这些都是视口内部状态，不会触发 store 变化，必须单独订阅。
     disposers.push(viewportCommands.onWorkplaneChange(() => viewCommands.sync()))
 
-    // 标题是**注册时快照**的（bio-ui 的 refresh 只重算 enabled/tooltip，
-    // 不重建按钮文字），所以显示偏好一变就重注册改过标题的那几条。
-    disposers.push(store.subscribe(() => viewCommands.sync()))
+    // 标题是**注册时快照**的（字符串标题），所以显示偏好/结果视图一变就重注册
+    // 改过标题的那几条。函数标题也能在这里受益：解析后的文本没变就不重建。
+    disposers.push(
+      store.subscribe(() => {
+        viewCommands.sync()
+        resultCommands.sync()
+      }),
+    )
 
     // 状态栏跟随数据
     disposers.push(store.subscribe((state) => api.setStatus(state.status || '就绪')))
