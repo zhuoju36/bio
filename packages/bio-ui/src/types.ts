@@ -8,7 +8,9 @@
  * 布局（设计稿 `docs/ui-mockups/01-main.html`）：
  *
  * ```
- * ┌──────────┬────────────────────────┬──────────────┐
+ * ┌───────────────────────────────────────────────────┐
+ * │ ribbon（功能区：选项卡 28px + 内容 90px，可折叠成 28px）│
+ * ├──────────┬────────────────────────┬──────────────┤
  * │ left     │        main            │    right     │
  * │ 结构树    │        画布（3D）        │ 属性/分析/结果 │
  * ├──────────┴────────────────────────┴──────────────┤
@@ -26,6 +28,7 @@
  */
 
 import type { ShellLayoutStore } from './layout.ts'
+import type { Ribbon, RibbonCommand } from './ribbon.ts'
 
 /**
  * 面板可以放进哪个槽位。
@@ -258,6 +261,25 @@ export interface Shell {
 
   /** 注册一个面板，返回注销函数（重复 id 抛错）。 */
   registerPanel(panel: PanelDescriptor): () => void
+  /**
+   * 功能区实例（平台外壳顶部那一行）。
+   *
+   * 外壳负责摆放与持久化；插件**不需要**直接拿它——注册命令用
+   * {@link Shell.registerRibbonCommand} 即可。暴露出来是给应用宿主做
+   * 选项卡级切换/刷新（例如求解开始/结束时 `ribbon.refresh()`）。
+   */
+  readonly ribbon: Ribbon
+  /**
+   * 注册一条功能区命令，返回注销函数（重复 id 抛错）。
+   *
+   * 命令的 `id` 约定 `<plugin-id>.<name>`；`tab` 要落在已存在的选项卡上
+   * （默认七个：model/define/load/analysis/result/view/tools），未知选项卡会
+   * 告警并放到最后一个选项卡，而不是静默丢弃。
+   *
+   * 客户端插件**不直接 import `bio-ui`**：它们在 `app.js` 的 facade 上拿到
+   * 这个同名转发方法（与 `openDialog` 同样的口径）。
+   */
+  registerRibbonCommand(command: RibbonCommand): () => void
   /**
    * 注册一块区域贡献，返回注销函数。
    *

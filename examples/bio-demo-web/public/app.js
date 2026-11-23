@@ -20,6 +20,7 @@ import {
 } from '/vendor/bio-ui/index.js'
 
 import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
+import { registerRibbonSkeleton } from './ribbon-skeleton.js'
 import { STRUCT_EVENT_NAMES, createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
 import { createWorkspaceOpener, selectStatusText } from './struct-workspace-open.js'
 
@@ -60,7 +61,20 @@ const api = {
   openDialog,
   closeDialog,
   listDialogs,
+  // 功能区命令（平台外壳顶部的整宽 Ribbon）。
+  //
+  // 与 openDialog 同样的口径：客户端插件不 import bio-ui，唯一契约是这个
+  // facade；`ClientPluginApi` 因此也不新增方法（否则会出现"类型上有、运行时
+  // 没有"的假契约）。骨架占位命令就在 ribbon-skeleton.js 里用这个方法注册。
+  registerRibbonCommand: (command) => shell.registerRibbonCommand(command),
 }
+
+// 骨架占位命令：**只为演示"功能区里将来有什么"**，全部是禁用态（planned）。
+//
+// 放在插件装配之前：它不依赖 profile/后端，先把架子画出来；真实命令由各插件
+// 通过同一个 `api.registerRibbonCommand` 陆续补上。接真实命令时删除
+// ribbon-skeleton.js 里对应的占位（或整个文件）。
+registerRibbonSkeleton(api)
 
 // 应用级设置（平台约定与插件配置两类的后者由 /api/settings 驱动）
 shell.registerSettingsSection(modelSettings)
@@ -179,8 +193,18 @@ async function assemble() {
     // 状态栏跟着工作台快照走：派生指纹 / 求解耗时 / 提示数 / 只能编辑。
     // 两条事件都覆盖：document-changed 负责"换了/改了文档"，result-changed 负责
     // "算完了"——只订阅一条会让状态栏停在上一次求解上。
-    structWorkbench.on(STRUCT_EVENT_NAMES.documentChanged, () => opener.reportStatus())
-    structWorkbench.on(STRUCT_EVENT_NAMES.resultChanged, () => opener.reportStatus())
+    //
+    // 功能区命令的 enabled()/disabledReason() 也依赖这两类状态（例如"删除荷载"
+    // 要求选中对象、"结果表"要求已有结果）。平台在这里统一 refresh()，插件只管
+    // 提供判定函数——插件不需要、也拿不到 shell.ribbon。
+    structWorkbench.on(STRUCT_EVENT_NAMES.documentChanged, () => {
+      opener.reportStatus()
+      shell.ribbon.refresh()
+    })
+    structWorkbench.on(STRUCT_EVENT_NAMES.resultChanged, () => {
+      opener.reportStatus()
+      shell.ribbon.refresh()
+    })
 
     try {
       await structWorkbench.ready()

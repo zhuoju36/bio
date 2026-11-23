@@ -94,6 +94,7 @@ test('布局：持久化值损坏时退回默认布局并告警，不抛错', ()
     collapsed: { left: false, right: false, bottom: false },
     collapsedSections: {},
     dialogs: {},
+    ribbon: { tab: '', collapsed: false },
   })
   assert.equal(warnings.length, 1)
 
@@ -285,4 +286,66 @@ test('布局：setDialogGeometry 忽略空 id / 非有限值 / 非正宽高，�
 
   layout.setDialogGeometry('fine', { left: 0.4, top: 9.6, width: 300.5, height: 200.4 })
   assert.deepEqual(layout.state.dialogs['fine'], { left: 0, top: 10, width: 301, height: 200 })
+})
+
+// ── 功能区（Ribbon）状态 ──────────────────────────────────────
+
+test('布局：功能区选项卡/折叠写进同一个持久化对象，刷新后恢复', () => {
+  const store = createMemoryLayoutStore()
+  const first = createShellLayout({ store })
+
+  first.setRibbonState({ tab: 'load', collapsed: true })
+
+  const raw = store.get(LAYOUT_STORAGE_KEY)
+  assert.ok(raw !== null)
+  const persisted = JSON.parse(raw) as {
+    left: number
+    ribbon: { tab: string; collapsed: boolean }
+  }
+  // 同一个 key：功能区状态不能另开一个 storage key（两份状态会互相覆盖）
+  assert.equal(persisted.left, 248, '栏宽不能被功能区状态挤掉')
+  assert.deepEqual(persisted.ribbon, { tab: 'load', collapsed: true })
+
+  const second = createShellLayout({ store })
+  assert.deepEqual(second.state.ribbon, { tab: 'load', collapsed: true })
+})
+
+test('布局：功能区状态畸形时逐项告警并按默认/旧值处理', () => {
+  const warnings: string[] = []
+  const parsed = parseLayoutState(
+    JSON.stringify({
+      ribbon: { tab: 42, collapsed: 'yes' },
+      left: 300,
+    }),
+    (message) => warnings.push(message),
+  )
+  assert.deepEqual(parsed.ribbon, { tab: '', collapsed: false })
+  assert.equal(parsed.left, 300, '坏的功能区字段不能连累其它布局字段')
+  assert.ok(warnings.length >= 2, `应逐项报告，实际：${warnings.join(' | ')}`)
+
+  // ribbon 整体不是对象：当作没存过
+  const arrayValue = parseLayoutState(JSON.stringify({ ribbon: ['load'] }), () => {})
+  assert.deepEqual(arrayValue.ribbon, { tab: '', collapsed: false })
+
+  // 运行时写入坏值：保留旧值而不是把状态写成半截对象
+  const layout = createShellLayout({ warn: (message) => warnings.push(message) })
+  layout.setRibbonState({ tab: 'view', collapsed: false })
+  layout.setRibbonState({ tab: 7 as unknown as string, collapsed: 'no' as unknown as boolean })
+  assert.deepEqual(layout.state.ribbon, { tab: 'view', collapsed: false })
+  assert.ok(warnings.length >= 3, `应逐条告警，实际：${warnings.join(' | ')}`)
+})
+
+test('布局：功能区相同状态不重复通知', () => {
+  const layout = createShellLayout()
+  const seen: { tab: string; collapsed: boolean }[] = []
+  layout.subscribe((state) => seen.push({ tab: state.ribbon.tab, collapsed: state.ribbon.collapsed }))
+
+  layout.setRibbonState({ tab: 'model', collapsed: false })
+  layout.setRibbonState({ tab: 'model', collapsed: false })
+  layout.setRibbonState({ tab: 'model', collapsed: true })
+
+  assert.deepEqual(seen, [
+    { tab: 'model', collapsed: false },
+    { tab: 'model', collapsed: true },
+  ])
 })

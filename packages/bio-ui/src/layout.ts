@@ -53,6 +53,22 @@ export const DEFAULT_SLOT_SIZES = {
 } as const satisfies Record<ResizableSlotId, number>
 
 /**
+ * 功能区（Ribbon）的持久化状态。
+ *
+ * `tab` 是**选项卡 id**（`model` / `define` / …，见 `ribbon.ts` 的
+ * `PLATFORM_RIBBON_TABS`）。空串表示"还没选过"，
+ * 由功能区自己退回 `defaultTab` 或第一个选项卡——布局层不该硬编码选项卡清单，
+ * 否则插件新增选项卡就得改布局解析。
+ *
+ * 与槽位尺寸存在**同一个** storage 对象里：它们都是"窗口怎么摆"的状态，
+ * 分成两个 key 时，清掉其中一个会让界面回到半默认态。
+ */
+export interface RibbonLayoutState {
+  readonly tab: string
+  readonly collapsed: boolean
+}
+
+/**
  * 布局状态快照（不可变，变更时整体替换）。
  *
  * `collapsedSections` 是**堆叠槽位里的分区**（右栏默认：属性/分析/结果）的折叠状态。
@@ -73,6 +89,8 @@ export interface SlotLayoutState {
    * 没开过（或从没拖过）的 id 不出现——值越小越不容易被误读。
    */
   readonly dialogs: Readonly<Record<string, DialogGeometry>>
+  /** 功能区选项卡/折叠状态。 */
+  readonly ribbon: RibbonLayoutState
 }
 
 /**
@@ -128,6 +146,15 @@ export interface ShellLayout {
    * 宽高非正时告警并忽略，而不是让拖动把整个布局写坏。
    */
   setDialogGeometry(id: string, geometry: DialogGeometry): void
+  /**
+   * 设置功能区选项卡/折叠状态。
+   *
+   * 与槽位尺寸、对话框几何写进**同一个**持久化对象：功能区是布局的一行，
+   * 刷新后应当和栏宽一起恢复，而不是回到默认选项卡。
+   * 畸形输入（不是对象、`tab` 不是字符串、`collapsed` 不是布尔）逐项告警并
+   * 保留旧值，不抛错——布局状态来自存储，坏值不该让界面起不来。
+   */
+  setRibbonState(state: RibbonLayoutState): void
   /** 订阅变更，返回注销函数。 */
   subscribe(listener: LayoutListener): () => void
 }
@@ -141,6 +168,7 @@ export function defaultLayoutState(): SlotLayoutState {
     collapsed: { left: false, right: false, bottom: false },
     collapsedSections: {},
     dialogs: {},
+    ribbon: { tab: '', collapsed: false },
   }
 }
 
@@ -295,6 +323,36 @@ export function parseLayoutState(
     return result
   }
 
+  /**
+   * 功能区状态：与槽位尺寸同一次提交、同一个持久化对象。
+   *
+   * 坏值逐项告警后回退到默认（空选项卡 → 由功能区自己选第一个），
+   * 而不是让整个布局解析失败——用户最多丢一次折叠状态，不该丢所有栏宽。
+   */
+  const readRibbon = (): RibbonLayoutState => {
+    const fallback: RibbonLayoutState = { tab: '', collapsed: false }
+    const value = record['ribbon']
+    if (value === undefined) return fallback
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      warn('[bio-ui] 功能区字段 ribbon 不是对象，已忽略')
+      return fallback
+    }
+    const ribbonRecord = value as Record<string, unknown>
+    const tabValue = ribbonRecord['tab']
+    let tab = ''
+    if (tabValue !== undefined) {
+      if (typeof tabValue === 'string') tab = tabValue
+      else warn('[bio-ui] 功能区字段 ribbon.tab 不是字符串，已用默认选项卡')
+    }
+    const collapsedValue = ribbonRecord['collapsed']
+    let collapsed = false
+    if (collapsedValue !== undefined) {
+      if (typeof collapsedValue === 'boolean') collapsed = collapsedValue
+      else warn('[bio-ui] 功能区字段 ribbon.collapsed 不是布尔值，已按展开处理')
+    }
+    return { tab, collapsed }
+  }
+
   return {
     left: readSize('left'),
     right: readSize('right'),
@@ -306,6 +364,7 @@ export function parseLayoutState(
     },
     collapsedSections: readCollapsedSections(),
     dialogs: readDialogs(),
+    ribbon: readRibbon(),
   }
 }
 
@@ -457,6 +516,29 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
         return
       }
       commit({ ...current, dialogs: { ...current.dialogs, [id]: normalized } })
+    },
+
+    setRibbonState(state) {
+      // 参数来自浏览器/JS 调用，保留运行时检查：坏值不该把持久化写出半截对象
+      const raw: unknown = state
+      if (typeof raw !== 'object' || raw === null) {
+        warn('[bio-ui] 功能区状态不是对象，忽略变更')
+        return
+      }
+      const record = raw as Record<string, unknown>
+      const tabValue = record['tab']
+      const collapsedValue = record['collapsed']
+      const tab = typeof tabValue === 'string' ? tabValue : current.ribbon.tab
+      const collapsed =
+        typeof collapsedValue === 'boolean' ? collapsedValue : current.ribbon.collapsed
+      if (tabValue !== undefined && typeof tabValue !== 'string') {
+        warn('[bio-ui] 功能区选项卡不是字符串，保留原值')
+      }
+      if (collapsedValue !== undefined && typeof collapsedValue !== 'boolean') {
+        warn('[bio-ui] 功能区折叠状态不是布尔值，保留原值')
+      }
+      if (tab === current.ribbon.tab && collapsed === current.ribbon.collapsed) return
+      commit({ ...current, ribbon: { tab, collapsed } })
     },
 
     subscribe(listener) {
