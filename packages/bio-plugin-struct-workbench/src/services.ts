@@ -17,8 +17,25 @@ import type {
   StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+import type {
+  FrameGenerationOptions,
+  FrameGenerationReport,
+} from '@zhuoju36/bio-struct-model'
 import { createDisposable } from '@zhuoju36/bio-sdk'
 import type { Disposable } from '@zhuoju36/bio-sdk'
+
+/**
+ * 生成器的选项与报告类型**转出**服务面。
+ *
+ * 界面 / CLI / 工具表只依赖 workbench 的服务类型时，不必再单独 import
+ * `bio-struct-model` 才能构造参数——工具层（ADR-0016）很难搞清包边界，
+ * 少一个 import 就少一处版本漂移。
+ */
+export type {
+  FrameGenerationOptions,
+  FrameGenerationPreview,
+  FrameGenerationReport,
+} from '@zhuoju36/bio-struct-model'
 
 /**
  * `ctx.structSolvers` 的服务面。
@@ -1062,6 +1079,50 @@ export interface StructAnalysisService {
    *         或生成器返回值违反契约。`problems` 非空时文档**没有任何变化**。
    */
   generateCombinations(generatorId: string): CombinationGenerationResult
+
+  /**
+   * 按**轴网 + 层高**生成规则框架（**一次可撤销编辑**）。
+   *
+   * 这是给多高层用户的主入口：90% 的模型是规则框架，"输入轴网与层高生成整个
+   * 模型"比在 3D 里逐根点画快两个数量级。生成器只组合既有能力——构件、支座、
+   * 荷载样式、材料/截面定义——不引入新的几何算法（见
+   * `bio-struct-model` 的 `generate-frame.ts`）。
+   *
+   * ⚠️ 在接口上是**可选能力**（与容量提案同一理由）：真实装配根（
+   * `StructAnalysisPlugin` / `StructWorkbench`）**总是**提供它；可选是为了让
+   * 只实现"求解 / 验算 / 组合"服务面的测试替身与嵌入式装配不必为了用不到的
+   * 能力跟着改。调用方应先判断 `generateFrame !== undefined`，缺失时显式报
+   * "本次装配没有生成能力"，而不是把"没有方法"当成生成失败。
+   *
+   * ## 走 `edit()`，因此可撤销、失败不留半成品
+   *
+   * 整个生成（材料 / 截面 / 构件 / 支座 / 荷载样式）在**一个事务**里完成，
+   * 命令栈只 +1：撤销一次回到生成前。任一步失败（输入非法、定义不存在、
+   * 仓库守卫拒绝）都会回滚这次生成的所有写入，并抛出可操作错误
+   * （例如"第 2 层高必须为正，当前 0（单位：米）"）。
+   *
+   * ## 生成后**不自动求解**
+   *
+   * 与既有"编辑不自动重算"的约定一致（ADR-0017 §一）：本方法只写文档并发
+   * `struct/document-changed`，`result()` 不会凭空出现新结果。需要结果时
+   * 显式 `run()`；在那之前 `stale` 会如实为 `true`。
+   *
+   * 批量写入时**不立即派生**：十万级模型一次派生要数秒，生成器只负责写文档，
+   * 下一次 `derive()` / `run()` 会把依赖图与 IR 重建回来。这不影响
+   * `check()`——它直接校验文档本身。
+   *
+   * ## 重复生成的语义
+   *
+   * 生成器**追加**而不是覆盖：同一轴网生成两次 = 构件叠加两份（id 不冲突）。
+   * 首层柱脚上已有支座时跳过这些支座（同一物理结点不允许两个支座），
+   * 并在返回的 `notes` 里说明跳过了几个。
+   *
+   * @returns 本次生成的统计（结点坐标数 / 构件 / 支座 / 板 / 层数）与
+   *          说明性告警；`notes` 不阻断，但应当展示给用户。
+   * @throws 未打开文档、正在计算、输入非法、自定义定义不存在，或写入时违反
+   *         仓库守卫。失败时文档与撤销栈都没有变化。
+   */
+  generateFrame?(options: FrameGenerationOptions): FrameGenerationReport
 
   /**
    * 已登记的塑性铰容量提案提供者（**活表**，按登记顺序）。

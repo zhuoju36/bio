@@ -1,5 +1,6 @@
 import { CommandStack, DependencyGraph, newGuid } from '@zhuoju36/bio-core'
 import { defineCommand } from '@zhuoju36/bio-core'
+import type { CommandEntry } from '@zhuoju36/bio-core'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
@@ -48,6 +49,49 @@ function withSection(member: StructMember, sectionId: number | undefined): Struc
 function withMaterial(member: StructMember, materialId: number | undefined): StructMember {
   const { materialId: _omitted, ...rest } = member
   return materialId === undefined ? rest : { ...rest, materialId }
+}
+
+/**
+ * 把一批**已经执行过**的命令包装成一条命令（事务提交用）。
+ *
+ * 关键点是"已经执行过"：`CommandStack.run()` 会立刻调用 `execute()`，
+ * 而事务里的子命令在收集阶段就已经执行并推进了文档。若直接把
+ * `combineCommands(...)` 交给命令栈，它会再执行一遍，实体就被建了两次。
+ *
+ * 因此第一次 `execute()` 只翻一个标志、什么都不做；重做时（撤销之后）才
+ * 按顺序重新执行每个子命令。子命令的撤销闭包由各自的 `execute()` 重新产生，
+ * 与普通命令的撤销/重做语义完全一致。
+ */
+function appliedCommand(label: string, parts: readonly CommandEntry[]): CommandEntry {
+  let alreadyApplied = true
+  return {
+    label,
+    execute() {
+      if (alreadyApplied) {
+        alreadyApplied = false
+        return
+      }
+      for (const part of parts) part.execute()
+    },
+    revert() {
+      for (let index = parts.length - 1; index >= 0; index--) {
+        parts[index]?.revert()
+      }
+    },
+  }
+}
+
+/**
+ * 批量新建构件的选项。
+ *
+ * `refresh` 缺省 `true`，与 {@link StructModelStore.addMember} 的"写完立即重建
+ * 依赖图"一致；批量生成（轴网 + 楼层 → 整模型）时显式传 `false`：
+ * 派生本身是 O(构件数)，十万级模型一次派生就要数秒，而生成器只负责写文档，
+ * 派生由下一次 `derive()` / 求解触发（见 `generate-frame.ts` 的说明）。
+ */
+export interface AddMembersOptions {
+  /** 是否在写入后立即重建依赖图（派生一次）。缺省 `true`。 */
+  readonly refresh?: boolean
 }
 
 /**
@@ -449,6 +493,13 @@ export class StructModelStore {
 
   #doc: ProjectDocument
   #derived: DerivationResult | undefined
+  /**
+   * 正在收集的事务子命令；`undefined` 表示当前不在事务里。
+   *
+   * 事务不复制文档、也不新建仓库：它只是把子命令的执行结果收集成一条命令，
+   * 因此事务内的所有编辑仍然走与平时**同一套**校验与发号逻辑。
+   */
+  #batch: CommandEntry[] | undefined
   /** 已登记的依赖图边，重建前要先按它解除（`DependencyGraph` 没有 clear-edges）。 */
   #graphEdges: (readonly [id: string, dependency: string])[] = []
   /**
@@ -598,6 +649,73 @@ export class StructModelStore {
     return { ...this.#doc }
   }
 
+  /**
+   * 把多条编辑合并成**一条命令 / 一次撤销步**——事务边界。
+   *
+   * ## 为什么需要它
+   *
+   * 一次参数化生成会同时改材料、截面、构件、支座与荷载样式，每类实体各有自己的
+   * 编辑入口。若直接依次调用，撤销栈里会多出几十上百条命令：用户按一次撤销只退回
+   * 最后一步，"生成"这个概念在界面上根本不存在。事务把这一批编辑收进同一条命令，
+   * 撤销一次即回到生成前。
+   *
+   * ## 语义
+   *
+   * - 子命令**立即执行**（不是先攒后执行）：后续编辑依赖前面分配的 id 与当前文档；
+   * - 任一步失败 → 已执行的部分按**逆序回滚**，然后原样抛出该错误；
+   * - 全部成功 → 子命令合成一条命令入栈；空事务（一条子命令都没有）**不占撤销步**；
+   * - 撤销按逆序、重做按正序，与 {@link CommandStack} 的普通命令一致。
+   *
+   * 事务只在**本对象**上生效：事务内调用其它仓库实例不受影响。
+   * 事务进行中禁止再次调用 `transaction`（嵌套的撤销分组语义不明确），
+   * 也禁止 `undo` / `redo`（会把事务外的历史一起翻动）。
+   *
+   * @throws 事务已在进行中、或 `mutate` 内任一步编辑失败时抛出；失败后文档与
+   *         撤销栈都回到调用前。
+   */
+  transaction(label: string, mutate: (store: StructModelStore) => void): void {
+    if (this.#batch !== undefined) {
+      throw new Error(
+        'transaction 不支持嵌套：当前已经在一个事务里。' +
+          '请把内层事务的编辑直接写在外层 mutate 中（撤销分组按最外层一次性提交）。',
+      )
+    }
+    if (typeof label !== 'string' || label.trim().length === 0) {
+      throw new Error('事务必须有非空的 label：它会在撤销栈里显示，空描述会让用户不知道撤的是什么。')
+    }
+
+    const parts: CommandEntry[] = []
+    this.#batch = parts
+    try {
+      mutate(this)
+    } catch (error) {
+      for (let index = parts.length - 1; index >= 0; index--) {
+        parts[index]?.revert()
+      }
+      throw error
+    } finally {
+      this.#batch = undefined
+    }
+
+    if (parts.length === 0) return
+    this.commands.run(appliedCommand(label, parts))
+  }
+
+  /**
+   * 执行一条编辑命令：普通模式下入撤销栈，事务模式下先执行、收集待提交。
+   *
+   * 唯一的执行入口，保证"事务里的编辑"与"普通编辑"走完全相同的校验/发号路径——
+   * 两套入口迟早会分叉出"事务里少校验一次"这类漏洞。
+   */
+  #runCommand(entry: CommandEntry): void {
+    if (this.#batch === undefined) {
+      this.commands.run(entry)
+      return
+    }
+    entry.execute()
+    this.#batch.push(entry)
+  }
+
   /** 全部构件。 */
   members(): readonly StructMember[] {
     return this.#doc.members
@@ -695,7 +813,7 @@ export class StructModelStore {
     const previous = member.sectionId
     if (previous === sectionId) return
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`改构件 ${id} 截面`, () => {
         this.#replaceMember(withSection(member, sectionId))
         this.invalidateMember(id)
@@ -719,7 +837,7 @@ export class StructModelStore {
     const previous = member.materialId
     if (previous === materialId) return
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`改构件 ${id} 材料`, () => {
         this.#replaceMember(withMaterial(member, materialId))
         this.invalidateMember(id)
@@ -748,7 +866,7 @@ export class StructModelStore {
     this.#assertMemberDefinition(definition)
     this.#assertNextIdFresh()
     let createdId = 0
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`新建构件 ${definition.name ?? definition.kind}`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
@@ -774,6 +892,116 @@ export class StructModelStore {
   }
 
   /**
+   * **批量**新建构件——一条命令、一次撤销步。
+   *
+   * 与逐条 {@link addMember} 的区别不只是省循环（与 `addCombinations` 同一模式）：
+   *
+   *  - **先全量校验、再写入**：批内任何一条非法（几何缺控制点、首末端点重合、
+   *    截面/材料引用悬空）都**一条都不写**，错误一次列全；逐条调用时第 2 条失败
+   *    会在文档里留下第 1 条，调用方无法判断当前状态；
+   *  - **一次撤销全撤**：N 根构件共用一个撤销步，撤销后 `nextId` 与 `members`
+   *    逐字段回到调用前；
+   *  - 返回的 id 数组**与入参顺序一致**，调用方可以直接拿它回填支座 / 荷载引用。
+   *
+   * ## `refresh` 是给批量生成留的
+   *
+   * 缺省 `true`（与单条 `addMember` 一样立即派生一次、重建依赖图）。十万级模型
+   * 一次派生要数秒，而生成器只负责写文档：传 `false` 时跳过派生，只清除旧依赖边
+   * 并标记结果失效，下一次 `derive()` 会把 `member → element → result` 重建回来。
+   * 缺省的 `true` 保证既有调用方的语义不变。
+   *
+   * @throws 任意一条非法时抛出（消息列出全部问题）；此时文档与命令栈都没有变化。
+   */
+  addMembers(
+    definitions: readonly Omit<DocumentMember, 'id'>[],
+    options: AddMembersOptions = {},
+  ): readonly number[] {
+    if (!Array.isArray(definitions) || definitions.length === 0) {
+      throw new Error(
+        '批量新建构件必须至少给出一根构件（definitions 不能是空数组）；' +
+          '没有要建的东西就不该占用一个撤销步。',
+      )
+    }
+
+    // ── 1. 全量校验：先收集全部问题，不在第一条就抛 ──────────────────
+    const problems: string[] = []
+    for (const [index, definition] of definitions.entries()) {
+      try {
+        this.#assertMemberDefinition(definition)
+      } catch (error) {
+        problems.push(
+          `definitions[${index}] 非法：${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+    if (problems.length > 0) {
+      throw new Error(
+        `批量新建构件被拒绝（${problems.length} 项问题，一条都没有写入）：\n` +
+          problems.map((problem) => `- ${problem}`).join('\n') +
+          '\n请修正上述定义后重试；文档与撤销栈都没有变化。',
+      )
+    }
+    this.#assertNextIdFresh()
+    const refresh = options.refresh !== false
+
+    // ── 2. 一条命令写入：id 顺序分配、nextId 前移 N、撤销整批回滚 ──────
+    let createdIds: readonly number[] = []
+    this.#runCommand(
+      defineCommand(`批量新建 ${definitions.length} 根构件`, () => {
+        const before = this.#doc
+        const ids: number[] = []
+        const added: StructMember[] = []
+        let cursor = before.nextId
+        for (const definition of definitions) {
+          // 用与单条入口同一个发号函数：编号规则只能有一份实现。
+          const allocation = allocateEntityId({ nextId: cursor })
+          ids.push(allocation.id)
+          added.push({ ...definition, id: allocation.id })
+          cursor = allocation.nextId
+        }
+        this.#doc = {
+          ...before,
+          nextId: cursor,
+          members: [...before.members, ...added],
+        }
+        this.#afterMemberBatch(ids, refresh)
+        createdIds = ids
+        return () => {
+          // 整体恢复而不是逐条删除：撤销后的文档必须与调用前**逐字段一致**
+          // （包括 nextId），逐条删除会留下编号空洞。
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            members: before.members,
+          }
+          this.#afterMemberBatch(ids, refresh)
+        }
+      }),
+    )
+    return createdIds
+  }
+
+  /**
+   * 批量增删构件之后的依赖图同步。
+   *
+   * `refresh: true` 走与单条编辑相同的 `#refreshAfterMemberEdit`；`false` 只清边
+   * 并标记结果失效——旧边里的 `element` id 在构件整体重排后可能指向别的构件，
+   * 留着比没有更危险。下一次成功 `derive()` 会按当前文档重建全部边。
+   */
+  #afterMemberBatch(ids: readonly number[], refresh: boolean): void {
+    if (refresh) {
+      this.#refreshAfterMemberEdit(ids)
+      return
+    }
+    this.#clearGraphEdges()
+    // 没有重新派生时必须把派生缓存清掉：留着上一份 IR，`derived` 会在文档已经
+    // 变了之后继续返回"看起来有效"的模型——那正是 ADR-0017 §一 要消灭的静默错误。
+    // 返回 undefined（"还没派生"）比返回一份对不上的旧 IR 安全。
+    this.#derived = undefined
+    this.#invalidateResult()
+  }
+
+  /**
    * 整体替换一个构件——可撤销。
    *
    * 几何或截面/材料引用改完后立即重建依赖图（理由同 `addMember`），
@@ -785,7 +1013,7 @@ export class StructModelStore {
     this.#assertMemberDefinition(definition)
     const next: StructMember = { ...definition, id }
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`改构件 ${id}`, () => {
         this.#doc = { ...this.#doc, members: replaceById(this.#doc.members, next) }
         this.#refreshAfterMemberEdit([id])
@@ -866,7 +1094,7 @@ export class StructModelStore {
     // ── 2. 一条命令写入：整体替换、依赖图重建一次、撤销整批回滚 ──────
     const before = this.#doc.members
     const changedIds = updates.map((update) => update.id)
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`批量改 ${updates.length} 个构件`, () => {
         let members = before
         for (const update of updates) {
@@ -901,7 +1129,7 @@ export class StructModelStore {
     }
     const before = this.#doc.members
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`删构件 ${id}`, () => {
         this.#doc = { ...this.#doc, members: removeById(this.#doc.members, id) }
         this.#refreshAfterMemberEdit([id])
@@ -928,7 +1156,7 @@ export class StructModelStore {
     this.#assertSupportDefinition(definition)
     this.#assertNextIdFresh()
     let createdId = 0
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`新建支座（${definition.preset}）`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
@@ -954,6 +1182,107 @@ export class StructModelStore {
   }
 
   /**
+   * **批量**新建支座——一条命令、一次撤销步。
+   *
+   * 与逐条 {@link addSupport} 同一套入口守卫（预设、掩码一致性、锚点存在、
+   * 弹簧/沉降形状、与已有支座抢同一物理结点），并额外检查**批内**
+   * 是否两条支座落在同一结点：批内的文档还没写入，单条守卫只看得到文档里的旧支座。
+   *
+   * 先全量校验、再写入；任一条非法时**一条都不写**，错误一次列全。
+   * 返回的 id 数组与入参顺序一致。
+   *
+   * @throws 任意一条非法时抛出（消息列出全部问题）；此时文档与命令栈都没有变化。
+   */
+  addSupports(definitions: readonly Omit<Support, 'id'>[]): readonly number[] {
+    if (!Array.isArray(definitions) || definitions.length === 0) {
+      throw new Error(
+        '批量新建支座必须至少给出一条支座（definitions 不能是空数组）；' +
+          '没有要建的东西就不该占用一个撤销步。',
+      )
+    }
+
+    const problems: string[] = []
+    const batchNodes = new Map<string, number>()
+    for (const [index, definition] of definitions.entries()) {
+      try {
+        this.#assertSupportDefinition(definition)
+      } catch (error) {
+        problems.push(
+          `definitions[${index}] 非法：${error instanceof Error ? error.message : String(error)}`,
+        )
+        continue
+      }
+      const key = this.#supportNodeKeyOf(definition)
+      if (key === undefined) continue
+      const previous = batchNodes.get(key)
+      if (previous !== undefined) {
+        problems.push(
+          `definitions[${index}] 与本次的 definitions[${previous}] 落在同一物理结点；` +
+            '同一结点上的多个支座会约束同一个结点，必须合并成一个预设。',
+        )
+      } else {
+        batchNodes.set(key, index)
+      }
+    }
+    if (problems.length > 0) {
+      throw new Error(
+        `批量新建支座被拒绝（${problems.length} 项问题，一条都没有写入）：\n` +
+          problems.map((problem) => `- ${problem}`).join('\n') +
+          '\n请修正上述定义后重试；文档与撤销栈都没有变化。',
+      )
+    }
+    this.#assertNextIdFresh()
+
+    let createdIds: readonly number[] = []
+    this.#runCommand(
+      defineCommand(`批量新建 ${definitions.length} 个支座`, () => {
+        const before = this.#doc
+        const ids: number[] = []
+        const added: Support[] = []
+        let cursor = before.nextId
+        for (const definition of definitions) {
+          const allocation = allocateEntityId({ nextId: cursor })
+          ids.push(allocation.id)
+          added.push({ ...definition, id: allocation.id })
+          cursor = allocation.nextId
+        }
+        this.#doc = {
+          ...before,
+          nextId: cursor,
+          supports: [...before.supports, ...added],
+        }
+        this.#invalidateResult()
+        createdIds = ids
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            supports: before.supports,
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdIds
+  }
+
+  /**
+   * 支座定义锚点所在结点的键（批内冲突检测用）。
+   *
+   * 调用前定义已经过 `#assertSupportDefinition`，所以锚点一定可解析；
+   * 用与冲突检测**同一个** `nodeKey` 容差（`NODE_SNAP_TOLERANCE`），
+   * 不能自己另写一份比较——两套容差会得出"批内放行、派生合并"的分裂结论。
+   */
+  #supportNodeKeyOf(definition: Omit<Support, 'id'>): string | undefined {
+    const target = definition.target
+    if (target === undefined || target.kind !== 'member-end') return undefined
+    const member = this.get(target.member)
+    if (member === undefined) return undefined
+    const point = endpointPointOf(member, target.end)
+    return point === undefined ? undefined : nodeKey(point, NODE_SNAP_TOLERANCE)
+  }
+
+  /**
    * 整体替换一个支座——可撤销；非法定义（未知预设、掩码不一致、锚点悬空、
    * 与别的支座抢同一结点）在入口就拒绝，失败的编辑不改动文档。
    */
@@ -963,7 +1292,7 @@ export class StructModelStore {
     this.#assertSupportDefinition(definition, id)
     const next: Support = { ...definition, id }
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`改支座 ${id}`, () => {
         this.#doc = { ...this.#doc, supports: replaceById(this.#doc.supports, next) }
         this.#invalidateResult()
@@ -981,7 +1310,7 @@ export class StructModelStore {
     if (!support) throw new Error(`未知支座: ${id}`)
     const before = this.#doc.supports
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`删支座 ${id}`, () => {
         this.#doc = { ...this.#doc, supports: removeById(this.#doc.supports, id) }
         this.#invalidateResult()
@@ -1004,7 +1333,7 @@ export class StructModelStore {
   addSection(definition: Omit<SectionDef, 'id'>): number {
     this.#assertNextIdFresh()
     let createdId = 0
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`新建截面 ${definition.name}`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
@@ -1036,7 +1365,7 @@ export class StructModelStore {
     if (!previous) throw new Error(`未知截面: ${id}`)
     const next: SectionDef = { ...definition, id }
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`改截面 ${id}`, () => {
         this.#doc = { ...this.#doc, sections: replaceById(this.#doc.sections, next) }
         this.#invalidateSectionUsers(id)
@@ -1068,7 +1397,7 @@ export class StructModelStore {
     }
     const before = this.#doc.sections
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`删截面 ${id}`, () => {
         this.#doc = { ...this.#doc, sections: removeById(this.#doc.sections, id) }
         return () => {
@@ -1084,7 +1413,7 @@ export class StructModelStore {
   addMaterial(definition: Omit<MaterialDef, 'id'>): number {
     this.#assertNextIdFresh()
     let createdId = 0
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`新建材料 ${definition.name}`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
@@ -1113,7 +1442,7 @@ export class StructModelStore {
     if (!previous) throw new Error(`未知材料: ${id}`)
     const next: MaterialDef = { ...definition, id }
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`改材料 ${id}`, () => {
         this.#doc = { ...this.#doc, materials: replaceById(this.#doc.materials, next) }
         this.#invalidateMaterialUsers(id)
@@ -1139,7 +1468,7 @@ export class StructModelStore {
     }
     const before = this.#doc.materials
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`删材料 ${id}`, () => {
         this.#doc = { ...this.#doc, materials: removeById(this.#doc.materials, id) }
         return () => {
@@ -1156,7 +1485,7 @@ export class StructModelStore {
     this.#assertParentExists(definition.parentId)
     this.#assertNextIdFresh()
     let createdId = 0
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`新建分组 ${definition.name}`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
@@ -1190,7 +1519,7 @@ export class StructModelStore {
     this.#assertNoCycle(id, definition.parentId)
     const next: Group = { ...definition, id }
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`改分组 ${id}`, () => {
         this.#doc = { ...this.#doc, groups: replaceById(this.#doc.groups, next) }
         return () => {
@@ -1219,7 +1548,7 @@ export class StructModelStore {
     }
     const before = this.#doc.groups
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`删分组 ${id}`, () => {
         this.#doc = { ...this.#doc, groups: removeById(this.#doc.groups, id) }
         return () => {
@@ -1241,7 +1570,7 @@ export class StructModelStore {
     this.#assertPatternDefinition(definition)
     this.#assertNextIdFresh()
     let createdId = 0
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`新建荷载样式 ${definition.name}`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
@@ -1273,7 +1602,7 @@ export class StructModelStore {
     this.#assertPatternDefinition(definition)
     const next: LoadPattern = { ...definition, id }
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`改荷载样式 ${id}`, () => {
         this.#doc = { ...this.#doc, patterns: replaceById(this.#doc.patterns, next) }
         this.#invalidateResult()
@@ -1308,7 +1637,7 @@ export class StructModelStore {
     }
     const before = this.#doc.patterns
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`删荷载样式 ${id}`, () => {
         this.#doc = { ...this.#doc, patterns: removeById(this.#doc.patterns, id) }
         this.#invalidateResult()
@@ -1332,7 +1661,7 @@ export class StructModelStore {
     this.#assertPatternRefs(definition.patterns)
     this.#assertNextIdFresh()
     let createdId = 0
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`新建荷载工况 ${definition.name}`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
@@ -1364,7 +1693,7 @@ export class StructModelStore {
     this.#assertPatternRefs(definition.patterns)
     const next: DocumentLoadCase = { ...definition, id }
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`改荷载工况 ${id}`, () => {
         this.#doc = { ...this.#doc, loadCases: replaceById(this.#doc.loadCases, next) }
         this.#invalidateResult()
@@ -1399,7 +1728,7 @@ export class StructModelStore {
     }
     const before = this.#doc.loadCases
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`删荷载工况 ${id}`, () => {
         this.#doc = { ...this.#doc, loadCases: removeById(this.#doc.loadCases, id) }
         this.#invalidateResult()
@@ -1418,7 +1747,7 @@ export class StructModelStore {
     this.#assertCombinationFactors(definition.factors)
     this.#assertNextIdFresh()
     let createdId = 0
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`新建荷载组合 ${definition.name}`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
@@ -1542,7 +1871,7 @@ export class StructModelStore {
 
     // ── 2. 一次命令写入：id 顺序分配、nextId 前移 N、撤销整批回滚 ──────
     let createdIds: readonly number[] = []
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`批量新建 ${definitions.length} 条荷载组合`, () => {
         const before = this.#doc
         const ids: number[] = []
@@ -1639,7 +1968,7 @@ export class StructModelStore {
     this.#assertCombinationFactors(definition.factors)
     const next: DocumentLoadCombination = { ...definition, id }
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`改荷载组合 ${id}`, () => {
         this.#doc = {
           ...this.#doc,
@@ -1663,7 +1992,7 @@ export class StructModelStore {
     if (!combination) throw new Error(`未知荷载组合: ${id}`)
     const before = this.#doc.loadCombinations
 
-    this.commands.run(
+    this.#runCommand(
       defineCommand(`删荷载组合 ${id}`, () => {
         this.#doc = {
           ...this.#doc,
@@ -1723,11 +2052,23 @@ export class StructModelStore {
 
   /** 撤销最近一次操作。 */
   undo(): boolean {
+    if (this.#batch !== undefined) {
+      throw new Error(
+        '事务进行中不能撤销：事务里的子命令还没有合成撤销步，此时撤销会翻动事务外的历史。' +
+          '请等事务结束后再撤销。',
+      )
+    }
     return this.commands.undo()
   }
 
   /** 重做最近一次被撤销的操作。 */
   redo(): boolean {
+    if (this.#batch !== undefined) {
+      throw new Error(
+        '事务进行中不能重做：重做会把事务外的一条历史重新执行到当前文档上。' +
+          '请等事务结束后再重做。',
+      )
+    }
     return this.commands.redo()
   }
 

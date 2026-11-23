@@ -29,6 +29,8 @@ import { STRUCT_EVENTS } from './services.ts'
 import type {
   AnalysisRun,
   CombinationGenerationResult,
+  FrameGenerationOptions,
+  FrameGenerationReport,
   FillPlasticHingesOptions,
   FillPlasticHingesResult,
   OpenDocumentOptions,
@@ -455,6 +457,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
 
   generateCombinations(generatorId: string): CombinationGenerationResult {
     return this.impl.generateCombinations(generatorId)
+  }
+
+  generateFrame(options: FrameGenerationOptions): FrameGenerationReport {
+    return this.impl.generateFrame(options)
   }
 
   plasticHingeCapacityProviders(): readonly PlasticHingeCapacityProvider[] {

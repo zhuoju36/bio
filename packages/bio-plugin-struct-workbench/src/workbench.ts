@@ -41,8 +41,13 @@ import type {
   StructSolverService,
   StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
-import { StructModelStore, deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
-import type { DerivationResult, DerivedStage } from '@zhuoju36/bio-struct-model'
+import { StructModelStore, deriveAnalysisModel, generateFrame } from '@zhuoju36/bio-struct-model'
+import type {
+  DerivationResult,
+  DerivedStage,
+  FrameGenerationOptions,
+  FrameGenerationReport,
+} from '@zhuoju36/bio-struct-model'
 
 import type {
   AnalysisRun,
@@ -705,6 +710,42 @@ export class StructWorkbench implements StructAnalysisService {
       createdId = editable.addSection(definition)
     })
     return createdId
+  }
+
+  /* ─────────────────────── 规则框架参数化生成 ─────────────────────── */
+
+  /**
+   * 按轴网 + 层高生成规则框架（一次可撤销编辑）。
+   *
+   * 契约见 `StructAnalysisService.generateFrame`；这里只做三件事：
+   *
+   *  1. `#assertNotRunning`：批量写入不该与一次求解交错（生成期间文档在变，
+   *     求解拿到的模型会与最终文档不一致）；
+   *  2. 整个生成放进 `edit()`：撤销栈只 +1、事件与校验走同一条既有路径
+   *     （失败时 `edit()` 的 `finally` 仍会发一次 document-changed，这是既有语义）；
+   *  3. 返回生成器的统计——**不缓存、不自动求解**。
+   *
+   * 生成器内部已经用了 `store.transaction(...)`，因此即使以后有人绕过
+   * `edit()` 直接调用 `generateFrame(store, options)`，也仍然是"一条命令、
+   * 失败全回滚"。
+   */
+  generateFrame(options: FrameGenerationOptions): FrameGenerationReport {
+    this.#assertNotRunning('生成规则框架')
+    this.#requireStore()
+
+    let report: FrameGenerationReport | undefined
+    this.edit((store) => {
+      report = generateFrame(store, options)
+    })
+    if (report === undefined) {
+      // edit() 的契约是"同步执行 mutate"；走到这里说明实现被改坏了。
+      // 不返回一个假报告（全 0 会被误读成"生成成功但没内容"）。
+      throw new Error(
+        '生成规则框架没有返回报告：这是编排层的内部错误（edit 的 mutate 没有被执行）。' +
+          '文档可能已经变化，请检查堆栈并报告。',
+      )
+    }
+    return report
   }
 
   /* ─────────────────────── 自动组合生成（ADR-0020） ─────────────────────── */
