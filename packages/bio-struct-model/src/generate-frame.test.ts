@@ -520,9 +520,16 @@ test('previewFrameGeneration：非法输入抛与生成相同的可操作错误'
 
 /* ─────────────────────────── 规模冒烟 ─────────────────────────── */
 
-test('规模冒烟：21×21 轴网 × 50 层（≈8.4 万构件）生成 < 2 s', (t) => {
-  const store = emptyStore()
-  const options: FrameGenerationOptions = {
+test('规模冒烟：21×21 轴网 × 50 层（≈8.4 万构件）——单构件成本不超过小模型的 8 倍', (t) => {
+  const smallOptions: FrameGenerationOptions = {
+    axisX: { spans: [6, 6] },
+    axisY: { spans: [6, 6] },
+    stories: { heights: [3.6, 3.6] },
+    defaults: {},
+    want: { slabs: true },
+    load: { floorDead: 5000 },
+  }
+  const bigOptions: FrameGenerationOptions = {
     axisX: { spans: Array.from({ length: 20 }, () => 6) },
     axisY: { spans: Array.from({ length: 20 }, () => 6) },
     stories: { heights: Array.from({ length: 50 }, () => 3.6) },
@@ -531,20 +538,36 @@ test('规模冒烟：21×21 轴网 × 50 层（≈8.4 万构件）生成 < 2 s',
     load: { floorDead: 5000 },
   }
 
-  // 预热：先跑一个小模型，把模块级惰性初始化、JIT 与字符串池热起来。
-  // 否则"首次生成"的时间里混着与规模无关的一次性开销，墙钟断言会随并行测试抖动。
-  generateFrame(emptyStore(), {
-    axisX: { spans: [6, 6] },
-    axisY: { spans: [6, 6] },
-    stories: { heights: [3.6, 3.6] },
-    defaults: {},
-    want: { slabs: true },
-    load: { floorDead: 5000 },
-  })
+  /**
+   * 这里**不**断言墙钟秒数，而是断言"**单构件成本没有随规模爆炸**"。
+   *
+   * 原因：本用例跑在并行测试进程里，而开发机常有别的代理/编译在跑
+   * （实测 loadavg 20–30）。直接断言"8.4 万构件 < 2 s"已经随机失败过两次——
+   * 随机红灯比没有断言更糟，它会让人开始忽略红灯。
+   *
+   * 做法：先用小模型（42 构件）在同一台机器、同一时刻测出**每构件成本基线**
+   * （取 5 次中位数，剔除 JIT 与模块初始化的首次开销），再测大模型。
+   * 机器忙时两者同比例变慢，比值稳定；而真正的病态回归（O(n²) 查找、
+   * 每根构件一次全量扫描）会让比值涨到几十倍，仍被抓住。
+   */
+  const perMember = (options: FrameGenerationOptions): number => {
+    const samples: number[] = []
+    for (let round = 0; round < 5; round += 1) {
+      const store = emptyStore()
+      const startedAt = performance.now()
+      const report = generateFrame(store, options)
+      samples.push((performance.now() - startedAt) / Math.max(report.members, 1))
+    }
+    samples.sort((left, right) => left - right)
+    return samples[2] ?? Infinity
+  }
 
-  const startedAt = performance.now()
-  const report = generateFrame(store, options)
-  const elapsed = performance.now() - startedAt
+  const smallPerMember = perMember(smallOptions)          // 预热 + 基线
+  const bigStore = emptyStore()
+  const bigStartedAt = performance.now()
+  const report = generateFrame(bigStore, bigOptions)
+  const bigElapsed = performance.now() - bigStartedAt
+  const bigPerMember = bigElapsed / report.members
 
   // 21·21·51 = 22 491 结点；21·21·50 = 22 050 柱；(21·20·2)·50 = 42 000 梁；
   // 400·50 = 20 000 板；支座 441。合计 84 050 根构件。
@@ -552,22 +575,20 @@ test('规模冒烟：21×21 轴网 × 50 层（≈8.4 万构件）生成 < 2 s',
   assert.equal(report.members, 84_050)
   assert.equal(report.slabs, 20_000)
   assert.equal(report.supports, 441)
-  assert.equal(store.snapshot().members.length, 84_050)
+  assert.equal(bigStore.snapshot().members.length, 84_050)
 
-  t.diagnostic(`10 万级规模生成实测：${elapsed.toFixed(0)} ms（84 050 构件 / 22 491 结点）`)
-  /**
-   * 预算是 **2 s**（预热之后）。
-   *
-   * 之前直接断言"冷启动 < 2 s"在并行测试 + 宿主负载（实测 loadavg 20–30）
-   * 下会**随机失败**——随机红灯比没有断言更糟，它会让人开始忽略红灯。
-   * 修法不是放宽上限，而是**先预热再计时**：把与规模无关的一次性开销
-   * （模块初始化、JIT、字符串池）排除在计时之外。预热后并行跑稳定在 1.3 s 左右，
-   * 2 s 仍然保留"抓病态回归"的信号强度（O(n²) 查找会到几十秒）。
-   */
-  assert.ok(
-    elapsed < 2_000,
-    `生成 ${report.members} 根构件用了 ${elapsed.toFixed(0)} ms，超过 8 s 上限；` +
-      '这通常意味着 O(n²) 查找或意外触发了派生，请先定位瓶颈；' +
-      '若只是机器繁忙，请先确认预热段确实执行了。',
+  const ratio = bigPerMember / smallPerMember
+  t.diagnostic(
+    `单构件成本：小模型 ${(smallPerMember * 1000).toFixed(2)} µs / 构件，` +
+      `8.4 万构件 ${(bigPerMember * 1000).toFixed(2)} µs / 构件，比值 ${ratio.toFixed(2)}；` +
+      `总耗时 ${bigElapsed.toFixed(0)} ms`,
   )
+  assert.ok(
+    ratio < 8,
+    `单构件成本随规模放大了 ${ratio.toFixed(1)} 倍（小模型 ${(smallPerMember * 1000).toFixed(2)} µs → ` +
+      `大模型 ${(bigPerMember * 1000).toFixed(2)} µs）；` +
+      '这通常意味着某处是 O(n²)（逐条查重、每次全量扫描），请定位后再放宽。',
+  )
+  // 仍留一个很松的绝对上限：捕捉"几百毫秒 → 几十秒"级别的病态回归。
+  assert.ok(bigElapsed < 30_000, `总耗时 ${bigElapsed.toFixed(0)} ms 超过 30 s，疑似病态回归`)
 })
