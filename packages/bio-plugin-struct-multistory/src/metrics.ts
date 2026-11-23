@@ -44,6 +44,7 @@
  * （ADR-0018），本包不提供。
  */
 
+import { staticResultOf } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
   CaseResult,
@@ -167,7 +168,13 @@ export function storeyDriftRatios(
 
   // 类型上 `cases` 必有；从第三方求解器适配层来的结果不保证，退化成"没有工况"
   // 而不是 `Object.keys(null)` 的 TypeError。
-  const cases: Readonly<Record<string, CaseResult>> = result.cases ?? {}
+  // 只取静力类结果：模态 / 屈曲 / 时程 / 反应谱 / 阶段结果没有"某条工况的位移场"，
+  // 混进层间位移角会读到 undefined 再被补 0。
+  const cases: Record<string, CaseResult> = {}
+  for (const [name, outcome] of Object.entries(result.cases ?? {})) {
+    const staticResult = staticResultOf(outcome)
+    if (staticResult !== undefined) cases[name] = staticResult
+  }
   const caseNames = Object.keys(cases)
   if (caseNames.length === 0) {
     return storeys.map((group) => skipped(group, undefined, '求解结果里没有任何工况，层间位移角无从算起'))

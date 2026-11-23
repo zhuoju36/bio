@@ -41,6 +41,7 @@ import type { StructModel } from '@zhuoju36/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
+import { solveLegacy, solveStagedLegacy } from './test-support.ts'
 
 /* ───────────────────────── 内核产物探测（与既有真机用例同口径）─────────────── */
 
@@ -223,7 +224,7 @@ test('端到端（真机）：文档 → 派生 → 静力解 = Timoshenko 解�
     '柱顶必须是派生出的第 5 号结点（timeSeries.node 按它书写）',
   )
 
-  const result = await solver.solve(derived.model)
+  const result = await solveLegacy(solver, derived.model)
   const computed = result.cases['静力']?.displacements?.[TIP_X_DOF]
   assert.ok(computed !== undefined, '静力求解必须给出柱顶位移')
   const expected = analyticTipDeflection()
@@ -242,7 +243,7 @@ test('端到端（真机）：文档 timeSeries → 派生 IR → 时程末态�
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
   // 一阶频率从**同一几何的模态文档**走一遍文档 → 派生 → 真机得到（不猜频率）。
-  const modal = await solver.solve(new StructModelStore(modalDocument()).derive().model)
+  const modal = await solveLegacy(solver, new StructModelStore(modalDocument()).derive().model)
   const f1 = modal.modal?.frequencies[0]
   assert.ok(f1 !== undefined && f1 > 0, '模态分析应返回正的一阶频率')
   const omega = 2 * Math.PI * f1
@@ -253,18 +254,19 @@ test('端到端（真机）：文档 timeSeries → 派生 IR → 时程末态�
   const derived = new StructModelStore(timeHistoryDocument({ dt, steps, rayleighMass: 2 * omega })).derive()
 
   // 文档层的 timeSeries 必须真的进了 IR：这正是审计发现 1 的缺口。
-  const loadCase = derived.model.loadCases?.[0]
+  const loadCase = derived.model.cases?.[0]
   assert.ok(loadCase, '派生结果必须有工况')
   assert.deepEqual(
     loadCase.timeSeries,
     [{ node: COLUMN.segments + 1, dof: 0, kind: 'const', a: -COLUMN.load }],
     '文档 timeSeries 必须原样转写进 IR',
   )
-  assert.equal(derived.model.analysisOptions?.timeHistory?.steps, steps, '积分参数必须来自文档')
+  const timeHistorySpec = loadCase?.type === 'time-history' ? loadCase.spec : undefined
+  assert.equal(timeHistorySpec?.steps, steps, '积分参数必须来自文档')
   // 派生结果本身必须是一份合法的 IR（0 issues），否则"真机能跑"只是碰巧。
   assert.deepEqual(validateAnalysisModel(derived.model).issues, [])
 
-  const result = await solver.solve(derived.model)
+  const result = await solveLegacy(solver, derived.model)
   const timeHistory = result.timeHistory
   assert.ok(timeHistory, '真机应返回时程结果')
   assert.deepEqual(Object.keys(result.cases), [], '时程不按工况叠加')

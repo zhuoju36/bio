@@ -5,10 +5,9 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
-import { elementStressExtremes } from '@zhuoju36/bio-struct-analysis'
+import { elementStressExtremes, staticResultOf } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisElement,
-  AnalysisModel,
   AnalysisNode,
   Restraint,
   SectionDef,
@@ -18,6 +17,8 @@ import type {
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
 import type { StructMember, StructModel } from '@zhuoju36/bio-struct-model'
+import { solveLegacy, solveStagedLegacy, toAnalysisModel, toLegacyResult } from './test-support.ts'
+import type { LegacyAnalysisModel } from './test-support.ts'
 
 /**
  * femrs WASM 产物的路径。
@@ -92,7 +93,7 @@ test('集成：悬臂梁端部挠度与 Timoshenko 解析解一致（δ = PL³/3
     derivationFingerprint: derived.fingerprint,
   })
 
-  const result = await solver.solve(model)
+  const result = await solveLegacy(solver, model)
   const caseResult = result.cases['端部荷载']!
   assert.ok(caseResult.displacements, '应有位移结果')
 
@@ -137,7 +138,7 @@ test('集成：悬臂梁端部集中力的端力 = M = P·L、V = P、N = 0（�
   const derived = store.derive()
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
-  const result = await solver.solve({
+  const result = await solveLegacy(solver, {
     ...derived.model,
     restraints: [{ node: 1, fixed: 0b111111 }],
     loadCases: [{ name: '端部荷载', forces: [{ node: 2, dof: 2, value: -1000 }] }],
@@ -187,7 +188,7 @@ test('集成：结果带真实内核版本', { skip: SKIP }, async () => {
   const derived = store.derive()
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
-  const result = await solver.solve({
+  const result = await solveLegacy(solver, {
     ...derived.model,
     restraints: [{ node: 1, fixed: 0b111111 }],
     loadCases: [{ name: '空', forces: [] }],
@@ -276,7 +277,7 @@ function nodeDof(nodeId: number, dof: number): number {
 function simplySupportedBeam(options: {
   readonly span: number
   readonly q: number
-}): AnalysisModel {
+}): LegacyAnalysisModel {
   const { span, q } = options
   return {
     dofs: 6,
@@ -327,7 +328,7 @@ function twoSpanBeam(options: {
    * Euler–Bernoulli —— 这是刻意的例外，理由写在这里，而不是靠调容差蒙过去。
    */
   readonly eulerBernoulli?: boolean
-}): AnalysisModel {
+}): LegacyAnalysisModel {
   const { span, q, hingeAtMiddle, eulerBernoulli = false } = options
   const segment = span / 2
   const elements: AnalysisElement[] = [1, 2, 3, 4].map((id) => ({
@@ -369,7 +370,7 @@ test('集成：简支梁均布荷载跨中挠度 = 5qL⁴/(384EI) + qL²/(8G·As
   const q = 10_000
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
-  const result = await solver.solve(simplySupportedBeam({ span, q }))
+  const result = await solveLegacy(solver, simplySupportedBeam({ span, q }))
   const computed = result.cases['均布恒载']!.displacements![nodeDof(2, 2)]!
 
   // Timoshenko 简支梁（满跨均布）闭式解：δ = 5qL⁴/(384EI) + qL²/(8G·A_s)。
@@ -410,15 +411,15 @@ test('集成：端部释放对照——中间支座两端铰接 vs 刚接（As=�
 
   // ⚠️ 两个对照都用 As=∞：连续梁没有干净的 Timoshenko 闭式解，
   // 本用例检验的是"端部释放改变了结构体系与弯矩分配"，不是剪切变形。
-  const rigid = await solver.solve(
+  const rigid = await solveLegacy(solver, 
     twoSpanBeam({ span, q, hingeAtMiddle: false, eulerBernoulli: true }),
   )
-  const hinged = await solver.solve(
+  const hinged = await solveLegacy(solver, 
     twoSpanBeam({ span, q, hingeAtMiddle: true, eulerBernoulli: true }),
   )
   // 同一刚接模型改用内核默认的 κ·A 再解一次：只为量化剪切变形的影响，
   // 证明"用 As=∞"是刻意的，而不是把容差放宽到能过。
-  const rigidTimoshenko = await solver.solve(twoSpanBeam({ span, q, hingeAtMiddle: false }))
+  const rigidTimoshenko = await solveLegacy(solver, twoSpanBeam({ span, q, hingeAtMiddle: false }))
 
   const midspan = (r: typeof rigid): number =>
     r.cases['均布恒载']!.displacements![nodeDof(2, 2)]!
@@ -476,7 +477,7 @@ test('集成：端部释放对照——中间支座两端铰接 vs 刚接（As=�
 function cantileverAlongX(options: {
   readonly span: number
   readonly qy: number
-}): AnalysisModel {
+}): LegacyAnalysisModel {
   const { span, qy } = options
   return {
     dofs: 6,
@@ -502,7 +503,7 @@ test('集成：局部 +y 对水平杆件 = 全局 +Y（悬臂梁 udlY 端部挠�
 
   // 沿 +X 的水平杆件：femrs 局部 y = 全局 +Y，局部 z = 全局 +Z。
   // 这是最容易搞反的一处——把 udlY 当成竖向荷载，位移会整体错到另一个平面。
-  const result = await solver.solve(cantileverAlongX({ span, qy: q }))
+  const result = await solveLegacy(solver, cantileverAlongX({ span, qy: q }))
   const displacements = result.cases['局部y均布']!.displacements!
 
   const computedY = displacements[nodeDof(2, 1)]!
@@ -570,7 +571,7 @@ function numberProp(props: Readonly<Record<string, unknown>>, key: string): numb
 }
 
 /** 给派生模型补上悬臂梁的约束与端部竖向荷载。 */
-function asLoadedCantilever(model: AnalysisModel): AnalysisModel {
+function asLoadedCantilever(model: LegacyAnalysisModel): LegacyAnalysisModel {
   return {
     ...model,
     restraints: [{ node: 1, fixed: 0b111111 }],
@@ -592,7 +593,7 @@ test('集成：properties 路径悬臂梁端部挠度 = PL³/(3EI) + PL/(G·As)�
     load: createNodeLoader({ modulePath: FEMRS_PATH! }),
     derivationFingerprint: derived.fingerprint,
   })
-  const result = await solver.solve(asLoadedCantilever(derived.model))
+  const result = await solveLegacy(solver, asLoadedCantilever(derived.model))
   const displacements = result.cases['端部荷载']!.displacements!
   const computed = displacements[nodeDof(2, 2)]!
 
@@ -622,10 +623,10 @@ test('集成：properties 路径悬臂梁端部挠度 = PL³/(3EI) + PL/(G·As)�
 
 test('集成：properties 路径与等价 b/h 矩形截面的位移逐元素一致', { skip: SKIP }, async (t) => {
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
-  const viaRect = await solver.solve(
+  const viaRect = await solveLegacy(solver, 
     asLoadedCantilever(new StructModelStore(cantilever()).derive().model),
   )
-  const viaProperties = await solver.solve(
+  const viaProperties = await solveLegacy(solver, 
     asLoadedCantilever(
       new StructModelStore(cantileverWithProperties(EQUIVALENT_PROPERTIES)).derive().model,
     ),
@@ -668,7 +669,7 @@ test('集成：显式 As=∞ 与 Euler–Bernoulli 闭式解位级一致（旧�
   })
 
   // 同一模型、同一截面：只把 IR props 的主方向剪切面积改成 Infinity。
-  const eulerModel: AnalysisModel = {
+  const eulerModel: LegacyAnalysisModel = {
     ...asLoadedCantilever(derived.model),
     elements: derived.model.elements.map((element) => ({
       ...element,
@@ -679,7 +680,7 @@ test('集成：显式 As=∞ 与 Euler–Bernoulli 闭式解位级一致（旧�
       },
     })),
   }
-  const euler = await solver.solve(eulerModel)
+  const euler = await solveLegacy(solver, eulerModel)
   const eulerDisplacements = euler.cases['端部荷载']!.displacements!
 
   // Euler–Bernoulli 悬臂梁（端部集中力）闭式解：
@@ -706,7 +707,7 @@ test('集成：显式 As=∞ 与 Euler–Bernoulli 闭式解位级一致（旧�
 
   // 同一模型走默认 κ·A（Timoshenko）时，偏差应恰为剪切项 PL/(G·A_s) ≈ 0.78%。
   // 两条路径在这个数上分岔，说明"差异确实来自剪切变形"，不是别的改动。
-  const timoshenko = await solver.solve(asLoadedCantilever(derived.model))
+  const timoshenko = await solveLegacy(solver, asLoadedCantilever(derived.model))
   const timoshenkoTip = timoshenko.cases['端部荷载']!.displacements![nodeDof(2, 2)]!
   assertShearFraction(
     Math.abs((timoshenkoTip - computedTip) / computedTip),
@@ -740,7 +741,7 @@ test('集成：tee 截面（principalAngle=0 但 centroidOffset≠0）能求解�
     load: createNodeLoader({ modulePath: FEMRS_PATH! }),
     derivationFingerprint: derived.fingerprint,
   })
-  const result = await solver.solve(asLoadedCantilever(derived.model))
+  const result = await solveLegacy(solver, asLoadedCantilever(derived.model))
   const computed = result.cases['端部荷载']!.displacements![nodeDof(2, 2)]!
 
   // 本期约定"控制点即形心轴"：竖向荷载绕局部 y（= 主 u 轴）弯曲，用派生的 Iu；
@@ -786,7 +787,7 @@ function bendingSimplySupportedBeam(options: {
   readonly h: number
   readonly elements: number
   readonly numModes: number
-}): AnalysisModel {
+}): LegacyAnalysisModel {
   const { span, b, h, elements, numModes } = options
   const nodeCount = elements + 1
   const step = span / elements
@@ -843,7 +844,7 @@ function pinnedColumn(options: {
   readonly elements: number
   readonly axialLoad: number
   readonly numModes: number
-}): AnalysisModel {
+}): LegacyAnalysisModel {
   const { length, b, h, elements, axialLoad, numModes } = options
   const nodeCount = elements + 1
   const step = length / elements
@@ -896,7 +897,7 @@ test('集成：简支梁模态频率与 Euler–Bernoulli 解析解对拍（f₁
   const model = bendingSimplySupportedBeam({ span, b, h, elements, numModes: 3 })
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
-  const result = await solver.solve(model)
+  const result = await solveLegacy(solver, model)
   const modal = result.modal
   assert.ok(modal, '应返回模态结果')
   assert.equal(Object.keys(result.cases).length, 0, '模态分析不按工况叠加')
@@ -949,7 +950,7 @@ function bendingCantileverBeam(options: {
   readonly h: number
   readonly elements: number
   readonly numModes: number
-}): AnalysisModel {
+}): LegacyAnalysisModel {
   const { length, b, h, elements, numModes } = options
   const nodeCount = elements + 1
   const step = length / elements
@@ -994,7 +995,7 @@ test(
 
     // 先单独跑一次模态：拿内核自己的 Γ 与振型，在测试里独立做 SRSS。
     // 这是**独立实现**的对拍——测试不调用 computeSpectrumResponse 的辅助函数。
-    const modalResult = await solver.solve({
+    const modalResult = await solveLegacy(solver, {
       ...model,
       analysisType: 'modal',
       analysisOptions: { numModes },
@@ -1009,7 +1010,7 @@ test(
     )
 
     const sd = 0.01
-    const spectrumModel: AnalysisModel = {
+    const spectrumModel: LegacyAnalysisModel = {
       ...model,
       analysisType: 'response-spectrum',
       analysisOptions: {
@@ -1035,7 +1036,7 @@ test(
       },
     }
 
-    const result = await solver.solve(spectrumModel)
+    const result = await solveLegacy(solver, spectrumModel)
     const spectrum = result.responseSpectrum
     assert.ok(spectrum, '应返回反应谱结果')
     assert.equal(Object.keys(result.cases).length, 0, '反应谱不按工况叠加')
@@ -1109,7 +1110,7 @@ test(
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
     // 先拿到内核自己的逐阶累计参与比（Y 向 = 弯曲主方向），再从表面找首次达标阶数。
-    const modalResult = await solver.solve({
+    const modalResult = await solveLegacy(solver, {
       ...model,
       analysisType: 'modal',
       analysisOptions: { numModes },
@@ -1129,7 +1130,7 @@ test(
     )
 
     // 不给 maxModes ⇒ 按 targetMassRatio 自动截断（不是用满 8 阶）。
-    const result = await solver.solve({
+    const result = await solveLegacy(solver, {
       ...model,
       analysisType: 'response-spectrum',
       analysisOptions: {
@@ -1183,7 +1184,7 @@ test('集成：两端铰接柱的临界力与 P_cr = π²EI/L² 对拍（< 1%）
   const model = pinnedColumn({ length, b, h, elements, axialLoad, numModes: 2 })
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
-  const result = await solver.solve(model)
+  const result = await solveLegacy(solver, model)
   const buckling = result.buckling
   assert.ok(buckling, '应返回屈曲结果')
   assert.equal(Object.keys(result.cases).length, 0, '屈曲分析不按工况叠加')
@@ -1238,7 +1239,7 @@ const TIP_ROTATIONS_FIXED = 0b111000
 function sdofModel(
   analysisType: 'modal' | 'time-history',
   timeHistory?: { dt: number; steps: number; rayleighMass?: number; rayleighStiffness?: number },
-): AnalysisModel {
+): LegacyAnalysisModel {
   const area = SDOF.b * SDOF.h
   const inertia = (SDOF.b * SDOF.h ** 3) / 12
   return {
@@ -1306,7 +1307,7 @@ test('集成：时程分析（强阻尼）末态位移 → 单自由度静力解
   const { analysisType: _modalType, analysisOptions: _modalOptions, ...sdofBase } = sdofModel('modal')
   void _modalType
   void _modalOptions
-  const staticResult = await solver.solve({
+  const staticResult = await solveLegacy(solver, {
     ...sdofBase,
     loadCases: [{ name: '静力', forces: [{ node: 2, dof: 2, value: SDOF.load }] }],
   })
@@ -1317,7 +1318,7 @@ test('集成：时程分析（强阻尼）末态位移 → 单自由度静力解
   )
 
   // 强阻尼：α = 2ω 即临界阻尼（C = αM）；ω 取自这台真实模型的模态分析。
-  const modal = await solver.solve(sdofModel('modal'))
+  const modal = await solveLegacy(solver, sdofModel('modal'))
   const first = modal.modal?.frequencies[0]
   assert.ok(first !== undefined, '模态分析应返回一阶频率')
   const omega = 2 * Math.PI * first
@@ -1328,7 +1329,7 @@ test('集成：时程分析（强阻尼）末态位移 → 单自由度静力解
   // 临界阻尼下残余振幅按 (1 + ωt)·e^(−ωt) 衰减；ωt = 20 时约 4e-8，
   // 相对静力位移（幅值量级 2u_s）远小于 1e-6。
   const steps = Math.ceil(20 / omega / dt)
-  const transient = await solver.solve(
+  const transient = await solveLegacy(solver, 
     sdofModel('time-history', { dt, steps, rayleighMass: 2 * omega, rayleighStiffness: 0 }),
   )
   const timeHistory = transient.timeHistory
@@ -1350,7 +1351,7 @@ test('集成：时程分析（强阻尼）末态位移 → 单自由度静力解
 test('集成：无阻尼自由振动周期 = 2π/ω（ω 取模态一阶频率），相对误差 < 2%', { skip: SKIP }, async (t) => {
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
 
-  const modal = await solver.solve(sdofModel('modal'))
+  const modal = await solveLegacy(solver, sdofModel('modal'))
   const first = modal.modal?.frequencies[0]
   assert.ok(first !== undefined, '模态分析应返回一阶频率')
   const period = 1 / first
@@ -1360,7 +1361,7 @@ test('集成：无阻尼自由振动周期 = 2π/ω（ω 取模态一阶频率�
   // 位移的**极小值**出现在 t = T/2、3T/2、5T/2…，间隔就是一个周期。
   const dt = period / 100
   const steps = Math.ceil((3.5 * period) / dt)
-  const result = await solver.solve(sdofModel('time-history', { dt, steps }))
+  const result = await solveLegacy(solver, sdofModel('time-history', { dt, steps }))
   const timeHistory = result.timeHistory!
   const history = timeHistory.displacements.map((values) => values[TIP_Z_DOF]!)
 
@@ -1389,7 +1390,7 @@ test('集成：无阻尼自由振动周期 = 2π/ω（ω 取模态一阶频率�
 test('集成：peak 与手工扫位移历史一致（逐自由度绝对值最大、带符号、含时刻）', { skip: SKIP }, async (t) => {
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
   const dt = 0.0005
-  const result = await solver.solve(sdofModel('time-history', { dt, steps: 400 }))
+  const result = await solveLegacy(solver, sdofModel('time-history', { dt, steps: 400 }))
   const timeHistory = result.timeHistory!
   const nDofs = 12
 
@@ -1424,14 +1425,14 @@ test('集成：peak 与手工扫位移历史一致（逐自由度绝对值最大
 test('集成：时程分析缺 density 显式失败', { skip: SKIP }, async () => {
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
   const base = sdofModel('time-history', { dt: 0.001, steps: 10 })
-  const model: AnalysisModel = {
+  const model: LegacyAnalysisModel = {
     ...base,
     elements: base.elements.map((element) => {
       const { density: _density, ...props } = element.props ?? {}
       return { ...element, props }
     }),
   }
-  await assert.rejects(() => solver.solve(model), /时程分析需要质量/)
+  await assert.rejects(() => solveLegacy(solver, model), /时程分析需要质量/)
 })
 
 test('集成：多个工况带 timeSeries → 显式失败（一次只跑一条工况）', { skip: SKIP }, async () => {
@@ -1439,7 +1440,7 @@ test('集成：多个工况带 timeSeries → 显式失败（一次只跑一条�
   const base = sdofModel('time-history', { dt: 0.001, steps: 10 })
   await assert.rejects(
     () =>
-      solver.solve({
+      solveLegacy(solver, {
         ...base,
         loadCases: [
           { name: '地震 A', timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -1000 }] },
@@ -1515,9 +1516,9 @@ function twoSpanSettlementDocument(delta: number): StructModel {
  *    变形会改变中支座反力，连续梁没有干净的两项相加式。
  */
 function withTorsionGuard(
-  derived: { readonly model: AnalysisModel; readonly memberToNodes: ReadonlyMap<number, readonly number[]> },
+  derived: { readonly model: LegacyAnalysisModel; readonly memberToNodes: ReadonlyMap<number, readonly number[]> },
   _midNode: number,
-): AnalysisModel {
+): LegacyAnalysisModel {
   const endNode = derived.memberToNodes.get(1)?.[0]
   return {
     ...derived.model,
@@ -1550,8 +1551,8 @@ test('集成（真机）：两跨连续梁中支座沉降 δ → 反力 = −6EI
     // 闭式解 −6EIδ/L³ 对应 Euler–Bernoulli 梁；派生默认给 κ·A（Timoshenko），
     // 剪切变形会改变这个反力（连续梁没有干净的两项相加式）。这里显式 As=∞
     // 退回 EB 与闭式解对拍——这是刻意的取值，不是放宽容差。
-    const model: AnalysisModel = withTorsionGuard(derived, midNode)
-    const result = await solver.solve(model)
+    const model: LegacyAnalysisModel = withTorsionGuard(derived, midNode)
+    const result = await solveLegacy(solver, model)
     const reactions = result.cases['沉降']?.reactions
     assert.ok(reactions !== undefined, '静力求解必须给出反力')
     return reactions[nodeDof(midNode, 2)] ?? Number.NaN
@@ -1582,7 +1583,7 @@ test('集成（真机）：两跨连续梁中支座沉降 δ → 反力 = −6EI
   const midNode = derived.memberToNodes.get(1)?.[1]
   assert.ok(midNode !== undefined)
   const model = withTorsionGuard(derived, midNode)
-  const result = await solver.solve(model)
+  const result = await solveLegacy(solver, model)
   const reactions = result.cases['沉降']!.reactions!
   const endNode = derived.memberToNodes.get(1)?.[0]
   assert.ok(endNode !== undefined)
@@ -1626,7 +1627,7 @@ test('集成（真机）：悬臂梁端部竖向弹簧 k → 端部位移 P/(k+3
   assert.equal(restraint?.fixed, 0, 'spring 预设不固定任何自由度')
   assert.deepEqual(restraint?.springs, [0, 0, k, 0, 0, 0])
 
-  const model: AnalysisModel = {
+  const model: LegacyAnalysisModel = {
     ...derived.model,
     elements: derived.model.elements.map((element) => ({
       ...element,
@@ -1637,7 +1638,7 @@ test('集成（真机）：悬臂梁端部竖向弹簧 k → 端部位移 P/(k+3
     ],
   }
 
-  const result = await solver.solve(model)
+  const result = await solveLegacy(solver, model)
   const caseResult = result.cases['端部荷载']
   assert.ok(caseResult?.displacements, '应有位移结果')
   const stiffness = (3 * SECTION.E * INERTIA) / L ** 3
@@ -1692,8 +1693,8 @@ test('集成（真机）：悬臂梁端部竖向弹簧 k → 端部位移 P/(k+3
  * 其中前四段是 frame3d 的**局部**端力、最后一段是 shell4 的**全局**节点分量。
  * 适配层必须为每段标出 `bases` / `types`，否则下游无从判断该怎么读。
  */
-function beamAndPlateModel(): AnalysisModel {
-  const nodes: AnalysisModel['nodes'] = [
+function beamAndPlateModel(): LegacyAnalysisModel {
+  const nodes: LegacyAnalysisModel['nodes'] = [
     { id: 1, coords: [0, 0, 0] },
     { id: 2, coords: [1, 0, 0] },
     { id: 3, coords: [1, 1, 0] },
@@ -1702,7 +1703,7 @@ function beamAndPlateModel(): AnalysisModel {
   // 每根梁的截面主轴方向必须与杆轴垂直；沿 X 的梁取局部 y=Y，沿 Y 的梁取局部 y=X。
   const xBeamProps = { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] }
   const yBeamProps = { E: 3.0e10, b: 0.3, h: 0.6, bDir: [1, 0, 0], hDir: [0, 0, 1] }
-  const elements: AnalysisModel['elements'] = [
+  const elements: LegacyAnalysisModel['elements'] = [
     { id: 1, type: 'frame3d', nodes: [1, 2], props: xBeamProps },
     { id: 2, type: 'frame3d', nodes: [2, 3], props: yBeamProps },
     { id: 3, type: 'frame3d', nodes: [3, 4], props: xBeamProps },
@@ -1727,7 +1728,7 @@ test(
   { skip: SKIP },
   async (t) => {
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
-    const result = await solver.solve(beamAndPlateModel())
+    const result = await solveLegacy(solver, beamAndPlateModel())
     const caseResult = result.cases['节点荷载']
     assert.ok(caseResult !== undefined, '应有"节点荷载"工况结果')
 
@@ -1803,7 +1804,7 @@ test('集成：zed 截面派生后带 Iyz 并成功求解（主轴转角不再�
     load: createNodeLoader({ modulePath: FEMRS_PATH! }),
     derivationFingerprint: derived.fingerprint,
   })
-  const result = await solver.solve(asLoadedCantilever(derived.model))
+  const result = await solveLegacy(solver, asLoadedCantilever(derived.model))
   const tip = result.cases['端部荷载']!.displacements![nodeDof(2, 2)]!
   assert.ok(Number.isFinite(tip), '位移必须是有限数')
   t.diagnostic(
@@ -1873,7 +1874,7 @@ test(
       load: createNodeLoader({ modulePath: FEMRS_PATH! }),
       derivationFingerprint: derived.fingerprint,
     })
-    const result = await solver.solve(asLoadedCantilever(derived.model))
+    const result = await solveLegacy(solver, asLoadedCantilever(derived.model))
     const displacements = result.cases['端部荷载']!.displacements!
     const v = displacements[nodeDof(2, 1)]! // 局部 y = 全局 Y（侧向）
     const w = displacements[nodeDof(2, 2)]! // 局部 z = 全局 Z（加载方向）
@@ -1898,7 +1899,7 @@ test(
       load: createNodeLoader({ modulePath: FEMRS_PATH! }),
       derivationFingerprint: plain.fingerprint,
     })
-    const plainResult = await plainSolver.solve(asLoadedCantilever(plain.model))
+    const plainResult = await solveLegacy(plainSolver, asLoadedCantilever(plain.model))
     const plainV = plainResult.cases['端部荷载']!.displacements![nodeDof(2, 1)]!
     assert.ok(Math.abs(plainV) < 1e-18, `beta=0 时侧向位移应为 0，实际 ${plainV}`)
   },
@@ -1923,7 +1924,7 @@ test(
       load: createNodeLoader({ modulePath: FEMRS_PATH! }),
       derivationFingerprint: derived.fingerprint,
     })
-    const result = await solver.solve(asLoadedCantilever(derived.model))
+    const result = await solveLegacy(solver, asLoadedCantilever(derived.model))
     const caseResult = result.cases['端部荷载']!
     const endForces = caseResult.localEndForces
     assert.ok(endForces !== undefined, '应有局部端力')
@@ -2044,10 +2045,10 @@ function plasticColumnDocument(
 
 /** 给派生出的悬臂柱补约束与**柱顶一个自由度**的集中力/力矩。 */
 function loadedPlasticColumn(
-  derived: { readonly model: AnalysisModel; readonly memberToNodes: ReadonlyMap<number, readonly number[]> },
+  derived: { readonly model: LegacyAnalysisModel; readonly memberToNodes: ReadonlyMap<number, readonly number[]> },
   dof: number,
   value: number,
-): AnalysisModel {
+): LegacyAnalysisModel {
   const nodes = derived.memberToNodes.get(1)
   if (nodes === undefined || nodes.length < 2) {
     throw new Error('塑性铰悬臂柱派生后应有至少两个结点')
@@ -2075,7 +2076,7 @@ test(
       }),
     ).derive()
     assert.equal(derived.fingerprint, 'default/v27')
-    assert.equal(derived.model.analysisType, 'nonlinear-static')
+    assert.equal(derived.model.cases?.[0]?.type, 'nonlinear-static')
     assert.equal(derived.model.elements[0]?.type, 'frame3d-plastic')
     assert.deepEqual(
       derived.model.elements[0]?.props?.['plastic'],
@@ -2096,7 +2097,7 @@ test(
       load: createNodeLoader({ modulePath: FEMRS_PATH! }),
       derivationFingerprint: derived.fingerprint,
     })
-    const result = await solver.solve(loadedPlasticColumn(derived, 0, P))
+    const result = await solveLegacy(solver, loadedPlasticColumn(derived, 0, P))
     const caseResult = result.cases['柱顶荷载']!
     const tip = caseResult.displacements![nodeDof(2, 0)]!
 
@@ -2219,10 +2220,10 @@ test(
       load: createNodeLoader({ modulePath: FEMRS_PATH! }),
       derivationFingerprint: linearDerived.fingerprint,
     })
-    const plasticCase = (await plasticSolver.solve(loadedPlasticColumn(plasticDerived, 0, P))).cases[
+    const plasticCase = (await solveLegacy(plasticSolver, loadedPlasticColumn(plasticDerived, 0, P))).cases[
       '柱顶荷载'
     ]!
-    const linearCase = (await linearSolver.solve(loadedPlasticColumn(linearDerived, 0, P))).cases[
+    const linearCase = (await solveLegacy(linearSolver, loadedPlasticColumn(linearDerived, 0, P))).cases[
       '柱顶荷载'
     ]!
     const plasticDisplacements = plasticCase.displacements!
@@ -2275,7 +2276,7 @@ test(
       load: createNodeLoader({ modulePath: FEMRS_PATH! }),
       derivationFingerprint: derived.fingerprint,
     })
-    const result = await solver.solve(loadedPlasticColumn(derived, 3, M))
+    const result = await solveLegacy(solver, loadedPlasticColumn(derived, 3, M))
     const caseResult = result.cases['柱顶荷载']!
     const displacements = caseResult.displacements!
 
@@ -2354,7 +2355,7 @@ function thermalFrameModel(options: {
   readonly sectionDepth?: number
   readonly section?: { readonly A: number; readonly Iu: number; readonly Iv: number; readonly J: number }
   readonly forces?: readonly { readonly node: number; readonly dof: number; readonly value: number }[]
-}): AnalysisModel {
+}): LegacyAnalysisModel {
   const b = 0.2
   const h = 0.4
   const section = options.section ?? {
@@ -2422,7 +2423,7 @@ function thermalFrameModel(options: {
 }
 
 /** 一块四周结点全部固接的水平壳（单 shell4），用于"均匀升温 → 膜应力"对拍。 */
-function thermalShellModel(dtUniform: number): AnalysisModel {
+function thermalShellModel(dtUniform: number): LegacyAnalysisModel {
   return {
     dofs: 6,
     nodes: [
@@ -2487,7 +2488,7 @@ test(
     const expected = -E * A * THERMAL_ALPHA * dt
 
     const model = thermalFrameModel({ dtUniform: dt })
-    const result = await solver.solve(model)
+    const result = await solveLegacy(solver, model)
     const caseResult = result.cases['温度']!
     const endForces = caseResult.localEndForces
     assert.ok(endForces !== undefined, '真机内核必须返回端力')
@@ -2512,7 +2513,7 @@ test(
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
     const dt = 20
     const model = thermalFrameModel({ fixBoth: false, dtUniform: dt })
-    const result = await solver.solve(model)
+    const result = await solveLegacy(solver, model)
     const caseResult = result.cases['温度']!
 
     const displacements = Array.from(caseResult.displacements ?? [])
@@ -2546,7 +2547,7 @@ test(
     const expected = (-THERMAL_E * Iu * THERMAL_ALPHA * dg) / h
 
     const model = thermalFrameModel({ dtGradient: dg, sectionDepth: h })
-    const result = await solver.solve(model)
+    const result = await solveLegacy(solver, model)
     const caseResult = result.cases['温度']!
     const endForces = caseResult.localEndForces
     assert.ok(endForces !== undefined)
@@ -2585,7 +2586,7 @@ test(
       sectionDepth: hTrue,
       section: { A, Iu, Iv: 4.5e-5, J: 1e-5 },
     })
-    const result = await solver.solve(model)
+    const result = await solveLegacy(solver, model)
     const local = Array.from(result.cases['温度']!.localEndForces!.values)
     nearThermal(
       -(local[4] ?? Number.NaN),
@@ -2674,15 +2675,19 @@ test(
     }
 
     // 适配层的结果也必须逐位落在这组值上：证明"改后"没有额外舍入/换算法。
-    const solved = await new FemrsSolver({
-      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
-    }).solve(
-      thermalFrameModel({
-        fixBoth: false,
-        dtGradient: dg,
-        sectionDepth: hTrue,
-        section: { A, Iu, Iv, J },
-      }),
+    const solved = toLegacyResult(
+      await new FemrsSolver({
+        load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      }).solve(
+        toAnalysisModel(
+          thermalFrameModel({
+            fixBoth: false,
+            dtGradient: dg,
+            sectionDepth: hTrue,
+            section: { A, Iu, Iv, J },
+          }),
+        ),
+      ),
     )
     const caseResult = solved.cases['温度']!
     const adapterLocal = Array.from(caseResult.localEndForces!.values)
@@ -2731,13 +2736,13 @@ test(
 
     // ① 均匀升温：不需要 h，调用次数必须为 0（不是"调了但值恰好相等"）。
     await new FemrsSolver({ load: countingLoader }).solve(
-      thermalFrameModel({ dtUniform: 20 }),
+      toAnalysisModel(thermalFrameModel({ dtUniform: 20 })),
     )
     assert.deepEqual(calls, [], '均匀温度不需要截面高度，不能为此调用新 API')
 
     // ② 梯度：恰好一次，参数就是 IR 里的真实 h。
     await new FemrsSolver({ load: countingLoader }).solve(
-      thermalFrameModel({ dtGradient: 10, sectionDepth: 0.4 }),
+      toAnalysisModel(thermalFrameModel({ dtGradient: 10, sectionDepth: 0.4 })),
     )
     assert.deepEqual(calls, [{ id: 1, depth: 0.4 }], '梯度必须把真实 h 设给内核')
   },
@@ -2755,7 +2760,7 @@ test(
     const t = 0.2
     const Ly = 1
 
-    const result = await solver.solve(thermalShellModel(dt))
+    const result = await solveLegacy(solver, thermalShellModel(dt))
     const reactions = Array.from(result.cases['温度']!.reactions ?? [])
     // 左边界（结点 1、4）的 X 反力之和 = −σ·t·Ly（约束把板"压回去"）。
     const leftReactionX = (reactions[0] ?? 0) + (reactions[18] ?? 0)
@@ -2770,9 +2775,9 @@ test(
   async () => {
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
     const force = [{ node: 2, dof: 2, value: -1000 }]
-    const tempOnly = await solver.solve(thermalFrameModel({ fixBoth: false, dtUniform: 20 }))
-    const forceOnly = await solver.solve(thermalFrameModel({ fixBoth: false, forces: force }))
-    const both = await solver.solve(
+    const tempOnly = await solveLegacy(solver, thermalFrameModel({ fixBoth: false, dtUniform: 20 }))
+    const forceOnly = await solveLegacy(solver, thermalFrameModel({ fixBoth: false, forces: force }))
+    const both = await solveLegacy(solver, 
       thermalFrameModel({ fixBoth: false, dtUniform: 20, forces: force }),
     )
 
@@ -2806,7 +2811,7 @@ test(
   async () => {
     const store = new StructModelStore(thermalDocument())
     const derived = store.derive()
-    const loadCase = derived.model.loadCases?.[0]
+    const loadCase = derived.model.cases?.[0]
     assert.equal(loadCase?.name, '升温工况')
     const temperature = loadCase?.temperatureLoads?.[0]
     assert.equal(temperature?.dtUniform, 20)
@@ -2817,7 +2822,7 @@ test(
       load: createNodeLoader({ modulePath: FEMRS_PATH! }),
       derivationFingerprint: derived.fingerprint,
     })
-    const result = await solver.solve(derived.model)
+    const result = await solveLegacy(solver, derived.model)
     const caseResult = result.cases['升温工况']!
     const E = THERMAL_E
     const A = 0.2 * 0.2
@@ -2840,11 +2845,11 @@ test(
     const E = THERMAL_E
     const A = 0.2 * 0.4
     const expected = -E * A * THERMAL_ALPHA * 20
-    const model: AnalysisModel = {
+    const model: LegacyAnalysisModel = {
       ...thermalFrameModel({ dtUniform: 20 }),
       analysisType: 'p-delta',
     }
-    const result = await solver.solve(model)
+    const result = await solveLegacy(solver, model)
     const caseResult = result.cases['温度']!
     const local = Array.from(caseResult.localEndForces!.values)
     nearThermal(-(local[0] ?? Number.NaN), expected, 'P-Δ 轴力 N（温度不能丢）')
@@ -2880,7 +2885,7 @@ function squarePlateModel(
     readonly loadSteps?: number
     readonly tolerance?: number
   } = {},
-): AnalysisModel {
+): LegacyAnalysisModel {
   const id = (ix: number, iy: number): number => iy * (n + 1) + ix + 1
   const nodes: AnalysisNode[] = []
   for (let iy = 0; iy <= n; iy += 1) {
@@ -2956,7 +2961,7 @@ function squarePlateModel(
 }
 
 /** 方板中心结点的 `w` 在位移向量里的下标（n 为偶数时中心恰是一个结点）。 */
-function plateCenterW(model: AnalysisModel, n: number): number {
+function plateCenterW(model: LegacyAnalysisModel, n: number): number {
   const center = n / 2
   const nodeId = center * (n + 1) + center + 1
   const index = model.nodes.findIndex((node) => node.id === nodeId)
@@ -2971,8 +2976,8 @@ test(
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
     const n = 4
     const q = 1
-    const linear = await solver.solve(squarePlateModel(n, 'shell4', q))
-    const nonlinear = await solver.solve(
+    const linear = await solveLegacy(solver, squarePlateModel(n, 'shell4', q))
+    const nonlinear = await solveLegacy(solver, 
       squarePlateModel(n, 'shell4-corotational', q, {
         analysisType: 'nonlinear-static',
         loadSteps: 10,
@@ -3020,9 +3025,9 @@ test(
     const loads = [5e4, 7.5e4, 1e5]
     const levels: { q: number; w: number; linearW: number; steps: number; iterations: number[] }[] = []
     for (const q of loads) {
-      const linear = await solver.solve(squarePlateModel(n, 'shell4', q))
+      const linear = await solveLegacy(solver, squarePlateModel(n, 'shell4', q))
       const linearW = (linear.cases['压力']!.displacements ?? [])[dof] ?? Number.NaN
-      const nonlinear = await solver.solve(
+      const nonlinear = await solveLegacy(solver, 
         squarePlateModel(n, 'shell4-corotational', q, {
           analysisType: 'nonlinear-static',
           loadSteps: 10,
@@ -3101,7 +3106,7 @@ function rigidRotatedPlate(
   n: number,
   axis: readonly [number, number, number],
   angle: number,
-): AnalysisModel {
+): LegacyAnalysisModel {
   const norm = Math.hypot(...axis)
   const ax = axis.map((value) => value / norm) as [number, number, number]
   const c = Math.cos(angle)
@@ -3183,7 +3188,7 @@ test(
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
     const n = 2
     for (const angle of [0.6, 3.1]) {
-      const result = await solver.solve(rigidRotatedPlate(n, [1, 2, 3], angle))
+      const result = await solveLegacy(solver, rigidRotatedPlate(n, [1, 2, 3], angle))
       const outcome = result.nonlinear!
       const reactions = result.cases['刚体']!.reactions ?? new Float64Array(0)
       let maxForce = 0
@@ -3233,7 +3238,7 @@ test(
       [800, -300, 0],
       [800, -300, -5000],
     ] as const) {
-      const model: AnalysisModel = {
+      const model: LegacyAnalysisModel = {
         dofs: 6,
         nodes: [
           { id: 1, coords: [0, 0, 0] },
@@ -3256,7 +3261,7 @@ test(
         analysisType: 'nonlinear-static',
         analysisOptions: { nonlinear: { loadSteps: 10, maxIter: 50, tolerance: 1e-14 } },
       }
-      const result = await solver.solve(model)
+      const result = await solveLegacy(solver, model)
       const reactions = result.cases['面荷载']!.reactions ?? new Float64Array(0)
       let sumX = 0
       let sumY = 0
@@ -3292,7 +3297,7 @@ test(
   { skip: SKIP },
   async () => {
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
-    const model: AnalysisModel = {
+    const model: LegacyAnalysisModel = {
       dofs: 6,
       nodes: [
         { id: 1, coords: [0, 0, 0] },
@@ -3318,7 +3323,7 @@ test(
       analysisType: 'nonlinear-static',
     }
     await assert.rejects(
-      () => solver.solve(model),
+      () => solveLegacy(solver, model),
       (error: unknown) => {
         const message = (error as Error).message
         assert.match(message, /共旋壳/, '文案必须点名共旋壳（不是笼统的"没有温度状态量"）')
@@ -3336,28 +3341,28 @@ test(
   async (t) => {
     const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
     // 同一组指定位移，分别用线性壳与共旋壳求解 → 同一位移构形下的内力。
-    const restraints: NonNullable<AnalysisModel['restraints']> = [
+    const restraints: NonNullable<LegacyAnalysisModel['restraints']> = [
       { node: 1, fixed: 0b111111 },
       { node: 2, fixed: 0b111111 },
       { node: 3, fixed: 0b111111, settlement: [0, 0, -1e-5, 0, 1e-5, 0] },
       { node: 4, fixed: 0b111111, settlement: [0, 0, -1e-5, 0, -1e-5, 0] },
     ]
-    const nodes: AnalysisModel['nodes'] = [
+    const nodes: LegacyAnalysisModel['nodes'] = [
       { id: 1, coords: [0, 0, 0] },
       { id: 2, coords: [1, 0, 0] },
       { id: 3, coords: [1, 1, 0] },
       { id: 4, coords: [0, 1, 0] },
     ]
     const props = { E: PLATE_E, nu: PLATE_NU, thickness: 0.02 }
-    const base: AnalysisModel = {
+    const base: LegacyAnalysisModel = {
       dofs: 6,
       nodes,
       elements: [{ id: 1, type: 'shell4', nodes: [1, 2, 3, 4], props }],
       restraints,
       loadCases: [{ name: '指定位移', forces: [] }],
     }
-    const linear = await solver.solve(base)
-    const nonlinear = await solver.solve({
+    const linear = await solveLegacy(solver, base)
+    const nonlinear = await solveLegacy(solver, {
       ...base,
       elements: [{ id: 1, type: 'shell4-corotational', nodes: [1, 2, 3, 4], props }],
       analysisType: 'nonlinear-static',
@@ -3394,10 +3399,10 @@ test(
     // 应力恢复：`stress.ts` 目前只对**局部 12 元组**的 frame3d 做恢复，
     // 两种壳都是全局分量 → 都 skipped（这是既有行为，不是本次引入）。
     // 这里验证两种壳的判据一致：不能只给共旋壳一个"假应力"。
-    const linearStress = elementStressExtremes(base, linear.cases['指定位移']!)
+    const linearStress = elementStressExtremes(toAnalysisModel(base), linear.cases['指定位移']!)
     assert.ok('skipped' in linearStress[0]! && linearStress[0].skipped !== undefined)
     const nonlinearStress = elementStressExtremes(
-      { ...base, elements: [{ ...base.elements[0]!, type: 'shell4-corotational' }] },
+      toAnalysisModel({ ...base, elements: [{ ...base.elements[0]!, type: 'shell4-corotational' }] }),
       nonlinear.cases['指定位移']!,
     )
     assert.ok('skipped' in nonlinearStress[0]! && nonlinearStress[0].skipped !== undefined)
@@ -3451,7 +3456,7 @@ function plateModel(options: {
   readonly analysisType: 'linear' | 'nonlinear-static' | 'arc-length'
   readonly nonlinearLoadSteps?: number
   readonly arcLengthMaxSteps?: number
-}): AnalysisModel {
+}): LegacyAnalysisModel {
   const { n, side, thickness, E, nu, pressure, analysisType } = options
   const nodes = []
   for (let j = 0; j <= n; j++) {
@@ -3544,7 +3549,7 @@ function plateNodalForceModel(options: {
   readonly pressure: number
   readonly analysisType: 'nonlinear-static'
   readonly nonlinearLoadSteps?: number
-}): AnalysisModel {
+}): LegacyAnalysisModel {
   const base = plateModel(options)
   const area = (options.side / options.n) ** 2
   const byNode = new Map<number, number>()
@@ -3576,7 +3581,7 @@ function nonlinearBeamModel(options: {
   readonly analysisType: 'nonlinear-static' | 'arc-length'
   readonly fixedBoth?: boolean
   readonly useElementLoads: boolean
-}): AnalysisModel {
+}): LegacyAnalysisModel {
   const { n, length, q, analysisType, fixedBoth = false, useElementLoads } = options
   const step = length / n
   const nodes = Array.from({ length: n + 1 }, (_, i) => ({
@@ -3684,8 +3689,8 @@ test(
       pressure: -10,
       analysisType: 'nonlinear-static' as const,
     }
-    const withElementLoads = await solver.solve(plateModel(common))
-    const withNodalForces = await solver.solve(plateNodalForceModel(common))
+    const withElementLoads = await solveLegacy(solver, plateModel(common))
+    const withNodalForces = await solveLegacy(solver, plateNodalForceModel(common))
     const center = plateNodeId(common.n / 2, common.n / 2, common.n)
     const wLoad = displacementOf(withElementLoads.cases['面荷载']!, center, 2)
     const wNodal = displacementOf(withNodalForces.cases['面荷载']!, center, 2)
@@ -3712,8 +3717,8 @@ test(
       q: -1000,
       analysisType: 'nonlinear-static' as const,
     }
-    const withUdl = await solver.solve(nonlinearBeamModel({ ...common, useElementLoads: true }))
-    const withNodal = await solver.solve(
+    const withUdl = await solveLegacy(solver, nonlinearBeamModel({ ...common, useElementLoads: true }))
+    const withNodal = await solveLegacy(solver, 
       nonlinearBeamModel({ ...common, useElementLoads: false }),
     )
     const tipNode = common.n + 1
@@ -3773,7 +3778,7 @@ test(
     const n = 8
     const length = 2
     const q = -1000
-    const result = await solver.solve(
+    const result = await solveLegacy(solver, 
       nonlinearBeamModel({ n, length, q, analysisType: 'nonlinear-static', fixedBoth: true, useElementLoads: true }),
     )
     const table = result.cases['均布荷载']!.globalEndForces
@@ -3827,7 +3832,7 @@ test(
     const length = 2
     // 悬臂端挠度 qL⁴/(8EI)，I = b·h³/12 = 1.3333e-4；取 q 使 δ/L = 1e-6。
     const q = -26.666666666666668
-    const nonlinear = await solver.solve(
+    const nonlinear = await solveLegacy(solver, 
       nonlinearBeamModel({ n, length, q, analysisType: 'nonlinear-static', useElementLoads: true }),
     )
     // 线性对照必须用**同一根 Euler–Bernoulli 梁**：bio 的线性 frame3d 默认是
@@ -3841,7 +3846,7 @@ test(
       useElementLoads: true,
     })
     void _nonlinearOptions
-    const linear = await solver.solve({
+    const linear = await solveLegacy(solver, {
       ...linearBase,
       elements: nonlinearBeamModel({
         n,
@@ -3890,8 +3895,8 @@ test(
       nu: NL_TEST_NU,
       pressure: -10,
     }
-    const linear = await solver.solve(plateModel({ ...common, analysisType: 'linear' }))
-    const arc = await solver.solve(
+    const linear = await solveLegacy(solver, plateModel({ ...common, analysisType: 'linear' }))
+    const arc = await solveLegacy(solver, 
       plateModel({ ...common, analysisType: 'arc-length', arcLengthMaxSteps: 8 }),
     )
     const linearDisplacements = linear.cases['面荷载']!.displacements
@@ -3913,7 +3918,7 @@ test(
 
     // 末态与"同 λ 的非线性 + 面荷载"一致：把压力按末态 λ 缩放后跑力控制。
     const finalLambda = requireAt(path, path.length - 1, '路径').loadFactor
-    const nonlinear = await solver.solve(
+    const nonlinear = await solveLegacy(solver, 
       plateModel({
         ...common,
         pressure: common.pressure * finalLambda,
@@ -3965,7 +3970,7 @@ test(
     }
     const center = plateNodeId(common.n / 2, common.n / 2, common.n)
     // 先线性标定：压力量级使中心挠度达到 5% 边长（位移与压力线性，直接按比例缩放）。
-    const calibration = await solver.solve(
+    const calibration = await solveLegacy(solver, 
       plateModel({ ...common, pressure: -1000, analysisType: 'linear' }),
     )
     const wPerUnitPressure = displacementOf(calibration.cases['面荷载']!, center, 2) / -1000
@@ -3976,7 +3981,7 @@ test(
     // 是接线是否真的把荷载送进非线性求解器的直接判据）。
     let previous = 0
     for (const fraction of [0.2, 0.4, 0.6, 0.8, 1.0]) {
-      const result = await solver.solve(
+      const result = await solveLegacy(solver, 
         plateModel({
           ...common,
           pressure: pressure * fraction,
@@ -4011,7 +4016,7 @@ test(
     const n = 4
     const length = 2
     const q = -1000
-    const result = await solver.solve(
+    const result = await solveLegacy(solver, 
       nonlinearBeamModel({ n, length, q, analysisType: 'arc-length', useElementLoads: true }),
     )
     const path = result.arcLength?.path ?? []
