@@ -117,7 +117,12 @@ function cantileverDocument(load: number): ProjectDocument {
     },
   ]
   const loadCases: readonly DocumentLoadCase[] = [
-    { id: 10, name: TIP_LOAD_CASE, patterns: [{ patternId: 10, factor: 1 }] },
+    {
+      name: TIP_LOAD_CASE,
+      type: 'linear-static',
+      loads: [{ pattern: TIP_LOAD_CASE, factor: 1 }],
+      spec: { type: 'linear-static' },
+    },
   ]
 
   return {
@@ -235,7 +240,18 @@ test(
 
       const nonlinearDocument: ProjectDocument = {
         ...document,
-        analysisConfig: { ...document.analysisConfig, type: 'nonlinear-static' },
+        // v4：非线性是工况属性（塑性铰端到端需要 nonlinear-static 工况）。
+        loadCases: document.loadCases.map((loadCase) => ({
+          ...loadCase,
+          type: 'nonlinear-static' as const,
+          spec: {
+            type: 'nonlinear-static' as const,
+            numSteps: 10,
+            tolerance: 1e-6,
+            maxIterations: 20,
+            loadApplication: 'full' as const,
+          },
+        })),
         members: document.members.map((member) =>
           member.id === 1
             ? {

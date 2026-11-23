@@ -154,15 +154,8 @@ function portalFrameDocument(): ProjectDocument {
     patterns,
     loadCases,
     loadCombinations: [
-      {
-        id: 9,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [
-          { caseId: 10, factor: 1.2 },
-          { caseId: 11, factor: 1.4 },
-        ],
-      },
+      // v4：组合按工况名索引；门式刚架的组合仍是线性叠加。
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
     ],
     analysisConfig: {
       

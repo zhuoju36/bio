@@ -177,15 +177,7 @@ function portalFrameDocument(): ProjectDocument {
     patterns: loadPatterns,
     loadCases,
     loadCombinations: [
-      {
-        id: 9,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [
-          { caseId: 10, factor: 1.2 },
-          { caseId: 11, factor: 1.4 },
-        ],
-      },
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
     ],
     analysisConfig: {
       
@@ -685,10 +677,22 @@ function plasticHingeColumnDocument(): ProjectDocument {
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fx: PLASTIC_STORY_P } }],
       },
     ],
-    loadCases: [{ id: 10, name: PLASTIC_STORY_CASE, patterns: [{ patternId: 10, factor: 1 }] }],
+    loadCases: [
+      {
+        name: PLASTIC_STORY_CASE,
+        type: 'nonlinear-static',
+        loads: [{ pattern: PLASTIC_STORY_CASE, factor: 1 }],
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 20,
+          loadApplication: 'full',
+        },
+      },
+    ],
     loadCombinations: [],
     analysisConfig: {
-      type: 'nonlinear-static',
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -884,18 +888,9 @@ function springCantileverDocument(springs: SixDof): ProjectDocument {
       { name: '风载', type: 'linear-static', loads: [{ pattern: '风载', factor: 1  }], spec: { type: 'linear-static' } },
     ],
     loadCombinations: [
-      {
-        id: 9,
-        name: '基本组合',
-        kind: 'fundamental',
-        factors: [
-          { caseId: 10, factor: 1.2 },
-          { caseId: 11, factor: 1.4 },
-        ],
-      },
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
     ],
     analysisConfig: {
-      type: 'linear',
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
@@ -1237,11 +1232,15 @@ function forceCantileverDocument(): ProjectDocument {
       },
     ],
     loadCases: [
-      { id: 10, name: FORCE_CANTILEVER_CASE, patterns: [{ patternId: 10, factor: 1 }] },
+      {
+        name: FORCE_CANTILEVER_CASE,
+        type: 'linear-static',
+        loads: [{ pattern: FORCE_CANTILEVER_CASE, factor: 1 }],
+        spec: { type: 'linear-static' },
+      },
     ],
     loadCombinations: [],
     analysisConfig: {
-      type: 'linear',
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,
