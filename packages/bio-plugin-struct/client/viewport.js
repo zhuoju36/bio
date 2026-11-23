@@ -1683,6 +1683,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 无结果也允许切视图（Ribbon 不禁用）：明确说"暂无结果"，不画空场景。
         const label = VIEW_LABEL[store.resultView] ?? store.resultView
         notes.results.push(`${label}：暂无结果（先求解后显示）`)
+      } else if (caseResult === null) {
+        // 有结果、但当前工况不在结果里（下拉选了一个未求解的工况，或求解后
+        // 结果被替换）。不报错、不画上一工况的图：明确说"暂无结果"。
+        const label = VIEW_LABEL[store.resultView] ?? store.resultView
+        const caseName = store.caseName === null ? '—' : store.caseName
+        notes.results.push(
+          `${label}：暂无结果（当前工况「${caseName}」不在求解结果里；` +
+            '换一个有结果的工况，或重新求解）',
+        )
       } else if (store.resultView === 'deformation') {
         if (caseResult !== null) rebuildDeformation(caseResult)
       } else if (L.isForceView(store.resultView)) {

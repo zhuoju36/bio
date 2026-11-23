@@ -384,6 +384,25 @@ export const SOLVED_EVENT = 'bio:struct-solved'
  */
 export const STAGE_INACTIVE_EVENT = 'bio:struct-stage-inactive-members'
 
+/**
+ * 工作台请求视口切换工况/组合（`detail = { caseName }`）。
+ *
+ * 为什么由工作台发、由视口 store 接收：工况选择器在**功能区**，它属于
+ * `bio-plugin-struct-workbench`；而位移/内力/应力的「当前工况」在视口 store。
+ * 两个客户端插件互不依赖（换 profile 可能只装一个），窗口事件是该仓库已有的
+ * 跨包通道。
+ */
+export const SET_CASE_EVENT = 'bio:struct-set-case'
+
+/**
+ * 视口确认工况已切换（`detail = { caseName }`）。
+ *
+ * 工作台据此同步下拉按钮的当前值。之所以不直接复用 set-case 的载荷：
+ * 视口可能拒绝/规整请求（例如名字不是字符串），**确认事件只由真正落地后
+ * 的那次 setCase 发出**，两个方向不会互相回声。
+ */
+export const CASE_CHANGED_EVENT = 'bio:struct-case-changed'
+
 /** 普通对象（数组/null 不算）。 */
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -441,6 +460,62 @@ export function applyStageInactiveMembers(detail) {
   const ids = raw.filter((id) => typeof id === 'number' && Number.isFinite(id))
   store.setInactiveMembers(ids)
   return ids.length
+}
+
+/**
+ * 广播「工况已切换」。
+ *
+ * `targetWindow` 可注入（测试用）；浏览器里缺省用 `globalThis.window`。
+ * 没有 window（Node 测试/服务端渲染）时**静默跳过**：状态已经写进 store，
+ * 只是没有别的插件可通知。广播失败也不抛——切换本身已经生效。
+ *
+ * @param {string} caseName
+ * @param {{dispatchEvent?: Function}|undefined} [targetWindow]
+ * @returns {boolean} 是否真的派发了
+ */
+export function broadcastCaseChanged(caseName, targetWindow = globalThis.window) {
+  if (
+    targetWindow === null ||
+    targetWindow === undefined ||
+    typeof targetWindow.dispatchEvent !== 'function'
+  ) {
+    return false
+  }
+  try {
+    const detail = { caseName }
+    const event =
+      typeof CustomEvent === 'function'
+        ? new CustomEvent(CASE_CHANGED_EVENT, { detail })
+        : new Event(CASE_CHANGED_EVENT)
+    if (typeof CustomEvent !== 'function') event.detail = detail
+    targetWindow.dispatchEvent(event)
+    return true
+  } catch (error) {
+    console.warn('[bio-demo] 广播工况切换失败', error)
+    return false
+  }
+}
+
+/**
+ * 应用工作台发来的「切换到某工况」请求。
+ *
+ * 名字必须是**非空字符串**：空串会让视口回到"没有当前工况"，`activeCase()`
+ * 永远 null，界面看着像"求解没结果"。畸形载荷不回退、不猜测，直接忽略。
+ *
+ * 即使 `store.solution` 为空也照常切换：切工况不是求解，没有结果时视口应当
+ * 显示「暂无结果」，而不是报错或忽略用户的选择。
+ *
+ * @param {{caseName?: unknown}|null|undefined} detail
+ * @param {{dispatchEvent?: Function}|undefined} [targetWindow]
+ * @returns {boolean} 是否真的切换了
+ */
+export function applySetCaseRequest(detail, targetWindow = globalThis.window) {
+  if (detail === null || typeof detail !== 'object') return false
+  const caseName = detail.caseName
+  if (typeof caseName !== 'string' || caseName.trim() === '') return false
+  store.setCase(caseName)
+  broadcastCaseChanged(caseName, targetWindow)
+  return true
 }
 
 /* ──────────────── 工作台整份替换文档 → 视口重拉 ──────────────── */
@@ -512,5 +587,14 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   // 施工阶段切换：工作台把"未激活构件 id"广播过来，视口画半透明幽灵。
   window.addEventListener(STAGE_INACTIVE_EVENT, (event) => {
     applyStageInactiveMembers(event?.detail)
+  })
+
+  // 功能区「工况/组合」下拉切换：落进 store 后广播确认，工作台据此同步按钮文字。
+  // 视口的所有结果图层（变形/内力/应力云图/荷载箭头）都在 store 订阅里按
+  // `caseName` 变化重建，见 `viewport.js` 的 `sync()`。
+  window.addEventListener(SET_CASE_EVENT, (event) => {
+    if (!applySetCaseRequest(event?.detail)) {
+      console.warn('[bio-demo] 忽略畸形的工况切换请求（缺非空 caseName）', event?.detail)
+    }
   })
 }

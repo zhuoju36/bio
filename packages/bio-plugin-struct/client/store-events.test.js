@@ -12,10 +12,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  CASE_CHANGED_EVENT,
+  SET_CASE_EVENT,
   SOLVED_EVENT,
   STAGE_INACTIVE_EVENT,
+  applySetCaseRequest,
   applySolutionPayload,
   applyStageInactiveMembers,
+  broadcastCaseChanged,
   store,
 } from './store.js'
 
@@ -106,4 +110,56 @@ test('applyStageInactiveMembers：只接收有限数字 id；畸形输入清空�
 test('事件名与工作台侧在同一套契约上（拼写错了幽灵/结果都不会生效）', () => {
   assert.equal(SOLVED_EVENT, 'bio:struct-solved')
   assert.equal(STAGE_INACTIVE_EVENT, 'bio:struct-stage-inactive-members')
+})
+
+test('applySetCaseRequest：切换当前工况，并广播 bio:struct-case-changed { caseName }', () => {
+  resetStore()
+  const dispatched = []
+  const fakeWindow = {
+    dispatchEvent(event) {
+      dispatched.push(event)
+      return true
+    },
+  }
+
+  assert.equal(applySetCaseRequest({ caseName: '风载' }, fakeWindow), true)
+  assert.equal(store.caseName, '风载')
+  assert.equal(dispatched.length, 1)
+  assert.equal(dispatched[0].type, CASE_CHANGED_EVENT)
+  assert.deepEqual(dispatched[0].detail, { caseName: '风载' })
+})
+
+test('applySetCaseRequest：没有结果时也照常切换（视口显示"暂无结果"，不报错）', () => {
+  resetStore()
+  assert.equal(store.solution, null)
+  const dispatched = []
+  const fakeWindow = { dispatchEvent: (event) => dispatched.push(event) }
+
+  assert.equal(applySetCaseRequest({ caseName: '基本组合' }, fakeWindow), true)
+  assert.equal(store.caseName, '基本组合')
+  assert.equal(store.solution, null, '切工况不是求解，不能伪造结果')
+})
+
+test('applySetCaseRequest：空/非字符串 caseName 一律忽略，不写坏当前工况', () => {
+  resetStore()
+  store.caseName = '恒载'
+  const dispatched = []
+  const fakeWindow = { dispatchEvent: (event) => dispatched.push(event) }
+
+  for (const bad of [null, undefined, '风载', [], {}, { caseName: '' }, { caseName: '   ' }, { caseName: 3 }]) {
+    assert.equal(applySetCaseRequest(bad, fakeWindow), false, `应拒绝 ${JSON.stringify(bad)}`)
+  }
+  assert.equal(store.caseName, '恒载')
+  assert.equal(dispatched.length, 0)
+})
+
+test('broadcastCaseChanged：没有 window 时静默跳过（状态已在 store 里）', () => {
+  assert.equal(broadcastCaseChanged('风载', undefined), false)
+  assert.equal(broadcastCaseChanged('风载', null), false)
+  assert.equal(broadcastCaseChanged('风载', {}), false)
+})
+
+test('事件名与工作台侧在同一套契约上（拼写错了工况切换不会生效）', () => {
+  assert.equal(SET_CASE_EVENT, 'bio:struct-set-case')
+  assert.equal(CASE_CHANGED_EVENT, 'bio:struct-case-changed')
 })
