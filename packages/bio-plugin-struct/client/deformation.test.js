@@ -12,6 +12,7 @@ import {
   createWarnOnce,
   displacedPoint,
   displacementMismatch,
+  hermiteTangents,
   rotationAt,
 } from './deformation.js'
 
@@ -110,4 +111,47 @@ test('rotationAt：dofs<6 全零；越界或非有限值也全零', () => {
   const broken = MATCHING_DISPLACEMENTS.slice()
   broken[3] = Number.NaN
   assert.deepEqual(rotationAt(TWO_NODES[0], broken, DOFS), [0, 0, 0])
+})
+
+test('hermiteTangents：转角按 θ×e1 映射（简支梁两端同号转角必须向下凹，不能上拱）', () => {
+  // 6 m 简支梁，两端位移为 0；左端 θy=+5.5556e-4、右端 θy=−5.5556e-4（对称）。
+  // 之前把转角分量直接当切线时，曲线整根向上拱；正确映射后必须全部 ≤ 0。
+  const from = [0, 0, 0]
+  const to = [6, 0, 0]
+  const theta = 5.5556e-4
+  const { m0, m1 } = hermiteTangents(from, to, [0, theta, 0], [0, -theta, 0], 150)
+  // 切线沿杆轴分量 = 段长；竖向 = scale × (−θy) × 段长
+  assert.ok(Math.abs(m0[0] - 6) < 1e-9, `m0.x 应≈6，实际 ${m0[0]}`)
+  assert.ok(m0[2] < 0, `m0.z 应为负（向下），实际 ${m0[2]}`)
+  assert.ok(m1[2] > 0, `m1.z 应为正（右端反向），实际 ${m1[2]}`)
+
+  const points = []
+  const count = 12
+  for (let index = 0; index <= count; index += 1) {
+    const t = index / count
+    const t2 = t * t
+    const t3 = t2 * t
+    points.push(
+      (2 * t3 - 3 * t2 + 1) * from[2] +
+        (t3 - 2 * t2 + t) * m0[2] +
+        (-2 * t3 + 3 * t2) * to[2] +
+        (t3 - t2) * m1[2],
+    )
+  }
+  assert.ok(
+    points.every((z) => z <= 1e-12),
+    `变形曲线不应向上拱，实际 z 采样：${points.map((z) => z.toFixed(4)).join(', ')}`,
+  )
+  const middle = points[Math.floor(points.length / 2)]
+  assert.ok(Math.abs(middle) > 1e-6, '跨中应明显下垂')
+})
+
+test('hermiteTangents：零转角退化为直线（切线 = 段长 × 杆轴）', () => {
+  const { m0, m1 } = hermiteTangents([0, 0, 0], [0, 5, 0], [0, 0, 0], [0, 0, 0], 150)
+  assert.ok(Math.abs(m0[1] - 5) < 1e-12 && Math.abs(m1[1] - 5) < 1e-12)
+  assert.ok(Math.abs(m0[0]) < 1e-12 && Math.abs(m0[2]) < 1e-12)
+})
+
+test('hermiteTangents：退化段（零长度）返回 undefined', () => {
+  assert.equal(hermiteTangents([0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], 150), undefined)
 })

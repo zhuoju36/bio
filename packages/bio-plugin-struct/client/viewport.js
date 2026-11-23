@@ -45,7 +45,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
-import { createWarnOnce, displacedPoint, displacementMismatch, rotationAt } from './deformation.js'
+import { createWarnOnce, displacedPoint, displacementMismatch, hermiteTangents, rotationAt } from './deformation.js'
 import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
 import * as G from './geometry.js'
 import * as L from './loads.js'
@@ -1512,8 +1512,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const p1 = displacedPoint(node1, caseResult.displacements, dofs, scale, warnOnce)
         if (p0 === undefined || p1 === undefined) continue
         const length = new THREE.Vector3(...node0.coords).distanceTo(new THREE.Vector3(...node1.coords))
-        const m0 = rotationAt(node0, caseResult.displacements, dofs).map((value) => value * length * scale)
-        const m1 = rotationAt(node1, caseResult.displacements, dofs).map((value) => value * length * scale)
+        // 切线必须按 `θ × e1` 映射，不能把转角分量直接当切线（符号会反，
+        // 两根结点的简支梁会被画成向上拱）。见 deformation.js 的 hermiteTangents。
+        const tangents = hermiteTangents(
+          p0,
+          p1,
+          rotationAt(node0, caseResult.displacements, dofs),
+          rotationAt(node1, caseResult.displacements, dofs),
+          scale,
+        )
+        const m0 = tangents?.m0 ?? [0, 0, 0]
+        const m1 = tangents?.m1 ?? [0, 0, 0]
         const curvePoints = G.hermiteCurvePoints(p0, p1, m0, m1, 24)
         if (wire) {
           polylines.push(curvePoints)

@@ -142,6 +142,49 @@ export function displacedPoint(node, displacements, dofs, factor, warn = () => {
  * @param {number} dofs
  * @returns {[number, number, number]}
  */
+/**
+ * 变形曲线的 Hermite 切线（**世界坐标，已乘段长与放大倍数**）。
+ *
+ * 几何事实：杆轴方向的位移梯度与转角的关系是 `du/ds = θ × e1`
+ * （`e1` = 单位杆轴）。对 Z 向上、杆轴 +X 的梁：
+ *
+ *   `θ = (0, +θy, 0)` → `θ × e1 = (0, 0, −θy)`，即 `duz/dx = −θy`。
+ *
+ * 之前直接把转角三分量当成切线（`m = θ·L·scale`），符号是错的：
+ * 两根结点的简支梁端点位移为 0、转角同号，Hermite 会画成**向上拱**——
+ * 用户一眼就能看出"变形朝上"，而这是显示 bug，不是求解错误。
+ *
+ * 正确写法：`m = L · (e1 + scale · (θ × e1))`。
+ * 第一项是**未变形杆轴**方向：端点已经含 `scale·u`，切线里保留 `e1`
+ * 才能让"零转角"退化为直线；第二项才是转角造成的斜率。
+ *
+ * @param {readonly [number,number,number]} from 起点（已含变形）
+ * @param {readonly [number,number,number]} to   终点（已含变形）
+ * @param {readonly [number,number,number]} rotationFrom 起点转角（rad）
+ * @param {readonly [number,number,number]} rotationTo   终点转角（rad）
+ * @param {number} scale 变形放大倍数
+ * @returns {{ m0: [number,number,number], m1: [number,number,number] } | undefined}
+ */
+export function hermiteTangents(from, to, rotationFrom, rotationTo, scale) {
+  const length = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])
+  if (!(length > 1e-12)) return undefined
+  const axis = [(to[0] - from[0]) / length, (to[1] - from[1]) / length, (to[2] - from[2]) / length]
+  const factor = Number.isFinite(scale) ? scale : 0
+  const tangentOf = (rotation) => {
+    const cross = [
+      rotation[1] * axis[2] - rotation[2] * axis[1],
+      rotation[2] * axis[0] - rotation[0] * axis[2],
+      rotation[0] * axis[1] - rotation[1] * axis[0],
+    ]
+    return [
+      length * (axis[0] + factor * cross[0]),
+      length * (axis[1] + factor * cross[1]),
+      length * (axis[2] + factor * cross[2]),
+    ]
+  }
+  return { m0: tangentOf(rotationFrom), m1: tangentOf(rotationTo) }
+}
+
 export function rotationAt(node, displacements, dofs) {
   const zero = [0, 0, 0]
   const nodeId = node?.id
