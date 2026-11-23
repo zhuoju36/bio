@@ -1,6 +1,22 @@
 /**
  * 底栏表格面板：构件表 / 结果表 / 校验问题 / 消息（四个标签，面板内自己的 tab strip）。
  *
+ * ## 10 万行只渲染几十行（B4）
+ *
+ * 行 DOM 由 `virtual-list.js` 管理：底栏四个标签都走虚拟列表，`<tbody>` 里只有
+ * `可见行 + 2×overscan` 个 `<tr>`，上下各一个占位 `<tr>` 撑出滚动条。
+ * 数据侧同样按需：`buildMemberTable(view, range)` 返回
+ * `{ rowCount, rowAt(index), cellAt(index) }`，只为可见行构造 cells；
+ * `rows` 保留为带数组语义的惰性视图，兼容老调用方（例如 `examples` 里的
+ * `rows.find(...)`）——但不要对它 `JSON.stringify`/展开，那会把 10 万行物化。
+ *
+ * 两个非显然的取舍：
+ *
+ * - 表头 sticky 与列宽仍是原生表格行为；列宽用 `<colgroup>` 固定，否则原生
+ *   自动布局会按"当前可见行"反复重算列宽，滚动时列宽来回跳。
+ * - 端力表每个工况只解析一次（`createForceResolver`），逐行查表。旧实现每行
+ *   重解析整张表，10 万单元 × 可见 50 行时比 DOM 还慢。
+ *
  * ## 为什么表格是只读的（v1）
  *
  * 编辑走编排层的 `edit()` 命令栈（ADR-0017 §七），不是表格里直接改值。表格的
@@ -40,6 +56,7 @@
  * "看不见 = 不存在"——那正是这次要修的错误认知。
  */
 
+import { createLazyArray } from './lazy-array.js'
 import { createPanel } from './panel.js'
 import {
   MEMBER_KIND_LABELS,
@@ -59,6 +76,7 @@ import {
   toDisplayMoment,
 } from './units.js'
 import { h } from './vdom.js'
+import { createVirtualList } from './virtual-list.js'
 
 // 表格与模型树用同一份截面/材料短标签（见 labels.js），这里再导出一次便于测试。
 export { sectionLabel, materialLabel }
@@ -73,8 +91,23 @@ export const TABLE_TABS = [
 
 const SEVERITY_LABELS = { error: '错误', warning: '警告' }
 
+/**
+ * 表格虚拟化参数。
+ *
+ * 行高与 `.bio-table th/td` 的 26px 对齐；overscan 上下各 6 行（≈150px），
+ * 快速滚动时不会先看到空白再补行。
+ */
+export const TABLE_ROW_HEIGHT = 26
+export const TABLE_OVERSCAN = 6
+
+/** 单元格滚出列宽时截断（固定列宽下防止文字互相压住；完整文本在 title 里）。 */
+const CELL_CLIP_STYLE = 'overflow:hidden;text-overflow:ellipsis'
+
+/** 兜底视口高度：Node 替身没有布局；真实面板由 flex 给出确定高度。 */
+const TABLE_FALLBACK_VIEWPORT = 320
+
 /** 表格容器：底栏高度固定，表格自己滚（表头 sticky 才有意义）。 */
-const ROOT_STYLE = 'display:flex;flex-direction:column;height:100%;min-height:0'
+const ROOT_STYLE = 'display:flex;flex-direction:column;height:100%;min-height:0;flex:1 1 auto'
 const TABS_STYLE =
   'display:flex;align-items:flex-end;gap:2px;padding:0 8px;border-bottom:1px solid #26313d;' +
   'background:#161d26;flex:0 0 30px'
@@ -310,66 +343,246 @@ export function stageFilterOf(view) {
 }
 
 /**
- * 纯函数：视图状态 → 构件表。
+ * 预解析端力表：每个工况只建一次 `Map<elementId, segment>`。
  *
- * @returns {{ columns: Array<{key:string,label:string,numeric?:boolean}>,
- *   rows: Array<{ id:number, kind:'member', selected:boolean, cells: Array<{text:string,numeric?:boolean,title?:string}> }>,
- *   note: string }}
+ * 旧的逐行汇总是"每一行重新读整张端力表 + 建一次 Map"：
+ * 10 万单元 × 可见 50 行 = 每帧几百万次 Map 写入，比 DOM 还慢。
+ * 这里把读表提到**构建表格模型时一次**，逐行只做 O(本构件单元数) 的查表。
  */
-export function buildMemberTable(view) {
+function createForceResolver(view) {
+  const run = view?.run
+  const stale = view?.stale === true
+  const useForces = run !== undefined && !stale
+  const memberToElements = view?.memberToElements
+
+  /** @type {Array<Map<number, { elementId: number, values: readonly number[], basis?: string, type?: string }>>} */
+  const caseSegments = []
+  let parseProblem = null
+  if (useForces) {
+    for (const caseResult of caseResultsOf(run)) {
+      const table = readEndForceTable(caseResult?.localEndForces)
+      if (table === undefined) continue
+      if ('problem' in table) {
+        parseProblem ??= table.problem
+        continue
+      }
+      const segments = new Map()
+      for (const segment of table.segments) segments.set(segment.elementId, segment)
+      caseSegments.push(segments)
+    }
+  }
+
+  const mappingProblem = () => {
+    if (!useForces) return undefined
+    if (memberToElements === undefined || memberToElements === null) {
+      return '数据源未提供构件→单元映射（memberToElements），无法把单元端力归到构件；内力列显示 —。'
+    }
+    if (!(memberToElements instanceof Map)) {
+      return '构件→单元映射（memberToElements）形状无法识别（需要 Map）；内力列显示 —。'
+    }
+    return undefined
+  }
+
+  /**
+   * 一根构件的内力包络（各工况、各单元、两端绝对值最大）。
+   * 与导出的 `summarizeMemberForcesAcrossCases` 同口径，只是复用预解析结果。
+   */
+  const resolve = (memberId) => {
+    if (!useForces) return undefined
+    const wanted = finiteNumber(memberId)
+    if (wanted === undefined) return undefined
+    const problem = mappingProblem()
+    if (problem !== undefined) return { problem }
+    const elements = memberToElements.get(wanted)
+    if (elements === undefined || !Array.isArray(elements) || elements.length === 0) {
+      return {
+        problem: '结果里没有该构件的单元端力（求解器未导出，或构件是板/墙）；内力列显示 —。',
+      }
+    }
+    if (caseSegments.length === 0) {
+      return {
+        problem:
+          parseProblem ?? '结果没有逐单元端力（localEndForces）；内力列显示 —。',
+      }
+    }
+    const envelope = {}
+    for (const component of FORCE_COMPONENTS) envelope[component.key] = 0
+    let found = 0
+    for (const segments of caseSegments) {
+      for (const elementId of elements) {
+        const segment = segments.get(elementId)
+        if (segment === undefined || segment.values.length !== 12) continue
+        if (segment.basis !== undefined && segment.basis !== 'local') continue
+        if (segment.type !== undefined && segment.type !== 'frame3d') continue
+        found += 1
+        for (const component of FORCE_COMPONENTS) {
+          for (const position of component.positions) {
+            const value = Math.abs(segment.values[position])
+            if (value > envelope[component.key]) envelope[component.key] = value
+          }
+        }
+      }
+    }
+    if (found === 0) {
+      return {
+        problem: '结果里没有该构件的杆单元端力（求解器未导出，或构件是板/墙）；内力列显示 —。',
+      }
+    }
+    return envelope
+  }
+
+  /** 表格上方"为什么内力是 —"的全局说明（不随可见行变化）。 */
+  const noteProblem = () => {
+    if (!useForces) {
+      return '内力列显示 —：尚未求解（或结果已过期）。点「求解」（F5）后出现。'
+    }
+    const problem = mappingProblem()
+    if (problem !== undefined) return problem
+    if (caseSegments.length === 0) {
+      return parseProblem ?? '结果没有逐单元端力（localEndForces）；内力列显示 —。'
+    }
+    return null
+  }
+
+  return { useForces, resolve, noteProblem, caseCount: caseSegments.length }
+}
+
+/**
+ * 校验问题按构件 id 预聚合：逐行扫描 10 万条问题会拖慢滚动。
+ * `undefined` = 数据源没提供清单（与"空清单"是两件事）。
+ */
+function createMemberIssueIndex(issues) {
+  if (issues === undefined) return undefined
+  const counts = new Map()
+  for (const issue of asArray(issues)) {
+    const code = typeof issue?.code === 'string' ? issue.code : ''
+    if (!code.startsWith('member-')) continue
+    const subject = finiteNumber(issue?.subject)
+    if (subject === undefined) continue
+    const entry = counts.get(subject) ?? { error: 0, warning: 0 }
+    if (issue?.severity === 'error') entry.error += 1
+    else if (issue?.severity === 'warning') entry.warning += 1
+    counts.set(subject, entry)
+  }
+  return counts
+}
+
+/**
+ * 按 index 取行的访问器：`rowCount` + `rowAt(index)` + `cellAt(index)`。
+ *
+ * `range` 只做**预取**：把即将可见的行先算好，滚动时直接命中；
+ * 传了也不改变"其余行按需计算"的性质。
+ */
+function createRowAccessor(rowCount, buildRow, range) {
+  const cache = new Map()
+  const rowAt = (index) => {
+    const at = Number(index)
+    if (!Number.isInteger(at) || at < 0 || at >= rowCount) return undefined
+    if (cache.has(at)) return cache.get(at)
+    return buildRow(at)
+  }
+  if (range !== null && typeof range === 'object') {
+    const rawStart = Number(range.start)
+    const rawEnd = Number(range.end)
+    const start = Number.isFinite(rawStart) ? Math.max(0, Math.trunc(rawStart)) : 0
+    const end = Number.isFinite(rawEnd) ? Math.min(rowCount, Math.trunc(rawEnd)) : 0
+    for (let index = start; index < end; index += 1) {
+      cache.set(index, buildRow(index))
+    }
+  }
+  return rowAt
+}
+
+/** 统一的表格模型形状：rowCount + rowAt + cellAt + 兼容旧调用方的惰性 rows。 */
+function tableModel(columns, rowCount, buildRow, range, extra) {
+  const rowAt = createRowAccessor(rowCount, buildRow, range)
+  return {
+    columns,
+    rowCount,
+    rowAt,
+    cellAt: (index) => rowAt(index)?.cells,
+    rows: createLazyArray(rowCount, rowAt),
+    ...extra,
+  }
+}
+
+/** 空表模型：不给 rows 物化任何东西，调用方读 `rowCount === 0`。 */
+function emptyTableModel(columns, empty, note = '') {
+  return {
+    columns,
+    rowCount: 0,
+    rowAt: () => undefined,
+    cellAt: () => undefined,
+    rows: createLazyArray(0, () => undefined),
+    note,
+    empty,
+  }
+}
+
+/**
+ * 纯函数：视图状态 → 构件表（按需构造行）。
+ *
+ * 这是 10 万构件能滚动的关键：**不为 10 万行预先生成 10 万个 cell 对象**。
+ * 只保留：
+ *
+ * - `rowCount`：过滤后的构件数（一次 O(n) 过滤，不复制无阶段时的成员数组）；
+ * - `rowAt(index)` / `cellAt(index)`：虚拟列表问哪一行才算哪一行；
+ * - `rows`：带数组语义的惰性视图，老调用方（`rows.find(...)`、`rows.map(...)`）
+ *   仍然可用，但只有真的遍历时才逐行构造。
+ *
+ * @param {object} view 工作台视图状态
+ * @param {{start:number,end:number}} [range] 可选：预取区间（虚拟列表上一次的可见窗口）
+ */
+export function buildMemberTable(view, range) {
   const document = view?.document
   const columns = [
-    { key: 'id', label: '编号' },
-    { key: 'kind', label: '类型' },
-    { key: 'section', label: '截面' },
-    { key: 'material', label: '材料' },
-    { key: 'beta', label: 'β', numeric: true },
-    { key: 'length', label: 'L / m', numeric: true },
+    { key: 'id', label: '编号', width: '6%' },
+    { key: 'kind', label: '类型', width: '6%' },
+    { key: 'section', label: '截面', width: '14%' },
+    { key: 'material', label: '材料', width: '9%' },
+    { key: 'beta', label: 'β', numeric: true, width: '5%' },
+    { key: 'length', label: 'L / m', numeric: true, width: '7%' },
     // 六类内力全给（见文件头）：单位写在表头，数字列右对齐。
     ...FORCE_COMPONENTS.map((component) => ({
       key: component.key,
       label: component.label,
       numeric: true,
+      width: '7%',
     })),
-    { key: 'status', label: '状态' },
+    { key: 'status', label: '状态', width: '11%' },
   ]
 
   if (document === null || document === undefined) {
-    return {
-      columns,
-      rows: [],
-      empty: {
-        title: '尚未打开项目文档',
-        hint: '打开一份结构文档后，构件表会列出编号、类型、截面、材料、长度、内力与状态。',
-      },
-    }
+    return emptyTableModel(columns, {
+      title: '尚未打开项目文档',
+      hint: '打开一份结构文档后，构件表会列出编号、类型、截面、材料、长度、内力与状态。',
+    })
   }
 
   const filter = stageFilterOf(view)
+  // 不分阶段时 filterMembersByStage 原样返回（不复制 10 万项数组）。
   const members = filterMembersByStage(asArray(document.members), filter.activeIds)
+  const rowCount = members.length
+
   const selection = view?.selection
   const selectedId =
     selection?.kind === 'member' && finiteNumber(selection.id) !== undefined
       ? selection.id
       : undefined
 
-  const run = view?.run
-  const stale = view?.stale === true
-  const useForces = run !== undefined && !stale
-  const caseResults = useForces ? caseResultsOf(run) : []
-  const memberToElements = view?.memberToElements
-  const issues = view?.documentIssues
+  const forces = createForceResolver(view)
+  const issueIndex = createMemberIssueIndex(view?.documentIssues)
+  const issuesProvided = view?.documentIssues !== undefined
 
-  let forceProblem = null
-  const rows = members.map((member) => {
+  const buildRow = (index) => {
+    const member = members[index]
     const id = finiteNumber(member?.id)
-    const forces =
-      id === undefined ? undefined : summarizeMemberForcesAcrossCases(caseResults, memberToElements, id)
-    if (forces !== undefined && 'problem' in forces && forceProblem === null) {
-      forceProblem = forces.problem
-    }
+    const force = forces.resolve(id)
 
-    const counts = memberIssueCounts(issues, id)
+    let counts
+    if (id !== undefined && issueIndex !== undefined) {
+      counts = issueIndex.get(id) ?? { error: 0, warning: 0 }
+    }
     let status = '—'
     let statusTitle = '数据源未提供校验问题（documentIssues），无法判断构件状态。'
     if (counts !== undefined) {
@@ -387,14 +600,14 @@ export function buildMemberTable(view) {
 
     const length = memberLength(member)
     // 空值不是"零"：单元格给 `—` 的同时在 `title` 里写清"为什么没有数"，
-    // 悬停即可看到原因（表格上方的 note 只写第一条原因，行级的差异靠 title）。
-    const forceEmptyReason = !useForces
+    // 悬停即可看到原因（表格上方的 note 只写全局原因，行级差异靠 title）。
+    const forceEmptyReason = !forces.useForces
       ? '尚未求解（或结果已过期）；点「求解」（F5）后出现内力。'
-      : forces !== undefined && 'problem' in forces
-        ? forces.problem
+      : force !== undefined && 'problem' in force
+        ? force.problem
         : '端力表里没有该构件的杆单元端力（求解器未导出，或构件是板/墙）。'
     const forceCell = (component) => {
-      const value = forces !== undefined && component.key in forces ? forces[component.key] : undefined
+      const value = force !== undefined && component.key in force ? force[component.key] : undefined
       if (value === undefined) {
         return { text: '—', numeric: true, title: forceEmptyReason }
       }
@@ -422,19 +635,18 @@ export function buildMemberTable(view) {
         { text: status, title: statusTitle },
       ],
     }
-  })
+  }
 
   const notes = []
   if (filter.problem !== null) notes.push(filter.problem)
-  if (members.length > 0) {
-    if (!useForces) {
-      notes.push('内力列显示 —：尚未求解（或结果已过期）。点「求解」（F5）后出现。')
-    } else if (forceProblem !== null) {
-      notes.push(forceProblem)
+  if (rowCount > 0) {
+    const forceNote = forces.noteProblem()
+    if (forceNote !== null) {
+      notes.push(forceNote)
     } else {
-      if (caseResults.length > 1) {
+      if (forces.caseCount > 1) {
         notes.push(
-          `内力为 ${caseResults.length} 个工况端力的绝对值包络（各单元两端取最大），不按组合系数叠加。`,
+          `内力为 ${forces.caseCount} 个工况端力的绝对值包络（各单元两端取最大），不按组合系数叠加。`,
         )
       }
       // 六列同时给出来之后，用户必须知道"哪一列才是这根构件的弯曲"。
@@ -443,25 +655,34 @@ export function buildMemberTable(view) {
         '内力按单元局部轴给出；竖弯梁的弯矩通常在 M_y，桁架式构件在 M_z' +
           '（局部轴随构件方向变，柱与梁的同一分量指向可能相反）。',
       )
-      const hasBeta = members.some((member) => {
+      // 只扫字段、不造行对象：10 万项也只是 10 万次数字判断。
+      let hasBeta = false
+      for (const member of members) {
         const beta = finiteNumber(member?.beta)
-        return beta !== undefined && beta !== 0
-      })
+        if (beta !== undefined && beta !== 0) {
+          hasBeta = true
+          break
+        }
+      }
       if (hasBeta) {
         notes.push('本模型有 β≠0 的构件：其 M_y / M_z 随截面转角 β 转，仍是同一局部轴口径。')
       }
     }
-    if (issues === undefined) {
+    if (!issuesProvided) {
       notes.push('状态列显示 —：数据源未提供校验问题（documentIssues），没有清单不等于"没有问题"。')
     }
   }
 
-  return {
-    columns,
-    rows,
+  return tableModel(columns, rowCount, buildRow, range, {
     note: notes.join(' '),
+    // 键盘导航的起点：选中构件在过滤后列表里的下标（只比对 id，不构造行对象）。
+    indexOfMember(memberId) {
+      const wanted = finiteNumber(memberId)
+      if (wanted === undefined) return -1
+      return members.findIndex((member) => finiteNumber(member?.id) === wanted)
+    },
     empty:
-      members.length === 0
+      rowCount === 0
         ? filter.activeIds !== null
           ? {
               title: '当前阶段没有活动构件',
@@ -472,7 +693,7 @@ export function buildMemberTable(view) {
               hint: '在画布中创建构件后，这里会出现每一根构件的参数与内力。',
             }
         : undefined,
-  }
+  })
 }
 
 /** 结果里的全部工况结果（按求解器给的顺序；畸形条目跳过）。 */
@@ -535,63 +756,53 @@ export function maxBendingMoment(localEndForces) {
 }
 
 /**
- * 纯函数：视图状态 → 结果表。
+ * 纯函数：视图状态 → 结果表（按需构造行）。
  *
  * 位置给出"求解结果里的结点序号"（`componentIndex / dofs + 1`）。这不是模型树
  * 的结点编号——两者都叫"结点"，但来源不同；表头注释会写明，避免用户拿两处编号
  * 互相引用。
  */
-export function buildResultTable(view) {
+export function buildResultTable(view, range) {
   const columns = [
-    { key: 'case', label: '工况' },
-    { key: 'maxDisplacement', label: '最大位移', numeric: true },
-    { key: 'displacementAt', label: '位置' },
-    { key: 'maxMoment', label: '最大弯矩', numeric: true },
-    { key: 'momentAt', label: '位置' },
-    { key: 'reaction', label: '支座反力', numeric: true },
+    { key: 'case', label: '工况', width: '14%' },
+    { key: 'maxDisplacement', label: '最大位移', numeric: true, width: '18%' },
+    { key: 'displacementAt', label: '位置', width: '16%' },
+    { key: 'maxMoment', label: '最大弯矩', numeric: true, width: '18%' },
+    { key: 'momentAt', label: '位置', width: '16%' },
+    { key: 'reaction', label: '支座反力', numeric: true, width: '18%' },
   ]
 
   const run = view?.run
   const stale = view?.stale === true
 
   if (stale) {
-    return {
-      columns,
-      rows: [],
-      note: '',
-      empty: {
-        title: '结果已过期',
-        hint: '当前文档已变更，旧结果与它绑定的输入哈希不再一致；界面不显示旧数值，请重新计算。',
-      },
-    }
+    return emptyTableModel(columns, {
+      title: '结果已过期',
+      hint: '当前文档已变更，旧结果与它绑定的输入哈希不再一致；界面不显示旧数值，请重新计算。',
+    })
   }
   if (run === undefined) {
-    return {
-      columns,
-      rows: [],
-      note: '',
-      empty: {
-        title: '尚未求解',
-        hint: '点「求解」（F5）后，这里按工况列出最大位移、位置、最大弯矩与支座反力。',
-      },
-    }
+    return emptyTableModel(columns, {
+      title: '尚未求解',
+      hint: '点「求解」（F5）后，这里按工况列出最大位移、位置、最大弯矩与支座反力。',
+    })
   }
 
   const cases = run?.result?.cases
   if (cases === null || cases === undefined || typeof cases !== 'object') {
-    return {
-      columns,
-      rows: [],
-      note: '',
-      empty: {
-        title: '结果数据不完整',
-        hint: '求解器没有返回 cases；没有可显示的数字，请重新运行分析。',
-      },
-    }
+    return emptyTableModel(columns, {
+      title: '结果数据不完整',
+      hint: '求解器没有返回 cases；没有可显示的数字，请重新运行分析。',
+    })
   }
 
   const dofs = run.dofs
-  const rows = Object.entries(cases).map(([name, caseResult]) => {
+  const entries = Object.entries(cases)
+
+  const buildRow = (index) => {
+    const entry = entries[index]
+    if (entry === undefined) return undefined
+    const [name, caseResult] = entry
     const displacement = splitMaxAbsComponent(caseResult?.displacements, dofs, '位移')
     const reaction = splitMaxAbsComponent(caseResult?.reactions, dofs, '反力')
     const moment = maxBendingMoment(caseResult?.localEndForces)
@@ -620,32 +831,41 @@ export function buildResultTable(view) {
         { text: reactionValue, numeric: true },
       ],
     }
-  })
+  }
 
+  const rowCount = entries.length
   const notes = []
-  if (rows.length === 0) {
+  if (rowCount === 0) {
     notes.push('求解器没有返回任何工况结果；不能据此认为"没有位移/反力"。')
   }
   if (typeof run.caseName === 'string') {
     notes.push(`本次只求解工况「${run.caseName}」；其余工况与组合未包含在这份结果里。`)
   }
-  if (rows.length > 0 && rows.every((row) => row.cells[3].text === '—')) {
-    notes.push('最大弯矩显示 —：结果没有逐单元端力（localEndForces），或端力表形状无法识别。')
+  if (rowCount > 0) {
+    let allMomentsMissing = true
+    for (let index = 0; index < rowCount; index += 1) {
+      const cells = buildRow(index)?.cells
+      if (cells !== undefined && cells[3].text !== '—') {
+        allMomentsMissing = false
+        break
+      }
+    }
+    if (allMomentsMissing) {
+      notes.push('最大弯矩显示 —：结果没有逐单元端力（localEndForces），或端力表形状无法识别。')
+    }
   }
   notes.push('位置按求解结果中的结点序号（不是模型树编号）；最大弯矩位置为单元号。')
 
-  return {
-    columns,
-    rows,
+  return tableModel(columns, rowCount, buildRow, range, {
     note: notes.join(' '),
     empty:
-      rows.length === 0
+      rowCount === 0
         ? {
             title: '求解器没有返回工况结果',
             hint: '不能据此认为"没有位移/反力"；请检查荷载工况后重新计算。',
           }
         : undefined,
-  }
+  })
 }
 
 /** issue 的 code 前缀 → 可选择的实体类型（前缀是实体归属的唯一线索）。 */
@@ -667,44 +887,42 @@ export function issueTarget(issue) {
   return undefined
 }
 
-/** 纯函数：视图状态 → 校验问题表。 */
-export function buildIssueTable(view) {
+/** 纯函数：视图状态 → 校验问题表（按需构造行）。 */
+export function buildIssueTable(view, range) {
   const columns = [
-    { key: 'severity', label: '级别' },
-    { key: 'code', label: '代码' },
-    { key: 'message', label: '说明' },
-    { key: 'subject', label: '对象' },
+    { key: 'severity', label: '级别', width: '8%' },
+    { key: 'code', label: '代码', width: '24%' },
+    { key: 'message', label: '说明', width: '48%' },
+    { key: 'subject', label: '对象', width: '20%' },
   ]
 
   const document = view?.document
   if (document === null || document === undefined) {
-    return {
-      columns,
-      rows: [],
-      note: '',
-      empty: {
-        title: '尚未打开项目文档',
-        hint: '打开文档后，这里列出 `/api/struct/state` 的 issues（code / severity / message）。',
-      },
-    }
+    return emptyTableModel(columns, {
+      title: '尚未打开项目文档',
+      hint: '打开文档后，这里列出 `/api/struct/state` 的 issues（code / severity / message）。',
+    })
   }
 
   const issues = view?.documentIssues
   if (issues === undefined) {
-    return {
-      columns,
-      rows: [],
-      note: '',
-      empty: {
-        title: '无法读取校验问题',
-        hint:
-          '当前数据源没有提供 `/api/struct/state` 的 issues 清单。没有清单不等于"没有问题"；' +
-          '若刚打开的是坏文档，请先看状态栏与求解禁令（analysisBlocked）。',
-      },
-    }
+    return emptyTableModel(columns, {
+      title: '无法读取校验问题',
+      hint:
+        '当前数据源没有提供 `/api/struct/state` 的 issues 清单。没有清单不等于"没有问题"；' +
+        '若刚打开的是坏文档，请先看状态栏与求解禁令（analysisBlocked）。',
+    })
   }
 
-  const rows = issues.map((issue, index) => {
+  const rowCount = issues.length
+  let errorCount = 0
+  for (const issue of issues) {
+    if (issue?.severity === 'error') errorCount += 1
+  }
+
+  const buildRow = (index) => {
+    const issue = issues[index]
+    if (issue === undefined) return undefined
     const severity = issue?.severity === 'error' ? 'error' : 'warning'
     const target = issueTarget(issue)
     let subjectText = '—'
@@ -730,27 +948,23 @@ export function buildIssueTable(view) {
         { text: subjectText },
       ],
     }
-  })
+  }
 
-  const errorCount = rows.filter((row) => row.severity === 'error').length
-  const warningCount = rows.length - errorCount
-
-  return {
-    columns,
-    rows,
+  const warningCount = rowCount - errorCount
+  return tableModel(columns, rowCount, buildRow, range, {
     note:
-      rows.length === 0
+      rowCount === 0
         ? ''
         : `共 ${errorCount} 条错误、${warningCount} 条警告` +
           '（点击带可关联对象的行会选中它；error 红色、warning 黄色）。',
     empty:
-      rows.length === 0
+      rowCount === 0
         ? {
             title: '没有校验问题',
             hint: '当前文档的校验清单为空。注意：这不代表"可以分析"——可算性看打开时的判定，不看这份清单。',
           }
         : undefined,
-  }
+  })
 }
 
 /** 事件 → 一句可读的说明。 */
@@ -772,34 +986,40 @@ export function formatClock(at) {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
-/** 纯函数：视图状态 → 消息表（最近 50 条，新的在前）。 */
-export function buildMessageTable(view) {
+/** 纯函数：视图状态 → 消息表（最近 50 条，新的在前；按需构造行）。 */
+export function buildMessageTable(view, range) {
   const columns = [
-    { key: 'time', label: '时间' },
-    { key: 'event', label: '事件' },
-    { key: 'description', label: '说明' },
+    { key: 'time', label: '时间', width: '12%' },
+    { key: 'event', label: '事件', width: '30%' },
+    { key: 'description', label: '说明', width: '58%' },
   ]
   const events = asArray(view?.events)
   // 新的在前：id 从 1 开始按显示顺序编号（1 = 最新一条），只用于定位。
-  const rows = [...events].reverse().map((event, index) => ({
-    id: `${index + 1}`,
-    kind: 'message',
-    selected: false,
-    cells: [
-      { text: formatClock(event?.at), numeric: true },
-      { text: typeof event?.event === 'string' ? event.event : '（未知事件）' },
-      { text: describeEvent(event) },
-    ],
-  }))
-  return {
-    columns,
-    rows,
+  const ordered = [...events].reverse()
+  const rowCount = ordered.length
+
+  const buildRow = (index) => {
+    const event = ordered[index]
+    if (event === undefined) return undefined
+    return {
+      id: `${index + 1}`,
+      kind: 'message',
+      selected: false,
+      cells: [
+        { text: formatClock(event?.at), numeric: true },
+        { text: typeof event?.event === 'string' ? event.event : '（未知事件）' },
+        { text: describeEvent(event) },
+      ],
+    }
+  }
+
+  return tableModel(columns, rowCount, buildRow, range, {
     note:
-      rows.length === 0
+      rowCount === 0
         ? ''
-        : `最近 ${rows.length} 条（最多保留 50 条）。事件来自 /api/struct/events（SSE），只记录 struct/* 两条。`,
+        : `最近 ${rowCount} 条（最多保留 50 条）。事件来自 /api/struct/events（SSE），只记录 struct/* 两条。`,
     empty:
-      rows.length === 0
+      rowCount === 0
         ? {
             title: '还没有收到结构事件',
             hint:
@@ -807,20 +1027,22 @@ export function buildMessageTable(view) {
               '若事件流不可用，请检查宿主的事件桥接。',
           }
         : undefined,
-  }
+  })
 }
 
-/** 按标签构建当前表；未知标签回退到构件表。 */
-export function buildTables(view, activeTab) {
-  const table =
-    activeTab === 'results'
-      ? buildResultTable(view)
-      : activeTab === 'issues'
-        ? buildIssueTable(view)
-        : activeTab === 'messages'
-          ? buildMessageTable(view)
-          : buildMemberTable(view)
-  return table
+/**
+ * 按标签构建当前表；未知标签回退到构件表。
+ *
+ * `range` 是上一帧虚拟列表的可见窗口，用于预取（不改变按需构造的性质）。
+ */
+export function buildTables(view, activeTab, range) {
+  return activeTab === 'results'
+    ? buildResultTable(view, range)
+    : activeTab === 'issues'
+      ? buildIssueTable(view, range)
+      : activeTab === 'messages'
+        ? buildMessageTable(view, range)
+        : buildMemberTable(view, range)
 }
 
 /** 标签条上的计数（只有校验问题/消息有诊断价值，构件/结果不重复数字）。 */
@@ -875,15 +1097,39 @@ function renderEmpty(empty) {
   )
 }
 
-function renderTable(table, view) {
-  const onRowClick = (row) => {
-    if (row.kind === 'member') view?.onSelect?.({ kind: 'member', id: row.id })
-    else if (row.kind === 'issue' && row.selection !== undefined) view?.onSelect?.(row.selection)
+/** 在元素子树里按标签名找第一个后代（DOM 替身没有 querySelector）。 */
+function findFirstByTag(element, tagName) {
+  if (element === null || element === undefined || element.nodeType !== 1) return undefined
+  const wanted = String(tagName).toUpperCase()
+  for (const child of element.childNodes ?? []) {
+    if (child.nodeType !== 1) continue
+    if (child.tagName === wanted) return child
+    const found = findFirstByTag(child, wanted)
+    if (found !== undefined) return found
   }
+  return undefined
+}
 
+/**
+ * 表头 + 空 tbody 的骨架。
+ *
+ * 行不在这里生成：`<tbody>` 交给虚拟列表填充，10 万行也只建
+ * `可见行 + 2×overscan` 个 `<tr>`。列宽用 `<colgroup>` 固定——
+ * 若让原生表格按"当前可见行的内容"自动布局，滚动时列宽会来回跳。
+ */
+function renderTableShell(table) {
+  const columnCount = Math.max(1, table.columns.length)
+  const defaultWidth = `${(100 / columnCount).toFixed(4)}%`
   return h(
     'table',
-    { class: 'bio-table' },
+    { class: 'bio-table', style: 'table-layout:fixed' },
+    h(
+      'colgroup',
+      null,
+      ...table.columns.map((column) =>
+        h('col', { style: `width:${typeof column.width === 'string' ? column.width : defaultWidth}` }),
+      ),
+    ),
     h(
       'thead',
       null,
@@ -901,51 +1147,107 @@ function renderTable(table, view) {
         ),
       ),
     ),
-    h(
-      'tbody',
-      null,
-      ...table.rows.map((row) =>
-        h(
-          'tr',
-          {
-            class: row.selected ? 'is-selected' : '',
-            style:
-              row.kind === 'issue'
-                ? row.severity === 'error'
-                  ? 'background:#2a1515'
-                  : 'background:#241f12'
-                : undefined,
-            dataset: { rowKind: row.kind, rowId: String(row.id) },
-            onClick: () => onRowClick(row),
-          },
-          ...row.cells.map((cell, cellIndex) => {
-            const severityColor =
-              row.kind === 'issue' && cellIndex === 0
-                ? row.severity === 'error'
-                  ? 'color:#ff6b6b'
-                  : 'color:#ffb454'
-                : ''
-            return h(
-              'td',
-              {
-                class: cell.numeric === true ? 'bio-num' : '',
-                style: (cell.numeric === true ? 'text-align:right;' : '') + severityColor,
-                title: cell.title,
-              },
-              cell.text,
-            )
-          }),
-        ),
-      ),
-    ),
+    h('tbody', { class: 'bio-table-body', dataset: { role: 'table-body' } }),
   )
+}
+
+/** 行工厂：首次建 `<tr>`，之后收到 reuse 就改单元格内容并返回同一个节点。 */
+function createRowFactory(ownerDocument, table, view) {
+  const columnCount = table.columns.length
+
+  const ensureCells = (row) => {
+    let cells = row.children
+    while (cells.length < columnCount) {
+      row.append(ownerDocument.createElement('td'))
+      cells = row.children
+    }
+    return cells
+  }
+
+  return (index, reuse) => {
+    const model = table.rowAt(index)
+    let row = reuse
+    if (row === undefined) {
+      row = ownerDocument.createElement('tr')
+      // 事件只绑一次：回调按 data-index 现查当前行，复用节点时不会拿到旧行的闭包。
+      row.addEventListener('click', () => {
+        const at = Number(row.dataset.index)
+        const target = table.rowAt(at)
+        if (target === undefined) return
+        if (target.kind === 'member') view?.onSelect?.({ kind: 'member', id: target.id })
+        else if (target.kind === 'issue' && target.selection !== undefined) {
+          view?.onSelect?.(target.selection)
+        }
+      })
+    }
+    const cells = ensureCells(row)
+    row.className = model !== undefined && model.selected === true ? 'is-selected' : ''
+    row.dataset.rowKind = model?.kind ?? 'unknown'
+    row.dataset.rowId = String(model?.id ?? '')
+    if (model?.kind === 'issue') {
+      row.style.background = model.severity === 'error' ? '#2a1515' : '#241f12'
+    } else {
+      row.style.background = ''
+    }
+    for (let cellIndex = 0; cellIndex < columnCount; cellIndex += 1) {
+      const cell = model?.cells[cellIndex] ?? { text: '' }
+      const td = cells[cellIndex]
+      const severityColor =
+        model?.kind === 'issue' && cellIndex === 0
+          ? model.severity === 'error'
+            ? '#ff6b6b'
+            : '#ffb454'
+          : ''
+      td.textContent = cell.text
+      td.className = cell.numeric === true ? 'bio-num' : ''
+      td.title = cell.title ?? ''
+      td.style.overflow = 'hidden'
+      td.style.textOverflow = 'ellipsis'
+      td.style.textAlign = cell.numeric === true ? 'right' : ''
+      td.style.color = severityColor
+    }
+    return row
+  }
+}
+
+/** 原生 `<tr>` 占位行：高度 = 未渲染行数 × 行高，撑出滚动条。 */
+function createSpacerFactory(ownerDocument, columnCount) {
+  return () => {
+    const row = ownerDocument.createElement('tr')
+    row.className = 'bio-table-spacer'
+    const cell = ownerDocument.createElement('td')
+    cell.setAttribute('colspan', String(columnCount))
+    cell.style.cssText = 'padding:0;border:0;height:0'
+    row.append(cell)
+    return {
+      element: row,
+      setHeight(height) {
+        const text = `${Math.max(0, height)}px`
+        row.style.height = text
+        cell.style.height = text
+      },
+    }
+  }
+}
+
+/**
+ * 键盘 ↑/↓ 的起点：优先取当前选中的构件在过滤后列表里的下标。
+ * 没有选中/找不到时返回 -1（下一次 ↓ 从第 0 行开始）。
+ */
+function cursorOf(table, tab, view) {
+  if (tab !== 'members') return -1
+  const selection = view?.selection
+  if (selection?.kind !== 'member') return -1
+  if (typeof table.indexOfMember !== 'function') return -1
+  return table.indexOfMember(selection.id)
 }
 
 /** 纯函数：视图状态 → 底栏表格面板 vnode。 */
 export function renderTables(view) {
   const requested = view?.ui?.activeTab
   const activeTab = TABLE_TABS.some((tab) => tab.id === requested) ? requested : 'members'
-  const table = buildTables(view, activeTab)
+  const range = view?.ui?.lastRange?.(activeTab)
+  const table = buildTables(view, activeTab, range)
 
   return h(
     'section',
@@ -954,15 +1256,48 @@ export function renderTables(view) {
     table.note === undefined || table.note === '' ? null : h('p', { style: NOTE_STYLE }, table.note),
     h(
       'div',
-      { class: 'bio-table-content', style: CONTENT_STYLE },
-      table.empty !== undefined ? renderEmpty(table.empty) : renderTable(table, view),
+      {
+        class: 'bio-table-content',
+        style: CONTENT_STYLE,
+        ref: (element) => view?.ui?.mountTable?.(element, table, activeTab, view),
+      },
+      table.empty !== undefined ? renderEmpty(table.empty) : renderTableShell(table),
     ),
   )
 }
 
-/** 面板自己的标签状态：切标签只重画这一个面板，不广播给别的面板。 */
+/**
+ * 面板自己的界面状态：标签、每个标签的滚动位置、上一帧可见区间、键盘游标。
+ *
+ * 这些都不进 store：切标签/滚动只重画这一个面板，不影响别的面板，也不持久化。
+ */
 function createTablesUi(repaint) {
   let activeTab = 'members'
+  let currentList = null
+  let currentCleanup = null
+  const scrollTops = new Map()
+  const ranges = new Map()
+  const cursors = new Map()
+
+  const destroyCurrent = () => {
+    if (currentCleanup !== null) {
+      try {
+        currentCleanup()
+      } catch (error) {
+        console.error('[bio-workbench-client] 表格键盘监听解绑失败', error)
+      }
+      currentCleanup = null
+    }
+    if (currentList !== null) {
+      try {
+        currentList.destroy()
+      } catch (error) {
+        console.error('[bio-workbench-client] 表格虚拟列表销毁失败', error)
+      }
+      currentList = null
+    }
+  }
+
   return {
     get activeTab() {
       return activeTab
@@ -972,6 +1307,73 @@ function createTablesUi(repaint) {
       if (next === activeTab) return
       activeTab = next
       repaint()
+    },
+    /** 上一帧的可见区间：下一次构建时用来预取行（不是必须，但省一次按需计算）。 */
+    lastRange(tab) {
+      return ranges.get(tab)
+    },
+    /** 诊断/测试用：当前虚拟列表（切标签或重绘后会被替换）。 */
+    get list() {
+      return currentList
+    },
+    mountTable(host, table, tab, view) {
+      destroyCurrent()
+      if (table.empty !== undefined) return
+      if (host === null || host === undefined) return
+      const ownerDocument = host.ownerDocument
+        ?? (typeof globalThis.document === 'object' ? globalThis.document : undefined)
+      if (ownerDocument === undefined) return
+      const tbody = findFirstByTag(host, 'tbody')
+      if (tbody === undefined) return
+
+      const list = createVirtualList({
+        scrollHost: host,
+        rowHeight: TABLE_ROW_HEIGHT,
+        overscan: TABLE_OVERSCAN,
+        layout: 'rows',
+        rowParent: tbody,
+        createSpacer: createSpacerFactory(ownerDocument, table.columns.length),
+        renderRow: createRowFactory(ownerDocument, table, view),
+        fallbackViewportHeight: TABLE_FALLBACK_VIEWPORT,
+        onScroll(scrollTop) {
+          scrollTops.set(tab, scrollTop)
+          ranges.set(tab, list.visibleRange)
+        },
+        onRange(range) {
+          ranges.set(tab, range)
+        },
+      })
+      currentList = list
+      list.setCount(table.rowCount)
+
+      // 换标签/重绘后回到原来的滚动位置（按行对齐，避免半行）。
+      const saved = scrollTops.get(tab) ?? 0
+      if (saved > 0) list.scrollToIndex(Math.floor(saved / TABLE_ROW_HEIGHT))
+
+      // ↑/↓ 移动选中行并 scrollToIndex。先滚动再选中：选中会同步触发重绘，
+      // 重绘后新列表按刚保存的 scrollTop 恢复，用户不会跳回顶部。
+      host.tabIndex = 0
+      const onKeyDown = (event) => {
+        const key = event?.key
+        if (key !== 'ArrowDown' && key !== 'ArrowUp') return
+        if (table.rowCount === 0) return
+        event.preventDefault?.()
+        const base = cursors.has(tab) ? cursors.get(tab) : cursorOf(table, tab, view)
+        const next = Math.max(0, Math.min(table.rowCount - 1, base + (key === 'ArrowDown' ? 1 : -1)))
+        cursors.set(tab, next)
+        const row = table.rowAt(next)
+        if (row === undefined) return
+        list.scrollToIndex(next)
+        if (row.kind === 'member') view?.onSelect?.({ kind: 'member', id: row.id })
+        else if (row.kind === 'issue' && row.selection !== undefined) view?.onSelect?.(row.selection)
+      }
+      host.addEventListener('keydown', onKeyDown)
+      currentCleanup = () => {
+        host.removeEventListener('keydown', onKeyDown)
+      }
+    },
+    dispose() {
+      destroyCurrent()
     },
   }
 }
@@ -986,6 +1388,11 @@ export function createTablesPanel(store) {
     order: 10,
     icon: '▦',
     padClass: 'bio-panel-plain',
+    // 底栏高度固定（148px）。要让它内部的 .bio-table-content 真正滚动，
+    // 必须把 pad/body 接成一条确定高度的 flex 链；否则内容区高度是 auto，
+    // 虚拟列表的占位高度会把整块撑到 count×rowHeight。
+    padStyle: 'height:100%;min-height:0;display:flex;flex-direction:column;box-sizing:border-box',
+    bodyStyle: 'display:flex;flex-direction:column;flex:1 1 auto;min-height:0',
     store,
     render: renderTables,
     createUi: createTablesUi,

@@ -2,14 +2,16 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  TREE_LIST_LIMIT,
   buildModelTree,
   createModelTreePanel,
+  flattenModelTree,
   isCollapsedByDefault,
   renderModelTree,
 } from '../model-tree.js'
 import { createWorkbenchStore } from '../store.js'
 import { collectElements, createStubDocument, vnodeText } from './dom-stub.js'
-import { sampleDocument, sampleDocumentWithStages, sampleStages } from './fixtures.js'
+import { sampleDocument, sampleDocumentWithStages, sampleLargeDocument, sampleStages } from './fixtures.js'
 
 /** 取某个分组。 */
 function groupOf(model, key) {
@@ -229,9 +231,15 @@ test('模型树：畸形实体不抛异常（缺 points、NaN id、unknown kind�
     analysisConfig: null,
   }
   assert.doesNotThrow(() => buildModelTree({ document }))
-  const text = vnodeText(renderModelTree({ document }))
+
+  // 行 DOM 由虚拟列表创建（不在 vnode 里），所以这里挂载后看真实文本。
+  const store = createWorkbenchStore()
+  store.setDocument(document)
+  const { container, unmount } = mountTree(store)
+  const text = container.textContent
   assert.match(text, /外星构件/)
   assert.doesNotMatch(text, /NaN|undefined/)
+  unmount()
 })
 
 test('面板：点击构件行 → store.select(member)；点结点 → store.select(node)', () => {
@@ -341,3 +349,118 @@ function emptyDoc() {
     loadCombinations: [],
   }
 }
+
+/* ─────────── B4：拍平 + 虚拟化 + 懒加载 500 ─────────── */
+
+test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组头）', () => {
+  const model = buildModelTree({ document: sampleDocument() })
+  const rows = flattenModelTree(model, { isCollapsed: () => true })
+  assert.equal(rows.length, model.groups.length)
+  assert.ok(rows.every((row) => row.kind === 'group-header'))
+  assert.deepEqual(
+    rows.map((row) => row.groupKey),
+    ['nodes', 'members', 'slabs', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+  )
+})
+
+test('模型树拍平：构件组默认只拍 500 条 + 一行"显示更多"', () => {
+  const model = buildModelTree({ document: sampleLargeDocument(100000) })
+  const members = groupOf(model, 'members')
+  assert.equal(members.count, 100000)
+  assert.equal(members.items.length, 100000, 'length 仍是真实数量')
+  assert.deepEqual(Object.keys(members.items), [], '条目在真正读取前不物化')
+
+  const rows = flattenModelTree(model, {})
+  const itemRows = rows.filter((row) => row.kind === 'item' && row.groupKey === 'members')
+  assert.equal(itemRows.length, TREE_LIST_LIMIT)
+  const more = rows.find((row) => row.kind === 'more')
+  assert.ok(more, '超过 500 条时必须有"显示更多"行')
+  assert.equal(more.groupKey, 'members')
+  assert.equal(more.shown, 500)
+  assert.equal(more.remaining, 99500)
+  // 组头仍是真实计数，不被 500 截断。
+  const memberHeader = rows.find((row) => row.kind === 'group-header' && row.groupKey === 'members')
+  assert.equal(memberHeader.badge, '100000')
+
+  // 上限提高后拍出更多；它是纯函数，不依赖面板状态。
+  const expanded = flattenModelTree(model, { limitFor: () => 1000 })
+  assert.equal(
+    expanded.filter((row) => row.kind === 'item' && row.groupKey === 'members').length,
+    1000,
+  )
+})
+
+test('模型树（10 万构件）：DOM 行数只受视口约束，不随构件数增长', () => {
+  const document = createStubDocument({ clientHeight: 480 })
+  const store = createWorkbenchStore()
+  store.setDocument(sampleLargeDocument(100000))
+  const container = document.createElement('div')
+  const unmount = createModelTreePanel(store).mount(container, { workspaceId: null, flash() {} })
+
+  const rows = () => collectElements(container, (element) => element.dataset.index !== undefined)
+  // 480 / 24 = 20 行可见；顶部没有上方缓冲 → 20 + 6 = 26 行。
+  assert.equal(rows().length, 20 + 6)
+  assert.ok(rows().length < 100, `10 万构件时树行数应为 ~O(视口)，实际 ${rows().length}`)
+  assert.match(container.textContent, /构件/)
+  assert.match(container.textContent, /100000/)
+
+  // 滚到第 300 行：窗口平移，行数仍是 20 + 上下各 6。
+  const scrollHost = collectElements(
+    container,
+    (element) => element.dataset.treeScroll === '1',
+  )[0]
+  assert.ok(scrollHost, '树滚动容器应存在')
+  scrollHost.scrollTop = 300 * 24
+  scrollHost.dispatch('scroll')
+  assert.equal(rows().length, 20 + 6 * 2)
+  assert.equal(rows()[0].dataset.index, String(300 - 6))
+
+  // 滚到构件组末尾：500 条之后是「显示更多」，再往后是其余组头——
+  // 组头行确实在扁平数组里，而不是被懒加载截掉。
+  scrollHost.scrollTop = 500 * 24
+  scrollHost.dispatch('scroll')
+  const text = container.textContent
+  assert.match(text, /显示更多（还有 99 500 个）…/)
+  for (const label of ['板 / 墙', '支座', '约束', '预应力 / 索', '荷载', '施工阶段']) {
+    assert.match(text, new RegExp(label), `滚到构件组末尾后应看到组头「${label}」`)
+  }
+
+  unmount()
+})
+
+test('面板：点「显示更多」每次追加 500（501 条构件点一次就全显示）', () => {
+  const document = createStubDocument({ clientHeight: 20000 })
+  const store = createWorkbenchStore()
+  store.setDocument(sampleLargeDocument(501))
+  const container = document.createElement('div')
+  const unmount = createModelTreePanel(store).mount(container, { workspaceId: null, flash() {} })
+
+  const more = () =>
+    collectElements(container, (element) => element.dataset.action === 'show-more')[0]
+  assert.ok(more(), '501 条构件应出现"显示更多"')
+  assert.match(more().textContent, /还有 1 个/)
+  more().dispatch('click')
+
+  assert.equal(more(), undefined, '501 < 1000，点一次后不再有"显示更多"')
+  assert.match(container.textContent, /M501/)
+  unmount()
+})
+
+test('面板：折叠/展开分组不丢选择', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const { container, unmount } = mountTree(store)
+
+  store.select({ kind: 'member', id: 3 })
+  click(findElement(container, 'groupHeader', 'members'))
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 3 }, '折叠不改选择')
+
+  click(findElement(container, 'groupHeader', 'members'))
+  const selected = collectElements(
+    container,
+    (element) => element.dataset.itemKind === 'member' && element.dataset.itemId === '3',
+  )[0]
+  assert.ok(selected, '展开后构件 #3 应重新出现')
+  assert.match(selected.className, /is-selected/)
+  unmount()
+})

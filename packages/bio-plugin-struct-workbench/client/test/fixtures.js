@@ -427,3 +427,26 @@ export function sampleEvents() {
     { event: 'struct/result-changed', at: Date.UTC(2026, 10, 20, 4, 1, 30) },
   ]
 }
+
+/**
+ * 造一份"10 万构件"量级的文档（只造 id/kind/name，points 为空）。
+ *
+ * 为什么 points 为空：树测试要走 `deriveNodes`，每根构件两个控制点会在
+ * 10 万构件上派生 20 万个结点——那是**数据侧**成本，会掩盖本任务要测的
+ * DOM 侧成本。构件表/树的虚拟化只关心 `members.length` 与行内容。
+ */
+export function sampleLargeDocument(count = 100000, overrides = {}) {
+  const members = new Array(count)
+  for (let index = 0; index < count; index += 1) {
+    const id = index + 1
+    members[index] = {
+      id,
+      kind: index % 2 === 0 ? 'column' : 'beam',
+      name: `M${id}`,
+      sectionId: 10,
+      materialId: 20,
+      points: [],
+    }
+  }
+  return sampleDocument({ members, ...overrides })
+}

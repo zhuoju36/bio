@@ -39,8 +39,13 @@ export function nothing() {
 /**
  * 把 vnode 挂成真实 DOM。
  *
- * 属性白名单刻意很短：面板只需要 class / style / title / dataset / click。
+ * 属性白名单刻意很短：面板只需要 class / style / title / dataset / click / ref。
  * 不实现 `innerHTML`——渲染出来的任何字符串都是用户数据，不能被当 HTML 解释。
+ *
+ * `props.ref(element)` 在**该元素的子节点都挂完之后**调用：虚拟列表要在自己的
+ * 滚动容器里继续挂行，必须先拿到已经建好的容器（表格还需要容器里的 `<tbody>`）。
+ * ref 可能在元素还没挂到 `document` 上时触发（根节点），所以回调里**不要**
+ * 依赖祖先节点；需要找后代时用 `element.children`。
  */
 export function renderDom(node, document) {
   if (node === null || node === undefined || node === false) {
@@ -72,5 +77,6 @@ export function renderDom(node, document) {
     if (child === null || child === undefined || child === false || child === '') continue
     element.append(renderDom(child, document))
   }
+  if (typeof props.ref === 'function') props.ref(element)
   return element
 }

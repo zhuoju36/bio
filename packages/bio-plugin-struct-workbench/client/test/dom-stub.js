@@ -52,6 +52,11 @@ class StubElement {
     this.dataset = {}
     this.attributes = {}
     this.listeners = new Map()
+    // 布局替身：虚拟列表只依赖这两个量。默认 0 高度，让组件走
+    // `fallbackViewportHeight`；需要测"视口里有多少行"的用例把它们显式设上。
+    this.scrollTop = 0
+    this.clientHeight = ownerDocument.defaultClientHeight ?? 0
+    this.tabIndex = -1
   }
 
   append(...nodes) {
@@ -76,8 +81,15 @@ class StubElement {
   }
 
   insertBefore(node, reference) {
-    const index = this.childNodes.indexOf(reference)
+    // 与真实 DOM 对齐：insertBefore 会先把已有父节点上的这个节点摘下来
+    // （虚拟列表靠它把复用行移动/重排，而不是复制）。
+    if (node.parentNode !== null && node.parentNode !== undefined) {
+      const previousParent = node.parentNode
+      const at = previousParent.childNodes.indexOf(node)
+      if (at >= 0) previousParent.childNodes.splice(at, 1)
+    }
     node.parentNode = this
+    const index = reference === null || reference === undefined ? -1 : this.childNodes.indexOf(reference)
     if (index < 0) this.childNodes.push(node)
     else this.childNodes.splice(index, 0, node)
   }
@@ -127,15 +139,21 @@ class StubElement {
     )
   }
 
-  /** 触发监听器；面板只用到 click。 */
-  dispatch(type) {
+  /** 触发监听器；面板只用到 click，虚拟列表用到 scroll，键盘用例用 keydown。 */
+  dispatch(type, extra = {}) {
     for (const handler of [...(this.listeners.get(type) ?? [])]) {
-      handler({ type, target: this })
+      handler({ type, target: this, ...extra })
     }
   }
 }
 
 class StubDocument {
+  constructor(options = {}) {
+    // 视口高度替身：真实 DOM 由浏览器算；Node 里没有布局，用例显式给一个值，
+    // 虚拟列表才能算出"视口里有多少行、DOM 里该有几行"。
+    this.defaultClientHeight = options.clientHeight ?? 0
+  }
+
   createElement(tagName) {
     return new StubElement(tagName, this)
   }
@@ -145,9 +163,9 @@ class StubDocument {
   }
 }
 
-/** 新建一份替身文档。 */
-export function createStubDocument() {
-  return new StubDocument()
+/** 新建一份替身文档；`options.clientHeight` 给所有元素一个视口高度替身。 */
+export function createStubDocument(options = {}) {
+  return new StubDocument(options)
 }
 
 /** 递归取元素（不含文本节点）。 */

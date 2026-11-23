@@ -24,6 +24,7 @@ import {
   sampleEndForces,
   sampleEvents,
   sampleIssues,
+  sampleLargeDocument,
   sampleMemberToElements,
   sampleRun,
   sampleRunWithEndForces,
@@ -534,4 +535,84 @@ test('底栏面板：结果表无结果时渲染"尚未求解"空态', () => {
 test('buildTables：未知标签回退到构件表（不白屏）', () => {
   const view = memberView({ run: undefined })
   assert.equal(buildTables(view, 'nope').columns[0].label, '编号')
+})
+
+/* ─────────── B4：10 万构件的 DOM 侧 ─────────── */
+
+test('构件表（10 万行）：rowCount/cellAt 按需取行，不为 10 万行预造 cells', () => {
+  const document = sampleLargeDocument(100000)
+  const table = buildMemberTable(memberView({ document }), { start: 0, end: 20 })
+
+  assert.equal(table.rowCount, 100000)
+  assert.equal(table.rows.length, 100000, '数组语义的 length 仍是真实行数')
+  assert.deepEqual(Object.keys(table.rows), [], '惰性视图不把 10 万个元素物化成键')
+
+  assert.equal(table.cellAt(0)[0].text, '#1')
+  assert.equal(table.cellAt(0)[1].text, '柱')
+  assert.equal(table.cellAt(99999)[0].text, '#100000')
+  assert.equal(table.cellAt(99999)[1].text, '梁')
+  assert.equal(table.cellAt(100000), undefined, '越界不给行（不是抛异常/undefined 行）')
+  assert.equal(table.cellAt(-1), undefined)
+  assert.equal(table.rowAt(99999).id, 100000)
+
+  // 老调用方仍然可用：rows.find 会按需逐行构造，而不是预先生成。
+  const first = table.rows.find((row) => row.id === 1)
+  assert.equal(first.cells[0].text, '#1')
+})
+
+test('构件表（10 万行）：只渲染可见窗口的 <tr>，不是 10 万行 DOM', () => {
+  const document = createStubDocument({ clientHeight: 260 })
+  const store = createWorkbenchStore()
+  store.setDocument(sampleLargeDocument(100000))
+  const container = document.createElement('div')
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+
+  const dataRows = () =>
+    collectElements(container, (element) => element.dataset.index !== undefined)
+  const allRows = () => collectElements(container, (element) => element.tagName === 'TR')
+
+  // 视口 260 / 行高 26 = 10 行可见；顶部没有上方缓冲 → 10 + 6 = 16 个数据行。
+  assert.equal(dataRows().length, 10 + 6)
+  assert.equal(dataRows()[0].dataset.index, '0')
+  assert.match(container.textContent, /#1/)
+
+  // 整张表（表头 + 2 个占位行 + 数据行）也只有 19 个 <tr>。
+  assert.equal(allRows().length, 1 + 2 + 16)
+  assert.ok(allRows().length < 50, `10 万行时 DOM 行数应为 ~O(视口)，实际 ${allRows().length}`)
+
+  // 滚到第 50 行：窗口平移，行数仍是 10 + 上下各 6。
+  const scrollHost = collectElements(
+    container,
+    (element) => element.className === 'bio-table-content',
+  )[0]
+  assert.ok(scrollHost, '表格内容区应存在')
+  scrollHost.scrollTop = 50 * 26
+  scrollHost.dispatch('scroll')
+  assert.equal(dataRows().length, 10 + 6 * 2)
+  assert.equal(dataRows()[0].dataset.index, String(50 - 6))
+  assert.equal(dataRows()[dataRows().length - 1].dataset.index, String(50 + 10 + 6 - 1))
+
+  unmount()
+})
+
+test('构件表：键盘 ↑/↓ 移动选中行（先滚动再选中，重绘后不跳回顶部）', () => {
+  const document = createStubDocument()
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const container = document.createElement('div')
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+
+  const content = () =>
+    collectElements(container, (element) => element.className === 'bio-table-content')[0]
+
+  content().dispatch('keydown', { key: 'ArrowDown' })
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
+
+  content().dispatch('keydown', { key: 'ArrowDown' })
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 2 })
+
+  content().dispatch('keydown', { key: 'ArrowUp' })
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
+
+  unmount()
 })

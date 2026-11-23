@@ -50,14 +50,29 @@ function messageOf(error) {
  *   group?: string,
  *   regions?: readonly string[],
  *   padClass?: string,
+ *   padStyle?: string,
+ *   bodyStyle?: string,
  *   store: ReturnType<typeof import('./store.js').createWorkbenchStore>,
  *   render: (view: object) => object,
  *   createUi?: (repaint: () => void) => object,
  * }} options
  */
 export function createPanel(options) {
-  const { id, title, slot, group, order, icon, regions, padClass, store, render, createUi } =
-    options
+  const {
+    id,
+    title,
+    slot,
+    group,
+    order,
+    icon,
+    regions,
+    padClass,
+    padStyle,
+    bodyStyle,
+    store,
+    render,
+    createUi,
+  } = options
 
   if (typeof render !== 'function') {
     throw new Error(`面板 ${String(id)} 缺少 render 函数：无法渲染任何内容。`)
@@ -83,11 +98,17 @@ export function createPanel(options) {
       const ownerDocument = container.ownerDocument ?? globalThis.document
       const pad = ownerDocument.createElement('div')
       pad.className = padClass ?? 'bio-panel-pad'
+      // 需要内部滚动的面板（模型树/表格）要一条确定高度的 flex 链：
+      // 外壳的 .bio-slot-body 高度是 flex 定出来的，但 .bio-panel-pad 默认
+      // 是内容高度；不改成 100% 的话，面板里的滚动容器没有上界，
+      // 虚拟列表的占位高度会把容器撑到 count×rowHeight（虚拟化失效）。
+      if (typeof padStyle === 'string') pad.style.cssText = padStyle
       container.append(pad)
 
       // 重绘只替换 body；区域容器是它的兄弟节点，不参与替换。
       const body = ownerDocument.createElement('div')
       body.className = 'bio-panel-body'
+      if (typeof bodyStyle === 'string') body.style.cssText = bodyStyle
       pad.append(body)
 
       let regionHost = null
@@ -176,6 +197,15 @@ export function createPanel(options) {
 
       return () => {
         unsubscribe()
+        // 界面状态可能持有 DOM 监听（虚拟列表的 scroll/keydown）；卸载时一起解绑，
+        // 否则旧列表的监听器会一直挂在已移除的节点上。
+        if (ui !== undefined && typeof ui.dispose === 'function') {
+          try {
+            ui.dispose()
+          } catch (error) {
+            console.error(`[bio-workbench-client] 面板 ${id} 卸载界面状态失败`, error)
+          }
+        }
         pad.remove()
       }
     },
