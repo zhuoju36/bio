@@ -37,6 +37,7 @@ import type {
   ElementEndForceBasis,
   ElementLocalEndForces,
   ElementTemperature,
+  LoadCase,
   LocalEndForcesOmission,
   ModalOutcome,
   ModalParticipation,
@@ -157,6 +158,73 @@ export const FEMRS_SUPPORTED_ANALYSIS_TYPES = [
   'time-history',
   'response-spectrum',
 ] as const
+
+/**
+ * `LoadCase.gravityElements` 的**有效自重范围**（ADR-0022 §二④）。
+ *
+ * 返回 `undefined` = 缺省语义「全部单元」（IR 没给该字段，或自重系数为 0——
+ * 后者本来就不施加任何自重，范围没有意义；此时也**不能**把密度清零，否则
+ * `mass` 会从"模型质量"变成"0"）；返回集合 = 只对**集合内**的单元施加自重。
+ *
+ * ## 空数组 = 一个单元都不施加（不是"全部"）
+ *
+ * 这是本适配层自己的兜底读法：IR 契约规定"缺省 = 全部"，而空数组会被误读成
+ * "没有任何构件自重"，所以校验器把它报成 `loadcase-gravity-elements-empty`
+ * error。正常 `solve` 路径走不到这里；但 `solve` 是公开入口（可以绕过校验直接
+ * 调），若真收到空数组，唯一安全的读法是"一个都不施加"——把它理解成"全部"
+ * 会把整份自重加进去。
+ *
+ * ## 为什么用密度过滤而不是等效节点力
+ *
+ * 自重是**体积力**：杆件 `ρ·A·g`、壳 `ρ·t·g`，由内核 `Element::self_weight`
+ * 装配成一致的节点力（壳按面积分到角点，一般四边形的角点分配并不等于每点
+ * `A/4`）。把未列出的单元密度置 0 等于"这些单元不产生自重"，而列出的单元
+ * **沿用内核自己的装配**——不写第二份等效节点力实现（ADR-0022 §二"被否"最后
+ * 一行：两份实现必然漂移）。算例 D（单阶段 = 一次性 `gravity`）因此能逐位对上。
+ *
+ * ## 显式失败
+ *
+ * 非法 id（非正整数）、悬空 id（模型里没有那个单元）一律抛可操作错误：
+ * 悬空 id 会被静默忽略、导致自重偏小，那比报错危险得多。
+ *
+ * @param elementIds 模型里**真实存在**的单元 id 集合（用于悬空检查）。
+ */
+export function gravityElementFilterOf(
+  loadCase: Pick<LoadCase, 'name' | 'gravity' | 'gravityElements'>,
+  elementIds: ReadonlySet<number>,
+): ReadonlySet<number> | undefined {
+  const raw: unknown = loadCase.gravityElements
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `工况「${loadCase.name}」的 gravityElements=${describeValue(raw)} 非法：` +
+        '必须是单元 id 数组（正整数）。它决定自重作用范围，非法值无法确定施加到哪些单元。',
+    )
+  }
+  if ((loadCase.gravity ?? 0) === 0) {
+    // 没有自重系数：范围不会被读取。IR 校验会报 warning；这里按"全部"处理，
+    // 以免把密度清零后 `mass` 悄悄变成 0（那是更危险的静默错误）。
+    return undefined
+  }
+  const filter = new Set<number>()
+  for (const value of raw as readonly unknown[]) {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+      throw new Error(
+        `工况「${loadCase.name}」的 gravityElements 含非法单元 id ${describeValue(value)}：` +
+          '必须是正整数。非正/非整数 id 无法定位单元，自重的施加范围会失去意义。',
+      )
+    }
+    if (!elementIds.has(value)) {
+      throw new Error(
+        `工况「${loadCase.name}」的 gravityElements 引用了不存在的单元 ${value}：` +
+          '自重的展开按单元定位，悬空 id 会被静默忽略、导致自重偏小。' +
+          '请删除该 id，或确认模型是否少了那根构件。',
+      )
+    }
+    filter.add(value)
+  }
+  return filter
+}
 
 /** 默认重力加速度（m/s²）；`LoadCase.gravity` 是系数，必须乘上它才是内核要的量。 */
 const DEFAULT_GRAVITY_ACCELERATION = 9.80665
@@ -1322,70 +1390,16 @@ export class FemrsSolver implements StructSolverService {
   /**
    * 本工况的**自重作用范围**（`LoadCase.gravityElements`，ADR-0022 §二④）。
    *
-   * 返回 `undefined` = 缺省语义「全部单元」（IR 没有该字段，或自重系数为 0 ——
-   * 后者本来就不施加任何自重，范围没有意义，且不能把密度清零，否则 `mass`
-   * 会从"模型质量"变成"0"）；返回一个集合 = 只对**集合内**的单元施加自重。
-   *
-   * `new Set()`（显式空数组）表示**不施加任何自重**——不是"全部"：
-   * 它的落地方式是把所有单元密度置 0，并**跳过**内核的重力路径（见
-   * {@link #solveCase}）。这一点与 IR 校验器不同：校验器把空数组当作
-   * `loadcase-gravity-elements-empty` error（"空数组会被理解成没有自重"），
-   * 但本适配层是**公开入口**（`solve` 可以被绕过校验直接调用），此时唯一安全的
-   * 读法是"一个单元都不施加"——把它理解成"全部"会把自重整份加进去。
-   *
-   * ## 为什么走密度而不是等效节点力
-   *
-   * 自重是**体积力**：杆件 `ρ·A·g`、壳 `ρ·t·g`，由内核 `Element::self_weight`
-   * 装配成一致的节点力（杆件按杆长、壳按面积分到角点；一般四边形的角点分配
-   * 并不等于"每点 A/4"，所以**不能**在适配层按面积均分重写一份）。把未列出的
-   * 单元密度置 0 等于"这些单元不产生自重"，而列出的单元**沿用内核自己的装配**
-   * ——不写第二份等效节点力实现（ADR-0022 §二"被否"最后一行：两份实现必然漂移）。
-   * 这也让算例 D（单阶段 = 一次性 `gravity`）能逐位对上。
-   *
-   * ## `mass` 的代价（如实说明）
-   *
-   * 密度被清零的单元也不再贡献集中质量，`solveStaticWithGravity().mass` 于是
-   * 只是**被列出单元**的质量，不是全模型质量。`CaseResult.mass` 的契约是
-   * "模型的固有属性"，用一份局部质量冒充它会静默说错话，所以
-   * {@link #solveCase} 在这种情形下**不导出 `mass`**（缺省 = 没有给出）。
-   * 需要全模型质量时请用不带 `gravityElements` 的工况。
+   * 实现与语义见模块级 {@link gravityElementFilterOf}；这里只是把完整模型换算成
+   * 单元 id 集合。抽成导出函数是为了让"空数组 = 一个都不施加（不是全部）"这条
+   * 语义可以被**单独测试**：IR 校验器会先把空数组判成 error，正常 `solve` 路径
+   * 到不了那个分支。
    */
   #gravityElementFilter(
     model: AnalysisModel,
     loadCase: NonNullable<AnalysisModel['loadCases']>[number],
   ): ReadonlySet<number> | undefined {
-    const raw: unknown = loadCase.gravityElements
-    if (raw === undefined) return undefined
-    if (!Array.isArray(raw)) {
-      throw new Error(
-        `工况「${loadCase.name}」的 gravityElements=${describeValue(raw)} 非法：` +
-          '必须是单元 id 数组（正整数）。它决定自重作用范围，非法值无法确定施加到哪些单元。',
-      )
-    }
-    if ((loadCase.gravity ?? 0) === 0) {
-      // 没有自重系数：范围不会被读取。IR 校验会报 warning；这里按"全部"处理，
-      // 以免把密度清零后 `mass` 悄悄变成 0（那是更危险的静默错误）。
-      return undefined
-    }
-    const knownElements = new Set(model.elements.map((element) => element.id))
-    const filter = new Set<number>()
-    for (const value of raw as readonly unknown[]) {
-      if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
-        throw new Error(
-          `工况「${loadCase.name}」的 gravityElements 含非法单元 id ${describeValue(value)}：` +
-            '必须是正整数。非正/非整数 id 无法定位单元，自重的施加范围会失去意义。',
-        )
-      }
-      if (!knownElements.has(value)) {
-        throw new Error(
-          `工况「${loadCase.name}」的 gravityElements 引用了不存在的单元 ${value}：` +
-            '自重的展开按单元定位，悬空 id 会被静默忽略、导致自重偏小。' +
-            '请删除该 id，或确认模型是否少了那根构件。',
-        )
-      }
-      filter.add(value)
-    }
-    return filter
+    return gravityElementFilterOf(loadCase, new Set(model.elements.map((element) => element.id)))
   }
 
   /** 求解单个工况。 */

@@ -406,6 +406,21 @@ test('阶段缓存：与一次性结果分槽，两种运行模式互不顶替',
   assert.equal(workbench.stagedResult(), staged)
   assert.equal(oneShot.inputHash, hashAnalysisModel(full))
   assert.notEqual(oneShot.inputHash, staged.inputHash)
+
+  // 反过来再跑一次阶段化：**不覆盖**一次性结果槽。
+  const stagedAgain = await workbench.runStaged()
+  assert.equal(workbench.result(), oneShot, '阶段化运行不能顶替一次性结果')
+  assert.equal(workbench.stagedResult(), stagedAgain)
+  // 确定性：同一输入重复运行 → 同一个阶段哈希、同一份增量结果。
+  assert.equal(stagedAgain.inputHash, staged.inputHash)
+  const firstStageAgain = stagedAgain.stages[0]
+  const firstStageBefore = staged.stages[0]
+  assert.ok(firstStageAgain !== undefined && firstStageBefore !== undefined)
+  assert.deepEqual(
+    Array.from(firstStageAgain.cumulative.displacements),
+    Array.from(firstStageBefore.cumulative.displacements),
+    '同一输入重复运行必须逐位相同（结果确定性）',
+  )
 })
 
 test('阶段缓存：文档编辑后阶段结果过期（stagedResult 为空、stagedStale 为 true）', async () => {

@@ -27,7 +27,7 @@ import type {
   FemrsTransientResult,
 } from './module.ts'
 import { createNodeLoader } from './node-loader.ts'
-import { FemrsSolver } from './solver.ts'
+import { FemrsSolver, gravityElementFilterOf } from './solver.ts'
 
 /** 容差比较向量（避免 -0 与 0 的深比较差异）。 */
 function assertVector(actual: readonly number[], expected: readonly number[], message?: string): void {
@@ -1300,6 +1300,51 @@ test('求解：自重加速度可由选项覆盖（系数 × 自定义 g）', as
   model.loadCases = [{ name: '恒载', gravity: 1.2 }]
   await solver.solve(model)
   assert.equal(models[0]!.gravity, 12)
+})
+
+test('自重范围 gravityElementFilterOf：缺省 = 全部；空数组 = 一个都不施加（不是全部）', () => {
+  const elements = new Set([1, 2, 3])
+  // 缺省：undefined = 全部单元（旧行为逐位不变）。
+  assert.equal(gravityElementFilterOf({ name: '恒载' }, elements), undefined)
+  assert.equal(
+    gravityElementFilterOf({ name: '恒载', gravity: 1 }, elements),
+    undefined,
+  )
+  // 空数组：一个都不施加。**不能**理解成"全部"——那样会把自重整份加进去。
+  const empty = gravityElementFilterOf({ name: '恒载', gravity: 1, gravityElements: [] }, elements)
+  assert.ok(empty instanceof Set)
+  assert.equal(empty.size, 0)
+  // 子集：只保留列出的单元（重复 id 去重，按单元施加一次）。
+  const subset = gravityElementFilterOf(
+    { name: '恒载', gravity: 1, gravityElements: [2, 3, 3] },
+    elements,
+  )
+  assert.deepEqual([...(subset ?? [])].sort(), [2, 3])
+  // 没有自重系数时范围不参与计算：返回 undefined，避免把密度清零后 mass 变 0。
+  assert.equal(
+    gravityElementFilterOf({ name: '恒载', gravity: 0, gravityElements: [1] }, elements),
+    undefined,
+  )
+})
+
+test('自重范围 gravityElementFilterOf：非法 / 悬空 id 显式失败（不静默丢自重）', () => {
+  const elements = new Set([1, 2])
+  assert.throws(
+    () => gravityElementFilterOf({ name: '恒载', gravity: 1, gravityElements: [1.5] }, elements),
+    /含非法单元 id/,
+  )
+  assert.throws(
+    () => gravityElementFilterOf({ name: '恒载', gravity: 1, gravityElements: [99] }, elements),
+    /引用了不存在的单元 99/,
+  )
+  assert.throws(
+    () =>
+      gravityElementFilterOf(
+        { name: '恒载', gravity: 1, gravityElements: '1' as unknown as readonly number[] },
+        elements,
+      ),
+    /必须是单元 id 数组/,
+  )
 })
 
 test('自重范围 gravityElements：只给列出的单元设密度，其它置 0（杆件）', async () => {
