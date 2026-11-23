@@ -70,7 +70,7 @@
   .hud{position:absolute;left:10px;bottom:10px;color:var(--muted);font-size:11px;
     background:#0d1218cc;border:1px solid var(--line);border-radius:6px;padding:4px 7px}
   .hud b{color:var(--text);font-weight:500}
-  .axis{position:absolute;right:10px;bottom:10px;width:64px;height:64px;opacity:.85}
+  .view svg.axis{position:absolute;inset:auto 12px 12px auto;width:58px;height:58px;opacity:.9}
 
   /* ── 右栏 ── */
   .right{grid-area:right;display:flex;flex-direction:column;overflow:hidden}
@@ -192,7 +192,7 @@
       <div class="t">显示 ▾</div>
     </div>
     <div class="view">
-      <svg viewBox="0 0 900 520" preserveAspectRatio="xMidYMid meet">
+      <svg viewBox="150 140 600 400" preserveAspectRatio="xMidYMid meet">
         <defs>
           <pattern id="grid" width="34" height="34" patternUnits="userSpaceOnUse">
             <path d="M34 0H0V34" fill="none" stroke="#151d26" stroke-width="1"/>
