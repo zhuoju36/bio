@@ -193,8 +193,18 @@ async function assemble() {
     // 状态栏跟着工作台快照走：派生指纹 / 求解耗时 / 提示数 / 只能编辑。
     // 两条事件都覆盖：document-changed 负责"换了/改了文档"，result-changed 负责
     // "算完了"——只订阅一条会让状态栏停在上一次求解上。
-    structWorkbench.on(STRUCT_EVENT_NAMES.documentChanged, () => opener.reportStatus())
-    structWorkbench.on(STRUCT_EVENT_NAMES.resultChanged, () => opener.reportStatus())
+    //
+    // 功能区命令的 enabled()/disabledReason() 也依赖这两类状态（例如"删除荷载"
+    // 要求选中对象、"结果表"要求已有结果）。平台在这里统一 refresh()，插件只管
+    // 提供判定函数——插件不需要、也拿不到 shell.ribbon。
+    structWorkbench.on(STRUCT_EVENT_NAMES.documentChanged, () => {
+      opener.reportStatus()
+      shell.ribbon.refresh()
+    })
+    structWorkbench.on(STRUCT_EVENT_NAMES.resultChanged, () => {
+      opener.reportStatus()
+      shell.ribbon.refresh()
+    })
 
     try {
       await structWorkbench.ready()
