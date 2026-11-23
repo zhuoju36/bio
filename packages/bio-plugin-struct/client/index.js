@@ -10,12 +10,26 @@
  * “溯源”信息由状态栏的求解器 / 耗时 / 输入哈希承担。
  *
  * 这体现 ADR-0012：换 profile 换掉的不只是接口，还有界面。
+ *
+ * ## 「视图」页真命令
+ *
+ * 10 条 `struct.view.*` 命令在这里注册（`view-commands.js` 只生成描述符，
+ * 纯逻辑可测）。它们调用的视口能力来自 `viewportCommands` 模块级注册表——
+ * 视口与 store 都在本包内，**不跨包调用**；`viewport.js` 不 import 本文件，
+ * 所以 index → view-commands / viewport 是单向依赖，没有循环 import。
+ *
+ * ## 命令反馈
+ *
+ * 命令结果写进画布顶部 32px 提示条（视口挂载时创建），1.5s 后回 idle。
+ * 提示条拿不到时（视口还没挂载/被收掉）退回 toast，保持"命令执行了"可见。
  */
 import { balanceContribution } from './balance-section.js'
 import { membersPanel } from './members.js'
+import { selectionPromptText } from './prompt.js'
 import { displaySettings } from './settings.js'
 import { store } from './store.js'
-import { viewportPanel } from './viewport.js'
+import { VIEW_COMMAND_FEEDBACK_MS, createViewCommandRegistrar } from './view-commands.js'
+import { viewportCommands, viewportPanel } from './viewport.js'
 
 export default {
   id: 'bio-plugin-struct',
@@ -29,6 +43,53 @@ export default {
 
     // 本插件自己的界面偏好（变形放大、原始构架显隐）
     disposers.push(api.registerSettingsSection(displaySettings))
+
+    // ── 画布顶部提示条 + 「视图」页 10 条真命令 ─────────────────
+    //
+    // 命令结果只做**短暂回声**：提示条常驻的意义是"下一步是什么"，不是把
+    // "已缩放到全部"永远挂着。取消按钮让回声可以立刻收掉。
+    let promptTimer = 0
+    const idlePrompt = () => {
+      clearTimeout(promptTimer)
+      // 现取 prompt：1.5s 内视口可能被重挂，旧实例已经 destroy。
+      viewportCommands.prompt?.idle(selectionPromptText(store.selection))
+    }
+    const flash = (message) => {
+      const prompt = viewportCommands.prompt
+      if (prompt === null) {
+        // 视口还没挂载（或面板被收掉）：退回 toast，命令不能"静默成功"。
+        api.notify(message)
+        return
+      }
+      clearTimeout(promptTimer)
+      prompt.command(message, { cancel: idlePrompt })
+      promptTimer = setTimeout(idlePrompt, VIEW_COMMAND_FEEDBACK_MS)
+    }
+
+    const viewCommands = createViewCommandRegistrar({
+      api,
+      store,
+      viewport: viewportCommands,
+      report: flash,
+    })
+    viewCommands.sync()
+    disposers.push(() => {
+      clearTimeout(promptTimer)
+      viewCommands.dispose()
+    })
+
+    // 标题是**注册时快照**的（bio-ui 的 refresh 只重算 enabled/tooltip，
+    // 不重建按钮文字），所以显示偏好一变就重注册改过标题的那几条。
+    // 选中变化则把提示条拉回当前上下文——"已选 N 个构件"要跟着选择走。
+    let lastSelection = store.selection
+    disposers.push(
+      store.subscribe(() => {
+        viewCommands.sync()
+        if (store.selection === lastSelection) return
+        lastSelection = store.selection
+        idlePrompt()
+      }),
+    )
 
     // 状态栏跟随数据
     disposers.push(store.subscribe((state) => api.setStatus(state.status || '就绪')))
