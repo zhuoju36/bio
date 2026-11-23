@@ -34,7 +34,7 @@ import type { ShellLayoutStore } from './layout.ts'
  * |----------|-------------------------------|----------|--------|
  * | `left`   | 结构树（顶部还有工作区/标题/设置） | 248px，可拖 180–420 | 是 |
  * | `main`   | 画布（3D 视口）                | 自适应    | 否     |
- * | `right`  | 属性 / 分析 / 结果（多标签）     | 312px，可拖 260–460 | 是 |
+ * | `right`  | 属性 / 分析 / 结果（默认三段堆叠） | 312px，可拖 260–460 | 是 |
  * | `bottom` | 表格（构件/结果/校验/消息）      | 148px，可拖 90–360  | 是（默认展开） |
  * | `ai`     | 自然语言输入条                 | 38px    | 否（常驻） |
  *
@@ -52,6 +52,22 @@ import type { ShellLayoutStore } from './layout.ts'
  *  - `main` 常显；`main` 只有一个面板时不画标签栏。
  */
 export type SlotId = 'left' | 'main' | 'right' | 'bottom' | 'ai'
+
+/**
+ * 槽位布局。
+ *
+ * - `tabs`（默认）：同一时刻只显示一个面板，槽位头是标签栏；
+ * - `stack`：槽位里的**分组**各占一段、纵向堆叠、全部可见；段标题可折叠，
+ *   组内多个面板时显示组内第一个，其余用段标题旁的下拉切换。
+ *
+ * 为什么右栏需要 `stack`：设计稿（`docs/ui-mockups/01-main.html`）里
+ * "属性 / 分析 / 结果"是同屏三段的——"改参数 → F5 → 看结果"这条回路
+ * 不能靠在标签之间来回切。`left`/`bottom` 没有这个需求，默认仍是 `tabs`。
+ *
+ * 面板**不感知**布局模式：它只管往容器里渲染，外壳决定容器放在标签页里
+ * 还是叠在某个分区里。所以同一份面板实现两种模式都能用。
+ */
+export type SlotLayout = 'tabs' | 'stack'
 
 /** 工作区：一个可打开的项目。 */
 export interface WorkspaceInfo {
@@ -153,8 +169,18 @@ export interface PanelDescriptor {
    * 槽位内分组。
    *
    * 右栏的约定分组是 `'properties' | 'analysis' | 'results'`；底栏可以是
-   * `'tables' | 'checks' | 'messages'`。外壳按组聚簇排标签：组的顺序取组内
-   * 最小 `order`，组内再按 `order`/标题排。组本身不改变"一次只显示一个面板"。
+   * `'tables' | 'checks' | 'messages'`。
+   *
+   * 两种布局下 `group` 的含义一致、机制不同：
+   *
+   *  - `tabs`：外壳按组聚簇排标签，组的顺序取组内最小 `order`，
+   *    组本身不改变"一次只显示一个面板"；
+   *  - `stack`：每个组是**一段**（右栏三段：属性/分析/结果），段的顺序同样取
+   *    组内最小 `order`，组内显示第一个面板，其余由段标题旁的下拉切换。
+   *    未分组的堆叠面板各自成段，段标题用面板自己的 `title`。
+   *
+   * 段标题：已知分组用平台登记的中文标题（属性/分析/结果…），未登记的分组
+   * 退回组内第一个面板的 `title`，所以插件自定义分组不需要额外契约。
    */
   readonly group?: string
   /**
@@ -203,6 +229,16 @@ export interface ShellOptions {
   readonly layoutStore?: ShellLayoutStore
   /** 布局持久化 key 覆盖（默认 `bio-ui.layout.v1`）。 */
   readonly layoutKey?: string
+  /**
+   * 每个槽位的布局模式。
+   *
+   * 缺省：`right` 为 `stack`（属性/分析/结果三段常驻），其余为 `tabs`。
+   * `main`/`ai` 是单面板槽位，显式写 `stack` 也会被忽略（告警后退回 `tabs`）；
+   * `left`/`right`/`bottom` 可以按需改成任意一种。
+   *
+   * 面板不感知这个选项——同一份面板实现两种模式都能用。
+   */
+  readonly slotLayout?: Partial<Record<SlotId, SlotLayout>>
 }
 
 /** 外壳。 */

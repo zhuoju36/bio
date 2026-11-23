@@ -384,6 +384,140 @@ export const SHELL_STYLES = `
   overflow: hidden;
 }
 
+/* ── 堆叠槽位（右栏默认：属性/分析/结果三段常驻） ─────────
+ *
+ * 对齐设计稿 01-main.html 的右栏：没有全局标签栏，每段一个 28px 标题行，
+ * 段间 1px 分隔线。最后一段（结果）flex:1 吃掉剩余高度并自滚；其余段
+ * 按内容高度、封顶 240px 后自滚——窗口矮时先保结果，属性/分析在段内滚。
+ */
+.bio-slot.is-stack > .bio-slot-head {
+  display: none;
+}
+
+.bio-slot.is-stack > .bio-slot-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.bio-stack-section {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  min-height: 0;
+  border-bottom: 1px solid var(--bio-line);
+}
+
+.bio-stack-section:last-child {
+  border-bottom: none;
+}
+
+/* 最后一段：吃掉剩余高度（设计稿里是"结果"段） */
+.bio-stack-section.is-grow {
+  flex: 1 1 auto;
+}
+
+.bio-stack-section-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+  color: var(--bio-muted);
+  font-size: 11.5px;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  cursor: pointer;
+  user-select: none;
+}
+
+.bio-stack-section-head:hover {
+  background: #141c25;
+  color: var(--bio-text);
+}
+
+.bio-stack-section-head.is-flash {
+  color: var(--bio-accent);
+}
+
+.bio-stack-section-head:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--bio-accent-dim);
+}
+
+.bio-stack-section-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bio-stack-section-side {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  max-width: 60%;
+}
+
+/* 标题右侧的状态位：外壳只留位置，内容由面板自己渲染（例如"已求解 · 70 ms"） */
+.bio-stack-section-meta {
+  overflow: hidden;
+  color: var(--bio-muted);
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bio-stack-section-arrow {
+  width: 10px;
+  font-size: 10px;
+  line-height: 1;
+  text-align: center;
+}
+
+/* 组内多面板时的"组内切换"下拉：小、无边框感，不抢标题的视觉重量 */
+.bio-stack-section-select {
+  max-width: 96px;
+  padding: 0 2px;
+  border: 1px solid var(--bio-line);
+  border-radius: 3px;
+  background: var(--bio-field);
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: 10.5px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.bio-stack-section-select:hover,
+.bio-stack-section-select:focus {
+  border-color: var(--bio-accent-dim);
+  color: var(--bio-text);
+  outline: none;
+}
+
+.bio-stack-section-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 240px;
+  overflow: auto;
+}
+
+/* 结果段吃掉剩余高度，不再封顶 */
+.bio-stack-section.is-grow > .bio-stack-section-body {
+  flex: 1 1 auto;
+  max-height: none;
+}
+
+.bio-stack-section-body[hidden] {
+  display: none;
+}
+
 /* ── 区域（组合点） ────────────────────────────────────── */
 
 .bio-region {
