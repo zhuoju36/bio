@@ -2043,6 +2043,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 世界长度，不折算的话远处点不中、近处整片都能点中。
      */
     const pickWire = () => {
+      // 未激活构件（施工阶段幽灵）在实体模式不可拾取，线框模式也必须一致：
+      // 点到一根压暗的线不该选中它。
+      const inactive = new Set((store.inactiveMemberIds ?? []).map(Number))
       const thresholds = wirePickThresholds({
         distance: camera.position.distanceTo(controls.target),
         fovDeg: camera.fov,
@@ -2054,7 +2057,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (wireObjects.nodes !== null) {
         const hits = raycaster.intersectObject(wireObjects.nodes.object, false)
         if (hits.length > 0) {
-          const memberId = memberAtNode(wireObjects.nodes.ids[hits[0].index])
+          const memberId = memberAtNode(wireObjects.nodes.ids[hits[0].index], inactive)
           if (memberId !== null) return memberId
         }
       }
@@ -2063,7 +2066,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (hits.length > 0) {
           // 非索引 LineSegments：命中下标是顶点下标，第 i 段 = 顶点 2i、2i+1。
           const id = wireObjects.members.ids[Math.floor(hits[0].index / 2)]
-          if (Number.isFinite(id) && id > 0) return id
+          if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
         }
       }
       if (wireObjects.plates !== null) {
@@ -2071,7 +2074,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (hits.length > 0) {
           // 索引几何：命中下标是索引数组位置，每段 2 个索引。
           const id = wireObjects.plates.segmentIds[Math.floor(hits[0].index / 2)]
-          if (Number.isFinite(id) && id > 0) return id
+          if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
         }
       }
       return null
@@ -2083,13 +2086,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 一个结点连多根构件时选**射线离它最近**的那根：用户点的是结点，
      * 想要的是鼠标下方、从结点伸出去的那根，而不是碰巧穿过结点的别的线。
      */
-    const memberAtNode = (nodeId) => {
+    const memberAtNode = (nodeId, inactive) => {
       if (!Number.isFinite(nodeId) || nodeId <= 0) return null
       const incident = (store.geometry?.members ?? []).filter(
         (member) =>
           member !== null &&
           typeof member === 'object' &&
           !isPlateMember(member) &&
+          !inactive.has(member.id) &&
           Array.isArray(member.nodeIds) &&
           member.nodeIds.includes(nodeId),
       )
