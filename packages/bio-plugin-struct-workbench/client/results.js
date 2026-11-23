@@ -535,18 +535,33 @@ export function renderResults(view) {
   )
 }
 
-/** 造一个绑定指定 store 的结果面板（测试用）。 */
+/**
+ * 结果面板暴露的两个**组合点**（别的插件往这里挂界面）。
+ *
+ * - `results.sections`：结果摘要下方追加"验算 / 配筋 / 对比"等分区（垂直堆叠）；
+ * - `results.columns`：为"往结果表格里追加列"预留。v1 的右栏结果面板是摘要卡片、
+ *   没有表格，因此它现在只是一个空容器——但**必须声明**：区域名是全局键，
+ *   未声明时贡献插件注册到该区域会在 `context.region()` 处抛错。
+ *
+ * ⚠️ 外壳在 `context.setData()` 时会**卸载并重挂**区域里的所有贡献：写贡献的人
+ * 不要依赖跨 setData 存在的 DOM 状态（输入框焦点、展开状态、滚动位置都会丢），
+ * 需要保活的状态放到插件自己的 store 里。
+ *
+ * 造一个绑定指定 store 的结果面板（测试用）。
+ */
 export function createResultsPanel(store) {
   return createPanel({
-    id: 'struct-workbench-results',
+    id: 'struct-workbench.results',
     title: '结果',
     slot: 'right',
-    order: 20,
+    group: 'results',
+    order: 30,
     icon: '∑',
+    regions: ['results.sections', 'results.columns'],
     store,
     render: renderResults,
   })
 }
 
-/** 客户端插件注册的结果面板（右侧槽位）。 */
+/** 客户端插件注册的结果面板（右栏"结果"组，含两个组合点）。 */
 export const resultsPanel = createResultsPanel(defaultStore)

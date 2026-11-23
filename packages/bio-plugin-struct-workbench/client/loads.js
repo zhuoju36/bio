@@ -332,9 +332,10 @@ export function renderLoads(view) {
 /** 造一个绑定指定 store 的荷载面板（测试用）。 */
 export function createLoadsPanel(store) {
   return createPanel({
-    id: 'struct-workbench-loads',
+    id: 'struct-workbench.loads',
     title: '荷载',
-    slot: 'main',
+    slot: 'right',
+    group: 'analysis',
     order: 20,
     icon: '≡',
     store,
@@ -342,5 +343,5 @@ export function createLoadsPanel(store) {
   })
 }
 
-/** 客户端插件注册的荷载面板（主屏槽位）。 */
+/** 客户端插件注册的荷载面板（右栏"分析"组）。 */
 export const loadsPanel = createLoadsPanel(defaultStore)

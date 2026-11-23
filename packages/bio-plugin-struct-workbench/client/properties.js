@@ -1,7 +1,7 @@
 /**
  * 属性面板：当前选中实体的只读字段。
  *
- * 支持四类选中：构件、截面、材料、分组。选中构件时**同时展开它引用的截面与材料**
+ * 支持五类选中：构件、结点、截面、材料、分组。选中构件时**同时展开它引用的截面与材料**
  * （ADR-0017 §六：截面/材料是定义引用），否则用户要在三个面板之间来回跳
  * 才能回答"这根梁的 E 是多少"。
  *
@@ -16,14 +16,18 @@
  * 界面的职责是把当前状态说清楚（ADR-0017 §七）。
  */
 
+import { deriveNodes, findNode } from './nodes.js'
 import { createPanel } from './panel.js'
 import { store as defaultStore } from './store.js'
 import { HEADING_STYLE, NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
 import {
+  millimetreText,
+  toDisplayAngle,
   toDisplayDensity,
   toDisplayElevation,
   toDisplayLength,
   toDisplayModulus,
+  toDisplayPoint,
 } from './units.js'
 import { h } from './vdom.js'
 
@@ -48,6 +52,12 @@ const GROUP_KIND_LABELS = {
   span: '跨',
   panel: '节间',
   array: '阵列',
+}
+
+/** 构件行为（`DocumentMember.behavior`）的可读说明。缺省参与刚度。 */
+const MEMBER_BEHAVIOR_LABELS = {
+  structural: '参与刚度',
+  'load-only': '虚面（只导荷，不参与刚度）',
 }
 
 function labelFor(map, kind) {
@@ -121,6 +131,22 @@ export function sectionDimensions(section) {
 
 function row(label, value) {
   return { label, value }
+}
+
+/**
+ * 构件端面偏心（刚臂偏移）的可读写法：`i (10, 0, 0) mm · j (0, 0, 0) mm`。
+ *
+ * 文档存全局坐标、单位米；界面按 mm 显示（与尺寸列一致）。缺省 = 端面即控制点。
+ */
+export function formatOffsets(offsets) {
+  if (offsets === null || offsets === undefined || typeof offsets !== 'object') return '0, 0, 0'
+  const parts = []
+  for (const end of ['i', 'j']) {
+    const value = offsets[end]
+    if (!Array.isArray(value)) continue
+    parts.push(`${end} (${value.map((item) => millimetreText(item)).join(', ')}) mm`)
+  }
+  return parts.length === 0 ? '0, 0, 0' : parts.join(' · ')
 }
 
 /** `dl` 行：值可能是很长的字符串，右对齐交给宿主样式。 */
@@ -208,7 +234,73 @@ export function buildProperties(view) {
       rows.push(row('材料来源', formatOrigin(material.origin)))
     }
 
-    return { empty: false, message: '', title: `构件 ${String(member.name ?? `#${member.id}`)}`, rows }
+    // 设计稿 01 的五个高频项：截面 / 材料 / β / 偏心 / 行为。
+    // 释放（releases）当前**没有文档字段**（见 `DocumentMember` 注释：随 T4 落地），
+    // 所以这里不显示"释放"这一行——显示"两端固接"会把"文档里没有这个字段"
+    // 说成一个已知事实。
+    rows.push(row('β', member.beta === undefined ? '0°' : toDisplayAngle(member.beta)))
+    rows.push(row('偏心', formatOffsets(member.offsets)))
+    rows.push(row('行为', labelFor(MEMBER_BEHAVIOR_LABELS, member.behavior ?? 'structural')))
+
+    const highLabels = ['截面', '材料', 'β', '偏心', '行为']
+    const highRows = highLabels
+      .map((label) => rows.find((item) => item.label === label))
+      .filter((item) => item !== undefined)
+    const moreRows = rows.filter((item) => !highLabels.includes(item.label))
+
+    const memberName =
+      typeof member.name === 'string' && member.name.length > 0 ? ` · ${member.name}` : ''
+    return {
+      empty: false,
+      message: '',
+      // 紧凑形态隐藏了"实体"行，标题必须自己带上编号：否则用户看不出选的是哪根。
+      title: `构件 #${String(member.id)}${memberName}`,
+      rows,
+      highRows,
+      moreRows,
+    }
+  }
+
+  if (kind === 'node') {
+    const { nodes } = deriveNodes(document)
+    const node = findNode(nodes, id)
+    if (node === undefined) {
+      return {
+        empty: false,
+        message:
+          `选中的结点 #${String(id ?? '?')} 不在当前文档的结点视图中（几何可能已变），请重新选择。`,
+        title: '属性',
+        rows: [],
+      }
+    }
+    const connected = node.memberIds
+      .map((memberId) => findById(document.members, memberId))
+      .filter((item) => item !== undefined)
+    const rows = [
+      row('实体', `结点 #${String(node.id)}`),
+      row('坐标', `${toDisplayPoint(node.point)} m`),
+      row('关联构件', `${node.memberIds.length} 根`),
+      row('关联支座', `${node.supportIds.length} 个`),
+      ...(node.linkIds.length === 0 ? [] : [row('关联连接', `${node.linkIds.length} 个`)]),
+      ...(connected.length === 0
+        ? []
+        : [
+            row(
+              '构件列表',
+              connected
+                .map((member) => `#${String(member.id)} ${labelFor(MEMBER_KIND_LABELS, member.kind)}`)
+                .join('、'),
+            ),
+          ]),
+    ]
+    return {
+      empty: false,
+      message: '',
+      title: `结点 #${String(node.id)}`,
+      rows,
+      highRows: rows.filter((item) => ['坐标', '关联构件', '关联支座'].includes(item.label)),
+      moreRows: rows.filter((item) => !['坐标', '关联构件', '关联支座'].includes(item.label)),
+    }
   }
 
   if (kind === 'section') {
@@ -296,15 +388,33 @@ export function buildProperties(view) {
 
   return {
     empty: false,
-    message: `未知的选中类型「${String(kind)}」：界面只认识 member / section / material / group。`,
+    message:
+      `未知的选中类型「${String(kind)}」：界面只认识 member / section / material / group / node。`,
     title: '属性',
     rows: [],
   }
 }
 
-/** 纯函数：视图状态 → 属性面板 vnode。 */
+/** "更多属性…" 展开后的提示：值可能来自很长的来源串，展开是用户明确动作。 */
+const MORE_STYLE =
+  'margin:8px 0 0;padding:4px 8px;border:1px dashed #2c3a48;border-radius:5px;' +
+  'color:#7d8b9a;font-size:12px;text-align:center;cursor:pointer'
+
+/**
+ * 纯函数：视图状态 → 属性面板 vnode。
+ *
+ * 构件/结点默认只显示 **5 个高频项**，其余收进"更多属性…"（设计稿 01 的紧凑形态）；
+ * 其它实体没有那么多字段，保持完整列表。展开与否是面板自己的界面状态（`view.ui`），
+ * 不进 store、不触发别的面板重画。
+ */
 export function renderProperties(view) {
   const properties = buildProperties(view)
+  const highRows = properties.highRows
+  const expanded = view?.ui?.moreExpanded === true
+  const moreRows = properties.moreRows ?? []
+
+  // 紧凑形态只收"前 5 项"；展开把其余行插在下面，高频项始终在最上面。
+  const visibleRows = highRows === undefined || highRows.length === 0 ? properties.rows : highRows
 
   return h(
     'section',
@@ -322,20 +432,51 @@ export function renderProperties(view) {
           { style: properties.rows.length === 0 ? NOTE_STYLE : SUBHEADING_STYLE },
           properties.message,
         ),
-    properties.rows.length === 0 ? null : renderRows(properties.rows),
+    visibleRows.length === 0 ? null : renderRows(visibleRows),
+    expanded && moreRows.length > 0
+      ? h('div', null, h('p', { style: SUBHEADING_STYLE }, '更多属性'), renderRows(moreRows))
+      : null,
+    highRows === undefined || moreRows.length === 0
+      ? null
+      : h(
+          'div',
+          {
+            class: 'bio-properties-more',
+            style: MORE_STYLE,
+            dataset: { action: 'toggle-more' },
+            onClick: () => view?.ui?.toggleMore?.(),
+          },
+          expanded ? '收起更多属性' : `更多属性…（${moreRows.length} 项）`,
+        ),
   )
+}
+
+/** 属性面板的界面状态：只记"更多属性"是否展开。 */
+function createPropertiesUi(repaint) {
+  let moreExpanded = false
+  return {
+    get moreExpanded() {
+      return moreExpanded
+    },
+    toggleMore() {
+      moreExpanded = !moreExpanded
+      repaint()
+    },
+  }
 }
 
 /** 造一个绑定指定 store 的属性面板（测试用）。 */
 export function createPropertiesPanel(store) {
   return createPanel({
-    id: 'struct-workbench-properties',
+    id: 'struct-workbench.properties',
     title: '属性',
     slot: 'right',
+    group: 'properties',
     order: 10,
     icon: '◧',
     store,
     render: renderProperties,
+    createUi: createPropertiesUi,
   })
 }
 
