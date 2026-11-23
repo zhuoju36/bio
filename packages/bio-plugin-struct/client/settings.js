@@ -6,6 +6,7 @@
  * `localStorage`（见 `persist.js`）；插件配置参数不在这里——那些由后端
  * schema 派生，见 ADR-0013。
  */
+import { CONTOUR_MODES } from './deformation-contour.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
 import { store } from './store.js'
 
@@ -125,6 +126,23 @@ export const displaySettings = {
     viewSelect.addEventListener('change', () => store.setResultView(viewSelect.value))
     const view = field('结果视图', viewSelect)
 
+    // ── 变形着色 ────────────────────────────────────────
+    // 只在「视图 = 变形」时生效：幅值（顺序色阶）或某一位移分量（对称范围
+    // + 发散色阶）。选项文案与视口图例同源（`CONTOUR_MODES`）。
+    const contourSelect = document.createElement('select')
+    for (const option of CONTOUR_MODES) {
+      const item = document.createElement('option')
+      item.value = option.id
+      item.textContent = option.menu
+      contourSelect.append(item)
+    }
+    contourSelect.value = store.deformationContour
+    contourSelect.title = '变形视图按合位移 |u| 或某一位移分量着色（分量取对称范围，负蓝 / 0 中性 / 正红）'
+    contourSelect.addEventListener('change', () =>
+      store.setDeformationContour(contourSelect.value),
+    )
+    const contour = field('变形着色（视图 = 变形）', contourSelect)
+
     container.append(
       mode.label,
       grid.row,
@@ -135,6 +153,7 @@ export const displaySettings = {
       gravity.row,
       scale.label,
       view.label,
+      contour.label,
     )
 
     const unsubscribe = store.subscribe(() => {
@@ -148,6 +167,9 @@ export const displaySettings = {
       if (gravity.input.checked !== store.showGravity) gravity.input.checked = store.showGravity
       if (modeSelect.value !== store.displayMode) modeSelect.value = store.displayMode
       if (viewSelect.value !== store.resultView) viewSelect.value = store.resultView
+      if (contourSelect.value !== store.deformationContour) {
+        contourSelect.value = store.deformationContour
+      }
     })
     return () => unsubscribe()
   },

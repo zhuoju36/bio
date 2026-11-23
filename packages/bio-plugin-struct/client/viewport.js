@@ -48,6 +48,17 @@ import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
 import { createWarnOnce, displacedPoint, displacementMismatch, hermiteTangents, rotationAt } from './deformation.js'
+import {
+  CONTOUR_MODES,
+  contourColor,
+  contourRange,
+  formatContourLegend,
+  gradientVertexColors,
+  isContourMode,
+  nodalComponent,
+  nodalMagnitudes,
+  vertexColorsForValues,
+} from './deformation-contour.js'
 import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
 import { formatReadout, isNegligible, zeroText } from './display-number.js'
 import * as G from './geometry.js'
@@ -56,6 +67,9 @@ import { createViewportPanel } from './panel-meta.js'
 import { createPromptBar } from './prompt.js'
 import {
   buildArrowRow,
+  buildContourPoints,
+  buildDeformedLine,
+  buildDeformedLineSegments,
   buildForceFlag,
   buildLabel,
   buildMemberMesh,
@@ -202,6 +216,40 @@ function vec3(vector) {
   return new THREE.Vector3(vector[0], vector[1], vector[2])
 }
 
+/**
+ * 着色模式描述（`CONTOUR_MODES` 的单源查询）。
+ *
+ * store 已经用 `isContourMode` 拒绝非法值；这里再兜一层是因为旧 `localStorage`
+ * 或外部脚本可能直接改 store 字段——视口不能因此画错色阶。
+ *
+ * @param {string} mode
+ * @returns {{id:string, menu:string, title:string, symbol:string}}
+ */
+function contourModeInfo(mode) {
+  return CONTOUR_MODES.find((item) => item.id === mode) ?? CONTOUR_MODES[0]
+}
+
+/**
+ * 色标渐变条的 CSS 停靠点（HTML 图例用）。
+ *
+ * 与三维顶点色**同一个** `contourColor`：色标与模型如果各算一套，切模式时
+ * 就会出现"图例是发散色阶、模型还是顺序色阶"的错位。
+ *
+ * @param {{min?:number, max?:number, degenerate?:boolean, mode?:string}} range
+ * @returns {string} 逗号分隔的 `rgb(...)`（供 `linear-gradient`）
+ */
+function contourGradientCss(range) {
+  const low = Number.isFinite(range?.min) ? range.min : 0
+  const high = Number.isFinite(range?.max) ? range.max : 1
+  const mode = range?.mode
+  return [0, 0.25, 0.5, 0.75, 1]
+    .map((t) => {
+      const [r, g, b] = contourColor(low + t * (high - low), range, { mode })
+      return `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`
+    })
+    .join(',')
+}
+
 export const viewportPanel = createViewportPanel(function mount(container) {
     // ── DOM 骨架 ─────────────────────────────────────────────
     const wrapper = document.createElement('div')
@@ -287,7 +335,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 右下角色标（HTML 图例；模型本身仍是三维）。 */
     const colorbar = document.createElement('div')
     colorbar.style.cssText =
-      'position:absolute;right:12px;bottom:120px;width:150px;display:none;' +
+      'position:absolute;right:12px;bottom:120px;width:168px;display:none;' +
       'padding:8px 10px;border-radius:4px;background:rgba(13,18,24,.86);' +
       'border:1px solid #26313d;color:#7d8b9a;font:11px ui-sans-serif,system-ui,sans-serif;'
     wrapper.append(colorbar)
@@ -395,6 +443,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let sceneBox = new THREE.Box3(new THREE.Vector3(-5, -5, 0), new THREE.Vector3(5, 5, 4))
     let extent = 6
     let cloudValues = null // { map: Map<number, number>, min, max } 或 null
+    /**
+     * 变形云图的色标数据：`{ range, nodes, mode }` 或 `null`。
+     *
+     * 由 `rebuildDeformation` 在**当前工况**上算出，`renderLegend` 只读它；
+     * 不在图例里重算范围——两处各算一次，切换工况时就可能一个已更新、
+     * 一个还是旧值，色标与图中颜色对不上。
+     */
+    let deformationLegend = null
     let pickables = []
     /**
      * 线框模式的三个批次（构件 / 结点 / 板轮廓）。
@@ -1448,7 +1504,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     // ── 结果重建 ───────────────────────────────────────────
     /**
-     * 变形图。
+     * 变形图（按位移值的云图：点 + 线）。
+     *
+     * 数值映射在 `deformation-contour.js`（纯函数、可测），这里只负责把
+     * "值 → 颜色"变成 three 的顶点色：
+     *
+     *  - **线**：每根变形曲线（Hermite）按两端结点的值渐变着色——一条构件
+     *    内部也能看到位移从一端到另一端的爬升；板/墙的变形轮廓按四个角点
+     *    各自的值着色；
+     *  - **点**：变形后的结点位置另起一个 `Points` 批次，按同一个值着色；
+     *  - **两种模式**：合位移 `|u|`（非负、顺序色阶、范围 `[0,max]`）与
+     *    分量 `Ux/Uy/Uz`（有符号、发散色阶、对称范围 `[-r,+r]`，0 在中点）；
+     *  - **原构形保持中性色**：未变形的构件/结点/板不染色，否则看不出
+     *    "变形后相对变形前"的对比（这是云图能不能读的前提）；
+     *  - **自适应范围**：`contourRange` 取当前工况实际数据，切换工况/重建
+     *    时重算；放大倍数只改位置（`displacedPoint`），不改数值。
      *
      * 两条前置校验，任一失败就**整张不画**并把原因放进画布左下角的问题清单
      * （`notes.results`），而不是抛异常：
@@ -1475,10 +1545,97 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         warnOnce(mismatch)
         return
       }
+
+      // 着色模式：合位移（顺序色阶）或某一位移分量（对称范围 + 发散色阶）。
+      // 值只与位移有关，与放大倍数无关；坏结点写 NaN（不补 0），
+      // `contourRange` 会跳过它们并计入 `skipped`。
+      const mode = isContourMode(store.deformationContour) ? store.deformationContour : 'magnitude'
+      const modeInfo = contourModeInfo(mode)
+      const values =
+        mode === 'magnitude'
+          ? nodalMagnitudes(caseResult.displacements, dofs, nodes.length)
+          : nodalComponent(caseResult.displacements, dofs, nodes.length, mode)
+      let range = null
+      if (values === undefined) {
+        const reason =
+          `变形云图：无法从位移数组取结点${modeInfo.symbol}（自由度或长度不合法），` +
+          '本条只画橙色变形线、不做数值着色'
+        notes.results.push(reason)
+        warnOnce(reason)
+      } else {
+        range = contourRange(values, { mode })
+        if (range.skipped > 0) {
+          notes.results.push(
+            `${range.skipped} 个结点的位移不是有限数（NaN/Infinity），已跳过、不参与色标范围`,
+          )
+        }
+        const finiteCount = nodes.length - range.skipped
+        if (finiteCount === 0) {
+          // 全是坏数据：没有可映射的值，不显示一个假的 0–0 色标。
+          notes.results.push(
+            '变形云图：没有可用的结点位移（全部为 NaN/Infinity），已跳过着色',
+          )
+          range = null
+        }
+      }
+
       // 线框模式把全部曲线压进一个 LineSegments：10 万根构件逐根建 Line 就是
       // 10 万次 draw call，和"点线模式能打开大模型"直接冲突。
       const wire = store.displayMode === 'wire'
+      /** 旧路径（没有幅值时）使用的折线集合。 */
       const polylines = []
+      /** 云图路径：扁平的位置/颜色（每段 2 个顶点，与 polylineSegments 同布局）。 */
+      const segments = []
+      const segmentColors = []
+      /** 变形后的结点位置与幅值（点云）。 */
+      const contourNodes = []
+      const contourNodeValues = []
+
+      /**
+       * 追加一条变形折线。
+       *
+       * `colors === null` 回退到旧行为（整条橙色线）：数据不合法时宁可"没有
+       * 云图但图还在"，也不要拿默认色冒充数值映射。
+       */
+      const addDeformedPolyline = (points, colors) => {
+        if (points.length < 2) return
+        if (colors === null) {
+          if (wire) {
+            polylines.push(points)
+            return
+          }
+          const line = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(
+              points.map((point) => new THREE.Vector3(point[0], point[1], point[2])),
+            ),
+            palette.deformed,
+          )
+          line.renderOrder = 999
+          groups.deformed.add(line)
+          return
+        }
+        if (wire) {
+          for (let index = 0; index < points.length - 1; index += 1) {
+            const a = points[index]
+            const b = points[index + 1]
+            const ca = index * 3
+            const cb = (index + 1) * 3
+            segments.push(a[0], a[1], a[2], b[0], b[1], b[2])
+            segmentColors.push(
+              colors[ca],
+              colors[ca + 1],
+              colors[ca + 2],
+              colors[cb],
+              colors[cb + 1],
+              colors[cb + 2],
+            )
+          }
+          return
+        }
+        const line = buildDeformedLine(points, colors, palette.deformedContour)
+        if (line !== null) groups.deformed.add(line)
+      }
+
       for (const member of geometry?.members ?? []) {
         if (isPlateMember(member)) {
           const corners = cornersOf(member)
@@ -1497,20 +1654,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               points.length = 0
               break
             }
-            points.push(new THREE.Vector3(...point))
+            points.push(point)
           }
           if (points.length !== 4) continue
-          if (wire) {
-            const loop = points.map((point) => [point.x, point.y, point.z])
-            polylines.push([...loop, loop[0]])
-            continue
+          // 闭合：最后一段回到第 0 个角点。
+          const loop = [...points, points[0]]
+          let colors = null
+          if (range !== null) {
+            const cornerValues = [0, 1, 2, 3].map((index) => values[nodeIds[index] - 1])
+            colors = vertexColorsForValues([...cornerValues, cornerValues[0]], range, { mode })
           }
-          const line = new THREE.Line(
-            new THREE.BufferGeometry().setFromPoints([...points, points[0].clone()]),
-            palette.deformed,
-          )
-          line.renderOrder = 999
-          groups.deformed.add(line)
+          addDeformedPolyline(loop, colors)
           continue
         }
         const node0 = nodesByNodeId.get(member.nodeIds?.[0])
@@ -1519,7 +1673,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const p0 = displacedPoint(node0, caseResult.displacements, dofs, scale, warnOnce)
         const p1 = displacedPoint(node1, caseResult.displacements, dofs, scale, warnOnce)
         if (p0 === undefined || p1 === undefined) continue
-        const length = new THREE.Vector3(...node0.coords).distanceTo(new THREE.Vector3(...node1.coords))
         // 切线必须按 `θ × e1` 映射，不能把转角分量直接当切线（符号会反，
         // 两根结点的简支梁会被画成向上拱）。见 deformation.js 的 hermiteTangents。
         const tangents = hermiteTangents(
@@ -1532,22 +1685,64 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const m0 = tangents?.m0 ?? [0, 0, 0]
         const m1 = tangents?.m1 ?? [0, 0, 0]
         const curvePoints = G.hermiteCurvePoints(p0, p1, m0, m1, 24)
-        if (wire) {
-          polylines.push(curvePoints)
-          continue
+        let colors = null
+        if (range !== null) {
+          const startValue = values[node0.id - 1]
+          const endValue = values[node1.id - 1]
+          colors = gradientVertexColors(curvePoints.length, startValue, endValue, range, { mode })
         }
-        const line = new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(
-            curvePoints.map((point) => new THREE.Vector3(...point)),
-          ),
-          palette.deformed,
-        )
-        line.renderOrder = 999
-        groups.deformed.add(line)
+        addDeformedPolyline(curvePoints, colors)
       }
+
+      if (range !== null) {
+        // 变形后的结点：坏点跳过（`displacedPoint` 已告警），不画 NaN 顶点。
+        for (const node of nodes) {
+          if (node === null || typeof node !== 'object') continue
+          const point = displacedPoint(node, caseResult.displacements, dofs, scale, warnOnce)
+          if (point === undefined) continue
+          const nodeValue = values[node.id - 1]
+          if (!Number.isFinite(nodeValue)) continue
+          contourNodes.push(point)
+          contourNodeValues.push(nodeValue)
+        }
+        if (contourNodes.length > 0) {
+          const batch = buildContourPoints(
+            contourNodes,
+            vertexColorsForValues(contourNodeValues, range, { mode }),
+            palette.nodeContour,
+          )
+          if (batch !== null) groups.deformed.add(batch)
+        }
+        deformationLegend = { range, nodes: contourNodes.length, mode }
+        if (range.degenerate) {
+          notes.results.push(
+            `变形云图：${mode === 'magnitude' ? '位移' : modeInfo.symbol} 全为 0（单一颜色，色标注明）`,
+          )
+        } else {
+          const legend = formatContourLegend(range, { mode })
+          const scale =
+            mode === 'magnitude'
+              ? '蓝→绿→黄→红，自适应范围'
+              : '负蓝→中性灰→正红，对称范围'
+          notes.results.push(
+            `变形云图：${contourNodes.length} 个结点按 ${modeInfo.symbol} 着色（` +
+              `${legend.minText}–${legend.maxText} mm，${scale}，放大倍数不影响颜色）`,
+          )
+        }
+      }
+
       if (wire) {
-        const batch = buildWireDeformed(polylines, palette.wireDeformed)
-        if (batch !== null) groups.deformed.add(batch)
+        if (segments.length > 0) {
+          const batch = buildDeformedLineSegments(
+            new Float32Array(segments),
+            new Float32Array(segmentColors),
+            palette.deformedContour,
+          )
+          if (batch !== null) groups.deformed.add(batch)
+        } else if (polylines.length > 0) {
+          const batch = buildWireDeformed(polylines, palette.wireDeformed)
+          if (batch !== null) groups.deformed.add(batch)
+        }
       }
     }
 
@@ -1682,10 +1877,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       clearGroup(groups.deformed)
       clearGroup(groups.internalForces)
       notes.results = []
+      // 色标数据每次结果重建都先清空：当前视图不是变形时不能留下上一份范围。
+      deformationLegend = null
       const caseResult = store.activeCase()
 
       // 原构形与变形图：默认同时显示；取消"显示原构形"时隐藏实体构件，
-      // 只留下琥珀色变形线（与真实软件的"仅显示变形后"一致）。
+      // 只留下变形云图（与真实软件的"仅显示变形后"一致）。
       updateVisibility()
 
       if (store.solution === null) {
@@ -1718,6 +1915,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
         }
       }
+
       renderLegend()
     }
 
@@ -1842,7 +2040,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       addDot('#8fb8d8', '原始构架')
       if (store.solution !== null && store.resultView === 'deformation') {
-        addDot('#ffb454', `变形（放大 ${store.scale}×）`)
+        // 色阶与色标同源（contourColor），dot 用渐变表示当前着色模式：
+        // 幅值蓝→绿→黄→红，分量负蓝→中性→正红。不再是一块橙色。
+        const mode = isContourMode(store.deformationContour)
+          ? store.deformationContour
+          : 'magnitude'
+        const modeInfo = contourModeInfo(mode)
+        const dotRange = deformationLegend?.range ?? { min: 0, max: 1, degenerate: false, mode }
+        addDot(
+          `linear-gradient(90deg,${contourGradientCss(dotRange)})`,
+          `变形（放大 ${store.scale}×，按 ${modeInfo.symbol} 着色）`,
+        )
       }
       const mode = VIEW_LABEL[store.resultView] ?? store.resultView
       const caseName = store.caseName === null ? DASH : store.caseName
@@ -1850,7 +2058,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       hud.append(document.createTextNode(`  ·  显示 ${display}  ·  视图 ${mode}  ·  工况 ${caseName}`))
 
       // 色标：云图有数据时才显示（HTML 图例允许，模型本身仍是三维）。
-      if (store.resultView === 'stress' && cloudValues !== null) {
+      //
+      // 变形视图的色标写的是**位移 (mm)**：内部米、显示 mm、三位小数。
+      // 幅值模式两档刻度 + 右侧最大值；分量模式三档刻度（-r/0/+r）+
+      // 右侧 ±r；退化（全 0）时右侧改写成"位移全为 0"/"Ux 全为 0"。
+      if (store.resultView === 'deformation' && deformationLegend !== null) {
+        const { range, mode } = deformationLegend
+        const legend = formatContourLegend(range, { mode })
+        const stops = contourGradientCss(range)
+        // 幅值：两档刻度 0 / max；分量：三档 -r / 0 / +r（0 在色标中点）。
+        const ticks = legend.symmetric
+          ? `<span>${legend.minText}</span><span>${legend.midText}</span><span>${legend.maxText}</span>`
+          : `<span>${legend.minText}</span><span>${legend.maxText}</span>`
+        colorbar.innerHTML =
+          '<div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:5px">' +
+          `<span>${legend.title}</span><span style="color:#d8e2ec;white-space:nowrap">${legend.rightText}</span></div>` +
+          `<div style="height:9px;border-radius:2px;background:linear-gradient(90deg,${stops})"></div>` +
+          `<div style="display:flex;justify-content:space-between;margin-top:4px;font-size:10px">` +
+          `${ticks}</div>`
+        colorbar.style.display = 'block'
+      } else if (store.resultView === 'stress' && cloudValues !== null) {
         const stops = [0, 0.25, 0.5, 0.75, 1]
           .map((t) => {
             const [r, g, b] = G.colorScale(t * (cloudValues.max - cloudValues.min) + cloudValues.min, cloudValues.min, cloudValues.max)
@@ -2218,6 +2445,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       showLoads: undefined,
       showGravity: undefined,
       resultView: undefined,
+      deformationContour: undefined,
       inactive: '',
       cloud: false,
     }
@@ -2243,6 +2471,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const caseChanged = store.caseName !== last.caseName
       const scaleChanged = store.scale !== last.scale
       const viewChanged = store.resultView !== last.resultView
+      // 变形着色模式只影响变形视图，但切换后必须重算顶点色与色标；
+      // 不重建模型（10 万构件的线框与模式无关）。
+      const contourChanged = store.deformationContour !== last.deformationContour
       const selectionChanged = store.selection !== last.selection
       const loadsToggle = store.showLoads !== last.showLoads
       const gravityToggle = store.showGravity !== last.showGravity
@@ -2268,6 +2499,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showSupports: store.showSupports,
         showGrid: store.showGrid,
         resultView: store.resultView,
+        deformationContour: store.deformationContour,
         inactive: inactiveKey,
         cloud,
       }
@@ -2301,7 +2533,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           rebuildResults()
           updateSelection()
         } else {
-          if (solutionChanged || caseChanged || scaleChanged || viewChanged) rebuildResults()
+          if (solutionChanged || caseChanged || scaleChanged || viewChanged || contourChanged) {
+            rebuildResults()
+          }
           if (solutionChanged || caseChanged || loadsToggle || gravityToggle || labelsToggle)
             rebuildLoads()
           // 支座/网格不重建模型：勾一下开关不该重算 10 万构件的线框几何。
