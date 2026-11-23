@@ -1418,7 +1418,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       notes.loads = []
       loadEntries = []
 
-      if (!store.showLoads) return
+      // 荷载与信息标签是两个开关：只勾"显示信息标签"时仍有标签可看（数值本身
+      // 就是信息），所以这里不能再用 `showLoads` 一票否决。
+      const showArrows = store.showLoads
+      if (!showArrows && !store.showLabels) return
       if (store.document === null) {
         if (store.documentError !== null) {
           notes.loads.push(`荷载不可用：${store.documentError}`)
@@ -1443,7 +1446,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const load = entry.load
         const scale = entry.factor
         if (load.kind === 'temperature') {
-          notes.loads.push('温度荷载以约束应变参与求解，不绘制箭头')
+          if (showArrows) notes.loads.push('温度荷载以约束应变参与求解，不绘制箭头')
           continue
         }
         if (load.kind === 'nodal') {
@@ -1481,7 +1484,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             }
             const arrow = buildNodalArrow(tip, direction, length, palette.loadNodal, palette)
             if (arrow !== null) {
-              groups.loads.add(arrow)
+              if (showArrows) groups.loads.add(arrow)
               if (label !== null) {
                 // 标签贴在箭头尾部（离开结点，不压住构件上的其他标注）。
                 addLabel(label, G.sub(tip, G.mul(direction, length)), labelHeight)
@@ -1527,7 +1530,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             length,
             tipOffset,
           })
-          groups.loads.add(buildArrowRow(arrows, palette.loadLine, palette))
+          if (showArrows) groups.loads.add(buildArrowRow(arrows, palette.loadLine, palette))
           const label = L.loadLabel(load, scale)
           if (label !== null && arrows.length > 0) {
             const middle = arrows[Math.floor(arrows.length / 2)]
@@ -1574,7 +1577,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             length,
             thickness,
           })
-          groups.loads.add(buildArrowRow(arrows, palette.loadSurface, palette))
+          if (showArrows) groups.loads.add(buildArrowRow(arrows, palette.loadSurface, palette))
           const label = L.loadLabel(load, scale)
           if (label !== null) {
             const centroid = G.quadPoint(corners, 0.5, 0.5)
@@ -1584,8 +1587,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
 
-      // 自重/体积力：默认关（一上来满屏箭头没有信息量）。
-      if (store.showGravity) {
+      // 自重/体积力：默认关（一上来满屏箭头没有信息量）；箭头总开关关掉时
+      // 也不画（它是"荷载箭头"的一种），只勾标签时同理。
+      if (showArrows && store.showGravity) {
         const selfWeight = L.selfWeightEntries(store.document, store.caseName, documentMembers)
         if (selfWeight.multiplier > 0) {
           const maxWeight = Math.max(...selfWeight.entries.map((item) => item.weight), 0)
