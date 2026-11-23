@@ -6,8 +6,22 @@
  *
  * 所有数值都来自 `/api/solve`（位移/反力）与 `/api/struct/state`（文档：
  * 截面尺寸、荷载样式）。视口拿这两份数据画图，自己不做结构计算。
+ *
+ * ## 显示偏好
+ *
+ * `displayMode` / `showLoads` / `showLabels` / `showSupports` / `showGrid`
+ * 是**本地界面偏好**：不进文档、不参与求解，只在 `localStorage` 里记住
+ * （见 `persist.js`）。默认值按用户裁决：**点线**、不显示荷载与信息标签、
+ * 不显示支座，保留网格与坐标轴。
  */
+import { createDefaultDisplayPersistence } from './persist.js'
+
 const listeners = new Set()
+
+/** 持久化实例只建一次；`localStorage` 不可用时它读默认值、写返回 false。 */
+const displayPersistence = createDefaultDisplayPersistence()
+/** 模块加载时读一次：刷新页面后沿用上次的显示模式与图层开关。 */
+const storedDisplay = displayPersistence.load()
 
 const VIEWS = new Set(['deformation', 'moment', 'shear', 'axial', 'stress'])
 
@@ -22,10 +36,23 @@ export const store = {
   caseName: null,
   scale: 150,
   showUndeformed: true,
-  /** 荷载箭头（集中力/线荷载/面荷载）总开关。 */
-  showLoads: true,
+  /**
+   * 显示模式：`'wire'` 点线（默认）/ `'solid'` 实体。
+   *
+   * 默认 `wire` 是用户裁决：只画结点和构件的点线，不画实体截面形状。
+   * `solid` 保留原来的实体盒 + 板棱柱画法，属于可选项。
+   */
+  displayMode: storedDisplay.displayMode,
+  /** 荷载箭头（集中力/线荷载/面荷载）总开关；默认关（用户裁决）。 */
+  showLoads: storedDisplay.showLoads,
+  /** 信息标签（集中力数值等 Sprite）开关；默认关（用户裁决）。 */
+  showLabels: storedDisplay.showLabels,
+  /** 支座符号开关；默认关（用户裁决），点线模式与实体模式共用这个开关。 */
+  showSupports: storedDisplay.showSupports,
+  /** 工作平面网格开关；默认开（属于交互反馈，不是模型信息）。 */
+  showGrid: storedDisplay.showGrid,
   /** 自重箭头（体积力）开关；默认关，避免画面一上来全是箭头。 */
-  showGravity: false,
+  showGravity: storedDisplay.showGravity,
   /** 结果视图：变形 / 弯矩 / 剪力 / 轴力 / 应力云图。 */
   resultView: 'deformation',
   /** 施工阶段未激活的构件 id；空数组 = 全部激活。 */
@@ -213,14 +240,65 @@ export const store = {
     this.emit()
   },
 
+  /**
+   * 切显示模式。非法值直接忽略（不写坏偏好、不让视口去猜）。
+   *
+   * 同一值重复设置也不 emit：视图菜单与快捷键会都调它，重复重建 10 万
+   * 构件的线框没有任何意义。
+   */
+  setDisplayMode(mode) {
+    if (mode !== 'wire' && mode !== 'solid') return
+    if (this.displayMode === mode) return
+    this.displayMode = mode
+    this.persistDisplay()
+    this.emit()
+  },
+
+  /** `M` 快捷键：点线 ⇄ 实体。 */
+  toggleDisplayMode() {
+    this.setDisplayMode(this.displayMode === 'wire' ? 'solid' : 'wire')
+  },
+
   setShowLoads(value) {
     this.showLoads = Boolean(value)
+    this.persistDisplay()
+    this.emit()
+  },
+
+  setShowLabels(value) {
+    this.showLabels = Boolean(value)
+    this.persistDisplay()
+    this.emit()
+  },
+
+  setShowSupports(value) {
+    this.showSupports = Boolean(value)
+    this.persistDisplay()
+    this.emit()
+  },
+
+  setShowGrid(value) {
+    this.showGrid = Boolean(value)
+    this.persistDisplay()
     this.emit()
   },
 
   setShowGravity(value) {
     this.showGravity = Boolean(value)
+    this.persistDisplay()
     this.emit()
+  },
+
+  /** 把当前显示偏好写进 `localStorage`（写失败静默：偏好不是数据）。 */
+  persistDisplay() {
+    displayPersistence.save({
+      displayMode: this.displayMode,
+      showLoads: this.showLoads,
+      showGravity: this.showGravity,
+      showLabels: this.showLabels,
+      showSupports: this.showSupports,
+      showGrid: this.showGrid,
+    })
   },
 
   setResultView(view) {

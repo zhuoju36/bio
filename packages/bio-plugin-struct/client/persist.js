@@ -1,0 +1,112 @@
+/**
+ * 显示偏好的持久化（本地 `localStorage`，取不到就退化为内存）。
+ *
+ * 为什么单独一层：`displayMode` / 荷载 / 标签 / 支座 / 网格是**本地界面
+ * 偏好**，既不能进文档（会让"打开同一份文档"因别人的显示习惯而变），
+ * 也不该散落在各处手写 `JSON.parse`。这里沿用仓库里既有的做法
+ * （`bio-ui/src/layout.ts` 的 `createLocalStorageLayoutStore`）：
+ *
+ *  - 访问 `localStorage` 本身可能抛（隐私模式 / 沙箱），所以先 try 一次；
+ *  - 读到的 JSON 可能是旧版本 / 手改坏的，**逐字段校验**，坏字段回落默认值，
+ *    绝不因为一条偏好损坏就让视口起不来；
+ *  - 写失败（配额满 / 被禁用）只返回 `false`，不抛。
+ *
+ * 默认值本身就是契约的一部分（用户裁决：默认"点线"、不显示荷载与信息
+ * 标签、不显示支座；网格保留），所以集中写在这里而不是各调用点。
+ */
+
+/** 偏好键带版本号：字段语义变了就换键，旧值自然失效。 */
+export const DISPLAY_STORAGE_KEY = 'bio-plugin-struct.display.v1'
+
+/** 默认显示偏好（用户裁决：默认点和线，不显示荷载/标签/支座，保留网格）。 */
+export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
+  displayMode: 'wire',
+  showLoads: false,
+  showGravity: false,
+  showLabels: false,
+  showSupports: false,
+  showGrid: true,
+})
+
+const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 'showGrid']
+
+/**
+ * 任意输入 → 合法的显示偏好（不抛异常）。
+ *
+ * 只认已知字段与已知模式：旧版本多出来的字段忽略，坏类型回落默认值。
+ *
+ * @param {unknown} raw `JSON.parse` 的结果或任意对象
+ * @returns {{displayMode:'wire'|'solid', showLoads:boolean, showGravity:boolean,
+ *            showLabels:boolean, showSupports:boolean, showGrid:boolean}}
+ */
+export function normalizeDisplaySettings(raw) {
+  const source = raw !== null && typeof raw === 'object' ? raw : {}
+  const settings = { ...DEFAULT_DISPLAY_SETTINGS }
+  if (source.displayMode === 'wire' || source.displayMode === 'solid') {
+    settings.displayMode = source.displayMode
+  }
+  for (const key of BOOLEAN_KEYS) {
+    if (typeof source[key] === 'boolean') settings[key] = source[key]
+  }
+  return settings
+}
+
+/**
+ * 基于一个 `Storage` 形状的对象（`getItem` / `setItem`）建读写器。
+ *
+ * @param {Pick<Storage, 'getItem'|'setItem'>|null|undefined} storage
+ *   测试里传 `Map` 包装；浏览器里传 `localStorage`
+ * @returns {{load: () => ReturnType<typeof normalizeDisplaySettings>,
+ *            save: (settings: unknown) => boolean}}
+ */
+export function createDisplayPersistence(storage) {
+  const usable = storage !== null && storage !== undefined && typeof storage.getItem === 'function'
+  return {
+    load() {
+      if (!usable) return normalizeDisplaySettings(null)
+      let text = null
+      try {
+        text = storage.getItem(DISPLAY_STORAGE_KEY)
+      } catch {
+        // 隐私模式：读不到就当没存过（默认值仍然可用）。
+        return normalizeDisplaySettings(null)
+      }
+      if (typeof text !== 'string' || text.length === 0) return normalizeDisplaySettings(null)
+      let raw = null
+      try {
+        raw = JSON.parse(text)
+      } catch {
+        // 手改坏的 JSON：回到默认值，不抛。
+        return normalizeDisplaySettings(null)
+      }
+      return normalizeDisplaySettings(raw)
+    },
+    save(settings) {
+      if (!usable || typeof storage.setItem !== 'function') return false
+      try {
+        storage.setItem(DISPLAY_STORAGE_KEY, JSON.stringify(normalizeDisplaySettings(settings)))
+        return true
+      } catch {
+        // 配额满 / 禁用：偏好丢失不是致命错误，界面照常工作。
+        return false
+      }
+    },
+  }
+}
+
+/** 取浏览器 `localStorage`；不存在或被禁用时返回 `null`（调用方退化为默认值）。 */
+export function defaultStorage() {
+  try {
+    return globalThis.localStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 默认持久化实例：`localStorage` 可用就用它，否则是一个永远"存不进去"
+ * 的替身——读默认值、写返回 false，接口始终存在（Node 测试也走这条）。
+ */
+export function createDefaultDisplayPersistence() {
+  return createDisplayPersistence(defaultStorage())
+}

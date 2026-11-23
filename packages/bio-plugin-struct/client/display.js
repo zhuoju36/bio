@@ -1,0 +1,176 @@
+/**
+ * 显示模式（`wire` 点线 / `solid` 实体）与"按模式建图元"的**单一决策点**。
+ *
+ * 为什么抽成独立模块：`viewport.js` 依赖 three 与 `/vendor/jsm/**`，Node 测试
+ * import 不了它；而"`wire` 模式**绝不能**去建 `BoxGeometry`"是性能契约的
+ * 关键决策，必须能被测试用替身函数钉住（计数断言 `buildMemberMesh` 为 0 次）。
+ *
+ * 本模块**不 import three**：它只按模式把"画什么"分派给注入的 builder，
+ * 真实实现由视口提供，测试注入计数替身。
+ */
+import { distance, isVec3 } from './geometry.js'
+
+/** 允许的显示模式；顺序即视图菜单里的顺序（点线在前 = 默认）。 */
+export const DISPLAY_MODES = Object.freeze(['wire', 'solid'])
+
+/** 默认显示模式：用户裁决"默认只需要用点和线显示节点和构件"。 */
+export const DEFAULT_DISPLAY_MODE = 'wire'
+
+/** 显示模式的界面名（菜单 / 图例共用一份文案）。 */
+export const DISPLAY_MODE_LABELS = Object.freeze({ wire: '点线', solid: '实体' })
+
+/** `value` 是否是合法显示模式。 */
+export function isDisplayMode(value) {
+  return value === 'wire' || value === 'solid'
+}
+
+/**
+ * 模式 → 构建路径。非法值一律按默认 `wire` 处理（宁可画轻的，不要
+ * 因为一个坏偏好去建 10 万份 BoxGeometry）。
+ *
+ * @param {unknown} mode
+ * @returns {'wire'|'solid'}
+ */
+export function displayPath(mode) {
+  return mode === 'solid' ? 'solid' : 'wire'
+}
+
+/** 构件是不是能画成一条线（与 `wire.js` 的过滤判据一致，用来数被跳过的构件）。 */
+function isWireSegment(member) {
+  if (member === null || typeof member !== 'object') return false
+  if (!isVec3(member.from) || !isVec3(member.to)) return false
+  return distance(member.from, member.to) > 1e-6
+}
+
+/**
+ * 按显示模式构建模型图元。
+ *
+ * `wire` 路径只调 `builders.wire*`，**一次也不调** `builders.solidMember/
+ * solidPlate`——10 万构件时的 draw call 与几何数量由这一点保证。
+ *
+ * @param {{
+ *   mode?: unknown,
+ *   visuals?: readonly {
+ *     kind?: 'member'|'plate', member: object, size?: {b:number,h:number},
+ *     corners?: number[][]|null, thickness?: number, kindName?: string
+ *   }[],
+ *   nodes?: readonly {id:number, coords:number[]}[],
+ *   selectedId?: number|null,
+ *   selectedNodeIds?: Iterable<number>,
+ *   inactiveIds?: Iterable<number>,
+ *   cloud?: {map:Map<number, number|number[]>, min:number, max:number}|null,
+ * }} input
+ * @param {{
+ *   solidMember?: (visual: object) => object|null,
+ *   solidPlate?: (visual: object) => object|null,
+ *   markInactive?: (object: object) => void,
+ *   wireMembers?: (members: readonly object[], options: object) => object|null,
+ *   wireNodes?: (nodes: readonly object[], options: object) => object|null,
+ *   wirePlates?: (plates: readonly object[], options: object) => object|null,
+ * }} builders 真实实现由视口注入；测试用计数替身
+ * @returns {{
+ *   path: 'wire'|'solid',
+ *   memberObjects: object[], plateObjects: object[], inactiveObjects: object[],
+ *   wire: {members:object|null, nodes:object|null, plates:object|null},
+ *   skipped: number,
+ * }} `wire.members/nodes/plates` 是 builder 返回的**批次记录**（含 object）。
+ */
+export function buildModelDisplay(input, builders) {
+  const source = input !== null && typeof input === 'object' ? input : {}
+  const deps = builders !== null && typeof builders === 'object' ? builders : {}
+  const path = displayPath(source.mode)
+  const visuals = Array.isArray(source.visuals) ? source.visuals : []
+  const nodes = Array.isArray(source.nodes) ? source.nodes : []
+  const selectedId = Number.isFinite(source.selectedId) ? source.selectedId : null
+  const inactive = source.inactiveIds instanceof Set
+    ? source.inactiveIds
+    : new Set(source.inactiveIds ?? [])
+  const cloud =
+    source.cloud !== null && typeof source.cloud === 'object' && source.cloud.map instanceof Map
+      ? source.cloud
+      : null
+
+  const result = {
+    path,
+    memberObjects: [],
+    plateObjects: [],
+    inactiveObjects: [],
+    wire: { members: null, nodes: null, plates: null },
+    skipped: 0,
+  }
+
+  if (path === 'wire') {
+    const memberDescriptors = []
+    const plateDescriptors = []
+    for (const visual of visuals) {
+      const member = visual !== null && typeof visual === 'object' ? visual.member : null
+      if (member === null || typeof member !== 'object') {
+        result.skipped += 1
+        continue
+      }
+      const inactiveHere = inactive.has(member.id) || visual.inactive === true
+      if (visual.kind === 'plate') {
+        const corners = Array.isArray(visual.corners) ? visual.corners : null
+        if (corners === null || corners.length < 4) {
+          result.skipped += 1
+          continue
+        }
+        plateDescriptors.push({ id: member.id, corners, inactive: inactiveHere })
+        continue
+      }
+      if (!isWireSegment(member)) {
+        result.skipped += 1
+        continue
+      }
+      memberDescriptors.push({
+        id: member.id,
+        from: member.from,
+        to: member.to,
+        kind: visual.kindName ?? member.kind,
+        inactive: inactiveHere,
+      })
+    }
+
+    if (memberDescriptors.length > 0) {
+      const built = deps.wireMembers?.(memberDescriptors, {
+        selectedId,
+        inactiveIds: inactive,
+        cloud,
+      })
+      result.wire.members = built ?? null
+    }
+    if (nodes.length > 0) {
+      const built = deps.wireNodes?.(nodes, { selectedNodeIds: source.selectedNodeIds })
+      result.wire.nodes = built ?? null
+    }
+    if (plateDescriptors.length > 0) {
+      const built = deps.wirePlates?.(plateDescriptors, { selectedId, inactiveIds: inactive })
+      result.wire.plates = built ?? null
+    }
+    return result
+  }
+
+  for (const visual of visuals) {
+    const member = visual !== null && typeof visual === 'object' ? visual.member : null
+    if (member === null || typeof member !== 'object') {
+      result.skipped += 1
+      continue
+    }
+    const inactiveHere = inactive.has(member.id) || visual.inactive === true
+    const object = visual.kind === 'plate' ? deps.solidPlate?.(visual) : deps.solidMember?.(visual)
+    if (object === null || object === undefined) {
+      result.skipped += 1
+      continue
+    }
+    if (inactiveHere) {
+      // 未激活：幽灵材质 + 虚线边由 builder 的外部钩子处理（视口提供）。
+      deps.markInactive?.(object)
+      result.inactiveObjects.push(object)
+    } else if (visual.kind === 'plate') {
+      result.plateObjects.push(object)
+    } else {
+      result.memberObjects.push(object)
+    }
+  }
+  return result
+}
