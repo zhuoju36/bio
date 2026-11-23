@@ -1,0 +1,488 @@
+/**
+ * 荷载的**显示层展开**：文档里的 `样式 → 工况 → 组合` 三级引用 → 一组
+ * 可绘制的 `{ load, factor }`。
+ *
+ * ## 为什么展开在客户端，而不是再求一次解
+ *
+ * 求解响应（`/api/solve`）只给位移与反力，**没有荷载**；而文档快照
+ * （`/api/struct/state`）有荷载样式。视口要画"当前工况施加了哪些荷载"，
+ * 只能把工况引用的样式按系数乘出来——这是**引用展开**，不是结构分析：
+ * 系数乘法在 ADR-0020 里有唯一定义，不涉及任何刚度/内力计算。
+ *
+ * 交给派生层算的是"荷载向量"，这里只回答"画哪些箭头、多长"。
+ *
+ * ## 端力 → 内力图采样
+ *
+ * 同一文件也提供 `CaseResult.localEndForces` → 逐构件内力采样的纯函数。
+ * 它只做**后处理**（端力是求解结果，不是重新求解），但当前 `/api/solve` 的
+ * 响应没有序列化 `localEndForces`（`examples/**` 不在本任务所有权内），
+ * 所以演示界面上这条路径是数据-gated 的：没有端力时视口显式提示，不画假图。
+ */
+import { isVec3, normalize, norm, sectionSize, sub } from './geometry.js'
+
+/** 全局方向名 → 单位向量（方向名来自 `LOAD_DIRECTIONS`）。 */
+const GLOBAL_DIRECTIONS = {
+  'global-X': [1, 0, 0],
+  'global-Y': [0, 1, 0],
+  'global-Z': [0, 0, 1],
+}
+
+const MEMBER_LOCAL = { 'local-x': 'axis', 'local-y': 'width', 'local-z': 'height' }
+const PLATE_LOCAL = { 'local-x': 'e1', 'local-y': 'e2', 'local-z': 'e3' }
+
+function finiteFactor(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 1
+}
+
+/** 自重系数缺省是 **0**（不施加），不能套用引用系数缺省 1 的规则。 */
+function finiteMultiplier(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+function asArray(value) {
+  return Array.isArray(value) ? value : []
+}
+
+/**
+ * 荷载方向 → 构件局部/全局单位向量。
+ *
+ * `basis` 是 {@link memberBasis} 的结果（`axis/width/height` 即内核的
+ * 局部 x/y/z）。方向名不认识时返回 `null`：视口据此跳过并报告，
+ * 不按某个默认方向猜——猜错方向比不画更危险。
+ *
+ * @param {string} direction
+ * @param {{axis:number[], width:number[], height:number}} basis
+ * @returns {number[]|null}
+ */
+export function memberDirectionVector(direction, basis) {
+  if (typeof direction !== 'string') return null
+  const global = GLOBAL_DIRECTIONS[direction]
+  if (global !== undefined) return [...global]
+  const key = MEMBER_LOCAL[direction]
+  if (key === undefined || basis === null || typeof basis !== 'object') return null
+  const vector = basis[key]
+  return isVec3(vector) ? normalize(vector) : null
+}
+
+/**
+ * 荷载方向 → 板/墙局部（`e1/e2/e3`）或全局单位向量。
+ *
+ * @param {string} direction
+ * @param {{e1:number[], e2:number[], e3:number[]}} axes
+ * @returns {number[]|null}
+ */
+export function plateDirectionVector(direction, axes) {
+  if (typeof direction !== 'string') return null
+  const global = GLOBAL_DIRECTIONS[direction]
+  if (global !== undefined) return [...global]
+  const key = PLATE_LOCAL[direction]
+  if (key === undefined || axes === null || typeof axes !== 'object') return null
+  const vector = axes[key]
+  return isVec3(vector) ? normalize(vector) : null
+}
+
+/**
+ * 按名字把工况/组合展开成 `{ load, factor }` 列表。
+ *
+ * 约束与文档层一致：
+ *  - 工况引用样式，系数缺省 1；
+ *  - 组合引用工况，系数相乘（`组合系数 × 工况里对该样式的系数`）；
+ *  - 缺工况 / 缺样式 / 缺组合系数都是**可显示的错误**，返回 `error` 文本，
+ *    同时返回已经展开出来的部分——界面能说"缺哪一条"，而不是整块空白。
+ *
+ * @param {object|null} document 文档快照（`/api/struct/state` 的 `document`）
+ * @param {string|null} caseName 当前工况或组合名
+ * @returns {{
+ *   kind:'case'|'combination'|null,
+ *   entries: {load:object, factor:number, patternId:number|null, patternName:string}[],
+ *   selfWeightMultiplier:number,
+ *   error:string|null
+ * }}
+ */
+export function expandCaseLoads(document, caseName) {
+  const empty = { kind: null, entries: [], selfWeightMultiplier: 0, error: null }
+  if (document === null || typeof document !== 'object') {
+    return { ...empty, error: '尚未读取结构工作台文档，无法展开荷载。' }
+  }
+  if (typeof caseName !== 'string' || caseName.length === 0) {
+    return { ...empty, error: '当前没有选中的工况。' }
+  }
+
+  const patterns = asArray(document.patterns)
+  const cases = asArray(document.loadCases)
+  const combinations = asArray(document.loadCombinations)
+  const entries = []
+  let selfWeightMultiplier = 0
+  const problems = []
+
+  /** 展开一条工况：`outerFactor` 是组合给它的系数（直接选工况时为 1）。 */
+  const expandCase = (loadCase, outerFactor) => {
+    for (const reference of asArray(loadCase?.patterns)) {
+      if (reference === null || typeof reference !== 'object') continue
+      const factor = finiteFactor(reference.factor) * outerFactor
+      const pattern = patterns.find((item) => item !== null && typeof item === 'object' && item.id === reference.patternId)
+      if (pattern === undefined) {
+        problems.push(`工况「${String(loadCase?.name ?? '?')}」引用的荷载样式 #${String(reference.patternId)} 不在文档中`)
+        continue
+      }
+      selfWeightMultiplier += finiteMultiplier(pattern.selfWeightMultiplier) * factor
+      for (const load of asArray(pattern.loads)) {
+        if (load === null || typeof load !== 'object') continue
+        entries.push({
+          load,
+          factor,
+          patternId: Number.isFinite(pattern.id) ? pattern.id : null,
+          patternName: typeof pattern.name === 'string' ? pattern.name : '',
+        })
+      }
+    }
+  }
+
+  const directCase = cases.find((item) => item !== null && typeof item === 'object' && item.name === caseName)
+  if (directCase !== undefined) {
+    expandCase(directCase, 1)
+    return {
+      kind: 'case',
+      entries,
+      selfWeightMultiplier,
+      error: problems.length === 0 ? null : problems.join('；'),
+    }
+  }
+
+  const combination = combinations.find(
+    (item) => item !== null && typeof item === 'object' && item.name === caseName,
+  )
+  if (combination !== undefined) {
+    for (const factorEntry of asArray(combination.factors)) {
+      if (factorEntry === null || typeof factorEntry !== 'object') continue
+      const factor = finiteFactor(factorEntry.factor)
+      const loadCase = cases.find(
+        (item) => item !== null && typeof item === 'object' && item.id === factorEntry.caseId,
+      )
+      if (loadCase === undefined) {
+        problems.push(`组合「${caseName}」引用的工况 #${String(factorEntry.caseId)} 不在文档中`)
+        continue
+      }
+      expandCase(loadCase, factor)
+    }
+    return {
+      kind: 'combination',
+      entries,
+      selfWeightMultiplier,
+      error: problems.length === 0 ? null : problems.join('；'),
+    }
+  }
+
+  const available = [...cases, ...combinations]
+    .map((item) => (typeof item?.name === 'string' ? item.name : ''))
+    .filter((name) => name.length > 0)
+  return {
+    ...empty,
+    error:
+      `当前结果「${caseName}」不在文档的 loadCases / loadCombinations 中` +
+      (available.length > 0 ? `（可用：${available.join(' / ')}）` : ''),
+  }
+}
+
+/**
+ * 结点荷载的分量 → 全局力/力矩向量与合力大小。
+ *
+ * 文档里的分量是**全局**坐标（N / N·m），派生层原样映射到自由度；视口按同一
+ * 口径画箭头，不自己换局部系。非有限分量按 0 处理（文档校验负责在上游报错），
+ * 视口不能因为一个 NaN 让整批箭头消失。
+ *
+ * @param {object} components
+ * @returns {{force:[number,number,number], moment:[number,number,number], magnitude:number}}
+ */
+export function nodalForceVector(components) {
+  const pick = (key) => {
+    const value = components?.[key]
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0
+  }
+  const force = [pick('fx'), pick('fy'), pick('fz')]
+  const moment = [pick('mx'), pick('my'), pick('mz')]
+  return { force, moment, magnitude: Math.hypot(force[0], force[1], force[2]) }
+}
+
+/**
+ * 结点荷载的锚点：`member + end` → 文档里该构件的端点坐标。
+ *
+ * @param {{member?:number, end?:'i'|'j'}} load
+ * @param {readonly {id:number, points?:number[][]}[]} members
+ * @returns {number[]|null}
+ */
+export function resolveNodalPoint(load, members) {
+  if (load === null || typeof load !== 'object' || !Number.isFinite(load.member)) return null
+  const member = asArray(members).find((item) => item !== null && typeof item === 'object' && item.id === load.member)
+  const points = asArray(member?.points)
+  if (points.length === 0) return null
+  const point = load.end === 'j' ? points[points.length - 1] : points[0]
+  return isVec3(point) ? [point[0], point[1], point[2]] : null
+}
+
+/**
+ * 数值标签：`N` 级别用 N，≥1000 换成 kN；单位字符串带 `/m`、`/m²`、`·m`
+ * 时只在数值前加 `k`（`kN/m`、`kN·m`）。
+ *
+ * 保留符号（力矩的正负有意义），但箭头方向已经表达力的方向，所以力的标签
+ * 通常传入的是合力大小（非负）。
+ *
+ * @param {number} value
+ * @param {'N'|'N/m'|'N/m²'|'N·m'} unit
+ * @returns {string}
+ */
+export function formatMagnitude(value, unit) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  const sign = value < 0 ? '-' : ''
+  const magnitude = Math.abs(value)
+  if (magnitude >= 1000) {
+    const scaled = magnitude / 1000
+    // kN 级保留一位小数就够读；上百 kN 时不显示小数，避免标签过宽。
+    const decimals = scaled >= 100 ? 0 : 1
+    return `${sign}${scaled.toFixed(decimals)} k${unit}`
+  }
+  // 0.5 之类的零碎值不该被四舍五入成 1，保留一位小数。
+  if (magnitude > 0 && magnitude < 10) return `${sign}${magnitude.toFixed(1)} ${unit}`
+  return `${sign}${Math.round(magnitude)} ${unit}`
+}
+
+/**
+ * 一条荷载的数值标签；视口把它做成 sprite（真三维场景里的标签，
+ * 不是叠在画布上的 HTML）。无法形成标签时返回 `null`。
+ *
+ * @param {object} load 文档层的 `Load`
+ * @param {number} factor 工况/组合系数
+ * @returns {string|null}
+ */
+export function loadLabel(load, factor) {
+  const scale = finiteFactor(factor)
+  if (load === null || typeof load !== 'object') return null
+  if (load.kind === 'nodal') {
+    const { force, moment, magnitude } = nodalForceVector(load.components)
+    if (magnitude > 1e-9) return formatMagnitude(magnitude * Math.abs(scale), 'N')
+    const momentMagnitude = Math.hypot(moment[0], moment[1], moment[2])
+    // 纯力矩没有箭头可画，但数值仍要能读出来。
+    return momentMagnitude > 1e-9 ? formatMagnitude(momentMagnitude * Math.abs(scale), 'N·m') : null
+  }
+  if (load.kind === 'line') {
+    const q = typeof load.q === 'number' && Number.isFinite(load.q) ? load.q : 0
+    return q === 0 ? null : `q ${formatMagnitude(Math.abs(q * scale), 'N/m')}`
+  }
+  if (load.kind === 'surface') {
+    const q = typeof load.q === 'number' && Number.isFinite(load.q) ? load.q : 0
+    return q === 0 ? null : `p ${formatMagnitude(Math.abs(q * scale), 'N/m²')}`
+  }
+  if (load.kind === 'temperature') {
+    const dt = typeof load.dtUniform === 'number' && Number.isFinite(load.dtUniform) ? load.dtUniform : 0
+    return `ΔT ${(dt * scale).toFixed(1)} K`
+  }
+  return null
+}
+
+/**
+ * 箭头长度：按"相对最大荷载"线性缩放，并夹到 `[minLength, maxLength]`。
+ *
+ * 这是任务要求的"长度按 q 相对缩放"的**唯一实现**——视口不另写一套比例，
+ * 否则集中力箭头与均布箭头会各缩各的，两张图不能放在一起比较。
+ *
+ * @param {number} magnitude 当前荷载的大小（N / N/m / N/m²）
+ * @param {number} maxMagnitude 同类荷载的最大值
+ * @param {number} maxLength 最大箭头的世界长度（米）
+ * @param {number} [minLength] 最小可见长度（米）；荷载为 0 时仍返回 0
+ * @returns {number}
+ */
+export function arrowLength(magnitude, maxMagnitude, maxLength, minLength = 0.08) {
+  const value = Math.abs(typeof magnitude === 'number' && Number.isFinite(magnitude) ? magnitude : 0)
+  const ceiling = typeof maxMagnitude === 'number' && Number.isFinite(maxMagnitude) ? maxMagnitude : 0
+  const limit = typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 0
+  if (!(value > 0) || !(ceiling > 0) || !(limit > 0)) return 0
+  const floor = typeof minLength === 'number' && Number.isFinite(minLength) && minLength > 0 ? minLength : 0
+  // 夹紧比例：超过同类最大值的荷载不能画出更长的箭头（会压过其他荷载）。
+  const ratio = Math.min(1, value / ceiling)
+  return Math.max(floor, limit * ratio)
+}
+
+/**
+ * 各类荷载的最大绝对值（按作用方向上的"总力"归一化箭头长度）。
+ *
+ * 三类量纲不同（N / N/m / N/m²），不能共用同一个比例尺；分开取最大值，
+ * 视口再各自映射到同一个"最长箭头"。
+ *
+ * @param {readonly {load:object, factor:number}[]} entries
+ * @returns {{nodal:number, line:number, surface:number}}
+ */
+export function maxLoadMagnitudes(entries) {
+  let nodal = 0
+  let line = 0
+  let surface = 0
+  for (const entry of asArray(entries)) {
+    const load = entry?.load
+    const factor = Math.abs(finiteFactor(entry?.factor))
+    if (load?.kind === 'nodal') {
+      nodal = Math.max(nodal, nodalForceVector(load.components).magnitude * factor)
+    } else if (load?.kind === 'line' && Number.isFinite(load.q)) {
+      line = Math.max(line, Math.abs(load.q) * factor)
+    } else if (load?.kind === 'surface' && Number.isFinite(load.q)) {
+      surface = Math.max(surface, Math.abs(load.q) * factor)
+    }
+  }
+  return { nodal, line, surface }
+}
+
+/**
+ * 自重箭头：按 `样式的 selfWeightMultiplier × 引用系数` 施加在构件上。
+ *
+ * 长度用**质量**（`A·L·ρ`）做相对缩放：同一模型里越重的构件箭头越长。
+ * 材料没给密度时退化为体积（`A·L`）并在 `densityKnown` 里标明——
+ * 此时箭头只能比较相对大小，不能读成牛顿值。
+ *
+ * @param {object|null} document
+ * @param {string|null} caseName
+ * @param {readonly {id:number, kind?:string, points?:number[][], sectionId?:number, materialId?:number}[]} members
+ * @returns {{multiplier:number, entries:{memberId:number, weight:number, densityKnown:boolean}[], error:string|null}}
+ */
+export function selfWeightEntries(document, caseName, members) {
+  const expanded = expandCaseLoads(document, caseName)
+  if (!(expanded.selfWeightMultiplier > 0)) {
+    return { multiplier: expanded.selfWeightMultiplier, entries: [], error: expanded.error }
+  }
+  const sections = asArray(document?.sections)
+  const materials = asArray(document?.materials)
+  const entries = []
+  for (const member of asArray(members)) {
+    if (member === null || typeof member !== 'object') continue
+    if (member.kind === 'slab' || member.kind === 'wall') continue
+    const points = asArray(member.points)
+    if (points.length < 2 || !isVec3(points[0]) || !isVec3(points[1])) continue
+    const length = norm(sub(points[1], points[0]))
+    if (!(length > 1e-9)) continue
+    const size = sectionSize(member, sections)
+    const area = size.b * size.h
+    const material = materials.find(
+      (item) => item !== null && typeof item === 'object' && item.id === member.materialId,
+    )
+    const density =
+      typeof material?.density === 'number' && Number.isFinite(material.density) && material.density > 0
+        ? material.density
+        : undefined
+    const weight = area * length * (density ?? 1) * expanded.selfWeightMultiplier
+    entries.push({ memberId: member.id, weight, densityKnown: density !== undefined })
+  }
+  return {
+    multiplier: expanded.selfWeightMultiplier,
+    entries,
+    error: expanded.error,
+  }
+}
+
+/**
+ * 端力表里某个单元的 12 元组；找不到/口径不是局部 frame3d 时给原因。
+ *
+ * @param {object|null} localEndForces `CaseResult.localEndForces`（序列化后的普通数组/类型数组）
+ * @param {number} elementId
+ * @returns {{tuple:number[], error:null}|{tuple:null, error:string}}
+ */
+export function localElementEndForces(localEndForces, elementId) {
+  if (localEndForces === null || typeof localEndForces !== 'object') {
+    return { tuple: null, error: '求解结果没有端力表（localEndForces）。' }
+  }
+  const values = localEndForces.values
+  const offsets = localEndForces.offsets
+  const elementIds = localEndForces.elementIds
+  const bases = localEndForces.bases
+  const types = localEndForces.types
+  if (!values || !offsets || !elementIds || !bases || !types) {
+    return { tuple: null, error: '端力表字段不完整（values/offsets/elementIds/bases/types）。' }
+  }
+  const count = elementIds.length
+  if (offsets.length !== count + 1 || bases.length !== count || types.length !== count) {
+    return { tuple: null, error: '端力表长度不自洽（offsets/bases/types 与 elementIds 对不上）。' }
+  }
+  let index = -1
+  for (let position = 0; position < count; position += 1) {
+    if (elementIds[position] === elementId) {
+      index = position
+      break
+    }
+  }
+  if (index < 0) return { tuple: null, error: `端力表里没有单元 #${String(elementId)}。` }
+  if (bases[index] !== 'local' || types[index] !== 'frame3d') {
+    return {
+      tuple: null,
+      error: `单元 #${String(elementId)} 的端力口径是 ${String(bases[index])}/${String(types[index])}，不是局部 frame3d 12 元组。`,
+    }
+  }
+  const start = offsets[index]
+  const end = offsets[index + 1]
+  if (!Number.isInteger(start) || !Number.isInteger(end) || end - start !== 12) {
+    return { tuple: null, error: `单元 #${String(elementId)} 的端力段长度不是 12。` }
+  }
+  const tuple = []
+  for (let cursor = start; cursor < end; cursor += 1) {
+    tuple.push(values[cursor])
+  }
+  return { tuple, error: null }
+}
+
+/**
+ * 端力 → 截面内力（符号约定抄 `bio-struct-analysis/src/stress.ts`，见 ADR-0021）：
+ *
+ *  - i 端：`N = −local[0]`、`Vy = local[1]`、`Vz = local[2]`、`My = −local[4]`、`Mz = −local[5]`
+ *  - j 端：`N = +local[6]`、`Vy = −local[7]`、`Vz = −local[8]`、`My = +local[10]`、`Mz = +local[11]`
+ *
+ * ⚠️ 端力是"节点作用在单元上的力"，直接拿 `local[4]/[5]` 当弯矩会让受拉/受压
+ * 纤维整体对调（数值看着正常、结论相反）。
+ *
+ * @param {number[]} tuple 12 元组
+ * @returns {{i:Record<string,number>, j:Record<string,number>}|null}
+ */
+export function sectionForcesFromTuple(tuple) {
+  if (!Array.isArray(tuple) || tuple.length !== 12) return null
+  if (!tuple.every((value) => typeof value === 'number' && Number.isFinite(value))) return null
+  return {
+    i: { N: -tuple[0], Vy: tuple[1], Vz: tuple[2], My: -tuple[4], Mz: -tuple[5] },
+    j: { N: tuple[6], Vy: -tuple[7], Vz: -tuple[8], My: tuple[10], Mz: tuple[11] },
+  }
+}
+
+/** 结果视图 → 端力分量。 */
+export const VIEW_COMPONENT = {
+  moment: 'Mz',
+  shear: 'Vy',
+  axial: 'N',
+}
+
+/**
+ * 端力 → 沿构件的内力采样（11 个桩号）。
+ *
+ * 这是**后处理**：只适用于"构件上没有跨间荷载"的 frame3d 单元——此时剪力/轴力
+ * 恒定、弯矩沿杆长线性变化。构件上有线荷载/面荷载时分布是二次/三次的，
+ * 视口会跳过该构件并说明原因，而不是画一条错的直线。
+ *
+ * @param {object|null} localEndForces `CaseResult.localEndForces`
+ * @param {number} elementId 派生后的单元 id（`geometry.members[].elementId`）
+ * @param {'N'|'Vy'|'Vz'|'My'|'Mz'} component
+ * @param {number} [samples] 分段数（缺省 10 → 11 个桩号）
+ * @returns {{stations:{s:number, value:number}[], error:null, maxAbs:number}|{stations:null, error:string, maxAbs:number}}
+ */
+export function internalForceSamples(localEndForces, elementId, component, samples = 10) {
+  const resolved = localElementEndForces(localEndForces, elementId)
+  if (resolved.tuple === null) return { stations: null, error: resolved.error, maxAbs: 0 }
+  const forces = sectionForcesFromTuple(resolved.tuple)
+  if (forces === null) return { stations: null, error: '端力元组不是 12 个有限数。', maxAbs: 0 }
+  const start = forces.i[component]
+  const end = forces.j[component]
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    return { stations: null, error: `端力里没有分量 ${component}。`, maxAbs: 0 }
+  }
+  const count = Number.isFinite(samples) ? Math.max(1, Math.floor(samples)) : 10
+  const stations = []
+  let maxAbs = 0
+  for (let index = 0; index <= count; index += 1) {
+    const s = index / count
+    const value = start + (end - start) * s
+    stations.push({ s, value })
+    maxAbs = Math.max(maxAbs, Math.abs(value))
+  }
+  return { stations, error: null, maxAbs }
+}
