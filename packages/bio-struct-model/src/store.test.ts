@@ -349,6 +349,27 @@ test('编辑：改截面定义可撤销', () => {
   assert.deepEqual(store.getSection(5), before)
 })
 
+test('编辑：改分析设置可撤销（只换 analysisConfig，不动其它字段）', () => {
+  const store = createStore()
+  const before = store.snapshot()
+  const next = {
+    ...before.analysisConfig,
+    type: 'modal' as const,
+    modal: { numModes: 6 },
+  }
+
+  store.setAnalysisConfig(next)
+  const after = store.snapshot()
+  assert.deepEqual(after.analysisConfig, next)
+  assert.equal(after.members.length, before.members.length, '改分析设置不应碰构件')
+  assert.equal(after.guid, before.guid)
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.snapshot().analysisConfig, before.analysisConfig)
+  assert.equal(store.redo(), true)
+  assert.deepEqual(store.snapshot().analysisConfig, next)
+})
+
 test('编辑：删截面定义可撤销（未被引用时）', () => {
   const store = createStore()
   const id = store.addSection(newSection())

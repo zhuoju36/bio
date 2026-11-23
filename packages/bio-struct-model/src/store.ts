@@ -1451,8 +1451,33 @@ export class StructModelStore {
     )
   }
 
-  /* ─────────────────────────── 材料定义 CRUD ─────────────────────────── */
+  /* ─────────────────────────── 分析设置 ─────────────────────────── */
 
+  /**
+   * 整体替换 `analysisConfig`——可撤销，且**不改变文档的其它字段**。
+   *
+   * 为什么需要单独入口：分析设置是文档的一部分（ADR-0017 §四），改它要能
+   * Ctrl+Z、要发 `struct/document-changed`、要与求解互斥。这些能力只由
+   * `#runCommand` 提供；没有这条入口，端点只能整份 `open(newDoc)` 替换文档，
+   * 而 `open` 会清空撤销栈——用户刚生成出来的模型就撤不回去了。
+   *
+   * 传入的配置**原样写入**：合法性由调用方在 `edit()` 之前校验（派生/求解是
+   * 权威入口，坏配置会在那里显式失败）。这里不补默认值——补默认值会让
+   * "文档里到底写的是什么"变得不可判定。
+   */
+  setAnalysisConfig(config: AnalysisConfig): void {
+    const previous = this.#doc.analysisConfig
+    this.#runCommand(
+      defineCommand('改分析设置', () => {
+        this.#doc = { ...this.#doc, analysisConfig: config }
+        return () => {
+          this.#doc = { ...this.#doc, analysisConfig: previous }
+        }
+      }),
+    )
+  }
+
+  /* ─────────────────────────── 材料定义 CRUD ─────────────────────────── */
   /** 新建材料定义，返回分配到的 id。 */
   addMaterial(definition: Omit<MaterialDef, 'id'>): number {
     this.#assertNextIdFresh()
