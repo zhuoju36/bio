@@ -1,11 +1,13 @@
 /**
  * `@zhuoju36/bio-ui` —— UI 外壳（L5 机制层）。
  *
- * 只提供三样东西：
+ * 只提供几样东西：
  *
- *  1. **布局**：左栏（平台所有）、主屏槽位、右侧槽位、状态栏；
+ *  1. **布局**：三栏（结构树/画布/属性结果）+ 底部表格 + AI 条 + 状态栏，
+ *     宽度/高度可拖、可折叠、可持久化；
  *  2. **槽位注册**：插件把面板挂进槽位，外壳负责标签、挂载与卸载；
- *  3. **设置页**：齿轮入口在左栏（平台所有），分区可由插件注册。
+ *  3. **组合点**：宿主面板声明区域，别的插件往里挂贡献（时序由外壳保证）；
+ *  4. **设置页**：齿轮入口在左栏（平台所有），分区可由插件注册。
  *
  * 它**不知道"专业"是什么**——不知道梁、墙、结点、求解器。
  * 3D 视口、结果表、属性编辑器对它而言都只是"面板"。
@@ -15,6 +17,9 @@
  */
 export * from './types.ts'
 export * from './client-plugin.ts'
+export * from './layout.ts'
+export * from './regions.ts'
+export * from './namespace.ts'
 export { createShell } from './shell.ts'
 export { SHELL_STYLES } from './styles.ts'
 export { renderConfigForm } from './config-form.ts'

@@ -165,6 +165,38 @@ export function parseLayoutState(
   }
 }
 
+/**
+ * `localStorage` 包装。
+ *
+ * 浏览器隐私模式/被禁用时访问 `localStorage` 本身就可能抛错，所以这里
+ * **取不到就退化成内存替身**：外壳永远有一个可用的 store，不因持久化不可用
+ * 而启动失败（代价只是刷新后回到默认布局，会通过 layout 的 warn 报告）。
+ */
+export function createLocalStorageLayoutStore(): ShellLayoutStore {
+  let storage: Storage | undefined
+  try {
+    storage = globalThis.localStorage as Storage | undefined
+  } catch {
+    storage = undefined
+  }
+  if (storage === undefined) return createMemoryLayoutStore()
+
+  const target = storage
+  return {
+    get: (key) => {
+      try {
+        return target.getItem(key)
+      } catch {
+        return null
+      }
+    },
+    set: (key, value) => {
+      // 配额/隐私模式下的抛错交给 createShellLayout 统一告警，不在这里吞掉
+      target.setItem(key, value)
+    },
+  }
+}
+
 /** 内存替身：没有 localStorage（或它抛错）时的兜底，保证持久化接口始终可用。 */
 export function createMemoryLayoutStore(): ShellLayoutStore {
   const values = new Map<string, string>()

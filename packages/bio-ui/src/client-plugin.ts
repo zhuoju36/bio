@@ -1,4 +1,10 @@
-import type { PanelDescriptor, SettingsSection, Shell, WorkspaceInfo } from './types.ts'
+import type {
+  PanelDescriptor,
+  RegionContribution,
+  SettingsSection,
+  Shell,
+  WorkspaceInfo,
+} from './types.ts'
 
 /**
  * 客户端插件契约。
@@ -21,8 +27,20 @@ import type { PanelDescriptor, SettingsSection, Shell, WorkspaceInfo } from './t
 export interface ClientPluginApi {
   /** 外壳：注册面板、开关槽位、提示。 */
   readonly shell: Shell
-  /** 注册一个面板，返回注销函数。 */
+  /**
+   * 注册一个面板，返回注销函数。
+   *
+   * 面板 `id` 约定 `<plugin-id>.<name>`（例如 `struct-workbench.model-tree`）；
+   * 不带点的老 id 由外壳自动加 `legacy.` 前缀并告警，不阻断加载。
+   */
   registerPanel(panel: PanelDescriptor): () => void
+  /**
+   * 注册一块区域贡献，返回注销函数。
+   *
+   * 贡献的 `id` 必须带命名空间（`<plugin-id>.<name>`），`to` 写宿主面板声明的
+   * 区域名；宿主还没声明时可以先生册，声明那一刻立刻挂载。
+   */
+  registerRegionContribution(contribution: RegionContribution): () => void
   /** 注册一块设置分区，返回注销函数。 */
   registerSettingsSection(section: SettingsSection): () => void
   /**
