@@ -21,6 +21,7 @@ const VIEW_OPTIONS = [
   ['deformation', '变形'],
   ...Object.entries(RESULT_FORCE_VIEWS).map(([view, spec]) => [view, spec.label]),
   ['stress', '应力 / 利用率'],
+  ['mode', '振型'],
 ]
 
 /**

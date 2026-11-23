@@ -1,0 +1,200 @@
+/**
+ * 「结果」页的**模态振型**命令组：视图按钮 `struct.result.mode`（振型）+
+ * 阶次下拉 `struct.result.mode-order`。
+ *
+ * ## 为什么单独一个模块（而不是加进 `createResultCommands`）
+ *
+ * 其它 8 个结果视图的可用性与数据无关（无结果也允许切，视口写"暂无结果"）；
+ * 振型不同：
+ *
+ *  - **阶次下拉**必须按当前 `modal.frequencies` 动态生成选项，没有模态数据时
+ *    禁用并说明原因——它是**数据依赖**的命令，不是静态视图按钮；
+ *  - 振型按钮点击后的提示要引用 `modal` / `buckling`（频率、归一化说明、
+ *    "屈曲只有因子"），逻辑集中在本模块，`view-commands.js` 不必认识模态数据。
+ *
+ * 这和 `bio-plugin-struct-workbench` 把「工况/组合」下拉单独放在
+ * `case-commands.js` 是同一个分层理由：**静态视图命令**与**数据依赖选择器**
+ * 分开。两个模块都通过 `createRibbonCommandRegistrar` 接到同一个功能区。
+ *
+ * ## 视图按钮为什么不禁用
+ *
+ * 与既有 8 个视图命令同一取舍：`enabled: false` 在 bio-ui 里是"禁用"，
+ * 按钮会灰掉、tooltip 变成"当前不可用"，用户会以为振型功能坏了。没有模态
+ * 数据时按钮照常可点，点击 + 画布左下角都明确写「当前结果没有模态数据
+ * （先做模态分析）」——这正是验收要求的第 4 条。
+ *
+ * ## 阶次下拉的禁用
+ *
+ * 下拉**必须**禁用：没有选项时点开只能是空菜单（更糟的是让用户以为"点了
+ * 就能选"）。禁用原因按优先级给：`modesOmitted` 的服务端原因 → 没有模态
+ * 数据 → 没有可选项。
+ */
+import { modeAvailability, modeOptions, modePromptText, modeUnavailablePrompt } from './mode.js'
+import { RESULT_TAB, resultViewTitle } from './view-commands.js'
+
+/** 结果视图枚举（store 白名单见 `loads.js` 的 `RESULT_VIEWS`）。 */
+export const MODE_RESULT_VIEW = 'mode'
+
+export const MODE_VIEW_COMMAND_ID = 'struct.result.mode'
+export const MODE_ORDER_COMMAND_ID = 'struct.result.mode-order'
+export const MODE_COMMAND_GROUP = '显示'
+/** 视图按钮排在 8 个既有视图（10–80）之后、阶次下拉之前。 */
+export const MODE_VIEW_ORDER = 85
+/** 阶次下拉固定在结果页「显示」组末尾（与工作台工况下拉的 90 对齐）。 */
+export const MODE_ORDER_ORDER = 90
+
+/** 24×24 Inline SVG：一条带结点的振型曲线（与视图页图标同一套画法）。 */
+const MODE_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" ' +
+  'stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M2 12c3.5-9 6.5-9 10 0s6.5 9 10 0"/>' +
+  '<path d="M2 19h20" opacity=".5"/>' +
+  '<circle cx="7" cy="6.2" r="1.3"/><circle cx="12" cy="12" r="1.3"/>' +
+  '<circle cx="17" cy="17.8" r="1.3"/>' +
+  '</svg>'
+
+/**
+ * 生成振型命令组。
+ *
+ * @param {{
+ *   store: object,
+ *   report?: (message: string) => void,
+ *   api?: { shell?: { ribbon?: { refresh?: () => void } } },
+ * }} options `api` 只用于 `select()` 后刷新下拉文字（功能区是可选平台能力）
+ * @returns {{
+ *   commands: object[],
+ *   dispose: () => void,
+ *   options: () => { value: string, label: string }[],
+ *   selected: () => string | undefined,
+ *   select: (value: string) => void,
+ * }}
+ */
+export function createModeCommands({ store, report = () => {}, api } = {}) {
+  if (store === null || typeof store !== 'object') {
+    throw new Error('createModeCommands 需要结构数据层 store（读 modal / modeOrder）')
+  }
+
+  const say = (message) => {
+    report(message)
+    return message
+  }
+
+  /** 当前模态数据（旧 store 替身没有该字段时按"没有模态数据"处理）。 */
+  const modalOf = () => (store.modal === undefined ? null : store.modal)
+  /** 当前阶次：坏值回退到 1（store 已保证合法，这里只防旧替身/外部脚本）。 */
+  const orderOf = () =>
+    Number.isInteger(store.modeOrder) && store.modeOrder >= 1 ? store.modeOrder : 1
+
+  const unavailableReason = () => modeAvailability(modalOf())
+  /** 没有模态数据时给空选项：下拉禁用，不让人点开一个空菜单。 */
+  const options = () => (unavailableReason() === null ? modeOptions(modalOf()) : [])
+
+  /** 功能区是可选平台能力：没有它只是按钮文字不更新，不影响 store。 */
+  function refreshRibbon() {
+    try {
+      api?.shell?.ribbon?.refresh?.()
+    } catch (error) {
+      console.warn('[bio-plugin-struct] 刷新功能区失败', error)
+    }
+  }
+
+  /**
+   * 「振型」视图按钮。
+   *
+   * 标题用函数：`✓ 振型` 由**当前** `store.resultView` 决定，注册器按解析后的
+   * 文本判断是否需要重注册（与其它结果视图同一套）。
+   */
+  const view = {
+    id: MODE_VIEW_COMMAND_ID,
+    title: () => resultViewTitle('振型', MODE_RESULT_VIEW, store.resultView),
+    tab: RESULT_TAB,
+    group: MODE_COMMAND_GROUP,
+    order: MODE_VIEW_ORDER,
+    size: 'small',
+    icon: MODE_ICON,
+    run() {
+      // 无模态数据也允许切：视口会写"暂无振型数据"，用户能看到原因；
+      // 禁用按钮反而会被误读成"振型功能没做"。
+      store.setResultView(MODE_RESULT_VIEW)
+      const reason = modeUnavailablePrompt(modalOf(), store.buckling)
+      return say(reason === null ? modePromptText(modalOf(), orderOf()) : reason)
+    },
+  }
+
+  /**
+   * 阶次下拉。
+   *
+   * `value` 是字符串化阶次（功能区下拉的契约），`select()` 只接受正整数，
+   * 非法的脚本调用忽略——不把 `NaN` 写成当前阶次。
+   */
+  const order = {
+    id: MODE_ORDER_COMMAND_ID,
+    kind: 'dropdown',
+    title: '阶次',
+    tab: RESULT_TAB,
+    group: MODE_COMMAND_GROUP,
+    order: MODE_ORDER_ORDER,
+    size: 'small',
+    options,
+    selected() {
+      const list = options()
+      const value = String(orderOf())
+      return list.some((choice) => choice.value === value) ? value : list[0]?.value
+    },
+    select(value) {
+      const parsed = typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN
+      if (!Number.isInteger(parsed) || parsed < 1) return
+      store.setModeOrder(parsed)
+      const reason = modeUnavailablePrompt(modalOf(), store.buckling)
+      // 切完立刻把新阶次的说明写进提示条：只换形状不说明"第几阶、频率多少"，
+      // 用户无法确认自己看的是哪一阶。
+      say(reason === null ? modePromptText(modalOf(), orderOf()) : reason)
+      refreshRibbon()
+    },
+    enabled: () => unavailableReason() === null && options().length > 0,
+    disabledReason: () => {
+      const reason = unavailableReason()
+      if (reason !== null) return reason
+      // 有模态数据却没有可选项：理论上不会发生（modeCount 来自 modes.length），
+      // 保留显式原因而不是让 bio-ui 退回"没有可选项"。
+      return options().length === 0 ? '模态结果里没有可选的阶次' : null
+    },
+  }
+
+  /**
+   * 模态数据/阶次变化后刷新功能区（下拉选项与按钮文字）。
+   *
+   * 必须订阅：`modal` 随求解/快照异步到达，宿主不保证在每条数据变化后都调
+   * `ribbon.refresh()`。只在 `modal` 引用或 `modeOrder` 真的变了才刷新——store
+   * 每次选中/悬停都会 emit，无条件刷新会让功能区每帧重建。
+   */
+  let disposeStore = () => {}
+  if (typeof store.subscribe === 'function') {
+    let lastModal = modalOf()
+    let lastOrder = orderOf()
+    let lastBuckling = store.buckling
+    const off = store.subscribe(() => {
+      const modal = modalOf()
+      const currentOrder = orderOf()
+      if (modal === lastModal && currentOrder === lastOrder && store.buckling === lastBuckling) {
+        return
+      }
+      lastModal = modal
+      lastOrder = currentOrder
+      lastBuckling = store.buckling
+      refreshRibbon()
+    })
+    if (typeof off === 'function') disposeStore = off
+  }
+
+  return {
+    commands: [view, order],
+    dispose: () => {
+      disposeStore()
+    },
+    options,
+    selected: () => order.selected(),
+    select: (value) => order.select(value),
+  }
+}

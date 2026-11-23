@@ -14,6 +14,7 @@
  * |---|---|---|---|
  * | 合位移 `|u|`（默认） | 非负 | `[0, max]` | 蓝→绿→黄→红（与应力云图**同一套**） |
  * | 分量 `Ux/Uy/Uz` | 有正有负 | **对称** `[-r, +r]` | 负→蓝、0→中性灰、正→红 |
+ * | 振型主方向 `component` | 有正有负 | **对称** `[-r, +r]` | 同分量模式（负蓝 / 0 中性 / 正红） |
  *
  * 分量必须用**对称范围 + 发散色阶**：0 永远在色标中点，换工况时颜色含义
  * 稳定；否则用户会把"负位移"误读成"小幅值"（蓝绿黄红是顺序色阶，不表达
@@ -53,6 +54,27 @@ export const CONTOUR_MODES = Object.freeze([
 const COMPONENT_INDEX = Object.freeze({ ux: 0, uy: 1, uz: 2 })
 
 /**
+ * 「振型主方向分量」的着色模式 id（`contourColor(value, range, { mode: 'component' })`）。
+ *
+ * 为什么不放进 `CONTOUR_MODES`：那张表是**变形视图**的设置下拉（合位移 /
+ * Ux / Uy / Uz）。`component` 不是"位移的某个分量"，而是振型视图对每个结点
+ * 取主方向分量的**带符号值**（见 `mode.js` 的 `modeComponentValues`）；放进
+ * 下拉会让变形视图多出一个没有意义、选了也不生效的选项。
+ *
+ * 但它的色阶行为与 `ux/uy/uz` 完全相同（对称范围 + 发散色阶、0 在色标中点），
+ * 所以只扩展"哪些模式走发散色阶"的判定，不扩展设置下拉。
+ */
+export const COMPONENT_CONTOUR_MODE = 'component'
+
+/** 发散色阶模式下 `component` 的描述（供色标函数使用；不进设置下拉）。 */
+const COMPONENT_MODE_META = Object.freeze({
+  id: COMPONENT_CONTOUR_MODE,
+  menu: '主方向分量',
+  title: '振型 φ（主方向分量）',
+  symbol: 'φ',
+})
+
+/**
  * 发散色阶的端点（sRGB 十六进制）：负端蓝、中间近中性、正端红。
  *
  * 与顺序色阶（蓝绿黄红）刻意不同色相：用户一眼就能分出"这是正负分量"
@@ -85,9 +107,18 @@ function contourModeOf(mode) {
   return CONTOUR_MODES.find((item) => item.id === mode) ?? CONTOUR_MODES[0]
 }
 
+/**
+ * 解析着色模式 id：`component` 是独立语义（振型主方向分量），其余回退到
+ * 变形下拉的四个模式。`formatContourLegend` / `contourColor` 都走这里，
+ * 免得 `component` 在颜色上走发散色阶、在色标文字上却显示成"位移 |u| (mm)"。
+ */
+function resolvedMode(mode) {
+  return mode === COMPONENT_CONTOUR_MODE ? COMPONENT_CONTOUR_MODE : contourModeOf(mode).id
+}
+
 /** 该模式是否走发散色阶（有正负）。 */
 function isComponentMode(mode) {
-  return COMPONENT_INDEX[mode] !== undefined
+  return mode === COMPONENT_CONTOUR_MODE || COMPONENT_INDEX[mode] !== undefined
 }
 
 /** 是否是可用作范围端点的有限数。 */
@@ -125,7 +156,7 @@ function iterateValues(values) {
  */
 export function contourRange(values, options = {}) {
   const source = options !== null && typeof options === 'object' ? options : {}
-  const mode = contourModeOf(source.mode).id
+  const mode = resolvedMode(source.mode)
   const symmetric = isComponentMode(mode)
 
   let dataMin = Infinity
@@ -224,7 +255,7 @@ function divergingColor(value, range) {
  */
 export function contourColor(value, range, options = {}) {
   const source = options !== null && typeof options === 'object' ? options : {}
-  const mode = contourModeOf(source.mode ?? range?.mode).id
+  const mode = resolvedMode(source.mode ?? range?.mode)
   const low = isFiniteNumber(range?.min) ? range.min : 0
   const high = isFiniteNumber(range?.max) ? range.max : 1
   if (range?.degenerate === true || !(high > low)) {
@@ -363,12 +394,29 @@ export function formatContourValue(value) {
 }
 
 /**
+ * 归一化振型幅值的显示：**无量纲**、三位小数（不乘 1000）。
+ *
+ * 振型原始幅值是特征向量，缩放任意；显示毫米会把"归一化后的可视幅度"
+ * 伪装成物理位移，属于错误结论。
+ *
+ * @param {number} value
+ * @returns {string}
+ */
+export function formatNormalizedValue(value) {
+  return isFiniteNumber(value) ? value.toFixed(3) : '—'
+}
+
+/**
  * 色标文字（纯数据，DOM 由视口拼）。
  *
- * - 标题区分模式：`位移 |u| (mm)` / `位移 Ux (mm)`；
+ * - 标题区分模式：`位移 |u| (mm)` / `位移 Ux (mm)` / `振型 φ（主方向分量）（归一化）`；
  * - 幅值：两档刻度（`0 / max`），右侧 `最大 1.074`；
  * - 分量：三档刻度（`-r / 0 / +r`），右侧 `±2.000`；
  * - 退化：额外一句"位移全为 0"/"Ux 全为 0"。
+ *
+ * 振型（`component`）的数值是**归一化后的无量纲幅值**，不能按 mm 显示，所以
+ * 这条分支不乘 1000；视口里的振型色标只写"负 / 0 / 正"三档（见 viewport），
+ * 这里保留数值只供测试与诊断。
  *
  * @param {{
  *   min?: number, max?: number, degenerate?: boolean, symmetric?: boolean, mode?: string
@@ -381,26 +429,32 @@ export function formatContourValue(value) {
  */
 export function formatContourLegend(range, options = {}) {
   const source = options !== null && typeof options === 'object' ? options : {}
-  const mode = contourModeOf(source.mode ?? range?.mode).id
-  const spec = contourModeOf(mode)
+  const mode = resolvedMode(source.mode ?? range?.mode)
+  const component = mode === COMPONENT_CONTOUR_MODE
+  const spec = component ? COMPONENT_MODE_META : contourModeOf(mode)
   const symmetric = isComponentMode(mode)
   const low = isFiniteNumber(range?.min) ? range.min : 0
   const high = isFiniteNumber(range?.max) ? range.max : 0
   const degenerate = range?.degenerate === true
   const radius = Math.max(Math.abs(low), Math.abs(high))
-  const degenerateText = symmetric ? `${spec.symbol} 全为 0` : '位移全为 0'
+  const format = component ? formatNormalizedValue : formatContourValue
+  const degenerateText = component
+    ? '振型主方向分量全为 0'
+    : symmetric
+      ? `${spec.symbol} 全为 0`
+      : '位移全为 0'
 
   return {
-    title: spec.title,
-    minText: formatContourValue(low),
-    midText: symmetric ? formatContourValue(0) : null,
+    title: component ? `${spec.title}（归一化）` : spec.title,
+    minText: format(low),
+    midText: symmetric ? format(0) : null,
     // 分量模式显式带 `+`：`-2.000 / 0.000 / +2.000` 一眼是双向色标。
-    maxText: symmetric && high > 0 ? `+${formatContourValue(high)}` : formatContourValue(high),
+    maxText: symmetric && high > 0 ? `+${format(high)}` : format(high),
     rightText: degenerate
       ? degenerateText
       : symmetric
-        ? `±${formatContourValue(radius)}`
-        : `最大 ${formatContourValue(high)}`,
+        ? `±${format(radius)}`
+        : `最大 ${format(high)}`,
     note: degenerate ? degenerateText : null,
     symmetric,
   }

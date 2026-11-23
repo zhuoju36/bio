@@ -491,8 +491,10 @@ export const RESULT_FORCE_VIEWS = Object.freeze({
 /**
  * 结果视图的完整枚举（顺序即 Ribbon / 设置里的顺序）。
  *
- * `deformation` / `stress` 不是内力图，但同属"结果视图"；store 的白名单、
- * 设置下拉、Ribbon 按钮与视口图例都从这一份清单派生，避免四处各写一份漂移。
+ * `deformation` / `stress` / `mode` 不是内力图，但同属"结果视图"；store 的
+ * 白名单、设置下拉、Ribbon 按钮与视口图例都从这一份清单派生，避免四处各写
+ * 一份漂移。`mode` 是**模态振型**（第 k 阶）：作为视图它总可以被选中，是否有
+ * 图取决于 `modal.modes`——数据缺失时视口显式提示，不靠禁用视图来隐藏。
  */
 export const RESULT_VIEWS = Object.freeze([
   'deformation',
@@ -503,6 +505,7 @@ export const RESULT_VIEWS = Object.freeze([
   'axial',
   'torsion',
   'stress',
+  'mode',
 ])
 
 /**

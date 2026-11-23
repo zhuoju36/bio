@@ -352,7 +352,7 @@ test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 /
   }
   // 扭矩必须在说明里声明"不表示受扭侧"（用户裁决）。
   assert.match(RESULT_FORCE_VIEWS.torsion.note, /不表示受扭侧/)
-  // 视图枚举 = 6 个内力视图 + 变形 + 应力。
+  // 视图枚举 = 6 个内力视图 + 变形 + 应力 + 模态振型（`mode`）。
   assert.deepEqual([...RESULT_VIEWS], [
     'deformation',
     'momentY',
@@ -362,6 +362,7 @@ test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 /
     'axial',
     'torsion',
     'stress',
+    'mode',
   ])
 })
 
