@@ -153,12 +153,9 @@ function directDependenciesOf(
  * @param document 可能是畸形运行时数据；缺 `loadCases` / 非数组都不抛异常。
  */
 export function buildCaseGraph(document: ProjectDocument): CaseGraph {
-  const nodes: CaseNode[] = []
-  const issues: CaseGraphIssue[] = []
-
   if (!isRecord(document)) {
     return {
-      nodes,
+      nodes: [],
       issues: [
         {
           code: 'case-graph-document-malformed',
@@ -167,19 +164,36 @@ export function buildCaseGraph(document: ProjectDocument): CaseGraph {
       ],
     }
   }
+  return buildCaseGraphFrom(document.loadCases, document.loadCombinations)
+}
 
-  const rawCases: unknown = document.loadCases
-  const rawCombinations: unknown = document.loadCombinations
+/**
+ * 从**两份运行时候选数据**推导依赖图（{@link buildCaseGraph} 的通用核心）。
+ *
+ * 为什么单独导出：编排层拿到的是**派生 IR 的工况**（`AnalysisCase`，
+ * 每工况自带类型 / `spec` / `continuesFrom`），不是完整文档；两者在图这一层
+ * 的形状相同（`name` / `type` / `spec` / 组合的 `factors`），没必要为了建图
+ * 把 IR 再包成一份假文档。本函数对同一批字段做同一套判定，图与校验不会分叉。
+ *
+ * 输入按**运行时数据**对待：非数组 / 非对象只报 issue，不抛异常。
+ */
+export function buildCaseGraphFrom(
+  rawCases: unknown,
+  rawCombinations: unknown,
+): CaseGraph {
+  const nodes: CaseNode[] = []
+  const issues: CaseGraphIssue[] = []
+
   if (!Array.isArray(rawCases)) {
     issues.push({
       code: 'case-graph-loadcases-malformed',
-      message: '文档的 loadCases 不是数组，无法推导工况依赖图。',
+      message: 'loadCases 不是数组，无法推导工况依赖图。',
     })
   }
   if (!Array.isArray(rawCombinations)) {
     issues.push({
       code: 'case-graph-combinations-malformed',
-      message: '文档的 loadCombinations 不是数组，无法推导组合依赖。',
+      message: 'loadCombinations 不是数组，无法推导组合依赖。',
     })
   }
 

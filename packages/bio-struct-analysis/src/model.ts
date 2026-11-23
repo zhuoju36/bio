@@ -10,7 +10,13 @@
  * 结点 `node`、单元 `element`、约束 `constraint`、荷载工况 `load case`。
  */
 
-import type { AnalysisType, SpectrumCombineOptions } from './document.ts'
+import type {
+  AnalysisType,
+  CaseSpecFor,
+  CaseType,
+  DocumentLoadCombination,
+  SpectrumCombineOptions,
+} from './document.ts'
 
 /**
  * 分析结点。
@@ -438,15 +444,187 @@ export interface LoadCase {
 }
 
 /**
- * 荷载组合。
+ * 分析模型里的**一条工况**：既是分析单元（ADR-0024 §1），也携带解析后的荷载。
  *
- * 组合规则（哪些工况参与、系数多少）来自规范；
- * 这里只表达"组合 = 工况的线性加权"。
+ * ## 为什么把"类型 / 参数"和"荷载"放在同一个对象上
+ *
+ * v3 的 IR 有**两个**表述工况的地方：模型的 `analysisType` 说明"整个模型算什么"，
+ * `loadCases` 说明"施加了哪些荷载"。两者是模型级与工况级混在一起的：
+ *  - 一个模型只能有一种分析；
+ *  - "模态工况有多少阶""屈曲参考哪条工况"只能挂在模型上，等于假设只有一条；
+ *  - 改一条工况的参数会静默影响全部工况。
+ *
+ * 重构后每个工况自带类型与专属参数（`spec` 原样来自文档，ADR-0024 §1），
+ * 荷载仍就是同一个对象上的 `forces` / `elementLoads` / …（`LoadCase` 的字段）。
+ * 合在一起表达"这条工况算的是什么、作用在哪"——没有第二份需要同步的清单。
+ *
+ * `spec` 原样保留文档层的判别联合：求解器按 `type` 分派、按 `spec` 取参数，
+ * 不需要再维护一张"文档字段 → IR 字段"的映射表（那种表必然漂移）。
  */
-export interface LoadCombination {
-  readonly name: string
-  /** 工况名 → 系数。 */
-  readonly factors: Readonly<Record<string, number>>
+interface AnalysisCaseBase extends LoadCase {
+  /**
+   * 初始条件：缺省 = 从零。给出时 = 继承该工况末态。
+   *
+   * ⚠️ 内核工况步（P4）落地前，带 `continuesFrom` 的工况**不允许执行**
+   * （既不是"从零算"，也不是静默忽略）——见编排层的 `could-not-start`。
+   */
+  readonly continuesFrom?: string
+}
+
+/**
+ * 一条分析工况（判别联合：`type` 与 `spec` 成对）。
+ *
+ * 为什么用映射联合而不是"`type: CaseType` + `spec: CaseSpec` 两个独立字段"：
+ * 后者在 `if (c.type === 'modal')` 里**不会**把 `c.spec` 收窄成 `ModalCaseSpec`
+ * （TypeScript 不跨两个字段做相关收窄），求解器就得写 `as` 断言读参数，
+ * 而断言会让"读错字段"变成运行期的 `undefined`——正是要消灭的静默错误。
+ */
+export type AnalysisCase = {
+  [T in CaseType]: AnalysisCaseBase & {
+    /** 工况类型（ADR-0024 §1）。与 `spec.type` 必须一致。 */
+    readonly type: T
+    /** 类型专属参数（来自文档，原样）。 */
+    readonly spec: CaseSpecFor<T>
+  }
+}[CaseType]
+
+/**
+ * 把一条 IR 工况映射回**求解器能力类型**（`AnalysisType`）。
+ *
+ * 为什么需要这层映射：`CaseType` 是文档层的工况种类（SAP 心智模型），
+ * `AnalysisType` 是求解器的能力声明（`supportedAnalysisTypes` / 内核入口）。
+ * 两者不是一一对应——`nonlinear-static` 的四种 `solution` 对应四个不同的内核入口，
+ * 而 `staged-construction` 没有独立的求解入口（按阶段逐个子模型求解）。
+ *
+ * 映射是**纯函数**，派生、校验、求解器分派共用一份：三处各写一张表必然分叉。
+ */
+export function caseAnalysisType(loadCase: AnalysisCase): AnalysisType {
+  switch (loadCase.type) {
+    case 'linear-static':
+      return 'linear'
+    case 'nonlinear-static':
+      switch (loadCase.spec.solution ?? 'standard') {
+        case 'p-delta':
+          return 'p-delta'
+        case 'arc-length':
+          return 'arc-length'
+        case 'displacement-control':
+          return 'pushover'
+        case 'standard':
+          return 'nonlinear-static'
+      }
+    // eslint-disable-next-line no-fallthrough -- 判别联合已穷尽，下面只为可读性。
+    case 'staged-construction':
+      // 阶段子模型按"一次线性增量"求解；非线性阶段由编排层走 `solveStaged`。
+      return 'linear'
+    case 'modal':
+      return 'modal'
+    case 'response-spectrum':
+      return 'response-spectrum'
+    case 'buckling':
+      return 'buckling'
+    case 'time-history':
+      return 'time-history'
+    case 'moving-load':
+    case 'steady-state':
+    case 'psd':
+    case 'hyperstatic':
+      // 未实现的类型不会被执行；给 `linear` 只是为了让类型映射完整，
+      // 调用方必须先按 `NOT_IMPLEMENTED_CASE_TYPES` 拦下（编排层就是这么做的）。
+      return 'linear'
+  }
+}
+
+/**
+ * 一条 IR 工况的类型专属参数 → 求解器参数（`AnalysisOptions`）。
+ *
+ * 这是**唯一**的"`CaseSpec` → 求解参数"映射点：派生、IR 校验、适配层都调它。
+ * 若各处各写一遍，`numModes` / `dt` / `solution` 迟早会在某一处漏掉，
+ * 而漏掉的后果是"参数没生效、结果看起来正常"。
+ *
+ * `response-spectrum` 的具名谱引用（`spectrum.kind === 'reference'`）需要谱函数
+ * 注册表；注册表落地前派生层会显式拒绝这种文档（见 `deriveAnalysisModel`），
+ * 所以这里不会遇到它——真遇到时返回 `undefined` 的 `responseSpectrum`，
+ * 由求解器显式失败，而不是猜一条谱。
+ */
+export function analysisOptionsOf(loadCase: AnalysisCase): AnalysisOptions {
+  switch (loadCase.type) {
+    case 'modal':
+      return { numModes: loadCase.spec.numModes }
+    case 'buckling':
+      return { numModes: loadCase.spec.numModes }
+    case 'nonlinear-static': {
+      const spec = loadCase.spec
+      return {
+        nonlinear: {
+          loadSteps: spec.numSteps,
+          maxIter: spec.maxIterations,
+          tolerance: spec.tolerance,
+        },
+        ...(spec.pDelta === undefined
+          ? {}
+          : {
+              pDelta: {
+                maxIter: spec.pDelta.maxIterations,
+                tolerance: spec.pDelta.tolerance,
+              },
+            }),
+        ...(spec.arcLength === undefined
+          ? {}
+          : {
+              arcLength: {
+                maxSteps: spec.arcLength.steps,
+                maxIter: spec.arcLength.maxIterations,
+                tolerance: spec.arcLength.tolerance,
+                psi: spec.arcLength.firstLambda,
+              },
+            }),
+      }
+    }
+    case 'time-history': {
+      const spec = loadCase.spec
+      const [rayleighMass, rayleighStiffness] = spec.rayleigh ?? []
+      return {
+        timeHistory: {
+          dt: spec.dt,
+          steps: spec.steps,
+          ...(rayleighMass === undefined ? {} : { rayleighMass }),
+          ...(rayleighStiffness === undefined ? {} : { rayleighStiffness }),
+        },
+      }
+    }
+    case 'response-spectrum': {
+      const spec = loadCase.spec
+      if (spec.spectrum.kind !== 'inline') {
+        // 具名谱需要注册表（ADR-0024 §1 注）；注册表不在本期。
+        // 返回空参数让求解器显式失败，而不是在这里猜。
+        return {}
+      }
+      const inline = {
+        points: spec.spectrum.points,
+        kind: spec.spectrum.valueKind,
+        ...(spec.spectrum.interpolation === undefined
+          ? {}
+          : { interpolation: spec.spectrum.interpolation }),
+      }
+      return {
+        responseSpectrum: {
+          method:
+            spec.combination === 'cqc' ? 'CQC' : spec.combination === 'abs' ? 'ABS' : 'SRSS',
+          dampingRatio: spec.damping,
+          directions:
+            spec.directions === undefined ? [{ dir: 0, spectrum: inline }] : spec.directions,
+        },
+      }
+    }
+    case 'linear-static':
+    case 'staged-construction':
+    case 'moving-load':
+    case 'steady-state':
+    case 'psd':
+    case 'hyperstatic':
+      return {}
+  }
 }
 
 /** 模态数缺省值（`modal` / `buckling` / `response-spectrum`）。内核 `ModalOptions::default()` 也是 10。 */
@@ -694,24 +872,20 @@ export interface AnalysisModel {
   readonly nodes: readonly AnalysisNode[]
   readonly elements: readonly AnalysisElement[]
   readonly restraints?: readonly Restraint[]
-  readonly loadCases?: readonly LoadCase[]
-  readonly combinations?: readonly LoadCombination[]
   /**
-   * 分析类型。
+   * 分析模型的工况表：**每条工况自带类型、专属参数与初始条件**（ADR-0024 §1）。
    *
-   * **缺省 `'linear'`**：本字段引入之前的 IR 仍是线性静力（向后兼容）。
-   *
-   * 求解器按它分派；`pick` 只把模型交给**声明支持该类型**的求解器。
-   * 不认识或尚未实现的类型必须**显式失败**（见 `validateAnalysisModel`），
-   * 绝不允许降级成静力——"文档选了 modal、实际只做了静力"是最危险的一类静默错误：
-   * 结果看起来完整，却答非所问。
+   * 不再有模型级 `analysisType` / `analysisOptions` / `loadCases`：
+   * 一个模型里可以同时有线性静力、模态、时程……（SAP 的心智模型）。
+   * 缺省 = 没有工况（派生"零荷载模型"时会出现，求解器把它当空分析）。
    */
-  readonly analysisType?: AnalysisType
+  readonly cases?: readonly AnalysisCase[]
   /**
-   * 分析类型相关参数；模态数用于 `modal` / `buckling`，增量与收敛参数用于
-   * `nonlinear-static`，积分参数用于 `time-history`。
+   * 荷载组合（ADR-0024 §4）：`kind` 决定**怎么叠加**，`factors` 按工况名索引。
    *
-   * 与声明类型无关的参数给出时会被校验成 warning（无意义，但不阻断求解）。
+   * 与 v3 的 `LoadCombination`（只有 name + factors）不同，`kind` 是求解语义：
+   * `linear-add` 不能引用非线性 / 时程工况；`envelope` / `absolute-add` 可以跨类型。
+   * 因为它是**输入语义**而不是展示信息，所以必须进 IR、进 `inputHash`。
    */
-  readonly analysisOptions?: AnalysisOptions
+  readonly combinations?: readonly DocumentLoadCombination[]
 }
