@@ -1576,6 +1576,42 @@ test('几何非线性静力：工况带 gravity ≠ 0 报 error（内核非线�
   assert.match(issue.message, /等效结点力/)
 })
 
+test('几何非线性静力：阶段子模型（staged）允许工况带 gravity（走 beginStage）', () => {
+  // 同一个 IR 在两条路径上语义相反：一次性非线性没有重力入口，必须拒绝；
+  // 施工阶段子模型的自重由适配层翻成内核 `beginStage(gravity)`，必须放行。
+  const model = nonlinearModel({
+    loadCases: [
+      { name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }], gravity: 1 },
+    ],
+  })
+  const report = validateAnalysisModel(model, corotationalTypes(), { staged: true })
+  assert.equal(
+    codes(report.issues).includes('loadcase-gravity-in-nonlinear'),
+    false,
+    JSON.stringify(codes(report.issues)),
+  )
+  // 其余规则不因 staged 而放宽：端部释放仍被非线性路径拒绝。
+  const withRelease = nonlinearModel({
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d-corotational',
+        nodes: [1, 2],
+        material: 'C30',
+        props: { E: 3.0e10, b: 0.3, h: 0.6, bDir: [0, 1, 0], hDir: [0, 0, 1] },
+        releases: { i: ['rz'] },
+      },
+    ],
+    loadCases: [{ name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }], gravity: 1 }],
+  })
+  assert.ok(
+    codes(validateAnalysisModel(withRelease, corotationalTypes(), { staged: true }).issues).includes(
+      'element-release-in-nonlinear',
+    ),
+    'staged 只放宽 gravity，不放宽端部释放',
+  )
+})
+
 test('几何非线性静力：允许单元分布荷载（内核已修 2×；梁按参考构形折算成死荷载）', () => {
   // 修复前这里报 `loadcase-element-loads-in-nonlinear`（非线性 / 弧长的 f_equiv 被
   // 算了两遍）。内核 `fix/nl-load-double` 修好后，壳走原生 pressure / 膜入口、

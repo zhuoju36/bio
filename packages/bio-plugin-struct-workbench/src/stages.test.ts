@@ -14,6 +14,7 @@ import {
   hashStagedAnalysis,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
+  AnalysisConfig,
   AnalysisModel,
   AnalysisType,
   CheckSpec,
@@ -168,7 +169,9 @@ function stagedFakeSolver(args: {
   return {
     solverId: 'fake-staged',
     solverVersion: '9.9.9-test',
-    supportedTypes: ['frame3d'],
+    // 同时声明共旋单元：非线性阶段子模型派生的是 frame3d-corotational，
+    // 类型不支持会让 `pick` 先失败，掩盖掉要测的"没有 solveStaged"。
+    supportedTypes: ['frame3d', 'frame3d-corotational'],
     ...(args.supportedAnalysisTypes === undefined
       ? {}
       : { supportedAnalysisTypes: args.supportedAnalysisTypes }),
@@ -495,19 +498,41 @@ test('阶段求解：文档没有施工阶段时显式失败（不存在"0 个�
   await assert.rejects(() => workbench.runStaged(), /documentStages-missing/)
 })
 
-test('阶段求解：非线性分析类型 + 阶段在打开文档时就被拒绝（T3 未做）', () => {
+test('阶段求解：nonlinear-static + 阶段可打开；求解器没有 solveStaged 时 runStaged 显式失败', async () => {
+  // T3：非线性阶段是**合法配置**（内核 solve_staged_nonlinear 已提供阶段语义），
+  // 所以打开文档不再报错；但"求解器没有 solveStaged"仍必须显式失败——
+  // 编排层绝不退回"逐阶段 solve"（那会丢掉 u_act 与塑性状态）。
   const document = twoStageDocument()
   const nonlinear: ProjectDocument = {
     ...document,
     analysisConfig: {
-      ...document.analysisConfig!,
+      ...(document.analysisConfig as AnalysisConfig),
       type: 'nonlinear-static',
+    },
+  }
+  const solver = stagedFakeSolver({
+    dofs: 6,
+    script: () => ({ displacements: [] }),
+    supportedAnalysisTypes: ['linear', 'nonlinear-static'],
+  })
+  const workbench = createWorkbench(solver)
+  workbench.open(nonlinear)
+  await assert.rejects(() => workbench.runStaged(), /stage-solver-capability-missing/)
+})
+
+test('阶段求解：没有阶段语义的分析类型（arc-length）+ 阶段仍在打开时被拒绝', () => {
+  const document = twoStageDocument()
+  const arcLength: ProjectDocument = {
+    ...document,
+    analysisConfig: {
+      ...(document.analysisConfig as AnalysisConfig),
+      type: 'arc-length',
     },
   }
   const derived = deriveAnalysisModel(twoStageDocument())
   const solver = stagedFakeSolver({ dofs: derived.model.dofs, script: () => ({ displacements: [] }) })
   const workbench = createWorkbench(solver)
-  assert.throws(() => workbench.open(nonlinear), /stage-analysis-type-unsupported/)
+  assert.throws(() => workbench.open(arcLength), /stage-analysis-type-unsupported/)
 })
 
 test('阶段限制：rigidDiaphragm + 阶段在打开时拒绝（不按全模型隔板算）', () => {

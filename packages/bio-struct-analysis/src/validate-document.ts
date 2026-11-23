@@ -4127,7 +4127,10 @@ interface StageCheckContext {
  * | `stage-settlement` | error | 有非零支座沉降（"在某一阶段施加强制位移"v1 不支持） |
  * | `stage-link-inactive` | error | Link 结点不是第 1 阶段活动构件提供的结点 |
  * | `stage-with-rigid-diaphragm` | error | 阶段 + `rigidDiaphragm: true`（MPC 阶段化未实现，v1 拒绝） |
- * | `stage-analysis-type-unsupported` | error | 非 linear 分析类型 + 阶段（非线性阶段语义未实现） |
+ * | `stage-analysis-type-unsupported` | error | 阶段 + 无阶段语义的分析类型（只支持 linear / nonlinear-static） |
+ * | `stage-nonlinear-shell-unsupported` | error | 阶段 + nonlinear-static + 板 / 墙（内核不支持壳的阶段化） |
+ * | `stage-nonlinear-link-unsupported` | error | 阶段 + nonlinear-static + Link（内核不支持 Link 的阶段化） |
+ * | `stage-nonlinear-spring-unsupported` | error | 阶段 + nonlinear-static + 节点弹簧（内核只接受零位移约束） |
  * | `stage-selfweight-no-density` | error | 阶段自重作用到的构件材料缺 `density`（内核会静默按 0 算） |
  * | `stage-empty` | error | 后续阶段既不激活构件也不加载（没有任何作用） |
  * | `stage-selfweight-no-members` | warning | 阶段引用了自重样式但本阶段没有新增构件（自重是空操作） |
@@ -4170,7 +4173,6 @@ function checkDocumentStages(
   const activeCumulative: Set<number>[] = []
   /** 第 1 阶段激活的构件 id；支座 / Link 的阶段约束只认它们。 */
   const stageOneMembers = new Set<number>()
-
   for (const [index, stage] of stages.entries()) {
     const position = index + 1
     const rawId: unknown = stage.id
@@ -4510,24 +4512,37 @@ function checkDocumentStages(
     )
   }
 
-  // ── 分析类型：v1 只支持 linear 阶段化 ───────────────────────────
-  // 非线性阶段化需要内核的增量加载路径 / 单元出生语义 / 状态跨模型保留
-  // （ADR-0022 §六），在 T3 落地之前必须**显式失败**，绝不静默退回线性或一次性。
+  // ── 分析类型：阶段化只支持 linear / nonlinear-static ──────────────
+  // 线性的逐阶段增量重解由编排层完成（T2）；非线性的"增量续算 + 单元出生 +
+  // 状态跨阶段"由内核 `solve_staged_nonlinear` 提供（T3，femrs
+  // `solveStagedNonlinear`）。其余分析类型都**没有阶段语义**：
+  // p-Δ / 弧长 / 模态 / 屈曲 / 时程 / 反应谱 的结果都不对应"某一阶段末的状态"，
+  // 拿阶段顺序去驱动它们会得到一个看起来完整、实际无法解释的结果。
   const rawType: unknown = ctx.analysisConfig?.['type']
-  if (includesValue(ANALYSIS_TYPES, rawType) && rawType !== 'linear') {
-    const nonlinear = rawType === 'nonlinear-static' || rawType === 'arc-length'
+  const stagedAnalysisType = includesValue(ANALYSIS_TYPES, rawType) ? rawType : undefined
+  /** 阶段 + 非线性静力：唯一"内核已提供阶段语义"的非线性类型。 */
+  const stagedNonlinear = stagedAnalysisType === 'nonlinear-static'
+  if (stagedAnalysisType !== undefined && stagedAnalysisType !== 'linear' && !stagedNonlinear) {
     add(
       'stage-analysis-type-unsupported',
-      `文档声明了 ${stages.length} 个施工阶段，但分析类型是 ${rawType}；` +
-        (nonlinear
-          ? '**内置非线性阶段的求解器语义尚未实现**（ADR-0022 §六：需要内核的增量加载路径、' +
-            '单元出生语义与状态跨模型保留；§九 T3）。'
-          : 'v1 的阶段化只支持 linear 分析。') +
-        '请把 analysisConfig.type 改成 linear 再跑阶段化，' +
-        '或删除 documentStages 做一次性 / 非线性分析。',
+      `文档声明了 ${stages.length} 个施工阶段，但分析类型是 ${stagedAnalysisType}；` +
+        '阶段化只支持 linear（逐阶段线性增量，T2）与 nonlinear-static' +
+        '（内核 solve_staged_nonlinear：增量续算 + 单元出生 + 状态跨阶段，T3）。' +
+        `${stagedAnalysisType} 没有阶段语义——它的结果不对应"某一阶段末的状态"，` +
+        '按阶段顺序驱动只会得到一份无法解释的结果。' +
+        '请把 analysisConfig.type 改成 linear / nonlinear-static，' +
+        '或删除 documentStages 做一次性分析。',
       'error',
       'analysisConfig.type',
     )
+  }
+  if (stagedNonlinear) {
+    checkStagedNonlinearSupport({
+      add,
+      members: ctx.members,
+      supports: ctx.supports,
+      links: ctx.links,
+    })
   }
 
   // ── 刚性隔板：MPC 活动集必须随阶段变化，v1 显式拒绝 ─────────────
@@ -4632,6 +4647,93 @@ function checkDocumentStages(
   }
 
   return stageIds
+}
+
+/**
+ * 阶段 + `nonlinear-static` 的**支路校验**（T3）。
+ *
+ * 为什么单独一个函数而不是散在 `checkDocumentStages` 里：这些条件只在**非线性
+ * 阶段**下成立——同一个文档把分析类型改成 `linear` 时，壳（第 1 阶段）/ Link /
+ * 节点弹簧都是**合法**的（T2 的线性阶段化支持它们）。混进各阶段的主循环会让
+ * "哪条规则属于哪条分析路径"看不出来。
+ *
+ * 能力边界来自内核实读（`femrs/crates/fem-core/src/staged.rs` §5「已知局限」）：
+ *
+ * | 对象 | 内核 | 结论 |
+ * |---|---|---|
+ * | 壳（`Shell4` / `Shell4Corotational`） | `NOT_IMPLEMENTED`（`u_act` 涉及翘曲法向） | 报错 |
+ * | `Link` | `NOT_IMPLEMENTED` | 报错 |
+ * | 节点弹簧支座 | `NOT_IMPLEMENTED`（`build_stage` 只调 `fix`） | 报错 |
+ * | MPC / 刚性楼板 | `NOT_IMPLEMENTED` | 已有 `stage-with-rigid-diaphragm` |
+ * | 非零沉降 / 支座移动 | `NOT_IMPLEMENTED` | 已有 `stage-settlement` |
+ * | 拆除 / 钝化（活动集收缩） | `INVALID_MODEL` | **文档层表达不了**（构件只能激活一次，
+ *   活动集只增不减），由派生 / 求解器的单调性检查兜底 |
+ * | 阶段自重 | 需要单元密度（`beginStage(gravity)` → `self_weight`） | 见下 |
+ *
+ * **阶段自重不在这里拦**：`derived` 把 `gravity` + `gravityElements` 写在阶段增量
+ * 工况上，适配层把它翻成内核的 `beginStage(gravity·g)`（语义 = 只作用于本阶段新增
+ * 单元）。当前 femrs 产物在 wasm 边界上还没给阶段建模器传 `density`，因此那份自重
+ * 会**算成 0**——这是内核构建产物的缺口（femrs 侧修复中），不是文档错误；等产物
+ * 带上 `density` 参数后同一条链路直接生效。适配层对这个缺口的处理写在自己的
+ * JSDoc 里（不在文档校验里报，避免"文档没问题却开不了分析"）。
+ */
+function checkStagedNonlinearSupport(args: {
+  readonly add: AddIssue
+  readonly members: readonly DocumentMember[]
+  readonly supports: readonly Support[]
+  readonly links: readonly DocumentLink[]
+}): void {
+  const { add } = args
+
+  // ── 壳：非线性阶段不支持任何阶段的壳 ─────────────────────────────
+  // 线性阶段允许"壳在第 1 阶段激活"（T2）；非线性阶段连这一档都不能放宽：
+  // 内核给新壳片的安装构形（含法向翘曲）还没设计，`solve_staged_nonlinear`
+  // 对壳直接 NOT_IMPLEMENTED。
+  for (const member of args.members) {
+    if (!isShellMemberKind(member.kind)) continue
+    add(
+      'stage-nonlinear-shell-unsupported',
+      `构件 ${member.id}（${member.kind}）是板 / 墙（派生壳单元），但本次是` +
+        `「施工阶段 + nonlinear-static」；**内核已支持非线性阶段，但不支持壳的阶段化**` +
+        '（新壳片的无应力安装构形要连法向翘曲一起定，内核还没设计，' +
+        '`solve_staged_nonlinear` 对壳直接 NOT_IMPLEMENTED）。' +
+        '改法二选一：①把 analysisConfig.type 改回 linear（此时板 / 墙必须放在第 1 个阶段）；' +
+        '②删除 documentStages，对整体模型做一次性非线性分析。壳的非线性阶段化需要等后续版本。',
+      'error',
+      member.id,
+    )
+  }
+
+  // ── Link：非线性阶段不支持 ──────────────────────────────────────
+  for (const link of args.links) {
+    add(
+      'stage-nonlinear-link-unsupported',
+      `Link ${formatScalar(link.id)} 连接的是两个结点，但本次是「施工阶段 + nonlinear-static」；` +
+        '**内核已支持非线性阶段，但不支持 Link 的阶段化**（Link 没有"出生构形"，' +
+        '`solve_staged_nonlinear` 对它直接 NOT_IMPLEMENTED）。' +
+        '改法二选一：①把 analysisConfig.type 改回 linear；' +
+        '②删除 Link，用刚性梁 / 桁架单元显式建模。',
+      'error',
+      link.id,
+    )
+  }
+
+  // ── 节点弹簧：非线性阶段不支持 ─────────────────────────────────
+  for (const support of args.supports) {
+    const springs = support.springs
+    if (!Array.isArray(springs)) continue
+    if (!springs.some((stiffness) => typeof stiffness === 'number' && stiffness !== 0)) continue
+    add(
+      'stage-nonlinear-spring-unsupported',
+      `支座 ${formatScalar(support.id)} 带节点弹簧刚度 ${describeValue(springs)}，但本次是` +
+        '「施工阶段 + nonlinear-static」；**内核已支持非线性阶段，但不支持节点弹簧的阶段化**' +
+        '（`solve_staged_nonlinear` 的阶段装配只接受零位移约束，弹簧直接 NOT_IMPLEMENTED）。' +
+        '改法：把分析类型改回 linear（线性阶段化支持弹簧），' +
+        '或把弹簧支座换成显式的 Link / 杆单元后重试。',
+      'error',
+      support.id,
+    )
+  }
 }
 
 /**

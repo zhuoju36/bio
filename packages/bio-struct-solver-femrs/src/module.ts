@@ -843,8 +843,149 @@ export interface FemrsModel {
   ): FemrsTransientResult
 }
 
+/**
+ * **施工阶段非线性求解结果**（`StagedFemModel.solve`；对应内核
+ * `fem_core::staged::solve_staged_nonlinear`）。
+ *
+ * 字段名与内核 wasm 导出逐字对应（`femrs/crates/fem-wasm/src/lib.rs`
+ * 的 `StagedNonlinearResultJs`）。
+ *
+ * ## 为什么只有"累计量"
+ *
+ * 内核逐阶段给出的是**阶段末状态**（同一套全局自由度上的位移/反力），可直接
+ * 相减得到增量；反向（给增量、让调用方累加）会在新结点的安装位移 `u_act`
+ * 上出错，所以不这样做。
+ */
+export interface FemrsStagedResult {
+  /** 总自由度数（= 完整模型结点数 × ndf；全局 dof 布局）。 */
+  readonly dofs: number
+  /** 阶段数。 */
+  readonly stageCount: number
+  /** 逐阶段**累计**位移（长度 = stageCount × dofs，按阶段行主序）。 */
+  readonly displacements: Float64Array
+  /** 逐阶段**累计**支座反力（同布局；口径与 `solveNonlinear().reactions` 一致）。 */
+  readonly reactions: Float64Array
+  /** 每阶段 Newton 迭代总次数（长度 = stageCount）。 */
+  readonly iterations: Uint32Array
+  /** 各阶段**新激活单元 id**（拼接；偏移见 {@link activatedOffsets}）。 */
+  readonly activated: Uint32Array
+  /** 激活单元的阶段偏移（长度 = stageCount + 1，首元素 0）。 */
+  readonly activatedOffsets: Uint32Array
+  /** 是否所有阶段都收敛（成功返回时恒为 true；不收敛内核抛错）。 */
+  readonly converged: boolean
+  /** 末阶段（施工完成态）位移（长度 = dofs）。 */
+  readonly finalDisplacements: Float64Array
+  /** 末阶段支座反力（长度 = dofs）。 */
+  readonly finalReactions: Float64Array
+  /**
+   * 逐阶段**累计**端力（CSR values）与偏移 / 单元 id / 逐单元口径列。
+   *
+   * ⚠️ **可选**：内核 Rust 侧的 `StagedNonlinearStageResult.element_forces` 已经存在，
+   * 但 `StagedNonlinearResultJs`（wasm 绑定）**尚未导出**它——与本文件其它结果类型
+   * 同一套约定：缺省 = "这个产物没有端力"，而不是"端力为零"。
+   *
+   * 导出后各字段的预期形态：`elementForces` / `elementForceOffsets` / `elementIds`
+   * 与 {@link FemrsStaticResult} 同构；`elementForceBases` / `elementForceTypes`
+   * 逐单元标注口径（共旋 = 全局分量、塑性铰 = 局部 12 元组），缺了它们下游会把
+   * 两种口径混算。适配层在 `solveStaged` 里按"有就映射、没有就如实缺省"处理，
+   * 所以产物一补齐就自动生效（不需要改适配层）。
+   */
+  readonly elementForces?: Float64Array
+  readonly elementForceOffsets?: Uint32Array
+  readonly elementIds?: Uint32Array
+  readonly elementForceBases?: readonly ('local' | 'global')[]
+  readonly elementForceTypes?: readonly string[]
+}
+
+/**
+ * **施工阶段建模器**（`fem-wasm` 的 `StagedFemModel`）。
+ *
+ * 它是内核 `solve_staged_nonlinear` 的 JS 侧入口。调用约定与语义（实读内核后归纳）：
+ *
+ *  - **结点、约束全局**：`addNode` / `fixNode` 一次建全，所有阶段共用；
+ *  - **单元的"出生阶段" = 调用 `addFrame3D` / `addTruss` … 时的当前阶段**；
+ *    同一 id 只能加一次（`DUPLICATE_ELEMENT`），内核在之后每个阶段模型里**重放**它；
+ *  - `setFrameLoad` 是**单元自身**的分布荷载属性，随单元在**每个**阶段模型里重建
+ *    （旧单元也必须带）；但本阶段**增量荷载**只取**新增单元**的等效节点荷载；
+ *  - `addLoad` 是**本阶段新增**的集中荷载（同 `(node, comp)` 累加）；
+ *  - `beginStage(gravity)`：本阶段**新激活单元**的自重加速度（增量语义，不是整模型）。
+ *    ⚠️ 当前 wasm 建模器的 `add*` 都不传 `density`，而 `Frame3D::self_weight` 在
+ *    `density <= 0` 时返回零 → **本次构建的产物里 `gravity` 不产生任何荷载**
+ *    （femrs 侧修复中：给各变体加 `density` 并在 `build()` 里 `with_density`）。
+ *  - 每阶段模型 = "截至该阶段"的全部单元 + **全部结点**；结点 id 顺序必须全局一致
+ *    （否则内核报 `DIMENSION_MISMATCH`）。
+ */
+export interface FemrsStagedModel {
+  addNode(id: number, x: number, y: number, z: number): void
+  /** 约束全局结点自由度（v1 只支持**零位移**约束）。 */
+  fixNode(node: number, comps: readonly number[] | Uint32Array): void
+  /** 开一个新阶段（`gravity` = 本阶段新激活单元的自重加速度，m/s²；0 = 不计）。 */
+  beginStage(gravity: number): number
+  /** 当前阶段号（1 基；0 = 还没 beginStage）。 */
+  readonly stageCount: number
+  addFrame3D(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    iy: number,
+    iz: number,
+    j: number,
+    nu: number,
+  ): void
+  addFrame3DCorotational(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    iy: number,
+    iz: number,
+    j: number,
+    nu: number,
+  ): void
+  addFrame3DPlastic(
+    id: number,
+    n1: number,
+    n2: number,
+    e: number,
+    a: number,
+    iy: number,
+    iz: number,
+    j: number,
+    nu: number,
+    myI: number,
+    mzI: number,
+    myJ: number,
+    mzJ: number,
+    alpha: number,
+  ): void
+  addTruss(id: number, n1: number, n2: number, e: number, a: number): void
+  addTrussCorotational(id: number, n1: number, n2: number, e: number, a: number): void
+  /** 只受拉索；`eps0` = 均匀初始应变（0 = 无预应力）。 */
+  addCable(id: number, n1: number, n2: number, e: number, a: number, eps0: number): void
+  /** 单元局部分布荷载（`comp`：1 = 局部 y、2 = 局部 z；覆盖同向旧值）。 */
+  setFrameLoad(id: number, comp: number, q1: number, q2: number): void
+  /** 本阶段新增集中荷载（同一 `(node, comp)` 累加）。 */
+  addLoad(node: number, comp: number, value: number): void
+  /**
+   * 求解：`maxIter` / `tolerance` / `substeps` 与 `FemModel.solveNonlinear`
+   * 同义（`0` 分别取缺省 50 / 1e-8 / 4）。
+   */
+  solve(maxIter: number, tolerance: number, substeps: number): FemrsStagedResult
+}
+
 /** femrs 的 WASM 模块。 */
 export interface FemrsModule {
   readonly FemModel: new (ndf: number) => FemrsModel
+  /**
+   * 施工阶段建模器。
+   *
+   * **可选**：早于 T3 的产物没有它。缺它就说明"这个内核版本不支持非线性阶段化"，
+   * 适配层必须显式失败并提示升级产物——不能退回"逐阶段 solve"，那会丢掉
+   * `u_act` 与塑性状态。
+   */
+  readonly StagedFemModel?: new (ndf: number) => FemrsStagedModel
   version(): string
 }

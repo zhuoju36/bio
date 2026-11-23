@@ -5899,7 +5899,7 @@ test('阶段哈希（派生级）：改阶段 id 不变；改顺序 / 激活 / �
   assert.notEqual(deriveStages(renamed).hash, base)
 })
 
-test('阶段派生：非线性分析类型 + 阶段显式失败（内置非线性阶段语义未实现）', () => {
+test('阶段派生：nonlinear-static + 阶段可派生（T3 内核已提供阶段语义）', () => {
   const doc: DerivationSource = {
     ...stagedCantileverWithStages(),
     analysisConfig: {
@@ -5908,7 +5908,47 @@ test('阶段派生：非线性分析类型 + 阶段显式失败（内置非线�
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: true },
     },
   }
-  assert.throws(() => deriveAnalysisModel(doc), /stage-analysis-type-unsupported.*内置非线性阶段的求解器语义尚未实现/s)
+  const derived = deriveAnalysisModel(doc)
+  const stages = derived.stages
+  assert.ok(stages !== undefined, 'T3：非线性静力必须能派生出阶段子模型')
+  // 梁柱在 nonlinear-static 下换成共旋单元——阶段子模型沿用**完整模型**的单元类型，
+  // 不另做一套"阶段专用"选型（否则阶段解与一次性解会是两个不同的物理模型）。
+  for (const stage of stages) {
+    assert.ok(stage.model.elements.length > 0)
+    for (const element of stage.model.elements) {
+      assert.equal(element.type, 'frame3d-corotational')
+    }
+    assert.equal(stage.model.analysisType, 'nonlinear-static')
+    // 阶段子模型带 `gravity` 是**合法的**：适配层把它翻成内核 `beginStage(gravity)`，
+    // 所以逐阶段校验要显式声明 `staged`（一次性非线性仍必须拒绝，见 validate.test.ts）。
+    const report = validateAnalysisModel(stage.model, undefined, { staged: true })
+    assert.equal(report.ok, true, report.issues.map((issue) => issue.code).join('、'))
+  }
+  // 增量工况的自重范围仍是"本阶段新增单元"（与线性阶段同一口径）。
+  assert.deepEqual(stages[0]?.model.loadCases?.[0]?.gravityElements, [1])
+  assert.deepEqual(stages[1]?.model.loadCases?.[0]?.gravityElements, [2])
+})
+
+test('阶段派生：无阶段语义的分析类型仍显式失败（弧长 / 模态 / 屈曲 / P-Δ）', () => {
+  // 内核只为 nonlinear-static 提供了阶段入口（`solve_staged_nonlinear`）：
+  // 其余非线性 / 特征值分析的结果不是"某一阶段末的状态"，按阶段顺序驱动它们
+  // 只会得到无法解释的结果，因此派生期必须显式失败。
+  // （时程不在这里列：它会先报"缺积分参数"——先于阶段守卫出现，由文档校验覆盖。）
+  for (const type of ['arc-length', 'modal', 'buckling', 'p-delta'] as const) {
+    const doc: DerivationSource = {
+      ...stagedCantileverWithStages(),
+      analysisConfig: {
+        type,
+        discretization: { segmentsPerMember: 1 },
+        assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: true },
+      },
+    }
+    assert.throws(
+      () => deriveAnalysisModel(doc),
+      /stage-analysis-type-unsupported.*nonlinear-static/s,
+      `${type} 没有阶段语义，必须显式失败`,
+    )
+  }
 })
 
 test('阶段派生：stage-island——第 2 阶段新增构件与已建结构无共用结点时显式失败', () => {

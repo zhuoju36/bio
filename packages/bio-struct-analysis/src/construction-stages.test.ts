@@ -509,20 +509,143 @@ test('校验：stage-with-rigid-diaphragm（MPC 阶段化未实现，v1 拒绝�
   assert.ok(validate(withDiaphragm).includes('stage-with-rigid-diaphragm'))
 })
 
-test('校验：stage-analysis-type-unsupported（非线性 + 阶段，文案说明语义未实现）', () => {
-  for (const type of ['nonlinear-static', 'arc-length', 'modal'] as const) {
-    const doc = withStages(defaultStages())
+test('校验：nonlinear-static + 阶段不再报错（T3 内核已提供阶段语义）', () => {
+  const withType: ProjectDocument = {
+    ...withStages(defaultStages()),
+    analysisConfig: { ...LINEAR_CONFIG, type: 'nonlinear-static' },
+  }
+  const codes = validate(withType)
+  assert.equal(
+    codes.includes('stage-analysis-type-unsupported'),
+    false,
+    `非线性静力 + 阶段必须放开，实际问题：${codes.join('、')}`,
+  )
+  assert.equal(
+    codes.some((code) => code.startsWith('stage-nonlinear-')),
+    false,
+    '本夹具只有杆系构件 / 零位移支座，没有非线性阶段的禁项',
+  )
+})
+
+test('校验：stage-analysis-type-unsupported（无阶段语义的分析类型仍拒绝）', () => {
+  // 内核只为 nonlinear-static 提供了阶段入口（`solve_staged_nonlinear`）；
+  // p-Δ / 弧长 / 模态 / 屈曲 / 时程 / 反应谱 的结果都不是"某一阶段末的状态"。
+  for (const type of [
+    'arc-length',
+    'modal',
+    'buckling',
+    'p-delta',
+    'time-history',
+    'response-spectrum',
+  ] as const) {
     const withType: ProjectDocument = {
-      ...doc,
+      ...withStages(defaultStages()),
       analysisConfig: { ...LINEAR_CONFIG, type },
     }
     const message = requireIssueMessage(withType, 'stage-analysis-type-unsupported')
-    if (type === 'nonlinear-static' || type === 'arc-length') {
-      assert.match(message, /内置非线性阶段的求解器语义尚未实现/)
-    }
-    assert.match(message, /linear/)
+    assert.match(message, /linear/, `${type}：文案必须给出可用分析类型`)
+    assert.match(message, /nonlinear-static/, `${type}：文案必须给出可用分析类型`)
   }
   assert.ok(ANALYSIS_TYPES.includes('nonlinear-static'))
+})
+
+test('校验：非线性阶段拒绝壳（内核不支持壳的阶段化，文案给出路）', () => {
+  const doc: ProjectDocument = {
+    ...withStages(defaultStages()),
+    members: [
+      ...members(),
+      {
+        id: 9,
+        kind: 'wall',
+        sectionId: 5,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [3, 0, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [3, 0, 0],
+          [3, 0, 3],
+          [0, 0, 3],
+        ],
+      },
+    ],
+    sections: [SECTION, WALL_SECTION],
+    documentStages: [
+      { id: 51, name: '第 1 段', activates: [1, 9], loads: [{ patternId: 20 }] },
+      { id: 52, name: '第 2 段', activates: [2], loads: [] },
+      { id: 53, name: '第 3 段', activates: [3], loads: [] },
+    ],
+    analysisConfig: { ...LINEAR_CONFIG, type: 'nonlinear-static' },
+  }
+  const codes = validate(doc)
+  assert.ok(codes.includes('stage-nonlinear-shell-unsupported'), codes.join('、'))
+  // 同一份文档在 linear 下是合法的（壳在第 1 阶段）——证明拒绝的是"非线性阶段"而不是"壳"。
+  const linear: ProjectDocument = { ...doc, analysisConfig: LINEAR_CONFIG }
+  assert.equal(
+    validate(linear).includes('stage-nonlinear-shell-unsupported'),
+    false,
+    '线性阶段允许壳（且壳在第 1 阶段），不应出现非线性专属的拒绝',
+  )
+})
+
+test('校验：非线性阶段拒绝 Link 与节点弹簧（内核阶段装配不接受它们）', () => {
+  const base: ProjectDocument = {
+    ...withStages(defaultStages()),
+    analysisConfig: { ...LINEAR_CONFIG, type: 'nonlinear-static' },
+  }
+  const withLink = {
+    ...base,
+    links: [
+      { id: 60, positions: [[0, 0, 0], [0, 0, 1]], stiffness: [1e6, 1e6, 1e6, 0, 0, 0] },
+    ],
+  } as ProjectDocument
+  assert.ok(validate(withLink).includes('stage-nonlinear-link-unsupported'))
+
+  const withSpring: ProjectDocument = {
+    ...base,
+    supports: [
+      {
+        id: 7,
+        target: { kind: 'member-end', member: 1, end: 'i' },
+        preset: 'fixed',
+        springs: [0, 0, 0, 1e6, 1e6, 1e6],
+      },
+    ],
+  }
+  assert.ok(validate(withSpring).includes('stage-nonlinear-spring-unsupported'))
+  // 线性阶段化支持节点弹簧（T2 的逐阶段解走内核装配），不应被误伤。
+  const linearSpring: ProjectDocument = { ...withSpring, analysisConfig: LINEAR_CONFIG }
+  assert.equal(validate(linearSpring).includes('stage-nonlinear-spring-unsupported'), false)
+})
+
+test('校验：非线性阶段仍拒绝非零沉降与刚性隔板（MPC / 支座变化的阶段化内核不支持）', () => {
+  const base: ProjectDocument = {
+    ...withStages(defaultStages()),
+    analysisConfig: { ...LINEAR_CONFIG, type: 'nonlinear-static' },
+  }
+  const withSettlement = {
+    ...base,
+    supports: [
+      {
+        id: 7,
+        target: { kind: 'member-end', member: 1, end: 'i' },
+        preset: 'fixed',
+        settlement: [0, -0.01, 0, 0, 0, 0],
+      },
+    ],
+  } as ProjectDocument
+  assert.ok(validate(withSettlement).includes('stage-settlement'))
+  const withDiaphragm: ProjectDocument = {
+    ...base,
+    analysisConfig: {
+      ...LINEAR_CONFIG,
+      type: 'nonlinear-static',
+      assumptions: { rigidDiaphragm: true, planeSection: true, slabInplaneStiffness: true },
+    },
+  }
+  assert.ok(validate(withDiaphragm).includes('stage-with-rigid-diaphragm'))
 })
 
 /* ─────────────────── 校验：阶段自重与材料密度 ─────────────────── */
