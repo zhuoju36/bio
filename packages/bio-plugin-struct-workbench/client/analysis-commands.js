@@ -1,0 +1,533 @@
+/**
+ * 「分析」选项卡的 **4 条真命令 + 1 个明确占位**（`struct.analysis.*`）。
+ *
+ * | id | 行为 |
+ * |---|---|
+ * | `struct.analysis.solve` | 调数据源的 `run()`（缺则 `solve()`），状态栏报耗时与输入哈希 |
+ * | `struct.analysis.solve-staged` | 调 `runStaged()`；文档没有施工阶段时**不发请求** |
+ * | `struct.analysis.model-check` | 调数据源的 `check()`（缺则 `documentIssues()`），报 error/warning/info |
+ * | `struct.analysis.balance-check` | 有结果时把结果区滚到「整体平衡校核」并 flash |
+ * | `struct.analysis.settings` | **本轮不实现**：注册成显式占位（`planned`），tooltip 说明去向 |
+ *
+ * ## 为什么不在这里做计算
+ *
+ * 求解、建模检查、验算都归服务端编排层（ADR-0017 §十：编排服务不含 UI）。
+ * 本文件只做三件事：调方法、把**服务端原文**交给用户、把界面状态（busy）管好。
+ * 失败消息**不改写**：服务端说"构件 #7 的截面不存在"，界面就显示这一句，
+ * 否则用户拿到的错误无法去文档里定位。
+ *
+ * ## busy 与重入
+ *
+ * `enabled: () => !running` 让功能区把按钮灰掉，但灰按钮挡不住 F5 / 脚本点击，
+ * 所以 `runSolve` 自己再判一次 `running`：并发点击只会有一次请求。
+ * 求解期间 `running` 变 true 后要 `ribbon.refresh()`，否则按钮还是亮的
+ * （`enabled()` 只在 refresh 时求值）。
+ *
+ * ## 数据源方法缺失是**装配状态**，不是崩溃
+ *
+ * 客户端只认一组方法（见 `store.js` 文件头），宿主桥接版本可能落后：
+ *  - 求解：`run` → `solve`；
+ *  - 逐阶段：`runStaged` → `solveStaged`；
+ *  - 模型检查：`check` → `documentIssues`（快照里已有的展示口径）；
+ * 找不到就**明说缺哪个接口**，不假装已执行。
+ */
+
+import { readStages } from './stages.js'
+
+/** 结果面板 id 与平衡校核分区选择器（`bio-plugin-struct` 的区域贡献）。 */
+export const RESULTS_PANEL_ID = 'struct-workbench.results'
+export const BALANCE_SECTION_CLASS = 'bio-balance-section'
+export const BALANCE_SECTION_SELECTOR = `.${BALANCE_SECTION_CLASS}`
+
+/** flash 高亮的停留时长（ms）：足够看见，又不长期改变配色。 */
+export const BALANCE_FLASH_MS = 1200
+
+/** 24×24 Inline SVG（与骨架占位同一套画法，`currentColor` 跟随按钮态）。 */
+const svg = (body) =>
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" ' +
+  `stroke-linejoin="round" aria-hidden="true">${body}</svg>`
+
+const ICONS = {
+  solve: svg('<path d="M8 5l11 7-11 7z"/>'),
+  staged: svg('<path d="M5 5l8 7-8 7z"/><path d="M14 5l8 7-8 7z"/>'),
+  settings: svg(
+    '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3' +
+      'M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
+  ),
+  check: svg('<path d="M4 12l5 6L20 5"/>'),
+  balance: svg('<path d="M12 3v18M4 7h16M7 7l-3 7h6zM17 7l-3 7h6z"/>'),
+}
+
+const ANALYSIS_TAB = 'analysis'
+
+/** 把任意异常折成可显示的一行文本（不在这里改写措辞）。 */
+export function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 有限数字（`NaN` / `Infinity` / 字符串都不算）。 */
+export function finiteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/**
+ * 从数据源上按优先顺序找一个方法。
+ *
+ * 返回 `call` 而不是裸函数：调用时必须绑定接收者（数据源是对象字面量时，
+ * 方法内部会用 `this`，解构出来调用会丢 `this`）。
+ *
+ * @param {object|undefined|null} source
+ * @param {readonly string[]} names
+ * @returns {{ name: string, call: (arg?: unknown) => unknown } | undefined}
+ */
+export function resolveSourceMethod(source, names) {
+  // 数据源允许是对象或函数对象（`resolveSource` 两形态都收），不能用 `typeof === 'object'`
+  // 把函数形态挡掉——那会让"桥接源是函数对象"的宿主永远报"缺求解入口"。
+  if (source === null || (typeof source !== 'object' && typeof source !== 'function')) {
+    return undefined
+  }
+  for (const name of names) {
+    const value = source[name]
+    if (typeof value === 'function') {
+      return { name, call: (arg) => value.call(source, arg) }
+    }
+  }
+  return undefined
+}
+
+/**
+ * 统计问题清单的严重度。
+ *
+ * 只有 `error` / `warning` / `info` 三个已知级别；未知级别计入 `other`
+ * **不并入任何一档**——把未知显示成 info 会让"新增了一个更严重的级别"
+ * 看起来像零问题。畸形条目（`null` / 字符串 / 缺 severity）同样只计入 other。
+ *
+ * @param {unknown} issues
+ * @returns {{ error: number, warning: number, info: number, other: number }}
+ */
+export function countIssueSeverities(issues) {
+  const counts = { error: 0, warning: 0, info: 0, other: 0 }
+  for (const issue of Array.isArray(issues) ? issues : []) {
+    const severity = issue !== null && typeof issue === 'object' ? issue.severity : undefined
+    if (severity === 'error' || severity === 'warning' || severity === 'info') {
+      counts[severity] += 1
+    } else {
+      counts.other += 1
+    }
+  }
+  return counts
+}
+
+/** `error N · warning M · info K`（未知级别只在非零时追加，避免噪音）。 */
+export function formatIssueCounts(counts) {
+  const parts = [
+    `error ${counts.error}`,
+    `warning ${counts.warning}`,
+    `info ${counts.info}`,
+  ]
+  if (counts.other > 0) parts.push(`其他 ${counts.other}`)
+  return parts.join(' · ')
+}
+
+/** 模型检查的整句：**0 问题也说"0 个问题"**，不说"检查完成"。 */
+export function formatModelCheckMessage(issues) {
+  const counts = countIssueSeverities(issues)
+  const total = counts.error + counts.warning + counts.info + counts.other
+  const head = total === 0 ? '模型检查：0 个问题' : `模型检查：${total} 个问题`
+  return `${head}（${formatIssueCounts(counts)}）`
+}
+
+/** 状态栏求解结果：`求解 123 ms · 输入哈希 abcd1234`。 */
+export function formatSolveStatus(elapsedMs, inputHash) {
+  const ms = finiteNumber(elapsedMs) === undefined ? '—' : String(Math.round(elapsedMs))
+  const hash = typeof inputHash === 'string' && inputHash !== '' ? inputHash : '—'
+  return `求解 ${ms} ms · 输入哈希 ${hash}`
+}
+
+/** 文档里的施工阶段（只读；畸形输入返回空数组，不抛）。 */
+export function stageCountOf(document) {
+  return readStages(document).length
+}
+
+/**
+ * 在结果区里定位「整体平衡校核」并滚过去 + flash。
+ *
+ * 返回是否找到了分区：**找不到就说找不到**（结构插件没装 / 面板还没挂载），
+ * 不能只 `openPanel` 就当"已经滚到了"。
+ *
+ * @param {object|undefined} api 客户端插件 facade（`shell.openPanel` 可选）
+ * @param {Document|undefined} ownerDocument
+ * @param {{ schedule?: (fn: () => void, ms: number) => unknown, duration?: number }} [options]
+ * @returns {boolean}
+ */
+export function revealBalanceSection(api, ownerDocument, options = {}) {
+  try {
+    api?.shell?.openPanel?.(RESULTS_PANEL_ID)
+  } catch (error) {
+    // 面板不存在（profile 没装工作台结果面板）不该让命令崩掉；下面还会再查 DOM。
+    console.warn('[bio-workbench-client] 打开结果面板失败', error)
+  }
+  const element = ownerDocument?.querySelector?.(BALANCE_SECTION_SELECTOR)
+  if (element === null || element === undefined) return false
+  try {
+    element.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+  } catch {
+    // 老浏览器/测试替身没有 options：退回无参调用；再失败也不影响 flash。
+    try {
+      element.scrollIntoView?.()
+    } catch {
+      // 滚动失败只是没滚到，flash 仍然告诉用户分区在哪。
+    }
+  }
+  flashElement(element, options)
+  return true
+}
+
+/**
+ * 给元素加一圈高亮，`duration` 后恢复原值。
+ *
+ * 用内联 style 而不是新增 CSS 类：`bio-plugin-struct` 的区域贡献没有自己的
+ * 样式表，往全局 DOM 注入 `<style>` 会与外壳的样式生命周期打架。
+ *
+ * @param {HTMLElement|undefined} element
+ * @param {{ schedule?: (fn: () => void, ms: number) => unknown, duration?: number }} [options]
+ * @returns {boolean}
+ */
+export function flashElement(element, options = {}) {
+  if (element === null || element === undefined || typeof element !== 'object') return false
+  const style = element.style
+  if (style === null || style === undefined || typeof style !== 'object') return false
+  const duration = finiteNumber(options.duration) ?? BALANCE_FLASH_MS
+  const schedule =
+    typeof options.schedule === 'function' ? options.schedule : (fn, ms) => setTimeout(fn, ms)
+  const previousOutline = style.outline
+  const previousOffset = style.outlineOffset
+  style.outline = '2px solid #4cc2ff'
+  style.outlineOffset = '2px'
+  try {
+    schedule(() => {
+      style.outline = previousOutline ?? ''
+      style.outlineOffset = previousOffset ?? ''
+    }, duration)
+  } catch (error) {
+    // 定时器不可用（测试替身）：高亮就留着，不抛给命令调用方。
+    console.warn('[bio-workbench-client] 平衡校核高亮复位失败', error)
+  }
+  return true
+}
+
+/**
+ * 造「分析」页命令。
+ *
+ * @param {{
+ *   api: object,
+ *   source: object,
+ *   store: object,
+ *   schedule?: (fn: () => void, ms: number) => unknown,
+ * }} options
+ * @returns {{
+ *   commands: object[],
+ *   isRunning: () => boolean,
+ *   solve: () => Promise<boolean>,
+ *   solveStaged: () => Promise<boolean>,
+ *   modelCheck: () => Promise<object | undefined>,
+ *   balanceCheck: () => boolean,
+ * }}
+ */
+export function createAnalysisCommands({ api, source, store, schedule } = {}) {
+  if (store === null || typeof store !== 'object') {
+    throw new Error('createAnalysisCommands 需要结构工作台 store（读文档与结果状态）')
+  }
+
+  /** 求解/逐阶段共用的重入闸门：同一个时刻只允许一个分析请求。 */
+  let running = false
+
+  const notify = (message, kind = 'info') => {
+    try {
+      api?.notify?.(message, kind)
+    } catch (error) {
+      console.error('[bio-workbench-client] 提示条写入失败', error)
+    }
+  }
+
+  const setStatus = (text) => {
+    try {
+      api?.setStatus?.(text)
+    } catch (error) {
+      console.error('[bio-workbench-client] 状态栏写入失败', error)
+    }
+  }
+
+  /** busy 变了要立刻重算按钮态（`enabled()` 只在 refresh 时求值）。 */
+  const refreshRibbon = () => {
+    try {
+      api?.shell?.ribbon?.refresh?.()
+    } catch (error) {
+      // 功能区是可选的平台能力：没有它就只是按钮态不更新，不影响命令执行。
+      console.warn('[bio-workbench-client] 刷新功能区失败', error)
+    }
+  }
+
+  const documentOf = () => {
+    const document = store?.state?.document
+    return document === null || document === undefined ? null : document
+  }
+
+  /** 求解成功后让面板重读快照（数据库那一侧的结果已由事件通知，这里兜底）。 */
+  const refreshPanels = () => {
+    try {
+      store.refresh?.()
+    } catch (error) {
+      console.error('[bio-workbench-client] 求解后刷新面板失败', error)
+    }
+  }
+
+  /** 取本次求解的耗时/哈希：优先用返回值，返回值缺字段时回退到重读后的快照。 */
+  const solveMeta = (returned, startedAt) => {
+    const run = returned !== null && typeof returned === 'object' ? returned : undefined
+    const snapshot = store?.state?.run
+    const elapsed =
+      finiteNumber(run?.elapsedMs) ??
+      finiteNumber(snapshot?.elapsedMs) ??
+      (typeof startedAt === 'number' ? Date.now() - startedAt : undefined)
+    const hash =
+      typeof run?.inputHash === 'string' && run.inputHash !== ''
+        ? run.inputHash
+        : typeof snapshot?.inputHash === 'string' && snapshot.inputHash !== ''
+          ? snapshot.inputHash
+          : undefined
+    return { elapsed, hash }
+  }
+
+  /**
+   * 求解。
+   *
+   * 失败时**原样**显示服务端消息（不包一层"求解失败："前缀吗？服务端消息本身
+   * 已经带原因，加前缀只会让人以为前缀之外还有隐藏细节；这里只补上下文来源）。
+   */
+  async function solve() {
+    if (running) return false
+    const entry = resolveSourceMethod(source, ['run', 'solve'])
+    if (entry === undefined) {
+      notify(
+        '当前宿主没有提供求解入口（数据源缺 source.run / source.solve）：' +
+          '请宿主把工作台编排服务的 run() 桥接给客户端。',
+        'error',
+      )
+      return false
+    }
+
+    running = true
+    refreshRibbon()
+    setStatus('正在求解…')
+    const startedAt = Date.now()
+    try {
+      const returned = await entry.call()
+      refreshPanels()
+      const meta = solveMeta(returned, startedAt)
+      setStatus(formatSolveStatus(meta.elapsed, meta.hash))
+      return true
+    } catch (error) {
+      // 服务端 422 的原文（"构件 #7 的截面不存在"）必须能让用户看到；改写成
+      // "求解失败"就丢掉了定位信息。
+      notify(messageOf(error), 'error')
+      setStatus(`求解失败：${messageOf(error)}`)
+      return false
+    } finally {
+      running = false
+      refreshRibbon()
+    }
+  }
+
+  /**
+   * 逐阶段求解。
+   *
+   * 没有施工阶段时**根本不发请求**：一次成型文档做"逐阶段求解"没有语义，
+   * 发出去只会得到一条服务端错误；这里先说清当前文档没有阶段。
+   */
+  async function solveStaged() {
+    if (running) return false
+
+    const document = documentOf()
+    if (document === null) {
+      notify('尚未打开项目文档，无法逐阶段求解。', 'error')
+      return false
+    }
+    if (stageCountOf(document) === 0) {
+      notify('当前文档没有施工阶段，未发送逐阶段求解请求。', 'info')
+      return false
+    }
+
+    const entry = resolveSourceMethod(source, ['runStaged', 'solveStaged'])
+    if (entry === undefined) {
+      notify(
+        '当前宿主没有提供逐阶段求解入口（数据源缺 source.runStaged / source.solveStaged）：' +
+          '请宿主桥接工作台编排服务的 runStaged()。',
+        'error',
+      )
+      return false
+    }
+
+    running = true
+    refreshRibbon()
+    setStatus('正在逐阶段求解…')
+    const startedAt = Date.now()
+    try {
+      const returned = await entry.call()
+      refreshPanels()
+      const meta = solveMeta(returned, startedAt)
+      const stages = Array.isArray(returned?.stages) ? returned.stages.length : undefined
+      setStatus(
+        `逐阶段求解 ${meta.elapsed === undefined ? '—' : String(Math.round(meta.elapsed))} ms` +
+          `${stages === undefined ? '' : ` · ${stages} 个阶段`} · 输入哈希 ${meta.hash ?? '—'}`,
+      )
+      return true
+    } catch (error) {
+      notify(messageOf(error), 'error')
+      setStatus(`逐阶段求解失败：${messageOf(error)}`)
+      return false
+    } finally {
+      running = false
+      refreshRibbon()
+    }
+  }
+
+  /**
+   * 模型检查：数据源有 `check()` 就用它；只有快照 `documentIssues()` 时
+   * 用它的问题清单（同一份展示口径），并在消息里说明数据来自快照。
+   */
+  async function modelCheck() {
+    const check = resolveSourceMethod(source, ['check'])
+    const issuesSource = resolveSourceMethod(source, ['documentIssues', 'issues'])
+    if (check === undefined && issuesSource === undefined) {
+      notify(
+        '当前宿主没有提供模型检查接口（数据源缺 source.check / source.documentIssues）：' +
+          '请宿主桥接文档校验能力。',
+        'error',
+      )
+      return undefined
+    }
+
+    let report
+    try {
+      report = await (check ?? issuesSource).call()
+    } catch (error) {
+      notify(messageOf(error), 'error')
+      return undefined
+    }
+    const issues = Array.isArray(report)
+      ? report
+      : Array.isArray(report?.issues)
+        ? report.issues
+        : undefined
+    if (issues === undefined) {
+      notify('模型检查没有返回问题清单（既不是数组，也没有 issues 字段）。', 'error')
+      return undefined
+    }
+
+    const counts = countIssueSeverities(issues)
+    notify(formatModelCheckMessage(issues), counts.error > 0 ? 'error' : 'info')
+    // 问题清单已在底栏「校验问题」里长期可见；状态栏只报一次汇总。
+    setStatus(formatModelCheckMessage(issues))
+    return counts
+  }
+
+  /** 平衡校核入口：只负责把用户带到分区；有结果才带路。 */
+  function balanceCheck() {
+    const state = store?.state
+    const hasResult = state?.run !== undefined && state?.run !== null && state?.stale !== true
+    if (!hasResult) {
+      notify('先求解：当前没有可校核的结果。', 'info')
+      return false
+    }
+    const ownerDocument =
+      typeof globalThis === 'object' && globalThis.document ? globalThis.document : undefined
+    const revealed = revealBalanceSection(api, ownerDocument, {
+      ...(typeof schedule === 'function' ? { schedule } : {}),
+    })
+    if (!revealed) {
+      notify(
+        '结果区里没有「整体平衡校核」分区：请确认 profile 装配了 bio-plugin-struct' +
+          '（它把平衡校核挂到结果面板的区域）。',
+        'error',
+      )
+      return false
+    }
+    setStatus('已定位到「整体平衡校核」')
+    return true
+  }
+
+  const commands = [
+    {
+      id: 'struct.analysis.solve',
+      title: '求解',
+      tab: ANALYSIS_TAB,
+      group: '求解',
+      order: 10,
+      icon: ICONS.solve,
+      // 快捷键只作提示；真正的 F5 绑定在宿主 `app.js`（功能区不抢键盘）。
+      shortcut: 'F5',
+      enabled: () => !running,
+      disabledReason: () => '正在求解：等当前求解结束（F5 期间也会忽略）。',
+      run() {
+        void solve()
+      },
+    },
+    {
+      id: 'struct.analysis.solve-staged',
+      title: '逐阶段求解',
+      tab: ANALYSIS_TAB,
+      group: '求解',
+      order: 11,
+      icon: ICONS.staged,
+      enabled: () => !running,
+      disabledReason: () => '正在分析：等当前请求结束再逐阶段求解。',
+      run() {
+        void solveStaged()
+      },
+    },
+    {
+      id: 'struct.analysis.settings',
+      // 本轮不实现：保留占位，但把 tooltip 指到真正可用的设置入口。
+      title: '求解设置…',
+      tab: ANALYSIS_TAB,
+      group: '求解',
+      order: 12,
+      size: 'small',
+      icon: ICONS.settings,
+      planned: '本轮未实现；可用右上角设置抽屉。',
+    },
+    {
+      id: 'struct.analysis.model-check',
+      title: '模型检查',
+      tab: ANALYSIS_TAB,
+      group: '检查',
+      order: 20,
+      icon: ICONS.check,
+      run() {
+        void modelCheck()
+      },
+    },
+    {
+      id: 'struct.analysis.balance-check',
+      title: '平衡校核',
+      tab: ANALYSIS_TAB,
+      group: '检查',
+      order: 21,
+      icon: ICONS.balance,
+      run() {
+        balanceCheck()
+      },
+    },
+  ]
+
+  return {
+    commands,
+    isRunning: () => running,
+    solve,
+    solveStaged,
+    modelCheck,
+    balanceCheck,
+  }
+}

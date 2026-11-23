@@ -1,0 +1,522 @@
+/**
+ * 「分析」页命令的单元测试（`node --test`，替身 api / source / store）。
+ *
+ * 钉住的决策点：
+ *
+ *  1. **注册契约**：id / tab / group / order 与骨架占位一致；`settings` 是无 `run`
+ *     的显式占位（tooltip 指向设置抽屉）；
+ *  2. **求解**：走 `source.run`（缺则 `source.solve`），状态栏报耗时 + 输入哈希；
+ *     失败**原样**显示服务端消息；求解期间 `enabled()` 为 false 且并发调用只发一次；
+ *  3. **逐阶段**：文档没有 `documentStages` 时**不发请求**；
+ *  4. **模型检查**：`check()` 与 `documentIssues()` 两条来源；0 问题也说"0 个问题"；
+ *  5. **平衡校核**：没有结果只说"先求解"；有结果才打开结果面板 + 滚动 + flash。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import {
+  BALANCE_SECTION_SELECTOR,
+  RESULTS_PANEL_ID,
+  countIssueSeverities,
+  createAnalysisCommands,
+  flashElement,
+  formatIssueCounts,
+  formatModelCheckMessage,
+  formatSolveStatus,
+  resolveSourceMethod,
+  revealBalanceSection,
+} from '../analysis-commands.js'
+import { inactiveMemberIds, readStages } from '../stages.js'
+import { sampleDocument } from './fixtures.js'
+
+/* ────────────────────────────── 夹具 ────────────────────────────── */
+
+function createApi() {
+  const notifications = []
+  const statuses = []
+  const opened = []
+  let refreshes = 0
+  const api = {
+    notify(message, kind = 'info') {
+      notifications.push({ message, kind })
+    },
+    setStatus(text) {
+      statuses.push(text)
+    },
+    shell: {
+      ribbon: {
+        refresh() {
+          refreshes += 1
+        },
+      },
+      openPanel(id) {
+        opened.push(id)
+      },
+    },
+  }
+  return { api, notifications, statuses, opened, refreshCount: () => refreshes }
+}
+
+function createStore({ document = sampleDocument(), run, stale = false, selection = null } = {}) {
+  const refreshes = { count: 0 }
+  return {
+    state: { document, run, stale, selection },
+    refreshes,
+    refresh() {
+      refreshes.count += 1
+    },
+  }
+}
+
+function stagedDocument() {
+  return sampleDocument({
+    documentStages: [
+      { id: 70, name: '一层施工', activates: [1, 2] },
+      { id: 71, name: '二层施工', activates: [3] },
+      { id: 72, name: '楼面', activates: [4] },
+    ],
+  })
+}
+
+/** 造一个可手动 resolve 的 promise（测并发重入）。 */
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((onResolve, onReject) => {
+    resolve = onResolve
+    reject = onReject
+  })
+  return { promise, resolve, reject }
+}
+
+/* ────────────────────────────── 纯函数 ────────────────────────────── */
+
+test('阶段活动集：未激活 = 文档成员 − 前 k 阶段并集；阶段不存在返回全部激活', () => {
+  const document = stagedDocument()
+  assert.equal(readStages(document).length, 3)
+  // 阶段 70（index 0）只激活构件 1、2 → 3、4 是幽灵。
+  assert.deepEqual(inactiveMemberIds(document, 70), [3, 4])
+  // 阶段 71 是前两阶段并集（1、2、3）→ 只有 4 是幽灵。
+  assert.deepEqual(inactiveMemberIds(document, 71), [4])
+  // 未知阶段 = 没有筛选（不是"全部未激活"）。
+  assert.deepEqual(inactiveMemberIds(document, 999), [])
+  // 畸形输入不抛异常。
+  assert.deepEqual(inactiveMemberIds(null, 1), [])
+  assert.deepEqual(inactiveMemberIds({ members: 'not-an-array' }, 1), [])
+  assert.deepEqual(
+    inactiveMemberIds({ members: [{ id: 1 }, { id: null }, { id: Number.NaN }], documentStages: [] }, 1),
+    [],
+  )
+})
+
+test('countIssueSeverities：未知/畸形条目不并入 info，单独计数', () => {
+  const counts = countIssueSeverities([
+    { severity: 'error' },
+    { severity: 'warning' },
+    { severity: 'warning' },
+    { severity: 'info' },
+    { severity: 'fatal' },
+    null,
+    'error',
+  ])
+  assert.deepEqual(counts, { error: 1, warning: 2, info: 1, other: 3 })
+  assert.equal(formatIssueCounts(counts), 'error 1 · warning 2 · info 1 · 其他 3')
+  // 非数组不抛异常。
+  assert.deepEqual(countIssueSeverities(undefined), { error: 0, warning: 0, info: 0, other: 0 })
+})
+
+test('formatModelCheckMessage：0 问题也要说"0 个问题"', () => {
+  assert.equal(
+    formatModelCheckMessage([]),
+    '模型检查：0 个问题（error 0 · warning 0 · info 0）',
+  )
+  assert.match(
+    formatModelCheckMessage([{ severity: 'error' }, { severity: 'warning' }]),
+    /error 1 · warning 1 · info 0/,
+  )
+})
+
+test('formatSolveStatus：耗时取整，哈希缺失不编造', () => {
+  assert.equal(formatSolveStatus(123.4, 'abcd1234'), '求解 123 ms · 输入哈希 abcd1234')
+  assert.equal(formatSolveStatus(0, ''), '求解 0 ms · 输入哈希 —')
+  assert.equal(formatSolveStatus(Number.NaN, undefined), '求解 — ms · 输入哈希 —')
+})
+
+test('resolveSourceMethod：按优先顺序找到第一个函数并保留 this', () => {
+  const source = {
+    marker: 'source',
+    run() {
+      return this.marker
+    },
+    solve() {
+      return 'solve'
+    },
+  }
+  const entry = resolveSourceMethod(source, ['run', 'solve'])
+  assert.equal(entry.name, 'run')
+  assert.equal(entry.call(), 'source')
+  assert.equal(resolveSourceMethod({}, ['run']), undefined)
+  assert.equal(resolveSourceMethod(null, ['run']), undefined)
+})
+
+test('flashElement：短暂改 outline，然后恢复原值', () => {
+  const style = { outline: '1px dotted red', outlineOffset: '3px' }
+  const element = { style }
+  const scheduled = []
+  assert.equal(
+    flashElement(element, {
+      schedule: (fn) => scheduled.push(fn),
+      duration: 1200,
+    }),
+    true,
+  )
+  assert.equal(style.outline, '2px solid #4cc2ff')
+  scheduled[0]()
+  assert.equal(style.outline, '1px dotted red')
+  assert.equal(style.outlineOffset, '3px')
+  // 畸形元素不抛异常。
+  assert.equal(flashElement(null), false)
+  assert.equal(flashElement({}), false)
+})
+
+test('revealBalanceSection：打开结果面板、滚动分区并 flash；找不到分区返回 false', () => {
+  const { api, opened } = createApi()
+  const scrolls = []
+  const element = {
+    style: {},
+    scrollIntoView(options) {
+      scrolls.push(options)
+    },
+  }
+  const doc = {
+    querySelector(selector) {
+      assert.equal(selector, BALANCE_SECTION_SELECTOR)
+      return element
+    },
+  }
+  assert.equal(revealBalanceSection(api, doc, { schedule: () => {} }), true)
+  assert.deepEqual(opened, [RESULTS_PANEL_ID])
+  assert.equal(scrolls.length, 1)
+  assert.equal(scrolls[0].block, 'center')
+
+  const missing = revealBalanceSection(api, { querySelector: () => null })
+  assert.equal(missing, false)
+})
+
+/* ────────────────────────────── 注册契约 ────────────────────────────── */
+
+test('命令注册：5 条分析命令的 id / tab / group / order 与骨架占位一致', () => {
+  const { api } = createApi()
+  const { commands } = createAnalysisCommands({
+    api,
+    source: {},
+    store: createStore(),
+  })
+  const byId = new Map(commands.map((command) => [command.id, command]))
+  assert.equal(byId.size, 5)
+  const expected = [
+    ['struct.analysis.solve', '求解', 10],
+    ['struct.analysis.solve-staged', '求解', 11],
+    ['struct.analysis.settings', '求解', 12],
+    ['struct.analysis.model-check', '检查', 20],
+    ['struct.analysis.balance-check', '检查', 21],
+  ]
+  for (const [id, group, order] of expected) {
+    const command = byId.get(id)
+    assert.ok(command !== undefined, `缺少命令 ${id}`)
+    assert.equal(command.tab, 'analysis')
+    assert.equal(command.group, group)
+    assert.equal(command.order, order)
+  }
+  // 4 条真命令 + 1 个显式占位。
+  assert.equal(byId.get('struct.analysis.settings').run, undefined)
+  assert.equal(
+    byId.get('struct.analysis.settings').planned,
+    '本轮未实现；可用右上角设置抽屉。',
+  )
+  assert.equal(typeof byId.get('struct.analysis.solve').run, 'function')
+  assert.equal(byId.get('struct.analysis.solve').shortcut, 'F5')
+})
+
+/* ────────────────────────────── 求解 ────────────────────────────── */
+
+test('求解：调 source.run，状态栏报耗时与输入哈希，并刷新面板', async () => {
+  const { api, notifications, statuses } = createApi()
+  const store = createStore()
+  const calls = []
+  const source = {
+    run() {
+      calls.push('run')
+      return { elapsedMs: 123, inputHash: 'abcd1234' }
+    },
+  }
+  const controller = createAnalysisCommands({ api, source, store })
+  assert.equal(await controller.solve(), true)
+  assert.deepEqual(calls, ['run'])
+  assert.equal(statuses.at(-1), '求解 123 ms · 输入哈希 abcd1234')
+  assert.equal(store.refreshes.count, 1)
+  assert.deepEqual(notifications, [])
+})
+
+test('求解：没有 run 时回退 source.solve', async () => {
+  const { api } = createApi()
+  const calls = []
+  const source = {
+    solve() {
+      calls.push('solve')
+      return { elapsedMs: 7, inputHash: 'h' }
+    },
+  }
+  const controller = createAnalysisCommands({ api, source, store: createStore() })
+  assert.equal(await controller.solve(), true)
+  assert.deepEqual(calls, ['solve'])
+})
+
+test('求解失败：通知里是**服务端原文**，不改写', async () => {
+  const { api, notifications, statuses } = createApi()
+  const source = {
+    run() {
+      throw new Error('构件 #7 的截面不存在：请先在「定义 → 截面」补上')
+    },
+  }
+  const controller = createAnalysisCommands({ api, source, store: createStore() })
+  assert.equal(await controller.solve(), false)
+  assert.deepEqual(notifications, [
+    { message: '构件 #7 的截面不存在：请先在「定义 → 截面」补上', kind: 'error' },
+  ])
+  assert.equal(statuses.at(-1), '求解失败：构件 #7 的截面不存在：请先在「定义 → 截面」补上')
+})
+
+test('求解：数据源没有入口时明说缺哪个方法', async () => {
+  const { api, notifications } = createApi()
+  const controller = createAnalysisCommands({ api, source: {}, store: createStore() })
+  assert.equal(await controller.solve(), false)
+  assert.match(notifications[0].message, /source\.run \/ source\.solve/)
+})
+
+test('求解 busy：enabled() 为 false，并发调用只发一次请求，结束后恢复', async () => {
+  const { api } = createApi()
+  const gate = deferred()
+  let calls = 0
+  const source = {
+    run() {
+      calls += 1
+      return gate.promise
+    },
+  }
+  const controller = createAnalysisCommands({ api, source, store: createStore() })
+  const solveCommand = controller.commands.find((item) => item.id === 'struct.analysis.solve')
+
+  const first = controller.solve()
+  const second = controller.solve()
+  assert.equal(await second, false, '第二次点击必须被吞掉')
+  assert.equal(calls, 1)
+  assert.equal(controller.isRunning(), true)
+  assert.equal(solveCommand.enabled(), false)
+  assert.match(solveCommand.disabledReason(), /正在求解/)
+
+  gate.resolve({ elapsedMs: 5, inputHash: 'h' })
+  assert.equal(await first, true)
+  assert.equal(controller.isRunning(), false)
+  assert.equal(solveCommand.enabled(), true)
+})
+
+/* ─────────────────────────── 逐阶段求解 ─────────────────────────── */
+
+test('逐阶段：文档没有施工阶段时不发请求', async () => {
+  const { api, notifications, statuses } = createApi()
+  let calls = 0
+  const source = {
+    runStaged() {
+      calls += 1
+      return { stages: [] }
+    },
+  }
+  const controller = createAnalysisCommands({ api, source, store: createStore() })
+  assert.equal(await controller.solveStaged(), false)
+  assert.equal(calls, 0, '没有阶段时不得发请求')
+  assert.match(notifications[0].message, /当前文档没有施工阶段/)
+  assert.deepEqual(statuses, [])
+})
+
+test('逐阶段：有阶段时调 runStaged，状态栏带阶段数与哈希', async () => {
+  const { api, statuses } = createApi()
+  let calls = 0
+  const source = {
+    runStaged() {
+      calls += 1
+      return { stages: [{}, {}], elapsedMs: 42, inputHash: 'stg-hash' }
+    },
+  }
+  const controller = createAnalysisCommands({
+    api,
+    source,
+    store: createStore({ document: stagedDocument() }),
+  })
+  assert.equal(await controller.solveStaged(), true)
+  assert.equal(calls, 1)
+  assert.match(statuses.at(-1), /^逐阶段求解 42 ms · 2 个阶段 · 输入哈希 stg-hash$/)
+})
+
+test('逐阶段：宿主没有入口时明说缺哪个方法', async () => {
+  const { api, notifications } = createApi()
+  const controller = createAnalysisCommands({
+    api,
+    source: {},
+    store: createStore({ document: stagedDocument() }),
+  })
+  assert.equal(await controller.solveStaged(), false)
+  assert.match(notifications[0].message, /source\.runStaged \/ source\.solveStaged/)
+})
+
+/* ─────────────────────────── 模型检查 ─────────────────────────── */
+
+test('模型检查：调 check()，输出 error/warning/info 三项计数', async () => {
+  const { api, notifications } = createApi()
+  const source = {
+    check() {
+      return {
+        ok: false,
+        issues: [
+          { severity: 'error' },
+          { severity: 'warning' },
+          { severity: 'warning' },
+          { severity: 'info' },
+        ],
+      }
+    },
+  }
+  const controller = createAnalysisCommands({ api, source, store: createStore() })
+  const counts = await controller.modelCheck()
+  assert.deepEqual(counts, { error: 1, warning: 2, info: 1, other: 0 })
+  assert.equal(
+    notifications[0].message,
+    '模型检查：4 个问题（error 1 · warning 2 · info 1）',
+  )
+  assert.equal(notifications[0].kind, 'error')
+})
+
+test('模型检查：0 问题也明确说"0 个问题"（info 级提示）', async () => {
+  const { api, notifications } = createApi()
+  const controller = createAnalysisCommands({
+    api,
+    source: { check: () => ({ ok: true, issues: [] }) },
+    store: createStore(),
+  })
+  await controller.modelCheck()
+  assert.equal(
+    notifications[0].message,
+    '模型检查：0 个问题（error 0 · warning 0 · info 0）',
+  )
+  assert.equal(notifications[0].kind, 'info')
+})
+
+test('模型检查：没有 check 时回退到快照的 documentIssues', async () => {
+  const { api, notifications } = createApi()
+  const source = {
+    documentIssues: () => [{ severity: 'warning' }],
+  }
+  const controller = createAnalysisCommands({ api, source, store: createStore() })
+  const counts = await controller.modelCheck()
+  assert.deepEqual(counts, { error: 0, warning: 1, info: 0, other: 0 })
+  assert.match(notifications[0].message, /warning 1/)
+})
+
+test('模型检查：check() 抛错时原样显示服务端消息', async () => {
+  const { api, notifications } = createApi()
+  const controller = createAnalysisCommands({
+    api,
+    source: {
+      check() {
+        throw new Error('文档尚未打开，无法检查')
+      },
+    },
+    store: createStore(),
+  })
+  await controller.modelCheck()
+  assert.deepEqual(notifications, [
+    { message: '文档尚未打开，无法检查', kind: 'error' },
+  ])
+})
+
+test('模型检查：返回值既不是数组也没有 issues 字段时显式报错', async () => {
+  const { api, notifications } = createApi()
+  const controller = createAnalysisCommands({
+    api,
+    source: { check: () => ({ ok: true }) },
+    store: createStore(),
+  })
+  await controller.modelCheck()
+  assert.match(notifications[0].message, /没有返回问题清单/)
+})
+
+/* ─────────────────────────── 平衡校核 ─────────────────────────── */
+
+test('平衡校核：没有结果时只说"先求解"，不打开面板', () => {
+  const { api, notifications, opened } = createApi()
+  const controller = createAnalysisCommands({ api, source: {}, store: createStore() })
+  assert.equal(controller.balanceCheck(), false)
+  assert.match(notifications[0].message, /先求解/)
+  assert.deepEqual(opened, [])
+})
+
+test('平衡校核：有结果时打开结果面板、滚到分区并 flash', () => {
+  const { api, opened } = createApi()
+  const scrolls = []
+  const element = {
+    style: {},
+    scrollIntoView(options) {
+      scrolls.push(options)
+    },
+  }
+  const fakeDocument = {
+    querySelector: () => element,
+  }
+  const previous = globalThis.document
+  globalThis.document = fakeDocument
+  try {
+    const controller = createAnalysisCommands({
+      api,
+      source: {},
+      store: createStore({ run: { inputHash: 'h' }, stale: false }),
+      schedule: () => {},
+    })
+    assert.equal(controller.balanceCheck(), true)
+    assert.deepEqual(opened, [RESULTS_PANEL_ID])
+    assert.equal(scrolls.length, 1)
+    assert.equal(element.style.outline, '2px solid #4cc2ff')
+  } finally {
+    if (previous === undefined) delete globalThis.document
+    else globalThis.document = previous
+  }
+})
+
+test('平衡校核：结果已过期时按"先求解"处理', () => {
+  const { api, notifications } = createApi()
+  const controller = createAnalysisCommands({
+    api,
+    source: {},
+    store: createStore({ run: { inputHash: 'h' }, stale: true }),
+  })
+  assert.equal(controller.balanceCheck(), false)
+  assert.match(notifications[0].message, /先求解/)
+})
+
+test('平衡校核：结果区没有分区时明确报缺什么，而不是假装滚到了', () => {
+  const { api, notifications } = createApi()
+  const previous = globalThis.document
+  globalThis.document = { querySelector: () => null }
+  try {
+    const controller = createAnalysisCommands({
+      api,
+      source: {},
+      store: createStore({ run: { inputHash: 'h' }, stale: false }),
+    })
+    assert.equal(controller.balanceCheck(), false)
+    assert.match(notifications[0].message, /整体平衡校核/)
+    assert.match(notifications[0].message, /bio-plugin-struct/)
+  } finally {
+    if (previous === undefined) delete globalThis.document
+    else globalThis.document = previous
+  }
+})

@@ -358,6 +358,89 @@ export const store = {
   },
 }
 
+/* ──────────────── 求解结果 / 施工阶段：跨包窗口事件 ──────────────── */
+
+/**
+ * 宿主完成一次求解后广播的结果（`/api/solve` 的响应体）。
+ *
+ * 为什么需要它：功能区「分析 → 求解」（以及 F5）的入口在
+ * `bio-plugin-struct-workbench`，而视口的位移/反力来自 `/api/solve`。两个
+ * 客户端插件互不依赖，宿主 `app.js` 在同一条链上（它同时持有桥接与视口），
+ * 由它把响应原样广播过来，**避免为了刷新视口再求解一次**。
+ *
+ * 载荷与 `/api/solve` 同形状（`cases` / `dofs` / `provenance` / `elapsedMs`），
+ * 这里**不重新解释**字段，只做"能不能安全落地"的检查。
+ */
+export const SOLVED_EVENT = 'bio:struct-solved'
+
+/**
+ * 工作台切换施工阶段后广播的未激活构件集合。
+ *
+ * 见 `bio-plugin-struct-workbench/client/store.js` 的同名常量：当前阶段是工作台
+ * 的视图状态，视口需要它才能把后续阶段构件画成半透明幽灵；阶段语义（前 k
+ * 阶段并集）只在工作台侧算一次，这里只接收构件 id。
+ */
+export const STAGE_INACTIVE_EVENT = 'bio:struct-stage-inactive-members'
+
+/** 普通对象（数组/null 不算）。 */
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * 把一次 `/api/solve` 响应落到视口状态。
+ *
+ * 拒绝畸形载荷（缺 `cases` 数组）：把一份坏响应写进 `solution` 会让视口在
+ * 下一帧用 `undefined.displacements` 崩掉，而且用户看不出是"求解结果没到"。
+ *
+ * @param {unknown} payload
+ * @returns {boolean} 是否真的应用了
+ */
+export function applySolutionPayload(payload) {
+  if (!isRecord(payload) || !Array.isArray(payload.cases)) return false
+  store.solution = payload
+  const names = payload.cases
+    .map((item) => (isRecord(item) && typeof item.name === 'string' ? item.name : undefined))
+    .filter((name) => name !== undefined)
+  if (store.caseName === null || !names.includes(store.caseName)) {
+    store.caseName = names[0] ?? null
+  }
+  const provenance = isRecord(payload.provenance) ? payload.provenance : {}
+  const elapsed = typeof payload.elapsedMs === 'number' && Number.isFinite(payload.elapsedMs)
+    ? Math.round(payload.elapsedMs)
+    : undefined
+  const hash =
+    typeof payload.inputHash === 'string' && payload.inputHash !== ''
+      ? payload.inputHash
+      : typeof provenance.inputHash === 'string' && provenance.inputHash !== ''
+        ? provenance.inputHash
+        : undefined
+  // 与功能区「求解」命令的文案一致：`求解 N ms · 输入哈希 hash`。
+  // 两处若各写一套，状态栏就会在命令结果与视口结果之间来回跳字；
+  // 求解器 id/版本由结果面板承担（这里放不下也不该抢）。
+  store.setStatus(`求解 ${elapsed === undefined ? '—' : String(elapsed)} ms · 输入哈希 ${hash ?? '—'}`)
+  store.emit()
+  return true
+}
+
+/**
+ * 应用工作台广播的施工阶段未激活构件集合。
+ *
+ * 非数组 / 非数字条目一律丢弃（不回退成"全部激活"以外的猜测）；空集合 =
+ * 全部激活（一次成型或回到"全部阶段"）。
+ *
+ * @param {{inactiveMemberIds?: unknown}|null|undefined} detail
+ * @returns {number} 实际接收的构件数（供测试与诊断）
+ */
+export function applyStageInactiveMembers(detail) {
+  const raw = isRecord(detail) && Array.isArray(detail.inactiveMemberIds)
+    ? detail.inactiveMemberIds
+    : []
+  const ids = raw.filter((id) => typeof id === 'number' && Number.isFinite(id))
+  store.setInactiveMembers(ids)
+  return ids.length
+}
+
 /* ──────────────── 工作台整份替换文档 → 视口重拉 ──────────────── */
 
 /**
@@ -408,5 +491,24 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     reloadAfterDocumentReplaced().catch((error) => {
       console.error('[bio-demo] 文档替换后刷新视口失败', error)
     })
+  })
+
+  // 功能区「求解」/F5 在宿主侧完成求解后广播结果：**直接落地**，不再求解一次
+  // （`/api/solve` 已经算完，再 openWorkspace 只会白算一遍并把结果标成新的一次）。
+  window.addEventListener(SOLVED_EVENT, (event) => {
+    if (!applySolutionPayload(event?.detail)) {
+      console.warn('[bio-demo] 忽略畸形的求解结果广播（缺 cases 数组）', event?.detail)
+      return
+    }
+    // 求解响应只带位移/反力，文档侧的截面/荷载仍以快照为准；重读一次是为了
+    // 让"求解过程中恰好改过文档"的情况不会把旧文档配给新结果。
+    store.refreshDocument().catch((error) => {
+      console.error('[bio-demo] 求解后重读工作台文档失败', error)
+    })
+  })
+
+  // 施工阶段切换：工作台把"未激活构件 id"广播过来，视口画半透明幽灵。
+  window.addEventListener(STAGE_INACTIVE_EVENT, (event) => {
+    applyStageInactiveMembers(event?.detail)
   })
 }

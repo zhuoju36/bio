@@ -54,13 +54,24 @@
  * 继续展示过期结论。因此 `stale` 一为真，`checks` 就清空。
  */
 
-import { readStages } from './stages.js'
+import { inactiveMemberIds, readStages } from './stages.js'
 
 /** 两条结构事件名。与 `bio-plugin-struct-workbench` 的 `STRUCT_EVENTS` 同名。 */
 export const STRUCT_EVENTS = {
   documentChanged: 'struct/document-changed',
   resultChanged: 'struct/result-changed',
 }
+
+/**
+ * 「当前施工阶段变了」→ 视口的构件幽灵集合。
+ *
+ * 为什么用窗口事件：当前阶段是**工作台的视图状态**，只有本 store 知道；
+ * 视口的 `inactiveMemberIds` 在 `bio-plugin-struct` 的 store 里。两个客户端
+ * 插件互不依赖（换 profile 时可能只装一个），窗口事件是该仓库已有的跨包
+ * 通道（见 `bio:document-replaced`）。事件里带**算好的构件 id**，视口不做
+ * 阶段语义解释（前 k 阶段并集只写在 `stages.js` 一处）。
+ */
+export const STAGE_INACTIVE_EVENT = 'bio:struct-stage-inactive-members'
 
 /**
  * 读一个"可能是 getter、也可能是函数"的布尔状态。
@@ -200,6 +211,13 @@ export function createWorkbenchStore() {
   let groupMembersResolver = null
   /** 宿主 facade：面板里的编辑按钮要 `openDialog` / `notify`，见 `setApi`。 */
   let api = null
+  /**
+   * 上一次广播给视口的"阶段 + 文档身份"。
+   *
+   * 用身份而不是每次重算：`refresh()` 在每条事件上都会跑，但阶段集合只在
+   * 换文档 / 换阶段 / 编辑阶段定义时才变。100 000 构件的差集不必每秒重算。
+   */
+  let lastStageInactiveKey = null
 
   const state = {
     connected,
@@ -207,6 +225,15 @@ export function createWorkbenchStore() {
     document: null,
     /** 当前选中的实体：`{ kind: 'member' | 'section' | 'material' | 'group' | 'node', id }`。 */
     selection: null,
+    /**
+     * 当前选中的**荷载条目**：`{ kind: 'load', patternId, loadIndex }`，`null` = 未选中。
+     *
+     * 为什么和 `selection` 分开：点一条荷载时，用户同时想看到"它作用在哪个构件"，
+     * 所以 `selection` 仍是那个构件（属性/模型树跟着走），荷载本身只记在这里。
+     * 把两者塞进同一个字段会让"选中荷载"变成"取消选中构件"，右栏属性直接空白。
+     * Ribbon 的「删除荷载」命令读这个字段（见 `load-commands.js`）。
+     */
+    loadSelection: null,
     /**
      * 当前施工阶段 id；`null` = 一次成型（全部构件）。
      *
@@ -302,6 +329,8 @@ export function createWorkbenchStore() {
     // 换文档后当前阶段可能已经不存在（阶段 id 全换/文档重开）：回到一次成型，
     // 而不是让"阶段 #7"悄悄过滤掉所有构件。
     reconcileCurrentStage()
+    // 阶段集合（文档 / 当前阶段）可能变了：把幽灵构件集合推给视口。
+    publishStageInactive()
 
     // 决策字段单独读、单独 fail-closed：它不能从 `documentIssues` 推。
     // 快照是权威来源；刷新页面后靠它恢复"只能编辑"（事件流可能已经断了）。
@@ -392,6 +421,7 @@ export function createWorkbenchStore() {
     state.document = document ?? null
     state.documentError = null
     reconcileCurrentStage()
+    publishStageInactive()
     emit()
   }
 
@@ -430,6 +460,27 @@ export function createWorkbenchStore() {
   }
 
   /**
+   * 选中一条荷载（界面状态）。
+   *
+   * 畸形输入**不写坏状态**：`loadIndex` 必须是自然数（`-1` 会让删除命令删掉
+   * 最后一条），`patternId` 必须是有限数字；不认识的值直接忽略，调用方
+   * （右栏/表格）继续用旧选中，不会出现"高亮在这一行、删除删的是另一行"。
+   */
+  function selectLoad(selection) {
+    if (selection === null || selection === undefined) {
+      state.loadSelection = null
+      emit()
+      return
+    }
+    const patternId = normalizeStageId(selection.patternId ?? selection.id)
+    const loadIndex = normalizeStageId(selection.loadIndex)
+    if (patternId === null || loadIndex === null) return
+    if (!Number.isInteger(loadIndex) || loadIndex < 0) return
+    state.loadSelection = { kind: 'load', patternId, loadIndex }
+    emit()
+  }
+
+  /**
    * 切换"当前施工阶段"视图。
    *
    * 只改视图状态：不打开文档、不求解、不发事件。`null` / 非有限数字回到一次成型。
@@ -440,6 +491,8 @@ export function createWorkbenchStore() {
     const next = normalizeStageId(stageId)
     if (state.currentStageId === next) return
     state.currentStageId = next
+    // 当前阶段变了：即使文档没换也要重算幽灵集合（force 跳过身份键）。
+    publishStageInactive(true)
     emit()
   }
 
@@ -449,6 +502,53 @@ export function createWorkbenchStore() {
     const stages = readStages(state.document)
     if (!stages.some((stage) => stage.id === state.currentStageId)) {
       state.currentStageId = null
+    }
+  }
+
+  /**
+   * 把"当前阶段下未激活的构件"广播给视口（施工阶段幽灵）。
+   *
+   * 文档身份用 `guid + nextId + 阶段数` 做键：换文档一定变；改阶段定义时
+   * `nextId` 可能不变，但阶段数/当前阶段会变——真正需要重算的是这三者。
+   * 没有 window（Node 测试 / 服务端渲染）时静默跳过：状态已在 store 里，
+   * 只是没有视口可通知。
+   *
+   * @param {boolean} force 强制重算（阶段 id 变化后调用；键可能相同）
+   */
+  function publishStageInactive(force = false) {
+    const document = state.document
+    const stageId = state.currentStageId
+    const stageCount = readStages(document).length
+    const documentKey =
+      document === null || document === undefined
+        ? 'none'
+        : `${String(document.guid ?? '?')}/${String(document.nextId ?? '?')}/${String(stageCount)}`
+    const key = `${stageId === null ? 'all' : String(stageId)}|${documentKey}`
+    if (!force && key === lastStageInactiveKey) return
+    lastStageInactiveKey = key
+
+    if (
+      typeof window !== 'object' ||
+      window === null ||
+      typeof window.dispatchEvent !== 'function'
+    ) {
+      return
+    }
+    const ids = stageId === null ? [] : inactiveMemberIds(document, stageId)
+    try {
+      const event =
+        typeof CustomEvent === 'function'
+          ? new CustomEvent(STAGE_INACTIVE_EVENT, {
+              detail: { stageId, inactiveMemberIds: ids },
+            })
+          : new Event(STAGE_INACTIVE_EVENT)
+      if (typeof CustomEvent !== 'function') {
+        // 老环境没有 CustomEvent：detail 挂不上，监听方会按"清除幽灵"处理。
+        event.detail = { stageId, inactiveMemberIds: ids }
+      }
+      window.dispatchEvent(event)
+    } catch (error) {
+      console.warn('[bio-workbench-client] 广播施工阶段构件集合失败', error)
     }
   }
 
@@ -559,6 +659,7 @@ export function createWorkbenchStore() {
     setResult,
     setChecks,
     select,
+    selectLoad,
     setCurrentStage,
     setGroupMembersResolver,
     applyEvent,

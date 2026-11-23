@@ -94,6 +94,75 @@ export const TABLE_TABS = [
   { id: 'messages', label: '消息' },
 ]
 
+/** 底栏表格面板 id（`bio-plugin-struct` 的命令要能切到它）。 */
+export const TABLES_PANEL_ID = 'struct-workbench.tables'
+
+/**
+ * 「结果表」标签 id：与 `bio-plugin-struct` 的 `struct.result.table` 命令共享。
+ *
+ * 为什么用窗口事件而不是 import：命令在 `bio-plugin-struct`，表在
+ * `bio-plugin-struct-workbench`；两个客户端插件互不依赖（换 profile 时可能
+ * 只装其中一个）。窗口事件是该仓库已有的跨包通道（见 `bio:document-replaced`）。
+ *
+ * **契约**：命令侧派发 `CustomEvent(SHOW_TABLE_TAB_EVENT, { detail: { tab } })`；
+ * 本模块的监听器只有在真的切到该标签后，才把 `detail.handled` 置为 `true`。
+ * 没监听器 / 面板没挂载时命令侧必须提示"请在底栏点结果表"，不能假装切了。
+ */
+export const SHOW_TABLE_TAB_EVENT = 'bio:struct-show-table-tab'
+export const RESULT_TABLE_TAB = 'results'
+
+/**
+ * 已挂载的表格面板界面状态（正常只有一个；测试会各建一个）。
+ *
+ * `showTablesTab` 是模块级入口（没有实例可传），所以实例在这里登记；面板
+ * 卸载时移除。用 Set 而不是单变量：多个宿主/测试同页并存时互不覆盖。
+ */
+const mountedTablesUis = new Set()
+
+/** 面板挂载前收到的切标签请求；挂载时补上，避免"点了但没反应"。 */
+let pendingTableTab = null
+
+/**
+ * 切到底栏表格的某个标签（`struct.result.table` 命令的落点）。
+ *
+ * @param {object} api 客户端插件 facade（`shell.openPanel` 可选；有就顺带展开底栏）
+ * @param {'members'|'results'|'loads'|'issues'|'messages'} tabId
+ * @returns {boolean} 是否真的切了（没有挂载的面板时返回 false，**不假装**）
+ */
+export function showTablesTab(api, tabId) {
+  if (!TABLE_TABS.some((tab) => tab.id === tabId)) return false
+  // 先记请求再打开面板：`shell.openPanel` 在底栏会 **卸载并重挂** 面板（`activate`），
+  // 新实例的初始标签从 pending 读取——先调用 setActiveTab 会被重挂冲掉。
+  pendingTableTab = tabId
+  try {
+    api?.shell?.openPanel?.(TABLES_PANEL_ID)
+  } catch (error) {
+    // 面板不存在（profile 没装工作台）不该让命令崩掉；下面还有挂载状态可判。
+    console.warn('[bio-workbench-client] 打开底栏表格面板失败', error)
+  }
+  if (mountedTablesUis.size === 0) {
+    // 还没挂载（刚启动 / 底栏从未打开）：请求已记下，挂载时直接落在该标签。
+    return false
+  }
+  let switched = false
+  for (const ui of mountedTablesUis) {
+    if (ui.setActiveTab(tabId) === true) switched = true
+  }
+  if (switched) pendingTableTab = null
+  return switched
+}
+
+/**
+ * 取出并清空"挂载前收到的切标签请求"（`createTablesUi` 初始化时调用）。
+ *
+ * @returns {string | null}
+ */
+function takePendingTableTab() {
+  const tab = pendingTableTab
+  pendingTableTab = null
+  return tab
+}
+
 const SEVERITY_LABELS = { error: '错误', warning: '警告' }
 
 /**
@@ -1138,10 +1207,16 @@ export function buildLoadTable(view, range) {
         ? undefined
         : asArray(document.members).find((candidate) => candidate?.id === memberId)
     const cells = loadCells(load)
+    // 荷载条目的选中态独立于构件选中（见 workbench store 的 loadSelection）：
+    // 高亮"这一行"，删除命令才有确定的目标。
+    const loadSelection = view?.loadSelection
     return {
       id: `${String(patternId ?? '?')}:${String(entry.index)}`,
       kind: 'load',
-      selected: false,
+      selected:
+        loadSelection?.kind === 'load' &&
+        loadSelection.patternId === patternId &&
+        loadSelection.loadIndex === entry.index,
       patternId,
       loadIndex: entry.index,
       memberId,
@@ -1343,10 +1418,17 @@ function createRowFactory(ownerDocument, table, view) {
         const target = table.rowAt(at)
         if (target === undefined) return
         if (target.kind === 'member') view?.onSelect?.({ kind: 'member', id: target.id })
-        else if (target.kind === 'load' && Number.isInteger(target.memberId)) {
-          // 点荷载行 = 选中它作用的构件：右栏属性/模型树会跟过去，
-          // 用户不必先在表里读构件号再回模型树里找。
-          view?.onSelect?.({ kind: 'member', id: target.memberId })
+        else if (target.kind === 'load') {
+          // 点荷载行：**同时**记下这条荷载（供 Ribbon「删除荷载」）与它作用的
+          // 构件（右栏属性/模型树跟过去）。两者不互相顶掉，见 store.loadSelection。
+          if (Number.isInteger(target.memberId)) {
+            view?.onSelect?.({ kind: 'member', id: target.memberId })
+          }
+          view?.onSelectLoad?.({
+            kind: 'load',
+            patternId: target.patternId,
+            loadIndex: target.loadIndex,
+          })
         } else if (target.kind === 'issue' && target.selection !== undefined) {
           view?.onSelect?.(target.selection)
         }
@@ -1475,7 +1557,10 @@ export function renderTables(view) {
  * 这些都不进 store：切标签/滚动只重画这一个面板，不影响别的面板，也不持久化。
  */
 function createTablesUi(repaint, store) {
-  let activeTab = 'members'
+  // 挂载前收到的切标签请求：面板第一次画出来时就落在请求的标签上
+  // （否则"点结果表 → 面板刚挂载又回到构件表"）。
+  const requested = takePendingTableTab()
+  let activeTab = TABLE_TABS.some((tab) => tab.id === requested) ? requested : 'members'
   let currentList = null
   let currentCleanup = null
   const scrollTops = new Map()
@@ -1501,15 +1586,22 @@ function createTablesUi(repaint, store) {
     }
   }
 
-  return {
+  const ui = {
     get activeTab() {
       return activeTab
     },
+    /**
+     * 切标签；返回是否接受了这次切换。
+     *
+     * 返回布尔是因为模块级入口 `showTablesTab` 要据此判断"真的切了"还是
+     * "面板没挂载/标签非法"——命令侧不能用 try 成功就宣布成功。
+     */
     setActiveTab(next) {
-      if (!TABLE_TABS.some((tab) => tab.id === next)) return
-      if (next === activeTab) return
+      if (!TABLE_TABS.some((tab) => tab.id === next)) return false
+      if (next === activeTab) return true
       activeTab = next
       repaint()
+      return true
     },
     /** 上一帧的可见区间：下一次构建时用来预取行（不是必须，但省一次按需计算）。 */
     lastRange(tab) {
@@ -1626,15 +1718,21 @@ function createTablesUi(repaint, store) {
       }
     },
     dispose() {
+      mountedTablesUis.delete(ui)
       destroyCurrent()
     },
   }
+
+  // 登记到模块级注册表：`struct.result.table` 命令经窗口事件调 `showTablesTab`，
+  // 它没有面板实例可传，只能从这里找到当前挂载的界面状态。
+  mountedTablesUis.add(ui)
+  return ui
 }
 
 /** 造一个绑定指定 store 的底栏表格面板（测试用）。 */
 export function createTablesPanel(store) {
   return createPanel({
-    id: 'struct-workbench.tables',
+    id: TABLES_PANEL_ID,
     title: '表格',
     slot: 'bottom',
     group: 'tables',

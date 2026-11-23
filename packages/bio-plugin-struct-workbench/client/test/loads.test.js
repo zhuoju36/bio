@@ -334,3 +334,34 @@ test('荷载面板可编辑：点「编辑」打开对话框并带既有荷载�
   assert.equal(host.opened.length, 1, '右栏的编辑入口走与功能区同一个对话框')
   assert.equal(host.opened[0].options.title, '编辑荷载')
 })
+
+test('荷载面板：点条目选中该条荷载，并在选中态给底色', () => {
+  const doc = createStubDocument()
+  const selected = []
+  const view = {
+    document: sampleDocument(),
+    api: {},
+    loadSelection: null,
+    onSelectLoad(selection) {
+      selected.push(selection)
+    },
+  }
+  const root = renderDom(renderLoads(view), doc)
+  const items = findByClass(root, 'bio-load-item')
+  assert.equal(items.length, 2)
+  items[0].dispatch('click', { target: items[0] })
+  assert.deepEqual(selected, [{ kind: 'load', patternId: 40, loadIndex: 0 }])
+
+  // 选中态：底色 + is-selected（删除命令删的就是这一条，必须有可见反馈）。
+  const highlighted = renderDom(
+    renderLoads({
+      ...view,
+      loadSelection: { kind: 'load', patternId: 41, loadIndex: 0 },
+    }),
+    doc,
+  )
+  const marked = findByClass(highlighted, 'is-selected')
+  assert.equal(marked.length, 1)
+  assert.match(marked[0].style.cssText, /background:#17384a/)
+  assert.equal(marked[0].dataset.patternId, '41')
+})

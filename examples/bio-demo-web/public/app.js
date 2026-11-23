@@ -113,6 +113,86 @@ async function resolveInitialWorkspace() {
   }
 }
 
+/** 结构工作台的当前工作区 id（求解桥接要用它给 `/api/solve` 定位）。 */
+const currentWorkspace = { id: null }
+
+/**
+ * 工作台「求解」/ F5 的**宿主桥接**：`POST /api/solve`。
+ *
+ * 为什么由宿主提供而不是客户端插件自己 fetch：
+ *
+ *  - `/api/solve` 是**演示宿主的端点**（服务端另一侧；插件只认 `source.run`）；
+ *  - 求解结果必须同时到达**两处**：工作台面板（SSE `struct/result-changed` +
+ *    `source.reload()`）和 3D 视口（它的位移/反力来自同一响应）。视口插件与
+ *    工作台插件互不依赖，所以这里把响应原样广播成 `bio:struct-solved`，
+ *    视口 store 直接落地——**不再为刷新视口求解第二次**。
+ *
+ * 失败时抛出的 Error 带**服务端原文**（422 的 `error` 是"构件 #7 的截面不存在"
+ * 这类可操作原因）；调用方（分析命令）原样显示，不改写。
+ */
+async function runWorkbenchSolve(source) {
+  let response
+  try {
+    response = await fetch('/api/solve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      // 不传 workspace 时服务端用工作台当前文档；传了也只是把工作区归属写回会话。
+      body: JSON.stringify(currentWorkspace.id === null ? {} : { workspace: currentWorkspace.id }),
+    })
+  } catch (error) {
+    throw new Error(`求解请求失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  if (!response.ok) {
+    const message =
+      typeof payload?.error === 'string' && payload.error !== ''
+        ? payload.error
+        : `求解失败（HTTP ${response.status}）`
+    throw new Error(message)
+  }
+  if (payload === null || typeof payload !== 'object' || !Array.isArray(payload.cases)) {
+    throw new Error(
+      '求解响应缺少 cases 数组，视口无法落地结果：服务端与客户端版本可能不一致。',
+    )
+  }
+  // 先给视口、再刷新面板：两条通道都拿到**同一份**响应，不会出现"面板算完了、
+  // 画布还在上一版"。
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('bio:struct-solved', { detail: payload }))
+  }
+  if (typeof source.reload === 'function') {
+    try {
+      await source.reload()
+    } catch (error) {
+      // 求解已经成功；面板随后还会由 SSE 再刷新一次。不把"重读快照失败"
+      // 说成"求解失败"——那会让用户重复求解。
+      console.error('[bio] 求解后重读工作台快照失败', error)
+    }
+  }
+  return payload
+}
+
+/**
+ * 把求解桥接挂到工作台数据源上（客户端插件按 `source.run` 找入口）。
+ *
+ * 只在数据源**没有** `run` 时挂：别的宿主/后续桥接版本若已提供，以它为准。
+ */
+function attachSolveBridge(structWorkbench) {
+  if (typeof structWorkbench.run === 'function') return false
+  Object.defineProperty(structWorkbench, 'run', {
+    enumerable: true,
+    configurable: true,
+    writable: false,
+    value: () => runWorkbenchSolve(structWorkbench),
+  })
+  return true
+}
+
 /**
  * 结构工作台的**持久横幅**（宿主自有 DOM，不依赖任何插件面板）。
  *
@@ -145,6 +225,47 @@ function createWorkbenchBanner() {
   }
 }
 
+/**
+ * F5 → 求解。
+ *
+ * 用「点击功能区那条命令」而不是在宿主里重写一遍求解逻辑：命令自己管 busy
+ * 重入、状态栏文案与错误显示；按钮被禁用（求解中 / 同 id 占位还没删）时
+ * 点击本来就不会执行，正是"求解中忽略"的落点。
+ *
+ * 模块从 `/plugins/<id>/` 取：客户端插件目录由宿主静态下发，`shortcuts.js`
+ * 与插件入口同一个目录，不新增打包步骤。绑定失败要**说出来**（没有 F5 是
+ * 可感知的能力缺失）。
+ */
+async function bindF5SolveShortcut() {
+  let shortcuts
+  try {
+    shortcuts = await import('/plugins/bio-plugin-struct-workbench/shortcuts.js')
+  } catch (error) {
+    shell.notify(`F5 求解快捷键未绑定：${error.message}`, 'error')
+    return false
+  }
+  const { bindSolveShortcut, isCommandDisabled, SOLVE_COMMAND_ID } = shortcuts
+  if (typeof bindSolveShortcut !== 'function' || typeof SOLVE_COMMAND_ID !== 'string') {
+    shell.notify('F5 求解快捷键未绑定：shortcuts.js 没有导出预期的接口。', 'error')
+    return false
+  }
+  bindSolveShortcut({
+    target: window,
+    run: () => {
+      const button = document.querySelector(`[data-command="${SOLVE_COMMAND_ID}"]`)
+      if (button === null) {
+        shell.notify('功能区里没有「求解」命令：请确认结构工作台客户端插件已加载。', 'error')
+        return
+      }
+      // 按钮 click() 会走功能区自己的可用性判定（禁用时不执行命令）。
+      button.click()
+    },
+    // 求解中按钮的 aria-disabled 就是界面真相：此时 F5 被忽略（但页面不刷新）。
+    isRunning: () => isCommandDisabled(document, SOLVE_COMMAND_ID),
+  })
+  return true
+}
+
 /** 读取 profile 并加载客户端插件。 */
 async function assemble() {
   const response = await fetch('/api/profile')
@@ -165,6 +286,8 @@ async function assemble() {
     const structWorkbench = createHttpStructWorkbenchSource()
     // facade 的契约是「插件只依赖这些」；structWorkbench 是宿主对它的显式扩展。
     api.structWorkbench = structWorkbench
+    // 「分析 → 求解」/ F5 的入口：客户端插件按 `source.run` 找它（见 analysis-commands）。
+    attachSolveBridge(structWorkbench)
 
     // ── Ctrl+Z：撤销"用生成结果替换当前模型"这一步 ──────────────────
     //
@@ -204,12 +327,23 @@ async function assemble() {
     // 插件仍可以通过 api.setStatus 反馈过程（"正在求解…"），但不能盖掉"只能编辑"。
     let workbenchStatusText = ''
     let pluginStatusText = ''
+    let pluginStatusAt = 0
     const publishStatus = () => {
-      const text = selectStatusText(pluginStatusText, workbenchStatusText)
+      // 求解命令的结果（「求解 123 ms · 输入哈希 abcd1234」）比工作台摘要更具体，
+      // 而摘要在 `struct/result-changed` 后立刻重算、会把它盖掉。给命令结果一个
+      // 短优先窗口：6 秒后（或下一次工作台状态变化时）回到原有优先级。
+      // "只能编辑"永远优先：那是挡住求解入口的事实，不能被一条结果消息盖掉。
+      const commandFresh =
+        pluginStatusText.startsWith('求解') && Date.now() - pluginStatusAt < 6000
+      const text =
+        commandFresh && !workbenchStatusText.startsWith('只能编辑')
+          ? pluginStatusText
+          : selectStatusText(pluginStatusText, workbenchStatusText)
       if (text !== '') shell.setStatus(text)
     }
     api.setStatus = (text) => {
       pluginStatusText = typeof text === 'string' ? text : ''
+      pluginStatusAt = Date.now()
       publishStatus()
     }
 
@@ -253,13 +387,17 @@ async function assemble() {
     // 会清掉上一次结果。宿主后开就会把刚算出的数字洗掉，界面退到"尚未求解"。
     // 默认工作区的解析与插件一致（?workspace= 优先，其次列表第一项）。
     const initialWorkspaceId = await resolveInitialWorkspace()
-    if (initialWorkspaceId !== null) await opener.open(initialWorkspaceId)
+    if (initialWorkspaceId !== null) {
+      currentWorkspace.id = initialWorkspaceId
+      await opener.open(initialWorkspaceId)
+    }
 
     // 工作区切换也由宿主先开文档：把所有插件的处理器都包在这个打开动作之后。
     // （插件的 openWorkspace → /api/solve 因此永远落在 open 之后。）
     const registerWorkspaceHandler = api.onWorkspaceChange
     api.onWorkspaceChange = (handler) =>
       registerWorkspaceHandler((workspace) => {
+        currentWorkspace.id = workspace.id
         opener.open(workspace.id).then(
           () => {
             try {
@@ -276,6 +414,8 @@ async function assemble() {
   const result = await loadClientPlugins(api, profile.clientModules ?? [])
 
   if (opener !== null) {
+    // F5 绑在插件装配之后：按钮已经注册出来，`isRunning` 才能读到它的状态。
+    await bindF5SolveShortcut()
     // 工作台状态比"能力清单"更该占着状态栏：它每秒都可能变（求解/提示/只能编辑），
     // 而能力在启动后就是常量。
     opener.reportStatus()

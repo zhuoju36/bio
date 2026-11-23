@@ -426,8 +426,35 @@ function renderPatternItem(view, entry) {
         h(
           'li',
           {
-            class: 'bio-load-item',
-            style: 'display:flex;align-items:center;gap:4px;flex-wrap:wrap',
+            class: `bio-load-item${
+              view?.loadSelection?.kind === 'load' &&
+              view.loadSelection.patternId === entry.id &&
+              view.loadSelection.loadIndex === entryLoad.index
+                ? ' is-selected'
+                : ''
+            }`,
+            // 选中态用底色标出来：Ribbon「删除荷载」删的就是这一条，
+            // 没有可见反馈时用户无法确认命令会删哪一行。
+            style:
+              'display:flex;align-items:center;gap:4px;flex-wrap:wrap;' +
+              (view?.loadSelection?.kind === 'load' &&
+              view.loadSelection.patternId === entry.id &&
+              view.loadSelection.loadIndex === entryLoad.index
+                ? 'background:#17384a;border-radius:3px;padding:1px 3px'
+                : ''),
+            dataset: {
+              patternId: String(entry.id),
+              loadIndex: String(entryLoad.index),
+            },
+            onClick: (event) => {
+              // 点「编辑 / 删除」按钮是按钮自己的动作，不该顺带切换选中。
+              if (event?.target?.tagName === 'BUTTON') return
+              view?.onSelectLoad?.({
+                kind: 'load',
+                patternId: entry.id,
+                loadIndex: entryLoad.index,
+              })
+            },
           },
           h('span', { style: 'flex:1 1 auto' }, describeLoad(entryLoad.load)),
           smallButton('bio-load-edit', '编辑', () => {
