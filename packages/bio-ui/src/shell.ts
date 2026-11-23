@@ -6,6 +6,7 @@ import type {
   Shell,
   ShellOptions,
   SlotId,
+  SlotLayout,
   WorkspaceInfo,
 } from './types.ts'
 import { LEGACY_PREFIX, normalizeNamespacedId } from './namespace.ts'
@@ -47,9 +48,49 @@ const SLOT_LABELS: Readonly<Record<ResizableSlotId, string>> = {
   bottom: '底栏',
 }
 
+/**
+ * 各槽位的默认布局。
+ *
+ * 右栏是 `stack`：设计稿 `01-main.html` 里"属性 / 分析 / 结果"三段纵向堆叠、
+ * 同屏可见——"改参数 → 求解 → 看结果"这条回路不能被标签切换打断。
+ * 其余槽位没有这个需求，保持一次一个面板。
+ */
+const DEFAULT_SLOT_LAYOUT: Readonly<Record<SlotId, SlotLayout>> = {
+  left: 'tabs',
+  main: 'tabs',
+  right: 'stack',
+  bottom: 'tabs',
+  ai: 'tabs',
+}
+
+/**
+ * 能堆叠的槽位。
+ *
+ * `main`（只有一个画布）与 `ai`（38px 输入条）没有"多段"语义，显式请求
+ * `stack` 也忽略：与其画一个没人想要的布局，不如退回 `tabs` 并告警。
+ */
+const STACKABLE_SLOTS: ReadonlySet<SlotId> = new Set<SlotId>(['left', 'right', 'bottom'])
+
+/**
+ * 已知分组的中文分区标题。
+ *
+ * 分组是平台约定（见 `types.ts` 的 `PanelDescriptor.group`），但段标题不该
+ * 强迫插件多传一个字段：注册在这里的组直接用中文；没登记的组退回组内第一个
+ * 面板的 `title`，自定义分组的插件不需要改任何东西。
+ */
+const GROUP_TITLES: Readonly<Record<string, string>> = {
+  properties: '属性',
+  analysis: '分析',
+  results: '结果',
+  tables: '表格',
+  checks: '校验',
+  messages: '消息',
+}
+
 /** 一个槽位的运行时状态。 */
 interface SlotState {
   readonly id: SlotId
+  readonly layout: SlotLayout
   readonly root: HTMLElement
   /** 槽位头（标签栏）；左栏是平台自己的标题区。 */
   readonly header: HTMLElement
@@ -58,8 +99,44 @@ interface SlotState {
   readonly body: HTMLElement
   readonly panels: PanelDescriptor[]
   readonly tabButtons: Map<string, HTMLElement>
+  /** `stack` 模式下的分区，按视觉顺序；`tabs` 模式恒为空。 */
+  sections: StackSection[]
   activeId: string | null
   unmount: (() => void) | null
+}
+
+/**
+ * `stack` 模式里的一个分区（一段）。
+ *
+ * 一个分区对应一个 `group`（没有分组的面板各自成段）。分区**只挂载组内当前
+ * 选中的那个面板**：组里两个结果面板不该同时渲染两份表格，其余用段标题旁的
+ * 下拉切换。
+ */
+interface StackSection {
+  /** 分区 key：分组名，或未分组面板的 id。也是折叠状态的持久化键。 */
+  readonly key: string
+  readonly group: string | null
+  readonly root: HTMLElement
+  readonly head: HTMLElement
+  readonly title: HTMLElement
+  /** 标题右侧的状态位：外壳只留位置，内容由面板自己渲染。 */
+  readonly meta: HTMLElement
+  readonly arrow: HTMLElement
+  /** 组内切换下拉的容器；组内只有一个面板时隐藏。 */
+  readonly selectorWrap: HTMLElement
+  readonly body: HTMLElement
+  selector: HTMLSelectElement | null
+  panels: PanelDescriptor[]
+  activeId: string
+  unmount: (() => void) | null
+}
+
+/** 由当前面板列表算出来的分区计划（渲染前的纯数据）。 */
+interface SectionSpec {
+  readonly key: string
+  readonly group: string | null
+  readonly title: string
+  readonly panels: PanelDescriptor[]
 }
 
 /**
@@ -132,9 +209,43 @@ export function createShell(options: ShellOptions): Shell {
   leftRoot.append(railHeader, workspaceRow, leftActivity, leftBody)
 
   // ── 其它槽位 ────────────────────────────────────────────────
+  /**
+   * 解析槽位布局。
+   *
+   * 插件可能用 JS 传进任意值（不是 TypeScript 就没人拦）：未知模式告警并退回
+   * 默认，而不是让 `undefined` 一路传到类名里。
+   */
+  const resolveSlotLayout = (slotId: SlotId): SlotLayout => {
+    const requested = options.slotLayout?.[slotId]
+    if (requested === undefined) return DEFAULT_SLOT_LAYOUT[slotId]
+    if (requested !== 'tabs' && requested !== 'stack') {
+      console.warn(
+        `[bio-ui] 槽位 ${slotId} 的布局模式未知：${String(requested)}，` +
+          `已用默认 ${DEFAULT_SLOT_LAYOUT[slotId]}`,
+      )
+      return DEFAULT_SLOT_LAYOUT[slotId]
+    }
+    if (requested === 'stack' && !STACKABLE_SLOTS.has(slotId)) {
+      console.warn(`[bio-ui] 槽位 ${slotId} 是单面板槽位，不能堆叠，已用 tabs`)
+      return 'tabs'
+    }
+    return requested
+  }
+
+  /** 每个槽位只解析一次：布局模式是创建时定的，运行中不切换。 */
+  const slotLayouts: Readonly<Record<SlotId, SlotLayout>> = {
+    left: resolveSlotLayout('left'),
+    main: resolveSlotLayout('main'),
+    right: resolveSlotLayout('right'),
+    bottom: resolveSlotLayout('bottom'),
+    ai: resolveSlotLayout('ai'),
+  }
+
   const makeSlot = (id: SlotId): SlotState => {
     const slotRoot = h('section', `bio-slot bio-slot-${id}`)
     slotRoot.dataset['slot'] = id
+    slotRoot.dataset['layout'] = slotLayouts[id]
+    if (slotLayouts[id] === 'stack') slotRoot.classList.add('is-stack')
     const header = h('div', 'bio-slot-head')
     const tabs = h('div', 'bio-slot-tabs')
     const actions = h('div', 'bio-slot-actions')
@@ -153,25 +264,31 @@ export function createShell(options: ShellOptions): Shell {
 
     return {
       id,
+      layout: slotLayouts[id],
       root: slotRoot,
       header,
       tabs,
       body,
       panels: [],
       tabButtons: new Map(),
+      sections: [],
       activeId: null,
       unmount: null,
     }
   }
 
+  leftRoot.dataset['layout'] = slotLayouts.left
+  if (slotLayouts.left === 'stack') leftRoot.classList.add('is-stack')
   const leftSlot: SlotState = {
     id: 'left',
+    layout: slotLayouts.left,
     root: leftRoot,
     header: railHeader,
     tabs: leftActivity,
     body: leftBody,
     panels: [],
     tabButtons: new Map(),
+    sections: [],
     activeId: null,
     unmount: null,
   }
@@ -182,6 +299,10 @@ export function createShell(options: ShellOptions): Shell {
     bottom: makeSlot('bottom'),
     ai: makeSlot('ai'),
   }
+
+  // AI 条的面板自带 `.bio-ai-body` 样式（`styles.ts`）；外壳给的容器就是 body，
+  // 把这个类补上，别让 `styles.ts` 里定义的类名悬空。
+  slots.ai.body.classList.add('bio-ai-body')
 
   // ── 拖动分隔条 ──────────────────────────────────────────────
   const makeSplitter = (slotId: ResizableSlotId): HTMLElement => {
@@ -363,8 +484,10 @@ export function createShell(options: ShellOptions): Shell {
       button.classList.toggle('is-active', slotVisible(slotId))
       button.disabled = !slotHasPanels(slotId)
     }
-    // 左栏只有一个面板时不画活动栏：设计稿左栏直接就是树
-    leftActivity.style.display = leftSlot.panels.length > 1 ? '' : 'none'
+    // 左栏只有一个面板时不画活动栏：设计稿左栏直接就是树；
+    // stack 模式下由各段标题负责切换，活动栏也不需要
+    leftActivity.style.display =
+      leftSlot.layout === 'stack' || leftSlot.panels.length <= 1 ? 'none' : ''
     aiPlaceholder.style.display = slotHasPanels('ai') ? 'none' : ''
   }
 
@@ -382,8 +505,9 @@ export function createShell(options: ShellOptions): Shell {
     if (!collapsed) ensureActive(slots[slotId])
   }
 
-  /** 确保槽位有活动面板（注册/展开之后调用）。 */
+  /** 确保槽位有活动面板（注册/展开之后调用）。stack 模式下"活动"在段里，不走这里。 */
   const ensureActive = (slot: SlotState): void => {
+    if (slot.layout === 'stack') return
     if (slot.activeId === null && slot.panels.length > 0) activate(slot, slot.panels[0]!.id)
   }
 
@@ -426,24 +550,51 @@ export function createShell(options: ShellOptions): Shell {
     },
   })
 
-  /** 卸载槽位当前挂载的面板与其区域贡献。 */
-  const releaseActive = (slot: SlotState): void => {
-    const panelId = slot.activeId
+  /**
+   * 挂载一个面板到容器。
+   *
+   * 返回值是卸载函数（插件漏写 return 时兜底为 `null`）；挂载抛错被隔离成
+   * 容器里的一条可见错误，不拖垮同一个槽位里的其它面板（stack 模式下一次
+   * 会挂好几个面板，这条隔离比 tabs 模式更重要）。
+   */
+  const mountInto = (container: HTMLElement, panel: PanelDescriptor): (() => void) | null => {
+    activeMounts.add(panel.id)
     try {
-      if (slot.unmount !== null) {
+      const unmount = panel.mount(container, panelContext(panel))
+      // 插件是 JS：漏写 return 不该让外壳在切换时 TypeError
+      return typeof unmount === 'function' ? unmount : null
+    } catch (error) {
+      console.error('[bio-ui] 面板挂载失败', panel.id, error)
+      container.textContent = `面板 ${panel.id} 挂载失败：${String(error)}`
+      activeMounts.delete(panel.id)
+      regions.releaseOwner(panel.id)
+      return null
+    }
+  }
+
+  /** 卸载一个已挂载的面板并释放它声明的区域。对"从没挂上"的面板是空操作。 */
+  const unmountFrom = (panelId: string, unmount: (() => void) | null): void => {
+    try {
+      if (unmount !== null) {
         try {
-          slot.unmount()
+          unmount()
         } catch (error) {
           console.error('[bio-ui] 面板卸载失败', panelId, error)
         }
-        slot.unmount = null
       }
     } finally {
-      if (panelId !== null) {
-        activeMounts.delete(panelId)
-        regions.releaseOwner(panelId)
-      }
+      activeMounts.delete(panelId)
+      regions.releaseOwner(panelId)
     }
+  }
+
+  /** 卸载槽位当前挂载的面板与其区域贡献（`tabs` 模式）。 */
+  const releaseActive = (slot: SlotState): void => {
+    const panelId = slot.activeId
+    const unmount = slot.unmount
+    slot.unmount = null
+    if (panelId === null) return
+    unmountFrom(panelId, unmount)
   }
 
   const activate = (slot: SlotState, panelId: string): void => {
@@ -453,21 +604,14 @@ export function createShell(options: ShellOptions): Shell {
     slot.activeId = panelId
     slot.body.textContent = ''
     for (const [id, tab] of slot.tabButtons) tab.classList.toggle('is-active', id === panelId)
-    activeMounts.add(panelId)
-    try {
-      const unmount = panel.mount(slot.body, panelContext(panel))
-      // 插件是 JS：漏写 return 不该让外壳在切换时 TypeError
-      slot.unmount = typeof unmount === 'function' ? unmount : null
-    } catch (error) {
-      console.error('[bio-ui] 面板挂载失败', panel.id, error)
-      slot.body.textContent = `面板 ${panel.id} 挂载失败：${String(error)}`
-      activeMounts.delete(panel.id)
-      regions.releaseOwner(panel.id)
-      slot.unmount = null
-    }
+    slot.unmount = mountInto(slot.body, panel)
   }
 
   const remountActive = (slot: SlotState): void => {
+    if (slot.layout === 'stack') {
+      for (const section of slot.sections) mountSection(slot, section, section.activeId)
+      return
+    }
     if (slot.activeId !== null) activate(slot, slot.activeId)
   }
 
@@ -492,8 +636,253 @@ export function createShell(options: ShellOptions): Shell {
     })
   }
 
+  // ── 堆叠布局（stack） ───────────────────────────────────────
+  //
+  // 与 tabs 模式的区别只有一条：**组是"段"而不是"标签"**。段全部可见、
+  // 各自可折叠；面板依旧不感知布局，外壳只是把它的容器从"槽位 body"
+  // 换成"某个段的 body"。所以同一份插件面板两种模式都能用。
+
+  /** 分区折叠状态（布局层持久化，刷新后读回）。 */
+  const isSectionCollapsed = (key: string): boolean =>
+    layout.state.collapsedSections[key] === true
+
+  const applySectionCollapsed = (section: StackSection, collapsed: boolean): void => {
+    // 用 hidden 而不是换 DOM：面板保持挂载，折叠/展开不丢面板内部状态
+    section.body.hidden = collapsed
+    section.root.classList.toggle('is-collapsed', collapsed)
+    section.arrow.textContent = collapsed ? '▸' : '▾'
+    section.head.setAttribute('aria-expanded', String(!collapsed))
+  }
+
+  const setSectionCollapsedState = (section: StackSection, collapsed: boolean): void => {
+    layout.setSectionCollapsed(section.key, collapsed)
+    applySectionCollapsed(section, collapsed)
+  }
+
+  const expandSection = (section: StackSection): void => {
+    if (isSectionCollapsed(section.key)) setSectionCollapsedState(section, false)
+  }
+
+  /** 组内多个面板时给一个下拉：显示第一个，其余从这里切。 */
+  const syncSelector = (slot: SlotState, section: StackSection): void => {
+    if (section.panels.length <= 1) {
+      section.selector = null
+      section.selectorWrap.textContent = ''
+      section.selectorWrap.style.display = 'none'
+      return
+    }
+    const selector = h('select', 'bio-stack-section-select')
+    selector.title = '组内切换'
+    // 下拉在标题行里：点它只切面板，不该连带把分区折叠起来
+    selector.addEventListener('click', (event) => {
+      if (typeof event.stopPropagation === 'function') event.stopPropagation()
+    })
+    selector.addEventListener('change', () => {
+      mountSection(slot, section, selector.value)
+    })
+    for (const panel of section.panels) {
+      const option = h('option', '', panel.title)
+      option.value = panel.id
+      option.selected = panel.id === section.activeId
+      selector.append(option)
+    }
+    selector.value = section.activeId
+    section.selectorWrap.textContent = ''
+    section.selectorWrap.style.display = ''
+    section.selectorWrap.append(selector)
+    section.selector = selector
+  }
+
+  /** 把分区的当前面板挂到分区 body（会先卸掉上一个）。 */
+  const mountSection = (slot: SlotState, section: StackSection, panelId: string): void => {
+    const panel =
+      section.panels.find((candidate) => candidate.id === panelId) ?? section.panels[0]
+    if (panel === undefined) return
+    if (section.unmount !== null || activeMounts.has(section.activeId)) {
+      unmountFrom(section.activeId, section.unmount)
+      section.unmount = null
+    }
+    section.activeId = panel.id
+    section.body.textContent = ''
+    if (section.selector !== null) section.selector.value = panel.id
+    section.unmount = mountInto(section.body, panel)
+  }
+
+  const releaseSection = (section: StackSection): void => {
+    if (section.unmount === null && !activeMounts.has(section.activeId)) return
+    unmountFrom(section.activeId, section.unmount)
+    section.unmount = null
+  }
+
+  /** 由排序后的面板列表算出分区计划：组是段，未分组面板各自成段。 */
+  const buildSectionSpecs = (slot: SlotState): SectionSpec[] => {
+    const specs: SectionSpec[] = []
+    const byKey = new Map<string, SectionSpec>()
+    for (const panel of slot.panels) {
+      const key = panel.group ?? panel.id
+      const existing = byKey.get(key)
+      if (existing !== undefined) {
+        existing.panels.push(panel)
+        continue
+      }
+      const spec: SectionSpec = {
+        key,
+        group: panel.group ?? null,
+        title:
+          panel.group === undefined
+            ? panel.title
+            : (GROUP_TITLES[panel.group] ?? panel.title),
+        panels: [panel],
+      }
+      byKey.set(key, spec)
+      specs.push(spec)
+    }
+    return specs
+  }
+
+  const createSection = (slot: SlotState, spec: SectionSpec): StackSection => {
+    const first = spec.panels[0]
+    if (first === undefined) {
+      // buildSectionSpecs 不会产出空分区；走到这里说明调用顺序被改坏了，早报
+      throw new Error(`分区 ${spec.key} 没有面板`)
+    }
+
+    const root = h('section', 'bio-stack-section')
+    root.dataset['section'] = spec.key
+    if (spec.group !== null) root.dataset['group'] = spec.group
+
+    const head = h('div', 'bio-stack-section-head')
+    head.setAttribute('role', 'button')
+    head.setAttribute('tabindex', '0')
+    const title = h('span', 'bio-stack-section-title', spec.title)
+    const side = h('span', 'bio-stack-section-side')
+    const selectorWrap = h('span', 'bio-stack-section-selector')
+    selectorWrap.style.display = 'none'
+    const meta = h('span', 'bio-stack-section-meta')
+    const arrow = h('span', 'bio-stack-section-arrow', '▾')
+    side.append(selectorWrap, meta, arrow)
+    head.append(title, side)
+
+    const body = h('div', 'bio-stack-section-body')
+    root.append(head, body)
+
+    const section: StackSection = {
+      key: spec.key,
+      group: spec.group,
+      root,
+      head,
+      title,
+      meta,
+      arrow,
+      selectorWrap,
+      body,
+      selector: null,
+      panels: spec.panels,
+      activeId: first.id,
+      unmount: null,
+    }
+
+    const toggle = (): void => {
+      setSectionCollapsedState(section, !isSectionCollapsed(section.key))
+    }
+    head.addEventListener('click', (event) => {
+      // 点组内下拉时不要折叠分区（下拉自己处理 change）
+      if (section.selector !== null && event.target === section.selector) return
+      toggle()
+    })
+    head.addEventListener('keydown', (event) => {
+      const keyboard = event as KeyboardEvent
+      // 下拉里的回车/空格是选值，不是折叠
+      if (section.selector !== null && keyboard.target === section.selector) return
+      if (keyboard.key !== 'Enter' && keyboard.key !== ' ') return
+      if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
+      toggle()
+    })
+
+    syncSelector(slot, section)
+    applySectionCollapsed(section, isSectionCollapsed(section.key))
+    mountSection(slot, section, first.id)
+    return section
+  }
+
+  /** 已有分区的增量更新：不重挂没变的面板，只补新面板/换掉消失的面板。 */
+  const reconcileSection = (
+    slot: SlotState,
+    section: StackSection,
+    spec: SectionSpec,
+  ): void => {
+    section.panels = spec.panels
+    section.title.textContent = spec.title
+    if (!spec.panels.some((panel) => panel.id === section.activeId)) {
+      const first = spec.panels[0]
+      if (first !== undefined) mountSection(slot, section, first.id)
+    }
+    syncSelector(slot, section)
+    applySectionCollapsed(section, isSectionCollapsed(section.key))
+  }
+
+  /**
+   * 渲染堆叠槽位。
+   *
+   * 关键：**保留分区根节点**，只按新顺序重排、增删分区。面板挂载在分区 body 里，
+   * 注册/注销别的面板时不会被重挂——否则每加一个右栏面板，已有的属性面板都要
+   * 重绘一次，输入焦点全丢。
+   */
+  const renderStack = (slot: SlotState): void => {
+    const specs = buildSectionSpecs(slot)
+    const existing = new Map(slot.sections.map((section) => [section.key, section]))
+    const next: StackSection[] = []
+    for (const spec of specs) {
+      const current = existing.get(spec.key)
+      if (current === undefined) {
+        next.push(createSection(slot, spec))
+        continue
+      }
+      existing.delete(spec.key)
+      reconcileSection(slot, current, spec)
+      next.push(current)
+    }
+    for (const stale of existing.values()) {
+      releaseSection(stale)
+      stale.root.remove()
+    }
+    slot.sections = next
+
+    // 清空再按顺序 append：分区根节点（连同里面已挂载的面板 DOM）都是复用对象
+    slot.body.textContent = ''
+    next.forEach((section, index) => {
+      slot.body.append(section.root)
+      // 最后一段吃掉剩余高度（右栏设计稿里是"结果"段）：属性/分析按内容高度，
+      // 结果段 flex:1 并自滚，窗口再矮也不会把结果挤没。
+      section.root.classList.toggle('is-grow', index === next.length - 1)
+    })
+
+    // 闪高亮复用 tabButtons：stack 模式下闪的是分区标题，不是标签
+    slot.tabButtons.clear()
+    for (const section of next) {
+      for (const panel of section.panels) slot.tabButtons.set(panel.id, section.head)
+    }
+  }
+
+  /** `openPanel` 的 stack 版本：切到组内目标面板，并展开它所在的分区。 */
+  const activateInStack = (slot: SlotState, panelId: string): void => {
+    const section = slot.sections.find((candidate) =>
+      candidate.panels.some((panel) => panel.id === panelId),
+    )
+    if (section === undefined) return
+    if (section.activeId !== panelId) mountSection(slot, section, panelId)
+    expandSection(section)
+  }
+
   // ── 标签 / 活动栏 ───────────────────────────────────────────
   const renderSlot = (slot: SlotState): void => {
+    // stack：组是"段"，全部可见；槽位头（标签栏）让位给各段自己的可折叠标题
+    if (slot.layout === 'stack') {
+      renderStack(slot)
+      // 左栏的 header 是平台标题区（工作区/设置），不能藏；活动栏由 applyVisibility 收起
+      if (slot.id !== 'left') slot.header.style.display = 'none'
+      return
+    }
     if (slot.id === 'left') {
       renderLeftActivity()
       return
@@ -772,7 +1161,9 @@ export function createShell(options: ShellOptions): Shell {
       const panel = findPanel(panelId)
       if (panel === undefined) throw new Error(`未知面板：${panelId}`)
       revealSlot(panel.slot)
-      activate(slots[panel.slot], panel.id)
+      const slot = slots[panel.slot]
+      if (slot.layout === 'stack') activateInStack(slot, panel.id)
+      else activate(slot, panel.id)
       applyVisibility()
     },
 
@@ -806,7 +1197,14 @@ export function createShell(options: ShellOptions): Shell {
     destroy() {
       doc.removeEventListener('keydown', onKeyDown)
       unsubscribeLayout()
-      for (const slot of Object.values(slots)) releaseActive(slot)
+      for (const slot of Object.values(slots)) {
+        if (slot.layout === 'stack') {
+          for (const section of slot.sections) releaseSection(section)
+          slot.sections = []
+        } else {
+          releaseActive(slot)
+        }
+      }
       for (const unmount of settingsUnmounts) {
         try {
           unmount()

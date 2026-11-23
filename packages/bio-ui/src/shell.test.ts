@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { LAYOUT_STORAGE_KEY, createMemoryLayoutStore } from './layout.ts'
 import type { ShellLayoutStore } from './layout.ts'
 import { createShell } from './shell.ts'
-import type { PanelContext, Shell } from './types.ts'
+import type { PanelContext, Shell, SlotId, SlotLayout } from './types.ts'
 
 /**
  * 外壳测试用的最小 DOM 替身。
@@ -87,9 +87,11 @@ class StubElement {
   value = ''
   selected = false
   disabled = false
+  hidden = false
   readonly style = new StubStyle()
   readonly dataset: Record<string, string> = {}
   readonly classList: StubClassList
+  private readonly attributes = new Map<string, string>()
   private readonly listeners = new Map<string, Listener[]>()
   private ownText = ''
 
@@ -114,6 +116,14 @@ class StubElement {
 
   appendChild(node: StubElement | StubText): void {
     this.append(node)
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, String(value))
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null
   }
 
   append(...nodes: Array<StubElement | StubText | string>): void {
@@ -279,7 +289,11 @@ interface Harness {
 
 /** 建一个外壳实例；root 是替身，断言安全由 createShell 只用这些 API 保证。 */
 function createHarness(
-  options: { store?: ShellLayoutStore; title?: string } = {},
+  options: {
+    store?: ShellLayoutStore
+    title?: string
+    slotLayout?: Partial<Record<SlotId, SlotLayout>>
+  } = {},
 ): Harness {
   const doc = new StubDocument()
   const root = doc.createElement('div')
@@ -288,6 +302,7 @@ function createHarness(
     root: root as unknown as HTMLElement,
     layoutStore: store,
     title: options.title ?? 'bio',
+    ...(options.slotLayout !== undefined ? { slotLayout: options.slotLayout } : {}),
   })
   return { doc, root, shell, store }
 }
@@ -831,8 +846,9 @@ test('工作区切换：活动面板重挂，区域贡献按新工作区重建',
   assert.deepEqual(contexts, [null, 'ws-a', 'ws-b'], '区域上下文要跟着工作区走')
 })
 
-test('槽位：右栏面板按 group 聚簇、组序取组内最小 order，标签带 data-group', () => {
-  const { root, shell } = createHarness()
+test('槽位：tabs 模式下右栏面板按 group 聚簇、组序取组内最小 order，标签带 data-group', () => {
+  // 右栏现在默认是 stack；这条测的是 tabs 模式的聚簇规则，所以显式要 tabs
+  const { root, shell } = createHarness({ slotLayout: { right: 'tabs' } })
   shell.registerPanel({
     id: 'plug.props',
     slot: 'right',
@@ -868,4 +884,429 @@ test('槽位：右栏面板按 group 聚簇、组序取组内最小 order，标�
     tabs.map((tab) => tab.dataset['group']),
     ['results', 'analysis', 'properties'],
   )
+})
+
+// ── 堆叠布局（stack） ─────────────────────────────────────────
+//
+// 右栏默认从"分组标签切换"改成"三段纵向堆叠"：属性/分析/结果同屏，
+// "改参数 → F5 → 看结果"这条回路不被打断。下面覆盖契约的四条边界：
+// 全部挂载、分区折叠持久化、组内多面板降级、以及其它槽位保持 tabs。
+
+interface StackPanelOptions {
+  readonly id: string
+  readonly title: string
+  readonly group?: string
+  readonly order?: number
+  readonly slot?: SlotId
+  /** 面板正文（缺省用 title，便于断言）。 */
+  readonly text?: string
+  readonly onUnmount?: () => void
+}
+
+/** 堆叠测试用的最小面板：往容器里写一行文本。 */
+function stackPanel(options: StackPanelOptions): Parameters<Shell['registerPanel']>[0] {
+  const { id, title, group, order, slot = 'right', text = title, onUnmount } = options
+  return {
+    id,
+    title,
+    slot,
+    ...(group !== undefined ? { group } : {}),
+    ...(order !== undefined ? { order } : {}),
+    mount(container) {
+      container.textContent = text
+      return () => {
+        onUnmount?.()
+      }
+    },
+  }
+}
+
+function stackSections(root: StubElement, slotId: SlotId = 'right'): StubElement[] {
+  return byClass(slotRoot(root, slotId), 'bio-stack-section')
+}
+
+function sectionTitle(section: StubElement): string | undefined {
+  return byClassOne(section, 'bio-stack-section-title')?.textContent
+}
+
+function sectionBodyOf(section: StubElement): StubElement {
+  const body = byClassOne(section, 'bio-stack-section-body')
+  assert.ok(body !== undefined, '分区没有 body')
+  return body
+}
+
+test('堆叠：右栏默认 stack，属性/分析/结果三段同时挂载（不是标签切换）', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+
+  const right = slotRoot(root, 'right')
+  assert.equal(right.dataset['layout'], 'stack')
+  assert.equal(right.classList.contains('is-stack'), true)
+
+  const sections = stackSections(root)
+  assert.equal(sections.length, 3, '三个分组 = 三段')
+  assert.deepEqual(
+    sections.map(sectionTitle),
+    ['属性', '分析', '结果'],
+    '段序取组内最小 order（properties 10 → analysis 20 → results 30）',
+  )
+  // 三段的面板容器同时存在，且都有内容——不是"只有一个活动标签"
+  assert.deepEqual(
+    sections.map((section) => sectionBodyOf(section).textContent),
+    ['属性', '分析', '结果'],
+  )
+  assert.equal(byClass(right, 'bio-stack-section-body').length, 3)
+  assert.match(slotBody(root, 'right').textContent, /属性.*分析.*结果/s)
+
+  // 分区标题行取代了槽位标签栏（设计稿右栏没有全局标签条）
+  const head = byClassOne(right, 'bio-slot-head')
+  assert.equal(head?.style.display, 'none')
+  assert.deepEqual(
+    sections.map((section) => section.dataset['group']),
+    ['properties', 'analysis', 'results'],
+  )
+})
+
+test('堆叠：左栏/底栏默认仍是 tabs，一次只挂一个；main 只有画布', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(stackPanel({ id: 'plug.tree', title: '结构树', slot: 'left', text: '结构树' }))
+  shell.registerPanel(stackPanel({ id: 'plug.materials', title: '材料', slot: 'left', text: '材料' }))
+  shell.registerPanel(stackPanel({ id: 'plug.tables', title: '构件表', slot: 'bottom', text: '构件表' }))
+  shell.registerPanel(stackPanel({ id: 'plug.nodes', title: '结点表', slot: 'bottom', text: '结点表' }))
+  shell.registerPanel(stackPanel({ id: 'plug.canvas', title: '画布', slot: 'main', text: '画布' }))
+
+  assert.equal(slotRoot(root, 'left').dataset['layout'], 'tabs')
+  assert.match(slotBody(root, 'left').textContent, /结构树/)
+  assert.doesNotMatch(slotBody(root, 'left').textContent, /材料/, '左栏仍靠活动栏切换')
+  assert.equal(slotRoot(root, 'bottom').dataset['layout'], 'tabs')
+  assert.equal(slotRoot(root, 'main').dataset['layout'], 'tabs')
+  assert.equal(byClass(slotRoot(root, 'bottom'), 'bio-stack-section').length, 0)
+  assert.match(slotBody(root, 'bottom').textContent, /构件表/)
+  assert.doesNotMatch(slotBody(root, 'bottom').textContent, /结点表/, 'tabs 模式不该同时挂两个')
+  // main 只有一个面板时不画标签栏
+  assert.equal(byClassOne(slotRoot(root, 'main'), 'bio-slot-head')?.style.display, 'none')
+})
+
+test('堆叠：显式 slotLayout 也能让底栏堆叠（布局模式是每槽位可选的）', () => {
+  const { root, shell } = createHarness({ slotLayout: { bottom: 'stack' } })
+  shell.registerPanel(stackPanel({ id: 'plug.tables', title: '构件表', slot: 'bottom', text: '构件表' }))
+  shell.registerPanel(stackPanel({ id: 'plug.nodes', title: '结点表', slot: 'bottom', text: '结点表' }))
+
+  assert.equal(slotRoot(root, 'bottom').dataset['layout'], 'stack')
+  const sections = stackSections(root, 'bottom')
+  assert.equal(sections.length, 2, '未分组面板在 stack 模式下各自成段')
+  assert.deepEqual(sections.map(sectionTitle), ['构件表', '结点表'])
+  assert.match(slotBody(root, 'bottom').textContent, /构件表.*结点表/s)
+})
+
+test('堆叠：main/ai 是单面板槽位，显式 stack 被忽略并告警', () => {
+  const capture = captureConsole('warn')
+  try {
+    const { root, shell } = createHarness({ slotLayout: { main: 'stack', ai: 'stack' } })
+    shell.registerPanel(stackPanel({ id: 'plug.canvas', title: '画布', slot: 'main' }))
+    shell.registerPanel(stackPanel({ id: 'plug.assistant', title: 'AI', slot: 'ai' }))
+
+    assert.equal(slotRoot(root, 'main').dataset['layout'], 'tabs')
+    assert.equal(slotRoot(root, 'ai').dataset['layout'], 'tabs')
+    assert.equal(byClass(slotRoot(root, 'main'), 'bio-stack-section').length, 0)
+    assert.match(capture.messages.join(' | '), /不能堆叠/)
+  } finally {
+    capture.restore()
+  }
+})
+
+test('堆叠：未知布局模式告警后退回默认（畸形配置不炸外壳）', () => {
+  const capture = captureConsole('warn')
+  try {
+    const { root } = createHarness({ slotLayout: { right: 'grid' as SlotLayout } })
+    assert.equal(slotRoot(root, 'right').dataset['layout'], 'stack', 'right 的默认仍是 stack')
+    assert.match(capture.messages.join(' | '), /布局模式未知/)
+  } finally {
+    capture.restore()
+  }
+})
+
+test('堆叠：点分区标题折叠/展开，折叠状态写进 layout store 并在新外壳读回', () => {
+  const store = createMemoryLayoutStore()
+  const { root, shell } = createHarness({ store })
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+
+  const [properties] = stackSections(root)
+  assert.ok(properties !== undefined)
+  const head = byClassOne(properties, 'bio-stack-section-head')
+  const body = sectionBodyOf(properties)
+  assert.ok(head !== undefined)
+  assert.equal(body.hidden, false)
+
+  head.dispatch('click')
+  assert.equal(body.hidden, true, '折叠后该段 body 隐藏')
+  assert.equal(properties.classList.contains('is-collapsed'), true)
+  assert.equal(byClassOne(properties, 'bio-stack-section-arrow')?.textContent, '▸')
+
+  const raw = store.get(LAYOUT_STORAGE_KEY)
+  assert.ok(raw !== null)
+  const persisted = JSON.parse(raw) as { collapsedSections: Record<string, boolean> }
+  assert.equal(persisted.collapsedSections['properties'], true, '键名与设计一致，存在同一个 storage 对象里')
+
+  // 展开：状态从存储里删掉，而不是留 false
+  head.dispatch('click')
+  assert.equal(body.hidden, false)
+  assert.equal(byClassOne(properties, 'bio-stack-section-arrow')?.textContent, '▾')
+  const reopened = JSON.parse(store.get(LAYOUT_STORAGE_KEY) ?? '{}') as {
+    collapsedSections: Record<string, boolean>
+  }
+  assert.equal(reopened.collapsedSections['results'], undefined)
+  assert.equal('properties' in reopened.collapsedSections, false)
+
+  // 刷新（新外壳 + 同一 store）读回折叠状态
+  const second = createHarness({ store })
+  second.shell.registerPanel(
+    stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }),
+  )
+  second.shell.registerPanel(
+    stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }),
+  )
+  const sections = stackSections(second.root)
+  assert.equal(sectionBodyOf(sections[0]!).hidden, false, '展开状态要读回')
+})
+
+test('堆叠：持久化的分区折叠状态在挂载时直接生效', () => {
+  const store = createMemoryLayoutStore()
+  store.set(
+    LAYOUT_STORAGE_KEY,
+    JSON.stringify({ collapsedSections: { properties: true, results: true } }),
+  )
+  const { root, shell } = createHarness({ store })
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+
+  const sections = stackSections(root)
+  assert.equal(sectionBodyOf(sections[0]!).hidden, true)
+  assert.equal(sectionBodyOf(sections[1]!).hidden, false)
+  assert.equal(sectionBodyOf(sections[2]!).hidden, true)
+})
+
+test('堆叠：组内多个面板只挂第一个，段标题旁的下拉可切换', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(stackPanel({ id: 'plug.r1', title: '结果 1', group: 'results', order: 10, text: '第一份结果' }))
+  shell.registerPanel(stackPanel({ id: 'plug.r2', title: '结果 2', group: 'results', order: 20, text: '第二份结果' }))
+
+  const sections = stackSections(root)
+  assert.equal(sections.length, 1, '同组多个面板仍是一段')
+  const section = sections[0]!
+  assert.equal(sectionBodyOf(section).textContent, '第一份结果', '默认显示组内第一个')
+  assert.doesNotMatch(slotBody(root, 'right').textContent, /第二份结果/, '其余面板不重复挂载')
+
+  const select = byClassOne(section, 'bio-stack-section-select')
+  assert.ok(select !== undefined, '组内多面板时要给组内切换下拉')
+  const options = select.childNodes.filter(
+    (child): child is StubElement => child instanceof StubElement && child.tagName === 'OPTION',
+  )
+  assert.deepEqual(options.map((option) => option.textContent), ['结果 1', '结果 2'])
+
+  // 点下拉本身不该折叠分区
+  select.dispatch('click')
+  assert.equal(sectionBodyOf(section).hidden, false)
+
+  select.value = 'plug.r2'
+  select.dispatch('change')
+  assert.equal(sectionBodyOf(section).textContent, '第二份结果')
+  assert.doesNotMatch(sectionBodyOf(section).textContent, /第一份结果/)
+})
+
+test('堆叠：最后一段（结果）flex:1 吃剩余高度，其余段按内容高度', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+
+  const sections = stackSections(root)
+  assert.equal(sections[0]!.classList.contains('is-grow'), false)
+  assert.equal(sections[1]!.classList.contains('is-grow'), false)
+  assert.equal(sections[2]!.classList.contains('is-grow'), true, '最后一段是结果段，吃掉剩余空间')
+  for (const section of sections) {
+    assert.equal(
+      sectionBodyOf(section).classList.contains('bio-stack-section-body'),
+      true,
+      '自滚与 max-height 由这个类承载',
+    )
+  }
+})
+
+test('堆叠：分区标题右侧留出状态位，内容由面板自己渲染', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+  const [section] = stackSections(root)
+  assert.ok(section !== undefined)
+
+  const meta = byClassOne(section, 'bio-stack-section-meta')
+  assert.ok(meta !== undefined, '外壳只留位置：结果段的"已求解 · 70 ms"由面板渲染')
+  assert.equal(meta.textContent, '')
+  assert.equal(byClassOne(section, 'bio-stack-section-arrow')?.textContent, '▾')
+  assert.equal(byClassOne(section, 'bio-stack-section-head')?.getAttribute('aria-expanded'), 'true')
+})
+
+test('堆叠：已知分组用中文段标题，未知分组退回组内第一个面板标题', () => {
+  const { root, shell } = createHarness()
+  // workbench 的荷载面板 group 是 analysis，段标题应该是"分析"而不是面板标题"荷载"
+  shell.registerPanel(stackPanel({ id: 'plug.loads', title: '荷载', group: 'analysis', order: 10 }))
+  // 自定义分组：不回退到组名（"custom" 对用户没有意义），用面板标题
+  shell.registerPanel(stackPanel({ id: 'plug.custom', title: '自定义面板', group: 'custom', order: 20 }))
+
+  assert.deepEqual(stackSections(root).map(sectionTitle), ['分析', '自定义面板'])
+})
+
+test('堆叠：未分组面板各自成段（老右栏插件不需要为堆叠改动）', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(stackPanel({ id: 'plug.members', title: '构件与截面', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.struct-results', title: '求解结果', order: 20 }))
+
+  const sections = stackSections(root)
+  assert.equal(sections.length, 2)
+  assert.deepEqual(sections.map(sectionTitle), ['构件与截面', '求解结果'])
+  assert.deepEqual(
+    sections.map((section) => section.dataset['section']),
+    ['plug.members', 'plug.struct-results'],
+    '未分组段的 key 是面板 id（也是折叠状态的持久化键）',
+  )
+  assert.match(slotBody(root, 'right').textContent, /构件与截面.*求解结果/s)
+})
+
+test('堆叠：openPanel 会展开被折叠的分区并切到组内目标面板', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(stackPanel({ id: 'plug.r1', title: '结果 1', group: 'results', order: 10, text: '第一份结果' }))
+  shell.registerPanel(stackPanel({ id: 'plug.r2', title: '结果 2', group: 'results', order: 20, text: '第二份结果' }))
+
+  const [section] = stackSections(root)
+  assert.ok(section !== undefined)
+  const head = byClassOne(section, 'bio-stack-section-head')
+  assert.ok(head !== undefined)
+  head.dispatch('click')
+  assert.equal(sectionBodyOf(section).hidden, true)
+
+  shell.openPanel('plug.r2')
+  assert.equal(sectionBodyOf(section).hidden, false, 'openPanel 要展开目标分区')
+  assert.equal(sectionBodyOf(section).textContent, '第二份结果')
+})
+
+test('堆叠：工作区切换重挂每个分区的面板', () => {
+  let mounts = 0
+  const { shell } = createHarness()
+  for (const [id, group, order] of [
+    ['plug.props', 'properties', 10],
+    ['plug.analysis', 'analysis', 20],
+    ['plug.results', 'results', 30],
+  ] as const) {
+    shell.registerPanel({
+      id,
+      title: id,
+      slot: 'right',
+      group,
+      order,
+      mount(container) {
+        mounts += 1
+        container.textContent = id
+        return () => {}
+      },
+    })
+  }
+
+  assert.equal(mounts, 3)
+  shell.setWorkspaces([
+    { id: 'ws-a', name: '工作区 A' },
+    { id: 'ws-b', name: '工作区 B' },
+  ])
+  assert.equal(mounts, 6, '设置工作区列表会按新工作区重挂三段')
+  shell.selectWorkspace('ws-b')
+  assert.equal(mounts, 9)
+})
+
+test('堆叠：注册/注销别的段不会重挂已有段的面板（输入焦点不丢）', () => {
+  let propsMounts = 0
+  let propsUnmounts = 0
+  const { root, shell } = createHarness()
+  shell.registerPanel(
+    stackPanel({
+      id: 'plug.props',
+      title: '属性',
+      group: 'properties',
+      order: 10,
+      onUnmount: () => {
+        propsUnmounts += 1
+      },
+      text: '属性',
+    }),
+  )
+  // 用自带计数的挂载覆盖上面的 text 面板
+  shell.registerPanel({
+    id: 'plug.props2',
+    title: '属性',
+    slot: 'right',
+    group: 'properties',
+    order: 15,
+    mount(container) {
+      propsMounts += 1
+      container.textContent = '属性 2'
+      return () => {
+        propsUnmounts += 1
+      }
+    },
+  })
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+
+  // 同组两个面板：默认挂第一个，props2 还没挂
+  assert.equal(propsMounts, 0)
+  assert.equal(propsUnmounts, 0)
+  const propSection = stackSections(root)[0]
+  assert.ok(propSection !== undefined)
+  const select = byClassOne(propSection, 'bio-stack-section-select')
+  assert.ok(select !== undefined)
+  select.value = 'plug.props2'
+  select.dispatch('change')
+  assert.equal(propsMounts, 1)
+  assert.equal(propsUnmounts, 1, '组内切换会卸掉第一个')
+
+  // 注销一个不相关的分组：属性段不该被重挂
+  const offAnalysis = shell.registerPanel(
+    stackPanel({ id: 'plug.analysis2', title: '分析 2', group: 'analysis', order: 25 }),
+  )
+  offAnalysis()
+  assert.equal(propsMounts, 1, '新增/删除别的段不能重挂属性面板')
+  assert.equal(propsUnmounts, 1)
+})
+
+test('堆叠：destroy 卸载所有段的面板', () => {
+  let unmounts = 0
+  const { shell } = createHarness()
+  for (const [id, group, order] of [
+    ['plug.props', 'properties', 10],
+    ['plug.analysis', 'analysis', 20],
+    ['plug.results', 'results', 30],
+  ] as const) {
+    shell.registerPanel(
+      stackPanel({
+        id,
+        title: id,
+        group,
+        order,
+        onUnmount: () => {
+          unmounts += 1
+        },
+      }),
+    )
+  }
+
+  shell.destroy()
+  assert.equal(unmounts, 3, '销毁外壳要把三段的卸载函数都调用掉')
+})
+
+test('AI 槽：body 带上 .bio-ai-body（styles.ts 里的类名不悬空）', () => {
+  const { root } = createHarness()
+  const aiBody = slotBody(root, 'ai')
+  assert.equal(aiBody.classList.contains('bio-ai-body'), true)
+  assert.equal(aiBody.classList.contains('bio-slot-body'), true)
 })
