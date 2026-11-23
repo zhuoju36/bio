@@ -71,7 +71,13 @@
         border: 1px solid var(--line);
         border-radius: 6px;
         background: var(--panel);
+        /* 面板内的虚拟列表要求一个确定高度的滚动容器；给夹具面板固定高度，
+           否则 scrollHost 会被占位高度撑开，看不到"只渲染可见行"的效果。 */
+        height: 360px;
         min-height: 160px;
+      }
+      #model-tree {
+        height: 560px;
       }
       .status {
         margin-top: 12px;
