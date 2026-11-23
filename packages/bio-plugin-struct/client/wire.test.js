@@ -131,6 +131,23 @@ test('wireMemberGeometry：空数组 / 畸形构件 → 空数组且 skipped 计
   assert.equal(malformed.skipped, 2)
 })
 
+test('wireMemberGeometry：1 万构件仍是一个批次的紧凑数组（顶点 2n）', () => {
+  const members = Array.from({ length: 10000 }, (_, index) => ({
+    id: index + 1,
+    from: [index, 0, 0],
+    to: [index, 0, 3],
+    kind: 'column',
+  }))
+  const built = wireMemberGeometry(members)
+  assert.equal(built.count, 10000)
+  assert.equal(built.positions instanceof Float32Array, true, '必须是紧凑 Float32Array，不是对象数组')
+  assert.equal(built.colors instanceof Float32Array, true)
+  assert.equal(built.positions.length, 10000 * 2 * 3, '1 万构件 = 2 万顶点 × 3 分量')
+  assert.equal(built.colors.length, 10000 * 2 * 3)
+  assert.equal(built.ids.length, 10000)
+  assert.equal(built.skipped, 0)
+})
+
 test('writeWireMemberColors：就地改写同一份数组，选中切换不新增数组', () => {
   const built = wireMemberGeometry(MEMBERS)
   const before = built.colors
