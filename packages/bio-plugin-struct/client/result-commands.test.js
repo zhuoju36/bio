@@ -1,15 +1,14 @@
 /**
- * 「结果」页命令的单元测试（`node --test`，替身 store / 宿主）。
+ * 「结果」页非视图命令的单元测试（`node --test`，替身 store / 宿主）。
  *
- * 钉住：
+ * 8 条结果**视图**命令（注册、标题随当前视图变化、点击落到正确枚举）在
+ * `view-commands.test.js`；本文件覆盖同一模块的其余部分：
  *
- *  1. 5 条结果视图命令调 `store.setResultView(...)`，**无结果也允许切**
- *     （不禁用、不弹"还没有结果"）；
- *  2. 勾选态在**标题**里（`✓ 弯矩`），不是 `enabled: false`；
- *  3. 结果表命令只在宿主真的切了标签时宣布成功，否则提示用户点底栏
+ *  1. 结果表命令只在宿主真的切了标签时宣布成功，否则提示用户点底栏
  *     ——**不假装切换**；
- *  4. 「报告…」是无 `run` 的显式占位（`planned: '后续阶段'`）；
- *  5. 注册器按解析后的标题文本判断是否重注册（函数标题也能生效）。
+ *  2. 「报告…」是无 `run` 的显式占位（`planned: '后续阶段'`）；
+ *  3. 注册器按解析后的标题文本判断是否重注册（函数标题也能生效），
+ *     同 id 骨架占位只告警一次。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -21,7 +20,6 @@ import {
   createResultCommands,
   createRibbonCommandRegistrar,
   requestTableTab,
-  resultViewTitle,
 } from './view-commands.js'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
@@ -64,12 +62,6 @@ const titleOf = (command) => (typeof command.title === 'function' ? command.titl
 
 /* ────────────────────────────── 纯函数 ────────────────────────────── */
 
-test('resultViewTitle：当前视图加 ✓ 前缀，不是禁用态', () => {
-  assert.equal(resultViewTitle('弯矩', 'moment', 'moment'), '✓ 弯矩')
-  assert.equal(resultViewTitle('弯矩', 'moment', 'deformation'), '弯矩')
-  assert.equal(resultViewTitle('变形', 'deformation', null), '变形')
-})
-
 test('requestTableTab：监听器把 handled 置 true 才算切换成功', () => {
   const target = new EventTarget()
   let received = null
@@ -87,68 +79,29 @@ test('requestTableTab：监听器把 handled 置 true 才算切换成功', () =>
 
 /* ────────────────────────────── 注册契约 ────────────────────────────── */
 
-test('结果页 7 条命令：id / tab / group / order 与骨架占位一致', () => {
+test('结果表 / 报告占位：id / tab / group / order 与结果页布局一致', () => {
   const commands = createResultCommands({ store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 7)
-  const expected = [
-    ['struct.result.deformation', '显示', 10],
-    ['struct.result.moment', '显示', 11],
-    ['struct.result.shear', '显示', 12],
-    ['struct.result.axial', '显示', 13],
-    ['struct.result.stress', '显示', 14],
-    ['struct.result.table', '输出', 20],
-    ['struct.result.report', '输出', 21],
-  ]
-  for (const [id, group, order] of expected) {
-    const command = byId.get(id)
-    assert.ok(command !== undefined, `缺少命令 ${id}`)
-    assert.equal(command.tab, RESULT_TAB)
-    assert.equal(command.group, group)
-    assert.equal(command.order, order)
-  }
-  // 6 条真命令 + 1 个占位。
-  for (const id of [
-    'struct.result.deformation',
-    'struct.result.moment',
-    'struct.result.shear',
-    'struct.result.axial',
-    'struct.result.stress',
-    'struct.result.table',
-  ]) {
-    assert.equal(typeof byId.get(id).run, 'function', `${id} 应有 run`)
-  }
-  assert.equal(byId.get('struct.result.report').run, undefined)
-  assert.equal(byId.get('struct.result.report').planned, '后续阶段')
-})
+  // 8 个视图 + 结果表 + 报告占位。视图命令本身在 view-commands.test.js。
+  assert.equal(byId.size, 10)
 
-test('结果视图：无结果也允许切换（不设置 enabled 禁用）', () => {
-  const commands = createResultCommands({ store: createStore() })
-  for (const command of commands.slice(0, 5)) {
-    assert.equal(command.enabled, undefined, `${command.id} 不该用 enabled 表达"有结果"`)
-  }
+  const table = byId.get('struct.result.table')
+  assert.ok(table !== undefined)
+  assert.equal(table.tab, RESULT_TAB)
+  assert.equal(table.group, '输出')
+  assert.equal(table.order, 20)
+  assert.equal(typeof table.run, 'function')
+
+  const report = byId.get('struct.result.report')
+  assert.ok(report !== undefined)
+  assert.equal(report.tab, RESULT_TAB)
+  assert.equal(report.group, '输出')
+  assert.equal(report.order, 21)
+  assert.equal(report.run, undefined, '报告是占位：不要给它 run')
+  assert.equal(report.planned, '后续阶段')
 })
 
 /* ────────────────────────────── 行为 ────────────────────────────── */
-
-test('结果视图：点击调 setResultView 并提示当前视图；标题随视图变化', () => {
-  const store = createStore('deformation')
-  const reports = []
-  const commands = createResultCommands({
-    store,
-    report: (message) => reports.push(message),
-  })
-  const byId = new Map(commands.map((command) => [command.id, command]))
-
-  assert.equal(titleOf(byId.get('struct.result.deformation')), '✓ 变形')
-  assert.equal(titleOf(byId.get('struct.result.moment')), '弯矩')
-
-  byId.get('struct.result.moment').run()
-  assert.deepEqual(store.calls, ['moment'])
-  assert.equal(reports.at(-1), '结果视图：弯矩')
-  assert.equal(titleOf(byId.get('struct.result.moment')), '✓ 弯矩')
-  assert.equal(titleOf(byId.get('struct.result.deformation')), '变形')
-})
 
 test('结果表：宿主切换成功时宣布成功；没有入口时提示用户点底栏', () => {
   const switched = []
@@ -186,25 +139,25 @@ test('注册器：函数标题按解析后的文本比较，只有标题真的�
     label: '「结果」',
   })
   registrar.sync()
-  assert.equal(commands.size, 7)
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 7)
+  assert.equal(commands.size, 10)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 10)
   assert.equal(titleOf(commands.get('struct.result.deformation')), '✓ 变形')
 
   // 状态没变：重复 sync 不重建。
   registrar.sync()
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 7)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 10)
 
-  // 切到弯矩：只有 deformation / moment 两条标题变化。
-  store.resultView = 'moment'
+  // 切到弯矩 M_z：只有 deformation / moment-mz 两条标题变化。
+  store.resultView = 'momentZ'
   registrar.sync()
-  const after = calls.slice(7)
+  const after = calls.slice(10)
   assert.deepEqual(after.sort(), [
     'register:struct.result.deformation',
-    'register:struct.result.moment',
+    'register:struct.result.moment-mz',
     'unregister:struct.result.deformation',
-    'unregister:struct.result.moment',
+    'unregister:struct.result.moment-mz',
   ])
-  assert.equal(titleOf(commands.get('struct.result.moment')), '✓ 弯矩')
+  assert.equal(titleOf(commands.get('struct.result.moment-mz')), '✓ 弯矩 M_z')
   assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
 
   registrar.dispose()
@@ -212,7 +165,8 @@ test('注册器：函数标题按解析后的文本比较，只有标题真的�
 })
 
 test('注册器：同 id 骨架占位仍在时只告警一次并点名要删的占位文件', () => {
-  const { api } = createApi(new Set(['struct.result.moment']))
+  // 当前分支的骨架已没有结果占位；用一条仍在清单里的 id 模拟"合并前占位未删"。
+  const { api } = createApi(new Set(['struct.result.moment-mz']))
   const warnings = []
   const registrar = createRibbonCommandRegistrar({
     api,

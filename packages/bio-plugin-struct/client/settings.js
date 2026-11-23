@@ -6,14 +6,19 @@
  * `localStorage`（见 `persist.js`）；插件配置参数不在这里——那些由后端
  * schema 派生，见 ADR-0013。
  */
+import { RESULT_FORCE_VIEWS } from './loads.js'
 import { store } from './store.js'
 
-/** 可切换的结果视图；顺序与视口里的 VIEW_LABEL 一致。 */
+/**
+ * 可切换的结果视图；顺序与 Ribbon / 视口一致。
+ *
+ * 内力视图的名称与顺序直接取自 `loads.js` 的 `RESULT_FORCE_VIEWS`（对象键
+ * 按插入顺序枚举）——设置下拉、Ribbon 按钮、视口图例不能各写一份文案，
+ * 否则"弯矩 M_y"在三个地方会出现三种写法。
+ */
 const VIEW_OPTIONS = [
   ['deformation', '变形'],
-  ['moment', '弯矩 M'],
-  ['shear', '剪力 V'],
-  ['axial', '轴力 N'],
+  ...Object.entries(RESULT_FORCE_VIEWS).map(([view, spec]) => [view, spec.label]),
   ['stress', '应力 / 利用率'],
 ]
 

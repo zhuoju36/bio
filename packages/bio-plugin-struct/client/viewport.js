@@ -31,10 +31,12 @@
  *
  * ## 结论性的数据缺口
  *
- * 内力图/应力云图需要 `CaseResult.localEndForces`，但当前 `/api/solve`
- * （`examples/bio-demo-web/src/solve.ts` 的 `casesOf`）只序列化位移与反力。
- * 本视口已经实现"端力 → 内力采样 → 三角带旗帜"的完整路径；数据缺失时
- * **显式提示**（不是画假图，也不是静默什么都不画）。解锁条件写在内力渲染处。
+ * 内力图需要 `CaseResult.localEndForces`：演示宿主已由
+ * `examples/bio-demo-web/src/end-forces.ts` 序列化，视口据此画
+ * "端力 → 内力采样 → 三角带旗帜"。应力/利用率云图还需要
+ * `CaseResult.memberUtilization`，当前 `/api/solve`
+ * （`examples/bio-demo-web/src/solve.ts` 的 `casesOf`）没有它；数据缺失时
+ * **显式提示**（不是画假图，也不是静默什么都不画）。
  *
  * ## 性能与生命周期
  *
@@ -179,20 +181,19 @@ function setViewportCommands(commands) {
 const GIZMO_SIZE = 92
 const GIZMO_MARGIN = 14
 
-/** 结果视图的显示名。 */
+/**
+ * 结果视图的显示名（HUD 图例用）。
+ *
+ * 内力视图的名称从 `loads.js` 的视图表派生——与 Ribbon 按钮、设置下拉
+ * 同一份文案，避免"弯矩 M_y"在不同地方各写一种。
+ */
 const VIEW_LABEL = {
   deformation: '变形',
-  moment: '弯矩 M',
-  shear: '剪力 V',
-  axial: '轴力 N',
   stress: '应力 / 利用率',
+  ...Object.fromEntries(
+    Object.entries(L.RESULT_FORCE_VIEWS).map(([view, spec]) => [view, spec.label]),
+  ),
 }
-
-/** 结果视图 → 端力分量（与 loads.js 的 VIEW_COMPONENT 保持一致）。 */
-const VIEW_COMPONENT = { moment: 'Mz', shear: 'Vy', axial: 'N' }
-
-/** 内力图在截面平面里的偏移方向：Mz 绕局部 z 弯 → 画在局部 y（width）。 */
-const COMPONENT_PLANE = { Mz: 'width', My: 'height', Vy: 'width', Vz: 'height', N: 'width' }
 
 const DASH = '—'
 
@@ -1558,16 +1559,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return set
     }
 
-    const rebuildInternalForces = (caseResult, component) => {
+    /**
+     * 内力图（弯矩 / 剪力 / 轴力 / 扭矩）。
+     *
+     * 视图 → 分量 / 平面 / 符号只有一份口径（`loads.js` 的
+     * `RESULT_FORCE_VIEWS`）：这里不再"按控制分量择一"——用户点
+     * 「弯矩 M_y」就只画 My，点「弯矩 M_z」就只画 Mz。
+     *
+     * 每个构件都按**自身**最大绝对值归一化到 `maxOffset`（见
+     * `geometry.internalForceFlag`），所以"最大偏移"是旗面距轴线的最大距离，
+     * 各视图相同；分量为 0 的构件画出来是贴着轴线的零线（不报错）。
+     */
+    const rebuildInternalForces = (caseResult, view) => {
       notes.results = []
+      if (!L.isForceView(view)) {
+        notes.results.push(`内力图不可用：未知结果视图 ${String(view)}。`)
+        return
+      }
+      const spec = L.RESULT_FORCE_VIEWS[view]
       const localEndForces = caseResult?.localEndForces ?? store.solution?.localEndForces ?? null
       const explicit = Array.isArray(caseResult?.memberForces) ? caseResult.memberForces : null
       const lineLoadMembers = memberIdsWithLineLoads()
       let rendered = 0
       let skippedByLoads = 0
+      let zeroMembers = 0
       let firstError = ''
-      /** 弯矩图实际用到哪些分量（My / Mz），用于底部说明——不写清楚用户会以为口径不一致。 */
-      const momentComponents = new Set()
       const maxOffset = Math.max(0.18, extent * 0.12)
       // 线框模式只画曲线、不画三角带填充：旗帜是"面"，会把线框盖住。
       const wire = store.displayMode === 'wire'
@@ -1582,52 +1598,35 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               item !== null &&
               typeof item === 'object' &&
               item.memberId === member.id &&
-              (item.component === undefined || item.component === component) &&
+              (item.component === undefined || item.component === spec.component) &&
               Array.isArray(item.stations),
           )
-          if (entry !== undefined) stations = entry.stations
+          // `memberForces` 与端力表是**同一套截面内力口径**，所以同样按视图符号
+          // 换算；两条数据通道不能各有一套符号，否则换数据源图就镜像。
+          if (entry !== undefined) stations = L.signedStations(entry.stations, spec.sign)
         } else if (localEndForces !== null && Number.isFinite(member.elementId)) {
           if (lineLoadMembers.has(member.id)) {
             skippedByLoads += 1
             continue
           }
-          const sampled = L.internalForceSamples(localEndForces, member.elementId, component)
+          const sampled = L.forceViewFor(localEndForces, member.elementId, view)
           if (sampled.stations === null) {
             firstError ||= sampled.error
           } else {
             stations = sampled.stations
           }
         }
-        // 弯矩图：按**控制分量**（My 或 Mz）画，并换算到**受拉侧**。
-        // 固定用 Mz 会让梁（e1=+X，竖向弯曲是 My）的弯矩图恒为零；
-        // 且 Mz 受拉在 −y 侧，直接沿 +y 画等于画在受压侧（柱会镜像）。
-        let planeKey = COMPONENT_PLANE[component] ?? 'width'
-        if (
-          explicit === null &&
-          localEndForces !== null &&
-          Number.isFinite(member.elementId) &&
-          (component === 'Mz' || component === 'My')
-        ) {
-          const view = L.momentViewFor(localEndForces, member.elementId)
-          if (view.stations === null) {
-            firstError ||= view.error
-            continue
-          }
-          stations = view.stations
-          planeKey = view.axis ?? planeKey
-          momentComponents.add(view.component ?? '')
-        }
         if (stations === null) continue
         const basis = G.memberBasis(member.from, member.to, member.bDir)
-        const planeDir = basis[planeKey]
         const flag = G.internalForceFlag({
           from: member.from,
           to: member.to,
-          planeDir,
+          planeDir: basis[spec.axis],
           stations,
           maxOffset,
         })
         if (flag === null) continue
+        if (flag.zero) zeroMembers += 1
         if (wire) curves.push(flag.curve)
         else groups.internalForces.add(buildForceFlag(flag, palette))
         rendered += 1
@@ -1643,31 +1642,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             '求解响应不含单元端力：`/api/solve` 只序列化位移/反力。' +
             '视口已实现"端力→内力采样→三角带旗帜"的渲染路径，数据到位即生效；' +
             '需要求解响应提供 `cases[].localEndForces` 或 `cases[].memberForces`。'
-          notes.results.push(`${VIEW_LABEL[store.resultView] ?? '内力图'}不可用：${reason}`)
+          notes.results.push(`${spec.label}不可用：${reason}`)
         } else if (skippedByLoads > 0) {
           notes.results.push(
             `${skippedByLoads} 根构件带跨间线荷载：端力线性插值还原不了二次/三次内力分布，已跳过（不画错的直线）`,
           )
         } else if (firstError.length > 0) {
-          notes.results.push(`内力图不可用：${firstError}`)
+          notes.results.push(`${spec.label}不可用：${firstError}`)
         } else {
           notes.results.push(
-            '内力图不可用：结果里没有与构件 id 对应的单元端力（`geometry.members[].elementId` 或端力表为空）。',
+            `${spec.label}不可用：结果里没有与构件 id 对应的单元端力（` +
+              '`geometry.members[].elementId` 或端力表为空）。',
           )
         }
       } else {
-        const planeText =
-          component === 'Mz' || component === 'My'
-            ? `弯矩画在受拉侧（${[...momentComponents].filter(Boolean).sort().join('/') || 'My/Mz'} 按控制分量选取）`
-            : COMPONENT_PLANE[component] === 'width'
-              ? '局部 y 平面'
-              : '局部 z 平面'
+        // 底部说明按视图分别写：弯矩说受拉侧、剪力说正负、扭矩声明不表示受扭侧。
+        const offsetText =
+          zeroMembers === rendered ? '全部为 0：画零线' : `最大偏移 ${maxOffset.toFixed(2)} m`
         notes.results.push(
-          `内力图：${rendered} 根构件（${planeText}，` +
-            `${wire ? '点线：仅曲线、无填充带' : '正/负两色填充带'}，最大偏移 ${maxOffset.toFixed(2)} m）`,
+          `${spec.label}：${rendered} 根构件（${spec.note}，` +
+            `${wire ? '点线：仅曲线、无填充带' : '正/负两色填充带'}，${offsetText}）`,
         )
         if (skippedByLoads > 0) {
-          notes.results.push(`${skippedByLoads} 根构件带跨间线荷载，内力图已跳过`)
+          notes.results.push(`${skippedByLoads} 根构件带跨间线荷载，${spec.label}已跳过`)
         }
       }
     }
@@ -1682,14 +1679,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 只留下琥珀色变形线（与真实软件的"仅显示变形后"一致）。
       updateVisibility()
 
-      if (caseResult !== null && store.resultView === 'deformation') {
-        rebuildDeformation(caseResult)
-      }
-      if (store.resultView === 'moment' || store.resultView === 'shear' || store.resultView === 'axial') {
-        const component = VIEW_COMPONENT[store.resultView]
-        rebuildInternalForces(caseResult, component)
-      }
-      if (store.resultView === 'stress') {
+      if (store.solution === null) {
+        // 无结果也允许切视图（Ribbon 不禁用）：明确说"暂无结果"，不画空场景。
+        const label = VIEW_LABEL[store.resultView] ?? store.resultView
+        notes.results.push(`${label}：暂无结果（先求解后显示）`)
+      } else if (store.resultView === 'deformation') {
+        if (caseResult !== null) rebuildDeformation(caseResult)
+      } else if (L.isForceView(store.resultView)) {
+        rebuildInternalForces(caseResult, store.resultView)
+      } else if (store.resultView === 'stress') {
         cloudValues = readCloudValues()
         if (cloudValues === null) {
           notes.results.push(

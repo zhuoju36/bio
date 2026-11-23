@@ -14,13 +14,16 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  RESULT_TAB,
   VIEW_COMMAND_FEEDBACK_MS,
   VIEW_TAB,
   checkedTitle,
+  createResultCommands,
   createViewCommandRegistrar,
   createViewCommands,
   displayModeLabel,
   displayModeTitle,
+  resultViewTitle,
   workplaneTitle,
 } from './view-commands.js'
 
@@ -464,4 +467,104 @@ test('注册器：宿主没有 registerRibbonCommand 时在装配期就报错，
     () => createViewCommandRegistrar({ api: {}, store: createStore(), viewport: createViewport() }),
     /registerRibbonCommand/,
   )
+})
+
+/* ─────────────────────────── 「结果」页 8 条视图命令 ─────────────────────────── */
+
+/** 8 个结果视图：[命令 id, store 枚举, 按钮标题]（顺序即 order 10–80）。 */
+const RESULT_VIEW_COMMANDS = [
+  ['struct.result.deformation', 'deformation', '变形'],
+  ['struct.result.moment-my', 'momentY', '弯矩 M_y'],
+  ['struct.result.moment-mz', 'momentZ', '弯矩 M_z'],
+  ['struct.result.shear-y', 'shearY', '剪力 V_y'],
+  ['struct.result.shear-z', 'shearZ', '剪力 V_z'],
+  ['struct.result.axial', 'axial', '轴力 N'],
+  ['struct.result.torsion', 'torsion', '扭矩 T'],
+  ['struct.result.stress', 'stress', '应力'],
+]
+
+/** 结果命令的 store 替身：记录 `setResultView` 的枚举。 */
+function createResultStore(initial = 'deformation') {
+  const calls = []
+  return {
+    resultView: initial,
+    calls,
+    setResultView(view) {
+      calls.push(view)
+      this.resultView = view
+    },
+  }
+}
+
+const resultTitleOf = (command) =>
+  typeof command.title === 'function' ? command.title() : command.title
+
+test('结果视图：8 条命令注册，id / tab / group / order 与用户裁决一致', () => {
+  const commands = createResultCommands({ store: createResultStore() })
+  const byId = new Map(commands.map((command) => [command.id, command]))
+  assert.equal(byId.size, 10, '8 个视图 + 结果表 + 报告占位')
+  const expected = [
+    ['struct.result.deformation', 10],
+    ['struct.result.moment-my', 20],
+    ['struct.result.moment-mz', 30],
+    ['struct.result.shear-y', 40],
+    ['struct.result.shear-z', 50],
+    ['struct.result.axial', 60],
+    ['struct.result.torsion', 70],
+    ['struct.result.stress', 80],
+  ]
+  for (const [index, [id, order]] of expected.entries()) {
+    const command = byId.get(id)
+    assert.ok(command !== undefined, `缺少结果视图命令 ${id}`)
+    // 按钮标题就是用户裁决的文案（分量在视图表里，run 的枚举在下一组测试里钉住）。
+    assert.equal(resultTitleOf(command), order === 10 ? '✓ 变形' : RESULT_VIEW_COMMANDS[index][2])
+    assert.equal(command.tab, RESULT_TAB)
+    assert.equal(command.group, '显示')
+    assert.equal(command.order, order)
+    assert.equal(typeof command.run, 'function')
+    // 无结果也允许切：勾选态在标题里，不用 enabled 禁用。
+    assert.equal(command.enabled, undefined)
+    assert.match(command.icon, /^<svg /)
+  }
+  // 旧的"按控制分量择一"命令已删除，不能两套并存。
+  assert.equal(byId.has('struct.result.moment'), false)
+  assert.equal(byId.has('struct.result.shear'), false)
+})
+
+test('结果视图：标题随当前视图变化（✓ 前缀），点击调 setResultView 的正确枚举', () => {
+  const store = createResultStore('deformation')
+  const reports = []
+  const commands = createResultCommands({
+    store,
+    report: (message) => reports.push(message),
+  })
+  const byId = new Map(commands.map((command) => [command.id, command]))
+
+  for (const [id, view, label] of RESULT_VIEW_COMMANDS) {
+    // 点之前：只有当前视图带 ✓。
+    for (const [otherId, otherView, otherLabel] of RESULT_VIEW_COMMANDS) {
+      assert.equal(
+        resultTitleOf(byId.get(otherId)),
+        otherView === store.resultView ? `✓ ${otherLabel}` : otherLabel,
+        `${otherId} 的标题必须反映当前视图 ${store.resultView}`,
+      )
+    }
+
+    assert.equal(byId.get(id).run(), `结果视图：${label}`)
+    assert.deepEqual(store.calls, [view], '点击必须落到 store 的枚举，不是按钮文案')
+    assert.equal(reports.at(-1), `结果视图：${label}`)
+    assert.equal(resultTitleOf(byId.get(id)), `✓ ${label}`)
+
+    store.calls.length = 0
+    reports.length = 0
+  }
+
+  // 全部点完后当前视图是最后一个（应力）。
+  assert.equal(store.resultView, 'stress')
+})
+
+test('resultViewTitle：当前视图加 ✓ 前缀，不是禁用态', () => {
+  assert.equal(resultViewTitle('弯矩 M_z', 'momentZ', 'momentZ'), '✓ 弯矩 M_z')
+  assert.equal(resultViewTitle('弯矩 M_z', 'momentZ', 'deformation'), '弯矩 M_z')
+  assert.equal(resultViewTitle('变形', 'deformation', null), '变形')
 })
