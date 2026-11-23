@@ -226,6 +226,15 @@ export function createWorkbenchStore() {
     /** 当前选中的实体：`{ kind: 'member' | 'section' | 'material' | 'group' | 'node', id }`。 */
     selection: null,
     /**
+     * 当前选中的**荷载条目**：`{ kind: 'load', patternId, loadIndex }`，`null` = 未选中。
+     *
+     * 为什么和 `selection` 分开：点一条荷载时，用户同时想看到"它作用在哪个构件"，
+     * 所以 `selection` 仍是那个构件（属性/模型树跟着走），荷载本身只记在这里。
+     * 把两者塞进同一个字段会让"选中荷载"变成"取消选中构件"，右栏属性直接空白。
+     * Ribbon 的「删除荷载」命令读这个字段（见 `load-commands.js`）。
+     */
+    loadSelection: null,
+    /**
      * 当前施工阶段 id；`null` = 一次成型（全部构件）。
      *
      * 施工阶段是**视图状态**，不改文档、不进结果哈希：它只决定模型树/构件表
@@ -451,6 +460,27 @@ export function createWorkbenchStore() {
   }
 
   /**
+   * 选中一条荷载（界面状态）。
+   *
+   * 畸形输入**不写坏状态**：`loadIndex` 必须是自然数（`-1` 会让删除命令删掉
+   * 最后一条），`patternId` 必须是有限数字；不认识的值直接忽略，调用方
+   * （右栏/表格）继续用旧选中，不会出现"高亮在这一行、删除删的是另一行"。
+   */
+  function selectLoad(selection) {
+    if (selection === null || selection === undefined) {
+      state.loadSelection = null
+      emit()
+      return
+    }
+    const patternId = normalizeStageId(selection.patternId ?? selection.id)
+    const loadIndex = normalizeStageId(selection.loadIndex)
+    if (patternId === null || loadIndex === null) return
+    if (!Number.isInteger(loadIndex) || loadIndex < 0) return
+    state.loadSelection = { kind: 'load', patternId, loadIndex }
+    emit()
+  }
+
+  /**
    * 切换"当前施工阶段"视图。
    *
    * 只改视图状态：不打开文档、不求解、不发事件。`null` / 非有限数字回到一次成型。
@@ -629,6 +659,7 @@ export function createWorkbenchStore() {
     setResult,
     setChecks,
     select,
+    selectLoad,
     setCurrentStage,
     setGroupMembersResolver,
     applyEvent,

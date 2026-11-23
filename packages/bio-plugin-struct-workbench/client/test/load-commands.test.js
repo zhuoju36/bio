@@ -117,19 +117,35 @@ test('readCombinationGenerators：读第一个可用清单方法；抛错返回 
   assert.equal(thrown, undefined)
 })
 
-test('selectedLoadOf：只认 kind=load 且 loadIndex 为非负整数', () => {
+test('selectedLoadOf：优先读专门的 loadSelection，回退兼容通用 selection', () => {
   assert.deepEqual(
     selectedLoadOf({ state: { selection: { kind: 'load', patternId: 40, loadIndex: 1 } } }),
     { patternId: 40, loadIndex: 1 },
+  )
+  // 右栏/表格点击写入的 loadSelection：构件选中保持不变（属性仍看那个构件）。
+  assert.deepEqual(
+    selectedLoadOf({
+      state: {
+        loadSelection: { kind: 'load', patternId: 41, loadIndex: 0 },
+        selection: { kind: 'member', id: 3 },
+      },
+    }),
+    { patternId: 41, loadIndex: 0 },
   )
   // 表格把 patternId 写进 id 的既有约定。
   assert.deepEqual(
     selectedLoadOf({ state: { selection: { kind: 'load', id: 41, loadIndex: 0 } } }),
     { patternId: 41, loadIndex: 0 },
   )
-  assert.equal(
-    selectedLoadOf({ state: { selection: { kind: 'load', patternId: 40, loadIndex: -1 } } }),
-    undefined,
+  // 坏的 loadSelection 不阻止回退到合法 selection。
+  assert.deepEqual(
+    selectedLoadOf({
+      state: {
+        loadSelection: { kind: 'load', patternId: 41, loadIndex: -1 },
+        selection: { kind: 'load', patternId: 40, loadIndex: 2 },
+      },
+    }),
+    { patternId: 40, loadIndex: 2 },
   )
   assert.equal(
     selectedLoadOf({ state: { selection: { kind: 'load', patternId: 40, loadIndex: 1.5 } } }),

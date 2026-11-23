@@ -1207,10 +1207,16 @@ export function buildLoadTable(view, range) {
         ? undefined
         : asArray(document.members).find((candidate) => candidate?.id === memberId)
     const cells = loadCells(load)
+    // 荷载条目的选中态独立于构件选中（见 workbench store 的 loadSelection）：
+    // 高亮"这一行"，删除命令才有确定的目标。
+    const loadSelection = view?.loadSelection
     return {
       id: `${String(patternId ?? '?')}:${String(entry.index)}`,
       kind: 'load',
-      selected: false,
+      selected:
+        loadSelection?.kind === 'load' &&
+        loadSelection.patternId === patternId &&
+        loadSelection.loadIndex === entry.index,
       patternId,
       loadIndex: entry.index,
       memberId,
@@ -1412,10 +1418,17 @@ function createRowFactory(ownerDocument, table, view) {
         const target = table.rowAt(at)
         if (target === undefined) return
         if (target.kind === 'member') view?.onSelect?.({ kind: 'member', id: target.id })
-        else if (target.kind === 'load' && Number.isInteger(target.memberId)) {
-          // 点荷载行 = 选中它作用的构件：右栏属性/模型树会跟过去，
-          // 用户不必先在表里读构件号再回模型树里找。
-          view?.onSelect?.({ kind: 'member', id: target.memberId })
+        else if (target.kind === 'load') {
+          // 点荷载行：**同时**记下这条荷载（供 Ribbon「删除荷载」）与它作用的
+          // 构件（右栏属性/模型树跟过去）。两者不互相顶掉，见 store.loadSelection。
+          if (Number.isInteger(target.memberId)) {
+            view?.onSelect?.({ kind: 'member', id: target.memberId })
+          }
+          view?.onSelectLoad?.({
+            kind: 'load',
+            patternId: target.patternId,
+            loadIndex: target.loadIndex,
+          })
         } else if (target.kind === 'issue' && target.selection !== undefined) {
           view?.onSelect?.(target.selection)
         }

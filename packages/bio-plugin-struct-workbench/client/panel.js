@@ -153,6 +153,8 @@ export function createPanel(options) {
         resolveGroup: store.groupMembersResolver,
         // 选中与当前施工阶段是界面状态，不进文档。
         onSelect: (selection) => store.select(selection),
+        // 荷载条目单独记：点荷载行时构件选中保持不变（属性仍显示它作用的构件）。
+        onSelectLoad: (selection) => store.selectLoad(selection),
         onStageChange: (stageId) => store.setCurrentStage(stageId),
         ui,
       })

@@ -134,9 +134,22 @@ export async function readCombinationGenerators(source) {
  * @returns {{ patternId: number, loadIndex: number } | undefined}
  */
 export function selectedLoadOf(store) {
-  const selection = store?.state?.selection
+  const state = store?.state
+  // 优先读专门的荷载选中（右栏条目 / 荷载表行点击写入）。
+  const loadSelection = state?.loadSelection
+  if (loadSelection !== null && loadSelection !== undefined && loadSelection.kind === 'load') {
+    const fromLoad = normalizeLoadSelection(loadSelection)
+    if (fromLoad !== undefined) return fromLoad
+  }
+  // 兼容"宿主/测试直接把荷载塞进通用 selection"的形态。
+  const selection = state?.selection
   if (selection === null || typeof selection !== 'object') return undefined
   if (selection.kind !== 'load') return undefined
+  return normalizeLoadSelection(selection)
+}
+
+/** 把 `{patternId?, id?, loadIndex?}` 规范成删除请求参数；坏值返回 undefined。 */
+function normalizeLoadSelection(selection) {
   const patternId = finiteNumber(selection.patternId) ?? finiteNumber(selection.id)
   const loadIndex = finiteNumber(selection.loadIndex)
   if (patternId === undefined) return undefined

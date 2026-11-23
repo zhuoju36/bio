@@ -747,3 +747,40 @@ test('showTablesTab：非法标签返回 false；面板未挂载时记住请求�
   assert.equal(activeTableTab(remounted), 'results', '挂载时落到挂载前的请求标签')
   unmount2()
 })
+
+test('荷载表：点一条荷载行同时记下「这条荷载」与「它作用的构件」', () => {
+  const store = createWorkbenchStore()
+  const source = createFakeSource({
+    document: sampleDocument(),
+    run: sampleRunWithEndForces(),
+    documentIssues: sampleIssues(),
+    memberToElements: sampleMemberToElements(),
+  })
+  store.connect(source)
+  source.emit(STRUCT_EVENTS.documentChanged, { invalidated: [] })
+
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+  const tabs = collectElements(container, (element) => element.dataset.tab !== undefined)
+  tabs.find((element) => element.dataset.tab === 'loads').dispatch('click')
+
+  const row = () =>
+    collectElements(
+      container,
+      (element) => element.dataset.rowKind === 'load' && element.dataset.rowId === '40:0',
+    )[0]
+  assert.ok(row(), '应有恒载样式第 1 条荷载的行')
+  row().dispatch('click')
+
+  assert.deepEqual(store.state.loadSelection, {
+    kind: 'load',
+    patternId: 40,
+    loadIndex: 0,
+  })
+  // 构件选中仍然保留（右栏属性继续显示荷载作用的构件）。
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 3 })
+  // 选中后该行有高亮（删除命令删的就是这一行）。
+  assert.match(row().className, /is-selected/)
+  unmount()
+})
