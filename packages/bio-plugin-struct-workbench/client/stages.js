@@ -73,6 +73,32 @@ export function activeMemberIdSet(document, stageId) {
   return { stage: stages[index], memberIds }
 }
 
+/**
+ * 某阶段**未激活**的构件 id（视口据此画施工阶段幽灵）。
+ *
+ * 为什么由本文件算而不是 `bio-plugin-struct` 自己算：阶段活动集 = 前 k 阶段
+ * **并集**，这条解释已经只写在 `activeMemberIdSet` 一处；视口再抄一份迟早
+ * 会在"增量 activates"上分叉（把阶段 k 只画成本阶段新增的几根构件）。
+ * 视口拿到的是这份**纯数据**，它只负责画半透明，不重新解释阶段语义。
+ *
+ * 阶段不存在 / id 非法 / 文档没有成员时返回空数组（= 全部激活）：
+ * 这是"没有筛选"，不是"所有构件都未激活"。
+ *
+ * @param {object|null|undefined} document 项目文档
+ * @param {number|null|undefined} stageId 当前阶段 id
+ * @returns {number[]}
+ */
+export function inactiveMemberIds(document, stageId) {
+  const active = activeMemberIdSet(document, stageId)
+  if (active === null) return []
+  const inactive = []
+  for (const member of asArray(document?.members)) {
+    const id = finiteNumber(member?.id)
+    if (id !== undefined && !active.memberIds.has(id)) inactive.push(id)
+  }
+  return inactive
+}
+
 /** 按活动集过滤构件；`memberIds` 为 `null` 表示"不分阶段，全部返回"。 */
 export function filterMembersByStage(members, memberIds) {
   const list = asArray(members)
