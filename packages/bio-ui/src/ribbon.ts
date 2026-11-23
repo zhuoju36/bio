@@ -217,7 +217,7 @@ export interface Ribbon {
   /** 功能区根节点（整宽、含选项卡条与内容区）。 */
   readonly root: HTMLElement
   /** 注册一条命令，返回注销函数（重复 id 抛错）。 */
-  registerCommand(command: RibbonCommand): () => void
+  registerCommand(command: RibbonCommand | RibbonDropdownCommand): () => void
   /** 注册一个选项卡，返回注销函数（重复 id 抛错）。 */
   registerTab(tab: { id: string; title: string; order?: number }): () => void
   /** 切换选项卡；未知 id 告警并忽略。 */
