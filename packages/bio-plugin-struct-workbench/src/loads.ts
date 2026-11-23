@@ -689,6 +689,10 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
     try {
       let created = parsed.definition.name
       service.edit((store) => {
+        // 断言说明：`readCaseDefinition` 只保证 name/loads 的形状与取值范围，
+        // type/spec 仍是"未知字符串 + 未知对象"（具体类型的参数由校验器在
+        // `open` / 派生时逐项检查）。这里是解析器边界，断言只表示"把已读到的
+        // 载荷装回 DocumentLoadCase"，不假装 spec 已经验过。
         const definition = {
           type: 'linear-static',
           spec: { type: 'linear-static' },
