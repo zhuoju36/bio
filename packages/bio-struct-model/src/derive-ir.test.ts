@@ -7,9 +7,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   ElementTypeRegistry,
   SHELL4_ELEMENT_TYPE,
+  staticResultOf,
   validateAnalysisModel,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
+  CaseOutcome,
   DocumentLoadCase,
   ElementLoad,
   LoadPattern,
@@ -344,7 +346,7 @@ test('结点荷载：fx/fy/fz/mx/my/mz 依次映射到自由度 0..5，符号保
       single(10, '恒载', [nodal(1, 'j', { fx: 1, fy: -2, fz: 3, mx: -4, my: 5, mz: -6 })]),
     ),
   )
-  const forces = result.model.loadCases?.[0]?.forces ?? []
+  const forces = result.model.cases?.[0]?.forces ?? []
   assert.deepEqual(
     forces.map((force) => [force.node, force.dof, force.value]),
     [
@@ -362,7 +364,7 @@ test('结点荷载：同一工况内多个结点的荷载叠加进 forces', () =
   const result = deriveAnalysisModel(
     frame(single(10, '恒载', [nodal(1, 'i', { fz: -10_000 }), nodal(2, 'i', { fz: -20_000 })])),
   )
-  const forces = result.model.loadCases?.[0]?.forces ?? []
+  const forces = result.model.cases?.[0]?.forces ?? []
   assert.equal(forces.length, 2)
   assert.deepEqual(
     forces.map((force) => force.value),
@@ -402,7 +404,7 @@ test('结点荷载：非零分量超出 dofs 时显式拒绝；零分量可以�
     rules,
   )
   assert.deepEqual(
-    (truncated.model.loadCases?.[0]?.forces ?? []).map((force) => force.dof),
+    (truncated.model.cases?.[0]?.forces ?? []).map((force) => force.dof),
     [2],
     '值为 0 的不可用分量不产生荷载，也就不算"截断掉一个真实荷载"',
   )
@@ -424,7 +426,7 @@ test('线荷载：local-z / local-y 映射到正确的单元与局部分量下�
       ]),
     ),
   )
-  const elementLoads = result.model.loadCases?.[0]?.elementLoads ?? []
+  const elementLoads = result.model.cases?.[0]?.elementLoads ?? []
   const elements = result.memberToElements.get(3)
   assert.deepEqual(elements, [3], '单截面构件派生一个单元')
   const element = elements[0]!
@@ -446,7 +448,7 @@ test('样式系数：线荷载集度按 factor 缩放', () => {
     ),
   )
   assert.deepEqual(
-    (result.model.loadCases?.[0]?.elementLoads ?? [])[0]?.components,
+    (result.model.cases?.[0]?.elementLoads ?? [])[0]?.components,
     [0, 0, -4000, 0, 0, 0],
   )
 })
@@ -458,7 +460,7 @@ test('样式系数：结点荷载的每个分量都按 factor 缩放', () => {
     ),
   )
   assert.deepEqual(
-    (result.model.loadCases?.[0]?.forces ?? []).map((force) => force.value),
+    (result.model.cases?.[0]?.forces ?? []).map((force) => force.value),
     [3, -6],
   )
 })
@@ -480,9 +482,9 @@ test('样式系数：负系数把荷载反向，且模与同值正系数相同�
   const positive = deriveWith(1.5)
   const negative = deriveWith(-1.5)
   const positiveComponents =
-    (positive.model.loadCases?.[0]?.elementLoads ?? [])[0]?.components ?? []
+    (positive.model.cases?.[0]?.elementLoads ?? [])[0]?.components ?? []
   const negativeComponents =
-    (negative.model.loadCases?.[0]?.elementLoads ?? [])[0]?.components ?? []
+    (negative.model.cases?.[0]?.elementLoads ?? [])[0]?.components ?? []
 
   assert.deepEqual(
     negativeComponents,
@@ -513,7 +515,7 @@ test('同一样式被两个工况以不同系数引用：结果各自正确且�
       ],
     }),
   )
-  const cases = result.model.loadCases ?? []
+  const cases = result.model.cases ?? []
   const a = cases.find((loadCase) => loadCase.name === '工况 A')
   const b = cases.find((loadCase) => loadCase.name === '工况 B')
   assert.equal(a?.elementLoads?.[0]?.components?.[2], -8000, '系数 1：原样')
@@ -564,7 +566,7 @@ test('工况 patterns 为空时显式失败（空工况会伪装成"已求解"�
       deriveAnalysisModel(
         frame({ patterns: [], loadCases: [{ name: '空工况', type: 'linear-static', loads: [], spec: { type: 'linear-static' } }] }),
       ),
-    /case-patterns-empty/,
+    /case-loads-empty/,
   )
 })
 
@@ -697,7 +699,7 @@ function plateModel(
 
 /** 某工况的单元荷载（缺省第一个工况）；没有则空数组。 */
 function elementLoadsOf(result: DerivationResult, index = 0): readonly ElementLoad[] {
-  return result.model.loadCases?.[index]?.elementLoads ?? []
+  return result.model.cases?.[index]?.elementLoads ?? []
 }
 
 test('面荷载：水平板 + global-Z 向下压 → components[2] = p_z（n_z = 1）', () => {
@@ -951,7 +953,7 @@ test('荷载工况：样式自重系数 × 工况系数累加进 IR gravity；�
       ...combined(gravityCase, windCase),
     }),
   )
-  const cases = result.model.loadCases ?? []
+  const cases = result.model.cases ?? []
   assert.equal(cases[0]?.gravity, 1.2)
   assert.equal('gravity' in (cases[1] ?? {}), false, '没有自重贡献时不应造一个 0 出来')
 })
@@ -989,7 +991,7 @@ test('自重按 Σ(selfWeightMultiplier × factor) 累加，而不是只看其�
     }),
   )
   // 2×1（恒载样式） + 1×0.5（附加自重样式） = 2.5
-  assert.equal(result.model.loadCases?.[0]?.gravity, 2.5)
+  assert.equal(result.model.cases?.[0]?.gravity, 2.5)
 })
 
 test('样式的 selfWeightMultiplier 为负 / NaN 时显式失败', () => {
@@ -1011,7 +1013,7 @@ test('样式的 selfWeightMultiplier 为负 / NaN 时显式失败', () => {
 
 /* ─────────────────────────── 组合 → combinations ─────────────────────────── */
 
-test('组合：文档层 caseId 映射成 IR 的工况名键', () => {
+test('组合：文档层的 factors 键原样成为 IR 的工况名键，并保留 kind', () => {
   const result = deriveAnalysisModel(
     frame({
       ...combined(single(10, '恒载', []), single(11, '风载', [])),
@@ -1025,7 +1027,7 @@ test('组合：文档层 caseId 映射成 IR 的工况名键', () => {
     }),
   )
   assert.deepEqual(result.model.combinations, [
-    { name: '基本组合', factors: { 恒载: 1.2, 风载: 1.4 } },
+    { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
   ])
 })
 
@@ -1250,7 +1252,7 @@ test('自检：带支座、荷载与组合的派生结果通过 validateAnalysis
   const report = validateAnalysisModel(result.model, femrsRegistry())
   assert.deepEqual(report.issues, [])
   assert.equal(result.model.restraints?.length, 2)
-  assert.equal(result.model.loadCases?.length, 2)
+  assert.equal(result.model.cases?.length, 2)
   assert.equal(result.model.combinations?.length, 1)
 })
 
@@ -1302,18 +1304,9 @@ interface FemrsSolverModule {
     readonly load: () => unknown
     readonly derivationFingerprint?: string
   }) => {
-    solve(model: import('@zhuoju36/bio-struct-analysis').AnalysisModel): Promise<{
-      readonly cases: Readonly<
-        Record<
-          string,
-          {
-            readonly displacements?: Float64Array
-            readonly reactions?: Float64Array
-            readonly mass?: Float64Array
-          }
-        >
-      >
-    }>
+    solve(
+      model: import('@zhuoju36/bio-struct-analysis').AnalysisModel,
+    ): Promise<import('@zhuoju36/bio-struct-analysis').SolveResult>
   }
 }
 
@@ -1322,31 +1315,50 @@ interface NodeLoaderModule {
 }
 
 /** 某工况的反力数组；没有结果就失败（不是"跳过"）。 */
+/**
+ * 从结果里取某工况的反力：兼容"单工况 CaseOutcome"与组合 `CaseResult`。
+ * 断言说明：这里只读运行期已有的两个形状，二者都由 `SolveResult` 契约给出。
+ */
 function reactionsOf(
-  cases: Readonly<Record<string, { readonly reactions?: Float64Array }>>,
+  cases: Readonly<Record<string, unknown>>,
   name: string,
 ): Float64Array {
-  const reactions = cases[name]?.reactions
+  const entry = cases[name]
+  const result =
+    entry !== null && typeof entry === 'object' && 'kind' in entry
+      ? staticResultOf(entry as CaseOutcome)
+      : (entry as { readonly reactions?: Float64Array } | undefined)
+  const reactions = result?.reactions
   if (reactions === undefined) throw new Error(`工况 ${name} 没有反力结果`)
   return reactions
 }
 
 /** 某工况的位移数组。 */
 function displacementsOf(
-  cases: Readonly<Record<string, { readonly displacements?: Float64Array }>>,
+  cases: Readonly<Record<string, unknown>>,
   name: string,
 ): Float64Array {
-  const displacements = cases[name]?.displacements
+  const entry = cases[name]
+  const result =
+    entry !== null && typeof entry === 'object' && 'kind' in entry
+      ? staticResultOf(entry as CaseOutcome)
+      : (entry as { readonly displacements?: Float64Array } | undefined)
+  const displacements = result?.displacements
   if (displacements === undefined) throw new Error(`工况 ${name} 没有位移结果`)
   return displacements
 }
 
 /** 某工况的（集中）质量数组。 */
 function massOf(
-  cases: Readonly<Record<string, { readonly mass?: Float64Array }>>,
+  cases: Readonly<Record<string, unknown>>,
   name: string,
 ): Float64Array {
-  const mass = cases[name]?.mass
+  const entry = cases[name]
+  const result =
+    entry !== null && typeof entry === 'object' && 'kind' in entry
+      ? staticResultOf(entry as CaseOutcome)
+      : (entry as { readonly mass?: Float64Array } | undefined)
+  const mass = result?.mass
   if (mass === undefined) throw new Error(`工况 ${name} 没有质量结果`)
   return mass
 }
@@ -1460,7 +1472,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   const report = validateAnalysisModel(model, femrsRegistry())
   assert.deepEqual(report.issues, [])
   assert.equal(model.restraints?.length, 2)
-  assert.equal(model.loadCases?.length, 6)
+  assert.equal(model.cases?.length, 6)
   assert.equal(model.combinations?.length, 1)
   assert.equal(model.elements[0]?.props?.['density'], 2500, 'density 必须进入单元 props')
 
@@ -1480,7 +1492,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   const scaledDeadReactions = reactionsOf(solved.cases, '恒载×1.2')
   const windReactions = reactionsOf(solved.cases, '风载')
   const designReactions = reactionsOf(solved.cases, '设计工况')
-  const comboReactions = reactionsOf(solved.cases, '基本组合')
+  const comboReactions = reactionsOf(solved.combinations, '基本组合')
 
   const deadZ = sumReactions(deadReactions, dofs, 2)
   const deadX = sumReactions(deadReactions, dofs, 0)
@@ -1569,7 +1581,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   const swayIndex = (topNode - 1) * dofs + 0
   const deadSway = displacementsOf(solved.cases, '恒载')[swayIndex] ?? 0
   const windSway = displacementsOf(solved.cases, '风载')[swayIndex] ?? 0
-  const comboSway = displacementsOf(solved.cases, '基本组合')[swayIndex] ?? 0
+  const comboSway = displacementsOf(solved.combinations, '基本组合')[swayIndex] ?? 0
   t.diagnostic(
     `柱顶侧移：恒载 ${deadSway.toExponential(6)} m、风载 ${windSway.toExponential(6)} m、` +
       `基本组合 ${comboSway.toExponential(6)} m`,
