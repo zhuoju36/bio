@@ -184,3 +184,18 @@ interface DocumentLoadCombination {
 - [ADR-0022](0022-construction-stages.md)：施工阶段 → 被重构为"一类工况"
 - [ADR-0007](0007-engineering-model-vs-analysis-model.md)：派生分层不变
 - [ADR-0017](0017-result-provenance.md)：谱系要求扩展为"工况链"（每个结果记录 `continuesFrom`）
+
+## 已知限制（P2 交付后记录，2026-11-24）
+
+1. **同一模型混排 `linear-static` 与 `nonlinear-static`**：派生层目前按"存在非线性工况"整体派生
+   共旋（corotational）单元，线性工况会因共用旋单元被拒绝求解。P2 的依赖图对拍因此改用
+   非线性工况 + 独立工况 C。**修法**：派生层按工况分别选择单元族，或在 IR 上标注每工况的单元需求；
+   在修好之前，混排场景应当在**校验期**显式拒绝（而不是运行期报"不支持单元"）。
+2. **续算链（`continuesFrom`）尚未实现**：P2 阶段所有带续算的工况状态为 `could-not-start`、
+   problem code 为 `continuation-requires-p4`。这是**有意的拒绝**，不是静默降级。
+3. **`test-support.ts` 的启发式 spec 合成仍被约 330 处数值测试使用**（P2c 待办）：这些测试
+   验证的是内核数值（端力/频率/积分），但工况 spec 由适配器合成而非测试显式构造。
+   风险是"合成出的 spec 恰好能跑通"掩盖了新语义错误。P2c 要求：数值测试一律显式构造
+   `type + spec`；启发式只允许出现在"断言结果是结构而非数值"的迁移类测试里。
+4. **`displacement-control`（pushover）**、**模态叠加时程**、**非线性时程**、**具名谱函数引用**
+   在 P2 仍显式拒绝（见工况类型矩阵）。
