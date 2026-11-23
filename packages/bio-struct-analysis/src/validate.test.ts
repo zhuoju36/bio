@@ -936,6 +936,8 @@ function responseSpectrumModel(overrides: {
   readonly directions?: unknown
   readonly spectrum?: unknown
   readonly modalCase?: unknown
+  readonly maxModes?: unknown
+  readonly targetMassRatio?: unknown
 } = {}): AnalysisModel {
   return {
     ...validModel(),
@@ -957,6 +959,10 @@ function responseSpectrumModel(overrides: {
             valueKind: 'acceleration',
           },
           ...(overrides.directions === undefined ? {} : { directions: overrides.directions }),
+          ...(overrides.maxModes === undefined ? {} : { maxModes: overrides.maxModes }),
+          ...(overrides.targetMassRatio === undefined
+            ? {}
+            : { targetMassRatio: overrides.targetMassRatio }),
         },
       },
     ],
@@ -1092,6 +1098,17 @@ test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比�
         directions: [{ dir: 0, spectrum: { points: [{ period: 1, value: 1 }], kind: 'velocity' } }],
       }),
       code: 'analysis-options-response-spectrum-kind-invalid',
+    },
+    {
+      // v4：这两个是**谱的输入**（进 spec / 哈希），非法值必须报 error。
+      label: 'maxModes 非正整数',
+      value: responseSpectrumModel({ maxModes: 1.5 }),
+      code: 'analysis-options-response-spectrum-max-modes-invalid',
+    },
+    {
+      label: 'targetMassRatio 越界',
+      value: responseSpectrumModel({ targetMassRatio: 0 }),
+      code: 'analysis-options-response-spectrum-target-invalid',
     },
     {
       label: 'factor 非有限',

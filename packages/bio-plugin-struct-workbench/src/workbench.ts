@@ -1,4 +1,5 @@
 import {
+  caseAnalysisType,
   hashAnalysisModel,
   hashStagedAnalysis,
   firstOutcomeOfKind,
@@ -14,6 +15,7 @@ import {
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
+  AnalysisCase,
   AnalysisModel,
   AnalysisType,
   CheckContext,
@@ -222,6 +224,17 @@ const NON_STACKING_COMBINATION_REASON =
  * 服务方法经代理调用时 `this` 是代理，JS 原生私有字段（`#x`）会直接抛错；
  * 本类的方法永远在真实实例上被调用，所以这里可以放心用 `#` 字段。
  */
+/**
+ * 工况 → 求解能力类型；畸形 spec 返回 `undefined`（IR 校验会报，这里不抛）。
+ */
+function caseAnalysisTypeOfCase(loadCase: AnalysisCase): AnalysisType | undefined {
+  try {
+    return caseAnalysisType(loadCase)
+  } catch {
+    return undefined
+  }
+}
+
 export class StructWorkbench implements StructAnalysisService {
   readonly #deps: WorkbenchDeps
   /**
@@ -1325,7 +1338,27 @@ export class StructWorkbench implements StructAnalysisService {
               : undefined
     if (expectedOutcome !== undefined) {
       const [declared, kind, field] = expectedOutcome
-      if (firstOutcomeOfKind(result, kind) === undefined) {
+      // 只在该类型的工况**至少有一条 finished** 时要求对应判别结果：
+      // 该类型的工况全部失败时，失败原因已经在 statuses / problems 里，
+      // 不是"求解器漏返回结果"；这时再报契约错误会掩盖真正的失败。
+      const typeByCaseName = new Map((model.cases ?? []).map((item) => [item.name, item]))
+      const hasCaseOfType = [...typeByCaseName.values()].some(
+        (loadCase) => caseAnalysisTypeOfCase(loadCase) === declared,
+      )
+      let anyFinishedOfType = false
+      for (const [caseName, status] of Object.entries(result.statuses)) {
+        if (status !== 'finished') continue
+        const loadCase = typeByCaseName.get(caseName)
+        if (loadCase !== undefined && caseAnalysisTypeOfCase(loadCase) === declared) {
+          anyFinishedOfType = true
+          break
+        }
+      }
+      // 状态表为空 = 这个求解器没有走编排层（直接返回结果），此时只能按模型
+      // 声明的工况类型要求结果；状态表非空时以"该类型确实有 finished 工况"为准。
+      const requireOutcome =
+        hasCaseOfType && (anyFinishedOfType || Object.keys(result.statuses).length === 0)
+      if (requireOutcome && firstOutcomeOfKind(result, kind) === undefined) {
         throw new Error(
           `求解器没有返回 ${field} 字段：分析类型是 ${declared}，` +
             '但结果里没有该分析类型的判别结果（ADR-0024 §1 的判别联合）。' +
