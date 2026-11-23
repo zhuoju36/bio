@@ -341,6 +341,7 @@ export function projectDocumentToLegacy(input: LegacyProjectionInput): LegacyPro
   } as const
   /** 从分析主体工况读出来的 v3 分析参数（按类型最多填一组）。 */
   const analysisParams: {
+    modal?: LegacyAnalysisConfig['modal']
     massSource?: LegacyAnalysisConfig['massSource']
     buckling?: LegacyAnalysisConfig['buckling']
     convergence?: LegacyAnalysisConfig['convergence']
@@ -354,6 +355,7 @@ export function projectDocumentToLegacy(input: LegacyProjectionInput): LegacyPro
     const narrowed: DocumentLoadCase = primaryCase
     switch (narrowed.type) {
       case 'modal': {
+        analysisParams.modal = { numModes: narrowed.spec.numModes }
         analysisParams.massSource = narrowed.spec.massSource
         // `method: 'eigen' | 'ritz'` 在 v3 的 IR 里没有对应字段（P2 才写
         // `analysisOptions`），不透传：透传会造出一个旧链路不认识的字段。
@@ -436,6 +438,7 @@ export function projectDocumentToLegacy(input: LegacyProjectionInput): LegacyPro
 
   const legacyConfig: LegacyAnalysisConfig = {
     ...baseConfig,
+    ...(analysisParams.modal === undefined ? {} : { modal: analysisParams.modal }),
     ...(analysisParams.massSource === undefined ? {} : { massSource: analysisParams.massSource }),
     ...(analysisParams.buckling === undefined ? {} : { buckling: analysisParams.buckling }),
     ...(analysisParams.convergence === undefined
