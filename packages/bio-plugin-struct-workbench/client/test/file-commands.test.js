@@ -24,7 +24,7 @@ import {
   createFileCommands,
   defaultDocumentFileName,
   DOCUMENT_MIME,
-  downloadTextFile,
+  downloadFile,
   encodeIfcGuid,
   fileNameFromContentDisposition,
   formatIssues,
@@ -41,17 +41,26 @@ import { click, collectElements, createStubDocument } from './dom-stub.js'
 
 /* ────────────────────────────── HTTP 替身 ────────────────────────────── */
 
-/** 一个 fetch Response 的最小子集：`ok/status/headers.get/json/text`。 */
-function makeResponse(payload, { status = 200, headers = {} } = {}) {
+/**
+ * 一个 fetch Response 的最小子集：`ok/status/headers.get/json/text/arrayBuffer`。
+ *
+ * `text()` 特意模拟浏览器的 UTF-8 解码：**吃掉前导 BOM**（Encoding 标准）。
+ * 这正是 CSV 必须走 `arrayBuffer()` 原始字节的原因——如果实现退回 `text()`，
+ * 下面 BOM 的断言会失败。
+ */
+function makeResponse(payload, { status = 200, headers = {}, bytes } = {}) {
   const lower = Object.fromEntries(
     Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]),
   )
+  const raw = typeof payload === 'string' ? payload : JSON.stringify(payload)
+  const body = bytes ?? new TextEncoder().encode(raw)
   return {
     ok: status >= 200 && status < 300,
     status,
     headers: { get: (name) => lower[String(name).toLowerCase()] ?? null },
     json: async () => payload,
-    text: async () => (typeof payload === 'string' ? payload : JSON.stringify(payload)),
+    text: async () => (raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw),
+    arrayBuffer: async () => body,
   }
 }
 
@@ -143,11 +152,20 @@ function createClient(overrides = {}) {
     },
     async exportResults(caseName) {
       calls.results.push(caseName)
-      return { ok: true, text: '\uFEFF# 位移', fileName: 'm-results.csv' }
+      // 与服务端一致：CSV 是带 BOM 的原始字节（显式编码，证明命令层不重新编码）。
+      return {
+        ok: true,
+        bytes: new TextEncoder().encode('\uFEFF# 位移'),
+        fileName: 'm-results.csv',
+      }
     },
     async exportModel() {
       calls.model += 1
-      return { ok: true, text: '\uFEFF# 模型', fileName: 'm.csv' }
+      return {
+        ok: true,
+        bytes: new TextEncoder().encode('\uFEFF# 模型'),
+        fileName: 'm.csv',
+      }
     },
     ...overrides,
   }
@@ -629,7 +647,8 @@ test('导出结果：多工况先弹非模态下拉选择，再带 ?case= 下载
   assert.equal(await pending, true)
   assert.deepEqual(clientHarness.calls.results, ['活载'])
   assert.equal(downloader.calls.length, 1)
-  assert.equal(downloader.calls[0].text, '\uFEFF# 位移', 'CSV 的 BOM 必须原样保留')
+  const bytes = downloader.calls[0].bytes
+  assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf], 'CSV 的 BOM 必须原样保留')
   assert.equal(downloader.calls[0].mime, 'text/csv;charset=utf-8')
 })
 
@@ -853,7 +872,7 @@ test('createFileClient.readCaseNames：从 state 快照读工况名', async () =
   assert.deepEqual(await client.readCaseNames(), { ok: true, names: ['恒载', '活载'] })
 })
 
-test('createFileClient.exportResults：case 走 query 编码，text 原样返回', async () => {
+test('createFileClient.exportResults：case 走 query 编码，原始字节（含 BOM）原样返回', async () => {
   const routed = createFetch({
     '/api/struct/export/results.csv?case=%E6%81%92%E8%BD%BD': makeResponse('\uFEFF# 表', {
       headers: { 'content-disposition': 'attachment; filename="m-results-恒载.csv"' },
@@ -862,7 +881,8 @@ test('createFileClient.exportResults：case 走 query 编码，text 原样返回
   const client = createFileClient({ fetch: routed.fetch })
   const exported = await client.exportResults('恒载')
   assert.equal(exported.ok, true)
-  assert.equal(exported.text, '\uFEFF# 表')
+  // Response.text() 会把 BOM 吃掉；CSV 必须走原始字节，BOM（EF BB BF）要在。
+  assert.deepEqual([...exported.bytes.slice(0, 3)], [0xef, 0xbb, 0xbf])
   // 非 RFC 5987 的原样中文名：正则能取出来（服务端实际总会给 ASCII 兜底）。
   assert.equal(exported.fileName, 'm-results-恒载.csv')
 })
@@ -981,7 +1001,7 @@ test('writeTextFile：自动化环境没有保存对话框 → 跳过 picker 直
   assert.equal(downloads.length, 1)
 })
 
-test('downloadTextFile：createObjectURL + <a download> + 延迟 revoke', () => {
+test('downloadFile：createObjectURL + <a download> + 延迟 revoke', () => {
   const clicks = []
   const revoked = []
   const appended = []
@@ -1022,7 +1042,7 @@ test('downloadTextFile：createObjectURL + <a download> + 延迟 revoke', () => 
       this.options = options
     }
   }
-  downloadTextFile({
+  downloadFile({
     fileName: '门式刚架.bio.json',
     text: 'abcdef',
     mime: DOCUMENT_MIME,
@@ -1038,14 +1058,14 @@ test('downloadTextFile：createObjectURL + <a download> + 延迟 revoke', () => 
   assert.deepEqual(revoked, ['blob:abc'])
 })
 
-test('downloadTextFile：没有 document / URL / Blob 时抛出可操作错误', () => {
+test('downloadFile：没有 document / URL / Blob 时抛出可操作错误', () => {
   assert.throws(
-    () => downloadTextFile({ fileName: 'x', text: '', documentRef: undefined }),
+    () => downloadFile({ fileName: 'x', text: '', documentRef: undefined }),
     /没有 document/,
   )
   assert.throws(
     () =>
-      downloadTextFile({
+      downloadFile({
         fileName: 'x',
         text: '',
         documentRef: { createElement: () => ({}) },

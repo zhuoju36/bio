@@ -79,7 +79,13 @@ export const EXPORT_GROUP = '导出'
 /** 文档下载的 MIME：带 charset，浏览器下载后用 UTF-8 打开。 */
 export const DOCUMENT_MIME = 'application/json;charset=utf-8'
 
-/** CSV 下载的 MIME。内容里的 BOM 由服务端写（`export-csv.ts`），客户端不改一个字节。 */
+/**
+ * CSV 下载的 MIME。内容里的 BOM 由服务端写（`export-csv.ts`），客户端不改一个字节。
+ *
+ * 注意：CSV 必须走 `Response.arrayBuffer()`。`Response.text()` 会按 UTF-8 解码
+ * 并**去掉前导 BOM**，下载出来的文件就没有 BOM 了（Excel 在中文 Windows 上
+ * 会按 GBK 解码、表头乱码）。这条踩过一次，单测用"text() 吃 BOM"的替身钉住。
+ */
 export const CSV_MIME = 'text/csv;charset=utf-8'
 
 /** 保存/打开成功的窗口事件（宿主 `app.js` 据此清「● 未保存」）。 */
@@ -425,6 +431,20 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     }
   }
 
+  /** 响应体 → 原始字节（CSV 的 BOM 不能被文本解码吃掉）。 */
+  async function readBytes(response) {
+    try {
+      const buffer = await response.arrayBuffer()
+      return buffer instanceof ArrayBuffer
+        ? new Uint8Array(buffer)
+        : buffer instanceof Uint8Array
+          ? buffer
+          : new Uint8Array(0)
+    } catch {
+      return new Uint8Array(0)
+    }
+  }
+
   /** `GET /api/struct/document.json`：当前文档的 JSON 文本 + 下载文件名。 */
   async function getDocument() {
     let response
@@ -558,17 +578,21 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     } catch (error) {
       return { ok: false, message: messageOf(error) }
     }
-    const text = await readText(response)
     if (response.ok !== true) {
+      const text = await readText(response)
       return { ok: false, status: response.status, message: serverMessageFromBody(text, response.status) }
     }
+    // 必须拿**原始字节**：`Response.text()` 会按 UTF-8 解码并去掉前导 BOM，
+    // 而 BOM 是 Excel 在中文 Windows 上按 UTF-8 打开 CSV 的唯一标记
+    // （见 export-csv.ts 文件头）。文本通道会把 BOM 吃掉，下载下来的表就乱码。
+    const bytes = await readBytes(response)
     const fallback =
       typeof caseName === 'string' && caseName !== ''
         ? `results-${safeFileName(caseName, 'case')}.csv`
         : 'results.csv'
     return {
       ok: true,
-      text,
+      bytes,
       fileName: fileNameFromContentDisposition(headerOf(response, 'content-disposition')) ?? fallback,
     }
   }
@@ -581,13 +605,14 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     } catch (error) {
       return { ok: false, message: messageOf(error) }
     }
-    const text = await readText(response)
     if (response.ok !== true) {
+      const text = await readText(response)
       return { ok: false, status: response.status, message: serverMessageFromBody(text, response.status) }
     }
+    const bytes = await readBytes(response)
     return {
       ok: true,
-      text,
+      bytes,
       fileName: fileNameFromContentDisposition(headerOf(response, 'content-disposition')) ?? 'model.csv',
     }
   }
@@ -689,12 +714,17 @@ function isAbortError(error) {
  * 触发一次浏览器下载（`<a download>`）。
  *
  * 这是 File System Access API 的回落路径，也是两个 CSV 导出的唯一落盘方式。
+ *
+ * **传 `bytes` 而不是 `text`** 时内容按原始字节写进 Blob：CSV 的 BOM 必须
+ * 保留（`Response.text()` 会吃掉它），JSON 走 `text` 即可。
+ *
  * `URL.revokeObjectURL` 放在 `setTimeout` 之后：立刻 revoke 在部分浏览器里会
  * 取消尚未开始的下载。
  */
-export function downloadTextFile({
+export function downloadFile({
   fileName,
   text,
+  bytes,
   mime = 'text/plain;charset=utf-8',
   documentRef = globalThis.document,
   urlApi = globalThis.URL,
@@ -714,7 +744,9 @@ export function downloadTextFile({
   if (typeof BlobCtor !== 'function') {
     throw new Error('当前环境没有 Blob，无法触发下载。')
   }
-  const blob = new BlobCtor([text], { type: mime })
+  // 有 bytes 就用 bytes：CSV 的 BOM 与换行必须一个字节不改地写进文件。
+  const parts = bytes !== undefined && bytes !== null ? [bytes] : [typeof text === 'string' ? text : '']
+  const blob = new BlobCtor(parts, { type: mime })
   const href = urlApi.createObjectURL(blob)
   const anchor = documentRef.createElement('a')
   anchor.href = href
@@ -777,7 +809,7 @@ export async function writeTextFile({
       : env !== null && typeof env === 'object' && typeof env.showSaveFilePicker === 'function'
         ? env.showSaveFilePicker.bind(env)
         : undefined
-  const downloadFn = typeof download === 'function' ? download : downloadTextFile
+  const downloadFn = typeof download === 'function' ? download : downloadFile
   const pickerAvailable = typeof pickerFn === 'function'
 
   if (pickerAvailable && hasInteractiveSaveDialog(env)) {
@@ -1089,7 +1121,7 @@ const ICONS = {
  *   client?: ReturnType<typeof createFileClient>,
  *   pickFile?: () => Promise<{ name: string, text: string } | undefined>,
  *   writeFile?: typeof writeTextFile,
- *   downloadFile?: typeof downloadTextFile,
+ *   downloadFile?: typeof downloadFile,
  *   makeGuid?: () => string,
  *   dialogs?: { openMaterialDialog?: Function, openSectionDialog?: Function },
  * }} options
@@ -1101,11 +1133,13 @@ export function createFileCommands({
   client,
   pickFile = pickJsonFile,
   writeFile = writeTextFile,
-  downloadFile = downloadTextFile,
+  downloadFile: downloadImpl = downloadFile,
   makeGuid = newDocumentGuid,
   dialogs,
 } = {}) {
   const fileClient = client ?? createFileClient({})
+  /** 下载函数（缺省 `downloadFile`；测试注入替身）。 */
+  const downloadFileFn = downloadImpl
   const openMaterial = dialogs?.openMaterialDialog ?? openMaterialDialog
   const openSection = dialogs?.openSectionDialog ?? openSectionDialog
 
@@ -1439,7 +1473,7 @@ export function createFileCommands({
       const exported = await fileClient.exportResults(caseName)
       if (!exported.ok) return fail('导出结果', exported.message)
       try {
-        downloadFile({ fileName: exported.fileName, text: exported.text, mime: CSV_MIME })
+        downloadFileFn({ fileName: exported.fileName, bytes: exported.bytes, mime: CSV_MIME })
       } catch (error) {
         return fail('导出结果', `下载失败：${messageOf(error)}`)
       }
@@ -1458,7 +1492,7 @@ export function createFileCommands({
       const exported = await fileClient.exportModel()
       if (!exported.ok) return fail('导出模型', exported.message)
       try {
-        downloadFile({ fileName: exported.fileName, text: exported.text, mime: CSV_MIME })
+        downloadFileFn({ fileName: exported.fileName, bytes: exported.bytes, mime: CSV_MIME })
       } catch (error) {
         return fail('导出模型', `下载失败：${messageOf(error)}`)
       }
