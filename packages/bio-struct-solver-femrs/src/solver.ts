@@ -1319,6 +1319,75 @@ export class FemrsSolver implements StructSolverService {
     )
   }
 
+  /**
+   * 本工况的**自重作用范围**（`LoadCase.gravityElements`，ADR-0022 §二④）。
+   *
+   * 返回 `undefined` = 缺省语义「全部单元」（IR 没有该字段，或自重系数为 0 ——
+   * 后者本来就不施加任何自重，范围没有意义，且不能把密度清零，否则 `mass`
+   * 会从"模型质量"变成"0"）；返回一个集合 = 只对**集合内**的单元施加自重。
+   *
+   * `new Set()`（显式空数组）表示**不施加任何自重**——不是"全部"：
+   * 它的落地方式是把所有单元密度置 0，并**跳过**内核的重力路径（见
+   * {@link #solveCase}）。这一点与 IR 校验器不同：校验器把空数组当作
+   * `loadcase-gravity-elements-empty` error（"空数组会被理解成没有自重"），
+   * 但本适配层是**公开入口**（`solve` 可以被绕过校验直接调用），此时唯一安全的
+   * 读法是"一个单元都不施加"——把它理解成"全部"会把自重整份加进去。
+   *
+   * ## 为什么走密度而不是等效节点力
+   *
+   * 自重是**体积力**：杆件 `ρ·A·g`、壳 `ρ·t·g`，由内核 `Element::self_weight`
+   * 装配成一致的节点力（杆件按杆长、壳按面积分到角点；一般四边形的角点分配
+   * 并不等于"每点 A/4"，所以**不能**在适配层按面积均分重写一份）。把未列出的
+   * 单元密度置 0 等于"这些单元不产生自重"，而列出的单元**沿用内核自己的装配**
+   * ——不写第二份等效节点力实现（ADR-0022 §二"被否"最后一行：两份实现必然漂移）。
+   * 这也让算例 D（单阶段 = 一次性 `gravity`）能逐位对上。
+   *
+   * ## `mass` 的代价（如实说明）
+   *
+   * 密度被清零的单元也不再贡献集中质量，`solveStaticWithGravity().mass` 于是
+   * 只是**被列出单元**的质量，不是全模型质量。`CaseResult.mass` 的契约是
+   * "模型的固有属性"，用一份局部质量冒充它会静默说错话，所以
+   * {@link #solveCase} 在这种情形下**不导出 `mass`**（缺省 = 没有给出）。
+   * 需要全模型质量时请用不带 `gravityElements` 的工况。
+   */
+  #gravityElementFilter(
+    model: AnalysisModel,
+    loadCase: NonNullable<AnalysisModel['loadCases']>[number],
+  ): ReadonlySet<number> | undefined {
+    const raw: unknown = loadCase.gravityElements
+    if (raw === undefined) return undefined
+    if (!Array.isArray(raw)) {
+      throw new Error(
+        `工况「${loadCase.name}」的 gravityElements=${describeValue(raw)} 非法：` +
+          '必须是单元 id 数组（正整数）。它决定自重作用范围，非法值无法确定施加到哪些单元。',
+      )
+    }
+    if ((loadCase.gravity ?? 0) === 0) {
+      // 没有自重系数：范围不会被读取。IR 校验会报 warning；这里按"全部"处理，
+      // 以免把密度清零后 `mass` 悄悄变成 0（那是更危险的静默错误）。
+      return undefined
+    }
+    const knownElements = new Set(model.elements.map((element) => element.id))
+    const filter = new Set<number>()
+    for (const value of raw as readonly unknown[]) {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+        throw new Error(
+          `工况「${loadCase.name}」的 gravityElements 含非法单元 id ${describeValue(value)}：` +
+            '必须是正整数。非正/非整数 id 无法定位单元，自重的施加范围会失去意义。',
+        )
+      }
+      if (!knownElements.has(value)) {
+        throw new Error(
+          `工况「${loadCase.name}」的 gravityElements 引用了不存在的单元 ${value}：` +
+            '自重的展开按单元定位，悬空 id 会被静默忽略、导致自重偏小。' +
+            '请删除该 id，或确认模型是否少了那根构件。',
+        )
+      }
+      filter.add(value)
+    }
+    return filter
+  }
+
   /** 求解单个工况。 */
   #solveCase(
     module: FemrsModule,
@@ -1326,9 +1395,11 @@ export class FemrsSolver implements StructSolverService {
     loadCase: NonNullable<AnalysisModel['loadCases']>[number],
   ): CaseResult {
     const femrsModel = new module.FemModel(model.dofs)
+    // 自重范围先于几何：单元密度要按它过滤（见 #gravityElementFilter）。
+    const gravityFilter = this.#gravityElementFilter(model, loadCase)
     // 均布荷载只能随单元一次性传入（见 #buildGeometry 的说明），
     // 因此建几何时必须知道本工况的单元荷载。
-    this.#buildGeometry(femrsModel, model, loadCase)
+    this.#buildGeometry(femrsModel, model, loadCase, 'linear', gravityFilter)
     this.#applyRestraints(femrsModel, model, 'linear')
     this.#applyLoads(femrsModel, model, loadCase)
 
@@ -1336,10 +1407,13 @@ export class FemrsSolver implements StructSolverService {
     // IR 的 gravity 是**系数**（1.0 = 按容重施加）；内核要的是重力加速度。
     // 不乘 g 会让 gravity: 1.0 只施加 1 m/s² 的自重（偏小约 9.8 倍）且不报错。
     const gravityAcceleration = gravityFactor * (this.#options.gravity ?? DEFAULT_GRAVITY_ACCELERATION)
-    const result =
-      gravityFactor !== 0
-        ? femrsModel.solveStaticWithGravity(gravityAcceleration)
-        : femrsModel.solveStatic()
+    // 显式空数组 = 本工况不施加任何自重：密度已全部清零，连重力路径都不走
+    // （走它也只是 0×g，但那样"有没有重力"就看不出来了）。
+    const appliesGravity =
+      gravityFactor !== 0 && (gravityFilter === undefined || gravityFilter.size > 0)
+    const result = appliesGravity
+      ? femrsModel.solveStaticWithGravity(gravityAcceleration)
+      : femrsModel.solveStatic()
 
     // 端力是**可选**的：端力导出晚于本适配层，旧产物（以及单元测试里的替身模块）
     // 没有这三个字段。缺了就当作"该求解器不提供端力"，而不是补一组 0——
@@ -1347,10 +1421,16 @@ export class FemrsSolver implements StructSolverService {
     // 线性表里逐单元带口径：frame3d 是局部 12 元组、shell4 是全局 24 元组。
     const localEndForces = elementEndForcesOf(result, model, 'linear')
 
+    // `gravityElements` 只覆盖部分单元时，密度过滤让 mass 变成"被列出单元的质量"；
+    // 那不是模型的固有质量，不能冒充（见 #gravityElementFilter 的说明）。
+    const massIsComplete =
+      gravityFilter === undefined ||
+      model.elements.every((element) => gravityFilter.has(element.id))
+
     return {
       displacements: result.displacements,
       reactions: result.reactions,
-      mass: result.mass,
+      ...(massIsComplete ? { mass: result.mass } : {}),
       ...(localEndForces === undefined ? {} : { localEndForces }),
       // 弹簧反力（结构 → 地面，与 reactions 反号）：设计要读"弹簧支座反力"。
       // 旧内核产物没有该字段 → 缺省，而不是补一组 0。
@@ -1430,12 +1510,31 @@ export class FemrsSolver implements StructSolverService {
     model: AnalysisModel,
     loadCase: NonNullable<AnalysisModel['loadCases']>[number] | undefined,
     mode: 'linear' | 'nonlinear' = 'linear',
+    /**
+     * 自重作用范围（`LoadCase.gravityElements`）：`undefined` = 全部单元；
+     * 给集合时**未列出的单元密度置 0**（不产生自重、也不产生集中质量）。
+     * 只由线性静力的 {@link #solveCase} 传——其余路径要么不走自重
+     * （非线性 / P-Δ / 屈曲 / 时程都显式拒绝 gravity），要么不读密度
+     * （模态 / 时程的密度用于质量，与自重范围无关）。
+     */
+    gravityElements?: ReadonlySet<number>,
   ): ReadonlyMap<number, FrameDeadLoad> {
     const coords = new Map<number, Vector3>()
     for (const node of model.nodes) {
       const c: Vector3 = [node.coords[0], node.coords[1], node.coords[2]]
       coords.set(node.id, c)
       femrsModel.addNode(node.id, c[0], c[1], c[2])
+    }
+
+    // 单元密度：`gravityElements` 缺省时不动；给了范围时，未列出的单元传 0
+    // （内核语义 `density > 0` 才产生自重与质量，所以 0 = 不施加）。
+    // 这里不重写自重装配——内核的 `self_weight` 是唯一的体积力实现
+    // （杆件 ρ·A·g、壳 ρ·t·g 的角点分配）；改写它必然与内核漂移（ADR-0022 §二④）。
+    const effectiveDensity = (element: AnalysisElement): number | undefined => {
+      const density = this.#density(element)
+      if (density === undefined) return undefined
+      if (gravityElements === undefined) return density
+      return gravityElements.has(element.id) ? density : 0
     }
 
     const distributedLoads = elementDistributedLoadByElement(loadCase)
@@ -1651,7 +1750,7 @@ export class FemrsSolver implements StructSolverService {
         const offsets = frameOffsets(element)
         const { hinge1, hinge2 } = releaseFlags(element)
         const distributed = distributedLoads.get(element.id)
-        const density = this.#density(element)
+        const density = effectiveDensity(element)
         femrsModel.addFrame3D(
           element.id,
           n1,
@@ -1719,7 +1818,10 @@ export class FemrsSolver implements StructSolverService {
         // `addShell4` / `addShell4Corotational` 的 density 是必传的 f64
         // （不像 addFrame3D 是 Option）：缺省传 0 = 内核不产生自重。
         // 派生层已保证"自重工况 + 缺 density"显式失败。
-        const density = this.#density(element) ?? 0
+        // 壳的自重是**体积力**（ρ·t·g，由内核 `Shell4::self_weight` 装配到
+        // 4 个角点）；`gravityElements` 只控制哪些壳参与，不改变"怎么分"
+        // （ADR-0022 §六：壳的体积力必须按与内核相同的装配算，不能按面积均分）。
+        const density = effectiveDensity(element) ?? 0
         // 本工况没有面荷载时传 undefined：内核压力保持 None，
         // 与"施加了一个 q = 0 的压力"在结果上一致，但语义更明确。
         const surfaceLoad = shellSurfaceLoads.get(element.id)
