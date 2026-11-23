@@ -1,0 +1,460 @@
+/**
+ * 规则框架参数化生成：数量、几何、缺省定义复用、撤销、失败回滚与规模冒烟。
+ *
+ * 数量断言刻意用**独立公式**算，不抄生成器的实现：
+ * 结点 `nx·ny·(层数+1)`、柱 `nx·ny·层数`、梁 `(ny·(nx−1) + nx·(ny−1))·层数`、
+ * 板 `(nx−1)·(ny−1)·层数`、支座 `nx·ny`。公式与生成器同时写错才会一起"通过"，
+ * 因此再叠一层几何断言（柱脚标高、顶层标高、板角点顺序、梁轴向）。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { StructSpecializationRegistry, validateProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { DocumentMember, Point3, ProjectDocument, Support } from '@zhuoju36/bio-struct-analysis'
+
+import type { FrameGenerationOptions } from './generate-frame.ts'
+import { generateFrame } from './generate-frame.ts'
+import { StructModelStore } from './store.ts'
+
+/** 空仓库：生成器要能把规则框架加进一份还没有任何实体的文档。 */
+function emptyStore(): StructModelStore {
+  return new StructModelStore({ name: '生成测试', members: [] })
+}
+
+/**
+ * 测试里要改 options 的字段（构造非法输入、调标高）。
+ *
+ * 生产类型是 `readonly`（生成器不改调用方的对象），所以这里用映射类型去掉
+ * 只读，而不是在每个用例里写一遍 `as any`——`as any` 会让"改错字段名"也通过。
+ */
+type Mutable<T> = {
+  -readonly [K in keyof T]: T[K] extends readonly (infer U)[]
+    ? U[]
+    : T[K] extends object
+      ? Mutable<T[K]>
+      : T[K]
+}
+
+/** 任务书里的验证参数：4×3 轴网、3 层 3.6 m、带楼板与楼面恒载。 */
+function baseOptions(): Mutable<FrameGenerationOptions> {
+  return {
+    axisX: { spans: [6, 6, 6] },
+    axisY: { spans: [5, 5] },
+    stories: { heights: [3.6, 3.6, 3.6] },
+    defaults: {},
+    want: { slabs: true },
+    load: { floorDead: 5000 },
+  }
+}
+
+function membersOfKind(document: ProjectDocument, kind: DocumentMember['kind']): readonly DocumentMember[] {
+  return document.members.filter((member) => member.kind === kind)
+}
+
+/** 取第 index 个控制点；越界时给出可读断言消息（noUncheckedIndexedAccess 下也安全）。 */
+function pointOf(member: DocumentMember, index: number): Point3 {
+  const point = member.points[index]
+  assert.ok(point, `构件 ${member.id}（${member.kind}）缺少第 ${index + 1} 个控制点`)
+  return point
+}
+
+/** 支座锚定的构件与端部（测试专用；畸形支座直接断言失败）。 */
+function supportAnchor(
+  support: Support,
+  document: ProjectDocument,
+): { readonly member: DocumentMember; readonly end: 'i' | 'j' } {
+  assert.equal(support.target.kind, 'member-end')
+  const target = support.target
+  assert.equal(target.kind, 'member-end')
+  const member = document.members.find((candidate) => candidate.id === target.member)
+  assert.ok(member, `支座 ${support.id} 锚定在不存在的构件 ${target.member}`)
+  return { member, end: target.end }
+}
+
+/** 文档里全部构件端点坐标（按 1e-6 去重，与派生容差同口径）。 */
+function uniqueEndpointCount(document: ProjectDocument): number {
+  const keys = new Set<string>()
+  for (const member of document.members) {
+    for (const point of member.points) {
+      keys.add(point.map((value) => Math.round(value / 1e-6)).join(','))
+    }
+    for (const corner of member.corners ?? []) {
+      keys.add(corner.map((value) => Math.round(value / 1e-6)).join(','))
+    }
+  }
+  return keys.size
+}
+
+/* ─────────────────────────── 数量与几何 ─────────────────────────── */
+
+test('生成 4×3 轴网 × 3 层：结点/柱/梁/板/支座数量与公式一致', () => {
+  const store = emptyStore()
+  const report = generateFrame(store, baseOptions())
+  const document = store.snapshot()
+  const nx = 4
+  const ny = 3
+  const stories = 3
+
+  assert.deepEqual(
+    {
+      nodes: report.nodes,
+      stories: report.stories,
+      supports: report.supports,
+      slabs: report.slabs,
+      members: report.members,
+    },
+    {
+      nodes: nx * ny * (stories + 1),
+      stories,
+      supports: nx * ny,
+      slabs: (nx - 1) * (ny - 1) * stories,
+      members: nx * ny * stories + (ny * (nx - 1) + nx * (ny - 1)) * stories + (nx - 1) * (ny - 1) * stories,
+    },
+  )
+  assert.equal(report.nodes, 48)
+  assert.equal(report.members, 105)
+  assert.equal(report.slabs, 18)
+  assert.equal(report.supports, 12)
+
+  assert.equal(membersOfKind(document, 'column').length, 36)
+  assert.equal(membersOfKind(document, 'beam').length, 51)
+  assert.equal(membersOfKind(document, 'slab').length, 18)
+
+  // 梁按轴向拆分：X 向 ny·(nx−1)·层数 = 27，Y 向 nx·(ny−1)·层数 = 24。
+  const beams = membersOfKind(document, 'beam')
+  const alongX = beams.filter((beam) => {
+    const a = pointOf(beam, 0)
+    const b = pointOf(beam, 1)
+    return a[1] === b[1] && a[2] === b[2] && b[0] > a[0]
+  })
+  const alongY = beams.filter((beam) => {
+    const a = pointOf(beam, 0)
+    const b = pointOf(beam, 1)
+    return a[0] === b[0] && a[2] === b[2] && b[1] > a[1]
+  })
+  assert.equal(alongX.length, ny * (nx - 1) * stories)
+  assert.equal(alongY.length, nx * (ny - 1) * stories)
+
+  // 柱是竖直线。
+  for (const column of membersOfKind(document, 'column')) {
+    const bottom = pointOf(column, 0)
+    const top = pointOf(column, 1)
+    assert.equal(bottom[0], top[0], `柱 ${column.id} 不是竖直线（x 不同）`)
+    assert.equal(bottom[1], top[1], `柱 ${column.id} 不是竖直线（y 不同）`)
+    assert.ok(top[2] > bottom[2], `柱 ${column.id} 的顶端标高不高于底端`)
+  }
+
+  // 结点复用：全部梁柱板端点只落在 48 个不同坐标上。
+  assert.equal(uniqueEndpointCount(document), 48)
+})
+
+test('柱脚在 baseElevation、顶层在 baseElevation + Σ层高；支座固定 6 向', () => {
+  const store = emptyStore()
+  const options = baseOptions()
+  options.stories.baseElevation = 2.5
+  const report = generateFrame(store, options)
+  assert.equal(report.members, 105)
+  const document = store.snapshot()
+
+  // 顶层标高按与生成器相同的累加方式算：`base + 3.6 * 3` 与逐层累加的结果
+  // 在浮点下不是逐位相同（13.299999999999999 vs 13.3），测试不能假设可交换。
+  let top = 2.5
+  for (const height of options.stories.heights) top += height
+  for (const member of document.members) {
+    for (const point of member.points) {
+      assert.ok(point[2] >= 2.5 - 1e-12, `构件 ${member.id} 有低于首层标高的控制点`)
+      assert.ok(point[2] <= top + 1e-12, `构件 ${member.id} 有高于顶层的控制点`)
+    }
+  }
+
+  // 首层柱脚：柱 i 端在 baseElevation（梁/板只在楼层顶面，没有 z = baseElevation 的梁）。
+  const columns = membersOfKind(document, 'column')
+  const baseColumns = columns.filter((column) => pointOf(column, 0)[2] === 2.5)
+  assert.equal(baseColumns.length, 12)
+  const topColumns = columns.filter((column) => Math.abs(pointOf(column, 1)[2] - top) < 1e-12)
+  assert.equal(topColumns.length, 12)
+
+  // 支座：每个首层柱脚一个，锚在柱的 i 端，preset=fixed（6 向）。
+  assert.equal(document.supports.length, 12)
+  for (const support of document.supports) {
+    assert.equal(support.preset, 'fixed')
+    const anchor = supportAnchor(support, document)
+    assert.equal(anchor.end, 'i')
+    assert.equal(anchor.member.kind, 'column')
+    assert.equal(pointOf(anchor.member, 0)[2], 2.5)
+  }
+})
+
+test('板角点沿周边 1→2→3→4、points 取对角 0→2，法向朝 +Z', () => {
+  const store = emptyStore()
+  generateFrame(store, baseOptions())
+  const document = store.snapshot()
+  const slabs = membersOfKind(document, 'slab')
+  assert.equal(slabs.length, 18)
+  for (const slab of slabs) {
+    const corners = slab.corners
+    assert.ok(corners, `板 ${slab.id} 缺少 corners`)
+    assert.equal(corners.length, 4)
+    assert.deepEqual(pointOf(slab, 0), corners[0])
+    assert.deepEqual(pointOf(slab, 1), corners[2])
+
+    const [c0, c1, c2, c3] = corners
+    // 相邻角点沿两条互相垂直的轴：c0→c1 与 c0→c3 叉积必须朝 +Z。
+    const cross =
+      (c1[0] - c0[0]) * (c3[1] - c0[1]) - (c1[1] - c0[1]) * (c3[0] - c0[0])
+    assert.ok(cross > 0, `板 ${slab.id} 的角点顺序不是绕 +Z 的周边顺序（叉积 ${cross}）`)
+    // 矩形与轴网对齐：c0→c1 沿 X、c0→c3 沿 Y，c2 是 (c1.x, c3.y)。
+    assert.equal(c1[1], c0[1])
+    assert.equal(c3[0], c0[0])
+    assert.equal(c2[0], c1[0])
+    assert.equal(c2[1], c3[1])
+    assert.equal(c0[2], c1[2])
+    assert.equal(c2[2], c3[2])
+  }
+})
+
+/* ─────────────────────────── 生成后文档自洽 ─────────────────────────── */
+
+test('生成后 check() 无 error、可派生、派生结果与报告数量一致', () => {
+  const store = emptyStore()
+  const report = generateFrame(store, baseOptions())
+  const check = validateProjectDocument(store.snapshot(), {
+    specializations: new StructSpecializationRegistry(),
+  })
+  const errors = check.issues.filter((issue) => issue.severity === 'error')
+  assert.deepEqual(
+    errors.map((issue) => `${issue.code}: ${issue.message}`),
+    [],
+    '生成出来的文档必须是可分析的自洽文档',
+  )
+
+  const derived = store.derive()
+  assert.equal(derived.model.nodes.length, report.nodes)
+  assert.equal(derived.model.elements.length, report.members)
+  assert.deepEqual(
+    derived.warnings.map((warning) => warning.code),
+    [],
+  )
+})
+
+/* ─────────────────────────── 缺省定义与荷载 ─────────────────────────── */
+
+test('缺省材料/截面只建一次，再生成时按名复用；楼面恒载追加到同一样式', () => {
+  const store = emptyStore()
+  generateFrame(store, baseOptions())
+  const first = store.snapshot()
+  assert.deepEqual(
+    first.materials.map((material) => material.name),
+    ['C30'],
+  )
+  assert.deepEqual(
+    first.sections.map((section) => section.name),
+    ['柱 400×400', '梁 300×600', '板 150'],
+  )
+  assert.equal(first.patterns.length, 1)
+  const pattern = first.patterns[0]
+  assert.ok(pattern)
+  assert.equal(pattern.kind, 'dead')
+  assert.equal(pattern.name, '恒载')
+  assert.equal(pattern.loads.length, 18)
+  for (const load of pattern.loads) {
+    assert.equal(load.kind, 'surface')
+    if (load.kind !== 'surface') continue
+    assert.equal(load.direction, 'global-Z')
+    // floorDead 正值向下 → q = −floorDead（SurfaceLoad 沿 direction 正向为正）。
+    assert.equal(load.q, -5000)
+    assert.equal(first.members.find((member) => member.id === load.member)?.kind, 'slab')
+  }
+
+  const second = generateFrame(store, baseOptions())
+  assert.equal(second.members, 105)
+  assert.equal(second.supports, 0, '已有支座占用的结点必须跳过而不是重复创建')
+  assert.ok(
+    second.notes.some((note) => note.includes('首层柱脚已经有支座')),
+    '跳过支座必须如实写进 notes',
+  )
+  const after = store.snapshot()
+  assert.equal(after.materials.length, 1)
+  assert.equal(after.sections.length, 3)
+  assert.equal(after.patterns.length, 1)
+  assert.equal(after.patterns[0]?.loads.length, 36)
+})
+
+test('未勾选楼板时 floorDead 不施加，并写 note 说明', () => {
+  const store = emptyStore()
+  const options = baseOptions()
+  options.want = { slabs: false }
+  const report = generateFrame(store, options)
+  assert.equal(report.slabs, 0)
+  assert.equal(report.members, 87)
+  assert.equal(store.snapshot().patterns.length, 0)
+  assert.ok(report.notes.some((note) => note.includes('未勾选楼板')))
+})
+
+test('自定义定义名必须已存在：复用既有材料/截面，不从名字解析尺寸', () => {
+  const store = emptyStore()
+  const steel = store.addMaterial({ name: 'Q355', kind: 'steel', E: 2.06e11, density: 7850 })
+  const custom = store.addSection({ name: '柱 500×500', shape: 'rect', params: { b: 0.5, h: 0.5 } })
+  const options = baseOptions()
+  options.defaults = { materialName: 'Q355', columnSection: '柱 500×500' }
+  generateFrame(store, options)
+  const document = store.snapshot()
+  assert.equal(document.materials.length, 1)
+  assert.equal(document.sections.length, 3) // 柱 500×500 + 缺省梁 + 缺省板
+  for (const column of membersOfKind(document, 'column')) {
+    assert.equal(column.materialId, steel)
+    assert.equal(column.sectionId, custom)
+  }
+})
+
+/* ─────────────────────────── 幂等叠加、撤销、回滚 ─────────────────────────── */
+
+test('再生成一次：构件叠加两份、id 不冲突；结点是派生产物（坐标合并）', () => {
+  const store = emptyStore()
+  const first = generateFrame(store, baseOptions())
+  const firstIds = new Set(store.snapshot().members.map((member) => member.id))
+
+  const second = generateFrame(store, baseOptions())
+  const after = store.snapshot()
+  assert.equal(after.members.length, 210)
+  assert.equal(new Set(after.members.map((member) => member.id)).size, 210)
+  const secondIds = after.members.map((member) => member.id).filter((id) => !firstIds.has(id))
+  assert.equal(secondIds.length, 105, '第二次生成必须发新 id，不能覆盖第一份')
+
+  // 文档层没有结点表：report.nodes 是"本次生成的结点坐标数"，两次各 48；
+  // 派生的结点仍只有 48 个——同坐标构件共用结点，这正是结点复用的证明。
+  assert.equal(first.nodes, 48)
+  assert.equal(second.nodes, 48)
+  assert.equal(first.nodes + second.nodes, 96)
+  assert.equal(uniqueEndpointCount(after), 48)
+  assert.equal(store.derive().model.nodes.length, 48)
+  assert.equal(store.derive().model.elements.length, 210)
+})
+
+test('undo 一次回到生成前，redo 一次完整重建（事务合成一条命令）', () => {
+  const store = emptyStore()
+  const before = JSON.stringify(store.snapshot())
+  const sizeBefore = store.commands.size
+
+  const report = generateFrame(store, baseOptions())
+  assert.equal(report.members, 105)
+  assert.equal(store.commands.size, sizeBefore + 1, '整个生成必须只占一条撤销步')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(JSON.parse(JSON.stringify(store.snapshot())), JSON.parse(before))
+  assert.equal(store.snapshot().members.length, 0)
+  assert.equal(store.snapshot().supports.length, 0)
+
+  assert.equal(store.redo(), true)
+  const redone = store.snapshot()
+  assert.equal(redone.members.length, 105)
+  assert.equal(redone.supports.length, 12)
+  assert.equal(redone.sections.length, 3)
+  assert.equal(redone.materials.length, 1)
+  assert.equal(redone.patterns[0]?.loads.length, 18)
+})
+
+test('非法输入：抛可操作错误、文档与撤销栈都不变（没有半成品）', () => {
+  const cases: readonly { readonly label: string; readonly mutate: (options: Mutable<FrameGenerationOptions>) => void; readonly pattern: RegExp }[] = [
+    {
+      label: '空轴网',
+      mutate: (options) => {
+        options.axisX.spans = []
+      },
+      pattern: /axisX\.spans 必须是非空数组/,
+    },
+    {
+      label: '跨度为 0',
+      mutate: (options) => {
+        options.axisX.spans = [6, 0, 6]
+      },
+      pattern: /axisX\.spans\[1\] = 0，必须为正/,
+    },
+    {
+      label: '负层高',
+      mutate: (options) => {
+        options.stories.heights = [3.6, -1, 3.6]
+      },
+      pattern: /第 2 层高 = -1，必须为正/,
+    },
+    {
+      label: '自定义截面不存在',
+      mutate: (options) => {
+        options.defaults = { columnSection: '柱 500×500' }
+      },
+      pattern: /截面 "柱 500×500" 不存在/,
+    },
+    {
+      label: '支座没有柱',
+      mutate: (options) => {
+        options.want = { columns: false }
+      },
+      pattern: /want\.supports = true 但 want\.columns = false/,
+    },
+    {
+      label: 'floorDead 为负',
+      mutate: (options) => {
+        options.load = { floorDead: -1 }
+      },
+      pattern: /load\.floorDead = -1/,
+    },
+  ]
+
+  for (const testCase of cases) {
+    const store = emptyStore()
+    const options = baseOptions()
+    testCase.mutate(options)
+    const before = structuredClone(store.snapshot())
+    const sizeBefore = store.commands.size
+    assert.throws(() => generateFrame(store, options), testCase.pattern, testCase.label)
+    assert.deepEqual(store.snapshot(), before, `${testCase.label}：失败后文档必须原封不动`)
+    assert.equal(store.commands.size, sizeBefore, `${testCase.label}：失败不应占用撤销步`)
+  }
+})
+
+test('全部 want 关闭：不写任何实体，也不占用撤销步', () => {
+  const store = emptyStore()
+  const options = baseOptions()
+  options.want = { columns: false, beams: false, slabs: false, supports: false }
+  const report = generateFrame(store, options)
+  assert.equal(report.members, 0)
+  assert.equal(report.supports, 0)
+  assert.equal(report.slabs, 0)
+  assert.equal(store.snapshot().members.length, 0)
+  assert.equal(store.commands.size, 0)
+  assert.ok(report.notes.some((note) => note.includes('没有勾选任何生成内容')))
+})
+
+/* ─────────────────────────── 规模冒烟 ─────────────────────────── */
+
+test('规模冒烟：21×21 轴网 × 50 层（≈8.4 万构件）生成 < 2 s', (t) => {
+  const store = emptyStore()
+  const options: FrameGenerationOptions = {
+    axisX: { spans: Array.from({ length: 20 }, () => 6) },
+    axisY: { spans: Array.from({ length: 20 }, () => 6) },
+    stories: { heights: Array.from({ length: 50 }, () => 3.6) },
+    defaults: {},
+    want: { slabs: true },
+    load: { floorDead: 5000 },
+  }
+
+  const startedAt = performance.now()
+  const report = generateFrame(store, options)
+  const elapsed = performance.now() - startedAt
+
+  // 21·21·51 = 22 491 结点；21·21·50 = 22 050 柱；(21·20·2)·50 = 42 000 梁；
+  // 400·50 = 20 000 板；支座 441。合计 84 050 根构件。
+  assert.equal(report.nodes, 21 * 21 * 51)
+  assert.equal(report.members, 84_050)
+  assert.equal(report.slabs, 20_000)
+  assert.equal(report.supports, 441)
+  assert.equal(store.snapshot().members.length, 84_050)
+
+  t.diagnostic(`10 万级规模生成实测：${elapsed.toFixed(0)} ms（84 050 构件 / 22 491 结点）`)
+  assert.ok(
+    elapsed < 2_000,
+    `生成 ${report.members} 根构件用了 ${elapsed.toFixed(0)} ms，超过 2 s 预算；` +
+      '请先分析瓶颈（多半是逐条校验或 O(n²) 查找），不要把预算放宽。',
+  )
+})
