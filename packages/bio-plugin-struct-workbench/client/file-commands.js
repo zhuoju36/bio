@@ -1256,7 +1256,9 @@ export function createFileCommands({
   async function writeAndReport({ fileName, text, mime, label }) {
     let result
     try {
-      result = await writeFile({ fileName, text, mime })
+      // 把注入的下载函数一并传下去：`writeTextFile` 的回落路径要用**同一个**
+      // 下载实现（宿主/测试替换下载时不希望保存回落偷偷走另一份）。
+      result = await writeFile({ fileName, text, mime, download: downloadFileFn })
     } catch (error) {
       return { ok: false, message: messageOf(error) }
     }
