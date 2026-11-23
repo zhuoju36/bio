@@ -2014,3 +2014,167 @@ test('open：选项不是对象时给出可操作错误，而不是原生 TypeEr
     /打开选项必须是对象/,
   )
 })
+
+/* ─────────────────────────── 荷载条目 CRUD（下标寻址） ─────────────────────────── */
+
+/**
+ * 荷载条目没有全局 id：下标就是身份。
+ *
+ * 这组用例锁三件事：
+ *  1. 一次编辑 = 一步撤销（add / update / remove 各自可撤销）；
+ *  2. 删除后**后面的条目前移**（下标语义），撤销恢复整份数组；
+ *  3. 目标/数值/下标错误在**入口**就报，且消息带得出具体 id / 分量。
+ */
+
+test('荷载条目：追加到指定样式并返回下标，撤销回到原状', () => {
+  const store = createStore()
+  const deadId = store.addPattern(newPattern('恒载样式'))
+  const windId = store.addPattern({ name: '风载样式', kind: 'wind', loads: [] })
+
+  const index = store.addLoad(windId, {
+    kind: 'line',
+    member: 1,
+    direction: 'global-X',
+    q: 5_000,
+  })
+  assert.equal(index, 0, '新荷载追加在末尾，返回它的下标')
+  assert.equal(store.getPattern(windId)?.loads.length, 1)
+  assert.equal(store.getPattern(deadId)?.loads.length, 1, '别的样式不受影响')
+  assert.deepEqual(store.getPattern(windId)?.loads[0], {
+    kind: 'line',
+    member: 1,
+    direction: 'global-X',
+    q: 5_000,
+  })
+
+  assert.equal(store.undo(), true, '施加荷载是一步可撤销编辑')
+  assert.equal(store.getPattern(windId)?.loads.length, 0)
+  assert.equal(store.getPattern(deadId)?.loads.length, 1)
+  assert.equal(store.redo(), true)
+  assert.equal(store.getPattern(windId)?.loads.length, 1)
+})
+
+test('荷载条目：按下标替换只改目标条目，其它条目与顺序不动', () => {
+  const store = createStore()
+  const id = store.addPattern({
+    name: '恒载样式',
+    kind: 'dead',
+    loads: [
+      { kind: 'line', member: 3, direction: 'local-z', q: -30_000 },
+      { kind: 'line', member: 3, direction: 'local-z', q: -10_000 },
+      { kind: 'nodal', member: 3, end: 'i', components: { fz: -60_000 } },
+    ],
+  })
+  const before = store.getPattern(id)!.loads
+
+  store.updateLoad(id, 1, {
+    kind: 'nodal',
+    member: 1,
+    end: 'j',
+    components: { fx: 12_000 },
+  })
+  const after = store.getPattern(id)!.loads
+  assert.equal(after.length, 3)
+  assert.deepEqual(after[0], before[0], '下标 0 不动')
+  assert.deepEqual(after[2], before[2], '下标 2 不动')
+  assert.deepEqual(after[1], {
+    kind: 'nodal',
+    member: 1,
+    end: 'j',
+    components: { fx: 12_000 },
+  })
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.getPattern(id)!.loads, before, '撤销恢复整份数组')
+})
+
+test('荷载条目：删除后后面的条目前移（下标语义），撤销可恢复', () => {
+  const store = createStore()
+  const id = store.addPattern({
+    name: '恒载样式',
+    kind: 'dead',
+    loads: [
+      { kind: 'line', member: 3, direction: 'local-z', q: -30_000 },
+      { kind: 'line', member: 3, direction: 'local-z', q: -10_000 },
+      { kind: 'line', member: 3, direction: 'local-z', q: -5_000 },
+    ],
+  })
+  const before = store.getPattern(id)!.loads
+
+  store.removeLoad(id, 0)
+  const after = store.getPattern(id)!.loads
+  assert.equal(after.length, 2)
+  assert.deepEqual(after[0], before[1], '原来的第 2 条前移到下标 0')
+  assert.deepEqual(after[1], before[2], '原来的第 3 条前移到下标 1')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.getPattern(id)!.loads, before, '撤销恢复原顺序与内容')
+})
+
+test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下标越界都在入口拒绝', () => {
+  const store = createStore()
+  const id = store.addPattern(newPattern())
+
+  assert.throws(
+    () => store.addLoad(999, { kind: 'line', member: 3, direction: 'local-z', q: -1 }),
+    /荷载样式 #999 不存在/,
+  )
+  // 三类荷载各自的构件引用都要校验（线 / 面 / 结点）。
+  assert.throws(
+    () => store.addLoad(id, { kind: 'line', member: 999, direction: 'local-z', q: -1 }),
+    /构件 #999 不存在/,
+  )
+  assert.throws(
+    () => store.addLoad(id, { kind: 'surface', member: 999, direction: 'global-Z', q: -1 }),
+    /构件 #999 不存在/,
+  )
+  assert.throws(
+    () => store.addLoad(id, { kind: 'nodal', member: 999, end: 'i', components: { fz: -1 } }),
+    /构件 #999 不存在/,
+  )
+  // 数值非有限：消息必须指出**哪个分量**，否则用户不知道改哪一格。
+  assert.throws(
+    () => store.addLoad(id, { kind: 'line', member: 3, direction: 'local-z', q: Number.NaN }),
+    /q=NaN/,
+  )
+  assert.throws(
+    () =>
+      store.addLoad(id, {
+        kind: 'nodal',
+        member: 3,
+        end: 'i',
+        components: { fz: Number.POSITIVE_INFINITY },
+      }),
+    /components\.fz=Infinity/,
+  )
+  assert.throws(
+    () => store.addLoad(id, { kind: 'temperature', member: 3, dtUniform: 0 }),
+    /dtUniform 与 dtGradient 都是 0/,
+  )
+  // 未知方向 / 未知荷载种类也不能写进文档。
+  assert.throws(
+    () => store.addLoad(id, { kind: 'line', member: 3, direction: 'up', q: -1 } as never),
+    /方向 direction="up" 不被本程序识别/,
+  )
+  assert.throws(
+    () => store.addLoad(id, { kind: 'mystery', member: 3 } as never),
+    /荷载种类 kind="mystery" 不被本程序识别/,
+  )
+  // 下标越界：消息里要能看到"该样式有几条"。
+  assert.throws(
+    () => store.updateLoad(id, 5, { kind: 'line', member: 3, direction: 'local-z', q: -1 }),
+    /荷载下标 5 越界（该样式有 1 条）/,
+  )
+  assert.throws(
+    () => store.removeLoad(id, 1),
+    /荷载下标 1 越界（该样式有 1 条）/,
+  )
+  assert.throws(
+    () => store.removeLoad(id, -1),
+    /荷载下标 -1 越界/,
+  )
+
+  assert.equal(store.getPattern(id)?.loads.length, 1, '失败的编辑不得留下条目')
+  assert.equal(store.undo(), true, '只有 addPattern 那一步可撤销；失败的编辑没进命令栈')
+  assert.equal(store.getPattern(id), undefined)
+})

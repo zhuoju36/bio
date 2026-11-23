@@ -5,6 +5,7 @@ import {
   CONVENTIONS,
   FORMAT_VERSION,
   LOAD_COMBINATION_KINDS,
+  LOAD_DIRECTIONS,
   MEMBER_ENDS,
   NODE_SNAP_TOLERANCE,
   SUPPORT_PRESET_FIXED,
@@ -183,8 +184,18 @@ function describeValue(value: unknown): string {
   return `<${typeof value}>`
 }
 
-/** 普通对象守卫（排除 `null` 与数组）——用于文档根。 */
-function isRecord(value: unknown): value is Record<string, unknown> {
+/**
+ * 数值载荷的可读形式。
+ *
+ * `JSON.stringify(NaN)` 返回字符串 `"null"`——若用它写错误消息，用户会看到
+ * "q=null 不是有限数值"，根本看不出问题在 NaN 还是真的 null。数值一律用
+ * `String`（`NaN` / `Infinity` 原样可见），其余退回 {@link describeValue}。
+ */
+function formatLoadValue(value: unknown): string {
+  return typeof value === 'number' ? String(value) : describeValue(value)
+}
+
+/** 普通对象守卫（排除 `null` 与数组）——用于文档根。 */function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -254,6 +265,14 @@ const LOAD_KIND_LABELS = {
 function isLoadKind(kind: unknown): kind is Load['kind'] {
   return typeof kind === 'string' && Object.hasOwn(LOAD_KIND_LABELS, kind)
 }
+
+/**
+ * 结点荷载的六个分量键（与自由度的 6 分量同序：三个力、三个力矩）。
+ *
+ * 只用于入口校验与提示文案；派生层自己按字段读取，不共享这张表——
+ * 那属于 IR 契约，改这里不应该悄悄改变求解语义。
+ */
+const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
 
 function loadKindLabel(kind: unknown): string {
   // 未知种类（更新版本的文档 / 手工改坏）退回"带原始值"的提示，不抛异常：
@@ -1674,6 +1693,110 @@ export class StructModelStore {
     )
   }
 
+  /* ─────────────────────────── 荷载条目 CRUD ─────────────────────────── */
+
+  /**
+   * 往指定样式里**追加**一条荷载，返回它在 `pattern.loads` 里的下标。
+   *
+   * 荷载没有全局 `id`：位置就是身份（`updateLoad` / `removeLoad` 按下标操作）。
+   * 因此本方法只往末尾追加、删除会让后面的条目**前移**——调用方不要缓存下标，
+   * 每次编辑都按"当前文档里的位置"重新取。
+   *
+   * 校验放在写文档之前（与 `addCase` 同一口径）：目标构件、分量数值、荷载种类
+   * 都必须在入口就拦下。这些错误若留到派生才爆，用户拿到的是一条指向 IR 的
+   * 消息，既不知道是哪个样式、也不知道该改哪一格。
+   */
+  addLoad(patternId: number, load: Load): number {
+    const pattern = this.#requirePattern(patternId)
+    const loads = this.#loadsOf(pattern)
+    this.#assertLoadEntry(load)
+    const index = loads.length
+    const nextLoads = [...loads, load]
+
+    this.#runCommand(
+      defineCommand(`施加${loadKindLabel(load.kind)}`, () => {
+        this.#doc = {
+          ...this.#doc,
+          patterns: replaceById(this.#doc.patterns, { ...pattern, loads: nextLoads }),
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            patterns: replaceById(this.#doc.patterns, pattern),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return index
+  }
+
+  /**
+   * 按**数组下标**替换样式里的一条荷载——可撤销。
+   *
+   * 只动目标下标，其它条目（含顺序）保持不变；校验与 `addLoad` 完全同一套。
+   */
+  updateLoad(patternId: number, loadIndex: number, load: Load): void {
+    const pattern = this.#requirePattern(patternId)
+    const loads = this.#loadsOf(pattern)
+    const index = this.#requireLoadIndex(patternId, loads, loadIndex)
+    this.#assertLoadEntry(load)
+    const nextLoads = loads.map((candidate, at) => (at === index ? load : candidate))
+
+    this.#runCommand(
+      defineCommand(`改${loadKindLabel(load.kind)}（样式 ${patternId} 第 ${index + 1} 条）`, () => {
+        this.#doc = {
+          ...this.#doc,
+          patterns: replaceById(this.#doc.patterns, { ...pattern, loads: nextLoads }),
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            patterns: replaceById(this.#doc.patterns, pattern),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /**
+   * 按**数组下标**删除样式里的一条荷载——可撤销。
+   *
+   * 删除会让后面的条目前移：这是下标寻址的必然结果，不是 bug。撤销恢复的是
+   * **整份 loads 数组**，所以撤销后下标与原顺序逐条一致。
+   */
+  removeLoad(patternId: number, loadIndex: number): void {
+    const pattern = this.#requirePattern(patternId)
+    const loads = this.#loadsOf(pattern)
+    const index = this.#requireLoadIndex(patternId, loads, loadIndex)
+    const removed = loads[index]
+    if (removed === undefined) {
+      // #requireLoadIndex 已经拦过越界；这里只处理"数组里有洞"这种畸形输入。
+      throw new Error(`荷载下标 ${String(loadIndex)} 处没有荷载条目（该样式有 ${loads.length} 条）。`)
+    }
+    const nextLoads = loads.filter((_candidate, at) => at !== index)
+
+    this.#runCommand(
+      defineCommand(`删${loadKindLabel(removed.kind)}（样式 ${patternId} 第 ${index + 1} 条）`, () => {
+        this.#doc = {
+          ...this.#doc,
+          patterns: replaceById(this.#doc.patterns, { ...pattern, loads: nextLoads }),
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            patterns: replaceById(this.#doc.patterns, pattern),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
   /* ─────────────────────────── 荷载工况 CRUD ─────────────────────────── */
 
   /**
@@ -2429,6 +2552,190 @@ export class StructModelStore {
       }
     }
     return references
+  }
+
+  /**
+   * 取一个荷载样式；不存在时给出可操作错误。
+   *
+   * 荷载条目没有独立集合，必须挂在样式上；样式号拼错时**不能**悄悄新建一个
+   * 或落到第一条——用户以为施加到了"风载"，实际进了别的样式，结果偏大偏小
+   * 都看不出来。
+   */
+  #requirePattern(id: number): LoadPattern {
+    const pattern = this.getPattern(id)
+    if (pattern === undefined) {
+      throw new Error(
+        `荷载样式 #${String(id)} 不存在：请先在右栏「分析」段新建样式，` +
+          '或把荷载施加到已有样式的编号上。',
+      )
+    }
+    return pattern
+  }
+
+  /**
+   * 读样式持有的荷载数组。
+   *
+   * 文档可能来自 `editable` 打开的坏文件（`loads` 缺失 / 不是数组）。这种输入
+   * 在类型上是非法的、在运行时却真实存在：直接展开会抛原生 TypeError，
+   * 用户看不到"哪个样式的哪个字段坏了"。
+   */
+  #loadsOf(pattern: LoadPattern): readonly Load[] {
+    const loads: unknown = pattern.loads
+    if (!Array.isArray(loads)) {
+      throw new Error(
+        `荷载样式 ${pattern.name}（id ${pattern.id}）的 loads 不是数组（实际 ${describeValue(loads)}）；` +
+          '请先在文档层把它改成数组（空数组表示该样式还没有荷载），再编辑荷载。',
+      )
+    }
+    return loads as readonly Load[]
+  }
+
+  /** 下标必须是 `[0, loads.length)` 的整数；越界消息带上该样式的条数。 */
+  #requireLoadIndex(patternId: number, loads: readonly Load[], loadIndex: number): number {
+    if (!Number.isInteger(loadIndex) || loadIndex < 0 || loadIndex >= loads.length) {
+      throw new Error(
+        `荷载下标 ${String(loadIndex)} 越界（该样式有 ${loads.length} 条）：` +
+          `样式 #${String(patternId)} 的荷载下标从 0 开始，最大 ${String(loads.length - 1)}。` +
+          '删除后后面的条目会前移，请重新取一次下标再编辑。',
+      )
+    }
+    return loadIndex
+  }
+
+  /**
+   * 一条荷载条目的入口守卫：目标存在、种类可识别、每个数值分量有限。
+   *
+   * 与校验器同口径，但只拦**让编辑产生一个坏文档**的那几类 error：
+   *  - 目标构件不存在 → 派生会把它静默丢掉，用户看到"施加成功"却毫无作用；
+   *  - 数值是 NaN / Infinity → 整条工况的结果变成 NaN，报错点离输入很远；
+   *  - 六个分量全零（结点荷载） / 温差与梯度全零（温度荷载） → 这条荷载
+   *    "存在但不产生作用"，属于必须当场告诉用户的状态。
+   *
+   * 消息指出**具体分量**（`components.fz` / `q` / `dtGradient`），错误入口才能
+   * 把红框打在对应的输入框上。
+   */
+  #assertLoadEntry(load: unknown): void {
+    if (!isRecord(load)) {
+      throw new Error(
+        `荷载条目必须是对象（实际 ${describeValue(load)}）：` +
+          '请求体应形如 {"kind":"line","member":1,"direction":"local-z","q":-10000}。',
+      )
+    }
+    const kind = load['kind']
+    if (kind === 'nodal') {
+      this.#assertLoadMember(load['member'], '结点荷载')
+      const end = load['end']
+      if (end !== 'i' && end !== 'j') {
+        throw new Error(
+          `结点荷载的端部 end=${describeValue(end)} 必须是 i 或 j：` +
+            '结点荷载锚在构件端点，' +
+            '其它取值无法定位到任何结点。',
+        )
+      }
+      const components = load['components']
+      if (!isRecord(components)) {
+        throw new Error(
+          `结点荷载缺少 components（实际 ${describeValue(components)}）：` +
+            '至少要给一个非零分量（fx / fy / fz / mx / my / mz）。',
+        )
+      }
+      let hasNonZero = false
+      for (const key of NODAL_COMPONENT_KEYS) {
+        const value = components[key]
+        if (value === undefined) continue
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          throw new Error(
+            `结点荷载分量 components.${key}=${formatLoadValue(value)} 不是有限数值；` +
+              'NaN / Infinity 会污染整条工况的结果。请改成有限数值，或删掉该分量。',
+          )
+        }
+        if (value !== 0) hasNonZero = true
+      }
+      if (!hasNonZero) {
+        throw new Error(
+          '结点荷载的六个分量全为零：这条荷载不产生任何作用，' +
+            '却会以"已施加"的身份留在模型里。请给出非零分量，或删除这条荷载。',
+        )
+      }
+      return
+    }
+
+    if (kind === 'line' || kind === 'surface') {
+      const label = kind === 'line' ? '线荷载' : '面荷载'
+      this.#assertLoadMember(load['member'], label)
+      const direction = load['direction']
+      if (!(LOAD_DIRECTIONS as readonly unknown[]).includes(direction)) {
+        throw new Error(
+          `${label}的方向 direction=${describeValue(direction)} 不被本程序识别；` +
+            `可用值：${LOAD_DIRECTIONS.join(' / ')}。`,
+        )
+      }
+      const q = load['q']
+      if (typeof q !== 'number' || !Number.isFinite(q)) {
+        throw new Error(
+          `${label}的集度 q=${formatLoadValue(q)} 不是有限数值；` +
+            'NaN / Infinity 会一路流进求解。请改成有限数值（N/m 或 N/m²，按方向正负号）。',
+        )
+      }
+      return
+    }
+
+    if (kind === 'temperature') {
+      this.#assertLoadMember(load['member'], '温度荷载')
+      const dtUniform = load['dtUniform']
+      if (typeof dtUniform !== 'number' || !Number.isFinite(dtUniform)) {
+        throw new Error(
+          `温度荷载的均匀升温 dtUniform=${formatLoadValue(dtUniform)} 必须是有限数值（K）；` +
+            'NaN / Infinity 会让整条工况结果变成 NaN。',
+        )
+      }
+      const dtGradient = load['dtGradient']
+      if (
+        dtGradient !== undefined &&
+        (typeof dtGradient !== 'number' || !Number.isFinite(dtGradient))
+      ) {
+        throw new Error(
+          `温度荷载的温度梯度 dtGradient=${formatLoadValue(dtGradient)} 必须是有限数值（K）；` +
+            '梯度为 NaN / Infinity 会让自由曲率与热弯矩失去意义。',
+        )
+      }
+      if (dtUniform === 0 && (dtGradient === undefined || dtGradient === 0)) {
+        throw new Error(
+          '温度荷载的 dtUniform 与 dtGradient 都是 0：这条荷载不产生任何约束应变，' +
+            '却会以"施加了温度"的身份进入模型。请给出非零升温或梯度，或删除这条荷载。',
+        )
+      }
+      const alpha = load['alpha']
+      if (alpha !== undefined && (typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha <= 0)) {
+        throw new Error(
+          `温度荷载的线膨胀系数 alpha=${formatLoadValue(alpha)} 必须是正的有限数（1/K）；` +
+            'α ≤ 0 表示温度不产生应变或反向应变，物理上不成立。留空则取构件材料的 alphaT。',
+        )
+      }
+      return
+    }
+
+    throw new Error(
+      `荷载种类 kind=${describeValue(kind)} 不被本程序识别；` +
+        '可用值：nodal（集中力）/ line（线荷载）/ surface（面荷载）/ temperature（温度荷载）。' +
+        '荷载**样式**的种类（dead / wind …）不写在荷载条目上。',
+    )
+  }
+
+  /** 荷载的构件引用：正整数且构件存在。 */
+  #assertLoadMember(memberId: unknown, owner: string): void {
+    if (typeof memberId !== 'number' || !Number.isInteger(memberId) || memberId <= 0) {
+      throw new Error(
+        `${owner}的构件引用 member=${describeValue(memberId)} 不是正整数；` +
+          '请改成已有构件的编号（模型树里能看到构件号）。',
+      )
+    }
+    if (this.get(memberId) === undefined) {
+      throw new Error(
+        `构件 #${String(memberId)} 不存在：${owner}必须施加在已有构件上，` +
+          '请从模型树里选一根构件，或先创建该构件。',
+      )
+    }
   }
 
   /**
