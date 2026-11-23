@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  DEFAULT_SLOT_SIZES,
+  LAYOUT_STORAGE_KEY,
+  SLOT_SIZE_LIMITS,
+  clampSlotSize,
+  createMemoryLayoutStore,
+  createShellLayout,
+  parseLayoutState,
+} from './layout.ts'
+
+test('布局：默认尺寸与设计稿一致（248 / 312 / 148），默认全部展开', () => {
+  const layout = createShellLayout()
+  assert.equal(layout.state.left, 248)
+  assert.equal(layout.state.right, 312)
+  assert.equal(layout.state.bottom, 148)
+  assert.deepEqual(layout.state.collapsed, { left: false, right: false, bottom: false })
+})
+
+test('布局：拖拽范围夹取（左 180–420 / 右 260–460 / 底 90–360）', () => {
+  assert.equal(clampSlotSize('left', 10), SLOT_SIZE_LIMITS.left.min)
+  assert.equal(clampSlotSize('left', 9999), SLOT_SIZE_LIMITS.left.max)
+  assert.equal(clampSlotSize('right', 1), SLOT_SIZE_LIMITS.right.min)
+  assert.equal(clampSlotSize('right', 5000), SLOT_SIZE_LIMITS.right.max)
+  assert.equal(clampSlotSize('bottom', 5), SLOT_SIZE_LIMITS.bottom.min)
+  assert.equal(clampSlotSize('bottom', 1000), SLOT_SIZE_LIMITS.bottom.max)
+  // 非有限值退回默认值，而不是 NaN 宽度把布局撑坏
+  assert.equal(clampSlotSize('left', Number.NaN), DEFAULT_SLOT_SIZES.left)
+  assert.equal(clampSlotSize('right', Number.POSITIVE_INFINITY), DEFAULT_SLOT_SIZES.right)
+})
+
+test('布局：setSize 夹取并取整，setSize(NaN) 忽略原值', () => {
+  const layout = createShellLayout()
+  layout.setSize('left', 300.4)
+  assert.equal(layout.state.left, 300)
+  layout.setSize('left', 100)
+  assert.equal(layout.state.left, SLOT_SIZE_LIMITS.left.min)
+  layout.setSize('left', Number.NaN)
+  assert.equal(layout.state.left, SLOT_SIZE_LIMITS.left.min, '非有限值不该改变状态')
+})
+
+test('布局：宽度/高度持久化到带版本前缀的 key，新建实例能恢复', () => {
+  const store = createMemoryLayoutStore()
+  const keys: string[] = []
+  const tracking = {
+    get: (key: string) => {
+      keys.push(key)
+      return store.get(key)
+    },
+    set: (key: string, value: string) => {
+      keys.push(key)
+      store.set(key, value)
+    },
+  }
+
+  const first = createShellLayout({ store: tracking })
+  first.setSize('left', 320)
+  first.setSize('right', 400)
+  first.setSize('bottom', 240)
+
+  assert.ok(keys.includes(LAYOUT_STORAGE_KEY))
+  assert.match(LAYOUT_STORAGE_KEY, /^bio-ui\./)
+  assert.match(LAYOUT_STORAGE_KEY, /v\d+$/)
+
+  const second = createShellLayout({ store: tracking })
+  assert.equal(second.state.left, 320)
+  assert.equal(second.state.right, 400)
+  assert.equal(second.state.bottom, 240)
+})
+
+test('布局：折叠状态也持久化，toggle 返回新状态', () => {
+  const store = createMemoryLayoutStore()
+  const first = createShellLayout({ store })
+  assert.equal(first.toggle('left'), true)
+  assert.equal(first.toggle('bottom'), true)
+  assert.equal(first.state.collapsed.left, true)
+  assert.equal(first.state.collapsed.bottom, true)
+
+  const second = createShellLayout({ store })
+  assert.equal(second.state.collapsed.left, true)
+  assert.equal(second.state.collapsed.bottom, true)
+  assert.equal(second.state.collapsed.right, false)
+})
+
+test('布局：持久化值损坏时退回默认布局并告警，不抛错', () => {
+  const warnings: string[] = []
+  const broken = parseLayoutState('{不是 JSON', (message) => warnings.push(message))
+  assert.deepEqual(broken, {
+    left: 248,
+    right: 312,
+    bottom: 148,
+    collapsed: { left: false, right: false, bottom: false },
+  })
+  assert.equal(warnings.length, 1)
+
+  const store = createMemoryLayoutStore()
+  store.set(LAYOUT_STORAGE_KEY, 'null')
+  const layout = createShellLayout({ store, warn: (message) => warnings.push(message) })
+  assert.equal(layout.state.left, DEFAULT_SLOT_SIZES.left)
+  assert.ok(warnings.length >= 2)
+})
+
+test('布局：读到的尺寸越界/非数字时按默认值或夹取处理', () => {
+  const warnings: string[] = []
+  const state = parseLayoutState(
+    JSON.stringify({
+      left: -50,
+      right: 'wide',
+      bottom: 999,
+      collapsed: { left: 'yes', right: true, bottom: null },
+    }),
+    (message) => warnings.push(message),
+  )
+
+  assert.equal(state.left, SLOT_SIZE_LIMITS.left.min, '越界值应夹取而不是丢弃')
+  assert.equal(state.right, DEFAULT_SLOT_SIZES.right, '非数字应退回默认')
+  assert.equal(state.bottom, SLOT_SIZE_LIMITS.bottom.max)
+  assert.equal(state.collapsed.left, false)
+  assert.equal(state.collapsed.right, true)
+  assert.equal(state.collapsed.bottom, false)
+  assert.ok(warnings.length >= 3, `应逐项报告畸形字段，实际：${warnings.join(' | ')}`)
+})
+
+test('布局：subscribe 收到变更并可注销；相同值不重复通知', () => {
+  const layout = createShellLayout()
+  const seen: number[] = []
+  const off = layout.subscribe((state) => seen.push(state.left))
+
+  layout.setSize('left', 260)
+  layout.setSize('left', 260)
+  layout.setCollapsed('left', false)
+  off()
+  layout.setSize('left', 300)
+
+  assert.deepEqual(seen, [260])
+})
+
+test('布局：存储 set 抛错时仍更新内存状态（隐私模式不崩）', () => {
+  const warnings: string[] = []
+  const store = {
+    get: () => null,
+    set: () => {
+      throw new Error('QuotaExceededError')
+    },
+  }
+  const layout = createShellLayout({ store, warn: (message) => warnings.push(message) })
+  layout.setSize('right', 380)
+  assert.equal(layout.state.right, 380)
+  assert.ok(warnings.some((message) => message.includes('无法持久化')))
+})

@@ -1,0 +1,263 @@
+/**
+ * 三栏 + 底栏的尺寸状态：默认值、拖拽范围、折叠状态与持久化。
+ *
+ * 之所以单独一层而不是直接写在 `shell.ts` 里：
+ *
+ *  1. 尺寸/折叠是**纯状态机**，可以用内存替身测持久化与边界，不需要浏览器；
+ *  2. 外壳只负责把状态映射到 CSS 变量与 `is-hidden` 类，映射错了是 DOM 问题，
+ *     状态错了是逻辑问题——分开才能定位。
+ *
+ * 持久化的 key 带版本前缀（`bio-ui.layout.v1`）：布局字段将来会变，
+ * 版本前缀让"旧值读不动"时可以直接忽略，而不是解析出一堆 NaN。
+ */
+
+/** 可以拖拽尺寸、可以折叠的槽位。 */
+export type ResizableSlotId = 'left' | 'right' | 'bottom'
+
+/** 持久化 key（带版本前缀）。 */
+export const LAYOUT_STORAGE_KEY = 'bio-ui.layout.v1'
+
+/** 拖拽范围（px）。 */
+export const SLOT_SIZE_LIMITS = {
+  left: { min: 180, max: 420 },
+  right: { min: 260, max: 460 },
+  bottom: { min: 90, max: 360 },
+} as const satisfies Record<ResizableSlotId, { min: number; max: number }>
+
+/** 默认尺寸（px）：与设计稿 248 / 312 / 148 一致。 */
+export const DEFAULT_SLOT_SIZES = {
+  left: 248,
+  right: 312,
+  bottom: 148,
+} as const satisfies Record<ResizableSlotId, number>
+
+/** 布局状态快照（不可变，变更时整体替换）。 */
+export interface SlotLayoutState {
+  readonly left: number
+  readonly right: number
+  readonly bottom: number
+  readonly collapsed: Readonly<Record<ResizableSlotId, boolean>>
+}
+
+/**
+ * 持久化替身。
+ *
+ * 只依赖 `get`/`set` 两个方法：浏览器里是 `localStorage` 的包装，
+ * 测试里是 `Map`。外壳不直接碰 `localStorage`——Node 里没有它，
+ * 而且直接碰会让"持久化失败（隐私模式/配额）"变成启动崩溃。
+ */
+export interface ShellLayoutStore {
+  get(key: string): string | null
+  set(key: string, value: string): void
+}
+
+/** {@link createShellLayout} 的选项。 */
+export interface ShellLayoutOptions {
+  /** 持久化替身；缺省为内存替身（刷新即丢，但不会抛错）。 */
+  readonly store?: ShellLayoutStore
+  /** 持久化 key；默认 {@link LAYOUT_STORAGE_KEY}。 */
+  readonly key?: string
+  /** 告警回调（默认 `console.warn`）。 */
+  readonly warn?: (message: string) => void
+}
+
+/** 布局变更监听。 */
+export type LayoutListener = (state: SlotLayoutState) => void
+
+/** 布局状态机。 */
+export interface ShellLayout {
+  /** 当前状态快照。 */
+  readonly state: SlotLayoutState
+  /** 实际使用的持久化 key。 */
+  readonly storageKey: string
+  /** 设置宽度/高度（会夹到合法区间，非有限值忽略）。 */
+  setSize(slot: ResizableSlotId, size: number): void
+  /** 设置折叠状态。 */
+  setCollapsed(slot: ResizableSlotId, collapsed: boolean): void
+  /** 翻转折叠状态，返回新状态。 */
+  toggle(slot: ResizableSlotId): boolean
+  /** 订阅变更，返回注销函数。 */
+  subscribe(listener: LayoutListener): () => void
+}
+
+/** 新建状态快照。 */
+export function defaultLayoutState(): SlotLayoutState {
+  return {
+    left: DEFAULT_SLOT_SIZES.left,
+    right: DEFAULT_SLOT_SIZES.right,
+    bottom: DEFAULT_SLOT_SIZES.bottom,
+    collapsed: { left: false, right: false, bottom: false },
+  }
+}
+
+/**
+ * 夹到合法区间。
+ *
+ * 非有限值（`NaN` / `Infinity`）返回默认值而不是抛错：
+ * 尺寸来自鼠标坐标与用户配置，畸形输入不该让界面炸掉。
+ */
+export function clampSlotSize(slot: ResizableSlotId, value: number): number {
+  const limits = SLOT_SIZE_LIMITS[slot]
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_SLOT_SIZES[slot]
+  return Math.min(limits.max, Math.max(limits.min, Math.round(value)))
+}
+
+/**
+ * 解析持久化值。
+ *
+ * 契约跟 `validate*` 一样：**畸形输入报问题并继续**——读到坏值就退回默认布局，
+ * 而不是让整个应用起不来（用户会以为"清缓存才能用"）。
+ */
+export function parseLayoutState(
+  raw: string | null,
+  warn: (message: string) => void = (message) => console.warn(message),
+): SlotLayoutState {
+  if (raw === null || raw === '') return defaultLayoutState()
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw) as unknown
+  } catch {
+    warn(`[bio-ui] 布局持久化值不是合法 JSON，已忽略：${raw.slice(0, 120)}`)
+    return defaultLayoutState()
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    warn('[bio-ui] 布局持久化值不是对象，已忽略')
+    return defaultLayoutState()
+  }
+
+  const record = parsed as Record<string, unknown>
+  const collapsedValue = record['collapsed']
+  const collapsedRecord =
+    typeof collapsedValue === 'object' && collapsedValue !== null && !Array.isArray(collapsedValue)
+      ? (collapsedValue as Record<string, unknown>)
+      : {}
+
+  const readSize = (slot: ResizableSlotId): number => {
+    const value = record[slot]
+    if (value === undefined) return DEFAULT_SLOT_SIZES[slot]
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      warn(`[bio-ui] 布局字段 ${slot} 不是有限数字，已用默认值 ${DEFAULT_SLOT_SIZES[slot]}`)
+      return DEFAULT_SLOT_SIZES[slot]
+    }
+    return clampSlotSize(slot, value)
+  }
+
+  const readCollapsed = (slot: ResizableSlotId): boolean => {
+    const value = collapsedRecord[slot]
+    if (value === undefined) return false
+    if (typeof value !== 'boolean') {
+      warn(`[bio-ui] 折叠字段 ${slot} 不是布尔值，已按展开处理`)
+      return false
+    }
+    return value
+  }
+
+  return {
+    left: readSize('left'),
+    right: readSize('right'),
+    bottom: readSize('bottom'),
+    collapsed: {
+      left: readCollapsed('left'),
+      right: readCollapsed('right'),
+      bottom: readCollapsed('bottom'),
+    },
+  }
+}
+
+/** 内存替身：没有 localStorage（或它抛错）时的兜底，保证持久化接口始终可用。 */
+export function createMemoryLayoutStore(): ShellLayoutStore {
+  const values = new Map<string, string>()
+  return {
+    get: (key) => values.get(key) ?? null,
+    set: (key, value) => {
+      values.set(key, value)
+    },
+  }
+}
+
+/**
+ * 创建布局状态机。
+ *
+ * 变更顺序固定为「夹取 → 写回存储 → 通知监听者」：监听者读到的 `state`
+ * 一定已经落盘，不会出现"界面动了但刷新丢掉"的错位。
+ */
+export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout {
+  const store = options.store ?? createMemoryLayoutStore()
+  const key = options.key ?? LAYOUT_STORAGE_KEY
+  const warn = options.warn ?? ((message: string) => console.warn(message))
+  const listeners = new Set<LayoutListener>()
+
+  let current = parseLayoutState(safeGet(store, key, warn), warn)
+
+  const persist = (): void => {
+    try {
+      store.set(key, JSON.stringify(current))
+    } catch (error) {
+      // 隐私模式 / 配额满：界面仍要能用，只是刷新后回到默认布局
+      warn(`[bio-ui] 布局无法持久化（${String(error)}），本次变更只在当前会话有效`)
+    }
+  }
+
+  const commit = (next: SlotLayoutState): void => {
+    current = next
+    persist()
+    for (const listener of [...listeners]) {
+      try {
+        listener(current)
+      } catch (error) {
+        console.error('[bio-ui] 布局监听器失败', error)
+      }
+    }
+  }
+
+  return {
+    get state() {
+      return current
+    },
+
+    storageKey: key,
+
+    setSize(slot, size) {
+      if (typeof size !== 'number' || !Number.isFinite(size)) {
+        warn(`[bio-ui] 忽略非有限的 ${slot} 尺寸：${String(size)}`)
+        return
+      }
+      const nextSize = clampSlotSize(slot, size)
+      if (current[slot] === nextSize) return
+      commit({ ...current, [slot]: nextSize })
+    },
+
+    setCollapsed(slot, collapsed) {
+      if (current.collapsed[slot] === collapsed) return
+      commit({ ...current, collapsed: { ...current.collapsed, [slot]: collapsed } })
+    },
+
+    toggle(slot) {
+      const next = !current.collapsed[slot]
+      this.setCollapsed(slot, next)
+      return next
+    },
+
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+}
+
+/** 读存储；存储本身抛错时按"没有值"处理。 */
+function safeGet(
+  store: ShellLayoutStore,
+  key: string,
+  warn: (message: string) => void,
+): string | null {
+  try {
+    return store.get(key)
+  } catch (error) {
+    warn(`[bio-ui] 布局读取失败（${String(error)}），使用默认布局`)
+    return null
+  }
+}
