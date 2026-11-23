@@ -14,7 +14,8 @@
 import { createShell, loadClientPlugins } from '/vendor/bio-ui/index.js'
 
 import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
-import { createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
+import { STRUCT_EVENT_NAMES, createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
+import { createWorkspaceOpener, selectStatusText } from './struct-workspace-open.js'
 
 const params = new URLSearchParams(location.search)
 
@@ -54,6 +55,66 @@ createPluginSettingsSections()
   })
   .catch((error) => shell.notify(`读取插件设置失败：${error.message}`, 'error'))
 
+/**
+ * 首屏要打开的工作区 id。
+ *
+ * 与结构插件自己的选择规则**必须一致**（`?workspace=` 命中则用之，否则列表
+ * 第一项）：宿主先打开一份、插件随后又打开另一份，等于让工作台在启动时
+ * 连换两次文档，结果也会被清掉。
+ *
+ * 读不到工作区列表时返回 `null`：视口 / 插件仍会自己尝试加载，只是工作台
+ * 面板会显示"未打开文档"的原因——不在这里抛错阻塞整个应用装配。
+ *
+ * @returns {Promise<string | null>}
+ */
+async function resolveInitialWorkspace() {
+  try {
+    const response = await fetch('/api/workspaces')
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const payload = await response.json()
+    const workspaces = Array.isArray(payload?.workspaces) ? payload.workspaces : []
+    if (workspaces.length === 0) return null
+    const requested = params.get('workspace')
+    const target = workspaces.find((item) => item?.id === requested) ?? workspaces[0]
+    return typeof target?.id === 'string' ? target.id : null
+  } catch (error) {
+    shell.notify(`读取工作区列表失败：${error.message}`, 'error')
+    return null
+  }
+}
+
+/**
+ * 结构工作台的**持久横幅**（宿主自有 DOM，不依赖任何插件面板）。
+ *
+ * 打开失败 / 只能编辑这两类状态不能只靠 toast：toast 几秒就消失，而用户需要
+ * 在整段编辑时间里看到"为什么算不了"。文案由 `struct-workspace-open.js` 给。
+ *
+ * @returns {(text: string | null) => void}
+ */
+function createWorkbenchBanner() {
+  let node = null
+  return (text) => {
+    if (text === null || text === undefined || text === '') {
+      if (node !== null) {
+        node.remove()
+        node = null
+      }
+      return
+    }
+    if (node === null) {
+      node = document.createElement('div')
+      node.id = 'bio-workbench-banner'
+      // 与"客户端插件加载失败"横幅错开：那条在顶部，这条在状态栏上方。
+      node.style.cssText =
+        'position:fixed;left:50%;bottom:48px;transform:translateX(-50%);z-index:40;' +
+        'padding:8px 14px;border-radius:4px;background:#2e2415;border:1px solid #e0a23c;' +
+        'color:#ffe6b8;font:12px system-ui,sans-serif;max-width:70vw'
+      document.body.append(node)
+    }
+    node.textContent = text
+  }
+}
+
 /** 读取 profile 并加载客户端插件。 */
 async function assemble() {
   const response = await fetch('/api/profile')
@@ -69,26 +130,89 @@ async function assemble() {
   // 客户端插件按 structWorkbench → structAnalysis → globalThis 找源；这里明确用
   // 第一条（专为浏览器扩展预留的槽位），不挂全局变量，也不复用服务面方法名。
   // 首屏快照读完再装载面板：否则面板会先画一帧"尚未载入"再闪一下。
+  let opener = null
   if (profile.capabilities?.structAnalysis === true) {
     const structWorkbench = createHttpStructWorkbenchSource()
     // facade 的契约是「插件只依赖这些」；structWorkbench 是宿主对它的显式扩展。
     api.structWorkbench = structWorkbench
+
+    // 结构 profile 下**状态栏由工作台状态主导**（见 selectStatusText 的注释）。
+    // 插件仍可以通过 api.setStatus 反馈过程（"正在求解…"），但不能盖掉"只能编辑"。
+    let workbenchStatusText = ''
+    let pluginStatusText = ''
+    const publishStatus = () => {
+      const text = selectStatusText(pluginStatusText, workbenchStatusText)
+      if (text !== '') shell.setStatus(text)
+    }
+    api.setStatus = (text) => {
+      pluginStatusText = typeof text === 'string' ? text : ''
+      publishStatus()
+    }
+
+    // 打开工作区的顺序与时序全部在这个模块里（含失败/只读状态的处理）。
+    opener = createWorkspaceOpener({
+      source: structWorkbench,
+      notify: api.notify,
+      // 不直接写外壳：先记成"工作台状态"，再由 publishStatus 决定谁占状态栏。
+      setStatus: (text) => {
+        workbenchStatusText = typeof text === 'string' ? text : ''
+        publishStatus()
+      },
+      showBanner: createWorkbenchBanner(),
+    })
+    // 状态栏跟着工作台快照走：派生指纹 / 求解耗时 / 提示数 / 只能编辑。
+    // 两条事件都覆盖：document-changed 负责"换了/改了文档"，result-changed 负责
+    // "算完了"——只订阅一条会让状态栏停在上一次求解上。
+    structWorkbench.on(STRUCT_EVENT_NAMES.documentChanged, () => opener.reportStatus())
+    structWorkbench.on(STRUCT_EVENT_NAMES.resultChanged, () => opener.reportStatus())
+
     try {
       await structWorkbench.ready()
     } catch (error) {
       // 数据源仍挂在那里：面板会显示读取失败的原因，而不是假装没有数据。
       shell.notify(`结构工作台首屏快照读取失败：${error.message}`, 'error')
     }
+
+    // 首屏：**先**由宿主把默认工作区交给工作台，**再**装载客户端插件。
+    //
+    // 顺序不能反：插件的 openWorkspace 会立刻求解，而工作台 open() 是"换文档"，
+    // 会清掉上一次结果。宿主后开就会把刚算出的数字洗掉，界面退到"尚未求解"。
+    // 默认工作区的解析与插件一致（?workspace= 优先，其次列表第一项）。
+    const initialWorkspaceId = await resolveInitialWorkspace()
+    if (initialWorkspaceId !== null) await opener.open(initialWorkspaceId)
+
+    // 工作区切换也由宿主先开文档：把所有插件的处理器都包在这个打开动作之后。
+    // （插件的 openWorkspace → /api/solve 因此永远落在 open 之后。）
+    const registerWorkspaceHandler = api.onWorkspaceChange
+    api.onWorkspaceChange = (handler) =>
+      registerWorkspaceHandler((workspace) => {
+        opener.open(workspace.id).then(
+          () => {
+            try {
+              handler(workspace)
+            } catch (error) {
+              console.error('[bio] 工作区切换处理器失败', error)
+            }
+          },
+          () => handler(workspace),
+        )
+      })
   }
 
   const result = await loadClientPlugins(api, profile.clientModules ?? [])
 
-  const on = Object.entries(profile.capabilities)
-    .filter(([, enabled]) => enabled)
-    .map(([key]) => key)
-  shell.setStatus(
-    `profile ${profile.profile.id} · 客户端插件 ${result.loaded.length} · 能力 ${on.join(' + ') || '无'}`,
-  )
+  if (opener !== null) {
+    // 工作台状态比"能力清单"更该占着状态栏：它每秒都可能变（求解/提示/只能编辑），
+    // 而能力在启动后就是常量。
+    opener.reportStatus()
+  } else {
+    const on = Object.entries(profile.capabilities)
+      .filter(([, enabled]) => enabled)
+      .map(([key]) => key)
+    shell.setStatus(
+      `profile ${profile.profile.id} · 客户端插件 ${result.loaded.length} · 能力 ${on.join(' + ') || '无'}`,
+    )
+  }
 
   // 加载失败要如实报告：一个插件炸了不该让整个应用白屏，
   // 但也不能悄悄少一块界面。

@@ -132,6 +132,16 @@ export interface StructSnapshot {
    * 这是派生契约的一部分，面板据此显示 `—`。
    */
   readonly memberToElements?: Readonly<Record<string, readonly number[]>>
+  /**
+   * 当前派生规则指纹（`DerivationResult.fingerprint`，形如 `default/v27`）。
+   *
+   * 为什么状态栏要它：用户需要知道"眼前这份模型是按哪套派生规则算的"——
+   * 规则变了但 IR 未变时，结果的中立性只能靠指纹说明。没有结果时它也存在，
+   * 所以状态栏不必等到"求解过"才能显示"派生 v27"。
+   *
+   * `undefined` = 读不到（尚未打开文档 / 文档禁止分析 / 派生失败）。
+   */
+  readonly derivationFingerprint?: string
   /** 结果是否过期。过期时 `run` 一定为 `undefined`。 */
   readonly stale: boolean
   /** 已登记的验算规格（元数据）；`undefined` = 读不到。 */
@@ -251,9 +261,11 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
    * 一份"看起来有映射但已经过期"的表比"没有"更危险。
    */
   let memberToElements: Readonly<Record<string, readonly number[]>> | undefined
+  let derivationFingerprint: string | undefined
   if (document !== null && !analysisBlocked) {
     try {
       const derived = StructModelStore.from(document).derive()
+      derivationFingerprint = derived.fingerprint
       memberToElements = Object.fromEntries(
         [...derived.memberToElements].map(([memberId, elementIds]) => [
           String(memberId),
@@ -263,6 +275,7 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
     } catch {
       // 文档能打开但当前不可派生（例如刚被编辑成缺厚度）：如实给 undefined。
       memberToElements = undefined
+      derivationFingerprint = undefined
     }
   }
 
@@ -325,6 +338,7 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
     documentIssues,
     analysisBlocked,
     ...(memberToElements === undefined ? {} : { memberToElements }),
+    ...(derivationFingerprint === undefined ? {} : { derivationFingerprint }),
     run,
     resultError,
     stale,

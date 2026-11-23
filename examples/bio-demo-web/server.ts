@@ -28,9 +28,10 @@ import { createProfileRuntime, installLoader, resolvePluginClient } from '@zhuoj
 import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
-import { buildWorkspace, listWorkspaces } from './src/model.ts'
+import { listWorkspaces } from './src/model.ts'
 import { PROFILES, findProfile } from './src/profiles.ts'
 import { solveRequest } from './src/solve.ts'
+import { buildStateResponse } from './src/state.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
@@ -746,46 +747,9 @@ const server = createServer(async (request, response) => {
 
     if (url.pathname === '/api/state') {
       const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
-      const { analysis, derived, info, document, migratedFrom } = buildWorkspace(workspaceId)
-      const members = analysis.elements.map((element) => {
-        // 变截面构件按段派生：一根构件对应多个单元，这里反查"这个单元属于哪根构件"。
-        const memberId =
-          [...derived.memberToElements.entries()].find(([, elementIds]) =>
-            elementIds.includes(element.id),
-          )?.[0] ?? element.id
-        const nodes = element.nodes.map((id) => analysis.nodes.find((n) => n.id === id)!)
-        const props = element.props ?? {}
-        return {
-          id: memberId,
-          elementId: element.id,
-          type: element.type,
-          section: props['section'] ?? '',
-          material: props['material'] ?? '',
-          from: nodes[0]!.coords,
-          to: nodes[1]!.coords,
-          nodeIds: element.nodes,
-          b: props['b'] ?? 0,
-          h: props['h'] ?? 0,
-          bDir: props['bDir'] ?? [1, 0, 0],
-        }
-      })
-      json(response, 200, {
-        workspace: info,
-        // 文档版本随几何一起下发：客户端拿到 `geometry.document.migratedFrom`
-        // 就能提示"这份文档已升级"，不需要再发一次请求。
-        document: {
-          formatVersion: document.formatVersion,
-          name: document.name,
-          guid: document.guid,
-          ...(migratedFrom === undefined ? {} : { migratedFrom }),
-        },
-        dofs: analysis.dofs,
-        nodes: analysis.nodes,
-        members,
-        restraints: analysis.restraints,
-        loadCases: (analysis.loadCases ?? []).map((c) => c.name),
-        combinations: (analysis.combinations ?? []).map((c) => c.name),
-      })
+      // 响应构造放在 `src/state.ts`：完整文档（`projectDocument`）与显示摘要
+      // 各是什么口径、为什么两个都要，注释在那边。这里只负责 HTTP 帧。
+      json(response, 200, buildStateResponse(workspaceId))
       return
     }
 
