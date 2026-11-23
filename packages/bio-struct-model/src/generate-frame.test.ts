@@ -284,16 +284,182 @@ test('缺省材料/截面只建一次，再生成时按名复用；楼面恒载�
   assert.equal(after.patterns[0]?.loads.length, 36)
 })
 
-test('未勾选楼板时 floorDead 不施加，并写 note 说明', () => {
+test('未勾选楼板时 floorDead 不施加，不建工况，并写 note 说明原因', () => {
   const store = emptyStore()
   const options = baseOptions()
   options.want = { slabs: false }
   const report = generateFrame(store, options)
   assert.equal(report.slabs, 0)
   assert.equal(report.members, 87)
-  assert.equal(store.snapshot().patterns.length, 0)
+  const document = store.snapshot()
+  assert.equal(document.patterns.length, 0)
+  // 没有样式就没有工况 / 组合：求解器没有可解的东西，必须让用户知道原因。
+  assert.equal(document.loadCases.length, 0)
+  assert.equal(document.loadCombinations.length, 0)
+  assert.deepEqual(report.created.cases, [])
+  assert.deepEqual(report.created.combinations, [])
   assert.ok(report.notes.some((note) => note.includes('未勾选楼板')))
+  assert.ok(
+    report.notes.some(
+      (note) => note === '未生成荷载，因此不建工况；求解会得到空结果。',
+    ),
+    '不建工况时必须说明"求解会得到空结果"，否则用户只能对着空结果猜',
+  )
 })
+
+/* ─────────────────────────── 荷载 → 工况 → 组合 ─────────────────────────── */
+
+test('生成楼板 + 恒载：同时建静力工况（1.0 × 样式）与基本组合（1.0 × 工况）', () => {
+  const store = emptyStore()
+  const report = generateFrame(store, baseOptions())
+  const document = store.snapshot()
+
+  const pattern = document.patterns[0]
+  assert.ok(pattern, '应先生成荷载样式')
+  assert.equal(document.loadCases.length, 1)
+  const loadCase = document.loadCases[0]
+  assert.ok(loadCase, '有荷载样式却没有工况：求解器会没有可解的工况')
+  assert.equal(loadCase.name, '恒载')
+  assert.deepEqual(loadCase.patterns, [{ patternId: pattern.id, factor: 1 }])
+  assert.equal(loadCase.timeSeries, undefined)
+
+  assert.equal(document.loadCombinations.length, 1)
+  const combination = document.loadCombinations[0]
+  assert.ok(combination)
+  assert.equal(combination.name, '基本组合')
+  assert.equal(combination.kind, 'fundamental')
+  assert.deepEqual(combination.factors, [{ caseId: loadCase.id, factor: 1 }])
+
+  assert.deepEqual(report.created, {
+    materials: ['C30'],
+    sections: ['柱 400×400', '梁 300×600', '板 150'],
+    patterns: ['恒载'],
+    cases: ['恒载'],
+    combinations: ['基本组合'],
+  })
+
+  // 派生必须能吃下这条工况（结果按工况名索引，重名会在派生阶段失败）。
+  const derived = store.derive()
+  assert.deepEqual(
+    derived.model.loadCases?.map((item) => item.name),
+    ['恒载'],
+  )
+  assert.deepEqual(
+    derived.model.combinations?.map((item) => item.name),
+    ['基本组合'],
+  )
+})
+
+test('连续生成两次：工况与组合按名复用，各仍只有 1 个；第二次 created 为空', () => {
+  const store = emptyStore()
+  const first = generateFrame(store, baseOptions())
+  const second = generateFrame(store, baseOptions())
+  const document = store.snapshot()
+
+  assert.deepEqual(first.created.cases, ['恒载'])
+  assert.deepEqual(first.created.combinations, ['基本组合'])
+  // 构件仍会叠加（生成器"追加模型"的既有语义），但定义不能重复创建。
+  assert.equal(second.members, 105)
+  assert.equal(document.members.length, 210)
+  assert.equal(document.patterns.length, 1)
+  assert.equal(document.loadCases.length, 1)
+  assert.equal(document.loadCombinations.length, 1)
+  assert.deepEqual(second.created, {
+    materials: [],
+    sections: [],
+    patterns: [],
+    cases: [],
+    combinations: [],
+  })
+  // 复用而不是复制：第二次追加的面荷载仍挂在同一个样式上。
+  assert.equal(document.patterns[0]?.loads.length, 36)
+})
+
+test('自定义工况名 / 组合名：按给定名字建，连续生成仍复用', () => {
+  const store = emptyStore()
+  const options = baseOptions()
+  options.load = { floorDead: 5000, caseName: '恒载工况', combinationName: '组合 A' }
+
+  const first = generateFrame(store, options)
+  const document = store.snapshot()
+  assert.deepEqual(
+    document.loadCases.map((loadCase) => loadCase.name),
+    ['恒载工况'],
+  )
+  assert.deepEqual(
+    document.loadCombinations.map((combination) => combination.name),
+    ['组合 A'],
+  )
+  assert.deepEqual(first.created.cases, ['恒载工况'])
+  assert.deepEqual(first.created.combinations, ['组合 A'])
+
+  const second = generateFrame(store, options)
+  assert.deepEqual(second.created.cases, [])
+  assert.deepEqual(second.created.combinations, [])
+  assert.equal(store.snapshot().loadCases.length, 1)
+  assert.equal(store.snapshot().loadCombinations.length, 1)
+})
+
+test('已有同名工况但没引用本次样式：追加 1.0 引用并写 note，不覆盖原有引用', () => {
+  const store = emptyStore()
+  // 用户先手建了一个同名工况，引用的是另一组样式（空荷载的样式足够表达"引用关系"）。
+  const other = store.addPattern({ name: '别的恒载', kind: 'dead', loads: [] })
+  const caseId = store.addCase({ name: '恒载', patterns: [{ patternId: other, factor: 1 }] })
+  assert.ok(caseId > 0)
+
+  const report = generateFrame(store, baseOptions())
+  const document = store.snapshot()
+  assert.equal(document.loadCases.length, 1, '同名工况必须复用，不能建第二条')
+  const loadCase = document.loadCases[0]
+  assert.ok(loadCase)
+  assert.equal(loadCase.id, caseId)
+  assert.equal(loadCase.patterns.length, 2)
+  assert.deepEqual(loadCase.patterns[0], { patternId: other, factor: 1 })
+  const pattern = document.patterns.find((candidate) => candidate.name === '恒载')
+  assert.ok(pattern)
+  assert.deepEqual(loadCase.patterns[1], { patternId: pattern.id, factor: 1 })
+  assert.deepEqual(report.created.cases, [], '复用的工况不算新建')
+  assert.ok(
+    report.notes.some((note) => note.includes('没有引用荷载样式')),
+    '改了已有工况必须写 note 说明',
+  )
+})
+
+test('已有同名组合但不含本次工况：复用组合、不修改它，并写 note 提示确认', () => {
+  const store = emptyStore()
+  // 模拟"用户已有自己的基本组合"：一条恒载样式 + 工况，另一条活载工况进了组合。
+  const patternId = store.addPattern({ name: '恒载', kind: 'dead', loads: [] })
+  const caseId = store.addCase({ name: '恒载', patterns: [{ patternId, factor: 1 }] })
+  const otherPattern = store.addPattern({ name: '活载', kind: 'live', loads: [] })
+  const otherCase = store.addCase({ name: '活载', patterns: [{ patternId: otherPattern, factor: 1 }] })
+  store.addCombination({
+    name: '基本组合',
+    kind: 'fundamental',
+    factors: [{ caseId: otherCase, factor: 1 }],
+  })
+
+  const report = generateFrame(store, baseOptions())
+  const document = store.snapshot()
+  assert.equal(document.loadCombinations.length, 1, '同名组合必须复用')
+  const combination = document.loadCombinations[0]
+  assert.ok(combination)
+  assert.deepEqual(
+    combination.factors,
+    [{ caseId: otherCase, factor: 1 }],
+    '组合是规范权重：生成器不能擅自把本次工况加进去',
+  )
+  assert.deepEqual(report.created.combinations, [])
+  assert.ok(
+    report.notes.some((note) => note.includes('没有包含本次工况')),
+    '复用的组合不覆盖本次工况时必须写 note',
+  )
+  // 工况自己被复用，并且已经引用了本次样式（seed 里已有该引用，不重复追加）。
+  const loadCase = document.loadCases.find((candidate) => candidate.name === '恒载')
+  assert.ok(loadCase)
+  assert.equal(loadCase.id, caseId)
+  assert.equal(loadCase.patterns.length, 1)
+})
+
 
 test('自定义定义名必须已存在：复用既有材料/截面，不从名字解析尺寸', () => {
   const store = emptyStore()
@@ -348,6 +514,7 @@ test('undo 一次回到生成前，redo 一次完整重建（事务合成一条�
   assert.deepEqual(JSON.parse(JSON.stringify(store.snapshot())), JSON.parse(before))
   assert.equal(store.snapshot().members.length, 0)
   assert.equal(store.snapshot().supports.length, 0)
+  assert.equal(store.snapshot().loadCases.length, 0, '工况必须随事务一起回滚')
 
   assert.equal(store.redo(), true)
   const redone = store.snapshot()
@@ -356,6 +523,8 @@ test('undo 一次回到生成前，redo 一次完整重建（事务合成一条�
   assert.equal(redone.sections.length, 3)
   assert.equal(redone.materials.length, 1)
   assert.equal(redone.patterns[0]?.loads.length, 18)
+  assert.equal(redone.loadCases.length, 1)
+  assert.equal(redone.loadCombinations.length, 1)
 })
 
 test('非法输入：抛可操作错误、文档与撤销栈都不变（没有半成品）', () => {
@@ -467,7 +636,22 @@ test('previewFrameGeneration：数量与轴网坐标，空文档列出全部将�
   // 标高是逐层累加的结果（不是 base + Σ 层高的乘法：两者在浮点下可能差最后一位，
   // 生成器用累加，预演必须给同一组数，对话框画的标高才对得上生成的柱顶）。
   assert.deepEqual(preview.elevations, [0, 3.6, 7.2, 10.8])
-  assert.deepEqual(preview.creates, ['C30', '柱 400×400', '梁 300×600', '板 150', '恒载'])
+  assert.deepEqual(preview.creates, [
+    'C30',
+    '柱 400×400',
+    '梁 300×600',
+    '板 150',
+    '恒载',
+    '工况 恒载',
+    '组合 基本组合',
+  ])
+  assert.deepEqual(preview.created, {
+    materials: ['C30'],
+    sections: ['柱 400×400', '梁 300×600', '板 150'],
+    patterns: ['恒载'],
+    cases: ['恒载'],
+    combinations: ['基本组合'],
+  })
   assert.deepEqual(document, before, '预演必须是纯函数：文档不能被改')
 
   // 预演与生成共用同一套计数：生成出来的报告必须与预演逐项相等。
@@ -496,7 +680,7 @@ test('previewFrameGeneration：已有 C30 / 已有支座时只报告真正会新
   const preview = previewFrameGeneration(store.snapshot(), baseOptions())
   assert.deepEqual(
     preview.creates,
-    ['柱 400×400', '梁 300×600', '板 150', '恒载'],
+    ['柱 400×400', '梁 300×600', '板 150', '恒载', '工况 恒载', '组合 基本组合'],
     '已有 C30 就不该再提示新建材料',
   )
 
