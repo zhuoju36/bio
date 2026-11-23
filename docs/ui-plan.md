@@ -95,7 +95,51 @@
 | 跨专业协调 checker（P4） | 有第二个专业模型时 |
 | 多用户协同 | 未评估 |
 
-## 六、已知的界面债
+## 六、UI 完成后的下一步（已列入计划）
+
+UI 这一轮收尾后，**立刻做两件不拆库就能拿到边界收益的事**。它们是把
+ADR-0009（UI 机制/共享/专业三层）从"依赖图上的事实"变成"CI 能拦的规则"。
+
+### ① 目录分组
+
+```
+packages/
+├── platform/            bio-core · bio-host · bio-sdk · bio-ui · bio-settings · bio-draft
+├── discipline-cad/      bio-plugin-cad            （基础专业，留在平台侧）
+├── discipline-struct/   bio-struct-analysis · bio-struct-model · bio-struct-from-draft
+│                        bio-plugin-struct · -workbench · -solver-femrs · -tools · -multistory
+│                        bio-plugin-norm-cn · bio-plugin-library-cn
+└── bio-plugin-ai/       平台级消费者
+```
+
+`pnpm-workspace.yaml` 加两条 glob；`tsconfig` 路径与 `pnpm --filter` 名字不变（包名不动）。
+
+**验收**：`pnpm install && pnpm test && pnpm run typecheck` 全绿；`git log --follow` 能追到历史（用 `git mv`）。
+
+### ② 边界测试（可执行的 ADR-0009）
+
+新增 `packages/platform/bio-core/src/layering.test.ts`（或独立的 `bio-boundary` 测试）：
+
+| 断言 | 内容 |
+|---|---|
+| **平台不得依赖专业** | `platform/*` 的 `dependencies` 中不得出现 `bio-struct-*` / `bio-plugin-struct*` / `bio-plugin-norm-*` / `bio-plugin-library-*` |
+| **专业可依赖平台** | 只允许 `bio-core` / `bio-host` / `bio-sdk` / `bio-ui` / `bio-settings` |
+| **UI 外壳不知专业** | `bio-ui/src/**` 不得出现 `struct` / `member` / `slab` / `load` 等专业词（白名单注释除外） |
+| **求解器适配单向** | `bio-struct-solver-femrs` 不得被 `bio-struct-model` 依赖 |
+
+失败信息要直接给出"哪个包依赖了谁、违反了哪条 ADR"。
+
+### ③ 从"分组"到"拆库"的触发条件
+
+分组**不是**拆库。真正拆成独立仓库要等：
+
+1. 平台接口**连续一个月没改**（现在是每天改）；
+2. 或有第二个非结构专业真正接入平台；
+3. 或构建/测试时间超过 10 分钟。
+
+在此之前，`discipline-struct/` 只是一个目录——但边界已经被测试守住。
+
+## 七、已知的界面债
 
 | 项 | 影响 |
 |---|---|
