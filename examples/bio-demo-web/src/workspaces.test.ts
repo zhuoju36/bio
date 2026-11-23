@@ -4,7 +4,7 @@
  * 它们存在的意义是把 3D 视口缺的三类数据补齐并钉住：
  *
  *  - `plate`：板 / 墙（`shell4`）+ 面荷载（`SurfaceLoad`）——一次性分析；
- *  - `two-story-staged`：`documentStages` + `deriveStages` + 线性 `runStaged`。
+ *  - `two-story-staged`：`staged-construction` 工况 + `deriveStages` + 线性 `runStaged`。
  *
  * 真机部分需要 femrs 的 WASM 产物（构建物、不入库）：找不到时由用例显式跳过，
  * 而不是把"没跑"伪装成"通过"。
@@ -123,10 +123,15 @@ test('plate：真机求解，反力 ΣRz = −q·A（相对 1e-9），且端力�
 
 test('two-story-staged：deriveStages 得到 3 个阶段，累计活动集单调增长', () => {
   const workspace = buildWorkspace('two-story-staged')
-  const stages = workspace.document.documentStages
-  assert.equal(stages?.length, 3, '文档必须有 3 个施工阶段')
+  // v4：施工阶段是 `staged-construction` 工况的 spec.stages（没有模型级字段）。
+  const stagedCase = workspace.document.loadCases.find(
+    (candidate) => candidate.type === 'staged-construction',
+  )
+  assert.ok(stagedCase, '文档必须有 staged-construction 工况')
+  const stages = stagedCase.spec.stages
+  assert.equal(stages.length, 3, '文档必须有 3 个施工阶段')
   assert.deepEqual(
-    stages?.map((stage) => stage.name),
+    stages.map((stage) => stage.name),
     ['一层施工', '二层施工', '楼面梁格与板自重'],
     '数组顺序就是施工顺序',
   )
@@ -152,6 +157,18 @@ test('two-story-staged：deriveStages 得到 3 个阶段，累计活动集单调
     assert.equal(stage.model.nodes.length, new Set(stage.model.nodes.map((node) => node.id)).size)
   }
   assert.deepEqual(growth, [8, 20, 24], '累计活动单元：8 → 20 → 24（只增不减）')
+
+  // 阶段 1 只有一层构件 1–8；二层（9–20）与楼面梁格（21–24）尚未激活。
+  const stageOneElementIds = new Set(
+    (staged.stages[0]?.model.elements ?? []).map((element) => element.id),
+  )
+  for (let member = 9; member <= 24; member += 1) {
+    assert.equal(
+      stageOneElementIds.has(member),
+      false,
+      `阶段 1 不得包含构件 ${member}（它属于阶段 2 / 3）`,
+    )
+  }
   for (let index = 1; index < growth.length; index += 1) {
     assert.ok(
       (growth[index] ?? 0) > (growth[index - 1] ?? 0),

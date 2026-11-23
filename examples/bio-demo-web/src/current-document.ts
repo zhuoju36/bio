@@ -335,7 +335,10 @@ export interface ResolvedDocument {
   readonly info: WorkspaceInfo
   /** 显示用 IR（从 `document` 派生；与 `buildWorkspace` 同一条路径）。 */
   readonly derived: DerivationResult
-  /** 出现即"这份文档由 v1 自动升级而来"（只有夹具路径知道）。 */
+  /**
+   * 来源版本（**v4 起恒为 undefined**）：v3 → v4 不做迁移（ADR-0024）。
+   * 保留为响应形状的兼容位，P3 重做入口时删除。
+   */
   readonly migratedFrom?: 1
 }
 
@@ -389,6 +392,5 @@ export function resolveCurrentDocument(
     origin: 'fixture',
     info,
     derived: fixture.derived,
-    ...(fixture.migratedFrom === undefined ? {} : { migratedFrom: fixture.migratedFrom }),
   }
 }

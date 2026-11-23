@@ -20,7 +20,6 @@ import {
 import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
 
-import { LEGACY_CANTILEVER_V1 } from './document.ts'
 import {
   documentJsonResponse,
   documentOpenResponse,
@@ -125,7 +124,7 @@ test('document.json：有文档 → 200 + attachment + 完整 JSON', () => {
   assert.equal(response.body, JSON.stringify(document, null, 2))
   const payload = bodyOf(response)
   assert.equal(payload['name'], '门式刚架')
-  assert.equal(payload['formatVersion'], 3)
+  assert.equal(payload['formatVersion'], 4)
 })
 
 test('document.json：文件名非法字符被替换，空名回落 model', () => {
@@ -193,7 +192,7 @@ test('document/open：缺少 document / 非法 JSON / 非法文档文本 → 400
 
 test('document/open：版本门拒绝 → 400，错误码与 issues 都保留', () => {
   // 断言说明：故意构造运行时非法的版本号，只用于验证版本门，不进入计算路径。
-  const unsupported = { ...portalFrame(), formatVersion: 4 } as unknown as ProjectDocument
+  const unsupported = { ...portalFrame(), formatVersion: 3 } as unknown as ProjectDocument
   const response = documentOpenResponse(createWorkbench(), JSON.stringify({ document: unsupported }))
   assert.equal(response.status, 400)
   assert.equal(errorOf(response).code, 'format-version-unsupported')
@@ -204,18 +203,6 @@ test('document/open：版本门拒绝 → 400，错误码与 issues 都保留', 
       (issue) => issue.code === 'format-version-unsupported',
     ),
   )
-})
-
-test('document/open：v1 旧文档 → 200 + migratedFrom=1（不静默升级）', () => {
-  const response = documentOpenResponse(
-    createWorkbench(),
-    JSON.stringify({ document: LEGACY_CANTILEVER_V1 }),
-  )
-  assert.equal(response.status, 200)
-  const payload = bodyOf(response)
-  assert.equal(payload['ok'], true)
-  assert.equal(payload['migratedFrom'], 1)
-  assert.equal(payload['analysisBlocked'], false)
 })
 
 /* ─────────────────────────── document/validate ─────────────────────────── */
@@ -239,12 +226,6 @@ test('document/validate：坏文档 → 200 + ok:false + issues（不是 400）'
   const payload = bodyOf(response)
   assert.equal(payload['ok'], false)
   assert.ok((payload['issues'] as unknown[]).length > 0)
-})
-
-test('document/validate：v1 自动升级后校验，并带 migratedFrom', () => {
-  const result = validateDocumentRequest(LEGACY_CANTILEVER_V1)
-  assert.equal(result.ok, true)
-  assert.equal(result.migratedFrom, 1)
 })
 
 test('document/validate：版本不受支持 → ok:false + format-version-unsupported', () => {

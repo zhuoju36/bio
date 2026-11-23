@@ -33,6 +33,19 @@ import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
  * 而不是由本文件记一个"上次算过"的布尔值（ADR-0017 §一）。
  */
 
+/**
+ * 文档声明的屈曲参考工况（v4：`buckling` 工况的 `spec.referenceCase`）。
+ *
+ * 只接受非空字符串；坏文档按"没有声明"处理（参考工况只是结果面板的一行说明，
+ * 缺了它会显示"未登记"，比丢掉整份结果好）。
+ */
+function bucklingReferenceCaseOf(document: ProjectDocument): string | undefined {
+  const loadCase = document.loadCases.find((candidate) => candidate.type === 'buckling')
+  return loadCase !== undefined && loadCase.type === 'buckling'
+    ? loadCase.spec.referenceCase
+    : undefined
+}
+
 /** 一次求解请求。 */
 export interface SolveRequest {
   /** 工作区 id；省略时用演示默认（`portal-frame`）。 */
@@ -226,7 +239,6 @@ function resolveInput(
       // 调用方显式提交的文档就是"工作台要用的那份文档"：来源按工作台记。
       origin: 'workbench',
       fromWorkspace: false,
-      ...(loaded.migratedFrom === undefined ? {} : { migratedFrom: loaded.migratedFrom }),
     }
   }
 
@@ -283,14 +295,10 @@ export async function solveRequest(
 
   // 模态 / 屈曲是整体特征值分析，`cases` 为空是正常状态；结果放在这两个键里。
   // 缺省时条件展开让键整个消失（旧产物兼容），绝不补空对象。
-  // 屈曲的参考工况：本次求解登记的 `caseName` 优先；否则取文档声明的
-  // `analysisConfig.buckling.referenceCase`（派生层就是按它过滤 IR 的）。
+  // 屈曲的参考工况：本次求解登记的 `caseName` 优先；否则取文档里
+  // `buckling` 工况的 `spec.referenceCase`（派生层就是按它过滤 IR 的）。
   // 内核结果本身不携带工况名，不能凭"模型里只有一个工况"去猜。
-  const declaredBuckling = input.document.analysisConfig?.buckling
-  const declaredReferenceCase =
-    typeof declaredBuckling?.referenceCase === 'string' && declaredBuckling.referenceCase !== ''
-      ? declaredBuckling.referenceCase
-      : undefined
+  const declaredReferenceCase = bucklingReferenceCaseOf(input.document)
   const modal = modalResultOf(run.result.modal)
   const buckling = bucklingResultOf(run.result.buckling, run.caseName ?? declaredReferenceCase)
 
@@ -301,7 +309,6 @@ export async function solveRequest(
       formatVersion: input.document.formatVersion,
       guid: input.document.guid,
       name: input.document.name,
-      ...(input.migratedFrom === undefined ? {} : { migratedFrom: input.migratedFrom }),
     },
     dofs: input.analysis.dofs,
     nodes: input.analysis.nodes,

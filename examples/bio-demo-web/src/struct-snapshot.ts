@@ -202,10 +202,18 @@ function numbersOf(values: Float64Array | undefined): readonly number[] | undefi
 function referenceCaseOf(document: ProjectDocument | undefined): string | undefined {
   if (document === undefined || document === null) return undefined
   try {
-    const settings: unknown = document.analysisConfig?.buckling
-    if (settings === null || typeof settings !== 'object') return undefined
-    const referenceCase = (settings as { readonly referenceCase?: unknown }).referenceCase
-    return typeof referenceCase === 'string' && referenceCase !== '' ? referenceCase : undefined
+    const cases: unknown = document.loadCases
+    if (!Array.isArray(cases)) return undefined
+    for (const loadCase of cases) {
+      if (typeof loadCase !== 'object' || loadCase === null) continue
+      const record = loadCase as { readonly type?: unknown; readonly spec?: unknown }
+      if (record.type !== 'buckling') continue
+      const spec = record.spec
+      if (typeof spec !== 'object' || spec === null) return undefined
+      const referenceCase = (spec as { readonly referenceCase?: unknown }).referenceCase
+      return typeof referenceCase === 'string' && referenceCase !== '' ? referenceCase : undefined
+    }
+    return undefined
   } catch {
     return undefined
   }
@@ -242,8 +250,8 @@ export function serializeAnalysisRun(
   // 缺省时条件展开让键整个消失（旧产物兼容），绝不补 `{}` / 空数组。
   // 屈曲的参考工况有两处来源，按可信度取：
   //  1. 本次求解显式登记的 `run.caseName`（单工况求解）；
-  //  2. 文档里声明的 `analysisConfig.buckling.referenceCase`——派生层就是按它
-  //     过滤 IR 的（只把该工况交给屈曲求解），所以它就是这次实际用的参考荷载。
+  //  2. 文档里 `buckling` 工况的 `spec.referenceCase`——派生层就是按它过滤 IR 的
+  //     （只把该工况交给屈曲求解），所以它就是这次实际用的参考荷载。
   // 内核结果本身不携带工况名，不能凭"模型里只有一个工况"去猜。
   const declaredReferenceCase = referenceCaseOf(document)
   const modal = modalResultOf(run.result.modal)

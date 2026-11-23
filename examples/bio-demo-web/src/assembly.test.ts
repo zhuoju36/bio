@@ -18,7 +18,7 @@ import { StructModelStore } from '@zhuoju36/bio-struct-model'
 import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
 import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
 
-import { LEGACY_CANTILEVER_V1, loadProjectDocument } from './document.ts'
+import { loadProjectDocument } from './document.ts'
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import { solveRequest } from './solve.ts'
 import type { SolveResponse } from './solve.ts'
@@ -119,66 +119,27 @@ function close(actual: number, expected: number, kind: 'displacement' | 'reactio
 
 /* ─────────────────────────── 版本门（无需 femrs） ─────────────────────────── */
 
-test('版本门：v2 文档直接打开，不带 migratedFrom', () => {
+test('版本门：v4 文档直接打开（migratedFrom 恒为 undefined）', () => {
   const workspace = buildWorkspace('portal-frame')
   const loaded = loadProjectDocument(workspace.document)
 
   assert.equal(loaded.document.formatVersion, FORMAT_VERSION)
-  assert.equal(loaded.migratedFrom, undefined, 'v2 文档没有"已升级"这回事')
+  assert.equal(loaded.migratedFrom, undefined, 'v4 不做迁移，没有"已升级"这回事')
 })
 
-test('版本门：v1 fixture 升级为 v2，返回 migratedFrom=1 且不丢荷载', () => {
-  const raw = LEGACY_CANTILEVER_V1 as Record<string, unknown>
-  assert.equal(raw['formatVersion'], 1)
-  assert.equal('patterns' in raw, false, 'v1 夹具本身不应带 patterns（否则迁移应拒绝）')
-
-  const loaded = loadProjectDocument(LEGACY_CANTILEVER_V1)
-
-  assert.equal(loaded.migratedFrom, 1)
-  assert.equal(loaded.document.formatVersion, FORMAT_VERSION)
-  // 迁移规则（ADR-0020 §五）：每个工况生成同名样式，工况以 factor 1 引用。
-  assert.equal(loaded.document.patterns.length, 1)
-  assert.equal(loaded.document.patterns[0]?.name, '端部荷载')
-  assert.deepEqual(loaded.document.loadCases[0]?.patterns, [
-    { patternId: loaded.document.patterns[0]?.id, factor: 1 },
-  ])
-  // 样式 id 从 v1 的 nextId=13 续号，迁移后前移。
-  assert.equal(loaded.document.patterns[0]?.id, 13)
-  assert.equal(loaded.document.nextId, 14)
-})
-
-test('版本门：不支持的版本显式失败并说明支持范围', () => {
+test('版本门：v3 文档显式拒绝，文案说明不做向后兼容', () => {
   assert.throws(
-    // 3 是当前受支持版本：用一个必然不支持的版本号验版本门。
-    () => loadProjectDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 4 }),
+    // v3 是上一版；v3 → v4 不提供迁移（ADR-0024），必须显式拒绝。
+    () => loadProjectDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 3 }),
     (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /format-version-unsupported/)
-      assert.match(error.message, /支持 3/)
-      assert.match(error.message, /1（读取时自动升级到 3）/)
+      assert.match(error.message, /只支持 v4/)
+      assert.match(error.message, /不做向后兼容/)
       return true
     },
   )
   assert.throws(() => loadProjectDocument(null), /document-malformed/)
-})
-
-test('版本门：v1 迁移失败时把原因带出来，而不是按空数组猜', () => {
-  assert.throws(
-    () => loadProjectDocument({ ...(LEGACY_CANTILEVER_V1 as object), loadCases: '不是数组' }),
-    (error: unknown) => {
-      assert.ok(error instanceof Error)
-      assert.match(error.message, /自动升级到 3 失败/)
-      assert.match(error.message, /loadCases 必须是数组/)
-      return true
-    },
-  )
-})
-
-test('工作区列表包含旧版文档工作区（它是可点开的演示事实，不是隐藏夹具）', () => {
-  const ids = listWorkspaces().map((workspace) => workspace.id)
-  assert.ok(ids.includes('portal-frame'))
-  assert.ok(ids.includes('cantilever'))
-  assert.ok(ids.includes('cantilever-v1'))
 })
 
 /* ─────────────────────── 真机：两个演示工作区 + v1 升级 ─────────────────────── */
@@ -235,71 +196,6 @@ const BASELINES = [
     },
   },
 ] as const
-
-test('真机：两个演示工作区与 v1 升级文档经工作台求解，数值与 Timoshenko 时代基准一致', { skip: SKIP }, async (t) => {
-  const modulePath = FEMRS_PATH
-  if (modulePath === undefined) {
-    t.skip('未找到 femrs 产物')
-    return
-  }
-
-  for (const baseline of BASELINES) {
-    const workbench = createWorkbench(modulePath)
-    const response: SolveResponse = await solveRequest(workbench, { workspace: baseline.workspace })
-
-    assert.equal(response.document.formatVersion, FORMAT_VERSION)
-    assert.equal(
-      response.document.migratedFrom,
-      'migratedFrom' in baseline ? baseline.migratedFrom : undefined,
-      `${baseline.workspace}: 升级标记应与来源版本一致`,
-    )
-    if ('inputHash' in baseline) {
-      assert.equal(response.inputHash, baseline.inputHash, `${baseline.workspace}: inputHash 变了说明 IR 变了`)
-    }
-    assert.ok(Number.isFinite(response.elapsedMs) && response.elapsedMs >= 0)
-
-    for (const [name, expected] of Object.entries(baseline.cases)) {
-      const actual = summarize(lastResult(workbench), name)
-      t.diagnostic(
-        `${baseline.workspace}/${name}: max|u|=${actual.maxU.toExponential(6)} ` +
-          `ΣRz=${actual.sumRz.toFixed(3)} ΣRx=${actual.sumRx.toFixed(3)}`,
-      )
-      assert.ok(
-        close(actual.maxU, expected.maxU, 'displacement'),
-        `${baseline.workspace}/${name}: max|u| 期望 ${expected.maxU}，实际 ${actual.maxU}`,
-      )
-      assert.ok(
-        close(actual.sumRz, expected.sumRz, 'reaction'),
-        `${baseline.workspace}/${name}: ΣRz 期望 ${expected.sumRz}，实际 ${actual.sumRz}`,
-      )
-      assert.ok(
-        close(actual.sumRx, expected.sumRx, 'reaction'),
-        `${baseline.workspace}/${name}: ΣRx 期望 ${expected.sumRx}，实际 ${actual.sumRx}`,
-      )
-    }
-
-    // 响应里的数组必须与工作台缓存的结果同源（不是另一份派生）。
-    assert.equal(workbench.result()?.inputHash, response.inputHash)
-  }
-})
-
-test('真机：请求体直接提交 v1 文档，响应带 migratedFrom=1 且算得出结果', { skip: SKIP }, async (t) => {
-  const modulePath = FEMRS_PATH
-  if (modulePath === undefined) {
-    t.skip('未找到 femrs 产物')
-    return
-  }
-
-  const workbench = createWorkbench(modulePath)
-  const response = await solveRequest(workbench, { document: LEGACY_CANTILEVER_V1 })
-
-  assert.equal(response.document.formatVersion, FORMAT_VERSION)
-  assert.equal(response.document.migratedFrom, 1)
-  const actual = summarize(lastResult(workbench), '端部荷载')
-  // Timoshenko 时代基准：v1 升级文档与 v2 文档派生 IR 逐字节相同，所以两者同值。
-  assert.ok(close(actual.maxU, 8.9582222222e-3, 'displacement'))
-  assert.ok(close(actual.sumRz, 20_000, 'reaction'))
-})
 
 /* ───────────── 退化路径：As=∞ 复现迁移前的 Euler 基准 ───────────── */
 
