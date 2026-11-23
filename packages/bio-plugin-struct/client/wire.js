@@ -1,0 +1,510 @@
+/**
+ * 线框（点线）显示模式的**纯几何构造**：不 import three、也不碰 DOM。
+ *
+ * 与 `geometry.js` 同一分层理由：视口要画的东西先算成 `Float32Array`，
+ * Node 测试才能在无 WebGL 的环境里钉住"顶点数、颜色、轮廓闭合、拾取阈值"
+ * 这些**决策点**；真机外观仍然只能靠截图验收。
+ *
+ * ## 为什么不是"每根构件一个 Mesh"
+ *
+ * 用户裁决默认视图是点和线。每根构件建一个 `BoxGeometry` + `Mesh` 会带来
+ * 10 万次 draw call 与 10 万份几何——10 万构件的模型根本打不开。所以线框
+ * 模式的构件是**一个** `LineSegments`（每根 2 个顶点）、结点是**一个**
+ * `Points`、板是**一个带索引的** `LineSegments`（每块 4 个顶点，闭合靠
+ * 索引而不是重复顶点）。本文件只产出数组，批次对象由 `scene.js` 装配。
+ *
+ * ## 数组布局（与 three 的 BufferAttribute 一一对应）
+ *
+ * ```
+ * 构件 positions / colors: [x0,y0,z0, x1,y1,z1, x2,...]  第 i 根的顶点 = 2i、2i+1
+ * 结点 positions / colors: [x,y,z, ...]                   每个结点一个顶点
+ * 板   positions: 每块 4 个顶点（角点数）；
+ *      indices: 每块四对 (i, i+1 mod 4)，末段回到第 0 点
+ * ```
+ *
+ * ## 颜色是**线性**空间
+ *
+ * three 的顶点色按工作色彩空间（线性）解释。这里的常量是下方注释里那些
+ * sRGB 十六进制经 sRGB→线性换算后的值，写死成数字是为了不把 three 拖进
+ * 纯函数层（`geometry.js` 的 `colorScale` 也返回线性值）。
+ *
+ * ## 面对畸形输入不抛异常
+ *
+ * 缺字段、`null`、`NaN` 坐标、零长构件一律跳过并计入 `skipped`：视口不能
+ * 因为一条坏构件整屏白掉（与 `geometry.js` 的契约一致）。
+ */
+import { colorScale, distance, isVec3 } from './geometry.js'
+
+/** 结点屏幕尺寸（CSS px，`sizeAttenuation: false` 时与距离无关）。 */
+export const WIRE_NODE_PIXELS = 5
+/** 选中结点的屏幕尺寸（更大更亮，任务要求）。 */
+export const WIRE_NODE_SELECTED_PIXELS = 9
+/** 拾取阈值：线段约 6px，结点略大（结点是 5px 的小点，半径两侧都要容差）。 */
+export const WIRE_LINE_PICK_PIXELS = 6
+export const WIRE_NODE_PICK_PIXELS = 9
+
+/**
+ * 线框配色（线性 RGB 0..1）。
+ *
+ * 柱/梁用**同色系明暗差**：柱暗一档、梁亮一档，一眼能分出竖向与水平构件，
+ * 又不会像两套完全不同的颜色那样抢眼。选中一律青色（与实体模式的
+ * `palette.selected` 同一色相），未激活压到近黑。
+ *
+ * sRGB 对照：column #7aa2c8、beam #8fb8d8、selected #4cc2ff、
+ * inactive #2c3947、plate #6f93b5、node #9fc8e8、support #8a97a3。
+ */
+export const WIRE_STYLE = Object.freeze({
+  column: Object.freeze([0.195, 0.361, 0.578]),
+  beam: Object.freeze([0.275, 0.479, 0.687]),
+  selected: Object.freeze([0.072, 0.54, 1]),
+  inactive: Object.freeze([0.025, 0.041, 0.063]),
+  plate: Object.freeze([0.159, 0.292, 0.462]),
+  plateSelected: Object.freeze([0.072, 0.54, 1]),
+  node: Object.freeze([0.347, 0.578, 0.807]),
+  nodeSelected: Object.freeze([0.2, 0.72, 1]),
+  support: Object.freeze([0.254, 0.31, 0.366]),
+})
+
+/** 构件是否可作为一个线段画出（与 `buildMemberMesh` 的零长判据一致）。 */
+function isWireSegment(member) {
+  if (member === null || typeof member !== 'object') return false
+  if (!isVec3(member.from) || !isVec3(member.to)) return false
+  return distance(member.from, member.to) > 1e-6
+}
+
+/** 有限数字 id；缺失/NaN 统一成 -1（拾取时据此返回 null）。 */
+function idOf(value) {
+  return Number.isFinite(value) ? value : -1
+}
+
+/** 任意可迭代 id 集合 → `Set<number>`；畸形输入得到空集合。 */
+function toIdSet(value) {
+  if (value instanceof Set) return value
+  const set = new Set()
+  if (value !== null && value !== undefined && typeof value === 'object' && Symbol.iterator in value) {
+    for (const item of value) {
+      const id = Number(item)
+      if (Number.isFinite(id)) set.add(id)
+    }
+  }
+  return set
+}
+
+/**
+ * 遍历"能画出来"的构件，顺序与几何数组完全一致。
+ *
+ * 三个导出函数（`wireMemberGeometry` / `writeWireMemberColors`）共用它，
+ * 保证"就地改色"写到的顶点就是几何里那根构件的顶点——两份实现一旦分叉，
+ * 选中高亮就会串到别的构件上。
+ *
+ * @param {readonly object[]} members
+ * @param {(member: object, vertexIndex: number) => void} visit
+ * @returns {number} 有效构件数
+ */
+function visitWireMembers(members, visit) {
+  const list = Array.isArray(members) ? members : []
+  let index = 0
+  for (const member of list) {
+    if (!isWireSegment(member)) continue
+    visit(member, index)
+    index += 1
+  }
+  return index
+}
+
+/** 颜色上下文：把 options 归一化一次，避免在每根构件上重复判断。 */
+function memberColorContext(options) {
+  const source = options !== null && typeof options === 'object' ? options : {}
+  const cloud =
+    source.cloud !== null && typeof source.cloud === 'object' && source.cloud.map instanceof Map
+      ? source.cloud
+      : null
+  return {
+    selectedId: Number.isFinite(source.selectedId) ? source.selectedId : null,
+    inactive: toIdSet(source.inactiveIds),
+    kindOf: typeof source.kindOf === 'function' ? source.kindOf : null,
+    cloud,
+  }
+}
+
+/** 构件颜色（线性 RGB）；云图有该构件的数据时优先于柱/梁分色。 */
+function colorOfMember(member, context) {
+  const id = idOf(member.id)
+  if (context.inactive.has(id) || member.inactive === true) return WIRE_STYLE.inactive
+  if (context.selectedId !== null && id === context.selectedId) return WIRE_STYLE.selected
+
+  if (context.cloud !== null) {
+    const value = context.cloud.map.get(id)
+    // 单个数值 = 构件级标量；两端数值 = 沿构件长度渐变（接口先留好，
+    // 当前 `/api/solve` 的 `memberUtilization` 只有构件级标量）。
+    if (Array.isArray(value) && value.length >= 2) {
+      const start = Number(value[0])
+      const end = Number(value[1])
+      if (Number.isFinite(start) && Number.isFinite(end)) {
+        return {
+          start: colorScale(start, context.cloud.min, context.cloud.max),
+          end: colorScale(end, context.cloud.min, context.cloud.max),
+        }
+      }
+    } else if (Number.isFinite(value)) {
+      return colorScale(value, context.cloud.min, context.cloud.max)
+    }
+  }
+
+  const kind = context.kindOf === null ? member.kind : context.kindOf(member)
+  return kind === 'column' ? WIRE_STYLE.column : WIRE_STYLE.beam
+}
+
+/** 把一根构件的两个顶点色写进数组；返回是否写入。 */
+function writeMemberColor(target, vertexIndex, member, context) {
+  const offset = vertexIndex * 6
+  if (offset + 6 > target.length) return false
+  const color = colorOfMember(member, context)
+  if (Array.isArray(color.start) && Array.isArray(color.end)) {
+    target[offset] = color.start[0]
+    target[offset + 1] = color.start[1]
+    target[offset + 2] = color.start[2]
+    target[offset + 3] = color.end[0]
+    target[offset + 4] = color.end[1]
+    target[offset + 5] = color.end[2]
+    return true
+  }
+  const [r, g, b] = color
+  target[offset] = r
+  target[offset + 1] = g
+  target[offset + 2] = b
+  target[offset + 3] = r
+  target[offset + 4] = g
+  target[offset + 5] = b
+  return true
+}
+
+/**
+ * 构件 → 线段顶点数组 + 顶点色数组（一个 `LineSegments` 的原料）。
+ *
+ * @param {readonly {
+ *   id?:number, from:number[], to:number[], kind?:string, inactive?:boolean
+ * }[]} members
+ * @param {{
+ *   selectedId?:number|null,
+ *   inactiveIds?:Iterable<number>,
+ *   kindOf?:(member:object) => string,
+ *   cloud?:{map:Map<number, number|number[]>, min:number, max:number}|null,
+ * }} [options]
+ * @returns {{
+ *   positions:Float32Array, colors:Float32Array, ids:Float64Array,
+ *   count:number, skipped:number,
+ * }} `count` = 有效线段数（顶点数 = 2 × count）；`ids[i]` 是第 i 段所属构件 id。
+ */
+export function wireMemberGeometry(members, options = {}) {
+  const list = Array.isArray(members) ? members : []
+  const context = memberColorContext(options)
+  let count = 0
+  visitWireMembers(list, () => {
+    count += 1
+  })
+
+  const positions = new Float32Array(count * 6)
+  const colors = new Float32Array(count * 6)
+  const ids = new Float64Array(count)
+  visitWireMembers(list, (member, vertexIndex) => {
+    const offset = vertexIndex * 6
+    const from = member.from
+    const to = member.to
+    positions[offset] = from[0]
+    positions[offset + 1] = from[1]
+    positions[offset + 2] = from[2]
+    positions[offset + 3] = to[0]
+    positions[offset + 4] = to[1]
+    positions[offset + 5] = to[2]
+    ids[vertexIndex] = idOf(member.id)
+    writeMemberColor(colors, vertexIndex, member, context)
+  })
+
+  return { positions, colors, ids, count, skipped: list.length - count }
+}
+
+/**
+ * 就地重写构件顶点色（**不重建几何**，选中高亮用）。
+ *
+ * 选中变化时只改 `BufferAttribute.array` 再置 `needsUpdate`：10 万构件也
+ * 不会重新分配 GPU 缓冲，更不会重算位置。
+ *
+ * @param {Float32Array} target `geometry.attributes.color.array`
+ * @param {readonly object[]} members 与建几何时**同一份**数组
+ * @param {Parameters<typeof wireMemberGeometry>[1]} [options]
+ * @returns {number} 写入的构件数
+ */
+export function writeWireMemberColors(target, members, options = {}) {
+  if (!(target instanceof Float32Array)) return 0
+  const context = memberColorContext(options)
+  let written = 0
+  visitWireMembers(members, (member, vertexIndex) => {
+    if (writeMemberColor(target, vertexIndex, member, context)) written += 1
+  })
+  return written
+}
+
+/**
+ * 结点 → `Points` 的顶点数组 + 顶点色。
+ *
+ * @param {readonly {id:number, coords:number[]}[]} nodes
+ * @param {{selectedIds?:Iterable<number>}} [options] 选中构件两端的结点 id
+ * @returns {{
+ *   positions:Float32Array, colors:Float32Array, ids:Float64Array,
+ *   count:number, skipped:number,
+ * }} `ids[i]` 是第 i 个顶点的结点 id（拾取时用它找回结点）。
+ */
+export function wireNodeGeometry(nodes, options = {}) {
+  const list = Array.isArray(nodes) ? nodes : []
+  const source = options !== null && typeof options === 'object' ? options : {}
+  const selected = toIdSet(source.selectedIds)
+  const valid = []
+  for (const node of list) {
+    if (node === null || typeof node !== 'object') continue
+    if (!isVec3(node.coords)) continue
+    valid.push(node)
+  }
+
+  const positions = new Float32Array(valid.length * 3)
+  const colors = new Float32Array(valid.length * 3)
+  const ids = new Float64Array(valid.length)
+  for (let index = 0; index < valid.length; index += 1) {
+    const node = valid[index]
+    const offset = index * 3
+    positions[offset] = node.coords[0]
+    positions[offset + 1] = node.coords[1]
+    positions[offset + 2] = node.coords[2]
+    const color = selected.has(idOf(node.id)) ? WIRE_STYLE.nodeSelected : WIRE_STYLE.node
+    colors[offset] = color[0]
+    colors[offset + 1] = color[1]
+    colors[offset + 2] = color[2]
+    ids[index] = idOf(node.id)
+  }
+  return { positions, colors, ids, count: valid.length, skipped: list.length - valid.length }
+}
+
+/**
+ * 板/墙角点 → 闭合外轮廓（一个带索引的 `LineSegments`）。
+ *
+ * 用索引而不是 `LineLoop`：一块板一个 `LineLoop` 就是一次 draw call，
+ * 1000 块板就是 1000 次；索引版把所有板装进一个对象，仍然只画线。
+ * 每块板只放**角点数**个顶点（矩形 = 4），闭合边由索引补上。
+ *
+ * @param {readonly {id?:number, corners:number[][], inactive?:boolean}[]} plates
+ * @param {{selectedId?:number|null, inactiveIds?:Iterable<number>}} [options]
+ * @returns {{
+ *   positions:Float32Array, colors:Float32Array, indices:Uint32Array,
+ *   segmentIds:Float64Array, plateCount:number, skipped:number,
+ * }} `segmentIds[i]` 是第 i 段（每块 4 段）所属板的成员 id。
+ */
+export function wirePlateOutlineGeometry(plates, options = {}) {
+  const list = Array.isArray(plates) ? plates : []
+  const source = options !== null && typeof options === 'object' ? options : {}
+  const selectedId = Number.isFinite(source.selectedId) ? source.selectedId : null
+  const inactive = toIdSet(source.inactiveIds)
+
+  const positions = []
+  const colors = []
+  const indices = []
+  const segmentIds = []
+  let plateCount = 0
+  let skipped = 0
+
+  for (const plate of list) {
+    const corners = Array.isArray(plate?.corners) ? plate.corners : null
+    if (corners === null || corners.length < 4) {
+      skipped += 1
+      continue
+    }
+    const points = corners.slice(0, 4)
+    if (!points.every((point) => isVec3(point))) {
+      skipped += 1
+      continue
+    }
+    const id = idOf(plate.id)
+    const dim = plate.inactive === true || inactive.has(id)
+    const color = dim
+      ? WIRE_STYLE.inactive
+      : selectedId !== null && id === selectedId
+        ? WIRE_STYLE.plateSelected
+        : WIRE_STYLE.plate
+    const base = plateCount * 4
+    for (const point of points) {
+      positions.push(point[0], point[1], point[2])
+      colors.push(color[0], color[1], color[2])
+    }
+    for (let index = 0; index < 4; index += 1) {
+      // 闭合：最后一段回到第 0 个角点。
+      indices.push(base + index, base + ((index + 1) % 4))
+      segmentIds.push(id)
+    }
+    plateCount += 1
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    colors: new Float32Array(colors),
+    indices: new Uint32Array(indices),
+    segmentIds: new Float64Array(segmentIds),
+    plateCount,
+    skipped,
+  }
+}
+
+/** 支座标记的几何尺度：结点下方一个小方块 + 两条斜腿（全是线）。 */
+const SUPPORT_SQUARE = 0.5
+
+/**
+ * 支座 → 极简线标记（一个 `LineSegments` 装全部支座）。
+ *
+ * 每处支座 6 段：水平小方块 4 段 + 两条从方块角点收向结点的斜腿 2 段。
+ * 只画线、不画实体墩/锥/滚轴——那是实体模式的东西。
+ *
+ * @param {readonly {node:number}[]} restraints
+ * @param {Map<number, number[]>} coordsByNodeId
+ * @param {number} unit 符号尺度（米）
+ * @returns {{positions:Float32Array, colors:Float32Array, count:number, skipped:number}}
+ *   `count` = 线段数（顶点数 = 2 × count）。
+ */
+export function wireSupportGeometry(restraints, coordsByNodeId, unit) {
+  const list = Array.isArray(restraints) ? restraints : []
+  const getCoords =
+    coordsByNodeId !== null && typeof coordsByNodeId?.get === 'function'
+      ? (id) => coordsByNodeId.get(id)
+      : () => undefined
+  const scale = Number.isFinite(unit) && unit > 0 ? unit : 0.3
+  const half = scale * SUPPORT_SQUARE * 0.5
+  const height = scale * 1.2
+  const color = WIRE_STYLE.support
+
+  const points = []
+  const colors = []
+  let count = 0
+  let skipped = 0
+  for (const restraint of list) {
+    const coords = getCoords(restraint?.node)
+    if (!isVec3(coords)) {
+      skipped += 1
+      continue
+    }
+    const [x, y, z] = coords
+    const base = z - height
+    const corners = [
+      [x - half, y - half, base],
+      [x + half, y - half, base],
+      [x + half, y + half, base],
+      [x - half, y + half, base],
+    ]
+    const pushSegment = (a, b) => {
+      points.push(a[0], a[1], a[2], b[0], b[1], b[2])
+      colors.push(color[0], color[1], color[2], color[0], color[1], color[2])
+      count += 1
+    }
+    for (let index = 0; index < 4; index += 1) {
+      pushSegment(corners[index], corners[(index + 1) % 4])
+    }
+    // 两条对角斜腿收向结点：远端支座的轮廓才看得出"撑在结点上"。
+    pushSegment(corners[0], [x, y, z])
+    pushSegment(corners[2], [x, y, z])
+  }
+
+  return {
+    positions: new Float32Array(points),
+    colors: new Float32Array(colors),
+    count,
+    skipped,
+  }
+}
+
+/**
+ * 一串折线（每条 `[x,y,z]` 点的数组）→ `LineSegments` 的顶点数组。
+ *
+ * 变形图（Hermite 曲线）每根构件 24 段；逐根建 `Line` 是 10 万次 draw call，
+ * 所以线框模式把全部曲线压进一个 `LineSegments`。
+ *
+ * @param {readonly (readonly number[])[][]} polylines
+ * @returns {Float32Array} 每段 2 个顶点、共 6 个数
+ */
+export function polylineSegments(polylines) {
+  const list = Array.isArray(polylines) ? polylines : []
+  const output = []
+  for (const polyline of list) {
+    if (!Array.isArray(polyline) || polyline.length < 2) continue
+    for (let index = 0; index < polyline.length - 1; index += 1) {
+      const a = polyline[index]
+      const b = polyline[index + 1]
+      if (!isVec3(a) || !isVec3(b)) continue
+      output.push(a[0], a[1], a[2], b[0], b[1], b[2])
+    }
+  }
+  return new Float32Array(output)
+}
+
+/**
+ * 扁平坐标数组（如 `internalForceFlag().curve`）→ 线段顶点数组。
+ *
+ * @param {readonly (Float32Array|number[])[]} curves 每条按 xyz 三连排列
+ * @returns {Float32Array}
+ */
+export function curveSegments(curves) {
+  const list = Array.isArray(curves) ? curves : []
+  const output = []
+  for (const curve of list) {
+    if (curve === null || curve === undefined) continue
+    const length = Number.isFinite(curve.length) ? curve.length : 0
+    const points = Math.floor(length / 3)
+    for (let index = 0; index < points - 1; index += 1) {
+      const a = index * 3
+      const b = (index + 1) * 3
+      output.push(curve[a], curve[a + 1], curve[a + 2], curve[b], curve[b + 1], curve[b + 2])
+    }
+  }
+  return new Float32Array(output)
+}
+
+/**
+ * 透视投影像素 → 世界单位的比例：`2·d·tan(fov/2) / 视口高度`。
+ *
+ * 拾取阈值必须按屏幕像素折算，否则近处点不中、远处点一片：`Raycaster`
+ * 的 `Line/Points.threshold` 是**世界长度**，与距离无关。
+ *
+ * @param {number} distance 相机到场景中心的距离（米）
+ * @param {number} fovDeg 竖直视场角（度）
+ * @param {number} viewportHeightPixels 视口高度（CSS px）
+ * @returns {number} 1 px 对应的世界长度
+ */
+export function worldPerPixel(distance, fovDeg, viewportHeightPixels) {
+  const d = Number.isFinite(distance) && distance > 0 ? distance : 0
+  const fov = Math.min(179, Math.max(1, Number.isFinite(fovDeg) ? fovDeg : 45)) * (Math.PI / 180)
+  const height =
+    Number.isFinite(viewportHeightPixels) && viewportHeightPixels > 0 ? viewportHeightPixels : 1
+  return (2 * d * Math.tan(fov / 2)) / height
+}
+
+/** `pixels` 个屏幕像素在 `distance` 处对应的世界长度。 */
+export function pickThreshold(pixels, distance, fovDeg, viewportHeightPixels) {
+  const size = Number.isFinite(pixels) && pixels > 0 ? pixels : 1
+  return size * worldPerPixel(distance, fovDeg, viewportHeightPixels)
+}
+
+/**
+ * 线框模式的拾取阈值（世界单位）。
+ *
+ * 结点阈值比线段大：结点是 5px 的圆点，点中它比点中一条线更难；而结点
+ * 拾取**优先于**构件，阈值大一点才符合"点结点就选结点"的直觉。
+ *
+ * @param {{
+ *   distance:number, fovDeg:number, viewportHeightPixels:number,
+ *   linePixels?:number, nodePixels?:number
+ * }} options
+ * @returns {{line:number, node:number}}
+ */
+export function wirePickThresholds(options = {}) {
+  const source = options !== null && typeof options === 'object' ? options : {}
+  const linePixels = Number.isFinite(source.linePixels) ? source.linePixels : WIRE_LINE_PICK_PIXELS
+  const nodePixels = Number.isFinite(source.nodePixels) ? source.nodePixels : WIRE_NODE_PICK_PIXELS
+  const line = pickThreshold(linePixels, source.distance, source.fovDeg, source.viewportHeightPixels)
+  const node = pickThreshold(nodePixels, source.distance, source.fovDeg, source.viewportHeightPixels)
+  return { line, node }
+}

@@ -1,0 +1,266 @@
+/**
+ * 线框（点线）纯几何的单元测试（node --test，无 DOM、无 three）。
+ *
+ * 这些断言钉住的是**决策点**：顶点数 = 2×构件数、颜色数组与顶点一一对应、
+ * 选中颜色确实不同、板轮廓按角点数闭合、空/坏输入不抛。真实外观与 draw
+ * call 由视口 + 截图验收，不在这里冒充。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import {
+  WIRE_LINE_PICK_PIXELS,
+  WIRE_NODE_PICK_PIXELS,
+  WIRE_STYLE,
+  curveSegments,
+  pickThreshold,
+  polylineSegments,
+  wireMemberGeometry,
+  wireNodeGeometry,
+  wirePickThresholds,
+  wirePlateOutlineGeometry,
+  wireSupportGeometry,
+  worldPerPixel,
+  writeWireMemberColors,
+} from './wire.js'
+
+const close = (actual, expected, tolerance = 1e-9) =>
+  assert.ok(
+    Math.abs(actual - expected) <= tolerance,
+    `期望 ${expected}，实际 ${actual}（容差 ${tolerance}）`,
+  )
+
+/**
+ * 顶点色存在 `Float32Array` 里，0.195 会变成 0.19499999…；颜色比较按
+ * 1e-6 容差，而不是拿浮点值做严格相等（那不是"颜色不同"该表达的语义）。
+ */
+const sameColor = (actual, expected, tolerance = 1e-6) => {
+  if (actual.length !== expected.length) return false
+  for (let index = 0; index < expected.length; index += 1) {
+    if (Math.abs(actual[index] - expected[index]) > tolerance) return false
+  }
+  return true
+}
+
+const assertColor = (actual, expected, message) =>
+  assert.ok(sameColor(actual, expected), `${message ?? '颜色不匹配'}：实际 ${[...actual]}`)
+
+/** 三根构件：一根柱、一根梁、一根斜撑（尺寸无关，线框只取端点）。 */
+const MEMBERS = [
+  { id: 1, from: [0, 0, 0], to: [0, 0, 3], kind: 'column' },
+  { id: 2, from: [0, 0, 3], to: [4, 0, 3], kind: 'beam' },
+  { id: 3, from: [4, 0, 0], to: [4, 0, 3], kind: 'column' },
+]
+
+test('wireMemberGeometry：n 根构件 → 顶点数 2n、颜色长度 2n、ids 对齐', () => {
+  const built = wireMemberGeometry(MEMBERS)
+  assert.equal(built.count, 3)
+  assert.equal(built.positions.length, 3 * 2 * 3, '顶点数必须是 2n')
+  assert.equal(built.colors.length, 3 * 2 * 3, '每个顶点 3 个颜色分量')
+  assert.equal(built.ids.length, 3)
+  assert.equal(built.skipped, 0)
+
+  // 第 i 根构件的两个顶点：from 在 2i、to 在 2i+1。
+  assert.deepEqual([...built.positions.slice(0, 6)], [0, 0, 0, 0, 0, 3])
+  assert.deepEqual([...built.positions.slice(6, 12)], [0, 0, 3, 4, 0, 3])
+  assert.deepEqual([...built.ids], [1, 2, 3])
+})
+
+test('wireMemberGeometry：柱/梁同色系但明暗不同，颜色数组逐顶点成对', () => {
+  const built = wireMemberGeometry(MEMBERS)
+  const colorAt = (vertex) => [...built.colors.slice(vertex * 3, vertex * 3 + 3)]
+  // 顶点 0/1 是柱、2/3 是梁：不同色，但同一根构件两端同色。
+  assert.ok(!sameColor(colorAt(0), colorAt(2)), '柱与梁必须不同色')
+  assertColor(colorAt(0), colorAt(1), '同一根构件两端同色')
+  assertColor(colorAt(2), colorAt(3), '同一根构件两端同色')
+  assertColor(colorAt(0), WIRE_STYLE.column, '柱应为柱色')
+  assertColor(colorAt(2), WIRE_STYLE.beam, '梁应为梁色')
+})
+
+test('wireMemberGeometry：选中构件用青色，与普通构件不同', () => {
+  const built = wireMemberGeometry(MEMBERS, { selectedId: 2 })
+  const colorAt = (vertex) => [...built.colors.slice(vertex * 3, vertex * 3 + 3)]
+  assertColor(colorAt(2), WIRE_STYLE.selected, '第 2 根构件的起点应为选中色')
+  assertColor(colorAt(3), WIRE_STYLE.selected)
+  assert.ok(!sameColor(colorAt(0), WIRE_STYLE.selected), '未选中的构件不能变青')
+})
+
+test('wireMemberGeometry：未激活构件压暗；kindOf 可覆盖柱/梁判定', () => {
+  const inactive = wireMemberGeometry(MEMBERS, { inactiveIds: [1, 3] })
+  const colorAt = (built, vertex) => [...built.colors.slice(vertex * 3, vertex * 3 + 3)]
+  assertColor(colorAt(inactive, 0), WIRE_STYLE.inactive, '未激活构件应压暗')
+  assertColor(colorAt(inactive, 2), WIRE_STYLE.beam)
+
+  // 没有 kind 字段时默认当梁；kindOf 从文档成员推断时按返回值上色。
+  const noKind = MEMBERS.map(({ id, from, to }) => ({ id, from, to }))
+  const guessed = wireMemberGeometry(noKind, { kindOf: (member) => (member.id === 1 ? 'column' : 'beam') })
+  assertColor(colorAt(guessed, 0), WIRE_STYLE.column)
+  assertColor(colorAt(guessed, 2), WIRE_STYLE.beam)
+})
+
+test('wireMemberGeometry：云图颜色优先于柱/梁分色（构件级标量）', () => {
+  const cloud = { map: new Map([[1, 0], [2, 1]]), min: 0, max: 1 }
+  const built = wireMemberGeometry(MEMBERS, { cloud })
+  const colorAt = (vertex) => [...built.colors.slice(vertex * 3, vertex * 3 + 3)]
+  assertColor(colorAt(0), colorAt(1), '构件级标量两端同色')
+  assert.ok(!sameColor(colorAt(0), colorAt(2)))
+  assert.ok(!sameColor(colorAt(0), WIRE_STYLE.column))
+})
+
+test('wireMemberGeometry：两端数值 → 两个顶点不同色（沿长度渐变）', () => {
+  const cloud = { map: new Map([[1, [0, 1]]]), min: 0, max: 1 }
+  const built = wireMemberGeometry(MEMBERS, { cloud })
+  const colorAt = (vertex) => [...built.colors.slice(vertex * 3, vertex * 3 + 3)]
+  assert.ok(!sameColor(colorAt(0), colorAt(1)), '两端值不同时必须逐顶点渐变')
+})
+
+test('wireMemberGeometry：空数组 / 畸形构件 → 空数组且 skipped 计数，不抛', () => {
+  for (const input of [[], null, undefined, [null, { from: [0, 0, 0] }, { from: [0, 0, 0], to: [0, 0, 0] }]]) {
+    const built = wireMemberGeometry(input)
+    assert.equal(built.count, 0)
+    assert.equal(built.positions.length, 0)
+    assert.equal(built.colors.length, 0)
+    assert.equal(built.ids.length, 0)
+  }
+  const malformed = wireMemberGeometry([
+    { id: 1, from: [0, 0, 0], to: [1, 0, 0] },
+    { id: 2, from: [0, 0, 0], to: [Number.NaN, 0, 0] },
+    { id: 3, from: [0, 0, 0], to: [0, 0, 0] },
+  ])
+  assert.equal(malformed.count, 1)
+  assert.equal(malformed.skipped, 2)
+})
+
+test('writeWireMemberColors：就地改写同一份数组，选中切换不新增数组', () => {
+  const built = wireMemberGeometry(MEMBERS)
+  const before = built.colors
+  // 与建几何时同一份构件数组：顶点顺序必须一致，否则高亮会串到别的构件。
+  const written = writeWireMemberColors(before, MEMBERS, { selectedId: 2 })
+  assert.equal(written, 3)
+  assert.equal(built.colors, before, '必须写回同一个 Float32Array（不重建几何）')
+  assertColor([...before.slice(6, 9)], WIRE_STYLE.selected)
+  // 取消选中后回到普通色。
+  writeWireMemberColors(before, MEMBERS, { selectedId: null })
+  assertColor([...before.slice(6, 9)], WIRE_STYLE.beam)
+  // 非法目标不抛。
+  assert.equal(writeWireMemberColors(null, MEMBERS), 0)
+  assert.equal(writeWireMemberColors([], MEMBERS), 0)
+})
+
+test('wireNodeGeometry：每个结点一个顶点；选中结点更亮', () => {
+  const nodes = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [0, 0, 3] },
+    { id: 3, coords: [4, 0, 3] },
+  ]
+  const built = wireNodeGeometry(nodes)
+  assert.equal(built.count, 3)
+  assert.equal(built.positions.length, 9)
+  assert.equal(built.colors.length, 9)
+  assert.deepEqual([...built.ids], [1, 2, 3])
+  assert.deepEqual([...built.positions.slice(3, 6)], [0, 0, 3])
+
+  const selected = wireNodeGeometry(nodes, { selectedIds: [2] })
+  assertColor([...selected.colors.slice(3, 6)], WIRE_STYLE.nodeSelected, '选中结点应为高亮色')
+  assert.ok(
+    !sameColor([...selected.colors.slice(0, 3)], [...selected.colors.slice(3, 6)]),
+    '选中结点与普通结点必须不同色',
+  )
+  // 空/坏输入不抛。
+  const empty = wireNodeGeometry([null, { id: 1, coords: [0, 0, Number.NaN] }])
+  assert.equal(empty.count, 0)
+  assert.equal(empty.positions.length, 0)
+})
+
+test('wirePlateOutlineGeometry：矩形板外轮廓点数 = 角点数（4），四段闭合', () => {
+  const plate = {
+    id: 9,
+    corners: [
+      [0, 0, 3],
+      [4, 0, 3],
+      [4, 3, 3],
+      [0, 3, 3],
+    ],
+  }
+  const built = wirePlateOutlineGeometry([plate])
+  assert.equal(built.plateCount, 1)
+  assert.equal(built.positions.length / 3, 4, '矩形板必须只有 4 个轮廓点')
+  assert.equal(built.indices.length, 8, '闭合轮廓 = 4 段 × 2 个索引')
+  assert.deepEqual([...built.indices], [0, 1, 1, 2, 2, 3, 3, 0])
+  assert.deepEqual([...built.segmentIds], [9, 9, 9, 9])
+
+  // 选中板 → 轮廓变青。
+  const selected = wirePlateOutlineGeometry([plate], { selectedId: 9 })
+  assertColor([...selected.colors.slice(0, 3)], WIRE_STYLE.plateSelected, '选中板轮廓应变青')
+
+  // 空 / 坏角点不抛。
+  assert.equal(wirePlateOutlineGeometry([]).plateCount, 0)
+  const bad = wirePlateOutlineGeometry([{ id: 1, corners: [[0, 0, 0]] }, { corners: null }])
+  assert.equal(bad.plateCount, 0)
+  assert.equal(bad.skipped, 2)
+})
+
+test('wireSupportGeometry：每处支座 6 段线（小方块 + 两条斜腿），坏结点跳过', () => {
+  const coords = new Map([
+    [1, [0, 0, 0]],
+    [2, [3, 0, 0]],
+  ])
+  const built = wireSupportGeometry([{ node: 1 }, { node: 2 }, { node: 99 }], coords, 0.4)
+  assert.equal(built.count, 12, '2 处支座 × 6 段')
+  assert.equal(built.positions.length, 12 * 6)
+  assert.equal(built.skipped, 1)
+  // 空/坏输入不抛。
+  assert.equal(wireSupportGeometry(null, coords, 0.4).count, 0)
+  assert.equal(wireSupportGeometry([{ node: 1 }], null, 0.4).count, 0)
+})
+
+test('polylineSegments / curveSegments：折线 → 线段对，非法输入跳过', () => {
+  const polyline = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [2, 0, 0],
+  ]
+  const segments = polylineSegments([polyline])
+  assert.equal(segments.length, 2 * 2 * 3, '2 段 × 2 顶点 × 3 分量')
+  assert.deepEqual([...segments.slice(0, 6)], [0, 0, 0, 1, 0, 0])
+  assert.deepEqual([...segments.slice(6, 12)], [1, 0, 0, 2, 0, 0])
+  assert.equal(polylineSegments(null).length, 0)
+  assert.equal(polylineSegments([[0, 1]]).length, 0, '只有一个点的折线画不出线段')
+
+  const curve = new Float32Array([0, 0, 0, 1, 0, 0, 2, 0, 0])
+  const curveSegs = curveSegments([curve])
+  assert.equal(curveSegs.length, 12)
+  assert.equal(curveSegments([null, []]).length, 0)
+})
+
+test('worldPerPixel / pickThreshold：屏幕像素 → 世界单位随距离线性增长', () => {
+  const near = worldPerPixel(10, 45, 800)
+  const far = worldPerPixel(20, 45, 800)
+  close(far, near * 2, 1e-12)
+  // 45° 视场、800px 高、10m 处：1px ≈ 2*10*tan(22.5°)/800
+  close(worldPerPixel(10, 45, 800), (2 * 10 * Math.tan(Math.PI / 8)) / 800, 1e-12)
+  // 非法输入返回 0 而不是 NaN。
+  assert.equal(worldPerPixel(Number.NaN, Number.NaN, 0), 0)
+  close(pickThreshold(6, 10, 45, 800), 6 * worldPerPixel(10, 45, 800), 1e-12)
+})
+
+test('wirePickThresholds：结点阈值大于线段阈值（结点优先），默认 6px / 9px', () => {
+  const thresholds = wirePickThresholds({ distance: 10, fovDeg: 45, viewportHeightPixels: 800 })
+  assert.ok(thresholds.node > thresholds.line, '结点阈值必须略大，否则结点抢不过线段')
+  close(thresholds.line, pickThreshold(WIRE_LINE_PICK_PIXELS, 10, 45, 800), 1e-12)
+  close(thresholds.node, pickThreshold(WIRE_NODE_PICK_PIXELS, 10, 45, 800), 1e-12)
+  // 自定义像素也认。
+  const custom = wirePickThresholds({
+    distance: 10,
+    fovDeg: 45,
+    viewportHeightPixels: 800,
+    linePixels: 3,
+    nodePixels: 12,
+  })
+  close(custom.line, pickThreshold(3, 10, 45, 800), 1e-12)
+  close(custom.node, pickThreshold(12, 10, 45, 800), 1e-12)
+  // 畸形输入不抛。
+  const broken = wirePickThresholds(null)
+  assert.equal(broken.line, 0)
+  assert.equal(broken.node, 0)
+})
