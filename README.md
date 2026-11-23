@@ -4,7 +4,7 @@
 > 核心只提供运行时、共享契约与协调层；各专业模型由插件各自提供；BIM（IFC）是交换视图，不是真相来源。
 
 [![status](https://img.shields.io/badge/status-v0.1%20draft-orange)]()
-[![license](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue)]()
+[![license](https://img.shields.io/badge/license-MIT-blue)]()
 [![test](https://img.shields.io/badge/tests-7%20passing-brightgreen)]()
 
 ---
@@ -162,10 +162,13 @@ bio/
 
 ## 许可
 
-**MIT OR Apache-2.0**（双许可）。
+**MIT**（单一许可，不再提供 Apache-2.0 选项）。
 
-**核心只依赖宽松许可的组件**（MPL-2.0 / LGPL-3.0 / MIT / Apache-2.0），
-因此**闭源专业插件可以自由使用本平台**。
+选 MIT 而不是双许可的理由：本项目没有专利条款需求，双许可只增加使用者的
+选择成本；MIT 与我们的全部依赖兼容，**闭源专业插件可以自由使用本平台**。
+
+**核心只依赖宽松许可的组件**（MIT / BSD / MPL-2.0 / LGPL-3.0 / Apache-2.0），
+其中 MPL/LGPL 类依赖保持"动态链接/不修改"的使用方式。
 新增依赖前必须先查许可证——见 [ADR-0004](docs/adr/0004-license-constraints.md)。
 
 本仓库**不包含**任何标准或规范文本。GB/T、JGJ、CJJ 等可能受著作权保护，

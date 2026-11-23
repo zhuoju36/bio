@@ -421,14 +421,14 @@ ctx.bio.tools.register(defineTool({
 | IFC 解析（Node / 原生） | `ifcopenshell` | LGPL-3.0-or-later | ✅ |
 | 三维渲染 | `three` | MIT | ✅（备选 `@babylonjs/core`，Apache-2.0） |
 | IFC 视图组件 | `@thatopen/components` / `@thatopen/fragments` | MIT | ✅ |
-| 有限元 | [`femrs`](../femrs)（Rust → WASM） | MIT OR Apache-2.0 | ✅ |
+| 有限元 | [`femrs`](../femrs)（Rust → WASM） | MIT | ✅ |
 | — | ~~`@xeokit/xeokit-sdk`~~ | **AGPL-3.0** | ❌ **禁用** |
 
 > **xeokit 禁用说明**：xeokit 一直是 BIM 圈最常用的渲染 SDK，但 npm 上为 AGPL-3.0。
 > 核心一旦依赖它，整个平台被迫 AGPL，用户的闭源插件将无处可去——
 > 与"开源只做框架、插件可闭源"的目标直接冲突。见 [ADR-0004](adr/0004-license-constraints.md)。
 
-平台自身许可：**MIT OR Apache-2.0**（双许可，与 femrs 一致）。
+平台自身许可：**MIT**（单一许可）。
 
 ---
 

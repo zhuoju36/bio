@@ -42,7 +42,7 @@ DWG/DXF 在 bio 里的地位**与 IFC 完全同构**：
 ### 1.2 许可证链（这一条决定能不能用）
 
 ```
-bio（MIT OR Apache-2.0）
+bio（MIT）
   └── cadcraft-*  MIT OR Apache-2.0      ✅ 无约束
         └── acadrust  MPL-2.0             ✅ 文件级，未修改即不传染
 ```

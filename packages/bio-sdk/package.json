@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "bio 插件 SDK：插件唯一需要依赖的包",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

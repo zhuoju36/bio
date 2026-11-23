@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "结构专业插件：从图纸提取构件（派生与求解属于 bio-struct-model / workbench）",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

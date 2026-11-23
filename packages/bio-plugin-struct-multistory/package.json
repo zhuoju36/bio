@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "多高层特化：storey 分组种类与层指标（ADR-0017 §三§四）",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "设置服务（ctx.settings）：从插件 Config schema 派生表单，三层合并与按路径编辑",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }

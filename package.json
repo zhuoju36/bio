@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "bio —— 面向建筑工程设计的联邦式专业插件平台（框架层）",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.6.0"

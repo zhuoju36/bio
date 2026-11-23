@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "bio \u5bbf\u4e3b\uff1aCordis \u9002\u914d\u5c42\u3001\u5e73\u53f0\u670d\u52a1\u88c5\u914d\u3001\u63d2\u4ef6\u52a0\u8f7d\u4e0e\u70ed\u91cd\u8f7d",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "中国建筑规范验算（样板）：GB 50011-2010 多高层层间位移角限值（ADR-0018）",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {

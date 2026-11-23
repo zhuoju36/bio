@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "CAD \u57fa\u7840\u63d2\u4ef6\uff1a\u56fe\u7eb8\u8bfb\u5199\u4e0e\u6587\u6863\uff08L2 \u57fa\u7840\u4e13\u4e1a\uff09",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {
