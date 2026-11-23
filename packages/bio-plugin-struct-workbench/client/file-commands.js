@@ -1,0 +1,1565 @@
+/**
+ * 「文件」选项卡的 7 条真命令：打开 / 保存 / 另存为 / 导入 / 库导入 / 导出结果 / 导出模型。
+ *
+ * | id | 分组 | 行为 |
+ * |---|---|---|
+ * | `struct.file.open` | 文件 | `<input type=file>` 选文件 → `POST /api/struct/document/open` |
+ * | `struct.file.save` | 文件 | `GET /api/struct/document.json` → 直接写盘（不可用则下载） |
+ * | `struct.file.save-as` | 文件 | 先 `POST …/validate`；复制文档、换新 guid 后再写盘 |
+ * | `struct.file.import` | 导入 | 同 open；文案明确"导入会替换当前文档（本轮无合并）" |
+ * | `struct.file.import-library` | 导入 | 打开材料库/截面库导入（复用定义对话框的 openLibrary 入口） |
+ * | `struct.file.export-results` | 导出 | 多工况先选工况 → 下载 `results.csv?case=` |
+ * | `struct.file.export-model` | 导出 | 下载 `model.csv` |
+ *
+ * ## 为什么客户端插件直接 fetch 这些端点
+ *
+ * 工作台数据源（`store.js` 文件头）只桥接**只读快照 + 两条事件**；文件页是
+ * 宿主级能力（文件选择、写盘、下载），不属于工作台编排面。与其在宿主桥接层
+ * 再造一组 `source.saveDocument()`（宿主不归本插件所有，也拿不到浏览器原生的
+ * 文件选择/写盘能力），不如让命令直接调 HTTP——端点契约由
+ * `examples/bio-demo-web/src/document-api.ts` 定义，响应体里的中文 message
+ * 本来就是给界面看的一行话。
+ *
+ * ## 失败文案不做二次创作
+ *
+ * 服务端的 message 是**可操作**的（"还没有打开文档，无法下载：请先打开一个
+ * 工作区"、"有多个工况，请用 ?case= 指定一个"）。这里把它原样交给 `notify`，
+ * 只在状态栏加动作前缀（"保存失败："），否则用户拿着"出错了"没法定位。
+ *
+ * ## 保存的回落策略（这是本文件最重要的决策）
+ *
+ * 1. `showSaveFilePicker`（File System Access API）可用 → 直接写盘；
+ * 2. 它不存在 / 自动化环境里没有可交互的保存对话框 → `<a download>` 下载，
+ *    并**明确说"已改为下载"**——绝不假装写盘成功；
+ * 3. 用户在原生对话框里按取消（`AbortError`）→ 什么都不做，也不下载。
+ *
+ * 第 2 条里"自动化环境"用的是 `navigator.webdriver`：无头/自动化浏览器没有
+ * 原生保存对话框，调用 picker 只会立刻得到一个 `AbortError`，与"用户主动取消"
+ * 无法区分。把两者混为一谈会有两种坏结果：要么自动化里永远存不下来，要么
+ * 真人按取消却被下载一份文件。所以先在"没有对话框的环境"整条跳过 picker。
+ *
+ * ## 另存为 = 新文档
+ *
+ * 另存为会**复制**当前文档、换一个新的 `guid`（IFC GlobalId，见
+ * `bio-core/src/identity.ts`），写完盘后把副本 `POST /document/open` 交给工作台：
+ * 后续 Ctrl+S 保存的就是新文档，而不是"保存到旧名字、内容却来自副本"。
+ * 校验放在复制之前，用当前文档回答"落盘会不会存下一份坏文档"。
+ *
+ * ## 未保存标记的两个事件
+ *
+ * 保存成功后广播 `bio:document-saved`，打开/导入/另存为成功后广播
+ * `bio:document-opened`（detail 带 `guid`）。宿主（`app.js`）据此清掉状态栏的
+ * `● 未保存`。为什么走窗口事件而不是 facade 新方法：与 `bio:document-replaced`
+ * 同一个约定，跨插件/宿主通道不扩大 `ClientPluginApi` 契约（客户端插件只认
+ * `api` 上的既有能力）。
+ */
+
+import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
+
+/* ─────────────────────────── 常量 ─────────────────────────── */
+
+/** 端点表。与 `examples/bio-demo-web/server.ts` 的文件页路由一一对应。 */
+export const FILE_ENDPOINTS = {
+  document: '/api/struct/document.json',
+  open: '/api/struct/document/open',
+  validate: '/api/struct/document/validate',
+  resultsCsv: '/api/struct/export/results.csv',
+  modelCsv: '/api/struct/export/model.csv',
+  state: '/api/struct/state',
+}
+
+/** 文件页的选项卡 id（`bio-ui` 的 `PLATFORM_RIBBON_TABS`）。 */
+export const FILE_TAB = 'file'
+
+/** 三个分组名（与任务表的「分组」列一致）。 */
+export const FILE_GROUP = '文件'
+export const IMPORT_GROUP = '导入'
+export const EXPORT_GROUP = '导出'
+
+/** 文档下载的 MIME：带 charset，浏览器下载后用 UTF-8 打开。 */
+export const DOCUMENT_MIME = 'application/json;charset=utf-8'
+
+/** CSV 下载的 MIME。内容里的 BOM 由服务端写（`export-csv.ts`），客户端不改一个字节。 */
+export const CSV_MIME = 'text/csv;charset=utf-8'
+
+/** 保存/打开成功的窗口事件（宿主 `app.js` 据此清「● 未保存」）。 */
+export const DOCUMENT_SAVED_EVENT = 'bio:document-saved'
+export const DOCUMENT_OPENED_EVENT = 'bio:document-opened'
+
+/** 三个非模态对话框的稳定 id（平台按 id 保证单实例 + 记忆位置）。 */
+export const FILE_DIALOG_IDS = {
+  saveAsConfirm: 'struct-workbench.file-save-as-confirm',
+  exportResults: 'struct-workbench.file-export-results',
+  importLibrary: 'struct-workbench.file-import-library',
+}
+
+/** 写入文件的三种结果（`writeTextFile` 的返回值 mode）。 */
+export const SAVE_MODE = {
+  picker: 'picker',
+  download: 'download',
+  cancelled: 'cancelled',
+}
+
+/** IFC GlobalId 的 64 字符表（与 `bio-core/src/identity.ts` 同一张表）。 */
+const IFC_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$'
+
+/** 22 位 IFC GlobalId 的长度。 */
+const IFC_GUID_LENGTH = 22
+
+/* ─────────────────────────── 小工具 ─────────────────────────── */
+
+/** 任意异常 → 可显示的一行文本（`String` 对畸形对象可能抛，一并兜住）。 */
+export function messageOf(error) {
+  if (error instanceof Error) return error.message
+  try {
+    return String(error)
+  } catch {
+    return '<无法显示的错误>'
+  }
+}
+
+/** 安全 JSON 解析：不是 JSON 返回 `undefined`（调用方区分"没解析出来"）。 */
+export function parseJsonSafe(text) {
+  if (typeof text !== 'string' || text.trim() === '') return undefined
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 从错误响应体里取**服务端原文**。
+ *
+ * 服务端统一用 `{ error: { code, message, field } }`；兼容旧版的
+ * `{ error: "一句话" }`。两样都没有才退回 `HTTP <status>`——这时消息是客户端
+ * 编的，不是服务端的，调用方仍会原样显示（至少不会是一句"出错了"）。
+ */
+export function serverMessageOf(payload, status) {
+  const error = payload !== null && typeof payload === 'object' ? payload.error : undefined
+  if (typeof error === 'string' && error.trim() !== '') return error
+  if (error !== null && typeof error === 'object') {
+    const message = error.message
+    if (typeof message === 'string' && message.trim() !== '') return message
+  }
+  return `HTTP ${String(status)}`
+}
+
+/** 从**文本**响应体里取服务端错误文案（导出端点失败时响应体是 JSON）。 */
+export function serverMessageFromBody(text, status) {
+  return serverMessageOf(parseJsonSafe(text), status)
+}
+
+/**
+ * 把一条问题折成 `code: message`。
+ *
+ * 畸形条目（`null`、缺 code/message、非对象）返回 `undefined` 由调用方跳过：
+ * 展示口径宁可少一行，也不能把半截对象拼成"像样的问题"。
+ */
+export function issueTextOf(issue) {
+  if (typeof issue === 'string' && issue.trim() !== '') return issue
+  if (issue === null || typeof issue !== 'object' || Array.isArray(issue)) return undefined
+  const code = typeof issue.code === 'string' ? issue.code.trim() : ''
+  const message = typeof issue.message === 'string' ? issue.message.trim() : ''
+  if (code === '' && message === '') return undefined
+  if (message === '') return code
+  return code === '' ? message : `${code}: ${message}`
+}
+
+/**
+ * 问题清单 → 逐条可读文本（最多 `limit` 条，其余折成"另有 N 条"）。
+ *
+ * 服务端返回的 `issues` 是运行时数据（版本可能不一致），这里逐条校验而不是
+ * `issues.map(...)`：畸形条目跳过，**不能让一个坏条目把整条提示吞掉**。
+ *
+ * @param {unknown} issues
+ * @param {number} [limit]
+ * @returns {string[]} 空数组 = 没有可显示的问题
+ */
+export function issueLines(issues, limit = 5) {
+  if (!Array.isArray(issues) || issues.length === 0) return []
+  const lines = []
+  for (const issue of issues) {
+    const text = issueTextOf(issue)
+    if (text !== undefined) lines.push(text)
+  }
+  if (lines.length === 0) return []
+  const shown = lines.slice(0, Math.max(1, limit))
+  if (lines.length > shown.length) shown.push(`另有 ${lines.length - shown.length} 条`)
+  return shown
+}
+
+/** 问题清单 → 一行可读文本（`；` 分隔）。 */
+export function formatIssues(issues, limit = 5) {
+  return issueLines(issues, limit).join('；')
+}
+
+/** 问题清单里能显示出来的条数（与 `formatIssues` 同一口径）。 */
+export function countIssues(issues) {
+  if (!Array.isArray(issues)) return 0
+  let count = 0
+  for (const issue of issues) {
+    if (issueTextOf(issue) !== undefined) count += 1
+  }
+  return count
+}
+
+/**
+ * `Content-Disposition` → 文件名。
+ *
+ * 优先 RFC 5987 的 `filename*=UTF-8''…`（服务端把中文名放这里），
+ * 退回 ASCII 的 `filename="…"`。`decodeURIComponent` 失败（被截断/非法转义）
+ * **不抛异常**，退回 ASCII 兜底：下载文件名退化总比整个保存失败好。
+ *
+ * @param {string|undefined|null} header
+ * @returns {string|undefined}
+ */
+export function fileNameFromContentDisposition(header) {
+  if (typeof header !== 'string' || header.trim() === '') return undefined
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(header)
+  if (star !== null) {
+    const raw = star[1].trim().replace(/^"(.*)"$/u, '$1')
+    try {
+      const decoded = decodeURIComponent(raw)
+      if (decoded.trim() !== '') return decoded
+    } catch {
+      // 非法百分号转义：继续找 ASCII 兜底名。
+    }
+  }
+  // 不能写成 `filename\s*=` 去误配 `filename*=`：`*` 挡在中间，正则不会命中。
+  const plain = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i.exec(header)
+  if (plain === null) return undefined
+  const value = (plain[1] ?? plain[2] ?? '').trim()
+  if (value === '') return undefined
+  return value.replace(/\\(.)/g, '$1')
+}
+
+/**
+ * 文件名清洗：非法字符 `/\:*?"<>|` 与 ASCII 控制字符 → `_`。
+ *
+ * 与服务端 `export-csv.ts` 的 `safeFileName` 同一规则（去掉 Windows 不接受的
+ * 结尾点/空格）。这里只在**响应头没给文件名**时用来兜底，规则从简但不能
+ * 造出 `文件 .json` 这种下载后被系统截断的名字。
+ */
+export function safeFileName(name, fallback = 'model') {
+  const sanitize = (raw) =>
+    String(raw)
+      .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_')
+      .trim()
+      .replace(/[. ]+$/u, '')
+  const primary = sanitize(name)
+  if (primary !== '') return primary
+  const backup = sanitize(fallback)
+  return backup === '' ? 'model' : backup
+}
+
+/**
+ * 响应头缺文件名时的默认名：文档的 `name` + `.bio.json`。
+ *
+ * 服务端永远给 `Content-Disposition`；这里只是"响应头被代理剥掉"时的兜底。
+ * 解析不了文档就退回 `model.bio.json`——不编造一个看起来像用户文件的名字。
+ */
+export function defaultDocumentFileName(text, fallback = 'model.bio.json') {
+  const document = parseJsonSafe(text)
+  const name = document !== null && typeof document === 'object' ? document.name : undefined
+  if (typeof name !== 'string' || name.trim() === '') return fallback
+  return `${safeFileName(name.trim())}.bio.json`
+}
+
+/** 文档 JSON 文本里的 `guid`（没有/形状不对 → `undefined`，不猜）。 */
+export function readDocumentGuid(text) {
+  const document = parseJsonSafe(text)
+  if (document === null || typeof document !== 'object' || Array.isArray(document)) return undefined
+  const guid = document.guid
+  return typeof guid === 'string' && guid !== '' ? guid : undefined
+}
+
+/**
+ * 把 `run.result.cases`（对象）的键读成工况名清单。
+ *
+ * 形状不对一律空数组：`cases` 是求解器写入的映射，不是数组；`null` / 数组 /
+ * 缺字段都表示"没有可选的工况"，调用方据此走"让服务端回答"的路径。
+ */
+export function caseNamesOf(snapshot) {
+  const cases = snapshot !== null && typeof snapshot === 'object' ? snapshot.run?.result?.cases : undefined
+  if (cases === null || typeof cases !== 'object' || Array.isArray(cases)) return []
+  return Object.keys(cases).filter((name) => name !== '')
+}
+
+/* ─────────────────────────── GUID ─────────────────────────── */
+
+/** 把 0..2^length-1 的整数编成 `length` 位 64 进制（高位在前，与 bio-core 一致）。 */
+function ifcB64(value, length) {
+  let out = ''
+  for (let i = length - 1; i >= 0; i--) {
+    out += IFC_CHARS[Math.floor(value / 64 ** i) % 64]
+  }
+  return out
+}
+
+/**
+ * 16 字节 → IFC GlobalId。
+ *
+ * 与 `bio-core/src/identity.ts` 的 `encodeIfcGuid` 同一算法：首字节 2 字符，
+ * 其后每 3 字节 4 字符，共 22 字符。**为什么在这里复制一份**：客户端插件是
+ * 浏览器原样下发的 ES module，不参与 TS 工程、不能 import 工作区包（裸模块
+ * 说明符解析不到），只能把这段 20 行的纯函数抄过来。
+ */
+function encodeGuidBytes(bytes) {
+  let out = ifcB64(bytes[0], 2)
+  for (let i = 1; i < 16; i += 3) {
+    out += ifcB64((bytes[i] << 16) + (bytes[i + 1] << 8) + bytes[i + 2], 4)
+  }
+  return out
+}
+
+/** 标准 UUID（36 或 32 位十六进制）→ IFC GlobalId。 */
+export function encodeIfcGuid(uuid) {
+  const hex = String(uuid).replace(/-/g, '').toLowerCase()
+  if (!/^[0-9a-f]{32}$/.test(hex)) throw new Error(`非法的 UUID: ${JSON.stringify(uuid)}`)
+  const bytes = new Uint8Array(16)
+  for (let i = 0; i < 16; i++) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return encodeGuidBytes(bytes)
+}
+
+/**
+ * 生成一个新的文档 guid（22 位 IFC GlobalId）。
+ *
+ * 优先 `crypto.randomUUID()`；非安全上下文（`http://` 非 localhost）下它不存在，
+ * 退回 `crypto.getRandomValues`；再没有才用 `Math.random`。最后这条只用于
+ * "另存为副本"的文档标识（不是安全凭据），并保留了 UUID v4 的版本/变体位。
+ */
+export function newDocumentGuid() {
+  const cryptoImpl = globalThis.crypto
+  if (cryptoImpl !== null && typeof cryptoImpl === 'object') {
+    if (typeof cryptoImpl.randomUUID === 'function') {
+      return encodeIfcGuid(cryptoImpl.randomUUID())
+    }
+    if (typeof cryptoImpl.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16)
+      cryptoImpl.getRandomValues(bytes)
+      bytes[6] = (bytes[6] & 0x0f) | 0x40
+      bytes[8] = (bytes[8] & 0x3f) | 0x80
+      return encodeGuidBytes(bytes)
+    }
+  }
+  const bytes = new Uint8Array(16)
+  for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256)
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  return encodeGuidBytes(bytes)
+}
+
+/**
+ * 复制一份文档并换上新的 `guid`（另存为 = 新文档）。
+ *
+ * `JSON.parse` 已经给出与新对象无共享引用的副本，这里只改根上的 guid。
+ * 传入的文本不是对象（数组/标量/坏 JSON）时抛可读错误——保存前的最后一道
+ * 自检，比写出一个后续打不开的文件好。
+ *
+ * @param {string} text 当前文档的 JSON 文本（来自 `GET /document.json`）
+ * @param {string} guid 新 guid
+ * @returns {Record<string, unknown>}
+ */
+export function copyDocumentWithNewGuid(text, guid) {
+  let document
+  try {
+    document = JSON.parse(text)
+  } catch (error) {
+    throw new Error(`当前文档不是合法 JSON：${messageOf(error)}`)
+  }
+  if (document === null || typeof document !== 'object' || Array.isArray(document)) {
+    throw new Error('当前文档的 JSON 不是对象（ProjectDocument 应是对象），无法另存为。')
+  }
+  document.guid = guid
+  return document
+}
+
+/* ─────────────────────────── HTTP 客户端 ─────────────────────────── */
+
+/** 读响应头里的 Content-Disposition；`fetch` 的 `Headers` 与测试替身都支持 `get`。 */
+function headerOf(response, name) {
+  try {
+    const headers = response?.headers
+    if (headers !== null && typeof headers === 'object' && typeof headers.get === 'function') {
+      const value = headers.get(name)
+      return typeof value === 'string' ? value : undefined
+    }
+  } catch {
+    // 读头失败不影响正文：文件名会退回默认名。
+  }
+  return undefined
+}
+
+/**
+ * 文件页的 HTTP 适配（可注入 `fetch`，Node 测试直接用假响应）。
+ *
+ * 所有方法**永远 resolve**：网络异常也折成 `{ ok: false, message }`，让命令
+ * 层只有一条失败分支；返回里的 `message` 是服务端原文（网络异常是异常原文）。
+ */
+export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS } = {}) {
+  const url = { ...FILE_ENDPOINTS, ...(endpoints ?? {}) }
+
+  function requireFetch() {
+    const fn = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch
+    if (typeof fn !== 'function') {
+      throw new Error('当前环境没有 fetch，无法访问文件页接口。')
+    }
+    return fn
+  }
+
+  async function readText(response) {
+    try {
+      const text = await response.text()
+      return typeof text === 'string' ? text : ''
+    } catch {
+      return ''
+    }
+  }
+
+  async function readJson(response) {
+    try {
+      return await response.json()
+    } catch {
+      return undefined
+    }
+  }
+
+  /** `GET /api/struct/document.json`：当前文档的 JSON 文本 + 下载文件名。 */
+  async function getDocument() {
+    let response
+    try {
+      response = await requireFetch()(url.document, { headers: { accept: 'application/json' } })
+    } catch (error) {
+      return { ok: false, message: messageOf(error) }
+    }
+    const text = await readText(response)
+    if (response.ok !== true) {
+      return { ok: false, status: response.status, message: serverMessageFromBody(text, response.status) }
+    }
+    const fileName =
+      fileNameFromContentDisposition(headerOf(response, 'content-disposition')) ??
+      defaultDocumentFileName(text)
+    return { ok: true, text, fileName }
+  }
+
+  /**
+   * `POST /api/struct/document/open`：把文件文本直接放进 `document` 字段。
+   *
+   * 服务端接受"JSON 文本"这种形态（`parseDocumentField`），所以客户端**不先
+   * 自己 JSON.parse**：被截断的文件由服务端回答"document 字段是字符串，但不是
+   * 合法 JSON"，这正是要原样显示给用户的那句话。
+   */
+  async function openDocument(documentText) {
+    let response
+    try {
+      response = await requireFetch()(url.open, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ document: documentText }),
+      })
+    } catch (error) {
+      return { ok: false, message: messageOf(error), issues: [] }
+    }
+    const payload = await readJson(response)
+    const issues = Array.isArray(payload?.issues) ? payload.issues : []
+    if (response.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: serverMessageOf(payload, response.status),
+        issues,
+      }
+    }
+    if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
+      // 200 但形状不认识：不把"没读懂响应"当成"打开成功"（决策不能猜）。
+      return {
+        ok: false,
+        status: response.status,
+        message: '打开响应缺少 ok:true，服务端与客户端版本可能不一致；文档未确认已打开。',
+        issues,
+      }
+    }
+    return {
+      ok: true,
+      // analysisBlocked 是决策字段：只有明确的 false 才允许分析（fail-closed，
+      // 与 store.js / struct-workbench-bridge.js 同一口径）。
+      analysisBlocked: payload.analysisBlocked !== false,
+      issues,
+      ...(payload.migratedFrom === undefined ? {} : { migratedFrom: payload.migratedFrom }),
+    }
+  }
+
+  /** `POST /api/struct/document/validate`：只校验，不替换文档。 */
+  async function validateDocument(documentText) {
+    let response
+    try {
+      response = await requireFetch()(url.validate, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ document: documentText }),
+      })
+    } catch (error) {
+      return { ok: false, message: messageOf(error), issues: [] }
+    }
+    const payload = await readJson(response)
+    const issues = Array.isArray(payload?.issues) ? payload.issues : []
+    if (response.ok !== true) {
+      return { ok: false, status: response.status, message: serverMessageOf(payload, response.status), issues }
+    }
+    if (payload === null || typeof payload !== 'object' || typeof payload.ok !== 'boolean') {
+      return {
+        ok: false,
+        status: response.status,
+        message: '校验响应缺少 ok 布尔值，无法判断文档是否可保存；已取消另存为。',
+        issues,
+      }
+    }
+    return {
+      ok: true,
+      valid: payload.ok === true,
+      issues,
+      ...(payload.migratedFrom === undefined ? {} : { migratedFrom: payload.migratedFrom }),
+    }
+  }
+
+  /** `GET /api/struct/state`：只取工况名清单（导出结果时要选工况）。 */
+  async function readCaseNames() {
+    let response
+    try {
+      response = await requireFetch()(url.state, { headers: { accept: 'application/json' } })
+    } catch (error) {
+      return { ok: false, message: messageOf(error) }
+    }
+    const payload = await readJson(response)
+    if (response.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: serverMessageOf(payload, response.status),
+      }
+    }
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, message: `${url.state} 的响应不是 JSON 对象，无法列出工况。` }
+    }
+    return { ok: true, names: caseNamesOf(payload) }
+  }
+
+  /** `GET /api/struct/export/results.csv?case=`。 */
+  async function exportResults(caseName) {
+    const base = url.resultsCsv
+    const target =
+      typeof caseName === 'string' && caseName !== ''
+        ? `${base}?case=${encodeURIComponent(caseName)}`
+        : base
+    let response
+    try {
+      response = await requireFetch()(target, { headers: { accept: 'text/csv' } })
+    } catch (error) {
+      return { ok: false, message: messageOf(error) }
+    }
+    const text = await readText(response)
+    if (response.ok !== true) {
+      return { ok: false, status: response.status, message: serverMessageFromBody(text, response.status) }
+    }
+    const fallback =
+      typeof caseName === 'string' && caseName !== ''
+        ? `results-${safeFileName(caseName, 'case')}.csv`
+        : 'results.csv'
+    return {
+      ok: true,
+      text,
+      fileName: fileNameFromContentDisposition(headerOf(response, 'content-disposition')) ?? fallback,
+    }
+  }
+
+  /** `GET /api/struct/export/model.csv`。 */
+  async function exportModel() {
+    let response
+    try {
+      response = await requireFetch()(url.modelCsv, { headers: { accept: 'text/csv' } })
+    } catch (error) {
+      return { ok: false, message: messageOf(error) }
+    }
+    const text = await readText(response)
+    if (response.ok !== true) {
+      return { ok: false, status: response.status, message: serverMessageFromBody(text, response.status) }
+    }
+    return {
+      ok: true,
+      text,
+      fileName: fileNameFromContentDisposition(headerOf(response, 'content-disposition')) ?? 'model.csv',
+    }
+  }
+
+  return { getDocument, openDocument, validateDocument, readCaseNames, exportResults, exportModel }
+}
+
+/* ─────────────────────────── 选文件 / 写盘 / 下载 ─────────────────────────── */
+
+/**
+ * 用 `<input type=file>` 选一个 JSON 文件并读成文本。
+ *
+ * 返回 `undefined` = 用户取消。`accept=".json,application/json"` 只是过滤器，
+ * 不是校验：内容层的判断永远交给服务端的 `/document/open`（版本门 + 文档校验）。
+ */
+export async function pickJsonFile({ documentRef = globalThis.document } = {}) {
+  if (documentRef === null || typeof documentRef !== 'object' || typeof documentRef.createElement !== 'function') {
+    throw new Error('当前环境没有 document，无法打开文件选择器。')
+  }
+  return new Promise((resolve, reject) => {
+    const input = documentRef.createElement('input')
+    input.type = 'file'
+    input.accept = '.json,application/json'
+    input.style.cssText = 'display:none'
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      try {
+        input.remove?.()
+      } catch {
+        // 摘不下来不影响结果；input 是隐藏的，留在 DOM 里也看不见。
+      }
+      resolve(value)
+    }
+    const fail = (error) => {
+      if (settled) return
+      settled = true
+      try {
+        input.remove?.()
+      } catch {
+        // 同上。
+      }
+      reject(error)
+    }
+    input.addEventListener('change', () => {
+      const files = input.files
+      const file = files !== null && typeof files === 'object' ? files[0] : undefined
+      if (file === undefined || file === null) {
+        finish(undefined)
+        return
+      }
+      let text
+      try {
+        text = file.text()
+      } catch (error) {
+        fail(new Error(`读取文件内容失败：${messageOf(error)}`))
+        return
+      }
+      Promise.resolve(text).then(
+        (value) => {
+          if (typeof value !== 'string') {
+            fail(new Error('读取文件内容失败：File.text() 没有返回文本。'))
+            return
+          }
+          finish({ name: typeof file.name === 'string' && file.name !== '' ? file.name : '未命名.json', text: value })
+        },
+        (error) => fail(new Error(`读取文件内容失败：${messageOf(error)}`)),
+      )
+    })
+    // Chrome 的 file input 有 `cancel` 事件；没有它的浏览器只能等 change。
+    input.addEventListener('cancel', () => finish(undefined))
+    const parent = documentRef.body
+    if (parent !== null && typeof parent === 'object' && typeof parent.append === 'function') {
+      parent.append(input)
+    }
+    if (typeof input.click !== 'function') {
+      fail(new Error('当前环境不支持文件选择（input.click 不可用）。'))
+      return
+    }
+    input.click()
+  })
+}
+
+/** 保存对话框的扩展名过滤器（picker 的 `types[].accept` 要求以 `.` 开头）。 */
+function pickerAcceptTypes(fileName, mime) {
+  const lower = String(fileName).toLowerCase()
+  const extension = lower.endsWith('.csv') ? '.csv' : lower.endsWith('.json') ? '.json' : ''
+  const base = String(mime).split(';')[0].trim()
+  return [{ description: 'bio 工程文件', accept: extension === '' ? { [base]: [] } : { [base]: [extension] } }]
+}
+
+/** `AbortError` = 用户关掉了原生保存对话框（不是失败，也不是"写完了"）。 */
+function isAbortError(error) {
+  return error !== null && typeof error === 'object' && error.name === 'AbortError'
+}
+
+/**
+ * 触发一次浏览器下载（`<a download>`）。
+ *
+ * 这是 File System Access API 的回落路径，也是两个 CSV 导出的唯一落盘方式。
+ * `URL.revokeObjectURL` 放在 `setTimeout` 之后：立刻 revoke 在部分浏览器里会
+ * 取消尚未开始的下载。
+ */
+export function downloadTextFile({
+  fileName,
+  text,
+  mime = 'text/plain;charset=utf-8',
+  documentRef = globalThis.document,
+  urlApi = globalThis.URL,
+  BlobCtor = globalThis.Blob,
+  setTimeoutFn = globalThis.setTimeout,
+} = {}) {
+  if (
+    documentRef === null ||
+    typeof documentRef !== 'object' ||
+    typeof documentRef.createElement !== 'function'
+  ) {
+    throw new Error('当前环境没有 document，无法触发下载。')
+  }
+  if (urlApi === null || typeof urlApi !== 'object' || typeof urlApi.createObjectURL !== 'function') {
+    throw new Error('当前环境没有 URL.createObjectURL，无法触发下载。')
+  }
+  if (typeof BlobCtor !== 'function') {
+    throw new Error('当前环境没有 Blob，无法触发下载。')
+  }
+  const blob = new BlobCtor([text], { type: mime })
+  const href = urlApi.createObjectURL(blob)
+  const anchor = documentRef.createElement('a')
+  anchor.href = href
+  anchor.download = fileName
+  anchor.style.cssText = 'display:none'
+  const parent = documentRef.body
+  if (parent !== null && typeof parent === 'object' && typeof parent.append === 'function') {
+    parent.append(anchor)
+  }
+  anchor.click()
+  try {
+    anchor.remove?.()
+  } catch {
+    // 摘不掉也不影响：隐藏元素，浏览器下载已经由 click 触发。
+  }
+  const revoke = () => {
+    try {
+      urlApi.revokeObjectURL?.(href)
+    } catch {
+      // revoke 失败只泄漏一个 blob URL，不影响已触发的下载。
+    }
+  }
+  if (typeof setTimeoutFn === 'function') setTimeoutFn(revoke, 1000)
+  else revoke()
+}
+
+/** 自动化/无头浏览器没有可交互的保存对话框（见文件头的"回落策略"）。 */
+function hasInteractiveSaveDialog(env) {
+  const nav = env !== null && typeof env === 'object' ? env.navigator : undefined
+  return nav === null || typeof nav !== 'object' ? true : nav.webdriver !== true
+}
+
+/**
+ * 把文本写到磁盘：优先 `showSaveFilePicker`，否则下载。
+ *
+ * 返回值里 `mode` 三态（`SAVE_MODE`）；下载时附带**为什么**没走直接写盘
+ * （`pickerAvailable` / `skipped` / `reason`），命令层据此给出可操作提示。
+ *
+ * @param {{
+ *   fileName: string,
+ *   text: string,
+ *   mime?: string,
+ *   picker?: Function,
+ *   download?: Function,
+ *   env?: object,
+ * }} options
+ * @returns {Promise<{ mode: string, pickerAvailable: boolean, skipped?: string, reason?: string }>}
+ */
+export async function writeTextFile({
+  fileName,
+  text,
+  mime = DOCUMENT_MIME,
+  picker,
+  download,
+  env = globalThis,
+} = {}) {
+  const pickerFn =
+    typeof picker === 'function'
+      ? picker
+      : env !== null && typeof env === 'object' && typeof env.showSaveFilePicker === 'function'
+        ? env.showSaveFilePicker.bind(env)
+        : undefined
+  const downloadFn = typeof download === 'function' ? download : downloadTextFile
+  const pickerAvailable = typeof pickerFn === 'function'
+
+  if (pickerAvailable && hasInteractiveSaveDialog(env)) {
+    try {
+      const handle = await pickerFn({
+        suggestedName: fileName,
+        types: pickerAcceptTypes(fileName, mime),
+      })
+      const writable = await handle.createWritable()
+      await writable.write(text)
+      await writable.close()
+      return { mode: SAVE_MODE.picker, pickerAvailable: true }
+    } catch (error) {
+      if (isAbortError(error)) {
+        // 用户主动取消：不写、不下载。这正是"取消"的语义。
+        return { mode: SAVE_MODE.cancelled, pickerAvailable: true }
+      }
+      // 写盘失败（权限/策略/句柄已失效）：退回下载，并把原因带出去。
+      downloadFn({ fileName, text, mime })
+      return { mode: SAVE_MODE.download, pickerAvailable: true, reason: messageOf(error) }
+    }
+  }
+
+  downloadFn({ fileName, text, mime })
+  return {
+    mode: SAVE_MODE.download,
+    pickerAvailable,
+    ...(pickerAvailable ? { skipped: 'no-dialog' } : {}),
+  }
+}
+
+/* ─────────────────────────── 对话框 ─────────────────────────── */
+
+/** dialog body 的所属文档：优先用 handle 给的（平台注入的 root 在正确文档里）。 */
+function dialogDocument(handle) {
+  const fromHandle = handle?.body?.ownerDocument
+  if (fromHandle !== null && typeof fromHandle === 'object') return fromHandle
+  return globalThis.document
+}
+
+/** 一个带边框/间距的说明段落（对话框里的固定样式，不引 CSS 文件）。 */
+function noteParagraph(doc, text) {
+  const note = doc.createElement('p')
+  note.style.cssText = 'margin:0 0 10px;color:#9fb3c6;font:12px/1.6 system-ui,sans-serif'
+  note.textContent = text
+  return note
+}
+
+/** 一行按钮容器。 */
+function actionRow(doc) {
+  const row = doc.createElement('div')
+  row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px'
+  return row
+}
+
+/** 一个对话框按钮。 */
+function dialogButton(doc, label, { primary = false, className = '' } = {}) {
+  const button = doc.createElement('button')
+  button.type = 'button'
+  button.textContent = label
+  if (className !== '') button.className = className
+  if (primary) button.className = `${button.className} is-primary`.trim()
+  button.style.cssText =
+    'height:26px;padding:0 14px;border:1px solid #1d4a63;border-radius:4px;' +
+    (primary ? 'background:#17384a;color:#d8e2ec;' : 'background:#111a22;color:#c7d5e2;') +
+    'font:12px system-ui,sans-serif;cursor:pointer'
+  return button
+}
+
+/**
+ * 打开一个非模态对话框；宿主没有对话框能力时返回 `undefined`。
+ *
+ * 与 `load-commands.js` 的 `askGeneratorInDialog` 同一写法：Promise 的
+ * `finish` 幂等，取消/关闭/确认三条路径只会 settle 一次。
+ */
+function openDialogOrUndefined(api, options) {
+  if (typeof api?.openDialog !== 'function') return undefined
+  try {
+    return api.openDialog(options)
+  } catch (error) {
+    return { error }
+  }
+}
+
+/** 通用的"关闭对话框并结算一次"包装。 */
+function createSettle(handle) {
+  let settled = false
+  return {
+    finish(resolve, value) {
+      if (settled) return
+      settled = true
+      try {
+        handle?.close?.()
+      } catch {
+        // 关窗失败不影响结果。
+      }
+      resolve(value)
+    },
+    get done() {
+      return settled
+    },
+  }
+}
+
+/**
+ * 「另存为」的确认框：列出问题（code/message）并让用户点"仍然保存"。
+ *
+ * 宿主没有对话框时退回 `window.confirm`（同步），再没有就**不保存**并说明原因：
+ * 一个会把坏文档静默落盘的"保存"比拒绝更糟。
+ */
+async function confirmSaveAsInDialog(api, { issues, note, confirmLabel }) {
+  const lines = issueLines(issues, 10)
+  const handle = openDialogOrUndefined(api, {
+    id: FILE_DIALOG_IDS.saveAsConfirm,
+    title: '另存为：文档存在问题',
+    width: 520,
+    height: 320,
+    modal: false,
+  })
+  if (handle === undefined) {
+    const confirmFn = globalThis.confirm
+    if (typeof confirmFn === 'function') {
+      return confirmFn(`${note}\n\n${lines.join('\n')}`) === true
+    }
+    api?.notify?.(
+      '当前宿主没有对话框能力，无法确认「仍然保存」；已取消另存为。请先按问题清单修正文档。',
+      'error',
+    )
+    return false
+  }
+  if (handle.error !== undefined) {
+    api?.notify?.(`另存为确认窗口打不开：${messageOf(handle.error)}`, 'error')
+    return false
+  }
+  return new Promise((resolve) => {
+    const settle = createSettle(handle)
+    const doc = dialogDocument(handle)
+    if (doc === undefined) {
+      settle.finish(resolve, false)
+      return
+    }
+    const body = handle.body
+    body.append(noteParagraph(doc, note))
+    if (lines.length > 0) {
+      const list = doc.createElement('ol')
+      list.style.cssText =
+        'margin:0 0 10px 18px;padding:0;color:#c7d5e2;font:12px/1.6 system-ui,sans-serif;max-height:150px;overflow:auto'
+      for (const line of lines) {
+        const item = doc.createElement('li')
+        item.textContent = line
+        list.append(item)
+      }
+      body.append(list)
+    }
+    const actions = actionRow(doc)
+    const cancel = dialogButton(doc, '取消', { className: 'bio-file-save-as-cancel' })
+    const confirm = dialogButton(doc, confirmLabel, {
+      primary: true,
+      className: 'bio-file-save-as-confirm',
+    })
+    cancel.addEventListener('click', () => settle.finish(resolve, false))
+    confirm.addEventListener('click', () => settle.finish(resolve, true))
+    actions.append(cancel, confirm)
+    body.append(actions)
+  })
+}
+
+/**
+ * 多工况时选一个工况（非模态下拉框）。
+ *
+ * 返回 `undefined` = 取消或宿主没有对话框能力。调用方**不替用户猜第一个**：
+ * 导出的数字要进计算书，工况选错是静默的错。
+ */
+async function chooseCaseInDialog(api, names) {
+  const handle = openDialogOrUndefined(api, {
+    id: FILE_DIALOG_IDS.exportResults,
+    title: '导出结果 CSV：选择工况',
+    width: 460,
+    height: 220,
+    modal: false,
+  })
+  if (handle === undefined) {
+    api?.notify?.(
+      '当前宿主没有对话框能力，无法选择导出工况；请在地址栏直接请求 ' +
+        '`/api/struct/export/results.csv?case=<工况名>`。',
+      'error',
+    )
+    return undefined
+  }
+  if (handle.error !== undefined) {
+    api?.notify?.(`工况选择窗口打不开：${messageOf(handle.error)}`, 'error')
+    return undefined
+  }
+  return new Promise((resolve) => {
+    const settle = createSettle(handle)
+    const doc = dialogDocument(handle)
+    if (doc === undefined) {
+      settle.finish(resolve, undefined)
+      return
+    }
+    const body = handle.body
+    const label = doc.createElement('label')
+    label.textContent = '工况'
+    label.style.cssText = 'display:block;margin:0 0 6px;font:12px system-ui,sans-serif;color:#9fb3c6'
+    const select = doc.createElement('select')
+    select.className = 'bio-file-export-case'
+    select.style.cssText = 'width:100%;height:26px;margin-bottom:8px'
+    for (const name of names) {
+      const option = doc.createElement('option')
+      option.value = name
+      option.textContent = name
+      select.append(option)
+    }
+    select.value = names[0]
+    body.append(label, select, noteParagraph(doc, `共 ${names.length} 个工况；导出的数字与界面上显示的同一份结果同源。`))
+    const actions = actionRow(doc)
+    const cancel = dialogButton(doc, '取消', { className: 'bio-file-export-cancel' })
+    const confirm = dialogButton(doc, '下载 CSV', {
+      primary: true,
+      className: 'bio-file-export-confirm',
+    })
+    cancel.addEventListener('click', () => settle.finish(resolve, undefined))
+    confirm.addEventListener('click', () => {
+      const value = select.value
+      settle.finish(resolve, typeof value === 'string' && value !== '' ? value : undefined)
+    })
+    actions.append(cancel, confirm)
+    body.append(actions)
+  })
+}
+
+/**
+ * 库导入入口选择：材料库还是截面库。
+ *
+ * 返回 `'material' | 'section' | undefined`。复用定义对话框的 `openLibrary`
+ * 入口（导入规则、重名、`origin.library` 都写在那边，见 `library-commands.js`）。
+ */
+async function chooseLibraryInDialog(api) {
+  const handle = openDialogOrUndefined(api, {
+    id: FILE_DIALOG_IDS.importLibrary,
+    title: '库导入',
+    width: 420,
+    height: 180,
+    modal: false,
+  })
+  if (handle === undefined) {
+    api?.notify?.('当前宿主没有对话框能力，无法选择材料库/截面库导入。', 'error')
+    return undefined
+  }
+  if (handle.error !== undefined) {
+    api?.notify?.(`库导入窗口打不开：${messageOf(handle.error)}`, 'error')
+    return undefined
+  }
+  return new Promise((resolve) => {
+    const settle = createSettle(handle)
+    const doc = dialogDocument(handle)
+    if (doc === undefined) {
+      settle.finish(resolve, undefined)
+      return
+    }
+    const body = handle.body
+    body.append(noteParagraph(doc, '从库中导入材料或截面定义；导入后可在定义对话框里继续修改。'))
+    const actions = actionRow(doc)
+    const cancel = dialogButton(doc, '取消', { className: 'bio-file-library-cancel' })
+    const material = dialogButton(doc, '材料库', { className: 'bio-file-library-material' })
+    const section = dialogButton(doc, '截面库', {
+      primary: true,
+      className: 'bio-file-library-section',
+    })
+    cancel.addEventListener('click', () => settle.finish(resolve, undefined))
+    material.addEventListener('click', () => settle.finish(resolve, 'material'))
+    section.addEventListener('click', () => settle.finish(resolve, 'section'))
+    actions.append(cancel, material, section)
+    body.append(actions)
+  })
+}
+
+/* ─────────────────────────── 图标 ─────────────────────────── */
+
+/** 24×24 Inline SVG（与骨架占位同一套画法，`currentColor` 跟随按钮态）。 */
+const svg = (body) =>
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" ' +
+  `stroke-linejoin="round" aria-hidden="true">${body}</svg>`
+
+const ICONS = {
+  open: svg('<path d="M3 7h6l2 2h10v10H3zM3 7v12"/>'),
+  save: svg('<path d="M5 3h11l3 3v15H5zM8 3v6h8V3M8 21v-7h8v7"/>'),
+  saveAs: svg('<path d="M5 3h10l3 3v8M5 3v18h8M8 3v6h7M8 21v-6h5"/><path d="M17 14l4 4-5 5h-4v-4z"/>'),
+  import: svg('<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>'),
+  library: svg('<path d="M5 4h4v16H5zM11 4h4v16h-4zM17 5l3 14"/>'),
+  results: svg('<path d="M4 4h16v16H4zM8 16v-4M12 16V8M16 16v-6"/>'),
+  model: svg('<path d="M4 5h16v14H4zM4 10h16M4 15h16M10 5v14"/>'),
+}
+
+/* ─────────────────────────── 命令 ─────────────────────────── */
+
+/**
+ * 造 7 条文件页命令。
+ *
+ * 返回 `{ commands, open, save, saveAs, importDocument, importLibrary, exportResults, exportModel }`：
+ * `commands` 交给功能区注册，其余方法让测试/宿主直接调用（与 `load-commands.js`
+ * 同一个形状）。每个方法**永远 resolve**，失败已在方法内 `notify` + `setStatus`。
+ *
+ * @param {{
+ *   api: object,
+ *   source?: object,
+ *   store?: object,
+ *   client?: ReturnType<typeof createFileClient>,
+ *   pickFile?: () => Promise<{ name: string, text: string } | undefined>,
+ *   writeFile?: typeof writeTextFile,
+ *   downloadFile?: typeof downloadTextFile,
+ *   makeGuid?: () => string,
+ *   dialogs?: { openMaterialDialog?: Function, openSectionDialog?: Function },
+ * }} options
+ */
+export function createFileCommands({
+  api,
+  source,
+  store,
+  client,
+  pickFile = pickJsonFile,
+  writeFile = writeTextFile,
+  downloadFile = downloadTextFile,
+  makeGuid = newDocumentGuid,
+  dialogs,
+} = {}) {
+  const fileClient = client ?? createFileClient({})
+  const openMaterial = dialogs?.openMaterialDialog ?? openMaterialDialog
+  const openSection = dialogs?.openSectionDialog ?? openSectionDialog
+
+  function notify(message, kind = 'info') {
+    try {
+      api?.notify?.(message, kind)
+    } catch (error) {
+      console.warn('[bio-workbench-client] 文件命令提示写入失败', error)
+    }
+  }
+
+  function setStatus(text) {
+    try {
+      api?.setStatus?.(text)
+    } catch (error) {
+      console.warn('[bio-workbench-client] 文件命令状态写入失败', error)
+    }
+  }
+
+  /** 失败：notify 用服务端原文（需要时追加工况/问题清单），状态栏加动作前缀。 */
+  function fail(label, message, issues = []) {
+    const details = formatIssues(issues)
+    notify(details === '' ? message : `${message}；${details}`, 'error')
+    setStatus(`${label}失败：${message}`)
+    return false
+  }
+
+  /** 打开/导入/另存为之后：先让数据源重读快照，再刷新面板。 */
+  async function refreshAfterOpen() {
+    if (source !== null && typeof source === 'object' && typeof source.reload === 'function') {
+      try {
+        await source.reload()
+      } catch (error) {
+        // 打开已经成功；面板随后还会由 SSE 再刷新一次。不把"重读失败"说成"打开失败"。
+        console.warn('[bio-workbench-client] 打开后重读工作台快照失败', error)
+      }
+    }
+    try {
+      store?.refresh?.()
+    } catch (error) {
+      console.warn('[bio-workbench-client] 打开后刷新面板失败', error)
+    }
+  }
+
+  /** 广播窗口事件（无 window / 无 CustomEvent 的环境静默跳过：状态在命令里已报过）。 */
+  function broadcast(name, detail) {
+    try {
+      if (typeof window !== 'object' || window === null || typeof window.dispatchEvent !== 'function') {
+        return
+      }
+      if (typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent(name, { detail }))
+      } else {
+        const event = new Event(name)
+        event.detail = detail
+        window.dispatchEvent(event)
+      }
+    } catch (error) {
+      console.warn(`[bio-workbench-client] 广播 ${name} 失败`, error)
+    }
+  }
+
+  /**
+   * 打开/导入的公共流程。
+   *
+   * @param {{ label: string, replaceNotice?: string }} options
+   */
+  async function openFlow({ label, replaceNotice }) {
+    // 先说明"导入会替换当前文档"：用户点下去之前就该知道后果，而不是选完文件才说。
+    if (replaceNotice !== undefined) notify(replaceNotice, 'info')
+    let picked
+    try {
+      picked = await pickFile()
+    } catch (error) {
+      return fail(label, messageOf(error))
+    }
+    if (picked === undefined || picked === null) {
+      notify(`已取消${label}`, 'info')
+      setStatus(`已取消${label}`)
+      return false
+    }
+    const fileName =
+      typeof picked.name === 'string' && picked.name !== '' ? picked.name : '所选文件'
+    setStatus(`正在打开 ${fileName}…`)
+    const opened = await fileClient.openDocument(picked.text)
+    if (!opened.ok) return fail(label, opened.message, opened.issues)
+    await refreshAfterOpen()
+    broadcast(DOCUMENT_OPENED_EVENT, {
+      fileName,
+      guid: readDocumentGuid(picked.text),
+      analysisBlocked: opened.analysisBlocked,
+    })
+    const issueCount = countIssues(opened.issues)
+    if (opened.analysisBlocked) {
+      // 坏文档也要能打开：这里把**具体问题**给出去，并明说求解被禁用。
+      const details = formatIssues(opened.issues) || '（服务端未列出具体问题）'
+      notify(`文档已打开，但求解已禁用：${details}`, 'error')
+      setStatus(`已打开 ${fileName}（求解已禁用，${issueCount} 条问题）`)
+    } else {
+      notify(`已打开 ${fileName}`, 'info')
+      setStatus(`已打开 ${fileName}`)
+    }
+    if (opened.migratedFrom !== undefined) {
+      notify(`文档格式已从 v${opened.migratedFrom} 自动升级。`, 'info')
+    }
+    return true
+  }
+
+  /**
+   * 写盘 + 反馈。`picker` / `download` 的差异在这里统一翻译成人话。
+   *
+   * 返回 `{ ok, cancelled? }`；失败时 message 是**写盘层**的原文。
+   */
+  async function writeAndReport({ fileName, text, mime, label }) {
+    let result
+    try {
+      result = await writeFile({ fileName, text, mime })
+    } catch (error) {
+      return { ok: false, message: messageOf(error) }
+    }
+    if (result === null || typeof result !== 'object') {
+      return { ok: false, message: '保存接口没有返回结果（picker/download/cancelled），无法确认是否已写盘。' }
+    }
+    if (result.mode === SAVE_MODE.cancelled) {
+      notify(`已取消${label}`, 'info')
+      setStatus(`已取消${label}`)
+      return { ok: false, cancelled: true }
+    }
+    if (result.mode === SAVE_MODE.picker) {
+      notify(`已保存到磁盘：${fileName}`, 'info')
+      setStatus(`已保存 ${fileName}`)
+    } else if (result.mode === SAVE_MODE.download) {
+      // 绝不说成"已写盘"：这是浏览器下载，用户还要在自己的下载目录里找。
+      let notice
+      if (typeof result.reason === 'string' && result.reason !== '') {
+        notice = `直接写盘失败（${result.reason}），已改为下载：${fileName}`
+      } else if (result.pickerAvailable === false) {
+        notice = `当前浏览器不支持直接写盘（showSaveFilePicker 不可用），已改为下载：${fileName}`
+      } else {
+        notice = `当前环境没有可交互的保存对话框，已改为下载：${fileName}`
+      }
+      notify(notice, 'info')
+      setStatus(`已改为下载 ${fileName}`)
+    } else {
+      return { ok: false, message: `保存接口返回了未知结果（${String(result.mode)}）` }
+    }
+    broadcast(DOCUMENT_SAVED_EVENT, { fileName })
+    return { ok: true, mode: result.mode }
+  }
+
+  /** 打开（`struct.file.open`）。 */
+  async function open() {
+    try {
+      return await openFlow({ label: '打开' })
+    } catch (error) {
+      return fail('打开', messageOf(error))
+    }
+  }
+
+  /** 保存（`struct.file.save`）：读当前文档 → 写盘/下载。 */
+  async function save() {
+    try {
+      setStatus('正在读取当前文档…')
+      const document = await fileClient.getDocument()
+      if (!document.ok) return fail('保存', document.message)
+      const written = await writeAndReport({
+        fileName: document.fileName,
+        text: document.text,
+        mime: DOCUMENT_MIME,
+        label: '保存',
+      })
+      if (!written.ok) {
+        if (written.cancelled === true) return false
+        return fail('保存', written.message)
+      }
+      return true
+    } catch (error) {
+      return fail('保存', messageOf(error))
+    }
+  }
+
+  /**
+   * 另存为（`struct.file.save-as`）：校验 → 复制换 guid → 写盘 → 工作台打开副本。
+   *
+   * 校验放在复制前：它回答的是"当前这份内容落盘会不会是一份坏文档"。
+   * 新 guid 放在写盘前，落盘的就是**新文档**，随后的 open 让后续保存对得上。
+   */
+  async function saveAs() {
+    try {
+      setStatus('正在读取当前文档…')
+      const document = await fileClient.getDocument()
+      if (!document.ok) return fail('另存为', document.message)
+
+      setStatus('正在校验文档…')
+      const validation = await fileClient.validateDocument(document.text)
+      if (!validation.ok) return fail('另存为', validation.message, validation.issues)
+      if (validation.valid === false) {
+        const issueCount = countIssues(validation.issues)
+        const proceed = await confirmSaveAsInDialog(api, {
+          issues: validation.issues,
+          note:
+            `文档校验未通过（${issueCount} 条问题）。另存为会写出这份内容；` +
+            '保存后的副本可能无法求解。仍要保存吗？',
+          confirmLabel: '仍然保存',
+        })
+        if (!proceed) {
+          notify('已取消另存为（文档校验未通过）', 'info')
+          setStatus('已取消另存为')
+          return false
+        }
+      } else {
+        const warning = formatIssues(validation.issues)
+        if (warning !== '') notify(`文档校验通过（${countIssues(validation.issues)} 条提示）：${warning}`, 'info')
+      }
+      if (validation.migratedFrom !== undefined) {
+        notify(`校验时文档格式已从 v${validation.migratedFrom} 自动升级（保存的内容仍是当前工作台文档）。`, 'info')
+      }
+
+      let copy
+      try {
+        copy = copyDocumentWithNewGuid(document.text, makeGuid())
+      } catch (error) {
+        return fail('另存为', messageOf(error))
+      }
+      const text = JSON.stringify(copy, null, 2)
+      setStatus(`正在另存为 ${document.fileName}…`)
+      const written = await writeAndReport({
+        fileName: document.fileName,
+        text,
+        mime: DOCUMENT_MIME,
+        label: '另存为',
+      })
+      if (!written.ok) {
+        if (written.cancelled === true) return false
+        return fail('另存为', written.message)
+      }
+
+      // 文件已经写出去了。再让工作台换成副本：后续 Ctrl+S 保存的必须是新文档，
+      // 否则会出现"文件叫新名字、保存的却是旧文档"的错位。
+      const reopened = await fileClient.openDocument(text)
+      if (!reopened.ok) {
+        notify(`文件已保存，但工作台未能打开副本：${reopened.message}`, 'error')
+        setStatus(`已另存为 ${document.fileName}（工作台未切换）`)
+        return true
+      }
+      await refreshAfterOpen()
+      broadcast(DOCUMENT_OPENED_EVENT, {
+        fileName: document.fileName,
+        guid: copy.guid,
+        analysisBlocked: reopened.analysisBlocked,
+      })
+      notify(
+        reopened.analysisBlocked
+          ? `已另存为新文档：${document.fileName}（副本存在会阻止分析的问题，求解已禁用）`
+          : `已另存为新文档：${document.fileName}`,
+        'info',
+      )
+      setStatus(`已另存为 ${document.fileName}`)
+      return true
+    } catch (error) {
+      return fail('另存为', messageOf(error))
+    }
+  }
+
+  /**
+   * 导入（`struct.file.import`）。
+   *
+   * 本轮没有合并语义：直接打开 = 替换当前文档。提示必须说清楚，不能让用户
+   * 以为选中的构件/材料会被并进现有模型。
+   */
+  async function importDocument() {
+    try {
+      return await openFlow({
+        label: '导入',
+        replaceNotice: '导入会替换当前文档（本轮无合并）。',
+      })
+    } catch (error) {
+      return fail('导入', messageOf(error))
+    }
+  }
+
+  /** 库导入（`struct.file.import-library`）：选材料库/截面库，打开对应定义对话框。 */
+  async function importLibrary() {
+    try {
+      const choice = await chooseLibraryInDialog(api)
+      if (choice === undefined) {
+        notify('已取消库导入', 'info')
+        setStatus('已取消库导入')
+        return false
+      }
+      try {
+        if (choice === 'material') openMaterial(api, { source, openLibrary: true })
+        else openSection(api, { source, openLibrary: true })
+      } catch (error) {
+        return fail('库导入', `导入窗口打不开：${messageOf(error)}`)
+      }
+      notify(choice === 'material' ? '已打开材料库导入' : '已打开截面库导入', 'info')
+      setStatus(choice === 'material' ? '已打开材料库导入' : '已打开截面库导入')
+      return true
+    } catch (error) {
+      return fail('库导入', messageOf(error))
+    }
+  }
+
+  /**
+   * 导出结果 CSV（`struct.file.export-results`）。
+   *
+   * 多工况必须让用户选：服务端在没有 `?case=` 时返回 400 + 可用列表，
+   * 但我们有了 `/api/struct/state` 的 `run.result.cases`，可以直接给出下拉框，
+   * 而不是让用户先点一次、读一段错误、再改 URL。
+   */
+  async function exportResults() {
+    try {
+      setStatus('正在读取求解结果工况…')
+      const reading = await fileClient.readCaseNames()
+      const names = reading.ok ? reading.names : []
+      let caseName = ''
+      if (names.length > 1) {
+        const chosen = await chooseCaseInDialog(api, names)
+        if (chosen === undefined) {
+          notify('已取消导出结果', 'info')
+          setStatus('已取消导出结果')
+          return false
+        }
+        caseName = chosen
+      } else if (names.length === 1) {
+        caseName = names[0]
+      }
+      // names 为空（或读快照失败）时不带 case：让服务端用自己的口径回答
+      // "还没有结果 / 结果已过期 / 有多个工况"，而不是客户端编一句。
+      const exported = await fileClient.exportResults(caseName)
+      if (!exported.ok) return fail('导出结果', exported.message)
+      try {
+        downloadFile({ fileName: exported.fileName, text: exported.text, mime: CSV_MIME })
+      } catch (error) {
+        return fail('导出结果', `下载失败：${messageOf(error)}`)
+      }
+      notify(`已导出结果：${exported.fileName}`, 'info')
+      setStatus(`已导出结果 ${exported.fileName}`)
+      return true
+    } catch (error) {
+      return fail('导出结果', messageOf(error))
+    }
+  }
+
+  /** 导出模型 CSV（`struct.file.export-model`）。 */
+  async function exportModel() {
+    try {
+      setStatus('正在读取当前文档…')
+      const exported = await fileClient.exportModel()
+      if (!exported.ok) return fail('导出模型', exported.message)
+      try {
+        downloadFile({ fileName: exported.fileName, text: exported.text, mime: CSV_MIME })
+      } catch (error) {
+        return fail('导出模型', `下载失败：${messageOf(error)}`)
+      }
+      notify(`已导出模型：${exported.fileName}`, 'info')
+      setStatus(`已导出模型 ${exported.fileName}`)
+      return true
+    } catch (error) {
+      return fail('导出模型', messageOf(error))
+    }
+  }
+
+  /** 每条命令的 `run` 都要吞异常：功能区不接 Promise 的 rejection。 */
+  const run = (fn) => () => {
+    const pending = fn()
+    if (pending !== null && typeof pending === 'object' && typeof pending.catch === 'function') {
+      pending.catch((error) => notify(`文件命令失败：${messageOf(error)}`, 'error'))
+    }
+    return pending
+  }
+
+  const commands = [
+    {
+      id: 'struct.file.open',
+      title: '打开…',
+      tab: FILE_TAB,
+      group: FILE_GROUP,
+      order: 10,
+      size: 'large',
+      icon: ICONS.open,
+      run: run(open),
+    },
+    {
+      id: 'struct.file.save',
+      title: '保存',
+      tab: FILE_TAB,
+      group: FILE_GROUP,
+      order: 20,
+      size: 'large',
+      icon: ICONS.save,
+      run: run(save),
+    },
+    {
+      id: 'struct.file.save-as',
+      title: '另存为…',
+      tab: FILE_TAB,
+      group: FILE_GROUP,
+      order: 30,
+      size: 'large',
+      icon: ICONS.saveAs,
+      run: run(saveAs),
+    },
+    {
+      id: 'struct.file.import',
+      title: '导入…',
+      tab: FILE_TAB,
+      group: IMPORT_GROUP,
+      order: 10,
+      size: 'small',
+      icon: ICONS.import,
+      run: run(importDocument),
+    },
+    {
+      id: 'struct.file.import-library',
+      title: '库导入…',
+      tab: FILE_TAB,
+      group: IMPORT_GROUP,
+      order: 20,
+      size: 'small',
+      icon: ICONS.library,
+      run: run(importLibrary),
+    },
+    {
+      id: 'struct.file.export-results',
+      title: '结果 CSV',
+      tab: FILE_TAB,
+      group: EXPORT_GROUP,
+      order: 10,
+      size: 'small',
+      icon: ICONS.results,
+      run: run(exportResults),
+    },
+    {
+      id: 'struct.file.export-model',
+      title: '模型 CSV',
+      tab: FILE_TAB,
+      group: EXPORT_GROUP,
+      order: 20,
+      size: 'small',
+      icon: ICONS.model,
+      run: run(exportModel),
+    },
+  ]
+
+  return {
+    commands,
+    open,
+    save,
+    saveAs,
+    importDocument,
+    importLibrary,
+    exportResults,
+    exportModel,
+  }
+}
