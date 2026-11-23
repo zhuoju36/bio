@@ -228,7 +228,11 @@ export function createShell(options: ShellOptions): Shell {
   const aiRoot = slots.ai.root
   aiRoot.classList.add('bio-ai')
   const aiStar = h('span', 'bio-ai-star', '✦')
+  // 没有 AI 面板时给一句空态提示，避免只剩一个 ✦ 的 38px 空条；
+  // 面板一挂上就隐藏（输入框的占位文案由 AI 面板自己决定）
+  const aiPlaceholder = h('span', 'bio-ai-placeholder', '用自然语言操作…')
   aiRoot.insertBefore(aiStar, aiRoot.firstChild)
+  aiRoot.insertBefore(aiPlaceholder, slots.ai.header)
 
   // ── 状态栏 ──────────────────────────────────────────────────
   const statusBar = h('footer', 'bio-status')
@@ -361,6 +365,7 @@ export function createShell(options: ShellOptions): Shell {
     }
     // 左栏只有一个面板时不画活动栏：设计稿左栏直接就是树
     leftActivity.style.display = leftSlot.panels.length > 1 ? '' : 'none'
+    aiPlaceholder.style.display = slotHasPanels('ai') ? 'none' : ''
   }
 
   const applyLayout = (): void => {

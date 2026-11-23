@@ -39,6 +39,17 @@ import type { ShellLayoutStore } from './layout.ts'
  * | `ai`     | 自然语言输入条                 | 38px    | 否（常驻） |
  *
  * 折叠快捷键：`F9` 左栏、`F10` 底栏、`F11` 右栏（`F5` 留给"求解"，外壳不绑定）。
+ *
+ * 几条布局约定：
+ *
+ *  - `left` 顶部固定有平台区（工作区下拉、标题/副标题、设置按钮），下面是面板；
+ *    多个 left 面板由活动栏（`icon` + 标题）切换，同一时刻只显示一个。
+ *  - `left`/`right`/`bottom` 没有面板时自动隐藏，不留空条；
+ *    `bottom` 默认展开（折叠状态持久化）。
+ *  - `ai` 槽只有 38px 高、外壳不画标签栏（同一时刻只显示一个 AI 面板）；
+ *    展开的会话抽屉由 AI 面板**自己**用 `position: fixed` 之类的布局画在条上方
+ *    （槽位 `overflow: hidden`，普通子元素溢出会被裁剪）。
+ *  - `main` 常显；`main` 只有一个面板时不画标签栏。
  */
 export type SlotId = 'left' | 'main' | 'right' | 'bottom' | 'ai'
 

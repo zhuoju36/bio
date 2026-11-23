@@ -769,11 +769,16 @@ test('契约：面板 mount 抛错被隔离，槽位显示原因且其他面板�
 
 test('AI 槽：不画标签栏、常驻；面板内容由插件渲染', () => {
   const { doc, root, shell } = createHarness()
+  const aiRoot = slotRoot(root, 'ai')
+  const placeholder = byClassOne(aiRoot, 'bio-ai-placeholder')
+  assert.ok(placeholder !== undefined)
+  assert.equal(placeholder.style.display, '', '没有 AI 面板时显示空态提示，而不是只有 ✦ 的空条')
+
   shell.registerPanel(textPanel('plug.ai', 'ai', '用自然语言操作…'))
 
-  const aiRoot = slotRoot(root, 'ai')
   assert.equal(isHidden(aiRoot), false)
   assert.equal(byClassOne(aiRoot, 'bio-ai-star')?.textContent, '✦')
+  assert.equal(placeholder.style.display, 'none', 'AI 面板挂上后空态提示让位')
   assert.match(slotBody(root, 'ai').textContent, /用自然语言操作/)
   const head = byClassOne(aiRoot, 'bio-slot-head')
   assert.equal(head?.style.display, 'none', '38px 的 AI 条不该有标签栏')
