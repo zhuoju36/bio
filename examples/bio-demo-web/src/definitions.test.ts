@@ -514,3 +514,57 @@ test('从库导入的条目确实能写进文档（materialFromLibrary 与端点
   // 只是确认 fixture 的类型：FORMAT_VERSION 与文档同一版本。
   assert.equal(service.document().formatVersion, FORMAT_VERSION)
 })
+
+/* ─────────── 对话框模型 ↔ 真形状注册表（预览数字对拍） ─────────── */
+
+/*
+ * 客户端对话框的参数行与预览由 `definitions-model.js` 生成，形状数据来自
+ * `section-shapes.ts` 的注册表。这里用**真注册表**跑一次，锁住"预览数字与
+ * 派生层同一份公式"：矩形 400×400 的解析值是 A = b·h = 0.16 m²、
+ * Iu = Iv = b·h³/12 = 2.13333e-3 m⁴、W = Iu/(h/2) = 1.06667e-2 m³、
+ * Wpl = b·h²/4 = 1.6e-2 m³。
+ *
+ * 形状替身测"结构"（几个参数行、哪些必填），这里测"数值"——两者分开，
+ * 真公式改动时只有这一条会响。
+ */
+test('对话框模型：真矩形 400×400 的预览与解析值对拍', async () => {
+  const { createBuiltinSectionShapeRegistry } = await import('@zhuoju36/bio-struct-analysis')
+  const { validateSectionDraft, paramRows, findShapeSpec } = await import(
+    '@zhuoju36/bio-plugin-struct-workbench/client/definitions-model.js'
+  )
+  const shapes = createBuiltinSectionShapeRegistry().list()
+
+  const rectRows = paramRows(findShapeSpec(shapes, 'rect'), {})
+  assert.equal(rectRows.length, 2, '矩形只有 b/h 两个参数')
+  assert.equal(paramRows(findShapeSpec(shapes, 'h'), {}).length, 6, 'H 型钢 6 个参数')
+
+  const result = validateSectionDraft(
+    { name: '400×400', shape: 'rect', params: { b: '0.4', h: '0.4' } },
+    { shapes },
+  )
+  assert.deepEqual(result.errors, [])
+  assert.equal(result.preview.ok, true)
+  // allowJs 不开启 checkJs：预览行的形状由 `definitions-model.js` 的
+  // `previewRows()` 保证（key/label/unit/value/text），这里断言只为在 TS 侧可读。
+  type PreviewRow = { readonly key: string; readonly text: string; readonly value: number }
+  const rows = result.preview.rows as PreviewRow[]
+  const byKey = Object.fromEntries(rows.map((row) => [row.key, row])) as Record<string, PreviewRow>
+  const rowOf = (key: string): PreviewRow => {
+    const row = byKey[key]
+    assert.ok(row, `预览里应当有 ${key}`)
+    return row
+  }
+  const close = (actual: number, expected: number) =>
+    assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} ≠ ${expected}`)
+
+  close(rowOf('A').value, 0.16)
+  close(rowOf('Iu').value, (0.4 * 0.4 ** 3) / 12)
+  close(rowOf('Iv').value, (0.4 * 0.4 ** 3) / 12)
+  close(rowOf('Wu').value, (0.4 * 0.4 ** 3) / 12 / 0.2)
+  close(rowOf('WplU').value, (0.4 * 0.4 ** 2) / 4)
+  assert.equal(rowOf('A').text, '0.16')
+  assert.equal(rowOf('Iu').text, '2.133e-3')
+  assert.equal(rowOf('Iv').text, '2.133e-3')
+  assert.equal(rowOf('Wu').text, '1.067e-2')
+  assert.equal(rowOf('WplU').text, '1.6e-2')
+})
