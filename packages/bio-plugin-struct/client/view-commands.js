@@ -424,6 +424,9 @@ export function createResultCommands({ store, report = () => {}, target = global
 
   const viewCommands = RESULT_VIEW_COMMANDS.map(({ id, view, label, order, icon }) => ({
     id,
+    // 小按钮（图标 + 文字横排，宽度自适应）：标题像 `✓ 弯矩 M_y` 有 7 个字符，
+    // 大按钮固定 56px 宽 + 标题 max-width 52px 会截成 `✓ 弯矩…`。实测过。
+    size: 'small',
     // 函数标题：`refresh()` 会在结果视图变化后重新求值（不需要重注册）。
     title: () => resultViewTitle(label, view, store.resultView),
     tab: RESULT_TAB,
@@ -440,6 +443,7 @@ export function createResultCommands({ store, report = () => {}, target = global
   const table = {
     id: 'struct.result.table',
     title: '结果表',
+    size: 'small',
     tab: RESULT_TAB,
     group: '输出',
     order: 20,
@@ -462,6 +466,7 @@ export function createResultCommands({ store, report = () => {}, target = global
   const reportCommand = {
     id: 'struct.result.report',
     title: '报告…',
+    size: 'small',
     tab: RESULT_TAB,
     group: '输出',
     order: 21,
