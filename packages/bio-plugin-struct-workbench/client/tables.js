@@ -59,6 +59,8 @@
 import { createLazyArray } from './lazy-array.js'
 import { createPanel } from './panel.js'
 import {
+  LOAD_CASE_KIND_LABELS,
+  LOAD_DIRECTION_LABELS,
   MEMBER_KIND_LABELS,
   isShellKind,
   labelFor,
@@ -72,8 +74,10 @@ import {
   toDisplayAngle,
   toDisplayForce,
   toDisplayLength,
+  toDisplayLineLoad,
   toDisplayMemberLength,
   toDisplayMoment,
+  toDisplaySurfaceLoad,
 } from './units.js'
 import { h } from './vdom.js'
 import { createVirtualList } from './virtual-list.js'
@@ -81,10 +85,11 @@ import { createVirtualList } from './virtual-list.js'
 // 表格与模型树用同一份截面/材料短标签（见 labels.js），这里再导出一次便于测试。
 export { sectionLabel, materialLabel }
 
-/** 四个标签；顺序即设计稿里的顺序。 */
+/** 五个标签；顺序即设计稿里的顺序。 */
 export const TABLE_TABS = [
   { id: 'members', label: '构件表' },
   { id: 'results', label: '结果表' },
+  { id: 'loads', label: '荷载表' },
   { id: 'issues', label: '校验问题' },
   { id: 'messages', label: '消息' },
 ]
@@ -1030,6 +1035,167 @@ export function buildMessageTable(view, range) {
   })
 }
 
+/** 一条荷载在表格里的三列文本：类型 / 分量 / 数值。 */
+function loadCells(load) {
+  if (load === null || typeof load !== 'object') {
+    return { type: '空荷载条目', component: '—', value: '—' }
+  }
+  if (load.kind === 'nodal') {
+    const components = load.components ?? {}
+    const key = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'].find(
+      (candidate) => finiteNumber(components[candidate]) !== undefined,
+    )
+    const value = key === undefined ? undefined : components[key]
+    return {
+      type: '结点荷载',
+      component: key ?? '—',
+      value:
+        value === undefined
+          ? '—'
+          : key.startsWith('m')
+            ? toDisplayMoment(value)
+            : toDisplayForce(value),
+    }
+  }
+  if (load.kind === 'line') {
+    return {
+      type: '线荷载',
+      component: labelFor(LOAD_DIRECTION_LABELS, load.direction),
+      value: toDisplayLineLoad(load.q),
+    }
+  }
+  if (load.kind === 'surface') {
+    return {
+      type: '面荷载',
+      component: labelFor(LOAD_DIRECTION_LABELS, load.direction),
+      value: toDisplaySurfaceLoad(load.q),
+    }
+  }
+  if (load.kind === 'temperature') {
+    return {
+      type: '温度荷载',
+      component: 'dtUniform',
+      value: `${formatNumber(load.dtUniform)} K`,
+    }
+  }
+  return { type: `未知类型「${String(load.kind)}」`, component: '—', value: '—' }
+}
+
+/** 局部数值格式：温度荷载的 K 值不在 units.js 的工程量纲里，这里只做紧凑显示。 */
+function formatNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? String(Number(value.toPrecision(6)))
+    : '—'
+}
+
+/**
+ * 纯函数：视图状态 → **荷载表**（只读 + 删除按钮，编辑走右栏对话框）。
+ *
+ * 列出**所有样式下的所有荷载**（样式 / 目标 / 类型 / 分量 / 数值 / 操作）。
+ * 为什么要有这张表：右栏是"按样式分组"的阅读顺序，查"这根梁上到底有哪些荷载"
+ * 要翻遍所有样式；底栏给一张平表，才能按目标构件扫一眼。
+ *
+ * 删除按钮是表里的唯一写操作。编辑不在这里做：一条荷载的字段（类型 / 方向 /
+ * 数值）是成套的，表格里逐格改会绕过 `loadDraftErrors` 的跨字段校验
+ * （例如面荷载只能落在板墙上），所以"编辑"统一走 `openLoadEditorDialog`。
+ */
+export function buildLoadTable(view, range) {
+  const columns = [
+    { key: 'pattern', label: '样式', width: '18%' },
+    { key: 'target', label: '目标', width: '18%' },
+    { key: 'type', label: '类型', width: '10%' },
+    { key: 'component', label: '分量', width: '14%' },
+    { key: 'value', label: '数值', numeric: true, width: '18%' },
+    { key: 'actions', label: '操作', width: '12%' },
+  ]
+  const document = view?.document
+  if (document === null || document === undefined) {
+    return emptyTableModel(columns, {
+      title: '尚未打开项目文档',
+      hint: '荷载表需要当前文档；打开工作区后这里会列出全部样式下的荷载。',
+    })
+  }
+
+  /** 平表数据：样式顺序 → 样式内荷载顺序（与文档数组顺序一致）。 */
+  const entries = []
+  for (const pattern of asArray(document.patterns)) {
+    const loads = asArray(pattern?.loads)
+    loads.forEach((load, index) => {
+      entries.push({ pattern, load, index })
+    })
+  }
+  const rowCount = entries.length
+
+  const buildRow = (index) => {
+    const entry = entries[index]
+    if (entry === undefined) return undefined
+    const pattern = entry.pattern
+    const patternId = finiteNumber(pattern?.id)
+    const load = entry.load
+    const memberId = finiteNumber(load?.member)
+    const member =
+      memberId === undefined
+        ? undefined
+        : asArray(document.members).find((candidate) => candidate?.id === memberId)
+    const cells = loadCells(load)
+    return {
+      id: `${String(patternId ?? '?')}:${String(entry.index)}`,
+      kind: 'load',
+      selected: false,
+      patternId,
+      loadIndex: entry.index,
+      memberId,
+      cells: [
+        {
+          text: `${String(pattern?.name ?? '未命名样式')} #${String(patternId ?? '?')} · ${labelFor(
+            LOAD_CASE_KIND_LABELS,
+            pattern?.kind,
+          )}`,
+        },
+        {
+          text:
+            member === undefined
+              ? `构件 #${String(memberId ?? '?')}（不在文档中）`
+              : `构件 #${String(memberId)} ${labelFor(MEMBER_KIND_LABELS, member.kind)}`,
+        },
+        { text: cells.type },
+        { text: cells.component },
+        { text: cells.value, numeric: true },
+        {
+          text: '',
+          action: {
+            label: '删除',
+            title: '删除这条荷载（可撤销）',
+            run: () =>
+              view?.ui?.deleteLoad?.(
+                patternId,
+                entry.index,
+                `${String(pattern?.name ?? '样式')} #${String(patternId ?? '?')} 的第 ${entry.index + 1} 条荷载`,
+              ),
+          },
+        },
+      ],
+    }
+  }
+
+  return tableModel(columns, rowCount, buildRow, range, {
+    note:
+      rowCount === 0
+        ? ''
+        : `共 ${rowCount} 条荷载（${asArray(document.patterns).length} 个样式）。` +
+          '删除可 Ctrl+Z 撤销；编辑请到右栏「分析」段点该条荷载的「编辑」。',
+    empty:
+      rowCount === 0
+        ? {
+            title: '还没有荷载',
+            hint:
+              '在右栏「分析」段新建样式并施加荷载，或从功能区「荷载 → 施加荷载」开始；' +
+              '轴网生成时勾「楼板 + 恒载」也会生成荷载。',
+          }
+        : undefined,
+  })
+}
+
 /**
  * 按标签构建当前表；未知标签回退到构件表。
  *
@@ -1038,11 +1204,13 @@ export function buildMessageTable(view, range) {
 export function buildTables(view, activeTab, range) {
   return activeTab === 'results'
     ? buildResultTable(view, range)
-    : activeTab === 'issues'
-      ? buildIssueTable(view, range)
-      : activeTab === 'messages'
-        ? buildMessageTable(view, range)
-        : buildMemberTable(view, range)
+    : activeTab === 'loads'
+      ? buildLoadTable(view, range)
+      : activeTab === 'issues'
+        ? buildIssueTable(view, range)
+        : activeTab === 'messages'
+          ? buildMessageTable(view, range)
+          : buildMemberTable(view, range)
 }
 
 /** 标签条上的计数（只有校验问题/消息有诊断价值，构件/结果不重复数字）。 */
@@ -1175,7 +1343,11 @@ function createRowFactory(ownerDocument, table, view) {
         const target = table.rowAt(at)
         if (target === undefined) return
         if (target.kind === 'member') view?.onSelect?.({ kind: 'member', id: target.id })
-        else if (target.kind === 'issue' && target.selection !== undefined) {
+        else if (target.kind === 'load' && Number.isInteger(target.memberId)) {
+          // 点荷载行 = 选中它作用的构件：右栏属性/模型树会跟过去，
+          // 用户不必先在表里读构件号再回模型树里找。
+          view?.onSelect?.({ kind: 'member', id: target.memberId })
+        } else if (target.kind === 'issue' && target.selection !== undefined) {
           view?.onSelect?.(target.selection)
         }
       })
@@ -1198,6 +1370,37 @@ function createRowFactory(ownerDocument, table, view) {
             ? '#ff6b6b'
             : '#ffb454'
           : ''
+      if (cell.action !== undefined) {
+        // 操作列：按钮只建一次，点击时按**当前行**取 action（行是复用的，
+        // 闭包里存旧行的 action 会把 A 行的删除按钮挂到 B 行上）。
+        let actionButton = td.childNodes[0]
+        if (actionButton === undefined || actionButton.nodeType !== 1) {
+          actionButton = ownerDocument.createElement('button')
+          actionButton.type = 'button'
+          actionButton.className = 'bio-table-action'
+          actionButton.style.cssText =
+            'height:18px;padding:0 6px;border:1px solid #26313d;border-radius:3px;' +
+            'background:#121922;color:#ff9d9d;font-size:11px;cursor:pointer'
+          actionButton.addEventListener('click', (event) => {
+            event?.stopPropagation?.()
+            const at = Number(row.dataset.index)
+            const current = table.rowAt(at)
+            const action = current?.cells[cellIndex]?.action
+            action?.run?.()
+          })
+          td.replaceChildren(actionButton)
+        }
+        actionButton.textContent = cell.action.label
+        actionButton.title = cell.action.title ?? cell.action.label
+        td.className = ''
+        td.title = ''
+        td.style.overflow = 'visible'
+        td.style.textOverflow = ''
+        td.style.textAlign = ''
+        td.style.color = ''
+        continue
+      }
+      td.replaceChildren()
       td.textContent = cell.text
       td.className = cell.numeric === true ? 'bio-num' : ''
       td.title = cell.title ?? ''
@@ -1271,7 +1474,7 @@ export function renderTables(view) {
  *
  * 这些都不进 store：切标签/滚动只重画这一个面板，不影响别的面板，也不持久化。
  */
-function createTablesUi(repaint) {
+function createTablesUi(repaint, store) {
   let activeTab = 'members'
   let currentList = null
   let currentCleanup = null
@@ -1315,6 +1518,56 @@ function createTablesUi(repaint) {
     /** 诊断/测试用：当前虚拟列表（切标签或重绘后会被替换）。 */
     get list() {
       return currentList
+    },
+    /**
+     * 荷载表的删除按钮。
+     *
+     * 写文档只能走服务端 `edit()`（撤销栈 / 失效 / 事件都在那一侧），所以这里
+     * 发 `POST /api/struct/loads`，成功后重读快照并重画。删除前问一句：
+     * 一条荷载可能是某个工况唯一的来源，误删后结果会静默变小。
+     *
+     * 服务端拒绝（样式不存在、数据源没升级…）时用 `api.notify` 原文显示，
+     * 不在表格里另造一套错误文案。
+     */
+    async deleteLoad(patternId, loadIndex, description) {
+      if (typeof patternId !== 'number' || typeof loadIndex !== 'number') return false
+      const confirmFn =
+        typeof globalThis.confirm === 'function'
+          ? (message) => globalThis.confirm(message)
+          : undefined
+      if (confirmFn !== undefined && confirmFn(`确定删除${description}？`) !== true) return false
+      const source = store?.source
+      if (source === null || source === undefined || typeof source.saveLoad !== 'function') {
+        store?.api?.notify?.(
+          '删除荷载需要宿主提供 saveLoad 接口（POST /api/struct/loads）；当前数据源没有升级端点。',
+          'error',
+        )
+        return false
+      }
+      let result
+      try {
+        result = await source.saveLoad({ action: 'remove', patternId, loadIndex })
+      } catch (error) {
+        result = { ok: false, error: { message: error instanceof Error ? error.message : String(error) } }
+      }
+      if (result?.ok !== true) {
+        store?.api?.notify?.(
+          result?.error?.message ?? '删除荷载失败，但服务端没有给出原因。',
+          'error',
+        )
+        return false
+      }
+      if (typeof source.reload === 'function') {
+        try {
+          await source.reload()
+        } catch {
+          // 写已成功；面板由事件再刷新一次。
+        }
+      }
+      store?.refresh?.()
+      repaint()
+      store?.api?.setStatus?.('荷载已删除（Ctrl+Z 撤销）')
+      return true
     },
     mountTable(host, table, tab, view) {
       destroyCurrent()

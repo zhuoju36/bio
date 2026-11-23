@@ -198,6 +198,8 @@ export function createWorkbenchStore() {
   let source = null
   let connected = false
   let groupMembersResolver = null
+  /** 宿主 facade：面板里的编辑按钮要 `openDialog` / `notify`，见 `setApi`。 */
+  let api = null
 
   const state = {
     connected,
@@ -525,6 +527,29 @@ export function createWorkbenchStore() {
     },
     get groupMembersResolver() {
       return groupMembersResolver
+    },
+    /**
+     * 当前数据源（面板里的编辑按钮要调 `saveLoad` / `reload`）。
+     *
+     * 只读出口：数据源的连接/断开仍由 `connect()` / `disconnect()` 管理，
+     * 调用方拿到它只应调用方法，不应改它的属性。
+     */
+    get source() {
+      return source
+    },
+    /**
+     * 宿主 facade 的只读引用。
+     *
+     * 面板本身只拿到 store 快照（`render(view)`），但"编辑 / 删除"按钮需要
+     * `openDialog` 与 `notify`。与其让每个面板各自猜一个全局变量，不如在
+     * `apply(api)` 时显式注入；没有注入时面板降级为"只读 + 说明原因"。
+     */
+    get api() {
+      return api
+    },
+    setApi(next) {
+      api = next ?? null
+      emit()
     },
     subscribe,
     connect,

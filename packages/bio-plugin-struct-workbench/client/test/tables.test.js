@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import {
   TABLE_TABS,
   buildIssueTable,
+  buildLoadTable,
   buildMemberTable,
   buildMessageTable,
   buildResultTable,
@@ -473,10 +474,10 @@ test('最大弯矩：取 My/Mz 的绝对值最大，并给出单元号', () => {
   assert.equal(maxBendingMoment(undefined), undefined)
 })
 
-test('底栏面板：四个标签都在，切换标签后渲染对应表格', () => {
+test('底栏面板：五个标签都在，切换标签后渲染对应表格', () => {
   assert.deepEqual(
     TABLE_TABS.map((tab) => tab.id),
-    ['members', 'results', 'issues', 'messages'],
+    ['members', 'results', 'loads', 'issues', 'messages'],
   )
   const store = createWorkbenchStore()
   const source = createFakeSource({
@@ -494,6 +495,7 @@ test('底栏面板：四个标签都在，切换标签后渲染对应表格', ()
 
   assert.match(container.textContent, /构件表/)
   assert.match(container.textContent, /结果表/)
+  assert.match(container.textContent, /荷载表/)
   assert.match(container.textContent, /校验问题 4/)
   assert.match(container.textContent, /消息 1/)
   assert.match(container.textContent, /#1/)
@@ -615,4 +617,73 @@ test('构件表：键盘 ↑/↓ 移动选中行（先滚动再选中，重绘�
   assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
 
   unmount()
+})
+
+/* ─────────────────────────── 荷载表（第五个标签） ─────────────────────────── */
+
+test('荷载表：列出所有样式下的所有荷载（样式 / 目标 / 类型 / 分量 / 数值）', () => {
+  const table = buildLoadTable({ document: sampleDocument() })
+  assert.equal(table.rowCount, 2, '样例文档两个样式各 1 条荷载')
+  assert.equal(table.columns.map((column) => column.label).at(-1), '操作')
+
+  const dead = table.rows.find((row) => row.patternId === 40)
+  assert.ok(dead, '恒载样式的荷载有一行')
+  assert.equal(dead.loadIndex, 0)
+  assert.equal(dead.memberId, 3)
+  assert.match(dead.cells[0].text, /恒载样式 #40 · 恒载/)
+  assert.equal(dead.cells[1].text, '构件 #3 梁')
+  assert.equal(dead.cells[2].text, '结点荷载')
+  assert.equal(dead.cells[3].text, 'fz')
+  assert.equal(dead.cells[4].text, '-60 kN')
+  assert.equal(dead.cells[5].action.label, '删除')
+
+  const wind = table.rows.find((row) => row.patternId === 41)
+  assert.equal(wind.cells[3].text, 'fx')
+  assert.equal(wind.cells[4].text, '30 kN')
+})
+
+test('荷载表：删除按钮把样式 id + 下标交给 ui.deleteLoad（表格不自己发请求）', () => {
+  const calls = []
+  const view = {
+    document: sampleDocument(),
+    ui: { deleteLoad: (...args) => calls.push(args) },
+  }
+  const table = buildLoadTable(view)
+  const row = table.rows.find((item) => item.patternId === 41)
+  row.cells[5].action.run()
+  assert.deepEqual(calls, [[41, 0, '风载样式 #41 的第 1 条荷载']])
+})
+
+test('荷载表：无文档 / 无荷载时给可操作空态，而不是空白', () => {
+  const unopened = buildLoadTable({ document: null })
+  assert.equal(unopened.rowCount, 0)
+  assert.match(unopened.empty.title, /尚未打开项目文档/)
+
+  const empty = buildLoadTable({
+    document: sampleDocument({ patterns: [] }),
+  })
+  assert.equal(empty.rowCount, 0)
+  assert.match(empty.empty.hint, /施加荷载/)
+})
+
+test('荷载表：切换到底栏荷载表标签后渲染表格内容', () => {
+  const store = createWorkbenchStore()
+  const source = createFakeSource({
+    document: sampleDocument(),
+    run: sampleRunWithEndForces(),
+    documentIssues: sampleIssues(),
+    memberToElements: sampleMemberToElements(),
+  })
+  store.connect(source)
+  source.emit(STRUCT_EVENTS.documentChanged, { invalidated: [] })
+
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+  const tabs = collectElements(container, (element) => element.dataset.tab !== undefined)
+  tabs.find((element) => element.dataset.tab === 'loads').dispatch('click')
+
+  assert.match(container.textContent, /恒载样式 #40/)
+  assert.match(container.textContent, /-60 kN/)
+  assert.match(container.textContent, /共 2 条荷载/)
 })

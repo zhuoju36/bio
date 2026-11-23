@@ -144,6 +144,11 @@ export function createPanel(options) {
 
       const viewOf = () => ({
         ...store.state,
+        // 编辑类面板（荷载 / 表格）要发 HTTP 并让面板重画：数据源与 facade 由
+        // 客户端插件在 `apply(api)` 时注入 store，这里只透传，不另造一份引用。
+        source: store.source,
+        api: store.api,
+        refresh: () => store.refresh(),
         // 特化插件的 resolve() 由宿主桥接；没有时模型树不再依赖分组解析。
         resolveGroup: store.groupMembersResolver,
         // 选中与当前施工阶段是界面状态，不进文档。

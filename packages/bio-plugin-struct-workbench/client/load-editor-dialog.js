@@ -1,0 +1,1399 @@
+/**
+ * **荷载编辑对话框**：施加/编辑一条荷载，以及样式 / 工况 / 组合的简表编辑。
+ *
+ * 这一层补的是"手动建模的最后一个缺口"：此前用户只能靠轴网生成时勾"楼板 + 恒载"
+ * 造荷载，给已有模型补一条风荷载必须重跑生成器。现在从功能区「荷载 → 施加荷载」
+ * 或右栏「分析 → 荷载」的编辑按钮都能改。
+ *
+ * ## 对话框分工
+ *
+ * | 对话框 | 字段 | 调用端点 |
+ * |---|---|---|
+ * | 施加荷载 | 目标构件 / 样式 / 类型 / 分量 / 数值 / 坐标系 / 位置 | `POST /api/struct/loads` |
+ * | 样式 | 名称 / 种类 / 自重系数（荷载条目在右栏逐条编辑） | `POST /api/struct/patterns` |
+ * | 工况 | 名称 + 样式引用清单（勾选 + 系数） | `POST /api/struct/load-cases` |
+ * | 组合 | 名称 / 种类 + 工况引用清单（勾选 + 系数） | `POST /api/struct/load-combinations` |
+ *
+ * ## 为什么荷载表单要按类型切换字段
+ *
+ * 三类荷载的字段不是"同一张表的可选列"，而是**不同的物理量**：线荷载是 N/m、
+ * 集中力是 N 的六个分量、面荷载是 N/m²。把三套字段同时摆出来，用户会在
+ * "线荷载"下填 `q`、在"集中力"下也填 `q`——填错了不会报错，只会算出一个
+ * 看起来正常的错误结果。所以类型一变就重建相关行（只显示该类型真实的字段）。
+ *
+ * ## 单位换算只在 `units.js`
+ *
+ * 界面按工程习惯收 `kN` / `kN·m` / `kN/m` / `kN/m²`，提交前统一转 SI（N / N·m /
+ * N/m / N/m²）。本文件**不出现** `* 1000`：换算函数都在 `units.js`，
+ * 与显示侧共用同一份，避免"输入 10 变成 10000"这类只在一个方向错的 bug。
+ *
+ * ## 校验与错误
+ *
+ * - 客户端即时校验（目标/样式必选、数值有限、构件类型兼容）→ 红框 + 一行中文 +
+ *   禁用提交；
+ * - 服务端错误（构件不存在、样式被工况引用不能删…）→ footer 原样显示，**不关窗**；
+ * - 「应用」不关窗（连续施加多条），「确定」保存后关闭。
+ *
+ * ## 目标与"位置"的现实约束
+ *
+ * 文档层的 `NodalLoad` 锚在**构件端点**（`member + end`），不锚在任意结点/比例位置。
+ * 因此集中力的位置只提供「起点 i / 终点 j」；「跨中 / 按比例」在文档层无法表达，
+ * 界面上把它们**显式标注为不可用并说明修法**（先把构件在跨中打断），
+ * 而不是悄悄映射到 i 端——那会让用户以为荷载施加在了跨中。
+ */
+
+import { isShellKind, labelFor, MEMBER_KIND_LABELS, sectionLabel } from './labels.js'
+import {
+  toDisplayForce,
+  toDisplayLineLoad,
+  toDisplaySurfaceLoad,
+  toSIForce,
+  toSILineLoad,
+  toSISurfaceLoad,
+} from './units.js'
+
+/** 对话框稳定 id（平台按 id 保证单实例 + 记忆位置）。 */
+export const LOAD_DIALOG_IDS = {
+  apply: 'struct-workbench.loads.apply',
+  pattern: 'struct-workbench.loads.pattern',
+  case: 'struct-workbench.loads.case',
+  combination: 'struct-workbench.loads.combination',
+}
+
+/** 施加荷载窗口尺寸（任务书要求 560×420）。 */
+const APPLY_DIALOG_SIZE = { width: 560, height: 420 }
+const SIMPLE_DIALOG_SIZE = { width: 460, height: 360 }
+
+/** 荷载类型（与文档层 `Load['kind']` 一一对应；温度荷载不在本表单里）。 */
+export const LOAD_TYPE_OPTIONS = [
+  { value: 'line', label: '线荷载' },
+  { value: 'nodal', label: '集中力' },
+  { value: 'surface', label: '面荷载' },
+]
+
+/** 样式种类（与 `LOAD_CASE_KINDS` 同一套中文名）。 */
+export const LOAD_CASE_KIND_OPTIONS = [
+  { value: 'dead', label: '恒载' },
+  { value: 'live', label: '活载' },
+  { value: 'wind', label: '风载' },
+  { value: 'snow', label: '雪载' },
+  { value: 'seismic', label: '地震' },
+  { value: 'temperature', label: '温度' },
+  { value: 'prestress', label: '预应力（当前无荷载机制）' },
+  { value: 'moving', label: '移动荷载（当前无荷载机制）' },
+]
+
+/** 组合种类。 */
+export const LOAD_COMBINATION_KIND_OPTIONS = [
+  { value: 'fundamental', label: '基本组合' },
+  { value: 'characteristic', label: '标准组合' },
+  { value: 'quasi-permanent', label: '准永久组合' },
+  { value: 'accidental', label: '偶然组合' },
+]
+
+const AXIS_OPTIONS = [
+  { value: 'z', label: 'Z（竖向）' },
+  { value: 'y', label: 'Y' },
+  { value: 'x', label: 'X' },
+]
+
+const NODAL_COMPONENT_OPTIONS = [
+  { value: 'fz', label: 'fz（竖向力）' },
+  { value: 'fy', label: 'fy' },
+  { value: 'fx', label: 'fx' },
+]
+
+/** 一条荷载草稿；数值保留**用户键入的原文**，校验时才转数。 */
+export function blankLoadDraft(overrides = {}) {
+  return {
+    memberId: '',
+    patternId: '',
+    type: 'line',
+    axis: 'z',
+    coordinate: 'global',
+    component: 'fz',
+    end: 'i',
+    value: '',
+    loadIndex: undefined,
+    ...overrides,
+  }
+}
+
+/** 构件种类是否适合该荷载类型。 */
+export function memberAcceptsLoad(kind, type) {
+  if (type === 'surface') return isShellKind(kind)
+  if (type === 'line') return kind === 'beam' || kind === 'column' || kind === 'brace'
+  // 集中力锚在构件端点，框架构件与壳都可以（壳结点的集中力同样由派生映射）。
+  return true
+}
+
+/** 该类型可选的构件（文档顺序）。 */
+export function compatibleMembers(document, type) {
+  const members = Array.isArray(document?.members) ? document.members : []
+  return members.filter((member) => memberAcceptsLoad(member?.kind, type))
+}
+
+/** 构件长度（多段控制点按折线长度求和；无法计算返回 undefined）。 */
+export function memberLength(member) {
+  const points = Array.isArray(member?.points) ? member.points : []
+  let length = 0
+  for (let index = 1; index < points.length; index += 1) {
+    const a = points[index - 1]
+    const b = points[index]
+    if (!Array.isArray(a) || !Array.isArray(b)) return undefined
+    const dx = b[0] - a[0]
+    const dy = b[1] - a[1]
+    const dz = b[2] - a[2]
+    const step = Math.hypot(dx, dy, dz)
+    if (!Number.isFinite(step)) return undefined
+    length += step
+  }
+  return points.length >= 2 ? length : undefined
+}
+
+/** 目标描述：`构件 #12（梁 300×600，L=6.000 m）`。 */
+export function describeTarget(document, member) {
+  if (member === undefined || member === null) return '未选择构件'
+  const id = member.id
+  const kind = labelFor(MEMBER_KIND_LABELS, member.kind)
+  const section = sectionLabel(document, member)
+  const length = memberLength(member)
+  const lengthText =
+    length === undefined ? 'L=?' : `L=${Number(length.toPrecision(4)).toFixed(3)} m`
+  return `构件 #${String(id)}（${kind} ${section}，${lengthText}）`
+}
+
+/** 方向字段：坐标系 + 轴 → 文档层 `LoadDirection`。 */
+export function directionOf(coordinate, axis) {
+  if (axis !== 'x' && axis !== 'y' && axis !== 'z') return undefined
+  if (coordinate === 'local') return `local-${axis}`
+  if (coordinate === 'global') return `global-${axis.toUpperCase()}`
+  return undefined
+}
+
+/** 数值单位（界面显示与提交换算共用这一组口径）。 */
+export function unitOf(type) {
+  if (type === 'line') return 'kN/m'
+  if (type === 'surface') return 'kN/m²'
+  return 'kN'
+}
+
+/** 界面数值 → SI；非法输入返回 undefined（由调用方标红，不折成 0）。 */
+export function toSIValue(type, text) {
+  if (type === 'line') return toSILineLoad(text)
+  if (type === 'surface') return toSISurfaceLoad(text)
+  return toSIForce(text)
+}
+
+/** SI → 界面数值文本（编辑既有荷载时回填）。 */
+export function fromSIValue(type, value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return ''
+  const display = value / 1000
+  return String(Number(display.toPrecision(10)))
+}
+
+/**
+ * 从文档里的一条既有荷载生成草稿（右栏「编辑」按钮用）。
+ *
+ * 无法解释的字段原样留空：编辑一条坏荷载时用户至少能看到"它坏了"，
+ * 而不是被替换成一条看起来正常的默认荷载。
+ */
+export function draftFromLoad(patternId, loadIndex, load) {
+  if (load === null || typeof load !== 'object') return blankLoadDraft({ patternId, loadIndex })
+  if (load.kind === 'nodal') {
+    const components = load.components ?? {}
+    const key = ['fz', 'fy', 'fx'].find(
+      (candidate) => typeof components[candidate] === 'number' && Number.isFinite(components[candidate]),
+    )
+    return blankLoadDraft({
+      patternId,
+      loadIndex,
+      type: 'nodal',
+      memberId: load.member ?? '',
+      end: load.end === 'j' ? 'j' : 'i',
+      component: key ?? 'fz',
+      value: key === undefined ? '' : fromSIValue('nodal', components[key]),
+    })
+  }
+  if (load.kind === 'line' || load.kind === 'surface') {
+    const direction = typeof load.direction === 'string' ? load.direction : ''
+    const isLocal = direction.startsWith('local-')
+    const axis = direction === 'local-x' || direction === 'global-X'
+      ? 'x'
+      : direction === 'local-y' || direction === 'global-Y'
+        ? 'y'
+        : 'z'
+    return blankLoadDraft({
+      patternId,
+      loadIndex,
+      type: load.kind,
+      memberId: load.member ?? '',
+      axis,
+      coordinate: isLocal ? 'local' : 'global',
+      value: fromSIValue(load.kind, load.q),
+    })
+  }
+  return blankLoadDraft({ patternId, loadIndex })
+}
+
+/**
+ * 草稿校验：返回 `{ field, message }[]`（空数组 = 可提交）。
+ *
+ * 纯函数：测试与界面共用同一套判定；`field` 用于标红对应控件。
+ */
+export function loadDraftErrors(draft, document) {
+  const errors = []
+  const members = Array.isArray(document?.members) ? document.members : []
+  const patterns = Array.isArray(document?.patterns) ? document.patterns : []
+
+  const member = members.find((candidate) => candidate?.id === draft.memberId)
+  if (draft.memberId === '' || draft.memberId === undefined) {
+    errors.push({ field: 'load.member', message: '请选择目标构件：荷载必须施加在某根构件上。' })
+  } else if (member === undefined) {
+    errors.push({
+      field: 'load.member',
+      message: `构件 #${String(draft.memberId)} 不在当前文档中，请重新选择。`,
+    })
+  } else if (!memberAcceptsLoad(member.kind, draft.type)) {
+    errors.push({
+      field: 'load.member',
+      message:
+        draft.type === 'surface'
+          ? `面荷载只能施加在板 / 墙构件上，构件 #${String(member.id)} 是${labelFor(MEMBER_KIND_LABELS, member.kind)}。`
+          : `线荷载只能施加在梁 / 柱 / 支撑构件上，构件 #${String(member.id)} 是${labelFor(MEMBER_KIND_LABELS, member.kind)}。`,
+    })
+  }
+
+  if (draft.patternId === '' || draft.patternId === undefined) {
+    errors.push({ field: 'patternId', message: '请选择荷载样式：它决定这组荷载进哪条工况。' })
+  } else if (!patterns.some((candidate) => candidate?.id === draft.patternId)) {
+    errors.push({
+      field: 'patternId',
+      message: `荷载样式 #${String(draft.patternId)} 不在当前文档中，请重新选择。`,
+    })
+  }
+
+  const si = toSIValue(draft.type, draft.value)
+  if (si === undefined) {
+    errors.push({
+      field: draft.type === 'nodal' ? 'load.components' : 'load.q',
+      message:
+        `数值必须是有限数（单位 ${unitOf(draft.type)}，可以带负号表示方向）：` +
+        `当前输入 ${JSON.stringify(draft.value)} 无法解析。`,
+    })
+  } else if (draft.type === 'nodal' && si === 0) {
+    errors.push({
+      field: 'load.components',
+      message: '集中力的分量不能为 0：这条荷载不会产生任何作用，请给出非零数值。',
+    })
+  }
+
+  if (draft.type !== 'nodal') {
+    if (directionOf(draft.coordinate, draft.axis) === undefined) {
+      errors.push({ field: 'load.direction', message: '请选择坐标系与分量方向。' })
+    }
+  } else if (draft.end !== 'i' && draft.end !== 'j') {
+    errors.push({
+      field: 'load.end',
+      message: '集中力只能施加在构件端点（起点 i / 终点 j）。',
+    })
+  }
+  return errors
+}
+
+/** 草稿 → 提交给 `POST /api/struct/loads` 的 `load`（假定已通过校验）。 */
+export function buildLoadPayload(draft) {
+  const member = draft.memberId
+  const si = toSIValue(draft.type, draft.value)
+  if (si === undefined) {
+    throw new Error('buildLoadPayload：数值非法，调用方必须先跑 loadDraftErrors。')
+  }
+  if (draft.type === 'nodal') {
+    return { kind: 'nodal', member, end: draft.end, components: { [draft.component]: si } }
+  }
+  const direction = directionOf(draft.coordinate, draft.axis)
+  if (direction === undefined) {
+    throw new Error('buildLoadPayload：方向非法，调用方必须先跑 loadDraftErrors。')
+  }
+  return { kind: draft.type, member, direction, q: si }
+}
+
+/* ─────────────────────────── DOM 小工具 ─────────────────────────── */
+
+function el(doc, tag, className, text) {
+  const node = doc.createElement(tag)
+  if (className) node.className = className
+  if (text !== undefined) node.textContent = text
+  return node
+}
+
+function textInput(doc, className, value) {
+  const input = el(doc, 'input', className)
+  input.type = 'text'
+  input.value = value === undefined || value === null ? '' : String(value)
+  return input
+}
+
+function numberInput(doc, className, value) {
+  const input = el(doc, 'input', className)
+  input.type = 'number'
+  input.step = 'any'
+  input.value = value === undefined || value === null ? '' : String(value)
+  return input
+}
+
+function select(doc, className, choices, initial) {
+  const control = el(doc, 'select', className)
+  for (const choice of choices) {
+    const option = el(doc, 'option', '', choice.label)
+    option.value = choice.value
+    if (choice.value === initial) option.selected = true
+    control.append(option)
+  }
+  control.value = initial
+  return control
+}
+
+/** 一行"标签 + 控件（+ 单位 / 说明）"。 */
+function fieldRow(doc, labelText, control, unitText) {
+  const row = el(doc, 'div', 'load-field')
+  row.style.cssText = 'display:flex;align-items:center;gap:8px;min-height:26px'
+  const label = el(doc, 'span', 'load-label', labelText)
+  label.style.cssText = 'flex:0 0 84px;color:#9fb3c6;font:12px system-ui,sans-serif'
+  control.style.cssText = `${control.style.cssText ?? ''};min-width:120px`
+  row.append(label, control)
+  if (unitText !== undefined) {
+    // 允许传现成节点：数值行的单位文字要随类型变化，调用方需要保留引用去改它。
+    if (typeof unitText === 'object' && unitText !== null) {
+      row.append(unitText)
+    } else {
+      const unit = el(doc, 'span', 'load-unit', unitText)
+      unit.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
+      row.append(unit)
+    }
+  }
+  return row
+}
+
+function noteLine(doc, className, text) {
+  const note = el(doc, 'div', className, text)
+  note.style.cssText = 'color:#6f8093;font:11px/1.5 system-ui,sans-serif;min-height:16px'
+  return note
+}
+
+function button(doc, className, text, onClick) {
+  const node = el(doc, 'button', className, text)
+  node.type = 'button'
+  node.style.cssText =
+    'height:24px;padding:0 10px;border:1px solid #26313d;border-radius:4px;' +
+    'background:#121922;color:#d8e2ec;font:inherit;font-size:12px;cursor:pointer'
+  node.addEventListener('click', onClick)
+  return node
+}
+
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 宿主没注入 confirm 时的缺省行为：问不了就当"允许"（与其余对话框一致）。 */
+function resolveConfirm(fn) {
+  if (typeof fn === 'function') return fn
+  if (typeof globalThis.confirm === 'function') return (message) => globalThis.confirm(message)
+  return undefined
+}
+
+/** 从 api / options 里找一个数据源（与 definitions-dialog 同一约定）。 */
+function resolveSource(api, options) {
+  if (options?.source !== undefined && options.source !== null) return options.source
+  return api?.structWorkbench
+}
+
+/** 给输入框标红 / 清除红框。 */
+function setInvalid(element, invalid) {
+  if (element === undefined || element === null) return
+  element.className = String(element.className ?? '').replace(/\s*is-invalid/g, '')
+  element.style.borderColor = ''
+  element.style.outline = ''
+  if (!invalid) return
+  element.className = `${element.className} is-invalid`
+  element.style.borderColor = '#e05c5c'
+  element.style.outline = '1px solid rgba(224, 92, 92, 0.35)'
+}
+
+/**
+ * 打开「施加荷载」对话框。
+ *
+ * @param {object} api 客户端插件 facade（必须有 `openDialog`；`notify` / `setStatus` 可选）
+ * @param {{
+ *   source?: object,
+ *   target?: { kind?: string, id?: number },
+ *   initial?: { patternId: number, loadIndex: number, load: object },
+ *   displayMode?: () => string,
+ *   onChanged?: () => void,
+ *   confirm?: (message: string) => boolean,
+ * }} [options]
+ */
+export function openLoadEditorDialog(api, options = {}) {
+  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+    throw new Error('openLoadEditorDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。')
+  }
+  const source = resolveSource(api, options)
+  if (
+    source === undefined ||
+    typeof source.document !== 'function' ||
+    typeof source.saveLoad !== 'function'
+  ) {
+    api.notify?.(
+      '荷载编辑：结构工作台数据源没有荷载接口（缺 saveLoad）。' +
+        '请确认宿主已升级 /api/struct/loads，并给 api.structWorkbench 接上荷载命令客户端。',
+      'error',
+    )
+    return undefined
+  }
+
+  let document_ = null
+  try {
+    document_ = source.document()
+  } catch (error) {
+    api.notify?.(`荷载编辑窗口打不开：${messageOf(error)}`, 'error')
+    return undefined
+  }
+
+  const confirm = resolveConfirm(options.confirm)
+  const displayMode = typeof options.displayMode === 'function' ? options.displayMode : undefined
+  const initialPatternId =
+    options.initial?.patternId ??
+    (Array.isArray(document_.patterns) ? document_.patterns[0]?.id : undefined) ??
+    ''
+  let draft = options.initial
+    ? draftFromLoad(options.initial.patternId, options.initial.loadIndex, options.initial.load)
+    : blankLoadDraft({
+        patternId: initialPatternId,
+        memberId:
+          options.target?.kind === 'member' && typeof options.target.id === 'number'
+            ? options.target.id
+            : (compatibleMembers(document_, 'line')[0]?.id ?? ''),
+      })
+  let editing = options.initial
+    ? { patternId: options.initial.patternId, loadIndex: options.initial.loadIndex }
+    : null
+  let saving = false
+  let closed = false
+  let dirty = false
+
+  const handle = api.openDialog({
+    id: LOAD_DIALOG_IDS.apply,
+    title: editing === null ? '施加荷载' : '编辑荷载',
+    ...APPLY_DIALOG_SIZE,
+    onBeforeClose: () => {
+      if (!dirty || closed) return true
+      if (confirm === undefined) return true
+      return confirm('荷载尚未应用，确定关闭？') === true
+    },
+    onClose: () => {
+      closed = true
+    },
+  })
+  const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
+  const root = el(doc, 'div', 'load-root')
+  root.style.cssText =
+    'display:flex;flex-direction:column;gap:2px;padding:10px 12px;box-sizing:border-box;' +
+    'width:100%;min-height:0;overflow:auto'
+
+  const targetSelect = el(doc, 'select', 'load-target')
+  const targetText = noteLine(doc, 'load-target-detail', '')
+  const styleSelect = el(doc, 'select', 'load-pattern')
+  const openNewPattern = () => {
+    openPatternDialog(api, {
+      source,
+      confirm,
+      onSaved: (createdId) => {
+        reloadDocument()
+        if (typeof createdId === 'number') draft.patternId = createdId
+        renderPatterns()
+        refresh()
+      },
+    })
+  }
+  const newPatternButton = button(doc, 'load-new-pattern', '+ 新建样式…', openNewPattern)
+  const styleRow = fieldRow(doc, '样式', styleSelect)
+  styleRow.append(newPatternButton)
+
+  const typeInputs = new Map()
+  const typeRow = el(doc, 'div', 'load-type-row')
+  typeRow.style.cssText = 'display:flex;align-items:center;gap:10px;min-height:26px'
+  typeRow.append(el(doc, 'span', 'load-label', '类型'))
+  for (const type of LOAD_TYPE_OPTIONS) {
+    const label = el(doc, 'label', 'load-type-option', type.label)
+    label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;cursor:pointer'
+    const input = el(doc, 'input', `load-type-input load-type-${type.value}`)
+    input.type = 'radio'
+    input.name = 'load-type'
+    input.value = type.value
+    input.checked = draft.type === type.value
+    input.addEventListener('change', () => {
+      if (!input.checked) return
+      draft.type = type.value
+      switchType()
+    })
+    label.append(input)
+    typeInputs.set(type.value, input)
+    typeRow.append(label)
+  }
+
+  const directionSelect = select(doc, 'load-direction', AXIS_OPTIONS, draft.axis)
+  const coordinateSelect = select(
+    doc,
+    'load-coordinate',
+    [
+      { value: 'global', label: '整体' },
+      { value: 'local', label: '局部' },
+    ],
+    draft.coordinate,
+  )
+  const directionRow = fieldRow(doc, '分量 / 坐标', directionSelect, '')
+  directionRow.append(
+    el(doc, 'span', 'load-label', '坐标系'),
+    coordinateSelect,
+  )
+  directionSelect.addEventListener('change', () => {
+    draft.axis = directionSelect.value
+    dirty = true
+    refresh()
+  })
+  coordinateSelect.addEventListener('change', () => {
+    draft.coordinate = coordinateSelect.value
+    dirty = true
+    refresh()
+  })
+
+  const componentSelect = select(doc, 'load-component', NODAL_COMPONENT_OPTIONS, draft.component)
+  const endSelect = el(doc, 'select', 'load-end')
+  for (const [value, label] of [
+    ['i', '起点 i'],
+    ['j', '终点 j'],
+  ]) {
+    const option = el(doc, 'option', '', label)
+    option.value = value
+    endSelect.append(option)
+  }
+  for (const [value, label] of [
+    ['mid', '跨中（不可用）'],
+    ['ratio', '按比例（不可用）'],
+  ]) {
+    const option = el(doc, 'option', '', label)
+    option.value = value
+    option.disabled = true
+    endSelect.append(option)
+  }
+  endSelect.value = draft.end
+  componentSelect.addEventListener('change', () => {
+    draft.component = componentSelect.value
+    dirty = true
+    refresh()
+  })
+  endSelect.addEventListener('change', () => {
+    if (endSelect.value !== 'i' && endSelect.value !== 'j') {
+      endSelect.value = draft.end
+      return
+    }
+    draft.end = endSelect.value
+    dirty = true
+    refresh()
+  })
+  const nodalRow = fieldRow(doc, '分量 / 位置', componentSelect, '')
+  nodalRow.append(el(doc, 'span', 'load-label', '位置'), endSelect)
+  const nodalNote = noteLine(
+    doc,
+    'load-nodal-note',
+    '集中力只能锚在构件端点（起点 i / 终点 j）。跨中施加请先把构件在跨中打断。',
+  )
+
+  const valueInput = numberInput(doc, 'load-value', draft.value)
+  const valueUnit = el(doc, 'span', 'load-value-unit', unitOf(draft.type))
+  const valueRow = fieldRow(doc, '数值', valueInput, valueUnit)
+  valueInput.addEventListener('input', () => {
+    draft.value = valueInput.value
+    dirty = true
+    refresh()
+  })
+
+  const errorLine = noteLine(doc, 'load-error', '')
+  errorLine.style.color = '#ff9d9d'
+  const statusLine = noteLine(doc, 'load-status', '')
+
+  root.append(
+    fieldRow(doc, '目标', targetSelect),
+    targetText,
+    styleRow,
+    typeRow,
+    directionRow,
+    nodalRow,
+    nodalNote,
+    valueRow,
+    errorLine,
+    statusLine,
+  )
+  handle.body.append(root)
+
+  const footerError = el(doc, 'span', 'load-footer-error')
+  footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
+  const cancelButton = el(doc, 'button', 'load-cancel', '取消')
+  cancelButton.type = 'button'
+  const applyButton = el(doc, 'button', 'load-apply', '应用')
+  applyButton.type = 'button'
+  const confirmButton = el(doc, 'button', 'load-confirm is-primary', '确定')
+  confirmButton.type = 'button'
+  handle.footer.append(footerError, cancelButton, applyButton, confirmButton)
+
+  targetSelect.addEventListener('change', () => {
+    const id = Number(targetSelect.value)
+    draft.memberId = Number.isFinite(id) ? id : ''
+    dirty = true
+    refresh()
+  })
+  styleSelect.addEventListener('change', () => {
+    if (styleSelect.value === '__new__') {
+      styleSelect.value = String(draft.patternId ?? '')
+      openNewPattern()
+      return
+    }
+    const id = Number(styleSelect.value)
+    draft.patternId = Number.isFinite(id) ? id : ''
+    dirty = true
+    refresh()
+  })
+  cancelButton.addEventListener('click', () => handle.close())
+  applyButton.addEventListener('click', () => {
+    void save(false)
+  })
+  confirmButton.addEventListener('click', () => {
+    void save(true)
+  })
+
+  function reloadDocument() {
+    try {
+      document_ = source.document()
+    } catch {
+      // 读不到文档时保留上一份：保存成功后仍要能画表单，下一次 refresh 会再读。
+    }
+  }
+
+  function switchType() {
+    // 换类型后原构件可能不兼容（例如从线荷载切到面荷载）：自动落到第一根可用构件。
+    const members = compatibleMembers(document_, draft.type)
+    if (members.length === 0) {
+      draft.memberId = ''
+    } else if (!members.some((member) => member.id === draft.memberId)) {
+      draft.memberId = members[0].id
+    }
+    valueUnit.textContent = unitOf(draft.type)
+    for (const [value, input] of typeInputs) input.checked = value === draft.type
+    dirty = true
+    renderTargets()
+    refresh()
+  }
+
+  function renderTargets() {
+    const members = compatibleMembers(document_, draft.type)
+    targetSelect.replaceChildren()
+    if (members.length === 0) {
+      const option = el(doc, 'option', '', '当前模型里没有可用于该类型的构件')
+      option.value = ''
+      targetSelect.append(option)
+    }
+    for (const member of members) {
+      const option = el(doc, 'option', '', describeTarget(document_, member))
+      option.value = String(member.id)
+      if (member.id === draft.memberId) option.selected = true
+      targetSelect.append(option)
+    }
+    if (draft.memberId !== '') targetSelect.value = String(draft.memberId)
+    const member = members.find((candidate) => candidate.id === draft.memberId)
+    targetText.textContent = describeTarget(document_, member)
+  }
+
+  function renderPatterns() {
+    const patterns = Array.isArray(document_.patterns) ? document_.patterns : []
+    styleSelect.replaceChildren()
+    for (const pattern of patterns) {
+      const option = el(
+        doc,
+        'option',
+        '',
+        `${String(pattern.name ?? '未命名样式')} #${String(pattern.id)}`,
+      )
+      option.value = String(pattern.id)
+      styleSelect.append(option)
+    }
+    const newOption = el(doc, 'option', '', '+ 新建样式…')
+    newOption.value = '__new__'
+    styleSelect.append(newOption)
+    styleSelect.value = String(draft.patternId ?? '')
+    styleSelect.disabled = editing !== null
+    styleSelect.title =
+      editing === null ? '' : '编辑既有荷载时不能换样式：换样式等于删掉再建一条，会改变撤销粒度。'
+  }
+
+  function currentErrors() {
+    return loadDraftErrors(draft, document_)
+  }
+
+  function refresh() {
+    const errors = currentErrors()
+    const fields = new Map([
+      ['load.member', targetSelect],
+      ['patternId', styleSelect],
+      ['load.direction', directionSelect],
+      ['load.end', endSelect],
+    ])
+    for (const [field, element] of fields) {
+      setInvalid(element, errors.some((error) => error.field === field))
+    }
+    // 数值框同时承载线/面荷载的 `q` 与集中力的 `components`：两个字段名
+    // 不能各标一次（后一次会清掉前一次的红框），必须合并判断。
+    setInvalid(
+      valueInput,
+      errors.some((error) => error.field === 'load.q' || error.field === 'load.components'),
+    )
+    errorLine.textContent = errors[0]?.message ?? ''
+    const enabled = !saving && errors.length === 0
+    applyButton.disabled = !enabled
+    confirmButton.disabled = !enabled
+    applyButton.textContent = saving ? '提交中…' : '应用'
+    confirmButton.textContent = saving ? '提交中…' : '确定'
+    directionRow.style.display = draft.type === 'nodal' ? 'none' : ''
+    nodalRow.style.display = draft.type === 'nodal' ? '' : 'none'
+    nodalNote.style.display = draft.type === 'nodal' ? '' : 'none'
+    valueUnit.textContent = unitOf(draft.type)
+    handle.setTitleSuffix?.(editing === null ? null : doc.createTextNode('编辑'))
+  }
+
+  async function afterSave(savedPatternId) {
+    dirty = false
+    editing = null
+    draft.loadIndex = undefined
+    if (typeof source.reload === 'function') {
+      try {
+        await source.reload()
+      } catch {
+        // 刷新失败不掩盖"保存成功"：面板会由 SSE 再刷新一次，错误在状态栏提示。
+      }
+    }
+    reloadDocument()
+    if (typeof options.onChanged === 'function') options.onChanged()
+    renderTargets()
+    renderPatterns()
+    draft.patternId = savedPatternId
+    styleSelect.value = String(savedPatternId)
+    const mode = displayMode?.()
+    const hint =
+      mode === 'wire' || mode === undefined
+        ? '荷载已施加（切实体显示可看到箭头；画布为点线显示时按 M 切换）'
+        : '荷载已施加'
+    statusLine.textContent = hint
+    api.setStatus?.(hint)
+    refresh()
+  }
+
+  async function save(closeAfter) {
+    if (saving) return false
+    const errors = currentErrors()
+    if (errors.length > 0) {
+      refresh()
+      return false
+    }
+    saving = true
+    footerError.textContent = ''
+    refresh()
+    const load = buildLoadPayload(draft)
+    const body =
+      editing === null
+        ? { action: 'add', patternId: draft.patternId, load }
+        : { action: 'update', patternId: editing.patternId, loadIndex: editing.loadIndex, load }
+    let result
+    try {
+      result = await source.saveLoad(body)
+    } catch (error) {
+      result = { ok: false, error: { code: 'save-failed', message: messageOf(error), field: 'load' } }
+    }
+    saving = false
+    if (result === null || typeof result !== 'object' || result.ok !== true) {
+      footerError.textContent =
+        result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+      refresh()
+      return false
+    }
+    await afterSave(draft.patternId)
+    if (closeAfter) handle.close()
+    return true
+  }
+
+  renderTargets()
+  renderPatterns()
+  refresh()
+  return handle
+}
+
+/* ─────────────────────────── 样式 / 工况 / 组合 ─────────────────────────── */
+
+/**
+ * 打开「样式」对话框（名称 / 种类 / 自重系数）。
+ *
+ * 荷载条目**不在这里加**：它们挂在样式下、按数组下标寻址，逐条编辑在右栏
+ * 与「施加荷载」对话框里做（改一条就立即看到结果）。这里只改样式本身；
+ * 「复制」由调用方传入 `copyOf`（把原样式的 `loads` 原样带过去）。
+ *
+ * @param {object} api
+ * @param {{source?: object, pattern?: object, copyOf?: object,
+ *   onSaved?: (id: number) => void, confirm?: (message: string) => boolean}} [options]
+ */
+export function openPatternDialog(api, options = {}) {
+  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+    throw new Error('openPatternDialog 需要 api.openDialog。')
+  }
+  const source = resolveSource(api, options)
+  if (
+    source === undefined ||
+    typeof source.document !== 'function' ||
+    typeof source.savePattern !== 'function'
+  ) {
+    api.notify?.(
+      '荷载样式：数据源没有样式编辑接口（缺 savePattern），请确认宿主已升级 /api/struct/patterns。',
+      'error',
+    )
+    return undefined
+  }
+  const confirm = resolveConfirm(options.confirm)
+  const existing = options.pattern
+  const copy = options.copyOf
+  const base = existing ?? copy
+  let loads = Array.isArray(base?.loads) ? base.loads : []
+  let editingId = typeof existing?.id === 'number' ? existing.id : null
+  let saving = false
+
+  const handle = api.openDialog({
+    id: LOAD_DIALOG_IDS.pattern,
+    title: editingId === null ? '新建荷载样式' : '编辑荷载样式',
+    ...SIMPLE_DIALOG_SIZE,
+    onClose: () => {},
+  })
+  const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
+  const root = el(doc, 'div', 'load-pattern-root')
+  root.style.cssText = 'display:flex;flex-direction:column;gap:4px;padding:10px 12px'
+
+  const defaultName =
+    existing?.name ??
+    (copy?.name === undefined ? '' : `${String(copy.name)}（副本）`)
+  const nameInput = textInput(doc, 'load-pattern-name', defaultName)
+  const kindSelect = select(
+    doc,
+    'load-pattern-kind',
+    LOAD_CASE_KIND_OPTIONS,
+    base?.kind ?? 'dead',
+  )
+  const multiplierInput = numberInput(
+    doc,
+    'load-pattern-multiplier',
+    base?.selfWeightMultiplier === undefined ? '' : base.selfWeightMultiplier,
+  )
+  const note = noteLine(
+    doc,
+    'load-pattern-note',
+    loads.length === 0
+      ? '该样式还没有荷载：保存后到右栏「分析」段点「施加荷载」逐条添加。'
+      : `该样式有 ${loads.length} 条荷载；条目在右栏「分析」段逐条编辑（复制样式会一起复制）。`,
+  )
+  note.style.color = '#7d8b9a'
+  const errorLine = noteLine(doc, 'load-pattern-error', '')
+  errorLine.style.color = '#ff9d9d'
+
+  root.append(
+    fieldRow(doc, '名称', nameInput),
+    fieldRow(doc, '种类', kindSelect),
+    fieldRow(doc, '自重系数', multiplierInput, '0 或留空 = 不施加自重'),
+    note,
+    errorLine,
+  )
+  handle.body.append(root)
+
+  const footerError = el(doc, 'span', 'load-footer-error')
+  footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
+  const deleteButton = el(doc, 'button', 'load-pattern-delete', '删除样式')
+  deleteButton.type = 'button'
+  deleteButton.style.color = '#ff9d9d'
+  const cancelButton = el(doc, 'button', 'load-pattern-cancel', '取消')
+  cancelButton.type = 'button'
+  const saveButton = el(doc, 'button', 'load-pattern-save is-primary', '保存')
+  saveButton.type = 'button'
+  handle.footer.append(footerError, deleteButton, cancelButton, saveButton)
+
+  function definition() {
+    const name = nameInput.value.trim()
+    const multiplierText = multiplierInput.value.trim()
+    return {
+      name,
+      kind: kindSelect.value,
+      ...(multiplierText === ''
+        ? {}
+        : { selfWeightMultiplier: Number(multiplierText) }),
+      loads,
+    }
+  }
+
+  function validate() {
+    const errors = []
+    const def = definition()
+    if (def.name === '') errors.push({ field: 'pattern.name', message: '样式名称不能为空。' })
+    if (
+      def.selfWeightMultiplier !== undefined &&
+      (!Number.isFinite(def.selfWeightMultiplier) || def.selfWeightMultiplier < 0)
+    ) {
+      errors.push({
+        field: 'pattern.selfWeightMultiplier',
+        message: '自重系数必须是有限且 ≥ 0 的数值；不施加自重请留空。',
+      })
+    }
+    return errors
+  }
+
+  function refresh() {
+    const errors = validate()
+    setInvalid(nameInput, errors.some((error) => error.field === 'pattern.name'))
+    setInvalid(
+      multiplierInput,
+      errors.some((error) => error.field === 'pattern.selfWeightMultiplier'),
+    )
+    errorLine.textContent = errors[0]?.message ?? ''
+    saveButton.disabled = saving || errors.length > 0
+    deleteButton.disabled = saving || editingId === null
+    saveButton.textContent = saving ? '保存中…' : '保存'
+  }
+
+  for (const control of [nameInput, multiplierInput]) {
+    control.addEventListener('input', () => refresh())
+    control.addEventListener('change', () => refresh())
+  }
+  kindSelect.addEventListener('change', () => refresh())
+  cancelButton.addEventListener('click', () => handle.close())
+
+  async function save() {
+    if (saving) return
+    const errors = validate()
+    if (errors.length > 0) {
+      refresh()
+      return
+    }
+    saving = true
+    footerError.textContent = ''
+    refresh()
+    const def = definition()
+    const body =
+      editingId === null
+        ? { action: 'create', pattern: def }
+        : { action: 'update', patternId: editingId, pattern: def }
+    let result
+    try {
+      result = await source.savePattern(body)
+    } catch (error) {
+      result = { ok: false, error: { message: messageOf(error) } }
+    }
+    saving = false
+    if (result === null || typeof result !== 'object' || result.ok !== true) {
+      footerError.textContent = result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+      refresh()
+      return
+    }
+    if (typeof source.reload === 'function') {
+      try {
+        await source.reload()
+      } catch {
+        // 保存已成功；刷新失败由面板的下一次事件补偿。
+      }
+    }
+    const savedId = result.patternId ?? editingId
+    editingId = typeof savedId === 'number' ? savedId : editingId
+    options.onSaved?.(savedId)
+    api.setStatus?.(`已保存荷载样式「${def.name}」（Ctrl+Z 撤销）`)
+    handle.close()
+  }
+
+  async function remove() {
+    if (editingId === null || saving) return
+    const def = definition()
+    if (confirm !== undefined && confirm(`确定删除荷载样式「${def.name}」？`) !== true) return
+    saving = true
+    footerError.textContent = ''
+    refresh()
+    let result
+    try {
+      result = await source.savePattern({ action: 'remove', patternId: editingId })
+    } catch (error) {
+      result = { ok: false, error: { message: messageOf(error) } }
+    }
+    saving = false
+    if (result === null || typeof result !== 'object' || result.ok !== true) {
+      // 被工况引用时错误里带引用数与工况名；窗口保持打开，用户能先改引用。
+      footerError.textContent = result?.error?.message ?? '删除失败，但服务端没有给出原因。'
+      refresh()
+      return
+    }
+    if (typeof source.reload === 'function') {
+      try {
+        await source.reload()
+      } catch {
+        // 同上：删除已成功。
+      }
+    }
+    options.onSaved?.(editingId)
+    api.setStatus?.(`已删除荷载样式「${def.name}」（Ctrl+Z 撤销）`)
+    handle.close()
+  }
+
+  saveButton.addEventListener('click', () => {
+    void save()
+  })
+  deleteButton.addEventListener('click', () => {
+    void remove()
+  })
+
+  refresh()
+  return handle
+}
+
+/**
+ * 一个"名称 + 引用清单（勾选 + 系数）"的简表编辑窗口。
+ *
+ * 工况与组合只差三件事：引用对象（样式 / 工况）、有无「种类」、调用哪个端点。
+ * 所以共用同一个编辑器，避免两份几乎相同的表单各自漂移。
+ */
+function openReferenceDialog(api, options) {
+  const source = options.source
+  const confirm = resolveConfirm(options.confirm)
+  const existing = options.existing
+  let editingId = typeof existing?.id === 'number' ? existing.id : null
+  let saving = false
+
+  const handle = api.openDialog({
+    id: options.dialogId,
+    title: editingId === null ? options.createTitle : options.editTitle,
+    ...SIMPLE_DIALOG_SIZE,
+    onClose: () => {},
+  })
+  const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
+  const root = el(doc, 'div', 'load-ref-root')
+  root.style.cssText =
+    'display:flex;flex-direction:column;gap:4px;padding:10px 12px;overflow:auto;max-height:100%'
+
+  const nameInput = textInput(doc, 'load-ref-name', existing?.name ?? '')
+  root.append(fieldRow(doc, '名称', nameInput))
+  let kindSelect = null
+  if (options.kindOptions !== undefined) {
+    kindSelect = select(
+      doc,
+      'load-ref-kind',
+      options.kindOptions,
+      existing?.kind ?? options.kindOptions[0]?.value ?? '',
+    )
+    root.append(fieldRow(doc, '种类', kindSelect))
+  }
+
+  const items = options.items
+  /** 当前引用：id → factor（文档顺序）。 */
+  const selected = new Map()
+  for (const ref of Array.isArray(existing?.[options.refKey]) ? existing[options.refKey] : []) {
+    const id = typeof ref?.[options.idKey] === 'number' ? ref[options.idKey] : undefined
+    if (id === undefined) continue
+    selected.set(id, typeof ref.factor === 'number' ? ref.factor : 1)
+  }
+
+  const list = el(doc, 'div', 'load-ref-list')
+  list.style.cssText =
+    'display:flex;flex-direction:column;gap:2px;border:1px solid #26313d;border-radius:4px;' +
+    'padding:4px;max-height:170px;overflow:auto'
+  root.append(noteLine(doc, 'load-ref-title', options.listTitle))
+  root.append(list)
+
+  const checks = new Map()
+  const factorInputs = new Map()
+  function renderList() {
+    list.replaceChildren()
+    checks.clear()
+    factorInputs.clear()
+    if (items.length === 0) {
+      list.append(
+        noteLine(doc, 'load-ref-empty', options.emptyHint ?? '没有可引用的对象。'),
+      )
+      return
+    }
+    for (const item of items) {
+      const row = el(doc, 'label', 'load-ref-row')
+      row.style.cssText = 'display:flex;align-items:center;gap:8px;min-height:24px'
+      const check = el(doc, 'input', 'load-ref-check')
+      check.type = 'checkbox'
+      check.value = String(item.id)
+      check.checked = selected.has(item.id)
+      check.addEventListener('change', () => {
+        if (check.checked) selected.set(item.id, 1)
+        else selected.delete(item.id)
+        refresh()
+      })
+      const text = el(doc, 'span', 'load-ref-label', item.label)
+      text.style.cssText = 'flex:1 1 auto;color:#d8e2ec;font:12px system-ui,sans-serif'
+      const factor = numberInput(
+        doc,
+        'load-ref-factor',
+        selected.has(item.id) ? String(selected.get(item.id)) : '1',
+      )
+      factor.style.width = '64px'
+      factor.addEventListener('input', () => {
+        const value = Number(factor.value)
+        if (Number.isFinite(value)) selected.set(item.id, value)
+      })
+      checks.set(item.id, check)
+      factorInputs.set(item.id, factor)
+      row.append(check, text, factor)
+      list.append(row)
+    }
+  }
+  renderList()
+
+  const errorLine = noteLine(doc, 'load-ref-error', '')
+  errorLine.style.color = '#ff9d9d'
+  root.append(errorLine)
+  handle.body.append(root)
+
+  const footerError = el(doc, 'span', 'load-footer-error')
+  footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
+  const deleteButton = el(doc, 'button', 'load-ref-delete', '删除')
+  deleteButton.type = 'button'
+  deleteButton.style.color = '#ff9d9d'
+  const cancelButton = el(doc, 'button', 'load-ref-cancel', '取消')
+  cancelButton.type = 'button'
+  const saveButton = el(doc, 'button', 'load-ref-save is-primary', '保存')
+  saveButton.type = 'button'
+  handle.footer.append(footerError, deleteButton, cancelButton, saveButton)
+
+  function references() {
+    const refs = []
+    for (const item of items) {
+      if (!selected.has(item.id)) continue
+      const factor = selected.get(item.id)
+      if (!Number.isFinite(factor)) continue
+      refs.push({ [options.idKey]: item.id, factor })
+    }
+    return refs
+  }
+
+  function validate() {
+    const errors = []
+    if (nameInput.value.trim() === '') {
+      errors.push({ message: '名称不能为空。' })
+    }
+    if (references().length === 0) {
+      errors.push({ message: `至少选择一个${options.refLabel}。` })
+    }
+    return errors
+  }
+
+  function refresh() {
+    const errors = validate()
+    errorLine.textContent = errors[0]?.message ?? ''
+    saveButton.disabled = saving || errors.length > 0
+    deleteButton.disabled = saving || editingId === null
+    saveButton.textContent = saving ? '保存中…' : '保存'
+  }
+  nameInput.addEventListener('input', () => refresh())
+  kindSelect?.addEventListener('change', () => refresh())
+  cancelButton.addEventListener('click', () => handle.close())
+
+  async function save() {
+    if (saving) return
+    if (validate().length > 0) {
+      refresh()
+      return
+    }
+    saving = true
+    footerError.textContent = ''
+    refresh()
+    const refs = references()
+    const body = {
+      action: editingId === null ? 'create' : 'update',
+      ...(editingId === null ? {} : { [options.idField]: editingId }),
+      [options.bodyKey]: {
+        name: nameInput.value.trim(),
+        ...(kindSelect === null ? {} : { kind: kindSelect.value }),
+        [options.refKey]: refs,
+      },
+    }
+    let result
+    try {
+      result = await source[options.saveMethod](body)
+    } catch (error) {
+      result = { ok: false, error: { message: messageOf(error) } }
+    }
+    saving = false
+    if (result === null || typeof result !== 'object' || result.ok !== true) {
+      footerError.textContent = result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+      refresh()
+      return
+    }
+    if (typeof source.reload === 'function') {
+      try {
+        await source.reload()
+      } catch {
+        // 保存已成功；面板由事件再刷新。
+      }
+    }
+    options.onSaved?.(result[options.idField])
+    api.setStatus?.(`已保存${options.noun}「${nameInput.value.trim()}」（Ctrl+Z 撤销）`)
+    handle.close()
+  }
+
+  async function remove() {
+    if (editingId === null || saving) return
+    if (confirm !== undefined && confirm(`确定删除${options.noun}「${nameInput.value.trim()}」？`) !== true) {
+      return
+    }
+    saving = true
+    footerError.textContent = ''
+    refresh()
+    let result
+    try {
+      result = await source[options.saveMethod]({
+        action: 'remove',
+        [options.idField]: editingId,
+      })
+    } catch (error) {
+      result = { ok: false, error: { message: messageOf(error) } }
+    }
+    saving = false
+    if (result === null || typeof result !== 'object' || result.ok !== true) {
+      footerError.textContent = result?.error?.message ?? '删除失败，但服务端没有给出原因。'
+      refresh()
+      return
+    }
+    if (typeof source.reload === 'function') {
+      try {
+        await source.reload()
+      } catch {
+        // 删除已成功。
+      }
+    }
+    options.onSaved?.(editingId)
+    api.setStatus?.(`已删除${options.noun}「${nameInput.value.trim()}」（Ctrl+Z 撤销）`)
+    handle.close()
+  }
+
+  saveButton.addEventListener('click', () => {
+    void save()
+  })
+  deleteButton.addEventListener('click', () => {
+    void remove()
+  })
+
+  refresh()
+  return handle
+}
+
+/** 打开「荷载工况」对话框（名称 + 样式引用与系数）。 */
+export function openCaseDialog(api, options = {}) {
+  const source = resolveSource(api, options)
+  if (source === undefined || typeof source.saveCase !== 'function') {
+    api.notify?.(
+      '荷载工况：数据源没有工况编辑接口（缺 saveCase），请确认宿主已升级 /api/struct/load-cases。',
+      'error',
+    )
+    return undefined
+  }
+  let document_ = null
+  try {
+    document_ = source.document()
+  } catch (error) {
+    api.notify?.(`荷载工况窗口打不开：${messageOf(error)}`, 'error')
+    return undefined
+  }
+  const patterns = Array.isArray(document_.patterns) ? document_.patterns : []
+  return openReferenceDialog(api, {
+    source,
+    dialogId: LOAD_DIALOG_IDS.case,
+    createTitle: '新建荷载工况',
+    editTitle: '编辑荷载工况',
+    existing: options.loadCase,
+    items: patterns.map((pattern) => ({
+      id: pattern.id,
+      label: `${String(pattern.name ?? '未命名样式')} #${String(pattern.id)}`,
+    })),
+    listTitle: '引用的荷载样式（系数缺省 1）',
+    refLabel: '荷载样式',
+    refKey: 'patterns',
+    idKey: 'patternId',
+    idField: 'caseId',
+    bodyKey: 'loadCase',
+    saveMethod: 'saveCase',
+    noun: '荷载工况',
+    emptyHint: '文档里还没有荷载样式：先到「分析」段新建样式。',
+    confirm: options.confirm,
+    onSaved: options.onSaved,
+  })
+}
+
+/** 打开「荷载组合」对话框（名称 + 种类 + 工况分项系数）。 */
+export function openCombinationDialog(api, options = {}) {
+  const source = resolveSource(api, options)
+  if (source === undefined || typeof source.saveCombination !== 'function') {
+    api.notify?.(
+      '荷载组合：数据源没有组合编辑接口（缺 saveCombination），请确认宿主已升级 /api/struct/load-combinations。',
+      'error',
+    )
+    return undefined
+  }
+  let document_ = null
+  try {
+    document_ = source.document()
+  } catch (error) {
+    api.notify?.(`荷载组合窗口打不开：${messageOf(error)}`, 'error')
+    return undefined
+  }
+  const cases = Array.isArray(document_.loadCases) ? document_.loadCases : []
+  return openReferenceDialog(api, {
+    source,
+    dialogId: LOAD_DIALOG_IDS.combination,
+    createTitle: '新建荷载组合',
+    editTitle: '编辑荷载组合',
+    existing: options.combination,
+    items: cases.map((loadCase) => ({
+      id: loadCase.id,
+      label: `${String(loadCase.name ?? '未命名工况')} #${String(loadCase.id)}`,
+    })),
+    kindOptions: LOAD_COMBINATION_KIND_OPTIONS,
+    listTitle: '引用的荷载工况（分项系数必填）',
+    refLabel: '荷载工况',
+    refKey: 'factors',
+    idKey: 'caseId',
+    idField: 'combinationId',
+    bodyKey: 'combination',
+    saveMethod: 'saveCombination',
+    noun: '荷载组合',
+    emptyHint: '文档里还没有荷载工况：先新建工况。',
+    confirm: options.confirm,
+    onSaved: options.onSaved,
+  })
+}
+
+/** 给右栏表格用的荷载摘要（与 `loads.js` 的 `describeLoad` 同口径）。 */
+export function summarizeLoadForDialog(load) {
+  if (load === null || typeof load !== 'object') return '空荷载条目'
+  if (load.kind === 'nodal') {
+    const components = load.components ?? {}
+    return Object.entries(components)
+      .filter(([, value]) => typeof value === 'number')
+      .map(([key, value]) =>
+        key.startsWith('f') ? `${key}=${toDisplayForce(value)}` : `${key}=${String(value)}`,
+      )
+      .join(' · ')
+  }
+  if (load.kind === 'line') return `${String(load.direction)} ${toDisplayLineLoad(load.q)}`
+  if (load.kind === 'surface') return `${String(load.direction)} ${toDisplaySurfaceLoad(load.q)}`
+  return '未知荷载类型'
+}
