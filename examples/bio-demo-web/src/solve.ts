@@ -1,4 +1,9 @@
-import type { AnalysisModel, ProjectDocument, Provenance } from '@zhuoju36/bio-struct-analysis'
+import type {
+  AnalysisModel,
+  ElementLocalEndForces,
+  ProjectDocument,
+  Provenance,
+} from '@zhuoju36/bio-struct-analysis'
 // 编排服务面的类型住在 workbench（`ctx.structAnalysis` 就是它）；`import type` 运行时被擦除，
 // 所以这里只表达"我要的是编排服务"，不引入对工作台实现的运行时依赖。
 import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
@@ -48,11 +53,41 @@ export interface SolveRequest {
   readonly mode?: 'strict' | 'editable'
 }
 
-/** 一个工况/组合的结果，已转成 JSON 友好的普通数组（`Float64Array` 不能直接序列化）。 */
+/**
+ * 逐单元端力表（CSR 切段）的 JSON 形状。
+ *
+ * 字段名与 `bio-struct-analysis` 的 `ElementLocalEndForces` **完全一致**
+ * （`values/offsets/elementIds/bases/types`）：视口与内力采样按同一套键读取，
+ * 不必为"线上形状"再做一次重命名映射，否则改名处一定会漏一处。
+ *
+ * `values` / `offsets` / `elementIds` 是类型数组，直接 `JSON.stringify` 会得到
+ * `{ "0": …, "1": … }` 对象而不是数组——客户端会看到 `length === undefined`，
+ * 表现为"端力表长度不自洽"。所以这里逐项 `Array.from()`，把类型边界收在宿主侧。
+ *
+ * 口径提醒：表内**逐单元**带口径，`bases[i]` / `types[i]` 才是权威——
+ * 线性模型里梁 + 板混合时，`frame3d` 段是局部 12 元组（`local`），
+ * `shell4` 段是全局 24 元组（`global`）。**禁止**假设整表都是局部 12 元组。
+ */
+export interface SolvedLocalEndForces {
+  readonly values: readonly number[]
+  readonly offsets: readonly number[]
+  readonly elementIds: readonly number[]
+  readonly bases: readonly string[]
+  readonly types: readonly string[]
+}
+
+/**
+ * 一个工况/组合的结果，已转成 JSON 友好的普通数组（`Float64Array` 不能直接序列化）。
+ *
+ * `localEndForces` **只在求解器给出端力时出现**：缺省 = "没算"，不是"内力为零"。
+ * 补一张空表会把"没算"伪装成"内力为零"，下游内力图/应力云图就会画出一片零，
+ * 这正是本项目一路坚持的"缺字段 ≠ 零"。
+ */
 export interface SolvedCase {
   readonly name: string
   readonly displacements: readonly number[]
   readonly reactions: readonly number[]
+  readonly localEndForces?: SolvedLocalEndForces
 }
 
 /** 响应里关于"算的是哪份文档"的信息。 */
@@ -102,16 +137,43 @@ interface ResolvedInput {
   readonly migratedFrom?: 1
 }
 
-/** 把 `SolveResult.cases` 的索引结构转成有序数组；缺位移/反力时给空数组而不是 `undefined`。 */
+/** 端力表 → 普通数组（类型数组不能直接进 JSON；`bases/types` 也复制一份保持纯数组）。 */
+function endForcesOf(table: ElementLocalEndForces): SolvedLocalEndForces {
+  return {
+    values: Array.from(table.values),
+    offsets: Array.from(table.offsets),
+    elementIds: Array.from(table.elementIds),
+    bases: [...table.bases],
+    types: [...table.types],
+  }
+}
+
+/**
+ * 把 `SolveResult.cases` 的索引结构转成有序数组。
+ *
+ * 位移/反力缺省时给空数组（历史行为，界面按"空数组 = 没有这个量"处理）；
+ * 端力表**不同**：缺省时整个 `localEndForces` 键都不出现。原因见
+ * {@link SolvedCase.localEndForces}——"没算端力"与"端力为零"必须可区分。
+ */
 function casesOf(result: {
   readonly cases: Readonly<
-    Record<string, { readonly displacements?: Float64Array; readonly reactions?: Float64Array }>
+    Record<
+      string,
+      {
+        readonly displacements?: Float64Array
+        readonly reactions?: Float64Array
+        readonly localEndForces?: ElementLocalEndForces
+      }
+    >
   >
 }): readonly SolvedCase[] {
   return Object.entries(result.cases).map(([name, value]) => ({
     name,
     displacements: value.displacements ? Array.from(value.displacements) : [],
     reactions: value.reactions ? Array.from(value.reactions) : [],
+    ...(value.localEndForces === undefined
+      ? {}
+      : { localEndForces: endForcesOf(value.localEndForces) }),
   }))
 }
 
