@@ -633,7 +633,24 @@ export function openLoadEditorDialog(api, options = {}) {
 
   const valueInput = numberInput(doc, 'load-value', draft.value)
   const valueUnit = el(doc, 'span', 'load-value-unit', unitOf(draft.type))
+  /**
+   * 符号约定要写在**输入框旁边**，不能只写在错误消息里。
+   *
+   * 实测踩过：给门式刚架的梁加 `+10 kN/m` 后总反力**减少** 30 kN —— 因为
+   * 正号表示**向上**。用户第一次用必然困惑（"我加了 10 kN/m，反力怎么小了"）。
+   * 常见的是向下荷载，所以直接提示"向下填负数"。
+   */
   const valueRow = fieldRow(doc, '数值', valueInput, valueUnit)
+  const signHint = el(
+    doc,
+    'span',
+    'load-sign-hint',
+    draft.type === 'nodal'
+      ? '正值为向上（+Z），向下请填负值'
+      : '正值为沿坐标轴正向，向下请填负值',
+  )
+  signHint.style.cssText = 'color:#7d8b9a;font:10.5px/1.3 system-ui,sans-serif'
+  valueRow.append(signHint)
   valueInput.addEventListener('input', () => {
     draft.value = valueInput.value
     dirty = true
