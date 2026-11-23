@@ -3382,6 +3382,34 @@ export function validateProjectDocument(
       }
     }
 
+    // 温度与外力**跨样式**混在同一工况：结果会线性叠加，允许，但必须明说。
+    // 同一样式内的混用由 checkLoads 的 pattern-temperature-mixed-with-forces 报告。
+    if (Array.isArray(rawLoads) && rawLoads.length > 0) {
+      const temperaturePatterns: string[] = []
+      const externalPatterns: string[] = []
+      for (const ref of rawLoads) {
+        if (!isRecord(ref) || typeof ref['pattern'] !== 'string') continue
+        const patternName = ref['pattern']
+        const patternId = patternIdByName.get(patternName)
+        if (patternId === undefined) continue
+        const kinds = patternLoadKinds.get(patternId)
+        if (kinds === undefined) continue
+        if (kinds.temperature && !kinds.external) temperaturePatterns.push(patternName)
+        else if (kinds.external && !kinds.temperature) externalPatterns.push(patternName)
+      }
+      if (temperaturePatterns.length > 0 && externalPatterns.length > 0) {
+        add(
+          'case-temperature-mixed-with-forces',
+          `${caseLabel} 同时引用了含温度荷载的样式（${temperaturePatterns.join('、')}）与` +
+            `含结点 / 线 / 面荷载的样式（${externalPatterns.join('、')}）：` +
+            '结果会同时包含温度效应与外力（线性叠加）。这通常是合法的组合，' +
+            '但请确认这是本意；若要分开查看，请拆成两条工况 / 组合。',
+          'warning',
+          subject,
+        )
+      }
+    }
+
     // v3 的工况字段（timeSeries 除外）出现在 v4 文档里：旧字段不会参与派生。
     const legacyFields = ['patterns', 'kind', 'gravity'].filter((field) => field in loadCase)
     if (legacyFields.length > 0) {

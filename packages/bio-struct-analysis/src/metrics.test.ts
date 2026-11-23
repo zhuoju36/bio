@@ -26,6 +26,7 @@ function blankDocument(): ProjectDocument {
     materials: [],
     groups: [],
     supports: [],
+    patterns: [],
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {

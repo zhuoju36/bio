@@ -13,7 +13,9 @@ import {
 import type {
   LibrarySpec,
   MaterialLibraryEntry,
+  SectionGeometry,
   SectionLibraryEntry,
+  SectionSnapshot,
 } from './libraries.ts'
 
 /**
@@ -25,6 +27,32 @@ import type {
  *  - 注册表按 `kind + id` 去重、可注销、list 按登记顺序，
  *    材料库与截面库各自命名空间。
  */
+
+/**
+ * 取截面定义的**几何部分**（`sameSectionDefinition` 的比较口径）。
+ *
+ * 测试夹具是完整 `SectionDef`（带 name/id/origin 与可选字段），而比较函数只吃
+ * `SectionGeometry`。在 exactOptionalPropertyTypes 下，把"带可选属性的对象展开"
+ * 直接传给参数会因 `T | undefined` 而报错；这个 helper 逐字段挑出几何量，
+ * 既让类型成立，也把"改名不影响去重"的测试意图写清楚。
+ */
+function geometryOf(section: {
+  readonly shape: SectionGeometry['shape']
+  readonly params: Readonly<Record<string, number>>
+  readonly properties?: SectionGeometry['properties'] | undefined
+  readonly principalAngle?: number | undefined
+  readonly outline?: SectionGeometry['outline'] | undefined
+}): SectionGeometry {
+  return {
+    shape: section.shape,
+    params: section.params,
+    ...(section.properties === undefined
+      ? {}
+      : { properties: section.properties }),
+    ...(section.principalAngle === undefined ? {} : { principalAngle: section.principalAngle }),
+    ...(section.outline === undefined ? {} : { outline: section.outline }),
+  }
+}
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
@@ -228,13 +256,13 @@ test('sectionFromLibrary：params / properties 是复制，改库条目不影响
   const entry: SectionLibraryEntry = {
     ...SECTION_ENTRY,
     params: { ...SECTION_ENTRY.params },
-    properties: { ...SECTION_ENTRY.properties },
+    ...(SECTION_ENTRY.properties === undefined ? {} : { properties: SECTION_ENTRY.properties }),
   }
   const definition = sectionFromLibrary(sectionLibrary([entry]), entry)
 
   // 断言说明：模拟库插件原地改自己的共享参数对象（类型上 readonly，运行时可变）。
   const mutableParams = entry.params as Record<string, number>
-  const mutableProperties = entry.properties as Record<string, number>
+  const mutableProperties = entry.properties as unknown as Record<string, number>
   mutableParams['h'] = 9
   mutableProperties['A'] = 9
 
@@ -358,12 +386,13 @@ test('sameSectionDefinition：参数键集合/数值变化都算不同，name �
   const renamed = { ...base, name: '改名' }
   const wider = { ...base, params: { ...base.params, b: 0.31 } }
   const extraKey = { ...base, params: { ...base.params, extra: 1 } }
-  const droppedJ = { ...base, properties: { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5 } }
+  // J 参与比较：只改 J（其余几何量相同）也算不同定义。
+  const differentJ = { ...base, properties: { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 1e-9 } }
 
-  assert.equal(sameSectionDefinition(base, renamed), true)
-  assert.equal(sameSectionDefinition(base, wider), false)
-  assert.equal(sameSectionDefinition(base, extraKey), false)
-  assert.equal(sameSectionDefinition(base, droppedJ), false)
+  assert.equal(sameSectionDefinition(geometryOf(base), geometryOf(renamed)), true)
+  assert.equal(sameSectionDefinition(geometryOf(base), geometryOf(wider)), false)
+  assert.equal(sameSectionDefinition(geometryOf(base), geometryOf(extraKey)), false)
+  assert.equal(sameSectionDefinition(geometryOf(base), geometryOf(differentJ)), false)
 })
 
 test('sameSectionDefinition：只有 WplU/WplV 不同的截面条目不算重复', () => {
@@ -383,7 +412,7 @@ test('sameSectionDefinition：只有 WplU/WplV 不同的截面条目不算重复
   const second = sectionFromLibrary(sectionLibrary([otherWpl]), otherWpl)
 
   // 仅 WplU 不同 → 不同定义（此前 SECTION_PROPERTY_KEYS 漏了 Wpl，会误判为重复）。
-  assert.equal(sameSectionDefinition(first, second), false)
+  assert.equal(sameSectionDefinition(geometryOf(first), geometryOf(second)), false)
   // 一条有 Wpl、一条没有 → 同样算不同定义。
   assert.equal(
     sameSectionDefinition(
@@ -393,10 +422,8 @@ test('sameSectionDefinition：只有 WplU/WplV 不同的截面条目不算重复
     false,
   )
   // Wpl 完全相同的两条（只改了显示名）仍是同一截面定义，去重照常生效。
-  assert.equal(
-    sameSectionDefinition(first, { ...first, name: '改名' }),
-    true,
-  )
+  const renamedFirst = { ...first, name: '改名' }
+  assert.equal(sameSectionDefinition(geometryOf(first), geometryOf(renamedFirst)), true)
 })
 
 test('sectionFromLibrary：畸形 WplU/WplV 显式拒绝（0 / 负数 / NaN）', () => {
@@ -447,14 +474,15 @@ test('sameSectionDefinition：只有 h（温度梯度用的截面高度）不同
   assert.equal(short.properties?.h, 0.3)
   assert.equal(tall.properties?.h, 0.6)
   // 此前 SECTION_PROPERTY_KEYS 漏了 h，这里会被误判为重复。
-  assert.equal(sameSectionDefinition(short, tall), false)
+  assert.equal(sameSectionDefinition(geometryOf(short), geometryOf(tall)), false)
   // 一条显式给了 h、一条没给（形状参数能算高度）也算不同定义。
   assert.equal(
-    sameSectionDefinition(short, sectionFromLibrary(sectionLibrary(), SECTION_ENTRY)),
+    sameSectionDefinition(geometryOf(short), geometryOf(sectionFromLibrary(sectionLibrary(), SECTION_ENTRY))),
     false,
   )
   // h 相同、只有显示名不同 → 仍是同一条截面定义，去重照常生效。
-  assert.equal(sameSectionDefinition(short, { ...short, name: '改名' }), true)
+  const renamedShort = { ...short, name: '改名' }
+  assert.equal(sameSectionDefinition(geometryOf(short), geometryOf(renamedShort)), true)
 })
 
 test('sectionFromLibrary：畸形 h（0 / 负数 / NaN / Infinity）显式拒绝', () => {
@@ -503,7 +531,7 @@ test('sectionFromLibrary：principalAngle 与 outline 一并复制，且参与 s
 
   // 主轴转角与轮廓都影响求解结果，改任何一个都必须算"不同定义"——
   // 漏比会让"手工改过主轴角/轮廓"被误判成没改过，导入去重就失效了。
-  assert.equal(sameSectionDefinition(zed, { ...zed, principalAngle: 0 }), false)
+  assert.equal(sameSectionDefinition(geometryOf(zed), geometryOf({ ...zed, principalAngle: 0 })), false)
   assert.equal(
     sameSectionDefinition(zed, {
       ...zed,
@@ -517,7 +545,7 @@ test('sectionFromLibrary：principalAngle 与 outline 一并复制，且参与 s
   )
   // "有一个给了轮廓、另一个没给"同样算不同定义。
   const { outline: _outline, ...withoutOutline } = zed
-  assert.equal(sameSectionDefinition(zed, withoutOutline), false)
+  assert.equal(sameSectionDefinition(geometryOf(zed), geometryOf(withoutOutline)), false)
 })
 
 test('sectionFromLibrary：principalAngle 越界与多边形缺轮廓都显式拒绝', () => {

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { encodeIfcGuid } from '@zhuoju36/bio-core'
+
 import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
-import type { DocumentLoadCase, ProjectDocument } from './document.ts'
+import type { DocumentLoadCase, DocumentLoadCombination, ProjectDocument } from './document.ts'
 import {
   CombinationGeneratorRegistryImpl,
   findSinglePatternCase,
@@ -18,21 +20,25 @@ import type { CombinationGeneration, CombinationGeneratorSpec } from './combinat
  *  - `findSinglePatternCase` 的口径（只认"单样式、系数 1"）。
  *
  * 具体规范系数的测试在 `bio-plugin-norm-cn/src/combinations.test.ts`。
+ *
+ * v4（ADR-0024 §4）：组合没有实体 id，`factors` 是"工况名 → 系数"的对象；
+ * 自动生成引用的也是**工况名**。
  */
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-function loadCase(id: number, name: string, patternId: number, factor?: number): DocumentLoadCase {
+function loadCase(name: string, pattern: string, factor?: number): DocumentLoadCase {
   return {
-    id,
     name,
-    patterns: [{ patternId, ...(factor === undefined ? {} : { factor }) }],
+    type: 'linear-static',
+    loads: [{ pattern, ...(factor === undefined ? {} : { factor }) }],
+    spec: { type: 'linear-static' },
   }
 }
 
 function documentWithCases(): Pick<ProjectDocument, 'loadCases'> {
   return {
-    loadCases: [loadCase(10, '恒载', 10), loadCase(11, '活载', 11), loadCase(12, '风载', 12)],
+    loadCases: [loadCase('恒载', '恒载'), loadCase('活载', '活载'), loadCase('风载', '风载')],
   }
 }
 
@@ -132,11 +138,8 @@ test('校验：合法生成结果没有问题', () => {
       combinations: [
         {
           name: '基本组合',
-          kind: 'fundamental',
-          factors: [
-            { caseId: 10, factor: 1.3 },
-            { caseId: 11, factor: 1.5 },
-          ],
+          kind: 'linear-add',
+          factors: { 恒载: 1.3, 活载: 1.5 },
         },
       ],
     }),
@@ -158,9 +161,7 @@ test('校验：畸形输入报问题并继续，不抛 TypeError', () => {
 
 test('校验：document 本身畸形（null / 缺 loadCases）也不抛，按"没有工况"报悬空', () => {
   const generationWithCase = generation({
-    combinations: [
-      { name: '组合', kind: 'fundamental', factors: [{ caseId: 10, factor: 1 }] },
-    ],
+    combinations: [{ name: '组合', kind: 'linear-add', factors: { 恒载: 1 } }],
   })
 
   assert.doesNotThrow(() => {
@@ -168,7 +169,7 @@ test('校验：document 本身畸形（null / 缺 loadCases）也不抛，按"�
     const noDocument = null as unknown as Pick<ProjectDocument, 'loadCases'>
     assert.ok(
       validateCombinationGeneration(generationWithCase, noDocument).some((problem) =>
-        /caseId=10 不是文档里的荷载工况/.test(problem),
+        /factors\["恒载"\] 指向的工况不在文档里/.test(problem),
       ),
     )
   })
@@ -177,7 +178,7 @@ test('校验：document 本身畸形（null / 缺 loadCases）也不抛，按"�
     const noCases = {} as unknown as Pick<ProjectDocument, 'loadCases'>
     assert.ok(
       validateCombinationGeneration(generationWithCase, noCases).some((problem) =>
-        /caseId=10 不是文档里的荷载工况/.test(problem),
+        /factors\["恒载"\] 指向的工况不在文档里/.test(problem),
       ),
     )
   })
@@ -207,16 +208,13 @@ test('校验：一条组合里的所有字段问题一次列全', () => {
   const problems = validateCombinationGeneration(
     generation({
       combinations: [
+        // 断言说明：故意构造非法组合（空名 / 未知 kind / 坏系数），
+        // 这些值在运行时可能来自插件；校验器承诺报问题而不崩溃。
         {
           name: '',
           kind: 'whatever',
-          factors: [
-            { caseId: 999, factor: 1 },
-            { caseId: 10, factor: Number.NaN },
-            { caseId: 11, factor: 0 },
-            { caseId: 11, factor: 1.5 },
-          ],
-        },
+          factors: { 不存在: 1, 恒载: Number.NaN, 活载: 0 },
+        } as unknown as DocumentLoadCombination,
       ],
     }),
     documentWithCases(),
@@ -224,49 +222,52 @@ test('校验：一条组合里的所有字段问题一次列全', () => {
 
   assert.ok(problems.some((problem) => /name 必须是非空字符串/.test(problem)))
   assert.ok(problems.some((problem) => /kind 必须是/.test(problem)))
-  assert.ok(problems.some((problem) => /caseId=999 不是文档里的荷载工况/.test(problem)))
-  assert.ok(problems.some((problem) => /factor 必须是有限数值/.test(problem)))
-  assert.ok(problems.some((problem) => /factor=0 等于不参与组合/.test(problem)))
-  assert.ok(problems.some((problem) => /caseId=11 在同一组合里重复出现/.test(problem)))
+  assert.ok(problems.some((problem) => /factors\["不存在"\] 指向的工况不在文档里/.test(problem)))
+  assert.ok(problems.some((problem) => /factors\["恒载"\] 必须是有限数值/.test(problem)))
+  assert.ok(problems.some((problem) => /factors\["活载"\]=0 等于不参与组合/.test(problem)))
 })
 
 test('校验：空 factors 与缺 factors 都报问题；不因为缺分项就丢掉其余检查', () => {
   const problems = validateCombinationGeneration(
     generation({
       combinations: [
-        { name: '空分项', kind: 'fundamental', factors: [] },
-        { name: '缺分项', kind: 'characteristic' },
+        { name: '空分项', kind: 'linear-add', factors: {} },
+        // 断言说明：缺 factors 属于运行时畸形输入，按 unknown 塞入。
+        { name: '缺分项', kind: 'linear-add' } as unknown as DocumentLoadCombination,
       ],
     }),
     documentWithCases(),
   )
-  assert.equal(
-    problems.filter((problem) => /factors 必须是至少一个分项/.test(problem)).length,
-    2,
-  )
+  // 空对象 → "必须至少有一个分项"；缺 factors → "必须是工况名 → 系数的对象"。
+  assert.equal(problems.filter((problem) => /必须至少有一个分项/.test(problem)).length, 1)
+  assert.equal(problems.filter((problem) => /factors 必须是/.test(problem)).length, 1)
 })
 
-test('校验：组合项不是对象、caseId 不是正整数时逐个报问题', () => {
+test('校验：组合项不是对象、factors 不是对象时逐个报问题', () => {
   const problems = validateCombinationGeneration(
     generation({
-      combinations: ['不是对象', { name: 'x', kind: 'fundamental', factors: ['x', { caseId: 0 }] }],
+      combinations: [
+        // 断言说明：这一组全是畸形输入（非对象 / factors 不是对象 / 空工况名），
+        // 用来验证校验器逐条报问题而不是抛异常。
+        '不是对象',
+        { name: 'x', kind: 'linear-add', factors: ['x'] },
+        { name: 'y', kind: 'linear-add', factors: { '': 1 } },
+      ] as unknown as DocumentLoadCombination[],
     }),
     documentWithCases(),
   )
   assert.ok(problems.some((problem) => /combinations\[0\] 必须是对象/.test(problem)))
-  assert.ok(problems.some((problem) => /combinations\[1\]\.factors\[0\] 必须是/.test(problem)))
-  assert.ok(problems.some((problem) => /caseId 必须是正整数/.test(problem)))
+  assert.ok(problems.some((problem) => /combinations\[1\]\.factors 必须/.test(problem)))
+  assert.ok(problems.some((problem) => /含空工况名/.test(problem)))
 })
 
 test('校验：只读 document 的工况，不读 store / 不需要完整文档', () => {
   // 这个签名刻意只要求 loadCases：生成器与校验器都不该反向依赖 store。
   const problems = validateCombinationGeneration(
     generation({
-      combinations: [
-        { name: '组合', kind: 'fundamental', factors: [{ caseId: 10, factor: 1 }] },
-      ],
+      combinations: [{ name: '组合', kind: 'linear-add', factors: { 恒载: 1 } }],
     }),
-    { loadCases: [loadCase(10, '恒载', 10)] },
+    { loadCases: [loadCase('恒载', '恒载')] },
   )
   assert.deepEqual(problems, [])
 })
@@ -274,32 +275,39 @@ test('校验：只读 document 的工况，不读 store / 不需要完整文档'
 /* ─────────────────────── findSinglePatternCase ─────────────────────── */
 
 test('单样式工况：factor 缺省视为 1，显式 1 也接受', () => {
-  const cases = [loadCase(1, '缺省', 10), loadCase(2, '显式', 11, 1)]
-  assert.equal(findSinglePatternCase(cases, 10), 1)
-  assert.equal(findSinglePatternCase(cases, 11), 2)
+  const cases = [loadCase('缺省', '恒载'), loadCase('显式', '活载', 1)]
+  assert.equal(findSinglePatternCase(cases, '恒载'), '缺省')
+  assert.equal(findSinglePatternCase(cases, '活载'), '显式')
 })
 
 test('单样式工况：折减系数（≠1）不算"一一对应"', () => {
   // 0.9 说明这是折减工况；拿它当"样式基准工况"会把折减算两次。
-  const cases = [loadCase(1, '折减', 10, 0.9)]
-  assert.equal(findSinglePatternCase(cases, 10), undefined)
+  const cases = [loadCase('折减', '恒载', 0.9)]
+  assert.equal(findSinglePatternCase(cases, '恒载'), undefined)
 })
 
 test('单样式工况：引用多个样式的工况不算"一一对应"', () => {
   const cases: DocumentLoadCase[] = [
-    { name: '混合', type: 'linear-static', loads: [{ patternId: 10 }, { patternId: 11 }], spec: { type: 'linear-static' } },
+    {
+      name: '混合',
+      type: 'linear-static',
+      loads: [{ pattern: '恒载' }, { pattern: '活载' }],
+      spec: { type: 'linear-static' },
+    },
   ]
-  assert.equal(findSinglePatternCase(cases, 10), undefined)
+  assert.equal(findSinglePatternCase(cases, '恒载'), undefined)
 })
 
 test('单样式工况：找不到、空列表、畸形输入都返回 undefined 而不抛', () => {
-  assert.equal(findSinglePatternCase([], 10), undefined)
-  assert.equal(findSinglePatternCase([loadCase(1, '别的', 99)], 10), undefined)
+  assert.equal(findSinglePatternCase([], '恒载'), undefined)
+  assert.equal(findSinglePatternCase([loadCase('别的', '别的样式')], '恒载'), undefined)
   assert.doesNotThrow(() => {
-    // 运行时输入可能来自手改 JSON：patterns 缺失/不是数组不能让查找崩掉。
+    // 运行时输入可能来自手改 JSON：loads 缺失/不是数组不能让查找崩掉。
     // 刻意用 `as unknown as` 直接构造畸形文档——校验/查找类函数必须报问题并继续。
-    const malformed = [{ id: 1, name: '坏', patterns: null }] as unknown as DocumentLoadCase[]
-    assert.equal(findSinglePatternCase(malformed, 10), undefined)
+    const malformed = [
+      { name: '坏', type: 'linear-static', loads: null },
+    ] as unknown as DocumentLoadCase[]
+    assert.equal(findSinglePatternCase(malformed, '恒载'), undefined)
   })
 })
 
@@ -319,7 +327,7 @@ test('契约：生成器只吃 ProjectDocument（不读 store）——用纯文�
   }
   const document = {
     formatVersion: FORMAT_VERSION,
-    guid: 'g'.repeat(22),
+    guid: encodeIfcGuid('00000000-0000-4000-8000-000000000009'),
     name: '纯文档',
     units: 'SI',
     conventions: CONVENTIONS,
@@ -335,7 +343,6 @@ test('契约：生成器只吃 ProjectDocument（不读 store）——用纯文�
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      
       discretization: { segmentsPerMember: 1 },
       assumptions: {
         rigidDiaphragm: false,

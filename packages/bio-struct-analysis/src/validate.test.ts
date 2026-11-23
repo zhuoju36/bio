@@ -11,7 +11,31 @@ import {
 } from './element-types.ts'
 import type { ElementTypeSpec } from './element-types.ts'
 import { validateAnalysisModel } from './validate.ts'
-import type { AnalysisElement, AnalysisModel, ElementReleases } from './model.ts'
+import type {
+  AnalysisElement,
+  AnalysisModel,
+  AnalysisNode,
+  AnalysisOptions,
+  ElementReleases,
+  LoadCase,
+  LoadCombination,
+  Restraint,
+} from './model.ts'
+import type { AnalysisType } from './document.ts'
+
+/**
+ * 测试专用的**可变**分析模型视图。
+ *
+ * 校验器测试要故意构造"坏模型"：加一个越界节点、改支座弹簧、塞一条悬空组合。
+ * IR 契约的字段全是 `readonly`（文档层不可变），但这些测试需要逐项改坏输入——
+ * 这里只放宽**测试夹具**的可变性，不改变 `validateAnalysisModel` 的只读契约，
+ * 也不在其它测试里复用这个类型。
+ */
+type MutableAnalysisModel = {
+  -readonly [K in keyof AnalysisModel]: AnalysisModel[K] extends readonly (infer U)[]
+    ? U[]
+    : AnalysisModel[K]
+}
 
 /** 一个两结点单单元的有效模型（门式刚架的最小形态）。 */
 function validModel(): AnalysisModel {
@@ -62,6 +86,18 @@ function codes(issues: readonly { code: string }[]): string[] {
   return issues.map((i) => i.code)
 }
 
+/**
+ * 取一份**可变深拷贝**。校验器测试要逐项把模型改坏（越界结点、坏弹簧、悬空组合），
+ * 而 IR 契约的字段都是 `readonly`。
+ *
+ * 断言说明：`structuredClone` 得到的是同形状的普通数据，`readonly` 只是编译期
+ * 修饰符、不改变结构；这里把它断言成去掉只读的视图，**只改测试夹具**，
+ * 不改变 `validateAnalysisModel` 的只读契约。
+ */
+function mutable(model: AnalysisModel): MutableAnalysisModel {
+  return structuredClone(model) as MutableAnalysisModel
+}
+
 /** 在第一个单元上加端部释放；默认用 6 自由度模型（释放只对含转动的模型有意义）。 */
 function withReleases(releases: ElementReleases, dofs = 6): AnalysisModel {
   const base: AnalysisModel = { ...validModel(), dofs }
@@ -101,7 +137,7 @@ test('不提供类型注册表时跳过类型相关检查', () => {
 })
 
 test('结点编号重复被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.nodes.push({ id: 1, coords: [1, 1, 0] })
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
@@ -109,28 +145,28 @@ test('结点编号重复被检出', () => {
 })
 
 test('单元引用不存在的结点被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.elements[0] = { id: 1, type: 'frame3d', nodes: [1, 99], material: 'C30', props: { section: '600x900' } }
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('node-missing'))
 })
 
 test('单元类型未登记被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.elements[0] = { id: 1, type: 'shell4', nodes: [1, 2], material: 'C30', props: { section: '600x900' } }
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('element-type-unknown'))
 })
 
 test('单元结点个数与类型定义不符被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.elements[0] = { id: 1, type: 'frame3d', nodes: [1, 2, 3], material: 'C30', props: { section: '600x900' } }
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('element-node-count'))
 })
 
 test('单元缺少必需属性被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.elements[0] = { id: 1, type: 'frame3d', nodes: [1, 2], material: 'C30' }
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('element-prop-missing'))
@@ -139,14 +175,14 @@ test('单元缺少必需属性被检出', () => {
 })
 
 test('约束掩码位宽超出模型自由度被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.restraints = [{ node: 1, fixed: 0b1111 }]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('restraint-mask-out-of-range'))
 })
 
 test('弹簧刚度个数与自由度不符被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.restraints = [{ node: 1, fixed: 0, springs: [1, 2] }]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('restraint-springs-length'))
@@ -160,7 +196,7 @@ test('弹簧刚度含非有限值报 restraint-springs-invalid', () => {
     [100, Number.POSITIVE_INFINITY, 0],
     [100, 'stiff' as unknown as number, 0],
   ]) {
-    const model = validModel()
+    const model = mutable(validModel())
     model.restraints = [{ node: 1, fixed: 0, springs }]
     const report = validateAnalysisModel(model, types())
     assert.equal(report.ok, false, `springs=${JSON.stringify(springs)} 不应通过`)
@@ -172,7 +208,7 @@ test('弹簧刚度含非有限值报 restraint-springs-invalid', () => {
 })
 
 test('弹簧刚度为负报 restraint-springs-invalid（自激失稳，不是 warning）', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.restraints = [{ node: 1, fixed: 0, springs: [100, -5, 0] }]
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
@@ -193,7 +229,7 @@ test('弹簧刚度不是数组时报问题而不是抛 TypeError', () => {
 })
 
 test('沉降长度与自由度不符报 restraint-settlement-length', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   // dofs=3，只给两个分量：分量对不齐，内核会把沉降施加到错误的自由度上。
   model.restraints = [{ node: 1, fixed: 0, settlement: [0, 0] }]
   const report = validateAnalysisModel(model, types())
@@ -208,7 +244,7 @@ test('沉降含非有限值报 restraint-settlement-invalid，不是等适配层
     [0, Number.NaN, 0],
     [0, Number.POSITIVE_INFINITY, 0],
   ]) {
-    const model = validModel()
+    const model = mutable(validModel())
     model.restraints = [{ node: 1, fixed: 0, settlement }]
     const report = validateAnalysisModel(model, types())
     assert.equal(report.ok, false, `settlement=${JSON.stringify(settlement)} 不应通过`)
@@ -219,7 +255,7 @@ test('沉降含非有限值报 restraint-settlement-invalid，不是等适配层
 })
 
 test('同一自由度既在固定掩码里又有非零弹簧报 restraint-springs-conflict', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   // 第 0 个自由度被固定（0b001），同时给了 100 N/m 弹簧——物理矛盾。
   model.restraints = [{ node: 1, fixed: 0b001, springs: [100, 0, 0] }]
   const report = validateAnalysisModel(model, types())
@@ -231,7 +267,7 @@ test('同一自由度既在固定掩码里又有非零弹簧报 restraint-spring
 })
 
 test('同一自由度既有非零沉降又有非零弹簧也报 restraint-springs-conflict', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.restraints = [{ node: 1, fixed: 0, settlement: [0, 0, -0.01], springs: [0, 0, 5000] }]
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
@@ -241,7 +277,7 @@ test('同一自由度既有非零沉降又有非零弹簧也报 restraint-spring
 })
 
 test('约束落在固定自由度、弹簧落在其它自由度是允许的（半刚性支座）', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.restraints = [{ node: 1, fixed: 0b001, springs: [0, 250, 0] }]
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, true, JSON.stringify(report.issues))
@@ -249,28 +285,28 @@ test('约束落在固定自由度、弹簧落在其它自由度是允许的（�
 })
 
 test('荷载自由度越界被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.loadCases = [{ name: '恒载', forces: [{ node: 3, dof: 5, value: -1 }] }]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('load-dof-out-of-range'))
 })
 
 test('单元荷载引用不存在的单元被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.loadCases = [{ name: '恒载', elementLoads: [{ element: 99, components: [0, 0, 0, 0, 0, 0] }] }]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('element-missing'))
 })
 
 test('单元荷载分量个数与类型定义不符被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.loadCases = [{ name: '恒载', elementLoads: [{ element: 1, components: [0, 0] }] }]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('element-load-components'))
 })
 
 test('荷载工况重名被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.loadCases = [
     { name: '恒载', forces: [] },
     { name: '恒载', forces: [] },
@@ -280,7 +316,7 @@ test('荷载工况重名被检出', () => {
 })
 
 test('荷载组合引用不存在的工况被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.combinations = [{ name: '基本组合', factors: { 恒载: 1.2, 幽灵工况: 1.4 } }]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('loadcase-missing'))
@@ -290,7 +326,7 @@ test('荷载组合引用不存在的工况被检出', () => {
 
 test('组合系数为 NaN / ±Infinity 报 combination-factor-invalid', () => {
   for (const factor of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-    const model = validModel()
+    const model = mutable(validModel())
     model.combinations = [{ name: '基本组合', factors: { 恒载: factor, 活载: 1.4 } }]
     const report = validateAnalysisModel(model, types())
     assert.equal(report.ok, false, `factor=${String(factor)} 不应通过`)
@@ -301,7 +337,7 @@ test('组合系数为 NaN / ±Infinity 报 combination-factor-invalid', () => {
 })
 
 test('组合系数为 0 报 combination-factor-invalid（等于静默少算一项）', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.combinations = [{ name: '基本组合', factors: { 恒载: 1.2, 活载: 0 } }]
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
@@ -312,7 +348,7 @@ test('组合系数为 0 报 combination-factor-invalid（等于静默少算一�
 })
 
 test('组合名重复报 combination-duplicate（结果键会静默覆盖）', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.combinations = [
     { name: '基本组合', factors: { 恒载: 1.2, 活载: 1.4 } },
     { name: '基本组合', factors: { 恒载: 1.0, 活载: 0.7 } },
@@ -325,7 +361,7 @@ test('组合名重复报 combination-duplicate（结果键会静默覆盖）', (
 })
 
 test('空组合（factors 为空对象）报 combination-factor-empty', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.combinations = [{ name: '空组合', factors: {} }]
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
@@ -345,7 +381,7 @@ test('组合的 factors 不是对象时报问题而不是抛 TypeError', () => {
 })
 
 test('自由度非正被检出', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   const report = validateAnalysisModel({ ...model, dofs: 0 }, types())
   assert.ok(codes(report.issues).includes('dofs-invalid'))
 })
@@ -389,13 +425,13 @@ test('单元类型注册表：可登记多个类型', () => {
 })
 
 test('收集模型所需的单元类型（去重且保持顺序）', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   model.elements[0] = { id: 1, type: 'truss3d', nodes: [1, 2], props: { section: '600x900' } }
   assert.deepEqual(collectRequiredTypes(model), ['truss3d', 'frame3d'])
 })
 
 test('类型支持性检查：求解器不支持某些类型时显式失败', () => {
-  const model = validModel()
+  const model = mutable(validModel())
   const registry = new ElementTypeRegistry()
   registry.register({
     id: 'truss3d',
@@ -797,7 +833,7 @@ function responseSpectrumModel(
         ...overrides,
       },
     },
-  } as AnalysisModel
+  } as unknown as AnalysisModel
 }
 
 test('反应谱校验：合法输入通过，且不误报 warning', () => {
@@ -962,7 +998,7 @@ test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比�
         ...validModel(),
         analysisType: 'response-spectrum',
         analysisOptions: { responseSpectrum: 'SRSS' },
-      } as AnalysisModel,
+      } as unknown as AnalysisModel,
       code: 'analysis-options-response-spectrum-invalid',
     },
   ]
@@ -1001,7 +1037,7 @@ test('反应谱校验：与分析类型不匹配的配置只报 warning，不阻
       ...validModel(),
       analysisType: 'linear',
       analysisOptions: { responseSpectrum: { method: 'SRSS', directions: [{ dir: 0, spectrum: validSpectrum() }] } },
-    } as AnalysisModel,
+    } as unknown as AnalysisModel,
     types(),
   )
   assert.equal(linear.ok, true)
@@ -1402,7 +1438,8 @@ test('分析类型：p-delta 不再报"未实现"，缺省迭代参数合法', (
 })
 
 test('P-Δ：maxIter / tolerance 非法各报 error（4 类坏值）', () => {
-  const cases: readonly [Readonly<Record<string, unknown>>, string][] = [
+  // 值按 unknown 写：这些用例**故意**给非法形状（标量 / 数组），校验器必须报问题而不是崩溃。
+  const cases: readonly [unknown, string][] = [
     [{ maxIter: 0 }, 'analysis-options-pdelta-max-iter-invalid'],
     [{ maxIter: 2.5 }, 'analysis-options-pdelta-max-iter-invalid'],
     [{ tolerance: 0 }, 'analysis-options-pdelta-tolerance-invalid'],
@@ -1496,7 +1533,8 @@ test('几何非线性静力：缺 analysisOptions.nonlinear 合法（用缺省�
 })
 
 test('几何非线性静力：loadSteps / maxIter / tolerance 非法各报 error', () => {
-  const cases: readonly [Readonly<Record<string, unknown>>, string][] = [
+  // 值按 unknown 写：这些用例**故意**给非法形状（标量 / 数组），校验器必须报问题而不是崩溃。
+  const cases: readonly [unknown, string][] = [
     [{ loadSteps: 0 }, 'analysis-options-nonlinear-load-steps-invalid'],
     [{ loadSteps: -3 }, 'analysis-options-nonlinear-load-steps-invalid'],
     [{ loadSteps: 2.5 }, 'analysis-options-nonlinear-load-steps-invalid'],
@@ -1757,7 +1795,7 @@ test('几何非线性静力：梁上的 udl 也已放开（适配层按参考构
 })
 
 test('几何非线性静力：端部释放报 error，给出可行的铰接做法（不是"同坐标拆结点"）', () => {
-  const model = nonlinearModel()
+  const model = mutable(nonlinearModel())
   model.elements[0] = {
     ...model.elements[0]!,
     releases: { j: ['ry', 'rz'] },
@@ -1775,7 +1813,7 @@ test('几何非线性静力：端部释放报 error，给出可行的铰接做�
 })
 
 test('几何非线性静力：塑性铰单元的端部释放按 frame3d-plastic 归因（不是共旋）', () => {
-  const model = nonlinearModel()
+  const model = mutable(nonlinearModel())
   model.elements[0] = {
     ...model.elements[0]!,
     type: FRAME3D_PLASTIC_ELEMENT_TYPE.id,
@@ -1834,7 +1872,7 @@ test('几何非线性静力：全 0 弹簧等价于没有弹簧，不报能力�
 })
 
 test('几何非线性静力：空释放数组不报 error（等价于没有释放）', () => {
-  const model = nonlinearModel()
+  const model = mutable(nonlinearModel())
   model.elements[0] = { ...model.elements[0]!, releases: { i: [], j: [] } }
   const report = validateAnalysisModel(model, corotationalTypes())
   assert.equal(report.ok, true, JSON.stringify(report.issues))
@@ -1847,7 +1885,7 @@ test('几何非线性静力：畸形输入不抛异常（loadCases 缺字段 / �
   })
   assert.doesNotThrow(() => validateAnalysisModel(badCases, corotationalTypes()))
 
-  const badRelease = nonlinearModel()
+  const badRelease = mutable(nonlinearModel())
   badRelease.elements[0] = foreign<AnalysisElement>({
     ...badRelease.elements[0],
     releases: { i: 'ry' },
@@ -1876,7 +1914,8 @@ test('分析类型：arc-length 不再报"未实现"，缺省路径参数合法'
 })
 
 test('弧长法：maxSteps / maxIter / tolerance / psi 非法各报 error（4 类坏值）', () => {
-  const cases: readonly [Readonly<Record<string, unknown>>, string][] = [
+  // 值按 unknown 写：这些用例**故意**给非法形状（标量 / 数组），校验器必须报问题而不是崩溃。
+  const cases: readonly [unknown, string][] = [
     [{ maxSteps: 0 }, 'analysis-options-arc-length-max-steps-invalid'],
     [{ maxSteps: 2.5 }, 'analysis-options-arc-length-max-steps-invalid'],
     [{ maxIter: 0 }, 'analysis-options-arc-length-max-iter-invalid'],
@@ -1887,8 +1926,10 @@ test('弧长法：maxSteps / maxIter / tolerance / psi 非法各报 error（4 �
     [{ psi: Number.POSITIVE_INFINITY }, 'analysis-options-arc-length-psi-invalid'],
   ]
   for (const [settings, expected] of cases) {
+    // 断言说明：`settings` 是**故意**畸形的运行时值（标量 / 非有限数），
+    // 这里把它按 unknown 塞进 IR 只为驱动校验器；校验器承诺不抛异常。
     const report = validateAnalysisModel(
-      arcLengthModel({ analysisOptions: { arcLength: settings } }),
+      arcLengthModel(foreign<Partial<AnalysisModel>>({ analysisOptions: { arcLength: settings } })),
       corotationalTypes(),
     )
     assert.equal(report.ok, false, `arcLength=${JSON.stringify(settings)} 必须报 error`)
@@ -1998,7 +2039,7 @@ test('弧长法：约束 + 弹簧同自由度仍报 error（内核仍拒绝）',
 })
 
 test('弧长法：端部释放报 error（共旋单元没有 hinge 入口）', () => {
-  const model = arcLengthModel()
+  const model = mutable(arcLengthModel())
   model.elements[0] = { ...model.elements[0]!, releases: { i: ['ry'] } }
   const report = validateAnalysisModel(model, corotationalTypes())
   assert.equal(report.ok, false)
