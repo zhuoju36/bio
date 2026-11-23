@@ -9,5 +9,9 @@
     "sourceMap": false,
     "allowJs": true
   },
-  "include": ["server.ts", "src/**/*.ts"]
+  "include": [
+    "server.ts",
+    "src/**/*.ts"
+  ],
+  "exclude": []
 }
