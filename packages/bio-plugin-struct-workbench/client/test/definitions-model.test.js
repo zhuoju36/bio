@@ -302,6 +302,31 @@ test('截面校验：polygon / composite 明确报"需要额外数据，不能�
   assert.match(unknown.errors[0].message, /没有可用的参数表/)
 })
 
+test('截面校验：板/墙 thickness 原样保留（对话框不编辑它，但改 b×h 不能丢）', () => {
+  const draft = sectionDraftOf({ id: 9, name: '板 200', shape: 'rect', params: { b: 0.3, h: 0.3, thickness: 0.2 } })
+  assert.equal(draft.params.thickness, '0.2')
+  const result = validateSectionDraft(draft, { shapes: [rectSpec()], selfId: 9 })
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.values, {
+    name: '板 200',
+    shape: 'rect',
+    params: { b: 0.3, h: 0.3, thickness: 0.2 },
+  })
+
+  // 切形状时壳厚也要留住（它与形状无关）。
+  const reshaped = reshapeDraftParams(draft, findShapeSpec([hSpec()], 'h'))
+  assert.equal(reshaped.thickness, '0.2')
+
+  // 非法壳厚报具体字段，而不是当成未知参数。
+  const bad = validateSectionDraft(
+    { name: '板 200', shape: 'rect', params: { b: '0.3', h: '0.3', thickness: '-1' } },
+    { shapes: [rectSpec()], selfId: 9 },
+  )
+  assert.equal(bad.values, undefined)
+  assert.equal(bad.errors[0].field, 'params.thickness')
+  assert.match(bad.errors[0].message, /厚度 thickness 必须为正/)
+})
+
 test('截面校验：重名报错；更新自身不误报', () => {
   const sections = [
     { id: 6, name: 'KL-1', shape: 'rect', params: { b: 0.3, h: 0.6 } },

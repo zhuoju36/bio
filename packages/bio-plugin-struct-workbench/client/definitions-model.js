@@ -44,6 +44,16 @@ export const SHAPE_NEEDS_EXTRA_DATA = {
   composite: '分区（parts）',
 }
 
+/**
+ * 形状参数表**之外**、但必须原样保留的 `params` 键。
+ *
+ * `thickness` 是板/墙截面用的壳厚（见 `SectionDef.params` 的说明）：它不是任何
+ * 形状的尺寸参数，对话框也不编辑它，但一次"改 b×h"不能把它丢掉——否则被板/墙
+ * 引用的截面立刻缺壳厚、派生直接失败。所以草稿会带着它、校验放行它、
+ * 原样写回请求体（服务端也接受这个键）。
+ */
+export const EXTRA_SECTION_PARAM_KEYS = ['thickness']
+
 /* ────────────────────────────── 数值 ────────────────────────────── */
 
 /**
@@ -228,6 +238,10 @@ export function reshapeDraftParams(draft, shapeSpec) {
   for (const key of keys) {
     params[key] = typeof draft.params?.[key] === 'string' ? draft.params[key] : ''
   }
+  // 额外契约键（壳厚）与形状无关：切形状不该把它清掉。
+  for (const key of EXTRA_SECTION_PARAM_KEYS) {
+    if (typeof draft.params?.[key] === 'string') params[key] = draft.params[key]
+  }
   return params
 }
 
@@ -390,9 +404,25 @@ export function validateSectionDraft(draft, options = {}) {
     params[key] = value
   }
 
+  // 壳厚不是形状尺寸参数，但必须原样保留/回写（服务端同样接受这个键）。
+  // 它只允许正数；空串表示"没有壳厚"，与"没填"同义。
+  for (const key of EXTRA_SECTION_PARAM_KEYS) {
+    const raw = typeof draft.params?.[key] === 'string' ? draft.params[key] : ''
+    if (raw.trim() === '') continue
+    const value = parseNumberText(raw)
+    if (!isPositiveFinite(value)) {
+      errors.push({
+        field: `params.${key}`,
+        message: `板/墙截面厚度 ${key} 必须为正（m），当前 ${raw.trim()}。`,
+      })
+      continue
+    }
+    params[key] = value
+  }
+
   // 未知参数（切换形状后旧形状遗留的键）不参与 compute，但静默忽略会让用户
   // 以为它还生效；明确报出来，指向具体键。
-  const known = new Set(Object.keys(spec.params ?? {}))
+  const known = new Set([...Object.keys(spec.params ?? {}), ...EXTRA_SECTION_PARAM_KEYS])
   for (const key of Object.keys(draft.params ?? {})) {
     if (known.has(key)) continue
     errors.push({
