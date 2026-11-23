@@ -19,6 +19,7 @@
  * | `document()` / `result()` / `stale` / `analysisBlocked` / `checkSpecs()` / `runChecks()` | `GET /api/struct/state`（快照） |
  * | `documentIssues()` / `memberToElements()` / `derivationFingerprint` | 同一份快照的对应字段（`undefined` = 读不到，**不是**空值） |
  * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
+ * | `previewGeneration(options)` / `generate(options)` | `POST /api/struct/preview-generate` / `POST /api/struct/generate`（公式只在服务端；生成后打开 + `reload()`） |
  *
  * ## 宿主主动刷新：`reload()` 与 `reset()`
  *
@@ -399,6 +400,232 @@ export function createStructWorkbenchSource(options) {
   }
 }
 
+/* ───────────────────────── 参数化生成命令 ───────────────────────── */
+
+/** 轴网生成端点（服务端算公式，浏览器只发参数）。 */
+export const GENERATE_ENDPOINTS = {
+  preview: '/api/struct/preview-generate',
+  generate: '/api/struct/generate',
+  open: '/api/struct/open',
+}
+
+/** 把响应里的 `error` 折成结构化错误（缺字段时给可操作的兜底文案）。 */
+function parseGenerateError(payload, fallbackMessage) {
+  const record =
+    payload !== null && typeof payload === 'object' && !Array.isArray(payload) ? payload : {}
+  const error =
+    record.error !== null && typeof record.error === 'object' && !Array.isArray(record.error)
+      ? record.error
+      : {}
+  const code = typeof error.code === 'string' && error.code !== '' ? error.code : 'request-failed'
+  const message =
+    typeof error.message === 'string' && error.message !== '' ? error.message : fallbackMessage
+  const field = typeof error.field === 'string' && error.field !== '' ? error.field : 'options'
+  return { code, message, field }
+}
+
+/**
+ * 发一次 POST 并读 JSON；**不抛**——把失败折成 `{ ok: false, error }`。
+ *
+ * 为什么返回值而不是异常：对话框要把错误显示在底部并保持窗口打开，
+ * 调用方不该为两种失败（网络 / 服务端 400）写两套 try/catch。
+ */
+async function postJson(fetchImpl, url, body, label) {
+  if (typeof fetchImpl !== 'function') {
+    return {
+      ok: false,
+      error: {
+        code: 'no-fetch',
+        message: `当前环境没有 fetch，无法${label}：生成必须在服务端做（公式只有一份）。`,
+        field: 'options',
+      },
+    }
+  }
+  let response
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(body),
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      error: {
+        code: 'network-error',
+        message: `${label}请求失败：${messageOf(error)}`,
+        field: 'options',
+      },
+    }
+  }
+
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    // 响应体不是 JSON：保留状态码，不把"解析失败"伪装成成功。
+    payload = null
+  }
+  if (response.ok !== true) {
+    return {
+      ok: false,
+      error: parseGenerateError(payload, `${label}失败（HTTP ${response.status}）`),
+    }
+  }
+  return { ok: true, payload }
+}
+
+/**
+ * 参数化生成的**命令客户端**：预演、生成、把生成结果交给工作台并刷新。
+ *
+ * 与 `createStructWorkbenchSource` 分开：数据源只读，生成是**写**动作。
+ * 但两者共用同一个 `source`（生成成功后 `source.reload()`，面板立刻重读）。
+ *
+ * ## 为什么预览也必须请求服务端
+ *
+ * "将生成 48 结点 / 87 构件"如果由前端按参数自己算，就是第二份公式。
+ * 生成器改一个数量（例如板按跨计还是按层计），前端不会跟着改，对话框就会
+ * 预览 44、生成 48。所以预览走 `POST /api/struct/preview-generate`，由服务端
+ * 用**同一套** `planFrame` / `plan*` 回答。
+ *
+ * ## 生成后的顺序：生成 → 打开 → 重读
+ *
+ * 端点只返回文档，不改工作台状态（纯函数，失败不留半成品）。所以这里显式：
+ *
+ *  1. `POST /api/struct/generate` 拿到 `{ document, report, analysisBlocked }`；
+ *  2. `POST /api/struct/open` 把文档交给工作台（**不求解**，与"编辑不自动重算"一致）；
+ *  3. `source.reload()` 让面板读到新快照（SSE 也会发，但这里显式等它完成，
+ *     状态栏文案才能落在"已经能看到的模型"之后）。
+ *
+ * 打开失败时**不**返回成功：生成成功但界面看不到模型，对用户等于失败。
+ *
+ * @param {{
+ *   fetch?: typeof fetch,
+ *   baseUrl?: string,
+ *   source?: object,          // 生成后需要 source.reload()
+ *   endpoints?: Partial<typeof GENERATE_ENDPOINTS>,
+ * }} [options]
+ */
+export function createStructGenerationClient(options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const source = options.source
+  const endpoints = { ...GENERATE_ENDPOINTS, ...(options.endpoints ?? {}) }
+
+  /**
+   * 预览：只回统计与轴网坐标，不写任何状态。
+   *
+   * **不发送当前文档**：对话框是 `replace` 流程（从零建一个模型），基准身份
+   * 由服务端新建；把几 MB 的旧文档传上去既无意义，还会让"旧文档格式不受支持"
+   * 错误挡住本可以成功的生成。
+   */
+  async function previewGeneration(options_) {
+    const posted = await postJson(
+      fetchImpl,
+      `${baseUrl}${endpoints.preview}`,
+      { options: options_ },
+      '生成预演',
+    )
+    if (!posted.ok) return posted
+
+    const preview = posted.payload?.preview
+    if (preview === null || typeof preview !== 'object' || Array.isArray(preview)) {
+      return {
+        ok: false,
+        error: {
+          code: 'invalid-response',
+          message:
+            '生成预演响应缺少 preview 字段：服务端与客户端版本可能不一致。' +
+            '请确认演示服务已更新（POST /api/struct/preview-generate）。',
+          field: 'options',
+        },
+      }
+    }
+    return { ok: true, preview }
+  }
+
+  /**
+   * 生成并交给工作台。
+   *
+   * @returns {Promise<{ ok: true, report: object, analysisBlocked: boolean }
+   *   | { ok: false, error: { code: string, message: string, field: string } }>}
+   */
+  async function generate(options_) {
+    const posted = await postJson(
+      fetchImpl,
+      `${baseUrl}${endpoints.generate}`,
+      { options: options_ },
+      '生成',
+    )
+    if (!posted.ok) return posted
+
+    const payload = posted.payload
+    const report = payload?.report
+    if (report === null || typeof report !== 'object' || Array.isArray(report)) {
+      return {
+        ok: false,
+        error: {
+          code: 'invalid-response',
+          message:
+            '生成响应缺少 report 字段：服务端与客户端版本可能不一致。' +
+            '请确认演示服务已更新（POST /api/struct/generate）。',
+          field: 'options',
+        },
+      }
+    }
+    const document = payload?.document
+    if (document === null || typeof document !== 'object' || Array.isArray(document)) {
+      return {
+        ok: false,
+        error: {
+          code: 'invalid-response',
+          message: '生成响应缺少 document 字段，无法交给工作台打开；请检查服务端版本。',
+          field: 'document',
+        },
+      }
+    }
+
+    // 打开失败 = 生成结果用户看不到。返回失败让对话框保持打开并显示原因，
+    // 而不是"状态栏说生成了、画布还是旧模型"。
+    const opened = await postJson(
+      fetchImpl,
+      `${baseUrl}${endpoints.open}`,
+      { document, mode: 'editable' },
+      '载入生成结果',
+    )
+    if (!opened.ok) {
+      return {
+        ok: false,
+        error: {
+          ...opened.error,
+          message: `模型已生成，但载入工作台失败：${opened.error.message}`,
+        },
+      }
+    }
+    // `/api/struct/open` 也用 200 + `{ ok: false }` 表达"服务层拒绝"（严格的
+    // 内容层 error 在 editable 下不会走到这里，但旧版服务可能没有 editable）。
+    if (opened.payload?.ok === false) {
+      return {
+        ok: false,
+        error: parseGenerateError(opened.payload, '模型已生成，但工作台拒绝了这份文档。'),
+      }
+    }
+
+    if (source !== null && typeof source === 'object' && typeof source.reload === 'function') {
+      await source.reload()
+    }
+
+    return {
+      ok: true,
+      report,
+      // fail-closed：只有服务端明确说 false 才允许分析；缺字段按"禁止"。
+      analysisBlocked: payload?.analysisBlocked === false ? false : true,
+    }
+  }
+
+  return { previewGeneration, generate }
+}
+
 /**
  * 面向本演示应用的数据源：`fetch` + `EventSource`。
  *
@@ -470,5 +697,13 @@ export function createHttpStructWorkbenchSource(options = {}) {
     return () => source.close()
   }
 
-  return createStructWorkbenchSource({ load, subscribe })
+  const source = createStructWorkbenchSource({ load, subscribe })
+  const generation = createStructGenerationClient({ fetch: fetchImpl, baseUrl, source })
+  // 用 defineProperties 而不是 `{ ...source }`：源上的 `stale` / `analysisBlocked`
+  // 是 getter，展开会把它们求值成一帧快照，之后永远不再更新。
+  Object.defineProperties(source, {
+    previewGeneration: { value: generation.previewGeneration, enumerable: true },
+    generate: { value: generation.generate, enumerable: true },
+  })
+  return source
 }
