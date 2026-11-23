@@ -131,6 +131,9 @@ let pendingTableTab = null
  */
 export function showTablesTab(api, tabId) {
   if (!TABLE_TABS.some((tab) => tab.id === tabId)) return false
+  // 先记请求再打开面板：`shell.openPanel` 在底栏会 **卸载并重挂** 面板（`activate`），
+  // 新实例的初始标签从 pending 读取——先调用 setActiveTab 会被重挂冲掉。
+  pendingTableTab = tabId
   try {
     api?.shell?.openPanel?.(TABLES_PANEL_ID)
   } catch (error) {
@@ -138,8 +141,7 @@ export function showTablesTab(api, tabId) {
     console.warn('[bio-workbench-client] 打开底栏表格面板失败', error)
   }
   if (mountedTablesUis.size === 0) {
-    // 还没挂载（刚启动 / 底栏从未打开）：记住请求，挂载时直接落在该标签。
-    pendingTableTab = tabId
+    // 还没挂载（刚启动 / 底栏从未打开）：请求已记下，挂载时直接落在该标签。
     return false
   }
   let switched = false
