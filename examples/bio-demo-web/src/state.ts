@@ -1,7 +1,7 @@
 /**
  * `GET /api/state?workspace=` 的**响应构造**（与 HTTP 分开，便于直接测试）。
  *
- * ## 为什么要下发**完整**文档（`projectDocument`）
+ * ## 为什么下发**完整**文档（`projectDocument`）
  *
  * 结构工作台的面板（模型树 / 属性 / 荷载 / 底栏表格）读的是
  * `ctx.structAnalysis` 里的**文档**，而浏览器拿不到进程内对象：它只有快照
@@ -21,6 +21,16 @@
  * 换掉字段类型会让"旧客户端读一个几 KB 的对象当摘要"。新增字段是加法，
  * 老消费者不受影响。
  *
+ * ## 唯一数据来源：`currentDocument()`
+ *
+ * 几何**不再**无条件来自演示夹具，而是由 `resolveCurrentDocument` 决定：
+ * 工作台打开了**当前工作区**的文档就用它，否则才退回该工作区的夹具。
+ * 生成 105 构件的框架后，树 / 表 / 画布读的就是同一份文档——这正是
+ * "画布还停在旧门式刚架"那个缺陷的修法。
+ *
+ * 响应里的 `origin` 把这次用的是哪一份标出来（`'workbench'` / `'fixture'`），
+ * 前端与调试不必靠猜。
+ *
  * ## 为什么正文要逐字段先过一遍
  *
  * 响应是**传输边界**：`props` 在 IR 里是 `Record<string, unknown>`（派生规则
@@ -28,13 +38,18 @@
  * `unknown`，客户端只好自己猜类型。这里把"界面要用的四个属性"规范成
  * 明确类型，其余字段（截面 / 材料定义、荷载、阶段）保持文档原样。
  *
- * 与 `/api/solve` 不同：这里**不求解、不打开工作台**。`buildWorkspace` 只做
- * 版本门 + 派生一次（显示用 IR），打开动作由调用方按用户操作触发。
+ * 与 `/api/solve` 不同：这里**不求解、不打开工作台**。`resolveCurrentDocument`
+ * 只做版本门 + 派生一次（显示用 IR），打开动作由调用方按用户操作触发。
  */
 
 import type { AnalysisModel, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 
-import { buildWorkspace } from './model.ts'
+import type {
+  DocumentOrigin,
+  DocumentSession,
+  WorkbenchDocumentContext,
+} from './current-document.ts'
+import { resolveCurrentDocument } from './current-document.ts'
 import type { WorkspaceInfo } from './model.ts'
 
 /**
@@ -74,12 +89,20 @@ export interface StateDocumentSummary {
 /** `GET /api/state` 的完整响应体。 */
 export interface StateResponse {
   readonly workspace: WorkspaceInfo
+  /**
+   * 这次响应的几何**从哪来**：
+   *  - `'workbench'`：结构工作台当前文档（生成/编辑后的模型）；
+   *  - `'fixture'`：该工作区的演示夹具（工作台没有打开它，或打开的是别的文档）。
+   *
+   * 前端/调试据此判断"画布与面板是不是同一份文档"，不用再猜。
+   */
+  readonly origin: DocumentOrigin
   /** 显示用摘要。 */
   readonly document: StateDocumentSummary
   /**
    * 打开用正文：可**原样**放进 `POST /api/struct/open` 的 `document` 字段。
    *
-   * 版本门已经在 {@link buildWorkspace} 里过了一遍（v1 已升级到当前版本），
+   * 版本门已经在 {@link resolveCurrentDocument} 里过了一遍（v1 已升级到当前版本），
    * 所以这里给的是"当前版本、可直接打开"的文档；`migratedFrom` 只在摘要里。
    */
   readonly projectDocument: ProjectDocument
@@ -89,6 +112,12 @@ export interface StateResponse {
   readonly restraints: AnalysisModel['restraints']
   readonly loadCases: readonly string[]
   readonly combinations: readonly string[]
+}
+
+/** 端点级的上下文：工作台出口 + 会话归属（测试可缺省）。 */
+export interface StateContext {
+  readonly workbench?: WorkbenchDocumentContext
+  readonly session?: DocumentSession
 }
 
 /** `props[key]` 读成有限数字；缺失 / 形状不对时用 `fallback`。 */
@@ -119,14 +148,17 @@ function propVector(
 /**
  * 一个工作区的 `/api/state` 响应。
  *
- * @throws 未知工作区（消息来自 `buildWorkspace`）、或文档无法装配 / 派生时抛出；
- *         由 HTTP 层转成 500，消息原样透出（不做笼统包装）。
+ * @throws 未知工作区（`UnknownWorkspaceError`）、工作台文档无法派生时抛出；
+ *         由 HTTP 层分别转成 400 / 500，消息原样透出（不做笼统包装）。
  */
 export function buildStateResponse(
   workspaceId: string,
   sections: Readonly<Record<string, string>> = {},
+  context: StateContext = {},
 ): StateResponse {
-  const { info, document, migratedFrom, analysis, derived } = buildWorkspace(workspaceId, sections)
+  const resolved = resolveCurrentDocument(context.workbench, workspaceId, sections, context.session)
+  const { document, derived, info } = resolved
+  const analysis = derived.model
 
   const members = analysis.elements.map((element) => {
     // 变截面构件按段派生：一根构件对应多个单元，这里反查"这个单元属于哪根构件"。
@@ -154,13 +186,14 @@ export function buildStateResponse(
 
   return {
     workspace: info,
+    origin: resolved.origin,
     // 文档版本随几何一起下发：客户端拿到 `document.migratedFrom`
     // 就能提示"这份文档已升级"，不需要再发一次请求。
     document: {
       formatVersion: document.formatVersion,
       name: document.name,
       guid: document.guid,
-      ...(migratedFrom === undefined ? {} : { migratedFrom }),
+      ...(resolved.migratedFrom === undefined ? {} : { migratedFrom: resolved.migratedFrom }),
     },
     projectDocument: document,
     dofs: analysis.dofs,

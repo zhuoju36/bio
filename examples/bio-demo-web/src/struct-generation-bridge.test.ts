@@ -17,8 +17,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  DOCUMENT_REPLACED_EVENT,
   createHttpStructWorkbenchSource,
   createStructGenerationClient,
+  createStructUndoClient,
+  dispatchDocumentReplaced,
 } from '../public/struct-workbench-bridge.js'
 
 /**
@@ -226,4 +229,113 @@ test('HTTP 数据源：生成命令挂在同一个源上，布尔 getter 不被�
   assert.equal(typeof source.generate, 'function')
   // 首屏未读：`stale` 必须是实时 getter（true），而不是被对象展开固定下来的值。
   assert.equal(source.stale, true)
+})
+
+/* ───────────────── 文档替换广播：视口重拉的事件链路 ───────────────── */
+
+test('生成成功后广播 bio:document-replaced，且发生在 reload 之后', async () => {
+  const order: string[] = []
+  const source = {
+    reload: async () => {
+      order.push('reload')
+    },
+  }
+  const { fetch: fakeFetch } = createFakeFetch((url) => {
+    if (url.endsWith('/api/struct/generate')) return { status: 200, payload: GENERATE_OK }
+    return { status: 200, payload: { ok: true, analysisBlocked: false, issues: [] } }
+  })
+  const client = createStructGenerationClient({
+    fetch: fakeFetch,
+    source,
+    notifyDocumentReplaced: (detail: { origin: string }) => {
+      order.push(`notify:${detail.origin}`)
+    },
+  })
+
+  const result = (await client.generate({})) as unknown as GenerateResultShape
+
+  assert.equal(result.ok, true)
+  // 先 reload（面板读到新快照）再广播：监听方重拉 /api/state 时服务端已经切好文档。
+  assert.deepEqual(order, ['reload', 'notify:workbench'])
+})
+
+test('Node（没有 window）里 dispatchDocumentReplaced 安全地什么都不做', () => {
+  // 本测试跑在 Node：没有 window，返回 false 而不是抛 "window is not defined"。
+  assert.equal(dispatchDocumentReplaced({ origin: 'workbench' }), false)
+  assert.equal(DOCUMENT_REPLACED_EVENT, 'bio:document-replaced')
+})
+
+test('撤销成功：POST /api/struct/undo → reload → 广播（视口回到撤销后的文档）', async () => {
+  const details: string[] = []
+  let reloads = 0
+  const source = {
+    reload: async () => {
+      reloads += 1
+    },
+  }
+  const { fetch: fakeFetch, calls } = createFakeFetch(() => ({
+    status: 200,
+    payload: { ok: true, origin: 'fixture', members: 4, document: { guid: 'g', name: '门式刚架' } },
+  }))
+  const client = createStructUndoClient({
+    fetch: fakeFetch,
+    source,
+    notifyDocumentReplaced: (detail: { origin: string }) => {
+      details.push(detail.origin)
+    },
+  })
+
+  const result = (await client.undo()) as unknown as {
+    ok: boolean
+    origin?: string
+    members?: number
+  }
+
+  assert.equal(result.ok, true)
+  assert.equal(result.origin, 'fixture')
+  assert.equal(result.members, 4)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.url, '/api/struct/undo')
+  assert.equal(calls[0]?.init.method, 'POST')
+  assert.equal(reloads, 1, '撤销后面板也要重读快照（树回到 4 构件）')
+  assert.deepEqual(details, ['fixture'], '视口要按撤销后的来源重拉几何')
+})
+
+test('撤销被拒绝（409）：把服务端原因原样交给界面，不 reload、不广播', async () => {
+  let reloads = 0
+  let notified = 0
+  const source = {
+    reload: async () => {
+      reloads += 1
+    },
+  }
+  const { fetch: fakeFetch } = createFakeFetch(() => ({
+    status: 409,
+    payload: {
+      ok: false,
+      error: {
+        code: 'nothing-to-undo',
+        message: '没有可撤销的操作：撤销只覆盖"用生成结果替换当前模型"这一步。',
+        field: 'document',
+      },
+    },
+  }))
+  const client = createStructUndoClient({
+    fetch: fakeFetch,
+    source,
+    notifyDocumentReplaced: () => {
+      notified += 1
+    },
+  })
+
+  const result = (await client.undo()) as unknown as {
+    ok: boolean
+    error?: { code: string; message: string }
+  }
+
+  assert.equal(result.ok, false)
+  assert.equal(result.error?.code, 'nothing-to-undo')
+  assert.match(result.error?.message ?? '', /没有可撤销的操作/)
+  assert.equal(reloads, 0)
+  assert.equal(notified, 0)
 })
