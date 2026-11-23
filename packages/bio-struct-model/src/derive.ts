@@ -28,6 +28,7 @@ import {
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   createBuiltinSectionShapeRegistry,
   frameAxes,
+  hashStagedAnalysis,
   isShellElementType,
   isShellMemberKind,
   isTaperKind,
@@ -46,6 +47,7 @@ import type {
   DocumentLink,
   DocumentLoadCase,
   DocumentLoadCombination,
+  DocumentStage,
   ElementLoad,
   ElementTemperature,
   FrameAxes,
@@ -93,6 +95,13 @@ import type { MemberKind, StructMember, StructModel } from './model.ts'
 export type DerivationSource = StructModel & {
   /** 两结点之间的线性连接；缺省 = 没有 Link（与旧文档的派生结果逐位一致）。 */
   readonly links?: readonly DocumentLink[]
+  /**
+   * 施工阶段计划（ADR-0022）；缺省 / 空数组 = 不分阶段，派生结果逐位不变。
+   *
+   * 与 `links` 同一做法：`StructModel` 定义在 `model.ts`（不在本任务的文件
+   * 所有权内），所以在派生入口用交叉类型补字段，而不改那个文件。
+   */
+  readonly documentStages?: readonly DocumentStage[]
 }
 
 /**
@@ -1594,7 +1603,14 @@ export const DEFAULT_RULES: DerivationRules = {
   //             （原本也失败——非线性路径没有温度状态量——只是文案点名共旋壳）。
   //             其它分析类型（linear / p-delta / modal / buckling / time-history /
   //             response-spectrum）的板墙仍是线性 shell4，IR 逐位不变。
-  fingerprint: 'default/v26',
+  //  v26 → v27：**施工阶段子模型进入派生结果**（ADR-0022 §二，T1）。文档带
+  //             `documentStages` 时，派生除完整模型外再产出每阶段一份完整子 IR
+  //             （全局稳定的结点 / 单元 id、全活动集、每阶段一个增量工况、
+  //             阶段自重的 `gravityElements`），并提供 `hashStagedAnalysis`。
+  //             **没有阶段的文档 IR 逐位不变**（`stages` 字段根本不出现，
+  //             `inputHash` 与 v26 相同）；只有阶段化文档的派生结果形状变了，
+  //             所以提升指纹。本版**不接求解器**：阶段子模型只产出 IR 与哈希。
+  fingerprint: 'default/v27',
 }
 
 /** 派生结果。 */
@@ -1632,6 +1648,94 @@ export interface DerivationResult {
   readonly warnings: readonly DerivationWarning[]
   /** 本次使用的规则指纹。 */
   readonly fingerprint: string
+  /**
+   * 施工阶段子模型，**按施工顺序**排列；文档没有阶段时**缺省**。
+   *
+   * 每个 `model` 都是一份完整、自洽、可独立求解的 IR（ADR-0022 §二）：
+   *  - 包含第 1..k 阶段的**全部活动单元**与结点，用于刚度（不是只含新增单元——
+   *    只有新构件自己的模型解出来是错的）；
+   *  - 结点 / 单元 id 取自**完整模型**的同一套编号（不逐阶段重新 1..n 编号），
+   *    这样"同一根柱在第 1/2/3 阶段的轴力"可以直接按 id 对齐；
+   *  - `dofs` 取完整模型的值（全模型统一自由度），阶段之间的 id 空间一致；
+   *  - `loadCases` 只有**本阶段的一个增量工况**（名字 = 阶段名），阶段自重的
+   *    `gravityElements` 只含本阶段新增单元；没有阶段荷载时**不生成工况**；
+   *  - **不含组合**（ADR-0022 §五：阶段结果分属不同刚度状态，组合没有物理意义）。
+   *
+   * **不改 `AnalysisModel`：不给 IR 加阶段表**（ADR-0022 §二"被否"）——
+   * 每个阶段仍是普通 IR，任何求解器都能独立求解或显式拒绝。
+   */
+  readonly stages?: readonly DerivedStage[]
+}
+
+/**
+ * 单个施工阶段的派生结果（ADR-0022 §二）。
+ *
+ * `stage` 保留文档层的阶段定义（`activates` / `loads` / id），供界面与报告
+ * 回溯"这一步是文档里的哪条计划"；`name` / `members` / `elements` 是 ADR
+ * 约定的三个派生字段；`model` 是该阶段的完整子 IR。
+ */
+export interface DerivedStage {
+  /** 文档层的阶段定义（按值引用，不复制构件 / 荷载）。 */
+  readonly stage: DocumentStage
+  /** 阶段名；**同时是**子 IR 的增量工况名，并进 `hashStagedAnalysis`。 */
+  readonly name: string
+  /** 本阶段**新增激活**的构件 id（文档 id，供界面与报告使用）。 */
+  readonly members: readonly number[]
+  /** 本阶段**新增激活**的单元 id（派生后，与最终模型同一套 id）。 */
+  readonly elements: readonly number[]
+  /** 该阶段的完整子 IR（活动集全量、全局稳定 id、一个增量工况）。 */
+  readonly model: AnalysisModel
+}
+
+/**
+ * 阶段派生 + 阶段哈希的**只读入口**（ADR-0022 §九 T1）。
+ *
+ * 不调用任何求解器：只产出每阶段的完整 IR 与 {@link hashStagedAnalysis} 的
+ * 哈希。需要**完整一次性模型**时直接用 {@link deriveAnalysisModel}
+ * （它的结果里已经带 `stages`，不必派生两遍）。
+ *
+ * 文档**没有**施工阶段（`documentStages` 缺失或空数组）时**显式失败**：
+ * "没有阶段的阶段哈希"没有语义，静默返回空数组只会让调用方把一个从不存在的
+ * 阶段化运行当成"0 个阶段"去缓存。一次性分析请走 `deriveAnalysisModel`。
+ */
+export interface StagedDerivation {
+  /** 按施工顺序排列的阶段子模型。 */
+  readonly stages: readonly DerivedStage[]
+  /**
+   * 阶段输入哈希；与一次性分析的 `hashAnalysisModel(完整模型)` **不同槽**
+   * （ADR-0022 §五"结果缓存"：两种运行模式不能互相顶替）。
+   */
+  readonly hash: string
+}
+
+/**
+ * 派生施工阶段子模型与阶段哈希（T1 入口，不接求解器）。
+ *
+ * 与 {@link deriveAnalysisModel} 的关系：后者已经产出 `stages`；本函数是
+ * "我只要阶段 + 哈希"时的便捷入口，**多派生一次**（若同时要完整模型，
+ * 请直接用 `deriveAnalysisModel` 并读它的 `stages`）。
+ *
+ * @throws 文档没有施工阶段、阶段引用悬空 / 重复 / 漏分配、阶段荷载作用在
+ *         尚未激活的构件上、非线性分析类型 + 阶段、阶段孤岛等——与派生的
+ *         显式失败同一规则（不静默丢阶段）。
+ */
+export function deriveStages(
+  model: DerivationSource,
+  rules: DerivationRules = DEFAULT_RULES,
+): StagedDerivation {
+  const derivation = deriveAnalysisModel(model, rules)
+  const stages = derivation.stages
+  if (stages === undefined) {
+    throw new Error(
+      'documentStages-missing: 文档没有施工阶段（documentStages 缺失或为空数组），' +
+        '不存在"阶段化派生"。一次性分析请直接用 deriveAnalysisModel；' +
+        '要做阶段化请先在文档里补上 stages。',
+    )
+  }
+  // `hashStagedAnalysis` 会丢掉 name / model 之外的字段（见其 JSDoc）：
+  // DerivedStage 额外带的 stage / members / elements 不进哈希，改它们不会让
+  // 结果失效——阶段 id 因此天然不进哈希（ADR-0022 §五）。
+  return { stages, hash: hashStagedAnalysis(stages) }
 }
 
 /**
@@ -5038,6 +5142,525 @@ function deriveCombinations(
   return combinations
 }
 
+/* ───────────────────── 施工阶段子模型（ADR-0022 §二） ───────────────────── */
+
+/**
+ * 构造阶段子模型需要的派生上下文。
+ *
+ * 全部字段都是 `deriveAnalysisModel` 内部已经算好的局部量（完整模型、
+ * `memberToElements` / `memberToNodes`、锚点上下文、荷载展开所需的表）：
+ * 阶段子模型**复用同一条派生链**，不另起一份"阶段专用"的几何 / 荷载展开——
+ * 两份实现迟早会在结点合并、虚面导荷、温度 α 缺省链上分叉。
+ */
+interface StageBuildContext {
+  readonly stages: readonly DocumentStage[]
+  /** 完整一次性模型（所有构件 / 单元 / 支座 / 使用阶段工况 / 组合）。 */
+  readonly analysis: AnalysisModel
+  readonly dofs: number
+  readonly analysisType: AnalysisType
+  readonly members: ReadonlyMap<number, StructMember>
+  readonly materialById: ReadonlyMap<number, MaterialDef>
+  readonly patterns: readonly LoadPattern[]
+  readonly materials: readonly MaterialDef[]
+  readonly memberToElements: ReadonlyMap<number, readonly number[]>
+  readonly memberToNodes: ReadonlyMap<number, readonly number[]>
+  readonly elementRatios: ReadonlyMap<number, readonly [number, number]>
+  readonly elementById: ReadonlyMap<number, AnalysisElement>
+  readonly elementSectionHeight: ReadonlyMap<number, number>
+  readonly nodeCoords: NodeCoordinateMap
+  readonly loadOnlyCorners: ReadonlyMap<number, readonly [Point3, Point3, Point3, Point3]>
+  readonly anchorContext: AnchorContext
+  readonly supports: readonly Support[]
+  /** 派生警告收集器（阶段自重的空操作警告追加到这里）。 */
+  readonly warnings: DerivationWarning[]
+}
+
+/**
+ * 按施工顺序派生每阶段的**完整子 IR**（ADR-0022 §二/§三）。
+ *
+ * ## 全局稳定的 id 与自由度
+ *
+ * 阶段子模型的结点 / 单元 id **取自完整模型**（不逐阶段重新 1..n 编号），
+ * `dofs` 也取完整模型的值。这样：
+ *  - 同一根柱在第 1/2/3 阶段的轴力可以**按 id 直接对齐**，结果层不需要重编号映射；
+ *  - T2 的阶段求解可以把上一阶段的位移向量按结点 id 散射到下一阶段（暖启动）。
+ *
+ * **未激活构件的自由度不进入子模型的 `nodes` 数组**——这不是"自创"，而是
+ * ADR-0022 §二③ 的口径：它只要求"结点 / 单元 id 取自最终模型"，不要求把
+ * 没有刚度的结点也塞进子模型。把未激活结点留在 `nodes` 里会得到整行零刚度的
+ * 整体刚度矩阵（线性求解直接奇异），那才是"自创"的做法。阶段之间的自由度
+ * 差异靠"全局 id + 同一 dofs"对齐，而不是靠"保留零刚度结点"。
+ *
+ * ## 阶段自重：`gravityElements` 只含本阶段新增单元
+ *
+ * 阶段子模型为了刚度包含**全部活动单元**；若自重仍是模型级（全部单元），
+ * 已建部分的自重会被重复施加一遍。派生把范围写进本阶段增量工况的
+ * `gravityElements`，装配留在求解侧（ADR-0022 §二④）。
+ *
+ * ## 显式失败（不静默丢阶段）
+ *
+ * 文档校验器会拦下大部分错误，但派生是**公开入口**（AGENTS §3）：畸形阶段、
+ * 悬空 / 重复 / 漏分配的构件、作用在未激活构件上的荷载、阶段孤岛、非 linear
+ * 分析类型、支座 / Link 在第 1 阶段之后才生效——一律抛错并点名原因。
+ */
+function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
+  if (ctx.analysisType !== 'linear') {
+    throw new Error(
+      `stage-analysis-type-unsupported: 文档有施工阶段，但分析类型是 ${ctx.analysisType}；` +
+        'v1 的阶段化只支持 linear 分析。**内置非线性阶段的求解器语义尚未实现**' +
+        '（ADR-0022 §六：增量加载路径 / 单元出生语义 / 状态跨模型保留），' +
+        '请把分析类型改成 linear，或删除 documentStages 做一次性分析。',
+    )
+  }
+
+  const stageIds = new Set<number>()
+  const stageNames = new Set<string>()
+  /** 构件 id → 激活它的阶段序号（1-based）。 */
+  const memberStage = new Map<number, number>()
+  /** 每个阶段新增激活的构件 id（已校验）。 */
+  const activatedMembers: number[][] = []
+  /** 第 1 阶段激活的构件 id。 */
+  const stageOneMembers = new Set<number>()
+
+  // ── 逐阶段校验形状 / 引用 ────────────────────────────────────────
+  for (const [index, stage] of ctx.stages.entries()) {
+    const position = index + 1
+    if (!isRecord(stage)) {
+      throw new Error(
+        `document-malformed: documentStages[${index}] 必须是阶段对象（实际 ${describeValue(stage)}）。`,
+      )
+    }
+    const rawId: unknown = stage.id
+    if (typeof rawId !== 'number' || !Number.isInteger(rawId) || rawId <= 0) {
+      throw new Error(
+        `stage-id-invalid: documentStages[${index}].id=${describeValue(rawId)} 不是正整数；` +
+          '阶段 id 与其它实体共用 nextId 空间。',
+      )
+    }
+    if (stageIds.has(rawId)) {
+      throw new Error(
+        `stage-id-duplicate: 施工阶段 id ${rawId} 重复；阶段 id 是结果与外部引用的身份键。`,
+      )
+    }
+    stageIds.add(rawId)
+
+    const rawName: unknown = stage.name
+    if (typeof rawName !== 'string' || rawName.length === 0) {
+      throw new Error(
+        `stage-name-empty: documentStages[${index}].name 必须是非空字符串；` +
+          '阶段名是阶段结果的键（也是阶段增量工况名）。',
+      )
+    }
+    if (stageNames.has(rawName)) {
+      throw new Error(
+        `stage-name-duplicate: 施工阶段名 ${JSON.stringify(rawName)} 重复；` +
+          '结果按名字索引，重名会让两个阶段的结果静默合并。',
+      )
+    }
+    stageNames.add(rawName)
+    const stageLabel = `施工阶段 ${rawName}（id ${rawId}）`
+
+    // activates
+    const rawActivates: unknown = stage.activates
+    if (!Array.isArray(rawActivates)) {
+      throw new Error(
+        `document-malformed: ${stageLabel} 的 activates 必须是构件 id 数组（实际 ${describeValue(rawActivates)}）。`,
+      )
+    }
+    const stageMembers: number[] = []
+    for (const rawMemberId of rawActivates as readonly unknown[]) {
+      if (
+        typeof rawMemberId !== 'number' ||
+        !Number.isInteger(rawMemberId) ||
+        rawMemberId <= 0
+      ) {
+        throw new Error(
+          `stage-member-missing: ${stageLabel} 的 activates 含非法构件 id ${describeValue(rawMemberId)}；必须是正整数。`,
+        )
+      }
+      const member = ctx.members.get(rawMemberId)
+      if (member === undefined) {
+        throw new Error(
+          `stage-member-missing: ${stageLabel} 引用了不存在的构件 id ${rawMemberId}；` +
+            '阶段按 id 绑定构件，构件被删除后阶段必须同步修正。',
+        )
+      }
+      if (member.behavior === 'load-only') {
+        throw new Error(
+          `stage-member-not-structural: ${stageLabel} 试图激活构件 ${rawMemberId}（${member.kind}），` +
+            '但它是 load-only 虚面：虚面没有单元、不参与刚度，不能也不需要被激活。',
+        )
+      }
+      if (stageMembers.includes(rawMemberId)) {
+        throw new Error(
+          `stage-member-duplicate: ${stageLabel} 重复列出构件 ${rawMemberId}。`,
+        )
+      }
+      const owningStage = memberStage.get(rawMemberId)
+      if (owningStage !== undefined) {
+        throw new Error(
+          `stage-member-duplicate: 构件 ${rawMemberId} 同时出现在第 ${owningStage} 个与第 ${position} 个施工阶段；` +
+            '一个构件只能在一个阶段激活一次。',
+        )
+      }
+      if (position > 1 && isShellMemberKind(member.kind)) {
+        throw new Error(
+          `stage-shell-member: 构件 ${rawMemberId}（${member.kind}）是板 / 墙（壳），却放在第 ${position} 个阶段；` +
+            'v1 不支持壳的阶段化（无应力安装构形需要边界刚体拟合），板 / 墙必须第 1 阶段激活。',
+        )
+      }
+      stageMembers.push(rawMemberId)
+      memberStage.set(rawMemberId, position)
+      if (position === 1) stageOneMembers.add(rawMemberId)
+    }
+    if (position === 1 && stageMembers.length === 0) {
+      throw new Error(
+        `stage-empty-activates: 第 1 个施工阶段（${rawName}）没有激活任何构件；` +
+          '没有已建结构就没有可施工的起点。',
+      )
+    }
+
+    // loads：形状 / 悬空 / 重复 / 系数
+    const rawLoads: unknown = stage.loads
+    if (!Array.isArray(rawLoads)) {
+      throw new Error(
+        `document-malformed: ${stageLabel} 的 loads 必须是荷载样式引用数组（实际 ${describeValue(rawLoads)}）。`,
+      )
+    }
+    const stagePatternIds = new Set<number>()
+    for (const rawRef of rawLoads as readonly unknown[]) {
+      if (!isRecord(rawRef)) {
+        throw new Error(
+          `document-malformed: ${stageLabel} 的 loads 里有一条不是对象（实际 ${describeValue(rawRef)}）。`,
+        )
+      }
+      const rawPatternId: unknown = rawRef['patternId']
+      if (
+        typeof rawPatternId !== 'number' ||
+        !Number.isInteger(rawPatternId) ||
+        rawPatternId <= 0
+      ) {
+        throw new Error(
+          `stage-pattern-missing: ${stageLabel} 的样式引用 patternId=${describeValue(rawPatternId)} 不是正整数。`,
+        )
+      }
+      if (stagePatternIds.has(rawPatternId)) {
+        throw new Error(
+          `stage-pattern-duplicate: ${stageLabel} 重复引用样式 ${rawPatternId}；同一批荷载会被静默相加。`,
+        )
+      }
+      const rawFactor: unknown = rawRef['factor']
+      const factor = rawFactor === undefined ? 1 : rawFactor
+      if (typeof factor !== 'number' || !Number.isFinite(factor) || factor === 0) {
+        throw new Error(
+          `stage-pattern-factor-invalid: ${stageLabel} 对样式 ${rawPatternId} 的系数 ` +
+            `${describeValue(factor)} 非法：必须是有限且非零的数值。`,
+        )
+      }
+      stagePatternIds.add(rawPatternId)
+    }
+    if (position > 1 && stageMembers.length === 0 && stagePatternIds.size === 0) {
+      throw new Error(
+        `stage-empty: ${stageLabel} 既不激活构件也不引用荷载样式，它不会改变任何东西。`,
+      )
+    }
+
+    activatedMembers.push(stageMembers)
+  }
+
+  // ── 每个结构构件必须恰好在一个阶段激活一次 ──────────────────────
+  // 漏分配的构件在阶段模型里永远不会出现（一次也不进刚度矩阵），
+  // 结果里也不会有它——静默漏掉比报错危险。
+  for (const [memberId, member] of ctx.members) {
+    if (member.behavior === 'load-only') continue
+    if (memberStage.has(memberId)) continue
+    throw new Error(
+      `stage-member-unassigned: 构件 ${memberId}（${member.kind}）没有被任何施工阶段激活；` +
+        '分阶段后最终模型不会自动包含它。请把它加到某个阶段的 activates 里。',
+    )
+  }
+
+  // ── 支座：v1 全部第 1 阶段生效、且不允许沉降 ────────────────────
+  for (const support of ctx.supports) {
+    const target: unknown = support.target
+    if (isRecord(target) && target['kind'] === 'member-end') {
+      const rawMember: unknown = target['member']
+      if (
+        typeof rawMember === 'number' &&
+        Number.isInteger(rawMember) &&
+        !stageOneMembers.has(rawMember)
+      ) {
+        throw new Error(
+          `stage-support-inactive: 支座 ${support.id} 锚固在构件 ${rawMember} 上，但该构件不在第 1 个阶段激活；` +
+            'v1 不支持临时支座 / 支座拆除 / 体系转换，支座必须从第 1 阶段起生效。',
+        )
+      }
+    }
+    const rawSettlement: unknown = support.settlement
+    if (
+      Array.isArray(rawSettlement) &&
+      (rawSettlement as readonly unknown[]).some(
+        (value) => typeof value === 'number' && value !== 0,
+      )
+    ) {
+      throw new Error(
+        `stage-settlement: 支座 ${support.id} 有非零沉降，但 v1 不支持"在某一阶段施加强制位移"；` +
+          '请把沉降置 0，或删除 documentStages 做一次性分析。',
+      )
+    }
+  }
+
+  // ── 完整模型里"不属于任何构件"的单元（Link 等）：从第 1 阶段起生效 ──
+  // 按"是否出现在 memberToElements 的值里"判定，而不是按单元类型白名单：
+  // 自定义规则可能派生别的非构件单元，白名单会让它们悄悄在阶段 2 才出现。
+  const memberElementIds = new Set<number>()
+  for (const ids of ctx.memberToElements.values()) {
+    for (const id of ids) memberElementIds.add(id)
+  }
+  const constantElements = ctx.analysis.elements.filter(
+    (element) => !memberElementIds.has(element.id),
+  )
+  const stageOneNodeIds = new Set<number>()
+  for (const memberId of stageOneMembers) {
+    for (const nodeId of ctx.memberToNodes.get(memberId) ?? []) stageOneNodeIds.add(nodeId)
+  }
+  for (const element of constantElements) {
+    if (element.nodes.every((nodeId) => stageOneNodeIds.has(nodeId))) continue
+    throw new Error(
+      `stage-link-inactive: 完整模型里的非构件单元 ${element.id}（${element.type}，通常是 Link）` +
+        '引用的结点不是由第 1 个施工阶段的活动构件提供的；v1 要求 Link 从第 1 阶段起生效，' +
+        '否则第 1 阶段子模型会出现只有 Link、没有构件刚度的孤立结点，线性求解会奇异。',
+    )
+  }
+
+  // ── 逐阶段构造子 IR ─────────────────────────────────────────────
+  const derivedStages: DerivedStage[] = []
+  const activeNodes = new Set<number>()
+  const activeElements = new Set<number>()
+  // 非构件单元（Link）从第 1 阶段起就在活动集里。
+  for (const element of constantElements) {
+    activeElements.add(element.id)
+    for (const nodeId of element.nodes) activeNodes.add(nodeId)
+  }
+
+  for (const [index, stage] of ctx.stages.entries()) {
+    const position = index + 1
+    const stageMembers = [...(activatedMembers[index] ?? [])].sort((a, b) => a - b)
+    const stageName = stage.name
+
+    // 阶段孤岛（k ≥ 2）：新增构件必须能沿"新增构件之间"的共用结点接到已建结构。
+    // 两端都是新结点的浮空构件没有"已建结构"可参照，无应力安装构形无法定义。
+    // 第 1 阶段没有已建结构，不做该判定（它的构件成不成立由线性求解奇异暴露）。
+    if (position > 1) {
+      const anchored = new Set<number>()
+      const reachableNodes = new Set(activeNodes)
+      let changed = true
+      while (changed) {
+        changed = false
+        for (const memberId of stageMembers) {
+          if (anchored.has(memberId)) continue
+          const nodes = ctx.memberToNodes.get(memberId) ?? []
+          if (!nodes.some((nodeId) => reachableNodes.has(nodeId))) continue
+          anchored.add(memberId)
+          for (const nodeId of nodes) reachableNodes.add(nodeId)
+          changed = true
+        }
+      }
+      const floating = stageMembers.filter((memberId) => !anchored.has(memberId))
+      if (floating.length > 0) {
+        throw new Error(
+          `stage-island: 第 ${position} 个施工阶段（${stageName}）新增的构件 ${floating.join('、')} ` +
+            '与已建结构没有任何共用结点（两端都是新结点），是浮空的；' +
+            '没有"已建结构"就定义不出它的无应力安装构形。' +
+            '请把这些构件与已激活构件连成整体后再施工，或把它们放到第 1 阶段。',
+        )
+      }
+    }
+
+    // 本阶段新增的单元 / 结点（与完整模型同一套 id）。
+    const newElementIds: number[] = []
+    for (const memberId of stageMembers) {
+      const elementIds = ctx.memberToElements.get(memberId)
+      if (elementIds === undefined || elementIds.length === 0) {
+        throw new Error(
+          `stage-member-missing: 构件 ${memberId} 在完整模型里没有派生任何单元，` +
+            '不能作为施工阶段的激活对象（load-only 虚面没有单元）。',
+        )
+      }
+      newElementIds.push(...elementIds)
+    }
+    newElementIds.sort((a, b) => a - b)
+    for (const elementId of newElementIds) activeElements.add(elementId)
+    for (const memberId of stageMembers) {
+      for (const nodeId of ctx.memberToNodes.get(memberId) ?? []) activeNodes.add(nodeId)
+    }
+
+    // 本阶段增量工况：引用样式展开复用 deriveLoadCases（同一条荷载展开链）。
+    const stageCase = deriveStageLoadCase(ctx, {
+      stage,
+      stageName,
+      stageLabel: `施工阶段 ${stageName}（id ${stage.id}）`,
+      stageMembers,
+      activeNodes,
+      activeElements,
+      newElementIds,
+    })
+
+    const stageModel: AnalysisModel = {
+      dofs: ctx.dofs,
+      nodes: ctx.analysis.nodes.filter((node) => activeNodes.has(node.id)),
+      elements: ctx.analysis.elements.filter((element) => activeElements.has(element.id)),
+      restraints: (ctx.analysis.restraints ?? []).filter((restraint) =>
+        activeNodes.has(restraint.node),
+      ),
+      // 阶段工况**不生成**时不写这个键（"没有荷载"就是缺省，与完整模型同口径）。
+      ...(stageCase === undefined ? {} : { loadCases: [stageCase] }),
+      // 阶段子模型**不含组合**（ADR-0022 §五：阶段分属不同刚度状态，加权没有物理意义）。
+    }
+
+    derivedStages.push({
+      stage,
+      name: stageName,
+      members: stageMembers,
+      elements: newElementIds,
+      model: stageModel,
+    })
+  }
+
+  return derivedStages
+}
+
+/**
+ * 派生**单个施工阶段**的增量荷载工况。
+ *
+ * - 复用 {@link deriveLoadCases}：结点 / 线 / 面 / 温度 / 虚面导荷的展开规则
+ *   与使用阶段工况**完全同一份实现**（两份实现必然在锚点合并与荷载折线上分叉）；
+ * - 自重范围写进 `gravityElements = 本阶段新增单元`：阶段子模型包含全部活动
+ *   单元，若自重是模型级的，已建部分的自重会被重复施加；
+ * - **本阶段新增构件**的材料必须有 `density`：内核缺 density 会把自重当 0
+ *   （静默偏小），文档校验器会报，派生层再兜一道（派生是公开入口）。
+ *
+ * 返回 `undefined` 表示"这一阶段实际上没有荷载"（不生成空工况）。
+ */
+function deriveStageLoadCase(
+  ctx: StageBuildContext,
+  args: {
+    readonly stage: DocumentStage
+    readonly stageName: string
+    readonly stageLabel: string
+    readonly stageMembers: readonly number[]
+    readonly activeNodes: ReadonlySet<number>
+    readonly activeElements: ReadonlySet<number>
+    readonly newElementIds: readonly number[]
+  },
+): LoadCase | undefined {
+  const { stage, stageLabel } = args
+  if (stage.loads.length === 0) return undefined
+  const synthetic: DocumentLoadCase = {
+    id: stage.id,
+    name: stage.name,
+    patterns: stage.loads,
+  }
+  // deriveLoadCases 会校验样式种类（prestress / moving → 显式失败）。
+  const { cases } = deriveLoadCases(
+    [synthetic],
+    ctx.patterns,
+    ctx.members,
+    ctx.materials,
+    ctx.memberToElements,
+    ctx.elementRatios,
+    ctx.elementById,
+    ctx.elementSectionHeight,
+    ctx.nodeCoords,
+    ctx.loadOnlyCorners,
+    ctx.anchorContext,
+    ctx.dofs,
+  )
+  const derived = cases[0]
+  if (derived === undefined) {
+    throw new Error(
+      `派生内部不一致：${stageLabel} 的增量工况没有产出（推导出 0 条工况）；请报告这个缺陷。`,
+    )
+  }
+
+  // 阶段荷载必须落在**本阶段结束时已激活**的单元 / 结点上：否则它作用在
+  // "尚不存在的结构"上。虚面导荷会把面荷载落到周边梁上，这条检查同时兜住它。
+  for (const force of derived.forces ?? []) {
+    if (args.activeNodes.has(force.node)) continue
+    throw new Error(
+      `stage-load-inactive-member: ${stageLabel} 的荷载作用在结点 ${force.node} 上，` +
+        '但该结点到本阶段末仍未激活（它属于尚未施工的构件）；阶段解无法解释这样一份荷载。',
+    )
+  }
+  for (const load of derived.elementLoads ?? []) {
+    if (args.activeElements.has(load.element)) continue
+    throw new Error(
+      `stage-load-inactive-member: ${stageLabel} 的荷载作用在单元 ${load.element} 上，` +
+        '但该单元到本阶段末仍未激活；请把荷载样式移到该构件激活的阶段之后。',
+    )
+  }
+  for (const temperature of derived.temperatureLoads ?? []) {
+    if (args.activeElements.has(temperature.element)) continue
+    throw new Error(
+      `stage-load-inactive-member: ${stageLabel} 的温度荷载作用在单元 ${temperature.element} 上，` +
+        '但该单元到本阶段末仍未激活；请把荷载样式移到该构件激活的阶段之后。',
+    )
+  }
+
+  const gravity = derived.gravity ?? 0
+  let result: LoadCase = derived
+  if (gravity !== 0) {
+    if (args.newElementIds.length === 0) {
+      // 纯加载阶段的"自重"没有可作用的新增构件：自重是空操作。
+      // 不静默保留 gravity（那会让求解器把自重施加到**全部**活动单元、
+      // 把已建部分重复算一遍），而是去掉 gravity 并给一条可解释的警告。
+      ctx.warnings.push({
+        code: 'stage-selfweight-no-members',
+        message:
+          `${stageLabel} 引用了自重样式（本阶段自重系数 Σ=${formatNumber(gravity)}），` +
+          '但本阶段没有新激活任何构件：阶段自重只作用于本阶段新增构件，这份自重是空操作。' +
+          '若本意是给已建结构加自重，请把该样式放到那些构件被激活的阶段。',
+      })
+      const { gravity: _removed, ...withoutGravity } = derived
+      void _removed
+      result = withoutGravity
+    } else {
+      // 本阶段新增构件的材料必须有 density：内核缺 density 会把自重当 0。
+      const missing: string[] = []
+      const checkedMaterials = new Set<number>()
+      for (const memberId of args.stageMembers) {
+        const member = ctx.members.get(memberId)
+        if (member === undefined || member.materialId === undefined) continue
+        if (checkedMaterials.has(member.materialId)) continue
+        checkedMaterials.add(member.materialId)
+        const material = ctx.materialById.get(member.materialId)
+        if (material === undefined || material.density !== undefined) continue
+        missing.push(`材料 ${material.name}（id ${material.id}，用于构件 ${memberId}）`)
+      }
+      if (missing.length > 0) {
+        throw new Error(
+          `stage-selfweight-no-density: ${stageLabel} 要求施加自重` +
+            `（Σ selfWeightMultiplier × 系数 = ${formatNumber(gravity)}），` +
+            `但 ${missing.join('；')} 没有 density（kg/m³）。` +
+            'femrs 内核在 density 缺失时把自重当 0，结果会看起来正常却整体偏小。',
+        )
+      }
+      result = { ...derived, gravityElements: [...args.newElementIds] }
+    }
+  }
+
+  // 去掉自重后若一条实际荷载都没有，不生成工况（"激活本身是合法阶段"）。
+  const hasForce = (result.forces ?? []).length > 0
+  const hasElementLoad = (result.elementLoads ?? []).length > 0
+  const hasTemperature = (result.temperatureLoads ?? []).length > 0
+  const hasTimeSeries = (result.timeSeries ?? []).length > 0
+  const hasGravity = (result.gravity ?? 0) !== 0
+  if (!hasForce && !hasElementLoad && !hasTemperature && !hasTimeSeries && !hasGravity) {
+    return undefined
+  }
+  return result
+}
+
 /**
  * 由工程模型派生分析模型。
  *
@@ -5735,12 +6358,52 @@ export function deriveAnalysisModel(
     ...(analysisOptions === undefined ? {} : { analysisOptions }),
   }
 
+  // ── 施工阶段：完整模型之后，按阶段过滤出每阶段一份完整 IR ────────
+  // 顺序很重要：阶段子模型复用**完整模型**的结点 / 单元集合与 id（全局稳定），
+  // 所以必须等所有构件 / Link / 孤立结点剔除都完成之后再过滤。
+  //
+  // 缺省 / 空数组 = 不分阶段：`stages` 键根本不出现，派生结果与改造前逐位一致
+  // （这是 T1 的硬门）。运行时的非数组按坏数据显式失败，不静默当成"没有阶段"。
+  const rawStages: unknown = model.documentStages
+  let stages: readonly DerivedStage[] | undefined
+  if (rawStages !== undefined) {
+    if (!Array.isArray(rawStages)) {
+      throw new Error(
+        `document-malformed: documentStages 必须是施工阶段数组（实际 ${describeValue(rawStages)}）；` +
+          '已拒绝派生，避免把坏数据当成"不分阶段"后按一次性分析算。',
+      )
+    }
+    if (rawStages.length > 0) {
+      stages = buildStagedModels({
+        stages: rawStages as readonly DocumentStage[],
+        analysis,
+        dofs,
+        analysisType: declaredAnalysisType,
+        members: memberById,
+        materialById,
+        patterns,
+        materials,
+        memberToElements,
+        memberToNodes,
+        elementRatios,
+        elementById,
+        elementSectionHeight,
+        nodeCoords,
+        loadOnlyCorners,
+        anchorContext,
+        supports,
+        warnings,
+      })
+    }
+  }
+
   return {
     model: analysis,
     memberToElements,
     memberToNodes,
     warnings,
     fingerprint: rules.fingerprint,
+    ...(stages === undefined ? {} : { stages }),
   }
 }
 

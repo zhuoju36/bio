@@ -131,7 +131,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.analysisOptions, undefined)
   assert.equal(
     result.fingerprint,
-    'default/v26',
+    'default/v27',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
@@ -146,7 +146,9 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
       'v24 = 弧长法分析类型（arc-length 派生共旋单元 + analysisConfig.arcLength 转写进 IR）；' +
       'v25 = 温度荷载进入 IR（LoadCase.temperatureLoads，温度是约束应变而非外力）；' +
       'v26 = 板/墙在 nonlinear-static / arc-length 下派生共旋壳（shell4-corotational），' +
-      '并删除不再成立的"板墙仍是线性壳"警告',
+      '并删除不再成立的"板墙仍是线性壳"警告；' +
+      'v27 = 施工阶段子模型进入派生结果（每阶段一份完整 IR + gravityElements + 阶段哈希），' +
+      '无阶段文档的 IR 逐位不变',
   )
 })
 
