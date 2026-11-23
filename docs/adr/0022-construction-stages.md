@@ -772,8 +772,9 @@ hashStagedAnalysis(stages: readonly { name: string; model: AnalysisModel }[]): s
 - 阶段子模型按阶段复制活动集，IR 体积约为一次性的 k 倍（k = 阶段数）；
   线性每阶段一次求解，耗时随阶段数线性增长。
 - 格式版本升 3：旧读取方不能打开新文档（这是有意的，不是兼容性退步）。
-- v1 不支持壳阶段化、非线性阶段化、龄期、支座变化、拆除——真实桥梁/多高层项目
-  可能需要其中若干项，必须如实告诉用户"这部分还没做"，不能假装支持。
+- **仍不支持**：壳阶段化、龄期/徐变、支座变化、拆除（非线性阶段化已随 T3 落地）——
+  真实桥梁/多高层项目可能需要其中若干项，必须如实告诉用户"这部分还没做"，
+  不能假装支持。
 
 **中立**
 
@@ -794,5 +795,6 @@ hashStagedAnalysis(stages: readonly { name: string; model: AnalysisModel }[]): s
 - [ADR-0007](0007-engineering-model-vs-analysis-model.md)（文档/分析分层；阶段子模型属分析层）
 - [struct-data-inventory.md](../struct-data-inventory.md) §8 Q3（**回答**：文档一个模型、分析每阶段一份 IR、结果每阶段一份）
 - [sap2000-parity.md](../sap2000-parity.md)（"施工阶段 ❌"这一行，实现后更新）
-- 内核：femrs `crates/fem-core/src/nonlinear.rs`（`solve_static_nonlinear_from` 暖启动）、
-  `crates/fem-wasm/src/lib.rs`（`solveNonlinearIncremental`）；§六 的新增能力是 T3 的前置
+- 内核：femrs `crates/fem-core/src/staged.rs`（`solve_staged_nonlinear`：T3 的入口）、
+  `crates/fem-core/src/nonlinear.rs`（`solve_static_nonlinear_from` 暖启动）、
+  `crates/fem-wasm/src/lib.rs`（`StagedFemModel` / `solveNonlinearIncremental`）
