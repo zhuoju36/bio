@@ -1,8 +1,10 @@
 /**
  * 工作台客户端的共享视图状态。
  *
- * 四个面板不互相引用，只订阅这里；与后端联邦架构同构：
+ * 五个面板不互相引用，只订阅这里；与后端联邦架构同构：
  * **共享的是数据与事件，不是实现**。
+ *
+ * 面板现在是五个（模型树 / 属性 / 荷载 / 结果 / 底栏表格），机制不变。
  *
  * ## 数据从哪来
  *
@@ -18,9 +20,20 @@
  *   readonly analysisBlocked: boolean,    // 是否只能编辑、不能分析（可选）
  *   checkSpecs(): readonly CheckSpec[],   // 已登记的验算规格
  *   runChecks(): readonly CheckResult[],  // 对最近一次结果跑验算
+ *   documentIssues(): readonly DocumentIssue[], // 文档校验问题（可选）
+ *   memberToElements(): Map<number, readonly number[]>, // 构件 → 派生单元（可选）
  *   on(event, handler): () => void,       // 订阅两条 struct/* 事件（可选）
  * }
  * ```
+ *
+ * `documentIssues` 与 `memberToElements` 是**可选**的桥接扩展：
+ *  - 前者供底栏"校验问题"标签使用；`/api/struct/state` 快照里同名字段
+ *    也可以（`source.documentIssues` 是函数、getter 或数组都接受）。
+ *    **读不到 = `undefined`（"不知道"），不补空数组**——空数组会被显示成
+ *    "文档没有问题"。
+ *  - 后者把结果里的 `localEndForces`（单元 id）映射回文档构件 id。没有它时
+ *    构件表的内力列显示 `—`；**绝不按"单元 id 恰好等于构件 id"去猜**，
+ *    那会在细分/变截面构件上把别人的内力写到这一行。
  *
  * `analysisBlocked` 是**决策字段**（打开时判定"能不能求解/验算"），不是展示字段。
  * 它读取失败、缺失或不是布尔时一律按 `true`：把"不知道"当成"可算"会让界面在
@@ -40,6 +53,8 @@
  * 就与用户眼前的模型对不上；只把数值区标灰、却留着旧判据，等于换个地方
  * 继续展示过期结论。因此 `stale` 一为真，`checks` 就清空。
  */
+
+import { readStages } from './stages.js'
 
 /** 两条结构事件名。与 `bio-plugin-struct-workbench` 的 `STRUCT_EVENTS` 同名。 */
 export const STRUCT_EVENTS = {
@@ -85,6 +100,96 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** 消息表只保留最近这么多条：事件是"刚发生了什么"，不是审计日志。 */
+const MAX_EVENTS = 50
+
+/**
+ * 读文档校验问题。
+ *
+ * 数据源可能是"函数 / getter / 数组"三种形态（服务面方法、浏览器桥接属性、
+ * 手工夹具）。**任何异常或形态不认识都返回 `undefined`**：`undefined` 表示
+ * "读不到"，与空数组（"文档没有问题"）是两件不同的事。
+ */
+function readDocumentIssues(source) {
+  for (const key of ['documentIssues', 'issues']) {
+    let raw
+    try {
+      raw = source[key]
+    } catch {
+      return undefined
+    }
+    if (raw === undefined || raw === null) continue
+    try {
+      const value = typeof raw === 'function' ? raw() : raw
+      if (Array.isArray(value)) return value
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+/**
+ * 把"构件 → 派生单元"的桥接值规范成 `Map<number, number[]>`。
+ *
+ * 接受 `Map` / 普通对象 / `[memberId, elementIds][]` 三种形态；无法识别的值
+ * 一律 `undefined`（构件表据此显示 `—`，**不按 id 相等去猜**）。
+ */
+function normalizeMemberToElements(value) {
+  if (value instanceof Map) {
+    const map = new Map()
+    for (const [rawMember, rawElements] of value) {
+      const memberId = typeof rawMember === 'number' && Number.isFinite(rawMember) ? rawMember : undefined
+      if (memberId === undefined || !Array.isArray(rawElements)) continue
+      const elements = rawElements.filter(
+        (element) => typeof element === 'number' && Number.isFinite(element),
+      )
+      if (elements.length > 0) map.set(memberId, elements)
+    }
+    return map.size === 0 ? undefined : map
+  }
+
+  if (Array.isArray(value)) {
+    const entries = []
+    for (const entry of value) {
+      if (Array.isArray(entry) && entry.length === 2) entries.push([entry[0], entry[1]])
+    }
+    if (entries.length === 0) return undefined
+    return normalizeMemberToElements(new Map(entries))
+  }
+
+  if (typeof value === 'object' && value !== null) {
+    const map = new Map()
+    for (const [key, rawElements] of Object.entries(value)) {
+      const memberId = Number(key)
+      if (!Number.isFinite(memberId) || !Array.isArray(rawElements)) continue
+      const elements = rawElements.filter(
+        (element) => typeof element === 'number' && Number.isFinite(element),
+      )
+      if (elements.length > 0) map.set(memberId, elements)
+    }
+    return map.size === 0 ? undefined : map
+  }
+
+  return undefined
+}
+
+/** 读"构件 → 单元"映射；读不到返回 `undefined`，不抛异常。 */
+function readMemberToElements(source) {
+  try {
+    const raw = source.memberToElements
+    const value = typeof raw === 'function' ? raw() : raw
+    return normalizeMemberToElements(value)
+  } catch {
+    return undefined
+  }
+}
+
+/** 当前阶段 id 只接受有限数字；其余一律"不分阶段"。 */
+function normalizeStageId(stageId) {
+  return typeof stageId === 'number' && Number.isFinite(stageId) ? stageId : null
+}
+
 /** 创建一个视图状态容器。测试可以各建一个，客户端模块用文件末尾的单例。 */
 export function createWorkbenchStore() {
   const listeners = new Set()
@@ -98,8 +203,15 @@ export function createWorkbenchStore() {
     connected,
     /** 当前文档；`null` = 尚未打开。 */
     document: null,
-    /** 当前选中的实体：`{ kind: 'member' | 'section' | 'material' | 'group', id }`。 */
+    /** 当前选中的实体：`{ kind: 'member' | 'section' | 'material' | 'group' | 'node', id }`。 */
     selection: null,
+    /**
+     * 当前施工阶段 id；`null` = 一次成型（全部构件）。
+     *
+     * 施工阶段是**视图状态**，不改文档、不进结果哈希：它只决定模型树/构件表
+     * 显示哪些构件（前 k 阶段并集，见 `stages.js`）。切换阶段不触发求解。
+     */
+    currentStageId: null,
     /** 最近一次成功结果；`undefined` = 没有可显示的结果。 */
     run: undefined,
     /** 结果是否过期（`run` 存在但输入哈希对不上，或源自己这么说）。 */
@@ -122,6 +234,12 @@ export function createWorkbenchStore() {
     documentError: null,
     /** 读结果失败的原因。 */
     resultError: null,
+    /** 文档校验问题；`undefined` = 数据源未提供（**不是**"没有问题"）。 */
+    documentIssues: undefined,
+    /** 构件 id → 派生单元 id；`undefined` = 数据源未提供（内力列显示破折号）。 */
+    memberToElements: undefined,
+    /** 最近 50 条结构事件（底栏"消息"标签用，新的在后）。 */
+    events: [],
     /** 最近一次 `struct/document-changed` 的失效面。 */
     invalidated: [],
     /** 最近一次处理的事件名（测试与状态栏用）。 */
@@ -173,6 +291,15 @@ export function createWorkbenchStore() {
     }
 
     state.stale = readStale(source)
+
+    // 校验问题与"构件 → 单元"是可选桥接：读不到就是 undefined（不知道），
+    // 不补空数组/空映射，否则界面会把"没提供"显示成"没有问题/没有内力"。
+    state.documentIssues = readDocumentIssues(source)
+    state.memberToElements = readMemberToElements(source)
+
+    // 换文档后当前阶段可能已经不存在（阶段 id 全换/文档重开）：回到一次成型，
+    // 而不是让"阶段 #7"悄悄过滤掉所有构件。
+    reconcileCurrentStage()
 
     // 决策字段单独读、单独 fail-closed：它不能从 `documentIssues` 推。
     // 快照是权威来源；刷新页面后靠它恢复"只能编辑"（事件流可能已经断了）。
@@ -262,6 +389,7 @@ export function createWorkbenchStore() {
   function setDocument(document) {
     state.document = document ?? null
     state.documentError = null
+    reconcileCurrentStage()
     emit()
   }
 
@@ -299,7 +427,38 @@ export function createWorkbenchStore() {
     emit()
   }
 
-  /** 由宿主提供特化插件的 `GroupKindSpec.resolve()` 结果；缺省时模型树按标高回退。 */
+  /**
+   * 切换"当前施工阶段"视图。
+   *
+   * 只改视图状态：不打开文档、不求解、不发事件。`null` / 非有限数字回到一次成型。
+   * 传入文档里不存在的阶段 id 时**保留它**（界面会如实显示"该阶段不在当前文档中"），
+   * 而不是悄悄吞掉——默默回到"全部构件"会让人以为阶段筛选生效了。
+   */
+  function setCurrentStage(stageId) {
+    const next = normalizeStageId(stageId)
+    if (state.currentStageId === next) return
+    state.currentStageId = next
+    emit()
+  }
+
+  /** 换文档后当前阶段若已不存在就回到一次成型（避免空筛选）。 */
+  function reconcileCurrentStage() {
+    if (state.currentStageId === null) return
+    const stages = readStages(state.document)
+    if (!stages.some((stage) => stage.id === state.currentStageId)) {
+      state.currentStageId = null
+    }
+  }
+
+  /** 记一条事件到消息表（只保留最近 `MAX_EVENTS` 条）。 */
+  function recordEvent(event, extra = {}) {
+    state.events = [
+      ...state.events.slice(-(MAX_EVENTS - 1)),
+      { event, at: Date.now(), ...extra },
+    ]
+  }
+
+  /** 由宿主提供特化插件的 `GroupKindSpec.resolve()` 结果（可选，保留兼容）。 */
   function setGroupMembersResolver(resolver) {
     groupMembersResolver = typeof resolver === 'function' ? resolver : null
     emit()
@@ -315,6 +474,7 @@ export function createWorkbenchStore() {
     if (event === STRUCT_EVENTS.documentChanged) {
       state.lastEvent = event
       state.invalidated = Array.isArray(payload?.invalidated) ? [...payload.invalidated] : []
+      recordEvent(event, { invalidatedCount: state.invalidated.length })
       // 事件载荷里的分析禁令同样 fail-closed：缺字段 / null / 非 false → true。
       // 有数据源时下面的 refresh() 会用快照覆盖它（快照才是刷新页面后的真相，
       // 也避免"事件与快照不同源"时信错一边）；没有源时这是唯一信息。
@@ -334,6 +494,7 @@ export function createWorkbenchStore() {
 
     if (event === STRUCT_EVENTS.resultChanged) {
       state.lastEvent = event
+      recordEvent(event)
       if (payload?.run !== undefined) {
         state.run = payload.run
         state.stale = false
@@ -373,6 +534,7 @@ export function createWorkbenchStore() {
     setResult,
     setChecks,
     select,
+    setCurrentStage,
     setGroupMembersResolver,
     applyEvent,
   }

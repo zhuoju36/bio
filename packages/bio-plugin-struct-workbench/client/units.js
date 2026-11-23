@@ -58,6 +58,17 @@ export function toDisplayLength(metres) {
 }
 
 /**
+ * 长度：米 → 毫米数值文本（**不带单位**）。
+ *
+ * 只给底栏表格的紧凑尺寸用（`300×600` 两个数并排时，重复 `mm` 会把列撑宽）。
+ * 单位在表头写一次，换算仍在这里做——面板不许自己乘 1000。
+ */
+export function millimetreText(metres) {
+  if (!isFiniteNumber(metres)) return '—'
+  return formatNumber(metres * 1000)
+}
+
+/**
  * 转角 / 层间位移角：rad。
  *
  * 小于 0.01 rad 时用科学计数法（`7.6e-4 rad`）：转角常在 1e-4 量级，
@@ -117,6 +128,42 @@ export function toDisplaySurfaceLoad(newtonsPerSquareMetre) {
 export function toDisplayElevation(metres) {
   if (!isFiniteNumber(metres)) return '—'
   return `${formatNumber(metres)} m`
+}
+
+/**
+ * 构件长度：米 → 米（表格 `L / m` 列）。
+ *
+ * 与 `toDisplayLength` 分开：构件长度在工程表格里习惯按 m 读（4.000），
+ * 而截面尺寸按 mm 读（400）。两者都经本文件换算，面板不许自己乘除。
+ */
+export function toDisplayMemberLength(metres) {
+  if (!isFiniteNumber(metres)) return '—'
+  return `${formatNumber(metres)} m`
+}
+
+/**
+ * 转角 / 截面安装角 β：rad → 度。
+ *
+ * 文档存弧度（与 `beta` 字段一致），界面按工程习惯显示度数。
+ */
+export function toDisplayAngle(radians) {
+  if (!isFiniteNumber(radians)) return '—'
+  const degrees = (radians * 180) / Math.PI
+  // 去掉 `-0°`：β 为零时不该看起来像"负零度"。
+  return `${formatNumber(Object.is(degrees, -0) ? 0 : degrees)}°`
+}
+
+/**
+ * 三维坐标：`(x, y, z)`，单位 m（与文档一致，不换算）。
+ *
+ * 只在模型树/属性面板里给工程坐标读法；任一坐标非有限时整点显示 `—`，
+ * 不显示 `(0, NaN, 0)` 这种看起来像坐标的坏值。
+ */
+export function toDisplayPoint(point) {
+  if (!Array.isArray(point) || point.length < 3) return '—'
+  const [x, y, z] = point
+  if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z)) return '—'
+  return `(${formatNumber(x)}, ${formatNumber(y)}, ${formatNumber(z)})`
 }
 
 /**
