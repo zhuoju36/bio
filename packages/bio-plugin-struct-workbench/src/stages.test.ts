@@ -491,6 +491,83 @@ test('阶段求解：非线性分析类型 + 阶段在打开文档时就被拒�
   assert.throws(() => workbench.open(nonlinear), /stage-analysis-type-unsupported/)
 })
 
+test('阶段限制：rigidDiaphragm + 阶段在打开时拒绝（不按全模型隔板算）', () => {
+  const document = twoStageDocument()
+  const withDiaphragm: ProjectDocument = {
+    ...document,
+    analysisConfig: {
+      ...document.analysisConfig!,
+      assumptions: {
+        rigidDiaphragm: true,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+  }
+  const derived = deriveAnalysisModel(twoStageDocument())
+  const solver = stagedFakeSolver({ dofs: derived.model.dofs, script: () => ({ displacements: [] }) })
+  const workbench = createWorkbench(solver)
+  assert.throws(() => workbench.open(withDiaphragm), /stage-with-rigid-diaphragm/)
+})
+
+test('阶段限制：宽松打开后 runStaged 仍被分析禁令拒绝（不会悄悄按全模型算）', async () => {
+  const document = twoStageDocument()
+  const withDiaphragm: ProjectDocument = {
+    ...document,
+    analysisConfig: {
+      ...document.analysisConfig!,
+      assumptions: {
+        rigidDiaphragm: true,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+  }
+  const derived = deriveAnalysisModel(twoStageDocument())
+  const solver = stagedFakeSolver({ dofs: derived.model.dofs, script: () => ({ displacements: [] }) })
+  const workbench = createWorkbench(solver)
+  workbench.open(withDiaphragm, { mode: 'editable' })
+  await assert.rejects(() => workbench.runStaged(), /只能编辑/)
+  assert.equal(workbench.stagedResult(), undefined)
+})
+
+test('阶段结果：同时存在一次性结果时 runChecks 用一次性（阶段结果不参与）', async () => {
+  const checks = new CheckRegistry()
+  const spec: CheckSpec = {
+    id: 'test.one-shot-check',
+    label: '测试用条文',
+    code: 'TEST',
+    codeVersion: '2026',
+    requiresMetrics: [],
+    evaluate: () => [
+      {
+        checkId: 'test.one-shot-check',
+        verdict: 'pass',
+        criterion: '测试判据',
+        inputs: {},
+        codeVersion: '2026',
+      },
+    ],
+  }
+  checks.register(spec)
+  const document = twoStageDocument()
+  const derived = deriveAnalysisModel(document)
+  const full = derived.model
+  const solver = stagedFakeSolver({
+    dofs: full.dofs,
+    script: (_callIndex, model) => ({
+      displacements: new Array<number>(model.nodes.length * model.dofs).fill(0),
+    }),
+  })
+  const workbench = createWorkbench(solver, { checks })
+  workbench.open(document)
+  await workbench.run()
+  await workbench.runStaged()
+  const results = workbench.runChecks()
+  assert.equal(results.length, 1)
+  assert.equal(results[0]?.verdict, 'pass', '一次性结果可用时按它验算，而不是因为存在阶段结果就跳过')
+})
+
 test('阶段结果：runChecks 全部 skipped + 原因（施工阶段结果不喂使用阶段验算）', async () => {
   const checks = new CheckRegistry()
   const spec: CheckSpec = {

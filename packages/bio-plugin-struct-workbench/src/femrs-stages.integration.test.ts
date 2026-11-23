@@ -162,6 +162,13 @@ function nodeComponent(
   return values[index * fullModel.dofs + component] ?? 0
 }
 
+/** 第一段（固定端所在段）派生的单元 id。 */
+function fixedElementIdOf(derived: ReturnType<typeof deriveAnalysisModel>): number {
+  const elementId = derived.memberToElements.get(1)?.[0]
+  if (elementId === undefined) throw new Error('第一段构件没有派生单元')
+  return elementId
+}
+
 function sumByDof(values: Float64Array, dofs: number, dof: number): number {
   let total = 0
   for (let index = dof; index < values.length; index += dofs) total += values[index] ?? 0
@@ -310,6 +317,26 @@ test('算例 A（真机）：三段悬臂——阶段弯矩/挠度 = 闭式值�
     assert.ok(finalStage !== undefined)
     const tipNode = derived.memberToNodes.get(3)?.at(-1)
     assert.ok(tipNode !== undefined)
+
+    // 钉住**最容易漏掉的那一项**：第 3 阶段末的"增量"挠度恰好是 0.550125 m
+    // （= 0.820125 − 0.270 的刚体延伸），而累计必须是 0.820125。漏刚体延伸的实现
+    // 会把增量直接当成累计，得到 0.550125（−32.9%）——内力却仍然是对的（静定）。
+    close(
+      abs(nodeComponent(finalStage.incremental.displacements, full, tipNode, 2)),
+      0.550125,
+      '第 3 阶段增量挠度（不含刚体延伸）',
+    )
+    assert.ok(
+      Math.abs(
+        abs(nodeComponent(finalStage.cumulative.displacements, full, tipNode, 2)) - 0.550125,
+      ) > 0.01,
+      '累计挠度不能是"漏刚体延伸"的 0.550125',
+    )
+    close(
+      abs(endForceComponent(oneShotCase.localEndForces, fixedElementIdOf(derived), 4)),
+      405_000,
+      '一次性固定端弯矩',
+    )
     close(
       nodeComponent(finalStage.cumulative.displacements, full, tipNode, 2),
       nodeComponent(oneShotCase.displacements, full, tipNode, 2),

@@ -38,9 +38,15 @@ async function assemble(): Promise<{
   }
 }
 
-const TOOL_IDS = ['struct.run', 'struct.check', 'struct.query_result', 'struct.capacity'] as const
+const TOOL_IDS = [
+  'struct.run',
+  'struct.check',
+  'struct.query_result',
+  'struct.capacity',
+  'struct.run_staged',
+] as const
 
-test('装配：四个工具按 id 登记进 ctx.bio.tools，且都是只读服务端工具', async () => {
+test('装配：五个工具按 id 登记进 ctx.bio.tools，且都是只读服务端工具', async () => {
   const { ctx, dispose } = await assemble()
   try {
     for (const name of TOOL_IDS) {
