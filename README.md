@@ -82,6 +82,7 @@ bio/
 │   ├── ids-profile-guide.md     ← IFC profile 指南
 │   ├── terminology.md            ← 中英文术语约定（唯一权威）
 │   ├── ui-layer.md               ← UI 层（L5）设计
+│   ├── ui-plan.md                ← 界面路线与现状（含远期：桌面打包）
 │   ├── ui-shared-components.md   ← UI 共享部分与基础插件
 │   ├── dwg-integration.md        ← DWG/DXF 集成调研与方案
 │   ├── cad-base-plugin.md        ← CAD 编辑作为基础插件
