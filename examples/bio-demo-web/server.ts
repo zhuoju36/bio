@@ -44,6 +44,8 @@ import type { BenchPresetId } from './src/bench.ts'
 import { PROFILES, findProfile } from './src/profiles.ts'
 import { solveRequest } from './src/solve.ts'
 import { buildStateResponse } from './src/state.ts'
+import { generateRequest, previewGenerationRequest } from './src/generate-endpoint.ts'
+import type { GenerateRequestBody } from './src/generate-endpoint.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
@@ -962,6 +964,75 @@ const server = createServer(async (request, response) => {
       // 失败响应已经带 `{ ok: false, error, issues }`，与 solve 的错误风格一致：
       // 错误消息原样透出，不在这里改写成笼统的 500。
       json(response, attempt.ok ? 200 : 400, attempt)
+      return
+    }
+
+    // 轴网生成：**参数化生成 → 3D 点画**的第一个真实建模入口。
+    //
+    // 两个端点都只返回数据，不自动求解（与"编辑不自动重算"一致）：
+    //  - preview-generate：只回统计与轴网坐标，不写任何状态；
+    //  - generate：回 `{ document, report, analysisBlocked }`，由调用方决定
+    //    什么时候把它交给工作台打开（演示里由桥接层 `generate()` 立即打开并
+    //    刷新面板，见 public/struct-workbench-bridge.js）。
+    //
+    // 错误一律 400 + `{ error: { code, message, field } }`：message 原样使用
+    // 生成器的中文可操作文本，不在 HTTP 层改写。
+    if (
+      (url.pathname === '/api/struct/preview-generate' || url.pathname === '/api/struct/generate') &&
+      request.method === 'POST'
+    ) {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法生成轴网。',
+            field: 'options',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: GenerateRequestBody
+      try {
+        payload = body ? (JSON.parse(body) as GenerateRequestBody) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+
+      if (url.pathname === '/api/struct/preview-generate') {
+        const attempt = previewGenerationRequest(payload)
+        if (attempt.ok) json(response, 200, { preview: attempt.preview })
+        else json(response, 400, { error: attempt.error })
+        return
+      }
+
+      // `append` 缺省追加到**当前已打开文档**：只有 HTTP 层知道进程内工作台的
+      // 状态，所以把读取方式注入纯函数，而不是让 src/generate-endpoint.ts 反向
+      // 依赖服务面。
+      const attempt = generateRequest(payload, {
+        currentDocument: () => {
+          try {
+            return host.ctx.structAnalysis.document()
+          } catch {
+            // 未打开文档：纯函数会把它翻成 missing-document 的可操作错误。
+            return undefined
+          }
+        },
+      })
+      if (attempt.ok) {
+        json(response, 200, {
+          document: attempt.document,
+          report: attempt.report,
+          analysisBlocked: attempt.analysisBlocked,
+        })
+      } else {
+        json(response, 400, { error: attempt.error })
+      }
       return
     }
 
