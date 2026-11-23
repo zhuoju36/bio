@@ -41,7 +41,7 @@
 | Ribbon 框架 + 45 条占位 | `bio-ui` + `public/ribbon-skeleton.js` | 禁用但可见，带 `planned` 文案 |
 | 非模态对话框 | `bio-ui/src/dialog.ts` | 单实例、拖动、尺寸记忆、`Esc` 关栈顶 |
 | 3D 视口（点线/实体） | `bio-plugin-struct/client` | 三维支座/箭头/内力旗/变形叠加（实体模式） |
-| 工作平面（CPlane）+ 楼层锁定 | `bio-plugin-struct/client/workplane.js` | 网格跟随、`W` 循环、落点读数 |
+| 工作平面（CPlane） | `bio-plugin-struct/client/workplane.js` | 网格跟随、`W` 循环（XY/XZ/YZ）、落点读数。**不做楼层锁定**——通用结构 profile 不含楼层概念，多高层插件尚未开始 |
 | 模型树（八组）+ 底栏四表 | `bio-plugin-struct-workbench/client` | 均虚拟化：10 万行只渲染 ~50 行 |
 | 右栏三段堆叠（属性/分析/结果） | `bio-ui` stack 布局 | 结果段吃剩余高度 |
 | AI 条（提案 → 确认 → 执行） | `bio-plugin-ai/client` | 只读直接执行；变更出提案 |
@@ -55,6 +55,14 @@
 | 视图页 10 条命令 + **状态提示条四态** | `feat-ui-viewcmds` | 点按钮即生效；提示条显示下一步 |
 
 ## 四、待做（按优先级）
+
+### P0 — 文件（当前优先级最高）
+
+| 项 | 说明 |
+|---|---|
+| **文件页**（选项卡在"建模"之前） | 打开 / 保存 / 另存为；导入（模型 JSON、材料/截面库）；导出（模型 JSON、结果 CSV） |
+| 格式 | `ProjectDocument` JSON（`FORMAT_VERSION = 3`，打开时走版本门自动升级） |
+| 浏览器限制 | `showSaveFilePicker` 可用时直接写盘，否则回落为下载；**打开**用 `<input type=file>` |
 
 ### P1 — 建模闭环
 

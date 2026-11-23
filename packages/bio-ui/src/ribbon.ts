@@ -37,6 +37,14 @@ export type RibbonButtonSize = 'large' | 'small'
  * 先"画"，再"定义"，再"加荷载"，然后"算"和"看"，工具类放最后。
  */
 export const PLATFORM_RIBBON_TABS: readonly { id: string; title: string }[] = [
+  /**
+   * 「文件」在建模之前：打开 / 保存 / 另存为 / 导入 / 导出。
+   *
+   * 放第一位是 Office/SAP 的共同习惯——用户找"打开"时视线扫的是最左侧。
+   * 它属于**宿主级**能力（文件选择、下载由宿主实现），所以命令由宿主或工作台
+   * 插件注册，平台只提供这个选项卡。
+   */
+  { id: 'file', title: '文件' },
   { id: 'model', title: '建模' },
   { id: 'define', title: '定义' },
   { id: 'load', title: '荷载' },

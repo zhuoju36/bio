@@ -1357,7 +1357,7 @@ test('结构：功能区在通宽宿主里，不在三栏工作行里', () => {
   assert.equal(shell.ribbon.root, ribbon as unknown as HTMLElement)
   assert.deepEqual(
     byClass(ribbon, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
-    ['建模', '定义', '荷载', '分析', '结果', '视图', '工具'],
+    ['文件', '建模', '定义', '荷载', '分析', '结果', '视图', '工具'],
   )
 })
 
