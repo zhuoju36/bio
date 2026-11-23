@@ -40,6 +40,7 @@ import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
 import { createWarnOnce, displacedPoint, displacementMismatch, rotationAt } from './deformation.js'
+import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
 import * as G from './geometry.js'
 import * as L from './loads.js'
 import { createViewportPanel } from './panel-meta.js'
@@ -51,6 +52,13 @@ import {
   buildNodalArrow,
   buildPlateMesh,
   buildSupportGroup,
+  buildWireCurves,
+  buildWireDeformed,
+  buildWireMembers,
+  buildWireNodes,
+  buildWirePlates,
+  buildWireSelectionNodes,
+  buildWireSupports,
   buildWorkplaneGrid,
   createGizmo,
   createPalette,
@@ -58,8 +66,10 @@ import {
   gradientTexture,
   paintUtilization,
   planeQuaternion,
+  updateWireMemberSelection,
 } from './scene.js'
 import { store } from './store.js'
+import { wirePickThresholds } from './wire.js'
 import {
   WORKPLANE_PRESETS,
   floorWorkplane,
@@ -121,10 +131,32 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;z-index:15;'
     wrapper.append(toolbar)
 
-    /** 左侧工具组：下一阶段才放按钮，本阶段留空（不写死宽度，避免挤占右侧）。 */
+    /**
+     * 左侧工具组：目前只有「视图 ▾」。分组本身不写死宽度，避免挤占右侧的
+     * 工作平面下拉（任务要求两者分列工具条两端）。
+     */
     const toolLeft = document.createElement('div')
     toolLeft.className = 'bio-vtool-group'
     toolLeft.style.cssText = 'display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;'
+
+    /**
+     * 「视图 ▾」菜单按钮：显示模式与图层开关。
+     *
+     * 菜单是 HTML 控件（允许叠在画布上），**模型图元**仍然是三维的——
+     * 两者不能混：把构件画成 HTML 在三维场景里没有位置。
+     */
+    const viewButton = document.createElement('button')
+    viewButton.type = 'button'
+    viewButton.className = 'bio-vtool-view'
+    viewButton.textContent = '视图 ▾'
+    viewButton.title =
+      '视图：显示模式（M 切换 点线/实体）、荷载、信息标签、支座、网格。' +
+      '切到实体不改变荷载/标签/支座开关。'
+    viewButton.style.cssText =
+      'height:22px;padding:0 8px;border:1px solid #26313d;border-radius:3px;' +
+      'background:#0d1218;color:#c8d6e2;font:11px ui-sans-serif,system-ui,sans-serif;' +
+      'cursor:pointer;outline:none;'
+    toolLeft.append(viewButton)
     /** 右侧工具组：工作平面下拉固定在最右（任务要求，与提示条分开）。 */
     const toolRight = document.createElement('div')
     toolRight.className = 'bio-vtool-group'
@@ -249,6 +281,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'box-shadow:0 8px 24px rgba(0,0,0,.45);font:12px ui-sans-serif,system-ui,sans-serif;'
     wrapper.append(menu)
 
+    /** 「视图 ▾」弹出菜单：勾选项直接改 store，视口按变化范围重建。 */
+    const viewMenu = document.createElement('div')
+    viewMenu.className = 'bio-vmenu'
+    viewMenu.style.cssText =
+      'position:absolute;z-index:21;display:none;min-width:180px;max-width:280px;padding:4px;' +
+      'background:rgba(13,18,24,.97);border:1px solid #33414e;border-radius:5px;' +
+      'box-shadow:0 8px 24px rgba(0,0,0,.45);font:12px ui-sans-serif,system-ui,sans-serif;'
+    wrapper.append(viewMenu)
+
     let toastTimer = 0
     const showToast = (text) => {
       toast.textContent = text
@@ -336,6 +377,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let extent = 6
     let cloudValues = null // { map: Map<number, number>, min, max } 或 null
     let pickables = []
+    /**
+     * 线框模式的三个批次（构件 / 结点 / 板轮廓）。
+     *
+     * 它们不是"每构件一个对象"，所以拾取与包围盒都不能再按 `userData.memberId`
+     * 找构件；命中顶点下标后经批次里的 `ids` / `segmentIds` 反查。
+     */
+    let wireObjects = { members: null, nodes: null, plates: null }
     /**
      * 结点坐标索引：id → `coords` 数组。
      *
@@ -567,7 +615,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     // ── 包围盒 / 相机适配 ──────────────────────────────────
     const selectedMeshes = () => {
-      if (store.selection === null) return []
+      // 线框模式的批次对象没有单一 `memberId`，选中范围另由 `selectionBounds` 算。
+      if (store.selection === null || store.displayMode !== 'solid') return []
       return pickables.filter((mesh) => mesh.userData.memberId === store.selection)
     }
 
@@ -609,9 +658,42 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    /**
+     * 选中对象的包围盒。
+     *
+     * 线框模式没有"每构件一个对象"，直接从派生 IR 的端点 / 板角点算——
+     * 否则双击 / `F` 在选中时会把整个模型当成选中范围（体验上像"缩放到全部"）。
+     */
+    const selectionBounds = () => {
+      if (store.selection === null) return null
+      if (store.displayMode === 'solid') {
+        const meshes = selectedMeshes()
+        return meshes.length > 0 ? boundsOf(meshes) : null
+      }
+      const member = (store.geometry?.members ?? []).find(
+        (item) => item !== null && typeof item === 'object' && item.id === store.selection,
+      )
+      if (member === undefined) return null
+      const box = new THREE.Box3()
+      if (isPlateMember(member)) {
+        const corners = cornersOf(member)
+        if (corners === null) return null
+        for (const corner of corners) box.expandByPoint(vec3(corner))
+      } else {
+        if (!Array.isArray(member.from) || !Array.isArray(member.to)) return null
+        box.expandByPoint(vec3(member.from))
+        box.expandByPoint(vec3(member.to))
+      }
+      return box.isEmpty() ? null : box
+    }
+
     const fitToView = (scope = 'all', animate = true) => {
-      const meshes = scope === 'selection' ? selectedMeshes() : pickables
-      applyFit(boundsOf(meshes.length > 0 ? meshes : pickables), animate)
+      if (scope === 'selection') {
+        // 选中对象不存在时退回全局，避免相机原地不动（与原来行为一致）。
+        applyFit(selectionBounds() ?? boundsOf(pickables), animate)
+        return
+      }
+      applyFit(boundsOf(pickables), animate)
     }
 
     const applyPreset = (preset) => {
@@ -705,6 +787,75 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 模型重建 ───────────────────────────────────────────
+    /** 选中构件的端点结点 id（线框模式给它们上高亮色）。 */
+    const selectedNodeIdsOf = (memberId) => {
+      if (memberId === null || memberId === undefined) return []
+      const member = (store.geometry?.members ?? []).find(
+        (item) => item !== null && typeof item === 'object' && item.id === memberId,
+      )
+      if (member === undefined || isPlateMember(member)) return []
+      if (!Array.isArray(member.nodeIds)) return []
+      return member.nodeIds.slice(0, 2).filter((nodeId) => Number.isFinite(nodeId))
+    }
+
+    /** 选中构件的端点（结点 id + 坐标）：线框模式画更大更亮的点。 */
+    const selectedNodeDescriptors = (memberId) => {
+      if (memberId === null || memberId === undefined) return []
+      const member = (store.geometry?.members ?? []).find(
+        (item) => item !== null && typeof item === 'object' && item.id === memberId,
+      )
+      if (member === undefined || isPlateMember(member)) return []
+      const nodes = []
+      const ids = Array.isArray(member.nodeIds) ? member.nodeIds.slice(0, 2) : []
+      for (const nodeId of ids) {
+        const coords = coordsByNodeId.get(nodeId)
+        if (Array.isArray(coords)) nodes.push({ id: nodeId, coords })
+      }
+      // 派生 IR 没有 nodeIds 时退回端点坐标：这里的 id 只用于"整批置亮"。
+      if (nodes.length === 0) {
+        if (Array.isArray(member.from)) nodes.push({ id: -1, coords: member.from })
+        if (Array.isArray(member.to)) nodes.push({ id: -2, coords: member.to })
+      }
+      return nodes
+    }
+
+    /** 线框模式的可拾取 / 可求包围盒对象：只有三个批次。 */
+    const wirePickableObjects = () => {
+      const objects = []
+      if (wireObjects.members !== null) objects.push(wireObjects.members.object)
+      if (wireObjects.nodes !== null) objects.push(wireObjects.nodes.object)
+      if (wireObjects.plates !== null) objects.push(wireObjects.plates.object)
+      return objects
+    }
+
+    /**
+     * 支座重建：与显示模式、`showSupports` 开关绑定。
+     *
+     * 从 `rebuildModel` 里拆出来，是因为"勾选显示支座"不该重建 10 万构件的
+     * 线框——支座只有几十个对象。
+     */
+    const rebuildRestraints = () => {
+      clearGroup(groups.restraints)
+      const geometry = store.geometry
+      if (geometry === null || !store.showSupports) return
+      const unit = Math.max(0.16, Math.min(1.2, extent * 0.05))
+      if (store.displayMode === 'wire') {
+        const built = buildWireSupports(
+          geometry.restraints ?? [],
+          coordsByNodeId,
+          unit,
+          palette.wireSupport,
+        )
+        if (built !== null) groups.restraints.add(built)
+        return
+      }
+      for (const restraint of geometry.restraints ?? []) {
+        const coords = coordsByNodeId.get(restraint?.node)
+        if (!Array.isArray(coords)) continue
+        groups.restraints.add(buildSupportGroup(restraint, coords, unit, palette))
+      }
+    }
+
     const rebuildModel = ({ fit = false } = {}) => {
       clearGroup(groups.members)
       clearGroup(groups.plates)
@@ -712,6 +863,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       clearGroup(groups.restraints)
       clearGroup(groups.selection)
       pickables = []
+      wireObjects = { members: null, nodes: null, plates: null }
       notes.model = []
       cloudValues = cloudWanted() ? readCloudValues() : null
 
@@ -748,7 +900,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           }
           const thickness = thicknessOf(member)
           if (thickness.source === 'fallback') fallbackThickness += 1
-          visuals.push({ kind: 'plate', member, corners, thickness: thickness.thickness })
+          visuals.push({
+            kind: 'plate',
+            member,
+            corners,
+            thickness: thickness.thickness,
+            kindName: 'slab',
+          })
         } else {
           const size = sectionSizeOf(member)
           if (size.source === 'fallback') fallbackSections += 1
@@ -756,57 +914,81 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             invalidMembers += 1
             continue
           }
-          visuals.push({ kind: 'member', member, size })
+          visuals.push({ kind: 'member', member, size, kindName: memberKindOf(member) })
         }
       }
 
-      // 第二遍：建网格。
-      for (const visual of visuals) {
-        const member = visual.member
-        const inactiveHere = inactive.has(member.id)
-        if (visual.kind === 'plate') {
-          const mesh = buildPlateMesh(
-            visual.corners,
-            visual.thickness,
-            palette.plate,
-            member.id,
-          )
-          if (mesh === null) {
-            invalidMembers += 1
-            continue
-          }
-          mesh.userData.plate = true
-          mesh.userData.kind = 'slab'
-          paintCloud(mesh, member.id)
-          if (inactiveHere) {
+      // 第二遍：按显示模式建图元。
+      //
+      // `wire` 路径只产出三个批次（构件一个 LineSegments、结点一个 Points、
+      // 板一个带索引 LineSegments），**一次也不建 BoxGeometry**——10 万构件
+      // 能不能打开就取决于这个分支。`solid` 是原来那套实体画法，逐字保留。
+      const displayed = buildModelDisplay(
+        {
+          mode: store.displayMode,
+          visuals,
+          nodes: (geometry.nodes ?? []).filter(
+            (node) => node !== null && typeof node === 'object' && Array.isArray(node.coords),
+          ),
+          selectedId: store.selection,
+          selectedNodeIds: selectedNodeIdsOf(store.selection),
+          inactiveIds: inactive,
+          cloud: store.displayMode === 'wire' ? cloudValues : null,
+        },
+        {
+          solidMember: (visual) => {
+            const built = buildMemberMesh(visual.member, visual.size, palette.beam)
+            if (built === null) return null
+            const { mesh } = built
+            mesh.userData.kind = visual.kindName
+            mesh.material = visual.kindName === 'column' ? palette.column : palette.beam
+            paintCloud(mesh, visual.member.id)
+            return mesh
+          },
+          solidPlate: (visual) => {
+            const mesh = buildPlateMesh(
+              visual.corners,
+              visual.thickness,
+              palette.plate,
+              visual.member.id,
+            )
+            if (mesh === null) return null
+            mesh.userData.plate = true
+            mesh.userData.kind = 'slab'
+            paintCloud(mesh, visual.member.id)
+            return mesh
+          },
+          markInactive: (mesh) => {
+            // 施工阶段未激活：半透明幽灵 + 虚线边（不是把构件藏掉）。
             mesh.material = palette.ghost
-            groups.inactive.add(mesh)
             addDashedEdges(mesh, groups.inactive)
-          } else {
-            groups.plates.add(mesh)
-            pickables.push(mesh)
-          }
-          continue
-        }
-        const built = buildMemberMesh(member, visual.size, palette.beam)
-        if (built === null) {
-          invalidMembers += 1
-          continue
-        }
-        const { mesh } = built
-        const kind = memberKindOf(member)
-        mesh.userData.kind = kind
-        mesh.material = kind === 'column' ? palette.column : palette.beam
-        paintCloud(mesh, member.id)
-        if (inactiveHere) {
-          // 施工阶段未激活：半透明幽灵 + 虚线边（不是把构件藏掉）。
-          mesh.material = palette.ghost
-          groups.inactive.add(mesh)
-          addDashedEdges(mesh, groups.inactive)
-        } else {
+          },
+          wireMembers: (members, options) =>
+            buildWireMembers(members, options, palette.wireMember),
+          wireNodes: (nodes, options) => buildWireNodes(nodes, options, palette.wireNode),
+          wirePlates: (plates, options) =>
+            buildWirePlates(plates, options, palette.wirePlate),
+        },
+      )
+      invalidMembers += displayed.skipped
+
+      wireObjects = displayed.wire
+      if (displayed.path === 'wire') {
+        // 结点挂在 members 组：它和构件一起构成"原构形"，变形视图里应一起隐藏。
+        if (displayed.wire.members !== null) groups.members.add(displayed.wire.members.object)
+        if (displayed.wire.nodes !== null) groups.members.add(displayed.wire.nodes.object)
+        if (displayed.wire.plates !== null) groups.plates.add(displayed.wire.plates.object)
+        pickables = wirePickableObjects()
+      } else {
+        for (const mesh of displayed.memberObjects) {
           groups.members.add(mesh)
           pickables.push(mesh)
         }
+        for (const mesh of displayed.plateObjects) {
+          groups.plates.add(mesh)
+          pickables.push(mesh)
+        }
+        for (const mesh of displayed.inactiveObjects) groups.inactive.add(mesh)
       }
 
       // 包围盒：**由已建网格求**，板/墙自然算进去（任务点名的验收点）。
@@ -817,13 +999,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         extent = Math.max(size.x, size.y, size.z, 1)
       }
 
-      // 支座：从结点向下画（墩/锥/滚轴/螺旋弹簧）。
-      const unit = Math.max(0.16, Math.min(1.2, extent * 0.05))
-      for (const restraint of geometry.restraints ?? []) {
-        const coords = coordsByNodeId.get(restraint?.node)
-        if (!Array.isArray(coords)) continue
-        groups.restraints.add(buildSupportGroup(restraint, coords, unit, palette))
-      }
+      // 支座：实体模式画墩/锥/滚轴/弹簧，线框模式只画极简线标记。
+      rebuildRestraints()
 
       rebuildGrid()
       updateLights()
@@ -834,12 +1011,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         fitToView('all', false)
       }
 
-      if (fallbackSections > 0) {
+      // 截面尺寸 / 板厚只在**实体模式**参与绘制：线框模式画的是端点与轮廓，
+      // 报"按默认 300×500 显示"会让用户以为线框的粗细代表截面，反而误导。
+      if (store.displayMode === 'solid' && fallbackSections > 0) {
         notes.model.push(
           `${fallbackSections} 根构件没有可用的截面尺寸（文档未载入），按默认 300×500 显示`,
         )
       }
-      if (fallbackThickness > 0) {
+      if (store.displayMode === 'solid' && fallbackThickness > 0) {
         notes.model.push(G.fallbackThicknessNote(fallbackThickness))
       }
       if (invalidMembers > 0) {
@@ -875,6 +1054,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * @param {{animate?: boolean}} [options]
      */
     function rebuildGrid({ animate = false } = {}) {
+      // 关掉网格时连几何都不建：它只是交互参考，不该占内存/显存。
+      if (!store.showGrid) {
+        clearGrid()
+        return
+      }
       const plane = scenePlaneOf(activeWorkplane())
       const previous =
         grid === null
@@ -1107,6 +1291,106 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (customActive) endCustom(true)
     })
 
+    // ── 视图菜单（显示模式 / 图层开关）─────────────────────
+    /**
+     * 菜单行的状态：显示模式是**单选**（点线/实体），其余是复选。
+     *
+     * 勾选标记不写死：`store` 是唯一事实来源，`syncViewMenu` 在每次打开
+     * 与每次 store 变化后刷新——键盘 `M`、设置分区、菜单三条入口必须一致。
+     */
+    const viewMenuRows = []
+    const buildViewMenu = () => {
+      viewMenu.textContent = ''
+      viewMenuRows.length = 0
+      const addRow = (label, active, pick, title) => {
+        const row = document.createElement('button')
+        row.type = 'button'
+        if (typeof title === 'string') row.title = title
+        row.style.cssText =
+          'display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;' +
+          'border:0;border-radius:3px;background:transparent;color:#c8d6e2;' +
+          'font:12px ui-sans-serif,system-ui,sans-serif;text-align:left;cursor:pointer;'
+        const mark = document.createElement('span')
+        mark.style.cssText = 'width:12px;color:#4cc2ff;'
+        const text = document.createElement('span')
+        text.textContent = label
+        row.append(mark, text)
+        row.addEventListener('mouseenter', () => {
+          row.style.background = '#1d2a35'
+        })
+        row.addEventListener('mouseleave', () => {
+          row.style.background = 'transparent'
+        })
+        row.addEventListener('click', () => {
+          pick()
+          // 立即刷一次：即使 store 的同步回调被面板卸载影响，勾选也不滞后。
+          syncViewMenu()
+        })
+        viewMenu.append(row)
+        viewMenuRows.push({ row, mark, active })
+      }
+      const separator = () => {
+        const line = document.createElement('div')
+        line.style.cssText = 'height:1px;margin:4px 2px;background:#26313d;'
+        viewMenu.append(line)
+      }
+
+      const modeHint =
+        'M 切换显示模式（点线 ⇄ 实体）。切到实体不改变荷载/标签/支座开关。'
+      addRow(
+        '显示模式：点线（M）',
+        () => store.displayMode === 'wire',
+        () => store.setDisplayMode('wire'),
+        modeHint,
+      )
+      addRow(
+        '显示模式：实体',
+        () => store.displayMode === 'solid',
+        () => store.setDisplayMode('solid'),
+        modeHint,
+      )
+      separator()
+      addRow('显示荷载（集中力 / 均布 / 面荷载）', () => store.showLoads, () =>
+        store.setShowLoads(!store.showLoads),
+      )
+      addRow('显示信息标签（集中力数值等）', () => store.showLabels, () =>
+        store.setShowLabels(!store.showLabels),
+      )
+      addRow('显示支座', () => store.showSupports, () => store.setShowSupports(!store.showSupports))
+      addRow('显示工作平面网格', () => store.showGrid, () => store.setShowGrid(!store.showGrid))
+
+      const hint = document.createElement('div')
+      hint.textContent = 'M 点线 ⇄ 实体 · W 工作平面 · F 缩放到全部'
+      hint.style.cssText = 'padding:4px 8px 2px;color:#5f6d7a;font-size:10px;'
+      viewMenu.append(hint)
+    }
+
+    const syncViewMenu = () => {
+      for (const row of viewMenuRows) row.mark.textContent = row.active() ? '✓' : ' '
+    }
+
+    const hideViewMenu = () => {
+      viewMenu.style.display = 'none'
+    }
+
+    /** 贴着按钮下方弹出：菜单挂在 wrapper 里，坐标要减掉 wrapper 的位置。 */
+    const showViewMenu = () => {
+      syncViewMenu()
+      const wrapperRect = wrapper.getBoundingClientRect()
+      const buttonRect = viewButton.getBoundingClientRect()
+      viewMenu.style.left = `${buttonRect.left - wrapperRect.left}px`
+      viewMenu.style.top = `${buttonRect.bottom - wrapperRect.top + 4}px`
+      viewMenu.style.display = 'block'
+    }
+
+    viewButton.addEventListener('click', (event) => {
+      event.stopPropagation()
+      if (viewMenu.style.display === 'block') hideViewMenu()
+      else showViewMenu()
+    })
+
+    buildViewMenu()
+
     const updateLights = () => {
       const center = sceneBox.getCenter(new THREE.Vector3())
       const span = Math.max(extent, 1)
@@ -1134,7 +1418,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       notes.loads = []
       loadEntries = []
 
-      if (!store.showLoads) return
+      // 荷载与信息标签是两个开关：只勾"显示信息标签"时仍有标签可看（数值本身
+      // 就是信息），所以这里不能再用 `showLoads` 一票否决。
+      const showArrows = store.showLoads
+      if (!showArrows && !store.showLabels) return
       if (store.document === null) {
         if (store.documentError !== null) {
           notes.loads.push(`荷载不可用：${store.documentError}`)
@@ -1159,7 +1446,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const load = entry.load
         const scale = entry.factor
         if (load.kind === 'temperature') {
-          notes.loads.push('温度荷载以约束应变参与求解，不绘制箭头')
+          if (showArrows) notes.loads.push('温度荷载以约束应变参与求解，不绘制箭头')
           continue
         }
         if (load.kind === 'nodal') {
@@ -1197,7 +1484,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             }
             const arrow = buildNodalArrow(tip, direction, length, palette.loadNodal, palette)
             if (arrow !== null) {
-              groups.loads.add(arrow)
+              if (showArrows) groups.loads.add(arrow)
               if (label !== null) {
                 // 标签贴在箭头尾部（离开结点，不压住构件上的其他标注）。
                 addLabel(label, G.sub(tip, G.mul(direction, length)), labelHeight)
@@ -1243,7 +1530,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             length,
             tipOffset,
           })
-          groups.loads.add(buildArrowRow(arrows, palette.loadLine, palette))
+          if (showArrows) groups.loads.add(buildArrowRow(arrows, palette.loadLine, palette))
           const label = L.loadLabel(load, scale)
           if (label !== null && arrows.length > 0) {
             const middle = arrows[Math.floor(arrows.length / 2)]
@@ -1290,7 +1577,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             length,
             thickness,
           })
-          groups.loads.add(buildArrowRow(arrows, palette.loadSurface, palette))
+          if (showArrows) groups.loads.add(buildArrowRow(arrows, palette.loadSurface, palette))
           const label = L.loadLabel(load, scale)
           if (label !== null) {
             const centroid = G.quadPoint(corners, 0.5, 0.5)
@@ -1300,8 +1587,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
 
-      // 自重/体积力：默认关（一上来满屏箭头没有信息量）。
-      if (store.showGravity) {
+      // 自重/体积力：默认关（一上来满屏箭头没有信息量）；箭头总开关关掉时
+      // 也不画（它是"荷载箭头"的一种），只勾标签时同理。
+      if (showArrows && store.showGravity) {
         const selfWeight = L.selfWeightEntries(store.document, store.caseName, documentMembers)
         if (selfWeight.multiplier > 0) {
           const maxWeight = Math.max(...selfWeight.entries.map((item) => item.weight), 0)
@@ -1332,6 +1620,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * @param {number} [worldHeight] 字高（米）
      */
     function addLabel(text, position, worldHeight) {
+      // 信息标签（集中力数值等）默认关：用户裁决"不需要显示荷载和其他信息标签"。
+      // 坐标轴 gizmo 的字由 `createGizmo` 自己建，不受这个开关影响。
+      if (!store.showLabels) return
       if (!Array.isArray(position)) return
       const height = worldHeight ?? Math.max(0.12, extent * 0.026)
       const sprite = buildLabel(text, height)
@@ -1369,6 +1660,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         warnOnce(mismatch)
         return
       }
+      // 线框模式把全部曲线压进一个 LineSegments：10 万根构件逐根建 Line 就是
+      // 10 万次 draw call，和"点线模式能打开大模型"直接冲突。
+      const wire = store.displayMode === 'wire'
+      const polylines = []
       for (const member of geometry?.members ?? []) {
         if (isPlateMember(member)) {
           const corners = cornersOf(member)
@@ -1390,6 +1685,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             points.push(new THREE.Vector3(...point))
           }
           if (points.length !== 4) continue
+          if (wire) {
+            const loop = points.map((point) => [point.x, point.y, point.z])
+            polylines.push([...loop, loop[0]])
+            continue
+          }
           const line = new THREE.Line(
             new THREE.BufferGeometry().setFromPoints([...points, points[0].clone()]),
             palette.deformed,
@@ -1407,12 +1707,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const length = new THREE.Vector3(...node0.coords).distanceTo(new THREE.Vector3(...node1.coords))
         const m0 = rotationAt(node0, caseResult.displacements, dofs).map((value) => value * length * scale)
         const m1 = rotationAt(node1, caseResult.displacements, dofs).map((value) => value * length * scale)
-        const points = G.hermiteCurvePoints(p0, p1, m0, m1, 24).map(
-          (point) => new THREE.Vector3(...point),
+        const curvePoints = G.hermiteCurvePoints(p0, p1, m0, m1, 24)
+        if (wire) {
+          polylines.push(curvePoints)
+          continue
+        }
+        const line = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(
+            curvePoints.map((point) => new THREE.Vector3(...point)),
+          ),
+          palette.deformed,
         )
-        const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), palette.deformed)
         line.renderOrder = 999
         groups.deformed.add(line)
+      }
+      if (wire) {
+        const batch = buildWireDeformed(polylines, palette.wireDeformed)
+        if (batch !== null) groups.deformed.add(batch)
       }
     }
 
@@ -1440,6 +1751,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       let skippedByLoads = 0
       let firstError = ''
       const maxOffset = Math.max(0.18, extent * 0.12)
+      // 线框模式只画曲线、不画三角带填充：旗帜是"面"，会把线框盖住。
+      const wire = store.displayMode === 'wire'
+      const curves = []
 
       for (const member of store.geometry?.members ?? []) {
         if (isPlateMember(member)) continue
@@ -1477,8 +1791,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           maxOffset,
         })
         if (flag === null) continue
-        groups.internalForces.add(buildForceFlag(flag, palette))
+        if (wire) curves.push(flag.curve)
+        else groups.internalForces.add(buildForceFlag(flag, palette))
         rendered += 1
+      }
+      if (wire && curves.length > 0) {
+        const batch = buildWireCurves(curves, palette.wireCurve)
+        if (batch !== null) groups.internalForces.add(batch)
       }
 
       if (rendered === 0) {
@@ -1502,7 +1821,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       } else {
         notes.results.push(
           `内力图：${rendered} 根构件（${COMPONENT_PLANE[component] === 'width' ? '局部 y' : '局部 z'} 平面，` +
-            `正/负两色，最大偏移 ${maxOffset.toFixed(2)} m）`,
+            `${wire ? '点线：仅曲线、无填充带' : '正/负两色填充带'}，最大偏移 ${maxOffset.toFixed(2)} m）`,
         )
         if (skippedByLoads > 0) {
           notes.results.push(`${skippedByLoads} 根构件带跨间线荷载，内力图已跳过`)
@@ -1555,8 +1874,49 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 选中 ───────────────────────────────────────────────
+    /**
+     * 选中高亮。
+     *
+     * 线框模式**不重建几何**：构件颜色直接写回同一个 `Float32Array`，
+     * 10 万构件也不重新分配 GPU 缓冲。板轮廓数量少，重建一小批（仍是一次
+     * draw call）；选中构件的端结点另放一个更亮的小 `Points`。
+     */
+    const updateWireSelection = () => {
+      const selectedId = store.selection
+      if (wireObjects.members !== null) {
+        updateWireMemberSelection(wireObjects.members, selectedId)
+      }
+      // 板轮廓：重建（数量 = 板/墙块数，远小于构件数）。
+      const plateBatch = wireObjects.plates
+      if (plateBatch !== null) {
+        groups.plates.remove(plateBatch.object)
+        disposeObject(plateBatch.object)
+        const rebuilt = buildWirePlates(
+          plateBatch.descriptors,
+          { ...plateBatch.options, selectedId },
+          palette.wirePlate,
+        )
+        wireObjects.plates = rebuilt
+        if (rebuilt !== null) groups.plates.add(rebuilt.object)
+        pickables = wirePickableObjects()
+      }
+      // 选中构件的端点：更大更亮的点（几何只有 ≤2 个顶点）。
+      if (selectedId !== null) {
+        const nodes = selectedNodeDescriptors(selectedId)
+        if (nodes.length > 0) {
+          const batch = buildWireSelectionNodes(nodes, palette.wireNodeSelected)
+          if (batch !== null) groups.selection.add(batch)
+        }
+      }
+    }
+
     const updateSelection = () => {
       clearGroup(groups.selection)
+      if (store.displayMode === 'wire') {
+        updateWireSelection()
+        requestRender()
+        return
+      }
       const cloudActive = cloudValues !== null && store.resultView === 'stress'
       for (const mesh of pickables) {
         if (cloudActive) continue
@@ -1627,7 +1987,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       const mode = VIEW_LABEL[store.resultView] ?? store.resultView
       const caseName = store.caseName === null ? DASH : store.caseName
-      hud.append(document.createTextNode(`  ·  视图 ${mode}  ·  工况 ${caseName}`))
+      const display = DISPLAY_MODE_LABELS[store.displayMode] ?? '点线'
+      hud.append(document.createTextNode(`  ·  显示 ${display}  ·  视图 ${mode}  ·  工况 ${caseName}`))
 
       // 色标：云图有数据时才显示（HTML 图例允许，模型本身仍是三维）。
       if (store.resultView === 'stress' && cloudValues !== null) {
@@ -1671,12 +2032,93 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const pointer = new THREE.Vector2()
     const canvas = renderer.domElement
 
+    /**
+     * 线框模式拾取。
+     *
+     * 顺序是**结点 → 构件 → 板轮廓**：结点是 5px 的小点，点中它比点中一条
+     * 线更难，所以 `Points` 阈值（9px）比 `Line`（6px）大；点中结点时选
+     * **连在它上面的构件**（store 的选中量是构件 id，结点没有独立选中态）。
+     *
+     * 阈值必须按屏幕像素折算成世界单位：`Raycaster` 的 threshold 是常量
+     * 世界长度，不折算的话远处点不中、近处整片都能点中。
+     */
+    const pickWire = () => {
+      // 未激活构件（施工阶段幽灵）在实体模式不可拾取，线框模式也必须一致：
+      // 点到一根压暗的线不该选中它。
+      const inactive = new Set((store.inactiveMemberIds ?? []).map(Number))
+      const thresholds = wirePickThresholds({
+        distance: camera.position.distanceTo(controls.target),
+        fovDeg: camera.fov,
+        viewportHeightPixels: canvas.clientHeight,
+      })
+      raycaster.params.Line.threshold = thresholds.line
+      raycaster.params.Points.threshold = thresholds.node
+
+      if (wireObjects.nodes !== null) {
+        const hits = raycaster.intersectObject(wireObjects.nodes.object, false)
+        if (hits.length > 0) {
+          const memberId = memberAtNode(wireObjects.nodes.ids[hits[0].index], inactive)
+          if (memberId !== null) return memberId
+        }
+      }
+      if (wireObjects.members !== null) {
+        const hits = raycaster.intersectObject(wireObjects.members.object, false)
+        if (hits.length > 0) {
+          // 非索引 LineSegments：命中下标是顶点下标，第 i 段 = 顶点 2i、2i+1。
+          const id = wireObjects.members.ids[Math.floor(hits[0].index / 2)]
+          if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
+        }
+      }
+      if (wireObjects.plates !== null) {
+        const hits = raycaster.intersectObject(wireObjects.plates.object, false)
+        if (hits.length > 0) {
+          // 索引几何：命中下标是索引数组位置，每段 2 个索引。
+          const id = wireObjects.plates.segmentIds[Math.floor(hits[0].index / 2)]
+          if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
+        }
+      }
+      return null
+    }
+
+    /**
+     * 结点 → 连在它上面的构件。
+     *
+     * 一个结点连多根构件时选**射线离它最近**的那根：用户点的是结点，
+     * 想要的是鼠标下方、从结点伸出去的那根，而不是碰巧穿过结点的别的线。
+     */
+    const memberAtNode = (nodeId, inactive) => {
+      if (!Number.isFinite(nodeId) || nodeId <= 0) return null
+      const incident = (store.geometry?.members ?? []).filter(
+        (member) =>
+          member !== null &&
+          typeof member === 'object' &&
+          !isPlateMember(member) &&
+          !inactive.has(member.id) &&
+          Array.isArray(member.nodeIds) &&
+          member.nodeIds.includes(nodeId),
+      )
+      if (incident.length === 0) return null
+      if (incident.length === 1) return incident[0].id
+      let best = null
+      let bestDistance = Infinity
+      for (const member of incident) {
+        if (!Array.isArray(member.from) || !Array.isArray(member.to)) continue
+        const distanceSq = raycaster.ray.distanceSqToSegment(vec3(member.from), vec3(member.to))
+        if (distanceSq < bestDistance) {
+          bestDistance = distanceSq
+          best = member.id
+        }
+      }
+      return best
+    }
+
     const pickAt = (event) => {
       const rect = canvas.getBoundingClientRect()
       if (rect.width <= 0 || rect.height <= 0) return null
       pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
       raycaster.setFromCamera(pointer, camera)
+      if (store.displayMode === 'wire') return pickWire()
       const visiblePickables = pickables.filter(
         (mesh) => mesh.visible && (mesh.parent === null || mesh.parent.visible),
       )
@@ -1818,6 +2260,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const onWindowPointerDownHide = (event) => {
       if (!menu.contains(event.target)) hideMenu()
+      // 「视图 ▾」同样点外面收起；但点按钮本身要交给它自己的 click 处理
+      // （pointerdown 先于 click，这里不能把按钮的 click 吃掉）。
+      if (!viewMenu.contains(event.target) && event.target !== viewButton) hideViewMenu()
     }
 
     // ── 交互：键盘 ─────────────────────────────────────────
@@ -1826,6 +2271,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     // 无冲突的加速器 `W`（Workplane）循环，与工具条 tooltip 一致。
     const onKeyDown = (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return
+      // M：点线 ⇄ 实体。放在 W/F/1/2/3 之前，且不占用它们的键位。
+      if (event.key === 'm' || event.key === 'M') {
+        event.preventDefault()
+        store.toggleDisplayMode()
+        return
+      }
       if (event.key === 'w' || event.key === 'W') {
         event.preventDefault()
         cycleWorkplane()
@@ -1843,6 +2294,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       if (event.key === 'Escape') {
         hideMenu()
+        hideViewMenu()
         store.select(null)
       }
     }
@@ -1936,6 +2388,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const loadsToggle = store.showLoads !== last.showLoads
       const gravityToggle = store.showGravity !== last.showGravity
       const ghostToggle = store.showUndeformed !== last.showUndeformed
+      const modeChanged = store.displayMode !== last.displayMode
+      const labelsToggle = store.showLabels !== last.showLabels
+      const supportsToggle = store.showSupports !== last.showSupports
+      const gridToggle = store.showGrid !== last.showGrid
       const cloudChanged = cloud !== last.cloud
 
       last = {
@@ -1948,6 +2404,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showUndeformed: store.showUndeformed,
         showLoads: store.showLoads,
         showGravity: store.showGravity,
+        displayMode: store.displayMode,
+        showLabels: store.showLabels,
+        showSupports: store.showSupports,
+        showGrid: store.showGrid,
         resultView: store.resultView,
         inactive: inactiveKey,
         cloud,
@@ -1969,7 +2429,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           workspaceChanged ||
           inactiveChanged ||
           cloudChanged ||
-          needsCloudRepaint
+          needsCloudRepaint ||
+          modeChanged
         ) {
           // 文档与几何是**两条异步到达的数据**（`/api/state` 先到、求解后的
           // `/api/struct/state` 后到）。文档晚到时必须重建 docMembers，否则
@@ -1988,7 +2449,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           updateSelection()
         } else {
           if (solutionChanged || caseChanged || scaleChanged || viewChanged) rebuildResults()
-          if (solutionChanged || caseChanged || loadsToggle || gravityToggle) rebuildLoads()
+          if (solutionChanged || caseChanged || loadsToggle || gravityToggle || labelsToggle)
+            rebuildLoads()
+          // 支座/网格不重建模型：勾一下开关不该重算 10 万构件的线框几何。
+          if (supportsToggle) rebuildRestraints()
+          if (gridToggle) rebuildGrid()
           if (selectionChanged) updateSelection()
           if (ghostToggle) updateVisibility()
         }
@@ -1997,6 +2462,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         notes.results.push(`视口重建失败：${message}（其余面板不受影响，数据变化时会重试）`)
         warnOnce(`视口重建异常：${message}`)
       }
+      syncViewMenu()
       renderLegend()
       renderNotes()
       requestRender()

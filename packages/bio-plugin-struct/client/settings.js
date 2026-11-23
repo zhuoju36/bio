@@ -65,6 +65,7 @@ export const displaySettings = {
       modeSelect.append(option)
     }
     modeSelect.value = store.displayMode
+    modeSelect.title = 'M 切换显示模式。切到实体不改变荷载/标签/支座开关。'
     modeSelect.addEventListener('change', () => store.setDisplayMode(modeSelect.value))
     const mode = field('显示模式（快捷键 M）', modeSelect)
 

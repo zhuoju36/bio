@@ -21,6 +21,17 @@ import {
   normalize,
   plateSolid,
 } from './geometry.js'
+import {
+  WIRE_NODE_PIXELS,
+  WIRE_NODE_SELECTED_PIXELS,
+  curveSegments,
+  polylineSegments,
+  wireMemberGeometry,
+  wireNodeGeometry,
+  wirePlateOutlineGeometry,
+  wireSupportGeometry,
+  writeWireMemberColors,
+} from './wire.js'
 
 /** 统一材质。`shared` 标记让 `disposeObject` 在清空组时跳过它们。 */
 export function createPalette() {
@@ -102,6 +113,39 @@ export function createPalette() {
     ),
     flagCurve: make(new THREE.LineBasicMaterial({ color: 0xcfe9ff, transparent: true, opacity: 0.9 })),
     cloud: make(new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.7 })),
+    // ── 点线（wire）模式 ──────────────────────────────────
+    // 顶点色写在线框几何里，材质只要一份；整批构件 / 板 / 支座各一次 draw call。
+    wireMember: make(new THREE.LineBasicMaterial({ vertexColors: true })),
+    wirePlate: make(new THREE.LineBasicMaterial({ vertexColors: true })),
+    wireSupport: make(new THREE.LineBasicMaterial({ vertexColors: true })),
+    // 结点半径恒定（`sizeAttenuation: false`）：缩放相机时点不会忽大忽小。
+    wireNode: make(
+      new THREE.PointsMaterial({
+        size: WIRE_NODE_PIXELS,
+        sizeAttenuation: false,
+        vertexColors: true,
+      }),
+    ),
+    // 选中结点单独一批：同一个材质的 size 是全局的，想"更大"只能换对象。
+    wireNodeSelected: make(
+      new THREE.PointsMaterial({
+        size: WIRE_NODE_SELECTED_PIXELS,
+        sizeAttenuation: false,
+        vertexColors: true,
+      }),
+    ),
+    // 结果叠加：变形线（橙）与内力曲线（浅蓝）在线框模式下各合成一个批次。
+    wireDeformed: make(
+      new THREE.LineBasicMaterial({
+        color: 0xffb454,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+      }),
+    ),
+    wireCurve: make(
+      new THREE.LineBasicMaterial({ color: 0xcfe9ff, transparent: true, opacity: 0.9 }),
+    ),
     // 单位箭头：所有箭头共用两件几何，靠 mesh.scale 变粗细长短。
     unitShaft: make(new THREE.CylinderGeometry(1, 1, 1, 10)),
     unitHead: make(new THREE.ConeGeometry(1, 1, 14)),
@@ -597,6 +641,188 @@ export function planeQuaternion(plane) {
     new THREE.Vector3(plane.normal[0], plane.normal[1], plane.normal[2]),
   )
   return new THREE.Quaternion().setFromRotationMatrix(basis)
+}
+
+/**
+ * 线框构件批次：**一个 `LineSegments`** 装下全部构件（每根 2 个顶点）。
+ *
+ * 10 万构件 = 20 万顶点、一份 `Float32Array`、一次 draw call——这是"点线
+ * 模式能打开大模型"的全部秘密。绝不在这里按构件建 `BoxGeometry`。
+ *
+ * @param {readonly object[]} members `wire.js` 的构件描述符（端点 + 柱/梁类型）
+ * @param {{selectedId?:number|null, inactiveIds?:Iterable<number>, kindOf?:Function,
+ *          cloud?:object|null}} options
+ * @param {THREE.Material} material 共享的顶点色线材质（palette.wireMember）
+ * @returns {{
+ *   object: THREE.LineSegments, ids: Float64Array,
+ *   descriptors: readonly object[], options: object, count: number, skipped: number
+ * }|null} 没有可画构件时返回 `null`（不建空几何）
+ */
+export function buildWireMembers(members, options, material) {
+  const built = wireMemberGeometry(members, options)
+  if (!(built.count > 0)) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(built.positions, 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(built.colors, 3))
+  geometry.computeBoundingBox()
+  geometry.computeBoundingSphere()
+  const object = new THREE.LineSegments(geometry, material)
+  object.userData.wire = 'members'
+  // 拾取时命中的是顶点下标，`ids[floor(index/2)]` 才是构件 id。
+  return {
+    object,
+    ids: built.ids,
+    descriptors: members,
+    options: options ?? {},
+    count: built.count,
+    skipped: built.skipped,
+  }
+}
+
+/**
+ * 就地改写构件批次里被选中构件的顶点色（**不重建几何**）。
+ *
+ * 选中变化只改颜色数组并置 `needsUpdate`：10 万构件也不会重新分配 GPU 缓冲。
+ *
+ * @param {ReturnType<typeof buildWireMembers>} batch
+ * @param {number|null} selectedId
+ * @returns {boolean} 是否真的改了颜色
+ */
+export function updateWireMemberSelection(batch, selectedId) {
+  if (batch === null || batch === undefined) return false
+  const attribute = batch.object?.geometry?.getAttribute?.('color')
+  if (attribute === undefined || attribute === null) return false
+  const written = writeWireMemberColors(attribute.array, batch.descriptors, {
+    ...batch.options,
+    selectedId,
+  })
+  if (written > 0) attribute.needsUpdate = true
+  return written > 0
+}
+
+/**
+ * 结点批次：**一个 `Points`**，每个结点一个顶点。
+ *
+ * @param {readonly {id:number, coords:number[]}[]} nodes
+ * @param {{selectedIds?:Iterable<number>}} options
+ * @param {THREE.Material} material 恒定像素尺寸的点材质（palette.wireNode）
+ * @returns {{object: THREE.Points, ids: Float64Array, count: number}|null}
+ */
+export function buildWireNodes(nodes, options, material) {
+  const built = wireNodeGeometry(nodes, options)
+  if (!(built.count > 0)) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(built.positions, 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(built.colors, 3))
+  geometry.computeBoundingBox()
+  geometry.computeBoundingSphere()
+  const object = new THREE.Points(geometry, material)
+  object.userData.wire = 'nodes'
+  return { object, ids: built.ids, count: built.count }
+}
+
+/**
+ * 板/墙外轮廓批次：**一个带索引的 `LineSegments`**，每块板 4 个顶点、闭合靠索引。
+ *
+ * @param {readonly {id?:number, corners:number[][], inactive?:boolean}[]} plates
+ * @param {{selectedId?:number|null, inactiveIds?:Iterable<number>}} options
+ * @param {THREE.Material} material
+ * @returns {{
+ *   object: THREE.LineSegments, segmentIds: Float64Array,
+ *   count: number, descriptors: readonly object[], options: object
+ * }|null}
+ */
+export function buildWirePlates(plates, options, material) {
+  const built = wirePlateOutlineGeometry(plates, options)
+  if (!(built.plateCount > 0)) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(built.positions, 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(built.colors, 3))
+  geometry.setIndex(new THREE.BufferAttribute(built.indices, 1))
+  geometry.computeBoundingBox()
+  geometry.computeBoundingSphere()
+  const object = new THREE.LineSegments(geometry, material)
+  object.userData.wire = 'plates'
+  return {
+    object,
+    segmentIds: built.segmentIds,
+    count: built.plateCount,
+    descriptors: plates,
+    options: options ?? {},
+  }
+}
+
+/**
+ * 支座极简线标记：一个 `LineSegments` 装下所有支座的小方块 + 斜腿。
+ *
+ * @param {readonly {node:number}[]} restraints
+ * @param {Map<number, number[]>} coordsByNodeId
+ * @param {number} unit 符号尺度（米）
+ * @param {THREE.Material} material
+ * @returns {THREE.LineSegments|null}
+ */
+export function buildWireSupports(restraints, coordsByNodeId, unit, material) {
+  const built = wireSupportGeometry(restraints, coordsByNodeId, unit)
+  if (!(built.count > 0)) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(built.positions, 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(built.colors, 3))
+  geometry.computeBoundingBox()
+  geometry.computeBoundingSphere()
+  const object = new THREE.LineSegments(geometry, material)
+  object.userData.wire = 'supports'
+  return object
+}
+
+/** 选中构件的端结点（更亮更大的小 `Points`；几何只有几个顶点）。 */
+export function buildWireSelectionNodes(nodes, material) {
+  const selectedIds = nodes.map((node) => node.id)
+  const built = wireNodeGeometry(nodes, { selectedIds })
+  if (!(built.count > 0)) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(built.positions, 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(built.colors, 3))
+  const object = new THREE.Points(geometry, material)
+  object.userData.wire = 'selection-nodes'
+  return object
+}
+
+/**
+ * 内力曲线批次：把每根构件的采样曲线压进一个 `LineSegments`。
+ *
+ * 线框模式只画曲线、不画三角带填充——旗帜是"面"，点线视图里会盖住线框。
+ *
+ * @param {readonly (Float32Array|number[])[]} curves `internalForceFlag().curve`
+ * @param {THREE.Material} material
+ * @returns {THREE.LineSegments|null}
+ */
+export function buildWireCurves(curves, material) {
+  const positions = curveSegments(curves)
+  if (positions.length === 0) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  const object = new THREE.LineSegments(geometry, material)
+  object.renderOrder = 6
+  object.userData.wire = 'force-curves'
+  return object
+}
+
+/**
+ * 变形线批次（线框模式）：把每根构件的 Hermite 曲线压进一个 `LineSegments`。
+ *
+ * @param {readonly (readonly number[])[][]} polylines
+ * @param {THREE.Material} material
+ * @returns {THREE.LineSegments|null}
+ */
+export function buildWireDeformed(polylines, material) {
+  const positions = polylineSegments(polylines)
+  if (positions.length === 0) return null
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  const object = new THREE.LineSegments(geometry, material)
+  object.renderOrder = 999
+  object.userData.wire = 'deformed'
+  return object
 }
 
 /**

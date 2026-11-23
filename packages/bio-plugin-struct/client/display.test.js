@@ -143,6 +143,25 @@ test('buildModelDisplay(wire)：只调线框 builder，实体 builder 调用次�
   assert.deepEqual(harness.received.wirePlates.plates[0].corners, PLATE.corners)
 })
 
+test('buildModelDisplay(wire)：1 万构件仍只产生 3 个批次对象（draw call 与构件数无关）', () => {
+  const visuals = Array.from({ length: 10000 }, (_, index) => ({
+    kind: 'member',
+    member: { id: index + 1, from: [index, 0, 0], to: [index, 0, 3] },
+    kindName: 'beam',
+  }))
+  const harness = createCountingBuilders()
+  const result = buildModelDisplay({ mode: 'wire', visuals, nodes: NODES }, harness.builders)
+  assert.equal(harness.calls.solidMember, 0, '1 万构件时也绝不能建实体')
+  assert.equal(harness.calls.wireMembers, 1, '1 万构件只允许一个构件批次')
+  assert.equal(harness.calls.wireNodes, 1)
+  assert.equal(harness.received.wireMembers.members.length, 10000)
+  assert.equal(result.wire.members.count, 10000)
+  const batches = [result.wire.members, result.wire.nodes, result.wire.plates].filter(
+    (batch) => batch !== null,
+  )
+  assert.equal(batches.length, 2, '构件 1 批 + 结点 1 批（没有板）')
+})
+
 test('buildModelDisplay(solid)：逐构件建实体，线框 builder 一次也不调', () => {
   const harness = createCountingBuilders()
   const result = buildModelDisplay(
