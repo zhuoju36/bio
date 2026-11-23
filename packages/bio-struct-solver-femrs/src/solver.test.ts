@@ -3182,7 +3182,7 @@ function plateDocumentWithSurfaceLoad(direction: 'global-X' | 'local-x', q: numb
         loads: [{ kind: 'surface', member: 1, direction, q } satisfies SurfaceLoad],
       },
     ],
-    loadCases: [{ name: '面内', type: 'linear-static', loads: [{ pattern: '均布压力' }], spec: { type: 'linear-static' } }],
+    loadCases: [{ name: '面内', type: 'linear-static', loads: [{ pattern: '面内' }], spec: { type: 'linear-static' } }],
   }
 }
 
@@ -3343,7 +3343,7 @@ function wallDocumentWithSurfaceLoad(
         loads: [{ kind: 'surface', member: 1, direction, q } satisfies SurfaceLoad],
       },
     ],
-    loadCases: [{ name: '风压', type: 'linear-static', loads: [{ pattern: '均布压力' }], spec: { type: 'linear-static' } }],
+    loadCases: [{ name: '风压', type: 'linear-static', loads: [{ pattern: '风压' }], spec: { type: 'linear-static' } }],
   }
 }
 

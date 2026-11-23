@@ -139,7 +139,7 @@ function columnDocument(
 /** 静力文档：恒载样式里一个柱顶结点力（沿全局 −X）。 */
 function staticDocument(): StructModel {
   return columnDocument(
-    { type: 'linear', discretization: { segmentsPerMember: 1 }, assumptions: ASSUMPTIONS },
+    { discretization: { segmentsPerMember: 1 }, assumptions: ASSUMPTIONS },
     {
       patterns: [
         {
@@ -161,48 +161,44 @@ function staticDocument(): StructModel {
   )
 }
 
-/** 时程文档：`timeHistory` 积分参数 + 一条带 `timeSeries` 的工况（文档层契约）。 */
+/** 时程文档：v4 的时程**工况**（积分参数 + 时间序列荷载都在 `spec` 里）。 */
 function timeHistoryDocument(options: {
   readonly dt: number
   readonly steps: number
   readonly rayleighMass?: number
 }): StructModel {
-  return columnDocument(
-    {
+  const loadCase: DocumentLoadCase = {
+    name: '时程',
+    type: 'time-history',
+    spec: {
       type: 'time-history',
-      discretization: { segmentsPerMember: 1 },
-      assumptions: ASSUMPTIONS,
-      timeHistory: {
-        dt: options.dt,
-        steps: options.steps,
-        ...(options.rayleighMass === undefined
-          ? {}
-          : { rayleighMass: options.rayleighMass, rayleighStiffness: 0 }),
-      },
+      linearity: 'linear',
+      method: 'direct',
+      dt: options.dt,
+      steps: options.steps,
+      ...(options.rayleighMass === undefined
+        ? {}
+        : { rayleigh: [options.rayleighMass, 0] as const }),
+      loads: [{ node: COLUMN.segments + 1, dof: 0, kind: 'const', a: -COLUMN.load }],
     },
-    {
-      loadCases: [
-        {
-          id: 1,
-          name: '时程',
-          // 时程分析只按 timeSeries 施加外载，patterns 允许为空。
-          patterns: [],
-          timeSeries: [
-            { node: COLUMN.segments + 1, dof: 0, kind: 'const', a: -COLUMN.load },
-          ],
-        },
-      ],
-    },
+  }
+  return columnDocument(
+    { discretization: { segmentsPerMember: 1 }, assumptions: ASSUMPTIONS },
+    { loadCases: [loadCase] },
   )
 }
 
-/** 模态文档：同一几何，只改分析类型（warnings 不涉及）。 */
+/** 模态文档：同一几何 + 一条模态工况（v4 的分析类型按工况声明）。 */
 function modalDocument(): StructModel {
-  return columnDocument({
+  const modalCase: DocumentLoadCase = {
+    name: '模态',
     type: 'modal',
-    discretization: { segmentsPerMember: 1 },
-    assumptions: ASSUMPTIONS,
-  })
+    spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
+  }
+  return columnDocument(
+    { discretization: { segmentsPerMember: 1 }, assumptions: ASSUMPTIONS },
+    { loadCases: [modalCase] },
+  )
 }
 
 /** Timoshenko 悬臂柱在柱顶横向力 P 下的柱顶挠度（含剪切项）。 */

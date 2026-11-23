@@ -237,7 +237,7 @@ function constantSectionCantilever(): StructModel {
         loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -20_000 } }],
       },
     ],
-    loadCases: [{ name: '端部荷载', type: 'linear-static', loads: [{ pattern: '荷载', factor: 1  }], spec: { type: 'linear-static' } }],
+    loadCases: [{ name: '端部荷载', type: 'linear-static', loads: [{ pattern: '端部荷载', factor: 1 }], spec: { type: 'linear-static' } }],
   }
 }
 
