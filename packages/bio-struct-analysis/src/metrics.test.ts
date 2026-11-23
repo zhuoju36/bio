@@ -8,6 +8,7 @@ import type { ProjectDocument } from './document.ts'
 import { MetricRegistry, checkMetricAvailability } from './metrics.ts'
 import type { MetricSpec } from './metrics.ts'
 import type { AnalysisModel } from './model.ts'
+import { caseResultOf } from './solver.ts'
 import type { SolveResult } from './solver.ts'
 
 /** 只用于验证签名的最简文档；指标测试不依赖具体模型内容。 */
@@ -40,6 +41,9 @@ function blankDocument(): ProjectDocument {
 function solveResult(): SolveResult {
   return {
     cases: {},
+    combinations: {},
+    statuses: {},
+    problems: {},
     provenance: {
       solverId: 'test-solver',
       solverVersion: '0.0.0',
@@ -128,7 +132,7 @@ test('IR 是必需的：用 model.nodes 与 dofs 才能把扁平位移下标映�
     compute(_doc, model, result) {
       // 位移按 [结点0 的 dofs 个分量, 结点1 的 dofs 个分量, …] 排；
       // 没有 IR 就不知道每个结点几个分量、也不知道哪个下标对应哪个结点。
-      const displacements = result.cases['恒载']?.displacements
+      const displacements = caseResultOf(result, '恒载')?.displacements
       if (displacements === undefined) return []
       const top = model.nodes.at(-1)
       if (top === undefined) return []
@@ -153,7 +157,15 @@ test('IR 是必需的：用 model.nodes 与 dofs 才能把扁平位移下标映�
     elements: [],
   }
   const result: SolveResult = {
-    cases: { 恒载: { displacements: new Float64Array([0, 0, 0, 0.012, 0, -0.002]) } },
+    cases: {
+      恒载: {
+        kind: 'static',
+        result: { displacements: new Float64Array([0, 0, 0, 0.012, 0, -0.002]) },
+      },
+    },
+    combinations: {},
+    statuses: {},
+    problems: {},
     provenance: solveResult().provenance,
   }
 
@@ -169,7 +181,7 @@ test('算不出来的指标用 skipped 显式标注，而不是从结果里省�
     compute(_doc, _model, result) {
       // 该工况没有位移结果：有值的那种返回不了，但**必须**有一条 skipped——
       // 少一条和"该层不存在"在数据上无法区分。
-      if (result.cases['风载']?.displacements === undefined) {
+      if (caseResultOf(result, '风载')?.displacements === undefined) {
         return [
           {
             kind: 'skipped',

@@ -1279,17 +1279,11 @@ function checkResponseSpectrumOptions(
           'NaN / Infinity 会让相关系数失效。',
         'analysisOptions',
       )
-    } else if (method !== 'CQC') {
-      // 阻尼比只进 CQC；SRSS / ABS 下它不改变结果，但用户可能以为自己设置了阻尼。
-      add(
-        'analysis-options-response-spectrum-damping-unused',
-        `组合方法是 ${typeof method === 'string' ? method : '（未给）'}，但给了 dampingRatio=${String(dampingRatio)}：` +
-          '模态阻尼比只参与 CQC 的相关系数计算，SRSS / ABS 不使用它，本次结果不会受它影响。' +
-          '若要考虑模态相关性，请把 method 改成 CQC。',
-        'analysisOptions',
-        'warning',
-      )
     }
+    // v4 起 `damping` 是 ResponseSpectrumCaseSpec 的**必填**字段（谱的阻尼是输入的
+    // 一部分，进 IR / 哈希）。因此 SRSS / ABS 下不再报“dampingRatio 无作用”的
+    // warning：那会把一条合规文档每条都标黄。CQC 之外的组合确实不用它算相关系数，
+    // 但它仍是"这条谱在什么阻尼下给出"的声明，保留即可。
   }
 
   const targetMassRatio = record['targetMassRatio']

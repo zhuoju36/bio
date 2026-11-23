@@ -12,16 +12,14 @@ import {
 import type { ElementTypeSpec } from './element-types.ts'
 import { validateAnalysisModel } from './validate.ts'
 import type {
+  AnalysisCase,
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
-  AnalysisOptions,
   ElementReleases,
   LoadCase,
-  LoadCombination,
   Restraint,
 } from './model.ts'
-import type { AnalysisType } from './document.ts'
 
 /**
  * 测试专用的**可变**分析模型视图。
@@ -35,6 +33,16 @@ type MutableAnalysisModel = {
   -readonly [K in keyof AnalysisModel]: AnalysisModel[K] extends readonly (infer U)[]
     ? U[]
     : AnalysisModel[K]
+}
+
+/**
+ * 一条**线性静力** IR 工况。
+ *
+ * v4（ADR-0024 §1）里分析类型是**每条工况**的属性，荷载仍挂在同一条工况上；
+ * 这套夹具让"只关心荷载"的用例不必重复写 type/spec。
+ */
+function linearCase(name: string, load: Omit<LoadCase, 'name'> = {}): AnalysisCase {
+  return { name, type: 'linear-static', spec: { type: 'linear-static' }, ...load }
 }
 
 /** 一个两结点单单元的有效模型（门式刚架的最小形态）。 */
@@ -57,15 +65,13 @@ function validModel(): AnalysisModel {
       { node: 1, fixed: 0b111 },
       { node: 2, fixed: 0b111 },
     ],
-    loadCases: [
-      {
-        name: '恒载',
-        forces: [{ node: 3, dof: 1, value: -1000 }],
-        gravity: 1,
-      },
-      { name: '活载', forces: [{ node: 4, dof: 1, value: -500 }] },
+    cases: [
+      linearCase('恒载', { forces: [{ node: 3, dof: 1, value: -1000 }], gravity: 1 }),
+      linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
     ],
-    combinations: [{ name: '基本组合', factors: { 恒载: 1.2, 活载: 1.4 } }],
+    combinations: [
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
+    ],
   }
 }
 
@@ -110,9 +116,9 @@ function withElementLoad(components: readonly number[]): AnalysisModel {
   const base = validModel()
   return {
     ...base,
-    loadCases: [
-      { name: '恒载', elementLoads: [{ element: 1, components }] },
-      base.loadCases![1]!,
+    cases: [
+      linearCase('恒载', { elementLoads: [{ element: 1, components }] }),
+      base.cases![1]!,
     ],
   }
 }
@@ -124,6 +130,59 @@ function withElementLoad(components: readonly number[]): AnalysisModel {
  */
 function foreign<T>(value: unknown): T {
   return value as T
+}
+
+/**
+ * 测试夹具：v3 的 `analysisOptions` / `loadCases` → v4 的**逐工况 spec + cases**。
+ *
+ * 这些用例测的是**结构判定**（报哪个错误码、severity 是什么），不是数值；
+ * 用一层显式适配把旧写法集中映射一次，比在每个用例里重复写 spec 更不容易漂移。
+ * ⚠️ 只在这个文件里用：生产 IR 与派生都不读这些旧字段。
+ */
+type AnalysisOverrides = Partial<AnalysisModel> & {
+  readonly analysisOptions?: Readonly<Record<string, unknown>>
+  readonly loadCases?: readonly LoadCase[]
+}
+
+function withLegacyOverrides(base: AnalysisModel, overrides: AnalysisOverrides): AnalysisModel {
+  const { analysisOptions, loadCases, ...rest } = overrides
+  const first = base.cases![0]!
+  const spec: Record<string, unknown> = { ...first.spec }
+  if (analysisOptions !== undefined && analysisOptions !== null && typeof analysisOptions === 'object') {
+    const nonlinear = analysisOptions['nonlinear']
+    if (nonlinear !== undefined && nonlinear !== null && typeof nonlinear === 'object') {
+      const record = nonlinear as Readonly<Record<string, unknown>>
+      spec['numSteps'] = record['loadSteps'] ?? spec['numSteps']
+      spec['maxIterations'] = record['maxIter'] ?? spec['maxIterations']
+      spec['tolerance'] = record['tolerance'] ?? spec['tolerance']
+    }
+    const pDelta = analysisOptions['pDelta']
+    if (pDelta !== undefined && pDelta !== null && typeof pDelta === 'object') {
+      const record = pDelta as Readonly<Record<string, unknown>>
+      spec['solution'] = 'p-delta'
+      spec['pDelta'] = {
+        maxIterations: record['maxIter'] ?? 20,
+        tolerance: record['tolerance'] ?? 1e-6,
+      }
+    }
+    const arcLength = analysisOptions['arcLength']
+    if (arcLength !== undefined && arcLength !== null && typeof arcLength === 'object') {
+      const record = arcLength as Readonly<Record<string, unknown>>
+      spec['solution'] = 'arc-length'
+      spec['arcLength'] = {
+        steps: record['maxSteps'] ?? 100,
+        maxIterations: record['maxIter'] ?? 50,
+        tolerance: record['tolerance'] ?? 1e-8,
+        firstLambda: record['psi'] ?? 0.1,
+      }
+    }
+  }
+  const cases = (loadCases ?? [first]).map((loadCase) => ({
+    ...loadCase,
+    type: first.type,
+    spec: spec as never,
+  }))
+  return { ...base, ...rest, cases }
 }
 
 test('有效的模型通过校验', () => {
@@ -286,38 +345,35 @@ test('约束落在固定自由度、弹簧落在其它自由度是允许的（�
 
 test('荷载自由度越界被检出', () => {
   const model = mutable(validModel())
-  model.loadCases = [{ name: '恒载', forces: [{ node: 3, dof: 5, value: -1 }] }]
+  model.cases = [linearCase('恒载', { forces: [{ node: 3, dof: 5, value: -1 }] })]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('load-dof-out-of-range'))
 })
 
 test('单元荷载引用不存在的单元被检出', () => {
   const model = mutable(validModel())
-  model.loadCases = [{ name: '恒载', elementLoads: [{ element: 99, components: [0, 0, 0, 0, 0, 0] }] }]
+  model.cases = [linearCase('恒载', { elementLoads: [{ element: 99, components: [0, 0, 0, 0, 0, 0] }] })]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('element-missing'))
 })
 
 test('单元荷载分量个数与类型定义不符被检出', () => {
   const model = mutable(validModel())
-  model.loadCases = [{ name: '恒载', elementLoads: [{ element: 1, components: [0, 0] }] }]
+  model.cases = [linearCase('恒载', { elementLoads: [{ element: 1, components: [0, 0] }] })]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('element-load-components'))
 })
 
 test('荷载工况重名被检出', () => {
   const model = mutable(validModel())
-  model.loadCases = [
-    { name: '恒载', forces: [] },
-    { name: '恒载', forces: [] },
-  ]
+  model.cases = [linearCase('恒载'), linearCase('恒载')]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('loadcase-duplicate'))
 })
 
 test('荷载组合引用不存在的工况被检出', () => {
   const model = mutable(validModel())
-  model.combinations = [{ name: '基本组合', factors: { 恒载: 1.2, 幽灵工况: 1.4 } }]
+  model.combinations = [{ name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 幽灵工况: 1.4 } }]
   const report = validateAnalysisModel(model, types())
   assert.ok(codes(report.issues).includes('loadcase-missing'))
 })
@@ -327,7 +383,7 @@ test('荷载组合引用不存在的工况被检出', () => {
 test('组合系数为 NaN / ±Infinity 报 combination-factor-invalid', () => {
   for (const factor of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     const model = mutable(validModel())
-    model.combinations = [{ name: '基本组合', factors: { 恒载: factor, 活载: 1.4 } }]
+    model.combinations = [{ name: '基本组合', kind: 'linear-add', factors: { 恒载: factor, 活载: 1.4 } }]
     const report = validateAnalysisModel(model, types())
     assert.equal(report.ok, false, `factor=${String(factor)} 不应通过`)
     const issue = report.issues.find((item) => item.code === 'combination-factor-invalid')
@@ -338,7 +394,7 @@ test('组合系数为 NaN / ±Infinity 报 combination-factor-invalid', () => {
 
 test('组合系数为 0 报 combination-factor-invalid（等于静默少算一项）', () => {
   const model = mutable(validModel())
-  model.combinations = [{ name: '基本组合', factors: { 恒载: 1.2, 活载: 0 } }]
+  model.combinations = [{ name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 0 } }]
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
   const issue = report.issues.find((item) => item.code === 'combination-factor-invalid')
@@ -350,8 +406,8 @@ test('组合系数为 0 报 combination-factor-invalid（等于静默少算一�
 test('组合名重复报 combination-duplicate（结果键会静默覆盖）', () => {
   const model = mutable(validModel())
   model.combinations = [
-    { name: '基本组合', factors: { 恒载: 1.2, 活载: 1.4 } },
-    { name: '基本组合', factors: { 恒载: 1.0, 活载: 0.7 } },
+    { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
+    { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.0, 活载: 0.7 } },
   ]
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
@@ -362,7 +418,7 @@ test('组合名重复报 combination-duplicate（结果键会静默覆盖）', (
 
 test('空组合（factors 为空对象）报 combination-factor-empty', () => {
   const model = mutable(validModel())
-  model.combinations = [{ name: '空组合', factors: {} }]
+  model.combinations = [{ name: '空组合', kind: 'linear-add', factors: {} }]
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
   const issue = report.issues.find((item) => item.code === 'combination-factor-empty')
@@ -373,7 +429,7 @@ test('空组合（factors 为空对象）报 combination-factor-empty', () => {
 test('组合的 factors 不是对象时报问题而不是抛 TypeError', () => {
   const model = foreign<AnalysisModel>({
     ...validModel(),
-    combinations: [{ name: '坏组合', factors: null }],
+    combinations: [{ name: '坏组合', kind: 'linear-add', factors: null }],
   })
   assert.doesNotThrow(() => validateAnalysisModel(model, types()))
   const report = validateAnalysisModel(model, types())
@@ -558,13 +614,13 @@ function withRampLoad(components: readonly number[], ramp: unknown): AnalysisMod
   const base = validModel()
   return {
     ...base,
-    loadCases: [
+    cases: [
       {
-        name: '恒载',
+        ...linearCase('恒载'),
         // 断言在这里是安全的：本文件测的就是运行时坏数据，`ramp` 可能不是数组。
         elementLoads: [{ element: 1, components, ramp: ramp as readonly number[] }],
       },
-      base.loadCases![1]!,
+      base.cases![1]!,
     ],
   }
 }
@@ -697,49 +753,99 @@ test('端部释放：模型没有转动自由度时被拒绝', () => {
   assert.match(issue.message, /dofs/)
 })
 
-// ── 分析类型（IR 层） ──────────────────────────────────────────
+// ── 工况类型与参数（IR 层） ──────────────────────────────────
 
-test('分析类型：缺省（不写 analysisType）按线性静力，校验通过', () => {
-  const report = validateAnalysisModel(validModel(), types())
+test('工况类型：没有工况（cases 缺省）时校验通过——空分析没有可校验的类型', () => {
+  const report = validateAnalysisModel(
+    { ...validModel(), cases: [], combinations: [] },
+    types(),
+  )
   assert.equal(report.ok, true, JSON.stringify(report.issues))
 })
 
-test('分析类型：linear / modal / buckling 通过校验', () => {
-  for (const analysisType of ['linear', 'modal', 'buckling'] as const) {
-    const report = validateAnalysisModel({ ...validModel(), analysisType }, types())
-    assert.equal(report.ok, true, `${analysisType}: ${JSON.stringify(report.issues)}`)
-  }
+test('工况类型：linear-static / modal / buckling 的合法 spec 通过校验', () => {
+  const cases: readonly AnalysisCase[] = [
+    linearCase('恒载'),
+    {
+      name: '模态',
+      type: 'modal',
+      spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
+    },
+    {
+      name: '屈曲',
+      type: 'buckling',
+      spec: { type: 'buckling', numModes: 10, referenceCase: '恒载' },
+    },
+  ]
+  const report = validateAnalysisModel({ ...validModel(), cases, combinations: [] }, types())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
 })
 
-test('分析类型：未知类型报 error 并列出可用值', () => {
-  const model = foreign<AnalysisModel>({ ...validModel(), analysisType: 'eigen' })
+test('工况类型：未知类型报 error 并列出可用值（v4 类型在工况上）', () => {
+  const model = foreign<AnalysisModel>({
+    ...validModel(),
+    cases: [foreign({ name: '坏工况', type: 'eigen', spec: {} })],
+  })
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
-  const issue = report.issues.find((i) => i.code === 'analysis-type-unknown')
+  const issue = report.issues.find((i) => i.code === 'case-type-unknown')
   assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
-  assert.match(issue.message, /linear/)
+  assert.match(issue.message, /linear-static/)
   assert.match(issue.message, /modal/)
 })
 
-test('分析类型：尚未实现的类型报 error，不静默降级成静力', () => {
-  // pushover 在 ANALYSIS_TYPES 里，但内核与派生都没接；
-  // IR 校验必须明确拒绝，而不是按 linear 算出一个"看起来正常"的结果。
-  // （time-history / p-delta / response-spectrum 自本期接通，见下面的专项用例。）
-  const report = validateAnalysisModel({ ...validModel(), analysisType: 'pushover' }, types())
-  assert.equal(report.ok, false, 'pushover 不应通过')
-  const issue = report.issues.find((i) => i.code === 'analysis-type-unimplemented')
+test('工况类型：尚未实现的类型只报 warning，不阻断其余工况（ADR-0024 §2"失败不中断整批"）', () => {
+  // 移动荷载在 CASE_TYPES 里，但内核与派生都没接；IR 允许表达它，
+  // 执行时由编排层给 could-not-start + NOT_IMPLEMENTED。
+  const model = foreign<AnalysisModel>({
+    ...validModel(),
+    // 基准模型的组合引用「恒载 / 活载」；换成单工况后必须清掉，否则报的是
+    // 组合悬空（loadcase-missing），而不是"未实现类型只报 warning"。
+    combinations: [],
+    cases: [foreign({ name: '移动', type: 'moving-load', spec: { type: 'moving-load' } })],
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, true, 'warning 不应让 ok 变成 false')
+  const issue = report.issues.find((i) => i.code === 'case-type-unimplemented')
   assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
-  assert.match(issue.message, /未实现/)
-  assert.match(issue.message, /modal/)
+  assert.equal(issue.severity, 'warning')
+  assert.match(issue.message, /NOT_IMPLEMENTED/)
 })
 
-test('分析类型：response-spectrum 已实现，但缺频谱参数报 error', () => {
-  // 接通 ≠ 什么都能算：没有谱（用户/规范插件的数据）就没有可算的量。
-  // 不能按"SRSS + 缺省谱"编一条，也不能降级成 modal 结果。
-  const report = validateAnalysisModel(
-    { ...validModel(), analysisType: 'response-spectrum' },
-    types(),
+test('工况类型：spec.type 与 type 不一致报 error（判别联合会指错参数块）', () => {
+  const model = foreign<AnalysisModel>({
+    ...validModel(),
+    cases: [foreign({ name: '错配', type: 'modal', spec: { type: 'linear-static' } })],
+  })
+  const report = validateAnalysisModel(model, types())
+  assert.equal(report.ok, false)
+  assert.ok(
+    codes(report.issues).includes('case-spec-type-mismatch'),
+    JSON.stringify(codes(report.issues)),
   )
+})
+
+test('工况类型：response-spectrum 用未接通的具名谱 → 缺频谱参数报 error（不内置任何规范谱）', () => {
+  // 接通 ≠ 什么都能算：具名谱需要谱函数注册表（P2 未落地）。派生阶段会显式拒绝，
+  // IR 校验也必须报"缺谱数据"，而不能按 SRSS + 缺省谱编一条。
+  const model = foreign<AnalysisModel>({
+    ...validModel(),
+    cases: [
+      {
+        name: '反应谱',
+        type: 'response-spectrum',
+        spec: {
+          type: 'response-spectrum',
+          modalCase: '模态',
+          combination: 'srss',
+          damping: 0.05,
+          spectrum: { kind: 'reference', name: '未注册的谱' },
+        },
+      },
+    ],
+    combinations: [],
+  })
+  const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
   const issue = report.issues.find((i) => i.code === 'analysis-options-response-spectrum-missing')
   assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
@@ -747,17 +853,18 @@ test('分析类型：response-spectrum 已实现，但缺频谱参数报 error',
   assert.match(issue.message, /不内置任何规范谱/)
 })
 
-test('分析选项：非对象 / numModes 非正整数报 error', () => {
-  const badOptions = foreign<AnalysisModel>({ ...validModel(), analysisOptions: 'numModes=3' })
-  const badReport = validateAnalysisModel(badOptions, types())
-  assert.equal(badReport.ok, false)
-  assert.ok(codes(badReport.issues).includes('analysis-options-invalid'))
-
+test('分析选项：模态 / 屈曲的 numModes 非正整数报 error', () => {
   for (const numModes of [0, -2, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
     const model = foreign<AnalysisModel>({
       ...validModel(),
-      analysisType: 'modal',
-      analysisOptions: { numModes },
+      cases: [
+        foreign({
+          name: '模态',
+          type: 'modal',
+          spec: { type: 'modal', numModes, massSource: 'dead', method: 'eigen' },
+        }),
+      ],
+      combinations: [],
     })
     const report = validateAnalysisModel(model, types())
     assert.equal(report.ok, false, `numModes=${String(numModes)} 不应通过`)
@@ -769,33 +876,32 @@ test('分析选项：非对象 / numModes 非正整数报 error', () => {
 })
 
 test('分析选项：模态 / 屈曲的 numModes 合法时通过', () => {
-  for (const analysisType of ['modal', 'buckling'] as const) {
+  const modal: AnalysisCase = {
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+  }
+  const buckling: AnalysisCase = {
+    name: '屈曲',
+    type: 'buckling',
+    spec: { type: 'buckling', numModes: 3, referenceCase: '恒载' },
+  }
+  for (const [label, loadCase] of [
+    ['modal', modal],
+    ['buckling', buckling],
+  ] as const) {
     const report = validateAnalysisModel(
-      { ...validModel(), analysisType, analysisOptions: { numModes: 3 } },
+      { ...validModel(), cases: [linearCase('恒载'), loadCase], combinations: [] },
       types(),
     )
-    assert.equal(report.ok, true, `${analysisType}: ${JSON.stringify(report.issues)}`)
+    assert.equal(report.ok, true, `${label}: ${JSON.stringify(report.issues)}`)
   }
-})
-
-test('分析选项：linear 给了 numModes 只报 warning，不阻断', () => {
-  const report = validateAnalysisModel(
-    { ...validModel(), analysisType: 'linear', analysisOptions: { numModes: 3 } },
-    types(),
-  )
-  assert.equal(report.ok, true, 'warning 不应让 ok 变成 false')
-  const issue = report.issues.find((i) => i.code === 'analysis-options-num-modes-ignored')
-  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
-  assert.equal(issue.severity, 'warning')
-  assert.match(issue.message, /linear/)
-  assert.match(issue.message, /modal/)
 })
 
 test('分析选项：error 与 warning 并存时 ok 仍为 false（error 优先）', () => {
   const model = foreign<AnalysisModel>({
     ...validModel(),
-    analysisType: 'linear',
-    analysisOptions: { numModes: 3 },
+    cases: [foreign({ name: '移动', type: 'moving-load', spec: { type: 'moving-load' } })],
     dofs: 0,
   })
   const report = validateAnalysisModel(model, types())
@@ -818,21 +924,43 @@ function validSpectrum(): Record<string, unknown> {
   }
 }
 
-/** 一个合法的反应谱模型（X 向一条谱，SRSS）。 */
-function responseSpectrumModel(
-  overrides: Record<string, unknown> = {},
-): AnalysisModel {
+/**
+ * 一个合法的反应谱模型（X 向一条谱，SRSS）。
+ *
+ * v4 把谱数据与组合方式搬进**工况的 `spec`**（ADR-0024 §1）；`overrides` 故意
+ * 收 `unknown`，用来构造"外部 JSON / 手写 IR"那种类型检查覆盖不到的坏值。
+ */
+function responseSpectrumModel(overrides: {
+  readonly combination?: unknown
+  readonly damping?: unknown
+  readonly directions?: unknown
+  readonly spectrum?: unknown
+  readonly modalCase?: unknown
+} = {}): AnalysisModel {
   return {
     ...validModel(),
-    analysisType: 'response-spectrum',
-    analysisOptions: {
-      numModes: 6,
-      responseSpectrum: {
-        method: 'SRSS',
-        directions: [{ dir: 0, spectrum: validSpectrum() }],
-        ...overrides,
+    cases: [
+      {
+        name: '反应谱',
+        type: 'response-spectrum',
+        spec: {
+          type: 'response-spectrum',
+          modalCase: overrides.modalCase ?? '模态',
+          combination: overrides.combination ?? 'srss',
+          damping: overrides.damping ?? 0.05,
+          // 注意顺序：v4 的谱来源判别式是 `kind: 'inline'`，必须放在
+          // `validSpectrum()` 之后，否则会被它里面的 `kind: 'acceleration'` 覆盖，
+          // 被当成"没有谱数据"。
+          spectrum: overrides.spectrum ?? {
+            ...validSpectrum(),
+            kind: 'inline',
+            valueKind: 'acceleration',
+          },
+          ...(overrides.directions === undefined ? {} : { directions: overrides.directions }),
+        },
       },
-    },
+    ],
+    combinations: [],
   } as unknown as AnalysisModel
 }
 
@@ -844,11 +972,6 @@ test('反应谱校验：合法输入通过，且不误报 warning', () => {
 
 test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比的坏值都报 error 且不抛异常', () => {
   const cases: readonly { readonly label: string; readonly value: AnalysisModel; readonly code: string }[] = [
-    {
-      label: 'method 未知',
-      value: responseSpectrumModel({ method: 'ABSS' }),
-      code: 'analysis-options-response-spectrum-method-invalid',
-    },
     {
       label: 'directions 不是数组',
       value: responseSpectrumModel({ directions: 'X' }),
@@ -978,28 +1101,9 @@ test('反应谱校验：组合方法 / 谱数据 / 方向 / 阶数 / 目标比�
       code: 'analysis-options-response-spectrum-factor-invalid',
     },
     {
-      label: 'maxModes 非正整数',
-      value: responseSpectrumModel({ maxModes: 1.5 }),
-      code: 'analysis-options-response-spectrum-max-modes-invalid',
-    },
-    {
-      label: 'targetMassRatio 越界',
-      value: responseSpectrumModel({ targetMassRatio: 0 }),
-      code: 'analysis-options-response-spectrum-target-invalid',
-    },
-    {
-      label: 'dampingRatio 越界',
-      value: responseSpectrumModel({ method: 'CQC', dampingRatio: 1.5 }),
+      label: 'damping 越界（CQC 用得到）',
+      value: responseSpectrumModel({ combination: 'cqc', damping: 1.5 }),
       code: 'analysis-options-response-spectrum-damping-invalid',
-    },
-    {
-      label: 'responseSpectrum 不是对象',
-      value: {
-        ...validModel(),
-        analysisType: 'response-spectrum',
-        analysisOptions: { responseSpectrum: 'SRSS' },
-      } as unknown as AnalysisModel,
-      code: 'analysis-options-response-spectrum-invalid',
     },
   ]
   for (const { label, value, code } of cases) {
@@ -1030,110 +1134,76 @@ test('反应谱校验：缺省 interpolation=linear，允许 T=0 锚点（log-lo
   assert.deepEqual(codes(report.issues), [])
 })
 
-test('反应谱校验：与分析类型不匹配的配置只报 warning，不阻断', () => {
-  // 谱参数给了但不是反应谱分析：不生效，用户需要看到。
-  const linear = validateAnalysisModel(
-    {
-      ...validModel(),
-      analysisType: 'linear',
-      analysisOptions: { responseSpectrum: { method: 'SRSS', directions: [{ dir: 0, spectrum: validSpectrum() }] } },
-    } as unknown as AnalysisModel,
-    types(),
-  )
-  assert.equal(linear.ok, true)
-  assert.equal(
-    linear.issues.find((i) => i.code === 'analysis-options-response-spectrum-ignored')?.severity,
-    'warning',
-  )
-
-  // SRSS 给阻尼比：只在 CQC 用得到，warning。
-  const damping = validateAnalysisModel(responseSpectrumModel({ dampingRatio: 0.05 }), types())
-  assert.equal(damping.ok, true)
-  assert.equal(
-    damping.issues.find((i) => i.code === 'analysis-options-response-spectrum-damping-unused')
-      ?.severity,
-    'warning',
-  )
-
-  // numModes 与 maxModes 同时给且不一致：以 maxModes 为准，warning。
-  const conflict = validateAnalysisModel(responseSpectrumModel({ maxModes: 5 }), types())
-  assert.equal(conflict.ok, true, JSON.stringify(conflict.issues))
-  assert.equal(
-    conflict.issues.find((i) => i.code === 'analysis-options-response-spectrum-mode-count-conflict')
-      ?.severity,
-    'warning',
-  )
-
-  // factor=0：该方向等于不参与，warning（不是 error）。
-  const zeroFactor = validateAnalysisModel(
-    responseSpectrumModel({
-      directions: [{ dir: 0, spectrum: validSpectrum(), factor: 0 }],
-    }),
-    types(),
-  )
-  assert.equal(zeroFactor.ok, true)
-  assert.equal(
-    zeroFactor.issues.find((i) => i.code === 'analysis-options-response-spectrum-factor-zero')
-      ?.severity,
-    'warning',
-  )
-})
-
 /* ────────────────────── 时程分析（time-history） ────────────────────── */
 
-/** 时程分析的合法积分参数。 */
-function timeHistoryOptions(): { timeHistory: { dt: number; steps: number } } {
-  return { timeHistory: { dt: 0.01, steps: 100 } }
-}
-
-/** 一个合法的时程模型：dofs=3 的门式刚架 + 一个带时间序列荷载的工况。 */
-function timeHistoryModel(
-  overrides: Partial<AnalysisModel> = {},
-): AnalysisModel {
+/** 时程工况的合法 spec 参数（坏值用 `unknown` 传入，模拟外部 JSON / 手写 IR）。 */
+function timeHistorySpec(
+  overrides: {
+    readonly dt?: unknown
+    readonly steps?: unknown
+    readonly rayleigh?: unknown
+  } = {},
+): Record<string, unknown> {
   return {
-    ...validModel(),
-    analysisType: 'time-history',
-    analysisOptions: timeHistoryOptions(),
-    // 基准模型带引用「恒载 / 活载」的组合；时程用例换成单工况后必须把它们清掉，
-    // 否则报的是组合引用坏工况，而不是时程本身的问题。
-    combinations: [],
-    loadCases: [
-      {
-        name: '时程',
-        timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
-      },
-    ],
-    ...overrides,
+    type: 'time-history',
+    linearity: 'linear',
+    method: 'direct',
+    dt: overrides.dt ?? 0.01,
+    steps: overrides.steps ?? 100,
+    ...(overrides.rayleigh === undefined ? {} : { rayleigh: overrides.rayleigh }),
   }
 }
 
-test('分析类型：time-history 带合法积分参数与时间序列荷载通过校验', () => {
+/** 一个合法的时程模型：dofs=3 的门式刚架 + 一条带时间序列荷载的工况。 */
+function timeHistoryModel(
+  overrides: {
+    readonly spec?: Record<string, unknown>
+    readonly load?: Omit<LoadCase, 'name'>
+  } = {},
+): AnalysisModel {
+  return {
+    ...validModel(),
+    // 基准模型带引用「恒载 / 活载」的组合；时程用例换成单工况后必须把它们清掉，
+    // 否则报的是组合引用坏工况，而不是时程本身的问题。
+    combinations: [],
+    cases: [
+      {
+        name: '时程',
+        type: 'time-history',
+        // 断言说明：spec 的类型由 `time-history` 判别联合限定；这里按 `unknown`
+        // 构造畸形值，只为驱动校验器的运行时守卫（它会逐字段报问题、不抛异常）。
+        spec: (overrides.spec ?? timeHistorySpec()) as never,
+        ...(overrides.load ?? { timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }] }),
+      },
+    ],
+  }
+}
+
+test('工况类型：time-history 带合法 spec 与时间序列荷载通过校验', () => {
   const report = validateAnalysisModel(timeHistoryModel(), types())
   assert.equal(report.ok, true, JSON.stringify(report.issues))
 })
 
-test('时程参数：time-history 缺 timeHistory 报 error，消息说明缺什么', () => {
-  const model = foreign<AnalysisModel>({
-    ...validModel(),
-    analysisType: 'time-history',
+test('时程参数：缺 dt / steps 报 error，消息说明缺什么', () => {
+  const model = timeHistoryModel({
+    spec: { type: 'time-history', linearity: 'linear', method: 'direct' },
   })
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
-  const issue = report.issues.find((i) => i.code === 'analysis-options-time-history-missing')
-  assert.ok(issue, JSON.stringify(codes(report.issues)))
-  assert.equal(issue.severity, undefined, '缺参数必须是 error，不是 warning')
-  assert.match(issue.message, /timeHistory/)
-  assert.match(issue.message, /dt/)
-  assert.match(issue.message, /steps/)
+  const dtIssue = report.issues.find((i) => i.code === 'analysis-options-time-history-dt-invalid')
+  const stepsIssue = report.issues.find(
+    (i) => i.code === 'analysis-options-time-history-steps-invalid',
+  )
+  assert.ok(dtIssue, JSON.stringify(codes(report.issues)))
+  assert.ok(stepsIssue, JSON.stringify(codes(report.issues)))
+  assert.equal(dtIssue.severity, undefined, '缺参数必须是 error，不是 warning')
+  assert.match(dtIssue.message, /dt/)
+  assert.match(stepsIssue.message, /steps/)
 })
 
 test('时程参数：dt 与 steps 非法各报 error', () => {
   for (const dt of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-    const model = foreign<AnalysisModel>({
-      ...timeHistoryModel(),
-      analysisOptions: { timeHistory: { dt, steps: 100 } },
-    })
-    const report = validateAnalysisModel(model, types())
+    const report = validateAnalysisModel(timeHistoryModel({ spec: timeHistorySpec({ dt }) }), types())
     assert.equal(report.ok, false, `dt=${String(dt)} 不应通过`)
     assert.ok(
       codes(report.issues).includes('analysis-options-time-history-dt-invalid'),
@@ -1141,11 +1211,10 @@ test('时程参数：dt 与 steps 非法各报 error', () => {
     )
   }
   for (const steps of [0, -3, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-    const model = foreign<AnalysisModel>({
-      ...timeHistoryModel(),
-      analysisOptions: { timeHistory: { dt: 0.01, steps } },
-    })
-    const report = validateAnalysisModel(model, types())
+    const report = validateAnalysisModel(
+      timeHistoryModel({ spec: timeHistorySpec({ steps }) }),
+      types(),
+    )
     assert.equal(report.ok, false, `steps=${String(steps)} 不应通过`)
     assert.ok(
       codes(report.issues).includes('analysis-options-time-history-steps-invalid'),
@@ -1156,39 +1225,20 @@ test('时程参数：dt 与 steps 非法各报 error', () => {
 
 test('时程参数：Rayleigh 系数为负 / NaN 报 error', () => {
   for (const rayleighMass of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
-    const model = foreign<AnalysisModel>({
-      ...timeHistoryModel(),
-      analysisOptions: { timeHistory: { dt: 0.01, steps: 100, rayleighMass } },
-    })
-    const report = validateAnalysisModel(model, types())
+    const report = validateAnalysisModel(
+      timeHistoryModel({ spec: timeHistorySpec({ rayleigh: [rayleighMass, 0] }) }),
+      types(),
+    )
     assert.equal(report.ok, false, `rayleighMass=${String(rayleighMass)} 不应通过`)
     assert.ok(codes(report.issues).includes('analysis-options-time-history-rayleigh-invalid'))
   }
-})
-
-test('时程参数：非时程类型给 timeHistory 只报 warning，不阻断', () => {
-  const report = validateAnalysisModel(
-    {
-      ...validModel(),
-      analysisType: 'linear',
-      analysisOptions: { timeHistory: { dt: 0.01, steps: 100 } },
-    },
-    types(),
-  )
-  assert.equal(report.ok, true, 'warning 不应让 ok 变成 false')
-  const issue = report.issues.find((i) => i.code === 'analysis-options-time-history-ignored')
-  assert.ok(issue, JSON.stringify(codes(report.issues)))
-  assert.equal(issue.severity, 'warning')
-  assert.match(issue.message, /time-history/)
 })
 
 /* ──────────────── 时程内存预算：3 × (steps + 1) × ndof × 8 B ──────────────── */
 
 test('时程内存预算：超过 128 MB 报 warning（不阻断），文案给出估算与建议', () => {
   // dofs=3、4 结点 → ndof=12；500000 步 ≈ 3 × 500001 × 12 × 8 B ≈ 137 MB。
-  const model = timeHistoryModel({
-    analysisOptions: { timeHistory: { dt: 0.01, steps: 500_000 } },
-  })
+  const model = timeHistoryModel({ spec: timeHistorySpec({ steps: 500_000 }) })
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, true, 'warning 不应让 ok 变成 false')
   const issue = report.issues.find((item) => item.code === 'time-history-memory-warning')
@@ -1200,9 +1250,7 @@ test('时程内存预算：超过 128 MB 报 warning（不阻断），文案给�
 
 test('时程内存预算：超过 512 MB 报 error 并说明估算值', () => {
   // 2000000 步 ≈ 3 × 2000001 × 12 × 8 B ≈ 549 MB。
-  const model = timeHistoryModel({
-    analysisOptions: { timeHistory: { dt: 0.01, steps: 2_000_000 } },
-  })
+  const model = timeHistoryModel({ spec: timeHistorySpec({ steps: 2_000_000 }) })
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
   const issue = report.issues.find((item) => item.code === 'time-history-memory-exceeded')
@@ -1222,15 +1270,14 @@ test('时程内存预算：小模型不提示（128 MB 以下不产生噪声）'
   )
 })
 
-test('时间序列荷载：非时程类型给了 timeSeries 只报 warning（不施加，但不阻断）', () => {
+test('时间序列荷载：线性静力工况给了 timeSeries 只报 warning（不施加，但不阻断）', () => {
   const report = validateAnalysisModel(
     {
       ...validModel(),
-      analysisType: 'linear',
       combinations: [],
-      loadCases: [
-        { name: '恒载', forces: [{ node: 3, dof: 1, value: -1000 }] },
-        { name: '时程', timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }] },
+      cases: [
+        linearCase('恒载', { forces: [{ node: 3, dof: 1, value: -1000 }] }),
+        linearCase('时程', { timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }] }),
       ],
     },
     types(),
@@ -1244,13 +1291,10 @@ test('时间序列荷载：非时程类型给了 timeSeries 只报 warning（不
 
 test('时间序列荷载：时程分析下 forces 与 timeSeries 并存 → warning，明说 forces 被忽略', () => {
   const model = timeHistoryModel({
-    loadCases: [
-      {
-        name: '时程',
-        forces: [{ node: 3, dof: 1, value: -500 }],
-        timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
-      },
-    ],
+    load: {
+      forces: [{ node: 3, dof: 1, value: -500 }],
+      timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
+    },
   })
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, true, 'warning 不阻断求解')
@@ -1263,13 +1307,10 @@ test('时间序列荷载：时程分析下 forces 与 timeSeries 并存 → warn
 
 test('时间序列荷载：时程分析下 elementLoads 被明确提示忽略（warning）', () => {
   const model = timeHistoryModel({
-    loadCases: [
-      {
-        name: '时程',
-        elementLoads: [{ element: 1, components: [0, -1000, 0, 0, 0, 0] }],
-        timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
-      },
-    ],
+    load: {
+      elementLoads: [{ element: 1, components: [0, -1000, 0, 0, 0, 0] }],
+      timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
+    },
   })
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, true)
@@ -1281,13 +1322,10 @@ test('时间序列荷载：时程分析下 elementLoads 被明确提示忽略（
 
 test('时间序列荷载：时程分析下 gravity ≠ 0 是 error（内核瞬态没有重力入口）', () => {
   const model = timeHistoryModel({
-    loadCases: [
-      {
-        name: '时程',
-        gravity: 1,
-        timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
-      },
-    ],
+    load: {
+      gravity: 1,
+      timeSeries: [{ node: 3, dof: 1, kind: 'const', a: -1000 }],
+    },
   })
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, false)
@@ -1308,10 +1346,9 @@ test('时间序列荷载：结点缺失 / 自由度越界 / kind 非法 / a 非�
     { load: { node: 3, dof: 1, kind: 'linear', a: 1, b: Number.NaN }, code: 'timeseries-slope-invalid' },
   ]
   for (const { load, code } of cases) {
-    const model = foreign<AnalysisModel>({
-      ...timeHistoryModel(),
-      loadCases: [{ name: '时程', timeSeries: [load] }],
-    })
+    const model = foreign<AnalysisModel>(
+      timeHistoryModel({ load: { timeSeries: [foreign(load)] } }),
+    )
     const report = validateAnalysisModel(model, types())
     assert.equal(report.ok, false, `${code} 应导致 error`)
     assert.ok(
@@ -1323,15 +1360,12 @@ test('时间序列荷载：结点缺失 / 自由度越界 / kind 非法 / a 非�
 
 test('时间序列荷载：合法的 linear / trig 通过校验', () => {
   const model = timeHistoryModel({
-    loadCases: [
-      {
-        name: '时程',
-        timeSeries: [
-          { node: 3, dof: 1, kind: 'linear', a: 0, b: 100 },
-          { node: 4, dof: 1, kind: 'trig', a: 500, b: 0.5, c: 0.25 },
-        ],
-      },
-    ],
+    load: {
+      timeSeries: [
+        { node: 3, dof: 1, kind: 'linear', a: 0, b: 100 },
+        { node: 4, dof: 1, kind: 'trig', a: 500, b: 0.5, c: 0.25 },
+      ],
+    },
   })
   const report = validateAnalysisModel(model, types())
   assert.equal(report.ok, true, JSON.stringify(report.issues))
@@ -1340,7 +1374,7 @@ test('时间序列荷载：合法的 linear / trig 通过校验', () => {
 test('时间序列荷载：畸形输入不抛异常，报问题并继续', () => {
   const notArray = foreign<AnalysisModel>({
     ...timeHistoryModel(),
-    loadCases: [{ name: '时程', timeSeries: 'const' }],
+    cases: [{ name: '时程', type: 'time-history', spec: timeHistorySpec(), timeSeries: 'const' }],
   })
   assert.doesNotThrow(() => validateAnalysisModel(notArray, types()))
   assert.ok(
@@ -1349,9 +1383,11 @@ test('时间序列荷载：畸形输入不抛异常，报问题并继续', () =>
 
   const nullEntry = foreign<AnalysisModel>({
     ...timeHistoryModel(),
-    loadCases: [
+    cases: [
       {
         name: '时程',
+        type: 'time-history',
+        spec: timeHistorySpec(),
         timeSeries: [null, { node: 3, dof: 1, kind: 'const', a: 1 }],
       },
     ],
@@ -1378,14 +1414,25 @@ function plasticNonlinearTypes(): ElementTypeRegistry {
   return registry
 }
 
+/** 一条 nonlinear-static 工况的合法 spec（力控制 Newton 增量）。 */
+function nonlinearStaticSpec(): Record<string, unknown> {
+  return {
+    type: 'nonlinear-static',
+    numSteps: 10,
+    tolerance: 1e-6,
+    maxIterations: 20,
+    loadApplication: 'full',
+  }
+}
+
 /**
  * 一份合法的几何非线性静力模型（6 自由度、共旋单元、端部集中力）。
  *
  * 不用 `validModel()`：它带 `gravity: 1` 与小位移假设下的门架荷载，
  * 恰好会撞上"非线性静力不支持自重"这条规则，掩盖掉要测的那一条。
  */
-function nonlinearModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
-  return {
+function nonlinearModel(overrides: AnalysisOverrides = {}): AnalysisModel {
+  return withLegacyOverrides({
     dofs: 6,
     nodes: [
       { id: 1, coords: [0, 0, 0] },
@@ -1401,16 +1448,21 @@ function nonlinearModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
       },
     ],
     restraints: [{ node: 1, fixed: 0b111111 }],
-    loadCases: [{ name: '恒载', forces: [{ node: 2, dof: 2, value: -1000 }] }],
-    analysisType: 'nonlinear-static',
-    ...overrides,
-  }
+    cases: [
+      {
+        name: '恒载',
+        type: 'nonlinear-static',
+        spec: nonlinearStaticSpec() as never,
+        forces: [{ node: 2, dof: 2, value: -1000 }],
+      },
+    ],
+  }, overrides)
 }
 
 /** 一份合法的 P-Δ 模型：线性 frame3d、端部集中力、无自重。 */
-function pDeltaModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
+function pDeltaModel(overrides: AnalysisOverrides = {}): AnalysisModel {
   const base = nonlinearModel()
-  return {
+  return withLegacyOverrides({
     ...base,
     elements: base.elements.map((element) => ({
       ...element,
@@ -1419,9 +1471,15 @@ function pDeltaModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
       // 测试被无关的"缺属性"错误干扰。
       props: { ...element.props, section: '300×600' },
     })),
-    analysisType: 'p-delta',
-    ...overrides,
-  }
+    cases: [
+      {
+        name: '恒载',
+        type: 'nonlinear-static',
+        spec: { ...nonlinearStaticSpec(), solution: 'p-delta' } as never,
+        forces: [{ node: 2, dof: 2, value: -1000 }],
+      },
+    ],
+  }, overrides)
 }
 
 test('分析类型：p-delta 不再报"未实现"，缺省迭代参数合法', () => {
@@ -1444,34 +1502,15 @@ test('P-Δ：maxIter / tolerance 非法各报 error（4 类坏值）', () => {
     [{ maxIter: 2.5 }, 'analysis-options-pdelta-max-iter-invalid'],
     [{ tolerance: 0 }, 'analysis-options-pdelta-tolerance-invalid'],
     [{ tolerance: Number.NaN }, 'analysis-options-pdelta-tolerance-invalid'],
-    // 非对象：外部 JSON / 手写 IR 都可能给出标量，校验器要报问题而不是 TypeError。
-    [42, 'analysis-options-pdelta-invalid'],
   ]
   for (const [pDelta, code] of cases) {
-    const report = validateAnalysisModel(
-      foreign<AnalysisModel>({ ...pDeltaModel(), analysisOptions: { pDelta } }),
-      types(),
-    )
+    const report = validateAnalysisModel(pDeltaModel({ analysisOptions: { pDelta } }), types())
     assert.equal(report.ok, false, `${JSON.stringify(pDelta)} 不应通过`)
     assert.ok(
       codes(report.issues).includes(code),
       `${JSON.stringify(pDelta)}: ${JSON.stringify(codes(report.issues))}`,
     )
   }
-})
-
-test('P-Δ：pDelta 参数给在非 p-delta 模型上只报 warning（参数无作用，但模型能算）', () => {
-  const report = validateAnalysisModel(
-    foreign<AnalysisModel>({
-      ...validModel(),
-      analysisOptions: { pDelta: { maxIter: 30 } },
-    }),
-    types(),
-  )
-  assert.equal(report.ok, true, JSON.stringify(report.issues))
-  const issue = report.issues.find((item) => item.code === 'analysis-options-pdelta-ignored')
-  assert.ok(issue, JSON.stringify(codes(report.issues)))
-  assert.equal(issue.severity, 'warning')
 })
 
 test('P-Δ：工况带 gravity ≠ 0 报 error（solvePDelta 没有重力入口，自重轴力会被静默丢掉）', () => {
@@ -1507,22 +1546,21 @@ test('P-Δ：允许端部释放与单元均布荷载（线性单元的能力边�
       },
     ],
   })
-  const withUdl: AnalysisModel = {
-    ...base,
+  const withUdl = withLegacyOverrides(base, {
     loadCases: [
       {
         name: '恒载',
         elementLoads: [{ element: 1, components: [0, -1000, -2000, 0, 0, 0] }],
       },
     ],
-  }
+  })
   const report = validateAnalysisModel(withUdl, types())
   assert.equal(report.ok, true, JSON.stringify(report.issues))
   assert.ok(!codes(report.issues).includes('element-release-in-nonlinear'))
   assert.ok(!codes(report.issues).includes('loadcase-element-loads-in-nonlinear'))
 })
 
-test('几何非线性静力：缺 analysisOptions.nonlinear 合法（用缺省值），不报 error', () => {
+test('几何非线性静力：工况 spec 缺省参数合法（用 DEFAULT_NONLINEAR），不报 error', () => {
   const report = validateAnalysisModel(nonlinearModel(), corotationalTypes())
   assert.equal(report.ok, true, JSON.stringify(report.issues))
   assert.deepEqual(
@@ -1546,15 +1584,9 @@ test('几何非线性静力：loadSteps / maxIter / tolerance 非法各报 error
     [{ tolerance: -1e-8 }, 'analysis-options-nonlinear-tolerance-invalid'],
     [{ tolerance: Number.NaN }, 'analysis-options-nonlinear-tolerance-invalid'],
     [{ tolerance: Number.POSITIVE_INFINITY }, 'analysis-options-nonlinear-tolerance-invalid'],
-    [42, 'analysis-options-nonlinear-invalid'],
-    [[], 'analysis-options-nonlinear-invalid'],
-    ['loadSteps=10', 'analysis-options-nonlinear-invalid'],
   ]
   for (const [nonlinear, code] of cases) {
-    const model = foreign<AnalysisModel>({
-      ...nonlinearModel(),
-      analysisOptions: { nonlinear },
-    })
+    const model = nonlinearModel({ analysisOptions: { nonlinear } })
     const report = validateAnalysisModel(model, corotationalTypes())
     assert.equal(report.ok, false, `${JSON.stringify(nonlinear)} 不应通过`)
     assert.ok(
@@ -1564,40 +1596,12 @@ test('几何非线性静力：loadSteps / maxIter / tolerance 非法各报 error
   }
 })
 
-test('几何非线性静力：nonlinear=null 视为"未指定"（与 undefined 同义，用缺省值）', () => {
-  // JSON 存盘很自然会把"没有值"写成 null；把 null 当"配置非法"会逼调用方
-  // 为"没特别要求"编一个值。与 DerivedValue.manual 的 null 语义保持一致。
-  const model = foreign<AnalysisModel>({
-    ...nonlinearModel(),
-    analysisOptions: { nonlinear: null },
-  })
-  const report = validateAnalysisModel(model, corotationalTypes())
-  assert.equal(report.ok, true, JSON.stringify(report.issues))
-})
-
 test('几何非线性静力：合法的非线性参数通过校验', () => {
   const report = validateAnalysisModel(
-    {
-      ...nonlinearModel(),
-      analysisOptions: { nonlinear: { loadSteps: 20, maxIter: 80, tolerance: 1e-10 } },
-    },
+    nonlinearModel({ analysisOptions: { nonlinear: { loadSteps: 20, maxIter: 80, tolerance: 1e-10 } } }),
     corotationalTypes(),
   )
   assert.equal(report.ok, true, JSON.stringify(report.issues))
-})
-
-test('几何非线性静力：非本类型却给 nonlinear 参数只报 warning（不阻断）', () => {
-  const report = validateAnalysisModel(
-    {
-      ...nonlinearModel({ analysisType: 'linear' }),
-      analysisOptions: { nonlinear: { loadSteps: 3 } },
-    },
-    corotationalTypes(),
-  )
-  assert.equal(report.ok, true, '参数不会被用到，但模型仍可求解')
-  const warning = report.issues.find((item) => item.code === 'analysis-options-nonlinear-ignored')
-  assert.ok(warning, JSON.stringify(codes(report.issues)))
-  assert.equal(warning.severity, 'warning')
 })
 
 test('几何非线性静力：工况带 gravity ≠ 0 报 error（内核非线性路径没有重力项）', () => {
@@ -1702,8 +1706,8 @@ test('几何非线性静力：空 elementLoads 数组不算"有均布荷载"', (
  * 与 `nonlinearModel()` 同一份 IR 形状，只是单元换成 `shell4-corotational`：
  * 面荷载走 `ElementLoad.components = [q1, q2, q3]`（膜荷载 + 压力）。
  */
-function nonlinearShellModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
-  return {
+function nonlinearShellModel(overrides: AnalysisOverrides = {}): AnalysisModel {
+  return withLegacyOverrides({
     dofs: 6,
     nodes: [
       { id: 1, coords: [0, 0, 0] },
@@ -1726,12 +1730,15 @@ function nonlinearShellModel(overrides: Partial<AnalysisModel> = {}): AnalysisMo
       { node: 3, fixed: 0b111111 },
       { node: 4, fixed: 0b111111 },
     ],
-    loadCases: [
-      { name: '面荷载', elementLoads: [{ element: 1, components: [0, 0, -1000] }] },
+    cases: [
+      {
+        name: '面荷载',
+        type: 'nonlinear-static',
+        spec: nonlinearStaticSpec() as never,
+        elementLoads: [{ element: 1, components: [0, 0, -1000] }],
+      },
     ],
-    analysisType: 'nonlinear-static',
-    ...overrides,
-  }
+  }, overrides)
 }
 
 /** 同时登记共旋壳的注册表（与 femrs 适配层注册的集合一致的那一部分）。 */
@@ -1754,9 +1761,10 @@ test('几何非线性静力：共旋壳的面荷载（膜 + 压力）不报"单�
 test('几何非线性静力：梁上的 udl 也已放开（适配层按参考构形折算成死荷载）', () => {
   const base = nonlinearShellModel()
   const report = validateAnalysisModel(
-    {
-      ...base,
-      elements: [
+    withLegacyOverrides(
+      {
+        ...base,
+        elements: [
         {
           id: 1,
           type: 'frame3d-corotational',
@@ -1772,16 +1780,19 @@ test('几何非线性静力：梁上的 udl 也已放开（适配层按参考构
           props: { E: 3.0e10, nu: 0.2, thickness: 0.2 },
         },
       ],
-      loadCases: [
-        {
-          name: '混合',
-          elementLoads: [
-            { element: 1, components: [0, -1000, 0, 0, 0, 0] },
-            { element: 2, components: [0, 0, -1000] },
-          ],
-        },
-      ],
-    },
+      },
+      {
+        loadCases: [
+          {
+            name: '混合',
+            elementLoads: [
+              { element: 1, components: [0, -1000, 0, 0, 0, 0] },
+              { element: 2, components: [0, 0, -1000] },
+            ],
+          },
+        ],
+      },
+    ),
     shellCorotationalTypes(),
   )
   // 历史上这里报 error：内核非线性装配把 f_equiv 同时加进外载与内力，udl 被算两遍。
@@ -1878,10 +1889,10 @@ test('几何非线性静力：空释放数组不报 error（等价于没有释�
   assert.equal(report.ok, true, JSON.stringify(report.issues))
 })
 
-test('几何非线性静力：畸形输入不抛异常（loadCases 缺字段 / 释放不是数组）', () => {
+test('几何非线性静力：畸形输入不抛异常（工况缺字段 / 释放不是数组）', () => {
   const badCases = foreign<AnalysisModel>({
     ...nonlinearModel(),
-    loadCases: [{ name: '恒载', gravity: 'self' }],
+    cases: [{ name: '恒载', type: 'nonlinear-static', spec: nonlinearStaticSpec() as never, gravity: 'self' }],
   })
   assert.doesNotThrow(() => validateAnalysisModel(badCases, corotationalTypes()))
 
@@ -1902,8 +1913,21 @@ test('几何非线性静力：畸形输入不抛异常（loadCases 缺字段 / �
  * 无释放），**额外**不接受非零指定位移。节点弹簧自内核 `ffa6890` 起进入弧长
  * 切线 / 残差，不再报错。
  */
-function arcLengthModel(overrides: Partial<AnalysisModel> = {}): AnalysisModel {
-  return { ...nonlinearModel(), analysisType: 'arc-length', ...overrides }
+function arcLengthModel(overrides: AnalysisOverrides = {}): AnalysisModel {
+  const base = nonlinearModel()
+  const first = base.cases![0]!
+  return withLegacyOverrides(
+    {
+      ...base,
+      cases: [
+        {
+          ...first,
+          spec: { ...nonlinearStaticSpec(), solution: 'arc-length' } as never,
+        },
+      ],
+    },
+    overrides,
+  )
 }
 
 test('分析类型：arc-length 不再报"未实现"，缺省路径参数合法', () => {
@@ -1929,7 +1953,7 @@ test('弧长法：maxSteps / maxIter / tolerance / psi 非法各报 error（4 �
     // 断言说明：`settings` 是**故意**畸形的运行时值（标量 / 非有限数），
     // 这里把它按 unknown 塞进 IR 只为驱动校验器；校验器承诺不抛异常。
     const report = validateAnalysisModel(
-      arcLengthModel(foreign<Partial<AnalysisModel>>({ analysisOptions: { arcLength: settings } })),
+      arcLengthModel({ analysisOptions: { arcLength: settings } }),
       corotationalTypes(),
     )
     assert.equal(report.ok, false, `arcLength=${JSON.stringify(settings)} 必须报 error`)
@@ -1940,7 +1964,7 @@ test('弧长法：maxSteps / maxIter / tolerance / psi 非法各报 error（4 �
   }
 })
 
-test('弧长法：合法的四项参数通过校验；null / 缺省视为"未指定"', () => {
+test('弧长法：合法的四项参数通过校验；整块缺省用 DEFAULT_ARCLENGTH', () => {
   const legal = validateAnalysisModel(
     arcLengthModel({
       analysisOptions: { arcLength: { maxSteps: 150, maxIter: 40, tolerance: 1e-10, psi: 0.05 } },
@@ -1949,39 +1973,9 @@ test('弧长法：合法的四项参数通过校验；null / 缺省视为"未指
   )
   assert.equal(legal.ok, true, JSON.stringify(legal.issues))
 
-  for (const arcLength of [undefined, null]) {
-    const report = validateAnalysisModel(
-      foreign<AnalysisModel>({
-        ...arcLengthModel(),
-        analysisOptions: { arcLength },
-      }),
-      corotationalTypes(),
-    )
-    assert.equal(report.ok, true, `arcLength=${String(arcLength)} 应视为未指定`)
-  }
-})
-
-test('弧长法：arcLength 不是对象 → error（报问题并继续，不抛异常）', () => {
-  const report = validateAnalysisModel(
-    foreign<AnalysisModel>({
-      ...arcLengthModel(),
-      analysisOptions: { arcLength: 42 },
-    }),
-    corotationalTypes(),
-  )
-  assert.equal(report.ok, false)
-  const issue = report.issues.find((item) => item.code === 'analysis-options-arc-length-invalid')
-  assert.ok(issue, JSON.stringify(codes(report.issues)))
-})
-
-test('弧长法：参数给在非 arc-length 模型上只报 warning（参数无作用，但模型能算）', () => {
-  const report = validateAnalysisModel(
-    nonlinearModel({ analysisOptions: { arcLength: { maxSteps: 150 } } }),
-    corotationalTypes(),
-  )
-  const issue = report.issues.find((item) => item.code === 'analysis-options-arc-length-ignored')
-  assert.equal(issue?.severity, 'warning')
-  assert.equal(report.ok, true)
+  // 整块缺省 = 用 DEFAULT_ARCLENGTH；这一条与"显式抄一遍缺省值"必须同样合法。
+  const withoutBlock = validateAnalysisModel(nonlinearModel(), corotationalTypes())
+  assert.equal(withoutBlock.ok, true, JSON.stringify(withoutBlock.issues))
 })
 
 test('弧长法：工况带 gravity ≠ 0 报 error（内核弧长路径没有重力项）', () => {
@@ -2077,12 +2071,12 @@ test('弧长法：全 0 沉降等价于固定，不报能力问题', () => {
   assert.equal(report.ok, true, JSON.stringify(report.issues))
 })
 
-test('弧长法：畸形输入不抛异常（loadCases 缺字段 / arcLength 是数组）', () => {
+test('弧长法：畸形输入不抛异常（工况缺字段 / arcLength 是数组）', () => {
   assert.doesNotThrow(() =>
     validateAnalysisModel(
       foreign<AnalysisModel>({
         ...arcLengthModel(),
-        loadCases: [{ name: '恒载', gravity: 'self' }],
+        cases: [{ name: '恒载', type: 'nonlinear-static', spec: nonlinearStaticSpec() as never, gravity: 'self' }],
       }),
       corotationalTypes(),
     ),
@@ -2100,18 +2094,61 @@ test('弧长法：畸形输入不抛异常（loadCases 缺字段 / arcLength 是
 
 /* ─────────────────────────── 温度荷载（IR 层） ─────────────────────────── */
 
-/** 在「恒载」里挂温度荷载；其余工况/组合保留以避开无关报错。 */
+/** 一个按类型构造的 IR 工况（温度用例只关心"声明的分析类型"这一件事）。 */
+function caseOfType(
+  type:
+    | 'linear-static'
+    | 'nonlinear-static'
+    | 'arc-length'
+    | 'p-delta'
+    | 'modal'
+    | 'buckling'
+    | 'time-history',
+  name = '恒载',
+): AnalysisCase {
+  switch (type) {
+    case 'linear-static':
+      return { name, type, spec: { type } }
+    case 'modal':
+      return { name, type, spec: { type, numModes: 10, massSource: 'dead', method: 'eigen' } }
+    case 'buckling':
+      return { name, type, spec: { type, numModes: 10, referenceCase: '活载' } }
+    case 'time-history':
+      return {
+        name,
+        type,
+        spec: { type, linearity: 'linear', method: 'direct', dt: 0.01, steps: 10 },
+      }
+    case 'nonlinear-static':
+      return { name, type, spec: nonlinearStaticSpec() as never }
+    case 'arc-length':
+      return {
+        name,
+        type: 'nonlinear-static',
+        spec: { ...nonlinearStaticSpec(), solution: 'arc-length' } as never,
+      }
+    case 'p-delta':
+      return {
+        name,
+        type: 'nonlinear-static',
+        spec: { ...nonlinearStaticSpec(), solution: 'p-delta' } as never,
+      }
+  }
+}
+
+/** 在「恒载」里挂温度荷载；分析类型按 v4 写在工况上（ADR-0024 §1）。 */
 function withTemperature(
   entries: readonly unknown[],
-  patch: Partial<AnalysisModel> = {},
+  options: { readonly analysis?: Parameters<typeof caseOfType>[0]; readonly dofs?: number } = {},
 ): AnalysisModel {
   const base = validModel()
+  const analysis = options.analysis ?? 'linear-static'
   return {
     ...base,
-    ...patch,
-    loadCases: [
-      { name: '恒载', temperatureLoads: entries as never },
-      base.loadCases![1]!,
+    ...(options.dofs === undefined ? {} : { dofs: options.dofs }),
+    cases: [
+      { ...caseOfType(analysis), temperatureLoads: entries as never },
+      linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
     ],
   }
 }
@@ -2207,14 +2244,14 @@ test('IR 温度荷载：shell4 不需要 sectionDepth；给了 → error（口�
 
   const shellWithDepth: AnalysisModel = {
     ...shellModel,
-    loadCases: [
+    cases: [
       {
-        name: '恒载',
+        ...caseOfType('linear-static'),
         temperatureLoads: [
           { element: 5, dtUniform: 10, dtGradient: 5, alpha: 1e-5, sectionDepth: 0.2 },
         ],
       },
-      shellModel.loadCases![1]!,
+      linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
     ],
   }
   const issues = validateAnalysisModel(shellWithDepth).issues
@@ -2240,21 +2277,13 @@ test('IR 温度荷载：共旋壳 → error，文案点名"共旋壳不支持温
 })
 
 test('IR 温度荷载：modal / buckling / time-history / nonlinear 路径 → error（没有温度状态量）', () => {
-  for (const analysisType of ['modal', 'buckling', 'nonlinear-static', 'arc-length', 'time-history'] as const) {
+  for (const analysis of ['modal', 'buckling', 'nonlinear-static', 'arc-length', 'time-history'] as const) {
     const issues = validateAnalysisModel(
-      withTemperature(
-        [{ element: 1, dtUniform: 20, alpha: 1e-5 }],
-        {
-          analysisType,
-          ...(analysisType === 'time-history'
-            ? { analysisOptions: { timeHistory: { dt: 0.01, steps: 10 } } }
-            : {}),
-        },
-      ),
+      withTemperature([{ element: 1, dtUniform: 20, alpha: 1e-5 }], { analysis }),
     ).issues
     assert.ok(
       issues.some((issue) => issue.code === 'temperature-analysis-unsupported'),
-      `${analysisType} 必须显式拒绝温度，实际：${codes(issues).join(', ')}`,
+      `${analysis} 必须显式拒绝温度，实际：${codes(issues).join(', ')}`,
     )
   }
 })
@@ -2262,7 +2291,7 @@ test('IR 温度荷载：modal / buckling / time-history / nonlinear 路径 → e
 test('IR 温度荷载：p-delta 是支持路径（线性 frame3d + 几何刚度）', () => {
   const issues = validateAnalysisModel(
     withTemperature([{ element: 1, dtUniform: 20, alpha: 1e-5 }], {
-      analysisType: 'p-delta',
+      analysis: 'p-delta',
       dofs: 6,
     }),
   ).issues
@@ -2278,7 +2307,10 @@ test('IR 温度荷载：畸形输入（非数组 / 非对象 / 坏 id）→ 报�
     issues = validateAnalysisModel(
       foreign<AnalysisModel>({
         ...validModel(),
-        loadCases: [{ name: '恒载', temperatureLoads: { element: 1 } }],
+        cases: [
+          { ...caseOfType('linear-static'), temperatureLoads: { element: 1 } },
+          linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
+        ],
       }),
     ).issues
   })

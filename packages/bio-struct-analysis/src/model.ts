@@ -611,7 +611,12 @@ export function analysisOptionsOf(loadCase: AnalysisCase): AnalysisOptions {
         responseSpectrum: {
           method:
             spec.combination === 'cqc' ? 'CQC' : spec.combination === 'abs' ? 'ABS' : 'SRSS',
-          dampingRatio: spec.damping,
+          // `damping` 在 v4 的 spec 里是**必填**（判别联合不允许缺），但只有 CQC 用得到。
+          // 无条件写进 IR 会让每条 SRSS / ABS 工况都触发
+          // `analysis-options-response-spectrum-damping-unused` 警告——那是"给了没用"
+          // 的提示，而"没给"在 v4 里根本表达不出来。所以只在实际生效的组合方式下转写，
+          // 数值语义不变（求解器对 SRSS / ABS 不读它）。
+          ...(spec.combination === 'cqc' ? { dampingRatio: spec.damping } : {}),
           directions:
             spec.directions === undefined ? [{ dir: 0, spectrum: inline }] : spec.directions,
         },

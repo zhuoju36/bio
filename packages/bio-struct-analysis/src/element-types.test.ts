@@ -154,7 +154,7 @@ test('单元类型：shell4 缺 thickness 时校验器报 element-prop-missing �
 test('单元类型：shell4 的 components[2]（法向压力）通过校验', () => {
   const model: AnalysisModel = {
     ...shellModel(),
-    loadCases: [{ name: '面荷载', elementLoads: [{ element: 1, components: [0, 0, -1000] }] }],
+    cases: [{ name: '面荷载', type: 'linear-static', spec: { type: 'linear-static' }, elementLoads: [{ element: 1, components: [0, 0, -1000] }] }],
   }
   assert.deepEqual(validateAnalysisModel(model, registryWithShell4()), { ok: true, issues: [] })
 })
@@ -168,7 +168,7 @@ test('单元类型：shell4 的面内分量（0/1）通过校验（膜荷载已�
     components[index] = 1000
     const model: AnalysisModel = {
       ...shellModel(),
-      loadCases: [{ name: '面荷载', elementLoads: [{ element: 1, components }] }],
+      cases: [{ name: '面荷载', type: 'linear-static', spec: { type: 'linear-static' }, elementLoads: [{ element: 1, components }] }],
     }
     const report = validateAnalysisModel(model, registryWithShell4())
     assert.deepEqual(report, { ok: true, issues: [] }, `分量 ${index} 应被接受`)
@@ -179,8 +179,8 @@ test('单元类型：shell4 的面内 + 法向三个分量同时非零也通过�
   // 膜荷载与压力是**两个独立入口**，可以同时存在（内核等效节点力线性相加）。
   const model: AnalysisModel = {
     ...shellModel(),
-    loadCases: [
-      { name: '风+楼面', elementLoads: [{ element: 1, components: [-800, 250, -5000] }] },
+    cases: [
+      { name: '风+楼面', type: 'linear-static', spec: { type: 'linear-static' }, elementLoads: [{ element: 1, components: [-800, 250, -5000] }] },
     ],
   }
   assert.deepEqual(validateAnalysisModel(model, registryWithShell4()), { ok: true, issues: [] })
@@ -189,7 +189,7 @@ test('单元类型：shell4 的面内 + 法向三个分量同时非零也通过�
 test('单元类型：shell4 的分量个数不对时校验器报 element-load-components', () => {
   const model: AnalysisModel = {
     ...shellModel(),
-    loadCases: [{ name: '长度不对', elementLoads: [{ element: 1, components: [0, 0] }] }],
+    cases: [{ name: '长度不对', type: 'linear-static', spec: { type: 'linear-static' }, elementLoads: [{ element: 1, components: [0, 0] }] }],
   }
   const report = validateAnalysisModel(model, registryWithShell4())
 
@@ -267,7 +267,6 @@ test('单元类型：共旋类型可登记进注册表，且能力声明本身�
       },
       { id: 2, type: 'truss-corotational', nodes: [1, 2], props: { E: 3.0e10, A: 0.01 } },
     ],
-    analysisType: 'nonlinear-static',
   }
   const report = validateAnalysisModel(model, registry)
   assert.equal(report.ok, true, JSON.stringify(report.issues))
@@ -286,7 +285,6 @@ test('单元类型：共旋梁柱缺 bDir 时报 element-prop-missing（与 fram
       { id: 2, coords: [1, 0, 0] },
     ],
     elements: [{ id: 1, type: 'frame3d-corotational', nodes: [1, 2], props: { E: 3.0e10 } }],
-    analysisType: 'nonlinear-static',
   }
   const report = validateAnalysisModel(model, registry)
   assert.equal(report.ok, false)
@@ -349,7 +347,7 @@ test('单元类型：给 link 挂均布荷载时被分量个数（0）机械拒�
   registry.register(LINK_ELEMENT_TYPE)
   const model: AnalysisModel = {
     ...linkModel({ k1: 1e7, k2: 0, k3: 0, k4: 0, k5: 0, k6: 0 }),
-    loadCases: [{ name: '试图给连接加 udl', elementLoads: [{ element: 1, components: [0, 1e3] }] }],
+    cases: [{ name: '试图给连接加 udl', type: 'linear-static', spec: { type: 'linear-static' }, elementLoads: [{ element: 1, components: [0, 1e3] }] }],
   }
   const report = validateAnalysisModel(model, registry)
   assert.equal(report.ok, false)
