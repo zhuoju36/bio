@@ -34,6 +34,31 @@ import type {
   SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
 
+/**
+ * 两个点是否落在同一结点容差内——**与 `nodeKey` 同语义**，但不分配字符串。
+ *
+ * `nodeKey` 的做法是"逐轴量化后拼字符串"，一次比较要两次
+ * `String(round(v/tol))` 分配。批量生成时每根构件都做一次端点重合检查，
+ * 8.4 万构件实测 `nodeKey` 占冷启动约 368 ms（1.2 s 里的最大单点）。
+ *
+ * 这里直接比较量化后的三元组：**判定结果与字符串比较完全一致**
+ * （量化规则、容差、边界行为相同），只是省掉分配。
+ * `nodeKey` 仍是 Set/Map 键的唯一来源，两者不要混用。
+ */
+function sameNodePoint(
+  a: readonly number[],
+  b: readonly number[],
+  tolerance: number,
+): boolean {
+  for (let axis = 0; axis < 3; axis += 1) {
+    const left = a[axis]
+    const right = b[axis]
+    if (left === undefined || right === undefined) return false
+    if (Math.round(left / tolerance) !== Math.round(right / tolerance)) return false
+  }
+  return true
+}
+
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult, DerivationRules } from './derive.ts'
 import { isProjectDocument } from './model.ts'
@@ -2178,7 +2203,7 @@ export class StructModelStore {
     if (
       firstPoint !== undefined &&
       lastPoint !== undefined &&
-      nodeKey(firstPoint, NODE_SNAP_TOLERANCE) === nodeKey(lastPoint, NODE_SNAP_TOLERANCE)
+      sameNodePoint(firstPoint, lastPoint, NODE_SNAP_TOLERANCE)
     ) {
       throw new Error(
         `构件的两个端点 ${formatPoint(firstPoint)} 与 ${formatPoint(lastPoint)} ` +
