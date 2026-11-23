@@ -105,6 +105,16 @@ export function createPalette() {
     // 单位箭头：所有箭头共用两件几何，靠 mesh.scale 变粗细长短。
     unitShaft: make(new THREE.CylinderGeometry(1, 1, 1, 10)),
     unitHead: make(new THREE.ConeGeometry(1, 1, 14)),
+    // 工作平面网格：颜色写在顶点色里（次格 / 主格 / u、v 轴各一色），
+    // 所以整张网格只要一次 draw call，也就只该有一份材质。
+    workplaneGrid: make(
+      new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      }),
+    ),
   }
   palette.unitShaft.userData.shared = true
   palette.unitHead.userData.shared = true
@@ -504,6 +514,89 @@ export function paintUtilization(mesh, color, cloudMaterial) {
   }
   mesh.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
   mesh.material = cloudMaterial
+}
+
+/** 网格三档颜色：次格 / 主格（每 5 格）/ u、v 轴。 */
+const GRID_MINOR = 0x1a232c
+const GRID_MAJOR = 0x26313d
+const GRID_AXIS_U = 0x7a4040
+const GRID_AXIS_V = 0x3f6b4a
+
+/**
+ * 工作平面网格：**局部 XY 平面**上的一张格网，平面原点落在格点上（局部 0,0）。
+ *
+ * 调用方负责用 `group.position` / `planeQuaternion()` 把它摆到工作平面上；
+ * 这样切平面时只要改变换，几何仍是一张平面的（也便于做 200 ms 过渡）。
+ *
+ * 轴色沿用 Rhino 的约定：u 偏红、v 偏绿——用户一眼能看出"这张平面的
+ * 横竖是哪两个世界轴"，尤其是 XZ / YZ 这类看起来"竖着"的平面。
+ *
+ * @param {{half:number, cell:number}} layout `workplaneGridLayout` 的结果
+ * @param {THREE.Material} material 共享的顶点色线材质（palette.workplaneGrid）
+ * @returns {THREE.LineSegments|null}
+ */
+export function buildWorkplaneGrid(layout, material) {
+  const half = Number.isFinite(layout?.half) && layout.half > 0 ? layout.half : 0
+  const cell = Number.isFinite(layout?.cell) && layout.cell > 0 ? layout.cell : 0
+  if (!(half > 0) || !(cell > 0)) return null
+  const divisions = Math.max(1, Math.round(half / cell))
+  const colors = new Map()
+  const colorOf = (hex) => {
+    let color = colors.get(hex)
+    if (color === undefined) {
+      const parsed = new THREE.Color(hex)
+      // BufferAttribute 的顶点色按**工作色彩空间**（线性）解释；`THREE.Color`
+      // 已经把 sRGB 十六进制转好，直接 toArray 才是对的。
+      color = [parsed.r, parsed.g, parsed.b]
+      colors.set(hex, color)
+    }
+    return color
+  }
+
+  const positions = []
+  const vertexColors = []
+  const pushLine = (a0, b0, a1, b1, hex) => {
+    const color = colorOf(hex)
+    positions.push(a0, b0, 0, a1, b1, 0)
+    vertexColors.push(color[0], color[1], color[2], color[0], color[1], color[2])
+  }
+
+  for (let index = -divisions; index <= divisions; index += 1) {
+    const offset = index * cell
+    const major = index % 5 === 0
+    // 平行于 u 的线（b = offset）：b = 0 那条就是 u 轴。
+    const colorU = index === 0 ? GRID_AXIS_U : major ? GRID_MAJOR : GRID_MINOR
+    pushLine(-half, offset, half, offset, colorU)
+    // 平行于 v 的线（a = offset）：a = 0 那条就是 v 轴。
+    const colorV = index === 0 ? GRID_AXIS_V : major ? GRID_MAJOR : GRID_MINOR
+    pushLine(offset, -half, offset, half, colorV)
+  }
+
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3))
+  geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(vertexColors), 3))
+  geometry.computeBoundingSphere()
+  const grid = new THREE.LineSegments(geometry, material)
+  grid.userData.workplaneGrid = true
+  return grid
+}
+
+/**
+ * 工作平面 → 四元数：局部 +X 对齐 `u`、+Y 对齐 `v`、+Z 对齐法向。
+ *
+ * `u × v = normal` 保证这个基是右手系、行列式为 +1，`setFromRotationMatrix`
+ * 不会把它当镜像。平面来自本仓库的 `createWorkplane`，字段可信。
+ *
+ * @param {{u:number[], v:number[], normal:number[]}} plane
+ * @returns {THREE.Quaternion}
+ */
+export function planeQuaternion(plane) {
+  const basis = new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(plane.u[0], plane.u[1], plane.u[2]),
+    new THREE.Vector3(plane.v[0], plane.v[1], plane.v[2]),
+    new THREE.Vector3(plane.normal[0], plane.normal[1], plane.normal[2]),
+  )
+  return new THREE.Quaternion().setFromRotationMatrix(basis)
 }
 
 /**
