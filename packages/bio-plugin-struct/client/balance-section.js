@@ -22,6 +22,7 @@
  * `bio-ui` 提供状态栏区域/命令 API，那是另一个任务。
  */
 import { balanceCheck } from './balance.js'
+import { isNegligible, zeroText } from './display-number.js'
 import { store } from './store.js'
 
 const HEADING_STYLE =
@@ -58,12 +59,16 @@ function heading(doc) {
   return h3
 }
 
+// 平衡校核的数字是**反力求和**，同样受"小数量级归零"约束：2.9e-11 N 的
+// 残差显示成 0.000 N，而不是让用户以为结构有水平反力。阈值以 SI（N/N·m）计。
 function formatForce(value) {
-  return `${value.toFixed(3)} N`
+  if (!Number.isFinite(value)) return '—'
+  return `${isNegligible(value) ? zeroText() : value.toFixed(3)} N`
 }
 
 function formatMoment(value) {
-  return `${value.toFixed(3)} N·m`
+  if (!Number.isFinite(value)) return '—'
+  return `${isNegligible(value) ? zeroText() : value.toFixed(3)} N·m`
 }
 
 /** 渲染一次判定；`container` 里只留本次内容（重挂/重画都是整体替换）。 */

@@ -20,6 +20,75 @@ function isFiniteNumber(value) {
 }
 
 /**
+ * 显示层的「可视为 0」阈值，**以 SI 单位（N / N·m / m / rad）计**。
+ *
+ * 为什么是 1e-9：求解器（FEM）在对称结构/竖向荷载下会给出 `2.9e-11 N` 这样
+ * 的水平反力残差。它既不是零（数学上），也没有任何工程意义（9 个数量级小于
+ * 一根梁的自重），但界面把它显示成 `2.9e-14 kN` 会让用户以为"有水平力"。
+ * 以 SI 为准是因为换算到 kN/mm 后阈值会变（1e-9 N = 1e-12 kN），拿显示值
+ * 比较会让同一条规则在不同量纲下不一致。
+ *
+ * ⚠️ 只影响**显示**：文档、CSV 导出、校核计算仍用原始值。
+ */
+export const DISPLAY_EPSILON = 1e-9
+
+/**
+ * 数值是否小到应显示为 0。
+ *
+ * 非有限值（NaN/Infinity）**不算**"小"：它们要原样暴露成 NaN/Infinity，
+ * 归零会把"数据坏了"伪装成"没有力"。
+ */
+export function isNegligible(value, epsilon = DISPLAY_EPSILON) {
+  return isFiniteNumber(value) && Math.abs(value) < epsilon
+}
+
+/**
+ * 显示层数值格式化（只影响显示，不改数据）。
+ *
+ * - `|value| < epsilon` → 按 0 显示，固定 `digits` 位小数（默认 `"0.000"`）；
+ * - 其余按 `digits` 位**有效数字**压缩（`0.0001` → `"0.0001"`，不是 `"0.000"`；
+ *   `123456` → `"123000"`）；
+ * - `NaN` / `±Infinity` **原样标注**（`"NaN"` / `"Infinity"`），绝不归零：
+ *   非有限值是数据坏了，不是"很小"；
+ * - 非数字（`undefined` / `null` / 字符串）→ `"—"`，与 units.js 其它出口一致。
+ *
+ * 与 {@link formatNumber} 的分工：`formatNumber` 是工程量的紧凑写法（6 位有效
+ * 数字、大小量级自动指数）；`displayNumber` 是**结果读数**的显示规则，多一条
+ * 归零判定。需要单位时由调用方拼（或走 `toDisplay*`）。
+ *
+ * @param {unknown} value
+ * @param {{ digits?: number, epsilon?: number }} [options]
+ * @returns {string}
+ */
+export function displayNumber(value, { digits = 3, epsilon = DISPLAY_EPSILON } = {}) {
+  if (typeof value !== 'number') return '—'
+  if (Number.isNaN(value)) return 'NaN'
+  if (!Number.isFinite(value)) return value > 0 ? 'Infinity' : '-Infinity'
+
+  const places = Number.isInteger(digits) && digits >= 0 ? digits : 3
+  const threshold = isFiniteNumber(epsilon) && epsilon > 0 ? epsilon : DISPLAY_EPSILON
+  if (Math.abs(value) < threshold) return (0).toFixed(places)
+
+  const rounded = Number(value.toPrecision(Math.max(1, places)))
+  return String(Object.is(rounded, -0) ? 0 : rounded)
+}
+
+/**
+ * `数值 + 单位`：非零但小到阈值以下时统一写成 `0.000 <unit>`。
+ *
+ * 单位换算仍只在本文件做；阈值判定用换算前的 SI 值（见 DISPLAY_EPSILON）。
+ * 精确 0 走既有的紧凑写法（见函数内注释），不参与"残差改写"。
+ */
+function scaledText(siValue, factor, unit) {
+  if (!isFiniteNumber(siValue)) return '—'
+  // 精确 0 保留既有紧凑写法（`0 kN`）：它不是"小数量级残差"，没有精度可疑
+  // 的问题；只有**非零但小到阈值以下**的浮点残差才改写成 `0.000 kN`，
+  // 让用户看出"这里算出来不是严格零，但工程上是零"。
+  if (siValue !== 0 && isNegligible(siValue)) return `${displayNumber(0)} ${unit}`
+  return `${formatNumber(siValue * factor)} ${unit}`
+}
+
+/**
  * 科学计数法的紧凑写法：去掉尾随零与 `e+` 的加号。
  *
  * `3.00000e+7` → `3e7`，`7.60000e-4` → `7.6e-4`。
@@ -51,10 +120,13 @@ export function formatNumber(value, significant = 6) {
   return String(Number(normalised.toPrecision(significant)))
 }
 
-/** 长度：米 → 毫米（构件尺寸、位移都用它）。`toDisplayLength(0.3) === '300 mm'`。 */
+/**
+ * 长度：米 → 毫米（构件尺寸、位移都用它）。`toDisplayLength(0.3) === '300 mm'`。
+ *
+ * 位移残差（2.9e-11 m）按 SI 阈值归零成 `0.000 mm`。
+ */
 export function toDisplayLength(metres) {
-  if (!isFiniteNumber(metres)) return '—'
-  return `${formatNumber(metres * 1000)} mm`
+  return scaledText(metres, 1000, 'mm')
 }
 
 /**
@@ -65,6 +137,7 @@ export function toDisplayLength(metres) {
  */
 export function millimetreText(metres) {
   if (!isFiniteNumber(metres)) return '—'
+  if (metres !== 0 && isNegligible(metres)) return displayNumber(0)
   return formatNumber(metres * 1000)
 }
 
@@ -76,23 +149,25 @@ export function millimetreText(metres) {
  */
 export function toDisplayRotation(radians) {
   if (!isFiniteNumber(radians)) return '—'
+  // 转角也在结果里成批出现：残差 1e-12 rad 显示成 `0.000 rad`，不显示科学计数。
+  // 精确 0 保留 `0 rad`；非零残差（如 -1e-12）写 `0.000 rad`。
+  if (radians !== 0 && isNegligible(radians)) return `${displayNumber(0)} rad`
   const normalised = Object.is(radians, -0) ? 0 : radians
-  const abs = Math.abs(normalised)
-  if (abs === 0) return '0 rad'
-  if (abs < 1e-2) return `${trimExponential(normalised.toExponential(2))} rad`
+  if (radians === 0 || Object.is(radians, -0)) return '0 rad'
+  if (Math.abs(normalised) < 1e-2) {
+    return `${trimExponential(normalised.toExponential(2))} rad`
+  }
   return `${formatNumber(normalised)} rad`
 }
 
-/** 力：N → kN。 */
+/** 力：N → kN。小到 1e-9 N 的残差显示 `0.000 kN`（阈值按 SI N 判定）。 */
 export function toDisplayForce(newtons) {
-  if (!isFiniteNumber(newtons)) return '—'
-  return `${formatNumber(newtons / 1000)} kN`
+  return scaledText(newtons, 1 / 1000, 'kN')
 }
 
-/** 力矩：N·m → kN·m。 */
+/** 力矩：N·m → kN·m。小残差同样显示 `0.000 kN·m`。 */
 export function toDisplayMoment(newtonMetres) {
-  if (!isFiniteNumber(newtonMetres)) return '—'
-  return `${formatNumber(newtonMetres / 1000)} kN·m`
+  return scaledText(newtonMetres, 1 / 1000, 'kN·m')
 }
 
 /** 弹性模量：Pa → kN/m²（工程习惯里也可换算成 N/mm²，二者同一量纲的 1000 倍关系）。 */
@@ -177,8 +252,7 @@ export function toDisplayElevation(metres) {
  * 而截面尺寸按 mm 读（400）。两者都经本文件换算，面板不许自己乘除。
  */
 export function toDisplayMemberLength(metres) {
-  if (!isFiniteNumber(metres)) return '—'
-  return `${formatNumber(metres)} m`
+  return scaledText(metres, 1, 'm')
 }
 
 /**

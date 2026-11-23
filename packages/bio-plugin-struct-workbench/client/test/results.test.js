@@ -283,3 +283,26 @@ test('结果：splitMaxAbsComponent 按 dof % dofs 分类，取绝对值最大',
   assert.deepEqual(noRotation.translation, { value: 3, componentIndex: 1 })
   assert.equal(noRotation.rotation, undefined)
 })
+
+test('结果：极小残差按 0.000 显示（2.9e-11 N 的水平反力不显示成 2.9e-14 kN）', () => {
+  const base = sampleRun()
+  const reactions = new Array(12).fill(0)
+  reactions[0] = 2.9e-11
+  const displacements = new Array(12).fill(0)
+  displacements[0] = 2.9e-11
+  const run = sampleRun({
+    result: {
+      ...base.result,
+      cases: {
+        恒载: { displacements, reactions },
+      },
+    },
+  })
+  const results = buildResults(view({ run }))
+  const dead = results.cases[0]
+  assert.equal(dead.reaction.translation, '0.000 kN（分量下标 0）')
+  assert.equal(dead.displacement.translation, '0.000 mm（分量下标 0）')
+  const text = textOf({ run })
+  assert.match(text, /0\.000 kN/)
+  assert.doesNotMatch(text, /e-1[0-9]/, '显示层不出现科学计数残差')
+})
