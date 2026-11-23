@@ -153,8 +153,9 @@ test('列式几何：字节长度 / 往返 / 数量与构件一致', () => {
   // 位置按 Float32 传，解码出的 bbox 与文档的 Float64 bbox 允许 1e-3 m 的
   // 量化差；不能要求逐位相等（那会把"传输格式"误判成"几何错误"）。
   for (let axis = 0; axis < 3; axis += 1) {
-    assert.ok(Math.abs(decoded.bbox.min[axis] - geometry.bbox.min[axis]) < 1e-3)
-    assert.ok(Math.abs(decoded.bbox.max[axis] - geometry.bbox.max[axis]) < 1e-3)
+    // bbox 的 Point3 是 readonly tuple；循环下索引值由调用方保证在 0..2。
+    assert.ok(Math.abs(decoded.bbox.min[axis]! - geometry.bbox.min[axis]!) < 1e-3)
+    assert.ok(Math.abs(decoded.bbox.max[axis]! - geometry.bbox.max[axis]!) < 1e-3)
   }
 })
 

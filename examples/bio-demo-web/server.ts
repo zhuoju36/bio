@@ -13,7 +13,7 @@ import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { homedir } from 'node:os'
+import { cpus, homedir, loadavg } from 'node:os'
 
 import type { DraftEntity, DraftGeometryEntity } from '@zhuoju36/bio-draft'
 import type {} from '@zhuoju36/bio-plugin-ai'
@@ -29,6 +29,18 @@ import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import { listWorkspaces } from './src/model.ts'
+import {
+  BENCH_PRESET_IDS,
+  BENCH_SOLVABLE_PRESETS,
+  benchMemberFormula,
+  benchStats,
+  buildBenchDocument,
+  buildBenchGeometry,
+  encodeBenchGeometry,
+  isBenchPresetId,
+  resolveBenchPreset,
+} from './src/bench.ts'
+import type { BenchPresetId } from './src/bench.ts'
 import { PROFILES, findProfile } from './src/profiles.ts'
 import { solveRequest } from './src/solve.ts'
 import { buildStateResponse } from './src/state.ts'
@@ -231,6 +243,37 @@ function json(response: import('node:http').ServerResponse, status: number, payl
   response.end(JSON.stringify(payload))
 }
 
+/** 基准端点的规模参数：`?preset=` 只认四个预设，不猜。 */
+function benchPresetFromQuery(url: URL): { readonly id: BenchPresetId; readonly members: number } | null {
+  const value = url.searchParams.get('preset')
+  if (!isBenchPresetId(value)) return null
+  const options = resolveBenchPreset(value)
+  // 构件数用公式算：解析预设不该为了报错消息生成一份 10 万构件的文档。
+  return { id: value, members: benchMemberFormula(options).totalMembers }
+}
+
+/** 毫秒保留 3 位小数：基准数字不需要 `0.30000000000000004`。 */
+function roundMs(value: number): number {
+  return Math.round(value * 1000) / 1000
+}
+
+/**
+ * 基准结果缓存。
+ *
+ * 预设是确定性的（除 guid 外），统计与几何字节可以跨请求复用；缓存的是
+ * **数字与字节**，不缓存文档——否则一个 `/api/bench/model?preset=huge`
+ * 就会让进程一直持有几十 MB 的模型。几何缓存上限约 6.5 MB（四组合计）。
+ */
+const benchModelCache = new Map<BenchPresetId, { readonly payload: Record<string, unknown> }>()
+interface BenchGeometryCacheEntry {
+  readonly bytes: Uint8Array
+  readonly memberCount: number
+  readonly nodeCount: number
+  readonly bbox: { readonly min: readonly number[]; readonly max: readonly number[] }
+  readonly serverMs: number
+}
+const benchGeometryCache = new Map<BenchPresetId, BenchGeometryCacheEntry>()
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
 
@@ -240,6 +283,183 @@ const server = createServer(async (request, response) => {
       json(response, 200, { workspaces: listWorkspaces() })
       return
     }
+
+    // ── 性能基准（B0）：**显式标注的基准端点，不属于正常业务 API** ────────
+    //
+    // 这三个端点只服务 `public/bench.html` 与 10 万构件基准报告：
+    //  - `/api/bench/model`    只回构件 / 结点**数量**，不回完整文档
+    //    （10 万构件的文档 JSON 有几十 MB，浏览器也不需要它）；
+    //  - `/api/bench/geometry` 列式二进制几何（布局见 `src/bench.ts`
+    //    的 `encodeBenchGeometry`），前端一次 fetch 直接上传 GPU；
+    //  - `/api/bench/solve`    只允许 small / medium；large / huge 的求解
+    //    耗时以小时计，返回 501 而不是假装能算。
+    //
+    // 响应统一带 `benchmark: true`，避免被误当成产品接口。
+    const BENCH_PURPOSE =
+      'B0 性能基准：合成规则框架，只用于度量几何生成 / 传输 / 渲染，不代表真实工程模型。'
+
+    if (url.pathname === '/api/bench/model') {
+      const preset = benchPresetFromQuery(url)
+      if (preset === null) {
+        json(response, 400, {
+          benchmark: true,
+          error: `缺少或未知的 preset；可用值：${BENCH_PRESET_IDS.join(', ')}。`,
+        })
+        return
+      }
+      const cached = benchModelCache.get(preset.id)
+      if (cached !== undefined) {
+        json(response, 200, cached.payload)
+        return
+      }
+      const started = performance.now()
+      const options = resolveBenchPreset(preset.id)
+      const document = buildBenchDocument(options)
+      const stats = benchStats(document, preset.id, options)
+      const payload = {
+        benchmark: true,
+        purpose: BENCH_PURPOSE,
+        preset: preset.id,
+        options: stats.options,
+        counts: stats.members,
+        nodes: stats.nodes,
+        formula: stats.formula,
+        levels: stats.levels,
+        supports: stats.supports,
+        patterns: stats.patterns,
+        loadCases: stats.loadCases,
+        loads: stats.loads,
+        bbox: stats.bbox,
+        buildMs: roundMs(performance.now() - started),
+      }
+      // 预设文档是确定性的（除 guid 外），统计结果可以复用；缓存的是**数字**，
+      // 不是文档——不会让一次基准请求把几十 MB 的模型留在进程里。
+      benchModelCache.set(preset.id, { payload })
+      json(response, 200, payload)
+      return
+    }
+
+    if (url.pathname === '/api/bench/geometry') {
+      const preset = benchPresetFromQuery(url)
+      if (preset === null) {
+        json(response, 400, {
+          benchmark: true,
+          error: `缺少或未知的 preset；可用值：${BENCH_PRESET_IDS.join(', ')}。`,
+        })
+        return
+      }
+      let entry = benchGeometryCache.get(preset.id)
+      if (entry === undefined) {
+        const started = performance.now()
+        const options = resolveBenchPreset(preset.id)
+        const document = buildBenchDocument(options)
+        const geometry = buildBenchGeometry(document)
+        const bytes = encodeBenchGeometry(geometry)
+        entry = {
+          bytes,
+          memberCount: geometry.memberCount,
+          nodeCount: geometry.nodeCount,
+          bbox: geometry.bbox,
+          serverMs: roundMs(performance.now() - started),
+        }
+        benchGeometryCache.set(preset.id, entry)
+      }
+      const bbox = [...entry.bbox.min, ...entry.bbox.max].join(',')
+      response.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': String(entry.bytes.byteLength),
+        'cache-control': 'no-store',
+        // 基准标记放在响应头里：二进制载荷本身没有地方写 JSON 元数据。
+        'x-benchmark': '1',
+        'x-bench-preset': preset.id,
+        'x-bench-members': String(entry.memberCount),
+        'x-bench-nodes': String(entry.nodeCount),
+        'x-bench-bbox': bbox,
+        'x-bench-build-ms': String(entry.serverMs),
+        // 环境指纹随几何一起下发：HUD 必须让读者看到"这台机器当时在干什么"。
+        // fps 受宿主负载影响，只看数字不看出处等于把机器状态当成代码性能。
+        'x-bench-cpu-count': String(cpus().length),
+        'x-bench-loadavg': loadavg().map((value) => value.toFixed(2)).join(','),
+      })
+      // 用 Buffer 视图包一层，避免 `response.end(Uint8Array)` 再复制一次。
+      response.end(Buffer.from(entry.bytes.buffer, entry.bytes.byteOffset, entry.bytes.byteLength))
+      return
+    }
+
+    if (url.pathname === '/api/bench/solve' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          benchmark: true,
+          error:
+            `当前 profile（${profile.id}）没有装配结构工作台，无法跑基准求解；` +
+            '渲染基准仍可用 /api/bench/geometry。',
+        })
+        return
+      }
+      const preset = benchPresetFromQuery(url)
+      if (preset === null) {
+        json(response, 400, {
+          benchmark: true,
+          error: `缺少或未知的 preset；可求解的预设：${BENCH_SOLVABLE_PRESETS.join(', ')}。`,
+        })
+        return
+      }
+      if (!BENCH_SOLVABLE_PRESETS.includes(preset.id)) {
+        // 501 不是"服务器坏了"，而是"这个请求在当前规模下没有可接受的服务"：
+        // 10 万构件的直接求解会跑很久，返回一个假耗时会污染基准结论。
+        json(response, 501, {
+          benchmark: true,
+          error:
+            `preset=${preset.id}（${preset.members} 构件）不提供求解基准：` +
+            'large / huge 的直接求解耗时过长，B0 只度量几何与渲染。' +
+            `可求解预设：${BENCH_SOLVABLE_PRESETS.join(', ')}。`,
+          allowed: BENCH_SOLVABLE_PRESETS,
+        })
+        return
+      }
+      const options = resolveBenchPreset(preset.id)
+      const started = performance.now()
+      const document = buildBenchDocument(options)
+      const buildMs = performance.now() - started
+      // 单独测一次派生：`solveRequest` 内部还会再派生一次（工作台的唯一入口），
+      // 所以下面的 `solveMs` 包含它自己的派生，两个数字不能相加当总耗时。
+      const deriveStarted = performance.now()
+      const derived = StructModelStore.from(document).derive()
+      const deriveMs = performance.now() - deriveStarted
+      const solveStarted = performance.now()
+      try {
+        const solved = await solveRequest(host.ctx.structAnalysis, { document })
+        const solveMs = performance.now() - solveStarted
+        json(response, 200, {
+          benchmark: true,
+          purpose: BENCH_PURPOSE,
+          preset: preset.id,
+          members: document.members.length,
+          nodes: derived.model.nodes.length,
+          // 与 /api/solve 同口径：dofs 是**每结点**自由度数；总自由度另给。
+          dofs: solved.dofs,
+          totalDofs: derived.model.nodes.length * solved.dofs,
+          dofsNote: 'dofs 是每结点自由度数（与 /api/solve 同口径）；totalDofs = 结点数 × dofs。',
+          buildMs: roundMs(buildMs),
+          deriveMs: roundMs(deriveMs),
+          solveMs: roundMs(solveMs),
+          workbenchElapsedMs: solved.elapsedMs,
+          solverId: solved.solverId,
+          inputHash: solved.inputHash,
+          cases: solved.cases.map((item) => item.name),
+          timingNote:
+            'deriveMs 是一次独立派生；solveMs 是工作台 open→derive→solve 的整段耗时（含它自己的派生）。',
+        })
+      } catch (error) {
+        // 求解失败要如实透出（例如内核缺失），不能给出一个看起来成功的空结果。
+        json(response, 422, {
+          benchmark: true,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+      return
+    }
+
 
     if (url.pathname === '/api/profile') {
       json(response, 200, {

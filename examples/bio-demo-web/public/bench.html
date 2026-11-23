@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>bio · 性能基准（B0）</title>
+    <!--
+      性能基准页：**不是产品界面**。
+
+      它只做一件事：把 `/api/bench/geometry` 的列式几何直接上传 GPU，
+      用最简线框路径（一个 LineSegments + 一个 Points）度量 10 万构件规模
+      下的 fps / draw call / 首屏 / 拾取。页面不装配产品外壳与插件面板，
+      因此也不受"默认实体 / 默认点线"这类产品显示偏好的影响——
+      测的永远是线框方案本身的上限，报告里必须写明这一点。
+    -->
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2310151c'/%3E%3Ctext x='16' y='23' font-family='sans-serif' font-size='16' font-weight='700' fill='%23ffb454' text-anchor='middle'%3EB%3C/text%3E%3C/svg%3E"
+    />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/vendor/three.module.js"
+        }
+      }
+    </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #0b1015;
+        color: #cfe0ef;
+        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      #viewport {
+        position: fixed;
+        inset: 0;
+      }
+      #hud {
+        position: fixed;
+        left: 12px;
+        top: 12px;
+        z-index: 10;
+        padding: 10px 12px;
+        border: 1px solid #26313d;
+        border-radius: 4px;
+        background: rgba(10, 15, 20, 0.86);
+        box-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+        pointer-events: none;
+        max-width: min(94vw, 980px);
+        white-space: pre-wrap;
+      }
+      #hud .metric {
+        color: #e8f4ff;
+        font-size: 13px;
+      }
+      #hud .timing {
+        color: #9fe8ff;
+      }
+      #hud .context {
+        color: #7d93a7;
+        font-size: 11px;
+      }
+      #hud .run {
+        color: #ffc857;
+      }
+      #hud .error {
+        color: #ff7a6b;
+        font-weight: 600;
+      }
+      #actions {
+        position: fixed;
+        right: 12px;
+        top: 12px;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 10px;
+        border: 1px solid #26313d;
+        border-radius: 4px;
+        background: rgba(10, 15, 20, 0.86);
+        color: #7d93a7;
+      }
+      #actions button {
+        cursor: pointer;
+        border: 1px solid #3a4b5d;
+        border-radius: 3px;
+        background: #16202a;
+        color: #dcecff;
+        font: inherit;
+        padding: 4px 10px;
+      }
+      #actions button:hover:not(:disabled) {
+        border-color: #4cc2ff;
+        color: #4cc2ff;
+      }
+      #actions button:disabled {
+        cursor: progress;
+        opacity: 0.55;
+      }
+      #banner {
+        position: fixed;
+        left: 12px;
+        bottom: 12px;
+        z-index: 10;
+        padding: 4px 8px;
+        border: 1px solid #6b4a12;
+        border-radius: 3px;
+        background: rgba(46, 36, 21, 0.9);
+        color: #ffcf7a;
+        letter-spacing: 0.04em;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="viewport"></div>
+
+    <div id="hud" role="status" aria-live="polite">
+      <div id="hud-metrics" class="metric">draw calls — | verts — | build — | pick —</div>
+      <div id="hud-frame" class="timing">frameCpu — | baseline — | ratio —</div>
+      <div id="hud-env" class="context">fps —（参考）| — 核 · loadavg — · —</div>
+      <div id="hud-context" class="context">preset — · wire (minimal LineSegments + Points)</div>
+      <div id="hud-run" class="run"></div>
+      <div id="hud-error" class="error"></div>
+    </div>
+
+    <div id="actions">
+      <button id="run10" type="button">跑 10 秒</button>
+      <span>1/2/3 视角 · 滚轮缩放 · 拖拽旋转 · 点一下测拾取</span>
+    </div>
+
+    <div id="banner">BENCHMARK · 仅用于性能度量，不是产品功能</div>
+
+    <script type="module" src="/bench.js"></script>
+  </body>
+</html>
