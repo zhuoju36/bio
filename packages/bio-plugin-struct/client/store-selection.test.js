@@ -23,6 +23,7 @@ import {
 function reset() {
   store.selectedMembers = []
   store.selectedNodes = []
+  store.selectedLink = null
   store.selection = null
   store.selectionRef = null
 }
@@ -144,6 +145,39 @@ test('setPointerProfile：合法值落地并持久化，非法值/重复值不 e
   }
 })
 
+test('selectLink：连接占据主选中、清空构件/结点集合，并随广播派发 links', () => {
+  reset()
+  store.selectMany({ members: [2, 4], nodes: [9] }, { mode: 'replace' })
+  assert.equal(store.selectLink(12), true)
+  assert.deepEqual(store.selectionRef, { kind: 'link', id: 12 })
+  assert.equal(store.selectedLink, 12)
+  assert.deepEqual(store.selectedMembers, [])
+  assert.deepEqual(store.selectedNodes, [])
+  assert.equal(store.selection, null, '连接不是构件，selection（构件 id）必须清空')
+  // 非法 id 不写坏状态。
+  assert.equal(store.selectLink(0), false)
+  assert.equal(store.selectLink(1.5), false)
+  assert.deepEqual(store.selectionRef, { kind: 'link', id: 12 })
+
+  // 再选构件时连接选中被清掉（同一时刻只有一个主选中）。
+  store.select({ kind: 'member', id: 3 })
+  assert.equal(store.selectedLink, null)
+
+  const target = new EventTarget()
+  const received = []
+  target.addEventListener(SELECTION_CHANGED_EVENT, (event) => received.push(event.detail))
+  store.selectLink(12)
+  assert.equal(broadcastSelectionChanged(target), true)
+  assert.deepEqual(received, [
+    {
+      members: [],
+      nodes: [],
+      links: [12],
+      primary: { kind: 'link', id: 12 },
+    },
+  ])
+})
+
 test('broadcastSelectionChanged：把规范化集合派发到 window 的跨包事件', () => {
   reset()
   const target = new EventTarget()
@@ -155,6 +189,7 @@ test('broadcastSelectionChanged：把规范化集合派发到 window 的跨包�
     {
       members: [2, 4],
       nodes: [9],
+      links: [],
       primary: { kind: 'member', id: 4 },
     },
   ])

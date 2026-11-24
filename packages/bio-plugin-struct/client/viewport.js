@@ -65,6 +65,7 @@ import {
 import {
   DRAW_MODE_LIST,
   DRAW_MODES,
+  DRAW_NODE_TOLERANCE,
   clickDraw,
   collectSnapCandidates,
   createDrawState,
@@ -83,7 +84,21 @@ import {
 import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
 import { formatReadout, isNegligible, zeroText } from './display-number.js'
 import * as G from './geometry.js'
+import { t } from './i18n.js'
 import { legendGradientCss, legendLayout } from './legend-layout.js'
+import {
+  LINK_AXES,
+  LINK_DELETE_EVENT,
+  LINK_EDIT_EVENT,
+  createLinkPayload,
+  danglingEndpointWarnings,
+  endpointLine,
+  isSelfConnection,
+  linkPositions,
+  stiffnessFromInputs,
+  stiffnessFromLink,
+  updateLinkPayload,
+} from './link.js'
 import * as L from './loads.js'
 import {
   bucklingNote,
@@ -691,6 +706,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let pendingMember = null
     /** 支座对话框里待创建的锚点（构件 id + 端部）。 */
     let pendingSupport = null
+    /**
+     * 连接（Link）对话框里待保存的草稿：
+     * `{ mode:'create'|'edit', id?, positions, startRef, endRef }`。
+     *
+     * HTTP 失败时**保留**它（草稿里的刚度在输入框里），只有成功 / 取消才清空。
+     */
+    let pendingLink = null
+    /** 连接对话框的 DOM（打开时才建，标签用当前语言的 `t()`）。 */
+    let linkDialog = null
     /** 最近一次成功提示（1.5s 后回到绘制提示）。 */
     let drawNotice = null
     let drawNoticeTimer = 0
@@ -2916,12 +2940,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:12px;'
       const cancel = document.createElement('button')
       cancel.type = 'button'
-      cancel.textContent = '取消'
+      // 平台词条：中文源就是原来的「取消 / 确定」，切英文时同一条路径生效。
+      cancel.textContent = t('dialog.cancel')
       cancel.style.cssText = DIALOG_BUTTON_STYLE
       cancel.addEventListener('click', onCancel)
       const confirm = document.createElement('button')
       confirm.type = 'button'
-      confirm.textContent = '确定'
+      confirm.textContent = t('dialog.ok')
       confirm.style.cssText = `${DIALOG_BUTTON_STYLE}border-color:#2f6b8a;background:#173244;color:#cfe9ff;`
       confirm.addEventListener('click', onConfirm)
       row.append(cancel, confirm)
@@ -3156,6 +3181,372 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     )
     wrapper.append(supportDialog)
 
+    // ── 连接（Link）刚度对话框 ─────────────────────────────
+    //
+    // 与构件 / 支座对话框不同，这个对话框**每次打开时重建 DOM**：字段标签要
+    // 用打开那一刻的语言（用户可能刚在设置里切成英文），而对话框是低频操作，
+    // 重建的代价远小于维护一套"语言变化时重贴标签"的同步逻辑。
+    //
+    // 输入框用 `type=number`（`step=any` 允许 1e6 / 0.5 这类工程值）；空串按 0，
+    // 与"默认不连接"的语义一致。校验在 `stiffnessFromInputs` 与
+    // `createLinkPayload / updateLinkPayload`，这里只负责把错误行显示出来。
+    const LINK_AXIS_INPUT_CLASS = 'bio-link-k-'
+    /** 当前打开的连接对话框元素（关闭时整棵移除）。 */
+    let linkDialogParts = null
+
+    const fillLinkStiffness = (values) => {
+      if (linkDialogParts === null) return
+      for (const [index, spec] of LINK_AXES.entries()) {
+        const input = linkDialogParts.inputs[spec.axis]
+        const value = values[index]
+        input.value = typeof value === 'string' ? value : String(value ?? 0)
+      }
+    }
+
+    /**
+     * 连接端点 → 吸附引用（编辑模式没有原始 ref，只能按坐标反查）。
+     *
+     * 反查顺序与吸附一致：派生结点（`/api/state`）→ 文档构件端点 → 孤立节点。
+     * 都查不到就**不猜**（显示"自由点"），而不是把最近的东西标成端点。
+     */
+    const resolveLinkPointRef = (point) => {
+      const nodes = Array.isArray(store.geometry?.nodes) ? store.geometry.nodes : []
+      for (const node of nodes) {
+        if (!Number.isInteger(node?.id)) continue
+        if (distance3(node.coords, point) < DRAW_NODE_TOLERANCE) return { kind: 'node', id: node.id }
+      }
+      const document = store.document
+      if (document === null) return undefined
+      for (const member of Array.isArray(document.members) ? document.members : []) {
+        const points = Array.isArray(member?.points) ? member.points : []
+        if (points.length > 0 && distance3(points[0], point) < DRAW_NODE_TOLERANCE) {
+          return { kind: 'endpoint', memberId: member.id, end: 'i' }
+        }
+        if (
+          points.length > 1 &&
+          distance3(points[points.length - 1], point) < DRAW_NODE_TOLERANCE
+        ) {
+          return { kind: 'endpoint', memberId: member.id, end: 'j' }
+        }
+      }
+      const isolated = Array.isArray(document.isolatedNodes) ? document.isolatedNodes : []
+      for (const [index, candidate] of isolated.entries()) {
+        if (distance3(candidate, point) < DRAW_NODE_TOLERANCE) return { kind: 'isolated', index }
+      }
+      return undefined
+    }
+
+    const buildLinkDialog = () => {
+      const dialog = document.createElement('div')
+      dialog.className = 'bio-vdraw-dialog bio-link-dialog'
+      dialog.style.cssText =
+        DIALOG_STYLE + 'min-width:360px;max-width:min(440px,calc(100% - 32px));'
+
+      const title = document.createElement('div')
+      title.className = 'bio-link-title'
+      title.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
+
+      const endpoint1 = document.createElement('div')
+      endpoint1.className = 'bio-link-endpoint bio-link-endpoint-1'
+      endpoint1.style.cssText = 'color:#9fb0c0;margin:2px 0;'
+      const endpoint2 = document.createElement('div')
+      endpoint2.className = 'bio-link-endpoint bio-link-endpoint-2'
+      endpoint2.style.cssText = 'color:#9fb0c0;margin:2px 0 8px;'
+
+      const nameInput = document.createElement('input')
+      nameInput.type = 'text'
+      nameInput.className = 'bio-link-name'
+      nameInput.style.cssText = INPUT_STYLE
+      nameInput.placeholder = ''
+
+      const makeStiffnessGroup = (kind) => {
+        const group = document.createElement('div')
+        group.className = `bio-link-group bio-link-group-${kind}`
+        group.style.cssText = 'margin-top:8px;'
+        const heading = document.createElement('div')
+        heading.style.cssText = 'color:#9fb0c0;margin-bottom:4px;'
+        heading.textContent =
+          kind === 'translation'
+            ? t('struct.link.field.translation')
+            : t('struct.link.field.rotation')
+        group.append(heading)
+        const row = document.createElement('div')
+        row.style.cssText = 'display:flex;gap:10px;'
+        const inputs = {}
+        for (const spec of LINK_AXES.filter((candidate) => candidate.kind === kind)) {
+          const cell = document.createElement('label')
+          cell.style.cssText = 'display:flex;flex-direction:column;gap:2px;flex:1 1 0;min-width:0;'
+          const axis = document.createElement('span')
+          axis.style.cssText = 'color:#7d8b9a;font-size:11px;'
+          axis.textContent = spec.axis
+          const input = document.createElement('input')
+          input.type = 'number'
+          input.step = 'any'
+          input.min = '0'
+          input.value = '0'
+          input.className = `${LINK_AXIS_INPUT_CLASS}${spec.axis.toLowerCase()}`
+          input.dataset.axis = spec.axis
+          input.style.cssText = `${INPUT_STYLE}width:100%;box-sizing:border-box;`
+          const unit = document.createElement('span')
+          unit.className = 'bio-link-unit'
+          unit.style.cssText = 'color:#7d8b9a;font-size:10.5px;'
+          // 单位符号不是单词：不翻译、不进词条（N/m / N·m/rad）。
+          unit.textContent = spec.unit
+          cell.append(axis, input, unit)
+          row.append(cell)
+          inputs[spec.axis] = input
+        }
+        group.append(row)
+        return { group, inputs }
+      }
+
+      const translation = makeStiffnessGroup('translation')
+      const rotation = makeStiffnessGroup('rotation')
+
+      const zeroNote = document.createElement('div')
+      zeroNote.className = 'bio-link-note-zero'
+      zeroNote.style.cssText = 'color:#7d8b9a;font-size:11px;margin-top:8px;'
+      zeroNote.textContent = t('struct.link.note.zero')
+
+      const selfNote = document.createElement('div')
+      selfNote.className = 'bio-link-self-note'
+      selfNote.style.cssText =
+        'display:none;margin-top:6px;padding:5px 8px;border-radius:3px;' +
+        'background:rgba(46,36,14,.9);border:1px solid #7a5a25;color:#ffd9a0;font-size:11px;'
+      selfNote.textContent = t('struct.link.note.self')
+
+      const error = makeErrorBox()
+      error.className = 'bio-link-error'
+
+      const footer = makeDialogFooter(
+        () => {
+          const editing = pendingLink !== null && pendingLink.mode === 'edit'
+          closeDrawDialogs()
+          pendingLink = null
+          if (!editing) applyDrawState(dismissDrawDialog(drawState))
+        },
+        () => {
+          void submitLink()
+        },
+      )
+
+      dialog.append(
+        title,
+        endpoint1,
+        endpoint2,
+        makeField(t('struct.link.dialog.name'), nameInput),
+        translation.group,
+        rotation.group,
+        zeroNote,
+        selfNote,
+        error,
+        footer.row,
+      )
+      return {
+        dialog,
+        title,
+        endpoint1,
+        endpoint2,
+        nameInput,
+        inputs: { ...translation.inputs, ...rotation.inputs },
+        selfNote,
+        error,
+        footer,
+      }
+    }
+
+    /**
+     * 打开连接对话框（新建 / 编辑共用）。
+     *
+     * `draft.mode === 'edit'` 时端点坐标只读（编辑对话框不改几何），名称与
+     * 6 个刚度预填文档里的值；`create` 时端点来自两次点选，刚度默认全 0。
+     */
+    const openLinkDialog = (draft) => {
+      if (linkDialog === null) {
+        linkDialogParts = buildLinkDialog()
+        linkDialog = linkDialogParts.dialog
+        wrapper.append(linkDialog)
+      }
+      pendingLink = draft
+      linkDialogParts.title.textContent =
+        draft.mode === 'edit'
+          ? t('struct.link.dialog.edit', { id: draft.id })
+          : t('struct.link.dialog.new')
+      linkDialogParts.endpoint1.textContent = endpointLine(1, draft.startRef, draft.positions[0])
+      linkDialogParts.endpoint2.textContent = endpointLine(2, draft.endRef, draft.positions[1])
+      linkDialogParts.nameInput.value =
+        typeof draft.name === 'string' ? draft.name : ''
+      fillLinkStiffness(
+        draft.mode === 'edit' ? stiffnessFromLink({ stiffness: draft.stiffness }) : ['0', '0', '0', '0', '0', '0'],
+      )
+      linkDialogParts.selfNote.style.display = isSelfConnection(draft.positions) ? 'block' : 'none'
+      linkDialogParts.error.style.display = 'none'
+      linkDialogParts.error.textContent = ''
+      showDrawDialog(linkDialog)
+      // 焦点放在第一个刚度输入：用户来这个对话框就是为了填它（不是名字）。
+      linkDialogParts.inputs.UX.focus?.()
+      linkDialogParts.inputs.UX.select?.()
+    }
+
+    /** 创建草稿：两点来自 `clickDraw` 的 `confirm-link` effect。 */
+    const openLinkCreateDialog = (start, startRef, end, endRef) => {
+      openLinkDialog({
+        mode: 'create',
+        positions: [start, end],
+        startRef,
+        endRef,
+      })
+    }
+
+    /** 编辑草稿：树上点击 / 属性面板按钮经窗口事件送进来。 */
+    const openLinkEditDialog = (link) => {
+      const positions = linkPositions(link)
+      if (positions === undefined) {
+        prompt.error(t('struct.link.error.positions'))
+        return false
+      }
+      openLinkDialog({
+        mode: 'edit',
+        id: Number.isInteger(link?.id) ? link.id : 0,
+        positions,
+        startRef: resolveLinkPointRef(positions[0]),
+        endRef: resolveLinkPointRef(positions[1]),
+        name: typeof link.name === 'string' ? link.name : '',
+        stiffness: link.stiffness,
+      })
+      return true
+    }
+
+    /**
+     * 保存连接（create / update）。
+     *
+     * 失败**保留对话框与已填刚度**（任务要求）：服务端原因写进 `.bio-link-error`，
+     * 不关窗、不清输入。成功才退出绘制态（仅新建）并选中新 Link。
+     */
+    const submitLink = async () => {
+      if (drawSaving || pendingLink === null || linkDialogParts === null) return
+      const parsed = stiffnessFromInputs(
+        LINK_AXES.map((spec) => linkDialogParts.inputs[spec.axis].value),
+      )
+      if (!parsed.ok) {
+        linkDialogParts.error.textContent = parsed.issues.map((issue) => issue.message).join('\n')
+        linkDialogParts.error.style.display = 'block'
+        return
+      }
+      const draft = pendingLink
+      let body
+      try {
+        body =
+          draft.mode === 'edit'
+            ? updateLinkPayload(draft.id, {
+                name: linkDialogParts.nameInput.value,
+                stiffness: parsed.stiffness,
+              })
+            : createLinkPayload({
+                name: linkDialogParts.nameInput.value,
+                positions: draft.positions,
+                stiffness: parsed.stiffness,
+              })
+      } catch (error) {
+        linkDialogParts.error.textContent =
+          error instanceof Error ? error.message : String(error)
+        linkDialogParts.error.style.display = 'block'
+        return
+      }
+      drawSaving = true
+      linkDialogParts.footer.confirm.disabled = true
+      try {
+        const result = await postDraw('/api/struct/links', body)
+        if (!result.ok) {
+          const reason = issueTextOf(result.payload)
+          linkDialogParts.error.textContent = t('struct.link.error.saveFailed', { reason })
+          linkDialogParts.error.style.display = 'block'
+          return
+        }
+        const id = draft.mode === 'edit' ? draft.id : Number(result.payload?.id)
+        closeDrawDialogs()
+        pendingLink = null
+        // 文档快照要更新：连接本身不改变 `/api/state` 的几何，但"悬空端点"
+        // 与属性面板的刚度都读 `store.document`。
+        await store.refreshDocument()
+        if (draft.mode === 'create') {
+          applyDrawState(exitDrawMode())
+          notifyDraw(
+            Number.isInteger(id) && id > 0
+              ? t('struct.link.created', { id })
+              : t('struct.link.created', { id: '?' }),
+          )
+        } else {
+          notifyDraw(t('struct.link.updated', { id: Number.isInteger(id) ? id : '?' }))
+        }
+        if (!(Number.isInteger(id) && id > 0)) return
+        // 新建后选中新 Link（属性面板/模型树据此高亮）；同时广播给工作台。
+        store.selectLink(id)
+        const link = (Array.isArray(store.document?.links) ? store.document.links : []).find(
+          (candidate) => candidate?.id === id,
+        )
+        if (link === undefined) return
+        const warnings = danglingEndpointWarnings(store.document, link)
+        if (warnings.length > 0) {
+          // 悬空端点不阻止保存（文档本身自洽），但必须让用户知道"这条连接
+          // 之后很可能算不出结果"——否则用户拿 MATRIX_SINGULAR 去猜。
+          prompt.error(
+            warnings.map((warning) => `${warning.code}\n${warning.message}`).join('\n\n'),
+          )
+        }
+      } finally {
+        drawSaving = false
+        if (linkDialogParts !== null) linkDialogParts.footer.confirm.disabled = false
+      }
+    }
+
+    /**
+     * 连接编辑 / 删除的跨包请求（`bio:struct-link-edit` / `bio:struct-link-delete`）。
+     *
+     * 为什么用窗口事件：模型树与属性面板在 `bio-plugin-struct-workbench`，
+     * 两个客户端插件互不依赖（换 profile 可能只装一个）。连接的 HTTP 写入口
+     * 在本插件（与构件 / 支座的 POST 同一条 `postDraw`），工作台只派发意图，
+     * `detail.handled` 告诉它"有没有人接住"——没装视口时如实提示，不假装。
+     */
+    const onLinkEditRequest = (event) => {
+      const detail = event?.detail
+      if (detail === null || typeof detail !== 'object') return
+      const handled = openLinkEditDialog(detail.link)
+      detail.handled = handled === true
+    }
+    const onLinkDeleteRequest = (event) => {
+      const detail = event?.detail
+      if (detail === null || typeof detail !== 'object') return
+      const id = Number(detail.id)
+      if (!Number.isInteger(id) || id <= 0) {
+        detail.handled = false
+        return
+      }
+      detail.handled = true
+      void (async () => {
+        if (drawSaving) return
+        drawSaving = true
+        try {
+          const result = await postDraw('/api/struct/links', { action: 'remove', id })
+          if (!result.ok) {
+            prompt.error(
+              t('struct.link.error.deleteFailed', { reason: issueTextOf(result.payload) }),
+            )
+            return
+          }
+          if (store.selectionRef?.kind === 'link' && store.selectionRef.id === id) {
+            store.select(null)
+          }
+          await store.refreshDocument()
+          notifyDraw(t('struct.link.deleted', { id }))
+        } finally {
+          drawSaving = false
+        }
+      })()
+    }
+    window.addEventListener(LINK_EDIT_EVENT, onLinkEditRequest)
+    window.addEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
+
     const syncSupportDofs = () => {
       const mask = SUPPORT_PRESET_MASKS[supportPreset.value] ?? 0
       const labels = ['uX', 'uY', 'uZ', 'θX', 'θY', 'θZ']
@@ -3258,10 +3649,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 同一时刻只开一个对话框：切换工具 / 重开参数时先关另一个。
       if (dialog !== memberDialog) memberDialog.style.display = 'none'
       if (dialog !== supportDialog) supportDialog.style.display = 'none'
+      if (linkDialog !== null && dialog !== linkDialog) linkDialog.style.display = 'none'
     }
     const closeDrawDialogs = () => {
       memberDialog.style.display = 'none'
       supportDialog.style.display = 'none'
+      if (linkDialog !== null) {
+        // 连接对话框是打开时重建的（标签要跟当前语言），关闭即整棵移除，
+        // 不留下"隐藏的旧标签"下一次误用。
+        linkDialog.remove()
+        linkDialog = null
+        linkDialogParts = null
+      }
       drawDialogOpen = false
     }
 
@@ -3436,6 +3835,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         closeDrawDialogs()
         pendingMember = null
         pendingSupport = null
+        pendingLink = null
       }
       drawState = next
       applyMouseButtons(null)
@@ -3506,6 +3906,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       if (effect.type === 'pick-support') {
         openSupportDialog(effect.point, effect.ref)
+        return
+      }
+      if (effect.type === 'confirm-link') {
+        openLinkCreateDialog(effect.start, effect.startRef, effect.end, effect.endRef)
       }
     }
 
@@ -3529,9 +3933,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 卸载时释放点画专属的资源（共享材质/几何在此统一 dispose）。 */
     const disposeDraw = () => {
       window.clearTimeout(drawNoticeTimer)
+      window.removeEventListener(LINK_EDIT_EVENT, onLinkEditRequest)
+      window.removeEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
       closeDrawDialogs()
       pendingMember = null
       pendingSupport = null
+      pendingLink = null
       drawState = createDrawState()
       applyMouseButtons(null)
       drawLineGeometry.dispose()

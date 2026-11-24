@@ -119,6 +119,14 @@ export const store = {
   selectedMembers: [],
   selectedNodes: [],
   /**
+   * 单独选中的连接 id（`null` = 没有选中连接）。
+   *
+   * 连接不是构件/节点：它没有可高亮的三维几何（派生时才变成 `link` 单元），
+   * 所以不塞进 `selectedMembers`。工作台的模型树/属性面板通过
+   * `bio:struct-selection-changed` 的 `links` 字段知道"当前选的是哪条连接"。
+   */
+  selectedLink: null,
+  /**
    * 鼠标交互 profile：`'rhino'`（默认：左键拖拽=框选、右键拖=旋转）/
    * `'sap'`（旧方案：左键拖=旋转）。本地界面偏好，见 `persist.js`。
    */
@@ -232,6 +240,7 @@ export const store = {
     this.selectionRef = null
     this.selectedMembers = []
     this.selectedNodes = []
+    this.selectedLink = null
     this.solution = null
     this.modal = null
     this.buckling = null
@@ -415,6 +424,10 @@ export const store = {
     }
     if (typeof target === 'object' && Number.isFinite(target.id)) {
       const kind = typeof target.kind === 'string' ? target.kind : 'member'
+      if (kind === 'link') {
+        this.selectLink(target.id)
+        return
+      }
       this.selectMany(
         kind === 'node'
           ? { members: [], nodes: [target.id] }
@@ -439,6 +452,8 @@ export const store = {
     const mode = options !== null && typeof options === 'object' ? options.mode : undefined
     this.selectedMembers = mergeSelectionIds(this.selectedMembers, source.members, mode)
     this.selectedNodes = mergeSelectionIds(this.selectedNodes, source.nodes, mode)
+    // 选构件/结点会清掉连接选中：同一时刻只有一个"主选中"。
+    this.selectedLink = null
 
     const primaryMember = this.selectedMembers.at(-1)
     const primaryNode = this.selectedNodes.at(-1)
@@ -452,6 +467,25 @@ export const store = {
       this.selection = null
       this.selectionRef = null
     }
+    this.emit()
+    broadcastSelectionChanged()
+    return true
+  },
+
+  /**
+   * 选中一条连接（点画创建成功后，或树/属性面板反向调用）。
+   *
+   * 连接没有可高亮的三维几何，但仍要占据"主选中"：属性面板据此显示刚度，
+   * 模型树据此高亮行。多选集合随之清空——连接不能与构件/结点混选。
+   */
+  selectLink(id) {
+    const wanted = Number(id)
+    if (!Number.isInteger(wanted) || wanted <= 0) return false
+    this.selectedMembers = []
+    this.selectedNodes = []
+    this.selection = null
+    this.selectedLink = wanted
+    this.selectionRef = { kind: 'link', id: wanted }
     this.emit()
     broadcastSelectionChanged()
     return true
@@ -726,6 +760,8 @@ export function broadcastSelectionChanged(targetWindow = globalThis.window) {
         detail: {
           members: [...store.selectedMembers],
           nodes: [...store.selectedNodes],
+          // 连接单独一条：接收方（工作台 store）据此把主选中设成 `{kind:'link',id}`。
+          links: store.selectedLink === null ? [] : [store.selectedLink],
           primary: store.selectionRef === null ? null : { ...store.selectionRef },
         },
       }),
