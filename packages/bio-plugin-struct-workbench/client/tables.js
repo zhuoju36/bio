@@ -1306,19 +1306,20 @@ export function buildLoadTable(view, range) {
  * 总览，其余值走「按分量」视图（列集合不同，所以不是同一张表的过滤）。
  */
 export function buildTables(view, activeTab, range, component) {
-  const resultTable =
-    component === undefined || component === RESULT_COMPONENT_OVERVIEW
+  if (activeTab === 'results') {
+    return component === undefined || component === RESULT_COMPONENT_OVERVIEW
       ? buildResultTable(view, range)
       : buildComponentResultTable(view, component, range)
-  return activeTab === 'results'
-    ? resultTable
-    : activeTab === 'loads'
-      ? buildLoadTable(view, range)
-      : activeTab === 'issues'
-        ? buildIssueTable(view, range)
-        : activeTab === 'messages'
-          ? buildMessageTable(view, range)
-          : buildMemberTable(view, range)
+  }
+  // 只有结果标签才构建结果表：按分量视图是一次 O(构件 × 单元) 扫描，不能让
+  // 构件表/荷载表的每次重绘都白付这笔钱（10 万构件时是明显卡顿）。
+  return activeTab === 'loads'
+    ? buildLoadTable(view, range)
+    : activeTab === 'issues'
+      ? buildIssueTable(view, range)
+      : activeTab === 'messages'
+        ? buildMessageTable(view, range)
+        : buildMemberTable(view, range)
 }
 
 /**

@@ -1051,3 +1051,21 @@ test('分量结果表（1000 构件）：DOM 行数 < 60，仍走虚拟列表', 
   assert.ok(rows.length < 60, `1000 构件只渲染可见窗口，实测 ${rows.length} 行`)
   unmount()
 })
+
+test('buildTables：分量只在结果标签下生效；其它标签不会构建结果表', () => {
+  const view = componentView('N')
+  // 结果标签 + 分量 → 按分量表的列。
+  assert.deepEqual(
+    buildTables(view, 'results', undefined, 'N').columns.map((column) => column.key),
+    ['member', 'case', 'end', 'value', 'unit'],
+  )
+  // 结果标签 + overview / 未指定 → 原来的六列总览。
+  assert.equal(buildTables(view, 'results', undefined, RESULT_COMPONENT_OVERVIEW).columns.length, 6)
+  assert.equal(buildTables(view, 'results').columns.length, 6)
+  // 其它标签即使把分量传进来也不生效（不构建结果表：按分量是 O(构件×单元) 扫描）。
+  assert.deepEqual(
+    buildTables(view, 'members', undefined, 'N').columns.map((column) => column.key),
+    ['id', 'kind', 'section', 'material', 'beta', 'length', 'status'],
+  )
+  assert.equal(buildTables(view, 'messages', undefined, 'N').columns.length, 3)
+})
