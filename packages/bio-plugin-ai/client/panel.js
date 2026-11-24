@@ -345,8 +345,13 @@ export function createAssistantPanel(options = {}) {
         if (context.workspaceName !== undefined) add(context.workspaceName)
         if (context.selectedCount > 0) add(`选中 ${context.selectedCount} 构件`, 'is-accent')
         add(context.unit, 'is-num')
-        if (context.derivation !== undefined) add(`派生 ${context.derivation}`)
-        if (catalog.length === 0) add('当前 profile 没有可调用的工具', 'is-warn')
+        // 不再复述派生指纹：状态栏（`派生 <指纹>`）已经一直显示它，
+        // 底栏 chip 再抄一遍只是占位置（审计条目 ⑥）。指纹仍在
+        // 下方「本轮上下文」里，排障时要看得到。
+        //
+        // 能力缺失仍是**必须说的**：没有工具时 AI 只能对话、不能动模型，
+        // 这行短提示负责"别让用户以为它没反应"。
+        if (catalog.length === 0) add('没有可调用的工具', 'is-warn')
       }
 
       const renderContextPane = (context) => {
