@@ -38,6 +38,8 @@
  * SVG：没有 `innerHTML`，用户可控文本永远走 `textContent`，不存在注入路径。
  */
 
+import { t } from './i18n.js'
+
 /** 提示条高度（px）。视口按这个高度在 HUD 下方预留位置。 */
 export const PROMPT_BAR_HEIGHT = 32
 
@@ -335,14 +337,14 @@ export function createPromptBar(host) {
       )
     }
 
-    if (spec.retry !== null) host.append(makeButton('重试', spec.retry))
+    if (spec.retry !== null) host.append(makeButton(t('struct.prompt.retry'), spec.retry))
 
     // command 态按需求始终提供「取消 Esc」；没有 cancel 回调时退化为收起提示条
     // （下一次命令会重新写回 idle，不会把带子永久留在空状态）。
     if (spec.state === 'command') {
       const cancel = spec.cancel ?? clear
       currentCancel = cancel
-      host.append(makeButton('取消 Esc', cancel, { danger: true }))
+      host.append(makeButton(t('struct.prompt.cancel'), cancel, { danger: true }))
     } else if (spec.state === 'busy' && spec.cancel !== null) {
       host.append(makeButton('取消', spec.cancel, { danger: true }))
     } else if (spec.state === 'error' && spec.cancel !== null) {

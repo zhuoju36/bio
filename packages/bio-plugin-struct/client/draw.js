@@ -36,15 +36,16 @@
 
 import { t } from './i18n.js'
 
-/** 绘制模式（与三条件命令的 id 对应）。 */
+/** 绘制模式（与四条建模命令的 id 对应）。 */
 export const DRAW_MODES = Object.freeze({
   member: 'member',
   node: 'node',
   support: 'support',
+  link: 'link',
 })
 
 /** 全部合法模式名（白名单；未知值一律忽略）。 */
-export const DRAW_MODE_LIST = Object.freeze(['member', 'node', 'support'])
+export const DRAW_MODE_LIST = Object.freeze(['member', 'node', 'support', 'link'])
 
 /** 吸附容差（CSS 像素）：与视口线框拾取同一量级。 */
 export const DRAW_PIXEL_TOLERANCE = 10
@@ -319,8 +320,15 @@ export function createDrawState() {
   return {
     mode: null,
     stage: DRAW_STAGES.idle,
-    /** 构件起点（`awaiting-end` / `confirming` 时存在）。 */
+    /** 构件 / 连接的起点（`awaiting-end` / `confirming` 时存在）。 */
     start: null,
+    /**
+     * 起点的吸附引用（`{kind:'node',id}` / `{kind:'endpoint',…}` / `{kind:'isolated',…}`）。
+     *
+     * 连接对话框要显示"端点 1：节点 #12"，所以不能只留坐标——坐标反查不出
+     * 用户当时吸到的是节点、构件端还是网格点。
+     */
+    startRef: null,
     /** 最近一次吸附结果（含 kind / point / screen / ref）。 */
     cursor: null,
     /** 最近一次失败的可操作消息（成功或移动后清空）。 */
@@ -343,6 +351,7 @@ export function toggleDrawMode(state, mode) {
       mode,
       stage: DRAW_STAGES.awaitingStart,
       start: null,
+      startRef: null,
       cursor: null,
       error: null,
     },
@@ -419,6 +428,45 @@ export function clickDraw(state, snap) {
     }
   }
 
+  // 连接（Link）：同样两步点选，但**允许**两端落在同一节点。
+  //
+  // 文档层用坐标表达端点（没有结点实体），同坐标的两端在派生时合并成同一个
+  // 分析结点、刚度贡献为零。这是文档层能表达的"零长度半刚性"边界（见
+  // derive.ts 的 link-self-connection），拒绝保存会让"先建再挪"走不通；
+  // 界面在对话框里明确提示，而不是替用户拒绝。
+  if (state.mode === DRAW_MODES.link) {
+    if (state.start === null) {
+      return {
+        state: {
+          ...state,
+          start: point,
+          startRef: snap.ref ?? null,
+          stage: DRAW_STAGES.awaitingEnd,
+          cursor: snap,
+          error: null,
+        },
+        effect: { type: 'start-link', point, ref: snap.ref },
+      }
+    }
+    const sameNode = sameNodeKey(state.start, point)
+    return {
+      state: {
+        ...state,
+        cursor: snap,
+        stage: DRAW_STAGES.confirming,
+        error: null,
+      },
+      effect: {
+        type: 'confirm-link',
+        start: state.start,
+        startRef: state.startRef,
+        end: point,
+        endRef: snap.ref,
+        sameNode,
+      },
+    }
+  }
+
   // 构件：两步点选。
   if (state.start === null) {
     return {
@@ -459,10 +507,13 @@ export function failDraw(state, message) {
   return { ...state, error: text }
 }
 
-/** 确认对话框被取消：回到"等终点"（构件）或"等点"（其它），不丢起点。 */
+/** 确认对话框被取消：回到"等终点"（构件 / 连接）或"等点"（其它），不丢起点。 */
 export function dismissDrawDialog(state) {
   if (state === null || typeof state !== 'object') return state
-  if (state.mode === DRAW_MODES.member && state.start !== null) {
+  if (
+    (state.mode === DRAW_MODES.member || state.mode === DRAW_MODES.link) &&
+    state.start !== null
+  ) {
     return { ...state, stage: DRAW_STAGES.awaitingEnd, error: null }
   }
   return { ...state, stage: DRAW_STAGES.awaitingStart, error: null }
@@ -473,9 +524,10 @@ export function isConfirming(state) {
   return state !== null && typeof state === 'object' && state.stage === DRAW_STAGES.confirming
 }
 
-/** 当前绘制态对应的橡皮筋（只在构件模式且已有起点时存在）。 */
+/** 当前绘制态对应的橡皮筋（构件 / 连接模式且已有起点时存在）。 */
 export function drawPreview(state) {
-  if (state === null || typeof state !== 'object' || state.mode !== DRAW_MODES.member) return undefined
+  if (state === null || typeof state !== 'object') return undefined
+  if (state.mode !== DRAW_MODES.member && state.mode !== DRAW_MODES.link) return undefined
   if (state.start === null || state.cursor === null) return undefined
   return rubberBand(state.start, state.cursor.point)
 }
@@ -487,6 +539,22 @@ export function drawPreview(state) {
  */
 export function drawPrompt(state) {
   if (state === null || typeof state !== 'object' || state.mode === null) return undefined
+  if (state.mode === DRAW_MODES.link) {
+    // 任务书给的两步文案逐字保留：第一步提示吸附优先级，第二步确认刚度。
+    if (state.start === null) {
+      return {
+        message: t('struct.link.prompt.start'),
+        hint: t('struct.link.prompt.snap'),
+      }
+    }
+    if (state.stage === DRAW_STAGES.confirming) {
+      return { message: t('struct.link.prompt.stiffness'), hint: t('struct.link.prompt.snap') }
+    }
+    return {
+      message: t('struct.link.prompt.end'),
+      hint: t('struct.link.prompt.snap'),
+    }
+  }
   if (state.mode === DRAW_MODES.node) {
     return {
       message: '点取孤立节点位置（Esc / 右键取消）',
@@ -523,6 +591,7 @@ export function drawCommandTitle(mode, state) {
   if (!active) {
     if (mode === DRAW_MODES.member) return t('struct.model.member')
     if (mode === DRAW_MODES.node) return t('struct.model.node')
+    if (mode === DRAW_MODES.link) return t('struct.model.link')
     return t('struct.model.support')
   }
   return `✓ ${t('struct.model.drawing')}`

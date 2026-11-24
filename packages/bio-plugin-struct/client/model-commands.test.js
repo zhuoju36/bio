@@ -1,5 +1,5 @@
 /**
- * 「建模」页三条点画命令的**注册契约**。
+ * 「建模」页四条点画命令的**注册契约**。
  *
  * 锁的是用户能看到的：按钮 id 与骨架占位一致、标题随绘制态变 `✓ 绘制中`、
  * 再次点击同一命令退出、视口未挂载/文档未载入时把原因说出来（不是静默无反应）。
@@ -42,12 +42,17 @@ function createFakeViewport() {
   }
 }
 
-test('三条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () => {
+test('四条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () => {
   const viewport = createFakeViewport()
   const commands = createModelCommands({ viewport })
   assert.deepEqual(
     commands.map((command) => command.id),
-    ['struct.model.member', 'struct.model.node', 'struct.model.support'],
+    [
+      'struct.model.member',
+      'struct.model.node',
+      'struct.model.support',
+      'struct.model.link',
+    ],
   )
   for (const command of commands) {
     assert.equal(command.tab, MODEL_TAB)
@@ -58,7 +63,31 @@ test('三条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () 
   assert.equal(commands[0].title(), '构件')
   assert.equal(commands[1].title(), '节点')
   assert.equal(commands[2].title(), '支座')
+  assert.equal(commands[3].title(), '连接')
   assert.equal(MODEL_ICONS.node.includes('<circle'), true)
+  assert.equal(MODEL_ICONS.link.includes('<path'), true)
+})
+
+test('「连接」命令：在「节点与支座」组、order 紧随支座（21 → 22）', () => {
+  const commands = createModelCommands({ viewport: createFakeViewport() })
+  const support = commands.find((command) => command.id === 'struct.model.support')
+  const link = commands.find((command) => command.id === 'struct.model.link')
+  assert.equal(link.tab, 'model')
+  assert.equal(link.group, '节点与支座')
+  assert.equal(link.order, support.order + 1)
+  assert.equal(link.size, 'large')
+})
+
+test('点击「连接」进入绘制态 → 标题 ✓ 绘制中；再点同一命令退出', () => {
+  const viewport = createFakeViewport()
+  const link = createModelCommands({ viewport }).find(
+    (command) => command.id === 'struct.model.link',
+  )
+  link.run()
+  assert.deepEqual(viewport.calls, [DRAW_MODES.link])
+  assert.equal(link.title(), '✓ 绘制中')
+  link.run()
+  assert.equal(link.title(), '连接')
 })
 
 test('点击「构件」进入绘制态 → 标题变 ✓ 绘制中；再点同一命令退出', () => {
@@ -105,7 +134,7 @@ test('进入绘制态不调用 report（提示条由视口维护下一步指引�
   assert.deepEqual(reported, [])
 })
 
-test('注册器：注册三条命令；标题变化后重注册，同 id 占位只告警一次', () => {
+test('注册器：注册四条命令；标题变化后重注册，同 id 占位只告警一次', () => {
   const viewport = createFakeViewport()
   const registered = new Map()
   const warns = []
@@ -130,6 +159,7 @@ test('注册器：注册三条命令；标题变化后重注册，同 id 占位�
     'struct.model.member',
     'struct.model.node',
     'struct.model.support',
+    'struct.model.link',
   ])
   const firstSeq = registered.get('struct.model.member').seq
 

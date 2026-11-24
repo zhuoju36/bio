@@ -310,3 +310,79 @@ test('常量：容差 10px、默认格距 1m（与视口/楼层网格同口径�
   assert.equal(DRAW_GRID_SPACING, 1)
   close(distance3([0, 0, 0], [1, 2, 2]), 3)
 })
+
+/* ─────────────────────────── 连接（Link） ─────────────────────────── */
+
+test('连接：两步点选产生 start-link / confirm-link，起点吸附引用被保留', () => {
+  let { state } = toggleDrawMode(createDrawState(), DRAW_MODES.link)
+  assert.equal(state.mode, 'link')
+
+  const first = clickDraw(state, {
+    kind: 'node',
+    point: [6, 0, 4],
+    ref: { kind: 'node', id: 12 },
+  })
+  assert.equal(first.effect.type, 'start-link')
+  assert.deepEqual(first.effect.point, [6, 0, 4])
+  assert.deepEqual(first.state.startRef, { kind: 'node', id: 12 })
+  assert.equal(first.state.stage, 'awaiting-end')
+
+  const second = clickDraw(first.state, {
+    kind: 'node',
+    point: [6, 0, 0],
+    ref: { kind: 'node', id: 7 },
+  })
+  assert.equal(second.effect.type, 'confirm-link')
+  assert.deepEqual(second.effect.start, [6, 0, 4])
+  assert.deepEqual(second.effect.startRef, { kind: 'node', id: 12 })
+  assert.deepEqual(second.effect.end, [6, 0, 0])
+  assert.deepEqual(second.effect.endRef, { kind: 'node', id: 7 })
+  assert.equal(second.effect.sameNode, false)
+  assert.equal(second.state.stage, 'confirming')
+})
+
+test('连接：两端量化到同一节点**允许**（effect.sameNode=true），不 reject', () => {
+  let { state } = toggleDrawMode(createDrawState(), DRAW_MODES.link)
+  state = clickDraw(state, snapAt([6, 0, 4], 'node')).state
+  const result = clickDraw(state, {
+    kind: 'node',
+    point: [6 + 4e-7, 0, 4],
+    ref: { kind: 'node', id: 12 },
+  })
+  assert.equal(result.effect.type, 'confirm-link', '同节点不是错误：刚度贡献为零由对话框提示')
+  assert.equal(result.effect.sameNode, true)
+})
+
+test('连接：橡皮筋预览与提示条（含吸附优先级）', () => {
+  let { state } = toggleDrawMode(createDrawState(), DRAW_MODES.link)
+  assert.equal(drawPreview(state), undefined)
+
+  state = clickDraw(state, snapAt([0, 0, 0])).state
+  state = moveDrawCursor(state, snapAt([3, 0, 4]))
+  const band = drawPreview(state)
+  assert.ok(band !== undefined)
+  close(band.length, 5)
+
+  const firstPrompt = drawPrompt(toggleDrawMode(createDrawState(), DRAW_MODES.link).state)
+  assert.match(firstPrompt.message, /连接端点 1/)
+  assert.match(firstPrompt.hint, /节点 > 构件端点 > 网格/)
+  const secondPrompt = drawPrompt(state)
+  assert.match(secondPrompt.message, /连接端点 2/)
+  const confirming = drawPrompt({
+    ...state,
+    stage: 'confirming',
+    start: state.start,
+  })
+  assert.match(confirming.message, /6 个对角刚度/)
+})
+
+test('连接：取消对话框回到"等端点 2"，起点不丢；标题显示 ✓ 绘制中', () => {
+  let { state } = toggleDrawMode(createDrawState(), DRAW_MODES.link)
+  state = clickDraw(state, snapAt([0, 0, 0])).state
+  state = clickDraw(state, snapAt([0, 0, 4])).state
+  const dismissed = dismissDrawDialog(state)
+  assert.equal(dismissed.stage, 'awaiting-end')
+  assert.deepEqual(dismissed.start, [0, 0, 0])
+  assert.equal(drawCommandTitle(DRAW_MODES.link, state), '✓ 绘制中')
+  assert.equal(drawCommandTitle(DRAW_MODES.link, createDrawState()), '连接')
+})
