@@ -44,13 +44,15 @@ function solutionPayload(overrides = {}) {
   }
 }
 
-test('applySolutionPayload：落地结果、切默认工况、状态栏报「求解 N ms · 输入哈希」', () => {
+test('applySolutionPayload：落地结果、切默认工况、状态栏只报「求解 N ms」', () => {
   resetStore()
   const payload = solutionPayload()
   assert.equal(applySolutionPayload(payload), true)
   assert.equal(store.solution, payload)
   assert.equal(store.caseName, '恒载')
-  assert.match(store.status, /^求解 12 ms · 输入哈希 hash-abc$/)
+  assert.match(store.status, /^求解 12 ms$/)
+  // 状态栏不再重复输入哈希/求解器版本（它们只在右栏结果面板出现一次）。
+  assert.doesNotMatch(store.status, /输入哈希|femrs 0\.1\.0/)
 
   // 已有工况仍在结果里：不要换。
   store.caseName = '风载'
@@ -78,13 +80,13 @@ test('applySolutionPayload：拒绝畸形载荷，不覆盖旧结果', () => {
   assert.equal(store.solution, previous, '坏响应不得覆盖上一份结果')
 })
 
-test('applySolutionPayload：缺 provenance / 缺 elapsedMs 时用破折号而不是编造', () => {
+test('applySolutionPayload：缺 elapsedMs 时用破折号而不是编造', () => {
   resetStore()
   assert.equal(
     applySolutionPayload({ cases: [{ name: 'A' }] }),
     true,
   )
-  assert.match(store.status, /^求解 — ms · 输入哈希 —$/)
+  assert.match(store.status, /^求解 — ms$/)
 })
 
 test('applyStageInactiveMembers：只接收有限数字 id；畸形输入清空幽灵', () => {

@@ -57,10 +57,16 @@ function createApi() {
   return { api, notifications, statuses, opened, refreshCount: () => refreshes }
 }
 
-function createStore({ document = sampleDocument(), run, stale = false, selection = null } = {}) {
+function createStore({
+  document = sampleDocument(),
+  run,
+  stale = false,
+  selection = null,
+  documentIssues,
+} = {}) {
   const refreshes = { count: 0 }
   return {
-    state: { document, run, stale, selection },
+    state: { document, run, stale, selection, documentIssues },
     refreshes,
     refresh() {
       refreshes.count += 1
@@ -136,10 +142,13 @@ test('formatModelCheckMessage：0 问题也要说"0 个问题"', () => {
   )
 })
 
-test('formatSolveStatus：耗时取整，哈希缺失不编造', () => {
-  assert.equal(formatSolveStatus(123.4, 'abcd1234'), '求解 123 ms · 输入哈希 abcd1234')
-  assert.equal(formatSolveStatus(0, ''), '求解 0 ms · 输入哈希 —')
-  assert.equal(formatSolveStatus(Number.NaN, undefined), '求解 — ms · 输入哈希 —')
+test('formatSolveStatus：只报耗时与提示数，不再报输入哈希', () => {
+  // 状态栏不许出现哈希：哈希是排障信息，由右栏结果面板承担（审计条目 ①）。
+  assert.equal(formatSolveStatus(123.4, 5), '求解 123 ms · ⚠ 5 个提示')
+  assert.doesNotMatch(formatSolveStatus(123.4, 5), /输入哈希/)
+  // 提示数未知（undefined）= 不知道，不编造 0。
+  assert.equal(formatSolveStatus(0, undefined), '求解 0 ms')
+  assert.equal(formatSolveStatus(Number.NaN, undefined), '求解 — ms')
 })
 
 test('resolveSourceMethod：按优先顺序找到第一个函数并保留 this', () => {
@@ -241,20 +250,23 @@ test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占�
 
 /* ────────────────────────────── 求解 ────────────────────────────── */
 
-test('求解：调 source.run，状态栏报耗时与输入哈希，并刷新面板', async () => {
+test('求解：调 source.run，状态栏报耗时与提示数（不报哈希），并刷新面板', async () => {
   const { api, notifications, statuses } = createApi()
-  const store = createStore()
+  // 快照里有 2 条提示 → 状态栏紧跟提示数（与工作台状态栏同一口径）。
+  const store = createStore({ documentIssues: [{}, {}] })
   const calls = []
   const source = {
     run() {
       calls.push('run')
+      // 返回值里仍带 inputHash：状态栏**不得**把它显示出来。
       return { elapsedMs: 123, inputHash: 'abcd1234' }
     },
   }
   const controller = createAnalysisCommands({ api, source, store })
   assert.equal(await controller.solve(), true)
   assert.deepEqual(calls, ['run'])
-  assert.equal(statuses.at(-1), '求解 123 ms · 输入哈希 abcd1234')
+  assert.equal(statuses.at(-1), '求解 123 ms · ⚠ 2 个提示')
+  assert.doesNotMatch(statuses.at(-1), /输入哈希/)
   assert.equal(store.refreshes.count, 1)
   assert.deepEqual(notifications, [])
 })
@@ -340,7 +352,7 @@ test('逐阶段：文档没有施工阶段时不发请求', async () => {
   assert.deepEqual(statuses, [])
 })
 
-test('逐阶段：有阶段时调 runStaged，状态栏带阶段数与哈希', async () => {
+test('逐阶段：有阶段时调 runStaged，状态栏带阶段数与提示数（不报哈希）', async () => {
   const { api, statuses } = createApi()
   let calls = 0
   const source = {
@@ -352,11 +364,12 @@ test('逐阶段：有阶段时调 runStaged，状态栏带阶段数与哈希', a
   const controller = createAnalysisCommands({
     api,
     source,
-    store: createStore({ document: stagedDocument() }),
+    store: createStore({ document: stagedDocument(), documentIssues: [{}] }),
   })
   assert.equal(await controller.solveStaged(), true)
   assert.equal(calls, 1)
-  assert.match(statuses.at(-1), /^逐阶段求解 42 ms · 2 个阶段 · 输入哈希 stg-hash$/)
+  assert.match(statuses.at(-1), /^逐阶段求解 42 ms · 2 个阶段 · ⚠ 1 个提示$/)
+  assert.doesNotMatch(statuses.at(-1), /输入哈希/)
 })
 
 test('逐阶段：宿主没有入口时明说缺哪个方法', async () => {

@@ -3,7 +3,7 @@
  *
  * | id | 行为 |
  * |---|---|
- * | `struct.analysis.solve` | 调数据源的 `run()`（缺则 `solve()`），状态栏报耗时与输入哈希 |
+ * | `struct.analysis.solve` | 调数据源的 `run()`（缺则 `solve()`），状态栏报耗时与提示数 |
  * | `struct.analysis.solve-case` | 只跑**选中的工况** + 它的前置（`run({caseName})`，ADR-0024 §2） |
  * | `struct.analysis.solve-staged` | 调 `runStaged()`；文档没有施工阶段时**不发请求** |
  * | `struct.analysis.model-check` | 调数据源的 `check()`（缺则 `documentIssues()`），报 error/warning/info |
@@ -140,11 +140,25 @@ export function formatModelCheckMessage(issues) {
   return `${head}（${formatIssueCounts(counts)}）`
 }
 
-/** 状态栏求解结果：`求解 123 ms · 输入哈希 abcd1234`。 */
-export function formatSolveStatus(elapsedMs, inputHash) {
+/**
+ * 状态栏求解结果：`求解 123 ms · ⚠ 5 个提示`。
+ *
+ * 状态栏只放"会立刻变的两个数"：耗时与提示数。求解器名/版本、输入哈希是
+ * **排障信息**，由右栏结果面板承担——同一份哈希在状态栏和右栏各出现一次，
+ * 会让用户以为它们是两件不同的事（本任务审计条目 ①）。
+ *
+ * `issueCount` 未知（数据源没给问题清单）时**不编造 0**：只报耗时。
+ *
+ * @param {number} elapsedMs
+ * @param {number} [issueCount] 文档校验问题数；`undefined` = 不知道
+ */
+export function formatSolveStatus(elapsedMs, issueCount) {
   const ms = finiteNumber(elapsedMs) === undefined ? '—' : String(Math.round(elapsedMs))
-  const hash = typeof inputHash === 'string' && inputHash !== '' ? inputHash : '—'
-  return `求解 ${ms} ms · 输入哈希 ${hash}`
+  const parts = [`求解 ${ms} ms`]
+  if (Number.isInteger(issueCount) && issueCount >= 0) {
+    parts.push(t('status.issueCount', { count: issueCount }))
+  }
+  return parts.join(' · ')
 }
 
 /** 文档里的施工阶段（只读；畸形输入返回空数组，不抛）。 */
@@ -285,7 +299,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     }
   }
 
-  /** 取本次求解的耗时/哈希：优先用返回值，返回值缺字段时回退到重读后的快照。 */
+  /** 取本次求解的耗时：优先用返回值，返回值缺字段时用重读后的快照。 */
   const solveMeta = (returned, startedAt) => {
     const run = returned !== null && typeof returned === 'object' ? returned : undefined
     const snapshot = store?.state?.run
@@ -293,13 +307,18 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       finiteNumber(run?.elapsedMs) ??
       finiteNumber(snapshot?.elapsedMs) ??
       (typeof startedAt === 'number' ? Date.now() - startedAt : undefined)
-    const hash =
-      typeof run?.inputHash === 'string' && run.inputHash !== ''
-        ? run.inputHash
-        : typeof snapshot?.inputHash === 'string' && snapshot.inputHash !== ''
-          ? snapshot.inputHash
-          : undefined
-    return { elapsed, hash }
+    return { elapsed }
+  }
+
+  /**
+   * 当前快照里的提示数。
+   *
+   * 数据源没给清单时返回 `undefined`（"不知道"），**不是 0**——把"读不到"
+   * 显示成"0 个提示"会让人以为文档没问题（与状态栏/结果面板同一口径）。
+   */
+  const issueCountOf = () => {
+    const issues = store?.state?.documentIssues
+    return Array.isArray(issues) ? issues.length : undefined
   }
 
   /**
@@ -343,7 +362,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       // 留着会让人以为这次也失败了。
       store?.setSolveError?.(null)
       const meta = solveMeta(returned, startedAt)
-      setStatus(formatSolveStatus(meta.elapsed, meta.hash))
+      setStatus(formatSolveStatus(meta.elapsed, issueCountOf()))
       return true
     } catch (error) {
       // 服务端 422 的原文（"构件 #7 的截面不存在"）必须能让用户看到；改写成
@@ -420,10 +439,14 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       refreshPanels()
       const meta = solveMeta(returned, startedAt)
       const stages = Array.isArray(returned?.stages) ? returned.stages.length : undefined
-      setStatus(
-        `逐阶段求解 ${meta.elapsed === undefined ? '—' : String(Math.round(meta.elapsed))} ms` +
-          `${stages === undefined ? '' : ` · ${stages} 个阶段`} · 输入哈希 ${meta.hash ?? '—'}`,
-      )
+      // 与单工况求解同口径：耗时 + 阶段数 + 提示数；哈希只放右栏结果面板。
+      const parts = [
+        `逐阶段求解 ${meta.elapsed === undefined ? '—' : String(Math.round(meta.elapsed))} ms`,
+      ]
+      if (stages !== undefined) parts.push(`${stages} 个阶段`)
+      const issueCount = issueCountOf()
+      if (issueCount !== undefined) parts.push(t('status.issueCount', { count: issueCount }))
+      setStatus(parts.join(' · '))
       return true
     } catch (error) {
       notify(messageOf(error), 'error')
