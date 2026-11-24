@@ -8,6 +8,7 @@
  */
 import { CONTOUR_MODES } from './deformation-contour.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
+import { POINTER_PROFILES } from './pointer-profile.js'
 import { store } from './store.js'
 
 /**
@@ -32,6 +33,16 @@ const DISPLAY_MODE_OPTIONS = [
   ['wire', '点线（默认，适合大模型）'],
   ['solid', '实体（按真实截面尺寸）'],
 ]
+
+/**
+ * 鼠标 profile 选项：文案写清"左键做什么"，因为这一项会把整个左键手感换掉。
+ * 顺序与 `POINTER_PROFILES` 一致（rhino 在前 = 默认）。
+ */
+const POINTER_PROFILE_LABELS = {
+  rhino: 'Rhino 习惯（左键拖=框选，右键拖=旋转）',
+  sap: '旧方案（左键拖=旋转，右键=菜单）',
+}
+const POINTER_PROFILE_OPTIONS = POINTER_PROFILES.map((value) => [value, POINTER_PROFILE_LABELS[value]])
 
 /** 一行带标题的控件（标题在前、控件在后）。 */
 function field(labelText, control) {
@@ -75,6 +86,22 @@ export const displaySettings = {
     modeSelect.title = 'M 切换显示模式。切到实体不改变荷载/标签/支座开关。'
     modeSelect.addEventListener('change', () => store.setDisplayMode(modeSelect.value))
     const mode = field('显示模式（快捷键 M）', modeSelect)
+
+    // ── 鼠标交互 profile ─────────────────────────────────
+    // 这是"手感"级开关：rhino 把左键完全让给拾取/框选，sap 保留旧的左键旋转。
+    const pointerSelect = document.createElement('select')
+    for (const [value, text] of POINTER_PROFILE_OPTIONS) {
+      const option = document.createElement('option')
+      option.value = value
+      option.textContent = text
+      pointerSelect.append(option)
+    }
+    pointerSelect.value = store.pointerProfile
+    pointerSelect.title =
+      'Rhino 习惯：左键点击拾取、左键拖拽框选、右键拖旋转（Shift 平移 / Ctrl 缩放）。' +
+      '旧方案：左键拖旋转、右键弹菜单。'
+    pointerSelect.addEventListener('change', () => store.setPointerProfile(pointerSelect.value))
+    const pointer = field('鼠标习惯', pointerSelect)
 
     // ── 变形放大 ─────────────────────────────────────────
     const scaleInput = document.createElement('input')
@@ -146,6 +173,7 @@ export const displaySettings = {
 
     container.append(
       mode.label,
+      pointer.label,
       grid.row,
       ghost.row,
       loads.row,
@@ -167,6 +195,7 @@ export const displaySettings = {
       if (grid.input.checked !== store.showGrid) grid.input.checked = store.showGrid
       if (gravity.input.checked !== store.showGravity) gravity.input.checked = store.showGravity
       if (modeSelect.value !== store.displayMode) modeSelect.value = store.displayMode
+      if (pointerSelect.value !== store.pointerProfile) pointerSelect.value = store.pointerProfile
       if (viewSelect.value !== store.resultView) viewSelect.value = store.resultView
       if (contourSelect.value !== store.deformationContour) {
         contourSelect.value = store.deformationContour

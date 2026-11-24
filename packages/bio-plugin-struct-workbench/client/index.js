@@ -68,6 +68,16 @@ export function resolveSource(api) {
   return undefined
 }
 
+/**
+ * 视口选择广播事件（与 `bio-plugin-struct/client/store.js` 的
+ * `SELECTION_CHANGED_EVENT` 同名）。
+ *
+ * 为什么不 import 对方：两个客户端插件互不依赖（换 profile 可能只装一个）。
+ * 窗口事件是本仓库既有的跨包约定（`bio:struct-solved` / `bio:struct-set-case`），
+ * 这里沿用；载荷 `{ members, nodes, primary }` 只含正整数 id。
+ */
+const STRUCT_SELECTION_EVENT = 'bio:struct-selection-changed'
+
 /** 材料图标（与骨架占位同一形状，按钮外观连续）。 */
 const MATERIAL_ICON =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
@@ -509,6 +519,16 @@ export const workbenchClient = {
       }
       window.addEventListener(SHOW_TABLE_TAB_EVENT, onShowTableTab)
       disposers.push(() => window.removeEventListener(SHOW_TABLE_TAB_EVENT, onShowTableTab))
+
+      // 视口选择 → 属性/树/表：框选、Shift 追加、Ctrl 切换都会广播集合。
+      // 主选中由 store 自己算（最后加入的构件），三个面板读同一份快照。
+      const onViewportSelection = (event) => {
+        store.setViewportSelection(event?.detail)
+      }
+      window.addEventListener(STRUCT_SELECTION_EVENT, onViewportSelection)
+      disposers.push(() =>
+        window.removeEventListener(STRUCT_SELECTION_EVENT, onViewportSelection),
+      )
     }
 
     return () => {

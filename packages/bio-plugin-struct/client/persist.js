@@ -14,6 +14,7 @@
  * 默认值本身就是契约的一部分（用户裁决：默认"点线"、不显示荷载与信息
  * 标签、不显示支座；网格保留），所以集中写在这里而不是各调用点。
  */
+import { DEFAULT_POINTER_PROFILE, isPointerProfile } from './pointer-profile.js'
 
 /** 偏好键带版本号：字段语义变了就换键，旧值自然失效。 */
 export const DISPLAY_STORAGE_KEY = 'bio-plugin-struct.display.v1'
@@ -26,6 +27,8 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   showLabels: false,
   showSupports: false,
   showGrid: true,
+  /** 鼠标交互习惯：Rhino（左键框选、右键拖旋转）为默认。 */
+  pointerProfile: DEFAULT_POINTER_PROFILE,
 })
 
 const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 'showGrid']
@@ -37,7 +40,8 @@ const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 
  *
  * @param {unknown} raw `JSON.parse` 的结果或任意对象
  * @returns {{displayMode:'wire'|'solid', showLoads:boolean, showGravity:boolean,
- *            showLabels:boolean, showSupports:boolean, showGrid:boolean}}
+ *            showLabels:boolean, showSupports:boolean, showGrid:boolean,
+ *            pointerProfile:'rhino'|'sap'}}
  */
 export function normalizeDisplaySettings(raw) {
   const source = raw !== null && typeof raw === 'object' ? raw : {}
@@ -48,6 +52,9 @@ export function normalizeDisplaySettings(raw) {
   for (const key of BOOLEAN_KEYS) {
     if (typeof source[key] === 'boolean') settings[key] = source[key]
   }
+  // 坏 profile（旧版本没这个字段 / 手改成未知值）回落 rhino，而不是让视口
+  // 自己去猜"左键到底该框选还是旋转"。
+  if (isPointerProfile(source.pointerProfile)) settings.pointerProfile = source.pointerProfile
   return settings
 }
 

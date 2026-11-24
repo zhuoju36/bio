@@ -201,6 +201,30 @@ function normalizeStageId(stageId) {
   return typeof stageId === 'number' && Number.isFinite(stageId) ? stageId : null
 }
 
+/** 任意输入 → 正整数 id 数组（去重、保持顺序、坏 id 丢弃）。 */
+function normalizeSelectionIds(value) {
+  const ids = []
+  if (value === null || value === undefined || typeof value !== 'object') return ids
+  if (!(Symbol.iterator in value)) return ids
+  const seen = new Set()
+  for (const item of value) {
+    const id = Number(item)
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+  }
+  return ids
+}
+
+/** 单选对象 → 集合形态（树/表点击走这条路，保持与视口广播同构）。 */
+function selectionSetOf(selection) {
+  const kind = typeof selection?.kind === 'string' ? selection.kind : null
+  const id = Number(selection?.id)
+  if (!Number.isInteger(id) || id <= 0) return { members: [], nodes: [] }
+  if (kind === 'node') return { members: [], nodes: [id] }
+  return { members: [id], nodes: [] }
+}
+
 /** 创建一个视图状态容器。测试可以各建一个，客户端模块用文件末尾的单例。 */
 export function createWorkbenchStore() {
   const listeners = new Set()
@@ -225,6 +249,14 @@ export function createWorkbenchStore() {
     document: null,
     /** 当前选中的实体：`{ kind: 'member' | 'section' | 'material' | 'group' | 'node', id }`。 */
     selection: null,
+    /**
+     * 视口多选集合：`{ members: number[], nodes: number[] }`。
+     *
+     * 结构视口通过窗口事件 `bio:struct-selection-changed` 广播；树/表/属性
+     * 据此显示"已选 N 个"。`selection` 仍是**主选中**（最后加入的那个），
+     * 既有面板不用改就能继续工作。
+     */
+    selectionSet: { members: [], nodes: [] },
     /**
      * 当前选中的**工况名**（工况树与「运行选中工况」共用），`null` = 未选中。
      *
@@ -471,6 +503,30 @@ export function createWorkbenchStore() {
   /** 选择实体（界面状态，不是文档编辑；不会触发 document-changed）。 */
   function select(selection) {
     state.selection = selection ?? null
+    // 树/表点击是单选：同步集合，避免还显示上一次框选的规模。
+    state.selectionSet = selectionSetOf(state.selection)
+    emit()
+  }
+
+  /**
+   * 接收结构视口广播的多选集合（`bio:struct-selection-changed`）。
+   *
+   * 主选中取"最后加入的构件，没有构件时取最后一个结点"——与结构插件的
+   * `store.selectMany` 同一规则，两边不会对"属性面板该显示谁"各执一词。
+   * 坏载荷收敛成空集合（不抛异常：广播是跨包边界，发方可能来自旧版本）。
+   *
+   * @param {{members?: Iterable<number>, nodes?: Iterable<number>} | null | undefined} detail
+   */
+  function setViewportSelection(detail) {
+    const source = detail !== null && typeof detail === 'object' ? detail : {}
+    const members = normalizeSelectionIds(source.members)
+    const nodes = normalizeSelectionIds(source.nodes)
+    state.selectionSet = { members, nodes }
+    const primaryMember = members.at(-1)
+    const primaryNode = nodes.at(-1)
+    if (primaryMember !== undefined) state.selection = { kind: 'member', id: primaryMember }
+    else if (primaryNode !== undefined) state.selection = { kind: 'node', id: primaryNode }
+    else state.selection = null
     emit()
   }
 
@@ -709,6 +765,7 @@ export function createWorkbenchStore() {
     setChecks,
     setSolveError,
     select,
+    setViewportSelection,
     selectLoad,
     selectCase,
     setCurrentStage,

@@ -56,6 +56,7 @@ function isWireSegment(member) {
  *   }[],
  *   nodes?: readonly {id:number, coords:number[]}[],
  *   selectedId?: number|null,
+ *   selectedIds?: Iterable<number>,
  *   selectedNodeIds?: Iterable<number>,
  *   inactiveIds?: Iterable<number>,
  *   cloud?: {map:Map<number, number|number[]>, min:number, max:number}|null,
@@ -82,6 +83,15 @@ export function buildModelDisplay(input, builders) {
   const visuals = Array.isArray(source.visuals) ? source.visuals : []
   const nodes = Array.isArray(source.nodes) ? source.nodes : []
   const selectedId = Number.isFinite(source.selectedId) ? source.selectedId : null
+  // 多选集合优先：给了 selectedIds 就把它传下去，并清掉单选 id，
+  // 避免旧单选的那根在多选集合之外继续亮着（"恢复时串色"）。
+  const selectedIds =
+    source.selectedIds !== null &&
+    source.selectedIds !== undefined &&
+    typeof source.selectedIds === 'object' &&
+    Symbol.iterator in source.selectedIds
+      ? source.selectedIds
+      : null
   const inactive = source.inactiveIds instanceof Set
     ? source.inactiveIds
     : new Set(source.inactiveIds ?? [])
@@ -133,7 +143,8 @@ export function buildModelDisplay(input, builders) {
 
     if (memberDescriptors.length > 0) {
       const built = deps.wireMembers?.(memberDescriptors, {
-        selectedId,
+        selectedId: selectedIds === null ? selectedId : null,
+        selectedIds,
         inactiveIds: inactive,
         cloud,
       })
@@ -144,7 +155,11 @@ export function buildModelDisplay(input, builders) {
       result.wire.nodes = built ?? null
     }
     if (plateDescriptors.length > 0) {
-      const built = deps.wirePlates?.(plateDescriptors, { selectedId, inactiveIds: inactive })
+      const built = deps.wirePlates?.(plateDescriptors, {
+        selectedId: selectedIds === null ? selectedId : null,
+        selectedIds,
+        inactiveIds: inactive,
+      })
       result.wire.plates = built ?? null
     }
     return result

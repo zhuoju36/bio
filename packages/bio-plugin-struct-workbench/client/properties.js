@@ -79,6 +79,80 @@ function findById(list, id) {
 }
 
 /**
+ * 多选摘要：视口框选/Shift 追加后，属性面板不再假装只有一根。
+ *
+ * 显示"已选 N 个构件（M 个结点）" + **共同**的截面/材料（全部一致时才写，
+ * 否则写"多个截面/材料"）。单根详情仍由点树/表得到——多根时把 N 根的全部
+ * 字段摊平反而看不出重点。
+ *
+ * @param {object} document
+ * @param {{members: readonly number[], nodes: readonly number[]}} selectionSet
+ */
+function buildMultiSelectionProperties(document, selectionSet) {
+  const memberIds = selectionSet.members
+  const nodeIds = selectionSet.nodes
+  const members = memberIds.map((id) => findById(document.members, id)).filter(Boolean)
+
+  const rows = [
+    row('构件', `${memberIds.length} 个`),
+    row('节点', `${nodeIds.length} 个`),
+  ]
+
+  // 共同截面/材料：只在**全部构件都存在且引用一致**时给出具体名字。
+  const commonRef = (field) => {
+    // 有构件已不在文档里：谈不上"共同值"，也不该说"不一致"。
+    if (members.length !== memberIds.length || members.length === 0) return { state: 'unknown' }
+    const ids = new Set(members.map((member) => finiteNumber(member[field])))
+    if (ids.size !== 1) return { state: 'different' }
+    const value = [...ids][0]
+    return value === undefined ? { state: 'missing' } : { state: 'same', id: value }
+  }
+  const sectionRef = commonRef('sectionId')
+  if (sectionRef.state === 'missing') {
+    rows.push(row('共同截面', '未指定'))
+  } else if (sectionRef.state === 'same') {
+    const section = findById(document.sections, sectionRef.id)
+    rows.push(
+      row(
+        '共同截面',
+        section === undefined
+          ? `#${String(sectionRef.id)}（不在文档中）`
+          : `${String(section.name ?? '未命名截面')} #${String(section.id)}`,
+      ),
+    )
+  } else if (sectionRef.state === 'different') {
+    rows.push(row('共同截面', '不一致（多根构件引用不同截面）'))
+  }
+  const materialRef = commonRef('materialId')
+  if (materialRef.state === 'missing') {
+    rows.push(row('共同材料', '未指定'))
+  } else if (materialRef.state === 'same') {
+    const material = findById(document.materials, materialRef.id)
+    rows.push(
+      row(
+        '共同材料',
+        material === undefined
+          ? `#${String(materialRef.id)}（不在文档中）`
+          : `${String(material.name ?? '未命名材料')} #${String(material.id)}`,
+      ),
+    )
+  } else if (materialRef.state === 'different') {
+    rows.push(row('共同材料', '不一致（多根构件引用不同材料）'))
+  }
+
+  const count = memberIds.length + nodeIds.length
+  return {
+    empty: false,
+    message:
+      `已选 ${memberIds.length} 个构件` +
+      (nodeIds.length > 0 ? `（${nodeIds.length} 个节点）` : '') +
+      '。要看单根的全部字段，请在模型树或构件表里点它。',
+    title: `已选 ${count} 个（${memberIds.length} 构件 / ${nodeIds.length} 节点）`,
+    rows,
+  }
+}
+
+/**
  * 来源（`origin`）的可读说明。
  *
  * 省略 `origin` 按契约视为手工填写；库来源把库 id / 版本 / 条目一起显示——
@@ -176,6 +250,17 @@ export function buildProperties(view) {
       title: '属性',
       rows: [],
     }
+  }
+
+  // 多选（框选 / Shift 追加）：显示摘要而不是"只当第一根"。
+  const selectionSet = view?.selectionSet
+  const multiMembers = Array.isArray(selectionSet?.members) ? selectionSet.members : []
+  const multiNodes = Array.isArray(selectionSet?.nodes) ? selectionSet.nodes : []
+  if (multiMembers.length + multiNodes.length > 1) {
+    return buildMultiSelectionProperties(document, {
+      members: multiMembers,
+      nodes: multiNodes,
+    })
   }
 
   const selection = view?.selection
