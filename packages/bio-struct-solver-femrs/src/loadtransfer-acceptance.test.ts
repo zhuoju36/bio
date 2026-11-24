@@ -47,7 +47,7 @@ import type { DerivationResult, DerivationRules, StructModel } from '@zhuoju36/b
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
 import type { AnalysisModel } from '@zhuoju36/bio-struct-analysis'
-import { solveLegacy, solveStagedLegacy } from './test-support.ts'
+import { toLegacyResult } from './test-support.ts'
 
 
 /* ───────────────────── 内核产物探测（与 taper-acceptance 同口径）───────────────── */
@@ -223,12 +223,12 @@ function analyticMidspanDeflection(): number {
 
 /* ───────────────────────── 求解与结果读取 ───────────────────────── */
 
-async function solve(model: AnalysisModel | Parameters<typeof solveLegacy>[1]): Promise<Readonly<Record<string, CaseResult>>> {
+async function solve(model: AnalysisModel): Promise<Readonly<Record<string, CaseResult>>> {
   const solver = new FemrsSolver({
     load: createNodeLoader({ modulePath: FEMRS_PATH! }),
     derivationFingerprint: EULER_RULES.fingerprint,
   })
-  const solved = await solveLegacy(solver, model)
+  const solved = toLegacyResult(await solver.solve(model))
   return solved.cases
 }
 

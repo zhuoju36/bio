@@ -4,12 +4,12 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import type { CaseResult } from '@zhuoju36/bio-struct-analysis'
+import type { AnalysisModel, CaseResult } from '@zhuoju36/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import { solveLegacy, solveStagedLegacy } from './test-support.ts'
-import type { LegacyAnalysisModel } from './test-support.ts'
+import { toLegacyResult } from './test-support.ts'
+import type { LegacySolveResult } from './test-support.ts'
 
 /**
  * 真机验收：`LoadCase.gravityElements`（ADR-0022 §二④）的自重范围。
@@ -70,7 +70,7 @@ function frameElement() {
 const SHELL_PROPS = { E: 3.0e10, nu: 0.2, thickness: 0.2, density: DENSITY } as const
 
 /** 两类单元**互不连接**地放在同一模型里：反力可逐分量相加，方便对拍。 */
-function mixedModel(): LegacyAnalysisModel {
+function mixedModel(): AnalysisModel {
   return {
     dofs: 6,
     nodes: [
@@ -94,7 +94,7 @@ function mixedModel(): LegacyAnalysisModel {
 }
 
 /** 只留杆件的单件模型（同一几何、同一约束）。 */
-function frameOnlyModel(): LegacyAnalysisModel {
+function frameOnlyModel(): AnalysisModel {
   const model = mixedModel()
   return {
     ...model,
@@ -105,7 +105,7 @@ function frameOnlyModel(): LegacyAnalysisModel {
 }
 
 /** 只留壳的单件模型。 */
-function shellOnlyModel(): LegacyAnalysisModel {
+function shellOnlyModel(): AnalysisModel {
   const model = mixedModel()
   return {
     ...model,
@@ -118,7 +118,7 @@ function shellOnlyModel(): LegacyAnalysisModel {
   }
 }
 
-function caseOf(result: { readonly cases: Readonly<Record<string, CaseResult>> }, name: string): CaseResult {
+function caseOf(result: LegacySolveResult, name: string): CaseResult {
   const found = result.cases[name]
   if (found === undefined) throw new Error(`结果里没有工况「${name}」`)
   return found
@@ -144,8 +144,8 @@ function close(actual: number, expected: number, message: string): void {
  * 必须按结点 id 对齐。
  */
 function reactionsByNode(
-  model: LegacyAnalysisModel,
-  result: { readonly cases: Readonly<Record<string, CaseResult>> },
+  model: AnalysisModel,
+  result: LegacySolveResult,
   caseName: string,
 ): Map<number, readonly number[]> {
   const reactions = caseOf(result, caseName).reactions
@@ -163,16 +163,31 @@ test('真机：gravityElements 只让列出的杆件产生自重（壳 0）', { 
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath }) })
 
   // IR 全字段只读：用"新对象"表达"换一组工况"，而不是改原模型。
-  const mixed = {
+  const mixed: AnalysisModel = {
     ...mixedModel(),
-    loadCases: [{ name: '杆件自重', gravity: 1, gravityElements: [1] }],
+    cases: [
+      {
+        name: '杆件自重',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        gravity: 1,
+        gravityElements: [1],
+      },
+    ],
   }
-  const mixedResult = await solveLegacy(solver, mixed)
-  const frameOnly = {
+  const mixedResult = toLegacyResult(await solver.solve(mixed))
+  const frameOnly: AnalysisModel = {
     ...frameOnlyModel(),
-    loadCases: [{ name: '杆件自重', gravity: 1 }],
+    cases: [
+      {
+        name: '杆件自重',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        gravity: 1,
+      },
+    ],
   }
-  const frameReference = await solveLegacy(solver, frameOnly)
+  const frameReference = toLegacyResult(await solver.solve(frameOnly))
 
   const actual = reactionsByNode(mixed, mixedResult, '杆件自重')
   const expected = reactionsByNode(frameOnly, frameReference, '杆件自重')
@@ -196,16 +211,31 @@ test('真机：gravityElements 只让列出的壳产生自重（杆件 0）', { 
   if (modulePath === undefined) { t.skip('未找到 femrs 产物'); return }
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath }) })
 
-  const mixed = {
+  const mixed: AnalysisModel = {
     ...mixedModel(),
-    loadCases: [{ name: '壳自重', gravity: 1, gravityElements: [2] }],
+    cases: [
+      {
+        name: '壳自重',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        gravity: 1,
+        gravityElements: [2],
+      },
+    ],
   }
-  const mixedResult = await solveLegacy(solver, mixed)
-  const shellOnly = {
+  const mixedResult = toLegacyResult(await solver.solve(mixed))
+  const shellOnly: AnalysisModel = {
     ...shellOnlyModel(),
-    loadCases: [{ name: '壳自重', gravity: 1 }],
+    cases: [
+      {
+        name: '壳自重',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        gravity: 1,
+      },
+    ],
   }
-  const shellReference = await solveLegacy(solver, shellOnly)
+  const shellReference = toLegacyResult(await solver.solve(shellOnly))
 
   const actual = reactionsByNode(mixed, mixedResult, '壳自重')
   const expected = reactionsByNode(shellOnly, shellReference, '壳自重')
@@ -229,15 +259,27 @@ test('真机：gravityElements 缺省 = 全部单元，反力 = 两类自重之�
   if (modulePath === undefined) { t.skip('未找到 femrs 产物'); return }
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath }) })
 
-  const mixed = {
+  const mixed: AnalysisModel = {
     ...mixedModel(),
-    loadCases: [
-      { name: '杆件', gravity: 1, gravityElements: [1] },
-      { name: '壳', gravity: 1, gravityElements: [2] },
-      { name: '全部', gravity: 1 },
+    cases: [
+      {
+        name: '杆件',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        gravity: 1,
+        gravityElements: [1],
+      },
+      {
+        name: '壳',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        gravity: 1,
+        gravityElements: [2],
+      },
+      { name: '全部', type: 'linear-static', spec: { type: 'linear-static' }, gravity: 1 },
     ],
   }
-  const result = await solveLegacy(solver, mixed)
+  const result = toLegacyResult(await solver.solve(mixed))
   const frame = caseOf(result, '杆件').reactions
   const shell = caseOf(result, '壳').reactions
   const all = caseOf(result, '全部').reactions

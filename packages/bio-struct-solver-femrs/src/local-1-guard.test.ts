@@ -4,13 +4,13 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
 import { deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
 import type { StructModel } from '@zhuoju36/bio-struct-model'
 import type { LoadDirection } from '@zhuoju36/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import { solveLegacy, solveStagedLegacy } from './test-support.ts'
 
 /**
  * `local-x`（轴向分布荷载）的两层守卫对拍（[ADR-0021](../../../docs/adr/0021-sign-conventions.md) §5.6）。
@@ -101,11 +101,13 @@ test('local-1 守卫：派生期提前失败，且与 femrs 的行为一致', { 
   // assert.rejects 会红——那正是"派生层镜像表要跟着放宽"的信号。
   await assert.rejects(
     () =>
-      solveLegacy(solver, {
+      solver.solve({
         ...baseModel,
-        loadCases: [
+        cases: [
           {
             name: '轴向',
+            type: 'linear-static',
+            spec: { type: 'linear-static' },
             elementLoads: [{ element: 1, components: [1000, 0, 0, 0, 0, 0] }],
           },
         ],
@@ -125,12 +127,17 @@ test('local-1 守卫：派生期提前失败，且与 femrs 的行为一致', { 
     [0, 1000, 0, 0, 0, 0],
     [0, 0, 1000, 0, 0, 0],
   ]) {
-    const result = await solveLegacy(solver, {
+    const result = await solver.solve({
       ...baseModel,
-      loadCases: [
-        { name: '横向', elementLoads: [{ element: 1, components }] },
+      cases: [
+        {
+          name: '横向',
+          type: 'linear-static',
+          spec: { type: 'linear-static' },
+          elementLoads: [{ element: 1, components }],
+        },
       ],
     })
-    assert.ok(result.cases['横向'] !== undefined, `分量 [${components.join(', ')}] 应能求解`)
+    assert.ok(caseResultOf(result, '横向') !== undefined, `分量 [${components.join(', ')}] 应能求解`)
   }
 })
