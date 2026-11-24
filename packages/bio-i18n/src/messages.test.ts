@@ -88,7 +88,6 @@ test('messages：占位符只出现在约定的 key 里，且中英同名', () =
   // 新增带参词条时同步改清单，避免占位符在英文里漏翻成 `{label}`。
   const placeholderKeys = new Set([
     'status.issueCount',
-    'status.issueUnknown',
     'status.derived',
     'status.solveMs',
     'panel.collapse',
