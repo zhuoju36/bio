@@ -6,9 +6,9 @@
  *
  * ## 为什么生成要放在服务端
  *
- * 轴网 → 结点的公式只有一份，住在 `@zhuoju36/bio-struct-model` 的
+ * 轴网 → 节点的公式只有一份，住在 `@zhuoju36/bio-struct-model` 的
  * `generate-frame.ts`。浏览器如果自己再算一遍数量与坐标，迟早与生成器分叉：
- * 对话框说"将生成 48 结点"，真生成出来却是 47——这类错误用户无法自查。
+ * 对话框说"将生成 48 节点"，真生成出来却是 47——这类错误用户无法自查。
  * 所以对话框的统计/预览与最终生成**都请求这两个端点**，前端不复制公式。
  *
  * ## 两种模式
@@ -96,7 +96,7 @@ export interface GenerateSuccess {
   readonly mode: GenerateMode
   /** 生成后的完整文档（`replace` 时是"旧身份 + 新内容"）。 */
   readonly document: ProjectDocument
-  /** 本次生成的统计（结点坐标数 / 构件 / 支座 / 板 / 层数 / 说明）。 */
+  /** 本次生成的统计（节点坐标数 / 构件 / 支座 / 板 / 层数 / 说明）。 */
   readonly report: FrameGenerationReport
   /**
    * 生成结果是否"只能编辑、不能分析"。

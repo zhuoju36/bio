@@ -8,7 +8,7 @@
  * `Float32Array` / `Uint32Array` / `Uint8Array` 后直接建：
  *
  *  - 一个 `LineSegments`：每个构件 2 个顶点（与产品 `wire.js` 的上传布局一致）；
- *  - 一个 `Points`：每个结点 1 个顶点。
+ *  - 一个 `Points`：每个节点 1 个顶点。
  *
  * 因此 draw call 固定为 2（不含 three 内部的后处理），triangles 恒为 0——
  * 报告里"triangles 0"是线框模式的真实值，不是没测到。页面**不**装配产品
@@ -20,7 +20,7 @@
  * `LineSegments.raycast` 对 10 万条线段逐条算距离；本机实测 102 480 条线段
  * 单次约 60 ms，`Points` 35 721 点约 25 ms，都过不了 16 ms 的验收线。
  * 产品视口若照搬默认 Raycaster，10 万构件下点一下就要卡两帧。所以这里在
- * 建几何时**一次性**建一个均匀网格宽相（段按 AABB 落格、结点按坐标落格），
+ * 建几何时**一次性**建一个均匀网格宽相（段按 AABB 落格、节点按坐标落格），
  * 拾取时只测射线穿过的格子里的候选。`pick` 计时包含宽相 + 候选精测，
  * 即"线框方案在带空间索引时的上限"，不是偷偷跳过拾取。
  *
@@ -71,7 +71,7 @@ const state = {
   preset,
   memberCount: 0,
   nodeCount: 0,
-  /** 模型顶点数 = 构件 2 顶点 + 结点 1 顶点（不含网格）。 */
+  /** 模型顶点数 = 构件 2 顶点 + 节点 1 顶点（不含网格）。 */
   vertices: 0,
   fps: 0,
   drawCalls: 0,
@@ -201,7 +201,7 @@ function parseGeometry(buffer) {
     nodeCount * 3
   if (buffer.byteLength !== expected) {
     throw new Error(
-      `几何载荷长度 ${buffer.byteLength} 字节与声明（${memberCount} 构件 / ${nodeCount} 结点）不符：期望 ${expected}`,
+      `几何载荷长度 ${buffer.byteLength} 字节与声明（${memberCount} 构件 / ${nodeCount} 节点）不符：期望 ${expected}`,
     )
   }
 
@@ -252,7 +252,7 @@ function computeBbox(nodePositions, nodeCount) {
  * 均匀网格拾取索引（列式计数排序）。
  *
  * - 线段按**世界 AABB**落格（线段都是轴对齐的柱 / 梁，通常只落 1–2 格）；
- * - 结点按坐标落格；
+ * - 节点按坐标落格；
  * - 查询用 3D DDA 只走射线真正穿过的格子，再精测格内候选。
  *
  * 落格用 `Int32Array` 计数 + 前缀和 + 一次填充，而不是"每格一个 JS 数组再
@@ -317,7 +317,7 @@ function createPickIndex({ memberPositions, memberCount, memberIds, nodePosition
     }
   }
 
-  // ── 结点：每个结点恰好落一格 ────────────────────────────
+  // ── 节点：每个节点恰好落一格 ────────────────────────────
   const nodeStart = new Int32Array(cells + 1)
   for (let index = 0; index < nodeCount; index += 1) {
     const key = cellIndex(
@@ -512,7 +512,7 @@ function createPickIndex({ memberPositions, memberCount, memberIds, nodePosition
 
     lastStats = { cells: cellHits, cellHits, memberCandidates }
     if (bestNodeIndex >= 0) {
-      // 结点优先于构件：点结点就选结点（与产品 wire 模式口径一致）。
+      // 节点优先于构件：点节点就选节点（与产品 wire 模式口径一致）。
       return { kind: 'node', id: nodeIds[bestNodeIndex] ?? 0, index: bestNodeIndex, distance: Math.sqrt(bestNodeD2) }
     }
     if (bestMemberIndex >= 0) {
@@ -662,7 +662,7 @@ async function main() {
 
   state.memberCount = geometry.memberCount
   state.nodeCount = geometry.nodeCount
-  // 模型顶点数：每个构件 2 个顶点（LineSegments 两端）+ 每个结点 1 个顶点。
+  // 模型顶点数：每个构件 2 个顶点（LineSegments 两端）+ 每个节点 1 个顶点。
   state.vertices = geometry.memberCount * 2 + geometry.nodeCount
   state.serverMs = Number.isFinite(serverMs) ? serverMs : null
 
