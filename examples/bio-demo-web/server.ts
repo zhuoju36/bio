@@ -74,6 +74,7 @@ import type { ApiResponse } from './src/document-api.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
+import { membersRequest, nodesRequest, restraintsRequest } from './src/struct-edit.ts'
 import { undoRequest } from './src/struct-undo.ts'
 import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
 
@@ -1153,6 +1154,68 @@ const server = createServer(async (request, response) => {
       }
       const attempt = undoRequest(host.ctx.structAnalysis, documentSession)
       json(response, attempt.ok ? 200 : 409, attempt)
+      return
+    }
+
+    // ── 3D 点画：构件 / 孤立结点 / 支座 的编辑端点 ─────────────────
+    //
+    //   POST /api/struct/members     { action:'create'|'update'|'remove', member?, id? }
+    //   POST /api/struct/nodes       { action:'create'|'remove', point?, index? }
+    //   POST /api/struct/restraints  { action:'create'|'remove', support?, id? }
+    //
+    // 全部走工作台 `edit()`（可撤销、发 `struct/document-changed`、与求解互斥）；
+    // 校验与端点复用写在 `src/struct-edit.ts`（纯函数，可直接测）。HTTP 层只做
+    // 请求体解析与状态码映射：200 成功、400 `{ ok:false, issues }`。
+    //
+    // **编辑不自动重算**：求解仍由用户显式触发（见 ADR-0017 §一）。视口通过
+    // 重新读 `/api/state` 更新几何，不在这里 cast 一份旧结果。
+    //
+    // 在 `edit()` 之前留一份文档快照，供 Ctrl+Z（`/api/struct/undo`）撤销：
+    // 工作台服务面没有暴露命令栈的 undo()，边界见 `src/struct-undo.ts`。
+    if (
+      url.pathname === '/api/struct/members' ||
+      url.pathname === '/api/struct/nodes' ||
+      url.pathname === '/api/struct/restraints'
+    ) {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法编辑模型。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const service = host.ctx.structAnalysis
+      const previous = readWorkbenchDocument(host.ctx)
+      const result =
+        url.pathname === '/api/struct/members'
+          ? membersRequest(service, payload)
+          : url.pathname === '/api/struct/nodes'
+            ? nodesRequest(service, payload)
+            : restraintsRequest(service, payload)
+      // 只有真的写入成功才压撤销点：失败时文档没变，压了会让 Ctrl+Z "撤掉空气"。
+      if (result.ok && previous !== undefined) documentSession.captureEdit(previous)
+      json(response, result.ok ? 200 : 400, result)
       return
     }
 

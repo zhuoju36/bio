@@ -45,6 +45,12 @@ import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 /** 撤销成功：回到哪份文档、有多少构件（给状态栏/提示条用）。 */
 export interface UndoSuccess {
   readonly ok: true
+  /**
+   * 撤销的是哪一类历史：
+   *  - `'edit'`：点画端点在 `edit()` 之前留的文档快照（构件 / 结点 / 支座）；
+   *  - `'replacement'`：生成 / 打开把整份文档换掉。
+   */
+  readonly scope: 'edit' | 'replacement'
   /** 恢复后的文档来源（生成前是夹具 / 上一份生成文档）。 */
   readonly origin: DocumentOrigin
   /** 恢复后的文档身份（界面显示"已撤销到 X"）。 */
@@ -93,6 +99,37 @@ export function undoRequest(
   service: StructAnalysisService,
   session: DocumentSession,
 ): UndoAttempt {
+  // 先撤**最近一次编辑**（点画构件 / 结点 / 支座）。工作台服务面没有暴露命令栈
+  // 的 undo()，所以撤销点是编辑前 `document()` 的快照；恢复用 `open()` 换文档，
+  // 命令栈随之重建。这个边界见本文件头部"为什么是文档级单步撤销"。
+  const edit = session.takeEditUndo()
+  if (edit !== undefined) {
+    try {
+      service.open(edit.document, { mode: 'editable' })
+    } catch (error) {
+      session.pushEditUndo(edit)
+      return {
+        ok: false,
+        error: {
+          code: 'undo-failed',
+          message: `撤销编辑失败：${messageOf(error)}（撤销点已保留，可以重试）。`,
+          field: 'document',
+        },
+      }
+    }
+    session.restore(edit)
+    return {
+      ok: true,
+      scope: 'edit',
+      origin: edit.origin,
+      document: {
+        guid: edit.document.guid,
+        name: edit.document.name,
+      },
+      members: edit.document.members.length,
+    }
+  }
+
   const entry = session.takeUndo()
   if (entry === undefined) {
     return {
@@ -100,8 +137,8 @@ export function undoRequest(
       error: {
         code: 'nothing-to-undo',
         message:
-          '没有可撤销的操作：撤销只覆盖"用生成结果替换当前模型"这一步；' +
-          '切换工作区不算替换，不会留下撤销点。',
+          '没有可撤销的操作：撤销覆盖"点画的构件/结点/支座编辑"与"用生成结果替换当前模型"，' +
+          '当前两者都没有撤销点；切换工作区不算编辑，不会留下撤销点。',
         field: 'document',
       },
     }
@@ -124,6 +161,7 @@ export function undoRequest(
   session.restore(entry)
   return {
     ok: true,
+    scope: 'replacement',
     origin: entry.origin,
     document: {
       guid: entry.document.guid,

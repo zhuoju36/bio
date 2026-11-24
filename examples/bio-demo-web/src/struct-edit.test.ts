@@ -1,0 +1,442 @@
+/**
+ * 3D 点画三个端点的**契约测试**（构件 / 孤立结点 / 支座）。
+ *
+ * 这些用例锁的是用户与 HTTP 共同依赖的决策点：
+ *
+ *  - 请求级校验**一次列全**（缺截面、重合端点、掩码不一致……），且失败不改文档；
+ *  - "共享端点复用"靠把坐标对齐到 `nodeKey`（文档层没有结点实体），派生结点数
+ *    必须因此正确——多出一个重合结点会让模型出现机构；
+ *  - 构建件时被端点取代的孤立结点在**同一撤销步**里删除；
+ *  - 每次成功编辑都走 `edit()`，`undo()` 一次回到编辑前。
+ *
+ * 服务面替身用真的 `StructModelStore`（撤销语义就是生产用的那份），只把
+ * "文档 → store → 快照"手写出来：端点只依赖 `document()` / `edit()`。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { newGuid } from '@zhuoju36/bio-core'
+import { CONVENTIONS, FORMAT_VERSION, SUPPORT_PRESET_FIXED } from '@zhuoju36/bio-struct-analysis'
+import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { StructModelStore } from '@zhuoju36/bio-struct-model'
+
+import { membersRequest, nodesRequest, restraintsRequest } from './struct-edit.ts'
+import type { StructEditIssue, StructEditResult, StructEditService } from './struct-edit.ts'
+
+const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
+const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+
+/** 一根梁 (0,0,0)–(6,0,0)，可派生。 */
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '点画端点',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 2,
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: SECTION.id,
+        materialId: C30.id,
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+      },
+    ],
+    sections: [SECTION],
+    materials: [C30],
+    groups: [],
+    supports: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: { segmentsPerMember: 1 },
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+    ...overrides,
+  }
+}
+
+interface Harness {
+  readonly service: StructEditService
+  readonly store: StructModelStore
+}
+
+function createHarness(
+  document: ProjectDocument = baseDocument(),
+  options: { readonly editable?: boolean } = {},
+): Harness {
+  // 坏文档必须用 editable 打开（strict 会拒绝，那正是"要修文档先得能打开"的语义）。
+  const store =
+    options.editable === true
+      ? StructModelStore.open(document, { mode: 'editable' }).store
+      : StructModelStore.from(document)
+  const service: StructEditService = {
+    // `snapshot()` 是浅拷贝，端点只读不写；需要改时走 store 的编辑方法。
+    document: () => store.snapshot(),
+    edit: (mutate) => {
+      mutate(store)
+    },
+  }
+  return { service, store }
+}
+
+function issueCodes(result: StructEditResult): string[] {
+  return result.ok ? result.issues.map((candidate: StructEditIssue) => candidate.code) : result.issues.map((candidate) => candidate.code)
+}
+
+function expectFailure(result: StructEditResult, code: string): void {
+  assert.equal(result.ok, false, `应当被拒绝（${code}），实际成功`)
+  if (result.ok) return
+  assert.ok(
+    result.issues.some((candidate) => candidate.code === code),
+    `错误码应包含 ${code}，实际：${result.issues.map((candidate) => candidate.code).join(', ')}`,
+  )
+}
+
+/* ─────────────────────────── 构件 ─────────────────────────── */
+
+test('构件 create：写入文档、返回新 id、有效端点被复用，一次 undo 消失', () => {
+  const { service, store } = createHarness()
+  const result = membersRequest(service, {
+    action: 'create',
+    member: {
+      kind: 'column',
+      points: [
+        [0.0000001, 0, 0],
+        [0, 3, 0],
+      ],
+      sectionId: SECTION.id,
+      materialId: C30.id,
+    },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.equal(result.id, 2)
+  assert.deepEqual(result.notes?.length, 1, '起点应复用梁的 i 端')
+  assert.match(result.notes?.[0] ?? '', /复用构件 1 的 i 端/)
+
+  const added = store.get(2)
+  assert.ok(added)
+  // 端点坐标必须被**对齐**到已有结点 (0,0,0)，而不是保留 1e-7 的浮点尾差。
+  assert.deepEqual(added.points[0], [0, 0, 0])
+  assert.deepEqual(added.points[1], [0, 3, 0])
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.get(2), undefined)
+})
+
+test('构件 create：共享端点不产生第二个结点（派生结点数正确）', () => {
+  const { service, store } = createHarness()
+  const result = membersRequest(service, {
+    action: 'create',
+    member: {
+      kind: 'column',
+      points: [
+        [0, 0, 0],
+        [0, 3, 0],
+      ],
+      sectionId: SECTION.id,
+      materialId: C30.id,
+    },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  // 梁 (0,0,0)-(6,0,0) + 柱 (0,0,0)-(0,3,0)：结点应是 3 个（共享 (0,0,0)）。
+  const derived = store.derive()
+  assert.equal(derived.model.nodes.length, 3)
+})
+
+test('构件 create：两端点重合 / 长度 0 明确拒绝，且文档不变', () => {
+  const { service, store } = createHarness()
+  const cases = [
+    [
+      [0, 3, 0],
+      [0, 3, 0],
+    ],
+    [
+      [1, 2, 3],
+      [1, 2, 3.0000001],
+    ],
+  ]
+  for (const points of cases) {
+    const result = membersRequest(service, {
+      action: 'create',
+      member: { kind: 'beam', points, sectionId: SECTION.id, materialId: C30.id },
+    })
+    expectFailure(result, 'member-zero-length')
+    if (!result.ok) {
+      assert.match(result.issues[0]?.message ?? '', /长度 0/)
+    }
+  }
+  assert.equal(store.snapshot().members.length, 1)
+})
+
+test('构件 create：缺截面 / 缺材料一次列全，不写半成品', () => {
+  const { service, store } = createHarness()
+  const result = membersRequest(service, {
+    action: 'create',
+    member: {
+      kind: 'beam',
+      points: [
+        [0, 3, 0],
+        [3, 3, 0],
+      ],
+      sectionId: 99,
+      materialId: 98,
+    },
+  })
+  expectFailure(result, 'member-section-missing')
+  expectFailure(result, 'member-material-missing')
+  assert.equal(store.snapshot().members.length, 1, '失败时文档不变')
+})
+
+test('构件 create：kind / 坐标形状非法都指到具体字段', () => {
+  const { service } = createHarness()
+  const result = membersRequest(service, {
+    action: 'create',
+    member: {
+      kind: 'slab',
+      points: [
+        [0, 0],
+        [1, 2, Number.NaN],
+      ],
+      sectionId: 0,
+      materialId: -1,
+    },
+  })
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  const fields = result.issues.map((candidate) => candidate.field)
+  assert.ok(fields.includes('member.kind'))
+  assert.ok(fields.includes('member.points[0]'))
+  assert.ok(fields.includes('member.points[1]'))
+  assert.ok(fields.includes('member.sectionId'))
+  assert.ok(fields.includes('member.materialId'))
+})
+
+test('构件 update / remove：走 store、可撤销；删除被引用时给可操作错误', () => {
+  const { service, store } = createHarness()
+  const update = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: {
+      kind: 'beam',
+      points: [
+        [0, 0, 0],
+        [9, 0, 0],
+      ],
+      sectionId: SECTION.id,
+      materialId: C30.id,
+    },
+  })
+  assert.equal(update.ok, true, update.ok ? '' : JSON.stringify(update.issues))
+  assert.deepEqual(store.get(1)?.points[1], [9, 0, 0])
+
+  // 给梁的 i 端加一个支座，再删梁 → 拒绝并点名支座。
+  const support = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'i', preset: 'fixed' },
+  })
+  assert.equal(support.ok, true, support.ok ? '' : JSON.stringify(support.issues))
+  const remove = membersRequest(service, { action: 'remove', id: 1 })
+  expectFailure(remove, 'member-remove-failed')
+  if (!remove.ok) assert.match(remove.issues[0]?.message ?? '', /支座/)
+})
+
+test('构件：构建件时被端点取代的孤立结点在同一撤销步里删除，并写进 notes', () => {
+  const { service, store } = createHarness(baseDocument({ isolatedNodes: [[6, 0, 0], [9, 9, 0]] }))
+  const result = membersRequest(service, {
+    action: 'create',
+    member: {
+      kind: 'column',
+      points: [
+        [6, 0, 0],
+        [6, 3, 0],
+      ],
+      sectionId: SECTION.id,
+      materialId: C30.id,
+    },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.ok(result.notes?.some((note) => note.includes('已删除 1 个')))
+  assert.deepEqual(store.snapshot().isolatedNodes, [[9, 9, 0]])
+
+  store.undo()
+  assert.equal(store.get(2), undefined, '构件消失')
+  assert.deepEqual(store.snapshot().isolatedNodes, [
+    [6, 0, 0],
+    [9, 9, 0],
+  ])
+})
+
+test('构件：当前文档已有 error 时拒绝写入并列出 error', () => {
+  // nextId 小于最大 id 是 error（内容层）。
+  const broken = baseDocument({ nextId: 1 })
+  const { service, store } = createHarness(broken, { editable: true })
+  const result = membersRequest(service, {
+    action: 'create',
+    member: {
+      kind: 'beam',
+      points: [
+        [0, 3, 0],
+        [3, 3, 0],
+      ],
+      sectionId: SECTION.id,
+      materialId: C30.id,
+    },
+  })
+  expectFailure(result, 'document-invalid')
+  if (!result.ok) assert.ok(issueCodes(result).some((code) => code.includes('next-id-too-small')))
+  assert.equal(store.snapshot().members.length, 1)
+})
+
+/* ─────────────────────────── 孤立结点 ─────────────────────────── */
+
+test('结点 create / remove：下标为身份，可撤销；与构件端点重合拒绝并说明原因', () => {
+  const { service, store } = createHarness()
+  const created = nodesRequest(service, { action: 'create', point: [0, 3, 0] })
+  assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
+  if (!created.ok) return
+  assert.equal(created.index, 0)
+  assert.deepEqual(store.snapshot().isolatedNodes, [[0, 3, 0]])
+
+  // 同一位置重复 / 与梁端点重合：都必须拒绝，并给出"为什么"。
+  const duplicate = nodesRequest(service, { action: 'create', point: [0, 3, 0.0000001] })
+  expectFailure(duplicate, 'node-create-failed')
+  const onEndpoint = nodesRequest(service, { action: 'create', point: [0, 0, 0] })
+  expectFailure(onEndpoint, 'node-create-failed')
+  if (!onEndpoint.ok) {
+    assert.match(onEndpoint.issues[0]?.message ?? '', /构件 1 的端点重合/)
+  }
+
+  const removed = nodesRequest(service, { action: 'remove', index: 0 })
+  assert.equal(removed.ok, true)
+  assert.equal(store.snapshot().isolatedNodes, undefined)
+  store.undo()
+  assert.deepEqual(store.snapshot().isolatedNodes, [[0, 3, 0]])
+})
+
+test('结点：坏坐标 / 下标越界 / 未知 action 都报明确问题', () => {
+  const { service } = createHarness(baseDocument({ isolatedNodes: [[0, 3, 0]] }))
+  expectFailure(nodesRequest(service, { action: 'create', point: [0, 3] }), 'node-point-invalid')
+  expectFailure(nodesRequest(service, { action: 'remove', index: 3 }), 'node-index-invalid')
+  expectFailure(nodesRequest(service, { action: 'update', point: [0, 3, 0] }), 'action-invalid')
+})
+
+/* ─────────────────────────── 支座 ─────────────────────────── */
+
+test('支座 create：固定 / 铰接 / 滚动三种预设掩码正确，可撤销', () => {
+  const expected = { fixed: 0b111111, pinned: 0b111, roller: 0b100 }
+  for (const [preset, mask] of Object.entries(expected)) {
+    const { service, store } = createHarness()
+    const result = restraintsRequest(service, {
+      action: 'create',
+      support: { member: 1, end: 'j', preset },
+    })
+    assert.equal(result.ok, true, `${preset}: ${result.ok ? '' : JSON.stringify(result.issues)}`)
+    if (!result.ok) continue
+    const support = store.getSupport(result.id ?? 0)
+    assert.ok(support, `${preset}: 支座应写入`)
+    assert.equal(support?.preset, preset)
+    // 掩码缺省 = 由预设解析；文档里若显式给就必须与表一致。
+    assert.equal(
+      support?.fixed ?? SUPPORT_PRESET_FIXED[preset as 'fixed' | 'pinned' | 'roller'],
+      mask,
+    )
+    assert.equal(store.undo(), true)
+    assert.equal(store.supports().length, 0)
+  }
+})
+
+test('支座 create：掩码与预设不一致时拒绝并给出两个掩码', () => {
+  const { service } = createHarness()
+  const result = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'i', preset: 'pinned', fixed: 0b111111 },
+  })
+  expectFailure(result, 'support-mask-preset-mismatch')
+  if (!result.ok) {
+    assert.match(result.issues[0]?.message ?? '', /0b000111/)
+    assert.match(result.issues[0]?.message ?? '', /0b111111/)
+  }
+})
+
+test('支座 create：同一结点第二个支座拒绝；锚点缺失 / 孤立结点指向给出可操作提示', () => {
+  const { service } = createHarness()
+  const first = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'i', preset: 'fixed' },
+  })
+  assert.equal(first.ok, true)
+  const second = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'i', preset: 'pinned' },
+  })
+  expectFailure(second, 'support-target-duplicate')
+
+  const missing = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 99, end: 'i', preset: 'fixed' },
+  })
+  expectFailure(missing, 'support-member-invalid')
+  if (!missing.ok) {
+    assert.match(missing.issues[0]?.message ?? '', /孤立结点不能直接加支座/)
+  }
+
+  expectFailure(
+    restraintsRequest(service, {
+      action: 'create',
+      support: { member: 1, end: 'k', preset: 'fixed' },
+    }),
+    'support-end-invalid',
+  )
+  expectFailure(
+    restraintsRequest(service, {
+      action: 'create',
+      support: { member: 1, end: 'j', preset: 'spring' },
+    }),
+    'support-springs-missing',
+  )
+})
+
+test('支座 remove：按 id 删除、可撤销；不存在时明确拒绝', () => {
+  const { service, store } = createHarness()
+  const created = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'j', preset: 'pinned' },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok || created.id === undefined) return
+
+  const removed = restraintsRequest(service, { action: 'remove', id: created.id })
+  assert.equal(removed.ok, true)
+  assert.equal(store.supports().length, 0)
+  store.undo()
+  assert.equal(store.supports().length, 1)
+
+  expectFailure(restraintsRequest(service, { action: 'remove', id: 99 }), 'support-not-found')
+})
+
+test('支座 create：弹性预设带 6 个非负刚度才是合法；负刚度拒绝', () => {
+  const { service } = createHarness()
+  expectFailure(
+    restraintsRequest(service, {
+      action: 'create',
+      support: { member: 1, end: 'j', preset: 'spring', springs: [1, 1, 1, 1, 1, -1] },
+    }),
+    'support-springs-negative',
+  )
+  const ok = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'j', preset: 'spring', springs: [1e7, 1e7, 1e7, 0, 0, 0] },
+  })
+  assert.equal(ok.ok, true, ok.ok ? '' : JSON.stringify(ok.issues))
+})
