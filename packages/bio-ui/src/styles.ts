@@ -1085,4 +1085,72 @@ export const SHELL_STYLES = `
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
 }
+
+/* ── 滚动条：跟随主题（深色细条，不再露出浏览器默认的亮灰白条） ──────
+ *
+ * 只有功能区内容区显式设过 scrollbar-width: thin，左栏模型树、右栏面板、
+ * 底栏表格、对话框、AI 抽屉都还是浏览器默认皮肤——在深色面板上是一条亮灰
+ * 白带，和 --bio-panel 的对比非常刺眼。
+ *
+ * 两套属性都要写：
+ *
+ *  - **标准属性**（Firefox / 新版 Chromium）：scrollbar-color 是**继承属性**，
+ *    写在 .bio-root 上一次就覆盖全部后代；scrollbar-width 不是继承属性
+ *    （实测子容器仍是 auto），所以必须显式写 .bio-root * ——否则只有 root
+ *    自己变细，左栏/底栏/对话框还是默认宽度；
+ *  - **WebKit 伪元素**（Chromium/Safari 旧路径）：不继承，必须用全局选择器
+ *    兜底；.bio-scroll-x 是功能区内容区的能力标记，再显式覆盖一次，保证
+ *    横向滚动条同样是 8px 细条。
+ *
+ * 颜色只用现有变量：轨道透明（露出 --bio-panel）、滑块 --bio-line、
+ * hover 提亮到 --bio-muted；圆角 3px 与面板/按钮的 3–4px 半径一致。
+ * 不引入新色值，深色主题不必单独再写一套。
+ */
+
+.bio-root,
+.bio-root * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bio-line) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--bio-line);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--bio-muted);
+}
+
+.bio-scroll-x {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bio-line) transparent;
+}
+
+.bio-scroll-x::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.bio-scroll-x::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.bio-scroll-x::-webkit-scrollbar-thumb {
+  background: var(--bio-line);
+  border-radius: 3px;
+}
+
+.bio-scroll-x::-webkit-scrollbar-thumb:hover {
+  background: var(--bio-muted);
+}
 `
