@@ -222,6 +222,8 @@ function selectionSetOf(selection) {
   const id = Number(selection?.id)
   if (!Number.isInteger(id) || id <= 0) return { members: [], nodes: [] }
   if (kind === 'node') return { members: [], nodes: [id] }
+  // 连接不是构件：不能塞进 members（构件表/属性摘要会把它当成一根构件）。
+  if (kind === 'link') return { members: [], nodes: [] }
   return { members: [id], nodes: [] }
 }
 
@@ -247,7 +249,10 @@ export function createWorkbenchStore() {
     connected,
     /** 当前文档；`null` = 尚未打开。 */
     document: null,
-    /** 当前选中的实体：`{ kind: 'member' | 'section' | 'material' | 'group' | 'node', id }`。 */
+    /**
+     * 当前选中的实体：
+     * `{ kind: 'member' | 'section' | 'material' | 'group' | 'node' | 'link', id }`。
+     */
     selection: null,
     /**
      * 视口多选集合：`{ members: number[], nodes: number[] }`。
@@ -521,11 +526,15 @@ export function createWorkbenchStore() {
     const source = detail !== null && typeof detail === 'object' ? detail : {}
     const members = normalizeSelectionIds(source.members)
     const nodes = normalizeSelectionIds(source.nodes)
+    // `links` 是视口新增的可选字段：旧版视口的广播没有它，按"没有连接"处理。
+    const links = normalizeSelectionIds(source.links)
     state.selectionSet = { members, nodes }
     const primaryMember = members.at(-1)
     const primaryNode = nodes.at(-1)
+    const primaryLink = links.at(-1)
     if (primaryMember !== undefined) state.selection = { kind: 'member', id: primaryMember }
     else if (primaryNode !== undefined) state.selection = { kind: 'node', id: primaryNode }
+    else if (primaryLink !== undefined) state.selection = { kind: 'link', id: primaryLink }
     else state.selection = null
     emit()
   }
@@ -757,6 +766,16 @@ export function createWorkbenchStore() {
       emit()
     },
     subscribe,
+    /**
+     * 强制重画（不重读数据源）。
+     *
+     * 用途只有一个：界面语言切换。面板文案在渲染时读 `t()`，但面板不订阅
+     * locale；这里发一次通知让所有面板用新语言重画，避免"功能区已英文、
+     * 模型树/属性面板还是中文"的半截状态。
+     */
+    repaint() {
+      emit()
+    },
     connect,
     disconnect,
     refresh,

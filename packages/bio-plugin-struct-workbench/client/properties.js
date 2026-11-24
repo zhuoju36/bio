@@ -16,6 +16,14 @@
  * 界面的职责是把当前状态说清楚（ADR-0017 §七）。
  */
 
+import { t } from './i18n.js'
+import {
+  danglingLinkWarnings,
+  formatLinkPoint,
+  linkStiffnessRows,
+  linkTreeLabel,
+  requestLinkEdit,
+} from './link-model.js'
 import { deriveNodes, findNode } from './nodes.js'
 import { createPanel } from './panel.js'
 import { store as defaultStore } from './store.js'
@@ -441,6 +449,39 @@ export function buildProperties(view) {
     }
   }
 
+  if (kind === 'link') {
+    const link = findById(document.links, id)
+    if (link === undefined) {
+      return {
+        empty: false,
+        message: t('workbench.link.missing', { id: String(id ?? '?') }),
+        title: '属性',
+        rows: [],
+        warnings: [],
+      }
+    }
+    const positions = Array.isArray(link.positions) ? link.positions : []
+    const name = typeof link.name === 'string' && link.name.length > 0 ? link.name : '—'
+    const rows = [
+      row(t('workbench.link.id'), `#${String(finiteNumber(link.id) ?? '?')}`),
+      row(t('workbench.link.name'), name),
+      row(t('workbench.link.endpoint1'), formatLinkPoint(positions[0])),
+      row(t('workbench.link.endpoint2'), formatLinkPoint(positions[1])),
+      ...linkStiffnessRows(link).map((spec) =>
+        row(`${t(`workbench.link.${spec.kind}`)} ${spec.axis}`, spec.value),
+      ),
+    ]
+    return {
+      empty: false,
+      message: '',
+      title: `${linkTreeLabel(link)}${name === '—' ? '' : ` · ${name}`}`,
+      rows,
+      warnings: danglingLinkWarnings(document, link),
+      // 面板按钮只负责派发"打开刚度对话框"；写文档仍在视口插件（见 link-model.js）。
+      editLink: link,
+    }
+  }
+
   if (kind === 'group') {
     const group = findById(document.groups, id)
     if (group === undefined) {
@@ -480,6 +521,16 @@ export function buildProperties(view) {
   }
 }
 
+/** 派生警告行：红框正文原样显示（例如 `link-dangling-endpoint`）。 */
+const WARNING_STYLE =
+  'margin:8px 0 0;padding:6px 8px;border:1px solid #7a2f35;border-radius:4px;' +
+  'background:rgba(40,16,18,.9);color:#ffb4b8;font-size:11.5px;line-height:1.5;white-space:pre-wrap'
+
+/** 「编辑刚度…」按钮（与对话框按钮同一视觉层级）。 */
+const EDIT_LINK_STYLE =
+  'margin:10px 0 0;height:26px;padding:0 12px;border:1px solid #2f6b8a;border-radius:3px;' +
+  'background:#173244;color:#cfe9ff;font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
+
 /** "更多属性…" 展开后的提示：值可能来自很长的来源串，展开是用户明确动作。 */
 const MORE_STYLE =
   'margin:8px 0 0;padding:4px 8px;border:1px dashed #2c3a48;border-radius:5px;' +
@@ -517,7 +568,28 @@ export function renderProperties(view) {
           { style: properties.rows.length === 0 ? NOTE_STYLE : SUBHEADING_STYLE },
           properties.message,
         ),
+    ...(Array.isArray(properties.warnings) ? properties.warnings : []).map((warning) =>
+      h(
+        'p',
+        { class: 'bio-properties-warning', dataset: { code: warning.code }, style: WARNING_STYLE },
+        // 先写诊断码再写原文：用户能把界面上的警示与派生/内核的同一码对上。
+        `${warning.code}\n${warning.message}`,
+      ),
+    ),
     visibleRows.length === 0 ? null : renderRows(visibleRows),
+    properties.editLink === undefined
+      ? null
+      : h(
+          'button',
+          {
+            type: 'button',
+            class: 'bio-link-edit',
+            dataset: { action: 'edit-link' },
+            style: EDIT_LINK_STYLE,
+            onClick: () => requestLinkEdit(view, properties.editLink),
+          },
+          t('workbench.link.edit-stiffness'),
+        ),
     expanded && moreRows.length > 0
       ? h('div', null, h('p', { style: SUBHEADING_STYLE }, '更多属性'), renderRows(moreRows))
       : null,

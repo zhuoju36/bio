@@ -37,6 +37,7 @@ import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { createFileCommands } from './file-commands.js'
+import { subscribeLocale } from './i18n.js'
 import { openGenerateDialog } from './generate-dialog.js'
 import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
@@ -443,6 +444,9 @@ export const workbenchClient = {
 
     // 面板里的编辑按钮需要 `openDialog` / `notify`：显式注入，不靠全局变量。
     store.setApi(api)
+    // 界面语言切换后重画面板：面板文案在渲染时读 `t()`，但没有别的触发点。
+    // 平台切 tab/功能区时不会通知插件；这条订阅让模型树/属性/结果面板一起换语言。
+    disposers.push(subscribeLocale(() => store.repaint()))
 
     const source = resolveSource(api)
     if (source === undefined) {

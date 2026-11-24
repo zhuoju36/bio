@@ -58,6 +58,45 @@ export const structMessages = {
     'struct.model.support': '支座',
     'struct.model.drawing': '绘制中',
 
+    // ── 连接（Link）：点画命令 + 刚度对话框 ──────────────────────────
+    'struct.model.link': '连接',
+    'struct.link.prompt.start': '点取连接端点 1（Esc / 右键取消）',
+    'struct.link.prompt.end': '点取连接端点 2（Esc / 右键取消）',
+    'struct.link.prompt.snap': '吸附：节点 > 构件端点 > 网格',
+    'struct.link.prompt.stiffness': '填写 6 个对角刚度（0 = 该方向不连接）',
+    'struct.prompt.cancel': '取消 Esc',
+    'struct.prompt.retry': '重试',
+    'struct.link.dialog.new': '连接 #新建',
+    'struct.link.dialog.edit': '连接 #{id}',
+    'struct.link.dialog.name': '名称（可选）',
+    'struct.link.endpoint': '端点 {index}：{target} {point}',
+    'struct.link.endpoint.node': '节点 #{id}',
+    'struct.link.endpoint.isolated': '孤立节点',
+    'struct.link.endpoint.member': '构件 #{id} {end} 端',
+    'struct.link.endpoint.grid': '网格点',
+    'struct.link.endpoint.free': '自由点',
+    'struct.link.field.translation': '平动刚度',
+    'struct.link.field.rotation': '转动刚度',
+    'struct.link.note.zero': '0 = 该方向不连接；全 0 不能保存',
+    'struct.link.note.self': '同节点自连接：刚度贡献为零',
+    'struct.link.summary.none': '不连接',
+    'struct.link.error.nonfinite':
+      '刚度 {axis} = {value} 不是有限数：NaN / Infinity 会让整体刚度矩阵变成 NaN 或无穷；请改成有限非负数（0 = 该分量不连接）。',
+    'struct.link.error.negative':
+      '刚度 {axis} 不能为负（实际 {value}）：负刚度会让结构自激失稳，6 个分量必须 ≥ 0。',
+    'struct.link.error.allZero':
+      '6 个刚度全是 0：这条连接不连接任何自由度（等于没建）。请至少给一个非零分量。',
+    'struct.link.error.count': '刚度必须恰好是 6 个数（UX / UY / UZ / RX / RY / RZ）。',
+    'struct.link.error.positions': '连接端点坐标缺失或非法：需要两个三维有限点（米）。',
+    'struct.link.error.idInvalid': '连接 id 必须是正整数。',
+    'struct.link.error.saveFailed': '保存连接失败：{reason}',
+    'struct.link.error.deleteFailed': '删除连接失败：{reason}',
+    'struct.link.created': '已创建连接 #{id}（已退出绘制态）',
+    'struct.link.updated': '已更新连接 #{id}',
+    'struct.link.deleted': '已删除连接 #{id}（Ctrl+Z 撤销）',
+    'struct.link.dangling':
+      '连接 #{linkId} 的端点 {end} {point} 只被这条连接引用，没有其它构件或支座提供刚度——求解会因 MATRIX_SINGULAR 失败。请让该端点连到构件/板，或改掉这条连接，或给这个点加一个支座。',
+
     // ── 结果页 ────────────────────────────────────────────────────────
     'struct.result.deformation': '变形',
     'struct.result.modeShape': '振型',
@@ -92,6 +131,45 @@ export const structMessages = {
     'struct.model.node': 'Joint', // needs-review
     'struct.model.support': 'Support', // needs-review
     'struct.model.drawing': 'Drawing', // needs-review
+
+    'struct.model.link': 'Link', // needs-review
+    'struct.link.prompt.start': 'Pick link endpoint 1 (Esc / right-click to cancel)', // needs-review
+    'struct.link.prompt.end': 'Pick link endpoint 2 (Esc / right-click to cancel)', // needs-review
+    'struct.link.prompt.snap': 'Snap: joint > member end > grid', // needs-review
+    'struct.link.prompt.stiffness': 'Set the 6 diagonal stiffness values (0 = not connected)', // needs-review
+    'struct.prompt.cancel': 'Cancel Esc', // needs-review
+    'struct.prompt.retry': 'Retry', // needs-review
+    'struct.link.dialog.new': 'Link #new', // needs-review
+    'struct.link.dialog.edit': 'Link #{id}', // needs-review
+    'struct.link.dialog.name': 'Name (optional)', // needs-review
+    'struct.link.endpoint': 'Endpoint {index}: {target} {point}', // needs-review
+    'struct.link.endpoint.node': 'Joint #{id}', // needs-review
+    'struct.link.endpoint.isolated': 'Isolated point', // needs-review
+    'struct.link.endpoint.member': 'Member #{id} {end} end', // needs-review
+    'struct.link.endpoint.grid': 'Grid point', // needs-review
+    'struct.link.endpoint.free': 'Free point', // needs-review
+    'struct.link.field.translation': 'Translation stiffness', // needs-review
+    'struct.link.field.rotation': 'Rotation stiffness', // needs-review
+    'struct.link.note.zero': '0 = not connected in that direction; all zeros cannot be saved', // needs-review
+    'struct.link.note.self': 'Self-connection at the same joint: stiffness contribution is zero', // needs-review
+    'struct.link.summary.none': 'Not connected', // needs-review
+    'struct.link.error.nonfinite':
+      'Stiffness {axis} = {value} is not a finite number: NaN / Infinity makes the global stiffness matrix NaN or infinite; use a finite non-negative value (0 = component not connected).', // needs-review
+    'struct.link.error.negative':
+      'Stiffness {axis} cannot be negative (actual {value}): a negative stiffness drives self-excited instability; all 6 components must be ≥ 0.', // needs-review
+    'struct.link.error.allZero':
+      'All 6 stiffness values are 0: this link connects no degree of freedom (the same as not building it). Give at least one non-zero component.', // needs-review
+    'struct.link.error.count': 'Stiffness must be exactly 6 numbers (UX / UY / UZ / RX / RY / RZ).', // needs-review
+    'struct.link.error.positions':
+      'Link endpoint positions are missing or invalid: two finite 3D points (m) are required.', // needs-review
+    'struct.link.error.idInvalid': 'Link id must be a positive integer.', // needs-review
+    'struct.link.error.saveFailed': 'Failed to save link: {reason}', // needs-review
+    'struct.link.error.deleteFailed': 'Failed to delete link: {reason}', // needs-review
+    'struct.link.created': 'Created link #{id} (drawing mode exited)', // needs-review
+    'struct.link.updated': 'Updated link #{id}', // needs-review
+    'struct.link.deleted': 'Deleted link #{id} (Ctrl+Z to undo)', // needs-review
+    'struct.link.dangling':
+      'Link #{linkId} endpoint {end} {point} is referenced only by this link and no member or support provides stiffness — the solve will fail with MATRIX_SINGULAR. Connect the endpoint to a member/slab, change the link, or add a support at this point.', // needs-review
 
     'struct.result.deformation': 'Deformed', // needs-review
     'struct.result.modeShape': 'Mode shape', // needs-review

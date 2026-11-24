@@ -1,9 +1,10 @@
 /**
- * 「建模」页三条**真命令**：构件 / 节点 / 支座（3D 点画入口）。
+ * 「建模」页四条**真命令**：构件 / 节点 / 支座 / 连接（3D 点画入口）。
  *
- * 之前这三条在 `examples/bio-demo-web/public/ribbon-skeleton.js` 里是 `planned`
- * 占位（禁用、tooltip "规划中"）。本模块用**同一个 id** 注册真命令；合并到主分支
- * 时删掉骨架里对应占位即可（同 id 会抛错，注册器已按 id 去重告警）。
+ * 之前构件 / 节点 / 支座三条在 `examples/bio-demo-web/public/ribbon-skeleton.js`
+ * 里是 `planned` 占位（禁用、tooltip "规划中"）。本模块用**同一个 id** 注册真命令；
+ * 合并到主分支时删掉骨架里对应占位即可（同 id 会抛错，注册器已按 id 去重告警）。
+ * 连接（`struct.model.link`）没有骨架占位，是新增命令。
  *
  * ## 为什么和 `view-commands.js` 分成两个模块
  *
@@ -41,9 +42,11 @@ export const MODEL_ICONS = Object.freeze({
   member: svg('<path d="M3 18h18M6 18V9m12 9V9M6 9h12"/>'),
   node: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v7M12 15v7M2 12h7M15 12h7"/>'),
   support: svg('<path d="M12 4v8M5 20l7-8 7 8M4 20h16"/>'),
+  link: svg('<circle cx="5" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>'
+    + '<path d="M7 12l2-3 2 6 2-6 2 6 2-3"/>'),
 })
 
-/** 三条命令的静态描述（标题是**函数**，现读绘制态）。 */
+/** 四条命令的静态描述（标题是**函数**，现读绘制态）。 */
 export const MODEL_COMMAND_SPECS = Object.freeze([
   {
     id: 'struct.model.member',
@@ -72,10 +75,20 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     order: 21,
     icon: MODEL_ICONS.support,
   },
+  {
+    // 紧随支座（order 22）：连接与支座同属"结点上的约束"，放在同一组里。
+    id: 'struct.model.link',
+    mode: DRAW_MODES.link,
+    label: '连接',
+    tab: MODEL_TAB,
+    group: '节点与支座',
+    order: 22,
+    icon: MODEL_ICONS.link,
+  },
 ])
 
 /**
- * 生成三条建模命令。
+ * 生成四条建模命令。
  *
  * @param {{
  *   viewport: {

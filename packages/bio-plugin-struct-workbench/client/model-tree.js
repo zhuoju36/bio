@@ -31,8 +31,15 @@
  * 结点 id 只是本次视图的顺序号，不是持久身份。
  */
 
+import { t } from './i18n.js'
 import { memberLabel, isShellKind, labelFor, sectionLabel } from './labels.js'
 import { createLazyArray } from './lazy-array.js'
+import {
+  linkTreeDetail,
+  linkTreeLabel,
+  requestLinkDelete,
+  requestLinkEdit,
+} from './link-model.js'
 import { createPanel } from './panel.js'
 import { deriveNodes } from './nodes.js'
 import { activeMemberIdSet, readStages } from './stages.js'
@@ -282,13 +289,20 @@ export function buildModelTree(view) {
           },
         ]
       : []),
-    ...links.map((link) => ({
-      kind: 'info',
-      id: finiteNumber(link?.id) ?? 0,
-      label: `连接 #${String(finiteNumber(link?.id) ?? '?')}${textOf(link?.name) === undefined ? '' : ` · ${textOf(link?.name)}`}`,
-      detail: '两结点线性连接（Link）',
-      selected: false,
-    })),
+    ...links.map((link) => {
+      const id = finiteNumber(link?.id) ?? 0
+      const name = textOf(link?.name)
+      return {
+        // `kind: 'link'` 与 info 区分：行可选中、可编辑、右侧带删除动作。
+        kind: 'link',
+        id,
+        label: `${linkTreeLabel(link)}${name === undefined ? '' : ` · ${name}`}`,
+        detail: linkTreeDetail(link),
+        selected: isSelected('link', id),
+        // 行本身不带编辑/删除逻辑：点击时把这条 Link 原样交给事件（跨包只传值）。
+        link,
+      }
+    }),
   ]
 
   // ── 预应力 / 索 ─────────────────────────────────────────────
@@ -604,8 +618,8 @@ export function flattenModelTree(model, options = {}) {
 
 // ── 渲染（行 DOM 由虚拟列表按可见窗口创建） ───────────────────
 
-/** 行内四个 span 的角色固定：箭头 / 标签 / 细节 / 徽标（复用节点时只改内容）。 */
-const ROW_SPAN_COUNT = 4
+/** 行内五个 span 的角色固定：箭头 / 标签 / 细节 / 徽标 / 行内动作（复用节点时只改内容）。 */
+const ROW_SPAN_COUNT = 5
 
 function ensureRowSpans(element, ownerDocument) {
   let spans = element.children
@@ -692,6 +706,11 @@ function handleTreeRowClick(row, view) {
   if (typeof view?.onSelect !== 'function') return
   if (item.kind === 'node') view.onSelect({ kind: 'node', id: item.id })
   else if (item.kind === 'member') view.onSelect({ kind: 'member', id: item.id })
+  else if (item.kind === 'link') {
+    // 先选中（属性面板显示这条连接），再打开同一个刚度对话框（编辑模式）。
+    view.onSelect({ kind: 'link', id: item.id })
+    requestLinkEdit(view, item.link ?? { id: item.id })
+  }
 }
 
 /**
@@ -705,9 +724,19 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     if (element === undefined) {
       element = ownerDocument.createElement('div')
       element.className = 'bio-tree-row'
-      element.addEventListener('click', () => {
+      element.addEventListener('click', (event) => {
         const at = Number(element.dataset.index)
-        handleTreeRowClick(rows[at], view)
+        const row = rows[at]
+        const target = event?.target
+        const action =
+          target !== null && typeof target === 'object' ? target.dataset?.action : undefined
+        if (action === 'delete-link' && row?.kind === 'item' && row.item?.kind === 'link') {
+          // 删除是行内动作：不能同时触发"打开编辑对话框"。
+          event.stopPropagation()
+          requestLinkDelete(view, row.item.link ?? { id: row.item.id })
+          return
+        }
+        handleTreeRowClick(row, view)
       })
     }
     const spans = ensureRowSpans(element, ownerDocument)
@@ -722,11 +751,14 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     style.color = '#c3cfdb'
     style.cursor = ''
     style.fontWeight = ''
+    // 复用行时清掉上一行的悬停提示（连接行会写完整标题/副标题）。
+    element.removeAttribute('title')
 
     const arrow = spans[0]
     const label = spans[1]
     const detail = spans[2]
     const badge = spans[3]
+    const action = spans[4]
 
     label.style.flex = '0 1 auto'
     label.style.minWidth = '0'
@@ -746,6 +778,15 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     badge.style.marginLeft = 'auto'
     badge.style.color = '#7d8b9a'
     badge.style.fontSize = '11px'
+
+    action.style.display = 'none'
+    action.style.flex = 'none'
+    action.style.marginLeft = '4px'
+    action.style.fontSize = '11px'
+    action.style.cursor = 'pointer'
+    action.textContent = ''
+    delete action.dataset.action
+    delete action.dataset.itemId
 
     if (model === undefined) {
       element.dataset.treeKind = 'unknown'
@@ -806,7 +847,9 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       return element
     }
     const isStage = item.kind === 'stage' || item.kind === 'stage-all'
-    const selectable = isStage ? typeof view?.onStageChange === 'function' : item.kind === 'node' || item.kind === 'member'
+    const selectable = isStage
+      ? typeof view?.onStageChange === 'function'
+      : item.kind === 'node' || item.kind === 'member' || item.kind === 'link'
     element.className = `bio-tree-row bio-tree-item${isStage ? ' bio-tree-stage' : ''}`
     element.dataset.itemKind = item.kind
     element.dataset.itemId = String(item.id)
@@ -821,6 +864,29 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     label.textContent = typeof item.label === 'string' ? item.label : ''
     if (item.detail !== undefined) detail.textContent = item.detail
     if (item.badge !== undefined) badge.textContent = item.badge
+    if (item.kind === 'link') {
+      // 连接条目信息量最大（编号/名称/两端坐标/刚度摘要），默认 248px 左栏
+      // 放不下：标签保持完整、副标题可压缩，完整内容另放进 title 悬停提示。
+      // 删除动作始终在最右，不被长副标题挤走。
+      label.style.flex = '0 0 auto'
+      detail.style.flex = '1 1 auto'
+      detail.style.minWidth = '0'
+      detail.style.overflow = 'hidden'
+      detail.style.textOverflow = 'ellipsis'
+      // 空徽标默认有 `margin-left:auto`，会把副标题挤到一个字宽；连接行没有
+      // 徽标，让删除动作去占这个右侧弹性位。
+      badge.style.display = 'none'
+      action.style.display = ''
+      // 副标题自己 flex:1 吃掉剩余宽度，删除动作自然贴右；不要再给 action
+      // `margin-left:auto`，否则它会先把剩余空间占掉，副标题只剩一个词。
+      action.style.marginLeft = '4px'
+      action.style.color = '#ff9a9a'
+      action.textContent = t('workbench.link.delete')
+      action.dataset.action = 'delete-link'
+      action.dataset.itemId = String(item.id)
+      action.title = t('workbench.link.delete-title', { id: String(item.id) })
+      element.title = `${label.textContent} · ${item.detail ?? ''}`
+    }
     return element
   }
 }

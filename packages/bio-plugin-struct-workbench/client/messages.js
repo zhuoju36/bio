@@ -139,6 +139,28 @@ export const workbenchMessages = {
     'workbench.global-z': "整体 Z",
     'workbench.unknown': "未知",
     'workbench.unspecified': "未指定",
+
+    // ── 连接（Link）：模型树 / 属性面板 ─────────────────────────────
+    'workbench.link.label': "连接 #{id}",
+    'workbench.link.detail': "{summary} · {first} ↔ {second}",
+    'workbench.link.no-stiffness': "刚度全为 0（不连接）",
+    'workbench.link.not-connected': "不连接",
+    'workbench.link.id': "编号",
+    'workbench.link.name': "名称",
+    'workbench.link.endpoint1': "端点 1",
+    'workbench.link.endpoint2': "端点 2",
+    'workbench.link.stiffness': "刚度",
+    'workbench.link.translation': "平动",
+    'workbench.link.rotation': "转动",
+    'workbench.link.edit-stiffness': "编辑刚度…",
+    'workbench.link.delete': "删除",
+    'workbench.link.delete-title': "删除连接 #{id}（Ctrl+Z 撤销）",
+    'workbench.link.delete-confirm': "确定删除连接 #{id}？删除后可用 Ctrl+Z 撤销。",
+    'workbench.link.edit-unavailable': "当前没有连接编辑器（bio-plugin-struct 未装配），无法打开刚度对话框。",
+    'workbench.link.delete-unavailable': "当前没有连接编辑器（bio-plugin-struct 未装配），无法删除连接。",
+    'workbench.link.missing': "选中的连接 #{id} 不在当前文档中（可能已被删除），请重新选择。",
+    'workbench.link.dangling': "连接 #{linkId} 的端点 {end} {point} 只被这条连接引用，没有其它构件或支座提供刚度——求解会因 MATRIX_SINGULAR 失败。请让该端点连到构件/板，或改掉这条连接，或给这个点加一个支座。",
+    'workbench.link.warning': "连接警告",
   },
   'en-US': {
     'workbench.file.open': 'Open…', // needs-review
@@ -261,6 +283,27 @@ export const workbenchMessages = {
     'workbench.global-z': "Global Z", // needs-review
     'workbench.unknown': "Unknown", // needs-review
     'workbench.unspecified': "Unspecified", // needs-review
+
+    'workbench.link.label': "Link #{id}", // needs-review
+    'workbench.link.detail': "{summary} · {first} ↔ {second}", // needs-review
+    'workbench.link.no-stiffness': "All stiffness values are 0 (not connected)", // needs-review
+    'workbench.link.not-connected': "Not connected", // needs-review
+    'workbench.link.id': "ID", // needs-review
+    'workbench.link.name': "Name", // needs-review
+    'workbench.link.endpoint1': "Endpoint 1", // needs-review
+    'workbench.link.endpoint2': "Endpoint 2", // needs-review
+    'workbench.link.stiffness': "Stiffness", // needs-review
+    'workbench.link.translation': "Translation", // needs-review
+    'workbench.link.rotation': "Rotation", // needs-review
+    'workbench.link.edit-stiffness': "Edit stiffness…", // needs-review
+    'workbench.link.delete': "Delete", // needs-review
+    'workbench.link.delete-title': "Delete link #{id} (Ctrl+Z to undo)", // needs-review
+    'workbench.link.delete-confirm': "Delete link #{id}? You can undo it with Ctrl+Z.", // needs-review
+    'workbench.link.edit-unavailable': "No link editor is available (bio-plugin-struct is not assembled); cannot open the stiffness dialog.", // needs-review
+    'workbench.link.delete-unavailable': "No link editor is available (bio-plugin-struct is not assembled); cannot delete the link.", // needs-review
+    'workbench.link.missing': "Selected link #{id} is not in the current document (it may have been deleted); select it again.", // needs-review
+    'workbench.link.dangling': "Link #{linkId} endpoint {end} {point} is referenced only by this link and no member or support provides stiffness — the solve will fail with MATRIX_SINGULAR. Connect the endpoint to a member/slab, change the link, or add a support at this point.", // needs-review
+    'workbench.link.warning': "Link warning", // needs-review
   },
 }
 
