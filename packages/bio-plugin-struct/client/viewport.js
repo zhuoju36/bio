@@ -55,6 +55,7 @@ import {
   contourColor,
   contourRange,
   formatContourLegend,
+  formatContourValue,
   gradientVertexColors,
   isContourMode,
   nodalComponent,
@@ -82,6 +83,7 @@ import {
 import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
 import { formatReadout, isNegligible, zeroText } from './display-number.js'
 import * as G from './geometry.js'
+import { legendGradientCss, legendLayout } from './legend-layout.js'
 import * as L from './loads.js'
 import {
   bucklingNote,
@@ -418,12 +420,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     cursorReadout.append(readoutHint)
     wrapper.append(cursorReadout)
 
-    /** 右下角色标（HTML 图例；模型本身仍是三维）。 */
+    /**
+     * 右边缘**竖直**色标（HTML 图例；模型本身仍是三维）。
+     *
+     * 位置/尺寸不写死：`legendLayout` 按画布尺寸、窗口宽度与右下角 gizmo 的
+     * 占位算出 `{left, top, barWidth, barHeight}`（含窄窗口缩短、极小画布降级），
+     * `renderLegend` 每次写进 inline style。这里只保留不随尺寸变化的基础排版。
+     * `pointer-events:none`：色标是读数，不能挡住画布拾取/轨道操作。
+     */
     const colorbar = document.createElement('div')
     colorbar.style.cssText =
-      'position:absolute;right:12px;bottom:120px;width:168px;display:none;' +
-      'padding:8px 10px;border-radius:4px;background:rgba(13,18,24,.86);' +
-      'border:1px solid #26313d;color:#7d8b9a;font:11px ui-sans-serif,system-ui,sans-serif;'
+      'position:absolute;display:none;color:#7d8b9a;pointer-events:none;' +
+      'font:11px/1.4 ui-sans-serif,system-ui,sans-serif;' +
+      'text-shadow:0 1px 2px rgba(0,0,0,.75);'
     wrapper.append(colorbar)
 
     /** 顶部临时提示（"未实现"之类）。放在 HUD 下方，不遮结果状态。 */
@@ -2448,6 +2457,58 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 图例 / 色标 / 提示 ─────────────────────────────────
+    /**
+     * 把"标题 + 竖直条 + 右侧刻度 + 脚注"写进色标块。
+     *
+     * 尺寸与落点全部来自 `legendLayout`（纯函数，单测覆盖常见/窄屏/极小画布）；
+     * 这里只拼 DOM。刻度从**上到下**传：竖直条是 `linear-gradient(to top, …)`，
+     * 顶端对应最大值，所以调用方必须把 `maxText` 放数组首位。
+     *
+     * 标题与脚注可以向左伸展（右对齐到块右缘），这样"振型 φ（主方向分量）"
+     * 不必在 ~82px 的条宽里折成三行；伸展宽度由布局函数夹在画布左缘内。
+     *
+     * @param {{title: string, ticks: string[], gradient: string, note?: string}} spec
+     */
+    const paintColorbar = ({ title, ticks, gradient, note = '' }) => {
+      const layout = legendLayout({
+        width: wrapper.clientWidth || 0,
+        height: wrapper.clientHeight || 0,
+        windowWidth: window.innerWidth || 0,
+        gizmoSize: GIZMO_SIZE,
+        gizmoMargin: GIZMO_MARGIN,
+      })
+      const extend = layout.labelWidth - layout.titleWidth
+      // 标题/脚注：宽度可向左伸展，右缘对齐色标块；`box-sizing` 不影响绝对定位。
+      const labelStyle =
+        `width:${layout.labelWidth}px;margin-left:${-extend}px;text-align:right;`
+      const titleStyle =
+        labelStyle +
+        `min-height:${layout.titleHeight - layout.titleGap}px;margin-bottom:${layout.titleGap}px;` +
+        'font-size:10px;line-height:1.3;color:#8d9aa7;word-break:break-word;'
+      const noteStyle =
+        labelStyle +
+        'margin-top:4px;font-size:10px;line-height:1.25;color:#6f7d8a;word-break:break-word;'
+      const tickHtml = ticks
+        .map((text) => `<span style="white-space:nowrap">${text}</span>`)
+        .join('')
+      colorbar.innerHTML =
+        `<div style="${titleStyle}">${title}</div>` +
+        `<div style="display:flex;align-items:stretch;gap:${layout.tickGap}px">` +
+        `<div style="box-sizing:border-box;flex:none;width:${layout.barWidth}px;` +
+        `height:${layout.barHeight}px;border:1px solid #26313d;border-radius:2px;` +
+        `background:${gradient}"></div>` +
+        `<div style="display:flex;flex-direction:column;justify-content:space-between;` +
+        `width:${layout.tickWidth}px;height:${layout.barHeight}px;overflow:hidden;` +
+        'font-size:10px;line-height:1.15;color:#d8e2ec;font-variant-numeric:tabular-nums">' +
+        `${tickHtml}</div>` +
+        '</div>' +
+        (note === '' ? '' : `<div style="${noteStyle}">${note}</div>`)
+      colorbar.style.left = `${layout.left}px`
+      colorbar.style.top = `${layout.top}px`
+      colorbar.style.width = `${layout.titleWidth}px`
+      colorbar.style.display = 'block'
+    }
+
     const renderLegend = () => {
       hud.textContent = ''
       if (store.geometry === null) {
@@ -2513,54 +2574,48 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       // 色标：云图有数据时才显示（HTML 图例允许，模型本身仍是三维）。
       //
-      // 变形视图的色标写的是**位移 (mm)**：内部米、显示 mm、三位小数。
-      // 幅值模式两档刻度 + 右侧最大值；分量模式三档刻度（-r/0/+r）+
-      // 右侧 ±r；退化（全 0）时右侧改写成"位移全为 0"/"Ux 全为 0"。
+      // **竖直条**在画布右缘，大值在上（`legendGradientCss` 的 `to top`），
+      // 刻度在条右侧（3 档，含最小/最大）。变形视图写**位移 (mm)**：内部米、
+      // 显示 mm、三位小数；退化（全 0）时只留一个 0.000 刻度 + 脚注说明。
       if (store.resultView === 'deformation' && deformationLegend !== null) {
         const { range, mode } = deformationLegend
         const legend = formatContourLegend(range, { mode })
-        const stops = contourGradientCss(range)
-        // 幅值：两档刻度 0 / max；分量：三档 -r / 0 / +r（0 在色标中点）。
-        const ticks = legend.symmetric
-          ? `<span>${legend.minText}</span><span>${legend.midText}</span><span>${legend.maxText}</span>`
-          : `<span>${legend.minText}</span><span>${legend.maxText}</span>`
-        colorbar.innerHTML =
-          '<div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:5px">' +
-          `<span>${legend.title}</span><span style="color:#d8e2ec;white-space:nowrap">${legend.rightText}</span></div>` +
-          `<div style="height:9px;border-radius:2px;background:linear-gradient(90deg,${stops})"></div>` +
-          `<div style="display:flex;justify-content:space-between;margin-top:4px;font-size:10px">` +
-          `${ticks}</div>`
-        colorbar.style.display = 'block'
+        // 幅值：0 / 中点 / max；分量：-r / 0 / +r（0 在竖直条中点）。
+        const midText = legend.symmetric
+          ? (legend.midText ?? legend.minText)
+          : formatContourValue((range.min + range.max) / 2)
+        const ticks = legend.degenerate
+          ? [legend.maxText]
+          : [legend.maxText, midText, legend.minText]
+        paintColorbar({
+          title: legend.title,
+          ticks,
+          gradient: legendGradientCss(range),
+          // 非退化时最大/最小值已在刻度里，脚注只留给退化说明。
+          note: legend.degenerate ? legend.rightText : '',
+        })
       } else if (store.resultView === 'mode' && modeLegend !== null) {
         // 振型的数值是**归一化后的无量纲幅值**：色标不写 mm（写 mm 会把
-        // "可视幅度"伪装成物理位移），只标负 / 0 / 正三档，颜色 0 在中点。
-        const stops = contourGradientCss(modeLegend.range)
+        // "可视幅度"伪装成物理位移），只标正 / 0 / 负三档（正端在上）。
         const frequency = modeLegend.frequency
-        const hz =
-          frequency === undefined ? '—' : `${formatReadout(frequency, { digits: 3 })} Hz`
-        colorbar.innerHTML =
-          '<div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:5px">' +
-          '<span>振型 φ（主方向分量）</span>' +
-          `<span style="color:#d8e2ec;white-space:nowrap">第 ${modeLegend.order} 阶 · ${hz}</span></div>` +
-          `<div style="height:9px;border-radius:2px;background:linear-gradient(90deg,${stops})"></div>` +
-          '<div style="display:flex;justify-content:space-between;margin-top:4px;font-size:10px">' +
-          '<span>负</span><span>0</span><span>正</span></div>' +
-          '<div style="margin-top:3px;font-size:10px;color:#6f7d8a">归一化幅度，无量纲</div>'
-        colorbar.style.display = 'block'
+        const hz = frequency === undefined ? '—' : `${formatReadout(frequency, { digits: 3 })} Hz`
+        paintColorbar({
+          title: '振型 φ（主方向分量）',
+          ticks: ['正', '0', '负'],
+          gradient: legendGradientCss(modeLegend.range),
+          note: `第 ${modeLegend.order} 阶 · ${hz} · 归一化幅度，无量纲`,
+        })
       } else if (store.resultView === 'stress' && cloudValues !== null) {
-        const stops = [0, 0.25, 0.5, 0.75, 1]
-          .map((t) => {
-            const [r, g, b] = G.colorScale(t * (cloudValues.max - cloudValues.min) + cloudValues.min, cloudValues.min, cloudValues.max)
-            return `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`
-          })
-          .join(',')
-        colorbar.innerHTML =
-          '<div style="display:flex;justify-content:space-between;margin-bottom:5px">' +
-          '<span>利用率 / 应力</span><span style="color:#d8e2ec">云图</span></div>' +
-          `<div style="height:9px;border-radius:2px;background:linear-gradient(90deg,${stops})"></div>` +
-          `<div style="display:flex;justify-content:space-between;margin-top:4px;font-size:10px">` +
-          `<span>${formatReadout(cloudValues.min)}</span><span>${formatReadout(cloudValues.max)}</span></div>`
-        colorbar.style.display = 'block'
+        const mid = (cloudValues.min + cloudValues.max) / 2
+        paintColorbar({
+          title: '利用率 / 应力',
+          ticks: [
+            formatReadout(cloudValues.max),
+            formatReadout(mid),
+            formatReadout(cloudValues.min),
+          ],
+          gradient: legendGradientCss({ min: cloudValues.min, max: cloudValues.max }),
+        })
       } else {
         colorbar.style.display = 'none'
       }
@@ -3857,6 +3912,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       renderer.setSize(width, height, false)
       camera.aspect = width / height
       camera.updateProjectionMatrix()
+      // 色标是绝对定位的 HTML：画布/窗口尺寸变了必须按新尺寸重排，
+      // 否则变窄时它还停在旧位置（压住 gizmo 或越出画布右缘）。
+      if (store.geometry !== null) renderLegend()
       requestRender()
     }
     const observer = new ResizeObserver(resize)
