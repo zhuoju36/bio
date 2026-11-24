@@ -38,8 +38,14 @@
  * `pattern.name`、`loadIndex`），客户端据此把红框打在对应输入框上。
  */
 
-import { COMBINATION_KINDS, LOAD_CASE_KINDS } from '@zhuoju36/bio-struct-analysis'
+import {
+  COMBINATION_CATEGORIES,
+  COMBINATION_KINDS,
+  isCombinationCategory,
+  LOAD_CASE_KINDS,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
+  CombinationCategory,
   CombinationKind,
   DocumentLoadCase,
   Load,
@@ -786,7 +792,7 @@ function caseErrorField(message: string): string {
   return 'case'
 }
 
-/** 解析组合定义（名称 + 数学种类 + 工况系数对象）。 */
+/** 解析组合定义（名称 + 数学种类 + 规范类别 + 工况系数对象）。 */
 function readCombinationDefinition(
   raw: unknown,
 ):
@@ -795,6 +801,7 @@ function readCombinationDefinition(
       readonly definition: {
         name: string
         kind: CombinationKind
+        category?: CombinationCategory
         factors: Readonly<Record<string, number>>
       }
     }
@@ -823,6 +830,18 @@ function readCombinationDefinition(
       `荷载组合的种类 kind=${describeValue(kind)} 不受支持；` +
         `可用值：${COMBINATION_KINDS.join(' / ')}（v4 的种类是数学种类，不是规范的"基本 / 标准"分类）。`,
       'combination.kind',
+    )
+  }
+  // 规范类别是 P3 新增的**可选**字段（缺省 = 未分类，不猜成 other）。
+  // 给了就必须是已登记的值：规范插件按它分派条文，自由文本会变成互不认识的类别。
+  const rawCategory = raw['category']
+  if (rawCategory !== undefined && !isCombinationCategory(rawCategory)) {
+    return fail(
+      'combination-invalid',
+      `荷载组合的规范类别 category=${describeValue(rawCategory)} 不受支持；` +
+        `可用值：${COMBINATION_CATEGORIES.join(' / ')}。` +
+        '不声明类别请省略该字段（= 未分类），不要写空字符串。',
+      'combination.category',
     )
   }
   const factors = raw['factors']
@@ -858,7 +877,12 @@ function readCombinationDefinition(
   }
   return {
     ok: true,
-    definition: { name: name.trim(), kind: kind as CombinationKind, factors: parsedFactors },
+    definition: {
+      name: name.trim(),
+      kind: kind as CombinationKind,
+      ...(rawCategory === undefined ? {} : { category: rawCategory }),
+      factors: parsedFactors,
+    },
   }
 }
 

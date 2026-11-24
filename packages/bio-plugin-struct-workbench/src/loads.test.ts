@@ -636,3 +636,39 @@ test('改工况：请求体没带的类型 / 时程荷载必须保留（不静�
   assert.equal(renamed.ok, false)
   if (!renamed.ok) assert.match(renamed.error.message, /不支持直接改工况名/)
 })
+
+test('组合：规范类别 category 可与 kind 并列写入，未知类别被拒绝并定位字段', () => {
+  const service = createService()
+  const created = combinationRequest(service, {
+    action: 'create',
+    combination: {
+      name: '标准组合',
+      kind: 'envelope',
+      category: 'characteristic',
+      factors: { 恒载: 1 },
+    },
+  })
+  assert.deepEqual(created, { ok: true, action: 'create', combinationName: '标准组合' })
+  const stored = service.store.getCombination('标准组合')
+  assert.equal(stored?.kind, 'envelope')
+  assert.equal(stored?.category, 'characteristic')
+
+  // 未声明类别 = 未分类：不补默认值（不替用户猜规范口径）。
+  const unclassified = combinationRequest(service, {
+    action: 'create',
+    combination: { name: '未分类', kind: 'linear-add', factors: { 恒载: 1 } },
+  })
+  assert.equal(unclassified.ok, true)
+  assert.equal(service.store.getCombination('未分类')?.category, undefined)
+
+  const bad = combinationRequest(service, {
+    action: 'create',
+    combination: { name: '坏类别', kind: 'linear-add', category: 'ultimate', factors: { 恒载: 1 } },
+  })
+  assert.equal(bad.ok, false)
+  if (!bad.ok) {
+    assert.equal(bad.error.code, 'combination-invalid')
+    assert.equal(bad.error.field, 'combination.category')
+    assert.match(bad.error.message, /规范类别/)
+  }
+})

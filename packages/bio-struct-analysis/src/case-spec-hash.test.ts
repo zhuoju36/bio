@@ -82,3 +82,34 @@ test('inputHash：组合的 kind 参与哈希（叠加方式本身是输入）',
   }
   assert.notEqual(hashAnalysisModel(withLinear), hashAnalysisModel(withEnvelope))
 })
+
+test('inputHash：组合的规范类别 category 参与哈希（P3 新增字段）', () => {
+  const model = modelWith({
+    name: '恒载',
+    type: 'linear-static',
+    spec: { type: 'linear-static' },
+    forces: [{ node: 1, dof: 2, value: -1000 }],
+  })
+  const fundamental: AnalysisModel = {
+    ...model,
+    combinations: [
+      { name: 'C', kind: 'envelope', category: 'fundamental', factors: { 恒载: 1 } },
+    ],
+  }
+  const characteristic: AnalysisModel = {
+    ...model,
+    combinations: [
+      { name: 'C', kind: 'envelope', category: 'characteristic', factors: { 恒载: 1 } },
+    ],
+  }
+  const unclassified: AnalysisModel = {
+    ...model,
+    combinations: [{ name: 'C', kind: 'envelope', factors: { 恒载: 1 } }],
+  }
+  // 类别不进结果数值，但它决定规范口径（验算/出书按哪一档），因此按"输入"处理，
+  // 与 kind 同口径进哈希：改类别必须让旧结果过期，避免"拿旧结果套新类别"。
+  assert.notEqual(hashAnalysisModel(fundamental), hashAnalysisModel(characteristic))
+  // 缺省（未分类）与显式类别是两种声明，哈希也必须区分——否则"补上类别"
+  // 会让旧结果看起来仍然有效。
+  assert.notEqual(hashAnalysisModel(fundamental), hashAnalysisModel(unclassified))
+})
