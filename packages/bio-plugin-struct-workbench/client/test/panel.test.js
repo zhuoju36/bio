@@ -116,13 +116,13 @@ test('resolveSource：优先 api.structWorkbench，其次全局桥', () => {
   }
 })
 
-test('面板：模型树挂载后按类型分组显示结点与构件', () => {
+test('面板：模型树挂载后按类型分组显示节点与构件', () => {
   const state = createWorkbenchStore()
   state.setDocument(sampleDocument())
   const { container, unmount, flushes } = mountPanel(createModelTreePanel(state))
 
   const text = container.textContent
-  assert.match(text, /结点/)
+  assert.match(text, /节点/)
   assert.match(text, /构件/)
   assert.match(text, /板 \/ 墙/)
   assert.match(text, /C1/)

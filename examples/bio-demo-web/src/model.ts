@@ -179,7 +179,7 @@ function fixedSupport(id: number, member: number, end: 'i' | 'j'): Support {
  *
  * `components` 是**全局**坐标下的分量（N / N·m）——派生按 `fx/fy/fz/mx/my/mz`
  * → 自由度 `0..5` 映射，再乘工况引用时的系数。同一工况展开后
- * **一个物理结点只能声明一次**，所以演示也按"一结点一条"来写。
+ * **一个物理节点只能声明一次**，所以演示也按"一节点一条"来写。
  */
 function nodalPattern(
   id: number,
@@ -215,7 +215,7 @@ const PORTAL_FRAME: TemplateWorkspaceDefinition = {
   info: {
     id: 'portal-frame',
     name: '门式刚架',
-    description: '6 m 跨、4 m 高；梁分两段以产生跨中结点',
+    description: '6 m 跨、4 m 高；梁分两段以产生跨中节点',
   },
   build(sections = {}) {
     return {
@@ -270,7 +270,7 @@ const PORTAL_FRAME: TemplateWorkspaceDefinition = {
         fixedSupport(SUPPORT_RIGHT_ID, 4, 'i'),
       ],
       patterns: [
-        // 跨中结点 = B1 的 j 端；60 kN 竖向向下。
+        // 跨中节点 = B1 的 j 端；60 kN 竖向向下。
         nodalPattern(PATTERN_DEAD_ID, '恒载样式', 'dead', 2, 'j', { fz: -60_000 }),
         // 左柱顶 = C1 的 j 端；30 kN 水平向 +X。
         nodalPattern(PATTERN_WIND_ID, '风载样式', 'wind', 1, 'j', { fx: 30_000 }),
@@ -373,13 +373,13 @@ const EDGE_BEAM_SECTION: SectionDef = {
  *   要得到 4×4 网格的 `shell4` 单元，只能由文档写出 16 个 1 m × 1 m 的板构件。
  * - **边梁**：支座只能锚在 `(member, end)` 上（ADR-0017 §七），没有边梁就
  *   找不到 1 m 分点处的锚点，四边简支只能约束到两个角点。每条边因此分 4 段
- *   边梁（0.2 m × 0.4 m），与板网格结点重合——这也是工程上"板支在边梁上"的
+ *   边梁（0.2 m × 0.4 m），与板网格节点重合——这也是工程上"板支在边梁上"的
  *   实际做法。
  *
  * ## 边界条件与"四边简支"的口径
  *
  * 与 femrs 的四边简支基准算例同一套：四角 `pinned`（约束 uX/uY/uZ、释放转动 =
- * 铰），其余边结点 `roller`（只约束 uZ，转动自由 = 简支）。保持只有竖向约束
+ * 铰），其余边节点 `roller`（只约束 uZ，转动自由 = 简支）。保持只有竖向约束
  * 会让平面内刚体模态无约束（整体刚度奇异），所以角点补 uX/uY——但这不改变
  * 弯曲边界条件。
  *
@@ -421,7 +421,7 @@ function plateModel(): StructModel {
     }
   }
 
-  // 边梁：南 / 东 / 北 / 西各 4 段，端点落在板网格的周边结点上（坐标合并）。
+  // 边梁：南 / 东 / 北 / 西各 4 段，端点落在板网格的周边节点上（坐标合并）。
   const firstEdgeId = members.length + 1
   const edges: { readonly name: string; readonly from: Point3; readonly to: Point3 }[] = []
   for (let index = 0; index < PLATE_GRID; index += 1) {
@@ -455,7 +455,7 @@ function plateModel(): StructModel {
     })
   }
 
-  // 支座锚在边梁端点：每个周边结点**恰好一次**（同一结点两条支座会被
+  // 支座锚在边梁端点：每个周边节点**恰好一次**（同一节点两条支座会被
   // support-target-duplicate 拒绝，所以相邻段只取一个端点）。
   const supports: Support[] = []
   let supportId = PLATE_SUPPORT_ID
@@ -469,7 +469,7 @@ function plateModel(): StructModel {
     })
     supportId += 1
   }
-  // 南边 5 个结点：S1 两端 + S2/S3/S4 的 j 端。
+  // 南边 5 个节点：S1 两端 + S2/S3/S4 的 j 端。
   anchor(firstEdgeId, 'i', 0, 0)
   anchor(firstEdgeId, 'j', 1, 0)
   for (let index = 1; index < PLATE_GRID; index += 1) {
@@ -540,7 +540,7 @@ const STAGED_STOREY_LOAD = -30_000
  * 暂用**结点力折算**而不引用自重样式：内核 staged 路径的 `density` 缺口正在
  * 另一条线修，而阶段自重一旦引用 `selfWeightMultiplier` 就会在缺 density 时
  * 显式失败（派生层不猜 0）。折算成结点力后本夹具与内核修复解耦，合计
- * 88 259.85 N，均分到 5 个梁格结点。
+ * 88 259.85 N，均分到 5 个梁格节点。
  */
 const STAGED_SLAB_WEIGHT = 6 * 4 * 0.15 * 2500 * 9.80665
 const STAGED_SLAB_NODE_LOAD = -STAGED_SLAB_WEIGHT / 5
@@ -630,8 +630,8 @@ function twoStoryStagedModel(): StructModel {
     })),
   })
 
-  // 阶段 3 的"板自重"折算到梁格的 5 个结点：G1.i / G1.j / G2.j / G3.i / G4.j。
-  // 每个结点只声明一次（同一工况内一结点一条），锚点用该结点所在的构件端点。
+  // 阶段 3 的"板自重"折算到梁格的 5 个节点：G1.i / G1.j / G2.j / G3.i / G4.j。
+  // 每个节点只声明一次（同一工况内一节点一条），锚点用该节点所在的构件端点。
   const slabWeightLoads: readonly NodalLoad[] = [
     { kind: 'nodal', member: 21, end: 'i', components: { fz: STAGED_SLAB_NODE_LOAD } },
     { kind: 'nodal', member: 21, end: 'j', components: { fz: STAGED_SLAB_NODE_LOAD } },
@@ -785,7 +785,7 @@ export function buildWorkspace(
         loadProjectDocument(new StructModelStore(definition.build(sections)).snapshot())
 
   // `from` 是严格打开入口（与工作台内部同一套校验），显示用的 IR 也从这份文档派生，
-  // 保证"界面看到的结点"与"工作台要算的文档"是同一份。
+  // 保证"界面看到的节点"与"工作台要算的文档"是同一份。
   const store = StructModelStore.from(loaded.document)
   const derived = store.derive()
 

@@ -1,7 +1,7 @@
 /**
  * 属性面板：当前选中实体的只读字段。
  *
- * 支持五类选中：构件、结点、截面、材料、分组。选中构件时**同时展开它引用的截面与材料**
+ * 支持五类选中：构件、节点、截面、材料、分组。选中构件时**同时展开它引用的截面与材料**
  * （ADR-0017 §六：截面/材料是定义引用），否则用户要在三个面板之间来回跳
  * 才能回答"这根梁的 E 是多少"。
  *
@@ -353,7 +353,7 @@ export function buildProperties(view) {
       return {
         empty: false,
         message:
-          `选中的结点 #${String(id ?? '?')} 不在当前文档的结点视图中（几何可能已变），请重新选择。`,
+          `选中的节点 #${String(id ?? '?')} 不在当前文档的节点视图中（几何可能已变），请重新选择。`,
         title: '属性',
         rows: [],
       }
@@ -362,7 +362,7 @@ export function buildProperties(view) {
       .map((memberId) => findById(document.members, memberId))
       .filter((item) => item !== undefined)
     const rows = [
-      row('实体', `结点 #${String(node.id)}`),
+      row('实体', `节点 #${String(node.id)}`),
       row('坐标', `${toDisplayPoint(node.point)} m`),
       row('关联构件', `${node.memberIds.length} 根`),
       row('关联支座', `${node.supportIds.length} 个`),
@@ -381,7 +381,7 @@ export function buildProperties(view) {
     return {
       empty: false,
       message: '',
-      title: `结点 #${String(node.id)}`,
+      title: `节点 #${String(node.id)}`,
       rows,
       highRows: rows.filter((item) => ['坐标', '关联构件', '关联支座'].includes(item.label)),
       moreRows: rows.filter((item) => !['坐标', '关联构件', '关联支座'].includes(item.label)),
@@ -488,7 +488,7 @@ const MORE_STYLE =
 /**
  * 纯函数：视图状态 → 属性面板 vnode。
  *
- * 构件/结点默认只显示 **5 个高频项**，其余收进"更多属性…"（设计稿 01 的紧凑形态）；
+ * 构件/节点默认只显示 **5 个高频项**，其余收进"更多属性…"（设计稿 01 的紧凑形态）；
  * 其它实体没有那么多字段，保持完整列表。展开与否是面板自己的界面状态（`view.ui`），
  * 不进 store、不触发别的面板重画。
  */

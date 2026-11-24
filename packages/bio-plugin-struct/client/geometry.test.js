@@ -267,7 +267,7 @@ test('arrowsOnQuad：网格数量、点都在板面内、尖端沿法向抬到�
   close(inPlane[0].tip[2], 0)
 })
 
-test('forceArrow：尖端落在结点、杆身反向', () => {
+test('forceArrow：尖端落在节点、杆身反向', () => {
   const arrow = forceArrow({ point: [0, 0, 4], dir: [0, 0, -1], length: 1.2 })
   closeVec(arrow.tip, [0, 0, 4])
   closeVec(arrow.origin, [0, 0, 5.2])

@@ -9,7 +9,7 @@
  *
  * 用户裁决默认视图是点和线。每根构件建一个 `BoxGeometry` + `Mesh` 会带来
  * 10 万次 draw call 与 10 万份几何——10 万构件的模型根本打不开。所以线框
- * 模式的构件是**一个** `LineSegments`（每根 2 个顶点）、结点是**一个**
+ * 模式的构件是**一个** `LineSegments`（每根 2 个顶点）、节点是**一个**
  * `Points`、板是**一个带索引的** `LineSegments`（每块 4 个顶点，闭合靠
  * 索引而不是重复顶点）。本文件只产出数组，批次对象由 `scene.js` 装配。
  *
@@ -17,7 +17,7 @@
  *
  * ```
  * 构件 positions / colors: [x0,y0,z0, x1,y1,z1, x2,...]  第 i 根的顶点 = 2i、2i+1
- * 结点 positions / colors: [x,y,z, ...]                   每个结点一个顶点
+ * 节点 positions / colors: [x,y,z, ...]                   每个节点一个顶点
  * 板   positions: 每块 4 个顶点（角点数）；
  *      indices: 每块四对 (i, i+1 mod 4)，末段回到第 0 点
  * ```
@@ -35,11 +35,11 @@
  */
 import { colorScale, distance, isVec3 } from './geometry.js'
 
-/** 结点屏幕尺寸（CSS px，`sizeAttenuation: false` 时与距离无关）。 */
+/** 节点屏幕尺寸（CSS px，`sizeAttenuation: false` 时与距离无关）。 */
 export const WIRE_NODE_PIXELS = 5
-/** 选中结点的屏幕尺寸（更大更亮，任务要求）。 */
+/** 选中节点的屏幕尺寸（更大更亮，任务要求）。 */
 export const WIRE_NODE_SELECTED_PIXELS = 9
-/** 拾取阈值：线段约 6px，结点略大（结点是 5px 的小点，半径两侧都要容差）。 */
+/** 拾取阈值：线段约 6px，节点略大（节点是 5px 的小点，半径两侧都要容差）。 */
 export const WIRE_LINE_PICK_PIXELS = 6
 export const WIRE_NODE_PICK_PIXELS = 9
 
@@ -260,14 +260,14 @@ export function writeWireMemberColors(target, members, options = {}) {
 }
 
 /**
- * 结点 → `Points` 的顶点数组 + 顶点色。
+ * 节点 → `Points` 的顶点数组 + 顶点色。
  *
  * @param {readonly {id:number, coords:number[]}[]} nodes
- * @param {{selectedIds?:Iterable<number>}} [options] 选中构件两端的结点 id
+ * @param {{selectedIds?:Iterable<number>}} [options] 选中构件两端的节点 id
  * @returns {{
  *   positions:Float32Array, colors:Float32Array, ids:Float64Array,
  *   count:number, skipped:number,
- * }} `ids[i]` 是第 i 个顶点的结点 id（拾取时用它找回结点）。
+ * }} `ids[i]` 是第 i 个顶点的节点 id（拾取时用它找回节点）。
  */
 export function wireNodeGeometry(nodes, options = {}) {
   const list = Array.isArray(nodes) ? nodes : []
@@ -373,13 +373,13 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
   }
 }
 
-/** 支座标记的几何尺度：结点下方一个小方块 + 两条斜腿（全是线）。 */
+/** 支座标记的几何尺度：节点下方一个小方块 + 两条斜腿（全是线）。 */
 const SUPPORT_SQUARE = 0.5
 
 /**
  * 支座 → 极简线标记（一个 `LineSegments` 装全部支座）。
  *
- * 每处支座 6 段：水平小方块 4 段 + 两条从方块角点收向结点的斜腿 2 段。
+ * 每处支座 6 段：水平小方块 4 段 + 两条从方块角点收向节点的斜腿 2 段。
  * 只画线、不画实体墩/锥/滚轴——那是实体模式的东西。
  *
  * @param {readonly {node:number}[]} restraints
@@ -425,7 +425,7 @@ export function wireSupportGeometry(restraints, coordsByNodeId, unit) {
     for (let index = 0; index < 4; index += 1) {
       pushSegment(corners[index], corners[(index + 1) % 4])
     }
-    // 两条对角斜腿收向结点：远端支座的轮廓才看得出"撑在结点上"。
+    // 两条对角斜腿收向节点：远端支座的轮廓才看得出"撑在节点上"。
     pushSegment(corners[0], [x, y, z])
     pushSegment(corners[2], [x, y, z])
   }
@@ -512,8 +512,8 @@ export function pickThreshold(pixels, distance, fovDeg, viewportHeightPixels) {
 /**
  * 线框模式的拾取阈值（世界单位）。
  *
- * 结点阈值比线段大：结点是 5px 的圆点，点中它比点中一条线更难；而结点
- * 拾取**优先于**构件，阈值大一点才符合"点结点就选结点"的直觉。
+ * 节点阈值比线段大：节点是 5px 的圆点，点中它比点中一条线更难；而节点
+ * 拾取**优先于**构件，阈值大一点才符合"点节点就选节点"的直觉。
  *
  * @param {{
  *   distance:number, fovDeg:number, viewportHeightPixels:number,

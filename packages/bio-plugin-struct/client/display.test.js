@@ -127,7 +127,7 @@ test('buildModelDisplay(wire)：只调线框 builder，实体 builder 调用次�
   assert.equal(harness.calls.solidMember, 0, 'wire 模式绝不能建 BoxGeometry')
   assert.equal(harness.calls.solidPlate, 0, 'wire 模式绝不能建板棱柱')
   assert.equal(harness.calls.wireMembers, 1, '全部构件必须合成一个批次')
-  assert.equal(harness.calls.wireNodes, 1, '全部结点必须合成一个 Points 批次')
+  assert.equal(harness.calls.wireNodes, 1, '全部节点必须合成一个 Points 批次')
   assert.equal(harness.calls.wirePlates, 1, '全部板必须合成一个轮廓批次')
   assert.equal(result.memberObjects.length, 0)
   assert.equal(result.plateObjects.length, 0)
@@ -159,7 +159,7 @@ test('buildModelDisplay(wire)：1 万构件仍只产生 3 个批次对象（draw
   const batches = [result.wire.members, result.wire.nodes, result.wire.plates].filter(
     (batch) => batch !== null,
   )
-  assert.equal(batches.length, 2, '构件 1 批 + 结点 1 批（没有板）')
+  assert.equal(batches.length, 2, '构件 1 批 + 节点 1 批（没有板）')
 })
 
 test('buildModelDisplay(solid)：逐构件建实体，线框 builder 一次也不调', () => {

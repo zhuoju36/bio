@@ -5,7 +5,7 @@
  *
  * | 面板 id | 槽位 | 分组 | 内容 |
  * |---|---|---|---|
- * | `struct-workbench.model-tree` | left | — | 结点/构件/板墙/支座/约束/预应力/荷载/施工阶段 |
+ * | `struct-workbench.model-tree` | left | — | 节点/构件/板墙/支座/约束/预应力/荷载/施工阶段 |
  * | `struct-workbench.properties` | right | properties | 选中实体的字段（5 高频项 + 更多） |
  * | `struct-workbench.loads` | right | analysis | 样式 → 工况 → 组合，含复用关系 |
  * | `struct-workbench.results` | right | results | 每工况极值 + 验算三态；含两个区域 |

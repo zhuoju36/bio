@@ -22,7 +22,7 @@ export const modelSettings = {
       ['长度单位', '米（m）'],
       ['截面记号', '毫米（解析时一次换算）'],
       ['坐标系', '右手系，Z 轴向上'],
-      ['自由度', '每结点 6（3 平动 + 3 转动）'],
+      ['自由度', '每节点 6 个自由度（3 平动 + 3 转动）'],
     ]) {
       const dt = document.createElement('dt')
       dt.textContent = key

@@ -109,7 +109,7 @@ export default {
       commands: () => modeCommands.commands,
       label: '「结果 · 振型」',
     })
-    // 「建模」页三条点画命令（构件 / 结点 / 支座）。标题现读视口绘制态：
+    // 「建模」页三条点画命令（构件 / 节点 / 支座）。标题现读视口绘制态：
     // 进入绘制后按钮显示 `✓ 绘制中`；同 id 再次点击退出（见 model-commands.js）。
     const modelCommands = createModelCommandRegistrar({
       api,

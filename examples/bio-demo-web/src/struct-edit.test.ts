@@ -1,12 +1,12 @@
 /**
- * 3D 点画三个端点的**契约测试**（构件 / 孤立结点 / 支座）。
+ * 3D 点画三个端点的**契约测试**（构件 / 孤立节点 / 支座）。
  *
  * 这些用例锁的是用户与 HTTP 共同依赖的决策点：
  *
  *  - 请求级校验**一次列全**（缺截面、重合端点、掩码不一致……），且失败不改文档；
  *  - "共享端点复用"靠把坐标对齐到 `nodeKey`（文档层没有结点实体），派生结点数
  *    必须因此正确——多出一个重合结点会让模型出现机构；
- *  - 构建件时被端点取代的孤立结点在**同一撤销步**里删除；
+ *  - 构建件时被端点取代的孤立节点在**同一撤销步**里删除；
  *  - 每次成功编辑都走 `edit()`，`undo()` 一次回到编辑前。
  *
  * 服务面替身用真的 `StructModelStore`（撤销语义就是生产用的那份），只把
@@ -125,7 +125,7 @@ test('构件 create：写入文档、返回新 id、有效端点被复用，一�
 
   const added = store.get(2)
   assert.ok(added)
-  // 端点坐标必须被**对齐**到已有结点 (0,0,0)，而不是保留 1e-7 的浮点尾差。
+  // 端点坐标必须被**对齐**到已有节点 (0,0,0)，而不是保留 1e-7 的浮点尾差。
   assert.deepEqual(added.points[0], [0, 0, 0])
   assert.deepEqual(added.points[1], [0, 3, 0])
 
@@ -250,7 +250,7 @@ test('构件 update / remove：走 store、可撤销；删除被引用时给可�
   if (!remove.ok) assert.match(remove.issues[0]?.message ?? '', /支座/)
 })
 
-test('构件：构建件时被端点取代的孤立结点在同一撤销步里删除，并写进 notes', () => {
+test('构件：构建件时被端点取代的孤立节点在同一撤销步里删除，并写进 notes', () => {
   const { service, store } = createHarness(baseDocument({ isolatedNodes: [[6, 0, 0], [9, 9, 0]] }))
   const result = membersRequest(service, {
     action: 'create',
@@ -298,9 +298,9 @@ test('构件：当前文档已有 error 时拒绝写入并列出 error', () => {
   assert.equal(store.snapshot().members.length, 1)
 })
 
-/* ─────────────────────────── 孤立结点 ─────────────────────────── */
+/* ─────────────────────────── 孤立节点 ─────────────────────────── */
 
-test('结点 create / remove：下标为身份，可撤销；与构件端点重合拒绝并说明原因', () => {
+test('节点 create / remove：下标为身份，可撤销；与构件端点重合拒绝并说明原因', () => {
   const { service, store } = createHarness()
   const created = nodesRequest(service, { action: 'create', point: [0, 3, 0] })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
@@ -324,7 +324,7 @@ test('结点 create / remove：下标为身份，可撤销；与构件端点重�
   assert.deepEqual(store.snapshot().isolatedNodes, [[0, 3, 0]])
 })
 
-test('结点：坏坐标 / 下标越界 / 未知 action 都报明确问题', () => {
+test('节点：坏坐标 / 下标越界 / 未知 action 都报明确问题', () => {
   const { service } = createHarness(baseDocument({ isolatedNodes: [[0, 3, 0]] }))
   expectFailure(nodesRequest(service, { action: 'create', point: [0, 3] }), 'node-point-invalid')
   expectFailure(nodesRequest(service, { action: 'remove', index: 3 }), 'node-index-invalid')
@@ -369,7 +369,7 @@ test('支座 create：掩码与预设不一致时拒绝并给出两个掩码', (
   }
 })
 
-test('支座 create：同一结点第二个支座拒绝；锚点缺失 / 孤立结点指向给出可操作提示', () => {
+test('支座 create：同一节点第二个支座拒绝；锚点缺失 / 孤立节点指向给出可操作提示', () => {
   const { service } = createHarness()
   const first = restraintsRequest(service, {
     action: 'create',
@@ -388,7 +388,7 @@ test('支座 create：同一结点第二个支座拒绝；锚点缺失 / 孤立�
   })
   expectFailure(missing, 'support-member-invalid')
   if (!missing.ok) {
-    assert.match(missing.issues[0]?.message ?? '', /孤立结点不能直接加支座/)
+    assert.match(missing.issues[0]?.message ?? '', /孤立节点不能直接加支座/)
   }
 
   expectFailure(

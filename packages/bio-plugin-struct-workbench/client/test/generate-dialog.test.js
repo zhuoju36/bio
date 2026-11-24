@@ -159,7 +159,7 @@ test('打开即预演：参数默认 X 3 跨 6 m / Y 2 跨 5 m / 3 层，且请�
   assert.equal('load' in options, false)
 
   // 统计行来自服务端预演，不是前端自己算的。
-  assert.match(handle.body.textContent, /将生成：48 结点 \/ 87 构件/)
+  assert.match(handle.body.textContent, /将生成：48 节点 \/ 87 构件/)
   assert.match(handle.body.textContent, /将新建：C30、柱 400×400、梁 300×600/)
   handle.close()
 })
@@ -211,12 +211,12 @@ test('预演竞态：旧参数的响应晚到，不覆盖新参数的统计', as
   resolvers[0]({ ok: true, preview: { ...samplePreview(), nodes: 11 } })
   await flush(5)
   const counts = byClass(host.last().body, 'gen-summary-counts')
-  assert.doesNotMatch(counts.textContent, /11 结点/)
+  assert.doesNotMatch(counts.textContent, /11 节点/)
 
   // 新请求返回后才更新。
   resolvers[1]({ ok: true, preview: { ...samplePreview(), nodes: 22 } })
   await flush(5)
-  assert.match(counts.textContent, /22 结点/)
+  assert.match(counts.textContent, /22 节点/)
   handle.close()
 })
 
@@ -281,7 +281,7 @@ test('生成成功：关闭窗口、状态栏统计、请求参数已从工程�
   assert.equal(calls.generate.length, 1)
   assert.equal(calls.generate[0].load, undefined)
   assert.equal(host.last().isClosed(), true)
-  const expected = '已生成 48 结点 / 87 构件（Ctrl+Z 撤销）'
+  const expected = '已生成 48 节点 / 87 构件（Ctrl+Z 撤销）'
   assert.deepEqual(statuses, [expected])
   // 宿主的 api.setStatus 会被工作台状态覆盖，所以还要直接写外壳状态栏。
   assert.deepEqual(shellStatuses, [expected])

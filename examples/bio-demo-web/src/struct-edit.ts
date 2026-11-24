@@ -1,5 +1,5 @@
 /**
- * 3D 点画的**编辑端点**（构件 / 结点 / 支座）：与 HTTP 无关的纯函数。
+ * 3D 点画的**编辑端点**（构件 / 节点 / 支座）：与 HTTP 无关的纯函数。
  *
  * 三条路由（HTTP 帧在 `server.ts`，这里只做校验与写文档）：
  *
@@ -40,9 +40,9 @@
  * （1e-6 m 容差）把重合端点合并成结点。所以"共享端点复用"不是"引用同一个结点
  * id"，而是**把端点坐标对齐到已有控制点**——坐标量化到同一个 `nodeKey` 后，
  * 派生自然只产生一个结点。本模块在写入前做这一步对齐（客户端已按 10 px 吸附，
- * 这里再做一次量化兜底），并把"已删除被端点取代的孤立结点"写进 `notes`。
+ * 这里再做一次量化兜底），并把"已删除被端点取代的孤立节点"写进 `notes`。
  *
- * 孤立结点（`ProjectDocument.isolatedNodes`）是**点画锚点**，不是分析实体：
+ * 孤立节点（`ProjectDocument.isolatedNodes`）是**点画锚点**，不是分析实体：
  * 它们能吸附、能作为构件起点，但不能直接加支座/荷载（`SupportTarget` 只允许
  * `member-end`）。
  */
@@ -99,9 +99,9 @@ export type StructEditResult =
   | {
       readonly ok: true
       readonly action: StructEditAction
-      /** 新建/更新/删除的实体 id（孤立结点没有 id，见 `index`）。 */
+      /** 新建/更新/删除的实体 id（孤立节点没有 id，见 `index`）。 */
       readonly id?: number
-      /** 孤立结点在 `isolatedNodes` 里的下标。 */
+      /** 孤立节点在 `isolatedNodes` 里的下标。 */
       readonly index?: number
       /** 文档校验结果（error + warning）；空数组 = 文档仍自洽。 */
       readonly issues: readonly StructEditIssue[]
@@ -253,13 +253,13 @@ function documentIssuesAfter(service: StructEditService): readonly StructEditIss
 
 /* ───────────────────── 构件：解析 / 端点复用 / 请求 ───────────────────── */
 
-/** 一个可复用的控制点（构件端点 / 板墙角点 / 孤立结点）。 */
+/** 一个可复用的控制点（构件端点 / 板墙角点 / 孤立节点）。 */
 interface ControlPoint {
   readonly point: Point3
   readonly label: string
 }
 
-/** 文档里所有"已有结点"的坐标（写入前对齐用）。 */
+/** 文档里所有"已有节点"的坐标（写入前对齐用）。 */
 function existingControlPoints(document: ProjectDocument): readonly ControlPoint[] {
   const points: ControlPoint[] = []
   for (const member of document.members) {
@@ -279,7 +279,7 @@ function existingControlPoints(document: ProjectDocument): readonly ControlPoint
     }
   }
   for (const [index, point] of (document.isolatedNodes ?? []).entries()) {
-    if (isPoint3(point)) points.push({ point, label: `孤立结点 isolatedNodes[${index}]` })
+    if (isPoint3(point)) points.push({ point, label: `孤立节点 isolatedNodes[${index}]` })
   }
   return points
 }
@@ -305,7 +305,7 @@ function memberEndpoint(member: DocumentMember, end: MemberEnd): Point3 | undefi
   return isPoint3(point) ? point : undefined
 }
 
-/** 落在新建构件端点上的孤立结点条数（用于 `notes`；真正的删除由 store 在同一命令里做）。 */
+/** 落在新建构件端点上的孤立节点条数（用于 `notes`；真正的删除由 store 在同一命令里做）。 */
 function isolatedNodesConsumedAt(
   document: ProjectDocument,
   points: readonly Point3[],
@@ -390,7 +390,7 @@ function parseMemberDefinition(
             'member-zero-length',
             `两端点重合（长度 0）：(${first.join(', ')}) 与 (${second.join(', ')}) 落在` +
               `同一结点容差 ${NODE_SNAP_TOLERANCE} m 内。构件必须有非零长度；` +
-              '请点两个不同的位置，或先改用「结点」放置锚点。',
+              '请点两个不同的位置，或先改用「节点」放置锚点。',
             'member.points',
           ),
         )
@@ -478,7 +478,7 @@ function parseMemberDefinition(
  * 处理一次构件编辑（create / update / remove）。
  *
  * create 的两端点按 `nodeKey` 对齐到已有控制点（共享端点复用）；若端点落在
- * 孤立结点上，store 会在**同一条撤销命令**里删掉该孤立结点（`consumeIsolatedNodes`）。
+ * 孤立节点上，store 会在**同一条撤销命令**里删掉该孤立节点（`consumeIsolatedNodes`）。
  */
 export function membersRequest(service: StructEditService, payload: unknown): StructEditResult {
   if (!isRecord(payload)) {
@@ -549,7 +549,7 @@ export function membersRequest(service: StructEditService, payload: unknown): St
   const parsed = parseMemberDefinition(payload['member'], document)
   if (!parsed.ok) return fail(parsed.issues)
 
-  // create：端点对齐到已有控制点（"共享端点复用"），并在同一条命令里消费孤立结点。
+  // create：端点对齐到已有控制点（"共享端点复用"），并在同一条命令里消费孤立节点。
   const notes: string[] = []
   let definition = parsed.definition
   let points: readonly [Point3, Point3] = parsed.points
@@ -564,7 +564,7 @@ export function membersRequest(service: StructEditService, payload: unknown): St
       return fail([
         issue(
           'member-zero-length',
-          '端点对齐到已有结点后两端重合（长度 0）：请选择两个不同的位置。',
+          '端点对齐到已有节点后两端重合（长度 0）：请选择两个不同的位置。',
           'member.points',
         ),
       ])
@@ -572,7 +572,7 @@ export function membersRequest(service: StructEditService, payload: unknown): St
     definition = { ...definition, points }
     const consumed = isolatedNodesConsumedAt(document, points)
     if (consumed > 0) {
-      notes.push(`已删除 ${consumed} 个被端点取代的孤立结点（与新建构件同一步，可一次撤销）`)
+      notes.push(`已删除 ${consumed} 个被端点取代的孤立节点（与新建构件同一步，可一次撤销）`)
     }
   }
 
@@ -603,12 +603,12 @@ export function membersRequest(service: StructEditService, payload: unknown): St
   }
 }
 
-/* ─────────────────────────── 结点：请求 ─────────────────────────── */
+/* ─────────────────────────── 节点：请求 ─────────────────────────── */
 
 /**
- * 处理一次孤立结点编辑（create / 按 `index` 删除）。
+ * 处理一次孤立节点编辑（create / 按 `index` 删除）。
  *
- * 孤立结点是**点画锚点**、不是分析实体：这里只写 `isolatedNodes`，派生不变、
+ * 孤立节点是**点画锚点**、不是分析实体：这里只写 `isolatedNodes`，派生不变、
  * 结果不失效。删除按下标（没有 id，也没有其它实体引用它）。
  */
 export function nodesRequest(service: StructEditService, payload: unknown): StructEditResult {
@@ -620,7 +620,7 @@ export function nodesRequest(service: StructEditService, payload: unknown): Stru
     return fail([
       issue(
         'action-invalid',
-        `action=${describeValue(action)} 不受支持；结点端点只支持 create / remove。`,
+        `action=${describeValue(action)} 不受支持；节点端点只支持 create / remove。`,
         'action',
       ),
     ])
@@ -637,7 +637,7 @@ export function nodesRequest(service: StructEditService, payload: unknown): Stru
       return fail([
         issue(
           'node-index-invalid',
-          `孤立结点下标 ${describeValue(index)} 越界：当前有 ${nodes.length} 个孤立结点，` +
+          `孤立节点下标 ${describeValue(index)} 越界：当前有 ${nodes.length} 个孤立节点，` +
             `合法下标是 0–${Math.max(0, nodes.length - 1)}。`,
           'index',
         ),
@@ -658,7 +658,7 @@ export function nodesRequest(service: StructEditService, payload: unknown): Stru
     return fail([
       issue(
         'node-point-invalid',
-        `孤立结点坐标必须是 3 个有限数（米），实际 ${describeValue(point)}。`,
+        `孤立节点坐标必须是 3 个有限数（米），实际 ${describeValue(point)}。`,
         'point',
       ),
     ]);
@@ -698,9 +698,9 @@ function isSixDof(value: unknown): value is SixDof {
  *  - 客户端对话框的六个复选框因此是**预设的只读回显**，不是自由组合——
  *    要表达"自定义固定组合"需要新的预设/字段，属于 schema 演进。
  *
- * ## 为什么不能锚在孤立结点上
+ * ## 为什么不能锚在孤立节点上
  *
- * `SupportTarget` 只允许 `member-end`。用户选中孤立结点时，客户端给出
+ * `SupportTarget` 只允许 `member-end`。用户选中孤立节点时，客户端给出
  * "请先连一根构件"的可操作提示；端点这里也拒绝 `member` 指向一个不存在构件。
  */
 export function restraintsRequest(service: StructEditService, payload: unknown): StructEditResult {
@@ -761,7 +761,7 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
       issue(
         'support-member-invalid',
         `支座必须锚在一根已有构件的端点上：member=${describeValue(memberId)} 不是当前文档里的构件 id。` +
-          '孤立结点不能直接加支座——请先连一根构件（文档层没有结点实体，SupportTarget 只允许 member-end）。',
+          '孤立节点不能直接加支座——请先连一根构件（文档层没有结点实体，SupportTarget 只允许 member-end）。',
         'support.member',
       ),
     )
@@ -875,7 +875,7 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
     ])
   }
 
-  // 同一物理结点上已存在支座时先给出可操作错误（store 也会拦，这里能指名现有支座）。
+  // 同一物理节点上已存在支座时先给出可操作错误（store 也会拦，这里能指名现有支座）。
   const key = nodeKey(anchor)
   const conflicting = document.supports.filter((candidate) => {
     const target = candidate.target
@@ -889,8 +889,8 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
     return fail([
       issue(
         'support-target-duplicate',
-        `该结点上已有支座：${conflicting.map((candidate) => `支座 ${candidate.id}`).join('、')}；` +
-          '同一结点不能有两个支座，请先删除多余的，或把预设合并成一个。',
+        `该节点上已有支座：${conflicting.map((candidate) => `支座 ${candidate.id}`).join('、')}；` +
+          '同一节点不能有两个支座，请先删除多余的，或把预设合并成一个。',
         'support',
       ),
     ])

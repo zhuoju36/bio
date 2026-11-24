@@ -208,7 +208,7 @@ test('wirePlateOutlineGeometry：selectedIds 支持多块板同时高亮', () =>
   assertColor([...built.colors.slice(24, 27)], WIRE_STYLE.plateSelected, '板 3 高亮')
 })
 
-test('wireNodeGeometry：每个结点一个顶点；选中结点更亮', () => {
+test('wireNodeGeometry：每个节点一个顶点；选中节点更亮', () => {
   const nodes = [
     { id: 1, coords: [0, 0, 0] },
     { id: 2, coords: [0, 0, 3] },
@@ -222,10 +222,10 @@ test('wireNodeGeometry：每个结点一个顶点；选中结点更亮', () => {
   assert.deepEqual([...built.positions.slice(3, 6)], [0, 0, 3])
 
   const selected = wireNodeGeometry(nodes, { selectedIds: [2] })
-  assertColor([...selected.colors.slice(3, 6)], WIRE_STYLE.nodeSelected, '选中结点应为高亮色')
+  assertColor([...selected.colors.slice(3, 6)], WIRE_STYLE.nodeSelected, '选中节点应为高亮色')
   assert.ok(
     !sameColor([...selected.colors.slice(0, 3)], [...selected.colors.slice(3, 6)]),
-    '选中结点与普通结点必须不同色',
+    '选中节点与普通节点必须不同色',
   )
   // 空/坏输入不抛。
   const empty = wireNodeGeometry([null, { id: 1, coords: [0, 0, Number.NaN] }])
@@ -261,7 +261,7 @@ test('wirePlateOutlineGeometry：矩形板外轮廓点数 = 角点数（4），�
   assert.equal(bad.skipped, 2)
 })
 
-test('wireSupportGeometry：每处支座 6 段线（小方块 + 两条斜腿），坏结点跳过', () => {
+test('wireSupportGeometry：每处支座 6 段线（小方块 + 两条斜腿），坏节点跳过', () => {
   const coords = new Map([
     [1, [0, 0, 0]],
     [2, [3, 0, 0]],
@@ -305,9 +305,9 @@ test('worldPerPixel / pickThreshold：屏幕像素 → 世界单位随距离线�
   close(pickThreshold(6, 10, 45, 800), 6 * worldPerPixel(10, 45, 800), 1e-12)
 })
 
-test('wirePickThresholds：结点阈值大于线段阈值（结点优先），默认 6px / 9px', () => {
+test('wirePickThresholds：节点阈值大于线段阈值（节点优先），默认 6px / 9px', () => {
   const thresholds = wirePickThresholds({ distance: 10, fovDeg: 45, viewportHeightPixels: 800 })
-  assert.ok(thresholds.node > thresholds.line, '结点阈值必须略大，否则结点抢不过线段')
+  assert.ok(thresholds.node > thresholds.line, '节点阈值必须略大，否则节点抢不过线段')
   close(thresholds.line, pickThreshold(WIRE_LINE_PICK_PIXELS, 10, 45, 800), 1e-12)
   close(thresholds.node, pickThreshold(WIRE_NODE_PICK_PIXELS, 10, 45, 800), 1e-12)
   // 自定义像素也认。

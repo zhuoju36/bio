@@ -10,7 +10,7 @@
  *  - 预演与生成对同一组参数给出同一批数量（不能各说各话）。
  *
  * 测试用真实生成器（不 mock）：数量与中文文案都由 `bio-struct-model` 产生。
- * 这样"48 结点 / 87 构件"就是生成器的输出，而不是测试自己抄的常量。
+ * 这样"48 节点 / 87 构件"就是生成器的输出，而不是测试自己抄的常量。
  */
 
 import assert from 'node:assert/strict'
@@ -50,7 +50,7 @@ function expectPreview(attempt: { readonly ok: boolean }): PreviewSuccess {
   return attempt as unknown as PreviewSuccess
 }
 
-test('replace（缺省）：从零生成 48 结点 / 87 构件 / 12 支座，且不自动求解', () => {
+test('replace（缺省）：从零生成 48 节点 / 87 构件 / 12 支座，且不自动求解', () => {
   const result = expectSuccess(generateRequest({ options: baseOptions() }))
 
   assert.equal(result.mode, 'replace')
@@ -118,7 +118,7 @@ test('append：在已有文档上追加（构件叠加两份），身份与旧�
   assert.equal(appended.report.members, 87)
   assert.equal(appended.document.guid, before.guid)
   assert.equal(appended.document.members.length, before.members.length + 87)
-  // 首层柱脚已有支座：生成器**跳过**而不是重复创建（同结点不允许两个支座），
+  // 首层柱脚已有支座：生成器**跳过**而不是重复创建（同节点不允许两个支座），
   // 所以本次 supports 是 0、文档里的支座数不变，报告里说明跳过了多少个。
   assert.equal(appended.report.supports, 0)
   assert.equal(appended.document.supports.length, before.supports.length)
