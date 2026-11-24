@@ -1305,26 +1305,20 @@ export function buildTables(view, activeTab, range) {
           : buildMemberTable(view, range)
 }
 
-/** 标签条上的计数（只有校验问题/消息有诊断价值，构件/结果不重复数字）。 */
-function tabCounts(view) {
-  const issues = view?.documentIssues
-  return {
-    issues: Array.isArray(issues) ? issues.length : undefined,
-    messages: asArray(view?.events).length,
-  }
-}
-
+/**
+ * 标签条**只放标签名，不放数字**。
+ *
+ * 提示数在状态栏 `⚠ N 个提示` 里已经给了一次（那是用户该立刻看到的），
+ * 标签栏再挂一次只是让同一个数字在视野里出现两次；计数本身也没丢：
+ * 校验问题表的 note 写「共 M 条错误、K 条警告」，消息表逐条列出事件。
+ * 标签栏的职责是"入口"，不是"仪表盘"。
+ */
 function renderTabStrip(view, activeTab) {
-  const counts = tabCounts(view)
   return h(
     'div',
     { class: 'bio-table-tabs', style: TABS_STYLE },
     ...TABLE_TABS.map((tab) => {
       const active = tab.id === activeTab
-      // 计数只在有诊断价值的标签上给：构件/结果表的数量在表格里自己看得到，
-      // 挂在标签上只会把标签条挤满。
-      const count = tab.id === 'issues' ? counts.issues : tab.id === 'messages' ? counts.messages : undefined
-      const showCount = tab.id === 'issues' ? count !== undefined : count !== undefined && count > 0
       return h(
         'div',
         {
@@ -1342,7 +1336,7 @@ function renderTabStrip(view, activeTab) {
           dataset: { tab: tab.id },
           onClick: () => view?.ui?.setActiveTab?.(tab.id),
         },
-        showCount ? `${tab.label} ${String(count)}` : tab.label,
+        tab.label,
       )
     }),
   )

@@ -248,8 +248,9 @@ test('底栏表格：四个标签渲染固定 JSON 的数据（构件/结果/校
   assert.match(container.textContent, /#1/)
   assert.match(container.textContent, /300×600/)
   assert.match(container.textContent, /90 kN/)
-  // 校验问题标签带计数
-  assert.match(container.textContent, /校验问题 4/)
+  // 底栏标签只做入口：计数不再挂在标签上（提示数在状态栏出现一次）。
+  assert.doesNotMatch(container.textContent, /校验问题 \d/)
+  assert.match(container.textContent, /校验问题/)
 
   const tabs = collectElements(container, (element) => element.dataset.tab !== undefined)
   const clickTab = (id) => tabs.find((element) => element.dataset.tab === id).dispatch('click')

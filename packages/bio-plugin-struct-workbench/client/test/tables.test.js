@@ -497,12 +497,24 @@ test('底栏面板：五个标签都在，切换标签后渲染对应表格', ()
   assert.match(container.textContent, /构件表/)
   assert.match(container.textContent, /结果表/)
   assert.match(container.textContent, /荷载表/)
-  assert.match(container.textContent, /校验问题 4/)
-  assert.match(container.textContent, /消息 1/)
+  assert.match(container.textContent, /校验问题/)
+  assert.match(container.textContent, /消息/)
   assert.match(container.textContent, /#1/)
   assert.match(container.textContent, /90 kN/)
 
   const tabs = collectElements(container, (element) => element.dataset.tab !== undefined)
+  const tabLabels = collectElements(
+    container,
+    (element) =>
+      typeof element.className === 'string' &&
+      element.className.split(/\s+/).includes('bio-table-tab'),
+  )
+  // 标签栏只做入口，不挂计数：提示数在状态栏出现一次即可（审计条目 ②）。
+  // 计数没有丢——校验问题表的 note 里仍有「共 M 条错误、K 条警告」。
+  assert.equal(tabLabels.length, TABLE_TABS.length)
+  for (const element of tabLabels) {
+    assert.doesNotMatch(element.textContent ?? '', /\d/, '底栏标签不应包含数字')
+  }
   const tab = (id) => tabs.find((element) => element.dataset.tab === id)
 
   tab('results').dispatch('click')
@@ -513,6 +525,8 @@ test('底栏面板：五个标签都在，切换标签后渲染对应表格', ()
   tab('issues').dispatch('click')
   assert.match(container.textContent, /member-corners-missing/)
   assert.match(container.textContent, /member #4/)
+  // 标签栏去掉计数后，计数仍在表格自己的 note 里（入口 ≠ 仪表盘）。
+  assert.match(container.textContent, /共 2 条错误、2 条警告/)
 
   tab('messages').dispatch('click')
   assert.match(container.textContent, /struct\/document-changed/)
