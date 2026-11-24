@@ -92,3 +92,37 @@ test('select：树/表单选时清掉多选集合，面板不残留旧计数', (
   store.select(null)
   assert.deepEqual(store.state.selectionSet, { members: [], nodes: [] })
 })
+
+test('setViewportSelection：视口广播的 links 落地为主选中 {kind:link}（不冒充构件）', () => {
+  const store = createWorkbenchStore()
+  store.setViewportSelection({ members: [], nodes: [], links: [12] })
+  assert.deepEqual(store.state.selection, { kind: 'link', id: 12 })
+  // 连接不能混进 members：构件表/属性摘要会把它当成一根构件。
+  assert.deepEqual(store.state.selectionSet, { members: [], nodes: [] })
+
+  // 构件优先（同一帧里不会两者都有，但旧视口/手工调用可能传来混合载荷）。
+  store.setViewportSelection({ members: [3], nodes: [], links: [12] })
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 3 })
+
+  // 非法 link id 被过滤，主选中变空。
+  store.setViewportSelection({ members: [], nodes: [], links: [0, -2, 1.5] })
+  assert.equal(store.state.selection, null)
+})
+
+test('select：单选连接时清掉多选集合（selectionSet 不保留旧构件计数）', () => {
+  const store = createWorkbenchStore()
+  store.setViewportSelection({ members: [1, 2], nodes: [9] })
+  store.select({ kind: 'link', id: 12 })
+  assert.deepEqual(store.state.selection, { kind: 'link', id: 12 })
+  assert.deepEqual(store.state.selectionSet, { members: [], nodes: [] })
+})
+
+test('repaint：不重读数据源，只发一次通知（语言切换让面板重画）', () => {
+  const store = createWorkbenchStore()
+  let notifications = 0
+  store.subscribe(() => {
+    notifications += 1
+  })
+  store.repaint()
+  assert.equal(notifications, 1)
+})

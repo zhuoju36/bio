@@ -7,7 +7,8 @@ import {
   renderProperties,
   sectionDimensions,
 } from '../properties.js'
-import { vnodeText } from './dom-stub.js'
+import { collectElements, createStubDocument, vnodeText } from './dom-stub.js'
+import { renderDom } from '../vdom.js'
 import {
   MATERIAL_C30,
   SECTION_LIBRARY,
@@ -171,4 +172,96 @@ test('属性：选择 id 非有限、引用 id 非有限时不显示 #NaN / #und
   })
   assert.match(missing.message, /构件 #\?/)
   assert.doesNotMatch(missing.message, /#NaN|#undefined/)
+})
+
+/* ─────────────────────────── 连接（Link） ─────────────────────────── */
+
+function sampleDocumentWithLink() {
+  return sampleDocument({
+    links: [
+      {
+        id: 12,
+        name: '端部弹簧',
+        positions: [
+          [6, 0, 4],
+          [6, 0, 3.999],
+        ],
+        stiffness: [0, 0, 1e6, 0, 0, 0],
+      },
+    ],
+  })
+}
+
+test('属性：选中连接显示编号/名称/两端坐标与 6 个刚度（0 = 不连接）', () => {
+  const properties = buildProperties({
+    document: sampleDocumentWithLink(),
+    selection: { kind: 'link', id: 12 },
+  })
+  assert.equal(properties.title, '连接 #12 · 端部弹簧')
+  assert.deepEqual(valueOf(properties, '编号'), '#12')
+  assert.deepEqual(valueOf(properties, '名称'), '端部弹簧')
+  assert.equal(valueOf(properties, '端点 1'), '(6.000, 0.000, 4.000)')
+  assert.equal(valueOf(properties, '端点 2'), '(6.000, 0.000, 3.999)')
+  // 6 个刚度行：平动 UX/UY/UZ、转动 RX/RY/RZ；0 明确写"不连接"。
+  assert.equal(valueOf(properties, '平动 UX'), '不连接')
+  assert.equal(valueOf(properties, '平动 UZ'), '1e6 N/m')
+  assert.equal(valueOf(properties, '转动 RX'), '不连接')
+  assert.equal(valueOf(properties, '转动 RZ'), '不连接')
+})
+
+test('属性：连接选中不存在时明确说"不在当前文档中"', () => {
+  const properties = buildProperties({
+    document: sampleDocumentWithLink(),
+    selection: { kind: 'link', id: 999 },
+  })
+  assert.match(properties.message, /连接 #999 不在当前文档中/)
+})
+
+test('属性：悬空端点以警示行显示派生原文（含 link-dangling-endpoint）', () => {
+  const document = sampleDocumentWithLink()
+  const view = { document, selection: { kind: 'link', id: 12 } }
+  const properties = buildProperties(view)
+  assert.equal(properties.warnings.length, 1)
+  assert.equal(properties.warnings[0].code, 'link-dangling-endpoint')
+  const text = vnodeText(renderProperties(view))
+  assert.match(text, /link-dangling-endpoint/)
+  assert.match(text, /MATRIX_SINGULAR/)
+  assert.match(text, /端点 j/)
+})
+
+test('属性：两端都在构件上时没有警告行，但编辑按钮仍在', () => {
+  const document = sampleDocumentWithLink()
+  document.links[0].positions = [
+    [6, 0, 4],
+    [0, 0, 4],
+  ]
+  const properties = buildProperties({ document, selection: { kind: 'link', id: 12 } })
+  assert.deepEqual(properties.warnings, [])
+  const text = vnodeText(renderProperties({ document, selection: { kind: 'link', id: 12 } }))
+  assert.match(text, /编辑刚度…/)
+})
+
+test('属性：「编辑刚度…」按钮派发 bio:struct-link-edit（打开同一个对话框）', () => {
+  const previous = globalThis.window
+  const events = []
+  globalThis.window = {
+    dispatchEvent(event) {
+      events.push(event)
+      return true
+    },
+  }
+  try {
+    const document = createStubDocument()
+    const view = { document: sampleDocumentWithLink(), selection: { kind: 'link', id: 12 } }
+    const root = renderDom(renderProperties(view), document)
+    const button = collectElements(root, (element) => element.className === 'bio-link-edit')[0]
+    assert.ok(button, '应有「编辑刚度…」按钮')
+    button.dispatch('click')
+    const edits = events.filter((event) => event.type === 'bio:struct-link-edit')
+    assert.equal(edits.length, 1)
+    assert.equal(edits[0].detail.link.id, 12)
+  } finally {
+    if (previous === undefined) delete globalThis.window
+    else globalThis.window = previous
+  }
 })

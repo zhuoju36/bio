@@ -464,3 +464,128 @@ test('面板：折叠/展开分组不丢选择', () => {
   assert.match(selected.className, /is-selected/)
   unmount()
 })
+
+/* ─────────────────────────── 连接（Link） ─────────────────────────── */
+
+/** 带一条 Link 的文档：端点 i 落在梁端，j 自由（应触发悬空 warning 的数据源）。 */
+function sampleDocumentWithLink(overrides = {}) {
+  return sampleDocument({
+    links: [
+      {
+        id: 12,
+        name: '端部弹簧',
+        positions: [
+          [6, 0, 4],
+          [6, 0, 3.999],
+        ],
+        stiffness: [0, 0, 1e6, 0, 0, 0],
+      },
+    ],
+    ...overrides,
+  })
+}
+
+test('模型树：约束组的 Link 可选中，副标题显示两端坐标与非零刚度', () => {
+  const document = sampleDocumentWithLink()
+  const model = buildModelTree({
+    document,
+    selection: { kind: 'link', id: 12 },
+  })
+  const links = groupOf(model, 'constraints').items.filter((item) => item.kind === 'link')
+  assert.equal(links.length, 1)
+  assert.equal(links[0].id, 12)
+  assert.equal(links[0].label, '连接 #12 · 端部弹簧')
+  assert.equal(
+    links[0].detail,
+    '两端 (6.000, 0.000, 4.000) ↔ (6.000, 0.000, 3.999) · k3=1e6 N/m',
+  )
+  assert.equal(links[0].selected, true)
+})
+
+test('模型树：Link 的刚度摘要只显示非零项（全 0 时明确说不连接）', () => {
+  const document = sampleDocumentWithLink({
+    links: [
+      {
+        id: 12,
+        positions: [
+          [6, 0, 4],
+          [6, 0, 3.999],
+        ],
+        stiffness: [0, 0, 0, 0, 0, 0],
+      },
+    ],
+  })
+  const link = groupOf(buildModelTree({ document }), 'constraints').items.find(
+    (item) => item.kind === 'link',
+  )
+  assert.match(link.detail, /刚度全为 0（不连接）/)
+  assert.doesNotMatch(link.detail, /k1=|k2=|k3=/)
+})
+
+test('面板：点击 Link 行 → 选中并派发 bio:struct-link-edit（打开同一个刚度对话框）', () => {
+  const previous = globalThis.window
+  const events = []
+  globalThis.window = {
+    dispatchEvent(event) {
+      events.push(event)
+      return true
+    },
+  }
+  try {
+    const store = createWorkbenchStore()
+    store.setDocument(sampleDocumentWithLink())
+    const { container, unmount } = mountTree(store)
+    click(findElement(container, 'groupHeader', 'constraints'))
+    const row = findElement(container, 'itemKind', 'link')
+    assert.ok(row, '约束组里应有 Link 行')
+    click(row)
+    assert.deepEqual(store.state.selection, { kind: 'link', id: 12 })
+    // 同一个 window 上还有施工阶段的广播；只断言本任务关心的那条。
+    const edits = events.filter((event) => event.type === 'bio:struct-link-edit')
+    assert.equal(edits.length, 1)
+    assert.equal(edits[0].detail.link.id, 12)
+    unmount()
+  } finally {
+    if (previous === undefined) delete globalThis.window
+    else globalThis.window = previous
+  }
+})
+
+test('面板：点击行内「删除」→ 二次确认后派发 bio:struct-link-delete（不触发编辑）', () => {
+  const previousWindow = globalThis.window
+  const previousConfirm = globalThis.confirm
+  const events = []
+  const asked = []
+  globalThis.window = {
+    dispatchEvent(event) {
+      events.push(event)
+      return true
+    },
+  }
+  globalThis.confirm = (message) => {
+    asked.push(message)
+    return true
+  }
+  try {
+    const store = createWorkbenchStore()
+    store.setDocument(sampleDocumentWithLink())
+    const { container, unmount } = mountTree(store)
+    click(findElement(container, 'groupHeader', 'constraints'))
+    const row = findElement(container, 'itemKind', 'link')
+    const action = collectElements(row, (element) => element.dataset.action === 'delete-link')[0]
+    assert.ok(action, 'Link 行右侧应有删除动作')
+    row.dispatch('click', { target: action, stopPropagation() {} })
+    assert.equal(asked.length, 1)
+    assert.match(asked[0], /确定删除连接 #12/)
+    const deletes = events.filter((event) => event.type === 'bio:struct-link-delete')
+    assert.equal(deletes.length, 1)
+    assert.equal(deletes[0].detail.id, 12)
+    assert.equal(store.state.selection, null, '删除动作不改选中（选择仍在行的点击路径）')
+    unmount()
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+    if (previousConfirm === undefined) delete globalThis.confirm
+    else globalThis.confirm = previousConfirm
+  }
+})
