@@ -338,13 +338,18 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
           : undefined,
       )
       refreshPanels()
+      // 成功的求解清掉上一次的错误：错误原文是对"上一次请求"的说明，
+      // 留着会让人以为这次也失败了。
+      store?.setSolveError?.(null)
       const meta = solveMeta(returned, startedAt)
       setStatus(formatSolveStatus(meta.elapsed, meta.hash))
       return true
     } catch (error) {
       // 服务端 422 的原文（"构件 #7 的截面不存在"）必须能让用户看到；改写成
-      // "求解失败"就丢掉了定位信息。
+      // "求解失败"就丢掉了定位信息。除了通知条，也存进 store：通知会被下一条
+      // 盖掉，而结果面板要能持续显示错误原文（例如时程 method='modal' 被拒绝）。
       notify(messageOf(error), 'error')
+      store?.setSolveError?.(messageOf(error))
       setStatus(`求解失败：${messageOf(error)}`)
       return false
     } finally {

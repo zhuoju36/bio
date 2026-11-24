@@ -47,6 +47,12 @@ import {
   toDisplayRotation,
 } from './units.js'
 import { h } from './vdom.js'
+import {
+  buildTimeHistoryView,
+  curveCaption,
+  drawTimeHistoryCurve,
+  timeHistorySeries,
+} from './time-history-view.js'
 
 /** 每个结点前 3 个自由度是平动（`ux/uy/uz`），之后才是转动（`rx/ry/rz`）。 */
 const TRANSLATION_DOF_COUNT = 3
@@ -424,10 +430,64 @@ function buildBucklingView(buckling) {
  * 出现即代表求解器确实做了那类分析（契约见 `SolveResult`）；用文档里的类型判断
  * 会让"文档写着 modal、结果其实是旧静力"显示成模态面板。
  */
-function buildAnalysisView(result) {
+function buildAnalysisView(result, view, dofs) {
+  // 时程结果优先：它是逐工况的**时间过程**，不能套静力极值布局。
+  if (result.timeHistory !== undefined && result.timeHistory !== null) {
+    const ui = view?.ui
+    // 点峰值表某一行切换曲线：界面状态放在面板自己的 `ui`（跨重绘保留），
+    // 改完调 `ui.repaint()`；没有 ui（纯函数测试）时是 no-op。
+    const onSelect = (dof) => {
+      if (ui === null || typeof ui !== 'object') return
+      ui.selectedDof = dof
+      if (typeof ui.repaint === 'function') ui.repaint()
+    }
+    return buildTimeHistoryView(result.timeHistory, dofs, {
+      ...(Number.isInteger(ui?.selectedDof) ? { selectedDof: ui.selectedDof } : {}),
+      onSelect,
+    })
+  }
   if (result.modal !== undefined && result.modal !== null) return buildModalView(result.modal)
   if (result.buckling !== undefined && result.buckling !== null) return buildBucklingView(result.buckling)
   return null
+}
+
+/** 文档里声明为时程的工况名（取自 `loadCases`，畸形条目跳过）。 */
+function timeHistoryCaseNames(document) {
+  const names = []
+  const cases = Array.isArray(document?.loadCases) ? document.loadCases : []
+  for (const loadCase of cases) {
+    if (loadCase === null || typeof loadCase !== 'object') continue
+    if (loadCase.type !== 'time-history') continue
+    if (typeof loadCase.name === 'string' && loadCase.name !== '') names.push(loadCase.name)
+  }
+  return names
+}
+
+/**
+ * 没有时程结果时的说明（含"这条时程工况为什么没结果"的**原文**）。
+ *
+ * 求解失败（例如时程工况设成 modal / nonlinear 被内核拒绝）时，编排层把
+ * `problems[name].message` 原样带在结果里；界面**不改写**它——用户要拿这句话
+ * 去文档里定位设置。没有声明时程工况时给"先建工况再求解"的空态。
+ */
+function buildTimeHistoryPlaceholder(result, document) {
+  const declared = timeHistoryCaseNames(document)
+  const problems = []
+  for (const name of declared) {
+    const problem = result.problems?.[name]
+    if (problem === null || typeof problem !== 'object') continue
+    if (typeof problem.message !== 'string' || problem.message.length === 0) continue
+    const status = typeof problem.status === 'string' ? problem.status : '未完成'
+    problems.push(`工况「${name}」（${status}）没有产出结果：${problem.message}`)
+  }
+  return {
+    declared,
+    problems,
+    emptyText:
+      declared.length > 0
+        ? '当前结果没有时程数据：这条时程工况没有产出结果（原因见上）。'
+        : '当前结果没有时程数据：先建时程工况并求解。',
+  }
 }
 
 /**
@@ -446,6 +506,12 @@ function buildAnalysisView(result) {
 export function buildResults(view) {
   const stale = view?.stale === true
   const run = view?.run
+  // 上一次求解请求的**服务端原文**（客户端命令层记录）。它与"有没有结果"分开：
+  // 求解抛错时不会有新 run，但用户必须看到错误原文，而不是停在"尚未求解"。
+  const solveError =
+    typeof view?.solveError === 'string' && view.solveError.length > 0
+      ? view.solveError
+      : null
 
   // 首次打开文档、还没点过求解：这是正常状态，不能套"过期"的告警。
   // 有 `resultError` 时把它附在后面——读结果失败与"从未求解"是两件事。
@@ -463,6 +529,7 @@ export function buildResults(view) {
       cases: [],
       checks: null,
       notices: [],
+      solveError,
     }
   }
 
@@ -483,6 +550,7 @@ export function buildResults(view) {
       cases: [],
       checks: null,
       notices: [],
+      solveError,
     }
   }
 
@@ -497,6 +565,7 @@ export function buildResults(view) {
       cases: [],
       checks: null,
       notices: [],
+      solveError,
     }
   }
 
@@ -511,18 +580,25 @@ export function buildResults(view) {
       cases: [],
       checks: null,
       notices: [],
+      solveError,
     }
   }
 
   // 先分支：模态 / 屈曲结果是**整体特征值分析**，没有工况。不能先按下标遍历
   // `cases` 再补一句"没有工况"——那会把"频率表就在手边"显示成"什么也没有"。
-  const analysis = buildAnalysisView(result)
+  const analysis = buildAnalysisView(result, view, run.dofs)
   const cases =
     analysis === null
       ? Object.entries(casesRecord).map(([name, caseResult]) =>
           buildCaseView(name, caseResult, run.dofs),
         )
       : []
+  // 时程分支之外（静力 / 模态 / 屈曲）也给一块明确的时程空态：用户不需要去猜
+  // "是不是面板没画"，而是看到"当前结果没有时程数据：先建时程工况并求解"。
+  const timeHistory =
+    analysis === null || analysis.kind !== 'time-history'
+      ? buildTimeHistoryPlaceholder(result, view?.document)
+      : null
 
   const notices = []
   if (analysis === null && cases.length === 0) {
@@ -552,8 +628,10 @@ export function buildResults(view) {
     },
     analysis,
     cases,
+    timeHistory,
     checks: buildChecksView(view),
     notices,
+    solveError,
   }
 }
 
@@ -653,6 +731,14 @@ function renderStateNotice(results) {
       results.message,
     ),
     h('p', { style: NOTE_STYLE }, results.detail),
+    // 求解抛错时没有新 run，但错误原文必须留在面板上（服务端消息不改写）。
+    results.solveError === null || results.solveError === undefined
+      ? null
+      : h(
+          'p',
+          { class: 'bio-result-solve-error', style: ALERT_STYLE },
+          `求解失败（服务端原文）：${results.solveError}`,
+        ),
   )
 }
 
@@ -787,12 +873,133 @@ function renderTable(headers, rows) {
 }
 
 /**
+ * 时程结果扇区：峰值表 + 时间-位移曲线。
+ *
+ * 峰值表的一行就是"选一个自由度"的入口（点行 → 曲线切换到该自由度），
+ * 不额外做一个 `<select>`：表格里本来就有全部候选，点哪行看哪行最直接，
+ * 也避免了给极简 vdom 加一层 select 的 change 事件绑定。
+ *
+ * 峰值表与曲线**都只从峰值 / 单个自由度的历史取数**，从不遍历整条历史去拼
+ * 全表——几百万个数不是界面该读的东西。
+ */
+function renderTimeHistory(analysis) {
+  const rows = analysis.rows.map((row) =>
+    h(
+      'tr',
+      {
+        class: `bio-th-peak-row${row.selected ? ' is-selected' : ''}`,
+        dataset: { dof: String(row.dof), selected: row.selected ? 'true' : 'false' },
+        onClick: () => analysis.onSelect(row.dof),
+        title: '在曲线上显示这个自由度的时间过程',
+        style: row.selected
+          ? 'background:#17212c;outline:1px solid #2f4a63;cursor:pointer'
+          : 'cursor:pointer',
+      },
+      h('td', { style: TABLE_CELL_STYLE }, row.dofText),
+      h('td', { style: TABLE_CELL_STYLE }, row.location),
+      h('td', { style: TABLE_CELL_STYLE }, row.valueText),
+    ),
+  )
+
+  const series =
+    analysis.selected === null
+      ? undefined
+      : timeHistorySeries(analysis.history, analysis.selected.dof, { dofs: analysis.dofs })
+
+  const curve =
+    series === undefined
+      ? h(
+          'p',
+          { style: NOTE_STYLE, class: 'bio-th-curve-unavailable' },
+          '时间-位移曲线不可用：结果里没有该自由度的整条位移历史（见下方说明）。',
+        )
+      : h(
+          'div',
+          { class: 'bio-th-curve-block' },
+          h('canvas', {
+            class: 'bio-th-curve',
+            title:
+              `时间-位移曲线：${analysis.selected.location}（${analysis.selected.axisTitle}）`,
+            style:
+              'width:100%;height:200px;display:block;background:#0d1218;' +
+              'border:1px solid #26313d;border-radius:4px;margin:6px 0 2px',
+            // ref 在元素建好后调用（此时 canvas 已存在、还未挂到文档上）：
+            // 宽高由 draw 直接设内部像素，不依赖布局，也不怕 0 尺寸。
+            ref: (element) => drawTimeHistoryCurve(element, series),
+          }),
+          h('p', { style: NOTE_STYLE, class: 'bio-th-axis' }, curveCaption(series)),
+        )
+
+  return h(
+    'section',
+    {
+      class: 'bio-result-analysis kind-time-history',
+      dataset: { analysis: 'time-history', caseName: analysis.caseName },
+    },
+    h('h4', { style: SUBHEADING_STYLE }, `时程结果（工况「${analysis.caseName}」）`),
+    rows.length === 0
+      ? h('p', { style: NOTE_STYLE }, analysis.emptyText)
+      : h(
+          'div',
+          { class: 'bio-th-peaks' },
+          h(
+            'p',
+            { style: NOTE_STYLE },
+            `峰值表（点一行切换曲线）：dt = ${String(analysis.dt ?? '—')} s，` +
+              `steps = ${String(analysis.steps ?? '—')}，按绝对值降序最多 20 行。`,
+          ),
+          h(
+            'table',
+            { class: 'bio-result-table bio-th-peak-table', style: TABLE_STYLE },
+            h(
+              'thead',
+              null,
+              h(
+                'tr',
+                null,
+                ...['自由度', '位置', '峰值位移 / 转角'].map((text) =>
+                  h('th', { style: TABLE_HEAD_STYLE }, text),
+                ),
+              ),
+            ),
+            h('tbody', null, ...rows),
+          ),
+        ),
+    ...(analysis.selected === null ? [] : [curve]),
+    ...analysis.problems.map((problem) => h('p', { style: ALERT_STYLE }, problem)),
+    ...analysis.notes.map((note) => h('p', { style: NOTE_STYLE }, note)),
+  )
+}
+
+/**
+ * 没有时程结果时的时程空态（静力 / 模态 / 屈曲结果下也显示）。
+ *
+ * 有声明过时程工况但没有结果时，把 `problems` 里的**服务端原文**贴出来：
+ * "时程工况设成 modal 被内核拒绝"这类错误必须可定位，而不是只显示"没有数据"。
+ */
+function renderTimeHistoryPlaceholder(section) {
+  return h(
+    'section',
+    {
+      class: 'bio-result-analysis kind-time-history is-empty',
+      dataset: { analysis: 'time-history-empty' },
+    },
+    h('h4', { style: SUBHEADING_STYLE }, '时程结果'),
+    ...section.problems.map((problem) =>
+      h('p', { class: 'bio-th-problem', style: ALERT_STYLE }, problem),
+    ),
+    h('p', { style: NOTE_STYLE, class: 'bio-th-empty' }, section.emptyText),
+  )
+}
+
+/**
  * 模态 / 屈曲结果扇区。
  *
  * 表格列写死在这里（而不是用 `results.columns` 组合点）：这两类结果的列由
  * 契约决定（阶次/频率/周期/参与质量、阶次/因子），别的插件目前没有它们的列。
  */
 function renderAnalysis(analysis) {
+  if (analysis.kind === 'time-history') return renderTimeHistory(analysis)
   const headers =
     analysis.kind === 'modal'
       ? ['阶次', '频率 f (Hz)', '周期 T (s)', '参与质量比 X', '参与质量比 Y', '参与质量比 Z']
@@ -844,14 +1051,26 @@ export function renderResults(view) {
     },
     h('h3', { style: HEADING_STYLE }, '结果'),
     h('p', { style: NOTE_STYLE }, metaParts.join(' · ')),
+    ...(results.solveError === null || results.solveError === undefined
+      ? []
+      : [
+          h(
+            'p',
+            { class: 'bio-result-solve-error', style: ALERT_STYLE },
+            `求解失败（服务端原文）：${results.solveError}`,
+          ),
+        ]),
     ...results.notices.map((notice) => h('p', { style: NONE_STYLE }, notice)),
-    // 模态 / 屈曲：整体特征值分析，没有工况极值可言，走表格分支。
+    // 模态 / 屈曲 / 时程：整体分析或时间过程，没有静力极值可言，走各自分支。
     results.analysis === null ? null : renderAnalysis(results.analysis),
     ...(results.analysis === null
       ? results.cases.length === 0
         ? [h('p', { style: NOTE_STYLE }, '没有可显示的工况结果。')]
         : results.cases.map((item) => renderCase(item, run.dofs))
       : []),
+    results.timeHistory === null || results.timeHistory === undefined
+      ? null
+      : renderTimeHistoryPlaceholder(results.timeHistory),
     results.checks === null ? null : renderChecks(results.checks),
   )
 }
@@ -880,6 +1099,13 @@ export function createResultsPanel(store) {
     icon: '∑',
     regions: ['results.sections', 'results.columns'],
     store,
+    // 面板自己的界面状态：当前曲线画的是哪个全局自由度。
+    // 放在 `ui` 而不是 store：切一条曲线不该让别的面板重画，也不该进文档。
+    // `repaint` 由 panel.js 注入；点峰值表后调它重画整块结果区。
+    createUi: (repaint) => ({
+      selectedDof: undefined,
+      repaint,
+    }),
     render: renderResults,
   })
 }
