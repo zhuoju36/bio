@@ -100,6 +100,17 @@ export function mergeSelectionIds(base, incoming, mode) {
   return next
 }
 
+/** 两个 id 数组是否逐项相等（选择没变就别广播，见 `selectMany` 的注释）。 */
+function sameIdList(left, right) {
+  if (left === right) return true
+  if (!Array.isArray(left) || !Array.isArray(right)) return false
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
+}
+
 
 export const store = {
   workspaceId: null,
@@ -462,8 +473,23 @@ export const store = {
   selectMany(selection, options = {}) {
     const source = selection !== null && typeof selection === 'object' ? selection : {}
     const mode = options !== null && typeof options === 'object' ? options.mode : undefined
-    this.selectedMembers = mergeSelectionIds(this.selectedMembers, source.members, mode)
-    this.selectedNodes = mergeSelectionIds(this.selectedNodes, source.nodes, mode)
+    const previousMembers = Array.isArray(this.selectedMembers) ? this.selectedMembers : []
+    const previousNodes = Array.isArray(this.selectedNodes) ? this.selectedNodes : []
+    const previousLink = this.selectedLink
+    const nextMembers = mergeSelectionIds(previousMembers, source.members, mode)
+    const nextNodes = mergeSelectionIds(previousNodes, source.nodes, mode)
+    // 选择集合没变（例如同一构件被连点、点空白时本来就没有选中）就**不发事件**。
+    // 树/表/属性面板会在每次 emit 后重绘；2250 构件时一次重绘的代价远大于
+    // 拾取本身，反复广播"选中没变"会把性能优化直接抵消掉。
+    if (
+      previousLink === null &&
+      sameIdList(previousMembers, nextMembers) &&
+      sameIdList(previousNodes, nextNodes)
+    ) {
+      return true
+    }
+    this.selectedMembers = nextMembers
+    this.selectedNodes = nextNodes
     // 选构件/结点会清掉连接选中：同一时刻只有一个"主选中"。
     this.selectedLink = null
 

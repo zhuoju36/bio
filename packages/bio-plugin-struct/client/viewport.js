@@ -67,7 +67,6 @@ import {
   DRAW_MODES,
   DRAW_NODE_TOLERANCE,
   clickDraw,
-  collectSnapCandidates,
   createDrawState,
   dismissDrawDialog,
   distance3,
@@ -81,7 +80,7 @@ import {
   snapDrawPoint,
   toggleDrawMode,
 } from './draw.js'
-import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
+import { buildModelDisplay } from './display.js'
 import { formatReadout, isNegligible, zeroText } from './display-number.js'
 import * as G from './geometry.js'
 import { t } from './i18n.js'
@@ -118,15 +117,12 @@ import {
   buildArrowRow,
   buildContourPoints,
   buildDeformedLine,
-  buildDeformedLineSegments,
   buildForceFlag,
   buildLabel,
   buildMemberMesh,
   buildNodalArrow,
   buildPlateMesh,
   buildSupportGroup,
-  buildWireCurves,
-  buildWireDeformed,
   buildWireMembers,
   buildWireNodes,
   buildWirePlates,
@@ -142,7 +138,10 @@ import {
   updateWireMemberSelection,
 } from './scene.js'
 import { store } from './store.js'
-import { wirePickThresholds } from './wire.js'
+import { createReusableResultBatch } from './result-reuse.js'
+import { WIRE_NODE_PICK_PIXELS, curveSegments, wirePickThresholds } from './wire.js'
+import { buildScreenPointIndex, buildScreenSegmentIndex } from './spatial-index.js'
+import { createSnapCandidateCache } from './snap-cache.js'
 import {
   WORKPLANE_PRESETS,
   floorWorkplane,
@@ -613,6 +612,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'labels',
       'deformed',
       'internalForces',
+      // 可复用的结果批次（变形/内力/振型共用两个对象，见 result-reuse.js）。
+      'resultsReuse',
       'selection',
       // 孤立节点（文档层 `isolatedNodes`）：只作绘图锚点，不进分析 IR。
       'anchors',
@@ -630,6 +631,38 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     const palette = createPalette()
     const gizmo = createGizmo()
+
+    /**
+     * 线框模式的结果图元批次：**整场只建一次**。
+     *
+     * 变形曲线与内力曲线都是线段，统一用 `palette.deformedContour`（顶点色 +
+     * depthTest:false）；变形后的结点云图用 `palette.nodeContour`。切换视图只
+     * 写回 attribute，引用不变——见 `result-reuse.js` 与它的单测。
+     */
+    const reusableResult = createReusableResultBatch({
+      createLine: () => {
+        const object = new THREE.LineSegments(new THREE.BufferGeometry(), palette.deformedContour)
+        object.renderOrder = 999
+        // 位置每次切换都可能超出旧包围球；关掉视锥剔除，避免"切了视图整批消失"。
+        object.frustumCulled = false
+        object.visible = false
+        groups.resultsReuse.add(object)
+        return object
+      },
+      createPoints: () => {
+        const object = new THREE.Points(new THREE.BufferGeometry(), palette.nodeContour)
+        object.renderOrder = 1000
+        object.frustumCulled = false
+        object.visible = false
+        groups.resultsReuse.add(object)
+        return object
+      },
+      attributeFactory: (array, itemSize) => new THREE.BufferAttribute(array, itemSize),
+    })
+    /** 无云图值时的变形线颜色（线性 RGB，与 palette.deformed 的橙色一致）。 */
+    const deformedLineColor = new THREE.Color(0xffb454).toArray()
+    /** 内力曲线颜色（线性 RGB，与旧 palette.wireCurve 的浅蓝一致）。 */
+    const forceCurveColor = new THREE.Color(0xcfe9ff).toArray()
 
     // ── 状态 ───────────────────────────────────────────────
     let disposed = false
@@ -665,6 +698,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     let wireObjects = { members: null, nodes: null, plates: null }
     /**
+     * 屏幕空间拾取索引的缓存。
+     *
+     * 失效条件有两条：**批次对象换了**（几何/模式变化重建了 `wireObjects`）
+     * 或**相机/画布变了**（投影变了）。用对象引用 + 相机签名而不是一个
+     * 单调递增的 revision：前者能捕获"同一份 geometry 上换了批次"的情况，
+     * 后者能捕获"只转了相机、几何没动"的情况。
+     */
+    const wirePickIndexCache = {
+      index: null,
+      memberObject: null,
+      nodeObject: null,
+      plateObject: null,
+      cameraKey: null,
+    }
+    /**
      * 节点坐标索引：id → `coords` 数组。
      *
      * **只存坐标、不存节点对象**（角点、支座锚点这些热路径只要坐标）。
@@ -693,6 +741,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 绘制状态机（`draw.js`）。视口只持有它、把 `effect` 变成 HTTP/DOM。
      */
     let drawState = createDrawState()
+    /**
+     * 点画吸附候选缓存：进入绘制态时收集一次，几何/文档变化时失效。
+     * 2250 构件 ≈ 3000+ 候选；旧实现每次 mousemove 都重收集并分配一遍。
+     */
+    const snapCandidateCache = createSnapCandidateCache()
+    /** 候选的屏幕 BVH + 建立时的相机签名；相机一动就要重建。 */
+    let snapScreenIndex = null
+    let snapScreenIndexCameraKey = null
     // 首帧就把鼠标映射对齐当前 profile（sap 是左键旋转，rhino 是左键空）。
     applyMouseButtons(null)
     /** 一次 HTTP 请求在飞：防止双击/连点产生两个构件。 */
@@ -1834,26 +1890,46 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const geometry = store.geometry
       const dofs = store.solution?.dofs ?? 6
       const nodes = geometry?.nodes ?? []
-      // 线框模式把全部曲线压进一个 LineSegments：10 万根构件逐根建 Line 就是
-      // 10 万次 draw call，和"点线模式能打开大模型"直接冲突。
+      // 线框模式把全部曲线压进**一个可复用的** LineSegments（见 reusableResult）：
+      // 10 万根构件逐根建 Line 是 10 万次 draw call，切换视图重建整批几何又
+      // 让"4 构件 200 ms"这种事发生。这里只收集数组，上传由 rebuildResults 做。
       const wire = store.displayMode === 'wire'
-      /** 旧路径（没有幅值时）使用的折线集合。 */
-      const polylines = []
-      /** 云图路径：扁平的位置/颜色（每段 2 个顶点，与 polylineSegments 同布局）。 */
-      const segments = []
-      const segmentColors = []
+      /** 线框模式的扁平顶点数据（线段：每段 2 个顶点）。 */
+      const wirePositions = []
+      const wireColors = []
       /** 位移后的结点位置与值（点云）。 */
       const contourNodes = []
       const contourNodeValues = []
 
-      /** 追加一条位移后折线（`colors === null` → 不染色）。 */
+      /** 追加一条位移后折线（`colors === null` → 用固定变形色）。 */
       const addDeformedPolyline = (points, colors) => {
         if (points.length < 2) return
-        if (colors === null) {
-          if (wire) {
-            polylines.push(points)
-            return
+        if (wire) {
+          for (let index = 0; index < points.length - 1; index += 1) {
+            const a = points[index]
+            const b = points[index + 1]
+            wirePositions.push(a[0], a[1], a[2], b[0], b[1], b[2])
+            if (colors === null) {
+              wireColors.push(
+                deformedLineColor[0], deformedLineColor[1], deformedLineColor[2],
+                deformedLineColor[0], deformedLineColor[1], deformedLineColor[2],
+              )
+            } else {
+              const ca = index * 3
+              const cb = (index + 1) * 3
+              wireColors.push(
+                colors[ca],
+                colors[ca + 1],
+                colors[ca + 2],
+                colors[cb],
+                colors[cb + 1],
+                colors[cb + 2],
+              )
+            }
           }
+          return
+        }
+        if (colors === null) {
           const line = new THREE.Line(
             new THREE.BufferGeometry().setFromPoints(
               points.map((point) => new THREE.Vector3(point[0], point[1], point[2])),
@@ -1862,24 +1938,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
           line.renderOrder = 999
           groups.deformed.add(line)
-          return
-        }
-        if (wire) {
-          for (let index = 0; index < points.length - 1; index += 1) {
-            const a = points[index]
-            const b = points[index + 1]
-            const ca = index * 3
-            const cb = (index + 1) * 3
-            segments.push(a[0], a[1], a[2], b[0], b[1], b[2])
-            segmentColors.push(
-              colors[ca],
-              colors[ca + 1],
-              colors[ca + 2],
-              colors[cb],
-              colors[cb + 1],
-              colors[cb + 2],
-            )
-          }
           return
         }
         const line = buildDeformedLine(points, colors, palette.deformedContour)
@@ -1955,7 +2013,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           contourNodes.push(point)
           contourNodeValues.push(nodeValue)
         }
-        if (contourNodes.length > 0) {
+        if (contourNodes.length > 0 && !wire) {
           const batch = buildContourPoints(
             contourNodes,
             vertexColorsForValues(contourNodeValues, range, { mode }),
@@ -1966,16 +2024,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
 
       if (wire) {
-        if (segments.length > 0) {
-          const batch = buildDeformedLineSegments(
-            new Float32Array(segments),
-            new Float32Array(segmentColors),
-            palette.deformedContour,
-          )
-          if (batch !== null) groups.deformed.add(batch)
-        } else if (polylines.length > 0) {
-          const batch = buildWireDeformed(polylines, palette.wireDeformed)
-          if (batch !== null) groups.deformed.add(batch)
+        const nodePositions = []
+        for (const point of contourNodes) nodePositions.push(point[0], point[1], point[2])
+        return {
+          renderedNodes: contourNodes.length,
+          wire: {
+            positions: new Float32Array(wirePositions),
+            colors: new Float32Array(wireColors),
+            nodePositions: new Float32Array(nodePositions),
+            nodeColors:
+              contourNodeValues.length > 0
+                ? vertexColorsForValues(contourNodeValues, range, { mode })
+                : new Float32Array(0),
+          },
         }
       }
 
@@ -2084,6 +2145,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
         }
       }
+      return drawn
     }
 
     /**
@@ -2186,6 +2248,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           `最大平动幅值归一化到 ${formatReadout(targetAmplitude, { digits: 2 })} m` +
           '（与变形放大倍数设置无关）',
       )
+      return drawn
     }
 
     /** 当前工况里带跨间荷载（线荷载）的构件 id：端力线性插值在它们身上不成立。 */
@@ -2275,9 +2338,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         else groups.internalForces.add(buildForceFlag(flag, palette))
         rendered += 1
       }
+      // 线框模式：把曲线摊成线段数组，交给可复用批次上传（不建新几何）。
+      let wireFrame = null
       if (wire && curves.length > 0) {
-        const batch = buildWireCurves(curves, palette.wireCurve)
-        if (batch !== null) groups.internalForces.add(batch)
+        const positions = curveSegments(curves)
+        const colors = new Float32Array(positions.length)
+        for (let offset = 0; offset < colors.length; offset += 3) {
+          colors[offset] = forceCurveColor[0]
+          colors[offset + 1] = forceCurveColor[1]
+          colors[offset + 2] = forceCurveColor[2]
+        }
+        wireFrame = {
+          positions,
+          colors,
+          nodePositions: new Float32Array(0),
+          nodeColors: new Float32Array(0),
+        }
       }
 
       if (rendered === 0) {
@@ -2313,11 +2389,34 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           notes.results.push(`${skippedByLoads} 根构件带跨间线荷载，${spec.label}已跳过`)
         }
       }
+      return { wire: wireFrame }
+    }
+
+    /**
+     * 线框模式的应力云图着色：只重写顶点色，不重建模型几何。
+     *
+     * `cloudValues` 与批次 `options.cloud` 必须同步更新——否则下一次选中高亮
+     * 调 `updateWireMemberSelection` 时还会按旧的云图（或 null）重算颜色，
+     * 云图会"切走 / 点一下就没"。
+     */
+    const repaintWireCloud = () => {
+      if (wireObjects.members === null) {
+        cloudValues = cloudWanted() ? readCloudValues() : null
+        return
+      }
+      const cloud = cloudWanted() ? readCloudValues() : null
+      cloudValues = cloud
+      const batch = wireObjects.members
+      batch.options = { ...batch.options, cloud }
+      updateWireMemberSelection(batch, selectedMemberSet())
+      requestRender()
     }
 
     const rebuildResults = () => {
       clearGroup(groups.deformed)
       clearGroup(groups.internalForces)
+      /** 线框模式本次要上传的结果数据；null = 当前视图没有可画的叠加图元。 */
+      let wireFrame = null
       notes.results = []
       // 色标数据每次结果重建都先清空：当前视图不是变形/振型时不能留下上一份范围。
       deformationLegend = null
@@ -2332,7 +2431,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 振型**不依赖静力工况**：`modal` 也可能来自 `/api/struct/state` 的
         // 快照（求解响应还没到）。所以先于"暂无结果"分支处理；没有模态数据时
         // `rebuildModeShape` 自己写「暂无振型数据」并给出原因。
-        rebuildModeShape()
+        const drawn = rebuildModeShape()
+        wireFrame = drawn?.wire ?? null
       } else if (store.solution === null) {
         // 无结果也允许切视图（Ribbon 不禁用）：明确说"暂无结果"，不画空场景。
         const label = VIEW_LABEL[store.resultView] ?? store.resultView
@@ -2347,9 +2447,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             '换一个有结果的工况，或重新求解）',
         )
       } else if (store.resultView === 'deformation') {
-        if (caseResult !== null) rebuildDeformation(caseResult)
+        if (caseResult !== null) {
+          const drawn = rebuildDeformation(caseResult)
+          wireFrame = drawn?.wire ?? null
+        }
       } else if (L.isForceView(store.resultView)) {
-        rebuildInternalForces(caseResult, store.resultView)
+        const built = rebuildInternalForces(caseResult, store.resultView)
+        wireFrame = built?.wire ?? null
       } else if (store.resultView === 'stress') {
         cloudValues = readCloudValues()
         if (cloudValues === null) {
@@ -2368,6 +2472,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 只要数据在就说明"为什么没有屈曲模态图"，不静默。
       const bucklingText = bucklingNote(store.buckling)
       if (bucklingText !== null) notes.results.push(bucklingText)
+
+      // 线框模式：所有结果图元写进同一对可复用对象；实体模式仍逐构件建。
+      if (store.displayMode === 'wire') reusableResult.apply(wireFrame ?? {})
+      else reusableResult.hide()
 
       renderLegend()
     }
@@ -2573,10 +2681,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           `振型（第 ${modeLegend.order} 阶${hz}，按最大幅值归一化）`,
         )
       }
-      const mode = VIEW_LABEL[store.resultView] ?? store.resultView
-      const caseName = store.caseName === null ? DASH : store.caseName
-      const display = DISPLAY_MODE_LABELS[store.displayMode] ?? '点线'
-      hud.append(document.createTextNode(`  ·  显示 ${display}  ·  视图 ${mode}  ·  工况 ${caseName}`))
+      // HUD 只留「模型名 + 结果描述（含缩放/着色说明）」：显示模式、结果视图、
+      // 当前工况在功能区与右栏都已有出口，重复一行只会挤占画布且容易与
+      // 功能区状态不同步。结果描述由上面的 addDot 写入（变形/振型带色阶）。
 
       // 多选规模：树/表只高亮主选中，这里必须把"到底选了多少"说清楚，
       // 否则框选 12 根、属性面板只显示 1 根会像丢了选择。
@@ -2668,49 +2775,240 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const canvas = renderer.domElement
 
     /**
+     * 相机 + 画布的投影签名。
+     *
+     * 屏幕空间索引在相机一转动就失效；用 32 个矩阵元素 + 画布 CSS 尺寸做键，
+     * 比"每帧重建"便宜得多，也不会漏掉仅平移/缩放的变化。
+     */
+    const cameraProjectionKey = () => {
+      camera.updateMatrixWorld()
+      // 量化到 1e-6：OrbitControls 的阻尼会在最后几位制造噪声，不量化就会
+      // 每次单击都判定"相机变了"、把索引重建一遍（实测 47 ms/次）。
+      const quantize = (value) => Math.round(value * 1e6) / 1e6
+      return (
+        `${canvas.clientWidth}x${canvas.clientHeight}|` +
+        `${camera.matrixWorld.elements.map(quantize).join(',')}|` +
+        `${camera.projectionMatrix.elements.map(quantize).join(',')}`
+      )
+    }
+
+    /** 构建（或复用）线框拾取索引：构件线段、节点、板轮廓三棵树。 */
+    const ensureWirePickIndex = () => {
+      const cameraKey = cameraProjectionKey()
+      const memberObject = wireObjects.members?.object ?? null
+      const nodeObject = wireObjects.nodes?.object ?? null
+      const plateObject = wireObjects.plates?.object ?? null
+      const cache = wirePickIndexCache
+      if (
+        cache.index !== null &&
+        cache.memberObject === memberObject &&
+        cache.nodeObject === nodeObject &&
+        cache.plateObject === plateObject &&
+        cache.cameraKey === cameraKey
+      ) {
+        return cache.index
+      }
+
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return null
+      const inverse = camera.matrixWorldInverse
+      // 粗筛半径必须覆盖"世界阈值在最靠近相机的那根构件上折算出的像素数"；
+      // 否则近处构件命中会被屏幕半径提前剪掉。深度取端点/节点的相机空间 -z。
+      let minDepth = Infinity
+      const trackDepth = (point) => {
+        const depth = -vec3(point).applyMatrix4(inverse).z
+        if (Number.isFinite(depth) && depth > 1e-3 && depth < minDepth) minDepth = depth
+      }
+      const project = (point) => {
+        const projected = vec3(point).project(camera)
+        if (
+          !Number.isFinite(projected.x) ||
+          !Number.isFinite(projected.y) ||
+          !Number.isFinite(projected.z)
+        ) {
+          return undefined
+        }
+        return [
+          ((projected.x + 1) / 2) * rect.width,
+          ((1 - projected.y) / 2) * rect.height,
+          projected.z,
+        ]
+      }
+
+      // 构件线段：直接读批次里的顶点数组，保证索引与画面/命中下标同源。
+      const memberSegments = []
+      if (wireObjects.members !== null) {
+        const attribute = wireObjects.members.object.geometry.getAttribute('position')
+        const positions = attribute.array
+        const ids = wireObjects.members.ids
+        for (let index = 0; index < ids.length; index += 1) {
+          const offset = index * 6
+          const from = [positions[offset], positions[offset + 1], positions[offset + 2]]
+          const to = [positions[offset + 3], positions[offset + 4], positions[offset + 5]]
+          trackDepth(from)
+          trackDepth(to)
+          memberSegments.push({ memberId: ids[index], from, to })
+        }
+      }
+
+      const nodeItems = []
+      if (wireObjects.nodes !== null) {
+        const positions = wireObjects.nodes.object.geometry.getAttribute('position').array
+        const ids = wireObjects.nodes.ids
+        for (let index = 0; index < ids.length; index += 1) {
+          const offset = index * 3
+          const point = [positions[offset], positions[offset + 1], positions[offset + 2]]
+          trackDepth(point)
+          nodeItems.push({ id: ids[index], point })
+        }
+      }
+
+      // 板轮廓是带索引的 LineSegments：索引数组每两个位置是一段。
+      const plateSegments = []
+      if (wireObjects.plates !== null) {
+        const geometry = wireObjects.plates.object.geometry
+        const positions = geometry.getAttribute('position').array
+        const indices = geometry.getIndex()?.array ?? null
+        if (indices !== null) {
+          for (let index = 0; index < indices.length; index += 2) {
+            const a = indices[index] * 3
+            const b = indices[index + 1] * 3
+            plateSegments.push({
+              memberId: wireObjects.plates.segmentIds[Math.floor(index / 2)],
+              from: [positions[a], positions[a + 1], positions[a + 2]],
+              to: [positions[b], positions[b + 1], positions[b + 2]],
+            })
+          }
+        }
+      }
+
+      const index = {
+        members: buildScreenSegmentIndex(memberSegments, project),
+        nodes: buildScreenPointIndex(nodeItems, project),
+        plates: buildScreenSegmentIndex(plateSegments, project),
+        // 世界阈值在 minDepth 处的像素半径 ×2（余量给透视缩短与线段深度差），
+        // 上限 600 px：极端近距离下宁可多扫一些候选，也不能漏掉近处构件。
+        coarseRadius: Number.isFinite(minDepth)
+          ? Math.min(
+              600,
+              Math.max(
+                12,
+                (2 * WIRE_NODE_PICK_PIXELS * camera.position.distanceTo(controls.target)) / minDepth,
+              ),
+            )
+          : 120,
+      }
+      Object.assign(cache, { index, memberObject, nodeObject, plateObject, cameraKey })
+      return index
+    }
+
+    /** 光标在画布内的 CSS 像素坐标（与 `projectToCanvas` 同一坐标系）。 */
+    const cursorOnCanvas = () => {
+      const rect = canvas.getBoundingClientRect()
+      return [
+        ((pointer.x + 1) / 2) * rect.width,
+        ((1 - pointer.y) / 2) * rect.height,
+      ]
+    }
+
+    /** 拾取复用的临时向量：每次单击只做几次候选判定，不分配新对象。 */
+    const pickPoint = new THREE.Vector3()
+    const pickFrom = new THREE.Vector3()
+    const pickTo = new THREE.Vector3()
+    const pickInterSegment = new THREE.Vector3()
+    const pickInterRay = new THREE.Vector3()
+
+    /**
      * 线框模式拾取。
      *
      * 顺序是**节点 → 构件 → 板轮廓**：节点是 5px 的小点，点中它比点中一条
-     * 线更难，所以 `Points` 阈值（9px）比 `Line`（6px）大；点中节点时选
-     * **连在它上面的构件**（store 的选中量是构件 id，节点没有独立选中态）。
+     * 线更难，所以节点容差（9px）比构件（6px）大；点中节点时选**连在它
+     * 上面的构件**（store 的选中量是构件 id，节点没有独立选中态）。
      *
-     * 阈值必须按屏幕像素折算成世界单位：`Raycaster` 的 threshold 是常量
-     * 世界长度，不折算的话远处点不中、近处整片都能点中。
+     * ## 为什么不再用 `Raycaster.intersectObject`
+     *
+     * 那会把**全部线段/节点**逐个做 3D 距离测试：2250 构件一次单击脚本
+     * 100 ms 量级。现在投影到屏幕建一次 AABB BVH（相机不变就复用），单击
+     * 只访问鼠标附近几个叶子。容差仍用 `WIRE_LINE_PICK_PIXELS` /
+     * `WIRE_NODE_PICK_PIXELS` 两个常量，语义按 CSS 像素——与点画的 10px
+     * 同一口径。
      */
     const pickWire = () => {
       // 未激活构件（施工阶段幽灵）在实体模式不可拾取，线框模式也必须一致：
       // 点到一根压暗的线不该选中它。
       const inactive = new Set((store.inactiveMemberIds ?? []).map(Number))
+      const index = ensureWirePickIndex()
+      if (index === null) return null
+      const cursor = cursorOnCanvas()
       const thresholds = wirePickThresholds({
         distance: camera.position.distanceTo(controls.target),
         fovDeg: camera.fov,
         viewportHeightPixels: canvas.clientHeight,
       })
-      raycaster.params.Line.threshold = thresholds.line
-      raycaster.params.Points.threshold = thresholds.node
+      const lineThresholdSq = thresholds.line * thresholds.line
+      const nodeThresholdSq = thresholds.node * thresholds.node
 
-      if (wireObjects.nodes !== null) {
-        const hits = raycaster.intersectObject(wireObjects.nodes.object, false)
-        if (hits.length > 0) {
-          const memberId = memberAtNode(wireObjects.nodes.ids[hits[0].index], inactive)
-          if (memberId !== null) return memberId
+      // 粗筛只负责"可能命中"，最终判定仍是旧实现那套**射线与世界距离 +
+      // 沿射线距离排序**：容差是世界长度（UI 层的 6/9 px 在目标距离处折算），
+      // 所以远处/近处构件不会因为固定屏幕容差被误选。
+      let bestNode = null
+      let bestNodeDistance = Infinity
+      for (const hit of index.nodes.queryWithin(cursor, index.coarseRadius)) {
+        pickPoint.fromArray(hit.item.point)
+        if (raycaster.ray.distanceSqToPoint(pickPoint) > nodeThresholdSq) continue
+        const distance = raycaster.ray.origin.distanceTo(pickPoint)
+        if (distance < bestNodeDistance) {
+          bestNodeDistance = distance
+          bestNode = hit.item
         }
       }
-      if (wireObjects.members !== null) {
-        const hits = raycaster.intersectObject(wireObjects.members.object, false)
-        if (hits.length > 0) {
-          // 非索引 LineSegments：命中下标是顶点下标，第 i 段 = 顶点 2i、2i+1。
-          const id = wireObjects.members.ids[Math.floor(hits[0].index / 2)]
-          if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
+      if (bestNode !== null) {
+        const memberId = memberAtNode(bestNode.id, inactive)
+        if (memberId !== null) return memberId
+      }
+
+      let bestMemberId = null
+      let bestMemberDistance = Infinity
+      for (const hit of index.members.queryWithin(cursor, index.coarseRadius)) {
+        pickFrom.fromArray(hit.segment.from)
+        pickTo.fromArray(hit.segment.to)
+        const distanceSq = raycaster.ray.distanceSqToSegment(
+          pickFrom,
+          pickTo,
+          pickInterSegment,
+          pickInterRay,
+        )
+        if (distanceSq > lineThresholdSq) continue
+        const distance = raycaster.ray.origin.distanceTo(pickInterRay)
+        if (distance < bestMemberDistance) {
+          bestMemberDistance = distance
+          bestMemberId = hit.segment.memberId
         }
       }
-      if (wireObjects.plates !== null) {
-        const hits = raycaster.intersectObject(wireObjects.plates.object, false)
-        if (hits.length > 0) {
-          // 索引几何：命中下标是索引数组位置，每段 2 个索引。
-          const id = wireObjects.plates.segmentIds[Math.floor(hits[0].index / 2)]
-          if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
+      if (Number.isFinite(bestMemberId) && bestMemberId > 0 && !inactive.has(bestMemberId)) {
+        return bestMemberId
+      }
+
+      let bestPlateId = null
+      let bestPlateDistance = Infinity
+      for (const hit of index.plates.queryWithin(cursor, index.coarseRadius)) {
+        pickFrom.fromArray(hit.segment.from)
+        pickTo.fromArray(hit.segment.to)
+        const distanceSq = raycaster.ray.distanceSqToSegment(
+          pickFrom,
+          pickTo,
+          pickInterSegment,
+          pickInterRay,
+        )
+        if (distanceSq > lineThresholdSq) continue
+        const distance = raycaster.ray.origin.distanceTo(pickInterRay)
+        if (distance < bestPlateDistance) {
+          bestPlateDistance = distance
+          bestPlateId = hit.segment.memberId
         }
+      }
+      if (Number.isFinite(bestPlateId) && bestPlateId > 0 && !inactive.has(bestPlateId)) {
+        return bestPlateId
       }
       return null
     }
@@ -2875,13 +3173,58 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return [((projected.x + 1) / 2) * rect.width, ((1 - projected.y) / 2) * rect.height]
     }
 
-    /** 吸附候选：派生结点 + 文档孤立节点（node）+ 文档构件首末点（endpoint）。 */
-    const drawCandidates = () =>
-      collectSnapCandidates({
-        nodes: store.geometry?.nodes ?? [],
-        isolatedNodes: store.document?.isolatedNodes ?? [],
-        members: store.document?.members ?? [],
-      })
+    /**
+     * 吸附候选的来源数组：缓存按这三个**引用**判定是否需要重建。
+     *
+     * 缺省值必须是**同一个常量空数组**：`?? []` 每次新建一个数组，引用比较
+     * 会永远不命中，缓存等于没做（这正是单测要防的回归）。
+     */
+    const EMPTY_SNAP_LIST = Object.freeze([])
+    const snapSource = () => ({
+      nodes: store.geometry?.nodes ?? EMPTY_SNAP_LIST,
+      isolatedNodes: store.document?.isolatedNodes ?? EMPTY_SNAP_LIST,
+      members: store.document?.members ?? EMPTY_SNAP_LIST,
+    })
+
+    /** 当前候选（命中缓存时零分配；几何/文档引用变了才重新收集）。 */
+    const drawCandidates = () => snapCandidateCache.get(snapSource())
+
+    /**
+     * 建立（或复用）候选的屏幕索引。
+     *
+     * 进入绘制态时预先建好，之后 mousemove 只查询；相机/画布变化时重建一次。
+     * 投影函数在这里缓存 `getBoundingClientRect()`：候选有 3000+ 个，逐个
+     * 读布局会把"省下来的投影"又还回去。
+     */
+    const ensureSnapScreenIndex = () => {
+      const candidates = drawCandidates()
+      const cameraKey = cameraProjectionKey()
+      if (snapScreenIndex !== null && snapScreenIndexCameraKey === cameraKey) {
+        return snapScreenIndex
+      }
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return null
+      const inverse = camera.matrixWorldInverse
+      // 粗筛半径必须覆盖"世界阈值在最靠近相机的那根构件上折算出的像素数"；
+      // 否则近处构件命中会被屏幕半径提前剪掉。深度取端点/节点的相机空间 -z。
+      let minDepth = Infinity
+      const trackDepth = (point) => {
+        const depth = -vec3(point).applyMatrix4(inverse).z
+        if (Number.isFinite(depth) && depth > 1e-3 && depth < minDepth) minDepth = depth
+      }
+      const project = (point) => {
+        const projected = vec3(point).project(camera)
+        if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return undefined
+        return [
+          ((projected.x + 1) / 2) * rect.width,
+          ((1 - projected.y) / 2) * rect.height,
+          projected.z,
+        ]
+      }
+      snapScreenIndex = buildScreenPointIndex(candidates, project)
+      snapScreenIndexCameraKey = cameraKey
+      return snapScreenIndex
+    }
 
     /** 当前光标下的吸附结果（世界米）。没有落点 / 不在绘制态返回 undefined。 */
     const snapAtCursor = () => {
@@ -2891,9 +3234,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const planePoint = rayHitOnPlane(lastPointer, plane)
       const spacingMillimetres =
         workplaneState.axis === 'xy' ? (activeWorkplane().gridSpacing ?? 1000) : 1000
+      const screenIndex = drawState.mode === null ? null : ensureSnapScreenIndex()
       return snapDrawPoint({
         cursor: lastClientPointer,
         candidates: drawCandidates(),
+        ...(screenIndex === null ? {} : { screenIndex }),
         project: projectToCanvas,
         plane,
         planePoint,
@@ -3838,6 +4183,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         pendingLink = null
       }
       drawState = next
+      // 进入绘制态时把候选收集与屏幕索引**一次做好**：之后的 mousemove 只
+      // 查询索引。离开时丢掉索引（相机可能在非绘制态转过）。
+      if (next.mode !== null && next.mode !== before) {
+        drawCandidates()
+        ensureSnapScreenIndex()
+      } else if (next.mode === null) {
+        snapScreenIndex = null
+        snapScreenIndexCameraKey = null
+      }
       applyMouseButtons(null)
       renderDraw()
       if (drawState.mode !== before) notifyDrawModeChange()
@@ -4319,6 +4673,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       renderer.setSize(width, height, false)
       camera.aspect = width / height
       camera.updateProjectionMatrix()
+      // 画布尺寸变了，屏幕索引的像素坐标也变了：丢掉，下次需要时重建。
+      snapScreenIndex = null
+      snapScreenIndexCameraKey = null
       // 色标是绝对定位的 HTML：画布/窗口尺寸变了必须按新尺寸重排，
       // 否则变窄时它还停在旧位置（压住 gizmo 或越出画布右缘）。
       if (store.geometry !== null) renderLegend()
@@ -4431,6 +4788,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const supportsToggle = store.showSupports !== last.showSupports
       const gridToggle = store.showGrid !== last.showGrid
       const cloudChanged = cloud !== last.cloud
+      // 云图值必须在下游任何重绘之前更新：否则分批次的 options.cloud 还是上一份。
+      if (cloudChanged || (cloud && (solutionChanged || caseChanged))) {
+        cloudValues = cloud ? readCloudValues() : null
+      }
 
       last = {
         geometry: store.geometry,
@@ -4458,6 +4819,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 云图颜色是**烘焙进几何**的：换了工况/结果而仍处于应力视图时，
       // 必须重建模型才能换色（否则还是上一工况的颜色）。
       const needsCloudRepaint = cloud && (solutionChanged || caseChanged)
+      // 实体模式的云图颜色烘焙在每块 Mesh 的顶点/材质里，只能重建模型；
+      // 线框模式只重写构件批次的顶点色（见 repaintWireCloud）。
+      const cloudNeedsModelRebuild =
+        (cloudChanged || needsCloudRepaint) && store.displayMode !== 'wire'
       //
       // 单个渲染器异常不许拖垮 store：`store.emit` 已经有 per-subscriber 的
       // try/catch，但异常一旦从 `sync` 里逃出去，本帧剩下的
@@ -4465,13 +4830,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 图还挂在场景里、连提示都不刷新）。所以在**viewport 内部**兜住：
       // 把异常变成画布角落的一条提示，本次重建的其余部分照常收尾。
       try {
+        // 候选缓存按引用失效；主动清一次是为了覆盖"同一数组引用被就地改写"
+        // 的防御路径（正常编辑会整份替换数组，引用比较即可）。
+        if (geometryChanged || documentChanged) {
+          snapCandidateCache.invalidate()
+          snapScreenIndex = null
+          snapScreenIndexCameraKey = null
+        }
         if (
           geometryChanged ||
           documentChanged ||
           workspaceChanged ||
           inactiveChanged ||
-          cloudChanged ||
-          needsCloudRepaint ||
+          cloudNeedsModelRebuild ||
           modeChanged
         ) {
           // 文档与几何是**两条异步到达的数据**（`/api/state` 先到、求解后的
@@ -4495,6 +4866,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             modeOrderChanged
           ) {
             rebuildResults()
+          }
+          if ((cloudChanged || needsCloudRepaint) && store.displayMode === 'wire') {
+            repaintWireCloud()
           }
           if (solutionChanged || caseChanged || loadsToggle || gravityToggle || labelsToggle)
             rebuildLoads()
