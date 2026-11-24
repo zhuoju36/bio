@@ -74,7 +74,7 @@ import type { ApiResponse } from './src/document-api.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
-import { membersRequest, nodesRequest, restraintsRequest } from './src/struct-edit.ts'
+import { linksRequest, membersRequest, nodesRequest, restraintsRequest } from './src/struct-edit.ts'
 import { undoRequest } from './src/struct-undo.ts'
 import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
 
@@ -1157,11 +1157,12 @@ const server = createServer(async (request, response) => {
       return
     }
 
-    // ── 3D 点画：构件 / 孤立结点 / 支座 的编辑端点 ─────────────────
+    // ── 3D 点画：构件 / 孤立结点 / 支座 / Link 的编辑端点 ───────────
     //
     //   POST /api/struct/members     { action:'create'|'update'|'remove', member?, id? }
     //   POST /api/struct/nodes       { action:'create'|'remove', point?, index? }
     //   POST /api/struct/restraints  { action:'create'|'remove', support?, id? }
+    //   POST /api/struct/links       { action:'create'|'update'|'remove', link?, id?, patch? }
     //
     // 全部走工作台 `edit()`（可撤销、发 `struct/document-changed`、与求解互斥）；
     // 校验与端点复用写在 `src/struct-edit.ts`（纯函数，可直接测）。HTTP 层只做
@@ -1175,7 +1176,8 @@ const server = createServer(async (request, response) => {
     if (
       url.pathname === '/api/struct/members' ||
       url.pathname === '/api/struct/nodes' ||
-      url.pathname === '/api/struct/restraints'
+      url.pathname === '/api/struct/restraints' ||
+      url.pathname === '/api/struct/links'
     ) {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
@@ -1212,7 +1214,9 @@ const server = createServer(async (request, response) => {
           ? membersRequest(service, payload)
           : url.pathname === '/api/struct/nodes'
             ? nodesRequest(service, payload)
-            : restraintsRequest(service, payload)
+            : url.pathname === '/api/struct/restraints'
+              ? restraintsRequest(service, payload)
+              : linksRequest(service, payload)
       // 只有真的写入成功才压撤销点：失败时文档没变，压了会让 Ctrl+Z "撤掉空气"。
       if (result.ok && previous !== undefined) documentSession.captureEdit(previous)
       json(response, result.ok ? 200 : 400, result)

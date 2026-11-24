@@ -1,12 +1,13 @@
 /**
- * 3D 点画的**编辑端点**（构件 / 节点 / 支座）：与 HTTP 无关的纯函数。
+ * 3D 点画的**编辑端点**（构件 / 节点 / 支座 / Link）：与 HTTP 无关的纯函数。
  *
- * 三条路由（HTTP 帧在 `server.ts`，这里只做校验与写文档）：
+ * 四条路由（HTTP 帧在 `server.ts`，这里只做校验与写文档）：
  *
  * ```
  * POST /api/struct/members     { action:'create'|'update'|'remove', member?, id? }
  * POST /api/struct/nodes       { action:'create'|'remove', point?, index? }
  * POST /api/struct/restraints  { action:'create'|'remove', support?, id? }
+ * POST /api/struct/links       { action:'create'|'update'|'remove', link?, id?, patch? }
  * ```
  *
  * ## 统一响应
@@ -19,7 +20,7 @@
  * `issues` 是**全部**问题（不是第一条）：点画对话框按字段把红框打在对应输入上，
  * 一次列全才能改一次就成功。每条形如
  * `{ code, message, field, severity }`，`field` 指到请求体路径
- * （`member.points[1]`、`member.sectionId`、`support.preset`…）。
+ * （`member.points[1]`、`member.sectionId`、`support.preset`、`link.stiffness[3]`…）。
  *
  * ## 为什么全部走 `edit()`
  *
@@ -30,9 +31,10 @@
  * ## 校验在 `edit()` 之前
  *
  * `edit()` 回调里抛错时，前面的写入已经进了命令栈——"改一半再报错"会让撤销粒度
- * 与用户预期对不上。所以字段级校验（种类、端点、截面/材料引用、长度）全部在
- * `edit()` 之前完成，一次列全。`edit()` 之后再做一次 `validateProjectDocument`，
- * 把"改完的文档还有哪些问题"随成功响应带出去（编辑本身不回滚，撤销是一条命令）。
+ * 与用户预期对不上。所以字段级校验（种类、端点、截面/材料引用、长度、Link 的
+ * 坐标/刚度）全部在 `edit()` 之前完成，一次列全。`edit()` 之后再做一次
+ * `validateProjectDocument`，把"改完的文档还有哪些问题"随成功响应带出去
+ * （编辑本身不回滚，撤销是一条命令）。
  *
  * ## 文档 schema 里"结点"怎么表达
  *
@@ -44,7 +46,9 @@
  *
  * 孤立节点（`ProjectDocument.isolatedNodes`）是**点画锚点**，不是分析实体：
  * 它们能吸附、能作为构件起点，但不能直接加支座/荷载（`SupportTarget` 只允许
- * `member-end`）。
+ * `member-end`）。Link 不同：它**直接给两个坐标**（`DocumentLink.positions`），
+ * 所以端点是孤立节点本身不是问题——问题在答案的另一侧：只有 Link 提供刚度的
+ * 端点会让整体矩阵奇异，派生会给 `link-dangling-endpoint` warning。
  */
 
 import {
@@ -58,6 +62,7 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentIssue,
+  DocumentLink,
   DocumentMember,
   MemberEnd,
   MemberKind,
@@ -916,5 +921,471 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
     return { ok: true, action, id: createdId, issues: documentIssuesAfter(service) }
   } catch (error) {
     return fail([issue('support-create-failed', messageOf(error), 'support')])
+  }
+}
+
+/* ─────────────────────────── Link：请求 ─────────────────────────── */
+
+/** 6 个刚度分量的名字（错误消息里点名 k1..k6，用户对照属性面板能直接找到）。 */
+const LINK_STIFFNESS_LABELS = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'] as const
+
+/** 坐标的 3 位小数形式（与派生 warning 同一精度，便于用户对照）。 */
+function formatLinkPoint(point: Point3): string {
+  return `(${point.map((value) => value.toFixed(3)).join(', ')})`
+}
+
+/**
+ * 解析并校验一个 Link 定义（create 的 `link`、update 的合成结果）。
+ *
+ * **一次收集全部问题**，不在第一条就返回：新建/编辑对话框按 `field` 把红框
+ * 打在 6 个刚度输入、两个坐标上，用户改一轮就能成功。判定与
+ * `StructModelStore.addLink` / 校验器 `checkLinks` 同一口径。
+ *
+ * 返回 `ok: true` 时定义已收窄成 `Omit<DocumentLink, 'id'>`（全部字段形状已确认，
+ * 不用非空断言）。
+ */
+function parseLinkDefinition(
+  raw: unknown,
+  prefix = 'link',
+):
+  | { readonly ok: true; readonly definition: Omit<DocumentLink, 'id'> }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'link-invalid',
+          `缺少 link 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
+            '{"action":"create","link":{"positions":[[0,0,4],[6,0,4]],"stiffness":[0,0,1e6,0,0,0]}}。' +
+            'Link 用两个坐标表达端点（文档层没有可引用的结点 id），刚度是全局坐标 6 个对角分量。',
+          prefix,
+        ),
+      ],
+    }
+  }
+
+  const issues: StructEditIssue[] = []
+
+  // ── name：可选，显示用；空字符串等于没给，不能用来"隐身"一条连接 ──
+  let name: string | undefined
+  const rawName = raw['name']
+  if (rawName !== undefined && rawName !== null) {
+    if (typeof rawName !== 'string' || rawName.trim() === '') {
+      issues.push(
+        issue(
+          'link-name-invalid',
+          `连接名称必须是非空字符串（或省略），实际 ${describeValue(rawName)}。`,
+          `${prefix}.name`,
+        ),
+      )
+    } else {
+      name = rawName.trim()
+    }
+  }
+
+  // ── positions：两个三维有限点 ─────────────────────────────────
+  const rawPositions = raw['positions']
+  let positions: readonly [Point3, Point3] | undefined
+  if (!Array.isArray(rawPositions) || rawPositions.length !== 2) {
+    issues.push(
+      issue(
+        'link-positions-invalid',
+        `连接必须给出**两个**端点坐标 [p1, p2]（米，每个 [x, y, z]），` +
+          `实际 ${describeValue(rawPositions)}。` +
+          'Link 的端点直接给坐标而不是构件端点：两个坐标会按结点容差与既有构件结点合并。',
+        `${prefix}.positions`,
+      ),
+    )
+  } else {
+    const first: unknown = rawPositions[0]
+    const second: unknown = rawPositions[1]
+    if (!isPoint3(first)) {
+      issues.push(
+        issue(
+          'link-point-invalid',
+          `端点 i 的坐标 ${describeValue(first)} 不是 3 个有限数（米）：` +
+            'NaN / Infinity 会让结点合并键失真，多个坏坐标会并成同一个结点。',
+          `${prefix}.positions[0]`,
+        ),
+      )
+    }
+    if (!isPoint3(second)) {
+      issues.push(
+        issue(
+          'link-point-invalid',
+          `端点 j 的坐标 ${describeValue(second)} 不是 3 个有限数（米）。`,
+          `${prefix}.positions[1]`,
+        ),
+      )
+    }
+    if (isPoint3(first) && isPoint3(second)) {
+      positions = [first, second]
+    }
+  }
+
+  // ── stiffness：6 个有限非负数，且不能全 0 ──────────────────────
+  const rawStiffness = raw['stiffness']
+  let stiffness: SixDof | undefined
+  if (!Array.isArray(rawStiffness) || rawStiffness.length !== 6) {
+    issues.push(
+      issue(
+        'link-stiffness-invalid',
+        `刚度必须恰好是 6 个数（k1..k3 平动 N/m、k4..k6 转动 N·m/rad，全局坐标；` +
+          `0 = 该分量不连接），实际 ${describeValue(rawStiffness)}。` +
+          '例如只连竖向平动写 [0, 0, 1e6, 0, 0, 0]。',
+        `${prefix}.stiffness`,
+      ),
+    )
+  } else {
+    const values: number[] = []
+    let everyComponentUsable = true
+    for (const [index, value] of rawStiffness.entries()) {
+      const label = LINK_STIFFNESS_LABELS[index] ?? `k${index + 1}`
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        everyComponentUsable = false
+        issues.push(
+          issue(
+            'link-stiffness-nonfinite',
+            `刚度 ${label} = ${describeValue(value)} 不是有限数：NaN / Infinity 会让整体刚度` +
+              '矩阵变成 NaN 或无穷；请改成有限非负数（0 = 该分量不连接）。',
+            `${prefix}.stiffness[${index}]`,
+          ),
+        )
+      } else if (value < 0) {
+        everyComponentUsable = false
+        issues.push(
+          issue(
+            'link-stiffness-negative',
+            `刚度 ${label} 不能为负（实际 ${value}）：负刚度会让结构自激失稳` +
+              `（${index < 3 ? '平动' : '转动'}方向"越推越走"），6 个分量必须 ≥ 0。`,
+            `${prefix}.stiffness[${index}]`,
+          ),
+        )
+      } else {
+        values.push(value)
+      }
+    }
+    const [k1, k2, k3, k4, k5, k6] = values
+    if (
+      everyComponentUsable &&
+      k1 !== undefined &&
+      k2 !== undefined &&
+      k3 !== undefined &&
+      k4 !== undefined &&
+      k5 !== undefined &&
+      k6 !== undefined
+    ) {
+      if (values.every((component) => component === 0)) {
+        issues.push(
+          issue(
+            'link-stiffness-all-zero',
+            '六个刚度全为 0 等于没连：0 表示该分量**不连接**（不是无穷大刚度），' +
+              '六个都 0 的连接对刚度矩阵没有任何贡献，相关自由度还可能报 MATRIX_SINGULAR。' +
+              '请至少给一个非零刚度。',
+            `${prefix}.stiffness`,
+          ),
+        )
+      } else {
+        stiffness = [k1, k2, k3, k4, k5, k6]
+      }
+    }
+  }
+
+  if (issues.length > 0 || positions === undefined || stiffness === undefined) {
+    return { ok: false, issues }
+  }
+  return {
+    ok: true,
+    definition: {
+      positions,
+      stiffness,
+      ...(name === undefined ? {} : { name }),
+    },
+  }
+}
+
+/**
+ * 解析并校验 `updateLink` 的 patch。
+ *
+ * 语义与 `StructModelStore.updateLink` 一致：省略的字段不修改；`name: null`
+ * （或空字符串）清除名称；未知字段显式拒绝（拼错的键被静默忽略会让用户
+ * 以为改成功了）。`positions` / `stiffness` 只校验**给了的**字段，合并后的
+ * 整条定义由 store 再校验一次。
+ */
+function parseLinkPatch(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly patch: Partial<Omit<DocumentLink, 'id'>> }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'link-patch-invalid',
+          `缺少 patch 对象（实际 ${describeValue(raw)}）：更新连接应形如 ` +
+            '{"action":"update","id":12,"patch":{"stiffness":[0,0,1e6,0,0,0]}}；' +
+            '可改字段只有 name / positions / stiffness。',
+          'patch',
+        ),
+      ],
+    }
+  }
+
+  const issues: StructEditIssue[] = []
+  const allowed = new Set(['name', 'positions', 'stiffness'])
+  const unknownKeys = Object.keys(raw).filter((key) => !allowed.has(key))
+  if (unknownKeys.length > 0) {
+    issues.push(
+      issue(
+        'link-patch-unknown-field',
+        `patch 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；` +
+          '可改字段只有 name / positions / stiffness。',
+        'patch',
+      ),
+    )
+  }
+
+  // name：null / 空串 = 清除；省略 = 不修改；其余必须是非空字符串。
+  const hasName = Object.hasOwn(raw, 'name')
+  const rawName = raw['name']
+  let clearName = false
+  let name: string | undefined
+  if (hasName) {
+    if (rawName === null || (typeof rawName === 'string' && rawName.trim() === '')) {
+      clearName = true
+    } else if (typeof rawName === 'string') {
+      name = rawName.trim()
+    } else if (rawName !== undefined) {
+      issues.push(
+        issue(
+          'link-name-invalid',
+          `连接名称必须是非空字符串、null（清除）或省略，实际 ${describeValue(rawName)}。`,
+          'patch.name',
+        ),
+      )
+    }
+  }
+
+  // positions：给了就必须是两个三维有限点。
+  let positions: readonly [Point3, Point3] | undefined
+  if (Object.hasOwn(raw, 'positions') && raw['positions'] !== undefined) {
+    const rawPositions: unknown = raw['positions']
+    if (!Array.isArray(rawPositions) || rawPositions.length !== 2) {
+      issues.push(
+        issue(
+          'link-positions-invalid',
+          `positions 必须给出两个端点坐标 [p1, p2]，实际 ${describeValue(rawPositions)}。`,
+          'patch.positions',
+        ),
+      )
+    } else {
+      const first: unknown = rawPositions[0]
+      const second: unknown = rawPositions[1]
+      if (!isPoint3(first)) {
+        issues.push(
+          issue(
+            'link-point-invalid',
+            `端点 i 的坐标 ${describeValue(first)} 不是 3 个有限数（米）。`,
+            'patch.positions[0]',
+          ),
+        )
+      }
+      if (!isPoint3(second)) {
+        issues.push(
+          issue(
+            'link-point-invalid',
+            `端点 j 的坐标 ${describeValue(second)} 不是 3 个有限数（米）。`,
+            'patch.positions[1]',
+          ),
+        )
+      }
+      if (isPoint3(first) && isPoint3(second)) positions = [first, second]
+    }
+  }
+
+  // stiffness：给了就必须是 6 个有限非负数且不能全 0。
+  let stiffness: SixDof | undefined
+  if (Object.hasOwn(raw, 'stiffness') && raw['stiffness'] !== undefined) {
+    const rawStiffness: unknown = raw['stiffness']
+    if (!Array.isArray(rawStiffness) || rawStiffness.length !== 6) {
+      issues.push(
+        issue(
+          'link-stiffness-invalid',
+          `刚度必须恰好是 6 个数（k1..k3 平动 N/m、k4..k6 转动 N·m/rad），` +
+            `实际 ${describeValue(rawStiffness)}。`,
+          'patch.stiffness',
+        ),
+      )
+    } else {
+      const values: number[] = []
+      let everyComponentUsable = true
+      for (const [index, value] of rawStiffness.entries()) {
+        const label = LINK_STIFFNESS_LABELS[index] ?? `k${index + 1}`
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          everyComponentUsable = false
+          issues.push(
+            issue(
+              'link-stiffness-nonfinite',
+              `刚度 ${label} = ${describeValue(value)} 不是有限数：NaN / Infinity 会让整体刚度` +
+                '矩阵变成 NaN 或无穷。',
+              `patch.stiffness[${index}]`,
+            ),
+          )
+        } else if (value < 0) {
+          everyComponentUsable = false
+          issues.push(
+            issue(
+              'link-stiffness-negative',
+              `刚度 ${label} 不能为负（实际 ${value}）：负刚度会让结构自激失稳，6 个分量必须 ≥ 0。`,
+              `patch.stiffness[${index}]`,
+            ),
+          )
+        } else {
+          values.push(value)
+        }
+      }
+      const [k1, k2, k3, k4, k5, k6] = values
+      if (
+        everyComponentUsable &&
+        k1 !== undefined &&
+        k2 !== undefined &&
+        k3 !== undefined &&
+        k4 !== undefined &&
+        k5 !== undefined &&
+        k6 !== undefined
+      ) {
+        if (values.every((component) => component === 0)) {
+          issues.push(
+            issue(
+              'link-stiffness-all-zero',
+              '六个刚度全为 0 等于没连：0 表示该分量不连接，六个都 0 的连接不贡献任何刚度。',
+              'patch.stiffness',
+            ),
+          )
+        } else {
+          stiffness = [k1, k2, k3, k4, k5, k6]
+        }
+      }
+    }
+  }
+
+  if (issues.length > 0) return { ok: false, issues }
+
+  // 显式构造（只带真正给出的键）：store 用 `Object.hasOwn` 判断"这次改不改"，
+  // 不能靠 `undefined` 占位。清除名称用空串当哨兵（`exactOptionalPropertyTypes`
+  // 下 `Partial` 的可选键不能显式写 `undefined`；`DocumentLink` 的字段是
+  // readonly，`Partial` 不会去掉 readonly，所以用展开而不是赋值）。
+  const patch: Partial<Omit<DocumentLink, 'id'>> = {
+    ...(clearName
+      ? { name: '' }
+      : name === undefined
+        ? {}
+        : { name }),
+    ...(positions === undefined ? {} : { positions }),
+    ...(stiffness === undefined ? {} : { stiffness }),
+  }
+  return { ok: true, patch }
+}
+
+/**
+ * 处理一次 Link 编辑（create / update / remove）。
+ *
+ * ## 与构件 / 支座端点的差别
+ *
+ * Link 不用截面/材料，也不锚在构件端点上——它直接给两个坐标。所以这里没有
+ * "端点复用"与"截面引用"校验，取而代之的是**坐标 + 6 个刚度**的形状校验：
+ *  - `positions` 两个三维有限点；
+ *  - `stiffness` 6 个有限非负数、不全 0（0 = 不连接，全 0 = 没建）。
+ *
+ * 两个端点落进同一结点**不拒绝**：派生会给 `link-self-connection` warning
+ * （内核接受自连接，但刚度贡献为零），把它当错误会让"先建再挪"走不通。
+ *
+ * ## 撤销与事件
+ *
+ * 与其它编辑端点同构：全部走 `service.edit()`（可撤销、发
+ * `struct/document-changed`、与求解互斥），成功后把文档校验结果（含派生前的
+ * warning）随 `issues` 带出；失败 400 且一次列全，文档不变。
+ */
+export function linksRequest(service: StructEditService, payload: unknown): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const action = payload['action']
+  if (action !== 'create' && action !== 'update' && action !== 'remove') {
+    return fail([
+      issue(
+        'action-invalid',
+        `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
+        'action',
+      ),
+    ])
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，新建/修改连接会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单），再改连接。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+
+  if (action === 'remove') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail([issue('id-invalid', `删除连接需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
+    }
+    if ((document.links ?? []).every((candidate) => candidate.id !== id)) {
+      return fail([issue('link-not-found', `连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
+    }
+    try {
+      service.edit((store) => {
+        store.removeLink(id)
+      })
+    } catch (error) {
+      return fail([issue('remove-link-failed', messageOf(error), 'id')])
+    }
+    return { ok: true, action, id, issues: documentIssuesAfter(service) }
+  }
+
+  if (action === 'update') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail([issue('id-invalid', `更新连接需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
+    }
+    if ((document.links ?? []).every((candidate) => candidate.id !== id)) {
+      return fail([issue('link-not-found', `连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
+    }
+    const parsed = parseLinkPatch(payload['patch'])
+    if (!parsed.ok) return fail(parsed.issues)
+    try {
+      service.edit((store) => {
+        store.updateLink(id, parsed.patch)
+      })
+    } catch (error) {
+      return fail([issue('update-link-failed', messageOf(error), 'patch')])
+    }
+    return { ok: true, action, id, issues: documentIssuesAfter(service) }
+  }
+
+  const parsed = parseLinkDefinition(payload['link'])
+  if (!parsed.ok) return fail(parsed.issues)
+  try {
+    let createdId = 0
+    service.edit((store) => {
+      createdId = store.addLink(parsed.definition)
+    })
+    return { ok: true, action, id: createdId, issues: documentIssuesAfter(service) }
+  } catch (error) {
+    return fail([issue('create-link-failed', messageOf(error), 'link')])
   }
 }
