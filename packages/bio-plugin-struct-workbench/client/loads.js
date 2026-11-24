@@ -41,12 +41,12 @@ import {
   LOAD_DIRECTION_LABELS,
   labelFor,
 } from './labels.js'
-import {
-  openCaseDialog,
-  openCombinationDialog,
-  openLoadEditorDialog,
-  openPatternDialog,
-} from './load-editor-dialog.js'
+import { openLoadEditorDialog, openPatternDialog } from './load-editor-dialog.js'
+// 工况 / 组合对话框在 P3 换成了 v4 版本（`case-dialog.js` / `combination-dialog.js`）。
+// 旧 `load-editor-dialog.js` 的 `openCaseDialog` 写的是 v3 的 `patterns` 字段——
+// 从右栏「荷载」面板进去会产出 v4 不合法的文档（P4 时被发现）。
+import { openCaseDialog } from './case-dialog.js'
+import { openCombinationDialog } from './combination-dialog.js'
 import {
   toDisplayForce,
   toDisplayLineLoad,
