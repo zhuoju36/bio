@@ -496,6 +496,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       renderLegend()
     }
 
+    /**
+     * 清掉框选回执（点击/Ctrl 切换不是框选动作）。
+     *
+     * 否则 HUD 里还挂着上一次"窗口选择 · 选中 0 个构件"，而选择已经变成
+     * 点击后的集合，用户会以为框选结果才是当前状态。这里只清字段，不刷新
+     * HUD：调用方紧随其后会 `store.select*` → sync → renderLegend。
+     */
+    const clearSelectionFlash = () => {
+      if (selectionFlash === null) return
+      selectionFlash = null
+      window.clearTimeout(selectionFlashTimer)
+      selectionFlashTimer = 0
+    }
+
     // ── 渲染器 / 相机 / 控制器 ──────────────────────────────
     const scene = new THREE.Scene()
     const background = gradientTexture('#0d1218', '#0b1015')
@@ -2485,7 +2499,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (counts.members > 0 || counts.nodes > 0) {
         const parts = []
         if (counts.members > 0) parts.push(`${counts.members} 个构件`)
-        if (counts.nodes > 0) parts.push(`${counts.nodes} 个结点`)
+        if (counts.nodes > 0) parts.push(`${counts.nodes} 个节点`)
         hud.append(document.createTextNode(`  ·  已选 ${parts.join(' / ')}`))
       }
       // 框选回执（"窗口选择 · 选中 3 个构件"）：4 秒后自动消失。
@@ -3624,7 +3638,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         { mode: selectionMode },
       )
       const parts = [`${picked.members.length} 个构件`]
-      if (picked.nodes.length > 0) parts.push(`${picked.nodes.length} 个结点`)
+      if (picked.nodes.length > 0) parts.push(`${picked.nodes.length} 个节点`)
       flashSelection(`${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${parts.join(' / ')}`)
     }
 
@@ -3727,6 +3741,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       const id = pickAt(event)
+      clearSelectionFlash()
       if (id === null) {
         // 点空白 = 清空；带修饰键时保留选择（Rhino 里 Shift 点空白不清选择）。
         if (selectionModeFor(event) === 'replace') store.select(null)
@@ -3739,6 +3754,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (drawState.mode !== null) return
       const id = pickAt(event)
       if (id !== null) store.select({ kind: 'member', id })
+      clearSelectionFlash()
       fitToView(id !== null || store.selection !== null ? 'selection' : 'all', true)
     }
 
@@ -3829,6 +3845,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           return
         }
         hideMenu()
+        clearSelectionFlash()
         store.select(null)
       }
     }

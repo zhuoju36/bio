@@ -449,7 +449,7 @@ export function buildModelTree(view) {
   if (selectedMemberCount + selectedNodeCount > 1) {
     summaryParts.push(
       `已选 ${selectedMemberCount} 根构件` +
-        (selectedNodeCount > 0 ? ` / ${selectedNodeCount} 个结点` : ''),
+        (selectedNodeCount > 0 ? ` / ${selectedNodeCount} 个节点` : ''),
     )
   }
 

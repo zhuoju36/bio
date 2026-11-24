@@ -136,9 +136,24 @@ export function boxMode(startX, endX) {
   return to < from ? 'crossing' : 'window'
 }
 
-/** 选择模式：Ctrl/Meta 切换 > Shift 追加 > 无修饰替换。 */
-export function selectionModeFor({ shift = false, ctrl = false, meta = false } = {}) {
-  if (ctrl === true || meta === true) return 'toggle'
-  if (shift === true) return 'add'
+/**
+ * 选择模式：Ctrl/Meta 切换 > Shift 追加 > 无修饰替换。
+ *
+ * 同时接受两种输入形态：`{ shift, ctrl, meta }`（单元测试/程序调用）与
+ * DOM 事件（`{ shiftKey, ctrlKey, metaKey }`）。视口直接把 pointer 事件
+ * 传进来；如果这里只认前者，事件里的修饰键会被静默忽略——"Shift+框选"
+ * 就变成了替换（实测踩过）。
+ *
+ * @param {{shift?:boolean, ctrl?:boolean, meta?:boolean,
+ *          shiftKey?:boolean, ctrlKey?:boolean, metaKey?:boolean} | null | undefined} input
+ * @returns {'replace'|'add'|'toggle'}
+ */
+export function selectionModeFor(input) {
+  const source = input !== null && typeof input === 'object' ? input : {}
+  const shift = source.shift === true || source.shiftKey === true
+  const ctrl = source.ctrl === true || source.ctrlKey === true
+  const meta = source.meta === true || source.metaKey === true
+  if (ctrl || meta) return 'toggle'
+  if (shift) return 'add'
   return 'replace'
 }

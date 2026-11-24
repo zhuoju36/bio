@@ -124,7 +124,7 @@ export const membersPanel = {
       if (counts.members > 1) {
         hint.textContent =
           `已选 ${counts.members} 个构件` +
-          (counts.nodes > 0 ? ` / ${counts.nodes} 个结点` : '') +
+          (counts.nodes > 0 ? ` / ${counts.nodes} 个节点` : '') +
           '。改截面一次只改一根：点列表里的某一行即可只选它。'
       } else {
         hint.textContent = '点击列表或视口中的构件。改截面会真正触发派生与求解。'

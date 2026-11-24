@@ -95,7 +95,7 @@ function buildMultiSelectionProperties(document, selectionSet) {
 
   const rows = [
     row('构件', `${memberIds.length} 个`),
-    row('结点', `${nodeIds.length} 个`),
+    row('节点', `${nodeIds.length} 个`),
   ]
 
   // 共同截面/材料：只在**全部构件都存在且引用一致**时给出具体名字。
@@ -145,9 +145,9 @@ function buildMultiSelectionProperties(document, selectionSet) {
     empty: false,
     message:
       `已选 ${memberIds.length} 个构件` +
-      (nodeIds.length > 0 ? `（${nodeIds.length} 个结点）` : '') +
+      (nodeIds.length > 0 ? `（${nodeIds.length} 个节点）` : '') +
       '。要看单根的全部字段，请在模型树或构件表里点它。',
-    title: `已选 ${count} 个（${memberIds.length} 构件 / ${nodeIds.length} 结点）`,
+    title: `已选 ${count} 个（${memberIds.length} 构件 / ${nodeIds.length} 节点）`,
     rows,
   }
 }

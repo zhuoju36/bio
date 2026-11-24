@@ -106,3 +106,11 @@ test('selectionModeFor：Ctrl/Meta 切换 > Shift 追加 > 替换', () => {
   assert.equal(selectionModeFor({ shift: true, ctrl: true }), 'toggle')
   assert.equal(selectionModeFor(undefined), 'replace')
 })
+
+test('selectionModeFor：DOM 事件的 shiftKey/ctrlKey/metaKey 也认（视口直接传事件）', () => {
+  assert.equal(selectionModeFor({ shiftKey: true }), 'add')
+  assert.equal(selectionModeFor({ ctrlKey: true }), 'toggle')
+  assert.equal(selectionModeFor({ metaKey: true }), 'toggle')
+  assert.equal(selectionModeFor({ shiftKey: false }), 'replace')
+  assert.equal(selectionModeFor({ shiftKey: true, ctrlKey: true }), 'toggle')
+})

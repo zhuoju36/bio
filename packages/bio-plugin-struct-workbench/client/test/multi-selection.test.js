@@ -30,7 +30,7 @@ test('属性：多选构件显示摘要与共同截面/材料', () => {
   assert.match(properties.title, /已选 3 个/)
   assert.match(properties.message, /已选 3 个构件/)
   assert.equal(valueOf(properties, '构件'), '3 个')
-  assert.equal(valueOf(properties, '结点'), '0 个')
+  assert.equal(valueOf(properties, '节点'), '0 个')
   assert.equal(valueOf(properties, '共同截面'), 'KL-1 300×600 #10')
   assert.equal(valueOf(properties, '共同材料'), 'C30 #20')
 })
@@ -52,7 +52,7 @@ test('属性：构件 + 结点混选时摘要两类计数', () => {
     selectionSet: { members: [1], nodes: [7] },
   })
   assert.match(properties.title, /2 个/)
-  assert.match(properties.message, /已选 1 个构件（1 个结点）/)
+  assert.match(properties.message, /已选 1 个构件（1 个节点）/)
 })
 
 test('属性：selectionSet 只有 1 项时仍显示单根详情（不因集合存在就变摘要）', () => {
@@ -82,7 +82,7 @@ test('模型树：摘要行显示多选规模，条目仍只高亮主选中', ()
     selection: { kind: 'member', id: 3 },
     selectionSet: { members: [1, 2, 3], nodes: [5, 6] },
   })
-  assert.match(tree.summary, /已选 3 根构件 \/ 2 个结点/)
+  assert.match(tree.summary, /已选 3 根构件 \/ 2 个节点/)
   const selected = flattenModelTree(tree)
     .filter((row) => row.kind === 'item')
     .map((row) => row.item)

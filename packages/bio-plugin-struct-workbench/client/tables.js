@@ -723,7 +723,7 @@ export function buildMemberTable(view, range) {
   if (selectedMemberCount + selectedNodeCount > 1) {
     notes.push(
       `已选 ${selectedMemberCount} 根构件` +
-        (selectedNodeCount > 0 ? ` / ${selectedNodeCount} 个结点` : '') +
+        (selectedNodeCount > 0 ? ` / ${selectedNodeCount} 个节点` : '') +
         '：表格高亮主选中一行。',
     )
   }
