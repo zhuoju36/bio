@@ -25,6 +25,7 @@ import {
   MODE_VIEW_ORDER,
   createModeCommands,
 } from './mode-commands.js'
+import { translate } from './i18n.js'
 import { RESULT_GROUP_DEFORMATION, RESULT_TAB } from './view-commands.js'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
@@ -126,7 +127,7 @@ test('振型命令组：id / tab / group / order 与结果页布局一致', () =
   assert.ok(order !== undefined)
   assert.equal(MODE_ORDER_COMMAND_ID, 'struct.result.mode-order')
   assert.equal(order.kind, 'dropdown')
-  assert.equal(order.title, '阶次')
+  assert.equal(titleOf(order), translate('zh-CN', 'struct.result.order'))
   assert.equal(order.tab, RESULT_TAB)
   assert.equal(order.group, MODE_COMMAND_GROUP)
   assert.equal(order.order, MODE_ORDER_ORDER)

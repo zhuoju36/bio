@@ -29,6 +29,7 @@
  * 就能选"）。禁用原因按优先级给：`modesOmitted` 的服务端原因 → 没有模态
  * 数据 → 没有可选项。
  */
+import { t } from './i18n.js'
 import { modeAvailability, modeOptions, modePromptText, modeUnavailablePrompt } from './mode.js'
 import { RESULT_GROUP_DEFORMATION, RESULT_TAB, resultViewTitle } from './view-commands.js'
 
@@ -108,7 +109,7 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
    */
   const view = {
     id: MODE_VIEW_COMMAND_ID,
-    title: () => resultViewTitle('振型', MODE_RESULT_VIEW, store.resultView),
+    title: () => resultViewTitle(t('struct.result.modeShape'), MODE_RESULT_VIEW, store.resultView),
     tab: RESULT_TAB,
     group: MODE_COMMAND_GROUP,
     order: MODE_VIEW_ORDER,
@@ -132,7 +133,7 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
   const order = {
     id: MODE_ORDER_COMMAND_ID,
     kind: 'dropdown',
-    title: '阶次',
+    title: () => t('struct.result.order'),
     tab: RESULT_TAB,
     group: MODE_COMMAND_GROUP,
     order: MODE_ORDER_ORDER,

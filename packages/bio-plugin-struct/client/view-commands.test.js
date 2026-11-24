@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { setLocale, translate } from './i18n.js'
 import {
   RESULT_GROUP_DEFORMATION,
   RESULT_GROUP_FORCE,
@@ -29,6 +30,12 @@ import {
   resultViewTitle,
   workplaneTitle,
 } from './view-commands.js'
+
+/** 取按钮标题：R2 起标题可以是函数（切语言/状态变化时重新求值）。 */
+const titleOf = (command) => (typeof command.title === 'function' ? command.title() : command.title)
+
+/** 中文词条（默认语言的期望值，不把语言写死在断言里）。 */
+const zh = (key, params) => translate('zh-CN', key, params)
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -240,30 +247,34 @@ test('displayModeTitle / checkedTitle / workplaneTitle：文案是本插件唯�
 test('display-mode：调 toggleDisplayMode，标题与提示条文案跟着新状态走', () => {
   const { store, reports, commands } = build()
   const command = byId(commands, 'struct.view.display-mode')
-  assert.equal(command.title, '显示模式：点线')
+  assert.equal(titleOf(command), zh('struct.display.title', { mode: zh('struct.display.wire') }))
   assert.equal(command.run(), '已切换到实体显示')
   assert.deepEqual(store.calls, ['toggleDisplayMode'])
   assert.deepEqual(reports, ['已切换到实体显示'])
 
   // 重新生成（= 重新注册）后才拿到新标题：bio-ui 不重建旧按钮的文字。
   const next = createViewCommands({ store, viewport: createViewport() })
-  assert.equal(byId(next, 'struct.view.display-mode').title, '显示模式：实体')
+  assert.equal(
+    titleOf(byId(next, 'struct.view.display-mode')),
+    zh('struct.display.title', { mode: zh('struct.display.solid') }),
+  )
   assert.equal(byId(next, 'struct.view.display-mode').run(), '已切换到点线显示')
   assert.equal(store.displayMode, 'wire')
 })
 
 const TOGGLES = [
-  ['struct.view.loads', 'showLoads', 'setShowLoads', '显示荷载', '荷载', false],
-  ['struct.view.labels', 'showLabels', 'setShowLabels', '显示标签', '标签', false],
-  ['struct.view.supports', 'showSupports', 'setShowSupports', '显示支座', '支座', false],
-  ['struct.view.grid', 'showGrid', 'setShowGrid', '网格', '网格', true],
+  ['struct.view.loads', 'showLoads', 'setShowLoads', 'struct.view.showLoads', '荷载', false],
+  ['struct.view.labels', 'showLabels', 'setShowLabels', 'struct.view.showLabels', '标签', false],
+  ['struct.view.supports', 'showSupports', 'setShowSupports', 'struct.view.showSupports', '支座', false],
+  ['struct.view.grid', 'showGrid', 'setShowGrid', 'struct.view.grid', '网格', true],
 ]
 
-for (const [id, key, method, label, noun, initial] of TOGGLES) {
+for (const [id, key, method, labelKey, noun, initial] of TOGGLES) {
   test(`${id}：切 ${key}，勾选态用 ✓ 前缀而不是 enabled`, () => {
     const { store, reports, commands } = build()
     const command = byId(commands, id)
-    assert.equal(command.title, initial ? `✓ ${label}` : label)
+    const label = zh(labelKey)
+    assert.equal(titleOf(command), initial ? `✓ ${label}` : label)
 
     assert.equal(command.run(), initial ? `已隐藏${noun}` : `已显示${noun}`)
     assert.equal(store[key], !initial)
@@ -272,7 +283,7 @@ for (const [id, key, method, label, noun, initial] of TOGGLES) {
 
     // 重新生成后标题变成相反状态。
     const next = createViewCommands({ store, viewport: createViewport() })
-    assert.equal(byId(next, id).title, initial ? label : `✓ ${label}`)
+    assert.equal(titleOf(byId(next, id)), initial ? label : `✓ ${label}`)
   })
 }
 
@@ -312,7 +323,7 @@ test('perspective / elevation / plan：视口没有模型时给可操作提示�
 test('zoom-fit：等价按 F（调用视口 fit），成功后提示"已缩放到全部"', () => {
   const { viewport, reports, commands } = build()
   const command = byId(commands, 'struct.view.zoom-fit')
-  assert.equal(command.title, '缩放到全部')
+  assert.equal(titleOf(command), zh('struct.view.zoomFit'))
   assert.equal(command.run(), '已缩放到全部')
   assert.deepEqual(viewport.calls, ['fit'])
   assert.deepEqual(reports, ['已缩放到全部'])
@@ -328,18 +339,21 @@ test('work-plane：标题现读当前平面（含标高），点击循环并 ech
     { label: '世界 XY（Z = 3.000）', workplane: '世界 XZ（立面）' },
   )
   const command = byId(commands, 'struct.view.work-plane')
-  assert.equal(command.title, '工作平面：世界 XY（Z = 3.000）')
+  assert.equal(titleOf(command), zh('struct.view.workplane', { label: '世界 XY（Z = 3.000）' }))
   assert.equal(command.run(), '工作平面：世界 XZ（立面）')
   assert.deepEqual(viewport.calls, ['cycleWorkplane'])
   assert.deepEqual(reports, ['工作平面：世界 XZ（立面）'])
 
   // 平面变了（W / 相机预设 / 换工作区）：重新生成 = 重注册后才拿到新标题。
   const next = createViewCommands({ store: createStore(), viewport })
-  assert.equal(byId(next, 'struct.view.work-plane').title, '工作平面：世界 XZ（立面）')
+  assert.equal(
+    titleOf(byId(next, 'struct.view.work-plane')),
+    zh('struct.view.workplane', { label: '世界 XZ（立面）' }),
+  )
 
   const noViewport = build({}, { workplane: null })
   const noViewportCommand = byId(noViewport.commands, 'struct.view.work-plane')
-  assert.equal(noViewportCommand.title, '工作平面：—', '无视口时不冒充一个假平面')
+  assert.equal(titleOf(noViewportCommand), zh('struct.view.workplane', { label: '—' }), '无视口时不冒充一个假平面')
   assert.equal(noViewportCommand.run(), '工作平面未切换（视口尚未挂载）')
 })
 
@@ -384,13 +398,16 @@ test('注册器：显示偏好变化只重注册标题变了的命令，且新�
     'unregister:struct.view.loads',
     'register:struct.view.loads',
   ])
-  assert.equal(api.registered.get('struct.view.loads').title, '✓ 显示荷载')
+  assert.equal(titleOf(api.registered.get('struct.view.loads')), `✓ ${zh('struct.view.showLoads')}`)
   assert.equal(api.registered.size, 10)
 
   // 显示模式也跟着变。
   store.toggleDisplayMode()
   registrar.sync()
-  assert.equal(api.registered.get('struct.view.display-mode').title, '显示模式：实体')
+  assert.equal(
+    titleOf(api.registered.get('struct.view.display-mode')),
+    zh('struct.display.title', { mode: zh('struct.display.solid') }),
+  )
   registrar.dispose()
 })
 
@@ -404,8 +421,8 @@ test('注册器：工作平面变化只重注册 work-plane，新标题真的进
   const registrar = createViewCommandRegistrar({ api, store, viewport })
   registrar.sync()
   assert.equal(
-    api.registered.get('struct.view.work-plane').title,
-    '工作平面：世界 XY（Z = 0.000）',
+    titleOf(api.registered.get('struct.view.work-plane')),
+    zh('struct.view.workplane', { label: '世界 XY（Z = 0.000）' }),
   )
 
   // 模拟 index.js 收到 onWorkplaneChange 后重跑 sync（实例状态此时已变）。
@@ -416,8 +433,8 @@ test('注册器：工作平面变化只重注册 work-plane，新标题真的进
     'register:struct.view.work-plane',
   ])
   assert.equal(
-    api.registered.get('struct.view.work-plane').title,
-    '工作平面：世界 XZ（立面）',
+    titleOf(api.registered.get('struct.view.work-plane')),
+    zh('struct.view.workplane', { label: '世界 XZ（立面）' }),
   )
   registrar.dispose()
 })
@@ -461,7 +478,7 @@ test('注册器：只冲突一部分时，其余 9 条照常注册（失败不�
   assert.match(warnings[0], /1 条/)
   assert.equal(api.registered.size, 10)
   assert.equal(api.registered.get('struct.view.display-mode').title, '规划中')
-  assert.equal(api.registered.get('struct.view.loads').title, '显示荷载')
+  assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
   registrar.dispose()
 })
 
@@ -499,8 +516,7 @@ function createResultStore(initial = 'deformation') {
   }
 }
 
-const resultTitleOf = (command) =>
-  typeof command.title === 'function' ? command.title() : command.title
+const resultTitleOf = titleOf
 
 test('结果视图：8 条命令注册，id / tab / group / order 与用户裁决一致', () => {
   const commands = createResultCommands({ store: createResultStore() })
@@ -570,4 +586,25 @@ test('resultViewTitle：当前视图加 ✓ 前缀，不是禁用态', () => {
   assert.equal(resultViewTitle('弯矩 M_z', 'momentZ', 'momentZ'), '✓ 弯矩 M_z')
   assert.equal(resultViewTitle('弯矩 M_z', 'momentZ', 'deformation'), '弯矩 M_z')
   assert.equal(resultViewTitle('变形', 'deformation', null), '变形')
+})
+
+
+/* ─────────────────────────── 语言切换（R2） ─────────────────────────── */
+
+test('i18n：英文下结果视图标题保留 ✓ 与单位符号，切回中文恢复', () => {
+  const store = createResultStore('momentY')
+  const commands = createResultCommands({ store })
+  const byId = new Map(commands.map((command) => [command.id, command]))
+  const moment = byId.get('struct.result.moment-my')
+  const deformation = byId.get('struct.result.deformation')
+
+  setLocale('en-US')
+  try {
+    assert.equal(titleOf(moment), '✓ Bending M_y', '✓ 勾选态保留，M_y 是符号不翻译')
+    assert.equal(titleOf(deformation), 'Deformed')
+  } finally {
+    setLocale('zh-CN')
+  }
+  assert.equal(titleOf(moment), '✓ 弯矩 M_y')
+  assert.equal(titleOf(deformation), '变形')
 })

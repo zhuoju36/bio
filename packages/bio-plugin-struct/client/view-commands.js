@@ -49,6 +49,7 @@
  * 文件（见该函数的注释），而不是让整个注册流程抛错。
  */
 import { DISPLAY_MODE_LABELS } from './display.js'
+import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
 
 /** 视图命令都挂在 `view` 选项卡。 */
@@ -98,12 +99,15 @@ const ICONS = {
 
 /** 显示模式的界面名（与设置分区、视口菜单共用一份文案）。 */
 export function displayModeLabel(mode) {
-  return DISPLAY_MODE_LABELS[mode] ?? DISPLAY_MODE_LABELS.wire
+  // 未知值按 wire 处理（与 display.js 的 isDisplayMode 同一约定）。
+  return t(mode === 'solid' ? 'struct.display.solid' : 'struct.display.wire')
 }
 
 /** 显示模式的按钮标题：直接写"当前是什么"，而不是"点了会怎样"。 */
 export function displayModeTitle(mode) {
-  return `显示模式：${displayModeLabel(mode)}`
+  // 词条是 `显示模式：{mode}`：英文下变成 `Display: Wireframe`，模式名本身
+  // 也走 catalog，不会留下半句中文。
+  return t('struct.display.title', { mode: displayModeLabel(mode) })
 }
 
 /** 勾选态标题：`✓ ` 前缀表示当前已开启（不是禁用）。 */
@@ -122,7 +126,7 @@ export function checkedTitle(label, checked) {
  */
 export function workplaneTitle(label) {
   const text = typeof label === 'string' ? label.trim() : ''
-  return `工作平面：${text === '' ? '—' : text}`
+  return t('struct.view.workplane', { label: text === '' ? '—' : text })
 }
 
 /**
@@ -156,7 +160,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
 
   const displayMode = {
     id: 'struct.view.display-mode',
-    title: displayModeTitle(store.displayMode),
+    // 函数标题：切语言后 `ribbon.refresh()` 会重新求值。
+    title: () => displayModeTitle(store.displayMode),
     tab: VIEW_TAB,
     group: '显示',
     order: 10,
@@ -175,9 +180,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
    * 每次 `run` 都从 store 现读当前值再取反（不缓存注册时的快照），否则连点
    * 两次会得到同一个值——那正是"勾选态靠缓存"的经典 bug。
    */
-  const toggle = ({ id, label, noun, icon, order, read, write }) => ({
+  const toggle = ({ id, labelKey, noun, icon, order, read, write }) => ({
     id,
-    title: checkedTitle(label, read() === true),
+    title: () => checkedTitle(t(labelKey), read() === true),
     tab: VIEW_TAB,
     group: '显示',
     order,
@@ -192,7 +197,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
 
   const loads = toggle({
     id: 'struct.view.loads',
-    label: '显示荷载',
+    labelKey: 'struct.view.showLoads',
     noun: '荷载',
     icon: ICONS.loads,
     order: 11,
@@ -202,7 +207,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
 
   const labels = toggle({
     id: 'struct.view.labels',
-    label: '显示标签',
+    labelKey: 'struct.view.showLabels',
     noun: '标签',
     icon: ICONS.labels,
     order: 12,
@@ -212,7 +217,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
 
   const supports = toggle({
     id: 'struct.view.supports',
-    label: '显示支座',
+    labelKey: 'struct.view.showSupports',
     noun: '支座',
     icon: ICONS.supports,
     order: 13,
@@ -222,7 +227,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
 
   const grid = toggle({
     id: 'struct.view.grid',
-    label: '网格',
+    labelKey: 'struct.view.grid',
     noun: '网格',
     icon: ICONS.grid,
     order: 14,
@@ -231,9 +236,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   })
 
   /** 相机预设：与视口里 `1/2/3` 完全等价（透视 / 立面 / 平面）。 */
-  const preset = (id, label, order, index, icon, done) => ({
+  const preset = (id, messageKey, order, index, icon, done) => ({
     id,
-    title: label,
+    title: () => t(messageKey),
     tab: VIEW_TAB,
     group: '视图',
     order,
@@ -247,7 +252,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
 
   const perspective = preset(
     'struct.view.perspective',
-    '透视',
+    'struct.view.perspective',
     20,
     1,
     ICONS.perspective,
@@ -255,17 +260,17 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   )
   const elevation = preset(
     'struct.view.elevation',
-    '立面',
+    'struct.view.elevation',
     21,
     2,
     ICONS.elevation,
     '已切换到立面视图',
   )
-  const plan = preset('struct.view.plan', '平面', 22, 3, ICONS.plan, '已切换到平面视图')
+  const plan = preset('struct.view.plan', 'struct.view.plan', 22, 3, ICONS.plan, '已切换到平面视图')
 
   const zoomFit = {
     id: 'struct.view.zoom-fit',
-    title: '缩放到全部',
+    title: () => t('struct.view.zoomFit'),
     tab: VIEW_TAB,
     group: '视图',
     order: 23,
@@ -295,9 +300,10 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
    */
   const workPlane = {
     id: 'struct.view.work-plane',
-    title: workplaneTitle(
-      typeof viewport.workplaneLabel === 'function' ? viewport.workplaneLabel() : null,
-    ),
+    title: () =>
+      workplaneTitle(
+        typeof viewport.workplaneLabel === 'function' ? viewport.workplaneLabel() : null,
+      ),
     tab: VIEW_TAB,
     group: '视图',
     order: 24,
@@ -345,10 +351,25 @@ export const RESULT_GROUP_FORCE = '内力'
 export const RESULT_GROUP_STRESS = '应力'
 export const RESULT_GROUP_OUTPUT = '输出'
 
-/** 内力视图命令的公共壳子：名称取自视图表，与视口/设置同一份文案。 */
+/**
+ * 内力视图的按钮标题 key。
+ *
+ * 标题只翻 Ribbon 按钮；视图表 `RESULT_FORCE_VIEWS.label` 仍给视口图例/
+ * 设置下拉用（那一轮再统一接线）。单位符号（M_y/V_z/N/T）在两种语言里相同。
+ */
+const FORCE_VIEW_KEYS = Object.freeze({
+  momentY: 'struct.result.momentY',
+  momentZ: 'struct.result.momentZ',
+  shearY: 'struct.result.shearY',
+  shearZ: 'struct.result.shearZ',
+  axial: 'struct.result.axial',
+  torsion: 'struct.result.torsion',
+})
+
+/** 内力视图命令的公共壳子：标题 key 取自视图表 → catalog 的映射。 */
 function forceViewCommand(id, view, order, icon) {
   const spec = RESULT_FORCE_VIEWS[view]
-  return { id, view, label: spec.label, group: RESULT_GROUP_FORCE, order, icon }
+  return { id, view, label: spec.label, titleKey: FORCE_VIEW_KEYS[view], group: RESULT_GROUP_FORCE, order, icon }
 }
 
 /**
@@ -374,6 +395,7 @@ export const RESULT_VIEW_COMMANDS = [
     id: 'struct.result.deformation',
     view: 'deformation',
     label: '变形',
+    titleKey: 'struct.result.deformation',
     group: RESULT_GROUP_DEFORMATION,
     order: 10,
     icon: ICONS.deformation,
@@ -388,6 +410,7 @@ export const RESULT_VIEW_COMMANDS = [
     id: 'struct.result.stress',
     view: 'stress',
     label: '应力',
+    titleKey: 'struct.result.stress',
     group: RESULT_GROUP_STRESS,
     order: 30,
     icon: ICONS.stress,
@@ -451,13 +474,13 @@ export function createResultCommands({ store, report = () => {}, target = global
     return message
   }
 
-  const viewCommands = RESULT_VIEW_COMMANDS.map(({ id, view, label, group, order, icon }) => ({
+  const viewCommands = RESULT_VIEW_COMMANDS.map(({ id, view, label, titleKey, group, order, icon }) => ({
     id,
     // 小按钮（图标 + 文字横排，宽度自适应）：标题像 `✓ 弯矩 M_y` 有 7 个字符，
     // 大按钮固定 56px 宽 + 标题 max-width 52px 会截成 `✓ 弯矩…`。实测过。
     size: 'small',
-    // 函数标题：`refresh()` 会在结果视图变化后重新求值（不需要重注册）。
-    title: () => resultViewTitle(label, view, store.resultView),
+    // 函数标题：`refresh()` 会在结果视图 / 语言变化后重新求值。
+    title: () => resultViewTitle(t(titleKey), view, store.resultView),
     tab: RESULT_TAB,
     group,
     order,
@@ -465,13 +488,13 @@ export function createResultCommands({ store, report = () => {}, target = global
     run() {
       // 无结果也允许切：视口显示"暂无结果"，模型与荷载仍可查看。
       store.setResultView(view)
-      return say(`结果视图：${label}`)
+      return say(`结果视图：${t(titleKey)}`)
     },
   }))
 
   const table = {
     id: 'struct.result.table',
-    title: '结果表',
+    title: () => t('struct.result.table'),
     size: 'small',
     tab: RESULT_TAB,
     group: RESULT_GROUP_OUTPUT,
@@ -494,7 +517,7 @@ export function createResultCommands({ store, report = () => {}, target = global
    */
   const reportCommand = {
     id: 'struct.result.report',
-    title: '报告…',
+    title: () => t('struct.result.report'),
     size: 'small',
     tab: RESULT_TAB,
     group: RESULT_GROUP_OUTPUT,
