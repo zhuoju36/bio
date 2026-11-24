@@ -64,12 +64,14 @@ test('setLocale：多个订阅者都能收到；一个抛错不阻断其它订�
 })
 
 test('setLocale：非白名单 locale 抛 TypeError，语言保持不变', () => {
+  // 断言安全：`en` 是常见拼法错误；模拟绕过类型检查的调用方。
   const bogus = 'en' as unknown as Locale
   assert.throws(() => setLocale(bogus), /不支持的 locale/)
   assert.equal(getLocale(), 'zh-CN')
 })
 
 test('translate：未知 locale 不抛（渲染路径），按回退语言出词条', () => {
+  // 断言安全：模拟运行时 locale 来自外部数据（系统语言/URL）且不在白名单。
   const bogus = 'ja-JP' as unknown as Locale
   assert.equal(translate(bogus, 'dialog.cancel'), '取消')
 })

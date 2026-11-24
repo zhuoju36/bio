@@ -60,6 +60,7 @@ test('translate：缺参数保留占位符并记 missing-param（不静默变空
 })
 
 test('translate：未知 locale（绕过类型的 JS 调用）不抛，按回退语言处理', () => {
+  // 断言安全：故意构造类型层不允许的值，模拟绕过 TypeScript 的 JS 调用方。
   const bogus = 'fr-FR' as unknown as Locale
   assert.equal(translate(bogus, 'ribbon.tab.file'), '文件')
   assert.deepEqual(missingMessages(), [])
@@ -94,6 +95,7 @@ test('catalog：只注册一种语言时另一种语言回退', () => {
 test('catalog：空命名空间与未知 locale 是误用，直接抛 TypeError', () => {
   assert.throws(() => registerCatalog('  ', { 'zh-CN': { k: 'v' } }), TypeError)
   assert.throws(
+    // 断言安全：`en` 不是 Locale，这里就是要喂一个拼错的 locale 验证会抛错。
     () => registerCatalog('a', { en: { k: 'v' } } as unknown as Parameters<typeof registerCatalog>[1]),
     /不支持的 locale/,
   )
@@ -114,6 +116,7 @@ test('resetI18n：清掉自定义注册与缺失记录，内置词条仍在', ()
 
 test('missingMessages：返回快照，调用方改不动内部记录', () => {
   translate('zh-CN', 'x.missing')
+  // 断言安全：只读类型在运行时仍是数组；转成可变类型是为了模拟"调用方擅自改返回值"。
   const snapshot = missingMessages() as unknown as { key: string }[]
   snapshot.length = 0
   assert.equal(missingMessages().length, 1)

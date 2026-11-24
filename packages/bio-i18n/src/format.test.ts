@@ -49,6 +49,7 @@ test('format：部分参数缺失只报告缺的那个', () => {
 
 test('format：值不是 string/number 时保留占位符并报告，而不是渲染 undefined', () => {
   const { missing, onMissing } = collector()
+  // 断言安全：构造调用方误传的值（类型层不允许），验证渲染路径不抛、也不渲染 undefined。
   const params = { name: undefined } as unknown as Record<string, string | number>
   assert.equal(formatMessage('{name}', params, onMissing), '{name}')
   assert.deepEqual(missing, ['name'])
