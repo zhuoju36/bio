@@ -26,6 +26,7 @@ import {
   caseEntries,
   createCaseCommands,
 } from '../case-commands.js'
+import { translate } from '../i18n.js'
 import { sampleDocument } from './fixtures.js'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
@@ -107,9 +108,9 @@ function createWindow() {
 test('caseEntries：结果 cases 的键按原顺序，文档名字补「工况 / 组合」后缀', () => {
   const entries = caseEntries(caseRun(), sampleDocument())
   assert.deepEqual(entries, [
-    { value: '恒载', label: '恒载 · 工况' },
-    { value: '风载', label: '风载 · 工况' },
-    { value: '基本组合', label: '基本组合 · 组合' },
+    { value: '恒载', label: `恒载 · ${translate('zh-CN', 'workbench.case.kind.load-case')}` },
+    { value: '风载', label: `风载 · ${translate('zh-CN', 'workbench.case.kind.load-case')}` },
+    { value: '基本组合', label: `基本组合 · ${translate('zh-CN', 'workbench.case.kind.combination')}` },
   ])
 })
 
@@ -135,7 +136,7 @@ test('caseEntries：畸形的 run / cases / 文档条目都不抛异常', () => 
     caseEntries(caseRun(), { loadCases: [null, 3, { name: 7 }, { name: '恒载' }] }).map(
       (entry) => entry.label,
     ),
-    ['恒载 · 工况', '风载', '基本组合'],
+    [`恒载 · ${translate('zh-CN', 'workbench.case.kind.load-case')}`, '风载', '基本组合'],
   )
 })
 
@@ -454,8 +455,10 @@ test('结果选择器命令的 tooltip 说明"未完成 / 未运行的工况不�
     store: createStore({ run: statusRun() }),
     targetWindow: createWindow(),
   })
-  assert.match(controller.commands[0].title, /只列\*\*已完成且有结果\*\*的工况/)
-  assert.match(controller.commands[0].title, /工况树/)
+  const title = controller.commands[0].title()
+  assert.equal(title, translate('zh-CN', 'workbench.case.selector-title'))
+  assert.match(title, /只列\*\*已完成且有结果\*\*的工况/)
+  assert.match(title, /工况树/)
   assert.deepEqual(
     controller.options().map((entry) => entry.value),
     ['恒载', '基本组合'],

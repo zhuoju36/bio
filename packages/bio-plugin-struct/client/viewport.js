@@ -397,6 +397,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** 左上角图例/结果状态（HTML 允许：它是图例，不是模型图元）。 */
     const hud = document.createElement('div')
+    hud.className = 'bio-viewport-hud'
     hud.style.cssText =
       'position:absolute;left:12px;top:10px;max-width:calc(100% - 32px);' +
       'padding:6px 9px;border-radius:4px;background:rgba(13,18,24,.82);' +
@@ -406,6 +407,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** 左下角问题清单：数据缺失/不支持的显式提示。 */
     const notices = document.createElement('div')
+    notices.className = 'bio-viewport-notices'
     notices.style.cssText =
       'position:absolute;left:12px;bottom:46px;max-width:min(560px,calc(100% - 150px));' +
       'display:flex;flex-direction:column;gap:4px;pointer-events:none;' +
@@ -453,6 +455,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * `pointer-events:none`：色标是读数，不能挡住画布拾取/轨道操作。
      */
     const colorbar = document.createElement('div')
+    colorbar.className = 'bio-viewport-colorbar'
     colorbar.style.cssText =
       'position:absolute;display:none;color:#7d8b9a;pointer-events:none;' +
       'font:11px/1.4 ui-sans-serif,system-ui,sans-serif;' +
@@ -4679,13 +4682,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       menu.style.display = 'none'
     }
     const menuItems = [
-      { get label() { return t('struct.viewport.menu.load') }, action: '加荷载' },
-      { get label() { return t('struct.viewport.menu.release') }, action: '释放约束' },
-      { get label() { return t('struct.viewport.menu.delete-member') }, action: '删除构件' },
+      { get label() { return t('struct.viewport.menu.load') }, action: 'load' },
+      { get label() { return t('struct.viewport.menu.release') }, action: 'release' },
+      { get label() { return t('struct.viewport.menu.delete-member') }, action: 'delete-member' },
     ]
+    /** 菜单项的 DOM：切语言后在 `showContextMenu()` 里按 getter 重写文字。 */
+    const menuButtons = []
     for (const item of menuItems) {
       const button = document.createElement('div')
       button.textContent = item.label
+      menuButtons.push(button)
       button.style.cssText = 'padding:7px 10px;border-radius:3px;color:#c8d6e2;cursor:default;'
       button.addEventListener('mouseenter', () => {
         button.style.background = '#1d2a35'
@@ -4695,16 +4701,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       })
       button.addEventListener('click', () => {
         hideMenu()
-        if (item.action === '删除构件') {
+        if (item.action === 'delete-member') {
           void deleteSelectedMembers()
           return
         }
-        showToast(t('struct.viewport.menu.not-implemented', { action: item.action }))
+        // 用当前语言的菜单文字回填提示：`action` 是稳定 id（不翻译），
+        // `item.label` 才是用户刚才看到的词。
+        showToast(t('struct.viewport.menu.not-implemented', { action: item.label }))
       })
       menu.append(button)
     }
     /** 在指针位置弹右键菜单（由 pointerup 在"没拖"时调用）。 */
     const showContextMenu = (event) => {
+      // 菜单 DOM 在挂载时创建一次；每次打开按 getter 重写文字，语言切换后不留旧词。
+      for (let index = 0; index < menuButtons.length; index += 1) {
+        menuButtons[index].textContent = menuItems[index].label
+      }
       const rect = wrapper.getBoundingClientRect()
       const x = G.clamp(event.clientX - rect.left, 4, Math.max(4, rect.width - 172))
       const y = G.clamp(event.clientY - rect.top, 4, Math.max(4, rect.height - 120))

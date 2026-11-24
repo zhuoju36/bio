@@ -25,13 +25,18 @@
  * 工作台「结果」面板的 `results.sections`（见 `balance-section.js`）。
  */
 
+import { t } from './i18n.js'
+
 /** 本插件的 id（与插件清单一致）；面板 id 的第一段。 */
 export const PLUGIN_ID = 'bio-plugin-struct'
 
 /** 3D 画布：主屏槽位，唯一一个不需要分组/降级的面板。 */
 export const viewportPanelMeta = {
   id: `${PLUGIN_ID}.viewport`,
-  title: '结构视口',
+  // getter：外壳在渲染槽位头/下拉选项时现取，切语言后跟着变（不在模块加载时冻结）。
+  get title() {
+    return t('struct.panel.viewport')
+  },
   slot: 'main',
   order: 10,
   icon: '◫',
@@ -40,7 +45,9 @@ export const viewportPanelMeta = {
 /** 构件列表 + 改截面重算；放进 `properties` 组，排在工作台「属性」之后。 */
 export const membersPanelMeta = {
   id: `${PLUGIN_ID}.members`,
-  title: '构件与截面',
+  get title() {
+    return t('struct.panel.members')
+  },
   slot: 'right',
   group: 'properties',
   order: 90,
@@ -57,6 +64,10 @@ export const membersPanelMeta = {
 export function createViewportPanel(mount) {
   return {
     ...viewportPanelMeta,
+    // 对象展开会**取一次 getter 的值**；这里重新声明成 getter，保持每次读取现算。
+    get title() {
+      return viewportPanelMeta.title
+    },
     mount(container, context) {
       // 外壳重挂面板时不一定先调上一个实例的 uninstall；不主动释放会留下
       // 一个仍在跑的 WebGL 上下文 + 一组仍在 window 上的键盘监听。

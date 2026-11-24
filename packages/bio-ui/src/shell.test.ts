@@ -1644,6 +1644,73 @@ test('语言：切换到 en-US 后选项卡/栏位开关变英文，切回中文
   }
 })
 
+test('语言：右栏段标题与面板下拉选项随语言重渲染，且不重挂已挂载的面板', () => {
+  let propsTitle = '属性'
+  let membersTitle = '构件与截面'
+  let propsMounts = 0
+  let membersMounts = 0
+  const { root, shell } = createHarness({ localeStore: localeStore() })
+  try {
+    shell.registerPanel({
+      id: 'plug.props',
+      get title() {
+        return propsTitle
+      },
+      slot: 'right',
+      group: 'properties',
+      order: 10,
+      mount(container) {
+        propsMounts += 1
+        container.textContent = 'props-body'
+        return () => {}
+      },
+    })
+    shell.registerPanel({
+      id: 'plug.members',
+      get title() {
+        return membersTitle
+      },
+      slot: 'right',
+      group: 'properties',
+      order: 20,
+      mount(container) {
+        membersMounts += 1
+        container.textContent = 'members-body'
+        return () => {}
+      },
+    })
+
+    const sections = stackSections(root)
+    assert.equal(sections.length, 1)
+    assert.equal(sectionTitle(sections[0]!), '属性', '启动语言下段标题是中文')
+    const options = (): (string | undefined)[] => {
+      const select = byClass(root, 'bio-stack-section-select')[0]
+      assert.ok(select !== undefined, '同组两个面板应有下拉选择器')
+      return select.childNodes
+        .filter((child): child is StubElement => child instanceof StubElement)
+        .filter((child) => child.tagName === 'OPTION')
+        .map((child) => child.textContent)
+    }
+    assert.deepEqual(options(), ['属性', '构件与截面'])
+
+    propsTitle = 'Properties'
+    membersTitle = 'Members & Sections'
+    setLocale('en-US')
+    // 段标题来自平台词条（groupTitleOf 渲染时求值），下拉选项来自 panel.title
+    // （插件用 getter 现算）。两者都要跟着语言变。
+    assert.equal(sectionTitle(stackSections(root)[0]!), 'Properties')
+    assert.deepEqual(options(), ['Properties', 'Members & Sections'])
+    assert.equal(propsMounts, 1, '语言切换不能重挂当前面板')
+    assert.equal(membersMounts, 0, '非活动面板本来就没挂载，重渲染也不该挂它')
+
+    setLocale('zh-CN')
+    assert.equal(sectionTitle(stackSections(root)[0]!), '属性')
+  } finally {
+    setLocale('zh-CN')
+    shell.destroy()
+  }
+})
+
 test('语言：设置里的「界面语言」下拉写入持久化并立即生效', () => {
   const store = localeStore()
   const { root, shell } = createHarness({ localeStore: store })

@@ -43,7 +43,7 @@ function messageOf(error) {
 /**
  * @param {{
  *   id: string,
- *   title: string,
+ *   title: string | (() => string),
  *   slot: 'left' | 'main' | 'right' | 'bottom' | 'ai',
  *   order?: number,
  *   icon?: string,
@@ -88,7 +88,11 @@ export function createPanel(options) {
    */
   return {
     id,
-    title,
+    // 标题在**渲染时**求值：`title` 允许传函数（插件用 `() => t(key)`），
+    // 外壳切语言后重渲染槽位头时会拿到新文案。字符串仍原样返回。
+    get title() {
+      return typeof title === 'function' ? title() : title
+    },
     slot,
     ...(order === undefined ? {} : { order }),
     ...(icon === undefined ? {} : { icon }),

@@ -724,7 +724,7 @@ export function renderLoads(view) {
 export function createLoadsPanel(store) {
   return createPanel({
     id: 'struct-workbench.loads',
-    title: t('workbench.tree.loads'),
+    title: () => t('workbench.tree.loads'),
     slot: 'right',
     group: 'analysis',
     order: 20,

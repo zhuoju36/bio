@@ -17,6 +17,16 @@ export const workbenchMessages = {
     // ── 功能区分组标题 ───────────────────────────────────────────────
     // 分组键是稳定 id（`group`），这里只提供显示文本；切语言由
     // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
+    'workbench.define.material': '材料…',
+    'workbench.define.section': '截面…',
+    'workbench.define.case': '工况…',
+    'workbench.define.combination': '组合…',
+    'workbench.define.with-count': '{label}（{count}）',
+    'workbench.model.grid': '轴网生成',
+    'workbench.load.apply': '施加荷载',
+    'workbench.case.kind.load-case': '工况',
+    'workbench.case.kind.combination': '组合',
+    'workbench.case.selector-title': '工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）',
     'workbench.group.file': '文件',
     'workbench.group.import': '导入',
     'workbench.group.export': '导出',
@@ -966,6 +976,16 @@ export const workbenchMessages = {
     'workbench.load.generator-label': "组合生成器",
   },
   'en-US': {
+    'workbench.define.material': 'Materials…', // needs-review
+    'workbench.define.section': 'Sections…', // needs-review
+    'workbench.define.case': 'Load cases…', // needs-review
+    'workbench.define.combination': 'Load combinations…', // needs-review
+    'workbench.define.with-count': '{label} ({count})', // needs-review
+    'workbench.model.grid': 'Grid generation', // needs-review
+    'workbench.load.apply': 'Apply loads', // needs-review
+    'workbench.case.kind.load-case': 'Case', // needs-review
+    'workbench.case.kind.combination': 'Combination', // needs-review
+    'workbench.case.selector-title': 'Case / combination (only cases that are **finished and have results** are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason)', // needs-review
     'workbench.group.file': 'File', // needs-review
     'workbench.group.import': 'Import', // needs-review
     'workbench.group.export': 'Export', // needs-review

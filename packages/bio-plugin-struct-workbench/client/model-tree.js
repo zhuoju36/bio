@@ -1117,7 +1117,7 @@ function createModelTreeUi(repaint, store) {
 export function createModelTreePanel(store) {
   return createPanel({
     id: 'struct-workbench.model-tree',
-    title: t('workbench.tree.panel'),
+    title: () => t('workbench.tree.panel'),
     slot: 'left',
     order: 10,
     icon: '▤',

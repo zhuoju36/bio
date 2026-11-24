@@ -780,8 +780,20 @@ test('功能区：注册 struct.define.material / section / 材料库 / 截面�
   // 标题是函数（ribbon.refresh() 会重算文字）：读得到文档时带定义数量，
   // 数据源没连上/没打开文档时退化为不带计数的文字（见 definitionTitle）。
   assert.equal(typeof commands.get('struct.define.material').title, 'function')
-  assert.equal(commands.get('struct.define.material').title(), '材料…（1）')
-  assert.equal(commands.get('struct.define.section').title(), '截面…（2）')
+  assert.equal(
+    commands.get('struct.define.material').title(),
+    translate('zh-CN', 'workbench.define.with-count', {
+      label: translate('zh-CN', 'workbench.define.material'),
+      count: 1,
+    }),
+  )
+  assert.equal(
+    commands.get('struct.define.section').title(),
+    translate('zh-CN', 'workbench.define.with-count', {
+      label: translate('zh-CN', 'workbench.define.section'),
+      count: 2,
+    }),
+  )
 })
 
 test('功能区：同 id 骨架占位仍在时注册失败必须显式提示，插件仍完成装配', () => {

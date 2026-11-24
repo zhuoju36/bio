@@ -601,6 +601,24 @@ test('功能区：groupLabel 函数在 refresh() 重新求值，组数不变且�
   assert.deepEqual(groupLabels(model), ['节点与支座', '构件与板'])
 })
 
+test('功能区：planned 为函数时 refresh() 重新求值（占位 tooltip 跟着语言变）', () => {
+  const { root, ribbon } = createHarness()
+  let locale: 'zh-CN' | 'en-US' = 'zh-CN'
+  ribbon.registerCommand(
+    command({
+      id: 'plug.model.planned',
+      group: 'G',
+      planned: () => (locale === 'zh-CN' ? '以后做构件' : 'Members come later'),
+    }),
+  )
+  const button = commandButton(root, 'plug.model.planned')
+  assert.ok(button !== undefined)
+  assert.match(button.title, /规划中：以后做构件/)
+  locale = 'en-US'
+  ribbon.refresh()
+  assert.equal(button.title, '规划中：Members come later', '占位说明按 refresh 现算')
+})
+
 test('功能区：没有 groupLabel 时用 group id 当标题；groupLabel 非法时注册即报错', () => {
   const { root, ribbon } = createHarness()
   ribbon.registerCommand(command({ id: 'plug.model.plain', group: 'members', order: 10 }))

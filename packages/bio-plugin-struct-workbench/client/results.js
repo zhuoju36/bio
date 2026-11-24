@@ -1172,7 +1172,7 @@ export function renderResults(view) {
 export function createResultsPanel(store) {
   return createPanel({
     id: 'struct-workbench.results',
-    title: t('workbench.results'),
+    title: () => t('workbench.results'),
     slot: 'right',
     group: 'results',
     order: 30,

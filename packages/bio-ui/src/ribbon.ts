@@ -142,8 +142,13 @@ export interface RibbonCommand {
    * 渲染为禁用态，tooltip 写 `规划中：<note>`。
    */
   readonly run?: (context: RibbonContext) => void
-  /** 规划中的按钮：写明"将来做什么"。 */
-  readonly planned?: string
+  /**
+   * 规划中的按钮：写明"将来做什么"。
+   *
+   * 与 `title` 一样允许函数：语言切换时 `refresh()` 重新求值 tooltip。
+   * 字符串仍在注册时快照（老插件不用改）。
+   */
+  readonly planned?: RibbonGroupLabel
   /** 是否可用；返回 false 时禁用，`disabledReason` 写进 tooltip。 */
   readonly enabled?: (context: RibbonContext) => boolean
   readonly disabledReason?: (context: RibbonContext) => string
@@ -326,6 +331,8 @@ interface CommandEntry {
   readonly group: string
   /** 分组标题来源；`undefined` 表示退回 group id。 */
   readonly groupLabelSource: RibbonGroupLabel | undefined
+  /** 占位说明来源；`undefined` 表示用兜底文案。 */
+  readonly plannedSource: RibbonGroupLabel | undefined
   readonly order: number
   /** 注册顺序：同 order 的稳定排序依据。 */
   readonly seq: number
@@ -470,6 +477,24 @@ function resolveGroupLabel(
     warn(t('bio-ui.ribbon.67', { p0: String(id) }))
   }
   return id
+}
+
+/** 取占位说明的当前文字；函数抛错/返回空时退回兜底文案。 */
+function resolvePlanned(
+  source: RibbonGroupLabel | undefined,
+  warn: (message: string) => void,
+  id: string,
+): string {
+  if (typeof source === 'string') return source
+  if (source === undefined) return t('bio-ui.ribbon.27')
+  try {
+    const text = source()
+    if (typeof text === 'string' && text.trim() !== '') return text.trim()
+    warn(t('bio-ui.ribbon.73', { p0: String(id) }))
+  } catch (error) {
+    warn(t('bio-ui.ribbon.74', { p0: String(id), p1: String(describeError(error)) }))
+  }
+  return t('bio-ui.ribbon.27')
 }
 
 /**
@@ -825,10 +850,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
 
     // 没有 run 一律按占位处理（planned 未定义也占位）：禁用但不隐藏
     if (typeof command.run !== 'function') {
-      const note =
-        typeof command.planned === 'string' && command.planned.trim() !== ''
-          ? command.planned.trim()
-          : t('bio-ui.ribbon.27')
+      const note = resolvePlanned(entry.plannedSource, warn, entry.id)
       let tooltip = t('bio-ui.ribbon.28', { p0: String(note) })
       if (command.shortcut !== undefined && command.shortcut.trim() !== '') {
         tooltip += t('bio-ui.ribbon.29', { p0: String(command.shortcut) })
@@ -1509,6 +1531,28 @@ export function createRibbon(options: RibbonOptions): Ribbon {
         throw new Error(t('bio-ui.ribbon.68', { p0: String(id) }))
       }
     }
+    let plannedSource: RibbonGroupLabel | undefined
+    const rawPlanned: unknown = command.planned
+    if (rawPlanned !== undefined) {
+      if (typeof rawPlanned === 'string') {
+        const trimmed = rawPlanned.trim()
+        if (trimmed !== '') plannedSource = trimmed
+      } else if (typeof rawPlanned === 'function') {
+        try {
+          const probe = (rawPlanned as () => unknown)()
+          if (typeof probe !== 'string' || probe.trim() === '') {
+            throw new Error(t('bio-ui.ribbon.69'))
+          }
+        } catch (error) {
+          throw new Error(
+            t('bio-ui.ribbon.71', { p0: String(id), p1: String(describeError(error)) }),
+          )
+        }
+        plannedSource = rawPlanned as () => string
+      } else {
+        throw new Error(t('bio-ui.ribbon.72', { p0: String(id) }))
+      }
+    }
     if (commands.has(id)) {
       throw new Error(t('bio-ui.ribbon.50', { p0: String(id) }))
     }
@@ -1550,6 +1594,9 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       title: titleIsFunction ? (rawTitle as () => string) : (rawTitle as string).trim(),
       group,
       ...(groupLabelSource === undefined ? {} : { groupLabel: groupLabelSource }),
+      ...(plannedSource === undefined
+        ? {}
+        : { planned: plannedSource }),
       ...(size === command.size ? {} : { size }),
     }
     const entry: CommandEntry = {
@@ -1560,6 +1607,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       tab: tabId,
       group,
       groupLabelSource,
+      plannedSource,
       order: readOrder(command.order, warn, t('bio-ui.ribbon.56', { p0: String(id) })),
       seq,
       button: null,

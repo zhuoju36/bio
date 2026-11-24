@@ -39,6 +39,8 @@ export const structMessages = {
     // ── 功能区分组标题 ───────────────────────────────────────────────
     // 分组键是稳定 id（`group`），这里只提供显示文本；切语言由
     // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
+    'struct.panel.viewport': '结构视口',
+    'struct.panel.members': '构件与截面',
     'struct.group.members': '构件与板',
     'struct.group.nodes-supports': '节点与支座',
     'struct.group.deformation': '变形与模态',
@@ -247,6 +249,8 @@ export const structMessages = {
     'struct.viewport.rebuild-warning': "视口重建异常：{message}",
   },
   'en-US': {
+    'struct.panel.viewport': 'Structural viewport', // needs-review
+    'struct.panel.members': 'Members & Sections', // needs-review
     'struct.group.members': 'Members & Slabs', // needs-review
     'struct.group.nodes-supports': 'Nodes & Supports', // needs-review
     'struct.group.deformation': 'Deformation & Modes', // needs-review

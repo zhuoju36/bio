@@ -53,9 +53,9 @@ export const CASE_COMMAND_GROUP_LABEL = () => t('workbench.group.case')
 export const CASE_COMMAND_ORDER = 90
 
 /** 结果层两条实体在标签里的后缀。 */
-export const CASE_KIND_LABELS = Object.freeze({
-  loadCase: '工况',
-  combination: '组合',
+export const CASE_KIND_LABEL_KEYS = Object.freeze({
+  loadCase: 'workbench.case.kind.load-case',
+  combination: 'workbench.case.kind.combination',
 })
 
 /**
@@ -111,11 +111,11 @@ export function caseEntries(run, document) {
     if (typeof name !== 'string' || name === '') continue
     let label = name
     if (documentCombinations.has(name)) {
-      label = `${name} · ${CASE_KIND_LABELS.combination}`
+      label = `${name} · ${t(CASE_KIND_LABEL_KEYS.combination)}`
     } else {
       // 有状态表就只列 finished；没有状态表（旧宿主）就不过滤，见文件头。
       if (statuses !== undefined && statuses[name] !== 'finished') continue
-      if (documentCases.has(name)) label = `${name} · ${CASE_KIND_LABELS.loadCase}`
+      if (documentCases.has(name)) label = `${name} · ${t(CASE_KIND_LABEL_KEYS.loadCase)}`
     }
     entries.push({ value: name, label })
   }
@@ -128,9 +128,7 @@ export function caseEntries(run, document) {
  * 不把原因做进每个选项里：选项只回答"现在能看哪一条"；"未完成 / 未运行的
  * 工况去哪了"是列表级的信息，放在按钮 tooltip + 工况树里更合适。
  */
-export const CASE_SELECTOR_TITLE =
-  '工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，' +
-  '请到右栏「工况树」查看状态与原因）'
+export const CASE_SELECTOR_TITLE = () => t('workbench.case.selector-title')
 
 
 /**
