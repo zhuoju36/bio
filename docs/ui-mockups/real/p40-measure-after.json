@@ -1,0 +1,1250 @@
+{
+  "phase": "after",
+  "measurements": {
+    "文件": {
+      "activeTab": "文件",
+      "ribbonHeight": 122,
+      "panelScrollWidth": 402,
+      "panelWidth": 402.015625,
+      "bodyScrollWidth": 1600,
+      "bodyClientWidth": 1600,
+      "groups": [
+        {
+          "label": "文件",
+          "width": 193,
+          "itemsWidth": 172,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "打开…",
+              "kind": "large",
+              "x": 18,
+              "y": 31,
+              "w": 56,
+              "h": 70
+            },
+            {
+              "label": "保存",
+              "kind": "large",
+              "x": 76,
+              "y": 31,
+              "w": 56,
+              "h": 70
+            },
+            {
+              "label": "另存为…",
+              "kind": "large",
+              "x": 134,
+              "y": 31,
+              "w": 56,
+              "h": 70
+            }
+          ],
+          "columns": 3,
+          "simulatedColumns": [
+            [
+              {
+                "label": "打开…",
+                "kind": "large",
+                "x": 18,
+                "y": 31,
+                "w": 56,
+                "h": 70
+              }
+            ],
+            [
+              {
+                "label": "保存",
+                "kind": "large",
+                "x": 76,
+                "y": 31,
+                "w": 56,
+                "h": 70
+              }
+            ],
+            [
+              {
+                "label": "另存为…",
+                "kind": "large",
+                "x": 134,
+                "y": 31,
+                "w": 56,
+                "h": 70
+              }
+            ]
+          ]
+        },
+        {
+          "label": "导入",
+          "width": 103,
+          "itemsWidth": 82,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "导入…",
+              "kind": "small",
+              "x": 211,
+              "y": 31,
+              "w": 82,
+              "h": 22
+            },
+            {
+              "label": "库导入…",
+              "kind": "small",
+              "x": 211,
+              "y": 55,
+              "w": 82,
+              "h": 22
+            }
+          ],
+          "columns": 1,
+          "simulatedColumns": [
+            [
+              {
+                "label": "导入…",
+                "kind": "small",
+                "x": 211,
+                "y": 31,
+                "w": 82,
+                "h": 22
+              },
+              {
+                "label": "库导入…",
+                "kind": "small",
+                "x": 211,
+                "y": 55,
+                "w": 82,
+                "h": 22
+              }
+            ]
+          ]
+        },
+        {
+          "label": "导出",
+          "width": 106.015625,
+          "itemsWidth": 86.015625,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "结果 CSV",
+              "kind": "small",
+              "x": 314,
+              "y": 31,
+              "w": 86.015625,
+              "h": 22
+            },
+            {
+              "label": "模型 CSV",
+              "kind": "small",
+              "x": 314,
+              "y": 55,
+              "w": 86.015625,
+              "h": 22
+            }
+          ],
+          "columns": 1,
+          "simulatedColumns": [
+            [
+              {
+                "label": "结果 CSV",
+                "kind": "small",
+                "x": 314,
+                "y": 31,
+                "w": 86.015625,
+                "h": 22
+              },
+              {
+                "label": "模型 CSV",
+                "kind": "small",
+                "x": 314,
+                "y": 55,
+                "w": 86.015625,
+                "h": 22
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "建模": {
+      "activeTab": "建模",
+      "ribbonHeight": 122,
+      "panelScrollWidth": 558,
+      "panelWidth": 558,
+      "bodyScrollWidth": 1600,
+      "bodyClientWidth": 1600,
+      "groups": [
+        {
+          "label": "构件与板",
+          "width": 193,
+          "itemsWidth": 172,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "构件",
+              "kind": "large",
+              "x": 18,
+              "y": 31,
+              "w": 56,
+              "h": 70
+            },
+            {
+              "label": "板",
+              "kind": "large",
+              "x": 76,
+              "y": 31,
+              "w": 56,
+              "h": 70
+            },
+            {
+              "label": "墙",
+              "kind": "large",
+              "x": 134,
+              "y": 31,
+              "w": 56,
+              "h": 70
+            }
+          ],
+          "columns": 3,
+          "simulatedColumns": [
+            [
+              {
+                "label": "构件",
+                "kind": "large",
+                "x": 18,
+                "y": 31,
+                "w": 56,
+                "h": 70
+              }
+            ],
+            [
+              {
+                "label": "板",
+                "kind": "large",
+                "x": 76,
+                "y": 31,
+                "w": 56,
+                "h": 70
+              }
+            ],
+            [
+              {
+                "label": "墙",
+                "kind": "large",
+                "x": 134,
+                "y": 31,
+                "w": 56,
+                "h": 70
+              }
+            ]
+          ]
+        },
+        {
+          "label": "节点与支座",
+          "width": 193,
+          "itemsWidth": 172,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "节点",
+              "kind": "large",
+              "x": 211,
+              "y": 31,
+              "w": 56,
+              "h": 70
+            },
+            {
+              "label": "支座",
+              "kind": "large",
+              "x": 269,
+              "y": 31,
+              "w": 56,
+              "h": 70
+            },
+            {
+              "label": "连接",
+              "kind": "large",
+              "x": 327,
+              "y": 31,
+              "w": 56,
+              "h": 70
+            }
+          ],
+          "columns": 3,
+          "simulatedColumns": [
+            [
+              {
+                "label": "节点",
+                "kind": "large",
+                "x": 211,
+                "y": 31,
+                "w": 56,
+                "h": 70
+              }
+            ],
+            [
+              {
+                "label": "支座",
+                "kind": "large",
+                "x": 269,
+                "y": 31,
+                "w": 56,
+                "h": 70
+              }
+            ],
+            [
+              {
+                "label": "连接",
+                "kind": "large",
+                "x": 327,
+                "y": 31,
+                "w": 56,
+                "h": 70
+              }
+            ]
+          ]
+        },
+        {
+          "label": "生成",
+          "width": 172,
+          "itemsWidth": 152,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "轴网生成",
+              "kind": "large",
+              "x": 404,
+              "y": 31,
+              "w": 56,
+              "h": 70
+            },
+            {
+              "label": "标准层复制",
+              "kind": "small",
+              "x": 462,
+              "y": 31,
+              "w": 94,
+              "h": 22
+            },
+            {
+              "label": "参数化生成",
+              "kind": "small",
+              "x": 462,
+              "y": 55,
+              "w": 94,
+              "h": 22
+            }
+          ],
+          "columns": 2,
+          "simulatedColumns": [
+            [
+              {
+                "label": "轴网生成",
+                "kind": "large",
+                "x": 404,
+                "y": 31,
+                "w": 56,
+                "h": 70
+              }
+            ],
+            [
+              {
+                "label": "标准层复制",
+                "kind": "small",
+                "x": 462,
+                "y": 31,
+                "w": 94,
+                "h": 22
+              },
+              {
+                "label": "参数化生成",
+                "kind": "small",
+                "x": 462,
+                "y": 55,
+                "w": 94,
+                "h": 22
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "结果": {
+      "activeTab": "结果",
+      "ribbonHeight": 122,
+      "panelScrollWidth": 556,
+      "panelWidth": 555.890625,
+      "bodyScrollWidth": 1600,
+      "bodyClientWidth": 1600,
+      "groups": [
+        {
+          "label": "变形与模态",
+          "width": 94.34375,
+          "itemsWidth": 73.34375,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "✓ 变形",
+              "kind": "small",
+              "x": 18,
+              "y": 31,
+              "w": 73.34375,
+              "h": 22
+            },
+            {
+              "label": "振型",
+              "kind": "small",
+              "x": 18,
+              "y": 55,
+              "w": 73.34375,
+              "h": 22
+            },
+            {
+              "label": "阶次▾",
+              "kind": "dropdown",
+              "x": 18,
+              "y": 79,
+              "w": 73.34375,
+              "h": 22
+            }
+          ],
+          "columns": 1,
+          "simulatedColumns": [
+            [
+              {
+                "label": "✓ 变形",
+                "kind": "small",
+                "x": 18,
+                "y": 31,
+                "w": 73.34375,
+                "h": 22
+              },
+              {
+                "label": "振型",
+                "kind": "small",
+                "x": 18,
+                "y": 55,
+                "w": 73.34375,
+                "h": 22
+              },
+              {
+                "label": "阶次▾",
+                "kind": "dropdown",
+                "x": 18,
+                "y": 79,
+                "w": 73.34375,
+                "h": 22
+              }
+            ]
+          ]
+        },
+        {
+          "label": "内力",
+          "width": 189.03125,
+          "itemsWidth": 168.03125,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "弯矩 M_y",
+              "kind": "small",
+              "x": 112.34375,
+              "y": 31,
+              "w": 84.015625,
+              "h": 22
+            },
+            {
+              "label": "弯矩 M_z",
+              "kind": "small",
+              "x": 112.34375,
+              "y": 55,
+              "w": 84.015625,
+              "h": 22
+            },
+            {
+              "label": "剪力 V_y",
+              "kind": "small",
+              "x": 112.34375,
+              "y": 79,
+              "w": 84.015625,
+              "h": 22
+            },
+            {
+              "label": "剪力 V_z",
+              "kind": "small",
+              "x": 198.359375,
+              "y": 31,
+              "w": 82.015625,
+              "h": 22
+            },
+            {
+              "label": "轴力 N",
+              "kind": "small",
+              "x": 198.359375,
+              "y": 55,
+              "w": 82.015625,
+              "h": 22
+            },
+            {
+              "label": "扭矩 T",
+              "kind": "small",
+              "x": 198.359375,
+              "y": 79,
+              "w": 82.015625,
+              "h": 22
+            }
+          ],
+          "columns": 2,
+          "simulatedColumns": [
+            [
+              {
+                "label": "弯矩 M_y",
+                "kind": "small",
+                "x": 112.34375,
+                "y": 31,
+                "w": 84.015625,
+                "h": 22
+              },
+              {
+                "label": "弯矩 M_z",
+                "kind": "small",
+                "x": 112.34375,
+                "y": 55,
+                "w": 84.015625,
+                "h": 22
+              },
+              {
+                "label": "剪力 V_y",
+                "kind": "small",
+                "x": 112.34375,
+                "y": 79,
+                "w": 84.015625,
+                "h": 22
+              }
+            ],
+            [
+              {
+                "label": "剪力 V_z",
+                "kind": "small",
+                "x": 198.359375,
+                "y": 31,
+                "w": 82.015625,
+                "h": 22
+              },
+              {
+                "label": "轴力 N",
+                "kind": "small",
+                "x": 198.359375,
+                "y": 55,
+                "w": 82.015625,
+                "h": 22
+              },
+              {
+                "label": "扭矩 T",
+                "kind": "small",
+                "x": 198.359375,
+                "y": 79,
+                "w": 82.015625,
+                "h": 22
+              }
+            ]
+          ]
+        },
+        {
+          "label": "应力",
+          "width": 79,
+          "itemsWidth": 58,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "应力",
+              "kind": "small",
+              "x": 301.375,
+              "y": 31,
+              "w": 58,
+              "h": 22
+            }
+          ],
+          "columns": 1,
+          "simulatedColumns": [
+            [
+              {
+                "label": "应力",
+                "kind": "small",
+                "x": 301.375,
+                "y": 31,
+                "w": 58,
+                "h": 22
+              }
+            ]
+          ]
+        },
+        {
+          "label": "输出",
+          "width": 91,
+          "itemsWidth": 70,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "结果表",
+              "kind": "small",
+              "x": 380.375,
+              "y": 31,
+              "w": 70,
+              "h": 22
+            },
+            {
+              "label": "报告…",
+              "kind": "small",
+              "x": 380.375,
+              "y": 55,
+              "w": 70,
+              "h": 22
+            }
+          ],
+          "columns": 1,
+          "simulatedColumns": [
+            [
+              {
+                "label": "结果表",
+                "kind": "small",
+                "x": 380.375,
+                "y": 31,
+                "w": 70,
+                "h": 22
+              },
+              {
+                "label": "报告…",
+                "kind": "small",
+                "x": 380.375,
+                "y": 55,
+                "w": 70,
+                "h": 22
+              }
+            ]
+          ]
+        },
+        {
+          "label": "工况",
+          "width": 102.515625,
+          "itemsWidth": 82.515625,
+          "itemsY": 31,
+          "itemsHeight": 70,
+          "nodes": [
+            {
+              "label": "恒载 · 工况▾",
+              "kind": "dropdown",
+              "x": 471.375,
+              "y": 31,
+              "w": 82.515625,
+              "h": 22
+            }
+          ],
+          "columns": 1,
+          "simulatedColumns": [
+            [
+              {
+                "label": "恒载 · 工况▾",
+                "kind": "dropdown",
+                "x": 471.375,
+                "y": 31,
+                "w": 82.515625,
+                "h": 22
+              }
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  "narrow": {
+    "activeTab": "结果",
+    "ribbonHeight": 122,
+    "panelScrollWidth": 556,
+    "panelWidth": 555.890625,
+    "bodyScrollWidth": 1200,
+    "bodyClientWidth": 1200,
+    "groups": [
+      {
+        "label": "变形与模态",
+        "width": 94.34375,
+        "itemsWidth": 73.34375,
+        "itemsY": 31,
+        "itemsHeight": 70,
+        "nodes": [
+          {
+            "label": "✓ 变形",
+            "kind": "small",
+            "x": 18,
+            "y": 31,
+            "w": 73.34375,
+            "h": 22
+          },
+          {
+            "label": "振型",
+            "kind": "small",
+            "x": 18,
+            "y": 55,
+            "w": 73.34375,
+            "h": 22
+          },
+          {
+            "label": "阶次▾",
+            "kind": "dropdown",
+            "x": 18,
+            "y": 79,
+            "w": 73.34375,
+            "h": 22
+          }
+        ],
+        "columns": 1,
+        "simulatedColumns": [
+          [
+            {
+              "label": "✓ 变形",
+              "kind": "small",
+              "x": 18,
+              "y": 31,
+              "w": 73.34375,
+              "h": 22
+            },
+            {
+              "label": "振型",
+              "kind": "small",
+              "x": 18,
+              "y": 55,
+              "w": 73.34375,
+              "h": 22
+            },
+            {
+              "label": "阶次▾",
+              "kind": "dropdown",
+              "x": 18,
+              "y": 79,
+              "w": 73.34375,
+              "h": 22
+            }
+          ]
+        ]
+      },
+      {
+        "label": "内力",
+        "width": 189.03125,
+        "itemsWidth": 168.03125,
+        "itemsY": 31,
+        "itemsHeight": 70,
+        "nodes": [
+          {
+            "label": "弯矩 M_y",
+            "kind": "small",
+            "x": 112.34375,
+            "y": 31,
+            "w": 84.015625,
+            "h": 22
+          },
+          {
+            "label": "弯矩 M_z",
+            "kind": "small",
+            "x": 112.34375,
+            "y": 55,
+            "w": 84.015625,
+            "h": 22
+          },
+          {
+            "label": "剪力 V_y",
+            "kind": "small",
+            "x": 112.34375,
+            "y": 79,
+            "w": 84.015625,
+            "h": 22
+          },
+          {
+            "label": "剪力 V_z",
+            "kind": "small",
+            "x": 198.359375,
+            "y": 31,
+            "w": 82.015625,
+            "h": 22
+          },
+          {
+            "label": "轴力 N",
+            "kind": "small",
+            "x": 198.359375,
+            "y": 55,
+            "w": 82.015625,
+            "h": 22
+          },
+          {
+            "label": "扭矩 T",
+            "kind": "small",
+            "x": 198.359375,
+            "y": 79,
+            "w": 82.015625,
+            "h": 22
+          }
+        ],
+        "columns": 2,
+        "simulatedColumns": [
+          [
+            {
+              "label": "弯矩 M_y",
+              "kind": "small",
+              "x": 112.34375,
+              "y": 31,
+              "w": 84.015625,
+              "h": 22
+            },
+            {
+              "label": "弯矩 M_z",
+              "kind": "small",
+              "x": 112.34375,
+              "y": 55,
+              "w": 84.015625,
+              "h": 22
+            },
+            {
+              "label": "剪力 V_y",
+              "kind": "small",
+              "x": 112.34375,
+              "y": 79,
+              "w": 84.015625,
+              "h": 22
+            }
+          ],
+          [
+            {
+              "label": "剪力 V_z",
+              "kind": "small",
+              "x": 198.359375,
+              "y": 31,
+              "w": 82.015625,
+              "h": 22
+            },
+            {
+              "label": "轴力 N",
+              "kind": "small",
+              "x": 198.359375,
+              "y": 55,
+              "w": 82.015625,
+              "h": 22
+            },
+            {
+              "label": "扭矩 T",
+              "kind": "small",
+              "x": 198.359375,
+              "y": 79,
+              "w": 82.015625,
+              "h": 22
+            }
+          ]
+        ]
+      },
+      {
+        "label": "应力",
+        "width": 79,
+        "itemsWidth": 58,
+        "itemsY": 31,
+        "itemsHeight": 70,
+        "nodes": [
+          {
+            "label": "应力",
+            "kind": "small",
+            "x": 301.375,
+            "y": 31,
+            "w": 58,
+            "h": 22
+          }
+        ],
+        "columns": 1,
+        "simulatedColumns": [
+          [
+            {
+              "label": "应力",
+              "kind": "small",
+              "x": 301.375,
+              "y": 31,
+              "w": 58,
+              "h": 22
+            }
+          ]
+        ]
+      },
+      {
+        "label": "输出",
+        "width": 91,
+        "itemsWidth": 70,
+        "itemsY": 31,
+        "itemsHeight": 70,
+        "nodes": [
+          {
+            "label": "结果表",
+            "kind": "small",
+            "x": 380.375,
+            "y": 31,
+            "w": 70,
+            "h": 22
+          },
+          {
+            "label": "报告…",
+            "kind": "small",
+            "x": 380.375,
+            "y": 55,
+            "w": 70,
+            "h": 22
+          }
+        ],
+        "columns": 1,
+        "simulatedColumns": [
+          [
+            {
+              "label": "结果表",
+              "kind": "small",
+              "x": 380.375,
+              "y": 31,
+              "w": 70,
+              "h": 22
+            },
+            {
+              "label": "报告…",
+              "kind": "small",
+              "x": 380.375,
+              "y": 55,
+              "w": 70,
+              "h": 22
+            }
+          ]
+        ]
+      },
+      {
+        "label": "工况",
+        "width": 102.515625,
+        "itemsWidth": 82.515625,
+        "itemsY": 31,
+        "itemsHeight": 70,
+        "nodes": [
+          {
+            "label": "恒载 · 工况▾",
+            "kind": "dropdown",
+            "x": 471.375,
+            "y": 31,
+            "w": 82.515625,
+            "h": 22
+          }
+        ],
+        "columns": 1,
+        "simulatedColumns": [
+          [
+            {
+              "label": "恒载 · 工况▾",
+              "kind": "dropdown",
+              "x": 471.375,
+              "y": 31,
+              "w": 82.515625,
+              "h": 22
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  "veryNarrow": {
+    "activeTab": "结果",
+    "ribbonHeight": 122,
+    "panelScrollWidth": 556,
+    "panelWidth": 555.890625,
+    "bodyScrollWidth": 572,
+    "bodyClientWidth": 480,
+    "groups": [
+      {
+        "label": "变形与模态",
+        "width": 94.34375,
+        "itemsWidth": 73.34375,
+        "itemsY": 31,
+        "itemsHeight": 70,
+        "nodes": [
+          {
+            "label": "✓ 变形",
+            "kind": "small",
+            "x": 18,
+            "y": 31,
+            "w": 73.34375,
+            "h": 22
+          },
+          {
+            "label": "振型",
+            "kind": "small",
+            "x": 18,
+            "y": 55,
+            "w": 73.34375,
+            "h": 22
+          },
+          {
+            "label": "阶次▾",
+            "kind": "dropdown",
+            "x": 18,
+            "y": 79,
+            "w": 73.34375,
+            "h": 22
+          }
+        ],
+        "columns": 1,
+        "simulatedColumns": [
+          [
+            {
+              "label": "✓ 变形",
+              "kind": "small",
+              "x": 18,
+              "y": 31,
+              "w": 73.34375,
+              "h": 22
+            },
+            {
+              "label": "振型",
+              "kind": "small",
+              "x": 18,
+              "y": 55,
+              "w": 73.34375,
+              "h": 22
+            },
+            {
+              "label": "阶次▾",
+              "kind": "dropdown",
+              "x": 18,
+              "y": 79,
+              "w": 73.34375,
+              "h": 22
+            }
+          ]
+        ]
+      },
+      {
+        "label": "内力",
+        "width": 189.03125,
+        "itemsWidth": 168.03125,
+        "itemsY": 31,
+        "itemsHeight": 70,
+        "nodes": [
+          {
+            "label": "弯矩 M_y",
+            "kind": "small",
+            "x": 112.34375,
+            "y": 31,
+            "w": 84.015625,
+            "h": 22
+          },
+          {
+            "label": "弯矩 M_z",
+            "kind": "small",
+            "x": 112.34375,
+            "y": 55,
+            "w": 84.015625,
+            "h": 22
+          },
+          {
+            "label": "剪力 V_y",
+            "kind": "small",
+            "x": 112.34375,
+            "y": 79,
+            "w": 84.015625,
+            "h": 22
+          },
+          {
+            "label": "剪力 V_z",
+            "kind": "small",
+            "x": 198.359375,
+            "y": 31,
+            "w": 82.015625,
+            "h": 22
+          },
+          {
+            "label": "轴力 N",
+            "kind": "small",
+            "x": 198.359375,
+            "y": 55,
+            "w": 82.015625,
+            "h": 22
+          },
+          {
+            "label": "扭矩 T",
+            "kind": "small",
+            "x": 198.359375,
+            "y": 79,
+            "w": 82.015625,
+            "h": 22
+          }
+        ],
+        "columns": 2,
+        "simulatedColumns": [
+          [
+            {
+              "label": "弯矩 M_y",
+              "kind": "small",
+              "x": 112.34375,
+              "y": 31,
+              "w": 84.015625,
+              "h": 22
+            },
+            {
+              "label": "弯矩 M_z",
+              "kind": "small",
+              "x": 112.34375,
+              "y": 55,
+              "w": 84.015625,
+              "h": 22
+            },
+            {
+              "label": "剪力 V_y",
+              "kind": "small",
+              "x": 112.34375,
+              "y": 79,
+              "w": 84.015625,
+              "h": 22
+            }
+          ],
+          [
+            {
+              "label": "剪力 V_z",
+              "kind": "small",
+              "x": 198.359375,
+              "y": 31,
+              "w": 82.015625,
+              "h": 22
+            },
+            {
+              "label": "轴力 N",
+              "kind": "small",
+              "x": 198.359375,
+              "y": 55,
+              "w": 82.015625,
+              "h": 22
+            },
+            {
+              "label": "扭矩 T",
+              "kind": "small",
+              "x": 198.359375,
+              "y": 79,
+              "w": 82.015625,
+              "h": 22
+            }
+          ]
+        ]
+      },
+      {
+        "label": "应力",
+        "width": 79,
+        "itemsWidth": 58,
+        "itemsY": 31,
+        "itemsHeight": 70,
+        "nodes": [
+          {
+            "label": "应力",
+            "kind": "small",
+            "x": 301.375,
+            "y": 31,
+            "w": 58,
+            "h": 22
+          }
+        ],
+        "columns": 1,
+        "simulatedColumns": [
+          [
+            {
+              "label": "应力",
+              "kind": "small",
+              "x": 301.375,
+              "y": 31,
+              "w": 58,
+              "h": 22
+            }
+          ]
+        ]
+      },
+      {
+        "label": "输出",
+        "width": 91,
+        "itemsWidth": 70,
+        "itemsY": 31,
+        "itemsHeight": 70,
+        "nodes": [
+          {
+            "label": "结果表",
+            "kind": "small",
+            "x": 380.375,
+            "y": 31,
+            "w": 70,
+            "h": 22
+          },
+          {
+            "label": "报告…",
+            "kind": "small",
+            "x": 380.375,
+            "y": 55,
+            "w": 70,
+            "h": 22
+          }
+        ],
+        "columns": 1,
+        "simulatedColumns": [
+          [
+            {
+              "label": "结果表",
+              "kind": "small",
+              "x": 380.375,
+              "y": 31,
+              "w": 70,
+              "h": 22
+            },
+            {
+              "label": "报告…",
+              "kind": "small",
+              "x": 380.375,
+              "y": 55,
+              "w": 70,
+              "h": 22
+            }
+          ]
+        ]
+      },
+      {
+        "label": "工况",
+        "width": 102.515625,
+        "itemsWidth": 82.515625,
+        "itemsY": 31,
+        "itemsHeight": 70,
+        "nodes": [
+          {
+            "label": "恒载 · 工况▾",
+            "kind": "dropdown",
+            "x": 471.375,
+            "y": 31,
+            "w": 82.515625,
+            "h": 22
+          }
+        ],
+        "columns": 1,
+        "simulatedColumns": [
+          [
+            {
+              "label": "恒载 · 工况▾",
+              "kind": "dropdown",
+              "x": 471.375,
+              "y": 31,
+              "w": 82.515625,
+              "h": 22
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  "consoleErrors": []
+}
