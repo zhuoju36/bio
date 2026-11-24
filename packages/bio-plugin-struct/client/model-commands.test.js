@@ -1,0 +1,171 @@
+/**
+ * 「建模」页三条点画命令的**注册契约**。
+ *
+ * 锁的是用户能看到的：按钮 id 与骨架占位一致、标题随绘制态变 `✓ 绘制中`、
+ * 再次点击同一命令退出、视口未挂载/文档未载入时把原因说出来（不是静默无反应）。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { DRAW_MODES, createDrawState, toggleDrawMode } from './draw.js'
+import {
+  MODEL_ICONS,
+  MODEL_TAB,
+  createModelCommandRegistrar,
+  createModelCommands,
+} from './model-commands.js'
+
+/** 视口替身：绘制态就是 `draw.js` 的状态机（与视口里同一份）。 */
+function createFakeViewport() {
+  let state = createDrawState()
+  const calls = []
+  return {
+    state: () => state,
+    calls,
+    drawState: () => state,
+    toggleDraw(mode) {
+      calls.push(mode)
+      const result = toggleDrawMode(state, mode)
+      if (!result.changed) {
+        return { changed: false, active: false, message: `未知模式 ${mode}` }
+      }
+      state = result.state
+      return {
+        changed: true,
+        active: state.mode !== null,
+        message: state.mode === null ? '已退出绘制态' : '点取起点',
+      }
+    },
+    setMode(mode) {
+      state = toggleDrawMode(createDrawState(), mode).state
+    },
+  }
+}
+
+test('三条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () => {
+  const viewport = createFakeViewport()
+  const commands = createModelCommands({ viewport })
+  assert.deepEqual(
+    commands.map((command) => command.id),
+    ['struct.model.member', 'struct.model.node', 'struct.model.support'],
+  )
+  for (const command of commands) {
+    assert.equal(command.tab, MODEL_TAB)
+    assert.equal(command.size, 'large')
+    assert.match(command.icon, /^<svg /)
+  }
+  // 标题是函数：注册器每次 refresh 都现读绘制态。
+  assert.equal(commands[0].title(), '构件')
+  assert.equal(commands[1].title(), '结点')
+  assert.equal(commands[2].title(), '支座')
+  assert.equal(MODEL_ICONS.node.includes('<circle'), true)
+})
+
+test('点击「构件」进入绘制态 → 标题变 ✓ 绘制中；再点同一命令退出', () => {
+  const viewport = createFakeViewport()
+  const [member] = createModelCommands({ viewport })
+  assert.equal(member.title(), '构件')
+
+  member.run()
+  assert.deepEqual(viewport.calls, [DRAW_MODES.member])
+  assert.equal(member.title(), '✓ 绘制中')
+
+  member.run()
+  assert.deepEqual(viewport.calls, [DRAW_MODES.member, DRAW_MODES.member])
+  assert.equal(member.title(), '构件')
+})
+
+test('切换工具：结点模式时构件按钮回到名称、结点按钮显示 ✓ 绘制中', () => {
+  const viewport = createFakeViewport()
+  const [member, node] = createModelCommands({ viewport })
+  member.run()
+  assert.equal(member.title(), '✓ 绘制中')
+  node.run()
+  assert.equal(node.title(), '✓ 绘制中')
+  assert.equal(member.title(), '构件', '同一时刻只有一个绘制态')
+})
+
+test('视口未挂载 / 切换失败：把原因交给提示条（不静默）', () => {
+  const reported = []
+  const viewport = {
+    drawState: () => createDrawState(),
+    toggleDraw: () => ({ changed: false, active: false, message: '视口尚未挂载，无法开始绘制' }),
+  }
+  const [member] = createModelCommands({ viewport, report: (message) => reported.push(message) })
+  const result = member.run()
+  assert.equal(result, '视口尚未挂载，无法开始绘制')
+  assert.deepEqual(reported, ['视口尚未挂载，无法开始绘制'])
+})
+
+test('进入绘制态不调用 report（提示条由视口维护下一步指引）', () => {
+  const reported = []
+  const viewport = createFakeViewport()
+  const [member] = createModelCommands({ viewport, report: (message) => reported.push(message) })
+  member.run()
+  assert.deepEqual(reported, [])
+})
+
+test('注册器：注册三条命令；标题变化后重注册，同 id 占位只告警一次', () => {
+  const viewport = createFakeViewport()
+  const registered = new Map()
+  const warns = []
+  let seq = 0
+  const api = {
+    registerRibbonCommand(command) {
+      if (registered.has(command.id)) throw new Error(`功能区命令 id 重复：${command.id}`)
+      const entry = { command, seq: (seq += 1) }
+      registered.set(command.id, entry)
+      return () => {
+        if (registered.get(command.id) === entry) registered.delete(command.id)
+      }
+    },
+  }
+  const registrar = createModelCommandRegistrar({
+    api,
+    viewport,
+    warn: (message) => warns.push(message),
+  })
+  registrar.sync()
+  assert.deepEqual([...registered.keys()], [
+    'struct.model.member',
+    'struct.model.node',
+    'struct.model.support',
+  ])
+  const firstSeq = registered.get('struct.model.member').seq
+
+  // 绘制态变化后 sync：标题从「构件」→「✓ 绘制中」→ 必须重注册。
+  viewport.setMode(DRAW_MODES.member)
+  registrar.sync()
+  assert.notEqual(registered.get('struct.model.member').seq, firstSeq)
+  assert.equal(registered.get('struct.model.member').command.title(), '✓ 绘制中')
+
+  // 标题没变时 sync 不重注册（避免每次 store 变化都重建按钮）。
+  const stableSeq = registered.get('struct.model.node').seq
+  registrar.sync()
+  assert.equal(registered.get('struct.model.node').seq, stableSeq)
+
+  registrar.dispose()
+  assert.equal(registered.size, 0)
+})
+
+test('注册器：同 id 骨架占位挡住时告警一次，其它命令照常注册', () => {
+  const viewport = createFakeViewport()
+  const registered = new Map()
+  const warns = []
+  const api = {
+    registerRibbonCommand(command) {
+      // 模拟主分支尚未删除占位：member / node / support 三个 id 已被占。
+      if (command.id.startsWith('struct.model.')) {
+        throw new Error(`功能区命令 id 重复：${command.id}`)
+      }
+      registered.set(command.id, command)
+      return () => registered.delete(command.id)
+    },
+  }
+  const registrar = createModelCommandRegistrar({ api, viewport, warn: (message) => warns.push(message) })
+  registrar.sync()
+  registrar.sync()
+  assert.equal(registered.size, 0)
+  assert.equal(warns.length, 1, '每个失败只告警一次，不刷屏')
+  assert.match(warns[0], /骨架占位/)
+})

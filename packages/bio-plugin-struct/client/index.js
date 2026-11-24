@@ -39,6 +39,7 @@
  */
 import { balanceContribution } from './balance-section.js'
 import { membersPanel } from './members.js'
+import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
 import { store } from './store.js'
@@ -101,20 +102,31 @@ export default {
       commands: () => modeCommands.commands,
       label: '「结果 · 振型」',
     })
+    // 「建模」页三条点画命令（构件 / 结点 / 支座）。标题现读视口绘制态：
+    // 进入绘制后按钮显示 `✓ 绘制中`；同 id 再次点击退出（见 model-commands.js）。
+    const modelCommands = createModelCommandRegistrar({
+      api,
+      viewport: viewportCommands,
+      report: flash,
+    })
     viewCommands.sync()
     resultCommands.sync()
     modeCommandRegistrar.sync()
+    modelCommands.sync()
     disposers.push(() => {
       clearTimeout(promptTimer)
       viewCommands.dispose()
       resultCommands.dispose()
       modeCommandRegistrar.dispose()
+      modelCommands.dispose()
       modeCommands.dispose()
     })
 
     // 工作平面标题跟着会话态走：键盘 W、相机预设 2/3、换工作区重置都会改它，
     // 而这些都是视口内部状态，不会触发 store 变化，必须单独订阅。
     disposers.push(viewportCommands.onWorkplaneChange(() => viewCommands.sync()))
+    // 绘制态同理：`✓ 绘制中` 是视口会话态，store 变化时不会触发重注册。
+    disposers.push(viewportCommands.onDrawModeChange(() => modelCommands.sync()))
 
     // 标题是**注册时快照**的（字符串标题），所以显示偏好/结果视图一变就重注册
     // 改过标题的那几条。函数标题也能在这里受益：解析后的文本没变就不重建。
