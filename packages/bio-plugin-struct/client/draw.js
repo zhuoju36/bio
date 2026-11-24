@@ -215,6 +215,71 @@ export function snapToScreen({ cursor, candidates, project, tolerancePx = DRAW_P
 }
 
 /**
+ * 同 {@link snapToScreen}，但先用**屏幕索引**粗筛。
+ *
+ * 索引由 `spatial-index.js` 的 `buildScreenPointIndex` 建立：它把候选点投影到
+ * 画布像素并建二维 AABB 树，`queryWithin` 只返回容差附近的候选（按下标升序）。
+ * 这里对返回的少量候选重新投影并做与全量扫描**完全相同**的"优先级 → 距离"
+ * 比较——排序键、严格 `<`、容差边界都复用同一套逻辑，因此结果与
+ * `snapToScreen` 逐位一致（单测用同一批光标位置断言 `deepEqual`）。
+ *
+ * 为什么不直接用索引里缓存的屏幕坐标：重新投影的成本只落在"光标附近几条
+ * 候选"上，却让返回的 `screen` / `distance` 与旧路径完全同源；一旦相机或
+ * 画布尺寸变化、索引还没来得及重建，也不会把旧坐标当成新坐标返回。
+ *
+ * @param {{
+ *   cursor: number[],
+ *   index: { queryWithin: (screen: number[], tolerance: number) => readonly object[] },
+ *   project: (point:number[]) => unknown,
+ *   tolerancePx?: number,
+ * }} options
+ * @returns {object|undefined} 与 {@link snapToScreen} 同构
+ */
+export function snapToScreenIndexed({ cursor, index, project, tolerancePx = DRAW_PIXEL_TOLERANCE } = {}) {
+  const cursorScreen = screenOf(cursor)
+  if (cursorScreen === undefined) return undefined
+  if (index === null || typeof index !== 'object' || typeof index.queryWithin !== 'function') {
+    return undefined
+  }
+  const tolerance =
+    typeof tolerancePx === 'number' && Number.isFinite(tolerancePx) && tolerancePx >= 0
+      ? tolerancePx
+      : DRAW_PIXEL_TOLERANCE
+
+  if (typeof project !== 'function') return undefined
+  let hits
+  try {
+    hits = index.queryWithin(cursorScreen, tolerance)
+  } catch {
+    // 索引实现是注入的：它抛异常时退回"没有候选"而不是让 mousemove 崩掉。
+    return undefined
+  }
+  if (!Array.isArray(hits) || hits.length === 0) return undefined
+
+  let best
+  let bestRank = Infinity
+  let bestDistance = Infinity
+  for (const hit of hits) {
+    if (hit === null || typeof hit !== 'object') continue
+    const candidate = hit.item
+    if (candidate === null || typeof candidate !== 'object') continue
+    const point = normalizePoint(candidate.point)
+    if (point === undefined) continue
+    const screen = screenOf(project(point))
+    if (screen === undefined) continue
+    const distance = Math.hypot(screen[0] - cursorScreen[0], screen[1] - cursorScreen[1])
+    if (distance > tolerance + PIXEL_EPS) continue
+    const rank = SNAP_RANK[candidate.kind] ?? SNAP_RANK.grid
+    if (rank < bestRank || (rank === bestRank && distance < bestDistance)) {
+      best = { ...candidate, point, screen, distance }
+      bestRank = rank
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
+/**
  * 工作平面上的网格吸附：把落点投影到平面坐标，按 `spacing` 取整再还原世界点。
  *
  * @param {{origin:number[], u:number[], v:number[]}} plane
@@ -271,8 +336,12 @@ export function snapDrawPoint({
   gridSpacing = DRAW_GRID_SPACING,
   tolerancePx = DRAW_PIXEL_TOLERANCE,
   projectGrid = true,
+  screenIndex,
 } = {}) {
-  const hit = snapToScreen({ cursor, candidates, project, tolerancePx })
+  const hit =
+    screenIndex === undefined || screenIndex === null
+      ? snapToScreen({ cursor, candidates, project, tolerancePx })
+      : snapToScreenIndexed({ cursor, index: screenIndex, project, tolerancePx })
   if (hit !== undefined) return hit
 
   const gridPoint = snapToGrid(plane, planePoint, gridSpacing)

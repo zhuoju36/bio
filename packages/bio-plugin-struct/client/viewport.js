@@ -67,7 +67,6 @@ import {
   DRAW_MODES,
   DRAW_NODE_TOLERANCE,
   clickDraw,
-  collectSnapCandidates,
   createDrawState,
   dismissDrawDialog,
   distance3,
@@ -81,7 +80,7 @@ import {
   snapDrawPoint,
   toggleDrawMode,
 } from './draw.js'
-import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
+import { buildModelDisplay } from './display.js'
 import { formatReadout, isNegligible, zeroText } from './display-number.js'
 import * as G from './geometry.js'
 import { t } from './i18n.js'
@@ -142,7 +141,9 @@ import {
   updateWireMemberSelection,
 } from './scene.js'
 import { store } from './store.js'
-import { wirePickThresholds } from './wire.js'
+import { WIRE_LINE_PICK_PIXELS, WIRE_NODE_PICK_PIXELS } from './wire.js'
+import { buildScreenPointIndex, buildScreenSegmentIndex } from './spatial-index.js'
+import { createSnapCandidateCache } from './snap-cache.js'
 import {
   WORKPLANE_PRESETS,
   floorWorkplane,
@@ -665,6 +666,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     let wireObjects = { members: null, nodes: null, plates: null }
     /**
+     * 屏幕空间拾取索引的缓存。
+     *
+     * 失效条件有两条：**批次对象换了**（几何/模式变化重建了 `wireObjects`）
+     * 或**相机/画布变了**（投影变了）。用对象引用 + 相机签名而不是一个
+     * 单调递增的 revision：前者能捕获"同一份 geometry 上换了批次"的情况，
+     * 后者能捕获"只转了相机、几何没动"的情况。
+     */
+    const wirePickIndexCache = {
+      index: null,
+      memberObject: null,
+      nodeObject: null,
+      plateObject: null,
+      cameraKey: null,
+    }
+    /**
      * 节点坐标索引：id → `coords` 数组。
      *
      * **只存坐标、不存节点对象**（角点、支座锚点这些热路径只要坐标）。
@@ -693,6 +709,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 绘制状态机（`draw.js`）。视口只持有它、把 `effect` 变成 HTTP/DOM。
      */
     let drawState = createDrawState()
+    /**
+     * 点画吸附候选缓存：进入绘制态时收集一次，几何/文档变化时失效。
+     * 2250 构件 ≈ 3000+ 候选；旧实现每次 mousemove 都重收集并分配一遍。
+     */
+    const snapCandidateCache = createSnapCandidateCache()
+    /** 候选的屏幕 BVH + 建立时的相机签名；相机一动就要重建。 */
+    let snapScreenIndex = null
+    let snapScreenIndexCameraKey = null
     // 首帧就把鼠标映射对齐当前 profile（sap 是左键旋转，rhino 是左键空）。
     applyMouseButtons(null)
     /** 一次 HTTP 请求在飞：防止双击/连点产生两个构件。 */
@@ -2573,10 +2597,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           `振型（第 ${modeLegend.order} 阶${hz}，按最大幅值归一化）`,
         )
       }
-      const mode = VIEW_LABEL[store.resultView] ?? store.resultView
-      const caseName = store.caseName === null ? DASH : store.caseName
-      const display = DISPLAY_MODE_LABELS[store.displayMode] ?? '点线'
-      hud.append(document.createTextNode(`  ·  显示 ${display}  ·  视图 ${mode}  ·  工况 ${caseName}`))
+      // HUD 只留「模型名 + 结果描述（含缩放/着色说明）」：显示模式、结果视图、
+      // 当前工况在功能区与右栏都已有出口，重复一行只会挤占画布且容易与
+      // 功能区状态不同步。结果描述由上面的 addDot 写入（变形/振型带色阶）。
 
       // 多选规模：树/表只高亮主选中，这里必须把"到底选了多少"说清楚，
       // 否则框选 12 根、属性面板只显示 1 根会像丢了选择。
@@ -2668,49 +2691,157 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const canvas = renderer.domElement
 
     /**
+     * 相机 + 画布的投影签名。
+     *
+     * 屏幕空间索引在相机一转动就失效；用 32 个矩阵元素 + 画布 CSS 尺寸做键，
+     * 比"每帧重建"便宜得多，也不会漏掉仅平移/缩放的变化。
+     */
+    const cameraProjectionKey = () => {
+      camera.updateMatrixWorld()
+      return (
+        `${canvas.clientWidth}x${canvas.clientHeight}|` +
+        `${camera.matrixWorld.elements.join(',')}|${camera.projectionMatrix.elements.join(',')}`
+      )
+    }
+
+    /** 构建（或复用）线框拾取索引：构件线段、节点、板轮廓三棵树。 */
+    const ensureWirePickIndex = () => {
+      const cameraKey = cameraProjectionKey()
+      const memberObject = wireObjects.members?.object ?? null
+      const nodeObject = wireObjects.nodes?.object ?? null
+      const plateObject = wireObjects.plates?.object ?? null
+      const cache = wirePickIndexCache
+      if (
+        cache.index !== null &&
+        cache.memberObject === memberObject &&
+        cache.nodeObject === nodeObject &&
+        cache.plateObject === plateObject &&
+        cache.cameraKey === cameraKey
+      ) {
+        return cache.index
+      }
+
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return null
+      const project = (point) => {
+        const projected = vec3(point).project(camera)
+        if (
+          !Number.isFinite(projected.x) ||
+          !Number.isFinite(projected.y) ||
+          !Number.isFinite(projected.z)
+        ) {
+          return undefined
+        }
+        return [
+          ((projected.x + 1) / 2) * rect.width,
+          ((1 - projected.y) / 2) * rect.height,
+          projected.z,
+        ]
+      }
+
+      // 构件线段：直接读批次里的顶点数组，保证索引与画面/命中下标同源。
+      const memberSegments = []
+      if (wireObjects.members !== null) {
+        const attribute = wireObjects.members.object.geometry.getAttribute('position')
+        const positions = attribute.array
+        const ids = wireObjects.members.ids
+        for (let index = 0; index < ids.length; index += 1) {
+          const offset = index * 6
+          memberSegments.push({
+            memberId: ids[index],
+            from: [positions[offset], positions[offset + 1], positions[offset + 2]],
+            to: [positions[offset + 3], positions[offset + 4], positions[offset + 5]],
+          })
+        }
+      }
+
+      const nodeItems = []
+      if (wireObjects.nodes !== null) {
+        const positions = wireObjects.nodes.object.geometry.getAttribute('position').array
+        const ids = wireObjects.nodes.ids
+        for (let index = 0; index < ids.length; index += 1) {
+          const offset = index * 3
+          nodeItems.push({
+            id: ids[index],
+            point: [positions[offset], positions[offset + 1], positions[offset + 2]],
+          })
+        }
+      }
+
+      // 板轮廓是带索引的 LineSegments：索引数组每两个位置是一段。
+      const plateSegments = []
+      if (wireObjects.plates !== null) {
+        const geometry = wireObjects.plates.object.geometry
+        const positions = geometry.getAttribute('position').array
+        const indices = geometry.getIndex()?.array ?? null
+        if (indices !== null) {
+          for (let index = 0; index < indices.length; index += 2) {
+            const a = indices[index] * 3
+            const b = indices[index + 1] * 3
+            plateSegments.push({
+              memberId: wireObjects.plates.segmentIds[Math.floor(index / 2)],
+              from: [positions[a], positions[a + 1], positions[a + 2]],
+              to: [positions[b], positions[b + 1], positions[b + 2]],
+            })
+          }
+        }
+      }
+
+      const index = {
+        members: buildScreenSegmentIndex(memberSegments, project),
+        nodes: buildScreenPointIndex(nodeItems, project),
+        plates: buildScreenSegmentIndex(plateSegments, project),
+      }
+      Object.assign(cache, { index, memberObject, nodeObject, plateObject, cameraKey })
+      return index
+    }
+
+    /** 光标在画布内的 CSS 像素坐标（与 `projectToCanvas` 同一坐标系）。 */
+    const cursorOnCanvas = () => {
+      const rect = canvas.getBoundingClientRect()
+      return [
+        ((pointer.x + 1) / 2) * rect.width,
+        ((1 - pointer.y) / 2) * rect.height,
+      ]
+    }
+
+    /**
      * 线框模式拾取。
      *
      * 顺序是**节点 → 构件 → 板轮廓**：节点是 5px 的小点，点中它比点中一条
-     * 线更难，所以 `Points` 阈值（9px）比 `Line`（6px）大；点中节点时选
-     * **连在它上面的构件**（store 的选中量是构件 id，节点没有独立选中态）。
+     * 线更难，所以节点容差（9px）比构件（6px）大；点中节点时选**连在它
+     * 上面的构件**（store 的选中量是构件 id，节点没有独立选中态）。
      *
-     * 阈值必须按屏幕像素折算成世界单位：`Raycaster` 的 threshold 是常量
-     * 世界长度，不折算的话远处点不中、近处整片都能点中。
+     * ## 为什么不再用 `Raycaster.intersectObject`
+     *
+     * 那会把**全部线段/节点**逐个做 3D 距离测试：2250 构件一次单击脚本
+     * 100 ms 量级。现在投影到屏幕建一次 AABB BVH（相机不变就复用），单击
+     * 只访问鼠标附近几个叶子。容差仍用 `WIRE_LINE_PICK_PIXELS` /
+     * `WIRE_NODE_PICK_PIXELS` 两个常量，语义按 CSS 像素——与点画的 10px
+     * 同一口径。
      */
     const pickWire = () => {
       // 未激活构件（施工阶段幽灵）在实体模式不可拾取，线框模式也必须一致：
       // 点到一根压暗的线不该选中它。
       const inactive = new Set((store.inactiveMemberIds ?? []).map(Number))
-      const thresholds = wirePickThresholds({
-        distance: camera.position.distanceTo(controls.target),
-        fovDeg: camera.fov,
-        viewportHeightPixels: canvas.clientHeight,
-      })
-      raycaster.params.Line.threshold = thresholds.line
-      raycaster.params.Points.threshold = thresholds.node
+      const index = ensureWirePickIndex()
+      if (index === null) return null
+      const cursor = cursorOnCanvas()
 
-      if (wireObjects.nodes !== null) {
-        const hits = raycaster.intersectObject(wireObjects.nodes.object, false)
-        if (hits.length > 0) {
-          const memberId = memberAtNode(wireObjects.nodes.ids[hits[0].index], inactive)
-          if (memberId !== null) return memberId
-        }
+      const nodeHit = index.nodes.nearest(cursor, WIRE_NODE_PICK_PIXELS)
+      if (nodeHit !== null) {
+        const memberId = memberAtNode(nodeHit.item.id, inactive)
+        if (memberId !== null) return memberId
       }
-      if (wireObjects.members !== null) {
-        const hits = raycaster.intersectObject(wireObjects.members.object, false)
-        if (hits.length > 0) {
-          // 非索引 LineSegments：命中下标是顶点下标，第 i 段 = 顶点 2i、2i+1。
-          const id = wireObjects.members.ids[Math.floor(hits[0].index / 2)]
-          if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
-        }
+      const memberHit = index.members.nearest(cursor, WIRE_LINE_PICK_PIXELS)
+      if (memberHit !== null) {
+        const id = memberHit.segment.memberId
+        if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
       }
-      if (wireObjects.plates !== null) {
-        const hits = raycaster.intersectObject(wireObjects.plates.object, false)
-        if (hits.length > 0) {
-          // 索引几何：命中下标是索引数组位置，每段 2 个索引。
-          const id = wireObjects.plates.segmentIds[Math.floor(hits[0].index / 2)]
-          if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
-        }
+      const plateHit = index.plates.nearest(cursor, WIRE_LINE_PICK_PIXELS)
+      if (plateHit !== null) {
+        const id = plateHit.segment.memberId
+        if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
       }
       return null
     }
@@ -2875,13 +3006,44 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return [((projected.x + 1) / 2) * rect.width, ((1 - projected.y) / 2) * rect.height]
     }
 
-    /** 吸附候选：派生结点 + 文档孤立节点（node）+ 文档构件首末点（endpoint）。 */
-    const drawCandidates = () =>
-      collectSnapCandidates({
-        nodes: store.geometry?.nodes ?? [],
-        isolatedNodes: store.document?.isolatedNodes ?? [],
-        members: store.document?.members ?? [],
-      })
+    /** 吸附候选的来源数组：缓存按这三个**引用**判定是否需要重建。 */
+    const snapSource = () => ({
+      nodes: store.geometry?.nodes ?? [],
+      isolatedNodes: store.document?.isolatedNodes ?? [],
+      members: store.document?.members ?? [],
+    })
+
+    /** 当前候选（命中缓存时零分配；几何/文档引用变了才重新收集）。 */
+    const drawCandidates = () => snapCandidateCache.get(snapSource())
+
+    /**
+     * 建立（或复用）候选的屏幕索引。
+     *
+     * 进入绘制态时预先建好，之后 mousemove 只查询；相机/画布变化时重建一次。
+     * 投影函数在这里缓存 `getBoundingClientRect()`：候选有 3000+ 个，逐个
+     * 读布局会把"省下来的投影"又还回去。
+     */
+    const ensureSnapScreenIndex = () => {
+      const candidates = drawCandidates()
+      const cameraKey = cameraProjectionKey()
+      if (snapScreenIndex !== null && snapScreenIndexCameraKey === cameraKey) {
+        return snapScreenIndex
+      }
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return null
+      const project = (point) => {
+        const projected = vec3(point).project(camera)
+        if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return undefined
+        return [
+          ((projected.x + 1) / 2) * rect.width,
+          ((1 - projected.y) / 2) * rect.height,
+          projected.z,
+        ]
+      }
+      snapScreenIndex = buildScreenPointIndex(candidates, project)
+      snapScreenIndexCameraKey = cameraKey
+      return snapScreenIndex
+    }
 
     /** 当前光标下的吸附结果（世界米）。没有落点 / 不在绘制态返回 undefined。 */
     const snapAtCursor = () => {
@@ -2891,9 +3053,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const planePoint = rayHitOnPlane(lastPointer, plane)
       const spacingMillimetres =
         workplaneState.axis === 'xy' ? (activeWorkplane().gridSpacing ?? 1000) : 1000
+      const screenIndex = drawState.mode === null ? null : ensureSnapScreenIndex()
       return snapDrawPoint({
         cursor: lastClientPointer,
         candidates: drawCandidates(),
+        ...(screenIndex === null ? {} : { screenIndex }),
         project: projectToCanvas,
         plane,
         planePoint,
@@ -3838,6 +4002,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         pendingLink = null
       }
       drawState = next
+      // 进入绘制态时把候选收集与屏幕索引**一次做好**：之后的 mousemove 只
+      // 查询索引。离开时丢掉索引（相机可能在非绘制态转过）。
+      if (next.mode !== null && next.mode !== before) {
+        drawCandidates()
+        ensureSnapScreenIndex()
+      } else if (next.mode === null) {
+        snapScreenIndex = null
+        snapScreenIndexCameraKey = null
+      }
       applyMouseButtons(null)
       renderDraw()
       if (drawState.mode !== before) notifyDrawModeChange()
@@ -4319,6 +4492,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       renderer.setSize(width, height, false)
       camera.aspect = width / height
       camera.updateProjectionMatrix()
+      // 画布尺寸变了，屏幕索引的像素坐标也变了：丢掉，下次需要时重建。
+      snapScreenIndex = null
+      snapScreenIndexCameraKey = null
       // 色标是绝对定位的 HTML：画布/窗口尺寸变了必须按新尺寸重排，
       // 否则变窄时它还停在旧位置（压住 gizmo 或越出画布右缘）。
       if (store.geometry !== null) renderLegend()
@@ -4465,6 +4641,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 图还挂在场景里、连提示都不刷新）。所以在**viewport 内部**兜住：
       // 把异常变成画布角落的一条提示，本次重建的其余部分照常收尾。
       try {
+        // 候选缓存按引用失效；主动清一次是为了覆盖"同一数组引用被就地改写"
+        // 的防御路径（正常编辑会整份替换数组，引用比较即可）。
+        if (geometryChanged || documentChanged) {
+          snapCandidateCache.invalidate()
+          snapScreenIndex = null
+          snapScreenIndexCameraKey = null
+        }
         if (
           geometryChanged ||
           documentChanged ||
