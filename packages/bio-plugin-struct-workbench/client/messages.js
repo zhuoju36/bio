@@ -148,7 +148,6 @@ export const workbenchMessages = {
     'workbench.link.name': "名称",
     'workbench.link.endpoint1': "端点 1",
     'workbench.link.endpoint2': "端点 2",
-    'workbench.link.stiffness': "刚度",
     'workbench.link.translation': "平动",
     'workbench.link.rotation': "转动",
     'workbench.link.edit-stiffness': "编辑刚度…",
@@ -1079,7 +1078,6 @@ export const workbenchMessages = {
     'workbench.link.name': "Name", // needs-review
     'workbench.link.endpoint1': "Endpoint 1", // needs-review
     'workbench.link.endpoint2': "Endpoint 2", // needs-review
-    'workbench.link.stiffness': "Stiffness", // needs-review
     'workbench.link.translation': "Translation", // needs-review
     'workbench.link.rotation': "Rotation", // needs-review
     'workbench.link.edit-stiffness': "Edit stiffness…", // needs-review

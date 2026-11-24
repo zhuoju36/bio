@@ -1,0 +1,16 @@
+[zh] 模型树：模型共 4 根构件 · 5 个节点 · 2 个支座▸节点5▾构件4柱 #1 · C1400×400梁 #2 · B1300×600梁 #3 · B2300×600柱 #4 · C2400×400▸板 / 墙▸支座2▸约束▸预应力 / 索▸荷载5▸施工阶段文档里没有分组（楼层/跨由特化插件解释，树不再按楼层分）。
+SHOT p44-en-case-tree.png
+[en] 表头：ID | Type | Section | Material | β | L / m | Status
+[en] 模型树：Model4 members · 5 nodes · 2 supports▸Nodes5▾Members4Column #1 · C1400×400Beam #2 · B1300×600Beam #3 · B2300×600Column #4 · C2400×400▸Slabs / Walls▸Supports2▸Constraints▸Prestress / Cables▸Loads5▸Cons
+SHOT p44-en-overview.png
+SHOT p44-en-model-tree.png
+SHOT p44-en-properties.png
+SHOT p44-en-results.png
+SHOT p44-en-loads.png
+SHOT p44-en-tables.png
+SHOT p44-en-properties-selected.png
+[en] 刷新后语言保持
+SHOT p44-en-after-reload.png
+SHOT p44-zh-restored.png
+控制台错误：0
+PASS
