@@ -13,13 +13,15 @@ import type {
   AnalysisModel,
   CaseOutcome,
   CaseResult,
+  ChainSolveInput,
+  ChainSolveResult,
   SolveOptions,
   SolveResult,
   StructSolverService,
 } from '@zhuoju36/bio-struct-analysis'
 
 import {
-  CONTINUATION_REQUIRES_P4_MESSAGE,
+  CONTINUATION_UNSUPPORTED_MESSAGE,
   invalidateCaseResults,
   runAnalysis,
   statusTableOf,
@@ -106,19 +108,246 @@ test('编排：请求结果谱工况时自动纳入它依赖的模态工况，�
   assert.equal(result.statuses['反应谱'], 'finished')
 })
 
-test('编排：带 continuesFrom 的工况是 could-not-start，原因含 P4，且绝不执行', async () => {
+test('编排：求解器没有 solveChain → 续算链全链 could-not-start，且绝不逐工况从零算', async () => {
   const solver = new CountingSolver()
   const model = baseModel([
     staticCase('A'),
     { ...staticCase('B'), continuesFrom: 'A' } as AnalysisCase,
   ])
   const result = await runAnalysis(solver, model, { cases: ['A', 'B'] })
-  assert.deepEqual(solver.calls, ['A'], '续算工况不允许被执行（更不能从零算）')
-  assert.equal(result.statuses['A'], 'finished')
+  // A 是链的一部分：不能先单独解 A（那解不出 B 需要的末态，等于给 B 一个假的前置）。
+  assert.deepEqual(solver.calls, [], '链上任何一步都不允许逐工况执行（更不能从零算）')
+  assert.equal(result.statuses['A'], 'could-not-start')
   assert.equal(result.statuses['B'], 'could-not-start')
-  assert.equal(result.problems['B']?.code, 'continuation-requires-p4')
-  assert.ok(result.problems['B']?.message.includes('P4'))
-  assert.equal(result.problems['B']?.message, CONTINUATION_REQUIRES_P4_MESSAGE)
+  assert.equal(result.problems['A']?.code, 'continuation-unsupported')
+  assert.equal(result.problems['B']?.code, 'continuation-unsupported')
+  assert.ok(
+    result.problems['B']?.message.includes(CONTINUATION_UNSUPPORTED_MESSAGE),
+    '原因码的固定文案必须出现（界面/测试按它识别"求解器不支持链"）',
+  )
+  assert.equal(result.cases['A'], undefined, '"没算"不能伪装成"算完了"')
+})
+
+test('编排：链类别内核不支持（时程续算）→ could-not-start + continuation-unsupported，不调用 solveChain', async () => {
+  const solver = new ChainSolver()
+  const model = baseModel([
+    staticCase('A'),
+    {
+      name: 'B',
+      type: 'time-history',
+      spec: {
+        type: 'time-history',
+        linearity: 'nonlinear',
+        method: 'direct',
+        dt: 0.01,
+        steps: 10,
+        loads: [{ node: 1, dof: 2, kind: 'const', a: -1000 }],
+      },
+      continuesFrom: 'A',
+    } as AnalysisCase,
+  ])
+  const result = await runAnalysis(solver, model, { cases: ['A', 'B'] })
+  assert.deepEqual(solver.chainCalls, [], '类别不支持时不该把链交给求解器（那是运行期才报错）')
+  assert.equal(result.statuses['A'], 'could-not-start')
+  assert.equal(result.statuses['B'], 'could-not-start')
+  assert.equal(result.problems['B']?.code, 'continuation-unsupported')
+  assert.match(result.problems['B']?.message ?? '', /没有"从某工况末态继续加载"的内核入口/)
+})
+
+test('编排：线性 ↔ 非线性混链 → could-not-start + continuation-unsupported（不是续算）', async () => {
+  const solver = new ChainSolver()
+  const model = baseModel([
+    staticCase('A'),
+    {
+      name: 'B',
+      type: 'nonlinear-static',
+      spec: {
+        type: 'nonlinear-static',
+        numSteps: 10,
+        tolerance: 1e-6,
+        maxIterations: 20,
+        loadApplication: 'full',
+      },
+      continuesFrom: 'A',
+    } as AnalysisCase,
+  ])
+  const result = await runAnalysis(solver, model, { cases: ['A', 'B'] })
+  assert.deepEqual(solver.chainCalls, [], '混链不交给求解器（那是链结构问题，不是数值问题）')
+  assert.equal(result.statuses['A'], 'could-not-start')
+  assert.equal(result.statuses['B'], 'could-not-start')
+  assert.equal(result.problems['B']?.code, 'continuation-unsupported')
+  assert.match(result.problems['B']?.message ?? '', /混了不同类别/)
+})
+
+/** 替身：实现了 `solveChain`，记录单工况调用与整链调用。 */
+class ChainSolver implements StructSolverService {
+  readonly solverId = 'chain-counting'
+  readonly solverVersion = '1.0.0'
+  readonly supportedTypes: readonly string[] = []
+  readonly calls: string[] = []
+  readonly chainCalls: (readonly string[])[] = []
+
+  readonly #failAt: string | undefined
+  readonly #chainLevelFailure: boolean
+
+  constructor(options: { readonly failAt?: string; readonly chainLevelFailure?: boolean } = {}) {
+    this.#failAt = options.failAt
+    this.#chainLevelFailure = options.chainLevelFailure === true
+  }
+
+  async solve(): Promise<SolveResult> {
+    throw new Error('编排层应调用 solveCase / solveChain，不应调用 solve()')
+  }
+
+  async solveCase(_model: AnalysisModel, caseName: string, _options?: SolveOptions): Promise<CaseOutcome> {
+    this.calls.push(caseName)
+    return { kind: 'static', result: caseResultOfValue() }
+  }
+
+  async solveChain(input: ChainSolveInput, _options?: SolveOptions): Promise<ChainSolveResult> {
+    this.chainCalls.push(input.caseNames)
+    if (this.#chainLevelFailure) {
+      return {
+        cases: Object.create(null) as Record<string, CaseOutcome>,
+        failure: { code: 'solve-failed', message: '替身：整条链一起失败（内核不指出哪一步）' },
+        provenance: fakeProvenance(),
+      }
+    }
+    const cases: Record<string, CaseOutcome> = Object.create(null) as Record<string, CaseOutcome>
+    for (const name of input.caseNames) {
+      if (name === this.#failAt) {
+        return {
+          cases,
+          failure: { caseName: name, code: 'solve-failed', message: `替身：${name} 求解失败` },
+          provenance: fakeProvenance(),
+        }
+      }
+      cases[name] = { kind: 'static', result: caseResultOfValue() }
+    }
+    return { cases, provenance: fakeProvenance() }
+  }
+}
+
+function caseResultOfValue(): CaseResult {
+  return {
+    displacements: Float64Array.from([0, 0, -0.001]),
+    reactions: Float64Array.from([0, 0, 1000]),
+  }
+}
+
+function fakeProvenance(): SolveResult['provenance'] {
+  return {
+    solverId: 'chain-counting',
+    solverVersion: '1.0.0',
+    kernelVersion: '1.0.0',
+    inputHash: 'deadbeef',
+    elementTypes: [],
+    timestamp: '2026-01-01T00:00:00.000Z',
+  }
+}
+
+test('编排：续算链整条只执行一次，链上每一步都有结果（不再逐工况重复求解）', async () => {
+  const solver = new ChainSolver()
+  const model = baseModel([
+    staticCase('A'),
+    { ...staticCase('B'), continuesFrom: 'A' } as AnalysisCase,
+    { ...staticCase('C'), continuesFrom: 'B' } as AnalysisCase,
+  ])
+  const result = await runAnalysis(solver, model, { cases: ['C'] })
+  assert.deepEqual(solver.calls, [], '链成员不能走单工况入口')
+  assert.deepEqual(solver.chainCalls, [['A', 'B', 'C']], '整条链只交给求解器一次（前置自动纳入）')
+  for (const name of ['A', 'B', 'C']) {
+    assert.equal(result.statuses[name], 'finished')
+    assert.equal(result.cases[name]?.kind, 'static')
+  }
+})
+
+test('编排：只请求链头时不走链（没有下游要传状态），链头仍是普通单工况', async () => {
+  const solver = new ChainSolver()
+  const model = baseModel([
+    staticCase('A'),
+    { ...staticCase('B'), continuesFrom: 'A' } as AnalysisCase,
+  ])
+  const result = await runAnalysis(solver, model, { cases: ['A'] })
+  assert.deepEqual(solver.calls, ['A'])
+  assert.deepEqual(solver.chainCalls, [], '下游没被请求，不需要为它推进状态')
+  assert.equal(result.statuses['A'], 'finished')
+})
+
+test('编排：链上某步失败 → 该步 not-finished，其后的步 could-not-start + 前置未完成', async () => {
+  const solver = new ChainSolver({ failAt: 'B' })
+  const model = baseModel([
+    staticCase('A'),
+    { ...staticCase('B'), continuesFrom: 'A' } as AnalysisCase,
+    { ...staticCase('C'), continuesFrom: 'B' } as AnalysisCase,
+  ])
+  const result = await runAnalysis(solver, model, { cases: ['A', 'B', 'C'] })
+  assert.equal(result.statuses['A'], 'finished', '失败前的步有结果')
+  assert.ok(result.cases['A'] !== undefined)
+  assert.equal(result.statuses['B'], 'not-finished')
+  assert.equal(result.problems['B']?.code, 'solve-failed')
+  assert.match(result.problems['B']?.message ?? '', /求解失败/, '错误原文必须保留')
+  assert.equal(result.statuses['C'], 'could-not-start', '下游不能从零算')
+  assert.equal(result.problems['C']?.code, 'predecessor-not-finished')
+  assert.equal(result.cases['C'], undefined)
+})
+
+test('编排：链级失败（内核不指出哪一步）→ 链上全部 not-finished，不指定替罪工况', async () => {
+  const solver = new ChainSolver({ chainLevelFailure: true })
+  const model = baseModel([
+    staticCase('A'),
+    { ...staticCase('B'), continuesFrom: 'A' } as AnalysisCase,
+  ])
+  const result = await runAnalysis(solver, model, { cases: ['A', 'B'] })
+  assert.equal(result.statuses['A'], 'not-finished')
+  assert.equal(result.statuses['B'], 'not-finished')
+  assert.equal(result.problems['A']?.code, 'solve-failed')
+  assert.equal(result.problems['B']?.code, 'solve-failed')
+})
+
+test('编排：分叉（A→B、A→C）是两条链，各自执行一次链头', async () => {
+  const solver = new ChainSolver()
+  const model = baseModel([
+    staticCase('A'),
+    { ...staticCase('B'), continuesFrom: 'A' } as AnalysisCase,
+    { ...staticCase('C'), continuesFrom: 'A' } as AnalysisCase,
+  ])
+  const result = await runAnalysis(solver, model, { cases: ['B', 'C'] })
+  assert.deepEqual(
+    [...solver.chainCalls].sort(),
+    [
+      ['A', 'B'],
+      ['A', 'C'],
+    ],
+    '内核只有"上一阶段末"一份状态，没有状态分叉：两条链各自从 A 推进',
+  )
+  for (const name of ['A', 'B', 'C']) assert.equal(result.statuses[name], 'finished')
+})
+
+test('编排：自指 / 悬空续算不会被当成"可执行链"——拓扑排序与悬空引用先把它拦下', async () => {
+  // 自指：依赖图上 A→A 是环，`planRun` 直接判 cycle（不猜顺序）。
+  const selfSolver = new ChainSolver()
+  const selfReference = await runAnalysis(
+    selfSolver,
+    baseModel([{ ...staticCase('A'), continuesFrom: 'A' } as AnalysisCase]),
+    { cases: ['A'] },
+  )
+  assert.deepEqual(selfSolver.calls, [])
+  assert.deepEqual(selfSolver.chainCalls, [])
+  assert.equal(selfReference.statuses['A'], 'could-not-start')
+  assert.equal(selfReference.problems['A']?.code, 'cycle')
+
+  // 悬空：前置工况不存在 = case-missing，同样不提交换算链。
+  const danglingSolver = new ChainSolver()
+  const dangling = await runAnalysis(
+    danglingSolver,
+    baseModel([{ ...staticCase('B'), continuesFrom: '不存在' } as AnalysisCase, staticCase('A')]),
+    { cases: ['B', 'A'] },
+  )
+  assert.deepEqual(danglingSolver.chainCalls, [])
+  assert.equal(dangling.statuses['B'], 'could-not-start')
+  assert.equal(dangling.problems['B']?.code, 'case-missing')
+  assert.equal(dangling.statuses['A'], 'finished', '无关工况照常执行')
 })
 
 test('编排：未实现类型 → could-not-start + NOT_IMPLEMENTED，不调用求解器', async () => {

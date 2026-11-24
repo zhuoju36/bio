@@ -3,6 +3,8 @@ import { test } from 'node:test'
 
 import {
   buildCaseGraph,
+  continuationChainClassOf,
+  continuationChainsFrom,
   invalidateDependents,
   planRun,
   topologicalOrder,
@@ -348,4 +350,88 @@ test('invalidateDependents：不修改入参（纯函数）', () => {
   const statuses: CaseStatusTable = { A: 'finished', B: 'finished' }
   invalidateDependents(graph, statuses, ['A'])
   assert.deepEqual(statuses, { A: 'finished', B: 'finished' })
+})
+
+/* ─────────────────── 续算链（P4：执行单位是整条链） ─────────────────── */
+
+test('续算链：一条线性链按拓扑序返回（链头在前，不受文档顺序影响）', () => {
+  const chains = continuationChainsFrom([linearCase('C', { continuesFrom: 'B' }), linearCase('B', { continuesFrom: 'A' }), linearCase('A')])
+  assert.deepEqual(chains, [['A', 'B', 'C']])
+})
+
+test('续算链：没有 continuesFrom 的工况各算一条"长度 1"的链（单工况仍是执行单元）', () => {
+  assert.deepEqual(continuationChainsFrom([linearCase('A'), linearCase('B')]), [['A'], ['B']])
+})
+
+test('续算链：分叉（A→B、A→C）是两条链，不是一条 [A,B,C]', () => {
+  // 内核只有"上一阶段末"一份状态：把 B、C 串起来会让 C 继承 B 的末态。
+  const chains = continuationChainsFrom([
+    linearCase('A'),
+    linearCase('B', { continuesFrom: 'A' }),
+    linearCase('C', { continuesFrom: 'A' }),
+  ])
+  assert.deepEqual(chains, [
+    ['A', 'B'],
+    ['A', 'C'],
+  ])
+})
+
+test('续算链：悬空 / 自指 / 环上的工况不进任何链（由悬空引用与环的报错负责）', () => {
+  const chains = continuationChainsFrom([
+    linearCase('A', { continuesFrom: '不存在' }),
+    linearCase('S', { continuesFrom: 'S' }),
+    linearCase('X', { continuesFrom: 'Y' }),
+    linearCase('Y', { continuesFrom: 'X' }),
+    linearCase('正常'),
+  ])
+  // 悬空 / 自指 / 环成员都成了"没有合法前置"的结点 → 各自一条单元素链；
+  // 它们**不会**被执行（planRun 报 case-missing / cycle），这里只钉住"不拼出假链"。
+  for (const chain of chains) {
+    assert.ok(chain.length === 1, `不该把断链/环拼成多步链：${JSON.stringify(chain)}`)
+  }
+  assert.ok(chains.every((chain) => (chain[0] ?? '').length > 0))
+})
+
+test('续算链：畸形输入（非数组 / 非对象条目）返回空而不抛', () => {
+  assert.deepEqual(continuationChainsFrom(undefined), [])
+  assert.deepEqual(continuationChainsFrom('nope'), [])
+  assert.deepEqual(continuationChainsFrom([null, 42, { name: '' }, { name: 'A' }]), [['A']])
+})
+
+test('续算链类别：只有 linear-static / nonlinear-static(standard) 能作为链端点', () => {
+  assert.equal(continuationChainClassOf(linearCase('A')), 'linear-static')
+  assert.equal(continuationChainClassOf(nonlinearCase('A')), 'nonlinear-static')
+  // p-Δ / 弧长 / 位移控制：末态是"一次加载到参考荷载"的终态，不是增量状态。
+  for (const solution of ['p-delta', 'arc-length', 'displacement-control'] as const) {
+    assert.equal(
+      continuationChainClassOf({
+        name: 'A',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 20,
+          loadApplication: 'full',
+          solution,
+        },
+      }),
+      undefined,
+      `solution=${solution} 不能作为续算端点`,
+    )
+  }
+  // 时程需要瞬态状态传递（未实现）/ 模态没有该语义。
+  assert.equal(
+    continuationChainClassOf({
+      name: 'TH',
+      type: 'time-history',
+      spec: { type: 'time-history', linearity: 'nonlinear', method: 'direct', dt: 0.01, steps: 10, loads: [] },
+    }),
+    undefined,
+  )
+  assert.equal(continuationChainClassOf({ name: 'M', type: 'modal', spec: { type: 'modal' } }), undefined)
+  // 畸形输入：返回 undefined 而不是抛。
+  assert.equal(continuationChainClassOf(undefined), undefined)
+  assert.equal(continuationChainClassOf({ name: 'X', type: 'linear-static' }), 'linear-static')
+  assert.equal(continuationChainClassOf({ name: 'X', type: 'unknown-type' }), undefined)
 })

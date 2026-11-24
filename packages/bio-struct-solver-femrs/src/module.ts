@@ -880,18 +880,23 @@ export interface FemrsStagedResult {
   /**
    * 逐阶段**累计**端力（CSR values）与偏移 / 单元 id / 逐单元口径列。
    *
-   * ⚠️ **可选**：内核 Rust 侧的 `StagedNonlinearStageResult.element_forces` 已经存在，
-   * 但 `StagedNonlinearResultJs`（wasm 绑定）**尚未导出**它——与本文件其它结果类型
-   * 同一套约定：缺省 = "这个产物没有端力"，而不是"端力为零"。
+   * **两级偏移**（`femrs` 的 `StagedNonlinearResultJs`，自 `50237a2` 起导出）：
+   *  - {@link elementForceOffsets}：**段偏移**（每个"阶段里的一个单元"一段，
+   *    长度 = 总段数 + 1，末项 = `elementForces.length`）；
+   *  - {@link elementForceStageOffsets}：**阶段偏移**（每个阶段在段序列里的区间，
+   *    长度 = `stageCount` + 1，末项 = `elementIds.length`）。
    *
-   * 导出后各字段的预期形态：`elementForces` / `elementForceOffsets` / `elementIds`
-   * 与 {@link FemrsStaticResult} 同构；`elementForceBases` / `elementForceTypes`
-   * 逐单元标注口径（共旋 = 全局分量、塑性铰 = 局部 12 元组），缺了它们下游会把
-   * 两种口径混算。适配层在 `solveStaged` 里按"有就映射、没有就如实缺省"处理，
-   * 所以产物一补齐就自动生效（不需要改适配层）。
+   * 为什么需要两级：活动集逐阶段增长，各阶段单元数不同，一个
+   * `stageCount × (n + 1)` 的二维偏移无法表达；两级偏移可自洽解码。
+   * 同一单元在多个阶段各占一段（**不按 id 去重**），所以取某阶段的端力时
+   * 要先按阶段偏移切段、再把段偏移**重新基准到 0**。
+   *
+   * ⚠️ **可选**：旧产物没有这些字段。缺省 = "这个产物没有端力"，而不是
+   * "端力为零"——适配层据此缺省，不补 0。
    */
   readonly elementForces?: Float64Array
   readonly elementForceOffsets?: Uint32Array
+  readonly elementForceStageOffsets?: Uint32Array
   readonly elementIds?: Uint32Array
   readonly elementForceBases?: readonly ('local' | 'global')[]
   readonly elementForceTypes?: readonly string[]

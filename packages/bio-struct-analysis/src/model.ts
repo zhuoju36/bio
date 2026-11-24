@@ -463,10 +463,12 @@ export interface LoadCase {
  */
 interface AnalysisCaseBase extends LoadCase {
   /**
-   * 初始条件：缺省 = 从零。给出时 = 继承该工况末态。
+   * 初始条件：缺省 = 从零。给出时 = 继承该工况末态，本工况荷载是**增量**。
    *
-   * ⚠️ 内核工况步（P4）落地前，带 `continuesFrom` 的工况**不允许执行**
-   * （既不是"从零算"，也不是静默忽略）——见编排层的 `could-not-start`。
+   * ⚠️ 这类工况**不能**走单工况入口（`solveCase`）：从零算会把"继承末态"偷换成
+   * "独立加载"。整条链由编排层交给 `solveChain` 执行（ADR-0024 §5 / P4），
+   * 材料状态（塑性铰）由内核跨步传递；链不合法或求解器不支持时，
+   * 该工况是 `could-not-start` + `continuation-unsupported`，**不是**从零算。
    */
   readonly continuesFrom?: string
 }

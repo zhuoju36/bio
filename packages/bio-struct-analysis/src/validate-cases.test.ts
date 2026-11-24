@@ -279,12 +279,78 @@ test('R2 反例：续算成环（A→B→C→A）在环上每条工况各报一�
 
 /* ── 规则 3：续算合法性（ADR §3 表） ──────────────────────────────── */
 
-test('R3 反例：线性静力带 continuesFrom → error（线性从零开始）', () => {
+test('R3 正例：线性静力 ↔ 线性静力 续算是合法链（P4：累计荷载 + 一次线性求解）', () => {
+  // 线性链是 P4 真正支持的两类链之一：每一步 = 累计荷载下的一次线性求解，
+  // 与"一次加载到终态"逐位等价（ADR-0024 §5 对拍①）。所以校验器不能拦它。
+  const document = baseDocument([linearCase('A'), linearCase('B', 'A')])
+  assertOk(validateProjectDocument(document, REGISTRIES), '线性静力续算链')
+  assertOk(validateForAnalysis(document, REGISTRIES), '线性静力续算链（分析级放行）')
+})
+
+test('R3 反例：线性静力不能从非线性静力续算（类型不兼容）', () => {
   const report = validateProjectDocument(
     baseDocument([nonlinearCase('A'), linearCase('B', 'A')]),
     REGISTRIES,
   )
-  assertHasError(report, 'case-continues-from-not-allowed', '线性静力续算')
+  assertHasError(report, 'case-continues-from-type-incompatible', '线性静力接非线性前置')
+})
+
+test('R3 反例：p-Δ / 弧长带 continuesFrom → error（不是可继续加载的增量状态）', () => {
+  const nonlinearDocument = (solution: 'p-delta' | 'arc-length'): ProjectDocument =>
+    baseDocument([
+      {
+        name: 'A',
+        type: 'nonlinear-static',
+        loads: [{ pattern: '恒载', factor: 1 }],
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 20,
+          loadApplication: 'full',
+          solution,
+          ...(solution === 'p-delta'
+            ? { pDelta: { maxIterations: 20, tolerance: 1e-6 } }
+            : { arcLength: { steps: 20, maxIterations: 20, tolerance: 1e-6, firstLambda: 0.1 } }),
+        },
+      },
+      nonlinearCase('B', 'A'),
+    ])
+  // 前置是 p-Δ / 弧长：末态是"一次加载到参考荷载"的终态，没有可继承的增量状态。
+  assertHasError(
+    validateProjectDocument(nonlinearDocument('p-delta'), REGISTRIES),
+    'case-continues-from-type-incompatible',
+    '从 p-Δ 续算',
+  )
+  assertHasError(
+    validateProjectDocument(nonlinearDocument('arc-length'), REGISTRIES),
+    'case-continues-from-type-incompatible',
+    '从弧长法续算',
+  )
+  // 自身是 p-Δ 并声明续算：直接拒绝。
+  const selfPdelta = baseDocument([
+    nonlinearCase('A'),
+    {
+      name: 'B',
+      type: 'nonlinear-static',
+      loads: [{ pattern: '恒载', factor: 1 }],
+      continuesFrom: 'A',
+      spec: {
+        type: 'nonlinear-static',
+        numSteps: 10,
+        tolerance: 1e-6,
+        maxIterations: 20,
+        loadApplication: 'full',
+        solution: 'p-delta',
+        pDelta: { maxIterations: 20, tolerance: 1e-6 },
+      },
+    },
+  ])
+  assertHasError(
+    validateProjectDocument(selfPdelta, REGISTRIES),
+    'case-continues-from-not-allowed',
+    'p-Δ 工况声明续算',
+  )
 })
 
 test('R3 反例：线性时程带 continuesFrom → error（不许靠定义保证）', () => {
@@ -681,12 +747,24 @@ test('旧版本文档：v3 被显式拒绝，错误文案说明"不做向后兼�
 
 /* ── 分析级：续算链 / 阶段拆除尚未实现（ADR §5） ─────────────────── */
 
-test('分析级：带 continuesFrom 的工况显式 NOT_IMPLEMENTED（不允许静力近似）', () => {
-  const document = baseDocument([nonlinearCase('A'), nonlinearCase('B', 'A')])
-  const save = validateProjectDocument(document, REGISTRIES)
-  assertOk(save, '保存级允许续算链概念')
-  const analysis = validateForAnalysis(document, REGISTRIES)
-  assertHasError(analysis, 'case-continuation-not-implemented', '分析级拒绝续算链')
+test('分析级：静力续算链放行（P4 已落地）；时程续算仍显式 NOT_IMPLEMENTED', () => {
+  // 静力增量续算（线性 / 非线性 standard）由 P4 接通：文档级合法 → 分析级也放行，
+  // 否则"保存得了、也算得了"的文档会被校验器拦在运行前。
+  const staticChain = baseDocument([nonlinearCase('A'), nonlinearCase('B', 'A')])
+  assertOk(validateProjectDocument(staticChain, REGISTRIES), '保存级')
+  assertOk(validateForAnalysis(staticChain, REGISTRIES), '分析级放行静力续算链')
+
+  // 直接积分非线性时程：文档级合法（ADR-0024 §3 允许），但内核还没有瞬态状态传递。
+  const timeHistoryChain = baseDocument([
+    nonlinearCase('A'),
+    timeHistoryCase('B', { linearity: 'nonlinear', continuesFrom: 'A' }),
+  ])
+  assertOk(validateProjectDocument(timeHistoryChain, REGISTRIES), '保存级允许时程续算')
+  assertHasError(
+    validateForAnalysis(timeHistoryChain, REGISTRIES),
+    'case-continuation-not-implemented',
+    '分析级拒绝时程续算',
+  )
 })
 
 test('分析级：施工阶段 deactivates 显式 NOT_IMPLEMENTED（内核无单元移除）', () => {

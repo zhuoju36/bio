@@ -31,6 +31,7 @@ import {
   caseAnalysisType,
   isCaseType,
   isNotImplementedCaseType,
+  continuationChainClassOf,
 } from '@zhuoju36/bio-struct-analysis'
 import { runAnalysis } from '@zhuoju36/bio-struct-orchestrator'
 import type {
@@ -43,10 +44,14 @@ import type {
   BucklingOutcome,
   CaseOutcome,
   CaseResult,
+  ChainSolveInput,
+  ChainSolveResult,
   ElementEndForceBasis,
+  ElementLoad,
   ElementLocalEndForces,
   ElementTemperature,
   LoadCase,
+  LoadEntry,
   LocalEndForcesOmission,
   ModalOutcome,
   ModalParticipation,
@@ -577,10 +582,13 @@ export class FemrsSolver implements StructSolverService {
       )
     }
     if (loadCase.continuesFrom !== undefined) {
-      // 编排层也会拦；这里再兜一层，防止调用方绕过编排直接解 IR。
+      // 编排层只会对链的**链头**单独调本入口；带 continuesFrom 的工况走到这里说明
+      // 调用方绕过了链（或直接解 IR）。单工况入口拿不到前置末态，从零算会把
+      // "继承末态"偷换成"独立加载"——这是 ADR-0024 §5 明令禁止的静默降级。
       throw new Error(
         `工况 ${JSON.stringify(caseName)} 声明了 continuesFrom=${JSON.stringify(loadCase.continuesFrom)}：` +
-          '续算链需要内核工况步（P4），当前不支持；**不会**退化成从零计算。',
+          '单工况入口拿不到前置工况的末态，从零计算会把"继承末态"偷换成"独立加载"。' +
+          '续算链必须整条交给 `solveChain` 执行（P4，内核工况步 + 材料状态跨步传递）。',
       )
     }
     // 时程的两种能力边界必须在入口显式拒绝，不能被"看起来在算"掩盖：
@@ -1010,6 +1018,414 @@ export class FemrsSolver implements StructSolverService {
       converged: result.converged,
       provenance: this.#provenance(inputHash, [...elementTypes].sort()),
     }
+  }
+
+  /**
+   * **续算链求解**（ADR-0024 §3 / §5，P4）——把 `continuesFrom` 链真正算出来。
+   *
+   * ## 两条路径（为什么线性链不走内核 staged）
+   *
+   * | 链类别 | 内核入口 | 状态传递 |
+   * |---|---|---|
+   * | `linear-static` | **逐步骤加荷载 + 一次线性求解**（`#solveCase`） | 不需要：叠加原理成立，累计荷载的解就是该步末态 |
+   * | `nonlinear-static` | `StagedFemModel.solve`（`solve_staged_nonlinear`） | **材料内部变量**由内核 `export_stage_state` / `import_stage_state` 跨阶段搬运 |
+   *
+   * 线性链走"累加荷载"不是图快：内核的阶段建模器**不接受**线性 `frame3d`
+   * （`FEMRS_STAGED_TYPES` 只有共旋 / 塑性铰 / 共旋桁架，理由见
+   * `assertStagedElementTypes` 的文案），而 `linear-static` 工况派生的正是
+   * `frame3d`。把线性链塞进 staged 会先撞上"线性单元不能进非线性路径"的
+   * 显式拒绝——这正说明"线性链 = 荷载累加"就是它该有的计算方式。
+   *
+   * 累加**按链上顺序**做：集中力按 `(node, dof)` 求和（顺序 = 首次出现顺序），
+   * 分布荷载按链上顺序拼接（求解侧逐分量求和，每条自己的 `ramp` 语义不变），
+   * 温度按单元求和，自重系数求和。于是"第 k 步"的解与"一次性加载到第 k 步总荷载"
+   * 走的是**同一条**代码路径、同一个荷载向量——ADR-0024 §5 对拍①要的逐位一致
+   * 由此在结构上成立，而不是靠容差凑。
+   *
+   * ## 非线性链：同模型 + 增量荷载 + 状态跨阶段
+   *
+   * 链上的模型**不变**（不激活 / 不拆除任何构件），所以每个阶段都是"同一套单元 +
+   * 本步的增量荷载"：第 0 阶段把全部单元加进去，之后每阶段只 `addLoad` 增量。
+   * 这是 `solve_staged_nonlinear` 的语义在"活动集不增长"时的特例，
+   * 也正是施工阶段被泛化成"工况步"（ADR-0024 §5）后它就跑的东西。
+   *
+   * 单元分布荷载与一次性非线性路径**同一套折算**（{@link frameDeadLoadOf}：
+   * 参考构形的 Hermite 一致节点力，死荷载），逐步骤加为增量结点力；末态端力里
+   * 按**累计**死荷载扣掉固端力（原因见 `elementEndForcesOf` 的注释）。
+   *
+   * ## 明确拒绝（不静默降级）
+   *
+   *  - 链结构不合法 / 链类别不支持 / 线性与非线性混链 → 抛可操作错误；
+   *  - 非线性链上的**自重**：非线性静力本身不允许 `gravity`（内核 Newton 路径没有
+   *    重力项），IR 校验的 `loadcase-gravity-in-nonlinear` 在 `#preflight` 就拦下；
+   *    链上更不能有——内核 staged 入口只对"本阶段新激活单元"施加重力，链上后续步
+   *    没有新增单元，那份自重即使过了 IR 校验也会被**静默丢掉**。
+   *    自重请折算成结点力（工况的 `forces`），或改用 `linear-static` 链
+   *    （线性链的自重按系数累加，是精确的）；
+   *  - 非线性链上各步的增量参数（`numSteps` / `maxIterations` / `tolerance`）不同 →
+   *    显式拒绝：`solve_staged_nonlinear` 的选项是**整条链一份**，用某一步的
+   *    参数偷偷算全部步，等于改了别步的 spec。
+   *
+   * ## 结果里**没有**的字段
+   *
+   * 内核 staged 入口只导出逐阶段位移 / 反力 / 端力：`mass` 与 `springForces`
+   * 在链的每一步结果里**缺省**（缺省 = 求解器没有导出，不是 0）。节点弹簧在
+   * staged 装配里本身就是 NOT_IMPLEMENTED，`#applyStagedRestraints` 会先拒绝；
+   * 所以 `springForces` 缺失与"没有弹簧"一致，`mass` 则请从模型 / 一次性分析读。
+   */
+  async solveChain(
+    input: ChainSolveInput,
+    _options: SolveOptions = {},
+  ): Promise<ChainSolveResult> {
+    const model = input.model
+    const chain = this.#chainCasesOf(model, input.caseNames)
+    const { module, inputHash } = await this.#preflight(model)
+    const provenance = this.#provenance(
+      inputHash,
+      [...new Set(model.elements.map((element) => element.type))].sort(),
+    )
+    // 结构已校验：链上全部工况同类（`#chainCasesOf` 保证）。
+    return chain[0]?.type === 'linear-static'
+      ? this.#solveLinearChain(module, model, chain, provenance)
+      : this.#solveNonlinearChain(module, model, chain, provenance)
+  }
+
+  /**
+   * 校验并取回链上的工况（按链序），同时钉住"这条链的两条硬约束"：
+   *
+   *  1. **链头从零开始**（不带 `continuesFrom`）、相邻两条真的接上；
+   *  2. **全链同类**：线性 ↔ 线性、非线性 ↔ 非线性；混链一律拒绝。
+   *
+   * 混合链为什么拒绝而不是近似：从线性末态续算非线性，前置只留下一份位移场，
+   * 没有可继承的材料状态（线性分析本来就没有），"几何非线性从一开始就带着
+   * 前一步的位移"是另一套语义（暖启动），不是续算；从非线性末态续算线性更需要
+   * 该状态的切线刚度与内力向量，内核没有这个入口（ADR-0024 §3 的兼容表）。
+   */
+  #chainCasesOf(model: AnalysisModel, caseNames: readonly string[]): readonly AnalysisCase[] {
+    const label = caseNames.length === 0 ? '（空）' : caseNames.map((name) => JSON.stringify(name)).join(' → ')
+    if (caseNames.length === 0) {
+      throw new Error(
+        '续算链是空的：至少要有链头（无 continuesFrom 的工况）才谈得上"从它续算"。' +
+          '请把链头一起放进 caseNames（链头在链序的第一个）。',
+      )
+    }
+    const byName = new Map<string, AnalysisCase>()
+    for (const loadCase of model.cases ?? []) byName.set(loadCase.name, loadCase)
+
+    const chain: AnalysisCase[] = []
+    for (const name of caseNames) {
+      const loadCase = byName.get(name)
+      if (loadCase === undefined) {
+        throw new Error(
+          `续算链 ${label} 上的工况 ${JSON.stringify(name)} 不在模型里：链上的每一步都必须是` +
+            '模型里真实存在的工况，否则无法确定它的荷载与初始条件。',
+        )
+      }
+      if (!isCaseType(loadCase.type)) {
+        throw new Error(
+          `续算链 ${label} 上的工况 ${JSON.stringify(name)} 类型 ${String(loadCase.type)} 不被本程序识别。`,
+        )
+      }
+      if (isNotImplementedCaseType(loadCase.type)) {
+        throw new Error(
+          `续算链 ${label} 上的工况 ${JSON.stringify(name)} 类型 ${loadCase.type} 尚未实现（NOT_IMPLEMENTED）：` +
+            '续算链不能包含未实现的工况类型。',
+        )
+      }
+      if (continuationChainClassOf(loadCase) === undefined) {
+        throw new Error(
+          `续算链 ${label} 上的工况 ${JSON.stringify(name)}（${loadCase.type}）没有"从某工况末态续算"的内核入口：` +
+            '本适配层支持 linear-static（线性静力）与 nonlinear-static 的 standard 解（非线性静力）。' +
+            '线性时程从零开始；时程续算需要瞬态状态传递（内核的瞬态积分不含状态更新）；' +
+            'p-Δ / 弧长 / 位移控制每一步都是"一次加载到参考荷载"的终态，不是可叠加的增量状态；' +
+            '模态 / 屈曲 / 反应谱 / 施工阶段没有该语义（ADR-0024 §3）。',
+        )
+      }
+      chain.push(loadCase)
+    }
+
+    const head = chain[0]
+    if (head === undefined) {
+      throw new Error(`续算链 ${label} 解析为空：这不该发生，请报告这个缺陷。`)
+    }
+    if (head.continuesFrom !== undefined) {
+      throw new Error(
+        `续算链 ${label} 的第一条工况 ${JSON.stringify(head.name)} 声明了 continuesFrom=` +
+          `${JSON.stringify(head.continuesFrom)}：链必须从**链头**（从零开始的工况）起，` +
+          '否则它的初始状态无从确定。请把前置工况补到 caseNames 的最前面。',
+      )
+    }
+    for (const [index, loadCase] of chain.entries()) {
+      if (index === 0) continue
+      const previous = chain[index - 1]
+      if (previous === undefined) continue
+      if (loadCase.continuesFrom !== previous.name) {
+        throw new Error(
+          `续算链 ${label} 在第 ${index + 1} 条断开：工况 ${JSON.stringify(loadCase.name)} 的 ` +
+            `continuesFrom=${describeValue(loadCase.continuesFrom)}，但它前一条是 ` +
+            `${JSON.stringify(previous.name)}。链上相邻两条必须真的接上（continuesFrom 指向前一条），` +
+            '否则中间那段状态没有来源。',
+        )
+      }
+    }
+    const firstClass = continuationChainClassOf(head)
+    for (const loadCase of chain) {
+      const chainClass = continuationChainClassOf(loadCase)
+      if (chainClass !== firstClass) {
+        throw new Error(
+          `续算链 ${label} 混了不同类别：链头 ${JSON.stringify(head.name)} 是 ${String(firstClass)}，` +
+            `而 ${JSON.stringify(loadCase.name)}（${loadCase.type}）是 ${String(chainClass)}。` +
+            '线性 ↔ 非线性混链不是"续算"：线性分析没有可继承的材料状态，' +
+            '而非线性末态的切线刚度 / 内力向量也没有线性续算入口（ADR-0024 §3 的兼容表）。' +
+            '请把链拆成同类的两段，或把整条链改成同一条分析路径。',
+        )
+      }
+    }
+    return chain
+  }
+
+  /**
+   * **线性链**：第 k 步 = 把链上前 k+1 步的荷载累加后做一次线性求解。
+   *
+   * 结果是**累计量**（该步末态相对全局零状态），与"一次加载到同一总荷载"同口径；
+   * 增量 = 相邻两步相减（由调用方做，见 `ChainSolveResult` 的说明）。
+   */
+  #solveLinearChain(
+    module: FemrsModule,
+    model: AnalysisModel,
+    chain: readonly AnalysisCase[],
+    provenance: Provenance,
+  ): ChainSolveResult {
+    // 1. **先算完全部累计荷载**：链必须可表示（自重范围 / 温度 α / 截面高度一致），
+    //    否则是"这条链本来就表达不了"的**前置条件问题**，不是"某一步没算出来"。
+    //    混在一起会让编排层把"链不合法"误报成 not-finished。
+    const accumulatedByStep: AccumulatedChainLoads[] = []
+    let accumulated: AccumulatedChainLoads = NO_CHAIN_LOADS
+    for (const loadCase of chain) {
+      accumulated = accumulateChainLoads(accumulated, loadCase)
+      accumulatedByStep.push(accumulated)
+    }
+
+    // 2. 逐步骤解：每步用"到该步为止的累计荷载"做一次线性求解（累计量口径）。
+    const cases: Record<string, CaseOutcome> = Object.create(null) as Record<string, CaseOutcome>
+    for (const [index, loadCase] of chain.entries()) {
+      const loads = accumulatedByStep[index]
+      if (loads === undefined) {
+        throw new Error(
+          `续算链累加荷载时少了第 ${index + 1} 步（工况 ${JSON.stringify(loadCase.name)}）：` +
+            '这不该发生，请报告这个缺陷。',
+        )
+      }
+      try {
+        const result = this.#solveCase(module, model, caseWithChainLoads(loadCase, loads))
+        cases[loadCase.name] = { kind: 'static', result }
+      } catch (error) {
+        // 某一步**数值失败**：已完成的前缀保留结果，不抛出整个调用——编排层据此
+        // 把下游置 could-not-start（ADR-0024 §2 执行规则 2）。
+        return {
+          cases,
+          failure: { caseName: loadCase.name, code: 'solve-failed', message: describeError(error) },
+          provenance,
+        }
+      }
+    }
+    return { cases, provenance }
+  }
+
+  /**
+   * **非线性链**：整条链交给内核 `solve_staged_nonlinear`（同模型 + 增量荷载 +
+   * 状态跨阶段），逐阶段结果映射成各步的 `CaseOutcome`。
+   *
+   * 与 {@link solveStaged} 的差别只有一条：这里的"阶段"不激活新构件——全部单元在
+   * 第 0 阶段一次加齐，之后每阶段只加本步增量荷载。状态传递（`Frame3DPlastic`
+   * 的 4 个铰 `θp / β / Wp / max|M|`）完全由内核做，本方法只负责建模与读数。
+   */
+  #solveNonlinearChain(
+    module: FemrsModule,
+    model: AnalysisModel,
+    chain: readonly AnalysisCase[],
+    provenance: Provenance,
+  ): ChainSolveResult {
+    const label = chain.map((loadCase) => JSON.stringify(loadCase.name)).join(' → ')
+    // 能力边界与阶段化同一份：内核阶段求解只支持 2 结点杆系（共旋 / 塑性铰 / 共旋桁架）。
+    assertStagedElementTypes(model)
+    const StagedModel = module.StagedFemModel
+    if (StagedModel === undefined) {
+      throw new Error(
+        `当前 femrs 产物没有 \`StagedFemModel\`，无法计算非线性续算链 ${label}：` +
+          '请升级并重建 femrs 的 WASM 产物（续算链需要内核 `solve_staged_nonlinear` 的' +
+          '状态跨阶段能力）。不会退回"逐工况 solveCase"——那会丢掉塑性铰状态，' +
+          '结果看起来完整却物理错误。',
+      )
+    }
+    const parameters = chain.map((loadCase) => this.#nonlinearParameters(caseSolveView(model, loadCase)))
+    const head = parameters[0]
+    if (head === undefined) {
+      throw new Error(`非线性续算链 ${label} 没有可用工况：这不该发生，请报告这个缺陷。`)
+    }
+    for (const [index, loadCase] of chain.entries()) {
+      const current = parameters[index]
+      if (current === undefined) continue
+      if (
+        current.loadSteps !== head.loadSteps ||
+        current.maxIter !== head.maxIter ||
+        current.tolerance !== head.tolerance
+      ) {
+        throw new Error(
+          `非线性续算链 ${label} 上各步的增量参数不一致：工况 ${JSON.stringify(loadCase.name)} 是 ` +
+            `numSteps=${current.loadSteps} / maxIterations=${current.maxIter} / tolerance=${current.tolerance}，` +
+            `而链头 ${JSON.stringify(chain[0]?.name ?? '')} 是 numSteps=${head.loadSteps} / ` +
+            `maxIterations=${head.maxIter} / tolerance=${head.tolerance}。` +
+            '内核 `solve_staged_nonlinear` 的选项是**整条链一份**（它一次推进整条路径），' +
+            '用某一步的参数算别的步等于悄悄改了那些步的 spec。请把链上各步的参数调成一致，' +
+            '或把链拆开。',
+        )
+      }
+    }
+    // 自重：非线性静力**根本不允许** gravity（内核的非线性 / 弧长求解没有重力项，
+    // 单元带 density 也不会折算成节点力）——IR 校验的 `loadcase-gravity-in-nonlinear`
+    // 已经在 `#preflight` 里把整份模型拦下，所以这里不再重复判定。链上更要拒绝：
+    // 内核 staged 入口只对"本阶段新激活单元"施加重力，链上后续步没有新增单元，
+    // 那份自重即使能过 IR 校验也会被静默丢掉（`solve_staged_nonlinear` §2.4）。
+
+    // ── 建模：全部结点 / 约束一次建好（所有阶段共用）────────────────
+    const dofs = model.dofs
+    const coords = new Map<number, Vector3>()
+    const stagedModel = new StagedModel(dofs)
+    for (const node of model.nodes) {
+      const coordinate: Vector3 = [node.coords[0], node.coords[1], node.coords[2]]
+      coords.set(node.id, coordinate)
+      stagedModel.addNode(node.id, coordinate[0], coordinate[1], coordinate[2])
+    }
+    this.#applyStagedRestraints(stagedModel, model, dofs, [{ name: `续算链 ${label}`, model }])
+
+    const elementById = new Map<number, AnalysisElement>()
+    for (const element of model.elements) elementById.set(element.id, element)
+    const noDistributedLoads: ReadonlyMap<number, ElementDistributedLoad> = new Map()
+
+    /** 每个阶段末的**累计**折算死荷载（端力修正要用累计量）。 */
+    const cumulativeDeadByStage: (ReadonlyMap<number, FrameDeadLoad> | undefined)[] = []
+    let cumulativeDead: ReadonlyMap<number, FrameDeadLoad> | undefined
+
+    for (const [index, loadCase] of chain.entries()) {
+      // 阶段自重要传 0：上面已拒绝链上任何非零重力（内核会把它静默丢掉）。
+      stagedModel.beginStage(0)
+      if (index === 0) {
+        // 全部单元在第 0 阶段出生（链不激活 / 不拆除构件）；分布荷载不随单元传，
+        // 而是逐步骤折算成增量结点力（与一次性非线性路径同一口径）。
+        for (const element of model.elements) {
+          this.#addStagedElement(stagedModel, element, coords, noDistributedLoads, new Map())
+        }
+      }
+      const distributed = elementDistributedLoadByElement(loadCase)
+      const stepDead = new Map<number, FrameDeadLoad>()
+      for (const [elementId, load] of distributed) {
+        const element = elementById.get(elementId)
+        if (element === undefined) {
+          throw new Error(
+            `续算链 ${label} 的工况 ${JSON.stringify(loadCase.name)} 给不存在的单元 ${elementId} ` +
+              '施加了分布荷载：无法折算成一致节点力。请检查 IR 的 elementLoads。',
+          )
+        }
+        const endpoints = frameEndpoints(element, coords)
+        stepDead.set(elementId, frameDeadLoadOf(element, endpoints.p1, endpoints.p2, load))
+      }
+      cumulativeDead = mergeFrameDeadLoads(cumulativeDead, stepDead)
+      cumulativeDeadByStage.push(cumulativeDead)
+
+      // ── 本步增量荷载 = 工况 forces + 本步分布荷载折算的死荷载 ─────────
+      // 先按 (node, dof) 求和再 addLoad：staged 的 addLoad 对同一 (node, comp)
+      // **累加**，但共享结点上多条折算贡献会与 forces 落到同一自由度，
+      // 逐条施加虽然结果相同却依赖内核实现细节；合并施加与 `#applyLoads` 同口径。
+      const merged = new Map<string, NodalLoadContribution>()
+      const pushLoad = (contribution: NodalLoadContribution): void => {
+        const key = `${contribution.node}:${contribution.dof}`
+        const existing = merged.get(key)
+        if (existing === undefined) merged.set(key, contribution)
+        else
+          merged.set(key, {
+            node: contribution.node,
+            dof: contribution.dof,
+            value: existing.value + contribution.value,
+          })
+      }
+      for (const force of loadCase.forces ?? []) {
+        pushLoad({ node: force.node, dof: force.dof, value: force.value })
+      }
+      for (const contribution of nodalLoadsOfFrameDeadLoads(model, stepDead)) pushLoad(contribution)
+      for (const contribution of merged.values()) {
+        stagedModel.addLoad(contribution.node, contribution.dof, contribution.value)
+      }
+    }
+
+    // ── 一次推进整条链 ─────────────────────────────────────────────
+    let result
+    try {
+      result = stagedModel.solve(head.maxIter, head.tolerance, head.loadSteps)
+    } catch (error) {
+      // 内核整条链一起推进，错误不带"第几步"：整条链失败，把错误原文交回编排层
+      // （不猜是哪一步背锅，见 ChainSolveFailure.caseName 的说明）。
+      return {
+        cases: Object.create(null) as Record<string, CaseOutcome>,
+        failure: {
+          code: 'solve-failed',
+          message:
+            `非线性续算链 ${label} 求解失败（内核 solve_staged_nonlinear）：${describeError(error)}`,
+        },
+        provenance,
+      }
+    }
+
+    const expectedDofs = model.nodes.length * dofs
+    if (result.dofs !== expectedDofs) {
+      throw new Error(
+        `内核对续算链 ${label} 报告 ${result.dofs} 个自由度，但模型是 ` +
+          `${model.nodes.length} 个结点 × ${dofs} = ${expectedDofs}：自由度布局对不上，` +
+          '位移无法按 id 归位（不会按错位的数据切片）。',
+      )
+    }
+    if (result.stageCount !== chain.length) {
+      throw new Error(
+        `内核返回 ${result.stageCount} 个阶段，续算链 ${label} 是 ${chain.length} 步：阶段结果无法按工况名对应。`,
+      )
+    }
+
+    const cases: Record<string, CaseOutcome> = Object.create(null) as Record<string, CaseOutcome>
+    for (const [index, loadCase] of chain.entries()) {
+      const start = index * expectedDofs
+      const displacements = result.displacements.slice(start, start + expectedDofs)
+      const reactions = result.reactions.slice(start, start + expectedDofs)
+      const globalEndForces = stagedStageEndForces(
+        result,
+        model,
+        index,
+        cumulativeDeadByStage[index],
+      )
+      // 逐步残差诊断：内核的阶段入口只给"该阶段 Newton 迭代总次数"，
+      // 不给逐步迭代数 / 残差序列。两个数组留空 = **未知**，不是"0 次迭代"
+      // （见 NonlinearOutcome 的说明）。loadSteps 是请求的增量步数；
+      // 内核折半重试会改变实际步数，这里不编造。
+      const nonlinear: NonlinearOutcome = {
+        loadSteps: head.loadSteps,
+        iterations: result.iterations[index] ?? 0,
+        converged: result.converged,
+        loadFactor: 1,
+        residualHistory: [],
+        stepIterations: [],
+        displacements,
+        reactions,
+      }
+      cases[loadCase.name] = {
+        kind: 'nonlinear',
+        result: {
+          displacements,
+          reactions,
+          ...(globalEndForces === undefined ? {} : { globalEndForces }),
+        },
+        nonlinear,
+      }
+    }
+    return { cases, provenance }
   }
 
   /**
@@ -3467,6 +3883,319 @@ function scaleFrameDeadLoads(
 /** 空工况表：null 原型（与静力路径一致，防止 `__proto__` 工况名改写原型）。 */
 function emptyCases(): Record<string, CaseResult> {
   return Object.create(null) as Record<string, CaseResult>
+}
+
+/* ─────────────────────── 续算链：荷载累加（P4） ─────────────────────── */
+
+/**
+ * 续算链上"到当前步为止"的**累计荷载**（线性链用；ADR-0024 §5）。
+ *
+ * 为什么不是"把每个工况的荷载向量加起来再求解"这么一句就完事：IR 的荷载有四种
+ * 载体（结点力 / 单元分布荷载 / 温度 / 自重系数），各自的合并语义不同——
+ *
+ * | 载体 | 合并 | 为什么 |
+ * |---|---|---|
+ * | `forces` | 按 `(node, dof)` **求和**，顺序 = 链上首次出现顺序 | 同一自由度只能有一个值；顺序固定保证求和与舍入路径可复现 |
+ * | `elementLoads` | 按链上顺序**拼接** | 求解侧（`elementDistributedLoadByElement`）逐分量求和，每条自己的 `ramp` 语义不能丢 |
+ * | `temperatureLoads` | 按单元求和（Δt / ΔTg） | 温度是**应变增量**，线性叠加；但 α 与截面高度必须一致，否则不是同一个温度场 |
+ * | `gravity` | 系数**求和** | 自重也是一种荷载样式；链上第 2 步再施加 50% 自重 = 累计 100% |
+ *
+ * 温度与自重都只能是"链上各步的贡献之和"，不能"后者覆盖前者"：覆盖会把前一步
+ * 已经加上去的温度 / 自重丢掉，结果偏小却看不出来。
+ */
+interface AccumulatedChainLoads {
+  readonly forces: readonly LoadEntry[]
+  readonly elementLoads: readonly ElementLoad[]
+  readonly temperatureLoads: readonly ElementTemperature[]
+  readonly gravity: number
+  /**
+   * 自重作用范围（`gravityElements`）。
+   *
+   * 累计后**只能**表达一种情况：所有施加自重的步要么都没给范围（= 全部单元），
+   * 要么给的是同一个单元集合。范围不同就无法用一对 `(gravity, gravityElements)`
+   * 表达"这批单元按这个系数、那批按那个系数"，此时显式失败（见
+   * {@link combineGravityElements}）。
+   */
+  readonly gravityElements?: readonly number[]
+}
+
+/** 续算链的"还没有累加任何一步"的荷载（全空 / 无自重）。 */
+const NO_CHAIN_LOADS: AccumulatedChainLoads = {
+  forces: [],
+  elementLoads: [],
+  temperatureLoads: [],
+  gravity: 0,
+}
+
+/** 把一条工况的荷载累加到链上已有的累计荷载里（见 {@link AccumulatedChainLoads}）。 */
+function accumulateChainLoads(
+  previous: AccumulatedChainLoads,
+  loadCase: AnalysisCase,
+): AccumulatedChainLoads {
+  // ── 结点力：按 (node, dof) 求和，顺序 = 链上首次出现顺序 ──────────
+  const forces: LoadEntry[] = previous.forces.map((force) => ({
+    node: force.node,
+    dof: force.dof,
+    value: force.value,
+  }))
+  const forceIndex = new Map<string, number>()
+  for (const [index, force] of forces.entries()) {
+    forceIndex.set(`${force.node}:${force.dof}`, index)
+  }
+  for (const force of loadCase.forces ?? []) {
+    const key = `${force.node}:${force.dof}`
+    const at = forceIndex.get(key)
+    if (at === undefined) {
+      forceIndex.set(key, forces.length)
+      forces.push({ node: force.node, dof: force.dof, value: force.value })
+      continue
+    }
+    const existing = forces[at]
+    if (existing === undefined) continue
+    forces[at] = { node: existing.node, dof: existing.dof, value: existing.value + force.value }
+  }
+
+  // ── 分布荷载：按链上顺序拼接（求解侧逐分量求和）────────────────────
+  const elementLoads: ElementLoad[] = [
+    ...previous.elementLoads,
+    ...(loadCase.elementLoads ?? []),
+  ]
+
+  // ── 温度：按单元求和（应变增量线性叠加）───────────────────────────
+  const temperatureLoads: ElementTemperature[] = previous.temperatureLoads.map((thermal) => ({
+    ...thermal,
+  }))
+  const thermalIndex = new Map<number, number>()
+  for (const [index, thermal] of temperatureLoads.entries()) thermalIndex.set(thermal.element, index)
+  for (const thermal of loadCase.temperatureLoads ?? []) {
+    const at = thermalIndex.get(thermal.element)
+    if (at === undefined) {
+      thermalIndex.set(thermal.element, temperatureLoads.length)
+      temperatureLoads.push({ ...thermal })
+      continue
+    }
+    const existing = temperatureLoads[at]
+    if (existing === undefined) continue
+    if (existing.alpha !== thermal.alpha) {
+      throw new Error(
+        `续算链上单元 ${thermal.element} 的温度荷载 α 不一致：工况 ` +
+          `${JSON.stringify(loadCase.name)} 给 ${String(thermal.alpha)}，前面的步给 ` +
+          `${String(existing.alpha)}。α 不同意味着不是同一个温度场，逐项相加没有物理意义。` +
+          '请把该单元的 α 统一（同一材料），或把这些温度荷载拆到不重叠的单元上。',
+      )
+    }
+    const depth = combineSectionDepth(existing, thermal, loadCase.name)
+    temperatureLoads[at] = {
+      element: existing.element,
+      dtUniform: existing.dtUniform + thermal.dtUniform,
+      ...(existing.dtGradient === undefined && thermal.dtGradient === undefined
+        ? {}
+        : { dtGradient: (existing.dtGradient ?? 0) + (thermal.dtGradient ?? 0) }),
+      alpha: existing.alpha,
+      ...(depth === undefined ? {} : { sectionDepth: depth }),
+    }
+  }
+
+  // ── 自重：系数求和 + 范围合并 ───────────────────────────────────
+  const gravity = previous.gravity + (loadCase.gravity ?? 0)
+  const gravityElements = combineGravityElements(previous, loadCase)
+
+  return { forces, elementLoads, temperatureLoads, gravity, ...(gravityElements === undefined ? {} : { gravityElements }) }
+}
+
+/**
+ * 同一单元的两条温度梯度荷载能否相加：截面高度必须一致。
+ *
+ * `sectionDepth` 决定自由曲率 `κ0 = −α·ΔTg/h`；两次加载的 `h` 不同意味着
+ * 同一个梯度对应不同的曲率，相加就是错的。缺省（都不给）时保持一致。
+ */
+function combineSectionDepth(
+  previous: ElementTemperature,
+  next: ElementTemperature,
+  caseName: string,
+): number | undefined {
+  if (previous.sectionDepth === undefined) return next.sectionDepth
+  if (next.sectionDepth === undefined) return previous.sectionDepth
+  if (previous.sectionDepth === next.sectionDepth) return previous.sectionDepth
+  throw new Error(
+    `续算链上单元 ${next.element} 的温度梯度截面高度不一致：工况 ${JSON.stringify(caseName)} 给 ` +
+      `${String(next.sectionDepth)}，前面的步给 ${String(previous.sectionDepth)}。` +
+      '截面高度不同 → 同一 ΔTg 的自由曲率不同，相加没有意义。请统一 sectionDepth。',
+  )
+}
+
+/**
+ * 合并两步的**自重作用范围**（`gravityElements`）。
+ *
+ * 累计后的 `(gravity, gravityElements)` 只能表达"这一批单元按同一个系数"，
+ * 所以只有当所有**施加自重**的步范围一致（都没给 = 全部，或给的是同一个集合）
+ * 时才可表达；否则显式失败——静默取其中一个范围会让另一批单元的自重凭空消失或
+ * 被重复施加，而结果看起来完全正常。
+ */
+function combineGravityElements(
+  previous: AccumulatedChainLoads,
+  loadCase: AnalysisCase,
+): readonly number[] | undefined {
+  const previousApplies = previous.gravity !== 0
+  const nextApplies = (loadCase.gravity ?? 0) !== 0
+  const nextRange = loadCase.gravityElements
+  if (!previousApplies) return nextRange
+  if (!nextApplies) return previous.gravityElements
+  const previousRange = previous.gravityElements
+  if (previousRange === undefined && nextRange === undefined) return undefined
+  if (previousRange !== undefined && nextRange !== undefined && sameElementSet(previousRange, nextRange)) {
+    return previousRange
+  }
+  throw new Error(
+    `续算链上多个工况同时施加自重，但作用范围不一致（工况 ${JSON.stringify(loadCase.name)} 给 ` +
+      `${nextRange === undefined ? '全部单元' : `[${nextRange.join(', ')}]`}，前面的步给 ` +
+      `${previousRange === undefined ? '全部单元' : `[${previousRange.join(', ')}]`}）。` +
+      'IR 的自重是"一个系数 + 一个单元范围"，表达不了"这批按这个系数、那批按另一个"；' +
+      '请把范围统一，或把不同范围的自重折算成结点力。',
+  )
+}
+
+/** 两个单元 id 列表是否表示同一个集合（顺序无关）。 */
+function sameElementSet(left: readonly number[], right: readonly number[]): boolean {
+  if (left.length !== right.length) return false
+  const leftSet = new Set(left)
+  for (const value of right) {
+    if (!leftSet.has(value)) return false
+  }
+  return true
+}
+
+/**
+ * 用**累计荷载**造一条"合成工况"给线性求解用。
+ *
+ * 只替换 `LoadCase` 的荷载字段，`type` / `spec` 原样保留（求解类型、哈希语义
+ * 都不变）；`continuesFrom` 也原样带着——线性数值入口（`#solveCase`）不读它，
+ * 带着只是让调试时能从工况对象看出"这是链上的一步"。
+ *
+ * 断言说明：`{...loadCase, ...}` 里新增的键（forces / elementLoads /
+ * temperatureLoads / gravity / gravityElements）都在 `AnalysisCaseBase` 上，
+ * 所以展开联合后的类型仍落在 `AnalysisCase` 内；TypeScript 对"跨两个字段的
+ * 判别联合"不做相关收窄（见 `model.ts` 的 `AnalysisCase` 注释），这里的字段
+ * 投影不改变 `type` / `spec` 的配对关系，因此不需要额外断言。
+ */
+function caseWithChainLoads(
+  loadCase: AnalysisCase,
+  loads: AccumulatedChainLoads,
+): AnalysisCase {
+  return {
+    ...loadCase,
+    ...(loads.forces.length === 0 ? {} : { forces: loads.forces }),
+    ...(loads.elementLoads.length === 0 ? {} : { elementLoads: loads.elementLoads }),
+    ...(loads.temperatureLoads.length === 0 ? {} : { temperatureLoads: loads.temperatureLoads }),
+    ...(loads.gravity === 0 ? {} : { gravity: loads.gravity }),
+    ...(loads.gravityElements === undefined ? {} : { gravityElements: loads.gravityElements }),
+  }
+}
+
+/**
+ * 逐个累加折算死荷载（链上各步的分布荷载 → 一致节点力，线性叠加）。
+ *
+ * 端力恢复要扣的是**累计**固端力：第 k 步的端力 = K·u − Σ_{j≤k} f_equiv,j
+ * （内核完全不知道"曾经有分布荷载"，它被折算成 `addLoad` 了，见
+ * `elementEndForcesOf` 的注释）。
+ */
+function mergeFrameDeadLoads(
+  previous: ReadonlyMap<number, FrameDeadLoad> | undefined,
+  next: ReadonlyMap<number, FrameDeadLoad>,
+): ReadonlyMap<number, FrameDeadLoad> {
+  const merged = new Map<number, FrameDeadLoad>()
+  if (previous !== undefined) {
+    for (const [elementId, deadLoad] of previous) merged.set(elementId, deadLoad)
+  }
+  for (const [elementId, deadLoad] of next) {
+    const existing = merged.get(elementId)
+    if (existing === undefined) {
+      merged.set(elementId, deadLoad)
+      continue
+    }
+    merged.set(elementId, {
+      local: existing.local.map((value, index) => value + (deadLoad.local[index] ?? 0)),
+      global: existing.global.map((value, index) => value + (deadLoad.global[index] ?? 0)),
+    })
+  }
+  return merged
+}
+
+/**
+ * 从内核**逐阶段端力**里取出第 `stageIndex` 个阶段的那一段，交给
+ * {@link elementEndForcesOf} 做统一校验 / 口径标注。
+ *
+ * 内核导出的是**两级偏移**（段偏移 + 阶段偏移，见 `FemrsStagedResult`）：
+ * 活动集逐阶段增长时一个阶段占若干"段"，段偏移是**全局**的（跨阶段连续），
+ * 所以取某阶段前必须把段偏移**重新基准到 0**，否则 `elementEndForcesOf`
+ * 的"首元素必须为 0"校验会失败——更重要的是那会把别的阶段的数值误当本阶段。
+ *
+ * 缺省（旧产物没有这些字段）= 没有端力，返回 `undefined`，**不补 0**。
+ */
+function stagedStageEndForces(
+  result: {
+    readonly elementForces?: Float64Array
+    readonly elementForceOffsets?: Uint32Array
+    readonly elementForceStageOffsets?: Uint32Array
+    readonly elementIds?: Uint32Array
+  },
+  model: AnalysisModel,
+  stageIndex: number,
+  deadLoadCorrections?: ReadonlyMap<number, FrameDeadLoad>,
+): ElementLocalEndForces | undefined {
+  const values = result.elementForces
+  const offsets = result.elementForceOffsets
+  const stageOffsets = result.elementForceStageOffsets
+  const elementIds = result.elementIds
+  if (
+    values === undefined ||
+    offsets === undefined ||
+    stageOffsets === undefined ||
+    elementIds === undefined
+  ) {
+    return undefined
+  }
+  const segmentStart = stageOffsets[stageIndex]
+  const segmentEnd = stageOffsets[stageIndex + 1]
+  if (segmentStart === undefined || segmentEnd === undefined) {
+    throw new Error(
+      `内核逐阶段端力的阶段偏移没有第 ${stageIndex + 1} 个阶段（长度 ${stageOffsets.length}）：` +
+        '端力无法按阶段切片。',
+    )
+  }
+  if (segmentStart > segmentEnd) {
+    throw new Error(
+      `内核逐阶段端力的阶段偏移在第 ${stageIndex + 1} 个阶段不单调：${segmentStart} > ${segmentEnd}。`,
+    )
+  }
+  const base = offsets[segmentStart]
+  if (base === undefined) {
+    throw new Error(`内核逐阶段端力的段偏移缺少第 ${segmentStart} 段：无法定位本阶段端力的起点。`)
+  }
+  const rebased = new Uint32Array(segmentEnd - segmentStart + 1)
+  for (let index = 0; index <= segmentEnd - segmentStart; index++) {
+    const value = offsets[segmentStart + index]
+    if (value === undefined) {
+      throw new Error(
+        `内核逐阶段端力的段偏移缺少第 ${segmentStart + index} 段：端力区间不完整。`,
+      )
+    }
+    rebased[index] = value - base
+  }
+  const end = offsets[segmentEnd]
+  if (end === undefined) {
+    throw new Error(`内核逐阶段端力的段偏移缺少第 ${segmentEnd} 段：端力区间不完整。`)
+  }
+  return elementEndForcesOf(
+    {
+      elementForces: values.slice(base, end),
+      elementForceOffsets: rebased,
+      elementIds: elementIds.slice(segmentStart, segmentEnd),
+    },
+    model,
+    'nonlinear',
+    deadLoadCorrections,
+  )
 }
 
 /**

@@ -675,7 +675,7 @@ test('组合：规范类别 category 可与 kind 并列写入，未知类别被�
 
 /* ───────────── 校验前置：候选文档不允许引入新的 error ───────────── */
 
-test('新建工况：参考工况不存在 / 阶数非正整数 / 线性静力续算都被拒绝（ADR-0024 §3）', () => {
+test('新建工况：参考工况不存在 / 阶数非正整数 / 混类续算被拒绝；线性↔线性续算放行（P4）', () => {
   const service = createService()
 
   // 模态阶数必须是正整数：0 会让求解器提取不出振型。
@@ -708,24 +708,58 @@ test('新建工况：参考工况不存在 / 阶数非正整数 / 线性静力�
     assert.equal(danglingReference.error.field, 'case.spec')
   }
 
-  // 线性静力声明 continuesFrom 是 error（线性从零开始，不继承末态）。
+  // 线性静力续算**线性静力**是合法的（P4：累计荷载 + 一次线性求解，
+  // 与一次加载到终态逐位等价）；新建端点必须放行，否则用户建不出线性链。
   const linearContinuation = caseRequest(service, {
     action: 'create',
     loadCase: {
       name: '线性续算',
       type: 'linear-static',
-      loads: [{ pattern: '恒载', factor: 1 }],
+      loads: [{ pattern: '恒载', factor: 0.5 }],
       continuesFrom: '恒载',
       spec: { type: 'linear-static' },
     },
   })
-  assert.equal(linearContinuation.ok, false)
-  if (!linearContinuation.ok) assert.equal(linearContinuation.error.field, 'case.continuesFrom')
+  assert.equal(linearContinuation.ok, true)
+  assert.ok(service.store.getCase('线性续算') !== undefined)
+
+  // 但**从非线性静力末态**线性续算是 error：线性求解没有那个状态的切线刚度 /
+  // 内力向量入口（ADR-0024 §3）。错误必须定位到 continuesFrom 字段。
+  caseRequest(service, {
+    action: 'create',
+    loadCase: {
+      name: '非线性',
+      type: 'nonlinear-static',
+      loads: [{ pattern: '恒载', factor: 1 }],
+      spec: {
+        type: 'nonlinear-static',
+        numSteps: 10,
+        tolerance: 1e-6,
+        maxIterations: 20,
+        loadApplication: 'full',
+      },
+    },
+  })
+  assert.ok(service.store.getCase('非线性') !== undefined)
+  const illegalContinuation = caseRequest(service, {
+    action: 'create',
+    loadCase: {
+      name: '非法续算',
+      type: 'linear-static',
+      loads: [{ pattern: '恒载', factor: 1 }],
+      continuesFrom: '非线性',
+      spec: { type: 'linear-static' },
+    },
+  })
+  assert.equal(illegalContinuation.ok, false)
+  if (!illegalContinuation.ok) {
+    assert.equal(illegalContinuation.error.field, 'case.continuesFrom')
+  }
 
   // 失败不能留下半条工况。
   assert.equal(service.store.getCase('模态'), undefined)
   assert.equal(service.store.getCase('屈曲'), undefined)
-  assert.equal(service.store.getCase('线性续算'), undefined)
+  assert.equal(service.store.getCase('非法续算'), undefined)
 })
 
 test('新建组合：linear-add 引用非线性工况是 error（就地拒绝，不给 warning 放行）', () => {

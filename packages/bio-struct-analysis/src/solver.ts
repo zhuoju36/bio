@@ -1,5 +1,5 @@
 import type { AnalysisType, ResponseSpectrumSpec, SpectrumCombineOptions } from './document.ts'
-import type { CaseStatus } from './case-graph.ts'
+import type { CaseStatus, ContinuationChainClass } from './case-graph.ts'
 import {
   DEFAULT_SPECTRUM_DAMPING_RATIO,
   DEFAULT_SPECTRUM_TARGET_MASS_RATIO,
@@ -817,6 +817,10 @@ export interface NonlinearOutcome {
    *
    * 正常情况下等于请求的 `loadSteps`；内核发生载荷增量折半重试时会**更多**。
    * 与 {@link stepIterations} / {@link residualHistory} 的条数一一对应。
+   *
+   * ⚠️ **续算链的步**是一个例外：内核的阶段入口（`solve_staged_nonlinear`，P4）
+   * 只给"该阶段迭代总次数"，不逐步导出。那种结果里本字段是**请求**的增量步数，
+   * 而下面两个诊断数组为空（见 {@link stepIterations}）。
    */
   readonly loadSteps: number
   /** Newton 迭代总次数（所有增量步之和）。 */
@@ -836,9 +840,17 @@ export interface NonlinearOutcome {
    * 第 i 个序列的长度 = `stepIterations[i] + 1`：首项是该步加载后的初始残差，
    * 末项是最后一次迭代开始时的残差（残差判据触发时即收敛残差）。
    * 它是**诊断**数据：`Math.log10` 相邻两项之差就是每步的下降量级。
+   *
+   * ⚠️ **空数组 = 未知**（续算链的步，见 {@link loadSteps}），不是"每步零个残差"。
+   * 消费方应把它当"求解器没提供逐步诊断"，不要当成收敛质量结论。
    */
   readonly residualHistory: readonly (readonly number[])[]
-  /** 每个增量步的 Newton 迭代次数（长度 = {@link loadSteps}）。 */
+  /**
+   * 每个增量步的 Newton 迭代次数（长度 = {@link loadSteps}）。
+   *
+   * ⚠️ 续算链的步里为空：内核阶段入口只给该阶段**总**迭代数
+   * （在 {@link iterations}），不给逐步分布。空 = 未知，不是"迭代 0 次"。
+   */
   readonly stepIterations: readonly number[]
   /** 最终构型的位移；载荷因子达到 1 时就是完整荷载下的解。 */
   readonly displacements: Float64Array
@@ -1063,8 +1075,23 @@ export const CASE_PROBLEM_CODES = [
   'predecessor-not-finished',
   /** 工况类型已声明、求解器尚未实现（`moving-load` / `steady-state` / `psd` / `hyperstatic`）。 */
   'not-implemented',
-  /** 续算链需要内核工况步（P4），当前不支持；**绝不**退化成"从零算"。 */
+  /**
+   * P2 的续算拒绝码（历史值，**P4 起本仓不再产生**）。
+   *
+   * P4 落地后静力续算链已真正可算，`continuation-requires-p4` 不再出现；
+   * 保留它是因为它出现在既有结果 / 文档 / 第三方求解器的取值里，删掉会让
+   * 旧记录变成"未登记的原因码"。新的拒绝（求解器没有 `solveChain`、
+   * 链的类型内核不支持）一律用 {@link CaseProblemCode} 的 `continuation-unsupported`。
+   */
   'continuation-requires-p4',
+  /**
+   * 这条续算链**当前无法执行**：求解器没有 `solveChain`，或链的类型不在
+   * {@link CONTINUATION_CHAIN_CLASSES} 里（时程 / p-Δ / 弧长 / 模态 … 没有续算语义）。
+   *
+   * 与 `continuation-requires-p4` 的区别是"原因不同、修法不同"：前者是"内核还没有入口"，
+   * 本码是"这个求解器 / 这条链的类型做不了"——消息里必须点名缺什么，**绝不**从零算。
+   */
+  'continuation-unsupported',
   /** 求解抛出错误（错误原文保留在 `message`）。 */
   'solve-failed',
   /** 非收敛 / 未达终态（结果可能返回，但不得当作有效设计结果）。 */
@@ -1296,6 +1323,64 @@ export interface StagedSolveResult {
   readonly provenance: Provenance
 }
 
+/**
+ * **续算链**（ADR-0024 §3 / §5，P4）的求解输入。
+ *
+ * 一条链 = 从"无 `continuesFrom` 的链头"沿 `continuesFrom` 走到底的一条**线性**
+ * 路径（分叉算两条链，见 `continuationChainsFrom`）。链**必须整体交给求解器**：
+ * 状态只存在于推进过程里，拆成多次单工况调用会丢掉材料内部状态（塑性 / 损伤），
+ * 那正是 ADR §5 被否方案里"最危险的一类错误"。
+ */
+export interface ChainSolveInput {
+  readonly model: AnalysisModel
+  /**
+   * 链上的工况名，**按拓扑序**（链头在前）。
+   *
+   * 约束（求解器必须校验，不满足就显式失败）：
+   *  - `caseNames[0]` 不带 `continuesFrom`（链头从零开始）；
+   *  - `caseNames[i].continuesFrom === caseNames[i-1]`（相邻两条真的接上）；
+   *  - 全链同一类别（{@link ContinuationChainClass}），不混线性 / 非线性。
+   */
+  readonly caseNames: readonly string[]
+}
+
+/**
+ * 续算链上**第一个**失败的工况。
+ *
+ * `cases` 里它之前的成员仍然有结果（链是增量推进的，前面的步已经完成）；
+ * 它自己与它之后的成员没有结果——编排层把下游置 `could-not-start`。
+ */
+export interface ChainSolveFailure {
+  /**
+   * 失败的工况名。
+   *
+   * **缺省** = 整条链一起失败、求解器无法指出是哪一步（非线性链由内核一次推进，
+   * 内核的错误不带"第几步"）。此时链上一个结果都没有，编排层必须把整条链
+   * 置 `not-finished` 并保留错误原文，而不是猜一个工况背锅。
+   */
+  readonly caseName?: string
+  /** 失败类别。本仓的 femrs 适配层目前只产生 `solve-failed`。 */
+  readonly code: 'solve-failed'
+  /** 错误原文 + 链上下文（不统一改写成"求解失败"）。 */
+  readonly message: string
+}
+
+/** 续算链的求解结果：**逐工况**结果 + 第一个失败。 */
+export interface ChainSolveResult {
+  /**
+   * 已完成的工况 → 该步的结果（`static` / `nonlinear`）。
+   *
+   * 每个 `CaseOutcome` 的位移 / 反力 / 端力是**累计量**（该步末态相对全局零状态），
+   * 与一次性求解同口径：增量 = 相邻两步相减，由调用方做。这样"链上第 k 步"
+   * 与"一次性加载到第 k 步的总荷载"可以直接对拍（ADR-0024 §5 对拍 ①②）。
+   */
+  readonly cases: Readonly<Record<string, CaseOutcome>>
+  /** 第一个失败的工况；缺省 = 整条链完成。 */
+  readonly failure?: ChainSolveFailure
+  /** 溯源信息；`inputHash` 绑定**整条链的 IR**（含各步 `spec` / `continuesFrom`）。 */
+  readonly provenance: Provenance
+}
+
 /** 结构求解器服务。 */
 export interface StructSolverService {
   /** 求解器标识，如 `femrs`。 */
@@ -1337,7 +1422,9 @@ export interface StructSolverService {
    *    `dt` 必须变哈希，否则旧结果不会过期）；
    *  - 不认识的类型 / 表达不了的参数**显式失败**（错误原文保留，不统一改写成
    *    "求解失败"）；
-   *  - 带 `continuesFrom` 的工况在 P4 之前**显式拒绝**（绝不从零偷算）。
+   *  - **带 `continuesFrom` 的工况必须拒绝**：单工况入口拿不到前置末态，从零算会
+   *    把"继承末态"偷换成"独立加载"。续算链一律走 {@link StructSolverService.solveChain}
+   *    （P4），编排层也只对链的**链头**（无 `continuesFrom`）单独调 `solveCase`。
    *
    * 缺省（不实现）的求解器不能被编排层选中做多工况分析——编排层会显式失败，
    * 不会退回 `solve()` 把一条结果复制给所有工况。
@@ -1360,6 +1447,33 @@ export interface StructSolverService {
    *  - 返回**累计**量（阶段末状态），不做"增量"折算——那是编排层的职责。
    */
   solveStaged?(input: StagedSolveInput, options?: SolveOptions): Promise<StagedSolveResult>
+  /**
+   * **续算链求解**（可选能力；ADR-0024 §3 / §5，P4）。
+   *
+   * 编排层在依赖图上确认"链结构合法、链头可启动"之后，用它把**整条链**一次算完。
+   * 分叉（两条工况都从同一条续算）是两条链：内核只有"上一阶段末"一份状态，
+   * 没有状态分叉，硬塞成一条链会让第二条继承错的前置。
+   *
+   * ## 为什么必须可选
+   *
+   * 不支持续算的求解器（旧适配层 / 只做线性的第三方求解器）**必须显式缺席**：
+   * 编排层据此把整条链置 `could-not-start` + `continuation-unsupported`。
+   * 声明了却退回"逐工况 `solveCase`"会更糟——那会把"继承末态"偷换成"从零加载"，
+   * 结果看起来完整却答非所问（ADR-0024 §5 被否方案）。
+   *
+   * ## 实现必须
+   *
+   *  - 校验链结构（链头不带 `continuesFrom`、相邻两条真的接上）与链类别；
+   *    不合法 / 类别不支持 → **显式失败**，错误原文可操作；
+   *  - 每一步的结果作为**累计量**返回（位移 / 反力 / 端力 = 该步末态相对全局零状态），
+   *    与一次性求解同口径——这样"链上第 k 步"可以直接与"一次加载到第 k 步总荷载"
+   *    对拍（ADR-0024 §5 出口判据 ①②）；
+   *  - 状态传递由内核完成：**材料内部变量**（塑性铰）/ 损伤必须跨步保留，
+   *    只传位移是错的（同一份 ADR 的"被否方案"最后一行）；
+   *  - 某一步数值失败时**不要**抛出整个调用：返回已完成前缀的 `cases` +
+   *    `failure`（第一个失败及其错误原文），由编排层把下游置 `could-not-start`。
+   */
+  solveChain?(input: ChainSolveInput, options?: SolveOptions): Promise<ChainSolveResult>
 }
 
 /**

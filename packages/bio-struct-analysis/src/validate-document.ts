@@ -3478,7 +3478,8 @@ export function validateProjectDocument(
           add(
             'stage-analysis-type-unsupported',
             `${caseLabel} 是施工阶段工况，但文档里还有 ${otherType} 工况；` +
-              '阶段化只支持线性逐阶段求解（非线性阶段要等 P4 的工况步）。' +
+              '施工阶段是"整份文档只做阶段分析"的分析主体（非线性阶段由内核 staged 入口推进），' +
+              '与其它分析主体混在同一个模型里，结果归属无法解释。' +
               '请把分析分开做，或删除其中一类工况。',
             'error',
             subject,
@@ -4543,12 +4544,46 @@ function checkCaseContinuation(
     )
     return
   }
-  if (selfClass === 'linear') {
+  // p-Δ / 弧长 / 位移控制：每一步都是"一次加载到参考荷载"的终态，没有"在既有状态上
+  // 继续加载"的语义（弧长法的 λ 甚至是路径上的未知量）。让它们参与续算只能靠
+  // "把末态当初始位移重新加载"——那是暖启动，不是续算（ADR-0024 §3）。
+  if (isNonIncrementalNonlinearSolution(loadCase)) {
     add(
       'case-continues-from-not-allowed',
-      `${caseLabel} 是${caseTypeLabel(loadCase.type)}，却给了 continuesFrom；` +
-        '线性分析从零状态开始，续算没有意义（ADR-0024 §3）。' +
-        '请删除 continuesFrom；要表达"先施工后加载"，请用非线性 / 直接积分时程的续算链。',
+      `${caseLabel} 是${caseTypeLabel(loadCase.type)}（solution: ` +
+        `${String(loadCase.type === 'nonlinear-static' ? loadCase.spec.solution : undefined)}），` +
+        '它的末态是"一次加载到参考荷载"的终态，不是可继续加载的增量状态，因此不能声明续算；' +
+        '前置工况用它做续算起点同样没有意义（ADR-0024 §3）。' +
+        '请改用 solution: \'standard\' 的非线性静力链，或删除 continuesFrom。',
+      'error',
+      subject,
+    )
+    return
+  }
+  if (isNonIncrementalNonlinearSolution(predecessor)) {
+    add(
+      'case-continues-from-type-incompatible',
+      `${caseLabel} 不能从工况 ${JSON.stringify(continuesFrom)} 续算：前置的 ` +
+        `${caseTypeLabel(predecessor.type)} 是"一次加载到参考荷载"的终态（p-Δ / 弧长 / 位移控制），` +
+        '没有可继承的增量状态（ADR-0024 §3）。请把前置改成 standard 解的非线性静力工况。',
+      'error',
+      subject,
+    )
+    return
+  }
+  if (selfClass === 'linear') {
+    // P4：**线性静力 ↔ 线性静力**是合法的续算链：每一步都是"累计荷载下的一次线性
+    // 求解"，与"一次加载到终态"在数学上等价（叠加原理），而且这正是内核没有
+    // "线性阶段"入口时唯一正确的表达方式。前置必须也是线性静力——从非线性末态
+    // 线性续算需要该状态的切线刚度与内力向量，内核没有这个入口。
+    if (predecessorClass === 'linear') return
+    add(
+      'case-continues-from-type-incompatible',
+      `${caseLabel} 是线性静力，但前置 ${JSON.stringify(continuesFrom)} 是` +
+        `${caseTypeLabel(predecessor.type)}：线性静力只能从**线性静力**续算` +
+        '（荷载累加 + 一次线性求解，与一次加载逐位等价）；' +
+        '非线性末态的切线刚度 / 内力向量没有线性续算入口（ADR-0024 §3）。' +
+        '请把前置改成线性静力，或把本条改成同类的非线性续算。',
       'error',
       subject,
     )
@@ -4558,7 +4593,7 @@ function checkCaseContinuation(
     add(
       'case-continues-from-not-allowed',
       `${caseLabel} 是${caseTypeLabel(loadCase.type)}，它没有"从某工况末态续算"的语义；` +
-        '只有非线性静力与直接积分时程可以续算（ADR-0024 §3）。请删除 continuesFrom。',
+        '只有线性静力 / 非线性静力 / 直接积分时程可以续算（ADR-0024 §3）。请删除 continuesFrom。',
       'error',
       subject,
     )
@@ -4572,7 +4607,8 @@ function checkCaseContinuation(
       'case-continues-from-type-incompatible',
       `${caseLabel}（${caseTypeLabel(loadCase.type)}）不能从工况 ` +
         `${JSON.stringify(continuesFrom)}（${caseTypeLabel(predecessor.type)}）续算：` +
-        '续算要求前置工况也是非线性静力或直接积分时程（线性 / 模态 / 屈曲 / 反应谱 / 施工阶段的状态不能传递）。',
+        '续算要求前置工况也是非线性静力或直接积分时程（模态 / 屈曲 / 反应谱 / 施工阶段的状态不能传递；' +
+        '线性静力只有线性静力能接）。',
       'error',
       subject,
     )
@@ -4603,6 +4639,17 @@ function checkCaseContinuation(
       )
     }
   }
+}
+
+/**
+ * `nonlinear-static` 里**不是**增量状态推进的解法：p-Δ / 弧长 / 位移控制。
+ *
+ * 它们都是"一次加载到参考荷载"的终态（弧长法的载荷因子甚至是路径上的未知量），
+ * 没有"在既有状态上继续加载"的语义，所以不能作为续算链的端点（ADR-0024 §3）。
+ */
+function isNonIncrementalNonlinearSolution(loadCase: DocumentLoadCase): boolean {
+  if (loadCase.type !== 'nonlinear-static') return false
+  return (loadCase.spec.solution ?? 'standard') !== 'standard'
 }
 
 /**
@@ -4836,15 +4883,36 @@ function checkStagedConstructionCase(
 }
 
 /**
+ * 分析期**支持**的续算端点类型（P4 落地范围）。
+ *
+ * 与 `checkCaseContinuation` 的判定同源而不是各写一份：文档级的"类型配对"规则
+ * 决定一条链能不能建，分析级的这个问题只回答"这一类工况本身有没有续算入口"。
+ * 时程续算（含 FNA）不在这里——它需要瞬态状态跨分析传递（ADR-0024 §3 允许，
+ * 内核未实现）。p-Δ / 弧长 / 位移控制的续算在文档级就被拒绝，走到这里时
+ * 还带 continuesFrom 说明文档本身有问题，同样不放行。
+ */
+function isSupportedContinuationCase(loadCase: Record<string, unknown>): boolean {
+  const type: unknown = loadCase['type']
+  if (type === 'linear-static') return true
+  if (type !== 'nonlinear-static') return false
+  const spec: unknown = loadCase['spec']
+  const solution = isRecord(spec) ? spec['solution'] : undefined
+  return solution === undefined || solution === 'standard'
+}
+
+/**
  * **分析级**校验（ADR-0024 §1：保存允许、分析拒绝）。
  *
  * 在 {@link validateProjectDocument} 之上追加两类**只在"要算"时才成立**的拒绝：
  *
  *  1. `NOT_IMPLEMENTED` 工况类型（moving-load / steady-state / psd / hyperstatic）：
  *     声明与保存是合法的，求解没有实现——拒绝而不是静默降级成静力；
- *  2. 续算链：内核的"工况步 + 材料状态传递"（ADR-0024 §5）尚未落地，
- *     任何 `continuesFrom` 在分析期显式 NOT_IMPLEMENTED（不允许"用静力近似"）；
- *  3. 施工阶段的 `deactivates`（单元拆除）：需要 P4 的单元移除与状态处理。
+ *  2. 续算链：内核对**静力增量续算**（`linear-static` ↔ `linear-static`、
+ *     `nonlinear-static` standard ↔ 同类）已有工况步入口（P4，ADR-0024 §5），
+ *     分析期放行；时程续算（需要瞬态状态传递）仍是 NOT_IMPLEMENTED——
+ *     放行一个算不出来的链，等于让用户在运行期才撞见"算不了"；
+ *  3. 施工阶段的 `deactivates`（单元拆除）：内核 staged 入口只支持活动集单调增长，
+ *     没有单元移除与被拆构件的状态处理。
  *
  * 文档级问题与这里的问题合并返回（用户一次看到全部）；`ok` 仍只表示没有 error。
  */
@@ -4885,14 +4953,21 @@ export function validateForAnalysis(
 
     const continuesFrom: unknown = loadCase['continuesFrom']
     if (typeof continuesFrom === 'string' && continuesFrom.length > 0) {
-      add(
-        'case-continuation-not-implemented',
-        `${caseLabel} 使用 continuesFrom（从 ${JSON.stringify(continuesFrom)} 的末态续算），` +
-          '但内核的"工况步 + 材料状态传递"（ADR-0024 §5）尚未落地：' +
-          '本期**显式 NOT_IMPLEMENTED**，不允许用静力近似——只传刚度不传材料状态会算错而看起来正常。',
-        'error',
-        name,
-      )
+      // P4：静力增量续算已落地（ADR-0024 §5），分析与执行都走 `solveChain`。
+      // 仍不支持的是**时程续算**（需要瞬态状态传递，内核的瞬态积分不含状态更新）
+      // 以及 p-Δ / 弧长 / 位移控制（不是增量状态，文档级校验已拒绝）。
+      if (!isSupportedContinuationCase(loadCase)) {
+        add(
+          'case-continuation-not-implemented',
+          `${caseLabel} 使用 continuesFrom（从 ${JSON.stringify(continuesFrom)} 的末态续算），` +
+            '但这一类续算目前没有内核入口：静力增量续算（线性静力 / 非线性静力的 standard 解）' +
+            '已经落地，而**时程续算**需要瞬态状态（位移 / 速度 / 材料状态）跨分析传递，' +
+            '内核的瞬态积分还不含状态更新。**显式拒绝**而不是用静力近似——' +
+            '只传刚度不传材料状态会算错而看起来正常。请删除 continuesFrom，或改用静力续算链。',
+          'error',
+          name,
+        )
+      }
     }
 
     if (type === 'staged-construction' && isRecord(loadCase['spec'])) {
@@ -4905,8 +4980,8 @@ export function validateForAnalysis(
             add(
               'case-stage-deactivation-not-implemented',
               `${caseLabel} 的阶段 ${JSON.stringify(stage['name'])} 声明了 deactivates（单元拆除），` +
-                '但内核还没有单元移除与状态处理（ADR-0024 §5 的工况步尚未落地）。' +
-                '请删掉 deactivates，或等 P4。',
+                '但内核的 staged 入口只支持"活动集单调增长"（拆除 / 钝化报 INVALID_MODEL），' +
+                '没有单元移除与被拆构件的状态处理。请删掉 deactivates（把拆除后的结构建成独立的工况 / 模型）。',
               'error',
               name,
             )
