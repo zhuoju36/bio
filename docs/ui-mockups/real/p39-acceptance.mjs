@@ -204,7 +204,7 @@ const hud = await promptText()
 note(`① HUD：${JSON.stringify(hud)}`)
 expect(hud.includes('点取连接端点 1'), 'HUD 应提示点取连接端点 1')
 expect(hud.includes('吸附：节点 > 构件端点 > 网格'), 'HUD 应显示吸附优先级')
-expect(hud.includes('✓') || (await page.getByRole('button', { name: '✓ 绘制中', exact: true }).count()) > 0, '按钮标题应变成 ✓ 绘制中')
+expect((await page.getByRole('button', { name: '✓ 连接', exact: true }).count()) > 0, '按钮标题应变成 ✓ 连接')
 
 await clickWorld(0, 0)
 const hud2 = await promptText()
