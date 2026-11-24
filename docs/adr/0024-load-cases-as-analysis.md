@@ -139,7 +139,7 @@ interface DocumentLoadCombination {
 
 ### 6. 派生版本
 
-文档→IR 映射改变 → 派生 fingerprint 升版（当前 `default/v27` → 新版本号）。
+文档→IR 映射改变 → 派生 fingerprint 升版：**`default/v27` → `default/v28`**（已随本 ADR 落地，见 `derive.ts` 的 v27→v28 变更条目）。
 **证据要求**：结构等价的模型，其 IR 与结果在重构前后必须逐位一致（除 fingerprint 标签）；
 不一致的必须逐条列出原因。
 
