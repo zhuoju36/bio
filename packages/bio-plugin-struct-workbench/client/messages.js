@@ -372,6 +372,9 @@ export const workbenchMessages = {
     'workbench.results.buckling-modes-omitted': '屈曲模态未随结果传输（数据过大）。',
     'workbench.results.factors-empty-view': '没有可显示的屈曲因子：内核没有返回 buckling.factors。',
     'workbench.results.th-case-problem': '工况「{name}」（{status}）没有产出结果：{message}',
+    'workbench.results.th-select-case':
+      '当前结果里有 {count} 条时程工况：请在功能区「工况 / 组合」下拉里选择一条时程工况，' +
+      '再查看它的峰值表与时间-位移曲线（不同工况的峰值不能混着看）。',
     'workbench.results.th-stale': '当前结果没有时程数据：这条时程工况没有产出结果（原因见上）。',
     'workbench.results.th-none': '当前结果没有时程数据：先建时程工况并求解。',
     'workbench.results.read-error': ' 读取结果失败：{error}',
@@ -1352,6 +1355,8 @@ export const workbenchMessages = {
     'workbench.results.buckling-modes-omitted': 'Buckling modes were not transferred with the result (data too large).', // needs-review
     'workbench.results.factors-empty-view': 'No buckling factors to display: the kernel returned no buckling.factors.', // needs-review
     'workbench.results.th-case-problem': 'Case "{name}" ({status}) produced no results: {message}', // needs-review
+    'workbench.results.th-select-case':
+      'This result has {count} time-history cases: pick one in the "Case / Combination" ribbon dropdown to see its peak table and time-displacement curve (peaks from different cases must not be mixed).', // needs-review
     'workbench.results.th-stale': 'The current result has no time-history data: this time-history case produced no results (reason above).', // needs-review
     'workbench.results.th-none': 'The current result has no time-history data: create a time-history case and solve first.', // needs-review
     'workbench.results.read-error': ' Failed to read results: {error}', // needs-review
