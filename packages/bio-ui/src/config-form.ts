@@ -11,6 +11,8 @@ import type { ConfigDescribe, ConfigField } from '@zhuoju36/bio-core'
  * 因此**插件不写任何设置界面代码**，也不需要把插件类带进浏览器。
  */
 
+import { t } from './i18n.ts'
+
 /** 渲染器选项。 */
 export interface ConfigFormOptions {
   /** 当前有效值（三层合并后的）。 */
@@ -115,8 +117,8 @@ export function renderConfigForm(
     if (options.overridden?.has(key) === true) {
       const badge = document.createElement('span')
       badge.className = 'bio-config-override'
-      badge.textContent = '已覆盖'
-      badge.title = '这个值不是默认值，是有人改过'
+      badge.textContent = t('bio-ui.config-form.1')
+      badge.title = t('bio-ui.config-form.2')
       label.append(badge)
     }
     if (field.description !== undefined) {

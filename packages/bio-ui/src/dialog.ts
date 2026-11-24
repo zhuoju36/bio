@@ -23,6 +23,8 @@
  * 都由使用方填，这里只保证窗口壳、单实例、拖动、Esc、无障碍属性。
  */
 
+import { t } from './i18n.ts'
+
 import type { DialogGeometry, ShellLayout } from './layout.ts'
 import {
   DIALOG_MIN_SIZE,
@@ -376,7 +378,7 @@ export function closeAllDialogs(): void {
  */
 export function openDialog(options: DialogOptions): DialogHandle {
   if (typeof options.id !== 'string' || options.id.trim() === '') {
-    throw new Error('openDialog: id 不能为空（它同时是"同一窗口只开一个"的键与坐标记忆的键）')
+    throw new Error(t('bio-ui.dialog.1'))
   }
   const id = options.id
 
@@ -425,8 +427,8 @@ export function openDialog(options: DialogOptions): DialogHandle {
   const titleSuffix = h('div', 'bio-dialog-title-suffix')
   const closeButton = h('button', 'bio-icon-button bio-dialog-close', '✕')
   closeButton.type = 'button'
-  closeButton.title = '关闭（Esc）'
-  closeButton.setAttribute('aria-label', `关闭「${options.title}」`)
+  closeButton.title = t('bio-ui.dialog.2')
+  closeButton.setAttribute('aria-label', t('bio-ui.dialog.3', { p0: String(options.title) }))
   header.append(title, titleSuffix, closeButton)
 
   const body = h('div', 'bio-dialog-body')
@@ -479,7 +481,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
       record.layout.setDialogGeometry(id, record.geometry)
     } catch (error) {
       // 持久化失败（隐私模式/配额）不该让拖动把窗口卡住
-      console.warn('[bio-ui] 对话框位置无法持久化', error)
+      console.warn(t('bio-ui.dialog.7'), error)
     }
   }
 
@@ -686,7 +688,7 @@ function closeRecord(record: DialogRecord, options: { force?: boolean } = {}): b
         allowed = guard() !== false
       } catch (error) {
         // 守卫自己坏了不该把窗口锁死：报告后照常关闭
-        console.error('[bio-ui] 对话框 onBeforeClose 抛错，按允许关闭处理', error)
+        console.error(t('bio-ui.dialog.5'), error)
       }
       if (!allowed) return false
     }
@@ -714,7 +716,7 @@ function closeRecord(record: DialogRecord, options: { force?: boolean } = {}): b
     try {
       onClose()
     } catch (error) {
-      console.error('[bio-ui] 对话框 onClose 失败', error)
+      console.error(t('bio-ui.dialog.6'), error)
     }
   }
   return true
@@ -786,7 +788,7 @@ function beginDrag(record: DialogRecord, event: Event): void {
     try {
       record.layout.setDialogGeometry(record.options.id, record.geometry)
     } catch (error) {
-      console.warn('[bio-ui] 对话框位置无法持久化', error)
+      console.warn(t('bio-ui.dialog.7'), error)
     }
   }
 

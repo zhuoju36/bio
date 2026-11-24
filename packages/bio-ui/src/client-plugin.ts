@@ -18,6 +18,8 @@ import type {
  * 如果面板由应用硬编码注册，那"从 profile 装配"只做了一半。
  */
 
+import { t } from './i18n.ts'
+
 /**
  * 应用提供给客户端插件的服务面。
  *
@@ -121,7 +123,7 @@ export async function loadClientPlugins(
       }
       const plugin = module.default
       if (plugin === undefined || typeof plugin.apply !== 'function') {
-        throw new Error('客户端模块没有默认导出，或缺少 apply()')
+        throw new Error(t('bio-ui.client-plugin.1'))
       }
       plugin.apply(api)
       loaded.push(descriptor.id)

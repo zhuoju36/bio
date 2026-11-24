@@ -1,4 +1,4 @@
-import { subscribeLocale, t } from '@zhuoju36/bio-i18n'
+import { subscribeLocale } from '@zhuoju36/bio-i18n'
 
 import type {
   PanelDescriptor,
@@ -29,6 +29,8 @@ import { applyStoredLocale, createLanguageSettingsSection } from './i18n.ts'
  * 它也不知道区域里是什么：贡献由插件 `render`，外壳只保证"谁先谁后、
  * 谁卸载谁"。
  */
+
+import { t } from './i18n.ts'
 
 const SLOT_IDS = ['left', 'main', 'right', 'bottom', 'ai'] as const satisfies readonly SlotId[]
 
@@ -93,12 +95,12 @@ const STACKABLE_SLOTS: ReadonlySet<SlotId> = new Set<SlotId>(['left', 'right', '
  * 面板的 `title`，自定义分组的插件不需要改任何东西。
  */
 const GROUP_TITLES: Readonly<Record<string, string>> = {
-  properties: '属性',
-  analysis: '分析',
-  results: '结果',
-  tables: '表格',
-  checks: '校验',
-  messages: '消息',
+  properties: t('bio-ui.shell.1'),
+  analysis: t('bio-ui.shell.2'),
+  results: t('bio-ui.shell.3'),
+  tables: t('bio-ui.shell.4'),
+  checks: t('bio-ui.shell.5'),
+  messages: t('bio-ui.shell.6'),
 }
 
 /** 一个槽位的运行时状态。 */
@@ -247,13 +249,13 @@ export function createShell(options: ShellOptions): Shell {
     if (requested === undefined) return DEFAULT_SLOT_LAYOUT[slotId]
     if (requested !== 'tabs' && requested !== 'stack') {
       console.warn(
-        `[bio-ui] 槽位 ${slotId} 的布局模式未知：${String(requested)}，` +
-          `已用默认 ${DEFAULT_SLOT_LAYOUT[slotId]}`,
+        t('bio-ui.shell.7', { p0: String(slotId), p1: String(String(requested)) }) +
+          t('bio-ui.shell.8', { p0: String(DEFAULT_SLOT_LAYOUT[slotId]) }),
       )
       return DEFAULT_SLOT_LAYOUT[slotId]
     }
     if (requested === 'stack' && !STACKABLE_SLOTS.has(slotId)) {
-      console.warn(`[bio-ui] 槽位 ${slotId} 是单面板槽位，不能堆叠，已用 tabs`)
+      console.warn(t('bio-ui.shell.9', { p0: String(slotId) }))
       return 'tabs'
     }
     return requested
@@ -610,7 +612,7 @@ export function createShell(options: ShellOptions): Shell {
       try {
         handler(workspace)
       } catch (error) {
-        console.error('[bio-ui] 工作区切换处理器失败', error)
+        console.error(t('bio-ui.shell.10'), error)
       }
     }
   }
@@ -719,11 +721,11 @@ export function createShell(options: ShellOptions): Shell {
     },
     region: (name) => {
       if (!activeMounts.has(panel.id)) {
-        throw new Error(`面板 ${panel.id} 已不在挂载状态，region() 只能在 mount 期间调用`)
+        throw new Error(t('bio-ui.shell.11', { p0: String(panel.id) }))
       }
       if (!(panel.regions ?? []).includes(name)) {
         throw new Error(
-          `面板 ${panel.id} 未声明区域 ${name}（请写在 PanelDescriptor.regions 里）`,
+          t('bio-ui.shell.12', { p0: String(panel.id), p1: String(name) }),
         )
       }
       return regions.declare(name, panel.id, {
@@ -752,8 +754,8 @@ export function createShell(options: ShellOptions): Shell {
       // 插件是 JS：漏写 return 不该让外壳在切换时 TypeError
       return typeof unmount === 'function' ? unmount : null
     } catch (error) {
-      console.error('[bio-ui] 面板挂载失败', panel.id, error)
-      container.textContent = `面板 ${panel.id} 挂载失败：${String(error)}`
+      console.error(t('bio-ui.shell.13'), panel.id, error)
+      container.textContent = t('bio-ui.shell.14', { p0: String(panel.id), p1: String(String(error)) })
       activeMounts.delete(panel.id)
       regions.releaseOwner(panel.id)
       return null
@@ -767,7 +769,7 @@ export function createShell(options: ShellOptions): Shell {
         try {
           unmount()
         } catch (error) {
-          console.error('[bio-ui] 面板卸载失败', panelId, error)
+          console.error(t('bio-ui.shell.15'), panelId, error)
         }
       }
     } finally {
@@ -860,7 +862,7 @@ export function createShell(options: ShellOptions): Shell {
       return
     }
     const selector = h('select', 'bio-stack-section-select')
-    selector.title = '组内切换'
+    selector.title = t('bio-ui.shell.16')
     // 下拉在标题行里：点它只切面板，不该连带把分区折叠起来
     selector.addEventListener('click', (event) => {
       if (typeof event.stopPropagation === 'function') event.stopPropagation()
@@ -932,7 +934,7 @@ export function createShell(options: ShellOptions): Shell {
     const first = spec.panels[0]
     if (first === undefined) {
       // buildSectionSpecs 不会产出空分区；走到这里说明调用顺序被改坏了，早报
-      throw new Error(`分区 ${spec.key} 没有面板`)
+      throw new Error(t('bio-ui.shell.17', { p0: String(spec.key) }))
     }
 
     const root = h('section', 'bio-stack-section')
@@ -1150,10 +1152,10 @@ export function createShell(options: ShellOptions): Shell {
     const seen = new Set<string>()
     for (const name of panel.regions ?? []) {
       if (typeof name !== 'string' || name.trim() === '') {
-        throw new Error(`面板 ${panel.id} 的 regions 含空区域名`)
+        throw new Error(t('bio-ui.shell.18', { p0: String(panel.id) }))
       }
       if (seen.has(name)) {
-        throw new Error(`面板 ${panel.id} 重复声明区域 ${name}`)
+        throw new Error(t('bio-ui.shell.19', { p0: String(panel.id), p1: String(name) }))
       }
       seen.add(name)
     }
@@ -1186,7 +1188,7 @@ export function createShell(options: ShellOptions): Shell {
       try {
         unmount()
       } catch (error) {
-        console.error('[bio-ui] 设置分区卸载失败', error)
+        console.error(t('bio-ui.shell.28'), error)
       }
     }
     settingsUnmounts = []
@@ -1225,7 +1227,7 @@ export function createShell(options: ShellOptions): Shell {
     try {
       settingsUnmounts.push(section.render(content) ?? (() => {}))
     } catch (error) {
-      content.textContent = `设置分区渲染失败：${String(error)}`
+      content.textContent = t('bio-ui.shell.21', { p0: String(String(error)) })
     }
   }
 
@@ -1321,14 +1323,14 @@ export function createShell(options: ShellOptions): Shell {
     registerPanel(panel) {
       if (!SLOT_IDS.includes(panel.slot)) {
         throw new Error(
-          `面板 ${panel.id} 的槽位未知：${String(panel.slot)}` +
-            `（可选 ${SLOT_IDS.join(' / ')}）`,
+          t('bio-ui.shell.22', { p0: String(panel.id), p1: String(String(panel.slot)) }) +
+            t('bio-ui.shell.23', { p0: String(SLOT_IDS.join(' / ')) }),
         )
       }
-      const id = normalizeNamespacedId(panel.id, { kind: '面板 id' })
+      const id = normalizeNamespacedId(panel.id, { kind: t('bio-ui.shell.24') })
       const normalized: PanelDescriptor = id === panel.id ? panel : { ...panel, id }
       if (panels.has(id)) {
-        throw new Error(`面板 id 重复：${id}`)
+        throw new Error(t('bio-ui.shell.25', { p0: String(id) }))
       }
       if (normalized.regions !== undefined) validateRegions(normalized)
 
@@ -1353,7 +1355,7 @@ export function createShell(options: ShellOptions): Shell {
 
     registerSettingsSection(section) {
       if (settingsSections.has(section.id)) {
-        throw new Error(`设置分区 id 重复：${section.id}`)
+        throw new Error(t('bio-ui.shell.26', { p0: String(section.id) }))
       }
       settingsSections.set(section.id, section)
       if (settingsOpen) renderSettings()
@@ -1365,7 +1367,7 @@ export function createShell(options: ShellOptions): Shell {
 
     openPanel(panelId) {
       const panel = findPanel(panelId)
-      if (panel === undefined) throw new Error(`未知面板：${panelId}`)
+      if (panel === undefined) throw new Error(t('bio-ui.shell.27', { p0: String(panelId) }))
       revealSlot(panel.slot)
       const slot = slots[panel.slot]
       if (slot.layout === 'stack') activateInStack(slot, panel.id)
@@ -1416,7 +1418,7 @@ export function createShell(options: ShellOptions): Shell {
         try {
           unmount()
         } catch (error) {
-          console.error('[bio-ui] 设置分区卸载失败', error)
+          console.error(t('bio-ui.shell.28'), error)
         }
       }
       settingsUnmounts = []

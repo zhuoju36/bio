@@ -26,6 +26,9 @@
 import { DEFAULT_LOCALE, getLocale, isLocale, setLocale, t } from '@zhuoju36/bio-i18n'
 import type { Locale } from '@zhuoju36/bio-i18n'
 import type { SettingsSection } from './types.ts'
+import './messages.ts'
+
+export { t } from '@zhuoju36/bio-i18n'
 
 /** `localStorage` 里保存界面语言的 key。 */
 export const LOCALE_STORAGE_KEY = 'bio-ui.locale.v1'
@@ -75,7 +78,7 @@ export function readStoredLocale(store?: LocaleStore): Locale {
 /** 写持久化语言。非法值直接抛（调用方传的是 `Locale`，坏值只可能来自 JS）。 */
 export function writeStoredLocale(locale: Locale, store?: LocaleStore): void {
   if (!isLocale(locale)) {
-    throw new TypeError(`writeStoredLocale：不支持的 locale「${String(locale)}」`)
+    throw new TypeError(t('bio-ui.i18n.1', { p0: String(String(locale)) }))
   }
   const target = resolveLocaleStore(store)
   if (target === undefined) return
@@ -84,7 +87,7 @@ export function writeStoredLocale(locale: Locale, store?: LocaleStore): void {
   } catch {
     // 存储满 / 被禁用：本次切换仍然生效，只是下次启动回到默认语言。
     // 用 console 留痕而不是弹提示：用户对"设置记不住"无能为力，打断更糟。
-    console.warn('[bio-ui] 界面语言无法持久化，本次切换只在当前会话有效')
+    console.warn(t('bio-ui.i18n.2'))
   }
 }
 

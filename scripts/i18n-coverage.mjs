@@ -25,18 +25,31 @@
  *  - 不解析转义序列：`'已\u4fdd\u5b58'` 不会与 `'已保存'` 匹配。
  *  - 模板串里的 `${…}` 原样算进字面量文本（一个模板串算一条）。
  *
- * catalog 从**构建产物** `packages/bio-i18n/dist/index.js` 读取：先
- * `pnpm build`（或 `tsc -b`）。脚本不解析 TypeScript 源码——正则挖词条表
- * 会在第一次重构时静默失真。
+ * catalog 从两处读取：先 `tsc -b` 构建 `packages/bio-i18n/dist/index.js`
+ * 拿平台词条，再逐个 import `packages/bio-plugin-<插件>/client/messages.js` 拿
+ * 插件自己注册的词条。脚本不解析 TypeScript 源码——正则挖词条表会在第一次
+ * 重构时静默失真。**不扫描 `.agent`/构建产物**，也不按包白名单缩小分母：
+ * 所有插件的 client 都计入（那是真实工作量）。
+ *
+ * 为什么必须读插件 catalog：接线后中文从调用点搬进了插件自己的词条文件，
+ * 只看平台 catalog 会把"已经收进插件 catalog 的文案"误判成未收录。
  */
 
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const CATALOG_MODULE = join(ROOT, 'packages/bio-i18n/dist/index.js')
-const DEFAULT_THRESHOLD = 0.3
+/** bio-ui 自己的诊断/占位词条（命名空间 `bio-ui`），随包构建产物下发。 */
+const UI_CATALOG_MODULE = join(ROOT, 'packages/bio-ui/dist/messages.js')
+/**
+ * `--check` 的默认阈值。
+ *
+ * R2 的目标是"全仓 ≥ 15%"，所以默认门禁跟目标一致（不把阈值定得比目标高，
+ * 也不为了好看降到 0）；`--threshold=` 仍可覆盖。
+ */
+const DEFAULT_THRESHOLD = 0.15
 const PRINT_LIMIT = 50
 const SCAN_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
 const SKIP_DIRECTORIES = new Set(['node_modules', 'dist', 'test', '__tests__'])
@@ -215,7 +228,14 @@ function scanSource(source) {
   return found
 }
 
-/** 读 catalog：只用平台内置词条的中文值。 */
+/**
+ * 读 **平台 + 各插件** catalog 的中文值。
+ *
+ * 插件词条文件的约定（与 `bio-plugin-struct/client/messages.js` 一致）：
+ * 模块顶层 `registerCatalog(namespace, { 'zh-CN': {...} })`，并默认导出同一
+ * 份表（`export default structMessages`）。脚本优先用默认导出取中文值——
+ * 不依赖运行时的全局注册表（import 顺序会变）。
+ */
 async function loadChineseCatalog() {
   let module
   try {
@@ -225,14 +245,61 @@ async function loadChineseCatalog() {
       `无法加载 catalog（${CATALOG_MODULE}）。先构建：pnpm build\n原因：${String(error)}`,
     )
   }
-  const messages = module?.PLATFORM_MESSAGES?.['zh-CN']
-  if (messages === undefined || typeof messages !== 'object') {
+  const platform = module?.PLATFORM_MESSAGES?.['zh-CN']
+  if (platform === undefined || typeof platform !== 'object') {
     fail('catalog 里没有 PLATFORM_MESSAGES["zh-CN"]；bio-i18n 的导出结构变了？')
   }
-  return {
-    values: new Set(Object.values(messages)),
-    count: Object.keys(messages).length,
+
+  const values = new Set(Object.values(platform))
+  let count = Object.keys(platform).length
+
+  // bio-ui 自己的词条：这些文案在 bio-ui 的源码里，词条表也必须一起计入，
+  // 否则"已接线"的界面文案会被统计成未收录。
+  let uiCatalog
+  try {
+    uiCatalog = await import(pathToFileURL(UI_CATALOG_MODULE).href)
+  } catch (error) {
+    if (existsSync(UI_CATALOG_MODULE)) {
+      fail(`无法加载 bio-ui catalog（${relative(ROOT, UI_CATALOG_MODULE)}）：${String(error)}`)
+    }
+    uiCatalog = undefined
   }
+  const uiMessages = uiCatalog?.bioUiMessages?.['zh-CN']
+  if (uiMessages !== undefined && typeof uiMessages === 'object') {
+    for (const message of Object.values(uiMessages)) {
+      if (typeof message === 'string') values.add(message)
+    }
+    count += Object.keys(uiMessages).length
+  }
+  const packagesDir = join(ROOT, 'packages')
+  const pluginDirs = readdirSync(packagesDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith('bio-plugin-'))
+    .map((entry) => entry.name)
+    .sort()
+
+  for (const name of pluginDirs) {
+    const catalogFile = join(packagesDir, name, 'client', 'messages.js')
+    let pluginCatalog
+    try {
+      pluginCatalog = await import(pathToFileURL(catalogFile).href)
+    } catch (error) {
+      // 没有 messages.js 是正常情况（插件还没接线）；有文件却 import 失败
+      // 要报出来，否则覆盖率会静默漏掉整包词条。
+      if (existsSync(catalogFile)) {
+        fail(`无法加载插件 catalog（${relative(ROOT, catalogFile)}）：${String(error)}`)
+      }
+      continue
+    }
+    const messages =
+      pluginCatalog?.default?.['zh-CN'] ?? pluginCatalog?.messages?.['zh-CN']
+    if (messages === undefined || typeof messages !== 'object') continue
+    for (const message of Object.values(messages)) {
+      if (typeof message === 'string') values.add(message)
+    }
+    count += Object.keys(messages).length
+  }
+
+  return { values, count }
 }
 
 async function main() {
