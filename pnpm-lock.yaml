@@ -117,6 +117,9 @@ importers:
       '@zhuoju36/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+      '@zhuoju36/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@zhuoju36/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk

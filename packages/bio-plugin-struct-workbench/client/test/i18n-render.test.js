@@ -10,13 +10,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { buildCaseTree, statusBadge } from '../case-tree.js'
+import { buildCaseTree, caseTreePanel, statusBadge } from '../case-tree.js'
 import { setLocale, translate } from '../i18n.js'
-import { buildLoads } from '../loads.js'
-import { buildModelTree } from '../model-tree.js'
-import { buildProperties } from '../properties.js'
-import { buildResults } from '../results.js'
-import { buildMemberTable } from '../tables.js'
+import { buildLoads, loadsPanel } from '../loads.js'
+import { buildModelTree, modelTreePanel } from '../model-tree.js'
+import { buildProperties, propertiesPanel } from '../properties.js'
+import { buildResults, resultsPanel } from '../results.js'
+import { buildMemberTable, tablesPanel } from '../tables.js'
 import { axisTitleOf, buildTimeHistoryView, locateDof } from '../time-history-view.js'
 import { sampleDocument, sampleRun } from './fixtures.js'
 
@@ -31,6 +31,29 @@ function inEnglish(run) {
     setLocale('zh-CN')
   }
 }
+
+test('英文渲染：面板标题（左栏/右栏/底栏的标签与段下拉）随语言变化', () => {
+  const panels = [
+    [modelTreePanel, 'workbench.tree.panel'],
+    [propertiesPanel, 'workbench.properties.panel'],
+    [loadsPanel, 'workbench.tree.loads'],
+    [resultsPanel, 'workbench.results'],
+    [caseTreePanel, 'workbench.case-tree.title'],
+    [tablesPanel, 'workbench.table'],
+  ]
+  for (const [panel, key] of panels) {
+    assert.equal(panel.title, translate('zh-CN', key), `${panel.id} 中文标题来自词条`)
+  }
+  inEnglish(() => {
+    for (const [panel, key] of panels) {
+      assert.equal(panel.title, en(key), `${panel.id} 英文标题来自词条（不是回退中文）`)
+    }
+  })
+  // 切回中文后仍是同一个 getter 现算，不需要重注册面板。
+  for (const [panel, key] of panels) {
+    assert.equal(panel.title, translate('zh-CN', key))
+  }
+})
 
 test('英文渲染：模型树的分组名 / 摘要 / 空态', () => {
   inEnglish(() => {

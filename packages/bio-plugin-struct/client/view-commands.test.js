@@ -173,17 +173,23 @@ const byId = (commands, id) => {
 
 /* ────────────────────────────── 契约 ────────────────────────────── */
 
+/** 组 id 是稳定键；显示文本从词条读（测试不硬编码语言）。 */
+const GROUP_LABEL_KEYS = {
+  display: 'struct.group.display',
+  view: 'struct.group.view',
+}
+
 const EXPECTED = [
-  ['struct.view.display-mode', '显示', 10],
-  ['struct.view.loads', '显示', 11],
-  ['struct.view.labels', '显示', 12],
-  ['struct.view.supports', '显示', 13],
-  ['struct.view.grid', '显示', 14],
-  ['struct.view.perspective', '视图', 20],
-  ['struct.view.elevation', '视图', 21],
-  ['struct.view.plan', '视图', 22],
-  ['struct.view.zoom-fit', '视图', 23],
-  ['struct.view.work-plane', '视图', 24],
+  ['struct.view.display-mode', 'display', 10],
+  ['struct.view.loads', 'display', 11],
+  ['struct.view.labels', 'display', 12],
+  ['struct.view.supports', 'display', 13],
+  ['struct.view.grid', 'display', 14],
+  ['struct.view.perspective', 'view', 20],
+  ['struct.view.elevation', 'view', 21],
+  ['struct.view.plan', 'view', 22],
+  ['struct.view.zoom-fit', 'view', 23],
+  ['struct.view.work-plane', 'view', 24],
 ]
 
 test('10 条视图命令：id / tab / group / order 与视图页布局一致，全部可执行（不是占位）', () => {
@@ -196,6 +202,12 @@ test('10 条视图命令：id / tab / group / order 与视图页布局一致，�
   for (const command of commands) {
     assert.equal(command.tab, VIEW_TAB)
     assert.equal(command.tab, 'view')
+    // 分组标题是函数：现算出的中文必须等于词条值，而不是测试里再写一遍中文。
+    assert.equal(
+      command.groupLabel(),
+      translate('zh-CN', GROUP_LABEL_KEYS[command.group]),
+      `${command.id} 的分组标题应来自词条`,
+    )
     assert.equal(command.size, 'small')
     assert.equal(typeof command.run, 'function', `${command.id} 必须是真命令`)
     assert.equal('planned' in command, false, `${command.id} 不能还是占位`)
@@ -590,6 +602,26 @@ test('resultViewTitle：当前视图加 ✓ 前缀，不是禁用态', () => {
 
 
 /* ─────────────────────────── 语言切换（R2） ─────────────────────────── */
+
+test('i18n：分组标题随语言变化，但 group 稳定 id 不变（切语言不拆组）', () => {
+  const { commands } = build()
+  const before = commands.map((command) => command.group)
+  setLocale('en-US')
+  try {
+    for (const command of commands) {
+      assert.equal(command.group, before[commands.indexOf(command)], 'group 是稳定 id，切语言不变')
+      assert.equal(
+        command.groupLabel(),
+        translate('en-US', GROUP_LABEL_KEYS[command.group]),
+        `${command.id} 的英文组名应来自词条`,
+      )
+      assert.notEqual(command.groupLabel(), translate('zh-CN', GROUP_LABEL_KEYS[command.group]))
+    }
+  } finally {
+    setLocale('zh-CN')
+  }
+  assert.deepEqual(commands.map((command) => command.group), before)
+})
 
 test('i18n：英文下结果视图标题保留 ✓ 与单位符号，切回中文恢复', () => {
   const store = createResultStore('momentY')

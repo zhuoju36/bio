@@ -1594,7 +1594,7 @@ function createTablesUi(repaint, store) {
 export function createTablesPanel(store) {
   return createPanel({
     id: TABLES_PANEL_ID,
-    title: t('workbench.table'),
+    title: () => t('workbench.table'),
     slot: 'bottom',
     group: 'tables',
     order: 10,

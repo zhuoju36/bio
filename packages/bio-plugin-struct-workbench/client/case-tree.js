@@ -645,7 +645,7 @@ function renderNode(view, node, ui) {
 export function createCaseTreePanel(store) {
   return createPanel({
   id: CASE_TREE_PANEL_ID,
-  title: t('workbench.case-tree.title'),
+  title: () => t('workbench.case-tree.title'),
   slot: 'right',
   group: 'analysis',
   order: 21,

@@ -701,7 +701,7 @@ function createPropertiesUi(repaint) {
 export function createPropertiesPanel(store) {
   return createPanel({
     id: 'struct-workbench.properties',
-    title: t('workbench.properties.panel'),
+    title: () => t('workbench.properties.panel'),
     slot: 'right',
     group: 'properties',
     order: 10,

@@ -36,6 +36,20 @@ import { registerCatalog } from '@zhuoju36/bio-i18n'
 /** 结构插件词条：locale → key → 文案。 */
 export const structMessages = {
   'zh-CN': {
+    // ── 功能区分组标题 ───────────────────────────────────────────────
+    // 分组键是稳定 id（`group`），这里只提供显示文本；切语言由
+    // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
+    'struct.panel.viewport': '结构视口',
+    'struct.panel.members': '构件与截面',
+    'struct.group.members': '构件与板',
+    'struct.group.nodes-supports': '节点与支座',
+    'struct.group.deformation': '变形与模态',
+    'struct.group.internal-force': '内力',
+    'struct.group.stress': '应力',
+    'struct.group.output': '输出',
+    'struct.group.display': '显示',
+    'struct.group.view': '视图',
+
     // ── 显示模式 ──────────────────────────────────────────────────────
     'struct.display.wire': '点线',
     'struct.display.solid': '实体',
@@ -189,6 +203,42 @@ export const structMessages = {
     'struct.viewport.menu.release': "释放约束…",
     'struct.viewport.menu.delete-member': "删除构件",
     'struct.viewport.menu.not-implemented': "「{action}」尚未实现（本任务只渲染菜单与占位提示）",
+    // ── 变形着色（色标 + 视口 HUD 长说明） ────────────────────────────
+    // 这些是"用户会读到"的数值说明，必须随语言切换；色标标题/退化说明在
+    // `deformation-contour.js` 里通过 `t()` 求值，HUD 长说明在 `viewport.js`。
+    'struct.contour.menu.magnitude': '合位移 |u|',
+    'struct.contour.menu.ux': 'Ux',
+    'struct.contour.menu.uy': 'Uy',
+    'struct.contour.menu.uz': 'Uz',
+    'struct.contour.title.magnitude': '位移 |u| (mm)',
+    'struct.contour.title.ux': '位移 Ux (mm)',
+    'struct.contour.title.uy': '位移 Uy (mm)',
+    'struct.contour.title.uz': '位移 Uz (mm)',
+    'struct.contour.component.title': '振型 φ（主方向分量）（归一化）',
+    'struct.contour.degenerate.magnitude': '位移全为 0',
+    'struct.contour.degenerate.component': '振型主方向分量全为 0',
+    'struct.contour.degenerate.symmetric': '{symbol} 全为 0',
+    'struct.contour.max': '最大 {value}',
+    'struct.viewport.deformation.unavailable': '变形图不可用：{reason}',
+    'struct.viewport.deformation.no-values': '变形云图：无法从位移数组取结点{symbol}（自由度或长度不合法），本条只画橙色变形线、不做数值着色',
+    'struct.viewport.deformation.skipped': '{count} 个结点的位移不是有限数（NaN/Infinity），已跳过、不参与色标范围',
+    'struct.viewport.deformation.empty': '变形云图：没有可用的结点位移（全部为 NaN/Infinity），已跳过着色',
+    'struct.viewport.deformation.degenerate': '变形云图：{mode} 全为 0（单一颜色，色标注明）',
+    'struct.viewport.deformation.magnitude': '位移',
+    'struct.viewport.deformation.range.magnitude': '蓝→绿→黄→红，自适应范围',
+    'struct.viewport.deformation.range.component': '负蓝→中性灰→正红，对称范围',
+    'struct.viewport.deformation.contour': '变形云图：{nodes} 个结点按 {symbol} 着色（{min}–{max} mm，{range}，放大倍数不影响颜色）',
+    'struct.viewport.results.no-result': '{label}：暂无结果（先求解后显示）',
+    'struct.viewport.results.case-missing': '{label}：暂无结果（当前工况「{case}」不在求解结果里；换一个有结果的工况，或重新求解）',
+    'struct.viewport.stress.no-values': '应力/利用率云图不可用：求解响应没有 `memberUtilization`。视口已实现顶点着色与色标映射，数据到位即生效。',
+    'struct.viewport.stress.cloud': '云图：{members} 根构件（{min} – {max}，{range}）',
+    'struct.viewport.stress.range': '蓝→绿→黄→红，超界夹紧',
+    'struct.viewport.stress.title': '利用率 / 应力',
+    'struct.viewport.mode.legend-title': '振型 φ（主方向分量）',
+    'struct.viewport.mode.positive': '正',
+    'struct.viewport.mode.negative': '负',
+    'struct.viewport.mode.note': '第 {order} 阶 · {hz} · 归一化幅度，无量纲',
+
     'struct.viewport.loading': "正在加载模型…",
     'struct.viewport.legend.original': "原始构架",
     'struct.viewport.legend.deformation': "变形（放大 {scale}×，按 {symbol} 着色）",
@@ -199,6 +249,17 @@ export const structMessages = {
     'struct.viewport.rebuild-warning': "视口重建异常：{message}",
   },
   'en-US': {
+    'struct.panel.viewport': 'Structural viewport', // needs-review
+    'struct.panel.members': 'Members & Sections', // needs-review
+    'struct.group.members': 'Members & Slabs', // needs-review
+    'struct.group.nodes-supports': 'Nodes & Supports', // needs-review
+    'struct.group.deformation': 'Deformation & Modes', // needs-review
+    'struct.group.internal-force': 'Internal Forces', // needs-review
+    'struct.group.stress': 'Stress', // needs-review
+    'struct.group.output': 'Output', // needs-review
+    'struct.group.display': 'Display', // needs-review
+    'struct.group.view': 'View', // needs-review
+
     'struct.display.wire': 'Wireframe', // needs-review
     'struct.display.solid': 'Solid', // needs-review
     'struct.display.title': 'Display: {mode}', // needs-review
@@ -345,6 +406,40 @@ export const structMessages = {
     'struct.viewport.menu.release': "Release restraints…", // needs-review
     'struct.viewport.menu.delete-member': "Delete member", // needs-review
     'struct.viewport.menu.not-implemented': "\"{action}\" is not implemented yet (this task only renders the menu and a placeholder hint)", // needs-review
+    // ── Deformation contour (colour bar + viewport HUD description) ──
+    'struct.contour.menu.magnitude': 'Resultant |u|', // needs-review
+    'struct.contour.menu.ux': 'Ux', // needs-review
+    'struct.contour.menu.uy': 'Uy', // needs-review
+    'struct.contour.menu.uz': 'Uz', // needs-review
+    'struct.contour.title.magnitude': 'Displacement |u| (mm)', // needs-review
+    'struct.contour.title.ux': 'Displacement Ux (mm)', // needs-review
+    'struct.contour.title.uy': 'Displacement Uy (mm)', // needs-review
+    'struct.contour.title.uz': 'Displacement Uz (mm)', // needs-review
+    'struct.contour.component.title': 'Mode shape φ (principal component) (normalized)', // needs-review
+    'struct.contour.degenerate.magnitude': 'Displacement is all zero', // needs-review
+    'struct.contour.degenerate.component': 'The mode-shape principal component is all zero', // needs-review
+    'struct.contour.degenerate.symmetric': '{symbol} is all zero', // needs-review
+    'struct.contour.max': 'Max {value}', // needs-review
+    'struct.viewport.deformation.unavailable': 'Deformation plot unavailable: {reason}', // needs-review
+    'struct.viewport.deformation.no-values': 'Deformed contour: cannot read nodal {symbol} from the displacement array (invalid DOFs or length); only the orange deformation lines are drawn, without value colouring', // needs-review
+    'struct.viewport.deformation.skipped': 'The displacement of {count} joints is not finite (NaN/Infinity); they are skipped and excluded from the colour-bar range', // needs-review
+    'struct.viewport.deformation.empty': 'Deformed contour: no usable nodal displacements (all NaN/Infinity), colouring skipped', // needs-review
+    'struct.viewport.deformation.degenerate': 'Deformed contour: {mode} is all zero (single colour, see the colour bar)', // needs-review
+    'struct.viewport.deformation.magnitude': 'displacement', // needs-review
+    'struct.viewport.deformation.range.magnitude': 'blue→green→yellow→red, auto range', // needs-review
+    'struct.viewport.deformation.range.component': 'negative blue→neutral grey→positive red, symmetric range', // needs-review
+    'struct.viewport.deformation.contour': 'Deformed contour: {nodes} joints colored by {symbol} ({min}–{max} mm, {range}; amplification does not affect color)', // needs-review
+    'struct.viewport.results.no-result': '{label}: no results yet (solve first, then display)', // needs-review
+    'struct.viewport.results.case-missing': '{label}: no results yet (the current case "{case}" is not in the solve results; choose another case with results or solve again)', // needs-review
+    'struct.viewport.stress.no-values': 'Stress/utilization contour unavailable: the solve response has no `memberUtilization`. The viewport already implements vertex colouring and colour-bar mapping; it takes effect once the data arrives.', // needs-review
+    'struct.viewport.stress.cloud': 'Contour: {members} members ({min} – {max}, {range})', // needs-review
+    'struct.viewport.stress.range': 'blue→green→yellow→red, clamped out of range', // needs-review
+    'struct.viewport.stress.title': 'Utilization / stress', // needs-review
+    'struct.viewport.mode.legend-title': 'Mode shape φ (principal component)', // needs-review
+    'struct.viewport.mode.positive': 'Positive', // needs-review
+    'struct.viewport.mode.negative': 'Negative', // needs-review
+    'struct.viewport.mode.note': 'Mode {order} · {hz} · normalized amplitude, dimensionless', // needs-review
+
     'struct.viewport.loading': "Loading model…", // needs-review
     'struct.viewport.legend.original': "Original frame", // needs-review
     'struct.viewport.legend.deformation': "Deformed (scale {scale}×, coloured by {symbol})", // needs-review

@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { openGenerateDialog } from '../generate-dialog.js'
+import { translate } from '../i18n.js'
 import plugin from '../index.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
@@ -140,7 +141,7 @@ test('打开即预演：参数默认 X 3 跨 6 m / Y 2 跨 5 m / 3 层，且请�
 
   const handle = openGenerateDialog(api, { source, debounceMs: 20 })
   assert.equal(host.opened.length, 1)
-  assert.equal(host.opened[0].options.title, '轴网生成')
+  assert.equal(host.opened[0].options.title, translate('zh-CN', 'workbench.generate.title'))
   assert.equal(host.opened[0].options.width, 720)
   assert.equal(host.opened[0].options.height, 560)
 
@@ -434,15 +435,16 @@ test('功能区：apply 注册 struct.model.grid（同 id 占位仍在时显式�
   // 插件现在注册多条命令（轴网生成 + 材料/截面定义），这里只钉轴网生成这一条。
   const grid = commands.find((command) => command.id === 'struct.model.grid')
   assert.ok(grid !== undefined, '应注册 struct.model.grid')
-  assert.equal(grid.title, '轴网生成')
+  assert.equal(grid.title(), translate('zh-CN', 'workbench.model.grid'))
   assert.equal(grid.tab, 'model')
-  assert.equal(grid.group, '生成')
+  assert.equal(grid.group, 'generate')
+  assert.equal(grid.groupLabel(), translate('zh-CN', 'workbench.group.generate'))
   assert.equal(grid.size, 'large')
 
   // 点击命令 → 打开对话框（命令里的 source 就是 api.structWorkbench）。
   grid.run()
   assert.equal(host.opened.length, 1)
-  assert.equal(host.opened[0].options.title, '轴网生成')
+  assert.equal(host.opened[0].options.title, translate('zh-CN', 'workbench.generate.title'))
   host.last().handle.close()
   dispose()
 

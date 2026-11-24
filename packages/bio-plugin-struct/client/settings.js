@@ -7,6 +7,7 @@
  * schema 派生，见 ADR-0013。
  */
 import { CONTOUR_MODES } from './deformation-contour.js'
+import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
 import { POINTER_PROFILES } from './pointer-profile.js'
 import { store } from './store.js'
@@ -161,7 +162,8 @@ export const displaySettings = {
     for (const option of CONTOUR_MODES) {
       const item = document.createElement('option')
       item.value = option.id
-      item.textContent = option.menu
+      // 选项文案从词条读：`CONTOUR_MODES` 只存 key，切语言后会重新渲染设置分区。
+      item.textContent = t(option.menuKey)
       contourSelect.append(item)
     }
     contourSelect.value = store.deformationContour

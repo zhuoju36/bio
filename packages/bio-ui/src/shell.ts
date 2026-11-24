@@ -578,6 +578,12 @@ export function createShell(options: ShellOptions): Shell {
   const unsubscribeLocale = subscribeLocale(() => {
     applyStaticTexts()
     ribbon.refresh()
+    // 槽位头也要重渲染：段标题来自 `groupTitleOf()`（渲染时取词条），
+    // 面板下拉选项来自 `panel.title`（插件可用 getter 现算）。只改平台文案
+    // 不重渲染槽位，右栏「属性/分析/结果」会停在启动语言——R3 的漏点。
+    // `renderStack()` 会复用已挂载的分区/面板 DOM（不重挂），成本只有标题与
+    // 下拉选项的文本更新。
+    for (const slot of Object.values(slots)) renderSlot(slot)
     if (settingsOpen) renderSettings()
   })
   applyStaticTexts()

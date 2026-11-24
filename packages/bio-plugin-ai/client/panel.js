@@ -20,6 +20,7 @@
 
 import { NO_TOOLS_TEXT, createAgent } from './agent.js'
 import { buildToolCatalog, readContext, resolveContextSource } from './context.js'
+import { subscribeLocale, t } from './i18n.js'
 import { IMPACT_LABELS, summarizeProposal } from './proposal.js'
 import { ASSISTANT_STYLES } from './styles.js'
 
@@ -157,6 +158,8 @@ export function createAssistantPanel(options = {}) {
       let commands = loadCommands()
       let recallIndex = -1
       let recallDraft = ''
+      /** 最近一次上下文快照：切语言时用它重画 chips（不重新读宿主状态）。 */
+      let lastContext = null
 
       const el = (tag, className, text) => {
         const node = doc.createElement(tag)
@@ -182,11 +185,11 @@ export function createAssistantPanel(options = {}) {
       const form = el('form', 'bio-ai-form')
       const input = el('input', 'bio-ai-input')
       input.type = 'text'
-      input.placeholder = '用自然语言操作…'
+      input.placeholder = t('ai.input-placeholder')
       input.autocomplete = 'off'
-      input.setAttribute('aria-label', '用自然语言操作模型')
+      input.setAttribute('aria-label', t('ai.input-aria'))
       const chips = el('div', 'bio-ai-chips')
-      const slashHint = el('span', 'bio-ai-slash', '/ 指令')
+      const slashHint = el('span', 'bio-ai-slash', t('ai.slash-hint'))
       form.append(input, chips, slashHint)
 
       /* ────────────────────── 2. 提案卡 ────────────────────── */
@@ -332,6 +335,7 @@ export function createAssistantPanel(options = {}) {
           selection,
           ...(fallbackSnapshot === null ? {} : { snapshot: fallbackSnapshot }),
         })
+        lastContext = context
         renderChips(context)
         renderContextPane(context)
       }
@@ -343,7 +347,9 @@ export function createAssistantPanel(options = {}) {
           chips.append(chip)
         }
         if (context.workspaceName !== undefined) add(context.workspaceName)
-        if (context.selectedCount > 0) add(`选中 ${context.selectedCount} 构件`, 'is-accent')
+        if (context.selectedCount > 0) {
+          add(t('ai.selected-members', { count: context.selectedCount }), 'is-accent')
+        }
         add(context.unit, 'is-num')
         // 不再复述派生指纹：状态栏（`派生 <指纹>`）已经一直显示它，
         // 底栏 chip 再抄一遍只是占位置（审计条目 ⑥）。指纹仍在
@@ -351,7 +357,7 @@ export function createAssistantPanel(options = {}) {
         //
         // 能力缺失仍是**必须说的**：没有工具时 AI 只能对话、不能动模型，
         // 这行短提示负责"别让用户以为它没反应"。
-        if (catalog.length === 0) add('没有可调用的工具', 'is-warn')
+        if (catalog.length === 0) add(t('ai.no-tools'), 'is-warn')
       }
 
       const renderContextPane = (context) => {
@@ -821,8 +827,24 @@ export function createAssistantPanel(options = {}) {
       void loadFallbackSnapshot()
       void loadStatus()
 
+      /**
+       * 语言切换只重画**输入条**的文案：占位、`/ 指令`、chips。
+       *
+       * 不重新读宿主状态（`lastContext` 是最近一次快照）、不重挂面板——
+       * 切语言不该触发一次工作区/选中读取。抽屉里的长文案留给 AI 插件
+       * 自己的 i18n 轮次（见 messages.js 文件头）。
+       */
+      const unsubscribeLocale = subscribeLocale(() => {
+        if (disposed) return
+        input.placeholder = t('ai.input-placeholder')
+        input.setAttribute('aria-label', t('ai.input-aria'))
+        slashHint.textContent = t('ai.slash-hint')
+        if (lastContext !== null) renderChips(lastContext)
+      })
+
       return () => {
         disposed = true
+        unsubscribeLocale()
         try {
           abort.abort()
         } catch {

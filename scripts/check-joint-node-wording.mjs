@@ -63,6 +63,12 @@ const WHITELIST = [
     reason: '反力平衡校核：结点 #id / 每结点自由度 / 结点荷载，全部是求解结果语义',
   },
   {
+    file: 'packages/bio-plugin-struct/client/messages.js',
+    lines: [/个结点按/, /个结点的位移/, /结点位移/, /取结点/, /个结点的振型/],
+    reason:
+      '变形/振型云图的色标与告警文案（R4 从 viewport.js 移入词条）：结点 = 结果自由度位置',
+  },
+  {
     file: 'packages/bio-plugin-struct/client/viewport.js',
     lines: [/结点荷载/, /取结点/, /个结点的位移/, /个结点按/, /结点位移/, /个结点的振型/],
     reason: '画布左下角的结果告警（变形/振型/荷载锚点）用结点 = 有限元结果',

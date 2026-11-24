@@ -27,6 +27,7 @@
  * **mm**、三位小数（与界面上其它位移读数的惯例一致）。
  */
 import { colorScale } from './geometry.js'
+import { t } from './i18n.js'
 
 /** 每个结点前 3 个自由度是平动；转动不参与位移幅值/分量。 */
 const TRANSLATION_DOFS = 3
@@ -44,10 +45,15 @@ export const DEGENERATE_COLOR = Object.freeze([0.55, 0.62, 0.70])
 
 /** 变形着色模式：设置下拉、色标标题、store 校验共用这一份，避免三处各写一套。 */
 export const CONTOUR_MODES = Object.freeze([
-  Object.freeze({ id: 'magnitude', menu: '合位移 |u|', title: '位移 |u| (mm)', symbol: '|u|' }),
-  Object.freeze({ id: 'ux', menu: 'Ux', title: '位移 Ux (mm)', symbol: 'Ux' }),
-  Object.freeze({ id: 'uy', menu: 'Uy', title: '位移 Uy (mm)', symbol: 'Uy' }),
-  Object.freeze({ id: 'uz', menu: 'Uz', title: '位移 Uz (mm)', symbol: 'Uz' }),
+  Object.freeze({
+    id: 'magnitude',
+    menuKey: 'struct.contour.menu.magnitude',
+    titleKey: 'struct.contour.title.magnitude',
+    symbol: '|u|',
+  }),
+  Object.freeze({ id: 'ux', menuKey: 'struct.contour.menu.ux', titleKey: 'struct.contour.title.ux', symbol: 'Ux' }),
+  Object.freeze({ id: 'uy', menuKey: 'struct.contour.menu.uy', titleKey: 'struct.contour.title.uy', symbol: 'Uy' }),
+  Object.freeze({ id: 'uz', menuKey: 'struct.contour.menu.uz', titleKey: 'struct.contour.title.uz', symbol: 'Uz' }),
 ])
 
 /** 分量模式 → 平动分量的下标；`magnitude` 不在其中。 */
@@ -69,8 +75,7 @@ export const COMPONENT_CONTOUR_MODE = 'component'
 /** 发散色阶模式下 `component` 的描述（供色标函数使用；不进设置下拉）。 */
 const COMPONENT_MODE_META = Object.freeze({
   id: COMPONENT_CONTOUR_MODE,
-  menu: '主方向分量',
-  title: '振型 φ（主方向分量）',
+  titleKey: 'struct.contour.component.title',
   symbol: 'φ',
 })
 
@@ -407,6 +412,42 @@ export function formatNormalizedValue(value) {
 }
 
 /**
+ * 变形云图的**长说明**（画布左下角 HUD 那句）。
+ *
+ * 抽成纯函数是为了能单测"文案随 locale 变化"：`viewport.js` 依赖 three/DOM，
+ * Node 测试 import 不了；拼句子的逻辑本身不需要 three。
+ *
+ * 数值刻度（min/max）由 `formatContourLegend` 给出，语言无关；范围描述
+ * （自适应 / 对称）按着色模式取词条。
+ *
+ * @param {{
+ *   nodes?: number, symbol?: string, mode?: string,
+ *   legend?: {minText?: string, maxText?: string},
+ * }} [options]
+ * @returns {string}
+ */
+export function deformationLegendText(options = {}) {
+  const source = options !== null && typeof options === 'object' ? options : {}
+  const nodes = Number.isInteger(source.nodes) && source.nodes >= 0 ? source.nodes : 0
+  const symbol =
+    typeof source.symbol === 'string' && source.symbol !== '' ? source.symbol : '|u|'
+  const legend = source.legend !== null && typeof source.legend === 'object' ? source.legend : {}
+  const minText = typeof legend.minText === 'string' ? legend.minText : '—'
+  const maxText = typeof legend.maxText === 'string' ? legend.maxText : '—'
+  const rangeKey =
+    source.mode === 'magnitude'
+      ? 'struct.viewport.deformation.range.magnitude'
+      : 'struct.viewport.deformation.range.component'
+  return t('struct.viewport.deformation.contour', {
+    nodes,
+    symbol,
+    min: minText,
+    max: maxText,
+    range: t(rangeKey),
+  })
+}
+
+/**
  * 色标文字（纯数据，DOM 由视口拼）。
  *
  * - 标题区分模式：`位移 |u| (mm)` / `位移 Ux (mm)` / `振型 φ（主方向分量）（归一化）`；
@@ -438,14 +479,16 @@ export function formatContourLegend(range, options = {}) {
   const degenerate = range?.degenerate === true
   const radius = Math.max(Math.abs(low), Math.abs(high))
   const format = component ? formatNormalizedValue : formatContourValue
+  // 文案在**这里**求值（渲染/refresh 时），不在模块加载时冻结：色标要跟着
+  // 语言切换，而 `formatContourLegend` 同时被视口与测试调用。
   const degenerateText = component
-    ? '振型主方向分量全为 0'
+    ? t('struct.contour.degenerate.component')
     : symmetric
-      ? `${spec.symbol} 全为 0`
-      : '位移全为 0'
+      ? t('struct.contour.degenerate.symmetric', { symbol: spec.symbol })
+      : t('struct.contour.degenerate.magnitude')
 
   return {
-    title: component ? `${spec.title}（归一化）` : spec.title,
+    title: t(spec.titleKey),
     minText: format(low),
     midText: symmetric ? format(0) : null,
     // 分量模式显式带 `+`：`-2.000 / 0.000 / +2.000` 一眼是双向色标。
@@ -454,7 +497,7 @@ export function formatContourLegend(range, options = {}) {
       ? degenerateText
       : symmetric
         ? `±${format(radius)}`
-        : `最大 ${format(high)}`,
+        : t('struct.contour.max', { value: format(high) }),
     note: degenerate ? degenerateText : null,
     symmetric,
   }

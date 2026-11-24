@@ -24,6 +24,7 @@ import { loadsPanel as workbenchLoads } from '../../bio-plugin-struct-workbench/
 import { propertiesPanel as workbenchProperties } from '../../bio-plugin-struct-workbench/client/properties.js'
 import { resultsPanel as workbenchResults } from '../../bio-plugin-struct-workbench/client/results.js'
 import { balanceContribution } from './balance-section.js'
+import { setLocale, translate } from './i18n.js'
 import { membersPanel } from './members.js'
 import * as panelMeta from './panel-meta.js'
 import { createViewportPanel, membersPanelMeta, viewportPanelMeta } from './panel-meta.js'
@@ -129,4 +130,22 @@ test('平衡校核挂在工作台「结果」面板声明的 results.sections �
   assert.equal(typeof balanceContribution.render, 'function')
   // 区域必须确实被宿主声明；否则贡献会一直排队，界面上看不到。
   assert.equal(workbenchResults.regions.includes(balanceContribution.to), true)
+})
+
+test('面板标题随语言变化：段标题/下拉选项在渲染时取词条，不在模块加载时冻结', () => {
+  assert.equal(viewportPanelMeta.title, translate('zh-CN', 'struct.panel.viewport'))
+  assert.equal(membersPanelMeta.title, translate('zh-CN', 'struct.panel.members'))
+  const viewport = createViewportPanel(() => () => {})
+  assert.equal(viewport.title, translate('zh-CN', 'struct.panel.viewport'))
+  assert.equal(membersPanel.title, translate('zh-CN', 'struct.panel.members'))
+  setLocale('en-US')
+  try {
+    assert.equal(viewport.title, translate('en-US', 'struct.panel.viewport'))
+    assert.equal(membersPanel.title, translate('en-US', 'struct.panel.members'))
+    // 与工作台「属性」同组时的下拉选项也应是英文（两个面板各自取自己的标题）。
+    assert.notEqual(membersPanel.title, workbenchProperties.title)
+  } finally {
+    setLocale('zh-CN')
+  }
+  assert.equal(viewport.title, translate('zh-CN', 'struct.panel.viewport'))
 })

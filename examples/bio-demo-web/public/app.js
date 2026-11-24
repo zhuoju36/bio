@@ -19,6 +19,8 @@ import {
   openDialog,
 } from '/vendor/bio-ui/index.js'
 
+import { subscribeLocale } from '@zhuoju36/bio-i18n'
+
 import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
 import { registerRibbonSkeleton } from './ribbon-skeleton.js'
 import { STRUCT_EVENT_NAMES, createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
@@ -520,6 +522,12 @@ async function assemble() {
       shell.ribbon.refresh()
     })
     structWorkbench.on(STRUCT_EVENT_NAMES.resultChanged, () => {
+      opener.reportStatus()
+      shell.ribbon.refresh()
+    })
+    // 语言切换后状态栏文字也要重算：`describeWorkbenchStatus()` 用的是 `t()`，
+    // 但状态文本是打开/求解时写进去的一次性字符串，不重算就停在旧语言。
+    subscribeLocale(() => {
       opener.reportStatus()
       shell.ribbon.refresh()
     })

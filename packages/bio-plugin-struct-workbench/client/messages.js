@@ -14,6 +14,32 @@ import { registerCatalog } from '@zhuoju36/bio-i18n'
 /** 工作台词条：locale → key → 文案。 */
 export const workbenchMessages = {
   'zh-CN': {
+    // ── 功能区分组标题 ───────────────────────────────────────────────
+    // 分组键是稳定 id（`group`），这里只提供显示文本；切语言由
+    // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
+    'workbench.define.material': '材料…',
+    'workbench.define.section': '截面…',
+    'workbench.define.case': '工况…',
+    'workbench.define.combination': '组合…',
+    'workbench.define.with-count': '{label}（{count}）',
+    'workbench.model.grid': '轴网生成',
+    'workbench.load.apply': '施加荷载',
+    'workbench.case.kind.load-case': '工况',
+    'workbench.case.kind.combination': '组合',
+    'workbench.case.selector-title': '工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）',
+    'workbench.group.file': '文件',
+    'workbench.group.import': '导入',
+    'workbench.group.export': '导出',
+    'workbench.group.material': '材料',
+    'workbench.group.section': '截面',
+    'workbench.group.cases-combos': '工况与组合',
+    'workbench.group.generate': '生成',
+    'workbench.group.load-definition': '荷载定义',
+    'workbench.group.apply': '施加',
+    'workbench.group.solve': '求解',
+    'workbench.group.check': '检查',
+    'workbench.group.case': '工况',
+
     // ── 文件页（7 条命令） ────────────────────────────────────────────
     'workbench.file.open': '打开…',
     'workbench.file.save': '保存',
@@ -950,6 +976,29 @@ export const workbenchMessages = {
     'workbench.load.generator-label': "组合生成器",
   },
   'en-US': {
+    'workbench.define.material': 'Materials…', // needs-review
+    'workbench.define.section': 'Sections…', // needs-review
+    'workbench.define.case': 'Load cases…', // needs-review
+    'workbench.define.combination': 'Load combinations…', // needs-review
+    'workbench.define.with-count': '{label} ({count})', // needs-review
+    'workbench.model.grid': 'Grid generation', // needs-review
+    'workbench.load.apply': 'Apply loads', // needs-review
+    'workbench.case.kind.load-case': 'Case', // needs-review
+    'workbench.case.kind.combination': 'Combination', // needs-review
+    'workbench.case.selector-title': 'Case / combination (only cases that are **finished and have results** are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason)', // needs-review
+    'workbench.group.file': 'File', // needs-review
+    'workbench.group.import': 'Import', // needs-review
+    'workbench.group.export': 'Export', // needs-review
+    'workbench.group.material': 'Materials', // needs-review
+    'workbench.group.section': 'Sections', // needs-review
+    'workbench.group.cases-combos': 'Cases & Combinations', // needs-review
+    'workbench.group.generate': 'Generate', // needs-review
+    'workbench.group.load-definition': 'Load Definitions', // needs-review
+    'workbench.group.apply': 'Apply', // needs-review
+    'workbench.group.solve': 'Solve', // needs-review
+    'workbench.group.check': 'Check', // needs-review
+    'workbench.group.case': 'Cases', // needs-review
+
     'workbench.file.open': 'Open…', // needs-review
     'workbench.file.save': 'Save', // needs-review
     'workbench.file.saveAs': 'Save as…', // needs-review

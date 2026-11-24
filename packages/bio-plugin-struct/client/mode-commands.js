@@ -40,6 +40,8 @@ export const MODE_VIEW_COMMAND_ID = 'struct.result.mode'
 export const MODE_ORDER_COMMAND_ID = 'struct.result.mode-order'
 /** 与「变形」同组：用户裁决把变形/振型/阶次放在「变形与模态」组。 */
 export const MODE_COMMAND_GROUP = RESULT_GROUP_DEFORMATION
+/** 分组标题（函数）：切语言后由 `refresh()` 现算，不在注册时冻结。 */
+export const MODE_COMMAND_GROUP_LABEL = () => t('struct.group.deformation')
 /** 变形 = 10；振型紧跟其后 = 11，阶次下拉 = 12。 */
 export const MODE_VIEW_ORDER = 11
 /** 阶次下拉是「变形与模态」组最后一条（下一组「内力」从 20 起）。 */
@@ -112,6 +114,7 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
     title: () => resultViewTitle(t('struct.result.modeShape'), MODE_RESULT_VIEW, store.resultView),
     tab: RESULT_TAB,
     group: MODE_COMMAND_GROUP,
+    groupLabel: MODE_COMMAND_GROUP_LABEL,
     order: MODE_VIEW_ORDER,
     size: 'small',
     icon: MODE_ICON,
@@ -136,6 +139,7 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
     title: () => t('struct.result.order'),
     tab: RESULT_TAB,
     group: MODE_COMMAND_GROUP,
+    groupLabel: MODE_COMMAND_GROUP_LABEL,
     order: MODE_ORDER_ORDER,
     size: 'small',
     options,

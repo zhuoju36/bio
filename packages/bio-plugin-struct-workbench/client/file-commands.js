@@ -72,10 +72,15 @@ export const FILE_ENDPOINTS = {
 /** 文件页的选项卡 id（`bio-ui` 的 `PLATFORM_RIBBON_TABS`）。 */
 export const FILE_TAB = 'file'
 
-/** 三个分组名（与任务表的「分组」列一致）。 */
-export const FILE_GROUP = '文件'
-export const IMPORT_GROUP = '导入'
-export const EXPORT_GROUP = '导出'
+/**
+ * 三个分组**稳定 id**（与任务表的「分组」列一致）。
+ *
+ * 显示名由 `groupLabel: () => t('workbench.group.*')` 提供：id 是分组键，
+ * 切语言不变；标题在渲染/`refresh()` 时现算，不在模块加载时冻结。
+ */
+export const FILE_GROUP = 'file'
+export const IMPORT_GROUP = 'import'
+export const EXPORT_GROUP = 'export'
 
 /** 文档下载的 MIME：带 charset，浏览器下载后用 UTF-8 打开。 */
 export const DOCUMENT_MIME = 'application/json;charset=utf-8'
@@ -1584,6 +1589,7 @@ export function createFileCommands({
       title: () => t('workbench.file.open'),
       tab: FILE_TAB,
       group: FILE_GROUP,
+      groupLabel: () => t('workbench.group.file'),
       order: 10,
       size: 'large',
       icon: ICONS.open,
@@ -1594,6 +1600,7 @@ export function createFileCommands({
       title: () => t('workbench.file.save'),
       tab: FILE_TAB,
       group: FILE_GROUP,
+      groupLabel: () => t('workbench.group.file'),
       order: 20,
       size: 'large',
       icon: ICONS.save,
@@ -1604,6 +1611,7 @@ export function createFileCommands({
       title: () => t('workbench.file.saveAs'),
       tab: FILE_TAB,
       group: FILE_GROUP,
+      groupLabel: () => t('workbench.group.file'),
       order: 30,
       size: 'large',
       icon: ICONS.saveAs,
@@ -1614,8 +1622,9 @@ export function createFileCommands({
       title: () => t('workbench.file.import'),
       tab: FILE_TAB,
       group: IMPORT_GROUP,
+      groupLabel: () => t('workbench.group.import'),
       // 组顺序取组内最小 order：文件 10 / 导入 40 / 导出 60。
-      // 并列时功能区按组名排，中文组名的顺序不是我们想要的。
+      // 并列时功能区按稳定组 id 排（不再按中文组名，切语言不会换顺序）。
       order: 40,
       size: 'small',
       icon: ICONS.import,
@@ -1626,6 +1635,7 @@ export function createFileCommands({
       title: () => t('workbench.file.importLibrary'),
       tab: FILE_TAB,
       group: IMPORT_GROUP,
+      groupLabel: () => t('workbench.group.import'),
       order: 50,
       size: 'small',
       icon: ICONS.library,
@@ -1636,6 +1646,7 @@ export function createFileCommands({
       title: () => t('workbench.file.exportResults'),
       tab: FILE_TAB,
       group: EXPORT_GROUP,
+      groupLabel: () => t('workbench.group.export'),
       order: 60,
       size: 'small',
       icon: ICONS.results,
@@ -1646,6 +1657,7 @@ export function createFileCommands({
       title: () => t('workbench.file.exportModel'),
       tab: FILE_TAB,
       group: EXPORT_GROUP,
+      groupLabel: () => t('workbench.group.export'),
       order: 70,
       size: 'small',
       icon: ICONS.model,

@@ -15,6 +15,10 @@ import { store } from './store.js'
 
 export const membersPanel = {
   ...membersPanelMeta,
+  // 展开会把 getter 求值成字符串；重新声明成 getter，切语言才能跟着变。
+  get title() {
+    return membersPanelMeta.title
+  },
   mount(container) {
     const pad = document.createElement('div')
     pad.className = 'bio-panel-pad'

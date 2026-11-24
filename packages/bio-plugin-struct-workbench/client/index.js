@@ -37,7 +37,7 @@ import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { createFileCommands } from './file-commands.js'
-import { subscribeLocale } from './i18n.js'
+import { subscribeLocale, t } from './i18n.js'
 import { openGenerateDialog } from './generate-dialog.js'
 import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
@@ -101,12 +101,13 @@ const SECTION_ICON =
  * 没有文档 / 数据源没连上时退化为不带计数的文字：读不到就显示"材料…"，
  * 不编造一个 0。
  */
-function definitionTitle(label, collection) {
+function definitionTitle(labelKey, collection) {
   return () => {
     const document = store.state.document
     const list = document === null || document === undefined ? undefined : document[collection]
-    if (!Array.isArray(list)) return label
-    return `${label}（${list.length}）`
+    // 文案在**渲染时**取词条：标题函数被 ribbon.refresh() 重新调用时语言已切换。
+    if (!Array.isArray(list)) return t(labelKey)
+    return t('workbench.define.with-count', { label: t(labelKey), count: list.length })
   }
 }
 
@@ -147,9 +148,10 @@ function registerDefinitionCommands(api, source, disposers) {
   const commands = [
     {
       id: 'struct.define.material',
-      title: definitionTitle('材料…', 'materials'),
+      title: definitionTitle('workbench.define.material', 'materials'),
       tab: 'define',
-      group: '材料',
+      group: 'material',
+      groupLabel: () => t('workbench.group.material'),
       order: 10,
       icon: MATERIAL_ICON,
       enabled: canEditMaterial,
@@ -167,9 +169,10 @@ function registerDefinitionCommands(api, source, disposers) {
     },
     {
       id: 'struct.define.section',
-      title: definitionTitle('截面…', 'sections'),
+      title: definitionTitle('workbench.define.section', 'sections'),
       tab: 'define',
-      group: '截面',
+      group: 'section',
+      groupLabel: () => t('workbench.group.section'),
       order: 20,
       icon: SECTION_ICON,
       enabled: canEditSection,
@@ -234,9 +237,10 @@ function registerCaseDefinitionCommands(api, source, disposers) {
   const commands = [
     {
       id: 'struct.define.case',
-      title: definitionTitle('工况…', 'loadCases'),
+      title: definitionTitle('workbench.define.case', 'loadCases'),
       tab: 'define',
-      group: '工况与组合',
+      group: 'cases-combos',
+      groupLabel: () => t('workbench.group.cases-combos'),
       order: 40,
       icon,
       enabled: canEditCase,
@@ -255,9 +259,10 @@ function registerCaseDefinitionCommands(api, source, disposers) {
     },
     {
       id: 'struct.define.combination',
-      title: definitionTitle('组合…', 'loadCombinations'),
+      title: definitionTitle('workbench.define.combination', 'loadCombinations'),
       tab: 'define',
-      group: '工况与组合',
+      group: 'cases-combos',
+      groupLabel: () => t('workbench.group.cases-combos'),
       order: 41,
       icon,
       enabled: canEditCombination,
@@ -292,9 +297,10 @@ function registerGenerateCommand(api, source, disposers) {
     disposers.push(
       register({
         id: 'struct.model.grid',
-        title: '轴网生成',
+        title: () => t('workbench.model.grid'),
         tab: 'model',
-        group: '生成',
+        group: 'generate',
+        groupLabel: () => t('workbench.group.generate'),
         order: 30,
         size: 'large',
         icon,
@@ -348,10 +354,11 @@ function registerApplyLoadCommand(api, source, disposers) {
     disposers.push(
       register({
         id: 'struct.load.apply',
-        title: '施加荷载',
+        title: () => t('workbench.load.apply'),
         tab: 'load',
-        // 与骨架占位（group「施加」/ order 20）同位：合并时删掉占位后按钮不会换位置。
-        group: '施加',
+        // 与骨架占位（group「apply」/ order 20）同位：合并时删掉占位后按钮不会换位置。
+        group: 'apply',
+        groupLabel: () => t('workbench.group.apply'),
         order: 20,
         icon,
         enabled: () => canApply,

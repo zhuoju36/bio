@@ -53,13 +53,15 @@ test('命令注册：id / tab / group / order 与骨架占位一致', () => {
   const material = byId.get('struct.define.material-library')
   assert.equal(material.title(), translate('zh-CN', 'workbench.library.material'))
   assert.equal(material.tab, 'define')
-  assert.equal(material.group, '材料')
+  assert.equal(material.group, 'material')
+  assert.equal(material.groupLabel(), translate('zh-CN', 'workbench.group.material'))
   assert.equal(material.order, 11)
 
   const section = byId.get('struct.define.section-library')
   assert.equal(section.title(), translate('zh-CN', 'workbench.library.section'))
   assert.equal(section.tab, 'define')
-  assert.equal(section.group, '截面')
+  assert.equal(section.group, 'section')
+  assert.equal(section.groupLabel(), translate('zh-CN', 'workbench.group.section'))
   assert.equal(section.order, 21)
 })
 

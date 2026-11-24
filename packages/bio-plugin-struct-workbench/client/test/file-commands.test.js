@@ -250,22 +250,24 @@ function buildHarness({
 test('文件命令：7 条的 id / tab / 分组 / order 与任务表一致', () => {
   const { controller } = buildHarness()
   const expected = [
-    ['struct.file.open', '文件', 10, 'workbench.file.open', 'large'],
-    ['struct.file.save', '文件', 20, 'workbench.file.save', 'large'],
-    ['struct.file.save-as', '文件', 30, 'workbench.file.saveAs', 'large'],
-    ['struct.file.import', '导入', 40, 'workbench.file.import', 'small'],
-    ['struct.file.import-library', '导入', 50, 'workbench.file.importLibrary', 'small'],
-    ['struct.file.export-results', '导出', 60, 'workbench.file.exportResults', 'small'],
-    ['struct.file.export-model', '导出', 70, 'workbench.file.exportModel', 'small'],
+    ['struct.file.open', 'file', 10, 'workbench.file.open', 'large', 'workbench.group.file'],
+    ['struct.file.save', 'file', 20, 'workbench.file.save', 'large', 'workbench.group.file'],
+    ['struct.file.save-as', 'file', 30, 'workbench.file.saveAs', 'large', 'workbench.group.file'],
+    ['struct.file.import', 'import', 40, 'workbench.file.import', 'small', 'workbench.group.import'],
+    ['struct.file.import-library', 'import', 50, 'workbench.file.importLibrary', 'small', 'workbench.group.import'],
+    ['struct.file.export-results', 'export', 60, 'workbench.file.exportResults', 'small', 'workbench.group.export'],
+    ['struct.file.export-model', 'export', 70, 'workbench.file.exportModel', 'small', 'workbench.group.export'],
   ]
   assert.equal(controller.commands.length, expected.length)
   const byId = new Map(controller.commands.map((command) => [command.id, command]))
   assert.equal(byId.size, expected.length)
-  for (const [id, group, order, titleKey, size] of expected) {
+  for (const [id, group, order, titleKey, size, groupLabelKey] of expected) {
     const command = byId.get(id)
     assert.ok(command !== undefined, `缺少命令 ${id}`)
     assert.equal(command.tab, 'file')
     assert.equal(command.group, group)
+    // 组名从词条读，测试不硬编码语言。
+    assert.equal(command.groupLabel(), translate('zh-CN', groupLabelKey))
     assert.equal(command.order, order)
     assert.equal(titleOf(command), translate('zh-CN', titleKey))
     assert.equal(command.size, size)

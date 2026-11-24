@@ -18,8 +18,72 @@
  *    `registerRibbonSkeleton(api)` 一起删除。
  *
  * 这个文件是**浏览器原生 ES 模块**（和 `app.js` 一样不经 TS 编译），所以只
- * 依赖 facade 传进来的 `api`，不 import `bio-ui`。
+ * 依赖 facade 传进来的 `api`，不 import `bio-ui`。词条从 importmap 里的
+ * `@zhuoju36/bio-i18n` 取：分组标题必须在切换语言后能重新求值，字符串在
+ * 模块加载时写死会把语言冻结在启动那一刻。
  */
+
+import { registerCatalog, t } from '@zhuoju36/bio-i18n'
+
+/**
+ * 骨架占位自己的词条（命名空间 `demo-skeleton`）。
+ *
+ * 分组键是稳定 id（`group`），这里只提供显示文本；与真实插件共用同一套 id
+ * （`members` / `generate`）时，两边会落在**同一个分组**里，标签文字一致。
+ * 英文是机翻，逐条 `needs-review`。
+ */
+export const SKELETON_MESSAGES = {
+  'zh-CN': {
+    'demo.model.plate': '板',
+    'demo.model.wall': '墙',
+    'demo.model.copy-story': '标准层复制',
+    'demo.model.parametric': '参数化生成',
+    'demo.define.floor-group': '楼层分组',
+    'demo.define.member-group': '构件组',
+    'demo.tools.import-dxf': '导入 DXF…',
+    'demo.tools.export': '导出…',
+    'demo.tools.ai': 'AI 助手',
+    'demo.planned.plate': '框选闭合轮廓生成板单元，支持开洞与板厚编辑（A2 阶段）',
+    'demo.planned.wall': '沿轴网或两点绘制剪力墙，自动关联洞口与边缘构件（A2 阶段）',
+    'demo.planned.copy-story': '把当前层构件批量复制到指定楼层，保持竖向对齐（A2 阶段）',
+    'demo.planned.parametric': '按参数化规则批量生成框架/桁架/网架（后续阶段）',
+    'demo.planned.floor-group': '按标高划分楼层分组，供荷载生成与结果统计使用（A3 阶段）',
+    'demo.planned.member-group': '创建构件组，供批量选择与生成器（如标准层复制）使用（A3 阶段）',
+    'demo.planned.import-dxf': '从 DXF 读取轴网与构件线，作为建模起点（A7 阶段）',
+    'demo.planned.export': '导出模型为 DXF/IFC 或文本格式，供其它软件复核（A7 阶段）',
+    'demo.planned.ai': '唤起自然语言助手执行建模/查询/解释结果（A7 阶段）',
+    'demo.group.members': '构件与板',
+    'demo.group.generate': '生成',
+    'demo.group.groups': '分组',
+    'demo.group.external': '外部',
+  },
+  'en-US': {
+    'demo.model.plate': 'Slab', // needs-review
+    'demo.model.wall': 'Wall', // needs-review
+    'demo.model.copy-story': 'Copy typical storey', // needs-review
+    'demo.model.parametric': 'Parametric generation', // needs-review
+    'demo.define.floor-group': 'Storey groups', // needs-review
+    'demo.define.member-group': 'Member groups', // needs-review
+    'demo.tools.import-dxf': 'Import DXF…', // needs-review
+    'demo.tools.export': 'Export…', // needs-review
+    'demo.tools.ai': 'AI assistant', // needs-review
+    'demo.planned.plate': 'Box-select a closed outline to create slab elements; openings and thickness editing are planned (stage A2)', // needs-review
+    'demo.planned.wall': 'Draw shear walls along grids or between two points; openings and boundary elements are linked automatically (stage A2)', // needs-review
+    'demo.planned.copy-story': 'Copy the current storey members to a target storey, keeping vertical alignment (stage A2)', // needs-review
+    'demo.planned.parametric': 'Generate frames/trusses/space grids from parametric rules (later stage)', // needs-review
+    'demo.planned.floor-group': 'Split storey groups by elevation for load generation and result summaries (stage A3)', // needs-review
+    'demo.planned.member-group': 'Create member groups for batch selection and generators such as typical-storey copy (stage A3)', // needs-review
+    'demo.planned.import-dxf': 'Read grids and member lines from DXF as a modelling start point (stage A7)', // needs-review
+    'demo.planned.export': 'Export the model as DXF/IFC or text for review in other software (stage A7)', // needs-review
+    'demo.planned.ai': 'Open the natural-language assistant for modelling, queries and result explanations (stage A7)', // needs-review
+    'demo.group.members': 'Members & Slabs', // needs-review
+    'demo.group.generate': 'Generate', // needs-review
+    'demo.group.groups': 'Groups', // needs-review
+    'demo.group.external': 'External', // needs-review
+  },
+}
+
+registerCatalog('demo-skeleton', SKELETON_MESSAGES)
 
 /**
  * 24×24 的 Inline SVG：`currentColor` 描边，颜色跟着按钮态（正常/悬停/禁用）走。
@@ -95,63 +159,69 @@ export const RIBBON_SKELETON_COMMANDS = [
   // ── 建模 ──────────────────────────────────────────────────
   {
     id: 'struct.model.plate',
-    title: '板',
+    title: () => t('demo.model.plate'),
     tab: 'model',
-    group: '构件与板',
+    group: 'members',
+    groupLabel: () => t('demo.group.members'),
     order: 11,
     icon: ICONS.plate,
-    planned: '框选闭合轮廓生成板单元，支持开洞与板厚编辑（A2 阶段）',
+    planned: () => t('demo.planned.plate'),
   },
   {
     id: 'struct.model.wall',
-    title: '墙',
+    title: () => t('demo.model.wall'),
     tab: 'model',
-    group: '构件与板',
+    group: 'members',
+    groupLabel: () => t('demo.group.members'),
     order: 12,
     icon: ICONS.wall,
-    planned: '沿轴网或两点绘制剪力墙，自动关联洞口与边缘构件（A2 阶段）',
+    planned: () => t('demo.planned.wall'),
   },
   {
     id: 'struct.model.copy-story',
-    title: '标准层复制',
+    title: () => t('demo.model.copy-story'),
     tab: 'model',
-    group: '生成',
+    group: 'generate',
+    groupLabel: () => t('demo.group.generate'),
     order: 31,
     size: 'small',
     icon: ICONS.copy,
-    planned: '把当前层构件批量复制到指定楼层，保持竖向对齐（A2 阶段）',
+    planned: () => t('demo.planned.copy-story'),
   },
   {
     id: 'struct.model.parametric',
-    title: '参数化生成',
+    title: () => t('demo.model.parametric'),
     tab: 'model',
-    group: '生成',
+    group: 'generate',
+    groupLabel: () => t('demo.group.generate'),
     order: 32,
     size: 'small',
     icon: ICONS.parametric,
-    planned: '按参数化规则批量生成框架/桁架/网架（后续阶段）',
+    planned: () => t('demo.planned.parametric'),
   },
 
   // ── 定义 ──────────────────────────────────────────────────
   {
     id: 'struct.define.floor-group',
-    title: '楼层分组',
+    title: () => t('demo.define.floor-group'),
     tab: 'define',
-    group: '分组',
+    group: 'groups',
+    groupLabel: () => t('demo.group.groups'),
     order: 30,
     size: 'small',
     icon: ICONS.groups,
-    planned: '按标高划分楼层分组，供荷载生成与结果统计使用（A3 阶段）',
+    planned: () => t('demo.planned.floor-group'),
   },
   {
     id: 'struct.define.member-group',
-    title: '构件组',
+    title: () => t('demo.define.member-group'),
     tab: 'define',
-    group: '分组',
+    group: 'groups',
+    groupLabel: () => t('demo.group.groups'),
     order: 31,
     size: 'small',
     icon: ICONS.groups,
-    planned: '创建构件组，供批量选择与生成器（如标准层复制）使用（A3 阶段）',
+    planned: () => t('demo.planned.member-group'),
   },
 
   // ── 荷载 ──────────────────────────────────────────────────
@@ -163,30 +233,33 @@ export const RIBBON_SKELETON_COMMANDS = [
   // ── 工具 ──────────────────────────────────────────────────
   {
     id: 'struct.tools.import-dxf',
-    title: '导入 DXF…',
+    title: () => t('demo.tools.import-dxf'),
     tab: 'tools',
-    group: '外部',
+    group: 'external',
+    groupLabel: () => t('demo.group.external'),
     order: 10,
     icon: ICONS.import,
-    planned: '从 DXF 读取轴网与构件线，作为建模起点（A7 阶段）',
+    planned: () => t('demo.planned.import-dxf'),
   },
   {
     id: 'struct.tools.export',
-    title: '导出…',
+    title: () => t('demo.tools.export'),
     tab: 'tools',
-    group: '外部',
+    group: 'external',
+    groupLabel: () => t('demo.group.external'),
     order: 11,
     icon: ICONS.export,
-    planned: '导出模型为 DXF/IFC 或文本格式，供其它软件复核（A7 阶段）',
+    planned: () => t('demo.planned.export'),
   },
   {
     id: 'struct.tools.ai',
-    title: 'AI 助手',
+    title: () => t('demo.tools.ai'),
     tab: 'tools',
-    group: '外部',
+    group: 'external',
+    groupLabel: () => t('demo.group.external'),
     order: 21,
     icon: ICONS.ai,
-    planned: '唤起自然语言助手执行建模/查询/解释结果（A7 阶段）',
+    planned: () => t('demo.planned.ai'),
   },
 ]
 
