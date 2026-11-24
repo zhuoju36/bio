@@ -45,8 +45,9 @@ import type {
   SkippedCombination,
   StructAnalysisService,
 } from '@zhuoju36/bio-plugin-struct-workbench'
-import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
+import type { DerivedWarning, DerivationCache } from './derived-warnings.ts'
+import { defaultDerivationCache } from './derived-warnings.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
 import { bucklingResultOf, modalResultOf } from './modal-results.ts'
@@ -171,6 +172,18 @@ export interface StructSnapshot {
    * "不知道"与"文档自洽"是两件事，后者会被界面显示成绿色的"没有问题"。
    */
   readonly documentIssues: readonly DocumentIssue[] | undefined
+  /**
+   * 当前文档的**派生 warning**（`link-dangling-endpoint` 等），不是文档校验问题。
+   *
+   * 字段形状见 `derived-warnings.ts`：`{ code, message, field, severity }`
+   * 与 `documentIssues` 同形，另带 `linkId` / `end` 便于属性面板按连接过滤。
+   * 与 `documentIssues` 一样：`undefined` = **读不到**（尚未打开文档 / 禁止分析 /
+   * 派生失败），不能补成空数组——空数组的含义是"派生了、没有 warning"。
+   *
+   * 派生结果按文档缓存（`DerivationCache`），`/api/struct/state` 重复调用时
+   * 文档不变不重算。
+   */
+  readonly warnings: readonly DerivedWarning[] | undefined
   /**
    * 当前文档是否"只能编辑、不能分析"（打开时的判定，与
    * `service.analysisBlocked()` 同值）。
@@ -371,7 +384,10 @@ export function serializeCheckSpecs(specs: readonly CheckSpec[]): readonly Seria
  * **只读**：不打开文档、不求解、不发事件。`GET` 请求绝不能改变工作台状态
  * （否则一次轮询就会把用户正在看的结果换成另一份文档的）。
  */
-export function buildStructSnapshot(service: StructAnalysisService): StructSnapshot {
+export function buildStructSnapshot(
+  service: StructAnalysisService,
+  cache: DerivationCache = defaultDerivationCache,
+): StructSnapshot {
   let document: ProjectDocument | null = null
   let documentError: string | null = null
   try {
@@ -402,29 +418,27 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
   }
 
   /**
-   * 构件 → 单元的映射：**展示投影**，不影响任何求解决策。
+   * 构件 → 单元的映射与派生 warning：**一次派生、同一份缓存**。
    *
-   * 只在"有文档且可分析"时派生；读不到一律 `undefined`（不补空对象）。
-   * 派生是纯函数，这里每次快照多算一次：`/api/struct/state` 只在首屏与
-   * 文档/结果变更时读，不做轮询，示例模型也因此没有必要引入缓存失效判定——
-   * 一份"看起来有映射但已经过期"的表比"没有"更危险。
+   * 只在"有文档且可分析"时派生；读不到一律 `undefined`（不补空对象/空数组）。
+   * 派生的纯函数结果按完整文档缓存（`DerivationCache`），`/api/struct/state`
+   * 与编辑响应共用，文档不变不重算——2250 构件的一次派生约 1 秒，不能让一次
+   * 轮询或一次保存后的刷新反复付这笔钱。
    */
   let memberToElements: Readonly<Record<string, readonly number[]>> | undefined
   let derivationFingerprint: string | undefined
+  let warnings: readonly DerivedWarning[] | undefined
   if (document !== null && !analysisBlocked) {
-    try {
-      const derived = StructModelStore.from(document).derive()
-      derivationFingerprint = derived.fingerprint
+    const summary = cache.summarize(document)
+    if (summary !== undefined) {
+      derivationFingerprint = summary.fingerprint
       memberToElements = Object.fromEntries(
-        [...derived.memberToElements].map(([memberId, elementIds]) => [
+        [...summary.memberToElements].map(([memberId, elementIds]) => [
           String(memberId),
           [...elementIds],
         ]),
       )
-    } catch {
-      // 文档能打开但当前不可派生（例如刚被编辑成缺厚度）：如实给 undefined。
-      memberToElements = undefined
-      derivationFingerprint = undefined
+      warnings = summary.warnings
     }
   }
 
@@ -485,6 +499,7 @@ export function buildStructSnapshot(service: StructAnalysisService): StructSnaps
     document,
     documentError,
     documentIssues,
+    warnings,
     analysisBlocked,
     ...(memberToElements === undefined ? {} : { memberToElements }),
     ...(derivationFingerprint === undefined ? {} : { derivationFingerprint }),

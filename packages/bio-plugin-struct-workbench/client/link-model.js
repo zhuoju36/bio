@@ -1,13 +1,17 @@
 /**
  * 连接（Link）在**模型树 / 属性面板**里的纯函数与跨包请求。
  *
- * ## 为什么这里有一份和 `bio-plugin-struct/client/link.js` 相似的代码
+ * ## 派生 warning 只读服务端
  *
- * 两个客户端插件互不依赖（换 profile 时可能只装其中一个），而连接的
- * "悬空端点"判定与刚度摘要两边都要用。共享代码需要新增跨包 import /
- * 新包，都会把"可单独装配"这个前提打掉；所以这里保留一份**同规则**的
- * 小实现，并在测试里锁定与派生一致的判定（只被该 Link 引用 + 无构件 +
- * 无支座 → `link-dangling-endpoint`）。
+ * `link-dangling-endpoint` 是**派生期** warning：唯一权威是
+ * `bio-struct-model/src/derive.ts`。这里曾经按同一规则重算过一遍（端点只被
+ * 该 Link 引用 + 无构件 + 无支座），两份实现已经出现边界差异（变截面桩号
+ * 处的中间结点看不到、端点恰落在桩号上会多报）。
+ *
+ * 现在只消费服务端 `/api/struct/state` 快照（或编辑响应）里的 `warnings`：
+ * {@link linkWarnings} 按 `code` + `linkId` 过滤，**完全不看文档几何**。
+ * 快照里没有这个字段时返回空数组，但调用方负责区分"读不到"与"没有 warning"
+ * （`view.warnings === undefined` 不展示任何告示，也不自行推断）。
  *
  * ## 树/属性面板怎么改文档
  *
@@ -18,9 +22,6 @@
  */
 
 import { t } from './i18n.js'
-
-/** 结点合并容差（米），与契约包 / 派生同值。 */
-const NODE_TOLERANCE = 1e-6
 
 /** 工作台 → 视口：请求打开连接刚度对话框。`detail = { link, handled }`。 */
 export const LINK_EDIT_EVENT = 'bio:struct-link-edit'
@@ -50,12 +51,6 @@ function normalizePoint(value) {
     return undefined
   }
   return [value[0], value[1], value[2]]
-}
-
-function nodeKey(point) {
-  const normalized = normalizePoint(point)
-  if (normalized === undefined) return undefined
-  return normalized.map((value) => Math.round(value / NODE_TOLERANCE)).join(',')
 }
 
 /** 坐标三位小数：`(6.000, 0.000, 4.000)`。 */
@@ -145,107 +140,30 @@ export function linkStiffnessRows(link) {
   })
 }
 
-/** 构件端点的结点键（非 Link 单元提供的刚度）。与视口插件的判定同规则。 */
-function memberNodeKeys(member) {
-  const keys = []
-  if (member === null || typeof member !== 'object') return keys
-  const corners = Array.isArray(member.corners) ? member.corners : []
-  if (corners.length > 0) {
-    for (const corner of corners) {
-      const key = nodeKey(corner)
-      if (key !== undefined) keys.push(key)
-    }
-    return keys
-  }
-  const points = Array.isArray(member.points) ? member.points : []
-  if (points.length === 0) return keys
-  const first = nodeKey(points[0])
-  if (first !== undefined) keys.push(first)
-  if (points.length > 1) {
-    const last = nodeKey(points[points.length - 1])
-    if (last !== undefined) keys.push(last)
-  }
-  return keys
-}
-
-function supportedNodeKeys(document) {
-  const keys = new Set()
-  const members = Array.isArray(document?.members) ? document.members : []
-  const byId = new Map()
-  for (const member of members) {
-    if (member !== null && typeof member === 'object' && Number.isInteger(member.id)) {
-      byId.set(member.id, member)
-    }
-  }
-  for (const support of Array.isArray(document?.supports) ? document.supports : []) {
-    if (support === null || typeof support !== 'object') continue
-    const target = support.target
-    if (target === null || typeof target !== 'object') continue
-    const member = byId.get(target.member)
-    if (member === undefined) continue
-    const points = Array.isArray(member.points) ? member.points : []
-    const point = target.end === 'i' ? points[0] : points[points.length - 1]
-    const key = nodeKey(point)
-    if (key !== undefined) keys.add(key)
-  }
-  return keys
-}
-
 /**
- * 悬空端点：按 `derive.ts` 的判定重算（端点只被该 Link 引用、无构件、无支座）。
+ * 从**服务端派生 warning 清单**里取出属于某条 Link 的告警。
  *
- * 已知边界与视口插件同一份说明：变截面桩号处的中间结点看不到，可能多报。
+ * 这是属性面板显示 `link-dangling-endpoint` 的**唯一**来源：不接收文档，
+ * 也不按几何推断（变截面桩号处的中间结点客户端本来就看不到）。
+ *
+ * 匹配条件是服务端给出的结构化 `linkId`（`examples/bio-demo-web/src/
+ * derived-warnings.ts` 在传输边界从派生 warning 的固定前缀解析）。没有
+ * `linkId` 的 warning（旧宿主 / 解析失败）**不**挂到某条连接上：宁可少显示，
+ * 也不把别的连接的诊断贴到这一条。
+ *
+ * @param {readonly {code?:unknown, message?:unknown, linkId?:unknown}[] | undefined} warnings
+ *   快照/编辑响应里的 `warnings`；`undefined` = 读不到
+ * @param {unknown} linkId 当前选中的 Link id
+ * @returns {{code:string, message:string, linkId?:number, end?:string}[]}
+ *   空数组 = 没有属于这条 Link 的 warning（或清单读不到）
  */
-export function danglingLinkWarnings(document, link) {
-  const positions = Array.isArray(link?.positions) ? link.positions : []
-  if (positions.length !== 2) return []
-  const first = normalizePoint(positions[0])
-  const second = normalizePoint(positions[1])
-  if (first === undefined || second === undefined) return []
-  const firstKey = nodeKey(first)
-  const secondKey = nodeKey(second)
-  if (firstKey === undefined || secondKey === undefined) return []
-  if (firstKey === secondKey) return []
-
-  const memberKeys = new Set()
-  for (const member of Array.isArray(document?.members) ? document.members : []) {
-    for (const key of memberNodeKeys(member)) memberKeys.add(key)
-  }
-  const supportKeys = supportedNodeKeys(document)
-
-  const otherLinkRefs = new Map()
-  for (const candidate of Array.isArray(document?.links) ? document.links : []) {
-    if (candidate === null || typeof candidate !== 'object') continue
-    if (candidate.id === link?.id) continue
-    const candidatePositions = Array.isArray(candidate.positions) ? candidate.positions : []
-    if (candidatePositions.length !== 2) continue
-    const keys = new Set(
-      [nodeKey(candidatePositions[0]), nodeKey(candidatePositions[1])].filter(
-        (key) => key !== undefined,
-      ),
-    )
-    for (const key of keys) otherLinkRefs.set(key, (otherLinkRefs.get(key) ?? 0) + 1)
-  }
-
-  const warnings = []
-  for (const [end, key, point] of [
-    ['i', firstKey, first],
-    ['j', secondKey, second],
-  ]) {
-    if (memberKeys.has(key) || supportKeys.has(key)) continue
-    if ((otherLinkRefs.get(key) ?? 0) > 0) continue
-    warnings.push({
-      code: 'link-dangling-endpoint',
-      end,
-      point,
-      message: t('workbench.link.dangling', {
-        linkId: finiteNumber(link?.id) ?? '?',
-        end,
-        point: formatLinkPoint(point),
-      }),
-    })
-  }
-  return warnings
+export function linkWarnings(warnings, linkId) {
+  if (!Array.isArray(warnings)) return []
+  const id = finiteNumber(linkId)
+  if (id === undefined) return []
+  return warnings.filter(
+    (warning) => warning?.code === 'link-dangling-endpoint' && warning.linkId === id,
+  )
 }
 
 /** 深拷贝一条 Link（跨包事件只传值；接收方改不动面板里的文档对象）。 */

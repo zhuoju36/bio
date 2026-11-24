@@ -134,6 +134,55 @@ test('Link create：写入文档、返回新 id、issues 带文档校验结果�
   assert.equal(store.snapshot().nextId, 9, '撤销必须退回 id 计数器')
 })
 
+test('Link create：成功响应直接带派生 warnings（悬空端点，不必再 GET 快照）', () => {
+  const { service } = createHarness()
+  const created = okResult(
+    linksRequest(service, { action: 'create', link: { ...VALID_LINK } }),
+  )
+  const warnings = created.warnings ?? []
+  const dangling = warnings.filter((warning) => warning.code === 'link-dangling-endpoint')
+  assert.equal(dangling.length, 1, JSON.stringify(warnings))
+  assert.equal(dangling[0]?.linkId, created.id, '必须点名刚创建的 Link id')
+  assert.equal(dangling[0]?.end, 'j', 'j 端 (6,0,0) 不在梁上')
+  assert.equal(dangling[0]?.severity, 'warning')
+  assert.match(dangling[0]?.message ?? '', new RegExp(`Link ${String(created.id)}`))
+  assert.match(dangling[0]?.message ?? '', /MATRIX_SINGULAR/)
+
+  // 把 j 端改到梁的另一端：同一次编辑响应里 warning 就消失。
+  const updated = okResult(
+    linksRequest(service, {
+      action: 'update',
+      id: created.id,
+      patch: {
+        positions: [
+          [6, 0, 4],
+          [0, 0, 4],
+        ],
+      },
+    }),
+  )
+  assert.deepEqual(updated.warnings, [])
+
+  // 两端都连构件的新连接：create 响应也应立即是空清单。
+  const attached = okResult(
+    linksRequest(service, {
+      action: 'create',
+      link: {
+        positions: [
+          [6, 0, 4],
+          [0, 0, 4],
+        ],
+        stiffness: [0, 0, 1e6, 0, 0, 0],
+      },
+    }),
+  )
+  assert.deepEqual(attached.warnings, [])
+
+  // 删除后重新派生：没有连接自然没有悬空端点 warning。
+  const removed = okResult(linksRequest(service, { action: 'remove', id: created.id }))
+  assert.deepEqual(removed.warnings, [])
+})
+
 test('Link create：非法刚度一次列全（负 / NaN / 全 0），字段路径可定位，文档不变', () => {
   const { service, store } = createHarness()
   const before = structuredClone(store.snapshot())

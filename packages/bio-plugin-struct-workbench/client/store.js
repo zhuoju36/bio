@@ -21,17 +21,21 @@
  *   checkSpecs(): readonly CheckSpec[],   // 已登记的验算规格
  *   runChecks(): readonly CheckResult[],  // 对最近一次结果跑验算
  *   documentIssues(): readonly DocumentIssue[], // 文档校验问题（可选）
+ *   warnings(): readonly DerivedWarning[],      // 派生 warning（可选；如悬空端点）
  *   memberToElements(): Map<number, readonly number[]>, // 构件 → 派生单元（可选）
  *   on(event, handler): () => void,       // 订阅两条 struct/* 事件（可选）
  * }
  * ```
  *
- * `documentIssues` 与 `memberToElements` 是**可选**的桥接扩展：
- *  - 前者供底栏"校验问题"标签使用；`/api/struct/state` 快照里同名字段
- *    也可以（`source.documentIssues` 是函数、getter 或数组都接受）。
+ * `documentIssues` / `warnings` / `memberToElements` 是**可选**的桥接扩展：
+ *  - `documentIssues` 供底栏"校验问题"标签使用；`/api/struct/state` 快照里
+ *    同名字段也可以（`source.documentIssues` 是函数、getter 或数组都接受）。
  *    **读不到 = `undefined`（"不知道"），不补空数组**——空数组会被显示成
  *    "文档没有问题"。
- *  - 后者把结果里的 `localEndForces`（单元 id）映射回文档构件 id。没有它时
+ *  - `warnings` 是**派生** warning（服务端单一口径，`/api/struct/state.warnings`）。
+ *    属性面板显示 `link-dangling-endpoint` 只读这一份，客户端不再按文档几何
+ *    重算（两份规则必然漂移）；同样 `undefined` = 读不到，不是"没有悬空端点"。
+ *  - `memberToElements` 把结果里的 `localEndForces`（单元 id）映射回文档构件 id。没有它时
  *    构件表的内力列显示 `—`；**绝不按"单元 id 恰好等于构件 id"去猜**，
  *    那会在细分/变截面构件上把别人的内力写到这一行。
  *
@@ -138,6 +142,39 @@ function readDocumentIssues(source) {
     }
   }
   return undefined
+}
+
+/**
+ * 读**派生 warning**（`link-dangling-endpoint` 等）。
+ *
+ * 与 `readDocumentIssues` 同一套形态约定（函数 / getter / 数组），但**只**
+ * 认 `warnings` 这个键：文档校验问题不能冒充派生 warning——两者是不同口径
+ * （悬空 Link 的文档完全自洽）。
+ *
+ * 只保留形状可用（`code` 是字符串）的条目；`undefined` = 数据源没提供
+ * （旧宿主 / 派生失败），**不是**空数组（"派生了、没有 warning"）。
+ */
+function readDerivedWarnings(source) {
+  let raw
+  try {
+    raw = source.warnings
+  } catch {
+    return undefined
+  }
+  if (raw === undefined || raw === null) return undefined
+  try {
+    const value = typeof raw === 'function' ? raw() : raw
+    if (!Array.isArray(value)) return undefined
+    return value.filter(
+      (warning) =>
+        warning !== null &&
+        typeof warning === 'object' &&
+        typeof warning.code === 'string' &&
+        typeof warning.message === 'string',
+    )
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -317,6 +354,11 @@ export function createWorkbenchStore() {
     solveError: null,
     /** 文档校验问题；`undefined` = 数据源未提供（**不是**"没有问题"）。 */
     documentIssues: undefined,
+    /**
+     * 派生 warning（`link-dangling-endpoint` 等）；`undefined` = 数据源未提供
+     * （**不是**"没有悬空端点"）。属性面板只从这里读，不再按文档几何重算。
+     */
+    warnings: undefined,
     /** 构件 id → 派生单元 id；`undefined` = 数据源未提供（内力列显示破折号）。 */
     memberToElements: undefined,
     /** 最近 50 条结构事件（底栏"消息"标签用，新的在后）。 */
@@ -377,6 +419,9 @@ export function createWorkbenchStore() {
     // 不补空数组/空映射，否则界面会把"没提供"显示成"没有问题/没有内力"。
     state.documentIssues = readDocumentIssues(source)
     state.memberToElements = readMemberToElements(source)
+    // 派生 warning 与文档校验问题分开读：前者是"能不能算"的诊断，后者是
+    // "文档自不自洽"。读不到保持 `undefined`，面板不会把它当成"没有"。
+    state.warnings = readDerivedWarnings(source)
 
     // 换文档后当前阶段可能已经不存在（阶段 id 全换/文档重开）：回到一次成型，
     // 而不是让"阶段 #7"悄悄过滤掉所有构件。

@@ -74,6 +74,9 @@ import type {
 } from '@zhuoju36/bio-struct-analysis'
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 
+import type { DerivedWarning } from './derived-warnings.ts'
+import { defaultDerivationCache } from './derived-warnings.ts'
+
 /**
  * 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。
  *
@@ -110,6 +113,22 @@ export type StructEditResult =
       readonly index?: number
       /** 文档校验结果（error + warning）；空数组 = 文档仍自洽。 */
       readonly issues: readonly StructEditIssue[]
+      /**
+       * 编辑后的**派生** warning（`link-dangling-endpoint` 等），与
+       * `/api/struct/state.warnings` 同一形状、同一份派生缓存。
+       *
+       * 只在 Link 编辑的成功响应里给出：连接端点是否悬空必须在保存当场告诉
+       * 用户，否则用户要等下一次刷新/求解才看到（`MATRIX_SINGULAR` 离原因太远）。
+       * 缺省 = 本次编辑没有要求派生（构件/节点/支座端点）。
+       */
+      readonly warnings?: readonly DerivedWarning[]
+      /**
+       * 编辑已写入但**派生不出** warning 清单的原因。
+       *
+       * 与 `warnings: undefined` 不同：这里显式说明"读不到"，不让客户端把
+       * "不知道"当成"没有悬空端点"。
+       */
+      readonly warningsError?: string
       /** 对人可见的动作说明（如"端点复用构件 3 的 j 端"）。 */
       readonly notes?: readonly string[]
     }
@@ -254,6 +273,40 @@ function documentIssuesAfter(service: StructEditService): readonly StructEditIss
       ),
     ]
   }
+}
+
+/**
+ * 编辑**之后**再派生一次，把派生 warning 随成功响应带出。
+ *
+ * 与 `documentIssuesAfter` 是两套口径：`validateProjectDocument` 看的是文档
+ * 自洽性，派生 warning 看的是"能不能算"（悬空 Link 的文档完全自洽）。
+ * 两者都必须有，客户端不能用其中一份推断另一份。
+ *
+ * 派生结果走与 `/api/struct/state` 相同的缓存：保存后紧接着的快照刷新
+ * （视口会重读文档）直接命中，不再付一次派生。
+ */
+function derivedWarningsAfter(
+  service: StructEditService,
+): { readonly warnings?: readonly DerivedWarning[]; readonly warningsError?: string } {
+  let document: ProjectDocument
+  try {
+    document = service.document()
+  } catch (error) {
+    return {
+      warningsError:
+        `编辑已写入，但读回文档失败，无法重新派生 warning 清单：${messageOf(error)}。` +
+        '请刷新页面确认结果。',
+    }
+  }
+  const summary = defaultDerivationCache.summarize(document)
+  if (summary === undefined) {
+    return {
+      warningsError:
+        '编辑已写入，但当前文档派生产不出 warning 清单（文档可能暂不可派生）。' +
+        '请先修好文档校验里的 error，或刷新页面重试；这不等于"没有悬空端点"。',
+    }
+  }
+  return { warnings: summary.warnings }
 }
 
 /* ───────────────────── 构件：解析 / 端点复用 / 请求 ───────────────────── */
@@ -1369,7 +1422,7 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
     } catch (error) {
       return fail([issue('remove-link-failed', messageOf(error), 'id')])
     }
-    return { ok: true, action, id, issues: documentIssuesAfter(service) }
+    return { ok: true, action, id, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
   }
 
   if (action === 'update') {
@@ -1389,7 +1442,7 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
     } catch (error) {
       return fail([issue('update-link-failed', messageOf(error), 'patch')])
     }
-    return { ok: true, action, id, issues: documentIssuesAfter(service) }
+    return { ok: true, action, id, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
   }
 
   const parsed = parseLinkDefinition(payload['link'])
@@ -1399,7 +1452,7 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
     service.edit((store) => {
       createdId = store.addLink(parsed.definition)
     })
-    return { ok: true, action, id: createdId, issues: documentIssuesAfter(service) }
+    return { ok: true, action, id: createdId, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
   } catch (error) {
     return fail([issue('create-link-failed', messageOf(error), 'link')])
   }

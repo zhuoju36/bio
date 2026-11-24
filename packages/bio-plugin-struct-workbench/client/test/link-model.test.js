@@ -4,7 +4,8 @@
  * 锁的是用户能看到的与跨包边界：
  *  - 刚度摘要只列非零项、单位区分平动/转动；
  *  - 6 个刚度行里 0 显示为"不连接"；
- *  - 悬空端点判定与派生一致（只被该 Link 引用 + 无构件 + 无支座）；
+ *  - 属性面板的悬空告警**只过滤服务端 `warnings`**（按 `code` + `linkId`），
+ *    不按文档几何重算——单一数据源是这次的债务清理目标；
  *  - 编辑/删除经窗口事件交给视口；没人接住时**如实提示**，不静默。
  */
 import assert from 'node:assert/strict'
@@ -13,11 +14,11 @@ import test from 'node:test'
 import {
   LINK_DELETE_EVENT,
   LINK_EDIT_EVENT,
-  danglingLinkWarnings,
   linkStiffnessRows,
   linkStiffnessSummary,
   linkTreeDetail,
   linkTreeLabel,
+  linkWarnings,
   requestLinkDelete,
   requestLinkEdit,
 } from '../link-model.js'
@@ -51,21 +52,15 @@ function sampleLink(overrides = {}) {
   }
 }
 
-function sampleDocument(overrides = {}) {
+/** 服务端 `/api/struct/state.warnings` 里的一条悬空端点告警。 */
+function danglingWarning(linkId) {
   return {
-    members: [
-      {
-        id: 1,
-        kind: 'beam',
-        points: [
-          [0, 0, 4],
-          [6, 0, 4],
-        ],
-      },
-    ],
-    supports: [],
-    links: [],
-    ...overrides,
+    code: 'link-dangling-endpoint',
+    message: `连接单元 #2（Link ${linkId}）的端点 j ……`,
+    field: `links[${linkId}].positions[1]`,
+    severity: 'warning',
+    linkId,
+    end: 'j',
   }
 }
 
@@ -115,47 +110,30 @@ test('linkTreeLabel：缺 id 不显示 #undefined', () => {
   assert.equal(linkTreeLabel({}), '连接 #?')
 })
 
-test('悬空端点：一端自由 → link-dangling-endpoint；两端在构件上 → 不报', () => {
-  const warnings = danglingLinkWarnings(sampleDocument(), sampleLink())
-  assert.equal(warnings.length, 1)
-  assert.equal(warnings[0].code, 'link-dangling-endpoint')
-  assert.equal(warnings[0].end, 'j')
-  assert.match(warnings[0].message, /连接 #12/)
-  assert.match(warnings[0].message, /MATRIX_SINGULAR/)
-
-  assert.deepEqual(
-    danglingLinkWarnings(
-      sampleDocument(),
-      sampleLink({ positions: [[6, 0, 4], [0, 0, 4]] }),
-    ),
-    [],
-  )
-  // 同节点自连接不重复报悬空。
-  assert.deepEqual(
-    danglingLinkWarnings(
-      sampleDocument(),
-      sampleLink({ positions: [[6, 0, 4], [6, 0, 4]] }),
-    ),
-    [],
-  )
+test('悬空告警：只过滤服务端 warnings 里属于该 Link 的 link-dangling-endpoint', () => {
+  const warnings = [
+    danglingWarning(12),
+    danglingWarning(13),
+    // 其它 code 不能被当成悬空；同一条 Link 的变截面告警也不该混进来。
+    { code: 'taper-section-property-interpolation', message: '插值', field: 'members[1]', severity: 'warning' },
+  ]
+  const matched = linkWarnings(warnings, 12)
+  assert.equal(matched.length, 1, '只应命中 Link 12 的那一条')
+  assert.equal(matched[0].code, 'link-dangling-endpoint')
+  assert.equal(matched[0].linkId, 12)
+  assert.deepEqual(matched[0].end, 'j')
 })
 
-test('悬空端点：被另一条 Link 共享的端点不算悬空；畸形输入不抛', () => {
-  const document = sampleDocument({
-    members: [{ id: 1, kind: 'beam', points: [[0, 0, 4], [1, 0, 4]] }],
-    links: [
-      { id: 1, positions: [[2, 0, 4], [3, 0, 4]], stiffness: validStiffness },
-      { id: 2, positions: [[2, 0, 4], [4, 0, 4]], stiffness: validStiffness },
-    ],
-  })
-  const warnings = danglingLinkWarnings(document, document.links[0])
-  assert.equal(warnings.length, 1)
-  assert.equal(warnings[0].end, 'j')
-
-  for (const bad of [null, {}, { members: [null], links: [null], supports: [null] }]) {
-    assert.doesNotThrow(() => danglingLinkWarnings(bad, sampleLink()))
+test('悬空告警：没有服务端 warning / 清单读不到 / 畸形输入 → 空清单且不抛', () => {
+  // 关键行为：文档几何上"看起来悬空"不构成告警——函数根本不接收文档。
+  assert.deepEqual(linkWarnings([danglingWarning(13)], 12), [], '别的 Link 的告警不串门')
+  assert.deepEqual(linkWarnings(undefined, 12), [], 'undefined = 读不到，不是"有告警"')
+  assert.deepEqual(linkWarnings([], 12), [], '空数组 = 派生了、没有告警')
+  for (const bad of [null, {}, 'x', [null], [{}], [{ code: 'link-dangling-endpoint' }]]) {
+    assert.doesNotThrow(() => linkWarnings(bad, 12))
   }
-  assert.deepEqual(danglingLinkWarnings(null, null), [])
+  assert.deepEqual(linkWarnings([danglingWarning(12)], undefined), [], '没有选中 Link 时不猜')
+  assert.deepEqual(linkWarnings([danglingWarning(12)], 0), [], '非法 id 不匹配')
 })
 
 test('requestLinkEdit：派发 bio:struct-link-edit；接住返回 true', () => {

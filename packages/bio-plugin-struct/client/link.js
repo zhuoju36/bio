@@ -1,5 +1,5 @@
 /**
- * 连接单元（Link）的**纯函数**：刚度校验、请求体、端点文案、悬空端点检查。
+ * 连接单元（Link）的**纯函数**：刚度校验、请求体、端点文案、派生 warning 过滤。
  *
  * 视口只负责把这里的结果变成 DOM / HTTP；字段规则、错误文案与"会不会奇异"
  * 的判断都在本模块，因此可以在 Node 里逐条钉住（与 `draw.js` / `workplane.js`
@@ -17,19 +17,21 @@
  * 再拦一次不是为了取代服务端，而是为了**在对话框里原地标红**、不把用户已经
  * 填好的另外 5 个分量发出去再等一次往返。服务端仍是权威（返回值原样显示）。
  *
- * ## 悬空端点为什么在客户端重算
+ * ## 悬空端点：只读服务端，不再重算
  *
- * `link-dangling-endpoint` 是**派生期** warning，`POST /api/struct/links` 的
- * 成功响应只带文档校验问题（不含派生结果），`/api/struct/state` 也只暴露
- * 派生指纹与构件→单元映射。当前客户端拿不到派生 warning 列表，而任务要求
- * 创建后立刻把"这个端点会让矩阵奇异"告诉用户。这里按 `derive.ts` 的判定
- * 重算一遍：端点只被这条 Link 引用、没有非 Link 单元、也没有支座。
+ * `link-dangling-endpoint` 是**派生期** warning，唯一权威是
+ * `bio-struct-model/src/derive.ts`。这里曾经按同一规则重算过一遍（端点只被
+ * 这条 Link 引用、没有非 Link 单元、也没有支座），但两份实现必然漂移：变截面
+ * 构件在桩号处会派生中间结点，客户端看不到那些结点，Link 端点恰落在桩号上时
+ * 会**多报**。现在服务端把派生 warning 放进 `/api/struct/state.warnings`
+ * （按文档缓存），并由 `store.js` 在每次读快照后
+ * {@link installDerivedWarnings} 装进来；{@link danglingEndpointWarnings}
+ * 只按 `code` + `linkId` 过滤，**完全不看文档几何**。
  *
- * 已知边界（如实说明，不假装完全一致）：变截面构件在桩号处会派生中间结点，
- * 本函数看不到那些中间结点——Link 端点若恰好落在变截面桩号上会被**多报**
- * 一条悬空警告。警告只提示"可能奇异"，不阻止保存；要彻底消除这条边界，
- * 需要服务端把派生 warning 随编辑响应返回（examples 端点不在本任务所有权内，
- * 已在交付报告里提出）。
+ * 保留旧函数名与签名：视口插件（`viewport.js`）在保存后调用
+ * `danglingEndpointWarnings(store.document, link)` 弹提示条，本任务不改视口
+ * （另一个代理正在改拾取/吸附）。参数 `document` 现在**不再使用**——它只是
+ * 保持调用点兼容；判定数据一律来自服务端。
  */
 
 import { DRAW_NODE_TOLERANCE, normalizePoint } from './draw.js'
@@ -267,109 +269,48 @@ export function updateLinkPayload(id, { name, stiffness } = {}) {
   }
 }
 
-/** 有构件端点的结点键集合（非 Link 单元提供的刚度）。 */
-function memberNodeKeys(member) {
-  const keys = []
-  if (member === null || typeof member !== 'object') return keys
-  // 板 / 墙的派生结点来自显式 `corners`（`points` 只是对角锚点，不落结点）。
-  const corners = Array.isArray(member.corners) ? member.corners : []
-  if (corners.length > 0) {
-    for (const corner of corners) {
-      const key = linkNodeKey(corner)
-      if (key !== undefined) keys.push(key)
-    }
-    return keys
-  }
-  const points = Array.isArray(member.points) ? member.points : []
-  if (points.length === 0) return keys
-  const first = linkNodeKey(points[0])
-  if (first !== undefined) keys.push(first)
-  if (points.length > 1) {
-    const last = linkNodeKey(points[points.length - 1])
-    if (last !== undefined) keys.push(last)
-  }
-  return keys
-}
+/* ───────────────────────── 派生 warning（服务端单一口径） ───────────────────────── */
 
-/** 支座锚点对应的结点键（支座只能锚在构件端点上）。 */
-function supportedNodeKeys(document) {
-  const keys = new Set()
-  const members = Array.isArray(document?.members) ? document.members : []
-  const byId = new Map()
-  for (const member of members) {
-    if (member !== null && typeof member === 'object' && Number.isInteger(member.id)) {
-      byId.set(member.id, member)
-    }
-  }
-  for (const support of Array.isArray(document?.supports) ? document.supports : []) {
-    if (support === null || typeof support !== 'object') continue
-    const target = support.target
-    if (target === null || typeof target !== 'object') continue
-    const member = byId.get(target.member)
-    if (member === undefined) continue
-    const points = Array.isArray(member.points) ? member.points : []
-    const point = target.end === 'i' ? points[0] : points[points.length - 1]
-    const key = linkNodeKey(point)
-    if (key !== undefined) keys.add(key)
-  }
-  return keys
+/**
+ * 最近一次 `/api/struct/state` 快照里的派生 warning 清单。
+ *
+ * `undefined` = 还没读到 / 快照里没有这个字段（旧宿主）。**不是空数组**：
+ * "不知道"不能被提示条当成"没有悬空端点"。
+ */
+let derivedWarnings
+
+/**
+ * 装填服务端派生 warning（`store.js` 每次读完 `/api/struct/state` 调用）。
+ *
+ * 为什么是模块内状态而不是参数：视口（本任务禁改）在保存后调用
+ * `danglingEndpointWarnings(store.document, link)`，只传文档与 Link。数据源
+ * 由 store 这个**网络层**注入，link.js 自己不 fetch、也不碰文档几何。
+ *
+ * @param {unknown} warnings 快照的 `warnings` 字段（任意形状都不抛）
+ */
+export function installDerivedWarnings(warnings) {
+  derivedWarnings = Array.isArray(warnings) ? warnings : undefined
 }
 
 /**
- * 按 `derive.ts` 的判定重算悬空端点。
+ * 当前快照里属于某条 Link 的派生 warning（供保存后的提示条）。
  *
- * @returns {{code:string, end:'i'|'j', point:number[], message:string}[]}
- *   空数组 = 这条 Link 的端点都有别的刚度来源（或两端同结点，交给自连接说明）。
+ * 只看服务端给出的 `code` + `linkId`，**不看** `document` 参数——保留它只是
+ * 为了兼容 `viewport.js` 的既有调用点（`danglingEndpointWarnings(store.document, link)`）。
+ * 旧实现按文档几何重算，正是本任务要消除的副本。
+ *
+ * @returns {{code:string, message:string, linkId?:number, end?:'i'|'j'}[]}
+ *   空数组 = 没有属于这条 Link 的 warning（或清单读不到）。
  */
-export function danglingEndpointWarnings(document, link) {
-  const positions = linkPositions(link)
-  if (positions === undefined) return []
-  const [first, second] = positions
-  const firstKey = linkNodeKey(first)
-  const secondKey = linkNodeKey(second)
-  if (firstKey === undefined || secondKey === undefined) return []
-  // 同结点自连接：刚度贡献为零由对话框的提示表达，不重复报"悬空"。
-  if (firstKey === secondKey) return []
-
-  const memberKeys = new Set()
-  for (const member of Array.isArray(document?.members) ? document.members : []) {
-    for (const key of memberNodeKeys(member)) memberKeys.add(key)
-  }
-  const supportKeys = supportedNodeKeys(document)
-
-  // 其它 Link 的端点也算"引用"：两条 Link 共用同一个端点时，该结点不会被
-  // 当作只被一条连接引用（派生按 `new Set(element.nodes)` 计引用数）。
-  const otherLinkRefs = new Map()
-  for (const candidate of Array.isArray(document?.links) ? document.links : []) {
-    if (candidate === null || typeof candidate !== 'object') continue
-    if (link !== null && typeof link === 'object' && candidate.id === link.id) continue
-    const otherPositions = linkPositions(candidate)
-    if (otherPositions === undefined) continue
-    const keys = new Set(
-      [linkNodeKey(otherPositions[0]), linkNodeKey(otherPositions[1])].filter(
-        (key) => key !== undefined,
-      ),
-    )
-    for (const key of keys) otherLinkRefs.set(key, (otherLinkRefs.get(key) ?? 0) + 1)
-  }
-
-  const warnings = []
-  for (const [end, key, point] of [
-    ['i', firstKey, first],
-    ['j', secondKey, second],
-  ]) {
-    if (memberKeys.has(key) || supportKeys.has(key)) continue
-    if ((otherLinkRefs.get(key) ?? 0) > 0) continue
-    warnings.push({
-      code: 'link-dangling-endpoint',
-      end,
-      point,
-      message: t('struct.link.dangling', {
-        linkId: Number.isInteger(link?.id) ? link.id : '?',
-        end,
-        point: formatLinkPoint(point),
-      }),
-    })
-  }
-  return warnings
+export function danglingEndpointWarnings(_document, link) {
+  if (!Array.isArray(derivedWarnings)) return []
+  const id = Number.isInteger(link?.id) && link.id > 0 ? link.id : undefined
+  if (id === undefined) return []
+  return derivedWarnings.filter(
+    (warning) =>
+      warning?.code === 'link-dangling-endpoint' &&
+      warning.linkId === id &&
+      typeof warning.message === 'string',
+  )
 }
+

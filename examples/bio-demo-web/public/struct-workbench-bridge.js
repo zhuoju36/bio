@@ -18,6 +18,7 @@
  * |---|---|
  * | `document()` / `result()` / `stale` / `analysisBlocked` / `checkSpecs()` / `runChecks()` | `GET /api/struct/state`（快照） |
  * | `documentIssues()` / `memberToElements()` / `derivationFingerprint` | 同一份快照的对应字段（`undefined` = 读不到，**不是**空值） |
+ * | `warnings()`（派生 warning，例如 `link-dangling-endpoint`） | 同一份快照的 `warnings` 字段（服务端派生 + 按文档缓存；客户端不再按几何重算） |
  * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
  * | `previewGeneration(options)` / `generate(options)` | `POST /api/struct/preview-generate` / `POST /api/struct/generate`（公式只在服务端；生成后打开 + `reload()` + 广播 `bio:document-replaced`） |
  * | `undo()` | `POST /api/struct/undo`（文档级单步撤销；成功后 `reload()` + 广播同一事件） |
@@ -268,6 +269,23 @@ export function createStructWorkbenchSource(options) {
   }
 
   /**
+   * 当前文档的**派生 warning**（`link-dangling-endpoint` 等）。
+   *
+   * 与 `documentIssues`（文档校验）是两个口径：悬空 Link 的文档完全自洽，
+   * 只是求解会 `MATRIX_SINGULAR`。来源是 `/api/struct/state.warnings`
+   * （服务端派生、按完整文档缓存），客户端**不再**按几何重算。
+   *
+   * @returns {unknown[] | undefined} 数组 = 派生了（空数组 = 没有 warning）；
+   *   `undefined` = 快照里没有这个字段（旧宿主 / 派生失败），**不补空数组**：
+   *   "不知道"与"没有悬空端点"是两件事。
+   */
+  function warnings() {
+    if (loadError !== null || snapshot === null) return undefined
+    const value = snapshot.warnings
+    return Array.isArray(value) ? value : undefined
+  }
+
+  /**
    * 构件 id → 派生出的单元 id 列表（与 `DerivationResult.memberToElements` 同义）。
    *
    * 快照里是普通对象（Map 过不了 JSON），这里还原成 `Map<number, number[]>`：
@@ -382,6 +400,7 @@ export function createStructWorkbenchSource(options) {
     document,
     result,
     documentIssues,
+    warnings,
     memberToElements,
     checkSpecs,
     runChecks,

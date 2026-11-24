@@ -217,28 +217,67 @@ test('属性：连接选中不存在时明确说"不在当前文档中"', () => 
   assert.match(properties.message, /连接 #999 不在当前文档中/)
 })
 
-test('属性：悬空端点以警示行显示派生原文（含 link-dangling-endpoint）', () => {
-  const document = sampleDocumentWithLink()
-  const view = { document, selection: { kind: 'link', id: 12 } }
+/** 服务端 `/api/struct/state.warnings` 里一条悬空端点告警（原文逐字取自派生）。 */
+function serverDanglingWarning(overrides = {}) {
+  return {
+    code: 'link-dangling-endpoint',
+    message:
+      '连接单元 #2（Link 12）的端点 j (6.000, 0.000, 3.999) 只被该连接单元引用，' +
+      '没有其它构件或支座提供刚度——求解会因 MATRIX_SINGULAR 失败。' +
+      '请让该端点连到构件/板，或改掉这条连接，或给这个点加一个支座' +
+      '（当前支座只能锚在构件端点上，孤立结点不行）。',
+    field: 'links[12].positions[1]',
+    severity: 'warning',
+    linkId: 12,
+    end: 'j',
+    ...overrides,
+  }
+}
+
+test('属性：悬空告警只读快照 warnings，原文逐字显示（不本地重算）', () => {
+  const warning = serverDanglingWarning()
+  const view = {
+    document: sampleDocumentWithLink(),
+    selection: { kind: 'link', id: 12 },
+    warnings: [warning],
+  }
   const properties = buildProperties(view)
   assert.equal(properties.warnings.length, 1)
   assert.equal(properties.warnings[0].code, 'link-dangling-endpoint')
   const text = vnodeText(renderProperties(view))
   assert.match(text, /link-dangling-endpoint/)
+  // 逐字一致：面板只加一行 code 前缀，不改写 message。
+  assert.ok(text.includes(warning.message), '警示行必须逐字显示服务端 message')
   assert.match(text, /MATRIX_SINGULAR/)
   assert.match(text, /端点 j/)
 })
 
-test('属性：两端都在构件上时没有警告行，但编辑按钮仍在', () => {
+test('属性：快照不含 warning 时不显示告警——即使文档几何上看起来悬空', () => {
+  // 这条 Link 的 j 端 (6,0,3.999) 不落在梁端上，按几何"看起来悬空"；
+  // 但快照（服务端派生）没有给出 warning，面板就**不得**自己推断。
+  const view = {
+    document: sampleDocumentWithLink(),
+    selection: { kind: 'link', id: 12 },
+    warnings: [],
+  }
+  assert.deepEqual(buildProperties(view).warnings, [])
+  const text = vnodeText(renderProperties(view))
+  assert.doesNotMatch(text, /link-dangling-endpoint|MATRIX_SINGULAR/)
+  assert.match(text, /编辑刚度…/, '没有告警不影响编辑按钮')
+})
+
+test('属性：warnings 读不到 / 属于别的 Link 时都不显示告警', () => {
   const document = sampleDocumentWithLink()
-  document.links[0].positions = [
-    [6, 0, 4],
-    [0, 0, 4],
-  ]
-  const properties = buildProperties({ document, selection: { kind: 'link', id: 12 } })
-  assert.deepEqual(properties.warnings, [])
-  const text = vnodeText(renderProperties({ document, selection: { kind: 'link', id: 12 } }))
-  assert.match(text, /编辑刚度…/)
+  for (const warnings of [
+    undefined,
+    null,
+    [serverDanglingWarning({ linkId: 13, field: 'links[13].positions[0]' })],
+    [serverDanglingWarning({ code: 'taper-section-property-interpolation' })],
+  ]) {
+    const view = { document, selection: { kind: 'link', id: 12 }, warnings }
+    assert.deepEqual(buildProperties(view).warnings, [], `warnings=${JSON.stringify(warnings)}`)
+    assert.doesNotMatch(vnodeText(renderProperties(view)), /link-dangling-endpoint/)
+  }
 })
 
 test('属性：「编辑刚度…」按钮派发 bio:struct-link-edit（打开同一个对话框）', () => {

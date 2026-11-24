@@ -6,10 +6,11 @@
  *  - 请求体形状：create 省略空名称、update 用 `name:null` 清除；
  *  - 编辑预填与摘要：只列非零分量、平动/转动单位不同；
  *  - 同节点自连接：按结点容差量化后判断（允许，但界面要提示）；
- *  - 悬空端点：只被该 Link 引用 + 无构件 + 无支座 → `link-dangling-endpoint`，
- *    与 `derive.ts` 的判定一致（两端都在构件上时**不**报）。
+ *  - 悬空端点：**只过滤服务端派生 warning**（`installDerivedWarnings`），
+ *    不再按文档几何重算；文档几何"看起来悬空"不构成告警。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import {
@@ -20,6 +21,7 @@ import {
   endpointTargetText,
   formatLinkPoint,
   formatStiffnessNumber,
+  installDerivedWarnings,
   isSelfConnection,
   linkNodeKey,
   stiffnessFromInputs,
@@ -231,96 +233,83 @@ test('endpointTargetText / endpointLine：节点、构件端、网格、孤立�
   )
 })
 
-test('悬空端点：一端自由 → 只有该端点报 link-dangling-endpoint', () => {
-  const document = sampleDocument()
-  const warnings = danglingEndpointWarnings(document, {
+test('悬空端点：只过滤服务端派生 warning，不看文档几何', () => {
+  const warning = {
+    code: 'link-dangling-endpoint',
+    message: '连接单元 #2（Link 12）的端点 j ……求解会因 MATRIX_SINGULAR 失败。',
+    field: 'links[12].positions[1]',
+    severity: 'warning',
+    linkId: 12,
+    end: 'j',
+  }
+  const onBeam = sampleDocument()
+  const link = {
+    id: 12,
+    // 文档几何：两端都落在梁端上（旧实现会判"不悬空"）。服务端说有 warning，
+    // 客户端必须原样报告——单一数据源。
+    positions: [
+      [6, 0, 4],
+      [0, 0, 4],
+    ],
+    stiffness: validStiffness,
+  }
+  try {
+    installDerivedWarnings([warning])
+    const warnings = danglingEndpointWarnings(onBeam, link)
+    assert.equal(warnings.length, 1)
+    assert.equal(warnings[0], warning, '必须原样返回服务端条目（含 message 原文）')
+
+    // 别的 Link 不串门；没有 id 不猜。
+    assert.deepEqual(
+      danglingEndpointWarnings(onBeam, { ...link, id: 13 }),
+      [],
+      'Link 13 没有自己的 warning',
+    )
+    assert.deepEqual(danglingEndpointWarnings(onBeam, { positions: link.positions }), [])
+  } finally {
+    installDerivedWarnings(undefined)
+  }
+
+  // 文档几何"看起来悬空"（j 在梁外），但服务端没有 warning → 不报。
+  // 这条是旧实现与派生规则分叉的地方：现在客户端不再按几何推断。
+  const geometricallyDangling = {
     id: 12,
     positions: [
       [6, 0, 4],
       [6, 0, 3.999],
     ],
     stiffness: validStiffness,
-  })
-  assert.equal(warnings.length, 1)
-  assert.equal(warnings[0].code, 'link-dangling-endpoint')
-  assert.equal(warnings[0].end, 'j')
-  assert.match(warnings[0].message, /连接 #12/)
-  assert.match(warnings[0].message, /端点 j/)
-  assert.match(warnings[0].message, /\(6\.000, 0\.000, 3\.999\)/)
-  assert.match(warnings[0].message, /MATRIX_SINGULAR/)
+  }
+  installDerivedWarnings([])
+  assert.deepEqual(danglingEndpointWarnings(sampleDocument(), geometricallyDangling), [])
+  installDerivedWarnings(undefined)
+  assert.deepEqual(danglingEndpointWarnings(sampleDocument(), geometricallyDangling), [])
 })
 
-test('悬空端点：两端都落在构件上 / 同节点自连接 → 不报', () => {
-  const document = sampleDocument()
-  assert.deepEqual(
-    danglingEndpointWarnings(document, {
-      id: 1,
-      positions: [
-        [6, 0, 4],
-        [0, 0, 4],
-      ],
-      stiffness: validStiffness,
-    }),
-    [],
-    '梁两端都有构件刚度',
-  )
-  assert.deepEqual(
-    danglingEndpointWarnings(document, {
-      id: 1,
-      positions: [
-        [6, 0, 4],
-        [6, 0, 4],
-      ],
-      stiffness: validStiffness,
-    }),
-    [],
-    '同结点自连接交给 link-self-connection，不重复报悬空',
-  )
-})
-
-test('悬空端点：支座锚在同一点 → 该端点不算悬空；被另一条 Link 共享也不算', () => {
-  const document = sampleDocument({
-    supports: [{ id: 3, target: { member: 1, end: 'j' }, preset: 'fixed' }],
-  })
-  const supported = danglingEndpointWarnings(document, {
-    id: 1,
-    positions: [
-      [6, 0, 4],
-      [6, 0, 3.999],
-    ],
-    stiffness: validStiffness,
-  })
-  assert.equal(supported.length, 1, '有支座的 i 端不悬空，只有自由端 j')
-  assert.equal(supported[0].end, 'j')
-
-  const shared = sampleDocument({
-    members: [
-      {
-        id: 1,
-        kind: 'beam',
-        points: [
-          [0, 0, 4],
-          [1, 0, 4],
-        ],
-      },
-    ],
-    links: [
-      { id: 1, positions: [[2, 0, 4], [3, 0, 4]], stiffness: validStiffness },
-      { id: 2, positions: [[2, 0, 4], [4, 0, 4]], stiffness: validStiffness },
-    ],
-  })
-  const warnings = danglingEndpointWarnings(shared, shared.links[0])
-  assert.equal(warnings.length, 1, '共享端点 i 被两条 Link 引用，不算悬空；只有 j 悬空')
-  assert.equal(warnings[0].end, 'j')
-})
-
-test('悬空端点：畸形文档 / 缺字段 / NaN 不抛异常（只返回空清单）', () => {
-  for (const document of [null, {}, { members: [null], links: [null], supports: [null] }]) {
+test('悬空端点：畸形快照 / 畸形 Link 不抛异常（只返回空清单）', () => {
+  for (const warnings of [undefined, null, {}, 'x', [null], [{}], [{ code: 'link-dangling-endpoint' }]]) {
+    installDerivedWarnings(warnings)
     assert.doesNotThrow(() =>
-      danglingEndpointWarnings(document, {
+      danglingEndpointWarnings(sampleDocument(), {
+        id: 12,
         positions: [[0, 0, Number.NaN], [0, 0, 0]],
       }),
     )
+    assert.deepEqual(danglingEndpointWarnings(null, null), [])
   }
-  assert.deepEqual(danglingEndpointWarnings(null, null), [])
+  installDerivedWarnings(undefined)
 })
+
+test('客户端不再包含悬空判定规则：没有构件/支座结点集合，也不读文档几何', () => {
+  const source = readFileSync(new URL('./link.js', import.meta.url), 'utf8')
+  // 旧实现的两个辅助函数是"按几何重算"的核心，必须整体消失。
+  assert.doesNotMatch(source, /memberNodeKeys|supportedNodeKeys/)
+  const start = source.indexOf('export function danglingEndpointWarnings')
+  assert.ok(start >= 0, 'link.js 必须仍导出 danglingEndpointWarnings（视口调用点）')
+  const body = source.slice(start)
+  // 函数体只允许读服务端清单（derivedWarnings），不得触碰文档的 members/supports/links。
+  assert.doesNotMatch(body, /\.members\b|\.supports\b|\.links\b/)
+  assert.doesNotMatch(body, /linkNodeKey|linkPositions/)
+  assert.match(body, /derivedWarnings/)
+})
+

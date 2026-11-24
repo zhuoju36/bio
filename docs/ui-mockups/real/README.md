@@ -22,6 +22,12 @@ Esc 取消后左键旋转恢复。控制台 0 error。
 时间-位移曲线）、施加点改变后的峰值变化、trig 振荡、`method:'modal'` 被内核
 拒绝时的原文、控制台 0 错误。
 
+`p42-*.png` + `p42-acceptance.md` + `p42-verify-log.txt` + `p42-acceptance.mjs`
+—— 连接单元技术债清理的验收证据：派生 `link-dangling-endpoint` 由服务端
+（`/api/struct/state.warnings` + `POST /api/struct/links` 响应）单一下发，
+提示条/属性面板逐字显示同一条原文；刷新后仍来自快照；端点连回构件后消失；
+悬空连接删除后求解成功，控制台 0 错误。
+
 ## 已删除的旧截图
 
 2026-11-24：工况系统按 ADR-0024 破坏性重构（schema v4）后，P3 之前的所有截图
