@@ -115,6 +115,10 @@ export function describeLoad(load) {
 /**
  * 纯函数：视图状态 → 三级荷载视图数据。
  *
+ * `allEmpty`（三级都是 0 条）单独给出来，让渲染层把三段"各说一遍没有"的
+ * 空态收成一句提示 + 一个入口（审计条目 ⑤）；只要有任何一层非空，
+ * 仍按 ①/②/③ 三段显示——那时"哪几层还缺"才是有效信息。
+ *
  * 反向索引（样式 → 引用的工况）与正向解析（工况/组合 → 被引用实体）都在这里算，
  * 渲染层只负责摆位置；测试因此可以断言"哪个样式被哪几个工况复用"。
  * `loadEntries` 额外带**下标**：荷载按下标寻址，编辑/删除按钮必须知道位置。
@@ -124,6 +128,7 @@ export function buildLoads(view) {
   if (document === null || document === undefined) {
     return {
       empty: true,
+      allEmpty: false,
       message: view?.documentError ?? '尚未打开项目文档，无法显示荷载。',
       summary: '',
       patterns: [],
@@ -207,6 +212,7 @@ export function buildLoads(view) {
 
   return {
     empty: false,
+    allEmpty: patterns.length === 0 && loadCases.length === 0 && combinations.length === 0,
     message: '',
     summary: `${patterns.length} 个样式 · ${loadCases.length} 个工况 · ${combinations.length} 个组合`,
     patterns: patternViews,
@@ -594,6 +600,27 @@ export function renderLoads(view) {
       'section',
       { class: 'bio-loads' },
       h('p', { style: NOTE_STYLE }, loads.message),
+    )
+  }
+
+  // 三级全空：三段"各说一遍没有"占满右栏，信息量却只有一句话。收成
+  // 一句可操作的提示 + 唯一有意义的入口（审计条目 ⑤）。
+  if (loads.allEmpty) {
+    return h(
+      'section',
+      { class: 'bio-loads' },
+      h('p', { style: NOTE_STYLE }, '还没有荷载数据：先建一个荷载样式，再建工况和组合。'),
+      h(
+        'div',
+        { class: 'bio-loads-pattern-actions' },
+        smallButton('bio-load-new-pattern', '+ 新建样式', () => {
+          openPatternDialog(view.api, {
+            source: view.source,
+            confirm: view.confirm,
+            onSaved: () => view?.refresh?.(),
+          })
+        }),
+      ),
     )
   }
 
