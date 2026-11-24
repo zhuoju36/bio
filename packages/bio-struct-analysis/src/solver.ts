@@ -1076,20 +1076,12 @@ export const CASE_PROBLEM_CODES = [
   /** 工况类型已声明、求解器尚未实现（`moving-load` / `steady-state` / `psd` / `hyperstatic`）。 */
   'not-implemented',
   /**
-   * P2 的续算拒绝码（历史值，**P4 起本仓不再产生**）。
-   *
-   * P4 落地后静力续算链已真正可算，`continuation-requires-p4` 不再出现；
-   * 保留它是因为它出现在既有结果 / 文档 / 第三方求解器的取值里，删掉会让
-   * 旧记录变成"未登记的原因码"。新的拒绝（求解器没有 `solveChain`、
-   * 链的类型内核不支持）一律用 {@link CaseProblemCode} 的 `continuation-unsupported`。
-   */
-  'continuation-requires-p4',
-  /**
    * 这条续算链**当前无法执行**：求解器没有 `solveChain`，或链的类型不在
    * {@link CONTINUATION_CHAIN_CLASSES} 里（时程 / p-Δ / 弧长 / 模态 … 没有续算语义）。
    *
-   * 与 `continuation-requires-p4` 的区别是"原因不同、修法不同"：前者是"内核还没有入口"，
-   * 本码是"这个求解器 / 这条链的类型做不了"——消息里必须点名缺什么，**绝不**从零算。
+   * P4 之前这里用 `continuation-requires-p4`；P4 落地后静力续算链已可算，该码
+   * **已删除**（用户裁决：连旧结果文件一起清掉）。现在的语义只有一种：
+   * "这个求解器 / 这条链的类型做不了"——消息里必须点名缺什么，**绝不**从零算。
    */
   'continuation-unsupported',
   /** 求解抛出错误（错误原文保留在 `message`）。 */

@@ -515,9 +515,11 @@ test('对拍⑤依赖图：续算链真的执行；链上前置失败 → 下游
     (CASE_PROBLEM_CODES as readonly string[]).includes(failed.problems['B']!.code),
     'problem.code 必须是 CASE_PROBLEM_CODES 里的值',
   )
-  // P4 落地后 `continuation-requires-p4` 只是历史码：本场景的原因必须是
+  // 该历史码已在 P4 后被删除（用户裁决）：本场景的原因必须是
   // "前置未完成"，而不是那个已经失去含义的占位码。
-  assert.notEqual(failed.problems['B']?.code, 'continuation-requires-p4')
+  // 历史码 `continuation-requires-p4` 已被删除，取值域里不再有它——这里用
+  // 字符串比较断言"不是它"，避免依赖已删除的联合类型成员。
+  assert.notEqual(String(failed.problems['B']?.code), 'continuation-requires-p4')
 })
 
 /* ─────────────────── 附：v4 工况类型仍是"派生物" ─────────────────── */
