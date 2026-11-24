@@ -19,6 +19,7 @@ import type {
   BucklingOutcome,
   CaseOutcome,
   CaseResult,
+  CaseStatus,
   DocumentIssue,
   ModalOutcome,
 } from '@zhuoju36/bio-struct-analysis'
@@ -901,3 +902,71 @@ test('真机：编辑文档 → stale=true 且结果清空；再 run → stale=f
   assert.equal(fresh.run?.inputHash, secondRun.inputHash)
 })
 
+
+/* ────────────────────── P3：状态表 / 问题表下发 ────────────────────── */
+
+test('快照：工况状态表与问题表原样下发（JSON 安全），工况树与结果选择器靠它过滤', () => {
+  const base = sampleRun()
+  const run: AnalysisRun = {
+    ...base,
+    result: {
+      ...base.result,
+      statuses: { 恒载: 'finished', 风载: 'could-not-start' },
+      problems: {
+        风载: {
+          status: 'could-not-start',
+          code: 'predecessor-not-finished',
+          message: '风载的前置 恒载 当前状态是 not-run。',
+        },
+      },
+    },
+  }
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      documentIssues: () => [],
+      result: () => run,
+      stale: false,
+    }),
+  )
+  assert.deepEqual(snapshot.run?.result.statuses, {
+    恒载: 'finished',
+    风载: 'could-not-start',
+  })
+  assert.equal(
+    snapshot.run?.result.problems['风载']?.message,
+    '风载的前置 恒载 当前状态是 not-run。',
+  )
+  // 两条通道（快照 / /api/solve）字段同名同义；JSON 往返后仍能读到。
+  const roundTripped = throughJson(snapshot)
+  assert.equal(roundTripped.run?.result.statuses['风载'], 'could-not-start')
+  assert.equal(roundTripped.run?.result.problems['风载']?.code, 'predecessor-not-finished')
+  assertJsonSafe(snapshot)
+})
+
+test('快照：statuses 键名是 "__proto__" 时仍是自有数据，不污染原型链', () => {
+  const base = sampleRun()
+  const statuses: Record<string, CaseStatus> = {}
+  Object.defineProperty(statuses, '__proto__', {
+    value: 'finished',
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  })
+  const run: AnalysisRun = {
+    ...base,
+    result: { ...base.result, statuses, problems: {} },
+  }
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      documentIssues: () => [],
+      result: () => run,
+      stale: false,
+    }),
+  )
+  const serialized = snapshot.run?.result.statuses
+  assert.ok(serialized !== undefined)
+  assert.equal(Object.hasOwn(serialized, '__proto__'), true)
+  assert.equal(Object.getPrototypeOf(serialized), Object.prototype)
+})

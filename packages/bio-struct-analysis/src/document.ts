@@ -1886,7 +1886,45 @@ export function isCombinationKind(value: unknown): value is CombinationKind {
 }
 
 /**
- * 荷载组合：工况结果的**组合方式** + 系数。
+ * 组合的**规范类别**（P3 新增，与 `kind` 并列）。
+ *
+ * 为什么 `kind` 之外还要一个类别：ADR-0024 §4 已经把 `kind` 定成**数学**种类
+ * （怎么叠加），它不回答"这条组合在规范里算哪一档"。规范类别决定的是另一件事：
+ * 分项系数怎么取、允许应力 / 挠度限值用哪一档、计算书按哪一章出。把两者合成
+ * 一个字段，就会出现"选了 envelope 就丢掉了'标准组合'的身份"这类信息损失。
+ *
+ * 用固定枚举而不是自由文本：规范插件要按类别分派条文，自由文本会让
+ * "基本组合 / 承载能力极限状态组合 / 基本组合（新）"变成三种互不认识的类别。
+ *
+ * ## 为什么是**可选**字段（迁移说明）
+ *
+ * 本轮**不做 v3→v4 迁移**（ADR-0024 §1），但也不给旧 v4 文档补默认类别：
+ *
+ *  - 缺省 = **未分类**（界面显示「未分类」），不是偷偷归成 `other`；
+ *  - 自动组合生成器（`bio-plugin-norm-cn`）目前只产出 `kind`，不声张规范类别；
+ *    把它设成必填会逼着生成器替用户猜一个类别——比"未分类"更危险；
+ *  - 因此打开旧 v4 文档、运行旧生成器都仍然可用；新写的组合由对话框显式选择。
+ *
+ * 影响面：`AnalysisModel.combinations` 直接复用本接口，`hashAnalysisModel`
+ * 用规范化序列化覆盖整个 IR，所以**给出 `category` 就会进 `inputHash`**
+ * （见 `case-spec-hash.test.ts` 的"组合 category 参与哈希"）。
+ */
+export const COMBINATION_CATEGORIES = [
+  'fundamental',
+  'characteristic',
+  'quasi-permanent',
+  'other',
+] as const
+
+export type CombinationCategory = (typeof COMBINATION_CATEGORIES)[number]
+
+/** 运行时值是否是已登记的规范类别。 */
+export function isCombinationCategory(value: unknown): value is CombinationCategory {
+  return typeof value === 'string' && (COMBINATION_CATEGORIES as readonly string[]).includes(value)
+}
+
+/**
+ * 荷载组合：工况结果的**组合方式** + 规范类别 + 系数。
  *
  * - `linear-add` / `absolute-add` / `envelope` 可以跨工况类型叠加 / 取包络；
  * - `linear-add` 引用**非线性 / 时程**工况是 **error**：叠加在物理上无效，
@@ -1903,6 +1941,13 @@ export interface DocumentLoadCombination {
   readonly name: string
   /** 组合的数学种类，见 {@link CombinationKind}。 */
   readonly kind: CombinationKind
+  /**
+   * 规范类别，见 {@link CombinationCategory}；缺省 = 未分类（**不**猜成 `other`）。
+   *
+   * 与 `kind` 并列而不是派生：同一条 `envelope` 组合既可能是标准组合，也可能是
+   * 准永久组合，叠加方式相同、规范口径不同。
+   */
+  readonly category?: CombinationCategory
   /** 工况名 → 系数；**至少一项**，名字必须存在于 `loadCases`。 */
   readonly factors: Readonly<Record<string, number>>
 }

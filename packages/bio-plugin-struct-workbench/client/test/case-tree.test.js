@@ -1,0 +1,291 @@
+/**
+ * 工况树 + 状态表的单元测试。
+ *
+ * 钉住的决策点：
+ *
+ *  1. **状态徽标映射**：`finished` 绿「已完成」、`not-run` 灰「未运行」、
+ *     `could-not-start` 黄「无法启动」、`not-finished` 红「未完成」；
+ *     tooltip 用 `problems[name].message`（用户要看到"为什么起不来"）；
+ *  2. **依赖边**：`continuesFrom` / `modalCase` / `referenceCase` / 组合分项
+ *     各渲染成一行，缺失的前置显式标「不存在」（不静默丢弃）；
+ *  3. **点击节点 → 打开对应对话框**（工况 → 工况对话框，组合 → 组合对话框）；
+ *  4. **右键动作**：「运行此工况」派发 `bio:struct-run-case`（由分析命令接管）、
+ *     「删除结果」调 `deleteCaseResult`、「删除工况」走 `saveCase remove`。
+ */
+
+import assert from 'node:assert/strict'
+import { afterEach, test } from 'node:test'
+
+import {
+  CASE_STATUS_BADGES,
+  RUN_CASE_EVENT,
+  buildCaseTree,
+  caseDependencies,
+  createCaseTreePanel,
+  statusBadge,
+} from '../case-tree.js'
+import { createWorkbenchStore } from '../store.js'
+import { createStubDocument, findByClass } from './dom-stub.js'
+import { v4Document, v4Run } from './fixtures.js'
+
+/* ─────────────────────────── 替身 ─────────────────────────── */
+
+function createSource(document, run, overrides = {}) {
+  const calls = { saveCase: [], saveCombination: [], deleteCaseResult: [], reload: 0 }
+  return {
+    calls,
+    document: () => document,
+    result: () => run,
+    stale: false,
+    async reload() {
+      calls.reload += 1
+    },
+    async saveCase(payload) {
+      calls.saveCase.push(payload)
+      return overrides.saveCase?.(payload) ?? { ok: true, action: payload.action, caseName: payload.caseName }
+    },
+    async saveCombination(payload) {
+      calls.saveCombination.push(payload)
+      return (
+        overrides.saveCombination?.(payload) ?? {
+          ok: true,
+          action: payload.action,
+          combinationName: payload.combinationName,
+        }
+      )
+    },
+    async deleteCaseResult(caseName) {
+      calls.deleteCaseResult.push(caseName)
+      return overrides.deleteCaseResult?.(caseName) ?? { ok: true, action: 'remove', caseNames: [caseName] }
+    },
+  }
+}
+
+function makeApi() {
+  const opened = []
+  const notifications = []
+  const statuses = []
+  const api = {
+    openDialog(options) {
+      const root = createStubDocument().createElement('div')
+      const body = root.ownerDocument.createElement('div')
+      const footer = root.ownerDocument.createElement('footer')
+      root.append(body, footer)
+      let closed = false
+      const handle = {
+        root,
+        body,
+        footer,
+        setTitleSuffix() {},
+        close() {
+          closed = true
+        },
+      }
+      opened.push({ options, handle, root, body, footer, isClosed: () => closed })
+      return handle
+    },
+    notify: (message, kind) => notifications.push({ message, kind }),
+    setStatus: (text) => statuses.push(text),
+  }
+  return { api, opened, notifications, statuses }
+}
+
+async function mountTree({ document = v4Document(), run = v4Run(), source } = {}) {
+  const store = createWorkbenchStore()
+  const fakeSource = source ?? createSource(document, run)
+  store.connect(fakeSource)
+  const { api, opened, notifications, statuses } = makeApi()
+  store.setApi(api)
+  const tree = createCaseTreePanel(store)
+  const stubDocument = createStubDocument()
+  const container = stubDocument.createElement('div')
+  const unmount = tree.mount(container, { workspaceId: null, flash() {} })
+  return { container, unmount, store, source: fakeSource, opened, notifications, statuses }
+}
+
+function nodeRow(container, name) {
+  const rows = findByClass(container, 'bio-case-node').filter(
+    (row) => row.dataset.caseName === name,
+  )
+  assert.equal(rows.length, 1, `期望恰好一个工况树节点 ${name}`)
+  return rows[0]
+}
+
+function flush() {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+afterEach(() => {
+  delete globalThis.window
+  delete globalThis.confirm
+})
+
+/* ─────────────────────────── 纯函数 ─────────────────────────── */
+
+test('状态徽标：四态映射到固定文案/颜色（finished 绿、not-run 灰、could-not-start 黄、not-finished 红）', () => {
+  assert.deepEqual(CASE_STATUS_BADGES.finished, { label: '已完成', color: '#3f9d5a' })
+  assert.deepEqual(CASE_STATUS_BADGES['not-run'], { label: '未运行', color: '#7d8b9a' })
+  assert.deepEqual(CASE_STATUS_BADGES['could-not-start'], {
+    label: '无法启动',
+    color: '#e0a23c',
+  })
+  assert.deepEqual(CASE_STATUS_BADGES['not-finished'], { label: '未完成', color: '#e0584c' })
+
+  assert.equal(statusBadge('finished').label, '已完成')
+  assert.match(statusBadge('not-run').title, /未运行/)
+  const blocked = statusBadge('could-not-start', '前置 恒载 未完成')
+  assert.equal(blocked.label, '无法启动')
+  assert.equal(blocked.title, '前置 恒载 未完成', 'tooltip 用 problems[name].message')
+})
+
+test('依赖边：continuesFrom / modalCase / referenceCase / 组合分项都读出来', () => {
+  assert.deepEqual(
+    caseDependencies({
+      name: 'B',
+      type: 'nonlinear-static',
+      continuesFrom: 'A',
+      spec: { type: 'nonlinear-static' },
+    }),
+    [{ name: 'A', reason: 'continuesFrom' }],
+  )
+  assert.deepEqual(
+    caseDependencies({
+      name: '谱',
+      type: 'response-spectrum',
+      spec: { type: 'response-spectrum', modalCase: '模态' },
+    }),
+    [{ name: '模态', reason: 'modalCase' }],
+  )
+  assert.deepEqual(
+    caseDependencies({
+      name: '屈曲',
+      type: 'buckling',
+      spec: { type: 'buckling', referenceCase: '恒载' },
+    }),
+    [{ name: '恒载', reason: 'referenceCase' }],
+  )
+  // 畸形 spec 不抛、也不编造边。
+  assert.deepEqual(caseDependencies({ name: 'X', type: 'modal', spec: null }), [])
+  assert.deepEqual(caseDependencies(null), [])
+})
+
+test('buildCaseTree：状态表 + 问题表 → 节点状态与 tooltip；组合按"有没有结果"判断', () => {
+  const tree = buildCaseTree({ document: v4Document(), run: v4Run(), stale: false })
+  assert.equal(tree.nodes.length, 5)
+  const byName = new Map(tree.nodes.map((node) => [node.name, node]))
+  assert.equal(byName.get('恒载').status, 'finished')
+  assert.equal(byName.get('模态').status, 'could-not-start')
+  assert.match(byName.get('模态').badge.title, /前置没有完成/)
+  assert.equal(byName.get('基本组合').status, 'finished')
+  assert.equal(byName.get('标准组合').status, 'not-run')
+
+  const combination = byName.get('标准组合')
+  assert.deepEqual(
+    combination.dependencies.map((dependency) => dependency.name),
+    ['恒载', '风载'],
+  )
+  assert.equal(combination.dependencies[0].reasonLabel, '引用')
+
+  assert.match(tree.summary, /3 条工况/)
+  assert.match(tree.summary, /已完成 2/)
+  assert.equal(tree.counts.total, 3)
+})
+
+test('buildCaseTree：stale 结果不参与状态判断（不显示旧结论）', () => {
+  const tree = buildCaseTree({ document: v4Document(), run: v4Run(), stale: true })
+  const byName = new Map(tree.nodes.map((node) => [node.name, node]))
+  assert.equal(byName.get('恒载').status, 'not-run')
+})
+
+/* ─────────────────────────── 面板渲染 / 交互 ─────────────────────────── */
+
+test('面板：渲染节点、状态徽标与依赖行（组合 ← 工况）', async () => {
+  const { container, unmount } = await mountTree()
+  const finished = nodeRow(container, '恒载')
+  assert.match(finished.textContent, /恒载/)
+  assert.match(finished.textContent, /线性静力/)
+  assert.match(finished.textContent, /已完成/)
+
+  const combination = nodeRow(container, '基本组合')
+  assert.match(combination.textContent, /组合/)
+  assert.match(combination.textContent, /已完成/)
+
+  const dependencies = findByClass(container, 'bio-case-dependency').map((row) => row.textContent)
+  assert.ok(dependencies.some((text) => /引用：恒载/.test(text)))
+  assert.ok(
+    dependencies.some((text) => /引用：风载/.test(text)),
+    `依赖行应包含「引用：风载」，实际：${dependencies.join(' | ')}`,
+  )
+  unmount()
+})
+
+test('面板：点击工况节点打开工况对话框，点击组合节点打开组合对话框', async () => {
+  const { container, opened } = await mountTree()
+  nodeRow(container, '恒载').dispatch('click')
+  assert.equal(opened.length, 1)
+  assert.match(opened[0].options.title, /编辑荷载工况 · 恒载/)
+
+  nodeRow(container, '基本组合').dispatch('click')
+  assert.equal(opened.length, 2)
+  assert.match(opened[1].options.title, /编辑荷载组合 · 基本组合/)
+})
+
+test('面板：右键展开动作行，「删除结果」调 deleteCaseResult 并刷新', async () => {
+  const { container, source } = await mountTree()
+  nodeRow(container, '恒载').dispatch('contextmenu', { preventDefault() {} })
+  const menu = findByClass(container, 'bio-case-menu')
+  assert.equal(menu.length, 1)
+
+  const deleteResult = findByClass(container, 'bio-case-delete-result')[0]
+  assert.ok(deleteResult !== undefined)
+  deleteResult.dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.deleteCaseResult, ['恒载'])
+  assert.ok(source.calls.reload >= 1)
+})
+
+test('面板：右键「删除工况」走 saveCase remove（服务端负责引用保护）', async () => {
+  const { container, source } = await mountTree()
+  globalThis.confirm = () => true
+  nodeRow(container, '恒载').dispatch('contextmenu', { preventDefault() {} })
+  findByClass(container, 'bio-case-delete')[0].dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.saveCase, [{ action: 'remove', caseName: '恒载' }])
+})
+
+test('面板：右键「运行此工况」派发 bio:struct-run-case（由分析命令接管 busy 闸门）', async () => {
+  const dispatched = []
+  globalThis.window = {
+    dispatchEvent(event) {
+      dispatched.push(event)
+      // 模拟 analysis-commands 的监听方：标记已接管。
+      event.detail.handled = true
+      return true
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const { container, notifications } = await mountTree()
+  nodeRow(container, '恒载').dispatch('contextmenu', { preventDefault() {} })
+  findByClass(container, 'bio-case-run')[0].dispatch('click')
+
+  // store 自己也会通过 window 广播施工阶段幽灵集合（另一条平台事件），
+  // 所以按类型挑出本次关心的那一条，而不是断言"总共只有一个事件"。
+  const runEvents = dispatched.filter((event) => event.type === RUN_CASE_EVENT)
+  assert.equal(runEvents.length, 1)
+  assert.equal(runEvents[0].detail.caseName, '恒载')
+  assert.equal(runEvents[0].detail.handled, true)
+  assert.deepEqual(notifications, [], '有人接管时不该报"没有处理方"')
+})
+
+test('面板：没有删除结果的宿主接口时显式提示缺端点，不静默失败', async () => {
+  const document = v4Document()
+  const run = v4Run()
+  const source = createSource(document, run)
+  delete source.deleteCaseResult
+  const { container, notifications } = await mountTree({ document, run, source })
+  nodeRow(container, '恒载').dispatch('contextmenu', { preventDefault() {} })
+  findByClass(container, 'bio-case-delete-result')[0].dispatch('click')
+  await flush()
+  assert.match(notifications[0].message, /deleteCaseResult/)
+})

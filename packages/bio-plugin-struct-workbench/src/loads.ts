@@ -38,9 +38,18 @@
  * `pattern.name`、`loadIndex`），客户端据此把红框打在对应输入框上。
  */
 
-import { COMBINATION_KINDS, LOAD_CASE_KINDS } from '@zhuoju36/bio-struct-analysis'
+import {
+  COMBINATION_CATEGORIES,
+  COMBINATION_KINDS,
+  isCombinationCategory,
+  LOAD_CASE_KINDS,
+  StructSpecializationRegistry,
+  validateProjectDocument,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
+  CombinationCategory,
   CombinationKind,
+  DocumentIssue,
   DocumentLoadCase,
   Load,
   LoadCaseKind,
@@ -437,6 +446,107 @@ class LoadFieldError extends Error {
   }
 }
 
+/* ─────────────────── 工况 / 组合的候选文档校验 ─────────────────── */
+
+/**
+ * 把"这次编辑新增的文档 error"当作拒绝理由（ADR-0024 §3：校验前置）。
+ *
+ * ## 为什么不在这里重写一套规则
+ *
+ * 工况的合法性（`spec` 各字段范围、`referenceCase` / `modalCase` 是否存在、
+ * 续算对是否允许、组合 `linear-add` 是否引用了非线性…）已经由
+ * `validateProjectDocument` 一处定义。端点在写入口再抄一份，两套规则迟早给出
+ * 不同答案：界面上能存、工具表能写、校验器却在下次打开时报错。
+ *
+ * ## 为什么比较"新增"而不是"有没有 error"
+ *
+ * 只读打开的坏文档本来就带 error；用户仍然必须能编辑（哪怕只删掉一条坏工况）。
+ * 所以比较**编辑前后**的 error 多重集（`code + subject`），只有本次编辑新增的
+ * error 才拒绝。`subject` 不用 `message`：校验消息里带 `loadCases[3]` 这类下标，
+ * 插入一条就会整体后移，会误判成"新增错误"。
+ */
+function newDocumentErrors(
+  before: ProjectDocument,
+  after: ProjectDocument,
+): readonly DocumentIssue[] {
+  const registries = { specializations: new StructSpecializationRegistry() }
+  const keyOf = (issue: DocumentIssue): string =>
+    `${issue.code}\u0000${issue.subject === undefined ? '' : String(issue.subject)}`
+
+  const beforeCounts = new Map<string, number>()
+  for (const issue of validateProjectDocument(before, registries).issues) {
+    if (issue.severity !== 'error') continue
+    const key = keyOf(issue)
+    beforeCounts.set(key, (beforeCounts.get(key) ?? 0) + 1)
+  }
+
+  const added: DocumentIssue[] = []
+  const seen = new Map<string, number>()
+  for (const issue of validateProjectDocument(after, registries).issues) {
+    if (issue.severity !== 'error') continue
+    const key = keyOf(issue)
+    const index = seen.get(key) ?? 0
+    seen.set(key, index + 1)
+    // 编辑前已有同样多条 → 不是本次编辑造成的，放行。
+    if (index < (beforeCounts.get(key) ?? 0)) continue
+    added.push(issue)
+  }
+  return added
+}
+
+/** 校验错误 → 请求体字段路径（客户端据此把红框打在对应控件上）。 */
+function fieldOfDocumentIssue(issue: DocumentIssue): string {
+  switch (issue.code) {
+    case 'case-loads-empty':
+    case 'case-pattern-missing':
+    case 'case-pattern-duplicate':
+    case 'case-pattern-factor-invalid':
+    case 'case-patterns-in-time-history':
+      return 'case.loads'
+    case 'case-continues-from-self':
+    case 'case-continues-from-missing':
+    case 'case-continues-from-not-allowed':
+    case 'case-continues-from-linear-time-history':
+    case 'case-continues-from-type-incompatible':
+    case 'case-continues-from-fna-mismatch':
+    case 'case-continues-from-cycle':
+      return 'case.continuesFrom'
+    case 'combination-case-missing':
+    case 'combination-factor-invalid':
+    case 'combination-factors-empty':
+    case 'combination-factors-malformed':
+      return 'combination.factors'
+    case 'combination-kind-unknown':
+      return 'combination.kind'
+    case 'combination-linear-add-nonlinear':
+    case 'combination-srss-non-conservative':
+      return 'combination.kind'
+    default:
+      return issue.code.startsWith('combination-')
+        ? 'combination'
+        : issue.code.startsWith('case-')
+          ? 'case.spec'
+          : 'case'
+  }
+}
+
+/** 把新增的 doc error 折成一条可操作错误；`fallbackField` 用于没有映射的情况。 */
+function documentErrorsToFailure(
+  issues: readonly DocumentIssue[],
+  code: string,
+  fallbackField: string,
+): { readonly ok: false; readonly error: LoadError } {
+  const first = issues[0]
+  const message =
+    issues.length === 1
+      ? (first?.message ?? '文档校验拒绝了这次编辑，但没有给出原因。')
+      : '文档校验拒绝了这次编辑（' +
+        String(issues.length) +
+        ' 项问题）：\n' +
+        issues.map((issue) => `- ${issue.message}`).join('\n')
+  return fail(code, message, first === undefined ? fallbackField : fieldOfDocumentIssue(first))
+}
+
 /** 一条样式编辑请求。 */
 export function patternRequest(service: LoadService, payload: unknown): PatternMutation {
   if (!isRecord(payload)) {
@@ -686,18 +796,24 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
   if (action === 'create') {
     const parsed = readCaseDefinition(payload['loadCase'])
     if (!parsed.ok) return parsed
+    // 断言说明：`readCaseDefinition` 只保证 name/loads 的形状与取值范围，
+    // type/spec 仍是"未知字符串 + 未知对象"（具体类型的参数由校验器逐项检查）。
+    // 断言只表示"把已读到的载荷装回 DocumentLoadCase"，不假装 spec 已经验过。
+    const definition = {
+      type: 'linear-static',
+      spec: { type: 'linear-static' },
+      ...parsed.definition,
+    } as unknown as DocumentLoadCase
+    // 校验前置：候选文档不允许引入新的 error（样式悬空、参考工况不存在、
+    // 阶数不是正整数、续算类型不合法……全部由 validateProjectDocument 判定）。
+    const added = newDocumentErrors(current.document, {
+      ...current.document,
+      loadCases: [...current.document.loadCases, definition],
+    })
+    if (added.length > 0) return documentErrorsToFailure(added, 'case-invalid', 'case')
     try {
-      let created = parsed.definition.name
+      let created = definition.name
       service.edit((store) => {
-        // 断言说明：`readCaseDefinition` 只保证 name/loads 的形状与取值范围，
-        // type/spec 仍是"未知字符串 + 未知对象"（具体类型的参数由校验器在
-        // `open` / 派生时逐项检查）。这里是解析器边界，断言只表示"把已读到的
-        // 载荷装回 DocumentLoadCase"，不假装 spec 已经验过。
-        const definition = {
-          type: 'linear-static',
-          spec: { type: 'linear-static' },
-          ...parsed.definition,
-        } as unknown as DocumentLoadCase
         store.addCase(definition)
         created = definition.name
       })
@@ -751,6 +867,14 @@ export function caseRequest(service: LoadService, payload: unknown): CaseMutatio
           : { continuesFrom: existing.continuesFrom }
         : { continuesFrom: parsed.definition.continuesFrom }),
     } as DocumentLoadCase
+    // 同 create：只在候选文档**新增** error 时拒绝（坏文档仍允许修）。
+    const added = newDocumentErrors(current.document, {
+      ...current.document,
+      loadCases: current.document.loadCases.map((candidate) =>
+        candidate.name === caseName ? next : candidate,
+      ),
+    })
+    if (added.length > 0) return documentErrorsToFailure(added, 'case-invalid', 'case')
     try {
       let updated = next.name
       service.edit((store) => {
@@ -786,7 +910,7 @@ function caseErrorField(message: string): string {
   return 'case'
 }
 
-/** 解析组合定义（名称 + 数学种类 + 工况系数对象）。 */
+/** 解析组合定义（名称 + 数学种类 + 规范类别 + 工况系数对象）。 */
 function readCombinationDefinition(
   raw: unknown,
 ):
@@ -795,6 +919,7 @@ function readCombinationDefinition(
       readonly definition: {
         name: string
         kind: CombinationKind
+        category?: CombinationCategory
         factors: Readonly<Record<string, number>>
       }
     }
@@ -823,6 +948,18 @@ function readCombinationDefinition(
       `荷载组合的种类 kind=${describeValue(kind)} 不受支持；` +
         `可用值：${COMBINATION_KINDS.join(' / ')}（v4 的种类是数学种类，不是规范的"基本 / 标准"分类）。`,
       'combination.kind',
+    )
+  }
+  // 规范类别是 P3 新增的**可选**字段（缺省 = 未分类，不猜成 other）。
+  // 给了就必须是已登记的值：规范插件按它分派条文，自由文本会变成互不认识的类别。
+  const rawCategory = raw['category']
+  if (rawCategory !== undefined && !isCombinationCategory(rawCategory)) {
+    return fail(
+      'combination-invalid',
+      `荷载组合的规范类别 category=${describeValue(rawCategory)} 不受支持；` +
+        `可用值：${COMBINATION_CATEGORIES.join(' / ')}。` +
+        '不声明类别请省略该字段（= 未分类），不要写空字符串。',
+      'combination.category',
     )
   }
   const factors = raw['factors']
@@ -858,7 +995,12 @@ function readCombinationDefinition(
   }
   return {
     ok: true,
-    definition: { name: name.trim(), kind: kind as CombinationKind, factors: parsedFactors },
+    definition: {
+      name: name.trim(),
+      kind: kind as CombinationKind,
+      ...(rawCategory === undefined ? {} : { category: rawCategory }),
+      factors: parsedFactors,
+    },
   }
 }
 
@@ -878,6 +1020,13 @@ export function combinationRequest(service: LoadService, payload: unknown): Comb
   if (action === 'create') {
     const parsed = readCombinationDefinition(payload['combination'])
     if (!parsed.ok) return parsed
+    // 校验前置：`linear-add` 引用非线性 / 时程工况是 **error**（ADR-0024 §4），
+    // 由 validateProjectDocument 判定；这里只比较是否**新增**了 error。
+    const added = newDocumentErrors(current.document, {
+      ...current.document,
+      loadCombinations: [...current.document.loadCombinations, parsed.definition],
+    })
+    if (added.length > 0) return documentErrorsToFailure(added, 'combination-invalid', 'combination')
     try {
       service.edit((store) => {
         store.addCombination(parsed.definition)
@@ -909,6 +1058,13 @@ export function combinationRequest(service: LoadService, payload: unknown): Comb
   if (action === 'update') {
     const parsed = readCombinationDefinition(payload['combination'])
     if (!parsed.ok) return parsed
+    const added = newDocumentErrors(current.document, {
+      ...current.document,
+      loadCombinations: current.document.loadCombinations.map((candidate) =>
+        candidate.name === combinationName ? parsed.definition : candidate,
+      ),
+    })
+    if (added.length > 0) return documentErrorsToFailure(added, 'combination-invalid', 'combination')
     try {
       service.edit((store) => {
         store.updateCombination(combinationName, parsed.definition)

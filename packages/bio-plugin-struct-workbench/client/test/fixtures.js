@@ -450,3 +450,120 @@ export function sampleLargeDocument(count = 100000, overrides = {}) {
   }
   return sampleDocument({ members, ...overrides })
 }
+
+/**
+ * 一份 **v4** 文档（工况自带类型 / spec，按名字引用样式与工况）。
+ *
+ * `sampleDocument` 是 v2/v3 形状的夹具（`loadCases[].patterns[]` + 数字 id），
+ * 留给既有面板测试；P3 的工况对话框 / 组合对话框 / 工况树只认 v4，所以单独一份。
+ * 三条工况 + 两条组合覆盖了决策点：
+ *
+ *  - `恒载` / `风载`：线性静力，各引用一个样式；
+ *  - `模态`：自带 `spec.numModes`，用来测类型参数随类型切换；
+ *  - `基本组合`：`envelope` + 规范类别 `fundamental`（有 category）；
+ *  - `标准组合`：`linear-add` + `characteristic`（用来测 linear-add 的跨类型规则）。
+ */
+export function v4Document(overrides = {}) {
+  return {
+    formatVersion: 4,
+    guid: 'v4-test-guid',
+    name: 'P3 工况树夹具',
+    units: 'SI',
+    conventions: 'bio/v1',
+    specializations: [],
+    codes: [],
+    nextId: 100,
+    members: [
+      {
+        id: 1,
+        kind: 'column',
+        name: 'C1',
+        sectionId: 10,
+        materialId: 20,
+        points: [
+          [0, 0, 0],
+          [0, 0, 4],
+        ],
+      },
+    ],
+    sections: [SECTION_RECT],
+    materials: [MATERIAL_C30],
+    groups: [],
+    supports: [],
+    patterns: [
+      { id: 40, name: '恒载样式', kind: 'dead', selfWeightMultiplier: 0, loads: [] },
+      { id: 41, name: '风载样式', kind: 'wind', loads: [] },
+    ],
+    loadCases: [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        loads: [{ pattern: '恒载样式', factor: 1 }],
+        spec: { type: 'linear-static' },
+      },
+      {
+        name: '风载',
+        type: 'linear-static',
+        loads: [{ pattern: '风载样式', factor: 1 }],
+        spec: { type: 'linear-static' },
+      },
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 6, massSource: 'dead', method: 'eigen' },
+      },
+    ],
+    loadCombinations: [
+      {
+        name: '基本组合',
+        kind: 'envelope',
+        category: 'fundamental',
+        factors: { 恒载: 1.2, 风载: 1.4 },
+      },
+      {
+        name: '标准组合',
+        kind: 'linear-add',
+        category: 'characteristic',
+        factors: { 恒载: 1, 风载: 1 },
+      },
+    ],
+    analysisConfig: {
+      discretization: { segmentsPerMember: 1 },
+      assumptions: {
+        rigidDiaphragm: false,
+        planeSection: true,
+        slabInplaneStiffness: false,
+      },
+    },
+    ...overrides,
+  }
+}
+
+/** 一次求解结果（v4：有状态表与问题表，供工况树 / 结果选择器用）。 */
+export function v4Run(overrides = {}) {
+  return {
+    solverId: 'femrs',
+    inputHash: 'hash-v4',
+    dofs: 6,
+    result: {
+      cases: {
+        恒载: { displacements: [0], reactions: [0] },
+        风载: { displacements: [0], reactions: [0] },
+        基本组合: { displacements: [0], reactions: [0] },
+      },
+      statuses: {
+        恒载: 'finished',
+        风载: 'finished',
+        模态: 'could-not-start',
+      },
+      problems: {
+        模态: {
+          status: 'could-not-start',
+          code: 'predecessor-not-finished',
+          message: '模态工况的前置没有完成（测试夹具）。',
+        },
+      },
+    },
+    ...overrides,
+  }
+}

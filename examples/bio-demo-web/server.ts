@@ -36,6 +36,7 @@ import { createProfileRuntime, installLoader, resolvePluginClient } from '@zhuoj
 import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
+import { caseResultsRequest } from './src/case-results.ts'
 import { listWorkspaces } from './src/model.ts'
 import {
   BENCH_PRESET_IDS,
@@ -1242,7 +1243,10 @@ const server = createServer(async (request, response) => {
       url.pathname === '/api/struct/loads' ||
       url.pathname === '/api/struct/patterns' ||
       url.pathname === '/api/struct/load-cases' ||
-      url.pathname === '/api/struct/load-combinations'
+      url.pathname === '/api/struct/load-combinations' ||
+      // 删除单条工况结果（不是文档编辑：不进撤销栈、不发 document-changed，
+      // 只改工作台缓存里的 AnalysisRun 并级联失效下游，ADR-0024 §2 规则 4）。
+      url.pathname === '/api/struct/case-results'
     ) {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
@@ -1295,7 +1299,9 @@ const server = createServer(async (request, response) => {
             ? patternRequest(host.ctx.structAnalysis, payload)
             : url.pathname === '/api/struct/load-cases'
               ? caseRequest(host.ctx.structAnalysis, payload)
-              : combinationRequest(host.ctx.structAnalysis, payload)
+              : url.pathname === '/api/struct/case-results'
+                ? caseResultsRequest(host.ctx.structAnalysis, payload)
+                : combinationRequest(host.ctx.structAnalysis, payload)
       if (result.ok) json(response, 200, result)
       else json(response, 400, { error: result.error })
       return
@@ -1337,6 +1343,7 @@ const server = createServer(async (request, response) => {
         sections?: Record<string, string>
         document?: unknown
         mode?: unknown
+        caseName?: unknown
       }
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
@@ -1361,6 +1368,11 @@ const server = createServer(async (request, response) => {
             ...(payload.sections === undefined ? {} : { sections: payload.sections }),
             ...(payload.document === undefined ? {} : { document: payload.document }),
             ...(mode === undefined ? {} : { mode }),
+            // 「运行选中工况」/ 工况树右键「运行此工况」：只解这一条 + 它的前置。
+            // 非字符串一律不传（由 solveRequest 决定跑全部），不在 HTTP 层猜。
+            ...(typeof payload.caseName === 'string' && payload.caseName !== ''
+              ? { caseName: payload.caseName }
+              : {}),
           },
           // 与 `/api/state` 共用同一份归属登记：求解读的文档必须就是画布/面板
           // 正在显示的那份，否则"生成后求解还是旧模型"会从另一条路回来。
@@ -1497,6 +1509,7 @@ const server = createServer(async (request, response) => {
         sections?: Record<string, string>
         document?: unknown
         mode?: unknown
+        caseName?: unknown
       }
       try {
         payload = body ? (JSON.parse(body) as typeof payload) : {}
@@ -1519,6 +1532,9 @@ const server = createServer(async (request, response) => {
           ...(payload.sections === undefined ? {} : { sections: payload.sections }),
           ...(payload.document === undefined ? {} : { document: payload.document }),
           ...(mode === undefined ? {} : { mode }),
+          ...(typeof payload.caseName === 'string' && payload.caseName !== ''
+            ? { caseName: payload.caseName }
+            : {}),
         })
         json(response, 200, solved)
       } catch (error) {

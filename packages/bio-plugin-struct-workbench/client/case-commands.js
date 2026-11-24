@@ -8,13 +8,21 @@
  * 调用方）。用户看不到「风载」「基本组合」，而且界面**没有任何提示**说还有
  * 别的结果。这个下拉把"结果里有哪几条、现在看的是哪一条"变成可见操作。
  *
- * ## 选项从哪来
+ * ## 选项从哪来（P3：按状态过滤）
  *
  * 直接读工作台快照 `state.run.result.cases` 的键：工况与组合在**结果层**
  * 是同一类实体（每个键对应一份位移/反力），所以一个下拉就够了。文档里的
  * `loadCases` / `loadCombinations` 只用来给标签加类型后缀：
  * `恒载 · 工况`、`基本组合 · 组合`；文档缺失或名字对不上时**只显示名字**，
  * 不猜类型。
+ *
+ * **只有 `statuses[name] === 'finished'` 的工况才进列表**（ADR-0024 §2）：
+ * 未运行 / 无法启动 / 未完成的工况没有可看的位移场，把它们列出来会让人以为
+ * "选一条就能看"。组合没有状态表条目——只有分项全部完成时才会产生结果，
+ * 所以按"结果里有没有它"判断即可。
+ *
+ * 没有 `statuses`（旧宿主 / 手工夹具）时**退回不过滤**：状态表是新增的桥接
+ * 字段，缺失时"不知道状态"不等于"全都没完成"，空掉整个下拉比保留列表更糟。
  *
  * ## 过期 / 未求解
  *
@@ -75,13 +83,21 @@ function caseNamesOf(list) {
  * @returns {{ value: string, label: string }[]}
  */
 export function caseEntries(run, document) {
-  const casesRecord =
+  const review =
     run !== null && typeof run === 'object' && run.result !== null && typeof run.result === 'object'
-      ? run.result.cases
+      ? run.result
       : undefined
+  const casesRecord = review?.cases
   if (casesRecord === null || casesRecord === undefined || typeof casesRecord !== 'object') {
     return []
   }
+  // 状态表只在"是普通对象"时采信：数组 / null / 字符串都当"没有状态表"。
+  const statuses =
+    review.statuses !== null &&
+    typeof review.statuses === 'object' &&
+    !Array.isArray(review.statuses)
+      ? review.statuses
+      : undefined
 
   const documentCases = caseNamesOf(document?.loadCases)
   const documentCombinations = caseNamesOf(document?.loadCombinations)
@@ -90,12 +106,28 @@ export function caseEntries(run, document) {
   for (const name of Object.keys(casesRecord)) {
     if (typeof name !== 'string' || name === '') continue
     let label = name
-    if (documentCombinations.has(name)) label = `${name} · ${CASE_KIND_LABELS.combination}`
-    else if (documentCases.has(name)) label = `${name} · ${CASE_KIND_LABELS.loadCase}`
+    if (documentCombinations.has(name)) {
+      label = `${name} · ${CASE_KIND_LABELS.combination}`
+    } else {
+      // 有状态表就只列 finished；没有状态表（旧宿主）就不过滤，见文件头。
+      if (statuses !== undefined && statuses[name] !== 'finished') continue
+      if (documentCases.has(name)) label = `${name} · ${CASE_KIND_LABELS.loadCase}`
+    }
     entries.push({ value: name, label })
   }
   return entries
 }
+
+/**
+ * 下拉的 tooltip：说明"为什么列表里没有某条工况"。
+ *
+ * 不把原因做进每个选项里：选项只回答"现在能看哪一条"；"未完成 / 未运行的
+ * 工况去哪了"是列表级的信息，放在按钮 tooltip + 工况树里更合适。
+ */
+export const CASE_SELECTOR_TITLE =
+  '工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，' +
+  '请到右栏「工况树」查看状态与原因）'
+
 
 /**
  * 为什么现在没有选项（`null` = 有可用结果）。
@@ -281,7 +313,7 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
     // 下拉是功能区平台能力（bio-ui）。宿主若还是旧版功能区，注册时会因为
     // 不认识 kind 告警并按普通按钮处理——按钮仍可见，不会静默消失。
     kind: 'dropdown',
-    title: '工况 / 组合',
+    title: CASE_SELECTOR_TITLE,
     tab: CASE_COMMAND_TAB,
     group: CASE_COMMAND_GROUP,
     order: CASE_COMMAND_ORDER,
@@ -291,7 +323,9 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
     selected,
     select,
     enabled: () => caseAvailability(stateOf()) === null && currentEntries().length > 0,
-    disabledReason: () => caseAvailability(stateOf()) ?? '结果里没有工况或组合',
+    disabledReason: () =>
+      caseAvailability(stateOf()) ??
+      '结果里没有已完成的工况或组合（未完成 / 未运行的工况请到右栏「工况树」查看）',
   }
 
   return {

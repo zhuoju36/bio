@@ -78,10 +78,10 @@ function registerAll(harness) {
   return dispose
 }
 
-test('外壳契约：注册的五个面板 id 全部是 <plugin-id>.<name>，不依赖 legacy. 兜底', () => {
+test('外壳契约：注册的六个面板 id 全部是 <plugin-id>.<name>，不依赖 legacy. 兜底', () => {
   const harness = createShellHarness()
   const dispose = registerAll(harness)
-  assert.equal(harness.panels.length, 5)
+  assert.equal(harness.panels.length, 6)
   for (const panel of harness.panels) {
     assert.equal(isNamespacedId(panel.id), true, `${panel.id} 需要带点的命名空间`)
     assert.equal(panel.id.startsWith('legacy.'), false)
@@ -94,6 +94,7 @@ test('外壳契约：注册的五个面板 id 全部是 <plugin-id>.<name>，不
       'struct-workbench.loads',
       'struct-workbench.results',
       'struct-workbench.tables',
+      'struct-workbench.case-tree',
     ],
   )
   dispose()

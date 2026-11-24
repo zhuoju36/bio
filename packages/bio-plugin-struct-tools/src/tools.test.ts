@@ -321,6 +321,8 @@ function fakeAnalysis(run: AnalysisRun): StructAnalysisService {
     documentIssues: notUsed('documentIssues'),
     run: async () => run,
     result: () => run,
+    // 服务面新增删除工况结果（P3）：本替身只服务 struct.run，不删结果。
+    deleteCaseResults: notUsed('deleteCaseResults'),
     stale: false,
     checkSpecs: () => [],
     runChecks: () => [],

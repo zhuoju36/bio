@@ -72,6 +72,13 @@ export interface SolveRequest {
    * 里记一条说明，避免调用方以为"求解会宽容"。
    */
   readonly mode?: 'strict' | 'editable'
+  /**
+   * 只解这一条工况（SAP 的 "Run This Case"）；省略 = 跑全部工况。
+   *
+   * 编排层会把它选择的前置工况一起纳入（ADR-0024 §2 执行规则 2），所以这里
+   * **不要**在客户端/端点里自己收集前置——依赖图只有服务端有。
+   */
+  readonly caseName?: string
 }
 
 /**
@@ -131,6 +138,15 @@ export interface SolveResponse {
   /** 与 `provenance.inputHash` 同源，但这里是**完整**派生 IR 的哈希。 */
   readonly inputHash: string
   readonly cases: readonly SolvedCase[]
+  /**
+   * 工况状态表（ADR-0024 §2）；键是工况名。
+   *
+   * `/api/struct/state` 的快照里有同一个字段：两条通道读同一份 `SolveResult`，
+   * 字段名与含义必须一致，否则"求解后树变了、刷新后又变回来"。
+   */
+  readonly statuses: Readonly<Record<string, string>>
+  /** 未完成 / 未启动的工况原因；界面显示成状态徽标的 tooltip。 */
+  readonly problems: Readonly<Record<string, { readonly status: string; readonly code: string; readonly message: string }>>
   /**
    * 模态结果；缺省 = 这次不是模态分析（或求解器没有给出）。
    *
@@ -292,7 +308,9 @@ export async function solveRequest(
   // 工作区入口打开的文档要回写会话归属：下一次 `/api/state` 才能把工作台里
   // 这份文档认成"当前工作区的那一份"（否则会退回夹具，画布与结果又分叉）。
   if (input.fromWorkspace) context.session?.noteOpened(input.document, input.workspaceId)
-  const run = await service.run()
+  const run = await service.run(
+    request.caseName === undefined ? {} : { caseName: request.caseName },
+  )
 
   // 模态 / 屈曲是整体特征值分析，`cases` 为空是正常状态；结果放在这两个键里。
   // 缺省时条件展开让键整个消失（旧产物兼容），绝不补空对象。
@@ -321,6 +339,19 @@ export async function solveRequest(
     solverId: run.solverId,
     inputHash: run.inputHash,
     cases: casesOf(run.result),
+    statuses: Object.fromEntries(
+      Object.entries(run.result.statuses ?? {}).map(([name, status]) => [name, String(status)]),
+    ),
+    problems: Object.fromEntries(
+      Object.entries(run.result.problems ?? {}).map(([name, problem]) => [
+        name,
+        {
+          status: String(problem.status),
+          code: String(problem.code),
+          message: String(problem.message),
+        },
+      ]),
+    ),
     ...(modal === undefined ? {} : { modal }),
     ...(buckling === undefined ? {} : { buckling }),
     provenance: run.result.provenance,

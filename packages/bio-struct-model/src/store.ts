@@ -3,8 +3,10 @@ import { defineCommand } from '@zhuoju36/bio-core'
 import type { CommandEntry } from '@zhuoju36/bio-core'
 import {
   CONVENTIONS,
+  COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
   FORMAT_VERSION,
+  isCombinationCategory,
   LOAD_DIRECTIONS,
   MEMBER_ENDS,
   NODE_SNAP_TOLERANCE,
@@ -2017,6 +2019,7 @@ export class StructModelStore {
           `可用值：${COMBINATION_KINDS.join(' / ')}。`,
       )
     }
+    this.#assertCombinationCategory(definition)
     this.#assertCombinationFactors(definition.factors)
 
     this.#runCommand(
@@ -2104,6 +2107,14 @@ export class StructModelStore {
         )
       }
 
+      const category: unknown = definition['category']
+      if (category !== undefined && !isCombinationCategory(category)) {
+        problems.push(
+          `${position}.category=${describeValue(category)} 不被本程序识别；` +
+            `可用值：${COMBINATION_CATEGORIES.join(' / ')}（不声明类别请省略该字段）。`,
+        )
+      }
+
       problems.push(...this.#combinationFactorProblems(definition.factors, position))
     }
 
@@ -2131,6 +2142,25 @@ export class StructModelStore {
       }),
     )
     return definitions.map((definition) => definition.name)
+  }
+
+  /**
+   * 规范类别（P3 新增，**可选**）的入口守卫。
+   *
+   * 为什么在 store 拦而不是只靠端点：自动组合生成器与脚本也直接调 `addCombination`，
+   * 两套标准迟早给出不同答案（AGENTS.md §3）。为什么允许缺省：缺省 = 未分类，
+   * 生成器不该替用户猜一个规范类别（见 `DocumentLoadCombination.category` 的注释）。
+   */
+  #assertCombinationCategory(definition: DocumentLoadCombination): void {
+    const category = definition.category
+    if (category === undefined) return
+    if (!isCombinationCategory(category)) {
+      throw new Error(
+        `荷载组合 ${JSON.stringify(definition.name)} 的规范类别 ${describeValue(category)} 不被本程序识别；` +
+          `可用值：${COMBINATION_CATEGORIES.join(' / ')}。` +
+          '不声明类别请省略该字段（= 未分类），不要写空字符串。',
+      )
+    }
   }
 
   /** 组合分项的问题清单（批量入口用；单条入口仍走 `#assertCombinationFactors`）。 */
@@ -2178,6 +2208,7 @@ export class StructModelStore {
           `可用值：${COMBINATION_KINDS.join(' / ')}。`,
       )
     }
+    this.#assertCombinationCategory(definition)
     const duplicate = this.getCombination(definition.name)
     if (duplicate !== undefined && definition.name !== name) {
       throw new Error(

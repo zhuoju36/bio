@@ -184,6 +184,8 @@ export function fakeAnalysisService(
       throw new Error('测试夹具未实现 run()')
     },
     result: () => undefined,
+    // P3：删除单条工况结果（不是文档编辑）。替身不打开文档，调用即抛。
+    deleteCaseResults: unused('deleteCaseResults'),
     stale: false,
     checkSpecs: () => [],
     runChecks: () => [],

@@ -130,14 +130,23 @@ const currentWorkspace = { id: null }
  * 失败时抛出的 Error 带**服务端原文**（422 的 `error` 是"构件 #7 的截面不存在"
  * 这类可操作原因）；调用方（分析命令）原样显示，不改写。
  */
-async function runWorkbenchSolve(source) {
+async function runWorkbenchSolve(source, options = {}) {
+  // 「运行选中工况」/ 工况树右键「运行此工况」：只解这一条（前置由服务端编排层
+  // 自动纳入，ADR-0024 §2）。空字符串 / 非字符串一律按"全部工况"处理。
+  const caseName =
+    options !== null && typeof options === 'object' && typeof options.caseName === 'string'
+      ? options.caseName
+      : undefined
   let response
   try {
     response = await fetch('/api/solve', {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       // 不传 workspace 时服务端用工作台当前文档；传了也只是把工作区归属写回会话。
-      body: JSON.stringify(currentWorkspace.id === null ? {} : { workspace: currentWorkspace.id }),
+      body: JSON.stringify({
+        ...(currentWorkspace.id === null ? {} : { workspace: currentWorkspace.id }),
+        ...(caseName === undefined || caseName === '' ? {} : { caseName }),
+      }),
     })
   } catch (error) {
     throw new Error(`求解请求失败：${error instanceof Error ? error.message : String(error)}`)
@@ -188,7 +197,7 @@ function attachSolveBridge(structWorkbench) {
     enumerable: true,
     configurable: true,
     writable: false,
-    value: () => runWorkbenchSolve(structWorkbench),
+    value: (options) => runWorkbenchSolve(structWorkbench, options),
   })
   return true
 }
