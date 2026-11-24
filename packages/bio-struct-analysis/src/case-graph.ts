@@ -340,6 +340,132 @@ export function buildCaseGraphFrom(
   return { nodes, issues }
 }
 
+/* ───────────────────────────── 续算链 ───────────────────────────── */
+
+/**
+ * 内核能**真正执行**的续算链类别（ADR-0024 §5 / P4）。
+ *
+ * 只有"静力增量续算"两类：
+ *
+ *  - `linear-static`：线性静力链。每一步都是"累计荷载下的一次线性求解"，
+ *    与"一次加载到终态"在数学上等价（叠加原理），适配层用累加荷载验证这一点；
+ *  - `nonlinear-static`（`spec.solution` 缺省 / `'standard'`）：非线性静力链，
+ *    走内核 `solve_staged_nonlinear` 的"同模型 + 增量荷载 + 状态跨阶段"路径。
+ *
+ * **不在**这里 = 内核没有"从某工况末态续算"的入口，求解器必须显式拒绝：
+ * 线性时程（从零开始）、p-Δ / 弧长（每一步都是"一次加载到参考荷载"的终态，
+ * 不是可叠加的增量状态）、模态 / 屈曲 / 反应谱 / 施工阶段（没有该语义）、
+ * 以及非线性时程（需要瞬态状态传递，内核的瞬态积分不含状态更新）。
+ */
+export const CONTINUATION_CHAIN_CLASSES = ['linear-static', 'nonlinear-static'] as const
+
+export type ContinuationChainClass = (typeof CONTINUATION_CHAIN_CLASSES)[number]
+
+/**
+ * 一条工况能参与哪一类续算链；`undefined` = 不能作为续算端点。
+ *
+ * 输入按**运行时数据**对待（可能是手改坏的 IR）：缺字段 / 未知类型一律
+ * 返回 `undefined`，由调用方给出可操作的原因，不在这里抛。
+ */
+export function continuationChainClassOf(rawCase: unknown): ContinuationChainClass | undefined {
+  if (!isRecord(rawCase)) return undefined
+  const type = rawCase['type']
+  if (type === 'linear-static') return 'linear-static'
+  if (type !== 'nonlinear-static') return undefined
+  const spec = rawCase['spec']
+  if (!isRecord(spec)) return undefined
+  const solution = spec['solution']
+  // 缺省 = standard（与 `caseAnalysisType` 同一口径：不写 solution 就是标准静力）。
+  if (solution === undefined || solution === 'standard') return 'nonlinear-static'
+  return undefined
+}
+
+/**
+ * 从工况表推导**续算链**（每条 = 从"无 `continuesFrom` 的链头"沿
+ * `continuesFrom` 走到末端的一条线性路径）。
+ *
+ * ## 为什么需要它
+ *
+ * 续算的执行单位不是单条工况，而是整条链：状态只存在于链的推进过程里，
+ * 拆开执行就会丢掉材料内部状态（塑性 / 损伤），得到"看起来完整"的错结果
+ * （ADR-0024 §5 被否方案最后一行）。编排层与求解器需要同一份"哪些工况是一条链、
+ * 顺序是什么"的推导，各写一份必然分叉。
+ *
+ * ## 分叉 = 多条链
+ *
+ * 两条工况可以同时从同一条工况续算（`A→B`、`A→C`）：它们是**两条链**。
+ * 内核的阶段推进只有"上一阶段末"这一份状态，没有状态分叉，所以不能把
+ * `[A, B, C]` 当成一条链（那样 C 会继承 B 的末态，而不是 A 的）。
+ *
+ * ## 断链与环不在这里报
+ *
+ * - `continuesFrom` 指向不存在的工况 → 不是链（悬空由 `buildCaseGraphFrom`
+ *   的 `case-graph-dangling-reference` 报，执行期由 `planRun` 的 `case-missing` 拦）；
+ * - 自指 / 环 → 环上工况没有链头，本函数不会把它们放进任何链（环由
+ *   `topologicalOrder` 报 `cycle`，执行期由 `planRun` 拦）。
+ *
+ * 换句话说：**没进任何链、却带着合法 `continuesFrom` 的工况并不存在**；
+ * 不在链里的续算工况必然是断链 / 环 / 自指，执行期一定起不来。
+ *
+ * 返回值按链头名、再按路径字典序排序，保证同一输入的输出稳定。
+ */
+export function continuationChainsFrom(rawCases: unknown): readonly (readonly string[])[] {
+  if (!Array.isArray(rawCases)) return []
+
+  /** 名字 → 工况（同名取第一条：重名由图的 `-duplicate` issue 报）。 */
+  const byName = new Map<string, Record<string, unknown>>()
+  const order: string[] = []
+  for (const raw of rawCases) {
+    if (!isRecord(raw)) continue
+    const name = raw['name']
+    if (typeof name !== 'string' || name.length === 0) continue
+    if (byName.has(name)) continue
+    byName.set(name, raw)
+    order.push(name)
+  }
+
+  const predecessorOf = new Map<string, string>()
+  const childrenOf = new Map<string, string[]>()
+  for (const name of order) {
+    const from = byName.get(name)?.['continuesFrom']
+    if (typeof from !== 'string' || from.length === 0) continue
+    if (from === name) continue
+    if (!byName.has(from)) continue
+    predecessorOf.set(name, from)
+    const children = childrenOf.get(from)
+    if (children === undefined) childrenOf.set(from, [name])
+    else children.push(name)
+  }
+
+  const chains: string[][] = []
+  for (const head of order) {
+    if (predecessorOf.has(head)) continue
+    // 显式栈而不是递归：链可能很长（施工 / 续算链），递归深度会随文档规模增长。
+    const stack: string[][] = [[head]]
+    while (stack.length > 0) {
+      const path = stack.pop()
+      if (path === undefined) break
+      const tail = path[path.length - 1]
+      if (tail === undefined) continue
+      const children = childrenOf.get(tail) ?? []
+      if (children.length === 0) {
+        chains.push(path)
+        continue
+      }
+      for (const child of children) {
+        // 环不会从链头可达（环上工况都有前置）；这里仍挡住，避免畸形输入造出无限路径。
+        if (path.includes(child)) continue
+        stack.push([...path, child])
+      }
+    }
+  }
+  chains.sort((left, right) => {
+    const headOrder = (left[0] ?? '').localeCompare(right[0] ?? '')
+    return headOrder !== 0 ? headOrder : left.join('\u0000').localeCompare(right.join('\u0000'))
+  })
+  return chains
+}
+
 /* ───────────────────────────── 拓扑排序 ─────────────────────────── */
 
 export interface TopologicalOrderResult {

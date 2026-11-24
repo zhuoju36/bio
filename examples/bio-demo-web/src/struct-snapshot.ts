@@ -91,7 +91,7 @@ export interface SerializedSolveResult {
    * 未完成 / 未启动的工况原因（`finished` 的不出现在这里）。
    *
    * 界面把 `problems[name].message` 显示成状态徽标的 tooltip：用户要看到的是
-   * "为什么起不来"（前置未完成 / 续算需要 P4 / 未实现类型），不是状态码。
+   * "为什么起不来"（前置未完成 / 续算链不可执行 / 未实现类型），不是状态码。
    */
   readonly problems: Readonly<Record<string, SerializedCaseProblem>>
   /**

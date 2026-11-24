@@ -23,6 +23,8 @@
 import {
   buildCaseGraphFrom,
   combineCaseResults,
+  continuationChainClassOf,
+  continuationChainsFrom,
   hashAnalysisModel,
   invalidateDependents,
   isCaseType,
@@ -37,6 +39,7 @@ import type {
   CaseResult,
   CaseStatus,
   CaseStatusTable,
+  ChainSolveResult,
   SolveOptions,
   SolveResult,
   StructSolverService,
@@ -53,12 +56,20 @@ export interface RunAnalysisOptions extends SolveOptions {
   readonly cases?: readonly string[]
 }
 
-/** 续算链被拒绝时使用的固定文案（测试与界面都按它识别）。 */
-export const CONTINUATION_REQUIRES_P4_MESSAGE =
-  '续算链需要内核工况步（P4），当前不支持：本工况声明了 continuesFrom，' +
-  '必须从该前置工况的末态（位移 / 应力 / 内力 / 非线性历史）继续加载；' +
-  'P2 没有内核工况步，**不会**退化成从零计算——那会把"继承末态"偷换成"独立加载"，' +
-  '结果看起来完整却答非所问。请改用不续算的工况，或等 P4 的内核工况步落地。'
+/**
+ * 求解器没有 `solveChain` 时的固定文案（测试与界面都按它识别）。
+ *
+ * 它与"这条链的类型内核不支持"共用同一个原因码 `continuation-unsupported`，
+ * 因为对用户来说要做的判断只有一件：**这条链现在能不能算**。
+ * 无论哪种情况都**不会**退化成从零计算——那会把"继承末态"偷换成"独立加载"，
+ * 结果看起来完整却答非所问（ADR-0024 §5 被否方案最后一行）。
+ */
+export const CONTINUATION_UNSUPPORTED_MESSAGE =
+  '续算链当前无法执行：本工况声明了 continuesFrom，必须从该前置工况的末态' +
+  '（位移 / 应力 / 内力 / 非线性历史）继续加载。' +
+  '当前求解器没有实现 `solveChain`（ADR-0024 §5 的内核工况步入口），' +
+  '**不会**退化成从零计算——那会把"继承末态"偷换成"独立加载"，结果看起来完整却答非所问。' +
+  '请换用实现了续算链的求解器，或把该工况改成不续算的独立工况。'
 
 /** 把一条错误变成人读消息（错误原文保留，不统一改写成"求解失败"）。 */
 function describeError(error: unknown): string {
@@ -145,8 +156,10 @@ function problemOf(
  *  1. 请求工况的**前置自动纳入**，按拓扑序执行；
  *  2. 前置未 `finished` → 本工况 `could-not-start`，**不执行**（不从零偷算）；
  *  3. 未实现类型 → `could-not-start` + `not-implemented`；
- *  4. 带 `continuesFrom` → `could-not-start` + `continuation-requires-p4`
- *     （P4 之前绝不退化成从零算）；
+ *  4. 带 `continuesFrom` 的工况按**整条续算链**执行（P4，`solver.solveChain`）：
+ *     链结构与类别在调用前判定，不支持的链 `could-not-start` + `continuation-unsupported`；
+ *     链上某步失败 → 该步 `not-finished`、其后各步 `could-not-start` +
+ *     `predecessor-not-finished`。**任何情况下都不从零算**；
  *  5. **失败不中断整批**：一条失败只把状态置 `not-finished`，其余无依赖工况继续跑；
  *     依赖它的下游变 `could-not-start`；
  *  6. 组合只引用**已完成**的工况，且只对 `linear-add` / `absolute-add` /
@@ -220,8 +233,188 @@ export async function runAnalysis(
     if (Object.hasOwn(statuses, blocked.name)) statuses[blocked.name] = 'could-not-start'
   }
 
+  // ── 续算链（P4）：把链从"逐工况"里摘出来，整条链只执行一次 ─────────
+  //
+  // 为什么必须批量执行：状态只存在于链的推进过程里。先 `solveCase(A)` 再
+  // `solveCase(B)` 拿不到 A 的末态，B 只能"从零算"——那正是 ADR-0024 §5 明令
+  // 禁止的偷换。链的执行单位因此是"整条链"，由 `solver.solveChain` 一次算完。
+  //
+  // 链的前缀 = 链上**落在本次计划里**的连续前段。计划只包含"被请求的工况 + 其全部
+  // 前置"，而链上每一条的前置就是前一条，所以落在计划里的成员天然是链的前缀。
+  // 只有前缀长度 ≥ 2 才算"有状态要传"：长度 1 说明下游没被请求，链头本身是普通
+  // 单工况（仍走 `solveCase`，结果与"没有下游"时逐位相同）。
+  const runOrderSet = new Set(plan.runOrder)
+  /**
+   * 链头名 → 本次要执行的若干条链前缀（每条长度 ≥ 2）。
+   *
+   * 一个链头可以有多条链（`A→B` 与 `A→C` 是分叉）：内核只有"上一阶段末"一份状态，
+   * 没有状态分叉，所以只能**逐条**推进——`A` 会在每条分支里各算一次（代价，
+   * 不是错误；结果确定性一致）。把 `[A, B, C]` 当成一条链会让 C 继承 B 的末态。
+   */
+  const chainPrefixesByHead = new Map<string, (readonly string[])[]>()
+  /** 由链执行覆盖的工况名（这些工况不再单独走 solveCase）。 */
+  const chainMembers = new Set<string>()
+  for (const chain of continuationChainsFrom(cases)) {
+    const prefix: string[] = []
+    for (const name of chain) {
+      if (!runOrderSet.has(name)) break
+      prefix.push(name)
+    }
+    const headName = prefix[0]
+    if (headName === undefined || prefix.length < 2) continue
+    const prefixes = chainPrefixesByHead.get(headName)
+    if (prefixes === undefined) chainPrefixesByHead.set(headName, [prefix])
+    else prefixes.push(prefix)
+    for (const name of prefix) chainMembers.add(name)
+  }
+
+  /**
+   * 执行一条续算链（整条一次），把结果写进状态表 / 结果表。
+   *
+   * 状态语义（ADR-0024 §2）：
+   *  - 链上每步 `finished` 且有该步的结果；
+   *  - 第一个失败的步 `not-finished` + 错误原文；它**之后**的步 `could-not-start`
+   *    + `predecessor-not-finished`（前置未完成 → 不执行，更不从零算）；
+   *  - 求解器没有 `solveChain`、或链的类别内核不支持 → 全链 `could-not-start` +
+   *    `continuation-unsupported`（在**调用前**就判定，不拿错误消息猜原因）。
+   */
+  const runChain = async (prefix: readonly string[]): Promise<void> => {
+    const label = prefix.map((name) => JSON.stringify(name)).join(' → ')
+    const markAll = (
+      status: CaseStatus,
+      code: CaseProblem['code'],
+      message: string,
+    ): void => {
+      for (const member of prefix) {
+        statuses[member] = status
+        problems[member] = problemOf(status, code, message)
+      }
+    }
+
+    const solveChain = solver.solveChain
+    if (solveChain === undefined) {
+      markAll(
+        'could-not-start',
+        'continuation-unsupported',
+        `续算链 ${label} 无法执行：求解器 ${solver.solverId} 没有实现 solveChain。` +
+          CONTINUATION_UNSUPPORTED_MESSAGE,
+      )
+      return
+    }
+
+    // 链类别：只有静力增量续算（linear-static / nonlinear-static）内核能算。
+    // 在**调用前**判定，而不是等求解器抛错——那样分不清"能力不支持"与"求解失败"。
+    const classes = prefix.map((member) => continuationChainClassOf(byName.get(member)))
+    const firstClass = classes[0]
+    /** 第一个"本身不能做续算端点"的成员（时程 / p-Δ / 模态 …）。 */
+    const unsupportedAt = classes.findIndex((chainClass) => chainClass === undefined)
+    /** 第一个"能做端点但与链头不同类"的成员（线性 ↔ 非线性混链）。 */
+    const mixedAt = classes.findIndex(
+      (chainClass, index) => index > 0 && chainClass !== undefined && chainClass !== firstClass,
+    )
+    if (firstClass === undefined || unsupportedAt !== -1) {
+      const offendingAt = unsupportedAt === -1 ? 0 : unsupportedAt
+      const offending = prefix[offendingAt]
+      const offendingCase = offending === undefined ? undefined : byName.get(offending)
+      markAll(
+        'could-not-start',
+        'continuation-unsupported',
+        `续算链 ${label} 的类别内核不支持续算：` +
+          `${JSON.stringify(offending ?? '')}（${String(offendingCase?.type)}）` +
+          '没有"从某工况末态继续加载"的内核入口。' +
+          '本程序只实现静力增量续算：`linear-static`（荷载累加）与 `nonlinear-static`（standard 解，' +
+          '内核 staged 路径传材料状态）。线性时程从零开始；时程 / p-Δ / 弧长 / 模态 / 屈曲 / ' +
+          '反应谱 / 施工阶段没有该语义（ADR-0024 §3）。**不会**退化成从零计算。',
+      )
+      return
+    }
+    if (mixedAt !== -1) {
+      const offending = prefix[mixedAt]
+      const offendingCase = offending === undefined ? undefined : byName.get(offending)
+      markAll(
+        'could-not-start',
+        'continuation-unsupported',
+        `续算链 ${label} 混了不同类别：链头 ${JSON.stringify(prefix[0] ?? '')} 是 ${String(firstClass)}，` +
+          `而 ${JSON.stringify(offending ?? '')}（${String(offendingCase?.type)}）不是。` +
+          '线性 ↔ 非线性**不是**续算：线性分析没有可继承的材料状态，非线性末态的切线刚度 / ' +
+          '内力向量也没有线性续算入口（ADR-0024 §3 的兼容表）。请把链拆成同类的两段。',
+      )
+      return
+    }
+
+    for (const member of prefix) statuses[member] = 'running'
+    let result: ChainSolveResult
+    try {
+      // 与其他入口同一口径：不能把方法解构后裸调（类方法依赖 `this` 的私有字段）。
+      result = await solver.solveChain!({ model, caseNames: prefix }, {})
+    } catch (error) {
+      // 整条链起不来（内核缺失 / 单元类型不支持 / 链结构不合法 …）：一个结果都没有。
+      // 不猜是哪一步失败——错误原文已经给出可操作原因。
+      markAll('not-finished', 'solve-failed', `续算链 ${label} 求解失败：${describeError(error)}`)
+      return
+    }
+
+    const failure = result.failure
+    if (failure === undefined) {
+      for (const member of prefix) {
+        const outcome = result.cases[member]
+        if (outcome !== undefined) {
+          setOwnEntry(outcomes, member, outcome)
+          statuses[member] = 'finished'
+          continue
+        }
+        // 求解器说"链完成了"却没有这一步的结果：契约违约，如实报，不编结果。
+        statuses[member] = 'not-finished'
+        problems[member] = problemOf(
+          'not-finished',
+          'solve-failed',
+          `续算链 ${label} 报告已完成，但结果里没有工况 ${JSON.stringify(member)}：` +
+            '求解器没有为链上的每一步返回结果，本程序不会用别的步的结果顶替它。',
+        )
+      }
+      return
+    }
+
+    if (failure.caseName === undefined) {
+      // 整条链一起失败（非线性链由内核一次推进，错误不带"第几步"）。
+      markAll('not-finished', 'solve-failed', failure.message)
+      return
+    }
+    const failedAt = prefix.indexOf(failure.caseName)
+    if (failedAt === -1) {
+      markAll(
+        'not-finished',
+        'solve-failed',
+        `续算链 ${label} 的求解器报告工况 ${JSON.stringify(failure.caseName)} 失败，` +
+          '但它不在本次请求的链上：无法把失败定位到链上的某一步。',
+      )
+      return
+    }
+    for (const member of prefix) {
+      const outcome = result.cases[member]
+      if (outcome === undefined) continue
+      setOwnEntry(outcomes, member, outcome)
+      statuses[member] = 'finished'
+    }
+    statuses[failure.caseName] = 'not-finished'
+    problems[failure.caseName] = problemOf('not-finished', 'solve-failed', failure.message)
+    for (const member of prefix.slice(failedAt + 1)) {
+      statuses[member] = 'could-not-start'
+      problems[member] = problemOf(
+        'could-not-start',
+        'predecessor-not-finished',
+        `工况 ${JSON.stringify(member)} 的前置 ${JSON.stringify(failure.caseName)} 当前状态是 not-finished（未 finished）：` +
+          '按 ADR-0024 §2，前置未完成时本工况**不执行**；续算链的后续步也不会从零偷算。' +
+          '请先让前置工况成功完成。',
+      )
+    }
+  }
+
+  // 需要走**单工况**入口的只有"不属于任何链执行前缀"的工况。链头之外的链成员
+  // 由 `runChain` 覆盖，不在这里重复求解（一条链只解一次）。
+  const singleCaseNames = plan.runOrder.filter((name) => !chainMembers.has(name))
   const solveCase = solver.solveCase
-  if (solveCase === undefined && plan.runOrder.length > 0) {
+  if (solveCase === undefined && singleCaseNames.length > 0) {
     throw new Error(
       `求解器 ${solver.solverId} 没有实现 solveCase：编排层按单工况入口执行（ADR-0024 §2），` +
         '不会用 solve() 的结果复制给多条工况——那会把不同工况的结果混成一份。' +
@@ -230,6 +423,13 @@ export async function runAnalysis(
   }
 
   for (const name of plan.runOrder) {
+    // ── 续算链：整条一次执行，链上成员不再逐工况求解 ────────────────
+    const chainPrefixes = chainPrefixesByHead.get(name)
+    if (chainPrefixes !== undefined) {
+      for (const prefix of chainPrefixes) await runChain(prefix)
+      continue
+    }
+    if (chainMembers.has(name)) continue
     const loadCase = byName.get(name)
     if (loadCase === undefined) {
       statuses[name] = 'could-not-start'
@@ -257,10 +457,24 @@ export async function runAnalysis(
       )
       continue
     }
-    // ── 续算：P4 之前显式拒绝，绝不从零算 ────────────────────────
+    // ── 续算工况走到这里 = 它没组成一条可执行的链（自指 / 悬空 / 成环 /
+    //    前置不在本次计划里）：仍然拒绝，绝不从零算 ────────────────────
     if (loadCase.continuesFrom !== undefined) {
       statuses[name] = 'could-not-start'
-      problems[name] = problemOf('could-not-start', 'continuation-requires-p4', CONTINUATION_REQUIRES_P4_MESSAGE)
+      // 悬空引用用 case-missing（用户要补的是"那条工况"），其余用
+      // continuation-unsupported（用户要补的是"这条链"）——两种修法不同。
+      const predecessorExists = byName.has(loadCase.continuesFrom)
+      problems[name] = problemOf(
+        'could-not-start',
+        predecessorExists ? 'continuation-unsupported' : 'case-missing',
+        predecessorExists
+          ? `工况 ${JSON.stringify(name)} 声明了 continuesFrom=${JSON.stringify(loadCase.continuesFrom)}，` +
+            '但它没有组成一条可执行的续算链（自指 / 成环 / 前置不在本次计划里）。' +
+            '续算必须继承一条**真实前置工况**的末态，绝不从零计算；请修正 continuesFrom 或删除该字段。'
+          : `工况 ${JSON.stringify(name)} 的 continuesFrom 指向不存在的工况 ` +
+            `${JSON.stringify(loadCase.continuesFrom)}：续算必须继承一条**真实存在**的工况末态，` +
+            '否则初始条件无从确定。请补上该工况，或删除 continuesFrom（从零开始）。',
+      )
       continue
     }
     // ── 前置未 finished：不执行（ADR-0024 §2 执行规则 2）──────────

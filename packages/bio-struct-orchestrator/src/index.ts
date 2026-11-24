@@ -1,5 +1,5 @@
 export {
-  CONTINUATION_REQUIRES_P4_MESSAGE,
+  CONTINUATION_UNSUPPORTED_MESSAGE,
   invalidateCaseResults,
   runAnalysis,
   statusTableOf,

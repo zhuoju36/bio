@@ -322,6 +322,7 @@ function continuationDocument(): ProjectDocument {
     loads: [{ pattern: '恒载样式', factor: 1 }],
     spec,
   }
+  // B 续算 A：本步荷载是**增量**，所以 B 的末态总荷载 = 1 + 0.5 = 1.5。
   const b: DocumentLoadCase = {
     name: 'B',
     type: 'nonlinear-static',
@@ -329,14 +330,33 @@ function continuationDocument(): ProjectDocument {
     spec,
     continuesFrom: 'A',
   }
+  // C 是"一次加载到同一终态"的对照：系数 1.5。
   const c: DocumentLoadCase = {
     name: 'C',
     type: 'nonlinear-static',
-    loads: [{ pattern: '恒载样式', factor: 0.3 }],
+    loads: [{ pattern: '恒载样式', factor: 1.5 }],
     spec,
   }
   // 原来的「基本组合」引用恒载/风载（已不在 cases 里）：组合与工况必须一致。
   return { ...base, loadCases: [a, b, c], loadCombinations: [] }
+}
+
+/** 线性续算链的文档：A(50%) → B(再 50%)，对照 C(一次 100%)。 */
+function linearChainDocument(): ProjectDocument {
+  const base = portalFrameDocument()
+  const spec = { type: 'linear-static' as const }
+  const line = (name: string, factor: number, continuesFrom?: string): DocumentLoadCase => ({
+    name,
+    type: 'linear-static',
+    loads: [{ pattern: '恒载样式', factor }],
+    spec,
+    ...(continuesFrom === undefined ? {} : { continuesFrom }),
+  })
+  return {
+    ...base,
+    loadCases: [line('A', 0.5), line('B', 0.5, 'A'), line('C', 1)],
+    loadCombinations: [],
+  }
 }
 
 /**
@@ -353,6 +373,28 @@ function dependencySolver(options: { readonly failCase?: string }): FemrsSolver 
   solver.solveCase = async (model, caseName, solveOptions) => {
     if (options.failCase === caseName) throw new Error(`注入：${caseName} 求解失败`)
     return original(model, caseName, solveOptions)
+  }
+  // P4：续算链走 `solveChain`，所以"链上某一步失败"必须注入在这一层。
+  // 真实内核一次推进整条链、错误不带"第几步"，所以注入一个**带 caseName 的
+  // failure**（契约形状与真实适配层相同）来测编排层的下游处理。
+  const originalChain = solver.solveChain.bind(solver)
+  solver.solveChain = async (input, solveOptions) => {
+    const failed = options.failCase
+    if (failed !== undefined && input.caseNames.includes(failed)) {
+      return {
+        cases: {},
+        failure: { caseName: failed, code: 'solve-failed', message: `注入：${failed} 求解失败` },
+        provenance: {
+          solverId: solver.solverId,
+          solverVersion: solver.solverVersion,
+          kernelVersion: solver.solverVersion,
+          inputHash: 'injected',
+          elementTypes: [],
+          timestamp: new Date().toISOString(),
+        },
+      }
+    }
+    return originalChain(input, solveOptions)
   }
   return solver
 }
@@ -372,35 +414,110 @@ function dependencyWorkbench(solver: StructSolverService): StructWorkbench {
   })
 }
 
-test('对拍⑤依赖图：B 续算 A → B could-not-start / continuation-requires-p4；A 失败也一样', async () => {
-  // 场景 1：A 正常完成，B 因为续算需要内核工况步（P4）而不执行。
+test('对拍①续算链：文档级线性链 A(50%)→B(+50%) 与 C(100%) 逐位一致', { skip: FEMRS_SKIP }, async () => {
+  const result = await runDocument(linearChainDocument())
+  assert.equal(result.statuses['A'], 'finished')
+  assert.equal(result.statuses['B'], 'finished', 'P4：线性续算链真的被执行了')
+  assert.equal(result.statuses['C'], 'finished')
+
+  const a = caseResultOf(result, 'A')
+  const b = caseResultOf(result, 'B')
+  const c = caseResultOf(result, 'C')
+  assert.ok(a !== undefined && b !== undefined && c !== undefined)
+
+  // 逐位一致（`Object.is`）：线性链的实现是"累计荷载 + 一次线性求解"，
+  // B 与 C 的荷载向量逐位相同（0.5 + 0.5 = 1），走的是同一条代码路径。
+  assertSameBitsArray(b.displacements ?? new Float64Array(), [...(c.displacements ?? [])], 'B 位移')
+  assertSameBitsArray(b.reactions ?? new Float64Array(), [...(c.reactions ?? [])], 'B 反力')
+  // A = C 的一半荷载（同一线性系统，荷载 2:1 → 位移逐位 2:1）。
+  assertSameBitsArray(
+    a.displacements ?? new Float64Array(),
+    [...(c.displacements ?? new Float64Array())].map((value) => value / 2),
+    'A 位移 = C/2',
+  )
+
+  console.log(
+    '[demo 对拍①] C(100%): ΣRz =',
+    reactionSum(c, 6, 2),
+    'max|u| =',
+    maxAbsDisplacement(c),
+    '| B(链 50%+50%): ΣRz =',
+    reactionSum(b, 6, 2),
+    'max|u| =',
+    maxAbsDisplacement(b),
+  )
+})
+
+test('对拍②续算链（文档级，几何非线性）：B = A + 50% 与 C(一次 150%) 末态一致', { skip: FEMRS_SKIP }, async () => {
+  // 说明：这份文档派生的是**共旋单元**（几何非线性），不是集中塑性铰——
+  // 塑性铰链的真机对拍在 `bio-struct-solver-femrs` 的 `chain.integration.test.ts`
+  // （对拍②）里，那里有铰容量与"是否真的屈服"的显式证据。本用例钉的是
+  // "文档 → 派生 → 编排 → 内核 staged 链"这条完整链路。
+  const result = await runDocument(continuationDocument())
+  assert.equal(result.statuses['A'], 'finished')
+  assert.equal(result.statuses['B'], 'finished')
+  assert.equal(result.statuses['C'], 'finished')
+  const b = caseResultOf(result, 'B')
+  const c = caseResultOf(result, 'C')
+  assert.ok(b !== undefined && c !== undefined)
+  assert.ok(b.displacements !== undefined && c.displacements !== undefined)
+
+  // 用**范数相对差**（‖Δu‖₂/‖u‖₂）而不是逐分量相对差：门式刚架里有些位移分量
+  // 量级接近 0（例如对称结构的水平向），逐分量相对差会被浮点噪声放大成 O(1)。
+  let differenceSquared = 0
+  let referenceSquared = 0
+  for (let index = 0; index < c.displacements.length; index++) {
+    const delta = (b.displacements[index] ?? 0) - (c.displacements[index] ?? 0)
+    differenceSquared += delta * delta
+    const reference = c.displacements[index] ?? 0
+    referenceSquared += reference * reference
+  }
+  const worst = Math.sqrt(differenceSquared) / Math.max(Math.sqrt(referenceSquared), 1e-30)
+  console.log(
+    '[demo 对拍②] 位移范数相对差 =',
+    worst,
+    '| B max|u| =',
+    maxAbsDisplacement(b),
+    'C max|u| =',
+    maxAbsDisplacement(c),
+    '| B ΣRz =',
+    reactionSum(b, 6, 2),
+    'C ΣRz =',
+    reactionSum(c, 6, 2),
+  )
+  assert.ok(worst < 1e-6, `两阶段与一次性的末态必须一致（相对差 < 1e-6），实际 ${worst}`)
+})
+
+test('对拍⑤依赖图：续算链真的执行；链上前置失败 → 下游 could-not-start + 前置未完成', async () => {
+  // 场景 1：一切正常 → A（链头）与 B（续算）都完成，B 有真实结果。
   const okWorkbench = dependencyWorkbench(dependencySolver({}))
   okWorkbench.open(continuationDocument())
   const okRun = await okWorkbench.run()
   const ok = okRun.result
-  assert.equal(ok.statuses['A'], 'finished', 'A（独立非线性工况）应完成')
+  assert.equal(ok.statuses['A'], 'finished', 'A（链头）应完成')
   assert.equal(ok.statuses['C'], 'finished', 'C 是独立工况，不受续算链影响')
-  assert.equal(ok.statuses['B'], 'could-not-start', 'B 不能从零偷算')
-  assert.equal(ok.problems['B']?.code, 'continuation-requires-p4')
-  assert.equal(ok.cases['B'], undefined, '"没算"不能伪装成"算完了"')
-  // 机器可读原因必须是登记过的 code（不是随手写的字符串）。
-  assert.ok(
-    (CASE_PROBLEM_CODES as readonly string[]).includes(ok.problems['B']!.code),
-    'problem.code 必须是 CASE_PROBLEM_CODES 里的值',
-  )
+  assert.equal(ok.statuses['B'], 'finished', 'P4：续算链被执行，B 不再是 could-not-start')
+  assert.equal(ok.cases['B']?.kind, 'nonlinear', 'B 的结果是链上第 2 步（非线性静力）')
+  assert.equal(ok.problems['B'], undefined, '完成的工况不应留问题记录')
 
-  // 场景 2：A 失败。B 仍不执行；续算是**入口检查**（在"前置是否完成"之前），
-  // 所以原因码仍是 continuation-requires-p4——这正是"绝不退化成从零算"的显式证据。
+  // 场景 2：链头 A 失败。B 不能从零算，原因是**前置未完成**（不再是 P4 的占位码）。
   const failedWorkbench = dependencyWorkbench(dependencySolver({ failCase: 'A' }))
   failedWorkbench.open(continuationDocument())
-  // 请求全部工况：另有「恒载 / 风载」会成功，编排层才返回状态表而不是整批抛错。
   const failedRun = await failedWorkbench.run()
   const failed = failedRun.result
   assert.equal(failed.statuses['A'], 'not-finished', 'A 失败只置自己的状态')
   assert.equal(failed.statuses['C'], 'finished', 'C 不受 A 失败影响（失败不中断整批）')
   assert.equal(failed.statuses['B'], 'could-not-start', 'A 失败时 B 同样不能启动')
-  assert.equal(failed.problems['B']?.code, 'continuation-requires-p4')
-  assert.equal(failed.cases['B'], undefined)
+  assert.equal(failed.problems['B']?.code, 'predecessor-not-finished')
+  assert.equal(failed.cases['B'], undefined, '"没算"不能伪装成"算完了"')
+  // 机器可读原因必须是登记过的 code（不是随手写的字符串）。
+  assert.ok(
+    (CASE_PROBLEM_CODES as readonly string[]).includes(failed.problems['B']!.code),
+    'problem.code 必须是 CASE_PROBLEM_CODES 里的值',
+  )
+  // P4 落地后 `continuation-requires-p4` 只是历史码：本场景的原因必须是
+  // "前置未完成"，而不是那个已经失去含义的占位码。
+  assert.notEqual(failed.problems['B']?.code, 'continuation-requires-p4')
 })
 
 /* ─────────────────── 附：v4 工况类型仍是"派生物" ─────────────────── */
