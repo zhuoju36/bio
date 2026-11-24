@@ -1626,7 +1626,9 @@ function withLegacyAnalysis(
               method: 'direct',
               dt: settings.dt ?? 0.01,
               steps: settings.steps ?? 100,
-              loads: [{ node: 2, dof: 2, kind: 'const', a: -30_000 }],
+              loads: [
+                { target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: -30_000 },
+              ],
             },
           },
           ...rest,

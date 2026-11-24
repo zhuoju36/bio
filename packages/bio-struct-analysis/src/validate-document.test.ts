@@ -3950,3 +3950,156 @@ test('组合缺少规范类别：不报问题（未分类是合法状态）', ()
     '缺省 category 不应产生任何问题',
   )
 })
+
+/* ───────────── 时程荷载的施加点：必须锚在构件端点（target）───────────── */
+
+/** v4 的时程工况：积分参数 + 一条可替换的 `spec.loads`。 */
+function timeHistoryV4(loads: unknown): ProjectDocument {
+  return imported({
+    loadCases: [
+      {
+        name: '时程',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 0.01,
+          steps: 100,
+          loads,
+        },
+      },
+    ],
+    loadCombinations: [],
+  })
+}
+
+/** 只挑时程荷载相关的问题码（夹具里别的 warning 不干扰判定）。 */
+function timeSeriesIssuesOf(doc: ProjectDocument): readonly DocumentIssue[] {
+  return issuesOf(doc).filter((issue) => issue.code.startsWith('timeseries-'))
+}
+
+test('时程荷载：target 锚在构件端点上 → 不报 timeseries 问题（v4 的正确形状）', () => {
+  const doc = timeHistoryV4([
+    { target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: -1000 },
+    { target: { member: 2, end: 'i' }, dof: 0, kind: 'trig', a: 200, b: 0.5 },
+  ])
+  assert.deepEqual(timeSeriesIssuesOf(doc), [])
+})
+
+test('时程荷载：只有旧结点号 node、没有 target → error，文案给出"由结点号改成构件端点"的做法', () => {
+  const doc = timeHistoryV4([{ node: 2, dof: 2, kind: 'const', a: -1000 }])
+  const issue = timeSeriesIssuesOf(doc).find(
+    (candidate) => candidate.code === 'timeseries-target-missing',
+  )
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /node=2/)
+  assert.match(issue?.message ?? '', /target/)
+  assert.match(issue?.message ?? '', /可用构件/)
+  // 列出可用构件，用户不必去别处查 id。
+  assert.match(issue?.message ?? '', /#1/)
+  assert.match(issue?.message ?? '', /#2/)
+})
+
+test('时程荷载：target 引用不存在的构件 → error，列出可用构件（可操作）', () => {
+  const doc = timeHistoryV4([
+    { target: { member: 99, end: 'i' }, dof: 2, kind: 'const', a: 1 },
+  ])
+  const issue = timeSeriesIssuesOf(doc).find(
+    (candidate) => candidate.code === 'timeseries-target-member-missing',
+  )
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /99/)
+  assert.match(issue?.message ?? '', /#1/)
+  assert.match(issue?.message ?? '', /#2/)
+})
+
+test('时程荷载：target.end 不是 i / j → error；member 不是正整数 → error', () => {
+  const badEnd = timeSeriesIssuesOf(
+    timeHistoryV4([{ target: { member: 1, end: 'k' }, dof: 2, kind: 'const', a: 1 }]),
+  )
+  assert.ok(
+    badEnd.some((issue) => issue.code === 'timeseries-target-end-invalid'),
+    '未知端部必须报 timeseries-target-end-invalid',
+  )
+  const badMember = timeSeriesIssuesOf(
+    timeHistoryV4([{ target: { member: 0, end: 'i' }, dof: 2, kind: 'const', a: 1 }]),
+  )
+  assert.ok(
+    badMember.some((issue) => issue.code === 'timeseries-target-member-invalid'),
+    '非正整数构件 id 必须报 timeseries-target-member-invalid',
+  )
+})
+
+test('时程荷载：target 落在 load-only 虚面上 → error（虚面没有可作用的结点）', () => {
+  const base = docWithSlab({ behavior: 'load-only' })
+  const doc = {
+    ...base,
+    loadCases: [
+      {
+        name: '时程',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 0.01,
+          steps: 100,
+          loads: [{ target: { member: 3, end: 'i' }, dof: 2, kind: 'const', a: 1 }],
+        },
+      },
+    ],
+    loadCombinations: [],
+  } as unknown as ProjectDocument
+  const issue = timeSeriesIssuesOf(doc).find(
+    (candidate) => candidate.code === 'timeseries-target-load-only',
+  )
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /虚面/)
+})
+
+test('时程荷载：dof 越界 / trig 周期非正 / a 非有限 / kind 未知 → 各自报 error', () => {
+  const cases: { readonly loads: unknown; readonly code: string }[] = [
+    {
+      loads: [{ target: { member: 1, end: 'i' }, dof: 6, kind: 'const', a: 1 }],
+      code: 'timeseries-dof-invalid',
+    },
+    {
+      loads: [{ target: { member: 1, end: 'i' }, dof: 2, kind: 'trig', a: 1, b: 0 }],
+      code: 'timeseries-period-invalid',
+    },
+    {
+      loads: [{ target: { member: 1, end: 'i' }, dof: 2, kind: 'const', a: Number.NaN }],
+      code: 'timeseries-a-invalid',
+    },
+    {
+      loads: [{ target: { member: 1, end: 'i' }, dof: 2, kind: 'impulse', a: 1 }],
+      code: 'timeseries-kind-invalid',
+    },
+    {
+      loads: [{ target: { member: 1, end: 'i' }, dof: 2, kind: 'linear', a: 1, b: Number.NaN }],
+      code: 'timeseries-slope-invalid',
+    },
+    {
+      loads: [{ target: { member: 1, end: 'i' }, dof: 2, kind: 'trig', a: 1, b: 1, c: Number.NaN }],
+      code: 'timeseries-phase-invalid',
+    },
+  ]
+  for (const item of cases) {
+    const issues = timeSeriesIssuesOf(timeHistoryV4(item.loads))
+    assert.ok(
+      issues.some((issue) => issue.code === item.code && issue.severity === 'error'),
+      `${item.code} 必须报 error，实际：${issues.map((issue) => issue.code).join('、') || '（无）'}`,
+    )
+  }
+})
+
+test('时程荷载：node 只作为映射备忘时值坏了 → warning（不阻断，但也不静默忽略）', () => {
+  const doc = timeHistoryV4([
+    { target: { member: 1, end: 'i' }, node: -3, dof: 2, kind: 'const', a: 1 },
+  ])
+  const issue = timeSeriesIssuesOf(doc).find(
+    (candidate) => candidate.code === 'timeseries-node-invalid',
+  )
+  assert.equal(issue?.severity, 'warning')
+})

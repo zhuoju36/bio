@@ -51,6 +51,8 @@ import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
 import { bucklingResultOf, modalResultOf } from './modal-results.ts'
 import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
+import { findTimeHistory, serializeTimeHistory } from './time-history.ts'
+import type { SerializedTimeHistory } from './time-history.ts'
 import { serializeDocumentIssues } from './struct-events.ts'
 
 /**
@@ -103,6 +105,13 @@ export interface SerializedSolveResult {
   readonly modal?: SerializedModal
   /** 屈曲结果；缺省 = 这次不是屈曲分析（或求解器没有给出）。`cases` 同样为空。 */
   readonly buckling?: SerializedBuckling
+  /**
+   * 时程结果；缺省 = 这次不是时程分析（或求解器没有给出）。
+   *
+   * 与 `/api/solve` 的同名字段共用 `time-history.ts` 的序列化器：`peak` 是界面
+   * 唯一依赖的摘要，整条历史超过 2e6 个标量时不下发（`truncated: true` + 原因）。
+   */
+  readonly timeHistory?: SerializedTimeHistory
   readonly provenance: Provenance
 }
 
@@ -295,6 +304,7 @@ export function serializeAnalysisRun(
     firstOutcomeOfKind(run.result, 'buckling')?.buckling,
     run.caseName ?? declaredReferenceCase,
   )
+  const timeHistory = serializeTimeHistory(findTimeHistory(run.result))
 
   return {
     solverId: run.solverId,
@@ -322,6 +332,7 @@ export function serializeAnalysisRun(
       ),
       ...(modal === undefined ? {} : { modal }),
       ...(buckling === undefined ? {} : { buckling }),
+      ...(timeHistory === undefined ? {} : { timeHistory }),
       provenance: run.result.provenance,
     },
     elapsedMs: run.elapsedMs,

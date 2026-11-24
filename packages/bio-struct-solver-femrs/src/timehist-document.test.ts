@@ -180,7 +180,9 @@ function timeHistoryDocument(options: {
       ...(options.rayleighMass === undefined
         ? {}
         : { rayleigh: [options.rayleighMass, 0] as const }),
-      loads: [{ node: COLUMN.segments + 1, dof: 0, kind: 'const', a: -COLUMN.load }],
+      loads: [
+        { target: { member: COLUMN.segments, end: 'j' }, dof: 0, kind: 'const', a: -COLUMN.load },
+      ],
     },
   }
   return columnDocument(
@@ -217,11 +219,12 @@ function analyticTipDeflection(): number {
 test('端到端（真机）：文档 → 派生 → 静力解 = Timoshenko 解析解（时程对拍的参照）', { skip: SKIP }, async (t) => {
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
   const derived = new StructModelStore(staticDocument()).derive()
-  // 结点编号是时程 timeSeries 的锚点：4 段柱的柱顶是第 5 号结点。
+  // 结点编号是时程荷载施加点的派生结果：4 段柱的柱顶是第 5 号结点
+  // （文档里用 `target: { member: 4, end: 'j' }` 表达，不直接写结点号）。
   assert.deepEqual(
     derived.memberToNodes.get(COLUMN.segments),
     [COLUMN.segments, COLUMN.segments + 1],
-    '柱顶必须是派生出的第 5 号结点（timeSeries.node 按它书写）',
+    '柱顶必须是派生出的第 5 号结点（target 的 j 端解析到它）',
   )
 
   const result = toLegacyResult(await solver.solve(derived.model))

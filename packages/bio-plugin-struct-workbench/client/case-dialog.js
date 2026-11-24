@@ -63,6 +63,8 @@ import {
   setInvalid,
   textInput,
 } from './load-editor-dialog.js'
+import { MEMBER_KIND_LABELS, labelFor } from './labels.js'
+import { formatNumber } from './units.js'
 
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const CASE_DIALOG_ID = 'struct-workbench.case'
@@ -211,7 +213,8 @@ function blankParams() {
     modalCase: '',
     dt: '0.01',
     steps: '100',
-    timeSeriesText: '',
+    /** 时程荷载行（结构化编辑）：`{ member, end, dof, kind, a, b, c, node? }`，数值存字符串。 */
+    timeLoads: [],
     numSteps: '20',
     tolerance: '1e-6',
     maxIterations: '50',
@@ -251,18 +254,63 @@ function textOf(value, fallback) {
   return fallback ?? ''
 }
 
-/** 时程序列荷载 → 文本（`node dof kind a [b] [c]` 每行一条）。 */
-export function formatTimeSeriesLoads(loads) {
+/** 自由度序号 → 编辑框里的标签（与 IR 的分量顺序一致）。 */
+export const TIME_SERIES_DOF_LABELS = Object.freeze(['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'])
+
+/** 时程类型 → 中文名（下拉用；值仍是 `const` / `linear` / `trig`）。 */
+export const TIME_SERIES_KIND_OPTIONS = Object.freeze([
+  { value: 'const', label: '常数（a）' },
+  { value: 'linear', label: '线性（a + b·t）' },
+  { value: 'trig', label: '简谐（a·sin(2πt/b + c)）' },
+])
+
+/** 一个空行：缺省把施加点放在第一根构件上（用户可改），方向 UZ、常数 1000 N。 */
+function blankTimeLoadRow(members) {
+  const first = Array.isArray(members) && members.length > 0 ? members[0] : undefined
+  const memberId =
+    first !== null && typeof first === 'object' && Number.isInteger(first.id) ? String(first.id) : ''
+  return {
+    member: memberId,
+    end: 'j',
+    dof: '2',
+    kind: 'const',
+    a: '1000',
+    b: '',
+    c: '',
+    /** 旧文档的结点号备忘（只读）：保存时原样带回，派生据此报告映射变化。 */
+    node: undefined,
+  }
+}
+
+/**
+ * 文档里的时程荷载 → 结构化编辑行。
+ *
+ * 兼容旧文档（只有 `node`）：行里没有 `member`（下拉为空，校验会报"选择构件"），
+ * 但 `node` 记在行上并在保存时原样带回——用户改好施加点后，派生能报告
+ * "派生结点号由 X 变为 Y"。数值一律存**用户键入的字符串**，不在草稿里折算。
+ */
+export function timeLoadRowsOf(loads) {
   const rows = Array.isArray(loads) ? loads : []
-  const lines = []
+  const result = []
   for (const load of rows) {
     if (load === null || typeof load !== 'object') continue
-    const parts = [String(load.node), String(load.dof), String(load.kind), String(load.a)]
-    if (load.b !== undefined) parts.push(String(load.b))
-    if (load.c !== undefined) parts.push(String(load.c))
-    lines.push(parts.join(' '))
+    const target =
+      load.target !== null && typeof load.target === 'object' ? load.target : undefined
+    const memberId = target?.member
+    const end = target?.end === 'i' ? 'i' : 'j'
+    const node = Number.isInteger(load.node) && load.node > 0 ? String(load.node) : undefined
+    result.push({
+      member: Number.isInteger(memberId) && memberId > 0 ? String(memberId) : '',
+      end,
+      dof: Number.isInteger(load.dof) ? String(load.dof) : '',
+      kind: load.kind === 'linear' || load.kind === 'trig' ? load.kind : 'const',
+      a: typeof load.a === 'number' && Number.isFinite(load.a) ? String(load.a) : '',
+      b: typeof load.b === 'number' && Number.isFinite(load.b) ? String(load.b) : '',
+      c: typeof load.c === 'number' && Number.isFinite(load.c) ? String(load.c) : '',
+      ...(node === undefined ? {} : { node }),
+    })
   }
-  return lines.join('\n')
+  return result
 }
 
 /** 谱点列 → 文本（`period value` 每行一个点）。 */
@@ -305,7 +353,7 @@ export function draftFromCase(loadCase) {
     modalCase: typeof spec.modalCase === 'string' ? spec.modalCase : '',
     dt: textOf(spec.dt, defaults.dt),
     steps: textOf(spec.steps, defaults.steps),
-    timeSeriesText: formatTimeSeriesLoads(spec.loads),
+    timeLoads: timeLoadRowsOf(spec.loads),
     numSteps: textOf(spec.numSteps, defaults.numSteps),
     tolerance: textOf(spec.tolerance, defaults.tolerance),
     maxIterations: textOf(spec.maxIterations, defaults.maxIterations),
@@ -433,69 +481,168 @@ export function parseSpectrumPoints(text) {
   return { points }
 }
 
-/**
- * 解析时程序列荷载文本；返回 `{ loads }` 或 `{ error }`。
- *
- * 格式：每行 `结点 自由度 类型 a [b] [c]`。结点号是**派生后**分析模型的编号
- * （文档层没有结点实体），所以对话框里有一行说明。
- */
-export function parseTimeSeriesLoads(text) {
-  const loads = []
-  const lines = String(text ?? '').split(/\r?\n/)
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = String(lines[index] ?? '').trim()
-    if (line === '' || line.startsWith('#')) continue
-    const parts = line.split(/[\s,;]+/).filter(Boolean)
-    if (parts.length < 4 || parts.length > 6) {
-      return {
-        error:
-          `时程荷载第 ${index + 1} 行应为「结点 自由度 类型 a [b] [c]」，` +
-          `当前是 ${JSON.stringify(lines[index])}。`,
-      }
-    }
-    const node = Number(parts[0])
-    const dof = Number(parts[1])
-    const kind = parts[2]
-    const a = Number(parts[3])
-    if (!Number.isInteger(node) || node < 1) {
-      return { error: `时程荷载第 ${index + 1} 行的结点号必须是 ≥ 1 的整数。` }
-    }
-    if (!Number.isInteger(dof) || dof < 0 || dof > 5) {
-      return {
-        error: `时程荷载第 ${index + 1} 行的自由度必须是 0–5 的整数（ux/uy/uz/rx/ry/rz）。`,
-      }
-    }
-    if (kind !== 'const' && kind !== 'linear' && kind !== 'trig') {
-      return {
-        error:
-          `时程荷载第 ${index + 1} 行的类型必须是 const / linear / trig` +
-          `（当前 ${JSON.stringify(kind)}）。`,
-      }
-    }
-    if (!Number.isFinite(a)) {
-      return { error: `时程荷载第 ${index + 1} 行的幅值 a 必须是有限数（N 或 N·m）。` }
-    }
-    const load = { node, dof, kind, a }
-    const b = parts[4] === undefined ? undefined : Number(parts[4])
-    const c = parts[5] === undefined ? undefined : Number(parts[5])
-    if (b !== undefined) {
-      if (!Number.isFinite(b)) {
-        return { error: `时程荷载第 ${index + 1} 行的 b 必须是有限数。` }
-      }
-      if (kind === 'trig' && !(b > 0)) {
-        return { error: `时程荷载第 ${index + 1} 行是 trig，周期 b 必须 > 0。` }
-      }
-      load.b = b
-    }
-    if (c !== undefined) {
-      if (!Number.isFinite(c)) {
-        return { error: `时程荷载第 ${index + 1} 行的 c 必须是有限数。` }
-      }
-      load.c = c
-    }
-    loads.push(load)
+/** 文档里的构件可选清单（下拉用；畸形条目跳过，不抛异常）。 */
+function memberChoicesOf(document) {
+  const members = Array.isArray(document?.members) ? document.members : []
+  const choices = []
+  for (const member of members) {
+    if (member === null || typeof member !== 'object') continue
+    if (!Number.isInteger(member.id) || member.id <= 0) continue
+    const kindLabel = labelFor(MEMBER_KIND_LABELS, member.kind)
+    const name = typeof member.name === 'string' && member.name !== '' ? ` · ${member.name}` : ''
+    // 端点坐标写成简短文本：用户要能认出"这根是左边那根柱"。
+    const points = Array.isArray(member.points) ? member.points : []
+    const first = Array.isArray(points[0]) ? points[0] : undefined
+    const last = Array.isArray(points[points.length - 1]) ? points[points.length - 1] : undefined
+    const coordinates =
+      first !== undefined && last !== undefined
+        ? ` (${first.map((value) => formatNumber(value)).join(',')})→(${last
+            .map((value) => formatNumber(value))
+            .join(',')})`
+        : ''
+    choices.push({
+      value: String(member.id),
+      label: `#${member.id} ${kindLabel}${name}${coordinates}`,
+    })
   }
-  return { loads }
+  return choices
+}
+
+/**
+ * 一行时程荷载 → `{ target, dof, kind, a, b?, c?, node? }`（假定已通过校验）。
+ *
+ * `node` 是旧文档的**结点号备忘**：只在草稿里带有它（编辑旧荷载）时原样带回，
+ * 新行不带。派生把它当"上一次解析到的结点号"，目标端点解析出的结点号与它不同
+ * 时记一条 info——这正是"改了构件后作用点变了"的可发现性。
+ */
+export function timeLoadFromRow(row) {
+  if (row === null || typeof row !== 'object') {
+    throw new Error('buildCaseDefinition：时程荷载行不是对象，调用方必须先跑 caseDraftErrors。')
+  }
+  const member = numberFromText(row.member)
+  const dof = numberFromText(row.dof)
+  const a = numberFromText(row.a)
+  if (member === undefined || dof === undefined || a === undefined) {
+    throw new Error(
+      'buildCaseDefinition：时程荷载的施加点 / 自由度 / 幅值不完整，调用方必须先跑 caseDraftErrors。',
+    )
+  }
+  const kind = row.kind === 'linear' || row.kind === 'trig' ? row.kind : 'const'
+  const load = {
+    target: { member: Math.trunc(member), end: row.end === 'i' ? 'i' : 'j' },
+    dof: Math.trunc(dof),
+    kind,
+    a,
+  }
+  // b / c 只在用到的波形上写出：const 写了也不会被内核使用，写出去只会让
+  // "这个参数生效了吗"变得没法从文档看出来。
+  const b = numberFromText(row.b)
+  const c = numberFromText(row.c)
+  if (kind === 'linear' && b !== undefined) load.b = b
+  if (kind === 'trig') {
+    if (b !== undefined) load.b = b
+    if (c !== undefined) load.c = c
+  }
+  const memo = numberFromText(row.node)
+  if (memo !== undefined && Number.isInteger(memo) && memo > 0) load.node = memo
+  return load
+}
+
+/** 草稿里的时程荷载行 → 文档形状的 `loads`（假定已通过校验）。 */
+export function timeLoadsFromRows(rows) {
+  if (!Array.isArray(rows)) return []
+  return rows.map((row) => timeLoadFromRow(row))
+}
+
+/**
+ * 时程荷载行的校验（返回 `{ field, message }[]`，供 `caseDraftErrors` 汇总）。
+ *
+ * 与文档校验器同一套规则，但错误落在**行内的具体控件**上（`spec.timeLoads[i].member`
+ * 等），这样对话框可以把那一行就地标红并说明，而不是只在 footer 里报第一条。
+ * 面对畸形草稿不抛异常：缺字段、空串、非数都变成问题清单里的条目。
+ */
+export function timeLoadRowErrors(rows, document) {
+  const list = Array.isArray(rows) ? rows : []
+  const memberIds = new Set()
+  const memberList = Array.isArray(document?.members) ? document.members : []
+  for (const member of memberList) {
+    if (member !== null && typeof member === 'object' && Number.isInteger(member.id)) {
+      memberIds.add(member.id)
+    }
+  }
+  const available =
+    memberIds.size === 0
+      ? '（文档里还没有构件）'
+      : [...memberIds]
+          .sort((a, b) => a - b)
+          .slice(0, 12)
+          .map((id) => `#${id}`)
+          .join('、')
+  const errors = []
+  const push = (field, message) => errors.push({ field, message })
+  for (const [index, row] of list.entries()) {
+    const label = `时程荷载第 ${index + 1} 行`
+    if (row === null || typeof row !== 'object') {
+      push(`spec.timeLoads.${index}`, `${label}不是对象；请删除后重新添加。`)
+      continue
+    }
+    const member = numberFromText(row.member)
+    if (member === undefined || !Number.isInteger(member) || member <= 0) {
+      push(
+        `spec.timeLoads.${index}.member`,
+        `${label}没有选择施加构件：施加点必须是**构件端点**（结点号会随增删构件变化）。` +
+          `可选：${available}。`,
+      )
+    } else if (!memberIds.has(member)) {
+      push(
+        `spec.timeLoads.${index}.member`,
+        `${label}的施加构件 #${member} 不在当前文档中；可选：${available}。`,
+      )
+    }
+    if (row.end !== 'i' && row.end !== 'j') {
+      push(`spec.timeLoads.${index}.end`, `${label}的构件端部必须是 i 或 j。`)
+    }
+    const dof = numberFromText(row.dof)
+    if (dof === undefined || !Number.isInteger(dof) || dof < 0 || dof > 5) {
+      push(
+        `spec.timeLoads.${index}.dof`,
+        `${label}的方向必须是 0–5 的整数（UX/UY/UZ/RX/RY/RZ）。`,
+      )
+    }
+    if (row.kind !== 'const' && row.kind !== 'linear' && row.kind !== 'trig') {
+      push(
+        `spec.timeLoads.${index}.kind`,
+        `${label}的波形必须是 const / linear / trig（当前 ${JSON.stringify(row.kind)}）。`,
+      )
+    }
+    const a = numberFromText(row.a)
+    if (a === undefined) {
+      push(
+        `spec.timeLoads.${index}.a`,
+        `${label}的幅值 a 必须是有限数（N 或 N·m）；常数 / 初值 / 简谐幅值都取它。`,
+      )
+    }
+    const b = numberFromText(row.b)
+    if (row.kind === 'trig') {
+      if (b === undefined || !(b > 0)) {
+        push(
+          `spec.timeLoads.${index}.b`,
+          `${label}是简谐波形，周期 b 必须是 > 0 的有限数（单位 s）；` +
+            '简谐时程 a·sin(2πt/b + c) 没有正周期就没有定义。',
+        )
+      }
+    } else if (row.kind === 'linear' && row.b !== undefined && String(row.b).trim() !== '') {
+      if (b === undefined) {
+        push(`spec.timeLoads.${index}.b`, `${label}的斜率 b 必须是有限数（缺省 0）。`)
+      }
+    }
+    if (row.c !== undefined && String(row.c).trim() !== '') {
+      if (numberFromText(row.c) === undefined) {
+        push(`spec.timeLoads.${index}.c`, `${label}的相位 c 必须是有限数（单位 rad）。`)
+      }
+    }
+  }
+  return errors
 }
 
 /** 解析施工阶段的 JSON 文本；返回 `{ stages }` 或 `{ error }`。 */
@@ -637,10 +784,8 @@ function specFromDraft(draft) {
       if (dt === undefined || steps === undefined) {
         throw new Error('buildCaseDefinition：时程参数非法，调用方必须先跑 caseDraftErrors。')
       }
-      const timeSeries = parseTimeSeriesLoads(params.timeSeriesText)
-      if (timeSeries.error !== undefined) {
-        throw new Error(`buildCaseDefinition：${timeSeries.error}`)
-      }
+      // 时程荷载行来自结构化编辑器；校验已由 caseDraftErrors 跑过，这里只做转换。
+      const timeLoads = timeLoadsFromRows(params.timeLoads)
       return {
         type: 'time-history',
         linearity: params.linearity === 'nonlinear' ? 'nonlinear' : 'linear',
@@ -650,7 +795,7 @@ function specFromDraft(draft) {
         ...(params.thMethod === 'modal' && String(params.modalCase ?? '').trim() !== ''
           ? { modalCase: String(params.modalCase).trim() }
           : {}),
-        ...(timeSeries.loads.length === 0 ? {} : { loads: timeSeries.loads }),
+        ...(timeLoads.length === 0 ? {} : { loads: timeLoads }),
         ...preserve(['rayleigh']),
       }
     }
@@ -946,18 +1091,19 @@ export function caseDraftErrors(draft, document, options = {}) {
           }
         }
       }
-      const seriesText = String(params.timeSeriesText ?? '').trim()
-      if (seriesText === '') {
+      const timeLoadRows = Array.isArray(params.timeLoads) ? params.timeLoads : []
+      if (timeLoadRows.length === 0) {
         if (loads.length === 0) {
           push(
-            'spec.timeSeriesText',
+            'spec.timeLoads',
             '时程工况既没有时间序列荷载也没有样式引用：没有外载就解不出时程响应。' +
-              '请在「时间序列荷载」里按行填「结点 自由度 类型 a」，或引用一条荷载样式。',
+              '请在「时间序列荷载」里添加一条（施加点 = 构件端点），或引用一条荷载样式。',
           )
         }
       } else {
-        const parsed = parseTimeSeriesLoads(params.timeSeriesText)
-        if (parsed.error !== undefined) push('spec.timeSeriesText', parsed.error)
+        for (const error of timeLoadRowErrors(timeLoadRows, document)) {
+          push(error.field, error.message)
+        }
       }
       break
     }
@@ -1177,6 +1323,13 @@ export function openCaseDialog(api, options = {}) {
 
   /** 当前类型参数字段名 → 控件（每次重建参数面板时更新）。 */
   let paramControls = {}
+  /**
+   * 时程荷载行 → `{ root, error }`（每次重建参数面板时更新）。
+   *
+   * 行内错误在 `refresh()` 里按 `spec.timeLoads.<i>.<字段>` 落到对应行：
+   * "非法行就地标红并说明"不能只靠 footer 的第一条消息。
+   */
+  let timeLoadRowNodes = []
 
   /** 从控件里读回草稿（参数部分读已渲染的输入框）。 */
   function readDraft() {
@@ -1384,10 +1537,17 @@ export function openCaseDialog(api, options = {}) {
       add(fieldRow(doc, label, input, unit))
       return input
     }
-    const addSelect = (field, label, choices, value) => {
+    const addSelect = (field, label, choices, value, afterChange) => {
       const control = select(doc, classNameOf(field), choices, value)
       control.addEventListener('change', () => {
         draft.params[paramKey(field)] = control.value
+        // 有些参数决定**别的字段存不存在**（例如时程积分方法决定要不要「模态工况」）：
+        // 这种切换必须重建参数面板，否则用户永远看不到新出现的输入框。
+        if (typeof afterChange === 'function') {
+          renderParams()
+          refresh()
+          return
+        }
         refresh()
       })
       paramControls[paramKey(field)] = control
@@ -1448,6 +1608,187 @@ export function openCaseDialog(api, options = {}) {
       return area
     }
 
+    /**
+     * 时程荷载的结构化编辑器（施加点 / 方向 / 波形 / a,b,c）。
+     *
+     * 为什么不用一行文本：`结点 自由度 类型 a` 的格式要求用户自己去派生结果里
+     * 查结点号，而结点号会随增删构件重新编号——那不是用户可以稳定维护的输入。
+     * 构件下拉取自文档 `members`，显示 `#id 类型 起点→终点`；波形切换时只显示
+     * 该波形真正用到的参数（const 只要 a；linear 要 a,b；trig 要 a,b,c）。
+     */
+    const addTimeLoadEditor = () => {
+      const block = el(doc, 'div', 'case-param-block case-param-block-timeLoads')
+      block.style.cssText = 'display:flex;flex-direction:column;gap:4px'
+      const caption = el(doc, 'span', 'case-param-caption', '时间序列荷载（施加点 = 构件端点）')
+      caption.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
+      block.append(caption)
+
+      const rows = Array.isArray(draft.params.timeLoads) ? draft.params.timeLoads : []
+      timeLoadRowNodes = []
+      const members = memberChoicesOf(currentDocument)
+      const memberValues = new Set(members.map((choice) => choice.value))
+      const rowsHost = el(doc, 'div', 'case-th-rows')
+      rowsHost.style.cssText = 'display:flex;flex-direction:column;gap:4px'
+
+      for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index] ?? {}
+        const rowNode = el(doc, 'div', `case-th-row case-th-row-${index}`)
+        rowNode.style.cssText =
+          'display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:3px 4px;' +
+          'border:1px solid #26313d;border-radius:4px;background:#0d1218'
+
+        // 施加构件：文档 members；当前值不在文档里时保留一个"不在文档中"选项，
+        // 否则用户会看到空白下拉、以为这条荷载没有施加点。
+        const choices = [{ value: '', label: '— 选择构件 —' }, ...members]
+        if (typeof row.member === 'string' && row.member !== '' && !memberValues.has(row.member)) {
+          choices.push({ value: row.member, label: `#${row.member}（不在文档中）` })
+        }
+        const memberSelect = select(
+          doc,
+          `case-th-member case-th-member-${index}`,
+          choices,
+          typeof row.member === 'string' ? row.member : '',
+        )
+        memberSelect.style.minWidth = '200px'
+        bindInvalid(`spec.timeLoads.${index}.member`, memberSelect)
+        const updateMember = () => {
+          draft.params.timeLoads[index] = { ...draft.params.timeLoads[index], member: memberSelect.value }
+          refresh()
+        }
+        memberSelect.addEventListener('change', updateMember)
+
+        const endSelect = select(
+          doc,
+          `case-th-end case-th-end-${index}`,
+          [
+            { value: 'i', label: 'i 端（起点）' },
+            { value: 'j', label: 'j 端（终点）' },
+          ],
+          row.end === 'i' ? 'i' : 'j',
+        )
+        endSelect.style.width = '96px'
+        bindInvalid(`spec.timeLoads.${index}.end`, endSelect)
+        endSelect.addEventListener('change', () => {
+          draft.params.timeLoads[index] = { ...draft.params.timeLoads[index], end: endSelect.value }
+          refresh()
+        })
+
+        const dofChoices = TIME_SERIES_DOF_LABELS.map((label, dof) => ({
+          value: String(dof),
+          label,
+        }))
+        const dofSelect = select(
+          doc,
+          `case-th-dof case-th-dof-${index}`,
+          dofChoices,
+          typeof row.dof === 'string' ? row.dof : '',
+        )
+        dofSelect.style.width = '64px'
+        bindInvalid(`spec.timeLoads.${index}.dof`, dofSelect)
+        dofSelect.addEventListener('change', () => {
+          draft.params.timeLoads[index] = { ...draft.params.timeLoads[index], dof: dofSelect.value }
+          refresh()
+        })
+
+        const kindSelect = select(
+          doc,
+          `case-th-kind case-th-kind-${index}`,
+          TIME_SERIES_KIND_OPTIONS,
+          row.kind === 'linear' || row.kind === 'trig' ? row.kind : 'const',
+        )
+        kindSelect.style.width = '150px'
+        bindInvalid(`spec.timeLoads.${index}.kind`, kindSelect)
+        kindSelect.addEventListener('change', () => {
+          draft.params.timeLoads[index] = {
+            ...draft.params.timeLoads[index],
+            kind: kindSelect.value,
+          }
+          // 波形决定显示哪些参数：重建参数面板（不是每次按键，只在切换时）。
+          renderParams()
+          refresh()
+        })
+
+        const kind = kindSelect.value
+        const numberFor = (key, width, placeholder) => {
+          const input = numberInput(
+            doc,
+            `case-th-${key} case-th-${key}-${index}`,
+            typeof row[key] === 'string' ? row[key] : '',
+          )
+          input.style.width = width
+          input.placeholder = placeholder
+          bindInvalid(`spec.timeLoads.${index}.${key}`, input)
+          input.addEventListener('input', () => {
+            draft.params.timeLoads[index] = { ...draft.params.timeLoads[index], [key]: input.value }
+            refresh()
+          })
+          return input
+        }
+
+        const parts = [memberSelect, endSelect, dofSelect, kindSelect]
+        parts.push(numberFor('a', '82px', 'a (N)'))
+        if (kind === 'linear') parts.push(numberFor('b', '82px', 'b (1/s)'))
+        if (kind === 'trig') {
+          parts.push(numberFor('b', '92px', '周期 b (s)'))
+          parts.push(numberFor('c', '82px', '相位 c (rad)'))
+        }
+
+        // 旧文档的结点号备忘：不参与编辑，但要让用户看到"这条荷载原来按结点号施加"。
+        if (typeof row.node === 'string' && row.node !== '') {
+          const memo = el(doc, 'span', `case-th-node case-th-node-${index}`, `旧结点 #${row.node}`)
+          memo.title =
+            '这条荷载来自旧文档（按派生结点号施加，不是构件端点）。' +
+            '保存时会带上这个结点号作备忘：若当前构件端点解析出的结点号与它不同，结果会提示"映射变化"。'
+          memo.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
+          parts.push(memo)
+        }
+
+        const removeButton = smallButton(
+          doc,
+          `case-th-remove case-th-remove-${index}`,
+          '×',
+          () => {
+            draft.params.timeLoads = draft.params.timeLoads.filter((_item, at) => at !== index)
+            renderParams()
+            refresh()
+          },
+          `删除第 ${index + 1} 条时程荷载`,
+        )
+        removeButton.style.color = '#ff9d9d'
+        parts.push(removeButton)
+        rowNode.append(...parts)
+
+        const errorNode = noteLine(doc, `case-th-error case-th-error-${index}`, '')
+        errorNode.style.cssText = 'flex-basis:100%;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
+        errorNode.style.display = 'none'
+        rowNode.append(errorNode)
+        timeLoadRowNodes[index] = { root: rowNode, error: errorNode }
+        rowsHost.append(rowNode)
+      }
+
+      block.append(rowsHost)
+
+      if (rows.length === 0) {
+        block.append(
+          noteLine(
+            doc,
+            'case-th-empty',
+            '还没有时程荷载：点「+ 添加时程荷载」，选择施加构件端点、方向与波形。',
+          ),
+        )
+      }
+
+      const addButton = smallButton(doc, 'case-th-add', '+ 添加时程荷载', () => {
+        if (!Array.isArray(draft.params.timeLoads)) draft.params.timeLoads = []
+        draft.params.timeLoads.push(blankTimeLoadRow(currentDocument?.members))
+        renderParams()
+        refresh()
+      })
+      addButton.style.alignSelf = 'flex-start'
+      block.append(addButton)
+      add(block)
+    }
+
     // 参数面板只在**类型切换**时重建（不是每次按键），所以 datalist 一起重建。
     datalistHost.replaceChildren()
 
@@ -1493,7 +1834,14 @@ export function openCaseDialog(api, options = {}) {
           TIME_HISTORY_LINEARITY_OPTIONS,
           draft.params.linearity,
         )
-        addSelect('spec.thMethod', '积分方法', TIME_HISTORY_METHOD_OPTIONS, draft.params.thMethod)
+        addSelect(
+          'spec.thMethod',
+          '积分方法',
+          TIME_HISTORY_METHOD_OPTIONS,
+          draft.params.thMethod,
+          // 模态叠加要引用模态工况：方法一改，参数面板必须重建才能出现那个字段。
+          () => {},
+        )
         if (draft.params.thMethod === 'modal') {
           addDatalistText(
             'spec.modalCase',
@@ -1504,14 +1852,9 @@ export function openCaseDialog(api, options = {}) {
         }
         addNumber('spec.dt', '时间步长', draft.params.dt, 's')
         addNumber('spec.steps', '步数', draft.params.steps)
-        addTextArea(
-          'spec.timeSeriesText',
-          '时间序列荷载（每行：结点 自由度 类型 a [b] [c]；结点号是派生后的分析模型编号）',
-          draft.params.timeSeriesText,
-          4,
-          '1 2 const -1000',
-        )
+        addTimeLoadEditor()
         paramsNote.textContent =
+          '施加点用**构件端点**（稳定文档实体）：结点号会随增删构件重新编号，所以不再按结点号施荷。' +
           '线性时程禁止续算；非线性直接积分 / FNA 才可继承认工况末态（ADR-0024 §3）。'
         break
       case 'response-spectrum':
@@ -1574,6 +1917,36 @@ export function openCaseDialog(api, options = {}) {
   }
 
   /**
+   * 把时程荷载行的错误**就地**画到那一行上（红框 + 行内第一条说明）。
+   *
+   * footer 只显示全局第一条错误；一条一条翻 footer 找"第几行错了"不现实。
+   * 这里按字段前缀 `spec.timeLoads.<i>.` 分派，行内错误只报第一条（同一行
+   * 通常有多个字段的问题，红框已经标出哪几个控件）。
+   */
+  function paintTimeLoadErrors(errors) {
+    for (const entry of timeLoadRowNodes) {
+      if (entry === undefined || entry === null) continue
+      entry.error.textContent = ''
+      entry.error.style.display = 'none'
+      entry.root.style.borderColor = '#26313d'
+      entry.root.style.outline = ''
+    }
+    for (const error of errors) {
+      const match = /^spec\.timeLoads\.(\d+)(?:\.|$)/.exec(error.field)
+      if (match === null) continue
+      const index = Number(match[1])
+      const entry = timeLoadRowNodes[index]
+      if (entry === undefined || entry === null) continue
+      entry.root.style.borderColor = '#e05c5c'
+      entry.root.style.outline = '1px solid rgba(224, 92, 92, 0.35)'
+      if (entry.error.textContent === '') {
+        entry.error.textContent = error.message
+        entry.error.style.display = 'block'
+      }
+    }
+  }
+
+  /**
    * 重画 + 重新校验。
    *
    * `refresh()` 是**唯一**写界面状态的地方：任何输入变化、类型切换、初始条件
@@ -1610,6 +1983,7 @@ export function openCaseDialog(api, options = {}) {
       if (!messageOfField.has(field)) continue
       for (const element of elements) setInvalid(element, true)
     }
+    paintTimeLoadErrors(errors)
     const first = errors[0]
     errorLine.textContent = first === undefined ? '' : first.message
     errorLine.title = errors.map((error) => error.message).join('\n')

@@ -6108,3 +6108,155 @@ test('阶段派生：阶段引用悬空样式 → 投影期显式失败（不静
   ])
   assert.throws(() => deriveAnalysisModel(doc), /不存在的荷载样式/)
 })
+
+/* ───────── 时程荷载的施加点：构件端点（target）→ 派生结点号 ───────── */
+
+/** 与门式刚架同料、但多一根孤立柱的文档（用来让结点编号整体平移）。 */
+function portalFrameWithExtraColumnFirst(): StructModel {
+  const base = portalFrame()
+  return {
+    ...base,
+    members: [
+      {
+        id: 4,
+        kind: 'column',
+        sectionId: 4,
+        materialId: 6,
+        points: [
+          [10, 0, 0],
+          [10, 0, 4],
+        ],
+      },
+      ...base.members,
+    ],
+  }
+}
+
+test('派生：target=构件端点 解析成 memberToNodes 的对应结点（i = 首结点、j = 末结点）', () => {
+  const model: StructModel = {
+    ...portalFrame(),
+    loadCases: [
+      {
+        name: '时程',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 0.01,
+          steps: 10,
+          loads: [
+            { target: { member: 1, end: 'i' }, dof: 0, kind: 'const', a: 1 },
+            { target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: 2 },
+            { target: { member: 2, end: 'j' }, dof: 0, kind: 'const', a: 3 },
+            { target: { member: 3, end: 'i' }, dof: 1, kind: 'linear', a: 0, b: 5 },
+          ],
+        },
+      },
+    ],
+  }
+  const result = deriveAnalysisModel(model)
+  const memberToNodes = result.memberToNodes
+  const expected = [
+    memberToNodes.get(1)?.[0],
+    memberToNodes.get(1)?.[1],
+    memberToNodes.get(2)?.[1],
+    memberToNodes.get(3)?.[0],
+  ]
+  assert.deepEqual(
+    result.model.cases?.[0]?.timeSeries?.map((load) => load.node),
+    expected,
+    'IR 的 node 必须由 target 解析，而不是原样转写哪个结点号',
+  )
+  // 构件 1 的 j 端与构件 3 的 i 端几何重合：解析到同一结点。
+  assert.equal(expected[1], expected[3], '共享端点的两条时程荷载应落到同一结点')
+  assert.deepEqual(result.infos, [], '没有 node 备忘时不应产生映射信息')
+})
+
+test('派生：target 引用不存在的构件 → 显式失败并列出可用构件（“缺什么、怎么补”）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        timeSeriesDocument([{ target: { member: 99, end: 'i' }, dof: 2, kind: 'const', a: 1 }]),
+      ),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      assert.match(message, /timeseries-target-member-missing/)
+      assert.match(message, /可用构件/)
+      assert.match(message, /#1 column/)
+      return true
+    },
+  )
+})
+
+test('派生：target.end 不是 i / j → 显式失败（列出可用值）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        timeSeriesDocument([{ target: { member: 1, end: 'k' }, dof: 2, kind: 'const', a: 1 }]),
+      ),
+    /timeseries-target-end-invalid/,
+  )
+})
+
+test('派生：target 缺失且没有 node → 显式失败；只有 node → 兼容回退并记 info', () => {
+  assert.throws(
+    () => deriveAnalysisModel(timeSeriesDocument([{ dof: 2, kind: 'const', a: 1 }])),
+    /timeseries-target-missing/,
+  )
+
+  const legacy = deriveAnalysisModel(
+    timeSeriesDocument([{ node: 2, dof: 2, kind: 'const', a: -1000 }]),
+  )
+  assert.deepEqual(legacy.model.cases?.[0]?.timeSeries, [
+    { node: 2, dof: 2, kind: 'const', a: -1000 },
+  ])
+  const info = legacy.infos.find((item) => item.code === 'timeseries-node-legacy')
+  assert.ok(info, '旧式 node 锚点必须留下 info，而不是静默按结点号施加')
+  assert.match(info.message, /target/)
+})
+
+test('派生：增删构件让 target 解析到的结点号变化 → 不报错，但 info 记“由 X 变为 Y”', () => {
+  const loads = [
+    { target: { member: 1, end: 'j' as const }, node: 2, dof: 2, kind: 'const' as const, a: -1000 },
+  ]
+  // 原几何：构件 1 的 j 端是结点 2，与备忘一致 → 没有“映射变化”信息。
+  const before = deriveAnalysisModel(timeSeriesDocument(loads))
+  assert.equal(before.model.cases?.[0]?.timeSeries?.[0]?.node, 2)
+  assert.equal(
+    before.infos.some((item) => item.code === 'timeseries-node-remapped'),
+    false,
+    '映射没变时不应产生 remapped 信息',
+  )
+
+  // 增删构件：多一根排在前的柱 → 结点重新编号，构件 1 的 j 端变成结点 4。
+  const base = portalFrameWithExtraColumnFirst()
+  const after = deriveAnalysisModel({
+    ...base,
+    loadCases: [
+      {
+        name: '时程',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 0.01,
+          steps: 10,
+          loads,
+        },
+      },
+    ],
+  })
+  assert.equal(
+    after.model.cases?.[0]?.timeSeries?.[0]?.node,
+    4,
+    '施加点仍锚在同一根构件的 j 端（结点号跟着重新编号）',
+  )
+  const remapped = after.infos.find((item) => item.code === 'timeseries-node-remapped')
+  assert.ok(remapped, '映射变化必须可被发现（info），但不是错误')
+  assert.match(remapped.message, /派生结点 4/)
+  assert.match(remapped.message, /结点号 2/)
+  assert.match(remapped.message, /构件 1 的 j 端/)
+  assert.equal(remapped.member, 1)
+})

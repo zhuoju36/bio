@@ -2422,7 +2422,9 @@ function documentWithAnalysisType(type: string): ProjectDocument {
               method: 'direct',
               dt: 0.01,
               steps: 2,
-              loads: [{ node: 2, dof: 2, kind: 'const', a: -1000 }],
+              loads: [
+                { target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: -1000 },
+              ],
             },
           },
         ],

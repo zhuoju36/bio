@@ -3523,7 +3523,7 @@ export function validateProjectDocument(
     const rawTimeSeries: unknown = isRecord(rawSpec) ? rawSpec['loads'] : undefined
     const timeSeriesCount =
       type === 'time-history'
-        ? checkDocumentTimeSeries(rawTimeSeries, caseLabel, subject, add)
+        ? checkDocumentTimeSeries(rawTimeSeries, caseLabel, subject, memberById, add)
         : 0
     if (type === 'time-history' && refCount === 0 && timeSeriesCount === 0) {
       add(
@@ -5088,10 +5088,38 @@ export function validateForAnalysis(
   return { ok: !issues.some((issue) => issue.severity === 'error'), issues }
 }
 
+/**
+ * 可用构件的可读清单（错误文案里列出"能填哪些"，而不是只说"找不到"）。
+ *
+ * 上限 12 个：一份 100 构件的模型把编号全列出来会把错误消息淹掉，而用户真正
+ * 需要的只是"这些 id 是合法的"。超过上限时给出总数。
+ */
+function describeAvailableMembers(memberById: ReadonlyMap<number, DocumentMember>): string {
+  const ids = [...memberById.keys()].sort((a, b) => a - b)
+  if (ids.length === 0) return '（文档里没有任何构件）'
+  const shown = ids.slice(0, 12).map((id) => {
+    const kind = memberById.get(id)?.kind
+    return `#${id}${typeof kind === 'string' ? ` ${kind}` : ''}`
+  })
+  const more = ids.length > shown.length ? ` …（共 ${ids.length} 个构件）` : ''
+  return `${shown.join('、')}${more}`
+}
+
+/**
+ * 时程荷载（`spec.loads`）的校验。
+ *
+ * **施加点必须是构件端点（`target`）**：`node` 是派生值，增删构件后会指向
+ * 另一个结点——那不是可以静默接受的近似。旧文档（只有 `node`）报
+ * `timeseries-target-missing` error，提示改成 `{ target: { member, end } }`；
+ * 派生层仍保留 `node` 的回退读法，但**校验不放过它**（界面/校验一律要求 target）。
+ *
+ * 返回条目数：调用方用它区分"声明了时程荷载"与"没有外载"。
+ */
 function checkDocumentTimeSeries(
   raw: unknown,
   caseLabel: string,
   subject: string,
+  memberById: ReadonlyMap<number, DocumentMember>,
   add: AddIssue,
 ): number {
   if (raw === undefined) return 0
@@ -5099,14 +5127,15 @@ function checkDocumentTimeSeries(
     add(
       'document-malformed',
       `${caseLabel} 的 spec.loads 必须是时间序列荷载数组（实际 ${describeValue(raw)}）：` +
-        '每一项是 { node, dof, kind: "const" | "linear" | "trig", a, b?, c? }；已跳过时程荷载检查。',
+        '每一项是 { target: { member, end }, dof, kind: "const" | "linear" | "trig", a, b?, c? }；' +
+        '已跳过时程荷载检查。',
       'error',
       subject,
     )
     return 0
   }
   raw.forEach((entry, index) => {
-    checkDocumentTimeSeriesEntry(entry, index, caseLabel, subject, add)
+    checkDocumentTimeSeriesEntry(entry, index, caseLabel, subject, memberById, add)
   })
   return raw.length
 }
@@ -5117,6 +5146,7 @@ function checkDocumentTimeSeriesEntry(
   index: number,
   caseLabel: string,
   subject: string,
+  memberById: ReadonlyMap<number, DocumentMember>,
   add: AddIssue,
 ): void {
   const label = `${caseLabel} 的 spec.loads 第 ${index} 项`
@@ -5124,21 +5154,92 @@ function checkDocumentTimeSeriesEntry(
     add(
       'document-malformed',
       `${label} 必须是对象（实际 ${describeValue(entry)}）：` +
-        '每项应为 { node, dof, kind, a, b?, c? }。',
+        '每项应为 { target: { member, end }, dof, kind, a, b?, c? }。',
       'error',
       subject,
     )
     return
   }
-  const node = entry['node']
-  if (typeof node !== 'number' || !Number.isInteger(node) || node <= 0) {
+
+  // ── 施加点：必须是构件端点 ────────────────────────────────────
+  const target = entry['target']
+  if (target === undefined) {
+    const node = entry['node']
     add(
-      'timeseries-node-invalid',
-      `${label} 的 node=${describeValue(node)} 非法：必须是正整数（派生后分析模型的结点编号，从 1 开始）。`,
+      'timeseries-target-missing',
+      `${label} 缺少 target（施加点）：` +
+        (node === undefined
+          ? '请给出 { target: { member: 构件 id, end: "i" | "j" }, ... }。'
+          : `它只有 node=${describeValue(node)}——那是**派生后**的分析结点号，` +
+            '增删构件后会悄悄指向另一个结点。请改成构件端点 ' +
+            '{ target: { member: 构件 id, end: "i" | "j" } }。') +
+        `可用构件：${describeAvailableMembers(memberById)}。`,
       'error',
       subject,
     )
+  } else if (!isRecord(target)) {
+    add(
+      'document-malformed',
+      `${label} 的 target 必须是对象（实际 ${describeValue(target)}）：` +
+        '应为 { member: 构件 id, end: "i" | "j" }。',
+      'error',
+      subject,
+    )
+  } else {
+    const member = target['member']
+    const end = target['end']
+    if (typeof member !== 'number' || !Number.isInteger(member) || member <= 0) {
+      add(
+        'timeseries-target-member-invalid',
+        `${label} 的 target.member=${describeValue(member)} 不是正整数构件 id；` +
+          `请改成已有构件的编号。可用构件：${describeAvailableMembers(memberById)}。`,
+        'error',
+        subject,
+      )
+    } else if (!memberById.has(member)) {
+      add(
+        'timeseries-target-member-missing',
+        `${label} 的施加点引用不存在的构件 ${formatScalar(member)}；` +
+          '时程荷载锚在构件端点上（ADR-0017 §七），请修正引用。' +
+          `可用构件：${describeAvailableMembers(memberById)}。`,
+        'error',
+        subject,
+      )
+    } else if (!includesValue(MEMBER_ENDS, end)) {
+      add(
+        'timeseries-target-end-invalid',
+        `${label} 的 target.end=${describeValue(end)} 不被识别；` +
+          `可用值：${MEMBER_ENDS.join(' / ')}（i = 第一个控制点，j = 最后一个控制点）。`,
+        'error',
+        subject,
+      )
+    } else if (memberById.get(member)?.behavior === 'load-only') {
+      add(
+        'timeseries-target-load-only',
+        `${label} 的施加点落在 load-only 虚面（构件 ${formatScalar(member)}）上：` +
+          '虚面不参与刚度、不派生单元，时程荷载没有可作用的结点。' +
+          '请把施加点改到周边梁 / 柱的端点，或把该构件改成 structural。',
+        'error',
+        subject,
+      )
+    }
   }
+
+  // `node` 在新文档里只是"上一次解析到的结点号"备忘：值坏了不影响计算，
+  // 但也不能悄悄忽略——用户会以为它还在起作用。
+  const node = entry['node']
+  if (target !== undefined && node !== undefined) {
+    if (typeof node !== 'number' || !Number.isInteger(node) || node <= 0) {
+      add(
+        'timeseries-node-invalid',
+        `${label} 的 node=${describeValue(node)} 不是正整数；它只作为"上次解析到的结点号"` +
+          '备忘使用，施加点以 target 为准。请删除该字段或修正它。',
+        'warning',
+        subject,
+      )
+    }
+  }
+
   const dof = entry['dof']
   if (typeof dof !== 'number' || !Number.isInteger(dof) || dof < 0 || dof > 5) {
     add(

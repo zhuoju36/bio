@@ -270,6 +270,14 @@ export function createWorkbenchStore() {
     documentError: null,
     /** 读结果失败的原因。 */
     resultError: null,
+    /**
+     * 上一次**求解请求**的服务端错误原文；`null` = 没有失败。
+     *
+     * 与 `resultError` 分开：后者是"读结果失败"，这里是"求解本身抛错"。
+     * 求解抛错时不会有新 run，若只弹一条通知，面板仍停在"尚未求解"——
+     * 用户回头就看不到错误原文了（通知会被下一条盖掉）。
+     */
+    solveError: null,
     /** 文档校验问题；`undefined` = 数据源未提供（**不是**"没有问题"）。 */
     documentIssues: undefined,
     /** 构件 id → 派生单元 id；`undefined` = 数据源未提供（内力列显示破折号）。 */
@@ -522,6 +530,19 @@ export function createWorkbenchStore() {
     emit()
   }
 
+  /**
+   * 记录 / 清除上一次求解请求的错误原文（客户端命令层调用）。
+   *
+   * 传空串 / null / 非字符串 → 清除。**不改写消息**：服务端说"时程工况使用
+   * method='modal'……"就原样存下来，让结果面板能持续显示它。
+   */
+  function setSolveError(message) {
+    const next = typeof message === 'string' && message.length > 0 ? message : null
+    if (state.solveError === next) return
+    state.solveError = next
+    emit()
+  }
+
   /** 换文档后当前阶段若已不存在就回到一次成型（避免空筛选）。 */
   function reconcileCurrentStage() {
     if (state.currentStageId === null) return
@@ -602,6 +623,8 @@ export function createWorkbenchStore() {
     if (event === STRUCT_EVENTS.documentChanged) {
       state.lastEvent = event
       state.invalidated = Array.isArray(payload?.invalidated) ? [...payload.invalidated] : []
+      // 文档已变：上一条求解错误对应的是旧输入，留着会让人以为新模型也坏了。
+      state.solveError = null
       recordEvent(event, { invalidatedCount: state.invalidated.length })
       // 事件载荷里的分析禁令同样 fail-closed：缺字段 / null / 非 false → true。
       // 有数据源时下面的 refresh() 会用快照覆盖它（快照才是刷新页面后的真相，
@@ -684,6 +707,7 @@ export function createWorkbenchStore() {
     setDocument,
     setResult,
     setChecks,
+    setSolveError,
     select,
     selectLoad,
     selectCase,

@@ -1403,19 +1403,57 @@ export function isTimeSeriesKind(value: unknown): value is TimeSeriesKind {
 }
 
 /**
- * 文档层的**结点时间序列荷载**（时程分析用）。
+ * 时程荷载的**施加点**：构件端点（与支座 / 结点荷载同一套锚定机制，ADR-0017 §七）。
  *
- * 与 IR 的 `TimeSeriesLoad` 同形，`kind` 的语义见 {@link TIME_SERIES_KINDS}。
+ * `i` = 构件的第一个控制点、`j` = 最后一个控制点；派生时按端点坐标合并到
+ * 分析结点。**施加点必须锚在文档实体（构件）上**，因为结点号是派生值：
+ * 增删构件会改变结点合并顺序，按结点号锚定的荷载会悄悄换一根构件。
+ */
+export interface DocumentTimeSeriesTarget {
+  /** 施加所在的构件 id。 */
+  readonly member: number
+  /** 施加在构件的哪一端；`i` 是第一个控制点，`j` 是最后一个控制点。 */
+  readonly end: MemberEnd
+}
+
+/**
+ * 文档层的**时间序列荷载**（时程分析用）。
  *
- * ⚠️ `node` / `dof` 是**派生后分析模型**的结点号与自由度序号（0..5），
- * 不是文档实体的 id：文档层没有"结点"实体，结点由构件几何合并得到。
- * 这是时程荷载与其它荷载（锚在构件端点上）的不同之处，原因是内核的时程荷载
- * 是模型级 `addPattern(node, dof, ...)`，需要落到具体自由度上。派生把这两个字段
- * 原样转写进 IR；增删构件可能改变结点合并顺序，此时应重新核对结点号。
+ * ## 施加点为什么是构件端点，而不是结点号
+ *
+ * 早期版本用 `node`（**派生后**分析模型的结点号）作为施加点。结点号不是文档
+ * 实体：它由"构件 → 控制点 → 坐标合并"的**顺序**决定，增删构件会让同一批
+ * 结点整体重新编号，旧荷载于是悄悄指到另一根构件上——没有任何报错，结果
+ * 看起来完整却是另一份模型的响应。所以施加点改为稳定的 `target`（构件端点），
+ * `node` 只保留两个用途：
+ *
+ *  - **旧文档的兼容读入口**：没有 `target` 时派生回退到 `node`（校验器报
+ *    `timeseries-target-missing`，提示改成构件端点）；
+ *  - **映射备忘**：新文档同时写 `node` 时，派生把它当作"上一次解析到的结点号"。
+ *    若这次 `target` 解析出的结点号与它不同，派生在
+ *    `DerivationResult.infos` 里记一条 info（"由 X 变为 Y"），用户能发现
+ *    "我改了构件，这条荷载的作用点跟着变了"。
+ *
+ * ## 自由度
+ *
+ * `dof` 是**每结点**自由度序号 0..5（`ux/uy/uz/rx/ry/rz`），与 IR 一致；
+ * 它在派生时统一换算成全局自由度下标 `(结点 − 1) × dofs + dof`。
  */
 export interface DocumentTimeSeriesLoad {
-  /** 派生后分析模型的结点编号。 */
-  readonly node: number
+  /**
+   * 施加点：构件端点（**新文档必填**；缺省时按旧文档回退到 {@link node}）。
+   *
+   * 类型上写成可选是因为文档来自外部 JSON：旧文档确实没有这个字段，
+   * 而"兼容读入口"意味着派生仍要能读它。**校验器与界面一律要求 `target`**
+   * （缺了就报 `timeseries-target-missing`，不是 warning）。
+   */
+  readonly target?: DocumentTimeSeriesTarget
+  /**
+   * 派生后分析模型的结点编号（旧文档的锚点 / 新文档的映射备忘）。
+   *
+   * 新文档不应把它当施加点使用：它随结点合并顺序变化。见上。
+   */
+  readonly node?: number
   /** 作用的自由度序号，0..5（与 IR 一致）。 */
   readonly dof: number
   /** 时程类型；语义见 {@link TIME_SERIES_KINDS}。 */
