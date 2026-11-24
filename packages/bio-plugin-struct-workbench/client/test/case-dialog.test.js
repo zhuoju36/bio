@@ -25,6 +25,7 @@ import {
   continuationPolicy,
   draftFromCase,
   openCaseDialog,
+  timeLoadRowsOf,
 } from '../case-dialog.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
 import { v4Document } from './fixtures.js'
@@ -481,4 +482,173 @@ test('对话框：左侧列出文档里的既有工况，点击载入表单，�
   byClass(record.root, 'case-list-new').dispatch('click')
   assert.equal(byClass(record.root, 'case-name').value, '')
   assert.equal(byClass(record.root, 'case-type').value, 'linear-static')
+})
+
+/* ───────────── 时程荷载：结构化编辑器（施加点 = 构件端点）───────────── */
+
+test('时程荷载：文档里的 target 荷载 → 结构化行；旧 node 荷载保留为只读备忘', () => {
+  const targetRows = timeLoadRowsOf([
+    { target: { member: 2, end: 'i' }, dof: 3, kind: 'trig', a: 500, b: 0.5, c: 0.25 },
+  ])
+  assert.deepEqual(targetRows, [
+    { member: '2', end: 'i', dof: '3', kind: 'trig', a: '500', b: '0.5', c: '0.25' },
+  ])
+
+  const legacyRows = timeLoadRowsOf([{ node: 7, dof: 2, kind: 'const', a: 1000 }])
+  assert.deepEqual(legacyRows, [
+    { member: '', end: 'j', dof: '2', kind: 'const', a: '1000', b: '', c: '', node: '7' },
+  ])
+})
+
+test('buildCaseDefinition：时程荷载写成 target；const 不带 b/c，旧结点号备忘原样带回', () => {
+  const constDraft = draftFromCase({
+    name: '时程',
+    type: 'time-history',
+    spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 100 },
+  })
+  constDraft.params.timeLoads = [
+    { member: '1', end: 'i', dof: '2', kind: 'const', a: '1000', b: '9', c: '9', node: '5' },
+  ]
+  assert.deepEqual(buildCaseDefinition(constDraft).spec.loads, [
+    { target: { member: 1, end: 'i' }, dof: 2, kind: 'const', a: 1000, node: 5 },
+  ])
+
+  const trigDraft = draftFromCase({
+    name: '时程 2',
+    type: 'time-history',
+    spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 100 },
+  })
+  trigDraft.params.timeLoads = [
+    { member: '1', end: 'j', dof: '0', kind: 'trig', a: '200', b: '0.5', c: '0.1' },
+  ]
+  assert.deepEqual(buildCaseDefinition(trigDraft).spec.loads, [
+    { target: { member: 1, end: 'j' }, dof: 0, kind: 'trig', a: 200, b: 0.5, c: 0.1 },
+  ])
+})
+
+test('校验：时程荷载行非法时就地报错（缺构件 / dof 越界 / trig 周期 / a 空）', () => {
+  const document = v4Document()
+  const draft = draftFromCase({
+    name: '时程',
+    type: 'time-history',
+    spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 100 },
+  })
+  draft.params.timeLoads = [
+    { member: '', end: 'j', dof: '2', kind: 'const', a: '1000', node: '3' },
+    { member: '1', end: 'j', dof: '6', kind: 'const', a: '1000' },
+    { member: '1', end: 'j', dof: '2', kind: 'trig', a: '1000', b: '0', c: '' },
+    { member: '99', end: 'j', dof: '2', kind: 'const', a: '' },
+  ]
+  const errors = caseDraftErrors(draft, document)
+  const field = (name) => errors.find((error) => error.field === name)?.message ?? ''
+  assert.match(field('spec.timeLoads.0.member'), /没有选择施加构件/)
+  assert.match(field('spec.timeLoads.0.member'), /#1/, '错误要给可选构件')
+  assert.match(field('spec.timeLoads.1.dof'), /0–5 的整数/)
+  assert.match(field('spec.timeLoads.2.b'), /周期 b 必须是 > 0/)
+  assert.match(field('spec.timeLoads.3.member'), /不在当前文档中/)
+  assert.match(field('spec.timeLoads.3.a'), /幅值 a 必须是有限数/)
+})
+
+test('对话框：时程荷载结构化编辑——构件下拉取自文档，波形切换只显示用到的参数', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, defaultType: 'time-history' })
+  const record = host.last()
+
+  // 还没有行：给空态说明，添加按钮可点。
+  assert.match(byClass(record.root, 'case-th-empty').textContent, /还没有时程荷载/)
+  byClass(record.root, 'case-th-add').dispatch('click')
+
+  const memberSelect = byClass(record.root, 'case-th-member-0')
+  const labels = memberSelect.childNodes
+    .filter((node) => node.nodeType === 1)
+    .map((node) => node.textContent)
+  assert.ok(
+    labels.some((label) => label.includes('#1') && label.includes('柱') && label.includes('C1')),
+    `构件下拉要显示 #id 类型 名称，实际：${labels.join(' / ')}`,
+  )
+  assert.ok(
+    labels.some((label) => label.includes('(0,0,0)→(0,0,4)')),
+    '构件下拉要显示起点→终点坐标',
+  )
+  assert.equal(memberSelect.value, '1', '新行缺省锚在第一根构件上')
+  assert.equal(byClass(record.root, 'case-th-dof-0').value, '2', '缺省方向 UZ')
+  // const：只有 a，没有 b / c。
+  assert.ok(maybeClass(record.root, 'case-th-a-0'))
+  assert.equal(maybeClass(record.root, 'case-th-b-0'), undefined)
+  assert.equal(maybeClass(record.root, 'case-th-c-0'), undefined)
+
+  // 切到简谐：出现周期 b 与相位 c。
+  const kindSelect = byClass(record.root, 'case-th-kind-0')
+  kindSelect.value = 'trig'
+  kindSelect.dispatch('change')
+  assert.ok(maybeClass(record.root, 'case-th-b-0'), '简谐需要周期 b')
+  assert.ok(maybeClass(record.root, 'case-th-c-0'), '简谐需要相位 c')
+  assert.equal(byClass(record.root, 'case-th-b-0').placeholder, '周期 b (s)')
+})
+
+test('对话框：新建时程工况 → 保存请求体里 spec.loads 是构件端点 + 方向 + 波形', async () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, defaultType: 'time-history' })
+  const record = host.last()
+
+  byClass(record.root, 'case-name').value = '时程'
+  byClass(record.root, 'case-name').dispatch('input')
+  byClass(record.root, 'case-th-add').dispatch('click')
+  byClass(record.root, 'case-th-a-0').value = '1000'
+  byClass(record.root, 'case-th-a-0').dispatch('input')
+  // 施加点改成 i 端，方向改成 UZ（缺省就是 UZ，这里显式走一遍交互）。
+  const endSelect = byClass(record.root, 'case-th-end-0')
+  endSelect.value = 'i'
+  endSelect.dispatch('change')
+  byClass(record.footer, 'case-ok').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.saveCase, [
+    {
+      action: 'create',
+      loadCase: {
+        name: '时程',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 0.01,
+          steps: 100,
+          loads: [{ target: { member: 1, end: 'i' }, dof: 2, kind: 'const', a: 1000 }],
+        },
+      },
+    },
+  ])
+  assert.equal(record.isClosed(), true)
+})
+
+test('对话框：时程荷载行非法就地标红 + 行内说明，且确定被禁用', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, defaultType: 'time-history' })
+  const record = host.last()
+
+  byClass(record.root, 'case-name').value = '时程'
+  byClass(record.root, 'case-name').dispatch('input')
+  byClass(record.root, 'case-th-add').dispatch('click')
+
+  const memberSelect = byClass(record.root, 'case-th-member-0')
+  memberSelect.value = ''
+  memberSelect.dispatch('change')
+
+  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
+  const error = byClass(record.root, 'case-th-error-0')
+  assert.match(error.textContent, /没有选择施加构件/)
+  assert.equal(error.style.display, 'block', '行内错误必须显示')
+  assert.equal(byClass(record.root, 'case-th-row-0').style.borderColor, '#e05c5c')
+
+  memberSelect.value = '1'
+  memberSelect.dispatch('change')
+  assert.equal(byClass(record.footer, 'case-ok').disabled, false)
 })
