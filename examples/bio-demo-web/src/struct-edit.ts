@@ -958,7 +958,8 @@ function parseLinkDefinition(
           'link-invalid',
           `缺少 link 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
             '{"action":"create","link":{"positions":[[0,0,4],[6,0,4]],"stiffness":[0,0,1e6,0,0,0]}}。' +
-            'Link 用两个坐标表达端点（文档层没有可引用的结点 id），刚度是全局坐标 6 个对角分量。',
+            'Link 用两个坐标表达端点（文档层没有结点实体，没有可引用的结点 id），' +
+            '刚度是全局坐标 6 个对角分量。',
           prefix,
         ),
       ],
@@ -993,7 +994,7 @@ function parseLinkDefinition(
         'link-positions-invalid',
         `连接必须给出**两个**端点坐标 [p1, p2]（米，每个 [x, y, z]），` +
           `实际 ${describeValue(rawPositions)}。` +
-          'Link 的端点直接给坐标而不是构件端点：两个坐标会按结点容差与既有构件结点合并。',
+          'Link 的端点直接给坐标而不是构件端点：两个坐标会按同一结点容差与既有构件端点合并。',
         `${prefix}.positions`,
       ),
     )
@@ -1005,7 +1006,7 @@ function parseLinkDefinition(
         issue(
           'link-point-invalid',
           `端点 i 的坐标 ${describeValue(first)} 不是 3 个有限数（米）：` +
-            'NaN / Infinity 会让结点合并键失真，多个坏坐标会并成同一个结点。',
+            'NaN / Infinity 会让坐标合并键失真，多个坏坐标会并成同一个点。',
           `${prefix}.positions[0]`,
         ),
       )

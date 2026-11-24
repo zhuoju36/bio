@@ -22,6 +22,7 @@ import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentLink,
   MaterialDef,
+  Point3,
   ProjectDocument,
   SectionDef,
   SixDof,
@@ -176,7 +177,8 @@ test('Link：批量空数组被拒绝（不占撤销步）；任一条非法时�
   const message = errorMessage(() =>
     store.addLinks([
       newLink({ stiffness: [0, 0, -1, 0, 0, 0] }),
-      newLink({ positions: [[0, 0, 4]] }),
+      // 断言说明：故意构造只有一个端点的畸形定义，验证入口守卫不抛原生 TypeError。
+      newLink({ positions: [[0, 0, 4]] as unknown as readonly [Point3, Point3] }),
       newLink({ stiffness: [0, 0, 0, 0, 0, 0] }),
     ]),
   )
