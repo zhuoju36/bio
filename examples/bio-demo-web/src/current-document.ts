@@ -207,6 +207,23 @@ export class DocumentSession {
   /** 最近一次"用别的文档替换当前模型"留下的撤销点。 */
   #undo: DocumentUndoEntry | undefined
 
+  /**
+   * **逐次编辑**的撤销点（点画端点用），LIFO。
+   *
+   * 为什么需要单独一栈：工作台服务面（`StructAnalysisService`）没有暴露命令栈的
+   * `undo()`，而 `POST /api/struct/undo` 原本只撤销"整份替换文档"。点画是第一条
+   * **在视口里发生的编辑**，用户按 Ctrl+Z 期望"刚画的构件消失"。
+   *
+   * 取舍：这里是**文档级快照**撤销，不是命令栈撤销——撤销后工作台的命令栈会被
+   * 重建（`open()` 换 store）。它只覆盖点画三个端点（构件/结点/支座）；定义、
+   * 荷载编辑仍走各自的界面且不在这里留撤销点。这个边界写在 `struct-undo.ts`，
+   * 不在界面上假装"任何编辑都能 Ctrl+Z"。
+   */
+  readonly #editUndo: DocumentUndoEntry[] = []
+
+  /** 编辑撤销栈上限：文档可能几 MB，留一段历史足够，不无限增长。 */
+  static readonly MAX_EDIT_UNDO = 32
+
   /** 登记一份**按工作区夹具生成**的文档。 */
   rememberFixture(workspaceId: string, document: ProjectDocument): void {
     const guid = document.guid
@@ -275,12 +292,15 @@ export class DocumentSession {
    */
   recordOpen(previous: ProjectDocument | undefined, opened: ProjectDocument): void {
     if (this.isFixtureDocument(opened)) {
+      // 切工作区 = 换场景：两栈都清（旧文档的编辑不能"撤"到新工作区里）。
       this.clearUndo()
     } else if (
       previous !== undefined &&
       typeof previous.guid === 'string' &&
       previous.guid !== opened.guid
     ) {
+      // 整份替换：替换前的编辑历史属于上一份文档，不能跨文档撤销。
+      this.#editUndo.length = 0
       this.captureUndo(previous)
     }
     this.noteOpened(opened)
@@ -315,8 +335,41 @@ export class DocumentSession {
     this.#undo = entry
   }
 
+  /**
+   * 编辑**之前**留一份文档快照（点画端点用）。
+   *
+   * `previous` 必须来自 `service.document()`（深副本）；调用方在 `edit()` 之前
+   * 读取。同一份文档的连续编辑按 LIFO 撤销，最多 `MAX_EDIT_UNDO` 步。
+   */
+  captureEdit(previous: ProjectDocument): void {
+    const origin =
+      this.#active?.origin ?? (this.isFixtureDocument(previous) ? 'fixture' : 'workbench')
+    this.#editUndo.push({
+      document: previous,
+      workspaceId: this.#active?.workspaceId ?? this.fixtureWorkspaceOf(previous),
+      origin,
+    })
+    while (this.#editUndo.length > DocumentSession.MAX_EDIT_UNDO) this.#editUndo.shift()
+  }
+
+  /** 是否有可撤销的编辑。 */
+  get editUndoAvailable(): boolean {
+    return this.#editUndo.length > 0
+  }
+
+  /** 取出最近一次编辑的撤销点（取出即消费；失败时用 {@link pushEditUndo} 放回）。 */
+  takeEditUndo(): DocumentUndoEntry | undefined {
+    return this.#editUndo.pop()
+  }
+
+  /** 编辑撤销失败时把撤销点放回。 */
+  pushEditUndo(entry: DocumentUndoEntry): void {
+    this.#editUndo.push(entry)
+  }
+
   clearUndo(): void {
     this.#undo = undefined
+    this.#editUndo.length = 0
   }
 
   /** 撤销成功：当前归属回到撤销点记录的那一份。 */

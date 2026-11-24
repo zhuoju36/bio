@@ -48,6 +48,7 @@
 | 截面朝向 | `orientation` / `bDir` + `hDir` | 局部轴的摆放 | ✅ 派生时按默认规则算 |
 | 洞口 | `hostMember, position, size` | 板/墙开洞 | ❌ |
 | 连接关系 | 谁和谁相连 | 现在隐含在"端点坐标相同"里 | 🔶 由派生合并 |
+| 孤立结点 | `isolatedNodes?: Point3[]`（只存坐标） | **点画锚点，不是分析实体**：派生不写进 IR、不能直接加支座/荷载（`SupportTarget` 只允许 `member-end`）；连上构件后同坐标条目应在同一撤销步里删除。与构件端点/另一个孤立结点重合只报 warning；坏坐标报 `node-malformed` | ✅ 文档字段 + 仓库 CRUD（可撤销）+ 视口吸附/绘制；`nodeKey` 容差 1e-6 m |
 | 分组归属 | （不存）由 `GroupKindSpec.resolve()` 算 | 楼层/跨/节间/阵列 | ❌ |
 
 ### ② 材料与截面

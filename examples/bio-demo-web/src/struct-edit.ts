@@ -1,0 +1,920 @@
+/**
+ * 3D 点画的**编辑端点**（构件 / 结点 / 支座）：与 HTTP 无关的纯函数。
+ *
+ * 三条路由（HTTP 帧在 `server.ts`，这里只做校验与写文档）：
+ *
+ * ```
+ * POST /api/struct/members     { action:'create'|'update'|'remove', member?, id? }
+ * POST /api/struct/nodes       { action:'create'|'remove', point?, index? }
+ * POST /api/struct/restraints  { action:'create'|'remove', support?, id? }
+ * ```
+ *
+ * ## 统一响应
+ *
+ * ```ts
+ * { ok: true,  action, id?, index?, issues, notes? }   // 200
+ * { ok: false, issues }                                // 400
+ * ```
+ *
+ * `issues` 是**全部**问题（不是第一条）：点画对话框按字段把红框打在对应输入上，
+ * 一次列全才能改一次就成功。每条形如
+ * `{ code, message, field, severity }`，`field` 指到请求体路径
+ * （`member.points[1]`、`member.sectionId`、`support.preset`…）。
+ *
+ * ## 为什么全部走 `edit()`
+ *
+ * 与荷载 / 定义端点同一理由：编辑要能撤销、要发 `struct/document-changed`、
+ * 要与求解互斥。服务面的 `edit()` 是唯一同时满足这三条的入口（ADR-0017 §一：
+ * 编辑不自动重算）。这里**不**直接拿 store 写文档。
+ *
+ * ## 校验在 `edit()` 之前
+ *
+ * `edit()` 回调里抛错时，前面的写入已经进了命令栈——"改一半再报错"会让撤销粒度
+ * 与用户预期对不上。所以字段级校验（种类、端点、截面/材料引用、长度）全部在
+ * `edit()` 之前完成，一次列全。`edit()` 之后再做一次 `validateProjectDocument`，
+ * 把"改完的文档还有哪些问题"随成功响应带出去（编辑本身不回滚，撤销是一条命令）。
+ *
+ * ## 文档 schema 里"结点"怎么表达
+ *
+ * 文档层**没有结点实体**：构件用 `points` 坐标，派生时按 `nodeKey`
+ * （1e-6 m 容差）把重合端点合并成结点。所以"共享端点复用"不是"引用同一个结点
+ * id"，而是**把端点坐标对齐到已有控制点**——坐标量化到同一个 `nodeKey` 后，
+ * 派生自然只产生一个结点。本模块在写入前做这一步对齐（客户端已按 10 px 吸附，
+ * 这里再做一次量化兜底），并把"已删除被端点取代的孤立结点"写进 `notes`。
+ *
+ * 孤立结点（`ProjectDocument.isolatedNodes`）是**点画锚点**，不是分析实体：
+ * 它们能吸附、能作为构件起点，但不能直接加支座/荷载（`SupportTarget` 只允许
+ * `member-end`）。
+ */
+
+import {
+  MEMBER_ENDS,
+  NODE_SNAP_TOLERANCE,
+  SUPPORT_PRESETS,
+  SUPPORT_PRESET_FIXED,
+  StructSpecializationRegistry,
+  nodeKey,
+  validateProjectDocument,
+} from '@zhuoju36/bio-struct-analysis'
+import type {
+  DocumentIssue,
+  DocumentMember,
+  MemberEnd,
+  MemberKind,
+  Point3,
+  ProjectDocument,
+  SixDof,
+  Support,
+  SupportPreset,
+} from '@zhuoju36/bio-struct-analysis'
+import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+
+/**
+ * 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。
+ *
+ * 不直接声明 `StructAnalysisService`：端点只关心"读文档 / 走一次可撤销编辑"，
+ * 依赖整张服务面会让测试必须伪造三十个用不到的方法。
+ */
+export interface StructEditService {
+  /** 当前文档（深副本）。未打开时抛可操作错误。 */
+  document(): ProjectDocument
+  /** 一次可撤销编辑；回调里抛错时不吞异常。 */
+  edit(mutate: (store: StructModelStore) => void): void
+}
+
+/** 编辑动作。 */
+export type StructEditAction = 'create' | 'update' | 'remove'
+
+/** 一条可操作问题。`field` 指向请求体里的路径（客户端据此定位输入框）。 */
+export interface StructEditIssue {
+  readonly code: string
+  readonly message: string
+  readonly field: string
+  /** 请求被拒时全是 error；成功响应里的 `issues` 是文档校验结果（含 warning）。 */
+  readonly severity: 'error' | 'warning'
+}
+
+/** 一次编辑的结果。 */
+export type StructEditResult =
+  | {
+      readonly ok: true
+      readonly action: StructEditAction
+      /** 新建/更新/删除的实体 id（孤立结点没有 id，见 `index`）。 */
+      readonly id?: number
+      /** 孤立结点在 `isolatedNodes` 里的下标。 */
+      readonly index?: number
+      /** 文档校验结果（error + warning）；空数组 = 文档仍自洽。 */
+      readonly issues: readonly StructEditIssue[]
+      /** 对人可见的动作说明（如"端点复用构件 3 的 j 端"）。 */
+      readonly notes?: readonly string[]
+    }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
+
+/** 点画允许新建的构件种类（对话框只提供梁/柱；桁架留给后续的只受轴力单元）。 */
+export const DRAWABLE_MEMBER_KINDS = ['beam', 'column', 'truss'] as const
+
+/** 支座预设的中文名（消息与客户端共用一份措辞）。 */
+const PRESET_LABELS: Readonly<Record<SupportPreset, string>> = {
+  fixed: '固定',
+  pinned: '铰接',
+  roller: '滚动',
+  spring: '弹性',
+  'one-way': '单向',
+}
+
+/* ────────────────────────────── 小工具 ────────────────────────────── */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isEntityId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+}
+
+function isNonNegativeIndex(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function isPoint3(value: unknown): value is Point3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  )
+}
+
+/** 安全地把未知值写进错误消息（不依赖可能抛错的 ToPrimitive）。 */
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  if (typeof value === 'number') return String(value)
+  if (typeof value === 'string') return JSON.stringify(value)
+  try {
+    const json = JSON.stringify(value)
+    if (json !== undefined) return json
+  } catch {
+    // BigInt / 循环引用 / 被破坏的 toJSON
+  }
+  return `<${typeof value}>`
+}
+
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message
+  try {
+    return String(error)
+  } catch {
+    return '<无法显示的错误>'
+  }
+}
+
+function issue(
+  code: string,
+  message: string,
+  field: string,
+  severity: StructEditIssue['severity'] = 'error',
+): StructEditIssue {
+  return { code, message, field, severity }
+}
+
+function fail(issues: readonly StructEditIssue[]): StructEditResult {
+  return { ok: false, issues }
+}
+
+/** 读当前文档；未打开时给出可操作错误。 */
+function currentDocument(
+  service: StructEditService,
+): { readonly ok: true; readonly document: ProjectDocument } | { readonly ok: false; readonly result: StructEditResult } {
+  let document: ProjectDocument
+  try {
+    document = service.document()
+  } catch (error) {
+    return {
+      ok: false,
+      result: fail([
+        issue(
+          'document-missing',
+          `还没有打开项目文档，无法点画建模：${messageOf(error)}。` +
+            '请先在演示页打开一个工作区（或调用 POST /api/struct/open）。',
+          'document',
+        ),
+      ]),
+    }
+  }
+  return { ok: true, document }
+}
+
+/**
+ * 编辑**之前**先校验当前文档。
+ *
+ * 文档已经有 error 时拒绝写入：点画是在几何上叠加构件，若 id/引用本身已经坏了，
+ * 新实体会让"哪一根是刚画的"更难定位，而用户应该先通过定义/文件页把文档修好。
+ * 这里列出全部 error 的 code + message，而不是一句"文档无效"。
+ */
+function documentErrorsOf(document: ProjectDocument): readonly StructEditIssue[] {
+  const report = validateProjectDocument(document, {
+    specializations: new StructSpecializationRegistry(),
+  })
+  return report.issues
+    .filter((candidate) => candidate.severity === 'error')
+    .map((candidate) =>
+      issue(
+        `document-${candidate.code}`,
+        candidate.message,
+        typeof candidate.subject === 'string' ? candidate.subject : 'document',
+      ),
+    )
+}
+
+/** 编辑**之后**再校验一次，把文档当前问题（含 warning）随成功响应带出。 */
+function documentIssuesAfter(service: StructEditService): readonly StructEditIssue[] {
+  try {
+    const report = validateProjectDocument(service.document(), {
+      specializations: new StructSpecializationRegistry(),
+    })
+    return report.issues.map((candidate: DocumentIssue) =>
+      issue(
+        candidate.code,
+        candidate.message,
+        typeof candidate.subject === 'string' ? candidate.subject : 'document',
+        candidate.severity,
+      ),
+    )
+  } catch (error) {
+    // 读不回文档是"编辑成功但读不到结果"，不能伪装成 0 问题。
+    return [
+      issue(
+        'document-readback-failed',
+        `编辑已写入，但读回文档失败：${messageOf(error)}。请刷新页面确认结果。`,
+        'document',
+      ),
+    ]
+  }
+}
+
+/* ───────────────────── 构件：解析 / 端点复用 / 请求 ───────────────────── */
+
+/** 一个可复用的控制点（构件端点 / 板墙角点 / 孤立结点）。 */
+interface ControlPoint {
+  readonly point: Point3
+  readonly label: string
+}
+
+/** 文档里所有"已有结点"的坐标（写入前对齐用）。 */
+function existingControlPoints(document: ProjectDocument): readonly ControlPoint[] {
+  const points: ControlPoint[] = []
+  for (const member of document.members) {
+    if (!Array.isArray(member.points)) continue
+    for (const [index, point] of member.points.entries()) {
+      if (!isPoint3(point)) continue
+      const end = index === 0 ? 'i' : index === member.points.length - 1 ? 'j' : ''
+      points.push({
+        point,
+        label: end === '' ? `构件 ${member.id} 的控制点` : `构件 ${member.id} 的 ${end} 端`,
+      })
+    }
+    if (Array.isArray(member.corners)) {
+      for (const corner of member.corners) {
+        if (isPoint3(corner)) points.push({ point: corner, label: `构件 ${member.id} 的角点` })
+      }
+    }
+  }
+  for (const [index, point] of (document.isolatedNodes ?? []).entries()) {
+    if (isPoint3(point)) points.push({ point, label: `孤立结点 isolatedNodes[${index}]` })
+  }
+  return points
+}
+
+/** 端点坐标对齐到已有控制点；返回对齐后的坐标与说明（`undefined` = 没有重合）。 */
+function reuseEndpoint(
+  point: Point3,
+  controlPoints: readonly ControlPoint[],
+): { readonly point: Point3; readonly note: string } | undefined {
+  const key = nodeKey(point)
+  const match = controlPoints.find((candidate) => nodeKey(candidate.point) === key)
+  if (match === undefined) return undefined
+  return {
+    point: [match.point[0], match.point[1], match.point[2]],
+    note: `端点 (${point.map((value) => value.toFixed(3)).join(', ')}) 复用${match.label}（坐标已对齐，派生不会多出结点）`,
+  }
+}
+
+/** 构件端点坐标（`i` = 第一个控制点，`j` = 最后一个）；几何畸形时 `undefined`。 */
+function memberEndpoint(member: DocumentMember, end: MemberEnd): Point3 | undefined {
+  if (!Array.isArray(member.points) || member.points.length === 0) return undefined
+  const point = end === 'i' ? member.points[0] : member.points[member.points.length - 1]
+  return isPoint3(point) ? point : undefined
+}
+
+/** 落在新建构件端点上的孤立结点条数（用于 `notes`；真正的删除由 store 在同一命令里做）。 */
+function isolatedNodesConsumedAt(
+  document: ProjectDocument,
+  points: readonly Point3[],
+): number {
+  const keys = new Set(points.map((point) => nodeKey(point)))
+  return (document.isolatedNodes ?? []).filter((point) => isPoint3(point) && keys.has(nodeKey(point)))
+    .length
+}
+
+/**
+ * 解析并校验 `member` 定义。**一次收集全部问题**，不在第一条就返回。
+ *
+ * `context.targetId` 是 update 的目标 id：截面/材料引用校验与 delete 语义无关，
+ * 这里只用来决定错误里说"新建"还是"更新"。
+ */
+function parseMemberDefinition(
+  raw: unknown,
+  document: ProjectDocument,
+): { readonly ok: true; readonly definition: Omit<DocumentMember, 'id'>; readonly points: readonly [Point3, Point3] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  const issues: StructEditIssue[] = []
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'member-invalid',
+          `缺少 member 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
+            '{"action":"create","member":{"kind":"beam","points":[[0,0,0],[6,0,0]],"sectionId":1,"materialId":2}}。',
+          'member',
+        ),
+      ],
+    }
+  }
+
+  const kind = raw['kind']
+  if (typeof kind !== 'string' || !(DRAWABLE_MEMBER_KINDS as readonly string[]).includes(kind)) {
+    issues.push(
+      issue(
+        'member-kind-invalid',
+        `构件种类必须是 ${DRAWABLE_MEMBER_KINDS.join(' / ')} 之一，实际 ${describeValue(kind)}。` +
+          '支撑 / 板 / 墙不在点画构件端点里：支撑与桁架需要只受轴力的单元，板墙要四角点。',
+        'member.kind',
+      ),
+    )
+  }
+
+  const rawPoints = raw['points']
+  let points: [Point3, Point3] | undefined
+  if (!Array.isArray(rawPoints) || rawPoints.length !== 2) {
+    issues.push(
+      issue(
+        'member-points-invalid',
+        `构件必须有**两个**端点坐标（每个 [x, y, z]，米），实际 ${describeValue(rawPoints)}。`,
+        'member.points',
+      ),
+    )
+  } else {
+    const first: unknown = rawPoints[0]
+    const second: unknown = rawPoints[1]
+    if (!isPoint3(first)) {
+      issues.push(
+        issue(
+          'member-points-invalid',
+          `起点 ${describeValue(first)} 不是 3 个有限数（米）。`,
+          'member.points[0]',
+        ),
+      )
+    }
+    if (!isPoint3(second)) {
+      issues.push(
+        issue(
+          'member-points-invalid',
+          `终点 ${describeValue(second)} 不是 3 个有限数（米）。`,
+          'member.points[1]',
+        ),
+      )
+    }
+    if (isPoint3(first) && isPoint3(second)) {
+      if (nodeKey(first) === nodeKey(second)) {
+        issues.push(
+          issue(
+            'member-zero-length',
+            `两端点重合（长度 0）：(${first.join(', ')}) 与 (${second.join(', ')}) 落在` +
+              `同一结点容差 ${NODE_SNAP_TOLERANCE} m 内。构件必须有非零长度；` +
+              '请点两个不同的位置，或先改用「结点」放置锚点。',
+            'member.points',
+          ),
+        )
+      } else {
+        points = [first, second]
+      }
+    }
+  }
+
+  const sectionId = raw['sectionId']
+  if (!isEntityId(sectionId)) {
+    issues.push(
+      issue(
+        'member-section-invalid',
+        `截面 id 必须是正整数，实际 ${describeValue(sectionId)}；请先选一个截面定义。`,
+        'member.sectionId',
+      ),
+    )
+  } else if (document.sections.every((candidate) => candidate.id !== sectionId)) {
+    issues.push(
+      issue(
+        'member-section-missing',
+        `截面 id ${sectionId} 不在当前文档里（可能已被删除）。` +
+          `可用截面：${document.sections.map((candidate) => `#${candidate.id} ${candidate.name}`).join('、') || '（没有）'}。`,
+        'member.sectionId',
+      ),
+    )
+  }
+
+  const materialId = raw['materialId']
+  if (!isEntityId(materialId)) {
+    issues.push(
+      issue(
+        'member-material-invalid',
+        `材料 id 必须是正整数，实际 ${describeValue(materialId)}；请先选一个材料定义。`,
+        'member.materialId',
+      ),
+    )
+  } else if (document.materials.every((candidate) => candidate.id !== materialId)) {
+    issues.push(
+      issue(
+        'member-material-missing',
+        `材料 id ${materialId} 不在当前文档里（可能已被删除）。` +
+          `可用材料：${document.materials.map((candidate) => `#${candidate.id} ${candidate.name}`).join('、') || '（没有）'}。`,
+        'member.materialId',
+      ),
+    )
+  }
+
+  const name = raw['name']
+  if (name !== undefined && name !== null && (typeof name !== 'string' || name.trim() === '')) {
+    issues.push(
+      issue(
+        'member-name-invalid',
+        `构件名称必须是非空字符串（或省略），实际 ${describeValue(name)}。`,
+        'member.name',
+      ),
+    )
+  }
+
+  // 显式收窄：`isEntityId` 的守卫写在 if 里、收集 issues 而不是提前 return，
+  // TS 不会把 unknown 收窄到 number；这里用局部常量再判一次，不写非空断言。
+  const validSectionId = isEntityId(sectionId) ? sectionId : undefined
+  const validMaterialId = isEntityId(materialId) ? materialId : undefined
+  if (
+    issues.length > 0 ||
+    points === undefined ||
+    validSectionId === undefined ||
+    validMaterialId === undefined
+  ) {
+    return { ok: false, issues }
+  }
+
+  const definition: Omit<DocumentMember, 'id'> = {
+    kind: kind as MemberKind,
+    points,
+    sectionId: validSectionId,
+    materialId: validMaterialId,
+    ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}),
+  }
+  return { ok: true, definition, points }
+}
+
+/**
+ * 处理一次构件编辑（create / update / remove）。
+ *
+ * create 的两端点按 `nodeKey` 对齐到已有控制点（共享端点复用）；若端点落在
+ * 孤立结点上，store 会在**同一条撤销命令**里删掉该孤立结点（`consumeIsolatedNodes`）。
+ */
+export function membersRequest(service: StructEditService, payload: unknown): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const action = payload['action']
+  if (action !== 'create' && action !== 'update' && action !== 'remove') {
+    return fail([
+      issue(
+        'action-invalid',
+        `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
+        'action',
+      ),
+    ])
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，点画写入会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单），再画构件。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+
+  if (action === 'remove') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail([issue('id-invalid', `删除构件需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
+    }
+    const member = document.members.find((candidate) => candidate.id === id)
+    if (member === undefined) {
+      return fail([issue('member-not-found', `构件 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
+    }
+    try {
+      service.edit((store) => {
+        store.removeMember(id)
+      })
+    } catch (error) {
+      return fail([issue('member-remove-failed', messageOf(error), 'id')])
+    }
+    return { ok: true, action, id, issues: documentIssuesAfter(service) }
+  }
+
+  let targetId: number | undefined
+  if (action === 'update') {
+    const rawId = payload['id']
+    if (!isEntityId(rawId)) {
+      return fail([
+        issue('id-invalid', `更新构件需要正整数 id，实际 ${describeValue(rawId)}。`, 'id'),
+      ])
+    }
+    if (document.members.every((candidate) => candidate.id !== rawId)) {
+      return fail([
+        issue('member-not-found', `构件 id ${rawId} 不在当前文档中，可能已被删除。`, 'id'),
+      ])
+    }
+    targetId = rawId
+  }
+
+  const parsed = parseMemberDefinition(payload['member'], document)
+  if (!parsed.ok) return fail(parsed.issues)
+
+  // create：端点对齐到已有控制点（"共享端点复用"），并在同一条命令里消费孤立结点。
+  const notes: string[] = []
+  let definition = parsed.definition
+  let points: readonly [Point3, Point3] = parsed.points
+  if (action === 'create') {
+    const controlPoints = existingControlPoints(document)
+    const first = reuseEndpoint(points[0], controlPoints)
+    const second = reuseEndpoint(points[1], controlPoints)
+    if (first !== undefined) notes.push(first.note)
+    if (second !== undefined) notes.push(second.note)
+    points = [first?.point ?? points[0], second?.point ?? points[1]]
+    if (nodeKey(points[0]) === nodeKey(points[1])) {
+      return fail([
+        issue(
+          'member-zero-length',
+          '端点对齐到已有结点后两端重合（长度 0）：请选择两个不同的位置。',
+          'member.points',
+        ),
+      ])
+    }
+    definition = { ...definition, points }
+    const consumed = isolatedNodesConsumedAt(document, points)
+    if (consumed > 0) {
+      notes.push(`已删除 ${consumed} 个被端点取代的孤立结点（与新建构件同一步，可一次撤销）`)
+    }
+  }
+
+  try {
+    if (action === 'create') {
+      let createdId = 0
+      service.edit((store) => {
+        createdId = store.addMember(definition, { consumeIsolatedNodes: true })
+      })
+      return {
+        ok: true,
+        action,
+        id: createdId,
+        issues: documentIssuesAfter(service),
+        ...(notes.length === 0 ? {} : { notes }),
+      }
+    }
+    if (targetId === undefined) {
+      // 上面的 update 分支已经校验过 id；这里是给类型系统的显式出口。
+      return fail([issue('id-invalid', '更新构件需要正整数 id。', 'id')])
+    }
+    service.edit((store) => {
+      store.updateMember(targetId, definition)
+    })
+    return { ok: true, action, id: targetId, issues: documentIssuesAfter(service) }
+  } catch (error) {
+    return fail([issue(`${action}-member-failed`, messageOf(error), 'member')])
+  }
+}
+
+/* ─────────────────────────── 结点：请求 ─────────────────────────── */
+
+/**
+ * 处理一次孤立结点编辑（create / 按 `index` 删除）。
+ *
+ * 孤立结点是**点画锚点**、不是分析实体：这里只写 `isolatedNodes`，派生不变、
+ * 结果不失效。删除按下标（没有 id，也没有其它实体引用它）。
+ */
+export function nodesRequest(service: StructEditService, payload: unknown): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const action = payload['action']
+  if (action !== 'create' && action !== 'remove') {
+    return fail([
+      issue(
+        'action-invalid',
+        `action=${describeValue(action)} 不受支持；结点端点只支持 create / remove。`,
+        'action',
+      ),
+    ])
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+
+  if (action === 'remove') {
+    const index = payload['index']
+    const nodes = document.isolatedNodes ?? []
+    if (!isNonNegativeIndex(index) || index >= nodes.length) {
+      return fail([
+        issue(
+          'node-index-invalid',
+          `孤立结点下标 ${describeValue(index)} 越界：当前有 ${nodes.length} 个孤立结点，` +
+            `合法下标是 0–${Math.max(0, nodes.length - 1)}。`,
+          'index',
+        ),
+      ])
+    }
+    try {
+      service.edit((store) => {
+        store.removeIsolatedNode(index)
+      })
+    } catch (error) {
+      return fail([issue('node-remove-failed', messageOf(error), 'index')])
+    }
+    return { ok: true, action, index, issues: documentIssuesAfter(service) }
+  }
+
+  const point = payload['point']
+  if (!isPoint3(point)) {
+    return fail([
+      issue(
+        'node-point-invalid',
+        `孤立结点坐标必须是 3 个有限数（米），实际 ${describeValue(point)}。`,
+        'point',
+      ),
+    ]);
+  }
+  try {
+    let createdIndex = 0
+    service.edit((store) => {
+      createdIndex = store.addIsolatedNode(point)
+    })
+    return { ok: true, action, index: createdIndex, issues: documentIssuesAfter(service) }
+  } catch (error) {
+    return fail([issue('node-create-failed', messageOf(error), 'point')])
+  }
+}
+
+/* ─────────────────────────── 支座：请求 ─────────────────────────── */
+
+/** 6 个有限数（弹簧 / 沉降）。 */
+function isSixDof(value: unknown): value is SixDof {
+  return (
+    Array.isArray(value) &&
+    value.length === 6 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  )
+}
+
+/**
+ * 处理一次支座编辑（create / 按 id 删除）。
+ *
+ * ## 预设与六个自由度开关
+ *
+ * 文档层的 `preset` 是**唯一**真相，`fixed` 掩码只能与
+ * `SUPPORT_PRESET_FIXED[preset]` 一致（两套真相会让派生结果取决于读哪一边）。
+ * 所以：
+ *  - 请求可省略 `fixed`（由预设解析）；
+ *  - 给了就必须等于预设映射，否则报错并给出两个掩码的二进制对照；
+ *  - 客户端对话框的六个复选框因此是**预设的只读回显**，不是自由组合——
+ *    要表达"自定义固定组合"需要新的预设/字段，属于 schema 演进。
+ *
+ * ## 为什么不能锚在孤立结点上
+ *
+ * `SupportTarget` 只允许 `member-end`。用户选中孤立结点时，客户端给出
+ * "请先连一根构件"的可操作提示；端点这里也拒绝 `member` 指向一个不存在构件。
+ */
+export function restraintsRequest(service: StructEditService, payload: unknown): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const action = payload['action']
+  if (action !== 'create' && action !== 'remove') {
+    return fail([
+      issue(
+        'action-invalid',
+        `action=${describeValue(action)} 不受支持；支座端点只支持 create / remove。`,
+        'action',
+      ),
+    ])
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+
+  if (action === 'remove') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail([issue('id-invalid', `删除支座需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
+    }
+    if (document.supports.every((candidate) => candidate.id !== id)) {
+      return fail([issue('support-not-found', `支座 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
+    }
+    try {
+      service.edit((store) => {
+        store.removeSupport(id)
+      })
+    } catch (error) {
+      return fail([issue('support-remove-failed', messageOf(error), 'id')])
+    }
+    return { ok: true, action, id, issues: documentIssuesAfter(service) }
+  }
+
+  const raw = payload['support']
+  if (!isRecord(raw)) {
+    return fail([
+      issue(
+        'support-invalid',
+        `缺少 support 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
+          '{"action":"create","support":{"member":1,"end":"i","preset":"fixed"}}。',
+        'support',
+      ),
+    ])
+  }
+  const issues: StructEditIssue[] = []
+
+  const memberId = raw['member']
+  const member =
+    isEntityId(memberId) ? document.members.find((candidate) => candidate.id === memberId) : undefined
+  if (member === undefined) {
+    issues.push(
+      issue(
+        'support-member-invalid',
+        `支座必须锚在一根已有构件的端点上：member=${describeValue(memberId)} 不是当前文档里的构件 id。` +
+          '孤立结点不能直接加支座——请先连一根构件（文档层没有结点实体，SupportTarget 只允许 member-end）。',
+        'support.member',
+      ),
+    )
+  }
+
+  const end = raw['end']
+  if (end !== 'i' && end !== 'j') {
+    issues.push(
+      issue(
+        'support-end-invalid',
+        `构件端部必须是 ${MEMBER_ENDS.join(' / ')} 之一，实际 ${describeValue(end)}。`,
+        'support.end',
+      ),
+    )
+  }
+
+  const preset = raw['preset']
+  if (typeof preset !== 'string' || !(SUPPORT_PRESETS as readonly string[]).includes(preset)) {
+    issues.push(
+      issue(
+        'support-preset-invalid',
+        `支座预设必须是 ${SUPPORT_PRESETS.map((candidate) => `${candidate}（${PRESET_LABELS[candidate]}）`).join(' / ')} 之一，` +
+          `实际 ${describeValue(preset)}。`,
+        'support.preset',
+      ),
+    )
+  }
+
+  const fixed = raw['fixed']
+  if (fixed !== undefined) {
+    if (typeof fixed !== 'number' || !Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
+      issues.push(
+        issue(
+          'support-fixed-invalid',
+          `固定掩码 fixed=${describeValue(fixed)} 必须是 0–63 的整数（6 个自由度各一位）。`,
+          'support.fixed',
+        ),
+      )
+    } else if (typeof preset === 'string' && (SUPPORT_PRESETS as readonly string[]).includes(preset)) {
+      const expected = SUPPORT_PRESET_FIXED[preset as SupportPreset]
+      if (fixed !== expected) {
+        issues.push(
+          issue(
+            'support-mask-preset-mismatch',
+            `预设 ${preset}（${PRESET_LABELS[preset as SupportPreset]}）按唯一映射应固定 ` +
+              `0b${expected.toString(2).padStart(6, '0')}，实际 fixed=0b${fixed.toString(2).padStart(6, '0')}。` +
+              '预设与掩码是两套真相，必须一致；请改预设或去掉 fixed（由预设解析）。',
+            'support.fixed',
+          ),
+        )
+      }
+    }
+  }
+
+  const springs = raw['springs']
+  if (springs !== undefined) {
+    if (!isSixDof(springs)) {
+      issues.push(
+        issue(
+          'support-springs-invalid',
+          `弹簧刚度必须是 6 个有限数（N/m、N·m/rad），实际 ${describeValue(springs)}。`,
+          'support.springs',
+        ),
+      )
+    } else if (springs.some((value) => value < 0)) {
+      issues.push(
+        issue(
+          'support-springs-negative',
+          `弹簧刚度 ${describeValue(springs)} 含负值：负刚度会让结构自激失稳，分量必须 ≥ 0。`,
+          'support.springs',
+        ),
+      )
+    }
+  } else if (preset === 'spring') {
+    issues.push(
+      issue(
+        'support-springs-missing',
+        '弹性支座（preset: spring）必须给出 6 个弹簧刚度；缺刚度等于一个什么都不约束的空支座。',
+        'support.springs',
+      ),
+    )
+  }
+
+  const settlement = raw['settlement']
+  if (settlement !== undefined && !isSixDof(settlement)) {
+    issues.push(
+      issue(
+        'support-settlement-invalid',
+        `支座沉降必须是 6 个有限数（m、rad），实际 ${describeValue(settlement)}。`,
+        'support.settlement',
+      ),
+    )
+  }
+
+  if (issues.length > 0) return fail(issues)
+  if (member === undefined) {
+    // 类型收窄出口：member 缺失时上面一定已经 push 了 issue 并返回；
+    // 这里不写非空断言，是为了让"将来有人删掉那条校验"时仍然安全。
+    return fail([
+      issue('support-member-invalid', '支座必须锚在一根已有构件的端点上。', 'support.member'),
+    ])
+  }
+  const anchor = memberEndpoint(member, end as MemberEnd)
+  if (anchor === undefined) {
+    return fail([
+      issue(
+        'support-end-missing',
+        `构件 ${member.id} 的 ${String(end)} 端没有可用的控制点坐标，无法锚定支座；请先修正该构件几何。`,
+        'support.end',
+      ),
+    ])
+  }
+
+  // 同一物理结点上已存在支座时先给出可操作错误（store 也会拦，这里能指名现有支座）。
+  const key = nodeKey(anchor)
+  const conflicting = document.supports.filter((candidate) => {
+    const target = candidate.target
+    if (target === undefined || target.kind !== 'member-end') return false
+    const owner = document.members.find((item) => item.id === target.member)
+    if (owner === undefined) return false
+    const point = memberEndpoint(owner, target.end)
+    return point !== undefined && nodeKey(point) === key
+  })
+  if (conflicting.length > 0) {
+    return fail([
+      issue(
+        'support-target-duplicate',
+        `该结点上已有支座：${conflicting.map((candidate) => `支座 ${candidate.id}`).join('、')}；` +
+          '同一结点不能有两个支座，请先删除多余的，或把预设合并成一个。',
+        'support',
+      ),
+    ])
+  }
+
+  // 运行时值已通过上面的守卫；这里收窄成具体类型（不写非空断言），
+  // `exactOptionalPropertyTypes` 下 `undefined` 不能出现在可选键上。
+  const fixedValue = typeof fixed === 'number' ? fixed : undefined
+  const springsValue = isSixDof(springs) ? springs : undefined
+  const settlementValue = isSixDof(settlement) ? settlement : undefined
+  const definition: Omit<Support, 'id'> = {
+    target: { kind: 'member-end', member: member.id, end: end as MemberEnd },
+    preset: preset as SupportPreset,
+    ...(fixedValue === undefined ? {} : { fixed: fixedValue }),
+    ...(springsValue === undefined ? {} : { springs: springsValue }),
+    ...(settlementValue === undefined ? {} : { settlement: settlementValue }),
+  }
+  try {
+    let createdId = 0
+    service.edit((store) => {
+      createdId = store.addSupport(definition)
+    })
+    return { ok: true, action, id: createdId, issues: documentIssuesAfter(service) }
+  } catch (error) {
+    return fail([issue('support-create-failed', messageOf(error), 'support')])
+  }
+}

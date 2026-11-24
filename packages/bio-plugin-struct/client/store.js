@@ -251,6 +251,55 @@ export const store = {
     this.emit()
   },
 
+  /**
+   * 只重拉**几何快照**（`/api/state`），不求解。
+   *
+   * 3D 点画是第一条"在视口里改文档"的路径：服务端编辑成功之后，面板靠
+   * `struct/document-changed`（SSE）自己刷新，但画布的结点/构件来自
+   * `/api/state`，走的是另一条通道——不重拉就会"树里多了构件、画布没有"。
+   *
+   * ## 为什么不直接 `openWorkspace()`（那会重算）
+   *
+   * 编辑不自动重算（ADR-0017 §一）：新画的构件可能还没连上结构，一重算就是
+   * 奇异矩阵/求解失败，而用户的下一步很可能是继续画。所以这里只换几何，
+   * 并把**旧结果**显式作废（清空 solution/modal/buckling）——保留一份按旧结点
+   * 编号算出来的位移图，比不画更危险（变形图会连到错误的结点上）。
+   *
+   * `/api/state` 的 `projectDocument` 与几何同源，顺手落地：否则孤立结点
+   * （只存在于文档层）要等下一次求解/刷新才出现。
+   *
+   * @returns {Promise<boolean>} 是否真的更新了（工作区在请求期间被切走时为 false）
+   */
+  async refreshGeometry() {
+    const workspaceId = this.workspaceId
+    if (typeof workspaceId !== 'string' || workspaceId === '') return false
+    try {
+      const response = await fetch(`/api/state?workspace=${encodeURIComponent(workspaceId)}`)
+      if (!response.ok) return false
+      const payload = await response.json()
+      if (workspaceId !== this.workspaceId) return false
+      if (payload === null || typeof payload !== 'object') return false
+      this.geometry = payload
+      this.workspace = payload.workspace ?? this.workspace
+      this.documentOrigin = typeof payload.origin === 'string' ? payload.origin : this.documentOrigin
+      // 只有"工作台里的文档"才可作为面板/画布的文档真相；夹具正文不覆盖它。
+      if (payload.origin === 'workbench' && isRecord(payload.projectDocument)) {
+        this.document = payload.projectDocument
+        this.documentError = null
+      }
+      // 几何变了，按旧结点编号算出的结果一律不再展示。
+      this.solution = null
+      this.modal = null
+      this.buckling = null
+      this.setStatus('模型已修改：结果已失效，按 F5 重新求解')
+      this.emit()
+      return true
+    } catch (error) {
+      console.warn('[bio-demo] 编辑后重拉几何失败', error)
+      return false
+    }
+  },
+
   setWorkspaceSections(workspaceId, sections) {
     this.sectionsByWorkspace = {
       ...this.sectionsByWorkspace,

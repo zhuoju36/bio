@@ -1,0 +1,135 @@
+/**
+ * 「建模」页三条**真命令**：构件 / 结点 / 支座（3D 点画入口）。
+ *
+ * 之前这三条在 `examples/bio-demo-web/public/ribbon-skeleton.js` 里是 `planned`
+ * 占位（禁用、tooltip "规划中"）。本模块用**同一个 id** 注册真命令；合并到主分支
+ * 时删掉骨架里对应占位即可（同 id 会抛错，注册器已按 id 去重告警）。
+ *
+ * ## 为什么和 `view-commands.js` 分成两个模块
+ *
+ * 视图/结果命令是**纯显示状态**（store 里的布尔值），注册器可以在 store 变化后
+ * 重跑；点画命令有**会话态**（绘制模式在视口实例里），标题必须现读
+ * `viewport.drawState()`，模式变化由视口通过 `onDrawModeChange` 通知重注册。
+ * 两者状态源不同，混在一个 `commands()` 里会让"重注册条件"变得不可解释。
+ *
+ * ## `✓ 绘制中` 写在标题里
+ *
+ * 与「显示荷载」等勾选命令同一套约定：`enabled` 表示"能不能点"，不是"当前是否
+ * 激活"。绘制态用标题 `✓ 绘制中` + 提示条正文表达，不用禁用（禁用会让用户以为
+ * 功能坏了）。再次点击同一命令 = 退出绘制态（`viewport.toggleDraw` 的语义）。
+ *
+ * ## tooltip
+ *
+ * `bio-ui` 的按钮 tooltip 对普通命令取**标题**（没有单独的 tooltip 字段），所以
+ * 标题只有 "构件"/"结点"/"支座" / "✓ 绘制中"。操作说明放在画布顶部提示条里
+ * （进入绘制态后由视口写入），这是用户裁决的"命令下一步只放提示条"。
+ */
+
+import { DRAW_MODES, drawCommandTitle } from './draw.js'
+import { createRibbonCommandRegistrar } from './view-commands.js'
+
+/** 点画命令挂在「建模」选项卡。 */
+export const MODEL_TAB = 'model'
+
+/** 24×24 Inline SVG（与骨架占位同形，删占位后按钮外观不跳变）。 */
+const svg = (body) =>
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" ' +
+  `stroke-linejoin="round" aria-hidden="true">${body}</svg>`
+
+export const MODEL_ICONS = Object.freeze({
+  member: svg('<path d="M3 18h18M6 18V9m12 9V9M6 9h12"/>'),
+  node: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v7M12 15v7M2 12h7M15 12h7"/>'),
+  support: svg('<path d="M12 4v8M5 20l7-8 7 8M4 20h16"/>'),
+})
+
+/** 三条命令的静态描述（标题是**函数**，现读绘制态）。 */
+export const MODEL_COMMAND_SPECS = Object.freeze([
+  {
+    id: 'struct.model.member',
+    mode: DRAW_MODES.member,
+    label: '构件',
+    tab: MODEL_TAB,
+    group: '构件与板',
+    order: 10,
+    icon: MODEL_ICONS.member,
+  },
+  {
+    id: 'struct.model.node',
+    mode: DRAW_MODES.node,
+    label: '结点',
+    tab: MODEL_TAB,
+    group: '结点与支座',
+    order: 20,
+    icon: MODEL_ICONS.node,
+  },
+  {
+    id: 'struct.model.support',
+    mode: DRAW_MODES.support,
+    label: '支座',
+    tab: MODEL_TAB,
+    group: '结点与支座',
+    order: 21,
+    icon: MODEL_ICONS.support,
+  },
+])
+
+/**
+ * 生成三条建模命令。
+ *
+ * @param {{
+ *   viewport: {
+ *     toggleDraw: (mode: string) => {changed: boolean, active: boolean, message: string},
+ *     drawState: () => object,
+ *   },
+ *   report?: (message: string) => void,
+ * }} options
+ * @returns {object[]} `bio-ui` 的 `RibbonCommand` 数组
+ */
+export function createModelCommands({ viewport, report = () => {} } = {}) {
+  if (viewport === null || typeof viewport !== 'object') {
+    throw new Error('createModelCommands 需要视口命令（viewportCommands）')
+  }
+  if (typeof viewport.toggleDraw !== 'function' || typeof viewport.drawState !== 'function') {
+    throw new Error('createModelCommands 需要 viewport.toggleDraw() 与 viewport.drawState()')
+  }
+
+  return MODEL_COMMAND_SPECS.map((spec) => ({
+    id: spec.id,
+    // 函数标题：`ribbon.refresh()` 会重新求值；切换绘制态时注册器也会重注册。
+    title: () => drawCommandTitle(spec.mode, viewport.drawState()),
+    tab: spec.tab,
+    group: spec.group,
+    order: spec.order,
+    size: 'large',
+    icon: spec.icon,
+    run() {
+      const result = viewport.toggleDraw(spec.mode)
+      // 进入绘制态时**不**调 report：提示条内容由视口自己维护（下一步/长度），
+      // 命令回声会把它覆盖成一句"已进入绘制态"，反而丢掉操作指引。
+      if (result === null || typeof result !== 'object' || result.changed !== true) {
+        if (typeof result?.message === 'string' && result.message !== '') report(result.message)
+      }
+      return result?.message ?? ''
+    },
+  }))
+}
+
+/**
+ * 「建模」页注册器（与视图/结果同一套"标题变了才重注册"逻辑）。
+ *
+ * @param {{
+ *   api: {registerRibbonCommand: Function},
+ *   viewport: object,
+ *   report?: (message: string) => void,
+ *   warn?: (message: string) => void,
+ * }} options
+ */
+export function createModelCommandRegistrar({ api, viewport, report = () => {}, warn } = {}) {
+  return createRibbonCommandRegistrar({
+    api,
+    commands: () => createModelCommands({ viewport, report }),
+    label: '「建模」',
+    ...(warn === undefined ? {} : { warn }),
+  })
+}

@@ -10,7 +10,7 @@
  *    见 `docs/identity-and-spatial.md`）；环境光 + 主/补两盏方向光；
  *    **跟随当前工作平面（CPlane）**的自适应格网；深色渐变背景。
  *  - 工作平面：世界 XY（可锁到任意楼层标高）/ XZ 立面 / YZ 侧立面。它决定
- *    "视线落在哪个平面上"，也是下一阶段点击绘制与吸附的基准面。网格与平面
+ *    "视线落在哪个平面上"，也是点画点击与吸附的基准面。网格与平面
  *    由 `workplane.js` 的纯函数算出、这里只做 three 侧包装。
  *  - 第二个小场景：右下角三维坐标轴 gizmo。它是**真三维**（独立的 scene +
  *    正交相机，每帧复制主相机朝向），不是一张固定方向的小图。
@@ -60,6 +60,24 @@ import {
   nodalMagnitudes,
   vertexColorsForValues,
 } from './deformation-contour.js'
+import {
+  DRAW_MODE_LIST,
+  DRAW_MODES,
+  clickDraw,
+  collectSnapCandidates,
+  createDrawState,
+  dismissDrawDialog,
+  distance3,
+  drawPreview,
+  drawPrompt,
+  exitDrawMode,
+  failDraw,
+  formatLength,
+  isConfirming,
+  moveDrawCursor,
+  snapDrawPoint,
+  toggleDrawMode,
+} from './draw.js'
 import { DISPLAY_MODE_LABELS, buildModelDisplay } from './display.js'
 import { formatReadout, isNegligible, zeroText } from './display-number.js'
 import * as G from './geometry.js'
@@ -155,6 +173,24 @@ function notifyWorkplaneChange() {
   }
 }
 
+/**
+ * 绘制模式变化监听（模块级）：功能区按钮的 `✓ 绘制中` 标题靠它触发重注册。
+ *
+ * 与工作平面同一理由：绘制态是**视口会话态**，不进 store；命令注册器不能靠
+ * store 订阅感知它。视口在模式真的变了时 notify，index.js 重跑 registrar.sync()。
+ */
+const drawModeListeners = new Set()
+
+function notifyDrawModeChange() {
+  for (const listener of [...drawModeListeners]) {
+    try {
+      listener()
+    } catch (error) {
+      console.error('[bio-plugin-struct] 绘制模式变化监听失败', error)
+    }
+  }
+}
+
 export const viewportCommands = {
   /** @param {number} preset 1 透视 / 2 立面 / 3 平面 */
   preset(preset) {
@@ -187,6 +223,41 @@ export const viewportCommands = {
   /** 画布顶部提示条实例；视口尚未挂载时为 null。 */
   get prompt() {
     return activeViewportCommands?.prompt ?? null
+  },
+  /**
+   * 进入 / 退出点画模式（功能区「建模」三条件命令）。
+   *
+   * @param {'member'|'node'|'support'} mode
+   * @returns {{changed: boolean, active: boolean, message: string}}
+   *   `changed=false` 表示没挂载视口 / 模式未知；`message` 是给提示条/dialog 的原话。
+   */
+  toggleDraw(mode) {
+    return activeViewportCommands?.toggleDraw(mode) ?? {
+      changed: false,
+      active: false,
+      message: '视口尚未挂载，无法开始绘制',
+    }
+  },
+  /** 当前绘制态（纯数据；功能区标题用）。没有视口时是空闲态。 */
+  drawState() {
+    return activeViewportCommands?.drawState() ?? createDrawState()
+  },
+  /** 当前绘制模式（`null` = 空闲）。 */
+  drawMode() {
+    return activeViewportCommands?.drawState()?.mode ?? null
+  },
+  /**
+   * 订阅绘制模式变化。
+   *
+   * @param {() => void} listener
+   * @returns {() => void} 退订函数（非函数返回空操作）
+   */
+  onDrawModeChange(listener) {
+    if (typeof listener !== 'function') return () => {}
+    drawModeListeners.add(listener)
+    return () => {
+      drawModeListeners.delete(listener)
+    }
   },
 }
 
@@ -314,8 +385,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     wrapper.append(notices)
 
     /**
-     * 左下角落点读数：鼠标所在**工作平面**上的世界坐标（mm）。吸附是下一阶段
-     * 的事，这里显示吸附前的原始交点——它同时是"平面到底在哪"的可见证据。
+     * 左下角落点读数：鼠标所在**工作平面**上的世界坐标（mm）。显示的是吸附**前**
+     * 的原始交点；点画时的实际落点由 `draw.js` 的吸附结果给出（角标/橡皮筋）。
      */
     const cursorReadout = document.createElement('div')
     cursorReadout.className = 'bio-vcursor'
@@ -399,10 +470,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const onWindowPointerDown = (event) => {
       if (event.target !== renderer.domElement) return
+      // 绘制态左键归点画：Shift 临时平移不能把被接管的左键又改回 PAN。
+      if (drawState.mode !== null) return
       if (event.button === 0 && event.shiftKey) mouseButtons.LEFT = THREE.MOUSE.PAN
     }
     const onWindowPointerUp = () => {
-      mouseButtons.LEFT = THREE.MOUSE.ROTATE
+      // 绘制态由 `lockLeftForDraw` 接管左键；这里恢复 ROTATE 会让"绘制时左键
+      // 不旋转"在第一次抬键后失效（实测：拖一下就又开始转视角）。
+      if (drawState.mode === null) mouseButtons.LEFT = THREE.MOUSE.ROTATE
     }
     window.addEventListener('pointerdown', onWindowPointerDown, true)
     window.addEventListener('pointerup', onWindowPointerUp, true)
@@ -434,6 +509,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'deformed',
       'internalForces',
       'selection',
+      // 孤立结点（文档层 `isolatedNodes`）：只作绘图锚点，不进分析 IR。
+      'anchors',
+      // 绘制态的橡皮筋 / 吸附标记；取消时只清这一组（不碰模型它们自己的几何）。
+      'draw',
     ]) {
       groups[name] = new THREE.Group()
       scene.add(groups[name])
@@ -503,6 +582,32 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const warnOnce = createWarnOnce((message) => console.warn(`[bio-plugin-struct] ${message}`))
 
     let lastFitGeometry = null
+
+    // ── 点画状态（会话态，不进 store）─────────────────────────
+    /**
+     * 绘制状态机（`draw.js`）。视口只持有它、把 `effect` 变成 HTTP/DOM。
+     */
+    let drawState = createDrawState()
+    /** 进入绘制前的 `mouseButtons.LEFT` 原值；退出时**恢复**而不是硬编码 ROTATE。 */
+    let drawLeftBefore = null
+    /** 是否已接管左键（用来区分"原值恰好是 null"这一边界）。 */
+    let drawLeftLocked = false
+    /** 一次 HTTP 请求在飞：防止双击/连点产生两个构件。 */
+    let drawSaving = false
+    /** 对话框是否打开（Esc / 右键优先关它，再退绘制态）。 */
+    let drawDialogOpen = false
+    /**
+     * 构件确认对话框里"已点的两点"。HTTP 失败时**保留**它（用户改完截面可直接重试），
+     * 只有成功 / 取消才清空。
+     */
+    let pendingMember = null
+    /** 支座对话框里待创建的锚点（构件 id + 端部）。 */
+    let pendingSupport = null
+    /** 最近一次成功提示（1.5s 后回到绘制提示）。 */
+    let drawNotice = null
+    let drawNoticeTimer = 0
+    /** 最近一次指针的**画布局部**像素坐标（浏览器 clientX/Y 是视口坐标）。 */
+    let lastClientPointer = null
 
     // ── 工作平面（会话态）────────────────────────────────────
     /** 界面口径（mm）↔ 场景口径（SI 米）的唯一换算比例。 */
@@ -968,12 +1073,36 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    /**
+     * 孤立结点（文档层 `isolatedNodes`）→ 一个 `Points` 批次。
+     *
+     * 它们**不在派生 IR 里**（无单元结点会让刚度矩阵奇异，派生会剔除），所以
+     * 只能从文档画。id 用负数合成：它们不参与构件拾取，也不该和派生结点抢
+     * `memberAtNode` 的查询。
+     */
+    const rebuildIsolatedNodes = () => {
+      clearGroup(groups.anchors)
+      const isolated = Array.isArray(store.document?.isolatedNodes)
+        ? store.document.isolatedNodes
+        : []
+      const nodes = []
+      for (const [index, coords] of isolated.entries()) {
+        if (!Array.isArray(coords) || coords.length !== 3) continue
+        if (!coords.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
+        nodes.push({ id: -(index + 1), coords })
+      }
+      if (nodes.length === 0) return
+      const built = buildWireNodes(nodes, {}, palette.wireNode)
+      if (built !== null) groups.anchors.add(built.object)
+    }
+
     const rebuildModel = ({ fit = false } = {}) => {
       clearGroup(groups.members)
       clearGroup(groups.plates)
       clearGroup(groups.inactive)
       clearGroup(groups.restraints)
       clearGroup(groups.selection)
+      clearGroup(groups.anchors)
       pickables = []
       wireObjects = { members: null, nodes: null, plates: null }
       notes.model = []
@@ -1113,6 +1242,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       // 支座：实体模式画墩/锥/滚轴/弹簧，线框模式只画极简线标记。
       rebuildRestraints()
+
+      // 孤立结点：文档层锚点，两种显示模式都画（它不属于分析模型）。
+      rebuildIsolatedNodes()
 
       rebuildGrid()
       updateLights()
@@ -2416,10 +2548,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * **下一阶段（绘制 + 吸附）直接复用的接口**：当前鼠标位置在活动工作平面
-     * 上的世界点，单位 mm（界面口径，与文档层 SI 米的换算在调用处做）。
-     *
-     * 现在只喂给左下角读数；下一阶段把"移动"换成"按下"就能拿到落点。
+     * 当前鼠标位置在活动工作平面上的世界点，单位 mm（界面口径，与文档层
+     * SI 米的换算在调用处做）。左下角读数用它；点画走更精确的
+     * `snapAtCursor()`（scene 口径、米 + 吸附候选）。
      *
      * @returns {number[]|undefined}
      */
@@ -2437,9 +2568,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 左下角落点读数：把鼠标位置还原成射线，与**当前工作平面**求交。
      *
-     * 显示的是**吸附前**的世界坐标（mm，保留 0.1 mm）；吸附与点击画构件
-     * 是下一阶段。没有交点时给 `—` 和一条可操作提示——Rhino 里 CPlane
-     * 侧对视线时用户看到的也是这个状态。
+     * 显示的是**吸附前**的世界坐标（mm，保留 0.1 mm）；吸附后的落点由
+     * 橡皮筋与吸附标记表达。没有交点时给 `—` 和一条可操作提示——Rhino 里
+     * CPlane 侧对视线时用户看到的也是这个状态。
      */
     const updateCursorReadout = () => {
       const point = pointerOnPlane()
@@ -2460,6 +2591,722 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+
+    // ── 点画：橡皮筋 / 吸附标记 / 参数对话框 ──────────────────
+    //
+    // 纯逻辑在 `draw.js`（可 Node 测试）；这里只做三件事：
+    //  1. 把鼠标位置变成"吸附结果"（工作平面交点 + 候选点投影）；
+    //  2. 把状态机返回的 `effect` 变成 HTTP 请求或参数对话框；
+    //  3. 维护预览对象与 OrbitControls 左键的**互斥**。
+    //
+    // 所有预览对象只建一次、靠 `visible` 开关；退出绘制不销毁共享材质，
+    // 卸载面板时才释放。这保证"取消后不残留几何对象"且不会每帧分配新几何。
+
+    /** 光标旁的长度读数（HTML；它是浮层，不是模型图元）。 */
+    const drawReadout = document.createElement('div')
+    drawReadout.className = 'bio-vdraw-readout'
+    drawReadout.style.cssText =
+      'position:absolute;display:none;pointer-events:none;z-index:15;padding:3px 7px;' +
+      'border-radius:3px;background:rgba(13,18,24,.92);border:1px solid #35506b;' +
+      'color:#d8e2ec;font:11px/1.5 ui-sans-serif,system-ui,sans-serif;' +
+      'font-variant-numeric:tabular-nums;white-space:nowrap;'
+    wrapper.append(drawReadout)
+
+    // 共享材质 / 几何：draw 组清空时不释放（userData.shared = true）。
+    const drawBandMaterial = new THREE.LineDashedMaterial({
+      color: 0x4cc2ff,
+      dashSize: 0.18,
+      gapSize: 0.12,
+      transparent: true,
+      opacity: 0.95,
+    })
+    drawBandMaterial.userData.shared = true
+    const drawSnapMaterial = new THREE.MeshBasicMaterial({ color: 0x4cc2ff })
+    drawSnapMaterial.userData.shared = true
+    const drawGridSnapMaterial = new THREE.MeshBasicMaterial({ color: 0xffc857 })
+    drawGridSnapMaterial.userData.shared = true
+    const drawMarkerGeometry = new THREE.SphereGeometry(0.06, 10, 8)
+    drawMarkerGeometry.userData.shared = true
+    const drawLineGeometry = new THREE.BufferGeometry()
+    drawLineGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3))
+    drawLineGeometry.userData.shared = true
+
+    const drawLine = new THREE.Line(drawLineGeometry, drawBandMaterial)
+    drawLine.frustumCulled = false
+    drawLine.visible = false
+    const drawStartMarker = new THREE.Mesh(drawMarkerGeometry, drawSnapMaterial)
+    drawStartMarker.visible = false
+    const drawSnapMarker = new THREE.Mesh(drawMarkerGeometry, drawSnapMaterial)
+    drawSnapMarker.visible = false
+    groups.draw.add(drawLine, drawStartMarker, drawSnapMarker)
+
+    /** 世界点 → 画布局部像素（与 `lastClientPointer` 同一坐标系）。 */
+    const projectToCanvas = (point) => {
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return undefined
+      const projected = vec3(point).project(camera)
+      if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return undefined
+      return [((projected.x + 1) / 2) * rect.width, ((1 - projected.y) / 2) * rect.height]
+    }
+
+    /** 吸附候选：派生结点 + 文档孤立结点（node）+ 文档构件首末点（endpoint）。 */
+    const drawCandidates = () =>
+      collectSnapCandidates({
+        nodes: store.geometry?.nodes ?? [],
+        isolatedNodes: store.document?.isolatedNodes ?? [],
+        members: store.document?.members ?? [],
+      })
+
+    /** 当前光标下的吸附结果（世界米）。没有落点 / 不在绘制态返回 undefined。 */
+    const snapAtCursor = () => {
+      if (lastPointer === null || lastClientPointer === null) return undefined
+      const plane = scenePlaneOf(activeWorkplane())
+      // `rayHitOnPlane` 返回的是**点**（不是 `{point}`）；把点直接喂给网格吸附。
+      const planePoint = rayHitOnPlane(lastPointer, plane)
+      const spacingMillimetres =
+        workplaneState.axis === 'xy' ? (activeWorkplane().gridSpacing ?? 1000) : 1000
+      return snapDrawPoint({
+        cursor: lastClientPointer,
+        candidates: drawCandidates(),
+        project: projectToCanvas,
+        plane,
+        planePoint,
+        gridSpacing: spacingMillimetres / MM_PER_METRE,
+      })
+    }
+
+    /* ───────────── 对话框（参数确认） ───────────── */
+
+    const DIALOG_STYLE =
+      'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:22;display:none;' +
+      'min-width:290px;max-width:min(380px,calc(100% - 32px));padding:14px 16px;border-radius:6px;' +
+      'background:rgba(13,18,24,.98);border:1px solid #33414e;box-shadow:0 12px 40px rgba(0,0,0,.55);' +
+      'color:#d8e2ec;font:12px/1.55 ui-sans-serif,system-ui,sans-serif;'
+    const FIELD_STYLE = 'display:flex;align-items:center;justify-content:space-between;gap:12px;margin:7px 0;'
+    const INPUT_STYLE =
+      'width:170px;height:24px;padding:0 6px;border:1px solid #33414e;border-radius:3px;' +
+      'background:#16202b;color:#d8e2ec;font:12px ui-sans-serif,system-ui,sans-serif;'
+    const DIALOG_BUTTON_STYLE =
+      'height:26px;padding:0 12px;border:1px solid #33414e;border-radius:3px;' +
+      'background:#16202b;color:#cfe0ee;font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer;'
+
+    const makeField = (labelText, control) => {
+      const row = document.createElement('div')
+      row.style.cssText = FIELD_STYLE
+      const label = document.createElement('span')
+      label.textContent = labelText
+      label.style.cssText = 'color:#9fb0c0;'
+      row.append(label, control)
+      return row
+    }
+
+    const makeErrorBox = () => {
+      const box = document.createElement('div')
+      box.style.cssText =
+        'display:none;margin:8px 0 0;padding:6px 8px;border-radius:3px;' +
+        'background:rgba(40,16,18,.9);border:1px solid #7a2f35;color:#ffb4b8;' +
+        'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;white-space:pre-wrap;max-height:120px;overflow:auto;'
+      return box
+    }
+
+    const makeDialogFooter = (onCancel, onConfirm) => {
+      const row = document.createElement('div')
+      row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:12px;'
+      const cancel = document.createElement('button')
+      cancel.type = 'button'
+      cancel.textContent = '取消'
+      cancel.style.cssText = DIALOG_BUTTON_STYLE
+      cancel.addEventListener('click', onCancel)
+      const confirm = document.createElement('button')
+      confirm.type = 'button'
+      confirm.textContent = '确定'
+      confirm.style.cssText = `${DIALOG_BUTTON_STYLE}border-color:#2f6b8a;background:#173244;color:#cfe9ff;`
+      confirm.addEventListener('click', onConfirm)
+      row.append(cancel, confirm)
+      return { row, confirm }
+    }
+
+    // ── 构件参数对话框 ──────────────────────────────────────
+    const memberDialog = document.createElement('div')
+    memberDialog.className = 'bio-vdraw-dialog'
+    memberDialog.style.cssText = DIALOG_STYLE
+    const memberTitle = document.createElement('div')
+    memberTitle.textContent = '新建构件'
+    memberTitle.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
+    const memberKind = document.createElement('select')
+    memberKind.style.cssText = INPUT_STYLE
+    for (const [value, label] of [
+      ['beam', '梁（beam）'],
+      ['column', '柱（column）'],
+    ]) {
+      const option = document.createElement('option')
+      option.value = value
+      option.textContent = label
+      memberKind.append(option)
+    }
+    const memberSection = document.createElement('select')
+    memberSection.style.cssText = INPUT_STYLE
+    const memberMaterial = document.createElement('select')
+    memberMaterial.style.cssText = INPUT_STYLE
+    const memberLength = document.createElement('input')
+    memberLength.type = 'number'
+    memberLength.step = '0.001'
+    memberLength.min = '0'
+    memberLength.style.cssText = INPUT_STYLE
+    const memberHint = document.createElement('div')
+    memberHint.style.cssText = 'margin:6px 0 0;color:#7d8b9a;font-size:11px;'
+    const memberError = makeErrorBox()
+    const memberFooter = makeDialogFooter(
+      () => {
+        closeDrawDialogs()
+        applyDrawState(dismissDrawDialog(drawState))
+      },
+      () => {
+        void submitMember()
+      },
+    )
+    memberDialog.append(
+      memberTitle,
+      makeField('类型', memberKind),
+      makeField('截面', memberSection),
+      makeField('材料', memberMaterial),
+      makeField('长度（m）', memberLength),
+      memberHint,
+      memberError,
+      memberFooter.row,
+    )
+    wrapper.append(memberDialog)
+
+    const fillSelect = (select, items, labelOf) => {
+      select.replaceChildren()
+      for (const item of items) {
+        const option = document.createElement('option')
+        option.value = String(item.id)
+        option.textContent = labelOf(item)
+        select.append(option)
+      }
+      select.disabled = items.length === 0
+    }
+
+    /** 打开构件参数对话框（两点已确定，长度可在确认前修改）。 */
+    const openMemberDialog = (start, end) => {
+      pendingMember = { start: [...start], end: [...end] }
+      const document = store.document
+      if (document === null) {
+        applyDrawState(failDraw(drawState, '结构文档尚未载入，无法创建构件'))
+        return
+      }
+      const length = distance3(start, end)
+      memberLength.value = Number.isFinite(length) ? length.toFixed(3) : ''
+      // 默认类型按几何判断：竖向（|Δz| 明显大于水平长度）当柱。
+      const horizontal = Math.hypot(end[0] - start[0], end[1] - start[1])
+      memberKind.value = Math.abs(end[2] - start[2]) > horizontal ? 'column' : 'beam'
+      fillSelect(memberSection, document.sections, (item) => `#${item.id} ${item.name}`)
+      fillSelect(memberMaterial, document.materials, (item) => `#${item.id} ${item.name}`)
+      memberHint.textContent =
+        document.sections.length === 0 || document.materials.length === 0
+          ? '当前文档缺少截面或材料定义：请先到「定义」页新建，再回来确定。'
+          : ''
+      memberError.style.display = 'none'
+      memberError.textContent = ''
+      showDrawDialog(memberDialog)
+      memberLength.focus?.()
+    }
+
+    /** 用输入的长度沿起点→终点方向重算终点（长度可改是任务要求）。 */
+    const memberEndFromLength = () => {
+      if (pendingMember === null) return undefined
+      const raw = Number(memberLength.value)
+      if (!Number.isFinite(raw) || raw <= 0) {
+        return { error: '长度必须是正数（米）' }
+      }
+      const { start, end } = pendingMember
+      const direction = [
+        end[0] - start[0],
+        end[1] - start[1],
+        end[2] - start[2],
+      ]
+      const current = Math.hypot(...direction)
+      if (!(current > 1e-6)) return { error: '起点与终点重合，无法确定方向' }
+      const unit = direction.map((value) => value / current)
+      const next = [
+        start[0] + unit[0] * raw,
+        start[1] + unit[1] * raw,
+        start[2] + unit[2] * raw,
+      ]
+      return { point: next }
+    }
+
+    const submitMember = async () => {
+      if (drawSaving || pendingMember === null) return
+      const resolved = memberEndFromLength()
+      if (resolved === undefined) return
+      if ('error' in resolved) {
+        memberError.textContent = resolved.error
+        memberError.style.display = 'block'
+        return
+      }
+      const sectionId = Number(memberSection.value)
+      const materialId = Number(memberMaterial.value)
+      if (!Number.isInteger(sectionId) || sectionId <= 0 || !Number.isInteger(materialId) || materialId <= 0) {
+        memberError.textContent = '请选择截面与材料（当前文档缺定义时需先到「定义」页新建）'
+        memberError.style.display = 'block'
+        return
+      }
+      drawSaving = true
+      memberFooter.confirm.disabled = true
+      try {
+        const result = await postDraw('/api/struct/members', {
+          action: 'create',
+          member: {
+            kind: memberKind.value,
+            points: [pendingMember.start, resolved.point],
+            sectionId,
+            materialId,
+          },
+        })
+        if (!result.ok) {
+          // 失败**留在绘制态**：两点与对话框都在，用户改完截面/材料可直接重试。
+          memberError.textContent = issueTextOf(result.payload)
+          memberError.style.display = 'block'
+          applyDrawState(failDraw(drawState, `创建构件失败：${issueTextOf(result.payload)}`))
+          return
+        }
+        const id = Number(result.payload?.id)
+        closeDrawDialogs()
+        pendingMember = null
+        if (Number.isInteger(id) && id > 0) store.select({ kind: 'member', id })
+        await store.refreshGeometry()
+        applyDrawState(exitDrawMode())
+        notifyDraw(Number.isInteger(id) && id > 0 ? `已创建构件 #${id}（Esc 已退出绘制态）` : '已创建构件')
+      } finally {
+        drawSaving = false
+        memberFooter.confirm.disabled = false
+      }
+    }
+
+    // ── 支座参数对话框 ──────────────────────────────────────
+    const SUPPORT_PRESET_LABELS = [
+      ['fixed', '固定（6 个自由度全固定）'],
+      ['pinned', '铰接（固定 3 个平动）'],
+      ['roller', '滚动（只约束竖向 Z）'],
+    ]
+    /**
+     * 预设 → 六个自由度开关的**只读回显**。
+     *
+     * 文档层的 `preset` 与 `fixed` 掩码必须一致（两套真相会让派生取决于读哪边），
+     * 所以这里不能做成"自由勾选"。掩码值与契约包的 `SUPPORT_PRESET_FIXED` 同步；
+     * 真出现漂移时端点会以 `support-mask-preset-mismatch` 拒绝并给出两个掩码。
+     */
+    const SUPPORT_PRESET_MASKS = { fixed: 0b111111, pinned: 0b111, roller: 0b100 }
+    const supportDialog = document.createElement('div')
+    supportDialog.className = 'bio-vdraw-dialog'
+    supportDialog.style.cssText = DIALOG_STYLE
+    const supportTitle = document.createElement('div')
+    supportTitle.textContent = '新建支座'
+    supportTitle.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
+    const supportAnchorLabel = document.createElement('div')
+    supportAnchorLabel.style.cssText = 'margin:0 0 6px;color:#9fb0c0;'
+    const supportPreset = document.createElement('select')
+    supportPreset.style.cssText = INPUT_STYLE
+    for (const [value, label] of SUPPORT_PRESET_LABELS) {
+      const option = document.createElement('option')
+      option.value = value
+      option.textContent = label
+      supportPreset.append(option)
+    }
+    const supportDofs = document.createElement('div')
+    supportDofs.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin:9px 0 2px;'
+    const dofInputs = {}
+    for (const label of ['uX', 'uY', 'uZ', 'θX', 'θY', 'θZ']) {
+      const cell = document.createElement('label')
+      cell.style.cssText = 'display:inline-flex;align-items:center;gap:4px;color:#9fb0c0;'
+      const input = document.createElement('input')
+      input.type = 'checkbox'
+      input.disabled = true
+      cell.append(input, label)
+      supportDofs.append(cell)
+      dofInputs[label] = input
+    }
+    const supportDofNote = document.createElement('div')
+    supportDofNote.style.cssText = 'color:#7d8b9a;font-size:11px;margin-top:4px;'
+    supportDofNote.textContent =
+      '六个自由度开关随预设联动（只读）：文档 schema 要求预设与固定掩码一致，不能自由组合。'
+    const supportError = makeErrorBox()
+    const supportFooter = makeDialogFooter(
+      () => {
+        closeDrawDialogs()
+        pendingSupport = null
+        applyDrawState(dismissDrawDialog(drawState))
+      },
+      () => {
+        void submitSupport()
+      },
+    )
+    supportDialog.append(
+      supportTitle,
+      supportAnchorLabel,
+      makeField('预设', supportPreset),
+      supportDofs,
+      supportDofNote,
+      supportError,
+      supportFooter.row,
+    )
+    wrapper.append(supportDialog)
+
+    const syncSupportDofs = () => {
+      const mask = SUPPORT_PRESET_MASKS[supportPreset.value] ?? 0
+      const labels = ['uX', 'uY', 'uZ', 'θX', 'θY', 'θZ']
+      for (const [index, label] of labels.entries()) {
+        dofInputs[label].checked = ((mask >> index) & 1) === 1
+      }
+    }
+    supportPreset.addEventListener('change', syncSupportDofs)
+
+    /**
+     * 端点 → `(构件, i/j)`。
+     *
+     * 优先用吸附候选自带的 endpoint ref；如果命中派生结点（共享结点没有成员信息），
+     * 就在文档构件端点里找同坐标者——有当前选中构件时优先它，避免多根构件共用
+     * 一个结点时"选 A、加到 B 上"。
+     */
+    const resolveSupportAnchor = (ref, point) => {
+      const document = store.document
+      if (document === null) return undefined
+      if (ref !== null && typeof ref === 'object' && ref.kind === 'endpoint') {
+        const member = document.members.find((candidate) => candidate.id === ref.memberId)
+        if (member !== undefined && Array.isArray(member.points)) {
+          return { member: member.id, end: ref.end, point }
+        }
+      }
+      const endpoints = []
+      for (const member of document.members) {
+        if (!Array.isArray(member.points) || member.points.length === 0) continue
+        const first = member.points[0]
+        const last = member.points[member.points.length - 1]
+        if (Array.isArray(first)) endpoints.push({ member: member.id, end: 'i', point: first })
+        if (Array.isArray(last) && member.points.length > 1) {
+          endpoints.push({ member: member.id, end: 'j', point: last })
+        }
+      }
+      const matches = endpoints.filter(
+        (candidate) => distance3(candidate.point, point) < 1e-6,
+      )
+      if (matches.length === 0) return undefined
+      const preferred = matches.find((candidate) => candidate.member === store.selection)
+      return preferred ?? matches[0]
+    }
+
+    const openSupportDialog = (point, ref) => {
+      const anchor = resolveSupportAnchor(ref, point)
+      if (anchor === undefined) {
+        applyDrawState(
+          failDraw(
+            drawState,
+            '这个点不属于任何构件端点。孤立结点不能直接加支座：请先连一根构件，再选它的端点。',
+          ),
+        )
+        return
+      }
+      pendingSupport = anchor
+      supportAnchorLabel.textContent = `锚点：构件 #${anchor.member} 的 ${anchor.end} 端`
+      supportPreset.value = 'fixed'
+      syncSupportDofs()
+      supportError.style.display = 'none'
+      supportError.textContent = ''
+      showDrawDialog(supportDialog)
+    }
+
+    const submitSupport = async () => {
+      if (drawSaving || pendingSupport === null) return
+      drawSaving = true
+      supportFooter.confirm.disabled = true
+      try {
+        const result = await postDraw('/api/struct/restraints', {
+          action: 'create',
+          support: {
+            member: pendingSupport.member,
+            end: pendingSupport.end,
+            preset: supportPreset.value,
+          },
+        })
+        if (!result.ok) {
+          supportError.textContent = issueTextOf(result.payload)
+          supportError.style.display = 'block'
+          applyDrawState(failDraw(drawState, `创建支座失败：${issueTextOf(result.payload)}`))
+          return
+        }
+        const id = Number(result.payload?.id)
+        closeDrawDialogs()
+        pendingSupport = null
+        // 刚加的支座要看得见（默认图层是关的）——否则用户以为没生效。
+        store.setShowSupports(true)
+        await store.refreshGeometry()
+        applyDrawState(exitDrawMode())
+        notifyDraw(Number.isInteger(id) && id > 0 ? `已创建支座 #${id}` : '已创建支座')
+      } finally {
+        drawSaving = false
+        supportFooter.confirm.disabled = false
+      }
+    }
+
+    const showDrawDialog = (dialog) => {
+      drawDialogOpen = true
+      dialog.style.display = 'block'
+      // 同一时刻只开一个对话框：切换工具 / 重开参数时先关另一个。
+      if (dialog !== memberDialog) memberDialog.style.display = 'none'
+      if (dialog !== supportDialog) supportDialog.style.display = 'none'
+    }
+    const closeDrawDialogs = () => {
+      memberDialog.style.display = 'none'
+      supportDialog.style.display = 'none'
+      drawDialogOpen = false
+    }
+
+    /* ───────────── HTTP / 提示 / 状态应用 ───────────── */
+
+    const issueTextOf = (payload) => {
+      const issues = Array.isArray(payload?.issues) ? payload.issues : []
+      const lines = issues
+        .map((candidate) => (candidate !== null && typeof candidate === 'object' ? candidate.message : ''))
+        .filter((line) => typeof line === 'string' && line.trim() !== '')
+      return lines.length > 0 ? lines.join('\n') : '请求失败（服务端没有给出原因）'
+    }
+
+    /** POST JSON；不抛异常，失败折成 `{ ok:false, payload }` 供提示条统一展示。 */
+    const postDraw = async (url, body) => {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        let payload = null
+        try {
+          payload = await response.json()
+        } catch {
+          payload = null
+        }
+        return { ok: response.ok && payload?.ok === true, payload, status: response.status }
+      } catch (error) {
+        return {
+          ok: false,
+          payload: {
+            issues: [
+              {
+                message: `网络请求失败：${error instanceof Error ? error.message : String(error)}`,
+              },
+            ],
+          },
+          status: 0,
+        }
+      }
+    }
+
+    const notifyDraw = (text) => {
+      const message = typeof text === 'string' && text.trim() !== '' ? text.trim() : '操作完成'
+      prompt.command(message)
+      window.clearTimeout(drawNoticeTimer)
+      drawNoticeTimer = window.setTimeout(() => {
+        drawNoticeTimer = 0
+        if (drawState.mode !== null) renderDraw()
+        else prompt.idle()
+      }, 1800)
+    }
+
+    const updateDrawPrompt = () => {
+      if (drawNoticeTimer !== 0 && prompt.state === 'command') {
+        // 成功提示还在屏幕上：下一次 pointermove 不抢它。
+        return
+      }
+      if (drawState.mode === null) {
+        prompt.idle()
+        return
+      }
+      const spec = drawPrompt(drawState)
+      if (spec === undefined) return
+      if (drawState.error !== null) {
+        prompt.error(drawState.error, { cancel: cancelDraw })
+        return
+      }
+      prompt.command(spec.message, { hint: spec.hint, cancel: cancelDraw })
+    }
+
+    /** 橡皮筋 / 吸附标记 / 读数 / 提示条：状态变化的唯一渲染入口。 */
+    const renderDraw = () => {
+      const band = drawPreview(drawState)
+      if (band !== undefined) {
+        const position = drawLineGeometry.getAttribute('position')
+        position.setXYZ(0, band.from[0], band.from[1], band.from[2])
+        position.setXYZ(1, band.to[0], band.to[1], band.to[2])
+        position.needsUpdate = true
+        drawLineGeometry.computeBoundingSphere()
+        drawLine.computeLineDistances()
+        drawLine.visible = true
+        drawStartMarker.position.set(band.from[0], band.from[1], band.from[2])
+        drawStartMarker.visible = true
+        // 长度读数跟着光标（不在光标旁画 DOM 也行，但"读数"要能一眼对上手感）。
+        if (lastClientPointer !== null && !isConfirming(drawState)) {
+          drawReadout.textContent = `长度 ${formatLength(band.length)}`
+          drawReadout.style.display = 'block'
+          drawReadout.style.left = `${lastClientPointer[0] + 14}px`
+          drawReadout.style.top = `${lastClientPointer[1] + 12}px`
+        } else {
+          drawReadout.style.display = 'none'
+        }
+      } else {
+        drawLine.visible = false
+        drawStartMarker.visible = false
+        drawReadout.style.display = 'none'
+      }
+
+      const snap = drawState.cursor
+      if (drawState.mode !== null && snap !== null && snap !== undefined) {
+        drawSnapMarker.visible = true
+        drawSnapMarker.position.set(snap.point[0], snap.point[1], snap.point[2])
+        drawSnapMarker.material = snap.kind === 'grid' ? drawGridSnapMaterial : drawSnapMaterial
+      } else {
+        drawSnapMarker.visible = false
+      }
+      updateDrawPrompt()
+      requestRender()
+    }
+
+    const lockLeftForDraw = () => {
+      if (drawLeftLocked) return
+      drawLeftLocked = true
+      drawLeftBefore = mouseButtons.LEFT
+      // OrbitControls 里 `mouseButtons.LEFT = null` = 左键不做任何事（仍保留中键平移/滚轮）。
+      mouseButtons.LEFT = null
+    }
+    const restoreLeftForDraw = () => {
+      if (!drawLeftLocked) return
+      drawLeftLocked = false
+      mouseButtons.LEFT = drawLeftBefore
+      drawLeftBefore = null
+    }
+
+    /**
+     * 应用一个状态快照（状态不可变；这里只做副作用）。
+     *
+     * 进入 / 离开绘制态时同步 OrbitControls 左键与对话框——这是"绘制态与选择态
+     * 互斥"的唯一落点：绘制时左键既不旋转、也不触发选中（`onPointerUp` 提前返回）。
+     */
+    const applyDrawState = (next) => {
+      const before = drawState.mode
+      if (next.mode === null || next.mode !== before) {
+        closeDrawDialogs()
+        pendingMember = null
+        pendingSupport = null
+      }
+      drawState = next
+      if (drawState.mode !== null) lockLeftForDraw()
+      else restoreLeftForDraw()
+      renderDraw()
+      if (drawState.mode !== before) notifyDrawModeChange()
+    }
+
+    const cancelDraw = () => {
+      if (drawState.mode === null) return
+      applyDrawState(exitDrawMode())
+    }
+
+    /** 功能区命令入口：同模式再点 = 退出。 */
+    const toggleDraw = (mode) => {
+      if (!DRAW_MODE_LIST.includes(mode)) {
+        return { changed: false, active: false, message: `未知绘制模式：${String(mode)}` }
+      }
+      if (store.document === null) {
+        const message = '文档尚未载入：请先打开一个工作区，等结构快照到达后再绘制'
+        prompt.error(message)
+        return { changed: false, active: false, message }
+      }
+      const result = toggleDrawMode(drawState, mode)
+      if (!result.changed) {
+        return { changed: false, active: false, message: '绘制模式未切换' }
+      }
+      applyDrawState(result.state)
+      if (result.state.mode === null) {
+        return { changed: true, active: false, message: '已退出绘制态' }
+      }
+      const spec = drawPrompt(result.state)
+      return {
+        changed: true,
+        active: true,
+        message: spec?.message ?? '已进入绘制态（Esc 取消）',
+      }
+    }
+
+    /** 结点工具：单击立即创建（与构件不同，没有第二步）。 */
+    const createIsolatedNode = async (point) => {
+      if (drawSaving) return
+      drawSaving = true
+      try {
+        const result = await postDraw('/api/struct/nodes', { action: 'create', point })
+        if (!result.ok) {
+          applyDrawState(failDraw(drawState, `创建孤立结点失败：${issueTextOf(result.payload)}`))
+          return
+        }
+        // 文档快照即可（派生几何不变）：孤立结点只存在于文档层，且不该让旧结果失效。
+        await store.refreshDocument()
+        notifyDraw(
+          `已创建孤立结点 (${point.map((value) => value.toFixed(3)).join(', ')})；继续点击可再加，Esc 退出`,
+        )
+      } finally {
+        drawSaving = false
+      }
+    }
+
+    const handleDrawEffect = (effect) => {
+      if (effect === null || typeof effect !== 'object') return
+      if (effect.type === 'confirm-member') {
+        openMemberDialog(effect.start, effect.end)
+        return
+      }
+      if (effect.type === 'create-node') {
+        void createIsolatedNode(effect.point)
+        return
+      }
+      if (effect.type === 'pick-support') {
+        openSupportDialog(effect.point, effect.ref)
+      }
+    }
+
+    /** 绘制态下的 pointermove：更新吸附 + 预览（不重建任何 three 对象）。 */
+    const drawPointerMove = () => {
+      if (drawState.mode === null || isConfirming(drawState)) return
+      if (drawSaving) return
+      const snap = snapAtCursor()
+      applyDrawState(moveDrawCursor(drawState, snap))
+    }
+
+    /** 绘制态下的左键单击（在 pointerup 中、位移 ≤ 4px 时调用）。 */
+    const drawPointerClick = () => {
+      if (drawState.mode === null || drawSaving || isConfirming(drawState)) return
+      const snap = snapAtCursor()
+      const result = clickDraw(drawState, snap)
+      applyDrawState(result.state)
+      handleDrawEffect(result.effect)
+    }
+
+    /** 卸载时释放点画专属的资源（共享材质/几何在此统一 dispose）。 */
+    const disposeDraw = () => {
+      window.clearTimeout(drawNoticeTimer)
+      closeDrawDialogs()
+      pendingMember = null
+      pendingSupport = null
+      drawState = createDrawState()
+      restoreLeftForDraw()
+      drawLineGeometry.dispose()
+      drawBandMaterial.dispose()
+      drawMarkerGeometry.dispose()
+      drawSnapMaterial.dispose()
+      drawGridSnapMaterial.dispose()
+      drawReadout.remove()
+      memberDialog.remove()
+      supportDialog.remove()
+    }
+
     const updatePointer = (event) => {
       const rect = canvas.getBoundingClientRect()
       if (rect.width <= 0 || rect.height <= 0) return false
@@ -2471,12 +3318,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return true
     }
     const onPointerMove = (event) => {
+      const rect = canvas.getBoundingClientRect()
+      lastClientPointer = [event.clientX - rect.left, event.clientY - rect.top]
       if (!updatePointer(event)) return
       updateCursorReadout()
+      // 绘制态：每个 pointermove 都重算吸附并更新橡皮筋（状态机在 draw.js）。
+      if (drawState.mode !== null) drawPointerMove()
     }
     const onPointerLeave = () => {
       lastPointer = null
+      lastClientPointer = null
       updateCursorReadout()
+      if (drawState.mode !== null) {
+        const snap = drawState.cursor
+        drawReadout.style.display = 'none'
+        // 不把 cursor 清空：用户把鼠标移出画布再移回来时，预览不该闪一下。
+        if (snap !== null) requestRender()
+      }
     }
 
     let pointerDown = null
@@ -2492,11 +3350,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       pointerDown = null
       if (start.button !== 0) return
       if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
+      // **绘制态与选择态互斥**：绘制时左键只点画、不改选中，也不触发旋转
+      // （OrbitControls 左键已在 `lockLeftForDraw` 里置空）。
+      if (drawState.mode !== null) {
+        drawPointerClick()
+        return
+      }
       const id = pickAt(event)
       if (id === null) store.select(null)
       else store.select({ kind: 'member', id })
     }
     const onDoubleClick = (event) => {
+      // 绘制态双击不改变选中 / 不缩放到选中：两次点击应该是"起点 + 终点"。
+      if (drawState.mode !== null) return
       const id = pickAt(event)
       if (id !== null) store.select({ kind: 'member', id })
       fitToView(id !== null || store.selection !== null ? 'selection' : 'all', true)
@@ -2529,6 +3395,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const onContextMenu = (event) => {
       event.preventDefault()
+      // 右键 = 取消绘制（与 Esc 同义）；绘制态不弹上下文菜单。
+      if (drawState.mode !== null) {
+        cancelDraw()
+        return
+      }
       const rect = wrapper.getBoundingClientRect()
       const x = G.clamp(event.clientX - rect.left, 4, Math.max(4, rect.width - 172))
       const y = G.clamp(event.clientY - rect.top, 4, Math.max(4, rect.height - 120))
@@ -2541,8 +3412,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 交互：键盘 ─────────────────────────────────────────
-    // 本阶段**没有**给工作平面加 T / F / R 单键：`F` 已经是"缩放到全部"
-    // （既有习惯优先），单字母键留给下一阶段的绘制工具。工作平面只给一个
+    // 没有给工作平面加 T / F / R 单键：`F` 已经是"缩放到全部"（既有习惯
+    // 优先），单字母键留给后续绘制工具。工作平面只给一个
     // 无冲突的加速器 `W`（Workplane）循环，与功能区按钮的 tooltip 一致。
     const onKeyDown = (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return
@@ -2568,6 +3439,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       if (event.key === 'Escape') {
+        // 优先级：先关参数对话框（回到等终点），再退绘制态，最后才是清选中。
+        if (drawDialogOpen) {
+          closeDrawDialogs()
+          applyDrawState(dismissDrawDialog(drawState))
+          return
+        }
+        if (drawState.mode !== null) {
+          cancelDraw()
+          return
+        }
         hideMenu()
         store.select(null)
       }
@@ -2773,6 +3654,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       cycleWorkplane: () => cycleWorkplane(),
       workplaneLabel: () => workplaneLabel(),
       prompt,
+      toggleDraw: (mode) => toggleDraw(mode),
+      drawState: () => drawState,
     })
 
     const unsubscribe = store.subscribe(sync)
@@ -2784,6 +3667,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 而不是继续操作一个正在销毁的相机/提示条。
       detachViewportCommands()
       prompt.destroy()
+      // 点画资源（共享材质/几何）与对话框 DOM 必须在 clearAll 之前释放：
+      // clearGroup 会跳过 shared，不做这一步就漏一份材质 + 三个几何。
+      disposeDraw()
       if (rafId !== 0) cancelAnimationFrame(rafId)
       observer.disconnect()
       window.removeEventListener('resize', resize)

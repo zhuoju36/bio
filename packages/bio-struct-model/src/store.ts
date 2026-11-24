@@ -121,6 +121,26 @@ export interface AddMembersOptions {
 }
 
 /**
+ * 单条新建构件的选项。
+ *
+ * 为什么需要它：3D 点画会先落一个**孤立结点**（`ProjectDocument.isolatedNodes`），
+ * 再从这个点连出构件。连上之后该坐标已经由构件端点派生出结点，孤立结点条目只剩
+ * 重复。这个开关让"删掉被端点取代的孤立结点"与"新建构件"落在**同一条命令**里，
+ * 用户按一次撤销回到"没有构件、结点还在"。
+ *
+ * 缺省 `false`：轴网生成 / 图纸提取不会因为坐标碰巧重合就改动用户的点画数据。
+ */
+export interface AddMemberOptions {
+  /**
+   * 是否把落在新构件端点上的孤立结点一并删除（同一撤销步）。
+   *
+   * 端点按 `nodeKey`（`NODE_SNAP_TOLERANCE`）判定，与派生层合并结点同一口径——
+   * 这里另写一套"距离小于 x"会得出"文档认为删了、派生却当成两个点"的分裂结论。
+   */
+  readonly consumeIsolatedNodes?: boolean
+}
+
+/**
  * 批量更新里的**一条**：整体替换同 id 构件的定义（与 {@link StructModelStore.updateMember}
  * 同形，只是把 N 次替换合成一条命令）。
  *
@@ -439,6 +459,11 @@ function normalizeDocument(model: StructModel): ProjectDocument {
       model.materials === undefined ? [] : requireCollection(model.materials, 'materials'),
     groups: model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
     supports: model.supports === undefined ? [] : requireCollection(model.supports, 'supports'),
+    // 可选字段：缺省 = 没有孤立结点。写进来是为了"新建最小模型 → snapshot()"
+    // 往返时字段不丢（打开已有文档的路径由 isProjectDocument 分支原样保留）。
+    ...(model.isolatedNodes === undefined
+      ? {}
+      : { isolatedNodes: requireCollection(model.isolatedNodes, 'isolatedNodes') }),
     patterns: model.patterns === undefined ? [] : requireCollection(model.patterns, 'patterns'),
     loadCases:
       model.loadCases === undefined ? [] : requireCollection(model.loadCases, 'loadCases'),
@@ -464,6 +489,42 @@ function removeById<T extends { readonly id: number }>(
   id: number,
 ): readonly T[] {
   return entities.filter((candidate) => candidate.id !== id)
+}
+
+/**
+ * 某个坐标是否落在给定的控制点集合上（`nodeKey` 容差，与派生合并结点同口径）。
+ *
+ * 只在"孤立结点是否已被构件端点取代"这一处使用；不要用它替代派生层的结点合并
+ * ——那边用的是 `nodeKey` 建索引，本函数只是单点比较，结果一致但不承担建索引职责。
+ */
+function coincidesWithAny(
+  point: Point3,
+  controlPoints: readonly (readonly number[])[],
+  tolerance: number = NODE_SNAP_TOLERANCE,
+): boolean {
+  const key = nodeKey(point, tolerance)
+  return controlPoints.some((candidate) => nodeKey(candidate as Point3, tolerance) === key)
+}
+
+/**
+ * 过滤掉与构件控制点重合的孤立结点。
+ *
+ * @returns 过滤后的数组；**没有变化时返回 `undefined`**，让调用方知道不必改文档
+ *   （避免每次新建构件都给文档多造一个"内容相同的新数组"，那会让快照签名抖动）。
+ */
+function withoutIsolatedNodesAt(
+  isolatedNodes: readonly Point3[] | undefined,
+  controlPoints: readonly Point3[],
+): readonly Point3[] | undefined {
+  if (isolatedNodes === undefined || isolatedNodes.length === 0) return undefined
+  const keys = new Set(controlPoints.map((point) => nodeKey(point)))
+  const kept = isolatedNodes.filter((point) => !keys.has(nodeKey(point)))
+  return kept.length === isolatedNodes.length ? undefined : kept
+}
+
+/** 删除孤立结点数组里的一个下标（保持其余条目顺序）。 */
+function removeIsolatedAtIndex(nodes: readonly Point3[], index: number): readonly Point3[] {
+  return nodes.filter((_, candidate) => candidate !== index)
 }
 
 /** 按 id 查找实体。 */
@@ -860,6 +921,16 @@ export class StructModelStore {
   }
 
   /**
+   * 全部**孤立结点**（点画锚点；不参与分析，原因见 `ProjectDocument.isolatedNodes`）。
+   *
+   * 返回空数组而不是 `undefined`：调用方遍历时不必写 `?? []`，也避免"没有键"与
+   * "空数组"两种表示在下游分叉。文档里的可选字段语义仍由快照保留。
+   */
+  isolatedNodes(): readonly Point3[] {
+    return this.#doc.isolatedNodes ?? []
+  }
+
+  /**
    * 修改构件截面引用——**可撤销**。
    *
    * 修改后立即标记该构件失效；受影响集合由依赖图算出。
@@ -924,10 +995,18 @@ export class StructModelStore {
    * 增删一根构件会让后续构件的 `member → element` 边整体挪位。旧边一旦留下，
    * "改 A 的截面却让 B 的单元失效"这类错误不会有任何提示，所以在命令里立即重建；
    * 文档当前不可派生时退化为清空边并标脏结果（下一次成功 `derive()` 会重建）。
+   *
+   * @param options {@link AddMemberOptions}；`consumeIsolatedNodes` 让"删掉被端点
+   *   取代的孤立结点"与新建落在**同一条撤销命令**里（点画流程用）。
    */
-  addMember(definition: Omit<DocumentMember, 'id'>): number {
+  addMember(definition: Omit<DocumentMember, 'id'>, options: AddMemberOptions = {}): number {
     this.#assertMemberDefinition(definition)
     this.#assertNextIdFresh()
+    // 过滤在命令**之前**算好：命令要可重放，不能在闭包里读可能已变化的文档。
+    const consumed =
+      options.consumeIsolatedNodes === true
+        ? withoutIsolatedNodesAt(this.#doc.isolatedNodes, definition.points)
+        : undefined
     let createdId = 0
     this.#runCommand(
       defineCommand(`新建构件 ${definition.name ?? definition.kind}`, () => {
@@ -939,13 +1018,19 @@ export class StructModelStore {
           ...before,
           nextId: allocation.nextId,
           members: [...before.members, member],
+          ...(consumed === undefined ? {} : { isolatedNodes: consumed }),
         }
         this.#refreshAfterMemberEdit([allocation.id])
         return () => {
+          const current = this.#doc
+          const { isolatedNodes: _isolated, ...rest } = current
           this.#doc = {
-            ...this.#doc,
+            ...rest,
             nextId: before.nextId,
-            members: removeById(this.#doc.members, allocation.id),
+            members: removeById(current.members, allocation.id),
+            // 撤销必须把孤立结点原样恢复（包括"原本就没有这个键"的情况）：
+            // 一次撤销要回到"没有构件、结点还在"。
+            ...(before.isolatedNodes === undefined ? {} : { isolatedNodes: before.isolatedNodes }),
           }
           this.#refreshAfterMemberEdit([allocation.id])
         }
@@ -1202,6 +1287,126 @@ export class StructModelStore {
         }
       }),
     )
+  }
+
+  /* ─────────────────────────── 孤立结点 CRUD ─────────────────────────── */
+
+  /**
+   * 新建**孤立结点**（点画锚点），返回它在 `isolatedNodes` 里的下标。
+   *
+   * ## 为什么没有 id
+   *
+   * 孤立结点没有其它实体引用它（支座只认 `member-end`、荷载锚在构件端点上），
+   * 身份就是坐标。给它发 id 只会多一套需要持久化、需要在删除后保序的编号，
+   * 而没有任何引用方。删除按数组下标（与荷载条目同一取舍：删除会让后面的条目
+   * 前移，调用方不要缓存下标）。
+   *
+   * ## 守卫
+   *
+   * - 坐标必须是 3 个有限数（米）；
+   * - 与**已有构件控制点**重合时拒绝：那个位置已经由构件端点形成结点，再放一个
+   *   孤立结点是重复数据（派生也不会多出结点）。提示用户直接画构件；
+   * - 与另一个孤立结点重合时拒绝（重复点没有意义）。
+   *
+   * 孤立结点**不参与派生**，所以这里不重建依赖图、不失效结果——但文档确实变了，
+   * 因此仍走同一条命令栈（可撤销、由调用方的 `edit()` 发 `document-changed`）。
+   */
+  addIsolatedNode(point: Point3): number {
+    this.#assertIsolatedNodePoint(point)
+    const nodes = this.#doc.isolatedNodes ?? []
+    const key = nodeKey(point)
+    if (nodes.some((candidate) => nodeKey(candidate) === key)) {
+      throw new Error(
+        `孤立结点 (${point.join(', ')}) 已经存在（结点容差 ${NODE_SNAP_TOLERANCE} m）：` +
+          '同一位置不需要两个孤立结点，请直接使用已有的那个。',
+      )
+    }
+    const owner = this.#memberOwningPoint(point)
+    if (owner !== undefined) {
+      throw new Error(
+        `孤立结点 (${point.join(', ')}) 与构件 ${owner} 的端点重合：` +
+          '该位置已经由构件端点形成结点，不需要再建孤立结点。' +
+          '若要继续在此处连接新构件，请直接从该结点画构件。',
+      )
+    }
+    let createdIndex = 0
+    this.#runCommand(
+      defineCommand(`新建孤立结点 (${point.map((value) => value.toFixed(3)).join(', ')})`, () => {
+        const before = this.#doc
+        const next = [...(before.isolatedNodes ?? []), [point[0], point[1], point[2]] as Point3]
+        createdIndex = next.length - 1
+        this.#doc = { ...before, isolatedNodes: next }
+        return () => {
+          const current = this.#doc
+          const rest = removeIsolatedAtIndex(current.isolatedNodes ?? [], createdIndex)
+          const { isolatedNodes: _isolated, ...withoutKey } = current
+          this.#doc =
+            rest.length === 0 ? withoutKey : { ...withoutKey, isolatedNodes: rest }
+        }
+      }),
+    )
+    return createdIndex
+  }
+
+  /**
+   * 删除一个**孤立结点**（按 `isolatedNodes` 下标）——可撤销。
+   *
+   * 下标就是用户在列表/画布里点到的那个条目；与荷载条目一样**不缓存**：
+   * 删除会让后面的条目前移。撤销把该条目插回原下标，保持原有顺序。
+   */
+  removeIsolatedNode(index: number): void {
+    const nodes = this.#doc.isolatedNodes ?? []
+    if (!Number.isInteger(index) || index < 0 || index >= nodes.length) {
+      throw new Error(
+        `孤立结点下标 ${String(index)} 越界：当前有 ${nodes.length} 个孤立结点，` +
+          `合法下标是 0–${Math.max(0, nodes.length - 1)}。`,
+      )
+    }
+    const removed = nodes[index]
+    if (removed === undefined) {
+      throw new Error(`孤立结点下标 ${index} 越界：当前有 ${nodes.length} 个孤立结点。`)
+    }
+    this.#runCommand(
+      defineCommand(`删除孤立结点 (${removed.map((value) => value.toFixed(3)).join(', ')})`, () => {
+        const before = this.#doc
+        const rest = removeIsolatedAtIndex(before.isolatedNodes ?? [], index)
+        const { isolatedNodes: _isolated, ...withoutKey } = before
+        this.#doc =
+          rest.length === 0 ? withoutKey : { ...withoutKey, isolatedNodes: rest }
+        return () => {
+          const current = this.#doc
+          const restored = [...(current.isolatedNodes ?? [])]
+          restored.splice(index, 0, removed)
+          this.#doc = { ...current, isolatedNodes: restored }
+        }
+      }),
+    )
+  }
+
+  /** 孤立结点坐标守卫：3 个有限数（米）。 */
+  #assertIsolatedNodePoint(point: unknown): asserts point is Point3 {
+    if (
+      !Array.isArray(point) ||
+      point.length !== 3 ||
+      !point.every((value) => typeof value === 'number' && Number.isFinite(value))
+    ) {
+      throw new Error(
+        `孤立结点坐标必须是 3 个有限数（米），实际 ${describeValue(point)}；` +
+          'NaN / Infinity 会让结点合并键失真，多个坏坐标会并成同一个结点。',
+      )
+    }
+  }
+
+  /** 坐标是否落在某根构件的控制点上；返回构件 id（用于可操作提示）。 */
+  #memberOwningPoint(point: Point3): number | undefined {
+    const key = nodeKey(point)
+    for (const member of this.#doc.members) {
+      if (!Array.isArray(member.points)) continue
+      for (const candidate of member.points) {
+        if (nodeKey(candidate) === key) return member.id
+      }
+    }
+    return undefined
   }
 
   /* ─────────────────────────── 支座 CRUD ─────────────────────────── */
