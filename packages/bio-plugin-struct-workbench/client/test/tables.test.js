@@ -4,7 +4,8 @@ import { test } from 'node:test'
 import { t } from '../i18n.js'
 
 import {
-  TABLE_TABS,
+  TABLE_TAB_SPECS,
+  tableTabs,
   buildIssueTable,
   buildLoadTable,
   buildMemberTable,
@@ -414,7 +415,7 @@ test('最大弯矩：取 My/Mz 的绝对值最大，并给出单元号', () => {
 
 test('底栏面板：五个标签都在，切换标签后渲染对应表格', () => {
   assert.deepEqual(
-    TABLE_TABS.map((tab) => tab.id),
+    TABLE_TAB_SPECS.map((tab) => tab.id),
     ['members', 'results', 'loads', 'issues', 'messages'],
   )
   const store = createWorkbenchStore()
@@ -449,7 +450,7 @@ test('底栏面板：五个标签都在，切换标签后渲染对应表格', ()
   )
   // 标签栏只做入口，不挂计数：提示数在状态栏出现一次即可（审计条目 ②）。
   // 计数没有丢——校验问题表的 note 里仍有「共 M 条错误、K 条警告」。
-  assert.equal(tabLabels.length, TABLE_TABS.length)
+  assert.equal(tabLabels.length, tableTabs().length)
   for (const element of tabLabels) {
     assert.doesNotMatch(element.textContent ?? '', /\d/, '底栏标签不应包含数字')
   }

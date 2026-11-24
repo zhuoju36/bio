@@ -84,14 +84,22 @@ import { createVirtualList } from './virtual-list.js'
 // 表格与模型树用同一份截面/材料短标签（见 labels.js），这里再导出一次便于测试。
 export { sectionLabel, materialLabel }
 
-/** 五个标签；顺序即设计稿里的顺序。 */
-export const TABLE_TABS = [
-  { id: 'members', label: t('workbench.members') },
-  { id: 'results', label: t('workbench.results-table') },
-  { id: 'loads', label: t('workbench.loads') },
-  { id: 'issues', label: t('workbench.checks') },
-  { id: 'messages', label: t('workbench.messages') },
+/** 五个标签的 id 与词条 key；顺序即设计稿里的顺序。 */
+export const TABLE_TAB_SPECS = [
+  { id: 'members', key: 'workbench.members' },
+  { id: 'results', key: 'workbench.results-table' },
+  { id: 'loads', key: 'workbench.loads' },
+  { id: 'issues', key: 'workbench.checks' },
+  { id: 'messages', key: 'workbench.messages' },
 ]
+
+/**
+ * 标签文案**在渲染时**求值。
+ *
+ * 原来导出 `TABLE_TABS = [{ label: t(...) }]`：模块加载时就把语言冻结成启动
+ * 那一刻，切语言后底栏仍显示旧语言——与右栏段标题是同一类 bug。
+ */
+export const tableTabs = () => TABLE_TAB_SPECS.map((spec) => ({ id: spec.id, label: t(spec.key) }))
 
 /** 底栏表格面板 id（`bio-plugin-struct` 的命令要能切到它）。 */
 export const TABLES_PANEL_ID = 'struct-workbench.tables'
@@ -129,7 +137,7 @@ let pendingTableTab = null
  * @returns {boolean} 是否真的切了（没有挂载的面板时返回 false，**不假装**）
  */
 export function showTablesTab(api, tabId) {
-  if (!TABLE_TABS.some((tab) => tab.id === tabId)) return false
+  if (!TABLE_TAB_SPECS.some((tab) => tab.id === tabId)) return false
   // 先记请求再打开面板：`shell.openPanel` 在底栏会 **卸载并重挂** 面板（`activate`），
   // 新实例的初始标签从 pending 读取——先调用 setActiveTab 会被重挂冲掉。
   pendingTableTab = tabId
@@ -1158,7 +1166,7 @@ function renderTabStrip(view, activeTab) {
   return h(
     'div',
     { class: 'bio-table-tabs', style: TABS_STYLE },
-    ...TABLE_TABS.map((tab) => {
+    ...tableTabs().map((tab) => {
       const active = tab.id === activeTab
       return h(
         'div',
@@ -1382,7 +1390,7 @@ function cursorOf(table, tab, view) {
 /** 纯函数：视图状态 → 底栏表格面板 vnode。 */
 export function renderTables(view) {
   const requested = view?.ui?.activeTab
-  const activeTab = TABLE_TABS.some((tab) => tab.id === requested) ? requested : 'members'
+  const activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested) ? requested : 'members'
   const range = view?.ui?.lastRange?.(activeTab)
   const table = buildTables(view, activeTab, range)
 
@@ -1412,7 +1420,7 @@ function createTablesUi(repaint, store) {
   // 挂载前收到的切标签请求：面板第一次画出来时就落在请求的标签上
   // （否则"点结果表 → 面板刚挂载又回到构件表"）。
   const requested = takePendingTableTab()
-  let activeTab = TABLE_TABS.some((tab) => tab.id === requested) ? requested : 'members'
+  let activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested) ? requested : 'members'
   let currentList = null
   let currentCleanup = null
   const scrollTops = new Map()
@@ -1449,7 +1457,7 @@ function createTablesUi(repaint, store) {
      * "面板没挂载/标签非法"——命令侧不能用 try 成功就宣布成功。
      */
     setActiveTab(next) {
-      if (!TABLE_TABS.some((tab) => tab.id === next)) return false
+      if (!TABLE_TAB_SPECS.some((tab) => tab.id === next)) return false
       if (next === activeTab) return true
       activeTab = next
       repaint()

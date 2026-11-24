@@ -94,13 +94,26 @@ const STACKABLE_SLOTS: ReadonlySet<SlotId> = new Set<SlotId>(['left', 'right', '
  * 强迫插件多传一个字段：注册在这里的组直接用中文；没登记的组退回组内第一个
  * 面板的 `title`，自定义分组的插件不需要改任何东西。
  */
-const GROUP_TITLES: Readonly<Record<string, string>> = {
-  properties: t('bio-ui.shell.1'),
-  analysis: t('bio-ui.shell.2'),
-  results: t('bio-ui.shell.3'),
-  tables: t('bio-ui.shell.4'),
-  checks: t('bio-ui.shell.5'),
-  messages: t('bio-ui.shell.6'),
+const GROUP_TITLE_KEYS: Readonly<Record<string, string>> = {
+  properties: 'bio-ui.shell.1',
+  analysis: 'bio-ui.shell.2',
+  results: 'bio-ui.shell.3',
+  tables: 'bio-ui.shell.4',
+  checks: 'bio-ui.shell.5',
+  messages: 'bio-ui.shell.6',
+}
+
+/**
+ * 段标题**在渲染时**求值，不在模块加载时。
+ *
+ * 模块加载时求值会把语言冻结成启动那一刻（`const GROUP_TITLES = { properties: t(...) }`）：
+ * 之后切语言，左右栏的段标题仍是旧语言，而面板内容已经换了——这种"半截图式"
+ * 的混排比没做多语言更难解释。所以这里存 key，渲染时 `t(key)`。
+ */
+function groupTitleOf(group: string | undefined, fallback: string): string {
+  if (group === undefined) return fallback
+  const key = GROUP_TITLE_KEYS[group]
+  return key === undefined ? fallback : t(key)
 }
 
 /** 一个槽位的运行时状态。 */
@@ -921,7 +934,7 @@ export function createShell(options: ShellOptions): Shell {
         title:
           panel.group === undefined
             ? panel.title
-            : (GROUP_TITLES[panel.group] ?? panel.title),
+            : groupTitleOf(panel.group, panel.title),
         panels: [panel],
       }
       byKey.set(key, spec)
