@@ -1537,10 +1537,17 @@ export function openCaseDialog(api, options = {}) {
       add(fieldRow(doc, label, input, unit))
       return input
     }
-    const addSelect = (field, label, choices, value) => {
+    const addSelect = (field, label, choices, value, afterChange) => {
       const control = select(doc, classNameOf(field), choices, value)
       control.addEventListener('change', () => {
         draft.params[paramKey(field)] = control.value
+        // 有些参数决定**别的字段存不存在**（例如时程积分方法决定要不要「模态工况」）：
+        // 这种切换必须重建参数面板，否则用户永远看不到新出现的输入框。
+        if (typeof afterChange === 'function') {
+          renderParams()
+          refresh()
+          return
+        }
         refresh()
       })
       paramControls[paramKey(field)] = control
@@ -1827,7 +1834,14 @@ export function openCaseDialog(api, options = {}) {
           TIME_HISTORY_LINEARITY_OPTIONS,
           draft.params.linearity,
         )
-        addSelect('spec.thMethod', '积分方法', TIME_HISTORY_METHOD_OPTIONS, draft.params.thMethod)
+        addSelect(
+          'spec.thMethod',
+          '积分方法',
+          TIME_HISTORY_METHOD_OPTIONS,
+          draft.params.thMethod,
+          // 模态叠加要引用模态工况：方法一改，参数面板必须重建才能出现那个字段。
+          () => {},
+        )
         if (draft.params.thMethod === 'modal') {
           addDatalistText(
             'spec.modalCase',

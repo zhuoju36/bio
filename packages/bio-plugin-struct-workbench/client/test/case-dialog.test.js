@@ -652,3 +652,20 @@ test('对话框：时程荷载行非法就地标红 + 行内说明，且确定�
   memberSelect.dispatch('change')
   assert.equal(byClass(record.footer, 'case-ok').disabled, false)
 })
+
+test('对话框：时程积分方法切到模态叠加后，立刻出现「模态工况」输入框（否则永远填不上）', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, defaultType: 'time-history' })
+  const record = host.last()
+
+  assert.equal(maybeClass(record.root, 'case-param-spec-modalCase'), undefined)
+  const method = byClass(record.root, 'case-param-spec-thMethod')
+  method.value = 'modal'
+  method.dispatch('change')
+  assert.ok(
+    maybeClass(record.root, 'case-param-spec-modalCase'),
+    '切到模态叠加必须出现模态工况输入框',
+  )
+})
