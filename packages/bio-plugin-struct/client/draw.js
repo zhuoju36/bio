@@ -1,0 +1,541 @@
+/**
+ * 3D **点画**的纯函数与状态机（不 import three、不碰 DOM）。
+ *
+ * 视口（`viewport.js`）只负责三件事：把鼠标位置算成工作平面上的世界点、
+ * 把候选点投影到屏幕、把状态机返回的 `effect` 变成 HTTP 请求 / 对话框。
+ * 吸附优先级、像素容差、橡皮筋几何、两次点击的合法性与取消清理都在这里，
+ * 因此可以在 Node 里逐条钉住（与 `workplane.js` / `wire.js` 同一分层）。
+ *
+ * ## 吸附优先级
+ *
+ * **已有结点 > 构件端点 > 网格点**。
+ *
+ *  - "已有结点"= 派生 IR 的结点（构件端点已经按 `nodeKey` 合并过）+ 文档里的
+ *    孤立结点（点画锚点）。点在结点上时用户想要的是"连到这个点"，而不是
+ *    "在同一个位置新建一个点"；
+ *  - "构件端点"= 文档构件的 `points` 首末点。它与派生结点常常重合；单独列出是
+ *    为了支座工具能拿到 `(构件, i/j)`——结点本身没有成员信息；
+ *  - "网格点"= 工作平面上按格距取整的落点（始终可用，不受像素容差限制）。
+ *
+ * 像素容差的**判定顺序**是"优先级优先、距离次之"：一个 9 px 外的结点仍然胜过
+ * 1 px 外的构件端点。这与任务的优先级要求一致；两者本来就常在同一位置，
+ * 真正的区别只在"结点 vs 网格点"——用户靠近结点时不会又吸附到网格上去。
+ *
+ * ## 为什么容差是**屏幕像素**
+ *
+ * 世界坐标固定容差（例如 0.1 m）在近处太小、远处太大：缩放到整栋楼时 0.1 m
+ * 只有半个像素，根本吸不上；放大到一根梁端时又会把半米外的东西吸过来。
+ * 10 px 是手感阈值（与线框拾取的 6/9 px 同一量级），随缩放自动换算。
+ *
+ * ## 橡皮筋预览
+ *
+ * `rubberBand(start, cursor)` 只算几何（起点、终点、长度、中点）；虚线、读数、
+ * three 的 `Line` 对象都在视口里。取消时视口清空 `draw` 组，本模块不持有任何
+ * 需要释放的资源——"取消后不泄漏几何对象"因此是结构性的，不靠记得 dispose。
+ */
+
+/** 绘制模式（与三条件命令的 id 对应）。 */
+export const DRAW_MODES = Object.freeze({
+  member: 'member',
+  node: 'node',
+  support: 'support',
+})
+
+/** 全部合法模式名（白名单；未知值一律忽略）。 */
+export const DRAW_MODE_LIST = Object.freeze(['member', 'node', 'support'])
+
+/** 吸附容差（CSS 像素）：与视口线框拾取同一量级。 */
+export const DRAW_PIXEL_TOLERANCE = 10
+
+/** 网格吸附的基础格距（米）。楼层锁定默认 1 m 网格，视口按工作平面覆盖。 */
+export const DRAW_GRID_SPACING = 1
+
+/** 结点合并容差（米），与契约包的 `NODE_SNAP_TOLERANCE` 同值。 */
+export const DRAW_NODE_TOLERANCE = 1e-6
+
+/** 状态机的阶段。 */
+export const DRAW_STAGES = Object.freeze({
+  idle: 'idle',
+  awaitingStart: 'awaiting-start',
+  awaitingEnd: 'awaiting-end',
+  confirming: 'confirming',
+})
+
+/** 吸附来源的优先级（越小越优先）。 */
+const SNAP_RANK = Object.freeze({ node: 0, endpoint: 1, grid: 2 })
+
+/** 距离比较的浮点容差（像素）。 */
+const PIXEL_EPS = 1e-9
+
+/** 三维有限坐标；畸形输入返回 `undefined`（鼠标事件里不能抛异常）。 */
+export function normalizePoint(value) {
+  if (
+    !Array.isArray(value) ||
+    value.length !== 3 ||
+    !value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  ) {
+    return undefined
+  }
+  return [value[0], value[1], value[2]]
+}
+
+/** 两个点是否落在同一个结点容差内（与派生 `nodeKey` 的逐轴量化同规则）。 */
+export function sameNodeKey(a, b, tolerance = DRAW_NODE_TOLERANCE) {
+  const left = normalizePoint(a)
+  const right = normalizePoint(b)
+  if (left === undefined || right === undefined) return false
+  if (!(Number.isFinite(tolerance) && tolerance > 0)) return false
+  for (let axis = 0; axis < 3; axis += 1) {
+    if (Math.round(left[axis] / tolerance) !== Math.round(right[axis] / tolerance)) return false
+  }
+  return true
+}
+
+/** 三维距离；畸形输入返回 `NaN`（调用方用 `Number.isFinite` 挡）。 */
+export function distance3(a, b) {
+  const left = normalizePoint(a)
+  const right = normalizePoint(b)
+  if (left === undefined || right === undefined) return Number.NaN
+  return Math.hypot(right[0] - left[0], right[1] - left[1], right[2] - left[2])
+}
+
+/**
+ * 收集吸附候选。
+ *
+ * @param {{
+ *   nodes?: readonly unknown[],        // 派生 IR 结点：{ id, coords }
+ *   isolatedNodes?: readonly unknown[],// 文档孤立结点：Point3
+ *   members?: readonly unknown[],      // 文档构件：{ id, points: Point3[] }
+ * }} source
+ * @returns {{kind:'node'|'endpoint', point:number[], ref:object}[]}
+ */
+export function collectSnapCandidates(source = {}) {
+  const candidates = []
+  const nodes = Array.isArray(source.nodes) ? source.nodes : []
+  const isolated = Array.isArray(source.isolatedNodes) ? source.isolatedNodes : []
+  const members = Array.isArray(source.members) ? source.members : []
+
+  for (const node of nodes) {
+    if (node === null || typeof node !== 'object') continue
+    const point = normalizePoint(node.coords)
+    if (point === undefined) continue
+    candidates.push({ kind: 'node', point, ref: { kind: 'node', id: node.id } })
+  }
+  for (const [index, raw] of isolated.entries()) {
+    const point = normalizePoint(raw)
+    if (point === undefined) continue
+    candidates.push({ kind: 'node', point, ref: { kind: 'isolated', index } })
+  }
+  for (const member of members) {
+    if (member === null || typeof member !== 'object') continue
+    const points = Array.isArray(member.points) ? member.points : []
+    if (points.length === 0) continue
+    const first = normalizePoint(points[0])
+    const last = normalizePoint(points[points.length - 1])
+    if (first !== undefined) {
+      candidates.push({
+        kind: 'endpoint',
+        point: first,
+        ref: { kind: 'endpoint', memberId: member.id, end: 'i' },
+      })
+    }
+    // 单点构件（畸形）不重复加 j 端：同一个点两个入口没有意义。
+    if (last !== undefined && points.length > 1) {
+      candidates.push({
+        kind: 'endpoint',
+        point: last,
+        ref: { kind: 'endpoint', memberId: member.id, end: 'j' },
+      })
+    }
+  }
+  return candidates
+}
+
+/** 投影函数返回值归一化成 `[x, y]`（接受 `{x,y}` 或数组；NaN 视为不可见）。 */
+function screenOf(projected) {
+  if (Array.isArray(projected) && projected.length >= 2) {
+    const x = projected[0]
+    const y = projected[1]
+    return typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)
+      ? [x, y]
+      : undefined
+  }
+  if (projected !== null && typeof projected === 'object') {
+    const { x, y } = projected
+    return typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)
+      ? [x, y]
+      : undefined
+  }
+  return undefined
+}
+
+/**
+ * 屏幕空间的吸附：在容差内按"优先级 → 距离"选一个候选。
+ *
+ * @param {{
+ *   cursor: number[],                                  // 屏幕坐标 [x, y]（或 {x,y}）
+ *   candidates: readonly object[],
+ *   project: (point:number[]) => unknown,              // 世界点 → 屏幕点
+ *   tolerancePx?: number,
+ * }} options
+ * @returns {{kind:string, point:number[], screen:number[], ref:object, distance:number}|undefined}
+ */
+export function snapToScreen({ cursor, candidates, project, tolerancePx = DRAW_PIXEL_TOLERANCE } = {}) {
+  const cursorScreen = screenOf(cursor)
+  if (cursorScreen === undefined || typeof project !== 'function') return undefined
+  if (!Array.isArray(candidates)) return undefined
+  const tolerance =
+    typeof tolerancePx === 'number' && Number.isFinite(tolerancePx) && tolerancePx >= 0
+      ? tolerancePx
+      : DRAW_PIXEL_TOLERANCE
+
+  let best
+  let bestRank = Infinity
+  let bestDistance = Infinity
+  for (const candidate of candidates) {
+    if (candidate === null || typeof candidate !== 'object') continue
+    const point = normalizePoint(candidate.point)
+    if (point === undefined) continue
+    const screen = screenOf(project(point))
+    if (screen === undefined) continue
+    const distance = Math.hypot(screen[0] - cursorScreen[0], screen[1] - cursorScreen[1])
+    if (distance > tolerance + PIXEL_EPS) continue
+    const rank = SNAP_RANK[candidate.kind] ?? SNAP_RANK.grid
+    // 优先级优先：结点永远赢过端点（即使端点像素距离更近）。
+    if (rank < bestRank || (rank === bestRank && distance < bestDistance)) {
+      best = { ...candidate, point, screen, distance }
+      bestRank = rank
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
+/**
+ * 工作平面上的网格吸附：把落点投影到平面坐标，按 `spacing` 取整再还原世界点。
+ *
+ * @param {{origin:number[], u:number[], v:number[]}} plane
+ * @param {number[]} point 工作平面上的世界点（米）
+ * @param {number} [spacing=1] 格距（米）
+ * @returns {number[]|undefined}
+ */
+export function snapToGrid(plane, point, spacing = DRAW_GRID_SPACING) {
+  const world = normalizePoint(point)
+  if (world === undefined) return undefined
+  if (plane === null || typeof plane !== 'object') return undefined
+  const origin = normalizePoint(plane.origin)
+  const u = normalizePoint(plane.u)
+  const v = normalizePoint(plane.v)
+  if (origin === undefined || u === undefined || v === undefined) return undefined
+  const step =
+    typeof spacing === 'number' && Number.isFinite(spacing) && spacing > 0
+      ? spacing
+      : DRAW_GRID_SPACING
+
+  const offset = [world[0] - origin[0], world[1] - origin[1], world[2] - origin[2]]
+  const a = offset[0] * u[0] + offset[1] * u[1] + offset[2] * u[2]
+  const b = offset[0] * v[0] + offset[1] * v[1] + offset[2] * v[2]
+  const snappedA = Math.round(a / step) * step
+  const snappedB = Math.round(b / step) * step
+  return [
+    origin[0] + snappedA * u[0] + snappedB * v[0],
+    origin[1] + snappedA * u[1] + snappedB * v[1],
+    origin[2] + snappedA * u[2] + snappedB * v[2],
+  ]
+}
+
+/**
+ * 一次鼠标位置的总吸附：先在屏幕容差内找结点/端点，都没有才落到网格点。
+ *
+ * @param {{
+ *   cursor: number[],                     // 屏幕坐标
+ *   candidates: readonly object[],
+ *   project: (point:number[]) => unknown,
+ *   planePoint?: number[],                // 光标在工作平面上的世界点（米）
+ *   plane?: object,                       // 工作平面（scene 口径，米）
+ *   gridSpacing?: number,
+ *   tolerancePx?: number,
+ *   projectGrid?: boolean,                // 网格点是否也要屏幕投影（默认 true）
+ * }} options
+ * @returns {{kind:'node'|'endpoint'|'grid', point:number[], screen?:number[], ref?:object, distance?:number}|undefined}
+ */
+export function snapDrawPoint({
+  cursor,
+  candidates,
+  project,
+  planePoint,
+  plane,
+  gridSpacing = DRAW_GRID_SPACING,
+  tolerancePx = DRAW_PIXEL_TOLERANCE,
+  projectGrid = true,
+} = {}) {
+  const hit = snapToScreen({ cursor, candidates, project, tolerancePx })
+  if (hit !== undefined) return hit
+
+  const gridPoint = snapToGrid(plane, planePoint, gridSpacing)
+  if (gridPoint === undefined) return undefined
+  const screen =
+    projectGrid && typeof project === 'function' ? screenOf(project(gridPoint)) : undefined
+  return {
+    kind: 'grid',
+    point: gridPoint,
+    ...(screen === undefined ? {} : { screen }),
+  }
+}
+
+/**
+ * 橡皮筋几何：起点 → 终点。
+ *
+ * @returns {{from:number[], to:number[], length:number, mid:number[], direction:number[]}|undefined}
+ *   任一端畸形、或长度 0 时返回 `undefined`（不画一条零长度的虚线）。
+ */
+export function rubberBand(start, end) {
+  const from = normalizePoint(start)
+  const to = normalizePoint(end)
+  if (from === undefined || to === undefined) return undefined
+  const length = distance3(from, to)
+  if (!(length > DRAW_NODE_TOLERANCE)) return undefined
+  return {
+    from,
+    to,
+    length,
+    mid: [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2, (from[2] + to[2]) / 2],
+    direction: [(to[0] - from[0]) / length, (to[1] - from[1]) / length, (to[2] - from[2]) / length],
+  }
+}
+
+/** 长度读数：米、三位小数（与工作平面标高的界面口径一致）。 */
+export function formatLength(length) {
+  if (typeof length !== 'number' || !Number.isFinite(length) || length < 0) return '—'
+  return `${length.toFixed(3)} m`
+}
+
+/* ─────────────────────────── 状态机 ─────────────────────────── */
+
+/** 空闲态（模块级冻结模板；每次返回新对象，状态不可变）。 */
+export function createDrawState() {
+  return {
+    mode: null,
+    stage: DRAW_STAGES.idle,
+    /** 构件起点（`awaiting-end` / `confirming` 时存在）。 */
+    start: null,
+    /** 最近一次吸附结果（含 kind / point / screen / ref）。 */
+    cursor: null,
+    /** 最近一次失败的可操作消息（成功或移动后清空）。 */
+    error: null,
+  }
+}
+
+function isMode(mode) {
+  return typeof mode === 'string' && DRAW_MODE_LIST.includes(mode)
+}
+
+/** 进入绘制态；同模式再次调用返回**退出**（功能区按"再次点击 = 退出"设计）。 */
+export function toggleDrawMode(state, mode) {
+  if (!isMode(mode)) return { state, changed: false }
+  if (state !== null && typeof state === 'object' && state.mode === mode) {
+    return { state: createDrawState(), changed: true }
+  }
+  return {
+    state: {
+      mode,
+      stage: DRAW_STAGES.awaitingStart,
+      start: null,
+      cursor: null,
+      error: null,
+    },
+    changed: true,
+  }
+}
+
+/** 退出绘制态（Esc / 右键 / 成功创建构件后）。幂等。 */
+export function exitDrawMode() {
+  return createDrawState()
+}
+
+/** 鼠标移动：记录吸附结果，并清掉上一次错误（用户已经在继续操作）。 */
+export function moveDrawCursor(state, snap) {
+  if (state === null || typeof state !== 'object' || state.mode === null) return state
+  return { ...state, cursor: snap ?? null, error: null }
+}
+
+/**
+ * 鼠标左键点击的一次状态转换。
+ *
+ * @returns {{state:object, effect:object}}
+ *   `effect.type`：
+ *   - `'start-member'`：构件起点已确定，进入等终点；
+ *   - `'confirm-member'`：两点已确定，视口应弹参数对话框；
+ *   - `'create-node'`：视口应立即 POST 一个孤立结点；
+ *   - `'pick-support'`：视口应解析端点所属构件并弹支座对话框；
+ *   - `'reject'`：这一次点击不合法（`effect.message` 是给提示条的原话）。
+ */
+export function clickDraw(state, snap) {
+  if (state === null || typeof state !== 'object' || state.mode === null) {
+    return { state, effect: { type: 'none' } }
+  }
+  if (snap === undefined || snap === null || normalizePoint(snap.point) === undefined) {
+    return {
+      state: { ...state, error: '没有捕捉到工作平面上的点：请把光标移到网格或构件上，或旋转视角' },
+      effect: { type: 'reject', message: '没有捕捉到工作平面上的点' },
+    }
+  }
+  const point = normalizePoint(snap.point)
+  if (point === undefined) {
+    return { state, effect: { type: 'none' } }
+  }
+
+  if (state.mode === DRAW_MODES.node) {
+    return {
+      state: { ...state, cursor: snap, error: null },
+      effect: { type: 'create-node', point },
+    }
+  }
+
+  if (state.mode === DRAW_MODES.support) {
+    const ref = snap.ref
+    if (ref !== undefined && ref !== null && ref.kind === 'isolated') {
+      const message =
+        '孤立结点不能直接加支座：文档层没有结点实体，支座只能锚在构件端点（i / j）上。' +
+        '请先从这个点连一根构件，再选它的端点加支座。'
+      return {
+        state: { ...state, cursor: snap, error: message },
+        effect: { type: 'reject', message },
+      }
+    }
+    // 网格点没有构件可锚 → 明确拒绝，而不是弹一个空对话框。
+    if (snap.kind === 'grid') {
+      const message = '支座必须点在构件端点上：请点一根梁 / 柱的端点（可按 F 缩放到全部）'
+      return {
+        state: { ...state, cursor: snap, error: message },
+        effect: { type: 'reject', message },
+      }
+    }
+    return {
+      state: { ...state, cursor: snap, error: null },
+      effect: { type: 'pick-support', point, ref: snap.ref },
+    }
+  }
+
+  // 构件：两步点选。
+  if (state.start === null) {
+    return {
+      state: {
+        ...state,
+        start: point,
+        stage: DRAW_STAGES.awaitingEnd,
+        cursor: snap,
+        error: null,
+      },
+      effect: { type: 'start-member', point },
+    }
+  }
+
+  if (sameNodeKey(state.start, point)) {
+    const message = '终点与起点重合（长度 0）：请点另一个位置'
+    return {
+      state: { ...state, cursor: snap, error: message },
+      effect: { type: 'reject', message },
+    }
+  }
+
+  return {
+    state: {
+      ...state,
+      cursor: snap,
+      stage: DRAW_STAGES.confirming,
+      error: null,
+    },
+    effect: { type: 'confirm-member', start: state.start, end: point },
+  }
+}
+
+/** 失败（HTTP 拒绝 / 参数非法）：留在绘制态并保留已点的点，只记错误消息。 */
+export function failDraw(state, message) {
+  if (state === null || typeof state !== 'object') return state
+  const text = typeof message === 'string' && message.trim() !== '' ? message.trim() : '操作失败'
+  return { ...state, error: text }
+}
+
+/** 确认对话框被取消：回到"等终点"（构件）或"等点"（其它），不丢起点。 */
+export function dismissDrawDialog(state) {
+  if (state === null || typeof state !== 'object') return state
+  if (state.mode === DRAW_MODES.member && state.start !== null) {
+    return { ...state, stage: DRAW_STAGES.awaitingEnd, error: null }
+  }
+  return { ...state, stage: DRAW_STAGES.awaitingStart, error: null }
+}
+
+/** 构件参数对话框打开时是否允许移动光标更新橡皮筋（不该移动）。 */
+export function isConfirming(state) {
+  return state !== null && typeof state === 'object' && state.stage === DRAW_STAGES.confirming
+}
+
+/** 当前绘制态对应的橡皮筋（只在构件模式且已有起点时存在）。 */
+export function drawPreview(state) {
+  if (state === null || typeof state !== 'object' || state.mode !== DRAW_MODES.member) return undefined
+  if (state.start === null || state.cursor === null) return undefined
+  return rubberBand(state.start, state.cursor.point)
+}
+
+/**
+ * 提示条文案（HUD 下方那条 `prompt.command`）。
+ *
+ * @returns {{message:string, hint:string}|undefined} idle 返回 `undefined`（提示条收起）
+ */
+export function drawPrompt(state) {
+  if (state === null || typeof state !== 'object' || state.mode === null) return undefined
+  if (state.mode === DRAW_MODES.node) {
+    return {
+      message: '点取孤立结点位置（Esc / 右键取消）',
+      hint: '孤立结点只作绘图锚点：不参与分析，连上构件后才能加支座',
+    }
+  }
+  if (state.mode === DRAW_MODES.support) {
+    return {
+      message: '点取构件端点（Esc / 右键取消）',
+      hint: '孤立结点不能直接加支座；请先连一根构件',
+    }
+  }
+  if (state.start === null) {
+    return { message: '点取构件起点（Esc / 右键取消）', hint: '吸附优先级：结点 > 构件端点 > 网格' }
+  }
+  if (state.stage === DRAW_STAGES.confirming) {
+    return { message: '确认构件类型 / 截面 / 材料', hint: '长度可直接修改' }
+  }
+  const length = state.cursor === null ? undefined : distance3(state.start, state.cursor.point)
+  return {
+    message: '点取构件终点（Esc / 右键取消）',
+    hint: Number.isFinite(length) && length > DRAW_NODE_TOLERANCE ? `长度 ${formatLength(length)}` : '移动光标预览长度',
+  }
+}
+
+/**
+ * 功能区按钮标题：当前正在该模式绘制时显示 `✓ 绘制中`。
+ *
+ * @param {string} mode
+ * @param {object} state
+ */
+export function drawCommandTitle(mode, state) {
+  const active = state !== null && typeof state === 'object' && state.mode === mode
+  if (!active) {
+    if (mode === DRAW_MODES.member) return '构件'
+    if (mode === DRAW_MODES.node) return '结点'
+    return '支座'
+  }
+  return '✓ 绘制中'
+}
+
+/**
+ * 绘制态对 OrbitControls 的**唯一**约定：左键归绘制、旋转由状态恢复。
+ *
+ * 返回 `null` 表示"不接管左键"（未绘制）；否则返回应写入
+ * `controls.mouseButtons.LEFT` 的值。视口在进入时保存原值、退出时恢复，
+ * 而不是硬编码成 `ROTATE`——`Shift + 左键 = 平移` 的临时改写必须被尊重。
+ *
+ * @param {object} state
+ * @returns {null|false} `false` = 显式禁用左键（three 的 OrbitControls 约定）
+ */
+export function leftButtonOverride(state) {
+  return state !== null && typeof state === 'object' && state.mode !== null ? false : null
+}
