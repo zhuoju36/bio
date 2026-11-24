@@ -594,6 +594,9 @@ export function drawCommandTitle(mode, state) {
     if (mode === DRAW_MODES.link) return t('struct.model.link')
     return t('struct.model.support')
   }
+  // 连接命令按任务要求显示「✓ 连接」（激活态直接点名工具，用户在对话框前
+  // 就能确认自己进的是哪一个）；构件/节点/支座沿用既有的「✓ 绘制中」约定。
+  if (mode === DRAW_MODES.link) return `✓ ${t('struct.model.link')}`
   return `✓ ${t('struct.model.drawing')}`
 }
 

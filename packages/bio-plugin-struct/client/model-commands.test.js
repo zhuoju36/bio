@@ -78,14 +78,14 @@ test('「连接」命令：在「节点与支座」组、order 紧随支座（21
   assert.equal(link.size, 'large')
 })
 
-test('点击「连接」进入绘制态 → 标题 ✓ 绘制中；再点同一命令退出', () => {
+test('点击「连接」进入绘制态 → 标题 ✓ 连接；再点同一命令退出', () => {
   const viewport = createFakeViewport()
   const link = createModelCommands({ viewport }).find(
     (command) => command.id === 'struct.model.link',
   )
   link.run()
   assert.deepEqual(viewport.calls, [DRAW_MODES.link])
-  assert.equal(link.title(), '✓ 绘制中')
+  assert.equal(link.title(), '✓ 连接')
   link.run()
   assert.equal(link.title(), '连接')
 })

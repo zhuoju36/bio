@@ -376,13 +376,13 @@ test('连接：橡皮筋预览与提示条（含吸附优先级）', () => {
   assert.match(confirming.message, /6 个对角刚度/)
 })
 
-test('连接：取消对话框回到"等端点 2"，起点不丢；标题显示 ✓ 绘制中', () => {
+test('连接：取消对话框回到"等端点 2"，起点不丢；标题显示 ✓ 连接', () => {
   let { state } = toggleDrawMode(createDrawState(), DRAW_MODES.link)
   state = clickDraw(state, snapAt([0, 0, 0])).state
   state = clickDraw(state, snapAt([0, 0, 4])).state
   const dismissed = dismissDrawDialog(state)
   assert.equal(dismissed.stage, 'awaiting-end')
   assert.deepEqual(dismissed.start, [0, 0, 0])
-  assert.equal(drawCommandTitle(DRAW_MODES.link, state), '✓ 绘制中')
+  assert.equal(drawCommandTitle(DRAW_MODES.link, state), '✓ 连接')
   assert.equal(drawCommandTitle(DRAW_MODES.link, createDrawState()), '连接')
 })
