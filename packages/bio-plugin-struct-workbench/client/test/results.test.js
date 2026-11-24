@@ -7,7 +7,7 @@ import {
   splitMaxAbsComponent,
   summarizeChecks,
 } from '../results.js'
-import { createStubDocument, findByClass, vnodeText } from './dom-stub.js'
+import { createStubDocument, findByClass, findByTag, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
 import {
   sampleChecks,
@@ -47,6 +47,17 @@ test('结果：dofs=6 时平动与转动分开取绝对值最大分量（量纲�
   const wind = results.cases.find((item) => item.name === '风载')
   assert.equal(wind.displacement.translation, '2.1 mm（分量下标 0）')
   assert.equal(wind.displacement.rotation, '1.2e-3 rad（分量下标 5）')
+})
+
+test('结果：内容区不重复段标题——ready 与未求解都没有 h3「结果」（审计条目 ③）', () => {
+  for (const overrides of [{}, { run: undefined }]) {
+    const root = mountOf(overrides)
+    assert.deepEqual(
+      findByTag(root, 'h3'),
+      [],
+      '右栏段标题已经写着「结果」，内容区不再重复；三态提示也不该补一个',
+    )
+  }
 })
 
 test('结果：面板文字里平动与转动是两行，不合成一个数', () => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { buildLoads, describeLoad, renderLoads } from '../loads.js'
-import { createStubDocument, findByClass, vnodeText } from './dom-stub.js'
+import { createStubDocument, findByClass, findByTag, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
 import { sampleDocument } from './fixtures.js'
 
@@ -23,6 +23,14 @@ test('荷载：三级结构都在——样式 2、工况 3、组合 2', () => {
   assert.match(text, /① 荷载样式（2）/)
   assert.match(text, /② 荷载工况（3）/)
   assert.match(text, /③ 荷载组合（2）/)
+})
+
+test('荷载：内容区不重复段标题——没有 h3「荷载」（审计条目 ③）', () => {
+  const document = createStubDocument()
+  const root = renderDom(renderLoads({ document: sampleDocument() }), document)
+  assert.deepEqual(findByTag(root, 'h3'), [], '面板标题已在右栏段头/选择器表达，内容区不再写 h3')
+  // 只去掉与面板标题重复的那一行；①/②/③ 的层级仍在。
+  assert.ok(findByTag(root, 'h4').length >= 3, '①/②/③ 三级标题不能一起删掉')
 })
 
 test('荷载：同一批样式被多个工况复用——反向索引必须看得出来', () => {

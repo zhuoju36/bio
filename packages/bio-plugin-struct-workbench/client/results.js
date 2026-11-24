@@ -32,7 +32,6 @@ import { t } from './i18n.js'
 import { createPanel } from './panel.js'
 import {
   ALERT_STYLE,
-  HEADING_STYLE,
   LIST_STYLE,
   NONE_STYLE,
   NOTE_STYLE,
@@ -717,13 +716,15 @@ function buildChecksView(view) {
  * 只有「已过期」用告警色：还没求解不是错误，把它画成红色会让人以为
  * 求解失败了。类别名分开（`bio-result-stale` / `bio-result-unsolved`），
  * 宿主想区分样式时不必解析文案。
+ *
+ * 不再画内容区标题「结果」：右栏堆叠段标题已经写着「结果」，内容区再写
+ * 一遍只是同一层级说两次（审计条目 ③）。
  */
 function renderStateNotice(results) {
   const expired = results.state === 'expired'
   return h(
     'section',
     { class: 'bio-results', dataset: { state: results.state } },
-    h('h3', { style: HEADING_STYLE }, t('workbench.results')),
     h(
       'div',
       {
@@ -1051,7 +1052,7 @@ export function renderResults(view) {
         ...(results.analysis === null ? {} : { analysis: results.analysis.kind }),
       },
     },
-    h('h3', { style: HEADING_STYLE }, t('workbench.results')),
+    // 不写内容区标题「结果」：右栏堆叠段标题已经表达层级（审计条目 ③）。
     h('p', { style: NOTE_STYLE }, metaParts.join(' · ')),
     ...(results.solveError === null || results.solveError === undefined
       ? []

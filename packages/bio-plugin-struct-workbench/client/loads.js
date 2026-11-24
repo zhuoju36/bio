@@ -34,7 +34,7 @@
 
 import { createPanel } from './panel.js'
 import { store as defaultStore } from './store.js'
-import { HEADING_STYLE, LIST_STYLE, NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
+import { LIST_STYLE, NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
 import {
   LOAD_CASE_KIND_LABELS,
   LOAD_COMBINATION_KIND_LABELS,
@@ -593,7 +593,6 @@ export function renderLoads(view) {
     return h(
       'section',
       { class: 'bio-loads' },
-      h('h3', { style: HEADING_STYLE }, '荷载'),
       h('p', { style: NOTE_STYLE }, loads.message),
     )
   }
@@ -601,7 +600,8 @@ export function renderLoads(view) {
   return h(
     'section',
     { class: 'bio-loads' },
-    h('h3', { style: HEADING_STYLE }, '荷载（样式 → 工况 → 组合）'),
+    // 不写内容区标题「荷载」：右栏「分析」段的组内选择器已经写着面板名，
+    // 内容区再写一遍是同一层级说两次（审计条目 ③）。
     h('p', { style: NOTE_STYLE }, loads.summary),
 
     h('h4', { style: SUBHEADING_STYLE }, `① 荷载样式（${loads.patterns.length}）`),
