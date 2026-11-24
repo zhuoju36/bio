@@ -94,7 +94,8 @@ export default {
       viewport: viewportCommands,
       report: flash,
     })
-    // 「结果」页（5 条结果视图 + 结果表 + 报告占位）：与视图命令共用注册器逻辑
+    // 「结果」页（8 条结果视图 + 结果表 + 报告占位，按物理量分为
+    // 「变形与模态 / 内力 / 应力 / 输出」四组）：与视图命令共用注册器逻辑
     // （标题变了才重注册；同 id 骨架占位只告警一次）。
     const resultCommands = createRibbonCommandRegistrar({
       api,

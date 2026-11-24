@@ -1,0 +1,24 @@
+
+① 变形视图：色标在右侧竖直、大值在上、刻度在条右侧、不压 gizmo
+  标题「位移 |u| (mm)」 条 20×164 @ (938, 239)
+  刻度（上→下）：1.074 / 0.537 / 0.000；条底到 gizmo 上沿 118.0px
+SHOT p37-01-deformation-vertical-colorbar.png
+
+② 结果页：变形与模态 / 内力 / 应力 三组清楚可见，1600px 不折行
+  分组：变形与模态(3) · 内力(6) · 应力(1) · 输出(2) · 工况(1)
+  功能区内容宽 1600px / 可用 1600px；每组按钮均单行
+SHOT p37-02-result-groups-1600.png
+
+③ 滚动条：左栏模型树与底栏表格都是深色细条
+SHOT p37-03a-tree-scrollbar.png
+SHOT p37-03b-table-scrollbar.png
+SHOT p37-03c-scrollbar-zoom.png
+
+④ 窄窗口：色标不重叠右栏、不越界
+  1200×800：条 20×164，右缘 558 / 画布宽 634，条底到 gizmo 46.0px
+SHOT p37-04a-narrow-1200x800.png
+  1100×800：条 18×120（窄屏降级 120px），不越界、不压 gizmo
+SHOT p37-04b-narrow-1100x800.png
+
+⑤ 控制台错误
+  ✓ 控制台 0 错误
