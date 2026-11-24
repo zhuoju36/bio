@@ -87,24 +87,26 @@ function finiteNumber(value) {
  */
 export function splitMaxAbsComponent(values, dofs, label = t('workbench.displacement')) {
   if (values === undefined || values === null) {
-    return { problem: `该工况没有${label}结果（求解器未返回数组）。` }
+    return { problem: t('workbench.results.problem.no-array', { label }) }
   }
   if (typeof values.length !== 'number') {
-    return { problem: `${label}数组形状无法识别，不给出最大值。` }
+    return { problem: t('workbench.results.problem.bad-shape', { label }) }
   }
   if (values.length === 0) {
-    return { problem: `${label}数组为空，不给出最大值。` }
+    return { problem: t('workbench.results.problem.empty', { label }) }
   }
   if (!Number.isInteger(dofs) || dofs < 1) {
     return {
-      problem: `结果的每结点自由度 dofs=${String(dofs)} 非法，无法把${label}分量分成平动/转动。`,
+      problem: t('workbench.results.problem.bad-dofs', { dofs: String(dofs), label }),
     }
   }
   if (values.length % dofs !== 0) {
     return {
-      problem:
-        `${label}数组长度 ${values.length} 不是每结点自由度 dofs=${dofs} 的整数倍，` +
-        '按下标归类会错位，因此不给出最大值。',
+      problem: t('workbench.results.problem.misaligned', {
+        label,
+        length: values.length,
+        dofs,
+      }),
     }
   }
 
@@ -131,11 +133,11 @@ export function splitMaxAbsComponent(values, dofs, label = t('workbench.displace
 
   if (nonFinite > 0) {
     return {
-      problem: `${label}数组含 ${nonFinite} 个非有限值（NaN/Infinity），结果本身不可信，不给出最大值。`,
+      problem: t('workbench.results.problem.non-finite', { label, count: nonFinite }),
     }
   }
   if (translation === undefined && rotation === undefined) {
-    return { problem: `${label}数组没有可用的有限数值。` }
+    return { problem: t('workbench.results.problem.no-finite', { label }) }
   }
   return {
     ...(translation === undefined ? {} : { translation }),
@@ -175,14 +177,20 @@ export function resolveTargetName(document, target) {
   if (kind === 'group') {
     const group = asArray(document?.groups).find((item) => finiteNumber(item?.id) === id)
     return group === undefined
-      ? `分组 #${String(id ?? '?')}`
-      : `${String(group.name ?? '未命名分组')} #${String(id)}`
+      ? t('workbench.results.target.group', { id: String(id ?? '?') })
+      : t('workbench.results.target.group-named', {
+          name: String(group.name ?? t('workbench.unnamed-group')),
+          id: String(id),
+        })
   }
   if (kind === 'member') {
     const member = asArray(document?.members).find((item) => finiteNumber(item?.id) === id)
     return member === undefined
-      ? `构件 #${String(id ?? '?')}`
-      : `${String(member.name ?? '未命名构件')} #${String(id)}`
+      ? t('workbench.results.target.member', { id: String(id ?? '?') })
+      : t('workbench.results.target.member-named', {
+          name: String(member.name ?? t('workbench.unnamed-member')),
+          id: String(id),
+        })
   }
   return target === undefined ? '' : `${String(kind)} #${String(id ?? '?')}`
 }
@@ -201,11 +209,18 @@ const DOF_COMPONENT_LABELS = ['uX', 'uY', 'uZ', 'rX', 'rY', 'rZ']
  * 也不猜一个可能是错的结点号。
  */
 function componentLocationText(componentIndex, dofs) {
-  if (!Number.isInteger(dofs) || dofs < 1) return `（分量下标 ${componentIndex}）`
+  if (!Number.isInteger(dofs) || dofs < 1) {
+    return t('workbench.results.component-index', { index: componentIndex })
+  }
   const component = componentIndex % dofs
-  if (component >= DOF_COMPONENT_LABELS.length) return `（分量下标 ${componentIndex}）`
+  if (component >= DOF_COMPONENT_LABELS.length) {
+    return t('workbench.results.component-index', { index: componentIndex })
+  }
   const node = Math.floor(componentIndex / dofs) + 1
-  return `（结点 ${node} · ${DOF_COMPONENT_LABELS[component]}）`
+  return t('workbench.results.component-node', {
+    node,
+    component: DOF_COMPONENT_LABELS[component],
+  })
 }
 
 function extremumText(extrema, kind, dofs) {
@@ -256,13 +271,21 @@ function buildCaseView(name, caseResult, dofs) {
 
 function buildCheckItem(result, document) {
   const verdict = result?.verdict
-  const verdictLabel = verdict === 'pass' ? '通过' : verdict === 'fail' ? '不通过' : t('workbench.skipped')
+  const verdictLabel =
+    verdict === 'pass'
+      ? t('workbench.results.verdict.pass')
+      : verdict === 'fail'
+        ? t('workbench.results.verdict.fail')
+        : t('workbench.skipped')
   const demand = finiteNumber(result?.demand)
   const capacity = finiteNumber(result?.capacity)
   const unit = typeof result?.unit === 'string' ? result.unit : undefined
   return {
     checkId: typeof result?.checkId === 'string' ? result.checkId : t('workbench.unknown-check'),
-    criterion: typeof result?.criterion === 'string' ? result.criterion : '（未给出判据说明）',
+    criterion:
+      typeof result?.criterion === 'string'
+        ? result.criterion
+        : t('workbench.results.no-criterion'),
     verdict: verdict === 'pass' || verdict === 'fail' ? verdict : 'skipped',
     verdictLabel,
     fail: verdict === 'fail',
@@ -316,9 +339,9 @@ function buildModalView(modal) {
     return {
       kind: 'modal',
       rows: [],
-      problems: ['求解器返回的 modal 不是对象：无法读取频率 / 振型，请重新求解或升级内核。'],
+      problems: [t('workbench.results.modal.bad-shape')],
       notes: [],
-      emptyText: '没有可显示的模态结果。',
+      emptyText: t('workbench.results.modal.empty'),
     }
   }
 
@@ -345,28 +368,25 @@ function buildModalView(modal) {
   }
 
   if (frequencies === undefined) {
-    notes.push(
-      '内核没有返回固有频率（modal.frequencies 缺省）：这一份结果里没有频率 / 周期可显示。',
-    )
+    notes.push(t('workbench.results.frequencies-missing'))
   } else if (frequencies.length === 0) {
-    notes.push('内核返回的固有频率数组为空：无法显示任何阶次，这不等于"频率为 0"。')
+    notes.push(t('workbench.results.frequencies-empty'))
   }
   if (byDirection.size === 0) {
-    notes.push(
-      '内核没有返回振型参与质量（modal.massParticipation 缺省）：X / Y / Z 列显示「—」，' +
-        '不补 0（"没返回"与"参与质量为零"是两件事）。',
-    )
+    notes.push(t('workbench.results.mass-missing'))
   }
   if (modal.modesOmitted === true) {
     notes.push(
-      `${typeof modal.modesOmittedReason === 'string' ? `振型未随结果传输：${modal.modesOmittedReason}` : '振型未随结果传输（数据过大）。'}`,
+      typeof modal.modesOmittedReason === 'string'
+        ? t('workbench.results.modes-omitted-reason', { reason: modal.modesOmittedReason })
+        : t('workbench.results.modes-omitted'),
     )
   }
   if (modal.modes === undefined && modal.modesOmitted !== true && modal.modes !== null) {
-    notes.push('内核没有返回振型向量（modal.modes 缺省）：波形图不可用，频率表不受影响。')
+    notes.push(t('workbench.results.modes-missing'))
   }
   if (modal.converged === false) {
-    notes.push('本次模态求解未收敛（converged=false）：频率可用于判断量级，但不是可信的最终解。')
+    notes.push(t('workbench.results.modal-unconverged'))
   }
 
   return {
@@ -374,7 +394,7 @@ function buildModalView(modal) {
     rows,
     problems,
     notes,
-    emptyText: '没有可显示的固有频率：内核没有返回 modal.frequencies。',
+    emptyText: t('workbench.results.frequencies-empty-view'),
   }
 }
 
@@ -392,9 +412,9 @@ function buildBucklingView(buckling) {
     return {
       kind: 'buckling',
       rows: [],
-      problems: ['求解器返回的 buckling 不是对象：无法读取屈曲因子，请重新求解或升级内核。'],
+      problems: [t('workbench.results.buckling.bad-shape')],
       notes: [],
-      emptyText: '没有可显示的屈曲结果。',
+      emptyText: t('workbench.results.buckling.empty'),
     }
   }
 
@@ -410,29 +430,27 @@ function buildBucklingView(buckling) {
   }
 
   if (factors === undefined) {
-    notes.push('内核没有返回屈曲因子（buckling.factors 缺省）：没有阶次可显示。')
+    notes.push(t('workbench.results.factors-missing'))
   } else if (factors.length === 0) {
-    notes.push('内核返回的屈曲因子数组为空：不能据此认为"没有屈曲风险"。')
+    notes.push(t('workbench.results.factors-empty'))
   }
   const referenceCase =
     typeof buckling.referenceCase === 'string' && buckling.referenceCase !== ''
       ? buckling.referenceCase
       : undefined
   if (referenceCase === undefined) {
-    notes.push(
-      '参考工况未登记：求解器没有返回参考工况名，屈曲因子对应的荷载请按本次求解的约定理解，' +
-        '不要假定是文档里的第一条工况。',
-    )
+    notes.push(t('workbench.results.reference-missing'))
   } else {
-    notes.push(`参考工况：${referenceCase}（屈曲因子 = 临界荷载 ÷ 该工况荷载）。`)
+    notes.push(t('workbench.results.reference-case', { case: referenceCase }))
   }
-  notes.push(
-    '屈曲结果不含参考工况的构件轴力，因此不显示"临界荷载 = 因子 × 轴力"；' +
-      '需要临界荷载时请用因子乘以该工况下对应构件的轴力。',
-  )
+  notes.push(t('workbench.results.buckling-note'))
   if (buckling.modesOmitted === true) {
     notes.push(
-      `${typeof buckling.modesOmittedReason === 'string' ? `屈曲模态未随结果传输：${buckling.modesOmittedReason}` : '屈曲模态未随结果传输（数据过大）。'}`,
+      typeof buckling.modesOmittedReason === 'string'
+        ? t('workbench.results.buckling-modes-omitted-reason', {
+            reason: buckling.modesOmittedReason,
+          })
+        : t('workbench.results.buckling-modes-omitted'),
     )
   }
 
@@ -441,7 +459,7 @@ function buildBucklingView(buckling) {
     rows,
     problems,
     notes,
-    emptyText: '没有可显示的屈曲因子：内核没有返回 buckling.factors。',
+    emptyText: t('workbench.results.factors-empty-view'),
   }
 }
 
@@ -500,15 +518,13 @@ function buildTimeHistoryPlaceholder(result, document) {
     if (problem === null || typeof problem !== 'object') continue
     if (typeof problem.message !== 'string' || problem.message.length === 0) continue
     const status = typeof problem.status === 'string' ? problem.status : t('workbench.incomplete')
-    problems.push(`工况「${name}」（${status}）没有产出结果：${problem.message}`)
+    problems.push(t('workbench.results.th-case-problem', { name, status, message: problem.message }))
   }
   return {
     declared,
     problems,
     emptyText:
-      declared.length > 0
-        ? '当前结果没有时程数据：这条时程工况没有产出结果（原因见上）。'
-        : '当前结果没有时程数据：先建时程工况并求解。',
+      declared.length > 0 ? t('workbench.results.th-stale') : t('workbench.results.th-none'),
   }
 }
 
@@ -540,12 +556,12 @@ export function buildResults(view) {
   if (run === undefined && !stale) {
     const readError =
       typeof view?.resultError === 'string' && view.resultError.length > 0
-        ? ` 读取结果失败：${view.resultError}`
+        ? t('workbench.results.read-error', { error: view.resultError })
         : ''
     return {
       state: 'unsolved',
       message: t('workbench.not-solved'),
-      detail: `点「求解」（F5）后这里显示结果。${readError}`,
+      detail: t('workbench.results.unsolved-detail') + readError,
       run: null,
       analysis: null,
       cases: [],
@@ -558,15 +574,12 @@ export function buildResults(view) {
   if (stale || run === undefined) {
     const reason =
       typeof view?.resultError === 'string' && view.resultError.length > 0
-        ? ` 原因：${view.resultError}`
+        ? t('workbench.results.expired-reason', { error: view.resultError })
         : ''
     return {
       state: 'expired',
       message: t('workbench.results-expired'),
-      detail:
-        '模型已改，点「求解」（F5）重算。' +
-        '界面不显示任何旧数值，也不显示由旧结果算出的规范判据。' +
-        reason,
+      detail: t('workbench.results.expired-detail') + reason,
       run: null,
       analysis: null,
       cases: [],
@@ -580,8 +593,8 @@ export function buildResults(view) {
   if (result === null || result === undefined || typeof result !== 'object') {
     return {
       state: 'invalid',
-      message: '结果数据不完整：求解器没有返回 result。',
-      detail: '没有可显示的数字；请重新运行分析。',
+      message: t('workbench.results.no-result'),
+      detail: t('workbench.results.reanalyze'),
       run: null,
       analysis: null,
       cases: [],
@@ -595,8 +608,8 @@ export function buildResults(view) {
   if (casesRecord === null || casesRecord === undefined || typeof casesRecord !== 'object') {
     return {
       state: 'invalid',
-      message: '结果数据不完整：求解器没有返回 cases。',
-      detail: '没有可显示的数字；请重新运行分析。',
+      message: t('workbench.results.no-cases'),
+      detail: t('workbench.results.reanalyze'),
       run: null,
       analysis: null,
       cases: [],
@@ -624,15 +637,18 @@ export function buildResults(view) {
 
   const notices = []
   if (analysis === null && cases.length === 0) {
-    notices.push('求解器没有返回任何工况结果；不能据此认为"没有位移/反力"。')
+    notices.push(t('workbench.results.no-case-results'))
   }
   if (run.caseName !== undefined) {
-    notices.push(`本次只求解工况「${String(run.caseName)}」；其余工况与组合未包含在这份结果里。`)
+    notices.push(t('workbench.results.only-case', { case: String(run.caseName) }))
   }
   if (Array.isArray(run.skippedCombinations) && run.skippedCombinations.length > 0) {
     for (const skipped of run.skippedCombinations) {
       notices.push(
-        `荷载组合「${String(skipped?.name ?? '?')}」已跳过：${String(skipped?.reason ?? '未说明原因')}`,
+        t('workbench.results.combination-skipped', {
+          name: String(skipped?.name ?? '?'),
+          reason: String(skipped?.reason ?? t('workbench.results.reason-unspecified')),
+        }),
       )
     }
   }
@@ -665,7 +681,7 @@ function buildChecksView(view) {
   if (typeof view?.checksError === 'string' && view.checksError.length > 0) {
     return {
       status: 'unavailable',
-      text: `规范验算未执行：${view.checksError}`,
+      text: t('workbench.results.checks-error', { error: view.checksError }),
       counts: null,
       items: [],
     }
@@ -676,8 +692,8 @@ function buildChecksView(view) {
       status: registered === 0 ? 'unconfigured' : 'none',
       text:
         registered === 0
-          ? '未配置规范验算：当前 profile 没有登记任何验算规格，因此不能得出"通过"结论。请装配规范插件后重试。'
-          : `没有执行任何规范验算：已登记 ${registered} 条规格，但没有产出判据——无法判断，不等于通过。`,
+          ? t('workbench.results.checks-unconfigured')
+          : t('workbench.results.checks-none', { count: registered }),
       counts: null,
       items: [],
     }
@@ -691,8 +707,8 @@ function buildChecksView(view) {
       status: registered === 0 ? 'unconfigured' : 'none',
       text:
         registered === 0
-          ? '未配置规范验算：当前 profile 没有登记任何验算规格，因此不能得出"通过"结论。请装配规范插件后重试。'
-          : `没有执行任何规范验算：已登记 ${registered} 条规格，但没有产出判据——无法判断，不等于通过。`,
+          ? t('workbench.results.checks-unconfigured')
+          : t('workbench.results.checks-none', { count: registered }),
       counts,
       items: [],
     }
@@ -703,7 +719,7 @@ function buildChecksView(view) {
   if (summary.verdict === 'none') {
     return {
       status: 'none',
-      text: '全部跳过——无法判断，不等于通过',
+      text: t('workbench.results.checks-all-skipped'),
       counts,
       items,
     }
@@ -712,9 +728,12 @@ function buildChecksView(view) {
   if (summary.verdict === 'fail') {
     return {
       status: 'fail',
-      text:
-        `不通过：${summary.fail} 项判据不满足` +
-        `（共 ${summary.total} 项：${summary.pass} 通过、${summary.fail} 不通过、${summary.skipped} 跳过）。`,
+      text: t('workbench.results.checks-fail', {
+        fail: summary.fail,
+        total: summary.total,
+        pass: summary.pass,
+        skipped: summary.skipped,
+      }),
       counts,
       items,
     }
@@ -724,8 +743,12 @@ function buildChecksView(view) {
     status: 'pass',
     text:
       summary.skipped === 0
-        ? `通过：${summary.total} 项判据全部通过。`
-        : `通过：${summary.total} 项判据中 ${summary.pass} 项通过、${summary.skipped} 项跳过（跳过不等于通过）。`,
+        ? t('workbench.results.checks-pass', { total: summary.total })
+        : t('workbench.results.checks-pass-skipped', {
+            total: summary.total,
+            pass: summary.pass,
+            skipped: summary.skipped,
+          }),
     counts,
     items,
   }
@@ -761,7 +784,7 @@ function renderStateNotice(results) {
       : h(
           'p',
           { class: 'bio-result-solve-error', style: ALERT_STYLE },
-          `求解失败（服务端原文）：${results.solveError}`,
+          t('workbench.results.solve-failed', { error: results.solveError }),
         ),
   )
 }
@@ -789,13 +812,13 @@ function renderCase(item, dofs) {
   return h(
     'section',
     { class: 'bio-result-case' },
-    h('h4', { style: SUBHEADING_STYLE }, `工况「${item.name}」`),
+    h('h4', { style: SUBHEADING_STYLE }, t('workbench.results.case-title', { name: item.name })),
     rows.length === 0 ? null : h('dl', { class: 'bio-kv' }, ...rows),
     rotationMissing
       ? h(
           'p',
           { style: NOTE_STYLE },
-          `本结果每结点 ${String(dofs)} 个自由度，没有转动自由度；不补 0。`,
+          t('workbench.results.no-rotation', { dofs: String(dofs) }),
         )
       : null,
     ...item.problems.map((problem) => h('p', { style: NOTE_STYLE }, problem)),
@@ -804,12 +827,18 @@ function renderCase(item, dofs) {
 
 function renderCheckItem(item) {
   const lines = [`${item.checkId} · ${item.criterion}`]
-  const target = item.targetName.length === 0 ? '' : `目标：${item.targetName}`
-  const caseName = item.caseName === undefined ? '' : `工况：${item.caseName}`
+  const target =
+    item.targetName.length === 0
+      ? ''
+      : t('workbench.results.check-target', { name: item.targetName })
+  const caseName =
+    item.caseName === undefined ? '' : t('workbench.results.check-case', { name: item.caseName })
   const demand =
-    item.demand === undefined ? undefined : `作用 ${item.demand}`
+    item.demand === undefined ? undefined : t('workbench.results.check-demand', { value: item.demand })
   const capacity =
-    item.capacity === undefined ? undefined : `抗力 ${item.capacity}`
+    item.capacity === undefined
+      ? undefined
+      : t('workbench.results.check-capacity', { value: item.capacity })
   return h(
     'li',
     {
@@ -826,7 +855,7 @@ function renderCheckItem(item) {
     h(
       'p',
       { style: NOTE_STYLE },
-      `结论：${item.verdictLabel}` +
+      t('workbench.results.check-verdict', { verdict: item.verdictLabel }) +
         (target === '' ? '' : ` · ${target}`) +
         (caseName === '' ? '' : ` · ${caseName}`),
     ),
@@ -835,10 +864,18 @@ function renderCheckItem(item) {
       : h('p', { style: NOTE_STYLE }, [demand, capacity].filter(Boolean).join(' / ')),
     item.skipReason === undefined
       ? null
-      : h('p', { style: NOTE_STYLE }, `跳过原因：${item.skipReason}`),
+      : h(
+          'p',
+          { style: NOTE_STYLE },
+          t('workbench.results.skip-reason', { reason: item.skipReason }),
+        ),
     item.codeVersion === undefined
       ? null
-      : h('p', { style: NOTE_STYLE }, `规范：${item.codeVersion}`),
+      : h(
+          'p',
+          { style: NOTE_STYLE },
+          t('workbench.results.code-version', { version: item.codeVersion }),
+        ),
   )
 }
 
@@ -859,8 +896,12 @@ function renderChecks(checks) {
       : h(
           'p',
           { style: NOTE_STYLE },
-          `${checks.counts.total} 项判据：${checks.counts.pass} 通过、` +
-            `${checks.counts.fail} 不通过、${checks.counts.skipped} 跳过`,
+          t('workbench.results.checks-counts', {
+            total: checks.counts.total,
+            pass: checks.counts.pass,
+            fail: checks.counts.fail,
+            skipped: checks.counts.skipped,
+          }),
         ),
     checks.items.length === 0
       ? null
@@ -914,7 +955,7 @@ function renderTimeHistory(analysis) {
         class: `bio-th-peak-row${row.selected ? ' is-selected' : ''}`,
         dataset: { dof: String(row.dof), selected: row.selected ? 'true' : 'false' },
         onClick: () => analysis.onSelect(row.dof),
-        title: '在曲线上显示这个自由度的时间过程',
+        title: t('workbench.results.curve-title'),
         style: row.selected
           ? 'background:#17212c;outline:1px solid #2f4a63;cursor:pointer'
           : 'cursor:pointer',
@@ -935,7 +976,7 @@ function renderTimeHistory(analysis) {
       ? h(
           'p',
           { style: NOTE_STYLE, class: 'bio-th-curve-unavailable' },
-          '时间-位移曲线不可用：结果里没有该自由度的整条位移历史（见下方说明）。',
+          t('workbench.results.curve-unavailable'),
         )
       : h(
           'div',
@@ -943,7 +984,10 @@ function renderTimeHistory(analysis) {
           h('canvas', {
             class: 'bio-th-curve',
             title:
-              `时间-位移曲线：${analysis.selected.location}（${analysis.selected.axisTitle}）`,
+              t('workbench.results.curve-caption', {
+                location: analysis.selected.location,
+                axis: analysis.selected.axisTitle,
+              }),
             style:
               'width:100%;height:200px;display:block;background:#0d1218;' +
               'border:1px solid #26313d;border-radius:4px;margin:6px 0 2px',
@@ -960,7 +1004,7 @@ function renderTimeHistory(analysis) {
       class: 'bio-result-analysis kind-time-history',
       dataset: { analysis: 'time-history', caseName: analysis.caseName },
     },
-    h('h4', { style: SUBHEADING_STYLE }, `时程结果（工况「${analysis.caseName}」）`),
+    h('h4', { style: SUBHEADING_STYLE }, t('workbench.results.th-title', { case: analysis.caseName })),
     rows.length === 0
       ? h('p', { style: NOTE_STYLE }, analysis.emptyText)
       : h(
@@ -969,8 +1013,10 @@ function renderTimeHistory(analysis) {
           h(
             'p',
             { style: NOTE_STYLE },
-            `峰值表（点一行切换曲线）：dt = ${String(analysis.dt ?? '—')} s，` +
-              `steps = ${String(analysis.steps ?? '—')}，按绝对值降序最多 20 行。`,
+            t('workbench.results.th-peaks-note', {
+              dt: String(analysis.dt ?? '—'),
+              steps: String(analysis.steps ?? '—'),
+            }),
           ),
           h(
             'table',
@@ -981,7 +1027,7 @@ function renderTimeHistory(analysis) {
               h(
                 'tr',
                 null,
-                ...[t('workbench.dof'), t('workbench.location'), '峰值位移 / 转角'].map((text) =>
+                ...[t('workbench.dof'), t('workbench.location'), t('workbench.results.peak-column')].map((text) =>
                   h('th', { style: TABLE_HEAD_STYLE }, text),
                 ),
               ),
@@ -1026,7 +1072,14 @@ function renderAnalysis(analysis) {
   if (analysis.kind === 'time-history') return renderTimeHistory(analysis)
   const headers =
     analysis.kind === 'modal'
-      ? [t('workbench.mode'), '频率 f (Hz)', t('workbench.period-t-s'), t('workbench.mass-participation-x'), t('workbench.mass-participation-y'), t('workbench.mass-participation-z')]
+      ? [
+          t('workbench.mode'),
+          t('workbench.results.frequency-column'),
+          t('workbench.period-t-s'),
+          t('workbench.mass-participation-x'),
+          t('workbench.mass-participation-y'),
+          t('workbench.mass-participation-z'),
+        ]
       : [t('workbench.mode'), t('workbench.buckling-factor')]
   const rows = analysis.rows.map((row) =>
     analysis.kind === 'modal'
@@ -1043,7 +1096,7 @@ function renderAnalysis(analysis) {
     h(
       'h4',
       { style: SUBHEADING_STYLE },
-      analysis.kind === 'modal' ? '自振模态' : t('workbench.elastic-buckling'),
+      analysis.kind === 'modal' ? t('workbench.results.modal-title') : t('workbench.elastic-buckling'),
     ),
     rows.length === 0
       ? h('p', { style: NOTE_STYLE }, analysis.emptyText)
@@ -1059,12 +1112,13 @@ export function renderResults(view) {
   if (results.state !== 'ready') return renderStateNotice(results)
 
   const run = results.run
-  const metaParts = [`求解器 ${run.solverId}`]
+  const metaParts = [t('workbench.results.solver-meta', { solver: run.solverId })]
   if (run.elapsedMs !== undefined) metaParts.push(`${run.elapsedMs} ms`)
   // `dofs=6` 是求解器字段名，界面写人话（审计条目 ⑦）；哈希保留，
   // 它是排障唯一凭据。
-  if (Number.isInteger(run.dofs)) metaParts.push(`每结点 ${run.dofs} 自由度`)
-  if (run.inputHash !== undefined) metaParts.push(`输入哈希 ${run.inputHash}`)
+  if (Number.isInteger(run.dofs)) metaParts.push(t('workbench.results.dofs-meta', { dofs: run.dofs }))
+  if (run.inputHash !== undefined)
+    metaParts.push(t('workbench.results.hash-meta', { hash: run.inputHash }))
 
   return h(
     'section',
@@ -1083,7 +1137,7 @@ export function renderResults(view) {
           h(
             'p',
             { class: 'bio-result-solve-error', style: ALERT_STYLE },
-            `求解失败（服务端原文）：${results.solveError}`,
+            t('workbench.results.solve-failed', { error: results.solveError }),
           ),
         ]),
     ...results.notices.map((notice) => h('p', { style: NONE_STYLE }, notice)),
@@ -1091,7 +1145,7 @@ export function renderResults(view) {
     results.analysis === null ? null : renderAnalysis(results.analysis),
     ...(results.analysis === null
       ? results.cases.length === 0
-        ? [h('p', { style: NOTE_STYLE }, '没有可显示的工况结果。')]
+        ? [h('p', { style: NOTE_STYLE }, t('workbench.results.no-case-view'))]
         : results.cases.map((item) => renderCase(item, run.dofs))
       : []),
     results.timeHistory === null || results.timeHistory === undefined
