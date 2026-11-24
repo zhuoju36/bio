@@ -5,15 +5,16 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import type {
+  AnalysisCase,
   AnalysisElement,
+  AnalysisModel,
   ElementLocalEndForces,
   LoadCase,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import { solveLegacy, solveStagedLegacy } from './test-support.ts'
-import type { LegacyAnalysisModel } from './test-support.ts'
+import { toLegacyResult } from './test-support.ts'
 
 /**
  * 真机验收：**施工阶段 + 几何非线性**（ADR-0022 §六 / §九 T3）。
@@ -74,7 +75,19 @@ const SKIP =
 const E = 200e9
 /** 截面：A = 0.02 m²、Iy = Iz = 2e-4 m⁴、J = 1e-4 m⁴（与内核阶段测试同参数）。 */
 const SECTION_PROPS = { A: 0.02, Iu: 2e-4, Iv: 2e-4, J: 1e-4 }
-const NONLINEAR_OPTIONS = { nonlinear: { loadSteps: 4, maxIter: 60, tolerance: 1e-10 } }
+/**
+ * 阶段 / 一次性共用的非线性参数。
+ *
+ * 这是**显式的 v4 工况 spec**（不再有 `analysisOptions`→spec 的适配层）：
+ * 4 个增量步、60 次迭代上限、1e-10 容差。
+ */
+const NONLINEAR_SPEC = {
+  type: 'nonlinear-static',
+  numSteps: 4,
+  tolerance: 1e-10,
+  maxIterations: 60,
+  loadApplication: 'full',
+} as const
 
 /** 竖向构件（局部 x 沿 +z）：bDir ⟂ 杆轴，hDir = e1 × bDir（派生的同一规则）。 */
 const COLUMN_PROPS = {
@@ -120,7 +133,7 @@ function close(actual: number, expected: number, what: string, relative = 1e-9):
 /** 位移里某结点的某分量（完整模型布局）。 */
 function nodeComponent(
   values: Float64Array,
-  model: LegacyAnalysisModel,
+  model: AnalysisModel,
   nodeId: number,
   component: number,
 ): number {
@@ -149,7 +162,7 @@ function endForceComponent(
 /* ───────────────────── 验收 1：单阶段 = 一次性 ───────────────────── */
 
 /** 两段悬臂：A(0,0,0) 固定 — B(2,0,0) — C(4,0,0)，跨中 / 端部横向荷载。 */
-function cantilever(): LegacyAnalysisModel {
+function cantilever(): AnalysisModel {
   const nodes = [
     { id: 1, coords: [0, 0, 0] as const },
     { id: 2, coords: [2, 0, 0] as const },
@@ -170,24 +183,29 @@ function cantilever(): LegacyAnalysisModel {
     nodes,
     elements,
     restraints,
-    loadCases: [{ name: '全套', forces }],
-    analysisType: 'nonlinear-static',
-    analysisOptions: NONLINEAR_OPTIONS,
+    cases: [{ name: '全套', type: 'nonlinear-static', spec: NONLINEAR_SPEC, forces }],
   }
 }
 
 test('阶段非线性 1：单阶段 = 一次性（位移 / 反力 to_bits 相同）', { skip: SKIP }, async () => {
   const full = cantilever()
-  const stageModel: LegacyAnalysisModel = {
+  const stageModel: AnalysisModel = {
     ...full,
-    loadCases: [{ name: '阶段 1', forces: full.loadCases?.[0]?.forces ?? [] }],
+    cases: [
+      {
+        name: '阶段 1',
+        type: 'nonlinear-static',
+        spec: NONLINEAR_SPEC,
+        forces: full.cases?.[0]?.forces ?? [],
+      },
+    ],
   }
   const femrs = solver()
-  const staged = await solveStagedLegacy(femrs, {
+  const staged = await femrs.solveStaged({
     model: full,
     stages: [{ name: '阶段 1', model: stageModel }],
   })
-  const oneShot = await solveLegacy(femrs, full)
+  const oneShot = toLegacyResult(await femrs.solve(full))
   const oneCase = oneShot.cases['全套']
   assert.ok(oneCase?.displacements !== undefined, '一次性非线性必须返回位移')
   assert.ok(oneCase.reactions !== undefined, '一次性非线性必须返回反力')
@@ -232,7 +250,7 @@ test('阶段非线性 1：单阶段 = 一次性（位移 / 反力 to_bits 相同
 const H = 5000
 const P = -200_000
 
-function twoStoryStages(): { full: LegacyAnalysisModel; stages: LegacyAnalysisModel[] } {
+function twoStoryStages(): { full: AnalysisModel; stages: AnalysisModel[] } {
   const nodes = [
     { id: 1, coords: [0, 0, 0] as const },
     { id: 2, coords: [0, 0, 3] as const },
@@ -247,40 +265,50 @@ function twoStoryStages(): { full: LegacyAnalysisModel; stages: LegacyAnalysisMo
       { node: 3, dof: 2, value: P },
     ],
   }
-  const full: LegacyAnalysisModel = {
+  const full: AnalysisModel = {
     dofs: 6,
     nodes,
     elements: [corotational(1, [1, 2]), corotational(2, [2, 3])],
     restraints,
-    loadCases: [fullLoads],
-    analysisType: 'nonlinear-static',
-    analysisOptions: NONLINEAR_OPTIONS,
+    cases: [
+      {
+        name: fullLoads.name,
+        type: 'nonlinear-static',
+        spec: NONLINEAR_SPEC,
+        forces: fullLoads.forces ?? [],
+      },
+    ],
   }
-  const stageOne: LegacyAnalysisModel = {
+  const stageOne: AnalysisModel = {
     dofs: 6,
     nodes: nodes.slice(0, 2),
     elements: [corotational(1, [1, 2])],
     restraints,
-    loadCases: [{ name: '第 1 阶段', forces: [{ node: 2, dof: 0, value: H }] }],
-    analysisType: 'nonlinear-static',
-    analysisOptions: NONLINEAR_OPTIONS,
+    cases: [
+      {
+        name: '第 1 阶段',
+        type: 'nonlinear-static',
+        spec: NONLINEAR_SPEC,
+        forces: [{ node: 2, dof: 0, value: H }],
+      },
+    ],
   }
-  const stageTwo: LegacyAnalysisModel = {
+  const stageTwo: AnalysisModel = {
     dofs: 6,
     nodes,
     elements: [corotational(1, [1, 2]), corotational(2, [2, 3])],
     restraints,
-    loadCases: [
+    cases: [
       {
         name: '第 2 阶段',
+        type: 'nonlinear-static',
+        spec: NONLINEAR_SPEC,
         forces: [
           { node: 3, dof: 0, value: H },
           { node: 3, dof: 2, value: P },
         ],
       },
     ],
-    analysisType: 'nonlinear-static',
-    analysisOptions: NONLINEAR_OPTIONS,
   }
   return { full, stages: [stageOne, stageTwo] }
 }
@@ -291,7 +319,7 @@ function twoStoryStages(): { full: LegacyAnalysisModel; stages: LegacyAnalysisMo
  * 对 B 以上部分取矩：水平力 H 在 C 点，轴力 P 在 C 点。
  * `M_B = H·(z_C − z_B) + |P|·(u_C − u_B)`。
  */
-function sectionMomentAtB(model: LegacyAnalysisModel, displacements: Float64Array): number {
+function sectionMomentAtB(model: AnalysisModel, displacements: Float64Array): number {
   const zC = 6
   const zB = 3
   const uB = nodeComponent(displacements, model, 2, 0)
@@ -308,7 +336,7 @@ test('阶段非线性 2：几何非线性 + 阶段——下柱顶弯矩 线性 <
   assert.equal(linearMoment, 15_000)
 
   // ── 逐阶段非线性 ────────────────────────────────────────────
-  const staged = await solveStagedLegacy(femrs, {
+  const staged = await femrs.solveStaged({
     model: full,
     stages: [
       { name: '第 1 阶段', model: stages[0]! },
@@ -322,7 +350,7 @@ test('阶段非线性 2：几何非线性 + 阶段——下柱顶弯矩 线性 <
   const stagedTip = nodeComponent(last.displacements, full, 3, 0)
 
   // ── 一次性非线性（内核导出端力，可作"静定平衡式"的校验基准） ──
-  const oneShot = await solveLegacy(femrs, full)
+  const oneShot = toLegacyResult(await femrs.solve(full))
   const oneCase = oneShot.cases['全套']
   assert.ok(oneCase?.displacements !== undefined)
   assert.ok(oneCase.globalEndForces !== undefined, '共旋单元的非线性端力应给出（全局分量）')
@@ -378,7 +406,7 @@ test('阶段非线性 2：几何非线性 + 阶段——下柱顶弯矩 线性 <
 /* ────────────────── 验收 4：出生无应力（并联两柱） ────────────────── */
 
 /** 一维并联两柱：1 固定、2 自由、3 固定；单元 10 = (1,2)、11 = (2,3)。 */
-function parallelColumns(): { e: number; a: number; length: number; model: LegacyAnalysisModel } {
+function parallelColumns(): { e: number; a: number; length: number; model: AnalysisModel } {
   const e = 200e9
   const a = 0.01
   const length = 3
@@ -399,9 +427,20 @@ function parallelColumns(): { e: number; a: number; length: number; model: Legac
         { node: 1, fixed: 0b1 },
         { node: 3, fixed: 0b1 },
       ],
-      loadCases: [{ name: '第 1 阶段', forces: [{ node: 2, dof: 0, value: 100 }] }],
-      analysisType: 'nonlinear-static',
-      analysisOptions: { nonlinear: { loadSteps: 1, maxIter: 30, tolerance: 1e-10 } },
+      cases: [
+        {
+          name: '第 1 阶段',
+          type: 'nonlinear-static',
+          spec: {
+            type: 'nonlinear-static',
+            numSteps: 1,
+            tolerance: 1e-10,
+            maxIterations: 30,
+            loadApplication: 'full',
+          },
+          forces: [{ node: 2, dof: 0, value: 100 }],
+        },
+      ],
     },
   }
 }
@@ -410,16 +449,29 @@ test('阶段非线性 4：出生无应力——并联两柱 150 / 50（不是 10
   const { e, a, length, model } = parallelColumns()
   const k = (e * a) / length
   const stageOne = model
-  const stageTwo: LegacyAnalysisModel = {
+  const stageTwo: AnalysisModel = {
     ...model,
     elements: [
       ...model.elements,
       { id: 11, type: 'truss-corotational', nodes: [2, 3], props: { E: e, A: a } },
     ],
-    loadCases: [{ name: '第 2 阶段', forces: [{ node: 2, dof: 0, value: 100 }] }],
+    cases: [
+      {
+        name: '第 2 阶段',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 1,
+          tolerance: 1e-10,
+          maxIterations: 30,
+          loadApplication: 'full',
+        },
+        forces: [{ node: 2, dof: 0, value: 100 }],
+      },
+    ],
   }
   const femrs = solver()
-  const staged = await solveStagedLegacy(femrs, {
+  const staged = await femrs.solveStaged({
     model: stageTwo,
     stages: [
       { name: '第 1 阶段', model: stageOne },
@@ -451,18 +503,37 @@ test('阶段非线性 4：出生无应力——并联两柱 150 / 50（不是 10
 
 test('阶段非线性 4b：只激活不加载——位移逐位不变、0 次迭代、新柱支座反力 0', { skip: SKIP }, async () => {
   const { e, a, model } = parallelColumns()
-  const stageTwo: LegacyAnalysisModel = {
+  const stageTwo: AnalysisModel = {
     ...model,
     elements: [
       ...model.elements,
       { id: 11, type: 'truss-corotational', nodes: [2, 3], props: { E: e, A: a } },
     ],
     // 第 2 阶段没有任何荷载：不是"施加了 0 荷载"，而是缺省。
-    loadCases: [],
+    cases: [],
+  }
+  // 完整模型仍要显式声明"这次做什么分析"（solveStaged 用它判定入口类型），
+  // 阶段子模型才是"只激活、不加载"的空工况。
+  const full: AnalysisModel = {
+    ...stageTwo,
+    cases: [
+      {
+        name: '第 1 阶段',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 1,
+          tolerance: 1e-10,
+          maxIterations: 30,
+          loadApplication: 'full',
+        },
+        forces: [{ node: 2, dof: 0, value: 100 }],
+      },
+    ],
   }
   const femrs = solver()
-  const staged = await solveStagedLegacy(femrs, {
-    model: stageTwo,
+  const staged = await femrs.solveStaged({
+    model: full,
     stages: [
       { name: '第 1 阶段', model },
       { name: '第 2 阶段', model: stageTwo },
@@ -489,15 +560,22 @@ test('阶段非线性 4b：只激活不加载——位移逐位不变、0 次迭
 
 /** 一个"合法"的单阶段非线性输入，测试按需覆盖其中一个字段。 */
 function baseStagedInput(): {
-  full: LegacyAnalysisModel
-  stages: { name: string; model: LegacyAnalysisModel }[]
+  full: AnalysisModel
+  stages: { name: string; model: AnalysisModel }[]
 } {
   const full = cantilever()
-  const stage = {
+  const stage: { name: string; model: AnalysisModel } = {
     name: '阶段 1',
     model: {
       ...full,
-      loadCases: [{ name: '阶段 1', forces: full.loadCases?.[0]?.forces ?? [] }],
+      cases: [
+        {
+          name: '阶段 1',
+          type: 'nonlinear-static',
+          spec: NONLINEAR_SPEC,
+          forces: full.cases?.[0]?.forces ?? [],
+        },
+      ],
     },
   }
   return { full, stages: [stage] }
@@ -525,7 +603,7 @@ test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame
     } as const
     const model = { ...stages[0]!.model, elements: [...stages[0]!.model.elements, shell] }
     await rejection(
-      solveStagedLegacy(femrs, { model: full, stages: [{ name: '阶段 1', model }] }),
+      femrs.solveStaged({ model: full, stages: [{ name: '阶段 1', model }] }),
       /壳.*不支持壳的阶段化|不支持壳的阶段化/s,
     )
   }
@@ -541,7 +619,7 @@ test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame
     }
     const model = { ...stages[0]!.model, elements: [...stages[0]!.model.elements, link] }
     await rejection(
-      solveStagedLegacy(femrs, { model: full, stages: [{ name: '阶段 1', model }] }),
+      femrs.solveStaged({ model: full, stages: [{ name: '阶段 1', model }] }),
       /Link.*不支持 Link 的阶段化/s,
     )
   }
@@ -551,12 +629,12 @@ test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame
     const { full, stages } = baseStagedInput()
     // 弹簧挂在**转动**自由度上（平移固定）：同一自由度"既固定又加弹簧"会被
     // IR 校验以 restraint-springs-conflict 先拦下，测的就不是阶段化的拒绝了。
-    const model: LegacyAnalysisModel = {
+    const model: AnalysisModel = {
       ...stages[0]!.model,
       restraints: [{ node: 1, fixed: 0b000111, springs: [0, 0, 0, 1e6, 1e6, 1e6] }],
     }
     await rejection(
-      solveStagedLegacy(femrs, { model: full, stages: [{ name: '阶段 1', model }] }),
+      femrs.solveStaged({ model: full, stages: [{ name: '阶段 1', model }] }),
       /节点弹簧/s,
     )
   }
@@ -564,12 +642,12 @@ test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame
   // ④ 非零沉降
   {
     const { full, stages } = baseStagedInput()
-    const model: LegacyAnalysisModel = {
+    const model: AnalysisModel = {
       ...stages[0]!.model,
       restraints: [{ node: 1, fixed: 0b111111, settlement: [0, 0, -0.01, 0, 0, 0] }],
     }
     await rejection(
-      solveStagedLegacy(femrs, { model: full, stages: [{ name: '阶段 1', model }] }),
+      femrs.solveStaged({ model: full, stages: [{ name: '阶段 1', model }] }),
       /沉降|强制位移/s,
     )
   }
@@ -585,7 +663,7 @@ test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame
       ] as AnalysisElement[],
     }
     await rejection(
-      solveStagedLegacy(femrs, { model: full, stages: [{ name: '阶段 1', model }] }),
+      femrs.solveStaged({ model: full, stages: [{ name: '阶段 1', model }] }),
       /线性 frame3d/s,
     )
   }
@@ -601,7 +679,7 @@ test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame
       ] as AnalysisElement[],
     }
     await rejection(
-      solveStagedLegacy(femrs, { model: full, stages: [{ name: '阶段 1', model }] }),
+      femrs.solveStaged({ model: full, stages: [{ name: '阶段 1', model }] }),
       /释放|铰参数/s,
     )
   }
@@ -609,17 +687,19 @@ test('阶段非线性 5：拒绝路径——壳 / Link / 弹簧 / 沉降 / frame
   // ⑦ 温度荷载（阶段建模器没有温度入口）
   {
     const { full, stages } = baseStagedInput()
-    const model = {
+    const model: AnalysisModel = {
       ...stages[0]!.model,
-      loadCases: [
+      cases: [
         {
           name: '阶段 1',
+          type: 'nonlinear-static',
+          spec: NONLINEAR_SPEC,
           temperatureLoads: [{ element: 1, dtUniform: 10, alpha: 1.2e-5, sectionDepth: 0.3 }],
         },
       ],
     }
     await rejection(
-      solveStagedLegacy(femrs, { model: full, stages: [{ name: '阶段 1', model }] }),
+      femrs.solveStaged({ model: full, stages: [{ name: '阶段 1', model }] }),
       /温度/s,
     )
   }
@@ -629,14 +709,19 @@ test('阶段非线性 5b：拒绝"给已建单元后期加分布荷载"（内核
   const femrs = solver()
   const { full, stages } = baseStagedInput()
   const first = stages[0]!.model
-  const second: LegacyAnalysisModel = {
+  const second: AnalysisModel = {
     ...first,
-    loadCases: [
-      { name: '阶段 2', elementLoads: [{ element: 1, components: [0, 0, -1000, 0, 0, 0] }] },
+    cases: [
+      {
+        name: '阶段 2',
+        type: 'nonlinear-static',
+        spec: NONLINEAR_SPEC,
+        elementLoads: [{ element: 1, components: [0, 0, -1000, 0, 0, 0] }],
+      },
     ],
   }
   await rejection(
-    solveStagedLegacy(femrs, {
+    femrs.solveStaged({
       model: full,
       stages: [
         { name: '阶段 1', model: first },
@@ -653,9 +738,9 @@ test('阶段非线性 5d：完整模型里有单元一次也没被阶段激活 �
   // `solveStaged` 的调用方再兜一层）。
   const femrs = solver()
   const { full, stages } = baseStagedInput()
-  const partial: LegacyAnalysisModel = { ...stages[0]!.model, elements: [corotational(1, [1, 2], BEAM_PROPS)] }
+  const partial: AnalysisModel = { ...stages[0]!.model, elements: [corotational(1, [1, 2], BEAM_PROPS)] }
   await rejection(
-    solveStagedLegacy(femrs, { model: full, stages: [{ name: '阶段 1', model: partial }] }),
+    femrs.solveStaged({ model: full, stages: [{ name: '阶段 1', model: partial }] }),
     /没有被任何施工阶段激活/,
   )
 })
@@ -663,14 +748,36 @@ test('阶段非线性 5d：完整模型里有单元一次也没被阶段激活 �
 test('阶段非线性 5c：solveStaged 只接受 nonlinear-static（线性阶段走 T2 的逐阶段 solve）', { skip: SKIP }, async () => {
   const femrs = solver()
   const { full, stages } = baseStagedInput()
-  const linear: LegacyAnalysisModel = {
+  const linear: AnalysisModel = {
     ...full,
-    analysisType: 'linear',
+    cases: [
+      {
+        name: '阶段 1',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        forces: full.cases?.[0]?.forces ?? [],
+      },
+    ],
   }
   await rejection(
-    solveStagedLegacy(femrs, {
+    femrs.solveStaged({
       model: linear,
-      stages: [{ name: '阶段 1', model: { ...stages[0]!.model, analysisType: 'linear' } }],
+      stages: [
+        {
+          name: '阶段 1',
+          model: {
+            ...stages[0]!.model,
+            cases: [
+              {
+                name: '阶段 1',
+                type: 'linear-static',
+                spec: { type: 'linear-static' },
+                forces: full.cases?.[0]?.forces ?? [],
+              },
+            ],
+          },
+        },
+      ],
     }),
     /只处理「施工阶段 \+ nonlinear-static」/,
   )

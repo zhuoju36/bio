@@ -37,7 +37,8 @@ import type { DerivationResult, DerivationRules, StructModel } from '@zhuoju36/b
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
-import { solveLegacy, solveStagedLegacy } from './test-support.ts'
+import { toLegacyResult } from './test-support.ts'
+import type { LegacySolveResult } from './test-support.ts'
 
 /* ───────────────────────── 内核产物探测（与 solver.test.ts 同口径）─────────── */
 
@@ -265,7 +266,7 @@ function createSolver(): FemrsSolver {
 }
 
 /** 取某工况结果；缺失即显式失败（不把一个"没算"当成"全零"）。 */
-function caseResult(result: { readonly cases: Readonly<Record<string, CaseResult>> }, name: string): CaseResult {
+function caseResult(result: LegacySolveResult, name: string): CaseResult {
   const found = result.cases[name]
   if (found === undefined) {
     throw new Error(`结果里没有工况「${name}」：实际有 ${Object.keys(result.cases).join('、')}`)
@@ -323,7 +324,7 @@ test(
         taperedCantilever({ taperSegments: segments, tipLoad }),
         EULER_RULES,
       )
-      const result = await solveLegacy(solver, derived.model)
+      const result = toLegacyResult(await solver.solve(derived.model))
       const tip = displacement(caseResult(result, '工况'), tipNode(derived), 2)
       // 端部荷载向 −Z，挠度应为负（向下）；参照是幅值。
       assert.ok(tip < 0, `端部挠度应为负（向下），实际 ${tip}`)
@@ -358,7 +359,7 @@ test(
       const timoshenkoDerived = deriveAnalysisModel(
         taperedCantilever({ taperSegments: segments, tipLoad }),
       )
-      const timoshenkoResult = await solveLegacy(solver, timoshenkoDerived.model)
+      const timoshenkoResult = toLegacyResult(await solver.solve(timoshenkoDerived.model))
       const timoshenko = Math.abs(
         displacement(caseResult(timoshenkoResult, '工况'), tipNode(timoshenkoDerived), 2),
       )
@@ -366,7 +367,7 @@ test(
         taperedCantilever({ taperSegments: segments, tipLoad }),
         EULER_RULES,
       )
-      const eulerResult = await solveLegacy(solver, eulerDerived.model)
+      const eulerResult = toLegacyResult(await solver.solve(eulerDerived.model))
       const euler = Math.abs(displacement(caseResult(eulerResult, '工况'), tipNode(eulerDerived), 2))
       const shear = timoshenko - euler
       const shearError = relativeError(shear, shearReference)
@@ -390,7 +391,7 @@ test(
   async (t) => {
     const solver = createSolver()
     const derived = deriveAnalysisModel(taperedCantilever({ taperSegments: 4, selfWeight: true }))
-    const result = await solveLegacy(solver, derived.model)
+    const result = toLegacyResult(await solver.solve(derived.model))
     const sumRz = reactionSum(caseResult(result, '工况'), 2)
     const expected = selfWeightReference()
     const error = relativeError(sumRz, expected)
@@ -430,7 +431,7 @@ test(
 
     for (const item of cases) {
       const derived = deriveAnalysisModel(taperedCantilever(item.options))
-      const result = await solveLegacy(solver, derived.model)
+      const result = toLegacyResult(await solver.solve(derived.model))
       const found = caseResult(result, '工况')
       const sumRz = reactionSum(found, 2)
       const error = relativeError(sumRz, item.expected)
@@ -455,7 +456,7 @@ test(
     const segments = 8
     // 静力校核用正号幅值即可（反力/端力符号与荷载方向一致翻转）。
     const derived = deriveAnalysisModel(taperedCantilever({ taperSegments: segments, tipLoad }))
-    const result = await solveLegacy(solver, derived.model)
+    const result = toLegacyResult(await solver.solve(derived.model))
     const endForces = caseResult(result, '工况').localEndForces
     assert.ok(endForces !== undefined, '应有局部端力')
     assert.equal(endForces.elementIds.length, segments, '每段一个单元')
@@ -523,7 +524,7 @@ test(
     )
 
     const solver = createSolver()
-    const result = await solveLegacy(solver, derived.model)
+    const result = toLegacyResult(await solver.solve(derived.model))
     const found = caseResult(result, '端部荷载')
     const tip = displacement(found, tipNode(derived), 2)
     // 逐位相等（不是近似）：IR 逐位相同 + 内核相同 ⇒ 位移必须逐位相同。
