@@ -94,15 +94,6 @@ const ICONS = {
 export const RIBBON_SKELETON_COMMANDS = [
   // ── 建模 ──────────────────────────────────────────────────
   {
-    id: 'struct.model.member',
-    title: '构件',
-    tab: 'model',
-    group: '构件与板',
-    order: 10,
-    icon: ICONS.member,
-    planned: '在 3D 中点击两点创建梁/柱，并指定截面与材料（A2 阶段）',
-  },
-  {
     id: 'struct.model.plate',
     title: '板',
     tab: 'model',
@@ -119,24 +110,6 @@ export const RIBBON_SKELETON_COMMANDS = [
     order: 12,
     icon: ICONS.wall,
     planned: '沿轴网或两点绘制剪力墙，自动关联洞口与边缘构件（A2 阶段）',
-  },
-  {
-    id: 'struct.model.node',
-    title: '结点',
-    tab: 'model',
-    group: '结点与支座',
-    order: 20,
-    icon: ICONS.node,
-    planned: '在 3D 中放置结点，作为支座或集中荷载的作用点（A2 阶段）',
-  },
-  {
-    id: 'struct.model.support',
-    title: '支座',
-    tab: 'model',
-    group: '结点与支座',
-    order: 21,
-    icon: ICONS.support,
-    planned: '为选中结点施加固定/铰接/弹簧支座，并显示约束符号（A2 阶段）',
   },
   {
     id: 'struct.model.copy-story',
