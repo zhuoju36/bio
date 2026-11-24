@@ -879,8 +879,8 @@ test('功能区：没传 brand 时选项卡条没有品牌块（宿主没标题�
   assert.equal(bar.childNodes[0], tabButton(root, 'model'), '第一个子节点直接是选项卡')
 })
 
-test('功能区：内容区横向滚动样式与分组留白（不换行、高度契约不变）', () => {
-  // 横向滚动 + 细滚动条：窄屏下整条内容区横滚，按钮组不折行
+test('功能区：内容区横向滚动样式与分组留白（组内换列、高度契约不变）', () => {
+  // 横向滚动 + 细滚动条：窄屏下整条内容区横滚，分组不折到第二行
   assert.match(
     RIBBON_STYLES,
     /\.bio-shell-ribbon-body\.bio-scroll-x \{[^}]*overflow-x:\s*auto/,
@@ -888,10 +888,11 @@ test('功能区：内容区横向滚动样式与分组留白（不换行、高�
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-body\.bio-scroll-x \{[^}]*overflow-y:\s*hidden/)
   assert.match(RIBBON_STYLES, /scrollbar-width:\s*thin/)
 
-  // 内容区不提交宽度给 flex 压缩：面板/分组/按钮都不折行，多了就横滚
+  // 内容区不提交宽度给 flex 压缩：面板/分组保持原宽，多了就横滚。
+  // 组内的 `.bio-shell-ribbon-items` **换的是列**（列优先），不是折到第二行。
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-panel \{[^}]*flex:\s*0 0 auto/)
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*flex:\s*0 0 auto/)
-  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*flex-wrap:\s*nowrap/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*flex-wrap:\s*wrap/)
 
   // 分组名的左右留白 ≥ 10px（文字不再贴分隔线）
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*padding:\s*0 10px/)
@@ -900,6 +901,75 @@ test('功能区：内容区横向滚动样式与分组留白（不换行、高�
   // 94px 内容区仍算得下：3（上边距）+ 70（按钮）+ 4（间隙）+ 12（组名）+ 4（下留白）+ 1（线）
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-body \{[^}]*padding:\s*3px 8px 4px/)
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group-label \{[^}]*flex:\s*0 0 12px/)
+})
+
+test('功能区：小按钮列优先堆叠成多列，22 × 3 + 2 × 2 = 70 恰好三个一列', () => {
+  // 列优先换行：主轴纵向，一列放不下就向右换列；`align-content` 在 column
+  // 方向是**水平**分布（分列），所以只用来把列靠左，不参与垂直对齐。
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*flex-direction:\s*column/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*flex-wrap:\s*wrap/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*align-content:\s*flex-start/)
+  // 列布局只发生在 70px 内部：122 = 28（选项卡）+ 3 + 70 + 4 + 12 + 4 + 1
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-items \{[^}]*height:\s*70px/)
+
+  // 从样式里读出数字而不是复述注释：三个小按钮 + 两个间隙必须恰好等于列高。
+  const itemsRule = /\.bio-shell-ribbon-items \{[^}]*\}/.exec(RIBBON_STYLES)?.[0] ?? ''
+  const smallRule = /\.bio-shell-ribbon-button\.is-small \{[^}]*\}/.exec(RIBBON_STYLES)?.[0] ?? ''
+  const itemsHeight = Number(/height:\s*(\d+)px/.exec(itemsRule)?.[1] ?? Number.NaN)
+  const gap = Number(/gap:\s*(\d+)px/.exec(itemsRule)?.[1] ?? Number.NaN)
+  const smallHeight = Number(/height:\s*(\d+)px/.exec(smallRule)?.[1] ?? Number.NaN)
+  assert.equal(itemsHeight, 70, '列高必须仍是 70px（122px 总高契约）')
+  assert.equal(smallHeight, 22, '小按钮高度 24 → 22：24 时三个一列放不下（76 > 70）')
+  assert.equal(gap, 2)
+  assert.equal(
+    smallHeight * 3 + gap * 2,
+    itemsHeight,
+    '22 × 3 + 2 × 2 必须等于 70，否则一列只能放两个、省不下多少宽度',
+  )
+
+  // 大按钮独占一列：column 方向的主轴是高度，flex-basis 必须写 70（不是 56），
+  // 否则按钮被压成 56 高、多出 12px 空列。56 是宽度，用 width 显式声明。
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-button\.is-large \{[^}]*flex:\s*0 0 70px/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-button\.is-large \{[^}]*width:\s*56px/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-button\.is-large \{[^}]*height:\s*70px/)
+
+  // 下拉 wrapper 跟随内部按钮高度（小按钮 22px）参与列布局，选中值的宽度上限保留
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-dropdown \{[^}]*align-items:\s*stretch/)
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-button\.is-dropdown\.is-small \{[^}]*max-width:\s*180px/)
+
+  // 22 / 70 是含边框的外沿高度：没有 border-box 时 22 会变成 24，整除关系失效
+  assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-button \{[^}]*box-sizing:\s*border-box/)
+})
+
+test('功能区：同组小按钮保持注册顺序（列由 CSS 填充，测试替身只钉 DOM 顺序）', () => {
+  const { root, ribbon } = createHarness()
+  for (let index = 1; index <= 5; index += 1) {
+    ribbon.registerCommand(
+      command({
+        id: `p.small.${index}`,
+        title: `小按钮 ${index}`,
+        tab: 'result',
+        group: '显示',
+        order: index,
+        size: 'small',
+        planned: 'X',
+      }),
+    )
+  }
+
+  const items = byClassOne(tabPanel(root, 'result'), 'bio-shell-ribbon-items')
+  assert.ok(items !== undefined)
+  // 5 个按钮在**同一个** items 容器里、按注册顺序排列：列优先布局按这个顺序
+  // 从上到下填充，第 4 个才换列（3 + 2 两列）。不要按列分组 DOM——分组会让
+  // 键盘 Tab 顺序与视觉顺序脱节，列必须交给 CSS 排版。
+  assert.deepEqual(
+    byClass(items, 'bio-shell-ribbon-button').map((button) => button.dataset['command']),
+    ['p.small.1', 'p.small.2', 'p.small.3', 'p.small.4', 'p.small.5'],
+  )
+  assert.equal(items.childNodes.length, 5, '5 个小按钮都在同一个 items 容器里')
+  // 说明：测试替身没有布局引擎，量不到"3 + 2 两列"的真实列数；真实列数与
+  // 列内顺序由 Chromium 验收脚本断言（docs/ui-mockups/real/p40-acceptance.mjs：
+  // 结果页 6 个按钮 = 2 列，混排时大按钮独占一列、顺序与注册一致）。
 })
 
 test('功能区：标题可以是函数，refresh() 重新求值并更新文字（不重建按钮）', () => {

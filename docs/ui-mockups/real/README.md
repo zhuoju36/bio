@@ -12,6 +12,11 @@
 （刷新后仍在、可被吸附、连构件后同一撤销步删除）、支座预设、Ctrl+Z 撤销构件、
 Esc 取消后左键旋转恢复。控制台 0 error。
 
+`p40-*.png` + `p40-acceptance.md` + `p40-acceptance.mjs` —— 功能区小按钮多列
+并排的验收证据：结果页 1051 → 556px、建模页 654 → 558px、文件页 562 → 402px；
+小按钮 22px 三个一列、大按钮独占一列、混排保持注册顺序；1200 宽不折行，
+480 宽仍靠横滚；控制台 0 错误。
+
 `th-*.png` + `th-acceptance.md` + `th-verify-log.txt` + `th-acceptance.mjs`
 —— 时程分析的验收证据：结构化时程荷载编辑器、时程结果（峰值表 + canvas
 时间-位移曲线）、施加点改变后的峰值变化、trig 振荡、`method:'modal'` 被内核

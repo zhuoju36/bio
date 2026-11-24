@@ -1705,8 +1705,10 @@ export const RIBBON_STYLES = `
 /* 横向滚动（能力标记见 ribbon.ts 的 \`bio-scroll-x\`）。
  *
  * 功能区通宽，但窄窗口或命令很多时按钮组仍可能放不下。这里让**整条内容区
- * 横滚**，而不是把太宽的分组折到第二行——折行会把 90px 的内容区撑高，
- * 破坏 28 + 90 / 折叠 28 的高度契约。
+ * 横滚**，而不是把分组折到第二行——分组换行会把 94px 的内容区撑高，
+ * 破坏 28 + 94 / 折叠 28 的高度契约。组内的小按钮换的是**列**（列优先
+ * 布局），不改变高度，所以横滚与多列并不冲突：列数收窄了内容宽，仍放不下
+ * 的极端情况继续横滚。
  *
  * \`scrollbar-width: thin\`：只有真的溢出时才出现，且只占几个像素；不溢出时
  * 不显示（也不预留）滚动条。\`overscroll-behavior-x: contain\` 防止滚到尽头
@@ -1729,8 +1731,9 @@ export const RIBBON_STYLES = `
   display: flex;
   align-items: stretch;
   /* 选项卡内容**不压缩**：内容多宽就多宽，多出来的交给内容区横向滚动。
-   * 允许压缩时 flex 会挤窄分组、把按钮折行藏进 70px 里——那正是要避免的
-   * "看不见 = 不存在"，而且容易误以为功能区变高了。 */
+   * 允许压缩时 flex 会挤窄分组；列优先布局里列宽是跨轴，挤窄后会裁掉右侧
+   * 的列（.bio-shell-ribbon-items 是 overflow: hidden）——那正是要避免的
+   * "看不见 = 不存在"。 */
   flex: 0 0 auto;
 }
 
@@ -1750,6 +1753,9 @@ export const RIBBON_STYLES = `
   padding: 0 10px;
   border-right: 1px solid var(--bio-ribbon-line);
   min-width: 0;
+  /* 组宽由**列数**决定：\`flex: 0 0 auto\` 让组按内容（各列的最大按钮宽之和）
+   * 取宽——只有 1 个小按钮的组就只有按钮宽，不会留下"三行高的空列"；
+   * 大按钮组仍是 56 + 留白，与改前一致。 */
 }
 
 .bio-shell-ribbon-group:last-child {
@@ -1758,9 +1764,23 @@ export const RIBBON_STYLES = `
 
 .bio-shell-ribbon-items {
   display: flex;
-  /* 按钮**不折行**：功能区高度是 122 = 28 + 94 的硬契约，折行会改变组内
-   * 排布；放不下时整条内容区横滚（见 .bio-scroll-x）。 */
-  flex-wrap: nowrap;
+  /* 小按钮**列优先**排布（Office 风格）：纵向堆叠，一列放不下就向右换列。
+   *
+   * 70 = 22 × 3 + 2 × 2：小按钮高 22px、间距 2px，恰好 3 个一列；第 4 个
+   * 落到下一列。大按钮高 70，自己占满一整列。这样结果页的视图按钮不再
+   * 一行铺开，而是收成几列，整条内容区明显变窄。
+   *
+   * 只能用 \`flex-direction: column\` + \`flex-wrap: wrap\` 做"按列换行"：
+   * 在 column 方向 \`align-content\` 是**水平**分布（分列），不能拿它做垂直
+   * 对齐，否则按钮会被上下撕开。垂直堆叠由默认 \`justify-content: flex-start\`
+   * 负责（从顶部开始）。
+   *
+   * 列数由内容自然决定、组宽随列数增长（.bio-shell-ribbon-group 是
+   * \`flex: 0 0 auto\`），所以窄组不会被拉宽；放不下时仍由整条内容区横滚
+   * （见 .bio-scroll-x），**不会**折到第二行。 */
+  flex-direction: column;
+  flex-wrap: wrap;
+  /* 列在左侧依次排开，不把列宽拉伸；70px 是硬高度，列布局只发生在它内部 */
   align-content: flex-start;
   gap: 2px;
   height: 70px;
@@ -1793,11 +1813,19 @@ export const RIBBON_STYLES = `
   font: inherit;
   cursor: pointer;
   white-space: nowrap;
+  /* 22 / 70 是**含边框**的外沿高度，也是列布局的排版单位：content-box 会把
+   * 小按钮变成 24、三个一列的 22 × 3 + 2 × 2 = 70 就不再成立。Chromium 的
+   * 表单控件默认就是 border-box，这里写死是为了别的浏览器也一致。 */
+  box-sizing: border-box;
 }
 
-/* 大按钮：56×70，图标 22px 在上、文字 12px 在下 */
+/* 大按钮：56×70，图标 22px 在上、文字 12px 在下。
+ *
+ * 列优先布局里主轴是纵向，\`flex-basis\` 因此作用在**高度**上：必须写 70
+ * 而不是 56——写 56 会把按钮压成 56 高、留下 12px 空列。56 是宽度（跨轴），
+ * 用 width 显式声明，避免被拉伸或被 flex-basis 误当成高度。 */
 .bio-shell-ribbon-button.is-large {
-  flex: 0 0 56px;
+  flex: 0 0 70px;
   width: 56px;
   height: 70px;
   flex-direction: column;
@@ -1818,10 +1846,15 @@ export const RIBBON_STYLES = `
   text-overflow: ellipsis;
 }
 
-/* 小按钮：图标 + 文字横排，高 24px */
+/* 小按钮：图标 + 文字横排，高 22px。
+ *
+ * 22 是为了列布局特意从 24 降下来的：22 × 3 + 2 × 2 = 70，三个一列正好填满
+ * 70px 的列高。24 时 3 个要 76px，只能两个一列——省下的宽度有限，反而多出
+ * 更多列。高度含边框（见 .bio-shell-ribbon-button 的 box-sizing），所以
+ * 浏览器量到的 offsetHeight 就是 22。 */
 .bio-shell-ribbon-button.is-small {
   flex: 0 0 auto;
-  height: 24px;
+  height: 22px;
   gap: 4px;
   padding: 0 6px;
   justify-content: flex-start;
@@ -1882,6 +1915,9 @@ export const RIBBON_STYLES = `
   flex: 0 0 auto;
   display: flex;
   align-items: stretch;
+  /* 高度**跟随内部按钮**：小按钮 22px → wrapper 也是 22px，在列布局里与裸
+   * 小按钮完全一样参与"3 个一列"的堆叠。这里不写死 22px：将来若出现大按钮
+   * 下拉（70px），写死会把按钮压扁；auto 高度两种尺寸都对。 */
 }
 
 .bio-shell-ribbon-button.is-dropdown.is-small {
