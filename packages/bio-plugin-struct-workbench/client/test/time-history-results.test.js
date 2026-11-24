@@ -17,6 +17,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { t } from '../i18n.js'
+
 import { buildResults, renderResults } from '../results.js'
 import { createStubDocument, findByClass, findByTag, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
@@ -40,7 +42,7 @@ function timeHistoryRecord(overrides = {}) {
   peak[5] = 1e-4
   peak[8] = 0.002
   return {
-    caseName: '时程',
+    caseName: t('workbench.case.type.time-history'),
     dt: 0.01,
     steps: 100,
     displacements: frames,
@@ -143,7 +145,7 @@ function peakRows(root) {
 test('时程：峰值表按自由度列出位置与峰值，平动 mm / 转动 rad 分开', () => {
   const results = buildResults(view())
   assert.equal(results.analysis.kind, 'time-history')
-  assert.equal(results.analysis.caseName, '时程')
+  assert.equal(results.analysis.caseName, t('workbench.case.type.time-history'))
   assert.equal(results.analysis.selected.dof, 8, '默认选峰值绝对值最大的自由度')
   // 12 个分量 ≤ 20：全部列出，按自由度升序。
   assert.equal(results.analysis.rows.length, 12)
@@ -175,7 +177,7 @@ test('时程：曲线默认画峰值最大的自由度，canvas 内部像素与�
   // 坐标轴标题与刻度真的画了（canvas 2D 没有 DOM 文本可断言，只能看 fillText）。
   const texts = calls.filter((call) => call.op === 'fillText').map((call) => call.text)
   assert.ok(texts.includes('t (s)'), `横轴标题必须是 t (s)，实际：${texts.join(' / ')}`)
-  assert.ok(texts.includes('位移 (mm)'), `纵轴标题按所选分量给单位，实际：${texts.join(' / ')}`)
+  assert.ok(texts.includes(t('workbench.th.axis-displacement')), `纵轴标题按所选分量给单位，实际：${texts.join(' / ')}`)
   assert.ok(calls.some((call) => call.op === 'lineTo'), '折线必须至少有一个 lineTo')
   assert.ok(
     calls.filter((call) => call.op === 'lineTo').length > 50,
@@ -222,8 +224,8 @@ test('时程：转动分量的曲线纵轴是转角 (rad)，不是位移 (mm)', 
   })
   assert.equal(canvases[0]?.dataset.unit, 'rad')
   const texts = calls.filter((call) => call.op === 'fillText').map((call) => call.text)
-  assert.ok(texts.includes('转角 (rad)'), `转动自由度必须用 rad 轴，实际：${texts.join(' / ')}`)
-  assert.ok(!texts.includes('位移 (mm)'))
+  assert.ok(texts.includes(t('workbench.th.axis-rotation')), `转动自由度必须用 rad 轴，实际：${texts.join(' / ')}`)
+  assert.ok(!texts.includes(t('workbench.th.axis-displacement')))
   assert.match(vnodeText(renderResults(view({ ui: { selectedDof: 5 } }))), /纵轴：转角 \(rad\)/)
 })
 
@@ -245,7 +247,7 @@ test('时程：时程工况没产出结果时，面板显示服务端错误原�
     '没有模态叠加；按直接积分算会得到另一套数值却自称模态法结果。'
   const document = {
     ...sampleDocument(),
-    loadCases: [{ name: '时程', type: 'time-history', spec: { type: 'time-history' } }],
+    loadCases: [{ name: t('workbench.case.type.time-history'), type: 'time-history', spec: { type: 'time-history' } }],
   }
   const run = timeHistoryRun(undefined, {
     result: {

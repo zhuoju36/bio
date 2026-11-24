@@ -37,6 +37,7 @@
  * 没有坐标系问题，动作对象就是当前节点，测试也能直接用 DOM 替身点到。
  */
 
+import { t } from './i18n.js'
 import { CASE_TYPE_LABELS, openCaseDialog } from './case-dialog.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { createPanel } from './panel.js'
@@ -50,22 +51,62 @@ export const CASE_TREE_PANEL_ID = 'struct-workbench.case-tree'
 /** 「运行此工况」的窗口事件（由 `analysis-commands` 接管，带 busy 闸门）。 */
 export const RUN_CASE_EVENT = 'bio:struct-run-case'
 
-/** 状态 → 徽标文案 / 颜色（ADR-0024 §2 的四态 + running）。 */
+/**
+ * 状态 → 徽标文案 / 颜色（ADR-0024 §2 的四态 + running）。
+ *
+ * `label` 用 getter：颜色是常量、文案要跟着当前语言走。语言切换只重画不
+ * 重新 import，写成普通属性会让徽标停在启动时的语言上。
+ */
 export const CASE_STATUS_BADGES = Object.freeze({
-  finished: { label: '已完成', color: '#3f9d5a' },
-  'not-run': { label: '未运行', color: '#7d8b9a' },
-  'could-not-start': { label: '无法启动', color: '#e0a23c' },
-  'not-finished': { label: '未完成', color: '#e0584c' },
-  running: { label: '计算中', color: '#4cc2ff' },
+  finished: {
+    get label() {
+      return t('workbench.case-tree.status.finished')
+    },
+    color: '#3f9d5a',
+  },
+  'not-run': {
+    get label() {
+      return t('workbench.case-tree.status.not-run')
+    },
+    color: '#7d8b9a',
+  },
+  'could-not-start': {
+    get label() {
+      return t('workbench.case-tree.status.could-not-start')
+    },
+    color: '#e0a23c',
+  },
+  'not-finished': {
+    get label() {
+      return t('workbench.case-tree.status.not-finished')
+    },
+    color: '#e0584c',
+  },
+  running: {
+    get label() {
+      return t('workbench.case-tree.status.running')
+    },
+    color: '#4cc2ff',
+  },
 })
 
-/** 依赖边来源 → 中文（与 `CASE_DEPENDENCY_REASONS` 一一对应）。 */
+/** 依赖边来源 → 显示名（与 `CASE_DEPENDENCY_REASONS` 一一对应；getter 同上）。 */
 export const DEPENDENCY_REASON_LABELS = Object.freeze({
-  continuesFrom: '续算自',
-  combination: '引用',
-  modalCase: '模态工况',
-  referenceCase: '参考工况',
-  fromCase: '承接',
+  get continuesFrom() {
+    return t('workbench.case-tree.dep.continuesFrom')
+  },
+  get combination() {
+    return t('workbench.case-tree.dep.combination')
+  },
+  get modalCase() {
+    return t('workbench.case-tree.dep.modalCase')
+  },
+  get referenceCase() {
+    return t('workbench.case-tree.dep.referenceCase')
+  },
+  get fromCase() {
+    return t('workbench.case-tree.dep.fromCase')
+  },
 })
 
 function asArray(value) {
@@ -163,12 +204,12 @@ export function statusBadge(status, problemMessage) {
     title:
       problemMessage ??
       (status === 'finished'
-        ? '已完成：结果可用'
+        ? t('workbench.case-tree.title.finished')
         : status === 'not-run'
-          ? '未运行：还没有结果（点「运行此工况」或「求解」）'
+          ? t('workbench.case-tree.title.not-run')
           : status === 'running'
-            ? '计算中'
-            : '没有可解释的原因（不是完成状态，但没有 problems 记录）'),
+            ? t('workbench.case-tree.title.running')
+            : t('workbench.case-tree.title.unknown')),
   }
 }
 
@@ -186,7 +227,7 @@ export function buildCaseTree(view) {
   if (document === null || document === undefined) {
     return {
       empty: true,
-      message: view?.documentError ?? '尚未打开项目文档，无法显示工况树。',
+      message: view?.documentError ?? t('workbench.case-tree.no-document'),
       nodes: [],
       summary: '',
       counts: { total: 0, finished: 0, 'not-run': 0, 'could-not-start': 0, 'not-finished': 0 },
@@ -218,7 +259,7 @@ export function buildCaseTree(view) {
       kind: 'case',
       name,
       type: typeof loadCase.type === 'string' ? loadCase.type : undefined,
-      typeLabel: CASE_TYPE_LABELS[loadCase.type] ?? String(loadCase.type ?? '未知类型'),
+      typeLabel: CASE_TYPE_LABELS[loadCase.type] ?? String(loadCase.type ?? t('workbench.case-tree.unknown-type')),
       status,
       badge: statusBadge(status, problem),
       dependencies,
@@ -250,21 +291,25 @@ export function buildCaseTree(view) {
       kind: 'combination',
       name,
       type: undefined,
-      typeLabel: '组合',
+      typeLabel: t('workbench.tree.combinations'),
       status,
       badge: finished
         ? statusBadge('finished', undefined)
-        : statusBadge('not-run', problem ?? '组合还没有结果：分项工况未全部完成，或还没有求解。'),
+        : statusBadge('not-run', problem ?? t('workbench.case-tree.combination-pending')),
       dependencies,
       notImplemented: false,
       combination,
     })
   }
 
-  const summary =
-    `${cases.length} 条工况 · ${combinations.length} 条组合 · ` +
-    `已完成 ${counts.finished} / 未运行 ${counts['not-run']} / ` +
-    `无法启动 ${counts['could-not-start']} / 未完成 ${counts['not-finished']}`
+  const summary = t('workbench.case-tree.summary', {
+    cases: cases.length,
+    combinations: combinations.length,
+    finished: counts.finished,
+    notRun: counts['not-run'],
+    couldNotStart: counts['could-not-start'],
+    notFinished: counts['not-finished'],
+  })
   return { empty: false, message: '', nodes, summary, counts }
 }
 
@@ -322,8 +367,7 @@ async function removeCaseResult(view, name) {
   if (source === null || source === undefined || typeof source.deleteCaseResult !== 'function') {
     notifyError(
       view,
-      '删除结果需要宿主提供 deleteCaseResult 接口（/api/struct/case-results）；' +
-        '当前数据源没有升级端点，无法删除单条工况结果。',
+      t('workbench.case-tree.delete-result-unsupported'),
     )
     return
   }
@@ -334,21 +378,21 @@ async function removeCaseResult(view, name) {
     result = { ok: false, error: { message: messageOf(error) } }
   }
   if (result === null || typeof result !== 'object' || result.ok !== true) {
-    notifyError(view, result?.error?.message ?? '删除结果失败，但服务端没有给出原因。')
+    notifyError(view, result?.error?.message ?? t('workbench.case-tree.delete-result-failed'))
     return
   }
   await afterMutation(view)
-  view?.api?.setStatus?.(`已删除工况「${name}」的结果（依赖它的下游已级联失效）`)
+  view?.api?.setStatus?.(t('workbench.case-tree.result-deleted', { name }))
 }
 
 /** 删除一条工况（仍被引用时服务端拒绝并给引用清单）。 */
 async function removeCase(view, name) {
-  if (!confirmAction(view, `确定删除荷载工况「${name}」？仍被组合 / 续算链引用时服务端会拒绝。`)) {
+  if (!confirmAction(view, t('workbench.case-tree.confirm-delete-case', { name }))) {
     return
   }
   const source = view?.source
   if (source === null || source === undefined || typeof source.saveCase !== 'function') {
-    notifyError(view, '删除工况需要宿主提供 saveCase 接口；当前数据源没有升级端点。')
+    notifyError(view, t('workbench.case-tree.delete-case-unsupported'))
     return
   }
   let result
@@ -358,20 +402,20 @@ async function removeCase(view, name) {
     result = { ok: false, error: { message: messageOf(error) } }
   }
   if (result === null || typeof result !== 'object' || result.ok !== true) {
-    notifyError(view, result?.error?.message ?? '删除工况失败，但服务端没有给出原因。')
+    notifyError(view, result?.error?.message ?? t('workbench.case-tree.delete-case-failed'))
     return
   }
   if (view?.caseSelection === name) view?.onSelectCase?.(null)
   await afterMutation(view)
-  view?.api?.setStatus?.(`已删除荷载工况「${name}」（Ctrl+Z 撤销）`)
+  view?.api?.setStatus?.(t('workbench.case-tree.case-deleted', { name }))
 }
 
 /** 删除一条组合。 */
 async function removeCombination(view, name) {
-  if (!confirmAction(view, `确定删除荷载组合「${name}」？`)) return
+  if (!confirmAction(view, t('workbench.case-tree.confirm-delete-combination', { name }))) return
   const source = view?.source
   if (source === null || source === undefined || typeof source.saveCombination !== 'function') {
-    notifyError(view, '删除组合需要宿主提供 saveCombination 接口；当前数据源没有升级端点。')
+    notifyError(view, t('workbench.case-tree.delete-combination-unsupported'))
     return
   }
   let result
@@ -381,18 +425,18 @@ async function removeCombination(view, name) {
     result = { ok: false, error: { message: messageOf(error) } }
   }
   if (result === null || typeof result !== 'object' || result.ok !== true) {
-    notifyError(view, result?.error?.message ?? '删除组合失败，但服务端没有给出原因。')
+    notifyError(view, result?.error?.message ?? t('workbench.case-tree.delete-combination-failed'))
     return
   }
   await afterMutation(view)
-  view?.api?.setStatus?.(`已删除荷载组合「${name}」（Ctrl+Z 撤销）`)
+  view?.api?.setStatus?.(t('workbench.case-tree.combination-deleted', { name }))
 }
 
 /** 点节点：选中 + 打开对应对话框。 */
 function openNodeDialog(view, node) {
   const api = view?.api
   if (api === null || api === undefined || typeof api.openDialog !== 'function') {
-    notifyError(view, '当前宿主没有提供对话框能力（api.openDialog），无法编辑工况。')
+    notifyError(view, t('workbench.case-tree.no-dialog'))
     return
   }
   view?.onSelectCase?.(node.name)
@@ -411,7 +455,7 @@ function openNodeDialog(view, node) {
       })
     }
   } catch (error) {
-    notifyError(view, `工况窗口打不开：${messageOf(error)}`)
+    notifyError(view, t('workbench.case-tree.dialog-failed', { message: messageOf(error) }))
   }
 }
 
@@ -490,7 +534,11 @@ function renderNode(view, node, ui) {
   const children = [row]
   for (const dependency of node.dependencies) {
     const targetBadge = dependency.missing
-      ? { label: '不存在', color: '#e0a23c', title: `依赖的工况 ${dependency.name} 不在文档中` }
+      ? {
+          label: t('workbench.case-tree.dep-missing'),
+          color: '#e0a23c',
+          title: t('workbench.case-tree.dep-missing-title', { name: dependency.name }),
+        }
       : statusBadge(dependency.status ?? 'not-run', undefined)
     children.push(
       h(
@@ -509,7 +557,11 @@ function renderNode(view, node, ui) {
           },
         },
         h('span', { class: 'bio-case-dependency-arrow' }, '↳'),
-        h('span', { class: 'bio-case-dependency-reason' }, `${dependency.reasonLabel}：`),
+        h(
+          'span',
+          { class: 'bio-case-dependency-reason' },
+          t('workbench.case-tree.dep.reason', { reason: dependency.reasonLabel }),
+        ),
         h('span', { class: 'bio-case-dependency-name' }, dependency.name),
         statusChip(targetBadge, 'bio-case-dependency-status'),
       ),
@@ -522,56 +574,53 @@ function renderNode(view, node, ui) {
       actions.push(
         smallButton(
           'bio-case-run',
-          '运行此工况',
+          t('workbench.case-tree.run'),
           (event) => {
             event?.stopPropagation?.()
             const handled = dispatchRunCase(view, node.name)
             if (!handled) {
-              notifyError(
-                view,
-                '没有收到「运行此工况」的处理方：请确认客户端插件已装配 analysis-commands。',
-              )
+              notifyError(view, t('workbench.case-tree.no-run-handler'))
             }
             ui.menuName = null
             ui.repaint()
           },
-          '运行这条工况，并把它的前置工况一起纳入（ADR-0024 §2）',
+          t('workbench.case-tree.run-hint'),
         ),
         smallButton(
           'bio-case-delete-result',
-          '删除结果',
+          t('workbench.case-tree.delete-result'),
           (event) => {
             event?.stopPropagation?.()
             void removeCaseResult(view, node.name)
             ui.menuName = null
             ui.repaint()
           },
-          '删除这条工况的结果，并级联失效依赖它的下游结果（ADR-0024 §2 规则 4）',
+          t('workbench.case-tree.delete-result-hint'),
         ),
         smallButton(
           'bio-case-delete',
-          '删除工况',
+          t('workbench.case-tree.delete-case'),
           (event) => {
             event?.stopPropagation?.()
             void removeCase(view, node.name)
             ui.menuName = null
             ui.repaint()
           },
-          '删除这条工况；仍被组合 / 续算链引用时会被服务端拒绝',
+          t('workbench.case-tree.delete-case-hint'),
         ),
       )
     } else {
       actions.push(
         smallButton(
           'bio-combination-delete',
-          '删除组合',
+          t('workbench.case-tree.delete-combination'),
           (event) => {
             event?.stopPropagation?.()
             void removeCombination(view, node.name)
             ui.menuName = null
             ui.repaint()
           },
-          '删除这条组合',
+          t('workbench.case-tree.delete-combination-hint'),
         ),
       )
     }
@@ -596,7 +645,7 @@ function renderNode(view, node, ui) {
 export function createCaseTreePanel(store) {
   return createPanel({
   id: CASE_TREE_PANEL_ID,
-  title: '工况树',
+  title: t('workbench.case-tree.title'),
   slot: 'right',
   group: 'analysis',
   order: 21,
@@ -618,17 +667,17 @@ export function createCaseTreePanel(store) {
       )
     }
     const nodes = tree.nodes.length === 0
-      ? [h('div', { class: 'bio-case-tree-empty', style: NOTE_STYLE }, '文档里还没有工况或组合：点「定义 → 工况…」新建。')]
+      ? [h('div', { class: 'bio-case-tree-empty', style: NOTE_STYLE }, t('workbench.case-tree.empty'))]
       : tree.nodes.map((node) => renderNode(view, node, ui))
     return h(
       'div',
       { class: 'bio-case-tree', style: LIST_STYLE },
-      h('h4', { style: HEADING_STYLE }, '工况树'),
+      h('h4', { style: HEADING_STYLE }, t('workbench.case-tree.title')),
       h('div', { class: 'bio-case-summary', style: NOTE_STYLE }, tree.summary),
       h(
         'div',
         { class: 'bio-case-summary-status', style: `${NOTE_STYLE};color:#7c8b9a` },
-        '状态：已完成 / 未运行 / 无法启动 / 未完成；右键节点可运行、删结果、删工况。',
+        t('workbench.case-tree.footer'),
       ),
       ...nodes,
     )

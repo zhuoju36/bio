@@ -49,49 +49,49 @@ const SMALL_BUTTON_STYLE =
 export const COMBINATION_KIND_OPTIONS = Object.freeze([
   {
     value: 'linear-add',
-    label: '线性叠加',
-    title: '按系数线性相加；不能引用非线性 / 时程工况（ADR-0024 §4）。',
+    get label() { return t('workbench.combination.kind.linear-add') },
+    get title() { return t('workbench.combination.kind.linear-add-hint') },
   },
   {
     value: 'envelope',
-    label: '包络',
-    title: '取各工况的逐分量最大 / 最小值（包络）；可跨任意工况类型。',
+    get label() { return t('workbench.combination.kind.envelope') },
+    get title() { return t('workbench.combination.kind.envelope-hint') },
   },
   {
     value: 'absolute-add',
-    label: '绝对值叠加',
-    title: '按系数绝对值相加；可跨任意工况类型。',
+    get label() { return t('workbench.combination.kind.absolute-add') },
+    get title() { return t('workbench.combination.kind.absolute-add-hint') },
   },
   {
     value: 'srss',
-    label: '平方和开方（SRSS）',
-    title: '只对模态 / 反应谱结果有意义：静力结果取平方和没有物理意义。',
+    get label() { return t('workbench.combination.kind.srss') },
+    get title() { return t('workbench.combination.kind.srss-hint') },
   },
 ])
 
 /** 规范类别（`CombinationCategory`，P3 新增）。`''` = 未分类（不写字段）。 */
 export const COMBINATION_CATEGORY_OPTIONS = Object.freeze([
-  { value: '', label: '（未分类）' },
-  { value: 'fundamental', label: '基本组合' },
-  { value: 'characteristic', label: '标准组合' },
-  { value: 'quasi-permanent', label: '准永久组合' },
-  { value: 'other', label: '其它' },
+  { value: '', get label() { return t('workbench.combination.category.uncategorized') } },
+  { value: 'fundamental', get label() { return t('workbench.fundamental') } },
+  { value: 'characteristic', get label() { return t('workbench.characteristic') } },
+  { value: 'quasi-permanent', get label() { return t('workbench.quasi-permanent') } },
+  { value: 'other', get label() { return t('workbench.combination.category.other') } },
 ])
 
 /** 组合种类显示名（与 `loads.js` 的旧 v3 标签不是一回事：这里只认 v4 数学种类）。 */
 export const COMBINATION_KIND_LABELS = Object.freeze({
-  'linear-add': '线性叠加',
-  envelope: '包络',
-  'absolute-add': '绝对值叠加',
-  srss: '平方和开方',
+  get 'linear-add'() { return t('workbench.combination.kind.linear-add') },
+  get envelope() { return t('workbench.combination.kind.envelope') },
+  get 'absolute-add'() { return t('workbench.combination.kind.absolute-add') },
+  get srss() { return t('workbench.combination.kind.srss-label') },
 })
 
 /** 规范类别显示名。 */
 export const COMBINATION_CATEGORY_LABELS = Object.freeze({
-  fundamental: '基本组合',
-  characteristic: '标准组合',
-  'quasi-permanent': '准永久组合',
-  other: '其它',
+  get fundamental() { return t('workbench.fundamental') },
+  get characteristic() { return t('workbench.characteristic') },
+  get 'quasi-permanent'() { return t('workbench.quasi-permanent') },
+  get other() { return t('workbench.combination.category.other') },
 })
 
 /** 一条空组合草稿。系数保留用户键入原文（字符串）。 */
@@ -160,53 +160,61 @@ export function combinationDraftErrors(draft, document, options = {}) {
 
   const name = String(draft?.name ?? '').trim()
   if (name === '') {
-    push('name', '组合名称不能为空：结果按名字索引。')
+    push('name', t('workbench.combination.name-empty'))
   } else if (name !== editingName && known.has(name)) {
     push(
       'name',
-      `工况 / 组合 ${JSON.stringify(name)} 已被占用：组合名在结果里与工况名共用一个索引，必须唯一。`,
+      t('workbench.combination.name-taken', { name: JSON.stringify(name) }),
     )
   }
 
   const kind = draft?.kind
   if (!COMBINATION_KIND_OPTIONS.some((option) => option.value === kind)) {
-    push('kind', `叠加方式 ${JSON.stringify(kind)} 不被本程序识别。`)
+    push('kind', t('workbench.combination.kind-unknown', { kind: JSON.stringify(kind) }))
   }
   const category = draft?.category
   if (category !== '' && category !== undefined && !Object.hasOwn(COMBINATION_CATEGORY_LABELS, category)) {
-    push('category', `规范类别 ${JSON.stringify(category)} 不被本程序识别。`)
+    push(
+      'category',
+      t('workbench.combination.category-unknown', { category: JSON.stringify(category) }),
+    )
   }
 
   const rows = Array.isArray(draft?.factors) ? draft.factors : []
   if (rows.length === 0) {
-    push('factors', '组合至少需要一个工况分项：空组合会在结果里静默消失。')
+    push('factors', t('workbench.combination.empty'))
   }
   const seen = new Set()
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index] ?? {}
     const caseName = String(row.caseName ?? '').trim()
     if (caseName === '') {
-      push(`factors[${index}].caseName`, `第 ${index + 1} 个分项还没选工况。`)
+      push(
+        `factors[${index}].caseName`,
+        t('workbench.combination.factor-no-case', { index: index + 1 }),
+      )
     } else if (!known.has(caseName)) {
       push(
         `factors[${index}].caseName`,
-        `工况 ${JSON.stringify(caseName)} 不在当前文档中；请重新选择。`,
+        t('workbench.combination.factor-unknown-case', { case: JSON.stringify(caseName) }),
       )
     } else if (seen.has(caseName)) {
       push(
         `factors[${index}].caseName`,
-        `工况 ${JSON.stringify(caseName)} 被重复引用：组合的 factors 是"工况名 → 系数"的对象，` +
-          '同名只能有一项。',
+        t('workbench.combination.factor-duplicate', { case: JSON.stringify(caseName) }),
       )
     }
     seen.add(caseName)
     const factor = numberFromText(row.factor)
     if (factor === undefined) {
-      push(`factors[${index}].factor`, `第 ${index + 1} 个分项的系数必须是有限数。`)
+      push(
+        `factors[${index}].factor`,
+        t('workbench.combination.factor-not-finite', { index: index + 1 }),
+      )
     } else if (factor === 0) {
       push(
         `factors[${index}].factor`,
-        `第 ${index + 1} 个分项的系数是 0：等于不参与组合，会在结果里静默消失。`,
+        t('workbench.combination.factor-zero', { index: index + 1 }),
       )
     }
     const referenced = known.get(caseName)
@@ -218,10 +226,10 @@ export function combinationDraftErrors(draft, document, options = {}) {
     ) {
       push(
         `factors[${index}].caseName`,
-        `linear-add（线性叠加）不能引用${CASE_TYPE_LABELS[referenced.type] ?? referenced.type}工况 ` +
-          `${JSON.stringify(caseName)}：非线性 / 时程结果不能按系数叠加，叠加在物理上无效` +
-          '（ADR-0024 §4 定为 error，不是 warning）。请改用 envelope / absolute-add 取包络，' +
-          '或把两条工况改写成串联（continuesFrom）。',
+        t('workbench.combination.linear-add-nonlinear', {
+          type: CASE_TYPE_LABELS[referenced.type] ?? referenced.type,
+          case: JSON.stringify(caseName),
+        }),
       )
     }
     // srss 只对模态 / 反应谱结果有意义：对静力结果取平方和会得到没有物理意义的数。
@@ -232,9 +240,10 @@ export function combinationDraftErrors(draft, document, options = {}) {
     ) {
       push(
         `factors[${index}].caseName`,
-        `srss（平方和开方）只能引用模态 / 反应谱工况，` +
-          `${JSON.stringify(caseName)} 是${CASE_TYPE_LABELS[referenced.type] ?? referenced.type}工况；` +
-          '静力结果取平方和没有物理意义。请改用 linear-add / envelope，或改引用模态 / 反应谱工况。',
+        t('workbench.combination.srss-nonmodal', {
+          case: JSON.stringify(caseName),
+          type: CASE_TYPE_LABELS[referenced.type] ?? referenced.type,
+        }),
       )
     }
   }
@@ -282,9 +291,7 @@ function smallButton(doc, className, text, onClick, title) {
  */
 export function openCombinationDialog(api, options = {}) {
   if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
-    throw new Error(
-      'openCombinationDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。',
-    )
+    throw new Error(t('workbench.combination.dialog.no-facade'))
   }
   const source = resolveSource(api, options)
   if (
@@ -293,8 +300,7 @@ export function openCombinationDialog(api, options = {}) {
     typeof source.saveCombination !== 'function'
   ) {
     api.notify?.(
-      '荷载组合：数据源没有组合编辑接口（缺 saveCombination），' +
-        '请确认宿主已升级 /api/struct/load-combinations。',
+      t('workbench.combination.dialog.no-source'),
       'error',
     )
     return undefined
@@ -312,7 +318,10 @@ export function openCombinationDialog(api, options = {}) {
 
   const handle = api.openDialog({
     id: COMBINATION_DIALOG_ID,
-    title: editingName === undefined ? '新建荷载组合' : `编辑荷载组合 · ${editingName}`,
+    title:
+      editingName === undefined
+        ? t('workbench.combination.dialog.new-title')
+        : t('workbench.combination.dialog.edit-title', { name: editingName }),
     width: 620,
     height: 420,
     onClose: () => {},
@@ -331,16 +340,25 @@ export function openCombinationDialog(api, options = {}) {
     draft.category,
   )
   root.append(
-    fieldRow(doc, '名称', nameInput),
-    fieldRow(doc, '叠加方式', kindSelect),
-    fieldRow(doc, '规范类别', categorySelect),
+    fieldRow(doc, t('workbench.name'), nameInput),
+    fieldRow(doc, t('workbench.combination.dialog.kind'), kindSelect),
+    fieldRow(doc, t('workbench.combination.dialog.category'), categorySelect),
   )
 
   const factorsHeader = el(doc, 'div', 'combination-factors-header')
   factorsHeader.style.cssText = 'display:flex;align-items:center;gap:8px'
-  const factorsTitle = el(doc, 'div', 'combination-factors-title', '工况分项（系数）')
+  const factorsTitle = el(
+    doc,
+    'div',
+    'combination-factors-title',
+    t('workbench.combination.dialog.factors'),
+  )
   factorsTitle.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
-  const addFactorButton = smallButton(doc, 'combination-add', '+ 添加', () => {
+  const addFactorButton = smallButton(
+    doc,
+    'combination-add',
+    t('workbench.case.dialog.add'),
+    () => {
     draft.factors = [...draft.factors, { caseName: '', factor: '1' }]
     renderFactors()
     refresh()
@@ -395,7 +413,7 @@ export function openCombinationDialog(api, options = {}) {
         noteLine(
           doc,
           'combination-factors-empty',
-          '文档里还没有荷载工况：先到「定义 → 工况…」建一条，再回来组组合。',
+          t('workbench.combination.dialog.no-cases'),
         ),
       )
     }
@@ -408,7 +426,10 @@ export function openCombinationDialog(api, options = {}) {
         label: `${loadCase.name}（${CASE_TYPE_LABELS[loadCase.type] ?? loadCase.type}）`,
       }))
       if (row.caseName !== '' && !choices.some((choice) => choice.value === row.caseName)) {
-        choices.unshift({ value: row.caseName, label: `${row.caseName}（不在文档中）` })
+        choices.unshift({
+          value: row.caseName,
+          label: `${row.caseName}${t('workbench.not-in-document')}`,
+        })
       }
       const caseSelect = select(
         doc,
@@ -444,7 +465,7 @@ export function openCombinationDialog(api, options = {}) {
           renderFactors()
           refresh()
         },
-        `删除第 ${index + 1} 个分项`,
+        t('workbench.combination.dialog.delete-factor', { index: index + 1 }),
       )
       removeButton.style.color = '#ff9d9d'
       rowNode.append(caseSelect, factorInput, removeButton)
@@ -520,7 +541,8 @@ export function openCombinationDialog(api, options = {}) {
     }
     saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
-      footerError.textContent = result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+      footerError.textContent =
+        result?.error?.message ?? t('workbench.case.dialog.save-failed')
       refresh()
       return
     }
@@ -539,9 +561,11 @@ export function openCombinationDialog(api, options = {}) {
       // 读不到不影响保存结果。
     }
     options.onSaved?.(savedName)
-    api.setStatus?.(`已保存荷载组合「${savedName}」（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.combination.dialog.saved', { name: savedName }))
     try {
-      handle.setTitleSuffix(el(doc, 'span', 'combination-saved-mark', closeAfter ? '' : '已保存（未关闭）'))
+      handle.setTitleSuffix(
+        el(doc, 'span', 'combination-saved-mark', closeAfter ? '' : t('workbench.case.dialog.saved-mark')),
+      )
     } catch (error) {
       console.warn('[bio-workbench-client] 组合窗口标题标记失败', error)
     }

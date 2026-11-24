@@ -122,6 +122,16 @@ const WHITELIST = [
     allowAll: true,
     reason: '基准统计的是派生结点数（nodeKey 合并同口径），属派生/有限元侧',
   },
+  {
+    file: 'packages/bio-plugin-struct-workbench/client/messages.js',
+    lines: [/每结点/, /结点 \{node\}/, /结点 \{index\}/, /结点荷载/, /结点序号/, /旧结点/, /结点号/, /结点\/自由度/],
+    reason: '结果/自由度位置与派生结点编号（有限元侧）：R3 把 results.js / time-history-view.js 的词条搬进 catalog，语义未变',
+  },
+  {
+    file: 'packages/bio-plugin-struct/client/messages.js',
+    lines: [/派生结点号/],
+    reason: '时程荷载旧文档里记录的是派生结点号（有限元侧编号），不指模型实体',
+  },
 ]
 
 /** 从源码里剥掉注释（尊重 ' " ` 三种引号，含跨行模板字符串）。 */

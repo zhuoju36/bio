@@ -82,36 +82,36 @@ export function isCollapsedByDefault(group) {
 }
 
 const GROUP_KIND_LABELS = {
-  storey: '楼层',
-  span: '跨',
-  panel: '节间',
-  array: '阵列',
+  storey: 'workbench.group.storey',
+  span: 'workbench.group.span',
+  panel: 'workbench.group.panel',
+  array: 'workbench.group.array',
 }
 
 const SUPPORT_PRESET_LABELS = {
-  fixed: '固接',
-  pinned: '铰接',
-  roller: '滚动',
-  spring: '弹簧',
-  'one-way': '单向',
+  fixed: 'workbench.support.fixed',
+  pinned: 'workbench.support.pinned',
+  roller: 'workbench.support.roller',
+  spring: 'workbench.support.spring',
+  'one-way': 'workbench.support.one-way',
 }
 
 const LOAD_CASE_KIND_LABELS = {
-  dead: '恒载',
-  live: '活载',
-  wind: '风载',
-  snow: '雪载',
-  seismic: '地震',
-  temperature: '温度',
-  prestress: '预应力',
-  moving: '移动荷载',
+  dead: 'workbench.dead',
+  live: 'workbench.live',
+  wind: 'workbench.wind',
+  snow: 'workbench.snow',
+  seismic: 'workbench.seismic',
+  temperature: 'workbench.temperature',
+  prestress: 'workbench.prestress',
+  moving: 'workbench.moving-load',
 }
 
 const LOAD_COMBINATION_KIND_LABELS = {
-  fundamental: '基本组合',
-  characteristic: '标准组合',
-  'quasi-permanent': '准永久组合',
-  accidental: '偶然组合',
+  fundamental: 'workbench.fundamental',
+  characteristic: 'workbench.characteristic',
+  'quasi-permanent': 'workbench.quasi-permanent',
+  accidental: 'workbench.accidental',
 }
 
 function asArray(value) {
@@ -129,15 +129,18 @@ function textOf(value) {
 /** 构件行右侧的截面短标签；`undefined` 表示不显示徽标。 */
 function memberBadge(document, member) {
   const label = sectionLabel(document, member)
-  return label === '未指定' ? undefined : label
+  return label === t('workbench.unspecified') ? undefined : label
 }
 
 /** 支座目标的可读写法：`构件 #3 j 端`。 */
 function supportTargetText(support) {
   const member = finiteNumber(support?.target?.member)
   const end = support?.target?.end
-  if (member === undefined) return '目标缺失'
-  return `构件 #${String(member)} ${typeof end === 'string' ? end : '?'} 端`
+  if (member === undefined) return t('workbench.tree.support-target-missing')
+  return t('workbench.tree.support-target', {
+    member: String(member),
+    end: typeof end === 'string' ? end : '?',
+  })
 }
 
 /** 支座预设 + 弹簧的可读写法。 */
@@ -145,7 +148,7 @@ function supportPresetText(support) {
   const preset = labelFor(SUPPORT_PRESET_LABELS, support?.preset)
   const springs = asArray(support?.springs).filter((value) => finiteNumber(value) !== undefined)
   if (springs.length === 0) return preset
-  return `${preset}（弹簧 ${springs.join(' / ')}）`
+  return t('workbench.tree.support-with-springs', { preset, springs: springs.join(' / ') })
 }
 
 /** β 显示：文档缺省 0。 */
@@ -166,7 +169,7 @@ export function buildModelTree(view) {
   if (document === null || document === undefined) {
     return {
       empty: true,
-      message: view?.documentError ?? '尚未打开项目文档。',
+      message: view?.documentError ?? t('workbench.tree.no-document'),
       summary: '',
       stage: null,
       stageProblem: null,
@@ -189,7 +192,7 @@ export function buildModelTree(view) {
   if (requestedStageId !== null && requestedStageId !== undefined) {
     const active = activeMemberIdSet(document, requestedStageId)
     if (active === null) {
-      stageProblem = `当前阶段 #${String(requestedStageId)} 不在当前文档中，已显示全部构件。`
+      stageProblem = t('workbench.tree.stage-problem', { id: String(requestedStageId) })
     } else {
       activeIds = active.memberIds
       const activeMembers = members.filter((member) => {
@@ -247,7 +250,7 @@ export function buildModelTree(view) {
     const beta = betaText(member)
     if (beta !== undefined) detailParts.push(`β ${beta}`)
     const behavior = member?.behavior
-    if (behavior === 'load-only') detailParts.push('虚面（只导荷）')
+    if (behavior === 'load-only') detailParts.push(t('workbench.tree.load-only-shell'))
     return {
       kind: 'member',
       id: id ?? 0,
@@ -283,7 +286,7 @@ export function buildModelTree(view) {
           {
             kind: 'info',
             id: 0,
-            label: '刚性楼板假定',
+            label: t('workbench.tree.rigid-diaphragm'),
             detail: 'analysisConfig.assumptions.rigidDiaphragm = true',
             selected: false,
           },
@@ -312,8 +315,11 @@ export function buildModelTree(view) {
   const prestressItems = prestressPatterns.map((pattern) => ({
     kind: 'info',
     id: finiteNumber(pattern?.id) ?? 0,
-    label: `样式 #${String(finiteNumber(pattern?.id) ?? '?')} · ${textOf(pattern?.name) ?? '未命名'}`,
-    detail: '预应力样式（当前内核没有索单元，按样式编辑荷载）',
+    label: t('workbench.tree.pattern-label', {
+      id: String(finiteNumber(pattern?.id) ?? '?'),
+      name: textOf(pattern?.name) ?? t('workbench.tree.unnamed'),
+    }),
+    detail: t('workbench.tree.prestress-detail'),
     selected: false,
   }))
 
@@ -324,34 +330,38 @@ export function buildModelTree(view) {
   const namedItem = (kindLabel, entity) => ({
     kind: 'info',
     id: finiteNumber(entity?.id) ?? 0,
-    label: `${kindLabel} #${String(finiteNumber(entity?.id) ?? '?')} · ${textOf(entity?.name) ?? '未命名'}`,
+    label: t('workbench.tree.entity-label', {
+      kind: kindLabel,
+      id: String(finiteNumber(entity?.id) ?? '?'),
+      name: textOf(entity?.name) ?? t('workbench.tree.unnamed'),
+    }),
     selected: false,
   })
   const loadChildren = [
     {
       key: 'patterns',
-      label: '样式',
+      label: t('workbench.pattern'),
       count: patterns.length,
       items: patterns.map((pattern) =>
         namedItem(labelFor(LOAD_CASE_KIND_LABELS, pattern?.kind), pattern),
       ),
-      empty: '没有荷载样式。',
+      empty: t('workbench.tree.empty-patterns'),
     },
     {
       key: 'loadCases',
-      label: '工况',
+      label: t('workbench.case'),
       count: loadCases.length,
-      items: loadCases.map((loadCase) => namedItem('工况', loadCase)),
-      empty: '没有荷载工况。',
+      items: loadCases.map((loadCase) => namedItem(t('workbench.case'), loadCase)),
+      empty: t('workbench.tree.empty-cases'),
     },
     {
       key: 'loadCombinations',
-      label: '组合',
+      label: t('workbench.tree.combinations'),
       count: loadCombinations.length,
       items: loadCombinations.map((combination) =>
         namedItem(labelFor(LOAD_COMBINATION_KIND_LABELS, combination?.kind), combination),
       ),
-      empty: '没有荷载组合。',
+      empty: t('workbench.tree.empty-combinations'),
     },
   ]
 
@@ -361,15 +371,18 @@ export function buildModelTree(view) {
     {
       kind: 'stage-all',
       id: 0,
-      label: '一次成型（全部构件）',
-      detail: stages.length === 0 ? '文档没有定义施工阶段' : `当前 ${members.length} 根构件都参与`,
+      label: t('workbench.tree.stage-all'),
+      detail:
+        stages.length === 0
+          ? t('workbench.tree.no-stages')
+          : t('workbench.tree.stage-participate', { count: members.length }),
       selected: stage === null && stageProblem === null,
     },
     ...stages.map((entry) => ({
       kind: 'stage',
       id: entry.id ?? 0,
-      label: `阶段 ${entry.index + 1} · ${entry.name}`,
-      detail: `${entry.activates.length} 根新增构件`,
+      label: t('workbench.tree.stage-label', { index: entry.index + 1, name: entry.name }),
+      detail: t('workbench.tree.stage-activates', { count: entry.activates.length }),
       selectable: entry.id !== undefined,
       selected: stage !== null && stage.id === entry.id,
     })),
@@ -378,79 +391,89 @@ export function buildModelTree(view) {
   const groups = [
     {
       key: 'nodes',
-      label: '节点',
+      label: t('workbench.tree.nodes'),
       count: nodeItems.length,
       items: nodeItems,
-      empty: '文档里没有可显示的节点（构件缺少有效控制点）。',
+      empty: t('workbench.tree.empty-nodes'),
       selectable: true,
     },
     {
       key: 'members',
-      label: '构件',
+      label: t('workbench.tree.members'),
       count: memberItems.length,
       countLabel:
         stage === null
           ? undefined
-          : `${stage.activeCount} / ${stage.totalCount} 激活`,
+          : t('workbench.tree.stage-active', {
+              active: stage.activeCount,
+              total: stage.totalCount,
+            }),
       items: memberItems,
       empty:
-        stage === null ? '文档里没有杆系构件。' : '当前阶段没有活动的杆系构件。',
+        stage === null
+          ? t('workbench.tree.empty-members')
+          : t('workbench.tree.empty-members-stage'),
       selectable: true,
     },
     {
       key: 'slabs',
-      label: '板 / 墙',
+      label: t('workbench.tree.slabs'),
       count: shellItems.length,
       items: shellItems,
-      empty: stage === null ? '文档里没有板或墙。' : '当前阶段没有活动的板或墙。',
+      empty:
+        stage === null
+          ? t('workbench.tree.empty-slabs')
+          : t('workbench.tree.empty-slabs-stage'),
       selectable: true,
     },
     {
       key: 'supports',
-      label: '支座',
+      label: t('workbench.tree.supports'),
       count: supportItems.length,
       items: supportItems,
-      empty: '文档里没有支座。',
+      empty: t('workbench.tree.empty-supports'),
     },
     {
       key: 'constraints',
-      label: '约束',
+      label: t('workbench.tree.constraints'),
       count: constraintItems.length,
       items: constraintItems,
-      empty: '没有刚性楼板假定，也没有两结点连接（按柔性楼板计算）。',
+      empty: t('workbench.tree.empty-constraints'),
     },
     {
       key: 'prestress',
-      label: '预应力 / 索',
+      label: t('workbench.tree.prestress'),
       count: prestressItems.length,
       items: prestressItems,
-      empty: '当前文档没有预应力样式。',
+      empty: t('workbench.tree.empty-prestress'),
     },
     {
       key: 'loads',
-      label: '荷载',
+      label: t('workbench.tree.loads'),
       count: patterns.length + loadCases.length + loadCombinations.length,
       children: loadChildren,
     },
     {
       key: 'stages',
-      label: '施工阶段',
+      label: t('workbench.tree.stages'),
       count: stages.length,
       // 阶段是这个工作区的关键：标题写「3 个阶段」比裸计数 3 更清楚。
-      countLabel: stages.length > 0 ? `${stages.length} 个阶段` : undefined,
+      countLabel: stages.length > 0 ? t('workbench.tree.stage-count', { count: stages.length }) : undefined,
       items: stageItems,
-      empty: '文档没有定义施工阶段（按一次成型分析）。',
+      empty: t('workbench.tree.empty-stages'),
     },
   ]
 
   const summaryParts = [
-    `共 ${members.length} 根构件`,
-    `${derivedNodes.length} 个节点`,
-    `${asArray(document.supports).length} 个支座`,
+    t('workbench.tree.summary-members', { count: members.length }),
+    t('workbench.tree.summary-nodes', { count: derivedNodes.length }),
+    t('workbench.tree.summary-supports', { count: asArray(document.supports).length }),
   ]
-  if (stages.length > 0) summaryParts.push(`${stages.length} 个施工阶段`)
+  if (stages.length > 0) summaryParts.push(t('workbench.tree.summary-stages', { count: stages.length }))
   if (stage !== null) {
-    summaryParts.push(`阶段 ${stage.index + 1} 活动 ${stage.activeCount} 根`)
+    summaryParts.push(
+      t('workbench.tree.stage-summary', { index: stage.index + 1, count: stage.activeCount }),
+    )
   }
   // 多选规模（视口框选 / Shift 追加后）：树只高亮主选中一行，但"选了多少"
   // 必须在这里说出来，否则用户会以为框选只选了一根。
@@ -462,8 +485,10 @@ export function buildModelTree(view) {
     : 0
   if (selectedMemberCount + selectedNodeCount > 1) {
     summaryParts.push(
-      `已选 ${selectedMemberCount} 根构件` +
-        (selectedNodeCount > 0 ? ` / ${selectedNodeCount} 个节点` : ''),
+      t('workbench.tree.summary-selection', { members: selectedMemberCount }) +
+        (selectedNodeCount > 0
+          ? t('workbench.tree.summary-selection-nodes', { count: selectedNodeCount })
+          : ''),
     )
   }
 
@@ -471,7 +496,7 @@ export function buildModelTree(view) {
     empty: false,
     message:
       members.length === 0 && derivedNodes.length === 0 && asArray(document.supports).length === 0
-        ? '文档里没有构件、节点或支座。'
+        ? t('workbench.tree.empty-everything')
         : '',
     summary: summaryParts.join(' · '),
     stage,
@@ -835,7 +860,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       style.cursor = 'pointer'
       style.color = '#4cc2ff'
       arrow.style.display = 'none'
-      label.textContent = `显示更多（还有 ${formatCount(model.remaining)} 个）…`
+      label.textContent = t('workbench.tree.more', { count: formatCount(model.remaining) })
       return element
     }
 
@@ -898,7 +923,7 @@ export function renderModelTree(view) {
     return h(
       'section',
       { class: 'bio-model-tree' },
-      h('h3', { style: HEADING_STYLE }, '模型'),
+      h('h3', { style: HEADING_STYLE }, t('workbench.tree.title')),
       h('p', { style: NOTE_STYLE }, model.message),
     )
   }
@@ -918,7 +943,7 @@ export function renderModelTree(view) {
       // 下面的滚动区才有上界（否则占位高度会把它撑到 count×rowHeight）。
       style: 'display:flex;flex-direction:column;height:100%;min-height:0;flex:1 1 auto',
     },
-    h('h3', { style: HEADING_STYLE }, '模型'),
+    h('h3', { style: HEADING_STYLE }, t('workbench.tree.title')),
     h('p', { style: NOTE_STYLE }, model.summary),
     model.message === '' ? null : h('p', { style: NOTE_STYLE }, model.message),
     model.stageProblem === null ? null : h('p', { style: NOTE_STYLE }, model.stageProblem),
@@ -932,8 +957,14 @@ export function renderModelTree(view) {
               'margin:6px 10px;padding:5px 8px;border:1px solid #2a6a8c;border-radius:4px;' +
               'background:#17384a;color:#bfe6ff;font-size:11.5px;display:flex;gap:8px;align-items:center;flex:none',
           },
-          `当前阶段：阶段 ${model.stage.index + 1} · ${model.stage.name}` +
-            `（${model.stage.activeCount} / ${model.stage.totalCount} 构件）`,
+          t('workbench.tree.stage-banner', {
+            index: model.stage.index + 1,
+            name: model.stage.name,
+          }) +
+            t('workbench.tree.stage-banner-detail', {
+              active: model.stage.activeCount,
+              total: model.stage.totalCount,
+            }),
           h(
             'span',
             {
@@ -941,7 +972,7 @@ export function renderModelTree(view) {
               onClick: () => view?.onStageChange?.(null),
               dataset: { action: 'show-all-stages' },
             },
-            '显示全部',
+            t('workbench.tree.show-all-stages'),
           ),
         ),
     h('div', {
@@ -954,9 +985,11 @@ export function renderModelTree(view) {
       'p',
       { style: NOTE_STYLE + ';flex:none' },
       model.groupCount === 0
-        ? '文档里没有分组（楼层/跨由特化插件解释，树不再按楼层分）。'
-        : `文档里另有 ${model.groupCount} 个分组（${model.groupKinds.join(' / ')}），` +
-            '成员归属由特化插件在查询时算，树只列实体本身。',
+        ? t('workbench.tree.no-groups')
+        : t('workbench.tree.extra-groups', {
+            count: model.groupCount,
+            kinds: model.groupKinds.join(' / '),
+          }),
     ),
   )
 }
@@ -1084,7 +1117,7 @@ function createModelTreeUi(repaint, store) {
 export function createModelTreePanel(store) {
   return createPanel({
     id: 'struct-workbench.model-tree',
-    title: '模型树',
+    title: t('workbench.tree.panel'),
     slot: 'left',
     order: 10,
     icon: '▤',

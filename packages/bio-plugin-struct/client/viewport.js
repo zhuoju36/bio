@@ -253,7 +253,7 @@ export const viewportCommands = {
     return activeViewportCommands?.toggleDraw(mode) ?? {
       changed: false,
       active: false,
-      message: '视口尚未挂载，无法开始绘制',
+      message: t('struct.viewport.not-mounted'),
     }
   },
   /** 当前绘制态（纯数据；功能区标题用）。没有视口时是空闲态。 */
@@ -304,9 +304,9 @@ const GIZMO_MARGIN = 14
  * 同一份文案，避免"弯矩 M_y"在不同地方各写一种。
  */
 const VIEW_LABEL = {
-  deformation: '变形',
-  stress: '应力 / 利用率',
-  mode: '振型',
+  get deformation() { return t('struct.viewport.view.deformation') },
+  get stress() { return t('struct.viewport.view.stress') },
+  get mode() { return t('struct.viewport.view.mode') },
   ...Object.fromEntries(
     Object.entries(L.RESULT_FORCE_VIEWS).map(([view, spec]) => [view, spec.label]),
   ),
@@ -408,7 +408,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const cursorReadout = document.createElement('div')
     cursorReadout.className = 'bio-vcursor'
-    cursorReadout.title = '工作平面上的世界坐标（mm，吸附前）'
+    cursorReadout.title = t('struct.viewport.workplane.title')
     cursorReadout.style.cssText =
       'position:absolute;left:12px;bottom:12px;display:flex;align-items:baseline;gap:14px;' +
       'padding:5px 9px;border-radius:4px;background:rgba(13,18,24,.9);border:1px solid #26313d;' +
@@ -810,9 +810,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 标高；XZ / YZ 过世界原点，不需要 Z。
      */
     const workplaneLabel = () => {
-      if (workplaneState.axis === 'xz') return '世界 XZ（立面）'
-      if (workplaneState.axis === 'yz') return '世界 YZ（侧立面）'
-      return `世界 XY（Z = ${formatMetres(workplaneState.zMillimetres)}）`
+      if (workplaneState.axis === 'xz') return t('struct.viewport.workplane.xz')
+      if (workplaneState.axis === 'yz') return t('struct.viewport.workplane.yz')
+      return t('struct.viewport.workplane.xy', { z: formatMetres(workplaneState.zMillimetres) })
     }
 
     /** 当前工作平面（界面口径 mm）。`floorWorkplane` 只在 xy 时才有实例。 */
@@ -2644,7 +2644,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const renderLegend = () => {
       hud.textContent = ''
       if (store.geometry === null) {
-        hud.textContent = store.status || '正在加载模型…'
+        hud.textContent = store.status || t('struct.viewport.loading')
         notices.textContent = ''
         colorbar.style.display = 'none'
         return
@@ -2656,7 +2656,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           'margin:0 4px 0 8px;vertical-align:middle;'
         hud.append(dot, document.createTextNode(label))
       }
-      addDot('#8fb8d8', '原始构架')
+      addDot('#8fb8d8', t('struct.viewport.legend.original'))
       if (store.solution !== null && store.resultView === 'deformation') {
         // 色阶与色标同源（contourColor），dot 用渐变表示当前着色模式：
         // 幅值蓝→绿→黄→红，分量负蓝→中性→正红。不再是一块橙色。
@@ -2667,7 +2667,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const dotRange = deformationLegend?.range ?? { min: 0, max: 1, degenerate: false, mode }
         addDot(
           `linear-gradient(90deg,${contourGradientCss(dotRange)})`,
-          `变形（放大 ${store.scale}×，按 ${modeInfo.symbol} 着色）`,
+          t('struct.viewport.legend.deformation', { scale: store.scale, symbol: modeInfo.symbol }),
         )
       }
       if (store.resultView === 'mode' && modeLegend !== null) {
@@ -2675,10 +2675,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 用户切阶次后一眼能确认画的是哪一阶。
         const frequency = modeLegend.frequency
         const hz =
-          frequency === undefined ? '' : ` · f = ${formatReadout(frequency, { digits: 3 })} Hz`
+          frequency === undefined
+            ? ''
+            : t('struct.viewport.legend.frequency', {
+                hz: formatReadout(frequency, { digits: 3 }),
+              })
         addDot(
           `linear-gradient(90deg,${contourGradientCss(modeLegend.range)})`,
-          `振型（第 ${modeLegend.order} 阶${hz}，按最大幅值归一化）`,
+          t('struct.viewport.legend.mode', { order: modeLegend.order, extra: hz }),
         )
       }
       // HUD 只留「模型名 + 结果描述（含缩放/着色说明）」：显示模式、结果视图、
@@ -2690,9 +2694,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const counts = store.selectionCount()
       if (counts.members > 0 || counts.nodes > 0) {
         const parts = []
-        if (counts.members > 0) parts.push(`${counts.members} 个构件`)
-        if (counts.nodes > 0) parts.push(`${counts.nodes} 个节点`)
-        hud.append(document.createTextNode(`  ·  已选 ${parts.join(' / ')}`))
+        if (counts.members > 0) {
+          parts.push(t('struct.viewport.selection.members', { count: counts.members }))
+        }
+        if (counts.nodes > 0) {
+          parts.push(t('struct.viewport.selection.nodes', { count: counts.nodes }))
+        }
+        hud.append(
+          document.createTextNode(
+            `  ·  ${t('struct.viewport.selection.summary', { parts: parts.join(' / ') })}`,
+          ),
+        )
       }
       // 框选回执（"窗口选择 · 选中 3 个构件"）：4 秒后自动消失。
       if (selectionFlash !== null) {
@@ -3100,7 +3112,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const point = pointerOnPlane()
       if (point === undefined) {
         for (const axis of ['X', 'Y', 'Z']) readoutValues[axis].textContent = DASH
-        readoutHint.textContent = lastPointer === null ? '' : '视线与工作平面平行，旋转视角'
+        readoutHint.textContent =
+          lastPointer === null ? '' : t('struct.viewport.cursor.parallel')
         return
       }
       readoutHint.textContent = ''
@@ -3303,13 +3316,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     memberDialog.className = 'bio-vdraw-dialog'
     memberDialog.style.cssText = DIALOG_STYLE
     const memberTitle = document.createElement('div')
-    memberTitle.textContent = '新建构件'
+    memberTitle.textContent = t('struct.viewport.member.dialog-title')
     memberTitle.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
     const memberKind = document.createElement('select')
     memberKind.style.cssText = INPUT_STYLE
     for (const [value, label] of [
-      ['beam', '梁（beam）'],
-      ['column', '柱（column）'],
+      ['beam', t('struct.viewport.member.kind-beam')],
+      ['column', t('struct.viewport.member.kind-column')],
     ]) {
       const option = document.createElement('option')
       option.value = value
@@ -3339,10 +3352,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     )
     memberDialog.append(
       memberTitle,
-      makeField('类型', memberKind),
-      makeField('截面', memberSection),
-      makeField('材料', memberMaterial),
-      makeField('长度（m）', memberLength),
+      makeField(t('struct.viewport.field.type'), memberKind),
+      makeField(t('struct.viewport.field.section'), memberSection),
+      makeField(t('struct.viewport.field.material'), memberMaterial),
+      makeField(t('struct.viewport.field.length'), memberLength),
       memberHint,
       memberError,
       memberFooter.row,
@@ -3365,7 +3378,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       pendingMember = { start: [...start], end: [...end] }
       const document = store.document
       if (document === null) {
-        applyDrawState(failDraw(drawState, '结构文档尚未载入，无法创建构件'))
+        applyDrawState(failDraw(drawState, t('struct.viewport.member.no-document')))
         return
       }
       const length = distance3(start, end)
@@ -3377,7 +3390,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       fillSelect(memberMaterial, document.materials, (item) => `#${item.id} ${item.name}`)
       memberHint.textContent =
         document.sections.length === 0 || document.materials.length === 0
-          ? '当前文档缺少截面或材料定义：请先到「定义」页新建，再回来确定。'
+          ? t('struct.viewport.member.no-defs')
           : ''
       memberError.style.display = 'none'
       memberError.textContent = ''
@@ -3390,7 +3403,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (pendingMember === null) return undefined
       const raw = Number(memberLength.value)
       if (!Number.isFinite(raw) || raw <= 0) {
-        return { error: '长度必须是正数（米）' }
+        return { error: t('struct.viewport.member.length-positive') }
       }
       const { start, end } = pendingMember
       const direction = [
@@ -3399,7 +3412,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         end[2] - start[2],
       ]
       const current = Math.hypot(...direction)
-      if (!(current > 1e-6)) return { error: '起点与终点重合，无法确定方向' }
+      if (!(current > 1e-6)) return { error: t('struct.viewport.member.zero-length') }
       const unit = direction.map((value) => value / current)
       const next = [
         start[0] + unit[0] * raw,
@@ -3421,7 +3434,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const sectionId = Number(memberSection.value)
       const materialId = Number(memberMaterial.value)
       if (!Number.isInteger(sectionId) || sectionId <= 0 || !Number.isInteger(materialId) || materialId <= 0) {
-        memberError.textContent = '请选择截面与材料（当前文档缺定义时需先到「定义」页新建）'
+        memberError.textContent = t('struct.viewport.member.select-defs')
         memberError.style.display = 'block'
         return
       }
@@ -3441,7 +3454,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 失败**留在绘制态**：两点与对话框都在，用户改完截面/材料可直接重试。
           memberError.textContent = issueTextOf(result.payload)
           memberError.style.display = 'block'
-          applyDrawState(failDraw(drawState, `创建构件失败：${issueTextOf(result.payload)}`))
+          applyDrawState(
+            failDraw(
+              drawState,
+              t('struct.viewport.member.create-failed', { message: issueTextOf(result.payload) }),
+            ),
+          )
           return
         }
         const id = Number(result.payload?.id)
@@ -3450,7 +3468,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (Number.isInteger(id) && id > 0) store.select({ kind: 'member', id })
         await store.refreshGeometry()
         applyDrawState(exitDrawMode())
-        notifyDraw(Number.isInteger(id) && id > 0 ? `已创建构件 #${id}（Esc 已退出绘制态）` : '已创建构件')
+        notifyDraw(
+          Number.isInteger(id) && id > 0
+            ? t('struct.viewport.member.created-id', { id })
+            : t('struct.viewport.member.created'),
+        )
       } finally {
         drawSaving = false
         memberFooter.confirm.disabled = false
@@ -3459,9 +3481,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     // ── 支座参数对话框 ──────────────────────────────────────
     const SUPPORT_PRESET_LABELS = [
-      ['fixed', '固定（6 个自由度全固定）'],
-      ['pinned', '铰接（固定 3 个平动）'],
-      ['roller', '滚动（只约束竖向 Z）'],
+      ['fixed', t('struct.viewport.support.fixed')],
+      ['pinned', t('struct.viewport.support.pinned')],
+      ['roller', t('struct.viewport.support.roller')],
     ]
     /**
      * 预设 → 六个自由度开关的**只读回显**。
@@ -3475,7 +3497,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     supportDialog.className = 'bio-vdraw-dialog'
     supportDialog.style.cssText = DIALOG_STYLE
     const supportTitle = document.createElement('div')
-    supportTitle.textContent = '新建支座'
+    supportTitle.textContent = t('struct.viewport.support.dialog-title')
     supportTitle.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
     const supportAnchorLabel = document.createElement('div')
     supportAnchorLabel.style.cssText = 'margin:0 0 6px;color:#9fb0c0;'
@@ -3502,8 +3524,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
     const supportDofNote = document.createElement('div')
     supportDofNote.style.cssText = 'color:#7d8b9a;font-size:11px;margin-top:4px;'
-    supportDofNote.textContent =
-      '六个自由度开关随预设联动（只读）：文档 schema 要求预设与固定掩码一致，不能自由组合。'
+    supportDofNote.textContent = t('struct.viewport.support.dof-note')
     const supportError = makeErrorBox()
     const supportFooter = makeDialogFooter(
       () => {
@@ -3518,7 +3539,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     supportDialog.append(
       supportTitle,
       supportAnchorLabel,
-      makeField('预设', supportPreset),
+      makeField(t('struct.viewport.support.preset'), supportPreset),
       supportDofs,
       supportDofNote,
       supportError,
@@ -3941,13 +3962,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         applyDrawState(
           failDraw(
             drawState,
-            '这个点不属于任何构件端点。孤立节点不能直接加支座：请先连一根构件，再选它的端点。',
+            t('struct.viewport.support.no-anchor'),
           ),
         )
         return
       }
       pendingSupport = anchor
-      supportAnchorLabel.textContent = `锚点：构件 #${anchor.member} 的 ${anchor.end} 端`
+      supportAnchorLabel.textContent = t('struct.viewport.support.anchor', {
+        id: anchor.member,
+        end: anchor.end,
+      })
       supportPreset.value = 'fixed'
       syncSupportDofs()
       supportError.style.display = 'none'
@@ -3971,7 +3995,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (!result.ok) {
           supportError.textContent = issueTextOf(result.payload)
           supportError.style.display = 'block'
-          applyDrawState(failDraw(drawState, `创建支座失败：${issueTextOf(result.payload)}`))
+          applyDrawState(
+            failDraw(
+              drawState,
+              t('struct.viewport.support.create-failed', { message: issueTextOf(result.payload) }),
+            ),
+          )
           return
         }
         const id = Number(result.payload?.id)
@@ -3981,7 +4010,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         store.setShowSupports(true)
         await store.refreshGeometry()
         applyDrawState(exitDrawMode())
-        notifyDraw(Number.isInteger(id) && id > 0 ? `已创建支座 #${id}` : '已创建支座')
+        notifyDraw(
+          Number.isInteger(id) && id > 0
+            ? t('struct.viewport.support.created-id', { id })
+            : t('struct.viewport.support.created'),
+        )
       } finally {
         drawSaving = false
         supportFooter.confirm.disabled = false
@@ -4016,7 +4049,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const lines = issues
         .map((candidate) => (candidate !== null && typeof candidate === 'object' ? candidate.message : ''))
         .filter((line) => typeof line === 'string' && line.trim() !== '')
-      return lines.length > 0 ? lines.join('\n') : '请求失败（服务端没有给出原因）'
+      return lines.length > 0 ? lines.join('\n') : t('struct.viewport.request-failed')
     }
 
     /** POST JSON；不抛异常，失败折成 `{ ok:false, payload }` 供提示条统一展示。 */
@@ -4040,7 +4073,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           payload: {
             issues: [
               {
-                message: `网络请求失败：${error instanceof Error ? error.message : String(error)}`,
+                message: t('struct.viewport.network-failed', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
               },
             ],
           },
@@ -4050,7 +4085,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const notifyDraw = (text) => {
-      const message = typeof text === 'string' && text.trim() !== '' ? text.trim() : '操作完成'
+      const message =
+        typeof text === 'string' && text.trim() !== '' ? text.trim() : t('struct.viewport.done')
       prompt.command(message)
       window.clearTimeout(drawNoticeTimer)
       drawNoticeTimer = window.setTimeout(() => {
@@ -4078,7 +4114,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (deletingMembers) return
       const ids = [...selectedMemberIds()]
       if (ids.length === 0) {
-        showToast('没有选中构件可删除：先在画布上点选或框选')
+        showToast(t('struct.viewport.delete-none'))
         return
       }
       deletingMembers = true
@@ -4094,13 +4130,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           store.select(null)
           await store.refreshGeometry()
         }
-        const suffix = removed > 0 ? '（逐根一次撤销，未合并）' : ''
+        const suffix = removed > 0 ? t('struct.viewport.delete-suffix') : ''
         if (failed.length === 0) {
-          flashSelection(`已删除 ${removed} 个构件`)
-          showToast(`已删除 ${removed} 个构件${suffix}`)
+          flashSelection(t('struct.viewport.delete-done', { count: removed }))
+          showToast(t('struct.viewport.delete-done', { count: removed }) + suffix)
         } else {
           showToast(
-            `已删除 ${removed} 个；失败 ${failed.length} 个：${failed.join('；')}${suffix}`,
+            t('struct.viewport.delete-partial', {
+              removed,
+              failed: failed.length,
+              list: failed.join('; '),
+              suffix,
+            }),
           )
         }
       } finally {
@@ -4141,7 +4182,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         drawStartMarker.visible = true
         // 长度读数跟着光标（不在光标旁画 DOM 也行，但"读数"要能一眼对上手感）。
         if (lastClientPointer !== null && !isConfirming(drawState)) {
-          drawReadout.textContent = `长度 ${formatLength(band.length)}`
+          drawReadout.textContent = t('struct.viewport.length-readout', {
+      length: formatLength(band.length),
+    })
           drawReadout.style.display = 'block'
           drawReadout.style.left = `${lastClientPointer[0] + 14}px`
           drawReadout.style.top = `${lastClientPointer[1] + 12}px`
@@ -4205,26 +4248,30 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 功能区命令入口：同模式再点 = 退出。 */
     const toggleDraw = (mode) => {
       if (!DRAW_MODE_LIST.includes(mode)) {
-        return { changed: false, active: false, message: `未知绘制模式：${String(mode)}` }
+        return {
+          changed: false,
+          active: false,
+          message: t('struct.viewport.unknown-draw-mode', { mode: String(mode) }),
+        }
       }
       if (store.document === null) {
-        const message = '文档尚未载入：请先打开一个工作区，等结构快照到达后再绘制'
+        const message = t('struct.viewport.no-document')
         prompt.error(message)
         return { changed: false, active: false, message }
       }
       const result = toggleDrawMode(drawState, mode)
       if (!result.changed) {
-        return { changed: false, active: false, message: '绘制模式未切换' }
+        return { changed: false, active: false, message: t('struct.viewport.draw-not-changed') }
       }
       applyDrawState(result.state)
       if (result.state.mode === null) {
-        return { changed: true, active: false, message: '已退出绘制态' }
+        return { changed: true, active: false, message: t('struct.viewport.draw-exited') }
       }
       const spec = drawPrompt(result.state)
       return {
         changed: true,
         active: true,
-        message: spec?.message ?? '已进入绘制态（Esc 取消）',
+        message: spec?.message ?? t('struct.viewport.draw-entered'),
       }
     }
 
@@ -4235,13 +4282,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       try {
         const result = await postDraw('/api/struct/nodes', { action: 'create', point })
         if (!result.ok) {
-          applyDrawState(failDraw(drawState, `创建孤立节点失败：${issueTextOf(result.payload)}`))
+          applyDrawState(
+            failDraw(
+              drawState,
+              t('struct.viewport.node.create-failed', { message: issueTextOf(result.payload) }),
+            ),
+          )
           return
         }
         // 文档快照即可（派生几何不变）：孤立节点只存在于文档层，且不该让旧结果失效。
         await store.refreshDocument()
         notifyDraw(
-          `已创建孤立节点 (${point.map((value) => value.toFixed(3)).join(', ')})；继续点击可再加，Esc 退出`,
+          t('struct.viewport.node.created', {
+            coords: point.map((value) => value.toFixed(3)).join(', '),
+          }),
         )
       } finally {
         drawSaving = false
@@ -4425,7 +4479,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       boxOverlay.style.border = crossing ? '1px dashed #42d392' : '1px solid #4cc2ff'
       boxOverlay.style.background = crossing ? 'rgba(66,211,146,.12)' : 'rgba(76,194,255,.10)'
       boxLabel.style.borderColor = crossing ? '#42d392' : '#4cc2ff'
-      boxLabel.textContent = crossing ? '交叉选择' : '窗口选择'
+      boxLabel.textContent = crossing
+        ? t('struct.viewport.box.crossing')
+        : t('struct.viewport.box.window')
       // 贴到画布顶部时标签放矩形内部，避免负 top 被 overflow:hidden 裁掉。
       boxLabel.style.top = box.top < 22 ? '2px' : '-20px'
     }
@@ -4453,9 +4509,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         { members: picked.members, nodes: picked.nodes },
         { mode: selectionMode },
       )
-      const parts = [`${picked.members.length} 个构件`]
-      if (picked.nodes.length > 0) parts.push(`${picked.nodes.length} 个节点`)
-      flashSelection(`${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${parts.join(' / ')}`)
+      const parts = [t('struct.viewport.selection.members', { count: picked.members.length })]
+      if (picked.nodes.length > 0) {
+        parts.push(t('struct.viewport.selection.nodes', { count: picked.nodes.length }))
+      }
+      flashSelection(
+        t('struct.viewport.box.selected', {
+          mode:
+            mode === 'window'
+              ? t('struct.viewport.box.window')
+              : t('struct.viewport.box.crossing'),
+          parts: parts.join(' / '),
+        }),
+      )
     }
 
     const onPointerMove = (event) => {
@@ -4579,9 +4645,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       menu.style.display = 'none'
     }
     const menuItems = [
-      { label: '加荷载…', action: '加荷载' },
-      { label: '释放约束…', action: '释放约束' },
-      { label: '删除构件', action: '删除构件' },
+      { get label() { return t('struct.viewport.menu.load') }, action: '加荷载' },
+      { get label() { return t('struct.viewport.menu.release') }, action: '释放约束' },
+      { get label() { return t('struct.viewport.menu.delete-member') }, action: '删除构件' },
     ]
     for (const item of menuItems) {
       const button = document.createElement('div')
@@ -4599,7 +4665,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           void deleteSelectedMembers()
           return
         }
-        showToast(`「${item.action}」尚未实现（本任务只渲染菜单与占位提示）`)
+        showToast(t('struct.viewport.menu.not-implemented', { action: item.action }))
       })
       menu.append(button)
     }
@@ -4880,8 +4946,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        notes.results.push(`视口重建失败：${message}（其余面板不受影响，数据变化时会重试）`)
-        warnOnce(`视口重建异常：${message}`)
+        notes.results.push(t('struct.viewport.rebuild-failed', { message }))
+        warnOnce(t('struct.viewport.rebuild-warning', { message }))
       }
       renderLegend()
       renderNotes()

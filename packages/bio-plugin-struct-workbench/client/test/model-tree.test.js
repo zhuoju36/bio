@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { t } from '../i18n.js'
+
 import {
   TREE_LIST_LIMIT,
   buildModelTree,
@@ -67,7 +69,7 @@ test('模型树：八个分组按设计稿顺序出现，都带计数', () => {
   )
   assert.deepEqual(
     model.groups.map((group) => group.label),
-    ['节点', '构件', '板 / 墙', '支座', '约束', '预应力 / 索', '荷载', '施工阶段'],
+    [t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
@@ -105,7 +107,7 @@ test('模型树：板 / 墙进独立分组', () => {
       {
         id: 9,
         kind: 'slab',
-        name: '楼板',
+        name: t('workbench.generate.slab'),
         points: [
           [0, 0, 0],
           [4, 0, 4],
@@ -132,9 +134,9 @@ test('模型树：荷载组按"样式 → 工况 → 组合"三层计数', () =>
   assert.deepEqual(
     loads.children.map((child) => [child.key, child.label, child.count]),
     [
-      ['patterns', '样式', 2],
-      ['loadCases', '工况', 3],
-      ['loadCombinations', '组合', 2],
+      ['patterns', t('workbench.pattern'), 2],
+      ['loadCases', t('workbench.case'), 3],
+      ['loadCombinations', t('workbench.tree.combinations'), 2],
     ],
   )
 })
@@ -145,7 +147,7 @@ test('模型树：施工阶段列出"阶段 N · 名称"，并给出一次成型
   assert.equal(stages.count, 3)
   assert.deepEqual(
     stages.items.map((item) => item.label),
-    ['一次成型（全部构件）', '阶段 1 · 柱施工', '阶段 2 · 梁施工', '阶段 3 · 悬空梁安装'],
+    [t('workbench.tree.stage-all'), '阶段 1 · 柱施工', '阶段 2 · 梁施工', '阶段 3 · 悬空梁安装'],
   )
 })
 
@@ -421,7 +423,7 @@ test('模型树（10 万构件）：DOM 行数只受视口约束，不随构件�
   scrollHost.dispatch('scroll')
   const text = container.textContent
   assert.match(text, /显示更多（还有 99 500 个）…/)
-  for (const label of ['板 / 墙', '支座', '约束', '预应力 / 索', '荷载', '施工阶段']) {
+  for (const label of [t('workbench.tree.slabs'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')]) {
     assert.match(text, new RegExp(label), `滚到构件组末尾后应看到组头「${label}」`)
   }
 

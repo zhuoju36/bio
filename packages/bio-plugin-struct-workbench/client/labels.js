@@ -16,47 +16,55 @@ import { millimetreText } from './units.js'
 
 /** 构件种类显示名。未知种类原样显示，不猜。 */
 export const MEMBER_KIND_LABELS = {
-  beam: t('workbench.beam'),
-  column: t('workbench.column'),
-  brace: t('workbench.brace'),
-  wall: t('workbench.wall'),
-  slab: t('workbench.slab'),
-  foundation: t('workbench.foundation'),
-  truss: t('workbench.truss'),
+  beam: 'workbench.beam',
+  column: 'workbench.column',
+  brace: 'workbench.brace',
+  wall: 'workbench.wall',
+  slab: 'workbench.slab',
+  foundation: 'workbench.foundation',
+  truss: 'workbench.truss',
 }
 
 /** 荷载样式的种类（`LoadCaseKind`）。 */
 export const LOAD_CASE_KIND_LABELS = {
-  dead: t('workbench.dead'),
-  live: t('workbench.live'),
-  wind: t('workbench.wind'),
-  snow: t('workbench.snow'),
-  seismic: t('workbench.seismic'),
-  temperature: t('workbench.temperature'),
-  prestress: t('workbench.prestress'),
-  moving: t('workbench.moving-load'),
+  dead: 'workbench.dead',
+  live: 'workbench.live',
+  wind: 'workbench.wind',
+  snow: 'workbench.snow',
+  seismic: 'workbench.seismic',
+  temperature: 'workbench.temperature',
+  prestress: 'workbench.prestress',
+  moving: 'workbench.moving-load',
 }
 
 /** 荷载组合的种类（`LoadCombinationKind`）。 */
 export const LOAD_COMBINATION_KIND_LABELS = {
-  fundamental: t('workbench.fundamental'),
-  characteristic: t('workbench.characteristic'),
-  'quasi-permanent': t('workbench.quasi-permanent'),
-  accidental: t('workbench.accidental'),
+  fundamental: 'workbench.fundamental',
+  characteristic: 'workbench.characteristic',
+  'quasi-permanent': 'workbench.quasi-permanent',
+  accidental: 'workbench.accidental',
 }
 
 /** 荷载方向（`LoadDirection`）。 */
 export const LOAD_DIRECTION_LABELS = {
-  'local-x': t('workbench.local-x'),
-  'local-y': t('workbench.local-y'),
-  'local-z': t('workbench.local-z'),
-  'global-X': t('workbench.global-x'),
-  'global-Y': t('workbench.global-y'),
-  'global-Z': t('workbench.global-z'),
+  'local-x': 'workbench.local-x',
+  'local-y': 'workbench.local-y',
+  'local-z': 'workbench.local-z',
+  'global-X': 'workbench.global-x',
+  'global-Y': 'workbench.global-y',
+  'global-Z': 'workbench.global-z',
 }
 
+/**
+ * 取显示名：表里存的是 **i18n key**，调用时才翻译。
+ *
+ * 为什么不在模块顶层 t()：语言切换只重画、不重新 import，顶层求值会让
+ * 构件种类名永远停在启动时的语言上。表只存 key，翻译跟着渲染走。
+ */
 export function labelFor(map, kind) {
-  return map[kind] ?? (typeof kind === 'string' ? kind : t('workbench.unknown'))
+  const key = map[kind]
+  if (key !== undefined) return t(key)
+  return typeof kind === 'string' ? kind : t('workbench.unknown')
 }
 
 function asArray(value) {

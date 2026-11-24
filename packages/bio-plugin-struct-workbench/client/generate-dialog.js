@@ -129,15 +129,24 @@ function validate(state, refs) {
 
   const countX = parseCount(state.countX, MAX_SPANS)
   if (countX === undefined) {
-    errors.push({ message: `X 向跨数必须是 1–${MAX_SPANS} 的整数。`, element: refs.countX })
+    errors.push({
+      message: t('workbench.generate.span-count-invalid', { axis: 'X', max: MAX_SPANS }),
+      element: refs.countX,
+    })
   }
   const countY = parseCount(state.countY, MAX_SPANS)
   if (countY === undefined) {
-    errors.push({ message: `Y 向跨数必须是 1–${MAX_SPANS} 的整数。`, element: refs.countY })
+    errors.push({
+      message: t('workbench.generate.span-count-invalid', { axis: 'Y', max: MAX_SPANS }),
+      element: refs.countY,
+    })
   }
   const stories = parseCount(state.countStories, MAX_STORIES)
   if (stories === undefined) {
-    errors.push({ message: `层数必须是 1–${MAX_STORIES} 的整数。`, element: refs.countStories })
+    errors.push({
+      message: t('workbench.generate.story-count-invalid', { max: MAX_STORIES }),
+      element: refs.countStories,
+    })
   }
 
   for (const [axis, spans, inputs] of [
@@ -147,7 +156,7 @@ function validate(state, refs) {
     for (const [index, value] of toNumbers(spans).entries()) {
       if (Number.isFinite(value) && value > 0) continue
       errors.push({
-        message: `${axis} 向第 ${index + 1} 跨跨度必须为正（米）。`,
+        message: t('workbench.generate.span-invalid', { axis, index: index + 1 }),
         element: inputs[index],
       })
     }
@@ -156,13 +165,13 @@ function validate(state, refs) {
   for (const [index, value] of toNumbers(state.heights).entries()) {
     if (Number.isFinite(value) && value > 0) continue
     errors.push({
-      message: `第 ${index + 1} 层层高必须为正（米）。`,
+      message: t('workbench.generate.height-invalid', { index: index + 1 }),
       element: refs.heightInputs[index],
     })
   }
 
   if (!Number.isFinite(parseNumber(state.baseElevation))) {
-    errors.push({ message: '首层标高必须是有限数值（米）。', element: refs.baseElevation })
+    errors.push({ message: t('workbench.generate.base-invalid'), element: refs.baseElevation })
   }
 
   // 恒载只在"勾了楼板 + 勾了施加恒载"时参与生成；未参与时不校验，
@@ -171,7 +180,7 @@ function validate(state, refs) {
     const floorDead = parseNumber(state.floorDeadKn)
     if (!(Number.isFinite(floorDead) && floorDead > 0)) {
       errors.push({
-        message: '楼面恒载必须为正（kN/m²，正值向下）。',
+        message: t('workbench.generate.floor-dead-invalid'),
         element: refs.floorDead,
       })
     }
@@ -195,10 +204,10 @@ function renderPreviewSvg(svg, preview) {
   svg.replaceChildren()
   svg.setAttribute('viewBox', '0 0 280 200')
   svg.setAttribute('role', 'img')
-  svg.setAttribute('aria-label', '轴网预览')
+  svg.setAttribute('aria-label', t('workbench.generate.aria-preview'))
 
   if (preview === null) {
-    const placeholder = svgText(doc, '参数有误，无法预演', 'gen-svg-placeholder')
+    const placeholder = svgText(doc, t('workbench.generate.preview-invalid'), 'gen-svg-placeholder')
     setNumber(placeholder, 'x', 140)
     setNumber(placeholder, 'y', 100)
     placeholder.setAttribute('text-anchor', 'middle')
@@ -269,7 +278,7 @@ function renderPreviewSvg(svg, preview) {
     }
   }
 
-  const planLabel = svgText(doc, '平面', 'gen-svg-label')
+  const planLabel = svgText(doc, t('workbench.generate.plan'), 'gen-svg-label')
   setNumber(planLabel, 'x', 16)
   setNumber(planLabel, 'y', 128)
   planLabel.setAttribute('fill', '#7c8b9a')
@@ -305,7 +314,11 @@ function renderPreviewSvg(svg, preview) {
     setNumber(column, 'stroke-width', 0.8)
     svg.append(column)
   }
-  const elevationLabel = svgText(doc, `立面（${stories} 层）`, 'gen-svg-label')
+  const elevationLabel = svgText(
+    doc,
+    t('workbench.generate.elevation', { count: stories }),
+    'gen-svg-label',
+  )
   setNumber(elevationLabel, 'x', 16)
   setNumber(elevationLabel, 'y', 196)
   elevationLabel.setAttribute('fill', '#7c8b9a')
@@ -326,7 +339,7 @@ function renderPreviewSvg(svg, preview) {
  */
 export function openGenerateDialog(api, options = {}) {
   if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
-    throw new Error('openGenerateDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。')
+    throw new Error(t('workbench.generate.no-facade'))
   }
 
   const source =
@@ -340,8 +353,7 @@ export function openGenerateDialog(api, options = {}) {
     typeof source.generate !== 'function'
   ) {
     api.notify?.(
-      '轴网生成：结构工作台数据源没有生成能力（缺 previewGeneration / generate）。' +
-        '请确认宿主已升级 /api/struct 端点，并给 api.structWorkbench 接上命令客户端。',
+      t('workbench.generate.no-source'),
       'error',
     )
     return undefined
@@ -388,7 +400,7 @@ export function openGenerateDialog(api, options = {}) {
 
   const handle = api.openDialog({
     id: DIALOG_ID,
-    title: '轴网生成',
+    title: t('workbench.generate.title'),
     width: 720,
     height: 560,
     // 平台只支持"同步返回 false 阻止关闭"的守卫；确认用浏览器 confirm，
@@ -396,7 +408,7 @@ export function openGenerateDialog(api, options = {}) {
     onBeforeClose: () => {
       if (applied || !dirty) return true
       if (confirmFn === undefined) return true
-      return confirmFn('参数未应用，确定关闭？') === true
+      return confirmFn(t('workbench.generate.confirm-close')) === true
     },
     onClose: () => {
       if (timer !== null) clearTimeout(timer)
@@ -425,7 +437,7 @@ export function openGenerateDialog(api, options = {}) {
   previewColumn.style.cssText =
     'flex:0 0 300px;width:300px;display:flex;flex-direction:column;gap:6px;border-left:1px solid #26313d;padding-left:12px'
 
-  const previewTitle = el(doc, 'h3', 'gen-preview-title', '轴网平面')
+  const previewTitle = el(doc, 'h3', 'gen-preview-title', t('workbench.generate.preview-title'))
   previewTitle.style.cssText = 'margin:0;font:12px system-ui,sans-serif;color:#9fb3c6;font-weight:600'
 
   const svg = svgEl(doc, 'svg')
@@ -515,16 +527,16 @@ export function openGenerateDialog(api, options = {}) {
   const columnSection = select('gen-column-section', COLUMN_SECTION_OPTIONS, state.columnSection)
   const beamSection = select('gen-beam-section', BEAM_SECTION_OPTIONS, state.beamSection)
 
-  const columnsCheck = check('柱', state.wantColumns)
-  const beamsCheck = check('梁', state.wantBeams)
-  const slabsCheck = check('楼板', state.wantSlabs)
-  const supportsCheck = check('柱脚固定', state.wantSupports)
+  const columnsCheck = check(t('workbench.generate.column'), state.wantColumns)
+  const beamsCheck = check(t('workbench.generate.beam'), state.wantBeams)
+  const slabsCheck = check(t('workbench.generate.slab'), state.wantSlabs)
+  const supportsCheck = check(t('workbench.generate.column-fixed'), state.wantSupports)
   refs.wantColumns = columnsCheck.input
   refs.wantBeams = beamsCheck.input
   refs.wantSlabs = slabsCheck.input
   refs.wantSupports = supportsCheck.input
 
-  const applyFloorDead = check('施加楼面恒载', state.applyFloorDead)
+  const applyFloorDead = check(t('workbench.generate.apply-floor-dead'), state.applyFloorDead)
   applyFloorDead.input.className = 'gen-floor-dead-apply'
   const floorDeadInput = numberInput(doc, 'gen-floor-dead', state.floorDeadKn, '0.1')
   floorDeadInput.style.cssText = 'width:72px'
@@ -537,14 +549,14 @@ export function openGenerateDialog(api, options = {}) {
 
   const definitions = el(doc, 'div', 'gen-definitions')
   definitions.style.cssText = 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:4px 0'
-  const definitionsLabel = el(doc, 'span', 'gen-label', '材料')
+  const definitionsLabel = el(doc, 'span', 'gen-label', t('workbench.generate.material'))
   definitionsLabel.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
 
   const loadRow = el(doc, 'div', 'gen-load')
   loadRow.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 0'
   const loadUnit = el(doc, 'span', 'gen-unit', 'kN/m²')
   loadUnit.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
-  const loadHint = el(doc, 'span', 'gen-load-hint', '（仅勾选楼板时可用）')
+  const loadHint = el(doc, 'span', 'gen-load-hint', t('workbench.generate.only-with-slabs'))
   loadHint.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
   loadRow.append(applyFloorDead.row, floorDeadInput, loadUnit, loadHint)
 
@@ -561,7 +573,9 @@ export function openGenerateDialog(api, options = {}) {
     for (let index = 0; index < spans.length; index += 1) {
       const item = el(doc, 'label', 'gen-span')
       item.style.cssText = 'display:inline-flex;align-items:center;gap:3px;font:11px system-ui,sans-serif;color:#7c8b9a'
-      item.append(el(doc, 'span', 'gen-span-label', `第 ${index + 1} 跨`))
+      item.append(
+        el(doc, 'span', 'gen-span-label', t('workbench.generate.span-label', { index: index + 1 })),
+      )
       const input = numberInput(doc, 'gen-span-input', spans[index])
       input.style.cssText = 'width:58px'
       input.value = spans[index] ?? String(defaults)
@@ -587,7 +601,14 @@ export function openGenerateDialog(api, options = {}) {
     for (let index = 0; index < state.heights.length; index += 1) {
       const item = el(doc, 'label', 'gen-height')
       item.style.cssText = 'display:inline-flex;align-items:center;gap:3px;font:11px system-ui,sans-serif;color:#7c8b9a'
-      item.append(el(doc, 'span', 'gen-height-label', `第 ${index + 1} 层`))
+      item.append(
+        el(
+          doc,
+          'span',
+          'gen-height-label',
+          t('workbench.generate.height-label', { index: index + 1 }),
+        ),
+      )
       const input = numberInput(doc, 'gen-height-input', state.heights[index])
       input.style.cssText = 'width:58px'
       input.value = state.heights[index] ?? String(DEFAULT_HEIGHTS[0])
@@ -682,23 +703,23 @@ export function openGenerateDialog(api, options = {}) {
     const enabled = state.wantSlabs === true
     floorDeadInput.disabled = !enabled
     refs.applyFloorDead.disabled = !enabled
-    loadHint.textContent = enabled ? '' : '（仅勾选楼板时可用）'
+    loadHint.textContent = enabled ? '' : t('workbench.generate.only-with-slabs')
   }
 
   /* ── 组装左侧表单 ─────────────────────────────────────── */
 
   form.append(
-    field('X 向跨数', refs.countX, '跨'),
+    field(t('workbench.generate.span-count', { axis: 'X' }), refs.countX, t('workbench.generate.unit-span')),
     refs.spanContainers.X,
-    field('Y 向跨数', refs.countY, '跨'),
+    field(t('workbench.generate.span-count', { axis: 'Y' }), refs.countY, t('workbench.generate.unit-span')),
     refs.spanContainers.Y,
-    sectionTitle('层高'),
-    field('层数', refs.countStories, '层'),
+    sectionTitle(t('workbench.generate.section-height')),
+    field(t('workbench.generate.story-count'), refs.countStories, t('workbench.generate.unit-storey')),
     refs.heightContainer,
-    field('首层标高', refs.baseElevation, 'm'),
-    sectionTitle('生成内容'),
+    field(t('workbench.generate.base'), refs.baseElevation, 'm'),
+    sectionTitle(t('workbench.generate.section-content')),
     checks,
-    sectionTitle('缺省定义'),
+    sectionTitle(t('workbench.generate.section-defaults')),
     definitions,
     loadRow,
     clientHint,
@@ -706,9 +727,9 @@ export function openGenerateDialog(api, options = {}) {
   definitions.append(
     definitionsLabel,
     material,
-    el(doc, 'span', 'gen-label', '柱'),
+    el(doc, 'span', 'gen-label', t('workbench.generate.column')),
     columnSection,
-    el(doc, 'span', 'gen-label', '梁'),
+    el(doc, 'span', 'gen-label', t('workbench.generate.beam')),
     beamSection,
   )
 
@@ -720,7 +741,7 @@ export function openGenerateDialog(api, options = {}) {
   const summary = el(doc, 'div', 'gen-summary')
   summary.style.cssText =
     'border-top:1px solid #26313d;margin-top:8px;padding:6px 0;font:12px/1.6 system-ui,sans-serif;color:#c6d4e2'
-  const summaryCounts = el(doc, 'div', 'gen-summary-counts', '正在预演…')
+  const summaryCounts = el(doc, 'div', 'gen-summary-counts', t('workbench.generate.previewing'))
   const summaryCreates = el(doc, 'div', 'gen-summary-creates')
   summaryCreates.style.cssText = 'color:#9fb3c6;font-size:11px'
   summary.append(summaryCounts, summaryCreates)
@@ -781,12 +802,14 @@ export function openGenerateDialog(api, options = {}) {
   function refreshGenerateButton(errors) {
     const blocked = generating || previewing || previewError !== null || errors.length > 0
     generateButton.disabled = blocked
-    generateButton.textContent = generating ? '生成中…' : '生成'
+    generateButton.textContent = generating
+      ? t('workbench.generate.generating')
+      : t('workbench.dialog.generate')
   }
 
   function renderPreview() {
     if (previewError !== null) {
-      summaryCounts.textContent = '无法预演：参数或服务端拒绝了本次生成。'
+      summaryCounts.textContent = t('workbench.generate.preview-rejected')
       summaryCreates.textContent = previewError.message
       previewNote.textContent = previewError.message
       previewNote.style.color = '#ff9d9d'
@@ -795,21 +818,34 @@ export function openGenerateDialog(api, options = {}) {
     }
     previewNote.style.color = '#7c8b9a'
     if (preview === null) {
-      summaryCounts.textContent = previewing ? '正在预演…' : '尚未预演'
+      summaryCounts.textContent = previewing
+        ? t('workbench.generate.previewing')
+        : t('workbench.generate.preview-not-yet')
       summaryCreates.textContent = ''
-      previewNote.textContent = '参数变化后会自动预演（防抖 300 ms）。'
+      previewNote.textContent = t('workbench.generate.preview-auto-note')
       renderPreviewSvg(svg, null)
       return
     }
-    summaryCounts.textContent =
-      `将生成：${preview.nodes} 节点 / ${preview.members} 构件 / ` +
-      `${preview.supports} 支座 / ${preview.slabs} 板`
+    summaryCounts.textContent = t('workbench.generate.summary-counts', {
+      nodes: preview.nodes,
+      members: preview.members,
+      supports: preview.supports,
+      slabs: preview.slabs,
+    })
     const creates = Array.isArray(preview.creates) ? preview.creates : []
     summaryCreates.textContent =
-      creates.length > 0 ? `将新建：${creates.join('、')}` : '将新建：无（全部复用已有定义）'
+      creates.length > 0
+        ? t('workbench.generate.summary-creates', {
+            list: creates.join(t('workbench.list-separator')),
+          })
+        : t('workbench.generate.summary-creates-none')
     const axisXCount = Array.isArray(preview.axisX) ? preview.axisX.length - 1 : 0
     const axisYCount = Array.isArray(preview.axisY) ? preview.axisY.length - 1 : 0
-    previewNote.textContent = `X ${axisXCount} 跨 × Y ${axisYCount} 跨 · ${preview.stories} 层`
+    previewNote.textContent = t('workbench.generate.summary-note', {
+      x: axisXCount,
+      y: axisYCount,
+      stories: preview.stories,
+    })
     renderPreviewSvg(svg, preview)
   }
 
@@ -892,7 +928,7 @@ export function openGenerateDialog(api, options = {}) {
       preview = null
       previewError = result.error ?? {
         code: 'preview-failed',
-        message: '生成预演失败，但服务端没有给出原因。',
+        message: t('workbench.generate.preview-failed'),
         field: 'options',
       }
     }
@@ -922,13 +958,14 @@ export function openGenerateDialog(api, options = {}) {
       generating = false
       refreshGenerateButton(currentValidation().errors)
       // 生成失败**不关窗口**：用户改完参数可以直接重试，错误原因留在底部。
-      footerError.textContent = result.error?.message ?? '生成失败，但服务端没有给出原因。'
+      footerError.textContent =
+        result.error?.message ?? t('workbench.generate.failed')
       return
     }
 
     applied = true
     const report = result.report ?? {}
-    const text = `已生成 ${report.nodes} 节点 / ${report.members} 构件（Ctrl+Z 撤销）`
+    const text = t('workbench.generate.done', { nodes: report.nodes, members: report.members })
     api.setStatus?.(text)
     // 演示宿主的 `api.setStatus` 会被"工作台状态"（派生指纹/求解耗时）优先覆盖
     // （见 public/struct-workspace-open.js 的 selectStatusText）。生成结果是对

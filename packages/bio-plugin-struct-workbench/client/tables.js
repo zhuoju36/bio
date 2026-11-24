@@ -162,7 +162,7 @@ function takePendingTableTab() {
   return tab
 }
 
-const SEVERITY_LABELS = { error: t('workbench.error'), warning: t('workbench.warning') }
+const SEVERITY_LABELS = { error: 'workbench.error', warning: 'workbench.warning' }
 
 /**
  * 表格虚拟化参数。
@@ -248,7 +248,10 @@ export function readEndForceTable(table) {
   if (elementIds === undefined || offsets === undefined || values === undefined) return undefined
   if (offsets.length !== elementIds.length + 1) {
     return {
-      problem: `端力表的 offsets 长度 ${offsets.length} 与单元数 ${elementIds.length} 不匹配，不给出内力。`,
+      problem: t('workbench.tables.offsets-length', {
+        offsets: offsets.length,
+        elements: elementIds.length,
+      }),
     }
   }
 
@@ -267,7 +270,7 @@ export function readEndForceTable(table) {
       end > values.length
     ) {
       return {
-        problem: `端力表第 ${index + 1} 段的 offsets 越界，不给出内力。`,
+        problem: t('workbench.tables.offsets-out-of-range', { index: index + 1 }),
       }
     }
     const elementId = elementIds[index]
@@ -286,7 +289,7 @@ export function readEndForceTable(table) {
 
   if (nonFinite > 0) {
     // 与结果面板同口径：坏值不能被"取最大"洗成一个看起来正常的内力。
-    return { problem: `端力表含 ${nonFinite} 个非有限值（NaN/Infinity），结果不可信，不给出内力。` }
+    return { problem: t('workbench.tables.non-finite', { count: nonFinite }) }
   }
   return { segments }
 }
@@ -339,20 +342,18 @@ export function summarizeMemberForces(localEndForces, memberToElements, memberId
   // 后者说明结果里没有它的杆单元（板/墙，或求解器没导出）。
   if (memberToElements === undefined || memberToElements === null) {
     return {
-      problem:
-        '数据源未提供构件→单元映射（memberToElements），无法把单元端力归到构件；' +
-        t('workbench.internal-force-columns-show'),
+      problem: t('workbench.tables.no-map'),
     }
   }
   if (!(memberToElements instanceof Map)) {
     return {
-      problem: '构件→单元映射（memberToElements）形状无法识别（需要 Map）；内力列显示 —。',
+      problem: t('workbench.tables.bad-map'),
     }
   }
   const elements = memberToElements.get(wanted)
   if (elements === undefined || !Array.isArray(elements) || elements.length === 0) {
     return {
-      problem: '结果里没有该构件的单元端力（求解器未导出，或构件是板/墙）；内力列显示 —。',
+      problem: t('workbench.tables.no-element-forces'),
     }
   }
 
@@ -375,8 +376,7 @@ export function summarizeMemberForces(localEndForces, memberToElements, memberId
   }
   if (found === 0) {
     return {
-      problem:
-        '结果里没有该构件的杆单元端力（求解器未导出，或构件是板/墙）；内力列显示 —。',
+      problem: t('workbench.tables.no-frame-forces'),
     }
   }
   return envelope
@@ -409,7 +409,7 @@ export function stageFilterOf(view) {
     return {
       activeIds: null,
       stage: null,
-      problem: `当前阶段 #${String(stageId)} 不在文档中（阶段可能已被删除），已显示全部构件。`,
+      problem: t('workbench.tables.stage-missing', { id: String(stageId) }),
     }
   }
   return { activeIds: active.memberIds, stage: active.stage, problem: null }
@@ -517,7 +517,7 @@ export function buildMemberTable(view, range) {
   if (document === null || document === undefined) {
     return emptyTableModel(columns, {
       title: t('workbench.no-project-document-open'),
-      hint: '打开一份结构文档后，构件表会列出编号、类型、截面、材料、β、长度与状态；内力在结果表。',
+      hint: t('workbench.tables.member-hint'),
     })
   }
 
@@ -544,17 +544,17 @@ export function buildMemberTable(view, range) {
       counts = issueIndex.get(id) ?? { error: 0, warning: 0 }
     }
     let status = '—'
-    let statusTitle = '数据源未提供校验问题（documentIssues），无法判断构件状态。'
+    let statusTitle = t('workbench.tables.status-unknown')
     if (counts !== undefined) {
       if (counts.error > 0) {
-        status = `错误 ${counts.error}`
-        statusTitle = `${counts.error} 条 error 级校验问题（筛选出 code 以 member- 开头、subject 为本构件的问题）`
+        status = t('workbench.tables.status-errors', { count: counts.error })
+        statusTitle = t('workbench.tables.status-errors-title', { count: counts.error })
       } else if (counts.warning > 0) {
-        status = `提示 ${counts.warning}`
-        statusTitle = `${counts.warning} 条 warning 级校验问题`
+        status = t('workbench.tables.status-warnings', { count: counts.warning })
+        statusTitle = t('workbench.tables.status-warnings-title', { count: counts.warning })
       } else {
         status = 'OK'
-        statusTitle = '没有针对本构件的校验问题'
+        statusTitle = t('workbench.tables.status-ok-title')
       }
     }
 
@@ -589,9 +589,11 @@ export function buildMemberTable(view, range) {
     : 0
   if (selectedMemberCount + selectedNodeCount > 1) {
     notes.push(
-      `已选 ${selectedMemberCount} 根构件` +
-        (selectedNodeCount > 0 ? ` / ${selectedNodeCount} 个节点` : '') +
-        '：表格高亮主选中一行。',
+      t('workbench.tree.summary-selection', { members: selectedMemberCount }) +
+        (selectedNodeCount > 0
+          ? t('workbench.tree.summary-selection-nodes', { count: selectedNodeCount })
+          : '') +
+        t('workbench.tables.selection-suffix'),
     )
   }
   if (filter.problem !== null) notes.push(filter.problem)
@@ -600,7 +602,7 @@ export function buildMemberTable(view, range) {
     // 六类分量局部轴的说明——这些口径留在结果表（最大弯矩）与
     // summarizeMemberForces 的文档里。
     if (!issuesProvided) {
-      notes.push('状态列显示 —：数据源未提供校验问题（documentIssues），没有清单不等于"没有问题"。')
+      notes.push(t('workbench.tables.status-missing-note'))
     }
   }
 
@@ -616,12 +618,12 @@ export function buildMemberTable(view, range) {
       rowCount === 0
         ? filter.activeIds !== null
           ? {
-              title: '当前阶段没有活动构件',
-              hint: '切回「一次成型（全部构件）」，或在阶段里加入构件后再看。',
+              title: t('workbench.tables.empty-stage-title'),
+              hint: t('workbench.tables.empty-stage-hint'),
             }
           : {
               title: t('workbench.no-members-in-the-document'),
-              hint: '在画布中创建构件后，这里会出现每一根构件的几何与属性；内力在结果表。',
+              hint: t('workbench.tables.empty-members-hint'),
             }
         : undefined,
   })
@@ -698,13 +700,13 @@ export function buildResultTable(view, range) {
   if (stale) {
     return emptyTableModel(columns, {
       title: t('workbench.results-expired'),
-      hint: '当前文档已变更，旧结果与它绑定的输入哈希不再一致；界面不显示旧数值，请重新计算。',
+      hint: t('workbench.tables.results-stale-hint'),
     })
   }
   if (run === undefined) {
     return emptyTableModel(columns, {
       title: t('workbench.not-solved'),
-      hint: '点「求解」（F5）后，这里按工况列出最大位移、位置、最大弯矩与支座反力。',
+      hint: t('workbench.tables.results-unsolved-hint'),
     })
   }
 
@@ -712,7 +714,7 @@ export function buildResultTable(view, range) {
   if (cases === null || cases === undefined || typeof cases !== 'object') {
     return emptyTableModel(columns, {
       title: t('workbench.incomplete-result-data'),
-      hint: '求解器没有返回 cases；没有可显示的数字，请重新运行分析。',
+      hint: t('workbench.tables.results-invalid-hint'),
     })
   }
 
@@ -733,7 +735,9 @@ export function buildResultTable(view, range) {
       displacement.translation === undefined
         ? '—'
         : Number.isInteger(dofs) && dofs > 0
-          ? `结点 ${Math.floor(displacement.translation.componentIndex / dofs) + 1}`
+          ? t('workbench.tables.node-index', {
+              index: Math.floor(displacement.translation.componentIndex / dofs) + 1,
+            })
           : '—'
     const reactionValue =
       reaction.translation === undefined ? '—' : toDisplayForce(reaction.translation.value)
@@ -747,7 +751,7 @@ export function buildResultTable(view, range) {
         { text: displacementValue, numeric: true },
         { text: displacementAt },
         { text: moment === undefined ? '—' : toDisplayMoment(moment.value), numeric: true },
-        { text: moment === undefined ? '—' : `单元 #${String(moment.elementId)}` },
+        { text: moment === undefined ? '—' : t('workbench.tables.element-id', { id: String(moment.elementId) }) },
         { text: reactionValue, numeric: true },
       ],
     }
@@ -756,10 +760,10 @@ export function buildResultTable(view, range) {
   const rowCount = entries.length
   const notes = []
   if (rowCount === 0) {
-    notes.push('求解器没有返回任何工况结果；不能据此认为"没有位移/反力"。')
+    notes.push(t('workbench.results.no-case-results'))
   }
   if (typeof run.caseName === 'string') {
-    notes.push(`本次只求解工况「${run.caseName}」；其余工况与组合未包含在这份结果里。`)
+    notes.push(t('workbench.results.only-case', { case: run.caseName }))
   }
   if (rowCount > 0) {
     let allMomentsMissing = true
@@ -771,18 +775,18 @@ export function buildResultTable(view, range) {
       }
     }
     if (allMomentsMissing) {
-      notes.push('最大弯矩显示 —：结果没有逐单元端力（localEndForces），或端力表形状无法识别。')
+      notes.push(t('workbench.tables.moment-missing-note'))
     }
   }
-  notes.push('位置按求解结果中的结点序号（不是模型树编号）；最大弯矩位置为单元号。')
+  notes.push(t('workbench.tables.location-note'))
 
   return tableModel(columns, rowCount, buildRow, range, {
     note: notes.join(' '),
     empty:
       rowCount === 0
         ? {
-            title: '求解器没有返回工况结果',
-            hint: '不能据此认为"没有位移/反力"；请检查荷载工况后重新计算。',
+            title: t('workbench.tables.no-case-title'),
+            hint: t('workbench.tables.no-case-hint'),
           }
         : undefined,
   })
@@ -820,7 +824,7 @@ export function buildIssueTable(view, range) {
   if (document === null || document === undefined) {
     return emptyTableModel(columns, {
       title: t('workbench.no-project-document-open'),
-      hint: '打开文档后，这里列出 `/api/struct/state` 的 issues（code / severity / message）。',
+      hint: t('workbench.tables.issues-hint'),
     })
   }
 
@@ -828,9 +832,7 @@ export function buildIssueTable(view, range) {
   if (issues === undefined) {
     return emptyTableModel(columns, {
       title: t('workbench.cannot-read-check-issues'),
-      hint:
-        '当前数据源没有提供 `/api/struct/state` 的 issues 清单。没有清单不等于"没有问题"；' +
-        '若刚打开的是坏文档，请先看状态栏与求解禁令（analysisBlocked）。',
+      hint: t('workbench.tables.issues-missing-hint'),
     })
   }
 
@@ -861,10 +863,13 @@ export function buildIssueTable(view, range) {
       cells: [
         {
           text: labelFor(SEVERITY_LABELS, severity),
-          title: severity === 'error' ? 'error：会阻止求解/校验' : 'warning：降级提示，不阻止打开',
+          title:
+            severity === 'error'
+              ? t('workbench.tables.severity-error-title')
+              : t('workbench.tables.severity-warning-title'),
         },
-        { text: typeof issue?.code === 'string' ? issue.code : '（未给出 code）' },
-        { text: typeof issue?.message === 'string' ? issue.message : '（未给出 message）' },
+        { text: typeof issue?.code === 'string' ? issue.code : t('workbench.tables.no-code') },
+        { text: typeof issue?.message === 'string' ? issue.message : t('workbench.tables.no-message') },
         { text: subjectText },
       ],
     }
@@ -875,13 +880,12 @@ export function buildIssueTable(view, range) {
     note:
       rowCount === 0
         ? ''
-        : `共 ${errorCount} 条错误、${warningCount} 条警告` +
-          '（点击带可关联对象的行会选中它；error 红色、warning 黄色）。',
+        : t('workbench.tables.issues-summary', { errors: errorCount, warnings: warningCount }),
     empty:
       rowCount === 0
         ? {
             title: t('workbench.no-check-issues'),
-            hint: '当前文档的校验清单为空。注意：这不代表"可以分析"——可算性看打开时的判定，不看这份清单。',
+            hint: t('workbench.tables.issues-empty-hint'),
           }
         : undefined,
   })
@@ -891,7 +895,9 @@ export function buildIssueTable(view, range) {
 export function describeEvent(event) {
   if (event?.event === 'struct/document-changed') {
     const count = finiteNumber(event.invalidatedCount)
-    return count === undefined || count === 0 ? '文档已变更' : `文档已变更（${count} 项失效）`
+    return count === undefined || count === 0
+      ? t('workbench.tables.document-changed')
+      : t('workbench.tables.document-changed-count', { count })
   }
   if (event?.event === 'struct/result-changed') return t('workbench.results-updated')
   return typeof event?.event === 'string' ? event.event : t('workbench.unknown-event')
@@ -937,14 +943,12 @@ export function buildMessageTable(view, range) {
     note:
       rowCount === 0
         ? ''
-        : `最近 ${rowCount} 条（最多保留 50 条）。事件来自 /api/struct/events（SSE），只记录 struct/* 两条。`,
+        : t('workbench.tables.messages-note', { count: rowCount }),
     empty:
       rowCount === 0
         ? {
-            title: '还没有收到结构事件',
-            hint:
-              '文档与结果变更经 `/api/struct/events`（SSE）推送后，会出现在这里（最多 50 条）。' +
-              '若事件流不可用，请检查宿主的事件桥接。',
+            title: t('workbench.tables.messages-empty-title'),
+            hint: t('workbench.tables.messages-empty-hint'),
           }
         : undefined,
   })
@@ -962,7 +966,7 @@ function loadCells(load) {
     )
     const value = key === undefined ? undefined : components[key]
     return {
-      type: '结点荷载',
+      type: t('workbench.tables.nodal-load'),
       component: key ?? '—',
       value:
         value === undefined
@@ -993,7 +997,7 @@ function loadCells(load) {
       value: `${formatNumber(load.dtUniform)} K`,
     }
   }
-  return { type: `未知类型「${String(load.kind)}」`, component: '—', value: '—' }
+  return { type: t('workbench.tables.unknown-load-type', { kind: String(load.kind) }), component: '—', value: '—' }
 }
 
 /** 局部数值格式：温度荷载的 K 值不在 units.js 的工程量纲里，这里只做紧凑显示。 */
@@ -1027,7 +1031,7 @@ export function buildLoadTable(view, range) {
   if (document === null || document === undefined) {
     return emptyTableModel(columns, {
       title: t('workbench.no-project-document-open'),
-      hint: '荷载表需要当前文档；打开工作区后这里会列出全部样式下的荷载。',
+      hint: t('workbench.tables.loads-hint'),
     })
   }
 
@@ -1068,16 +1072,20 @@ export function buildLoadTable(view, range) {
       memberId,
       cells: [
         {
-          text: `${String(pattern?.name ?? '未命名样式')} #${String(patternId ?? '?')} · ${labelFor(
-            LOAD_CASE_KIND_LABELS,
-            pattern?.kind,
-          )}`,
+          text: t('workbench.tables.pattern-cell', {
+            name: String(pattern?.name ?? t('workbench.loads.unnamed-pattern')),
+            id: String(patternId ?? '?'),
+            kind: labelFor(LOAD_CASE_KIND_LABELS, pattern?.kind),
+          }),
         },
         {
           text:
             member === undefined
-              ? `构件 #${String(memberId ?? '?')}（不在文档中）`
-              : `构件 #${String(memberId)} ${labelFor(MEMBER_KIND_LABELS, member.kind)}`,
+              ? t('workbench.tables.member-missing', { id: String(memberId ?? '?') })
+              : t('workbench.tables.member-named', {
+                  id: String(memberId),
+                  kind: labelFor(MEMBER_KIND_LABELS, member.kind),
+                }),
         },
         { text: cells.type },
         { text: cells.component },
@@ -1086,12 +1094,16 @@ export function buildLoadTable(view, range) {
           text: '',
           action: {
             label: t('workbench.delete'),
-            title: '删除这条荷载（可撤销）',
+            title: t('workbench.tables.delete-load-title'),
             run: () =>
               view?.ui?.deleteLoad?.(
                 patternId,
                 entry.index,
-                `${String(pattern?.name ?? '样式')} #${String(patternId ?? '?')} 的第 ${entry.index + 1} 条荷载`,
+                t('workbench.tables.load-description', {
+                  pattern: String(pattern?.name ?? t('workbench.pattern')),
+                  id: String(patternId ?? '?'),
+                  index: entry.index + 1,
+                }),
               ),
           },
         },
@@ -1103,15 +1115,15 @@ export function buildLoadTable(view, range) {
     note:
       rowCount === 0
         ? ''
-        : `共 ${rowCount} 条荷载（${asArray(document.patterns).length} 个样式）。` +
-          '删除可 Ctrl+Z 撤销；编辑请到右栏「分析」段点该条荷载的「编辑」。',
+        : t('workbench.tables.loads-note', {
+            count: rowCount,
+            patterns: asArray(document.patterns).length,
+          }),
     empty:
       rowCount === 0
         ? {
             title: t('workbench.no-loads-yet'),
-            hint:
-              '在右栏「分析」段新建样式并施加荷载，或从功能区「荷载 → 施加荷载」开始；' +
-              '轴网生成时勾「楼板 + 恒载」也会生成荷载。',
+            hint: t('workbench.tables.loads-empty-hint'),
           }
         : undefined,
   })
@@ -1467,11 +1479,12 @@ function createTablesUi(repaint, store) {
         typeof globalThis.confirm === 'function'
           ? (message) => globalThis.confirm(message)
           : undefined
-      if (confirmFn !== undefined && confirmFn(`确定删除${description}？`) !== true) return false
+      if (confirmFn !== undefined && confirmFn(t('workbench.tables.confirm-delete-load', { description })) !== true)
+        return false
       const source = store?.source
       if (source === null || source === undefined || typeof source.saveLoad !== 'function') {
         store?.api?.notify?.(
-          '删除荷载需要宿主提供 saveLoad 接口（POST /api/struct/loads）；当前数据源没有升级端点。',
+          t('workbench.tables.delete-load-unsupported'),
           'error',
         )
         return false
@@ -1484,7 +1497,7 @@ function createTablesUi(repaint, store) {
       }
       if (result?.ok !== true) {
         store?.api?.notify?.(
-          result?.error?.message ?? '删除荷载失败，但服务端没有给出原因。',
+          result?.error?.message ?? t('workbench.tables.delete-load-failed'),
           'error',
         )
         return false
@@ -1498,7 +1511,7 @@ function createTablesUi(repaint, store) {
       }
       store?.refresh?.()
       repaint()
-      store?.api?.setStatus?.('荷载已删除（Ctrl+Z 撤销）')
+      store?.api?.setStatus?.(t('workbench.loads.load-deleted'))
       return true
     },
     mountTable(host, table, tab, view) {

@@ -94,8 +94,6 @@ export const structMessages = {
     'struct.link.created': '已创建连接 #{id}（已退出绘制态）',
     'struct.link.updated': '已更新连接 #{id}',
     'struct.link.deleted': '已删除连接 #{id}（Ctrl+Z 撤销）',
-    'struct.link.dangling':
-      '连接 #{linkId} 的端点 {end} {point} 只被这条连接引用，没有其它构件或支座提供刚度——求解会因 MATRIX_SINGULAR 失败。请让该端点连到构件/板，或改掉这条连接，或给这个点加一个支座。',
 
     // ── 结果页 ────────────────────────────────────────────────────────
     'struct.result.deformation': '变形',
@@ -111,6 +109,94 @@ export const structMessages = {
     'struct.result.shearZ': '剪力 V_z',
     'struct.result.axial': '轴力 N',
     'struct.result.torsion': '扭矩 T',
+
+    // ── 3D 点画：提示条 / 拒绝原因 ────────────────────────────────────
+    'struct.draw.no-snap': "没有捕捉到工作平面上的点：请把光标移到网格或构件上，或旋转视角",
+    'struct.draw.no-snap-short': "没有捕捉到工作平面上的点",
+    'struct.draw.isolated-support': "孤立节点不能直接加支座：文档层没有节点实体，支座只能锚在构件端点（i / j）上。请先从这个点连一根构件，再选它的端点加支座。",
+    'struct.draw.support-on-end': "支座必须点在构件端点上：请点一根梁 / 柱的端点（可按 F 缩放到全部）",
+    'struct.draw.zero-length': "终点与起点重合（长度 0）：请点另一个位置",
+    'struct.draw.failed': "操作失败",
+    'struct.draw.prompt.node': "点取孤立节点位置（Esc / 右键取消）",
+    'struct.draw.prompt.node-hint': "孤立节点只作绘图锚点：不参与分析，连上构件后才能加支座",
+    'struct.draw.prompt.support': "点取构件端点（Esc / 右键取消）",
+    'struct.draw.prompt.support-hint': "孤立节点不能直接加支座；请先连一根构件",
+    'struct.draw.prompt.start': "点取构件起点（Esc / 右键取消）",
+    'struct.draw.prompt.start-hint': "吸附优先级：节点 > 构件端点 > 网格",
+    'struct.draw.prompt.confirm': "确认构件类型 / 截面 / 材料",
+    'struct.draw.prompt.confirm-hint': "长度可直接修改",
+    'struct.draw.prompt.end': "点取构件终点（Esc / 右键取消）",
+    'struct.draw.prompt.end-hint': "移动光标预览长度",
+    'struct.draw.prompt.length': "长度 {length}",
+
+    // ── 视口：点画对话框 / 提示条 / 图例 ──────────────────────────────
+    'struct.viewport.not-mounted': "视口尚未挂载，无法开始绘制",
+    'struct.viewport.view.deformation': "变形",
+    'struct.viewport.view.stress': "应力 / 利用率",
+    'struct.viewport.view.mode': "振型",
+    'struct.viewport.workplane.title': "工作平面上的世界坐标（mm，吸附前）",
+    'struct.viewport.workplane.xz': "世界 XZ（立面）",
+    'struct.viewport.workplane.yz': "世界 YZ（侧立面）",
+    'struct.viewport.workplane.xy': "世界 XY（Z = {z}）",
+    'struct.viewport.cursor.parallel': "视线与工作平面平行，旋转视角",
+    'struct.viewport.member.dialog-title': "新建构件",
+    'struct.viewport.member.kind-beam': "梁（beam）",
+    'struct.viewport.member.kind-column': "柱（column）",
+    'struct.viewport.field.type': "类型",
+    'struct.viewport.field.section': "截面",
+    'struct.viewport.field.material': "材料",
+    'struct.viewport.field.length': "长度（m）",
+    'struct.viewport.member.no-defs': "当前文档缺少截面或材料定义：请先到「定义」页新建，再回来确定。",
+    'struct.viewport.member.no-document': "结构文档尚未载入，无法创建构件",
+    'struct.viewport.member.length-positive': "长度必须是正数（米）",
+    'struct.viewport.member.zero-length': "起点与终点重合，无法确定方向",
+    'struct.viewport.member.select-defs': "请选择截面与材料（当前文档缺定义时需先到「定义」页新建）",
+    'struct.viewport.member.create-failed': "创建构件失败：{message}",
+    'struct.viewport.member.created-id': "已创建构件 #{id}（Esc 已退出绘制态）",
+    'struct.viewport.member.created': "已创建构件",
+    'struct.viewport.support.dialog-title': "新建支座",
+    'struct.viewport.support.preset': "预设",
+    'struct.viewport.support.fixed': "固定（6 个自由度全固定）",
+    'struct.viewport.support.pinned': "铰接（固定 3 个平动）",
+    'struct.viewport.support.roller': "滚动（只约束竖向 Z）",
+    'struct.viewport.support.dof-note': "六个自由度开关随预设联动（只读）：文档 schema 要求预设与固定掩码一致，不能自由组合。",
+    'struct.viewport.support.no-anchor': "这个点不属于任何构件端点。孤立节点不能直接加支座：请先连一根构件，再选它的端点。",
+    'struct.viewport.support.anchor': "锚点：构件 #{id} 的 {end} 端",
+    'struct.viewport.support.create-failed': "创建支座失败：{message}",
+    'struct.viewport.support.created-id': "已创建支座 #{id}",
+    'struct.viewport.support.created': "已创建支座",
+    'struct.viewport.node.create-failed': "创建孤立节点失败：{message}",
+    'struct.viewport.node.created': "已创建孤立节点 ({coords})；继续点击可再加，Esc 退出",
+    'struct.viewport.request-failed': "请求失败（服务端没有给出原因）",
+    'struct.viewport.network-failed': "网络请求失败：{message}",
+    'struct.viewport.done': "操作完成",
+    'struct.viewport.unknown-draw-mode': "未知绘制模式：{mode}",
+    'struct.viewport.no-document': "文档尚未载入：请先打开一个工作区，等结构快照到达后再绘制",
+    'struct.viewport.draw-not-changed': "绘制模式未切换",
+    'struct.viewport.draw-exited': "已退出绘制态",
+    'struct.viewport.draw-entered': "已进入绘制态（Esc 取消）",
+    'struct.viewport.delete-none': "没有选中构件可删除：先在画布上点选或框选",
+    'struct.viewport.delete-done': "已删除 {count} 个构件",
+    'struct.viewport.delete-suffix': "（逐根一次撤销，未合并）",
+    'struct.viewport.delete-partial': "已删除 {removed} 个；失败 {failed} 个：{list}{suffix}",
+    'struct.viewport.box.window': "窗口选择",
+    'struct.viewport.box.crossing': "交叉选择",
+    'struct.viewport.box.selected': "{mode} · 选中 {parts}",
+    'struct.viewport.selection.members': "{count} 个构件",
+    'struct.viewport.selection.nodes': "{count} 个节点",
+    'struct.viewport.selection.summary': "已选 {parts}",
+    'struct.viewport.menu.load': "加荷载…",
+    'struct.viewport.menu.release': "释放约束…",
+    'struct.viewport.menu.delete-member': "删除构件",
+    'struct.viewport.menu.not-implemented': "「{action}」尚未实现（本任务只渲染菜单与占位提示）",
+    'struct.viewport.loading': "正在加载模型…",
+    'struct.viewport.legend.original': "原始构架",
+    'struct.viewport.legend.deformation': "变形（放大 {scale}×，按 {symbol} 着色）",
+    'struct.viewport.legend.mode': "振型（第 {order} 阶{extra}，按最大幅值归一化）",
+    'struct.viewport.legend.frequency': " · f = {hz} Hz",
+    'struct.viewport.length-readout': "长度 {length}",
+    'struct.viewport.rebuild-failed': "视口重建失败：{message}（其余面板不受影响，数据变化时会重试）",
+    'struct.viewport.rebuild-warning': "视口重建异常：{message}",
   },
   'en-US': {
     'struct.display.wire': 'Wireframe', // needs-review
@@ -168,8 +254,6 @@ export const structMessages = {
     'struct.link.created': 'Created link #{id} (drawing mode exited)', // needs-review
     'struct.link.updated': 'Updated link #{id}', // needs-review
     'struct.link.deleted': 'Deleted link #{id} (Ctrl+Z to undo)', // needs-review
-    'struct.link.dangling':
-      'Link #{linkId} endpoint {end} {point} is referenced only by this link and no member or support provides stiffness — the solve will fail with MATRIX_SINGULAR. Connect the endpoint to a member/slab, change the link, or add a support at this point.', // needs-review
 
     'struct.result.deformation': 'Deformed', // needs-review
     'struct.result.modeShape': 'Mode shape', // needs-review
@@ -183,6 +267,92 @@ export const structMessages = {
     'struct.result.shearZ': 'Shear V_z', // needs-review
     'struct.result.axial': 'Axial N', // needs-review
     'struct.result.torsion': 'Torsion T', // needs-review
+
+    'struct.draw.no-snap': "No point on the work plane was snapped: move the cursor onto the grid or a member, or rotate the view", // needs-review
+    'struct.draw.no-snap-short': "No point on the work plane was snapped", // needs-review
+    'struct.draw.isolated-support': "A support cannot be attached to an isolated node: the document layer has no node entities, so supports can only be anchored to member ends (i / j). Connect a member from this point first, then add the support on its end.", // needs-review
+    'struct.draw.support-on-end': "A support must be placed on a member end: click the end of a beam / column (press F to zoom to fit)", // needs-review
+    'struct.draw.zero-length': "The end coincides with the start (zero length): click another position", // needs-review
+    'struct.draw.failed': "Operation failed", // needs-review
+    'struct.draw.prompt.node': "Pick the isolated node position (Esc / right-click to cancel)", // needs-review
+    'struct.draw.prompt.node-hint': "An isolated node is only a drawing anchor: it takes no part in analysis, and a support can be added only after a member connects to it", // needs-review
+    'struct.draw.prompt.support': "Pick a member end (Esc / right-click to cancel)", // needs-review
+    'struct.draw.prompt.support-hint': "A support cannot be attached to an isolated node; connect a member first", // needs-review
+    'struct.draw.prompt.start': "Pick the member start (Esc / right-click to cancel)", // needs-review
+    'struct.draw.prompt.start-hint': "Snap priority: node > member end > grid", // needs-review
+    'struct.draw.prompt.confirm': "Confirm member type / section / material", // needs-review
+    'struct.draw.prompt.confirm-hint': "The length can be edited directly", // needs-review
+    'struct.draw.prompt.end': "Pick the member end point (Esc / right-click to cancel)", // needs-review
+    'struct.draw.prompt.end-hint': "Move the cursor to preview the length", // needs-review
+    'struct.draw.prompt.length': "Length {length}", // needs-review
+
+    'struct.viewport.not-mounted': "The viewport is not mounted; drawing cannot start", // needs-review
+    'struct.viewport.view.deformation': "Deformed", // needs-review
+    'struct.viewport.view.stress': "Stress / utilization", // needs-review
+    'struct.viewport.view.mode': "Mode shape", // needs-review
+    'struct.viewport.workplane.title': "World coordinates on the work plane (mm, before snapping)", // needs-review
+    'struct.viewport.workplane.xz': "World XZ (elevation)", // needs-review
+    'struct.viewport.workplane.yz': "World YZ (side elevation)", // needs-review
+    'struct.viewport.workplane.xy': "World XY (Z = {z})", // needs-review
+    'struct.viewport.cursor.parallel': "The view direction is parallel to the work plane; rotate the view", // needs-review
+    'struct.viewport.member.dialog-title': "New member", // needs-review
+    'struct.viewport.member.kind-beam': "Beam (beam)", // needs-review
+    'struct.viewport.member.kind-column': "Column (column)", // needs-review
+    'struct.viewport.field.type': "Type", // needs-review
+    'struct.viewport.field.section': "Section", // needs-review
+    'struct.viewport.field.material': "Material", // needs-review
+    'struct.viewport.field.length': "Length (m)", // needs-review
+    'struct.viewport.member.no-defs': "The current document lacks section or material definitions: create them on the Definitions tab first, then come back to confirm.", // needs-review
+    'struct.viewport.member.no-document': "The structural document is not loaded; cannot create a member", // needs-review
+    'struct.viewport.member.length-positive': "The length must be positive (m)", // needs-review
+    'struct.viewport.member.zero-length': "The start and end coincide; the direction is indeterminate", // needs-review
+    'struct.viewport.member.select-defs': "Select a section and material (if the document lacks definitions, create them on the Definitions tab first)", // needs-review
+    'struct.viewport.member.create-failed': "Failed to create the member: {message}", // needs-review
+    'struct.viewport.member.created-id': "Created member #{id} (Esc exited drawing mode)", // needs-review
+    'struct.viewport.member.created': "Member created", // needs-review
+    'struct.viewport.support.dialog-title': "New support", // needs-review
+    'struct.viewport.support.preset': "Preset", // needs-review
+    'struct.viewport.support.fixed': "Fixed (all 6 DOFs restrained)", // needs-review
+    'struct.viewport.support.pinned': "Pinned (3 translations restrained)", // needs-review
+    'struct.viewport.support.roller': "Roller (restrains vertical Z only)", // needs-review
+    'struct.viewport.support.dof-note': "The six DOF switches follow the preset (read-only): the document schema requires the preset and fixed mask to agree, so they cannot be combined freely.", // needs-review
+    'struct.viewport.support.no-anchor': "This point is not a member end. An isolated node cannot take a support directly: connect a member first, then pick its end.", // needs-review
+    'struct.viewport.support.anchor': "Anchor: member #{id}, end {end}", // needs-review
+    'struct.viewport.support.create-failed': "Failed to create the support: {message}", // needs-review
+    'struct.viewport.support.created-id': "Created support #{id}", // needs-review
+    'struct.viewport.support.created': "Support created", // needs-review
+    'struct.viewport.node.create-failed': "Failed to create the isolated node: {message}", // needs-review
+    'struct.viewport.node.created': "Created isolated node ({coords}); keep clicking to add more, Esc to exit", // needs-review
+    'struct.viewport.request-failed': "Request failed (the server gave no reason)", // needs-review
+    'struct.viewport.network-failed': "Network request failed: {message}", // needs-review
+    'struct.viewport.done': "Operation completed", // needs-review
+    'struct.viewport.unknown-draw-mode': "Unknown drawing mode: {mode}", // needs-review
+    'struct.viewport.no-document': "The document is not loaded: open a workspace and wait for the structural snapshot before drawing", // needs-review
+    'struct.viewport.draw-not-changed': "Drawing mode was not changed", // needs-review
+    'struct.viewport.draw-exited': "Exited drawing mode", // needs-review
+    'struct.viewport.draw-entered': "Drawing mode entered (Esc to cancel)", // needs-review
+    'struct.viewport.delete-none': "No member selected to delete: click or box-select on the canvas first", // needs-review
+    'struct.viewport.delete-done': "Deleted {count} members", // needs-review
+    'struct.viewport.delete-suffix': " (one undo per member, not merged)", // needs-review
+    'struct.viewport.delete-partial': "Deleted {removed}; {failed} failed: {list}{suffix}", // needs-review
+    'struct.viewport.box.window': "Window selection", // needs-review
+    'struct.viewport.box.crossing': "Crossing selection", // needs-review
+    'struct.viewport.box.selected': "{mode} · selected {parts}", // needs-review
+    'struct.viewport.selection.members': "{count} members", // needs-review
+    'struct.viewport.selection.nodes': "{count} nodes", // needs-review
+    'struct.viewport.selection.summary': "{parts} selected", // needs-review
+    'struct.viewport.menu.load': "Apply load…", // needs-review
+    'struct.viewport.menu.release': "Release restraints…", // needs-review
+    'struct.viewport.menu.delete-member': "Delete member", // needs-review
+    'struct.viewport.menu.not-implemented': "\"{action}\" is not implemented yet (this task only renders the menu and a placeholder hint)", // needs-review
+    'struct.viewport.loading': "Loading model…", // needs-review
+    'struct.viewport.legend.original': "Original frame", // needs-review
+    'struct.viewport.legend.deformation': "Deformed (scale {scale}×, coloured by {symbol})", // needs-review
+    'struct.viewport.legend.mode': "Mode shape (mode {order}{extra}, normalized to the maximum amplitude)", // needs-review
+    'struct.viewport.legend.frequency': " · f = {hz} Hz", // needs-review
+    'struct.viewport.length-readout': "Length {length}", // needs-review
+    'struct.viewport.rebuild-failed': "Viewport rebuild failed: {message} (other panels are unaffected; retried when data changes)", // needs-review
+    'struct.viewport.rebuild-warning': "Viewport rebuild error: {message}", // needs-review
   },
 }
 

@@ -456,8 +456,8 @@ export function clickDraw(state, snap) {
   }
   if (snap === undefined || snap === null || normalizePoint(snap.point) === undefined) {
     return {
-      state: { ...state, error: '没有捕捉到工作平面上的点：请把光标移到网格或构件上，或旋转视角' },
-      effect: { type: 'reject', message: '没有捕捉到工作平面上的点' },
+      state: { ...state, error: t('struct.draw.no-snap') },
+      effect: { type: 'reject', message: t('struct.draw.no-snap-short') },
     }
   }
   const point = normalizePoint(snap.point)
@@ -475,9 +475,7 @@ export function clickDraw(state, snap) {
   if (state.mode === DRAW_MODES.support) {
     const ref = snap.ref
     if (ref !== undefined && ref !== null && ref.kind === 'isolated') {
-      const message =
-        '孤立节点不能直接加支座：文档层没有结点实体，支座只能锚在构件端点（i / j）上。' +
-        '请先从这个点连一根构件，再选它的端点加支座。'
+      const message = t('struct.draw.isolated-support')
       return {
         state: { ...state, cursor: snap, error: message },
         effect: { type: 'reject', message },
@@ -485,7 +483,7 @@ export function clickDraw(state, snap) {
     }
     // 网格点没有构件可锚 → 明确拒绝，而不是弹一个空对话框。
     if (snap.kind === 'grid') {
-      const message = '支座必须点在构件端点上：请点一根梁 / 柱的端点（可按 F 缩放到全部）'
+      const message = t('struct.draw.support-on-end')
       return {
         state: { ...state, cursor: snap, error: message },
         effect: { type: 'reject', message },
@@ -551,7 +549,7 @@ export function clickDraw(state, snap) {
   }
 
   if (sameNodeKey(state.start, point)) {
-    const message = '终点与起点重合（长度 0）：请点另一个位置'
+    const message = t('struct.draw.zero-length')
     return {
       state: { ...state, cursor: snap, error: message },
       effect: { type: 'reject', message },
@@ -572,7 +570,8 @@ export function clickDraw(state, snap) {
 /** 失败（HTTP 拒绝 / 参数非法）：留在绘制态并保留已点的点，只记错误消息。 */
 export function failDraw(state, message) {
   if (state === null || typeof state !== 'object') return state
-  const text = typeof message === 'string' && message.trim() !== '' ? message.trim() : '操作失败'
+  const text =
+    typeof message === 'string' && message.trim() !== '' ? message.trim() : t('struct.draw.failed')
   return { ...state, error: text }
 }
 
@@ -626,26 +625,32 @@ export function drawPrompt(state) {
   }
   if (state.mode === DRAW_MODES.node) {
     return {
-      message: '点取孤立节点位置（Esc / 右键取消）',
-      hint: '孤立节点只作绘图锚点：不参与分析，连上构件后才能加支座',
+      message: t('struct.draw.prompt.node'),
+      hint: t('struct.draw.prompt.node-hint'),
     }
   }
   if (state.mode === DRAW_MODES.support) {
     return {
-      message: '点取构件端点（Esc / 右键取消）',
-      hint: '孤立节点不能直接加支座；请先连一根构件',
+      message: t('struct.draw.prompt.support'),
+      hint: t('struct.draw.prompt.support-hint'),
     }
   }
   if (state.start === null) {
-    return { message: '点取构件起点（Esc / 右键取消）', hint: '吸附优先级：节点 > 构件端点 > 网格' }
+    return {
+      message: t('struct.draw.prompt.start'),
+      hint: t('struct.draw.prompt.start-hint'),
+    }
   }
   if (state.stage === DRAW_STAGES.confirming) {
-    return { message: '确认构件类型 / 截面 / 材料', hint: '长度可直接修改' }
+    return { message: t('struct.draw.prompt.confirm'), hint: t('struct.draw.prompt.confirm-hint') }
   }
   const length = state.cursor === null ? undefined : distance3(state.start, state.cursor.point)
   return {
-    message: '点取构件终点（Esc / 右键取消）',
-    hint: Number.isFinite(length) && length > DRAW_NODE_TOLERANCE ? `长度 ${formatLength(length)}` : '移动光标预览长度',
+    message: t('struct.draw.prompt.end'),
+    hint:
+      Number.isFinite(length) && length > DRAW_NODE_TOLERANCE
+        ? t('struct.draw.prompt.length', { length: formatLength(length) })
+        : t('struct.draw.prompt.end-hint'),
   }
 }
 

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { t } from '../i18n.js'
+
 import {
   buildProperties,
   formatOrigin,
@@ -28,17 +30,17 @@ test('属性：选中构件时展开截面尺寸（m → mm）与材料 E、密�
   })
   assert.equal(properties.empty, false)
   assert.match(properties.title, /C1/)
-  assert.equal(valueOf(properties, '截面'), 'KL-1 300×600 #10')
-  assert.equal(valueOf(properties, '尺寸'), '宽 300 mm × 高 600 mm')
-  assert.equal(valueOf(properties, '弹性模量 E'), '3e7 kN/m²')
-  assert.equal(valueOf(properties, '密度'), '2500 kg/m³')
-  assert.equal(valueOf(properties, '材料来源'), '手工填写（未记录来源）')
+  assert.equal(valueOf(properties, t('workbench.section')), 'KL-1 300×600 #10')
+  assert.equal(valueOf(properties, t('workbench.dimensions')), '宽 300 mm × 高 600 mm')
+  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '3e7 kN/m²')
+  assert.equal(valueOf(properties, t('workbench.density')), '2500 kg/m³')
+  assert.equal(valueOf(properties, t('workbench.material-source')), t('workbench.manual-origin'))
 })
 
 test('属性：截面来源按手填备注显示，库来源显示库 id/版本/条目', () => {
   assert.equal(formatOrigin(SECTION_RECT.origin), '手工填写（结构平面图）')
   assert.equal(formatOrigin(SECTION_LIBRARY.origin), '库 gb-cn 2024-11 · 条目 HW300x300')
-  assert.equal(formatOrigin(undefined), '手工填写（未记录来源）')
+  assert.equal(formatOrigin(undefined), t('workbench.manual-origin'))
   assert.equal(formatOrigin({ kind: 'library' }), '库 未知库 版本未知 · 条目 未知')
   assert.equal(formatOrigin({ kind: '外星来源' }), '未知来源（外星来源）')
 })
@@ -48,11 +50,11 @@ test('属性：选中截面显示名称、形状、mm 尺寸与来源', () => {
     document: sampleDocument(),
     selection: { kind: 'section', id: 11 },
   })
-  assert.equal(valueOf(properties, '名称'), 'HW300×300')
-  assert.equal(valueOf(properties, '形状'), 'H')
-  assert.match(valueOf(properties, '尺寸'), /h 300 mm/)
-  assert.match(valueOf(properties, '尺寸'), /tw 10 mm/)
-  assert.equal(valueOf(properties, '来源'), '库 gb-cn 2024-11 · 条目 HW300x300')
+  assert.equal(valueOf(properties, t('workbench.link.name')), 'HW300×300')
+  assert.equal(valueOf(properties, t('workbench.shape')), 'H')
+  assert.match(valueOf(properties, t('workbench.dimensions')), /h 300 mm/)
+  assert.match(valueOf(properties, t('workbench.dimensions')), /tw 10 mm/)
+  assert.equal(valueOf(properties, t('workbench.source')), '库 gb-cn 2024-11 · 条目 HW300x300')
 })
 
 test('属性：选中材料显示 E、密度、泊松比、线膨胀系数', () => {
@@ -60,10 +62,10 @@ test('属性：选中材料显示 E、密度、泊松比、线膨胀系数', () 
     document: sampleDocument(),
     selection: { kind: 'material', id: 20 },
   })
-  assert.equal(valueOf(properties, '弹性模量 E'), '3e7 kN/m²')
-  assert.equal(valueOf(properties, '密度'), '2500 kg/m³')
-  assert.equal(valueOf(properties, '泊松比 ν'), '0.2')
-  assert.equal(valueOf(properties, '线膨胀系数 αT'), '0.00001 1/K')
+  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '3e7 kN/m²')
+  assert.equal(valueOf(properties, t('workbench.density')), '2500 kg/m³')
+  assert.equal(valueOf(properties, t('workbench.poisson-ratio')), '0.2')
+  assert.equal(valueOf(properties, t('workbench.thermal-expansion')), '0.00001 1/K')
 })
 
 test('属性：未选中时给出操作提示，而不是空白', () => {
@@ -99,8 +101,8 @@ test('属性：构件引用的截面/材料缺失时如实显示，不回退到�
     materials: [],
   })
   const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
-  assert.match(valueOf(properties, '截面'), /#999（不在文档中）/)
-  assert.match(valueOf(properties, '材料'), /#888（不在文档中）/)
+  assert.match(valueOf(properties, t('workbench.section')), /#999（不在文档中）/)
+  assert.match(valueOf(properties, t('workbench.material')), /#888（不在文档中）/)
 })
 
 test('属性：未指定截面/材料是显式状态，不是"#undefined"', () => {
@@ -108,8 +110,8 @@ test('属性：未指定截面/材料是显式状态，不是"#undefined"', () =
     members: [{ id: 1, kind: 'beam', name: '裸构件', points: [[0, 0, 0]] }],
   })
   const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
-  assert.equal(valueOf(properties, '截面'), '未指定')
-  assert.equal(valueOf(properties, '材料'), '未指定')
+  assert.equal(valueOf(properties, t('workbench.section')), t('workbench.unspecified'))
+  assert.equal(valueOf(properties, t('workbench.material')), t('workbench.unspecified'))
 })
 
 test('属性：材料 E 为 NaN 时显示破折号，不抛异常、不显示 NaN', () => {
@@ -118,7 +120,7 @@ test('属性：材料 E 为 NaN 时显示破折号，不抛异常、不显示 Na
   })
   assert.doesNotThrow(() => renderProperties({ document, selection: { kind: 'material', id: 20 } }))
   const properties = buildProperties({ document, selection: { kind: 'material', id: 20 } })
-  assert.equal(valueOf(properties, '弹性模量 E'), '—')
+  assert.equal(valueOf(properties, t('workbench.elastic-modulus')), '—')
   assert.doesNotMatch(vnodeText(renderProperties({ document })), /NaN/)
 })
 
@@ -127,11 +129,11 @@ test('属性：分组显示标高与层高，属性 JSON 原样可见', () => {
     document: sampleDocument(),
     selection: { kind: 'group', id: 30 },
   })
-  assert.equal(valueOf(properties, '名称'), '2层')
-  assert.equal(valueOf(properties, '种类'), '楼层')
-  assert.equal(valueOf(properties, '标高'), '4 m')
-  assert.equal(valueOf(properties, '层高'), '3.6 m')
-  assert.match(valueOf(properties, '属性'), /"elevation":4/)
+  assert.equal(valueOf(properties, t('workbench.link.name')), '2层')
+  assert.equal(valueOf(properties, t('workbench.kind')), t('workbench.group.storey'))
+  assert.equal(valueOf(properties, t('workbench.elevation')), '4 m')
+  assert.equal(valueOf(properties, t('workbench.storey-height')), '3.6 m')
+  assert.match(valueOf(properties, t('workbench.properties.title')), /"elevation":4/)
 })
 
 test('属性：未知选中类型给出可读消息，不静默空白', () => {
@@ -145,8 +147,8 @@ test('属性：未知选中类型给出可读消息，不静默空白', () => {
 test('属性：矩形截面尺寸按"宽 × 高"显示，其他形状按键值展开', () => {
   assert.equal(sectionDimensions(SECTION_RECT), '宽 300 mm × 高 600 mm')
   assert.match(sectionDimensions(SECTION_LIBRARY), /^h 300 mm · b 300 mm · tw 10 mm · tf 15 mm$/)
-  assert.equal(sectionDimensions({ shape: 'rect', params: {} }), '未给出尺寸')
-  assert.equal(sectionDimensions({ shape: 'rect', params: { b: 'x', h: null } }), '未给出尺寸')
+  assert.equal(sectionDimensions({ shape: 'rect', params: {} }), t('workbench.dimensions-missing'))
+  assert.equal(sectionDimensions({ shape: 'rect', params: { b: 'x', h: null } }), t('workbench.dimensions-missing'))
 })
 
 test('属性：选择 id 非有限、引用 id 非有限时不显示 #NaN / #undefined', () => {
@@ -163,8 +165,8 @@ test('属性：选择 id 非有限、引用 id 非有限时不显示 #NaN / #und
     ],
   })
   const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
-  assert.equal(valueOf(properties, '截面'), '未指定')
-  assert.equal(valueOf(properties, '材料'), '未指定')
+  assert.equal(valueOf(properties, t('workbench.section')), t('workbench.unspecified'))
+  assert.equal(valueOf(properties, t('workbench.material')), t('workbench.unspecified'))
 
   const missing = buildProperties({
     document: sampleDocument(),
@@ -198,15 +200,15 @@ test('属性：选中连接显示编号/名称/两端坐标与 6 个刚度（0 =
     selection: { kind: 'link', id: 12 },
   })
   assert.equal(properties.title, '连接 #12 · 端部弹簧')
-  assert.deepEqual(valueOf(properties, '编号'), '#12')
-  assert.deepEqual(valueOf(properties, '名称'), '端部弹簧')
-  assert.equal(valueOf(properties, '端点 1'), '(6.000, 0.000, 4.000)')
-  assert.equal(valueOf(properties, '端点 2'), '(6.000, 0.000, 3.999)')
+  assert.deepEqual(valueOf(properties, t('workbench.id')), '#12')
+  assert.deepEqual(valueOf(properties, t('workbench.link.name')), '端部弹簧')
+  assert.equal(valueOf(properties, t('workbench.link.endpoint1')), '(6.000, 0.000, 4.000)')
+  assert.equal(valueOf(properties, t('workbench.link.endpoint2')), '(6.000, 0.000, 3.999)')
   // 6 个刚度行：平动 UX/UY/UZ、转动 RX/RY/RZ；0 明确写"不连接"。
-  assert.equal(valueOf(properties, '平动 UX'), '不连接')
+  assert.equal(valueOf(properties, '平动 UX'), t('workbench.link.not-connected'))
   assert.equal(valueOf(properties, '平动 UZ'), '1e6 N/m')
-  assert.equal(valueOf(properties, '转动 RX'), '不连接')
-  assert.equal(valueOf(properties, '转动 RZ'), '不连接')
+  assert.equal(valueOf(properties, '转动 RX'), t('workbench.link.not-connected'))
+  assert.equal(valueOf(properties, '转动 RZ'), t('workbench.link.not-connected'))
 })
 
 test('属性：连接选中不存在时明确说"不在当前文档中"', () => {

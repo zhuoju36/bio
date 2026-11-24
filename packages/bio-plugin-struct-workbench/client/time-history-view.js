@@ -33,6 +33,7 @@
  * 一帧一点画既没有新增信息，也会让挂载明显变慢。
  */
 
+import { t } from './i18n.js'
 import { formatNumber, toDisplayLength, toDisplayRotation } from './units.js'
 
 /** 峰值表最多列多少行（按峰值绝对值降序）。 */
@@ -85,7 +86,7 @@ export function locateDof(index, dofs) {
   const component = index % dofs
   const name = componentName(component)
   if (name === undefined) return undefined
-  return { node, component, location: `结点 ${node} · ${name}` }
+  return { node, component, location: t('workbench.th.location', { node, name }) }
 }
 
 /** 峰值的显示文本（平动 mm / 转动 rad；非有限值原样标注，不归零）。 */
@@ -96,7 +97,9 @@ export function peakText(value, component) {
 
 /** 该分量的纵轴标题。 */
 export function axisTitleOf(component) {
-  return isTranslationComponent(component) ? '位移 (mm)' : '转角 (rad)'
+  return isTranslationComponent(component)
+    ? t('workbench.th.axis-displacement')
+    : t('workbench.th.axis-rotation')
 }
 
 /**
@@ -131,26 +134,27 @@ export function buildTimeHistoryView(timeHistory, dofs, options = {}) {
       dofs,
       rows: [],
       selected: null,
-      problems: ['求解器返回的 timeHistory 不是对象：无法读取峰值 / 位移历史，请重新求解或升级内核。'],
+      problems: [t('workbench.th.bad-shape')],
       notes: [],
-      emptyText: '没有可显示的时程结果。',
+      emptyText: t('workbench.th.empty'),
       history: undefined,
       onSelect,
     }
   }
 
-  const caseName = typeof timeHistory.caseName === 'string' ? timeHistory.caseName : '（未登记工况名）'
+  const caseName =
+    typeof timeHistory.caseName === 'string' ? timeHistory.caseName : t('workbench.th.unnamed-case')
   const dt = isFiniteNumber(timeHistory.dt) && timeHistory.dt > 0 ? timeHistory.dt : undefined
   const steps =
     Number.isInteger(timeHistory.steps) && timeHistory.steps >= 1 ? timeHistory.steps : undefined
-  if (dt === undefined) problems.push('时程结果的 dt 不是正的有限数：无法给出时间轴。')
-  if (steps === undefined) problems.push('时程结果的 steps 不是 ≥ 1 的整数：无法给出时间轴。')
+  if (dt === undefined) problems.push(t('workbench.th.dt-invalid'))
+  if (steps === undefined) problems.push(t('workbench.th.steps-invalid'))
 
   const peakRecord =
     timeHistory.peak !== null && typeof timeHistory.peak === 'object' ? timeHistory.peak : undefined
   const peak = asArray(peakRecord?.displacements)
   if (peak.length === 0) {
-    problems.push('时程结果缺少逐自由度峰值（peak.displacements）：没有可显示的峰值表。')
+    problems.push(t('workbench.th.no-peak'))
   }
 
   const rows = []
@@ -158,7 +162,7 @@ export function buildTimeHistoryView(timeHistory, dofs, options = {}) {
   for (let index = 0; index < peak.length; index += 1) {
     const value = peak[index]
     if (!isFiniteNumber(value)) {
-      problems.push(`峰值的第 ${index} 个分量不是有限数：该自由度不参与峰值表。`)
+      problems.push(t('workbench.th.peak-non-finite', { index }))
       continue
     }
     const located = locateDof(index, dofs)
@@ -169,7 +173,7 @@ export function buildTimeHistoryView(timeHistory, dofs, options = {}) {
       dofText: `#${index}`,
       location:
         located?.location ??
-        `分量 #${index}（dofs=${String(dofs)} 无法解释，按位移显示）`,
+        t('workbench.th.dof-unexplained', { index, dofs: String(dofs) }),
       valueText: peakText(value, component),
       magnitude,
       component,
@@ -206,33 +210,23 @@ export function buildTimeHistoryView(timeHistory, dofs, options = {}) {
 
   if (rows.length > TIME_HISTORY_TOP_PEAKS) {
     notes.push(
-      `峰值表只列绝对值最大的 ${TIME_HISTORY_TOP_PEAKS} 个自由度（共 ${rows.length} 个）；` +
-        '其余自由度峰值同样在结果里，需要时请用工具表 / 后处理读取。',
+      t('workbench.th.top-note', { top: TIME_HISTORY_TOP_PEAKS, count: rows.length }),
     )
   }
   if (timeHistory.truncated === true) {
     notes.push(
       typeof timeHistory.truncatedReason === 'string' && timeHistory.truncatedReason.length > 0
         ? timeHistory.truncatedReason
-        : '位移历史因体积限制未随结果下发：只能显示峰值表，时间曲线不可用。',
+        : t('workbench.th.truncated'),
     )
   } else if (!Array.isArray(timeHistory.displacements)) {
-    notes.push(
-      '结果里没有位移历史（displacements 缺省）：峰值表可用，时间-位移曲线不可用。' +
-        '需要曲线请确认求解器导出了整条历史，且结果未被体积保护裁剪。',
-    )
+    notes.push(t('workbench.th.no-history'))
   }
   if (!Number.isInteger(dofs) || dofs < 1 || dofs > COMPONENT_NAMES.length) {
-    notes.push(
-      `结果的每结点自由度 dofs=${String(dofs)} 非法：峰值位置按"分量 #i"显示，` +
-        '坐标轴按位移（mm）画，不代表它真的是平动。',
-    )
+    notes.push(t('workbench.th.bad-dofs', { dofs: String(dofs) }))
   }
   if (rows.length > 0 && peak.length % Math.max(1, dofs) !== 0) {
-    notes.push(
-      `峰值分量数 ${peak.length} 不是每结点自由度 dofs=${String(dofs)} 的整数倍：` +
-        '"结点/自由度"标签可能错位，请以全局自由度编号（#i）为准。',
-    )
+    notes.push(t('workbench.th.misaligned', { count: peak.length, dofs: String(dofs) }))
   }
 
   const selected =
@@ -255,7 +249,7 @@ export function buildTimeHistoryView(timeHistory, dofs, options = {}) {
     selected,
     problems,
     notes,
-    emptyText: '没有可显示的峰值：求解器没有返回逐自由度峰值摘要。',
+    emptyText: t('workbench.th.empty-peaks'),
     history: timeHistory,
     onSelect,
   }
@@ -442,11 +436,13 @@ export function drawTimeHistoryCurve(canvas, series) {
  */
 export function curveCaption(series) {
   if (series === null || typeof series !== 'object') {
-    return '时间-位移曲线不可用：没有选中自由度或结果缺少位移历史。'
+    return t('workbench.th.caption-unavailable')
   }
-  return (
-    `横轴 t (s)：0 – ${formatNumber(series.tMax)} s（${series.values.length} 帧，` +
-    `dt = ${formatNumber(series.dt)} s）｜纵轴：${series.axisTitle}｜` +
-    `全局自由度 #${series.dof}`
-  )
+  return t('workbench.th.caption', {
+    max: formatNumber(series.tMax),
+    frames: series.values.length,
+    dt: formatNumber(series.dt),
+    axis: series.axisTitle,
+    dof: series.dof,
+  })
 }

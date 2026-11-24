@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { t } from '../i18n.js'
+
 import { buildLoads, describeLoad, renderLoads } from '../loads.js'
 import { createStubDocument, findByClass, findByTag, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
@@ -40,7 +42,7 @@ test('荷载：同一批样式被多个工况复用——反向索引必须看�
   assert.deepEqual(
     dead.reusedBy.map((item) => [item.caseName, item.factor]),
     [
-      ['恒载', 1],
+      [t('workbench.dead'), 1],
       ['恒载+风载', 1],
     ],
   )
@@ -49,7 +51,7 @@ test('荷载：同一批样式被多个工况复用——反向索引必须看�
   assert.deepEqual(
     wind.reusedBy.map((item) => [item.caseName, item.factor]),
     [
-      ['风载', 1],
+      [t('workbench.wind'), 1],
       ['恒载+风载', 0.6],
     ],
   )
@@ -91,12 +93,12 @@ test('荷载：工况行显示引用的样式名与系数（不是 id 堆）', (
 
 test('荷载：组合行显示引用的工况与分项系数', () => {
   const loads = buildLoads({ document: sampleDocument() })
-  const fundamental = loads.combinations.find((entry) => entry.combination.name === '基本组合')
+  const fundamental = loads.combinations.find((entry) => entry.combination.name === t('workbench.fundamental'))
   assert.deepEqual(
     fundamental.factors.map((item) => [item.loadCase?.name, item.value]),
     [
-      ['恒载', 1.2],
-      ['风载', 1.4],
+      [t('workbench.dead'), 1.2],
+      [t('workbench.wind'), 1.4],
     ],
   )
   const text = vnodeText(renderLoads({ document: sampleDocument() }))
@@ -159,7 +161,7 @@ test('荷载：只要有一层非空，仍按 ①/②/③ 三段显示', () => {
   // 非空的是工况：三段都回来，①/③ 各自说明"还缺什么"。
   const document = sampleDocument({
     patterns: [],
-    loadCases: [{ id: 50, name: '风载', patterns: [] }],
+    loadCases: [{ id: 50, name: t('workbench.wind'), patterns: [] }],
     loadCombinations: [],
   })
   const loads = buildLoads({ document })
