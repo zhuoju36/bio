@@ -47,6 +47,15 @@ export interface RibbonTabSpec {
 }
 
 /**
+ * 分组标题：字符串（注册时快照）或函数（`refresh()` 时重新求值）。
+ *
+ * 与 `group` 分开是必须的：`group` 是**分组键**，切语言后必须保持不变，
+ * 否则同一组命令会因为标题变成另一个字符串而被拆成两组；标题才是随语言
+ * 变化的显示文本。
+ */
+export type RibbonGroupLabel = string | (() => string)
+
+/**
  * 平台默认的七个选项卡。
  *
  * 顺序即显示顺序：建模 → 定义 → 荷载 → 分析 → 结果 → 视图 → 工具。
@@ -105,8 +114,23 @@ export interface RibbonCommand {
   readonly title: string | (() => string)
   /** 所属选项卡，例如 `model` | `define` | `load` | `analysis` | `result` | `view` | `tools`。 */
   readonly tab: string
-  /** 分组名，例如 `构件与板`、`结点与支座`。 */
+  /**
+   * 分组**稳定 id**，例如 `members`、`nodes-supports`。
+   *
+   * 这是分组键，不随界面语言变化：`orderedGroups()` 按它聚簇、排序，
+   * 切语言时组数必须不变。用户看到的组名由 {@link RibbonCommand.groupLabel}
+   * 决定；不写 `groupLabel` 时退回这个 id（老插件因此仍可只写中文组名，
+   * 只是那样切语言不会变）。
+   */
   readonly group: string
+  /**
+   * 分组显示文本。可以是**函数**：语言切换时 `refresh()` 重新求值。
+   *
+   * 与 `title` 同一套机制——字符串是注册时快照，函数在渲染/刷新时求值。
+   * 插件接 i18n 的写法是 `groupLabel: () => t('struct.group.members')`：
+   * 不在模块加载/注册时求值，否则字符串会在那一刻冻结成启动语言。
+   */
+  readonly groupLabel?: RibbonGroupLabel
   readonly order?: number
   readonly size?: RibbonButtonSize
   /** 图标：Inline SVG 字符串（24×24，`currentColor` 描边）。缺省用文字块占位。 */
@@ -298,7 +322,10 @@ interface CommandEntry {
   label: HTMLElement | null
   /** 解析后的选项卡 id；选项卡被注销时会被改到最后一个选项卡。 */
   tab: string
+  /** 分组稳定 id（分组键；不随语言变化）。 */
   readonly group: string
+  /** 分组标题来源；`undefined` 表示退回 group id。 */
+  readonly groupLabelSource: RibbonGroupLabel | undefined
   readonly order: number
   /** 注册顺序：同 order 的稳定排序依据。 */
   readonly seq: number
@@ -319,6 +346,23 @@ interface TabEntry {
   readonly seq: number
   readonly button: HTMLButtonElement
   readonly panel: HTMLElement
+}
+
+/**
+ * 一个已渲染分组的运行时状态。
+ *
+ * `renderAll()` 重建 DOM 后登记；`refresh()` 只改这两个节点的文字/aria，
+ * 不重建分组——分组键是稳定 id，语言变化不影响成员归属。
+ */
+interface GroupEntry {
+  /** 分组稳定 id（告警去重键）。 */
+  readonly id: string
+  /** 分组标题来源；`undefined` 时显示 id。 */
+  readonly labelSource: RibbonGroupLabel | undefined
+  /** 分组容器（`role="group"` 的 div），`aria-label` 要跟着标题一起变。 */
+  readonly container: HTMLElement
+  /** 底部的组标题节点。 */
+  readonly label: HTMLElement
 }
 
 /**
@@ -392,6 +436,38 @@ function resolveTitle(command: RibbonCommand, id: string, warn: (m: string) => v
     warn(t('bio-ui.ribbon.4', { p0: String(id) }))
   } catch (error) {
     warn(t('bio-ui.ribbon.5', { p0: String(id), p1: String(describeError(error)) }))
+  }
+  return id
+}
+
+/**
+ * 求值一个分组标题。
+ *
+ * 与 `resolveTitle` 同一套降级：函数抛错/返回空时退回**分组 id**（界面里
+ * 还能看到是哪一组）、告警按组 id 去重。返回空不能退回空串——分组标题
+ * 位置会塌掉，用户会以为这一组没有命令。
+ */
+function resolveGroupLabel(
+  source: RibbonGroupLabel | undefined,
+  id: string,
+  warn: (message: string) => void,
+  warned: Set<string>,
+): string {
+  if (source === undefined) return id
+  if (typeof source === 'string') return source
+  try {
+    const text = source()
+    if (typeof text === 'string' && text.trim() !== '') return text.trim()
+  } catch (error) {
+    if (!warned.has(id)) {
+      warned.add(id)
+      warn(t('bio-ui.ribbon.66', { p0: String(id), p1: String(describeError(error)) }))
+    }
+    return id
+  }
+  if (!warned.has(id)) {
+    warned.add(id)
+    warn(t('bio-ui.ribbon.67', { p0: String(id) }))
   }
   return id
 }
@@ -542,6 +618,15 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   // ── 状态 ────────────────────────────────────────────────────
   const tabs: TabEntry[] = []
   const commands = new Map<string, CommandEntry>()
+  /**
+   * 当前渲染出来的分组（按选项卡 × 组 id）。
+   *
+   * `refresh()` 靠它就地更新组标题；不保存它就只能在语言变化时 `renderAll()`
+   * 重建整个功能区，那会丢焦点、丢下拉菜单，也会让"切语言"变重。
+   */
+  const renderedGroups: GroupEntry[] = []
+  /** 组标题函数的告警去重：同一个组只告警一次，不随每次 refresh 刷屏。 */
+  const warnedGroupLabels = new Set<string>()
   let seq = 0
   let activeTab = ''
   let collapsed = options.collapsed === true
@@ -1229,7 +1314,13 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     return button
   }
 
-  /** 一个选项卡内按分组聚簇；组顺序取组内最小 order，同 order 按组名。 */
+  /**
+   * 一个选项卡内按**稳定分组 id**聚簇；组顺序取组内最小 order，同 order 按 id。
+   *
+   * 用 id 而不是显示名做键：切语言后标题会变，若按标题聚簇，同一组会被拆成
+   * 两组（新标题一组、还没刷新的旧标题一组）。按 id 聚簇时标题只是显示文本，
+   * 组数在切换语言前后必然一致。
+   */
   const orderedGroups = (entries: readonly CommandEntry[]): CommandEntry[][] => {
     const groups = new Map<string, CommandEntry[]>()
     for (const entry of entries) {
@@ -1255,6 +1346,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       entry.button = null
       entry.dropdown = null
     }
+    // 分组节点也是重建的：旧登记一并作废，refresh() 不能再去改已摘掉的节点。
+    renderedGroups.length = 0
     for (const tab of tabs) {
       const entries = [...commands.values()]
         .filter((entry) => entry.tab === tab.id)
@@ -1263,10 +1356,16 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       for (const groupEntries of orderedGroups(entries)) {
         const first = groupEntries[0]
         if (first === undefined) continue
+        const groupLabel = resolveGroupLabel(
+          first.groupLabelSource,
+          first.group,
+          warn,
+          warnedGroupLabels,
+        )
         const group = doc.createElement('div')
         group.className = 'bio-shell-ribbon-group'
         group.setAttribute('role', 'group')
-        group.setAttribute('aria-label', first.group)
+        group.setAttribute('aria-label', groupLabel)
 
         const items = doc.createElement('div')
         items.className = 'bio-shell-ribbon-items'
@@ -1277,10 +1376,16 @@ export function createRibbon(options: RibbonOptions): Ribbon {
 
         const label = doc.createElement('div')
         label.className = 'bio-shell-ribbon-group-label'
-        label.textContent = first.group
+        label.textContent = groupLabel
 
         group.append(items, label)
         tab.panel.append(group)
+        renderedGroups.push({
+          id: first.group,
+          labelSource: first.groupLabelSource,
+          container: group,
+          label,
+        })
       }
     }
     updateActiveTabUi()
@@ -1379,6 +1484,31 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     if (group === '') {
       throw new Error(t('bio-ui.ribbon.49', { p0: String(id) }))
     }
+    // groupLabel 可选；给了就必须可用。函数在注册时**探一次**只为早报错，
+    // 不保存求值结果——保存结果正是"模块加载时冻结语言"的老 bug。
+    let groupLabelSource: RibbonGroupLabel | undefined
+    const rawGroupLabel: unknown = command.groupLabel
+    if (rawGroupLabel !== undefined) {
+      if (typeof rawGroupLabel === 'string') {
+        const trimmed = rawGroupLabel.trim()
+        if (trimmed === '') throw new Error(t('bio-ui.ribbon.68', { p0: String(id) }))
+        groupLabelSource = trimmed
+      } else if (typeof rawGroupLabel === 'function') {
+        try {
+          const probe = (rawGroupLabel as () => unknown)()
+          if (typeof probe !== 'string' || probe.trim() === '') {
+            throw new Error(t('bio-ui.ribbon.69'))
+          }
+        } catch (error) {
+          throw new Error(
+            t('bio-ui.ribbon.70', { p0: String(id), p1: String(describeError(error)) }),
+          )
+        }
+        groupLabelSource = rawGroupLabel as () => string
+      } else {
+        throw new Error(t('bio-ui.ribbon.68', { p0: String(id) }))
+      }
+    }
     if (commands.has(id)) {
       throw new Error(t('bio-ui.ribbon.50', { p0: String(id) }))
     }
@@ -1419,6 +1549,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       id,
       title: titleIsFunction ? (rawTitle as () => string) : (rawTitle as string).trim(),
       group,
+      ...(groupLabelSource === undefined ? {} : { groupLabel: groupLabelSource }),
       ...(size === command.size ? {} : { size }),
     }
     const entry: CommandEntry = {
@@ -1428,6 +1559,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       label: null,
       tab: tabId,
       group,
+      groupLabelSource,
       order: readOrder(command.order, warn, t('bio-ui.ribbon.56', { p0: String(id) })),
       seq,
       button: null,
@@ -1522,6 +1654,14 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       tab.panel.setAttribute('aria-label', next)
     }
     applyCollapsed()
+    // 分组标题（函数）在这里重新求值：语言切换只改显示文本，**不重排分组**，
+    // 组 id 没变、成员归属不变，组数也就不会变。只在文字真的变了才写 DOM。
+    for (const rendered of renderedGroups) {
+      const next = resolveGroupLabel(rendered.labelSource, rendered.id, warn, warnedGroupLabels)
+      if (rendered.label.textContent === next) continue
+      rendered.label.textContent = next
+      rendered.container.setAttribute('aria-label', next)
+    }
     for (const entry of commands.values()) {
       // 下拉命令：refresh 重新求值 options()/selected()（工况会随求解变化），
       // 标签与可用性都在 syncDropdown() 里一次算完。

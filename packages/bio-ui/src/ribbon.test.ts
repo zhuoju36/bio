@@ -563,6 +563,62 @@ test('功能区：未知选项卡的命令告警并放到最后一个选项卡�
   assert.equal(commandButton(tabPanel(root, 'model'), 'plug.model.lost'), undefined)
 })
 
+test('功能区：groupLabel 函数在 refresh() 重新求值，组数不变且成员归属不变', () => {
+  const { root, ribbon } = createHarness()
+  // 用可变 locale 模拟 t()：函数每次 refresh 都现算，不保存注册时的结果。
+  let locale: 'zh-CN' | 'en-US' = 'zh-CN'
+  const members = () => (locale === 'zh-CN' ? '构件与板' : 'Members')
+  const nodes = () => (locale === 'zh-CN' ? '节点与支座' : 'Nodes & Supports')
+  ribbon.registerCommand(
+    command({ id: 'plug.model.a', group: 'members', groupLabel: members, order: 10 }),
+  )
+  ribbon.registerCommand(
+    command({ id: 'plug.model.b', group: 'members', groupLabel: members, order: 20 }),
+  )
+  ribbon.registerCommand(command({ id: 'plug.model.c', group: 'nodes', groupLabel: nodes, order: 5 }))
+
+  const model = tabPanel(root, 'model')
+  assert.deepEqual(groupLabels(model), ['节点与支座', '构件与板'])
+
+  locale = 'en-US'
+  ribbon.refresh()
+  // 关键回归：切语言后仍是两组。分组键是稳定 id，显示名变化不拆组。
+  assert.deepEqual(groupLabels(model), ['Nodes & Supports', 'Members'], '组标题随 refresh 换成英文')
+  assert.deepEqual(
+    buttonsOfGroup(model, 'Members').map((button) => button.dataset['command']),
+    ['plug.model.a', 'plug.model.b'],
+    '命令归属按组 id 不变',
+  )
+  const group = byClass(model, 'bio-shell-ribbon-group').find(
+    (element) => byClassOne(element, 'bio-shell-ribbon-group-label')?.textContent === 'Members',
+  )
+  assert.equal(group?.getAttribute('aria-label'), 'Members', 'aria-label 与显示标题同步')
+
+  // 再切一次：组数仍然不变，不会因为"标题在变"累积出第三组。
+  locale = 'zh-CN'
+  ribbon.refresh()
+  assert.equal(groupLabels(model).length, 2)
+  assert.deepEqual(groupLabels(model), ['节点与支座', '构件与板'])
+})
+
+test('功能区：没有 groupLabel 时用 group id 当标题；groupLabel 非法时注册即报错', () => {
+  const { root, ribbon } = createHarness()
+  ribbon.registerCommand(command({ id: 'plug.model.plain', group: 'members', order: 10 }))
+  assert.deepEqual(groupLabels(tabPanel(root, 'model')), ['members'])
+
+  assert.throws(
+    () => ribbon.registerCommand(command({ id: 'plug.model.bad1', group: 'G', groupLabel: '  ' })),
+    /groupLabel/,
+  )
+  assert.throws(
+    () =>
+      ribbon.registerCommand(
+        command({ id: 'plug.model.bad2', group: 'G', groupLabel: () => '' }),
+      ),
+    /分组标题函数不可用/,
+  )
+})
+
 test('功能区：命令 id 重复、空 id、缺标题、缺分组都抛可操作的错误', () => {
   const { ribbon } = createHarness()
   ribbon.registerCommand(command({ id: 'plug.model.member', group: 'G' }))
