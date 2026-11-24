@@ -6568,6 +6568,8 @@ export function deriveAnalysisModel(
   // "Link 用坐标对而不是结点 id"在派生里的落地。
   // 放在剔除孤立结点之前：Link 用到的结点必须被保留，否则单元会指向不存在的结点。
   const linkIds = new Set<number>()
+  /** 连接单元 id → 对应的文档层 Link id（悬空端点 warning 要同时点名两者）。 */
+  const linkOfElement = new Map<number, number>()
   for (const link of links) {
     // 派生是公开入口（AGENTS §3），不能假设文档校验器已经跑过；畸形输入在这里
     // 显式失败并点名原因，而不是让后续 nodeKey / 刚度访问抛原生 TypeError。
@@ -6592,6 +6594,7 @@ export function deriveAnalysisModel(
       nodes: [n1, n2],
       props: { k1, k2, k3, k4, k5, k6 },
     })
+    linkOfElement.set(elementId, link.id)
     // 内核允许 n1 == n2（add_element 不检查），但四个刚度项在同一自由度上
     // 互相抵消 → 刚度贡献为零。这**不是**错误、也不是"很软的连接"，
     // 而是文档层无法表达"同坐标但身份不同的两个结点"的直接后果；
@@ -6671,6 +6674,76 @@ export function deriveAnalysisModel(
     tolerance: rules.nodeTolerance,
   }
   const restraints = deriveRestraints(supports, memberById, anchorContext, dofs)
+
+  // ── 悬空端点：某个结点只有一条 Link 提供刚度 ────────────────────
+  // 这是用户最自然的用法（"在悬臂端和 1 mm 外的一点之间加一条 kz 弹簧"）却会在
+  // 求解时报 MATRIX_SINGULAR：那个端点只有 Link 的 6 个刚度，k = 0 的分量完全
+  // 不连接，整体刚度矩阵对应行全零。错误离原因太远（"奇异矩阵"看不出是哪条
+  // 连接），所以在派生期点名端点并给出坐标，让用户能在模型树里找到它。
+  //
+  // 判定条件（保守：宁多报一条 warning，也不让用户拿 MATRIX_SINGULAR 去猜）：
+  //  - 该结点只被**一个**单元引用（`new Set(element.nodes)`：自连接只算一次）；
+  //  - 那个单元是 link；
+  //  - 该结点上没有支座（`restraints` 已按最终结点编号给出）。
+  // 同结点自连接（n1 === n2）交给 `link-self-connection`，这里不重复报。
+  //
+  // 已知边界：6 个刚度分量**全非零**的 Link 会把该端点绑在另一端上，是否奇异
+  // 取决于另一端——这条 warning 仍会报（"只被一个 link 引用"仍是事实），属于
+  // 保守提示；用户据坐标能自行判断。把它升级成 error 或做逐自由度分析需要
+  // 整体刚度矩阵的连通性信息，派生层（纯函数）拿不到。
+  const elementRefCount = new Map<number, number>()
+  const nodeHasNonLinkElement = new Set<number>()
+  for (const element of elements) {
+    for (const node of new Set(element.nodes)) {
+      elementRefCount.set(node, (elementRefCount.get(node) ?? 0) + 1)
+      if (element.type !== LINK_ELEMENT_TYPE.id) nodeHasNonLinkElement.add(node)
+    }
+  }
+  const supportedNodes = new Set(restraints.map((restraint) => restraint.node))
+  for (const element of elements) {
+    if (element.type !== LINK_ELEMENT_TYPE.id) continue
+    const linkId = linkOfElement.get(element.id)
+    if (linkId === undefined) {
+      throw new Error(
+        `派生内部不一致：连接单元 ${element.id} 没有对应的文档层 Link id；请报告这个缺陷。`,
+      )
+    }
+    const [first, second] = element.nodes
+    if (first === undefined || second === undefined) {
+      throw new Error(
+        `派生内部不一致：连接单元 ${element.id} 的结点不足两个（${element.nodes.join(', ')}）；` +
+          '请报告这个缺陷。',
+      )
+    }
+    // 同结点自连接：刚度贡献为零的结论由 `link-self-connection` 说明，
+    // 再标"端点悬空"只会让同一件事报两条 warning。
+    if (first === second) continue
+    const ends = [
+      ['i', first],
+      ['j', second],
+    ] as const
+    for (const [end, node] of ends) {
+      if ((elementRefCount.get(node) ?? 0) > 1) continue
+      if (nodeHasNonLinkElement.has(node)) continue
+      if (supportedNodes.has(node)) continue
+      const coords = nodeCoords.get(node)
+      if (coords === undefined) {
+        throw new Error(
+          `派生内部不一致：连接单元 ${element.id} 引用的结点 ${node} 不在结点表中；请报告这个缺陷。`,
+        )
+      }
+      warnings.push({
+        code: 'link-dangling-endpoint',
+        message:
+          `连接单元 #${element.id}（Link ${linkId}）的端点 ${end} ` +
+          `(${coords.map((value) => value.toFixed(3)).join(', ')}) ` +
+          '只被该连接单元引用，没有其它构件或支座提供刚度——求解会因 MATRIX_SINGULAR 失败。' +
+          '请让该端点连到构件/板，或改掉这条连接，或给这个点加一个支座' +
+          '（当前支座只能锚在构件端点上，孤立结点不行）。',
+      })
+    }
+  }
+
   const derivedCases = deriveLoadCases(
     loadCasesInput,
     patterns,
