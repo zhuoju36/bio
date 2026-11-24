@@ -619,11 +619,12 @@ export const workbenchMessages = {
     'workbench.tables.component-no-displacements': '结果里没有位移数组，无法给出位移极值；不显示 0。',
     'workbench.tables.component-no-dofs': '结果里没有每结点自由度数（dofs），无法区分平动与转角，不给位移极值。',
     'workbench.tables.component-no-translation': '位移里没有平动分量（只有转角），不给出位移极值。',
+    'workbench.tables.component-unsolved-hint': '点「求解」（F5）后，这里按构件列出所选分量的极值（绝对值最大的端）。',
     'workbench.tables.component-empty-title': '没有可显示的分量结果',
     'workbench.tables.component-empty-hint': '换个分量，或先求解；空表不代表内力和位移是 0。',
     'workbench.tables.component-note': '共 {count} 行（每根构件取绝对值最大的端，按绝对值降序）。',
     'workbench.tables.component-skipped': '跳过 {count} 条畸形端力（长度不是 12 / 非有限值 / 映射缺单元）。',
-    'workbench.tables.component-displacement-note': '位移是结点量：没有构件→结点映射，按工况给出平动峰值（构件/端显示 —）。',
+    'workbench.tables.component-displacement-note': '位移是自由度结果：没有构件→自由度映射，按工况给出平动峰值（构件/端显示 —）。',
 
     // ── 工况对话框（新建 / 编辑） ────────────────────────────────────
     'workbench.case.type.linear-static': "线性静力",
@@ -1593,6 +1594,7 @@ export const workbenchMessages = {
     'workbench.tables.component-no-displacements': 'The result has no displacement array, so displacement extremes cannot be given; 0 is not shown instead.', // needs-review
     'workbench.tables.component-no-dofs': 'The result has no degrees of freedom per node (dofs), so translation cannot be told apart from rotation; displacement extremes are not given.', // needs-review
     'workbench.tables.component-no-translation': 'The displacement array has no translational components (rotation only), so displacement extremes are not given.', // needs-review
+    'workbench.tables.component-unsolved-hint': 'Click "Solve" (F5); this table then lists the selected component\'s extreme per member (largest end by absolute value).', // needs-review
     'workbench.tables.component-empty-title': 'No component results to show', // needs-review
     'workbench.tables.component-empty-hint': 'Pick another component, or solve first; an empty table does not mean the internal forces and displacements are 0.', // needs-review
     'workbench.tables.component-note': '{count} rows (largest end per member by absolute value, sorted descending).', // needs-review

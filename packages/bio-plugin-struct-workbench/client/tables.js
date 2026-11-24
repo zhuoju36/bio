@@ -868,7 +868,7 @@ export function buildComponentResultTable(view, component, range) {
   if (run === undefined) {
     return emptyTableModel(columns, {
       title: t('workbench.not-solved'),
-      hint: t('workbench.tables.results-unsolved-hint'),
+      hint: t('workbench.tables.component-unsolved-hint'),
     })
   }
   const cases = run?.result?.cases
