@@ -2662,17 +2662,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const snapAtCursor = () => {
       if (lastPointer === null || lastClientPointer === null) return undefined
       const plane = scenePlaneOf(activeWorkplane())
-      const hit = rayHitOnPlane(lastPointer, plane)
+      // `rayHitOnPlane` 返回的是**点**（不是 `{point}`）；把点直接喂给网格吸附。
+      const planePoint = rayHitOnPlane(lastPointer, plane)
       const spacingMillimetres =
-        workplaneState.axis === 'xy'
-          ? (activeWorkplane().gridSpacing ?? 1000)
-          : 1000
+        workplaneState.axis === 'xy' ? (activeWorkplane().gridSpacing ?? 1000) : 1000
       return snapDrawPoint({
         cursor: lastClientPointer,
         candidates: drawCandidates(),
         project: projectToCanvas,
         plane,
-        planePoint: hit?.point,
+        planePoint,
         gridSpacing: spacingMillimetres / MM_PER_METRE,
       })
     }
