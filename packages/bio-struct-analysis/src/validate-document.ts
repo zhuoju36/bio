@@ -1323,6 +1323,80 @@ function checkLinks(
 }
 
 /**
+ * 校验**孤立结点**（`ProjectDocument.isolatedNodes`）。
+ *
+ * 这个字段是 3D 点画的锚点，不是分析实体，所以检查口径与构件/支座不同：
+ *
+ * | 问题 | 后果 | 级别 |
+ * |---|---|---|
+ * | 不是 3 个有限数 | 无法作为吸附/画点锚点，`nodeKey` 得到 `NaN` | error |
+ * | 与另一个孤立结点同坐标（`nodeKey` 容差内） | 只是重复点，无物理意义 | warning |
+ * | 与某个构件端点重合 | 该点已被构件端点取代，派生结点以构件为准 | warning |
+ *
+ * 全部是"报问题并继续"：条目来自手改 JSON 时可能是 `null` / 字符串 / 下标越界，
+ * 校验器不能抛 TypeError（AGENTS §3）。坐标重合**不报 error** 是有意为之——
+ * 重复点不会让模型算错，只说明用户该删掉一个；报 error 会把文档挡在门外，
+ * 而用户正需要进来删它。
+ *
+ * @param rawNodes **未过滤**的原始条目（畸形条目也要能报 `node-malformed`）
+ * @param members 文档构件（取 `points` 首末点作为端点，与派生 `i`/`j` 同口径）
+ */
+function checkIsolatedNodes(
+  rawNodes: readonly unknown[],
+  members: readonly DocumentMember[],
+  add: AddIssue,
+): void {
+  /** 坐标 → 第一次出现的下标（用于重复点提示）。 */
+  const seen = new Map<string, number>()
+  /** 构件端点坐标 → `构件 #id 的 i/j 端`（用于"已被端点取代"提示）。 */
+  const endpoints = new Map<string, string>()
+  for (const member of members) {
+    const points: unknown = member.points
+    if (!Array.isArray(points) || points.length === 0) continue
+    const first: unknown = points[0]
+    const last: unknown = points[points.length - 1]
+    if (isPoint3(first)) endpoints.set(nodeKey(first), `构件 ${formatScalar(member.id)} 的 i 端`)
+    if (isPoint3(last)) endpoints.set(nodeKey(last), `构件 ${formatScalar(member.id)} 的 j 端`)
+  }
+
+  for (const [index, entry] of rawNodes.entries()) {
+    if (!isPoint3(entry)) {
+      add(
+        'node-malformed',
+        `isolatedNodes[${formatScalar(index)}]=${describeValue(entry)} 不是 3 个有限数（米）；` +
+          '已跳过该条。孤立结点是点画锚点，坐标必须是有限的 [x, y, z]。',
+        'error',
+        `isolatedNodes[${index}]`,
+      )
+      continue
+    }
+    const key = nodeKey(entry)
+    const duplicate = seen.get(key)
+    if (duplicate !== undefined) {
+      add(
+        'node-duplicate',
+        `孤立结点 ${formatPoint(entry)} 与 isolatedNodes[${formatScalar(duplicate)}] 落在同一位置` +
+          `（结点容差 ${NODE_SNAP_TOLERANCE} m）：重复点没有意义，删掉一个即可（不阻断编辑与派生）。`,
+        'warning',
+        `isolatedNodes[${index}]`,
+      )
+    } else {
+      seen.set(key, index)
+    }
+    const endpoint = endpoints.get(key)
+    if (endpoint !== undefined) {
+      add(
+        'node-coincides-with-endpoint',
+        `孤立结点 ${formatPoint(entry)} 与${endpoint}重合：该位置已经由构件端点形成结点，` +
+          '这个孤立结点已被取代、不会被派生，建议删除（不阻断编辑与派生）。',
+        'warning',
+        `isolatedNodes[${index}]`,
+      )
+    }
+  }
+}
+
+/**
  * 构件的集中塑性铰（{@link DocumentMember.plasticHinge}）检查。
  *
  * 返回值表示"本次分析里塑性铰会**真正生效**"（梁柱 + `nonlinear-static`）。
@@ -1574,6 +1648,23 @@ export function validateProjectDocument(
   // 会抛 TypeError，违反"校验器不抛异常"的承诺）。
   const rawLinks = doc.links === undefined ? [] : arrayOf<unknown>(doc.links, 'links', add)
   const links = rawLinks.filter((link): link is DocumentLink => isRecord(link))
+  // `isolatedNodes` 同样是**可选**字段；显式给了 `null` / 标量仍是坏数据。
+  // 这里不用 `arrayOf`：它的元素契约是"对象"，而本字段的元素是 `[x,y,z]` 数组，
+  // 交给 checkIsolatedNodes 逐条报 `node-malformed` 才能指出是第几条坏。
+  let rawIsolatedNodes: readonly unknown[] = []
+  if (doc.isolatedNodes !== undefined) {
+    if (Array.isArray(doc.isolatedNodes)) {
+      rawIsolatedNodes = doc.isolatedNodes
+    } else {
+      add(
+        'document-malformed',
+        `文档字段 isolatedNodes 必须是孤立结点坐标数组（每个 [x, y, z]，米），` +
+          `实际 ${describeValue(doc.isolatedNodes)}；已跳过该字段，其余问题仍会列出。`,
+        'error',
+        'isolatedNodes',
+      )
+    }
+  }
   const patterns = arrayOf<LoadPattern>(doc.patterns, 'patterns', add)
   const loadCases = arrayOf<DocumentLoadCase>(doc.loadCases, 'loadCases', add)
   const loadCombinations = arrayOf<DocumentLoadCombination>(
@@ -3289,6 +3380,9 @@ export function validateProjectDocument(
 
   // ── Link：坐标、刚度、自连接提示 ─────────────────────────────────
   checkLinks(rawLinks, add)
+
+  // ── 孤立结点：点画锚点的形状与重复/被端点取代提示 ─────────────────
+  checkIsolatedNodes(rawIsolatedNodes, members, add)
 
   // ── 工况：类型 / 专属参数 / 荷载引用 / 续算合法性 ─────────────────
   // 规则编号对应 ADR-0024 §1 与 §3（任务书里的 R1–R5）。

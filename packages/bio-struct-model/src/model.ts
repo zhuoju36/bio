@@ -30,6 +30,7 @@ import type {
   Group,
   LoadPattern,
   MaterialDef,
+  Point3,
   ProjectDocument,
   SectionDef,
   Support,
@@ -64,6 +65,13 @@ export interface StructModel {
   /** 通用分组（ADR-0017 §三）；核心不认识"楼层"。 */
   readonly groups?: readonly Group[]
   readonly supports?: readonly Support[]
+  /**
+   * 孤立结点（点画锚点；不参与分析、不能直接加支座/荷载）。
+   *
+   * 只是 `ProjectDocument.isolatedNodes` 的透传：新建最小模型时通常没有，
+   * 打开已有文档时**原样保留**（由 `isProjectDocument` 分支直接透传）。
+   */
+  readonly isolatedNodes?: readonly Point3[]
   /**
    * 荷载样式：可复用的荷载组（`样式 → 工况 → 组合` 的第一级）。
    *
