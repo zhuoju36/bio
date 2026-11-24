@@ -1,0 +1,14 @@
+[after] 状态栏（求解后立即）：派生 default/v28 · 求解 135 ms · ⚠ 0 个提示
+[after] 状态栏（7 秒后）：派生 default/v28 · 求解 135 ms · ⚠ 0 个提示
+SHOT p43-after-overview.png
+SHOT p43-after-results.png
+SHOT p43-after-analysis.png
+SHOT p43-after-tables.png
+[after] 结果表头：工况 | 最大位移 | 位置 | 最大弯矩 | 位置 | 支座反力
+SHOT p43-after-results-table.png
+[after] 打开空荷载文档：HTTP 200 ok=true
+[after] 空荷载面板：还没有荷载数据：先建一个荷载样式，再建工况和组合。+ 新建样式
+[after] 空荷载按钮：["+ 新建样式"]
+SHOT p43-after-loads-empty.png
+[after] 七条验收断言全部通过
+[after] 控制台错误：[]

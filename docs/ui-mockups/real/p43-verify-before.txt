@@ -1,0 +1,13 @@
+[before] 状态栏（求解后立即）：femrs 0.1.0 · 361 ms · 输入哈希 a54cc427
+[before] 状态栏（7 秒后）：femrs 0.1.0 · 361 ms · 输入哈希 a54cc427
+SHOT p43-before-overview.png
+SHOT p43-before-results.png
+SHOT p43-before-analysis.png
+SHOT p43-before-tables.png
+[before] 结果表头：工况 | 最大位移 | 位置 | 最大弯矩 | 位置 | 支座反力
+SHOT p43-before-results-table.png
+[before] 打开空荷载文档：HTTP 200 ok=true
+[before] 空荷载面板：荷载（样式 → 工况 → 组合）0 个样式 · 0 个工况 · 0 个组合① 荷载样式（0）+ 新建样式没有荷载样式。点「+ 新建样式」创建，再用「施加荷载」给它加一条荷载。② 荷载工况（0）没有荷载工况。点「新建工况」选择它要引用哪些样式。③ 荷载组合（0）没有荷载组合。点「新建组合」给工况分项系数。
+[before] 空荷载按钮：["+ 新建样式"]
+SHOT p43-before-loads-empty.png
+[before] 控制台错误：[]
