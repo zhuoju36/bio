@@ -262,6 +262,11 @@ test('Link update：未知字段 / 未知 id / 坏刚度 / 全零都拒绝且文
     '未知字段',
   )
   expectIssue(
+    linksRequest(service, { action: 'update', id: 9, patch: {} }),
+    'link-patch-empty',
+    '空 patch',
+  )
+  expectIssue(
     linksRequest(service, { action: 'update', id: 9, patch: { stiffness: [0, 0, NaN, 0, 0, 0] } }),
     'link-stiffness-nonfinite',
     'NaN 刚度',

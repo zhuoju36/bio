@@ -1112,7 +1112,8 @@ function parseLinkDefinition(
  * 语义与 `StructModelStore.updateLink` 一致：省略的字段不修改；`name: null`
  * （或空字符串）清除名称；未知字段显式拒绝（拼错的键被静默忽略会让用户
  * 以为改成功了）。`positions` / `stiffness` 只校验**给了的**字段，合并后的
- * 整条定义由 store 再校验一次。
+ * 整条定义由 store 再校验一次。**一个字段都没给**的 patch 也拒绝：它会压一个
+ * 没有内容的撤销步。
  */
 function parseLinkPatch(
   raw: unknown,
@@ -1286,6 +1287,19 @@ function parseLinkPatch(
         : { name }),
     ...(positions === undefined ? {} : { positions }),
     ...(stiffness === undefined ? {} : { stiffness }),
+  }
+  if (Object.keys(patch).length === 0) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'link-patch-empty',
+          'patch 没有任何可改字段（name / positions / stiffness 至少给一个）：' +
+            '空更新会压一个没有内容的撤销步，也让用户以为改动生效了。',
+          'patch',
+        ),
+      ],
+    }
   }
   return { ok: true, patch }
 }
