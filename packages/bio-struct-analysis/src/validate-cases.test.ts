@@ -131,7 +131,7 @@ function timeHistoryCase(
       ...(options.modalCase === undefined ? {} : { modalCase: options.modalCase }),
       dt: options.dt ?? 0.01,
       steps: options.steps ?? 100,
-      loads: [{ node: 1, dof: 0, kind: 'const', a: 1000 }],
+      loads: [{ target: { member: 1, end: 'j' }, dof: 0, kind: 'const', a: 1000 }],
     },
   }
 }

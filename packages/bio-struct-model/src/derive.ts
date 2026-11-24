@@ -1651,6 +1651,22 @@ export interface DerivationResult {
    * 把近似当成精确。
    */
   readonly warnings: readonly DerivationWarning[]
+  /**
+   * 派生过程中产生的**信息**（既不是错误也不是警告，但会改变"结果是不是
+   * 用户以为的那一份"）。
+   *
+   * 目前只有时程荷载的施加点映射：
+   *  - `timeseries-node-remapped`：`target` 解析出的结点号与文档里记录的
+   *    `node`（上一次派生得到的编号）不同——提示"我改了构件，这条荷载的
+   *    作用点跟着变了"。派生**不报错**（这是正常且必然的），只是让变化可见；
+   *  - `timeseries-node-legacy`：旧文档只有 `node`，派生按它回退；校验器会
+   *    报 error 要求改成构件端点，但派生仍如实说明"这次用了哪个结点号"。
+   *
+   * 为什么单独一档而不是塞进 `warnings`：warning 的语义是"结果可能不可靠"，
+   * 而这条映射变化是**正确**的派生结果。混在一起会让"时程荷载映射变了"与
+   * "变截面只能插值"看起来同等严重。
+   */
+  readonly infos: readonly DerivationInfo[]
   /** 本次使用的规则指纹。 */
   readonly fingerprint: string
   /**
@@ -1755,6 +1771,20 @@ export interface DerivationWarning {
   /** 可操作说明：哪根构件、为什么有这个警告、可以怎么消除。 */
   readonly message: string
   /** 相关构件 id（若警告来自某个构件的派生）。 */
+  readonly member?: number
+}
+
+/**
+ * 派生**信息**（见 {@link DerivationResult.infos}）。
+ *
+ * 与 warning 同一套字段：`code` 稳定可分派，`message` 必须可操作。
+ */
+export interface DerivationInfo {
+  /** 稳定问题码；调用方按它分派，不要解析 message。 */
+  readonly code: string
+  /** 可操作说明：哪条荷载、哪个构件端点、编号从多少变成多少。 */
+  readonly message: string
+  /** 相关构件 id（若信息来自某个构件）。 */
   readonly member?: number
 }
 
@@ -4584,6 +4614,8 @@ interface DerivedLoadCases {
   readonly cases: readonly AnalysisCase[]
   /** 工况名 → 贡献自重的样式说明（只含最终 gravity ≠ 0 的工况）。 */
   readonly gravityPatternsByCase: ReadonlyMap<string, readonly string[]>
+  /** 荷载派生产生的信息（施加点映射变化 / 旧式结点锚点）；见 {@link DerivationInfo}。 */
+  readonly infos: readonly DerivationInfo[]
 }
 
 /**
@@ -4672,6 +4704,8 @@ function deriveLoadCases(
   const cases: AnalysisCase[] = []
   const gravityPatternsByCase = new Map<string, readonly string[]>()
   const seenNames = new Set<string>()
+  /** 非阻断信息；随 DerivationResult 返回（见 DerivationInfo）。 */
+  const infos: DerivationInfo[] = []
 
   for (const [index, loadCase] of input.entries()) {
     if (!isRecord(loadCase)) {
@@ -4739,7 +4773,15 @@ function deriveLoadCases(
     }
 
     // 时程荷载先解析：它决定"loads 为空"是不是错误。
-    const timeSeries = deriveTimeSeries(analysisCase, name, nodeCoords, dofs)
+    const timeSeries = deriveTimeSeries(
+      analysisCase,
+      name,
+      members,
+      nodeCoords,
+      context,
+      dofs,
+      infos,
+    )
 
     // 施加载荷的类型：没有荷载的工况算出来是零，却会以"已求解"的身份进结果。
     // 例外：时程外载来自 spec.loads（允许不带静态样式）；模态 / 屈曲 / 反应谱 /
@@ -5022,19 +5064,102 @@ function deriveLoadCases(
     if (gravityTotal !== 0) gravityPatternsByCase.set(name, gravitySources)
   }
 
-  return { cases, gravityPatternsByCase }
+  return { cases, gravityPatternsByCase, infos }
 }
 
 /**
- * 文档工况的 `timeSeries` → IR 的 `TimeSeriesLoad[]`（**原样转写**，不做缩放）。
+ * 时程荷载的施加点：**构件端点** → 派生结点号。
+ *
+ * 与支座 / 结点荷载共用 {@link resolveAnchor}（ADR-0017 §七）：按端点坐标的
+ * `nodeKey` 落到已派生出的结点上，落不到就显式失败（绝不新建孤立结点）。
+ * 端点只认 `i` / `j`（第一个 / 最后一个控制点）。
+ *
+ * 为什么不是记结点号：结点号由"构件 → 控制点 → 坐标合并"的**顺序**决定，
+ * 增删构件会让同一批结点整体重新编号。按结点号锚定的时程荷载会悄悄作用到
+ * 另一根构件上，而且没有任何报错。构件端点才是稳定的文档实体。
+ */
+function resolveTimeSeriesTarget(
+  entry: Readonly<Record<string, unknown>>,
+  label: string,
+  members: ReadonlyMap<number, StructMember>,
+  context: AnchorContext,
+): { readonly node: number; readonly member: number; readonly end: MemberEnd } {
+  const target: unknown = entry['target']
+  if (!isRecord(target)) {
+    throw new Error(
+      `timeseries-target-missing: ${label} 缺少施加点 target（构件端点）：` +
+        '请给出 { target: { member: 构件 id, end: "i" | "j" }, ... }。' +
+        `可用构件：${describeAvailableMembers(members)}。`,
+    )
+  }
+  const memberId: unknown = target['member']
+  if (
+    typeof memberId !== 'number' ||
+    !Number.isInteger(memberId) ||
+    memberId <= 0 ||
+    !members.has(memberId)
+  ) {
+    throw new Error(
+      `timeseries-target-member-missing: ${label} 的施加点引用构件 ${describeValue(memberId)}，` +
+        '它不在当前文档中；时程荷载锚在构件端点上（ADR-0017 §七），请修正引用。' +
+        `可用构件：${describeAvailableMembers(members)}。`,
+    )
+  }
+  const member = members.get(memberId)
+  if (member !== undefined && member.behavior === 'load-only') {
+    throw new Error(
+      `timeseries-target-load-only: ${label} 的施加点落在构件 ${String(memberId)} 的端点上，` +
+        '但它是 load-only 虚面（不参与刚度、不派生单元）：时程荷载没有可作用的结点。' +
+        '请改到周边梁 / 柱的端点，或把该构件改成 structural。',
+    )
+  }
+  const end: unknown = target['end']
+  if (end !== 'i' && end !== 'j') {
+    throw new Error(
+      `timeseries-target-end-invalid: ${label} 的 target.end=${describeValue(end)} 不被识别；` +
+        '可用值：i（第一个控制点）/ j（最后一个控制点）。',
+    )
+  }
+  const anchor = resolveAnchor(members, context, memberId, end, `${label} 的施加点`)
+  // 断言说明：`end` 已通过 i/j 守卫，resolveAnchor 返回的 `end` 就是同一个值；
+  // 这里只是把结论交给调用方（避免再判一次）。
+  return { node: anchor.node, member: memberId, end: end as MemberEnd }
+}
+
+/**
+ * 可用构件的可读清单（"找不到构件"时列出能填什么，而不是只说找不到）。
+ *
+ * 与文档校验器同一口径（上限 12 个 + 总数），错误消息因此可以直接对照。
+ */
+function describeAvailableMembers(members: ReadonlyMap<number, StructMember>): string {
+  const ids = [...members.keys()].sort((a, b) => a - b)
+  if (ids.length === 0) return '（文档里没有任何构件）'
+  const shown = ids.slice(0, 12).map((id) => {
+    const kind = members.get(id)?.kind
+    return `#${id}${typeof kind === 'string' ? ` ${kind}` : ''}`
+  })
+  const more = ids.length > shown.length ? ` …（共 ${ids.length} 个构件）` : ''
+  return `${shown.join('、')}${more}`
+}
+
+/**
+ * 文档工况的 `timeSeries` → IR 的 `TimeSeriesLoad[]`。
+ *
+ * ## 施加点解析（v4 时程荷载的关键规则）
+ *
+ *  - **有 `target`**：按构件端点解析成派生结点号（{@link resolveTimeSeriesTarget}）。
+ *    找不到构件 / 端点 / 落不到已派生结点时**显式失败并列出可用构件**；
+ *  - **只有 `node`**（旧文档）：按结点号回退（`nodeCoords` 校验存在性），
+ *    并记一条 `timeseries-node-legacy` info。文档校验器对缺 `target` 报 error，
+ *    所以这只是"直接调派生"时的兼容读入口；
+ *  - **两者都有**：施加点按 `target` 算；`node` 被当作"上一次解析到的结点号"，
+ *    与本次解析结果不同就在 `infos` 里记 `timeseries-node-remapped`
+ *    （"由 X 变为 Y"）——不报错，这是正常的派生结果，但用户必须能发现
+ *    "改了构件后这条荷载的作用点变了"。
  *
  * 时程荷载与静态荷载的来路不同：静态荷载按"样式 × 系数"展开，时程荷载是
- * 直接作用在结点自由度上的时间函数，没有样式、也没有系数。文档层与 IR 同形，
- * 所以这里只做校验 + 转写。
- *
- * 校验口径与文档校验器一致（派生不依赖它），但**结点存在性只能在这里查**：
- * 文档层没有结点实体，`node` 指的是派生后分析模型的结点号，`nodeCoords`
- * 正是派生出的结点集合。坏结点号在内核里会变成一条指向不存在结点的荷载。
+ * 直接作用在结点自由度上的时间函数，没有样式、也没有系数。所以这里只做
+ * 校验 + 解析 + 转写，不做缩放。
  *
  * `timeSeries: []` 返回 `undefined`：空数组等于"声明了但没有荷载"，与没有该字段
  * 同义（时程分析会因整份模型没有可跑的时间序列而显式失败，而不是静默算 0）。
@@ -5042,8 +5167,11 @@ function deriveLoadCases(
 function deriveTimeSeries(
   loadCase: AnalysisCase,
   caseName: string,
+  members: ReadonlyMap<number, StructMember>,
   nodeCoords: NodeCoordinateMap,
+  context: AnchorContext,
   dofs: number,
+  infos: DerivationInfo[],
 ): readonly TimeSeriesLoad[] | undefined {
   // 时程外载在 v4 的 `spec.loads`（ADR-0024 §1），不是工况顶层的 `timeSeries`。
   // 只有 time-history 工况带它；其它类型即使给了 `spec.loads`（判别联合不允许）
@@ -5054,33 +5182,66 @@ function deriveTimeSeries(
   if (!Array.isArray(raw)) {
     throw new Error(
       `document-malformed: 荷载工况 ${caseName} 的 timeSeries 必须是数组（实际 ${describeValue(raw)}）；` +
-        '每一项是 { node, dof, kind: "const" | "linear" | "trig", a, b?, c? }。',
+        '每一项是 { target: { member, end }, dof, kind: "const" | "linear" | "trig", a, b?, c? }。',
     )
   }
   if (raw.length === 0) return undefined
 
   const loads: TimeSeriesLoad[] = []
   raw.forEach((entry, index) => {
-    const label = `荷载工况 ${caseName} 的 timeSeries 第 ${index} 项`
+    const label = `荷载工况 ${caseName} 的时间序列荷载第 ${index} 项`
     if (!isRecord(entry)) {
       throw new Error(
         `document-malformed: ${label} 必须是对象（实际 ${describeValue(entry)}）；` +
-          '请按 { node, dof, kind, a, b?, c? } 给出。',
+          '请按 { target: { member, end }, dof, kind, a, b?, c? } 给出。',
       )
     }
-    const node: unknown = entry['node']
-    if (typeof node !== 'number' || !Number.isInteger(node) || node <= 0) {
-      throw new Error(
-        `timeseries-node-invalid: ${label} 的 node=${describeValue(node)} 非法：` +
-          '必须是正整数（派生后分析模型的结点编号，从 1 开始）。',
-      )
-    }
-    if (!nodeCoords.has(node)) {
-      throw new Error(
-        `timeseries-node-missing: ${label} 引用了不存在的结点 ${String(node)}；` +
-          '文档层没有结点实体，这里的 node 是**派生后**的分析结点号（由构件几何合并得到）。' +
-          '请核对构件端点坐标与结点合并顺序。',
-      )
+    // ── 施加点 ────────────────────────────────────────────────
+    const hasTarget = entry['target'] !== undefined
+    const memo = entry['node']
+    let node: number
+    let anchorText: string
+    if (hasTarget) {
+      const anchor = resolveTimeSeriesTarget(entry, label, members, context)
+      node = anchor.node
+      anchorText = `构件 ${anchor.member} 的 ${anchor.end} 端`
+      if (typeof memo === 'number' && Number.isInteger(memo) && memo > 0) {
+        if (memo !== node) {
+          infos.push({
+            code: 'timeseries-node-remapped',
+            message:
+              `${label} 的施加点（${anchorText}）现在解析到派生结点 ${node}，` +
+              `与文档里记录的结点号 ${memo} 不同（上一次派生是 ${memo}）。` +
+              '作用点以构件端点为准；结点号只是备忘，改构件后它会跟着变。',
+            member: anchor.member,
+          })
+        }
+      }
+    } else {
+      if (typeof memo !== 'number' || !Number.isInteger(memo) || memo <= 0) {
+        throw new Error(
+          `timeseries-target-missing: ${label} 既没有施加点 target（构件端点），` +
+            `也没有合法的 node=${describeValue(memo)}；` +
+            '请给出 { target: { member: 构件 id, end: "i" | "j" }, ... }。' +
+            `可用构件：${describeAvailableMembers(members)}。`,
+        )
+      }
+      if (!nodeCoords.has(memo)) {
+        throw new Error(
+          `timeseries-node-missing: ${label} 引用了不存在的结点 ${String(memo)}；` +
+            '文档层没有结点实体，node 是**派生后**的分析结点号（由构件几何合并得到）。' +
+            '请改用构件端点 target，或核对构件端点坐标与结点合并顺序。',
+        )
+      }
+      node = memo
+      anchorText = `旧结点号 ${memo}`
+      infos.push({
+        code: 'timeseries-node-legacy',
+        message:
+          `${label} 只有 node=${memo}，没有 target（构件端点）：这次按派生结点号 ${memo} 施加。` +
+          '增删构件会改变结点合并顺序，这条荷载可能悄悄指向另一个结点；' +
+          '请改成 { target: { member, end } }（界面与文档校验器都要求 target）。',
+      })
     }
     const dof: unknown = entry['dof']
     if (typeof dof !== 'number' || !Number.isInteger(dof) || dof < 0 || dof >= dofs) {
@@ -6612,6 +6773,7 @@ export function deriveAnalysisModel(
     memberToElements,
     memberToNodes,
     warnings,
+    infos: derivedCases.infos,
     fingerprint: rules.fingerprint,
     ...(stages === undefined ? {} : { stages }),
   }
