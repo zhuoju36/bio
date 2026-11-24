@@ -24,6 +24,7 @@
 import type { Guid } from '@zhuoju36/bio-core'
 import type {
   AnalysisConfig,
+  DocumentLink,
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMember,
@@ -65,6 +66,14 @@ export interface StructModel {
   /** 通用分组（ADR-0017 §三）；核心不认识"楼层"。 */
   readonly groups?: readonly Group[]
   readonly supports?: readonly Support[]
+  /**
+   * 两结点之间的线性连接（`ProjectDocument.links` 的透传）。
+   *
+   * 它是**独立实体**而不是构件（没有截面/材料/自重），但同样占文档级 `nextId`
+   * 高水位、同样可撤销：`StructModelStore` 的 Link CRUD 需要从这里读新建模型
+   * 里的初始 Link，`normalizeDocument` 也要原样保留。
+   */
+  readonly links?: readonly DocumentLink[]
   /**
    * 孤立结点（点画锚点；不参与分析、不能直接加支座/荷载）。
    *
