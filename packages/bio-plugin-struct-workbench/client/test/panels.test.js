@@ -244,10 +244,11 @@ test('底栏表格：四个标签渲染固定 JSON 的数据（构件/结果/校
   const container = document.createElement('div')
   const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
 
-  // 构件表（默认标签）：文档 + 端力
+  // 构件表（默认标签）：文档的几何/属性列 + 状态列
   assert.match(container.textContent, /#1/)
   assert.match(container.textContent, /300×600/)
-  assert.match(container.textContent, /90 kN/)
+  // 构件表不再有内力列（审计条目 ④）：端力数字只在结果表出现。
+  assert.doesNotMatch(container.textContent, / kN/)
   // 底栏标签只做入口：计数不再挂在标签上（提示数在状态栏出现一次）。
   assert.doesNotMatch(container.textContent, /校验问题 \d/)
   assert.match(container.textContent, /校验问题/)
@@ -258,6 +259,7 @@ test('底栏表格：四个标签渲染固定 JSON 的数据（构件/结果/校
   clickTab('results')
   assert.match(container.textContent, /0\.075 mm/)
   assert.match(container.textContent, /48\.19 kN·m/)
+  assert.match(container.textContent, /90 kN/)
 
   clickTab('issues')
   assert.match(container.textContent, /member-corners-missing/)

@@ -14,8 +14,7 @@
  *
  * - 表头 sticky 与列宽仍是原生表格行为；列宽用 `<colgroup>` 固定，否则原生
  *   自动布局会按"当前可见行"反复重算列宽，滚动时列宽来回跳。
- * - 端力表每个工况只解析一次（`createForceResolver`），逐行查表。旧实现每行
- *   重解析整张表，10 万单元 × 可见 50 行时比 DOM 还慢。
+ * - 结果表的最大弯矩走 `maxBendingMoment`（直接读端力表），不做逐构件聚合。
  *
  * ## 为什么表格是只读的（v1）
  *
@@ -27,33 +26,31 @@
  *
  * | 标签 | 数据来源 | 读不到时的口径 |
  * |---|---|---|
- * | 构件表 | 文档 `members` + 结果 `localEndForces`（经 `memberToElements` 映射） | 内力列 `—`，表格上方一行说明原因 |
+ * | 构件表 | 文档 `members`（几何/截面/材料/β/长度）+ `documentIssues`（状态列） | 状态列 `—` 并说明没提供清单 |
  * | 结果表 | 结果 `cases`（位移/反力），`localEndForces` 取最大弯矩 | 显示"尚未求解"，不给 0 |
  * | 校验问题 | 数据源 `documentIssues`（`/api/struct/state` 的 issues） | `—`/"无法读取"，不当作"没有问题" |
  * | 消息 | `store.events`（SSE 的 `struct/*` 事件，最近 50 条） | 空态提示订阅路径 |
  *
- * `localEndForces` 是**逐单元**的表，单元 id 不是构件 id。没有宿主提供的
- * `memberToElements` 映射时，本面板**不按 id 相等去猜**（变截面/细分构件会串行），
- * 只把内力列显示成 `—`。这条规则写在 `store.js` 的桥接契约里。
+ * `localEndForces` 是**逐单元**的表，单元 id 不是构件 id。构件表不再读它
+ * （内力列已按审计条目 ④ 移到结果表）；结果表的最大弯矩只做"绝对值最大"，
+ * 不建立"构件 → 单元"的推断，因此也不会按 id 相等去猜。
  *
  * ## 数字列
  *
  * 数字列一律 `bio-num`（tabular-nums）+ 右对齐；单位在表头写一次
- * （`N / kN`），单元格只放数值文本——单位换算仍只在 `units.js` 里做。
+ * （`L / m`），单元格只放数值文本——单位换算仍只在 `units.js` 里做。
  *
- * ## 内力列为什么要给满六类（不是只读 `M_z`）
+ * ## 为什么构件表**不再**给内力列（审计条目 ④）
  *
- * 端力是**单元局部坐标**的 12 元组：
- * `[N_i, Vy_i, Vz_i, T_i, My_i, Mz_i, N_j, Vy_j, …]`。局部轴随构件方向变——
- * 门式刚架里沿全局 X 的梁是 `e1 = X, e2 = Y, e3 = Z`，竖向弯曲绕局部 y，
- * 落在 `My`（下标 4/10）；竖柱的同一个竖向弯曲却落在 `Mz`（5/11）。
- * 只读一个弯矩分量，另一类构件的弯矩就会显示成 `0`，比显示 `—` 更危险：
- * 用户会以为那根构件不受弯。同理不能省 `V_z`（梁的竖弯剪力常在 `V_z`，
- * 柱的却在 `V_y`）与 `T`（扭矩的唯一出口）。
+ * 构件表原来带 `N / V_y / V_z / T / M_y / M_z` 六列，和结果表的"最大弯矩"
+ * 是同一批端力的两种呈现；六列数字还把几何/属性列挤到需要横滚才看得全。
+ * 现在构件表只回答"这根构件是什么"，内力归结果表（`最大弯矩` 一列已有）。
  *
- * 所以六类分量都给、默认全显示：底栏表格是整窗宽，六列数字放得下；
- * 窄窗口靠内容区横向滚动（`overflow:auto`），不拿"隐藏列"换
- * "看不见 = 不存在"——那正是这次要修的错误认知。
+ * 六类分量的聚合规则仍完整保留在 `summarizeMemberForces` /
+ * `summarizeMemberForcesAcrossCases`（单元局部 12 元组、两端取绝对值最大、
+ * 跨工况不按组合系数叠加）——结果表若要补六类内力列，应复用这两条规则，
+ * 而不是另写一套下标。为什么当时必须给满六类：局部轴随构件方向变，只读
+ * `M_z` 会让竖弯梁显示 `0`（比 `—` 更危险），这个判断在聚合函数里保留。
  */
 
 import { t } from './i18n.js'
@@ -419,111 +416,6 @@ export function stageFilterOf(view) {
 }
 
 /**
- * 预解析端力表：每个工况只建一次 `Map<elementId, segment>`。
- *
- * 旧的逐行汇总是"每一行重新读整张端力表 + 建一次 Map"：
- * 10 万单元 × 可见 50 行 = 每帧几百万次 Map 写入，比 DOM 还慢。
- * 这里把读表提到**构建表格模型时一次**，逐行只做 O(本构件单元数) 的查表。
- */
-function createForceResolver(view) {
-  const run = view?.run
-  const stale = view?.stale === true
-  const useForces = run !== undefined && !stale
-  const memberToElements = view?.memberToElements
-
-  /** @type {Array<Map<number, { elementId: number, values: readonly number[], basis?: string, type?: string }>>} */
-  const caseSegments = []
-  let parseProblem = null
-  if (useForces) {
-    for (const caseResult of caseResultsOf(run)) {
-      const table = readEndForceTable(caseResult?.localEndForces)
-      if (table === undefined) continue
-      if ('problem' in table) {
-        parseProblem ??= table.problem
-        continue
-      }
-      const segments = new Map()
-      for (const segment of table.segments) segments.set(segment.elementId, segment)
-      caseSegments.push(segments)
-    }
-  }
-
-  const mappingProblem = () => {
-    if (!useForces) return undefined
-    if (memberToElements === undefined || memberToElements === null) {
-      return '数据源未提供构件→单元映射（memberToElements），无法把单元端力归到构件；内力列显示 —。'
-    }
-    if (!(memberToElements instanceof Map)) {
-      return '构件→单元映射（memberToElements）形状无法识别（需要 Map）；内力列显示 —。'
-    }
-    return undefined
-  }
-
-  /**
-   * 一根构件的内力包络（各工况、各单元、两端绝对值最大）。
-   * 与导出的 `summarizeMemberForcesAcrossCases` 同口径，只是复用预解析结果。
-   */
-  const resolve = (memberId) => {
-    if (!useForces) return undefined
-    const wanted = finiteNumber(memberId)
-    if (wanted === undefined) return undefined
-    const problem = mappingProblem()
-    if (problem !== undefined) return { problem }
-    const elements = memberToElements.get(wanted)
-    if (elements === undefined || !Array.isArray(elements) || elements.length === 0) {
-      return {
-        problem: '结果里没有该构件的单元端力（求解器未导出，或构件是板/墙）；内力列显示 —。',
-      }
-    }
-    if (caseSegments.length === 0) {
-      return {
-        problem:
-          parseProblem ?? '结果没有逐单元端力（localEndForces）；内力列显示 —。',
-      }
-    }
-    const envelope = {}
-    for (const component of FORCE_COMPONENTS) envelope[component.key] = 0
-    let found = 0
-    for (const segments of caseSegments) {
-      for (const elementId of elements) {
-        const segment = segments.get(elementId)
-        if (segment === undefined || segment.values.length !== 12) continue
-        if (segment.basis !== undefined && segment.basis !== 'local') continue
-        if (segment.type !== undefined && segment.type !== 'frame3d') continue
-        found += 1
-        for (const component of FORCE_COMPONENTS) {
-          for (const position of component.positions) {
-            const value = Math.abs(segment.values[position])
-            if (value > envelope[component.key]) envelope[component.key] = value
-          }
-        }
-      }
-    }
-    if (found === 0) {
-      return {
-        problem: '结果里没有该构件的杆单元端力（求解器未导出，或构件是板/墙）；内力列显示 —。',
-      }
-    }
-    return envelope
-  }
-
-  /** 表格上方"为什么内力是 —"的全局说明（不随可见行变化）。 */
-  const noteProblem = () => {
-    if (!useForces) {
-      return '内力列显示 —：尚未求解（或结果已过期）。点「求解」（F5）后出现。'
-    }
-    const problem = mappingProblem()
-    if (problem !== undefined) return problem
-    if (caseSegments.length === 0) {
-      return parseProblem ?? '结果没有逐单元端力（localEndForces）；内力列显示 —。'
-    }
-    return null
-  }
-
-  return { useForces, resolve, noteProblem, caseCount: caseSegments.length }
-}
-
-/**
  * 校验问题按构件 id 预聚合：逐行扫描 10 万条问题会拖慢滚动。
  * `undefined` = 数据源没提供清单（与"空清单"是两件事）。
  */
@@ -618,20 +510,14 @@ export function buildMemberTable(view, range) {
     { key: 'material', label: t('workbench.material'), width: '9%' },
     { key: 'beta', label: 'β', numeric: true, width: '5%' },
     { key: 'length', label: 'L / m', numeric: true, width: '7%' },
-    // 六类内力全给（见文件头）：单位写在表头，数字列右对齐。
-    ...FORCE_COMPONENTS.map((component) => ({
-      key: component.key,
-      label: component.label,
-      numeric: true,
-      width: '7%',
-    })),
+    // 没有内力列（审计条目 ④）：构件表回答"这是什么"，内力归结果表。
     { key: 'status', label: t('workbench.status'), width: '11%' },
   ]
 
   if (document === null || document === undefined) {
     return emptyTableModel(columns, {
       title: t('workbench.no-project-document-open'),
-      hint: '打开一份结构文档后，构件表会列出编号、类型、截面、材料、长度、内力与状态。',
+      hint: '打开一份结构文档后，构件表会列出编号、类型、截面、材料、β、长度与状态；内力在结果表。',
     })
   }
 
@@ -646,14 +532,12 @@ export function buildMemberTable(view, range) {
       ? selection.id
       : undefined
 
-  const forces = createForceResolver(view)
   const issueIndex = createMemberIssueIndex(view?.documentIssues)
   const issuesProvided = view?.documentIssues !== undefined
 
   const buildRow = (index) => {
     const member = members[index]
     const id = finiteNumber(member?.id)
-    const force = forces.resolve(id)
 
     let counts
     if (id !== undefined && issueIndex !== undefined) {
@@ -675,24 +559,6 @@ export function buildMemberTable(view, range) {
     }
 
     const length = memberLength(member)
-    // 空值不是"零"：单元格给 `—` 的同时在 `title` 里写清"为什么没有数"，
-    // 悬停即可看到原因（表格上方的 note 只写全局原因，行级差异靠 title）。
-    const forceEmptyReason = !forces.useForces
-      ? '尚未求解（或结果已过期）；点「求解」（F5）后出现内力。'
-      : force !== undefined && 'problem' in force
-        ? force.problem
-        : '端力表里没有该构件的杆单元端力（求解器未导出，或构件是板/墙）。'
-    const forceCell = (component) => {
-      const value = force !== undefined && component.key in force ? force[component.key] : undefined
-      if (value === undefined) {
-        return { text: '—', numeric: true, title: forceEmptyReason }
-      }
-      return {
-        text: component.unit === 'moment' ? toDisplayMoment(value) : toDisplayForce(value),
-        numeric: true,
-      }
-    }
-
     return {
       id: id ?? 0,
       kind: 'member',
@@ -707,7 +573,6 @@ export function buildMemberTable(view, range) {
           text: length === undefined ? '—' : toDisplayMemberLength(length),
           numeric: true,
         },
-        ...FORCE_COMPONENTS.map(forceCell),
         { text: status, title: statusTitle },
       ],
     }
@@ -731,34 +596,9 @@ export function buildMemberTable(view, range) {
   }
   if (filter.problem !== null) notes.push(filter.problem)
   if (rowCount > 0) {
-    const forceNote = forces.noteProblem()
-    if (forceNote !== null) {
-      notes.push(forceNote)
-    } else {
-      if (forces.caseCount > 1) {
-        notes.push(
-          `内力为 ${forces.caseCount} 个工况端力的绝对值包络（各单元两端取最大），不按组合系数叠加。`,
-        )
-      }
-      // 六列同时给出来之后，用户必须知道"哪一列才是这根构件的弯曲"。
-      // 局部轴随构件方向变：同一个下标在梁和柱上不是同一个方向。
-      notes.push(
-        '内力按单元局部轴给出；竖弯梁的弯矩通常在 M_y，桁架式构件在 M_z' +
-          '（局部轴随构件方向变，柱与梁的同一分量指向可能相反）。',
-      )
-      // 只扫字段、不造行对象：10 万项也只是 10 万次数字判断。
-      let hasBeta = false
-      for (const member of members) {
-        const beta = finiteNumber(member?.beta)
-        if (beta !== undefined && beta !== 0) {
-          hasBeta = true
-          break
-        }
-      }
-      if (hasBeta) {
-        notes.push('本模型有 β≠0 的构件：其 M_y / M_z 随截面转角 β 转，仍是同一局部轴口径。')
-      }
-    }
+    // 内力列已移除（审计条目 ④）：构件表不再需要"为什么内力是 —"以及
+    // 六类分量局部轴的说明——这些口径留在结果表（最大弯矩）与
+    // summarizeMemberForces 的文档里。
     if (!issuesProvided) {
       notes.push('状态列显示 —：数据源未提供校验问题（documentIssues），没有清单不等于"没有问题"。')
     }
@@ -781,21 +621,10 @@ export function buildMemberTable(view, range) {
             }
           : {
               title: t('workbench.no-members-in-the-document'),
-              hint: '在画布中创建构件后，这里会出现每一根构件的参数与内力。',
+              hint: '在画布中创建构件后，这里会出现每一根构件的几何与属性；内力在结果表。',
             }
         : undefined,
   })
-}
-
-/** 结果里的全部工况结果（按求解器给的顺序；畸形条目跳过）。 */
-function caseResultsOf(run) {
-  const cases = run?.result?.cases
-  if (cases === null || cases === undefined || typeof cases !== 'object') return []
-  const results = []
-  for (const value of Object.values(cases)) {
-    if (value !== null && typeof value === 'object') results.push(value)
-  }
-  return results
 }
 
 /**

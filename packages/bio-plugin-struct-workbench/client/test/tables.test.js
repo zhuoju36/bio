@@ -53,104 +53,61 @@ function rowOf(table, id) {
   return row.cells.map((cell) => cell.text)
 }
 
-test('构件表：编号/类型/截面/材料/β/L 来自文档，六类内力来自端力表', () => {
+test('构件表：编号/类型/截面/材料/β/L/状态来自文档，没有内力列', () => {
   const table = buildMemberTable(memberView())
   assert.deepEqual(
     table.columns.map((column) => column.label),
-    [
-      '编号',
-      '类型',
-      '截面',
-      '材料',
-      'β',
-      'L / m',
-      'N / kN',
-      'V_y / kN',
-      'V_z / kN',
-      'T / kN·m',
-      'M_y / kN·m',
-      'M_z / kN·m',
-      '状态',
-    ],
+    ['编号', '类型', '截面', '材料', 'β', 'L / m', '状态'],
+  )
+  // 审计条目 ④：六类内力列从构件表移除；这里用"没有带单位的内力列"钉住，
+  // 防止以后又把 N / V_y / M_z 之类加回来造成两处重复。
+  assert.ok(
+    !table.columns.some((column) => /kN|kN·m/.test(column.label)),
+    '构件表不应再出现内力列',
   )
   assert.equal(table.rows.length, 4)
-  assert.deepEqual(rowOf(table, 1), [
-    '#1',
-    '柱',
-    '300×600',
-    'C30',
-    '0°',
-    '4 m',
-    '90 kN',
-    '17.9 kN',
-    '0 kN',
-    '0 kN·m',
-    '0 kN·m',
-    '48.19 kN·m',
-    '提示 1',
-  ])
-  assert.deepEqual(rowOf(table, 3), [
-    '#3',
-    '梁',
-    '300×600',
-    'C30',
-    '0°',
-    '6 m',
-    '12.4 kN',
-    '15 kN',
-    '0 kN',
-    '0 kN·m',
-    '0 kN·m',
-    '33.75 kN·m',
-    'OK',
-  ])
+  assert.deepEqual(rowOf(table, 1), ['#1', '柱', '300×600', 'C30', '0°', '4 m', '提示 1'])
+  assert.deepEqual(rowOf(table, 3), ['#3', '梁', '300×600', 'C30', '0°', '6 m', 'OK'])
 })
 
 test('构件表：校验问题按 member- 前缀与 subject 归到构件（error 红/ warning 黄不混）', () => {
   const table = buildMemberTable(memberView())
-  assert.equal(rowOf(table, 4)[12], '错误 1')
-  assert.equal(rowOf(table, 1)[12], '提示 1')
-  assert.equal(rowOf(table, 2)[12], 'OK')
+  assert.equal(rowOf(table, 4)[6], '错误 1')
+  assert.equal(rowOf(table, 1)[6], '提示 1')
+  assert.equal(rowOf(table, 2)[6], 'OK')
 })
 
 test('构件表：没有校验收据时状态列显示 —，不谎报 OK', () => {
   const table = buildMemberTable(memberView({ documentIssues: undefined }))
-  assert.equal(rowOf(table, 1)[12], '—')
+  assert.equal(rowOf(table, 1)[6], '—')
   assert.match(table.note, /数据源未提供校验问题/)
 })
 
-test('构件表：没有结果时六列内力显示 —，title 说明去求解', () => {
+test('构件表：没有结果时也不补内力列——内力只在结果表看', () => {
   const table = buildMemberTable(memberView({ run: undefined, stale: false }))
-  const cells = table.rows.find((row) => row.id === 1).cells
+  // 列集合不随"有没有结果"变化：构件表根本没有内力列可填 —。
   assert.deepEqual(
-    cells.slice(6, 12).map((cell) => cell.text),
-    ['—', '—', '—', '—', '—', '—'],
+    table.columns.map((column) => column.key),
+    ['id', 'kind', 'section', 'material', 'beta', 'length', 'status'],
   )
-  for (const cell of cells.slice(6, 12)) {
-    assert.match(cell.title, /尚未求解/)
-  }
-  assert.match(table.note, /尚未求解/)
+  // 内力在哪看：结果表在没有结果时给"尚未求解"，而不是在构件表补一列占位。
+  const results = buildResultTable({ document: sampleDocument() })
+  assert.match(results.empty.title, /尚未求解/)
 })
 
-test('构件表：结果已过期时也不显示旧内力', () => {
+test('构件表：结果过期也不会冒出旧内力（表里没有内力列）', () => {
   const table = buildMemberTable(memberView({ stale: true }))
-  assert.deepEqual(
-    rowOf(table, 1).slice(6, 12),
-    ['—', '—', '—', '—', '—', '—'],
-  )
-  assert.match(table.note, /尚未求解（或结果已过期）/)
+  assert.ok(!table.columns.some((column) => /kN/.test(column.label)))
 })
 
-test('构件表：没有"构件→单元"映射时不按 id 相等去猜，内力显示 —', () => {
-  const table = buildMemberTable(memberView({ memberToElements: undefined }))
-  assert.deepEqual(
-    rowOf(table, 1).slice(6, 12),
-    ['—', '—', '—', '—', '—', '—'],
+test('构件内力包络：没有"构件→单元"映射时不按 id 相等去猜', () => {
+  // 这条决策点现在只活在聚合函数里（构件表不再用它）：映射缺失与
+  // "映射给了但没有这根构件"必须报不同原因，不能拿 id 相等去兜底。
+  assert.match(summarizeMemberForces(sampleEndForces(), undefined, 1).problem, /memberToElements/)
+  assert.match(
+    summarizeMemberForces(sampleEndForces(), new Map(), 1).problem,
+    /没有该构件的单元端力/,
   )
-  assert.match(table.note, /memberToElements/)
-  // 行级原因也写进 title（表格上方的 note 只留第一条）。
-  const cells = table.rows.find((row) => row.id === 1).cells
-  assert.match(cells[6].title, /memberToElements/)
 })
 
 test('构件表：当前施工阶段只列活动构件（前 k 阶段并集）', () => {
@@ -415,7 +372,7 @@ test('内力六类：跨工况包络对六个分量分别取最大（不按组�
   assert.deepEqual(merged, { N: 700, Vy: 200, Vz: 300, T: 400, My: 500, Mz: 600 })
 })
 
-test('构件表：端力表畸形时六列显示 —，title 保留可读问题（不把坏值当零）', () => {
+test('构件内力包络：端力表畸形时给可读问题（不把坏值当零）', () => {
   const broken = {
     values: new Array(12).fill(0),
     offsets: [0, 24],
@@ -426,34 +383,14 @@ test('构件表：端力表畸形时六列显示 —，title 保留可读问题�
   const summary = summarizeMemberForces(broken, new Map([[1, [101]]]), 1)
   assert.match(summary.problem, /offsets 越界/)
   assert.equal(summarizeMemberForces(undefined, new Map([[1, [101]]]), 1), undefined)
-
-  const base = sampleRunWithEndForces()
-  const table = buildMemberTable(
-    memberView({
-      run: {
-        ...base,
-        result: { ...base.result, cases: { 恒载: { localEndForces: broken } } },
-      },
-    }),
-  )
-  const cells = table.rows.find((row) => row.id === 1).cells
-  assert.deepEqual(
-    cells.slice(6, 12).map((cell) => cell.text),
-    ['—', '—', '—', '—', '—', '—'],
-  )
-  assert.match(cells[6].title, /offsets 越界/)
 })
 
-test('构件表：note 说明内力按单元局部轴给出（竖弯梁在 M_y、桁架式构件在 M_z）', () => {
+test('构件表：note 不再残留内力口径说明（内力归结果表，审计条目 ④）', () => {
   const table = buildMemberTable(memberView())
-  assert.match(table.note, /内力按单元局部轴给出/)
-  assert.match(table.note, /竖弯梁的弯矩通常在 M_y/)
-  assert.match(table.note, /桁架式构件在 M_z/)
-  // 夹具没有 β≠0 的构件：不补那句"随 β 转"。
-  assert.doesNotMatch(table.note, /β≠0/)
+  assert.doesNotMatch(table.note, /内力|M_y|V_y|端力|β≠0/)
 })
 
-test('构件表：有 β≠0 的构件时 note 补一句"M_y/M_z 随截面转角 β 转"', () => {
+test('构件表：β 列仍从文档读取（β≠0 的构件显示真实角度）', () => {
   const base = sampleDocument()
   const document = {
     ...base,
@@ -462,10 +399,8 @@ test('构件表：有 β≠0 的构件时 note 补一句"M_y/M_z 随截面转角
     ),
   }
   const table = buildMemberTable(memberView({ document }))
-  assert.match(table.note, /β≠0/)
-  assert.match(table.note, /M_y \/ M_z 随截面转角 β 转/)
-  // β 只影响口径说明，不改变读数的映射（同一根柱仍读 M_z）。
-  assert.equal(rowOf(table, 1)[11], '48.19 kN·m')
+  // β 是几何/属性列，随审计条目 ④ 一并保留（不是被删掉的内力列）。
+  assert.equal(rowOf(table, 1)[4], '30°')
 })
 
 test('最大弯矩：取 My/Mz 的绝对值最大，并给出单元号', () => {
@@ -500,7 +435,8 @@ test('底栏面板：五个标签都在，切换标签后渲染对应表格', ()
   assert.match(container.textContent, /校验问题/)
   assert.match(container.textContent, /消息/)
   assert.match(container.textContent, /#1/)
-  assert.match(container.textContent, /90 kN/)
+  // 构件表不再有内力列（审计条目 ④）：打开时看不到 90 kN 之类的端力数字。
+  assert.doesNotMatch(container.textContent, / kN/)
 
   const tabs = collectElements(container, (element) => element.dataset.tab !== undefined)
   const tabLabels = collectElements(
@@ -521,6 +457,9 @@ test('底栏面板：五个标签都在，切换标签后渲染对应表格', ()
   assert.match(container.textContent, /恒载/)
   assert.match(container.textContent, /0\.075 mm/)
   assert.match(container.textContent, /单元 #101/)
+  // 内力在结果表：最大弯矩与支座反力仍在（审计条目 ④ 只删构件表的列）。
+  assert.match(container.textContent, /48\.19 kN·m/)
+  assert.match(container.textContent, /90 kN/)
 
   tab('issues').dispatch('click')
   assert.match(container.textContent, /member-corners-missing/)
