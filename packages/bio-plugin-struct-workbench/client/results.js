@@ -463,6 +463,100 @@ function buildBucklingView(buckling) {
   }
 }
 
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * 时程结果表：**按工况名索引**。
+ *
+ * 新契约是 `result.timeHistories`（键 = 工况名，一次求解可有多条时程工况）。
+ * 兼容旧快照：只有单条 `result.timeHistory` 时，按它自己的 `caseName` 补成
+ * 单键表——旧快照没有"第二条"，不能假装它有。读侧只保留这一处回退，
+ * 之后的逻辑一律走"按名字取"。
+ *
+ * 用**无原型对象**装：键来自用户文档，普通对象上写 `__proto__` 会改原型
+ * 而不是加键，那条时程结果会静默消失。
+ *
+ * @param {unknown} result 序列化后的 `run.result`
+ * @returns {Record<string, object>} 键 = 工况名，值 = `SerializedTimeHistory`
+ */
+export function timeHistoryTableOf(result) {
+  /** @type {Record<string, object>} */
+  const table = Object.create(null)
+  const source = isRecord(result) ? result.timeHistories : undefined
+  if (isRecord(source)) {
+    for (const [name, value] of Object.entries(source)) {
+      if (name === '') continue
+      if (!isRecord(value)) continue
+      table[name] = value
+    }
+    return table
+  }
+  const legacy = isRecord(result) ? result.timeHistory : undefined
+  if (isRecord(legacy)) {
+    const name = typeof legacy.caseName === 'string' && legacy.caseName !== '' ? legacy.caseName : ''
+    // 空名旧结果也保留：界面会显示"未命名工况"，但下拉无法选中它（没有名字）。
+    table[name] = legacy
+  }
+  return table
+}
+
+/**
+ * 这次结果面板该显示哪条时程工况（P47）。
+ *
+ * 规则（任务书 ③）：
+ *  1. 下拉当前选中的名字**就是**时程工况 → 用它的结果；
+ *  2. 选中静态工况 / 组合 → 静力布局，时程区不显示；
+ *  3. 没有选中值（或选中的名字已经不在结果里）：
+ *     - 恰好一条时程结果 → 显示它（现状行为）；
+ *     - 多条 → **不随便挑一条**，由调用方提示"请在工况下拉里选择"。
+ *
+ * @returns {{ caseName: string|null, record: object|undefined, names: string[], selectedStatic: boolean }}
+ */
+function resolveTimeHistorySelection(result, view) {
+  const table = timeHistoryTableOf(result)
+  const names = Object.keys(table)
+  const selected = typeof view?.resultCase === 'string' ? view.resultCase : ''
+  if (selected !== '') {
+    if (Object.hasOwn(table, selected)) {
+      return { caseName: selected, record: table[selected], names, selectedStatic: false }
+    }
+    const cases = isRecord(result) ? result.cases : undefined
+    if (isRecord(cases) && Object.hasOwn(cases, selected)) {
+      return { caseName: null, record: undefined, names, selectedStatic: true }
+    }
+  }
+  if (names.length === 1) {
+    const only = names[0]
+    return { caseName: only, record: table[only], names, selectedStatic: false }
+  }
+  return { caseName: null, record: undefined, names, selectedStatic: false }
+}
+
+/**
+ * 时程字段存在但形状坏掉时的原始值（供 `buildTimeHistoryView` 报"无法读取"）。
+ *
+ * 旧快照单条 `timeHistory` 与新契约 `timeHistories` 都可能被写坏（字符串 /
+ * 数组 / 表里某条不是对象）。坏数据必须**显式报错**，不能因为"不是可读记录"
+ * 就退化成"没有时程结果"——那会把一份坏结果伪装成"这次没算时程"。
+ *
+ * @returns {unknown} 坏数据的原值；没有坏数据时 `undefined`
+ */
+function malformedTimeHistoryOf(result) {
+  if (!isRecord(result)) return undefined
+  const table = result.timeHistories
+  if (table !== undefined && table !== null) {
+    if (!isRecord(table)) return table
+    for (const value of Object.values(table)) {
+      if (!isRecord(value)) return value
+    }
+  }
+  const legacy = result.timeHistory
+  if (legacy !== undefined && legacy !== null && !isRecord(legacy)) return legacy
+  return undefined
+}
+
 /**
  * 结果里"整体特征值分析"（模态 / 屈曲）的分支。
  *
@@ -472,22 +566,68 @@ function buildBucklingView(buckling) {
  */
 function buildAnalysisView(result, view, dofs) {
   // 时程结果优先：它是逐工况的**时间过程**，不能套静力极值布局。
-  if (result.timeHistory !== undefined && result.timeHistory !== null) {
+  // 具体显示哪一条由下拉当前值决定（多条时程工况不能按"第一条"挑）。
+  const resolved = resolveTimeHistorySelection(result, view)
+  if (resolved.caseName !== null) {
+    const caseName = resolved.caseName
     const ui = view?.ui
     // 点峰值表某一行切换曲线：界面状态放在面板自己的 `ui`（跨重绘保留），
     // 改完调 `ui.repaint()`；没有 ui（纯函数测试）时是 no-op。
     const onSelect = (dof) => {
       if (ui === null || typeof ui !== 'object') return
+      // 按工况名隔离：A 里点过的自由度不能带到 B 的峰值表上。切回 A 时
+      // 仍记得 A 选的是哪一行（这是"隔离"而不是"每次切都清空"）。
+      if (isRecord(ui.selectedDofByCase)) ui.selectedDofByCase[caseName] = dof
+      // 兼容字段：旧面板 ui 只有 selectedDof；保留写入，旧宿主/测试仍可读。
       ui.selectedDof = dof
       if (typeof ui.repaint === 'function') ui.repaint()
     }
-    return buildTimeHistoryView(result.timeHistory, dofs, {
-      ...(Number.isInteger(ui?.selectedDof) ? { selectedDof: ui.selectedDof } : {}),
+    const stored = isRecord(ui?.selectedDofByCase)
+      ? ui.selectedDofByCase[caseName]
+      : ui?.selectedDof
+    return buildTimeHistoryView(resolved.record, dofs, {
+      ...(Number.isInteger(stored) ? { selectedDof: stored } : {}),
       onSelect,
     })
   }
+  // 没有可读的时程记录但字段存在：让 buildTimeHistoryView 报"形状无法识别"，
+  // 而不是把坏数据当成"没有时程结果"。
+  const malformed = malformedTimeHistoryOf(result)
+  if (malformed !== undefined) {
+    return buildTimeHistoryView(malformed, dofs, { onSelect: () => {} })
+  }
   if (result.modal !== undefined && result.modal !== null) return buildModalView(result.modal)
   if (result.buckling !== undefined && result.buckling !== null) return buildBucklingView(result.buckling)
+  return null
+}
+
+/**
+ * 时程区的三态（对齐任务书 ③）：
+ *
+ *  - 正在看一条时程工况 → 不重复显示空态（`null`）；
+ *  - 当前选中的是**静态工况 / 组合** → 时程区**不显示**（用户在看静力结果）；
+ *  - 没有选中值时有多条时程结果 → "请在工况下拉里选择一条时程工况"，
+ *    **不挑任意一条**；
+ *  - 结果里根本没有时程数据 → 沿用旧空态（含未完成工况的服务端原文）。
+ */
+function buildTimeHistorySection(result, view, analysis) {
+  if (analysis !== null && analysis.kind === 'time-history') return null
+  const table = timeHistoryTableOf(result)
+  const names = Object.keys(table)
+  if (names.length === 0) return buildTimeHistoryPlaceholder(result, view?.document)
+  const selected = typeof view?.resultCase === 'string' ? view.resultCase : ''
+  const cases = isRecord(result) ? result.cases : undefined
+  if (selected !== '' && isRecord(cases) && Object.hasOwn(cases, selected)) return null
+  if (names.length > 1) {
+    return {
+      declared: names,
+      problems: [],
+      emptyText: '',
+      selectPrompt: t('workbench.results.th-select-case', { count: String(names.length) }),
+    }
+  }
+  // 恰好一条且没选中时程工况：`resolveTimeHistorySelection` 已经选中它，
+  // 走到这里说明选中的是静态工况（上面已返回 null）。保留分支只为形状完整。
   return null
 }
 
@@ -628,12 +768,9 @@ export function buildResults(view) {
           buildCaseView(name, caseResult, run.dofs),
         )
       : []
-  // 时程分支之外（静力 / 模态 / 屈曲）也给一块明确的时程空态：用户不需要去猜
-  // "是不是面板没画"，而是看到"当前结果没有时程数据：先建时程工况并求解"。
-  const timeHistory =
-    analysis === null || analysis.kind !== 'time-history'
-      ? buildTimeHistoryPlaceholder(result, view?.document)
-      : null
+  // 时程区跟着下拉当前值走（P47）：选中的是静态工况时不显示时程区；
+  // 多条时程工况且没选中时提示"先在工况下拉里选一条"，不随便挑一条。
+  const timeHistory = buildTimeHistorySection(result, view, analysis)
 
   const notices = []
   if (analysis === null && cases.length === 0) {
@@ -1055,10 +1192,17 @@ function renderTimeHistoryPlaceholder(section) {
       dataset: { analysis: 'time-history-empty' },
     },
     h('h4', { style: SUBHEADING_STYLE }, t('workbench.time-history-results')),
+    // 多条时程工况但没有选中值：明确让用户去下拉里选，而不是替他挑一条——
+    // 挑错一条会把 B 的峰值显示成 A 的，用户无法察觉。
+    ...(typeof section.selectPrompt === 'string' && section.selectPrompt !== ''
+      ? [h('p', { class: 'bio-th-select-case', style: NOTE_STYLE }, section.selectPrompt)]
+      : []),
     ...section.problems.map((problem) =>
       h('p', { class: 'bio-th-problem', style: ALERT_STYLE }, problem),
     ),
-    h('p', { style: NOTE_STYLE, class: 'bio-th-empty' }, section.emptyText),
+    ...(typeof section.emptyText === 'string' && section.emptyText !== ''
+      ? [h('p', { style: NOTE_STYLE, class: 'bio-th-empty' }, section.emptyText)]
+      : []),
   )
 }
 
@@ -1179,11 +1323,15 @@ export function createResultsPanel(store) {
     icon: '∑',
     regions: ['results.sections', 'results.columns'],
     store,
-    // 面板自己的界面状态：当前曲线画的是哪个全局自由度。
+    // 面板自己的界面状态：当前曲线画的是哪个全局自由度，**按工况名隔离**
+    // （`selectedDofByCase`）。多条时程工况时切到 B 不能沿用 A 的选中行，
+    // 否则 B 的曲线会画成 A 的自由度——数值看起来完全正常，但选错了对象。
+    // `selectedDof` 保留为最近一次选择（旧宿主 / 旧测试读它）。
     // 放在 `ui` 而不是 store：切一条曲线不该让别的面板重画，也不该进文档。
     // `repaint` 由 panel.js 注入；点峰值表后调它重画整块结果区。
     createUi: (repaint) => ({
       selectedDof: undefined,
+      selectedDofByCase: {},
       repaint,
     }),
     render: renderResults,

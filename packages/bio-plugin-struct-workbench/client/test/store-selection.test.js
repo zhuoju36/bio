@@ -126,3 +126,29 @@ test('repaint：不重读数据源，只发一次通知（语言切换让面板�
   store.repaint()
   assert.equal(notifications, 1)
 })
+
+test('setResultCase：选中结果工况只改界面状态；同值不通知，畸形值不写坏', () => {
+  const store = createWorkbenchStore()
+  let notifications = 0
+  store.subscribe(() => {
+    notifications += 1
+  })
+  assert.equal(store.state.resultCase, null)
+
+  store.setResultCase('TH-1')
+  assert.equal(store.state.resultCase, 'TH-1')
+  assert.equal(notifications, 1)
+
+  // 同一个值重复设置不通知（ribbon 每次 refresh 都会补同步一次）。
+  store.setResultCase('TH-1')
+  assert.equal(notifications, 1)
+
+  // 畸形值不写坏状态（空串 / 非字符串都不是"清除"，只有 null 才是）。
+  store.setResultCase('')
+  store.setResultCase(3)
+  assert.equal(store.state.resultCase, 'TH-1', '畸形值不写坏当前值')
+
+  store.setResultCase(null)
+  assert.equal(store.state.resultCase, null)
+  assert.equal(notifications, 2)
+})

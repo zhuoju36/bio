@@ -1,0 +1,21 @@
+① 初始文档：门式刚架
+① 保存时程工况 地震时程：{"type":"time-history","spec":{"type":"time-history","linearity":"linear","method":"direct","dt":0.01,"steps":100,"loads":[{"target":{"member":2,"end":"i"},"dof":2,"kind":"const","a":1000}]},"name":"地震时程"}
+① 保存时程工况 TH-1：{"type":"time-history","spec":{"type":"time-history","linearity":"linear","method":"direct","dt":0.01,"steps":100,"loads":[{"target":{"member":2,"end":"i"},"dof":2,"kind":"const","a":2000}]},"name":"TH-1"}
+② 求解后 timeHistories 键：TH-1 / 地震时程
+② 原始峰值最大绝对值：A(1000 N)=0.000001657443617954484 m，B(2000 N)=0.000003314887235908968 m，B/A=2
+③ 下拉选项：恒载 / 风载 / 地震时程 / TH-1
+SHOT p47-01-two-cases-dropdown.png
+③ 选 A：标题=时程结果（工况「地震时程」）；选中行={"dof":"8","selected":true,"cells":["#8","结点 2 · uZ","0.00165744 mm"]}；canvas={"dof":"8","points":"101","tMax":"1","unit":"mm"}
+SHOT p47-02-case-a-peaks.png
+SHOT p47-02b-case-a-curve.png
+③ 选 B：标题=时程结果（工况「TH-1」）；选中行={"dof":"8","selected":true,"cells":["#8","结点 2 · uZ","0.00331489 mm"]}；canvas={"dof":"8","points":"101","tMax":"1","unit":"mm"}
+SHOT p47-03-case-b-peaks.png
+SHOT p47-03b-case-b-curve.png
+③ 界面峰值行：A=0.00165744 mm，B=0.00331489 mm
+④ 选恒载后时程区：(不存在)
+④ 静力结果面板：analysis=null；text=求解器 femrs · 124 ms · 每结点 6 自由度 · 输入哈希 7681b115荷载组合「基本组合」已跳过：该分析类型不按荷载组合叠加（模态/屈曲用参考工况、时程用单条工况、非线性/弧长法/P-Δ 用参考荷载或整条路径、反应谱按地面运动组合模态响应，不能按组合系数叠加）工况「恒载」平动最大值1.07432 
+SHOT p47-04-static-hides-time-history.png
+⑤ 刷新后 timeHistories 键：TH-1 / 地震时程
+⑤ 刷新后选 TH-1：标题=时程结果（工况「TH-1」）；峰值=0.00331489 mm；快照原始峰值=0.000003314887235908968 m
+SHOT p47-05-after-refresh.png
+⑥ 控制台错误数：0

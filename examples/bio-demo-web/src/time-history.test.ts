@@ -22,8 +22,9 @@ import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
 import { serializeAnalysisRun } from './struct-snapshot.ts'
 import {
   TIME_HISTORY_MAX_SCALARS,
-  findTimeHistory,
+  findTimeHistories,
   serializeTimeHistory,
+  serializeTimeHistories,
 } from './time-history.ts'
 import { portalFrameDocument, sampleRun } from './struct-wiring-test-helpers.ts'
 import { solveRequest } from './solve.ts'
@@ -68,10 +69,49 @@ function timeHistoryRun(outcome: TimeHistoryOutcome = sampleOutcome()): Analysis
   })
 }
 
+/**
+ * 两条时程工况（P47：第二条不能消失）。
+ *
+ * 用**不同幅值**造差异：只看"有两个键"不够，第二条若被第一条覆盖，
+ * 键数仍是 1；两条峰值都断言才能钉住"内容各不相同"。
+ */
+function twoTimeHistoryRun(): AnalysisRun {
+  const doubled = sampleOutcome({
+    displacements: sampleOutcome().displacements?.map((frame) =>
+      Float64Array.from(Array.from(frame, (value) => value * 2)),
+    ),
+    peak: [
+      { dof: 0, value: 0, time: 0 },
+      { dof: 1, value: 4e-3, time: 0.5 },
+      { dof: 2, value: 0, time: 0 },
+      { dof: 3, value: 0, time: 0 },
+    ],
+  })
+  return sampleRun({
+    result: {
+      cases: {
+        恒载: {
+          kind: 'static',
+          result: {
+            displacements: Float64Array.from([0, 0, 0, 0]),
+            reactions: Float64Array.from([0, 0, 0, 0]),
+          },
+        },
+        '时程-A': { kind: 'time-history', timeHistory: sampleOutcome() },
+        '时程-B': { kind: 'time-history', timeHistory: doubled },
+      },
+      combinations: {},
+      statuses: { 恒载: 'finished', '时程-A': 'finished', '时程-B': 'finished' },
+      problems: {},
+      provenance: sampleRun().result.provenance,
+    },
+  }) as AnalysisRun
+}
+
 /* ────────────────────── 序列化：形状与类型边界 ────────────────────── */
 
 test('serializeTimeHistory：位移历史逐帧转普通数组（Float64Array 直接 stringify 会变对象）', () => {
-  const serialized = serializeTimeHistory(findTimeHistory(timeHistoryRun().result))
+  const serialized = serializeTimeHistory(findTimeHistories(timeHistoryRun().result)[0])
   assert.ok(serialized)
   assert.equal(serialized.caseName, '时程')
   assert.equal(serialized.dt, 0.25)
@@ -93,29 +133,71 @@ test('serializeTimeHistory：位移历史逐帧转普通数组（Float64Array �
   )
 })
 
-test('serializeTimeHistory：没有时程结果 → undefined（调用方让键整个消失）', () => {
-  assert.equal(findTimeHistory(sampleRun().result), undefined)
+test('serializeTimeHistories：没有时程结果 → undefined（调用方让键整个消失）', () => {
+  assert.deepEqual(findTimeHistories(sampleRun().result), [])
   assert.equal(serializeTimeHistory(undefined), undefined)
+  assert.equal(serializeTimeHistories(sampleRun().result), undefined)
 
   const serialized = serializeAnalysisRun(sampleRun())
-  assert.equal('timeHistory' in serialized.result, false, '静力结果里不出现 timeHistory')
+  assert.equal('timeHistories' in serialized.result, false, '静力结果里不出现 timeHistories')
+  // 写侧不再产出旧单条字段：两份数据同时存在时无法判断哪份该信。
+  assert.equal('timeHistory' in serialized.result, false, '写侧不再输出旧 timeHistory')
 })
 
-test('serializeAnalysisRun：时程结果进 result.timeHistory，客户端可 JSON 往返', () => {
+test('serializeTimeHistories：一条时程工况 → 单键，键 = 工况名', () => {
+  const serialized = serializeTimeHistories(timeHistoryRun().result)
+  assert.ok(serialized)
+  assert.deepEqual(Object.keys(serialized), ['时程'])
+  assert.equal(serialized['时程']?.peak.displacements[1], 2e-3)
+})
+
+test('serializeTimeHistories：两条时程工况 → 两个键，内容各不相同（第二条不能被第一条覆盖）', () => {
+  const run = twoTimeHistoryRun()
+  const found = findTimeHistories(run.result)
+  assert.deepEqual(
+    found.map((item) => item.caseName),
+    ['时程-A', '时程-B'],
+    '按 cases 键序返回全部时程结果',
+  )
+  const serialized = serializeTimeHistories(run.result)
+  assert.ok(serialized)
+  assert.deepEqual(Object.keys(serialized).sort(), ['时程-A', '时程-B'])
+  assert.equal(serialized['时程-A']?.peak.displacements[1], 2e-3)
+  assert.equal(serialized['时程-B']?.peak.displacements[1], 4e-3, '第二条幅值必须是自己的 2 倍')
+  assert.equal(serialized['时程-A']?.caseName, '时程-A')
+  assert.equal(serialized['时程-B']?.caseName, '时程-B')
+  // 静态工况不混进时程表：表里只有时程结果。
+  assert.equal('恒载' in serialized, false)
+})
+
+test('serializeAnalysisRun：时程结果进 result.timeHistories，客户端可 JSON 往返', () => {
   const run = timeHistoryRun()
   const serialized = serializeAnalysisRun(run)
-  const timeHistory = serialized.result.timeHistory
-  assert.ok(timeHistory, '快照必须带 timeHistory')
+  const timeHistories = serialized.result.timeHistories
+  assert.ok(timeHistories, '快照必须带 timeHistories')
+  const timeHistory = timeHistories['时程']
+  assert.ok(timeHistory, '键必须是工况名')
   assert.equal(timeHistory.caseName, '时程')
   assert.equal(timeHistory.displacements?.[2]?.[1], 2e-3)
+  assert.equal('timeHistory' in serialized.result, false, '写侧不再输出旧单条字段')
   const roundTrip = JSON.parse(JSON.stringify(serialized)) as typeof serialized
-  assert.deepEqual(roundTrip.result.timeHistory?.peak.displacements, [0, 2e-3, 0, 0])
+  assert.deepEqual(roundTrip.result.timeHistories?.['时程']?.peak.displacements, [0, 2e-3, 0, 0])
+})
+
+test('serializeAnalysisRun：两条时程工况在快照里都保留（刷新页面不依赖重算）', () => {
+  const serialized = serializeAnalysisRun(twoTimeHistoryRun())
+  const timeHistories = serialized.result.timeHistories
+  assert.ok(timeHistories)
+  assert.deepEqual(Object.keys(timeHistories).sort(), ['时程-A', '时程-B'])
+  const roundTrip = JSON.parse(JSON.stringify(serialized)) as typeof serialized
+  assert.deepEqual(roundTrip.result.timeHistories?.['时程-A']?.peak.displacements, [0, 2e-3, 0, 0])
+  assert.deepEqual(roundTrip.result.timeHistories?.['时程-B']?.peak.displacements, [0, 4e-3, 0, 0])
 })
 
 /* ────────────────────────────── 体积保护 ────────────────────────────── */
 
 test('serializeTimeHistory：标量数超过上限 → 只给峰值 + truncated + 原因（不打爆浏览器）', () => {
-  const serialized = serializeTimeHistory(findTimeHistory(timeHistoryRun().result), {
+  const serialized = serializeTimeHistory(findTimeHistories(timeHistoryRun().result)[0], {
     maxScalars: 10,
   })
   assert.ok(serialized)
@@ -128,7 +210,7 @@ test('serializeTimeHistory：标量数超过上限 → 只给峰值 + truncated 
 })
 
 test('serializeTimeHistory：正好等于上限仍下发（阈值判定是">"不是">="）', () => {
-  const serialized = serializeTimeHistory(findTimeHistory(timeHistoryRun().result), {
+  const serialized = serializeTimeHistory(findTimeHistories(timeHistoryRun().result)[0], {
     maxScalars: 16,
   })
   assert.equal(serialized?.truncated, undefined)
@@ -230,7 +312,7 @@ test('serializeTimeHistory：帧数 / 每帧长度与 steps、峰值对不上 �
 
 /* ───────────────────── /api/solve：同名字段 ───────────────────── */
 
-test('solveRequest：时程结果写进响应 timeHistory（与快照同一份序列化器）', async () => {
+test('solveRequest：时程结果写进响应 timeHistories（与快照同一份序列化器）', async () => {
   const run = timeHistoryRun()
   const service = fakeAnalysisService({
     open: () => {},
@@ -238,10 +320,32 @@ test('solveRequest：时程结果写进响应 timeHistory（与快照同一份�
     document: () => portalFrameDocument(),
   })
   const response = await solveRequest(service, { document: portalFrameDocument() })
-  assert.ok(response.timeHistory, '／api/solve 必须带 timeHistory')
-  assert.equal(response.timeHistory.caseName, '时程')
-  assert.equal(response.timeHistory.displacements?.length, 4)
-  assert.deepEqual(response.timeHistory.peak.displacements, [0, 2e-3, 0, 0])
+  assert.ok(response.timeHistories, '／api/solve 必须带 timeHistories')
+  const timeHistory = response.timeHistories['时程']
+  assert.ok(timeHistory, '键 = 工况名')
+  assert.equal(timeHistory.caseName, '时程')
+  assert.equal(timeHistory.displacements?.length, 4)
+  assert.deepEqual(timeHistory.peak.displacements, [0, 2e-3, 0, 0])
+  assert.equal('timeHistory' in response, false, '响应不再写旧单条字段')
   // 时程不按工况叠加：cases 为空是正常状态。
   assert.deepEqual(response.cases, [])
+})
+
+test('solveRequest：两条时程工况都进响应（第二条不再被丢弃）', async () => {
+  const run = twoTimeHistoryRun()
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async () => run,
+    document: () => portalFrameDocument(),
+  })
+  const response = await solveRequest(service, { document: portalFrameDocument() })
+  assert.ok(response.timeHistories)
+  assert.deepEqual(Object.keys(response.timeHistories).sort(), ['时程-A', '时程-B'])
+  assert.deepEqual(response.timeHistories['时程-A']?.peak.displacements, [0, 2e-3, 0, 0])
+  assert.deepEqual(response.timeHistories['时程-B']?.peak.displacements, [0, 4e-3, 0, 0])
+  // 静态工况仍走 cases（时程结果不进 cases）。
+  assert.deepEqual(
+    response.cases.map((item) => item.name),
+    ['恒载'],
+  )
 })

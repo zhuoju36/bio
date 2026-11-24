@@ -19,7 +19,8 @@ import { test } from 'node:test'
 
 import { t } from '../i18n.js'
 
-import { buildResults, renderResults } from '../results.js'
+import { buildResults, renderResults, timeHistoryTableOf } from '../results.js'
+import { timeHistorySeries } from '../time-history-view.js'
 import { createStubDocument, findByClass, findByTag, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
 import { sampleDocument, sampleRun } from './fixtures.js'
@@ -79,6 +80,69 @@ function view(overrides = {}) {
     checkSpecs: undefined,
     ...overrides,
   }
+}
+
+/** 一条时程结果，可指定工况名与幅值倍数（多条工况时用来造可区分的量级）。 */
+function timeHistoryRecordFor(caseName, scale) {
+  const frames = []
+  for (let step = 0; step <= 100; step += 1) {
+    const time = step * 0.01
+    const frame = new Array(12).fill(0)
+    frame[2] = -0.001 * scale * Math.sin((2 * Math.PI * time) / 0.5)
+    frame[5] = 1e-4 * scale * Math.sin((2 * Math.PI * time) / 0.5)
+    frame[8] = -0.002 * scale * Math.sin((2 * Math.PI * time) / 0.5)
+    frames.push(frame)
+  }
+  const peak = new Array(12).fill(0)
+  peak[2] = -0.001 * scale
+  peak[5] = 1e-4 * scale
+  peak[8] = 0.002 * scale
+  return { caseName, dt: 0.01, steps: 100, displacements: frames, peak: { displacements: peak } }
+}
+
+/**
+ * 两条时程工况 + 一条静态工况的运行（P47：第二条必须能按名字取到）。
+ *
+ * A 的峰值 2 mm、B 的峰值 4 mm：量级差 2 倍，任何"显示成另一条"的错误
+ * 都会在数值断言上暴露，而不是只靠工况名标题。
+ */
+function multiTimeHistoryRun() {
+  return {
+    solverId: 'femrs',
+    inputHash: 'th-multi',
+    dofs: 6,
+    result: {
+      cases: {
+        恒载: {
+          displacements: new Array(12).fill(0),
+          reactions: new Array(12).fill(0),
+        },
+      },
+      statuses: { 恒载: 'finished', 地震时程: 'finished', 'TH-1': 'finished' },
+      problems: {},
+      timeHistories: {
+        地震时程: timeHistoryRecordFor('地震时程', 1),
+        'TH-1': timeHistoryRecordFor('TH-1', 2),
+      },
+      provenance: {
+        solverId: 'femrs',
+        solverVersion: '1',
+        inputHash: 'th-multi',
+        elementTypes: [],
+        timestamp: '',
+      },
+    },
+    elapsedMs: 12,
+    ranAt: '2026-01-01T00:00:00.000Z',
+  }
+}
+
+/** 只有一条时程结果的**新契约**运行（键 = 工况名表）。 */
+function singleTimeHistoryTableRun() {
+  const run = multiTimeHistoryRun()
+  run.result.timeHistories = { 'TH-1': timeHistoryRecordFor('TH-1', 2) }
+  run.result.statuses = { 恒载: 'finished', 'TH-1': 'finished' }
+  return run
 }
 
 /** 带 `<canvas>` 2D 假上下文的挂载（记录绘图调用）。 */
@@ -278,6 +342,109 @@ test('时程：求解直接抛错（没有新结果）时 solveError 原文持�
   assert.match(text, /尚未求解/)
   assert.match(text, /求解失败（服务端原文）：/)
   assert.ok(text.includes(message), '错误原文必须原样显示')
+})
+
+/* ─────────────────── 多条时程工况（P47） ─────────────────── */
+
+test('时程：两张表按工况名索引；旧快照单条 timeHistory 兼容为单键表', () => {
+  const table = timeHistoryTableOf(multiTimeHistoryRun().result)
+  assert.deepEqual(Object.keys(table), ['地震时程', 'TH-1'])
+  assert.equal(table['地震时程'].peak.displacements[8], 0.002)
+  assert.equal(table['TH-1'].peak.displacements[8], 0.004)
+
+  // 旧快照：只有单条 timeHistory → 用它的 caseName 补成单键表。
+  const legacy = timeHistoryTableOf(timeHistoryRun().result)
+  assert.deepEqual(Object.keys(legacy), [t('workbench.case.type.time-history')])
+
+  // 空 / 坏字段 → 空表（不是抛异常）。
+  assert.deepEqual(Object.keys(timeHistoryTableOf({})), [])
+  assert.deepEqual(Object.keys(timeHistoryTableOf({ timeHistories: 'x' })), [])
+})
+
+test('时程：选中 A → A 的峰值与曲线；切到 B → B 的峰值与曲线，选中行不沿用 A', () => {
+  const repaints = []
+  const ui = { selectedDofByCase: {}, repaint: () => repaints.push(1) }
+  const run = multiTimeHistoryRun()
+
+  const a = buildResults(view({ run, resultCase: '地震时程', ui }))
+  assert.equal(a.analysis.kind, 'time-history')
+  assert.equal(a.analysis.caseName, '地震时程')
+  assert.equal(a.analysis.selected.dof, 8)
+  assert.equal(a.analysis.rows.find((row) => row.dof === 8)?.valueText, '2 mm')
+  // 点 A 的 #2 行：只写 A 的槽位。
+  a.analysis.onSelect(2)
+  assert.equal(ui.selectedDofByCase['地震时程'], 2)
+  assert.equal(repaints.length, 1)
+
+  const b = buildResults(view({ run, resultCase: 'TH-1', ui }))
+  assert.equal(b.analysis.caseName, 'TH-1')
+  assert.equal(b.analysis.rows.find((row) => row.dof === 8)?.valueText, '4 mm', 'B 用 B 的量级')
+  assert.equal(b.analysis.selected.dof, 8, 'B 不能沿用 A 点过的 #2，默认取自己的峰值最大自由度')
+
+  // 曲线取的是各自工况的历史：A 的 #8 峰值 0.002 m、B 的 0.004 m。
+  const seriesA = timeHistorySeries(a.analysis.history, a.analysis.selected.dof, { dofs: 6 })
+  const seriesB = timeHistorySeries(b.analysis.history, b.analysis.selected.dof, { dofs: 6 })
+  const maxAbs = (series) => Math.max(...series.values.map((value) => Math.abs(value)))
+  // 正弦抽样不一定正好落在峰值上：按幅值与 2 倍关系断言（而非要求某一帧精确相等）。
+  assert.ok(Math.abs(maxAbs(seriesA) - 0.002) < 1e-5, 'A 的曲线必须来自 A 的历史（约 2 mm）')
+  assert.ok(Math.abs(maxAbs(seriesB) - 0.004) < 2e-5, 'B 的曲线必须来自 B 的历史（约 4 mm）')
+  assert.ok(
+    Math.abs(maxAbs(seriesB) / maxAbs(seriesA) - 2) < 1e-6,
+    'B 曲线幅值应是 A 的两倍（不是把 A 的历史再画一遍）',
+  )
+
+  // 切回 A：仍记得 A 的 #2（隔离不是清空）。
+  const back = buildResults(view({ run, resultCase: '地震时程', ui }))
+  assert.equal(back.analysis.selected.dof, 2)
+  assert.equal(back.analysis.rows.find((row) => row.dof === 2)?.valueText, '-1 mm')
+})
+
+test('时程：渲染出的曲线/标题跟着选中工况走，两条工况各画自己的历史', () => {
+  const run = multiTimeHistoryRun()
+  const a = mountWithCanvas({ run, resultCase: '地震时程' })
+  assert.match(a.text, /工况「地震时程」/)
+  assert.match(a.text, /2 mm/)
+  assert.equal(a.canvases[0]?.dataset.tMax, '1')
+
+  const b = mountWithCanvas({ run, resultCase: 'TH-1' })
+  assert.match(b.text, /工况「TH-1」/)
+  assert.match(b.text, /4 mm/)
+  assert.doesNotMatch(b.text, /(?<!-)2 mm/, 'B 的面板里不能出现 A 的峰值 2 mm（-2 mm 是 B 自己的另一自由度）')
+})
+
+test('时程：选中静态工况 → 静力布局不变，时程区消失', () => {
+  const results = buildResults(view({ run: multiTimeHistoryRun(), resultCase: '恒载' }))
+  assert.equal(results.analysis, null, '静态工况走静力布局')
+  assert.equal(results.timeHistory, null, '看静力结果时不显示时程区')
+  assert.deepEqual(results.cases.map((item) => item.name), ['恒载'])
+  const text = vnodeText(renderResults(view({ run: multiTimeHistoryRun(), resultCase: '恒载' })))
+  assert.doesNotMatch(text, /时程结果/, '时程区（含空态标题）不应出现')
+  assert.doesNotMatch(text, /时间-位移曲线/)
+})
+
+test('时程：没有选中值 + 多条时程结果 → 提示去下拉选，绝不随便挑一条', () => {
+  const results = buildResults(view({ run: multiTimeHistoryRun() }))
+  assert.equal(results.analysis, null, '没有选中时程工况时不给时程视图')
+  assert.equal(results.timeHistory?.selectPrompt !== undefined, true)
+  assert.equal(results.timeHistory?.problems.length, 0)
+  const text = vnodeText(renderResults(view({ run: multiTimeHistoryRun() })))
+  assert.match(text, /当前结果里有 2 条时程工况/)
+  assert.match(text, /请在功能区「工况 \/ 组合」下拉里选择一条时程工况/)
+  assert.doesNotMatch(text, /2 mm|4 mm/, '没有选中值时不展示任何一条的峰值')
+})
+
+test('时程：没有选中值 + 只有一条时程结果 → 直接显示它（现状行为）', () => {
+  const results = buildResults(view({ run: singleTimeHistoryTableRun() }))
+  assert.equal(results.analysis.kind, 'time-history')
+  assert.equal(results.analysis.caseName, 'TH-1')
+  assert.equal(results.analysis.rows.find((row) => row.dof === 8)?.valueText, '4 mm')
+  assert.equal(results.timeHistory, null)
+})
+
+test('时程：旧快照（只有单条 timeHistory）没有选中值时按单条显示', () => {
+  const results = buildResults(view())
+  assert.equal(results.analysis.kind, 'time-history')
+  assert.equal(results.analysis.caseName, t('workbench.case.type.time-history'))
 })
 
 /* ─────────────────────────── 体积保护 / 坏数据 ─────────────────────────── */

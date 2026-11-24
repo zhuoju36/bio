@@ -19,8 +19,8 @@ import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
 import { bucklingResultOf, modalResultOf } from './modal-results.ts'
 import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
-import { findTimeHistory, serializeTimeHistory } from './time-history.ts'
-import type { SerializedTimeHistory } from './time-history.ts'
+import { serializeTimeHistories } from './time-history.ts'
+import type { SerializedTimeHistories } from './time-history.ts'
 
 /**
  * 演示的求解请求/响应：**服务端逻辑**，与 HTTP 分开，便于直接测试。
@@ -160,13 +160,16 @@ export interface SolveResponse {
   /** 屈曲结果；缺省 = 这次不是屈曲分析。`cases` 同样为空数组。 */
   readonly buckling?: SerializedBuckling
   /**
-   * 时程结果；缺省 = 这次求解没有时程结果（不是"时程位移全为零"）。
+   * 时程结果，**按工况名索引**；缺省 = 这次求解没有时程结果（不是"时程位移全为零"）。
    *
-   * 形状见 `time-history.ts`：`peak` 是界面唯一依赖的摘要，整条位移历史在
-   * `(steps+1) × 总自由度` 超过 2e6 时不下发（`truncated: true` + 原因）。
+   * 形状见 `time-history.ts`：键 = 工况名，`peak` 是界面唯一依赖的摘要，整条
+   * 位移历史在 `(steps+1) × 总自由度` 超过 2e6 时不下发（`truncated: true` + 原因）。
    * 与 `/api/struct/state` 快照里的同名字段共用同一份序列化器。
+   *
+   * 旧客户端只认单条 `timeHistory`：兼容读取在客户端（`results.js`）做，
+   * 本响应**不再写** `timeHistory`——两份数据一旦同时存在就会漂移。
    */
-  readonly timeHistory?: SerializedTimeHistory
+  readonly timeHistories?: SerializedTimeHistories
   readonly provenance: Provenance
   /**
    * 这次请求里被忽略/需要注意的事项。没有时是空数组，界面不必判 undefined。
@@ -333,10 +336,11 @@ export async function solveRequest(
     firstOutcomeOfKind(run.result, 'buckling')?.buckling,
     run.caseName ?? declaredReferenceCase,
   )
-  // 时程结果：由求解器结果里 `kind === 'time-history'` 的工况取出。
+  // 时程结果：由求解器结果里**全部** `kind === 'time-history'` 的工况取出，
+  // 按工况名索引（多条时程工况时不能只发第一条）。
   // 序列化可能因结果形状坏掉而抛错——那正是"拒绝给界面一份错位的历史"，
   // 由本函数的调用方（HTTP 层）转成 422，错误原文可操作。
-  const timeHistory = serializeTimeHistory(findTimeHistory(run.result))
+  const timeHistories = serializeTimeHistories(run.result)
 
   return {
     workspaceId: input.workspaceId,
@@ -368,7 +372,7 @@ export async function solveRequest(
     ),
     ...(modal === undefined ? {} : { modal }),
     ...(buckling === undefined ? {} : { buckling }),
-    ...(timeHistory === undefined ? {} : { timeHistory }),
+    ...(timeHistories === undefined ? {} : { timeHistories }),
     provenance: run.result.provenance,
     notes,
   }

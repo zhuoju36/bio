@@ -19,8 +19,14 @@
  *    `peak` + `truncated: true` + 原因。界面只读 `peak`（峰值表 / 选自由度画曲线
  *    需要的是历史，缺少时明确说明），不把几百万个数塞进浏览器。
  * 3. **缺省 = "求解器没有给出"，不是"为零"。** 求解器没返回时程结果时整个
- *    `timeHistory` 键都不出现；反力历史当前内核不导出，`peak.reactions` 就
+ *    `timeHistories` 键都不出现；反力历史当前内核不导出，`peak.reactions` 就
  *    **不出现**，绝不补一串 0（"没导出"与"反力为零"是两件事）。
+ * 4. **按工况名索引。** 一次求解可以有多条时程工况（`SolveResult.cases` 里每个
+ *    `kind === 'time-history'` 的条目各一份结果）。旧契约只发单条 `timeHistory`
+ *    （取第一条），第二条在界面上完全看不见；现在下发
+ *    `timeHistories[工况名]`。单条结果是这张表的特例，不是另一种形状——读侧
+ *    只保留一份"按名字取"的逻辑。旧快照里的单条 `timeHistory` 由客户端读取侧
+ *    兼容（见 `bio-plugin-struct-workbench/client/results.js`），写侧不再产出。
  *
  * ## 形状与不变量
  *
@@ -94,25 +100,29 @@ export interface FoundTimeHistory {
   readonly outcome: TimeHistoryOutcome
 }
 
+/** 按工况名索引的时程结果表（键 = 工况名，与 `SolveResult.cases` 的键同源）。 */
+export type SerializedTimeHistories = Readonly<Record<string, SerializedTimeHistory>>
+
 /**
- * 在求解结果里找时程结果。
+ * 在求解结果里找出**全部**时程结果，按 `cases` 的键序返回。
  *
  * `SolveResult.cases` 来自第三方求解器，形状按运行时数据对待：条目不是对象、
- * `kind` 不是字符串时跳过而不是抛异常。多条时程工况按**键序**取第一条——
- * 内核的时程荷载是模型级的，一次只跑一条；求解器不会返回两条。
+ * `kind` 不是字符串时跳过而不是抛异常。返回全部而不是第一条：多条时程工况时
+ * "只序列化第一条"会让第二条在界面上彻底消失（P47 的缺陷）。
  */
-export function findTimeHistory(result: SolveResult): FoundTimeHistory | undefined {
+export function findTimeHistories(result: SolveResult): FoundTimeHistory[] {
   const cases: unknown = result?.cases
-  if (cases === null || typeof cases !== 'object') return undefined
+  if (cases === null || typeof cases !== 'object') return []
+  const found: FoundTimeHistory[] = []
   for (const [caseName, outcome] of Object.entries(cases as Record<string, unknown>)) {
     if (outcome === null || typeof outcome !== 'object') continue
     const record = outcome as { readonly kind?: unknown; readonly timeHistory?: unknown }
     if (record.kind !== 'time-history') continue
     const timeHistory = record.timeHistory
     if (timeHistory === null || typeof timeHistory !== 'object') continue
-    return { caseName, outcome: timeHistory as TimeHistoryOutcome }
+    found.push({ caseName, outcome: timeHistory as TimeHistoryOutcome })
   }
-  return undefined
+  return found
 }
 
 /** 读一个"数值数组"（普通数组或类型数组）；任一项非有限即返回 `undefined`。 */
@@ -168,11 +178,11 @@ function readPeak(raw: unknown, label: string): number[] {
 }
 
 /**
- * 时程结果 → 可序列化形状；没有时程结果时返回 `undefined`。
+ * 一条时程结果 → 可序列化形状；没有时程结果时返回 `undefined`。
  *
- * 调用方必须用条件展开让 `timeHistory` 键**整个消失**（缺省 ≠ 空对象）。
+ * 调用方必须用条件展开让 `timeHistories` 键**整个消失**（缺省 ≠ 空对象）。
  *
- * @param found 求解结果里的时程结果 + 工况名（{@link findTimeHistory}）
+ * @param found 求解结果里的时程结果 + 工况名（{@link findTimeHistories}）
  * @param options.maxScalars 测试注入的体积上限；生产用 {@link TIME_HISTORY_MAX_SCALARS}
  *
  * @throws 结果形状坏掉（缺 peak、帧数/长度与 dt/steps 对不上、含非有限值）时抛
@@ -253,4 +263,33 @@ export function serializeTimeHistory(
         }
       : {}),
   }
+}
+
+/**
+ * 一次求解结果里的**全部**时程结果 → 按工况名索引的表。
+ *
+ * 没有时程结果时返回 `undefined`（调用方让 `timeHistories` 键整个消失）；
+ * 有一条时就只有一个键——单条结果是这张表的特例，不另设形状。
+ *
+ * 键来自用户文档（工况名），所以用**无原型对象**装：普通对象上写
+ * `table['__proto__'] = …` 会改原型而不是加键，那条时程结果会静默消失。
+ */
+export function serializeTimeHistories(
+  result: SolveResult,
+  options: { readonly maxScalars?: number } = {},
+): SerializedTimeHistories | undefined {
+  const found = findTimeHistories(result)
+  if (found.length === 0) return undefined
+  // 见上：工况名是用户数据，普通对象会在 `__proto__` 这类键上改写原型。
+  const serialized: Record<string, SerializedTimeHistory> = Object.create(null) as Record<
+    string,
+    SerializedTimeHistory
+  >
+  for (const item of found) {
+    const one = serializeTimeHistory(item, options)
+    // `serializeTimeHistory` 只在入参为 `undefined` 时返回 `undefined`，这里恒有值；
+    // 仍显式判一次，避免把类型收窄写成非空断言。
+    if (one !== undefined) serialized[item.caseName] = one
+  }
+  return serialized
 }

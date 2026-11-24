@@ -464,3 +464,152 @@ test('结果选择器命令的 tooltip 说明"未完成 / 未运行的工况不�
     ['恒载', '基本组合'],
   )
 })
+
+/* ─────────────────── 时程工况进下拉（P47） ─────────────────── */
+
+/**
+ * 文档：静态工况 + 两条时程工况 + 一条未运行的时程工况。
+ *
+ * 时程结果**不在** `run.result.cases` 里（cases 只放静力/组合），所以下拉必须
+ * 从"文档声明 + 状态表 finished"补出来。
+ */
+function timeHistoryDocument() {
+  return {
+    ...sampleDocument(),
+    loadCases: [
+      { name: '恒载', type: 'linear-static', spec: { type: 'linear-static' } },
+      { name: '风载', type: 'linear-static', spec: { type: 'linear-static' } },
+      { name: '地震时程', type: 'time-history', spec: { type: 'time-history' } },
+      { name: 'TH-1', type: 'time-history', spec: { type: 'time-history' } },
+      { name: '未运行的时程', type: 'time-history', spec: { type: 'time-history' } },
+    ],
+    loadCombinations: [{ name: '基本组合', kind: 'linear-add', terms: [] }],
+  }
+}
+
+function timeHistoryRun(overrides = {}) {
+  return {
+    solverId: 'femrs',
+    inputHash: 'hash-th',
+    dofs: 6,
+    result: {
+      cases: {
+        恒载: { displacements: [0], reactions: [0] },
+        风载: { displacements: [0], reactions: [0] },
+        基本组合: { displacements: [0], reactions: [0] },
+      },
+      statuses: {
+        恒载: 'finished',
+        风载: 'finished',
+        地震时程: 'finished',
+        'TH-1': 'finished',
+        未运行的时程: 'not-run',
+      },
+      timeHistories: { 地震时程: {}, 'TH-1': {} },
+    },
+    ...overrides,
+  }
+}
+
+/** 记录 `setResultCase` 写入的 store（结果面板通过它跟随下拉）。 */
+function createResultCaseStore(options = {}) {
+  const writes = []
+  const store = {
+    state: {
+      document: options.document ?? timeHistoryDocument(),
+      run: options.run === undefined ? timeHistoryRun() : options.run,
+      stale: options.stale === true,
+      resultCase: null,
+    },
+  }
+  store.setResultCase = (value) => {
+    if (store.state.resultCase === value) return
+    store.state.resultCase = value
+    writes.push(value)
+  }
+  return { store, writes }
+}
+
+test('caseEntries：静态工况/组合之后补上两条 finished 时程工况（沿用「· 工况」后缀）', () => {
+  const entries = caseEntries(timeHistoryRun(), timeHistoryDocument())
+  const suffix = translate('zh-CN', 'workbench.case.kind.load-case')
+  assert.deepEqual(
+    entries.map((entry) => entry.value),
+    ['恒载', '风载', '基本组合', '地震时程', 'TH-1'],
+    '时程工况排在静态结果之后，未运行的时程不出现',
+  )
+  assert.equal(entries[3].label, `地震时程 · ${suffix}`)
+  assert.equal(entries[4].label, `TH-1 · ${suffix}`)
+})
+
+test('caseEntries：顺序稳定（重复求值不改顺序）；不带状态表时不列时程工况', () => {
+  const first = caseEntries(timeHistoryRun(), timeHistoryDocument())
+  const second = caseEntries(timeHistoryRun(), timeHistoryDocument())
+  assert.deepEqual(first, second)
+
+  // 旧宿主没有 statuses：静力仍不过滤（兼容），但时程没有"结果里有没有它"
+  // 这个信号，只能靠状态表，所以不猜。
+  const legacyRun = timeHistoryRun()
+  delete legacyRun.result.statuses
+  assert.deepEqual(
+    caseEntries(legacyRun, timeHistoryDocument()).map((entry) => entry.value),
+    ['恒载', '风载', '基本组合'],
+  )
+})
+
+test('caseEntries：状态表里 could-not-start / not-finished 的时程工况也不进下拉', () => {
+  const run = timeHistoryRun()
+  run.result.statuses['地震时程'] = 'could-not-start'
+  run.result.statuses['TH-1'] = 'not-finished'
+  assert.deepEqual(
+    caseEntries(run, timeHistoryDocument()).map((entry) => entry.value),
+    ['恒载', '风载', '基本组合'],
+  )
+})
+
+test('caseEntries：同名同时出现在 cases 与时程表时只列一次（防御）', () => {
+  const run = timeHistoryRun()
+  run.result.cases['TH-1'] = { displacements: [0], reactions: [0] }
+  const entries = caseEntries(run, timeHistoryDocument())
+  assert.equal(entries.filter((entry) => entry.value === 'TH-1').length, 1)
+})
+
+test('createCaseCommands：选中值时同步进 store（结果面板按它选时程结果）', () => {
+  const { api } = createApi()
+  const targetWindow = createWindow()
+  const { store, writes } = createResultCaseStore()
+  const controller = createCaseCommands({ api, store, targetWindow })
+
+  assert.deepEqual(controller.options().map((entry) => entry.value), [
+    '恒载',
+    '风载',
+    '基本组合',
+    '地震时程',
+    'TH-1',
+  ])
+  assert.equal(controller.selected(), '恒载')
+  assert.deepEqual(writes, ['恒载'], '首屏把当前值补进 store（否则面板按"没选中"处理）')
+
+  controller.select('TH-1')
+  assert.equal(controller.selected(), 'TH-1')
+  assert.equal(store.state.resultCase, 'TH-1')
+  assert.deepEqual(writes, ['恒载', 'TH-1'])
+
+  // 视口确认同一个值：不重复写。
+  targetWindow.emit(CASE_CHANGED_EVENT, { caseName: 'TH-1' })
+  assert.deepEqual(writes, ['恒载', 'TH-1'])
+
+  // 视口确认另一个值（例如脚本切了工况）：跟随。
+  targetWindow.emit(CASE_CHANGED_EVENT, { caseName: '地震时程' })
+  assert.equal(store.state.resultCase, '地震时程')
+})
+
+test('createCaseCommands：替身 store 没有 setResultCase 时照常工作（可选能力）', () => {
+  const { api } = createApi()
+  const targetWindow = createWindow()
+  const store = createStore({ document: timeHistoryDocument(), run: timeHistoryRun() })
+  const controller = createCaseCommands({ api, store, targetWindow })
+  assert.deepEqual(controller.options().map((entry) => entry.value).slice(-2), ['地震时程', 'TH-1'])
+  controller.select('TH-1')
+  assert.equal(controller.selected(), 'TH-1')
+})
