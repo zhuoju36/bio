@@ -2228,7 +2228,7 @@ test('run：nonlinear-static 走同一条管线，返回 nonlinear、cases 只�
   // v21 = P-Δ 缺省参数归一化，v22 = 双向板虚面导荷改为真实折线（折点切分 + ramp），
   // v23 = 斜杆截面轴修正，v24 = 弧长法分析类型（arc-length 派生共旋单元），
   // v25 = 温度荷载进入 IR（LoadCase.temperatureLoads）。
-  assert.equal(run.derivedFingerprint, 'default/v27')
+  assert.equal(run.derivedFingerprint, 'default/v28')
 })
 
 test('run：nonlinear-static 带 2 条组合且不传 caseName → skippedCombinations 两条、不交给求解器', async () => {
@@ -2584,7 +2584,7 @@ test('run：arc-length 走同一条管线，返回路径摘要、cases 只有一
     ['frame3d-corotational'],
     'arc-length 必须派生共旋单元（弧长法用的是共旋切线）',
   )
-  assert.equal(run.derivedFingerprint, 'default/v27')
+  assert.equal(run.derivedFingerprint, 'default/v28')
 })
 
 test('run：arc-length 越过极限点 → 返回结果 + warning（末态不是设计荷载下的静力解）', async () => {
@@ -2808,7 +2808,7 @@ test('run：p-delta 走同一条管线，返回 pDelta、cases 只有一条参�
     undefined,
     '缺省参数由求解器按 DEFAULT_PDELTA 给',
   )
-  assert.equal(run.derivedFingerprint, 'default/v27')
+  assert.equal(run.derivedFingerprint, 'default/v28')
 })
 
 test('run：p-delta 带 2 条组合 → skippedCombinations 两条、组合不交给求解器', async () => {

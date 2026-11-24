@@ -3404,7 +3404,7 @@ function stagedRun(): StagedAnalysisRun {
     solverId: 'femrs',
     inputHash: 'deadbeef',
     dofs: 6,
-    derivedFingerprint: 'default/v27',
+    derivedFingerprint: 'default/v28',
     stages: [
       stagedStage(),
       stagedStage({

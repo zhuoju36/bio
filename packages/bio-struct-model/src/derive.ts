@@ -1615,7 +1615,15 @@ export const DEFAULT_RULES: DerivationRules = {
   //             **没有阶段的文档 IR 逐位不变**（`stages` 字段根本不出现，
   //             `inputHash` 与 v26 相同）；只有阶段化文档的派生结果形状变了，
   //             所以提升指纹。本版**不接求解器**：阶段子模型只产出 IR 与哈希。
-  fingerprint: 'default/v27',
+  //  v27 → v28：**工况即分析（ADR-0024）**。文档 → IR 的映射整体改了形状：
+  //             `analysisType` + `loadCases: LoadCase[]` 变成
+  //             `cases: AnalysisCase[]`（每条工况自带 `type` 与 `spec`）；
+  //             组合从 `factors` 数组变成 `Record<工况名, 系数>` 并带 `kind` /
+  //             `category`；时程荷载从派生结点号改为**构件端点锚定**后在派生期解析；
+  //             `isolatedNodes` 只服务画布/吸附，**不进 IR**。
+  //             这些都是"同一份文档派生出不同 IR"的变化——旧结果不能复用，
+  //             否则会拿 v3 形状的结果去配 v4 的模型。
+  fingerprint: 'default/v28',
 }
 
 /** 派生结果。 */

@@ -99,8 +99,8 @@ function readySnapshot(overrides: Partial<FakeSnapshot> = {}): FakeSnapshot {
     documentError: null,
     documentIssues: [],
     analysisBlocked: false,
-    derivationFingerprint: 'default/v27',
-    run: { elapsedMs: 24, derivedFingerprint: 'default/v27', inputHash: 'c28aa44e' },
+    derivationFingerprint: 'default/v28',
+    run: { elapsedMs: 24, derivedFingerprint: 'default/v28', inputHash: 'c28aa44e' },
     ...overrides,
   }
 }
@@ -212,7 +212,7 @@ test('打开：清空 → 取完整文档 → editable 打开 → 重读快照�
 
   const status = log.statuses[log.statuses.length - 1]
   assert.ok(status !== undefined)
-  assert.match(status, /派生 default\/v27/)
+  assert.match(status, /派生 default\/v28/)
   assert.match(status, /求解 24 ms/)
   assert.match(status, /⚠ 0 个提示/)
   assert.doesNotMatch(status, /只能编辑/)
@@ -487,10 +487,10 @@ test('状态文案：派生指纹 / 求解耗时 / 提示数 / 只能编辑 / �
       documentError: null,
       analysisBlocked: false,
       issues: [],
-      fingerprint: 'default/v27',
-      run: { elapsedMs: 70, derivedFingerprint: 'default/v27' },
+      fingerprint: 'default/v28',
+      run: { elapsedMs: 70, derivedFingerprint: 'default/v28' },
     }),
-    '派生 default/v27 · 求解 70 ms · ⚠ 0 个提示',
+    '派生 default/v28 · 求解 70 ms · ⚠ 0 个提示',
   )
 
   assert.equal(
@@ -499,10 +499,10 @@ test('状态文案：派生指纹 / 求解耗时 / 提示数 / 只能编辑 / �
       documentError: null,
       analysisBlocked: true,
       issues: [],
-      fingerprint: 'default/v27',
+      fingerprint: 'default/v28',
       run: undefined,
     }),
-    '只能编辑 · 派生 default/v27 · 尚未求解 · ⚠ 0 个提示',
+    '只能编辑 · 派生 default/v28 · 尚未求解 · ⚠ 0 个提示',
   )
 
   // 没有 fingerprint 字段时退回最近一次结果的派生指纹。
@@ -525,7 +525,7 @@ test('状态文案：派生指纹 / 求解耗时 / 提示数 / 只能编辑 / �
       documentError: null,
       analysisBlocked: false,
       issues: undefined,
-      fingerprint: 'default/v27',
+      fingerprint: 'default/v28',
       run: undefined,
     }),
     /⚠ 提示未知/,
@@ -592,7 +592,7 @@ test('问题摘要：逐条列 code/message，多余折成"另有 N 条"，坏�
 })
 
 test('状态栏取舍：工作台状态优先，但"正在…"的过程提示压过它', () => {
-  const workbench = '只能编辑 · 派生 default/v27 · 尚未求解 · ⚠ 1 个提示'
+  const workbench = '只能编辑 · 派生 default/v28 · 尚未求解 · ⚠ 1 个提示'
   // 插件的求解失败状态不能把"只能编辑"盖掉——那是用户判断"为什么算不了"的唯一线索。
   assert.equal(selectStatusText('求解失败：文档不可自洽', workbench), workbench)
   assert.equal(selectStatusText('femrs 0.1.0 · 24 ms', workbench), workbench)
@@ -613,13 +613,13 @@ test('状态读取：真实 StructSnapshot 形状能被读出文档/结果/问�
     documentError: null,
     documentIssues: [],
     analysisBlocked: false,
-    derivationFingerprint: 'default/v27',
+    derivationFingerprint: 'default/v28',
     memberToElements: {},
     run: {
       solverId: 'femrs',
       inputHash: 'c28aa44e',
       dofs: 6,
-      derivedFingerprint: 'default/v27',
+      derivedFingerprint: 'default/v28',
       result: {
         cases: {},
         // P3：快照里带状态表 / 问题表（工况树与结果选择器要用）。
@@ -657,7 +657,7 @@ test('状态读取：真实 StructSnapshot 形状能被读出文档/结果/问�
   })
   assert.equal(reading.hasDocument, true)
   assert.equal(reading.analysisBlocked, false)
-  assert.equal(reading.fingerprint, 'default/v27')
+  assert.equal(reading.fingerprint, 'default/v28')
   assert.equal(reading.issues?.length, 0)
-  assert.equal(describeWorkbenchStatus(reading), '派生 default/v27 · 求解 70 ms · ⚠ 0 个提示')
+  assert.equal(describeWorkbenchStatus(reading), '派生 default/v28 · 求解 70 ms · ⚠ 0 个提示')
 })
