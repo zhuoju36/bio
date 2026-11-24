@@ -343,21 +343,28 @@ export function buildLoadPayload(draft) {
 
 /* ─────────────────────────── DOM 小工具 ─────────────────────────── */
 
-function el(doc, tag, className, text) {
+/*
+ * 这一组导出给**同一客户端插件的其它对话框**复用（`case-dialog.js` /
+ * `combination-dialog.js`）：三个窗口的输入行、标红与 footer 行为必须一致，
+ * 各写一份迟早出现"一个窗口有红框、另一个只弹一句"。这里只做 DOM 构造，
+ * 不含任何荷载 / 工况语义。
+ */
+
+export function el(doc, tag, className, text) {
   const node = doc.createElement(tag)
   if (className) node.className = className
   if (text !== undefined) node.textContent = text
   return node
 }
 
-function textInput(doc, className, value) {
+export function textInput(doc, className, value) {
   const input = el(doc, 'input', className)
   input.type = 'text'
   input.value = value === undefined || value === null ? '' : String(value)
   return input
 }
 
-function numberInput(doc, className, value) {
+export function numberInput(doc, className, value) {
   const input = el(doc, 'input', className)
   input.type = 'number'
   input.step = 'any'
@@ -365,12 +372,16 @@ function numberInput(doc, className, value) {
   return input
 }
 
-function select(doc, className, choices, initial) {
+export function select(doc, className, choices, initial) {
   const control = el(doc, 'select', className)
   for (const choice of choices) {
     const option = el(doc, 'option', '', choice.label)
     option.value = choice.value
     if (choice.value === initial) option.selected = true
+    // 「可见但禁用」的选项（未实现的工况类型 / 非线性策略）：用户需要看到它存在
+    // 以及为什么不能选，而不是从列表里凭空消失（那会被读成"程序不知道它"）。
+    if (choice.disabled === true) option.disabled = true
+    if (typeof choice.title === 'string') option.title = choice.title
     control.append(option)
   }
   control.value = initial
@@ -378,7 +389,7 @@ function select(doc, className, choices, initial) {
 }
 
 /** 一行"标签 + 控件（+ 单位 / 说明）"。 */
-function fieldRow(doc, labelText, control, unitText) {
+export function fieldRow(doc, labelText, control, unitText) {
   const row = el(doc, 'div', 'load-field')
   row.style.cssText = 'display:flex;align-items:center;gap:8px;min-height:26px'
   const label = el(doc, 'span', 'load-label', labelText)
@@ -398,13 +409,13 @@ function fieldRow(doc, labelText, control, unitText) {
   return row
 }
 
-function noteLine(doc, className, text) {
+export function noteLine(doc, className, text) {
   const note = el(doc, 'div', className, text)
   note.style.cssText = 'color:#6f8093;font:11px/1.5 system-ui,sans-serif;min-height:16px'
   return note
 }
 
-function button(doc, className, text, onClick) {
+export function button(doc, className, text, onClick) {
   const node = el(doc, 'button', className, text)
   node.type = 'button'
   node.style.cssText =
@@ -414,25 +425,25 @@ function button(doc, className, text, onClick) {
   return node
 }
 
-function messageOf(error) {
+export function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
 /** 宿主没注入 confirm 时的缺省行为：问不了就当"允许"（与其余对话框一致）。 */
-function resolveConfirm(fn) {
+export function resolveConfirm(fn) {
   if (typeof fn === 'function') return fn
   if (typeof globalThis.confirm === 'function') return (message) => globalThis.confirm(message)
   return undefined
 }
 
 /** 从 api / options 里找一个数据源（与 definitions-dialog 同一约定）。 */
-function resolveSource(api, options) {
+export function resolveSource(api, options) {
   if (options?.source !== undefined && options.source !== null) return options.source
   return api?.structWorkbench
 }
 
 /** 给输入框标红 / 清除红框。 */
-function setInvalid(element, invalid) {
+export function setInvalid(element, invalid) {
   if (element === undefined || element === null) return
   element.className = String(element.className ?? '').replace(/\s*is-invalid/g, '')
   element.style.borderColor = ''
