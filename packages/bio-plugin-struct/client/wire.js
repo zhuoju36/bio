@@ -119,7 +119,15 @@ function memberColorContext(options) {
     source.cloud !== null && typeof source.cloud === 'object' && source.cloud.map instanceof Map
       ? source.cloud
       : null
+  // 多选优先：给了 `selectedIds` 就不再认单个 `selectedId`，否则"单选旧值"
+  // 会把一套多选里的第一根也漏高亮/多高亮（取决于两份数据谁旧）。
+  const hasSet =
+    source.selectedIds !== null &&
+    source.selectedIds !== undefined &&
+    typeof source.selectedIds === 'object' &&
+    Symbol.iterator in source.selectedIds
   return {
+    selected: hasSet ? toIdSet(source.selectedIds) : null,
     selectedId: Number.isFinite(source.selectedId) ? source.selectedId : null,
     inactive: toIdSet(source.inactiveIds),
     kindOf: typeof source.kindOf === 'function' ? source.kindOf : null,
@@ -127,11 +135,17 @@ function memberColorContext(options) {
   }
 }
 
+/** 该构件是否被选中（多选集合优先，单选 id 兼容）。 */
+function isSelectedMember(id, context) {
+  if (context.selected !== null) return context.selected.has(id)
+  return context.selectedId !== null && id === context.selectedId
+}
+
 /** 构件颜色（线性 RGB）；云图有该构件的数据时优先于柱/梁分色。 */
 function colorOfMember(member, context) {
   const id = idOf(member.id)
   if (context.inactive.has(id) || member.inactive === true) return WIRE_STYLE.inactive
-  if (context.selectedId !== null && id === context.selectedId) return WIRE_STYLE.selected
+  if (isSelectedMember(id, context)) return WIRE_STYLE.selected
 
   if (context.cloud !== null) {
     const value = context.cloud.map.get(id)
@@ -301,6 +315,12 @@ export function wireNodeGeometry(nodes, options = {}) {
 export function wirePlateOutlineGeometry(plates, options = {}) {
   const list = Array.isArray(plates) ? plates : []
   const source = options !== null && typeof options === 'object' ? options : {}
+  const hasSet =
+    source.selectedIds !== null &&
+    source.selectedIds !== undefined &&
+    typeof source.selectedIds === 'object' &&
+    Symbol.iterator in source.selectedIds
+  const selectedSet = hasSet ? toIdSet(source.selectedIds) : null
   const selectedId = Number.isFinite(source.selectedId) ? source.selectedId : null
   const inactive = toIdSet(source.inactiveIds)
 
@@ -324,9 +344,10 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
     }
     const id = idOf(plate.id)
     const dim = plate.inactive === true || inactive.has(id)
+    const selected = selectedSet !== null ? selectedSet.has(id) : selectedId !== null && id === selectedId
     const color = dim
       ? WIRE_STYLE.inactive
-      : selectedId !== null && id === selectedId
+      : selected
         ? WIRE_STYLE.plateSelected
         : WIRE_STYLE.plate
     const base = plateCount * 4

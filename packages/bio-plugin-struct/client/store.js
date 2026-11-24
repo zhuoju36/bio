@@ -18,6 +18,7 @@ import { isContourMode } from './deformation-contour.js'
 import { RESULT_VIEWS } from './loads.js'
 import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
 import { createDefaultDisplayPersistence } from './persist.js'
+import { isPointerProfile } from './pointer-profile.js'
 
 const listeners = new Set()
 
@@ -29,6 +30,76 @@ const storedDisplay = displayPersistence.load()
 /** 结果视图白名单：唯一来源是 `loads.js` 的 `RESULT_VIEWS`（Ribbon/设置同源）。 */
 const VIEWS = new Set(RESULT_VIEWS)
 
+/**
+ * 任意输入 → 干净的 id 数组（正整数、去重、保持顺序）。
+ *
+ * 选择集合来自三条通道（点击 / 框选 / 外部脚本），任何一条都可能带 `NaN`、
+ * 0、负 id 或重复项。**坏 id 一律丢弃**而不是留在集合里：集合会被直接
+ * 拿去高亮与批量删除，留一个不存在的 id 只会让"删除 N 个"的计数对不上。
+ *
+ * @param {unknown} value
+ * @returns {number[]}
+ */
+export function normalizeSelectionIds(value) {
+  /** @type {number[]} */
+  const ids = []
+  if (value === null || value === undefined || typeof value !== 'object') return ids
+  if (!(Symbol.iterator in value)) return ids
+  const seen = new Set()
+  for (const item of value) {
+    const id = Number(item)
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+  }
+  return ids
+}
+
+/**
+ * 按选择模式合并两个 id 数组（纯函数，供 `selectMany` 与测试共用）。
+ *
+ * `replace` 直接用新集合；`add` 保留旧集合并追加新 id；`toggle` 逐项翻转。
+ * 未知模式按 `replace` 处理（宁可替换，也不让一个坏参数把选择弄成不可预期）。
+ *
+ * @param {readonly number[]} base 现有集合
+ * @param {readonly number[]} incoming 本次输入
+ * @param {unknown} mode `'replace' | 'add' | 'toggle'`
+ * @returns {number[]}
+ */
+export function mergeSelectionIds(base, incoming, mode) {
+  const previous = normalizeSelectionIds(base)
+  const next = normalizeSelectionIds(incoming)
+  if (mode === 'add') {
+    const seen = new Set(previous)
+    const merged = [...previous]
+    for (const id of next) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      merged.push(id)
+    }
+    return merged
+  }
+  if (mode === 'toggle') {
+    const merged = [...previous]
+    const index = new Map(merged.map((id, position) => [id, position]))
+    for (const id of next) {
+      const position = index.get(id)
+      if (position === undefined) {
+        index.set(id, merged.length)
+        merged.push(id)
+      } else {
+        merged.splice(position, 1)
+        // 删除后右侧下标整体左移：重建索引，否则后续 toggle 会翻错项。
+        index.clear()
+        merged.forEach((item, itemIndex) => index.set(item, itemIndex))
+      }
+    }
+    return merged
+  }
+  return next
+}
+
+
 export const store = {
   workspaceId: null,
   workspace: null,
@@ -37,6 +108,21 @@ export const store = {
   selection: null,
   /** 选中对象的多态引用：`{ kind: 'member', id }`。 */
   selectionRef: null,
+  /**
+   * 多选集合（框选 / Shift / Ctrl 的结果）。
+   *
+   * 为什么保留 `selection`：右栏、模型树、表格的既有代码只看"主选中"。
+   * 多选时主选中 = 最后点击（或框选结果里最后一个）的构件/结点，
+   * `selectedMembers` / `selectedNodes` 才是完整集合。两者由 `selectMany`
+   * 同一个入口维护，避免"高亮 3 个、属性面板说 1 个"。
+   */
+  selectedMembers: [],
+  selectedNodes: [],
+  /**
+   * 鼠标交互 profile：`'rhino'`（默认：左键拖拽=框选、右键拖=旋转）/
+   * `'sap'`（旧方案：左键拖=旋转）。本地界面偏好，见 `persist.js`。
+   */
+  pointerProfile: storedDisplay.pointerProfile,
   caseName: null,
   scale: 150,
   showUndeformed: true,
@@ -143,6 +229,9 @@ export const store = {
     this.documentOrigin = null
     this.documentToken += 1
     this.selection = null
+    this.selectionRef = null
+    this.selectedMembers = []
+    this.selectedNodes = []
     this.solution = null
     this.modal = null
     this.buckling = null
@@ -308,26 +397,69 @@ export const store = {
   },
 
   /**
-   * 选中构件。
+   * 选中构件（单选的兼容入口）。
    *
    * 视口按任务契约传 `{ kind: 'member', id }`；右栏旧代码按数字比较。两种都收，
-   * 统一落到 `selection`（构件 id），`selectionRef` 保留 kind 供后续多态选中
-   * （板/墙/支座）扩展。
+   * 统一落到 `selection`（主选中），`selectionRef` 保留 kind 供后续多态选中
+   * （板/墙/支座）扩展。单选等价于 `selectMany(..., { mode: 'replace' })`，
+   * 这样"单选把多选清掉"只有一份实现。
    */
   select(target) {
     if (target === null || target === undefined) {
-      this.selection = null
-      this.selectionRef = null
-    } else if (typeof target === 'number' && Number.isFinite(target)) {
-      this.selection = target
-      this.selectionRef = { kind: 'member', id: target }
-    } else if (typeof target === 'object' && Number.isFinite(target.id)) {
-      this.selection = target.id
-      this.selectionRef = { kind: typeof target.kind === 'string' ? target.kind : 'member', id: target.id }
-    } else {
+      this.selectMany({ members: [], nodes: [] }, { mode: 'replace' })
       return
     }
+    if (typeof target === 'number' && Number.isFinite(target)) {
+      this.selectMany({ members: [target], nodes: [] }, { mode: 'replace' })
+      return
+    }
+    if (typeof target === 'object' && Number.isFinite(target.id)) {
+      const kind = typeof target.kind === 'string' ? target.kind : 'member'
+      this.selectMany(
+        kind === 'node'
+          ? { members: [], nodes: [target.id] }
+          : { members: [target.id], nodes: [] },
+        { mode: 'replace' },
+      )
+    }
+  },
+
+  /**
+   * 写入多选集合（框选 / Shift 追加 / Ctrl 切换的唯一入口）。
+   *
+   * 主选中取"最后加入的那个"：成员优先于结点。树/表/属性面板只认主选中
+   * 也不会显示一个不存在的对象。
+   *
+   * @param {{ members?: Iterable<number>, nodes?: Iterable<number> }} [selection]
+   * @param {{ mode?: 'replace'|'add'|'toggle' }} [options]
+   * @returns {boolean} 是否写入了（未知模式按 replace，坏输入得到空集合）
+   */
+  selectMany(selection, options = {}) {
+    const source = selection !== null && typeof selection === 'object' ? selection : {}
+    const mode = options !== null && typeof options === 'object' ? options.mode : undefined
+    this.selectedMembers = mergeSelectionIds(this.selectedMembers, source.members, mode)
+    this.selectedNodes = mergeSelectionIds(this.selectedNodes, source.nodes, mode)
+
+    const primaryMember = this.selectedMembers.at(-1)
+    const primaryNode = this.selectedNodes.at(-1)
+    if (primaryMember !== undefined) {
+      this.selection = primaryMember
+      this.selectionRef = { kind: 'member', id: primaryMember }
+    } else if (primaryNode !== undefined) {
+      this.selection = primaryNode
+      this.selectionRef = { kind: 'node', id: primaryNode }
+    } else {
+      this.selection = null
+      this.selectionRef = null
+    }
     this.emit()
+    broadcastSelectionChanged()
+    return true
+  },
+
+  /** 当前多选规模：右栏摘要、模型树/表格计数都读它。 */
+  selectionCount() {
+    return { members: this.selectedMembers.length, nodes: this.selectedNodes.length }
   },
 
   setCase(name) {
@@ -394,6 +526,20 @@ export const store = {
     this.emit()
   },
 
+  /**
+   * 切换鼠标交互 profile（Rhino / SAP 习惯）。
+   *
+   * 非法值直接忽略（不写坏偏好）；同一值重复设置不 emit——设置下拉与
+   * 未来快捷键都会调它，重复刷新整个视口没有意义。
+   */
+  setPointerProfile(profile) {
+    if (!isPointerProfile(profile)) return
+    if (this.pointerProfile === profile) return
+    this.pointerProfile = profile
+    this.persistDisplay()
+    this.emit()
+  },
+
   /** 把当前显示偏好写进 `localStorage`（写失败静默：偏好不是数据）。 */
   persistDisplay() {
     displayPersistence.save({
@@ -403,6 +549,7 @@ export const store = {
       showLabels: this.showLabels,
       showSupports: this.showSupports,
       showGrid: this.showGrid,
+      pointerProfile: this.pointerProfile,
     })
   },
 
@@ -554,6 +701,51 @@ export const CASE_CHANGED_EVENT = 'bio:struct-case-changed'
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
+
+/**
+ * 视口选择变化广播（`detail = { members, nodes, primary }`）。
+ *
+ * 为什么需要跨包通道：属性面板 / 模型树 / 构件表在
+ * `bio-plugin-struct-workbench`，而选择发生在结构视口；两个客户端插件互不
+ * 依赖（换 profile 可能只装一个）。窗口事件是本仓库既有的跨包约定
+ * （见 `SOLVED_EVENT` / `SET_CASE_EVENT`），这里沿用，不新增共享模块。
+ *
+ * 载荷只放**规范化的正整数 id 数组**：接收方据此重放选择，不需要知道
+ * 视口内部状态。没有 `window`（Node 测试）时静默返回 false。
+ *
+ * @param {Window|undefined|null} targetWindow
+ * @returns {boolean} 是否真的广播了
+ */
+export function broadcastSelectionChanged(targetWindow = globalThis.window) {
+  if (targetWindow === null || targetWindow === undefined) return false
+  if (typeof targetWindow.dispatchEvent !== 'function') return false
+  if (typeof CustomEvent !== 'function') return false
+  try {
+    targetWindow.dispatchEvent(
+      new CustomEvent(SELECTION_CHANGED_EVENT, {
+        detail: {
+          members: [...store.selectedMembers],
+          nodes: [...store.selectedNodes],
+          primary: store.selectionRef === null ? null : { ...store.selectionRef },
+        },
+      }),
+    )
+    return true
+  } catch (error) {
+    // 广播失败不影响本地选择：属性面板最多晚一拍（下一次选择会再发）。
+    console.warn('[bio-demo] 选择广播失败', error)
+    return false
+  }
+}
+
+/**
+ * 视口确认选择变化（`detail = { members, nodes, primary }`）。
+ *
+ * 接收方是 `bio-plugin-struct-workbench` 的 store（属性/树/表据此显示
+ * "已选 N 个"）。同一条事件也由树/表反向使用：它们调用 `store.select()`
+ * 后，宿主不需要再广播一次（字段已在 store 里）。
+ */
+export const SELECTION_CHANGED_EVENT = 'bio:struct-selection-changed'
 
 /**
  * 把一次 `/api/solve` 响应落到视口状态。

@@ -164,6 +164,50 @@ test('writeWireMemberColors：就地改写同一份数组，选中切换不新�
   assert.equal(writeWireMemberColors([], MEMBERS), 0)
 })
 
+test('writeWireMemberColors：多选高亮后恢复原色（不串色）', () => {
+  const original = wireMemberGeometry(MEMBERS).colors.slice()
+  const target = wireMemberGeometry(MEMBERS).colors
+
+  // 多选 {1,3}：两根都高亮，中间那根仍是普通色。
+  const written = writeWireMemberColors(target, MEMBERS, { selectedIds: new Set([1, 3]) })
+  assert.equal(written, 3)
+  assertColor([...target.slice(0, 3)], WIRE_STYLE.selected, '构件 1 高亮')
+  assertColor([...target.slice(6, 9)], WIRE_STYLE.beam, '构件 2 不串色')
+  assertColor([...target.slice(12, 15)], WIRE_STYLE.selected, '构件 3 高亮')
+
+  // 集合换成 {2}：1、3 必须**恢复原色**，不能留着上一次的选中色。
+  writeWireMemberColors(target, MEMBERS, { selectedIds: new Set([2]) })
+  assertColor([...target.slice(0, 3)], WIRE_STYLE.column, '构件 1 恢复柱色')
+  assertColor([...target.slice(6, 9)], WIRE_STYLE.selected, '构件 2 高亮')
+  assertColor([...target.slice(12, 15)], WIRE_STYLE.column, '构件 3 恢复柱色')
+
+  // 取消全部选中：与建几何时逐字节一致。
+  writeWireMemberColors(target, MEMBERS, { selectedIds: new Set() })
+  assert.deepEqual([...target], [...original], '清空选中后颜色必须回到原值')
+})
+
+test('writeWireMemberColors：selectedIds 优先于旧 selectedId（不残留单选高亮）', () => {
+  const target = wireMemberGeometry(MEMBERS).colors
+  // 模拟 "上一次 options 里留着 selectedId=1，本次给多选集合 {3}"。
+  writeWireMemberColors(target, MEMBERS, { selectedId: 1 })
+  assertColor([...target.slice(0, 3)], WIRE_STYLE.selected)
+  writeWireMemberColors(target, MEMBERS, { selectedId: 1, selectedIds: new Set([3]) })
+  assertColor([...target.slice(0, 3)], WIRE_STYLE.column, '集合优先，旧的 1 必须恢复')
+  assertColor([...target.slice(12, 15)], WIRE_STYLE.selected, '新集合里的 3 高亮')
+})
+
+test('wirePlateOutlineGeometry：selectedIds 支持多块板同时高亮', () => {
+  const plates = [
+    { id: 1, corners: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]] },
+    { id: 2, corners: [[2, 0, 0], [3, 0, 0], [3, 1, 0], [2, 1, 0]] },
+    { id: 3, corners: [[4, 0, 0], [5, 0, 0], [5, 1, 0], [4, 1, 0]] },
+  ]
+  const built = wirePlateOutlineGeometry(plates, { selectedIds: [1, 3] })
+  assertColor([...built.colors.slice(0, 3)], WIRE_STYLE.plateSelected, '板 1 高亮')
+  assertColor([...built.colors.slice(12, 15)], WIRE_STYLE.plate, '板 2 不串色')
+  assertColor([...built.colors.slice(24, 27)], WIRE_STYLE.plateSelected, '板 3 高亮')
+})
+
 test('wireNodeGeometry：每个结点一个顶点；选中结点更亮', () => {
   const nodes = [
     { id: 1, coords: [0, 0, 0] },

@@ -709,18 +709,32 @@ export function buildWireMembers(members, options, material) {
  *
  * 选中变化只改颜色数组并置 `needsUpdate`：10 万构件也不会重新分配 GPU 缓冲。
  *
+ * `selection` 既接受单个 id（旧调用），也接受 `Set/数组`（框选多选）。给集合时
+ * 同时把旧 options 里的 `selectedId` 清成 null，否则"上一次单选的那根"会在
+ * 多选集合之外继续亮着——这是"恢复时不串色"的关键。
+ *
  * @param {ReturnType<typeof buildWireMembers>} batch
- * @param {number|null} selectedId
+ * @param {number|Iterable<number>|null} selection
  * @returns {boolean} 是否真的改了颜色
  */
-export function updateWireMemberSelection(batch, selectedId) {
+export function updateWireMemberSelection(batch, selection) {
   if (batch === null || batch === undefined) return false
   const attribute = batch.object?.geometry?.getAttribute?.('color')
   if (attribute === undefined || attribute === null) return false
-  const written = writeWireMemberColors(attribute.array, batch.descriptors, {
-    ...batch.options,
-    selectedId,
-  })
+  const options = { ...batch.options }
+  const isCollection =
+    selection !== null &&
+    selection !== undefined &&
+    typeof selection === 'object' &&
+    Symbol.iterator in selection
+  if (isCollection) {
+    options.selectedIds = selection
+    options.selectedId = null
+  } else {
+    options.selectedIds = null
+    options.selectedId = selection
+  }
+  const written = writeWireMemberColors(attribute.array, batch.descriptors, options)
   if (written > 0) attribute.needsUpdate = true
   return written > 0
 }

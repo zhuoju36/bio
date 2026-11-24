@@ -47,6 +47,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
+import { normalizeBox, selectInBox } from './box-select.js'
 import { createWarnOnce, displacedPoint, displacementMismatch, hermiteTangents, rotationAt } from './deformation.js'
 import {
   COMPONENT_CONTOUR_MODE,
@@ -94,6 +95,7 @@ import {
   normalizeModeDisplacements,
 } from './mode.js'
 import { createViewportPanel } from './panel-meta.js'
+import { boxMode, isDrag, mouseButtonsFor, selectionModeFor } from './pointer-profile.js'
 import { createPromptBar } from './prompt.js'
 import {
   buildArrowRow,
@@ -441,6 +443,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'box-shadow:0 8px 24px rgba(0,0,0,.45);font:12px ui-sans-serif,system-ui,sans-serif;'
     wrapper.append(menu)
 
+    /**
+     * 框选矩形（DOM overlay）。
+     *
+     * 为什么不用 WebGL 画：矩形必须**贴着屏幕像素**（用户按下/抬起的坐标），
+     * 用三维线去画会随透视变形、还会被模型遮挡。DOM overlay 永远在最上层，
+     * 也天然支持虚线（窗口=蓝实线 / 交叉=绿虚线）。
+     */
+    const boxOverlay = document.createElement('div')
+    boxOverlay.className = 'bio-vbox-select'
+    boxOverlay.style.cssText =
+      'position:absolute;display:none;pointer-events:none;z-index:12;box-sizing:border-box;'
+    /** 框选模式标签：贴在矩形左上角上方，"窗口选择"/"交叉选择"。 */
+    const boxLabel = document.createElement('div')
+    boxLabel.style.cssText =
+      'position:absolute;left:0;top:-20px;padding:2px 7px;border-radius:3px;' +
+      'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;white-space:nowrap;color:#dcecff;' +
+      'background:rgba(13,18,24,.92);border:1px solid #33414e;'
+    boxOverlay.append(boxLabel)
+    wrapper.append(boxOverlay)
+
     let toastTimer = 0
     const showToast = (text) => {
       toast.textContent = text
@@ -449,6 +471,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       toastTimer = window.setTimeout(() => {
         toast.style.display = 'none'
       }, 2600)
+    }
+
+    /** 框选过程中的会话态：`{ startX, startY, x, y, dragging }`；不在框选时 null。 */
+    let boxSelection = null
+    /**
+     * 最近一次框选结果的一行说明（"窗口选择 · 选中 3 个构件"）。
+     *
+     * 单独存一份而不是写进 `store.status`：状态栏属于文档/求解状态，框选是
+     * 一次性的交互回执；写进 store 会触发整轮重建，也没必要。HUD 在
+     * `renderLegend` 中读它，4 秒后自动消失。
+     */
+    let selectionFlash = null
+    let selectionFlashTimer = 0
+
+    /** 显示一次框选回执（清掉旧的定时器，避免两次框选抢同一条 HUD）。 */
+    const flashSelection = (text) => {
+      selectionFlash = text
+      window.clearTimeout(selectionFlashTimer)
+      selectionFlashTimer = window.setTimeout(() => {
+        selectionFlash = null
+        renderLegend()
+      }, 4000)
+      renderLegend()
     }
 
     // ── 渲染器 / 相机 / 控制器 ──────────────────────────────
@@ -461,23 +506,45 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     camera.up.set(0, 0, 1)
     camera.position.set(13, -10, 9)
 
-    // Shift+左键临时改成平移：必须在 OrbitControls 读取 mouseButtons 之前设置。
-    // 用 window 捕获阶段监听（事件先于 canvas 上的 controls 处理）最稳。
+    // ── 鼠标映射：pointer profile（rhino / sap）──────────────
+    //
+    // OrbitControls 在 **pointerdown 那一刻**读 `mouseButtons`，所以修饰键
+    // （Shift/Ctrl）必须在它之前改好映射。用 window 捕获阶段监听：事件先于
+    // canvas 上的 OrbitControls 处理器到达，这是既有的、被验证过的做法。
+    //
+    // 具体映射（含 OrbitControls 的修饰键互换）集中在纯函数
+    // `pointer-profile.js` 里，本文件只做"动作名 → THREE.MOUSE 常量"。
+    const ORBIT_ACTION = {
+      rotate: THREE.MOUSE.ROTATE,
+      pan: THREE.MOUSE.PAN,
+      dolly: THREE.MOUSE.DOLLY,
+    }
     const mouseButtons = {
-      LEFT: THREE.MOUSE.ROTATE,
+      LEFT: null,
       MIDDLE: THREE.MOUSE.PAN,
       RIGHT: null,
     }
+    /** 按 profile + 当前修饰键 + 绘制态刷新 `controls.mouseButtons`。 */
+    const applyMouseButtons = (event) => {
+      const mapping = mouseButtonsFor(store.pointerProfile, {
+        shift: event?.shiftKey === true,
+        ctrl: event?.ctrlKey === true,
+        meta: event?.metaKey === true,
+        drawing: drawState.mode !== null,
+      })
+      for (const key of ['LEFT', 'MIDDLE', 'RIGHT']) {
+        const action = mapping[key]
+        mouseButtons[key] = action === null ? null : (ORBIT_ACTION[action] ?? null)
+      }
+    }
     const onWindowPointerDown = (event) => {
       if (event.target !== renderer.domElement) return
-      // 绘制态左键归点画：Shift 临时平移不能把被接管的左键又改回 PAN。
-      if (drawState.mode !== null) return
-      if (event.button === 0 && event.shiftKey) mouseButtons.LEFT = THREE.MOUSE.PAN
+      applyMouseButtons(event)
     }
     const onWindowPointerUp = () => {
-      // 绘制态由 `lockLeftForDraw` 接管左键；这里恢复 ROTATE 会让"绘制时左键
-      // 不旋转"在第一次抬键后失效（实测：拖一下就又开始转视角）。
-      if (drawState.mode === null) mouseButtons.LEFT = THREE.MOUSE.ROTATE
+      // 抬键后回到"无修饰键"的映射：否则上一次的 Shift/Ctrl 会在下一次
+      // 裸拖里继续生效（例如右键拖平移变成旋转）。
+      applyMouseButtons(null)
     }
     window.addEventListener('pointerdown', onWindowPointerDown, true)
     window.addEventListener('pointerup', onWindowPointerUp, true)
@@ -588,10 +655,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 绘制状态机（`draw.js`）。视口只持有它、把 `effect` 变成 HTTP/DOM。
      */
     let drawState = createDrawState()
-    /** 进入绘制前的 `mouseButtons.LEFT` 原值；退出时**恢复**而不是硬编码 ROTATE。 */
-    let drawLeftBefore = null
-    /** 是否已接管左键（用来区分"原值恰好是 null"这一边界）。 */
-    let drawLeftLocked = false
+    // 首帧就把鼠标映射对齐当前 profile（sap 是左键旋转，rhino 是左键空）。
+    applyMouseButtons(null)
     /** 一次 HTTP 请求在飞：防止双击/连点产生两个构件。 */
     let drawSaving = false
     /** 对话框是否打开（Esc / 右键优先关它，再退绘制态）。 */
@@ -817,11 +882,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return mesh.userData.kind === 'column' ? palette.column : palette.beam
     }
 
+    /** 当前多选的构件 id 集合（`selectMany` 保证是正整数数组）。 */
+    const selectedMemberIds = () => (Array.isArray(store.selectedMembers) ? store.selectedMembers : [])
+    /** 当前多选的结点 id 集合。 */
+    const selectedNodeIdList = () => (Array.isArray(store.selectedNodes) ? store.selectedNodes : [])
+    const selectedMemberSet = () => new Set(selectedMemberIds())
+
     // ── 包围盒 / 相机适配 ──────────────────────────────────
     const selectedMeshes = () => {
       // 线框模式的批次对象没有单一 `memberId`，选中范围另由 `selectionBounds` 算。
-      if (store.selection === null || store.displayMode !== 'solid') return []
-      return pickables.filter((mesh) => mesh.userData.memberId === store.selection)
+      if (store.displayMode !== 'solid') return []
+      const ids = selectedMemberSet()
+      if (ids.size === 0) return []
+      return pickables.filter((mesh) => ids.has(mesh.userData.memberId))
     }
 
     /** 包围盒直接由**已建好的网格**求（板/墙自然包含在内）。 */
@@ -870,30 +943,35 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 选中对象的包围盒。
+     * 选中对象的包围盒（多选时取并集）。
      *
      * 线框模式没有"每构件一个对象"，直接从派生 IR 的端点 / 板角点算——
      * 否则双击 / `F` 在选中时会把整个模型当成选中范围（体验上像"缩放到全部"）。
+     * 只选了结点（框选里结点也进集合）时，用结点坐标兜底。
      */
     const selectionBounds = () => {
-      if (store.selection === null) return null
+      const ids = selectedMemberSet()
+      if (ids.size === 0 && selectedNodeIdList().length === 0) return null
       if (store.displayMode === 'solid') {
         const meshes = selectedMeshes()
-        return meshes.length > 0 ? boundsOf(meshes) : null
+        if (meshes.length > 0) return boundsOf(meshes)
       }
-      const member = (store.geometry?.members ?? []).find(
-        (item) => item !== null && typeof item === 'object' && item.id === store.selection,
-      )
-      if (member === undefined) return null
       const box = new THREE.Box3()
-      if (isPlateMember(member)) {
-        const corners = cornersOf(member)
-        if (corners === null) return null
-        for (const corner of corners) box.expandByPoint(vec3(corner))
-      } else {
-        if (!Array.isArray(member.from) || !Array.isArray(member.to)) return null
-        box.expandByPoint(vec3(member.from))
-        box.expandByPoint(vec3(member.to))
+      for (const member of store.geometry?.members ?? []) {
+        if (member === null || typeof member !== 'object' || !ids.has(member.id)) continue
+        if (isPlateMember(member)) {
+          const corners = cornersOf(member)
+          if (corners === null) continue
+          for (const corner of corners) box.expandByPoint(vec3(corner))
+        } else {
+          if (!Array.isArray(member.from) || !Array.isArray(member.to)) continue
+          box.expandByPoint(vec3(member.from))
+          box.expandByPoint(vec3(member.to))
+        }
+      }
+      for (const nodeId of selectedNodeIdList()) {
+        const coords = coordsByNodeId.get(nodeId)
+        if (Array.isArray(coords)) box.expandByPoint(vec3(coords))
       }
       return box.isEmpty() ? null : box
     }
@@ -1004,7 +1082,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 模型重建 ───────────────────────────────────────────
-    /** 选中构件的端点结点 id（线框模式给它们上高亮色）。 */
+    /**
+     * 构件 id → 端点结点 id（线框模式给它们上高亮色）。
+     *
+     * 单根构件的旧实现只接受一个 id；多选后保留这个内部形态，由
+     * `selectedWireNodeIds()` 做并集。
+     */
     const selectedNodeIdsOf = (memberId) => {
       if (memberId === null || memberId === undefined) return []
       const member = (store.geometry?.members ?? []).find(
@@ -1015,23 +1098,48 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return member.nodeIds.slice(0, 2).filter((nodeId) => Number.isFinite(nodeId))
     }
 
-    /** 选中构件的端点（结点 id + 坐标）：线框模式画更大更亮的点。 */
-    const selectedNodeDescriptors = (memberId) => {
-      if (memberId === null || memberId === undefined) return []
-      const member = (store.geometry?.members ?? []).find(
-        (item) => item !== null && typeof item === 'object' && item.id === memberId,
-      )
-      if (member === undefined || isPlateMember(member)) return []
-      const nodes = []
-      const ids = Array.isArray(member.nodeIds) ? member.nodeIds.slice(0, 2) : []
-      for (const nodeId of ids) {
-        const coords = coordsByNodeId.get(nodeId)
-        if (Array.isArray(coords)) nodes.push({ id: nodeId, coords })
+    /** 高亮结点 id 的并集 = 显式选中的结点 + 所有选中构件的端点。 */
+    const selectedWireNodeIds = () => {
+      const ids = new Set(selectedNodeIdList())
+      for (const memberId of selectedMemberIds()) {
+        for (const nodeId of selectedNodeIdsOf(memberId)) ids.add(nodeId)
       }
-      // 派生 IR 没有 nodeIds 时退回端点坐标：这里的 id 只用于"整批置亮"。
-      if (nodes.length === 0) {
-        if (Array.isArray(member.from)) nodes.push({ id: -1, coords: member.from })
-        if (Array.isArray(member.to)) nodes.push({ id: -2, coords: member.to })
+      return [...ids]
+    }
+
+    /**
+     * 选中构件的端点 + 显式选中的结点（结点 id + 坐标）。
+     *
+     * 线框模式用它们画**更大更亮**的点：结点材质是全局像素尺寸，想让选中
+     * 结点变大只能单独一批（`buildWireSelectionNodes`）。
+     */
+    const selectedNodeDescriptors = () => {
+      const nodes = []
+      const seen = new Set()
+      const push = (id, coords) => {
+        if (!Array.isArray(coords)) return
+        // 派生 IR 缺 nodeIds 时用坐标做键：—1/-2 只是占位，不该互相覆盖。
+        const key = Number.isFinite(id) && id > 0 ? `i${id}` : `c${coords.join(',')}`
+        if (seen.has(key)) return
+        seen.add(key)
+        nodes.push({ id: Number.isFinite(id) ? id : nodes.length + 1, coords })
+      }
+      for (const nodeId of selectedNodeIdList()) {
+        push(nodeId, coordsByNodeId.get(nodeId))
+      }
+      for (const memberId of selectedMemberIds()) {
+        const member = (store.geometry?.members ?? []).find(
+          (item) => item !== null && typeof item === 'object' && item.id === memberId,
+        )
+        if (member === undefined || isPlateMember(member)) continue
+        for (const nodeId of selectedNodeIdsOf(memberId)) {
+          push(nodeId, coordsByNodeId.get(nodeId))
+        }
+        // 派生 IR 没有 nodeIds 时退回端点坐标：这里的 id 只用于"整批置亮"。
+        if (selectedNodeIdsOf(memberId).length === 0) {
+          push(-1, member.from)
+          push(-2, member.to)
+        }
       }
       return nodes
     }
@@ -1171,8 +1279,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           nodes: (geometry.nodes ?? []).filter(
             (node) => node !== null && typeof node === 'object' && Array.isArray(node.coords),
           ),
+          // 多选：实体高亮按集合着色（`updateSelection` 再按集合换材质），
+          // 线框模式把集合直接交给颜色数组（`selectedIds`）。
           selectedId: store.selection,
-          selectedNodeIds: selectedNodeIdsOf(store.selection),
+          selectedIds: selectedMemberSet(),
+          selectedNodeIds: selectedWireNodeIds(),
           inactiveIds: inactive,
           cloud: store.displayMode === 'wire' ? cloudValues : null,
         },
@@ -2233,11 +2344,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 线框模式**不重建几何**：构件颜色直接写回同一个 `Float32Array`，
      * 10 万构件也不重新分配 GPU 缓冲。板轮廓数量少，重建一小批（仍是一次
      * draw call）；选中构件的端结点另放一个更亮的小 `Points`。
+     *
+     * 多选时以上全部按**集合**处理：构件颜色写集合、板重建按集合、
+     * 端点并集一次画完。恢复时每次都用 `selectedSet` 重算，不缓存"上一次
+     * 选中颜色"——缓存一旦漏清，就会串到下一根构件上。
      */
     const updateWireSelection = () => {
-      const selectedId = store.selection
+      const selectedIds = selectedMemberSet()
       if (wireObjects.members !== null) {
-        updateWireMemberSelection(wireObjects.members, selectedId)
+        updateWireMemberSelection(wireObjects.members, selectedIds)
       }
       // 板轮廓：重建（数量 = 板/墙块数，远小于构件数）。
       const plateBatch = wireObjects.plates
@@ -2246,20 +2361,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         disposeObject(plateBatch.object)
         const rebuilt = buildWirePlates(
           plateBatch.descriptors,
-          { ...plateBatch.options, selectedId },
+          { ...plateBatch.options, selectedId: null, selectedIds },
           palette.wirePlate,
         )
         wireObjects.plates = rebuilt
         if (rebuilt !== null) groups.plates.add(rebuilt.object)
         pickables = wirePickableObjects()
       }
-      // 选中构件的端点：更大更亮的点（几何只有 ≤2 个顶点）。
-      if (selectedId !== null) {
-        const nodes = selectedNodeDescriptors(selectedId)
-        if (nodes.length > 0) {
-          const batch = buildWireSelectionNodes(nodes, palette.wireNodeSelected)
-          if (batch !== null) groups.selection.add(batch)
-        }
+      // 选中构件的端点 + 显式选中的结点：更大更亮的点。
+      const nodes = selectedNodeDescriptors()
+      if (nodes.length > 0) {
+        const batch = buildWireSelectionNodes(nodes, palette.wireNodeSelected)
+        if (batch !== null) groups.selection.add(batch)
       }
     }
 
@@ -2270,51 +2383,53 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         requestRender()
         return
       }
+      const selectedIds = selectedMemberSet()
       const cloudActive = cloudValues !== null && store.resultView === 'stress'
       for (const mesh of pickables) {
         if (cloudActive) continue
-        const selected = mesh.userData.memberId === store.selection
+        const selected = selectedIds.has(mesh.userData.memberId)
         mesh.material = selected ? palette.selected : baseMaterialFor(mesh)
       }
-      if (store.selection === null) {
-        requestRender()
-        return
-      }
-      const meshes = selectedMeshes()
-      if (meshes.length === 0) {
+      const nodeIds = selectedNodeIdList()
+      if (selectedIds.size === 0 && nodeIds.length === 0) {
         requestRender()
         return
       }
       const handleRadius = G.clamp(extent * 0.012, 0.055, 0.22)
       const handleMaterial = palette.handle
       const addedHandles = new Set()
-      for (const mesh of meshes) {
+      const addHandle = (point) => {
+        if (!Array.isArray(point)) return
+        const key = `${point[0].toFixed(4)},${point[1].toFixed(4)},${point[2].toFixed(4)}`
+        if (addedHandles.has(key)) return
+        addedHandles.add(key)
+        // 每个抓手各自一份几何：共享几何会在 clearGroup 时被 dispose 多次。
+        const handle = new THREE.Mesh(new THREE.SphereGeometry(handleRadius, 14, 12), handleMaterial)
+        handle.position.set(point[0], point[1], point[2])
+        groups.selection.add(handle)
+      }
+      for (const mesh of selectedMeshes()) {
         const edges = new THREE.EdgesGeometry(mesh.geometry, 20)
         const line = new THREE.LineSegments(edges, palette.edge)
         line.position.copy(mesh.position)
         line.quaternion.copy(mesh.quaternion)
         groups.selection.add(line)
 
-        const member = (store.geometry?.members ?? []).find((item) => item.id === store.selection)
-        const points = []
+        const member = (store.geometry?.members ?? []).find(
+          (item) => item.id === mesh.userData.memberId,
+        )
         if (member !== undefined) {
           if (isPlateMember(member)) {
             const corners = cornersOf(member)
-            if (corners !== null) points.push(...corners)
+            if (corners !== null) for (const corner of corners) addHandle(corner)
           } else {
-            points.push(member.from, member.to)
+            addHandle(member.from)
+            addHandle(member.to)
           }
         }
-        for (const point of points) {
-          const key = `${point[0].toFixed(4)},${point[1].toFixed(4)},${point[2].toFixed(4)}`
-          if (addedHandles.has(key)) continue
-          addedHandles.add(key)
-          // 每个抓手各自一份几何：共享几何会在 clearGroup 时被 dispose 多次。
-          const handle = new THREE.Mesh(new THREE.SphereGeometry(handleRadius, 14, 12), handleMaterial)
-          handle.position.set(point[0], point[1], point[2])
-          groups.selection.add(handle)
-        }
       }
+      // 只选结点（例如框选没框到构件但框住了结点）：也给出可见的抓手。
+      for (const nodeId of nodeIds) addHandle(coordsByNodeId.get(nodeId))
       requestRender()
     }
 
@@ -2363,6 +2478,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const caseName = store.caseName === null ? DASH : store.caseName
       const display = DISPLAY_MODE_LABELS[store.displayMode] ?? '点线'
       hud.append(document.createTextNode(`  ·  显示 ${display}  ·  视图 ${mode}  ·  工况 ${caseName}`))
+
+      // 多选规模：树/表只高亮主选中，这里必须把"到底选了多少"说清楚，
+      // 否则框选 12 根、属性面板只显示 1 根会像丢了选择。
+      const counts = store.selectionCount()
+      if (counts.members > 0 || counts.nodes > 0) {
+        const parts = []
+        if (counts.members > 0) parts.push(`${counts.members} 个构件`)
+        if (counts.nodes > 0) parts.push(`${counts.nodes} 个结点`)
+        hud.append(document.createTextNode(`  ·  已选 ${parts.join(' / ')}`))
+      }
+      // 框选回执（"窗口选择 · 选中 3 个构件"）：4 秒后自动消失。
+      if (selectionFlash !== null) {
+        const flash = document.createElement('span')
+        flash.style.cssText =
+          'margin-left:10px;padding:1px 7px;border-radius:3px;background:#17384a;color:#bfe6ff;'
+        flash.textContent = selectionFlash
+        hud.append(flash)
+      }
 
       // 色标：云图有数据时才显示（HTML 图例允许，模型本身仍是三维）。
       //
@@ -3114,6 +3247,54 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }, 1800)
     }
 
+    /** 批量删除在飞（防止菜单连点重复发请求）。 */
+    let deletingMembers = false
+
+    /**
+     * 右键菜单「删除构件」：**删除全部选中构件**。
+     *
+     * 为什么逐根走 `/api/struct/members remove`：服务端编辑端点只接受单个 id
+     * （`membersRequest` 的 remove 分支），客户端没有事务/批量接口。因此
+     * **撤销没有合并**——每根构件是独立的一次编辑、一次撤销点。界面上如实写
+     * "逐根一次撤销"，不假装一次可撤。
+     *
+     * 失败不中断：已经删掉的保留，失败项逐条列在提示里（id + 服务端原因），
+     * 用户能据此重试或先修文档。
+     */
+    const deleteSelectedMembers = async () => {
+      if (deletingMembers) return
+      const ids = [...selectedMemberIds()]
+      if (ids.length === 0) {
+        showToast('没有选中构件可删除：先在画布上点选或框选')
+        return
+      }
+      deletingMembers = true
+      const failed = []
+      let removed = 0
+      try {
+        for (const id of ids) {
+          const result = await postDraw('/api/struct/members', { action: 'remove', id })
+          if (result.ok) removed += 1
+          else failed.push(`#${id}（${issueTextOf(result.payload)}）`)
+        }
+        if (removed > 0) {
+          store.select(null)
+          await store.refreshGeometry()
+        }
+        const suffix = removed > 0 ? '（逐根一次撤销，未合并）' : ''
+        if (failed.length === 0) {
+          flashSelection(`已删除 ${removed} 个构件`)
+          showToast(`已删除 ${removed} 个构件${suffix}`)
+        } else {
+          showToast(
+            `已删除 ${removed} 个；失败 ${failed.length} 个：${failed.join('；')}${suffix}`,
+          )
+        }
+      } finally {
+        deletingMembers = false
+      }
+    }
+
     const updateDrawPrompt = () => {
       if (drawNoticeTimer !== 0 && prompt.state === 'command') {
         // 成功提示还在屏幕上：下一次 pointermove 不抢它。
@@ -3172,25 +3353,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       requestRender()
     }
 
-    const lockLeftForDraw = () => {
-      if (drawLeftLocked) return
-      drawLeftLocked = true
-      drawLeftBefore = mouseButtons.LEFT
-      // OrbitControls 里 `mouseButtons.LEFT = null` = 左键不做任何事（仍保留中键平移/滚轮）。
-      mouseButtons.LEFT = null
-    }
-    const restoreLeftForDraw = () => {
-      if (!drawLeftLocked) return
-      drawLeftLocked = false
-      mouseButtons.LEFT = drawLeftBefore
-      drawLeftBefore = null
-    }
-
     /**
      * 应用一个状态快照（状态不可变；这里只做副作用）。
      *
      * 进入 / 离开绘制态时同步 OrbitControls 左键与对话框——这是"绘制态与选择态
      * 互斥"的唯一落点：绘制时左键既不旋转、也不触发选中（`onPointerUp` 提前返回）。
+     * 左键归属由 `applyMouseButtons` 统一算（绘制态 → LEFT = null），不在这里
+     * 手写 PAN/ROTATE，避免两个地方各自维护一份映射。
      */
     const applyDrawState = (next) => {
       const before = drawState.mode
@@ -3200,8 +3369,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         pendingSupport = null
       }
       drawState = next
-      if (drawState.mode !== null) lockLeftForDraw()
-      else restoreLeftForDraw()
+      applyMouseButtons(null)
       renderDraw()
       if (drawState.mode !== before) notifyDrawModeChange()
     }
@@ -3296,7 +3464,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       pendingMember = null
       pendingSupport = null
       drawState = createDrawState()
-      restoreLeftForDraw()
+      applyMouseButtons(null)
       drawLineGeometry.dispose()
       drawBandMaterial.dispose()
       drawMarkerGeometry.dispose()
@@ -3317,10 +3485,169 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       lastPointer = pointer.clone()
       return true
     }
+    /**
+     * 把当前模型的结点/构件投影成**画布像素坐标**，供框选判定。
+     *
+     * 只做一次矩阵乘法（viewProjection），不逐个 `Vector3.project`：10 万构件
+     * 就是 20 万次投影，每次 new 一个 Vector3 足够让一次框选卡出可感知的顿挫。
+     * `w <= 0` 表示点在相机背后（透视投影除法的分母），必须剔除，否则它会被
+     * 投影到屏幕另一侧、虚框住根本不存在的构件。
+     *
+     * 板/墙用文档角点（`cornersOf`）的四条边：一根板派生多个 shell 单元时
+     * 只取第一份，避免同一块板被重复计入。
+     */
+    const screenActors = (rect) => {
+      camera.updateMatrixWorld()
+      const viewProjection = new THREE.Matrix4().multiplyMatrices(
+        camera.projectionMatrix,
+        camera.matrixWorldInverse,
+      )
+      const e = viewProjection.elements
+      /** @returns {number[]|null} `[x, y]`（CSS px），相机背后/坏坐标返回 null */
+      const project = (point) => {
+        if (!Array.isArray(point) || point.length < 3) return null
+        const x = point[0]
+        const y = point[1]
+        const z = point[2]
+        if (![x, y, z].every(Number.isFinite)) return null
+        const w = e[3] * x + e[7] * y + e[11] * z + e[15]
+        if (!(w > 1e-9)) return null
+        const nx = (e[0] * x + e[4] * y + e[8] * z + e[12]) / w
+        const ny = (e[1] * x + e[5] * y + e[9] * z + e[13]) / w
+        return [(nx * 0.5 + 0.5) * rect.width, (-ny * 0.5 + 0.5) * rect.height]
+      }
+
+      const nodes = []
+      for (const node of store.geometry?.nodes ?? []) {
+        if (node === null || typeof node !== 'object') continue
+        if (!Number.isInteger(node.id) || node.id <= 0) continue
+        const point = project(node.coords)
+        if (point !== null) nodes.push({ id: node.id, point })
+      }
+
+      const inactive = new Set((store.inactiveMemberIds ?? []).map(Number))
+      /** @type {Map<number, {a:number[], b:number[]}[]>} */
+      const byMember = new Map()
+      const order = []
+      for (const member of store.geometry?.members ?? []) {
+        if (member === null || typeof member !== 'object') continue
+        if (!Number.isInteger(member.id) || member.id <= 0) continue
+        if (inactive.has(member.id)) continue
+        let edges = byMember.get(member.id)
+        if (edges === undefined) {
+          edges = []
+          byMember.set(member.id, edges)
+          order.push(member.id)
+        }
+        // 同一构件的后续条目（板的其它 shell 单元）不再重复投影。
+        if (edges.length > 0) continue
+        if (isPlateMember(member)) {
+          const corners = cornersOf(member)
+          if (corners === null) continue
+          const screens = corners.map(project)
+          if (screens.some((point) => point === null)) continue
+          for (let index = 0; index < screens.length; index += 1) {
+            edges.push({ a: screens[index], b: screens[(index + 1) % screens.length] })
+          }
+        } else {
+          const a = project(member.from)
+          const b = project(member.to)
+          if (a === null || b === null) continue
+          edges.push({ a, b })
+        }
+      }
+
+      const segments = []
+      for (const id of order) {
+        for (const edge of byMember.get(id)) segments.push({ id, a: edge.a, b: edge.b })
+      }
+      return { nodes, segments }
+    }
+
+    /** 画布局部坐标（与 `boxOverlay` 的定位基准一致）。 */
+    const canvasPointOf = (event) => {
+      const rect = canvas.getBoundingClientRect()
+      return { x: event.clientX - rect.left, y: event.clientY - rect.top, rect }
+    }
+
+    /** 刷新框选矩形与模式标签（只在 `boxSelection.dragging` 后调用）。 */
+    const renderBoxOverlay = () => {
+      if (boxSelection === null || !boxSelection.dragging) {
+        boxOverlay.style.display = 'none'
+        return
+      }
+      const box = normalizeBox(
+        { x: boxSelection.startX, y: boxSelection.startY },
+        { x: boxSelection.x, y: boxSelection.y },
+      )
+      if (box === null) {
+        boxOverlay.style.display = 'none'
+        return
+      }
+      const mode = boxMode(boxSelection.startX, boxSelection.x)
+      boxOverlay.style.display = 'block'
+      boxOverlay.style.left = `${box.left}px`
+      boxOverlay.style.top = `${box.top}px`
+      boxOverlay.style.width = `${box.right - box.left}px`
+      boxOverlay.style.height = `${box.bottom - box.top}px`
+      // 窗口 = 蓝实线；交叉 = 绿虚线。颜色/线型只在这里定一次，HUD 文案同源。
+      const crossing = mode === 'crossing'
+      boxOverlay.style.border = crossing ? '1px dashed #42d392' : '1px solid #4cc2ff'
+      boxOverlay.style.background = crossing ? 'rgba(66,211,146,.12)' : 'rgba(76,194,255,.10)'
+      boxLabel.style.borderColor = crossing ? '#42d392' : '#4cc2ff'
+      boxLabel.textContent = crossing ? '交叉选择' : '窗口选择'
+      // 贴到画布顶部时标签放矩形内部，避免负 top 被 overflow:hidden 裁掉。
+      boxLabel.style.top = box.top < 22 ? '2px' : '-20px'
+    }
+
+    const hideBoxOverlay = () => {
+      boxOverlay.style.display = 'none'
+    }
+
+    /**
+     * 按当前框选矩形做选择（pointerup 时调用一次）。
+     *
+     * 修饰键语义：Ctrl/Meta 切换、Shift 追加、无修饰替换。框选**不**改变
+     * 主选中规则——主选中永远是集合里最后加入的那个构件。
+     */
+    const applyBoxSelection = (box, event, rect) => {
+      const normalized = normalizeBox(
+        { x: box.startX, y: box.startY },
+        { x: box.x, y: box.y },
+      )
+      if (normalized === null) return
+      const mode = boxMode(box.startX, box.x)
+      const picked = selectInBox(screenActors(rect), normalized, mode)
+      const selectionMode = selectionModeFor(event)
+      store.selectMany(
+        { members: picked.members, nodes: picked.nodes },
+        { mode: selectionMode },
+      )
+      const parts = [`${picked.members.length} 个构件`]
+      if (picked.nodes.length > 0) parts.push(`${picked.nodes.length} 个结点`)
+      flashSelection(`${mode === 'window' ? '窗口选择' : '交叉选择'} · 选中 ${parts.join(' / ')}`)
+    }
+
     const onPointerMove = (event) => {
       const rect = canvas.getBoundingClientRect()
       lastClientPointer = [event.clientX - rect.left, event.clientY - rect.top]
       if (!updatePointer(event)) return
+      // 框选：超过阈值才开始画矩形（手抖不该闪一个零面积选框）。
+      if (boxSelection !== null) {
+        boxSelection.x = event.clientX - rect.left
+        boxSelection.y = event.clientY - rect.top
+        if (
+          !boxSelection.dragging &&
+          isDrag(
+            { x: boxSelection.startX, y: boxSelection.startY },
+            { x: boxSelection.x, y: boxSelection.y },
+            4,
+          )
+        ) {
+          boxSelection.dragging = true
+        }
+        if (boxSelection.dragging) renderBoxOverlay()
+      }
       updateCursorReadout()
       // 绘制态：每个 pointermove 都重算吸附并更新橡皮筋（状态机在 draw.js）。
       if (drawState.mode !== null) drawPointerMove()
@@ -3341,24 +3668,71 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const onPointerDown = (event) => {
       canvas.focus({ preventScroll: true })
       hideMenu()
-      pointerDown = { x: event.clientX, y: event.clientY, button: event.button }
+      pointerDown = {
+        x: event.clientX,
+        y: event.clientY,
+        button: event.button,
+        shiftKey: event.shiftKey === true,
+        ctrlKey: event.ctrlKey === true,
+        metaKey: event.metaKey === true,
+      }
+      // 左键框选只在 rhino profile、非绘制态、**按在空白处**时开始：
+      // 按在构件上仍然是点击拾取（Rhino 里从图元上起拖不会框选）。
+      if (event.button === 0 && drawState.mode === null && store.pointerProfile === 'rhino') {
+        if (pickAt(event) === null) {
+          const point = canvasPointOf(event)
+          boxSelection = {
+            startX: point.x,
+            startY: point.y,
+            x: point.x,
+            y: point.y,
+            dragging: false,
+          }
+        }
+      }
       requestRender()
     }
     const onPointerUp = (event) => {
       if (pointerDown === null) return
       const start = pointerDown
       pointerDown = null
+
+      // 左键框选：拖拽超过阈值才算框选，否则回落到普通点击选择。
+      if (start.button === 0 && boxSelection !== null) {
+        const box = boxSelection
+        boxSelection = null
+        hideBoxOverlay()
+        if (box.dragging) {
+          applyBoxSelection(box, event, canvas.getBoundingClientRect())
+          return
+        }
+      }
+
+      // 右键：拖拽已交给 OrbitControls（旋转/平移/缩放），只有"没拖"才弹菜单。
+      // 不用 contextmenu 事件定位菜单：不同浏览器在 mousedown / mouseup 上
+      // 触发时机不一致，右键拖的过程中会闪出一个菜单。
+      if (start.button === 2) {
+        if (drawState.mode !== null) return
+        if (isDrag(start, { x: event.clientX, y: event.clientY }, 4)) return
+        showContextMenu(event)
+        return
+      }
+
       if (start.button !== 0) return
-      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
+      if (isDrag(start, { x: event.clientX, y: event.clientY }, 4)) return
       // **绘制态与选择态互斥**：绘制时左键只点画、不改选中，也不触发旋转
-      // （OrbitControls 左键已在 `lockLeftForDraw` 里置空）。
+      // （OrbitControls 左键由 `mouseButtonsFor` 在绘制态置空）。
       if (drawState.mode !== null) {
         drawPointerClick()
         return
       }
       const id = pickAt(event)
-      if (id === null) store.select(null)
-      else store.select({ kind: 'member', id })
+      if (id === null) {
+        // 点空白 = 清空；带修饰键时保留选择（Rhino 里 Shift 点空白不清选择）。
+        if (selectionModeFor(event) === 'replace') store.select(null)
+        return
+      }
+      store.selectMany({ members: [id], nodes: [] }, { mode: selectionModeFor(event) })
     }
     const onDoubleClick = (event) => {
       // 绘制态双击不改变选中 / 不缩放到选中：两次点击应该是"起点 + 终点"。
@@ -3389,23 +3763,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       })
       button.addEventListener('click', () => {
         hideMenu()
+        if (item.action === '删除构件') {
+          void deleteSelectedMembers()
+          return
+        }
         showToast(`「${item.action}」尚未实现（本任务只渲染菜单与占位提示）`)
       })
       menu.append(button)
     }
-    const onContextMenu = (event) => {
-      event.preventDefault()
-      // 右键 = 取消绘制（与 Esc 同义）；绘制态不弹上下文菜单。
-      if (drawState.mode !== null) {
-        cancelDraw()
-        return
-      }
+    /** 在指针位置弹右键菜单（由 pointerup 在"没拖"时调用）。 */
+    const showContextMenu = (event) => {
       const rect = wrapper.getBoundingClientRect()
       const x = G.clamp(event.clientX - rect.left, 4, Math.max(4, rect.width - 172))
       const y = G.clamp(event.clientY - rect.top, 4, Math.max(4, rect.height - 120))
       menu.style.left = `${x}px`
       menu.style.top = `${y}px`
       menu.style.display = 'block'
+    }
+    const onContextMenu = (event) => {
+      // 菜单由 pointerup 决定（区分点击与拖拽）；这里只抑制浏览器原生菜单。
+      event.preventDefault()
+      // 右键 = 取消绘制（与 Esc 同义）；绘制态不弹上下文菜单。
+      if (drawState.mode !== null) cancelDraw()
     }
     const onWindowPointerDownHide = (event) => {
       if (!menu.contains(event.target)) hideMenu()
@@ -3500,6 +3879,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     // 工作平面初始状态：世界 XY @ 0（会话态，没有画布控件要初始化）。
     updateCursorReadout()
 
+    /**
+     * 选中的比较键：只比 `store.selection` 会漏掉"主选中没变、集合变了"
+     * （例如 Shift 框选再加两根），高亮就会停在旧集合上。
+     */
+    const selectionKeyOf = () =>
+      `${store.selection ?? ''}|${selectedMemberIds().join(',')}|${selectedNodeIdList().join(',')}`
+
     resize()
     // 首帧先给一个"看得到东西"的相机；几何到达后会 fit。
     controls.update()
@@ -3512,7 +3898,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       solution: undefined,
       caseName: undefined,
       scale: undefined,
-      selection: undefined,
+      selectionKey: undefined,
       showUndeformed: undefined,
       showLoads: undefined,
       showGravity: undefined,
@@ -3554,7 +3940,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const modalChanged = store.modal !== last.modal
       const bucklingChanged = store.buckling !== last.buckling
       const modeOrderChanged = store.modeOrder !== last.modeOrder
-      const selectionChanged = store.selection !== last.selection
+      const selectionChanged = selectionKeyOf() !== last.selectionKey
       const loadsToggle = store.showLoads !== last.showLoads
       const gravityToggle = store.showGravity !== last.showGravity
       const ghostToggle = store.showUndeformed !== last.showUndeformed
@@ -3570,7 +3956,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         solution: store.solution,
         caseName: store.caseName,
         scale: store.scale,
-        selection: store.selection,
+        selectionKey: selectionKeyOf(),
         showUndeformed: store.showUndeformed,
         showLoads: store.showLoads,
         showGravity: store.showGravity,
@@ -3684,6 +4070,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       canvas.removeEventListener('contextmenu', onContextMenu)
       window.removeEventListener('keydown', onKeyDownWindow)
       window.clearTimeout(toastTimer)
+      window.clearTimeout(selectionFlashTimer)
+      selectionFlash = null
+      boxSelection = null
       gridTween = null
       lastPointer = null
       unsubscribe()
