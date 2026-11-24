@@ -52,3 +52,43 @@ test('selectLoad：不改变通用 selection（构件属性面板不跟着清空
   store.selectLoad({ patternId: 40, loadIndex: 0 })
   assert.deepEqual(store.state.selection, { kind: 'member', id: 3 })
 })
+
+test('setViewportSelection：落地集合、主选中取最后加入的构件', () => {
+  const store = createWorkbenchStore()
+  let notifications = 0
+  store.subscribe(() => {
+    notifications += 1
+  })
+  store.setViewportSelection({ members: [1, 3, 2], nodes: [9] })
+  assert.deepEqual(store.state.selectionSet, { members: [1, 3, 2], nodes: [9] })
+  assert.deepEqual(store.state.selection, { kind: 'member', id: 2 })
+  assert.equal(notifications, 1)
+
+  // 只有结点时主选中是结点；空集合清空主选中。
+  store.setViewportSelection({ members: [], nodes: [7, 8] })
+  assert.deepEqual(store.state.selection, { kind: 'node', id: 8 })
+  store.setViewportSelection({ members: [], nodes: [] })
+  assert.equal(store.state.selection, null)
+})
+
+test('setViewportSelection：坏载荷收敛成空集合（跨包边界不信任输入）', () => {
+  const store = createWorkbenchStore()
+  store.setViewportSelection({ members: [1], nodes: [] })
+  for (const bad of [null, undefined, 'nope', { members: 'x', nodes: 42 }]) {
+    store.setViewportSelection(bad)
+    assert.deepEqual(store.state.selectionSet, { members: [], nodes: [] })
+    assert.equal(store.state.selection, null)
+  }
+  // 非法 id 过滤、重复去重。
+  store.setViewportSelection({ members: [0, -1, 2, 2, 1.5, 4], nodes: [Number.NaN] })
+  assert.deepEqual(store.state.selectionSet, { members: [2, 4], nodes: [] })
+})
+
+test('select：树/表单选时清掉多选集合，面板不残留旧计数', () => {
+  const store = createWorkbenchStore()
+  store.setViewportSelection({ members: [1, 2, 3], nodes: [] })
+  store.select({ kind: 'member', id: 2 })
+  assert.deepEqual(store.state.selectionSet, { members: [2], nodes: [] })
+  store.select(null)
+  assert.deepEqual(store.state.selectionSet, { members: [], nodes: [] })
+})

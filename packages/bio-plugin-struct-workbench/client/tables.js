@@ -712,6 +712,21 @@ export function buildMemberTable(view, range) {
   }
 
   const notes = []
+  // 多选规模：表格只高亮主选中一行（不要求多行高亮），但必须说明选了几根，
+  // 否则"框选 12 根、表里只亮 1 行"会让人以为选择丢了。
+  const selectedMemberCount = Array.isArray(view?.selectionSet?.members)
+    ? view.selectionSet.members.length
+    : 0
+  const selectedNodeCount = Array.isArray(view?.selectionSet?.nodes)
+    ? view.selectionSet.nodes.length
+    : 0
+  if (selectedMemberCount + selectedNodeCount > 1) {
+    notes.push(
+      `已选 ${selectedMemberCount} 根构件` +
+        (selectedNodeCount > 0 ? ` / ${selectedNodeCount} 个结点` : '') +
+        '：表格高亮主选中一行。',
+    )
+  }
   if (filter.problem !== null) notes.push(filter.problem)
   if (rowCount > 0) {
     const forceNote = forces.noteProblem()

@@ -438,6 +438,20 @@ export function buildModelTree(view) {
   if (stage !== null) {
     summaryParts.push(`阶段 ${stage.index + 1} 活动 ${stage.activeCount} 根`)
   }
+  // 多选规模（视口框选 / Shift 追加后）：树只高亮主选中一行，但"选了多少"
+  // 必须在这里说出来，否则用户会以为框选只选了一根。
+  const selectedMemberCount = Array.isArray(view?.selectionSet?.members)
+    ? view.selectionSet.members.length
+    : 0
+  const selectedNodeCount = Array.isArray(view?.selectionSet?.nodes)
+    ? view.selectionSet.nodes.length
+    : 0
+  if (selectedMemberCount + selectedNodeCount > 1) {
+    summaryParts.push(
+      `已选 ${selectedMemberCount} 根构件` +
+        (selectedNodeCount > 0 ? ` / ${selectedNodeCount} 个结点` : ''),
+    )
+  }
 
   return {
     empty: false,
