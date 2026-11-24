@@ -8,18 +8,18 @@
  *
  * ## 吸附优先级
  *
- * **已有结点 > 构件端点 > 网格点**。
+ * **已有节点 > 构件端点 > 网格点**。
  *
- *  - "已有结点"= 派生 IR 的结点（构件端点已经按 `nodeKey` 合并过）+ 文档里的
- *    孤立结点（点画锚点）。点在结点上时用户想要的是"连到这个点"，而不是
+ *  - "已有节点"= 派生 IR 的结点（构件端点已经按 `nodeKey` 合并过）+ 文档里的
+ *    孤立节点（点画锚点）。点在节点上时用户想要的是"连到这个点"，而不是
  *    "在同一个位置新建一个点"；
  *  - "构件端点"= 文档构件的 `points` 首末点。它与派生结点常常重合；单独列出是
  *    为了支座工具能拿到 `(构件, i/j)`——结点本身没有成员信息；
  *  - "网格点"= 工作平面上按格距取整的落点（始终可用，不受像素容差限制）。
  *
- * 像素容差的**判定顺序**是"优先级优先、距离次之"：一个 9 px 外的结点仍然胜过
+ * 像素容差的**判定顺序**是"优先级优先、距离次之"：一个 9 px 外的节点仍然胜过
  * 1 px 外的构件端点。这与任务的优先级要求一致；两者本来就常在同一位置，
- * 真正的区别只在"结点 vs 网格点"——用户靠近结点时不会又吸附到网格上去。
+ * 真正的区别只在"节点 vs 网格点"——用户靠近节点时不会又吸附到网格上去。
  *
  * ## 为什么容差是**屏幕像素**
  *
@@ -104,7 +104,7 @@ export function distance3(a, b) {
  *
  * @param {{
  *   nodes?: readonly unknown[],        // 派生 IR 结点：{ id, coords }
- *   isolatedNodes?: readonly unknown[],// 文档孤立结点：Point3
+ *   isolatedNodes?: readonly unknown[],// 文档孤立节点：Point3
  *   members?: readonly unknown[],      // 文档构件：{ id, points: Point3[] }
  * }} source
  * @returns {{kind:'node'|'endpoint', point:number[], ref:object}[]}
@@ -201,7 +201,7 @@ export function snapToScreen({ cursor, candidates, project, tolerancePx = DRAW_P
     const distance = Math.hypot(screen[0] - cursorScreen[0], screen[1] - cursorScreen[1])
     if (distance > tolerance + PIXEL_EPS) continue
     const rank = SNAP_RANK[candidate.kind] ?? SNAP_RANK.grid
-    // 优先级优先：结点永远赢过端点（即使端点像素距离更近）。
+    // 优先级优先：节点永远赢过端点（即使端点像素距离更近）。
     if (rank < bestRank || (rank === bestRank && distance < bestDistance)) {
       best = { ...candidate, point, screen, distance }
       bestRank = rank
@@ -245,7 +245,7 @@ export function snapToGrid(plane, point, spacing = DRAW_GRID_SPACING) {
 }
 
 /**
- * 一次鼠标位置的总吸附：先在屏幕容差内找结点/端点，都没有才落到网格点。
+ * 一次鼠标位置的总吸附：先在屏幕容差内找节点/端点，都没有才落到网格点。
  *
  * @param {{
  *   cursor: number[],                     // 屏幕坐标
@@ -366,7 +366,7 @@ export function moveDrawCursor(state, snap) {
  *   `effect.type`：
  *   - `'start-member'`：构件起点已确定，进入等终点；
  *   - `'confirm-member'`：两点已确定，视口应弹参数对话框；
- *   - `'create-node'`：视口应立即 POST 一个孤立结点；
+ *   - `'create-node'`：视口应立即 POST 一个孤立节点；
  *   - `'pick-support'`：视口应解析端点所属构件并弹支座对话框；
  *   - `'reject'`：这一次点击不合法（`effect.message` 是给提示条的原话）。
  */
@@ -396,7 +396,7 @@ export function clickDraw(state, snap) {
     const ref = snap.ref
     if (ref !== undefined && ref !== null && ref.kind === 'isolated') {
       const message =
-        '孤立结点不能直接加支座：文档层没有结点实体，支座只能锚在构件端点（i / j）上。' +
+        '孤立节点不能直接加支座：文档层没有结点实体，支座只能锚在构件端点（i / j）上。' +
         '请先从这个点连一根构件，再选它的端点加支座。'
       return {
         state: { ...state, cursor: snap, error: message },
@@ -487,18 +487,18 @@ export function drawPrompt(state) {
   if (state === null || typeof state !== 'object' || state.mode === null) return undefined
   if (state.mode === DRAW_MODES.node) {
     return {
-      message: '点取孤立结点位置（Esc / 右键取消）',
-      hint: '孤立结点只作绘图锚点：不参与分析，连上构件后才能加支座',
+      message: '点取孤立节点位置（Esc / 右键取消）',
+      hint: '孤立节点只作绘图锚点：不参与分析，连上构件后才能加支座',
     }
   }
   if (state.mode === DRAW_MODES.support) {
     return {
       message: '点取构件端点（Esc / 右键取消）',
-      hint: '孤立结点不能直接加支座；请先连一根构件',
+      hint: '孤立节点不能直接加支座；请先连一根构件',
     }
   }
   if (state.start === null) {
-    return { message: '点取构件起点（Esc / 右键取消）', hint: '吸附优先级：结点 > 构件端点 > 网格' }
+    return { message: '点取构件起点（Esc / 右键取消）', hint: '吸附优先级：节点 > 构件端点 > 网格' }
   }
   if (state.stage === DRAW_STAGES.confirming) {
     return { message: '确认构件类型 / 截面 / 材料', hint: '长度可直接修改' }
@@ -520,7 +520,7 @@ export function drawCommandTitle(mode, state) {
   const active = state !== null && typeof state === 'object' && state.mode === mode
   if (!active) {
     if (mode === DRAW_MODES.member) return '构件'
-    if (mode === DRAW_MODES.node) return '结点'
+    if (mode === DRAW_MODES.node) return '节点'
     return '支座'
   }
   return '✓ 绘制中'

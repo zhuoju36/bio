@@ -118,7 +118,7 @@ export function createPalette() {
     wireMember: make(new THREE.LineBasicMaterial({ vertexColors: true })),
     wirePlate: make(new THREE.LineBasicMaterial({ vertexColors: true })),
     wireSupport: make(new THREE.LineBasicMaterial({ vertexColors: true })),
-    // 结点半径恒定（`sizeAttenuation: false`）：缩放相机时点不会忽大忽小。
+    // 节点半径恒定（`sizeAttenuation: false`）：缩放相机时点不会忽大忽小。
     wireNode: make(
       new THREE.PointsMaterial({
         size: WIRE_NODE_PIXELS,
@@ -126,7 +126,7 @@ export function createPalette() {
         vertexColors: true,
       }),
     ),
-    // 选中结点单独一批：同一个材质的 size 是全局的，想"更大"只能换对象。
+    // 选中节点单独一批：同一个材质的 size 是全局的，想"更大"只能换对象。
     wireNodeSelected: make(
       new THREE.PointsMaterial({
         size: WIRE_NODE_SELECTED_PIXELS,
@@ -305,14 +305,14 @@ export function supportKindOf(restraint) {
 /**
  * 支座的三维表示：
  *  - 固定支座：立方墩 + 底板；
- *  - 铰支座：圆锥（尖端顶住结点）；
+ *  - 铰支座：圆锥（尖端顶住节点）；
  *  - 滚动支座：圆锥 + 两个圆柱滚轴；
  *  - 弹簧支座：`TubeGeometry` 沿三维螺旋线（真的螺旋管，不是贴图）。
  *
- * 一律从结点**向下**画：支座在地面一侧，不能把墩子画进模型里。
+ * 一律从节点**向下**画：支座在地面一侧，不能把墩子画进模型里。
  *
  * @param {object} restraint IR 的 `Restraint`（`fixed` 掩码 / `springs`）
- * @param {number[]} node 结点坐标（米）
+ * @param {number[]} node 节点坐标（米）
  * @param {number} unit 符号尺度（随模型尺寸变化）
  * @param {ReturnType<typeof createPalette>} palette
  * @returns {THREE.Group}
@@ -335,7 +335,7 @@ export function buildSupportGroup(restraint, node, unit, palette) {
 
   if (kind === 'fixed') {
     const pedestalHeight = 1.15 * u
-    // 墩顶贴住结点（z），墩身向下
+    // 墩顶贴住节点（z），墩身向下
     addMesh(
       new THREE.BoxGeometry(1.35 * u, 1.35 * u, pedestalHeight),
       palette.support,
@@ -348,7 +348,7 @@ export function buildSupportGroup(restraint, node, unit, palette) {
     )
   } else if (kind === 'pinned' || kind === 'roller' || kind === 'generic') {
     const height = 1.0 * u
-    // ConeGeometry 默认尖端朝 +Y；绕 X 转 +90° 后尖端朝 +Z，位置下移半高使尖端正好在结点。
+    // ConeGeometry 默认尖端朝 +Y；绕 X 转 +90° 后尖端朝 +Z，位置下移半高使尖端正好在节点。
     addMesh(
       new THREE.ConeGeometry(0.62 * u, height, 20),
       palette.support,
@@ -726,7 +726,7 @@ export function updateWireMemberSelection(batch, selectedId) {
 }
 
 /**
- * 结点批次：**一个 `Points`**，每个结点一个顶点。
+ * 节点批次：**一个 `Points`**，每个节点一个顶点。
  *
  * @param {readonly {id:number, coords:number[]}[]} nodes
  * @param {{selectedIds?:Iterable<number>}} options
@@ -799,7 +799,7 @@ export function buildWireSupports(restraints, coordsByNodeId, unit, material) {
   return object
 }
 
-/** 选中构件的端结点（更亮更大的小 `Points`；几何只有几个顶点）。 */
+/** 选中构件的端节点（更亮更大的小 `Points`；几何只有几个顶点）。 */
 export function buildWireSelectionNodes(nodes, material) {
   const selectedIds = nodes.map((node) => node.id)
   const built = wireNodeGeometry(nodes, { selectedIds })

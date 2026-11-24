@@ -368,7 +368,7 @@ export function plateSolid(corners, thickness) {
  *
  * 箭头**尖端**落在构件表面（`d` 方向的反侧），杆身沿 `-d` 伸出去——这是结构
  * 软件的习惯：箭头指向"力作用的方向"，尖端贴着被加载的面。`count` 个箭头
- * 均匀分布、**不落在端点上**（`(i + 0.5) / count`）：端点是结点/支座的地盘，
+ * 均匀分布、**不落在端点上**（`(i + 0.5) / count`）：端点是节点/支座的地盘，
  * 箭头压上去会和支座符号打架。
  *
  * @param {{
@@ -464,7 +464,7 @@ export function arrowsOnQuad({
 }
 
 /**
- * 单个三维箭头（集中力）。尖端落在结点上，杆身朝反方向伸出。
+ * 单个三维箭头（集中力）。尖端落在节点上，杆身朝反方向伸出。
  *
  * @param {{point:number[], dir:number[], length:number}} options
  * @returns {{tip:number[], origin:number[], direction:number[], length:number}|null}
@@ -741,7 +741,7 @@ export function modelBounds(model) {
 /**
  * 三维螺旋线（弹簧支座的 `TubeGeometry` 路径）。
  *
- * 从底板中心起、到结点止，两端各加一个"引出段"——纯螺旋线端点悬空会让
+ * 从底板中心起、到节点止，两端各加一个"引出段"——纯螺旋线端点悬空会让
  * 弹簧看起来没接上模型或地面。
  *
  * @param {{

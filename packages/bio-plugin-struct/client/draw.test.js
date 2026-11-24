@@ -3,11 +3,11 @@
  *
  * 这里钉的是**决策点**，不是渲染外观：
  *
- *  - 吸附优先级（结点 > 构件端点 > 网格）与**像素**容差；
+ *  - 吸附优先级（节点 > 构件端点 > 网格）与**像素**容差；
  *  - 网格取整在工作平面坐标系里做（不是世界轴硬编码）；
  *  - 橡皮筋几何（长度 / 中点 / 零长度返回 undefined）；
  *  - 两次点击的状态转换、终点=起点的拒绝、取消后状态与预览一起清空；
- *  - 支座拒绝孤立结点（可操作消息）、构件按钮标题 `✓ 绘制中`；
+ *  - 支座拒绝孤立节点（可操作消息）、构件按钮标题 `✓ 绘制中`；
  *  - 绘制态接管左键的约定（`leftButtonOverride`）。
  */
 import assert from 'node:assert/strict'
@@ -53,7 +53,7 @@ const project = ([x, y]) => [x * 100, y * 100]
 
 /* ─────────────────────────── 吸附 ─────────────────────────── */
 
-test('collectSnapCandidates：派生结点 / 孤立结点算 node，构件首末点算 endpoint；畸形条目跳过', () => {
+test('collectSnapCandidates：派生结点 / 孤立节点算 node，构件首末点算 endpoint；畸形条目跳过', () => {
   const candidates = collectSnapCandidates({
     nodes: [{ id: 1, coords: [0, 0, 0] }, { id: 2, coords: [Number.NaN, 0, 0] }],
     isolatedNodes: [[0, 3, 0], [1, 2]],
@@ -63,7 +63,7 @@ test('collectSnapCandidates：派生结点 / 孤立结点算 node，构件首末
       null,
     ],
   })
-  // 2 个派生结点里 1 个坏 → 1 结点 + 1 孤立结点 + 构件 7 的 i/j + 构件 8 的 i = 5。
+  // 2 个派生结点里 1 个坏 → 1 结点 + 1 孤立节点 + 构件 7 的 i/j + 构件 8 的 i = 5。
   assert.equal(candidates.length, 5)
   assert.deepEqual(
     candidates.map((candidate) => `${candidate.kind}:${candidate.ref.kind}`),
@@ -86,14 +86,14 @@ test('snapToScreen：容差按屏幕像素——同一点在缩放下远近都�
   assert.ok(snapToScreen({ cursor: [1000, 0], candidates, project: zoomed }) !== undefined)
 })
 
-test('snapToScreen：优先级 结点 > 构件端点（即使端点像素距离更近）', () => {
+test('snapToScreen：优先级 节点 > 构件端点（即使端点像素距离更近）', () => {
   const candidates = [
     { kind: 'endpoint', point: [5, 0, 0], ref: { kind: 'endpoint', memberId: 3, end: 'j' } },
     { kind: 'node', point: [5.05, 0, 0], ref: { kind: 'node', id: 9 } },
   ]
   // 光标在构件端点正上（距离 0），结点偏 0.05 m = 5px，仍在 10px 容差内。
   const hit = snapToScreen({ cursor: [500, 0], candidates, project })
-  assert.equal(hit?.kind, 'node', '结点应赢过端点')
+  assert.equal(hit?.kind, 'node', '节点应赢过端点')
   assert.equal(hit?.ref.id, 9)
 })
 
@@ -110,7 +110,7 @@ test('snapToScreen：同优先级取更近；超出容差全都不吸', () => {
   )
 })
 
-test('snapDrawPoint：优先吸附结点；没有候选时落到工作平面网格点', () => {
+test('snapDrawPoint：优先吸附节点；没有候选时落到工作平面网格点', () => {
   const plane = WORKPLANE_PRESETS.worldXY
   // 光标在 XY 平面上的 (3.2, 4.4, 0)，没有候选 → 网格 (3, 4, 0)。
   const grid = snapDrawPoint({
@@ -256,7 +256,7 @@ test('失败（HTTP 拒绝）：留在绘制态、保留已点的两点', () => 
   assert.deepEqual(dismissed.start, [0, 0, 0])
 })
 
-test('结点：单击产生 create-node，且模式保持（可连续放点）', () => {
+test('节点：单击产生 create-node，且模式保持（可连续放点）', () => {
   const { state } = toggleDrawMode(createDrawState(), DRAW_MODES.node)
   const result = clickDraw(state, snapAt([0, 0, 3], 'node'))
   assert.equal(result.effect.type, 'create-node')
@@ -264,7 +264,7 @@ test('结点：单击产生 create-node，且模式保持（可连续放点）',
   assert.equal(result.state.mode, 'node')
 })
 
-test('支座：点端点产生 pick-support；点孤立结点 / 网格点都明确拒绝', () => {
+test('支座：点端点产生 pick-support；点孤立节点 / 网格点都明确拒绝', () => {
   const { state } = toggleDrawMode(createDrawState(), DRAW_MODES.support)
   const endpoint = clickDraw(state, {
     kind: 'endpoint',
@@ -280,7 +280,7 @@ test('支座：点端点产生 pick-support；点孤立结点 / 网格点都明�
     ref: { kind: 'isolated', index: 0 },
   })
   assert.equal(isolated.effect.type, 'reject')
-  assert.match(isolated.effect.message, /孤立结点不能直接加支座/)
+  assert.match(isolated.effect.message, /孤立节点不能直接加支座/)
   assert.match(isolated.effect.message, /请先.*连一根构件/)
 
   const grid = clickDraw(state, snapAt([1, 0, 1], 'grid'))
@@ -300,7 +300,7 @@ test('drawPrompt：每一步都有可操作提示；构件有读长度', () => {
 test('drawCommandTitle：当前模式显示 ✓ 绘制中，其它按钮保持名称', () => {
   const { state } = toggleDrawMode(createDrawState(), DRAW_MODES.member)
   assert.equal(drawCommandTitle(DRAW_MODES.member, state), '✓ 绘制中')
-  assert.equal(drawCommandTitle(DRAW_MODES.node, state), '结点')
+  assert.equal(drawCommandTitle(DRAW_MODES.node, state), '节点')
   assert.equal(drawCommandTitle(DRAW_MODES.support, state), '支座')
   assert.equal(drawCommandTitle(DRAW_MODES.member, createDrawState()), '构件')
 })

@@ -43,7 +43,7 @@ export const store = {
   /**
    * 显示模式：`'wire'` 点线（默认）/ `'solid'` 实体。
    *
-   * 默认 `wire` 是用户裁决：只画结点和构件的点线，不画实体截面形状。
+   * 默认 `wire` 是用户裁决：只画节点和构件的点线，不画实体截面形状。
    * `solid` 保留原来的实体盒 + 板棱柱画法，属于可选项。
    */
   displayMode: storedDisplay.displayMode,
@@ -255,7 +255,7 @@ export const store = {
    * 只重拉**几何快照**（`/api/state`），不求解。
    *
    * 3D 点画是第一条"在视口里改文档"的路径：服务端编辑成功之后，面板靠
-   * `struct/document-changed`（SSE）自己刷新，但画布的结点/构件来自
+   * `struct/document-changed`（SSE）自己刷新，但画布的节点/构件来自
    * `/api/state`，走的是另一条通道——不重拉就会"树里多了构件、画布没有"。
    *
    * ## 为什么不直接 `openWorkspace()`（那会重算）
@@ -265,7 +265,7 @@ export const store = {
    * 并把**旧结果**显式作废（清空 solution/modal/buckling）——保留一份按旧结点
    * 编号算出来的位移图，比不画更危险（变形图会连到错误的结点上）。
    *
-   * `/api/state` 的 `projectDocument` 与几何同源，顺手落地：否则孤立结点
+   * `/api/state` 的 `projectDocument` 与几何同源，顺手落地：否则孤立节点
    * （只存在于文档层）要等下一次求解/刷新才出现。
    *
    * @returns {Promise<boolean>} 是否真的更新了（工作区在请求期间被切走时为 false）
@@ -692,7 +692,7 @@ let reloadChain = Promise.resolve()
  *
  * 为什么是 `openWorkspace` 而不是只 `refreshDocument()`：`refreshDocument()`
  * 只读工作台快照（树/表的文档），**不重拉几何**，也不重新求解；画布需要的正是
- * `/api/state` 的结点/构件与 `/api/solve` 的新结果。
+ * `/api/state` 的节点/构件与 `/api/solve` 的新结果。
  *
  * @returns {Promise<boolean>} 是否真的重载了（工作区在这期间被切走时为 false）
  */

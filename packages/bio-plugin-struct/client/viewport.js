@@ -24,7 +24,7 @@
  *
  * ## 数据从哪里来
  *
- *  - 构件、结点、支座掩码、位移/反力：`/api/state` + `/api/solve`（store）；
+ *  - 构件、节点、支座掩码、位移/反力：`/api/state` + `/api/solve`（store）；
  *  - 截面真实尺寸、板/墙角点、荷载样式：`/api/struct/state` 的 `document`
  *    （只读，store 里叫 `document`）。`/api/state` 只有截面**名**，画不出
  *    真实的 300×600 盒子；没有文档时退化为解析截面名并显式提示。
@@ -509,7 +509,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'deformed',
       'internalForces',
       'selection',
-      // 孤立结点（文档层 `isolatedNodes`）：只作绘图锚点，不进分析 IR。
+      // 孤立节点（文档层 `isolatedNodes`）：只作绘图锚点，不进分析 IR。
       'anchors',
       // 绘制态的橡皮筋 / 吸附标记；取消时只清这一组（不碰模型它们自己的几何）。
       'draw',
@@ -553,18 +553,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let modeLegend = null
     let pickables = []
     /**
-     * 线框模式的三个批次（构件 / 结点 / 板轮廓）。
+     * 线框模式的三个批次（构件 / 节点 / 板轮廓）。
      *
      * 它们不是"每构件一个对象"，所以拾取与包围盒都不能再按 `userData.memberId`
      * 找构件；命中顶点下标后经批次里的 `ids` / `segmentIds` 反查。
      */
     let wireObjects = { members: null, nodes: null, plates: null }
     /**
-     * 结点坐标索引：id → `coords` 数组。
+     * 节点坐标索引：id → `coords` 数组。
      *
-     * **只存坐标、不存结点对象**（角点、支座锚点这些热路径只要坐标）。
+     * **只存坐标、不存节点对象**（角点、支座锚点这些热路径只要坐标）。
      * 名字写全 `coordsByNodeId` 是为了让"这里拿到的是坐标数组"一眼可见——
-     * 变形图曾经把这里当成结点对象去读 `.coords`，于是 `vec3(undefined)`
+     * 变形图曾经把这里当成节点对象去读 `.coords`，于是 `vec3(undefined)`
      * 抛 TypeError（见 `rebuildDeformation` 处的注释）。
      */
     const coordsByNodeId = new Map()
@@ -1004,7 +1004,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 模型重建 ───────────────────────────────────────────
-    /** 选中构件的端点结点 id（线框模式给它们上高亮色）。 */
+    /** 选中构件的端点节点 id（线框模式给它们上高亮色）。 */
     const selectedNodeIdsOf = (memberId) => {
       if (memberId === null || memberId === undefined) return []
       const member = (store.geometry?.members ?? []).find(
@@ -1015,7 +1015,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return member.nodeIds.slice(0, 2).filter((nodeId) => Number.isFinite(nodeId))
     }
 
-    /** 选中构件的端点（结点 id + 坐标）：线框模式画更大更亮的点。 */
+    /** 选中构件的端点（节点 id + 坐标）：线框模式画更大更亮的点。 */
     const selectedNodeDescriptors = (memberId) => {
       if (memberId === null || memberId === undefined) return []
       const member = (store.geometry?.members ?? []).find(
@@ -1074,7 +1074,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 孤立结点（文档层 `isolatedNodes`）→ 一个 `Points` 批次。
+     * 孤立节点（文档层 `isolatedNodes`）→ 一个 `Points` 批次。
      *
      * 它们**不在派生 IR 里**（无单元结点会让刚度矩阵奇异，派生会剔除），所以
      * 只能从文档画。id 用负数合成：它们不参与构件拾取，也不该和派生结点抢
@@ -1161,7 +1161,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       // 第二遍：按显示模式建图元。
       //
-      // `wire` 路径只产出三个批次（构件一个 LineSegments、结点一个 Points、
+      // `wire` 路径只产出三个批次（构件一个 LineSegments、节点一个 Points、
       // 板一个带索引 LineSegments），**一次也不建 BoxGeometry**——10 万构件
       // 能不能打开就取决于这个分支。`solid` 是原来那套实体画法，逐字保留。
       const displayed = buildModelDisplay(
@@ -1215,7 +1215,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       wireObjects = displayed.wire
       if (displayed.path === 'wire') {
-        // 结点挂在 members 组：它和构件一起构成"原构形"，变形视图里应一起隐藏。
+        // 节点挂在 members 组：它和构件一起构成"原构形"，变形视图里应一起隐藏。
         if (displayed.wire.members !== null) groups.members.add(displayed.wire.members.object)
         if (displayed.wire.nodes !== null) groups.members.add(displayed.wire.nodes.object)
         if (displayed.wire.plates !== null) groups.plates.add(displayed.wire.plates.object)
@@ -1243,7 +1243,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 支座：实体模式画墩/锥/滚轴/弹簧，线框模式只画极简线标记。
       rebuildRestraints()
 
-      // 孤立结点：文档层锚点，两种显示模式都画（它不属于分析模型）。
+      // 孤立节点：文档层锚点，两种显示模式都画（它不属于分析模型）。
       rebuildIsolatedNodes()
 
       rebuildGrid()
@@ -1510,7 +1510,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             if (arrow !== null) {
               if (showArrows) groups.loads.add(arrow)
               if (label !== null) {
-                // 标签贴在箭头尾部（离开结点，不压住构件上的其他标注）。
+                // 标签贴在箭头尾部（离开节点，不压住构件上的其他标注）。
                 addLabel(label, G.sub(tip, G.mul(direction, length)), labelHeight)
               }
             }
@@ -2232,7 +2232,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *
      * 线框模式**不重建几何**：构件颜色直接写回同一个 `Float32Array`，
      * 10 万构件也不重新分配 GPU 缓冲。板轮廓数量少，重建一小批（仍是一次
-     * draw call）；选中构件的端结点另放一个更亮的小 `Points`。
+     * draw call）；选中构件的端节点另放一个更亮的小 `Points`。
      */
     const updateWireSelection = () => {
       const selectedId = store.selection
@@ -2444,9 +2444,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 线框模式拾取。
      *
-     * 顺序是**结点 → 构件 → 板轮廓**：结点是 5px 的小点，点中它比点中一条
-     * 线更难，所以 `Points` 阈值（9px）比 `Line`（6px）大；点中结点时选
-     * **连在它上面的构件**（store 的选中量是构件 id，结点没有独立选中态）。
+     * 顺序是**节点 → 构件 → 板轮廓**：节点是 5px 的小点，点中它比点中一条
+     * 线更难，所以 `Points` 阈值（9px）比 `Line`（6px）大；点中节点时选
+     * **连在它上面的构件**（store 的选中量是构件 id，节点没有独立选中态）。
      *
      * 阈值必须按屏幕像素折算成世界单位：`Raycaster` 的 threshold 是常量
      * 世界长度，不折算的话远处点不中、近处整片都能点中。
@@ -2490,10 +2490,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 结点 → 连在它上面的构件。
+     * 节点 → 连在它上面的构件。
      *
-     * 一个结点连多根构件时选**射线离它最近**的那根：用户点的是结点，
-     * 想要的是鼠标下方、从结点伸出去的那根，而不是碰巧穿过结点的别的线。
+     * 一个节点连多根构件时选**射线离它最近**的那根：用户点的是节点，
+     * 想要的是鼠标下方、从节点伸出去的那根，而不是碰巧穿过节点的别的线。
      */
     const memberAtNode = (nodeId, inactive) => {
       if (!Number.isFinite(nodeId) || nodeId <= 0) return null
@@ -2649,7 +2649,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return [((projected.x + 1) / 2) * rect.width, ((1 - projected.y) / 2) * rect.height]
     }
 
-    /** 吸附候选：派生结点 + 文档孤立结点（node）+ 文档构件首末点（endpoint）。 */
+    /** 吸附候选：派生结点 + 文档孤立节点（node）+ 文档构件首末点（endpoint）。 */
     const drawCandidates = () =>
       collectSnapCandidates({
         nodes: store.geometry?.nodes ?? [],
@@ -3003,7 +3003,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         applyDrawState(
           failDraw(
             drawState,
-            '这个点不属于任何构件端点。孤立结点不能直接加支座：请先连一根构件，再选它的端点。',
+            '这个点不属于任何构件端点。孤立节点不能直接加支座：请先连一根构件，再选它的端点。',
           ),
         )
         return
@@ -3237,20 +3237,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
-    /** 结点工具：单击立即创建（与构件不同，没有第二步）。 */
+    /** 节点工具：单击立即创建（与构件不同，没有第二步）。 */
     const createIsolatedNode = async (point) => {
       if (drawSaving) return
       drawSaving = true
       try {
         const result = await postDraw('/api/struct/nodes', { action: 'create', point })
         if (!result.ok) {
-          applyDrawState(failDraw(drawState, `创建孤立结点失败：${issueTextOf(result.payload)}`))
+          applyDrawState(failDraw(drawState, `创建孤立节点失败：${issueTextOf(result.payload)}`))
           return
         }
-        // 文档快照即可（派生几何不变）：孤立结点只存在于文档层，且不该让旧结果失效。
+        // 文档快照即可（派生几何不变）：孤立节点只存在于文档层，且不该让旧结果失效。
         await store.refreshDocument()
         notifyDraw(
-          `已创建孤立结点 (${point.map((value) => value.toFixed(3)).join(', ')})；继续点击可再加，Esc 退出`,
+          `已创建孤立节点 (${point.map((value) => value.toFixed(3)).join(', ')})；继续点击可再加，Esc 退出`,
         )
       } finally {
         drawSaving = false

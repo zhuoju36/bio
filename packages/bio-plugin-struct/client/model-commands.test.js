@@ -56,7 +56,7 @@ test('三条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () 
   }
   // 标题是函数：注册器每次 refresh 都现读绘制态。
   assert.equal(commands[0].title(), '构件')
-  assert.equal(commands[1].title(), '结点')
+  assert.equal(commands[1].title(), '节点')
   assert.equal(commands[2].title(), '支座')
   assert.equal(MODEL_ICONS.node.includes('<circle'), true)
 })
@@ -75,7 +75,7 @@ test('点击「构件」进入绘制态 → 标题变 ✓ 绘制中；再点同�
   assert.equal(member.title(), '构件')
 })
 
-test('切换工具：结点模式时构件按钮回到名称、结点按钮显示 ✓ 绘制中', () => {
+test('切换工具：节点模式时构件按钮回到名称、节点按钮显示 ✓ 绘制中', () => {
   const viewport = createFakeViewport()
   const [member, node] = createModelCommands({ viewport })
   member.run()

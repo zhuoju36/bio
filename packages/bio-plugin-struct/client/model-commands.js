@@ -1,5 +1,5 @@
 /**
- * 「建模」页三条**真命令**：构件 / 结点 / 支座（3D 点画入口）。
+ * 「建模」页三条**真命令**：构件 / 节点 / 支座（3D 点画入口）。
  *
  * 之前这三条在 `examples/bio-demo-web/public/ribbon-skeleton.js` 里是 `planned`
  * 占位（禁用、tooltip "规划中"）。本模块用**同一个 id** 注册真命令；合并到主分支
@@ -21,7 +21,7 @@
  * ## tooltip
  *
  * `bio-ui` 的按钮 tooltip 对普通命令取**标题**（没有单独的 tooltip 字段），所以
- * 标题只有 "构件"/"结点"/"支座" / "✓ 绘制中"。操作说明放在画布顶部提示条里
+ * 标题只有 "构件"/"节点"/"支座" / "✓ 绘制中"。操作说明放在画布顶部提示条里
  * （进入绘制态后由视口写入），这是用户裁决的"命令下一步只放提示条"。
  */
 
@@ -57,9 +57,9 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
   {
     id: 'struct.model.node',
     mode: DRAW_MODES.node,
-    label: '结点',
+    label: '节点',
     tab: MODEL_TAB,
-    group: '结点与支座',
+    group: '节点与支座',
     order: 20,
     icon: MODEL_ICONS.node,
   },
@@ -68,7 +68,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     mode: DRAW_MODES.support,
     label: '支座',
     tab: MODEL_TAB,
-    group: '结点与支座',
+    group: '节点与支座',
     order: 21,
     icon: MODEL_ICONS.support,
   },
