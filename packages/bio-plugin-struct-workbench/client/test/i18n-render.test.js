@@ -11,14 +11,24 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { buildCaseTree, caseTreePanel, statusBadge } from '../case-tree.js'
-import { setLocale, translate } from '../i18n.js'
+import { setLocale, t, translate } from '../i18n.js'
 import { buildLoads, loadsPanel } from '../loads.js'
 import { buildModelTree, modelTreePanel } from '../model-tree.js'
 import { buildProperties, propertiesPanel } from '../properties.js'
 import { buildResults, resultsPanel } from '../results.js'
-import { buildMemberTable, tablesPanel } from '../tables.js'
+import {
+  RESULT_COMPONENT_OPTIONS,
+  buildComponentResultTable,
+  buildMemberTable,
+  tablesPanel,
+} from '../tables.js'
 import { axisTitleOf, buildTimeHistoryView, locateDof } from '../time-history-view.js'
-import { sampleDocument, sampleRun } from './fixtures.js'
+import {
+  sampleDocument,
+  sampleMemberToElements,
+  sampleRun,
+  sampleRunWithEndForces,
+} from './fixtures.js'
 
 const en = (key, params) => translate('en-US', key, params)
 
@@ -205,5 +215,42 @@ test('英文错误外壳翻译，内核诊断码 / 服务端原文原样保留',
     )
     // 内核诊断码不是词条：任何语言下都不会被"翻译"成别的字符串。
     assert.ok(!JSON.stringify(translate('en-US', 'workbench.results.solve-failed')).includes('矩阵'))
+  })
+})
+
+test('英文渲染：结果表按分量视图的分量标签与列头（符号 / 单位不翻译）', () => {
+  inEnglish(() => {
+    // 分量标签逐个来自 catalog 的英文（缺词条会回退中文，这里能抓出来）。
+    for (const option of RESULT_COMPONENT_OPTIONS) {
+      assert.equal(t(option.key), en(option.key), `分量 ${option.id} 的英文来自词条`)
+    }
+    // 工程符号 N / V_y / M_z 在英文标签里原样保留。
+    assert.ok(en('workbench.component.axial').includes('N'))
+    assert.ok(en('workbench.component.shear-y').includes('V_y'))
+    assert.ok(en('workbench.component.moment-z').includes('M_z'))
+
+    const table = buildComponentResultTable(
+      {
+        document: sampleDocument(),
+        run: sampleRunWithEndForces(),
+        stale: false,
+        memberToElements: sampleMemberToElements(),
+      },
+      'N',
+    )
+    assert.deepEqual(
+      table.columns.map((column) => column.label),
+      [
+        en('workbench.tables.col.member'),
+        en('workbench.case'),
+        en('workbench.tables.col.end'),
+        en('workbench.tables.col.value'),
+        en('workbench.tables.col.unit'),
+      ],
+    )
+    // 单位 kN / kN·m / mm 与端号 i / j 是符号，不翻译。
+    const row = table.rows[0]
+    assert.equal(row.cells[4].text, 'kN')
+    assert.equal(row.cells[2].text, 'i')
   })
 })

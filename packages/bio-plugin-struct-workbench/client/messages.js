@@ -595,6 +595,37 @@ export const workbenchMessages = {
     'workbench.tables.delete-load-unsupported': '删除荷载需要宿主提供 saveLoad 接口（POST /api/struct/loads）；当前数据源没有升级端点。',
     'workbench.tables.delete-load-failed': '删除荷载失败，但服务端没有给出原因。',
 
+    // ── 结果表「按分量」视图（P46） ──────────────────────────────────
+    // 分量标签与结果视图的按钮同名（轴力 N / 剪力 V_y / …）；符号 N、V_y、
+    // M_z 与单位 kN、kN·m、mm 是工程符号，**不进词条也不翻译**。
+    'workbench.component.overview': '概览',
+    'workbench.component.displacement': '位移',
+    'workbench.component.axial': '轴力 N',
+    'workbench.component.shear-y': '剪力 V_y',
+    'workbench.component.shear-z': '剪力 V_z',
+    'workbench.component.torsion': '扭矩 T',
+    'workbench.component.moment-y': '弯矩 M_y',
+    'workbench.component.moment-z': '弯矩 M_z',
+    'workbench.tables.col.member': '构件',
+    'workbench.tables.col.end': '端',
+    'workbench.tables.col.value': '值',
+    'workbench.tables.col.unit': '单位',
+    'workbench.tables.component-unknown': '未知结果分量「{component}」',
+    'workbench.tables.component-no-result': '该工况没有结果数据，无法给出分量极值。',
+    'workbench.tables.component-no-end-forces': '结果里没有端力表（localEndForces），无法给出内力分量；不显示 0。',
+    'workbench.tables.component-no-map': '数据源未提供构件→单元映射（memberToElements），无法把单元端力归到构件。',
+    'workbench.tables.component-bad-map': '构件→单元映射（memberToElements）形状无法识别（需要 Map），无法把单元端力归到构件。',
+    'workbench.tables.component-no-frame-forces': '结果里没有与构件对应的杆单元端力（求解器未导出，或构件是板/墙）。',
+    'workbench.tables.component-no-displacements': '结果里没有位移数组，无法给出位移极值；不显示 0。',
+    'workbench.tables.component-no-dofs': '结果里没有每结点自由度数（dofs），无法区分平动与转角，不给位移极值。',
+    'workbench.tables.component-no-translation': '位移里没有平动分量（只有转角），不给出位移极值。',
+    'workbench.tables.component-unsolved-hint': '点「求解」（F5）后，这里按构件列出所选分量的极值（绝对值最大的端）。',
+    'workbench.tables.component-empty-title': '没有可显示的分量结果',
+    'workbench.tables.component-empty-hint': '换个分量，或先求解；空表不代表内力和位移是 0。',
+    'workbench.tables.component-note': '共 {count} 行（每根构件取绝对值最大的端，按绝对值降序）。',
+    'workbench.tables.component-skipped': '跳过 {count} 条畸形端力（长度不是 12 / 非有限值 / 映射缺单元）。',
+    'workbench.tables.component-displacement-note': '位移是自由度结果：没有构件→自由度映射，按工况给出平动峰值（构件/端显示 —）。',
+
     // ── 工况对话框（新建 / 编辑） ────────────────────────────────────
     'workbench.case.type.linear-static': "线性静力",
     'workbench.case.type.nonlinear-static': "非线性静力",
@@ -1539,6 +1570,36 @@ export const workbenchMessages = {
     'workbench.tables.confirm-delete-load': 'Delete {description}?', // needs-review
     'workbench.tables.delete-load-unsupported': 'Deleting a load requires the host to provide the saveLoad interface (POST /api/struct/loads); the current data source has no upgrade endpoint.', // needs-review
     'workbench.tables.delete-load-failed': 'Failed to delete the load, but the server gave no reason.', // needs-review
+
+    // Result table "by component" view (P46). Symbols (N / V_y / M_z) and units
+    // (kN / kN·m / mm) are engineering notation and stay untranslated.
+    'workbench.component.overview': 'Overview', // needs-review
+    'workbench.component.displacement': 'Displacement', // needs-review
+    'workbench.component.axial': 'Axial N', // needs-review
+    'workbench.component.shear-y': 'Shear V_y', // needs-review
+    'workbench.component.shear-z': 'Shear V_z', // needs-review
+    'workbench.component.torsion': 'Torsion T', // needs-review
+    'workbench.component.moment-y': 'Bending M_y', // needs-review
+    'workbench.component.moment-z': 'Bending M_z', // needs-review
+    'workbench.tables.col.member': 'Member', // needs-review
+    'workbench.tables.col.end': 'End', // needs-review
+    'workbench.tables.col.value': 'Value', // needs-review
+    'workbench.tables.col.unit': 'Unit', // needs-review
+    'workbench.tables.component-unknown': 'Unknown result component "{component}".', // needs-review
+    'workbench.tables.component-no-result': 'This case has no result data, so component extremes cannot be given.', // needs-review
+    'workbench.tables.component-no-end-forces': 'The result has no end-force table (localEndForces), so internal-force components are not available; 0 is not shown instead.', // needs-review
+    'workbench.tables.component-no-map': 'The data source provides no member→element map (memberToElements), so element end forces cannot be attributed to members.', // needs-review
+    'workbench.tables.component-bad-map': 'The member→element map (memberToElements) shape is unrecognised (a Map is required), so element end forces cannot be attributed to members.', // needs-review
+    'workbench.tables.component-no-frame-forces': 'The result has no frame-element end forces for the members (not exported by the solver, or the members are slabs/walls).', // needs-review
+    'workbench.tables.component-no-displacements': 'The result has no displacement array, so displacement extremes cannot be given; 0 is not shown instead.', // needs-review
+    'workbench.tables.component-no-dofs': 'The result has no degrees of freedom per node (dofs), so translation cannot be told apart from rotation; displacement extremes are not given.', // needs-review
+    'workbench.tables.component-no-translation': 'The displacement array has no translational components (rotation only), so displacement extremes are not given.', // needs-review
+    'workbench.tables.component-unsolved-hint': 'Click "Solve" (F5); this table then lists the selected component\'s extreme per member (largest end by absolute value).', // needs-review
+    'workbench.tables.component-empty-title': 'No component results to show', // needs-review
+    'workbench.tables.component-empty-hint': 'Pick another component, or solve first; an empty table does not mean the internal forces and displacements are 0.', // needs-review
+    'workbench.tables.component-note': '{count} rows (largest end per member by absolute value, sorted descending).', // needs-review
+    'workbench.tables.component-skipped': 'Skipped {count} malformed end-force segments (length is not 12 / non-finite values / element missing from the map).', // needs-review
+    'workbench.tables.component-displacement-note': 'Displacement is a nodal quantity: with no member→node map, the translational peak is given per case (member/end show —).', // needs-review
 
     'workbench.case.type.linear-static': "Linear static", // needs-review
     'workbench.case.type.nonlinear-static': "Nonlinear static", // needs-review

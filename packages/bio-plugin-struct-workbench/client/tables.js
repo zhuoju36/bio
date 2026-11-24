@@ -16,6 +16,15 @@
  *   自动布局会按"当前可见行"反复重算列宽，滚动时列宽来回跳。
  * - 结果表的最大弯矩走 `maxBendingMoment`（直接读端力表），不做逐构件聚合。
  *
+ * ## 结果表的两张面孔（P46）
+ *
+ * 「结果表」标签下默认是**每工况极值总览**（最大位移 / 最大弯矩 / 支座反力），
+ * 顶部的分段选择器可以切到**按分量**：`构件 | 工况 | 端 | 值 | 单位`，逐构件
+ * 取绝对值最大的杆端。数据层是 `results-components.js` 的纯函数
+ * `componentExtremesReport`（12 元组 → 截面内力的符号换算与结果视图同口径，
+ * 单元 → 构件的映射只认 `memberToElements`，不按 id 相等去猜）。
+ * 两者都走同一套虚拟列表，列集合不同而已。
+ *
  * ## 为什么表格是只读的（v1）
  *
  * 编辑走编排层的 `edit()` 命令栈（ADR-0017 §七），不是表格里直接改值。表格的
@@ -27,7 +36,7 @@
  * | 标签 | 数据来源 | 读不到时的口径 |
  * |---|---|---|
  * | 构件表 | 文档 `members`（几何/截面/材料/β/长度）+ `documentIssues`（状态列） | 状态列 `—` 并说明没提供清单 |
- * | 结果表 | 结果 `cases`（位移/反力），`localEndForces` 取最大弯矩 | 显示"尚未求解"，不给 0 |
+ * | 结果表 | 结果 `cases`（位移/反力）+ `localEndForces`（最大弯矩 / 按分量极值） | 显示"尚未求解"，不给 0 |
  * | 校验问题 | 数据源 `documentIssues`（`/api/struct/state` 的 issues） | `—`/"无法读取"，不当作"没有问题" |
  * | 消息 | `store.events`（SSE 的 `struct/*` 事件，最近 50 条） | 空态提示订阅路径 |
  *
@@ -70,6 +79,16 @@ import { store as defaultStore } from './store.js'
 import { activeMemberIdSet, filterMembersByStage } from './stages.js'
 import { splitMaxAbsComponent } from './results.js'
 import {
+  RESULT_COMPONENTS,
+  componentExtremesReport,
+  componentKind,
+  componentUnitSymbol,
+  isResultComponent,
+  readEndForceTable,
+} from './results-components.js'
+import {
+  displayNumber,
+  isNegligible,
   toDisplayAngle,
   toDisplayForce,
   toDisplayLength,
@@ -83,6 +102,10 @@ import { createVirtualList } from './virtual-list.js'
 
 // 表格与模型树用同一份截面/材料短标签（见 labels.js），这里再导出一次便于测试。
 export { sectionLabel, materialLabel }
+
+// 端力表解析与分量清单住在 `results-components.js`（结果表按分量视图的纯函数
+// 数据层）；这里 re-export，既有调用方与测试的 import 路径不用改。
+export { RESULT_COMPONENTS, isResultComponent, readEndForceTable }
 
 /** 五个标签的 id 与词条 key；顺序即设计稿里的顺序。 */
 export const TABLE_TAB_SPECS = [
@@ -117,6 +140,39 @@ export const TABLES_PANEL_ID = 'struct-workbench.tables'
  */
 export const SHOW_TABLE_TAB_EVENT = 'bio:struct-show-table-tab'
 export const RESULT_TABLE_TAB = 'results'
+
+/**
+ * 「结果表」的分量选择器：`overview` 保留原来的"每工况极值"总览，其余是
+ * 「按分量」视图（见 `results-components.js`）。
+ *
+ * 为什么保留 `overview`：总览里的「最大位移 / 最大弯矩 / 支座反力」是三种不同
+ * 量纲的读数，按分量视图只能一次看一个分量；把它们从结果表删掉会让支座反力
+ * 在界面上无处可看——那正是这次要补的坑，不是要再挖一个。所以选择器默认停在
+ * 总览，用户点某个分量才切换列。
+ *
+ * 顺序即界面顺序：总览 → 位移 → 六个内力（与功能区「结果」页的内力顺序一致：
+ * 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T 在 Ribbon 里是分组的，这里
+ * 按"轴力 → 剪力 → 扭矩 → 弯矩"排，与用户查内力的常见顺序同）。
+ */
+export const RESULT_COMPONENT_OVERVIEW = 'overview'
+export const RESULT_COMPONENT_OPTIONS = Object.freeze([
+  { id: RESULT_COMPONENT_OVERVIEW, key: 'workbench.component.overview' },
+  { id: 'displacement', key: 'workbench.component.displacement' },
+  { id: 'N', key: 'workbench.component.axial' },
+  { id: 'V_y', key: 'workbench.component.shear-y' },
+  { id: 'V_z', key: 'workbench.component.shear-z' },
+  { id: 'T', key: 'workbench.component.torsion' },
+  { id: 'M_y', key: 'workbench.component.moment-y' },
+  { id: 'M_z', key: 'workbench.component.moment-z' },
+])
+
+/** 分量选择器的可选项 id 集合（`overview` + 七个真分量）。 */
+const RESULT_COMPONENT_IDS = new Set(RESULT_COMPONENT_OPTIONS.map((option) => option.id))
+
+/** 是否是可切换的结果表分量（含 `overview`）。 */
+export function isResultTableComponent(value) {
+  return typeof value === 'string' && RESULT_COMPONENT_IDS.has(value)
+}
 
 /**
  * 已挂载的表格面板界面状态（正常只有一个；测试会各建一个）。
@@ -170,6 +226,29 @@ function takePendingTableTab() {
   return tab
 }
 
+/**
+ * 「结果视图 → 结果表分量」的落点（见 `result-view-link.js`）。
+ *
+ * 除了切分量，还**把底栏切到结果表标签**：用户刚在功能区点了「剪力 V_z」，
+ * 如果底栏还停在构件表，分量切了也看不见——"自动切到 V_z"必须能真的看到。
+ *
+ * 没有挂载的面板时返回 `false`（联动方据此不做任何提示：结果视图本身已经
+ * 切成功了，表格只是没打开）。返回布尔与 `showTablesTab` 同一约定。
+ *
+ * @param {string} component `overview` 或 `RESULT_COMPONENTS` 之一
+ * @returns {boolean} 是否真的切了
+ */
+export function showResultComponent(component) {
+  if (!isResultTableComponent(component)) return false
+  let switched = false
+  for (const ui of mountedTablesUis) {
+    const accepted = ui.setResultComponent(component)
+    const tabbed = ui.setActiveTab(RESULT_TABLE_TAB)
+    if (accepted || tabbed) switched = true
+  }
+  return switched
+}
+
 const SEVERITY_LABELS = { error: 'workbench.error', warning: 'workbench.warning' }
 
 /**
@@ -193,6 +272,12 @@ const TABS_STYLE =
   'display:flex;align-items:flex-end;gap:2px;padding:0 8px;border-bottom:1px solid #26313d;' +
   'background:#161d26;flex:0 0 30px'
 const CONTENT_STYLE = 'flex:1 1 auto;min-height:0;overflow:auto;background:#10151c'
+// 分量选择行：与标签条同一底色，高度固定（表格内容区仍由 flex 给出上界，
+// 否则虚拟列表会被内容撑到 count×rowHeight）。横向可滚：窄窗口下七个按钮
+// 不折行、不挤压表格。
+const COMPONENT_PICKER_STYLE =
+  'display:flex;align-items:center;gap:2px;padding:4px 8px;border-bottom:1px solid #1b232d;' +
+  'background:#0d1218;flex:0 0 auto;overflow-x:auto;white-space:nowrap'
 const NOTE_STYLE =
   'margin:0;padding:6px 12px;border-bottom:1px solid #1b232d;background:#0d1218;' +
   'color:#7d8b9a;font-size:11.5px;line-height:1.5'
@@ -237,78 +322,6 @@ export function memberLength(member) {
 function betaText(member) {
   if (member?.beta === undefined) return '0°'
   return toDisplayAngle(member.beta)
-}
-
-/**
- * 读一张端力表（`localEndForces`）。
- *
- * 兼容三种来源：进程内的 TypedArray、宿主拍成 JSON 的普通数组、手工夹具。
- * 形状不认识时返回 `undefined`；段长与 `offsets` 不匹配时也返回 `undefined`——
- * 按下标硬切会读到下一个单元的力。
- *
- * @returns {{ segments: Array<{ elementId: number, values: readonly number[], basis: string | undefined, type: string | undefined }> } | { problem: string } | undefined}
- */
-export function readEndForceTable(table) {
-  if (table === null || typeof table !== 'object') return undefined
-  const elementIds = toPlainArray(table.elementIds)
-  const offsets = toPlainArray(table.offsets)
-  const values = toPlainArray(table.values)
-  if (elementIds === undefined || offsets === undefined || values === undefined) return undefined
-  if (offsets.length !== elementIds.length + 1) {
-    return {
-      problem: t('workbench.tables.offsets-length', {
-        offsets: offsets.length,
-        elements: elementIds.length,
-      }),
-    }
-  }
-
-  const bases = toPlainArray(table.bases)
-  const types = toPlainArray(table.types)
-  const segments = []
-  let nonFinite = 0
-  for (let index = 0; index < elementIds.length; index += 1) {
-    const start = offsets[index]
-    const end = offsets[index + 1]
-    if (
-      !Number.isInteger(start) ||
-      !Number.isInteger(end) ||
-      start < 0 ||
-      end < start ||
-      end > values.length
-    ) {
-      return {
-        problem: t('workbench.tables.offsets-out-of-range', { index: index + 1 }),
-      }
-    }
-    const elementId = elementIds[index]
-    if (!isFiniteNumber(elementId)) continue
-    const segment = values.slice(start, end)
-    for (const value of segment) {
-      if (!isFiniteNumber(value)) nonFinite += 1
-    }
-    segments.push({
-      elementId,
-      values: segment,
-      basis: typeof bases?.[index] === 'string' ? bases[index] : undefined,
-      type: typeof types?.[index] === 'string' ? types[index] : undefined,
-    })
-  }
-
-  if (nonFinite > 0) {
-    // 与结果面板同口径：坏值不能被"取最大"洗成一个看起来正常的内力。
-    return { problem: t('workbench.tables.non-finite', { count: nonFinite }) }
-  }
-  return { segments }
-}
-
-/** `TypedArray | Array | undefined` → 普通数组（Node/Browser 都有 `Array.from`）。 */
-function toPlainArray(value) {
-  if (value === null || value === undefined) return undefined
-  if (typeof value === 'object' && typeof value.length === 'number') {
-    return Array.from(value)
-  }
-  return undefined
 }
 
 /**
@@ -800,6 +813,154 @@ export function buildResultTable(view, range) {
   })
 }
 
+/**
+ * 分量读数：SI 值 → 工程单位的数值文本（单位另占一列，这里只给数）。
+ *
+ * 换算与归零规则都抄 `units.js` 的 `scaledText`/`displayNumber`：
+ *  - 力 N → kN（÷1000）、力矩 N·m → kN·m（÷1000）、位移 m → mm（×1000）；
+ *  - `|SI| < 1e-9` 的非零残差显示 `0.000`，阈值按**换算前**的 SI 值判定
+ *    （换算后再比会让同一条规则在不同量纲下不一致）；
+ *  - 3 位有效数字（结果读数的统一显示规则，见 `displayNumber`）；
+ *  - 非有限值原样标 `NaN` / `Infinity`，缺值 `—`——都不归零。
+ *
+ * @param {unknown} value SI 数值
+ * @param {string} component 分量 id
+ * @returns {string}
+ */
+export function componentValueText(value, component) {
+  if (typeof value !== 'number') return '—'
+  if (Number.isNaN(value)) return 'NaN'
+  if (!Number.isFinite(value)) return value > 0 ? 'Infinity' : '-Infinity'
+  const kind = componentKind(component)
+  if (kind === null) return '—'
+  if (value !== 0 && isNegligible(value)) return displayNumber(0)
+  const scaled = kind === 'displacement' ? value * 1000 : value / 1000
+  return displayNumber(scaled)
+}
+
+/**
+ * 纯函数：视图状态 + 分量 → 「按分量」结果表（按需构造行）。
+ *
+ * 列固定为 `构件 | 工况 | 端 | 值 | 单位`；每个工况调用一次
+ * `componentExtremesReport`（按构件取绝对值最大的杆端），再按 `absValue`
+ * 全局降序——最大值永远在第一行，用户不用找。
+ *
+ * 行集合本身是一次 `O(构件 × 单元)` 扫描（与构件表过滤同一量级）；`cells`
+ * 仍按需构造，DOM 侧继续走虚拟列表（千级/十万级构件都不会一次铺满 DOM）。
+ */
+export function buildComponentResultTable(view, component, range) {
+  const columns = [
+    { key: 'member', label: t('workbench.tables.col.member'), width: '18%' },
+    { key: 'case', label: t('workbench.case'), width: '18%' },
+    { key: 'end', label: t('workbench.tables.col.end'), width: '10%' },
+    { key: 'value', label: t('workbench.tables.col.value'), numeric: true, width: '34%' },
+    { key: 'unit', label: t('workbench.tables.col.unit'), width: '20%' },
+  ]
+
+  const run = view?.run
+  const stale = view?.stale === true
+  if (stale) {
+    return emptyTableModel(columns, {
+      title: t('workbench.results-expired'),
+      hint: t('workbench.tables.results-stale-hint'),
+    })
+  }
+  if (run === undefined) {
+    return emptyTableModel(columns, {
+      title: t('workbench.not-solved'),
+      hint: t('workbench.tables.component-unsolved-hint'),
+    })
+  }
+  const cases = run?.result?.cases
+  if (cases === null || cases === undefined || typeof cases !== 'object') {
+    return emptyTableModel(columns, {
+      title: t('workbench.incomplete-result-data'),
+      hint: t('workbench.tables.results-invalid-hint'),
+    })
+  }
+  if (!RESULT_COMPONENTS.includes(component)) {
+    return emptyTableModel(columns, {
+      title: t('workbench.tables.component-unknown', { component: String(component) }),
+      hint: t('workbench.tables.component-empty-hint'),
+    })
+  }
+
+  const memberToElements = view?.memberToElements
+  const dofs = run?.dofs
+  const entries = []
+  let skipped = 0
+  const problems = []
+  for (const [name, caseResult] of Object.entries(cases)) {
+    const report = componentExtremesReport(caseResult, memberToElements, component, { dofs })
+    skipped += report.skipped
+    if (report.problem !== null && !problems.includes(report.problem)) {
+      problems.push(report.problem)
+    }
+    for (const row of report.rows) {
+      entries.push({ caseName: name, ...row })
+    }
+  }
+
+  entries.sort(
+    (left, right) =>
+      right.absValue - left.absValue ||
+      (left.memberId ?? 0) - (right.memberId ?? 0) ||
+      left.caseName.localeCompare(right.caseName),
+  )
+
+  const unit = componentUnitSymbol(component)
+  const buildRow = (index) => {
+    const entry = entries[index]
+    if (entry === undefined) return undefined
+    const memberId = entry.memberId
+    return {
+      id: `${entry.caseName}:${memberId ?? '-'}:${entry.elementId ?? '-'}:${entry.end ?? '-'}`,
+      kind: 'result-component',
+      selected: false,
+      memberId: memberId ?? undefined,
+      cells: [
+        {
+          // `#id` 与构件表同一写法（`#3`），不翻译。
+          text: memberId === null ? '—' : `#${memberId}`,
+        },
+        { text: entry.caseName },
+        { text: entry.end === null ? '—' : entry.end },
+        { text: componentValueText(entry.value, component), numeric: true },
+        { text: unit },
+      ],
+    }
+  }
+
+  const notes = []
+  if (entries.length > 0) {
+    notes.push(t('workbench.tables.component-note', { count: entries.length }))
+  }
+  if (skipped > 0) {
+    notes.push(t('workbench.tables.component-skipped', { count: skipped }))
+  }
+  if (component === 'displacement') {
+    notes.push(t('workbench.tables.component-displacement-note'))
+  }
+  if (typeof run.caseName === 'string') {
+    notes.push(t('workbench.results.only-case', { case: run.caseName }))
+  }
+
+  const rowCount = entries.length
+  return tableModel(columns, rowCount, buildRow, range, {
+    note: notes.join(' '),
+    empty:
+      rowCount === 0
+        ? {
+            title:
+              problems.length > 0
+                ? problems[0]
+                : t('workbench.tables.component-empty-title'),
+            hint: t('workbench.tables.component-empty-hint'),
+          }
+        : undefined,
+  })
+}
+
 /** issue 的 code 前缀 → 可选择的实体类型（前缀是实体归属的唯一线索）。 */
 const ISSUE_OWNER_PREFIXES = [
   ['member-', 'member'],
@@ -1141,17 +1302,24 @@ export function buildLoadTable(view, range) {
  * 按标签构建当前表；未知标签回退到构件表。
  *
  * `range` 是上一帧虚拟列表的可见窗口，用于预取（不改变按需构造的性质）。
+ * `component` 只在结果标签下有意义：缺省或 `overview` 时是原来的"每工况极值"
+ * 总览，其余值走「按分量」视图（列集合不同，所以不是同一张表的过滤）。
  */
-export function buildTables(view, activeTab, range) {
-  return activeTab === 'results'
-    ? buildResultTable(view, range)
-    : activeTab === 'loads'
-      ? buildLoadTable(view, range)
-      : activeTab === 'issues'
-        ? buildIssueTable(view, range)
-        : activeTab === 'messages'
-          ? buildMessageTable(view, range)
-          : buildMemberTable(view, range)
+export function buildTables(view, activeTab, range, component) {
+  if (activeTab === 'results') {
+    return component === undefined || component === RESULT_COMPONENT_OVERVIEW
+      ? buildResultTable(view, range)
+      : buildComponentResultTable(view, component, range)
+  }
+  // 只有结果标签才构建结果表：按分量视图是一次 O(构件 × 单元) 扫描，不能让
+  // 构件表/荷载表的每次重绘都白付这笔钱（10 万构件时是明显卡顿）。
+  return activeTab === 'loads'
+    ? buildLoadTable(view, range)
+    : activeTab === 'issues'
+      ? buildIssueTable(view, range)
+      : activeTab === 'messages'
+        ? buildMessageTable(view, range)
+        : buildMemberTable(view, range)
 }
 
 /**
@@ -1186,6 +1354,42 @@ function renderTabStrip(view, activeTab) {
           onClick: () => view?.ui?.setActiveTab?.(tab.id),
         },
         tab.label,
+      )
+    }),
+  )
+}
+
+/**
+ * 「结果表」顶部的分量选择行（只在结果标签下渲染）。
+ *
+ * 用分段按钮而不是下拉：七个分量在一屏内能放下，按钮上的文字就是"点它会看到
+ * 什么"；下拉要把选项展开一次，且原生 `<select>` 的样式与表格风格难对齐。
+ *
+ * 文案在渲染时求值（`t(option.key)`）：切语言后面板重渲染就跟着换，不在模块
+ * 加载时冻结。选中态用 `is-active` 与底色区分，不靠禁用态（禁用会被读成坏了）。
+ */
+function renderComponentPicker(view, activeComponent) {
+  return h(
+    'div',
+    { class: 'bio-table-components', style: COMPONENT_PICKER_STYLE },
+    ...RESULT_COMPONENT_OPTIONS.map((option) => {
+      const active = option.id === activeComponent
+      return h(
+        'div',
+        {
+          class: `bio-table-component${active ? ' is-active' : ''}`,
+          style:
+            'padding:2px 9px;border:1px solid ' +
+            (active ? '#2f4a63' : 'transparent') +
+            ';border-radius:4px;cursor:pointer;font-size:11.5px;white-space:nowrap;' +
+            'background:' +
+            (active ? '#1d2733' : 'transparent') +
+            ';color:' +
+            (active ? '#d6e2ee' : '#7d8b9a'),
+          dataset: { component: option.id },
+          onClick: () => view?.ui?.setResultComponent?.(option.id),
+        },
+        t(option.key),
       )
     }),
   )
@@ -1289,6 +1493,12 @@ function createRowFactory(ownerDocument, table, view) {
             patternId: target.patternId,
             loadIndex: target.loadIndex,
           })
+        } else if (target.kind === 'result-component') {
+          // 按分量的极值行：点一行把画布与属性面板带到这根构件（位移行没有
+          // 构件归属，`memberId` 是 undefined，点了不选中任何东西）。
+          if (Number.isInteger(target.memberId)) {
+            view?.onSelect?.({ kind: 'member', id: target.memberId })
+          }
         } else if (target.kind === 'issue' && target.selection !== undefined) {
           view?.onSelect?.(target.selection)
         }
@@ -1391,13 +1601,19 @@ function cursorOf(table, tab, view) {
 export function renderTables(view) {
   const requested = view?.ui?.activeTab
   const activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested) ? requested : 'members'
+  // 分量是面板自己的界面状态（不进 store、不持久化）：只在结果标签下有意义。
+  const activeComponent =
+    activeTab === 'results' && isResultTableComponent(view?.ui?.resultComponent)
+      ? view.ui.resultComponent
+      : RESULT_COMPONENT_OVERVIEW
   const range = view?.ui?.lastRange?.(activeTab)
-  const table = buildTables(view, activeTab, range)
+  const table = buildTables(view, activeTab, range, activeComponent)
 
   return h(
     'section',
     { class: 'bio-bottom-tables', dataset: { tab: activeTab }, style: ROOT_STYLE },
     renderTabStrip(view, activeTab),
+    activeTab === 'results' ? renderComponentPicker(view, activeComponent) : null,
     table.note === undefined || table.note === '' ? null : h('p', { style: NOTE_STYLE }, table.note),
     h(
       'div',
@@ -1421,6 +1637,14 @@ function createTablesUi(repaint, store) {
   // （否则"点结果表 → 面板刚挂载又回到构件表"）。
   const requested = takePendingTableTab()
   let activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested) ? requested : 'members'
+  /**
+   * 结果表的分量选择（`overview` = 原来的每工况极值总览）。
+   *
+   * 与标签、滚动位置一样是**面板界面状态**：切到构件表再切回来仍保持；不写
+   * localStorage（"上次看 M_z"不是用户需要跨会话恢复的偏好，写进去只会在
+   * 换模型后打开一个空分量）。面板重挂（折叠/展开底栏）时回到总览。
+   */
+  let activeComponent = RESULT_COMPONENT_OVERVIEW
   let currentList = null
   let currentCleanup = null
   const scrollTops = new Map()
@@ -1460,6 +1684,24 @@ function createTablesUi(repaint, store) {
       if (!TABLE_TAB_SPECS.some((tab) => tab.id === next)) return false
       if (next === activeTab) return true
       activeTab = next
+      repaint()
+      return true
+    },
+    /** 结果表当前分量（`overview` 或 `RESULT_COMPONENTS` 之一）。 */
+    get resultComponent() {
+      return activeComponent
+    },
+    /**
+     * 切结果表分量；返回是否接受了这次切换。
+     *
+     * 非法值一律拒绝（不落到某个默认分量上）；同一值不重画。结果表命令
+     * （`struct.result.table`）切过来时保持当前分量——用户看的是"结果表"，
+     * 不是"结果表的总览"。
+     */
+    setResultComponent(next) {
+      if (!isResultTableComponent(next)) return false
+      if (next === activeComponent) return true
+      activeComponent = next
       repaint()
       return true
     },
