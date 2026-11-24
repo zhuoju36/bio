@@ -1,6 +1,8 @@
 import {
+  buildCaseGraphFrom,
   caseAnalysisType,
   hashAnalysisModel,
+  invalidateDependents,
   hashStagedAnalysis,
   firstOutcomeOfKind,
   primaryAnalysisTypeOf,
@@ -252,6 +254,15 @@ export class StructWorkbench implements StructAnalysisService {
    */
   #lastRun: AnalysisRun | undefined
   /**
+   * 最近一次求解用的**完整派生 IR**。
+   *
+   * 只给"删除结果"用：级联失效需要依赖图，而依赖图由 IR 的 cases / combinations
+   * 决定。`result()` 已经保证当前文档的 inputHash 与它一致，所以这份 IR 就是
+   * 结果对应的输入；重新派生一份也行，但那会让"删结果"在坏文档上意外失败。
+   * 打开新文档 / 重新求解时一并更新。
+   */
+  #lastRunModel: AnalysisModel | undefined
+  /**
    * 最近一次成功的**阶段化**结果（与 {@link #lastRun} 是**两个缓存槽**）。
    *
    * 不随编辑删除：是否有效由 {@link #currentStagedInputHash} 判定（见 {@link stagedResult}）。
@@ -311,6 +322,7 @@ export class StructWorkbench implements StructAnalysisService {
 
     this.#store = result.store
     this.#lastRun = undefined
+    this.#lastRunModel = undefined
     this.#lastStagedRun = undefined
     this.#invalidateDerived()
     this.#documentIssues = issues
@@ -515,6 +527,108 @@ export class StructWorkbench implements StructAnalysisService {
     // 当前文档派生失败时 `#currentInputHash()` 是 undefined，同样判为过期：
     // 证明不了那份结果还对应当前模型，就必须当作过期。
     return this.#currentInputHash() !== run.inputHash
+  }
+
+  /**
+   * 删除若干工况的结果，并**级联**失效依赖它们的下游（ADR-0024 §2 执行规则 4）。
+   *
+   * 为什么要服务端做而不是客户端把结果表里那几项删掉：依赖图只有服务端有
+   * （`buildCaseGraphFrom` 吃的是 IR 的 cases / combinations）。客户端自己算
+   * 下游迟早与编排层不一致，届时的表现是"删了 A，B 还显示用旧 A 算出来的数"——
+   * 看起来正常、实际错误，正是 ADR-0024 要消灭的一类。
+   *
+   * 行为：
+   *  - 只有 `finished` 的工况有结果可删；删一条本来就没有结果的工况是调用错误
+   *    （明确报出当前状态），不是静默成功；
+   *  - `changed` 及其全部下游置 `not-run`，对应结果从 `cases` 移除；
+   *  - 引用了被删工况的**组合**结果一并移除（组合只对完整分项有意义）；
+   *  - `inputHash` 不变：文档没有改，这份结果的"输入"仍然是同一份文档；删掉的
+   *    只是结果项。下次 `run()` 会重新算回来。
+   *
+   * @throws 结果不存在 / 已过期 / 工况不存在 / 该工况没有结果时抛出可操作错误。
+   */
+  deleteCaseResults(caseNames: readonly string[]): AnalysisRun {
+    this.#requireStore()
+    const run = this.result()
+    if (run === undefined) {
+      throw new Error(
+        this.stale
+          ? '结果已过期（当前文档派生出的 inputHash 与它不一致），不能删除单条工况结果：' +
+              '请先重新 run()，或把文档改回与结果一致的状态。'
+          : '还没有成功求解过，没有结果可删除：请先调用 run() 完成一次求解。',
+      )
+    }
+    const names = [
+      ...new Set(
+        caseNames.filter((name): name is string => typeof name === 'string' && name !== ''),
+      ),
+    ]
+    if (names.length === 0) {
+      throw new Error('deleteCaseResults 需要至少一个工况名；没有要删的东西就不该占用一次操作。')
+    }
+    const unknown = names.filter((name) => !Object.hasOwn(run.result.statuses, name))
+    if (unknown.length > 0) {
+      throw new Error(
+        `工况不存在：${unknown.map((name) => JSON.stringify(name)).join('、')}；` +
+          '请检查工况名是否拼错，或先刷新面板。',
+      )
+    }
+    const withoutResult = names.filter((name) => !Object.hasOwn(run.result.cases, name))
+    if (withoutResult.length > 0) {
+      const details = withoutResult
+        .map((name) => `${JSON.stringify(name)}（状态 ${run.result.statuses[name] ?? '未知'}）`)
+        .join('、')
+      throw new Error(
+        `工况 ${details} 当前没有结果可删除：只有已完成的工况才有结果。` +
+          '未运行 / 无法启动的工况本来就没有结果。',
+      )
+    }
+
+    const model = this.#lastRunModel ?? this.#currentDerived().model
+    const graph = buildCaseGraphFrom(model.cases, model.combinations)
+    const nextStatuses = invalidateDependents(graph, run.result.statuses, names)
+
+    // 受影响 = 本次调用后从"不是 not-run"变成 `not-run` 的工况（= changed + 下游）。
+    const affected = new Set<string>()
+    for (const [name, status] of Object.entries(nextStatuses)) {
+      if (status !== 'not-run') continue
+      if (run.result.statuses[name] === 'not-run') continue
+      affected.add(name)
+    }
+
+    const nextCases = Object.create(null) as Record<string, CaseOutcome>
+    for (const [name, outcome] of Object.entries(run.result.cases)) {
+      if (affected.has(name)) continue
+      nextCases[name] = outcome
+    }
+    const nextCombinations = Object.create(null) as Record<string, CaseResult>
+    for (const [name, combination] of Object.entries(run.result.combinations)) {
+      const referenced = model.combinations?.find((item) => item.name === name)
+      const referencedNames =
+        referenced === undefined ? [] : Object.keys(referenced.factors ?? {})
+      if (referencedNames.some((caseName) => affected.has(caseName))) continue
+      nextCombinations[name] = combination
+    }
+    const nextProblems = Object.create(null) as Record<string, (typeof run.result.problems)[string]>
+    for (const [name, problem] of Object.entries(run.result.problems)) {
+      if (affected.has(name)) continue
+      nextProblems[name] = problem
+    }
+
+    const nextRun: AnalysisRun = {
+      ...run,
+      result: {
+        ...run.result,
+        cases: nextCases,
+        combinations: nextCombinations,
+        statuses: nextStatuses,
+        problems: nextProblems,
+      },
+      // 单工况求解的标记只描述"上一轮请求"，删结果不改变它；保留原值。
+    }
+    this.#lastRun = nextRun
+    this.#deps.emitResultChanged(nextRun)
+    return nextRun
   }
 
   /* ─────────────────────────── 规范验算 ─────────────────────────── */
@@ -1592,6 +1706,7 @@ export class StructWorkbench implements StructAnalysisService {
     // 下一次编辑的 `document-changed` 才能只报本轮的新影响面。
     store.clearInvalidation()
     this.#lastRun = run
+    this.#lastRunModel = model
     // 先缓存再通知：订阅方在事件里调用 result() 时不应看到 undefined。
     this.#deps.emitResultChanged(run)
     return run

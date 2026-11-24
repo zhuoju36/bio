@@ -870,6 +870,22 @@ export interface StructAnalysisService {
   result(): AnalysisRun | undefined
 
   /**
+   * 删除若干工况的结果，并**级联**把依赖它们的下游置 `not-run`
+   * （ADR-0024 §2 执行规则 4）。
+   *
+   * 为什么是服务端职责：级联方向由**依赖图**决定（`continuesFrom` /
+   * `modalCase` / `referenceCase` / `fromCase` / 组合分项），而依赖图只有服务端
+   * 能从派生 IR 推导。客户端自己删结果表里的几项，会留下"B 还显示用旧 A 算出的
+   * 数"——看起来正常、实际错误。
+   *
+   * 只有 `finished` 的工况有结果可删：删一条未运行 / 无法启动的工况会明确报错
+   * （给当前状态），不静默成功。文档不变，所以 `inputHash` 不变；删掉的只是结果项。
+   *
+   * @throws 没有结果 / 结果已过期 / 工况不存在 / 该工况没有结果时抛出可操作错误。
+   */
+  deleteCaseResults(caseNames: readonly string[]): AnalysisRun
+
+  /**
    * 文档是否已变更导致结果过期。
    *
    * - 从未成功求解过：`false`（没有"旧结果"这回事）；

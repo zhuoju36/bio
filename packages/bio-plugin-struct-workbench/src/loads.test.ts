@@ -672,3 +672,107 @@ test('组合：规范类别 category 可与 kind 并列写入，未知类别被�
     assert.match(bad.error.message, /规范类别/)
   }
 })
+
+/* ───────────── 校验前置：候选文档不允许引入新的 error ───────────── */
+
+test('新建工况：参考工况不存在 / 阶数非正整数 / 线性静力续算都被拒绝（ADR-0024 §3）', () => {
+  const service = createService()
+
+  // 模态阶数必须是正整数：0 会让求解器提取不出振型。
+  const zeroModes = caseRequest(service, {
+    action: 'create',
+    loadCase: {
+      name: '模态',
+      type: 'modal',
+      spec: { type: 'modal', numModes: 0, massSource: 'dead', method: 'eigen' },
+    },
+  })
+  assert.equal(zeroModes.ok, false)
+  if (!zeroModes.ok) {
+    assert.equal(zeroModes.error.field, 'case.spec')
+    assert.match(zeroModes.error.message, /numModes/)
+  }
+
+  // 屈曲的参考工况必须存在：悬空引用会让"屈曲因子 = 临界荷载 ÷ 参考荷载"没有分母。
+  const danglingReference = caseRequest(service, {
+    action: 'create',
+    loadCase: {
+      name: '屈曲',
+      type: 'buckling',
+      spec: { type: 'buckling', numModes: 2, referenceCase: '不存在的工况' },
+    },
+  })
+  assert.equal(danglingReference.ok, false)
+  if (!danglingReference.ok) {
+    assert.match(danglingReference.error.message, /不存在的工况/)
+    assert.equal(danglingReference.error.field, 'case.spec')
+  }
+
+  // 线性静力声明 continuesFrom 是 error（线性从零开始，不继承末态）。
+  const linearContinuation = caseRequest(service, {
+    action: 'create',
+    loadCase: {
+      name: '线性续算',
+      type: 'linear-static',
+      loads: [{ pattern: '恒载', factor: 1 }],
+      continuesFrom: '恒载',
+      spec: { type: 'linear-static' },
+    },
+  })
+  assert.equal(linearContinuation.ok, false)
+  if (!linearContinuation.ok) assert.equal(linearContinuation.error.field, 'case.continuesFrom')
+
+  // 失败不能留下半条工况。
+  assert.equal(service.store.getCase('模态'), undefined)
+  assert.equal(service.store.getCase('屈曲'), undefined)
+  assert.equal(service.store.getCase('线性续算'), undefined)
+})
+
+test('新建组合：linear-add 引用非线性工况是 error（就地拒绝，不给 warning 放行）', () => {
+  const service = createService()
+  const nonlinear = caseRequest(service, {
+    action: 'create',
+    loadCase: {
+      name: '非线性',
+      type: 'nonlinear-static',
+      loads: [{ pattern: '恒载', factor: 1 }],
+      spec: {
+        type: 'nonlinear-static',
+        numSteps: 10,
+        tolerance: 1e-6,
+        maxIterations: 50,
+        loadApplication: 'full',
+      },
+    },
+  })
+  assert.equal(nonlinear.ok, true)
+
+  const linearAdd = combinationRequest(service, {
+    action: 'create',
+    combination: {
+      name: '线性叠加',
+      kind: 'linear-add',
+      category: 'fundamental',
+      factors: { 非线性: 1 },
+    },
+  })
+  assert.equal(linearAdd.ok, false)
+  if (!linearAdd.ok) {
+    assert.equal(linearAdd.error.field, 'combination.kind')
+    assert.match(linearAdd.error.message, /线性叠加|linear-add/)
+    assert.match(linearAdd.error.message, /非线性/)
+  }
+  assert.equal(service.store.getCombination('线性叠加'), undefined)
+
+  // envelope 可以引用非线性工况（ADR-0024 §4 的例外）。
+  const envelope = combinationRequest(service, {
+    action: 'create',
+    combination: {
+      name: '包络',
+      kind: 'envelope',
+      category: 'characteristic',
+      factors: { 非线性: 1 },
+    },
+  })
+  assert.equal(envelope.ok, true)
+})

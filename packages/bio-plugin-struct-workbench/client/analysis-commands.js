@@ -4,6 +4,7 @@
  * | id | 行为 |
  * |---|---|
  * | `struct.analysis.solve` | 调数据源的 `run()`（缺则 `solve()`），状态栏报耗时与输入哈希 |
+ * | `struct.analysis.solve-case` | 只跑**选中的工况** + 它的前置（`run({caseName})`，ADR-0024 §2） |
  * | `struct.analysis.solve-staged` | 调 `runStaged()`；文档没有施工阶段时**不发请求** |
  * | `struct.analysis.model-check` | 调数据源的 `check()`（缺则 `documentIssues()`），报 error/warning/info |
  * | `struct.analysis.balance-check` | 有结果时把结果区滚到「整体平衡校核」并 flash |
@@ -303,10 +304,14 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
   /**
    * 求解。
    *
+   * `options.caseName` 给定时只解该工况（数据源把它翻成编排层的 `run({caseName})`，
+   * 前置工况由编排层自动纳入——ADR-0024 §2 执行规则 2）。**不要**在这里自己
+   * 收集前置：依赖图在服务端，客户端再算一遍迟早与它不一致。
+   *
    * 失败时**原样**显示服务端消息（不包一层"求解失败："前缀吗？服务端消息本身
    * 已经带原因，加前缀只会让人以为前缀之外还有隐藏细节；这里只补上下文来源）。
    */
-  async function solve() {
+  async function solve(options = {}) {
     if (running) return false
     const entry = resolveSourceMethod(source, ['run', 'solve'])
     if (entry === undefined) {
@@ -320,10 +325,18 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
 
     running = true
     refreshRibbon()
-    setStatus('正在求解…')
+    setStatus(
+      typeof options.caseName === 'string' && options.caseName !== ''
+        ? `正在求解工况「${options.caseName}」…`
+        : '正在求解…',
+    )
     const startedAt = Date.now()
     try {
-      const returned = await entry.call()
+      const returned = await entry.call(
+        typeof options.caseName === 'string' && options.caseName !== ''
+          ? { caseName: options.caseName }
+          : undefined,
+      )
       refreshPanels()
       const meta = solveMeta(returned, startedAt)
       setStatus(formatSolveStatus(meta.elapsed, meta.hash))
@@ -338,6 +351,29 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       running = false
       refreshRibbon()
     }
+  }
+
+  /**
+   * 只解一条工况（「运行选中工况」/ 工况树右键「运行此工况」）。
+   *
+   * 选中值来自 store（`caseSelection`），必须是文档里**确实存在**的工况：
+   * 传一个已删除的名字只会在服务端得到 "工况不存在" 的 422，不如在本地说清楚。
+   */
+  async function solveCase(caseName) {
+    if (typeof caseName !== 'string' || caseName === '') {
+      notify('先选中一条工况（在工况树里点一下节点），再运行。', 'info')
+      return false
+    }
+    const document = documentOf()
+    const cases = Array.isArray(document?.loadCases) ? document.loadCases : []
+    if (!cases.some((loadCase) => loadCase?.name === caseName)) {
+      notify(
+        `工况 ${JSON.stringify(caseName)} 不在当前文档中：请刷新面板后重新选择。`,
+        'error',
+      )
+      return false
+    }
+    return solve({ caseName })
   }
 
   /**
@@ -475,11 +511,27 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       },
     },
     {
+      id: 'struct.analysis.solve-case',
+      title: '运行选中工况',
+      tab: ANALYSIS_TAB,
+      group: '求解',
+      order: 11,
+      icon: ICONS.staged,
+      enabled: () => !running && typeof store?.state?.caseSelection === 'string',
+      disabledReason: () =>
+        running
+          ? '正在求解：等当前求解结束。'
+          : '先在右栏「工况树」里选中一条工况：只跑它 + 它的前置工况。',
+      run() {
+        void solveCase(store?.state?.caseSelection)
+      },
+    },
+    {
       id: 'struct.analysis.solve-staged',
       title: '逐阶段求解',
       tab: ANALYSIS_TAB,
       group: '求解',
-      order: 11,
+      order: 12,
       icon: ICONS.staged,
       enabled: () => !running,
       disabledReason: () => '正在分析：等当前请求结束再逐阶段求解。',
@@ -493,7 +545,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       title: '求解设置…',
       tab: ANALYSIS_TAB,
       group: '求解',
-      order: 12,
+      order: 13,
       size: 'small',
       icon: ICONS.settings,
       planned: '本轮未实现；可用右上角设置抽屉。',
@@ -526,6 +578,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     commands,
     isRunning: () => running,
     solve,
+    solveCase,
     solveStaged,
     modelCheck,
     balanceCheck,

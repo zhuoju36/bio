@@ -429,3 +429,50 @@ test(
     assert.match(table.note, /竖弯梁的弯矩通常在 M_y/)
   },
 )
+
+/* ────────────────── P3：「运行选中工况」直通编排层 ────────────────── */
+
+test('求解：请求里的 caseName 原样传给编排层的 run({ caseName })', async () => {
+  const runOptions: unknown[] = []
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async (options) => {
+      runOptions.push(options)
+      return sampleRun()
+    },
+  })
+
+  await solveRequest(service, { workspace: 'portal-frame', caseName: '恒载' })
+  assert.deepEqual(runOptions, [{ caseName: '恒载' }])
+
+  await solveRequest(service, { workspace: 'portal-frame' })
+  assert.deepEqual(runOptions[1], {}, '不传 caseName 时跑全部工况')
+})
+
+test('求解：响应带工况状态表与问题表（树 / 结果选择器与快照读同一份口径）', async () => {
+  const base = sampleRun()
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async () => ({
+      ...base,
+      result: {
+        ...base.result,
+        statuses: { 恒载: 'finished', 风载: 'could-not-start' },
+        problems: {
+          风载: {
+            status: 'could-not-start',
+            code: 'predecessor-not-finished',
+            message: '风载的前置 恒载 当前状态是 not-run。',
+          },
+        },
+      },
+    }),
+  })
+
+  const response = await solveRequest(service, { workspace: 'portal-frame' })
+  assert.deepEqual(response.statuses, {
+    恒载: 'finished',
+    风载: 'could-not-start',
+  })
+  assert.equal(response.problems['风载']?.message, '风载的前置 恒载 当前状态是 not-run。')
+})

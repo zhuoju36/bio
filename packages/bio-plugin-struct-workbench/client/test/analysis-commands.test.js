@@ -205,7 +205,7 @@ test('revealBalanceSection：打开结果面板、滚动分区并 flash；找不
 
 /* ────────────────────────────── 注册契约 ────────────────────────────── */
 
-test('命令注册：5 条分析命令的 id / tab / group / order 与骨架占位一致', () => {
+test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占位一致', () => {
   const { api } = createApi()
   const { commands } = createAnalysisCommands({
     api,
@@ -213,11 +213,12 @@ test('命令注册：5 条分析命令的 id / tab / group / order 与骨架占�
     store: createStore(),
   })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 5)
+  assert.equal(byId.size, 6)
   const expected = [
     ['struct.analysis.solve', '求解', 10],
-    ['struct.analysis.solve-staged', '求解', 11],
-    ['struct.analysis.settings', '求解', 12],
+    ['struct.analysis.solve-case', '求解', 11],
+    ['struct.analysis.solve-staged', '求解', 12],
+    ['struct.analysis.settings', '求解', 13],
     ['struct.analysis.model-check', '检查', 20],
     ['struct.analysis.balance-check', '检查', 21],
   ]
@@ -228,7 +229,7 @@ test('命令注册：5 条分析命令的 id / tab / group / order 与骨架占�
     assert.equal(command.group, group)
     assert.equal(command.order, order)
   }
-  // 4 条真命令 + 1 个显式占位。
+  // 5 条真命令 + 1 个显式占位。
   assert.equal(byId.get('struct.analysis.settings').run, undefined)
   assert.equal(
     byId.get('struct.analysis.settings').planned,
@@ -519,4 +520,60 @@ test('平衡校核：结果区没有分区时明确报缺什么，而不是假�
     if (previous === undefined) delete globalThis.document
     else globalThis.document = previous
   }
+})
+
+/* ────────────────── P3：运行选中工况（只跑选中 + 前置） ────────────────── */
+
+test('运行选中工况：source.run 收到 { caseName }，状态栏写明工况名', async () => {
+  const { api, statuses } = createApi()
+  const calls = []
+  const source = {
+    run(options) {
+      calls.push(options)
+      return { elapsedMs: 5, inputHash: 'h', result: { cases: {} } }
+    },
+  }
+  const document = sampleDocument({
+    loadCases: [
+      { name: '恒载', type: 'linear-static', spec: { type: 'linear-static' }, loads: [] },
+      { name: '风载', type: 'linear-static', spec: { type: 'linear-static' }, loads: [] },
+    ],
+  })
+  const controller = createAnalysisCommands({ api, source, store: createStore({ document }) })
+  assert.equal(await controller.solveCase('风载'), true)
+  assert.deepEqual(calls, [{ caseName: '风载' }])
+  assert.match(statuses[0], /正在求解工况「风载」/)
+})
+
+test('运行选中工况：工况不在文档里 / 没选中时不发请求，并说明怎么选', async () => {
+  const { api, notifications } = createApi()
+  const calls = []
+  const source = {
+    run(options) {
+      calls.push(options)
+      return { elapsedMs: 1, inputHash: 'h' }
+    },
+  }
+  const controller = createAnalysisCommands({
+    api,
+    source,
+    store: createStore({ document: sampleDocument({ loadCases: [] }) }),
+  })
+  assert.equal(await controller.solveCase(''), false)
+  assert.match(notifications[0].message, /先选中一条工况/)
+  assert.equal(await controller.solveCase('不存在的工况'), false)
+  assert.match(notifications[1].message, /不在当前文档中/)
+  assert.deepEqual(calls, [])
+})
+
+test('运行选中工况命令：选中值来自 store.caseSelection，没选中时禁用并给原因', () => {
+  const { api } = createApi()
+  const store = createStore()
+  const { commands } = createAnalysisCommands({ api, source: { run() {} }, store })
+  const command = commands.find((item) => item.id === 'struct.analysis.solve-case')
+  assert.ok(command !== undefined)
+  assert.equal(command.enabled(), false)
+  assert.match(command.disabledReason(), /工况树/)
+  store.state.caseSelection = '恒载'
+  assert.equal(command.enabled(), true)
 })

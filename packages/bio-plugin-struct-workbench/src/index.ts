@@ -425,6 +425,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.result()
   }
 
+  deleteCaseResults(caseNames: readonly string[]): AnalysisRun {
+    return this.impl.deleteCaseResults(caseNames)
+  }
+
   stagedResult(): StagedAnalysisRun | undefined {
     return this.impl.stagedResult()
   }

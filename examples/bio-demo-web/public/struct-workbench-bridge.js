@@ -858,8 +858,9 @@ function createJsonRequester(baseUrl, fetchImpl) {
  * GET  /api/struct/loads             → { patterns:[…] }
  * POST /api/struct/loads             → { action, patternId, loadIndex }
  * POST /api/struct/patterns          → { action, patternId }
- * POST /api/struct/load-cases        → { action, caseId }
- * POST /api/struct/load-combinations → { action, combinationId }
+ * POST /api/struct/load-cases        → { action, caseName }        （v4 按名字识别）
+ * POST /api/struct/load-combinations → { action, combinationName }
+ * POST /api/struct/case-results      → { action:'remove', caseName }（不是文档编辑）
  * ```
  *
  * 失败**不抛**：对话框要在原地显示"构件 #999 不存在"这类中文原因并保持打开，
@@ -905,7 +906,8 @@ export function attachLoadCommands(source, options = {}) {
   async function saveCase(payload) {
     const result = await postJson('/api/struct/load-cases', payload)
     if (!result.ok) return result
-    return { ok: true, action: result.payload?.action, caseId: result.payload?.caseId }
+    // v4：工况按名字识别，服务端回的是 caseName（不再有 caseId）。
+    return { ok: true, action: result.payload?.action, caseName: result.payload?.caseName }
   }
 
   async function saveCombination(payload) {
@@ -914,7 +916,31 @@ export function attachLoadCommands(source, options = {}) {
     return {
       ok: true,
       action: result.payload?.action,
-      combinationId: result.payload?.combinationId,
+      combinationName: result.payload?.combinationName,
+    }
+  }
+
+  /**
+   * 删除单条工况结果（工况树右键「删除结果」）。
+   *
+   * 不是文档编辑：服务端只改缓存里的 `AnalysisRun` 并按依赖图级联失效下游，
+   * 所以**不**走 `saveCase` / `edit()`。返回 `{ ok, statuses }`：
+   * 面板可以立刻重画徽标，不必等下一次快照读取。
+   */
+  async function deleteCaseResult(caseName) {
+    if (typeof caseName !== 'string' || caseName === '') {
+      return { ok: false, error: { code: 'case-name-missing', message: '缺少工况名。', field: 'caseName' } }
+    }
+    const result = await postJson('/api/struct/case-results', {
+      action: 'remove',
+      caseName,
+    })
+    if (!result.ok) return result
+    return {
+      ok: true,
+      action: result.payload?.action,
+      caseNames: result.payload?.caseNames,
+      statuses: result.payload?.statuses,
     }
   }
 
@@ -924,6 +950,7 @@ export function attachLoadCommands(source, options = {}) {
     savePattern,
     saveCase,
     saveCombination,
+    deleteCaseResult,
   })) {
     Object.defineProperty(source, name, {
       value: fn,

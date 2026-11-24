@@ -257,7 +257,7 @@ test('过期 / 尚未求解：选项为空、禁用，tooltip 写原因', () => 
   assert.equal(unsolved.commands[0].disabledReason(), '尚未求解')
 })
 
-test('结果存在但没有工况：禁用并说明"结果里没有工况或组合"', () => {
+test('结果存在但没有工况：禁用并说明"结果里没有已完成的工况或组合"', () => {
   const { api } = createApi()
   const emptyRun = { ...caseRun(), result: { cases: {} } }
   const controller = createCaseCommands({
@@ -267,7 +267,10 @@ test('结果存在但没有工况：禁用并说明"结果里没有工况或组�
   })
   assert.deepEqual(controller.options(), [])
   assert.equal(controller.commands[0].enabled(), false)
-  assert.equal(controller.commands[0].disabledReason(), '结果里没有工况或组合')
+  assert.equal(
+    controller.commands[0].disabledReason(),
+    '结果里没有已完成的工况或组合（未完成 / 未运行的工况请到右栏「工况树」查看）',
+  )
 })
 
 test('选项换代：旧选中值仍在则保留；不在了回落到第一条', () => {
@@ -392,4 +395,69 @@ test('模态 / 屈曲结果没有工况：禁用并说明"这类分析不按工�
   assert.deepEqual(buckling.options(), [])
   assert.equal(buckling.commands[0].enabled(), false)
   assert.equal(buckling.commands[0].disabledReason(), '本次为屈曲分析：结果不按工况 / 组合给出')
+})
+
+/* ────────────────── P3：结果选择器按状态过滤 ────────────────── */
+
+/** 一份带状态表的 run：一条完成、一条无法启动、一条未运行。 */
+function statusRun() {
+  return {
+    solverId: 'femrs',
+    inputHash: 'hash-status',
+    dofs: 6,
+    result: {
+      cases: {
+        恒载: { displacements: [0], reactions: [0] },
+        基本组合: { displacements: [0], reactions: [0] },
+        // 非 finished 的工况**不该**出现在结果里；这里刻意放进来，
+        // 证明过滤靠状态表而不是"结果里有没有键"。
+        风载: { displacements: [0], reactions: [0] },
+      },
+      statuses: {
+        恒载: 'finished',
+        风载: 'could-not-start',
+        模态: 'not-run',
+      },
+      problems: {
+        风载: {
+          status: 'could-not-start',
+          code: 'predecessor-not-finished',
+          message: '风载的前置没有完成。',
+        },
+      },
+    },
+  }
+}
+
+test('caseEntries：只列 statuses[name] === "finished" 的工况；组合按"有没有结果"列', () => {
+  const entries = caseEntries(statusRun(), sampleDocument())
+  assert.deepEqual(entries, [
+    { value: '恒载', label: '恒载 · 工况' },
+    { value: '基本组合', label: '基本组合 · 组合' },
+  ])
+})
+
+test('caseEntries：没有状态表（旧宿主）时退回不过滤，不把整个下拉清空', () => {
+  const run = statusRun()
+  delete run.result.statuses
+  const entries = caseEntries(run, sampleDocument())
+  assert.deepEqual(
+    entries.map((entry) => entry.value),
+    ['恒载', '基本组合', '风载'],
+  )
+})
+
+test('结果选择器命令的 tooltip 说明"未完成 / 未运行的工况不在这里"', () => {
+  const { api } = createApi()
+  const controller = createCaseCommands({
+    api,
+    store: createStore({ run: statusRun() }),
+    targetWindow: createWindow(),
+  })
+  assert.match(controller.commands[0].title, /只列\*\*已完成且有结果\*\*的工况/)
+  assert.match(controller.commands[0].title, /工况树/)
+  assert.deepEqual(
+    controller.options().map((entry) => entry.value),
+    ['恒载', '基本组合'],
+  )
 })
