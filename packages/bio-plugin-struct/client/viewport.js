@@ -117,15 +117,12 @@ import {
   buildArrowRow,
   buildContourPoints,
   buildDeformedLine,
-  buildDeformedLineSegments,
   buildForceFlag,
   buildLabel,
   buildMemberMesh,
   buildNodalArrow,
   buildPlateMesh,
   buildSupportGroup,
-  buildWireCurves,
-  buildWireDeformed,
   buildWireMembers,
   buildWireNodes,
   buildWirePlates,
@@ -141,7 +138,8 @@ import {
   updateWireMemberSelection,
 } from './scene.js'
 import { store } from './store.js'
-import { WIRE_LINE_PICK_PIXELS, WIRE_NODE_PICK_PIXELS } from './wire.js'
+import { createReusableResultBatch } from './result-reuse.js'
+import { WIRE_LINE_PICK_PIXELS, WIRE_NODE_PICK_PIXELS, curveSegments } from './wire.js'
 import { buildScreenPointIndex, buildScreenSegmentIndex } from './spatial-index.js'
 import { createSnapCandidateCache } from './snap-cache.js'
 import {
@@ -614,6 +612,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'labels',
       'deformed',
       'internalForces',
+      // 可复用的结果批次（变形/内力/振型共用两个对象，见 result-reuse.js）。
+      'resultsReuse',
       'selection',
       // 孤立节点（文档层 `isolatedNodes`）：只作绘图锚点，不进分析 IR。
       'anchors',
@@ -631,6 +631,38 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     const palette = createPalette()
     const gizmo = createGizmo()
+
+    /**
+     * 线框模式的结果图元批次：**整场只建一次**。
+     *
+     * 变形曲线与内力曲线都是线段，统一用 `palette.deformedContour`（顶点色 +
+     * depthTest:false）；变形后的结点云图用 `palette.nodeContour`。切换视图只
+     * 写回 attribute，引用不变——见 `result-reuse.js` 与它的单测。
+     */
+    const reusableResult = createReusableResultBatch({
+      createLine: () => {
+        const object = new THREE.LineSegments(new THREE.BufferGeometry(), palette.deformedContour)
+        object.renderOrder = 999
+        // 位置每次切换都可能超出旧包围球；关掉视锥剔除，避免"切了视图整批消失"。
+        object.frustumCulled = false
+        object.visible = false
+        groups.resultsReuse.add(object)
+        return object
+      },
+      createPoints: () => {
+        const object = new THREE.Points(new THREE.BufferGeometry(), palette.nodeContour)
+        object.renderOrder = 1000
+        object.frustumCulled = false
+        object.visible = false
+        groups.resultsReuse.add(object)
+        return object
+      },
+      attributeFactory: (array, itemSize) => new THREE.BufferAttribute(array, itemSize),
+    })
+    /** 无云图值时的变形线颜色（线性 RGB，与 palette.deformed 的橙色一致）。 */
+    const deformedLineColor = new THREE.Color(0xffb454).toArray()
+    /** 内力曲线颜色（线性 RGB，与旧 palette.wireCurve 的浅蓝一致）。 */
+    const forceCurveColor = new THREE.Color(0xcfe9ff).toArray()
 
     // ── 状态 ───────────────────────────────────────────────
     let disposed = false
@@ -1858,26 +1890,46 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const geometry = store.geometry
       const dofs = store.solution?.dofs ?? 6
       const nodes = geometry?.nodes ?? []
-      // 线框模式把全部曲线压进一个 LineSegments：10 万根构件逐根建 Line 就是
-      // 10 万次 draw call，和"点线模式能打开大模型"直接冲突。
+      // 线框模式把全部曲线压进**一个可复用的** LineSegments（见 reusableResult）：
+      // 10 万根构件逐根建 Line 是 10 万次 draw call，切换视图重建整批几何又
+      // 让"4 构件 200 ms"这种事发生。这里只收集数组，上传由 rebuildResults 做。
       const wire = store.displayMode === 'wire'
-      /** 旧路径（没有幅值时）使用的折线集合。 */
-      const polylines = []
-      /** 云图路径：扁平的位置/颜色（每段 2 个顶点，与 polylineSegments 同布局）。 */
-      const segments = []
-      const segmentColors = []
+      /** 线框模式的扁平顶点数据（线段：每段 2 个顶点）。 */
+      const wirePositions = []
+      const wireColors = []
       /** 位移后的结点位置与值（点云）。 */
       const contourNodes = []
       const contourNodeValues = []
 
-      /** 追加一条位移后折线（`colors === null` → 不染色）。 */
+      /** 追加一条位移后折线（`colors === null` → 用固定变形色）。 */
       const addDeformedPolyline = (points, colors) => {
         if (points.length < 2) return
-        if (colors === null) {
-          if (wire) {
-            polylines.push(points)
-            return
+        if (wire) {
+          for (let index = 0; index < points.length - 1; index += 1) {
+            const a = points[index]
+            const b = points[index + 1]
+            wirePositions.push(a[0], a[1], a[2], b[0], b[1], b[2])
+            if (colors === null) {
+              wireColors.push(
+                deformedLineColor[0], deformedLineColor[1], deformedLineColor[2],
+                deformedLineColor[0], deformedLineColor[1], deformedLineColor[2],
+              )
+            } else {
+              const ca = index * 3
+              const cb = (index + 1) * 3
+              wireColors.push(
+                colors[ca],
+                colors[ca + 1],
+                colors[ca + 2],
+                colors[cb],
+                colors[cb + 1],
+                colors[cb + 2],
+              )
+            }
           }
+          return
+        }
+        if (colors === null) {
           const line = new THREE.Line(
             new THREE.BufferGeometry().setFromPoints(
               points.map((point) => new THREE.Vector3(point[0], point[1], point[2])),
@@ -1886,24 +1938,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
           line.renderOrder = 999
           groups.deformed.add(line)
-          return
-        }
-        if (wire) {
-          for (let index = 0; index < points.length - 1; index += 1) {
-            const a = points[index]
-            const b = points[index + 1]
-            const ca = index * 3
-            const cb = (index + 1) * 3
-            segments.push(a[0], a[1], a[2], b[0], b[1], b[2])
-            segmentColors.push(
-              colors[ca],
-              colors[ca + 1],
-              colors[ca + 2],
-              colors[cb],
-              colors[cb + 1],
-              colors[cb + 2],
-            )
-          }
           return
         }
         const line = buildDeformedLine(points, colors, palette.deformedContour)
@@ -1979,7 +2013,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           contourNodes.push(point)
           contourNodeValues.push(nodeValue)
         }
-        if (contourNodes.length > 0) {
+        if (contourNodes.length > 0 && !wire) {
           const batch = buildContourPoints(
             contourNodes,
             vertexColorsForValues(contourNodeValues, range, { mode }),
@@ -1990,16 +2024,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
 
       if (wire) {
-        if (segments.length > 0) {
-          const batch = buildDeformedLineSegments(
-            new Float32Array(segments),
-            new Float32Array(segmentColors),
-            palette.deformedContour,
-          )
-          if (batch !== null) groups.deformed.add(batch)
-        } else if (polylines.length > 0) {
-          const batch = buildWireDeformed(polylines, palette.wireDeformed)
-          if (batch !== null) groups.deformed.add(batch)
+        const nodePositions = []
+        for (const point of contourNodes) nodePositions.push(point[0], point[1], point[2])
+        return {
+          renderedNodes: contourNodes.length,
+          wire: {
+            positions: new Float32Array(wirePositions),
+            colors: new Float32Array(wireColors),
+            nodePositions: new Float32Array(nodePositions),
+            nodeColors:
+              contourNodeValues.length > 0
+                ? vertexColorsForValues(contourNodeValues, range, { mode })
+                : new Float32Array(0),
+          },
         }
       }
 
@@ -2108,6 +2145,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
         }
       }
+      return drawn
     }
 
     /**
@@ -2210,6 +2248,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           `最大平动幅值归一化到 ${formatReadout(targetAmplitude, { digits: 2 })} m` +
           '（与变形放大倍数设置无关）',
       )
+      return drawn
     }
 
     /** 当前工况里带跨间荷载（线荷载）的构件 id：端力线性插值在它们身上不成立。 */
@@ -2299,9 +2338,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         else groups.internalForces.add(buildForceFlag(flag, palette))
         rendered += 1
       }
+      // 线框模式：把曲线摊成线段数组，交给可复用批次上传（不建新几何）。
+      let wireFrame = null
       if (wire && curves.length > 0) {
-        const batch = buildWireCurves(curves, palette.wireCurve)
-        if (batch !== null) groups.internalForces.add(batch)
+        const positions = curveSegments(curves)
+        const colors = new Float32Array(positions.length)
+        for (let offset = 0; offset < colors.length; offset += 3) {
+          colors[offset] = forceCurveColor[0]
+          colors[offset + 1] = forceCurveColor[1]
+          colors[offset + 2] = forceCurveColor[2]
+        }
+        wireFrame = {
+          positions,
+          colors,
+          nodePositions: new Float32Array(0),
+          nodeColors: new Float32Array(0),
+        }
       }
 
       if (rendered === 0) {
@@ -2337,11 +2389,34 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           notes.results.push(`${skippedByLoads} 根构件带跨间线荷载，${spec.label}已跳过`)
         }
       }
+      return { wire: wireFrame }
+    }
+
+    /**
+     * 线框模式的应力云图着色：只重写顶点色，不重建模型几何。
+     *
+     * `cloudValues` 与批次 `options.cloud` 必须同步更新——否则下一次选中高亮
+     * 调 `updateWireMemberSelection` 时还会按旧的云图（或 null）重算颜色，
+     * 云图会"切走 / 点一下就没"。
+     */
+    const repaintWireCloud = () => {
+      if (wireObjects.members === null) {
+        cloudValues = cloudWanted() ? readCloudValues() : null
+        return
+      }
+      const cloud = cloudWanted() ? readCloudValues() : null
+      cloudValues = cloud
+      const batch = wireObjects.members
+      batch.options = { ...batch.options, cloud }
+      updateWireMemberSelection(batch, selectedMemberSet())
+      requestRender()
     }
 
     const rebuildResults = () => {
       clearGroup(groups.deformed)
       clearGroup(groups.internalForces)
+      /** 线框模式本次要上传的结果数据；null = 当前视图没有可画的叠加图元。 */
+      let wireFrame = null
       notes.results = []
       // 色标数据每次结果重建都先清空：当前视图不是变形/振型时不能留下上一份范围。
       deformationLegend = null
@@ -2356,7 +2431,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 振型**不依赖静力工况**：`modal` 也可能来自 `/api/struct/state` 的
         // 快照（求解响应还没到）。所以先于"暂无结果"分支处理；没有模态数据时
         // `rebuildModeShape` 自己写「暂无振型数据」并给出原因。
-        rebuildModeShape()
+        const drawn = rebuildModeShape()
+        wireFrame = drawn?.wire ?? null
       } else if (store.solution === null) {
         // 无结果也允许切视图（Ribbon 不禁用）：明确说"暂无结果"，不画空场景。
         const label = VIEW_LABEL[store.resultView] ?? store.resultView
@@ -2371,9 +2447,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             '换一个有结果的工况，或重新求解）',
         )
       } else if (store.resultView === 'deformation') {
-        if (caseResult !== null) rebuildDeformation(caseResult)
+        if (caseResult !== null) {
+          const drawn = rebuildDeformation(caseResult)
+          wireFrame = drawn?.wire ?? null
+        }
       } else if (L.isForceView(store.resultView)) {
-        rebuildInternalForces(caseResult, store.resultView)
+        const built = rebuildInternalForces(caseResult, store.resultView)
+        wireFrame = built?.wire ?? null
       } else if (store.resultView === 'stress') {
         cloudValues = readCloudValues()
         if (cloudValues === null) {
@@ -2392,6 +2472,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 只要数据在就说明"为什么没有屈曲模态图"，不静默。
       const bucklingText = bucklingNote(store.buckling)
       if (bucklingText !== null) notes.results.push(bucklingText)
+
+      // 线框模式：所有结果图元写进同一对可复用对象；实体模式仍逐构件建。
+      if (store.displayMode === 'wire') reusableResult.apply(wireFrame ?? {})
+      else reusableResult.hide()
 
       renderLegend()
     }
@@ -2791,27 +2875,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
 
-      if (typeof window !== 'undefined') {
-        const debug = (window.__bioPickDebug ??= { builds: 0, queries: 0, buildMs: 0, queryMs: 0, cameraChanges: 0, objectChanges: 0, firstChanges: 0 })
-        if (cache.index === null) debug.firstChanges = (debug.firstChanges || 0) + 1
-        else {
-          if (cache.cameraKey !== cameraKey) debug.cameraChanges = (debug.cameraChanges || 0) + 1
-          if (cache.memberObject !== memberObject || cache.nodeObject !== nodeObject || cache.plateObject !== plateObject) debug.objectChanges = (debug.objectChanges || 0) + 1
-        }
-      }
-      const __t0 = performance.now()
       const index = {
         members: buildScreenSegmentIndex(memberSegments, project),
         nodes: buildScreenPointIndex(nodeItems, project),
         plates: buildScreenSegmentIndex(plateSegments, project),
       }
       Object.assign(cache, { index, memberObject, nodeObject, plateObject, cameraKey })
-      if (typeof window !== 'undefined') {
-        const debug = (window.__bioPickDebug ??= { builds: 0, queries: 0, buildMs: 0, queryMs: 0, segments: 0 })
-        debug.builds = (debug.builds || 0) + 1
-        debug.buildMs = (debug.buildMs || 0) + performance.now() - __t0
-        debug.segments = memberSegments.length
-      }
       return index
     }
 
@@ -2846,13 +2915,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const index = ensureWirePickIndex()
       if (index === null) return null
       const cursor = cursorOnCanvas()
-      const __q0 = performance.now()
-      if (typeof window !== 'undefined') {
-        const debug = (window.__bioPickDebug ??= { builds: 0, queries: 0, buildMs: 0, queryMs: 0, pickMs: 0, picks: 0 })
-        debug.queries = (debug.queries || 0) + 1
-        debug.picks = (debug.picks || 0) + 1
-        debug.pickStart = __q0
-      }
 
       const nodeHit = index.nodes.nearest(cursor, WIRE_NODE_PICK_PIXELS)
       if (nodeHit !== null) {
@@ -2865,7 +2927,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
       }
       const plateHit = index.plates.nearest(cursor, WIRE_LINE_PICK_PIXELS)
-      if (typeof window !== 'undefined') window.__bioPickDebug.queryMs += performance.now() - __q0
       if (plateHit !== null) {
         const id = plateHit.segment.memberId
         if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
@@ -2911,15 +2972,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
       raycaster.setFromCamera(pointer, camera)
-      if (store.displayMode === 'wire') {
-        const __p0 = performance.now()
-        const picked = pickWire()
-        if (typeof window !== 'undefined') {
-          const debug = (window.__bioPickDebug ??= { buildMs: 0, pickMs: 0, picks: 0 })
-          debug.pickMs = (debug.pickMs || 0) + performance.now() - __p0
-        }
-        return picked
-      }
+      if (store.displayMode === 'wire') return pickWire()
       const visiblePickables = pickables.filter(
         (mesh) => mesh.visible && (mesh.parent === null || mesh.parent.visible),
       )
@@ -4418,18 +4471,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       const id = pickAt(event)
       clearSelectionFlash()
-      const __s0 = performance.now()
       if (id === null) {
+        // 点空白 = 清空；带修饰键时保留选择（Rhino 里 Shift 点空白不清选择）。
         if (selectionModeFor(event) === 'replace') store.select(null)
-      } else {
-        store.selectMany({ members: [id], nodes: [] }, { mode: selectionModeFor(event) })
+        return
       }
-      if (typeof window !== 'undefined') {
-        window.__bioPickDebug = window.__bioPickDebug || {}
-        window.__bioPickDebug.selectMs = (window.__bioPickDebug.selectMs || 0) + performance.now() - __s0
-        window.__bioPickDebug.selects = (window.__bioPickDebug.selects || 0) + 1
-      }
-      if (id === null) return
+      store.selectMany({ members: [id], nodes: [] }, { mode: selectionModeFor(event) })
     }
     const onDoubleClick = (event) => {
       // 绘制态双击不改变选中 / 不缩放到选中：两次点击应该是"起点 + 终点"。
@@ -4654,6 +4701,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const supportsToggle = store.showSupports !== last.showSupports
       const gridToggle = store.showGrid !== last.showGrid
       const cloudChanged = cloud !== last.cloud
+      // 云图值必须在下游任何重绘之前更新：否则分批次的 options.cloud 还是上一份。
+      if (cloudChanged || (cloud && (solutionChanged || caseChanged))) {
+        cloudValues = cloud ? readCloudValues() : null
+      }
 
       last = {
         geometry: store.geometry,
@@ -4681,6 +4732,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 云图颜色是**烘焙进几何**的：换了工况/结果而仍处于应力视图时，
       // 必须重建模型才能换色（否则还是上一工况的颜色）。
       const needsCloudRepaint = cloud && (solutionChanged || caseChanged)
+      // 实体模式的云图颜色烘焙在每块 Mesh 的顶点/材质里，只能重建模型；
+      // 线框模式只重写构件批次的顶点色（见 repaintWireCloud）。
+      const cloudNeedsModelRebuild =
+        (cloudChanged || needsCloudRepaint) && store.displayMode !== 'wire'
       //
       // 单个渲染器异常不许拖垮 store：`store.emit` 已经有 per-subscriber 的
       // try/catch，但异常一旦从 `sync` 里逃出去，本帧剩下的
@@ -4700,8 +4755,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           documentChanged ||
           workspaceChanged ||
           inactiveChanged ||
-          cloudChanged ||
-          needsCloudRepaint ||
+          cloudNeedsModelRebuild ||
           modeChanged
         ) {
           // 文档与几何是**两条异步到达的数据**（`/api/state` 先到、求解后的
@@ -4725,6 +4779,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             modeOrderChanged
           ) {
             rebuildResults()
+          }
+          if ((cloudChanged || needsCloudRepaint) && store.displayMode === 'wire') {
+            repaintWireCloud()
           }
           if (solutionChanged || caseChanged || loadsToggle || gravityToggle || labelsToggle)
             rebuildLoads()

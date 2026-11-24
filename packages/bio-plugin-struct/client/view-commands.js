@@ -485,6 +485,8 @@ export function createResultCommands({ store, report = () => {}, target = global
     group,
     order,
     icon,
+    // 切视图只动 ✓ 前缀：就地改 label，不重注册（否则每次切换整条 Ribbon 重建）。
+    refreshInPlace: true,
     run() {
       // 无结果也允许切：视口显示"暂无结果"，模型与荷载仍可查看。
       store.setResultView(view)
@@ -550,6 +552,40 @@ export function createResultCommands({ store, report = () => {}, target = global
  * }} options
  * @returns {{sync: () => void, dispose: () => void}}
  */
+/**
+ * 标题变了但命令本身没变时，**直接改已注册按钮的文字**，不重注册。
+ *
+ * `bio-ui` 的 `registerCommand()` 会 `renderAll()` 整条功能区：结果页 8 条命令
+ * 里每次切视图只有两条标题变化（旧视图去掉 ✓、新视图加上 ✓），却要重建
+ * 全部按钮（实测 60–90 ms，831/2250 构件时与几何重建同一量级）。按钮上有
+ * `data-command` 标记，可以直接定位到 label。
+ *
+ * 只在**真实 DOM** 存在时启用；Node 单测（假 api、无 document）仍走重注册，
+ * 原有注册器语义与断言不变。`refreshInPlace` 是命令自己的选择，不是全局
+ * 行为——需要重排/换图标/换可用性的命令不要打开它。
+ *
+ * @param {string} id 命令 id
+ * @param {string} title 新的标题文本
+ * @returns {boolean} 是否真的找到了按钮并写入
+ */
+function updateRegisteredTitle(id, title) {
+  const doc = globalThis.document
+  if (doc === null || doc === undefined || typeof doc.querySelector !== 'function') return false
+  let button = null
+  try {
+    button = doc.querySelector(`button[data-command="${id}"]`)
+  } catch {
+    return false
+  }
+  if (button === null || typeof button.querySelector !== 'function') return false
+  const label = button.querySelector('.bio-shell-ribbon-title')
+  if (label !== null && label.textContent !== title) label.textContent = title
+  // 无图标命令的图标位是首字符：标题变了首字符也可能变，一起更新。
+  const iconText = button.querySelector('.bio-shell-ribbon-icon-text')
+  if (iconText !== null && title !== '') iconText.textContent = title.slice(0, 1)
+  return label !== null
+}
+
 export function createRibbonCommandRegistrar({
   api,
   commands,
@@ -591,6 +627,17 @@ export function createRibbonCommandRegistrar({
       if (blocked.has(command.id)) continue
       const title = titleOf(command)
       if (disposers.has(command.id) && titles.get(command.id) === title) continue
+
+      // 只有标题变化、且命令自己声明可以就地更新时，直接改已注册按钮的文字；
+      // 这样不会触发 `renderAll()` 重建整条功能区（见 updateRegisteredTitle）。
+      if (
+        disposers.has(command.id) &&
+        command.refreshInPlace === true &&
+        updateRegisteredTitle(command.id, title)
+      ) {
+        titles.set(command.id, title)
+        continue
+      }
 
       // 标题变了：先注销旧命令，ribbon 里同名按钮会被新注册替换，文字才更新。
       disposers.get(command.id)?.()
