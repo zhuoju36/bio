@@ -80,52 +80,52 @@ const SMALL_BUTTON_STYLE =
 
 /** 工况类型（顺序与 `CASE_TYPES` 一致）。未实现类型**可见但禁用**。 */
 export const CASE_TYPE_OPTIONS = Object.freeze([
-  { value: 'linear-static', label: '线性静力' },
-  { value: 'nonlinear-static', label: '非线性静力' },
-  { value: 'staged-construction', label: '施工阶段' },
-  { value: 'modal', label: '模态' },
-  { value: 'response-spectrum', label: '反应谱' },
-  { value: 'buckling', label: '屈曲' },
-  { value: 'time-history', label: '时程' },
+  { value: 'linear-static', get label() { return t('workbench.case.type.linear-static') } },
+  { value: 'nonlinear-static', get label() { return t('workbench.case.type.nonlinear-static') } },
+  { value: 'staged-construction', get label() { return t('workbench.case.type.staged-construction') } },
+  { value: 'modal', get label() { return t('workbench.case.type.modal') } },
+  { value: 'response-spectrum', get label() { return t('workbench.case.type.response-spectrum') } },
+  { value: 'buckling', get label() { return t('workbench.case.type.buckling') } },
+  { value: 'time-history', get label() { return t('workbench.case.type.time-history') } },
   {
     value: 'moving-load',
-    label: '移动荷载（未实现）',
+    get label() { return t('workbench.case.type.moving-load-unimplemented') },
     disabled: true,
-    title: '未实现：需要影响线与车辆荷载定义；保存后运行分析会被显式拒绝。',
+    get title() { return t('workbench.case.not-impl.moving-load') },
   },
   {
     value: 'steady-state',
-    label: '稳态（未实现）',
+    get label() { return t('workbench.case.type.steady-state-unimplemented') },
     disabled: true,
-    title: '未实现：需要频率扫描定义；保存后运行分析会被显式拒绝。',
+    get title() { return t('workbench.case.not-impl.steady-state') },
   },
   {
     value: 'psd',
-    label: '功率谱密度（未实现）',
+    get label() { return t('workbench.case.type.psd-unimplemented') },
     disabled: true,
-    title: '未实现：需要随机振动谱定义；保存后运行分析会被显式拒绝。',
+    get title() { return t('workbench.case.not-impl.psd') },
   },
   {
     value: 'hyperstatic',
-    label: '超静定（未实现）',
+    get label() { return t('workbench.case.type.hyperstatic-unimplemented') },
     disabled: true,
-    title: '未实现：需要一次性加载路径上的内力重分布求解；保存后运行分析会被显式拒绝。',
+    get title() { return t('workbench.case.not-impl.hyperstatic') },
   },
 ])
 
 /** 类型名（与 `case-graph.ts` 的 `CASE_TYPE_LABELS` 同一套措辞，工况树共用）。 */
 export const CASE_TYPE_LABELS = Object.freeze({
-  'linear-static': '线性静力',
-  'nonlinear-static': '非线性静力',
-  'staged-construction': '施工阶段',
-  modal: '模态',
-  'response-spectrum': '反应谱',
-  buckling: '屈曲',
-  'time-history': '时程',
-  'moving-load': '移动荷载',
-  'steady-state': '稳态',
-  psd: '功率谱密度',
-  hyperstatic: '超静定',
+  get 'linear-static'() { return t('workbench.case.type.linear-static') },
+  get 'nonlinear-static'() { return t('workbench.case.type.nonlinear-static') },
+  get 'staged-construction'() { return t('workbench.case.type.staged-construction') },
+  get 'modal'() { return t('workbench.case.type.modal') },
+  get 'response-spectrum'() { return t('workbench.case.type.response-spectrum') },
+  get 'buckling'() { return t('workbench.case.type.buckling') },
+  get 'time-history'() { return t('workbench.case.type.time-history') },
+  get 'moving-load'() { return t('workbench.case.type.moving-load') },
+  get 'steady-state'() { return t('workbench.case.type.steady-state') },
+  get 'psd'() { return t('workbench.case.type.psd') },
+  get 'hyperstatic'() { return t('workbench.case.type.hyperstatic') },
 })
 
 /** 只有声明、没有实现的类型（ADR-0024 §1）。 */
@@ -138,39 +138,39 @@ export const NOT_IMPLEMENTED_CASE_TYPES = Object.freeze([
 
 /** 质量源。 */
 export const MASS_SOURCE_OPTIONS = Object.freeze([
-  { value: 'dead', label: '恒载' },
-  { value: 'dead+live', label: '恒载 + 活载' },
+  { value: 'dead', get label() { return t('workbench.dead') } },
+  { value: 'dead+live', get label() { return t('workbench.case.mass.dead-live') } },
 ])
 
 /** 模态提取方法。 */
 export const MODAL_METHOD_OPTIONS = Object.freeze([
-  { value: 'eigen', label: '特征值' },
-  { value: 'ritz', label: 'Ritz 向量' },
+  { value: 'eigen', get label() { return t('workbench.case.method.eigen') } },
+  { value: 'ritz', get label() { return t('workbench.case.method.ritz') } },
 ])
 
 /** 反应谱的振型组合方式（`CaseSpectrumCombination`，小写）。 */
 export const SPECTRUM_COMBINATION_OPTIONS = Object.freeze([
-  { value: 'cqc', label: 'CQC（完全二次组合）' },
-  { value: 'srss', label: 'SRSS（平方和开方）' },
-  { value: 'abs', label: 'ABS（绝对值之和）' },
+  { value: 'cqc', get label() { return t('workbench.case.spectrum-combination.cqc') } },
+  { value: 'srss', get label() { return t('workbench.case.spectrum-combination.srss') } },
+  { value: 'abs', get label() { return t('workbench.case.spectrum-combination.abs') } },
 ])
 
 /** 时程的线性性（ADR-0024 §3 的续算判据）。 */
 export const TIME_HISTORY_LINEARITY_OPTIONS = Object.freeze([
-  { value: 'linear', label: '线性（从零开始，禁止续算）' },
-  { value: 'nonlinear', label: '非线性（可续算）' },
+  { value: 'linear', get label() { return t('workbench.case.linearity.linear') } },
+  { value: 'nonlinear', get label() { return t('workbench.case.linearity.nonlinear') } },
 ])
 
 /** 时程积分方法。 */
 export const TIME_HISTORY_METHOD_OPTIONS = Object.freeze([
-  { value: 'direct', label: '直接积分' },
-  { value: 'modal', label: '模态叠加（FNA）' },
+  { value: 'direct', get label() { return t('workbench.case.th-method.direct') } },
+  { value: 'modal', get label() { return t('workbench.case.th-method.modal') } },
 ])
 
 /** 非线性静力的荷载施加方式。 */
 export const LOAD_APPLICATION_OPTIONS = Object.freeze([
-  { value: 'full', label: '全量' },
-  { value: 'incremental', label: '增量（相对前置末态）' },
+  { value: 'full', get label() { return t('workbench.case.load-application.full') } },
+  { value: 'incremental', get label() { return t('workbench.case.load-application.incremental') } },
 ])
 
 /**
@@ -180,27 +180,27 @@ export const LOAD_APPLICATION_OPTIONS = Object.freeze([
  * 模式的入口（P2 已知限制），让它可选等于承诺一个算不出来的分析。
  */
 export const NONLINEAR_SOLUTION_OPTIONS = Object.freeze([
-  { value: 'standard', label: '标准（力控制 Newton）' },
-  { value: 'p-delta', label: 'P-Δ 二阶' },
-  { value: 'arc-length', label: '弧长法' },
+  { value: 'standard', get label() { return t('workbench.case.solution.standard') } },
+  { value: 'p-delta', get label() { return t('workbench.case.solution.p-delta') } },
+  { value: 'arc-length', get label() { return t('workbench.case.solution.arc-length') } },
   {
     value: 'displacement-control',
-    label: '位移控制（未实现）',
+    get label() { return t('workbench.case.solution.displacement-control') },
     disabled: true,
-    title: '未实现：需要目标位移与侧向力模式，内核当前没有对应入口。',
+    get title() { return t('workbench.case.not-impl.displacement-control') },
   },
 ])
 
 /** 谱数据量纲。 */
 export const SPECTRUM_KIND_OPTIONS = Object.freeze([
-  { value: 'acceleration', label: '加速度（m/s²）' },
-  { value: 'displacement', label: '位移（m）' },
+  { value: 'acceleration', get label() { return t('workbench.case.spectrum-kind.acceleration') } },
+  { value: 'displacement', get label() { return t('workbench.case.spectrum-kind.displacement') } },
 ])
 
 /** 谱插值方式。 */
 export const SPECTRUM_INTERPOLATION_OPTIONS = Object.freeze([
-  { value: 'linear', label: '线性' },
-  { value: 'log-log', label: '对数-对数' },
+  { value: 'linear', get label() { return t('workbench.case.interpolation.linear') } },
+  { value: 'log-log', get label() { return t('workbench.case.interpolation.log-log') } },
 ])
 
 /** 没有类型专属参数的默认值（所有输入都用**字符串**保存用户键入原文）。 */
@@ -261,9 +261,9 @@ export const TIME_SERIES_DOF_LABELS = Object.freeze(['UX', 'UY', 'UZ', 'RX', 'RY
 
 /** 时程类型 → 中文名（下拉用；值仍是 `const` / `linear` / `trig`）。 */
 export const TIME_SERIES_KIND_OPTIONS = Object.freeze([
-  { value: 'const', label: '常数（a）' },
-  { value: 'linear', label: '线性（a + b·t）' },
-  { value: 'trig', label: '简谐（a·sin(2πt/b + c)）' },
+  { value: 'const', get label() { return t('workbench.case.series.const') } },
+  { value: 'linear', get label() { return t('workbench.case.series.linear') } },
+  { value: 'trig', get label() { return t('workbench.case.series.trig') } },
 ])
 
 /** 一个空行：缺省把施加点放在第一根构件上（用户可改），方向 UZ、常数 1000 N。 */
@@ -402,18 +402,14 @@ export function continuationPolicy(type, params = {}) {
   if (type === 'linear-static') {
     return {
       allowed: false,
-      reason:
-        '线性静力从零状态开始，续算没有意义（ADR-0024 §3）。' +
-        '要表达"先施工后加载"，请用非线性静力 / 非线性直接积分时程的续算链。',
+      reason: t('workbench.case.continue.linear-static'),
     }
   }
   if (type === 'time-history') {
     if (params?.linearity !== 'nonlinear') {
       return {
         allowed: false,
-        reason:
-          '线性时程从零状态开始，禁止续算（ADR-0024 §3）。' +
-          '要继承前置状态，请把「线性性」改成非线性（模态叠加时即 FNA）。',
+        reason: t('workbench.case.continue.linear-time-history'),
       }
     }
     return { allowed: true, reason: '' }
@@ -422,9 +418,7 @@ export function continuationPolicy(type, params = {}) {
   const label = CASE_TYPE_LABELS[type] ?? String(type)
   return {
     allowed: false,
-    reason:
-      `${label}没有"从某工况末态续算"的语义；` +
-      '只有非线性静力与非线性直接积分时程可以续算（ADR-0024 §3）。',
+    reason: t('workbench.case.continue.unsupported', { label }),
   }
 }
 
@@ -454,31 +448,34 @@ export function parseSpectrumPoints(text) {
     const parts = line.split(/[\s,;]+/).filter(Boolean)
     if (parts.length !== 2) {
       return {
-        error:
-          `谱点列第 ${index + 1} 行应为「周期 谱值」两项（例如 0.1 2.5），` +
-          `当前是 ${JSON.stringify(lines[index])}。`,
+        error: t('workbench.case.spectrum.row', {
+          index: index + 1,
+          line: JSON.stringify(lines[index]),
+        }),
       }
     }
     const period = Number(parts[0])
     const value = Number(parts[1])
     if (!Number.isFinite(period) || period < 0) {
-      return { error: `谱点列第 ${index + 1} 行的周期必须是 ≥ 0 的有限数（单位 s）。` }
+      return { error: t('workbench.case.spectrum.period', { index: index + 1 }) }
     }
     if (!Number.isFinite(value) || value < 0) {
-      return { error: `谱点列第 ${index + 1} 行的谱值必须是有限非负数。` }
+      return { error: t('workbench.case.spectrum.value', { index: index + 1 }) }
     }
     if (previousPeriod !== undefined && !(period > previousPeriod)) {
       return {
-        error:
-          `谱点列的周期必须严格升序：第 ${index + 1} 行 ${period} 不大于上一行 ${previousPeriod}。` +
-          '乱序点列会让同一周期落在不同插值区间。',
+        error: t('workbench.case.spectrum.order', {
+          index: index + 1,
+          period,
+          previous: previousPeriod,
+        }),
       }
     }
     previousPeriod = period
     points.push({ period, value })
   }
   if (points.length === 0) {
-    return { error: '反应谱至少需要一个数据点（每行「周期 谱值」）。' }
+    return { error: t('workbench.case.spectrum.empty') }
   }
   return { points }
 }
@@ -574,54 +571,56 @@ export function timeLoadRowErrors(rows, document) {
   }
   const available =
     memberIds.size === 0
-      ? '（文档里还没有构件）'
+      ? t('workbench.case.no-members')
       : [...memberIds]
           .sort((a, b) => a - b)
           .slice(0, 12)
           .map((id) => `#${id}`)
-          .join('、')
+          .join(t('workbench.list-separator'))
   const errors = []
   const push = (field, message) => errors.push({ field, message })
   for (const [index, row] of list.entries()) {
-    const label = `时程荷载第 ${index + 1} 行`
+    const label = t('workbench.case.time-load.label', { index: index + 1 })
     if (row === null || typeof row !== 'object') {
-      push(`spec.timeLoads.${index}`, `${label}不是对象；请删除后重新添加。`)
+      push(`spec.timeLoads.${index}`, t('workbench.case.time-load.not-object', { label }))
       continue
     }
     const member = numberFromText(row.member)
     if (member === undefined || !Number.isInteger(member) || member <= 0) {
       push(
         `spec.timeLoads.${index}.member`,
-        `${label}没有选择施加构件：施加点必须是**构件端点**（结点号会随增删构件变化）。` +
-          `可选：${available}。`,
+        t('workbench.case.time-load.no-member', { label, available }),
       )
     } else if (!memberIds.has(member)) {
       push(
         `spec.timeLoads.${index}.member`,
-        `${label}的施加构件 #${member} 不在当前文档中；可选：${available}。`,
+        t('workbench.case.time-load.member-missing', { label, member, available }),
       )
     }
     if (row.end !== 'i' && row.end !== 'j') {
-      push(`spec.timeLoads.${index}.end`, `${label}的构件端部必须是 i 或 j。`)
+      push(
+        `spec.timeLoads.${index}.end`,
+        t('workbench.case.time-load.end', { label }),
+      )
     }
     const dof = numberFromText(row.dof)
     if (dof === undefined || !Number.isInteger(dof) || dof < 0 || dof > 5) {
       push(
         `spec.timeLoads.${index}.dof`,
-        `${label}的方向必须是 0–5 的整数（UX/UY/UZ/RX/RY/RZ）。`,
+        t('workbench.case.time-load.direction', { label }),
       )
     }
     if (row.kind !== 'const' && row.kind !== 'linear' && row.kind !== 'trig') {
       push(
         `spec.timeLoads.${index}.kind`,
-        `${label}的波形必须是 const / linear / trig（当前 ${JSON.stringify(row.kind)}）。`,
+        t('workbench.case.time-load.kind', { label, kind: JSON.stringify(row.kind) }),
       )
     }
     const a = numberFromText(row.a)
     if (a === undefined) {
       push(
         `spec.timeLoads.${index}.a`,
-        `${label}的幅值 a 必须是有限数（N 或 N·m）；常数 / 初值 / 简谐幅值都取它。`,
+        t('workbench.case.time-load.amplitude', { label }),
       )
     }
     const b = numberFromText(row.b)
@@ -629,18 +628,23 @@ export function timeLoadRowErrors(rows, document) {
       if (b === undefined || !(b > 0)) {
         push(
           `spec.timeLoads.${index}.b`,
-          `${label}是简谐波形，周期 b 必须是 > 0 的有限数（单位 s）；` +
-            '简谐时程 a·sin(2πt/b + c) 没有正周期就没有定义。',
+          t('workbench.case.time-load.period', { label }),
         )
       }
     } else if (row.kind === 'linear' && row.b !== undefined && String(row.b).trim() !== '') {
       if (b === undefined) {
-        push(`spec.timeLoads.${index}.b`, `${label}的斜率 b 必须是有限数（缺省 0）。`)
+        push(
+          `spec.timeLoads.${index}.b`,
+          t('workbench.case.time-load.slope', { label }),
+        )
       }
     }
     if (row.c !== undefined && String(row.c).trim() !== '') {
       if (numberFromText(row.c) === undefined) {
-        push(`spec.timeLoads.${index}.c`, `${label}的相位 c 必须是有限数（单位 rad）。`)
+        push(
+          `spec.timeLoads.${index}.c`,
+          t('workbench.case.time-load.phase', { label }),
+        )
       }
     }
   }
@@ -650,25 +654,25 @@ export function timeLoadRowErrors(rows, document) {
 /** 解析施工阶段的 JSON 文本；返回 `{ stages }` 或 `{ error }`。 */
 export function parseStages(text) {
   const raw = String(text ?? '').trim()
-  if (raw === '') return { error: '施工阶段序列不能为空：至少需要一个阶段。' }
+  if (raw === '') return { error: t('workbench.case.stage.empty') }
   let parsed
   try {
     parsed = JSON.parse(raw)
   } catch (error) {
-    return { error: `施工阶段序列不是合法 JSON：${messageOf(error)}` }
+    return { error: t('workbench.case.stage.json', { error: messageOf(error) }) }
   }
   if (!Array.isArray(parsed) || parsed.length === 0) {
-    return { error: '施工阶段序列必须是非空数组（每个阶段至少要有 name）。' }
+    return { error: t('workbench.case.stage.shape') }
   }
   for (let index = 0; index < parsed.length; index += 1) {
     const stage = parsed[index]
     if (stage === null || typeof stage !== 'object' || Array.isArray(stage)) {
       return {
-        error: `第 ${index + 1} 个阶段必须是对象（{ name, activates?, deactivates?, loads? }）。`,
+        error: t('workbench.case.stage.object', { index: index + 1 }),
       }
     }
     if (typeof stage.name !== 'string' || stage.name.trim() === '') {
-      return { error: `第 ${index + 1} 个阶段的 name 必须是非空字符串。` }
+      return { error: t('workbench.case.stage.name', { index: index + 1 }) }
     }
   }
   return { stages: parsed }
@@ -888,23 +892,22 @@ export function caseDraftErrors(draft, document, options = {}) {
   // ── 名称 ─────────────────────────────────────────────────────────
   const name = String(draft?.name ?? '').trim()
   if (name === '') {
-    push('name', '工况名称不能为空：工况名是结果、组合与依赖图的键。')
+    push('name', t('workbench.case.name.empty'))
   } else if (name !== editingName && known.has(name)) {
     push(
       'name',
-      `工况 ${JSON.stringify(name)} 已存在：v4 的工况按名字识别，名字必须唯一。请换一个名字。`,
+      t('workbench.case.name.duplicate', { name: JSON.stringify(name) }),
     )
   }
 
   // ── 类型 ─────────────────────────────────────────────────────────
   const typeOption = CASE_TYPE_OPTIONS.find((option) => option.value === type)
   if (typeOption === undefined) {
-    push('type', `工况类型 ${JSON.stringify(type)} 不被本程序识别。`)
+    push('type', t('workbench.case.type.unknown-error', { type: JSON.stringify(type) }))
   } else if (typeOption.disabled === true || NOT_IMPLEMENTED_CASE_TYPES.includes(type)) {
     push(
       'type',
-      `工况类型「${CASE_TYPE_LABELS[type] ?? String(type)}」已声明但**尚未实现**（NOT_IMPLEMENTED）：` +
-        '保存后运行分析会被显式拒绝，不会静默按静力计算。请改用已实现的类型。',
+      t('workbench.case.not-implemented', { label: CASE_TYPE_LABELS[type] ?? String(type) }),
     )
   }
 
@@ -915,37 +918,37 @@ export function caseDraftErrors(draft, document, options = {}) {
     const row = loads[index] ?? {}
     const pattern = String(row.pattern ?? '').trim()
     if (pattern === '') {
-      push(`loads[${index}].pattern`, `第 ${index + 1} 条样式引用还没选样式。`)
+      push(`loads[${index}].pattern`, t('workbench.case.load.pattern-missing', { index: index + 1 }))
     } else if (!patternNames.has(pattern)) {
       push(
         `loads[${index}].pattern`,
-        `荷载样式 ${JSON.stringify(pattern)} 不在当前文档中；请重新选择（或先建该样式）。`,
+        t('workbench.case.load.pattern-unknown', { pattern: JSON.stringify(pattern) }),
       )
     } else if (seenPatterns.has(pattern)) {
       push(
         `loads[${index}].pattern`,
-        `样式 ${JSON.stringify(pattern)} 被重复引用：同一批荷载会被静默相加，` +
-          '请合并系数或删掉多余的一条。',
+        t('workbench.case.load.pattern-duplicate', { pattern: JSON.stringify(pattern) }),
       )
     }
     seenPatterns.add(pattern)
     const factorText = String(row.factor ?? '').trim()
     const factor = numberFromText(factorText)
     if (factor === undefined) {
-      push(`loads[${index}].factor`, `第 ${index + 1} 条引用的参与系数必须是有限数（不能留空）。`)
+      push(
+        `loads[${index}].factor`,
+        t('workbench.case.load.factor', { index: index + 1 }),
+      )
     } else if (factor === 0) {
       push(
         `loads[${index}].factor`,
-        `第 ${index + 1} 条引用的参与系数是 0：系数 0 等于不引用该样式，` +
-          '它会在结果里静默消失。要排除该样式请删除这条引用。',
+        t('workbench.case.load.factor-zero', { index: index + 1 }),
       )
     }
   }
   if ((type === 'linear-static' || type === 'nonlinear-static') && loads.length === 0) {
     push(
       'loads',
-      `${CASE_TYPE_LABELS[type]}必须至少引用一个荷载样式：空工况算出来是零，` +
-        '却会以"已求解"的身份出现在结果里。',
+      t('workbench.case.load.empty', { label: CASE_TYPE_LABELS[type] }),
     )
   }
 
@@ -959,27 +962,29 @@ export function caseDraftErrors(draft, document, options = {}) {
       if (target === '') {
         push(
           'continuesFrom',
-          '初始条件选了「继承前置工况」，请选择要继承的工况（或改回"从零开始"）。',
+          t('workbench.case.initial.missing'),
         )
       } else if (target === name && name !== '') {
-        push('continuesFrom', '不能从自己续算：自指让这条工况永远无法确定初始状态。')
+        push('continuesFrom', t('workbench.case.continue.self'))
       } else if (!known.has(target)) {
         push(
           'continuesFrom',
-          `继续自的工况 ${JSON.stringify(target)} 不在当前文档中；` +
-            `现有工况：${
-              [...known.keys()].map((item) => JSON.stringify(item)).join('、') || '（空）'
-            }。`,
+          t('workbench.case.continue.missing', {
+            target: JSON.stringify(target),
+            known:
+              [...known.keys()].map((item) => JSON.stringify(item)).join(t('workbench.list-separator')) ||
+              t('workbench.case.known-empty'),
+          }),
         )
       } else {
         const predecessor = known.get(target)
         if (!isContinuationPredecessor(predecessor)) {
           push(
             'continuesFrom',
-            `工况 ${JSON.stringify(target)} 的类型是` +
-              `${CASE_TYPE_LABELS[predecessor?.type] ?? String(predecessor?.type)}；` +
-              '续算要求前置工况也是非线性静力或非线性直接积分时程（线性 / 模态 / 屈曲 / ' +
-              '反应谱 / 施工阶段的状态不能传递，ADR-0024 §3）。',
+            t('workbench.case.continue.wrong-type', {
+              target: JSON.stringify(target),
+              type: CASE_TYPE_LABELS[predecessor?.type] ?? String(predecessor?.type),
+            }),
           )
         } else if (type === 'time-history' && params.thMethod === 'modal') {
           const selfModal = String(params.modalCase ?? '').trim()
@@ -991,15 +996,15 @@ export function caseDraftErrors(draft, document, options = {}) {
           if (predecessor?.type !== 'time-history' || predecessor.spec?.method !== 'modal') {
             push(
               'continuesFrom',
-              'FNA（模态叠加时程）只能接**同一模态工况**的 FNA；' +
-                `前置工况 ${JSON.stringify(target)} 不是模态叠加时程。`,
+              t('workbench.case.fna.predecessor', { target: JSON.stringify(target) }),
             )
           } else if (predecessorModal !== selfModal) {
             push(
               'continuesFrom',
-              `FNA 的 modalCase（${JSON.stringify(selfModal)}）必须与前置 FNA 工况的 ` +
-                `modalCase（${JSON.stringify(predecessorModal ?? '')}）一致：` +
-                '振型基底不同，状态无法传递。',
+              t('workbench.case.fna.modal-mismatch', {
+                self: JSON.stringify(selfModal),
+                predecessor: JSON.stringify(predecessorModal ?? ''),
+              }),
             )
           }
         }
@@ -1013,45 +1018,50 @@ export function caseDraftErrors(draft, document, options = {}) {
       break
     case 'nonlinear-static': {
       if (positiveIntegerFromText(params.numSteps) === undefined) {
-        push('spec.numSteps', '加载步数必须是 ≥ 1 的正整数。')
+        push('spec.numSteps', t('workbench.case.spec.num-steps'))
       }
       const tolerance = numberFromText(params.tolerance)
       if (tolerance === undefined || !(tolerance > 0)) {
-        push('spec.tolerance', '收敛容差必须是 > 0 的有限数（例如 1e-6）。')
+        push('spec.tolerance', t('workbench.case.spec.tolerance'))
       }
       if (positiveIntegerFromText(params.maxIterations) === undefined) {
-        push('spec.maxIterations', '迭代上限必须是 ≥ 1 的正整数。')
+        push('spec.maxIterations', t('workbench.case.spec.max-iterations'))
       }
       break
     }
     case 'modal': {
       const modes = positiveIntegerFromText(params.numModes)
       if (modes === undefined) {
-        push('spec.numModes', '模态阶数必须是 ≥ 1 的正整数。')
+        push('spec.numModes', t('workbench.case.spec.num-modes'))
       } else if (modes > MAX_MODAL_COUNT) {
-        push('spec.numModes', `模态阶数不能超过 ${MAX_MODAL_COUNT}。`)
+        push('spec.numModes', t('workbench.case.spec.num-modes-max', { max: MAX_MODAL_COUNT }))
       }
       break
     }
     case 'buckling': {
       const modes = positiveIntegerFromText(params.numModes)
       if (modes === undefined) {
-        push('spec.numModes', '屈曲阶数必须是 ≥ 1 的正整数。')
+        push('spec.numModes', t('workbench.case.spec.buckling-modes'))
       } else if (modes > MAX_MODAL_COUNT) {
-        push('spec.numModes', `屈曲阶数不能超过 ${MAX_MODAL_COUNT}。`)
+        push(
+          'spec.numModes',
+          t('workbench.case.spec.buckling-modes-max', { max: MAX_MODAL_COUNT }),
+        )
       }
       const reference = String(params.referenceCase ?? '').trim()
       if (reference === '') {
-        push('spec.referenceCase', '屈曲必须给参考工况：屈曲因子 = 临界荷载 ÷ 参考工况荷载。')
+        push('spec.referenceCase', t('workbench.case.spec.reference-required'))
       } else {
         const referenced = known.get(reference)
         if (referenced === undefined) {
           push(
             'spec.referenceCase',
-            `参考工况 ${JSON.stringify(reference)} 不在当前文档中；` +
-              `现有工况：${
-                [...known.keys()].map((item) => JSON.stringify(item)).join('、') || '（空）'
-              }。`,
+            t('workbench.case.spec.reference-missing', {
+              case: JSON.stringify(reference),
+              known:
+                [...known.keys()].map((item) => JSON.stringify(item)).join(t('workbench.list-separator')) ||
+                t('workbench.case.known-empty'),
+            }),
           )
         } else if (
           referenced.type !== 'linear-static' &&
@@ -1059,9 +1069,10 @@ export function caseDraftErrors(draft, document, options = {}) {
         ) {
           push(
             'spec.referenceCase',
-            `参考工况 ${JSON.stringify(reference)} 的类型是` +
-              `${CASE_TYPE_LABELS[referenced.type] ?? String(referenced.type)}；` +
-              '屈曲的参考工况必须是线性静力或非线性静力（其它类型的结果不能当参考荷载）。',
+            t('workbench.case.spec.reference-type', {
+              case: JSON.stringify(reference),
+              type: CASE_TYPE_LABELS[referenced.type] ?? String(referenced.type),
+            }),
           )
         }
       }
@@ -1070,25 +1081,29 @@ export function caseDraftErrors(draft, document, options = {}) {
     case 'time-history': {
       const dt = numberFromText(params.dt)
       if (dt === undefined || !(dt > 0)) {
-        push('spec.dt', '时间步长 dt 必须是 > 0 的有限数（单位 s）。')
+        push('spec.dt', t('workbench.case.spec.dt'))
       }
       if (positiveIntegerFromText(params.steps) === undefined) {
-        push('spec.steps', '步数必须是 ≥ 1 的正整数（总时长 = dt × steps）。')
+        push('spec.steps', t('workbench.case.spec.steps'))
       }
       if (params.thMethod === 'modal') {
         const modalCase = String(params.modalCase ?? '').trim()
         if (modalCase === '') {
-          push('spec.modalCase', '模态叠加法必须指定模态工况。')
+          push('spec.modalCase', t('workbench.case.spec.modal-required'))
         } else {
           const referenced = known.get(modalCase)
           if (referenced === undefined) {
-            push('spec.modalCase', `模态工况 ${JSON.stringify(modalCase)} 不在当前文档中。`)
+            push(
+              'spec.modalCase',
+              t('workbench.case.spec.modal-missing', { case: JSON.stringify(modalCase) }),
+            )
           } else if (referenced.type !== 'modal') {
             push(
               'spec.modalCase',
-              `工况 ${JSON.stringify(modalCase)} 的类型是` +
-                `${CASE_TYPE_LABELS[referenced.type] ?? String(referenced.type)}；` +
-                '模态叠加法要求引用一条**模态**工况。',
+              t('workbench.case.spec.modal-type', {
+                case: JSON.stringify(modalCase),
+                type: CASE_TYPE_LABELS[referenced.type] ?? String(referenced.type),
+              }),
             )
           }
         }
@@ -1098,8 +1113,7 @@ export function caseDraftErrors(draft, document, options = {}) {
         if (loads.length === 0) {
           push(
             'spec.timeLoads',
-            '时程工况既没有时间序列荷载也没有样式引用：没有外载就解不出时程响应。' +
-              '请在「时间序列荷载」里添加一条（施加点 = 构件端点），或引用一条荷载样式。',
+            t('workbench.case.time-loads.empty'),
           )
         }
       } else {
@@ -1112,27 +1126,31 @@ export function caseDraftErrors(draft, document, options = {}) {
     case 'response-spectrum': {
       const modalCase = String(params.modalCase ?? '').trim()
       if (modalCase === '') {
-        push('spec.modalCase', '反应谱必须指定提供振型的模态工况。')
+        push('spec.modalCase', t('workbench.case.spec.spectrum-modal-required'))
       } else {
         const referenced = known.get(modalCase)
         if (referenced === undefined) {
-          push('spec.modalCase', `模态工况 ${JSON.stringify(modalCase)} 不在当前文档中。`)
+          push(
+            'spec.modalCase',
+            t('workbench.case.spec.modal-missing', { case: JSON.stringify(modalCase) }),
+          )
         } else if (referenced.type !== 'modal') {
           push(
             'spec.modalCase',
-            `工况 ${JSON.stringify(modalCase)} 的类型是` +
-              `${CASE_TYPE_LABELS[referenced.type] ?? String(referenced.type)}；` +
-              '反应谱按模态结果组合，必须引用一条**模态**工况。',
+              t('workbench.case.spec.spectrum-modal-type', {
+                case: JSON.stringify(modalCase),
+                type: CASE_TYPE_LABELS[referenced.type] ?? String(referenced.type),
+              }),
           )
         }
       }
       const damping = numberFromText(params.damping)
       if (damping === undefined || damping < 0 || damping >= 1) {
-        push('spec.damping', '模态阻尼比必须在 [0, 1) 内（例如 0.05 = 5%）。')
+        push('spec.damping', t('workbench.case.spec.damping'))
       }
       if (params.spectrumKind === 'reference') {
         if (String(params.spectrumName ?? '').trim() === '') {
-          push('spec.spectrumName', '谱函数名不能为空（kind = reference 时必须给具名谱函数）。')
+          push('spec.spectrumName', t('workbench.case.spec.spectrum-name'))
         }
       } else {
         const parsed = parseSpectrumPoints(params.spectrumText)
@@ -1193,9 +1211,7 @@ function radio(doc, className, groupName, labelText, value) {
  */
 export function openCaseDialog(api, options = {}) {
   if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
-    throw new Error(
-      'openCaseDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。',
-    )
+    throw new Error(t('workbench.case.dialog.no-facade'))
   }
   const source = resolveSource(api, options)
   if (
@@ -1204,7 +1220,7 @@ export function openCaseDialog(api, options = {}) {
     typeof source.saveCase !== 'function'
   ) {
     api.notify?.(
-      '工况：数据源没有工况编辑接口（缺 saveCase），请确认宿主已升级 /api/struct/load-cases。',
+      t('workbench.case.dialog.no-source'),
       'error',
     )
     return undefined
@@ -1223,7 +1239,10 @@ export function openCaseDialog(api, options = {}) {
 
   const handle = api.openDialog({
     id: CASE_DIALOG_ID,
-    title: editingName === undefined ? '新建荷载工况' : `编辑荷载工况 · ${editingName}`,
+    title:
+      editingName === undefined
+        ? t('workbench.case.dialog.new-title')
+        : t('workbench.case.dialog.edit-title', { name: editingName }),
     width: 660,
     height: 560,
     onClose: () => {},
@@ -1245,14 +1264,17 @@ export function openCaseDialog(api, options = {}) {
   /* ── 名称 / 类型 ─────────────────────────────────────────────── */
   const nameInput = textInput(doc, 'case-name', draft.name)
   const typeSelect = select(doc, 'case-type', CASE_TYPE_OPTIONS, draft.type)
-  root.append(fieldRow(doc, '名称', nameInput), fieldRow(doc, '类型', typeSelect))
+  root.append(
+    fieldRow(doc, t('workbench.name'), nameInput),
+    fieldRow(doc, t('workbench.type'), typeSelect),
+  )
 
   /* ── 荷载样式引用 ────────────────────────────────────────────── */
   const loadsHeader = el(doc, 'div', 'case-loads-header')
   loadsHeader.style.cssText = 'display:flex;align-items:center;gap:8px'
-  const loadsTitle = el(doc, 'div', 'case-loads-title', '荷载样式')
+  const loadsTitle = el(doc, 'div', 'case-loads-title', t('workbench.tree.patterns'))
   loadsTitle.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
-  const addLoadButton = smallButton(doc, 'case-load-add', '+ 添加', () => {
+  const addLoadButton = smallButton(doc, 'case-load-add', t('workbench.case.dialog.add'), () => {
     draft.loads = [...draft.loads, { pattern: '', factor: '1' }]
     renderLoads()
     refresh()
@@ -1265,14 +1287,20 @@ export function openCaseDialog(api, options = {}) {
   /* ── 初始条件 ────────────────────────────────────────────────── */
   const initialHost = el(doc, 'div', 'case-initial')
   initialHost.style.cssText = 'display:flex;flex-direction:column;gap:2px'
-  const initialTitle = el(doc, 'div', 'case-initial-title', '初始条件')
+  const initialTitle = el(doc, 'div', 'case-initial-title', t('workbench.case.dialog.initial-title'))
   initialTitle.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
-  const zero = radio(doc, 'case-initial-zero', 'case-initial', '从零开始', 'zero')
+  const zero = radio(
+    doc,
+    'case-initial-zero',
+    'case-initial',
+    t('workbench.case.dialog.initial-zero'),
+    'zero',
+  )
   const continuation = radio(
     doc,
     'case-initial-continue',
     'case-initial',
-    '继承前置工况末态',
+    t('workbench.case.dialog.initial-continue'),
     'continue',
   )
   zero.input.checked = draft.initial !== 'continue'
@@ -1286,7 +1314,7 @@ export function openCaseDialog(api, options = {}) {
   root.append(initialHost)
 
   /* ── 类型参数 ────────────────────────────────────────────────── */
-  const paramsTitle = el(doc, 'div', 'case-params-title', '类型参数')
+  const paramsTitle = el(doc, 'div', 'case-params-title', t('workbench.case.dialog.params-title'))
   paramsTitle.style.cssText =
     'color:#9fb3c6;font:12px system-ui,sans-serif;border-top:1px solid #26313d;padding-top:6px'
   const paramsHost = el(doc, 'div', 'case-params')
@@ -1401,17 +1429,30 @@ export function openCaseDialog(api, options = {}) {
     const header = el(doc, 'div', 'case-list-header')
     header.style.cssText = 'display:flex;align-items:center;gap:6px;padding-bottom:2px'
     const cases = Array.isArray(currentDocument?.loadCases) ? currentDocument.loadCases : []
-    const title = el(doc, 'div', 'case-list-title', `工况（${cases.length}）`)
+    const title = el(
+      doc,
+      'div',
+      'case-list-title',
+      t('workbench.case.dialog.list-title', { count: cases.length }),
+    )
     title.style.cssText = 'flex:1 1 auto;color:#9fb3c6;font:12px system-ui,sans-serif'
-    const newButton = smallButton(doc, 'case-list-new', '+ 新建', () => startNewCase())
+    const newButton = smallButton(
+      doc,
+      'case-list-new',
+      t('workbench.case.dialog.new'),
+      () => startNewCase(),
+    )
     header.append(title, newButton)
     listHost.append(header)
     if (cases.length === 0) {
-      listHost.append(noteLine(doc, 'case-list-empty', '文档里还没有工况。'))
+      listHost.append(noteLine(doc, 'case-list-empty', t('workbench.case.dialog.list-empty')))
       return
     }
     for (const [index, loadCase] of cases.entries()) {
-      const name = typeof loadCase?.name === 'string' ? loadCase.name : `（第 ${index + 1} 条无名称）`
+      const name =
+        typeof loadCase?.name === 'string'
+          ? loadCase.name
+          : t('workbench.case.dialog.unnamed-row', { index: index + 1 })
       const row = el(doc, 'div', 'case-list-item')
       row.dataset.caseName = name
       row.style.cssText =
@@ -1421,7 +1462,7 @@ export function openCaseDialog(api, options = {}) {
       const nameNode = el(doc, 'span', 'case-list-item-name', name)
       nameNode.style.cssText = 'flex:1 1 auto;color:#d8e2ec;font:12px system-ui,sans-serif'
       const typeLabel =
-        CASE_TYPE_LABELS[loadCase?.type] ?? String(loadCase?.type ?? '未知类型')
+        CASE_TYPE_LABELS[loadCase?.type] ?? String(loadCase?.type ?? t('workbench.case.type.unknown'))
       const typeNode = el(doc, 'span', 'case-list-item-type', typeLabel)
       typeNode.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
       row.append(nameNode, typeNode)
@@ -1444,7 +1485,10 @@ export function openCaseDialog(api, options = {}) {
       }))
       // 悬空引用（文档里已没有该样式）必须仍然显示，否则用户会以为它是空白行。
       if (row.pattern !== '' && !patternNames.includes(row.pattern)) {
-        choices.unshift({ value: row.pattern, label: `${row.pattern}（不在文档中）` })
+        choices.unshift({
+          value: row.pattern,
+          label: `${row.pattern}${t('workbench.not-in-document')}`,
+        })
       }
       const patternSelect = select(
         doc,
@@ -1476,14 +1520,14 @@ export function openCaseDialog(api, options = {}) {
           renderLoads()
           refresh()
         },
-        `删除第 ${index + 1} 条样式引用`,
+        t('workbench.case.dialog.delete-load', { index: index + 1 }),
       )
       removeButton.style.color = '#ff9d9d'
       rowNode.append(patternSelect, factorInput, removeButton)
       loadsHost.append(rowNode)
     }
     if (draft.loads.length === 0) {
-      loadsHost.append(noteLine(doc, 'case-load-empty', '还没有引用任何荷载样式。'))
+      loadsHost.append(noteLine(doc, 'case-load-empty', t('workbench.case.dialog.loads-empty')))
     }
   }
 
@@ -1492,7 +1536,7 @@ export function openCaseDialog(api, options = {}) {
     const current = typeof currentValue === 'string' ? currentValue : ''
     const selfName = nameInput.value.trim()
     const known = casesByName(currentDocument)
-    const choices = [{ value: '', label: '— 选择前置工况 —' }]
+    const choices = [{ value: '', label: t('workbench.case.dialog.choose-predecessor') }]
     for (const [name, loadCase] of known) {
       if (name === selfName) continue
       const suffix = `（${CASE_TYPE_LABELS[loadCase?.type] ?? String(loadCase?.type)}）`
@@ -1501,7 +1545,7 @@ export function openCaseDialog(api, options = {}) {
     // 当前值不在列表里（文档被外部改过 / 名称刚改）→ 保留一个「不在文档中」选项：
     // 静默清空会让用户以为"从来没选过"，而校验又会报"请选择前置工况"。
     if (current !== '' && !choices.some((choice) => choice.value === current)) {
-      choices.push({ value: current, label: `${current}（不在文档中）` })
+      choices.push({ value: current, label: `${current}${t('workbench.not-in-document')}` })
     }
     continueSelect.replaceChildren()
     for (const choice of choices) {
@@ -1579,7 +1623,10 @@ export function openCaseDialog(api, options = {}) {
       datalistHost.append(list)
       const input = textInput(doc, classNameOf(field), value)
       input.setAttribute('list', list.id)
-      input.placeholder = names.length === 0 ? '（文档里还没有可用工况）' : '选择或输入工况名'
+      input.placeholder =
+        names.length === 0
+          ? t('workbench.case.dialog.no-cases')
+          : t('workbench.case.dialog.case-name-placeholder')
       bindInvalid(field, input)
       input.addEventListener('input', () => {
         draft.params[paramKey(field)] = input.value
@@ -1621,7 +1668,12 @@ export function openCaseDialog(api, options = {}) {
     const addTimeLoadEditor = () => {
       const block = el(doc, 'div', 'case-param-block case-param-block-timeLoads')
       block.style.cssText = 'display:flex;flex-direction:column;gap:4px'
-      const caption = el(doc, 'span', 'case-param-caption', '时间序列荷载（施加点 = 构件端点）')
+      const caption = el(
+        doc,
+        'span',
+        'case-param-caption',
+        t('workbench.case.dialog.th-caption'),
+      )
       caption.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
       block.append(caption)
 
@@ -1641,9 +1693,12 @@ export function openCaseDialog(api, options = {}) {
 
         // 施加构件：文档 members；当前值不在文档里时保留一个"不在文档中"选项，
         // 否则用户会看到空白下拉、以为这条荷载没有施加点。
-        const choices = [{ value: '', label: '— 选择构件 —' }, ...members]
+        const choices = [{ value: '', label: t('workbench.case.dialog.choose-member') }, ...members]
         if (typeof row.member === 'string' && row.member !== '' && !memberValues.has(row.member)) {
-          choices.push({ value: row.member, label: `#${row.member}（不在文档中）` })
+          choices.push({
+            value: row.member,
+            label: t('workbench.case.dialog.member-not-in-doc', { id: row.member }),
+          })
         }
         const memberSelect = select(
           doc,
@@ -1663,8 +1718,8 @@ export function openCaseDialog(api, options = {}) {
           doc,
           `case-th-end case-th-end-${index}`,
           [
-            { value: 'i', label: 'i 端（起点）' },
-            { value: 'j', label: 'j 端（终点）' },
+            { value: 'i', label: t('workbench.case.dialog.end-i') },
+            { value: 'j', label: t('workbench.case.dialog.end-j') },
           ],
           row.end === 'i' ? 'i' : 'j',
         )
@@ -1731,16 +1786,19 @@ export function openCaseDialog(api, options = {}) {
         parts.push(numberFor('a', '82px', 'a (N)'))
         if (kind === 'linear') parts.push(numberFor('b', '82px', 'b (1/s)'))
         if (kind === 'trig') {
-          parts.push(numberFor('b', '92px', '周期 b (s)'))
-          parts.push(numberFor('c', '82px', '相位 c (rad)'))
+          parts.push(numberFor('b', '92px', t('workbench.case.dialog.period-b')))
+          parts.push(numberFor('c', '82px', t('workbench.case.dialog.phase-c')))
         }
 
         // 旧文档的结点号备忘：不参与编辑，但要让用户看到"这条荷载原来按结点号施加"。
         if (typeof row.node === 'string' && row.node !== '') {
-          const memo = el(doc, 'span', `case-th-node case-th-node-${index}`, `旧结点 #${row.node}`)
-          memo.title =
-            '这条荷载来自旧文档（按派生结点号施加，不是构件端点）。' +
-            '保存时会带上这个结点号作备忘：若当前构件端点解析出的结点号与它不同，结果会提示"映射变化"。'
+          const memo = el(
+            doc,
+            'span',
+            `case-th-node case-th-node-${index}`,
+            t('workbench.case.dialog.old-node', { node: row.node }),
+          )
+          memo.title = t('workbench.case.dialog.old-node-hint')
           memo.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
           parts.push(memo)
         }
@@ -1754,7 +1812,7 @@ export function openCaseDialog(api, options = {}) {
             renderParams()
             refresh()
           },
-          `删除第 ${index + 1} 条时程荷载`,
+          t('workbench.case.dialog.delete-th', { index: index + 1 }),
         )
         removeButton.style.color = '#ff9d9d'
         parts.push(removeButton)
@@ -1775,12 +1833,16 @@ export function openCaseDialog(api, options = {}) {
           noteLine(
             doc,
             'case-th-empty',
-            '还没有时程荷载：点「+ 添加时程荷载」，选择施加构件端点、方向与波形。',
+            t('workbench.case.dialog.th-empty'),
           ),
         )
       }
 
-      const addButton = smallButton(doc, 'case-th-add', '+ 添加时程荷载', () => {
+      const addButton = smallButton(
+        doc,
+        'case-th-add',
+        t('workbench.case.dialog.add-th'),
+        () => {
         if (!Array.isArray(draft.params.timeLoads)) draft.params.timeLoads = []
         draft.params.timeLoads.push(blankTimeLoadRow(currentDocument?.members))
         renderParams()
@@ -1796,49 +1858,70 @@ export function openCaseDialog(api, options = {}) {
 
     switch (type) {
       case 'linear-static':
-        paramsNote.textContent = '线性静力没有专属参数：荷载与系数由上面的样式引用决定。'
+        paramsNote.textContent = t('workbench.case.dialog.params-linear-static')
         break
       case 'nonlinear-static':
-        addNumber('spec.numSteps', '加载步数', draft.params.numSteps)
-        addNumber('spec.tolerance', '收敛容差', draft.params.tolerance)
-        addNumber('spec.maxIterations', '迭代上限', draft.params.maxIterations)
+        addNumber('spec.numSteps', t('workbench.case.dialog.num-steps'), draft.params.numSteps)
+        addNumber('spec.tolerance', t('workbench.case.dialog.tolerance'), draft.params.tolerance)
+        addNumber(
+          'spec.maxIterations',
+          t('workbench.case.dialog.max-iterations'),
+          draft.params.maxIterations,
+        )
         addSelect(
           'spec.loadApplication',
-          '荷载施加',
+          t('workbench.case.dialog.load-application'),
           LOAD_APPLICATION_OPTIONS,
           draft.params.loadApplication,
         )
-        addSelect('spec.solution', '求解策略', NONLINEAR_SOLUTION_OPTIONS, draft.params.solution)
-        paramsNote.textContent =
-          'P-Δ / 弧长法的子参数沿用求解契约缺省值；需要改细分参数时请用工具表写入 JSON。'
+        addSelect(
+          'spec.solution',
+          t('workbench.case.dialog.solution'),
+          NONLINEAR_SOLUTION_OPTIONS,
+          draft.params.solution,
+        )
+        paramsNote.textContent = t('workbench.case.dialog.nonlinear-note')
         break
       case 'modal':
-        addNumber('spec.numModes', '模态阶数', draft.params.numModes)
-        addSelect('spec.massSource', '质量源', MASS_SOURCE_OPTIONS, draft.params.massSource)
-        addSelect('spec.method', '提取方法', MODAL_METHOD_OPTIONS, draft.params.method)
-        paramsNote.textContent = '模态是整体特征值分析：它不按荷载工况给出位移结果。'
+        addNumber('spec.numModes', t('workbench.case.dialog.num-modes'), draft.params.numModes)
+        addSelect(
+          'spec.massSource',
+          t('workbench.case.dialog.mass-source'),
+          MASS_SOURCE_OPTIONS,
+          draft.params.massSource,
+        )
+        addSelect(
+          'spec.method',
+          t('workbench.case.dialog.method'),
+          MODAL_METHOD_OPTIONS,
+          draft.params.method,
+        )
+        paramsNote.textContent = t('workbench.case.dialog.modal-note')
         break
       case 'buckling':
-        addNumber('spec.numModes', '屈曲阶数', draft.params.numModes)
+        addNumber(
+          'spec.numModes',
+          t('workbench.case.dialog.buckling-modes'),
+          draft.params.numModes,
+        )
         addDatalistText(
           'spec.referenceCase',
-          '参考工况',
+          t('workbench.case.dialog.reference'),
           draft.params.referenceCase,
           caseSuggestions(['linear-static', 'nonlinear-static']),
         )
-        paramsNote.textContent =
-          '屈曲因子 = 临界荷载 ÷ 参考工况荷载。参考工况必须是线性静力或非线性静力。'
+        paramsNote.textContent = t('workbench.case.dialog.reference-note')
         break
       case 'time-history':
         addSelect(
           'spec.linearity',
-          '线性性',
+          t('workbench.case.dialog.linearity'),
           TIME_HISTORY_LINEARITY_OPTIONS,
           draft.params.linearity,
         )
         addSelect(
           'spec.thMethod',
-          '积分方法',
+          t('workbench.case.dialog.integration'),
           TIME_HISTORY_METHOD_OPTIONS,
           draft.params.thMethod,
           // 模态叠加要引用模态工况：方法一改，参数面板必须重建才能出现那个字段。
@@ -1847,73 +1930,73 @@ export function openCaseDialog(api, options = {}) {
         if (draft.params.thMethod === 'modal') {
           addDatalistText(
             'spec.modalCase',
-            '模态工况',
+            t('workbench.case.dialog.modal-case'),
             draft.params.modalCase,
             caseSuggestions(['modal']),
           )
         }
-        addNumber('spec.dt', '时间步长', draft.params.dt, 's')
-        addNumber('spec.steps', '步数', draft.params.steps)
+        addNumber('spec.dt', t('workbench.case.dialog.dt'), draft.params.dt, 's')
+        addNumber('spec.steps', t('workbench.case.dialog.steps'), draft.params.steps)
         addTimeLoadEditor()
-        paramsNote.textContent =
-          '施加点用**构件端点**（稳定文档实体）：结点号会随增删构件重新编号，所以不再按结点号施荷。' +
-          '线性时程禁止续算；非线性直接积分 / FNA 才可继承认工况末态（ADR-0024 §3）。'
+        paramsNote.textContent = t('workbench.case.dialog.th-note')
         break
       case 'response-spectrum':
         addDatalistText(
           'spec.modalCase',
-          '模态工况',
+          t('workbench.case.dialog.modal-case'),
           draft.params.modalCase,
           caseSuggestions(['modal']),
         )
         addSelect(
           'spec.combination',
-          '振型组合',
+          t('workbench.case.dialog.spectrum-combination'),
           SPECTRUM_COMBINATION_OPTIONS,
           draft.params.combination,
         )
-        addNumber('spec.damping', '阻尼比', draft.params.damping)
+        addNumber('spec.damping', t('workbench.case.dialog.damping'), draft.params.damping)
         addSelect(
           'spec.spectrumKind',
-          '谱数据',
+          t('workbench.case.dialog.spectrum-data'),
           [
             ...SPECTRUM_KIND_OPTIONS,
-            { value: 'reference', label: '具名谱函数（reference）' },
+            { value: 'reference', label: t('workbench.case.dialog.spectrum-reference') },
           ],
           draft.params.spectrumKind,
         )
         if (draft.params.spectrumKind === 'reference') {
-          addText('spec.spectrumName', '谱函数名', draft.params.spectrumName)
+          addText(
+            'spec.spectrumName',
+            t('workbench.case.dialog.spectrum-name'),
+            draft.params.spectrumName,
+          )
         } else {
           addSelect(
             'spec.spectrumInterpolation',
-            '插值方式',
+            t('workbench.case.dialog.interpolation'),
             SPECTRUM_INTERPOLATION_OPTIONS,
             draft.params.spectrumInterpolation,
           )
           addTextArea(
             'spec.spectrumText',
-            '谱点列（每行：周期 谱值；周期严格升序）',
+            t('workbench.case.dialog.spectrum-points'),
             draft.params.spectrumText,
             4,
             '0.1 2.5\n0.5 1.2\n1.0 0.6',
           )
         }
-        paramsNote.textContent =
-          '本平台只认「点列 + 插值 + 量纲」，不内置规范谱；规范谱由规范插件生成后导入。'
+        paramsNote.textContent = t('workbench.case.dialog.spectrum-note')
         break
       case 'staged-construction':
         addTextArea(
           'spec.stagesText',
-          '阶段序列（JSON：每个阶段 { name, activates?, deactivates?, loads? }，数组顺序 = 施工顺序）',
+          t('workbench.case.dialog.stages'),
           draft.params.stagesText,
           8,
         )
-        paramsNote.textContent =
-          '阶段只写**增量**：activates = 本阶段新增激活的构件 id，loads = 本阶段新增荷载样式。'
+        paramsNote.textContent = t('workbench.case.dialog.stages-note')
         break
       default:
-        paramsNote.textContent = '该类型尚未实现，不能设置参数。'
+        paramsNote.textContent = t('workbench.case.dialog.not-implemented')
         break
     }
   }
@@ -1966,7 +2049,7 @@ export function openCaseDialog(api, options = {}) {
     continuation.input.disabled = !policy.allowed
     continueSelect.disabled = !policy.allowed || draft.initial !== 'continue'
     initialHint.textContent = policy.allowed
-      ? '继承时本工况荷载是**增量**：位移 / 应力 / 内力 / 非线性历史从前置工况末态继续。'
+      ? t('workbench.case.dialog.inherit-note')
       : policy.reason
 
     const errors = caseDraftErrors(draft, currentDocument, { editingName })
@@ -2051,7 +2134,8 @@ export function openCaseDialog(api, options = {}) {
     }
     saving = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
-      footerError.textContent = result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+      footerError.textContent =
+        result?.error?.message ?? t('workbench.case.dialog.save-failed')
       refresh()
       return
     }
@@ -2072,11 +2156,13 @@ export function openCaseDialog(api, options = {}) {
       // 读不到不影响保存结果；下一次事件会重读。
     }
     options.onSaved?.(savedName)
-    api.setStatus?.(`已保存荷载工况「${savedName}」（Ctrl+Z 撤销）`)
+    api.setStatus?.(t('workbench.case.dialog.saved', { name: savedName }))
     selectedName = savedName
     renderList()
     try {
-      handle.setTitleSuffix(el(doc, 'span', 'case-saved-mark', closeAfter ? '' : '已保存（未关闭）'))
+      handle.setTitleSuffix(
+        el(doc, 'span', 'case-saved-mark', closeAfter ? '' : t('workbench.case.dialog.saved-mark')),
+      )
     } catch (error) {
       console.warn('[bio-workbench-client] 工况窗口标题标记失败', error)
     }

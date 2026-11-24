@@ -573,6 +573,262 @@ export const workbenchMessages = {
     'workbench.tables.confirm-delete-load': '确定删除{description}？',
     'workbench.tables.delete-load-unsupported': '删除荷载需要宿主提供 saveLoad 接口（POST /api/struct/loads）；当前数据源没有升级端点。',
     'workbench.tables.delete-load-failed': '删除荷载失败，但服务端没有给出原因。',
+
+    // ── 工况对话框（新建 / 编辑） ────────────────────────────────────
+    'workbench.case.type.linear-static': "线性静力",
+    'workbench.case.type.nonlinear-static': "非线性静力",
+    'workbench.case.type.staged-construction': "施工阶段",
+    'workbench.case.type.modal': "模态",
+    'workbench.case.type.response-spectrum': "反应谱",
+    'workbench.case.type.buckling': "屈曲",
+    'workbench.case.type.time-history': "时程",
+    'workbench.case.type.moving-load': "移动荷载",
+    'workbench.case.type.steady-state': "稳态",
+    'workbench.case.type.psd': "功率谱密度",
+    'workbench.case.type.hyperstatic': "超静定",
+    'workbench.case.type.unknown': "未知类型",
+    'workbench.case.type.moving-load-unimplemented': "移动荷载（未实现）",
+    'workbench.case.type.steady-state-unimplemented': "稳态（未实现）",
+    'workbench.case.type.psd-unimplemented': "功率谱密度（未实现）",
+    'workbench.case.type.hyperstatic-unimplemented': "超静定（未实现）",
+    'workbench.case.not-impl.moving-load': "未实现：需要影响线与车辆荷载定义；保存后运行分析会被显式拒绝。",
+    'workbench.case.not-impl.steady-state': "未实现：需要频率扫描定义；保存后运行分析会被显式拒绝。",
+    'workbench.case.not-impl.psd': "未实现：需要随机振动谱定义；保存后运行分析会被显式拒绝。",
+    'workbench.case.not-impl.hyperstatic': "未实现：需要一次性加载路径上的内力重分布求解；保存后运行分析会被显式拒绝。",
+    'workbench.case.not-impl.displacement-control': "未实现：需要目标位移与侧向力模式，内核当前没有对应入口。",
+    'workbench.case.mass.dead-live': "恒载 + 活载",
+    'workbench.case.method.eigen': "特征值",
+    'workbench.case.method.ritz': "Ritz 向量",
+    'workbench.case.spectrum-combination.cqc': "CQC（完全二次组合）",
+    'workbench.case.spectrum-combination.srss': "SRSS（平方和开方）",
+    'workbench.case.spectrum-combination.abs': "ABS（绝对值之和）",
+    'workbench.case.linearity.linear': "线性（从零开始，禁止续算）",
+    'workbench.case.linearity.nonlinear': "非线性（可续算）",
+    'workbench.case.th-method.direct': "直接积分",
+    'workbench.case.th-method.modal': "模态叠加（FNA）",
+    'workbench.case.load-application.full': "全量",
+    'workbench.case.load-application.incremental': "增量（相对前置末态）",
+    'workbench.case.solution.standard': "标准（力控制 Newton）",
+    'workbench.case.solution.p-delta': "P-Δ 二阶",
+    'workbench.case.solution.arc-length': "弧长法",
+    'workbench.case.solution.displacement-control': "位移控制（未实现）",
+    'workbench.case.spectrum-kind.acceleration': "加速度（m/s²）",
+    'workbench.case.spectrum-kind.displacement': "位移（m）",
+    'workbench.case.interpolation.linear': "线性",
+    'workbench.case.interpolation.log-log': "对数-对数",
+    'workbench.case.series.const': "常数（a）",
+    'workbench.case.series.linear': "线性（a + b·t）",
+    'workbench.case.series.trig': "简谐（a·sin(2πt/b + c)）",
+    'workbench.case.continue.linear-static': "线性静力从零状态开始，续算没有意义（ADR-0024 §3）。要表达\"先施工后加载\"，请用非线性静力 / 非线性直接积分时程的续算链。",
+    'workbench.case.continue.linear-time-history': "线性时程从零状态开始，禁止续算（ADR-0024 §3）。要继承前置状态，请把「线性性」改成非线性（模态叠加时即 FNA）。",
+    'workbench.case.continue.unsupported': "{label}没有\"从某工况末态续算\"的语义；只有非线性静力与非线性直接积分时程可以续算（ADR-0024 §3）。",
+    'workbench.case.spectrum.row': "谱点列第 {index} 行应为「周期 谱值」两项（例如 0.1 2.5），当前是 {line}。",
+    'workbench.case.spectrum.period': "谱点列第 {index} 行的周期必须是 ≥ 0 的有限数（单位 s）。",
+    'workbench.case.spectrum.value': "谱点列第 {index} 行的谱值必须是有限非负数。",
+    'workbench.case.spectrum.order': "谱点列的周期必须严格升序：第 {index} 行 {period} 不大于上一行 {previous}。乱序点列会让同一周期落在不同插值区间。",
+    'workbench.case.spectrum.empty': "反应谱至少需要一个数据点（每行「周期 谱值」）。",
+    'workbench.case.no-members': "（文档里还没有构件）",
+    'workbench.case.time-load.label': "时程荷载第 {index} 行",
+    'workbench.case.time-load.not-object': "{label}不是对象；请删除后重新添加。",
+    'workbench.case.time-load.no-member': "{label}没有选择施加构件：施加点必须是**构件端点**（结点号会随增删构件变化）。可选：{available}。",
+    'workbench.case.time-load.member-missing': "{label}的施加构件 #{member} 不在当前文档中；可选：{available}。",
+    'workbench.case.time-load.end': "{label}的构件端部必须是 i 或 j。",
+    'workbench.case.time-load.direction': "{label}的方向必须是 0–5 的整数（UX/UY/UZ/RX/RY/RZ）。",
+    'workbench.case.time-load.kind': "{label}的波形必须是 const / linear / trig（当前 {kind}）。",
+    'workbench.case.time-load.amplitude': "{label}的幅值 a 必须是有限数（N 或 N·m）；常数 / 初值 / 简谐幅值都取它。",
+    'workbench.case.time-load.period': "{label}是简谐波形，周期 b 必须是 > 0 的有限数（单位 s）；简谐时程 a·sin(2πt/b + c) 没有正周期就没有定义。",
+    'workbench.case.time-load.slope': "{label}的斜率 b 必须是有限数（缺省 0）。",
+    'workbench.case.time-load.phase': "{label}的相位 c 必须是有限数（单位 rad）。",
+    'workbench.case.stage.empty': "施工阶段序列不能为空：至少需要一个阶段。",
+    'workbench.case.stage.json': "施工阶段序列不是合法 JSON：{error}",
+    'workbench.case.stage.shape': "施工阶段序列必须是非空数组（每个阶段至少要有 name）。",
+    'workbench.case.stage.object': "第 {index} 个阶段必须是对象（{ name, activates?, deactivates?, loads? }）。",
+    'workbench.case.stage.name': "第 {index} 个阶段的 name 必须是非空字符串。",
+    'workbench.case.name.empty': "工况名称不能为空：工况名是结果、组合与依赖图的键。",
+    'workbench.case.name.duplicate': "工况 {name} 已存在：v4 的工况按名字识别，名字必须唯一。请换一个名字。",
+    'workbench.case.type.unknown-error': "工况类型 {type} 不被本程序识别。",
+    'workbench.case.not-implemented': "工况类型「{label}」已声明但**尚未实现**（NOT_IMPLEMENTED）：保存后运行分析会被显式拒绝，不会静默按静力计算。请改用已实现的类型。",
+    'workbench.case.load.pattern-missing': "第 {index} 条样式引用还没选样式。",
+    'workbench.case.load.pattern-unknown': "荷载样式 {pattern} 不在当前文档中；请重新选择（或先建该样式）。",
+    'workbench.case.load.pattern-duplicate': "样式 {pattern} 被重复引用：同一批荷载会被静默相加，请合并系数或删掉多余的一条。",
+    'workbench.case.load.factor': "第 {index} 条引用的参与系数必须是有限数（不能留空）。",
+    'workbench.case.load.factor-zero': "第 {index} 条引用的参与系数是 0：系数 0 等于不引用该样式，它会在结果里静默消失。要排除该样式请删除这条引用。",
+    'workbench.case.load.empty': "{label}必须至少引用一个荷载样式：空工况算出来是零，却会以\"已求解\"的身份出现在结果里。",
+    'workbench.case.initial.missing': "初始条件选了「继承前置工况」，请选择要继承的工况（或改回\"从零开始\"）。",
+    'workbench.case.continue.self': "不能从自己续算：自指让这条工况永远无法确定初始状态。",
+    'workbench.case.continue.missing': "继续自的工况 {target} 不在当前文档中；现有工况：{known}",
+    'workbench.case.continue.wrong-type': "工况 {target} 的类型是{type}；续算要求前置工况也是非线性静力或非线性直接积分时程（线性 / 模态 / 屈曲 / 反应谱 / 施工阶段的状态不能传递，ADR-0024 §3）。",
+    'workbench.case.fna.predecessor': "FNA（模态叠加时程）只能接**同一模态工况**的 FNA；前置工况 {target} 不是模态叠加时程。",
+    'workbench.case.fna.modal-mismatch': "FNA 的 modalCase（{self}）必须与前置 FNA 工况的 modalCase（{predecessor}）一致：振型基底不同，状态无法传递。",
+    'workbench.case.spec.num-steps': "加载步数必须是 ≥ 1 的正整数。",
+    'workbench.case.spec.tolerance': "收敛容差必须是 > 0 的有限数（例如 1e-6）。",
+    'workbench.case.spec.max-iterations': "迭代上限必须是 ≥ 1 的正整数。",
+    'workbench.case.spec.num-modes': "模态阶数必须是 ≥ 1 的正整数。",
+    'workbench.case.spec.num-modes-max': "模态阶数不能超过 {max}。",
+    'workbench.case.spec.buckling-modes': "屈曲阶数必须是 ≥ 1 的正整数。",
+    'workbench.case.spec.buckling-modes-max': "屈曲阶数不能超过 {max}。",
+    'workbench.case.spec.reference-required': "屈曲必须给参考工况：屈曲因子 = 临界荷载 ÷ 参考工况荷载。",
+    'workbench.case.spec.reference-missing': "参考工况 {case} 不在当前文档中；现有工况：{known}",
+    'workbench.case.spec.reference-type': "参考工况 {case} 的类型是{type}；屈曲的参考工况必须是线性静力或非线性静力（其它类型的结果不能当参考荷载）。",
+    'workbench.case.spec.dt': "时间步长 dt 必须是 > 0 的有限数（单位 s）。",
+    'workbench.case.spec.steps': "步数必须是 ≥ 1 的正整数（总时长 = dt × steps）。",
+    'workbench.case.spec.modal-required': "模态叠加法必须指定模态工况。",
+    'workbench.case.spec.modal-missing': "模态工况 {case} 不在当前文档中。",
+    'workbench.case.spec.modal-type': "工况 {case} 的类型是{type}；模态叠加法要求引用一条**模态**工况。",
+    'workbench.case.time-loads.empty': "时程工况既没有时间序列荷载也没有样式引用：没有外载就解不出时程响应。请在「时间序列荷载」里添加一条（施加点 = 构件端点），或引用一条荷载样式。",
+    'workbench.case.spec.spectrum-modal-required': "反应谱必须指定提供振型的模态工况。",
+    'workbench.case.spec.spectrum-modal-missing': "模态工况 {case} 不在当前文档中。",
+    'workbench.case.spec.spectrum-modal-type': "工况 {case} 的类型是{type}；反应谱按模态结果组合，必须引用一条**模态**工况。",
+    'workbench.case.spec.damping': "模态阻尼比必须在 [0, 1) 内（例如 0.05 = 5%）。",
+    'workbench.case.spec.spectrum-name': "谱函数名不能为空（kind = reference 时必须给具名谱函数）。",
+    'workbench.case.known-empty': "（空）",
+    'workbench.case.dialog.new-title': "新建荷载工况",
+    'workbench.case.dialog.edit-title': "编辑荷载工况 · {name}",
+    'workbench.case.dialog.add': "+ 添加",
+    'workbench.case.dialog.initial-title': "初始条件",
+    'workbench.case.dialog.initial-zero': "从零开始",
+    'workbench.case.dialog.initial-continue': "继承前置工况末态",
+    'workbench.case.dialog.params-title': "类型参数",
+    'workbench.case.dialog.list-title': "工况（{count}）",
+    'workbench.case.dialog.new': "+ 新建",
+    'workbench.case.dialog.list-empty': "文档里还没有工况。",
+    'workbench.case.dialog.unnamed-row': "（第 {index} 条无名称）",
+    'workbench.case.dialog.delete-load': "删除第 {index} 条样式引用",
+    'workbench.case.dialog.loads-empty': "还没有引用任何荷载样式。",
+    'workbench.case.dialog.choose-predecessor': "— 选择前置工况 —",
+    'workbench.case.dialog.no-cases': "（文档里还没有可用工况）",
+    'workbench.case.dialog.case-name-placeholder': "选择或输入工况名",
+    'workbench.case.dialog.th-caption': "时间序列荷载（施加点 = 构件端点）",
+    'workbench.case.dialog.choose-member': "— 选择构件 —",
+    'workbench.case.dialog.member-not-in-doc': "#{id}（不在文档中）",
+    'workbench.case.dialog.end-i': "i 端（起点）",
+    'workbench.case.dialog.end-j': "j 端（终点）",
+    'workbench.case.dialog.period-b': "周期 b (s)",
+    'workbench.case.dialog.phase-c': "相位 c (rad)",
+    'workbench.case.dialog.old-node': "旧结点 #{node}",
+    'workbench.case.dialog.old-node-hint': "这条荷载来自旧文档（按派生结点号施加，不是构件端点）。保存时会带上这个结点号作备忘：若当前构件端点解析出的结点号与它不同，结果会提示\"映射变化\"。",
+    'workbench.case.dialog.delete-th': "删除第 {index} 条时程荷载",
+    'workbench.case.dialog.th-empty': "还没有时程荷载：点「+ 添加时程荷载」，选择施加构件端点、方向与波形。",
+    'workbench.case.dialog.add-th': "+ 添加时程荷载",
+    'workbench.case.dialog.params-linear-static': "线性静力没有专属参数：荷载与系数由上面的样式引用决定。",
+    'workbench.case.dialog.num-steps': "加载步数",
+    'workbench.case.dialog.tolerance': "收敛容差",
+    'workbench.case.dialog.max-iterations': "迭代上限",
+    'workbench.case.dialog.load-application': "荷载施加",
+    'workbench.case.dialog.solution': "求解策略",
+    'workbench.case.dialog.nonlinear-note': "P-Δ / 弧长法的子参数沿用求解契约缺省值；需要改细分参数时请用工具表写入 JSON。",
+    'workbench.case.dialog.num-modes': "模态阶数",
+    'workbench.case.dialog.mass-source': "质量源",
+    'workbench.case.dialog.method': "提取方法",
+    'workbench.case.dialog.modal-note': "模态是整体特征值分析：它不按荷载工况给出位移结果。",
+    'workbench.case.dialog.buckling-modes': "屈曲阶数",
+    'workbench.case.dialog.reference': "参考工况",
+    'workbench.case.dialog.reference-note': "屈曲因子 = 临界荷载 ÷ 参考工况荷载。参考工况必须是线性静力或非线性静力。",
+    'workbench.case.dialog.linearity': "线性性",
+    'workbench.case.dialog.integration': "积分方法",
+    'workbench.case.dialog.modal-case': "模态工况",
+    'workbench.case.dialog.dt': "时间步长",
+    'workbench.case.dialog.steps': "步数",
+    'workbench.case.dialog.th-note': "施加点用**构件端点**（稳定文档实体）：结点号会随增删构件重新编号，所以不再按结点号施荷。线性时程禁止续算；非线性直接积分 / FNA 才可继承认工况末态（ADR-0024 §3）。",
+    'workbench.case.dialog.spectrum-combination': "振型组合",
+    'workbench.case.dialog.damping': "阻尼比",
+    'workbench.case.dialog.spectrum-data': "谱数据",
+    'workbench.case.dialog.spectrum-reference': "具名谱函数（reference）",
+    'workbench.case.dialog.spectrum-name': "谱函数名",
+    'workbench.case.dialog.interpolation': "插值方式",
+    'workbench.case.dialog.spectrum-points': "谱点列（每行：周期 谱值；周期严格升序）",
+    'workbench.case.dialog.spectrum-note': "本平台只认「点列 + 插值 + 量纲」，不内置规范谱；规范谱由规范插件生成后导入。",
+    'workbench.case.dialog.stages': "阶段序列（JSON：每个阶段 { name, activates?, deactivates?, loads? }，数组顺序 = 施工顺序）",
+    'workbench.case.dialog.stages-note': "阶段只写**增量**：activates = 本阶段新增激活的构件 id，loads = 本阶段新增荷载样式。",
+    'workbench.case.dialog.not-implemented': "该类型尚未实现，不能设置参数。",
+    'workbench.case.dialog.inherit-note': "继承时本工况荷载是**增量**：位移 / 应力 / 内力 / 非线性历史从前置工况末态继续。",
+    'workbench.case.dialog.save-failed': "保存失败，但服务端没有给出原因。",
+    'workbench.case.dialog.saved': "已保存荷载工况「{name}」（Ctrl+Z 撤销）",
+    'workbench.case.dialog.saved-mark': "已保存（未关闭）",
+    'workbench.case.dialog.no-facade': "openCaseDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。",
+    'workbench.case.dialog.no-source': "工况：数据源没有工况编辑接口（缺 saveCase），请确认宿主已升级 /api/struct/load-cases。",
+
+    // ── 组合对话框 ────────────────────────────────────────────────────
+    'workbench.combination.kind.linear-add': "线性叠加",
+    'workbench.combination.kind.envelope': "包络",
+    'workbench.combination.kind.absolute-add': "绝对值叠加",
+    'workbench.combination.kind.srss': "平方和开方（SRSS）",
+    'workbench.combination.kind.srss-label': "平方和开方",
+    'workbench.combination.kind.linear-add-hint': "按系数线性相加；不能引用非线性 / 时程工况（ADR-0024 §4）。",
+    'workbench.combination.kind.envelope-hint': "取各工况的逐分量最大 / 最小值（包络）；可跨任意工况类型。",
+    'workbench.combination.kind.absolute-add-hint': "按系数绝对值相加；可跨任意工况类型。",
+    'workbench.combination.kind.srss-hint': "只对模态 / 反应谱结果有意义：静力结果取平方和没有物理意义。",
+    'workbench.combination.category.uncategorized': "（未分类）",
+    'workbench.combination.category.other': "其它",
+    'workbench.combination.name-empty': "组合名称不能为空：结果按名字索引。",
+    'workbench.combination.name-taken': "工况 / 组合 {name} 已被占用：组合名在结果里与工况名共用一个索引，必须唯一。",
+    'workbench.combination.kind-unknown': "叠加方式 {kind} 不被本程序识别。",
+    'workbench.combination.category-unknown': "规范类别 {category} 不被本程序识别。",
+    'workbench.combination.empty': "组合至少需要一个工况分项：空组合会在结果里静默消失。",
+    'workbench.combination.factor-no-case': "第 {index} 个分项还没选工况。",
+    'workbench.combination.factor-unknown-case': "工况 {case} 不在当前文档中；请重新选择。",
+    'workbench.combination.factor-duplicate': "工况 {case} 被重复引用：组合的 factors 是\"工况名 → 系数\"的对象，同名只能有一项。",
+    'workbench.combination.factor-not-finite': "第 {index} 个分项的系数必须是有限数。",
+    'workbench.combination.factor-zero': "第 {index} 个分项的系数是 0：等于不参与组合，会在结果里静默消失。",
+    'workbench.combination.linear-add-nonlinear': "linear-add（线性叠加）不能引用{type}工况 {case}：非线性 / 时程结果不能按系数叠加，叠加在物理上无效（ADR-0024 §4 定为 error，不是 warning）。请改用 envelope / absolute-add 取包络，或把两条工况改写成串联（continuesFrom）。",
+    'workbench.combination.srss-nonmodal': "srss（平方和开方）只能引用模态 / 反应谱工况，{case} 是{type}工况；静力结果取平方和没有物理意义。请改用 linear-add / envelope，或改引用模态 / 反应谱工况。",
+    'workbench.combination.dialog.new-title': "新建荷载组合",
+    'workbench.combination.dialog.edit-title': "编辑荷载组合 · {name}",
+    'workbench.combination.dialog.kind': "叠加方式",
+    'workbench.combination.dialog.category': "规范类别",
+    'workbench.combination.dialog.factors': "工况分项（系数）",
+    'workbench.combination.dialog.no-cases': "文档里还没有荷载工况：先到「定义 → 工况…」建一条，再回来组组合。",
+    'workbench.combination.dialog.delete-factor': "删除第 {index} 个分项",
+    'workbench.combination.dialog.saved': "已保存荷载组合「{name}」（Ctrl+Z 撤销）",
+    'workbench.combination.dialog.no-facade': "openCombinationDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。",
+    'workbench.combination.dialog.no-source': "荷载组合：数据源没有组合编辑接口（缺 saveCombination），请确认宿主已升级 /api/struct/load-combinations。",
+
+    // ── 轴网生成对话框 ────────────────────────────────────────────────
+    'workbench.generate.title': "轴网生成",
+    'workbench.generate.span-count': "{axis} 向跨数",
+    'workbench.generate.span-count-invalid': "{axis} 向跨数必须是 1–{max} 的整数。",
+    'workbench.generate.story-count': "层数",
+    'workbench.generate.story-count-invalid': "层数必须是 1–{max} 的整数。",
+    'workbench.generate.span-invalid': "{axis} 向第 {index} 跨跨度必须为正（米）。",
+    'workbench.generate.height-invalid': "第 {index} 层层高必须为正（米）。",
+    'workbench.generate.base': '首层标高',
+    'workbench.generate.base-invalid': "首层标高必须是有限数值（米）。",
+    'workbench.generate.floor-dead': "楼面恒载",
+    'workbench.generate.floor-dead-invalid': "楼面恒载必须为正（kN/m²，正值向下）。",
+    'workbench.generate.aria-preview': "轴网预览",
+    'workbench.generate.preview-invalid': "参数有误，无法预演",
+    'workbench.generate.plan': "平面",
+    'workbench.generate.elevation': "立面（{count} 层）",
+    'workbench.generate.no-facade': "openGenerateDialog 需要 api.openDialog：请在客户端插件 facade 上转发平台对话框能力。",
+    'workbench.generate.no-source': "轴网生成：结构工作台数据源没有生成能力（缺 previewGeneration / generate）。请确认宿主已升级 /api/struct 端点，并给 api.structWorkbench 接上命令客户端。",
+    'workbench.generate.confirm-close': "参数未应用，确定关闭？",
+    'workbench.generate.preview-title': "轴网平面",
+    'workbench.generate.column': "柱",
+    'workbench.generate.beam': "梁",
+    'workbench.generate.slab': "楼板",
+    'workbench.generate.column-fixed': "柱脚固定",
+    'workbench.generate.apply-floor-dead': "施加楼面恒载",
+    'workbench.generate.material': "材料",
+    'workbench.generate.only-with-slabs': "（仅勾选楼板时可用）",
+    'workbench.generate.span-label': "第 {index} 跨",
+    'workbench.generate.height-label': "第 {index} 层",
+    'workbench.generate.unit-span': "跨",
+    'workbench.generate.unit-storey': "层",
+    'workbench.generate.section-height': "层高",
+    'workbench.generate.section-content': "生成内容",
+    'workbench.generate.section-defaults': "缺省定义",
+    'workbench.generate.previewing': "正在预演…",
+    'workbench.generate.preview-rejected': "无法预演：参数或服务端拒绝了本次生成。",
+    'workbench.generate.preview-not-yet': "尚未预演",
+    'workbench.generate.preview-auto-note': "参数变化后会自动预演（防抖 300 ms）。",
+    'workbench.generate.summary-counts': "将生成：{nodes} 节点 / {members} 构件 / {supports} 支座 / {slabs} 板",
+    'workbench.generate.summary-creates': "将新建：{list}",
+    'workbench.generate.summary-creates-none': "将新建：无（全部复用已有定义）",
+    'workbench.generate.summary-note': "X {x} 跨 × Y {y} 跨 · {stories} 层",
+    'workbench.generate.generating': "生成中…",
+    'workbench.generate.preview-failed': "生成预演失败，但服务端没有给出原因。",
+    'workbench.generate.failed': "生成失败，但服务端没有给出原因。",
+    'workbench.generate.done': "已生成 {nodes} 节点 / {members} 构件（Ctrl+Z 撤销）",
   },
   'en-US': {
     'workbench.file.open': 'Open…', // needs-review
@@ -1120,6 +1376,258 @@ export const workbenchMessages = {
     'workbench.tables.confirm-delete-load': 'Delete {description}?', // needs-review
     'workbench.tables.delete-load-unsupported': 'Deleting a load requires the host to provide the saveLoad interface (POST /api/struct/loads); the current data source has no upgrade endpoint.', // needs-review
     'workbench.tables.delete-load-failed': 'Failed to delete the load, but the server gave no reason.', // needs-review
+
+    'workbench.case.type.linear-static': "Linear static", // needs-review
+    'workbench.case.type.nonlinear-static': "Nonlinear static", // needs-review
+    'workbench.case.type.staged-construction': "Staged construction", // needs-review
+    'workbench.case.type.modal': "Modal", // needs-review
+    'workbench.case.type.response-spectrum': "Response spectrum", // needs-review
+    'workbench.case.type.buckling': "Buckling", // needs-review
+    'workbench.case.type.time-history': "Time history", // needs-review
+    'workbench.case.type.moving-load': "Moving load", // needs-review
+    'workbench.case.type.steady-state': "Steady state", // needs-review
+    'workbench.case.type.psd': "Power spectral density", // needs-review
+    'workbench.case.type.hyperstatic': "Hyperstatic", // needs-review
+    'workbench.case.type.unknown': "Unknown type", // needs-review
+    'workbench.case.type.moving-load-unimplemented': "Moving load (not implemented)", // needs-review
+    'workbench.case.type.steady-state-unimplemented': "Steady state (not implemented)", // needs-review
+    'workbench.case.type.psd-unimplemented': "Power spectral density (not implemented)", // needs-review
+    'workbench.case.type.hyperstatic-unimplemented': "Hyperstatic (not implemented)", // needs-review
+    'workbench.case.not-impl.moving-load': "Not implemented: requires influence lines and vehicle-load definitions; after saving, running the analysis is refused explicitly.", // needs-review
+    'workbench.case.not-impl.steady-state': "Not implemented: requires a frequency-sweep definition; after saving, running the analysis is refused explicitly.", // needs-review
+    'workbench.case.not-impl.psd': "Not implemented: requires a random-vibration spectrum definition; after saving, running the analysis is refused explicitly.", // needs-review
+    'workbench.case.not-impl.hyperstatic': "Not implemented: requires internal-force redistribution along a one-shot load path; after saving, running the analysis is refused explicitly.", // needs-review
+    'workbench.case.not-impl.displacement-control': "Not implemented: requires a target displacement and a lateral-force pattern; the kernel has no entry for it yet.", // needs-review
+    'workbench.case.mass.dead-live': "Dead + live", // needs-review
+    'workbench.case.method.eigen': "Eigenvalue", // needs-review
+    'workbench.case.method.ritz': "Ritz vectors", // needs-review
+    'workbench.case.spectrum-combination.cqc': "CQC (complete quadratic combination)", // needs-review
+    'workbench.case.spectrum-combination.srss': "SRSS (square root of sum of squares)", // needs-review
+    'workbench.case.spectrum-combination.abs': "ABS (sum of absolute values)", // needs-review
+    'workbench.case.linearity.linear': "Linear (from zero state; continuation forbidden)", // needs-review
+    'workbench.case.linearity.nonlinear': "Nonlinear (continuation allowed)", // needs-review
+    'workbench.case.th-method.direct': "Direct integration", // needs-review
+    'workbench.case.th-method.modal': "Mode superposition (FNA)", // needs-review
+    'workbench.case.load-application.full': "Full", // needs-review
+    'workbench.case.load-application.incremental': "Incremental (relative to predecessor end state)", // needs-review
+    'workbench.case.solution.standard': "Standard (force-controlled Newton)", // needs-review
+    'workbench.case.solution.p-delta': "P-Δ second order", // needs-review
+    'workbench.case.solution.arc-length': "Arc-length", // needs-review
+    'workbench.case.solution.displacement-control': "Displacement control (not implemented)", // needs-review
+    'workbench.case.spectrum-kind.acceleration': "Acceleration (m/s²)", // needs-review
+    'workbench.case.spectrum-kind.displacement': "Displacement (m)", // needs-review
+    'workbench.case.interpolation.linear': "Linear", // needs-review
+    'workbench.case.interpolation.log-log': "Log-log", // needs-review
+    'workbench.case.series.const': "Constant (a)", // needs-review
+    'workbench.case.series.linear': "Linear (a + b·t)", // needs-review
+    'workbench.case.series.trig': "Harmonic (a·sin(2πt/b + c))", // needs-review
+    'workbench.case.continue.linear-static': "A linear-static case starts from the zero state, so continuation is meaningless (ADR-0024 §3). To express \"construct first, load later\", use a continuation chain of nonlinear-static or nonlinear direct-integration time-history cases.", // needs-review
+    'workbench.case.continue.linear-time-history': "A linear time-history case starts from the zero state; continuation is forbidden (ADR-0024 §3). To inherit the predecessor state, change \"Linearity\" to nonlinear (FNA for mode superposition).", // needs-review
+    'workbench.case.continue.unsupported': "{label} has no \"continue from another case's end state\" semantics; only nonlinear-static and nonlinear direct-integration time-history cases can continue (ADR-0024 §3).", // needs-review
+    'workbench.case.spectrum.row': "Spectrum point row {index} must be two items \"period value\" (e.g. 0.1 2.5); it is currently {line}.", // needs-review
+    'workbench.case.spectrum.period': "The period in spectrum point row {index} must be a finite number ≥ 0 (unit s).", // needs-review
+    'workbench.case.spectrum.value': "The spectral value in spectrum point row {index} must be a finite non-negative number.", // needs-review
+    'workbench.case.spectrum.order': "Spectrum periods must be strictly increasing: row {index} has {period}, not greater than the previous {previous}. An out-of-order list puts the same period in different interpolation intervals.", // needs-review
+    'workbench.case.spectrum.empty': "A response spectrum needs at least one data point (each row \"period value\").", // needs-review
+    'workbench.case.no-members': "(no members in the document yet)", // needs-review
+    'workbench.case.time-load.label': "Time-load row {index}", // needs-review
+    'workbench.case.time-load.not-object': "{label} is not an object; delete it and add it again.", // needs-review
+    'workbench.case.time-load.no-member': "{label} has no target member: the load point must be a **member end** (node numbers change as members are added or removed). Available: {available}.", // needs-review
+    'workbench.case.time-load.member-missing': "The target member #{member} of {label} is not in the current document; available: {available}.", // needs-review
+    'workbench.case.time-load.end': "The member end of {label} must be i or j.", // needs-review
+    'workbench.case.time-load.direction': "The direction of {label} must be an integer 0–5 (UX/UY/UZ/RX/RY/RZ).", // needs-review
+    'workbench.case.time-load.kind': "The waveform of {label} must be const / linear / trig (currently {kind}).", // needs-review
+    'workbench.case.time-load.amplitude': "The amplitude a of {label} must be finite (N or N·m); it is used as the constant value / initial value / harmonic amplitude.", // needs-review
+    'workbench.case.time-load.period': "{label} is harmonic, so the period b must be a finite number > 0 (unit s); a·sin(2πt/b + c) is undefined without a positive period.", // needs-review
+    'workbench.case.time-load.slope': "The slope b of {label} must be finite (default 0).", // needs-review
+    'workbench.case.time-load.phase': "The phase c of {label} must be finite (unit rad).", // needs-review
+    'workbench.case.stage.empty': "The construction-stage sequence cannot be empty: at least one stage is required.", // needs-review
+    'workbench.case.stage.json': "The construction-stage sequence is not valid JSON: {error}", // needs-review
+    'workbench.case.stage.shape': "The construction-stage sequence must be a non-empty array (each stage needs at least a name).", // needs-review
+    'workbench.case.stage.object': "Stage {index} must be an object ({ name, activates?, deactivates?, loads? }).", // needs-review
+    'workbench.case.stage.name': "The name of stage {index} must be a non-empty string.", // needs-review
+    'workbench.case.name.empty': "The case name cannot be empty: it is the key for results, combinations and the dependency graph.", // needs-review
+    'workbench.case.name.duplicate': "Case {name} already exists: v4 identifies cases by name, so names must be unique. Choose another name.", // needs-review
+    'workbench.case.type.unknown-error': "Case type {type} is not recognised by this program.", // needs-review
+    'workbench.case.not-implemented': "Case type \"{label}\" is declared but **not implemented** (NOT_IMPLEMENTED): after saving, running the analysis is refused explicitly rather than silently treated as static. Use an implemented type.", // needs-review
+    'workbench.case.load.pattern-missing': "Pattern reference {index} has no pattern selected yet.", // needs-review
+    'workbench.case.load.pattern-unknown': "Load pattern {pattern} is not in the current document; select it again (or create the pattern first).", // needs-review
+    'workbench.case.load.pattern-duplicate': "Pattern {pattern} is referenced more than once: the loads would be silently summed; merge the factors or delete the extra entry.", // needs-review
+    'workbench.case.load.factor': "The factor of reference {index} must be a finite number (it cannot be blank).", // needs-review
+    'workbench.case.load.factor-zero': "The factor of reference {index} is 0: a zero factor equals not referencing the pattern, which would silently vanish from the results. To exclude the pattern, delete this reference.", // needs-review
+    'workbench.case.load.empty': "{label} must reference at least one load pattern: an empty case computes zero yet appears in the results as \"solved\".", // needs-review
+    'workbench.case.initial.missing': "The initial condition is \"inherit predecessor\", so choose the case to inherit (or switch back to \"from zero\").", // needs-review
+    'workbench.case.continue.self': "A case cannot continue from itself: self-reference makes the initial state indeterminate forever.", // needs-review
+    'workbench.case.continue.missing': "The predecessor case {target} is not in the current document; existing cases: {known}", // needs-review
+    'workbench.case.continue.wrong-type': "Case {target} has type {type}; continuation requires the predecessor to be nonlinear-static or nonlinear direct-integration time-history (linear / modal / buckling / response-spectrum / staged-construction states cannot be transferred, ADR-0024 §3).", // needs-review
+    'workbench.case.fna.predecessor': "FNA (mode-superposition time history) can only follow the FNA of the **same modal case**; predecessor {target} is not a mode-superposition time history.", // needs-review
+    'workbench.case.fna.modal-mismatch': "The FNA modalCase ({self}) must match the predecessor FNA case's modalCase ({predecessor}): with a different mode basis the state cannot be transferred.", // needs-review
+    'workbench.case.spec.num-steps': "The load-step count must be an integer ≥ 1.", // needs-review
+    'workbench.case.spec.tolerance': "The convergence tolerance must be a finite number > 0 (e.g. 1e-6).", // needs-review
+    'workbench.case.spec.max-iterations': "The iteration cap must be an integer ≥ 1.", // needs-review
+    'workbench.case.spec.num-modes': "The mode count must be an integer ≥ 1.", // needs-review
+    'workbench.case.spec.num-modes-max': "The mode count cannot exceed {max}.", // needs-review
+    'workbench.case.spec.buckling-modes': "The buckling mode count must be an integer ≥ 1.", // needs-review
+    'workbench.case.spec.buckling-modes-max': "The buckling mode count cannot exceed {max}.", // needs-review
+    'workbench.case.spec.reference-required': "Buckling requires a reference case: buckling factor = critical load ÷ load in the reference case.", // needs-review
+    'workbench.case.spec.reference-missing': "Reference case {case} is not in the current document; existing cases: {known}", // needs-review
+    'workbench.case.spec.reference-type': "Reference case {case} has type {type}; the buckling reference case must be linear-static or nonlinear-static (results of other types cannot serve as reference loads).", // needs-review
+    'workbench.case.spec.dt': "The time step dt must be a finite number > 0 (unit s).", // needs-review
+    'workbench.case.spec.steps': "The step count must be an integer ≥ 1 (total time = dt × steps).", // needs-review
+    'workbench.case.spec.modal-required': "The mode-superposition method must name a modal case.", // needs-review
+    'workbench.case.spec.modal-missing': "Modal case {case} is not in the current document.", // needs-review
+    'workbench.case.spec.modal-type': "Case {case} has type {type}; mode superposition requires a **modal** case.", // needs-review
+    'workbench.case.time-loads.empty': "The time-history case has neither time-series loads nor pattern references: without external loads no time-history response can be solved. Add one under \"Time-series loads\" (load point = member end) or reference a load pattern.", // needs-review
+    'workbench.case.spec.spectrum-modal-required': "The response spectrum must name the modal case that provides the mode shapes.", // needs-review
+    'workbench.case.spec.spectrum-modal-missing': "Modal case {case} is not in the current document.", // needs-review
+    'workbench.case.spec.spectrum-modal-type': "Case {case} has type {type}; the response spectrum combines modal results and must reference a **modal** case.", // needs-review
+    'workbench.case.spec.damping': "The modal damping ratio must be within [0, 1) (e.g. 0.05 = 5%).", // needs-review
+    'workbench.case.spec.spectrum-name': "The spectrum function name cannot be empty (kind = reference requires a named spectrum function).", // needs-review
+    'workbench.case.known-empty': "(empty)", // needs-review
+    'workbench.case.dialog.new-title': "New load case", // needs-review
+    'workbench.case.dialog.edit-title': "Edit load case · {name}", // needs-review
+    'workbench.case.dialog.add': "+ Add", // needs-review
+    'workbench.case.dialog.initial-title': "Initial condition", // needs-review
+    'workbench.case.dialog.initial-zero': "From zero", // needs-review
+    'workbench.case.dialog.initial-continue': "Inherit predecessor end state", // needs-review
+    'workbench.case.dialog.params-title': "Type parameters", // needs-review
+    'workbench.case.dialog.list-title': "Cases ({count})", // needs-review
+    'workbench.case.dialog.new': "+ New", // needs-review
+    'workbench.case.dialog.list-empty': "No cases in the document yet.", // needs-review
+    'workbench.case.dialog.unnamed-row': "(row {index} has no name)", // needs-review
+    'workbench.case.dialog.delete-load': "Delete pattern reference {index}", // needs-review
+    'workbench.case.dialog.loads-empty': "No load patterns referenced yet.", // needs-review
+    'workbench.case.dialog.choose-predecessor': "— Choose predecessor case —", // needs-review
+    'workbench.case.dialog.no-cases': "(no available cases in the document yet)", // needs-review
+    'workbench.case.dialog.case-name-placeholder': "Choose or type a case name", // needs-review
+    'workbench.case.dialog.th-caption': "Time-series loads (load point = member end)", // needs-review
+    'workbench.case.dialog.choose-member': "— Choose member —", // needs-review
+    'workbench.case.dialog.member-not-in-doc': "#{id} (not in document)", // needs-review
+    'workbench.case.dialog.end-i': "End i (start)", // needs-review
+    'workbench.case.dialog.end-j': "End j (end)", // needs-review
+    'workbench.case.dialog.period-b': "Period b (s)", // needs-review
+    'workbench.case.dialog.phase-c': "Phase c (rad)", // needs-review
+    'workbench.case.dialog.old-node': "Old node #{node}", // needs-review
+    'workbench.case.dialog.old-node-hint': "This load comes from an old document (applied by derived node number, not a member end). Saving keeps this node number as a memo: if the node number resolved from the current member end differs, the result reports a \"mapping change\".", // needs-review
+    'workbench.case.dialog.delete-th': "Delete time-load row {index}", // needs-review
+    'workbench.case.dialog.th-empty': "No time-series loads yet: click \"+ Add time-load\" and choose the member end, direction and waveform.", // needs-review
+    'workbench.case.dialog.add-th': "+ Add time-load", // needs-review
+    'workbench.case.dialog.params-linear-static': "Linear static has no type-specific parameters: loads and factors come from the pattern references above.", // needs-review
+    'workbench.case.dialog.num-steps': "Load steps", // needs-review
+    'workbench.case.dialog.tolerance': "Convergence tolerance", // needs-review
+    'workbench.case.dialog.max-iterations': "Iteration cap", // needs-review
+    'workbench.case.dialog.load-application': "Load application", // needs-review
+    'workbench.case.dialog.solution': "Solution strategy", // needs-review
+    'workbench.case.dialog.nonlinear-note': "P-Δ / arc-length sub-parameters follow the solve-contract defaults; to change them, write JSON through the tool table.", // needs-review
+    'workbench.case.dialog.num-modes': "Mode count", // needs-review
+    'workbench.case.dialog.mass-source': "Mass source", // needs-review
+    'workbench.case.dialog.method': "Extraction method", // needs-review
+    'workbench.case.dialog.modal-note': "Modal is a global eigenvalue analysis: it does not produce displacement results per load case.", // needs-review
+    'workbench.case.dialog.buckling-modes': "Buckling mode count", // needs-review
+    'workbench.case.dialog.reference': "Reference case", // needs-review
+    'workbench.case.dialog.reference-note': "Buckling factor = critical load ÷ load in the reference case. The reference case must be linear-static or nonlinear-static.", // needs-review
+    'workbench.case.dialog.linearity': "Linearity", // needs-review
+    'workbench.case.dialog.integration': "Integration method", // needs-review
+    'workbench.case.dialog.modal-case': "Modal case", // needs-review
+    'workbench.case.dialog.dt': "Time step", // needs-review
+    'workbench.case.dialog.steps': "Steps", // needs-review
+    'workbench.case.dialog.th-note': "Load points use **member ends** (stable document entities): node numbers are renumbered as members are added or removed, so loads are no longer applied by node number. Linear time history forbids continuation; only nonlinear direct integration / FNA can inherit the predecessor end state (ADR-0024 §3).", // needs-review
+    'workbench.case.dialog.spectrum-combination': "Mode combination", // needs-review
+    'workbench.case.dialog.damping': "Damping ratio", // needs-review
+    'workbench.case.dialog.spectrum-data': "Spectrum data", // needs-review
+    'workbench.case.dialog.spectrum-reference': "Named spectrum function (reference)", // needs-review
+    'workbench.case.dialog.spectrum-name': "Spectrum function name", // needs-review
+    'workbench.case.dialog.interpolation': "Interpolation", // needs-review
+    'workbench.case.dialog.spectrum-points': "Spectrum points (each row: period value; periods strictly increasing)", // needs-review
+    'workbench.case.dialog.spectrum-note': "This platform only understands \"point list + interpolation + dimension\" and has no built-in code spectrum; code spectra are generated by code plugins and imported.", // needs-review
+    'workbench.case.dialog.stages': "Stage sequence (JSON: each stage { name, activates?, deactivates?, loads? }, array order = construction order)", // needs-review
+    'workbench.case.dialog.stages-note': "Stages carry **increments** only: activates = member ids newly activated in this stage, loads = load patterns newly added in this stage.", // needs-review
+    'workbench.case.dialog.not-implemented': "This type is not implemented; parameters cannot be set.", // needs-review
+    'workbench.case.dialog.inherit-note': "When continuing, this case's loads are **incremental**: displacement / stress / internal forces / nonlinear history continue from the predecessor end state.", // needs-review
+    'workbench.case.dialog.save-failed': "Save failed, but the server gave no reason.", // needs-review
+    'workbench.case.dialog.saved': "Saved load case \"{name}\" (Ctrl+Z to undo)", // needs-review
+    'workbench.case.dialog.saved-mark': "Saved (not closed)", // needs-review
+    'workbench.case.dialog.no-facade': "openCaseDialog needs api.openDialog: forward the platform dialog capability on the client plugin facade.", // needs-review
+    'workbench.case.dialog.no-source': "Case: the data source has no case-edit interface (saveCase missing); make sure the host upgraded /api/struct/load-cases.", // needs-review
+
+    'workbench.combination.kind.linear-add': "Linear superposition", // needs-review
+    'workbench.combination.kind.envelope': "Envelope", // needs-review
+    'workbench.combination.kind.absolute-add': "Absolute-value superposition", // needs-review
+    'workbench.combination.kind.srss': "Square root of sum of squares (SRSS)", // needs-review
+    'workbench.combination.kind.srss-label': "Square root of sum of squares", // needs-review
+    'workbench.combination.kind.linear-add-hint': "Linear addition by factor; cannot reference nonlinear / time-history cases (ADR-0024 §4).", // needs-review
+    'workbench.combination.kind.envelope-hint': "Per-component maximum / minimum over cases (envelope); may span any case type.", // needs-review
+    'workbench.combination.kind.absolute-add-hint': "Addition by absolute factor; may span any case type.", // needs-review
+    'workbench.combination.kind.srss-hint': "Meaningful only for modal / response-spectrum results: a square root of sums of static results has no physical meaning.", // needs-review
+    'workbench.combination.category.uncategorized': "(uncategorized)", // needs-review
+    'workbench.combination.category.other': "Other", // needs-review
+    'workbench.combination.name-empty': "The combination name cannot be empty: results are indexed by name.", // needs-review
+    'workbench.combination.name-taken': "Case / combination {name} is already taken: combination names share one index with case names in the results, so they must be unique.", // needs-review
+    'workbench.combination.kind-unknown': "Combination kind {kind} is not recognised by this program.", // needs-review
+    'workbench.combination.category-unknown': "Code category {category} is not recognised by this program.", // needs-review
+    'workbench.combination.empty': "A combination needs at least one case factor: an empty combination silently vanishes from the results.", // needs-review
+    'workbench.combination.factor-no-case': "Factor {index} has no case selected yet.", // needs-review
+    'workbench.combination.factor-unknown-case': "Case {case} is not in the current document; select it again.", // needs-review
+    'workbench.combination.factor-duplicate': "Case {case} is referenced more than once: the factors object maps case name → factor, so a name can appear only once.", // needs-review
+    'workbench.combination.factor-not-finite': "The factor of item {index} must be a finite number.", // needs-review
+    'workbench.combination.factor-zero': "The factor of item {index} is 0: it does not participate in the combination and silently vanishes from the results.", // needs-review
+    'workbench.combination.linear-add-nonlinear': "linear-add (linear superposition) cannot reference a {type} case {case}: nonlinear / time-history results cannot be added by factor, and the addition is physically invalid (ADR-0024 §4 makes it an error, not a warning). Use envelope / absolute-add, or rewrite the two cases as a chain (continuesFrom).", // needs-review
+    'workbench.combination.srss-nonmodal': "srss (square root of sum of squares) can only reference modal / response-spectrum cases; {case} is a {type} case, and a square root of sums of static results has no physical meaning. Use linear-add / envelope, or reference modal / response-spectrum cases.", // needs-review
+    'workbench.combination.dialog.new-title': "New load combination", // needs-review
+    'workbench.combination.dialog.edit-title': "Edit load combination · {name}", // needs-review
+    'workbench.combination.dialog.kind': "Combination kind", // needs-review
+    'workbench.combination.dialog.category': "Code category", // needs-review
+    'workbench.combination.dialog.factors': "Case factors (factor)", // needs-review
+    'workbench.combination.dialog.no-cases': "No load cases in the document yet: create one under \"Definitions → Case…\" first, then come back to build the combination.", // needs-review
+    'workbench.combination.dialog.delete-factor': "Delete factor {index}", // needs-review
+    'workbench.combination.dialog.saved': "Saved load combination \"{name}\" (Ctrl+Z to undo)", // needs-review
+    'workbench.combination.dialog.no-facade': "openCombinationDialog needs api.openDialog: forward the platform dialog capability on the client plugin facade.", // needs-review
+    'workbench.combination.dialog.no-source': "Combination: the data source has no combination-edit interface (saveCombination missing); make sure the host upgraded /api/struct/load-combinations.", // needs-review
+
+    'workbench.generate.title': "Grid generation", // needs-review
+    'workbench.generate.span-count': "{axis}-direction span count", // needs-review
+    'workbench.generate.span-count-invalid': "The {axis}-direction span count must be an integer from 1 to {max}.", // needs-review
+    'workbench.generate.story-count': "Storey count", // needs-review
+    'workbench.generate.story-count-invalid': "The storey count must be an integer from 1 to {max}.", // needs-review
+    'workbench.generate.span-invalid': "The span of {axis}-direction bay {index} must be positive (m).", // needs-review
+    'workbench.generate.height-invalid': "The storey height of storey {index} must be positive (m).", // needs-review
+    'workbench.generate.base-invalid': "The base elevation must be a finite number (m).", // needs-review
+    'workbench.generate.floor-dead': "Floor dead load", // needs-review
+    'workbench.generate.floor-dead-invalid': "The floor dead load must be positive (kN/m², positive downwards).", // needs-review
+    'workbench.generate.aria-preview': "Grid preview", // needs-review
+    'workbench.generate.preview-invalid': "Invalid parameters; cannot preview", // needs-review
+    'workbench.generate.plan': "Plan", // needs-review
+    'workbench.generate.elevation': "Elevation ({count} storeys)", // needs-review
+    'workbench.generate.no-facade': "openGenerateDialog needs api.openDialog: forward the platform dialog capability on the client plugin facade.", // needs-review
+    'workbench.generate.no-source': "Grid generation: the struct-workbench data source has no generation capability (previewGeneration / generate missing). Make sure the host upgraded the /api/struct endpoints and wired a command client into api.structWorkbench.", // needs-review
+    'workbench.generate.confirm-close': "Parameters are not applied. Close anyway?", // needs-review
+    'workbench.generate.preview-title': "Grid plan", // needs-review
+    'workbench.generate.column': "Column", // needs-review
+    'workbench.generate.beam': "Beam", // needs-review
+    'workbench.generate.slab': "Slab", // needs-review
+    'workbench.generate.column-fixed': "Column bases fixed", // needs-review
+    'workbench.generate.apply-floor-dead': "Apply floor dead load", // needs-review
+    'workbench.generate.material': "Material", // needs-review
+    'workbench.generate.only-with-slabs': "(available only when Slab is checked)", // needs-review
+    'workbench.generate.span-label': "Bay {index}", // needs-review
+    'workbench.generate.height-label': "Storey {index}", // needs-review
+    'workbench.generate.unit-span': "spans", // needs-review
+    'workbench.generate.unit-storey': "storeys", // needs-review
+    'workbench.generate.section-height': "Storey heights", // needs-review
+    'workbench.generate.section-content': "Generation content", // needs-review
+    'workbench.generate.section-defaults': "Default definitions", // needs-review
+    'workbench.generate.previewing': "Previewing…", // needs-review
+    'workbench.generate.preview-rejected': "Cannot preview: the parameters or the server rejected this generation.", // needs-review
+    'workbench.generate.preview-not-yet': "Not previewed yet", // needs-review
+    'workbench.generate.preview-auto-note': "Preview updates automatically when parameters change (300 ms debounce).", // needs-review
+    'workbench.generate.summary-counts': "Will generate: {nodes} nodes / {members} members / {supports} supports / {slabs} slabs", // needs-review
+    'workbench.generate.summary-creates': "Will create: {list}", // needs-review
+    'workbench.generate.summary-creates-none': "Will create: none (all reuse existing definitions)", // needs-review
+    'workbench.generate.summary-note': "X {x} spans × Y {y} spans · {stories} storeys", // needs-review
+    'workbench.generate.generating': "Generating…", // needs-review
+    'workbench.generate.preview-failed': "Preview failed, but the server gave no reason.", // needs-review
+    'workbench.generate.failed': "Generation failed, but the server gave no reason.", // needs-review
+    'workbench.generate.done': "Generated {nodes} nodes / {members} members (Ctrl+Z to undo)", // needs-review
   },
 }
 
