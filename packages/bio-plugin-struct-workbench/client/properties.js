@@ -40,36 +40,41 @@ import {
 import { h } from './vdom.js'
 
 const MEMBER_KIND_LABELS = {
-  beam: '梁',
-  column: '柱',
-  brace: '支撑',
-  wall: '墙',
-  slab: '板',
-  foundation: '基础',
-  truss: '桁架杆',
+  beam: 'workbench.beam',
+  column: 'workbench.column',
+  brace: 'workbench.brace',
+  wall: 'workbench.wall',
+  slab: 'workbench.slab',
+  foundation: 'workbench.foundation',
+  truss: 'workbench.truss',
 }
 
 const MATERIAL_KIND_LABELS = {
-  concrete: '混凝土',
-  steel: '钢',
-  composite: '组合',
+  concrete: 'workbench.material.concrete',
+  steel: 'workbench.material.steel',
+  composite: 'workbench.material.composite',
 }
 
 const GROUP_KIND_LABELS = {
-  storey: '楼层',
-  span: '跨',
-  panel: '节间',
-  array: '阵列',
+  storey: 'workbench.group.storey',
+  span: 'workbench.group.span',
+  panel: 'workbench.group.panel',
+  array: 'workbench.group.array',
 }
 
 /** 构件行为（`DocumentMember.behavior`）的可读说明。缺省参与刚度。 */
 const MEMBER_BEHAVIOR_LABELS = {
-  structural: '参与刚度',
-  'load-only': '虚面（只导荷，不参与刚度）',
+  structural: 'workbench.behavior.structural',
+  'load-only': 'workbench.behavior.load-only',
 }
 
+/**
+ * 取显示名：表里存 i18n key，调用时才翻译（语言切换只重画不重新 import）。
+ */
 function labelFor(map, kind) {
-  return map[kind] ?? (typeof kind === 'string' ? kind : '未知')
+  const key = map[kind]
+  if (key !== undefined) return t(key)
+  return typeof kind === 'string' ? kind : t('workbench.unknown')
 }
 
 function asArray(value) {
@@ -102,8 +107,8 @@ function buildMultiSelectionProperties(document, selectionSet) {
   const members = memberIds.map((id) => findById(document.members, id)).filter(Boolean)
 
   const rows = [
-    row('构件', `${memberIds.length} 个`),
-    row('节点', `${nodeIds.length} 个`),
+    row(t('workbench.tree.members'), t('workbench.count-items', { count: memberIds.length })),
+    row(t('workbench.tree.nodes'), t('workbench.count-items', { count: nodeIds.length })),
   ]
 
   // 共同截面/材料：只在**全部构件都存在且引用一致**时给出具体名字。
@@ -117,45 +122,51 @@ function buildMultiSelectionProperties(document, selectionSet) {
   }
   const sectionRef = commonRef('sectionId')
   if (sectionRef.state === 'missing') {
-    rows.push(row('共同截面', '未指定'))
+    rows.push(row(t('workbench.common-section'), t('workbench.unspecified')))
   } else if (sectionRef.state === 'same') {
     const section = findById(document.sections, sectionRef.id)
     rows.push(
       row(
-        '共同截面',
+        t('workbench.common-section'),
         section === undefined
-          ? `#${String(sectionRef.id)}（不在文档中）`
-          : `${String(section.name ?? '未命名截面')} #${String(section.id)}`,
+          ? `#${String(sectionRef.id)}${t('workbench.not-in-document')}`
+          : `${String(section.name ?? t('workbench.unnamed-section'))} #${String(section.id)}`,
       ),
     )
   } else if (sectionRef.state === 'different') {
-    rows.push(row('共同截面', '不一致（多根构件引用不同截面）'))
+    rows.push(row(t('workbench.common-section'), t('workbench.inconsistent-sections')))
   }
   const materialRef = commonRef('materialId')
   if (materialRef.state === 'missing') {
-    rows.push(row('共同材料', '未指定'))
+    rows.push(row(t('workbench.common-material'), t('workbench.unspecified')))
   } else if (materialRef.state === 'same') {
     const material = findById(document.materials, materialRef.id)
     rows.push(
       row(
-        '共同材料',
+        t('workbench.common-material'),
         material === undefined
-          ? `#${String(materialRef.id)}（不在文档中）`
-          : `${String(material.name ?? '未命名材料')} #${String(material.id)}`,
+          ? `#${String(materialRef.id)}${t('workbench.not-in-document')}`
+          : `${String(material.name ?? t('workbench.unnamed-material'))} #${String(material.id)}`,
       ),
     )
   } else if (materialRef.state === 'different') {
-    rows.push(row('共同材料', '不一致（多根构件引用不同材料）'))
+    rows.push(row(t('workbench.common-material'), t('workbench.inconsistent-materials')))
   }
 
   const count = memberIds.length + nodeIds.length
   return {
     empty: false,
     message:
-      `已选 ${memberIds.length} 个构件` +
-      (nodeIds.length > 0 ? `（${nodeIds.length} 个节点）` : '') +
-      '。要看单根的全部字段，请在模型树或构件表里点它。',
-    title: `已选 ${count} 个（${memberIds.length} 构件 / ${nodeIds.length} 节点）`,
+      t('workbench.properties.selected-members', { members: memberIds.length }) +
+      (nodeIds.length > 0
+        ? t('workbench.properties.selected-nodes', { nodes: nodeIds.length })
+        : '') +
+      t('workbench.properties.selection-hint'),
+    title: t('workbench.properties.selection-title', {
+      count,
+      members: memberIds.length,
+      nodes: nodeIds.length,
+    }),
     rows,
   }
 }
@@ -168,27 +179,33 @@ function buildMultiSelectionProperties(document, selectionSet) {
  * 缺字段时如实写"未知"，不拼一个看起来完整的假来源。
  */
 export function formatOrigin(origin) {
-  if (origin === undefined || origin === null) return '手工填写（未记录来源）'
+  if (origin === undefined || origin === null) return t('workbench.manual-origin')
   const kind = origin.kind
   if (kind === 'manual') {
     return typeof origin.note === 'string' && origin.note.length > 0
-      ? `手工填写（${origin.note}）`
-      : '手工填写'
+      ? t('workbench.manual-origin-note', { note: origin.note })
+      : t('workbench.manual-origin-short')
   }
   if (kind === 'library') {
     const libraryId =
       typeof origin.libraryId === 'string' && origin.libraryId.length > 0
         ? origin.libraryId
-        : '未知库'
+        : t('workbench.unknown-library')
     const libraryVersion =
       typeof origin.libraryVersion === 'string' && origin.libraryVersion.length > 0
         ? origin.libraryVersion
-        : '版本未知'
+        : t('workbench.unknown-version')
     const entryId =
-      typeof origin.entryId === 'string' && origin.entryId.length > 0 ? origin.entryId : '未知'
-    return `库 ${libraryId} ${libraryVersion} · 条目 ${entryId}`
+      typeof origin.entryId === 'string' && origin.entryId.length > 0
+        ? origin.entryId
+        : t('workbench.unknown')
+    return t('workbench.library-origin', {
+      library: libraryId,
+      version: libraryVersion,
+      entry: entryId,
+    })
   }
-  return `未知来源（${String(kind)}）`
+  return t('workbench.unknown-origin', { kind: String(kind) })
 }
 
 /**
@@ -200,12 +217,15 @@ export function formatOrigin(origin) {
 export function sectionDimensions(section) {
   const params = section?.params ?? {}
   const entries = Object.entries(params).filter(([, value]) => finiteNumber(value) !== undefined)
-  if (entries.length === 0) return '未给出尺寸'
+  if (entries.length === 0) return t('workbench.dimensions-missing')
 
   const b = finiteNumber(params['b'])
   const height = finiteNumber(params['h'])
   if (section?.shape === 'rect' && b !== undefined && height !== undefined) {
-    return `宽 ${toDisplayLength(b)} × 高 ${toDisplayLength(height)}`
+    return t('workbench.rect-dimensions', {
+      width: toDisplayLength(b),
+      height: toDisplayLength(height),
+    })
   }
 
   return entries.map(([key, value]) => `${key} ${toDisplayLength(value)}`).join(' · ')
@@ -254,8 +274,8 @@ export function buildProperties(view) {
   if (document === null || document === undefined) {
     return {
       empty: true,
-      message: view?.documentError ?? '尚未打开项目文档，无法显示属性。',
-      title: '属性',
+      message: view?.documentError ?? t('workbench.properties.no-document'),
+      title: t('workbench.properties.title'),
       rows: [],
     }
   }
@@ -275,8 +295,8 @@ export function buildProperties(view) {
   if (selection === null || selection === undefined) {
     return {
       empty: false,
-      message: '未选中实体：在模型树中点击构件，或选择截面/材料。',
-      title: '属性',
+      message: t('workbench.properties.no-selection'),
+      title: t('workbench.properties.title'),
       rows: [],
     }
   }
@@ -289,8 +309,8 @@ export function buildProperties(view) {
     if (member === undefined) {
       return {
         empty: false,
-        message: `选中的构件 #${String(id ?? '?')} 不在当前文档中（可能已被删除），请重新选择。`,
-        title: '属性',
+        message: t('workbench.properties.member-missing', { id: String(id ?? '?') }),
+        title: t('workbench.properties.title'),
         rows: [],
       }
     }
@@ -298,33 +318,48 @@ export function buildProperties(view) {
     const section = findById(document.sections, member.sectionId)
     const material = findById(document.materials, member.materialId)
     const rows = [
-      row('实体', `构件 #${String(member.id)}`),
-      row('名称', typeof member.name === 'string' && member.name.length > 0 ? member.name : '—'),
-      row('种类', labelFor(MEMBER_KIND_LABELS, member.kind)),
+      row(t('workbench.entity'), t('workbench.entity-member', { id: String(member.id) })),
+      row(
+        t('workbench.name'),
+        typeof member.name === 'string' && member.name.length > 0 ? member.name : '—',
+      ),
+      row(t('workbench.kind'), labelFor(MEMBER_KIND_LABELS, member.kind)),
     ]
 
     // NaN/Infinity 的引用 id 与"没填"同义：显示"未指定"，不显示 #NaN。
     const sectionId = finiteNumber(member.sectionId)
     const materialId = finiteNumber(member.materialId)
     if (sectionId === undefined) {
-      rows.push(row('截面', '未指定'))
+      rows.push(row(t('workbench.section'), t('workbench.unspecified')))
     } else if (section === undefined) {
-      rows.push(row('截面', `#${String(sectionId)}（不在文档中）`))
+      rows.push(row(t('workbench.section'), `#${String(sectionId)}${t('workbench.not-in-document')}`))
     } else {
-      rows.push(row('截面', `${String(section.name ?? '未命名截面')} #${String(section.id)}`))
-      rows.push(row('尺寸', sectionDimensions(section)))
-      rows.push(row('截面来源', formatOrigin(section.origin)))
+      rows.push(
+        row(
+          t('workbench.section'),
+          `${String(section.name ?? t('workbench.unnamed-section'))} #${String(section.id)}`,
+        ),
+      )
+      rows.push(row(t('workbench.dimensions'), sectionDimensions(section)))
+      rows.push(row(t('workbench.section-source'), formatOrigin(section.origin)))
     }
 
     if (materialId === undefined) {
-      rows.push(row('材料', '未指定'))
+      rows.push(row(t('workbench.material'), t('workbench.unspecified')))
     } else if (material === undefined) {
-      rows.push(row('材料', `#${String(materialId)}（不在文档中）`))
+      rows.push(
+        row(t('workbench.material'), `#${String(materialId)}${t('workbench.not-in-document')}`),
+      )
     } else {
-      rows.push(row('材料', `${String(material.name ?? '未命名材料')} #${String(material.id)}`))
-      rows.push(row('弹性模量 E', toDisplayModulus(material.E)))
-      rows.push(row('密度', toDisplayDensity(material.density)))
-      rows.push(row('材料来源', formatOrigin(material.origin)))
+      rows.push(
+        row(
+          t('workbench.material'),
+          `${String(material.name ?? t('workbench.unnamed-material'))} #${String(material.id)}`,
+        ),
+      )
+      rows.push(row(t('workbench.elastic-modulus'), toDisplayModulus(material.E)))
+      rows.push(row(t('workbench.density'), toDisplayDensity(material.density)))
+      rows.push(row(t('workbench.material-source'), formatOrigin(material.origin)))
     }
 
     // 设计稿 01 的五个高频项：截面 / 材料 / β / 偏心 / 行为。
@@ -332,10 +367,18 @@ export function buildProperties(view) {
     // 所以这里不显示"释放"这一行——显示"两端固接"会把"文档里没有这个字段"
     // 说成一个已知事实。
     rows.push(row('β', member.beta === undefined ? '0°' : toDisplayAngle(member.beta)))
-    rows.push(row('偏心', formatOffsets(member.offsets)))
-    rows.push(row('行为', labelFor(MEMBER_BEHAVIOR_LABELS, member.behavior ?? 'structural')))
+    rows.push(row(t('workbench.offset'), formatOffsets(member.offsets)))
+    rows.push(
+      row(t('workbench.behavior'), labelFor(MEMBER_BEHAVIOR_LABELS, member.behavior ?? 'structural')),
+    )
 
-    const highLabels = ['截面', '材料', 'β', '偏心', '行为']
+    const highLabels = [
+      t('workbench.section'),
+      t('workbench.material'),
+      'β',
+      t('workbench.offset'),
+      t('workbench.behavior'),
+    ]
     const highRows = highLabels
       .map((label) => rows.find((item) => item.label === label))
       .filter((item) => item !== undefined)
@@ -347,7 +390,7 @@ export function buildProperties(view) {
       empty: false,
       message: '',
       // 紧凑形态隐藏了"实体"行，标题必须自己带上编号：否则用户看不出选的是哪根。
-      title: `构件 #${String(member.id)}${memberName}`,
+      title: t('workbench.member-title', { id: String(member.id) }) + memberName,
       rows,
       highRows,
       moreRows,
@@ -360,9 +403,8 @@ export function buildProperties(view) {
     if (node === undefined) {
       return {
         empty: false,
-        message:
-          `选中的节点 #${String(id ?? '?')} 不在当前文档的节点视图中（几何可能已变），请重新选择。`,
-        title: '属性',
+        message: t('workbench.properties.node-missing', { id: String(id ?? '?') }),
+        title: t('workbench.properties.title'),
         rows: [],
       }
     }
@@ -370,29 +412,45 @@ export function buildProperties(view) {
       .map((memberId) => findById(document.members, memberId))
       .filter((item) => item !== undefined)
     const rows = [
-      row('实体', `节点 #${String(node.id)}`),
-      row('坐标', `${toDisplayPoint(node.point)} m`),
-      row('关联构件', `${node.memberIds.length} 根`),
-      row('关联支座', `${node.supportIds.length} 个`),
-      ...(node.linkIds.length === 0 ? [] : [row('关联连接', `${node.linkIds.length} 个`)]),
+      row(t('workbench.entity'), t('workbench.entity-node', { id: String(node.id) })),
+      row(t('workbench.coordinates'), `${toDisplayPoint(node.point)} m`),
+      row(t('workbench.node-members'), t('workbench.count-roots', { count: node.memberIds.length })),
+      row(t('workbench.node-supports'), t('workbench.count-items', { count: node.supportIds.length })),
+      ...(node.linkIds.length === 0
+        ? []
+        : [row(t('workbench.node-links'), t('workbench.count-items', { count: node.linkIds.length }))]),
       ...(connected.length === 0
         ? []
         : [
             row(
-              '构件列表',
+              t('workbench.properties.connected-members'),
               connected
-                .map((member) => `#${String(member.id)} ${labelFor(MEMBER_KIND_LABELS, member.kind)}`)
-                .join('、'),
+                .map((member) =>
+                  t('workbench.properties.member-item', {
+                    id: String(member.id),
+                    kind: labelFor(MEMBER_KIND_LABELS, member.kind),
+                  }),
+                )
+                .join(t('workbench.list-separator')),
             ),
           ]),
     ]
     return {
       empty: false,
       message: '',
-      title: `节点 #${String(node.id)}`,
+      title: t('workbench.node-title', { id: String(node.id) }),
       rows,
-      highRows: rows.filter((item) => ['坐标', '关联构件', '关联支座'].includes(item.label)),
-      moreRows: rows.filter((item) => !['坐标', '关联构件', '关联支座'].includes(item.label)),
+      highRows: rows.filter((item) =>
+        [t('workbench.coordinates'), t('workbench.node-members'), t('workbench.node-supports')].includes(
+          item.label,
+        ),
+      ),
+      moreRows: rows.filter(
+        (item) =>
+          ![t('workbench.coordinates'), t('workbench.node-members'), t('workbench.node-supports')].includes(
+            item.label,
+          ),
+      ),
     }
   }
 
@@ -401,21 +459,21 @@ export function buildProperties(view) {
     if (section === undefined) {
       return {
         empty: false,
-        message: `选中的截面 #${String(id ?? '?')} 不在当前文档中（可能已被删除），请重新选择。`,
-        title: '属性',
+        message: t('workbench.properties.section-missing', { id: String(id ?? '?') }),
+        title: t('workbench.properties.title'),
         rows: [],
       }
     }
     return {
       empty: false,
       message: '',
-      title: `截面 ${String(section.name ?? `#${section.id}`)}`,
+      title: t('workbench.section-title', { name: String(section.name ?? `#${section.id}`) }),
       rows: [
-        row('实体', `截面 #${String(section.id)}`),
-        row('名称', String(section.name ?? '—')),
-        row('形状', String(section.shape ?? '未知')),
-        row('尺寸', sectionDimensions(section)),
-        row('来源', formatOrigin(section.origin)),
+        row(t('workbench.entity'), t('workbench.entity-section', { id: String(section.id) })),
+        row(t('workbench.name'), String(section.name ?? '—')),
+        row(t('workbench.shape'), String(section.shape ?? t('workbench.unknown-shape'))),
+        row(t('workbench.dimensions'), sectionDimensions(section)),
+        row(t('workbench.source'), formatOrigin(section.origin)),
       ],
     }
   }
@@ -425,8 +483,8 @@ export function buildProperties(view) {
     if (material === undefined) {
       return {
         empty: false,
-        message: `选中的材料 #${String(id ?? '?')} 不在当前文档中（可能已被删除），请重新选择。`,
-        title: '属性',
+        message: t('workbench.properties.material-missing', { id: String(id ?? '?') }),
+        title: t('workbench.properties.title'),
         rows: [],
       }
     }
@@ -435,16 +493,19 @@ export function buildProperties(view) {
     return {
       empty: false,
       message: '',
-      title: `材料 ${String(material.name ?? `#${material.id}`)}`,
+      title: t('workbench.material-title', { name: String(material.name ?? `#${material.id}`) }),
       rows: [
-        row('实体', `材料 #${String(material.id)}`),
-        row('名称', String(material.name ?? '—')),
-        row('种类', labelFor(MATERIAL_KIND_LABELS, material.kind)),
-        row('弹性模量 E', toDisplayModulus(material.E)),
-        row('密度', toDisplayDensity(material.density)),
-        row('泊松比 ν', nu === undefined ? '未给出' : String(nu)),
-        row('线膨胀系数 αT', alphaT === undefined ? '未给出' : `${alphaT} 1/K`),
-        row('来源', formatOrigin(material.origin)),
+        row(t('workbench.entity'), t('workbench.entity-material', { id: String(material.id) })),
+        row(t('workbench.name'), String(material.name ?? '—')),
+        row(t('workbench.kind'), labelFor(MATERIAL_KIND_LABELS, material.kind)),
+        row(t('workbench.elastic-modulus'), toDisplayModulus(material.E)),
+        row(t('workbench.density'), toDisplayDensity(material.density)),
+        row(t('workbench.poisson-ratio'), nu === undefined ? t('workbench.not-given') : String(nu)),
+        row(
+          t('workbench.thermal-expansion'),
+          alphaT === undefined ? t('workbench.not-given') : `${alphaT} 1/K`,
+        ),
+        row(t('workbench.source'), formatOrigin(material.origin)),
       ],
     }
   }
@@ -455,7 +516,7 @@ export function buildProperties(view) {
       return {
         empty: false,
         message: t('workbench.link.missing', { id: String(id ?? '?') }),
-        title: '属性',
+        title: t('workbench.properties.title'),
         rows: [],
         warnings: [],
       }
@@ -491,8 +552,8 @@ export function buildProperties(view) {
     if (group === undefined) {
       return {
         empty: false,
-        message: `选中的分组 #${String(id ?? '?')} 不在当前文档中（可能已被删除），请重新选择。`,
-        title: '属性',
+        message: t('workbench.properties.group-missing', { id: String(id ?? '?') }),
+        title: t('workbench.properties.title'),
         rows: [],
       }
     }
@@ -503,24 +564,25 @@ export function buildProperties(view) {
     return {
       empty: false,
       message: '',
-      title: `分组 ${String(group.name ?? `#${group.id}`)}`,
+      title: t('workbench.group-title', { name: String(group.name ?? `#${group.id}`) }),
       rows: [
-        row('实体', `分组 #${String(group.id)}`),
-        row('名称', String(group.name ?? '—')),
-        row('种类', labelFor(GROUP_KIND_LABELS, group.kind)),
-        ...(order === undefined ? [] : [row('排序 order', String(order))]),
-        ...(elevation === undefined ? [] : [row('标高', toDisplayElevation(elevation))]),
-        ...(height === undefined ? [] : [row('层高', toDisplayElevation(height))]),
-        row('属性', JSON.stringify(attributes)),
+        row(t('workbench.entity'), t('workbench.entity-group', { id: String(group.id) })),
+        row(t('workbench.name'), String(group.name ?? '—')),
+        row(t('workbench.kind'), labelFor(GROUP_KIND_LABELS, group.kind)),
+        ...(order === undefined ? [] : [row(t('workbench.order'), String(order))]),
+        ...(elevation === undefined
+          ? []
+          : [row(t('workbench.elevation'), toDisplayElevation(elevation))]),
+        ...(height === undefined ? [] : [row(t('workbench.storey-height'), toDisplayElevation(height))]),
+        row(t('workbench.properties.title'), JSON.stringify(attributes)),
       ],
     }
   }
 
   return {
     empty: false,
-    message:
-      `未知的选中类型「${String(kind)}」：界面只认识 member / section / material / group / node。`,
-    title: '属性',
+    message: t('workbench.properties.unknown-selection', { kind: String(kind) }),
+    title: t('workbench.properties.title'),
     rows: [],
   }
 }
@@ -559,11 +621,13 @@ export function renderProperties(view) {
   return h(
     'section',
     { class: 'bio-properties' },
-    h('h3', { style: HEADING_STYLE }, '属性'),
+    h('h3', { style: HEADING_STYLE }, t('workbench.properties.title')),
     h(
       'p',
       { style: NOTE_STYLE },
-      properties.title === '属性' ? '当前选中实体的只读字段' : properties.title,
+      properties.title === t('workbench.properties.title')
+        ? t('workbench.properties.readonly-hint')
+        : properties.title,
     ),
     properties.message === ''
       ? null
@@ -595,7 +659,12 @@ export function renderProperties(view) {
           t('workbench.link.edit-stiffness'),
         ),
     expanded && moreRows.length > 0
-      ? h('div', null, h('p', { style: SUBHEADING_STYLE }, '更多属性'), renderRows(moreRows))
+      ? h(
+          'div',
+          null,
+          h('p', { style: SUBHEADING_STYLE }, t('workbench.properties.more')),
+          renderRows(moreRows),
+        )
       : null,
     highRows === undefined || moreRows.length === 0
       ? null
@@ -607,7 +676,9 @@ export function renderProperties(view) {
             dataset: { action: 'toggle-more' },
             onClick: () => view?.ui?.toggleMore?.(),
           },
-          expanded ? '收起更多属性' : `更多属性…（${moreRows.length} 项）`,
+          expanded
+            ? t('workbench.properties.collapse-more')
+            : t('workbench.properties.more-count', { count: moreRows.length }),
         ),
   )
 }
@@ -630,7 +701,7 @@ function createPropertiesUi(repaint) {
 export function createPropertiesPanel(store) {
   return createPanel({
     id: 'struct-workbench.properties',
-    title: '属性',
+    title: t('workbench.properties.panel'),
     slot: 'right',
     group: 'properties',
     order: 10,
