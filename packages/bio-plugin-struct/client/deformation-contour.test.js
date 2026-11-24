@@ -12,12 +12,14 @@ import {
   COLOR_STOPS,
   colorScale,
 } from './geometry.js'
+import { setLocale, translate } from './i18n.js'
 import {
   COMPONENT_CONTOUR_MODE,
   DEGENERATE_COLOR,
   DIVERGING_STOPS,
   contourColor,
   contourRange,
+  deformationLegendText,
   formatContourLegend,
   formatContourValue,
   formatNormalizedValue,
@@ -208,6 +210,8 @@ test('formatContourValue：SI 米 → mm、三位小数；非有限数给破折�
 
 test('formatContourLegend：标题写清量与单位，右侧最大值带 mm，退化注明全 0', () => {
   const legend = formatContourLegend({ min: 0, max: 0.001074, degenerate: false })
+  // 标题/最大值文案从词条读：测试不硬编码语言。
+  assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude'))
   assert.match(legend.title, /\|u\|/)
   assert.match(legend.title, /mm/)
   assert.equal(legend.minText, '0.000')
@@ -215,7 +219,7 @@ test('formatContourLegend：标题写清量与单位，右侧最大值带 mm，�
   assert.equal(legend.note, null)
 
   const degenerate = formatContourLegend({ min: 0, max: 0, degenerate: true })
-  assert.equal(degenerate.note, '位移全为 0')
+  assert.equal(degenerate.note, translate('zh-CN', 'struct.contour.degenerate.magnitude'))
   assert.equal(degenerate.maxText, '0.000')
 
   // 缺 range 时也不抛，给一对 0。
@@ -298,7 +302,7 @@ test('gradientVertexColors：分量模式跨 0 时中点是中性色', () => {
 test('formatContourLegend：分量模式标题带 Ux、三档刻度、右侧 ±r', () => {
   const range = contourRange([-0.001, 0.002], { mode: 'ux' })
   const legend = formatContourLegend(range)
-  assert.match(legend.title, /位移 Ux \(mm\)/)
+  assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.ux'))
   assert.equal(legend.minText, '-2.000')
   assert.equal(legend.midText, '0.000')
   assert.equal(legend.maxText, '+2.000')
@@ -308,14 +312,15 @@ test('formatContourLegend：分量模式标题带 Ux、三档刻度、右侧 ±r
 
   // 幅值模式：标题是 |u|、两档刻度、右侧"最大"。
   const magnitude = formatContourLegend({ min: 0, max: 0.001074, mode: 'magnitude' })
-  assert.match(magnitude.title, /位移 \|u\| \(mm\)/)
+  assert.equal(magnitude.title, translate('zh-CN', 'struct.contour.title.magnitude'))
   assert.equal(magnitude.midText, null)
-  assert.equal(magnitude.rightText, '最大 1.074')
+  assert.equal(magnitude.rightText, translate('zh-CN', 'struct.contour.max', { value: '1.074' }))
 
   // 分量退化：写"Ux 全为 0"。
   const degenerate = formatContourLegend(contourRange([0, 0], { mode: 'ux' }))
-  assert.equal(degenerate.note, 'Ux 全为 0')
-  assert.equal(degenerate.rightText, 'Ux 全为 0')
+  const degenerateUx = translate('zh-CN', 'struct.contour.degenerate.symmetric', { symbol: 'Ux' })
+  assert.equal(degenerate.note, degenerateUx)
+  assert.equal(degenerate.rightText, degenerateUx)
 
   // 模式 id 白名单（store 用它拒绝非法值）。
   assert.equal(isContourMode('magnitude'), true)
@@ -366,6 +371,7 @@ test('component 不进变形视图的 CONTOUR_MODES（设置下拉不出现无�
 test('formatContourLegend：component 标题是振型、刻度无量纲（不写 mm）', () => {
   const range = contourRange([-2, 1], { mode: COMPONENT_CONTOUR_MODE })
   const legend = formatContourLegend(range)
+  assert.equal(legend.title, translate('zh-CN', 'struct.contour.component.title'))
   assert.match(legend.title, /振型 φ/)
   assert.doesNotMatch(legend.title, /mm/)
   assert.equal(legend.minText, '-2.000')
@@ -380,4 +386,38 @@ test('formatNormalizedValue：无量纲、三位小数、坏值给 —', () => {
   assert.equal(formatNormalizedValue(-0.5), '-0.500')
   assert.equal(formatNormalizedValue(Number.NaN), '—')
   assert.equal(formatNormalizedValue(Number.POSITIVE_INFINITY), '—')
+})
+
+
+/* ───────────────────── 语言切换（R4：图例随 locale 变化） ───────────────────── */
+
+test('图例文案随 locale 变化：色标标题与变形云图长说明', () => {
+  const range = { min: 0, max: 0.001074, degenerate: false }
+  const legend = formatContourLegend(range)
+  assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude'))
+  assert.match(
+    deformationLegendText({ nodes: 5, symbol: '|u|', mode: 'magnitude', legend }),
+    /^变形云图：5 个结点按 \|u\| 着色（0\.000–1\.074 mm，蓝→绿→黄→红，自适应范围，放大倍数不影响颜色）$/,
+  )
+
+  setLocale('en-US')
+  try {
+    assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude'), '已算好的色标对象不回溯改语言')
+    const enLegend = formatContourLegend(range)
+    assert.equal(enLegend.title, 'Displacement |u| (mm)')
+    const en = deformationLegendText({ nodes: 5, symbol: '|u|', mode: 'magnitude', legend: enLegend })
+    assert.match(en, /^Deformed contour: 5 joints colored by \|u\|/)
+    assert.match(en, /0\.000–1\.074 mm/)
+    assert.match(en, /blue→green→yellow→red, auto range/)
+    assert.match(en, /amplification does not affect color/)
+    assert.doesNotMatch(en, /变形云图|着色|放大倍数/)
+  } finally {
+    setLocale('zh-CN')
+  }
+  // 切回中文恢复。
+  assert.equal(formatContourLegend(range).title, translate('zh-CN', 'struct.contour.title.magnitude'))
+  assert.match(
+    deformationLegendText({ nodes: 5, symbol: '|u|', mode: 'magnitude', legend }),
+    /^变形云图：/,
+  )
 })

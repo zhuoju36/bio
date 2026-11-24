@@ -54,6 +54,7 @@ import {
   CONTOUR_MODES,
   contourColor,
   contourRange,
+  deformationLegendText,
   formatContourLegend,
   formatContourValue,
   gradientVertexColors,
@@ -83,7 +84,7 @@ import {
 import { buildModelDisplay } from './display.js'
 import { formatReadout, isNegligible, zeroText } from './display-number.js'
 import * as G from './geometry.js'
-import { t } from './i18n.js'
+import { subscribeLocale, t } from './i18n.js'
 import { legendGradientCss, legendLayout } from './legend-layout.js'
 import {
   LINK_AXES,
@@ -298,18 +299,27 @@ const GIZMO_SIZE = 92
 const GIZMO_MARGIN = 14
 
 /**
- * 结果视图的显示名（HUD 图例用）。
+ * 结果视图的显示名（HUD 图例 / 问题清单用）。
  *
- * 内力视图的名称从 `loads.js` 的视图表派生——与 Ribbon 按钮、设置下拉
- * 同一份文案，避免"弯矩 M_y"在不同地方各写一种。
+ * 内力视图的名称从 `loads.js` 的视图表派生，但文案取 Ribbon 同一批词条
+ * （`struct.result.momentY` 等）——切语言后 HUD 里的"暂无结果"也要变。
  */
-const VIEW_LABEL = {
-  get deformation() { return t('struct.viewport.view.deformation') },
-  get stress() { return t('struct.viewport.view.stress') },
-  get mode() { return t('struct.viewport.view.mode') },
-  ...Object.fromEntries(
-    Object.entries(L.RESULT_FORCE_VIEWS).map(([view, spec]) => [view, spec.label]),
-  ),
+const VIEW_LABEL_KEYS = Object.freeze({
+  deformation: 'struct.viewport.view.deformation',
+  stress: 'struct.viewport.view.stress',
+  mode: 'struct.viewport.view.mode',
+  momentY: 'struct.result.momentY',
+  momentZ: 'struct.result.momentZ',
+  shearY: 'struct.result.shearY',
+  shearZ: 'struct.result.shearZ',
+  axial: 'struct.result.axial',
+  torsion: 'struct.result.torsion',
+})
+
+/** 结果视图的显示名；未知视图退回 id（不编造名字）。 */
+function viewLabel(view) {
+  const key = VIEW_LABEL_KEYS[view]
+  return key === undefined ? String(view) : t(key)
 }
 
 const DASH = '—'
@@ -325,7 +335,7 @@ function vec3(vector) {
  * 或外部脚本可能直接改 store 字段——视口不能因此画错色阶。
  *
  * @param {string} mode
- * @returns {{id:string, menu:string, title:string, symbol:string}}
+ * @returns {{id:string, menuKey:string, titleKey:string, symbol:string}}
  */
 function contourModeInfo(mode) {
   return CONTOUR_MODES.find((item) => item.id === mode) ?? CONTOUR_MODES[0]
@@ -726,6 +736,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let docMembers = new Map()
     let plateCornerCache = new Map()
     let loadEntries = []
+    /**
+     * 画布左下角的问题清单。`results` 里存的是**渲染函数**（`() => string`），
+     * 不是已经求值的字符串：切语言时只需 `renderNotes()` 重新调用它们，
+     * 不必重建几何/重新求解。`model`/`loads` 里仍是字符串（由重建路径现算）。
+     */
     const notes = { model: [], loads: [], results: [] }
 
     /**
@@ -2081,7 +2096,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const nodes = geometry?.nodes ?? []
       const mismatch = displacementMismatch(caseResult.displacements, nodes.length, dofs)
       if (mismatch !== null) {
-        notes.results.push(`变形图不可用：${mismatch}`)
+        notes.results.push(() => t('struct.viewport.deformation.unavailable', { reason: mismatch }))
         warnOnce(mismatch)
         return
       }
@@ -2097,24 +2112,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           : nodalComponent(caseResult.displacements, dofs, nodes.length, mode)
       let range = null
       if (values === undefined) {
-        const reason =
-          `变形云图：无法从位移数组取结点${modeInfo.symbol}（自由度或长度不合法），` +
-          '本条只画橙色变形线、不做数值着色'
-        notes.results.push(reason)
+        const reason = t('struct.viewport.deformation.no-values', { symbol: modeInfo.symbol })
+        notes.results.push(() =>
+          t('struct.viewport.deformation.no-values', { symbol: modeInfo.symbol }),
+        )
         warnOnce(reason)
       } else {
         range = contourRange(values, { mode })
         if (range.skipped > 0) {
-          notes.results.push(
-            `${range.skipped} 个结点的位移不是有限数（NaN/Infinity），已跳过、不参与色标范围`,
-          )
+          // 先取出数字：后面 `range` 会被置 null，闭包不能捕获可变绑定。
+          const skipped = range.skipped
+          notes.results.push(() => t('struct.viewport.deformation.skipped', { count: skipped }))
         }
         const finiteCount = nodes.length - range.skipped
         if (finiteCount === 0) {
           // 全是坏数据：没有可映射的值，不显示一个假的 0–0 色标。
-          notes.results.push(
-            '变形云图：没有可用的结点位移（全部为 NaN/Infinity），已跳过着色',
-          )
+          notes.results.push(() => t('struct.viewport.deformation.empty'))
           range = null
         }
       }
@@ -2129,19 +2142,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       if (range !== null) {
         deformationLegend = { range, nodes: drawn.renderedNodes, mode }
+        const renderedNodes = drawn.renderedNodes
+        const symbol = modeInfo.symbol
         if (range.degenerate) {
-          notes.results.push(
-            `变形云图：${mode === 'magnitude' ? '位移' : modeInfo.symbol} 全为 0（单一颜色，色标注明）`,
+          notes.results.push(() =>
+            t('struct.viewport.deformation.degenerate', {
+              mode: mode === 'magnitude' ? t('struct.viewport.deformation.magnitude') : symbol,
+            }),
           )
         } else {
           const legend = formatContourLegend(range, { mode })
-          const rangeText =
-            mode === 'magnitude'
-              ? '蓝→绿→黄→红，自适应范围'
-              : '负蓝→中性灰→正红，对称范围'
-          notes.results.push(
-            `变形云图：${drawn.renderedNodes} 个结点按 ${modeInfo.symbol} 着色（` +
-              `${legend.minText}–${legend.maxText} mm，${rangeText}，放大倍数不影响颜色）`,
+          // 数值刻度与范围文字都在渲染时拼：语言变了只重画这一行，
+          // 已经在 `deformationLegend` 里的 range 不重算。
+          notes.results.push(() =>
+            deformationLegendText({ nodes: renderedNodes, symbol, mode, legend }),
           )
         }
       }
@@ -2435,16 +2449,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         wireFrame = drawn?.wire ?? null
       } else if (store.solution === null) {
         // 无结果也允许切视图（Ribbon 不禁用）：明确说"暂无结果"，不画空场景。
-        const label = VIEW_LABEL[store.resultView] ?? store.resultView
-        notes.results.push(`${label}：暂无结果（先求解后显示）`)
+        const view = store.resultView
+        notes.results.push(() => t('struct.viewport.results.no-result', { label: viewLabel(view) }))
       } else if (caseResult === null) {
         // 有结果、但当前工况不在结果里（下拉选了一个未求解的工况，或求解后
         // 结果被替换）。不报错、不画上一工况的图：明确说"暂无结果"。
-        const label = VIEW_LABEL[store.resultView] ?? store.resultView
+        const view = store.resultView
         const caseName = store.caseName === null ? '—' : store.caseName
-        notes.results.push(
-          `${label}：暂无结果（当前工况「${caseName}」不在求解结果里；` +
-            '换一个有结果的工况，或重新求解）',
+        notes.results.push(() =>
+          t('struct.viewport.results.case-missing', { label: viewLabel(view), case: caseName }),
         )
       } else if (store.resultView === 'deformation') {
         if (caseResult !== null) {
@@ -2457,13 +2470,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       } else if (store.resultView === 'stress') {
         cloudValues = readCloudValues()
         if (cloudValues === null) {
-          notes.results.push(
-            '应力/利用率云图不可用：求解响应没有 `memberUtilization`。视口已实现顶点着色与色标映射，数据到位即生效。',
-          )
+          notes.results.push(() => t('struct.viewport.stress.no-values'))
         } else {
-          notes.results.push(
-            `云图：${cloudValues.map.size} 根构件（${formatReadout(cloudValues.min)} – ${formatReadout(cloudValues.max)}，` +
-              '蓝→绿→黄→红，超界夹紧）',
+          const members = cloudValues.map.size
+          const min = formatReadout(cloudValues.min)
+          const max = formatReadout(cloudValues.max)
+          notes.results.push(() =>
+            t('struct.viewport.stress.cloud', {
+              members,
+              min,
+              max,
+              range: t('struct.viewport.stress.range'),
+            }),
           )
         }
       }
@@ -2743,15 +2761,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const frequency = modeLegend.frequency
         const hz = frequency === undefined ? '—' : `${formatReadout(frequency, { digits: 3 })} Hz`
         paintColorbar({
-          title: '振型 φ（主方向分量）',
-          ticks: ['正', '0', '负'],
+          title: t('struct.viewport.mode.legend-title'),
+          ticks: [t('struct.viewport.mode.positive'), '0', t('struct.viewport.mode.negative')],
           gradient: legendGradientCss(modeLegend.range),
-          note: `第 ${modeLegend.order} 阶 · ${hz} · 归一化幅度，无量纲`,
+          note: t('struct.viewport.mode.note', { order: modeLegend.order, hz }),
         })
       } else if (store.resultView === 'stress' && cloudValues !== null) {
         const mid = (cloudValues.min + cloudValues.max) / 2
         paintColorbar({
-          title: '利用率 / 应力',
+          title: t('struct.viewport.stress.title'),
           ticks: [
             formatReadout(cloudValues.max),
             formatReadout(mid),
@@ -2764,13 +2782,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    /**
+     * 取一条提示的当前文本。
+     *
+     * `notes.results` 里是函数（切语言要重新求值），`notes.model/loads` 里是
+     * 重建时算好的字符串。函数抛错不能把整块 HUD 一起打掉：返回空串即可。
+     */
+    const resolveNote = (line) => {
+      if (typeof line !== 'function') return String(line)
+      try {
+        const text = line()
+        return typeof text === 'string' ? text : String(text)
+      } catch {
+        return ''
+      }
+    }
+
     const renderNotes = () => {
       notices.textContent = ''
       const lines = []
       if (store.documentError !== null && store.showLoads) lines.push(`荷载/截面数据：${store.documentError}`)
-      for (const line of notes.model) lines.push(line)
-      for (const line of notes.loads) lines.push(line)
-      for (const line of notes.results) lines.push(line)
+      for (const line of notes.model) lines.push(resolveNote(line))
+      for (const line of notes.loads) lines.push(resolveNote(line))
+      for (const line of notes.results) lines.push(resolveNote(line))
       // 最多显示 4 条：多了会盖住模型，完整信息在控制台/报告里。
       for (const line of lines.slice(0, 4)) {
         const item = document.createElement('div')
@@ -4967,6 +5001,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     })
 
     const unsubscribe = store.subscribe(sync)
+    /**
+     * 语言切换：**只重画文本层**（画布图例 + 左下角提示）。
+     *
+     * 不重建几何、不重新求解、不动相机——切语言不该触发一次"重新算图"。
+     * `deformationLegend` / `modeLegend` 里的数值范围在重建时已算好，
+     * `renderLegend()` 只是按当前语言重拼文字；`notes.results` 里的函数也在
+     * 这一刻重新求值。
+     *
+     * 订阅必须在 dispose 里退订：面板重挂/切工作区时旧闭包若还挂在 catalog
+     * 上，会操作已经摘掉的 DOM（仓库有过 WebGL 上下文泄漏的历史，见文件头）。
+     */
+    const unsubscribeLocale = subscribeLocale(() => {
+      renderLegend()
+      renderNotes()
+    })
     sync()
 
     return () => {
@@ -4998,6 +5047,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       gridTween = null
       lastPointer = null
       unsubscribe()
+      unsubscribeLocale()
       controls.dispose()
       clearAll()
       palette.dispose()
