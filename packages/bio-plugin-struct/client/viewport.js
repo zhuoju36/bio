@@ -139,7 +139,7 @@ import {
 } from './scene.js'
 import { store } from './store.js'
 import { createReusableResultBatch } from './result-reuse.js'
-import { WIRE_LINE_PICK_PIXELS, WIRE_NODE_PICK_PIXELS, curveSegments } from './wire.js'
+import { WIRE_NODE_PICK_PIXELS, curveSegments, wirePickThresholds } from './wire.js'
 import { buildScreenPointIndex, buildScreenSegmentIndex } from './spatial-index.js'
 import { createSnapCandidateCache } from './snap-cache.js'
 import {
@@ -2811,6 +2811,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       const rect = canvas.getBoundingClientRect()
       if (rect.width <= 0 || rect.height <= 0) return null
+      const inverse = camera.matrixWorldInverse
+      // 粗筛半径必须覆盖"世界阈值在最靠近相机的那根构件上折算出的像素数"；
+      // 否则近处构件命中会被屏幕半径提前剪掉。深度取端点/节点的相机空间 -z。
+      let minDepth = Infinity
+      const trackDepth = (point) => {
+        const depth = -vec3(point).applyMatrix4(inverse).z
+        if (Number.isFinite(depth) && depth > 1e-3 && depth < minDepth) minDepth = depth
+      }
       const project = (point) => {
         const projected = vec3(point).project(camera)
         if (
@@ -2835,11 +2843,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const ids = wireObjects.members.ids
         for (let index = 0; index < ids.length; index += 1) {
           const offset = index * 6
-          memberSegments.push({
-            memberId: ids[index],
-            from: [positions[offset], positions[offset + 1], positions[offset + 2]],
-            to: [positions[offset + 3], positions[offset + 4], positions[offset + 5]],
-          })
+          const from = [positions[offset], positions[offset + 1], positions[offset + 2]]
+          const to = [positions[offset + 3], positions[offset + 4], positions[offset + 5]]
+          trackDepth(from)
+          trackDepth(to)
+          memberSegments.push({ memberId: ids[index], from, to })
         }
       }
 
@@ -2849,10 +2857,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const ids = wireObjects.nodes.ids
         for (let index = 0; index < ids.length; index += 1) {
           const offset = index * 3
-          nodeItems.push({
-            id: ids[index],
-            point: [positions[offset], positions[offset + 1], positions[offset + 2]],
-          })
+          const point = [positions[offset], positions[offset + 1], positions[offset + 2]]
+          trackDepth(point)
+          nodeItems.push({ id: ids[index], point })
         }
       }
 
@@ -2879,6 +2886,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         members: buildScreenSegmentIndex(memberSegments, project),
         nodes: buildScreenPointIndex(nodeItems, project),
         plates: buildScreenSegmentIndex(plateSegments, project),
+        // 世界阈值在 minDepth 处的像素半径 ×2（余量给透视缩短与线段深度差），
+        // 上限 600 px：极端近距离下宁可多扫一些候选，也不能漏掉近处构件。
+        coarseRadius: Number.isFinite(minDepth)
+          ? Math.min(
+              600,
+              Math.max(
+                12,
+                (2 * WIRE_NODE_PICK_PIXELS * camera.position.distanceTo(controls.target)) / minDepth,
+              ),
+            )
+          : 120,
       }
       Object.assign(cache, { index, memberObject, nodeObject, plateObject, cameraKey })
       return index
@@ -2892,6 +2910,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         ((1 - pointer.y) / 2) * rect.height,
       ]
     }
+
+    /** 拾取复用的临时向量：每次单击只做几次候选判定，不分配新对象。 */
+    const pickPoint = new THREE.Vector3()
+    const pickFrom = new THREE.Vector3()
+    const pickTo = new THREE.Vector3()
+    const pickInterSegment = new THREE.Vector3()
+    const pickInterRay = new THREE.Vector3()
 
     /**
      * 线框模式拾取。
@@ -2915,21 +2940,75 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const index = ensureWirePickIndex()
       if (index === null) return null
       const cursor = cursorOnCanvas()
+      const thresholds = wirePickThresholds({
+        distance: camera.position.distanceTo(controls.target),
+        fovDeg: camera.fov,
+        viewportHeightPixels: canvas.clientHeight,
+      })
+      const lineThresholdSq = thresholds.line * thresholds.line
+      const nodeThresholdSq = thresholds.node * thresholds.node
 
-      const nodeHit = index.nodes.nearest(cursor, WIRE_NODE_PICK_PIXELS)
-      if (nodeHit !== null) {
-        const memberId = memberAtNode(nodeHit.item.id, inactive)
+      // 粗筛只负责"可能命中"，最终判定仍是旧实现那套**射线与世界距离 +
+      // 沿射线距离排序**：容差是世界长度（UI 层的 6/9 px 在目标距离处折算），
+      // 所以远处/近处构件不会因为固定屏幕容差被误选。
+      let bestNode = null
+      let bestNodeDistance = Infinity
+      for (const hit of index.nodes.queryWithin(cursor, index.coarseRadius)) {
+        pickPoint.fromArray(hit.item.point)
+        if (raycaster.ray.distanceSqToPoint(pickPoint) > nodeThresholdSq) continue
+        const distance = raycaster.ray.origin.distanceTo(pickPoint)
+        if (distance < bestNodeDistance) {
+          bestNodeDistance = distance
+          bestNode = hit.item
+        }
+      }
+      if (bestNode !== null) {
+        const memberId = memberAtNode(bestNode.id, inactive)
         if (memberId !== null) return memberId
       }
-      const memberHit = index.members.nearest(cursor, WIRE_LINE_PICK_PIXELS)
-      if (memberHit !== null) {
-        const id = memberHit.segment.memberId
-        if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
+
+      let bestMemberId = null
+      let bestMemberDistance = Infinity
+      for (const hit of index.members.queryWithin(cursor, index.coarseRadius)) {
+        pickFrom.fromArray(hit.segment.from)
+        pickTo.fromArray(hit.segment.to)
+        const distanceSq = raycaster.ray.distanceSqToSegment(
+          pickFrom,
+          pickTo,
+          pickInterSegment,
+          pickInterRay,
+        )
+        if (distanceSq > lineThresholdSq) continue
+        const distance = raycaster.ray.origin.distanceTo(pickInterRay)
+        if (distance < bestMemberDistance) {
+          bestMemberDistance = distance
+          bestMemberId = hit.segment.memberId
+        }
       }
-      const plateHit = index.plates.nearest(cursor, WIRE_LINE_PICK_PIXELS)
-      if (plateHit !== null) {
-        const id = plateHit.segment.memberId
-        if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
+      if (Number.isFinite(bestMemberId) && bestMemberId > 0 && !inactive.has(bestMemberId)) {
+        return bestMemberId
+      }
+
+      let bestPlateId = null
+      let bestPlateDistance = Infinity
+      for (const hit of index.plates.queryWithin(cursor, index.coarseRadius)) {
+        pickFrom.fromArray(hit.segment.from)
+        pickTo.fromArray(hit.segment.to)
+        const distanceSq = raycaster.ray.distanceSqToSegment(
+          pickFrom,
+          pickTo,
+          pickInterSegment,
+          pickInterRay,
+        )
+        if (distanceSq > lineThresholdSq) continue
+        const distance = raycaster.ray.origin.distanceTo(pickInterRay)
+        if (distance < bestPlateDistance) {
+          bestPlateDistance = distance
+          bestPlateId = hit.segment.memberId
+        }
+      }
+      if (Number.isFinite(bestPlateId) && bestPlateId > 0 && !inactive.has(bestPlateId)) {
+        return bestPlateId
       }
       return null
     }
@@ -3125,6 +3204,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       const rect = canvas.getBoundingClientRect()
       if (rect.width <= 0 || rect.height <= 0) return null
+      const inverse = camera.matrixWorldInverse
+      // 粗筛半径必须覆盖"世界阈值在最靠近相机的那根构件上折算出的像素数"；
+      // 否则近处构件命中会被屏幕半径提前剪掉。深度取端点/节点的相机空间 -z。
+      let minDepth = Infinity
+      const trackDepth = (point) => {
+        const depth = -vec3(point).applyMatrix4(inverse).z
+        if (Number.isFinite(depth) && depth > 1e-3 && depth < minDepth) minDepth = depth
+      }
       const project = (point) => {
         const projected = vec3(point).project(camera)
         if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return undefined

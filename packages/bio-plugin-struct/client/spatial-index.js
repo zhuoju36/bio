@@ -210,6 +210,73 @@ export function buildScreenSegmentIndex(segments, project) {
   const tree = buildAabbTree(boxes)
   const stack = new Int32Array(MAX_STACK)
 
+  const queryWithin = (screen, maxDistance) => {
+    if (!Array.isArray(screen) || screen.length < 2 || tree === null) return []
+    const px = screen[0]
+    const py = screen[1]
+    const radius =
+      typeof maxDistance === 'number' && Number.isFinite(maxDistance) && maxDistance >= 0
+        ? maxDistance
+        : 0
+    const radiusSq = radius * radius
+    const hits = []
+    let top = 0
+    stack[top] = tree.root
+    top += 1
+    while (top > 0) {
+      top -= 1
+      const node = stack[top]
+      const boxDx = px < tree.minX[node] ? tree.minX[node] - px : px > tree.maxX[node] ? px - tree.maxX[node] : 0
+      const boxDy = py < tree.minY[node] ? tree.minY[node] - py : py > tree.maxY[node] ? py - tree.maxY[node] : 0
+      if (boxDx * boxDx + boxDy * boxDy > radiusSq) continue
+      if (tree.left[node] === -1) {
+        const from = tree.start[node]
+        const to = from + tree.count[node]
+        for (let cursor = from; cursor < to; cursor += 1) {
+          const index = tree.items[cursor]
+          const offset = index * 5
+          const x0 = endpoints[offset]
+          const y0 = endpoints[offset + 1]
+          const x1 = endpoints[offset + 2]
+          const y1 = endpoints[offset + 3]
+          const vx = x1 - x0
+          const vy = y1 - y0
+          const lengthSq = vx * vx + vy * vy
+          let t = lengthSq > 0 ? ((px - x0) * vx + (py - y0) * vy) / lengthSq : 0
+          if (t < 0) t = 0
+          else if (t > 1) t = 1
+          const qx = x0 + t * vx
+          const qy = y0 + t * vy
+          const ex = px - qx
+          const ey = py - qy
+          const distanceSq = ex * ex + ey * ey
+          const limit = radius + SPATIAL_EPSILON
+          if (distanceSq > limit * limit) continue
+          hits.push({
+            index,
+            distanceSq,
+            distance: Math.sqrt(distanceSq),
+            screen: [qx, qy],
+            z: endpoints[offset + 4],
+            segment: entries[index],
+          })
+        }
+        continue
+      }
+      if (tree.right[node] !== -1) {
+        stack[top] = tree.right[node]
+        top += 1
+      }
+      if (tree.left[node] !== -1) {
+        stack[top] = tree.left[node]
+        top += 1
+      }
+    }
+    // 原始下标升序：调用方按这个顺序做严格 `<` 比较，等距时先出现的赢。
+    hits.sort((a, b) => a.index - b.index)
+    return hits
+  }
+
   const nearest = (screen, maxDistance) => {
     if (!Array.isArray(screen) || screen.length < 2 || tree === null) return null
     const px = screen[0]
@@ -231,10 +298,9 @@ export function buildScreenSegmentIndex(segments, project) {
     while (top > 0) {
       top -= 1
       const node = stack[top]
-      // 盒子到光标的距离超过容差：整棵子树不可能有候选。
-      const dx = px < tree.minX[node] ? tree.minX[node] - px : px > tree.maxX[node] ? px - tree.maxX[node] : 0
-      const dy = py < tree.minY[node] ? tree.minY[node] - py : py > tree.maxY[node] ? py - tree.maxY[node] : 0
-      if (dx * dx + dy * dy > radiusSq) continue
+      const boxDx = px < tree.minX[node] ? tree.minX[node] - px : px > tree.maxX[node] ? px - tree.maxX[node] : 0
+      const boxDy = py < tree.minY[node] ? tree.minY[node] - py : py > tree.maxY[node] ? py - tree.maxY[node] : 0
+      if (boxDx * boxDx + boxDy * boxDy > radiusSq) continue
       if (tree.left[node] === -1) {
         const from = tree.start[node]
         const to = from + tree.count[node]
@@ -245,8 +311,6 @@ export function buildScreenSegmentIndex(segments, project) {
           const y0 = endpoints[offset + 1]
           const x1 = endpoints[offset + 2]
           const y1 = endpoints[offset + 3]
-          // 内联最近点计算（不建对象、不急着 sqrt）：查询每次 mousemove 都跑，
-          // 逐候选分配 `{x,y,distanceSq}` 会把热点变成 GC 压力。
           const vx = x1 - x0
           const vy = y1 - y0
           const lengthSq = vx * vx + vy * vy
@@ -261,11 +325,13 @@ export function buildScreenSegmentIndex(segments, project) {
           const limit = radius + SPATIAL_EPSILON
           if (distanceSq > limit * limit) continue
           const z = endpoints[offset + 4]
+          // 深度优先：与旧 `Raycaster.intersectObject` 的命中排序一致（它按
+          // 沿射线的距离升序），屏幕距离只在同一深度时作为次级判据。
           if (
-            distanceSq < bestDistanceSq - SPATIAL_EPSILON ||
-            (Math.abs(distanceSq - bestDistanceSq) <= SPATIAL_EPSILON &&
-              (z < bestZ - SPATIAL_EPSILON ||
-                (Math.abs(z - bestZ) <= SPATIAL_EPSILON &&
+            z < bestZ - SPATIAL_EPSILON ||
+            (Math.abs(z - bestZ) <= SPATIAL_EPSILON &&
+              (distanceSq < bestDistanceSq - SPATIAL_EPSILON ||
+                (Math.abs(distanceSq - bestDistanceSq) <= SPATIAL_EPSILON &&
                   (bestIndex === -1 || index < bestIndex))))
           ) {
             bestIndex = index
@@ -297,7 +363,7 @@ export function buildScreenSegmentIndex(segments, project) {
     }
   }
 
-  return { count: entries.length, nearest }
+  return { count: entries.length, queryWithin, nearest }
 }
 
 /**
@@ -384,13 +450,17 @@ export function buildScreenPointIndex(items, project) {
     let best = hits[0]
     for (let index = 1; index < hits.length; index += 1) {
       const candidate = hits[index]
-      if (candidate.distance < best.distance - SPATIAL_EPSILON) {
+      // 节点同样按"离相机更近"优先（旧 Points 拾取也是按沿射线的距离排序）。
+      if (candidate.z < best.z - SPATIAL_EPSILON) {
         best = candidate
         continue
       }
-      if (Math.abs(candidate.distance - best.distance) <= SPATIAL_EPSILON) {
-        if (candidate.z < best.z - SPATIAL_EPSILON) best = candidate
-        else if (Math.abs(candidate.z - best.z) <= SPATIAL_EPSILON && candidate.index < best.index) {
+      if (Math.abs(candidate.z - best.z) <= SPATIAL_EPSILON) {
+        if (candidate.distance < best.distance - SPATIAL_EPSILON) best = candidate
+        else if (
+          Math.abs(candidate.distance - best.distance) <= SPATIAL_EPSILON &&
+          candidate.index < best.index
+        ) {
           best = candidate
         }
       }
@@ -440,10 +510,11 @@ export function bruteForceNearest(items, project, cursor, maxDistance, kind) {
       }
       if (
         best === null ||
-        candidate.distanceSq < best.distanceSq - SPATIAL_EPSILON ||
-        (Math.abs(candidate.distanceSq - best.distanceSq) <= SPATIAL_EPSILON &&
-          (candidate.z < best.z - SPATIAL_EPSILON ||
-            (Math.abs(candidate.z - best.z) <= SPATIAL_EPSILON && index < best.index)))
+        candidate.z < best.z - SPATIAL_EPSILON ||
+        (Math.abs(candidate.z - best.z) <= SPATIAL_EPSILON &&
+          (candidate.distanceSq < best.distanceSq - SPATIAL_EPSILON ||
+            (Math.abs(candidate.distanceSq - best.distanceSq) <= SPATIAL_EPSILON &&
+              index < best.index)))
       ) {
         best = candidate
       }
@@ -454,10 +525,10 @@ export function bruteForceNearest(items, project, cursor, maxDistance, kind) {
       if (distance > radius + SPATIAL_EPSILON) continue
       if (
         best === null ||
-        distance < best.distance - SPATIAL_EPSILON ||
-        (Math.abs(distance - best.distance) <= SPATIAL_EPSILON &&
-          (point[2] < best.z - SPATIAL_EPSILON ||
-            (Math.abs(point[2] - best.z) <= SPATIAL_EPSILON && index < best.index)))
+        point[2] < best.z - SPATIAL_EPSILON ||
+        (Math.abs(point[2] - best.z) <= SPATIAL_EPSILON &&
+          (distance < best.distance - SPATIAL_EPSILON ||
+            (Math.abs(distance - best.distance) <= SPATIAL_EPSILON && index < best.index)))
       ) {
         best = { index, distance, screen: point, z: point[2] }
       }
