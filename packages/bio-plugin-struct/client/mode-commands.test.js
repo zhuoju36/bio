@@ -17,6 +17,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  MODE_COMMAND_GROUP,
   MODE_ORDER_COMMAND_ID,
   MODE_ORDER_ORDER,
   MODE_RESULT_VIEW,
@@ -24,7 +25,7 @@ import {
   MODE_VIEW_ORDER,
   createModeCommands,
 } from './mode-commands.js'
-import { RESULT_TAB } from './view-commands.js'
+import { RESULT_GROUP_DEFORMATION, RESULT_TAB } from './view-commands.js'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
@@ -112,7 +113,8 @@ test('振型命令组：id / tab / group / order 与结果页布局一致', () =
   assert.ok(view !== undefined)
   assert.equal(MODE_VIEW_COMMAND_ID, 'struct.result.mode')
   assert.equal(view.tab, RESULT_TAB)
-  assert.equal(view.group, '显示')
+  assert.equal(view.group, MODE_COMMAND_GROUP)
+  assert.equal(MODE_COMMAND_GROUP, RESULT_GROUP_DEFORMATION)
   assert.equal(view.order, MODE_VIEW_ORDER)
   assert.equal(view.size, 'small')
   assert.equal(typeof view.run, 'function')
@@ -126,9 +128,9 @@ test('振型命令组：id / tab / group / order 与结果页布局一致', () =
   assert.equal(order.kind, 'dropdown')
   assert.equal(order.title, '阶次')
   assert.equal(order.tab, RESULT_TAB)
-  assert.equal(order.group, '显示')
+  assert.equal(order.group, MODE_COMMAND_GROUP)
   assert.equal(order.order, MODE_ORDER_ORDER)
-  assert.equal(MODE_ORDER_ORDER, 90)
+  assert.equal(MODE_ORDER_ORDER, 12)
   assert.equal(order.size, 'small')
   assert.equal(typeof order.options, 'function')
   assert.equal(typeof order.selected, 'function')

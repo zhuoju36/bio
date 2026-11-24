@@ -1,0 +1,117 @@
+/**
+ * 「结果」页分组契约的单元测试（node --test）。
+ *
+ * 用户裁决（2026-11-24）把结果页 10 个命令 + 2 个下拉按**物理量**拆成三组：
+ *
+ * | 分组 | 成员 |
+ * |---|---|
+ * | 变形与模态 | 变形、振型、阶次下拉 |
+ * | 内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T |
+ * | 应力 | 应力 |
+ * | 输出 | 结果表、报告…（本轮不变） |
+ * | 工况 | 工况 / 组合下拉（workbench，跨包，不在本测试范围） |
+ *
+ * bio-ui 的组顺序 = 组内**最小 order**（见 `ribbon.ts` 的 `orderedGroups`），
+ * 所以这里同时钉住"组名/成员"和"组序"，防止以后调 order 把「应力」排到
+ * 「内力」前面。命令分散在两个模块（静态视图 vs 数据依赖的振型），测试把
+ * 两边合并后按功能区真实规则分组。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { createModeCommands } from './mode-commands.js'
+import { createResultCommands } from './view-commands.js'
+
+/** 结果页最小 store 替身：视图/阶次可写，modal 由各测试覆盖。 */
+function createStore(initial = {}) {
+  return {
+    resultView: 'deformation',
+    modal: null,
+    modeOrder: 1,
+    buckling: null,
+    ...initial,
+    setResultView(view) {
+      this.resultView = view
+    },
+    setModeOrder(order) {
+      this.modeOrder = order
+    },
+  }
+}
+
+/** 按功能区规则分组：组名 → 成员 id（保持注册顺序），组序取组内最小 order。 */
+function groupOf(commands) {
+  const groups = new Map()
+  for (const command of commands) {
+    const list = groups.get(command.group)
+    if (list === undefined) groups.set(command.group, [command])
+    else list.push(command)
+  }
+  return {
+    names: [...groups.keys()],
+    ids: (name) => (groups.get(name) ?? []).map((command) => command.id),
+    rank: (name) => Math.min(...(groups.get(name) ?? []).map((command) => command.order)),
+  }
+}
+
+/** 结果页全部命令（静态视图命令 + 振型命令组，两模块合并）。 */
+function resultCommands() {
+  const store = createStore()
+  const mode = createModeCommands({ store })
+  return [...createResultCommands({ store }), ...mode.commands]
+}
+
+test('结果页分组：三个物理量组名与成员 id 集合', () => {
+  const grouped = groupOf(resultCommands())
+
+  assert.equal(grouped.names.includes('变形与模态'), true)
+  assert.equal(grouped.names.includes('内力'), true)
+  assert.equal(grouped.names.includes('应力'), true)
+  // 旧实现把所有视图命令都放在「显示」；拆分后不能留残余。
+  assert.equal(grouped.names.includes('显示'), false)
+
+  assert.deepEqual(new Set(grouped.ids('变形与模态')), new Set([
+    'struct.result.deformation',
+    'struct.result.mode',
+    'struct.result.mode-order',
+  ]))
+  assert.deepEqual(new Set(grouped.ids('内力')), new Set([
+    'struct.result.moment-my',
+    'struct.result.moment-mz',
+    'struct.result.shear-y',
+    'struct.result.shear-z',
+    'struct.result.axial',
+    'struct.result.torsion',
+  ]))
+  assert.deepEqual(new Set(grouped.ids('应力')), new Set(['struct.result.stress']))
+  assert.deepEqual(new Set(grouped.ids('输出')), new Set([
+    'struct.result.table',
+    'struct.result.report',
+  ]))
+})
+
+test('结果页分组顺序：变形与模态 → 内力 → 应力 → 输出（跨包工况 90 排最后）', () => {
+  const grouped = groupOf(resultCommands())
+  assert.deepEqual(grouped.names, ['变形与模态', '内力', '应力', '输出'])
+  const ranks = grouped.names.map((name) => grouped.rank(name))
+  assert.deepEqual(ranks, [10, 20, 30, 40])
+  // 组序必须严格递增；相等/逆序都会让功能区换位置。
+  assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b))
+  assert.equal(new Set(ranks).size, ranks.length, '组最小 order 不能相同')
+})
+
+test('结果页每组内部 order 递增，且不跨组重复', () => {
+  const all = resultCommands()
+  const seen = new Set()
+  const byGroup = new Map()
+  for (const command of all) {
+    assert.equal(seen.has(command.order), false, `order ${command.order} 重复（${command.id}）`)
+    seen.add(command.order)
+    const list = byGroup.get(command.group) ?? []
+    list.push(command.order)
+    byGroup.set(command.group, list)
+  }
+  for (const [group, orders] of byGroup) {
+    assert.deepEqual(orders, [...orders].sort((a, b) => a - b), `${group} 组内 order 必须递增`)
+  }
+})

@@ -30,18 +30,19 @@
  * 数据 → 没有可选项。
  */
 import { modeAvailability, modeOptions, modePromptText, modeUnavailablePrompt } from './mode.js'
-import { RESULT_TAB, resultViewTitle } from './view-commands.js'
+import { RESULT_GROUP_DEFORMATION, RESULT_TAB, resultViewTitle } from './view-commands.js'
 
 /** 结果视图枚举（store 白名单见 `loads.js` 的 `RESULT_VIEWS`）。 */
 export const MODE_RESULT_VIEW = 'mode'
 
 export const MODE_VIEW_COMMAND_ID = 'struct.result.mode'
 export const MODE_ORDER_COMMAND_ID = 'struct.result.mode-order'
-export const MODE_COMMAND_GROUP = '显示'
-/** 视图按钮排在 8 个既有视图（10–80）之后、阶次下拉之前。 */
-export const MODE_VIEW_ORDER = 85
-/** 阶次下拉固定在结果页「显示」组末尾（与工作台工况下拉的 90 对齐）。 */
-export const MODE_ORDER_ORDER = 90
+/** 与「变形」同组：用户裁决把变形/振型/阶次放在「变形与模态」组。 */
+export const MODE_COMMAND_GROUP = RESULT_GROUP_DEFORMATION
+/** 变形 = 10；振型紧跟其后 = 11，阶次下拉 = 12。 */
+export const MODE_VIEW_ORDER = 11
+/** 阶次下拉是「变形与模态」组最后一条（下一组「内力」从 20 起）。 */
+export const MODE_ORDER_ORDER = 12
 
 /** 24×24 Inline SVG：一条带结点的振型曲线（与视图页图标同一套画法）。 */
 const MODE_ICON =

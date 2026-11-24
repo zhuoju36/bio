@@ -333,10 +333,22 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
 /** 结果命令都挂在 `result` 选项卡。 */
 export const RESULT_TAB = 'result'
 
+/**
+ * 「结果」页的分组名（用户裁决：按**物理量**拆成三组，不再全塞「显示」）。
+ *
+ * 组顺序由 bio-ui 的 `orderedGroups` 决定：**组内最小 order** 即组序。所以
+ * 下面的 order 段位就是可见顺序（变形与模态 10s → 内力 20s → 应力 30 →
+ * 输出 40s；跨包的「工况」保持 90 排最后）。
+ */
+export const RESULT_GROUP_DEFORMATION = '变形与模态'
+export const RESULT_GROUP_FORCE = '内力'
+export const RESULT_GROUP_STRESS = '应力'
+export const RESULT_GROUP_OUTPUT = '输出'
+
 /** 内力视图命令的公共壳子：名称取自视图表，与视口/设置同一份文案。 */
 function forceViewCommand(id, view, order, icon) {
   const spec = RESULT_FORCE_VIEWS[view]
-  return { id, view, label: spec.label, order, icon }
+  return { id, view, label: spec.label, group: RESULT_GROUP_FORCE, order, icon }
 }
 
 /**
@@ -345,7 +357,16 @@ function forceViewCommand(id, view, order, icon) {
  * `store.setResultView(view)` 是**纯视图状态**：无结果时也允许切——视口会显示
  * "暂无结果"，而模型/荷载仍然可看。禁用按钮反而会让用户以为"结果视图坏了"。
  *
- * `order` 10–80 按"变形 → 两个弯矩 → 两个剪力 → 轴力 → 扭矩 → 应力"排；
+ * 分组（用户 2026-11-24 裁决）：
+ *
+ * | 分组 | 命令 | order |
+ * |---|---|---|
+ * | 变形与模态 | 变形 / 振型 / 阶次（后两条在 `mode-commands.js`） | 10–12 |
+ * | 内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T | 20–25 |
+ * | 应力 | 应力 | 30 |
+ * | 输出 | 结果表 / 报告… | 40–41 |
+ * | 工况 | 工况 / 组合下拉（workbench） | 90 |
+ *
  * id 与旧骨架占位无关（旧 `struct.result.moment` / `.shear` 已被本组取代）。
  */
 export const RESULT_VIEW_COMMANDS = [
@@ -353,16 +374,24 @@ export const RESULT_VIEW_COMMANDS = [
     id: 'struct.result.deformation',
     view: 'deformation',
     label: '变形',
+    group: RESULT_GROUP_DEFORMATION,
     order: 10,
     icon: ICONS.deformation,
   },
   forceViewCommand('struct.result.moment-my', 'momentY', 20, ICONS.bending),
-  forceViewCommand('struct.result.moment-mz', 'momentZ', 30, ICONS.bending),
-  forceViewCommand('struct.result.shear-y', 'shearY', 40, ICONS.shearDiagram),
-  forceViewCommand('struct.result.shear-z', 'shearZ', 50, ICONS.shearDiagram),
-  forceViewCommand('struct.result.axial', 'axial', 60, ICONS.axial),
-  forceViewCommand('struct.result.torsion', 'torsion', 70, ICONS.torsion),
-  { id: 'struct.result.stress', view: 'stress', label: '应力', order: 80, icon: ICONS.stress },
+  forceViewCommand('struct.result.moment-mz', 'momentZ', 21, ICONS.bending),
+  forceViewCommand('struct.result.shear-y', 'shearY', 22, ICONS.shearDiagram),
+  forceViewCommand('struct.result.shear-z', 'shearZ', 23, ICONS.shearDiagram),
+  forceViewCommand('struct.result.axial', 'axial', 24, ICONS.axial),
+  forceViewCommand('struct.result.torsion', 'torsion', 25, ICONS.torsion),
+  {
+    id: 'struct.result.stress',
+    view: 'stress',
+    label: '应力',
+    group: RESULT_GROUP_STRESS,
+    order: 30,
+    icon: ICONS.stress,
+  },
 ]
 
 /**
@@ -422,7 +451,7 @@ export function createResultCommands({ store, report = () => {}, target = global
     return message
   }
 
-  const viewCommands = RESULT_VIEW_COMMANDS.map(({ id, view, label, order, icon }) => ({
+  const viewCommands = RESULT_VIEW_COMMANDS.map(({ id, view, label, group, order, icon }) => ({
     id,
     // 小按钮（图标 + 文字横排，宽度自适应）：标题像 `✓ 弯矩 M_y` 有 7 个字符，
     // 大按钮固定 56px 宽 + 标题 max-width 52px 会截成 `✓ 弯矩…`。实测过。
@@ -430,7 +459,7 @@ export function createResultCommands({ store, report = () => {}, target = global
     // 函数标题：`refresh()` 会在结果视图变化后重新求值（不需要重注册）。
     title: () => resultViewTitle(label, view, store.resultView),
     tab: RESULT_TAB,
-    group: '显示',
+    group,
     order,
     icon,
     run() {
@@ -445,8 +474,8 @@ export function createResultCommands({ store, report = () => {}, target = global
     title: '结果表',
     size: 'small',
     tab: RESULT_TAB,
-    group: '输出',
-    order: 20,
+    group: RESULT_GROUP_OUTPUT,
+    order: 40,
     icon: ICONS.table,
     run() {
       const switched = requestTableTab(RESULT_TABLE_TAB, target)
@@ -468,8 +497,8 @@ export function createResultCommands({ store, report = () => {}, target = global
     title: '报告…',
     size: 'small',
     tab: RESULT_TAB,
-    group: '输出',
-    order: 21,
+    group: RESULT_GROUP_OUTPUT,
+    order: 41,
     icon: ICONS.report,
     planned: '后续阶段',
   }

@@ -14,6 +14,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  RESULT_GROUP_DEFORMATION,
+  RESULT_GROUP_FORCE,
+  RESULT_GROUP_STRESS,
   RESULT_TAB,
   VIEW_COMMAND_FEEDBACK_MS,
   VIEW_TAB,
@@ -504,22 +507,22 @@ test('结果视图：8 条命令注册，id / tab / group / order 与用户裁�
   const byId = new Map(commands.map((command) => [command.id, command]))
   assert.equal(byId.size, 10, '8 个视图 + 结果表 + 报告占位')
   const expected = [
-    ['struct.result.deformation', 10],
-    ['struct.result.moment-my', 20],
-    ['struct.result.moment-mz', 30],
-    ['struct.result.shear-y', 40],
-    ['struct.result.shear-z', 50],
-    ['struct.result.axial', 60],
-    ['struct.result.torsion', 70],
-    ['struct.result.stress', 80],
+    ['struct.result.deformation', RESULT_GROUP_DEFORMATION, 10],
+    ['struct.result.moment-my', RESULT_GROUP_FORCE, 20],
+    ['struct.result.moment-mz', RESULT_GROUP_FORCE, 21],
+    ['struct.result.shear-y', RESULT_GROUP_FORCE, 22],
+    ['struct.result.shear-z', RESULT_GROUP_FORCE, 23],
+    ['struct.result.axial', RESULT_GROUP_FORCE, 24],
+    ['struct.result.torsion', RESULT_GROUP_FORCE, 25],
+    ['struct.result.stress', RESULT_GROUP_STRESS, 30],
   ]
-  for (const [index, [id, order]] of expected.entries()) {
+  for (const [index, [id, group, order]] of expected.entries()) {
     const command = byId.get(id)
     assert.ok(command !== undefined, `缺少结果视图命令 ${id}`)
     // 按钮标题就是用户裁决的文案（分量在视图表里，run 的枚举在下一组测试里钉住）。
     assert.equal(resultTitleOf(command), order === 10 ? '✓ 变形' : RESULT_VIEW_COMMANDS[index][2])
     assert.equal(command.tab, RESULT_TAB)
-    assert.equal(command.group, '显示')
+    assert.equal(command.group, group)
     assert.equal(command.order, order)
     assert.equal(typeof command.run, 'function')
     // 无结果也允许切：勾选态在标题里，不用 enabled 禁用。
