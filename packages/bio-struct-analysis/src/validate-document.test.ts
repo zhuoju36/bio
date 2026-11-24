@@ -3913,3 +3913,40 @@ test('properties.h：非正 / 非有限 → error（温度梯度用的高度必�
 })
 
 /* ─────────────── 分析设置：质量源 / 模态阶数 / 屈曲参考工况 ─────────────── */
+
+
+test('组合的规范类别：未知值在**文档层**就被拒绝（编辑入口之外也拦得住）', () => {
+  // 之前只在编辑入口（store / HTTP 端点）拒绝，手改一份带非法 category 的坏文档
+  // 仍能打开——文档层必须自己兜住。
+  const document = {
+    ...baseDocument(),
+    loadCombinations: [
+      { name: '基本组合', kind: 'linear-add', category: 'fundamental', factors: { 恒载: 1.2 } },
+      { name: '可疑组合', kind: 'linear-add', category: '极限组合', factors: { 恒载: 1.2 } },
+    ],
+  } as unknown as ProjectDocument
+  const report = validateProjectDocument(document, baseRegistries())
+  assert.ok(
+    report.issues.some(
+      (issue) => issue.code === 'combination-category-unknown' && issue.subject === '可疑组合',
+    ),
+    '未知规范类别必须报 combination-category-unknown',
+  )
+  assert.ok(
+    !report.issues.some((issue) => issue.code === 'combination-category-unknown' && issue.subject === '基本组合'),
+    '合法规范类别不能误报',
+  )
+})
+
+test('组合缺少规范类别：不报问题（未分类是合法状态）', () => {
+  const document = {
+    ...baseDocument(),
+    loadCombinations: [{ name: '自定组合', kind: 'linear-add', factors: { 恒载: 1 } }],
+  } as unknown as ProjectDocument
+  const report = validateProjectDocument(document, baseRegistries())
+  assert.equal(
+    report.issues.filter((issue) => issue.code.startsWith('combination-category')).length,
+    0,
+    '缺省 category 不应产生任何问题',
+  )
+})

@@ -20,7 +20,9 @@ import { CASE_TYPE_LABELS } from './case-graph.ts'
 
 import {
   CASE_TYPES,
+  COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
+  isCombinationCategory,
   CONVENTIONS,
   FORMAT_VERSION,
   NONLINEAR_SOLUTIONS,
@@ -3554,6 +3556,24 @@ export function validateProjectDocument(
         subject,
       )
     }
+
+    // 规范类别（`category`）：可选（缺省 = 未分类），但**给了就必须是白名单值**。
+    // 之前只在编辑入口拒绝未知值，手改的坏文档能直接打开——文档层必须自己兜住。
+    const category: unknown = combination.category
+    if (category !== undefined) {
+      if (!isCombinationCategory(category)) {
+        add(
+          'combination-category-unknown',
+          `${label} 的规范类别 ${describeValue(category)} 不被本程序识别；` +
+            `可用值：${COMBINATION_CATEGORIES.join(' / ')}（或省略表示未分类）。` +
+            '规范类别与叠加方式是两件事：前者是"基本/标准/准永久"，后者是"怎么相加"。',
+          'error',
+          subject,
+        )
+      }
+    }
+    // 缺省**不报问题**：未分类是合法状态（用户自定义的组合未必对应任何规范组合）。
+    // 只要求"给了就必须合法"——这样坏文档被拦住，而正常文档不产生噪声。
 
     const factors: unknown = combination.factors
     if (!isRecord(factors)) {

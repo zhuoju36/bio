@@ -1240,6 +1240,9 @@ export function generateFrame(
         editable.addCombination({
           name: loadLayer.combinationName,
           kind: 'linear-add',
+          // 轴网生成器只做"1.0 × 本次工况"的包装组合，它不声称对应任何规范组合，
+          // 所以规范类别写 'other'（未分类），而不是硬塞成"基本组合"。
+          category: 'other',
           factors: { [loadLayer.caseName]: 1 },
         })
       } else if (existingCombination.factors[loadLayer.caseName] === undefined) {

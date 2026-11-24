@@ -300,6 +300,9 @@ function generate(doc: ProjectDocument): CombinationGeneration {
     push({
       name: fundamentalName(leading),
       kind: 'linear-add',
+      // 规范类别：生成器知道这条属于哪种组合——不写的话文档层只会给 warning，
+      // 出计算书时无法声明依据（P3 新增字段）。
+      category: 'fundamental',
       factors: builder.factors,
     })
   }
@@ -333,6 +336,7 @@ function generate(doc: ProjectDocument): CombinationGeneration {
       push({
         name: '标准组合：恒+活（+0.6 风）',
         kind: 'linear-add',
+        category: 'characteristic',
         factors: builder.factors,
       })
     }
@@ -365,6 +369,7 @@ function generate(doc: ProjectDocument): CombinationGeneration {
       push({
         name: '准永久组合：恒+活',
         kind: 'linear-add',
+        category: 'quasi-permanent',
         factors: builder.factors,
       })
     }
