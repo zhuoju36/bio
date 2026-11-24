@@ -1367,17 +1367,22 @@ export class StructWorkbench implements StructAnalysisService {
     // ADR-0024：分析类型在**工况**上。`AnalysisRun.analysisType` 是面向摘要的
     // "主导类型"（全线性 → linear；一种非线性 → 它；多种非线性共存 → 缺省）。
     const analysisType: AnalysisType | undefined = primaryAnalysisTypeOf(model)
-    if (analysisType === 'modal' && options.caseName !== undefined) {
-      throw new Error(
-        `模态分析不按荷载工况求解，不能传 caseName=${JSON.stringify(options.caseName)}：` +
-          '模态的质量来自材料密度，与施加了哪些荷载无关。请省略 caseName 后重新调用。',
-      )
-    }
-    if (analysisType === 'response-spectrum' && options.caseName !== undefined) {
-      throw new Error(
-        `反应谱分析不按荷载工况求解，不能传 caseName=${JSON.stringify(options.caseName)}：` +
-          '谱代表地面运动，与施加了哪些荷载 / 哪条工况无关。请省略 caseName 后重新调用。',
-      )
+    // ADR-0024 之后**分析类型在工况上**，所以"运行某一条模态工况"是合法请求：
+    // 编排层按依赖图只跑这一条（模态不读荷载，但它本来就是一条独立工况）。
+    // 旧模型级语义下这两条 guard 拦的是"给模态模型传荷载工况"——那种情况现在
+    // 由编排层的"工况不存在"消息直接报出，不需要在这里猜。
+    // 保留的判断只有一条：指定的 caseName 必须真的是一条**工况**（组合不算）。
+    if (options.caseName !== undefined) {
+      const requested = (model.cases ?? []).find((item) => item.name === options.caseName)
+      if (requested === undefined) {
+        const available = (model.cases ?? []).map((item) => JSON.stringify(item.name)).join('、')
+        throw new Error(
+          `工况 ${JSON.stringify(options.caseName)} 不存在，无法只解该工况。` +
+            `当前模型有 ${(model.cases ?? []).length} 个工况：${available || '（空）'}。`,
+        )
+      }
+      // 不再用"主导分析类型"去限制请求：模型里可以同时有线性/模态/屈曲工况，
+      // 运行其中任意一条都是合法请求（它的类型由该工况自己决定）。
     }
 
     // ── 4. 只解部分工况时的输入子集 ─────────────────────────────

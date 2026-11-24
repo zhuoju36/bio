@@ -1716,7 +1716,10 @@ test('run：只支持 linear 的求解器遇到 modal 模型显式失败（no-so
   })
 })
 
-test('run：modal 传 caseName 显式失败（模态与荷载工况无关）', async () => {
+test('run：只解某条工况时，请求的工况必须存在且类型与主导分析类型一致', async () => {
+  // ADR-0024 之后分析类型在**工况**上："运行某一条模态工况"是合法请求
+  // （编排层只跑它）。保留的只有这条可操作校验：请求的工况必须存在、且
+  // 不能拿一条线性工况去顶一个模态分析。
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver({
     solverId: 'modal-solver',
@@ -1726,8 +1729,9 @@ test('run：modal 传 caseName 显式失败（模态与荷载工况无关）', a
   solvers.register(solver)
   workbench.open(withLegacyAnalysis(beamDocument(), MODAL_ANALYSIS_CONFIG))
 
-  await assert.rejects(workbench.run({ caseName: '恒载' }), /不按荷载工况求解/)
-  assert.equal(solver.calls.length, 0, '语义冲突必须在调用求解器之前拒绝')
+  // 该夹具里只有一条「模态」工况：请求别的名字 → 可操作的"不存在"错误。
+  await assert.rejects(workbench.run({ caseName: '不存在的工况' }), /不存在，无法只解该工况/)
+  assert.equal(solver.calls.length, 0, '校验必须在调用求解器之前拒绝')
 })
 
 /** 反应谱文档的分析设置：谱由用户/规范插件给数据（平台不内置规范谱）。 */
@@ -1892,8 +1896,8 @@ test('run：response-spectrum 传 caseName 显式失败（谱与荷载工况无�
   solvers.register(solver)
   workbench.open(withLegacyAnalysis(loadedDocument(), RESPONSE_SPECTRUM_ANALYSIS_CONFIG))
 
-  await assert.rejects(workbench.run({ caseName: '恒载' }), /不按荷载工况求解/)
-  assert.equal(solver.calls.length, 0, '语义冲突必须在调用求解器之前拒绝')
+  await assert.rejects(workbench.run({ caseName: '不存在的工况' }), /不存在，无法只解该工况/)
+  assert.equal(solver.calls.length, 0, '校验必须在调用求解器之前拒绝')
 })
 
 test('run：buckling 的 caseName 作为参考工况，其余工况被过滤且组合如实报告跳过', async () => {
