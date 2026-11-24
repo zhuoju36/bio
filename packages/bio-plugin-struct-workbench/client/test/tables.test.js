@@ -5,17 +5,22 @@ import { t } from '../i18n.js'
 
 import {
   TABLE_TAB_SPECS,
+  RESULT_COMPONENT_OPTIONS,
+  RESULT_COMPONENT_OVERVIEW,
   tableTabs,
+  buildComponentResultTable,
   buildIssueTable,
   buildLoadTable,
   buildMemberTable,
   buildMessageTable,
   buildResultTable,
   buildTables,
+  componentValueText,
   createTablesPanel,
   issueTarget,
   maxBendingMoment,
   readEndForceTable,
+  showResultComponent,
   showTablesTab,
   summarizeMemberForces,
   summarizeMemberForcesAcrossCases,
@@ -760,4 +765,289 @@ test('结果表：极小残差按 0.000 显示（2.9e-11 N → 0.000 kN，不出
   const row = rowOf(table, t('workbench.dead'))
   assert.equal(row[1], '0.000 mm')
   assert.equal(row[5], '0.000 kN')
+})
+
+/* ─────────────────── 结果表「按分量」视图（P46） ─────────────────── */
+
+/** 按分量的结果表视图：结果、映射都给全。 */
+function componentView(component, overrides = {}) {
+  return {
+    document: sampleDocument(),
+    run: sampleRunWithEndForces(),
+    stale: false,
+    memberToElements: sampleMemberToElements(),
+    ...overrides,
+  }
+}
+
+/** 底栏表格面板挂载后的根容器（结果标签 + 指定分量）。 */
+function mountResultTable(component) {
+  const store = createWorkbenchStore()
+  const view = componentView(component)
+  const source = createFakeSource({
+    document: view.document,
+    run: view.run,
+    memberToElements: view.memberToElements,
+  })
+  store.connect(source)
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+  // 切到结果表标签后再切分量（选择器只在结果标签下渲染）。
+  const resultsTab = collectElements(
+    container,
+    (element) => element.dataset.tab === 'results',
+  )[0]
+  resultsTab.dispatch('click')
+  if (component !== undefined) {
+    const button = collectElements(
+      container,
+      (element) => element.dataset.component === component,
+    )[0]
+    button.dispatch('click')
+  }
+  return { container, unmount }
+}
+
+test('分量结果表：列构件/工况/端/值/单位，值与功能区口径一致（N = 90 kN）', () => {
+  const table = buildComponentResultTable(componentView('N'), 'N')
+  assert.deepEqual(
+    table.columns.map((column) => column.label),
+    [
+      t('workbench.tables.col.member'),
+      t('workbench.case'),
+      t('workbench.tables.col.end'),
+      t('workbench.tables.col.value'),
+      t('workbench.tables.col.unit'),
+    ],
+  )
+  const row = table.rows.find((item) => item.id === `${t('workbench.dead')}:2:102:i`)
+  assert.ok(row, '构件 #2 的轴力行应存在')
+  assert.deepEqual(
+    row.cells.map((cell) => cell.text),
+    ['#2', t('workbench.dead'), 'i', '90', 'kN'],
+  )
+  // 单位列是工程符号，不进 i18n；数值列不带单位。
+  assert.equal(row.cells[4].text, 'kN')
+  assert.equal(table.columns[4].numeric, undefined, '单位列不是数字列')
+})
+
+test('分量结果表：弯矩 M_z 读数按 3 位有效数字 + kN·m', () => {
+  const table = buildComponentResultTable(componentView('M_z'), 'M_z')
+  const row = table.rows.find((item) => item.id === `${t('workbench.dead')}:1:101:i`)
+  assert.ok(row)
+  assert.deepEqual(row.cells.map((cell) => cell.text), [
+    '#1',
+    t('workbench.dead'),
+    'i',
+    '-48.2',
+    'kN·m',
+  ])
+})
+
+test('分量结果表：未求解显示"尚未求解"、过期显示"结果已过期"，都不显示 0', () => {
+  const waiting = buildComponentResultTable(
+    componentView('N', { run: undefined }),
+    'N',
+  )
+  assert.equal(waiting.rows.length, 0)
+  assert.match(waiting.empty.title, /尚未求解/)
+
+  const expired = buildComponentResultTable(
+    componentView('N', { stale: true }),
+    'N',
+  )
+  assert.equal(expired.rows.length, 0)
+  assert.match(expired.empty.title, /结果已过期/)
+})
+
+test('分量结果表：缺端力给空态与原因，绝不把"没有数据"显示成内力 0', () => {
+  const table = buildComponentResultTable(
+    componentView('N', { run: sampleRun() }),
+    'N',
+  )
+  assert.equal(table.rows.length, 0)
+  assert.match(table.empty.title, /端力表/)
+  assert.match(table.empty.hint, /0/)
+})
+
+test('分量结果表：畸形段跳过并计数（note 里能读到跳过条数）', () => {
+  const malformed = {
+    values: [-1000, 0, 0, 0, 0, 0, 1000, 0, 0, 0, 0, 0, 1, 2, 3],
+    offsets: [0, 12, 15],
+    elementIds: [101, 102],
+    bases: ['local', 'local'],
+    types: ['frame3d', 'frame3d'],
+  }
+  const base = sampleRunWithEndForces()
+  const run = {
+    ...base,
+    result: {
+      ...base.result,
+      cases: { [t('workbench.dead')]: { localEndForces: malformed } },
+    },
+  }
+  const table = buildComponentResultTable(
+    componentView('N', { run }),
+    'N',
+  )
+  assert.equal(table.rows.length, 1)
+  // 长度不足的 102 + 映射里有、端力表里没有的 103/104，共 3 条。
+  assert.match(table.note, /跳过 3 条畸形端力/)
+})
+
+test('分量结果表：位移是结点量，构件/端显示 —，单位 mm', () => {
+  const table = buildComponentResultTable(componentView('displacement'), 'displacement')
+  assert.ok(table.rows.length > 0)
+  const row = table.rows[0]
+  assert.equal(row.cells[0].text, '—', '位移没有构件归属')
+  assert.equal(row.cells[2].text, '—', '位移没有端')
+  assert.equal(row.cells[4].text, 'mm')
+  // 恒载位移数组里最大平动 |uZ| = 7.5e-5 m = 0.075 mm，转角 7.6e-4 rad 不参与。
+  const dead = table.rows.find((item) => item.id.startsWith(`${t('workbench.dead')}:`))
+  assert.equal(dead.cells[3].text, '-0.075')
+})
+
+test('底栏面板：结果表顶部的分量选择器（8 个分段按钮）与切换后的表头', () => {
+  const { container, unmount } = mountResultTable()
+  const buttons = collectElements(
+    container,
+    (element) => element.dataset.component !== undefined,
+  )
+  assert.deepEqual(
+    buttons.map((element) => element.dataset.component),
+    RESULT_COMPONENT_OPTIONS.map((option) => option.id),
+    '分段按钮的顺序与词条清单一致',
+  )
+  // 默认停在概览：表头是总览的六列。
+  assert.ok(buttons.find((element) => element.dataset.component === RESULT_COMPONENT_OVERVIEW))
+  const overviewHeads = collectElements(container, (element) => element.tagName === 'TH')
+  assert.equal(overviewHeads.length, 6, '概览仍是原来的六列')
+
+  // 切到轴力 N：表头变成 构件/工况/端/值/单位，行里出现 #2。
+  const axial = buttons.find((element) => element.dataset.component === 'N')
+  axial.dispatch('click')
+  const heads = collectElements(container, (element) => element.tagName === 'TH')
+  assert.deepEqual(
+    heads.map((element) => element.textContent),
+    [
+      t('workbench.tables.col.member'),
+      t('workbench.case'),
+      t('workbench.tables.col.end'),
+      t('workbench.tables.col.value'),
+      t('workbench.tables.col.unit'),
+    ],
+  )
+  assert.match(container.textContent, /#2/)
+  assert.match(
+    collectElements(
+      container,
+      (element) => element.dataset.component !== undefined && element.className.includes('is-active'),
+    )[0]?.textContent ?? '',
+    /轴力 N/,
+    '选中的分段按钮是轴力 N',
+  )
+  unmount()
+})
+
+test('底栏面板：分量选择在切标签后保持（面板内状态，不写 localStorage）', () => {
+  const { container, unmount } = mountResultTable('M_z')
+  const activeComponent = () =>
+    collectElements(
+      container,
+      (element) => element.dataset.component !== undefined && element.className.includes('is-active'),
+    )[0]?.dataset.component
+  assert.equal(activeComponent(), 'M_z')
+
+  // 切到构件表：选择器不渲染；切回结果表仍停在 M_z（同一面板实例的状态）。
+  collectElements(container, (element) => element.dataset.tab === 'members')[0].dispatch('click')
+  assert.equal(
+    collectElements(container, (element) => element.dataset.component !== undefined).length,
+    0,
+    '非结果标签不显示分量选择器',
+  )
+  collectElements(container, (element) => element.dataset.tab === 'results')[0].dispatch('click')
+  assert.equal(activeComponent(), 'M_z')
+  const heads = collectElements(container, (element) => element.tagName === 'TH')
+  assert.equal(heads[3].textContent, t('workbench.tables.col.value'))
+  unmount()
+})
+
+test('联动落点 showResultComponent：切分量并自动切到结果表标签；非法值拒绝', () => {
+  const { container, unmount } = mountResultTable()
+  // 先回到构件表，模拟用户正在看构件。
+  collectElements(container, (element) => element.dataset.tab === 'members')[0].dispatch('click')
+  assert.equal(activeTableTab(container), 'members')
+
+  assert.equal(showResultComponent('V_z'), true)
+  assert.equal(activeTableTab(container), 'results', '联动必须让结果表真的可见')
+  const active = collectElements(
+    container,
+    (element) => element.dataset.component !== undefined && element.className.includes('is-active'),
+  )[0]
+  assert.equal(active?.dataset.component, 'V_z')
+
+  assert.equal(showResultComponent('not-a-component'), false)
+  assert.equal(showResultComponent('M_z'), true)
+  unmount()
+})
+
+test('分量结果表（1000 构件）：DOM 行数 < 60，仍走虚拟列表', () => {
+  const count = 1000
+  const members = new Array(count)
+  const memberToElements = new Map()
+  const elementIds = []
+  const values = []
+  const offsets = [0]
+  for (let index = 0; index < count; index += 1) {
+    const id = index + 1
+    members[index] = {
+      id,
+      kind: index % 2 === 0 ? 'column' : 'beam',
+      name: `M${id}`,
+      sectionId: 10,
+      materialId: 20,
+      points: [],
+    }
+    const elementId = 10000 + id
+    memberToElements.set(id, [elementId])
+    elementIds.push(elementId)
+    values.push(-100 * id, 0, 0, 0, 0, 0, 100 * id, 0, 0, 0, 0, 0)
+    offsets.push(values.length)
+  }
+  const base = sampleRun()
+  const run = {
+    ...base,
+    result: {
+      ...base.result,
+      cases: {
+        [t('workbench.dead')]: {
+          localEndForces: {
+            values,
+            offsets,
+            elementIds,
+            bases: new Array(count).fill('local'),
+            types: new Array(count).fill('frame3d'),
+          },
+        },
+      },
+    },
+  }
+  const store = createWorkbenchStore()
+  const source = createFakeSource({
+    document: sampleLargeDocument(count),
+    run,
+    memberToElements,
+  })
+  store.connect(source)
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+  collectElements(container, (element) => element.dataset.tab === 'results')[0].dispatch('click')
+  collectElements(container, (element) => element.dataset.component === 'N')[0].dispatch('click')
+
+  const rows = collectElements(container, (element) => element.tagName === 'TR')
+  assert.ok(rows.length > 0, '应渲染出可见行')
+  assert.ok(rows.length < 60, `1000 构件只渲染可见窗口，实测 ${rows.length} 行`)
+  unmount()
 })
