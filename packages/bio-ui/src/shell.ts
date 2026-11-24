@@ -1,3 +1,5 @@
+import { subscribeLocale, t } from '@zhuoju36/bio-i18n'
+
 import type {
   PanelDescriptor,
   PanelContext,
@@ -17,6 +19,7 @@ import { RegionRegistry } from './regions.ts'
 import { PLATFORM_RIBBON_TABS, createRibbon } from './ribbon.ts'
 import type { RibbonCommand } from './ribbon.ts'
 import { SHELL_STYLES } from './styles.ts'
+import { applyStoredLocale, createLanguageSettingsSection } from './i18n.ts'
 
 /**
  * UI 外壳：**只做四件事**——摆放槽位、管理标签、挂载/卸载面板、
@@ -45,10 +48,18 @@ const SHORTCUT_LABELS: Readonly<Record<ResizableSlotId, string>> = {
   bottom: 'F10',
 }
 
-const SLOT_LABELS: Readonly<Record<ResizableSlotId, string>> = {
-  left: '左栏',
-  right: '右栏',
-  bottom: '底栏',
+/**
+ * 槽位名（左栏/右栏/底栏）。
+ *
+ * 用函数而不是常量表：它是界面文案，切换语言后要重新求值。调用点都在
+ * 构建/刷新 DOM 时，读一次即可，不做缓存。
+ */
+function slotLabel(slotId: ResizableSlotId): string {
+  return slotId === 'left'
+    ? t('panel.left')
+    : slotId === 'right'
+      ? t('panel.right')
+      : t('panel.bottom')
 }
 
 /**
@@ -154,6 +165,10 @@ export function createShell(options: ShellOptions): Shell {
   // 这样外壳不需要"先污染 globalThis 再测"。
   const doc: Document = root.ownerDocument ?? document
 
+  // 启动时先恢复持久化语言，再创建任何带文案的元素：功能区选项卡标题是在
+  // `createRibbon` 里首次求值的，晚一步就会先闪一下中文再变英文。
+  applyStoredLocale(options.localeStore)
+
   /** 极简元素构造器（只吃当前文档，避免依赖全局 document）。 */
   const h = <K extends keyof HTMLElementTagNameMap>(
     tag: K,
@@ -204,11 +219,14 @@ export function createShell(options: ShellOptions): Shell {
   const railActions = h('div', 'bio-rail-actions')
   const settingsButton = h('button', 'bio-icon-button', '⚙')
   settingsButton.type = 'button'
-  settingsButton.title = '设置'
+  settingsButton.title = t('settings.title')
   settingsButton.addEventListener('click', () => openSettings())
   const leftCollapseButton = h('button', 'bio-icon-button', '−')
   leftCollapseButton.type = 'button'
-  leftCollapseButton.title = `收起左栏（${SHORTCUT_LABELS.left}）`
+  leftCollapseButton.title = t('panel.collapse', {
+    label: slotLabel('left'),
+    shortcut: SHORTCUT_LABELS.left,
+  })
   leftCollapseButton.addEventListener('click', () => toggleCollapsed('left'))
   railActions.append(settingsButton, leftCollapseButton)
   railTop.append(workspaceSelect, railActions)
@@ -250,6 +268,9 @@ export function createShell(options: ShellOptions): Shell {
     ai: resolveSlotLayout('ai'),
   }
 
+  /** 可折叠槽位的折叠按钮（右栏在标题行里）；切语言时统一改 tooltip。 */
+  const slotCollapseButtons = new Map<ResizableSlotId, HTMLButtonElement>()
+
   const makeSlot = (id: SlotId): SlotState => {
     const slotRoot = h('section', `bio-slot bio-slot-${id}`)
     slotRoot.dataset['slot'] = id
@@ -272,8 +293,12 @@ export function createShell(options: ShellOptions): Shell {
       const collapseButton = h('button', 'bio-icon-button', '−')
       collapseButton.type = 'button'
       const slotId: ResizableSlotId = id
-      collapseButton.title = `收起${SLOT_LABELS[slotId]}（${SHORTCUT_LABELS[slotId]}）`
+      collapseButton.title = t('panel.collapse', {
+        label: slotLabel(slotId),
+        shortcut: SHORTCUT_LABELS[slotId],
+      })
       collapseButton.addEventListener('click', () => toggleCollapsed(slotId))
+      slotCollapseButtons.set(slotId, collapseButton)
       actions.append(collapseButton)
     }
 
@@ -322,7 +347,7 @@ export function createShell(options: ShellOptions): Shell {
   // ── 拖动分隔条 ──────────────────────────────────────────────
   const makeSplitter = (slotId: ResizableSlotId): HTMLElement => {
     const splitter = h('div', `bio-splitter bio-splitter-${slotId}`)
-    splitter.title = slotId === 'bottom' ? '拖动调整底栏高度' : '拖动调整栏宽'
+    splitter.title = slotId === 'bottom' ? t('panel.resizeBottom') : t('panel.resizeWidth')
     splitter.addEventListener('mousedown', (event) => {
       const mouse = event as MouseEvent
       if (typeof mouse.clientX !== 'number') return
@@ -385,13 +410,20 @@ export function createShell(options: ShellOptions): Shell {
   const aiStar = h('span', 'bio-ai-star', '✦')
   // 没有 AI 面板时给一句空态提示，避免只剩一个 ✦ 的 38px 空条；
   // 面板一挂上就隐藏（输入框的占位文案由 AI 面板自己决定）
-  const aiPlaceholder = h('span', 'bio-ai-placeholder', '用自然语言操作…')
+  const aiPlaceholder = h('span', 'bio-ai-placeholder', t('ai.placeholder'))
   aiRoot.insertBefore(aiStar, aiRoot.firstChild)
   aiRoot.insertBefore(aiPlaceholder, slots.ai.header)
 
   // ── 状态栏 ──────────────────────────────────────────────────
   const statusBar = h('footer', 'bio-status')
-  const statusText = h('span', 'bio-status-text', '就绪')
+  const statusText = h('span', 'bio-status-text', t('status.ready'))
+  /**
+   * 状态栏是否仍是占位文案（`就绪`）。
+   *
+   * 插件一旦 `setStatus`，状态栏归插件所有：切语言时不能把它覆盖回
+   * "Ready"——那句话已经不代表当前状态了。
+   */
+  let statusIsPlaceholder = true
   const statusToggles = h('div', 'bio-status-toggles')
   statusBar.append(statusText, statusToggles)
 
@@ -458,10 +490,10 @@ export function createShell(options: ShellOptions): Shell {
   const settingsDrawer = h('div', 'bio-settings')
   const settingsPanel = h('div', 'bio-settings-panel')
   const settingsHeader = h('header', 'bio-settings-header')
-  const settingsTitle = h('h2', '', '设置')
+  const settingsTitle = h('h2', '', t('settings.title'))
   const settingsClose = h('button', 'bio-settings-close', '✕')
   settingsClose.type = 'button'
-  settingsClose.title = '关闭（Esc）'
+  settingsClose.title = t('dialog.close')
   settingsClose.addEventListener('click', () => closeSettings())
   settingsHeader.append(settingsTitle, settingsClose)
   // 布局参照 DSH：左侧分区导航，右侧内容栏，一次只看一个分区
@@ -492,6 +524,54 @@ export function createShell(options: ShellOptions): Shell {
   const settingsNavItems = new Map<string, HTMLElement>()
   const statusToggleButtons = new Map<ResizableSlotId, HTMLButtonElement>()
 
+  /**
+   * 把平台自己画的所有文案重新求值一次（切语言时调用）。
+   *
+   * 插件注册的字符串标题不在其中：它们要么已经是函数标题（`ribbon.refresh()`
+   * 统一处理），要么是注册时快照——那是插件自己的决定，外壳不替它猜。
+   */
+  const applyStaticTexts = (): void => {
+    settingsButton.title = t('settings.title')
+    leftCollapseButton.title = t('panel.collapse', {
+      label: slotLabel('left'),
+      shortcut: SHORTCUT_LABELS.left,
+    })
+    for (const [slotId, button] of slotCollapseButtons) {
+      button.title = t('panel.collapse', {
+        label: slotLabel(slotId),
+        shortcut: SHORTCUT_LABELS[slotId],
+      })
+    }
+    leftSplitter.title = t('panel.resizeWidth')
+    rightSplitter.title = t('panel.resizeWidth')
+    bottomSplitter.title = t('panel.resizeBottom')
+    for (const [slotId, button] of statusToggleButtons) {
+      button.textContent = slotLabel(slotId)
+      button.title = t('panel.toggleTitle', {
+        label: slotLabel(slotId),
+        shortcut: SHORTCUT_LABELS[slotId],
+      })
+    }
+    aiPlaceholder.textContent = t('ai.placeholder')
+    settingsTitle.textContent = t('settings.title')
+    settingsClose.title = t('dialog.close')
+    if (statusIsPlaceholder) statusText.textContent = t('status.ready')
+  }
+
+  // 语言变化：平台文案 + 功能区（函数标题在这里重新求值）；
+  // 设置抽屉开着时重画一次，让分区标题/下拉当前值跟上。
+  const unsubscribeLocale = subscribeLocale(() => {
+    applyStaticTexts()
+    ribbon.refresh()
+    if (settingsOpen) renderSettings()
+  })
+  applyStaticTexts()
+
+  // 平台自己的设置分区：每个宿主都该有「界面语言」，不要求应用重复注册。
+  // 应用想换成自定义实现时用同一个 id 注册会得到"id 重复"错误——那是好事，
+  // 两个语言下拉同时存在会互相覆盖持久化值。
+  settingsSections.set('bio.locale', createLanguageSettingsSection(options.localeStore))
+
   // ── 区域注册表（组合点） ─────────────────────────────────────
   const regions = new RegionRegistry({ createContainer: () => doc.createElement('div') })
 
@@ -499,7 +579,7 @@ export function createShell(options: ShellOptions): Shell {
   const renderWorkspaces = (): void => {
     workspaceSelect.textContent = ''
     if (workspaces.length === 0) {
-      const option = h('option', '', '无工作区')
+      const option = h('option', '', t('workspace.none'))
       option.value = ''
       workspaceSelect.append(option)
       workspaceSelect.disabled = true
@@ -1052,9 +1132,12 @@ export function createShell(options: ShellOptions): Shell {
   // ── 状态栏开关 ──────────────────────────────────────────────
   const renderStatusToggles = (): void => {
     for (const slotId of COLLAPSIBLE_SLOTS) {
-      const button = h('button', 'bio-status-toggle', SLOT_LABELS[slotId])
+      const button = h('button', 'bio-status-toggle', slotLabel(slotId))
       button.type = 'button'
-      button.title = `${SLOT_LABELS[slotId]}（${SHORTCUT_LABELS[slotId]}）`
+      button.title = t('panel.toggleTitle', {
+        label: slotLabel(slotId),
+        shortcut: SHORTCUT_LABELS[slotId],
+      })
       button.addEventListener('click', () => toggleCollapsed(slotId))
       statusToggleButtons.set(slotId, button)
       statusToggles.append(button)
@@ -1120,7 +1203,7 @@ export function createShell(options: ShellOptions): Shell {
     settingsBody.textContent = ''
     const ordered = orderedSections()
     if (ordered.length === 0) {
-      settingsBody.append(h('p', 'bio-muted', '尚无设置项。'))
+      settingsBody.append(h('p', 'bio-muted', t('settings.empty')))
       return
     }
     const section =
@@ -1154,7 +1237,7 @@ export function createShell(options: ShellOptions): Shell {
     const ordered = orderedSections()
     if (ordered.length === 0) {
       settingsBody.textContent = ''
-      settingsBody.append(h('p', 'bio-muted', '尚无设置项。'))
+      settingsBody.append(h('p', 'bio-muted', t('settings.empty')))
       return
     }
     if (!ordered.some((section) => section.id === activeSectionId)) {
@@ -1305,6 +1388,7 @@ export function createShell(options: ShellOptions): Shell {
     closeSettings,
 
     setStatus(text) {
+      statusIsPlaceholder = false
       statusText.textContent = text
     },
 
@@ -1318,6 +1402,8 @@ export function createShell(options: ShellOptions): Shell {
       // 功能区自己解绑 Ctrl+F1/选项卡键盘监听并移除注入的样式
       ribbon.destroy()
       unsubscribeLayout()
+      unsubscribeLocale()
+      unsubscribeLocale()
       for (const slot of Object.values(slots)) {
         if (slot.layout === 'stack') {
           for (const section of slot.sections) releaseSection(section)

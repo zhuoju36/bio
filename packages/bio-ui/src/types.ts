@@ -30,6 +30,7 @@
  * {@link RegionContribution} 往里挂贡献，外壳负责时序与卸载。
  */
 
+import type { LocaleStore } from './i18n.ts'
 import type { ShellLayoutStore } from './layout.ts'
 import type { Ribbon, RibbonCommand } from './ribbon.ts'
 
@@ -243,6 +244,12 @@ export interface ShellOptions {
   readonly layoutStore?: ShellLayoutStore
   /** 布局持久化 key 覆盖（默认 `bio-ui.layout.v1`）。 */
   readonly layoutKey?: string
+  /**
+   * 界面语言持久化替身；缺省用 `localStorage`，不可用（或测试里）时读不到
+   * 就按默认中文启动。外壳在创建时调用 `applyStoredLocale()`，宿主不需要
+   * 自己恢复语言。
+   */
+  readonly localeStore?: LocaleStore
   /**
    * 每个槽位的布局模式。
    *

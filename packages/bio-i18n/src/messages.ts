@@ -69,6 +69,24 @@ export const PLATFORM_MESSAGES = {
     'file.saveAs': '另存为',
     'file.import': '导入',
     'file.export': '导出',
+
+    // ── 设置 / 外壳控件 / 状态栏补充 ──────────────────────────────────
+    'settings.title': '设置',
+    'settings.language': '界面语言',
+    'settings.language.description': '切换后立即生效，并随其它界面设置一起记住。',
+    'settings.language.hint': '语言只影响界面文案，不改变文档里的数据与单位。',
+    'settings.empty': '尚无设置项。',
+    'workspace.none': '无工作区',
+    'status.ready': '就绪',
+    'status.issueCount': '⚠ {count} 个提示',
+    'dialog.close': '关闭（Esc）',
+    'panel.collapse': '收起{label}（{shortcut}）',
+    'panel.toggleTitle': '{label}（{shortcut}）',
+    'panel.resizeBottom': '拖动调整底栏高度',
+    'panel.resizeWidth': '拖动调整栏宽',
+    'ribbon.expand': '展开功能区（Ctrl+F1）',
+    'ribbon.collapse': '折叠功能区（Ctrl+F1）',
+    'ai.placeholder': '用自然语言操作…',
   },
   'en-US': {
     // 功能区选项卡
@@ -103,5 +121,23 @@ export const PLATFORM_MESSAGES = {
     'file.saveAs': 'Save as', // needs-review
     'file.import': 'Import', // needs-review
     'file.export': 'Export', // needs-review
+
+    // ── 设置 / 外壳控件 / 状态栏补充 ──────────────────────────────────
+    'settings.title': 'Settings', // needs-review
+    'settings.language': 'Language', // needs-review
+    'settings.language.description': 'Applies immediately and is remembered with other interface settings.', // needs-review
+    'settings.language.hint': 'Language only changes interface text; document data and units are unchanged.', // needs-review
+    'settings.empty': 'No settings yet.', // needs-review
+    'workspace.none': 'No workspace', // needs-review
+    'status.ready': 'Ready', // needs-review
+    'status.issueCount': '⚠ {count} issues', // needs-review
+    'dialog.close': 'Close (Esc)', // needs-review
+    'panel.collapse': 'Collapse {label} ({shortcut})', // needs-review
+    'panel.toggleTitle': '{label} ({shortcut})', // needs-review
+    'panel.resizeBottom': 'Drag to resize the bottom panel', // needs-review
+    'panel.resizeWidth': 'Drag to resize the panel', // needs-review
+    'ribbon.expand': 'Expand ribbon (Ctrl+F1)', // needs-review
+    'ribbon.collapse': 'Collapse ribbon (Ctrl+F1)', // needs-review
+    'ai.placeholder': 'Describe it in natural language…', // needs-review
   },
 } as const satisfies Record<Locale, Record<string, Message>>
