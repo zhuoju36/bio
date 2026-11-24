@@ -1,0 +1,205 @@
+/**
+ * 派生 warning 的**传输投影**与**按文档缓存**（`/api/struct/state` 与
+ * `POST /api/struct/links` 共用）。
+ *
+ * ## 为什么要单独一层
+ *
+ * `link-dangling-endpoint` 是派生期 warning（`derive.ts` 是唯一权威），而
+ * `validateProjectDocument` 看不出来：悬空 Link 的文档是自洽的，只是求解会
+ * `MATRIX_SINGULAR`。客户端（视口提示条 / 工作台属性面板）需要这份清单，
+ * 但浏览器拿不到进程内的派生结果，只能由宿主把它序列化进快照与编辑响应。
+ *
+ * 之前客户端按同一规则**又算了一遍**，两份实现已经出现边界差异（变截面桩号
+ * 处的中间结点看不到、端点恰落在桩号上会多报）。现在只有这一处序列化：
+ * 客户端按 `code` + `linkId` 过滤，不再看文档几何。
+ *
+ * ## 字段形状：与 `issues` 对齐，另加定位字段
+ *
+ * `{ code, message, field, severity }` 与文档校验问题同形，前端可以复用同一套
+ * 警示渲染；`linkId` / `end` 是**额外的结构化定位字段**，让属性面板能判断
+ * "这条 warning 属于当前选中的 Link"，而不必解析 message。
+ *
+ * `derive.ts` 的 `DerivationWarning` 只带 `code` / `message` / `member?`，
+ * Link 的 id 与端点序号只写在 message 里（`连接单元 #N（Link M）的端点 i`）。
+ * 派生源码在本任务里是**只读**的（派生逻辑已定），所以这里在传输边界做一次
+ * 有锚点的解析：正则只认 derive 的固定前缀，解析失败时**仍然下发 warning**
+ * （只是没有 `linkId`，属性面板不会把它挂到某条连接上）——不静默丢诊断。
+ *
+ * ## 为什么必须缓存
+ *
+ * `/api/struct/state` 会被轮询/重复调用（首屏、文档事件、CSV 导出），而
+ * 派生本身在 2250 构件上约 1 秒。快照本来就要派生一次拿
+ * `memberToElements` / `fingerprint`，现在把 warning 一起缓存：文档不变时
+ * 不重算。
+ *
+ * 键是**完整文档的规范化 JSON**（不是哈希）：比较字符串相等，宁可"内容相同
+ * 但键序不同"多算一次，也不让一次 32 位哈希碰撞把旧 warning 冒充成新文档的。
+ * 派生是纯函数，所以同一份文档的缓存命中与重算结果逐字相同。
+ */
+
+import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import type { DerivationWarning } from '@zhuoju36/bio-struct-model'
+
+/**
+ * 一条派生 warning 的传输形状。
+ *
+ * 与 `DocumentIssue` / `StructEditIssue` 的四个字段同名同义，另加两个定位字段。
+ * `severity` 固定 `'warning'`：派生 warning **不阻止保存/求解**（悬空端点会
+ * 让求解失败，但那是求解器的报错，不是编辑禁令）。
+ */
+export interface DerivedWarning {
+  /** 稳定问题码（例如 `link-dangling-endpoint`）；调用方按它分派。 */
+  readonly code: string
+  /** 可操作说明；**服务端原文**，客户端逐字显示，不改写。 */
+  readonly message: string
+  /** 问题定位路径（与 `StructEditIssue.field` 同风格），例如 `links[13].positions[1]`。 */
+  readonly field: string
+  readonly severity: 'warning'
+  /** 文档层 Link id；只有 Link 相关的 warning 才有。 */
+  readonly linkId?: number
+  /** 悬空的是哪一端；只有 `link-dangling-endpoint` 才有。 */
+  readonly end?: 'i' | 'j'
+  /** 相关构件 id（派生自某根构件的 warning，例如变截面插值）。 */
+  readonly member?: number
+}
+
+/**
+ * Link 悬空 warning 的 message 前缀（`derive.ts` 生成）。
+ *
+ * 只锚定固定前缀，不解析整句：message 的其余部分是给人看的可操作说明，
+ * 改措辞不该让定位字段失效。解析失败时 warning 照常下发（见文件头）。
+ */
+const LINK_DANGLING_PREFIX = /^连接单元 #\d+（Link (\d+)）的端点 ([ij]) /
+
+/** 一条 `DerivationWarning` → 传输形状（message 原样保留）。 */
+export function serializeDerivationWarning(warning: DerivationWarning): DerivedWarning {
+  const base = {
+    code: warning.code,
+    message: warning.message,
+    severity: 'warning' as const,
+  }
+  if (warning.code === 'link-dangling-endpoint') {
+    const match = LINK_DANGLING_PREFIX.exec(warning.message)
+    const linkId = match === null ? undefined : Number(match[1])
+    const end = match?.[2] === 'i' ? 'i' : match?.[2] === 'j' ? 'j' : undefined
+    if (linkId !== undefined && Number.isInteger(linkId) && linkId > 0 && end !== undefined) {
+      return {
+        ...base,
+        field: `links[${linkId}].positions[${end === 'i' ? 0 : 1}]`,
+        linkId,
+        end,
+      }
+    }
+    return { ...base, field: 'document' }
+  }
+  if (warning.member !== undefined) {
+    return {
+      ...base,
+      field: `members[${warning.member}]`,
+      member: warning.member,
+    }
+  }
+  return { ...base, field: 'document' }
+}
+
+/** 派生结果里与"快照/编辑响应"相关的部分（不缓存整个 IR）。 */
+export interface DerivedSummary {
+  /** 派生规则指纹（`DerivationResult.fingerprint`）。 */
+  readonly fingerprint: string
+  /** 构件 id → 派生单元 id 列表（Map；JSON 化由调用方负责）。 */
+  readonly memberToElements: ReadonlyMap<number, readonly number[]>
+  /** 派生 warning 的传输形状（message 为服务端原文）。 */
+  readonly warnings: readonly DerivedWarning[]
+}
+
+/** 缓存命中统计；测试与交付报告据此证明"文档不变不重算"。 */
+export interface DerivationCacheStats {
+  readonly hits: number
+  readonly misses: number
+  /** 真正跑了 `derive()` 的次数（= 派生失败的重试也算一次；失败不入缓存）。 */
+  readonly derivations: number
+}
+
+export interface DerivationCache {
+  /**
+   * 取文档的派生摘要；派生失败（文档当前不可派生）返回 `undefined`，
+   * **不抛异常**——快照/编辑端点把"派生失败"表达为"这份清单读不到"。
+   */
+  summarize(document: unknown): DerivedSummary | undefined
+  readonly stats: DerivationCacheStats
+  /** 清空缓存（测试用；生产不需要）。 */
+  clear(): void
+}
+
+interface CacheEntry {
+  readonly key: string
+  readonly summary: DerivedSummary
+}
+
+/**
+ * 建一个派生缓存。
+ *
+ * @param maxEntries 最多保留几份文档的摘要。默认 2：`/api/struct/state` 与
+ *   编辑响应通常在同一份文档上来回，多留一份覆盖"编辑后撤销回上一份"。
+ */
+export function createDerivationCache(maxEntries = 2): DerivationCache {
+  const entries: CacheEntry[] = []
+  let hits = 0
+  let misses = 0
+  let derivations = 0
+
+  function remember(key: string, summary: DerivedSummary): void {
+    entries.push({ key, summary })
+    while (entries.length > Math.max(1, maxEntries)) entries.shift()
+  }
+
+  return {
+    summarize(document: unknown): DerivedSummary | undefined {
+      if (document === null || document === undefined) return undefined
+      // 键必须在派生**之前**算出来：派生失败时不能留下半截缓存。
+      let key: string
+      try {
+        key = JSON.stringify(document)
+      } catch {
+        // 循环引用等不可序列化文档：不缓存，交给派生给出可操作错误。
+        return undefined
+      }
+      for (const entry of entries) {
+        if (entry.key === key) {
+          hits += 1
+          return entry.summary
+        }
+      }
+      misses += 1
+      derivations += 1
+      let summary: DerivedSummary
+      try {
+        const derived = StructModelStore.from(document).derive()
+        summary = {
+          fingerprint: derived.fingerprint,
+          memberToElements: derived.memberToElements,
+          warnings: derived.warnings.map(serializeDerivationWarning),
+        }
+      } catch {
+        // 文档能打开但当前不可派生（例如刚被编辑成缺厚度）：如实给"读不到"。
+        return undefined
+      }
+      remember(key, summary)
+      return summary
+    },
+    get stats() {
+      return { hits, misses, derivations }
+    },
+    clear() {
+      entries.splice(0)
+    },
+  }
+}
+
+/**
+ * 进程级默认缓存：`/api/struct/state` 与 `POST /api/struct/links` 共用。
+ *
+ * 跨服务实例共享是安全的：缓存只存**文档 → 纯函数结果**，不存任何工作台状态；
+ * 键是完整文档，不同工作区/不同测试文档不会互相污染。
+ */
+export const defaultDerivationCache = createDerivationCache()

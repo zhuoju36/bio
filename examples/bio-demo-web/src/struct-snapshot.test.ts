@@ -29,8 +29,10 @@ import type {
   StructResultChangedPayload,
 } from '@zhuoju36/bio-plugin-struct-workbench'
 import { readEndForceTable, summarizeMemberForces } from '@zhuoju36/bio-plugin-struct-workbench/client/tables.js'
+import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import type { StructEventSource } from './struct-events.ts'
+import { createDerivationCache } from './derived-warnings.ts'
 import {
   STRUCT_EVENT_NAMES,
   StructEventHub,
@@ -307,6 +309,106 @@ test('快照：memberToElements 派生失败时为 undefined（不把半截映�
   const snapshot = buildStructSnapshot(fakeAnalysisService({ document: () => broken }))
 
   assert.equal(snapshot.memberToElements, undefined)
+})
+
+test('快照：warnings 暴露派生悬空端点（唯一权威），带 linkId/end 与原文', () => {
+  const store = StructModelStore.from(portalFrameDocument())
+  // i 端落在柱顶结点（构件提供刚度），j 端 (0,0,5) 悬空。
+  const linkId = store.addLink({
+    positions: [
+      [0, 0, 4],
+      [0, 0, 5],
+    ],
+    stiffness: [0, 0, 1e6, 0, 0, 0],
+  })
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({ document: () => store.snapshot(), documentIssues: () => [] }),
+  )
+
+  assert.ok(Array.isArray(snapshot.warnings), '可派生时应给出 warning 清单（空数组也不是 undefined）')
+  const dangling = snapshot.warnings.filter((warning) => warning.code === 'link-dangling-endpoint')
+  assert.equal(dangling.length, 1, JSON.stringify(snapshot.warnings))
+  assert.equal(dangling[0]?.linkId, linkId, '必须点名文档层 Link id（属性面板按它过滤）')
+  assert.equal(dangling[0]?.end, 'j')
+  assert.equal(dangling[0]?.severity, 'warning', 'warning 与 error 分开：不阻止保存/求解')
+  assert.match(dangling[0]?.message ?? '', new RegExp(`Link ${linkId}`))
+  assert.match(dangling[0]?.message ?? '', /MATRIX_SINGULAR/)
+  assertJsonSafe(snapshot)
+  assert.deepEqual(throughJson(snapshot).warnings, snapshot.warnings)
+})
+
+test('快照：两端都连在构件上 → warnings 里没有悬空端点', () => {
+  const store = StructModelStore.from(portalFrameDocument())
+  store.addLink({
+    positions: [
+      [0, 0, 4],
+      [3, 0, 4],
+    ],
+    stiffness: [0, 0, 1e6, 0, 0, 0],
+  })
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({ document: () => store.snapshot(), documentIssues: () => [] }),
+  )
+  assert.deepEqual(
+    (snapshot.warnings ?? []).filter((warning) => warning.code === 'link-dangling-endpoint'),
+    [],
+  )
+})
+
+test('快照：warnings 读不到时为 undefined（没文档 / 禁止分析 / 派生失败）', () => {
+  assert.equal(buildStructSnapshot(fakeAnalysisService()).warnings, undefined)
+  const blocked = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => portalFrameDocument(),
+      analysisBlocked: () => true,
+    }),
+  )
+  assert.equal(blocked.warnings, undefined, '禁止分析时连 warning 清单也不可信')
+
+  const broken = {
+    ...portalFrameDocument(),
+    members: portalFrameDocument().members.map((member) => ({ ...member, sectionId: 999 })),
+  }
+  assert.equal(buildStructSnapshot(fakeAnalysisService({ document: () => broken })).warnings, undefined)
+})
+
+test('缓存：文档不变不重算派生（命中缓存），编辑后失效并给出新 warning', () => {
+  const store = StructModelStore.from(portalFrameDocument())
+  const linkId = store.addLink({
+    positions: [
+      [0, 0, 4],
+      [0, 0, 5],
+    ],
+    stiffness: [0, 0, 1e6, 0, 0, 0],
+  })
+  const cache = createDerivationCache()
+  const service = fakeAnalysisService({ document: () => store.snapshot(), documentIssues: () => [] })
+
+  const first = buildStructSnapshot(service, cache)
+  assert.equal(cache.stats.misses, 1)
+  assert.equal(cache.stats.derivations, 1)
+  assert.equal(cache.stats.hits, 0)
+  assert.equal(first.memberToElements?.['1']?.length, 1, '缓存不影响 memberToElements')
+
+  // `/api/struct/state` 的第二次调用（轮询/首屏重复读）：完整文档未变 → 命中。
+  const second = buildStructSnapshot(service, cache)
+  assert.equal(cache.stats.hits, 1)
+  assert.equal(cache.stats.derivations, 1, '文档不变不重算派生')
+  assert.deepEqual(second.warnings, first.warnings)
+
+  // 编辑后端点连到另一根柱顶：文档变 → 缓存失效，warning 消失。
+  store.updateLink(linkId, {
+    positions: [
+      [0, 0, 4],
+      [6, 0, 4],
+    ],
+  })
+  const third = buildStructSnapshot(service, cache)
+  assert.equal(cache.stats.misses, 2)
+  assert.deepEqual(
+    (third.warnings ?? []).filter((warning) => warning.code === 'link-dangling-endpoint'),
+    [],
+  )
 })
 
 test('序列化：Float64Array → 普通数组，JSON 往返逐值不变，且不含任何二进制视图', () => {

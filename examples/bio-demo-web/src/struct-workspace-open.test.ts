@@ -614,6 +614,8 @@ test('状态读取：真实 StructSnapshot 形状能被读出文档/结果/问�
     document: { name: '门式刚架' } as StructSnapshot['document'],
     documentError: null,
     documentIssues: [],
+    // 派生 warning 与文档校验问题分开：空数组 = 派生了、没有悬空端点。
+    warnings: [],
     analysisBlocked: false,
     derivationFingerprint: 'default/v28',
     memberToElements: {},

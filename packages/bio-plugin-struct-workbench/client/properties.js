@@ -18,10 +18,10 @@
 
 import { t } from './i18n.js'
 import {
-  danglingLinkWarnings,
   formatLinkPoint,
   linkStiffnessRows,
   linkTreeLabel,
+  linkWarnings,
   requestLinkEdit,
 } from './link-model.js'
 import { deriveNodes, findNode } from './nodes.js'
@@ -476,7 +476,11 @@ export function buildProperties(view) {
       message: '',
       title: `${linkTreeLabel(link)}${name === '—' ? '' : ` · ${name}`}`,
       rows,
-      warnings: danglingLinkWarnings(document, link),
+      // 派生 warning **只读服务端快照**（`view.warnings`，来自
+      // `/api/struct/state.warnings`），不按文档几何重算——悬空判定与
+      // `derive.ts` 必须只有一份实现。`undefined` = 快照读不到：不展示，
+      // 也不假装"没有悬空端点"。
+      warnings: linkWarnings(view?.warnings, link.id),
       // 面板按钮只负责派发"打开刚度对话框"；写文档仍在视口插件（见 link-model.js）。
       editLink: link,
     }

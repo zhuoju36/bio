@@ -15,6 +15,7 @@
  * 不显示支座，保留网格与坐标轴。
  */
 import { isContourMode } from './deformation-contour.js'
+import { installDerivedWarnings } from './link.js'
 import { RESULT_VIEWS } from './loads.js'
 import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
 import { createDefaultDisplayPersistence } from './persist.js'
@@ -323,6 +324,9 @@ export const store = {
         this.document = null
         this.documentError =
           typeof snapshot?.error === 'string' ? snapshot.error : `读取结构工作台快照失败：HTTP ${response.status}`
+        // 快照读失败 = 派生 warning 也读不到；清掉旧清单，避免下次保存连接时
+        // 拿上一份文档的悬空判定弹提示。
+        installDerivedWarnings(undefined)
       } else {
         this.document = snapshot?.document ?? null
         this.documentError =
@@ -331,6 +335,9 @@ export const store = {
                 ? snapshot.documentError
                 : '结构工作台尚未打开文档')
             : null
+        // 派生 warning 是服务端单一口径（`/api/struct/state.warnings`）：
+        // 视口保存连接后的提示条从这里取，不再按文档几何重算。
+        installDerivedWarnings(snapshot?.warnings)
         // `/api/struct/state` 也可能带模态数据。只在它**真的给了**对象时采用：
         // 快照的本职是文档，`modal: null` 不代表"新的求解结果是静力的"，把它
         // 当成清空信号会误删刚到达的求解模态数据（求解响应与快照是两条通道）。
@@ -345,6 +352,7 @@ export const store = {
       if (token !== this.documentToken || workspaceId !== this.workspaceId) return
       this.document = null
       this.documentError = `读取结构工作台快照失败：${error instanceof Error ? error.message : String(error)}`
+      installDerivedWarnings(undefined)
     }
     this.emit()
   },
