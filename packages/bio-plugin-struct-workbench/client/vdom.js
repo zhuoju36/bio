@@ -39,8 +39,9 @@ export function nothing() {
 /**
  * 把 vnode 挂成真实 DOM。
  *
- * 属性白名单刻意很短：面板只需要 class / style / title / dataset / click / ref。
- * 不实现 `innerHTML`——渲染出来的任何字符串都是用户数据，不能被当 HTML 解释。
+ * 属性白名单刻意很短：面板只需要 class / style / title / dataset / click /
+ * contextmenu / ref。不实现 `innerHTML`——渲染出来的任何字符串都是用户数据，
+ * 不能被当 HTML 解释。
  *
  * `props.ref(element)` 在**该元素的子节点都挂完之后**调用：虚拟列表要在自己的
  * 滚动容器里继续挂行，必须先拿到已经建好的容器（表格还需要容器里的 `<tbody>`）。
@@ -71,6 +72,11 @@ export function renderDom(node, document) {
   }
   if (typeof props.onClick === 'function') {
     element.addEventListener('click', props.onClick)
+  }
+  // 右键菜单：工况树用它展开"运行 / 删结果 / 删工况"。不提供 `onContextMenu`
+  // 时按钮就只剩左键入口，而有些动作（删除）不该放在左键单击上。
+  if (typeof props.onContextMenu === 'function') {
+    element.addEventListener('contextmenu', props.onContextMenu)
   }
 
   for (const child of node.children ?? []) {

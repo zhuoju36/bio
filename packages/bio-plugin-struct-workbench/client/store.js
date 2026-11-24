@@ -226,6 +226,13 @@ export function createWorkbenchStore() {
     /** 当前选中的实体：`{ kind: 'member' | 'section' | 'material' | 'group' | 'node', id }`。 */
     selection: null,
     /**
+     * 当前选中的**工况名**（工况树与「运行选中工况」共用），`null` = 未选中。
+     *
+     * 放在 store 而不是工况树面板自己的界面状态里：功能区命令与工况树是两个
+     * 模块，选中的工况必须让两边读到同一个值。
+     */
+    caseSelection: null,
+    /**
      * 当前选中的**荷载条目**：`{ kind: 'load', patternId, loadIndex }`，`null` = 未选中。
      *
      * 为什么和 `selection` 分开：点一条荷载时，用户同时想看到"它作用在哪个构件"，
@@ -460,6 +467,25 @@ export function createWorkbenchStore() {
   }
 
   /**
+   * 选中一条工况（工况树点击 / 「运行选中工况」用）。
+   *
+   * 只改界面状态：不打开对话框、不求解、不发事件。畸形值（非字符串 / 空串）
+   * 不写坏状态；`null` 显式清除选中。
+   */
+  function selectCase(name) {
+    if (name === null || name === undefined) {
+      if (state.caseSelection === null) return
+      state.caseSelection = null
+      emit()
+      return
+    }
+    if (typeof name !== 'string' || name === '') return
+    if (state.caseSelection === name) return
+    state.caseSelection = name
+    emit()
+  }
+
+  /**
    * 选中一条荷载（界面状态）。
    *
    * 畸形输入**不写坏状态**：`loadIndex` 必须是自然数（`-1` 会让删除命令删掉
@@ -660,6 +686,7 @@ export function createWorkbenchStore() {
     setChecks,
     select,
     selectLoad,
+    selectCase,
     setCurrentStage,
     setGroupMembersResolver,
     applyEvent,

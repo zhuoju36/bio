@@ -32,6 +32,9 @@
 
 import { createAnalysisCommands } from './analysis-commands.js'
 import { createCaseCommands } from './case-commands.js'
+import { openCaseDialog } from './case-dialog.js'
+import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
+import { openCombinationDialog } from './combination-dialog.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { createFileCommands } from './file-commands.js'
 import { openGenerateDialog } from './generate-dialog.js'
@@ -195,6 +198,75 @@ function registerDefinitionCommands(api, source, disposers) {
   }
 }
 
+/**
+ * 注册「定义 → 工况…」「定义 → 组合…」两条命令（P3）。
+ *
+ * 与材料 / 截面命令同构：数据源能力检查 → 禁用 + 可操作原因；打开失败只提示，
+ * 不影响其它命令装配。id 用 `struct.define.*` 命名空间，骨架里没有同名占位
+ * （`ribbon-skeleton.js` 只有 material / section 两条），不会撞 id。
+ */
+function registerCaseDefinitionCommands(api, source, disposers) {
+  const register = api.registerRibbonCommand
+  if (typeof register !== 'function') return
+  const canEditCase = () =>
+    source !== undefined &&
+    typeof source.document === 'function' &&
+    typeof source.saveCase === 'function'
+  const canEditCombination = () =>
+    source !== undefined &&
+    typeof source.document === 'function' &&
+    typeof source.saveCombination === 'function'
+  const icon =
+    '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M4 5h16v14H4zM4 10h16M9 10v9"/></svg>'
+  const commands = [
+    {
+      id: 'struct.define.case',
+      title: definitionTitle('工况…', 'loadCases'),
+      tab: 'define',
+      group: '工况与组合',
+      order: 40,
+      icon,
+      enabled: canEditCase,
+      disabledReason: () =>
+        '当前宿主没有提供工况编辑接口（缺 /api/struct/load-cases），请在宿主桥接该端点。',
+      run() {
+        try {
+          openCaseDialog(api, { source, onSaved: () => store.refresh() })
+        } catch (error) {
+          api.notify?.(
+            `工况定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+    {
+      id: 'struct.define.combination',
+      title: definitionTitle('组合…', 'loadCombinations'),
+      tab: 'define',
+      group: '工况与组合',
+      order: 41,
+      icon,
+      enabled: canEditCombination,
+      disabledReason: () =>
+        '当前宿主没有提供组合编辑接口（缺 /api/struct/load-combinations），请在宿主桥接该端点。',
+      run() {
+        try {
+          openCombinationDialog(api, { source, onSaved: () => store.refresh() })
+        } catch (error) {
+          api.notify?.(
+            `组合定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+  ]
+  registerRibbonCommands(api, commands, { label: '定义（工况/组合）', disposers })
+}
+
 function registerGenerateCommand(api, source, disposers) {
   const register = api.registerRibbonCommand
   if (typeof register !== 'function') {
@@ -354,6 +426,9 @@ export const workbenchClient = {
       api.registerPanel(loadsPanel),
       api.registerPanel(resultsPanel),
       api.registerPanel(tablesPanel),
+      // 右栏「分析」段的第二块：工况树 + 状态表（P3）。与荷载面板同组，
+      // 段标题下拉里可切换；它不读运行结果以外的任何东西。
+      api.registerPanel(caseTreePanel),
     ]
 
     // 面板里的编辑按钮需要 `openDialog` / `notify`：显式注入，不靠全局变量。
@@ -383,6 +458,7 @@ export const workbenchClient = {
 
     registerGenerateCommand(api, source, disposers)
     registerDefinitionCommands(api, source, disposers)
+    registerCaseDefinitionCommands(api, source, disposers)
     registerApplyLoadCommand(api, source, disposers)
 
     // ── 「分析」/「荷载」/「定义库」/「文件」页真命令 ───────────────
@@ -412,6 +488,19 @@ export const workbenchClient = {
     // 命令侧只有在 `detail.handled === true` 时才认为切换成功，否则提示用户
     // 自己点底栏——**不假装切了**。
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      // 工况树右键「运行此工况」→ 分析命令（busy 闸门与状态栏都在那边）。
+      // 用窗口事件而不是让工况树直接调 `source.run`：并发闸门只有
+      // `createAnalysisCommands` 里有，绕过去会出现两次并行求解请求。
+      const onRunCase = (event) => {
+        const detail = event?.detail
+        if (detail === null || typeof detail !== 'object') return
+        if (typeof detail.caseName !== 'string' || detail.caseName === '') return
+        detail.handled = true
+        void analysis.solveCase(detail.caseName)
+      }
+      window.addEventListener(RUN_CASE_EVENT, onRunCase)
+      disposers.push(() => window.removeEventListener(RUN_CASE_EVENT, onRunCase))
+
       const onShowTableTab = (event) => {
         const detail = event?.detail
         if (detail === null || typeof detail !== 'object') return

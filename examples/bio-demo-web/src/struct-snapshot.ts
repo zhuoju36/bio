@@ -78,6 +78,23 @@ export interface SerializedCaseResult {
 export interface SerializedSolveResult {
   readonly cases: Readonly<Record<string, SerializedCaseResult>>
   /**
+   * 工况状态表（ADR-0024 §2：`not-run` / `finished` / `could-not-start` /
+   * `not-finished`）。P3 的工况树与结果选择器按它过滤：
+   * "有没有结果"不能靠 `cases` 反推——模态 / 反应谱 / 时程工况的结果不在
+   * `cases` 里，按静力结果判断会把它误报成"未运行"。
+   *
+   * 键来自文档（用户可写），读取方必须用 `Object.hasOwn`，不要用
+   * `statuses[name] !== undefined` 判存在。
+   */
+  readonly statuses: Readonly<Record<string, string>>
+  /**
+   * 未完成 / 未启动的工况原因（`finished` 的不出现在这里）。
+   *
+   * 界面把 `problems[name].message` 显示成状态徽标的 tooltip：用户要看到的是
+   * "为什么起不来"（前置未完成 / 续算需要 P4 / 未实现类型），不是状态码。
+   */
+  readonly problems: Readonly<Record<string, SerializedCaseProblem>>
+  /**
    * 模态结果；缺省 = 这次不是模态分析（或求解器没有给出）。
    *
    * 模态 **没有工况**（整体特征值分析不按工况叠加）：此时 `cases` 是空对象是
@@ -87,6 +104,13 @@ export interface SerializedSolveResult {
   /** 屈曲结果；缺省 = 这次不是屈曲分析（或求解器没有给出）。`cases` 同样为空。 */
   readonly buckling?: SerializedBuckling
   readonly provenance: Provenance
+}
+
+/** 一条工况问题（状态 + 机器可读原因 + 人读消息）。 */
+export interface SerializedCaseProblem {
+  readonly status: string
+  readonly code: string
+  readonly message: string
 }
 
 /**
@@ -279,6 +303,23 @@ export function serializeAnalysisRun(
     derivedFingerprint: run.derivedFingerprint,
     result: {
       cases,
+      // 状态表与问题表**必须一起下发**：树要状态徽标，选择器要"只列 finished"，
+      // 而"为什么这条起不来"只能从 problems 拿到（状态码本身不是用户语言）。
+      // 逐项重建而不是直接展开：`statuses` / `problems` 的键来自文档，展开
+      // 原型链上的键会带出 `constructor` 之类的东西（P2c 的空原型教训）。
+      statuses: Object.fromEntries(
+        Object.entries(run.result.statuses ?? {}).map(([name, status]) => [name, String(status)]),
+      ),
+      problems: Object.fromEntries(
+        Object.entries(run.result.problems ?? {}).map(([name, problem]) => [
+          name,
+          {
+            status: String(problem.status),
+            code: String(problem.code),
+            message: String(problem.message),
+          },
+        ]),
+      ),
       ...(modal === undefined ? {} : { modal }),
       ...(buckling === undefined ? {} : { buckling }),
       provenance: run.result.provenance,
