@@ -8,21 +8,30 @@
  * 调用方）。用户看不到「风载」「基本组合」，而且界面**没有任何提示**说还有
  * 别的结果。这个下拉把"结果里有哪几条、现在看的是哪一条"变成可见操作。
  *
- * ## 选项从哪来（P3：按状态过滤）
+ * ## 选项从哪来（P3：按状态过滤；P47：补上时程工况）
  *
- * 直接读工作台快照 `state.run.result.cases` 的键：工况与组合在**结果层**
- * 是同一类实体（每个键对应一份位移/反力），所以一个下拉就够了。文档里的
- * `loadCases` / `loadCombinations` 只用来给标签加类型后缀：
- * `恒载 · 工况`、`基本组合 · 组合`；文档缺失或名字对不上时**只显示名字**，
- * 不猜类型。
+ * 两处来源，按"先静力/组合、再时程"的稳定顺序拼接：
+ *
+ *  1. 工作台快照 `state.run.result.cases` 的键：工况与组合在**结果层**是同一类
+ *     实体（每个键对应一份位移/反力），所以一个下拉就够了；
+ *  2. 文档 `loadCases` 里 `type === 'time-history'` 且 `statuses[name] ===
+ *     'finished'` 的工况。时程结果**不在 `result.cases` 里**（cases 只放静力/
+ *     组合；时程结果在 `result.timeHistories[工况名]`），旧实现只读 cases，
+ *     于是两条时程工况的结果都进不了这个下拉。
+ *
+ * 文档里的 `loadCases` / `loadCombinations` 同时用来给标签加类型后缀：
+ * `恒载 · 工况`、`基本组合 · 组合`、`TH-1 · 工况`；文档缺失或名字对不上时
+ * **只显示名字**，不猜类型。
  *
  * **只有 `statuses[name] === 'finished'` 的工况才进列表**（ADR-0024 §2）：
  * 未运行 / 无法启动 / 未完成的工况没有可看的位移场，把它们列出来会让人以为
  * "选一条就能看"。组合没有状态表条目——只有分项全部完成时才会产生结果，
- * 所以按"结果里有没有它"判断即可。
+ * 所以按"结果里有没有它"判断即可。**时程工况没有"结果里有没有它"这个信号**，
+ * 只能靠状态表，所以状态表缺失时**不列时程工况**（不猜"可能完成了"）；
+ * 未完成的原因仍在工况树 / 按钮 tooltip 里可见。
  *
- * 没有 `statuses`（旧宿主 / 手工夹具）时**退回不过滤**：状态表是新增的桥接
- * 字段，缺失时"不知道状态"不等于"全都没完成"，空掉整个下拉比保留列表更糟。
+ * 没有 `statuses`（旧宿主 / 手工夹具）时**静力/组合退回不过滤**：状态表是新增
+ * 的桥接字段，缺失时"不知道状态"不等于"全都没完成"，空掉整个下拉比保留列表更糟。
  *
  * ## 过期 / 未求解
  *
@@ -78,10 +87,32 @@ function caseNamesOf(list) {
 }
 
 /**
+ * 文档里声明为时程的工况名（按文档顺序；畸形条目跳过）。
+ *
+ * 顺序固定为**文档声明顺序**：状态表的键序由编排层按处理顺序生成，两次求解
+ * 之间可能因并发/续算链变化，而文档顺序是用户能看到的稳定依据。
+ *
+ * @param {unknown} document
+ * @returns {string[]}
+ */
+function timeHistoryCaseNamesOf(document) {
+  const cases = document !== null && typeof document === 'object' ? document.loadCases : undefined
+  if (!Array.isArray(cases)) return []
+  const names = []
+  for (const loadCase of cases) {
+    if (loadCase === null || typeof loadCase !== 'object') continue
+    if (loadCase.type !== 'time-history') continue
+    if (typeof loadCase.name === 'string' && loadCase.name !== '') names.push(loadCase.name)
+  }
+  return names
+}
+
+/**
  * 从结果对象里按顺序取工况/组合名。
  *
  * 用 `Object.keys` 保持求解器返回的顺序（`cases[0]` 是视口默认显示的那条，
- * 顺序一旦被排序打乱，"初始选中"就和画布对不上了）。
+ * 顺序一旦被排序打乱，"初始选中"就和画布对不上了）。时程工况追加在这些
+ * 静态结果之后（见文件头的两处来源）。
  *
  * @param {unknown} run `AnalysisRun`
  * @returns {{ value: string, label: string }[]}
@@ -118,6 +149,18 @@ export function caseEntries(run, document) {
       if (documentCases.has(name)) label = `${name} · ${t(CASE_KIND_LABEL_KEYS.loadCase)}`
     }
     entries.push({ value: name, label })
+  }
+
+  // 时程工况：结果不在 cases 里，靠"文档声明 + 状态 finished"补进来。
+  // 与静态工况同一口径——只有 finished 才可选；未完成的原因在工况树 / tooltip。
+  if (statuses !== undefined) {
+    const listed = new Set(entries.map((entry) => entry.value))
+    for (const name of timeHistoryCaseNamesOf(document)) {
+      if (statuses[name] !== 'finished') continue
+      // 防御：时程结果不该同时进 cases，但真出现时只保留一条选项。
+      if (listed.has(name)) continue
+      entries.push({ value: name, label: `${name} · ${t(CASE_KIND_LABEL_KEYS.loadCase)}` })
+    }
   }
   return entries
 }
@@ -218,8 +261,14 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
 
   /** 选项换代时校正选中值：旧名字仍在就保留，否则回落到第一条。 */
   function reconcile(entries) {
-    if (selectedCase !== null && entries.some((entry) => entry.value === selectedCase)) return
+    if (selectedCase !== null && entries.some((entry) => entry.value === selectedCase)) {
+      // 选项没换代也要把当前值补进 store：首屏时 store 里还没有这个字段，
+      // 不补的话结果面板会一直按"没有选中值"处理（与按钮显示的值不一致）。
+      syncSelectedToStore(selectedCase)
+      return
+    }
     selectedCase = entries[0] === undefined ? null : entries[0].value
+    syncSelectedToStore(selectedCase)
   }
 
   const options = () => {
@@ -229,6 +278,22 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
   }
 
   const selected = () => (selectedCase === null ? undefined : selectedCase)
+
+  /**
+   * 把当前选中值同步进工作台 store（结果面板按它决定显示哪条时程结果）。
+   *
+   * 旧宿主 / 单测里的替身 store 可能没有这个 setter：它是可选能力，
+   * 缺失时下拉照常工作，只是结果面板按"没有选中值"的回退规则处理。
+   */
+  function syncSelectedToStore(value) {
+    if (store === null || typeof store !== 'object') return
+    if (typeof store.setResultCase !== 'function') return
+    try {
+      store.setResultCase(value)
+    } catch (error) {
+      console.warn('[bio-workbench-client] 同步结果工况选择失败', error)
+    }
+  }
 
   /** 功能区命令文字/可用性依赖外部状态：派发/确认后主动重算一次。 */
   function refreshRibbon() {
@@ -252,6 +317,7 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
     const entries = currentEntries()
     if (!entries.some((entry) => entry.value === value)) return
     selectedCase = value
+    syncSelectedToStore(value)
     dispatchWindowEvent(
       targetWindow === undefined ? globalThis.window : targetWindow,
       CASE_SET_EVENT,
@@ -266,6 +332,7 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
     if (typeof caseName !== 'string' || caseName === '') return
     if (caseName === selectedCase) return
     selectedCase = caseName
+    syncSelectedToStore(caseName)
     refreshRibbon()
   }
 

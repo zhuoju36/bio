@@ -307,6 +307,15 @@ export function createWorkbenchStore() {
      */
     caseSelection: null,
     /**
+     * 结果页「工况 / 组合」下拉当前选中的名字（`struct.result.case`），`null` = 未选中。
+     *
+     * 与 `caseSelection`（工况树选中）分开：树选中回答"要编辑 / 运行哪条工况"，
+     * 而这里回答"结果面板正在看哪条结果"。两条时程工况时，结果面板必须跟着
+     * 下拉切换，不能按"结果里第一条"随便挑（P47）。由 `case-commands.js` 写入，
+     * 结果面板只读。
+     */
+    resultCase: null,
+    /**
      * 当前选中的**荷载条目**：`{ kind: 'load', patternId, loadIndex }`，`null` = 未选中。
      *
      * 为什么和 `selection` 分开：点一条荷载时，用户同时想看到"它作用在哪个构件"，
@@ -604,6 +613,25 @@ export function createWorkbenchStore() {
   }
 
   /**
+   * 记录结果页下拉当前选中的工况 / 组合名（`struct.result.case`）。
+   *
+   * 只改界面状态：不求解、不改文档、不广播。`null` 显式清除选中；非字符串 /
+   * 空串不写坏状态（脚本传入过期名字时不应把面板切到不存在的工况）。
+   */
+  function setResultCase(name) {
+    if (name === null || name === undefined) {
+      if (state.resultCase === null) return
+      state.resultCase = null
+      emit()
+      return
+    }
+    if (typeof name !== 'string' || name === '') return
+    if (state.resultCase === name) return
+    state.resultCase = name
+    emit()
+  }
+
+  /**
    * 选中一条荷载（界面状态）。
    *
    * 畸形输入**不写坏状态**：`loadIndex` 必须是自然数（`-1` 会让删除命令删掉
@@ -832,6 +860,7 @@ export function createWorkbenchStore() {
     setViewportSelection,
     selectLoad,
     selectCase,
+    setResultCase,
     setCurrentStage,
     setGroupMembersResolver,
     applyEvent,
