@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { setLocale, translate } from '../i18n.js'
 import { createAssistantPanel } from '../panel.js'
 import {
   collectElements,
@@ -146,12 +147,15 @@ test('布局：输入条（输入框 + 上下文 chip + / 提示）、提案卡�
 
   const input = findByClass(container, 'bio-ai-input')[0]
   assert.ok(input, '输入条里必须有自己的输入框')
-  assert.equal(input.placeholder, '用自然语言操作…')
-  assert.match(container.textContent, /\/ 指令/)
+  assert.equal(input.placeholder, translate('zh-CN', 'ai.input-placeholder'))
+  assert.ok(container.textContent.includes(translate('zh-CN', 'ai.slash-hint')))
+  assert.equal(input.getAttribute('aria-label'), translate('zh-CN', 'ai.input-aria'))
 
   // 上下文 chip：工作区 / 选中 N 构件 / 固定单位（+ 无工具时的能力提示）
   assert.match(container.textContent, /门式刚架/)
-  assert.match(container.textContent, /选中 1 构件/)
+  assert.ok(
+    container.textContent.includes(translate('zh-CN', 'ai.selected-members', { count: 1 })),
+  )
   assert.match(container.textContent, /m·kN/)
 
   const chipTexts = findByClass(container, 'bio-ai-chip').map((chip) => chip.textContent ?? '')
@@ -168,7 +172,33 @@ test('布局：输入条（输入框 + 上下文 chip + / 提示）、提案卡�
   assert.equal(findByClass(container, 'bio-ai-drawer').length, 1)
 
   // 没有工具时如实提示（chip 改短，完整解释留在上下文面板）
-  assert.match(container.textContent, /没有可调用的工具/)
+  assert.ok(container.textContent.includes(translate('zh-CN', 'ai.no-tools')))
+})
+
+test('语言切换：常驻输入条的占位 / 指令 / 能力 chip 跟着变，不重挂面板', async () => {
+  const container = createStubDocument().createElement('div')
+  const panel = createAssistantPanel({
+    chat: async () => textReply(''),
+    getTools: () => ({ tools: [] }),
+    getWorkspace: () => ({ id: 'demo', name: '门式刚架' }),
+    storage: createMemoryStorage(),
+  })
+  panel.mount(container)
+  await flush()
+  const input = findByClass(container, 'bio-ai-input')[0]
+  assert.ok(input)
+  setLocale('en-US')
+  try {
+    assert.equal(input.placeholder, translate('en-US', 'ai.input-placeholder'))
+    assert.equal(input.getAttribute('aria-label'), translate('en-US', 'ai.input-aria'))
+    assert.ok(container.textContent.includes(translate('en-US', 'ai.slash-hint')))
+    const chipsEn = findByClass(container, 'bio-ai-chip').map((chip) => chip.textContent ?? '')
+    assert.ok(chipsEn.includes(translate('en-US', 'ai.no-tools')), '能力 chip 应是英文')
+    assert.ok(!chipsEn.includes(translate('zh-CN', 'ai.no-tools')), '能力 chip 不应残留中文')
+  } finally {
+    setLocale('zh-CN')
+  }
+  assert.equal(input.placeholder, translate('zh-CN', 'ai.input-placeholder'))
 })
 
 /* ────────────────────────────── 提案卡 ────────────────────────────── */

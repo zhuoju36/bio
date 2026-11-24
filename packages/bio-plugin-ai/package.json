@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@zhuoju36/bio-core": "workspace:*",
+    "@zhuoju36/bio-i18n": "workspace:*",
     "@zhuoju36/bio-sdk": "workspace:*"
   },
   "peerDependencies": {
