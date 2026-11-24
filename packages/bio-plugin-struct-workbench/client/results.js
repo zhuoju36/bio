@@ -187,7 +187,28 @@ export function resolveTargetName(document, target) {
   return target === undefined ? '' : `${String(kind)} #${String(id ?? '?')}`
 }
 
-function extremumText(extrema, kind) {
+/** 一个结点的自由度顺序（`frame3d` 的 6 自由度约定）。 */
+const DOF_COMPONENT_LABELS = ['uX', 'uY', 'uZ', 'rX', 'rY', 'rZ']
+
+/**
+ * 把扁平结果数组里的下标翻成"结点 + 分量"。
+ *
+ * `index % dofs` 是分量（uX/uY/uZ/rX/rY/rZ），`floor(index / dofs) + 1` 是
+ * 结点序号；这正是用户要的读法——"结点 3 · uZ"能直接回到模型里，而
+ * "分量下标 14"只有写过映射的人看得懂（审计条目 ⑦）。
+ *
+ * `dofs` 不是 3/6 这类已知约定时**退回下标**：宁可给排障用的数字，
+ * 也不猜一个可能是错的结点号。
+ */
+function componentLocationText(componentIndex, dofs) {
+  if (!Number.isInteger(dofs) || dofs < 1) return `（分量下标 ${componentIndex}）`
+  const component = componentIndex % dofs
+  if (component >= DOF_COMPONENT_LABELS.length) return `（分量下标 ${componentIndex}）`
+  const node = Math.floor(componentIndex / dofs) + 1
+  return `（结点 ${node} · ${DOF_COMPONENT_LABELS[component]}）`
+}
+
+function extremumText(extrema, kind, dofs) {
   const value = extrema.value
   const formatted =
     kind === 'displacementTranslation'
@@ -197,7 +218,7 @@ function extremumText(extrema, kind) {
         : kind === 'reactionTranslation'
           ? toDisplayForce(value)
           : toDisplayMoment(value)
-  return `${formatted}（分量下标 ${extrema.componentIndex}）`
+  return `${formatted}${componentLocationText(extrema.componentIndex, dofs)}`
 }
 
 function buildCaseView(name, caseResult, dofs) {
@@ -210,22 +231,22 @@ function buildCaseView(name, caseResult, dofs) {
       translation:
         displacement.translation === undefined
           ? undefined
-          : extremumText(displacement.translation, 'displacementTranslation'),
+          : extremumText(displacement.translation, 'displacementTranslation', dofs),
       rotation:
         displacement.rotation === undefined
           ? undefined
-          : extremumText(displacement.rotation, 'displacementRotation'),
+          : extremumText(displacement.rotation, 'displacementRotation', dofs),
       problem: displacement.problem,
     },
     reaction: {
       translation:
         reaction.translation === undefined
           ? undefined
-          : extremumText(reaction.translation, 'reactionTranslation'),
+          : extremumText(reaction.translation, 'reactionTranslation', dofs),
       rotation:
         reaction.rotation === undefined
           ? undefined
-          : extremumText(reaction.rotation, 'reactionRotation'),
+          : extremumText(reaction.rotation, 'reactionRotation', dofs),
       problem: reaction.problem,
     },
     /** 问题去重：位移与反力可能同时报同一类数组问题。 */
@@ -1040,7 +1061,9 @@ export function renderResults(view) {
   const run = results.run
   const metaParts = [`求解器 ${run.solverId}`]
   if (run.elapsedMs !== undefined) metaParts.push(`${run.elapsedMs} ms`)
-  if (Number.isInteger(run.dofs)) metaParts.push(`dofs=${run.dofs}`)
+  // `dofs=6` 是求解器字段名，界面写人话（审计条目 ⑦）；哈希保留，
+  // 它是排障唯一凭据。
+  if (Number.isInteger(run.dofs)) metaParts.push(`每结点 ${run.dofs} 自由度`)
   if (run.inputHash !== undefined) metaParts.push(`输入哈希 ${run.inputHash}`)
 
   return h(
