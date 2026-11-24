@@ -31,3 +31,4 @@
 | [0022](0022-construction-stages.md) | 施工阶段——逐阶段增量重解，新构件出生无应力 | 提议 | 2026-11-23 |
 | [0023](0023-single-mit-license.md) | 项目许可统一为 MIT 单一许可 | 已接受 | 2026-11-23 |
 | [0024](0024-load-cases-as-analysis.md) | 工况即分析——每工况类型、显式续算与依赖图执行 | 已接受 | 2026-11-23 |
+| [0025](0025-triangular-shell-element.md) | 三角形壳单元 Shell3（DKT + CST + 钻孔） | 已接受 | 2026-11-24 |
