@@ -19,6 +19,7 @@ import type {
   BucklingOutcome,
   CaseOutcome,
   CaseResult,
+  CaseStatus,
   DocumentIssue,
   ModalOutcome,
 } from '@zhuoju36/bio-struct-analysis'
@@ -945,7 +946,7 @@ test('快照：工况状态表与问题表原样下发（JSON 安全），工况
 
 test('快照：statuses 键名是 "__proto__" 时仍是自有数据，不污染原型链', () => {
   const base = sampleRun()
-  const statuses: Record<string, string> = {}
+  const statuses: Record<string, CaseStatus> = {}
   Object.defineProperty(statuses, '__proto__', {
     value: 'finished',
     enumerable: true,

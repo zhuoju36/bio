@@ -1081,9 +1081,18 @@ export function openCaseDialog(api, options = {}) {
     onClose: () => {},
   })
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
+  // 两栏：左=文档里**现有工况列表**（验收要求"打开对话框就看到工况列表"），
+  // 右=编辑表单。列表点击即载入该工况，新建走列表标题旁的「+ 新建」。
+  const layout = el(doc, 'div', 'case-dialog-layout')
+  layout.style.cssText = 'display:flex;gap:10px;align-items:flex-start;height:100%;min-height:0'
+  const listHost = el(doc, 'div', 'case-list')
+  listHost.style.cssText =
+    'flex:0 0 190px;display:flex;flex-direction:column;gap:2px;max-height:100%;overflow:auto;' +
+    'border-right:1px solid #26313d;padding-right:8px'
   const root = el(doc, 'div', 'case-dialog-root')
   root.style.cssText =
-    'display:flex;flex-direction:column;gap:6px;padding:10px 12px;overflow:auto;max-height:100%'
+    'flex:1 1 auto;display:flex;flex-direction:column;gap:6px;overflow:auto;max-height:100%;' +
+    'min-width:0;padding-right:2px'
 
   /* ── 名称 / 类型 ─────────────────────────────────────────────── */
   const nameInput = textInput(doc, 'case-name', draft.name)
@@ -1141,7 +1150,8 @@ export function openCaseDialog(api, options = {}) {
   const errorLine = noteLine(doc, 'case-error', '')
   errorLine.style.color = '#ff9d9d'
   root.append(errorLine)
-  handle.body.append(root)
+  layout.append(listHost, root)
+  handle.body.append(layout)
 
   /* ── footer ─────────────────────────────────────────────────── */
   const footerError = el(doc, 'span', 'case-footer-error')
@@ -1186,6 +1196,82 @@ export function openCaseDialog(api, options = {}) {
           ? continueSelect.value
           : (draft.continuesFrom ?? ''),
       params,
+    }
+  }
+
+  /** 当前高亮的工况名（列表选中；新工况为 `null`）。 */
+  let selectedName = editingName ?? null
+
+  /** 把一条既有工况载入表单（点列表项）。 */
+  function loadCaseIntoForm(loadCase) {
+    draft = draftFromCase(loadCase)
+    editingName = typeof loadCase?.name === 'string' ? loadCase.name : undefined
+    selectedName = editingName ?? null
+    nameInput.value = draft.name
+    typeSelect.value = draft.type
+    zero.input.checked = draft.initial !== 'continue'
+    continuation.input.checked = draft.initial === 'continue'
+    renderList()
+    renderLoads()
+    renderParams()
+    refresh()
+  }
+
+  /** 清空成"新建"状态（列表标题旁的「+ 新建」）。 */
+  function startNewCase() {
+    draft = blankCaseDraft({
+      ...(typeof options.defaultName === 'string' ? { name: options.defaultName } : {}),
+      ...(typeof options.defaultType === 'string' ? { type: options.defaultType } : {}),
+    })
+    editingName = undefined
+    selectedName = null
+    nameInput.value = draft.name
+    typeSelect.value = draft.type
+    zero.input.checked = true
+    continuation.input.checked = false
+    renderList()
+    renderLoads()
+    renderParams()
+    refresh()
+  }
+
+  /**
+   * 重建左侧「现有工况」列表。
+   *
+   * 列表只呈现**名字 + 类型**：用户要在这里认出"文档里现在有哪些工况"，
+   * 参数在右侧表单里看。悬空条目（坏文档）不跳过——标题里写明名字缺失。
+   */
+  function renderList() {
+    listHost.replaceChildren()
+    const header = el(doc, 'div', 'case-list-header')
+    header.style.cssText = 'display:flex;align-items:center;gap:6px;padding-bottom:2px'
+    const cases = Array.isArray(currentDocument?.loadCases) ? currentDocument.loadCases : []
+    const title = el(doc, 'div', 'case-list-title', `工况（${cases.length}）`)
+    title.style.cssText = 'flex:1 1 auto;color:#9fb3c6;font:12px system-ui,sans-serif'
+    const newButton = smallButton(doc, 'case-list-new', '+ 新建', () => startNewCase())
+    header.append(title, newButton)
+    listHost.append(header)
+    if (cases.length === 0) {
+      listHost.append(noteLine(doc, 'case-list-empty', '文档里还没有工况。'))
+      return
+    }
+    for (const [index, loadCase] of cases.entries()) {
+      const name = typeof loadCase?.name === 'string' ? loadCase.name : `（第 ${index + 1} 条无名称）`
+      const row = el(doc, 'div', 'case-list-item')
+      row.dataset.caseName = name
+      row.style.cssText =
+        'display:flex;align-items:center;gap:4px;min-height:22px;padding:1px 4px;border-radius:3px;' +
+        'cursor:pointer' +
+        (name === selectedName ? ';background:#17212c;outline:1px solid #2f4a63' : '')
+      const nameNode = el(doc, 'span', 'case-list-item-name', name)
+      nameNode.style.cssText = 'flex:1 1 auto;color:#d8e2ec;font:12px system-ui,sans-serif'
+      const typeLabel =
+        CASE_TYPE_LABELS[loadCase?.type] ?? String(loadCase?.type ?? '未知类型')
+      const typeNode = el(doc, 'span', 'case-list-item-type', typeLabel)
+      typeNode.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
+      row.append(nameNode, typeNode)
+      row.addEventListener('click', () => loadCaseIntoForm(loadCase))
+      listHost.append(row)
     }
   }
 
@@ -1611,6 +1697,8 @@ export function openCaseDialog(api, options = {}) {
     }
     options.onSaved?.(savedName)
     api.setStatus?.(`已保存荷载工况「${savedName}」（Ctrl+Z 撤销）`)
+    selectedName = savedName
+    renderList()
     try {
       handle.setTitleSuffix(el(doc, 'span', 'case-saved-mark', closeAfter ? '' : '已保存（未关闭）'))
     } catch (error) {
@@ -1625,6 +1713,7 @@ export function openCaseDialog(api, options = {}) {
 
   // 首屏：渲染控件 → 参数 → 校验。`readDraft` 先跑一遍把草稿值写进控件。
   draft = readDraft()
+  renderList()
   renderLoads()
   renderParams()
   refresh()

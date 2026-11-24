@@ -13,12 +13,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import type { CaseStatus } from '@zhuoju36/bio-struct-analysis'
 import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
 
 import { caseResultsRequest } from './case-results.ts'
 
 /** 造一个只有状态表有意义的 AnalysisRun（本端点只读 statuses）。 */
-function runWith(statuses: Readonly<Record<string, string>>): AnalysisRun {
+function runWith(statuses: Readonly<Record<string, CaseStatus>>): AnalysisRun {
   return {
     solverId: 'fake',
     inputHash: 'fake-hash',
@@ -44,7 +45,7 @@ function runWith(statuses: Readonly<Record<string, string>>): AnalysisRun {
 
 /** 只实现 `deleteCaseResults` 的替身：本端点不该碰别的服务方法。 */
 function fakeService(
-  statuses: Readonly<Record<string, string>>,
+  statuses: Readonly<Record<string, CaseStatus>>,
   overrides: { deleteCaseResults?: (caseNames: readonly string[]) => AnalysisRun } = {},
 ) {
   const calls: string[][] = []
@@ -55,7 +56,7 @@ function fakeService(
       if (typeof overrides.deleteCaseResults === 'function') {
         return overrides.deleteCaseResults(caseNames)
       }
-      const nextStatuses: Record<string, string> = { ...statuses }
+      const nextStatuses: Record<string, CaseStatus> = { ...statuses }
       for (const name of caseNames) nextStatuses[name] = 'not-run'
       return runWith(nextStatuses)
     },

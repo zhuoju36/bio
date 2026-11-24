@@ -458,3 +458,27 @@ test('对话框：没有 saveCase 的数据源时提示缺端点，不弹空表�
   assert.equal(openCaseDialog(api, {}), undefined)
   assert.match(notifications[0].message, /saveCase/)
 })
+
+test('对话框：左侧列出文档里的既有工况，点击载入表单，「+ 新建」清空', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source })
+  const record = host.last()
+
+  const items = findByClass(record.root, 'case-list-item')
+  assert.equal(items.length, 3, '文档里 3 条工况都应出现')
+  assert.deepEqual(
+    items.map((item) => item.dataset.caseName),
+    ['恒载', '风载', '模态'],
+  )
+
+  items[2].dispatch('click')
+  assert.equal(byClass(record.root, 'case-name').value, '模态')
+  assert.equal(byClass(record.root, 'case-type').value, 'modal')
+  assert.equal(byClass(record.root, 'case-param-spec-numModes').value, '6')
+
+  byClass(record.root, 'case-list-new').dispatch('click')
+  assert.equal(byClass(record.root, 'case-name').value, '')
+  assert.equal(byClass(record.root, 'case-type').value, 'linear-static')
+})
