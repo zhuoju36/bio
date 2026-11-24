@@ -24,6 +24,13 @@
  * 视口与 store 都在本包内，**不跨包调用**；`viewport.js` 不 import 本文件，
  * 所以 index → view-commands / viewport 是单向依赖，没有循环 import。
  *
+ * ## 「建模」页的点画命令
+ *
+ * 三条 `struct.model.member|node|support` 由 `model-commands.js` 生成，入口是
+ * `viewportCommands.toggleDraw(mode)`：进入绘制态后标题变 `✓ 绘制中`，同 id
+ * 再点退出。绘制态是视口会话态，所以由 `viewportCommands.onDrawModeChange`
+ * 触发重注册（与工作平面标题同一套机制）。
+ *
  * ## 命令反馈
  *
  * 命令结果写进画布顶部 32px 提示条（视口挂载时创建），1.5s 后回 idle——

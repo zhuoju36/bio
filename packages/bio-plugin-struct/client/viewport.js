@@ -10,7 +10,7 @@
  *    见 `docs/identity-and-spatial.md`）；环境光 + 主/补两盏方向光；
  *    **跟随当前工作平面（CPlane）**的自适应格网；深色渐变背景。
  *  - 工作平面：世界 XY（可锁到任意楼层标高）/ XZ 立面 / YZ 侧立面。它决定
- *    "视线落在哪个平面上"，也是下一阶段点击绘制与吸附的基准面。网格与平面
+ *    "视线落在哪个平面上"，也是点画点击与吸附的基准面。网格与平面
  *    由 `workplane.js` 的纯函数算出、这里只做 three 侧包装。
  *  - 第二个小场景：右下角三维坐标轴 gizmo。它是**真三维**（独立的 scene +
  *    正交相机，每帧复制主相机朝向），不是一张固定方向的小图。
@@ -385,8 +385,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     wrapper.append(notices)
 
     /**
-     * 左下角落点读数：鼠标所在**工作平面**上的世界坐标（mm）。吸附是下一阶段
-     * 的事，这里显示吸附前的原始交点——它同时是"平面到底在哪"的可见证据。
+     * 左下角落点读数：鼠标所在**工作平面**上的世界坐标（mm）。显示的是吸附**前**
+     * 的原始交点；点画时的实际落点由 `draw.js` 的吸附结果给出（角标/橡皮筋）。
      */
     const cursorReadout = document.createElement('div')
     cursorReadout.className = 'bio-vcursor'
@@ -2548,10 +2548,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * **下一阶段（绘制 + 吸附）直接复用的接口**：当前鼠标位置在活动工作平面
-     * 上的世界点，单位 mm（界面口径，与文档层 SI 米的换算在调用处做）。
-     *
-     * 现在只喂给左下角读数；下一阶段把"移动"换成"按下"就能拿到落点。
+     * 当前鼠标位置在活动工作平面上的世界点，单位 mm（界面口径，与文档层
+     * SI 米的换算在调用处做）。左下角读数用它；点画走更精确的
+     * `snapAtCursor()`（scene 口径、米 + 吸附候选）。
      *
      * @returns {number[]|undefined}
      */
@@ -2569,9 +2568,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 左下角落点读数：把鼠标位置还原成射线，与**当前工作平面**求交。
      *
-     * 显示的是**吸附前**的世界坐标（mm，保留 0.1 mm）；吸附与点击画构件
-     * 是下一阶段。没有交点时给 `—` 和一条可操作提示——Rhino 里 CPlane
-     * 侧对视线时用户看到的也是这个状态。
+     * 显示的是**吸附前**的世界坐标（mm，保留 0.1 mm）；吸附后的落点由
+     * 橡皮筋与吸附标记表达。没有交点时给 `—` 和一条可操作提示——Rhino 里
+     * CPlane 侧对视线时用户看到的也是这个状态。
      */
     const updateCursorReadout = () => {
       const point = pointerOnPlane()
@@ -3413,8 +3412,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 交互：键盘 ─────────────────────────────────────────
-    // 本阶段**没有**给工作平面加 T / F / R 单键：`F` 已经是"缩放到全部"
-    // （既有习惯优先），单字母键留给下一阶段的绘制工具。工作平面只给一个
+    // 没有给工作平面加 T / F / R 单键：`F` 已经是"缩放到全部"（既有习惯
+    // 优先），单字母键留给后续绘制工具。工作平面只给一个
     // 无冲突的加速器 `W`（Workplane）循环，与功能区按钮的 tooltip 一致。
     const onKeyDown = (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return
