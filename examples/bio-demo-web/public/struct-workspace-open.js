@@ -61,6 +61,8 @@
  * 不需要起 HTTP 服务或浏览器。
  */
 
+import { t } from '@zhuoju36/bio-i18n'
+
 /**
  * 这个演示里打开工作台用的两个端点与打开模式。
  *
@@ -208,10 +210,16 @@ export function describeWorkbenchStatus(reading) {
         ? reading.run.derivedFingerprint
         : undefined
   const elapsed = elapsedMsOf(reading.run)
-  const parts = [`派生 ${fingerprint ?? '—'}`]
-  parts.push(elapsed === undefined ? '尚未求解' : `求解 ${elapsed} ms`)
-  parts.push(Array.isArray(reading.issues) ? `⚠ ${reading.issues.length} 个提示` : '⚠ 提示未知')
-  if (reading.analysisBlocked) parts.unshift('只能编辑')
+  const parts = [t('status.derived', { fingerprint: fingerprint ?? '—' })]
+  parts.push(
+    elapsed === undefined ? t('status.notSolved') : t('status.solveMs', { ms: elapsed }),
+  )
+  parts.push(
+    Array.isArray(reading.issues)
+      ? t('status.issueCount', { count: reading.issues.length })
+      : t('status.issueUnknown'),
+  )
+  if (reading.analysisBlocked) parts.unshift(t('status.editOnly'))
   return parts.join(' · ')
 }
 

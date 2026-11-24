@@ -51,6 +51,8 @@
  * 「继续自」与它不同——任务书明确要求**下拉只列已存在工况并排除自己**。
  */
 
+import { t } from './i18n.js'
+
 import {
   button,
   el,
@@ -1302,11 +1304,11 @@ export function openCaseDialog(api, options = {}) {
   /* ── footer ─────────────────────────────────────────────────── */
   const footerError = el(doc, 'span', 'case-footer-error')
   footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const cancelButton = button(doc, 'case-cancel', '取消', () => handle.close())
-  const applyButton = button(doc, 'case-apply is-primary', '应用', () => {
+  const cancelButton = button(doc, 'case-cancel', t('dialog.cancel'), () => handle.close())
+  const applyButton = button(doc, 'case-apply is-primary', t('dialog.apply'), () => {
     void save(false)
   })
-  const okButton = button(doc, 'case-ok is-primary', '确定', () => {
+  const okButton = button(doc, 'case-ok is-primary', t('dialog.ok'), () => {
     void save(true)
   })
   handle.footer.append(footerError, cancelButton, applyButton, okButton)
@@ -1989,8 +1991,8 @@ export function openCaseDialog(api, options = {}) {
     errorLine.title = errors.map((error) => error.message).join('\n')
     applyButton.disabled = saving || errors.length > 0
     okButton.disabled = saving || errors.length > 0
-    applyButton.textContent = saving ? '保存中…' : '应用'
-    okButton.textContent = saving ? '保存中…' : '确定'
+    applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
+    okButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
     return errors
   }
 

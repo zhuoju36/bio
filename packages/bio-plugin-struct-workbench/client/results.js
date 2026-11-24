@@ -27,6 +27,8 @@
  * 按下标猜读数会读到别的结点/别的量纲，宁可整项不给。
  */
 
+import { t } from './i18n.js'
+
 import { createPanel } from './panel.js'
 import {
   ALERT_STYLE,
@@ -84,7 +86,7 @@ function finiteNumber(value) {
  * 界面不能 import 服务端包，所以这里保留一份镜像。规则变化时两处一起改，
  * 测试用同一组决策点钉住（dofs=3 无转动、长度错位、非有限值）。
  */
-export function splitMaxAbsComponent(values, dofs, label = '位移') {
+export function splitMaxAbsComponent(values, dofs, label = t('workbench.displacement')) {
   if (values === undefined || values === null) {
     return { problem: `该工况没有${label}结果（求解器未返回数组）。` }
   }
@@ -200,8 +202,8 @@ function extremumText(extrema, kind) {
 }
 
 function buildCaseView(name, caseResult, dofs) {
-  const displacement = splitMaxAbsComponent(caseResult?.displacements, dofs, '位移')
-  const reaction = splitMaxAbsComponent(caseResult?.reactions, dofs, '反力')
+  const displacement = splitMaxAbsComponent(caseResult?.displacements, dofs, t('workbench.displacement'))
+  const reaction = splitMaxAbsComponent(caseResult?.reactions, dofs, t('workbench.reaction'))
 
   return {
     name,
@@ -234,12 +236,12 @@ function buildCaseView(name, caseResult, dofs) {
 
 function buildCheckItem(result, document) {
   const verdict = result?.verdict
-  const verdictLabel = verdict === 'pass' ? '通过' : verdict === 'fail' ? '不通过' : '跳过'
+  const verdictLabel = verdict === 'pass' ? '通过' : verdict === 'fail' ? '不通过' : t('workbench.skipped')
   const demand = finiteNumber(result?.demand)
   const capacity = finiteNumber(result?.capacity)
   const unit = typeof result?.unit === 'string' ? result.unit : undefined
   return {
-    checkId: typeof result?.checkId === 'string' ? result.checkId : '（未知验算）',
+    checkId: typeof result?.checkId === 'string' ? result.checkId : t('workbench.unknown-check'),
     criterion: typeof result?.criterion === 'string' ? result.criterion : '（未给出判据说明）',
     verdict: verdict === 'pass' || verdict === 'fail' ? verdict : 'skipped',
     verdictLabel,
@@ -477,7 +479,7 @@ function buildTimeHistoryPlaceholder(result, document) {
     const problem = result.problems?.[name]
     if (problem === null || typeof problem !== 'object') continue
     if (typeof problem.message !== 'string' || problem.message.length === 0) continue
-    const status = typeof problem.status === 'string' ? problem.status : '未完成'
+    const status = typeof problem.status === 'string' ? problem.status : t('workbench.incomplete')
     problems.push(`工况「${name}」（${status}）没有产出结果：${problem.message}`)
   }
   return {
@@ -522,7 +524,7 @@ export function buildResults(view) {
         : ''
     return {
       state: 'unsolved',
-      message: '尚未求解',
+      message: t('workbench.not-solved'),
       detail: `点「求解」（F5）后这里显示结果。${readError}`,
       run: null,
       analysis: null,
@@ -540,7 +542,7 @@ export function buildResults(view) {
         : ''
     return {
       state: 'expired',
-      message: '结果已过期',
+      message: t('workbench.results-expired'),
       detail:
         '模型已改，点「求解」（F5）重算。' +
         '界面不显示任何旧数值，也不显示由旧结果算出的规范判据。' +
@@ -620,7 +622,7 @@ export function buildResults(view) {
     message: '',
     detail: '',
     run: {
-      solverId: typeof run.solverId === 'string' ? run.solverId : '（未知求解器）',
+      solverId: typeof run.solverId === 'string' ? run.solverId : t('workbench.unknown-solver'),
       dofs: run.dofs,
       elapsedMs: finiteNumber(run.elapsedMs),
       inputHash: typeof run.inputHash === 'string' ? run.inputHash : undefined,
@@ -721,7 +723,7 @@ function renderStateNotice(results) {
   return h(
     'section',
     { class: 'bio-results', dataset: { state: results.state } },
-    h('h3', { style: HEADING_STYLE }, '结果'),
+    h('h3', { style: HEADING_STYLE }, t('workbench.results')),
     h(
       'div',
       {
@@ -745,16 +747,16 @@ function renderStateNotice(results) {
 function renderCase(item, dofs) {
   const rows = []
   if (item.displacement.translation !== undefined) {
-    rows.push(h('dt', null, '平动最大值'), h('dd', null, item.displacement.translation))
+    rows.push(h('dt', null, t('workbench.max-translation')), h('dd', null, item.displacement.translation))
   }
   if (item.displacement.rotation !== undefined) {
-    rows.push(h('dt', null, '转动最大值'), h('dd', null, item.displacement.rotation))
+    rows.push(h('dt', null, t('workbench.max-rotation')), h('dd', null, item.displacement.rotation))
   }
   if (item.reaction.translation !== undefined) {
-    rows.push(h('dt', null, '最大反力（平动）'), h('dd', null, item.reaction.translation))
+    rows.push(h('dt', null, t('workbench.max-reaction-translation')), h('dd', null, item.reaction.translation))
   }
   if (item.reaction.rotation !== undefined) {
-    rows.push(h('dt', null, '最大反力（转动）'), h('dd', null, item.reaction.rotation))
+    rows.push(h('dt', null, t('workbench.max-reaction-rotation')), h('dd', null, item.reaction.rotation))
   }
 
   const rotationMissing =
@@ -828,7 +830,7 @@ function renderChecks(checks) {
   return h(
     'section',
     { class: `bio-result-checks status-${checks.status}` },
-    h('h4', { style: SUBHEADING_STYLE }, '规范验算'),
+    h('h4', { style: SUBHEADING_STYLE }, t('workbench.code-checks')),
     h('p', { style: statusStyle, class: 'bio-check-summary' }, checks.text),
     checks.counts === null
       ? null
@@ -957,7 +959,7 @@ function renderTimeHistory(analysis) {
               h(
                 'tr',
                 null,
-                ...['自由度', '位置', '峰值位移 / 转角'].map((text) =>
+                ...[t('workbench.dof'), t('workbench.location'), '峰值位移 / 转角'].map((text) =>
                   h('th', { style: TABLE_HEAD_STYLE }, text),
                 ),
               ),
@@ -984,7 +986,7 @@ function renderTimeHistoryPlaceholder(section) {
       class: 'bio-result-analysis kind-time-history is-empty',
       dataset: { analysis: 'time-history-empty' },
     },
-    h('h4', { style: SUBHEADING_STYLE }, '时程结果'),
+    h('h4', { style: SUBHEADING_STYLE }, t('workbench.time-history-results')),
     ...section.problems.map((problem) =>
       h('p', { class: 'bio-th-problem', style: ALERT_STYLE }, problem),
     ),
@@ -1002,8 +1004,8 @@ function renderAnalysis(analysis) {
   if (analysis.kind === 'time-history') return renderTimeHistory(analysis)
   const headers =
     analysis.kind === 'modal'
-      ? ['阶次', '频率 f (Hz)', '周期 T (s)', '参与质量比 X', '参与质量比 Y', '参与质量比 Z']
-      : ['阶次', '屈曲因子']
+      ? [t('workbench.mode'), '频率 f (Hz)', t('workbench.period-t-s'), t('workbench.mass-participation-x'), t('workbench.mass-participation-y'), t('workbench.mass-participation-z')]
+      : [t('workbench.mode'), t('workbench.buckling-factor')]
   const rows = analysis.rows.map((row) =>
     analysis.kind === 'modal'
       ? [row.order, row.frequency, row.period, row.ratioX, row.ratioY, row.ratioZ]
@@ -1019,7 +1021,7 @@ function renderAnalysis(analysis) {
     h(
       'h4',
       { style: SUBHEADING_STYLE },
-      analysis.kind === 'modal' ? '自振模态' : '弹性屈曲',
+      analysis.kind === 'modal' ? '自振模态' : t('workbench.elastic-buckling'),
     ),
     rows.length === 0
       ? h('p', { style: NOTE_STYLE }, analysis.emptyText)
@@ -1049,7 +1051,7 @@ export function renderResults(view) {
         ...(results.analysis === null ? {} : { analysis: results.analysis.kind }),
       },
     },
-    h('h3', { style: HEADING_STYLE }, '结果'),
+    h('h3', { style: HEADING_STYLE }, t('workbench.results')),
     h('p', { style: NOTE_STYLE }, metaParts.join(' · ')),
     ...(results.solveError === null || results.solveError === undefined
       ? []
@@ -1092,7 +1094,7 @@ export function renderResults(view) {
 export function createResultsPanel(store) {
   return createPanel({
     id: 'struct-workbench.results',
-    title: '结果',
+    title: t('workbench.results'),
     slot: 'right',
     group: 'results',
     order: 30,

@@ -29,6 +29,9 @@ importers:
       '@zhuoju36/bio-host':
         specifier: workspace:*
         version: link:../../packages/bio-host
+      '@zhuoju36/bio-i18n':
+        specifier: workspace:*
+        version: link:../../packages/bio-i18n
       '@zhuoju36/bio-plugin-ai':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-ai

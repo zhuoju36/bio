@@ -55,7 +55,9 @@ export const PLATFORM_MESSAGES = {
     // ── 求解状态（结果面板/状态栏） ────────────────────────────────────
     'status.notSolved': '尚未求解',
     'status.solved': '已求解',
-    'status.editOnly': '仅编辑',
+    // 状态栏实际用词是「只能编辑」（见 examples 的 describeWorkbenchStatus）；
+    // R1 表里的「仅编辑」只是同义占位，接线时以界面实际用词为准。
+    'status.editOnly': '只能编辑',
     'status.warnings': '警告',
 
     // ── 三栏标题（SLOT_LABELS） ────────────────────────────────────────
@@ -79,6 +81,9 @@ export const PLATFORM_MESSAGES = {
     'workspace.none': '无工作区',
     'status.ready': '就绪',
     'status.issueCount': '⚠ {count} 个提示',
+    'status.issueUnknown': '⚠ 提示未知',
+    'status.derived': '派生 {fingerprint}',
+    'status.solveMs': '求解 {ms} ms',
     'dialog.close': '关闭（Esc）',
     'panel.collapse': '收起{label}（{shortcut}）',
     'panel.toggleTitle': '{label}（{shortcut}）',
@@ -131,6 +136,9 @@ export const PLATFORM_MESSAGES = {
     'workspace.none': 'No workspace', // needs-review
     'status.ready': 'Ready', // needs-review
     'status.issueCount': '⚠ {count} issues', // needs-review
+    'status.issueUnknown': '⚠ issue count unknown', // needs-review
+    'status.derived': 'Derived {fingerprint}', // needs-review
+    'status.solveMs': 'Solved in {ms} ms', // needs-review
     'dialog.close': 'Close (Esc)', // needs-review
     'panel.collapse': 'Collapse {label} ({shortcut})', // needs-review
     'panel.toggleTitle': '{label} ({shortcut})', // needs-review

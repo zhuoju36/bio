@@ -56,6 +56,8 @@
  * "看不见 = 不存在"——那正是这次要修的错误认知。
  */
 
+import { t } from './i18n.js'
+
 import { createLazyArray } from './lazy-array.js'
 import { createPanel } from './panel.js'
 import {
@@ -87,11 +89,11 @@ export { sectionLabel, materialLabel }
 
 /** 五个标签；顺序即设计稿里的顺序。 */
 export const TABLE_TABS = [
-  { id: 'members', label: '构件表' },
-  { id: 'results', label: '结果表' },
-  { id: 'loads', label: '荷载表' },
-  { id: 'issues', label: '校验问题' },
-  { id: 'messages', label: '消息' },
+  { id: 'members', label: t('workbench.members') },
+  { id: 'results', label: t('workbench.results-table') },
+  { id: 'loads', label: t('workbench.loads') },
+  { id: 'issues', label: t('workbench.checks') },
+  { id: 'messages', label: t('workbench.messages') },
 ]
 
 /** 底栏表格面板 id（`bio-plugin-struct` 的命令要能切到它）。 */
@@ -163,7 +165,7 @@ function takePendingTableTab() {
   return tab
 }
 
-const SEVERITY_LABELS = { error: '错误', warning: '警告' }
+const SEVERITY_LABELS = { error: t('workbench.error'), warning: t('workbench.warning') }
 
 /**
  * 表格虚拟化参数。
@@ -342,7 +344,7 @@ export function summarizeMemberForces(localEndForces, memberToElements, memberId
     return {
       problem:
         '数据源未提供构件→单元映射（memberToElements），无法把单元端力归到构件；' +
-        '内力列显示 —。',
+        t('workbench.internal-force-columns-show'),
     }
   }
   if (!(memberToElements instanceof Map)) {
@@ -610,10 +612,10 @@ function emptyTableModel(columns, empty, note = '') {
 export function buildMemberTable(view, range) {
   const document = view?.document
   const columns = [
-    { key: 'id', label: '编号', width: '6%' },
-    { key: 'kind', label: '类型', width: '6%' },
-    { key: 'section', label: '截面', width: '14%' },
-    { key: 'material', label: '材料', width: '9%' },
+    { key: 'id', label: t('workbench.id'), width: '6%' },
+    { key: 'kind', label: t('workbench.type'), width: '6%' },
+    { key: 'section', label: t('workbench.section'), width: '14%' },
+    { key: 'material', label: t('workbench.material'), width: '9%' },
     { key: 'beta', label: 'β', numeric: true, width: '5%' },
     { key: 'length', label: 'L / m', numeric: true, width: '7%' },
     // 六类内力全给（见文件头）：单位写在表头，数字列右对齐。
@@ -623,12 +625,12 @@ export function buildMemberTable(view, range) {
       numeric: true,
       width: '7%',
     })),
-    { key: 'status', label: '状态', width: '11%' },
+    { key: 'status', label: t('workbench.status'), width: '11%' },
   ]
 
   if (document === null || document === undefined) {
     return emptyTableModel(columns, {
-      title: '尚未打开项目文档',
+      title: t('workbench.no-project-document-open'),
       hint: '打开一份结构文档后，构件表会列出编号、类型、截面、材料、长度、内力与状态。',
     })
   }
@@ -778,7 +780,7 @@ export function buildMemberTable(view, range) {
               hint: '切回「一次成型（全部构件）」，或在阶段里加入构件后再看。',
             }
           : {
-              title: '文档里没有构件',
+              title: t('workbench.no-members-in-the-document'),
               hint: '在画布中创建构件后，这里会出现每一根构件的参数与内力。',
             }
         : undefined,
@@ -853,12 +855,12 @@ export function maxBendingMoment(localEndForces) {
  */
 export function buildResultTable(view, range) {
   const columns = [
-    { key: 'case', label: '工况', width: '14%' },
-    { key: 'maxDisplacement', label: '最大位移', numeric: true, width: '18%' },
-    { key: 'displacementAt', label: '位置', width: '16%' },
-    { key: 'maxMoment', label: '最大弯矩', numeric: true, width: '18%' },
-    { key: 'momentAt', label: '位置', width: '16%' },
-    { key: 'reaction', label: '支座反力', numeric: true, width: '18%' },
+    { key: 'case', label: t('workbench.case'), width: '14%' },
+    { key: 'maxDisplacement', label: t('workbench.max-displacement'), numeric: true, width: '18%' },
+    { key: 'displacementAt', label: t('workbench.location'), width: '16%' },
+    { key: 'maxMoment', label: t('workbench.max-bending-moment'), numeric: true, width: '18%' },
+    { key: 'momentAt', label: t('workbench.location'), width: '16%' },
+    { key: 'reaction', label: t('workbench.support-reactions'), numeric: true, width: '18%' },
   ]
 
   const run = view?.run
@@ -866,13 +868,13 @@ export function buildResultTable(view, range) {
 
   if (stale) {
     return emptyTableModel(columns, {
-      title: '结果已过期',
+      title: t('workbench.results-expired'),
       hint: '当前文档已变更，旧结果与它绑定的输入哈希不再一致；界面不显示旧数值，请重新计算。',
     })
   }
   if (run === undefined) {
     return emptyTableModel(columns, {
-      title: '尚未求解',
+      title: t('workbench.not-solved'),
       hint: '点「求解」（F5）后，这里按工况列出最大位移、位置、最大弯矩与支座反力。',
     })
   }
@@ -880,7 +882,7 @@ export function buildResultTable(view, range) {
   const cases = run?.result?.cases
   if (cases === null || cases === undefined || typeof cases !== 'object') {
     return emptyTableModel(columns, {
-      title: '结果数据不完整',
+      title: t('workbench.incomplete-result-data'),
       hint: '求解器没有返回 cases；没有可显示的数字，请重新运行分析。',
     })
   }
@@ -892,8 +894,8 @@ export function buildResultTable(view, range) {
     const entry = entries[index]
     if (entry === undefined) return undefined
     const [name, caseResult] = entry
-    const displacement = splitMaxAbsComponent(caseResult?.displacements, dofs, '位移')
-    const reaction = splitMaxAbsComponent(caseResult?.reactions, dofs, '反力')
+    const displacement = splitMaxAbsComponent(caseResult?.displacements, dofs, t('workbench.displacement'))
+    const reaction = splitMaxAbsComponent(caseResult?.reactions, dofs, t('workbench.reaction'))
     const moment = maxBendingMoment(caseResult?.localEndForces)
 
     const displacementValue =
@@ -979,16 +981,16 @@ export function issueTarget(issue) {
 /** 纯函数：视图状态 → 校验问题表（按需构造行）。 */
 export function buildIssueTable(view, range) {
   const columns = [
-    { key: 'severity', label: '级别', width: '8%' },
-    { key: 'code', label: '代码', width: '24%' },
-    { key: 'message', label: '说明', width: '48%' },
-    { key: 'subject', label: '对象', width: '20%' },
+    { key: 'severity', label: t('workbench.severity'), width: '8%' },
+    { key: 'code', label: t('workbench.code'), width: '24%' },
+    { key: 'message', label: t('workbench.description'), width: '48%' },
+    { key: 'subject', label: t('workbench.object'), width: '20%' },
   ]
 
   const document = view?.document
   if (document === null || document === undefined) {
     return emptyTableModel(columns, {
-      title: '尚未打开项目文档',
+      title: t('workbench.no-project-document-open'),
       hint: '打开文档后，这里列出 `/api/struct/state` 的 issues（code / severity / message）。',
     })
   }
@@ -996,7 +998,7 @@ export function buildIssueTable(view, range) {
   const issues = view?.documentIssues
   if (issues === undefined) {
     return emptyTableModel(columns, {
-      title: '无法读取校验问题',
+      title: t('workbench.cannot-read-check-issues'),
       hint:
         '当前数据源没有提供 `/api/struct/state` 的 issues 清单。没有清单不等于"没有问题"；' +
         '若刚打开的是坏文档，请先看状态栏与求解禁令（analysisBlocked）。',
@@ -1049,7 +1051,7 @@ export function buildIssueTable(view, range) {
     empty:
       rowCount === 0
         ? {
-            title: '没有校验问题',
+            title: t('workbench.no-check-issues'),
             hint: '当前文档的校验清单为空。注意：这不代表"可以分析"——可算性看打开时的判定，不看这份清单。',
           }
         : undefined,
@@ -1062,8 +1064,8 @@ export function describeEvent(event) {
     const count = finiteNumber(event.invalidatedCount)
     return count === undefined || count === 0 ? '文档已变更' : `文档已变更（${count} 项失效）`
   }
-  if (event?.event === 'struct/result-changed') return '结果已更新'
-  return typeof event?.event === 'string' ? event.event : '（未知事件）'
+  if (event?.event === 'struct/result-changed') return t('workbench.results-updated')
+  return typeof event?.event === 'string' ? event.event : t('workbench.unknown-event')
 }
 
 /** 时间戳 → `HH:MM:SS`（本地时区；无效时间显示 `—`）。 */
@@ -1078,9 +1080,9 @@ export function formatClock(at) {
 /** 纯函数：视图状态 → 消息表（最近 50 条，新的在前；按需构造行）。 */
 export function buildMessageTable(view, range) {
   const columns = [
-    { key: 'time', label: '时间', width: '12%' },
-    { key: 'event', label: '事件', width: '30%' },
-    { key: 'description', label: '说明', width: '58%' },
+    { key: 'time', label: t('workbench.time'), width: '12%' },
+    { key: 'event', label: t('workbench.event'), width: '30%' },
+    { key: 'description', label: t('workbench.description'), width: '58%' },
   ]
   const events = asArray(view?.events)
   // 新的在前：id 从 1 开始按显示顺序编号（1 = 最新一条），只用于定位。
@@ -1096,7 +1098,7 @@ export function buildMessageTable(view, range) {
       selected: false,
       cells: [
         { text: formatClock(event?.at), numeric: true },
-        { text: typeof event?.event === 'string' ? event.event : '（未知事件）' },
+        { text: typeof event?.event === 'string' ? event.event : t('workbench.unknown-event') },
         { text: describeEvent(event) },
       ],
     }
@@ -1122,7 +1124,7 @@ export function buildMessageTable(view, range) {
 /** 一条荷载在表格里的三列文本：类型 / 分量 / 数值。 */
 function loadCells(load) {
   if (load === null || typeof load !== 'object') {
-    return { type: '空荷载条目', component: '—', value: '—' }
+    return { type: t('workbench.empty-load-entries'), component: '—', value: '—' }
   }
   if (load.kind === 'nodal') {
     const components = load.components ?? {}
@@ -1143,21 +1145,21 @@ function loadCells(load) {
   }
   if (load.kind === 'line') {
     return {
-      type: '线荷载',
+      type: t('workbench.line-load'),
       component: labelFor(LOAD_DIRECTION_LABELS, load.direction),
       value: toDisplayLineLoad(load.q),
     }
   }
   if (load.kind === 'surface') {
     return {
-      type: '面荷载',
+      type: t('workbench.area-load'),
       component: labelFor(LOAD_DIRECTION_LABELS, load.direction),
       value: toDisplaySurfaceLoad(load.q),
     }
   }
   if (load.kind === 'temperature') {
     return {
-      type: '温度荷载',
+      type: t('workbench.temperature-load'),
       component: 'dtUniform',
       value: `${formatNumber(load.dtUniform)} K`,
     }
@@ -1185,17 +1187,17 @@ function formatNumber(value) {
  */
 export function buildLoadTable(view, range) {
   const columns = [
-    { key: 'pattern', label: '样式', width: '18%' },
-    { key: 'target', label: '目标', width: '18%' },
-    { key: 'type', label: '类型', width: '10%' },
-    { key: 'component', label: '分量', width: '14%' },
-    { key: 'value', label: '数值', numeric: true, width: '18%' },
-    { key: 'actions', label: '操作', width: '12%' },
+    { key: 'pattern', label: t('workbench.pattern'), width: '18%' },
+    { key: 'target', label: t('workbench.target'), width: '18%' },
+    { key: 'type', label: t('workbench.type'), width: '10%' },
+    { key: 'component', label: t('workbench.component'), width: '14%' },
+    { key: 'value', label: t('workbench.value'), numeric: true, width: '18%' },
+    { key: 'actions', label: t('workbench.actions'), width: '12%' },
   ]
   const document = view?.document
   if (document === null || document === undefined) {
     return emptyTableModel(columns, {
-      title: '尚未打开项目文档',
+      title: t('workbench.no-project-document-open'),
       hint: '荷载表需要当前文档；打开工作区后这里会列出全部样式下的荷载。',
     })
   }
@@ -1254,7 +1256,7 @@ export function buildLoadTable(view, range) {
         {
           text: '',
           action: {
-            label: '删除',
+            label: t('workbench.delete'),
             title: '删除这条荷载（可撤销）',
             run: () =>
               view?.ui?.deleteLoad?.(
@@ -1277,7 +1279,7 @@ export function buildLoadTable(view, range) {
     empty:
       rowCount === 0
         ? {
-            title: '还没有荷载',
+            title: t('workbench.no-loads-yet'),
             hint:
               '在右栏「分析」段新建样式并施加荷载，或从功能区「荷载 → 施加荷载」开始；' +
               '轴网生成时勾「楼板 + 恒载」也会生成荷载。',
@@ -1748,7 +1750,7 @@ function createTablesUi(repaint, store) {
 export function createTablesPanel(store) {
   return createPanel({
     id: TABLES_PANEL_ID,
-    title: '表格',
+    title: t('workbench.table'),
     slot: 'bottom',
     group: 'tables',
     order: 10,

@@ -42,6 +42,8 @@
  * 而不是悄悄映射到 i 端——那会让用户以为荷载施加在了跨中。
  */
 
+import { t } from './i18n.js'
+
 import { isShellKind, labelFor, MEMBER_KIND_LABELS, sectionLabel } from './labels.js'
 import {
   toDisplayForce,
@@ -688,11 +690,11 @@ export function openLoadEditorDialog(api, options = {}) {
 
   const footerError = el(doc, 'span', 'load-footer-error')
   footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const cancelButton = el(doc, 'button', 'load-cancel', '取消')
+  const cancelButton = el(doc, 'button', 'load-cancel', t('dialog.cancel'))
   cancelButton.type = 'button'
-  const applyButton = el(doc, 'button', 'load-apply', '应用')
+  const applyButton = el(doc, 'button', 'load-apply', t('dialog.apply'))
   applyButton.type = 'button'
-  const confirmButton = el(doc, 'button', 'load-confirm is-primary', '确定')
+  const confirmButton = el(doc, 'button', 'load-confirm is-primary', t('dialog.ok'))
   confirmButton.type = 'button'
   handle.footer.append(footerError, cancelButton, applyButton, confirmButton)
 
@@ -836,8 +838,8 @@ export function openLoadEditorDialog(api, options = {}) {
     const enabled = !saving && errors.length === 0
     applyButton.disabled = !enabled
     confirmButton.disabled = !enabled
-    applyButton.textContent = saving ? '提交中…' : '应用'
-    confirmButton.textContent = saving ? '提交中…' : '确定'
+    applyButton.textContent = saving ? t('workbench.dialog.submitting') : t('dialog.apply')
+    confirmButton.textContent = saving ? t('workbench.dialog.submitting') : t('dialog.ok')
     directionRow.style.display = draft.type === 'nodal' ? 'none' : ''
     nodalRow.style.display = draft.type === 'nodal' ? '' : 'none'
     nodalNote.style.display = draft.type === 'nodal' ? '' : 'none'
@@ -998,9 +1000,9 @@ export function openPatternDialog(api, options = {}) {
   const deleteButton = el(doc, 'button', 'load-pattern-delete', '删除样式')
   deleteButton.type = 'button'
   deleteButton.style.color = '#ff9d9d'
-  const cancelButton = el(doc, 'button', 'load-pattern-cancel', '取消')
+  const cancelButton = el(doc, 'button', 'load-pattern-cancel', t('dialog.cancel'))
   cancelButton.type = 'button'
-  const saveButton = el(doc, 'button', 'load-pattern-save is-primary', '保存')
+  const saveButton = el(doc, 'button', 'load-pattern-save is-primary', t('workbench.file.save'))
   saveButton.type = 'button'
   handle.footer.append(footerError, deleteButton, cancelButton, saveButton)
 
@@ -1043,7 +1045,7 @@ export function openPatternDialog(api, options = {}) {
     errorLine.textContent = errors[0]?.message ?? ''
     saveButton.disabled = saving || errors.length > 0
     deleteButton.disabled = saving || editingId === null
-    saveButton.textContent = saving ? '保存中…' : '保存'
+    saveButton.textContent = saving ? t('workbench.dialog.saving') : t('workbench.file.save')
   }
 
   for (const control of [nameInput, multiplierInput]) {
@@ -1244,9 +1246,9 @@ function openReferenceDialog(api, options) {
   const deleteButton = el(doc, 'button', 'load-ref-delete', '删除')
   deleteButton.type = 'button'
   deleteButton.style.color = '#ff9d9d'
-  const cancelButton = el(doc, 'button', 'load-ref-cancel', '取消')
+  const cancelButton = el(doc, 'button', 'load-ref-cancel', t('dialog.cancel'))
   cancelButton.type = 'button'
-  const saveButton = el(doc, 'button', 'load-ref-save is-primary', '保存')
+  const saveButton = el(doc, 'button', 'load-ref-save is-primary', t('workbench.file.save'))
   saveButton.type = 'button'
   handle.footer.append(footerError, deleteButton, cancelButton, saveButton)
 
@@ -1277,7 +1279,7 @@ function openReferenceDialog(api, options) {
     errorLine.textContent = errors[0]?.message ?? ''
     saveButton.disabled = saving || errors.length > 0
     deleteButton.disabled = saving || editingId === null
-    saveButton.textContent = saving ? '保存中…' : '保存'
+    saveButton.textContent = saving ? t('workbench.dialog.saving') : t('workbench.file.save')
   }
   nameInput.addEventListener('input', () => refresh())
   kindSelect?.addEventListener('change', () => refresh())

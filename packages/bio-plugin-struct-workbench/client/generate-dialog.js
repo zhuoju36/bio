@@ -33,6 +33,8 @@
  * 由 `handle.close()` 正常关闭——否则用户点了生成还要再点一次确认。
  */
 
+import { t } from './i18n.js'
+
 /** 缺省轴网：X 三跨 6 m、Y 两跨 5 m——任务里的示例。 */
 const DEFAULT_SPANS_X = [6, 6, 6]
 const DEFAULT_SPANS_Y = [5, 5]
@@ -730,9 +732,9 @@ export function openGenerateDialog(api, options = {}) {
 
   const footerError = el(doc, 'span', 'gen-footer-error')
   footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const cancelButton = el(doc, 'button', 'gen-cancel', '取消')
+  const cancelButton = el(doc, 'button', 'gen-cancel', t('dialog.cancel'))
   cancelButton.type = 'button'
-  const generateButton = el(doc, 'button', 'gen-generate is-primary', '生成')
+  const generateButton = el(doc, 'button', 'gen-generate is-primary', t('workbench.dialog.generate'))
   generateButton.type = 'button'
   handle.footer.append(footerError, cancelButton, generateButton)
 
