@@ -121,7 +121,7 @@ export function messageOf(error) {
   try {
     return String(error)
   } catch {
-    return '<无法显示的错误>'
+    return t('workbench.file.unknown-error')
   }
 }
 
@@ -192,7 +192,9 @@ export function issueLines(issues, limit = 5) {
   }
   if (lines.length === 0) return []
   const shown = lines.slice(0, Math.max(1, limit))
-  if (lines.length > shown.length) shown.push(`另有 ${lines.length - shown.length} 条`)
+  if (lines.length > shown.length) {
+    shown.push(t('workbench.file.more-lines', { count: lines.length - shown.length }))
+  }
   return shown
 }
 
@@ -323,7 +325,9 @@ function encodeGuidBytes(bytes) {
 /** 标准 UUID（36 或 32 位十六进制）→ IFC GlobalId。 */
 export function encodeIfcGuid(uuid) {
   const hex = String(uuid).replace(/-/g, '').toLowerCase()
-  if (!/^[0-9a-f]{32}$/.test(hex)) throw new Error(`非法的 UUID: ${JSON.stringify(uuid)}`)
+  if (!/^[0-9a-f]{32}$/.test(hex)) {
+    throw new Error(t('workbench.file.invalid-uuid', { uuid: JSON.stringify(uuid) }))
+  }
   const bytes = new Uint8Array(16)
   for (let i = 0; i < 16; i++) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
   return encodeGuidBytes(bytes)
@@ -373,10 +377,10 @@ export function copyDocumentWithNewGuid(text, guid) {
   try {
     document = JSON.parse(text)
   } catch (error) {
-    throw new Error(`当前文档不是合法 JSON：${messageOf(error)}`)
+    throw new Error(t('workbench.file.invalid-json', { message: messageOf(error) }))
   }
   if (document === null || typeof document !== 'object' || Array.isArray(document)) {
-    throw new Error('当前文档的 JSON 不是对象（ProjectDocument 应是对象），无法另存为。')
+    throw new Error(t('workbench.file.not-object'))
   }
   document.guid = guid
   return document
@@ -410,7 +414,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
   function requireFetch() {
     const fn = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch
     if (typeof fn !== 'function') {
-      throw new Error('当前环境没有 fetch，无法访问文件页接口。')
+      throw new Error(t('workbench.file.no-fetch'))
     }
     return fn
   }
@@ -497,7 +501,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
       return {
         ok: false,
         status: response.status,
-        message: '打开响应缺少 ok:true，服务端与客户端版本可能不一致；文档未确认已打开。',
+        message: t('workbench.file.open-missing-ok'),
         issues,
       }
     }
@@ -532,7 +536,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
       return {
         ok: false,
         status: response.status,
-        message: '校验响应缺少 ok 布尔值，无法判断文档是否可保存；已取消另存为。',
+        message: t('workbench.file.validate-missing-ok'),
         issues,
       }
     }
@@ -561,7 +565,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
       }
     }
     if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
-      return { ok: false, message: `${url.state} 的响应不是 JSON 对象，无法列出工况。` }
+      return { ok: false, message: t('workbench.file.not-json', { url: url.state }) }
     }
     return { ok: true, names: caseNamesOf(payload) }
   }
@@ -631,7 +635,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
  */
 export async function pickJsonFile({ documentRef = globalThis.document } = {}) {
   if (documentRef === null || typeof documentRef !== 'object' || typeof documentRef.createElement !== 'function') {
-    throw new Error('当前环境没有 document，无法打开文件选择器。')
+    throw new Error(t('workbench.file.no-document'))
   }
   return new Promise((resolve, reject) => {
     const input = documentRef.createElement('input')
@@ -670,18 +674,25 @@ export async function pickJsonFile({ documentRef = globalThis.document } = {}) {
       try {
         text = file.text()
       } catch (error) {
-        fail(new Error(`读取文件内容失败：${messageOf(error)}`))
+        fail(new Error(t('workbench.file.read-text-failed', { message: messageOf(error) })))
         return
       }
       Promise.resolve(text).then(
         (value) => {
           if (typeof value !== 'string') {
-            fail(new Error('读取文件内容失败：File.text() 没有返回文本。'))
+            fail(new Error(t('workbench.file.read-text-empty')))
             return
           }
-          finish({ name: typeof file.name === 'string' && file.name !== '' ? file.name : '未命名.json', text: value })
+          finish({
+      name:
+        typeof file.name === 'string' && file.name !== ''
+          ? file.name
+          : t('workbench.file.unnamed-json'),
+      text: value,
+    })
         },
-        (error) => fail(new Error(`读取文件内容失败：${messageOf(error)}`)),
+        (error) =>
+      fail(new Error(t('workbench.file.read-text-failed', { message: messageOf(error) }))),
       )
     })
     // Chrome 的 file input 有 `cancel` 事件；没有它的浏览器只能等 change。
@@ -691,7 +702,7 @@ export async function pickJsonFile({ documentRef = globalThis.document } = {}) {
       parent.append(input)
     }
     if (typeof input.click !== 'function') {
-      fail(new Error('当前环境不支持文件选择（input.click 不可用）。'))
+      fail(new Error(t('workbench.file.picker-unavailable')))
       return
     }
     input.click()
@@ -703,7 +714,7 @@ function pickerAcceptTypes(fileName, mime) {
   const lower = String(fileName).toLowerCase()
   const extension = lower.endsWith('.csv') ? '.csv' : lower.endsWith('.json') ? '.json' : ''
   const base = String(mime).split(';')[0].trim()
-  return [{ description: 'bio 工程文件', accept: extension === '' ? { [base]: [] } : { [base]: [extension] } }]
+  return [{ description: t('workbench.file.description'), accept: extension === '' ? { [base]: [] } : { [base]: [extension] } }]
 }
 
 /** `AbortError` = 用户关掉了原生保存对话框（不是失败，也不是"写完了"）。 */
@@ -737,7 +748,7 @@ export function downloadFile({
     typeof documentRef !== 'object' ||
     typeof documentRef.createElement !== 'function'
   ) {
-    throw new Error('当前环境没有 document，无法触发下载。')
+    throw new Error(t('workbench.file.no-document-download'))
   }
   // `URL` 是**函数**（构造函数），不是对象：只判 `typeof === 'object'` 会把浏览器里
   // 这个对象当成"不存在"，保存/导出全部报「当前环境没有 URL.createObjectURL」。
@@ -747,10 +758,10 @@ export function downloadFile({
     (typeof urlApi !== 'object' && typeof urlApi !== 'function') ||
     typeof urlApi.createObjectURL !== 'function'
   ) {
-    throw new Error('当前环境没有 URL.createObjectURL，无法触发下载。')
+    throw new Error(t('workbench.file.no-create-object-url'))
   }
   if (typeof BlobCtor !== 'function') {
-    throw new Error('当前环境没有 Blob，无法触发下载。')
+    throw new Error(t('workbench.file.no-blob'))
   }
   // 有 bytes 就用 bytes：CSV 的 BOM 与换行必须一个字节不改地写进文件。
   const parts = bytes !== undefined && bytes !== null ? [bytes] : [typeof text === 'string' ? text : '']
@@ -932,7 +943,7 @@ async function confirmSaveAsInDialog(api, { issues, note, confirmLabel }) {
   const lines = issueLines(issues, 10)
   const handle = openDialogOrUndefined(api, {
     id: FILE_DIALOG_IDS.saveAsConfirm,
-    title: '另存为：文档存在问题',
+    title: t('workbench.file.save-as-blocked-title'),
     width: 520,
     height: 320,
     modal: false,
@@ -943,13 +954,13 @@ async function confirmSaveAsInDialog(api, { issues, note, confirmLabel }) {
       return confirmFn(`${note}\n\n${lines.join('\n')}`) === true
     }
     api?.notify?.(
-      '当前宿主没有对话框能力，无法确认「仍然保存」；已取消另存为。请先按问题清单修正文档。',
+      t('workbench.file.no-facade'),
       'error',
     )
     return false
   }
   if (handle.error !== undefined) {
-    api?.notify?.(`另存为确认窗口打不开：${messageOf(handle.error)}`, 'error')
+    api?.notify?.(t('workbench.file.command-failed', { message: messageOf(handle.error) }), 'error')
     return false
   }
   return new Promise((resolve) => {
@@ -994,21 +1005,20 @@ async function confirmSaveAsInDialog(api, { issues, note, confirmLabel }) {
 async function chooseCaseInDialog(api, names) {
   const handle = openDialogOrUndefined(api, {
     id: FILE_DIALOG_IDS.exportResults,
-    title: '导出结果 CSV：选择工况',
+    title: t('workbench.file.export-title'),
     width: 460,
     height: 220,
     modal: false,
   })
   if (handle === undefined) {
     api?.notify?.(
-      '当前宿主没有对话框能力，无法选择导出工况；请在地址栏直接请求 ' +
-        '`/api/struct/export/results.csv?case=<工况名>`。',
+      t('workbench.file.export-no-facade'),
       'error',
     )
     return undefined
   }
   if (handle.error !== undefined) {
-    api?.notify?.(`工况选择窗口打不开：${messageOf(handle.error)}`, 'error')
+    api?.notify?.(t('workbench.file.command-failed', { message: messageOf(handle.error) }), 'error')
     return undefined
   }
   return new Promise((resolve) => {
@@ -1020,7 +1030,7 @@ async function chooseCaseInDialog(api, names) {
     }
     const body = handle.body
     const label = doc.createElement('label')
-    label.textContent = '工况'
+    label.textContent = t('workbench.file.case-label')
     label.style.cssText = 'display:block;margin:0 0 6px;font:12px system-ui,sans-serif;color:#9fb3c6'
     const select = doc.createElement('select')
     select.className = 'bio-file-export-case'
@@ -1032,10 +1042,14 @@ async function chooseCaseInDialog(api, names) {
       select.append(option)
     }
     select.value = names[0]
-    body.append(label, select, noteParagraph(doc, `共 ${names.length} 个工况；导出的数字与界面上显示的同一份结果同源。`))
+    body.append(
+      label,
+      select,
+      noteParagraph(doc, t('workbench.file.export-note', { count: names.length })),
+    )
     const actions = actionRow(doc)
     const cancel = dialogButton(doc, t('dialog.cancel'), { className: 'bio-file-export-cancel' })
-    const confirm = dialogButton(doc, '下载 CSV', {
+    const confirm = dialogButton(doc, t('workbench.file.export-confirm'), {
       primary: true,
       className: 'bio-file-export-confirm',
     })
@@ -1058,17 +1072,17 @@ async function chooseCaseInDialog(api, names) {
 async function chooseLibraryInDialog(api) {
   const handle = openDialogOrUndefined(api, {
     id: FILE_DIALOG_IDS.importLibrary,
-    title: '库导入',
+    title: t('workbench.file.library-title'),
     width: 420,
     height: 180,
     modal: false,
   })
   if (handle === undefined) {
-    api?.notify?.('当前宿主没有对话框能力，无法选择材料库/截面库导入。', 'error')
+    api?.notify?.(t('workbench.file.library-no-facade'), 'error')
     return undefined
   }
   if (handle.error !== undefined) {
-    api?.notify?.(`库导入窗口打不开：${messageOf(handle.error)}`, 'error')
+    api?.notify?.(t('workbench.file.command-failed', { message: messageOf(handle.error) }), 'error')
     return undefined
   }
   return new Promise((resolve) => {
@@ -1079,11 +1093,13 @@ async function chooseLibraryInDialog(api) {
       return
     }
     const body = handle.body
-    body.append(noteParagraph(doc, '从库中导入材料或截面定义；导入后可在定义对话框里继续修改。'))
+    body.append(noteParagraph(doc, t('workbench.file.library-note')))
     const actions = actionRow(doc)
     const cancel = dialogButton(doc, t('dialog.cancel'), { className: 'bio-file-library-cancel' })
-    const material = dialogButton(doc, '材料库', { className: 'bio-file-library-material' })
-    const section = dialogButton(doc, '截面库', {
+    const material = dialogButton(doc, t('workbench.file.library-material'), {
+      className: 'bio-file-library-material',
+    })
+    const section = dialogButton(doc, t('workbench.file.library-section'), {
       primary: true,
       className: 'bio-file-library-section',
     })
@@ -1168,10 +1184,31 @@ export function createFileCommands({
   }
 
   /** 失败：notify 用服务端原文（需要时追加工况/问题清单），状态栏加动作前缀。 */
+  /**
+   * 动作名 → 词条 key。
+   *
+   * 调用点仍写中文动作名（`fail('保存', …)`）；在 fail/取消两处统一翻译，
+   * 避免 20 多个调用点各写一遍 key、将来漏一个就出现"中英混排"的状态栏。
+   */
+  const ACTION_KEYS = {
+    打开: 'workbench.file.action.open',
+    保存: 'workbench.file.action.save',
+    另存为: 'workbench.file.action.saveAs',
+    导入: 'workbench.file.action.import',
+    库导入: 'workbench.file.action.libraryImport',
+    导出结果: 'workbench.file.action.exportResults',
+    导出模型: 'workbench.file.action.exportModel',
+  }
+  function actionLabel(label) {
+    const key = ACTION_KEYS[label]
+    return key === undefined ? label : t(key)
+  }
+
+  /** 失败：notify 用服务端原文（需要时追加工况/问题清单），状态栏加动作前缀。 */
   function fail(label, message, issues = []) {
     const details = formatIssues(issues)
     notify(details === '' ? message : `${message}；${details}`, 'error')
-    setStatus(`${label}失败：${message}`)
+    setStatus(t('workbench.file.failed', { action: actionLabel(label), message }))
     return false
   }
 
@@ -1225,13 +1262,15 @@ export function createFileCommands({
       return fail(label, messageOf(error))
     }
     if (picked === undefined || picked === null) {
-      notify(`已取消${label}`, 'info')
-      setStatus(`已取消${label}`)
+      notify(t('workbench.file.cancelled', { action: actionLabel(label) }), 'info')
+      setStatus(t('workbench.file.cancelled-status', { action: actionLabel(label) }))
       return false
     }
     const fileName =
-      typeof picked.name === 'string' && picked.name !== '' ? picked.name : '所选文件'
-    setStatus(`正在打开 ${fileName}…`)
+      typeof picked.name === 'string' && picked.name !== ''
+        ? picked.name
+        : t('workbench.file.selected-file')
+    setStatus(t('workbench.file.opening', { name: fileName }))
     const opened = await fileClient.openDocument(picked.text)
     if (!opened.ok) return fail(label, opened.message, opened.issues)
     await refreshAfterOpen()
@@ -1243,15 +1282,18 @@ export function createFileCommands({
     const issueCount = countIssues(opened.issues)
     if (opened.analysisBlocked) {
       // 坏文档也要能打开：这里把**具体问题**给出去，并明说求解被禁用。
-      const details = formatIssues(opened.issues) || '（服务端未列出具体问题）'
-      notify(`文档已打开，但求解已禁用：${details}`, 'error')
-      setStatus(`已打开 ${fileName}（求解已禁用，${issueCount} 条问题）`)
+      const details =
+      formatIssues(opened.issues) || t('workbench.file.no-issues-listed')
+      notify(t('workbench.file.opened-disabled-notify', { details }), 'error')
+      setStatus(
+      t('workbench.file.opened-disabled', { name: fileName, count: issueCount }),
+    )
     } else {
-      notify(`已打开 ${fileName}`, 'info')
-      setStatus(`已打开 ${fileName}`)
+      notify(t('workbench.file.opened', { name: fileName }), 'info')
+      setStatus(t('workbench.file.opened', { name: fileName }))
     }
     if (opened.migratedFrom !== undefined) {
-      notify(`文档格式已从 v${opened.migratedFrom} 自动升级。`, 'info')
+      notify(t('workbench.file.migrated', { version: opened.migratedFrom }), 'info')
     }
     return true
   }
@@ -1271,30 +1313,30 @@ export function createFileCommands({
       return { ok: false, message: messageOf(error) }
     }
     if (result === null || typeof result !== 'object') {
-      return { ok: false, message: '保存接口没有返回结果（picker/download/cancelled），无法确认是否已写盘。' }
+      return { ok: false, message: t('workbench.file.save-unconfirmed') }
     }
     if (result.mode === SAVE_MODE.cancelled) {
-      notify(`已取消${label}`, 'info')
-      setStatus(`已取消${label}`)
+      notify(t('workbench.file.cancelled', { action: actionLabel(label) }), 'info')
+      setStatus(t('workbench.file.cancelled-status', { action: actionLabel(label) }))
       return { ok: false, cancelled: true }
     }
     if (result.mode === SAVE_MODE.picker) {
-      notify(`已保存到磁盘：${fileName}`, 'info')
-      setStatus(`已保存 ${fileName}`)
+      notify(t('workbench.file.saved-to-disk', { name: fileName }), 'info')
+      setStatus(t('workbench.file.saved', { name: fileName }))
     } else if (result.mode === SAVE_MODE.download) {
       // 绝不说成"已写盘"：这是浏览器下载，用户还要在自己的下载目录里找。
       let notice
       if (typeof result.reason === 'string' && result.reason !== '') {
-        notice = `直接写盘失败（${result.reason}），已改为下载：${fileName}`
+        notice = t('workbench.file.download-fallback', { reason: result.reason, name: fileName })
       } else if (result.pickerAvailable === false) {
-        notice = `当前浏览器不支持直接写盘（showSaveFilePicker 不可用），已改为下载：${fileName}`
+        notice = t('workbench.file.download-no-picker', { name: fileName })
       } else {
-        notice = `当前环境没有可交互的保存对话框，已改为下载：${fileName}`
+        notice = t('workbench.file.download-no-dialog', { name: fileName })
       }
       notify(notice, 'info')
-      setStatus(`已改为下载 ${fileName}`)
+      setStatus(t('workbench.file.downloaded', { name: fileName }))
     } else {
-      return { ok: false, message: `保存接口返回了未知结果（${String(result.mode)}）` }
+      return { ok: false, message: t('workbench.file.save-unknown-result', { mode: String(result.mode) }) }
     }
     broadcast(DOCUMENT_SAVED_EVENT, { fileName })
     return { ok: true, mode: result.mode }
@@ -1312,7 +1354,7 @@ export function createFileCommands({
   /** 保存（`struct.file.save`）：读当前文档 → 写盘/下载。 */
   async function save() {
     try {
-      setStatus('正在读取当前文档…')
+      setStatus(t('workbench.file.reading-document'))
       const document = await fileClient.getDocument()
       if (!document.ok) return fail('保存', document.message)
       const written = await writeAndReport({
@@ -1339,11 +1381,11 @@ export function createFileCommands({
    */
   async function saveAs() {
     try {
-      setStatus('正在读取当前文档…')
+      setStatus(t('workbench.file.reading-document'))
       const document = await fileClient.getDocument()
       if (!document.ok) return fail('另存为', document.message)
 
-      setStatus('正在校验文档…')
+      setStatus(t('workbench.file.reading-document'))
       const validation = await fileClient.validateDocument(document.text)
       if (!validation.ok) return fail('另存为', validation.message, validation.issues)
       if (validation.valid === false) {
@@ -1351,21 +1393,28 @@ export function createFileCommands({
         const proceed = await confirmSaveAsInDialog(api, {
           issues: validation.issues,
           note:
-            `文档校验未通过（${issueCount} 条问题）。另存为会写出这份内容；` +
-            '保存后的副本可能无法求解。仍要保存吗？',
-          confirmLabel: '仍然保存',
+            t('workbench.file.validate-blocked', { count: issueCount }),
+          confirmLabel: t('workbench.file.save-anyway'),
         })
         if (!proceed) {
-          notify('已取消另存为（文档校验未通过）', 'info')
-          setStatus('已取消另存为')
+          notify(t('workbench.file.cancelled', { action: actionLabel('另存为') }), 'info')
+          setStatus(t('workbench.file.cancelled-status', { action: actionLabel('另存为') }))
           return false
         }
       } else {
         const warning = formatIssues(validation.issues)
-        if (warning !== '') notify(`文档校验通过（${countIssues(validation.issues)} 条提示）：${warning}`, 'info')
+        if (warning !== '') {
+      notify(
+        t('workbench.file.validate-ok', {
+          count: countIssues(validation.issues),
+          warning,
+        }),
+        'info',
+      )
+    }
       }
       if (validation.migratedFrom !== undefined) {
-        notify(`校验时文档格式已从 v${validation.migratedFrom} 自动升级（保存的内容仍是当前工作台文档）。`, 'info')
+        notify(t('workbench.file.validate-migrated', { version: validation.migratedFrom }), 'info')
       }
 
       let copy
@@ -1375,7 +1424,7 @@ export function createFileCommands({
         return fail('另存为', messageOf(error))
       }
       const text = JSON.stringify(copy, null, 2)
-      setStatus(`正在另存为 ${document.fileName}…`)
+      setStatus(t('workbench.file.saving-as', { name: document.fileName }))
       const written = await writeAndReport({
         fileName: document.fileName,
         text,
@@ -1391,8 +1440,8 @@ export function createFileCommands({
       // 否则会出现"文件叫新名字、保存的却是旧文档"的错位。
       const reopened = await fileClient.openDocument(text)
       if (!reopened.ok) {
-        notify(`文件已保存，但工作台未能打开副本：${reopened.message}`, 'error')
-        setStatus(`已另存为 ${document.fileName}（工作台未切换）`)
+        notify(t('workbench.file.saved-copy-unopened', { message: reopened.message }), 'error')
+        setStatus(t('workbench.file.saved-as-not-switched', { name: document.fileName }))
         return true
       }
       await refreshAfterOpen()
@@ -1403,11 +1452,11 @@ export function createFileCommands({
       })
       notify(
         reopened.analysisBlocked
-          ? `已另存为新文档：${document.fileName}（副本存在会阻止分析的问题，求解已禁用）`
-          : `已另存为新文档：${document.fileName}`,
+          ? t('workbench.file.saved-as-new-blocked', { name: document.fileName })
+          : t('workbench.file.saved-as-new', { name: document.fileName }),
         'info',
       )
-      setStatus(`已另存为 ${document.fileName}`)
+      setStatus(t('workbench.file.saved-as', { name: document.fileName }))
       return true
     } catch (error) {
       return fail('另存为', messageOf(error))
@@ -1424,7 +1473,7 @@ export function createFileCommands({
     try {
       return await openFlow({
         label: '导入',
-        replaceNotice: '导入会替换当前文档（本轮无合并）。',
+        replaceNotice: t('workbench.file.import-replaces-notice'),
       })
     } catch (error) {
       return fail('导入', messageOf(error))
@@ -1436,18 +1485,22 @@ export function createFileCommands({
     try {
       const choice = await chooseLibraryInDialog(api)
       if (choice === undefined) {
-        notify('已取消库导入', 'info')
-        setStatus('已取消库导入')
+        notify(t('workbench.file.cancelled-library'), 'info')
+        setStatus(t('workbench.file.cancelled-library'))
         return false
       }
       try {
         if (choice === 'material') openMaterial(api, { source, openLibrary: true })
         else openSection(api, { source, openLibrary: true })
       } catch (error) {
-        return fail('库导入', `导入窗口打不开：${messageOf(error)}`)
+        return fail('库导入', t('workbench.file.command-failed', { message: messageOf(error) }))
       }
-      notify(choice === 'material' ? '已打开材料库导入' : '已打开截面库导入', 'info')
-      setStatus(choice === 'material' ? '已打开材料库导入' : '已打开截面库导入')
+      const openedMessage =
+        choice === 'material'
+          ? t('workbench.file.opened-library.material')
+          : t('workbench.file.opened-library.section')
+      notify(openedMessage, 'info')
+      setStatus(openedMessage)
       return true
     } catch (error) {
       return fail('库导入', messageOf(error))
@@ -1463,15 +1516,15 @@ export function createFileCommands({
    */
   async function exportResults() {
     try {
-      setStatus('正在读取求解结果工况…')
+      setStatus(t('workbench.file.reading-results'))
       const reading = await fileClient.readCaseNames()
       const names = reading.ok ? reading.names : []
       let caseName = ''
       if (names.length > 1) {
         const chosen = await chooseCaseInDialog(api, names)
         if (chosen === undefined) {
-          notify('已取消导出结果', 'info')
-          setStatus('已取消导出结果')
+          notify(t('workbench.file.cancelled-export'), 'info')
+          setStatus(t('workbench.file.cancelled-export'))
           return false
         }
         caseName = chosen
@@ -1485,10 +1538,10 @@ export function createFileCommands({
       try {
         downloadFileFn({ fileName: exported.fileName, bytes: exported.bytes, mime: CSV_MIME })
       } catch (error) {
-        return fail('导出结果', `下载失败：${messageOf(error)}`)
+        return fail('导出结果', t('workbench.file.download-failed', { message: messageOf(error) }))
       }
-      notify(`已导出结果：${exported.fileName}`, 'info')
-      setStatus(`已导出结果 ${exported.fileName}`)
+      notify(t('workbench.file.exported-results', { name: exported.fileName }), 'info')
+      setStatus(t('workbench.file.exported-results', { name: exported.fileName }))
       return true
     } catch (error) {
       return fail('导出结果', messageOf(error))
@@ -1498,16 +1551,16 @@ export function createFileCommands({
   /** 导出模型 CSV（`struct.file.export-model`）。 */
   async function exportModel() {
     try {
-      setStatus('正在读取当前文档…')
+      setStatus(t('workbench.file.reading-document'))
       const exported = await fileClient.exportModel()
       if (!exported.ok) return fail('导出模型', exported.message)
       try {
         downloadFileFn({ fileName: exported.fileName, bytes: exported.bytes, mime: CSV_MIME })
       } catch (error) {
-        return fail('导出模型', `下载失败：${messageOf(error)}`)
+        return fail('导出模型', t('workbench.file.download-failed', { message: messageOf(error) }))
       }
-      notify(`已导出模型：${exported.fileName}`, 'info')
-      setStatus(`已导出模型 ${exported.fileName}`)
+      notify(t('workbench.file.exported-model', { name: exported.fileName }), 'info')
+      setStatus(t('workbench.file.exported-model', { name: exported.fileName }))
       return true
     } catch (error) {
       return fail('导出模型', messageOf(error))
@@ -1518,7 +1571,9 @@ export function createFileCommands({
   const run = (fn) => () => {
     const pending = fn()
     if (pending !== null && typeof pending === 'object' && typeof pending.catch === 'function') {
-      pending.catch((error) => notify(`文件命令失败：${messageOf(error)}`, 'error'))
+      pending.catch((error) =>
+      notify(t('workbench.file.command-failed', { message: messageOf(error) }), 'error'),
+    )
     }
     return pending
   }

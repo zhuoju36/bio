@@ -128,7 +128,7 @@ export function formatIssueCounts(counts) {
     `warning ${counts.warning}`,
     `info ${counts.info}`,
   ]
-  if (counts.other > 0) parts.push(`其他 ${counts.other}`)
+  if (counts.other > 0) parts.push(t('workbench.analysis.other-count', { count: counts.other }))
   return parts.join(' · ')
 }
 
@@ -136,7 +136,10 @@ export function formatIssueCounts(counts) {
 export function formatModelCheckMessage(issues) {
   const counts = countIssueSeverities(issues)
   const total = counts.error + counts.warning + counts.info + counts.other
-  const head = total === 0 ? '模型检查：0 个问题' : `模型检查：${total} 个问题`
+  const head =
+    total === 0
+      ? t('workbench.analysis.model-check-none')
+      : t('workbench.analysis.model-check', { total })
   return `${head}（${formatIssueCounts(counts)}）`
 }
 
@@ -154,7 +157,7 @@ export function formatModelCheckMessage(issues) {
  */
 export function formatSolveStatus(elapsedMs, issueCount) {
   const ms = finiteNumber(elapsedMs) === undefined ? '—' : String(Math.round(elapsedMs))
-  const parts = [`求解 ${ms} ms`]
+  const parts = [t('workbench.analysis.solve-ms', { ms })]
   if (Number.isInteger(issueCount) && issueCount >= 0) {
     parts.push(t('status.issueCount', { count: issueCount }))
   }
@@ -336,8 +339,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     const entry = resolveSourceMethod(source, ['run', 'solve'])
     if (entry === undefined) {
       notify(
-        '当前宿主没有提供求解入口（数据源缺 source.run / source.solve）：' +
-          '请宿主把工作台编排服务的 run() 桥接给客户端。',
+        t('workbench.analysis.no-solve-entry'),
         'error',
       )
       return false
@@ -347,8 +349,8 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     refreshRibbon()
     setStatus(
       typeof options.caseName === 'string' && options.caseName !== ''
-        ? `正在求解工况「${options.caseName}」…`
-        : '正在求解…',
+        ? t('workbench.analysis.solving-case', { case: options.caseName })
+        : t('workbench.analysis.solving'),
     )
     const startedAt = Date.now()
     try {
@@ -370,7 +372,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       // 盖掉，而结果面板要能持续显示错误原文（例如时程 method='modal' 被拒绝）。
       notify(messageOf(error), 'error')
       store?.setSolveError?.(messageOf(error))
-      setStatus(`求解失败：${messageOf(error)}`)
+      setStatus(t('workbench.analysis.solve-failed', { message: messageOf(error) }))
       return false
     } finally {
       running = false
@@ -386,14 +388,14 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
    */
   async function solveCase(caseName) {
     if (typeof caseName !== 'string' || caseName === '') {
-      notify('先选中一条工况（在工况树里点一下节点），再运行。', 'info')
+      notify(t('workbench.analysis.pick-case'), 'info')
       return false
     }
     const document = documentOf()
     const cases = Array.isArray(document?.loadCases) ? document.loadCases : []
     if (!cases.some((loadCase) => loadCase?.name === caseName)) {
       notify(
-        `工况 ${JSON.stringify(caseName)} 不在当前文档中：请刷新面板后重新选择。`,
+        t('workbench.analysis.case-missing', { case: JSON.stringify(caseName) }),
         'error',
       )
       return false
@@ -412,19 +414,18 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
 
     const document = documentOf()
     if (document === null) {
-      notify('尚未打开项目文档，无法逐阶段求解。', 'error')
+      notify(t('workbench.analysis.no-document-staged'), 'error')
       return false
     }
     if (stageCountOf(document) === 0) {
-      notify('当前文档没有施工阶段，未发送逐阶段求解请求。', 'info')
+      notify(t('workbench.analysis.no-stages'), 'info')
       return false
     }
 
     const entry = resolveSourceMethod(source, ['runStaged', 'solveStaged'])
     if (entry === undefined) {
       notify(
-        '当前宿主没有提供逐阶段求解入口（数据源缺 source.runStaged / source.solveStaged）：' +
-          '请宿主桥接工作台编排服务的 runStaged()。',
+        t('workbench.analysis.no-staged-entry'),
         'error',
       )
       return false
@@ -432,7 +433,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
 
     running = true
     refreshRibbon()
-    setStatus('正在逐阶段求解…')
+    setStatus(t('workbench.analysis.staged-solving'))
     const startedAt = Date.now()
     try {
       const returned = await entry.call()
@@ -441,16 +442,18 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       const stages = Array.isArray(returned?.stages) ? returned.stages.length : undefined
       // 与单工况求解同口径：耗时 + 阶段数 + 提示数；哈希只放右栏结果面板。
       const parts = [
-        `逐阶段求解 ${meta.elapsed === undefined ? '—' : String(Math.round(meta.elapsed))} ms`,
+        t('workbench.analysis.staged-ms', {
+          ms: meta.elapsed === undefined ? '—' : String(Math.round(meta.elapsed)),
+        }),
       ]
-      if (stages !== undefined) parts.push(`${stages} 个阶段`)
+      if (stages !== undefined) parts.push(t('workbench.analysis.stage-count', { count: stages }))
       const issueCount = issueCountOf()
       if (issueCount !== undefined) parts.push(t('status.issueCount', { count: issueCount }))
       setStatus(parts.join(' · '))
       return true
     } catch (error) {
       notify(messageOf(error), 'error')
-      setStatus(`逐阶段求解失败：${messageOf(error)}`)
+      setStatus(t('workbench.analysis.solve-staged-failed', { message: messageOf(error) }))
       return false
     } finally {
       running = false
@@ -467,8 +470,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     const issuesSource = resolveSourceMethod(source, ['documentIssues', 'issues'])
     if (check === undefined && issuesSource === undefined) {
       notify(
-        '当前宿主没有提供模型检查接口（数据源缺 source.check / source.documentIssues）：' +
-          '请宿主桥接文档校验能力。',
+        t('workbench.analysis.no-check-entry'),
         'error',
       )
       return undefined
@@ -487,7 +489,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
         ? report.issues
         : undefined
     if (issues === undefined) {
-      notify('模型检查没有返回问题清单（既不是数组，也没有 issues 字段）。', 'error')
+      notify(t('workbench.analysis.check-not-returned'), 'error')
       return undefined
     }
 
@@ -503,7 +505,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     const state = store?.state
     const hasResult = state?.run !== undefined && state?.run !== null && state?.stale !== true
     if (!hasResult) {
-      notify('先求解：当前没有可校核的结果。', 'info')
+      notify(t('workbench.analysis.no-check-result'), 'info')
       return false
     }
     const ownerDocument =
@@ -513,13 +515,12 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     })
     if (!revealed) {
       notify(
-        '结果区里没有「整体平衡校核」分区：请确认 profile 装配了 bio-plugin-struct' +
-          '（它把平衡校核挂到结果面板的区域）。',
+        t('workbench.analysis.no-balance-section'),
         'error',
       )
       return false
     }
-    setStatus('已定位到「整体平衡校核」')
+    setStatus(t('workbench.analysis.balance-located'))
     return true
   }
 
@@ -528,13 +529,13 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       id: 'struct.analysis.solve',
       title: () => t('workbench.analysis.solve'),
       tab: ANALYSIS_TAB,
-      group: '求解',
+      group: t('workbench.analysis.group.solve'),
       order: 10,
       icon: ICONS.solve,
       // 快捷键只作提示；真正的 F5 绑定在宿主 `app.js`（功能区不抢键盘）。
       shortcut: 'F5',
       enabled: () => !running,
-      disabledReason: () => '正在求解：等当前求解结束（F5 期间也会忽略）。',
+      disabledReason: () => t('workbench.analysis.disabled-solving'),
       run() {
         void solve()
       },
@@ -543,14 +544,14 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       id: 'struct.analysis.solve-case',
       title: () => t('workbench.analysis.solveCase'),
       tab: ANALYSIS_TAB,
-      group: '求解',
+      group: t('workbench.analysis.group.solve'),
       order: 11,
       icon: ICONS.staged,
       enabled: () => !running && typeof store?.state?.caseSelection === 'string',
       disabledReason: () =>
         running
-          ? '正在求解：等当前求解结束。'
-          : '先在右栏「工况树」里选中一条工况：只跑它 + 它的前置工况。',
+          ? t('workbench.analysis.disabled-solving-short')
+          : t('workbench.analysis.disabled-pick-case'),
       run() {
         void solveCase(store?.state?.caseSelection)
       },
@@ -559,11 +560,11 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       id: 'struct.analysis.solve-staged',
       title: () => t('workbench.analysis.solveStaged'),
       tab: ANALYSIS_TAB,
-      group: '求解',
+      group: t('workbench.analysis.group.solve'),
       order: 12,
       icon: ICONS.staged,
       enabled: () => !running,
-      disabledReason: () => '正在分析：等当前请求结束再逐阶段求解。',
+      disabledReason: () => t('workbench.analysis.disabled-analyzing'),
       run() {
         void solveStaged()
       },
@@ -573,17 +574,17 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       // 本轮不实现：保留占位，但把 tooltip 指到真正可用的设置入口。
       title: () => t('workbench.analysis.settings'),
       tab: ANALYSIS_TAB,
-      group: '求解',
+      group: t('workbench.analysis.group.solve'),
       order: 13,
       size: 'small',
       icon: ICONS.settings,
-      planned: '本轮未实现；可用右上角设置抽屉。',
+      planned: t('workbench.analysis.settings-planned'),
     },
     {
       id: 'struct.analysis.model-check',
       title: () => t('workbench.analysis.modelCheck'),
       tab: ANALYSIS_TAB,
-      group: '检查',
+      group: t('workbench.analysis.group.check'),
       order: 20,
       icon: ICONS.check,
       run() {
@@ -594,7 +595,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       id: 'struct.analysis.balance-check',
       title: () => t('workbench.analysis.balanceCheck'),
       tab: ANALYSIS_TAB,
-      group: '检查',
+      group: t('workbench.analysis.group.check'),
       order: 21,
       icon: ICONS.balance,
       run() {

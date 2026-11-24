@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { t } from '../i18n.js'
+
 import {
   buildResults,
   renderResults,
@@ -38,13 +40,13 @@ function mountOf(overrides = {}) {
 
 test('结果：dofs=6 时平动与转动分开取绝对值最大分量（量纲不同，不混）', () => {
   const results = buildResults(view())
-  const dead = results.cases.find((item) => item.name === '恒载')
+  const dead = results.cases.find((item) => item.name === t('workbench.dead'))
   assert.equal(dead.displacement.translation, '0.075 mm（结点 1 · uZ）')
   assert.equal(dead.displacement.rotation, '7.6e-4 rad（结点 1 · rZ）')
   assert.equal(dead.reaction.translation, '90 kN（结点 1 · uZ）')
   assert.equal(dead.reaction.rotation, '12 kN·m（结点 1 · rZ）')
 
-  const wind = results.cases.find((item) => item.name === '风载')
+  const wind = results.cases.find((item) => item.name === t('workbench.wind'))
   assert.equal(wind.displacement.translation, '2.1 mm（结点 1 · uX）')
   assert.equal(wind.displacement.rotation, '1.2e-3 rad（结点 1 · rZ）')
 })
@@ -161,7 +163,7 @@ test('结果：求解器没返回位移数组时说明"没有结果"，不是 0'
 test('结果三态：尚未求解 → 可操作提示，不是"过期"', () => {
   const results = buildResults(view({ run: undefined, stale: false }))
   assert.equal(results.state, 'unsolved')
-  assert.equal(results.message, '尚未求解')
+  assert.equal(results.message, t('workbench.not-solved'))
   assert.match(results.detail, /点「求解」（F5）后这里显示结果/)
   const text = textOf({ run: undefined, stale: false })
   assert.match(text, /尚未求解/)
@@ -173,7 +175,7 @@ test('结果三态：尚未求解 → 可操作提示，不是"过期"', () => {
 test('结果三态：有 run 但 stale → "结果已过期 / 模型已改，点求解重算"', () => {
   const results = buildResults(view({ stale: true }))
   assert.equal(results.state, 'expired')
-  assert.equal(results.message, '结果已过期')
+  assert.equal(results.message, t('workbench.results-expired'))
   assert.match(results.detail, /模型已改，点「求解」（F5）重算/)
   const text = textOf({ stale: true })
   assert.match(text, /结果已过期/)
@@ -207,7 +209,7 @@ test('结果：全部跳过——显示"全部跳过——无法判断，不等�
   }))
   const results = buildResults(view({ checks: skipped }))
   assert.equal(results.checks.status, 'none')
-  assert.equal(results.checks.text, '全部跳过——无法判断，不等于通过')
+  assert.equal(results.checks.text, t('workbench.results.checks-all-skipped'))
   const text = textOf({ checks: skipped })
   assert.match(text, /全部跳过——无法判断，不等于通过/)
   assert.doesNotMatch(text, /^通过/)
@@ -269,8 +271,8 @@ test('结果：目标名从文档分组解析；查不到时退回 id，不显�
 
 test('结果：部分工况求解时如实标注 caseName 与被跳过的组合', () => {
   const run = sampleRun({
-    caseName: '恒载',
-    skippedCombinations: [{ name: '基本组合', reason: '引用了未求解的工况 风载' }],
+    caseName: t('workbench.dead'),
+    skippedCombinations: [{ name: t('workbench.fundamental'), reason: '引用了未求解的工况 风载' }],
   })
   const text = textOf({ run })
   assert.match(text, /本次只求解工况「恒载」/)
@@ -310,11 +312,11 @@ test('结果：summarizeChecks 与契约逐条同规则（空/全跳过/有通�
 })
 
 test('结果：splitMaxAbsComponent 按 dof % dofs 分类，取绝对值最大', () => {
-  const extrema = splitMaxAbsComponent([1, -3, 2, 0, 0, 9], 6, '位移')
+  const extrema = splitMaxAbsComponent([1, -3, 2, 0, 0, 9], 6, t('workbench.displacement'))
   assert.deepEqual(extrema.translation, { value: 3, componentIndex: 1 })
   assert.deepEqual(extrema.rotation, { value: 9, componentIndex: 5 })
 
-  const noRotation = splitMaxAbsComponent([1, -3, 2], 3, '位移')
+  const noRotation = splitMaxAbsComponent([1, -3, 2], 3, t('workbench.displacement'))
   assert.deepEqual(noRotation.translation, { value: 3, componentIndex: 1 })
   assert.equal(noRotation.rotation, undefined)
 })
@@ -469,7 +471,7 @@ test('结果分支：模态的序列化问题原样显示在面板上', () => {
 
 test('结果分支：屈曲结果渲染因子表，并说明参考工况与"不给临界荷载"的原因', () => {
   const run = bucklingRun()
-  run.result.buckling.referenceCase = '恒载'
+  run.result.buckling.referenceCase = t('workbench.dead')
   const results = buildResults(view({ run }))
   assert.equal(results.analysis.kind, 'buckling')
   assert.deepEqual(results.analysis.rows, [

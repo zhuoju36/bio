@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { t } from '../i18n.js'
+
 import {
   TABLE_TABS,
   buildIssueTable,
@@ -57,7 +59,7 @@ test('构件表：编号/类型/截面/材料/β/L/状态来自文档，没有�
   const table = buildMemberTable(memberView())
   assert.deepEqual(
     table.columns.map((column) => column.label),
-    ['编号', '类型', '截面', '材料', 'β', 'L / m', '状态'],
+    [t('workbench.id'), t('workbench.type'), t('workbench.section'), t('workbench.material'), 'β', 'L / m', t('workbench.status')],
   )
   // 审计条目 ④：六类内力列从构件表移除；这里用"没有带单位的内力列"钉住，
   // 防止以后又把 N / V_y / M_z 之类加回来造成两处重复。
@@ -66,8 +68,8 @@ test('构件表：编号/类型/截面/材料/β/L/状态来自文档，没有�
     '构件表不应再出现内力列',
   )
   assert.equal(table.rows.length, 4)
-  assert.deepEqual(rowOf(table, 1), ['#1', '柱', '300×600', 'C30', '0°', '4 m', '提示 1'])
-  assert.deepEqual(rowOf(table, 3), ['#3', '梁', '300×600', 'C30', '0°', '6 m', 'OK'])
+  assert.deepEqual(rowOf(table, 1), ['#1', t('workbench.column'), '300×600', 'C30', '0°', '4 m', '提示 1'])
+  assert.deepEqual(rowOf(table, 3), ['#3', t('workbench.beam'), '300×600', 'C30', '0°', '6 m', 'OK'])
 })
 
 test('构件表：校验问题按 member- 前缀与 subject 归到构件（error 红/ warning 黄不混）', () => {
@@ -163,18 +165,18 @@ test('结果表：每工况最大位移/位置/最大弯矩/位置/支座反力'
   })
   assert.deepEqual(
     table.columns.map((column) => column.label),
-    ['工况', '最大位移', '位置', '最大弯矩', '位置', '支座反力'],
+    [t('workbench.case'), t('workbench.max-displacement'), t('workbench.location'), t('workbench.max-bending-moment'), t('workbench.location'), t('workbench.support-reactions')],
   )
-  assert.deepEqual(rowOf(table, '恒载'), [
-    '恒载',
+  assert.deepEqual(rowOf(table, t('workbench.dead')), [
+    t('workbench.dead'),
     '0.075 mm',
     '结点 1',
     '48.19 kN·m',
     '单元 #101',
     '90 kN',
   ])
-  assert.deepEqual(rowOf(table, '风载'), [
-    '风载',
+  assert.deepEqual(rowOf(table, t('workbench.wind')), [
+    t('workbench.wind'),
     '2.1 mm',
     '结点 1',
     '48.19 kN·m',
@@ -197,7 +199,7 @@ test('结果表：没有结果时显示"尚未求解"，过期时不显示旧数
 
 test('结果表：没有端力表时最大弯矩是 —，并说明原因', () => {
   const table = buildResultTable({ document: sampleDocument(), run: sampleRun(), stale: false })
-  assert.equal(rowOf(table, '恒载')[3], '—')
+  assert.equal(rowOf(table, t('workbench.dead'))[3], '—')
   assert.match(table.note, /localEndForces/)
 })
 
@@ -207,14 +209,14 @@ test('结果表：位移数组坏掉时该工况不给最大值（不猜）', ()
     result: { ...base.result, cases: { 恒载: { localEndForces: sampleEndForces() } } },
   })
   const table = buildResultTable({ document: sampleDocument(), run })
-  assert.deepEqual(rowOf(table, '恒载').slice(1, 2), ['—'])
+  assert.deepEqual(rowOf(table, t('workbench.dead')).slice(1, 2), ['—'])
 })
 
 test('校验问题表：code/severity/message/subject 映射；可关联对象给选择目标', () => {
   const table = buildIssueTable({ document: sampleDocument(), documentIssues: sampleIssues() })
   assert.equal(table.rows.length, 4)
   assert.deepEqual(rowOf(table, 0), [
-    '错误',
+    t('workbench.error'),
     'member-corners-missing',
     '构件 4（beam）派生为 shell4 的角点缺失；请补 corners 或改 behavior。',
     'member #4',
@@ -250,7 +252,7 @@ test('消息表：事件名/说明/时间倒序（新的在前）', () => {
   const table = buildMessageTable({ events: sampleEvents() })
   assert.equal(table.rows.length, 2)
   assert.equal(rowOf(table, '1')[1], 'struct/result-changed')
-  assert.equal(rowOf(table, '1')[2], '结果已更新')
+  assert.equal(rowOf(table, '1')[2], t('workbench.results-updated'))
   assert.equal(rowOf(table, '2')[1], 'struct/document-changed')
   assert.equal(rowOf(table, '2')[2], '文档已变更（2 项失效）')
   assert.match(rowOf(table, '2')[0], /^\d{2}:\d{2}:\d{2}$/)
@@ -490,7 +492,7 @@ test('底栏面板：结果表无结果时渲染"尚未求解"空态', () => {
 
 test('buildTables：未知标签回退到构件表（不白屏）', () => {
   const view = memberView({ run: undefined })
-  assert.equal(buildTables(view, 'nope').columns[0].label, '编号')
+  assert.equal(buildTables(view, 'nope').columns[0].label, t('workbench.id'))
 })
 
 /* ─────────── B4：10 万构件的 DOM 侧 ─────────── */
@@ -504,9 +506,9 @@ test('构件表（10 万行）：rowCount/cellAt 按需取行，不为 10 万行
   assert.deepEqual(Object.keys(table.rows), [], '惰性视图不把 10 万个元素物化成键')
 
   assert.equal(table.cellAt(0)[0].text, '#1')
-  assert.equal(table.cellAt(0)[1].text, '柱')
+  assert.equal(table.cellAt(0)[1].text, t('workbench.column'))
   assert.equal(table.cellAt(99999)[0].text, '#100000')
-  assert.equal(table.cellAt(99999)[1].text, '梁')
+  assert.equal(table.cellAt(99999)[1].text, t('workbench.beam'))
   assert.equal(table.cellAt(100000), undefined, '越界不给行（不是抛异常/undefined 行）')
   assert.equal(table.cellAt(-1), undefined)
   assert.equal(table.rowAt(99999).id, 100000)
@@ -578,7 +580,7 @@ test('构件表：键盘 ↑/↓ 移动选中行（先滚动再选中，重绘�
 test('荷载表：列出所有样式下的所有荷载（样式 / 目标 / 类型 / 分量 / 数值）', () => {
   const table = buildLoadTable({ document: sampleDocument() })
   assert.equal(table.rowCount, 2, '样例文档两个样式各 1 条荷载')
-  assert.equal(table.columns.map((column) => column.label).at(-1), '操作')
+  assert.equal(table.columns.map((column) => column.label).at(-1), t('workbench.actions'))
 
   const dead = table.rows.find((row) => row.patternId === 40)
   assert.ok(dead, '恒载样式的荷载有一行')
@@ -586,10 +588,10 @@ test('荷载表：列出所有样式下的所有荷载（样式 / 目标 / 类�
   assert.equal(dead.memberId, 3)
   assert.match(dead.cells[0].text, /恒载样式 #40 · 恒载/)
   assert.equal(dead.cells[1].text, '构件 #3 梁')
-  assert.equal(dead.cells[2].text, '结点荷载')
+  assert.equal(dead.cells[2].text, t('workbench.tables.nodal-load'))
   assert.equal(dead.cells[3].text, 'fz')
   assert.equal(dead.cells[4].text, '-60 kN')
-  assert.equal(dead.cells[5].action.label, '删除')
+  assert.equal(dead.cells[5].action.label, t('workbench.delete'))
 
   const wind = table.rows.find((row) => row.patternId === 41)
   assert.equal(wind.cells[3].text, 'fx')
@@ -747,14 +749,14 @@ test('结果表：极小残差按 0.000 显示（2.9e-11 N → 0.000 kN，不出
   const cases = {
     ...base.result.cases,
     恒载: {
-      ...base.result.cases['恒载'],
+      ...base.result.cases[t('workbench.dead')],
       displacements,
       reactions,
     },
   }
   const run = { ...base, result: { ...base.result, cases } }
   const table = buildResultTable({ document: sampleDocument(), run, stale: false })
-  const row = rowOf(table, '恒载')
+  const row = rowOf(table, t('workbench.dead'))
   assert.equal(row[1], '0.000 mm')
   assert.equal(row[5], '0.000 kN')
 })

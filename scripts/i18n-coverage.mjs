@@ -46,10 +46,10 @@ const UI_CATALOG_MODULE = join(ROOT, 'packages/bio-ui/dist/messages.js')
 /**
  * `--check` 的默认阈值。
  *
- * R2 的目标是"全仓 ≥ 15%"，所以默认门禁跟目标一致（不把阈值定得比目标高，
- * 也不为了好看降到 0）；`--threshold=` 仍可覆盖。
+ * R3 的目标是"全仓 ≥ 40%"，所以默认门禁跟目标一致（不把阈值定得比目标高，
+ * 也不为了好看降低）；`--threshold=` 仍可覆盖。
  */
-const DEFAULT_THRESHOLD = 0.15
+const DEFAULT_THRESHOLD = 0.4
 const PRINT_LIMIT = 50
 const SCAN_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
 const SKIP_DIRECTORIES = new Set(['node_modules', 'dist', 'test', '__tests__'])

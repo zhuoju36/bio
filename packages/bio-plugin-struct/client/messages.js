@@ -94,8 +94,6 @@ export const structMessages = {
     'struct.link.created': '已创建连接 #{id}（已退出绘制态）',
     'struct.link.updated': '已更新连接 #{id}',
     'struct.link.deleted': '已删除连接 #{id}（Ctrl+Z 撤销）',
-    'struct.link.dangling':
-      '连接 #{linkId} 的端点 {end} {point} 只被这条连接引用，没有其它构件或支座提供刚度——求解会因 MATRIX_SINGULAR 失败。请让该端点连到构件/板，或改掉这条连接，或给这个点加一个支座。',
 
     // ── 结果页 ────────────────────────────────────────────────────────
     'struct.result.deformation': '变形',
@@ -115,7 +113,7 @@ export const structMessages = {
     // ── 3D 点画：提示条 / 拒绝原因 ────────────────────────────────────
     'struct.draw.no-snap': "没有捕捉到工作平面上的点：请把光标移到网格或构件上，或旋转视角",
     'struct.draw.no-snap-short': "没有捕捉到工作平面上的点",
-    'struct.draw.isolated-support': "孤立节点不能直接加支座：文档层没有结点实体，支座只能锚在构件端点（i / j）上。请先从这个点连一根构件，再选它的端点加支座。",
+    'struct.draw.isolated-support': "孤立节点不能直接加支座：文档层没有节点实体，支座只能锚在构件端点（i / j）上。请先从这个点连一根构件，再选它的端点加支座。",
     'struct.draw.support-on-end': "支座必须点在构件端点上：请点一根梁 / 柱的端点（可按 F 缩放到全部）",
     'struct.draw.zero-length': "终点与起点重合（长度 0）：请点另一个位置",
     'struct.draw.failed': "操作失败",
@@ -256,8 +254,6 @@ export const structMessages = {
     'struct.link.created': 'Created link #{id} (drawing mode exited)', // needs-review
     'struct.link.updated': 'Updated link #{id}', // needs-review
     'struct.link.deleted': 'Deleted link #{id} (Ctrl+Z to undo)', // needs-review
-    'struct.link.dangling':
-      'Link #{linkId} endpoint {end} {point} is referenced only by this link and no member or support provides stiffness — the solve will fail with MATRIX_SINGULAR. Connect the endpoint to a member/slab, change the link, or add a support at this point.', // needs-review
 
     'struct.result.deformation': 'Deformed', // needs-review
     'struct.result.modeShape': 'Mode shape', // needs-review

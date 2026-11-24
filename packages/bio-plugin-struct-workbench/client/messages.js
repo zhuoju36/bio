@@ -77,7 +77,6 @@ export const workbenchMessages = {
     'workbench.messages': "消息",
     'workbench.error': "错误",
     'workbench.warning': "警告",
-    'workbench.internal-force-columns-show': "内力列显示 —。",
     'workbench.id': "编号",
     'workbench.type': "类型",
     'workbench.section': "截面",
@@ -159,8 +158,6 @@ export const workbenchMessages = {
     'workbench.link.edit-unavailable': "当前没有连接编辑器（bio-plugin-struct 未装配），无法打开刚度对话框。",
     'workbench.link.delete-unavailable': "当前没有连接编辑器（bio-plugin-struct 未装配），无法删除连接。",
     'workbench.link.missing': "选中的连接 #{id} 不在当前文档中（可能已被删除），请重新选择。",
-    'workbench.link.dangling': "连接 #{linkId} 的端点 {end} {point} 只被这条连接引用，没有其它构件或支座提供刚度——求解会因 MATRIX_SINGULAR 失败。请让该端点连到构件/板，或改掉这条连接，或给这个点加一个支座。",
-    'workbench.link.warning': "连接警告",
 
     // ── 模型树（左栏） ────────────────────────────────────────────────
     'workbench.tree.title': '模型',
@@ -174,7 +171,6 @@ export const workbenchMessages = {
     'workbench.tree.loads': '荷载',
     'workbench.tree.stages': '施工阶段',
     'workbench.tree.patterns': '样式',
-    'workbench.tree.cases': '工况',
     'workbench.tree.combinations': '组合',
     'workbench.tree.no-document': '尚未打开项目文档。',
     'workbench.tree.unnamed': '未命名',
@@ -184,7 +180,7 @@ export const workbenchMessages = {
     'workbench.tree.empty-slabs': '文档里没有板或墙。',
     'workbench.tree.empty-slabs-stage': '当前阶段没有活动的板或墙。',
     'workbench.tree.empty-supports': '文档里没有支座。',
-    'workbench.tree.empty-constraints': '没有刚性楼板假定，也没有两结点连接（按柔性楼板计算）。',
+    'workbench.tree.empty-constraints': '没有刚性楼板假定，也没有两节点连接（按柔性楼板计算）。',
     'workbench.tree.empty-prestress': '当前文档没有预应力样式。',
     'workbench.tree.empty-stages': '文档没有定义施工阶段（按一次成型分析）。',
     'workbench.tree.empty-everything': '文档里没有构件、节点或支座。',
@@ -677,7 +673,6 @@ export const workbenchMessages = {
     'workbench.case.spec.modal-type': "工况 {case} 的类型是{type}；模态叠加法要求引用一条**模态**工况。",
     'workbench.case.time-loads.empty': "时程工况既没有时间序列荷载也没有样式引用：没有外载就解不出时程响应。请在「时间序列荷载」里添加一条（施加点 = 构件端点），或引用一条荷载样式。",
     'workbench.case.spec.spectrum-modal-required': "反应谱必须指定提供振型的模态工况。",
-    'workbench.case.spec.spectrum-modal-missing': "模态工况 {case} 不在当前文档中。",
     'workbench.case.spec.spectrum-modal-type': "工况 {case} 的类型是{type}；反应谱按模态结果组合，必须引用一条**模态**工况。",
     'workbench.case.spec.damping': "模态阻尼比必须在 [0, 1) 内（例如 0.05 = 5%）。",
     'workbench.case.spec.spectrum-name': "谱函数名不能为空（kind = reference 时必须给具名谱函数）。",
@@ -829,6 +824,131 @@ export const workbenchMessages = {
     'workbench.generate.preview-failed': "生成预演失败，但服务端没有给出原因。",
     'workbench.generate.failed': "生成失败，但服务端没有给出原因。",
     'workbench.generate.done': "已生成 {nodes} 节点 / {members} 构件（Ctrl+Z 撤销）",
+
+    // ── 错误与提示（文件 / 求解 / 荷载） ──────────────────────────────
+    'workbench.file.action.open': "打开",
+    'workbench.file.action.save': "保存",
+    'workbench.file.action.saveAs': "另存为",
+    'workbench.file.action.import': "导入",
+    'workbench.file.action.libraryImport': "库导入",
+    'workbench.file.action.exportResults': "导出结果",
+    'workbench.file.action.exportModel': "导出模型",
+    'workbench.file.failed': "{action}失败：{message}",
+    'workbench.file.cancelled': "已取消{action}",
+    'workbench.file.cancelled-status': "已取消{action}",
+    'workbench.file.opening': "正在打开 {name}…",
+    'workbench.file.opened': "已打开 {name}",
+    'workbench.file.opened-disabled': "已打开 {name}（求解已禁用，{count} 条问题）",
+    'workbench.file.opened-disabled-notify': "文档已打开，但求解已禁用：{details}",
+    'workbench.file.migrated': "文档格式已从 v{version} 自动升级。",
+    'workbench.file.saved-to-disk': "已保存到磁盘：{name}",
+    'workbench.file.saved': "已保存 {name}",
+    'workbench.file.saved-as': "已另存为 {name}",
+    'workbench.file.saved-as-not-switched': "已另存为 {name}（工作台未切换）",
+    'workbench.file.saved-as-new': "已另存为新文档：{name}",
+    'workbench.file.saved-as-new-blocked': "已另存为新文档：{name}（副本存在会阻止分析的问题，求解已禁用）",
+    'workbench.file.saved-copy-unopened': "文件已保存，但工作台未能打开副本：{message}",
+    'workbench.file.reading-document': "正在读取当前文档…",
+    'workbench.file.reading-results': "正在读取求解结果工况…",
+    'workbench.file.saving-as': "正在另存为 {name}…",
+    'workbench.file.exported-results': "已导出结果：{name}",
+    'workbench.file.exported-model': "已导出模型：{name}",
+    'workbench.file.cancelled-export': "已取消导出结果",
+    'workbench.file.cancelled-library': "已取消库导入",
+    'workbench.file.opened-library.material': "已打开材料库导入",
+    'workbench.file.opened-library.section': "已打开截面库导入",
+    'workbench.file.command-failed': "文件命令失败：{message}",
+    'workbench.file.download-failed': "下载失败：{message}",
+    'workbench.file.import-replaces': "导入会替换当前文档（本轮无合并）。",
+    'workbench.file.unknown-error': "<无法显示的错误>",
+    'workbench.file.import-replaces-notice': '导入会替换当前文档（本轮无合并）。',
+    'workbench.file.description': 'bio 工程文件',
+    'workbench.file.no-issues-listed': '（服务端未列出具体问题）',
+    'workbench.file.more-lines': "另有 {count} 条",
+    'workbench.file.selected-file': "所选文件",
+    'workbench.file.no-facade': "当前宿主没有对话框能力，无法确认「仍然保存」；已取消另存为。请先按问题清单修正文档。",
+    'workbench.file.save-as-blocked-title': "另存为：文档存在问题",
+    'workbench.file.export-title': "导出结果 CSV：选择工况",
+    'workbench.file.export-no-facade': "当前宿主没有对话框能力，无法选择导出工况；请在地址栏直接请求 `/api/struct/export/results.csv?case=<工况名>`。",
+    'workbench.file.case-label': "工况",
+    'workbench.file.export-note': "共 {count} 个工况；导出的数字与界面上显示的同一份结果同源。",
+    'workbench.file.export-confirm': "下载 CSV",
+    'workbench.file.library-title': "库导入",
+    'workbench.file.library-no-facade': "当前宿主没有对话框能力，无法选择材料库/截面库导入。",
+    'workbench.file.library-note': "从库中导入材料或截面定义；导入后可在定义对话框里继续修改。",
+    'workbench.file.library-material': "材料库",
+    'workbench.file.library-section': "截面库",
+    'workbench.file.validate-blocked': "文档校验未通过（{count} 条问题）。另存为会写出这份内容；保存后的副本可能无法求解。仍要保存吗？",
+    'workbench.file.validate-ok': "文档校验通过（{count} 条提示）：{warning}",
+    'workbench.file.validate-migrated': "校验时文档格式已从 v{version} 自动升级（保存的内容仍是当前工作台文档）。",
+    'workbench.file.save-anyway': "仍然保存",
+    'workbench.file.open-missing-ok': "打开响应缺少 ok:true，服务端与客户端版本可能不一致；文档未确认已打开。",
+    'workbench.file.validate-missing-ok': "校验响应缺少 ok 布尔值，无法判断文档是否可保存；已取消另存为。",
+    'workbench.file.not-json': "{url} 的响应不是 JSON 对象，无法列出工况。",
+    'workbench.file.save-unconfirmed': "保存接口没有返回结果（picker/download/cancelled），无法确认是否已写盘。",
+    'workbench.file.save-unknown-result': "保存接口返回了未知结果（{mode}）",
+    'workbench.file.download-fallback': "直接写盘失败（{reason}），已改为下载：{name}",
+    'workbench.file.download-no-picker': "当前浏览器不支持直接写盘（showSaveFilePicker 不可用），已改为下载：{name}",
+    'workbench.file.download-no-dialog': "当前环境没有可交互的保存对话框，已改为下载：{name}",
+    'workbench.file.downloaded': "已改为下载 {name}",
+    'workbench.file.read-text-failed': "读取文件内容失败：{message}",
+    'workbench.file.read-text-empty': "读取文件内容失败：File.text() 没有返回文本。",
+    'workbench.file.unnamed-json': "未命名.json",
+    'workbench.file.no-document': "当前环境没有 document，无法打开文件选择器。",
+    'workbench.file.no-document-download': "当前环境没有 document，无法触发下载。",
+    'workbench.file.no-create-object-url': "当前环境没有 URL.createObjectURL，无法触发下载。",
+    'workbench.file.no-blob': "当前环境没有 Blob，无法触发下载。",
+    'workbench.file.no-fetch': "当前环境没有 fetch，无法访问文件页接口。",
+    'workbench.file.picker-unavailable': "当前环境不支持文件选择（input.click 不可用）。",
+    'workbench.file.invalid-json': "当前文档不是合法 JSON：{message}",
+    'workbench.file.not-object': "当前文档的 JSON 不是对象（ProjectDocument 应是对象），无法另存为。",
+    'workbench.file.invalid-uuid': "非法的 UUID: {uuid}",
+    'workbench.analysis.solve-failed': "求解失败：{message}",
+    'workbench.analysis.solve-staged-failed': "逐阶段求解失败：{message}",
+    'workbench.analysis.solving': "正在求解…",
+    'workbench.analysis.solving-case': "正在求解工况「{case}」…",
+    'workbench.analysis.solve-ms': "求解 {ms} ms",
+    'workbench.analysis.staged-solving': "正在逐阶段求解…",
+    'workbench.analysis.staged-ms': "逐阶段求解 {ms} ms",
+    'workbench.analysis.no-document-staged': "尚未打开项目文档，无法逐阶段求解。",
+    'workbench.analysis.no-stages': "当前文档没有施工阶段，未发送逐阶段求解请求。",
+    'workbench.analysis.pick-case': "先选中一条工况（在工况树里点一下节点），再运行。",
+    'workbench.analysis.case-missing': "工况 {case} 不在当前文档中：请刷新面板后重新选择。",
+    'workbench.analysis.no-solve-entry': "当前宿主没有提供求解入口（数据源缺 source.run / source.solve）：请宿主把工作台编排服务的 run() 桥接给客户端。",
+
+    'workbench.analysis.other-count': "其他 {count}",
+    'workbench.analysis.stage-count': "{count} 个阶段",
+    'workbench.analysis.no-staged-entry': "当前宿主没有提供逐阶段求解入口（数据源缺 source.runStaged / source.solveStaged）：请宿主桥接工作台编排服务的 runStaged()。",
+    'workbench.analysis.no-check-entry': "当前宿主没有提供模型检查接口（数据源缺 source.check / source.documentIssues）：请宿主桥接文档校验能力。",
+    'workbench.analysis.no-balance-section': "结果区里没有「整体平衡校核」分区：请确认 profile 装配了 bio-plugin-struct（它把平衡校核挂到结果面板的区域）。",
+    'workbench.analysis.balance-located': "已定位到「整体平衡校核」",
+    'workbench.analysis.disabled-solving': "正在求解：等当前求解结束（F5 期间也会忽略）。",
+    'workbench.analysis.disabled-solving-short': "正在求解：等当前求解结束。",
+    'workbench.analysis.disabled-pick-case': "先在右栏「工况树」里选中一条工况：只跑它 + 它的前置工况。",
+    'workbench.analysis.disabled-analyzing': "正在分析：等当前请求结束再逐阶段求解。",
+    'workbench.analysis.settings-planned': "本轮未实现；可用右上角设置抽屉。",
+    'workbench.analysis.group.solve': "求解",
+    'workbench.analysis.group.check': "检查",
+    'workbench.analysis.model-check': "模型检查：{total} 个问题",
+    'workbench.analysis.model-check-none': "模型检查：0 个问题",
+    'workbench.analysis.no-check-result': "先求解：当前没有可校核的结果。",
+    'workbench.analysis.check-not-returned': "模型检查没有返回问题清单（既不是数组，也没有 issues 字段）。",
+    'workbench.load.delete-no-selection': "先在右栏或荷载表里选中一条荷载（右栏每条荷载都有删除按钮）。",
+    'workbench.load.delete-no-api': "当前宿主没有提供荷载编辑接口（缺 source.saveLoad），无法删除荷载。",
+    'workbench.load.delete-confirm': "确定删除荷载 #{pattern}-{index}？",
+    'workbench.load.delete-failed': "删除荷载失败，但服务端没有给出原因。",
+    'workbench.load.dialog-failed': "荷载编辑窗口打不开：{message}",
+    'workbench.load.generate-failed': "生成组合失败，但服务端没有给出原因。",
+    'workbench.load.generate-title': "生成荷载组合",
+    'workbench.load.generate-dialog-failed': "生成组合窗口打不开：{message}",
+    'workbench.load.generated': "已生成 {added} 个组合{skipped}",
+    'workbench.load.generated-skipped': "，跳过 {count} 个",
+    'workbench.load.generate-no-entry': "当前宿主没有提供组合生成入口（数据源缺 source.generateCombinations）：请宿主桥接工作台编排服务的 generateCombinations()。",
+    'workbench.load.generate-no-list': "宿主没有提供组合生成器清单，请填写生成器 id（当前规范插件常用 gb50068-auto）：",
+    'workbench.load.generate-no-input': "宿主没有提供组合生成器清单（source.combinationGenerators），也没有可用的输入框；无法确定用哪个生成器。",
+    'workbench.load.generate-note': "共 {count} 个生成器。生成组合会写入当前文档（可 Ctrl+Z 撤销）；已存在的同名组合会跳过。",
+    'workbench.undo-suffix': '（Ctrl+Z 撤销）',
+    'workbench.load.generator-label': "组合生成器",
   },
   'en-US': {
     'workbench.file.open': 'Open…', // needs-review
@@ -889,7 +1009,6 @@ export const workbenchMessages = {
     'workbench.messages': "Messages", // needs-review
     'workbench.error': "Error", // needs-review
     'workbench.warning': "Warning", // needs-review
-    'workbench.internal-force-columns-show': "Internal force columns show —.", // needs-review
     'workbench.id': "ID", // needs-review
     'workbench.type': "Type", // needs-review
     'workbench.section': "Section", // needs-review
@@ -970,8 +1089,6 @@ export const workbenchMessages = {
     'workbench.link.edit-unavailable': "No link editor is available (bio-plugin-struct is not assembled); cannot open the stiffness dialog.", // needs-review
     'workbench.link.delete-unavailable': "No link editor is available (bio-plugin-struct is not assembled); cannot delete the link.", // needs-review
     'workbench.link.missing': "Selected link #{id} is not in the current document (it may have been deleted); select it again.", // needs-review
-    'workbench.link.dangling': "Link #{linkId} endpoint {end} {point} is referenced only by this link and no member or support provides stiffness — the solve will fail with MATRIX_SINGULAR. Connect the endpoint to a member/slab, change the link, or add a support at this point.", // needs-review
-    'workbench.link.warning': "Link warning", // needs-review
 
     'workbench.tree.title': 'Model', // needs-review
     'workbench.tree.panel': 'Model tree', // needs-review
@@ -984,7 +1101,6 @@ export const workbenchMessages = {
     'workbench.tree.loads': 'Loads', // needs-review
     'workbench.tree.stages': 'Construction stages', // needs-review
     'workbench.tree.patterns': 'Patterns', // needs-review
-    'workbench.tree.cases': 'Cases', // needs-review
     'workbench.tree.combinations': 'Combinations', // needs-review
     'workbench.tree.no-document': 'No project document is open.', // needs-review
     'workbench.tree.unnamed': 'Unnamed', // needs-review
@@ -1479,7 +1595,6 @@ export const workbenchMessages = {
     'workbench.case.spec.modal-type': "Case {case} has type {type}; mode superposition requires a **modal** case.", // needs-review
     'workbench.case.time-loads.empty': "The time-history case has neither time-series loads nor pattern references: without external loads no time-history response can be solved. Add one under \"Time-series loads\" (load point = member end) or reference a load pattern.", // needs-review
     'workbench.case.spec.spectrum-modal-required': "The response spectrum must name the modal case that provides the mode shapes.", // needs-review
-    'workbench.case.spec.spectrum-modal-missing': "Modal case {case} is not in the current document.", // needs-review
     'workbench.case.spec.spectrum-modal-type': "Case {case} has type {type}; the response spectrum combines modal results and must reference a **modal** case.", // needs-review
     'workbench.case.spec.damping': "The modal damping ratio must be within [0, 1) (e.g. 0.05 = 5%).", // needs-review
     'workbench.case.spec.spectrum-name': "The spectrum function name cannot be empty (kind = reference requires a named spectrum function).", // needs-review
@@ -1591,6 +1706,7 @@ export const workbenchMessages = {
     'workbench.generate.story-count-invalid': "The storey count must be an integer from 1 to {max}.", // needs-review
     'workbench.generate.span-invalid': "The span of {axis}-direction bay {index} must be positive (m).", // needs-review
     'workbench.generate.height-invalid': "The storey height of storey {index} must be positive (m).", // needs-review
+    'workbench.generate.base': "Base elevation", // needs-review
     'workbench.generate.base-invalid': "The base elevation must be a finite number (m).", // needs-review
     'workbench.generate.floor-dead': "Floor dead load", // needs-review
     'workbench.generate.floor-dead-invalid': "The floor dead load must be positive (kN/m², positive downwards).", // needs-review
@@ -1628,6 +1744,130 @@ export const workbenchMessages = {
     'workbench.generate.preview-failed': "Preview failed, but the server gave no reason.", // needs-review
     'workbench.generate.failed': "Generation failed, but the server gave no reason.", // needs-review
     'workbench.generate.done': "Generated {nodes} nodes / {members} members (Ctrl+Z to undo)", // needs-review
+
+    'workbench.file.action.open': "Open", // needs-review
+    'workbench.file.action.save': "Save", // needs-review
+    'workbench.file.action.saveAs': "Save as", // needs-review
+    'workbench.file.action.import': "Import", // needs-review
+    'workbench.file.action.libraryImport': "Import from library", // needs-review
+    'workbench.file.action.exportResults': "Export results", // needs-review
+    'workbench.file.action.exportModel': "Export model", // needs-review
+    'workbench.file.failed': "{action} failed: {message}", // needs-review
+    'workbench.file.cancelled': "{action} cancelled", // needs-review
+    'workbench.file.cancelled-status': "{action} cancelled", // needs-review
+    'workbench.file.opening': "Opening {name}…", // needs-review
+    'workbench.file.opened': "Opened {name}", // needs-review
+    'workbench.file.opened-disabled': "Opened {name} (solving disabled, {count} issues)", // needs-review
+    'workbench.file.opened-disabled-notify': "Document opened, but solving is disabled: {details}", // needs-review
+    'workbench.file.migrated': "Document format was upgraded automatically from v{version}.", // needs-review
+    'workbench.file.saved-to-disk': "Saved to disk: {name}", // needs-review
+    'workbench.file.saved': "Saved {name}", // needs-review
+    'workbench.file.saved-as': "Saved as {name}", // needs-review
+    'workbench.file.saved-as-not-switched': "Saved as {name} (the workbench did not switch)", // needs-review
+    'workbench.file.saved-as-new': "Saved as a new document: {name}", // needs-review
+    'workbench.file.saved-as-new-blocked': "Saved as a new document: {name} (the copy has issues that block analysis; solving disabled)", // needs-review
+    'workbench.file.saved-copy-unopened': "File saved, but the workbench could not open the copy: {message}", // needs-review
+    'workbench.file.reading-document': "Reading the current document…", // needs-review
+    'workbench.file.reading-results': "Reading result cases…", // needs-review
+    'workbench.file.saving-as': "Saving as {name}…", // needs-review
+    'workbench.file.exported-results': "Exported results: {name}", // needs-review
+    'workbench.file.exported-model': "Exported model: {name}", // needs-review
+    'workbench.file.cancelled-export': "Export cancelled", // needs-review
+    'workbench.file.cancelled-library': "Library import cancelled", // needs-review
+    'workbench.file.opened-library.material': "Material library import opened", // needs-review
+    'workbench.file.opened-library.section': "Section library import opened", // needs-review
+    'workbench.file.command-failed': "File command failed: {message}", // needs-review
+    'workbench.file.download-failed': "Download failed: {message}", // needs-review
+    'workbench.file.import-replaces': "Import replaces the current document (no merging in this round).", // needs-review
+    'workbench.file.unknown-error': "<error cannot be displayed>", // needs-review
+    'workbench.file.import-replaces-notice': 'Import replaces the current document (no merging in this round).', // needs-review
+    'workbench.file.description': 'bio project file', // needs-review
+    'workbench.file.no-issues-listed': '(the server listed no specific issues)', // needs-review
+    'workbench.file.more-lines': "{count} more", // needs-review
+    'workbench.file.selected-file': "the selected file", // needs-review
+    'workbench.file.no-facade': "The host provides no dialog capability, so \"Save anyway\" cannot be confirmed; save-as cancelled. Fix the document according to the issue list first.", // needs-review
+    'workbench.file.save-as-blocked-title': "Save as: the document has problems", // needs-review
+    'workbench.file.export-title': "Export results CSV: choose a case", // needs-review
+    'workbench.file.export-no-facade': "The host provides no dialog capability, so the export case cannot be chosen; request `/api/struct/export/results.csv?case=<case name>` directly in the address bar.", // needs-review
+    'workbench.file.case-label': "Case", // needs-review
+    'workbench.file.export-note': "{count} cases; the exported numbers come from the same result as the UI.", // needs-review
+    'workbench.file.export-confirm': "Download CSV", // needs-review
+    'workbench.file.library-title': "Library import", // needs-review
+    'workbench.file.library-no-facade': "The host provides no dialog capability, so the material/section library import cannot be chosen.", // needs-review
+    'workbench.file.library-note': "Import material or section definitions from a library; after import you can keep editing them in the definitions dialog.", // needs-review
+    'workbench.file.library-material': "Material library", // needs-review
+    'workbench.file.library-section': "Section library", // needs-review
+    'workbench.file.validate-blocked': "Document validation failed ({count} issues). Save-as writes this content; the saved copy may not be solvable. Save anyway?", // needs-review
+    'workbench.file.validate-ok': "Document validation passed ({count} hints): {warning}", // needs-review
+    'workbench.file.validate-migrated': "During validation the document format was upgraded from v{version} (the saved content is still the current workbench document).", // needs-review
+    'workbench.file.save-anyway': "Save anyway", // needs-review
+    'workbench.file.open-missing-ok': "The open response lacks ok:true; server and client versions may differ, and the document is not confirmed open.", // needs-review
+    'workbench.file.validate-missing-ok': "The validation response lacks an ok boolean, so it cannot be decided whether the document is savable; save-as cancelled.", // needs-review
+    'workbench.file.not-json': "The response from {url} is not a JSON object; cases cannot be listed.", // needs-review
+    'workbench.file.save-unconfirmed': "The save interface returned no result (picker/download/cancelled), so it cannot be confirmed whether the file was written.", // needs-review
+    'workbench.file.save-unknown-result': "The save interface returned an unknown result ({mode})", // needs-review
+    'workbench.file.download-fallback': "Direct write failed ({reason}); downloaded instead: {name}", // needs-review
+    'workbench.file.download-no-picker': "This browser does not support direct writing (showSaveFilePicker unavailable); downloaded instead: {name}", // needs-review
+    'workbench.file.download-no-dialog': "This environment has no interactive save dialog; downloaded instead: {name}", // needs-review
+    'workbench.file.downloaded': "Downloaded instead: {name}", // needs-review
+    'workbench.file.read-text-failed': "Failed to read the file content: {message}", // needs-review
+    'workbench.file.read-text-empty': "Failed to read the file content: File.text() returned no text.", // needs-review
+    'workbench.file.unnamed-json': "unnamed.json", // needs-review
+    'workbench.file.no-document': "This environment has no document, so the file picker cannot be opened.", // needs-review
+    'workbench.file.no-document-download': "This environment has no document, so the download cannot be triggered.", // needs-review
+    'workbench.file.no-create-object-url': "This environment has no URL.createObjectURL, so the download cannot be triggered.", // needs-review
+    'workbench.file.no-blob': "This environment has no Blob, so the download cannot be triggered.", // needs-review
+    'workbench.file.no-fetch': "This environment has no fetch, so the file-page API cannot be accessed.", // needs-review
+    'workbench.file.picker-unavailable': "This environment does not support file selection (input.click unavailable).", // needs-review
+    'workbench.file.invalid-json': "The current document is not valid JSON: {message}", // needs-review
+    'workbench.file.not-object': "The document JSON is not an object (ProjectDocument must be an object); cannot save as.", // needs-review
+    'workbench.file.invalid-uuid': "Invalid UUID: {uuid}", // needs-review
+    'workbench.analysis.solve-failed': "Solve failed: {message}", // needs-review
+    'workbench.analysis.solve-staged-failed': "Staged solve failed: {message}", // needs-review
+    'workbench.analysis.solving': "Solving…", // needs-review
+    'workbench.analysis.solving-case': "Solving case \"{case}\"…", // needs-review
+    'workbench.analysis.solve-ms': "Solved in {ms} ms", // needs-review
+    'workbench.analysis.staged-solving': "Solving stage by stage…", // needs-review
+    'workbench.analysis.staged-ms': "Staged solve {ms} ms", // needs-review
+    'workbench.analysis.no-document-staged': "No project document is open; cannot solve stage by stage.", // needs-review
+    'workbench.analysis.no-stages': "The current document has no construction stages; no staged solve was sent.", // needs-review
+    'workbench.analysis.pick-case': "Select a case first (click a node in the case tree), then run.", // needs-review
+    'workbench.analysis.case-missing': "Case {case} is not in the current document; refresh the panel and select it again.", // needs-review
+    'workbench.analysis.no-solve-entry': "The host provides no solve entry (source.run / source.solve missing): bridge the workbench orchestrator run() to the client.", // needs-review
+
+    'workbench.analysis.other-count': "Other {count}", // needs-review
+    'workbench.analysis.stage-count': "{count} stages", // needs-review
+    'workbench.analysis.no-staged-entry': "The host provides no staged-solve entry (source.runStaged / source.solveStaged missing): bridge the workbench orchestrator runStaged().", // needs-review
+    'workbench.analysis.no-check-entry': "The host provides no model-check interface (source.check / source.documentIssues missing): bridge the document validation capability.", // needs-review
+    'workbench.analysis.no-balance-section': "There is no \"Global equilibrium check\" section in the results area: make sure the profile assembles bio-plugin-struct (it mounts the balance check into the results panel region).", // needs-review
+    'workbench.analysis.balance-located': "Jumped to \"Global equilibrium check\"", // needs-review
+    'workbench.analysis.disabled-solving': "Solving: wait for the current solve to finish (F5 is ignored meanwhile).", // needs-review
+    'workbench.analysis.disabled-solving-short': "Solving: wait for the current solve to finish.", // needs-review
+    'workbench.analysis.disabled-pick-case': "Select a case in the right-hand case tree first: only it plus its prerequisites are run.", // needs-review
+    'workbench.analysis.disabled-analyzing': "Analysing: wait for the current request before solving stage by stage.", // needs-review
+    'workbench.analysis.settings-planned': "Not implemented this round; use the settings drawer in the top-right corner.", // needs-review
+    'workbench.analysis.group.solve': "Solve", // needs-review
+    'workbench.analysis.group.check': "Checks", // needs-review
+    'workbench.analysis.model-check': "Model check: {total} issues", // needs-review
+    'workbench.analysis.model-check-none': "Model check: 0 issues", // needs-review
+    'workbench.analysis.no-check-result': "Solve first: there is no result to check.", // needs-review
+    'workbench.analysis.check-not-returned': "The model check returned no issue list (neither an array nor an issues field).", // needs-review
+    'workbench.load.delete-no-selection': "Select a load in the right panel or the load table first (every load row in the right panel has a delete button).", // needs-review
+    'workbench.load.delete-no-api': "The host provides no load-edit interface (source.saveLoad missing); cannot delete the load.", // needs-review
+    'workbench.load.delete-confirm': "Delete load #{pattern}-{index}?", // needs-review
+    'workbench.load.delete-failed': "Failed to delete the load, but the server gave no reason.", // needs-review
+    'workbench.load.dialog-failed': "Cannot open the load editor: {message}", // needs-review
+    'workbench.load.generate-failed': "Failed to generate combinations, but the server gave no reason.", // needs-review
+    'workbench.load.generate-title': "Generate load combinations", // needs-review
+    'workbench.load.generate-dialog-failed': "Cannot open the combination generator: {message}", // needs-review
+    'workbench.load.generated': "Generated {added} combinations{skipped}", // needs-review
+    'workbench.load.generated-skipped': " ({count} skipped)", // needs-review
+    'workbench.load.generate-no-entry': "The host provides no combination-generation entry (source.generateCombinations missing): bridge the workbench orchestrator generateCombinations().", // needs-review
+    'workbench.load.generate-no-list': "The host provides no combination-generator list; enter a generator id (the current code plugin commonly uses gb50068-auto):", // needs-review
+    'workbench.load.generate-no-input': "The host provides neither a combination-generator list (source.combinationGenerators) nor an input box; cannot decide which generator to use.", // needs-review
+    'workbench.load.generate-note': "{count} generators. Generating combinations writes to the current document (Ctrl+Z to undo); existing combinations with the same name are skipped.", // needs-review
+    'workbench.undo-suffix': " (Ctrl+Z to undo)", // needs-review
+    'workbench.load.generator-label': "Combination generator", // needs-review
   },
 }
 

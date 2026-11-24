@@ -231,7 +231,7 @@ export function createLoadCommands({
       })
       return true
     } catch (error) {
-      notify(`荷载编辑窗口打不开：${messageOf(error)}`, 'error')
+      notify(t('workbench.load.dialog-failed', { message: messageOf(error) }), 'error')
       return false
     }
   }
@@ -250,14 +250,14 @@ export function createLoadCommands({
       try {
         handle = api.openDialog({
           id: GENERATE_COMBINATIONS_DIALOG_ID,
-          title: '生成荷载组合',
+          title: t('workbench.load.generate-title'),
           width: 460,
           height: 220,
           modal: false,
           onClose: () => finish(undefined),
         })
       } catch (error) {
-        notify(`生成组合窗口打不开：${messageOf(error)}`, 'error')
+        notify(t('workbench.load.generate-dialog-failed', { message: messageOf(error) }), 'error')
         finish(undefined)
         return
       }
@@ -270,7 +270,7 @@ export function createLoadCommands({
       }
       const body = handle.body
       const label = doc.createElement('label')
-      label.textContent = '组合生成器'
+      label.textContent = t('workbench.load.generator-label')
       label.style.cssText = 'display:block;margin:0 0 6px;font:12px system-ui,sans-serif;color:#9fb3c6'
       const select = doc.createElement('select')
       select.className = 'bio-generate-combinations-generator'
@@ -284,18 +284,16 @@ export function createLoadCommands({
       select.value = generators[0].id
       const note = doc.createElement('p')
       note.style.cssText = 'margin:0 0 10px;color:#7d8b9a;font:11px/1.5 system-ui,sans-serif'
-      note.textContent =
-        `共 ${String(generators.length)} 个生成器。生成组合会写入当前文档（可 Ctrl+Z 撤销）；` +
-        '已存在的同名组合会跳过。'
+      note.textContent = t('workbench.load.generate-note', { count: generators.length })
       const actions = doc.createElement('div')
       actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px'
       const cancel = doc.createElement('button')
       cancel.type = 'button'
-      cancel.textContent = '取消'
+      cancel.textContent = t('dialog.cancel')
       const confirm = doc.createElement('button')
       confirm.type = 'button'
       confirm.className = 'bio-generate-combinations-confirm is-primary'
-      confirm.textContent = '生成'
+      confirm.textContent = t('workbench.dialog.generate')
       confirm.style.cssText =
         'height:26px;padding:0 14px;border:1px solid #1d4a63;border-radius:4px;' +
         'background:#17384a;color:#d8e2ec;font:12px system-ui,sans-serif;cursor:pointer'
@@ -318,8 +316,7 @@ export function createLoadCommands({
     if (generating) return false
     if (source === null || typeof source !== 'object' || typeof source.generateCombinations !== 'function') {
       notify(
-        '当前宿主没有提供组合生成入口（数据源缺 source.generateCombinations）：' +
-          '请宿主桥接工作台编排服务的 generateCombinations()。',
+        t('workbench.load.generate-no-entry'),
         'error',
       )
       return false
@@ -332,14 +329,13 @@ export function createLoadCommands({
         chosen = await askGeneratorInDialog(generators)
       } else if (promptFn !== undefined) {
         const answer = promptFn(
-          '宿主没有提供组合生成器清单，请填写生成器 id（当前规范插件常用 gb50068-auto）：',
+          t('workbench.load.generate-no-list'),
           'gb50068-auto',
         )
         chosen = typeof answer === 'string' ? answer.trim() : undefined
       } else {
         notify(
-          '宿主没有提供组合生成器清单（source.combinationGenerators），也没有可用的输入框；' +
-            '无法确定用哪个生成器。',
+          t('workbench.load.generate-no-input'),
           'error',
         )
         return false
@@ -351,17 +347,21 @@ export function createLoadCommands({
     try {
       const result = await source.generateCombinations(chosen)
       if (result !== null && typeof result === 'object' && result.ok === false) {
-        notify(result?.error?.message ?? '生成组合失败，但服务端没有给出原因。', 'error')
+        notify(result?.error?.message ?? t('workbench.load.generate-failed'), 'error')
         return false
       }
       const added = Array.isArray(result?.added) ? result.added.length : 0
       const skipped = Array.isArray(result?.skipped) ? result.skipped.length : undefined
-      const message =
-        `已生成 ${String(added)} 个组合` +
-        (skipped === undefined || skipped === 0 ? '' : `，跳过 ${String(skipped)} 个`)
+      const message = t('workbench.load.generated', {
+        added: String(added),
+        skipped:
+          skipped === undefined || skipped === 0
+            ? ''
+            : t('workbench.load.generated-skipped', { count: skipped }),
+      })
       notify(message, 'info')
       try {
-        api?.setStatus?.(`${message}（Ctrl+Z 撤销）`)
+        api?.setStatus?.(message + t('workbench.undo-suffix'))
       } catch (error) {
         console.error('[bio-workbench-client] 状态栏写入失败', error)
       }
@@ -381,15 +381,18 @@ export function createLoadCommands({
   async function removeSelected() {
     const selected = selectedLoadOf(store)
     if (selected === undefined) {
-      notify('先在右栏或荷载表里选中一条荷载（右栏每条荷载都有删除按钮）。', 'info')
+      notify(t('workbench.load.delete-no-selection'), 'info')
       return false
     }
     if (source === null || typeof source !== 'object' || typeof source.saveLoad !== 'function') {
-      notify('当前宿主没有提供荷载编辑接口（缺 source.saveLoad），无法删除荷载。', 'error')
+      notify(t('workbench.load.delete-no-api'), 'error')
       return false
     }
     if (typeof globalThis.confirm === 'function') {
-      const text = `确定删除荷载 #${String(selected.patternId)}-${String(selected.loadIndex + 1)}？`
+      const text = t('workbench.load.delete-confirm', {
+        pattern: String(selected.patternId),
+        index: String(selected.loadIndex + 1),
+      })
       if (globalThis.confirm(text) !== true) return false
     }
 
@@ -404,13 +407,13 @@ export function createLoadCommands({
       result = { ok: false, error: { message: messageOf(error) } }
     }
     if (result === null || typeof result !== 'object' || result.ok !== true) {
-      notify(result?.error?.message ?? '删除荷载失败，但服务端没有给出原因。', 'error')
+      notify(result?.error?.message ?? t('workbench.load.delete-failed'), 'error')
       return false
     }
     await reloadSource()
     refreshPanels()
     try {
-      api?.setStatus?.('荷载已删除（Ctrl+Z 撤销）')
+      api?.setStatus?.(t('workbench.loads.load-deleted'))
     } catch (error) {
       console.error('[bio-workbench-client] 状态栏写入失败', error)
     }
