@@ -89,17 +89,15 @@ import type { MemberKind, StructMember, StructModel } from './model.ts'
 /**
  * 派生入口接受的模型形状。
  *
- * 比 {@link StructModel} 多一个可选的 `links`：Link 是文档层实体
- * （`DocumentLink`），不是构件，也不属于"工程模型的最小语义"。
- * `StructModel` 定义在 `model.ts`（本任务不拥有该文件，改动留给 CTO 汇总），
- * 所以这里用交叉类型把字段补上，而不是在派生里做无类型读取：
- * 完整的 `ProjectDocument` 结构上满足本类型，`StructModelStore.derive()`
- * 与既有测试的最小模型（没有 `links`）都不受影响。
+ * 结构上就是 {@link StructModel}。Link 是文档层实体（`DocumentLink`），但
+ * "模型里有哪些连接"也是工程模型的一部分：`StructModelStore` 的 Link CRUD
+ * 需要它在文档快照里，所以 `links` 已声明在 `model.ts` 的 {@link StructModel}
+ * 上（`StructModelStore.snapshot()` 因此能原样往返）。
+ *
+ * 完整的 `ProjectDocument` 结构上满足本类型；没有 `links` 的旧文档与既有测试的
+ * 最小模型也照常派生（缺省 = 没有 Link，派生结果与引入 Link 之前逐位一致）。
  */
-export type DerivationSource = StructModel & {
-  /** 两结点之间的线性连接；缺省 = 没有 Link（与旧文档的派生结果逐位一致）。 */
-  readonly links?: readonly DocumentLink[]
-}
+export type DerivationSource = StructModel
 
 /**
  * 派生入口实际消费的文档形状（v4，ADR-0024 §1）。
