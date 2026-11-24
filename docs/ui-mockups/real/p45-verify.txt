@@ -1,0 +1,21 @@
+[zh] 22 个组：文件 / 导入 / 导出 / 构件与板 / 节点与支座 / 生成 / 材料 / 截面 / 分组 / 工况与组合 / 荷载定义 / 施加 / 求解 / 检查 / 变形与模态 / 内力 / 应力 / 输出 / 工况 / 显示 / 视图 / 外部
+[zh] 图例：⚠ 变形云图：5 个结点按 |u| 着色（0.000–1.074 mm，蓝→绿→黄→红，自适应范围，放大倍数不影响颜色）
+[en] 状态栏：Derived default/v28 · Solved in 16 ms · ⚠ 0 issues
+[en] 22 个组：File / Import / Export / Members & Slabs / Nodes & Supports / Generate / Materials / Sections / Groups / Cases & Combinations / Load Definitions / Apply / Solve / Check / Deformation & Modes / Internal Forces / Stress / Output / Cases / Display / View / External
+[en] 图例：⚠ Deformed contour: 5 joints colored by |u| (0.000–1.074 mm, blue→green→yellow→red, auto range; amplification does not affect color)
+[en] 色标：Displacement |u| (mm)1.0740.5370.000
+SHOT p45-en-overview.png
+SHOT p45-en-legend.png
+SHOT p45-en-ribbon-file.png
+SHOT p45-en-ribbon-model.png
+SHOT p45-en-ribbon-define.png
+SHOT p45-en-ribbon-load.png
+SHOT p45-en-ribbon-analysis.png
+SHOT p45-en-ribbon-result.png
+SHOT p45-en-ribbon-view.png
+SHOT p45-en-ribbon-tools.png
+[zh] 切回中文：组名 / 图例 / 色标全部恢复
+[en] 第 3 次切换后仍是 22 组，组内命令归属与中文基线一致
+SHOT p45-zh-restored.png
+控制台错误：0
+PASS
