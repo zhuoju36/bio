@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { buildLoads, describeLoad, renderLoads } from '../loads.js'
-import { createStubDocument, findByClass, vnodeText } from './dom-stub.js'
+import { createStubDocument, findByClass, findByTag, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
 import { sampleDocument } from './fixtures.js'
 
@@ -23,6 +23,14 @@ test('荷载：三级结构都在——样式 2、工况 3、组合 2', () => {
   assert.match(text, /① 荷载样式（2）/)
   assert.match(text, /② 荷载工况（3）/)
   assert.match(text, /③ 荷载组合（2）/)
+})
+
+test('荷载：内容区不重复段标题——没有 h3「荷载」（审计条目 ③）', () => {
+  const document = createStubDocument()
+  const root = renderDom(renderLoads({ document: sampleDocument() }), document)
+  assert.deepEqual(findByTag(root, 'h3'), [], '面板标题已在右栏段头/选择器表达，内容区不再写 h3')
+  // 只去掉与面板标题重复的那一行；①/②/③ 的层级仍在。
+  assert.ok(findByTag(root, 'h4').length >= 3, '①/②/③ 三级标题不能一起删掉')
 })
 
 test('荷载：同一批样式被多个工况复用——反向索引必须看得出来', () => {
@@ -130,13 +138,37 @@ test('荷载：引用缺省系数按契约视为 1，不显示 undefined', () =>
   assert.doesNotMatch(text, /undefined|NaN/)
 })
 
-test('荷载：空文档不崩，三级各自说"没有"，不是空白', () => {
+test('荷载：三级全空时收成一句提示 + 一个「+ 新建样式」（审计条目 ⑤）', () => {
   const document = sampleDocument({ patterns: [], loadCases: [], loadCombinations: [] })
   assert.doesNotThrow(() => renderLoads({ document }))
+  const loads = buildLoads({ document })
+  assert.equal(loads.allEmpty, true)
+
   const text = vnodeText(renderLoads({ document }))
+  assert.match(text, /还没有荷载数据：先建一个荷载样式，再建工况和组合。/)
+  // 三段计数与三份"没有…"的空态都不再出现——它们说的是同一件事。
+  assert.doesNotMatch(text, /①|②|③/)
+  assert.doesNotMatch(text, /没有荷载样式|没有荷载工况|没有荷载组合/)
+
+  // 只留一个入口按钮：三级全空时，"先建样式"是唯一有意义的下一步。
+  const root = renderDom(renderLoads({ document }), createStubDocument())
+  assert.equal(findByClass(root, 'bio-load-new-pattern').length, 1)
+})
+
+test('荷载：只要有一层非空，仍按 ①/②/③ 三段显示', () => {
+  // 非空的是工况：三段都回来，①/③ 各自说明"还缺什么"。
+  const document = sampleDocument({
+    patterns: [],
+    loadCases: [{ id: 50, name: '风载', patterns: [] }],
+    loadCombinations: [],
+  })
+  const loads = buildLoads({ document })
+  assert.equal(loads.allEmpty, false)
+  const text = vnodeText(renderLoads({ document }))
+  assert.match(text, /① 荷载样式（0）/)
+  assert.match(text, /② 荷载工况（1）/)
+  assert.match(text, /③ 荷载组合（0）/)
   assert.match(text, /没有荷载样式/)
-  assert.match(text, /没有荷载工况/)
-  assert.match(text, /没有荷载组合/)
 })
 
 test('荷载：未打开文档时显示等待提示', () => {

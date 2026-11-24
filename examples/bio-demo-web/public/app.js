@@ -406,8 +406,18 @@ async function assemble() {
     let workbenchStatusText = ''
     let pluginStatusText = ''
     let pluginStatusAt = 0
+    /**
+     * 视口/命令写的"求解 N ms"摘要不是**命令反馈**，而是与工作台状态重复的
+     * 一份子集：工作台状态同样带耗时，还多出提示数与派生指纹。若让它占用
+     * 6 秒优先窗口，状态栏会长期只剩耗时、丢掉提示数（审计条目 ① 要求
+     * "耗时 + 提示数"）。所以求解摘要一律让位给工作台状态；工作台状态
+     * 不存在（没装工作台）时才显示它。
+     */
+    const SOLVE_SUMMARY = /^(?:逐阶段)?求解 .* ms$/
     const publishStatus = () => {
-      const commandFresh = pluginStatusText !== '' && Date.now() - pluginStatusAt < 6000
+      const solveSummary = SOLVE_SUMMARY.test(pluginStatusText)
+      const commandFresh =
+        pluginStatusText !== '' && !solveSummary && Date.now() - pluginStatusAt < 6000
       const text =
         commandFresh && !workbenchStatusText.startsWith('只能编辑')
           ? pluginStatusText

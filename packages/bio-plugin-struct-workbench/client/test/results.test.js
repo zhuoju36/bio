@@ -7,7 +7,7 @@ import {
   splitMaxAbsComponent,
   summarizeChecks,
 } from '../results.js'
-import { createStubDocument, findByClass, vnodeText } from './dom-stub.js'
+import { createStubDocument, findByClass, findByTag, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
 import {
   sampleChecks,
@@ -39,14 +39,25 @@ function mountOf(overrides = {}) {
 test('结果：dofs=6 时平动与转动分开取绝对值最大分量（量纲不同，不混）', () => {
   const results = buildResults(view())
   const dead = results.cases.find((item) => item.name === '恒载')
-  assert.equal(dead.displacement.translation, '0.075 mm（分量下标 2）')
-  assert.equal(dead.displacement.rotation, '7.6e-4 rad（分量下标 5）')
-  assert.equal(dead.reaction.translation, '90 kN（分量下标 2）')
-  assert.equal(dead.reaction.rotation, '12 kN·m（分量下标 5）')
+  assert.equal(dead.displacement.translation, '0.075 mm（结点 1 · uZ）')
+  assert.equal(dead.displacement.rotation, '7.6e-4 rad（结点 1 · rZ）')
+  assert.equal(dead.reaction.translation, '90 kN（结点 1 · uZ）')
+  assert.equal(dead.reaction.rotation, '12 kN·m（结点 1 · rZ）')
 
   const wind = results.cases.find((item) => item.name === '风载')
-  assert.equal(wind.displacement.translation, '2.1 mm（分量下标 0）')
-  assert.equal(wind.displacement.rotation, '1.2e-3 rad（分量下标 5）')
+  assert.equal(wind.displacement.translation, '2.1 mm（结点 1 · uX）')
+  assert.equal(wind.displacement.rotation, '1.2e-3 rad（结点 1 · rZ）')
+})
+
+test('结果：内容区不重复段标题——ready 与未求解都没有 h3「结果」（审计条目 ③）', () => {
+  for (const overrides of [{}, { run: undefined }]) {
+    const root = mountOf(overrides)
+    assert.deepEqual(
+      findByTag(root, 'h3'),
+      [],
+      '右栏段标题已经写着「结果」，内容区不再重复；三态提示也不该补一个',
+    )
+  }
 })
 
 test('结果：面板文字里平动与转动是两行，不合成一个数', () => {
@@ -57,6 +68,30 @@ test('结果：面板文字里平动与转动是两行，不合成一个数', ()
   assert.match(text, /7\.6e-4 rad/)
   assert.match(text, /90 kN/)
   assert.match(text, /12 kN·m/)
+})
+
+test('结果：位置读成"结点 + 分量"，不是求解器的分量下标（审计条目 ⑦）', () => {
+  // 用户给的验收样本：下标 14、dofs=6 → 结点 3 · uZ。
+  const displacements = new Array(18).fill(0)
+  displacements[14] = 1.07432e-3
+  const base = sampleRun()
+  const run = sampleRun({
+    result: {
+      ...base.result,
+      cases: { 恒载: { displacements, reactions: new Array(18).fill(0) } },
+    },
+  })
+  const results = buildResults(view({ run }))
+  assert.equal(results.cases[0].displacement.translation, '1.07432 mm（结点 3 · uZ）')
+  assert.doesNotMatch(results.cases[0].displacement.translation, /分量下标/)
+})
+
+test('结果：元信息写"每结点 N 自由度"，输入哈希保留（审计条目 ⑦）', () => {
+  const text = textOf()
+  assert.match(text, /每结点 6 自由度/)
+  assert.doesNotMatch(text, /dofs=/)
+  // 哈希是排障信息，右栏保留一处（状态栏不再重复）。
+  assert.match(text, /输入哈希 hash-abc/)
 })
 
 test('结果：dofs=3（无转动自由度）不补 0，显式说明', () => {
@@ -73,7 +108,7 @@ test('结果：dofs=3（无转动自由度）不补 0，显式说明', () => {
     },
   })
   const text = textOf({ run, checks: undefined, checkSpecs: undefined })
-  assert.match(text, /2 mm（分量下标 0）/)
+  assert.match(text, /2 mm（结点 1 · uX）/)
   assert.match(text, /没有转动自由度；不补 0/)
   assert.doesNotMatch(text, /rad/)
 })
@@ -300,8 +335,8 @@ test('结果：极小残差按 0.000 显示（2.9e-11 N 的水平反力不显示
   })
   const results = buildResults(view({ run }))
   const dead = results.cases[0]
-  assert.equal(dead.reaction.translation, '0.000 kN（分量下标 0）')
-  assert.equal(dead.displacement.translation, '0.000 mm（分量下标 0）')
+  assert.equal(dead.reaction.translation, '0.000 kN（结点 1 · uX）')
+  assert.equal(dead.displacement.translation, '0.000 mm（结点 1 · uX）')
   const text = textOf({ run })
   assert.match(text, /0\.000 kN/)
   assert.doesNotMatch(text, /e-1[0-9]/, '显示层不出现科学计数残差')

@@ -329,11 +329,12 @@ test(
  * 只取下标 5/11 的 `M_z` 就会让梁显示 `M_z = 0`，用户会以为梁不受弯。
  *
  * 用例走**真实链路**（文档 → 派生 → femrs → `/api/solve` 序列化），
- * 再用客户端真实的 `summarizeMemberForcesAcrossCases` 汇总、用
- * `buildMemberTable` 渲染，断言的是用户真正看到的单元格。
+ * 再用客户端真实的 `summarizeMemberForcesAcrossCases` 汇总（六个分量
+ * 各自取绝对值最大），并断言构件表**不再**渲染这些内力列——内力归
+ * 结果表（审计条目 ④），聚合规则由本文件上半段的 forcesOf 钉住。
  */
 test(
-  '真机：portal-frame 梁的竖弯在 M_y（Mz=0），柱的竖弯在 M_z（My=0）；构件表六列都显示',
+  '真机：portal-frame 梁的竖弯在 M_y（Mz=0），柱的竖弯在 M_z（My=0）；构件表不再重复内力列',
   { skip: FEMRS_SKIP },
   async (t) => {
     if (FEMRS_PATH === undefined) {
@@ -386,8 +387,8 @@ test(
       t.diagnostic(`柱 #${memberId}: M_y=${forces.My} M_z=${forces.Mz} V_y=${forces.Vy} V_z=${forces.Vz}`)
     }
 
-    // 用户看到的表格：六列都在，梁的 M_y 列不是 0，M_z 列是 0；
-    // 柱相反。这就是"只看一个分量"会误读成"梁不受弯"的地方。
+    // 构件表按审计条目 ④ 去掉六类内力列：内力归结果表。这里断言表格
+    // 只剩几何/属性/状态列，防止六列被加回来造成"同一个数字两处"。
     const table = buildMemberTable({
       document: workspace.document,
       run: { result: { cases } },
@@ -398,35 +399,11 @@ test(
       currentStageId: null,
     })
     const labels = table.columns.map((column: { label: string }) => column.label)
-    assert.deepEqual(labels.slice(6, 12), [
-      'N / kN',
-      'V_y / kN',
-      'V_z / kN',
-      'T / kN·m',
-      'M_y / kN·m',
-      'M_z / kN·m',
-    ])
-    const rowOf = (id: number) => {
-      const row = table.rows.find((item: { id: number }) => item.id === id)
-      assert.ok(row, `构件表应有 #${id} 行`)
-      return row.cells.map((cell: { text: string }) => cell.text)
-    }
-    // 列顺序：0 编号 / 1 类型 / 2 截面 / 3 材料 / 4 β / 5 L / 6 N / 7 V_y / 8 V_z / 9 T / 10 M_y / 11 M_z / 12 状态
-    for (const memberId of [2, 3]) {
-      const cells = rowOf(memberId)
-      assert.notEqual(cells[10], '0 kN·m', `梁 ${memberId} 的 M_y 列不能显示成 0`)
-      assert.equal(cells[11], '0 kN·m', `梁 ${memberId} 的 M_z 列显示 0（竖弯不在 M_z）`)
-      assert.notEqual(cells[8], '0 kN', `梁 ${memberId} 的 V_z 列不能显示成 0`)
-    }
-    for (const memberId of [1, 4]) {
-      const cells = rowOf(memberId)
-      assert.notEqual(cells[11], '0 kN·m', `柱 ${memberId} 的 M_z 列不能显示成 0`)
-      assert.equal(cells[10], '0 kN·m', `柱 ${memberId} 的 M_y 列显示 0`)
-    }
-
-    // 表格上方必须解释"局部轴"口径，否则用户不知道要去哪一列看弯曲。
-    assert.match(table.note, /内力按单元局部轴给出/)
-    assert.match(table.note, /竖弯梁的弯矩通常在 M_y/)
+    assert.deepEqual(labels, ['编号', '类型', '截面', '材料', 'β', 'L / m', '状态'])
+    assert.ok(
+      !labels.some((label: string) => /kN/.test(label)),
+      '构件表不应再有内力列',
+    )
   },
 )
 

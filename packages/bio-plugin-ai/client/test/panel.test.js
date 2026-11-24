@@ -149,11 +149,17 @@ test('布局：输入条（输入框 + 上下文 chip + / 提示）、提案卡�
   assert.equal(input.placeholder, '用自然语言操作…')
   assert.match(container.textContent, /\/ 指令/)
 
-  // 上下文 chip：工作区 / 选中 N 构件 / 固定单位 / 派生指纹
+  // 上下文 chip：工作区 / 选中 N 构件 / 固定单位（+ 无工具时的能力提示）
   assert.match(container.textContent, /门式刚架/)
   assert.match(container.textContent, /选中 1 构件/)
   assert.match(container.textContent, /m·kN/)
-  assert.match(container.textContent, /派生 v27/)
+
+  const chipTexts = findByClass(container, 'bio-ai-chip').map((chip) => chip.textContent ?? '')
+  // 审计条目 ⑥：状态栏已经显示「派生 v27」，底栏 chip 不再复述。
+  assert.ok(!chipTexts.some((text) => text.includes('派生')), 'chips 不应再出现派生指纹')
+  // 但指纹没有丢：下方「本轮上下文」仍然给（排障要看）。
+  assert.match(container.textContent, /派生/)
+  assert.match(container.textContent, /v27/)
   assert.match(container.textContent, /0ee938ff/)
 
   // 三段各自的容器
@@ -161,8 +167,8 @@ test('布局：输入条（输入框 + 上下文 chip + / 提示）、提案卡�
   assert.equal(findByClass(container, 'bio-ai-proposal').length, 1)
   assert.equal(findByClass(container, 'bio-ai-drawer').length, 1)
 
-  // 没有工具时如实提示，不给假按钮
-  assert.match(container.textContent, /当前 profile 没有可调用的工具/)
+  // 没有工具时如实提示（chip 改短，完整解释留在上下文面板）
+  assert.match(container.textContent, /没有可调用的工具/)
 })
 
 /* ────────────────────────────── 提案卡 ────────────────────────────── */

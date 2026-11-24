@@ -288,10 +288,14 @@ export const store = {
     if (!this.caseName || !names.includes(this.caseName)) {
       this.caseName = names[0] ?? null
     }
-    this.setStatus(
-      `${this.solution.provenance.solverId} ${this.solution.provenance.solverVersion} · ` +
-        `${this.solution.elapsedMs} ms · 输入哈希 ${this.solution.provenance.inputHash}`,
-    )
+    // 状态栏只报耗时：求解器名/版本与输入哈希是**排障信息**，右栏结果面板
+    // 已经各给一处（`求解器 femrs` / `输入哈希 …`）。同一条信息在视野里出现
+    // 两次不会更好读，只会把真正会变的耗时挤到角上。
+    const elapsed =
+      typeof this.solution.elapsedMs === 'number' && Number.isFinite(this.solution.elapsedMs)
+        ? Math.round(this.solution.elapsedMs)
+        : undefined
+    this.setStatus(`求解 ${elapsed === undefined ? '—' : String(elapsed)} ms`)
     this.emit()
 
     // 求解成功后工作台才"打开"了这份文档（`/api/solve` 内部走 service.open），
@@ -804,20 +808,13 @@ export function applySolutionPayload(payload) {
   if (store.caseName === null || !names.includes(store.caseName)) {
     store.caseName = names[0] ?? null
   }
-  const provenance = isRecord(payload.provenance) ? payload.provenance : {}
   const elapsed = typeof payload.elapsedMs === 'number' && Number.isFinite(payload.elapsedMs)
     ? Math.round(payload.elapsedMs)
     : undefined
-  const hash =
-    typeof payload.inputHash === 'string' && payload.inputHash !== ''
-      ? payload.inputHash
-      : typeof provenance.inputHash === 'string' && provenance.inputHash !== ''
-        ? provenance.inputHash
-        : undefined
-  // 与功能区「求解」命令的文案一致：`求解 N ms · 输入哈希 hash`。
-  // 两处若各写一套，状态栏就会在命令结果与视口结果之间来回跳字；
-  // 求解器 id/版本由结果面板承担（这里放不下也不该抢）。
-  store.setStatus(`求解 ${elapsed === undefined ? '—' : String(elapsed)} ms · 输入哈希 ${hash ?? '—'}`)
+  // 与功能区「求解」命令的文案一致：状态栏只报耗时。
+  // 求解器 id/版本与输入哈希由右栏结果面板承担（那里是排障信息的唯一落点），
+  // 两处若各写一套，同一份信息会在状态栏与右栏之间重复。
+  store.setStatus(`求解 ${elapsed === undefined ? '—' : String(elapsed)} ms`)
   store.emit()
   return true
 }
