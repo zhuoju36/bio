@@ -7,6 +7,11 @@
 `p3-*.png` + `p3-acceptance.md` —— P3（工况系统上界面）的验收证据：
 工况对话框、组合对话框（kind + category）、工况树 + 状态徽标、结果选择器按状态过滤。
 
+`th-*.png` + `th-acceptance.md` + `th-verify-log.txt` + `th-acceptance.mjs`
+—— 时程分析（feat-time-history）的验收证据：结构化时程荷载编辑器、时程结果
+（峰值表 + canvas 时间-位移曲线）、施加点改变后的峰值变化、trig 振荡、
+`method:'modal'` 被内核拒绝时的原文、控制台 0 错误。
+
 ## 已删除的旧截图
 
 2026-11-24：工况系统按 ADR-0024 破坏性重构（schema v4）后，P3 之前的所有截图
