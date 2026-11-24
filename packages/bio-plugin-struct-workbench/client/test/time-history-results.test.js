@@ -20,6 +20,7 @@ import { test } from 'node:test'
 import { t } from '../i18n.js'
 
 import { buildResults, renderResults, timeHistoryTableOf } from '../results.js'
+import { timeHistorySeries } from '../time-history-view.js'
 import { createStubDocument, findByClass, findByTag, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
 import { sampleDocument, sampleRun } from './fixtures.js'
@@ -379,6 +380,18 @@ test('时程：选中 A → A 的峰值与曲线；切到 B → B 的峰值与�
   assert.equal(b.analysis.caseName, 'TH-1')
   assert.equal(b.analysis.rows.find((row) => row.dof === 8)?.valueText, '4 mm', 'B 用 B 的量级')
   assert.equal(b.analysis.selected.dof, 8, 'B 不能沿用 A 点过的 #2，默认取自己的峰值最大自由度')
+
+  // 曲线取的是各自工况的历史：A 的 #8 峰值 0.002 m、B 的 0.004 m。
+  const seriesA = timeHistorySeries(a.analysis.history, a.analysis.selected.dof, { dofs: 6 })
+  const seriesB = timeHistorySeries(b.analysis.history, b.analysis.selected.dof, { dofs: 6 })
+  const maxAbs = (series) => Math.max(...series.values.map((value) => Math.abs(value)))
+  // 正弦抽样不一定正好落在峰值上：按幅值与 2 倍关系断言（而非要求某一帧精确相等）。
+  assert.ok(Math.abs(maxAbs(seriesA) - 0.002) < 1e-5, 'A 的曲线必须来自 A 的历史（约 2 mm）')
+  assert.ok(Math.abs(maxAbs(seriesB) - 0.004) < 2e-5, 'B 的曲线必须来自 B 的历史（约 4 mm）')
+  assert.ok(
+    Math.abs(maxAbs(seriesB) / maxAbs(seriesA) - 2) < 1e-6,
+    'B 曲线幅值应是 A 的两倍（不是把 A 的历史再画一遍）',
+  )
 
   // 切回 A：仍记得 A 的 #2（隔离不是清空）。
   const back = buildResults(view({ run, resultCase: '地震时程', ui }))
