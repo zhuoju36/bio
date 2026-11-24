@@ -445,6 +445,49 @@ export const RESULT_VIEW_COMMANDS = [
 export const SHOW_TABLE_TAB_EVENT = 'bio:struct-show-table-tab'
 export const RESULT_TABLE_TAB = 'results'
 
+/**
+ * 结果视图 → 结果表分量 的跨包通道。
+ *
+ * 结果视图命令在本包、结果表在 `bio-plugin-struct-workbench`（两个客户端插件
+ * 互不依赖，用窗口事件，与 {@link SHOW_TABLE_TAB_EVENT} 同一套契约）：
+ * 命令侧派发 `{ component }`，对方**真的切了**才把 `detail.handled` 置 true。
+ *
+ * `stress` / `mode` 没有对应的表格分量，不派发——表格保持用户当前选择。
+ */
+export const RESULT_VIEW_EVENT = 'bio:struct-result-view'
+
+/** 结果视图 → 结果表分量（缺省 = 该视图不联动表格）。 */
+export const RESULT_VIEW_COMPONENTS = Object.freeze({
+  deformation: 'displacement',
+  momentY: 'M_y',
+  momentZ: 'M_z',
+  shearY: 'V_y',
+  shearZ: 'V_z',
+  axial: 'N',
+  torsion: 'T',
+})
+
+/**
+ * 请求结果表切到某个分量。
+ *
+ * @param {string} component
+ * @param {EventTarget|undefined|null} target 缺省 `globalThis`
+ * @returns {boolean} 是否真的切了；没有监听器时为 false
+ */
+export function requestResultView(component, target = globalThis) {
+  if (target === null || target === undefined || typeof target.dispatchEvent !== 'function') {
+    return false
+  }
+  if (typeof CustomEvent !== 'function') return false
+  const detail = { component, handled: false }
+  try {
+    target.dispatchEvent(new CustomEvent(RESULT_VIEW_EVENT, { detail }))
+  } catch {
+    return false
+  }
+  return detail.handled === true
+}
+
 /** 结果视图的勾选态标题：`✓ 弯矩 M_z`（`✓ ` 前缀 = 当前视图，不是禁用）。 */
 export function resultViewTitle(label, view, currentView) {
   return view === currentView ? `✓ ${label}` : label
@@ -509,6 +552,9 @@ export function createResultCommands({ store, report = () => {}, target = global
       run() {
         // 无结果也允许切：视口显示"暂无结果"，模型与荷载仍可查看。
         store.setResultView(view)
+        // 结果表跟随视图切分量（stress/mode 没有对应分量，不派发）。
+        const component = RESULT_VIEW_COMPONENTS[view]
+        if (component !== undefined) requestResultView(component)
         return say(`结果视图：${t(titleKey)}`)
       },
     }),
