@@ -751,6 +751,8 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     style.color = '#c3cfdb'
     style.cursor = ''
     style.fontWeight = ''
+    // 复用行时清掉上一行的悬停提示（连接行会写完整标题/副标题）。
+    element.removeAttribute('title')
 
     const arrow = spans[0]
     const label = spans[1]
@@ -863,17 +865,27 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     if (item.detail !== undefined) detail.textContent = item.detail
     if (item.badge !== undefined) badge.textContent = item.badge
     if (item.kind === 'link') {
-      // 连接副标题（坐标 + 刚度摘要）可能很长：让它可压缩，但删除动作必须始终在。
-      detail.style.flex = '0 1 auto'
+      // 连接条目信息量最大（编号/名称/两端坐标/刚度摘要），默认 248px 左栏
+      // 放不下：标签保持完整、副标题可压缩，完整内容另放进 title 悬停提示。
+      // 删除动作始终在最右，不被长副标题挤走。
+      label.style.flex = '0 0 auto'
+      detail.style.flex = '1 1 auto'
       detail.style.minWidth = '0'
       detail.style.overflow = 'hidden'
       detail.style.textOverflow = 'ellipsis'
+      // 空徽标默认有 `margin-left:auto`，会把副标题挤到一个字宽；连接行没有
+      // 徽标，让删除动作去占这个右侧弹性位。
+      badge.style.display = 'none'
       action.style.display = ''
+      // 副标题自己 flex:1 吃掉剩余宽度，删除动作自然贴右；不要再给 action
+      // `margin-left:auto`，否则它会先把剩余空间占掉，副标题只剩一个词。
+      action.style.marginLeft = '4px'
       action.style.color = '#ff9a9a'
       action.textContent = t('workbench.link.delete')
       action.dataset.action = 'delete-link'
       action.dataset.itemId = String(item.id)
       action.title = t('workbench.link.delete-title', { id: String(item.id) })
+      element.title = `${label.textContent} · ${item.detail ?? ''}`
     }
     return element
   }

@@ -93,11 +93,24 @@ export function linkStiffnessSummary(link) {
     : parts.join(' · ')
 }
 
-/** 模型树条目副标题：两端坐标 + 刚度摘要。 */
+/** 树条目用的紧凑坐标：`(0, 0, 0)`（默认 248px 左栏放不下三位小数）。 */
+export function formatLinkPointCompact(point) {
+  const normalized = normalizePoint(point)
+  if (normalized === undefined) return '—'
+  return `(${normalized.map((value) => String(Object.is(value, -0) ? 0 : value)).join(', ')})`
+}
+
+/**
+ * 模型树条目副标题：**刚度摘要在前**，两端坐标在后。
+ *
+ * 顺序不是随意：左栏宽度有限，刚度摘要（`k3=1e6 N/m`）是用户扫这一行的
+ * 主要目的，坐标用于定位。完整文本（三位小数 + 全部非零分量）同时放在行的
+ * `title` 悬停提示里，截断不丢信息。
+ */
 export function linkTreeDetail(link) {
   const positions = Array.isArray(link?.positions) ? link.positions : []
-  const first = formatLinkPoint(positions[0])
-  const second = formatLinkPoint(positions[1])
+  const first = formatLinkPointCompact(positions[0])
+  const second = formatLinkPointCompact(positions[1])
   return t('workbench.link.detail', {
     first,
     second,

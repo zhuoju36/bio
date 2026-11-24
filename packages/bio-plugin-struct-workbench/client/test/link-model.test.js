@@ -85,7 +85,7 @@ test('linkStiffnessSummary：只列非零分量，平动 N/m / 转动 N·m/rad',
 test('linkTreeDetail：两端坐标 + 刚度摘要', () => {
   assert.equal(
     linkTreeDetail(sampleLink()),
-    '两端 (6.000, 0.000, 4.000) ↔ (6.000, 0.000, 3.999) · k3=1e6 N/m',
+    'k3=1e6 N/m · (6, 0, 4) ↔ (6, 0, 3.999)',
   )
   // 缺字段不抛；坐标用破折号，摘要说"不连接"。
   assert.doesNotThrow(() => linkTreeDetail({ id: 1 }))

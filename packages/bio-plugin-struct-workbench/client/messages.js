@@ -142,7 +142,7 @@ export const workbenchMessages = {
 
     // ── 连接（Link）：模型树 / 属性面板 ─────────────────────────────
     'workbench.link.label': "连接 #{id}",
-    'workbench.link.detail': "两端 {first} ↔ {second} · {summary}",
+    'workbench.link.detail': "{summary} · {first} ↔ {second}",
     'workbench.link.no-stiffness': "刚度全为 0（不连接）",
     'workbench.link.not-connected': "不连接",
     'workbench.link.id': "编号",
@@ -285,7 +285,7 @@ export const workbenchMessages = {
     'workbench.unspecified': "Unspecified", // needs-review
 
     'workbench.link.label': "Link #{id}", // needs-review
-    'workbench.link.detail': "Ends {first} ↔ {second} · {summary}", // needs-review
+    'workbench.link.detail': "{summary} · {first} ↔ {second}", // needs-review
     'workbench.link.no-stiffness': "All stiffness values are 0 (not connected)", // needs-review
     'workbench.link.not-connected': "Not connected", // needs-review
     'workbench.link.id': "ID", // needs-review

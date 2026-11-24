@@ -125,6 +125,10 @@ class StubElement {
     return this.attributes[name]
   }
 
+  removeAttribute(name) {
+    delete this.attributes[name]
+  }
+
   addEventListener(type, handler) {
     const list = this.listeners.get(type) ?? []
     list.push(handler)

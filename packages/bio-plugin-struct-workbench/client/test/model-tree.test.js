@@ -497,7 +497,7 @@ test('模型树：约束组的 Link 可选中，副标题显示两端坐标与�
   assert.equal(links[0].label, '连接 #12 · 端部弹簧')
   assert.equal(
     links[0].detail,
-    '两端 (6.000, 0.000, 4.000) ↔ (6.000, 0.000, 3.999) · k3=1e6 N/m',
+    'k3=1e6 N/m · (6, 0, 4) ↔ (6, 0, 3.999)',
   )
   assert.equal(links[0].selected, true)
 })
