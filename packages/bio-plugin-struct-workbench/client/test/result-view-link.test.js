@@ -22,6 +22,11 @@ import {
 } from '../result-view-link.js'
 import { createStubDocument } from './dom-stub.js'
 
+// 结构插件的结果视图命令清单（对照用：运行时两插件互不依赖，测试可以读对方）。
+import * as structViewCommands from '../../../bio-plugin-struct/client/view-commands.js'
+
+const isMappedComponent = (commandId) => componentForResultViewCommand(commandId) !== undefined
+
 /** 最小 window 替身：只实现 add/remove/dispatchEventListener。 */
 function createStubWindow() {
   const listeners = new Map()
@@ -153,4 +158,26 @@ test('两条通道都没有目标时不报错、active 全 false', () => {
   assert.deepEqual(link.active, { ribbonClick: false, windowEvent: false })
   link.dispose()
   link.dispose() // 重复卸载是幂等的
+})
+
+test('映射与结构插件的 RESULT_VIEW_COMMANDS 对照：命令 id / 视图名不漂移', () => {
+  // 另一个议程（bio-plugin-struct）新增/改名结果视图命令时，这里会红——
+  // 联动映射是"按命令 id"接的，id 变了必须同步，否则点了没反应且没有报错。
+  const { RESULT_VIEW_COMMANDS } = structViewCommands
+  const mapped = RESULT_VIEW_COMMANDS.filter((command) => command.view !== 'stress')
+  for (const command of mapped) {
+    assert.equal(
+      componentForResultViewCommand(command.id),
+      componentForResultView(command.view),
+      `命令 ${command.id}（视图 ${command.view}）的两套映射必须指向同一分量`,
+    )
+    assert.equal(
+      isMappedComponent(command.id),
+      true,
+      `命令 ${command.id} 的结果视图应在结果表有对应分量`,
+    )
+  }
+  // 七个结果视图（变形 + 六个内力）全部覆盖，stress 不覆盖。
+  assert.equal(mapped.length, 7)
+  assert.equal(componentForResultViewCommand('struct.result.stress'), undefined)
 })
