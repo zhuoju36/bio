@@ -36,6 +36,13 @@ Esc 取消后左键旋转恢复。控制台 0 error。
 控制台 0 错误。错误外壳与诊断码保留由 `test/i18n-render.test.js` 钉住
 （`Solve failed: [MATRIX_SINGULAR] singular matrix`）。
 
+`p46-*.png` + `p46-acceptance.md` + `p46-acceptance.mjs` + `p46-verify-log.txt` +
+`p46-console-errors.txt` —— 结果表「按分量」视图（位移 + 六类内力）的验收证据：
+切「轴力 N」后列变 构件/工况/端/值/单位、每构件取绝对值最大的端；切「弯矩 M_y」
+与总览最大弯矩一致；点功能区「剪力 V_z」底栏自动切到结果表并选中 V_z；未求解
+工作区显示 `尚未求解`（无 0）；英文下分量标签与列头英文、单位与符号不变；
+控制台 0 错误。
+
 ## 已删除的旧截图
 
 2026-11-24：工况系统按 ADR-0024 破坏性重构（schema v4）后，P3 之前的所有截图

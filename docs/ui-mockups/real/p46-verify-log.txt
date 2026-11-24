@@ -1,0 +1,24 @@
+[总览] 表头：工况 | 最大位移 | 位置 | 最大弯矩 | 位置 | 支座反力
+[总览] 恒载 | 1.07432 mm | 结点 3 | -65.9035 kN·m | 单元 #2 | 30 kN
+[总览] 风载 | 1.64849 mm | 结点 2 | -32.9521 kN·m | 单元 #1 | 15.058 kN
+[总览] 基本组合 | 2.31386 mm | 结点 2 | -79.2095 kN·m | 单元 #2 | 48.6889 kN
+SHOT p46-01-overview.png
+[轴力 N] 构件 #2 恒载 i：#2 | 恒载 | i | -8.95 | kN（绝对值 8.95 kN）
+[轴力 N] 柱 #1/#4 恒载 i：#1 | 恒载 | i | -30 | kN ； #4 | 恒载 | i | -30 | kN（= 任务书示例的 30 kN 量级）
+  符号说明：结果视图口径「拉为正」，柱在恒载下受压 → 显示 −30；任务书示例的 30.000 是绝对值 + 三位小数写法，见报告「与任务书的差异」。
+SHOT p46-02-axial-n.png
+[弯矩 M_y] 首行：#2 | 基本组合 | j | -79.2 | kN·m；总览 基本组合 最大弯矩：-79.2095 kN·m kN·m → 一致
+SHOT p46-03-moment-my.png
+[联动] 点功能区「剪力 V_z」→ 底栏 results / 剪力 V_z / 构件 | 工况 | 端 | 值 | 单位
+[联动] 首行：#3 | 基本组合 | i | -48.7 | kN
+SHOT p46-04-linked-shear-vz.png
+[联动] 点「应力」后分量保持 V_z（stress 不是单分量内力图）
+[en] 分量：Overview / Displacement / Axial N / Shear V_y / Shear V_z / Torsion T / Bending M_y / Bending M_z
+[en] 表头：Member | Case | End | Value | Unit
+[en] 首行：#3 | 基本组合 | i | -48.7 | kN
+[en] Bending M_z 首行：#4 | 基本组合 | j | -66.9 | kN·m
+SHOT p46-05-english.png
+[未求解] 重新打开文档：HTTP 200 ok=true
+[未求解] 结果表文本：构件表结果表荷载表校验问题消息概览位移轴力 N剪力 V_y剪力 V_z扭矩 T弯矩 M_y弯矩 M_z尚未求解点「求解」（F5）后，这里按构件列出所选分量的极值（绝对值最大的端）。
+SHOT p46-06-unsolved.png
+控制台错误：0
