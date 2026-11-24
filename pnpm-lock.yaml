@@ -107,6 +107,8 @@ importers:
         specifier: 1.1.2
         version: 1.1.2(@cordisjs/plugin-timer@1.1.4(cordis@4.0.0-rc.13))(cordis@4.0.0-rc.13)
 
+  packages/bio-i18n: {}
+
   packages/bio-plugin-ai:
     dependencies:
       '@zhuoju36/bio-core':

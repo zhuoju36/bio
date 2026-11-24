@@ -60,6 +60,9 @@
     },
     {
       "path": "packages/bio-plugin-struct-tools"
+    },
+    {
+      "path": "packages/bio-i18n"
     }
   ]
 }
