@@ -104,9 +104,11 @@ function directDependencies(model: AnalysisModel): ReadonlyMap<string, readonly 
 
 /** 初始状态表：模型里的每条工况都是 `not-run`（没有结果 = 没跑过）。 */
 export function statusTableOf(model: AnalysisModel): Record<string, CaseStatus> {
-  const statuses: Record<string, CaseStatus> = {}
+  // 空原型：工况名来自文档（用户可写），`__proto__` 这类键用普通赋值会改原型，
+  // 表现为"结果表里少了这条工况"。P2c 迁移时实测踩到（原用例被旧适配层绕过）。
+  const statuses: Record<string, CaseStatus> = Object.create(null) as Record<string, CaseStatus>
   for (const loadCase of model.cases ?? []) {
-    if (typeof loadCase?.name === 'string') statuses[loadCase.name] = 'not-run'
+    if (typeof loadCase?.name === 'string') setOwnEntry(statuses, loadCase.name, 'not-run')
   }
   return statuses
 }
@@ -196,9 +198,9 @@ export async function runAnalysis(
 
   const graph = buildCaseGraphFrom(cases, model.combinations)
   const statuses = statusTableOf(model)
-  const problems: Record<string, CaseProblem> = {}
-  const outcomes: Record<string, CaseOutcome> = {}
-  const combinations: Record<string, CaseResult> = {}
+  const problems: Record<string, CaseProblem> = Object.create(null) as Record<string, CaseProblem>
+  const outcomes: Record<string, CaseOutcome> = Object.create(null) as Record<string, CaseOutcome>
+  const combinations: Record<string, CaseResult> = Object.create(null) as Record<string, CaseResult>
   const dependencies = directDependencies(model)
 
   const plan = planRun(graph, statuses, requested)

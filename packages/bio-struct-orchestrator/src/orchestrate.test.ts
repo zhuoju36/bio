@@ -215,8 +215,29 @@ test('编排：请求不存在的工况显式失败（不返回空结果）', as
 })
 
 test('编排：状态表初始为全 not-run', () => {
-  assert.deepEqual(statusTableOf(baseModel([staticCase('A'), staticCase('B')])), {
-    A: 'not-run',
-    B: 'not-run',
-  })
+  // 状态表是**空原型**对象（防 `__proto__` 污染），所以不能用 deepEqual 比字面量
+  // （Node 的 deepStrictEqual 会比较原型）。按自有键的值比较。
+  const statuses = statusTableOf(baseModel([staticCase('A'), staticCase('B')]))
+  assert.deepEqual(Object.entries(statuses), [
+    ['A', 'not-run'],
+    ['B', 'not-run'],
+  ])
+  assert.equal(Object.getPrototypeOf(statuses), null)
+})
+
+
+test('编排：工况名是 `__proto__` 时按数据对待，不污染原型、不丢条目', async () => {
+  // 实测踩过：statusTableOf 用普通赋值写工况名，`__proto__` 会改原型而不是建自有键，
+  // 表现为"结果表里少了这条工况"。工况名来自文档（用户可写），必须当数据处理。
+  const model = baseModel([staticCase('__proto__'), staticCase('正常工况')])
+  const statuses = statusTableOf(model)
+  assert.ok(Object.hasOwn(statuses, '__proto__'), '`__proto__` 工况必须有自有键')
+  assert.equal(statuses['__proto__'], 'not-run')
+  assert.equal(Object.getPrototypeOf(statuses), null, '状态表原型应为空，不能是 Object.prototype')
+
+  const result = await runAnalysis(new CountingSolver(), model, {})
+  assert.ok(Object.hasOwn(result.statuses, '__proto__'))
+  assert.equal(Object.getPrototypeOf(result.statuses), null)
+  // 没有任何一条把 Object.prototype 改坏
+  assert.equal(({} as Record<string, unknown>)['polluted'], undefined)
 })
