@@ -19,6 +19,7 @@ import {
   readCombinationGenerators,
   selectedLoadOf,
 } from '../load-commands.js'
+import { translate } from '../i18n.js'
 import { click, collectElements, createStubDocument } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
@@ -163,17 +164,18 @@ test('命令注册：5 条荷载命令的 id / tab / group / order 与骨架占�
   const byId = new Map(commands.map((command) => [command.id, command]))
   assert.equal(byId.size, 5)
   const expected = [
-    ['struct.load.style', '荷载定义', 10],
-    ['struct.load.case', '荷载定义', 11],
-    ['struct.load.combination', '荷载定义', 12],
-    ['struct.load.generate-combinations', '荷载定义', 13],
-    ['struct.load.remove', '施加', 21],
+    ['struct.load.style', 'load-definition', 'workbench.group.load-definition', 10],
+    ['struct.load.case', 'load-definition', 'workbench.group.load-definition', 11],
+    ['struct.load.combination', 'load-definition', 'workbench.group.load-definition', 12],
+    ['struct.load.generate-combinations', 'load-definition', 'workbench.group.load-definition', 13],
+    ['struct.load.remove', 'apply', 'workbench.group.apply', 21],
   ]
-  for (const [id, group, order] of expected) {
+  for (const [id, group, labelKey, order] of expected) {
     const command = byId.get(id)
     assert.ok(command !== undefined, `缺少命令 ${id}`)
     assert.equal(command.tab, 'load')
     assert.equal(command.group, group)
+    assert.equal(command.groupLabel(), translate('zh-CN', labelKey))
     assert.equal(command.order, order)
     assert.equal(typeof command.run, 'function')
   }

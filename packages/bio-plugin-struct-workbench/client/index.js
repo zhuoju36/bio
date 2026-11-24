@@ -37,7 +37,7 @@ import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { createFileCommands } from './file-commands.js'
-import { subscribeLocale } from './i18n.js'
+import { subscribeLocale, t } from './i18n.js'
 import { openGenerateDialog } from './generate-dialog.js'
 import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
@@ -149,7 +149,8 @@ function registerDefinitionCommands(api, source, disposers) {
       id: 'struct.define.material',
       title: definitionTitle('材料…', 'materials'),
       tab: 'define',
-      group: '材料',
+      group: 'material',
+      groupLabel: () => t('workbench.group.material'),
       order: 10,
       icon: MATERIAL_ICON,
       enabled: canEditMaterial,
@@ -169,7 +170,8 @@ function registerDefinitionCommands(api, source, disposers) {
       id: 'struct.define.section',
       title: definitionTitle('截面…', 'sections'),
       tab: 'define',
-      group: '截面',
+      group: 'section',
+      groupLabel: () => t('workbench.group.section'),
       order: 20,
       icon: SECTION_ICON,
       enabled: canEditSection,
@@ -236,7 +238,8 @@ function registerCaseDefinitionCommands(api, source, disposers) {
       id: 'struct.define.case',
       title: definitionTitle('工况…', 'loadCases'),
       tab: 'define',
-      group: '工况与组合',
+      group: 'cases-combos',
+      groupLabel: () => t('workbench.group.cases-combos'),
       order: 40,
       icon,
       enabled: canEditCase,
@@ -257,7 +260,8 @@ function registerCaseDefinitionCommands(api, source, disposers) {
       id: 'struct.define.combination',
       title: definitionTitle('组合…', 'loadCombinations'),
       tab: 'define',
-      group: '工况与组合',
+      group: 'cases-combos',
+      groupLabel: () => t('workbench.group.cases-combos'),
       order: 41,
       icon,
       enabled: canEditCombination,
@@ -294,7 +298,8 @@ function registerGenerateCommand(api, source, disposers) {
         id: 'struct.model.grid',
         title: '轴网生成',
         tab: 'model',
-        group: '生成',
+        group: 'generate',
+        groupLabel: () => t('workbench.group.generate'),
         order: 30,
         size: 'large',
         icon,
@@ -350,8 +355,9 @@ function registerApplyLoadCommand(api, source, disposers) {
         id: 'struct.load.apply',
         title: '施加荷载',
         tab: 'load',
-        // 与骨架占位（group「施加」/ order 20）同位：合并时删掉占位后按钮不会换位置。
-        group: '施加',
+        // 与骨架占位（group「apply」/ order 20）同位：合并时删掉占位后按钮不会换位置。
+        group: 'apply',
+        groupLabel: () => t('workbench.group.apply'),
         order: 20,
         icon,
         enabled: () => canApply,

@@ -14,6 +14,22 @@ import { registerCatalog } from '@zhuoju36/bio-i18n'
 /** 工作台词条：locale → key → 文案。 */
 export const workbenchMessages = {
   'zh-CN': {
+    // ── 功能区分组标题 ───────────────────────────────────────────────
+    // 分组键是稳定 id（`group`），这里只提供显示文本；切语言由
+    // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
+    'workbench.group.file': '文件',
+    'workbench.group.import': '导入',
+    'workbench.group.export': '导出',
+    'workbench.group.material': '材料',
+    'workbench.group.section': '截面',
+    'workbench.group.cases-combos': '工况与组合',
+    'workbench.group.generate': '生成',
+    'workbench.group.load-definition': '荷载定义',
+    'workbench.group.apply': '施加',
+    'workbench.group.solve': '求解',
+    'workbench.group.check': '检查',
+    'workbench.group.case': '工况',
+
     // ── 文件页（7 条命令） ────────────────────────────────────────────
     'workbench.file.open': '打开…',
     'workbench.file.save': '保存',
@@ -950,6 +966,19 @@ export const workbenchMessages = {
     'workbench.load.generator-label': "组合生成器",
   },
   'en-US': {
+    'workbench.group.file': 'File', // needs-review
+    'workbench.group.import': 'Import', // needs-review
+    'workbench.group.export': 'Export', // needs-review
+    'workbench.group.material': 'Materials', // needs-review
+    'workbench.group.section': 'Sections', // needs-review
+    'workbench.group.cases-combos': 'Cases & Combinations', // needs-review
+    'workbench.group.generate': 'Generate', // needs-review
+    'workbench.group.load-definition': 'Load Definitions', // needs-review
+    'workbench.group.apply': 'Apply', // needs-review
+    'workbench.group.solve': 'Solve', // needs-review
+    'workbench.group.check': 'Check', // needs-review
+    'workbench.group.case': 'Cases', // needs-review
+
     'workbench.file.open': 'Open…', // needs-review
     'workbench.file.save': 'Save', // needs-review
     'workbench.file.saveAs': 'Save as…', // needs-review

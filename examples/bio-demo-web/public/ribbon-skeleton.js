@@ -18,8 +18,36 @@
  *    `registerRibbonSkeleton(api)` 一起删除。
  *
  * 这个文件是**浏览器原生 ES 模块**（和 `app.js` 一样不经 TS 编译），所以只
- * 依赖 facade 传进来的 `api`，不 import `bio-ui`。
+ * 依赖 facade 传进来的 `api`，不 import `bio-ui`。词条从 importmap 里的
+ * `@zhuoju36/bio-i18n` 取：分组标题必须在切换语言后能重新求值，字符串在
+ * 模块加载时写死会把语言冻结在启动那一刻。
  */
+
+import { registerCatalog, t } from '@zhuoju36/bio-i18n'
+
+/**
+ * 骨架占位自己的词条（命名空间 `demo-skeleton`）。
+ *
+ * 分组键是稳定 id（`group`），这里只提供显示文本；与真实插件共用同一套 id
+ * （`members` / `generate`）时，两边会落在**同一个分组**里，标签文字一致。
+ * 英文是机翻，逐条 `needs-review`。
+ */
+export const SKELETON_MESSAGES = {
+  'zh-CN': {
+    'demo.group.members': '构件与板',
+    'demo.group.generate': '生成',
+    'demo.group.groups': '分组',
+    'demo.group.external': '外部',
+  },
+  'en-US': {
+    'demo.group.members': 'Members & Slabs', // needs-review
+    'demo.group.generate': 'Generate', // needs-review
+    'demo.group.groups': 'Groups', // needs-review
+    'demo.group.external': 'External', // needs-review
+  },
+}
+
+registerCatalog('demo-skeleton', SKELETON_MESSAGES)
 
 /**
  * 24×24 的 Inline SVG：`currentColor` 描边，颜色跟着按钮态（正常/悬停/禁用）走。
@@ -97,7 +125,8 @@ export const RIBBON_SKELETON_COMMANDS = [
     id: 'struct.model.plate',
     title: '板',
     tab: 'model',
-    group: '构件与板',
+    group: 'members',
+    groupLabel: () => t('demo.group.members'),
     order: 11,
     icon: ICONS.plate,
     planned: '框选闭合轮廓生成板单元，支持开洞与板厚编辑（A2 阶段）',
@@ -106,7 +135,8 @@ export const RIBBON_SKELETON_COMMANDS = [
     id: 'struct.model.wall',
     title: '墙',
     tab: 'model',
-    group: '构件与板',
+    group: 'members',
+    groupLabel: () => t('demo.group.members'),
     order: 12,
     icon: ICONS.wall,
     planned: '沿轴网或两点绘制剪力墙，自动关联洞口与边缘构件（A2 阶段）',
@@ -115,7 +145,8 @@ export const RIBBON_SKELETON_COMMANDS = [
     id: 'struct.model.copy-story',
     title: '标准层复制',
     tab: 'model',
-    group: '生成',
+    group: 'generate',
+    groupLabel: () => t('demo.group.generate'),
     order: 31,
     size: 'small',
     icon: ICONS.copy,
@@ -125,7 +156,8 @@ export const RIBBON_SKELETON_COMMANDS = [
     id: 'struct.model.parametric',
     title: '参数化生成',
     tab: 'model',
-    group: '生成',
+    group: 'generate',
+    groupLabel: () => t('demo.group.generate'),
     order: 32,
     size: 'small',
     icon: ICONS.parametric,
@@ -137,7 +169,8 @@ export const RIBBON_SKELETON_COMMANDS = [
     id: 'struct.define.floor-group',
     title: '楼层分组',
     tab: 'define',
-    group: '分组',
+    group: 'groups',
+    groupLabel: () => t('demo.group.groups'),
     order: 30,
     size: 'small',
     icon: ICONS.groups,
@@ -147,7 +180,8 @@ export const RIBBON_SKELETON_COMMANDS = [
     id: 'struct.define.member-group',
     title: '构件组',
     tab: 'define',
-    group: '分组',
+    group: 'groups',
+    groupLabel: () => t('demo.group.groups'),
     order: 31,
     size: 'small',
     icon: ICONS.groups,
@@ -165,7 +199,8 @@ export const RIBBON_SKELETON_COMMANDS = [
     id: 'struct.tools.import-dxf',
     title: '导入 DXF…',
     tab: 'tools',
-    group: '外部',
+    group: 'external',
+    groupLabel: () => t('demo.group.external'),
     order: 10,
     icon: ICONS.import,
     planned: '从 DXF 读取轴网与构件线，作为建模起点（A7 阶段）',
@@ -174,7 +209,8 @@ export const RIBBON_SKELETON_COMMANDS = [
     id: 'struct.tools.export',
     title: '导出…',
     tab: 'tools',
-    group: '外部',
+    group: 'external',
+    groupLabel: () => t('demo.group.external'),
     order: 11,
     icon: ICONS.export,
     planned: '导出模型为 DXF/IFC 或文本格式，供其它软件复核（A7 阶段）',
@@ -183,7 +219,8 @@ export const RIBBON_SKELETON_COMMANDS = [
     id: 'struct.tools.ai',
     title: 'AI 助手',
     tab: 'tools',
-    group: '外部',
+    group: 'external',
+    groupLabel: () => t('demo.group.external'),
     order: 21,
     icon: ICONS.ai,
     planned: '唤起自然语言助手执行建模/查询/解释结果（A7 阶段）',

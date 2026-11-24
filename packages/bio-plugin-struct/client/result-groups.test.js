@@ -19,6 +19,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { translate } from './i18n.js'
 import { createModeCommands } from './mode-commands.js'
 import { createResultCommands } from './view-commands.js'
 
@@ -39,7 +40,7 @@ function createStore(initial = {}) {
   }
 }
 
-/** 按功能区规则分组：组名 → 成员 id（保持注册顺序），组序取组内最小 order。 */
+/** 按功能区规则分组：**稳定组 id** → 成员 id（保持注册顺序），组序取组内最小 order。 */
 function groupOf(commands) {
   const groups = new Map()
   for (const command of commands) {
@@ -61,21 +62,21 @@ function resultCommands() {
   return [...createResultCommands({ store }), ...mode.commands]
 }
 
-test('结果页分组：三个物理量组名与成员 id 集合', () => {
+test('结果页分组：三个物理量组 id 与成员集合', () => {
   const grouped = groupOf(resultCommands())
 
-  assert.equal(grouped.names.includes('变形与模态'), true)
-  assert.equal(grouped.names.includes('内力'), true)
-  assert.equal(grouped.names.includes('应力'), true)
+  assert.equal(grouped.names.includes('deformation'), true)
+  assert.equal(grouped.names.includes('internal-force'), true)
+  assert.equal(grouped.names.includes('stress'), true)
   // 旧实现把所有视图命令都放在「显示」；拆分后不能留残余。
-  assert.equal(grouped.names.includes('显示'), false)
+  assert.equal(grouped.names.includes('display'), false)
 
-  assert.deepEqual(new Set(grouped.ids('变形与模态')), new Set([
+  assert.deepEqual(new Set(grouped.ids('deformation')), new Set([
     'struct.result.deformation',
     'struct.result.mode',
     'struct.result.mode-order',
   ]))
-  assert.deepEqual(new Set(grouped.ids('内力')), new Set([
+  assert.deepEqual(new Set(grouped.ids('internal-force')), new Set([
     'struct.result.moment-my',
     'struct.result.moment-mz',
     'struct.result.shear-y',
@@ -83,16 +84,27 @@ test('结果页分组：三个物理量组名与成员 id 集合', () => {
     'struct.result.axial',
     'struct.result.torsion',
   ]))
-  assert.deepEqual(new Set(grouped.ids('应力')), new Set(['struct.result.stress']))
-  assert.deepEqual(new Set(grouped.ids('输出')), new Set([
+  assert.deepEqual(new Set(grouped.ids('stress')), new Set(['struct.result.stress']))
+  assert.deepEqual(new Set(grouped.ids('output')), new Set([
     'struct.result.table',
     'struct.result.report',
   ]))
+  // 显示名从词条读（不硬编码语言）。
+  const commands = resultCommands()
+  const labelOf = (group) => {
+    const command = commands.find((item) => item.group === group)
+    assert.ok(command !== undefined, `缺少 ${group} 组命令`)
+    return command.groupLabel()
+  }
+  assert.equal(labelOf('deformation'), translate('zh-CN', 'struct.group.deformation'))
+  assert.equal(labelOf('internal-force'), translate('zh-CN', 'struct.group.internal-force'))
+  assert.equal(labelOf('stress'), translate('zh-CN', 'struct.group.stress'))
+  assert.equal(labelOf('output'), translate('zh-CN', 'struct.group.output'))
 })
 
 test('结果页分组顺序：变形与模态 → 内力 → 应力 → 输出（跨包工况 90 排最后）', () => {
   const grouped = groupOf(resultCommands())
-  assert.deepEqual(grouped.names, ['变形与模态', '内力', '应力', '输出'])
+  assert.deepEqual(grouped.names, ['deformation', 'internal-force', 'stress', 'output'])
   const ranks = grouped.names.map((name) => grouped.rank(name))
   assert.deepEqual(ranks, [10, 20, 30, 40])
   // 组序必须严格递增；相等/逆序都会让功能区换位置。

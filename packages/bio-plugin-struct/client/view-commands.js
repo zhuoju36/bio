@@ -163,7 +163,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     // 函数标题：切语言后 `ribbon.refresh()` 会重新求值。
     title: () => displayModeTitle(store.displayMode),
     tab: VIEW_TAB,
-    group: '显示',
+    group: 'display',
+    groupLabel: () => t('struct.group.display'),
     order: 10,
     size: 'small',
     icon: ICONS.display,
@@ -184,7 +185,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id,
     title: () => checkedTitle(t(labelKey), read() === true),
     tab: VIEW_TAB,
-    group: '显示',
+    group: 'display',
+    groupLabel: () => t('struct.group.display'),
     order,
     size: 'small',
     icon,
@@ -240,7 +242,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id,
     title: () => t(messageKey),
     tab: VIEW_TAB,
-    group: '视图',
+    group: 'view',
+    groupLabel: () => t('struct.group.view'),
     order,
     size: 'small',
     icon,
@@ -272,7 +275,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     id: 'struct.view.zoom-fit',
     title: () => t('struct.view.zoomFit'),
     tab: VIEW_TAB,
-    group: '视图',
+    group: 'view',
+    groupLabel: () => t('struct.group.view'),
     order: 23,
     size: 'small',
     icon: ICONS.zoom,
@@ -305,7 +309,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
         typeof viewport.workplaneLabel === 'function' ? viewport.workplaneLabel() : null,
       ),
     tab: VIEW_TAB,
-    group: '视图',
+    group: 'view',
+    groupLabel: () => t('struct.group.view'),
     order: 24,
     size: 'small',
     icon: ICONS.plane,
@@ -346,10 +351,10 @@ export const RESULT_TAB = 'result'
  * 下面的 order 段位就是可见顺序（变形与模态 10s → 内力 20s → 应力 30 →
  * 输出 40s；跨包的「工况」保持 90 排最后）。
  */
-export const RESULT_GROUP_DEFORMATION = '变形与模态'
-export const RESULT_GROUP_FORCE = '内力'
-export const RESULT_GROUP_STRESS = '应力'
-export const RESULT_GROUP_OUTPUT = '输出'
+export const RESULT_GROUP_DEFORMATION = 'deformation'
+export const RESULT_GROUP_FORCE = 'internal-force'
+export const RESULT_GROUP_STRESS = 'stress'
+export const RESULT_GROUP_OUTPUT = 'output'
 
 /**
  * 内力视图的按钮标题 key。
@@ -369,7 +374,17 @@ const FORCE_VIEW_KEYS = Object.freeze({
 /** 内力视图命令的公共壳子：标题 key 取自视图表 → catalog 的映射。 */
 function forceViewCommand(id, view, order, icon) {
   const spec = RESULT_FORCE_VIEWS[view]
-  return { id, view, label: spec.label, titleKey: FORCE_VIEW_KEYS[view], group: RESULT_GROUP_FORCE, order, icon }
+  return {
+    id,
+    view,
+    label: spec.label,
+    titleKey: FORCE_VIEW_KEYS[view],
+    group: RESULT_GROUP_FORCE,
+    // 分组标题是函数：切语言后 refresh() 现算，不冻结在注册那一刻。
+    groupLabel: () => t('struct.group.internal-force'),
+    order,
+    icon,
+  }
 }
 
 /**
@@ -397,6 +412,7 @@ export const RESULT_VIEW_COMMANDS = [
     label: '变形',
     titleKey: 'struct.result.deformation',
     group: RESULT_GROUP_DEFORMATION,
+    groupLabel: () => t('struct.group.deformation'),
     order: 10,
     icon: ICONS.deformation,
   },
@@ -412,6 +428,7 @@ export const RESULT_VIEW_COMMANDS = [
     label: '应力',
     titleKey: 'struct.result.stress',
     group: RESULT_GROUP_STRESS,
+    groupLabel: () => t('struct.group.stress'),
     order: 30,
     icon: ICONS.stress,
   },
@@ -474,25 +491,28 @@ export function createResultCommands({ store, report = () => {}, target = global
     return message
   }
 
-  const viewCommands = RESULT_VIEW_COMMANDS.map(({ id, view, label, titleKey, group, order, icon }) => ({
-    id,
-    // 小按钮（图标 + 文字横排，宽度自适应）：标题像 `✓ 弯矩 M_y` 有 7 个字符，
-    // 大按钮固定 56px 宽 + 标题 max-width 52px 会截成 `✓ 弯矩…`。实测过。
-    size: 'small',
-    // 函数标题：`refresh()` 会在结果视图 / 语言变化后重新求值。
-    title: () => resultViewTitle(t(titleKey), view, store.resultView),
-    tab: RESULT_TAB,
-    group,
-    order,
-    icon,
-    // 切视图只动 ✓ 前缀：就地改 label，不重注册（否则每次切换整条 Ribbon 重建）。
-    refreshInPlace: true,
-    run() {
-      // 无结果也允许切：视口显示"暂无结果"，模型与荷载仍可查看。
-      store.setResultView(view)
-      return say(`结果视图：${t(titleKey)}`)
-    },
-  }))
+  const viewCommands = RESULT_VIEW_COMMANDS.map(
+    ({ id, view, label, titleKey, group, groupLabel, order, icon }) => ({
+      id,
+      // 小按钮（图标 + 文字横排，宽度自适应）：标题像 `✓ 弯矩 M_y` 有 7 个字符，
+      // 大按钮固定 56px 宽 + 标题 max-width 52px 会截成 `✓ 弯矩…`。实测过。
+      size: 'small',
+      // 函数标题：`refresh()` 会在结果视图 / 语言变化后重新求值。
+      title: () => resultViewTitle(t(titleKey), view, store.resultView),
+      tab: RESULT_TAB,
+      group,
+      groupLabel,
+      order,
+      icon,
+      // 切视图只动 ✓ 前缀：就地改 label，不重注册（否则每次切换整条 Ribbon 重建）。
+      refreshInPlace: true,
+      run() {
+        // 无结果也允许切：视口显示"暂无结果"，模型与荷载仍可查看。
+        store.setResultView(view)
+        return say(`结果视图：${t(titleKey)}`)
+      },
+    }),
+  )
 
   const table = {
     id: 'struct.result.table',
@@ -500,6 +520,7 @@ export function createResultCommands({ store, report = () => {}, target = global
     size: 'small',
     tab: RESULT_TAB,
     group: RESULT_GROUP_OUTPUT,
+    groupLabel: () => t('struct.group.output'),
     order: 40,
     icon: ICONS.table,
     run() {
@@ -523,6 +544,7 @@ export function createResultCommands({ store, report = () => {}, target = global
     size: 'small',
     tab: RESULT_TAB,
     group: RESULT_GROUP_OUTPUT,
+    groupLabel: () => t('struct.group.output'),
     order: 41,
     icon: ICONS.report,
     planned: '后续阶段',

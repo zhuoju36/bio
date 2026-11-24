@@ -26,6 +26,7 @@ import {
   resolveSourceMethod,
   revealBalanceSection,
 } from '../analysis-commands.js'
+import { translate } from '../i18n.js'
 import { inactiveMemberIds, readStages } from '../stages.js'
 import { sampleDocument } from './fixtures.js'
 
@@ -224,18 +225,20 @@ test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占�
   const byId = new Map(commands.map((command) => [command.id, command]))
   assert.equal(byId.size, 6)
   const expected = [
-    ['struct.analysis.solve', '求解', 10],
-    ['struct.analysis.solve-case', '求解', 11],
-    ['struct.analysis.solve-staged', '求解', 12],
-    ['struct.analysis.settings', '求解', 13],
-    ['struct.analysis.model-check', '检查', 20],
-    ['struct.analysis.balance-check', '检查', 21],
+    ['struct.analysis.solve', 'solve', 'workbench.group.solve', 10],
+    ['struct.analysis.solve-case', 'solve', 'workbench.group.solve', 11],
+    ['struct.analysis.solve-staged', 'solve', 'workbench.group.solve', 12],
+    ['struct.analysis.settings', 'solve', 'workbench.group.solve', 13],
+    ['struct.analysis.model-check', 'check', 'workbench.group.check', 20],
+    ['struct.analysis.balance-check', 'check', 'workbench.group.check', 21],
   ]
-  for (const [id, group, order] of expected) {
+  for (const [id, group, labelKey, order] of expected) {
     const command = byId.get(id)
     assert.ok(command !== undefined, `缺少命令 ${id}`)
     assert.equal(command.tab, 'analysis')
     assert.equal(command.group, group)
+    // 组名从词条读，测试不硬编码语言。
+    assert.equal(command.groupLabel(), translate('zh-CN', labelKey))
     assert.equal(command.order, order)
   }
   // 5 条真命令 + 1 个显式占位。

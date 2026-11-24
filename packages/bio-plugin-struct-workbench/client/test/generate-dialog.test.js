@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { openGenerateDialog } from '../generate-dialog.js'
+import { translate } from '../i18n.js'
 import plugin from '../index.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
@@ -436,7 +437,8 @@ test('功能区：apply 注册 struct.model.grid（同 id 占位仍在时显式�
   assert.ok(grid !== undefined, '应注册 struct.model.grid')
   assert.equal(grid.title, '轴网生成')
   assert.equal(grid.tab, 'model')
-  assert.equal(grid.group, '生成')
+  assert.equal(grid.group, 'generate')
+  assert.equal(grid.groupLabel(), translate('zh-CN', 'workbench.group.generate'))
   assert.equal(grid.size, 'large')
 
   // 点击命令 → 打开对话框（命令里的 source 就是 api.structWorkbench）。

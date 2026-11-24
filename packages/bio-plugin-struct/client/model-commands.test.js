@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { DRAW_MODES, createDrawState, toggleDrawMode } from './draw.js'
+import { translate } from './i18n.js'
 import {
   MODEL_ICONS,
   MODEL_TAB,
@@ -73,7 +74,9 @@ test('「连接」命令：在「节点与支座」组、order 紧随支座（21
   const support = commands.find((command) => command.id === 'struct.model.support')
   const link = commands.find((command) => command.id === 'struct.model.link')
   assert.equal(link.tab, 'model')
-  assert.equal(link.group, '节点与支座')
+  // 分组键是稳定 id；显示文本走词条（测试不硬编码语言）。
+  assert.equal(link.group, 'nodes-supports')
+  assert.equal(link.groupLabel(), translate('zh-CN', 'struct.group.nodes-supports'))
   assert.equal(link.order, support.order + 1)
   assert.equal(link.size, 'large')
 })

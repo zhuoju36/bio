@@ -36,6 +36,18 @@ import { registerCatalog } from '@zhuoju36/bio-i18n'
 /** 结构插件词条：locale → key → 文案。 */
 export const structMessages = {
   'zh-CN': {
+    // ── 功能区分组标题 ───────────────────────────────────────────────
+    // 分组键是稳定 id（`group`），这里只提供显示文本；切语言由
+    // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
+    'struct.group.members': '构件与板',
+    'struct.group.nodes-supports': '节点与支座',
+    'struct.group.deformation': '变形与模态',
+    'struct.group.internal-force': '内力',
+    'struct.group.stress': '应力',
+    'struct.group.output': '输出',
+    'struct.group.display': '显示',
+    'struct.group.view': '视图',
+
     // ── 显示模式 ──────────────────────────────────────────────────────
     'struct.display.wire': '点线',
     'struct.display.solid': '实体',
@@ -199,6 +211,15 @@ export const structMessages = {
     'struct.viewport.rebuild-warning': "视口重建异常：{message}",
   },
   'en-US': {
+    'struct.group.members': 'Members & Slabs', // needs-review
+    'struct.group.nodes-supports': 'Nodes & Supports', // needs-review
+    'struct.group.deformation': 'Deformation & Modes', // needs-review
+    'struct.group.internal-force': 'Internal Forces', // needs-review
+    'struct.group.stress': 'Stress', // needs-review
+    'struct.group.output': 'Output', // needs-review
+    'struct.group.display': 'Display', // needs-review
+    'struct.group.view': 'View', // needs-review
+
     'struct.display.wire': 'Wireframe', // needs-review
     'struct.display.solid': 'Solid', // needs-review
     'struct.display.title': 'Display: {mode}', // needs-review

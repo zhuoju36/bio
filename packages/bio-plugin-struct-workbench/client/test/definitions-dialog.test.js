@@ -25,6 +25,7 @@ import {
   openMaterialDialog,
   openSectionDialog,
 } from '../definitions-dialog.js'
+import { translate } from '../i18n.js'
 import plugin from '../index.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
@@ -771,7 +772,11 @@ test('功能区：注册 struct.define.material / section / 材料库 / 截面�
   assert.ok(commands.has('struct.define.material-library'))
   assert.ok(commands.has('struct.define.section-library'))
   assert.equal(commands.get('struct.define.material').tab, 'define')
-  assert.equal(commands.get('struct.define.section').group, '截面')
+  assert.equal(commands.get('struct.define.section').group, 'section')
+  assert.equal(
+    commands.get('struct.define.section').groupLabel(),
+    translate('zh-CN', 'workbench.group.section'),
+  )
   // 标题是函数（ribbon.refresh() 会重算文字）：读得到文档时带定义数量，
   // 数据源没连上/没打开文档时退化为不带计数的文字（见 definitionTitle）。
   assert.equal(typeof commands.get('struct.define.material').title, 'function')

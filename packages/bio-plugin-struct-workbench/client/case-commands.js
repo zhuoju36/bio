@@ -37,6 +37,8 @@
  * 两个客户端插件互不依赖，窗口事件是仓库已有的跨包通道（与施工阶段幽灵同构）。
  */
 
+import { t } from './i18n.js'
+
 /** 请求视口切换工况（`detail = { caseName }`）。 */
 export const CASE_SET_EVENT = 'bio:struct-set-case'
 /** 视口确认工况已切换（`detail = { caseName }`）。 */
@@ -45,7 +47,9 @@ export const CASE_CHANGED_EVENT = 'bio:struct-case-changed'
 /** 命令 id / 页签 / 分组（与骨架占位同一命名空间，重复注册可被功能区检出）。 */
 export const CASE_COMMAND_ID = 'struct.result.case'
 export const CASE_COMMAND_TAB = 'result'
-export const CASE_COMMAND_GROUP = '工况'
+export const CASE_COMMAND_GROUP = 'case'
+/** 分组标题（函数）：切语言后由 `refresh()` 现算，不在注册时冻结。 */
+export const CASE_COMMAND_GROUP_LABEL = () => t('workbench.group.case')
 export const CASE_COMMAND_ORDER = 90
 
 /** 结果层两条实体在标签里的后缀。 */
@@ -316,6 +320,7 @@ export function createCaseCommands({ api, store, targetWindow } = {}) {
     title: CASE_SELECTOR_TITLE,
     tab: CASE_COMMAND_TAB,
     group: CASE_COMMAND_GROUP,
+    groupLabel: CASE_COMMAND_GROUP_LABEL,
     order: CASE_COMMAND_ORDER,
     // 与结果视图命令同尺寸：结果页的按钮都是小按钮（大按钮 56px 会截断文字）
     size: 'small',

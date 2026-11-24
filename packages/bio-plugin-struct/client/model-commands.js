@@ -27,6 +27,7 @@
  */
 
 import { DRAW_MODES, drawCommandTitle } from './draw.js'
+import { t } from './i18n.js'
 import { createRibbonCommandRegistrar } from './view-commands.js'
 
 /** 点画命令挂在「建模」选项卡。 */
@@ -53,7 +54,8 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     mode: DRAW_MODES.member,
     label: '构件',
     tab: MODEL_TAB,
-    group: '构件与板',
+    group: 'members',
+    groupLabel: () => t('struct.group.members'),
     order: 10,
     icon: MODEL_ICONS.member,
   },
@@ -62,7 +64,8 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     mode: DRAW_MODES.node,
     label: '节点',
     tab: MODEL_TAB,
-    group: '节点与支座',
+    group: 'nodes-supports',
+    groupLabel: () => t('struct.group.nodes-supports'),
     order: 20,
     icon: MODEL_ICONS.node,
   },
@@ -71,7 +74,8 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     mode: DRAW_MODES.support,
     label: '支座',
     tab: MODEL_TAB,
-    group: '节点与支座',
+    group: 'nodes-supports',
+    groupLabel: () => t('struct.group.nodes-supports'),
     order: 21,
     icon: MODEL_ICONS.support,
   },
@@ -81,7 +85,8 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
     mode: DRAW_MODES.link,
     label: '连接',
     tab: MODEL_TAB,
-    group: '节点与支座',
+    group: 'nodes-supports',
+    groupLabel: () => t('struct.group.nodes-supports'),
     order: 22,
     icon: MODEL_ICONS.link,
   },
@@ -113,6 +118,8 @@ export function createModelCommands({ viewport, report = () => {} } = {}) {
     title: () => drawCommandTitle(spec.mode, viewport.drawState()),
     tab: spec.tab,
     group: spec.group,
+    // 分组标题是函数：不在模块加载/注册时求值，切语言后 refresh() 现算。
+    groupLabel: spec.groupLabel,
     order: spec.order,
     size: 'large',
     icon: spec.icon,

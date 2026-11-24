@@ -13,7 +13,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { translate } from './i18n.js'
 import {
+  RESULT_GROUP_OUTPUT,
   RESULT_TABLE_TAB,
   RESULT_TAB,
   SHOW_TABLE_TAB_EVENT,
@@ -88,14 +90,16 @@ test('结果表 / 报告占位：id / tab / group / order 与结果页布局一�
   const table = byId.get('struct.result.table')
   assert.ok(table !== undefined)
   assert.equal(table.tab, RESULT_TAB)
-  assert.equal(table.group, '输出')
+  assert.equal(table.group, RESULT_GROUP_OUTPUT)
+  assert.equal(table.groupLabel(), translate('zh-CN', 'struct.group.output'))
   assert.equal(table.order, 40)
   assert.equal(typeof table.run, 'function')
 
   const report = byId.get('struct.result.report')
   assert.ok(report !== undefined)
   assert.equal(report.tab, RESULT_TAB)
-  assert.equal(report.group, '输出')
+  assert.equal(report.group, RESULT_GROUP_OUTPUT)
+  assert.equal(report.groupLabel(), translate('zh-CN', 'struct.group.output'))
   assert.equal(report.order, 41)
   assert.equal(report.run, undefined, '报告是占位：不要给它 run')
   assert.equal(report.planned, '后续阶段')
