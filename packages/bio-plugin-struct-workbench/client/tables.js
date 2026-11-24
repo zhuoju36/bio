@@ -833,7 +833,7 @@ export function maxBendingMoment(localEndForces) {
  * 纯函数：视图状态 → 结果表（按需构造行）。
  *
  * 位置给出"求解结果里的结点序号"（`componentIndex / dofs + 1`）。这不是模型树
- * 的结点编号——两者都叫"结点"，但来源不同；表头注释会写明，避免用户拿两处编号
+ * 的节点编号——一个叫「节点」、一个叫「结点」，但来源不同；表头注释会写明，避免用户拿两处编号
  * 互相引用。
  */
 export function buildResultTable(view, range) {

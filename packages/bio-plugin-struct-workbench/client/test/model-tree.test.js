@@ -44,10 +44,10 @@ function click(element) {
   element.dispatch('click')
 }
 
-test('模型树：默认折叠规则——结点折叠、构件展开、施工阶段有阶段时展开', () => {
+test('模型树：默认折叠规则——节点折叠、构件展开、施工阶段有阶段时展开', () => {
   const plain = buildModelTree({ document: sampleDocument() })
   const plainGroups = new Map(plain.groups.map((group) => [group.key, group]))
-  assert.equal(isCollapsedByDefault(plainGroups.get('nodes')), true, '17 个结点展开会挤掉下半栏')
+  assert.equal(isCollapsedByDefault(plainGroups.get('nodes')), true, '17 个节点展开会挤掉下半栏')
   assert.equal(isCollapsedByDefault(plainGroups.get('members')), false, '构件默认展开')
   for (const key of ['slabs', 'supports', 'constraints', 'prestress', 'loads']) {
     assert.equal(isCollapsedByDefault(plainGroups.get(key)), true, `${key} 默认折叠`)
@@ -67,7 +67,7 @@ test('模型树：八个分组按设计稿顺序出现，都带计数', () => {
   )
   assert.deepEqual(
     model.groups.map((group) => group.label),
-    ['结点', '构件', '板 / 墙', '支座', '约束', '预应力 / 索', '荷载', '施工阶段'],
+    ['节点', '构件', '板 / 墙', '支座', '约束', '预应力 / 索', '荷载', '施工阶段'],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
@@ -169,7 +169,7 @@ test('模型树：当前阶段的活动集是前 k 阶段并集，不是本阶�
   assert.equal(stage3.stage.activeCount, 4)
 })
 
-test('模型树：阶段切换后结点也只显示活动构件上的结点', () => {
+test('模型树：阶段切换后节点也只显示活动构件上的节点', () => {
   const document = sampleDocumentWithStages()
   const stage1 = buildModelTree({ document, currentStageId: 70 })
   assert.equal(groupOf(stage1, 'nodes').count, 4, '两根柱的 4 个端点')
@@ -184,7 +184,7 @@ test('模型树：当前阶段 id 不在文档中时如实说明并显示全部�
   assert.equal(groupOf(model, 'members').count, 4)
 })
 
-test('模型树：选中的构件/结点带 selected 标记', () => {
+test('模型树：选中的构件/节点带 selected 标记', () => {
   const model = buildModelTree({
     document: sampleDocument(),
     selection: { kind: 'member', id: 3 },
@@ -207,7 +207,7 @@ test('模型树：空文档 / 未打开文档不崩，提示可操作', () => {
     document: { members: [], groups: [], sections: [], materials: [], supports: [] },
   })
   assert.equal(empty.empty, false)
-  assert.match(empty.message, /文档里没有构件、结点或支座/)
+  assert.match(empty.message, /文档里没有构件、节点或支座/)
   assert.match(vnodeText(renderModelTree({ document: emptyDoc() })), /模型/)
 
   const waiting = vnodeText(renderModelTree({ document: null, documentError: null }))
@@ -242,7 +242,7 @@ test('模型树：畸形实体不抛异常（缺 points、NaN id、unknown kind�
   unmount()
 })
 
-test('面板：点击构件行 → store.select(member)；点结点 → store.select(node)', () => {
+test('面板：点击构件行 → store.select(member)；点节点 → store.select(node)', () => {
   const store = createWorkbenchStore()
   store.setDocument(sampleDocument())
   const { container, unmount } = mountTree(store)
@@ -250,7 +250,7 @@ test('面板：点击构件行 → store.select(member)；点结点 → store.se
   click(findElement(container, 'itemKind', 'member'))
   assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
 
-  // 结点组默认折叠（展开 17 个结点会挤掉下半栏），点结点前先展开。
+  // 节点组默认折叠（展开 17 个节点会挤掉下半栏），点节点前先展开。
   click(findElement(container, 'groupHeader', 'nodes'))
   click(findElement(container, 'itemKind', 'node'))
   assert.deepEqual(store.state.selection, { kind: 'node', id: 1 })
@@ -274,18 +274,18 @@ test('面板：分组可折叠（▸/▾），折叠后内容收起、计数仍�
   unmount()
 })
 
-test('面板：结点默认折叠、构件默认展开；折叠的组仍有计数，0 计数不占位', () => {
+test('面板：节点默认折叠、构件默认展开；折叠的组仍有计数，0 计数不占位', () => {
   const store = createWorkbenchStore()
   store.setDocument(sampleDocument())
   const { container, unmount } = mountTree(store)
 
-  assert.doesNotMatch(container.textContent, /\(0, 0, 0\)/, '结点组默认折叠')
-  assert.match(container.textContent, /结点6/, '折叠时标题仍给计数')
+  assert.doesNotMatch(container.textContent, /\(0, 0, 0\)/, '节点组默认折叠')
+  assert.match(container.textContent, /节点6/, '折叠时标题仍给计数')
   assert.match(container.textContent, /柱 #1/, '构件组默认展开')
   assert.doesNotMatch(container.textContent, /板 \/ 墙 0/, '0 计数不该占徽标位')
 
   click(findElement(container, 'groupHeader', 'nodes'))
-  assert.match(container.textContent, /\(0, 0, 0\)/, '点开结点组后列出结点')
+  assert.match(container.textContent, /\(0, 0, 0\)/, '点开节点组后列出节点')
   assert.match(container.textContent, /\(6, 0, 9\)/)
   unmount()
 })

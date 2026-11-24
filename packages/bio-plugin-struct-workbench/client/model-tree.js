@@ -2,7 +2,7 @@
  * 模型树面板（左栏）：按设计稿分八组，每组可折叠、带计数徽标。
  *
  * ```
- * 结点 / 构件 / 板·墙 / 支座 / 约束 / 预应力·索 / 荷载（样式→工况→组合）/ 施工阶段
+ * 节点 / 构件 / 板·墙 / 支座 / 约束 / 预应力·索 / 荷载（样式→工况→组合）/ 施工阶段
  * ```
  *
  * ## 10 万构件：拍平 + 虚拟化 + 懒加载（B4）
@@ -45,8 +45,8 @@ import { createVirtualList } from './virtual-list.js'
 /**
  * 默认折叠的分组：只有「构件」默认展开。
  *
- * 结点（17 个）必须默认折叠：左栏高度有限，展开后会把构件/荷载/施工阶段
- * 全挤到看不见的底部。结点标题上的计数已经说明有多少个，需要时点开即可。
+ * 节点（17 个）必须默认折叠：左栏高度有限，展开后会把构件/荷载/施工阶段
+ * 全挤到看不见的底部。节点标题上的计数已经说明有多少个，需要时点开即可。
  * 施工阶段是**动态**的（见 {@link isCollapsedByDefault}）：有阶段时默认展开。
  */
 export const DEFAULT_COLLAPSED = [
@@ -213,7 +213,7 @@ export function buildModelTree(view) {
     else frameMembers.push(member)
   }
 
-  // ── 结点 ────────────────────────────────────────────────────
+  // ── 节点 ────────────────────────────────────────────────────
   const derivedNodes = deriveNodes(document).nodes
   const visibleNodes =
     activeIds === null
@@ -364,10 +364,10 @@ export function buildModelTree(view) {
   const groups = [
     {
       key: 'nodes',
-      label: '结点',
+      label: '节点',
       count: nodeItems.length,
       items: nodeItems,
-      empty: '文档里没有可显示的结点（构件缺少有效控制点）。',
+      empty: '文档里没有可显示的节点（构件缺少有效控制点）。',
       selectable: true,
     },
     {
@@ -431,7 +431,7 @@ export function buildModelTree(view) {
 
   const summaryParts = [
     `共 ${members.length} 根构件`,
-    `${derivedNodes.length} 个结点`,
+    `${derivedNodes.length} 个节点`,
     `${asArray(document.supports).length} 个支座`,
   ]
   if (stages.length > 0) summaryParts.push(`${stages.length} 个施工阶段`)
@@ -443,7 +443,7 @@ export function buildModelTree(view) {
     empty: false,
     message:
       members.length === 0 && derivedNodes.length === 0 && asArray(document.supports).length === 0
-        ? '文档里没有构件、结点或支座。'
+        ? '文档里没有构件、节点或支座。'
         : '',
     summary: summaryParts.join(' · '),
     stage,
@@ -503,7 +503,7 @@ function groupBadgeText(group) {
  *
  * ## 懒加载
  *
- * 列表组（构件/板墙/结点…）超过 `limitFor(group)`（默认 500）时只拍前
+ * 列表组（构件/板墙/节点…）超过 `limitFor(group)`（默认 500）时只拍前
  * `limit` 条，末尾加一行 `more`（「显示更多（还有 N 个）…」）。点它由
  * `createModelTreeUi.showMore` 把上限 +500 并重画——**不会一次建 10 万行**。
  *
@@ -513,7 +513,7 @@ function groupBadgeText(group) {
  * |---|---|
  * | `group-header` | 组头（含折叠箭头与计数徽标） |
  * | `child-header` | 荷载组下的"样式/工况/组合"子标题 |
- * | `item` | 结点/构件/板墙/支座/约束/预应力/荷载条目/施工阶段 |
+ * | `item` | 节点/构件/板墙/支座/约束/预应力/荷载条目/施工阶段 |
  * | `note` | 空组说明（"文档里没有支座"） |
  * | `more` | 懒加载的"显示更多" |
  *
@@ -784,7 +784,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       return element
     }
 
-    // 普通条目（结点/构件/板墙/支座/约束/预应力/荷载/施工阶段）。
+    // 普通条目（节点/构件/板墙/支座/约束/预应力/荷载/施工阶段）。
     const item = model.item
     if (item === null || item === undefined) {
       element.className = 'bio-tree-row bio-tree-note'
@@ -890,7 +890,7 @@ export function renderModelTree(view) {
  *
  * 重置时机：换工作区。文档 `guid` 是跨重画的稳定身份，编辑（guid 不变）
  * 不该丢掉用户已经打开的组或已加载的 500 条；切到另一份文档（guid 变了）
- * 则回到默认，否则 A 工作区展开的结点组/加载的 1000 条会在 B 工作区里
+ * 则回到默认，否则 A 工作区展开的节点组/加载的 1000 条会在 B 工作区里
  * 莫名其妙地出现。
  *
  * @param {() => void} repaint

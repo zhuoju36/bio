@@ -12,8 +12,8 @@
  *
  * ## 为什么预览也必须走服务端
  *
- * 轴网 → 结点/构件的公式只有一份（`bio-struct-model` 的 `generate-frame.ts`）。
- * 如果前端按 spans 自己算"将生成 48 结点 / 87 构件"，生成器改一次计数口径，
+ * 轴网 → 节点/构件的公式只有一份（`bio-struct-model` 的 `generate-frame.ts`）。
+ * 如果前端按 spans 自己算"将生成 48 节点 / 87 构件"，生成器改一次计数口径，
  * 对话框就会预览 44、生成 48，而用户无从判断哪个是真的。所以统计与小图都
  * 来自服务端预演；前端只负责把参数摆成输入框。
  *
@@ -800,7 +800,7 @@ export function openGenerateDialog(api, options = {}) {
       return
     }
     summaryCounts.textContent =
-      `将生成：${preview.nodes} 结点 / ${preview.members} 构件 / ` +
+      `将生成：${preview.nodes} 节点 / ${preview.members} 构件 / ` +
       `${preview.supports} 支座 / ${preview.slabs} 板`
     const creates = Array.isArray(preview.creates) ? preview.creates : []
     summaryCreates.textContent =
@@ -926,7 +926,7 @@ export function openGenerateDialog(api, options = {}) {
 
     applied = true
     const report = result.report ?? {}
-    const text = `已生成 ${report.nodes} 结点 / ${report.members} 构件（Ctrl+Z 撤销）`
+    const text = `已生成 ${report.nodes} 节点 / ${report.members} 构件（Ctrl+Z 撤销）`
     api.setStatus?.(text)
     // 演示宿主的 `api.setStatus` 会被"工作台状态"（派生指纹/求解耗时）优先覆盖
     // （见 public/struct-workspace-open.js 的 selectStatusText）。生成结果是对
