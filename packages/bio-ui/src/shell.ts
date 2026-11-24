@@ -1,3 +1,5 @@
+import { subscribeLocale } from '@zhuoju36/bio-i18n'
+
 import type {
   PanelDescriptor,
   PanelContext,
@@ -17,6 +19,7 @@ import { RegionRegistry } from './regions.ts'
 import { PLATFORM_RIBBON_TABS, createRibbon } from './ribbon.ts'
 import type { RibbonCommand } from './ribbon.ts'
 import { SHELL_STYLES } from './styles.ts'
+import { applyStoredLocale, createLanguageSettingsSection } from './i18n.ts'
 
 /**
  * UI 外壳：**只做四件事**——摆放槽位、管理标签、挂载/卸载面板、
@@ -26,6 +29,8 @@ import { SHELL_STYLES } from './styles.ts'
  * 它也不知道区域里是什么：贡献由插件 `render`，外壳只保证"谁先谁后、
  * 谁卸载谁"。
  */
+
+import { t } from './i18n.ts'
 
 const SLOT_IDS = ['left', 'main', 'right', 'bottom', 'ai'] as const satisfies readonly SlotId[]
 
@@ -45,10 +50,18 @@ const SHORTCUT_LABELS: Readonly<Record<ResizableSlotId, string>> = {
   bottom: 'F10',
 }
 
-const SLOT_LABELS: Readonly<Record<ResizableSlotId, string>> = {
-  left: '左栏',
-  right: '右栏',
-  bottom: '底栏',
+/**
+ * 槽位名（左栏/右栏/底栏）。
+ *
+ * 用函数而不是常量表：它是界面文案，切换语言后要重新求值。调用点都在
+ * 构建/刷新 DOM 时，读一次即可，不做缓存。
+ */
+function slotLabel(slotId: ResizableSlotId): string {
+  return slotId === 'left'
+    ? t('panel.left')
+    : slotId === 'right'
+      ? t('panel.right')
+      : t('panel.bottom')
 }
 
 /**
@@ -82,12 +95,12 @@ const STACKABLE_SLOTS: ReadonlySet<SlotId> = new Set<SlotId>(['left', 'right', '
  * 面板的 `title`，自定义分组的插件不需要改任何东西。
  */
 const GROUP_TITLES: Readonly<Record<string, string>> = {
-  properties: '属性',
-  analysis: '分析',
-  results: '结果',
-  tables: '表格',
-  checks: '校验',
-  messages: '消息',
+  properties: t('bio-ui.shell.1'),
+  analysis: t('bio-ui.shell.2'),
+  results: t('bio-ui.shell.3'),
+  tables: t('bio-ui.shell.4'),
+  checks: t('bio-ui.shell.5'),
+  messages: t('bio-ui.shell.6'),
 }
 
 /** 一个槽位的运行时状态。 */
@@ -154,6 +167,10 @@ export function createShell(options: ShellOptions): Shell {
   // 这样外壳不需要"先污染 globalThis 再测"。
   const doc: Document = root.ownerDocument ?? document
 
+  // 启动时先恢复持久化语言，再创建任何带文案的元素：功能区选项卡标题是在
+  // `createRibbon` 里首次求值的，晚一步就会先闪一下中文再变英文。
+  applyStoredLocale(options.localeStore)
+
   /** 极简元素构造器（只吃当前文档，避免依赖全局 document）。 */
   const h = <K extends keyof HTMLElementTagNameMap>(
     tag: K,
@@ -204,11 +221,14 @@ export function createShell(options: ShellOptions): Shell {
   const railActions = h('div', 'bio-rail-actions')
   const settingsButton = h('button', 'bio-icon-button', '⚙')
   settingsButton.type = 'button'
-  settingsButton.title = '设置'
+  settingsButton.title = t('settings.title')
   settingsButton.addEventListener('click', () => openSettings())
   const leftCollapseButton = h('button', 'bio-icon-button', '−')
   leftCollapseButton.type = 'button'
-  leftCollapseButton.title = `收起左栏（${SHORTCUT_LABELS.left}）`
+  leftCollapseButton.title = t('panel.collapse', {
+    label: slotLabel('left'),
+    shortcut: SHORTCUT_LABELS.left,
+  })
   leftCollapseButton.addEventListener('click', () => toggleCollapsed('left'))
   railActions.append(settingsButton, leftCollapseButton)
   railTop.append(workspaceSelect, railActions)
@@ -229,13 +249,13 @@ export function createShell(options: ShellOptions): Shell {
     if (requested === undefined) return DEFAULT_SLOT_LAYOUT[slotId]
     if (requested !== 'tabs' && requested !== 'stack') {
       console.warn(
-        `[bio-ui] 槽位 ${slotId} 的布局模式未知：${String(requested)}，` +
-          `已用默认 ${DEFAULT_SLOT_LAYOUT[slotId]}`,
+        t('bio-ui.shell.7', { p0: String(slotId), p1: String(String(requested)) }) +
+          t('bio-ui.shell.8', { p0: String(DEFAULT_SLOT_LAYOUT[slotId]) }),
       )
       return DEFAULT_SLOT_LAYOUT[slotId]
     }
     if (requested === 'stack' && !STACKABLE_SLOTS.has(slotId)) {
-      console.warn(`[bio-ui] 槽位 ${slotId} 是单面板槽位，不能堆叠，已用 tabs`)
+      console.warn(t('bio-ui.shell.9', { p0: String(slotId) }))
       return 'tabs'
     }
     return requested
@@ -249,6 +269,9 @@ export function createShell(options: ShellOptions): Shell {
     bottom: resolveSlotLayout('bottom'),
     ai: resolveSlotLayout('ai'),
   }
+
+  /** 可折叠槽位的折叠按钮（右栏在标题行里）；切语言时统一改 tooltip。 */
+  const slotCollapseButtons = new Map<ResizableSlotId, HTMLButtonElement>()
 
   const makeSlot = (id: SlotId): SlotState => {
     const slotRoot = h('section', `bio-slot bio-slot-${id}`)
@@ -272,8 +295,12 @@ export function createShell(options: ShellOptions): Shell {
       const collapseButton = h('button', 'bio-icon-button', '−')
       collapseButton.type = 'button'
       const slotId: ResizableSlotId = id
-      collapseButton.title = `收起${SLOT_LABELS[slotId]}（${SHORTCUT_LABELS[slotId]}）`
+      collapseButton.title = t('panel.collapse', {
+        label: slotLabel(slotId),
+        shortcut: SHORTCUT_LABELS[slotId],
+      })
       collapseButton.addEventListener('click', () => toggleCollapsed(slotId))
+      slotCollapseButtons.set(slotId, collapseButton)
       actions.append(collapseButton)
     }
 
@@ -322,7 +349,7 @@ export function createShell(options: ShellOptions): Shell {
   // ── 拖动分隔条 ──────────────────────────────────────────────
   const makeSplitter = (slotId: ResizableSlotId): HTMLElement => {
     const splitter = h('div', `bio-splitter bio-splitter-${slotId}`)
-    splitter.title = slotId === 'bottom' ? '拖动调整底栏高度' : '拖动调整栏宽'
+    splitter.title = slotId === 'bottom' ? t('panel.resizeBottom') : t('panel.resizeWidth')
     splitter.addEventListener('mousedown', (event) => {
       const mouse = event as MouseEvent
       if (typeof mouse.clientX !== 'number') return
@@ -385,13 +412,20 @@ export function createShell(options: ShellOptions): Shell {
   const aiStar = h('span', 'bio-ai-star', '✦')
   // 没有 AI 面板时给一句空态提示，避免只剩一个 ✦ 的 38px 空条；
   // 面板一挂上就隐藏（输入框的占位文案由 AI 面板自己决定）
-  const aiPlaceholder = h('span', 'bio-ai-placeholder', '用自然语言操作…')
+  const aiPlaceholder = h('span', 'bio-ai-placeholder', t('ai.placeholder'))
   aiRoot.insertBefore(aiStar, aiRoot.firstChild)
   aiRoot.insertBefore(aiPlaceholder, slots.ai.header)
 
   // ── 状态栏 ──────────────────────────────────────────────────
   const statusBar = h('footer', 'bio-status')
-  const statusText = h('span', 'bio-status-text', '就绪')
+  const statusText = h('span', 'bio-status-text', t('status.ready'))
+  /**
+   * 状态栏是否仍是占位文案（`就绪`）。
+   *
+   * 插件一旦 `setStatus`，状态栏归插件所有：切语言时不能把它覆盖回
+   * "Ready"——那句话已经不代表当前状态了。
+   */
+  let statusIsPlaceholder = true
   const statusToggles = h('div', 'bio-status-toggles')
   statusBar.append(statusText, statusToggles)
 
@@ -458,10 +492,10 @@ export function createShell(options: ShellOptions): Shell {
   const settingsDrawer = h('div', 'bio-settings')
   const settingsPanel = h('div', 'bio-settings-panel')
   const settingsHeader = h('header', 'bio-settings-header')
-  const settingsTitle = h('h2', '', '设置')
+  const settingsTitle = h('h2', '', t('settings.title'))
   const settingsClose = h('button', 'bio-settings-close', '✕')
   settingsClose.type = 'button'
-  settingsClose.title = '关闭（Esc）'
+  settingsClose.title = t('dialog.close')
   settingsClose.addEventListener('click', () => closeSettings())
   settingsHeader.append(settingsTitle, settingsClose)
   // 布局参照 DSH：左侧分区导航，右侧内容栏，一次只看一个分区
@@ -492,6 +526,54 @@ export function createShell(options: ShellOptions): Shell {
   const settingsNavItems = new Map<string, HTMLElement>()
   const statusToggleButtons = new Map<ResizableSlotId, HTMLButtonElement>()
 
+  /**
+   * 把平台自己画的所有文案重新求值一次（切语言时调用）。
+   *
+   * 插件注册的字符串标题不在其中：它们要么已经是函数标题（`ribbon.refresh()`
+   * 统一处理），要么是注册时快照——那是插件自己的决定，外壳不替它猜。
+   */
+  const applyStaticTexts = (): void => {
+    settingsButton.title = t('settings.title')
+    leftCollapseButton.title = t('panel.collapse', {
+      label: slotLabel('left'),
+      shortcut: SHORTCUT_LABELS.left,
+    })
+    for (const [slotId, button] of slotCollapseButtons) {
+      button.title = t('panel.collapse', {
+        label: slotLabel(slotId),
+        shortcut: SHORTCUT_LABELS[slotId],
+      })
+    }
+    leftSplitter.title = t('panel.resizeWidth')
+    rightSplitter.title = t('panel.resizeWidth')
+    bottomSplitter.title = t('panel.resizeBottom')
+    for (const [slotId, button] of statusToggleButtons) {
+      button.textContent = slotLabel(slotId)
+      button.title = t('panel.toggleTitle', {
+        label: slotLabel(slotId),
+        shortcut: SHORTCUT_LABELS[slotId],
+      })
+    }
+    aiPlaceholder.textContent = t('ai.placeholder')
+    settingsTitle.textContent = t('settings.title')
+    settingsClose.title = t('dialog.close')
+    if (statusIsPlaceholder) statusText.textContent = t('status.ready')
+  }
+
+  // 语言变化：平台文案 + 功能区（函数标题在这里重新求值）；
+  // 设置抽屉开着时重画一次，让分区标题/下拉当前值跟上。
+  const unsubscribeLocale = subscribeLocale(() => {
+    applyStaticTexts()
+    ribbon.refresh()
+    if (settingsOpen) renderSettings()
+  })
+  applyStaticTexts()
+
+  // 平台自己的设置分区：每个宿主都该有「界面语言」，不要求应用重复注册。
+  // 应用想换成自定义实现时用同一个 id 注册会得到"id 重复"错误——那是好事，
+  // 两个语言下拉同时存在会互相覆盖持久化值。
+  settingsSections.set('bio.locale', createLanguageSettingsSection(options.localeStore))
+
   // ── 区域注册表（组合点） ─────────────────────────────────────
   const regions = new RegionRegistry({ createContainer: () => doc.createElement('div') })
 
@@ -499,7 +581,7 @@ export function createShell(options: ShellOptions): Shell {
   const renderWorkspaces = (): void => {
     workspaceSelect.textContent = ''
     if (workspaces.length === 0) {
-      const option = h('option', '', '无工作区')
+      const option = h('option', '', t('workspace.none'))
       option.value = ''
       workspaceSelect.append(option)
       workspaceSelect.disabled = true
@@ -530,7 +612,7 @@ export function createShell(options: ShellOptions): Shell {
       try {
         handler(workspace)
       } catch (error) {
-        console.error('[bio-ui] 工作区切换处理器失败', error)
+        console.error(t('bio-ui.shell.10'), error)
       }
     }
   }
@@ -639,11 +721,11 @@ export function createShell(options: ShellOptions): Shell {
     },
     region: (name) => {
       if (!activeMounts.has(panel.id)) {
-        throw new Error(`面板 ${panel.id} 已不在挂载状态，region() 只能在 mount 期间调用`)
+        throw new Error(t('bio-ui.shell.11', { p0: String(panel.id) }))
       }
       if (!(panel.regions ?? []).includes(name)) {
         throw new Error(
-          `面板 ${panel.id} 未声明区域 ${name}（请写在 PanelDescriptor.regions 里）`,
+          t('bio-ui.shell.12', { p0: String(panel.id), p1: String(name) }),
         )
       }
       return regions.declare(name, panel.id, {
@@ -672,8 +754,8 @@ export function createShell(options: ShellOptions): Shell {
       // 插件是 JS：漏写 return 不该让外壳在切换时 TypeError
       return typeof unmount === 'function' ? unmount : null
     } catch (error) {
-      console.error('[bio-ui] 面板挂载失败', panel.id, error)
-      container.textContent = `面板 ${panel.id} 挂载失败：${String(error)}`
+      console.error(t('bio-ui.shell.13'), panel.id, error)
+      container.textContent = t('bio-ui.shell.14', { p0: String(panel.id), p1: String(String(error)) })
       activeMounts.delete(panel.id)
       regions.releaseOwner(panel.id)
       return null
@@ -687,7 +769,7 @@ export function createShell(options: ShellOptions): Shell {
         try {
           unmount()
         } catch (error) {
-          console.error('[bio-ui] 面板卸载失败', panelId, error)
+          console.error(t('bio-ui.shell.15'), panelId, error)
         }
       }
     } finally {
@@ -780,7 +862,7 @@ export function createShell(options: ShellOptions): Shell {
       return
     }
     const selector = h('select', 'bio-stack-section-select')
-    selector.title = '组内切换'
+    selector.title = t('bio-ui.shell.16')
     // 下拉在标题行里：点它只切面板，不该连带把分区折叠起来
     selector.addEventListener('click', (event) => {
       if (typeof event.stopPropagation === 'function') event.stopPropagation()
@@ -852,7 +934,7 @@ export function createShell(options: ShellOptions): Shell {
     const first = spec.panels[0]
     if (first === undefined) {
       // buildSectionSpecs 不会产出空分区；走到这里说明调用顺序被改坏了，早报
-      throw new Error(`分区 ${spec.key} 没有面板`)
+      throw new Error(t('bio-ui.shell.17', { p0: String(spec.key) }))
     }
 
     const root = h('section', 'bio-stack-section')
@@ -1052,9 +1134,12 @@ export function createShell(options: ShellOptions): Shell {
   // ── 状态栏开关 ──────────────────────────────────────────────
   const renderStatusToggles = (): void => {
     for (const slotId of COLLAPSIBLE_SLOTS) {
-      const button = h('button', 'bio-status-toggle', SLOT_LABELS[slotId])
+      const button = h('button', 'bio-status-toggle', slotLabel(slotId))
       button.type = 'button'
-      button.title = `${SLOT_LABELS[slotId]}（${SHORTCUT_LABELS[slotId]}）`
+      button.title = t('panel.toggleTitle', {
+        label: slotLabel(slotId),
+        shortcut: SHORTCUT_LABELS[slotId],
+      })
       button.addEventListener('click', () => toggleCollapsed(slotId))
       statusToggleButtons.set(slotId, button)
       statusToggles.append(button)
@@ -1067,10 +1152,10 @@ export function createShell(options: ShellOptions): Shell {
     const seen = new Set<string>()
     for (const name of panel.regions ?? []) {
       if (typeof name !== 'string' || name.trim() === '') {
-        throw new Error(`面板 ${panel.id} 的 regions 含空区域名`)
+        throw new Error(t('bio-ui.shell.18', { p0: String(panel.id) }))
       }
       if (seen.has(name)) {
-        throw new Error(`面板 ${panel.id} 重复声明区域 ${name}`)
+        throw new Error(t('bio-ui.shell.19', { p0: String(panel.id), p1: String(name) }))
       }
       seen.add(name)
     }
@@ -1103,7 +1188,7 @@ export function createShell(options: ShellOptions): Shell {
       try {
         unmount()
       } catch (error) {
-        console.error('[bio-ui] 设置分区卸载失败', error)
+        console.error(t('bio-ui.shell.28'), error)
       }
     }
     settingsUnmounts = []
@@ -1120,7 +1205,7 @@ export function createShell(options: ShellOptions): Shell {
     settingsBody.textContent = ''
     const ordered = orderedSections()
     if (ordered.length === 0) {
-      settingsBody.append(h('p', 'bio-muted', '尚无设置项。'))
+      settingsBody.append(h('p', 'bio-muted', t('settings.empty')))
       return
     }
     const section =
@@ -1142,7 +1227,7 @@ export function createShell(options: ShellOptions): Shell {
     try {
       settingsUnmounts.push(section.render(content) ?? (() => {}))
     } catch (error) {
-      content.textContent = `设置分区渲染失败：${String(error)}`
+      content.textContent = t('bio-ui.shell.21', { p0: String(String(error)) })
     }
   }
 
@@ -1154,7 +1239,7 @@ export function createShell(options: ShellOptions): Shell {
     const ordered = orderedSections()
     if (ordered.length === 0) {
       settingsBody.textContent = ''
-      settingsBody.append(h('p', 'bio-muted', '尚无设置项。'))
+      settingsBody.append(h('p', 'bio-muted', t('settings.empty')))
       return
     }
     if (!ordered.some((section) => section.id === activeSectionId)) {
@@ -1238,14 +1323,14 @@ export function createShell(options: ShellOptions): Shell {
     registerPanel(panel) {
       if (!SLOT_IDS.includes(panel.slot)) {
         throw new Error(
-          `面板 ${panel.id} 的槽位未知：${String(panel.slot)}` +
-            `（可选 ${SLOT_IDS.join(' / ')}）`,
+          t('bio-ui.shell.22', { p0: String(panel.id), p1: String(String(panel.slot)) }) +
+            t('bio-ui.shell.23', { p0: String(SLOT_IDS.join(' / ')) }),
         )
       }
-      const id = normalizeNamespacedId(panel.id, { kind: '面板 id' })
+      const id = normalizeNamespacedId(panel.id, { kind: t('bio-ui.shell.24') })
       const normalized: PanelDescriptor = id === panel.id ? panel : { ...panel, id }
       if (panels.has(id)) {
-        throw new Error(`面板 id 重复：${id}`)
+        throw new Error(t('bio-ui.shell.25', { p0: String(id) }))
       }
       if (normalized.regions !== undefined) validateRegions(normalized)
 
@@ -1270,7 +1355,7 @@ export function createShell(options: ShellOptions): Shell {
 
     registerSettingsSection(section) {
       if (settingsSections.has(section.id)) {
-        throw new Error(`设置分区 id 重复：${section.id}`)
+        throw new Error(t('bio-ui.shell.26', { p0: String(section.id) }))
       }
       settingsSections.set(section.id, section)
       if (settingsOpen) renderSettings()
@@ -1282,7 +1367,7 @@ export function createShell(options: ShellOptions): Shell {
 
     openPanel(panelId) {
       const panel = findPanel(panelId)
-      if (panel === undefined) throw new Error(`未知面板：${panelId}`)
+      if (panel === undefined) throw new Error(t('bio-ui.shell.27', { p0: String(panelId) }))
       revealSlot(panel.slot)
       const slot = slots[panel.slot]
       if (slot.layout === 'stack') activateInStack(slot, panel.id)
@@ -1305,6 +1390,7 @@ export function createShell(options: ShellOptions): Shell {
     closeSettings,
 
     setStatus(text) {
+      statusIsPlaceholder = false
       statusText.textContent = text
     },
 
@@ -1318,6 +1404,8 @@ export function createShell(options: ShellOptions): Shell {
       // 功能区自己解绑 Ctrl+F1/选项卡键盘监听并移除注入的样式
       ribbon.destroy()
       unsubscribeLayout()
+      unsubscribeLocale()
+      unsubscribeLocale()
       for (const slot of Object.values(slots)) {
         if (slot.layout === 'stack') {
           for (const section of slot.sections) releaseSection(section)
@@ -1330,7 +1418,7 @@ export function createShell(options: ShellOptions): Shell {
         try {
           unmount()
         } catch (error) {
-          console.error('[bio-ui] 设置分区卸载失败', error)
+          console.error(t('bio-ui.shell.28'), error)
         }
       }
       settingsUnmounts = []

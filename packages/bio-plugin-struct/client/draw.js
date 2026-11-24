@@ -34,6 +34,8 @@
  * 需要释放的资源——"取消后不泄漏几何对象"因此是结构性的，不靠记得 dispose。
  */
 
+import { t } from './i18n.js'
+
 /** 绘制模式（与三条件命令的 id 对应）。 */
 export const DRAW_MODES = Object.freeze({
   member: 'member',
@@ -519,11 +521,11 @@ export function drawPrompt(state) {
 export function drawCommandTitle(mode, state) {
   const active = state !== null && typeof state === 'object' && state.mode === mode
   if (!active) {
-    if (mode === DRAW_MODES.member) return '构件'
-    if (mode === DRAW_MODES.node) return '节点'
-    return '支座'
+    if (mode === DRAW_MODES.member) return t('struct.model.member')
+    if (mode === DRAW_MODES.node) return t('struct.model.node')
+    return t('struct.model.support')
   }
-  return '✓ 绘制中'
+  return `✓ ${t('struct.model.drawing')}`
 }
 
 /**

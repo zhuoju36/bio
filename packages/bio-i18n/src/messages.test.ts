@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { PLATFORM_MESSAGES } from './messages.ts'
 
 /** 第一批平台外壳词条的完整清单（新增 key 时这里会失败，提醒同步检查机翻）。 */
-const EXPECTED_KEYS = [
+const EXPECTED_KEYS = ([
   'dialog.apply',
   'dialog.cancel',
   'dialog.ok',
@@ -25,12 +25,32 @@ const EXPECTED_KEYS = [
   'ribbon.tab.tools',
   'ribbon.tab.view',
   'status.editOnly',
+  'status.issueCount',
+  'status.issueUnknown',
+  'status.derived',
+  'status.solveMs',
   'status.notSolved',
+  'status.ready',
   'status.solved',
   'status.warnings',
-]
+  // 设置 / 外壳控件（R2 接线新增）
+  'ai.placeholder',
+  'dialog.close',
+  'panel.collapse',
+  'panel.resizeBottom',
+  'panel.resizeWidth',
+  'panel.toggleTitle',
+  'ribbon.collapse',
+  'ribbon.expand',
+  'settings.empty',
+  'settings.language',
+  'settings.language.description',
+  'settings.language.hint',
+  'settings.title',
+  'workspace.none',
+] as const).slice().sort()
 
-test('messages：第一批平台外壳 key 清单（23 条）', () => {
+test('messages：平台外壳 key 清单（23 条 R1 + R2 新增）', () => {
   assert.deepEqual(Object.keys(PLATFORM_MESSAGES['zh-CN']).sort(), EXPECTED_KEYS)
 })
 
@@ -41,9 +61,13 @@ test('messages：中英 key 集合完全一致（机翻不漏条）', () => {
   )
 })
 
-test('messages：中文值都是纯中文（源文案不是机翻残留）', () => {
+test('messages：中文值含汉字（源文案不是机翻残留）', () => {
   for (const [key, message] of Object.entries(PLATFORM_MESSAGES['zh-CN'])) {
-    assert.match(message, /^[\p{Script=Han}]+$/u, `${key} 的中文值不纯：${message}`)
+    // R2 起允许标点/数字/占位符（`⚠ {count} 个提示`、`收起{label}（F9）`），
+    // 但每条中文词条至少得有一个汉字——除非整条都是占位符（`{label}（{shortcut}）`，
+    // 汉字由调用方传入的 label 提供）。
+    if (/\{\w+\}/.test(message) && !/\p{Script=Han}/u.test(message)) continue
+    assert.match(message, /\p{Script=Han}/u, `${key} 的中文值不含汉字：${message}`)
   }
 })
 
@@ -58,10 +82,26 @@ test('messages：英文值非空、含拉丁字母，且与中文不同（确实
   }
 })
 
-test('messages：这批外壳文案不含占位符（都是固定标签）', () => {
+test('messages：占位符只出现在约定的 key 里，且中英同名', () => {
+  // R1 的词条都是固定标签；R2 的 `status.issueCount` / `panel.collapse` /
+  // `panel.toggleTitle` 需要参数。这里钉住"哪些 key 允许占位符"：
+  // 新增带参词条时同步改清单，避免占位符在英文里漏翻成 `{label}`。
+  const placeholderKeys = new Set([
+    'status.issueCount',
+    'status.derived',
+    'status.solveMs',
+    'panel.collapse',
+    'panel.toggleTitle',
+  ])
   for (const locale of ['zh-CN', 'en-US'] as const) {
     for (const [key, message] of Object.entries(PLATFORM_MESSAGES[locale])) {
-      assert.doesNotMatch(message, /[{}]/, `${locale} 的 ${key} 含花括号：${message}`)
+      const names = [...message.matchAll(/\{(\w+)\}/g)].map((match) => match[1]!)
+      if (placeholderKeys.has(key)) {
+        assert.ok(names.length > 0, `${locale} 的 ${key} 应当含占位符：${message}`)
+      } else {
+        assert.deepEqual(names, [], `${locale} 的 ${key} 不该含占位符：${message}`)
+      }
+      assert.equal(message.includes('{'), message.includes('}'), `${locale} 的 ${key} 花括号不成对：${message}`)
     }
   }
 })

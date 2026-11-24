@@ -17,6 +17,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { setLocale, translate } from '../i18n.js'
+
+/** 取按钮标题：R2 起标题是函数（切语言时 refresh 重新求值）。 */
+const titleOf = (command) => (typeof command.title === 'function' ? command.title() : command.title)
+
 import {
   caseNamesOf,
   copyDocumentWithNewGuid,
@@ -245,24 +250,24 @@ function buildHarness({
 test('文件命令：7 条的 id / tab / 分组 / order 与任务表一致', () => {
   const { controller } = buildHarness()
   const expected = [
-    ['struct.file.open', '文件', 10, '打开…', 'large'],
-    ['struct.file.save', '文件', 20, '保存', 'large'],
-    ['struct.file.save-as', '文件', 30, '另存为…', 'large'],
-    ['struct.file.import', '导入', 40, '导入…', 'small'],
-    ['struct.file.import-library', '导入', 50, '库导入…', 'small'],
-    ['struct.file.export-results', '导出', 60, '结果 CSV', 'small'],
-    ['struct.file.export-model', '导出', 70, '模型 CSV', 'small'],
+    ['struct.file.open', '文件', 10, 'workbench.file.open', 'large'],
+    ['struct.file.save', '文件', 20, 'workbench.file.save', 'large'],
+    ['struct.file.save-as', '文件', 30, 'workbench.file.saveAs', 'large'],
+    ['struct.file.import', '导入', 40, 'workbench.file.import', 'small'],
+    ['struct.file.import-library', '导入', 50, 'workbench.file.importLibrary', 'small'],
+    ['struct.file.export-results', '导出', 60, 'workbench.file.exportResults', 'small'],
+    ['struct.file.export-model', '导出', 70, 'workbench.file.exportModel', 'small'],
   ]
   assert.equal(controller.commands.length, expected.length)
   const byId = new Map(controller.commands.map((command) => [command.id, command]))
   assert.equal(byId.size, expected.length)
-  for (const [id, group, order, title, size] of expected) {
+  for (const [id, group, order, titleKey, size] of expected) {
     const command = byId.get(id)
     assert.ok(command !== undefined, `缺少命令 ${id}`)
     assert.equal(command.tab, 'file')
     assert.equal(command.group, group)
     assert.equal(command.order, order)
-    assert.equal(command.title, title)
+    assert.equal(titleOf(command), translate('zh-CN', titleKey))
     assert.equal(command.size, size)
     assert.equal(typeof command.run, 'function')
     assert.equal(typeof command.icon, 'string')
@@ -1197,4 +1202,24 @@ test('pickJsonFile：accept 过滤 .json，读出文本；取消返回 undefined
 
 test('pickJsonFile：没有 document 时抛出可操作错误', async () => {
   await assert.rejects(() => pickJsonFile({ documentRef: undefined }), /没有 document/)
+})
+
+
+/* ─────────────────────────── 语言切换（R2） ─────────────────────────── */
+
+test('i18n：英文下文件页命令标题是 Open / Save / Save as，切回中文恢复', () => {
+  const { controller } = buildHarness()
+  const byId = new Map(controller.commands.map((command) => [command.id, command]))
+  const open = byId.get('struct.file.open')
+  const saveAs = byId.get('struct.file.save-as')
+
+  setLocale('en-US')
+  try {
+    assert.equal(titleOf(open), 'Open…')
+    assert.equal(titleOf(saveAs), 'Save as…')
+  } finally {
+    setLocale('zh-CN')
+  }
+  assert.equal(titleOf(open), '打开…')
+  assert.equal(titleOf(saveAs), '另存为…')
 })

@@ -10,51 +10,53 @@
  * 不抛异常、不显示 `#NaN`。
  */
 
+import { t } from './i18n.js'
+
 import { millimetreText } from './units.js'
 
 /** 构件种类显示名。未知种类原样显示，不猜。 */
 export const MEMBER_KIND_LABELS = {
-  beam: '梁',
-  column: '柱',
-  brace: '支撑',
-  wall: '墙',
-  slab: '板',
-  foundation: '基础',
-  truss: '桁架杆',
+  beam: t('workbench.beam'),
+  column: t('workbench.column'),
+  brace: t('workbench.brace'),
+  wall: t('workbench.wall'),
+  slab: t('workbench.slab'),
+  foundation: t('workbench.foundation'),
+  truss: t('workbench.truss'),
 }
 
 /** 荷载样式的种类（`LoadCaseKind`）。 */
 export const LOAD_CASE_KIND_LABELS = {
-  dead: '恒载',
-  live: '活载',
-  wind: '风载',
-  snow: '雪载',
-  seismic: '地震',
-  temperature: '温度',
-  prestress: '预应力',
-  moving: '移动荷载',
+  dead: t('workbench.dead'),
+  live: t('workbench.live'),
+  wind: t('workbench.wind'),
+  snow: t('workbench.snow'),
+  seismic: t('workbench.seismic'),
+  temperature: t('workbench.temperature'),
+  prestress: t('workbench.prestress'),
+  moving: t('workbench.moving-load'),
 }
 
 /** 荷载组合的种类（`LoadCombinationKind`）。 */
 export const LOAD_COMBINATION_KIND_LABELS = {
-  fundamental: '基本组合',
-  characteristic: '标准组合',
-  'quasi-permanent': '准永久组合',
-  accidental: '偶然组合',
+  fundamental: t('workbench.fundamental'),
+  characteristic: t('workbench.characteristic'),
+  'quasi-permanent': t('workbench.quasi-permanent'),
+  accidental: t('workbench.accidental'),
 }
 
 /** 荷载方向（`LoadDirection`）。 */
 export const LOAD_DIRECTION_LABELS = {
-  'local-x': '局部 X',
-  'local-y': '局部 Y',
-  'local-z': '局部 Z',
-  'global-X': '整体 X',
-  'global-Y': '整体 Y',
-  'global-Z': '整体 Z',
+  'local-x': t('workbench.local-x'),
+  'local-y': t('workbench.local-y'),
+  'local-z': t('workbench.local-z'),
+  'global-X': t('workbench.global-x'),
+  'global-Y': t('workbench.global-y'),
+  'global-Z': t('workbench.global-z'),
 }
 
 export function labelFor(map, kind) {
-  return map[kind] ?? (typeof kind === 'string' ? kind : '未知')
+  return map[kind] ?? (typeof kind === 'string' ? kind : t('workbench.unknown'))
 }
 
 function asArray(value) {
@@ -93,7 +95,7 @@ export function memberLabel(member) {
 /** 表格/树里的截面短标签：矩形给 `300×600`，其余用名称。 */
 export function sectionLabel(document, member) {
   const sectionId = finiteNumber(member?.sectionId)
-  if (sectionId === undefined) return '未指定'
+  if (sectionId === undefined) return t('workbench.unspecified')
   const section = findById(document?.sections, sectionId)
   if (section === undefined) return `#${String(sectionId)}（不在文档中）`
   const params = section?.params ?? {}
@@ -110,7 +112,7 @@ export function sectionLabel(document, member) {
 /** 材料短标签：名称，缺定义时写明"不在文档中"。 */
 export function materialLabel(document, member) {
   const materialId = finiteNumber(member?.materialId)
-  if (materialId === undefined) return '未指定'
+  if (materialId === undefined) return t('workbench.unspecified')
   const material = findById(document?.materials, materialId)
   if (material === undefined) return `#${String(materialId)}（不在文档中）`
   return textOf(material?.name) ?? `#${String(material?.id ?? materialId)}`

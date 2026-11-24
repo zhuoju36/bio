@@ -21,6 +21,8 @@ import type { RegionContribution } from './types.ts'
  * Node 里用替身测试完整的挂载时序。
  */
 
+import { t } from './i18n.ts'
+
 /** 区域宿主的状态（由外壳面板在 `mount` 时提供）。 */
 export interface RegionHostState {
   readonly workspaceId: string | null
@@ -79,14 +81,14 @@ export class RegionRegistry {
    */
   register(contribution: RegionContribution): () => void {
     const id = normalizeNamespacedId(contribution.id, {
-      kind: '区域贡献 id',
+      kind: t('bio-ui.regions.1'),
       warn: this.warn,
     })
     if (typeof contribution.to !== 'string' || contribution.to.trim() === '') {
-      throw new Error(`区域贡献 ${id} 的 to（区域名）不能为空`)
+      throw new Error(t('bio-ui.regions.2', { p0: String(id) }))
     }
     if (this.contributions.has(id)) {
-      throw new Error(`区域贡献 id 重复：${id}`)
+      throw new Error(t('bio-ui.regions.3', { p0: String(id) }))
     }
 
     const normalized: RegionContribution =
@@ -113,12 +115,12 @@ export class RegionRegistry {
    */
   declare(name: string, owner: string, state: RegionHostState): HTMLElement {
     if (typeof name !== 'string' || name.trim() === '') {
-      throw new Error(`区域名不能为空（面板 ${owner}）`)
+      throw new Error(t('bio-ui.regions.4', { p0: String(owner) }))
     }
     const existing = this.live.get(name)
     if (existing !== undefined) {
       if (existing.owner !== owner) {
-        throw new Error(`区域 ${name} 已由面板 ${existing.owner} 声明，面板 ${owner} 不能重复声明`)
+        throw new Error(t('bio-ui.regions.5', { p0: String(name), p1: String(existing.owner), p2: String(owner) }))
       }
       return existing.container
     }
@@ -251,8 +253,8 @@ export class RegionRegistry {
       mounted.unmount = typeof unmount === 'function' ? unmount : NOOP
     } catch (error) {
       // 单个贡献渲染失败不该拖垮宿主面板：留一条可见的错误占位，继续挂其余贡献
-      element.textContent = `区域贡献 ${contribution.id} 渲染失败：${String(error)}`
-      this.reportError(`[bio-ui] 区域贡献 ${contribution.id} 渲染失败`, error)
+      element.textContent = t('bio-ui.regions.6', { p0: String(contribution.id), p1: String(String(error)) })
+      this.reportError(t('bio-ui.regions.7', { p0: String(contribution.id) }), error)
     }
   }
 
@@ -278,7 +280,7 @@ export class RegionRegistry {
     try {
       mounted.unmount()
     } catch (error) {
-      this.reportError('[bio-ui] 区域贡献卸载失败', error)
+      this.reportError(t('bio-ui.regions.8'), error)
     }
   }
 }

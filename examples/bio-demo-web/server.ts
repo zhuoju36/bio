@@ -96,6 +96,13 @@ const BIO_UI_DIST = join(HERE, '../../packages/bio-ui/dist')
 /** 核心包：浏览器侧复用 core 的 CommandStack，不重写撤销栈。 */
 const BIO_CORE_DIST = join(HERE, '../../packages/bio-core/dist')
 /**
+ * 国际化包：bio-ui 与客户端插件都按裸模块名 `@zhuoju36/bio-i18n` import，
+ * 页面 importmap 把它映射到 `/vendor/bio-i18n/index.js`。这里下发**同一份**
+ * 构建产物——浏览器里只有一个 catalog 实例，`registerCatalog` 注册的插件词条
+ * 与 `setLocale` 才是同一份状态（各下发一份会让切语言只影响一半界面）。
+ */
+const BIO_I18N_DIST = join(HERE, '../../packages/bio-i18n/dist')
+/**
  * 结构分析包：截面形状注册表（`SectionShapeSpec.params` + `compute()`）的**唯一来源**。
  *
  * 定义对话框要按 schema 生成参数行、并在每次输入后即时算特性，因此浏览器必须
@@ -117,6 +124,7 @@ for (const [label, path] of [
   ['three 的浏览器构建', join(THREE_BUILD, 'three.module.js')],
   ['UI 外壳构建产物', join(BIO_UI_DIST, 'index.js')],
   ['结构分析构建产物', join(BIO_STRUCT_ANALYSIS_DIST, 'index.js')],
+  ['国际化构建产物', join(BIO_I18N_DIST, 'index.js')],
 ] as const) {
   if (!existsSync(path)) {
     console.error(`找不到${label}：${path}\n请先在仓库根目录执行 pnpm run build`)
@@ -1622,6 +1630,10 @@ const server = createServer(async (request, response) => {
       }
       // 截面形状注册表（定义对话框的 schema 与实时预览用）。与 bio-ui 同样是
       // "构建产物由服务端下发"，浏览器不参与 TypeScript 工程。
+      if (pathname.startsWith('/vendor/bio-i18n/')) {
+        const name = safe(pathname.slice('/vendor/bio-i18n/'.length))
+        return name === null ? null : join(BIO_I18N_DIST, name)
+      }
       if (pathname.startsWith('/vendor/bio-struct-analysis/')) {
         const name = safe(pathname.slice('/vendor/bio-struct-analysis/'.length))
         return name === null ? null : join(BIO_STRUCT_ANALYSIS_DIST, name)

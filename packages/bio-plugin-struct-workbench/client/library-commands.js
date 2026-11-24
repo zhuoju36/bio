@@ -14,6 +14,7 @@
  */
 
 import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
+import { t } from './i18n.js'
 
 /** 24×24 Inline SVG（与骨架的 `library` 图标同形）。 */
 const LIBRARY_ICON =
@@ -55,7 +56,7 @@ export function createLibraryCommands({ api, source, dialogs } = {}) {
   return [
     {
       id: 'struct.define.material-library',
-      title: '材料库…',
+      title: () => t('workbench.library.material'),
       tab: 'define',
       group: '材料',
       order: 11,
@@ -72,7 +73,7 @@ export function createLibraryCommands({ api, source, dialogs } = {}) {
     },
     {
       id: 'struct.define.section-library',
-      title: '截面库…',
+      title: () => t('workbench.library.section'),
       tab: 'define',
       group: '截面',
       order: 21,

@@ -34,6 +34,7 @@
  */
 
 import { readStages } from './stages.js'
+import { t } from './i18n.js'
 
 /** 结果面板 id 与平衡校核分区选择器（`bio-plugin-struct` 的区域贡献）。 */
 export const RESULTS_PANEL_ID = 'struct-workbench.results'
@@ -502,7 +503,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
   const commands = [
     {
       id: 'struct.analysis.solve',
-      title: '求解',
+      title: () => t('workbench.analysis.solve'),
       tab: ANALYSIS_TAB,
       group: '求解',
       order: 10,
@@ -517,7 +518,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     },
     {
       id: 'struct.analysis.solve-case',
-      title: '运行选中工况',
+      title: () => t('workbench.analysis.solveCase'),
       tab: ANALYSIS_TAB,
       group: '求解',
       order: 11,
@@ -533,7 +534,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     },
     {
       id: 'struct.analysis.solve-staged',
-      title: '逐阶段求解',
+      title: () => t('workbench.analysis.solveStaged'),
       tab: ANALYSIS_TAB,
       group: '求解',
       order: 12,
@@ -547,7 +548,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     {
       id: 'struct.analysis.settings',
       // 本轮不实现：保留占位，但把 tooltip 指到真正可用的设置入口。
-      title: '求解设置…',
+      title: () => t('workbench.analysis.settings'),
       tab: ANALYSIS_TAB,
       group: '求解',
       order: 13,
@@ -557,7 +558,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     },
     {
       id: 'struct.analysis.model-check',
-      title: '模型检查',
+      title: () => t('workbench.analysis.modelCheck'),
       tab: ANALYSIS_TAB,
       group: '检查',
       order: 20,
@@ -568,7 +569,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     },
     {
       id: 'struct.analysis.balance-check',
-      title: '平衡校核',
+      title: () => t('workbench.analysis.balanceCheck'),
       tab: ANALYSIS_TAB,
       group: '检查',
       order: 21,

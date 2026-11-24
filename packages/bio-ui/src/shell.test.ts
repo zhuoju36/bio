@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { getLocale, setLocale } from '@zhuoju36/bio-i18n'
+
+import { LOCALE_STORAGE_KEY } from './i18n.ts'
+import type { LocaleStore } from './i18n.ts'
 import { LAYOUT_STORAGE_KEY, createMemoryLayoutStore } from './layout.ts'
 import type { ShellLayoutStore } from './layout.ts'
 import { createShell } from './shell.ts'
@@ -293,6 +297,7 @@ interface Harness {
 function createHarness(
   options: {
     store?: ShellLayoutStore
+    localeStore?: LocaleStore
     title?: string
     subtitle?: string
     slotLayout?: Partial<Record<SlotId, SlotLayout>>
@@ -304,6 +309,7 @@ function createHarness(
   const shell = createShell({
     root: root as unknown as HTMLElement,
     layoutStore: store,
+    ...(options.localeStore !== undefined ? { localeStore: options.localeStore } : {}),
     title: options.title ?? 'bio',
     ...(options.subtitle !== undefined ? { subtitle: options.subtitle } : {}),
     ...(options.slotLayout !== undefined ? { slotLayout: options.slotLayout } : {}),
@@ -1593,4 +1599,84 @@ test('功能区：选项卡与折叠状态写进 bio-ui.layout.v1，新外壳能
   const body = byClassOne(second.root, 'bio-shell-ribbon-body')
   assert.ok(body !== undefined)
   assert.equal(body.hidden, true)
+})
+
+
+// ── 界面语言（R2） ────────────────────────────────────────────
+
+/** 内存语言存储：只实现 getItem/setItem（与 i18n.ts 的契约一致）。 */
+function localeStore(initial?: string): LocaleStore & { values: Map<string, string> } {
+  const values = new Map<string, string>()
+  if (initial !== undefined) values.set(LOCALE_STORAGE_KEY, initial)
+  return {
+    values,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => {
+      values.set(key, value)
+    },
+  }
+}
+
+function tabLabels(root: StubElement): (string | undefined)[] {
+  return byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent)
+}
+
+test('语言：切换到 en-US 后选项卡/栏位开关变英文，切回中文恢复', () => {
+  const { root, shell } = createHarness({ localeStore: localeStore() })
+  try {
+    assert.deepEqual(tabLabels(root), ['文件', '建模', '定义', '荷载', '分析', '结果', '视图', '工具'])
+
+    setLocale('en-US')
+    assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View', 'Tools'])
+    const toggles = byClass(root, 'bio-status-toggle')
+    assert.ok(toggles.some((button) => button.textContent === 'Left panel'), '状态栏的左栏开关也切英文')
+    assert.ok(toggles.some((button) => button.textContent === 'Bottom panel'))
+
+    setLocale('zh-CN')
+    assert.deepEqual(tabLabels(root), ['文件', '建模', '定义', '荷载', '分析', '结果', '视图', '工具'])
+    assert.ok(
+      byClass(root, 'bio-status-toggle').some((button) => button.textContent === '左栏'),
+      '切回中文后栏位开关恢复',
+    )
+  } finally {
+    setLocale('zh-CN')
+    shell.destroy()
+  }
+})
+
+test('语言：设置里的「界面语言」下拉写入持久化并立即生效', () => {
+  const store = localeStore()
+  const { root, shell } = createHarness({ localeStore: store })
+  try {
+    shell.openSettings()
+    const select = allElements(root).find(
+      (element) => (element as unknown as { id?: string }).id === 'bio-settings-locale',
+    )
+    assert.ok(select !== undefined, '设置抽屉里应有界面语言下拉')
+    assert.equal((select as unknown as { value: string }).value, 'zh-CN')
+
+    const target = select as unknown as { value: string; dispatch: (type: string) => void }
+    target.value = 'en-US'
+    target.dispatch('change')
+
+    assert.equal(getLocale(), 'en-US')
+    assert.equal(store.values.get(LOCALE_STORAGE_KEY), 'en-US', '切换写入 bio-ui.locale.v1')
+    assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View', 'Tools'])
+  } finally {
+    setLocale('zh-CN')
+    shell.destroy()
+  }
+})
+
+test('语言：启动读持久化值（en-US）后首屏就是英文，且不覆盖存储', () => {
+  const store = localeStore('en-US')
+  const { root, shell } = createHarness({ localeStore: store })
+  try {
+    assert.equal(getLocale(), 'en-US')
+    assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View', 'Tools'])
+    assert.equal(store.values.get(LOCALE_STORAGE_KEY), 'en-US')
+  } finally {
+    setLocale('zh-CN')
+    shell.destroy()
+  }
 })

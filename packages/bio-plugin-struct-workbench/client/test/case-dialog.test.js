@@ -27,6 +27,7 @@ import {
   openCaseDialog,
   timeLoadRowsOf,
 } from '../case-dialog.js'
+import { setLocale } from '../i18n.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
 import { v4Document } from './fixtures.js'
 
@@ -668,4 +669,28 @@ test('对话框：时程积分方法切到模态叠加后，立刻出现「模�
     maybeClass(record.root, 'case-param-spec-modalCase'),
     '切到模态叠加必须出现模态工况输入框',
   )
+})
+
+
+/* ─────────────────────────── 语言切换（R2） ─────────────────────────── */
+
+test('i18n：英文下对话框底部按钮是 Cancel / Apply / OK，切回中文恢复', () => {
+  const doc = createStubDocument()
+  const source = createSource(v4Document())
+  const { api, host } = makeApi(doc, source)
+  try {
+    setLocale('en-US')
+    openCaseDialog(api, { source })
+    const record = host.last()
+    assert.equal(byClass(record.footer, 'case-cancel').textContent, 'Cancel')
+    assert.equal(byClass(record.footer, 'case-apply').textContent, 'Apply')
+    assert.equal(byClass(record.footer, 'case-ok').textContent, 'OK')
+  } finally {
+    setLocale('zh-CN')
+  }
+
+  openCaseDialog(api, { source })
+  const record = host.last()
+  assert.equal(byClass(record.footer, 'case-cancel').textContent, '取消')
+  assert.equal(byClass(record.footer, 'case-ok').textContent, '确定')
 })

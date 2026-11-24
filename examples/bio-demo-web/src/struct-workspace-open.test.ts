@@ -22,6 +22,8 @@
  */
 
 import assert from 'node:assert/strict'
+
+import { setLocale } from '@zhuoju36/bio-i18n'
 import { test } from 'node:test'
 
 import type { StructSnapshot } from './struct-snapshot.ts'
@@ -660,4 +662,31 @@ test('状态读取：真实 StructSnapshot 形状能被读出文档/结果/问�
   assert.equal(reading.fingerprint, 'default/v28')
   assert.equal(reading.issues?.length, 0)
   assert.equal(describeWorkbenchStatus(reading), '派生 default/v28 · 求解 70 ms · ⚠ 0 个提示')
+})
+
+
+/* ────────────────────────── 状态栏语言（R2） ────────────────────────── */
+
+test('状态栏文案：切到英文后派生/耗时/提示数/只能编辑都变英文，切回恢复', () => {
+  const reading = {
+    hasDocument: true,
+    documentError: null,
+    analysisBlocked: true,
+    issues: [],
+    fingerprint: 'default/v28',
+    run: { elapsedMs: 70, derivedFingerprint: 'default/v28' },
+  }
+  setLocale('en-US')
+  try {
+    assert.equal(
+      describeWorkbenchStatus(reading),
+      'Edit only · Derived default/v28 · Solved in 70 ms · ⚠ 0 issues',
+    )
+  } finally {
+    setLocale('zh-CN')
+  }
+  assert.equal(
+    describeWorkbenchStatus(reading),
+    '只能编辑 · 派生 default/v28 · 求解 70 ms · ⚠ 0 个提示',
+  )
 })

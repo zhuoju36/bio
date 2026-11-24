@@ -55,6 +55,7 @@
  */
 
 import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
+import { t } from './i18n.js'
 
 /* ─────────────────────────── 常量 ─────────────────────────── */
 
@@ -972,7 +973,7 @@ async function confirmSaveAsInDialog(api, { issues, note, confirmLabel }) {
       body.append(list)
     }
     const actions = actionRow(doc)
-    const cancel = dialogButton(doc, '取消', { className: 'bio-file-save-as-cancel' })
+    const cancel = dialogButton(doc, t('dialog.cancel'), { className: 'bio-file-save-as-cancel' })
     const confirm = dialogButton(doc, confirmLabel, {
       primary: true,
       className: 'bio-file-save-as-confirm',
@@ -1033,7 +1034,7 @@ async function chooseCaseInDialog(api, names) {
     select.value = names[0]
     body.append(label, select, noteParagraph(doc, `共 ${names.length} 个工况；导出的数字与界面上显示的同一份结果同源。`))
     const actions = actionRow(doc)
-    const cancel = dialogButton(doc, '取消', { className: 'bio-file-export-cancel' })
+    const cancel = dialogButton(doc, t('dialog.cancel'), { className: 'bio-file-export-cancel' })
     const confirm = dialogButton(doc, '下载 CSV', {
       primary: true,
       className: 'bio-file-export-confirm',
@@ -1080,7 +1081,7 @@ async function chooseLibraryInDialog(api) {
     const body = handle.body
     body.append(noteParagraph(doc, '从库中导入材料或截面定义；导入后可在定义对话框里继续修改。'))
     const actions = actionRow(doc)
-    const cancel = dialogButton(doc, '取消', { className: 'bio-file-library-cancel' })
+    const cancel = dialogButton(doc, t('dialog.cancel'), { className: 'bio-file-library-cancel' })
     const material = dialogButton(doc, '材料库', { className: 'bio-file-library-material' })
     const section = dialogButton(doc, '截面库', {
       primary: true,
@@ -1525,7 +1526,7 @@ export function createFileCommands({
   const commands = [
     {
       id: 'struct.file.open',
-      title: '打开…',
+      title: () => t('workbench.file.open'),
       tab: FILE_TAB,
       group: FILE_GROUP,
       order: 10,
@@ -1535,7 +1536,7 @@ export function createFileCommands({
     },
     {
       id: 'struct.file.save',
-      title: '保存',
+      title: () => t('workbench.file.save'),
       tab: FILE_TAB,
       group: FILE_GROUP,
       order: 20,
@@ -1545,7 +1546,7 @@ export function createFileCommands({
     },
     {
       id: 'struct.file.save-as',
-      title: '另存为…',
+      title: () => t('workbench.file.saveAs'),
       tab: FILE_TAB,
       group: FILE_GROUP,
       order: 30,
@@ -1555,7 +1556,7 @@ export function createFileCommands({
     },
     {
       id: 'struct.file.import',
-      title: '导入…',
+      title: () => t('workbench.file.import'),
       tab: FILE_TAB,
       group: IMPORT_GROUP,
       // 组顺序取组内最小 order：文件 10 / 导入 40 / 导出 60。
@@ -1567,7 +1568,7 @@ export function createFileCommands({
     },
     {
       id: 'struct.file.import-library',
-      title: '库导入…',
+      title: () => t('workbench.file.importLibrary'),
       tab: FILE_TAB,
       group: IMPORT_GROUP,
       order: 50,
@@ -1577,7 +1578,7 @@ export function createFileCommands({
     },
     {
       id: 'struct.file.export-results',
-      title: '结果 CSV',
+      title: () => t('workbench.file.exportResults'),
       tab: FILE_TAB,
       group: EXPORT_GROUP,
       order: 60,
@@ -1587,7 +1588,7 @@ export function createFileCommands({
     },
     {
       id: 'struct.file.export-model',
-      title: '模型 CSV',
+      title: () => t('workbench.file.exportModel'),
       tab: FILE_TAB,
       group: EXPORT_GROUP,
       order: 70,

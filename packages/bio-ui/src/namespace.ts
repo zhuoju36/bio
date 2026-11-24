@@ -20,6 +20,8 @@
  * 搜索 `LEGACY_PREFIX` 可以找到所有需要跟着改的地方。
  */
 
+import { t } from './i18n.ts'
+
 /** 未迁移 id 的兜底前缀。 */
 export const LEGACY_PREFIX = 'legacy.'
 
@@ -54,10 +56,10 @@ export function normalizeNamespacedId(raw: string, options: NormalizeIdOptions =
   const warn = options.warn ?? ((message: string) => console.warn(message))
 
   if (typeof raw !== 'string' || raw.trim() === '') {
-    throw new Error(`${kind} 不能为空，必须是 <plugin-id>.<name> 形式`)
+    throw new Error(t('bio-ui.namespace.1', { p0: String(kind) }))
   }
   if (raw !== raw.trim() || /\s/.test(raw)) {
-    throw new Error(`${kind} 不能包含空白：${JSON.stringify(raw)}`)
+    throw new Error(t('bio-ui.namespace.2', { p0: String(kind), p1: String(JSON.stringify(raw)) }))
   }
   if (isNamespacedId(raw)) return raw
 
@@ -65,14 +67,14 @@ export function normalizeNamespacedId(raw: string, options: NormalizeIdOptions =
   if (!raw.includes('.')) {
     const migrated = `${LEGACY_PREFIX}${raw}`
     warn(
-      `[bio-ui] ${kind} ${raw} 未带插件命名空间，已按兼容规则登记为 ${migrated}；` +
-        '请把 id 改成 <plugin-id>.<name> 形式。',
+      t('bio-ui.namespace.3', { p0: String(kind), p1: String(raw), p2: String(migrated) }) +
+        t('bio-ui.namespace.4'),
     )
     return migrated
   }
 
   throw new Error(
-    `${kind} 不是 <plugin-id>.<name> 形式：${raw}` +
-      '（点不能出现在开头/结尾，不能出现空段，也不能包含空白）',
+    t('bio-ui.namespace.5', { p0: String(kind), p1: String(raw) }) +
+      t('bio-ui.namespace.6'),
   )
 }

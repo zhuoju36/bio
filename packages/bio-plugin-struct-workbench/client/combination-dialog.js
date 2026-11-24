@@ -22,6 +22,8 @@
  * （改类别会让旧结果过期，ADR-0024 §4）。
  */
 
+import { t } from './i18n.js'
+
 import {
   button,
   el,
@@ -357,11 +359,11 @@ export function openCombinationDialog(api, options = {}) {
 
   const footerError = el(doc, 'span', 'combination-footer-error')
   footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const cancelButton = button(doc, 'combination-cancel', '取消', () => handle.close())
-  const applyButton = button(doc, 'combination-apply is-primary', '应用', () => {
+  const cancelButton = button(doc, 'combination-cancel', t('dialog.cancel'), () => handle.close())
+  const applyButton = button(doc, 'combination-apply is-primary', t('dialog.apply'), () => {
     void save(false)
   })
-  const okButton = button(doc, 'combination-ok is-primary', '确定', () => {
+  const okButton = button(doc, 'combination-ok is-primary', t('dialog.ok'), () => {
     void save(true)
   })
   handle.footer.append(footerError, cancelButton, applyButton, okButton)
@@ -472,8 +474,8 @@ export function openCombinationDialog(api, options = {}) {
     errorLine.title = errors.map((error) => error.message).join('\n')
     applyButton.disabled = saving || errors.length > 0
     okButton.disabled = saving || errors.length > 0
-    applyButton.textContent = saving ? '保存中…' : '应用'
-    okButton.textContent = saving ? '保存中…' : '确定'
+    applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
+    okButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
     return errors
   }
 

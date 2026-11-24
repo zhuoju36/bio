@@ -32,6 +32,8 @@
  * 保存成功（应用/确定）后不再问。
  */
 
+import { t } from './i18n.js'
+
 import {
   MATERIAL_KIND_OPTIONS,
   blankMaterialDraft,
@@ -222,11 +224,11 @@ function createDialogFrame(api, options) {
 
   const footerError = el(doc, 'span', 'defs-footer-error')
   footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const cancelButton = el(doc, 'button', 'defs-cancel', '取消')
+  const cancelButton = el(doc, 'button', 'defs-cancel', t('dialog.cancel'))
   cancelButton.type = 'button'
-  const applyButton = el(doc, 'button', 'defs-apply', '应用')
+  const applyButton = el(doc, 'button', 'defs-apply', t('dialog.apply'))
   applyButton.type = 'button'
-  const confirmButton = el(doc, 'button', 'defs-confirm is-primary', '确定')
+  const confirmButton = el(doc, 'button', 'defs-confirm is-primary', t('dialog.ok'))
   confirmButton.type = 'button'
   handle.footer.append(footerError, cancelButton, applyButton, confirmButton)
 
@@ -481,8 +483,8 @@ export function openMaterialDialog(api, options = {}) {
     paintFieldErrors(fields, validation.errors)
     fieldsError.textContent = validation.errors[0]?.message ?? ''
     setSubmitEnabled(frame, !saving && validation.errors.length === 0)
-    frame.applyButton.textContent = saving ? '保存中…' : '应用'
-    frame.confirmButton.textContent = saving ? '保存中…' : '确定'
+    frame.applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
+    frame.confirmButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
     frame.copyButton.disabled = saving
     frame.deleteButton.disabled = saving || currentId === null
     importButton.disabled = saving
@@ -660,7 +662,7 @@ export function openMaterialDialog(api, options = {}) {
     picker.style.width = '260px'
     const confirmImport = el(doc, 'button', 'defs-import-confirm-material', '导入')
     confirmImport.type = 'button'
-    const cancelImport = el(doc, 'button', 'defs-import-cancel-material', '取消')
+    const cancelImport = el(doc, 'button', 'defs-import-cancel-material', t('dialog.cancel'))
     cancelImport.type = 'button'
     const row = el(doc, 'div', 'defs-import-row-material')
     row.style.cssText = 'display:flex;align-items:center;gap:6px'
@@ -923,8 +925,8 @@ export function openSectionDialog(api, options = {}) {
     paramsError.textContent =
       validation.errors.find((error) => String(error.field).startsWith('params'))?.message ?? ''
     setSubmitEnabled(frame, !saving && unsupported === null && validation.errors.length === 0)
-    frame.applyButton.textContent = saving ? '保存中…' : '应用'
-    frame.confirmButton.textContent = saving ? '保存中…' : '确定'
+    frame.applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
+    frame.confirmButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
     frame.copyButton.disabled = saving
     frame.deleteButton.disabled = saving || currentId === null
     importButton.disabled = saving || unsupported !== null
@@ -1209,7 +1211,7 @@ export function openSectionDialog(api, options = {}) {
     picker.style.width = '260px'
     const confirmImport = el(doc, 'button', 'defs-import-confirm', '导入')
     confirmImport.type = 'button'
-    const cancelImport = el(doc, 'button', 'defs-import-cancel', '取消')
+    const cancelImport = el(doc, 'button', 'defs-import-cancel', t('dialog.cancel'))
     cancelImport.type = 'button'
     const row = el(doc, 'div', 'defs-import-row')
     row.style.cssText = 'display:flex;align-items:center;gap:6px'

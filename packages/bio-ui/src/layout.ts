@@ -11,6 +11,8 @@
  * 版本前缀让"旧值读不动"时可以直接忽略，而不是解析出一堆 NaN。
  */
 
+import { t } from './i18n.ts'
+
 /** 可以拖拽尺寸、可以折叠的槽位。 */
 export type ResizableSlotId = 'left' | 'right' | 'bottom'
 
@@ -230,11 +232,11 @@ export function parseLayoutState(
   try {
     parsed = JSON.parse(raw) as unknown
   } catch {
-    warn(`[bio-ui] 布局持久化值不是合法 JSON，已忽略：${raw.slice(0, 120)}`)
+    warn(t('bio-ui.layout.1', { p0: String(raw.slice(0, 120)) }))
     return defaultLayoutState()
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    warn('[bio-ui] 布局持久化值不是对象，已忽略')
+    warn(t('bio-ui.layout.2'))
     return defaultLayoutState()
   }
 
@@ -249,7 +251,7 @@ export function parseLayoutState(
     const value = record[slot]
     if (value === undefined) return DEFAULT_SLOT_SIZES[slot]
     if (typeof value !== 'number' || !Number.isFinite(value)) {
-      warn(`[bio-ui] 布局字段 ${slot} 不是有限数字，已用默认值 ${DEFAULT_SLOT_SIZES[slot]}`)
+      warn(t('bio-ui.layout.3', { p0: String(slot), p1: String(DEFAULT_SLOT_SIZES[slot]) }))
       return DEFAULT_SLOT_SIZES[slot]
     }
     return clampSlotSize(slot, value)
@@ -259,7 +261,7 @@ export function parseLayoutState(
     const value = collapsedRecord[slot]
     if (value === undefined) return false
     if (typeof value !== 'boolean') {
-      warn(`[bio-ui] 折叠字段 ${slot} 不是布尔值，已按展开处理`)
+      warn(t('bio-ui.layout.4', { p0: String(slot) }))
       return false
     }
     return value
@@ -275,17 +277,17 @@ export function parseLayoutState(
     const value = record['collapsedSections']
     if (value === undefined) return {}
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-      warn('[bio-ui] 分区折叠字段 collapsedSections 不是对象，已忽略')
+      warn(t('bio-ui.layout.5'))
       return {}
     }
     const result: Record<string, boolean> = {}
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
       if (key.trim() === '') {
-        warn('[bio-ui] 分区折叠字段含空分区名，已忽略')
+        warn(t('bio-ui.layout.6'))
         continue
       }
       if (typeof entry !== 'boolean') {
-        warn(`[bio-ui] 分区 ${key} 的折叠状态不是布尔值，已按展开处理`)
+        warn(t('bio-ui.layout.7', { p0: String(key) }))
         continue
       }
       if (entry) result[key] = true
@@ -302,19 +304,19 @@ export function parseLayoutState(
     const value = record['dialogs']
     if (value === undefined) return {}
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-      warn('[bio-ui] 对话框几何字段 dialogs 不是对象，已忽略')
+      warn(t('bio-ui.layout.8'))
       return {}
     }
     const result: Record<string, DialogGeometry> = {}
     for (const [id, entry] of Object.entries(value as Record<string, unknown>)) {
       if (id.trim() === '') {
-        warn('[bio-ui] 对话框几何含空 id，已忽略')
+        warn(t('bio-ui.layout.9'))
         continue
       }
       const geometry = readDialogGeometry(entry)
       if (geometry === null) {
         warn(
-          `[bio-ui] 对话框 ${id} 的几何无效（需要有限的 left/top 与正的 width/height），已忽略`,
+          t('bio-ui.layout.10', { p0: String(id) }),
         )
         continue
       }
@@ -334,7 +336,7 @@ export function parseLayoutState(
     const value = record['ribbon']
     if (value === undefined) return fallback
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-      warn('[bio-ui] 功能区字段 ribbon 不是对象，已忽略')
+      warn(t('bio-ui.layout.11'))
       return fallback
     }
     const ribbonRecord = value as Record<string, unknown>
@@ -342,13 +344,13 @@ export function parseLayoutState(
     let tab = ''
     if (tabValue !== undefined) {
       if (typeof tabValue === 'string') tab = tabValue
-      else warn('[bio-ui] 功能区字段 ribbon.tab 不是字符串，已用默认选项卡')
+      else warn(t('bio-ui.layout.12'))
     }
     const collapsedValue = ribbonRecord['collapsed']
     let collapsed = false
     if (collapsedValue !== undefined) {
       if (typeof collapsedValue === 'boolean') collapsed = collapsedValue
-      else warn('[bio-ui] 功能区字段 ribbon.collapsed 不是布尔值，已按展开处理')
+      else warn(t('bio-ui.layout.13'))
     }
     return { tab, collapsed }
   }
@@ -430,7 +432,7 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
       store.set(key, JSON.stringify(current))
     } catch (error) {
       // 隐私模式 / 配额满：界面仍要能用，只是刷新后回到默认布局
-      warn(`[bio-ui] 布局无法持久化（${String(error)}），本次变更只在当前会话有效`)
+      warn(t('bio-ui.layout.14', { p0: String(String(error)) }))
     }
   }
 
@@ -441,7 +443,7 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
       try {
         listener(current)
       } catch (error) {
-        console.error('[bio-ui] 布局监听器失败', error)
+        console.error(t('bio-ui.layout.15'), error)
       }
     }
   }
@@ -455,7 +457,7 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
 
     setSize(slot, size) {
       if (typeof size !== 'number' || !Number.isFinite(size)) {
-        warn(`[bio-ui] 忽略非有限的 ${slot} 尺寸：${String(size)}`)
+        warn(t('bio-ui.layout.16', { p0: String(slot), p1: String(String(size)) }))
         return
       }
       const nextSize = clampSlotSize(slot, size)
@@ -476,7 +478,7 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
 
     setSectionCollapsed(section, collapsed) {
       if (typeof section !== 'string' || section.trim() === '') {
-        warn('[bio-ui] 分区 key 不能为空，忽略折叠变更')
+        warn(t('bio-ui.layout.17'))
         return
       }
       const wasCollapsed = current.collapsedSections[section] === true
@@ -495,13 +497,13 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
 
     setDialogGeometry(id, geometry) {
       if (typeof id !== 'string' || id.trim() === '') {
-        warn('[bio-ui] 对话框 id 不能为空，忽略几何变更')
+        warn(t('bio-ui.layout.18'))
         return
       }
       const normalized = readDialogGeometry(geometry)
       if (normalized === null) {
         warn(
-          `[bio-ui] 对话框 ${id} 的几何无效（需要有限的 left/top 与正的 width/height），忽略`,
+          t('bio-ui.layout.19', { p0: String(id) }),
         )
         return
       }
@@ -522,7 +524,7 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
       // 参数来自浏览器/JS 调用，保留运行时检查：坏值不该把持久化写出半截对象
       const raw: unknown = state
       if (typeof raw !== 'object' || raw === null) {
-        warn('[bio-ui] 功能区状态不是对象，忽略变更')
+        warn(t('bio-ui.layout.20'))
         return
       }
       const record = raw as Record<string, unknown>
@@ -532,10 +534,10 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
       const collapsed =
         typeof collapsedValue === 'boolean' ? collapsedValue : current.ribbon.collapsed
       if (tabValue !== undefined && typeof tabValue !== 'string') {
-        warn('[bio-ui] 功能区选项卡不是字符串，保留原值')
+        warn(t('bio-ui.layout.21'))
       }
       if (collapsedValue !== undefined && typeof collapsedValue !== 'boolean') {
-        warn('[bio-ui] 功能区折叠状态不是布尔值，保留原值')
+        warn(t('bio-ui.layout.22'))
       }
       if (tab === current.ribbon.tab && collapsed === current.ribbon.collapsed) return
       commit({ ...current, ribbon: { tab, collapsed } })
@@ -559,7 +561,7 @@ function safeGet(
   try {
     return store.get(key)
   } catch (error) {
-    warn(`[bio-ui] 布局读取失败（${String(error)}），使用默认布局`)
+    warn(t('bio-ui.layout.23', { p0: String(String(error)) }))
     return null
   }
 }

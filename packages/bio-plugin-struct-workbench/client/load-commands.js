@@ -32,6 +32,8 @@
  * 写死会让"只装了另一本规范"或"改了 id"的 profile 静默生成错误组合。
  */
 
+import { t } from './i18n.js'
+
 import {
   openCaseDialog,
   openCombinationDialog,
@@ -418,7 +420,7 @@ export function createLoadCommands({
   const commands = [
     {
       id: 'struct.load.style',
-      title: '荷载样式…',
+      title: () => t('workbench.load.style'),
       tab: LOAD_TAB,
       group: '荷载定义',
       order: 10,
@@ -429,7 +431,7 @@ export function createLoadCommands({
     },
     {
       id: 'struct.load.case',
-      title: '工况…',
+      title: () => t('workbench.load.case'),
       tab: LOAD_TAB,
       group: '荷载定义',
       order: 11,
@@ -440,7 +442,7 @@ export function createLoadCommands({
     },
     {
       id: 'struct.load.combination',
-      title: '组合…',
+      title: () => t('workbench.load.combination'),
       tab: LOAD_TAB,
       group: '荷载定义',
       order: 12,
@@ -451,7 +453,7 @@ export function createLoadCommands({
     },
     {
       id: 'struct.load.generate-combinations',
-      title: '生成组合',
+      title: () => t('workbench.load.generate'),
       tab: LOAD_TAB,
       group: '荷载定义',
       order: 13,
@@ -463,7 +465,7 @@ export function createLoadCommands({
     },
     {
       id: 'struct.load.remove',
-      title: '删除荷载',
+      title: () => t('workbench.load.remove'),
       tab: LOAD_TAB,
       group: '施加',
       order: 21,

@@ -24,10 +24,27 @@
  * 同一个文档里可以同时存在（CAD 工作区面板里的 ribbon + 外壳功能区）。
  */
 
+import { t } from './i18n.ts'
+
 import { normalizeNamespacedId } from './namespace.ts'
 
 /** 按钮尺寸：大按钮（图标在上、文字在下）/ 小按钮（图标 + 文字横排）。 */
 export type RibbonButtonSize = 'large' | 'small'
+
+/**
+ * 选项卡标题：字符串（注册时快照）或函数（`refresh()` 时重新求值）。
+ *
+ * 平台自带的七个选项卡用函数——它们是界面文案，切语言要跟着变；
+ * 插件注册的选项卡仍可只给字符串，一屏内不会变的东西不必强迫写成函数。
+ */
+export type RibbonTabTitle = string | (() => string)
+
+/** 注册选项卡用的描述。 */
+export interface RibbonTabSpec {
+  readonly id: string
+  readonly title: RibbonTabTitle
+  readonly order?: number
+}
 
 /**
  * 平台默认的七个选项卡。
@@ -36,22 +53,27 @@ export type RibbonButtonSize = 'large' | 'small'
  * 这是国内结构软件（SAP2000 中文版 / MIDAS / YJK / PKPM）共同的阅读顺序：
  * 先"画"，再"定义"，再"加荷载"，然后"算"和"看"，工具类放最后。
  */
-export const PLATFORM_RIBBON_TABS: readonly { id: string; title: string }[] = [
+export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
   /**
    * 「文件」在建模之前：打开 / 保存 / 另存为 / 导入 / 导出。
    *
    * 放第一位是 Office/SAP 的共同习惯——用户找"打开"时视线扫的是最左侧。
    * 它属于**宿主级**能力（文件选择、下载由宿主实现），所以命令由宿主或工作台
    * 插件注册，平台只提供这个选项卡。
+   *
+   * 标题是**函数**：切换语言后 `ribbon.refresh()` 重新求值，不需要重建功能区。
+   * 注意 `analysis` 这个 **tab id** 对应的词条 key 是 `ribbon.tab.analyze`
+   * （R1 已定的 key 用动词形式）。两处拼写不同是唯一的一处显式映射，就写在
+   * 这里——不要在别处再拼一次 key，否则改了 key 忘了 id 会得到"空白选项卡"。
    */
-  { id: 'file', title: '文件' },
-  { id: 'model', title: '建模' },
-  { id: 'define', title: '定义' },
-  { id: 'load', title: '荷载' },
-  { id: 'analysis', title: '分析' },
-  { id: 'result', title: '结果' },
-  { id: 'view', title: '视图' },
-  { id: 'tools', title: '工具' },
+  { id: 'file', title: () => t('ribbon.tab.file') },
+  { id: 'model', title: () => t('ribbon.tab.model') },
+  { id: 'define', title: () => t('ribbon.tab.define') },
+  { id: 'load', title: () => t('ribbon.tab.load') },
+  { id: 'analysis', title: () => t('ribbon.tab.analyze') },
+  { id: 'result', title: () => t('ribbon.tab.result') },
+  { id: 'view', title: () => t('ribbon.tab.view') },
+  { id: 'tools', title: () => t('ribbon.tab.tools') },
 ]
 
 /**
@@ -173,7 +195,7 @@ export interface RibbonState {
 /** {@link createRibbon} 的选项。 */
 export interface RibbonOptions {
   /** 选项卡（顺序即显示顺序）。 */
-  readonly tabs: readonly { id: string; title: string }[]
+  readonly tabs: readonly RibbonTabSpec[]
   /** 默认选项卡 id；缺省用第一个。 */
   readonly defaultTab?: string
   /** 初始是否折叠；缺省展开。 */
@@ -219,7 +241,7 @@ export interface Ribbon {
   /** 注册一条命令，返回注销函数（重复 id 抛错）。 */
   registerCommand(command: RibbonCommand | RibbonDropdownCommand): () => void
   /** 注册一个选项卡，返回注销函数（重复 id 抛错）。 */
-  registerTab(tab: { id: string; title: string; order?: number }): () => void
+  registerTab(tab: RibbonTabSpec): () => void
   /** 切换选项卡；未知 id 告警并忽略。 */
   setActiveTab(id: string): void
   /** 折叠/展开内容区。 */
@@ -289,11 +311,45 @@ interface CommandEntry {
 /** 一个选项卡的运行时状态。 */
 interface TabEntry {
   readonly id: string
-  readonly title: string
+  /** 最近一次求值后的标题（`refresh()` 会刷新函数标题）。 */
+  title: string
+  /** 标题来源：函数在 `refresh()` 时重新求值；字符串保持不变。 */
+  readonly titleSource: RibbonTabTitle
   readonly order: number
   readonly seq: number
   readonly button: HTMLButtonElement
   readonly panel: HTMLElement
+}
+
+/**
+ * 求值一个选项卡标题。
+ *
+ * 函数标题可能来自插件（JS，没有类型保证）。抛错或返回空时**回退到 id**：
+ * 选项卡还在、还能点，工具里能看到是哪个 id 出了问题——比空白标签好定位。
+ * 告警只在真的求值失败时打，不在每次 refresh 都打一遍（用 Set 去重）。
+ */
+function resolveTabTitle(
+  source: RibbonTabTitle,
+  id: string,
+  warn: (message: string) => void,
+  warned: Set<string>,
+): string {
+  if (typeof source === 'string') return source
+  try {
+    const text = source()
+    if (typeof text === 'string' && text.trim() !== '') return text.trim()
+  } catch (error) {
+    if (!warned.has(id)) {
+      warned.add(id)
+      warn(t('bio-ui.ribbon.1', { p0: String(id), p1: String(describeError(error)) }))
+    }
+    return id
+  }
+  if (!warned.has(id)) {
+    warned.add(id)
+    warn(t('bio-ui.ribbon.2', { p0: String(id) }))
+  }
+  return id
 }
 
 /** 按钮的可用性评估结果。 */
@@ -309,7 +365,7 @@ const DEFAULT_ORDER = 100
 function readOrder(value: unknown, warn: (message: string) => void, kind: string): number {
   if (value === undefined) return DEFAULT_ORDER
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    warn(`[bio-ui] ${kind} 的 order 不是有限数字，已用默认值 ${DEFAULT_ORDER}`)
+    warn(t('bio-ui.ribbon.3', { p0: String(kind), p1: String(DEFAULT_ORDER) }))
     return DEFAULT_ORDER
   }
   return value
@@ -333,9 +389,9 @@ function resolveTitle(command: RibbonCommand, id: string, warn: (m: string) => v
   try {
     const text = title()
     if (typeof text === 'string' && text.trim() !== '') return text
-    warn(`[bio-ui] 功能区命令 ${id} 的标题函数返回空值，已退回 id`)
+    warn(t('bio-ui.ribbon.4', { p0: String(id) }))
   } catch (error) {
-    warn(`[bio-ui] 功能区命令 ${id} 的标题函数抛错：${describeError(error)}`)
+    warn(t('bio-ui.ribbon.5', { p0: String(id), p1: String(describeError(error)) }))
   }
   return id
 }
@@ -367,18 +423,18 @@ function isWithin(node: unknown, ancestor: unknown): boolean {
  */
 function readDropdownChoice(item: unknown, id: string, warn: (m: string) => void): RibbonChoice | null {
   if (item === null || typeof item !== 'object') {
-    warn(`[bio-ui] 功能区命令 ${id} 的候选项不是对象，已跳过`)
+    warn(t('bio-ui.ribbon.6', { p0: String(id) }))
     return null
   }
   // 断言说明：只读未知对象的两个字段，下面逐项做运行时类型检查。
   const value: unknown = (item as { value?: unknown }).value
   const label: unknown = (item as { label?: unknown }).label
   if (typeof value !== 'string' || value === '') {
-    warn(`[bio-ui] 功能区命令 ${id} 的候选项缺少非空 value，已跳过`)
+    warn(t('bio-ui.ribbon.7', { p0: String(id) }))
     return null
   }
   if (typeof label !== 'string' || label.trim() === '') {
-    warn(`[bio-ui] 功能区命令 ${id} 的候选项 ${value} 缺少 label，已跳过`)
+    warn(t('bio-ui.ribbon.8', { p0: String(id), p1: String(value) }))
     return null
   }
   return { value, label }
@@ -394,18 +450,18 @@ function readDropdownSpec(
   const rawKind: unknown = (command as { kind?: unknown }).kind
   if (rawKind === undefined) return null
   if (rawKind !== 'dropdown') {
-    warn(`[bio-ui] 功能区命令 ${command.id} 的 kind=${JSON.stringify(rawKind)} 未知，按普通按钮处理`)
+    warn(t('bio-ui.ribbon.9', { p0: String(command.id), p1: String(JSON.stringify(rawKind)) }))
     return null
   }
   const spec = command as RibbonDropdownCommand
   if (typeof spec.options !== 'function') {
-    throw new Error(`功能区下拉命令 ${command.id} 缺少 options()（返回候选项数组）`)
+    throw new Error(t('bio-ui.ribbon.10', { p0: String(command.id) }))
   }
   if (typeof spec.selected !== 'function') {
-    throw new Error(`功能区下拉命令 ${command.id} 缺少 selected()（返回当前选中值）`)
+    throw new Error(t('bio-ui.ribbon.11', { p0: String(command.id) }))
   }
   if (typeof spec.select !== 'function') {
-    throw new Error(`功能区下拉命令 ${command.id} 缺少 select(value)（选中回调）`)
+    throw new Error(t('bio-ui.ribbon.12', { p0: String(command.id) }))
   }
   return spec
 }
@@ -420,7 +476,7 @@ function readDropdownSpec(
 export function createRibbon(options: RibbonOptions): Ribbon {
   const warn = options.warn ?? ((message: string) => console.warn(message))
   const notify =
-    options.notify ?? ((message: string) => console.info(`[bio-ui] 功能区：${message}`))
+    options.notify ?? ((message: string) => console.info(t('bio-ui.ribbon.13', { p0: String(message) })))
 
   // ── 文档与样式 ──────────────────────────────────────────────
   //
@@ -433,7 +489,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const requestedDocument: Document | undefined = options.doc ?? globalDocument
   if (requestedDocument === undefined) {
     throw new Error(
-      'createRibbon 需要一个 Document：请在浏览器里运行，或通过 options.doc 注入',
+      t('bio-ui.ribbon.14'),
     )
   }
   // 重新声明成非可选：下面的下拉辅助函数是嵌套函数声明，TypeScript 不会把
@@ -535,16 +591,18 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     body.hidden = collapsed
     body.setAttribute('aria-hidden', String(collapsed))
     collapseButton.textContent = collapsed ? '⌄' : '⌃'
-    collapseButton.title = collapsed ? '展开功能区（Ctrl+F1）' : '折叠功能区（Ctrl+F1）'
+    collapseButton.title = collapsed ? t('ribbon.expand') : t('ribbon.collapse')
     collapseButton.setAttribute('aria-expanded', String(!collapsed))
   }
 
-  const makeTab = (spec: { id: string; title: string; order: number }): TabEntry => {
+  const makeTab = (spec: { id: string; title: RibbonTabTitle; order: number }): TabEntry => {
     const button = doc.createElement('button')
     button.type = 'button'
     button.className = 'bio-shell-ribbon-tab'
     button.dataset['tab'] = spec.id
-    button.textContent = spec.title
+    const tabWarnings = new Set<string>()
+    const initialTitle = resolveTabTitle(spec.title, spec.id, warn, tabWarnings)
+    button.textContent = initialTitle
     button.setAttribute('role', 'tab')
     button.addEventListener('click', () => setActiveTab(spec.id))
     // 双击选项卡 = 折叠/展开（Office/SAP2000 的习惯）
@@ -554,12 +612,13 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     panel.className = 'bio-shell-ribbon-panel'
     panel.dataset['tab'] = spec.id
     panel.setAttribute('role', 'tabpanel')
-    panel.setAttribute('aria-label', spec.title)
+    panel.setAttribute('aria-label', initialTitle)
 
     seq += 1
     const entry: TabEntry = {
       id: spec.id,
-      title: spec.title,
+      title: initialTitle,
+      titleSource: spec.title,
       order: spec.order,
       seq,
       button,
@@ -572,16 +631,20 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const initialTabs = new Map<string, TabEntry>()
   for (const rawTab of options.tabs) {
     const id = typeof rawTab?.id === 'string' ? rawTab.id.trim() : ''
-    const title = typeof rawTab?.title === 'string' ? rawTab.title.trim() : ''
-    if (id === '' || title === '') {
-      warn('[bio-ui] 功能区选项卡缺少 id 或标题，已跳过')
+    const rawTitle: unknown = rawTab?.title
+    if (id === '' || (typeof rawTitle !== 'string' && typeof rawTitle !== 'function')) {
+      warn(t('bio-ui.ribbon.16'))
+      continue
+    }
+    if (typeof rawTitle === 'string' && rawTitle.trim() === '') {
+      warn(t('bio-ui.ribbon.16'))
       continue
     }
     if (initialTabs.has(id)) {
-      warn(`[bio-ui] 功能区选项卡 id 重复：${id}，已跳过后一个`)
+      warn(t('bio-ui.ribbon.17', { p0: String(id) }))
       continue
     }
-    const entry = makeTab({ id, title, order: DEFAULT_ORDER })
+    const entry = makeTab({ id, title: rawTitle as RibbonTabTitle, order: DEFAULT_ORDER })
     initialTabs.set(id, entry)
     tabs.push(entry)
     body.append(entry.panel)
@@ -592,8 +655,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     requestedTab === undefined ? undefined : initialTabs.get(requestedTab)
   if (requestedTab !== undefined && requestedEntry === undefined) {
     warn(
-      `[bio-ui] 功能区默认选项卡 ${requestedTab} 不存在，已改用第一个选项卡` +
-        '（可能是持久化值过期，或选项卡还没注册）',
+      t('bio-ui.ribbon.18', { p0: String(requestedTab) }) +
+        t('bio-ui.ribbon.19'),
     )
   }
   activeTab = requestedEntry?.id ?? tabs[0]?.id ?? ''
@@ -632,8 +695,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
         if (command.enabled(ctx) === false) disabled = true
       } catch (error) {
         disabled = true
-        reason = `可用性检查失败：${describeError(error)}`
-        warn(`[bio-ui] 功能区命令 ${entry.id} 的 enabled() 抛错：${describeError(error)}`)
+        reason = t('bio-ui.ribbon.30', { p0: String(describeError(error)) })
+        warn(t('bio-ui.ribbon.31', { p0: String(entry.id), p1: String(describeError(error)) }))
       }
     }
 
@@ -644,7 +707,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
           if (typeof custom === 'string' && custom.trim() !== '') reason = custom
         } catch (error) {
           warn(
-            `[bio-ui] 功能区命令 ${entry.id} 的 disabledReason() 抛错：${describeError(error)}`,
+            t('bio-ui.ribbon.32', { p0: String(entry.id), p1: String(describeError(error)) }),
           )
         }
       }
@@ -652,20 +715,20 @@ export function createRibbon(options: RibbonOptions): Ribbon {
         reason =
           optionsError === null
             ? '没有可选项'
-            : `选项加载失败：${optionsError}`
+            : t('bio-ui.ribbon.38', { p0: String(optionsError) })
       }
       return { disabled: true, tooltip: reason }
     }
 
     if (optionsError !== null) {
-      return { disabled: false, tooltip: `${title}（选项加载失败：${optionsError}）` }
+      return { disabled: false, tooltip: t('bio-ui.ribbon.24', { p0: String(title), p1: String(optionsError) }) }
     }
 
     const selected = control?.selected
     const selectedLabel =
       control?.options.find((choice) => choice.value === selected)?.label ??
-      (selected !== undefined && selected !== '' ? selected : '未选择')
-    return { disabled: false, tooltip: `${title}（当前：${selectedLabel}）` }
+      (selected !== undefined && selected !== '' ? selected : t('bio-ui.ribbon.25'))
+    return { disabled: false, tooltip: t('bio-ui.ribbon.26', { p0: String(title), p1: String(selectedLabel) }) }
   }
 
   const evaluate = (entry: CommandEntry): ButtonState => {
@@ -680,10 +743,10 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       const note =
         typeof command.planned === 'string' && command.planned.trim() !== ''
           ? command.planned.trim()
-          : '功能待接入'
-      let tooltip = `规划中：${note}`
+          : t('bio-ui.ribbon.27')
+      let tooltip = t('bio-ui.ribbon.28', { p0: String(note) })
       if (command.shortcut !== undefined && command.shortcut.trim() !== '') {
-        tooltip += `（快捷键 ${command.shortcut}）`
+        tooltip += t('bio-ui.ribbon.29', { p0: String(command.shortcut) })
       }
       return { disabled: true, tooltip }
     }
@@ -696,8 +759,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       } catch (error) {
         // 可用性判断是插件代码：它抛错时宁可禁用并报告，也不要让点击路径 TypeError
         disabled = true
-        reason = `可用性检查失败：${describeError(error)}`
-        warn(`[bio-ui] 功能区命令 ${entry.id} 的 enabled() 抛错：${describeError(error)}`)
+        reason = t('bio-ui.ribbon.30', { p0: String(describeError(error)) })
+        warn(t('bio-ui.ribbon.31', { p0: String(entry.id), p1: String(describeError(error)) }))
       }
     }
     if (disabled && reason === undefined && typeof command.disabledReason === 'function') {
@@ -706,7 +769,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
         if (typeof custom === 'string' && custom.trim() !== '') reason = custom
       } catch (error) {
         warn(
-          `[bio-ui] 功能区命令 ${entry.id} 的 disabledReason() 抛错：${describeError(error)}`,
+          t('bio-ui.ribbon.32', { p0: String(entry.id), p1: String(describeError(error)) }),
         )
       }
     }
@@ -716,7 +779,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
         ? `（${command.shortcut}）`
         : ''
     const tooltip = disabled
-      ? (reason ?? `${resolveTitle(command, entry.id, warn)}（当前不可用）`)
+      ? (reason ?? t('bio-ui.ribbon.33', { p0: String(resolveTitle(command, entry.id, warn)) }))
       : `${resolveTitle(command, entry.id, warn)}${shortcut}`
     return { disabled, tooltip }
   }
@@ -737,7 +800,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       entry.command.run?.(context())
     } catch (error) {
       // 命令失败要如实报告；不能因为一个命令炸掉整个功能区
-      const message = `命令「${entry.command.title}」执行失败：${describeError(error)}`
+      const message = t('bio-ui.ribbon.34', { p0: String(entry.command.title), p1: String(describeError(error)) })
       notify(message)
       console.error(`[bio-ui] ${message}`)
     }
@@ -773,7 +836,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     }
 
     const choices: RibbonChoice[] = []
-    if (error === null && !Array.isArray(raw)) error = 'options() 没有返回数组'
+    if (error === null && !Array.isArray(raw)) error = t('bio-ui.ribbon.35')
     if (error === null) {
       for (const item of raw as readonly unknown[]) {
         const choice = readDropdownChoice(item, entry.id, warn)
@@ -783,7 +846,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
 
     if (error !== null) {
       if (control.optionsWarnedFor !== error) {
-        warn(`[bio-ui] 功能区命令 ${entry.id} 的 options() 抛错：${error}`)
+        warn(t('bio-ui.ribbon.36', { p0: String(entry.id), p1: String(error) }))
         control.optionsWarnedFor = error
       }
     } else {
@@ -799,7 +862,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     } catch (caught) {
       const message = describeError(caught)
       if (control.selectedWarnedFor !== message) {
-        warn(`[bio-ui] 功能区命令 ${entry.id} 的 selected() 抛错：${message}`)
+        warn(t('bio-ui.ribbon.37', { p0: String(entry.id), p1: String(message) }))
         control.selectedWarnedFor = message
       }
     }
@@ -896,7 +959,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       const error = doc.createElement('div')
       error.className = 'bio-shell-ribbon-menu-error'
       error.setAttribute('role', 'alert')
-      error.textContent = `选项加载失败：${control.optionsError}`
+      error.textContent = t('bio-ui.ribbon.38', { p0: String(control.optionsError) })
       control.menu.append(error)
       setActiveItem(entry, -1)
       return
@@ -905,7 +968,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     if (control.options.length === 0) {
       const empty = doc.createElement('div')
       empty.className = 'bio-shell-ribbon-menu-empty'
-      empty.textContent = '没有可选项'
+      empty.textContent = t('bio-ui.ribbon.39')
       control.menu.append(empty)
       setActiveItem(entry, -1)
       return
@@ -999,7 +1062,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     try {
       spec.select(option.value)
     } catch (error) {
-      const message = `命令「${resolveTitle(entry.command, entry.id, warn)}」选择失败：${describeError(error)}`
+      const message = t('bio-ui.ribbon.40', { p0: String(resolveTitle(entry.command, entry.id, warn)), p1: String(describeError(error)) })
       notify(message)
       console.error(`[bio-ui] ${message}`)
     }
@@ -1262,7 +1325,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     if (destroyed || id === activeTab) return
     const target = tabs.find((tab) => tab.id === id)
     if (target === undefined) {
-      warn(`[bio-ui] 未知功能区选项卡：${id}（命令应注册到已存在的选项卡）`)
+      warn(t('bio-ui.ribbon.41', { p0: String(id) }))
       return
     }
     activeTab = id
@@ -1286,17 +1349,17 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   }
 
   const registerCommand = (command: RibbonCommand | RibbonDropdownCommand): () => void => {
-    if (destroyed) throw new Error('功能区已销毁，不能再注册命令')
+    if (destroyed) throw new Error(t('bio-ui.ribbon.42'))
 
     // 参数来自插件（JS），逐个字段检查而不是信任 TypeScript 注解
     if (typeof command !== 'object' || command === null) {
-      throw new Error('功能区命令必须是对象')
+      throw new Error(t('bio-ui.ribbon.43'))
     }
     const rawId: unknown = command.id
     if (typeof rawId !== 'string' || rawId.trim() === '') {
-      throw new Error('功能区命令的 id 不能为空（形式：<plugin-id>.<name>）')
+      throw new Error(t('bio-ui.ribbon.44'))
     }
-    const id = normalizeNamespacedId(rawId, { kind: '功能区命令 id', warn })
+    const id = normalizeNamespacedId(rawId, { kind: t('bio-ui.ribbon.45'), warn })
     const rawTitle: unknown = command.title
     const titleIsFunction = typeof rawTitle === 'function'
     if (titleIsFunction) {
@@ -1304,20 +1367,20 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       try {
         const probe = (rawTitle as () => unknown)()
         if (typeof probe !== 'string' || probe.trim() === '') {
-          throw new Error('title() 返回空值')
+          throw new Error(t('bio-ui.ribbon.46'))
         }
       } catch (error) {
-        throw new Error(`功能区命令 ${id} 的标题函数不可用：${describeError(error)}`)
+        throw new Error(t('bio-ui.ribbon.47', { p0: String(id), p1: String(describeError(error)) }))
       }
     } else if (typeof rawTitle !== 'string' || rawTitle.trim() === '') {
-      throw new Error(`功能区命令 ${id} 缺少标题`)
+      throw new Error(t('bio-ui.ribbon.48', { p0: String(id) }))
     }
     const group = typeof command.group === 'string' ? command.group.trim() : ''
     if (group === '') {
-      throw new Error(`功能区命令 ${id} 缺少分组名（group）`)
+      throw new Error(t('bio-ui.ribbon.49', { p0: String(id) }))
     }
     if (commands.has(id)) {
-      throw new Error(`功能区命令 id 重复：${id}`)
+      throw new Error(t('bio-ui.ribbon.50', { p0: String(id) }))
     }
 
     // 下拉命令的要求比按钮多（options/selected/select 三个函数），注册时就检查：
@@ -1331,14 +1394,14 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       const last = tabs[tabs.length - 1]
       if (last === undefined) {
         warn(
-          `[bio-ui] 功能区还没有任何选项卡，命令 ${id} 暂时无法显示；` +
-            '请先注册选项卡（或在外壳里使用默认的七个选项卡）',
+          t('bio-ui.ribbon.51', { p0: String(id) }) +
+            t('bio-ui.ribbon.52'),
         )
         return () => {}
       }
       warn(
-        `[bio-ui] 功能区命令 ${id} 的选项卡 ${JSON.stringify(requested)} 不存在，` +
-          `已放到最后一个选项卡「${last.title}」；请把命令注册到已存在的选项卡`,
+        t('bio-ui.ribbon.53', { p0: String(id), p1: String(JSON.stringify(requested)) }) +
+          t('bio-ui.ribbon.54', { p0: String(last.title) }),
       )
       tabId = last.id
     }
@@ -1347,7 +1410,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     let size: RibbonButtonSize = 'large'
     if (rawSize !== undefined) {
       if (rawSize === 'large' || rawSize === 'small') size = rawSize
-      else warn(`[bio-ui] 功能区命令 ${id} 的 size 未知（${String(rawSize)}），已用 large`)
+      else warn(t('bio-ui.ribbon.55', { p0: String(id), p1: String(String(rawSize)) }))
     }
 
     seq += 1
@@ -1365,7 +1428,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       label: null,
       tab: tabId,
       group,
-      order: readOrder(command.order, warn, `功能区命令 ${id}`),
+      order: readOrder(command.order, warn, t('bio-ui.ribbon.56', { p0: String(id) })),
       seq,
       button: null,
       dropdown: null,
@@ -1380,25 +1443,28 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     }
   }
 
-  const registerTab = (tab: { id: string; title: string; order?: number }): (() => void) => {
-    if (destroyed) throw new Error('功能区已销毁，不能再注册选项卡')
+  const registerTab = (tab: RibbonTabSpec): (() => void) => {
+    if (destroyed) throw new Error(t('bio-ui.ribbon.57'))
     if (typeof tab !== 'object' || tab === null) {
-      throw new Error('功能区选项卡必须是对象')
+      throw new Error(t('bio-ui.ribbon.58'))
     }
     const rawId: unknown = tab.id
     const rawTitle: unknown = tab.title
     if (typeof rawId !== 'string' || rawId.trim() === '') {
-      throw new Error('功能区选项卡 id 不能为空')
+      throw new Error(t('bio-ui.ribbon.59'))
     }
-    if (typeof rawTitle !== 'string' || rawTitle.trim() === '') {
-      throw new Error(`功能区选项卡 ${rawId} 缺少标题`)
+    if (
+      (typeof rawTitle !== 'string' && typeof rawTitle !== 'function') ||
+      (typeof rawTitle === 'string' && rawTitle.trim() === '')
+    ) {
+      throw new Error(t('bio-ui.ribbon.60', { p0: String(rawId) }))
     }
     const id = rawId.trim()
-    const title = rawTitle.trim()
+    const titleSource = rawTitle as RibbonTabTitle
     if (tabs.some((candidate) => candidate.id === id)) {
-      throw new Error(`功能区选项卡 id 重复：${id}`)
+      throw new Error(t('bio-ui.ribbon.61', { p0: String(id) }))
     }
-    const entry = makeTab({ id, title, order: readOrder(tab.order, warn, '功能区选项卡') })
+    const entry = makeTab({ id, title: titleSource, order: readOrder(tab.order, warn, t('bio-ui.ribbon.62')) })
     insertTab(entry)
     body.append(entry.panel)
     syncTabBar()
@@ -1424,14 +1490,14 @@ export function createRibbon(options: RibbonOptions): Ribbon {
         if (command.tab !== id) continue
         if (fallback === undefined) {
           warn(
-            `[bio-ui] 功能区选项卡 ${id} 已注销且没有其它选项卡，` +
-              `命令 ${command.id} 暂时无法显示`,
+            t('bio-ui.ribbon.63', { p0: String(id) }) +
+              t('bio-ui.ribbon.64', { p0: String(command.id) }),
           )
           continue
         }
         command.tab = fallback.id
         warn(
-          `[bio-ui] 功能区选项卡 ${id} 已注销，命令 ${command.id} 已移到「${fallback.title}」`,
+          t('bio-ui.ribbon.65', { p0: String(id), p1: String(command.id), p2: String(fallback.title) }),
         )
       }
       if (activeTab === id) {
@@ -1445,6 +1511,17 @@ export function createRibbon(options: RibbonOptions): Ribbon {
 
   const refresh = (): void => {
     if (destroyed) return
+    // 选项卡标题也是界面文案（语言切换后要变）。只在真的求值出不同文字时
+    // 才写 DOM——refresh 会被求解/选择变化频繁调用。
+    for (const tab of tabs) {
+      if (typeof tab.titleSource !== 'function') continue
+      const next = resolveTabTitle(tab.titleSource, tab.id, warn, new Set<string>())
+      if (tab.title === next) continue
+      tab.title = next
+      tab.button.textContent = next
+      tab.panel.setAttribute('aria-label', next)
+    }
+    applyCollapsed()
     for (const entry of commands.values()) {
       // 下拉命令：refresh 重新求值 options()/selected()（工况会随求解变化），
       // 标签与可用性都在 syncDropdown() 里一次算完。

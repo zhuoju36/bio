@@ -29,6 +29,9 @@ importers:
       '@zhuoju36/bio-host':
         specifier: workspace:*
         version: link:../../packages/bio-host
+      '@zhuoju36/bio-i18n':
+        specifier: workspace:*
+        version: link:../../packages/bio-i18n
       '@zhuoju36/bio-plugin-ai':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-ai
@@ -188,6 +191,9 @@ importers:
       '@zhuoju36/bio-draft':
         specifier: workspace:*
         version: link:../bio-draft
+      '@zhuoju36/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@zhuoju36/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
@@ -244,6 +250,9 @@ importers:
 
   packages/bio-plugin-struct-workbench:
     dependencies:
+      '@zhuoju36/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@zhuoju36/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
@@ -329,6 +338,9 @@ importers:
       '@zhuoju36/bio-core':
         specifier: workspace:*
         version: link:../bio-core
+      '@zhuoju36/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
 
 packages:
 
