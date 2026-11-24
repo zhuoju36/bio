@@ -19,6 +19,7 @@ import {
 import type {
   AnalysisConfig,
   DocumentIssue,
+  DocumentLink,
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMember,
@@ -75,6 +76,83 @@ function withSection(member: StructMember, sectionId: number | undefined): Struc
 function withMaterial(member: StructMember, materialId: number | undefined): StructMember {
   const { materialId: _omitted, ...rest } = member
   return materialId === undefined ? rest : { ...rest, materialId }
+}
+
+/**
+ * 整体替换文档的 Link 集合；`undefined` 表示**删除该可选字段**。
+ *
+ * `ProjectDocument.links` 是可选的：撤销"新建第一条 Link"必须回到"没有
+ * `links` 键"的状态，而不是留一个空数组，否则 `from(snapshot(store))` 往返
+ * 会多出一个字段（与 `withSection` 的理由相同）。
+ */
+function withLinks(
+  document: ProjectDocument,
+  links: readonly DocumentLink[] | undefined,
+): ProjectDocument {
+  const { links: _omitted, ...rest } = document
+  return links === undefined ? rest : { ...rest, links }
+}
+
+/**
+ * 把 `updateLink` 的 patch 合并进已有 Link，返回**尚未校验**的完整定义。
+ *
+ * 返回 `unknown` 而不是 `Omit<DocumentLink, 'id'>`：patch 来自运行时（HTTP /
+ * 手写 JSON），字段形状只有 `#assertLinkDefinition` 能确认。先合并、再让入口
+ * 守卫校验整条定义，避免"只校验这次改的字段"漏掉旧字段（例如文档里本来就有
+ * 一条坏刚度，只改坐标时不该放过它）。
+ */
+function mergeLinkDefinition(previous: DocumentLink, patch: unknown): unknown {
+  if (!isRecord(patch)) {
+    throw new Error(
+      `updateLink 的 patch 必须是对象（实际 ${describeValue(patch)}）；` +
+        "请传入 { name?, positions?, stiffness? }，例如 { stiffness: [0,0,1e6,0,0,0] }。",
+    )
+  }
+  const allowed = new Set(['name', 'positions', 'stiffness'])
+  const unknownKeys = Object.keys(patch).filter((key) => !allowed.has(key))
+  if (unknownKeys.length > 0) {
+    throw new Error(
+      `updateLink 的 patch 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；` +
+        '可改字段只有 name / positions / stiffness。拼错的键不会被静默忽略——' +
+        '否则你会以为改成功了，而文档其实没变。',
+    )
+  }
+
+  let name = previous.name
+  if (Object.hasOwn(patch, 'name')) {
+    const raw: unknown = patch['name']
+    if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+      // 空串也是"清除"：`exactOptionalPropertyTypes` 下 `Partial` 的可选键不能
+      // 显式写 `undefined`，HTTP 层用空串当清除哨兵（见 `parseLinkPatch`）。
+      name = undefined
+    } else if (typeof raw === 'string') {
+      name = raw
+    } else {
+      throw new Error(
+        `updateLink 的 name=${describeValue(raw)} 不是非空字符串；` +
+          '要清除名称请传 name: null / 空串（或省略 name 表示不修改）。',
+      )
+    }
+  }
+
+  // 省略（或显式 undefined）= 不修改：`positions` / `stiffness` 是必填字段，
+  // "改成 undefined" 本身就是类型错误，把它当作"这次不改"比静默写坏文档安全。
+  const positions: unknown = Object.hasOwn(patch, 'positions')
+    ? patch['positions'] === undefined
+      ? previous.positions
+      : patch['positions']
+    : previous.positions
+  const stiffness: unknown = Object.hasOwn(patch, 'stiffness')
+    ? patch['stiffness'] === undefined
+      ? previous.stiffness
+      : patch['stiffness']
+    : previous.stiffness
+
+  return {
+    ...(name === undefined ? {} : { name }),
+    positions,
+    stiffness,
+  }
 }
 
 /**
@@ -424,6 +502,9 @@ function maxEntityId(model: StructModel): number {
       : requireCollection(model.materials, 'materials'),
     model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
     model.supports === undefined ? [] : requireCollection(model.supports, 'supports'),
+    // Link 与支座一样是独立实体，共用文档级 nextId 高水位：漏掉它会让
+    // `#assertNextIdFresh` 与 `normalizeDocument` 发出已被 Link 占用的编号。
+    model.links === undefined ? [] : requireCollection(model.links, 'links'),
     model.patterns === undefined ? [] : requireCollection(model.patterns, 'patterns'),
     // 工况与组合在 v4 里**没有实体 id**（ADR-0024 §1/§4）：名字就是身份键，
     // 不参与 nextId 高水位，也不参与 id 查重。
@@ -459,6 +540,9 @@ function normalizeDocument(model: StructModel): ProjectDocument {
       model.materials === undefined ? [] : requireCollection(model.materials, 'materials'),
     groups: model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
     supports: model.supports === undefined ? [] : requireCollection(model.supports, 'supports'),
+    // 与 `isolatedNodes` 同一取舍：缺省 = 没有 Link；写进来是为了新建最小模型
+    // 也能带初始 Link 且 `snapshot()` 往返不丢字段。
+    ...(model.links === undefined ? {} : { links: requireCollection(model.links, 'links') }),
     // 可选字段：缺省 = 没有孤立结点。写进来是为了"新建最小模型 → snapshot()"
     // 往返时字段不丢（打开已有文档的路径由 isProjectDocument 分支原样保留）。
     ...(model.isolatedNodes === undefined
@@ -918,6 +1002,16 @@ export class StructModelStore {
   /** 按 id 取支座。 */
   getSupport(id: number): Support | undefined {
     return findBy(this.#doc.supports, id)
+  }
+
+  /** 全部 Link（两结点之间的线性连接；不是构件，不派生 frame/shell）。 */
+  links(): readonly DocumentLink[] {
+    return this.#doc.links ?? []
+  }
+
+  /** 按 id 取 Link。 */
+  getLink(id: number): DocumentLink | undefined {
+    return findBy(this.links(), id)
   }
 
   /**
@@ -1584,6 +1678,201 @@ export class StructModelStore {
         this.#invalidateResult()
         return () => {
           this.#doc = { ...this.#doc, supports: before }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /* ─────────────────────────── Link CRUD ─────────────────────────── */
+
+  /**
+   * 新建 Link（两结点之间的线性连接），返回分配到的 id。
+   *
+   * ## 与支座 / 构件同构，但 Link 不是构件
+   *
+   * Link 是独立实体：没有截面、材料、自重，派生的是内核 `link` 单元而不是
+   * `frame3d` / `shell4`（见 `DocumentLink`）。它改变 IR 的单元集合与整体刚度，
+   * 但不在 `member → element` 依赖链上，所以与支座一样显式让**结果**失效。
+   *
+   * ## 入口守卫
+   *
+   * 与校验器的 `checkLinks` 同口径，只拦**会让文档不可重开或不可派生**的问题：
+   *  - `positions` 必须是两个三维有限点；
+   *  - `stiffness` 必须是 6 个有限非负数，且不能全为 0（0 = 该分量不连接，
+   *    六个都 0 = 建了一条什么也不连的 Link）。
+   *
+   * **两个端点量化到同一结点不在入口拦截**：内核接受同结点自连接（刚度贡献
+   * 为零），派生会给 `link-self-connection` warning。把它当错误会让"先建、
+   * 再挪坐标"的编辑路径永远走不通，而 warning 已说明它不生效。
+   *
+   * id 走契约包的 `allocateEntityId`（单一 `nextId` 高水位），删除不回退；
+   * 一次调用 = 一个撤销步。
+   */
+  addLink(definition: Omit<DocumentLink, 'id'>): number {
+    this.#assertLinkDefinition(definition)
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.#runCommand(
+      defineCommand('新建 Link', () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const link: DocumentLink = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          links: [...(before.links ?? []), link],
+        }
+        this.#invalidateResult()
+        return () => {
+          // 撤销"新建"要把计数器一起退回去（理由同 `addMember`：重做必须复用
+          // 同一个 id，而撤销栈里的其它命令仍按旧 id 引用它）。`links` 若原本
+          // 不存在，要用 `withLinks(undefined)` 把键**整个删掉**，而不是留一个
+          // 空数组——否则 `from(snapshot(store))` 往返会多出一个字段。
+          this.#doc = withLinks(
+            {
+              ...this.#doc,
+              nextId: before.nextId,
+            },
+            before.links,
+          )
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /**
+   * **批量**新建 Link——一条命令、一次撤销步，返回的 id 与入参顺序一致。
+   *
+   * 与逐条 {@link addLink} 同一套入口守卫；先全量校验、再写入，任一条非法时
+   * **一条都不写**，错误一次列全。
+   *
+   * 批内不做"同一对结点"检查：两条端点相同的 Link 是**并联弹簧**，物理上
+   * 合法（刚度相加），与"同一结点两个支座"（重复约束）不是一回事。
+   *
+   * @throws 任意一条非法时抛出（消息列出全部问题）；此时文档与命令栈都没有变化。
+   */
+  addLinks(definitions: readonly Omit<DocumentLink, 'id'>[]): readonly number[] {
+    if (!Array.isArray(definitions) || definitions.length === 0) {
+      throw new Error(
+        '批量新建 Link 必须至少给出一条 Link（definitions 不能是空数组）；' +
+          '没有要建的东西就不该占用一个撤销步。',
+      )
+    }
+
+    const problems: string[] = []
+    for (const [index, definition] of definitions.entries()) {
+      try {
+        this.#assertLinkDefinition(definition)
+      } catch (error) {
+        problems.push(
+          `definitions[${index}] 非法：${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+    if (problems.length > 0) {
+      throw new Error(
+        `批量新建 Link 被拒绝（${problems.length} 项问题，一条都没有写入）：\n` +
+          problems.map((problem) => `- ${problem}`).join('\n') +
+          '\n请修正上述定义后重试；文档与撤销栈都没有变化。',
+      )
+    }
+    this.#assertNextIdFresh()
+
+    let createdIds: readonly number[] = []
+    this.#runCommand(
+      defineCommand(`批量新建 ${definitions.length} 条 Link`, () => {
+        const before = this.#doc
+        const ids: number[] = []
+        const added: DocumentLink[] = []
+        let cursor = before.nextId
+        for (const definition of definitions) {
+          const allocation = allocateEntityId({ nextId: cursor })
+          ids.push(allocation.id)
+          added.push({ ...definition, id: allocation.id })
+          cursor = allocation.nextId
+        }
+        this.#doc = {
+          ...before,
+          nextId: cursor,
+          links: [...(before.links ?? []), ...added],
+        }
+        this.#invalidateResult()
+        createdIds = ids
+        return () => {
+          this.#doc = withLinks(
+            {
+              ...this.#doc,
+              nextId: before.nextId,
+            },
+            before.links,
+          )
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdIds
+  }
+
+  /**
+   * 局部修改一条 Link——可撤销。
+   *
+   * `patch` 语义（与"整体替换"不同，链路是改一条连接而不是重画它）：
+   *  - 省略 `positions` / `stiffness` = 不修改；
+   *  - `name: undefined`（或 `null`）= 清除名称；`name` 给了就必须是非空字符串；
+   *  - 未知字段显式拒绝：拼错的键若被静默忽略，用户会以为改成功了。
+   *
+   * 合并后的**整条定义**再走一次 `#assertLinkDefinition`：只改坐标也要重新
+   * 校验刚度/坐标的形状，只改刚度也要重新校验坐标——按 patch 分字段校验会
+   * 让"这次没改的字段"漏检。
+   */
+  updateLink(id: number, patch: Partial<Omit<DocumentLink, 'id'>>): void {
+    const previous = this.getLink(id)
+    if (previous === undefined) {
+      throw new Error(
+        `未知 Link: ${id}；当前文档里没有这个编号的连接。请先刷新模型树，或改用 addLink 新建。`,
+      )
+    }
+    let merged: unknown = mergeLinkDefinition(previous, patch)
+    this.#assertLinkDefinition(merged)
+    const nextLink: DocumentLink = { ...merged, id }
+
+    this.#runCommand(
+      defineCommand(`改 Link ${id}`, () => {
+        this.#doc = { ...this.#doc, links: replaceById(this.links(), nextLink) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, links: replaceById(this.links(), previous) }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /**
+   * 删除一条 Link——可撤销。
+   *
+   * Link 不被任何实体引用（构件用坐标、支座锚在构件端点），所以无级联、
+   * 无删除守卫；和 `removeSupport` 一样只让结果失效。
+   */
+  removeLink(id: number): void {
+    const link = this.getLink(id)
+    if (link === undefined) {
+      throw new Error(
+        `未知 Link: ${id}；当前文档里没有这个编号的连接，可能已被删除。`,
+      )
+    }
+    const before = this.#doc.links
+
+    this.#runCommand(
+      defineCommand(`删 Link ${id}`, () => {
+        this.#doc = withLinks(this.#doc, removeById(this.links(), id))
+        this.#invalidateResult()
+        return () => {
+          this.#doc = withLinks(this.#doc, before)
           this.#invalidateResult()
         }
       }),
@@ -2832,6 +3121,93 @@ export class StructModelStore {
     const point = endpointPointOf(member, end)
     if (point === undefined) return undefined
     return { key: nodeKey(point, NODE_SNAP_TOLERANCE), member: memberId, end }
+  }
+
+  /**
+   * Link 定义的入口守卫：坐标形状、6 个刚度（有限 / 非负 / 不全零）。
+   *
+   * 与校验器的 `checkLinks`、派生的 `assertDocumentLink` 是同一套判定，只是
+   * 出口不同（这里抛出、校验器报问题清单、派生抛异常）。**一次列全**全部问题
+   * 而不是遇到第一条就返回：新建对话框要一次把红框打在 6 个刚度输入上，
+   * 用户改一轮就能成功。
+   *
+   * 两个端点的坐标**不要求互不重合**：同结点自连接合法（内核接受，刚度贡献为
+   * 零），派生会给 `link-self-connection` warning。这里只校验"能不能派生"。
+   *
+   * @throws 定义不是对象、坐标/刚度形状不对、刚度为负/非有限/全零、名称非法时。
+   */
+  #assertLinkDefinition(definition: unknown): asserts definition is Omit<DocumentLink, 'id'> {
+    if (!isRecord(definition)) {
+      throw new Error(
+        `Link 定义必须是对象（实际 ${describeValue(definition)}）；` +
+          '请传入 { positions: [[x,y,z],[x,y,z]], stiffness: [k1..k6] } 形式的定义' +
+          '（刚度单位：k1..k3 N/m、k4..k6 N·m/rad，全局坐标）。',
+      )
+    }
+    const problems: string[] = []
+
+    const name: unknown = definition['name']
+    if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) {
+      problems.push(
+        `name=${describeValue(name)} 必须是非空字符串（或省略）：名称只用于显示与溯源，` +
+          '空字符串会让模型树里出现一条无法指认的连接。',
+      )
+    }
+
+    const positions: unknown = definition['positions']
+    if (!Array.isArray(positions) || positions.length !== 2) {
+      problems.push(
+        `positions 必须是**两个**坐标 [p1, p2]（米），实际 ${describeValue(positions)}；` +
+          'Link 用坐标对表达两个端点（文档层结点是派生产物，没有可引用的结点 id）。',
+      )
+    } else {
+      for (const [index, point] of positions.entries()) {
+        if (isPoint3(point)) continue
+        problems.push(
+          `positions[${index}]=${describeValue(point)} 不是 3 个有限数（米）：` +
+            'NaN / Infinity 会让结点合并键失真，多个坏坐标会并成同一个结点。',
+        )
+      }
+    }
+
+    const stiffness: unknown = definition['stiffness']
+    if (!Array.isArray(stiffness) || stiffness.length !== 6) {
+      problems.push(
+        `stiffness 必须恰好是 6 个数（k1..k3 平动 N/m、k4..k6 转动 N·m/rad；0 = 该分量不连接），` +
+          `实际 ${describeValue(stiffness)}。`,
+      )
+    } else {
+      for (const [index, value] of stiffness.entries()) {
+        const label = `k${index + 1}`
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          problems.push(
+            `刚度 ${label}=${describeValue(value)} 不是有限数：NaN / Infinity 会让整体刚度矩阵` +
+              '变成 NaN 或无穷；请改成有限非负数（0 = 该分量不连接）。',
+          )
+        } else if (value < 0) {
+          problems.push(
+            `刚度 ${label} 不能为负（实际 ${value}）：负刚度会让结构自激失稳` +
+              `（${index < 3 ? '平动' : '转动'}方向"越推越走"），6 个分量必须 ≥ 0。`,
+          )
+        }
+      }
+      const numeric = stiffness.every((value) => typeof value === 'number')
+      if (numeric && stiffness.every((value) => value === 0)) {
+        problems.push(
+          '六个刚度全为 0 等于没连：0 表示该分量**不连接**（不是无穷大刚度），' +
+            '六个都 0 的 Link 对刚度矩阵没有任何贡献，还会让相关自由度报 MATRIX_SINGULAR。' +
+            '请至少给一个非零刚度，或不要新建这条连接。',
+        )
+      }
+    }
+
+    if (problems.length > 0) {
+      throw new Error(
+        `Link 定义被拒绝（${problems.length} 项问题）：\n` +
+          problems.map((problem) => `- ${problem}`).join('\n') +
+          '\n请修正后重试；文档与撤销栈都没有变化。',
+      )
+    }
   }
 
   /**
