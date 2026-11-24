@@ -2698,9 +2698,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const cameraProjectionKey = () => {
       camera.updateMatrixWorld()
+      // 量化到 1e-6：OrbitControls 的阻尼会在最后几位制造噪声，不量化就会
+      // 每次单击都判定"相机变了"、把索引重建一遍（实测 47 ms/次）。
+      const quantize = (value) => Math.round(value * 1e6) / 1e6
       return (
         `${canvas.clientWidth}x${canvas.clientHeight}|` +
-        `${camera.matrixWorld.elements.join(',')}|${camera.projectionMatrix.elements.join(',')}`
+        `${camera.matrixWorld.elements.map(quantize).join(',')}|` +
+        `${camera.projectionMatrix.elements.map(quantize).join(',')}`
       )
     }
 
@@ -2787,12 +2791,27 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
 
+      if (typeof window !== 'undefined') {
+        const debug = (window.__bioPickDebug ??= { builds: 0, queries: 0, buildMs: 0, queryMs: 0, cameraChanges: 0, objectChanges: 0, firstChanges: 0 })
+        if (cache.index === null) debug.firstChanges = (debug.firstChanges || 0) + 1
+        else {
+          if (cache.cameraKey !== cameraKey) debug.cameraChanges = (debug.cameraChanges || 0) + 1
+          if (cache.memberObject !== memberObject || cache.nodeObject !== nodeObject || cache.plateObject !== plateObject) debug.objectChanges = (debug.objectChanges || 0) + 1
+        }
+      }
+      const __t0 = performance.now()
       const index = {
         members: buildScreenSegmentIndex(memberSegments, project),
         nodes: buildScreenPointIndex(nodeItems, project),
         plates: buildScreenSegmentIndex(plateSegments, project),
       }
       Object.assign(cache, { index, memberObject, nodeObject, plateObject, cameraKey })
+      if (typeof window !== 'undefined') {
+        const debug = (window.__bioPickDebug ??= { builds: 0, queries: 0, buildMs: 0, queryMs: 0, segments: 0 })
+        debug.builds = (debug.builds || 0) + 1
+        debug.buildMs = (debug.buildMs || 0) + performance.now() - __t0
+        debug.segments = memberSegments.length
+      }
       return index
     }
 
@@ -2827,6 +2846,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const index = ensureWirePickIndex()
       if (index === null) return null
       const cursor = cursorOnCanvas()
+      const __q0 = performance.now()
+      if (typeof window !== 'undefined') {
+        const debug = (window.__bioPickDebug ??= { builds: 0, queries: 0, buildMs: 0, queryMs: 0, pickMs: 0, picks: 0 })
+        debug.queries = (debug.queries || 0) + 1
+        debug.picks = (debug.picks || 0) + 1
+        debug.pickStart = __q0
+      }
 
       const nodeHit = index.nodes.nearest(cursor, WIRE_NODE_PICK_PIXELS)
       if (nodeHit !== null) {
@@ -2839,6 +2865,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
       }
       const plateHit = index.plates.nearest(cursor, WIRE_LINE_PICK_PIXELS)
+      if (typeof window !== 'undefined') window.__bioPickDebug.queryMs += performance.now() - __q0
       if (plateHit !== null) {
         const id = plateHit.segment.memberId
         if (Number.isFinite(id) && id > 0 && !inactive.has(id)) return id
@@ -2884,7 +2911,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
       raycaster.setFromCamera(pointer, camera)
-      if (store.displayMode === 'wire') return pickWire()
+      if (store.displayMode === 'wire') {
+        const __p0 = performance.now()
+        const picked = pickWire()
+        if (typeof window !== 'undefined') {
+          const debug = (window.__bioPickDebug ??= { buildMs: 0, pickMs: 0, picks: 0 })
+          debug.pickMs = (debug.pickMs || 0) + performance.now() - __p0
+        }
+        return picked
+      }
       const visiblePickables = pickables.filter(
         (mesh) => mesh.visible && (mesh.parent === null || mesh.parent.visible),
       )
@@ -3006,11 +3041,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return [((projected.x + 1) / 2) * rect.width, ((1 - projected.y) / 2) * rect.height]
     }
 
-    /** 吸附候选的来源数组：缓存按这三个**引用**判定是否需要重建。 */
+    /**
+     * 吸附候选的来源数组：缓存按这三个**引用**判定是否需要重建。
+     *
+     * 缺省值必须是**同一个常量空数组**：`?? []` 每次新建一个数组，引用比较
+     * 会永远不命中，缓存等于没做（这正是单测要防的回归）。
+     */
+    const EMPTY_SNAP_LIST = Object.freeze([])
     const snapSource = () => ({
-      nodes: store.geometry?.nodes ?? [],
-      isolatedNodes: store.document?.isolatedNodes ?? [],
-      members: store.document?.members ?? [],
+      nodes: store.geometry?.nodes ?? EMPTY_SNAP_LIST,
+      isolatedNodes: store.document?.isolatedNodes ?? EMPTY_SNAP_LIST,
+      members: store.document?.members ?? EMPTY_SNAP_LIST,
     })
 
     /** 当前候选（命中缓存时零分配；几何/文档引用变了才重新收集）。 */
@@ -4377,12 +4418,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       const id = pickAt(event)
       clearSelectionFlash()
+      const __s0 = performance.now()
       if (id === null) {
-        // 点空白 = 清空；带修饰键时保留选择（Rhino 里 Shift 点空白不清选择）。
         if (selectionModeFor(event) === 'replace') store.select(null)
-        return
+      } else {
+        store.selectMany({ members: [id], nodes: [] }, { mode: selectionModeFor(event) })
       }
-      store.selectMany({ members: [id], nodes: [] }, { mode: selectionModeFor(event) })
+      if (typeof window !== 'undefined') {
+        window.__bioPickDebug = window.__bioPickDebug || {}
+        window.__bioPickDebug.selectMs = (window.__bioPickDebug.selectMs || 0) + performance.now() - __s0
+        window.__bioPickDebug.selects = (window.__bioPickDebug.selects || 0) + 1
+      }
+      if (id === null) return
     }
     const onDoubleClick = (event) => {
       // 绘制态双击不改变选中 / 不缩放到选中：两次点击应该是"起点 + 终点"。
