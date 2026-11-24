@@ -26,6 +26,9 @@
       "path": "packages/bio-struct-solver-femrs"
     },
     {
+      "path": "packages/bio-i18n"
+    },
+    {
       "path": "packages/bio-ui"
     },
     {
@@ -60,9 +63,6 @@
     },
     {
       "path": "packages/bio-plugin-struct-tools"
-    },
-    {
-      "path": "packages/bio-i18n"
     }
   ]
 }
