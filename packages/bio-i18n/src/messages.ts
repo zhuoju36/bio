@@ -1,0 +1,107 @@
+/**
+ * 平台外壳的**第一批**内置词条。
+ *
+ * ## 收录范围
+ *
+ * 只收平台外壳自己渲染的固定文案：功能区选项卡、对话框按钮、求解状态、
+ * 三栏标题、文件命令。**插件词条一个都不收**——插件由各自的 catalog 注册
+ * （下一轮接线时做），这里提前搬进来会让插件文案与平台文案的归属变模糊，
+ * 也是并行开发最容易冲突的地方。
+ *
+ * ## 中文是源，英文是机翻
+ *
+ * zh-CN 的取值来自现有 UI 里**实际在用**的字符串，不是重新翻译：
+ *  - 选项卡：`packages/bio-ui/src/ribbon.ts` 的 `PLATFORM_RIBBON_TABS`；
+ *  - 三栏标题：`packages/bio-ui/src/shell.ts` 的 `SLOT_LABELS`；
+ *  - 文件命令：工作台 `client/file-commands.js` 的按钮标签；
+ *  - 状态/按钮：结果面板与对话框里的既有用词。
+ *
+ * en-US 全部是机翻，逐条带 `// needs-review` 注释。选逐条注释而不是集中
+ * 一张清单：集中清单会在新增词条时忘了登记，逐条注释跟 key 在同一个对象里，
+ * 删改词条时不会漏；代价是以后接翻译平台时要写个小脚本把它们捞出来。
+ *
+ * ## 已知限制
+ *
+ *  - 不做复数（见 `format.ts` 文件头）：`Warnings` 目前是固定复数形式；
+ *  - 词条不含占位符：这批都是固定标签。带数量的句子在接线时进插件词条，
+ *    或后续以 `{count}` 形式补进这里。
+ */
+
+import type { Locale, Message } from './types.ts'
+
+/**
+ * 词条表：locale → key → 词条。
+ *
+ * `as const` 让 key 在类型层面可见（下一轮可用于给 `t()` 加 key 约束），
+ * `satisfies` 保证每个 locale 都存在、值都是 string。
+ */
+export const PLATFORM_MESSAGES = {
+  'zh-CN': {
+    // ── 功能区选项卡（PLATFORM_RIBBON_TABS） ──────────────────────────
+    'ribbon.tab.file': '文件',
+    'ribbon.tab.model': '建模',
+    'ribbon.tab.define': '定义',
+    'ribbon.tab.load': '荷载',
+    'ribbon.tab.analyze': '分析',
+    'ribbon.tab.result': '结果',
+    'ribbon.tab.view': '视图',
+    'ribbon.tab.tools': '工具',
+
+    // ── 对话框底部按钮 ────────────────────────────────────────────────
+    'dialog.ok': '确定',
+    'dialog.cancel': '取消',
+    'dialog.apply': '应用',
+
+    // ── 求解状态（结果面板/状态栏） ────────────────────────────────────
+    'status.notSolved': '尚未求解',
+    'status.solved': '已求解',
+    'status.editOnly': '仅编辑',
+    'status.warnings': '警告',
+
+    // ── 三栏标题（SLOT_LABELS） ────────────────────────────────────────
+    'panel.left': '左栏',
+    'panel.right': '右栏',
+    'panel.bottom': '底栏',
+
+    // ── 文件命令（工作台 file-commands） ───────────────────────────────
+    'file.open': '打开',
+    'file.save': '保存',
+    'file.saveAs': '另存为',
+    'file.import': '导入',
+    'file.export': '导出',
+  },
+  'en-US': {
+    // 功能区选项卡
+    'ribbon.tab.file': 'File', // needs-review
+    'ribbon.tab.model': 'Model', // needs-review
+    'ribbon.tab.define': 'Define', // needs-review
+    'ribbon.tab.load': 'Loads', // needs-review
+    'ribbon.tab.analyze': 'Analysis', // needs-review
+    'ribbon.tab.result': 'Results', // needs-review
+    'ribbon.tab.view': 'View', // needs-review
+    'ribbon.tab.tools': 'Tools', // needs-review
+
+    // 对话框底部按钮
+    'dialog.ok': 'OK', // needs-review
+    'dialog.cancel': 'Cancel', // needs-review
+    'dialog.apply': 'Apply', // needs-review
+
+    // 求解状态
+    'status.notSolved': 'Not solved', // needs-review
+    'status.solved': 'Solved', // needs-review
+    'status.editOnly': 'Edit only', // needs-review
+    'status.warnings': 'Warnings', // needs-review
+
+    // 三栏标题
+    'panel.left': 'Left panel', // needs-review
+    'panel.right': 'Right panel', // needs-review
+    'panel.bottom': 'Bottom panel', // needs-review
+
+    // 文件命令
+    'file.open': 'Open', // needs-review
+    'file.save': 'Save', // needs-review
+    'file.saveAs': 'Save as', // needs-review
+    'file.import': 'Import', // needs-review
+    'file.export': 'Export', // needs-review
+  },
+} as const satisfies Record<Locale, Record<string, Message>>
