@@ -40,6 +40,25 @@ export const workbenchMessages = {
     'workbench.group.check': '检查',
     'workbench.group.case': '工况',
 
+    // ── 模型锁（Set Model Lock）：会话级，不进文档、不持久化 ──────────
+    'workbench.group.edit': '编辑',
+    'workbench.lock.lock': '锁定模型',
+    'workbench.lock.unlock': '解锁模型',
+    'workbench.lock.locked-notice': '模型已锁定：编辑入口已停用，查看、选择、视图、结果与求解照常。',
+    'workbench.lock.unlocked-notice': '已解锁模型：编辑入口恢复。',
+    'workbench.lock.status-locked': '模型已锁定 · 编辑已停用（模型页 → 解锁）',
+    'workbench.lock.status-unlocked': '模型已解锁 · 编辑恢复',
+    'workbench.lock.auto-unlocked': '文档已替换，模型锁已自动解除（锁只属于旧模型）。',
+    'workbench.lock.blocked': '模型已锁定：解锁后才能{action}（工具栏「模型」页 → 解锁）。',
+    'workbench.lock.action.edit': '修改模型',
+    'workbench.lock.action.property-apply': '应用属性修改',
+    'workbench.lock.action.table-edit': '编辑表格数据',
+    'workbench.lock.action.dialog-save': '保存对话框中的修改',
+    'workbench.lock.action.tree-delete': '删除对象',
+    'workbench.lock.action.undo': '撤销',
+    'workbench.lock.action.redo': '重做',
+    'workbench.lock.action.generate': '参数化生成',
+
     // ── 文件页（7 条命令） ────────────────────────────────────────────
     'workbench.file.open': '打开…',
     'workbench.file.save': '保存',
@@ -1144,6 +1163,24 @@ export const workbenchMessages = {
     'workbench.group.solve': 'Solve', // needs-review
     'workbench.group.check': 'Check', // needs-review
     'workbench.group.case': 'Cases', // needs-review
+
+    'workbench.group.edit': 'Edit', // needs-review
+    'workbench.lock.lock': 'Lock model', // needs-review
+    'workbench.lock.unlock': 'Unlock model', // needs-review
+    'workbench.lock.locked-notice': 'Model locked: editing entries are disabled; view, selection, views, results and solving still work.', // needs-review
+    'workbench.lock.unlocked-notice': 'Model unlocked: editing entries are restored.', // needs-review
+    'workbench.lock.status-locked': 'Model locked · editing disabled (Model tab → Unlock)', // needs-review
+    'workbench.lock.status-unlocked': 'Model unlocked · editing restored', // needs-review
+    'workbench.lock.auto-unlocked': 'The document was replaced, so the model lock was released automatically (a lock belongs to one model).', // needs-review
+    'workbench.lock.blocked': 'Model is locked: unlock to {action} (Model tab in the ribbon → Unlock).', // needs-review
+    'workbench.lock.action.edit': 'modify the model', // needs-review
+    'workbench.lock.action.property-apply': 'apply property changes', // needs-review
+    'workbench.lock.action.table-edit': 'edit table data', // needs-review
+    'workbench.lock.action.dialog-save': 'save changes in the dialog', // needs-review
+    'workbench.lock.action.tree-delete': 'delete objects', // needs-review
+    'workbench.lock.action.undo': 'undo', // needs-review
+    'workbench.lock.action.redo': 'redo', // needs-review
+    'workbench.lock.action.generate': 'generate the model', // needs-review
 
     'workbench.file.open': 'Open…', // needs-review
     'workbench.file.save': 'Save', // needs-review

@@ -60,6 +60,11 @@
 
 import { t } from './i18n.js'
 
+import {
+  DOCUMENT_OPENED_EVENT,
+  DOCUMENT_REPLACED_EVENT,
+  LOCK_CHANGED_EVENT,
+} from './model-lock.js'
 import { inactiveMemberIds, readStages } from './stages.js'
 
 /** 两条结构事件名。与 `bio-plugin-struct-workbench` 的 `STRUCT_EVENTS` 同名。 */
@@ -359,9 +364,17 @@ function selectionSetOf(selection) {
 }
 
 /** 创建一个视图状态容器。测试可以各建一个，客户端模块用文件末尾的单例。 */
-export function createWorkbenchStore() {
+export function createWorkbenchStore(options = {}) {
   const listeners = new Set()
   const sourceDisposers = []
+  /**
+   * 派发模型锁事件的窗口。测试可注入替身；浏览器缺省用全局 window。
+   * 没有 window（Node 测试/服务端渲染）时锁状态照常生效，只是没有别的插件
+   * 可通知——与 `publishStageInactive` 同一条约定。
+   */
+  const targetWindow =
+    options.targetWindow ??
+    (typeof globalThis === 'object' ? globalThis.window : undefined)
 
   let source = null
   let connected = false
@@ -381,6 +394,14 @@ export function createWorkbenchStore() {
 
   const state = {
     connected,
+    /**
+     * 模型锁（会话级、不进文档、不持久化）。
+     *
+     * 权威状态只在这里；视口插件通过 `bio:struct-lock-changed` 维护镜像，
+     * 不 import 本 store（两个客户端插件互不依赖）。刷新页面即解锁——v1 没有
+     * 会话身份，锁不可能比页面活得久，也不该随文件保存。
+     */
+    locked: false,
     /** 当前文档；`null` = 尚未打开。 */
     document: null,
     /**
@@ -1043,6 +1064,78 @@ export function createWorkbenchStore() {
     }
   }
 
+  /**
+   * 派发锁状态变化（工作台 → 视口）。
+   *
+   * 没有 window / 没有 CustomEvent 时静默跳过：状态已经写进 store，只是没有
+   * 视口可通知。派发失败不抛——锁定本身已经生效。
+   *
+   * @param {boolean} locked
+   * @returns {boolean} 是否真的派发
+   */
+  function dispatchLockChanged(locked) {
+    if (
+      targetWindow === null ||
+      targetWindow === undefined ||
+      typeof targetWindow.dispatchEvent !== 'function'
+    ) {
+      return false
+    }
+    try {
+      const detail = { locked }
+      const event =
+        typeof CustomEvent === 'function'
+          ? new CustomEvent(LOCK_CHANGED_EVENT, { detail })
+          : new Event(LOCK_CHANGED_EVENT)
+      if (typeof CustomEvent !== 'function') event.detail = detail
+      targetWindow.dispatchEvent(event)
+      return true
+    } catch (error) {
+      console.warn('[bio-workbench-client] 广播模型锁状态失败', error)
+      return false
+    }
+  }
+
+  /**
+   * 切换模型锁。**只有布尔值**会被接受；同值重复调用不派发、不通知
+   * （幂等：功能区可能因重注册而重复触发）。
+   *
+   * @param {unknown} value
+   * @returns {boolean} 状态是否真的变了
+   */
+  function setLocked(value) {
+    if (typeof value !== 'boolean') return false
+    if (state.locked === value) return false
+    state.locked = value
+    dispatchLockChanged(value)
+    emit()
+    return true
+  }
+
+  /**
+   * 文档被整份替换（打开 / 导入 / 新建 / 生成 / 撤销）→ 自动解锁。
+   *
+   * 锁属于**旧模型**：新文档不是用户锁住的那份，继续锁着会让界面看起来
+   * "刚打开就不能编辑"，而且没有一条操作能解开（用户不知道锁定按钮在哪）。
+   * 解锁必须说出来——静默解锁同样让人困惑。
+   */
+  function handleDocumentReplaced() {
+    if (state.locked !== true) return false
+    setLocked(false)
+    try {
+      api?.notify?.(t('workbench.lock.auto-unlocked'), 'info')
+    } catch {
+      // 提示通道不可用：解锁本身已经生效。
+    }
+    return true
+  }
+
+  // 两条事件都表示"换了一份模型"：宿主打开/生成/撤销广播 replaced，文件页
+  // 打开/导入/另存为广播 opened。刷新页面不会触发，锁也就此留在旧页面。
+  for (const eventName of [DOCUMENT_REPLACED_EVENT, DOCUMENT_OPENED_EVENT]) {
+    targetWindow?.addEventListener?.(eventName, handleDocumentReplaced)
+  }
+
   /** 记一条事件到消息表（只保留最近 `MAX_EVENTS` 条）。 */
   function recordEvent(event, extra = {}) {
     state.events = [
@@ -1174,6 +1267,8 @@ export function createWorkbenchStore() {
     selectCase,
     setResultCase,
     setCurrentStage,
+    /** 切换模型锁（会话级）；返回值表示状态是否真的变了。 */
+    setLocked,
     setGroupMembersResolver,
     applyEvent,
   }

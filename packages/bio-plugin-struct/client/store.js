@@ -16,6 +16,7 @@
  */
 import { isContourMode } from './deformation-contour.js'
 import { installDerivedWarnings } from './link.js'
+import { installLockMirror } from './lock-guard.js'
 import { RESULT_VIEWS } from './loads.js'
 import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
 import { createDefaultDisplayPersistence } from './persist.js'
@@ -228,6 +229,13 @@ export const store = {
   documentToken: 0,
   /** 每个工作区各自记住截面覆写：`{ [workspaceId]: { [memberId]: section } }` */
   sectionsByWorkspace: {},
+  /**
+   * 模型锁的**镜像**（权威状态在工作台 store）。
+   *
+   * 视口不 import 工作台：只监听 `bio:struct-lock-changed` 更新这个字段（见
+   * 文件末尾的 `installLockMirror`）。刷新页面即回到 `false`——锁不持久化。
+   */
+  locked: false,
   status: '就绪',
 
   subscribe(fn) {
@@ -1114,6 +1122,9 @@ export function reloadAfterDocumentReplaced() {
 
 // 浏览器里才挂监听：Node 测试（`node --test`）直接 import 本模块时没有 window。
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  // 模型锁镜像：工作台把会话级锁状态广播过来，视口只照做，不反过来写。
+  installLockMirror(store)
+
   window.addEventListener(DOCUMENT_REPLACED_EVENT, () => {
     reloadAfterDocumentReplaced().catch((error) => {
       console.error('[bio-demo] 文档替换后刷新视口失败', error)
