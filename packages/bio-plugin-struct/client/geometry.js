@@ -602,6 +602,71 @@ export function internalForceFlag({ from, to, planeDir, stations, maxOffset }) {
 }
 
 /**
+ * 内力旗三角带 → **非索引**四边形顶点（每个四边形 = 2 个三角形 = 6 个顶点）。
+ *
+ * 点线模式把全部构件的旗面压进**一个** `Mesh`（见 `result-reuse.js` 的
+ * `createMesh` 通道）。这里不在 `internalForceFlag` 里直接产出非索引数组，
+ * 是因为实体模式仍按构件建索引 `Geometry`（每构件一个 Group，共享顶点更省），
+ * 两条路径从同一份索引展开，颜色/绕向不可能漂移。
+ *
+ * 顶点量级：真实采样 `n = 11`，每构件 `6×(n−1) = 60` 个顶点；2250 构件
+ * = 13.5 万顶点（position/color 各约 1.6 MB），一次 draw call。10 万构件
+ * 则是 600 万顶点、每个属性约 72 MB——这已超出"切一次视图传一次"的舒适区，
+ * 但本函数本身不引入索引缓冲，也不逐构件建对象；真要上 10 万构件，应先做
+ * 桩号抽稀/LOD（不在本任务范围）。
+ *
+ * `zero === true` 时**不跳过**：偏移为 0，四边形面积退化但顶点数不变。
+ * 批次里"少一根构件"会让后续构件的顶点下标整体错位，比画一条贴着轴的
+ * 零线更糟；退化三角形在 GPU 上不产生像素，成本只有顶点上传。
+ *
+ * @param {{
+ *   positions:Float32Array, colors:Float32Array,
+ *   indices:Uint32Array|number[],
+ * }} flag {@link internalForceFlag} 的返回值
+ * @returns {{positions:Float32Array, colors:Float32Array}} 非法输入返回空数组
+ */
+export function forceFlagQuads(flag) {
+  const positions = flag?.positions
+  const colors = flag?.colors
+  const indices = flag?.indices
+  if (!(positions instanceof Float32Array) || !(colors instanceof Float32Array)) {
+    return { positions: new Float32Array(0), colors: new Float32Array(0) }
+  }
+  // 颜色与位置必须一一对应：少一个颜色会让 three 用默认色补后半段，
+  // 图上会出现"前一半正确、后一半白色"的假象。
+  if (colors.length !== positions.length) {
+    return { positions: new Float32Array(0), colors: new Float32Array(0) }
+  }
+  if (indices === null || indices === undefined || typeof indices.length !== 'number') {
+    return { positions: new Float32Array(0), colors: new Float32Array(0) }
+  }
+  const vertexCount = positions.length / 3
+  const count = indices.length
+  if (!Number.isInteger(vertexCount) || count === 0 || count % 6 !== 0) {
+    return { positions: new Float32Array(0), colors: new Float32Array(0) }
+  }
+  const quadPositions = new Float32Array(count * 3)
+  const quadColors = new Float32Array(count * 3)
+  for (let index = 0; index < count; index += 1) {
+    const source = indices[index]
+    // 越界的索引直接判整份无效：部分展开的批次无法用 drawRange 表达
+    // "前 k 个顶点有效"，与其画错不如不画。
+    if (!Number.isInteger(source) || source < 0 || source >= vertexCount) {
+      return { positions: new Float32Array(0), colors: new Float32Array(0) }
+    }
+    const from = source * 3
+    const to = index * 3
+    quadPositions[to] = positions[from]
+    quadPositions[to + 1] = positions[from + 1]
+    quadPositions[to + 2] = positions[from + 2]
+    quadColors[to] = colors[from]
+    quadColors[to + 1] = colors[from + 1]
+    quadColors[to + 2] = colors[from + 2]
+  }
+  return { positions: quadPositions, colors: quadColors }
+}
+
+/**
  * 三次 Hermite 插值（端位移 + 端转角 → 变形曲线）。
  *
  * 为什么不用折线：框架梁的两端有转角，折线会让"变形后"看起来像刚体折角，
