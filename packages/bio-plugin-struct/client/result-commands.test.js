@@ -100,8 +100,9 @@ test('requestTableTab：监听器把 handled 置 true 才算切换成功', () =>
 test('结果表 / 报告占位：id / tab / group / order 与结果页布局一致', () => {
   const commands = createResultCommands({ store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  // 9 个视图 + 结果表 + 报告占位。视图命令本身在 view-commands.test.js。
-  assert.equal(byId.size, 11)
+  // 9 个视图 + 放大/着色 2 个下拉 + 结果表 + 报告占位。
+  // 视图命令本身在 view-commands.test.js；两个下拉在 deformation-commands.test.js。
+  assert.equal(byId.size, 13)
 
   const table = byId.get('struct.result.table')
   assert.ok(table !== undefined)
@@ -184,21 +185,21 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
     label: '「结果」',
   })
   registrar.sync()
-  assert.equal(commands.size, 11)
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 11)
+  assert.equal(commands.size, 13)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 13)
   assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
   assert.equal(checkedOf(commands.get('struct.result.deformation')), true)
 
   // 状态没变：重复 sync 不重建，也不刷新。
   registrar.sync()
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 11)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 13)
   assert.equal(refreshes.length, 0)
 
   // 切到弯矩 M_z：勾选态转移，但**标题全部不变** → 一条都不重注册；
   // 只调用一次 ribbon.refresh() 让功能区就地更新勾选槽（不重建按钮 = 不位移）。
   store.resultView = 'momentZ'
   registrar.sync()
-  assert.deepEqual(calls.slice(11), [], '切视图不应注销/重注册任何命令')
+  assert.deepEqual(calls.slice(13), [], '切视图不应注销/重注册任何命令')
   assert.equal(refreshes.length, 1)
   assert.equal(checkedOf(commands.get('struct.result.moment-mz')), true)
   assert.equal(checkedOf(commands.get('struct.result.deformation')), false)
@@ -208,7 +209,7 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
   // 切到没有关联表格的视图（none）同样只 refresh。
   store.resultView = 'none'
   registrar.sync()
-  assert.deepEqual(calls.slice(11), [])
+  assert.deepEqual(calls.slice(13), [])
   assert.equal(refreshes.length, 2)
   assert.equal(checkedOf(commands.get('struct.result.none')), true)
 

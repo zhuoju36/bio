@@ -256,14 +256,16 @@ export const structMessages = {
     // 这些是"用户会读到"的数值说明，必须随语言切换；色标标题/退化说明在
     // `deformation-contour.js` 里通过 `t()` 求值。视口 HUD 不再写变形云图的
     // 描述性长说明（用户要求），只保留数据异常提示与右侧色标。
-    'struct.contour.menu.magnitude': '合位移 |u|',
-    'struct.contour.menu.ux': 'Ux',
-    'struct.contour.menu.uy': 'Uy',
-    'struct.contour.menu.uz': 'Uz',
-    'struct.contour.title.magnitude': '位移 |u| (mm)',
-    'struct.contour.title.ux': '位移 Ux (mm)',
-    'struct.contour.title.uy': '位移 Uy (mm)',
-    'struct.contour.title.uz': '位移 Uz (mm)',
+    // 选项文案由「结果」页「着色」下拉（order 14）与色标共用；局部三向暂不
+    // 出现（当前文档没有结点局部轴实体，见 view-commands.js 的注释）。
+    'struct.contour.menu.magnitude': '位移矢量长度',
+    'struct.contour.menu.ux': '全局 Ux',
+    'struct.contour.menu.uy': '全局 Uy',
+    'struct.contour.menu.uz': '全局 Uz',
+    'struct.contour.title.magnitude': '位移矢量长度 |u| (mm)',
+    'struct.contour.title.ux': '位移 全局 Ux (mm)',
+    'struct.contour.title.uy': '位移 全局 Uy (mm)',
+    'struct.contour.title.uz': '位移 全局 Uz (mm)',
     'struct.contour.component.title': '振型 φ（主方向分量）（归一化）',
     'struct.contour.degenerate.magnitude': '位移全为 0',
     'struct.contour.degenerate.component': '振型主方向分量全为 0',
@@ -271,15 +273,35 @@ export const structMessages = {
     'struct.contour.max': '最大 {value}',
     'struct.viewport.deformation.no-values': '变形云图：无法从位移数组取结点{symbol}（自由度或长度不合法），本条只画橙色变形线、不做数值着色',
     'struct.viewport.stress.title': '利用率 / 应力',
-    'struct.viewport.mode.legend-title': '振型 φ（主方向分量）',
+    'struct.viewport.mode.legend-title': '振型（归一化）· 按 {symbol} 着色',
     'struct.viewport.mode.positive': '正',
     'struct.viewport.mode.negative': '负',
     'struct.viewport.mode.note': '第 {order} 阶 · {hz} · 归一化幅度，无量纲',
 
+    // ── 结果页「变形与模态」：放大 / 着色（P72） ──────────────────────
+    'struct.result.scaleMode.auto': '自适应（自动计算）',
+    'struct.result.scaleMode.custom': '用户指定：×{scale}',
+    'struct.result.scaleMode.title.auto': '放大：自适应 ×{scale}',
+    'struct.result.scaleMode.title.custom': '放大：×{scale}（用户指定）',
+    'struct.result.scaleMode.disabled': '放大只作用于变形视图；振型按最大幅值归一化',
+    'struct.result.scaleMode.autoToast': '变形放大：自适应',
+    'struct.result.scaleMode.applied': '变形放大：×{scale}（用户指定）',
+    'struct.result.scaleMode.no-dialog': '当前宿主没有提供对话框入口，无法指定变形放大倍数',
+    'struct.result.scaleMode.dialog.title': '指定变形放大倍数',
+    'struct.result.scaleMode.dialog.label': '放大倍数（1 = 真实位移）',
+    'struct.result.scaleMode.dialog.hint': '自适应按包围盒对角线的 8% 与最大位移自动计算；输入 1 表示真实比例。',
+    'struct.result.scaleMode.dialog.invalid': '请输入大于 0 的有限数',
+    'struct.result.contour.title': '着色：{label}',
+    'struct.result.contour.toast': '着色：{label}',
+    'struct.result.contour.disabled': '着色只作用于变形与振型',
+
     'struct.viewport.loading': "正在加载模型…",
     'struct.viewport.legend.original': "原始构架",
-    'struct.viewport.legend.deformation': "变形（放大 {scale}×，按 {symbol} 着色）",
-    'struct.viewport.legend.mode': "振型（第 {order} 阶{extra}，按最大幅值归一化）",
+    'struct.viewport.legend.deformation': "变形 · {scaleText} · 按 {symbol} 着色",
+    'struct.viewport.legend.scale.auto': "放大 ×{scale}（自适应）",
+    'struct.viewport.legend.scale.real': "放大 ×1（真实比例）",
+    'struct.viewport.legend.scale.custom': "放大 ×{scale}（用户指定）",
+    'struct.viewport.legend.mode': "振型（第 {order} 阶{extra}，按最大幅值归一化，按 {symbol} 着色）",
     'struct.viewport.legend.frequency': " · f = {hz} Hz",
     'struct.viewport.length-readout': "长度 {length}",
     'struct.viewport.rebuild-warning': "视口重建异常：{message}",
@@ -488,14 +510,14 @@ export const structMessages = {
     'struct.viewport.menu.none': "Nothing selected: click or box-select on the canvas first", // needs-review
     'struct.viewport.menu.derived-node': "This node is derived from members/slabs and cannot be deleted alone; delete an adjacent member or slab instead", // needs-review
     // ── Deformation contour (colour bar + viewport HUD description) ──
-    'struct.contour.menu.magnitude': 'Resultant |u|', // needs-review
-    'struct.contour.menu.ux': 'Ux', // needs-review
-    'struct.contour.menu.uy': 'Uy', // needs-review
-    'struct.contour.menu.uz': 'Uz', // needs-review
-    'struct.contour.title.magnitude': 'Displacement |u| (mm)', // needs-review
-    'struct.contour.title.ux': 'Displacement Ux (mm)', // needs-review
-    'struct.contour.title.uy': 'Displacement Uy (mm)', // needs-review
-    'struct.contour.title.uz': 'Displacement Uz (mm)', // needs-review
+    'struct.contour.menu.magnitude': 'Displacement vector magnitude', // needs-review
+    'struct.contour.menu.ux': 'Global Ux', // needs-review
+    'struct.contour.menu.uy': 'Global Uy', // needs-review
+    'struct.contour.menu.uz': 'Global Uz', // needs-review
+    'struct.contour.title.magnitude': 'Displacement vector |u| (mm)', // needs-review
+    'struct.contour.title.ux': 'Displacement global Ux (mm)', // needs-review
+    'struct.contour.title.uy': 'Displacement global Uy (mm)', // needs-review
+    'struct.contour.title.uz': 'Displacement global Uz (mm)', // needs-review
     'struct.contour.component.title': 'Mode shape φ (principal component) (normalized)', // needs-review
     'struct.contour.degenerate.magnitude': 'Displacement is all zero', // needs-review
     'struct.contour.degenerate.component': 'The mode-shape principal component is all zero', // needs-review
@@ -503,15 +525,35 @@ export const structMessages = {
     'struct.contour.max': 'Max {value}', // needs-review
     'struct.viewport.deformation.no-values': 'Deformed contour: cannot read nodal {symbol} from the displacement array (invalid DOFs or length); only the orange deformation lines are drawn, without value colouring', // needs-review
     'struct.viewport.stress.title': 'Utilization / stress', // needs-review
-    'struct.viewport.mode.legend-title': 'Mode shape φ (principal component)', // needs-review
+    'struct.viewport.mode.legend-title': 'Mode shape (normalized) · coloured by {symbol}', // needs-review
     'struct.viewport.mode.positive': 'Positive', // needs-review
     'struct.viewport.mode.negative': 'Negative', // needs-review
     'struct.viewport.mode.note': 'Mode {order} · {hz} · normalized amplitude, dimensionless', // needs-review
 
+    // ── Result ribbon: deformation scale / contour (P72) ─────────────
+    'struct.result.scaleMode.auto': 'Auto (computed)', // needs-review
+    'struct.result.scaleMode.custom': 'User-specified: ×{scale}', // needs-review
+    'struct.result.scaleMode.title.auto': 'Scale: auto ×{scale}', // needs-review
+    'struct.result.scaleMode.title.custom': 'Scale: ×{scale} (user-specified)', // needs-review
+    'struct.result.scaleMode.disabled': 'Scale applies to the deformation view only; mode shapes are normalized to the maximum amplitude', // needs-review
+    'struct.result.scaleMode.autoToast': 'Deformation scale: auto', // needs-review
+    'struct.result.scaleMode.applied': 'Deformation scale: ×{scale} (user-specified)', // needs-review
+    'struct.result.scaleMode.no-dialog': 'This host provides no dialog entry, so the deformation scale cannot be specified', // needs-review
+    'struct.result.scaleMode.dialog.title': 'Specify deformation scale', // needs-review
+    'struct.result.scaleMode.dialog.label': 'Scale factor (1 = true displacement)', // needs-review
+    'struct.result.scaleMode.dialog.hint': 'Auto uses 8% of the bounding-box diagonal divided by the maximum displacement; 1 shows the true displacement.', // needs-review
+    'struct.result.scaleMode.dialog.invalid': 'Enter a finite number greater than 0', // needs-review
+    'struct.result.contour.title': 'Colour by: {label}', // needs-review
+    'struct.result.contour.toast': 'Colour by: {label}', // needs-review
+    'struct.result.contour.disabled': 'Colouring applies to deformation and mode shapes only', // needs-review
+
     'struct.viewport.loading': "Loading model…", // needs-review
     'struct.viewport.legend.original': "Original frame", // needs-review
-    'struct.viewport.legend.deformation': "Deformed (scale {scale}×, coloured by {symbol})", // needs-review
-    'struct.viewport.legend.mode': "Mode shape (mode {order}{extra}, normalized to the maximum amplitude)", // needs-review
+    'struct.viewport.legend.deformation': 'Deformed · {scaleText} · coloured by {symbol}', // needs-review
+    'struct.viewport.legend.scale.auto': 'scale ×{scale} (auto)', // needs-review
+    'struct.viewport.legend.scale.real': 'scale ×1 (true scale)', // needs-review
+    'struct.viewport.legend.scale.custom': 'scale ×{scale} (user-specified)', // needs-review
+    'struct.viewport.legend.mode': "Mode shape (mode {order}{extra}, normalized to the maximum amplitude, coloured by {symbol})", // needs-review
     'struct.viewport.legend.frequency': " · f = {hz} Hz", // needs-review
     'struct.viewport.length-readout': "Length {length}", // needs-review
     'struct.viewport.rebuild-warning': "Viewport rebuild error: {message}", // needs-review

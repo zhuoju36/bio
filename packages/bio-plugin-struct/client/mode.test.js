@@ -7,14 +7,16 @@
  *  2. 可用性：没有 modal / `modesOmitted` / 没有 modes 的**可操作原因**；
  *  3. 归一化：最大平动幅值 = 目标幅度；长度不符 / 全 0 / NaN → 显式错误；
  *  4. 主方向分量：带符号、并列时确定、坏结点不补 0（正负必须能看出来）；
- *  5. 屈曲：只有因子、没有模态向量的提示文案；
- *  6. 畸形输入不抛异常（`normalizeModal` / `normalizeBuckling`）。
+ *  5. 着色与变形共用模式（P72）：magnitude 顺序色阶 [0,max]、ux 对称发散色阶；
+ *  6. 屈曲：只有因子、没有模态向量的提示文案；
+ *  7. 畸形输入不抛异常（`normalizeModal` / `normalizeBuckling`）。
  *
  * 真机外观（正负颜色是否真的分得开、色标落点）由浏览器截图验收，不在这里冒充。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { contourColor, contourRange, normalizeValue } from './deformation-contour.js'
 import {
   MIN_MODE_AMPLITUDE,
   MODE_AMPLITUDE_RATIO,
@@ -22,6 +24,7 @@ import {
   inferDofs,
   modeAvailability,
   modeComponentValues,
+  modeContourValues,
   modeCount,
   modeFrequency,
   modeOptions,
@@ -260,6 +263,61 @@ test('modeComponentValues：坏结点写 NaN（不补 0），长度非法返回 
   assert.ok(Number.isNaN(values[1]))
   assert.equal(modeComponentValues([1, 0, 0], 6, 1), undefined)
   assert.equal(modeComponentValues([1, 0, 0], 2, 1), undefined)
+})
+
+/* ─────────────── 着色与变形共用模式（P72） ─────────────── */
+
+test('modeContourValues：magnitude 取归一化后 |u|，范围 [0, max] + 顺序色阶', () => {
+  // 结点 1：ux=3, uy=4 → |u|=5；结点 2：uz=-2 → |u|=2。
+  const result = modeContourValues([3, 4, 0, 0, 0, 0, 0, 0, -2, 0, 0, 0], 6, 2)
+  assert.equal(result.mode, 'magnitude')
+  assert.deepEqual(result.values, [5, 2])
+
+  const range = contourRange(result.values, { mode: result.mode })
+  assert.equal(range.min, 0, '幅值从 0 起（顺序色阶）')
+  assert.equal(range.max, 5)
+  assert.equal(range.symmetric, false)
+  // 同一套 contourColor：低值偏蓝、高值偏红（与变形图/应力云图同一含义）。
+  const low = contourColor(0, range)
+  const high = contourColor(5, range)
+  assert.ok(low[2] > low[0], '0 应在顺序色阶的蓝端')
+  assert.ok(high[0] > high[2], '最大值应在顺序色阶的红端')
+})
+
+test('modeContourValues：ux 取**带符号**分量，范围对称、0 在中点（发散色阶）', () => {
+  const result = modeContourValues([3, 4, 0, 0, 0, 0, -1, 2, 0, 0, 0, 0], 6, 2, 'ux')
+  assert.equal(result.mode, 'ux')
+  assert.deepEqual(result.values, [3, -1], '只取 Ux，不是主方向/幅值')
+
+  const range = contourRange(result.values, { mode: 'ux' })
+  assert.equal(range.min, -3)
+  assert.equal(range.max, 3)
+  assert.equal(range.symmetric, true)
+  // 0 必须落在色标中点（normalizeValue = 0.5），负端偏蓝、正端偏红。
+  assert.equal(normalizeValue(0, range), 0.5)
+  const negative = contourColor(-3, range)
+  const positive = contourColor(3, range)
+  assert.ok(negative[2] > negative[0], '负端应为蓝')
+  assert.ok(positive[0] > positive[2], '正端应为红')
+})
+
+test('modeContourValues：坏结点写 NaN，非法模式/长度不符返回 undefined', () => {
+  const values = modeContourValues(
+    [1, 0, 0, 0, 0, 0, 0, Number.NaN, 0, 0, 0, 0],
+    6,
+    2,
+    'uy',
+  ).values
+  assert.equal(values[0], 0)
+  assert.ok(Number.isNaN(values[1]), '坏结点不得补 0（会把"没动"伪装成结论）')
+
+  // 空值/未给 = 默认幅值模式；未知模式必须显式失败，不能悄悄当幅值画。
+  assert.equal(modeContourValues([1, 0, 0, 0, 0, 0], 6, 1, '').mode, 'magnitude')
+  assert.equal(modeContourValues([1, 0, 0, 0, 0, 0], 6, 1, undefined).mode, 'magnitude')
+  for (const mode of ['local-x', 'component']) {
+    assert.equal(modeContourValues([1, 0, 0, 0, 0, 0], 6, 1, mode), undefined)
+  }
+  assert.equal(modeContourValues([1, 0, 0], 6, 1, 'ux'), undefined)
 })
 
 /* ────────────────────────────── 屈曲 ────────────────────────────── */

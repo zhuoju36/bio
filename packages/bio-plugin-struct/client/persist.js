@@ -29,6 +29,13 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   showGrid: true,
   /** 鼠标交互习惯：Rhino（左键框选、右键拖旋转）为默认。 */
   pointerProfile: DEFAULT_POINTER_PROFILE,
+  /**
+   * 变形放大模式：`auto` 自适应（默认，按包围盒与最大位移算）/
+   * `custom` 用户指定倍数。旧 localStorage 没有这个字段时按 auto 处理。
+   */
+  deformationScaleMode: 'auto',
+  /** 用户指定倍数。默认 1 = 真实位移（自适应模式下不参与计算）。 */
+  scale: 1,
 })
 
 const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 'showGrid']
@@ -41,7 +48,8 @@ const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 
  * @param {unknown} raw `JSON.parse` 的结果或任意对象
  * @returns {{displayMode:'wire'|'solid', showLoads:boolean, showGravity:boolean,
  *            showLabels:boolean, showSupports:boolean, showGrid:boolean,
- *            pointerProfile:'rhino'|'sap'}}
+ *            pointerProfile:'rhino'|'sap', deformationScaleMode:'auto'|'custom',
+ *            scale:number}}
  */
 export function normalizeDisplaySettings(raw) {
   const source = raw !== null && typeof raw === 'object' ? raw : {}
@@ -55,6 +63,13 @@ export function normalizeDisplaySettings(raw) {
   // 坏 profile（旧版本没这个字段 / 手改成未知值）回落 rhino，而不是让视口
   // 自己去猜"左键到底该框选还是旋转"。
   if (isPointerProfile(source.pointerProfile)) settings.pointerProfile = source.pointerProfile
+  // 放大偏好：旧版本只有 `scale`（没有模式）时按 auto；坏值回落默认。
+  if (source.deformationScaleMode === 'auto' || source.deformationScaleMode === 'custom') {
+    settings.deformationScaleMode = source.deformationScaleMode
+  }
+  if (typeof source.scale === 'number' && Number.isFinite(source.scale) && source.scale > 0) {
+    settings.scale = source.scale
+  }
   return settings
 }
 

@@ -1,12 +1,15 @@
 /**
  * 结构插件的设置分区（本地界面部分）。
  *
- * 变形放大、显示模式、原始构架显隐、荷载/标签/支座/网格开关、结果视图
- * 都属于**结构视图**的偏好，因此归结构插件自己。偏好经 `store` 落到
+ * 显示模式、原始构架显隐、荷载/标签/支座/网格开关、结果视图都属于
+ * **结构视图**的偏好，因此归结构插件自己。偏好经 `store` 落到
  * `localStorage`（见 `persist.js`）；插件配置参数不在这里——那些由后端
  * schema 派生，见 ADR-0013。
+ *
+ * 变形放大与变形着色**不在**这里（P72 用户裁决）：两者移入结果页 Ribbon
+ * 「变形与模态」组（order 13/14），与振型/阶次相邻。保留设置分区里的旧控件
+ * 会形成双入口、两处状态可能不同步——所以直接删除，而不是留一个"快捷方式"。
  */
-import { CONTOUR_MODES } from './deformation-contour.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
 import { POINTER_PROFILES } from './pointer-profile.js'
@@ -110,20 +113,6 @@ export const displaySettings = {
     pointerSelect.addEventListener('change', () => store.setPointerProfile(pointerSelect.value))
     const pointer = field('鼠标习惯', pointerSelect)
 
-    // ── 变形放大 ─────────────────────────────────────────
-    const scaleInput = document.createElement('input')
-    scaleInput.type = 'range'
-    scaleInput.min = '0'
-    scaleInput.max = '600'
-    scaleInput.step = '10'
-    scaleInput.value = String(store.scale)
-    const scale = field('变形放大', scaleInput)
-    const syncScaleLabel = () => {
-      scale.caption.innerHTML = `变形放大 <b style="color:#d8e2ec">${store.scale}×</b>`
-    }
-    syncScaleLabel()
-    scaleInput.addEventListener('input', () => store.setScale(scaleInput.value))
-
     // ── 原始构架 / 荷载 / 自重 ───────────────────────────
     const ghost = toggle('显示原始构形（与变形图叠加）')
     ghost.input.checked = store.showUndeformed
@@ -162,24 +151,6 @@ export const displaySettings = {
     viewSelect.addEventListener('change', () => store.setResultView(viewSelect.value))
     const view = field('结果视图', viewSelect)
 
-    // ── 变形着色 ────────────────────────────────────────
-    // 只在「视图 = 变形」时生效：幅值（顺序色阶）或某一位移分量（对称范围
-    // + 发散色阶）。选项文案与视口图例同源（`CONTOUR_MODES`）。
-    const contourSelect = document.createElement('select')
-    for (const option of CONTOUR_MODES) {
-      const item = document.createElement('option')
-      item.value = option.id
-      // 选项文案从词条读：`CONTOUR_MODES` 只存 key，切语言后会重新渲染设置分区。
-      item.textContent = t(option.menuKey)
-      contourSelect.append(item)
-    }
-    contourSelect.value = store.deformationContour
-    contourSelect.title = '变形视图按合位移 |u| 或某一位移分量着色（分量取对称范围，负蓝 / 0 中性 / 正红）'
-    contourSelect.addEventListener('change', () =>
-      store.setDeformationContour(contourSelect.value),
-    )
-    const contour = field('变形着色（视图 = 变形）', contourSelect)
-
     container.append(
       mode.label,
       pointer.label,
@@ -189,14 +160,10 @@ export const displaySettings = {
       labels.row,
       supports.row,
       gravity.row,
-      scale.label,
       view.label,
-      contour.label,
     )
 
     const unsubscribe = store.subscribe(() => {
-      syncScaleLabel()
-      if (scaleInput.value !== String(store.scale)) scaleInput.value = String(store.scale)
       if (ghost.input.checked !== store.showUndeformed) ghost.input.checked = store.showUndeformed
       if (loads.input.checked !== store.showLoads) loads.input.checked = store.showLoads
       if (labels.input.checked !== store.showLabels) labels.input.checked = store.showLabels
@@ -206,9 +173,6 @@ export const displaySettings = {
       if (modeSelect.value !== store.displayMode) modeSelect.value = store.displayMode
       if (pointerSelect.value !== store.pointerProfile) pointerSelect.value = store.pointerProfile
       if (viewSelect.value !== store.resultView) viewSelect.value = store.resultView
-      if (contourSelect.value !== store.deformationContour) {
-        contourSelect.value = store.deformationContour
-      }
     })
     return () => unsubscribe()
   },
