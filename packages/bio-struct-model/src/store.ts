@@ -10,10 +10,13 @@ import {
   LOAD_DIRECTIONS,
   MEMBER_ENDS,
   NODE_SNAP_TOLERANCE,
+  SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESET_FIXED,
   StructSpecializationRegistry,
   allocateEntityId,
+  isSupportAxesShape,
   nodeKey,
+  supportAxesResiduals,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -3137,6 +3140,61 @@ export class StructModelStore {
         `支座的沉降必须是 6 个有限数值（m、rad），实际 ${describeValue(settlement)}；` +
           '非法值会变成无法解释的强制位移。',
       )
+    }
+
+    // 局部坐标轴（ADR-0027）：与校验器的 `support-axes-*` 用**同一份**判定
+    // （`isSupportAxesShape` + `supportAxesResiduals` + `SUPPORT_AXES_TOLERANCE`）。
+    // 入口守卫只管"写进文档后能不能通过校验"，几何判定不在这里另写一套——
+    // 两层容差不同会造成"存得进去、打不开"或反过来。
+    const axes = definition.axes
+    if (axes !== undefined) {
+      if (!isSupportAxesShape(axes)) {
+        throw new Error(
+          `支座的局部坐标轴 axes 必须是 { x, y, z } 三个长度为 3 的有限数值向量` +
+            `（局部 x/y/z 轴在全局中的方向余弦），实际 ${describeValue(axes)}；` +
+            '形状不对无法确定约束方向，请补齐三个分量或删掉 axes（缺省 = 全局轴）。',
+        )
+      }
+      const residuals = supportAxesResiduals(axes)
+      const axisNames = ['x', 'y', 'z'] as const
+      const nonUnit = axisNames
+        .map((name, index) => ({ name, norm: residuals.norms[index] ?? Number.NaN }))
+        .filter((row) => Math.abs(row.norm - 1) > SUPPORT_AXES_TOLERANCE)
+      if (nonUnit.length > 0) {
+        throw new Error(
+          `支座的局部轴基不是单位基：` +
+            nonUnit
+              .map(
+                (row) =>
+                  `${row.name} 行长度 ${String(row.norm)}（判据 |‖r‖−1| > ${SUPPORT_AXES_TOLERANCE}）`,
+              )
+              .join('、') +
+            '。方向余弦必须归一化：未归一化的轴会按长度比例放大 / 缩小约束，结果量值已偏。',
+        )
+      }
+      const pairNames = ['x·y', 'y·z', 'z·x'] as const
+      const nonOrthogonal = pairNames
+        .map((pair, index) => ({ pair, dot: residuals.dots[index] ?? Number.NaN }))
+        .filter((row) => Math.abs(row.dot) > SUPPORT_AXES_TOLERANCE)
+      if (nonOrthogonal.length > 0) {
+        throw new Error(
+          `支座的局部轴基不是正交基：` +
+            nonOrthogonal
+              .map(
+                (row) =>
+                  `${row.pair} = ${String(row.dot)}（判据 |dot| > ${SUPPORT_AXES_TOLERANCE}）`,
+              )
+              .join('、') +
+            '。局部轴必须两两垂直，否则三个局部自由度会互相耦合。',
+        )
+      }
+      if (residuals.determinant <= SUPPORT_AXES_TOLERANCE) {
+        throw new Error(
+          `支座的局部轴基不是右手基：det = ${String(residuals.determinant)}` +
+            `（判据 det ≤ ${SUPPORT_AXES_TOLERANCE}；右手单位基为 +1，左手为 −1）。` +
+            '请交换 y / z 两行，或把某一行取反后重新核对正交性。',
+        )
+      }
     }
 
     this.#assertNoSupportNodeConflict(
