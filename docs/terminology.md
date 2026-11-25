@@ -28,8 +28,8 @@
 | load combination | 荷载组合 | |
 | tributary area | 从属面积 | |
 | static condensation | 静力凝聚 | |
-| frame element | 杆系单元 | 梁、柱的线状离散 |
-| shell element | 壳单元 | 板、墙的面状离散 |
+| frame element | 杆系单元 | 一维构件（框架）的线状离散 |
+| shell element | 壳单元 | 面构件的面状离散 |
 | solid element | 实体单元 | |
 
 ---
@@ -38,8 +38,9 @@
 
 | 英文 | 中文 | 说明 |
 |---|---|---|
-| `member` | **构件** | 结构构件的统称 |
-| beam / column / wall / slab | 梁 / 柱 / 墙 / 板 | |
+| `member` | **构件** | 结构构件的统称（跨维度的 API / 统计用） |
+| frame / surface / solid | **框架 / 面 / 体块** | 通用层的三个几何维度（`MemberKind`，ADR-0028） |
+| beam / column / brace / wall / slab | 梁 / 柱 / 支撑 / 墙 / 板 | **多高层等特化的角色**，不进通用 `MemberKind` |
 | `joint` | **节点** | **构件交汇的物理区域**（有尺寸、有偏心）。抗震设计中的强节点/弱节点即此类 |
 | grid / grid axis | 轴网 / 轴线 | 定位与组织，纯工程概念 |
 | storey | 层 / 楼层 | |
