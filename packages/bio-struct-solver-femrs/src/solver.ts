@@ -718,6 +718,11 @@ export class FemrsSolver implements StructSolverService {
           (available.length === 0 ? '当前模型没有任何工况。' : `现有工况：${available.join('、')}。`),
       )
     }
+    // ADR-0027：结点局部坐标轴 v1 只支持线性静力。放在**所有**其它检查之前——
+    // 后面有几条守卫（未实现工况类型 / 施工阶段转入口 / 时程模态叠加）会先报
+    // 自己的错误，那些文案不含"局部坐标轴"，用户会按错误的提示去改。
+    const axesPathName = nodeAxesPathNameOfCase(loadCase)
+    if (axesPathName !== undefined) assertNoNodeAxes(model, axesPathName)
     if (!isCaseType(loadCase.type)) {
       throw new Error(
         `工况 ${JSON.stringify(caseName)} 的类型 ${String(loadCase.type)} 不被本程序识别；` +
@@ -922,6 +927,9 @@ export class FemrsSolver implements StructSolverService {
     _options: SolveOptions = {},
   ): Promise<StagedSolveResult> {
     const fullModel = input.model
+    // ADR-0027：阶段化入口没有 setNodeAxes（`StagedFemModel` 也不该被悄悄当成
+    // 全局轴模型算）。在任何内核调用 / 阶段模型构造之前就拒绝，并点名结点。
+    assertNoNodeAxes(fullModel, '施工阶段（staged-construction，solveStaged）')
     // ── 0. 分析类型：阶段化只有非线性静力走这条入口 ──────────────
     // v4 没有模型级分析类型（ADR-0024 §1）：阶段序列走内核入口的判据是
     // "模型里有一条 nonlinear-static 工况"。线性阶段化是编排层逐阶段 `solve`
