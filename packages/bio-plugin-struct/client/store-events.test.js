@@ -13,9 +13,11 @@ import test from 'node:test'
 
 import {
   CASE_CHANGED_EVENT,
+  RESULTS_CLEARED_EVENT,
   SET_CASE_EVENT,
   SOLVED_EVENT,
   STAGE_INACTIVE_EVENT,
+  applyResultsCleared,
   applySetCaseRequest,
   applySolutionPayload,
   applyStageInactiveMembers,
@@ -25,9 +27,13 @@ import {
 
 function resetStore() {
   store.solution = null
+  store.modal = null
+  store.buckling = null
   store.caseName = null
   store.status = '就绪'
   store.inactiveMemberIds = []
+  store.resultView = 'deformation'
+  store.modeOrder = 1
 }
 
 function solutionPayload(overrides = {}) {
@@ -164,4 +170,62 @@ test('broadcastCaseChanged：没有 window 时静默跳过（状态已在 store 
 test('事件名与工作台侧在同一套契约上（拼写错了工况切换不会生效）', () => {
   assert.equal(SET_CASE_EVENT, 'bio:struct-set-case')
   assert.equal(CASE_CHANGED_EVENT, 'bio:struct-case-changed')
+})
+
+test('applyResultsCleared：清空位移/模态/屈曲与工况，切回原始模型，不重拉快照', () => {
+  resetStore()
+  const geometry = { nodes: [{ id: 1 }], members: [] }
+  store.geometry = geometry
+  store.solution = solutionPayload()
+  store.modal = { frequencies: [1.25] }
+  store.buckling = { factors: [2.5] }
+  store.caseName = '恒载'
+  store.resultView = 'momentY'
+  store.modeOrder = 2
+
+  // 解锁删结果**不改几何**：不允许重新请求 /api/state 或 /api/solve。
+  const originalFetch = globalThis.fetch
+  let fetches = 0
+  globalThis.fetch = async () => {
+    fetches += 1
+    throw new Error('applyResultsCleared 不应发网络请求')
+  }
+  let emits = 0
+  const unsubscribe = store.subscribe(() => {
+    emits += 1
+  })
+  try {
+    assert.equal(applyResultsCleared({ cleared: 2 }), true)
+  } finally {
+    globalThis.fetch = originalFetch
+    unsubscribe()
+  }
+
+  assert.equal(store.solution, null)
+  assert.equal(store.modal, null)
+  assert.equal(store.buckling, null)
+  assert.equal(store.caseName, null)
+  assert.equal(store.modeOrder, 1)
+  assert.equal(store.resultView, 'none', '结果视图回到原始模型（视口据此清结果层与色标）')
+  assert.match(store.status, /尚未求解/)
+  assert.equal(emits, 1, '必须 emit 一次让视口重绘')
+  assert.equal(fetches, 0, '几何没变，不重拉 /api/state')
+  assert.equal(store.geometry, geometry, '几何保持原样')
+})
+
+test('applyResultsCleared：畸形载荷也照常清空（语义是"现在没有结果了"）', () => {
+  resetStore()
+  store.solution = solutionPayload()
+  store.caseName = '恒载'
+  for (const bad of [undefined, null, 'x', { cleared: 'nope' }]) {
+    resetStore()
+    store.solution = solutionPayload()
+    assert.equal(applyResultsCleared(bad), true)
+    assert.equal(store.solution, null)
+    assert.equal(store.resultView, 'none')
+  }
+})
+
+test('事件名与工作台侧在同一套契约上（清空结果）', () => {
+  assert.equal(RESULTS_CLEARED_EVENT, 'bio:struct-results-cleared')
 })

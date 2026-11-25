@@ -1003,6 +1003,49 @@ export function applySolutionPayload(payload) {
 }
 
 /**
+ * 事件名：工作台在「解锁模型」确认删除结果、服务端清空成功后广播。
+ *
+ * 为什么视口要单独处理：解锁删结果**没有改文档**，几何仍然有效，所以不能
+ * 走 `bio:document-replaced`（那会 `openWorkspace` 重拉 `/api/state` 并重新
+ * 求解）。这里只需把本地的结果镜像清空、切回原始模型并重绘一次。
+ */
+export const RESULTS_CLEARED_EVENT = 'bio:struct-results-cleared'
+
+/**
+ * 应用「结果已清空」：把视口从"有结果"退回"尚未求解"。
+ *
+ * 清四样东西，缺一样都会留下"看起来还有结果"的痕迹：
+ *
+ *  - `solution` / `modal` / `buckling`：位移、振型、屈曲因子；
+ *  - `caseName`：当前工况；留着会让结果下拉显示一个已经不存在的工况；
+ *  - `resultView` → `'none'`（原始模型）：结果图层与色标由视口的
+ *    `rebuildResults()` 按这个字段清（`none` 分支不画任何叠加图元）；
+ *  - `status`：状态栏如实回到「尚未求解」。
+ *
+ * **不重拉 `/api/state`、不重新求解**：解锁删的是结果，不是几何；多一次请求只会
+ * 把画布闪一下。`emit()` 会触发 `viewport.js` 的 `sync()` 重建结果图层与色标。
+ *
+ * 畸形 / 无载荷也照样清空：事件本身的语义就是"现在没有结果了"，此时保留旧
+ * 数字比清空更危险。
+ *
+ * @param {unknown} [detail] 工作台载荷 `{ cleared?: number }`（诊断用，不参与判定）
+ * @returns {boolean} 总是 true（调用方按"已清空"继续）
+ */
+export function applyResultsCleared(detail) {
+  const cleared = isRecord(detail) && typeof detail.cleared === 'number' ? detail.cleared : 0
+  store.solution = null
+  store.modal = null
+  store.buckling = null
+  store.caseName = null
+  // 模态阶次回到第 1 阶：下一次模态结果到来时不该沿用上一份的阶次选择。
+  store.modeOrder = 1
+  store.resultView = 'none'
+  store.setStatus(cleared > 0 ? `结果已清空（${cleared} 条工况）：尚未求解` : '结果已清空：尚未求解')
+  store.emit()
+  return true
+}
+
+/**
  * 应用工作台广播的施工阶段未激活构件集合。
  *
  * 非数组 / 非数字条目一律丢弃（不回退成"全部激活"以外的猜测）；空集合 =
@@ -1170,6 +1213,12 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   // 施工阶段切换：工作台把"未激活构件 id"广播过来，视口画半透明幽灵。
   window.addEventListener(STAGE_INACTIVE_EVENT, (event) => {
     applyStageInactiveMembers(event?.detail)
+  })
+
+  // 解锁模型确认删除结果后：只清本地结果镜像、切回原始模型并重绘。
+  // **不重拉 /api/state、不重新求解**——几何没有变，结果才是被删掉的那一层。
+  window.addEventListener(RESULTS_CLEARED_EVENT, (event) => {
+    applyResultsCleared(event?.detail)
   })
 
   // 功能区「工况/组合」下拉切换：落进 store 后广播确认，工作台据此同步按钮文字。
