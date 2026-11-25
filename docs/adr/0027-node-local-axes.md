@@ -33,11 +33,18 @@ interface Support {
 
 - `fixed` 掩码、`springs`、`settlement` 的分量含义**变成该局部系**；
 - **不引入 `NodeAxes` 实体**：文档没有结点实体（结点由构件端点按 `nodeKey` 派生，ADR-0017），加一个"结点实体"会造出第二套身份。轴放在支座上是**引用它的那个实体**的属性；
-- 同一结点多个支座各带不同轴 → 允许（内核按支座逐个施加约束；冲突由内核的"同自由度重复约束"检查报错）。
+- 同一结点上**不同构件端点**的多个支座可各带不同轴（内核按支座逐个施加约束；同一局部自由度的重复约束由内核检查报错，留待后续）。
+  但**同一目标**（构件 + 端别）仍只允许一个支座——既有 `support-target-duplicate` 约束**不变**；本 ADR 不改"一个 member-end 一个支座"的既有契约。
 
 ### ② 内核：结点旋转（v1 只支持线性静力）
 
-`Model::set_node_axes(node, axes)`，装配时 `K_ab' = R_aᵀ K_ab R_b`，约束/弹簧按局部分量，结点荷载按全局给、装配时转局部，位移解转回全局再做结果恢复。
+`Model::set_node_axes(node, axes)`。符号必须写死，否则 `R` 的转置很容易用反：
+
+记 `A` = 三行分别等于 `axes.x/y/z` 的矩阵（行 = 局部轴在全局中的方向），局部位移向量 `v`，则
+`u_global = Aᵀ v`、`K' = A K Aᵀ`（分块 `A_a K_ab A_bᵀ`）、结点荷载 `f' = A f`、反力 `r_global = Aᵀ r'`。
+约束掩码 / 弹簧刚度 / 沉降值是 v 的**局部分量**，直接作用在 v 上；解出 v 后转回 u 再做位移输出与截面结果恢复。
+
+（原稿把 `R` 的转置写反了：若把「行 = 局部轴」的矩阵直接记作 `R`，对应公式是 `R K Rᵀ` 而不是 `Rᵀ K R`；两种写法等价的前提是 `R` 取成 `Aᵀ`。）
 
 **其余路径（模态/屈曲/时程/非线性/弧长/施工阶段）在检测到 node axes 时 fail-closed**（`NOT_IMPLEMENTED` + 说明）。理由：斜向约束会改变特征向量方向与弧长路径，半支持等于给出**看起来正常但错**的结果。
 
@@ -75,3 +82,11 @@ u = (−P/k, +P/k, 0)      R = (P, P, 0)
 - [ADR-0017](0017-model-scale-and-axes.md)：文档无结点实体、结点由构件端点派生
 - [ADR-0024](0024-load-cases-as-analysis.md)：工况承载分析参数
 - `docs/struct-data-inventory.md`：新增 `Support.axes` 需同步登记
+
+## 实现注记（2026-11-25 数据层合并时补）
+
+- **数据层已落地**（合并 `db627d9`）：`Support.axes` → `Restraint.axes` 原样透传，缺省不输出键（旧 JSON/哈希形态不变）；错误码 `support-axes-invalid` / `support-axes-not-unit` / `support-axes-not-orthogonal` / `support-axes-left-handed`；容差 1e-9 与内核同口径；`inputHash` 覆盖 axes。
+- **适配层在接通内核前必须 fail-closed**：`bio-struct-solver-femrs` 的 `applyRestraints` 当前只读 `fixed`/`springs`/`settlement`，会**静默按全局轴求解**。内核 `setNodeAxes` 合入后，适配层第一笔提交先是"检测到 `Restraint.axes` 就显式拒绝"，再由同一任务接通下发。
+- **界面链路尚未接通**：演示服务器 `struct-edit.ts` 的支座新建/编辑与属性面板仍会丢 `axes`（下一波任务），所以合并数据层时界面还造不出带轴模型，静默错解不可达。
+- 主判据 `u` 的符号在内核实测后勘误（见下节）。
+
