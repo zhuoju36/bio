@@ -42,3 +42,15 @@ for (const [name, messages] of [
     }
   })
 }
+
+test('定义页分组词条：workbench.group.load-style 中英都在，旧 load-definition 已清理', () => {
+  const key = 'workbench.group.load-style'
+  const zh = workbenchMessages['zh-CN'][key]
+  const en = workbenchMessages['en-US'][key]
+  assert.equal(zh, '荷载样式')
+  assert.equal(en, 'Load styles')
+  // 旧分组「荷载定义」随荷载页的重复入口一起删除：词条不能留在 catalog 里
+  // 变成没人用的孤儿。
+  assert.equal(workbenchMessages['zh-CN']['workbench.group.load-definition'], undefined)
+  assert.equal(workbenchMessages['en-US']['workbench.group.load-definition'], undefined)
+})
