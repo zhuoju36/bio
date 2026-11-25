@@ -276,10 +276,28 @@ export function createFakeSource(options = {}) {
   let shouldThrowOnChecks = options.throwOnChecks === true
   let documentIssues = options.documentIssues
   let memberToElements = options.memberToElements
+  // 定义使用计数快照（`GET /api/struct/definitions` 的 usage）。只有显式
+  // 提供 `definitions:true` / `usage` 时才挂 `definitions()`——默认不挂，
+  // 这样既有用例仍是"宿主没升级定义端点"的形状。
+  let usage = options.usage
   const handlers = new Map()
 
   return {
     document: () => document,
+    ...(options.definitions === true || options.usage !== undefined
+      ? {
+          async definitions() {
+            return {
+              ok: true,
+              definitions: {
+                materials: Array.isArray(document?.materials) ? document.materials : [],
+                sections: Array.isArray(document?.sections) ? document.sections : [],
+                usage: usage ?? { materials: {}, sections: {} },
+              },
+            }
+          },
+        }
+      : {}),
     result: () => run,
     get stale() {
       return stale
@@ -296,6 +314,9 @@ export function createFakeSource(options = {}) {
     },
     setMemberToElements(next) {
       memberToElements = next
+    },
+    setUsage(next) {
+      usage = next
     },
     on(event, handler) {
       const list = handlers.get(event) ?? []
