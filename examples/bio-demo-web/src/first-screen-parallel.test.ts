@@ -63,7 +63,7 @@ interface StructStoreView {
   geometry: { readonly workspace?: { readonly id?: string } } | null
   document: unknown
   resultView: string
-  openWorkspace(workspaceId: string): Promise<void>
+  openWorkspace(workspaceId: string, options?: { geometry?: Promise<unknown> }): Promise<void>
 }
 
 const view = store as unknown as StructStoreView
