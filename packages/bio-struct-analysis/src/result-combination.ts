@@ -29,10 +29,28 @@
  *
  * 来源工况没有 `mass` / `springForces` / `localEndForces` 时**不补 0**：
  * "求解器没导出"与"数值为零"是两件事，按 0 叠加会把"没算"写成"内力为零"。
+ *
+ * ## 端位移（`elementEndDisplacements`）
+ *
+ * 只有**模型确实有端部释放**时求解器才下发它（无释放时节点位移就是端位移）。
+ * 因此组合也遵守同一条省略规则：
+ *
+ *  - 所有来源都**没有**该字段 → 组合也不给（无释放模型不引入 12×单元数的数据）；
+ *  - 所有来源都有 → 按组合系数线性合成（端位移是位移的线性函数，叠加原理成立；
+ *    `absolute-add` / `envelope` 与其它量用同一套 `combineField` 口径）；
+ *  - 部分来源有、部分没有 → **显式失败**：同一模型各工况必须一致地下发/省略，
+ *    缺一份说明这些结果不是同一次求解，按 0 补会把"没算"画成"铰端不转动"。
+ *
+ * CSR 结构（`elementIds` / `offsets` / `bases` / `types`）必须逐项一致，
+ * 检查与端力共用 {@link assertSameCsrLayout}。
  */
 
 import type { DocumentLoadCombination } from './document.ts'
-import type { CaseResult, ElementEndForceBasis, ElementLocalEndForces } from './solver.ts'
+import type {
+  CaseResult,
+  ElementEndDisplacements,
+  ElementEndForceBasis,
+} from './solver.ts'
 
 /**
  * 按组合的 `kind` 合成一组**已完成工况**的结果。
@@ -41,7 +59,8 @@ import type { CaseResult, ElementEndForceBasis, ElementLocalEndForces } from './
  * 编排层的判断（`could-not-start` / `combination-skipped`），不是本函数的职责：
  * 静默跳过一项会让组合少算，看起来却完全正常。
  *
- * @throws 质量 / 端力布局在来源之间不一致时（说明结果不是同一模型的同一次求解）。
+ * @throws 质量 / 端力布局 / 端位移布局或端位移来源在来源之间不一致时
+ *         （说明结果不是同一模型的同一次求解）。
  */
 export function combineCaseResults(
   combination: Pick<DocumentLoadCombination, 'name' | 'kind' | 'factors'>,
@@ -73,6 +92,12 @@ export function combineCaseResults(
   let endForceBases: readonly ElementEndForceBasis[] | undefined
   let endForceTypes: readonly string[] | undefined
   const endForceMissingCases: string[] = []
+  let endDisplacementValues: Float64Array | undefined
+  let endDisplacementOffsets: Uint32Array | undefined
+  let endDisplacementElementIds: Uint32Array | undefined
+  let endDisplacementBases: readonly ElementEndForceBasis[] | undefined
+  let endDisplacementTypes: readonly string[] | undefined
+  const endDisplacementMissingCases: string[] = []
 
   for (const [caseName, factor] of entries) {
     const source = results[caseName]
@@ -95,6 +120,52 @@ export function combineCaseResults(
     if (source.springForces === undefined) springForcesMissing = true
     else springForces = combineField(combination.kind, springForces, source.springForces, factor)
 
+    // 端位移：只有有释放的模型才下发。缺的来源先记下来，循环结束后：
+    // 全部缺 = 无释放模型（组合也不给）；部分缺 = 结果不是同一次求解 → 显式失败。
+    const sourceEndDisplacements = source.elementEndDisplacements
+    if (sourceEndDisplacements === undefined) {
+      endDisplacementMissingCases.push(caseName)
+    } else if (
+      endDisplacementValues === undefined ||
+      endDisplacementOffsets === undefined ||
+      endDisplacementElementIds === undefined ||
+      endDisplacementBases === undefined ||
+      endDisplacementTypes === undefined
+    ) {
+      endDisplacementOffsets = sourceEndDisplacements.offsets
+      endDisplacementElementIds = sourceEndDisplacements.elementIds
+      // 与端力同一取舍：布局/口径只取决于模型与单元类型，各工况必然相同；
+      // 从首个来源原样带出，后续来源由 assertSameCsrLayout 逐项核对。
+      endDisplacementBases = sourceEndDisplacements.bases
+      endDisplacementTypes = sourceEndDisplacements.types
+      endDisplacementValues = combineField(
+        combination.kind,
+        undefined,
+        sourceEndDisplacements.values,
+        factor,
+      )
+    } else {
+      assertSameCsrLayout(
+        combination.name,
+        caseName,
+        '端位移',
+        {
+          offsets: endDisplacementOffsets,
+          elementIds: endDisplacementElementIds,
+          values: endDisplacementValues,
+          bases: endDisplacementBases,
+          types: endDisplacementTypes,
+        },
+        sourceEndDisplacements,
+      )
+      endDisplacementValues = combineField(
+        combination.kind,
+        endDisplacementValues,
+        sourceEndDisplacements.values,
+        factor,
+      )
+    }
+
     const sourceEndForces = source.localEndForces
     if (sourceEndForces === undefined) {
       endForceMissingCases.push(caseName)
@@ -110,7 +181,7 @@ export function combineCaseResults(
       endForceOffsets = sourceEndForces.offsets
       endForceElementIds = sourceEndForces.elementIds
       // 口径/类型只取决于模型与单元类型，各工况必然相同；从首个来源原样带出，
-      // 后续来源由 assertSameEndForceLayout 逐项核对。
+      // 后续来源由 assertSameCsrLayout 逐项核对。
       endForceBases = sourceEndForces.bases
       endForceTypes = sourceEndForces.types
       endForceValues = combineField(
@@ -121,13 +192,19 @@ export function combineCaseResults(
       )
       continue
     }
-    assertSameEndForceLayout(combination.name, caseName, {
-      offsets: endForceOffsets,
-      elementIds: endForceElementIds,
-      values: endForceValues,
-      bases: endForceBases,
-      types: endForceTypes,
-    }, sourceEndForces)
+    assertSameCsrLayout(
+      combination.name,
+      caseName,
+      '端力',
+      {
+        offsets: endForceOffsets,
+        elementIds: endForceElementIds,
+        values: endForceValues,
+        bases: endForceBases,
+        types: endForceTypes,
+      },
+      sourceEndForces,
+    )
     endForceValues = combineField(
       combination.kind,
       endForceValues,
@@ -142,6 +219,21 @@ export function combineCaseResults(
         `${massMissingCases.join('」「')}」没有 mass，而「${massReference.caseName}」有。` +
         '质量是模型固有属性，同一模型的各工况必须一致地导出（要么都有、要么都没有）；' +
         '不会拿有值的那一份凑成组合质量，也不会补 0。',
+    )
+  }
+
+  // 端位移的"部分缺"：同一模型的各工况必须一致地下发/省略。部分缺说明这些结果
+  // 不是同一次求解（或求解器中途换了版本），按 0 补会把"没算"画成"铰端不转动"。
+  if (
+    endDisplacementMissingCases.length > 0 &&
+    endDisplacementMissingCases.length < entries.length
+  ) {
+    throw new Error(
+      `组合「${combination.name}」的端位移来源不一致：工况「` +
+        `${endDisplacementMissingCases.join('」「')}」没有端位移，而其它来源有。` +
+        '端位移只在模型有端部释放时下发；同一模型的各工况必须一致地导出' +
+        '（要么都有、要么都没有）。不会拿部分来源凑成组合端位移，也不会把缺的按 0 补——' +
+        '那会把"没算"画成"铰端不转动"。请用同一求解器重算这些工况。',
     )
   }
 
@@ -181,6 +273,25 @@ export function combineCaseResults(
         types: endForceTypes,
       },
     })
+  }
+
+  // 端位移：全部来源都没有（= 无释放模型）时字段不出现；全部都有时按系数合成。
+  if (
+    endDisplacementMissingCases.length === 0 &&
+    endDisplacementValues !== undefined &&
+    endDisplacementOffsets !== undefined &&
+    endDisplacementElementIds !== undefined &&
+    endDisplacementBases !== undefined &&
+    endDisplacementTypes !== undefined
+  ) {
+    const elementEndDisplacements: ElementEndDisplacements = {
+      values: endDisplacementValues,
+      offsets: endDisplacementOffsets,
+      elementIds: endDisplacementElementIds,
+      bases: endDisplacementBases,
+      types: endDisplacementTypes,
+    }
+    Object.assign(result, { elementEndDisplacements })
   }
 
   return result
@@ -261,22 +372,33 @@ function assertSameMass(
   }
 }
 
-/** 同一模型各工况的端力布局必须逐项一致，否则按下标相加会混到别的单元上。 */
-function assertSameEndForceLayout(
+/** 端力 / 端位移表共有的 CSR 结构。 */
+interface CsrLayoutLike {
+  readonly offsets: Uint32Array
+  readonly elementIds: Uint32Array
+  readonly values: Float64Array
+  readonly bases: readonly ElementEndForceBasis[]
+  readonly types: readonly string[]
+}
+
+/**
+ * 同一模型各工况的端力 / 端位移**布局**必须逐项一致。
+ *
+ * 两者共用同一套 CSR（`elementIds` / `offsets`）与逐段口径（`bases` / `types`），
+ * 按下标相加前必须确认它们指向同一批单元、同一批切段。不一致只可能来自
+ * "结果不是同一份模型"（替身 / 外部拼装 / 求解器中途换了版本）——此时按下标
+ * 累加会把不同单元的数值加到同一个位置上，而且不报任何错。宁可显式失败。
+ */
+function assertSameCsrLayout(
   combinationName: string,
   caseName: string,
-  reference: {
-    readonly offsets: Uint32Array
-    readonly elementIds: Uint32Array
-    readonly values: Float64Array
-    readonly bases: readonly ElementEndForceBasis[]
-    readonly types: readonly string[]
-  },
-  other: ElementLocalEndForces,
+  label: '端力' | '端位移',
+  reference: CsrLayoutLike,
+  other: CsrLayoutLike,
 ): void {
   const layoutHint =
-    `组合「${combinationName}」里的工况「${caseName}」与首个参与合成的工况端力布局不一致。` +
-    '同一模型各工况必须给出逐项相同的单元 id、CSR 偏移、端力口径与单元类型。'
+    `组合「${combinationName}」里的工况「${caseName}」与首个参与合成的工况${label}布局不一致。` +
+    `同一模型各工况必须给出逐项相同的单元 id、CSR 偏移、${label}口径与单元类型。`
 
   if (other.elementIds.length !== reference.elementIds.length) {
     throw new Error(
@@ -309,7 +431,7 @@ function assertSameEndForceLayout(
     }
     if (reference.bases[i] !== other.bases[i]) {
       throw new Error(
-        `${layoutHint}第 ${i} 个单元的端力口径 ${String(other.bases[i])} ≠ ` +
+        `${layoutHint}第 ${i} 个单元的${label}口径 ${String(other.bases[i])} ≠ ` +
           `${String(reference.bases[i])}。`,
       )
     }
