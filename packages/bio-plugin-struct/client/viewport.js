@@ -91,6 +91,7 @@ import {
   LINK_DELETE_EVENT,
   LINK_EDIT_EVENT,
   createLinkPayload,
+  currentDanglingWarnings,
   danglingEndpointWarnings,
   endpointLine,
   isSelfConnection,
@@ -138,6 +139,15 @@ import {
   planeQuaternion,
   updateWireMemberSelection,
 } from './scene.js'
+import {
+  ISOLATED_NODE_DELETE_EVENT,
+  SELECTION_ACTIONS,
+  SUPPORT_DELETE_EVENT,
+  contextMenuFor,
+  deleteOperationsFor,
+  readSelection,
+  summarizeSelection,
+} from './selection-actions.js'
 import { store } from './store.js'
 import { createReusableResultBatch } from './result-reuse.js'
 import { WIRE_NODE_PICK_PIXELS, curveSegments, wirePickThresholds } from './wire.js'
@@ -471,8 +481,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'z-index:16;'
     wrapper.append(toast)
 
-    /** 右键上下文菜单（占位：只渲染菜单 + "未实现"提示）。 */
+    /**
+     * 右键上下文菜单。
+     *
+     * 菜单项**每次打开按当前选择重建**（见 `buildMenu`），没有固定项；DOM
+     * 节点只建一次，这样定位/样式不用每帧分配。`class`/`data-role` 是给
+     * 验收脚本的稳定入口（不靠 inline style 猜哪个浮层是菜单）。
+     */
     const menu = document.createElement('div')
+    menu.className = 'bio-vcontext-menu'
+    menu.dataset.role = 'context-menu'
     menu.style.cssText =
       'position:absolute;z-index:20;display:none;min-width:158px;padding:4px;' +
       'background:rgba(13,18,24,.97);border:1px solid #33414e;border-radius:5px;' +
@@ -3947,8 +3965,39 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       })()
     }
+    /**
+     * 工作台树行的「删除」动作 → 支座 / 孤立节点删除。
+     *
+     * 与连接删除同一套理由：HTTP 写入口只在视口插件（它已经持有 `postDraw`
+     * 与撤销点），工作台只派发意图。`handled` 表示"有视口接住了"，失败原因
+     * 由视口的提示条显示（树不重复一套错误文案）。
+     */
+    const onSupportDeleteRequest = (event) => {
+      const detail = event?.detail
+      if (detail === null || typeof detail !== 'object') return
+      const id = Number(detail.id)
+      if (!Number.isInteger(id) || id <= 0) {
+        detail.handled = false
+        return
+      }
+      detail.handled = true
+      void releaseSupportsByIds([id])
+    }
+    const onIsolatedNodeDeleteRequest = (event) => {
+      const detail = event?.detail
+      if (detail === null || typeof detail !== 'object') return
+      const index = Number(detail.index)
+      if (!Number.isInteger(index) || index < 0) {
+        detail.handled = false
+        return
+      }
+      detail.handled = true
+      void deleteIsolatedNodeByIndex(index)
+    }
     window.addEventListener(LINK_EDIT_EVENT, onLinkEditRequest)
     window.addEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
+    window.addEventListener(SUPPORT_DELETE_EVENT, onSupportDeleteRequest)
+    window.addEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
 
     const syncSupportDofs = () => {
       const mask = SUPPORT_PRESET_MASKS[supportPreset.value] ?? 0
@@ -4133,11 +4182,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }, 1800)
     }
 
-    /** 批量删除在飞（防止菜单连点重复发请求）。 */
-    let deletingMembers = false
+    /** 删除类请求在飞（防止菜单/Delete 键连点重复发请求）。 */
+    let deletingObjects = false
 
     /**
-     * 右键菜单「删除构件」：**删除全部选中构件**。
+     * 删除一组**构件**（板/墙也走这里：它们是 `kind: 'slab'|'wall'` 的
+     * `DocumentMember`，不是独立实体）。
      *
      * 为什么逐根走 `/api/struct/members remove`：服务端编辑端点只接受单个 id
      * （`membersRequest` 的 remove 分支），客户端没有事务/批量接口。因此
@@ -4147,18 +4197,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 失败不中断：已经删掉的保留，失败项逐条列在提示里（id + 服务端原因），
      * 用户能据此重试或先修文档。
      */
-    const deleteSelectedMembers = async () => {
-      if (deletingMembers) return
-      const ids = [...selectedMemberIds()]
-      if (ids.length === 0) {
-        showToast(t('struct.viewport.delete-none'))
+    const deleteMembersByIds = async (ids, { shell = false } = {}) => {
+      if (deletingObjects) return
+      const wanted = Array.isArray(ids) ? [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0) : []
+      if (wanted.length === 0) {
+        showToast(t(shell ? 'struct.viewport.delete-shell-none' : 'struct.viewport.delete-none'))
         return
       }
-      deletingMembers = true
+      deletingObjects = true
       const failed = []
       let removed = 0
       try {
-        for (const id of ids) {
+        // 板/墙删除后 Link 端点可能失去唯一的宿主（悬空）：先记下当前清单，
+        // 删除后与服务端重算的新清单对比，只提示**这次新出现**的那些。
+        const before = new Set(currentDanglingWarnings().map((warning) => `${warning.linkId}:${warning.end ?? ''}`))
+        for (const id of wanted) {
           const result = await postDraw('/api/struct/members', { action: 'remove', id })
           if (result.ok) removed += 1
           else failed.push(`#${id}（${issueTextOf(result.payload)}）`)
@@ -4166,14 +4219,30 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (removed > 0) {
           store.select(null)
           await store.refreshGeometry()
+          if (shell) {
+            // 连通性告警来自服务端派生 warning（不阻止删除、也不在客户端重算）。
+            await store.refreshDocument()
+            const fresh = currentDanglingWarnings().filter(
+              (warning) => !before.has(`${warning.linkId}:${warning.end ?? ''}`),
+            )
+            if (fresh.length > 0) {
+              prompt.error(
+                t('struct.viewport.delete-shell-dangling', {
+                  count: fresh.length,
+                  list: fresh.map((warning) => warning.message).join('\n'),
+                }),
+              )
+            }
+          }
         }
         const suffix = removed > 0 ? t('struct.viewport.delete-suffix') : ''
+        const key = shell ? 'struct.viewport.delete-shell-done' : 'struct.viewport.delete-done'
         if (failed.length === 0) {
-          flashSelection(t('struct.viewport.delete-done', { count: removed }))
-          showToast(t('struct.viewport.delete-done', { count: removed }) + suffix)
+          flashSelection(t(key, { count: removed }))
+          showToast(t(key, { count: removed }) + suffix)
         } else {
           showToast(
-            t('struct.viewport.delete-partial', {
+            t(shell ? 'struct.viewport.delete-shell-partial' : 'struct.viewport.delete-partial', {
               removed,
               failed: failed.length,
               list: failed.join('; '),
@@ -4182,7 +4251,148 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           )
         }
       } finally {
-        deletingMembers = false
+        deletingObjects = false
+      }
+    }
+
+    /**
+     * 删除一组支座（`POST /api/struct/restraints {action:'remove'}`）。
+     *
+     * 入口有三处：模型树支座行的「删除」、右键「释放约束…」、Delete 键。
+     * 找不到目标时给**可操作**提示（"该端点没有支座可释放"），不是静默无反应。
+     */
+    const releaseSupportsByIds = async (ids) => {
+      if (deletingObjects) return
+      const wanted = Array.isArray(ids) ? [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0) : []
+      if (wanted.length === 0) {
+        showToast(t('struct.viewport.release-none'))
+        return
+      }
+      deletingObjects = true
+      const failed = []
+      let removed = 0
+      try {
+        for (const id of wanted) {
+          const result = await postDraw('/api/struct/restraints', { action: 'remove', id })
+          if (result.ok) removed += 1
+          else failed.push(`#${id}（${issueTextOf(result.payload)}）`)
+        }
+        if (removed > 0) {
+          if (store.selectionRef?.kind === 'support') store.select(null)
+          await store.refreshDocument()
+        }
+        if (failed.length === 0) {
+          showToast(t('struct.viewport.release-done', { count: removed }))
+        } else {
+          showToast(
+            t('struct.viewport.release-partial', {
+              removed,
+              failed: failed.length,
+              list: failed.join('; '),
+            }),
+          )
+        }
+      } finally {
+        deletingObjects = false
+      }
+    }
+
+    /** 删除当前选中的一条连接（树行动作与 Delete 键共用）。 */
+    const deleteLinkById = async (id) => {
+      if (deletingObjects) return
+      const wanted = Number(id)
+      if (!Number.isInteger(wanted) || wanted <= 0) {
+        showToast(t('struct.viewport.delete-nothing'))
+        return
+      }
+      deletingObjects = true
+      try {
+        const result = await postDraw('/api/struct/links', { action: 'remove', id: wanted })
+        if (!result.ok) {
+          prompt.error(t('struct.link.error.deleteFailed', { reason: issueTextOf(result.payload) }))
+          return
+        }
+        if (store.selectionRef?.kind === 'link' && store.selectionRef.id === wanted) store.select(null)
+        await store.refreshDocument()
+        showToast(t('struct.viewport.delete-link-done', { id: wanted }))
+      } finally {
+        deletingObjects = false
+      }
+    }
+
+    /** 删除一个孤立节点（按 `isolatedNodes` 下标；0 合法）。 */
+    const deleteIsolatedNodeByIndex = async (index) => {
+      if (deletingObjects) return
+      const wanted = Number(index)
+      if (!Number.isInteger(wanted) || wanted < 0) {
+        showToast(t('struct.viewport.delete-nothing'))
+        return
+      }
+      deletingObjects = true
+      try {
+        const result = await postDraw('/api/struct/nodes', { action: 'remove', index: wanted })
+        if (!result.ok) {
+          // 被构件/板引用时服务端应拒绝：原文显示，不吞成"删除失败"。
+          prompt.error(issueTextOf(result.payload))
+          return
+        }
+        if (store.selectedIsolatedNode === wanted) store.select(null)
+        await store.refreshDocument()
+        showToast(t('struct.viewport.delete-isolated-done', { index: wanted + 1 }))
+      } finally {
+        deletingObjects = false
+      }
+    }
+
+    /**
+     * Delete / Backspace：删除**当前选中对象**。
+     *
+     * 路由由纯函数 `deleteOperationsFor` 决定（构件 / 板墙 / 连接 / 支座 /
+     * 孤立节点各走各的删除器）；没有可删对象时给提示而不是静默。
+     */
+    const deleteCurrentSelection = async () => {
+      const summary = summarizeSelection(readSelection(store), store.document)
+      const operations = deleteOperationsFor(summary)
+      if (operations.length === 0) {
+        showToast(
+          t(
+            summary.kind === 'nodes'
+              ? 'struct.viewport.menu.derived-node'
+              : 'struct.viewport.delete-nothing',
+          ),
+        )
+        return
+      }
+      for (const operation of operations) {
+        if (operation.action === SELECTION_ACTIONS.deleteMembers) {
+          await deleteMembersByIds(operation.ids, { shell: false })
+        } else if (operation.action === SELECTION_ACTIONS.deleteShells) {
+          await deleteMembersByIds(operation.ids, { shell: true })
+        } else if (operation.action === SELECTION_ACTIONS.releaseSupports) {
+          await releaseSupportsByIds(operation.ids)
+        } else if (operation.action === SELECTION_ACTIONS.deleteLink) {
+          await deleteLinkById(operation.ids[0])
+        } else if (operation.action === SELECTION_ACTIONS.deleteIsolated) {
+          await deleteIsolatedNodeByIndex(operation.indexes[0])
+        }
+      }
+    }
+
+    /** 右键菜单动作 → 对应删除器（选项来自 `contextMenuFor`，不含占位）。 */
+    const runSelectionAction = async (action) => {
+      const summary = summarizeSelection(readSelection(store), store.document)
+      if (action === SELECTION_ACTIONS.deleteMembers) {
+        await deleteMembersByIds(summary.frameIds, { shell: false })
+      } else if (action === SELECTION_ACTIONS.deleteShells) {
+        await deleteMembersByIds(summary.shellIds, { shell: true })
+      } else if (action === SELECTION_ACTIONS.releaseSupports) {
+        await releaseSupportsByIds(
+          summary.kind === 'support' ? [summary.supportId] : summary.attachedSupportIds,
+        )
+      } else if (action === SELECTION_ACTIONS.deleteLink) {
+        await deleteLinkById(summary.linkId)
+      } else if (action === SELECTION_ACTIONS.deleteIsolated) {
+        await deleteIsolatedNodeByIndex(summary.isolatedIndex)
       }
     }
 
@@ -4380,6 +4590,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       window.clearTimeout(drawNoticeTimer)
       window.removeEventListener(LINK_EDIT_EVENT, onLinkEditRequest)
       window.removeEventListener(LINK_DELETE_EVENT, onLinkDeleteRequest)
+      window.removeEventListener(SUPPORT_DELETE_EVENT, onSupportDeleteRequest)
+      window.removeEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
       closeDrawDialogs()
       pendingMember = null
       pendingSupport = null
@@ -4681,42 +4893,43 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const hideMenu = () => {
       menu.style.display = 'none'
     }
-    const menuItems = [
-      { get label() { return t('struct.viewport.menu.load') }, action: 'load' },
-      { get label() { return t('struct.viewport.menu.release') }, action: 'release' },
-      { get label() { return t('struct.viewport.menu.delete-member') }, action: 'delete-member' },
-    ]
-    /** 菜单项的 DOM：切语言后在 `showContextMenu()` 里按 getter 重写文字。 */
-    const menuButtons = []
-    for (const item of menuItems) {
-      const button = document.createElement('div')
-      button.textContent = item.label
-      menuButtons.push(button)
-      button.style.cssText = 'padding:7px 10px;border-radius:3px;color:#c8d6e2;cursor:default;'
-      button.addEventListener('mouseenter', () => {
-        button.style.background = '#1d2a35'
-      })
-      button.addEventListener('mouseleave', () => {
-        button.style.background = 'transparent'
-      })
-      button.addEventListener('click', () => {
-        hideMenu()
-        if (item.action === 'delete-member') {
-          void deleteSelectedMembers()
-          return
-        }
-        // 用当前语言的菜单文字回填提示：`action` 是稳定 id（不翻译），
-        // `item.label` 才是用户刚才看到的词。
-        showToast(t('struct.viewport.menu.not-implemented', { action: item.label }))
-      })
-      menu.append(button)
+    /**
+     * 按**当前选择**生成菜单项（纯函数在 `selection-actions.js`）。
+     *
+     * 每次打开都重建 DOM：菜单项集合随选择类型变（构件 / 板墙 / 连接 / 支座 /
+     * 孤立节点），缓存一份"固定三项"正是旧实现会给板右键「删除构件」的原因。
+     * 文案在渲染时取词条，切语言后下一次打开就是新语言。
+     */
+    const buildMenu = () => {
+      const items = contextMenuFor(summarizeSelection(readSelection(store), store.document))
+      menu.replaceChildren()
+      for (const item of items) {
+        const button = document.createElement('div')
+        button.textContent = t(item.labelKey)
+        button.dataset.action = item.action
+        button.style.cssText =
+          'padding:7px 10px;border-radius:3px;cursor:' +
+          (item.enabled ? 'pointer' : 'default') +
+          ';color:' +
+          (item.enabled ? '#c8d6e2' : '#7d8b9a') +
+          ';'
+        button.addEventListener('mouseenter', () => {
+          if (item.enabled) button.style.background = '#1d2a35'
+        })
+        button.addEventListener('mouseleave', () => {
+          button.style.background = 'transparent'
+        })
+        button.addEventListener('click', () => {
+          hideMenu()
+          if (!item.enabled) return
+          void runSelectionAction(item.action)
+        })
+        menu.append(button)
+      }
     }
     /** 在指针位置弹右键菜单（由 pointerup 在"没拖"时调用）。 */
     const showContextMenu = (event) => {
-      // 菜单 DOM 在挂载时创建一次；每次打开按 getter 重写文字，语言切换后不留旧词。
-      for (let index = 0; index < menuButtons.length; index += 1) {
-        menuButtons[index].textContent = menuItems[index].label
-      }
+      buildMenu()
       const rect = wrapper.getBoundingClientRect()
       const x = G.clamp(event.clientX - rect.left, 4, Math.max(4, rect.width - 172))
       const y = G.clamp(event.clientY - rect.top, 4, Math.max(4, rect.height - 120))
@@ -4740,6 +4953,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     // 无冲突的加速器 `W`（Workplane）循环，与功能区按钮的 tooltip 一致。
     const onKeyDown = (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return
+      // Delete / Backspace：删除当前选中对象（构件 / 板墙 / 连接 / 支座 /
+      // 孤立节点），由纯函数路由。绘制态不接管——Delete 可能是用户想撤销
+      // 上一个落点，删除语义会让人意外。
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (drawState.mode !== null) return
+        event.preventDefault()
+        void deleteCurrentSelection()
+        return
+      }
       // M：点线 ⇄ 实体。放在 W/F/1/2/3 之前，且不占用它们的键位。
       if (event.key === 'm' || event.key === 'M') {
         event.preventDefault()

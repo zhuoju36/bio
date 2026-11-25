@@ -74,10 +74,15 @@ const screenshot = async (name, options = {}) => {
 const viewportShot = () => page.locator('.bio-viewport').screenshot()
 const menuDisplay = () =>
   page.evaluate(() => {
-    const menu = [...document.querySelectorAll('.bio-viewport > div')].find(
-      (child) => child.textContent === '加荷载…释放约束…删除构件',
-    )
-    return menu ? { display: getComputedStyle(menu).display, text: menu.textContent } : null
+    // p50 起菜单项按当前选择动态生成：用稳定的 data-role 定位，断言动作 id
+    // 而不是一串固定文字（选中板时本来就不该有「删除构件」）。
+    const menu = document.querySelector('.bio-vcontext-menu')
+    if (menu === null) return null
+    return {
+      display: getComputedStyle(menu).display,
+      text: menu.textContent,
+      actions: [...menu.children].map((child) => child.dataset.action),
+    }
   })
 
 /** 鼠标拖拽（含修饰键）；右键拖拽由 OrbitControls 消费。 */
@@ -233,7 +238,7 @@ await page.mouse.click(760, 560, { button: 'right' })
 await page.waitForTimeout(300)
 const menu = await menuDisplay()
 assert(menu !== null && menu.display === 'block', '右键点击后上下文菜单未出现')
-assert(menu.text.includes('删除构件'), '上下文菜单缺少「删除构件」')
+assert(menu.actions.includes('delete-members'), '上下文菜单缺少「删除构件」动作')
 await screenshot('p36-05-context-menu.png')
 note(`  ✓ 菜单可见：${menu.text}`)
 

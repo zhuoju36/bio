@@ -302,6 +302,19 @@ export function installDerivedWarnings(warnings) {
  * @returns {{code:string, message:string, linkId?:number, end?:'i'|'j'}[]}
  *   空数组 = 没有属于这条 Link 的 warning（或清单读不到）。
  */
+/**
+ * 当前快照里全部 `link-dangling-endpoint`（删除板/墙后的连通性检查用）。
+ *
+ * 返回副本而不是内部数组：调用方只读，不该能改到 store 装进来的那份清单。
+ */
+export function currentDanglingWarnings() {
+  if (!Array.isArray(derivedWarnings)) return []
+  return derivedWarnings.filter(
+    (warning) =>
+      warning?.code === 'link-dangling-endpoint' && typeof warning.message === 'string',
+  )
+}
+
 export function danglingEndpointWarnings(_document, link) {
   if (!Array.isArray(derivedWarnings)) return []
   const id = Number.isInteger(link?.id) && link.id > 0 ? link.id : undefined

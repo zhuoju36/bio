@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createWorkbenchStore } from '../store.js'
+import { VIEWPORT_SELECT_EVENT, createWorkbenchStore, requestViewportSelection } from '../store.js'
 
 test('selectLoad：写入规范的 {kind,patternId,loadIndex} 并通知订阅者', () => {
   const store = createWorkbenchStore()
@@ -151,4 +151,65 @@ test('setResultCase：选中结果工况只改界面状态；同值不通知，�
   store.setResultCase(null)
   assert.equal(store.state.resultCase, null)
   assert.equal(notifications, 2)
+})
+
+
+test('树里选中几何对象 → 派发反向事件给视口（P0：选中后删除读的是视口选择）', () => {
+  const originalWindow = globalThis.window
+  const target = new EventTarget()
+  globalThis.window = target
+  try {
+    const store = createWorkbenchStore()
+    const received = []
+    target.addEventListener(VIEWPORT_SELECT_EVENT, (event) => received.push(event.detail))
+
+    store.select({ kind: 'member', id: 2 })
+    store.select({ kind: 'node', id: 7 })
+    store.select({ kind: 'link', id: 12 })
+    store.select({ kind: 'support', id: 5 })
+    store.select({ kind: 'isolated-node', id: 0 })
+
+    assert.deepEqual(received, [
+      { kind: 'member', id: 2 },
+      { kind: 'node', id: 7 },
+      { kind: 'link', id: 12 },
+      { kind: 'support', id: 5 },
+      { kind: 'isolated-node', id: 0 },
+    ])
+
+    // 材料/截面/工况不是视口能表示的几何选择：不派发（否则会误清画布选中）。
+    store.select({ kind: 'material', id: 3 })
+    store.select({ kind: 'section', id: 4 })
+    assert.equal(received.length, 5)
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+})
+
+test('requestViewportSelection：畸形载荷/没装视口都不抛、不伪造成功', () => {
+  const originalWindow = globalThis.window
+  const target = new EventTarget()
+  globalThis.window = target
+  try {
+    for (const bad of [null, undefined, 'nope', {}, { kind: 'member', id: 0 }, { kind: 'material', id: 1 }]) {
+      assert.equal(requestViewportSelection(bad), false)
+    }
+    assert.equal(requestViewportSelection({ kind: 'member', id: 3 }), true)
+    assert.equal(requestViewportSelection({ kind: 'member', id: 3 }, null), false)
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+})
+
+test('setViewportSelection：支座/孤立节点广播落地为主选中（含下标 0）', () => {
+  const store = createWorkbenchStore()
+  store.setViewportSelection({ members: [], nodes: [], supports: [9] })
+  assert.deepEqual(store.state.selection, { kind: 'support', id: 9 })
+  store.setViewportSelection({ members: [], nodes: [], isolatedNodes: [0] })
+  assert.deepEqual(store.state.selection, { kind: 'isolated-node', id: 0 })
+  // 负下标 / 小数被过滤。
+  store.setViewportSelection({ members: [], nodes: [], isolatedNodes: [-1, 0.5] })
+  assert.equal(store.state.selection, null)
 })

@@ -13,7 +13,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  SELECT_REQUEST_EVENT,
   SELECTION_CHANGED_EVENT,
+  applySelectRequest,
   broadcastSelectionChanged,
   mergeSelectionIds,
   normalizeSelectionIds,
@@ -24,6 +26,8 @@ function reset() {
   store.selectedMembers = []
   store.selectedNodes = []
   store.selectedLink = null
+  store.selectedSupport = null
+  store.selectedIsolatedNode = null
   store.selection = null
   store.selectionRef = null
 }
@@ -173,6 +177,8 @@ test('selectLink：连接占据主选中、清空构件/结点集合，并随广
       members: [],
       nodes: [],
       links: [12],
+      supports: [],
+      isolatedNodes: [],
       primary: { kind: 'link', id: 12 },
     },
   ])
@@ -190,10 +196,149 @@ test('broadcastSelectionChanged：把规范化集合派发到 window 的跨包�
       members: [2, 4],
       nodes: [9],
       links: [],
+      supports: [],
+      isolatedNodes: [],
       primary: { kind: 'member', id: 4 },
     },
   ])
   // 没有 window（Node 测试环境的默认路径）时静默返回 false。
   assert.equal(broadcastSelectionChanged(undefined), false)
   assert.equal(broadcastSelectionChanged({}), false)
+})
+
+
+test('applySelectRequest：建立树 → 视口反向通道，画布删除不再"没有选中"', () => {
+  reset()
+  // 工作台树点击派发的载荷：{ kind:'member', id }。
+  assert.equal(applySelectRequest({ kind: 'member', id: 8 }), true)
+  assert.equal(store.selection, 8)
+  assert.deepEqual(store.selectionRef, { kind: 'member', id: 8 })
+  assert.deepEqual(store.selectedMembers, [8])
+
+  // 结点 / 连接走各自入口。
+  assert.equal(applySelectRequest({ kind: 'node', id: 3 }), true)
+  assert.deepEqual(store.selectionRef, { kind: 'node', id: 3 })
+  store.selectLink(12)
+  assert.equal(applySelectRequest({ kind: 'link', id: 12 }), true)
+  assert.deepEqual(store.selectionRef, { kind: 'link', id: 12 })
+
+  // 畸形载荷既不抛也不清掉已有选择。
+  for (const bad of [null, undefined, 'nope', {}, { kind: 'material', id: 1 }, { kind: 'member', id: 0 }]) {
+    assert.equal(applySelectRequest(bad), false)
+  }
+  assert.deepEqual(store.selectionRef, { kind: 'link', id: 12 }, '坏请求不改已有选中')
+})
+
+test('applySelectRequest：支座与孤立节点（下标 0 合法）也能落到视口', () => {
+  reset()
+  assert.equal(applySelectRequest({ kind: 'support', id: 5 }), true)
+  assert.equal(store.selectedSupport, 5)
+  assert.deepEqual(store.selectionRef, { kind: 'support', id: 5 })
+  assert.deepEqual(store.selectedMembers, [])
+
+  assert.equal(applySelectRequest({ kind: 'isolated-node', id: 0 }), true)
+  assert.equal(store.selectedIsolatedNode, 0)
+  assert.deepEqual(store.selectionRef, { kind: 'isolated-node', id: 0 })
+
+  assert.equal(applySelectRequest({ kind: 'isolated-node', id: -1 }), false)
+  assert.deepEqual(store.selectionRef, { kind: 'isolated-node', id: 0 }, '非法下标不改选中')
+
+  // 再选构件时，支座/孤立节点选中被清掉。
+  store.select({ kind: 'member', id: 2 })
+  assert.equal(store.selectedSupport, null)
+  assert.equal(store.selectedIsolatedNode, null)
+})
+
+test('广播支座/孤立节点：工作台据此清掉旧的主选中', () => {
+  reset()
+  const target = new EventTarget()
+  const received = []
+  target.addEventListener(SELECTION_CHANGED_EVENT, (event) => received.push(event.detail))
+  store.selectSupport(9)
+  assert.equal(broadcastSelectionChanged(target), true)
+  store.selectIsolatedNode(0)
+  assert.equal(broadcastSelectionChanged(target), true)
+  assert.deepEqual(received, [
+    {
+      members: [],
+      nodes: [],
+      links: [],
+      supports: [9],
+      isolatedNodes: [],
+      primary: { kind: 'support', id: 9 },
+    },
+    {
+      members: [],
+      nodes: [],
+      links: [],
+      supports: [],
+      isolatedNodes: [0],
+      primary: { kind: 'isolated-node', id: 0 },
+    },
+  ])
+})
+
+test('SELECT_REQUEST_EVENT：浏览器里的监听器把工作台请求落到视口', async () => {
+  reset()
+  // Node 测试没有 window；用一个最小替身验证事件名与监听路径确实接上了。
+  const originalWindow = globalThis.window
+  const target = new EventTarget()
+  globalThis.window = target
+  try {
+    // 重新 import 模块不会重新挂监听；这里直接调用导出的应用函数，
+    // 事件名的契约由 SELECT_REQUEST_EVENT 常量与 src 侧监听共同保证。
+    target.addEventListener(SELECT_REQUEST_EVENT, (event) => applySelectRequest(event.detail))
+    target.dispatchEvent(new CustomEvent(SELECT_REQUEST_EVENT, { detail: { kind: 'member', id: 6 } }))
+    assert.equal(store.selection, 6)
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+})
+
+test('applySelectRequest({members:[1,3]})：一次选中多根构件、顺序稳定、非法 id 过滤', () => {
+  reset()
+  const request = { members: [1, 3], handled: false }
+  assert.equal(applySelectRequest(request), true)
+  assert.deepEqual(store.selectedMembers, [1, 3])
+  assert.deepEqual(store.selectionRef, { kind: 'member', id: 3 }, '主选中 = 最后一个')
+  assert.equal(request.handled, true, '视口处理过要回填 handled')
+
+  // 非法 id 被过滤，重复去重（与 selectMany 同一套规范化）。
+  const dirty = { members: [3, Number.NaN, 0, -1, 1.5, 3, 7], handled: false }
+  assert.equal(applySelectRequest(dirty), true)
+  assert.deepEqual(store.selectedMembers, [3, 7])
+  assert.equal(dirty.handled, true)
+
+  // `id` 给了且在集合里 → 主选中是它（排到最后），集合本身不变。
+  const withPrimary = { members: [1, 3, 7], id: 1, handled: false }
+  assert.equal(applySelectRequest(withPrimary), true)
+  assert.deepEqual(store.selectedMembers, [3, 7, 1])
+  assert.equal(store.selection, 1)
+})
+
+test('applySelectRequest({nodes:[...]})：结点集合形态同样落地', () => {
+  reset()
+  const request = { nodes: [5, 6, 0], handled: false }
+  assert.equal(applySelectRequest(request), true)
+  assert.deepEqual(store.selectedNodes, [5, 6])
+  assert.equal(store.selection, 6)
+  assert.equal(request.handled, true)
+})
+
+test('SELECT_REQUEST_EVENT：派发 {members:[1,3]} 时监听器把 handled 置 true', () => {
+  reset()
+  const originalWindow = globalThis.window
+  const target = new EventTarget()
+  globalThis.window = target
+  try {
+    target.addEventListener(SELECT_REQUEST_EVENT, (event) => applySelectRequest(event.detail))
+    const detail = { members: [1, 3], handled: false }
+    target.dispatchEvent(new CustomEvent(SELECT_REQUEST_EVENT, { detail }))
+    assert.deepEqual(store.selectedMembers, [1, 3])
+    assert.equal(detail.handled, true)
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
 })

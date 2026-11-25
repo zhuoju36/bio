@@ -193,16 +193,29 @@ export const structMessages = {
     'struct.viewport.delete-done': "已删除 {count} 个构件",
     'struct.viewport.delete-suffix': "（逐根一次撤销，未合并）",
     'struct.viewport.delete-partial': "已删除 {removed} 个；失败 {failed} 个：{list}{suffix}",
+    'struct.viewport.delete-nothing': "没有选中可删除的对象：先在画布上点选或框选",
+    'struct.viewport.delete-shell-none': "没有选中板/墙可删除：先在画布上点选或框选",
+    'struct.viewport.delete-shell-done': "已删除 {count} 块板/墙",
+    'struct.viewport.delete-shell-partial': "已删除 {removed} 块板/墙；失败 {failed} 块：{list}{suffix}",
+    'struct.viewport.delete-shell-dangling': "删除板/墙后，{count} 条连接的端点不再被任何构件/板墙引用（删除已执行，未阻止）：\n{list}",
+    'struct.viewport.delete-link-done': "已删除连接 #{id}（Ctrl+Z 撤销）",
+    'struct.viewport.delete-isolated-done': "已删除孤立节点 {index}（Ctrl+Z 撤销）",
+    'struct.viewport.release-none': "该端点没有支座可释放",
+    'struct.viewport.release-done': "已释放 {count} 个支座（Ctrl+Z 撤销）",
+    'struct.viewport.release-partial': "已释放 {removed} 个支座；失败 {failed} 个：{list}",
     'struct.viewport.box.window': "窗口选择",
     'struct.viewport.box.crossing': "交叉选择",
     'struct.viewport.box.selected': "{mode} · 选中 {parts}",
     'struct.viewport.selection.members': "{count} 个构件",
     'struct.viewport.selection.nodes': "{count} 个节点",
     'struct.viewport.selection.summary': "已选 {parts}",
-    'struct.viewport.menu.load': "加荷载…",
     'struct.viewport.menu.release': "释放约束…",
     'struct.viewport.menu.delete-member': "删除构件",
-    'struct.viewport.menu.not-implemented': "「{action}」尚未实现（本任务只渲染菜单与占位提示）",
+    'struct.viewport.menu.delete-shell': "删除板/墙",
+    'struct.viewport.menu.delete-link': "删除连接",
+    'struct.viewport.menu.delete-isolated': "删除孤立节点",
+    'struct.viewport.menu.none': "未选中对象：先在画布上点选或框选",
+    'struct.viewport.menu.derived-node': "该节点由构件/板派生，不能单独删除；删除相邻构件或板即可",
     // ── 变形着色（色标 + 视口 HUD 长说明） ────────────────────────────
     // 这些是"用户会读到"的数值说明，必须随语言切换；色标标题/退化说明在
     // `deformation-contour.js` 里通过 `t()` 求值，HUD 长说明在 `viewport.js`。
@@ -396,16 +409,29 @@ export const structMessages = {
     'struct.viewport.delete-done': "Deleted {count} members", // needs-review
     'struct.viewport.delete-suffix': " (one undo per member, not merged)", // needs-review
     'struct.viewport.delete-partial': "Deleted {removed}; {failed} failed: {list}{suffix}", // needs-review
+    'struct.viewport.delete-nothing': "Nothing selected to delete: click or box-select on the canvas first", // needs-review
+    'struct.viewport.delete-shell-none': "No slab/wall selected to delete: click or box-select on the canvas first", // needs-review
+    'struct.viewport.delete-shell-done': "Deleted {count} slabs/walls", // needs-review
+    'struct.viewport.delete-shell-partial': "Deleted {removed} slabs/walls; {failed} failed: {list}{suffix}", // needs-review
+    'struct.viewport.delete-shell-dangling': "After deleting the slab/wall, {count} link endpoints are no longer referenced by any member/slab/wall (deletion was applied, not blocked):\n{list}", // needs-review
+    'struct.viewport.delete-link-done': "Deleted link #{id} (Ctrl+Z to undo)", // needs-review
+    'struct.viewport.delete-isolated-done': "Deleted isolated node {index} (Ctrl+Z to undo)", // needs-review
+    'struct.viewport.release-none': "No support on that endpoint to release", // needs-review
+    'struct.viewport.release-done': "Released {count} supports (Ctrl+Z to undo)", // needs-review
+    'struct.viewport.release-partial': "Released {removed} supports; {failed} failed: {list}", // needs-review
     'struct.viewport.box.window': "Window selection", // needs-review
     'struct.viewport.box.crossing': "Crossing selection", // needs-review
     'struct.viewport.box.selected': "{mode} · selected {parts}", // needs-review
     'struct.viewport.selection.members': "{count} members", // needs-review
     'struct.viewport.selection.nodes': "{count} nodes", // needs-review
     'struct.viewport.selection.summary': "{parts} selected", // needs-review
-    'struct.viewport.menu.load': "Apply load…", // needs-review
     'struct.viewport.menu.release': "Release restraints…", // needs-review
     'struct.viewport.menu.delete-member': "Delete member", // needs-review
-    'struct.viewport.menu.not-implemented': "\"{action}\" is not implemented yet (this task only renders the menu and a placeholder hint)", // needs-review
+    'struct.viewport.menu.delete-shell': "Delete slab/wall", // needs-review
+    'struct.viewport.menu.delete-link': "Delete link", // needs-review
+    'struct.viewport.menu.delete-isolated': "Delete isolated node", // needs-review
+    'struct.viewport.menu.none': "Nothing selected: click or box-select on the canvas first", // needs-review
+    'struct.viewport.menu.derived-node': "This node is derived from members/slabs and cannot be deleted alone; delete an adjacent member or slab instead", // needs-review
     // ── Deformation contour (colour bar + viewport HUD description) ──
     'struct.contour.menu.magnitude': 'Resultant |u|', // needs-review
     'struct.contour.menu.ux': 'Ux', // needs-review
