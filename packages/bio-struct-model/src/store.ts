@@ -23,6 +23,7 @@ import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMember,
+  DocumentTimeSeriesLoad,
   Group,
   Load,
   LoadPattern,
@@ -421,6 +422,218 @@ function loadKindLabel(kind: unknown): string {
   // 未知种类（更新版本的文档 / 手工改坏）退回"带原始值"的提示，不抛异常：
   // 删除提示本身不能因为一个畸形字段把用户挡在编辑之外。
   return isLoadKind(kind) ? LOAD_KIND_LABELS[kind] : `种类为 ${describeValue(kind)} 的荷载`
+}
+
+/**
+ * 一条引用某构件的**荷载行**（挂在荷载样式里）。
+ *
+ * `collectMemberReferences` 的同一份结果有三个消费方，不允许各算一遍：
+ *  - 拒绝删除时的可读消息（`label`）；
+ *  - `GET /api/struct/member-references` 的只读清单（界面确认框）；
+ *  - 级联删除实际移除了哪些行（`patternId` + `loadIndex`）。
+ */
+export interface MemberPatternLoadReference {
+  readonly patternId: number
+  readonly patternName: string
+  /** 在 `pattern.loads` 里的下标（**删除前**的下标：级联会一次移走多行）。 */
+  readonly loadIndex: number
+  /** 荷载条目种类（`nodal` / `line` / …）；畸形文档里可能不是已知值。 */
+  readonly kind: string
+  /** 结点荷载的端别；其它种类或畸形值缺省。 */
+  readonly end?: MemberEnd
+  /** 可读描述，例如 `荷载样式 恒载样式（id 10）的结点荷载（j 端）`。 */
+  readonly label: string
+}
+
+/**
+ * 一条引用某构件的**时程荷载**（时程工况 `spec.loads` 里的一行）。
+ *
+ * 时程荷载锚在构件端点上（`target.member`），所以删构件同样会让它悬空；
+ * 它不在荷载样式里，删除入口也必须把它算进引用清单。
+ */
+export interface MemberTimeSeriesLoadReference {
+  readonly caseName: string
+  /** 在该工况 `spec.loads` 里的下标（删除前）。 */
+  readonly loadIndex: number
+  /** 自由度序号 0..5；畸形文档里保留原始值的字符串形式。 */
+  readonly dof: number | string
+  readonly label: string
+}
+
+/** 一条锚在某构件端点上的**支座**。 */
+export interface MemberSupportReference {
+  readonly supportId: number
+  /** 端别（`i` / `j`）；畸形文档里保留原始值的字符串形式。 */
+  readonly end: string
+  readonly label: string
+}
+
+/** "某构件被谁引用"的只读清单（拒绝删除的提示与界面确认框共用）。 */
+export interface MemberReferenceReport {
+  readonly memberId: number
+  readonly supports: readonly MemberSupportReference[]
+  readonly patternLoads: readonly MemberPatternLoadReference[]
+  readonly timeSeriesLoads: readonly MemberTimeSeriesLoadReference[]
+  /** 三类引用之和（拒绝消息里的"仍被 N 处引用"）。 */
+  readonly total: number
+}
+
+/**
+ * 收集"引用某构件"的全部文档实体——**纯函数，不修改文档**。
+ *
+ * 为什么只给一个函数：删除守卫的消息、`GET /api/struct/member-references`
+ * 与级联删除三处如果各扫一遍文档，迟早出现"界面说 2 处、删除只清了 1 处"
+ * 这种两套真相。三处都从这里取。
+ *
+ * 畸形输入不抛异常：外部 JSON / 手工改坏的文档里 `pattern.loads`、`target`
+ * 可能不是数组或对象；这里按"不认识就跳过"处理，由校验器负责报文档问题。
+ * 删除入口不能被一个坏字段挡死——用户正是要进来修它的。
+ */
+export function collectMemberReferences(
+  document: ProjectDocument,
+  memberId: number,
+): MemberReferenceReport {
+  const supports: MemberSupportReference[] = []
+  for (const support of document.supports) {
+    const target: unknown = support.target
+    if (!isRecord(target) || target['kind'] !== 'member-end' || target['member'] !== memberId) {
+      continue
+    }
+    const rawEnd = target['end']
+    const endLabel = rawEnd === 'i' || rawEnd === 'j' ? rawEnd : describeValue(rawEnd)
+    supports.push({
+      supportId: support.id,
+      end: endLabel,
+      label: `支座 ${support.id}（构件 ${memberId} 的 ${endLabel} 端）`,
+    })
+  }
+
+  const patternLoads: MemberPatternLoadReference[] = []
+  for (const pattern of document.patterns) {
+    const loads: unknown = pattern.loads
+    if (!Array.isArray(loads)) continue
+    for (const [loadIndex, load] of loads.entries()) {
+      if (!isRecord(load) || load['member'] !== memberId) continue
+      const kind = load['kind']
+      const rawEnd = load['end']
+      // 端别只对结点荷载有意义：线/面/温度荷载没有 `end`，把畸形值也吞进
+      // 提示只会让用户去改一个不存在的字段。
+      const end = kind === 'nodal' && (rawEnd === 'i' || rawEnd === 'j') ? rawEnd : undefined
+      const endHint = end === undefined ? '' : `（${end} 端）`
+      patternLoads.push({
+        patternId: pattern.id,
+        patternName: pattern.name,
+        loadIndex,
+        kind: typeof kind === 'string' ? kind : 'unknown',
+        ...(end === undefined ? {} : { end }),
+        label: `荷载样式 ${pattern.name}（id ${pattern.id}）的${loadKindLabel(kind)}${endHint}`,
+      })
+    }
+  }
+
+  const timeSeriesLoads: MemberTimeSeriesLoadReference[] = []
+  for (const loadCase of document.loadCases) {
+    const spec: unknown = loadCase.spec
+    if (!isRecord(spec) || spec['type'] !== 'time-history') continue
+    const loads: unknown = spec['loads']
+    if (!Array.isArray(loads)) continue
+    for (const [loadIndex, load] of loads.entries()) {
+      if (!isRecord(load)) continue
+      const target: unknown = load['target']
+      if (!isRecord(target) || target['member'] !== memberId) continue
+      const dof = load['dof']
+      timeSeriesLoads.push({
+        caseName: loadCase.name,
+        loadIndex,
+        dof: typeof dof === 'number' && Number.isFinite(dof) ? dof : describeValue(dof),
+        label:
+          `荷载工况「${loadCase.name}」的时程荷载` +
+          `（第 ${loadIndex + 1} 条，自由度 ${describeValue(dof)}）`,
+      })
+    }
+  }
+
+  return {
+    memberId,
+    supports,
+    patternLoads,
+    timeSeriesLoads,
+    total: supports.length + patternLoads.length + timeSeriesLoads.length,
+  }
+}
+
+/** 级联删除实际移除了哪些引用（界面据此提示"已一并删除 N 处引用"）。 */
+export interface MemberCascadeRemoval {
+  readonly supports: readonly number[]
+  readonly patternLoads: readonly { readonly patternId: number; readonly loadIndex: number }[]
+  readonly timeSeriesLoads: readonly {
+    readonly caseName: string
+    readonly loadIndex: number
+    readonly dof: number | string
+  }[]
+}
+
+/** {@link StructModelStore.removeMember} 的选项。 */
+export interface RemoveMemberOptions {
+  /**
+   * `true`：在同一条撤销命令里删除构件**和**引用它的支座 / 荷载行（含时程荷载）。
+   *
+   * 缺省 / `false`：保持原有守卫——有引用时拒绝删除并列出引用者。界面在
+   * 用户确认"删除（含引用）"之后才传 `true`；脚本与工具不确认时仍拿不到静默级联。
+   */
+  readonly cascade?: boolean
+}
+
+/**
+ * 从荷载样式里移走所有指向某构件的荷载行；**空样式保留**（删样式是另一个决定）。
+ *
+ * 返回原引用（没有任何行被删时），让调用方能按引用相等判断"这次没改"。
+ */
+function stripPatternLoadReferences(
+  patterns: readonly LoadPattern[],
+  memberId: number,
+): readonly LoadPattern[] {
+  let changed = false
+  const next = patterns.map((pattern) => {
+    const loads: unknown = pattern.loads
+    if (!Array.isArray(loads)) return pattern
+    const kept: readonly Load[] = loads.filter(
+      (load) => !(isRecord(load) && load['member'] === memberId),
+    )
+    if (kept.length === loads.length) return pattern
+    changed = true
+    // 只滤掉条目、不删样式：删样式会让工况对样式的引用一起失效，那是另一个决定。
+    return { ...pattern, loads: kept }
+  })
+  return changed ? next : patterns
+}
+
+/**
+ * 从时程工况的 `spec.loads` 里移走所有指向某构件的行。
+ *
+ * 旧文档的时程荷载没有 `target`（回退到派生结点号），无法判断属于哪根构件，
+ * 因此**原样保留**：宁可让校验器报 `timeseries-target-missing`，也不按结点号
+ * 猜一根构件来删——结点号随几何变化，猜错就是删掉别人的荷载。
+ */
+function stripTimeSeriesReferences(
+  loadCases: readonly DocumentLoadCase[],
+  memberId: number,
+): readonly DocumentLoadCase[] {
+  let changed = false
+  const next = loadCases.map((loadCase) => {
+    if (loadCase.type !== 'time-history') return loadCase
+    const loads: unknown = loadCase.spec.loads
+    if (!Array.isArray(loads)) return loadCase
+    const kept: readonly DocumentTimeSeriesLoad[] = loads.filter((load) => {
+      if (!isRecord(load)) return true
+      const target: unknown = load['target']
+      return !(isRecord(target) && target['member'] === memberId)
+    })
+    if (kept.length === loads.length) return loadCase
+    changed = true
+    return { ...loadCase, spec: { ...loadCase.spec, loads: kept } }
+  })
+  return changed ? next : loadCases
 }
 
 /**
@@ -1426,22 +1639,95 @@ export class StructModelStore {
   }
 
   /**
+   * 只读：某构件当前被哪些文档实体引用（支座 / 荷载样式里的行 / 时程荷载）。
+   *
+   * 界面在弹"删除确认框"之前查这里——**先给清单、再让用户确认**，而不是让用户
+   * 撞一次拒绝消息再自己去别处找引用者。与拒绝消息、级联删除共用
+   * {@link collectMemberReferences}，三处不会各算一套。
+   *
+   * @throws 构件不存在时抛出（未知 id 是**调用方错误**，不是"零引用"）。
+   */
+  memberReferences(id: number): MemberReferenceReport {
+    if (this.get(id) === undefined) throw new Error(`未知构件: ${id}`)
+    return collectMemberReferences(this.#doc, id)
+  }
+
+  /**
    * 删除构件——可撤销。
    *
-   * **仍被支座或荷载引用时拒绝删除**并逐条列出引用者：级联清理会让支座/荷载
-   * 悄悄变成悬空引用，下一次显式派生才炸，而报告里看不出是谁删的。
-   * 用户要先删支座、或把荷载改到别的构件，再删构件。
+   * ## 两种模式
+   *
+   * - **缺省（守卫生效）**：仍被支座 / 荷载引用时**拒绝删除**并逐条列出引用者。
+   *   级联清理若不在用户确认下发生，支座/荷载会悄悄变成悬空引用，下一次显式
+   *   派生才炸，而报告里看不出是谁删的——所以脚本与工具默认拿不到静默级联。
+   * - **`{ cascade: true }`**：在同一条命令里删除构件**和**引用它的
+   *   支座、荷载样式里的荷载行（`nodal`/`line`/`surface`/`temperature`）、
+   *   时程工况 `spec.loads` 里的行。一次 Ctrl+Z 全部恢复。空荷载样式**保留**
+   *   （删样式是另一个决定：它会让工况对样式的引用一起失效）。
+   *
+   * 级联删除先把目标文档整个算好、再进命令栈：算的过程中不写任何字段，
+   * 失败也不会留下"删了一半"的文档。界面只有在用户点了「删除（含引用）」
+   * 之后才传 `cascade: true`（见 `GET /api/struct/member-references` 的确认框）。
+   *
+   * @returns `cascade: true` 时返回实际移除了哪些引用；缺省模式返回 `undefined`。
    */
-  removeMember(id: number): void {
+  removeMember(id: number, options: RemoveMemberOptions = {}): MemberCascadeRemoval | undefined {
     const member = this.get(id)
     if (!member) throw new Error(`未知构件: ${id}`)
-    const references = this.#memberReferences(id)
-    if (references.length > 0) {
-      throw new Error(
-        `构件 ${id}（${member.name ?? member.kind}）仍被 ${references.length} 处引用：` +
-          `${references.join('、')}。请先删除这些支座，或把荷载改到别的构件，再删除该构件。`,
-      )
+    const report = collectMemberReferences(this.#doc, id)
+    const cascade = options.cascade === true
+
+    if (!cascade) {
+      if (report.total > 0) throw new Error(this.#memberReferenceMessage(id, member, report))
+      return this.#removeMemberOnly(id)
     }
+
+    // ── 级联：先把"删完的文档"算好，再一条命令写入 ──────────────────
+    const before = this.#doc
+    const supportIds = new Set(report.supports.map((reference) => reference.supportId))
+    const after: ProjectDocument = {
+      ...before,
+      members: removeById(before.members, id),
+      supports: before.supports.filter((support) => !supportIds.has(support.id)),
+      patterns: stripPatternLoadReferences(before.patterns, id),
+      loadCases: stripTimeSeriesReferences(before.loadCases, id),
+    }
+    const cascadeSummary: MemberCascadeRemoval = {
+      supports: report.supports.map((reference) => reference.supportId),
+      patternLoads: report.patternLoads.map((reference) => ({
+        patternId: reference.patternId,
+        loadIndex: reference.loadIndex,
+      })),
+      timeSeriesLoads: report.timeSeriesLoads.map((reference) => ({
+        caseName: reference.caseName,
+        loadIndex: reference.loadIndex,
+        dof: reference.dof,
+      })),
+    }
+    const label =
+      report.total > 0 ? `删构件 ${id}（含 ${report.total} 处引用）` : `删构件 ${id}`
+
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#doc = after
+        this.#refreshAfterMemberEdit([id])
+        return () => {
+          // 整体恢复而不是逐项回删：撤销后的文档必须与调用前**逐字段一致**
+          // （包括被清空的荷载行下标）。级联动了四个集合，逐项回滚迟早漏一个。
+          this.#doc = before
+          this.#refreshAfterMemberEdit([id])
+        }
+      }),
+    )
+    return cascadeSummary
+  }
+
+  /** 无引用（或调用方已确认级联）时的"只删构件"路径——仍占一个撤销步。 */
+  #removeMemberOnly(id: number): MemberCascadeRemoval | undefined {
+    const member = this.get(id)
+    if (!member) throw new Error(`未知构件: ${id}`)
+    const report = collectMemberReferences(this.#doc, id)
+    if (report.total > 0) throw new Error(this.#memberReferenceMessage(id, member, report))
     const before = this.#doc.members
 
     this.#runCommand(
@@ -1453,6 +1739,39 @@ export class StructModelStore {
           this.#refreshAfterMemberEdit([id])
         }
       }),
+    )
+    return undefined
+  }
+
+  /**
+   * 拒绝删除时的一条**可操作**消息：列全引用者，并按引用**种类**给出下一步。
+   *
+   * 旧文案不管引用者是荷载还是支座都写"请先删除这些支座"——用户会在界面里
+   * 找不到那个支座（那是荷载），这条路直接走死。这里按实际存在的种类生成建议，
+   * 并明确告诉用户还有一次到位的出口：界面里的「删除（含引用）」= 级联删除。
+   */
+  #memberReferenceMessage(
+    id: number,
+    member: StructMember,
+    report: MemberReferenceReport,
+  ): string {
+    const labels = [
+      ...report.patternLoads.map((reference) => reference.label),
+      ...report.timeSeriesLoads.map((reference) => reference.label),
+      ...report.supports.map((reference) => reference.label),
+    ]
+    const hasLoads = report.patternLoads.length + report.timeSeriesLoads.length > 0
+    const hasSupports = report.supports.length > 0
+    const advice =
+      hasLoads && hasSupports
+        ? '请先删除这些荷载和支座，或把荷载改到别的构件'
+        : hasLoads
+          ? '请先删除这些荷载，或把荷载改到别的构件'
+          : '请先删除这些支座'
+    return (
+      `构件 ${id}（${member.name ?? member.kind}）仍被 ${report.total} 处引用：` +
+      `${labels.join('、')}。${advice}，再删除该构件；` +
+      '也可以在界面里选择「删除（含引用）」，一次删掉构件与这些引用（单步撤销）。'
     )
   }
 
@@ -3281,38 +3600,6 @@ export class StructModelStore {
           '\n请修正后重试；文档与撤销栈都没有变化。',
       )
     }
-  }
-
-  /**
-   * 删除构件前收集引用者：支座与荷载（`NodalLoad` / `LineLoad` / `SurfaceLoad`）。
-   *
-   * v2 的荷载挂在荷载样式上，所以提示里给的是**样式名**（工况只是按系数引用样式，
-   * 改荷载要去改样式）。逐条列出而不是只报个数：用户要能直接定位到改哪一个。
-   */
-  #memberReferences(id: number): string[] {
-    const references: string[] = []
-    for (const support of this.#doc.supports) {
-      const target: unknown = support.target
-      if (isRecord(target) && target['kind'] === 'member-end' && target['member'] === id) {
-        const end = target['end']
-        const endLabel = end === 'i' || end === 'j' ? end : describeValue(end)
-        references.push(`支座 ${support.id}（构件 ${id} 的 ${endLabel} 端）`)
-      }
-    }
-    for (const pattern of this.#doc.patterns) {
-      const loads: unknown = pattern.loads
-      if (!Array.isArray(loads)) continue
-      for (const load of loads) {
-        if (!isRecord(load) || load['member'] !== id) continue
-        const kind = load['kind']
-        const end = load['end']
-        const endHint = kind === 'nodal' && (end === 'i' || end === 'j') ? `（${end} 端）` : ''
-        references.push(
-          `荷载样式 ${pattern.name}（id ${pattern.id}）的${loadKindLabel(kind)}${endHint}`,
-        )
-      }
-    }
-    return references
   }
 
   /**
