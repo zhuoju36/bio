@@ -444,7 +444,9 @@ async function assemble() {
       const marked = unsaved ? `${UNSAVED_TEXT}${text === '' ? '' : ` · ${text}`}` : text
       // 锁定提示**持久**：只要锁还在，状态栏第一段就是它（不是 6 秒的
       // 命令回声）。解锁后自动消失，不需要另一条"解锁成功"文案占位。
-      const lockedHint = modelLocked ? t('status.modelLocked') : ''
+      // 插件自己已经写过"模型已锁定…"时不再重复前缀（两条都是持久提示）。
+      const alreadyLocked = /模型已锁定|Model locked/.test(marked)
+      const lockedHint = modelLocked && !alreadyLocked ? t('status.modelLocked') : ''
       const shown = lockedHint === '' || marked === '' ? `${lockedHint}${marked}` : `${lockedHint} · ${marked}`
       if (shown !== '') shell.setStatus(shown)
     }
