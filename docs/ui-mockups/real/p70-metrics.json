@@ -1,0 +1,675 @@
+{
+  "treeReadyMs": 50638,
+  "canvasReadyMs": 100812,
+  "tableTimings": [
+    {
+      "label": "切结果标签",
+      "clickMs": 78.59999996423721,
+      "total": 353.5999999761698,
+      "longTasks": [
+        {
+          "start": 211523.40000003576,
+          "duration": 135
+        },
+        {
+          "start": 211659.70000004768,
+          "duration": 79
+        },
+        {
+          "start": 211777.40000003576,
+          "duration": 59
+        }
+      ],
+      "tabs": 5,
+      "rows": 5,
+      "note": "位置按求解结果中的结点序号（不是模型树编号）；最大弯矩位置为单元号。",
+      "hasContent": true,
+      "scrollHeight": 108,
+      "clientHeight": 55
+    },
+    {
+      "label": "首次选 M_z（冷构建）",
+      "component": "M_z",
+      "clickMs": 520.8999999761581,
+      "total": 641.3999999880907,
+      "longTasks": [
+        {
+          "start": 216976.70000004768,
+          "duration": 528
+        }
+      ],
+      "tabs": 5,
+      "rows": 21,
+      "note": "共 29400 行（每根构件取绝对值最大的端，按绝对值降序）。",
+      "hasContent": true,
+      "scrollHeight": 764446,
+      "clientHeight": 55
+    },
+    {
+      "label": "切 V_y（冷构建）",
+      "component": "V_y",
+      "clickMs": 273.19999998807907,
+      "total": 368.69999995231046,
+      "longTasks": [
+        {
+          "start": 221826.40000003576,
+          "duration": 273
+        }
+      ],
+      "tabs": 5,
+      "rows": 21,
+      "note": "共 29400 行（每根构件取绝对值最大的端，按绝对值降序）。",
+      "hasContent": true,
+      "scrollHeight": 764446,
+      "clientHeight": 55
+    },
+    {
+      "label": "切回 M_z（缓存命中）",
+      "component": "M_z",
+      "clickMs": 38.59999996423721,
+      "total": 157.59999995230464,
+      "longTasks": [],
+      "tabs": 5,
+      "rows": 21,
+      "note": "共 29400 行（每根构件取绝对值最大的端，按绝对值降序）。",
+      "hasContent": true,
+      "scrollHeight": 764446,
+      "clientHeight": 55
+    },
+    {
+      "label": "切构件表再回结果表（缓存命中）",
+      "clickMs": 3.899999976158142,
+      "total": 113.70000000001164,
+      "longTasks": [],
+      "tabs": 5,
+      "rows": 21,
+      "note": "共 29400 行（每根构件取绝对值最大的端，按绝对值降序）。",
+      "hasContent": true,
+      "scrollHeight": 764446,
+      "clientHeight": 55
+    }
+  ],
+  "viewTimings": [
+    {
+      "id": "struct.result.moment-mz",
+      "label": "弯矩 M_z",
+      "clickMs": 1253.0999999642372,
+      "total": 6124.799999964249,
+      "longTasks": [
+        {
+          "start": 225744.20000004768,
+          "duration": 1260
+        },
+        {
+          "start": 227004.80000001192,
+          "duration": 4860
+        }
+      ]
+    },
+    {
+      "id": "struct.result.none",
+      "label": "原始模型",
+      "clickMs": 25.600000023841858,
+      "total": 1042.6999999761465,
+      "longTasks": [
+        {
+          "start": 235083.5,
+          "duration": 947
+        }
+      ]
+    }
+  ],
+  "solve": {
+    "decodedBytes": 8800455,
+    "contentEncoding": "gzip",
+    "contentLength": 2651212,
+    "recompressedBytes": 2651212,
+    "cdpEncodedDataLength": 2651459,
+    "sha256": "a2d3c2ff59fdd7287c6fe84d30c874e39330e2674529609615148297f3dc0e98",
+    "maxDisplacementMm": 448.24585662380514,
+    "caseNames": [
+      "恒载",
+      "活载",
+      "基本组合"
+    ],
+    "endForceCount": 9800
+  },
+  "solveTotalMs": 65510,
+  "solveClickMs": 20.30000001192093,
+  "longTasks": [
+    {
+      "start": 25274.700000047684,
+      "duration": 1423
+    },
+    {
+      "start": 26714.5,
+      "duration": 654
+    },
+    {
+      "start": 27380.80000001192,
+      "duration": 3096
+    },
+    {
+      "start": 30477.80000001192,
+      "duration": 173
+    },
+    {
+      "start": 30652.700000047684,
+      "duration": 2425
+    },
+    {
+      "start": 33248.80000001192,
+      "duration": 336
+    },
+    {
+      "start": 33641,
+      "duration": 63
+    },
+    {
+      "start": 57710.60000002384,
+      "duration": 80
+    },
+    {
+      "start": 57829.700000047684,
+      "duration": 613
+    },
+    {
+      "start": 58449.5,
+      "duration": 357
+    },
+    {
+      "start": 58807.30000001192,
+      "duration": 340
+    },
+    {
+      "start": 59743.80000001192,
+      "duration": 1117
+    },
+    {
+      "start": 60882.200000047684,
+      "duration": 199
+    },
+    {
+      "start": 61085,
+      "duration": 1416
+    },
+    {
+      "start": 64613.5,
+      "duration": 71
+    },
+    {
+      "start": 64685.10000002384,
+      "duration": 272
+    },
+    {
+      "start": 64957.80000001192,
+      "duration": 78
+    },
+    {
+      "start": 65036.40000003576,
+      "duration": 1086
+    },
+    {
+      "start": 66662,
+      "duration": 227
+    },
+    {
+      "start": 66981.5,
+      "duration": 2467
+    },
+    {
+      "start": 69449.5,
+      "duration": 3144
+    },
+    {
+      "start": 73183.80000001192,
+      "duration": 184
+    },
+    {
+      "start": 73373,
+      "duration": 871
+    },
+    {
+      "start": 75448.80000001192,
+      "duration": 1383
+    },
+    {
+      "start": 78742,
+      "duration": 161
+    },
+    {
+      "start": 78903.80000001192,
+      "duration": 594
+    },
+    {
+      "start": 80222.10000002384,
+      "duration": 621
+    },
+    {
+      "start": 80844.90000003576,
+      "duration": 1680
+    },
+    {
+      "start": 83032.20000004768,
+      "duration": 76
+    },
+    {
+      "start": 83122.80000001192,
+      "duration": 1071
+    },
+    {
+      "start": 97005.70000004768,
+      "duration": 77
+    },
+    {
+      "start": 119095.70000004768,
+      "duration": 148
+    },
+    {
+      "start": 119245.10000002384,
+      "duration": 456
+    },
+    {
+      "start": 119703,
+      "duration": 317
+    },
+    {
+      "start": 120025,
+      "duration": 1418
+    },
+    {
+      "start": 179709.5,
+      "duration": 56
+    },
+    {
+      "start": 179817.30000001192,
+      "duration": 411
+    },
+    {
+      "start": 180228.70000004768,
+      "duration": 1140
+    },
+    {
+      "start": 181368.80000001192,
+      "duration": 9680
+    },
+    {
+      "start": 194323.5,
+      "duration": 283
+    },
+    {
+      "start": 194671.80000001192,
+      "duration": 933
+    },
+    {
+      "start": 195645.20000004768,
+      "duration": 2639
+    },
+    {
+      "start": 199247.60000002384,
+      "duration": 56
+    },
+    {
+      "start": 199309.40000003576,
+      "duration": 613
+    },
+    {
+      "start": 199928.90000003576,
+      "duration": 1036
+    },
+    {
+      "start": 202485.40000003576,
+      "duration": 1033
+    },
+    {
+      "start": 203518.5,
+      "duration": 7999
+    },
+    {
+      "start": 211523.40000003576,
+      "duration": 135
+    },
+    {
+      "start": 211659.70000004768,
+      "duration": 79
+    },
+    {
+      "start": 211777.40000003576,
+      "duration": 59
+    },
+    {
+      "start": 211900.20000004768,
+      "duration": 673
+    },
+    {
+      "start": 212574.80000001192,
+      "duration": 109
+    },
+    {
+      "start": 212685.20000004768,
+      "duration": 687
+    },
+    {
+      "start": 214085.70000004768,
+      "duration": 874
+    },
+    {
+      "start": 216976.70000004768,
+      "duration": 528
+    },
+    {
+      "start": 221826.40000003576,
+      "duration": 273
+    },
+    {
+      "start": 225134.30000001192,
+      "duration": 72
+    },
+    {
+      "start": 225744.20000004768,
+      "duration": 1260
+    },
+    {
+      "start": 227004.80000001192,
+      "duration": 4860
+    },
+    {
+      "start": 235083.5,
+      "duration": 947
+    },
+    {
+      "start": 288700.90000003576,
+      "duration": 250
+    },
+    {
+      "start": 288955.3000000119,
+      "duration": 89
+    },
+    {
+      "start": 294141.5,
+      "duration": 984
+    },
+    {
+      "start": 295216.7000000477,
+      "duration": 1438
+    },
+    {
+      "start": 299584.60000002384,
+      "duration": 69
+    },
+    {
+      "start": 299655.3000000119,
+      "duration": 68
+    },
+    {
+      "start": 300991.10000002384,
+      "duration": 333
+    },
+    {
+      "start": 301324.8000000119,
+      "duration": 1008
+    },
+    {
+      "start": 302341.40000003576,
+      "duration": 145
+    },
+    {
+      "start": 302487.2000000477,
+      "duration": 1199
+    },
+    {
+      "start": 303701.40000003576,
+      "duration": 392
+    },
+    {
+      "start": 304093.60000002384,
+      "duration": 1376
+    },
+    {
+      "start": 305529.7000000477,
+      "duration": 1315
+    },
+    {
+      "start": 307828.90000003576,
+      "duration": 1055
+    }
+  ],
+  "diagnostics": [
+    {
+      "label": "打开到模型树出现 9800（ms）",
+      "detail": "50638"
+    },
+    {
+      "label": "3D 画布可见（ms）",
+      "detail": "100812"
+    },
+    {
+      "label": "自动求解 /api/solve 响应体（解码后 bytes）",
+      "detail": "8800455"
+    },
+    {
+      "label": "自动求解 /api/solve content-encoding",
+      "detail": "gzip"
+    },
+    {
+      "label": "自动求解 /api/solve content-length（线上 bytes）",
+      "detail": "2651211"
+    },
+    {
+      "label": "结果表「切结果标签」点击同步耗时（ms）",
+      "detail": "78.6"
+    },
+    {
+      "label": "结果表「切结果标签」点击到 rAF×2（ms）",
+      "detail": "353.6"
+    },
+    {
+      "label": "结果表「切结果标签」DOM 行数 / 滚动高",
+      "detail": "5 行 / 108 px"
+    },
+    {
+      "label": "结果表「首次选 M_z（冷构建）」点击同步耗时（ms）",
+      "detail": "520.9"
+    },
+    {
+      "label": "结果表「首次选 M_z（冷构建）」点击到 rAF×2（ms）",
+      "detail": "641.4"
+    },
+    {
+      "label": "结果表「首次选 M_z（冷构建）」DOM 行数 / 滚动高",
+      "detail": "21 行 / 764446 px"
+    },
+    {
+      "label": "结果表「切 V_y（冷构建）」点击同步耗时（ms）",
+      "detail": "273.2"
+    },
+    {
+      "label": "结果表「切 V_y（冷构建）」点击到 rAF×2（ms）",
+      "detail": "368.7"
+    },
+    {
+      "label": "结果表「切 V_y（冷构建）」DOM 行数 / 滚动高",
+      "detail": "21 行 / 764446 px"
+    },
+    {
+      "label": "结果表「切回 M_z（缓存命中）」点击同步耗时（ms）",
+      "detail": "38.6"
+    },
+    {
+      "label": "结果表「切回 M_z（缓存命中）」点击到 rAF×2（ms）",
+      "detail": "157.6"
+    },
+    {
+      "label": "结果表「切回 M_z（缓存命中）」DOM 行数 / 滚动高",
+      "detail": "21 行 / 764446 px"
+    },
+    {
+      "label": "结果表「切构件表再回结果表（缓存命中）」点击同步耗时（ms）",
+      "detail": "3.9"
+    },
+    {
+      "label": "结果表「切构件表再回结果表（缓存命中）」点击到 rAF×2（ms）",
+      "detail": "113.7"
+    },
+    {
+      "label": "结果表「切构件表再回结果表（缓存命中）」DOM 行数 / 滚动高",
+      "detail": "21 行 / 764446 px"
+    },
+    {
+      "label": "结果表说明行（行数）",
+      "detail": "共 29400 行（每根构件取绝对值最大的端，按绝对值降序）。"
+    },
+    {
+      "label": "结果表滚动到中段",
+      "detail": "scrollHeight 764442px / clientHeight 55px、scrollTop 382195px、rAF×2 142.3 ms"
+    },
+    {
+      "label": "切「弯矩 M_z」点击同步耗时（ms）",
+      "detail": "1253.1"
+    },
+    {
+      "label": "切「弯矩 M_z」点击到 rAF×2（ms）",
+      "detail": "6124.8"
+    },
+    {
+      "label": "切「原始模型」点击同步耗时（ms）",
+      "detail": "25.6"
+    },
+    {
+      "label": "切「原始模型」点击到 rAF×2（ms）",
+      "detail": "1042.7"
+    },
+    {
+      "label": "点击「求解」按钮同步耗时（ms）",
+      "detail": "20.3"
+    },
+    {
+      "label": "点击求解后触发的 /api/solve 请求数",
+      "detail": "1"
+    },
+    {
+      "label": "/api/solve #1 耗时（ms）",
+      "detail": "64809"
+    },
+    {
+      "label": "/api/solve #1 解码后响应体（bytes）",
+      "detail": "8800455"
+    },
+    {
+      "label": "/api/solve #1 content-encoding",
+      "detail": "gzip"
+    },
+    {
+      "label": "/api/solve #1 content-length（线上 bytes）",
+      "detail": "2651212"
+    },
+    {
+      "label": "点击求解到全部响应落地（ms）",
+      "detail": "65510"
+    },
+    {
+      "label": "求解结果 SHA-256（解码正文）",
+      "detail": "a2d3c2ff59fdd7287c6fe84d30c874e39330e2674529609615148297f3dc0e98"
+    },
+    {
+      "label": "解码正文 bytes / gzip 后 content-length bytes",
+      "detail": "8800455 / 2651212"
+    },
+    {
+      "label": "压缩比（解码 / 线上）",
+      "detail": "3.32×"
+    },
+    {
+      "label": "用同一份解码正文重压的字节数（与 content-length 对照）",
+      "detail": "2651212"
+    },
+    {
+      "label": "CDP encodedDataLength（XMLHttpRequest/ fetch 整个响应）",
+      "detail": "2651459"
+    },
+    {
+      "label": "结果工况",
+      "detail": "恒载 / 活载 / 基本组合"
+    },
+    {
+      "label": "末工况端力表构件数",
+      "detail": "9800"
+    },
+    {
+      "label": "最大位移（mm）",
+      "detail": "448.2"
+    },
+    {
+      "label": "本次会话 ≥1 s 长任务条数",
+      "detail": "26"
+    }
+  ],
+  "consoleErrors": [],
+  "checks": [
+    {
+      "label": "测量交互前网络已空闲（自动求解已落地）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "结果表说明行包含 29,400 行",
+      "pass": true,
+      "detail": "共 29400 行（每根构件取绝对值最大的端，按绝对值降序）。"
+    },
+    {
+      "label": "结果表 DOM 只渲染可视行（虚拟列表）",
+      "pass": true,
+      "detail": "21 行"
+    },
+    {
+      "label": "两个结果视图切换均在 3 s 内完成",
+      "pass": false,
+      "detail": "弯矩 M_z 6125ms / 原始模型 1043ms"
+    },
+    {
+      "label": "点击求解前网络已空闲（无在途 /api/solve、/api/state）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "求解请求全部落地（未超时）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "求解至少触发 1 次 /api/solve",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "浏览器收到的 /api/solve 确实带 content-encoding: gzip",
+      "pass": true,
+      "detail": "gzip"
+    },
+    {
+      "label": "线上字节小于解码字节（压缩真的生效）",
+      "pass": true,
+      "detail": "2651212 < 8800455"
+    },
+    {
+      "label": "解码正文重压后字节数 == 响应头 content-length（同一份数据）",
+      "pass": true,
+      "detail": "2651212 vs 2651212"
+    },
+    {
+      "label": "解压后的结果仍是 3 工况 × 9800 构件端力",
+      "pass": true,
+      "detail": "3 工况 / 9800 构件"
+    },
+    {
+      "label": "解压后的最大位移仍是网架量级（>400 mm）",
+      "pass": true,
+      "detail": "448.2 mm"
+    },
+    {
+      "label": "控制台 0 错误",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

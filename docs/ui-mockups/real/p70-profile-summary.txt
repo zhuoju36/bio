@@ -1,0 +1,29 @@
+# p70 M_z 切换 CPU profile 摘要（改后 6e450cd，Chromium CDP Profiler，100 µs 采样）
+#
+# 采集方式：打开网架 → 等自动求解空闲 → Profiler.start → 点「弯矩 M_z」→ 9 s
+# 后 Profiler.stop。原始 profile 不随仓库保存（文件大）；这里是按 1 s 桶汇总。
+#
+# 关键观察：
+#  - JS 自耗合计约 5.6 s（含点击后触发的表格联动 renderDom 与内力几何构建）；
+#  - 点击后的 2–10 s 窗口内**没有任何 JS 函数样本**，只有 (program)（native/GPU）：
+#    这是 SwiftShader 对半透明填充带的光栅化，不是数据层；
+#  - 把每构件桩号从 11 压到 2/4（三角形 20→2/4）后，这一段从 13.7 s 降到约 4–5 s；
+#  - 同场景「原始模型」（无填充）点击到 rAF×2 为 1.0 s，947 ms 长任务。
+#
+# 桶（相对点击，秒）：js = JS 样本，native = (program)/(idle) 样本；top = 该秒内
+# 自耗最高的 JS 函数。
+0s js= 280ms native= 721ms gradientVertexColors | buildModelDisplay
+1s js= 532ms native= 479ms addDeformedPolyline | contourColor
+2s js=   0ms native= 988ms （无 JS）
+3s js=   0ms native=1004ms （无 JS）
+4s js=   0ms native= 996ms （无 JS）
+5s js=   0ms native=1000ms （无 JS）
+6s js=   0ms native=1004ms （无 JS）
+7s js=   0ms native= 995ms （无 JS）
+8s js=   0ms native=1000ms （无 JS）
+9s js= 915ms native=  86ms internalForceFlag | forceFlagQuads
+10s js=  72ms native= 928ms getProgramInfoLog | bufferSubData
+11–19s：其余 JS 为面板/表格 renderDom（componentExtremesReport 等）+ native。
+
+# 另一次同口径采样（压缩前）里 2–12 s 全是 native、JS 只有 1.3 s；压缩后
+# 点击同步 JS 从 1.5 s 降到 0.7–1.3 s，长任务总量 13.7 s → 4.9 s。

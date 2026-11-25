@@ -1,0 +1,12 @@
+# 改前基线（bd7e532，改动任何表格代码之前，同一 Node 微基准）
+# 命令：node /tmp/bench-tables.mjs（脚本即 p70-table-bench.mjs 的改前版本）
+# 夹具：9800 构件 × 3 工况，29,400 行；荷载表 2 行样式 × 1225 条 = 2,450 行
+M_z round 0 rowCount 29400 build 1033.3 ms 30 rows 1.37 ms cells 150
+M_z round 1 rowCount 29400 build 515.4 ms 30 rows 11.18 ms cells 150
+M_z round 2 rowCount 29400 build 516.8 ms 30 rows 0.27 ms cells 150
+displacement round 0 rowCount 3 build 1.1 ms 30 rows 0.13 ms cells 5
+displacement round 1 rowCount 3 build 0.4 ms 30 rows 0.04 ms cells 5
+displacement round 2 rowCount 3 build 0.2 ms 30 rows 0.02 ms cells 5
+loads round 0 rowCount 2450 build 14.1 ms 30 rows 5.56 ms cells 180
+loads round 1 rowCount 2450 build 11.3 ms 30 rows 3.64 ms cells 180
+loads round 2 rowCount 2450 build 5.5 ms 30 rows 1.66 ms cells 180
