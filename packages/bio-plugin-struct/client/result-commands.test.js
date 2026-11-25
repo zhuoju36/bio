@@ -174,6 +174,18 @@ test('原始模型：RESULT_VIEW_COMPONENTS 没有 none，切过去不派发 com
   assert.deepEqual(events, [{ component: 'M_z', handled: false }])
 })
 
+test('无可用结果时切结果视图：不再报告「结果视图：X」（不盖掉 store 的求解指路 toast）', () => {
+  const store = createStore('none')
+  store.hasAvailableResult = () => false
+  const reports = []
+  const deformation = createResultCommands({ store, report: (message) => reports.push(message) }).find(
+    (command) => command.id === 'struct.result.deformation',
+  )
+  assert.equal(deformation.run(), '')
+  assert.deepEqual(reports, [], '报告通道保持安静：store 已经弹了「暂无结果…」')
+  assert.equal(store.resultView, 'deformation', '视图状态照常切换')
+})
+
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
 test('注册器：切结果视图只 refresh（勾选态就地换槽），标题不变就不重注册', () => {

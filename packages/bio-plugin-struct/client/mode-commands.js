@@ -145,7 +145,16 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
     run() {
       // 无模态数据也允许切：视口会写"暂无振型数据"，用户能看到原因；
       // 禁用按钮反而会被误读成"振型功能没做"。
+      //
+      // 没有可用模态数据时 store 已经弹「暂无结果：请先在「分析」页点求解」；
+      // 这里不再追加"暂无振型数据"——同一个 toast 会被后一句盖掉，指路信息
+      // 反而丢了。
+      const available =
+        typeof store.hasAvailableResult === 'function'
+          ? store.hasAvailableResult(MODE_RESULT_VIEW)
+          : true
       store.setResultView(MODE_RESULT_VIEW)
+      if (!available) return ''
       const reason = modeUnavailablePrompt(modalOf(), store.buckling)
       return say(reason === null ? modeToastText(modalOf(), orderOf()) : reason)
     },
