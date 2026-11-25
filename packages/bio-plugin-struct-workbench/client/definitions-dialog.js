@@ -48,6 +48,7 @@ import {
   materialDraftOf,
   paramRows,
   parseLibraryChoice,
+  parseNumberText,
   reshapeDraftParams,
   sectionDraftOf,
   shapeChoices,
@@ -55,6 +56,8 @@ import {
   validateMaterialDraft,
   validateSectionDraft,
 } from './definitions-model.js'
+import { sectionOutline } from './section-outline.js'
+import { formatNumber } from './units.js'
 
 /** 两个窗口的稳定 id（平台按 id 保证单实例 + 记忆位置）。 */
 export const DEFINITIONS_DIALOG_IDS = {
@@ -64,7 +67,85 @@ export const DEFINITIONS_DIALOG_IDS = {
 
 /** 对话框尺寸（CSS px）：左列表 200 + 右表单，材料比截面窄一档。 */
 const MATERIAL_DIALOG_SIZE = { width: 720, height: 520 }
-const SECTION_DIALOG_SIZE = { width: 820, height: 560 }
+// 截面窗口比材料高：参数行 + 形状预览 + 特性预览要同屏，预览区不遮参数行。
+const SECTION_DIALOG_SIZE = { width: 820, height: 640 }
+
+/* ─────────────────────── 截面形状预览（SVG） ─────────────────────── */
+
+/** SVG 命名空间：`doc.createElement('svg')` 在 HTML 文档里不是 SVG，必须用 NS。 */
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'
+
+/** 预览画布尺寸与内边距（px，viewBox 坐标）。 */
+const OUTLINE_VIEW = { width: 340, height: 190, padding: 36 }
+
+/** 创建 SVG 元素（真实 DOM 用 createElementNS；测试替身只实现 createElement）。 */
+function svgElement(doc, tag, attributes = {}) {
+  const node =
+    typeof doc.createElementNS === 'function'
+      ? doc.createElementNS(SVG_NAMESPACE, tag)
+      : doc.createElement(tag)
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value))
+  return node
+}
+
+/** 预览的尺寸标注符号与数值（米）。没有该类标注时返回 null。 */
+function outlineDimensionSpecs(shape, params) {
+  const positive = (key) =>
+    typeof params[key] === 'number' && Number.isFinite(params[key]) && params[key] > 0
+      ? params[key]
+      : undefined
+  const b = positive('b')
+  const h = positive('h')
+  switch (shape) {
+    case 'circle':
+    case 'ring': {
+      const d = positive('d')
+      if (d === undefined) return null
+      return { width: { symbol: 'd', value: d }, height: { symbol: 'd', value: d } }
+    }
+    case 'rect':
+    case 'box': {
+      if (b === undefined || h === undefined) return null
+      return { width: { symbol: 'b', value: b }, height: { symbol: 'h', value: h } }
+    }
+    case 'h': {
+      // 标上翼缘宽 b（不是包围盒宽：不等翼缘时下翼缘 bb 可能更宽）。
+      if (b === undefined || h === undefined) return null
+      return {
+        width: { symbol: 'b', value: b, edge: 'top', from: -b / 2, to: b / 2 },
+        height: { symbol: 'h', value: h },
+      }
+    }
+    case 'tee': {
+      const bf = positive('bf')
+      if (bf === undefined || h === undefined) return null
+      return {
+        width: { symbol: 'bf', value: bf, edge: 'top', from: -bf / 2, to: bf / 2 },
+        height: { symbol: 'h', value: h },
+      }
+    }
+    case 'channel': {
+      if (b === undefined || h === undefined) return null
+      return { width: { symbol: 'b', value: b }, height: { symbol: 'h', value: h } }
+    }
+    case 'angle': {
+      const a = positive('a')
+      if (a === undefined || b === undefined) return null
+      return { width: { symbol: 'b', value: b }, height: { symbol: 'a', value: a } }
+    }
+    case 'zed': {
+      const tw = positive('tw')
+      if (b === undefined || h === undefined || tw === undefined) return null
+      // b 是"自腹板外表面量起"的翼缘宽：上翼缘从 −tw/2 伸到 b−tw/2。
+      return {
+        width: { symbol: 'b', value: b, edge: 'top', from: -tw / 2, to: b - tw / 2 },
+        height: { symbol: 'h', value: h },
+      }
+    }
+    default:
+      return null
+  }
+}
 
 /** 通用元素构造：文本一律 `textContent`（用户数据不会被当 HTML 执行）。 */
 function el(doc, tag, className, text) {
@@ -833,6 +914,18 @@ export function openSectionDialog(api, options = {}) {
   const paramsError = noteLine(doc, 'defs-params-error', '')
   paramsError.style.color = '#ff9d9d'
 
+  // 形状预览：参数行的直接下游，跟着同一次 refresh() 刷新（不新增第二套订阅）。
+  // 轮廓几何来自纯模块 `section-outline.js`，数值特性仍来自 compute()。
+  const outlineBox = el(doc, 'div', 'defs-outline')
+  outlineBox.style.cssText =
+    'border:1px solid #26313d;border-radius:4px;background:#0b1117;padding:6px 8px;' +
+    'height:216px;box-sizing:border-box;display:flex;flex-direction:column;gap:2px'
+  const outlineTitle = el(doc, 'div', 'defs-outline-title', t('workbench.section.preview-title'))
+  outlineTitle.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
+  const outlineBody = el(doc, 'div', 'defs-outline-body')
+  outlineBody.style.cssText = 'flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center'
+  outlineBox.append(outlineTitle, outlineBody)
+
   const previewBox = el(doc, 'div', 'defs-preview')
   previewBox.style.cssText =
     'border:1px solid #26313d;border-radius:4px;background:#0f151c;padding:6px 8px;' +
@@ -861,6 +954,7 @@ export function openSectionDialog(api, options = {}) {
     sectionTitle(doc, '参数（由 SectionShapeSpec.params 自动生成）'),
     paramsHost,
     paramsError,
+    outlineBox,
     sectionTitle(doc, '特性'),
     previewBox,
     importButton,
@@ -936,7 +1030,233 @@ export function openSectionDialog(api, options = {}) {
     updateUsage()
   }
 
+  /**
+   * 画形状轮廓预览。
+   *
+   * 与特性预览共用 `refresh()` → 本函数这条刷新路径（没有第二套 input 订阅）：
+   * 参数行的每次 input 都触发 refresh()，所以轮廓随输入实时重画。
+   *
+   * 为什么坐标映射放在这里而不是纯模块：纯模块给的是**米**（形心在原点），
+   * 预览要把它塞进固定像素 viewBox；缩放/翻转 y 是绘制细节，与几何无关。
+   */
+  function renderOutline() {
+    outlineTitle.textContent = t('workbench.section.preview-title')
+    outlineBody.replaceChildren()
+    const placeholder = () => {
+      const note = el(doc, 'div', 'defs-outline-placeholder', t('workbench.section.preview-placeholder'))
+      note.style.cssText =
+        'color:#6f8093;font:11px/1.5 system-ui,sans-serif;text-align:center;padding:0 8px'
+      outlineBody.append(note)
+    }
+    // `findShapeSpec` 查不到返回 undefined（查询不是断言）；注册表不可用时
+    // 也会走到这里，必须安静显示占位而不是 TypeError。
+    if (unsupported !== null || paramSpec === null || paramSpec === undefined) {
+      placeholder()
+      return
+    }
+    // 参数行是字符串：空串 = 没填。必填缺参或填了非数 → 占位（校验区另有红框）。
+    const numeric = {}
+    for (const [key, meta] of Object.entries(paramSpec.params ?? {})) {
+      const raw = typeof draft.params?.[key] === 'string' ? draft.params[key] : ''
+      if (raw.trim() === '') {
+        if (meta.required === true) {
+          placeholder()
+          return
+        }
+        continue
+      }
+      const value = parseNumberText(raw)
+      if (!Number.isFinite(value)) {
+        placeholder()
+        return
+      }
+      numeric[key] = value
+    }
+    const outline = sectionOutline(paramSpec.kind, numeric)
+    if (outline === null) {
+      placeholder()
+      return
+    }
+
+    let minX = Number.POSITIVE_INFINITY
+    let maxX = Number.NEGATIVE_INFINITY
+    let minY = Number.POSITIVE_INFINITY
+    let maxY = Number.NEGATIVE_INFINITY
+    for (const contour of outline.contours) {
+      for (const [x, y] of contour) {
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+    const usableWidth = OUTLINE_VIEW.width - 2 * OUTLINE_VIEW.padding
+    const usableHeight = OUTLINE_VIEW.height - 2 * OUTLINE_VIEW.padding
+    const scale = Math.min(usableWidth / outline.width, usableHeight / outline.height)
+    const centerX = (minX + maxX) / 2
+    const centerY = (minY + maxY) / 2
+    const toX = (x) => OUTLINE_VIEW.width / 2 + (x - centerX) * scale
+    const toY = (y) => OUTLINE_VIEW.height / 2 - (y - centerY) * scale
+
+    const svg = svgElement(doc, 'svg', {
+      viewBox: `0 0 ${OUTLINE_VIEW.width} ${OUTLINE_VIEW.height}`,
+      width: '100%',
+      height: '100%',
+      preserveAspectRatio: 'xMidYMid meet',
+      'data-role': 'section-outline',
+    })
+    svg.setAttribute('style', 'display:block;width:100%;height:100%')
+
+    // 轮廓：所有 contour 放进同一条 path，evenodd 让 ring/box 的内轮廓成为空腔。
+    const pathData = outline.contours
+      .map(
+        (contour) =>
+          contour
+            .map(([x, y], index) => `${index === 0 ? 'M' : 'L'}${toX(x).toFixed(2)} ${toY(y).toFixed(2)}`)
+            .join(' ') + ' Z',
+      )
+      .join(' ')
+    const path = svgElement(doc, 'path', { d: pathData, 'data-role': 'outline-path' })
+    path.setAttribute('fill', 'rgba(159, 179, 198, 0.22)')
+    path.setAttribute('fill-rule', 'evenodd')
+    path.setAttribute('stroke', '#9fb3c6')
+    path.setAttribute('stroke-width', '1.3')
+    path.setAttribute('stroke-linejoin', 'round')
+    svg.append(path)
+
+    // 形心轴 u/v（虚线）：轮廓已把形心平移到原点，所以两条线都过原点。
+    const axisStyle = {
+      stroke: '#5b6b7a',
+      'stroke-width': '0.8',
+      'stroke-dasharray': '4 4',
+      'data-role': 'centroid-axis',
+    }
+    const uAxis = svgElement(doc, 'line', {
+      x1: toX(minX),
+      y1: toY(0),
+      x2: toX(maxX),
+      y2: toY(0),
+      ...axisStyle,
+    })
+    const vAxis = svgElement(doc, 'line', {
+      x1: toX(0),
+      y1: toY(minY),
+      x2: toX(0),
+      y2: toY(maxY),
+      ...axisStyle,
+    })
+    svg.append(uAxis, vAxis)
+    const axisLabelStyle = {
+      fill: '#6f8093',
+      'font-size': '9',
+      'font-family': 'system-ui,sans-serif',
+      'data-role': 'axis-label',
+    }
+    const uLabel = svgElement(doc, 'text', { x: toX(maxX) + 2, y: toY(0) + 3, ...axisLabelStyle })
+    uLabel.textContent = 'u'
+    const vLabel = svgElement(doc, 'text', { x: toX(0) + 3, y: toY(maxY) - 2, ...axisLabelStyle })
+    vLabel.textContent = 'v'
+    svg.append(uLabel, vLabel)
+
+    // 尺寸标注：细线 + 刻度 + 数字（mm）。单位符号 mm 不翻译；数值格式化复用 units.js。
+    const dimensions = outlineDimensionSpecs(paramSpec.kind, numeric)
+    if (dimensions !== null) {
+      const lineStyle = {
+        stroke: '#6f8093',
+        'stroke-width': '0.8',
+        'data-role': 'dimension-line',
+      }
+      const textStyle = {
+        fill: '#7c8b9a',
+        'font-size': '9',
+        'font-family': 'system-ui,sans-serif',
+        'data-role': 'dimension-label',
+      }
+      const widthSpec = dimensions.width
+      const onTop = widthSpec.edge === 'top'
+      const widthY = onTop ? toY(maxY) - 16 : toY(minY) + 16
+      const widthX1 = toX(widthSpec.from ?? minX)
+      const widthX2 = toX(widthSpec.to ?? maxX)
+      const widthLine = svgElement(doc, 'line', {
+        x1: widthX1,
+        y1: widthY,
+        x2: widthX2,
+        y2: widthY,
+        ...lineStyle,
+      })
+      const widthTick1 = svgElement(doc, 'line', {
+        x1: widthX1,
+        y1: widthY - 3,
+        x2: widthX1,
+        y2: widthY + 3,
+        ...lineStyle,
+      })
+      const widthTick2 = svgElement(doc, 'line', {
+        x1: widthX2,
+        y1: widthY - 3,
+        x2: widthX2,
+        y2: widthY + 3,
+        ...lineStyle,
+      })
+      const widthText = svgElement(doc, 'text', {
+        x: (widthX1 + widthX2) / 2,
+        y: onTop ? widthY - 4 : widthY + 11,
+        'text-anchor': 'middle',
+        ...textStyle,
+      })
+      widthText.textContent = `${widthSpec.symbol} = ${formatNumber(widthSpec.value * 1000)} mm`
+
+      const heightSpec = dimensions.height
+      const heightX = toX(minX) - 16
+      const heightLine = svgElement(doc, 'line', {
+        x1: heightX,
+        y1: toY(minY),
+        x2: heightX,
+        y2: toY(maxY),
+        ...lineStyle,
+      })
+      const heightTick1 = svgElement(doc, 'line', {
+        x1: heightX - 3,
+        y1: toY(minY),
+        x2: heightX + 3,
+        y2: toY(minY),
+        ...lineStyle,
+      })
+      const heightTick2 = svgElement(doc, 'line', {
+        x1: heightX - 3,
+        y1: toY(maxY),
+        x2: heightX + 3,
+        y2: toY(maxY),
+        ...lineStyle,
+      })
+      const heightText = svgElement(doc, 'text', {
+        x: heightX - 4,
+        y: (toY(minY) + toY(maxY)) / 2,
+        'text-anchor': 'middle',
+        ...textStyle,
+      })
+      heightText.setAttribute(
+        'transform',
+        `rotate(-90 ${heightX - 4} ${(toY(minY) + toY(maxY)) / 2})`,
+      )
+      heightText.textContent = `${heightSpec.symbol} = ${formatNumber(heightSpec.value * 1000)} mm`
+      svg.append(
+        widthLine,
+        widthTick1,
+        widthTick2,
+        widthText,
+        heightLine,
+        heightTick1,
+        heightTick2,
+        heightText,
+      )
+    }
+
+    outlineBody.append(svg)
+  }
+
   function renderPreview(preview) {
+    renderOutline()
     previewBody.replaceChildren()
     previewError.style.display = 'none'
     previewError.textContent = ''
@@ -963,7 +1283,7 @@ export function openSectionDialog(api, options = {}) {
       paramsHost.append(noteLine(doc, 'defs-params-unavailable', unsupported))
       return
     }
-    if (paramSpec === null) return
+    if (paramSpec === null || paramSpec === undefined) return
     for (const row of paramRows(paramSpec, draft.params)) {
       const input = numberInput(doc, `defs-param defs-param-${row.key}`, row.value, 'any')
       input.dataset['param'] = row.key

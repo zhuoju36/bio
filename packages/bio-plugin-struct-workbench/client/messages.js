@@ -72,6 +72,8 @@ export const workbenchMessages = {
     'workbench.dialog.saving': '保存中…',
     'workbench.dialog.submitting': '提交中…',
     'workbench.dialog.generate': '生成',
+    'workbench.section.preview-title': '截面形状预览',
+    'workbench.section.preview-placeholder': '参数不全，暂不预览',
     'workbench.results-expired': "结果已过期",
     'workbench.displacement': "位移",
     'workbench.reaction': "反力",
@@ -1172,6 +1174,8 @@ export const workbenchMessages = {
     'workbench.dialog.saving': 'Saving…', // needs-review
     'workbench.dialog.submitting': 'Submitting…', // needs-review
     'workbench.dialog.generate': 'Generate', // needs-review
+    'workbench.section.preview-title': 'Section shape preview', // needs-review
+    'workbench.section.preview-placeholder': 'Incomplete parameters — no preview', // needs-review
     'workbench.results-expired': "Results expired", // needs-review
     'workbench.displacement': "Displacement", // needs-review
     'workbench.reaction': "Reaction", // needs-review

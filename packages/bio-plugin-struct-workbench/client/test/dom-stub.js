@@ -162,6 +162,14 @@ class StubDocument {
     return new StubElement(tagName, this)
   }
 
+  /**
+   * SVG 元素必须用命名空间创建（`createElement('svg')` 在真实浏览器里不是 SVG）。
+   * 替身不区分命名空间，只保证"用 createElementNS 创建的节点同样能挂/查/断言"。
+   */
+  createElementNS(_namespace, tagName) {
+    return new StubElement(tagName, this)
+  }
+
   createTextNode(text) {
     return new StubText(text, this)
   }

@@ -27,7 +27,7 @@ import {
 } from '../definitions-dialog.js'
 import { translate } from '../i18n.js'
 import plugin from '../index.js'
-import { createStubDocument, findByClass } from './dom-stub.js'
+import { createStubDocument, findByClass, findByTag } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
@@ -461,6 +461,69 @@ test('截面对话框：参数行完全由 spec.params 生成——矩形 2 行�
   shape.value = 'rect'
   shape.dispatch('change')
   assert.equal(findByClass(handle.root, 'defs-param').length, 2)
+})
+
+test('截面对话框：新建时按 defaultValue 预填，切形状后仍预填（真注册表）', async () => {
+  const { createBuiltinSectionShapeRegistry } = await import('@zhuoju36/bio-struct-analysis')
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  // 清空已有截面：走「空库新建」路径，blankSectionDraft 的预填才会显示出来。
+  store.state.sections = []
+  const { source } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const shapes = createBuiltinSectionShapeRegistry().list()
+  const handle = openSectionDialog(api, { source, shapes })
+  await flush()
+  await flush()
+
+  // 第一个可编辑形状是矩形：b/h 已按工程常用量级预填。
+  assert.equal(byClass(handle.root, 'defs-shape').value, 'rect')
+  assert.equal(paramInput(handle.root, 'b').value, '0.3')
+  assert.equal(paramInput(handle.root, 'h').value, '0.6')
+  assert.equal(findByClass(handle.root, 'defs-outline-placeholder').length, 0)
+
+  // 轮廓预览：SVG path 存在、evenodd 填充、尺寸标注数字来自预填值。
+  const path = findByTag(handle.root, 'path')
+  assert.equal(path.length, 1)
+  assert.match(path[0].attributes['d'], /^M/)
+  assert.equal(path[0].attributes['fill-rule'], 'evenodd')
+  const labels = findByTag(handle.root, 'text').map((node) => node.textContent)
+  assert.ok(labels.includes('b = 300 mm'), `尺寸标注应显示毫米：${labels.join(' / ')}`)
+  assert.ok(labels.includes('h = 600 mm'))
+  assert.ok(labels.includes('u') && labels.includes('v'), '应画形心轴 u/v')
+
+  // 切到圆管：d/t 用默认值预填，轮廓随之重画（同一次 refresh 路径）。
+  const shape = byClass(handle.root, 'defs-shape')
+  shape.value = 'ring'
+  shape.dispatch('change')
+  assert.equal(paramInput(handle.root, 'd').value, '0.3')
+  assert.equal(paramInput(handle.root, 't').value, '0.01')
+  const ringLabels = findByTag(handle.root, 'text').map((node) => node.textContent)
+  assert.ok(ringLabels.includes('d = 300 mm'), `圆管尺寸标注：${ringLabels.join(' / ')}`)
+  assert.equal(findByTag(handle.root, 'path').length, 1)
+})
+
+test('截面对话框：参数不全时显示「参数不全，暂不预览」占位，不崩也不画错形状', async () => {
+  const { createBuiltinSectionShapeRegistry } = await import('@zhuoju36/bio-struct-analysis')
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  store.state.sections = []
+  const { source } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const shapes = createBuiltinSectionShapeRegistry().list()
+  const handle = openSectionDialog(api, { source, shapes })
+  await flush()
+  await flush()
+
+  assert.equal(findByTag(handle.root, 'svg').length, 1)
+  typeInto(paramInput(handle.root, 'h'), '')
+  const placeholder = byClass(handle.root, 'defs-outline-placeholder')
+  assert.equal(placeholder.textContent, translate('zh-CN', 'workbench.section.preview-placeholder'))
+  assert.equal(findByTag(handle.root, 'svg').length, 0, '缺参时不能画一个错形状')
+
+  // 填回后恢复预览（占位不是永久状态）。
+  typeInto(paramInput(handle.root, 'h'), '0.6')
+  assert.equal(findByTag(handle.root, 'svg').length, 1)
 })
 
 test('截面对话框：参数变化即时调 compute() 并刷新预览文字', async () => {
