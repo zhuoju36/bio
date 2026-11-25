@@ -135,8 +135,11 @@ export type SectionParamUnit = 'm' | 'rad'
  *
  * 它同时服务三处：界面按 `label`/`description` 生成输入框与提示、
  * 文档校验按 `required`/`unit` 校验缺参与单位、计算书按 `description` 写口径。
- * **不要**把尺寸写死在这里（例如"腹板厚（典型 8mm）"）——工程尺度随截面型号变化，
- * 写死会误导用户以为那是默认值。
+ *
+ * **尺寸不许写进 `label`/`description`**（例如"腹板厚（典型 8mm）"）：
+ * 工程尺度随截面型号变化，写死会误导用户以为那是规格表默认值。
+ * 需要给界面一个**预填建议**时走 {@link SectionParamSpec.defaultValue}，
+ * 并明确它只是 UI 建议值、不是文档默认值。
  */
 export interface SectionParamSpec {
   /** 界面显示名，如 `'腹板厚'`。 */
@@ -147,6 +150,17 @@ export interface SectionParamSpec {
   readonly required: boolean
   /** 界面提示与人读文档：这个参数是什么、量的是哪一段。 */
   readonly description: string
+  /**
+   * **界面预填建议**（单位与 `unit` 一致，米）：工程上常用量级的尺寸，
+   * 不是规格表默认值，也**不参与** `compute()` 的缺省逻辑——
+   * `required: false` 的派生默认仍由形状公式自己算（如 `h` 的 `bb` 缺省 = `b`）。
+   *
+   * 它只用于新建草稿 / 切换形状时把输入框填成可算的一组尺寸，省掉用户
+   * "六个框全空、得自己猜"的一步。写进文档时仍是用户在界面上确认过的值；
+   * 服务端校验、必填语义、正数要求一律不变。省略表示该参数没有预填建议
+   * （`polygon` 的轮廓、`composite` 的分区必须由用户给）。
+   */
+  readonly defaultValue?: number
 }
 
 /**
@@ -842,12 +856,14 @@ const RECT_PARAMS = {
     unit: 'm',
     required: true,
     description: '截面宽（b 方向，即局部 u 轴）',
+    defaultValue: 0.3,
   },
   h: {
     label: '高',
     unit: 'm',
     required: true,
     description: '截面高（h 方向，即局部 v 轴）',
+    defaultValue: 0.6,
   },
 } as const satisfies Record<string, SectionParamSpec>
 
@@ -886,6 +902,7 @@ const CIRCLE_PARAMS = {
     unit: 'm',
     required: true,
     description: '圆直径 d',
+    defaultValue: 0.3,
   },
 } as const satisfies Record<string, SectionParamSpec>
 
@@ -921,12 +938,14 @@ const RING_PARAMS = {
     unit: 'm',
     required: true,
     description: '圆管外径 d',
+    defaultValue: 0.3,
   },
   t: {
     label: '壁厚',
     unit: 'm',
     required: true,
     description: '圆管壁厚 t（内径 = d − 2t）',
+    defaultValue: 0.01,
   },
 } as const satisfies Record<string, SectionParamSpec>
 
@@ -970,36 +989,45 @@ const H_PARAMS = {
     unit: 'm',
     required: true,
     description: 'H 型钢总高 h（含上下翼缘）',
+    defaultValue: 0.3,
   },
   b: {
     label: '上翼缘宽',
     unit: 'm',
     required: true,
     description: '上翼缘宽 b；下翼缘宽默认相同（不等翼缘见 bb）',
+    defaultValue: 0.3,
   },
   tw: {
     label: '腹板厚',
     unit: 'm',
     required: true,
     description: '腹板厚 tw',
+    defaultValue: 0.01,
   },
   tf: {
     label: '上翼缘厚',
     unit: 'm',
     required: true,
     description: '上翼缘厚 tf；下翼缘厚默认相同（不等翼缘见 tb）',
+    defaultValue: 0.015,
   },
   bb: {
     label: '下翼缘宽',
     unit: 'm',
     required: false,
     description: '下翼缘宽 bb（可选，缺省 = b）；用于不等翼缘 H 型钢',
+    // 预填值 = 上翼缘宽：既让界面一打开就是可算的等翼缘 H，
+    // 也与 compute() 的缺省语义（bb 缺省 = b）一致，清空后结果不变。
+    defaultValue: 0.3,
   },
   tb: {
     label: '下翼缘厚',
     unit: 'm',
     required: false,
     description: '下翼缘厚 tb（可选，缺省 = tf）；用于不等翼缘 H 型钢',
+    // 预填值 = 上翼缘厚（理由同 bb）。
+    defaultValue: 0.015,
   },
 } as const satisfies Record<string, SectionParamSpec>
 
@@ -1098,18 +1126,21 @@ const BOX_PARAMS = {
     unit: 'm',
     required: true,
     description: '箱形外廓宽 b（b 方向）',
+    defaultValue: 0.3,
   },
   h: {
     label: '外廓高',
     unit: 'm',
     required: true,
     description: '箱形外廓高 h（h 方向）',
+    defaultValue: 0.3,
   },
   t: {
     label: '壁厚',
     unit: 'm',
     required: true,
     description: '四周壁厚 t（内外轮廓同心）',
+    defaultValue: 0.01,
   },
 } as const satisfies Record<string, SectionParamSpec>
 
@@ -1167,24 +1198,28 @@ const TEE_PARAMS = {
     unit: 'm',
     required: true,
     description: '上翼缘宽 bf（沿 b 方向）',
+    defaultValue: 0.2,
   },
   tf: {
     label: '翼缘厚',
     unit: 'm',
     required: true,
     description: '上翼缘厚 tf',
+    defaultValue: 0.015,
   },
   h: {
     label: '截面总高',
     unit: 'm',
     required: true,
     description: 'T 形总高 h（含翼缘）',
+    defaultValue: 0.3,
   },
   tw: {
     label: '腹板厚',
     unit: 'm',
     required: true,
     description: '腹板厚 tw',
+    defaultValue: 0.01,
   },
 } as const satisfies Record<string, SectionParamSpec>
 
@@ -1259,24 +1294,28 @@ const CHANNEL_PARAMS = {
     unit: 'm',
     required: true,
     description: '槽钢总高 h',
+    defaultValue: 0.3,
   },
   b: {
     label: '翼缘宽',
     unit: 'm',
     required: true,
     description: '翼缘宽 b（自腹板外表面量起）',
+    defaultValue: 0.1,
   },
   tw: {
     label: '腹板厚',
     unit: 'm',
     required: true,
     description: '腹板厚 tw',
+    defaultValue: 0.01,
   },
   tf: {
     label: '翼缘厚',
     unit: 'm',
     required: true,
     description: '上下翼缘厚 tf',
+    defaultValue: 0.015,
   },
 } as const satisfies Record<string, SectionParamSpec>
 
@@ -1351,18 +1390,21 @@ const ANGLE_PARAMS = {
     unit: 'm',
     required: true,
     description: '竖肢（沿 h 方向）的外伸长度 a',
+    defaultValue: 0.1,
   },
   b: {
     label: '水平肢长',
     unit: 'm',
     required: true,
     description: '水平肢（沿 b 方向）的外伸长度 b；等边角钢取 a = b',
+    defaultValue: 0.1,
   },
   t: {
     label: '肢厚',
     unit: 'm',
     required: true,
     description: '两肢的共同厚度 t',
+    defaultValue: 0.01,
   },
 } as const satisfies Record<string, SectionParamSpec>
 
@@ -1441,24 +1483,28 @@ const ZED_PARAMS = {
     unit: 'm',
     required: true,
     description: 'Z 形总高 h',
+    defaultValue: 0.3,
   },
   b: {
     label: '翼缘宽',
     unit: 'm',
     required: true,
     description: '翼缘宽 b（自腹板外表面量起）',
+    defaultValue: 0.1,
   },
   tw: {
     label: '腹板厚',
     unit: 'm',
     required: true,
     description: '腹板厚 tw',
+    defaultValue: 0.008,
   },
   tf: {
     label: '翼缘厚',
     unit: 'm',
     required: true,
     description: '上下翼缘厚 tf',
+    defaultValue: 0.012,
   },
 } as const satisfies Record<string, SectionParamSpec>
 
@@ -2147,6 +2193,21 @@ function assertParamSpec(kind: string, key: string, spec: unknown): void {
   if (typeof record['required'] !== 'boolean') problems.push('required 必须是布尔值')
   if (typeof record['description'] !== 'string' || record['description'].length === 0) {
     problems.push('description 必须是非空字符串（界面提示与人读文档都靠它）')
+  }
+  // defaultValue 是 UI 预填建议：给了就必须是正的有限数，否则界面会预填一个
+  // 算不出来的尺寸（NaN / 负数 / 0）。省略是合法状态（polygon/composite）。
+  if (record['defaultValue'] !== undefined) {
+    const defaultValue = record['defaultValue']
+    if (
+      typeof defaultValue !== 'number' ||
+      !Number.isFinite(defaultValue) ||
+      defaultValue <= 0
+    ) {
+      problems.push(
+        `defaultValue 必须是正的有限数（单位与 unit 一致），` +
+          `实际 ${describeValue(defaultValue)}；它是界面预填建议，不能预填一个算不出来的尺寸`,
+      )
+    }
   }
   if (problems.length > 0) {
     throw new Error(
