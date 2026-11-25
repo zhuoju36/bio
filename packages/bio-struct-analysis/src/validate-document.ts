@@ -40,6 +40,8 @@ import {
   MAX_TIME_SERIES_POINTS,
   MEMBER_ENDS,
   MEMBER_KINDS,
+  MEMBER_SEGMENTS_MAX,
+  MEMBER_SEGMENTS_MIN,
   NODE_SNAP_TOLERANCE,
   NOT_IMPLEMENTED_PATTERN_KINDS,
   SHELL_THICKNESS_PARAM,
@@ -1614,6 +1616,190 @@ function isLoadOnlyDocumentMember(member: DocumentMember): boolean {
 }
 
 /**
+ * 双向板虚面导荷会在哪些框架构件上**切分**（构件 id 集合）。
+ *
+ * ## 为什么校验器也要知道
+ *
+ * 构件级 `segments`（沿杆长等分 N 段）与"虚面导荷按 45° 屈服线折点切段"是
+ * 两种互斥的分段机制：叠加会让段数相乘、荷载图式与截面离散同时失真。
+ * 本期的契约是 **fail-closed**：同时出现直接 error，不静默丢段。
+ *
+ * ## 为什么与 derive.ts 各写一份
+ *
+ * 依赖方向是 `bio-struct-model` → `bio-struct-analysis`（契约包不能反向依赖
+ * 派生实现）。校验器必须在派生之前给出可操作的文档问题，因此这里只复刻
+ * **判定所必需**的一段：矩形虚面的边长比 + 45° 折点落在哪些覆盖构件内。
+ * 它与 `derive.ts` 的 `planLoadOnlySplits` 口径一致：
+ *
+ *  - 只看被**工况引用的样式**里的面荷载（未被引用的样式不参与派生）；
+ *  - 只对 `surface.behavior = 'none'` 且 `b/a < 2`（双向板）的矩形虚面；
+ *  - 折点 ∈ {0,1} 端点不计；与端点落在结点容差内的折点也不计；
+ *  - 覆盖件 = 两端都落在该边直线与线段范围内的 frame 构件。
+ *
+ * 非矩形 / 退化虚面在这里**跳过**（由派生与其它校验项显式报错），校验器不
+ * 抢着报第二条噪音。`derive.test.ts` 有一条对照测试：对同一份文档，本集合
+ * 与派生实际切分计划一致（防止两边漂移）。
+ *
+ * @returns 会被虚面导荷折点切段的 frame 构件 id
+ */
+function doubleDirectionLoadOnlySplitMembers(
+  members: readonly DocumentMember[],
+  patterns: readonly LoadPattern[],
+  loadCases: readonly DocumentLoadCase[],
+): ReadonlySet<number> {
+  const tolerance = NODE_SNAP_TOLERANCE
+  const memberById = new Map<number, DocumentMember>()
+  for (const member of members) {
+    if (Number.isInteger(member.id) && !memberById.has(member.id)) memberById.set(member.id, member)
+  }
+
+  // v4/v5 工况按**样式名**引用；重名时首个生效（与派生 indexPatterns 同口径）。
+  const patternByName = new Map<string, LoadPattern>()
+  for (const pattern of patterns) {
+    if (!isRecord(pattern)) continue
+    const name: unknown = pattern['name']
+    if (typeof name !== 'string' || patternByName.has(name)) continue
+    patternByName.set(name, pattern)
+  }
+
+  /** 真正被工况引用、且带面荷载的虚面 id。 */
+  const referencedFaces = new Set<number>()
+  for (const loadCase of loadCases) {
+    if (!isRecord(loadCase)) continue
+    const refs: unknown = loadCase['loads']
+    if (!Array.isArray(refs)) continue
+    for (const ref of refs) {
+      if (!isRecord(ref)) continue
+      const patternName: unknown = ref['pattern']
+      if (typeof patternName !== 'string') continue
+      const pattern = patternByName.get(patternName)
+      if (pattern === undefined) continue
+      const loads: unknown = pattern.loads
+      if (!Array.isArray(loads)) continue
+      for (const load of loads) {
+        if (!isRecord(load) || load['kind'] !== 'surface') continue
+        const memberId: unknown = load['member']
+        if (typeof memberId === 'number' && Number.isInteger(memberId)) referencedFaces.add(memberId)
+      }
+    }
+  }
+
+  const split = new Set<number>()
+  const frameMembers: DocumentMember[] = []
+  for (const member of members) {
+    if (!isFrameKind(member.kind)) continue
+    const points: unknown = member.points
+    if (!Array.isArray(points) || points.length !== 2) continue
+    const first: unknown = points[0]
+    const last: unknown = points[1]
+    if (!isPoint3(first) || !isPoint3(last)) continue
+    frameMembers.push(member)
+  }
+  if (frameMembers.length === 0) return split
+
+  for (const faceId of referencedFaces) {
+    const face = memberById.get(faceId)
+    if (face === undefined || !isLoadOnlyDocumentMember(face)) continue
+    const corners: unknown = face.corners
+    if (!Array.isArray(corners) || corners.length !== 4) continue
+    const c: unknown[] = corners
+    if (!c.every(isPoint3)) continue
+    const [p0, p1, p2, p3] = c as [Point3, Point3, Point3, Point3]
+
+    const edges: { start: Point3; end: Point3; length: number; axis: [number, number, number] }[] = []
+    let degenerate = false
+    for (const [start, end] of [
+      [p0, p1],
+      [p1, p2],
+      [p2, p3],
+      [p3, p0],
+    ] as const) {
+      const dx = end[0] - start[0]
+      const dy = end[1] - start[1]
+      const dz = end[2] - start[2]
+      const length = Math.hypot(dx, dy, dz)
+      if (!Number.isFinite(length) || length <= 0) {
+        degenerate = true
+        break
+      }
+      edges.push({ start, end, length, axis: [dx / length, dy / length, dz / length] })
+    }
+    if (degenerate) continue
+    const [e0, e1, e2, e3] = edges
+    if (e0 === undefined || e1 === undefined || e2 === undefined || e3 === undefined) continue
+
+    // 矩形判定 + 短边 a / 长边 b（与 derive.faceShortLongAxes 同一公式）。
+    if (Math.abs(e0.length - e2.length) > tolerance || Math.abs(e1.length - e3.length) > tolerance) {
+      continue
+    }
+    const perpendicular = Math.abs(
+      e0.axis[0] * e1.axis[0] + e0.axis[1] * e1.axis[1] + e0.axis[2] * e1.axis[2],
+    )
+    if (perpendicular > tolerance / Math.max(e0.length, e1.length)) continue
+    const pairA = (e0.length + e2.length) / 2
+    const pairB = (e1.length + e3.length) / 2
+    const a = Math.min(pairA, pairB)
+    const b = Math.max(pairA, pairB)
+    // 单向板（b/a ≥ 2）：长边均布、短边为 0，派生不切分 → 与 segments 不冲突。
+    if (b >= 2 * a) continue
+
+    const shortEdges = pairA <= pairB ? [0, 2] : [1, 3]
+    const longEdges = pairA <= pairB ? [1, 3] : [0, 2]
+    for (const [index, edge] of edges.entries()) {
+      // 折点参数：长边 0→peak→…→0（正方形退化为单峰）；短边一个跨中峰。
+      // 与 derive.edgeLoadProfile 的 ats.slice(1, -1) 同一组内点。
+      let inner: readonly number[]
+      if (longEdges.includes(index)) {
+        const t1 = a / (2 * b)
+        const t2 = 1 - t1
+        inner = t1 < t2 ? [t1, t2] : [t1]
+      } else if (shortEdges.includes(index)) {
+        inner = [0.5]
+      } else {
+        continue
+      }
+      for (const member of frameMembers) {
+        const points = member.points
+        const first = points[0]
+        const last = points[1]
+        if (first === undefined || last === undefined) continue
+        const tTolerance = tolerance / edge.length
+        const project = (point: Point3): number | undefined => {
+          const dx = point[0] - edge.start[0]
+          const dy = point[1] - edge.start[1]
+          const dz = point[2] - edge.start[2]
+          const along = dx * edge.axis[0] + dy * edge.axis[1] + dz * edge.axis[2]
+          const perpendicularDistance = Math.hypot(
+            dx - along * edge.axis[0],
+            dy - along * edge.axis[1],
+            dz - along * edge.axis[2],
+          )
+          if (perpendicularDistance > tolerance) return undefined
+          const t = along / edge.length
+          if (t < -tTolerance || t > 1 + tTolerance) return undefined
+          return t
+        }
+        const firstParam = project(first)
+        const lastParam = project(last)
+        if (firstParam === undefined || lastParam === undefined) continue
+        const from = Math.max(0, Math.min(1, firstParam))
+        const to = Math.max(0, Math.min(1, lastParam))
+        const span = to - from
+        if (span === 0) continue
+        const coveredLength = edge.length * Math.abs(span)
+        const uTolerance = tolerance / coveredLength
+        for (const t of inner) {
+          const u = (t - from) / span
+          if (u <= uTolerance || u >= 1 - uTolerance) continue
+          split.add(member.id)
+        }
+      }
+    }
+  }
+  return split
+}
+
+/**
  * 校验结构项目文档的自洽性。
  *
  * 检查范围：格式与约定版本、顶层/嵌套形状、id 正整数与分配水位、引用完整性、
@@ -2576,6 +2762,10 @@ export function validateProjectDocument(
   }
 
   // ── 构件：种类、几何、引用 ──────────────────────────────────────
+  // 双向板虚面导荷会在周边梁上切段（45° 屈服线折点）。这个集合与 `segments`
+  // 互斥：两者叠加会让段数相乘、荷载图式与离散同时失真（本期 fail-closed）。
+  // 必须在构件循环前算好——它要读工况引用的样式荷载。
+  const loadOnlySplitMemberIds = doubleDirectionLoadOnlySplitMembers(members, patterns, loadCases)
   for (const member of members) {
     const kindKnown = includesValue(MEMBER_KINDS, member.kind)
     if (!kindKnown) {
@@ -2992,6 +3182,68 @@ export function validateProjectDocument(
             'error',
             member.id,
           )
+        }
+      }
+    }
+
+    // ── 构件级细分段数（segments）───────────────────────────────────
+    // 缺省 / 1 = 不细分（与省略等价；写出时 store 会规范化删除）。它影响
+    // 派生出的结点与单元数，所以一旦给出就必须能被完整解释。
+    if (member.segments !== undefined) {
+      const rawSegments: unknown = member.segments
+      if (
+        typeof rawSegments !== 'number' ||
+        !Number.isInteger(rawSegments) ||
+        rawSegments < MEMBER_SEGMENTS_MIN ||
+        rawSegments > MEMBER_SEGMENTS_MAX
+      ) {
+        add(
+          'member-segments-invalid',
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 segments=${describeValue(rawSegments)} 非法：` +
+            `必须是 ${formatScalar(MEMBER_SEGMENTS_MIN)}–${formatScalar(MEMBER_SEGMENTS_MAX)} 的整数` +
+            '（沿杆长等分的段数）。0 / 负数 / 小数 / NaN 会让派生出的结点与单元数失去意义；' +
+            '不需要细分时请删除该字段（缺省 = 1）。',
+          'error',
+          member.id,
+        )
+      } else {
+        if (!isFrameKind(member.kind)) {
+          add(
+            'member-segments-not-applicable',
+            `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明了 segments（构件级细分段数）；` +
+              '沿杆长等分只对框架（kind=frame）有意义——面派生 shell4 或只导荷、体块 P1 fail-closed。' +
+              '静默忽略这个字段会让用户以为细分已经生效。请把 kind 改成 frame，或删除 segments。',
+            'error',
+            member.id,
+          )
+        } else if (rawSegments > 1) {
+          // 变截面与双向板虚面导荷**已经自带分段**。再叠加 segments 有两种坏实现：
+          // 段数相乘（单元爆炸、荷载图式错位）或把 segments 静默丢掉（用户以为
+          // 细分生效、实际没有）。本期明确只支持一种，拆成两个独立用例以便定位。
+          if (member.taper !== undefined) {
+            add(
+              'member-segments-taper-conflict',
+              `构件 ${formatScalar(member.id)} 同时声明了 segments=${formatScalar(rawSegments)} 与 taper（变截面）：` +
+                '变截面已按桩号 + taperSegments 自动细分，本期不支持再叠加构件级细分' +
+                '（叠加会把段数相乘、让截面阶梯与端部释放/偏心落点错位）。' +
+                '请先只保留一种：删除 segments，或删除 taper 后再用 segments 做常截面细分。',
+              'error',
+              member.id,
+            )
+          }
+          if (loadOnlySplitMemberIds.has(member.id)) {
+            add(
+              'member-segments-load-only-split-conflict',
+              `构件 ${formatScalar(member.id)} 同时声明了 segments=${formatScalar(rawSegments)}，` +
+                '却参与双向板虚面导荷切分（45° 屈服线折点会把它切成 2–3 段）：' +
+                '虚面导荷已自带分段，本期不支持再叠加构件级细分' +
+                '（叠加会让段数相乘、荷载折点与单元边界错位）。' +
+                '请先只保留一种：删除 segments（让虚面按折点切分），' +
+                '或让这块虚面改由其它构件承担导荷后再细分这根梁。',
+              'error',
+              member.id,
+            )
+          }
         }
       }
     }

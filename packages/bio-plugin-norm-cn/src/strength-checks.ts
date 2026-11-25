@@ -490,6 +490,20 @@ function elementOfMember(
         '对变截面会张冠李戴，因此显式跳过；请按桩号拆成多根常截面构件分别验算。',
     }
   }
+  if (
+    typeof member.segments === 'number' &&
+    Number.isInteger(member.segments) &&
+    member.segments > 1
+  ) {
+    return {
+      ok: false,
+      reason:
+        `构件 ${member.id} 声明了 segments=${String(member.segments)}（构件级等分细分）：` +
+        '它被派生为多段 frame3d，没有"唯一单元"可与构件端力一一对应。' +
+        '本判据按整根构件的一个单元端力验算，只取首段或末段都会漏掉跨内极值，' +
+        '因此显式跳过；请把构件拆成多根常截面构件分别验算，或删除 segments 后再算。',
+    }
+  }
   const points = member.points
   if (!Array.isArray(points) || points.length !== 2 || !isPoint3(points[0]) || !isPoint3(points[1])) {
     return { ok: false, reason: `构件 ${member.id} 的 points 不是两个有效控制点，无法在分析模型里定位对应单元。` }

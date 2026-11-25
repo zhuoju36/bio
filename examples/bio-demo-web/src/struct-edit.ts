@@ -57,6 +57,8 @@
 
 import {
   MEMBER_ENDS,
+  MEMBER_SEGMENTS_MAX,
+  MEMBER_SEGMENTS_MIN,
   NODE_SNAP_TOLERANCE,
   SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESETS,
@@ -484,6 +486,73 @@ function parseBetaField(
 }
 
 /**
+ * `segments`（构件级细分段数，1–64 整数）的形状/适用范围校验。
+ *
+ * 与校验器同一错误码、同一口径：
+ *  - 非框架（面 / 体块）→ `member-segments-not-applicable`；
+ *  - 非整数 / 越界 → `member-segments-invalid`；
+ *  - 与变截面叠加 → `member-segments-taper-conflict`（本期 fail-closed）。
+ *
+ * `null` 表示显式清空（等价于 1），交给调用方写成"删除该键"的补丁。
+ * 双向板虚面导荷冲突要读工况 / 虚面几何，这里不抢着判——`edit()` 之后的全量
+ * 校验会把 `member-segments-load-only-split-conflict` 带回响应。
+ */
+function parseSegmentsField(
+  raw: Record<string, unknown>,
+  id: number | undefined,
+  kind: MemberKind | undefined,
+  taper: DocumentMember['taper'],
+  issues: StructEditIssue[],
+): FieldOutcome<number> {
+  if (!hasOwn(raw, 'segments')) return { kind: 'absent' }
+  const value = raw['segments']
+  if (value === null) return { kind: 'clear' }
+  if (kind !== undefined && !isFrameKind(kind)) {
+    issues.push(
+      issue(
+        'member-segments-not-applicable',
+        `${memberLabel(id, kind)}给出了 segments（构件级细分段数），` +
+          '但沿杆长等分只对框架有意义；面派生 shell4 或只导荷、体块 P1 fail-closed。' +
+          '静默忽略会让用户以为细分已经生效。请删除 segments，或把 kind 改成 frame。',
+        'member.segments',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < MEMBER_SEGMENTS_MIN ||
+    value > MEMBER_SEGMENTS_MAX
+  ) {
+    issues.push(
+      issue(
+        'member-segments-invalid',
+        `${memberLabel(id, kind)}的 segments=${describeValue(value)} 非法：` +
+          `必须是 ${String(MEMBER_SEGMENTS_MIN)}–${String(MEMBER_SEGMENTS_MAX)} 的整数` +
+          '（沿杆长等分的段数）。0 / 负数 / 小数 / NaN 会让派生出的节点与单元数失去意义；' +
+          '不需要细分时请删除该字段（缺省 = 1）。',
+        'member.segments',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  if (value > 1 && taper !== undefined) {
+    issues.push(
+      issue(
+        'member-segments-taper-conflict',
+        `${memberLabel(id, kind)}同时声明了 segments=${String(value)} 与 taper（变截面）：` +
+          '变截面已按桩号 + taperSegments 自动细分，本期不支持再叠加构件级细分。' +
+          '请先只保留一种：删除 segments，或删除 taper 后再用 segments 做常截面细分。',
+        'member.segments',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  return { kind: 'value', value }
+}
+
+/**
  * `offsets`（端部刚臂偏移，米、**全局坐标**）的形状/适用范围校验。
  *
  * 与校验器同一口径：非框架（面 / 体块）→ `member-offsets-not-applicable`；不是对象或某端不是
@@ -778,6 +847,8 @@ function parseMemberDefinition(
   const betaField = parseBetaField(raw, undefined, validKind, issues)
   const offsetsField = parseOffsetsField(raw, undefined, validKind, issues)
   const releasesField = parseReleasesField(raw, undefined, validKind, issues)
+  // create 不解析 taper（文档层的变截面定义由导入 / 专门入口写），所以这里没有冲突。
+  const segmentsField = parseSegmentsField(raw, undefined, validKind, undefined, issues)
   if (
     issues.length > 0 ||
     points === undefined ||
@@ -797,6 +868,7 @@ function parseMemberDefinition(
     ...(betaField.kind === 'value' ? { beta: betaField.value } : {}),
     ...(offsetsField.kind === 'value' ? { offsets: offsetsField.value } : {}),
     ...(releasesField.kind === 'value' ? { releases: releasesField.value } : {}),
+    ...(segmentsField.kind === 'value' ? { segments: segmentsField.value } : {}),
   }
   return { ok: true, definition, points }
 }
@@ -960,6 +1032,17 @@ function parseMemberUpdate(
   const releasesField = parseReleasesField(raw, previous.id, effectiveKind, issues)
   if (releasesField.kind === 'clear') patch.releases = undefined
   else if (releasesField.kind === 'value') patch.releases = releasesField.value
+
+  // segments 与变截面冲突用**改后**的 taper 判：本补丁不改 taper，直接读旧值。
+  const segmentsField = parseSegmentsField(
+    raw,
+    previous.id,
+    effectiveKind,
+    previous.taper,
+    issues,
+  )
+  if (segmentsField.kind === 'clear') patch.segments = undefined
+  else if (segmentsField.kind === 'value') patch.segments = segmentsField.value
 
   if (issues.length > 0) return { ok: false, issues }
   if (Object.keys(patch).length === 0) {

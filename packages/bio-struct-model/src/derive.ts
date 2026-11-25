@@ -12,6 +12,8 @@ import {
   LOAD_DIRECTIONS,
   MAX_MODAL_COUNT,
   MAX_TIME_SERIES_POINTS,
+  MEMBER_SEGMENTS_MAX,
+  MEMBER_SEGMENTS_MIN,
   NOT_IMPLEMENTED_PATTERN_KINDS,
   PRINCIPAL_ANGLE_RANGE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
@@ -514,6 +516,16 @@ function assertMemberKindFields(member: StructMember): void {
         '静默忽略会让用户以为壳/板/膜/只导荷已经生效。请删除 surface，或把 kind 改成 surface。',
     )
   }
+  // 构件级细分段数只对框架有"沿杆长"的语义。派生是公开入口，必须在这里
+  // 显式失败——静默忽略会让用户以为板 / 体块已经细分。
+  const rawSegments: unknown = member.segments
+  if (rawSegments !== undefined && !isFrameKind(member.kind)) {
+    throw new Error(
+      `member-segments-not-applicable: 构件 ${member.id} 的种类是 ${member.kind}，` +
+        '却给出了 segments（构件级细分段数）；沿杆长等分只对框架（kind=frame）有意义——' +
+        '面派生 shell4 或只导荷、体块 P1 fail-closed。请删除 segments，或把 kind 改成 frame。',
+    )
+  }
   const legacyBehavior = (member as unknown as Readonly<Record<string, unknown>>)['behavior']
   if (legacyBehavior !== undefined) {
     throw new Error(
@@ -523,6 +535,33 @@ function assertMemberKindFields(member: StructMember): void {
         '不要手写旧字段——静默丢弃会丢掉"只导荷"的意图。',
     )
   }
+}
+
+/**
+ * 读取并校验构件级细分段数（派生侧的强类型入口）。
+ *
+ * 缺省 / 1 = 不细分。非法值（非整数 / 越界 / NaN）必须**显式失败**：
+ * 静默按 1 处理会让用户以为细分生效、实际整根构件仍是一个单元，结果
+ * "看起来正常"却少了中间结点与跨内内力。
+ *
+ * @throws `segments-invalid` / `segments-too-large` 错误（可操作消息）
+ */
+function memberSegments(member: StructMember): number {
+  const raw: unknown = member.segments
+  if (raw === undefined) return 1
+  if (
+    typeof raw !== 'number' ||
+    !Number.isInteger(raw) ||
+    raw < MEMBER_SEGMENTS_MIN ||
+    raw > MEMBER_SEGMENTS_MAX
+  ) {
+    throw new Error(
+      `segments-invalid: 构件 ${member.id}（${member.kind}）的 segments=${describeValue(raw)} 非法：` +
+        `必须是 ${String(MEMBER_SEGMENTS_MIN)}–${String(MEMBER_SEGMENTS_MAX)} 的整数（沿杆长等分的段数）。` +
+        '0 / 负数 / 小数 / NaN 会让派生出的结点与单元数失去意义；不需要细分时请删除该字段（缺省 = 1）。',
+    )
+  }
+  return raw
 }
 
 /**
@@ -6781,6 +6820,8 @@ export function deriveAnalysisModel(
     // 端部释放：写法 / 机构 / 类型支持在这里一次判完（与 IR 校验同一份规则），
     // 后面各派生分支只负责把 i/j 端落到"第一段 / 最后一段"。
     const releases = memberReleases(member, type, dofs)
+    // 构件级细分段数（缺省 1）。与变截面 / 虚面导荷切分互斥，见各分支的显式拒绝。
+    const segmentCount = memberSegments(member)
     // 塑性铰是否**真的生效**只取决于最终单元类型，不取决于"谁写了 props.plastic"：
     // `elementTypeFor` 与 `propsFor` 是一对，自定义规则可以只改前者。若规则把设铰的
     // 构件派生为 `frame3d` / `shell4`，适配层只认 `frame3d-plastic`，`props.plastic`
@@ -6835,6 +6876,16 @@ export function deriveAnalysisModel(
     // 注意分支位置：必须在 `resolveSection` 之前——变截面构件可以没有 sectionId
     // （截面全部来自桩号），走常截面路径会因为缺 sectionId 而误报失败。
     if (member.taper !== undefined) {
+      // 本期边界：变截面自带分段，再叠加 segments 会让段数相乘 / 端部释放弃置错位。
+      // 文档校验报错是给"只读打开"的；派生是公开入口，再 fail-closed 一次。
+      if (segmentCount > 1) {
+        throw new Error(
+          `segments-taper-conflict: 构件 ${member.id}（${member.kind}）同时声明了 ` +
+            `segments=${String(segmentCount)} 与 taper（变截面）：变截面已按桩号 + taperSegments ` +
+            '自动细分，本期不支持再叠加构件级细分（叠加会把段数相乘、让截面阶梯与释放/偏心落点错位）。' +
+            '请先只保留一种：删除 segments，或删除 taper 后再用 segments 做常截面细分。',
+        )
+      }
       const { material } = resolveMaterial(member, materials)
       // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
       const density = resolveDensity(material)
@@ -6966,6 +7017,16 @@ export function deriveAnalysisModel(
     // 不会造出"坐标相同、结点不同"的假缝。
     const loadPoints = loadSplitPoints.get(member.id)
     if (loadPoints !== undefined) {
+      // 与 taper 同一边界：虚面导荷折点已经决定切段位置，再叠加等分 segments
+      // 会让荷载折点与单元边界错位 / 段数相乘。
+      if (segmentCount > 1) {
+        throw new Error(
+          `segments-load-only-split-conflict: 构件 ${member.id}（${member.kind}）声明了 ` +
+            `segments=${String(segmentCount)}，却参与双向板虚面导荷切分（45° 屈服线折点会把它切成 ` +
+            `${String(loadPoints.length + 1)} 段）：虚面导荷已自带分段，本期不支持再叠加构件级细分。` +
+            '请先只保留一种：删除 segments（让虚面按折点切分），或让这块虚面改由其它构件承担导荷后再细分。',
+        )
+      }
       if (type !== 'frame3d') {
         throw new Error(
           `load-only-ramp-element-type-unsupported: 构件 ${member.id}（${member.kind}）被虚面按` +
@@ -7034,6 +7095,110 @@ export function deriveAnalysisModel(
           props: elementProps,
           ...(splitReleases === undefined ? {} : { releases: splitReleases }),
         })
+        elementRatios.set(elementId, [startAt, endAt])
+        segmentElementIds.push(elementId)
+      }
+      memberToElements.set(member.id, segmentElementIds)
+      memberToNodes.set(member.id, nodeIds)
+      memberById.set(member.id, member)
+      continue
+    }
+
+    // ── 构件级等分细分（segments > 1）─────────────────────────────
+    // 常截面构件沿杆长等分 N 段、每段一个 frame3d。与 taper / 虚面导荷切分
+    // 互斥（上面两个分支已显式拒绝）；这里只处理"纯等分"。
+    //
+    // 结点按几何比例插值后走 `nodeOf` 的 nodeKey 合并：中间结点若正好落在
+    // 已有结点（另一根梁的端点）上会被复用，不会造出"坐标相同、结点不同"的
+    // 假缝。段长必须明显大于结点容差，否则两端会并成同一结点 → 零长度单元。
+    if (segmentCount > 1) {
+      if (
+        type !== FRAME3D_ELEMENT_TYPE.id &&
+        type !== FRAME3D_COROTATIONAL_ELEMENT_TYPE.id
+      ) {
+        throw new Error(
+          `segments-element-type-unsupported: 构件 ${member.id}（${member.kind}）声明了 ` +
+            `segments=${String(segmentCount)}，但派生规则把它派生为 ${type}；` +
+            '构件级细分目前只实现为 frame3d / frame3d-corotational（每段一个常截面梁单元）。' +
+            (type === FRAME3D_PLASTIC_ELEMENT_TYPE.id
+              ? '集中塑性铰的容量只定义在整根构件的两端，等分后中间段端部会多出文档里没有的铰；' +
+                '本期未接通"分段 + 塑性铰"。请把构件拆成多根常截面构件分别给铰，或删除 plasticHinge。'
+              : '请改用默认规则，或删除 segments。'),
+        )
+      }
+      const section = resolveSection(member, sections)
+      const { material } = resolveMaterial(member, materials)
+      // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
+      const density = resolveDensity(material)
+      registerMaterialUse(materialUse, material, member.id)
+      const length = memberLengthOf(member)
+      const segmentLength = length / segmentCount
+      if (!(segmentLength > rules.nodeTolerance)) {
+        throw new Error(
+          `segments-too-small: 构件 ${member.id}（${member.kind}）长度 ${formatNumber(length)} m，` +
+            `按 segments=${String(segmentCount)} 等分后段长为 ${formatNumber(segmentLength)} m，` +
+            `不大于结点合并容差 ${formatNumber(rules.nodeTolerance)} m：相邻结点会被并成同一个，` +
+            '产生零长度单元（刚度矩阵奇异）。请减少 segments，或把构件拆成多根短构件。',
+        )
+      }
+      const ratios = Array.from({ length: segmentCount + 1 }, (_, index) => index / segmentCount)
+      const nodeIds = ratios.map((at) => nodeOf(pointAtRatio(member, at)))
+      // 段长检查用的是欧氏距离，结点合并按逐轴量化：极少数情况下段长略大于
+      // 容差仍可能落进同一结点键。这里按实际结点 id 再兜一次，不让零长度单元
+      // 进 IR（错误信息与上面同一根因，可直接照做）。
+      for (let index = 0; index + 1 < nodeIds.length; index += 1) {
+        if (nodeIds[index] === nodeIds[index + 1]) {
+          throw new Error(
+            `segments-too-small: 构件 ${member.id}（${member.kind}）按 segments=${String(segmentCount)} ` +
+              `等分后第 ${String(index + 1)} 段两端落在同一结点 ${String(nodeIds[index])}：` +
+              `段长 ${formatNumber(segmentLength)} m 与结点容差 ${formatNumber(rules.nodeTolerance)} m 过近，` +
+              '结点按逐轴量化被合并。请减少 segments，或把构件拆成多根短构件。',
+          )
+        }
+      }
+      const segmentElementIds: number[] = []
+      for (let index = 0; index < segmentCount; index += 1) {
+        const startAt = ratios[index]
+        const endAt = ratios[index + 1]
+        const from = nodeIds[index]
+        const to = nodeIds[index + 1]
+        if (startAt === undefined || endAt === undefined || from === undefined || to === undefined) {
+          throw new Error(`派生内部不一致：构件 ${member.id} 的第 ${index + 1} 段越界；请报告这个缺陷。`)
+        }
+        elementId += 1
+        const segmentProps = elementPropsFor(
+          member,
+          section,
+          material,
+          materialById,
+          density,
+          rules,
+          declaredAnalysisType,
+        )
+        // 刚臂 / 偏心是**构件端**语义：只落首段 i、末段 j，中间段两端都剥掉。
+        // 若每段各保留一份，一根梁会被加上 2N 个刚臂，刚度与端力全错。
+        if (index !== 0) delete segmentProps['offI']
+        if (index !== segmentCount - 1) delete segmentProps['offJ']
+        // 共旋单元的能力边界按**实际段 props** 再挡一次（含形状公式的斜主轴）。
+        assertCorotationalCompatible(member, type, segmentProps)
+        // 释放同理：i 端只落首段、j 端只落末段，中间段刚接。
+        const segmentReleases = elementReleasesForSegment(
+          releases,
+          index === 0,
+          index === segmentCount - 1,
+        )
+        // 截面高度按单元记录（温度梯度用；等分不换截面，但按单元落与变截面同口径）。
+        const frameHeight = sectionHeight(section)
+        if (frameHeight !== undefined) elementSectionHeight.set(elementId, frameHeight)
+        elements.push({
+          id: elementId,
+          type,
+          nodes: [from, to],
+          material: material.name,
+          props: segmentProps,
+          ...(segmentReleases === undefined ? {} : { releases: segmentReleases }),
+        })
+        // 单元参数区间：线荷载 / 导荷按桩号映射到对应单元时要靠它。
         elementRatios.set(elementId, [startAt, endAt])
         segmentElementIds.push(elementId)
       }
