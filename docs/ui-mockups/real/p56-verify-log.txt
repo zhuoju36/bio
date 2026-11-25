@@ -1,0 +1,46 @@
+打开演示：http://127.0.0.1:5193/
+PASS 门式刚架已求解（有结果）
+弯矩 M_z 点线：⚠ 弯矩 M_z：4 根构件（受拉侧，正/负两色填充带，最大偏移 0.72 m）
+PASS HUD 写明「正/负两色填充带」：⚠ 弯矩 M_z：4 根构件（受拉侧，正/负两色填充带，最大偏移 0.72 m）
+PASS HUD 不再写「仅曲线、无填充带」
+PASS HUD 仍写最大偏移（数值说明保留）：⚠ 弯矩 M_z：4 根构件（受拉侧，正/负两色填充带，最大偏移 0.72 m）
+PASS 当前显示模式为点线：显示模式：点线 | 显示荷载 | 显示标签 | 显示支座 | ✓ 网格 | 透视 | 立面 | 平面 | 缩放到全部 | 工作平面：世界 XY（Z = 0.000）
+SHOT p56-01-wire-force-filled.png
+双击后 HUD：原始构架  ·  已选 1 个构件
+PASS 双击选中了 1 根构件：原始构架  ·  已选 1 个构件
+SHOT p56-02-zoom-wire-visible.png
+PASS 已切到实体模式：显示模式：实体 | 显示荷载 | 显示标签 | 显示支座 | ✓ 网格 | 透视 | 立面 | 平面 | 缩放到全部 | 工作平面：世界 XY（Z = 0.000）
+SHOT p56-03-solid-unchanged.png
+PASS 实体模式 HUD 仍写填充带：⚠ 弯矩 M_z：4 根构件（受拉侧，正/负两色填充带，最大偏移 0.77 m）
+变形视图：colorbar=block，notices=""
+PASS 变形视图右侧色标仍在
+PASS 色标仍显示数值范围（1.074 mm）：位移 |u| (mm)1.0740.5370.000
+PASS HUD 不再有「变形云图：N 个结点按…」长说明
+PASS HUD 不再有「结点按…着色」描述
+SHOT p56-04-no-deformation-note.png
+PASS 切回点线模式：显示模式：点线 | 显示荷载 | 显示标签 | 显示支座 | ✓ 网格 | 透视 | 立面 | 平面 | 缩放到全部 | 工作平面：世界 XY（Z = 0.000）
+原始模型：colorbar=none，notices=""
+PASS 原始模型不显示色标
+PASS 原始模型不写结果说明（旗面已清空）
+SHOT p56-06-none-cleared.png
+PASS 删除被引用构件仍弹确认框
+确认框标题：删除构件 #2（B1），会一并删除 1 处引用（单步撤销可全部恢复）：
+PASS 确认框标题写明构件 #2：删除构件 #2（B1），会一并删除 1 处引用（单步撤销可全部恢复）：
+PASS 确认框仍列引用清单
+PASS 取消后未删除
+
+── bench.html?preset=medium（2250 构件）切换内力视图 ──
+构件数 2250 × 桩号 11 → 填充带顶点 135000
+环境：16 核 · loadavg 25.04 · SwiftShader（其它代理并行时数值仅同机比对）
+改造前（只收曲线）CPU 中位 124.50 ms，范围 40.90–255.70 ms；含渲染中位 125.00 ms
+改造后（曲线+填充）CPU 中位 163.70 ms，范围 64.80–577.20 ms；含渲染中位 167.90 ms
+draw calls：填充可见 5，隐藏 4，差值 1
+对象引用稳定：true；attribute version {"line":67,"mesh":36,"meshColor":36}；hasIndex=false；空 payload 隐藏=true
+PASS 填充带只增加 1 个 draw call：1
+PASS 连续切 6 个视图后 three 对象/几何引用不变
+PASS attribute 版本确实递增
+PASS 填充带 Geometry 没有 index attribute
+PASS 空 payload 时填充带/曲线批次隐藏
+PASS 切换耗时已测到
+PASS bench 页控制台 0 错误
+SHOT p56-05-bench-medium.png
