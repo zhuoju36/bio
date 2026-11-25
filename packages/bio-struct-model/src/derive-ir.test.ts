@@ -11,6 +11,7 @@ import {
   validateAnalysisModel,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
+  AnalysisElement,
   CaseOutcome,
   DocumentLoadCase,
   ElementLoad,
@@ -1594,5 +1595,113 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
     Math.abs(comboSway - (1.2 * deadSway + 1.4 * windSway)) <= 1e-9 * Math.abs(windSway),
     `组合位移应按 1.2×恒载 + 1.4×风载 线性叠加：组合 ${comboSway} vs ` +
       `${1.2 * deadSway + 1.4 * windSway}`,
+  )
+})
+
+/* ────────────────────── 端部释放 → AnalysisElement.releases ────────────────────── */
+
+/** 取某根构件派生出的单元（按 i→j 顺序）。 */
+function elementsOf(result: DerivationResult, member: number): readonly AnalysisElement[] {
+  const ids = result.memberToElements.get(member) ?? []
+  return ids.map((id) => {
+    const element = result.model.elements.find((candidate) => candidate.id === id)
+    if (element === undefined) throw new Error(`构件 ${member} 的单元 ${id} 不存在`)
+    return element
+  })
+}
+
+/** 同一模型里把某根构件打上 releases。 */
+function withMemberReleases(id: number, releases: Record<string, unknown>): StructModel {
+  const base = frame()
+  return frame({
+    members: base.members.map((member) =>
+      member.id === id ? { ...member, releases } : member,
+    ),
+  })
+}
+
+test('端部释放：member.releases 逐位映射到 element.releases，i/j 与 points[0]/points[last] 同序', () => {
+  // 故意打乱同端顺序：派生必须按 ux/uy/uz/rx/ry/rz 固定顺序输出，
+  // 等价模型才能得到同一 inputHash（IR 的顺序约定）。
+  const result = deriveAnalysisModel(
+    withMemberReleases(3, { i: ['rz', 'ux', 'ry'], j: ['rx', 'uz'] }),
+  )
+  const [beam] = elementsOf(result, 3)
+  assert.ok(beam, '梁应派生一个单元')
+  assert.equal(beam.type, 'frame3d')
+  assert.deepEqual(beam.releases, { i: ['ux', 'ry', 'rz'], j: ['uz', 'rx'] })
+  // i / j 端与单元结点顺序一致：points[0] 是 i、points[last] 是 j。
+  const nodes = result.memberToNodes.get(3)
+  assert.deepEqual(beam.nodes, [nodes?.[0], nodes?.[1]])
+})
+
+test('端部释放：只释放一端时另一端不出现键；空释放不引入 releases 字段', () => {
+  const oneEnd = deriveAnalysisModel(withMemberReleases(3, { i: ['ry', 'rz'], j: [] }))
+  assert.deepEqual(elementsOf(oneEnd, 3)[0]?.releases, { i: ['ry', 'rz'] })
+
+  const empty = deriveAnalysisModel(withMemberReleases(3, { i: [], j: [] }))
+  assert.equal(
+    Object.hasOwn(elementsOf(empty, 3)[0] ?? {}, 'releases'),
+    false,
+    '空释放 = 两端刚接，IR 不引入该字段（inputHash 与没有 releases 时一致）',
+  )
+})
+
+test('端部释放：两端同名平动 / 扭转 → 派生层显式失败（与 IR 同文案口径）', () => {
+  for (const dof of ['ux', 'uy', 'uz', 'rx'] as const) {
+    assert.throws(
+      () => deriveAnalysisModel(withMemberReleases(3, { i: [dof], j: [dof] })),
+      new RegExp(`member-release-mechanism[\\s\\S]*${dof}[\\s\\S]*机构`),
+      `${dof} 两端释放必须被派生拒绝`,
+    )
+  }
+  // 两端弯曲是标准两端铰接，必须放行。
+  const hinged = deriveAnalysisModel(withMemberReleases(3, { i: ['ry', 'rz'], j: ['ry', 'rz'] }))
+  assert.deepEqual(elementsOf(hinged, 3)[0]?.releases, {
+    i: ['ry', 'rz'],
+    j: ['ry', 'rz'],
+  })
+})
+
+test('端部释放：未知分量 / 重复 → 派生层显式失败，不静默丢', () => {
+  assert.throws(
+    () => deriveAnalysisModel(withMemberReleases(3, { i: ['rw'] })),
+    /member-release-invalid[\s\S]*未知自由度/,
+  )
+  assert.throws(
+    () => deriveAnalysisModel(withMemberReleases(3, { j: ['ry', 'ry'] })),
+    /member-release-duplicate[\s\S]*重复释放/,
+  )
+})
+
+test('端部释放：板 / 壳等非 frame 构件带释放 → 派生层显式失败（不静默丢）', () => {
+  const slab: StructModel = {
+    name: '单板',
+    sections: [{ id: 1, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } }],
+    materials: [C30],
+    members: [
+      {
+        id: 1,
+        kind: 'slab',
+        sectionId: 1,
+        materialId: 6,
+        points: [
+          [0, 0, 0],
+          [4, 0, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [4, 0, 0],
+          [4, 3, 0],
+          [0, 3, 0],
+        ],
+        releases: { i: ['ry'] },
+      },
+    ],
+  }
+  assert.throws(
+    () => deriveAnalysisModel(slab),
+    /member-release-type-unsupported[\s\S]*shell4/,
+    '板派生 shell4，带释放必须显式失败',
   )
 })

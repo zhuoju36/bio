@@ -17,6 +17,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
+import { StructModelStore } from '@zhuoju36/bio-struct-model'
+
 import { loadProjectDocument } from './document.ts'
 import { DocumentSession, currentDocument, resolveCurrentDocument } from './current-document.ts'
 import { buildStateResponse } from './state.ts'
@@ -376,6 +378,52 @@ test('保存：原子写回 project.json，内容与 guid 更新正确，临时�
       name.includes('.tmp'),
     )
     assert.deepEqual(leftovers, [], '原子写不应留下临时文件')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('保存：带端部释放的文档写回 project.json → 读回 → 派生仍带 releases（v4 可选字段）', async () => {
+  const root = await makeRoot()
+  try {
+    const created = createProjectWorkspace(root, { parent: '', name: '释放往返' })
+    // 文档层唯一的真相是 StructModelStore.snapshot()（保存路径写的就是它）。
+    const document = new StructModelStore({
+      name: '释放往返',
+      sections: [{ id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+      materials: [{ id: 2, name: 'C30', kind: 'concrete', E: 3.0e10 }],
+      members: [
+        {
+          id: 1,
+          kind: 'beam',
+          sectionId: 1,
+          materialId: 2,
+          points: [
+            [0, 0, 0],
+            [6, 0, 0],
+          ],
+          releases: { i: ['ry', 'rz'] },
+        },
+      ],
+    }).snapshot()
+    saveProjectWorkspace(root, created.id, document)
+
+    const raw = JSON.parse(
+      await readFile(join(root, '释放往返', 'project.json'), 'utf8'),
+    ) as {
+      readonly formatVersion: number
+      readonly members: readonly { readonly releases?: unknown }[]
+    }
+    assert.equal(raw.formatVersion, 4, 'releases 是 v4 的可选字段，不升格式版本')
+    assert.deepEqual(raw.members[0]?.releases, { i: ['ry', 'rz'] }, '写出必须保留 releases')
+
+    // 读回同一通道（loadProjectDocument）→ 严格打开 → 派生：释放不能在中途丢掉。
+    const loaded = loadProjectDocument(raw)
+    const derived = StructModelStore.from(loaded.document).derive()
+    assert.deepEqual(
+      derived.model.elements.map((element) => element.releases),
+      [{ i: ['ry', 'rz'] }],
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

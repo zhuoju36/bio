@@ -42,7 +42,7 @@
 |---|---|---|---|
 | 构件 | `id, kind, points[], sectionId?, materialId?` | `kind`：梁/柱/支撑/墙/板/基础/桁架杆 | ✅ 有 `points`；截面/材料是**定义引用**（`sectionId`/`materialId`，ADR-0017 §六） |
 | 构件种类 | `beam, column, brace, wall, slab, foundation, truss` | 7 种都在文档枚举里；派生层接通梁柱（`frame3d`）与板墙（`shell4`） | 🔶 支撑/桁架/基础**显式失败**（不按 frame3d 猜） |
-| 端部释放 | IR `releases: { i: ReleaseDof[], j: ReleaseDof[] }`（每端 6 个：`ux/uy/uz/rx/ry/rz`，共 12） | 铰接梁、支撑两端铰；释放后该分量端力恒 0 | IR ✅ 已接通 femrs 位掩码（`addFrame3D(..., release_i, release_j)`），线性静力/模态/瞬态支持；**文档层 `StructMember.releases` 字段与 UI 未落（T4）**。禁止两端同名平动 / 扭转（机构），两端弯曲允许；非线性/阶段/弧长/P-Δ 对混合释放 fail-closed |
+| 端部释放 | 文档 `DocumentMember.releases: { i?: ReleaseDof[], j?: ReleaseDof[] }`（每端 6 个：`ux/uy/uz/rx/ry/rz`，共 12；复用 IR 的 `ReleaseDof`）→ IR `AnalysisElement.releases` | 铰接梁、支撑两端铰；释放后该分量端力恒 0；i/j 与 `points[0]/points[last]` 同序 | ✅ 文档字段（**v4 可选字段，不升 `formatVersion`**：老文档缺省 = 两端刚接，写出时只为有释放的构件写键）→ 派生原样映射（同端按 `ux/uy/uz/rx/ry/rz` 固定顺序；变截面 / 虚面导荷分段时 i 端只落第一段、j 端只落最后一段）→ femrs 位掩码 `addFrame3D(..., release_i, release_j)`，线性静力/模态/瞬态支持。文档校验与 IR 校验共用 `releases.ts`：分量合法/去重、非 frame 构件 `member-release-type-unsupported`、两端同名平动/扭转 `member-release-mechanism`；非线性/阶段 `member-release-in-nonlinear` + 适配层 fail-closed。UI 属性面板（T4b）未落 |
 | 塑性铰 | `plasticHinge: { i?: {my,mz}, j?: {my,mz}, alpha? }` | 集中塑性铰容量（N·m）；`alpha` 硬化比 `[0, 0.5)`、缺省 0.02 | ✅ 文档层字段；`nonlinear-static` 下派生 `frame3d-plastic`，其它分析类型忽略并 warning |
 | 偏心 | `eccentricity: { dx, dy, dz }` | 梁柱偏心、节点偏心 | ❌ |
 | 截面朝向 | `orientation` / `bDir` + `hDir` | 局部轴的摆放 | ✅ 派生时按默认规则算 |
@@ -135,7 +135,7 @@
 | 支座反力 | `reactions: Float64Array` | 符号约定 `R = f_int − f_ext` | ✅ |
 | 质量 | `mass: Float64Array`（集中质量对角阵，每个平动方向各存一份） | 模态/时程的质量来源 | ✅ 内核导出 → `CaseResult.mass`；`struct.run` 的 `cases[].mass` 摘要给 `total`（沿分量 0 逐结点求和 = `density·ΣV`，kg）与 `activeCount`（非 0 分量数）——**缺字段 = 求解器没导出 mass，不是"模型没有质量"**；数组全 0 才是 `activeCount: 0` |
 | **单元端力** | 梁端 `Mi, Mj, Vi, Vj, N`；杆 `N`；板（壳给 24 个全局节点分量） | 结构分析的核心产出 | ✅ 内核导出 → `CaseResult.localEndForces`（逐单元 `bases/types` 标口径：**共旋梁柱 = 全局节点分量**（变形后构形），**集中塑性铰 = `frame3d` 局部 12 元组**，线性/壳/P-Δ = 局部）→ 包络/应力/工具摘要；`struct.run` 的 `cases[].endForces` 按**六类内力**各给一个绝对最大值（轴力 0/6、剪力 y 1/7、剪力 z 2/8、扭矩 3/9、弯矩 y 4/10、弯矩 z 5/11；符号保留、带分量下标与单元 id），旧字段 `maxBendingMoment` / `maxAxialForce` 保留 |
-| **端部位移** | `elementEndDisplacements`（CSR：`values/offsets/elementIds/bases/types`） | `frame3d` 局部 12 元组；释放端是 `u_b` 回代值（节点转角已剔除，画变形图必须用它）；壳/Link 为全局分量 | ✅ 内核 `solveStatic` → `CaseResult.elementEndDisplacements`；适配层**只在模型有释放时**填充（无释放时节点位移=端位移，省略以控制响应体积）→ `/api/solve` 的 `cases[].elementEndDisplacements`（CSR 与 `elementIds` 对齐，缺省 = 没有，不是零） |
+| **端部位移** | `elementEndDisplacements`（CSR：`values/offsets/elementIds/bases/types`） | `frame3d` 局部 12 元组；释放端是 `u_b` 回代值（节点转角已剔除，画变形图必须用它）；壳/Link 为全局分量 | ✅ 内核 `solveStatic` → `CaseResult.elementEndDisplacements`；适配层**只在模型有释放时**填充（无释放时节点位移=端位移，省略以控制响应体积）→ `/api/solve` 的 `cases[].elementEndDisplacements`（CSR 与 `elementIds` 对齐，缺省 = 没有，不是零）。**组合结果**：来源全都有时按组合系数逐位线性合成（CSR 布局逐项核对，不一致显式失败）；来源全都没有（无释放模型）不引入该字段；部分来源缺 → 显式失败（不按 0 补） |
 | 应力 | `σx, τxy, 主应力, von Mises` | 壳/实体用 | ❌ |
 | 模态 | `frequencies, eigenvalues, modes[], massParticipation?` | `massParticipation` 内核未导出，缺省 = 未知（不是全 0） | ✅ 内核 `solve_modal_js` → `SolveResult.modal`；工作台 `modal` 字段 |
 | 屈曲 | `factors[], modes[]` | 临界荷载 = 因子 × **参考工况**荷载；多工况未指定参考工况显式失败 | ✅ 内核 `solve_buckling_js` → `SolveResult.buckling`；工作台 `buckling` 字段 |
@@ -278,7 +278,7 @@ interface DerivedValue<T> {
 
 | 数据 | 现在在哪里 | 缺什么 |
 |---|---|---|
-| 构件 | `StructMember`（`bio-struct-model/src/model.ts`） | 截面/材料引用化、端部释放、偏心 |
+| 构件 | `StructMember`（`bio-struct-model/src/model.ts`，= 文档 `DocumentMember`） | 偏心；端部释放已落（`releases` → IR，见 §2①） |
 | 截面特性 | `section.ts`（`rectanglePrincipalMoments`） | 模量、剪切面积、塑性系数、多形状 |
 | 材料 | 构件 `props.E` 或 `DerivationRules.materialProps` | 独立 `MaterialDef`（强度、ν、密度、α） |
 | 支座 | IR `Restraint` | 工程层实体 + 预设 + 弹簧 + 沉降 + 局部轴（`Support.axes`／ADR-0027） |

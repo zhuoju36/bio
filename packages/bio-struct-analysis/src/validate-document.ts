@@ -17,6 +17,11 @@ import { validateValue } from '@zhuoju36/bio-core'
 import type { ValueSpec } from '@zhuoju36/bio-core'
 
 import { CASE_TYPE_LABELS } from './case-graph.ts'
+// 工况类型 → 求解能力类型（`solution: 'p-delta'` 与共旋路径的区分只此一份）。
+// 构件级能力边界（端部释放 / beta / offsets）必须按**实际求解路径**判，
+// 不能笼统地按"工况 type 是 nonlinear-static"一刀切。
+import { caseAnalysisType } from './model.ts'
+import type { AnalysisCase } from './model.ts'
 
 import {
   CASE_TYPES,
@@ -25,6 +30,7 @@ import {
   isCombinationCategory,
   CONVENTIONS,
   FORMAT_VERSION,
+  FRAME_MEMBER_KINDS,
   GROUND_MOTION_DOFS,
   NONLINEAR_SOLUTIONS,
   LOAD_CASE_KINDS,
@@ -49,6 +55,7 @@ import {
   TAPER_STATION_MAX,
   TAPER_TOTAL_SEGMENTS_MAX,
   isGroundMotionDof,
+  isFrameMemberKind,
   isNotImplementedCaseType,
   isShellMemberKind,
   isSupportAxesShape,
@@ -76,6 +83,10 @@ import type {
   Support,
   TemperatureLoad,
 } from './document.ts'
+// 端部释放的写法/机构规则必须与 IR 校验、派生**同一份实现**：
+// 三处各写一遍必然漂移成"文档说合法、IR 说机构"。
+import { parseReleaseEnd, releaseMechanismIssues } from './releases.ts'
+import type { ReleaseDof } from './model.ts'
 // 库来源去重与导入去重必须是**同一份判定**：两处各写一份，迟早会漂移成
 // "校验器说没改、导入却认为改过"，于是文档里多出一条看不出原因的重复定义。
 // 这两个函数住在 `libraries.ts`（库契约），这里直接复用。
@@ -1715,9 +1726,37 @@ export function validateProjectDocument(
   // 构件级"非线性 / 共旋单元"检查需要模型级的代表类型：v4 里类型按工况，
   // 只要**任一**工况是非线性静力，塑性铰 / beta / offsets 的兼容性就按非线性口径查。
   const declaredCaseTypes = new Set<CaseType>()
+  /**
+   * 会把端部释放 fail-closed 的路径（按**实际求解路径**判，不按工况 type 一刀切）：
+   *  - 共旋单元：`solution: 'standard'` 的 nonlinear-static 与 arc-length；
+   *  - 施工阶段：staged 建模器没有铰参数。
+   *
+   * P-Δ（`solution: 'p-delta'`）与位移控制用的是**线性 frame3d**，释放入口存在；
+   * 混合释放由内核 fail-closed（IR 层也有对应说明），文档层不重复拒绝。
+   */
+  let releaseFailClosedPath: 'nonlinear' | 'staged' | undefined
   for (const loadCase of loadCases) {
     const type: unknown = loadCase['type']
-    if (includesValue(CASE_TYPES, type)) declaredCaseTypes.add(type)
+    if (!includesValue(CASE_TYPES, type)) continue
+    declaredCaseTypes.add(type)
+    if (type === 'staged-construction') {
+      releaseFailClosedPath = 'staged'
+      continue
+    }
+    try {
+      // 断言说明：上面已确认 type 是合法 CaseType；这里只读 type/solution，
+      // spec 的完整形状由本函数后面的工况参数检查负责。畸形 spec 会抛，
+      // 落到 catch——不猜"多半是 linear"，静默放行释放才是危险方向。
+      const path = caseAnalysisType(loadCase as unknown as AnalysisCase)
+      if (
+        (path === 'nonlinear-static' || path === 'arc-length') &&
+        releaseFailClosedPath === undefined
+      ) {
+        releaseFailClosedPath = 'nonlinear'
+      }
+    } catch {
+      // spec 畸形：工况参数检查会报 error；这里不抢先失败。
+    }
   }
   const analysisType: string =
     declaredCaseTypes.has('nonlinear-static') ? 'nonlinear-static' : 'linear'
@@ -2567,6 +2606,85 @@ export function validateProjectDocument(
     // 虚面不派生单元：不需要 E / 材料密度 / 壳厚。后面的材料与自重检查要按它区分，
     // 否则"只做导荷的板"会被要求补一个参与不了任何计算的 materialId。
     const loadOnly = member.behavior === 'load-only'
+
+    // ── 端部释放（releases）──────────────────────────────────────
+    // 字段是 v4 的可选字段：缺省 = 两端刚接（老文档不需要任何迁移，见
+    // DocumentMemberReleases 的格式兼容说明）。一旦给出就必须能被完整解释：
+    //  - 写法（数组 / 分量 / 去重）与 IR 校验共用 `releases.ts` 的同一份规则；
+    //  - 只有 frame 类构件允许（板 / 墙 / 基础没有端部释放入口）；
+    //  - 两端同名平动 / 扭转 → 机构；
+    //  - 非线性 / 施工阶段对释放 fail-closed（IR 与适配层也会拦，但用户
+    //    点"运行分析"之前就该在文档报告里看到）。
+    const memberReleaseSubject = {
+      codePrefix: 'member-release',
+      subject: `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）`,
+    }
+    const rawReleases: unknown = member.releases
+    if (rawReleases !== undefined && rawReleases !== null) {
+      if (!isRecord(rawReleases)) {
+        add(
+          'member-release-invalid',
+          `${memberReleaseSubject.subject} 的 releases 必须是对象 ` +
+            '`{ i?: [...], j?: [...] }`（每端 6 个可用分量 ux/uy/uz/rx/ry/rz）；' +
+            `实际 ${describeValue(rawReleases)}。请修正该字段，或删除它（缺省 = 两端刚接）。`,
+          'error',
+          member.id,
+        )
+      } else {
+        const releasedByEnd = new Map<'i' | 'j', readonly ReleaseDof[]>()
+        let hasAnyRelease = false
+        for (const end of ['i', 'j'] as const) {
+          const parsed = parseReleaseEnd(rawReleases[end], end, memberReleaseSubject)
+          for (const issue of parsed.issues) add(issue.code, issue.message, 'error', member.id)
+          releasedByEnd.set(end, parsed.dofs)
+          hasAnyRelease = hasAnyRelease || parsed.present
+        }
+        if (hasAnyRelease && !isFrameMemberKind(member.kind)) {
+          add(
+            'member-release-type-unsupported',
+            `${memberReleaseSubject.subject} 带了端部释放，但该构件种类没有端部释放入口；` +
+              `端部释放只支持杆系构件（${FRAME_MEMBER_KINDS.join(' / ')}——梁 / 柱 / 支撑 / 桁架杆）。` +
+              '板 / 墙派生 shell4，基础派生弹簧或实体单元，都没有"构件端部"这种语义。' +
+              '静默忽略会让用户以为铰接已经生效，实际仍按刚接计算、多出本不存在的弯矩。' +
+              '请删除 releases，或把 kind 改为梁 / 柱 / 支撑 / 桁架杆。',
+            'error',
+            member.id,
+          )
+        }
+        // 机构只对 frame 类构件判：非 frame 已经报过"类型不支持"，再报一条
+        // 机构只会把用户引到错误的方向（与 IR 校验同一取舍）。
+        if (hasAnyRelease && isFrameMemberKind(member.kind)) {
+          for (const issue of releaseMechanismIssues(
+            releasedByEnd.get('i') ?? [],
+            releasedByEnd.get('j') ?? [],
+            memberReleaseSubject,
+          )) {
+            add(issue.code, issue.message, 'error', member.id)
+          }
+        }
+        // 非线性 / 施工阶段：内核的共旋 / 塑性铰 / staged 单元都没有释放参数。
+        // 文档层先拦（错误码与 IR 的 `element-release-in-nonlinear` 同义），
+        // 派生与适配层再各挡一次——三道闸都保留，任何一道被绕过都不会静默按刚接算。
+        if (hasAnyRelease && releaseFailClosedPath !== undefined) {
+          const path =
+            releaseFailClosedPath === 'staged'
+              ? '施工阶段分析（staged-construction）'
+              : '几何非线性分析（nonlinear-static / arc-length）'
+          add(
+            'member-release-in-nonlinear',
+            `${memberReleaseSubject.subject} 带端部释放，但本次是${path}：` +
+              '共旋 / 塑性铰 / 阶段化单元都没有端部释放参数，释放会改变单元的刚体模式与' +
+              '安装构形采样，内核没有表达它的地方。' +
+              '请改用 linear 分析（释放可用），或把铰接处拆开——在铰的位置新增两个结点、' +
+              '坐标**错开大于结点容差**（默认 1e-6 m），两结点间用 Link 单元连接。' +
+              '注意：**同坐标的两个结点会被派生合并**，不能表达铰。' +
+              '不会静默按刚接计算——那会多出本不存在的弯矩。',
+            'error',
+            member.id,
+          )
+        }
+      }
+    }
 
     // ── 变截面（taper）──────────────────────────────────────────
     // 与 behavior 同一口径：字段一旦给出就必须能被完整解释。未知 kind、坏桩号

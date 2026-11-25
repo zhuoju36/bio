@@ -3519,6 +3519,132 @@ test('端部刚臂：零 offsets + 几何非线性不报错（没有刚臂就不
   assert.equal(codeCount(doc, 'member-offsets-nonlinear'), 0)
 })
 
+/* ────────────────────── 端部释放（releases） ────────────────────── */
+
+test('端部释放：合法的 12 个分量通过校验（同端顺序不构成语义）', () => {
+  const legal: readonly Record<string, unknown>[] = [
+    { i: ['ry', 'rz'] },
+    { j: ['ry', 'rz'] },
+    // 两端同时释放弯曲 = 标准两端铰接
+    { i: ['ry', 'rz'], j: ['ry', 'rz'] },
+    // 单端释放任一平动 / 扭转都合法（另一端刚接就没有机构）
+    { i: ['ux'] },
+    { i: ['uy'] },
+    { i: ['uz'] },
+    { i: ['rx'] },
+    // 一端 6 个 = 该端完全铰
+    { i: ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] },
+    // 顺序不构成语义
+    { j: ['rz', 'ry'] },
+    // 空 / 只有一端空 = 没有释放
+    {},
+    { i: [] },
+    { i: [], j: [] },
+    { i: ['ry', 'rz'], j: [] },
+  ]
+  for (const releases of legal) {
+    const doc = withFirstMember({ releases })
+    const issues = issuesOf(doc).filter((issue) => issue.code.startsWith('member-release'))
+    assert.deepEqual(issues, [], `${JSON.stringify(releases)} 必须合法：${JSON.stringify(issues)}`)
+  }
+})
+
+test('端部释放：未知分量 / 重复 / 非数组 → error，且不因畸形输入抛 TypeError', () => {
+  const cases: readonly { readonly releases: unknown; readonly code: string }[] = [
+    { releases: { i: ['rw'] }, code: 'member-release-invalid' },
+    { releases: { j: ['ry', 'ry'] }, code: 'member-release-duplicate' },
+    { releases: { i: 'ry' }, code: 'member-release-invalid' },
+    { releases: { i: null }, code: 'member-release-invalid' },
+    { releases: { i: [42] }, code: 'member-release-invalid' },
+    { releases: 3, code: 'member-release-invalid' },
+  ]
+  for (const entry of cases) {
+    const issues = issuesOf(withFirstMember({ releases: entry.releases })).filter((issue) =>
+      issue.code.startsWith('member-release'),
+    )
+    assert.ok(
+      issues.some((issue) => issue.code === entry.code),
+      `${JSON.stringify(entry.releases)} 应报 ${entry.code}，实际 ${JSON.stringify(issues)}`,
+    )
+    for (const issue of issues) assert.equal(issue.severity, 'error')
+  }
+})
+
+test('端部释放：非 frame 构件（板）带释放 → error（member-release-type-unsupported）', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({ releases: { i: ['ry'] } }),
+    baseRegistries(),
+  )
+  const issue = issues.find((candidate) => candidate.code === 'member-release-type-unsupported')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 3)
+  // 可操作性：点名可用构件种类与"删除 releases / 改 kind"两条改法
+  for (const kind of ['beam', 'column', 'brace', 'truss']) {
+    assert.match(issue?.message ?? '', new RegExp(kind))
+  }
+  assert.match(issue?.message ?? '', /删除 releases/)
+})
+
+test('端部释放：两端同名平动 / 扭转 → 机构 error；两端弯曲允许', () => {
+  for (const dof of ['ux', 'uy', 'uz', 'rx'] as const) {
+    const issue = issuesOf(withFirstMember({ releases: { i: [dof], j: [dof] } })).find(
+      (candidate) => candidate.code === 'member-release-mechanism',
+    )
+    assert.equal(issue?.severity, 'error', `${dof} 两端释放必须被拒绝`)
+    assert.match(issue?.message ?? '', new RegExp(dof))
+    assert.match(issue?.message ?? '', /机构/)
+    assert.match(issue?.message ?? '', /只释放一端/)
+  }
+  for (const dof of ['ry', 'rz'] as const) {
+    const issues = issuesOf(withFirstMember({ releases: { i: [dof], j: [dof] } })).filter(
+      (issue) => issue.code.startsWith('member-release'),
+    )
+    assert.deepEqual(issues, [], `两端释放 ${dof} 是标准两端铰接，必须允许`)
+  }
+})
+
+test('端部释放：几何非线性 → error（共旋单元没有释放入口），文案给可行改法', () => {
+  const doc = withNonlinear(withFirstMember({ releases: { i: ['ry', 'rz'] } }))
+  const issue = issuesOf(doc).find((candidate) => candidate.code === 'member-release-in-nonlinear')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /非线性|共旋/)
+  assert.match(issue?.message ?? '', /错开大于结点容差/)
+  assert.match(issue?.message ?? '', /Link 单元/)
+  assert.match(issue?.message ?? '', /会被派生合并/)
+})
+
+test('端部释放：P-Δ（solution: p-delta）走线性 frame3d，不按共旋路径拒绝', () => {
+  const base = baseDocument()
+  const doc = imported({
+    members: base.members.map((member) =>
+      member.id === 1 ? { ...member, releases: { i: ['ry', 'rz'] } } : member,
+    ),
+    loadCases: [...base.loadCases, nonlinearAnalysisCase('standard', { solution: 'p-delta' })],
+  })
+  assert.equal(
+    codeCount(doc, 'member-release-in-nonlinear'),
+    0,
+    'P-Δ 用线性 frame3d + K_g，释放入口存在；混合释放由内核 fail-closed，不在文档层一刀切',
+  )
+})
+
+test('端部释放：不升 formatVersion，v4 文档写出 → 读回仍是同一份释放', () => {
+  const doc = withFirstMember({ releases: { i: ['ry', 'rz'] } })
+  assert.equal(doc.formatVersion, 4, 'releases 是可选字段，不升格式版本')
+  const roundTripped = JSON.parse(JSON.stringify(doc)) as ProjectDocument
+  assert.deepEqual(
+    roundTripped.members[0]?.releases,
+    { i: ['ry', 'rz'] },
+    'JSON 往返必须原样带上 releases',
+  )
+  assert.deepEqual(issuesOf(roundTripped), [], '往返后的文档仍自洽')
+  // 老文档没有 releases = 两端刚接，读取行为不变。
+  const legacy = imported({})
+  assert.equal('releases' in first(legacy.members), false)
+  assert.deepEqual(issuesOf(legacy), [])
+})
+
 test('截面朝向：非零 beta + 几何非线性 → error（共旋单元没有 Iyz 耦合）', () => {
   const base = baseDocument()
   const doc = withNonlinear(

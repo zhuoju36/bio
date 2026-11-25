@@ -43,6 +43,8 @@ import {
   isTimeSeriesKind,
   isValidPrincipalAngle,
   nodeKey,
+  parseReleaseEnd,
+  releaseMechanismIssues,
   sectionHeight,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -59,6 +61,7 @@ import type {
   DocumentLink,
   DocumentTimeSeriesLoad,
   ElementLoad,
+  ElementReleases,
   ElementTemperature,
   FrameAxes,
   GroundMotionLoad,
@@ -72,6 +75,7 @@ import type {
   NodalLoad,
   NotImplementedPatternKind,
   Point3,
+  ReleaseDof,
   ResponseSpectrumPoint,
   ResponseSpectrumSpec,
   Restraint,
@@ -2353,6 +2357,141 @@ function assertPlasticHingeCompatible(
         '请在偏移点建节点（偏移为 0，模型完全精确），或删除 plasticHinge。',
     )
   }
+}
+
+/**
+ * 构件端部释放 → 分析单元端部释放（**整根构件级**，还没落到具体分段）。
+ *
+ * ## 为什么派生层要再校验一遍
+ *
+ * 文档校验器已经查过（`member-release-*`），但 `deriveAnalysisModel` 是公开入口：
+ * 直接调用的调用方（工具、测试、将来的 CLI）不保证先跑文档校验。写法坏、
+ * 未知分量、两端机构如果在派生层被静默丢掉，用户会拿到"看起来算完了"的刚接结果，
+ * 而文档里写着铰接——这是本项目最不能接受的一类静默错误。所以这里用与 IR 校验
+ * **同一份** `releases.ts` 规则再判一次，并且抛错（派生失败）而不是返回 warning。
+ *
+ * ## i / j 顺序
+ *
+ * `member.points[0]` 是 i 端、`points[last]` 是 j 端；单段 frame3d 的
+ * `element.nodes` 也按 `points[0] → points[last]` 落结点（见下方 `nodeIds`）。
+ * 所以 `{ i, j }` 可以**原样**映射，不需要交换。
+ *
+ * ## 分段（变截面 / 虚面导荷）归属
+ *
+ * 释放是**构件端**的语义：i 端只属于第一段、j 端只属于最后一段，中间段两端刚接。
+ * 由 {@link elementReleasesForSegment} 按段落到 `element.releases`，与 `offsets`
+ * 的"刚臂只作用于整根构件两端"同一口径。
+ */
+function memberReleases(
+  member: StructMember,
+  elementType: string,
+  dofs: number,
+): ElementReleases | undefined {
+  const raw: unknown = member.releases
+  if (raw === undefined) return undefined
+  const subject = {
+    codePrefix: 'member-release',
+    subject: `构件 ${member.id}（${member.kind}）`,
+  }
+  if (!isRecord(raw)) {
+    throw new Error(
+      `member-release-invalid: ${subject.subject} 的 releases 必须是对象 ` +
+        '`{ i?: [...], j?: [...] }`（每端 6 个可用分量 ux/uy/uz/rx/ry/rz）；' +
+        `实际 ${describeValue(raw)}。请修正该字段，或删除它（缺省 = 两端刚接）。`,
+    )
+  }
+
+  const issues: string[] = []
+  const releasedByEnd = new Map<'i' | 'j', readonly ReleaseDof[]>()
+  let hasAnyRelease = false
+  for (const end of ['i', 'j'] as const) {
+    const parsed = parseReleaseEnd(raw[end], end, { ...subject, dofs })
+    for (const issue of parsed.issues) issues.push(`${issue.code}: ${issue.message}`)
+    releasedByEnd.set(end, parsed.dofs)
+    hasAnyRelease = hasAnyRelease || parsed.present
+  }
+  if (issues.length > 0) throw new Error(issues.join('\n'))
+  if (!hasAnyRelease) return undefined
+
+  if (elementType !== FRAME3D_ELEMENT_TYPE.id) {
+    const nonlinearPath =
+      elementType === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id ||
+      elementType === FRAME3D_PLASTIC_ELEMENT_TYPE.id
+    throw new Error(
+      `member-release-type-unsupported: ${subject.subject} 带了端部释放，` +
+        `但派生规则把它派生为 ${elementType}；` +
+        (nonlinearPath
+          ? '该分析类型派生的是共旋 / 集中塑性铰单元，它们没有释放参数（非线性 / 阶段的释放 fail-closed）。' +
+            '请改用 linear 分析（释放可用），或把铰接处拆成两个**坐标错开大于结点容差**的结点、' +
+            '用 Link 单元连接（同坐标的两个结点会被派生合并，不能表达铰）。'
+          : '端部释放只支持 frame3d（两结点空间梁柱）；' +
+            '请把该构件派生为 frame3d，或删除 releases。'),
+    )
+  }
+
+  const mechanism = releaseMechanismIssues(
+    releasedByEnd.get('i') ?? [],
+    releasedByEnd.get('j') ?? [],
+    subject,
+  )
+  if (mechanism.length > 0) {
+    throw new Error(mechanism.map((issue) => `${issue.code}: ${issue.message}`).join('\n'))
+  }
+
+  const iDofs = releasedByEnd.get('i') ?? []
+  const jDofs = releasedByEnd.get('j') ?? []
+  // 空端不写键：`{ i: [] }` 与 `{}` 是同一语义（刚接），让 IR 里不出现
+  // "有 releases 但两个端都空" 这种等价却不同形的对象（inputHash 才能稳定）。
+  return {
+    ...(iDofs.length === 0 ? {} : { i: iDofs }),
+    ...(jDofs.length === 0 ? {} : { j: jDofs }),
+  }
+}
+
+/**
+ * 把整根构件的释放落到**某一个分段单元**上。
+ *
+ * @param releases 构件级释放；`undefined` = 两端刚接
+ * @param keepsI 该段是否包含构件 i 端（变截面第一段 / 虚面导荷第一段）
+ * @param keepsJ 该段是否包含构件 j 端（最后一段）
+ */
+function elementReleasesForSegment(
+  releases: ElementReleases | undefined,
+  keepsI: boolean,
+  keepsJ: boolean,
+): ElementReleases | undefined {
+  if (releases === undefined) return undefined
+  const iDofs = keepsI ? releases.i : undefined
+  const jDofs = keepsJ ? releases.j : undefined
+  if (iDofs === undefined && jDofs === undefined) return undefined
+  return {
+    ...(iDofs === undefined ? {} : { i: iDofs }),
+    ...(jDofs === undefined ? {} : { j: jDofs }),
+  }
+}
+
+/** 虚面 / 非 frame 构件上的释放：派生入口的显式拒绝（不静默丢）。 */
+function assertNoReleases(member: StructMember, why: string): void {
+  const raw: unknown = member.releases
+  if (raw === undefined) return
+  if (!isRecord(raw)) {
+    throw new Error(
+      `member-release-invalid: 构件 ${member.id}（${member.kind}）的 releases 必须是对象 ` +
+        `\`{ i?: [...], j?: [...] }\`（实际 ${describeValue(raw)}）；请修正或删除该字段。`,
+    )
+  }
+  const present = (['i', 'j'] as const).some((end) => {
+    const released: unknown = raw[end]
+    // 非数组（含 null / 字符串）同样算"写了释放"：静默当成没写会把坏字段
+    // 藏到求解阶段，甚至按刚接算完。
+    return Array.isArray(released) ? released.length > 0 : released !== undefined
+  })
+  if (!present) return
+  throw new Error(
+    `member-release-type-unsupported: 构件 ${member.id}（${member.kind}）带了端部释放，` +
+      `但${why}；端部释放只支持派生为 frame3d 的杆系构件。` +
+      '请删除 releases，或改用梁 / 柱构件。',
+  )
 }
 
 /** 登记材料使用（自重缺密度检查用）；同一材料被多根构件引用时追加构件 id。 */
@@ -6515,6 +6654,8 @@ export function deriveAnalysisModel(
       assertNoSectionOrientation(member)
       // 虚面更不会有单元，塑性铰无处安放；静默忽略等于"设了铰却没算"。
       assertNoPlasticHinge(member)
+      // 虚面同样没有"构件端部"：释放若被静默丢掉，用户会以为板边的梁端已经铰接。
+      assertNoReleases(member, '它是 load-only 虚面，不派生任何单元')
       // 与板/墙派生 shell4 共用同一份几何/points 校验：虚面同样用两个对角角点
       // 作为构件端点锚点、用 corners 定义四条边。错误文案仍来自 shellCorners。
       assertPoints(member, SHELL4_ELEMENT_TYPE.id)
@@ -6533,6 +6674,9 @@ export function deriveAnalysisModel(
 
     const type = rules.elementTypeFor(member, declaredAnalysisType)
     assertPoints(member, type)
+    // 端部释放：写法 / 机构 / 类型支持在这里一次判完（与 IR 校验同一份规则），
+    // 后面各派生分支只负责把 i/j 端落到"第一段 / 最后一段"。
+    const releases = memberReleases(member, type, dofs)
     // 塑性铰是否**真的生效**只取决于最终单元类型，不取决于"谁写了 props.plastic"：
     // `elementTypeFor` 与 `propsFor` 是一对，自定义规则可以只改前者。若规则把设铰的
     // 构件派生为 `frame3d` / `shell4`，适配层只认 `frame3d-plastic`，`props.plastic`
@@ -6688,12 +6832,19 @@ export function deriveAnalysisModel(
         // 末段保留 j 端、中间段两端都剥掉（JSDoc 已写明这一口径）。
         if (index !== 0) delete segmentProps['offI']
         if (index !== ratios.length - 2) delete segmentProps['offJ']
+        // 释放是构件端语义：i 端只落第一段、j 端只落最后一段（与刚臂同口径）。
+        const segmentReleases = elementReleasesForSegment(
+          releases,
+          index === 0,
+          index === ratios.length - 2,
+        )
         elements.push({
           id: elementId,
           type,
           nodes: [from, to],
           material: material.name,
           props: segmentProps,
+          ...(segmentReleases === undefined ? {} : { releases: segmentReleases }),
         })
         elementRatios.set(elementId, [startAt, endAt])
         segmentElementIds.push(elementId)
@@ -6765,12 +6916,19 @@ export function deriveAnalysisModel(
         // 与变截面同一口径：刚臂只属于整根构件的两端，中间段两端都剥掉。
         if (index !== 0) delete elementProps['offI']
         if (index !== ratios.length - 2) delete elementProps['offJ']
+        // 与变截面同一口径：释放只属于整根构件的两端，中间段两端刚接。
+        const splitReleases = elementReleasesForSegment(
+          releases,
+          index === 0,
+          index === ratios.length - 2,
+        )
         elements.push({
           id: elementId,
           type,
           nodes: [from, to],
           material: material.name,
           props: elementProps,
+          ...(splitReleases === undefined ? {} : { releases: splitReleases }),
         })
         elementRatios.set(elementId, [startAt, endAt])
         segmentElementIds.push(elementId)
@@ -6824,6 +6982,8 @@ export function deriveAnalysisModel(
       nodes: nodeIds,
       material: material.name,
       props: elementProps,
+      // 单段构件：i / j 端就是 points[0] / points[last]，与 `element.nodes` 同序。
+      ...(releases === undefined ? {} : { releases }),
     })
     // 常截面构件恒为单段；变截面细分见上面的 taper 分支。
     memberToElements.set(member.id, [elementId])

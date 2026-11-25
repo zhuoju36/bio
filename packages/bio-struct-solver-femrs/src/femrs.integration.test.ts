@@ -4470,3 +4470,141 @@ test('集成：SDOF 表格地面运动（半正弦脉冲）峰值与内核测试
     `与解析参考峰值相对差 ${relativeToAnalytic.toExponential(3)} 超过 5e-3`,
   )
 })
+
+/* ─────────────── 文档 → project.json → 读回 → 派生 → 求解（端部释放） ─────────────── */
+
+/**
+ * 两单元简支梁的**文档**：跨中结点把梁分成两根构件，支座端各释放 ry/rz。
+ *
+ * 用两根构件而不是一根，是为了让"支座端铰"落在**构件端**上（释放是构件端语义），
+ * 同时保留同一条连续梁的几何：0 → 3 → 6 m。
+ */
+function releasedBeamDocument(): StructModel {
+  return {
+    name: '简支梁（支座端铰）',
+    sections: [{ id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    materials: [{ id: 2, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }],
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: 1,
+        materialId: 2,
+        points: [
+          [0, 0, 0],
+          [3, 0, 0],
+        ],
+        releases: { i: ['ry', 'rz'] },
+      },
+      {
+        id: 2,
+        kind: 'beam',
+        sectionId: 1,
+        materialId: 2,
+        points: [
+          [3, 0, 0],
+          [6, 0, 0],
+        ],
+        releases: { j: ['ry', 'rz'] },
+      },
+    ],
+    supports: [
+      // 两端固接结点 + **构件端释放 ry/rz**：结点被约束、构件端弯矩为零，
+      // 等价于简支梁（支座转角是单元内部回代的 u_b，不在结点自由度上）。
+      // 为什么不用 pinned/roller 预设：文档层的预设与掩码一一对应（固定/铰/滚动），
+      // 表达不了"平动+扭转约束、弯曲自由"的铰支座；而扭转 rx 若两端都自由，
+      // 梁会绕自身轴刚体转动 → 零能机构。固定结点 + 端部释放是文档层可表达的等价写法。
+      { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+      { id: 2, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'fixed' },
+    ],
+    patterns: [
+      {
+        id: 1,
+        name: '恒载样式',
+        kind: 'dead',
+        loads: [
+          { kind: 'line', member: 1, direction: 'local-z', q: -10_000 },
+          { kind: 'line', member: 2, direction: 'local-z', q: -10_000 },
+        ],
+      },
+    ],
+    loadCases: [
+      { name: '均布恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1 }], spec: { type: 'linear-static' } },
+      { name: '均布活载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 0.5 }], spec: { type: 'linear-static' } },
+    ],
+    loadCombinations: [
+      { name: '基本组合', kind: 'linear-add', factors: { 均布恒载: 1.2, 均布活载: 1.4 } },
+    ],
+  }
+}
+
+test('集成：文档带 releases → project.json 往返 → 派生 → 求解，端位移/端力与解析对拍', { skip: SKIP }, async (t) => {
+  const span = 6
+  const q = 10_000
+  const store = new StructModelStore(releasedBeamDocument())
+  // project.json 读写就是 JSON 往返：写出的是 snapshot()（保存路径 `JSON.stringify(document)`），
+  // 读回再 `StructModelStore.from()`。releases 是可选字段，不升 formatVersion。
+  const roundTripped = JSON.parse(JSON.stringify(store.snapshot())) as unknown
+  const reopened = StructModelStore.from(roundTripped)
+  assert.deepEqual(
+    reopened.snapshot().members.map((member) => member.releases),
+    [{ i: ['ry', 'rz'] }, { j: ['ry', 'rz'] }],
+    'project.json 往返后 releases 必须逐项保留',
+  )
+
+  const derived = reopened.derive()
+  assert.equal(derived.model.elements.length, 2)
+  const beamReleases = derived.model.elements.map((element) => element.releases)
+  assert.deepEqual(beamReleases, [{ i: ['ry', 'rz'] }, { j: ['ry', 'rz'] }])
+
+  const solver = new FemrsSolver({
+    load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+    derivationFingerprint: derived.fingerprint,
+  })
+  const result = await solver.solve(derived.model).then(toLegacyResult)
+  const caseResult = result.cases['均布恒载']!
+  const endDisplacements = caseResult.elementEndDisplacements
+  assert.ok(endDisplacements, '有释放的文档求解后必须导出 elementEndDisplacements')
+  assert.deepEqual(Array.from(endDisplacements.offsets), [0, 12, 24])
+  assert.deepEqual(Array.from(endDisplacements.elementIds), [1, 2])
+
+  // 释放端力为 0：单元 1 的 i 端（ry/rz = 下标 4/5）、单元 2 的 j 端（22/23）。
+  const forces = caseResult.localEndForces
+  assert.ok(forces, '线性静力应有端力表')
+  for (const index of [4, 5, 22, 23]) {
+    assert.equal(forces.values[index], 0, `释放分量的端力 ${index} 必须为 0`)
+  }
+
+  // 铰端真实转角（节点自由度被剔除、只在端位移表里）：简支梁端转角 qL³/(24EI)。
+  const leftEndRotation = endDisplacements.values[4]!
+  const analyticRotation = (q * span ** 3) / (24 * SECTION.E * INERTIA)
+  assert.ok(
+    Math.abs(Math.abs(leftEndRotation) - analyticRotation) / analyticRotation < 1e-6,
+    `铰端转角 ${leftEndRotation} 与解析 ${analyticRotation} 不符`,
+  )
+
+  // 跨中挠度 = 5qL⁴/(384EI) + qL²/(8G·As)
+  const mid = caseResult.displacements![nodeDof(2, 2)]!
+  const bending = (-5 * q * span ** 4) / (384 * SECTION.E * INERTIA)
+  const shear = (-q * span ** 2) / (8 * SHEAR_MODULUS * SHEAR_AREA)
+  const analytic = bending + shear
+  const relativeError = Math.abs((mid - analytic) / analytic)
+  t.diagnostic(
+    `跨中挠度 ${mid.toExponential(6)} m（解析 ${analytic.toExponential(6)}），` +
+      `相对误差 ${relativeError.toExponential(3)}；铰端转角 ${leftEndRotation.toExponential(6)} rad`,
+  )
+  assert.ok(relativeError < 1e-6, `跨中挠度相对误差 ${relativeError.toExponential(3)} 超限`)
+
+  // 组合端位移：同一线荷载形状、系数 1.2 + 1.4×0.5 = 1.9 → 逐位 1.9 倍。
+  const combined = result.cases['基本组合']!
+  const combinedEndDisplacements = combined.elementEndDisplacements
+  assert.ok(combinedEndDisplacements, '含释放模型的组合结果必须下发端位移')
+  assert.deepEqual(Array.from(combinedEndDisplacements.offsets), [0, 12, 24])
+  for (let i = 0; i < endDisplacements.values.length; i++) {
+    const expected = 1.9 * endDisplacements.values[i]!
+    assert.ok(
+      Math.abs(combinedEndDisplacements.values[i]! - expected) <= 1e-9 * Math.abs(expected),
+      `组合端位移第 ${i} 个分量 ${combinedEndDisplacements.values[i]} ≠ 1.9×${endDisplacements.values[i]}`,
+    )
+  }
+})

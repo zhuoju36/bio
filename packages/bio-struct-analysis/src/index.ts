@@ -33,6 +33,7 @@
  * （[ADR-0019](../../../docs/adr/0019-material-and-section-libraries.md)）。
  */
 export * from './model.ts'
+export * from './releases.ts'
 export * from './geometry.ts'
 export * from './element-types.ts'
 export * from './validate.ts'
