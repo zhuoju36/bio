@@ -665,7 +665,10 @@ function applyUrlParams() {
     try {
       shell.openPanel(panelId)
     } catch {
-      shell.notify(`当前 profile 没有面板 ${panelId}`, 'error')
+      // 旧别名 members / loads 指向已移除的面板，删除别名后 `tab` 会原样传给
+      // `openPanel`。这类**不带点的短名**只可能来自旧分享链接，静默退回默认
+      // 布局，不弹「没有面板」；真正的面板 id 带 `<plugin-id>.` 前缀，打错仍要报。
+      if (tab.includes('.')) shell.notify(`当前 profile 没有面板 ${panelId}`, 'error')
     }
   }
   const settingsParam = params.get('settings')

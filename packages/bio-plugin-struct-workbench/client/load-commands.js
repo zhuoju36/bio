@@ -3,7 +3,7 @@
  *
  * | id | tab | 行为 |
  * |---|---|---|
- * | `struct.load.style` | define | 打开「荷载样式」对话框（右栏「分析」段同一份编辑器） |
+ * | `struct.load.style` | define | 打开「荷载样式」对话框（旧右栏荷载面板移除后，这里是唯一定义入口） |
  * | `struct.load.generate-combinations` | define | 选生成器 → 调 `source.generateCombinations(id)` → 报生成了几条 |
  * | `struct.load.remove` | load | 删除**选中的**那条荷载；没有选中就提示去哪选 |
  *
@@ -31,8 +31,8 @@
  *
  * 一条荷载按 `(patternId, loadIndex)` 寻址，没有 id、也没有稳定的顺序键。
  * Ribbon 命令拿不到"表格里鼠标停在哪一行"，所以只认 store 里的显式选中
- * （`{ kind: 'load', patternId, loadIndex }`，表格/右栏以后可以写入）。
- * 没有选中就**什么都不删**，并提示到右栏或荷载表里选一条——这比"猜第一条"
+ * （`{ kind: 'load', patternId, loadIndex }`，底栏荷载表点击写入）。
+ * 没有选中就**什么都不删**，并提示到底栏荷载表里选一条——这比"猜第一条"
  * 安全得多（猜错会静默改小结果）。
  *
  * ## 生成组合为什么不写死生成器
@@ -147,7 +147,7 @@ export async function readCombinationGenerators(source) {
  */
 export function selectedLoadOf(store) {
   const state = store?.state
-  // 优先读专门的荷载选中（右栏条目 / 荷载表行点击写入）。
+  // 优先读专门的荷载选中（底栏荷载表行点击写入）。
   const loadSelection = state?.loadSelection
   if (loadSelection !== null && loadSelection !== undefined && loadSelection.kind === 'load') {
     const fromLoad = normalizeLoadSelection(loadSelection)

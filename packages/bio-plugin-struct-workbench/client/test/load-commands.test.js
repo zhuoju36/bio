@@ -320,7 +320,7 @@ test('删除荷载：没有选中时什么都不删，并提示去哪选', async
   const controller = createLoadCommands({ api, source, store: createStore() })
   assert.equal(await controller.removeSelected(), false)
   assert.deepEqual(calls, [])
-  assert.match(notifications[0].message, /先在右栏或荷载表里选中一条荷载/)
+  assert.match(notifications[0].message, /先在底栏「荷载表」里选中一条荷载/)
 })
 
 test('删除荷载：有选中时按 patternId + loadIndex 删除并刷新', async () => {

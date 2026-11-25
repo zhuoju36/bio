@@ -3,14 +3,14 @@
  *
  * 这一层补的是"手动建模的最后一个缺口"：此前用户只能靠轴网生成时勾"楼板 + 恒载"
  * 造荷载，给已有模型补一条风荷载必须重跑生成器。现在从功能区「荷载 → 施加荷载」
- * 或右栏「分析 → 荷载」的编辑按钮都能改。
+ * 进入；旧右栏「分析 → 荷载」面板已按用户裁决移除。
  *
  * ## 对话框分工
  *
  * | 对话框 | 字段 | 调用端点 |
  * |---|---|---|
  * | 施加荷载 | 目标构件 / 样式 / 类型 / 分量 / 数值 / 坐标系 / 位置 | `POST /api/struct/loads` |
- * | 样式 | 名称 / 种类 / 自重系数（荷载条目在右栏逐条编辑） | `POST /api/struct/patterns` |
+ * | 样式 | 名称 / 种类 / 自重系数（荷载条目在底栏荷载表查看/删除） | `POST /api/struct/patterns` |
  * | 工况 | 名称 + 样式引用清单（勾选 + 系数） | `POST /api/struct/load-cases` |
  * | 组合 | 名称 / 种类 + 工况引用清单（勾选 + 系数） | `POST /api/struct/load-combinations` |
  *
@@ -46,9 +46,6 @@ import { t } from './i18n.js'
 
 import { isShellKind, labelFor, MEMBER_KIND_LABELS, sectionLabel } from './labels.js'
 import {
-  toDisplayForce,
-  toDisplayLineLoad,
-  toDisplaySurfaceLoad,
   toSIForce,
   toSILineLoad,
   toSISurfaceLoad,
@@ -518,12 +515,12 @@ export function openLoadEditorDialog(api, options = {}) {
 
   const handle = api.openDialog({
     id: LOAD_DIALOG_IDS.apply,
-    title: editing === null ? '施加荷载' : '编辑荷载',
+    title: editing === null ? t('workbench.load.apply') : t('workbench.loads.edit-load'),
     ...APPLY_DIALOG_SIZE,
     onBeforeClose: () => {
       if (!dirty || closed) return true
       if (confirm === undefined) return true
-      return confirm('荷载尚未应用，确定关闭？') === true
+      return confirm(t('workbench.loads.confirm-close')) === true
     },
     onClose: () => {
       closed = true
@@ -550,7 +547,7 @@ export function openLoadEditorDialog(api, options = {}) {
       },
     })
   }
-  const newPatternButton = button(doc, 'load-new-pattern', '+ 新建样式…', openNewPattern)
+  const newPatternButton = button(doc, 'load-new-pattern', t('workbench.loads.new-pattern'), openNewPattern)
   const styleRow = fieldRow(doc, '样式', styleSelect)
   styleRow.append(newPatternButton)
 
@@ -581,14 +578,14 @@ export function openLoadEditorDialog(api, options = {}) {
     doc,
     'load-coordinate',
     [
-      { value: 'global', label: '整体' },
-      { value: 'local', label: '局部' },
+      { value: 'global', label: t('workbench.loads.coordinate-global') },
+      { value: 'local', label: t('workbench.loads.coordinate-local') },
     ],
     draft.coordinate,
   )
   const directionRow = fieldRow(doc, '分量 / 坐标', directionSelect, '')
   directionRow.append(
-    el(doc, 'span', 'load-label', '坐标系'),
+    el(doc, 'span', 'load-label', t('workbench.loads.coordinate')),
     coordinateSelect,
   )
   directionSelect.addEventListener('change', () => {
@@ -605,8 +602,8 @@ export function openLoadEditorDialog(api, options = {}) {
   const componentSelect = select(doc, 'load-component', NODAL_COMPONENT_OPTIONS, draft.component)
   const endSelect = el(doc, 'select', 'load-end')
   for (const [value, label] of [
-    ['i', '起点 i'],
-    ['j', '终点 j'],
+    ['i', t('workbench.loads.end-i')],
+    ['j', t('workbench.loads.end-j')],
   ]) {
     const option = el(doc, 'option', '', label)
     option.value = value
@@ -659,8 +656,8 @@ export function openLoadEditorDialog(api, options = {}) {
     'span',
     'load-sign-hint',
     draft.type === 'nodal'
-      ? '正值为向上（+Z），向下请填负值'
-      : '正值为沿坐标轴正向，向下请填负值',
+      ? t('workbench.loads.sign-hint-nodal')
+      : t('workbench.loads.sign-hint-axis'),
   )
   signHint.style.cssText = 'color:#7d8b9a;font:10.5px/1.3 system-ui,sans-serif'
   valueRow.append(signHint)
@@ -751,7 +748,7 @@ export function openLoadEditorDialog(api, options = {}) {
     coordinateSelect.disabled = line
     coordinateSelect.value = line ? 'local' : draft.coordinate
     coordinateSelect.title = line
-      ? '线荷载目前只支持局部方向：派生层无法把全局方向折算成杆件荷载。'
+      ? t('workbench.loads.line-local-only')
       : ''
     if (line) draft.coordinate = 'local'
   }
@@ -776,7 +773,7 @@ export function openLoadEditorDialog(api, options = {}) {
     const members = compatibleMembers(document_, draft.type)
     targetSelect.replaceChildren()
     if (members.length === 0) {
-      const option = el(doc, 'option', '', '当前模型里没有可用于该类型的构件')
+      const option = el(doc, 'option', '', t('workbench.loads.no-compatible-members'))
       option.value = ''
       targetSelect.append(option)
     }
@@ -804,7 +801,7 @@ export function openLoadEditorDialog(api, options = {}) {
       option.value = String(pattern.id)
       styleSelect.append(option)
     }
-    const newOption = el(doc, 'option', '', '+ 新建样式…')
+    const newOption = el(doc, 'option', '', t('workbench.loads.new-pattern'))
     newOption.value = '__new__'
     styleSelect.append(newOption)
     styleSelect.value = String(draft.patternId ?? '')
@@ -979,8 +976,8 @@ export function openPatternDialog(api, options = {}) {
     doc,
     'load-pattern-note',
     loads.length === 0
-      ? '该样式还没有荷载：保存后到右栏「分析」段点「施加荷载」逐条添加。'
-      : `该样式有 ${loads.length} 条荷载；条目在右栏「分析」段逐条编辑（复制样式会一起复制）。`,
+      ? t('workbench.loads.pattern-empty')
+      : t('workbench.loads.pattern-has-loads', { count: loads.length }),
   )
   note.style.color = '#7d8b9a'
   const errorLine = noteLine(doc, 'load-pattern-error', '')
@@ -989,7 +986,7 @@ export function openPatternDialog(api, options = {}) {
   root.append(
     fieldRow(doc, '名称', nameInput),
     fieldRow(doc, '种类', kindSelect),
-    fieldRow(doc, '自重系数', multiplierInput, '0 或留空 = 不施加自重'),
+    fieldRow(doc, t('workbench.loads.self-weight'), multiplierInput, t('workbench.loads.self-weight-hint')),
     note,
     errorLine,
   )
@@ -997,7 +994,7 @@ export function openPatternDialog(api, options = {}) {
 
   const footerError = el(doc, 'span', 'load-footer-error')
   footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const deleteButton = el(doc, 'button', 'load-pattern-delete', '删除样式')
+  const deleteButton = el(doc, 'button', 'load-pattern-delete', t('workbench.loads.delete-pattern'))
   deleteButton.type = 'button'
   deleteButton.style.color = '#ff9d9d'
   const cancelButton = el(doc, 'button', 'load-pattern-cancel', t('dialog.cancel'))
@@ -1410,7 +1407,7 @@ export function openCaseDialog(api, options = {}) {
     bodyKey: 'loadCase',
     saveMethod: 'saveCase',
     noun: '荷载工况',
-    emptyHint: '文档里还没有荷载样式：先到「分析」段新建样式。',
+    emptyHint: t('workbench.loads.no-patterns'),
     confirm: options.confirm,
     onSaved: options.onSaved,
   })
@@ -1457,21 +1454,4 @@ export function openCombinationDialog(api, options = {}) {
     confirm: options.confirm,
     onSaved: options.onSaved,
   })
-}
-
-/** 给结果表/对话框用的荷载摘要（旧右栏荷载面板移除后，摘要口径保留在这里）。 */
-export function summarizeLoadForDialog(load) {
-  if (load === null || typeof load !== 'object') return '空荷载条目'
-  if (load.kind === 'nodal') {
-    const components = load.components ?? {}
-    return Object.entries(components)
-      .filter(([, value]) => typeof value === 'number')
-      .map(([key, value]) =>
-        key.startsWith('f') ? `${key}=${toDisplayForce(value)}` : `${key}=${String(value)}`,
-      )
-      .join(' · ')
-  }
-  if (load.kind === 'line') return `${String(load.direction)} ${toDisplayLineLoad(load.q)}`
-  if (load.kind === 'surface') return `${String(load.direction)} ${toDisplaySurfaceLoad(load.q)}`
-  return '未知荷载类型'
 }

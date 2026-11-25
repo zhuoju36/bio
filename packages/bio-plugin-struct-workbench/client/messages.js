@@ -517,9 +517,27 @@ export const workbenchMessages = {
     'workbench.results.dofs-meta': '每结点 {dofs} 自由度',
     'workbench.results.hash-meta': '输入哈希 {hash}',
 
-    // ── 荷载表 / 荷载摘要（旧右栏「荷载」面板已移除，只留底栏仍在用的两条） ──
+    // ── 荷载对话框 / 荷载表（旧右栏「荷载」面板已移除，入口在功能区与底栏） ──
     'workbench.loads.load-deleted': '荷载已删除（Ctrl+Z 撤销）',
     'workbench.loads.unnamed-pattern': '未命名样式',
+    'workbench.loads.edit-load': '编辑荷载',
+    'workbench.loads.confirm-close': '荷载尚未应用，确定关闭？',
+    'workbench.loads.new-pattern': '+ 新建样式…',
+    'workbench.loads.coordinate-global': '整体',
+    'workbench.loads.coordinate-local': '局部',
+    'workbench.loads.coordinate': '坐标系',
+    'workbench.loads.end-i': '起点 i',
+    'workbench.loads.end-j': '终点 j',
+    'workbench.loads.sign-hint-nodal': '正值为向上（+Z），向下请填负值',
+    'workbench.loads.sign-hint-axis': '正值为沿坐标轴正向，向下请填负值',
+    'workbench.loads.line-local-only': '线荷载目前只支持局部方向：派生层无法把全局方向折算成杆件荷载。',
+    'workbench.loads.no-compatible-members': '当前模型里没有可用于该类型的构件',
+    'workbench.loads.pattern-empty': '该样式还没有荷载：保存后用功能区「荷载」页的「施加荷载」逐条添加。',
+    'workbench.loads.pattern-has-loads': '该样式有 {count} 条荷载；条目可在底栏「荷载表」查看/删除（复制样式会一起复制）。',
+    'workbench.loads.self-weight': '自重系数',
+    'workbench.loads.self-weight-hint': '0 或留空 = 不施加自重',
+    'workbench.loads.delete-pattern': '删除样式',
+    'workbench.loads.no-patterns': '文档里还没有荷载样式：先到功能区「定义」页新建样式。',
 
     // ── 工况树（右栏「分析」组） ──────────────────────────────────────
     'workbench.case-tree.title': '工况树',
@@ -647,8 +665,8 @@ export const workbenchMessages = {
     'workbench.tables.member-named': '构件 #{id} {kind}',
     'workbench.tables.delete-load-title': '删除这条荷载（可撤销）',
     'workbench.tables.load-description': '{pattern} #{id} 的第 {index} 条荷载',
-    'workbench.tables.loads-note': '共 {count} 条荷载（{patterns} 个样式）。删除可 Ctrl+Z 撤销；编辑请到右栏「分析」段点该条荷载的「编辑」。',
-    'workbench.tables.loads-empty-hint': '在右栏「分析」段新建样式并施加荷载，或从功能区「荷载 → 施加荷载」开始；轴网生成时勾「楼板 + 恒载」也会生成荷载。',
+    'workbench.tables.loads-note': '共 {count} 条荷载（{patterns} 个样式）。删除可 Ctrl+Z 撤销；逐条编辑入口已随右栏「荷载」面板移除，需改参数请删除后用功能区「施加荷载」重加。',
+    'workbench.tables.loads-empty-hint': '从功能区「荷载 → 施加荷载」开始；轴网生成时勾「楼板 + 恒载」也会生成荷载。',
     'workbench.tables.confirm-delete-load': '确定删除{description}？',
     'workbench.tables.delete-load-unsupported': '删除荷载需要宿主提供 saveLoad 接口（POST /api/struct/loads）；当前数据源没有升级端点。',
     'workbench.tables.delete-load-failed': '删除荷载失败，但服务端没有给出原因。',
@@ -1099,7 +1117,7 @@ export const workbenchMessages = {
     'workbench.analysis.model-check-none': "模型检查：0 个问题",
     'workbench.analysis.no-check-result': "先求解：当前没有可校核的结果。",
     'workbench.analysis.check-not-returned': "模型检查没有返回问题清单（既不是数组，也没有 issues 字段）。",
-    'workbench.load.delete-no-selection': "先在右栏或荷载表里选中一条荷载（右栏每条荷载都有删除按钮）。",
+    'workbench.load.delete-no-selection': "先在底栏「荷载表」里选中一条荷载（每行都有删除按钮）。",
     'workbench.load.delete-no-api': "当前宿主没有提供荷载编辑接口（缺 source.saveLoad），无法删除荷载。",
     'workbench.load.delete-confirm': "确定删除荷载 #{pattern}-{index}？",
     'workbench.load.delete-failed': "删除荷载失败，但服务端没有给出原因。",
@@ -1605,6 +1623,24 @@ export const workbenchMessages = {
 
     'workbench.loads.load-deleted': 'Load deleted (Ctrl+Z to undo)', // needs-review
     'workbench.loads.unnamed-pattern': 'Unnamed pattern', // needs-review
+    'workbench.loads.edit-load': 'Edit load', // needs-review
+    'workbench.loads.confirm-close': 'The load has not been applied yet. Close anyway?', // needs-review
+    'workbench.loads.new-pattern': '+ New pattern…', // needs-review
+    'workbench.loads.coordinate-global': 'Global', // needs-review
+    'workbench.loads.coordinate-local': 'Local', // needs-review
+    'workbench.loads.coordinate': 'Coordinate system', // needs-review
+    'workbench.loads.end-i': 'Start i', // needs-review
+    'workbench.loads.end-j': 'End j', // needs-review
+    'workbench.loads.sign-hint-nodal': 'Positive values point up (+Z); enter a negative value for downward loads', // needs-review
+    'workbench.loads.sign-hint-axis': 'Positive values follow the positive coordinate axis; enter a negative value for downward loads', // needs-review
+    'workbench.loads.line-local-only': 'Line loads currently support local directions only: the derive layer cannot convert a global direction into a member load.', // needs-review
+    'workbench.loads.no-compatible-members': 'No member in the current model accepts this load type', // needs-review
+    'workbench.loads.pattern-empty': 'This pattern has no loads yet: save it, then add loads one by one with "Apply load" on the ribbon Loads tab.', // needs-review
+    'workbench.loads.pattern-has-loads': 'This pattern has {count} load(s); view or delete them in the bottom load table (copying the pattern copies them too).', // needs-review
+    'workbench.loads.self-weight': 'Self-weight factor', // needs-review
+    'workbench.loads.self-weight-hint': '0 or blank = no self-weight', // needs-review
+    'workbench.loads.delete-pattern': 'Delete pattern', // needs-review
+    'workbench.loads.no-patterns': 'No load patterns yet: create one on the ribbon Definitions tab.', // needs-review
 
     'workbench.case-tree.title': 'Case tree', // needs-review
     'workbench.case-tree.status.finished': 'Finished', // needs-review
@@ -1729,8 +1765,8 @@ export const workbenchMessages = {
     'workbench.tables.member-named': 'Member #{id} {kind}', // needs-review
     'workbench.tables.delete-load-title': 'Delete this load (undoable)', // needs-review
     'workbench.tables.load-description': 'load {index} of {pattern} #{id}', // needs-review
-    'workbench.tables.loads-note': '{count} loads ({patterns} patterns). Deletion is undoable with Ctrl+Z; to edit, use the "Edit" entry of that load in the right-hand Analysis section.', // needs-review
-    'workbench.tables.loads-empty-hint': 'Create a pattern and apply loads in the right-hand Analysis section, or start from the ribbon "Loads → Apply load"; checking "Slab + dead load" in grid generation also creates loads.', // needs-review
+    'workbench.tables.loads-note': '{count} loads ({patterns} patterns). Deletion is undoable with Ctrl+Z. The per-load editor was removed with the right-hand Loads panel; to change a load, delete it and apply it again from the ribbon.', // needs-review
+    'workbench.tables.loads-empty-hint': 'Start from the ribbon "Loads → Apply load"; checking "Slab + dead load" in grid generation also creates loads.', // needs-review
     'workbench.tables.confirm-delete-load': 'Delete {description}?', // needs-review
     'workbench.tables.delete-load-unsupported': 'Deleting a load requires the host to provide the saveLoad interface (POST /api/struct/loads); the current data source has no upgrade endpoint.', // needs-review
     'workbench.tables.delete-load-failed': 'Failed to delete the load, but the server gave no reason.', // needs-review
@@ -2176,7 +2212,7 @@ export const workbenchMessages = {
     'workbench.analysis.model-check-none': "Model check: 0 issues", // needs-review
     'workbench.analysis.no-check-result': "Solve first: there is no result to check.", // needs-review
     'workbench.analysis.check-not-returned': "The model check returned no issue list (neither an array nor an issues field).", // needs-review
-    'workbench.load.delete-no-selection': "Select a load in the right panel or the load table first (every load row in the right panel has a delete button).", // needs-review
+    'workbench.load.delete-no-selection': "Select a load in the bottom load table first (every row has a delete button).", // needs-review
     'workbench.load.delete-no-api': "The host provides no load-edit interface (source.saveLoad missing); cannot delete the load.", // needs-review
     'workbench.load.delete-confirm': "Delete load #{pattern}-{index}?", // needs-review
     'workbench.load.delete-failed': "Failed to delete the load, but the server gave no reason.", // needs-review
