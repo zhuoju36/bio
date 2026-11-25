@@ -470,3 +470,79 @@ test('编排：工况名是 `__proto__` 时按数据对待，不污染原型、�
   // 没有任何一条把 Object.prototype 改坏
   assert.equal(({} as Record<string, unknown>)['polluted'], undefined)
 })
+
+/* ────────── 时程结果的地面运动标记（ADR-0026）────────── */
+
+/**
+ * 替身求解器：只回一条时程结果，`groundMotion` 原样取自构造参数。
+ *
+ * 编排层**不做数值计算**，这里验证的是"求解器报了什么，编排层就原样交给
+ * 界面 / 工具表"——它不得过滤、补默认值或把缺省当成 0。
+ */
+class TimeHistorySolver implements StructSolverService {
+  readonly solverId = 'time-history-stub'
+  readonly solverVersion = '1.0.0'
+  readonly supportedTypes: readonly string[] = []
+  readonly #groundMotion: Extract<CaseOutcome, { kind: 'time-history' }>['timeHistory']['groundMotion']
+
+  constructor(
+    groundMotion: Extract<CaseOutcome, { kind: 'time-history' }>['timeHistory']['groundMotion'],
+  ) {
+    this.#groundMotion = groundMotion
+  }
+
+  async solve(): Promise<SolveResult> {
+    throw new Error('编排层应调用 solveCase，不应调用 solve()')
+  }
+
+  async solveCase(_model: AnalysisModel, _caseName: string, _options?: SolveOptions): Promise<CaseOutcome> {
+    return {
+      kind: 'time-history',
+      timeHistory: {
+        dt: 0.01,
+        steps: 1,
+        times: [0, 0.01],
+        displacements: [Float64Array.from([0, 0, 0]), Float64Array.from([0, 0, -0.001])],
+        peak: [{ dof: 2, value: -0.001, time: 0.01 }],
+        ...(this.#groundMotion === undefined ? {} : { groundMotion: this.#groundMotion }),
+      },
+    }
+  }
+}
+
+function timeHistoryCase(name: string): AnalysisCase {
+  return {
+    name,
+    type: 'time-history',
+    spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 1 },
+    timeSeries: [{ node: 1, dof: 2, kind: 'const', a: -1000 }],
+  } as AnalysisCase
+}
+
+test('编排：时程结果的地面运动标记原样保留（界面据此显示"地面运动参与"）', async () => {
+  const withMotion = await runAnalysis(
+    new TimeHistorySolver({ dof: 'UZ', kind: 'table', pointCount: 3 }),
+    baseModel([timeHistoryCase('地震')]),
+  )
+  const outcome = withMotion.cases['地震']
+  assert.equal(outcome?.kind, 'time-history')
+  assert.deepEqual(
+    outcome?.kind === 'time-history' ? outcome.timeHistory.groundMotion : undefined,
+    { dof: 'UZ', kind: 'table', pointCount: 3 },
+    '编排层不得过滤 / 改写求解器给出的 groundMotion',
+  )
+  assert.equal(withMotion.statuses['地震'], 'finished')
+})
+
+test('编排：没有地面运动的时程结果不凭空补字段（缺省 ≠ 参与了但为 0）', async () => {
+  const without = await runAnalysis(
+    new TimeHistorySolver(undefined),
+    baseModel([timeHistoryCase('地震')]),
+  )
+  const outcome = without.cases['地震']
+  assert.ok(outcome?.kind === 'time-history')
+  assert.ok(
+    !('groundMotion' in outcome.timeHistory),
+    '求解器没给 groundMotion 时，编排层不应补 undefined / false',
+  )
+})
