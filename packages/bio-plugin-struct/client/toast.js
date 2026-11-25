@@ -54,7 +54,7 @@ export function createToast(host, { holdMs = 1200, fadeMs = 200, timers } = {}) 
     host.style === null ||
     typeof host.style !== 'object'
   ) {
-    throw new Error('createToast 需要一个 .bio-vtoast 容器（HTMLElement）')
+    throw new Error('createToast requires a .bio-vtoast container (HTMLElement)')
   }
 
   const timerApi = timers !== null && typeof timers === 'object' ? timers : {}
@@ -181,7 +181,7 @@ export function createToast(host, { holdMs = 1200, fadeMs = 200, timers } = {}) 
  */
 export function createResultToast({ toast, notify } = {}) {
   if (typeof toast !== 'function') {
-    throw new Error('createResultToast 需要视口 toast（viewportCommands.toast）')
+    throw new Error('createResultToast requires viewportCommands.toast')
   }
   const fallback = typeof notify === 'function' ? notify : () => {}
   return (message) => {
