@@ -970,6 +970,13 @@ test('功能区：内容区横向滚动样式与分组留白（组内换列、�
 
   // 分组名的左右留白 ≥ 10px（文字不再贴分隔线）
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*padding:\s*0 10px/)
+  // 首组左侧、末组右侧也要有分隔线：首组靠 :first-child 补 border-left，
+  // 末组不再被 :last-child 抑制 border-right，因此两端都能看到线。
+  assert.match(
+    RIBBON_STYLES,
+    /\.bio-shell-ribbon-group:first-child \{[^}]*border-left:\s*1px solid var\(--bio-ribbon-line\)/,
+  )
+  assert.doesNotMatch(RIBBON_STYLES, /\.bio-shell-ribbon-group:last-child \{[^}]*border-right:\s*none/)
   // 组名与按钮之间 4–6px
   assert.match(RIBBON_STYLES, /\.bio-shell-ribbon-group \{[^}]*gap:\s*4px/)
   // 94px 内容区仍算得下：3（上边距）+ 70（按钮）+ 4（间隙）+ 12（组名）+ 4（下留白）+ 1（线）

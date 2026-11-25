@@ -2060,8 +2060,10 @@ export const RIBBON_STYLES = `
    * 大按钮组仍是 56 + 留白，与改前一致。 */
 }
 
-.bio-shell-ribbon-group:last-child {
-  border-right: none;
+.bio-shell-ribbon-group:first-child {
+  /* 首组左侧也画分隔线：否则内容区左沿是第一组的内容，视觉上功能区没有起点。
+   * 高度由组的 stretch 高度决定，与组间 border-right 同高同色。 */
+  border-left: 1px solid var(--bio-ribbon-line);
 }
 
 .bio-shell-ribbon-items {
