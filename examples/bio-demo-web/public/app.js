@@ -25,6 +25,7 @@ import { modelSettings, createPluginSettingsSections } from './settings-sections
 import { registerRibbonSkeleton } from './ribbon-skeleton.js'
 import { STRUCT_EVENT_NAMES, createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
 import { createWorkspaceOpener, selectStatusText } from './struct-workspace-open.js'
+import { NEW_PROJECT_ICON, openNewProjectDialog } from './new-project.js'
 
 const params = new URLSearchParams(location.search)
 
@@ -104,6 +105,25 @@ api.registerRibbonCommand({
   size: 'large',
   icon: SETTINGS_ICON,
   run: () => shell.openSettings(),
+})
+
+/**
+ * 「新建」：在「打开」之前（order 5）的大按钮。
+ *
+ * 放在宿主而不是工作台插件：创建项目是文件系统 + 工作区列表操作，工作台插件
+ * 的所有权里没有这些端点；对话框与目录浏览由 `new-project.js` 提供（纯逻辑
+ * 有 Node 测试，DOM 层由真机验收覆盖）。
+ */
+api.registerRibbonCommand({
+  id: 'bio.file.new-project',
+  title: () => '新建',
+  tab: 'file',
+  group: 'file',
+  groupLabel: '文件',
+  order: 5,
+  size: 'large',
+  icon: NEW_PROJECT_ICON,
+  run: () => openNewProjectDialog({ api, shell }),
 })
 
 // 应用级设置（平台约定与插件配置两类的后者由 /api/settings 驱动）
