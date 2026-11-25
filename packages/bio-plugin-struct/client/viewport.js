@@ -2223,13 +2223,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const p1 = displacedPoint(node1, displacements, dofs, scale, warnOnce)
         if (p0 === undefined || p1 === undefined) continue
         // 切线必须按 `θ × e1` 映射，不能把转角分量直接当切线（符号会反，
-        // 两根结点的简支梁会被画成向上拱）。见 deformation.js 的 hermiteTangents。
+        // 两根结点的简支梁会被画成向上拱）。`e1`/段长必须取**未变形**的
+        // `node.coords`：拿变形后的 `p0/p1` 算会把弦的转角混进杆轴，门式刚架
+        // 跨中同一结点被画成尖点。见 deformation.js 的 hermiteTangents。
         const tangents = hermiteTangents(
           p0,
           p1,
           rotationAt(node0, displacements, dofs),
           rotationAt(node1, displacements, dofs),
           scale,
+          { from: node0.coords, to: node1.coords },
+          warnOnce,
         )
         const m0 = tangents?.m0 ?? [0, 0, 0]
         const m1 = tangents?.m1 ?? [0, 0, 0]

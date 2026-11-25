@@ -135,18 +135,40 @@ export function displacedPoint(node, displacements, dofs, factor, warn = () => {
 }
 
 /**
- * 结点转角（只有 6 自由度模型才有；否则按 0 处理，不能读相邻结点的分量）。
+ * 由**未变形**端点坐标算杆轴单位向量与段长。
  *
- * @param {{ id?: unknown }} node
- * @param {unknown} displacements
- * @param {number} dofs
- * @returns {[number, number, number]}
+ * 为什么不用变形后的端点：弦方向里混进了横向位移造成的转角。门式刚架跨中
+ * 同一结点、同一转角，左右两段的弦斜率却相反（−0.35 / +0.35 mm/m），
+ * 用它当 `e1` 会画出尖点。杆轴与段长都是**未变形构形**的几何量。
+ *
+ * @param {{ from?: unknown, to?: unknown } | undefined} base 未变形端点坐标
+ * @returns {{ axis: [number,number,number], length: number } | null | undefined}
+ *   `undefined` = 坐标缺失/坏数据（调用方回退并告警）；`null` = 有效坐标但零长度
  */
+function undeformedSegment(base) {
+  if (base === null || typeof base !== 'object') return undefined
+  if (!isVec3(base.from) || !isVec3(base.to)) return undefined
+  const length = Math.hypot(
+    base.to[0] - base.from[0],
+    base.to[1] - base.from[1],
+    base.to[2] - base.from[2],
+  )
+  if (!(length > 1e-12)) return null
+  return {
+    axis: [
+      (base.to[0] - base.from[0]) / length,
+      (base.to[1] - base.from[1]) / length,
+      (base.to[2] - base.from[2]) / length,
+    ],
+    length,
+  }
+}
+
 /**
- * 变形曲线的 Hermite 切线（**世界坐标，已乘段长与放大倍数**）。
+ * 变形曲线的 Hermite 切线（**世界坐标，已乘未变形段长与放大倍数**）。
  *
  * 几何事实：杆轴方向的位移梯度与转角的关系是 `du/ds = θ × e1`
- * （`e1` = 单位杆轴）。对 Z 向上、杆轴 +X 的梁：
+ * （`e1` = **未变形**单位杆轴）。对 Z 向上、杆轴 +X 的梁：
  *
  *   `θ = (0, +θy, 0)` → `θ × e1 = (0, 0, −θy)`，即 `duz/dx = −θy`。
  *
@@ -154,21 +176,46 @@ export function displacedPoint(node, displacements, dofs, factor, warn = () => {
  * 两根结点的简支梁端点位移为 0、转角同号，Hermite 会画成**向上拱**——
  * 用户一眼就能看出"变形朝上"，而这是显示 bug，不是求解错误。
  *
- * 正确写法：`m = L · (e1 + scale · (θ × e1))`。
- * 第一项是**未变形杆轴**方向：端点已经含 `scale·u`，切线里保留 `e1`
- * 才能让"零转角"退化为直线；第二项才是转角造成的斜率。
+ * 正确写法：`m = L0 · (e1 + scale · (θ × e1))`。
+ * 第一项是**未变形杆轴**方向、`L0` 是**未变形段长**：端点已经含 `scale·u`，
+ * 切线里保留 `e1` 才能让"零转角"退化为直线；第二项才是转角造成的斜率。
+ * 若用变形后的端点算 `e1/L0`，弦的转角会混进杆轴——门式刚架跨中同一结点、
+ * 同一转角，左右两段的弦斜率相反，于是跨中被画成尖点、半跨方向也反了。
  *
  * @param {readonly [number,number,number]} from 起点（已含变形）
  * @param {readonly [number,number,number]} to   终点（已含变形）
  * @param {readonly [number,number,number]} rotationFrom 起点转角（rad）
  * @param {readonly [number,number,number]} rotationTo   终点转角（rad）
  * @param {number} scale 变形放大倍数
+ * @param {{ from?: unknown, to?: unknown } | undefined} [base] **未变形**端点坐标；
+ *   缺失/坏数据时回退到变形弦（并经 `warn` 说明），零长度段返回 `undefined`
+ * @param {(message: string) => void} [warn] 回退时的告警回调（同一原因由调用方去重）
  * @returns {{ m0: [number,number,number], m1: [number,number,number] } | undefined}
  */
-export function hermiteTangents(from, to, rotationFrom, rotationTo, scale) {
-  const length = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])
-  if (!(length > 1e-12)) return undefined
-  const axis = [(to[0] - from[0]) / length, (to[1] - from[1]) / length, (to[2] - from[2]) / length]
+export function hermiteTangents(
+  from,
+  to,
+  rotationFrom,
+  rotationTo,
+  scale,
+  base,
+  warn = () => {},
+) {
+  const undeformed = undeformedSegment(base)
+  // 有效未变形坐标但零长度：退化段，不画（与变形弦的退化判断一致）。
+  if (undeformed === null) return undefined
+  let axis
+  let length
+  if (undeformed === undefined) {
+    // 兼容畸形/旧数据：变形弦也能画，但跨中尖点会回来，所以显式告警而不是静默。
+    warn('变形图：构件缺少有效的未变形端点坐标（coords），切线按变形弦近似')
+    length = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2])
+    if (!(length > 1e-12)) return undefined
+    axis = [(to[0] - from[0]) / length, (to[1] - from[1]) / length, (to[2] - from[2]) / length]
+  } else {
+    axis = undeformed.axis
+    length = undeformed.length
+  }
   const factor = Number.isFinite(scale) ? scale : 0
   const tangentOf = (rotation) => {
     const cross = [
@@ -185,6 +232,14 @@ export function hermiteTangents(from, to, rotationFrom, rotationTo, scale) {
   return { m0: tangentOf(rotationFrom), m1: tangentOf(rotationTo) }
 }
 
+/**
+ * 结点转角（只有 6 自由度模型才有；否则按 0 处理，不能读相邻结点的分量）。
+ *
+ * @param {{ id?: unknown }} node
+ * @param {unknown} displacements
+ * @param {number} dofs
+ * @returns {[number, number, number]}
+ */
 export function rotationAt(node, displacements, dofs) {
   const zero = [0, 0, 0]
   const nodeId = node?.id
