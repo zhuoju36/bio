@@ -430,6 +430,17 @@ function compositeContours(params, parts) {
 
 /* ─────────────────────────── 入口 ─────────────────────────── */
 
+/**
+ * 第三个位置的几何来源可以是裸点列/分区数组，也可以直接给 `SectionDef`
+ * （它有 `outline` / `parts` 字段）。对话框与测试两种调用方式都自然。
+ */
+function geometryOf(shape, extra) {
+  if (extra === null || typeof extra !== 'object' || Array.isArray(extra)) return extra
+  if (shape === 'polygon') return extra.outline
+  if (shape === 'composite') return extra.parts
+  return extra
+}
+
 function buildOutline(shape, params, extra) {
   if (typeof shape !== 'string' || shape === '') {
     return failure('shape-not-string')
@@ -437,6 +448,7 @@ function buildOutline(shape, params, extra) {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) {
     return failure('params-not-object')
   }
+  const geometry = geometryOf(shape, extra)
   switch (shape) {
     case 'rect':
       return rectContours(params)
@@ -457,9 +469,9 @@ function buildOutline(shape, params, extra) {
     case 'zed':
       return zedContours(params)
     case 'polygon':
-      return polygonContours(params, extra)
+      return polygonContours(params, geometry)
     case 'composite':
-      return compositeContours(params, extra)
+      return compositeContours(params, geometry)
     default:
       return failure('unknown-shape', { shape })
   }
@@ -470,10 +482,11 @@ function buildOutline(shape, params, extra) {
  *
  * @param {string} shape 形状标识（`rect` / `circle` / … / `composite`）
  * @param {Record<string, number>} params 形状参数（米）
- * @param {readonly (readonly [number, number])[] | readonly object[]} [extra]
- *   `polygon` 传轮廓点列（`SectionDef.outline`）；`composite` 传分区
- *   （`SectionDef.parts`）。第三个位置只服务这两种需要"参数表之外几何"的形状，
- *   与 `SectionComputeContext` 的拆分口径一致。
+ * @param {readonly (readonly [number, number])[] | readonly object[] | object} [extra]
+ *   第三个位置只服务"参数表之外几何"的两种形状：`polygon` 传轮廓点列
+ *   （`SectionDef.outline`），`composite` 传分区（`SectionDef.parts`）。
+ *   也可以直接传一个 `SectionDef`（有 `outline` / `parts` 字段），本函数按
+ *   形状取对应字段——与 `SectionComputeContext` 的拆分口径一致。
  * @returns {{ contours: number[][][], width: number, height: number } | null}
  *   轮廓（米，形心在原点）与包围盒宽高；参数非法/缺必填/空腔退化时 `null`。
  */

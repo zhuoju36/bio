@@ -223,6 +223,10 @@ test('polygon：用 outline 点列；面积与 compute 一致，顺时针会归�
   const centroid = outlineCentroid(outline)
   assert.ok(Math.abs(centroid.x) < 1e-12 && Math.abs(centroid.y) < 1e-12)
 
+  // 第三个位置也可以直接给 SectionDef（带 outline 字段）：按形状取对应字段。
+  const sectionDefOutline = sectionOutline('polygon', params, { shape: 'polygon', params, outline: points })
+  assert.ok(sectionDefOutline !== null, 'SectionDef 形态的第三个参数也应可用')
+
   // 顺时针输入：几何不变（方向只影响 shoelace 符号，不影响形状）。
   const reversed = [...points].reverse()
   const reversedOutline = sectionOutline('polygon', params, reversed)
@@ -245,6 +249,10 @@ test('composite：按 parts 画各分区轮廓并保持 offset；数据不足 nu
   const outline = sectionOutline('composite', {}, parts)
   assert.ok(outline !== null)
   assert.equal(outline.contours.length, 2, '两个分区 → 两条轮廓')
+  // 直接传 SectionDef（带 parts 字段）也接受，与传裸 parts 数组等价。
+  const fromSectionDef = sectionOutline('composite', {}, { shape: 'composite', params: {}, parts })
+  assert.ok(fromSectionDef !== null)
+  assert.equal(fromSectionDef.contours.length, 2)
   const box = outlineBoundingBox(outline)
   // 矩形 x∈[−0.2,0.2]、y∈[−0.15,0.15]；圆整体上移到 y=0.25，半径 0.1。
   assert.ok(Math.abs(box.width - 0.4) < 1e-9, `composite 宽 ${box.width}`)

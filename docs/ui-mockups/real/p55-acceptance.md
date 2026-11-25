@@ -126,9 +126,12 @@ node docs/ui-mockups/real/p55-acceptance.mjs
   始终按点列画）；但给了非法 `t` 时预览也返回 `null`，避免"画得出来、算不出来"。
   对话框不编辑 polygon，所以实际界面里显示的是"需要轮廓/分区数据，不能在本
   对话框里编辑" + 预览占位。
-- **composite**：第三个参数传 `SectionDef.parts`；每个分区递归画自己的轮廓并按
-  `offset`（分区**形心**相对参考点）摆放；不足 2 块、分区形状未知/嵌套 composite、
-  `params`/`offset` 非法 → `null`，原因码如 `composite-needs-2-parts`、`composite-nested`。
+- **composite**：第三个参数传 `SectionDef.parts`（也可直接传整个 `SectionDef`，
+  本模块按形状取 `outline`/`parts`）；每个分区递归画自己的轮廓并按 `offset`
+  （分区**形心**相对参考点）摆放——矩形分区就是要求的矩形轮廓，圆/环等保留
+  真实形状，比统一外包矩形更接近实际截面；不足 2 块、分区形状未知/嵌套
+  composite、`params`/`offset` 非法 → `null`，原因码如 `composite-needs-2-parts`、
+  `composite-nested`。
 - **形心口径**：单材料形状的形心用轮廓带符号面积精确求；`composite` 因为纯模块
   拿不到材料表，按**几何面积**加权，而 `compute()` 的复合形心按模量比 `n` 加权，
   两者在材料 E 不等时可能不同——预览只负责"看形状"，不假装知道 E。
