@@ -232,6 +232,209 @@ export function hermiteTangents(
   return { m0: tangentOf(rotationFrom), m1: tangentOf(rotationTo) }
 }
 
+/** 与 `geometry.ts` 的 `FRAME_AXIS_VERTICAL_TOLERANCE` 同值（米）。 */
+const FRAME_AXIS_VERTICAL_TOLERANCE = 1e-12
+
+/**
+ * 单元局部轴（`e1` 沿 i→j，`e2` 在全局 XY 面内，`e3 = e1 × e2`）。
+ *
+ * **为什么这里有一份而不是直接 import**：视口是服务端原样下发的浏览器 ESM，
+ * 只 import 相对路径，import 不了 `@zhuoju36/bio-struct-analysis` 的
+ * `geometry.frameAxes`（TS 包）。这里是它的公式镜像，与内核
+ * `frame3d.rs` 的 `transform` 逐位同式；`end-displacements.test.js` 直接拿
+ * 服务端的 `frameAxes` 交叉比对，镜像一旦漂移那条测试先失败。
+ *
+ * 端部位移是**局部 12 元组**，要按这组轴变换回全局；不能用截面 bDir
+ * （`memberBasis` 的 width 已叠加 β，和内核局部 y 不是同一个轴）。
+ *
+ * @param {unknown} from 未变形 i 端坐标
+ * @param {unknown} to 未变形 j 端坐标
+ * @returns {{e1:[number,number,number], e2:[number,number,number], e3:[number,number,number]} | undefined}
+ *   坐标坏 / 零长度 → `undefined`（视口跳过该单元，不抛）
+ */
+export function frameAxes(from, to) {
+  if (!isVec3(from) || !isVec3(to)) return undefined
+  const dx = to[0] - from[0]
+  const dy = to[1] - from[1]
+  const dz = to[2] - from[2]
+  const length = Math.hypot(dx, dy, dz)
+  if (!Number.isFinite(length) || length <= 0) return undefined
+  const e1 = [dx / length, dy / length, dz / length]
+  // h 必须用未归一化的 dx / dy：内核阈值是绝对长度（米），不是方向余弦。
+  const h = Math.hypot(dx, dy)
+  const e2 = h > FRAME_AXIS_VERTICAL_TOLERANCE ? [-dy / h, dx / h, 0] : [1, 0, 0]
+  const e3 = [
+    e1[1] * e2[2] - e1[2] * e2[1],
+    e1[2] * e2[0] - e1[0] * e2[2],
+    e1[0] * e2[1] - e1[1] * e2[0],
+  ]
+  return { e1, e2, e3 }
+}
+
+/** 类数组（普通数组或 TypedArray）；跨 JSON 边界两种都要认。 */
+function isIndexed(value) {
+  return Array.isArray(value) || (typeof ArrayBuffer === 'function' && ArrayBuffer.isView(value))
+}
+
+function isIndexedLength(value) {
+  return isIndexed(value) && Number.isInteger(value.length) && value.length >= 0
+}
+
+/**
+ * CSR 表校验失败时的**唯一**诊断。
+ *
+ * 为什么只给一句而不逐分支拼原因：`createWarnOnce` 按整条消息去重，逐分支
+ * 文案会在同一张坏表上连报十几条，把控制台里真正的新错误淹掉；而这里的每一种
+ * 失败都是"求解器/绑定层给出的表不自洽"，用户侧的动作完全相同——回退结点位移。
+ * 具体坏了哪一条不影响下一步，保留一句可诊断的话即可。
+ */
+const END_TABLE_INVALID =
+  '端位移表不是合法的 CSR（缺字段 / 偏移不连续 / 单元 id 或口径非法），已回退到结点位移画变形图'
+
+/**
+ * `CaseResult.elementEndDisplacements` 的 CSR 表 → `Map<单元 id, 段>`。
+ *
+ * **只在模型有端部释放时求解器才下发这张表**；缺省（`undefined`/`null`）
+ * 不是"端位移为零"，调用方必须回退到结点位移路径。表在时也做完整的前置校验：
+ * 偏移长度 / 单调连续 / 末元素 / 单元 id 唯一性任何一条不成立就整张不用并给出
+ * 可操作原因——按坏偏移切出来的段会读到别的单元的数据，画出的折角看似合理。
+ *
+ * @param {unknown} table
+ * @returns {{ index: Map<number, {start:number, length:number, basis:string, type:string}>, error: null } |
+ *           { index: null, error: string | null }}
+ *   `error === null` 表示"没有这张表"（正常的无释放模型）；字符串 = 表坏了
+ */
+export function buildEndDisplacementIndex(table) {
+  if (table === undefined || table === null) return { index: null, error: null }
+  if (typeof table !== 'object') return { index: null, error: END_TABLE_INVALID }
+  const values = table.values
+  const offsets = table.offsets
+  const elementIds = table.elementIds
+  const bases = table.bases
+  const types = table.types
+  if (
+    !isIndexedLength(values) ||
+    !isIndexedLength(offsets) ||
+    !isIndexedLength(elementIds) ||
+    !isIndexedLength(bases) ||
+    !isIndexedLength(types)
+  ) {
+    return { index: null, error: END_TABLE_INVALID }
+  }
+  const count = elementIds.length
+  if (offsets.length !== count + 1) return { index: null, error: END_TABLE_INVALID }
+  if (offsets[0] !== 0) return { index: null, error: END_TABLE_INVALID }
+  const index = new Map()
+  let cursor = 0
+  for (let i = 0; i < count; i += 1) {
+    const start = offsets[i]
+    const end = offsets[i + 1]
+    const elementId = elementIds[i]
+    const type = types[i]
+    const basis = bases[i]
+    if (
+      !Number.isInteger(elementId) ||
+      elementId < 1 ||
+      index.has(elementId) ||
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      end < 0 ||
+      start !== cursor ||
+      start > end ||
+      end > values.length ||
+      typeof type !== 'string' ||
+      typeof basis !== 'string'
+    ) {
+      return { index: null, error: END_TABLE_INVALID }
+    }
+    cursor = end
+    index.set(elementId, { start, length: end - start, basis, type })
+  }
+  if (offsets[count] !== values.length) return { index: null, error: END_TABLE_INVALID }
+  return { index, error: null }
+}
+
+/**
+ * 局部 12 元组端位移 → 全局端点平动 / 转角（**未乘放大倍数**）。
+ *
+ * `frame3d` 的局部基就是 {@link frameAxes} 的 `e1/e2/e3`，所以
+ * `全局 = u·e1 + v·e2 + w·e3`（转角同理）。释放端的 `u_b` 回代值已经在这 12
+ * 个分量里，正是"铰接端转角不是节点转角"的修复点。
+ *
+ * @param {unknown} tuple 局部 12 元组 `[u,v,w,rx,ry,rz] × 2`（或其所在的大数组）
+ * @param {{e1:number[],e2:number[],e3:number[]}} axes
+ * @param {number} [start] 元组在 `tuple` 里的起点（CSR 表直接传整张 values 时用）
+ * @returns {{translation:[number[],number[]], rotation:[number[],number[]]} | undefined}
+ */
+export function globalEndState(tuple, axes, start = 0) {
+  if (!isIndexedLength(tuple) || !Number.isInteger(start) || start < 0) return undefined
+  if (start + 12 > tuple.length) return undefined
+  if (!axes || !isVec3(axes.e1) || !isVec3(axes.e2) || !isVec3(axes.e3)) return undefined
+  const components = []
+  for (let i = 0; i < 12; i += 1) {
+    const value = tuple[start + i]
+    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+    components.push(value)
+  }
+  const toGlobal = (local, offset) => [
+    local[offset] * axes.e1[0] + local[offset + 1] * axes.e2[0] + local[offset + 2] * axes.e3[0],
+    local[offset] * axes.e1[1] + local[offset + 1] * axes.e2[1] + local[offset + 2] * axes.e3[1],
+    local[offset] * axes.e1[2] + local[offset + 1] * axes.e2[2] + local[offset + 2] * axes.e3[2],
+  ]
+  return {
+    translation: [toGlobal(components, 0), toGlobal(components, 6)],
+    rotation: [toGlobal(components, 3), toGlobal(components, 9)],
+  }
+}
+
+/**
+ * 用**单元端位移**算一段变形曲线的端点与 Hermite 切线。
+ *
+ * 这是"有释放时变形图"的唯一几何来源：
+ *  - 端点 = 未变形端点 + `scale · 全局端平动`（释放端用回代值，不是节点值）；
+ *  - 切线 = `hermiteTangents(..., 全局端转角, ...)`，杆轴仍取**未变形**端点；
+ *  - 两个相邻单元在同一点**各自**取自己的端转角，所以铰接处两侧切线不同、
+ *    出现折角——这是物理正确的，不要为了"看起来光滑"强行平均。
+ *
+ * @param {unknown} from 未变形 i 端坐标
+ * @param {unknown} to 未变形 j 端坐标
+ * @param {unknown} tuple 局部 12 元组
+ * @param {number} scale 变形放大倍数
+ * @param {(message: string) => void} [warn]
+ * @param {number} [start] 元组在 `tuple` 里的起点
+ * @returns {{p0:number[], p1:number[], m0:number[], m1:number} | undefined}
+ */
+export function elementEndCurve(from, to, tuple, scale, warn = () => {}, start = 0) {
+  const axes = frameAxes(from, to)
+  if (axes === undefined) {
+    warn('变形图：单元端点坐标无效或端位移元组不是 12 个有限数，无法按端位移画线')
+    return undefined
+  }
+  const state = globalEndState(tuple, axes, start)
+  if (state === undefined) {
+    warn('变形图：单元端点坐标无效或端位移元组不是 12 个有限数，无法按端位移画线')
+    return undefined
+  }
+  const factor = Number.isFinite(scale) ? scale : 0
+  const p0 = [
+    from[0] + state.translation[0][0] * factor,
+    from[1] + state.translation[0][1] * factor,
+    from[2] + state.translation[0][2] * factor,
+  ]
+  const p1 = [
+    to[0] + state.translation[1][0] * factor,
+    to[1] + state.translation[1][1] * factor,
+    to[2] + state.translation[1][2] * factor,
+  ]
+  const tangents = hermiteTangents(p0, p1, state.rotation[0], state.rotation[1], factor, {
+    from,
+    to,
+  })
+  if (tangents === undefined) return undefined
+  return { p0, p1, m0: tangents.m0, m1: tangents.m1 }
+}
+
 /**
  * 结点转角（只有 6 自由度模型才有；否则按 0 处理，不能读相邻结点的分量）。
  *

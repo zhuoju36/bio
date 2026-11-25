@@ -57,7 +57,15 @@ import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
 import { normalizeBox, selectInBox } from './box-select.js'
 import { createViewportControlsOptions } from './controls.js'
-import { createWarnOnce, displacedPoint, displacementMismatch, hermiteTangents, rotationAt } from './deformation.js'
+import {
+  buildEndDisplacementIndex,
+  createWarnOnce,
+  displacedPoint,
+  displacementMismatch,
+  elementEndCurve,
+  hermiteTangents,
+  rotationAt,
+} from './deformation.js'
 import {
   CONTOUR_MODES,
   contourColor,
@@ -2121,16 +2129,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * `range === null` 时回退到"整条橙色线"（没有数值着色）：数据不合法时
      * 宁可"没有云图但图还在"，也不要拿默认色冒充数值映射。
      *
+     * ## 有端部释放时改用单元端位移
+     *
+     * 释放端的**节点转角**不是物理量（释放自由度被剔除、`displacements` 上
+     * 恒为 0），真实端转角只存在于 `CaseResult.elementEndDisplacements` 的局部
+     * 12 元组里。表存在时按**单元**画：每段用它自己的端平动 / 端转角，轴仍取
+     * 未变形单元端点，按局部轴变换回全局（见 `deformation.js` 的
+     * `elementEndCurve`）。相邻单元在铰接点各用各的端转角，因此**出现折角是
+     * 正确的**——不要平均成光滑曲线。无该表（无释放 / 旧求解器）时完全走
+     * 原来的结点位移路径，回归不变。
+     *
      * @param {{
      *   displacements: unknown, scale: number, values: ArrayLike<number>,
-     *   range: object|null, mode: string,
+     *   range: object|null, mode: string, endDisplacements?: object|null,
      * }} options
      * @returns {{ renderedNodes: number }} 实际着色的结点数（0 = 没有范围或全是坏点）
      */
-    const drawDisplacedShape = ({ displacements, scale, values, range, mode }) => {
+    const drawDisplacedShape = ({ displacements, scale, values, range, mode, endDisplacements }) => {
       const geometry = store.geometry
       const dofs = store.solution?.dofs ?? 6
       const nodes = geometry?.nodes ?? []
+      // 端位移表只在有释放的模型里下发；坏表整张不用并说明原因（不按坏偏移切段）。
+      const endTable = buildEndDisplacementIndex(endDisplacements)
+      if (endTable.error !== null) warnOnce(endTable.error)
+      const endIndex = endTable.index
+      const endValues = endIndex === null ? null : endDisplacements.values
       // 线框模式把全部曲线压进**一个可复用的** LineSegments（见 reusableResult）：
       // 10 万根构件逐根建 Line 是 10 万次 draw call，切换视图重建整批几何又
       // 让"4 构件 200 ms"这种事发生。这里只收集数组，上传由 rebuildResults 做。
@@ -2219,24 +2242,56 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const node0 = nodesByNodeId.get(member.nodeIds?.[0])
         const node1 = nodesByNodeId.get(member.nodeIds?.[1])
         if (node0 === undefined || node1 === undefined) continue
-        const p0 = displacedPoint(node0, displacements, dofs, scale, warnOnce)
-        const p1 = displacedPoint(node1, displacements, dofs, scale, warnOnce)
-        if (p0 === undefined || p1 === undefined) continue
-        // 切线必须按 `θ × e1` 映射，不能把转角分量直接当切线（符号会反，
-        // 两根结点的简支梁会被画成向上拱）。`e1`/段长必须取**未变形**的
-        // `node.coords`：拿变形后的 `p0/p1` 算会把弦的转角混进杆轴，门式刚架
-        // 跨中同一结点被画成尖点。见 deformation.js 的 hermiteTangents。
-        const tangents = hermiteTangents(
-          p0,
-          p1,
-          rotationAt(node0, displacements, dofs),
-          rotationAt(node1, displacements, dofs),
-          scale,
-          { from: node0.coords, to: node1.coords },
-          warnOnce,
-        )
-        const m0 = tangents?.m0 ?? [0, 0, 0]
-        const m1 = tangents?.m1 ?? [0, 0, 0]
+        // 释放模型的单元端位移路径：按单元取局部 12 元组 → 全局端点/转角。
+        // 表里没有该单元 / 口径不是 frame3d 局部 / 数据坏时回退到结点路径。
+        let endCurve
+        if (endIndex !== null && endValues !== null) {
+          const segment = endIndex.get(member.elementId)
+          if (
+            segment !== undefined &&
+            segment.basis === 'local' &&
+            segment.type === 'frame3d' &&
+            segment.length === 12
+          ) {
+            endCurve = elementEndCurve(
+              member.from,
+              member.to,
+              endValues,
+              scale,
+              warnOnce,
+              segment.start,
+            )
+          }
+        }
+        let p0
+        let p1
+        let m0
+        let m1
+        if (endCurve !== undefined) {
+          p0 = endCurve.p0
+          p1 = endCurve.p1
+          m0 = endCurve.m0
+          m1 = endCurve.m1
+        } else {
+          p0 = displacedPoint(node0, displacements, dofs, scale, warnOnce)
+          p1 = displacedPoint(node1, displacements, dofs, scale, warnOnce)
+          if (p0 === undefined || p1 === undefined) continue
+          // 切线必须按 `θ × e1` 映射，不能把转角分量直接当切线（符号会反，
+          // 两根结点的简支梁会被画成向上拱）。`e1`/段长必须取**未变形**的
+          // `node.coords`：拿变形后的 `p0/p1` 算会把弦的转角混进杆轴，门式刚架
+          // 跨中同一结点被画成尖点。见 deformation.js 的 hermiteTangents。
+          const tangents = hermiteTangents(
+            p0,
+            p1,
+            rotationAt(node0, displacements, dofs),
+            rotationAt(node1, displacements, dofs),
+            scale,
+            { from: node0.coords, to: node1.coords },
+            warnOnce,
+          )
+          m0 = tangents?.m0 ?? [0, 0, 0]
+          m1 = tangents?.m1 ?? [0, 0, 0]
+        }
         const curvePoints = G.hermiteCurvePoints(p0, p1, m0, m1, 24)
         let colors = null
         if (range !== null) {
@@ -2362,6 +2417,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         values,
         range,
         mode,
+        // T4b：有释放时按单元端位移画（组合结果已由 T4a 合成同一字段）。
+        endDisplacements: caseResult.elementEndDisplacements,
       })
 
       if (range !== null) {

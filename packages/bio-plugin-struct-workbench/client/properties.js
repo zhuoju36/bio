@@ -45,6 +45,24 @@ import {
   toDisplayPoint,
 } from './units.js'
 import { h } from './vdom.js'
+// 端部释放的界面规则与模型树共用一份（见 releases.js）。属性面板的测试/调用方
+// 历史上从这里取常量；保留同名再导出，不复制实现。
+import {
+  RELEASE_DOFS,
+  RELEASE_MECHANISM_DOFS,
+  isFrameMemberKind,
+  memberReleaseDofs,
+  releaseDocumentValue,
+} from './releases.js'
+
+export {
+  RELEASE_DOFS,
+  RELEASE_MECHANISM_DOFS,
+  hasMemberReleases,
+  isFrameMemberKind,
+  memberReleaseDofs,
+  releaseDocumentValue,
+} from './releases.js'
 
 /** 属性面板写构件局部朝向/偏心的 HTTP 端点（与点画同一个编辑端点）。 */
 export const MEMBER_ORIENTATION_ENDPOINT = '/api/struct/members'
@@ -117,8 +135,9 @@ function findById(list, id) {
  *
  * @param {object} document
  * @param {{members: readonly number[], nodes: readonly number[]}} selectionSet
+ * @param {object} view 面板视图（判断模型锁；端部释放编辑要读 `locked`）
  */
-function buildMultiSelectionProperties(document, selectionSet) {
+function buildMultiSelectionProperties(document, selectionSet, view) {
   const memberIds = selectionSet.members
   const nodeIds = selectionSet.nodes
   const members = memberIds.map((id) => findById(document.members, id)).filter(Boolean)
@@ -170,6 +189,17 @@ function buildMultiSelectionProperties(document, selectionSet) {
     rows.push(row(t('workbench.common-material'), t('workbench.inconsistent-materials')))
   }
 
+  // 端部释放：只显示**全部选中构件共同**的状态；部分选中用 indeterminate。
+  // 混入板 / 墙 / 已删除构件时整块隐藏——对它们没有可解释的释放语义，
+  // 显示一个永远不能保存的复选框比不显示更糟。
+  const allFrameMembers =
+    members.length === memberIds.length &&
+    members.length > 0 &&
+    members.every((member) => isFrameMemberKind(member.kind))
+  const releasesEdit = allFrameMembers
+    ? buildMemberReleasesEdit(view, members)
+    : undefined
+
   const count = memberIds.length + nodeIds.length
   return {
     empty: false,
@@ -185,6 +215,7 @@ function buildMultiSelectionProperties(document, selectionSet) {
       nodes: nodeIds.length,
     }),
     rows,
+    ...(releasesEdit === undefined ? {} : { releasesEdit }),
   }
 }
 
@@ -747,6 +778,147 @@ export async function submitMemberOrientation(view, memberId, patch) {
 }
 
 /**
+ * `POST /api/struct/members { action:'update', id, member:{ releases } }`。
+ *
+ * 与 {@link submitMemberOrientation} 走**同一个**编辑命令（可撤销、
+ * `struct/document-changed`、与求解互斥都在服务端 `edit()` 那一侧），
+ * 所以这里也只负责发请求并把服务端的中文原因原样带回。
+ *
+ * `releases === null` = 显式清空（服务端删除该字段），不写空数组。
+ *
+ * @param {object} view 面板视图（`view.api.fetch` 可注入测试替身）
+ * @param {number} memberId
+ * @param {{i?: string[], j?: string[]} | null} releases
+ * @returns {Promise<{ ok: true, payload: object } |
+ *   { ok: false, issues: readonly object[], error: { code: string, message: string } }>}
+ */
+export async function submitMemberReleases(view, memberId, releases) {
+  // 模型锁：写文档的入口，锁定期间连 fetch 都不发（与 β / 偏心同一道闸）。
+  if (!canEditModel(view, 'property-apply')) {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'model-locked', message: blockedNotice('property-apply') },
+    }
+  }
+  const fetchImpl =
+    typeof view?.api?.fetch === 'function' ? view.api.fetch : globalThis.fetch
+  if (typeof fetchImpl !== 'function') {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'fetch-unavailable', message: t('workbench.properties.releases.no-fetch') },
+    }
+  }
+  let response
+  try {
+    response = await fetchImpl(MEMBER_ORIENTATION_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ action: 'update', id: memberId, member: { releases } }),
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      issues: [],
+      error: {
+        code: 'network-error',
+        message: t('workbench.properties.releases.network-error', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      },
+    }
+  }
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  if (!response.ok || payload?.ok === false) {
+    const issues = Array.isArray(payload?.issues) ? payload.issues : []
+    const message =
+      issues
+        .map((candidate) => (typeof candidate?.message === 'string' ? candidate.message : ''))
+        .filter((text) => text !== '')
+        .join('\n') ||
+      t('workbench.properties.releases.http-error', {
+        status: String(response.status),
+      })
+    return {
+      ok: false,
+      issues,
+      error: {
+        code: typeof issues[0]?.code === 'string' ? issues[0].code : 'http-error',
+        message,
+      },
+    }
+  }
+  return { ok: true, payload }
+}
+
+/**
+ * 端部释放区块的渲染数据（纯函数，不碰 DOM）。
+ *
+ * ## 状态口径
+ *
+ * - `checked`：**所有**选中构件在该端都释放了该分量；
+ * - `mixed`：部分释放（多选 indeterminate；单选不会出现）；
+ * - `disabled`：锁定，或对端已释放同名机构分量（机构规则前置）。
+ *
+ * 机构规则的判据与 `releaseMechanismIssues` 一致：只有平动 `ux/uy/uz` 与扭转
+ * `rx` 会因为"两端同时释放"构成机构；`ry`/`rz` 两端同时释放是标准铰。
+ * 多选时**任一**构件满足"对端已释放"就禁用：宁可少给一个可点项，也不允许
+ * 一次操作把某根杆件写成机构（服务端还会再拒一次）。
+ *
+ * @param {object} view
+ * @param {readonly object[]} members 选中的构件（调用方保证全部存在）
+ * @returns {object | undefined} 非 frame / 空集合 → `undefined`（区块不出现）
+ */
+export function buildMemberReleasesEdit(view, members) {
+  if (!Array.isArray(members) || members.length === 0) return undefined
+  if (!members.every((member) => isFrameMemberKind(member?.kind))) return undefined
+  const editable = canEditModel(view, 'property-apply')
+  const locked = !editable
+  const perMember = members.map((member) => memberReleaseDofs(member))
+  const lockTitle = blockedNotice('property-apply')
+
+  const ends = { i: {}, j: {} }
+  for (const end of ['i', 'j']) {
+    const other = end === 'i' ? 'j' : 'i'
+    for (const dof of RELEASE_DOFS) {
+      const count = perMember.filter((release) => release[end].includes(dof)).length
+      const checked = count === perMember.length
+      const mixed = count > 0 && count < perMember.length
+      const otherEndReleased = perMember.some((release) => release[other].includes(dof))
+      const mechanism =
+        RELEASE_MECHANISM_DOFS.includes(dof) && otherEndReleased
+      const cell = { checked, mixed, disabled: locked || mechanism }
+      if (mechanism) {
+        cell.title = t('workbench.properties.releases.mechanism-tip')
+      } else if (locked) {
+        cell.title = lockTitle
+      }
+      ends[end][dof] = cell
+    }
+  }
+
+  return {
+    memberIds: members.map((member) => member.id),
+    members,
+    ends,
+    editable,
+    locked,
+    memberCount: members.length,
+    note: locked
+      ? lockTitle
+      : members.length > 1
+        ? t('workbench.properties.releases.multi-note')
+        : undefined,
+  }
+}
+
+/**
  * 选中杆件时的 β / 偏心编辑数据（纯函数，不碰 DOM）。
  *
  * - 局部系来自 {@link memberLocalFrame}（与服务端派生同式）；
@@ -1212,6 +1384,160 @@ function renderOrientationOffsetsRow(item, controller) {
   ]
 }
 
+/** 端部释放表格样式：窄、等宽数字，与面板其它属性的视觉密度一致。 */
+const RELEASES_TABLE_STYLE =
+  'width:100%;border-collapse:collapse;margin:4px 0 0;' +
+  'font:11.5px ui-sans-serif,system-ui,sans-serif;table-layout:fixed'
+const RELEASES_HEAD_STYLE =
+  'color:#8fa3b6;font-weight:400;text-align:center;padding:2px 0;' +
+  'border-bottom:1px solid #2c3a48'
+const RELEASES_LABEL_STYLE =
+  'color:#c3d2e0;padding:1px 4px 1px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
+const RELEASES_CELL_STYLE = 'text-align:center;padding:1px 0'
+const RELEASES_STATUS_STYLE =
+  'margin:4px 0 0;color:#7c8b9a;font-size:11px;line-height:1.5;white-space:pre-wrap'
+
+/**
+ * 端部释放控制器的界面状态。
+ *
+ * 与 β / 偏心的控制器不同，这里**没有草稿**：复选框的勾选态就是文档态，
+ * 点一下立刻走一次编辑命令（服务端成功后才 `refresh()`）。这样"看到的就是
+ * 已保存的"，不会出现"勾了但没保存"的第二种状态。
+ */
+function createReleasesController(edit, view) {
+  let submitting = false
+  let statusElement = null
+
+  function setStatus(text, tone = 'info') {
+    if (statusElement === null) return
+    statusElement.textContent = text
+    statusElement.dataset.tone = tone
+    statusElement.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
+  }
+
+  async function toggle(end, dof) {
+    if (submitting) return
+    const cell = edit.ends?.[end]?.[dof]
+    if (cell === undefined) return
+    if (cell.disabled) {
+      const message = cell.title ?? blockedNotice('property-apply')
+      setStatus(message, 'error')
+      try {
+        view?.api?.notify?.(message, 'info')
+      } catch {
+        // 通知条不可用：行内状态已经写清原因。
+      }
+      return
+    }
+    if (!canEditModel(view, 'property-apply')) {
+      const message = blockedNotice('property-apply')
+      setStatus(message, 'error')
+      return
+    }
+    // 半选（多选部分释放）点一下 = 全部勾上；已全选则全部取消。
+    const target = cell.checked !== true
+    const updates = edit.members.map((member) => {
+      const ends = memberReleaseDofs(member)
+      const set = new Set(ends[end])
+      if (target) set.add(dof)
+      else set.delete(dof)
+      ends[end] = RELEASE_DOFS.filter((candidate) => set.has(candidate))
+      return { id: member.id, releases: releaseDocumentValue(ends) }
+    })
+
+    submitting = true
+    try {
+      for (const update of updates) {
+        const result = await submitMemberReleases(view, update.id, update.releases)
+        if (!result.ok) {
+          // 多选时前面几根可能已经写入：不谎称"全部失败"，只显示服务端原因。
+          setStatus(result.error.message, 'error')
+          return
+        }
+      }
+      setStatus(t('workbench.properties.releases.saved'), 'info')
+      view?.refresh?.()
+    } finally {
+      submitting = false
+    }
+  }
+
+  return {
+    toggle,
+    bindStatus(element) {
+      statusElement = element
+    },
+  }
+}
+
+/**
+ * 端部释放区块：两列（i / j 端）× 6 个复选框。
+ *
+ * 禁用态**保留控件**并给 tooltip（机构规则 / 模型锁）：复选框仍然可见，
+ * 用户能看到"这一端为什么不能勾"，而不是猜功能是不是没做。
+ */
+export function renderReleasesEditor(edit, view) {
+  if (edit === undefined || edit === null) return null
+  const controller = createReleasesController(edit, view)
+  const header = h(
+    'tr',
+    null,
+    h('th', { style: RELEASES_HEAD_STYLE }, ''),
+    h('th', { style: RELEASES_HEAD_STYLE }, t('workbench.properties.releases.end-i')),
+    h('th', { style: RELEASES_HEAD_STYLE }, t('workbench.properties.releases.end-j')),
+  )
+  const body = RELEASE_DOFS.map((dof) => {
+    const cells = ['i', 'j'].map((end) => {
+      const cell = edit.ends[end][dof]
+      return h(
+        'td',
+        { style: RELEASES_CELL_STYLE },
+        h('input', {
+          type: 'checkbox',
+          class: 'bio-release-checkbox',
+          checked: cell.checked === true,
+          indeterminate: cell.mixed === true,
+          disabled: cell.disabled === true,
+          title: typeof cell.title === 'string' ? cell.title : '',
+          dataset: { role: 'release-checkbox', end, dof },
+          onChange: () => controller.toggle(end, dof),
+        }),
+      )
+    })
+    return h(
+      'tr',
+      { dataset: { dof } },
+      h('td', { style: RELEASES_LABEL_STYLE }, t(`workbench.properties.releases.dof.${dof}`)),
+      ...cells,
+    )
+  })
+
+  return h(
+    'section',
+    { class: 'bio-properties-releases', dataset: { role: 'releases' } },
+    h('h4', { style: SUBHEADING_STYLE }, t('workbench.properties.releases.title')),
+    h('p', { style: NOTE_STYLE }, t('workbench.properties.releases.hint')),
+    h(
+      'table',
+      { style: RELEASES_TABLE_STYLE, dataset: { role: 'releases-table' } },
+      h('thead', null, header),
+      h('tbody', null, ...body),
+    ),
+    h('p', {
+      style: RELEASES_STATUS_STYLE,
+      dataset: { role: 'release-status' },
+      ref: (element) => controller.bindStatus(element),
+    }),
+    edit.note === undefined
+      ? null
+      : h(
+          'p',
+          { class: 'bio-releases-note', dataset: { role: 'release-note' } },
+          edit.note,
+        ),
+  )
+}
+
 /**
  * 纯函数：视图状态 → 属性表数据。
  *
@@ -1234,10 +1560,14 @@ export function buildProperties(view) {
   const multiMembers = Array.isArray(selectionSet?.members) ? selectionSet.members : []
   const multiNodes = Array.isArray(selectionSet?.nodes) ? selectionSet.nodes : []
   if (multiMembers.length + multiNodes.length > 1) {
-    return buildMultiSelectionProperties(document, {
-      members: multiMembers,
-      nodes: multiNodes,
-    })
+    return buildMultiSelectionProperties(
+      document,
+      {
+        members: multiMembers,
+        nodes: multiNodes,
+      },
+      view,
+    )
   }
 
   const selection = view?.selection
@@ -1356,6 +1686,13 @@ export function buildProperties(view) {
       .filter((item) => item !== undefined)
     const moreRows = rows.filter((item) => !highLabels.includes(item.label))
 
+    // 端部释放：只对 frame 类构件出现（板 / 墙 / 基础没有这个入口）。
+    // 锁定态仍显示区块，但复选框禁用并给出可操作原因——藏起来会让用户
+    // 以为功能缺失（与模型锁"不删按钮"的既有语义一致）。
+    const releasesEdit = isFrameMemberKind(member.kind)
+      ? buildMemberReleasesEdit(view, [member])
+      : undefined
+
     const memberName =
       typeof member.name === 'string' && member.name.length > 0 ? ` · ${member.name}` : ''
     return {
@@ -1367,6 +1704,7 @@ export function buildProperties(view) {
       highRows,
       moreRows,
       ...(orientation === undefined ? {} : { orientationEdit: orientation }),
+      ...(releasesEdit === undefined ? {} : { releasesEdit }),
     }
   }
 
@@ -2097,6 +2435,7 @@ export function renderProperties(view) {
       ),
     ),
     visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
+    renderReleasesEditor(properties.releasesEdit, view),
     properties.axesEdit === undefined
       ? null
       : renderSupportAxesEditor(properties.axesEdit, view),

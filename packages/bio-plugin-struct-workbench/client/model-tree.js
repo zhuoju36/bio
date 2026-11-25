@@ -63,6 +63,7 @@ import {
 import { requestIsolatedNodeDelete, requestSupportDelete } from './object-actions.js'
 import { createPanel } from './panel.js'
 import { deriveNodes, readPoint } from './nodes.js'
+import { hasMemberReleases } from './releases.js'
 import { activeMemberIdSet, readStages } from './stages.js'
 import { store as defaultStore } from './store.js'
 import { HEADING_STYLE, NOTE_STYLE } from './styles.js'
@@ -356,6 +357,9 @@ export function buildModelTree(view) {
     const detailParts = []
     const beta = betaText(member)
     if (beta !== undefined) detailParts.push(`β ${beta}`)
+    // 端部释放的"铰"标记：与属性面板同一份规范化（未知分量 / 空数组不算），
+    // 只写进已有的 detail 单行，不新增行、不改行高。
+    if (hasMemberReleases(member)) detailParts.push(t('workbench.tree.released'))
     const behavior = member?.behavior
     if (behavior === 'load-only') detailParts.push(t('workbench.tree.load-only-shell'))
     return {

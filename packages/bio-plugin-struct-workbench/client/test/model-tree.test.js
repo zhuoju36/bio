@@ -95,6 +95,28 @@ test('模型树：结点由构件控制点按容差合并派生（6 个唯一结
   )
 })
 
+test('模型树：带端部释放的构件行显示「铰」标记（只进 detail 单行，不新增行）', () => {
+  const document = sampleDocument()
+  document.members = document.members.map((member) =>
+    member.id === 3 ? { ...member, releases: { i: ['ry', 'rz'] } } : member,
+  )
+  const model = buildModelTree({ document })
+  const members = groupOf(model, 'members')
+  const released = members.items.find((item) => item.id === 3)
+  assert.match(released.detail ?? '', /铰/)
+  assert.doesNotMatch(members.items.find((item) => item.id === 1)?.detail ?? '', /铰/)
+  // 空数组 / 未知分量不算释放，不应出现假标记。
+  const cleared = sampleDocument()
+  cleared.members = cleared.members.map((member) =>
+    member.id === 3 ? { ...member, releases: { i: [], j: [] } } : member,
+  )
+  const clearedModel = buildModelTree({ document: cleared })
+  assert.doesNotMatch(
+    groupOf(clearedModel, 'members').items.find((item) => item.id === 3)?.detail ?? '',
+    /铰/,
+  )
+})
+
 test('模型树：构件与板墙分开；构件带截面徽标', () => {
   const model = buildModelTree({ document: sampleDocument() })
   const members = groupOf(model, 'members')
