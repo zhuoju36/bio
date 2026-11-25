@@ -1066,7 +1066,7 @@ test('功能区：标题可以是函数，refresh() 重新求值并更新文字�
   assert.equal(commandButton(harness.root, 'p.display'), button)
 })
 
-test('功能区：声明 checked 的命令有恒定勾选槽 —— 未勾选空串、勾选 ✓，宽度只由槽的 1em 决定', () => {
+test('功能区：勾选槽是 6px 圆点、在图标之前，勾选只切 is-on 不改宽度', () => {
   const harness = createHarness()
   let active = false
   harness.ribbon.registerCommand({
@@ -1081,12 +1081,42 @@ test('功能区：声明 checked 的命令有恒定勾选槽 —— 未勾选空
   const check = byClassOne(button, 'bio-ribbon-check')
   assert.ok(check !== undefined, '声明 checked 的命令必须有勾选槽')
   assert.equal(check.getAttribute('aria-hidden'), 'true')
-  assert.equal(check.textContent, '', '未勾选时槽文本必须是空串（不是省略槽）')
-  assert.equal(byClassOne(button, 'bio-ribbon-label')?.textContent, '显示荷载')
-  // 槽恒定占位：宽度是 1em（与内容无关），所以 ✓/空串互换不改变按钮宽度。
+  assert.equal(check.textContent, '', '槽里不写 ✓：圆点由 CSS 画')
+  assert.equal(check.childNodes.length, 0, '槽内没有文字/字形节点')
+  assert.equal(check.classList.contains('is-on'), false, '未勾选时没有 is-on')
+  assert.equal(button.getAttribute('aria-pressed'), 'false', '未勾选时按钮 aria-pressed=false')
+
+  // DOM 顺序：勾选槽 → 图标 → 文字。圆点在 icon 左侧，不夹在 icon 与文字之间。
+  const icon = byClassOne(button, 'bio-shell-ribbon-icon')
+  assert.ok(icon !== undefined)
+  const label = byClassOne(button, 'bio-ribbon-label')
+  assert.ok(label !== undefined)
+  assert.deepEqual(
+    [
+      button.childNodes.indexOf(check),
+      button.childNodes.indexOf(icon),
+      button.childNodes.indexOf(label),
+    ],
+    [0, 1, 2],
+    'DOM 顺序必须是 勾选槽 → 图标 → 文字',
+  )
+
+  // 槽恒定占位：宽度是 1em（与内容无关），所以圆点显隐不改变按钮宽度。
   assert.match(RIBBON_STYLES, /\.bio-ribbon-check \{[^}]*width:\s*1em/)
   assert.match(RIBBON_STYLES, /\.bio-ribbon-check \{[^}]*text-align:\s*center/)
-  // 大按钮（56×70）把槽绝对定位成左上角标，避免额外一行挤压标签。
+  // 圆点：::before 6px、圆形、accent 色，默认 opacity:0。
+  assert.match(RIBBON_STYLES, /\.bio-ribbon-check::before \{[^}]*width:\s*6px/)
+  assert.match(RIBBON_STYLES, /\.bio-ribbon-check::before \{[^}]*height:\s*6px/)
+  assert.match(RIBBON_STYLES, /\.bio-ribbon-check::before \{[^}]*border-radius:\s*50%/)
+  assert.match(
+    RIBBON_STYLES,
+    /\.bio-ribbon-check::before \{[^}]*background:\s*var\(--bio-ribbon-accent\)/,
+  )
+  assert.match(RIBBON_STYLES, /\.bio-ribbon-check::before \{[^}]*opacity:\s*0/)
+  // 勾选态只改透明度，规则里没有任何宽度/display 变化。
+  assert.match(RIBBON_STYLES, /\.bio-ribbon-check\.is-on::before \{[^}]*opacity:\s*1/)
+  assert.doesNotMatch(RIBBON_STYLES, /\.bio-ribbon-check\.is-on[^{]*\{[^}]*width:/)
+  // 大按钮（56×70）把槽绝对定位成图标左上角标，避免额外一行挤压标签。
   assert.match(
     RIBBON_STYLES,
     /\.bio-shell-ribbon-button\.is-large \.bio-ribbon-check \{[^}]*position:\s*absolute/,
@@ -1094,15 +1124,30 @@ test('功能区：声明 checked 的命令有恒定勾选槽 —— 未勾选空
 
   active = true
   harness.ribbon.refresh()
-  assert.equal(check.textContent, '✓')
+  assert.equal(check.classList.contains('is-on'), true, '勾选时槽带 is-on')
+  assert.equal(check.textContent, '', '勾选态也不写文字')
+  assert.equal(button.getAttribute('aria-pressed'), 'true')
   assert.equal(button.textContent?.includes('显示荷载'), true)
-  // 标签节点与按钮节点都不重建，勾选只换槽里的一个字。
+  // 标签节点与按钮节点都不重建，勾选只切槽的 class。
   assert.equal(byClassOne(button, 'bio-ribbon-label')?.textContent, '显示荷载')
+  assert.equal(commandButton(harness.root, 'p.toggle'), button)
+  assert.equal(button.childNodes.length, 3)
+
+  // 连续 refresh：class 保持、DOM 顺序与节点数不变（真实宽度由 p62 真机脚本量）。
+  harness.ribbon.refresh()
+  harness.ribbon.refresh()
+  assert.equal(check.classList.contains('is-on'), true)
+  assert.deepEqual(
+    [button.childNodes.indexOf(check), button.childNodes.indexOf(icon), button.childNodes.indexOf(label)],
+    [0, 1, 2],
+  )
   assert.equal(commandButton(harness.root, 'p.toggle'), button)
 
   active = false
   harness.ribbon.refresh()
-  assert.equal(check.textContent, '', '取消勾选必须把槽清空，而不是删掉槽')
+  assert.equal(check.classList.contains('is-on'), false, '取消勾选必须去掉 is-on，而不是删掉槽')
+  assert.equal(check.textContent, '')
+  assert.equal(button.getAttribute('aria-pressed'), 'false')
 })
 
 test('功能区：未声明 checked 的命令没有勾选槽，渲染与从前一致（图标 + 文字两个节点）', () => {
@@ -1139,7 +1184,8 @@ test('功能区：refresh() 同时更新标签与勾选槽，且不重建按钮'
   active = true
   harness.ribbon.refresh()
   assert.equal(byClassOne(button, 'bio-ribbon-label')?.textContent, '隐藏荷载')
-  assert.equal(check.textContent, '✓')
+  assert.equal(check.classList.contains('is-on'), true)
+  assert.equal(check.textContent, '')
   assert.equal(commandButton(harness.root, 'p.both'), button)
 })
 
@@ -1160,11 +1206,14 @@ test('功能区：checked() 抛错 → 按未勾选渲染并只告警一次（�
   assert.ok(button !== undefined)
   const check = byClassOne(button, 'bio-ribbon-check')
   assert.ok(check !== undefined)
-  assert.equal(check.textContent, '✓')
+  assert.equal(check.classList.contains('is-on'), true)
+  assert.equal(button.getAttribute('aria-pressed'), 'true')
 
   broken = true
   harness.ribbon.refresh()
-  assert.equal(check.textContent, '', '求值失败按未勾选渲染，按钮仍在')
+  assert.equal(check.classList.contains('is-on'), false, '求值失败按未勾选渲染，按钮仍在')
+  assert.equal(check.textContent, '')
+  assert.equal(button.getAttribute('aria-pressed'), 'false')
   const warningsBefore = harness.warnings.filter((message) => message.includes('checked() 抛错')).length
   assert.equal(warningsBefore, 1)
 
