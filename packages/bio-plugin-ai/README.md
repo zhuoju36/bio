@@ -109,7 +109,7 @@ export MOONSHOT_API_KEY="sk-..."          # 也接受 KIMI_API_KEY
 ## 测试
 
 ```
-node --test packages/bio-plugin-ai/test/*.test.js       # 12 个：工具调用循环
+node --test packages/bio-plugin-ai/test/*.test.js       # 17 个：工具调用循环
 node --test packages/bio-plugin-ai/src/*.test.ts        # 17 个：返回体归一化 + 服务商解析
 node --test packages/bio-plugin-ai/client/test/*.test.js # 10 个：面板 DOM 与状态栏
 ```
