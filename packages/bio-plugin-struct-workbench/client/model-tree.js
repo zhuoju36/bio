@@ -865,8 +865,10 @@ function ensureRowSpans(element, ownerDocument) {
  * 字号 12px：与功能区小按钮标题（`.bio-shell-ribbon-button.is-small` 12px）
  * 对齐，树行不会再比 ribbon 文字重。缩进 10 / 34 / 56px：一层子项比组头多
  * 24px，展开后子行与组标题一眼分得开（16px 时两者容易混）。
+ *
+ * 导出只为单测能直接断言字号/缩进（行工厂内联在虚拟列表回调里，不好单独取行）。
  */
-function applyRowBox(element, depth) {
+export function applyRowBox(element, depth) {
   const style = element.style
   style.display = 'flex'
   style.alignItems = 'center'

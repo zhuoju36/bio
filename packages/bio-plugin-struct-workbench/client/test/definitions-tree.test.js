@@ -64,7 +64,7 @@ function withWindow(run) {
 
 /* ───────────────────────── 组位置 / 计数 / 副标题 ───────────────────────── */
 
-test('模型树：截面/材料组紧随构件与板墙，计数徽标是定义数量', () => {
+test('模型树：材料/截面组放最前（材料先于截面），计数徽标是定义数量', () => {
   const model = buildModelTree({
     document: sampleDocument(),
     definitionsUsage: USAGE,
@@ -72,11 +72,11 @@ test('模型树：截面/材料组紧随构件与板墙，计数徽标是定义�
   assert.deepEqual(
     model.groups.map((group) => group.key),
     [
+      'materials',
+      'sections',
       'nodes',
       'members',
       'slabs',
-      'sections',
-      'materials',
       'supports',
       'constraints',
       'prestress',

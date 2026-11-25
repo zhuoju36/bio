@@ -72,11 +72,11 @@ test('英文渲染：模型树的分组名 / 摘要 / 空态', () => {
     assert.deepEqual(
       tree.groups.map((group) => group.label),
       [
+        en('workbench.tree.materials'),
+        en('workbench.tree.sections'),
         en('workbench.tree.nodes'),
         en('workbench.tree.members'),
         en('workbench.tree.slabs'),
-        en('workbench.tree.sections'),
-        en('workbench.tree.materials'),
         en('workbench.tree.supports'),
         en('workbench.tree.constraints'),
         en('workbench.tree.prestress'),
