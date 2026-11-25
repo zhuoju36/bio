@@ -739,3 +739,65 @@ export function internalForceSamples(localEndForces, elementId, component, sampl
   }
   return { stations, error: null, maxAbs }
 }
+
+/**
+ * 线性内力图桩号 → 只保留**外形等价**的最少桩号。
+ *
+ * 为什么需要：内力图对每根构件默认采 11 个桩号（10 个四边形、20 个三角形）。
+ * 但 frame3d 在无跨间荷载时的内力沿杆长**线性变化**，11 个桩号落在同一条直线
+ * 上——10 段折线画出来与 1 段完全重合，只是三角形数多 10 倍。9800 根构件
+ * 在无 GPU 的验收浏览器里，这 196k 个三角形的光栅化/三角形装配就是切换视图
+ * 十几秒长任务的主体。
+ *
+ * 规则（与 `internalForceFlag` 的绘制口径逐点等价）：
+ *  - 先验证桩号确实共线（用相对容差；不共线 → **原样返回**，给未来带跨间
+ *    荷载的非线性分布留正确退路，不猜）；
+ *  - 颜色只看内力符号（`flagColor` 正/负两色，0 算正），所以同号段可以压成
+ *    两个端点；
+ *  - 若中间发生符号翻转，保留**翻转前后的两个原桩号**：三角带在该段仍是
+ *    原来的颜色渐变，翻转位置与逐点绘制一致（不在解析零点另造顶点）。
+ *
+ * @param {readonly {s:number, value:number}[]|null|undefined} stations
+ * @returns {{s:number, value:number}[]}
+ */
+export function compressLinearStations(stations) {
+  if (!Array.isArray(stations) || stations.length <= 2) return Array.isArray(stations) ? stations : []
+  const valid = []
+  for (const station of stations) {
+    if (station === null || typeof station !== 'object') continue
+    if (!Number.isFinite(station.s) || !Number.isFinite(station.value)) continue
+    valid.push({ s: station.s, value: station.value })
+  }
+  if (valid.length <= 2) return valid
+
+  const first = valid[0]
+  const last = valid[valid.length - 1]
+  const span = last.s - first.s
+  if (!(span > 0)) return valid
+  let maxAbs = 0
+  for (const station of valid) maxAbs = Math.max(maxAbs, Math.abs(station.value))
+  const tolerance = Math.max(1e-12, maxAbs * 1e-9)
+  for (const station of valid) {
+    const expected = first.value + ((last.value - first.value) * (station.s - first.s)) / span
+    if (Math.abs(station.value - expected) > tolerance) return valid
+  }
+
+  // flagColor 的符号：value >= 0 为“正”。沿途最多翻转一次（线性函数）。
+  let previousSign = first.value >= 0 ? 1 : -1
+  let flipAt = -1
+  for (let index = 1; index < valid.length; index += 1) {
+    const sign = valid[index].value >= 0 ? 1 : -1
+    if (sign !== previousSign) {
+      flipAt = index - 1
+      break
+    }
+    previousSign = sign
+  }
+  if (flipAt < 0) return [first, last]
+  const kept = [first, valid[flipAt], valid[flipAt + 1], last]
+  const unique = []
+  for (const station of kept) {
+    if (unique.length === 0 || unique[unique.length - 1].s !== station.s) unique.push(station)
+  }
+  return unique
+}

@@ -13,6 +13,7 @@ import {
   arrowLength,
   buildEndForceIndex,
   buildMemberForceIndex,
+  compressLinearStations,
   expandCaseLoads,
   forceViewFor,
   formatMagnitude,
@@ -556,4 +557,79 @@ test('buildMemberForceIndex：缺 stations / null / 非对象条目跳过，不�
   assert.deepEqual(index.get(3).stations, [])
   // 非数组入参（老数据/坏数据）给空索引，而不是抛 TypeError。
   assert.equal(buildMemberForceIndex(null, 'Mz').size, 0)
+})
+
+/* ───────────── 线性内力图桩号压缩（外观等价的三角形削减） ───────────── */
+
+function linearStations(first, last, count = 11) {
+  return Array.from({ length: count }, (_, index) => {
+    const s = index / (count - 1)
+    return { s, value: first + (last - first) * s }
+  })
+}
+
+test('compressLinearStations：同号线压成两个端点', () => {
+  const dense = linearStations(-50, -30)
+  const compressed = compressLinearStations(dense)
+  assert.deepEqual(compressed, [dense[0], dense[10]])
+})
+
+test('compressLinearStations：符号翻转保留翻转前后的两个原桩号', () => {
+  // -50 → +50：第 5 个桩号 s=0.5 恰好为 0（“正”），第 6 个为负；翻转在 4→5。
+  const dense = linearStations(-50, 50)
+  const compressed = compressLinearStations(dense)
+  assert.deepEqual(
+    compressed.map((station) => station.s),
+    [0, 0.4, 0.5, 1],
+  )
+  // 端点/翻转点都来自原桩号（不另造 s=0.5 的解析零点之外的顶点）。
+  for (const station of compressed) {
+    assert.ok(dense.some((candidate) => candidate.s === station.s && candidate.value === station.value))
+  }
+})
+
+test('compressLinearStations：零端点按 flagColor 的正号口径处理', () => {
+  // 0 → +30：0 算正，全程同号 → 两端点。
+  assert.deepEqual(
+    compressLinearStations(linearStations(0, 30)).map((station) => station.s),
+    [0, 1],
+  )
+  // 0 → −30：0 算正、之后为负 → 保留 0、0.1 两个原桩号，再压到末端。
+  const compressed = compressLinearStations(linearStations(0, -30))
+  assert.deepEqual(compressed.map((station) => station.s), [0, 0.1, 1])
+})
+
+test('compressLinearStations：不共线的采样原样返回（给非线性分布留退路）', () => {
+  // 二次分布（跨间荷载的真实形状）：压缩会改变外形，必须原样返回。
+  const curved = Array.from({ length: 11 }, (_, index) => {
+    const s = index / 10
+    return { s, value: 40 * (s - 0.5) ** 2 - 20 }
+  })
+  const compressed = compressLinearStations(curved)
+  assert.equal(compressed.length, curved.length)
+  assert.deepEqual(compressed, curved)
+})
+
+test('compressLinearStations：2 个及以下/畸形输入不抛异常', () => {
+  const two = [
+    { s: 0, value: 1 },
+    { s: 1, value: 2 },
+  ]
+  assert.equal(compressLinearStations(two), two)
+  assert.deepEqual(compressLinearStations(null), [])
+  assert.deepEqual(compressLinearStations(undefined), [])
+  const dirty = [{ s: 0, value: 1 }, null, { s: 0.5, value: Number.NaN }, { s: 1, value: 2 }]
+  assert.deepEqual(compressLinearStations(dirty), [
+    { s: 0, value: 1 },
+    { s: 1, value: 2 },
+  ])
+})
+
+test('compressLinearStations：同号 11 桩号的三角带顶点数从 22 降到 4', () => {
+  // 外观等价的直接证据：同一根构件，压缩前后的旗面在两端与所有原桩号处重合，
+  // 三角形数从 20 降到 2。
+  const dense = linearStations(-50, -30)
+  const compressed = compressLinearStations(dense)
+  assert.equal(dense.length, 11)
+  assert.equal(compressed.length, 2)
 })
