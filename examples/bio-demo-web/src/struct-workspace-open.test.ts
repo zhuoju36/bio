@@ -200,9 +200,18 @@ test('打开：清空 → 取完整文档 → editable 打开 → 重读快照�
     calls.map((call) => `${call.method} ${call.url}`),
     ['GET /api/state?workspace=portal-frame', 'POST /api/struct/open'],
   )
-  const posted = JSON.parse(calls[1]?.body ?? '{}') as { document?: unknown; mode?: unknown }
+  const posted = JSON.parse(calls[1]?.body ?? '{}') as {
+    document?: unknown
+    mode?: unknown
+    workspace?: unknown
+  }
   assert.equal(posted.mode, 'editable', '打开模式必须是 editable：坏文档要能进编辑器')
   assert.deepEqual(posted.document, document, 'POST 的 document 必须是完整 ProjectDocument')
+  assert.equal(
+    posted.workspace,
+    'portal-frame',
+    '打开请求必须带上 workspace：服务端据此登记归属，磁盘项目保存才知道写回哪个目录',
+  )
 
   // 数据源动作：先清空（不显示上一个工作区的树），打开后再 reload。
   assert.deepEqual(source.calls, ['reset', 'reload'])

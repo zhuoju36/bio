@@ -1046,6 +1046,9 @@ export const workbenchMessages = {
     'workbench.file.opened-disabled-notify': "文档已打开，但求解已禁用：{details}",
     'workbench.file.migrated': "文档格式已从 v{version} 自动升级。",
     'workbench.file.saved-to-disk': "已保存到磁盘：{name}",
+    'workbench.file.saved-to-project': "已保存到项目目录",
+    'workbench.file.saved-to-project-notify': "已保存到项目目录：{path}",
+    'workbench.file.workspace-save-bad-response': "保存到项目目录的响应格式不正确（缺少 saved 字段）；请检查服务端版本。",
     'workbench.file.saved': "已保存 {name}",
     'workbench.file.saved-as': "已另存为 {name}",
     'workbench.file.saved-as-not-switched': "已另存为 {name}（工作台未切换）",
@@ -2158,6 +2161,9 @@ export const workbenchMessages = {
     'workbench.file.opened-disabled-notify': "Document opened, but solving is disabled: {details}", // needs-review
     'workbench.file.migrated': "Document format was upgraded automatically from v{version}.", // needs-review
     'workbench.file.saved-to-disk': "Saved to disk: {name}", // needs-review
+    'workbench.file.saved-to-project': "Saved to the project folder", // needs-review
+    'workbench.file.saved-to-project-notify': "Saved to the project folder: {path}", // needs-review
+    'workbench.file.workspace-save-bad-response': "The save-to-project response is malformed (missing the saved field); check the server version.", // needs-review
     'workbench.file.saved': "Saved {name}", // needs-review
     'workbench.file.saved-as': "Saved as {name}", // needs-review
     'workbench.file.saved-as-not-switched': "Saved as {name} (the workbench did not switch)", // needs-review

@@ -67,6 +67,12 @@ import { buildStateResponse } from './src/state.ts'
 import { createInFlight } from './src/in-flight.ts'
 import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
 import {
+  WorkspaceProjectError,
+  createProjectWorkspace,
+  discoverProjectWorkspaces,
+} from './src/workspace-projects.ts'
+import { saveWorkspaceDocument } from './src/workspace-save.ts'
+import {
   documentJsonResponse,
   documentOpenResponse,
   documentValidateResponse,
@@ -387,6 +393,7 @@ const stateResponses = createInFlight((workspaceId: string) => {
   const payload = buildStateResponse(workspaceId, {}, {
     workbench: host.ctx,
     session: documentSession,
+    workspaceRoot: WORKSPACE_ROOT,
   })
   const cpu = process.cpuUsage(cpuStarted)
   stateBuildCount += 1
@@ -413,7 +420,121 @@ const server = createServer(async (request, response) => {
   try {
     // ── API ──────────────────────────────────────────────────
     if (url.pathname === '/api/workspaces') {
-      json(response, 200, { workspaces: listWorkspaces() })
+      // 夹具 + 磁盘项目：夹具是演示数据，磁盘项目是 `WORKSPACE_ROOT` 下真正
+      // 存得住的项目。发现失败（根目录不存在等）只影响磁盘部分——夹具仍要能
+      // 打开，所以记一条日志后返回夹具，而不是让整个列表 500。
+      let projects: readonly unknown[] = []
+      try {
+        projects = discoverProjectWorkspaces(WORKSPACE_ROOT)
+      } catch (error) {
+        console.warn(
+          `[bio-demo] 扫描磁盘工作区失败（${WORKSPACE_ROOT}）：` +
+            (error instanceof Error ? error.message : String(error)),
+        )
+      }
+      json(response, 200, { workspaces: [...listWorkspaces(), ...projects] })
+      return
+    }
+
+    /**
+     * 新建磁盘项目：`parent/name` 目录 + `project.json`。
+     *
+     * 只有 POST；返回 `{ id, name, path }`，失败按 `WorkspaceProjectError` 的
+     * `status` 映射，message 原样给界面（可操作：同名/非法名/父目录不存在/越界）。
+     */
+    if (url.pathname === '/api/workspace/create' && request.method === 'POST') {
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: {
+            code: 'workspace-project-invalid',
+            message: '请求体不是合法 JSON；需要 {"parent":"相对路径","name":"项目名"}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+        json(response, 400, {
+          error: {
+            code: 'workspace-project-invalid',
+            message: '请求体必须是 JSON 对象：{"parent":"相对路径","name":"项目名"}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      const fields = payload as { readonly parent?: unknown; readonly name?: unknown }
+      try {
+        json(
+          response,
+          200,
+          createProjectWorkspace(WORKSPACE_ROOT, {
+            parent: fields.parent,
+            name: fields.name,
+          }),
+        )
+      } catch (error) {
+        if (error instanceof WorkspaceProjectError) {
+          json(response, error.status, {
+            error: {
+              code: error.code,
+              message: error.message,
+              ...(error.field === undefined ? {} : { field: error.field }),
+            },
+          })
+          return
+        }
+        throw error
+      }
+      return
+    }
+
+    /**
+     * 把工作台当前文档写回**当前磁盘项目**的 `project.json`。
+     *
+     * 非磁盘项目（夹具 / 外部打开的文件）返回 200 + `{ saved:false, reason }`：
+     * 这不是错误，客户端据此走既有的 picker/下载回落。真正的失败（没有文档、
+     * 磁盘写失败）才用 400/500 + 可读 message。
+     */
+    if (url.pathname === '/api/workspace/save' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），没有可保存的文档。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const outcome = saveWorkspaceDocument({
+        root: WORKSPACE_ROOT,
+        session: documentSession,
+        workbench: host.ctx,
+      })
+      if (outcome.ok) {
+        json(
+          response,
+          200,
+          outcome.saved
+            ? { saved: true, path: outcome.path }
+            : { saved: false, reason: outcome.reason },
+        )
+        return
+      }
+      json(response, outcome.status, {
+        error: {
+          code: outcome.code,
+          message: outcome.message,
+          ...(outcome.field === undefined ? {} : { field: outcome.field }),
+        },
+      })
       return
     }
 
@@ -1150,8 +1271,16 @@ const server = createServer(async (request, response) => {
       // 打开会**换掉**工作台里的文档：先留一份旧的，供"替换模型后 Ctrl+Z"恢复
       // （撤销点的判定在 `DocumentSession.recordOpen` 里：切工作区不留撤销点）。
       const previous = readWorkbenchDocument(host.ctx)
+      // 请求里的 workspace 只用于归属登记（openRequest 本身不读它）：宿主打开
+      // 磁盘项目时靠它把「工作台里这份文档属于哪个工作区」告诉会话，否则
+      // /api/workspace/save 只能沿用上一次的归属，可能写错项目目录。
+      const requestedWorkspace =
+        typeof payload.workspace === 'string' && payload.workspace !== ''
+          ? payload.workspace
+          : undefined
       const attempt = openRequest(host.ctx.structAnalysis, payload, {
-        opened: (document) => documentSession.recordOpen(previous, document),
+        opened: (document) =>
+          documentSession.recordOpen(previous, document, requestedWorkspace),
       })
       // 失败响应已经带 `{ ok: false, error, issues }`，与 solve 的错误风格一致：
       // 错误消息原样透出，不在这里改写成笼统的 500。
@@ -1636,7 +1765,7 @@ const server = createServer(async (request, response) => {
           },
           // 与 `/api/state` 共用同一份归属登记：求解读的文档必须就是画布/面板
           // 正在显示的那份，否则"生成后求解还是旧模型"会从另一条路回来。
-          { session: documentSession },
+          { session: documentSession, workspaceRoot: WORKSPACE_ROOT },
         )
         // 求解响应可能很大（网架 8.8 MB）；只在这里做传输压缩，其它端点
         // 仍走 `json()`——压缩只影响字节，解压后就是同一个 JSON。
@@ -1791,7 +1920,7 @@ const server = createServer(async (request, response) => {
           ...(typeof payload.caseName === 'string' && payload.caseName !== ''
             ? { caseName: payload.caseName }
             : {}),
-        })
+        }, { session: documentSession, workspaceRoot: WORKSPACE_ROOT })
         // 与上面那条求解路由同口径：大响应 gzip，小响应/不支持 gzip 原样。
         const encoded = encodeSolveResponse(solved, request.headers['accept-encoding'])
         response.writeHead(200, encoded.headers)

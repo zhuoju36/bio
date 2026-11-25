@@ -222,11 +222,15 @@ export function createShell(options: ShellOptions): Shell {
 
   const shellEl = h('div', 'bio-shell')
 
-  // ── 左栏（平台所有：工作区/设置 + 插件面板） ──────────────────
+  // ── 左栏（平台所有：工作区 + 插件面板） ──────────────────────
   //
   // 品牌字标（`options.title`）已移到功能区选项卡条的最左侧（Office 那种
   // "产品名 + 选项卡"排法），副标题也不再显示（只留作 tooltip）。左栏顶部
-  // 因此只剩工作区选择器 + 设置/收起按钮，省下的高度归结构树。
+  // 因此只剩工作区选择器 + 收起按钮，省下的高度归结构树。
+  //
+  // 设置入口**不在这里**：它已经作为 Ribbon「文件」选项卡「系统」组的大按钮
+  // 由宿主注册（`shell.openSettings()` 仍是公开方法）。左栏放不下第二个
+  // 平台级动作，而 Office/SAP2000 的文件级设置也都在「文件」里。
   const leftRoot = h('aside', 'bio-slot bio-slot-left')
   leftRoot.dataset['slot'] = 'left'
 
@@ -234,10 +238,6 @@ export function createShell(options: ShellOptions): Shell {
   const workspaceSelect = h('select', 'bio-workspace-select')
   workspaceSelect.addEventListener('change', () => selectWorkspace(workspaceSelect.value))
   const railActions = h('div', 'bio-rail-actions')
-  const settingsButton = h('button', 'bio-icon-button', '⚙')
-  settingsButton.type = 'button'
-  settingsButton.title = t('settings.title')
-  settingsButton.addEventListener('click', () => openSettings())
   const leftCollapseButton = h('button', 'bio-icon-button', '−')
   leftCollapseButton.type = 'button'
   leftCollapseButton.title = t('panel.collapse', {
@@ -245,7 +245,7 @@ export function createShell(options: ShellOptions): Shell {
     shortcut: SHORTCUT_LABELS.left,
   })
   leftCollapseButton.addEventListener('click', () => toggleCollapsed('left'))
-  railActions.append(settingsButton, leftCollapseButton)
+  railActions.append(leftCollapseButton)
   railTop.append(workspaceSelect, railActions)
 
   const leftActivity = h('nav', 'bio-left-activity')
@@ -558,7 +558,6 @@ export function createShell(options: ShellOptions): Shell {
    * 统一处理），要么是注册时快照——那是插件自己的决定，外壳不替它猜。
    */
   const applyStaticTexts = (): void => {
-    settingsButton.title = t('settings.title')
     leftCollapseButton.title = t('panel.collapse', {
       label: slotLabel('left'),
       shortcut: SHORTCUT_LABELS.left,

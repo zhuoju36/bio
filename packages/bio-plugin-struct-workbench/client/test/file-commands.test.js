@@ -139,8 +139,13 @@ const DEFAULT_DOCUMENT_TEXT = JSON.stringify(
 )
 
 function createClient(overrides = {}) {
-  const calls = { open: [], validate: [], results: [], cases: 0, model: 0 }
+  const calls = { open: [], validate: [], results: [], cases: 0, model: 0, workspaceSave: 0 }
   const client = {
+    // 缺省：当前不是磁盘项目 → 命令走既有的 picker/下载回落（既有用例的前提）。
+    async saveWorkspaceProject() {
+      calls.workspaceSave += 1
+      return { ok: true, saved: false, reason: 'not-workspace-project' }
+    },
     async getDocument() {
       return { ok: true, text: DEFAULT_DOCUMENT_TEXT, fileName: '门式刚架.bio.json' }
     },
@@ -465,6 +470,118 @@ test('保存：没有文档时 409 的服务端 message 原样显示', async () 
   assert.deepEqual(apiHarness.notifications, [{ message, kind: 'error' }])
   assert.equal(apiHarness.statuses.at(-1), `保存失败：${message}`)
   assert.equal(saver.calls.length, 0)
+})
+
+test('保存：磁盘项目 saved:true → 不取文档/不下载，状态「已保存到项目目录」', async () => {
+  let getDocumentCalls = 0
+  const client = createClient({
+    async getDocument() {
+      getDocumentCalls += 1
+      return { ok: true, text: DEFAULT_DOCUMENT_TEXT, fileName: '门式刚架.bio.json' }
+    },
+    async saveWorkspaceProject() {
+      return { ok: true, saved: true, path: '测试项目/project.json' }
+    },
+  })
+  const saver = createSaver()
+  const downloader = createDownloader()
+  const { controller, apiHarness } = buildHarness({
+    client,
+    writeFile: saver,
+    downloadFile: downloader,
+  })
+  assert.equal(await controller.save(), true)
+  assert.equal(getDocumentCalls, 0, '已写回项目目录就不该再取 document.json')
+  assert.equal(saver.calls.length, 0, '不该走浏览器写盘')
+  assert.equal(downloader.calls.length, 0, '不该下载')
+  assert.deepEqual(apiHarness.notifications, [
+    { message: '已保存到项目目录：测试项目/project.json', kind: 'info' },
+  ])
+  assert.equal(apiHarness.statuses.at(-1), '已保存到项目目录')
+})
+
+test('保存：workspace/save 返回 saved:false → 回落既有 picker/下载路径', async () => {
+  let savedCalls = 0
+  const client = createClient({
+    async saveWorkspaceProject() {
+      savedCalls += 1
+      return { ok: true, saved: false, reason: 'not-workspace-project' }
+    },
+  })
+  const saver = createSaver({ mode: 'picker', pickerAvailable: true })
+  const { controller, apiHarness } = buildHarness({ client, writeFile: saver })
+  assert.equal(await controller.save(), true)
+  assert.equal(savedCalls, 1, '先问一次 workspace/save')
+  assert.equal(saver.calls.length, 1, '不是磁盘项目才走既有写盘')
+  assert.equal(saver.calls[0].text, DEFAULT_DOCUMENT_TEXT)
+  assert.match(apiHarness.notifications.at(-1).message, /已保存到磁盘/u)
+})
+
+test('保存：workspace/save 500 → 服务端 message 原样显示，不回落下载', async () => {
+  const message = '保存到项目目录失败（测试项目/project.json）：EACCES: permission denied'
+  const client = createClient({
+    async saveWorkspaceProject() {
+      return { ok: false, status: 500, message }
+    },
+  })
+  const saver = createSaver()
+  const downloader = createDownloader()
+  const { controller, apiHarness } = buildHarness({ client, writeFile: saver, downloadFile: downloader })
+  assert.equal(await controller.save(), false)
+  assert.deepEqual(apiHarness.notifications, [{ message, kind: 'error' }])
+  assert.equal(apiHarness.statuses.at(-1), `保存失败：${message}`)
+  assert.equal(saver.calls.length, 0, '写盘失败不能静默改下载')
+  assert.equal(downloader.calls.length, 0)
+})
+
+test('createFileClient.saveWorkspaceProject：saved:true 带 path；saved:false 带 reason', async () => {
+  const saved = createFetch({
+    '/api/workspace/save': makeResponse({ saved: true, path: '测试项目/project.json' }),
+  })
+  const client = createFileClient({ fetch: saved.fetch })
+  assert.deepEqual(await client.saveWorkspaceProject(), {
+    ok: true,
+    saved: true,
+    path: '测试项目/project.json',
+  })
+  assert.equal(saved.calls[0].options.method, 'POST')
+
+  const skipped = createFetch({
+    '/api/workspace/save': makeResponse({ saved: false, reason: 'not-workspace-project' }),
+  })
+  assert.deepEqual(await createFileClient({ fetch: skipped.fetch }).saveWorkspaceProject(), {
+    ok: true,
+    saved: false,
+    reason: 'not-workspace-project',
+  })
+})
+
+test('createFileClient.saveWorkspaceProject：500 取服务端 error.message；坏响应不猜成功', async () => {
+  const failed = createFetch({
+    '/api/workspace/save': makeResponse(
+      { error: { code: 'workspace-project-save-failed', message: '磁盘已满' } },
+      { status: 500 },
+    ),
+  })
+  const failure = await createFileClient({ fetch: failed.fetch }).saveWorkspaceProject()
+  assert.equal(failure.ok, false)
+  assert.equal(failure.status, 500)
+  assert.equal(failure.message, '磁盘已满')
+
+  // 200 但不是 JSON 对象：不能猜成"不是磁盘项目"（那会静默走下载），明确报错。
+  const malformed = createFetch({ '/api/workspace/save': makeResponse(null) })
+  const bad = await createFileClient({ fetch: malformed.fetch }).saveWorkspaceProject()
+  assert.equal(bad.ok, false)
+  assert.match(bad.message, /响应格式不正确/u)
+
+  // 200 + `{}`（缺 saved）按"不是磁盘项目"回落：端点旧版本/代理剥字段时下载
+  // 一份是安全行为，但绝不能报成"已保存到项目目录"。
+  const missing = createFetch({ '/api/workspace/save': makeResponse({}) })
+  assert.deepEqual(await createFileClient({ fetch: missing.fetch }).saveWorkspaceProject(), {
+    ok: true,
+    saved: false,
+    reason: '',
+  })
 })
 
 /* ────────────────────────────── 另存为 ────────────────────────────── */
