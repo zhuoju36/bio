@@ -19,7 +19,7 @@ import {
   openDialog,
 } from '/vendor/bio-ui/index.js'
 
-import { subscribeLocale } from '@zhuoju36/bio-i18n'
+import { subscribeLocale, t } from '@zhuoju36/bio-i18n'
 
 import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
 import { registerRibbonSkeleton } from './ribbon-skeleton.js'
@@ -345,6 +345,18 @@ async function assemble() {
     // 「分析 → 求解」/ F5 的入口：客户端插件按 `source.run` 找它（见 analysis-commands）。
     attachSolveBridge(structWorkbench)
 
+    /**
+     * 模型锁的**界面镜像**：插件是权威状态，宿主只读事件。
+     *
+     * 用途只有两处：状态栏一句持久提示；Ctrl+Z 在锁定时不调 `undo()`。
+     * 状态由工作台插件维护，宿主不反过来写。
+     */
+    let modelLocked = false
+    window.addEventListener('bio:struct-lock-changed', (event) => {
+      modelLocked = event?.detail?.locked === true
+      publishStatus()
+    })
+
     // ── Ctrl+Z：撤销"用生成结果替换当前模型"这一步 ──────────────────
     //
     // 生成对话框承诺了 Ctrl+Z。工作台 `open()` 是换文档（命令栈从零开始），
@@ -365,6 +377,11 @@ async function assemble() {
       }
       if (typeof structWorkbench.undo !== 'function') return
       event.preventDefault()
+      if (modelLocked) {
+        // 锁定期间撤销也是改文档：不发请求，给一句可读原因（含解锁路径）。
+        api.notify(t('status.modelLocked'), 'info')
+        return
+      }
       structWorkbench.undo().then(
         (result) => {
           if (result?.ok === true) {
@@ -425,7 +442,13 @@ async function assemble() {
           ? pluginStatusText
           : selectStatusText(pluginStatusText, workbenchStatusText)
       const marked = unsaved ? `${UNSAVED_TEXT}${text === '' ? '' : ` · ${text}`}` : text
-      if (marked !== '') shell.setStatus(marked)
+      // 锁定提示**持久**：只要锁还在，状态栏第一段就是它（不是 6 秒的
+      // 命令回声）。解锁后自动消失，不需要另一条"解锁成功"文案占位。
+      // 插件自己已经写过"模型已锁定…"时不再重复前缀（两条都是持久提示）。
+      const alreadyLocked = /模型已锁定|Model locked/.test(marked)
+      const lockedHint = modelLocked && !alreadyLocked ? t('status.modelLocked') : ''
+      const shown = lockedHint === '' || marked === '' ? `${lockedHint}${marked}` : `${lockedHint} · ${marked}`
+      if (shown !== '') shell.setStatus(shown)
     }
     api.setStatus = (text) => {
       pluginStatusText = typeof text === 'string' ? text : ''

@@ -24,6 +24,7 @@ import {
   linkWarnings,
   requestLinkEdit,
 } from './link-model.js'
+import { blockedNotice, canEditModel } from './model-lock.js'
 import { deriveNodes, findNode } from './nodes.js'
 import {
   localOffsetToGlobal,
@@ -336,6 +337,15 @@ export function formatGlobalOffsetPreview(global) {
  *   { ok: false, issues: readonly object[], error: { code: string, message: string } }>}
  */
 export async function submitMemberOrientation(view, memberId, patch) {
+  // 模型锁：属性应用是**写文档**的入口，锁定期间连 fetch 都不发。
+  // 面板的行内状态会显示同一句原因（`view.locked` 来自工作台 store 快照）。
+  if (!canEditModel(view, 'property-apply')) {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'model-locked', message: blockedNotice('property-apply') },
+    }
+  }
   const fetchImpl =
     typeof view?.api?.fetch === 'function' ? view.api.fetch : globalThis.fetch
   if (typeof fetchImpl !== 'function') {
@@ -577,6 +587,17 @@ function createOrientationController(orientation, view) {
 
   async function submit() {
     if (submitting) return
+    // 锁定期间保存按钮仍然可点（禁用会让用户以为功能缺失），点下去说明原因。
+    if (!canEditModel(view, 'property-apply')) {
+      const message = blockedNotice('property-apply')
+      setStatus(message, 'error')
+      try {
+        view?.api?.notify?.(message, 'info')
+      } catch {
+        // 通知条不可用：行内状态已经写清原因。
+      }
+      return
+    }
     clearInvalid()
     const draft = readDraft()
     if (!draft.ok) {

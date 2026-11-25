@@ -11,6 +11,7 @@
  */
 
 import { t } from './i18n.js'
+import { blockedNotice, canEditModel } from './model-lock.js'
 
 /** 工作台 → 视口：删除一个支座。`detail = { id, handled }`。 */
 export const SUPPORT_DELETE_EVENT = 'bio:struct-support-delete'
@@ -44,6 +45,18 @@ function confirmOrAllow(view, message) {
   }
 }
 
+/** 模型锁：树里的删除按钮可点，点下去说明原因；锁定期间不发任何写请求。 */
+function refuseWhenLocked(view, action) {
+  if (canEditModel(view, action)) return false
+  const message = blockedNotice(action)
+  try {
+    view?.api?.notify?.(message, 'info')
+  } catch {
+    // 通知条不可用：返回值已经告诉调用方"没删"。
+  }
+  return true
+}
+
 function dispatch(targetWindow, eventName, detail) {
   if (
     targetWindow === null ||
@@ -63,6 +76,7 @@ function dispatch(targetWindow, eventName, detail) {
  * @returns {boolean} 是否被视口接住并执行
  */
 export function requestSupportDelete(view, support, targetWindow = defaultWindow()) {
+  if (refuseWhenLocked(view, 'tree-delete')) return false
   const id = finiteNumber(support?.id)
   if (id === undefined || id <= 0 || !Number.isInteger(id)) return false
   if (!confirmOrAllow(view, t('workbench.support.delete-confirm', { id: String(id) }))) return false
@@ -81,6 +95,7 @@ export function requestSupportDelete(view, support, targetWindow = defaultWindow
  * @returns {boolean} 是否被视口接住并执行
  */
 export function requestIsolatedNodeDelete(view, item, targetWindow = defaultWindow()) {
+  if (refuseWhenLocked(view, 'tree-delete')) return false
   const index = finiteNumber(item?.index)
   if (index === undefined || index < 0 || !Number.isInteger(index)) return false
   if (

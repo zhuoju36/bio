@@ -72,6 +72,15 @@ export const structMessages = {
     'struct.model.support': '支座',
     'struct.model.drawing': '绘制中',
 
+    // ── 模型锁（消费工作台的会话级锁；视口只保留镜像） ────────────────
+    'struct.lock.blocked': '模型已锁定：解锁后才能{action}（工具栏「模型」页 → 解锁）。',
+    'struct.lock.action.draw': '绘制构件/节点/支座',
+    'struct.lock.action.delete': '删除对象',
+    'struct.lock.action.drag': '拖动/移动对象',
+    'struct.lock.action.duplicate': '复制对象',
+    'struct.lock.action.link': '创建或编辑连接',
+    'struct.lock.action.isolate': '创建孤立节点',
+
     // ── 连接（Link）：点画命令 + 刚度对话框 ──────────────────────────
     'struct.model.link': '连接',
     'struct.link.prompt.start': '点取连接端点 1（Esc / 右键取消）',
@@ -319,6 +328,14 @@ export const structMessages = {
     'struct.model.node': 'Joint', // needs-review
     'struct.model.support': 'Support', // needs-review
     'struct.model.drawing': 'Drawing', // needs-review
+
+    'struct.lock.blocked': 'Model is locked: unlock to {action} (Model tab in the ribbon → Unlock).', // needs-review
+    'struct.lock.action.draw': 'draw members/joints/supports', // needs-review
+    'struct.lock.action.delete': 'delete objects', // needs-review
+    'struct.lock.action.drag': 'drag/move objects', // needs-review
+    'struct.lock.action.duplicate': 'duplicate objects', // needs-review
+    'struct.lock.action.link': 'create or edit links', // needs-review
+    'struct.lock.action.isolate': 'create an isolated joint', // needs-review
 
     'struct.model.link': 'Link', // needs-review
     'struct.link.prompt.start': 'Pick link endpoint 1 (Esc / right-click to cancel)', // needs-review

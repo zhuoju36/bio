@@ -72,6 +72,7 @@
 import { t } from './i18n.js'
 
 import { createLazyArray } from './lazy-array.js'
+import { blockedNotice, canEditModel } from './model-lock.js'
 import { createPanel } from './panel.js'
 import {
   LOAD_CASE_KIND_LABELS,
@@ -1822,6 +1823,12 @@ function createTablesUi(repaint, store) {
      */
     async deleteLoad(patternId, loadIndex, description) {
       if (typeof patternId !== 'number' || typeof loadIndex !== 'number') return false
+      // 模型锁：删除按钮仍然可点，点下去由通知条说明原因；不弹确认框、不发请求。
+      if (!canEditModel(store?.state, 'table-edit')) {
+        const message = blockedNotice('table-edit')
+        store?.api?.notify?.(message, 'info')
+        return false
+      }
       const confirmFn =
         typeof globalThis.confirm === 'function'
           ? (message) => globalThis.confirm(message)

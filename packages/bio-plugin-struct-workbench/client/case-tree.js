@@ -38,6 +38,7 @@
  */
 
 import { t } from './i18n.js'
+import { blockedNotice, canEditModel } from './model-lock.js'
 import { CASE_TYPE_LABELS, openCaseDialog } from './case-dialog.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { createPanel } from './panel.js'
@@ -387,6 +388,10 @@ async function removeCaseResult(view, name) {
 
 /** 删除一条工况（仍被引用时服务端拒绝并给引用清单）。 */
 async function removeCase(view, name) {
+  if (!canEditModel(view, 'tree-delete')) {
+    notifyError(view, blockedNotice('tree-delete'))
+    return
+  }
   if (!confirmAction(view, t('workbench.case-tree.confirm-delete-case', { name }))) {
     return
   }
@@ -412,6 +417,10 @@ async function removeCase(view, name) {
 
 /** 删除一条组合。 */
 async function removeCombination(view, name) {
+  if (!canEditModel(view, 'tree-delete')) {
+    notifyError(view, blockedNotice('tree-delete'))
+    return
+  }
   if (!confirmAction(view, t('workbench.case-tree.confirm-delete-combination', { name }))) return
   const source = view?.source
   if (source === null || source === undefined || typeof source.saveCombination !== 'function') {
@@ -440,6 +449,12 @@ function openNodeDialog(view, node) {
     return
   }
   view?.onSelectCase?.(node.name)
+  // 对话框保存本身还有数据源兜底；这里先拦在门口，点编辑时就能看到原因。
+  if (!canEditModel(view, 'dialog-save')) {
+    const message = blockedNotice('dialog-save')
+    notifyError(view, message)
+    return
+  }
   try {
     if (node.kind === 'combination') {
       openCombinationDialog(api, {

@@ -102,6 +102,7 @@ import {
 import * as G from './geometry.js'
 import { subscribeLocale, t } from './i18n.js'
 import { legendGradientCss, legendLayout } from './legend-layout.js'
+import { blockedViewportNotice, canEditViewport } from './lock-guard.js'
 import {
   LINK_AXES,
   LINK_DELETE_EVENT,
@@ -545,6 +546,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       toastTimer = window.setTimeout(() => {
         toast.style.display = 'none'
       }, 2600)
+    }
+
+    /**
+     * 模型锁：当前动作被拦住时给一句可读原因，并返回 true。
+     *
+     * 提示同时写画布顶部提示条与右下 toast：绘制态下提示条可能正被绘制指引
+     * 占用，toast 保证用户一定看到"为什么点不动"。
+     */
+    const reportLocked = (action) => {
+      if (canEditViewport(store, action)) return false
+      const message = blockedViewportNotice(action)
+      showToast(message)
+      prompt.error(message)
+      return true
     }
 
     /** 框选过程中的会话态：`{ startX, startY, x, y, dragging }`；不在框选时 null。 */
@@ -3564,6 +3579,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const submitMember = async () => {
+      if (reportLocked('draw')) return
       if (drawSaving || pendingMember === null) return
       const resolved = memberEndFromLength()
       if (resolved === undefined) return
@@ -3931,6 +3947,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 不关窗、不清输入。成功才退出绘制态（仅新建）并选中新 Link。
      */
     const submitLink = async () => {
+      if (reportLocked('link')) return
       if (drawSaving || pendingLink === null || linkDialogParts === null) return
       const parsed = stiffnessFromInputs(
         LINK_AXES.map((spec) => linkDialogParts.inputs[spec.axis].value),
@@ -4018,6 +4035,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const onLinkEditRequest = (event) => {
       const detail = event?.detail
       if (detail === null || typeof detail !== 'object') return
+      // 连接编辑对话框的保存也走 submitLink 的守卫；这里先拦在门口，
+      // 免得用户面对一个怎么保存都会失败的窗口。
+      if (reportLocked('link')) {
+        detail.handled = true
+        return
+      }
       const handled = openLinkEditDialog(detail.link)
       detail.handled = handled === true
     }
@@ -4027,6 +4050,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const id = Number(detail.id)
       if (!Number.isInteger(id) || id <= 0) {
         detail.handled = false
+        return
+      }
+      // 视口接住了这次请求，并给出"已锁定"的原因；树不再重复报错。
+      if (reportLocked('delete')) {
+        detail.handled = true
         return
       }
       detail.handled = true
@@ -4152,6 +4180,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const submitSupport = async () => {
+      if (reportLocked('draw')) return
       if (drawSaving || pendingSupport === null) return
       drawSaving = true
       supportFooter.confirm.disabled = true
@@ -4383,6 +4412,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showToast(t(shell ? 'struct.viewport.delete-shell-none' : 'struct.viewport.delete-none'))
         return false
       }
+      if (reportLocked('delete')) return false
       deletingObjects = true
       try {
         // 板/墙删除后 Link 端点可能失去唯一的宿主（悬空）：先记下当前清单，
@@ -4513,6 +4543,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showToast(t('struct.viewport.release-none'))
         return
       }
+      if (reportLocked('delete')) return
       deletingObjects = true
       const failed = []
       let removed = 0
@@ -4550,6 +4581,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showToast(t('struct.viewport.delete-nothing'))
         return
       }
+      if (reportLocked('delete')) return
       deletingObjects = true
       try {
         const result = await postDraw('/api/struct/links', { action: 'remove', id: wanted })
@@ -4573,6 +4605,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showToast(t('struct.viewport.delete-nothing'))
         return
       }
+      if (reportLocked('delete')) return
       deletingObjects = true
       try {
         const result = await postDraw('/api/struct/nodes', { action: 'remove', index: wanted })
@@ -4748,6 +4781,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           message: t('struct.viewport.unknown-draw-mode', { mode: String(mode) }),
         }
       }
+      // 锁定期间不允许**进入**绘制态。已经处于绘制态时由锁状态订阅退出
+      // （见 sync 顶部）；两处都挡，避免"锁之前进入、锁之后还能落点"。
+      const drawAction = mode === DRAW_MODES.link ? 'link' : 'draw'
+      if (!canEditViewport(store, drawAction)) {
+        const message = blockedViewportNotice(drawAction)
+        showToast(message)
+        prompt.error(message)
+        return { changed: false, active: false, message }
+      }
       if (store.document === null) {
         const message = t('struct.viewport.no-document')
         prompt.error(message)
@@ -4771,6 +4813,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** 节点工具：单击立即创建（与构件不同，没有第二步）。 */
     const createIsolatedNode = async (point) => {
+      if (reportLocked('isolate')) return
       if (drawSaving) return
       drawSaving = true
       try {
@@ -5336,6 +5379,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     const sync = () => {
       if (disposed) return
+      // 锁定后立刻退出绘制态：已经进入的绘制会话不能再落点（落点的保存也有
+      // 守卫，这里是让界面先回到"看得懂"的状态）。
+      if (store.locked === true && drawState.mode !== null) {
+        closeDrawDialogs()
+        pendingMember = null
+        pendingSupport = null
+        pendingLink = null
+        applyDrawState(exitDrawMode())
+      }
       const cloud = cloudWanted()
       const geometryChanged = store.geometry !== last.geometry
       const documentChanged = store.document !== last.document

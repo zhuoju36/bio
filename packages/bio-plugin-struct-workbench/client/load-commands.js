@@ -33,6 +33,7 @@
  */
 
 import { t } from './i18n.js'
+import { guardModelEdit } from './model-lock.js'
 
 import {
   openCaseDialog,
@@ -224,6 +225,7 @@ export function createLoadCommands({
 
   /** 打开一个编辑对话框；失败说清"哪个窗口、为什么"。 */
   const openEditor = (openFn) => {
+    if (!guardModelEdit(store?.state, 'dialog-save', notify)) return false
     try {
       openFn(api, {
         source,
@@ -313,6 +315,7 @@ export function createLoadCommands({
 
   /** 生成组合（`generatorId` 缺省时先问用户）。 */
   async function generate(generatorId) {
+    if (!guardModelEdit(store?.state, 'generate', notify)) return false
     if (generating) return false
     if (source === null || typeof source !== 'object' || typeof source.generateCombinations !== 'function') {
       notify(
@@ -379,6 +382,7 @@ export function createLoadCommands({
 
   /** 删除选中的荷载。 */
   async function removeSelected() {
+    if (!guardModelEdit(store?.state, 'tree-delete', notify)) return false
     const selected = selectedLoadOf(store)
     if (selected === undefined) {
       notify(t('workbench.load.delete-no-selection'), 'info')

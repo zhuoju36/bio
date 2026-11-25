@@ -33,6 +33,7 @@
  */
 
 import { t } from './i18n.js'
+import { blockedNotice, canEditModel } from './model-lock.js'
 import { createPanel } from './panel.js'
 import { store as defaultStore } from './store.js'
 import { LIST_STYLE, NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
@@ -278,6 +279,10 @@ function requireSource(view, method, feature) {
 }
 
 async function removeLoad(view, patternId, loadIndex, label) {
+  if (!canEditModel(view, 'tree-delete')) {
+    notifyError(view, blockedNotice('tree-delete'))
+    return
+  }
   if (!requestConfirm(view, t('workbench.loads.confirm-delete', { label }))) return
   const source = requireSource(view, 'saveLoad', t('workbench.loads.delete-pattern'))
   if (source === undefined) return
@@ -296,6 +301,10 @@ async function removeLoad(view, patternId, loadIndex, label) {
 }
 
 async function removePattern(view, pattern) {
+  if (!canEditModel(view, 'tree-delete')) {
+    notifyError(view, blockedNotice('tree-delete'))
+    return
+  }
   const label = t('workbench.loads.pattern-label', {
     name: String(pattern?.name ?? t('workbench.loads.unnamed-pattern')),
   })
@@ -318,6 +327,10 @@ async function removePattern(view, pattern) {
 }
 
 async function removeCase(view, loadCase) {
+  if (!canEditModel(view, 'tree-delete')) {
+    notifyError(view, blockedNotice('tree-delete'))
+    return
+  }
   const label = t('workbench.loads.case-label', {
     name: String(loadCase?.name ?? t('workbench.loads.unnamed-case')),
   })
@@ -339,6 +352,10 @@ async function removeCase(view, loadCase) {
 }
 
 async function removeCombination(view, combination) {
+  if (!canEditModel(view, 'tree-delete')) {
+    notifyError(view, blockedNotice('tree-delete'))
+    return
+  }
   const label = t('workbench.loads.combination-label', {
     name: String(combination?.name ?? t('workbench.loads.unnamed-combination')),
   })
