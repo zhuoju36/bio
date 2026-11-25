@@ -324,6 +324,350 @@ export function formatGlobalOffsetPreview(global) {
   })
 }
 
+/* ─────────────── 支座局部坐标轴（ADR-0027） ─────────────── */
+
+/** 支座更新端点（与点画/删除同一个入口；patch 语义见 demo 的 struct-edit.ts）。 */
+export const SUPPORT_EDIT_ENDPOINT = '/api/struct/restraints'
+
+/**
+ * 「模型几何变了」的跨插件窗口事件（工作台 → 结构视口）。
+ *
+ * 视口的节点/构件/支座来自 `/api/state`，与工作台快照是**两条通道**；属性面板
+ * 改完支座轴后如果不广播，树里已经是新值、画布上的三轴箭头却要等下次打开工作区
+ * 才出现。事件只让视口**重拉几何**（`store.refreshGeometry`，不自动重新求解，
+ * 编辑不自动重算的边界不变），与新画构件/删除后视口自己的刷新同一语义。
+ */
+export const GEOMETRY_CHANGED_EVENT = 'bio:struct-geometry-changed'
+
+/** 广播几何变化（Node 测试没有 window 时安静跳过）。 */
+function broadcastGeometryChanged() {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+  const detail = { reason: 'support-axes' }
+  const event =
+    typeof CustomEvent === 'function'
+      ? new CustomEvent(GEOMETRY_CHANGED_EVENT, { detail })
+      : new Event(GEOMETRY_CHANGED_EVENT)
+  window.dispatchEvent(event)
+}
+
+/**
+ * 预设 → 固定掩码的**只读镜像**（浏览器插件是服务端原样下发的 ESM，import 不到
+ * `@zhuoju36/bio-struct-analysis`；与 `offsets-local.js` 同一理由）。
+ * `test/properties-axes.test.js` 与服务端 `SUPPORT_PRESET_FIXED` 对拍，漂移先红。
+ */
+export const SUPPORT_PRESET_MASKS = Object.freeze({
+  fixed: 0b111111,
+  pinned: 0b111,
+  roller: 0b100,
+  'one-way': 0b100,
+  spring: 0,
+})
+
+const SUPPORT_PRESET_LABELS = {
+  fixed: 'workbench.support.fixed',
+  pinned: 'workbench.support.pinned',
+  roller: 'workbench.support.roller',
+  spring: 'workbench.support.spring',
+  'one-way': 'workbench.support.one-way',
+}
+
+/** 三行轴名与六个自由度标签：符号，不翻译。 */
+const AXIS_NAMES = Object.freeze(['x', 'y', 'z'])
+const DOF_LABELS = Object.freeze(['uX', 'uY', 'uZ', 'θX', 'θY', 'θZ'])
+
+/** 与数据层 `SUPPORT_AXES_TOLERANCE` 同值：界面生成的基必须能过校验器。 */
+const AXES_UNIT_TOLERANCE = 1e-9
+/**
+ * 竖直判据：与 `geometry.frameAxes` / `offsets-local.memberLocalFrame` 的同名
+ * 常量同值。方向余弦口径下 1e-12 只挡"数值上就是竖直"的输入；再大的阈值会
+ * 把"接近竖直但仍是合法斜轴"也折成退化分支，轴系出现肉眼可见的跳变。
+ */
+const AXES_VERTICAL_TOLERANCE = 1e-12
+
+/** 缺省（无 axes）时的全局基：编辑器用它做初值，也用于"没改动"判定。 */
+export const GLOBAL_AXES = Object.freeze({
+  x: Object.freeze([1, 0, 0]),
+  y: Object.freeze([0, 1, 0]),
+  z: Object.freeze([0, 0, 1]),
+})
+
+function isFiniteVector3(value) {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  )
+}
+
+function dot3(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+function cross3(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/** 单位化；零向量 / 非有限 → `undefined`（不返回 NaN 向量）。 */
+function normalize3(vector) {
+  if (!isFiniteVector3(vector)) return undefined
+  const length = Math.hypot(vector[0], vector[1], vector[2])
+  if (!Number.isFinite(length) || length <= 0) return undefined
+  return [vector[0] / length, vector[1] / length, vector[2] / length]
+}
+
+/**
+ * 形状 + 几何是否都是合法右手单位正交基（容差同数据层 1e-9）。
+ *
+ * 显示坏轴时要敢说"读不出来"：把左手/非单位基当正常轴画出去，用户会以为
+ * 约束真的在那个方向。
+ */
+export function isValidSupportAxes(axes) {
+  if (axes === null || typeof axes !== 'object') return false
+  const rows = [axes.x, axes.y, axes.z]
+  if (!rows.every((row) => isFiniteVector3(row))) return false
+  for (const row of rows) {
+    if (Math.abs(Math.hypot(row[0], row[1], row[2]) - 1) > AXES_UNIT_TOLERANCE) return false
+  }
+  for (const [a, b] of [
+    [rows[0], rows[1]],
+    [rows[1], rows[2]],
+    [rows[2], rows[0]],
+  ]) {
+    if (Math.abs(dot3(a, b)) > AXES_UNIT_TOLERANCE) return false
+  }
+  const determinant = dot3(rows[0], cross3(rows[1], rows[2]))
+  return determinant > AXES_UNIT_TOLERANCE
+}
+
+/**
+ * 由**局部 X 轴方向**生成右手单位正交基（工程习惯的输入法）。
+ *
+ * 约定与仓库既有 `frameAxes` / `defaultSectionFrame` / `offsets-local` 同式：
+ * ```text
+ * x = normalize(direction)
+ * y = h > 1e-12 ? (−x_y/h, x_x/h, 0) : (1,0,0)   // h = hypot(x_x, x_y)
+ * z = x × y                                       // 右手基，z 尽量贴近全局 +Z
+ * ```
+ * `y` 取全局 Z 与 x 的叉积，所以 z 落在 x 与全局 Z 张成的竖直平面内、+Z 分量为正
+ * （motion: `x × (Z × x) = Z − x·(x·Z)`）。x 竖直时该平面退化，按 `frameAxes`
+ * 的既有约定把 y 取全局 +X。**任何输入都不会生成左手基**。
+ *
+ * @returns {{x: number[], y: number[], z: number[]} | undefined} 零向量 / 非有限 → undefined
+ */
+export function supportAxesFromDirection(direction) {
+  const normalized = normalize3(direction)
+  if (normalized === undefined) return undefined
+  const h = Math.hypot(normalized[0], normalized[1])
+  const y =
+    h > AXES_VERTICAL_TOLERANCE
+      ? [-normalized[1] / h, normalized[0] / h, 0]
+      : [1, 0, 0]
+  const z = cross3(normalized, y)
+  // 清掉 `-0`：它经 JSON 会变成 0，但深比较 / 界面文本会暴露"负零"这种噪音。
+  const clean = (value) => (Object.is(value, -0) ? 0 : value)
+  return {
+    x: normalized.map(clean),
+    y: y.map(clean),
+    z: z.map(clean),
+  }
+}
+
+/**
+ * 快捷输入：绕全局 Z 转 α（度）→ 局部 X 轴方向 `(cosα, sinα, 0)`。
+ *
+ * 这只是**方向输入的一种**：生成的轴基里局部 z 仍是全局 Z（因为 z = x × y）。
+ * 想表达"斜屋面法向"这类 z 也倾斜的支座，请直接填局部 X 轴方向。
+ *
+ * @returns {{x: number[], y: number[], z: number[]} | undefined}
+ */
+export function supportAxesFromAlpha(degrees) {
+  if (typeof degrees !== 'number' || !Number.isFinite(degrees)) return undefined
+  const radians = (degrees * Math.PI) / 180
+  return supportAxesFromDirection([Math.cos(radians), Math.sin(radians), 0])
+}
+
+/**
+ * 当前轴基对应的 α（度，[0, 360)）：局部 X 轴在全局 XY 平面内的方位角。
+ *
+ * 局部 X 轴接近竖直（水平分量 ≤ 1e-12）时方位角没有定义 → `undefined`，
+ * 输入框留空而不是写一个看起来像"0°"的假值。
+ */
+export function supportAxesAlphaDegrees(axes) {
+  if (!isValidSupportAxes(axes)) return undefined
+  const [x, y] = axes.x
+  if (Math.hypot(x, y) <= AXES_VERTICAL_TOLERANCE) return undefined
+  const degrees = (Math.atan2(y, x) * 180) / Math.PI
+  return Object.is(degrees, -0) ? 0 : ((degrees % 360) + 360) % 360
+}
+
+/** 输入框文本：最多 6 位小数、去掉末尾 0；`-0` 写成 `0`。 */
+function inputText(value) {
+  const rounded = Math.abs(value) < 1e-9 ? 0 : value
+  return rounded
+    .toFixed(6)
+    .replace(/0+$/, '')
+    .replace(/\.$/, '')
+}
+
+/** 方向输入框的初值（无轴 = 全局基的 X 行）。 */
+export function supportAxesDirectionTexts(axes) {
+  const source = isValidSupportAxes(axes) ? axes.x : GLOBAL_AXES.x
+  return source.map(inputText)
+}
+
+/** α 输入框的初值；方位角无定义时给空串（不冒充 0°）。 */
+export function supportAxesAlphaText(axes) {
+  const degrees = supportAxesAlphaDegrees(axes)
+  return degrees === undefined ? '' : inputText(degrees)
+}
+
+/** 只读展示的一行：`x  [0.7071, 0.7071, 0.0000]`（4 位小数，负零归一）。 */
+function axesRowText(name, row) {
+  const text = row.map((value) => {
+    const normalized = Math.abs(value) < 5e-5 ? 0 : value
+    return normalized.toFixed(4)
+  })
+  return `${name}  [${text.join(', ')}]`
+}
+
+/**
+ * 三行只读文本（4 位小数）。坏轴 / 缺行 → `undefined`：宁可不显示，也不把
+ * 一个读不出来的基画成"看起来正常"的三行数字。
+ */
+export function formatSupportAxesRows(axes) {
+  if (!isValidSupportAxes(axes)) return undefined
+  return AXIS_NAMES.map((name) => axesRowText(name, axes[name]))
+}
+
+/** 两个轴基是否在容差内相同（用于"没有改动"判定，避免压空撤销步）。 */
+export function supportAxesClose(a, b, tolerance = 1e-9) {
+  if (!isValidSupportAxes(a) || !isValidSupportAxes(b)) return false
+  return AXIS_NAMES.every((name) =>
+    [0, 1, 2].every((index) => Math.abs(a[name][index] - b[name][index]) <= tolerance),
+  )
+}
+
+/** 固定自由度掩码 → 可读分量清单；0 = 无固定分量。 */
+export function formatSupportDofs(mask) {
+  if (!Number.isInteger(mask) || mask < 0 || mask > 0b111111) return '—'
+  const fixed = DOF_LABELS.filter((_label, index) => (mask & (1 << index)) !== 0)
+  return fixed.length === 0 ? t('workbench.properties.support.no-dofs') : fixed.join(' · ')
+}
+
+/** 6 个分量（弹簧 / 沉降）的可读写法。 */
+function formatSixDof(values) {
+  if (!Array.isArray(values) || values.length !== 6) return '—'
+  return values
+    .map((value) => (typeof value === 'number' && Number.isFinite(value) ? inputText(value) : '—'))
+    .join(' / ')
+}
+
+/**
+ * 属性面板给一个支座准备的编辑数据（纯函数，不碰 DOM）。
+ *
+ * 当前状态与草稿分开：`current*` 是文档里**已保存**的轴基，输入框是待应用的
+ * 草稿。用户切走再回来看到的仍是文档真相，不是上次没保存的输入。
+ */
+export function buildSupportAxes(support) {
+  const axes = support?.axes
+  const custom = isValidSupportAxes(axes)
+  const invalid = axes !== undefined && !custom
+  return {
+    supportId: support?.id,
+    hasAxes: axes !== undefined,
+    axes: custom ? axes : undefined,
+    currentLabel:
+      axes === undefined
+        ? t('workbench.properties.axes.global')
+        : custom
+          ? t('workbench.properties.axes.custom')
+          : t('workbench.properties.axes.invalid'),
+    currentRows: custom ? formatSupportAxesRows(axes) : [],
+    directionTexts: supportAxesDirectionTexts(axes),
+    // 无轴 = 全局基，方位角 0°（用户看到的初值就是"当前方向"）；
+    // 轴坏掉时留空，不把"读不出来"装成 0°。
+    alphaText: custom
+      ? supportAxesAlphaText(axes)
+      : axes === undefined
+        ? supportAxesAlphaText(GLOBAL_AXES)
+        : '',
+    invalid,
+    linearOnlyNote: t('workbench.properties.axes.linear-only'),
+  }
+}
+
+/**
+ * `POST /api/struct/restraints { action:'update', id, patch:{ axes } }`。
+ *
+ * 与构件 β/偏心同一个理由：写文档的唯一入口在服务端 `edit()`（撤销、事件、
+ * 与求解互斥都在那一侧），客户端插件直接 fetch。patch 只带 `axes`——服务端按
+ * **patch 语义**合并，preset / fixed / springs / settlement 原样保留。
+ *
+ * @returns {Promise<{ ok: true, payload: object } |
+ *   { ok: false, issues: readonly object[], error: { code: string, message: string } }>}
+ */
+export async function submitSupportAxes(view, supportId, axesPatch) {
+  // 模型锁：写文档的入口统一走判定；锁定期间**连 fetch 都不发**。
+  if (!canEditModel(view, 'property-apply')) {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'model-locked', message: blockedNotice('property-apply') },
+    }
+  }
+  const fetchImpl = typeof view?.api?.fetch === 'function' ? view.api.fetch : globalThis.fetch
+  if (typeof fetchImpl !== 'function') {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'fetch-unavailable', message: t('workbench.properties.orientation.no-fetch') },
+    }
+  }
+  let response
+  try {
+    response = await fetchImpl(SUPPORT_EDIT_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ action: 'update', id: supportId, patch: axesPatch }),
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      issues: [],
+      error: {
+        code: 'network-error',
+        message: t('workbench.properties.orientation.network-error', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      },
+    }
+  }
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  if (!response.ok || payload?.ok === false) {
+    const issues = Array.isArray(payload?.issues) ? payload.issues : []
+    const message =
+      issues
+        .map((candidate) => (typeof candidate?.message === 'string' ? candidate.message : ''))
+        .filter((text) => text !== '')
+        .join('\n') ||
+      t('workbench.properties.orientation.http-error', { status: String(response.status) })
+    return {
+      ok: false,
+      issues,
+      error: {
+        code: typeof issues[0]?.code === 'string' ? issues[0].code : 'http-error',
+        message,
+      },
+    }
+  }
+  return { ok: true, payload }
+}
+
 /**
  * `POST /api/struct/members { action:'update', id, member:{ beta?, offsets? } }`。
  *
@@ -1083,6 +1427,54 @@ export function buildProperties(view) {
     }
   }
 
+  if (kind === 'support') {
+    const support = findById(document.supports, id)
+    if (support === undefined) {
+      return {
+        empty: false,
+        message: t('workbench.properties.support-missing', { id: String(id ?? '?') }),
+        title: t('workbench.properties.title'),
+        rows: [],
+      }
+    }
+    const target = support.target
+    const targetText =
+      target !== undefined && finiteNumber(target.member) !== undefined
+        ? t('workbench.tree.support-target', {
+            member: String(finiteNumber(target.member)),
+            end: String(target.end),
+          })
+        : t('workbench.tree.support-target-missing')
+    const preset = typeof support.preset === 'string' ? support.preset : undefined
+    // 文档层的 preset 是唯一真相；掩码缺省 = 由预设解析（与派生同一条映射）。
+    const mask =
+      finiteNumber(support.fixed) ??
+      (preset === undefined ? undefined : SUPPORT_PRESET_MASKS[preset])
+    const rows = [
+      row(t('workbench.entity'), t('workbench.entity-support', { id: String(support.id) })),
+      row(t('workbench.properties.support.target'), targetText),
+      row(t('workbench.properties.support.preset'), labelFor(SUPPORT_PRESET_LABELS, preset)),
+      row(
+        t('workbench.properties.support.dofs'),
+        mask === undefined ? '—' : formatSupportDofs(mask),
+      ),
+    ]
+    if (support.springs !== undefined) {
+      rows.push(row(t('workbench.properties.support.springs'), formatSixDof(support.springs)))
+    }
+    if (support.settlement !== undefined) {
+      rows.push(row(t('workbench.properties.support.settlement'), formatSixDof(support.settlement)))
+    }
+    return {
+      empty: false,
+      message: '',
+      title: t('workbench.properties.support-title', { id: String(support.id) }),
+      rows,
+      // 局部坐标轴编辑器：只读状态 + 方向/α 两种输入 + 应用/清除。
+      axesEdit: buildSupportAxes(support),
+    }
+  }
+
   if (kind === 'section') {
     const section = findById(document.sections, id)
     if (section === undefined) {
@@ -1265,6 +1657,398 @@ const ORIENTATION_WARNING_STYLE =
 const ORIENTATION_NOTE_STYLE =
   'margin:4px 0 0;color:#9fb3c6;font-size:11px;line-height:1.5'
 
+/** 局部轴编辑器的样式（与 β/偏心行同一视觉密度：窄输入、等宽数字）。 */
+const SUPPORT_AXES_INPUT_STYLE =
+  'width:8ch;margin:0 2px 0 0;padding:1px 3px;border:1px solid #3f5163;border-radius:3px;' +
+  'background:#1b2530;color:#d7e2ec;font:11px ui-monospace,monospace;'
+const SUPPORT_AXES_ROW_STYLE = 'display:flex;align-items:center;gap:2px;flex-wrap:wrap;margin:2px 0;'
+const SUPPORT_AXES_PREVIEW_STYLE =
+  'margin:4px 0 0;padding:4px 6px;border-radius:3px;background:#16202a;' +
+  'color:#a9c3d8;font:11px ui-monospace,monospace;line-height:1.6;'
+const SUPPORT_AXES_BUTTON_STYLE =
+  'padding:2px 8px;border:1px solid #47627c;border-radius:3px;background:#22303d;' +
+  'color:#d7e2ec;font-size:11px;cursor:pointer;'
+const SUPPORT_AXES_SECONDARY_STYLE =
+  SUPPORT_AXES_BUTTON_STYLE + 'margin-left:6px;background:#1b2530;color:#a9c3d8;'
+
+/**
+ * 支座局部轴编辑器的控制器（每次渲染一个）。
+ *
+ * 两种输入共享一个草稿：改方向 → 同步 α；改 α → 同步方向。**应用/清除都在
+ * 点击时再判一次模型锁**（锁定期间零 fetch），失败不重绘、保留用户输入。
+ */
+function createSupportAxesController(axesEdit, view) {
+  const refs = { direction: [null, null, null], alpha: null, preview: [null, null, null], status: null }
+  /** 草稿：默认就是文档里的轴；没有轴时 = 全局基（输入框初值）。 */
+  let draft = isValidSupportAxes(axesEdit.axes) ? axesEdit.axes : GLOBAL_AXES
+  let draftValid = true
+  let submitting = false
+
+  function setStatus(text, tone = 'info') {
+    if (refs.status === null) return
+    refs.status.textContent = text
+    refs.status.dataset.tone = tone
+    refs.status.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
+  }
+
+  function markInvalid(element, invalid) {
+    if (element === null || element === undefined) return
+    element.dataset.invalid = invalid ? 'true' : 'false'
+    element.style.borderColor = invalid ? '#c05050' : ''
+  }
+
+  function clearInvalid() {
+    for (const element of refs.direction) markInvalid(element, false)
+    markInvalid(refs.alpha, false)
+  }
+
+  /** 只读预览：三行**按当前草稿**生成（与服务端校验器同一容差）。 */
+  function updatePreview() {
+    const rows = formatSupportAxesRows(draft)
+    for (const [index, element] of refs.preview.entries()) {
+      if (element === null) continue
+      element.textContent = rows === undefined ? '—' : rows[index]
+    }
+  }
+
+  function syncAlpha() {
+    if (refs.alpha === null) return
+    refs.alpha.value = supportAxesAlphaText(draft)
+  }
+
+  function syncDirection() {
+    const texts = supportAxesDirectionTexts(draft)
+    for (const [index, element] of refs.direction.entries()) {
+      if (element === null) continue
+      element.value = texts[index]
+    }
+  }
+
+  /** 读三个方向输入；空 / 非数字 / 零向量都给出具体原因。 */
+  function readDirectionDraft() {
+    const values = []
+    for (const [index, name] of AXIS_NAMES.entries()) {
+      const element = refs.direction[index]
+      const value = parseDisplayNumber(element === null ? '' : element.value)
+      if (value === undefined) {
+        return {
+          ok: false,
+          invalidIndex: index,
+          message: t('workbench.properties.axes.invalid-direction', { axis: name }),
+        }
+      }
+      values.push(value)
+    }
+    const axes = supportAxesFromDirection(values)
+    if (axes === undefined) {
+      return { ok: false, invalidIndex: -1, message: t('workbench.properties.axes.zero-direction') }
+    }
+    return { ok: true, axes }
+  }
+
+  function onDirectionInput() {
+    clearInvalid()
+    const parsed = readDirectionDraft()
+    if (!parsed.ok) {
+      draftValid = false
+      if (parsed.invalidIndex >= 0) markInvalid(refs.direction[parsed.invalidIndex], true)
+      setStatus(parsed.message, 'error')
+      return
+    }
+    draft = parsed.axes
+    draftValid = true
+    setStatus('')
+    syncAlpha()
+    updatePreview()
+  }
+
+  function onAlphaInput() {
+    clearInvalid()
+    const value = parseDisplayNumber(refs.alpha === null ? '' : refs.alpha.value)
+    if (value === undefined) {
+      draftValid = false
+      markInvalid(refs.alpha, true)
+      setStatus(t('workbench.properties.axes.invalid-alpha'), 'error')
+      return
+    }
+    const axes = supportAxesFromAlpha(value)
+    if (axes === undefined) {
+      draftValid = false
+      markInvalid(refs.alpha, true)
+      setStatus(t('workbench.properties.axes.invalid-alpha'), 'error')
+      return
+    }
+    draft = axes
+    draftValid = true
+    setStatus('')
+    syncDirection()
+    updatePreview()
+  }
+
+  /** 模型锁守卫：锁定期间给可读原因，返回 false（不重绘、不发请求）。 */
+  function guard() {
+    if (canEditModel(view, 'property-apply')) return true
+    const message = blockedNotice('property-apply')
+    setStatus(message, 'error')
+    try {
+      view?.api?.notify?.(message, 'info')
+    } catch {
+      // 通知条不可用：行内状态已写清原因。
+    }
+    return false
+  }
+
+  function bindInput(element, onInput) {
+    element.type = 'text'
+    element.setAttribute('inputmode', 'decimal')
+    element.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault?.()
+        void apply()
+      }
+    })
+    element.addEventListener('input', onInput)
+  }
+
+  async function apply() {
+    if (submitting) return
+    if (!guard()) return
+    if (!draftValid) {
+      setStatus(t('workbench.properties.axes.invalid-draft'), 'error')
+      return
+    }
+    // 与文档当前值（没有轴时按全局基）相同就不写：空写会压一个没有内容的
+    // 撤销步，也会让 inputHash / 结果无谓失效。
+    const base = isValidSupportAxes(axesEdit.axes) ? axesEdit.axes : GLOBAL_AXES
+    if (supportAxesClose(draft, base)) {
+      setStatus(t('workbench.properties.axes.unchanged'), 'info')
+      return
+    }
+    submitting = true
+    try {
+      const result = await submitSupportAxes(view, axesEdit.supportId, { axes: draft })
+      if (!result.ok) {
+        setStatus(result.error.message, 'error')
+        return
+      }
+      setStatus(t('workbench.properties.axes.saved'), 'info')
+      // 视口的三轴箭头来自 /api/state；通知它重拉几何（不自动重算）。
+      broadcastGeometryChanged()
+      view?.refresh?.()
+    } finally {
+      submitting = false
+    }
+  }
+
+  async function clear() {
+    if (submitting) return
+    if (!guard()) return
+    if (!axesEdit.hasAxes) {
+      setStatus(t('workbench.properties.axes.clear-noop'), 'info')
+      return
+    }
+    submitting = true
+    try {
+      // patch: { axes: null } —— 服务端按 patch 语义清除该可选字段，
+      // preset / fixed / springs / settlement 原样保留。
+      const result = await submitSupportAxes(view, axesEdit.supportId, { axes: null })
+      if (!result.ok) {
+        setStatus(result.error.message, 'error')
+        return
+      }
+      setStatus(t('workbench.properties.axes.cleared'), 'info')
+      broadcastGeometryChanged()
+      view?.refresh?.()
+    } finally {
+      submitting = false
+    }
+  }
+
+  return {
+    apply,
+    clear,
+    bindDirection(index, element) {
+      refs.direction[index] = element
+      // 初值 = 文档当前轴（无轴时全局基），用户能直接看到"现在是什么"。
+      element.value = axesEdit.directionTexts[index]
+      bindInput(element, onDirectionInput)
+    },
+    bindAlpha(element) {
+      refs.alpha = element
+      element.value = axesEdit.alphaText
+      bindInput(element, onAlphaInput)
+    },
+    bindPreview(index, element) {
+      refs.preview[index] = element
+    },
+    bindStatus(element) {
+      refs.status = element
+    },
+  }
+}
+
+/** 支座选中时的「局部坐标轴」区：当前状态 + 方向/α 输入 + 生成的三行 + 按钮。 */
+function renderSupportAxesEditor(axesEdit, view) {
+  const controller = createSupportAxesController(axesEdit, view)
+  const initialRows = formatSupportAxesRows(
+    isValidSupportAxes(axesEdit.axes) ? axesEdit.axes : GLOBAL_AXES,
+  )
+  const directionRow = h(
+    'div',
+    { class: 'bio-support-axes-direction', style: SUPPORT_AXES_ROW_STYLE },
+    h(
+      'span',
+      { style: 'color:#8fa9c0;font-size:10.5px;margin-right:4px' },
+      t('workbench.properties.axes.direction-label'),
+    ),
+    ...AXIS_NAMES.flatMap((name, index) => [
+      h('span', { class: 'bio-support-axes-axis', style: 'color:#8fa9c0;font-size:11px;margin-right:2px' }, name),
+      h('input', {
+        class: 'bio-support-axes-input',
+        style: SUPPORT_AXES_INPUT_STYLE,
+        title: t('workbench.properties.axes.direction-hint'),
+        dataset: { field: `support-axes-${name}` },
+        ref: (element) => controller.bindDirection(index, element),
+      }),
+    ]),
+  )
+  const alphaRow = h(
+    'div',
+    { class: 'bio-support-axes-alpha', style: SUPPORT_AXES_ROW_STYLE },
+    h('span', { style: 'color:#8fa9c0;font-size:11px;margin-right:2px' }, 'α'),
+    h('input', {
+      class: 'bio-support-axes-input',
+      style: SUPPORT_AXES_INPUT_STYLE,
+      title: t('workbench.properties.axes.alpha-hint'),
+      dataset: { field: 'support-axes-alpha' },
+      ref: (element) => controller.bindAlpha(element),
+    }),
+    h('span', { style: 'color:#8fa9c0;font-size:11px' }, '°'),
+  )
+  const previewRows = AXIS_NAMES.map((name, index) =>
+    h(
+      'div',
+      {
+        dataset: { role: `axes-preview-${name}` },
+        class: 'bio-support-axes-preview-row',
+        ref: (element) => controller.bindPreview(index, element),
+      },
+      initialRows === undefined ? '—' : initialRows[index],
+    ),
+  )
+
+  return h(
+    'section',
+    {
+      class: 'bio-support-axes',
+      dataset: { role: 'support-axes' },
+      style: 'margin-top:6px;padding-top:6px;border-top:1px solid #2c3a48',
+    },
+    h(
+      'p',
+      { style: 'margin:0 0 2px;color:#cfe0ef;font-size:12px;font-weight:600' },
+      t('workbench.properties.axes.title'),
+    ),
+    // 属性面板分区体的 max-height 是 240px（生物外壳的堆叠布局），所以这里
+    // 刻意用紧凑行距：当前状态三行 + 输入 + 草稿三行 + 提示 + 按钮要**一屏**
+    // 放得下，否则用户滚动才看得到「应用 / 清除」。
+    h(
+      'div',
+      {
+        class: 'bio-support-axes-current',
+        dataset: { role: 'support-axes-current' },
+        style: 'color:#a9c3d8;font-size:10.5px;line-height:1.3',
+      },
+      // 标签与第一行同一行排（面板分区体只有 240px 高，省一行就能让按钮进视野）。
+      h(
+        'div',
+        null,
+        h('span', { dataset: { role: 'axes-current-label' } }, axesEdit.currentLabel),
+        axesEdit.currentRows.length === 0 ? '' : `  ${axesEdit.currentRows[0]}`,
+      ),
+      ...axesEdit.currentRows.slice(1).map((line) =>
+        h(
+          'div',
+          {
+            class: 'bio-support-axes-current-row',
+            style: 'color:#a9c3d8;font:10.5px ui-monospace,monospace;line-height:1.3',
+          },
+          line,
+        ),
+      ),
+      axesEdit.invalid
+        ? h(
+            'div',
+            { style: 'color:#d8b46a', dataset: { role: 'axes-current-invalid' } },
+            t('workbench.properties.axes.invalid-stored'),
+          )
+        : null,
+    ),
+    directionRow,
+    alphaRow,
+    h(
+      'div',
+      {
+        style: 'margin:4px 0 1px;color:#8fa9c0;font-size:10.5px;line-height:1.3',
+      },
+      t('workbench.properties.axes.generated-hint'),
+    ),
+    h(
+      'div',
+      {
+        class: 'bio-support-axes-preview',
+        style: SUPPORT_AXES_PREVIEW_STYLE + 'padding:3px 5px;font-size:10.5px;line-height:1.3',
+        dataset: { role: 'axes-preview' },
+      },
+      ...previewRows,
+    ),
+    h(
+      'p',
+      {
+        style: 'margin:3px 0 0;color:#d8b46a;font-size:10.5px;line-height:1.3',
+        dataset: { role: 'axes-linear-only' },
+      },
+      axesEdit.linearOnlyNote,
+    ),
+    h(
+      'div',
+      { class: 'bio-support-axes-actions', style: 'display:flex;align-items:center;margin-top:6px' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'bio-support-axes-apply',
+          style: SUPPORT_AXES_BUTTON_STYLE,
+          dataset: { action: 'apply-support-axes' },
+          onClick: () => {
+            void controller.apply()
+          },
+        },
+        t('workbench.properties.axes.apply'),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'bio-support-axes-clear',
+          style: SUPPORT_AXES_SECONDARY_STYLE,
+          dataset: { action: 'clear-support-axes' },
+          onClick: () => {
+            void controller.clear()
+          },
+        },
+        t('workbench.properties.axes.clear'),
+      ),
+      h('span', {
+        class: 'bio-support-axes-status',
+        style: 'margin-left:8px;font-size:11px;color:#7c8b9a;white-space:pre-wrap',
+        dataset: { role: 'axes-status' },
+        ref: (element) => controller.bindStatus(element),
+      }),
+    ),
+  )
+}
+
 /**
  * 纯函数：视图状态 → 属性面板 vnode。
  *
@@ -1313,6 +2097,9 @@ export function renderProperties(view) {
       ),
     ),
     visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
+    properties.axesEdit === undefined
+      ? null
+      : renderSupportAxesEditor(properties.axesEdit, view),
     properties.editLink === undefined
       ? null
       : h(

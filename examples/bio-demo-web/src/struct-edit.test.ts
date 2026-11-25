@@ -659,6 +659,250 @@ test('支座 create：弹性预设带 6 个非负刚度才是合法；负刚度�
 })
 
 
+/* ───────── 支座局部坐标轴（ADR-0027）：端点解析 / 回显 / patch ───────── */
+
+/** 绕全局 Z 转 45° 的右手单位正交基（三行 = 局部 x/y/z 在全局中的方向余弦）。 */
+const AXES_45 = {
+  x: [Math.SQRT1_2, Math.SQRT1_2, 0],
+  y: [-Math.SQRT1_2, Math.SQRT1_2, 0],
+  z: [0, 0, 1],
+}
+
+test('支座 create：带 axes 写入文档并在快照里回显（不缺斤少两）', () => {
+  const { service, store } = createHarness()
+  const result = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'j', preset: 'pinned', axes: AXES_45 },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok || result.id === undefined) return
+  const support = store.getSupport(result.id)
+  assert.ok(support, '带轴支座应写入')
+  assert.deepEqual(support?.axes, AXES_45)
+  // 快照（同一份 `document()` 给 /api/struct/state 与界面）必须原样带出三行：
+  // 只回显 state 的 preset 而把 axes 挑掉，界面会显示"跟随全局"，与求解不一致。
+  const snapshot = service.document()
+  assert.deepEqual(snapshot.supports[0]?.axes, AXES_45)
+})
+
+test('支座 create：axes 缺省时文档里不出现该键（缺省 = 全局轴）', () => {
+  const { service } = createHarness()
+  const result = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'i', preset: 'fixed' },
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const snapshot = service.document()
+  assert.equal(Object.hasOwn(snapshot.supports[0] ?? {}, 'axes'), false)
+})
+
+test('支座 update：只改 axes 不丢 preset / springs / settlement', () => {
+  const { service, store } = createHarness()
+  const created = restraintsRequest(service, {
+    action: 'create',
+    support: {
+      member: 1,
+      end: 'j',
+      preset: 'spring',
+      springs: [1e7, 2e7, 3e7, 0, 0, 0],
+      settlement: [0.001, 0, 0, 0, 0, 0],
+    },
+  })
+  assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
+  if (!created.ok || created.id === undefined) return
+
+  const updated = restraintsRequest(service, {
+    action: 'update',
+    id: created.id,
+    patch: { axes: AXES_45 },
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : JSON.stringify(updated.issues))
+  const support = store.getSupport(created.id)
+  assert.deepEqual(support?.axes, AXES_45)
+  assert.equal(support?.preset, 'spring', 'patch 不得把预设改掉')
+  assert.deepEqual(support?.springs, [1e7, 2e7, 3e7, 0, 0, 0], 'patch 不得丢弹簧刚度')
+  assert.deepEqual(support?.settlement, [0.001, 0, 0, 0, 0, 0], 'patch 不得丢沉降')
+
+  // 一次 update = 一个撤销步：撤销回到"无轴"，再撤销回到"没有支座"。
+  assert.equal(store.undo(), true)
+  assert.equal(store.getSupport(created.id)?.axes, undefined)
+  assert.equal(store.undo(), true)
+  assert.equal(store.getSupport(created.id), undefined)
+})
+
+test('支座 update：axes=null 清除轴，其余字段原样保留', () => {
+  const { service, store } = createHarness()
+  const created = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'i', preset: 'fixed', axes: AXES_45 },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok || created.id === undefined) return
+
+  const cleared = restraintsRequest(service, {
+    action: 'update',
+    id: created.id,
+    patch: { axes: null },
+  })
+  assert.equal(cleared.ok, true, cleared.ok ? '' : JSON.stringify(cleared.issues))
+  const support = store.getSupport(created.id)
+  assert.equal(support?.axes, undefined, 'null 应清除 axes（不是写一个空对象）')
+  assert.equal(support?.preset, 'fixed')
+  assert.equal(support?.fixed ?? SUPPORT_PRESET_FIXED.fixed, SUPPORT_PRESET_FIXED.fixed)
+})
+
+test('支座 update：preset / springs 也可 patch（E2E 造斜向弹簧支座的入口）', () => {
+  const { service, store } = createHarness()
+  const created = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'i', preset: 'fixed' },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok || created.id === undefined) return
+
+  const switched = restraintsRequest(service, {
+    action: 'update',
+    id: created.id,
+    patch: { preset: 'spring', springs: [1e9, 0, 0, 0, 0, 0], axes: AXES_45 },
+  })
+  assert.equal(switched.ok, true, switched.ok ? '' : JSON.stringify(switched.issues))
+  const support = store.getSupport(created.id)
+  assert.equal(support?.preset, 'spring')
+  assert.deepEqual(support?.springs, [1e9, 0, 0, 0, 0, 0])
+  assert.deepEqual(support?.axes, AXES_45)
+})
+
+test('支座 axes：坏形状拒绝并点名坏分量（端点 422 的内容级原因）', () => {
+  const { service, store } = createHarness()
+  const bad = restraintsRequest(service, {
+    action: 'create',
+    support: {
+      member: 1,
+      end: 'j',
+      preset: 'pinned',
+      // y 只有两个分量：必须指出坏在 y 这一行，而不是笼统"axes 非法"。
+      axes: { x: [1, 0, 0], y: [-1, 0], z: [0, 0, 1] },
+    },
+  })
+  expectFailure(bad, 'support-axes-invalid')
+  if (!bad.ok) {
+    const axesIssue = bad.issues.find((candidate) => candidate.code === 'support-axes-invalid')
+    assert.equal(axesIssue?.field, 'support.axes.y')
+    assert.match(axesIssue?.message ?? '', /axes\.y/)
+    assert.match(axesIssue?.message ?? '', /长度 3/)
+  }
+  assert.equal(store.supports().length, 0, '校验失败不得写入文档')
+
+  // 非有限分量同样点名到具体下标。
+  const nan = restraintsRequest(service, {
+    action: 'create',
+    support: {
+      member: 1,
+      end: 'j',
+      preset: 'pinned',
+      axes: { x: [1, 0, 0], y: [0, Number.NaN, 0], z: [0, 0, 1] },
+    },
+  })
+  expectFailure(nan, 'support-axes-invalid')
+  if (!nan.ok) {
+    const axesIssue = nan.issues.find((candidate) => candidate.code === 'support-axes-invalid')
+    assert.equal(axesIssue?.field, 'support.axes.y[1]')
+    assert.match(axesIssue?.message ?? '', /不是有限数值/)
+  }
+})
+
+test('支座 axes：非单位 / 不交 / 左手分别用稳定错误码拒绝', () => {
+  const { service } = createHarness()
+  expectFailure(
+    restraintsRequest(service, {
+      action: 'create',
+      support: {
+        member: 1,
+        end: 'j',
+        preset: 'pinned',
+        axes: { x: [2, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
+      },
+    }),
+    'support-axes-not-unit',
+  )
+  expectFailure(
+    restraintsRequest(service, {
+      action: 'create',
+      support: {
+        member: 1,
+        end: 'j',
+        preset: 'pinned',
+        axes: {
+          x: [Math.SQRT1_2, Math.SQRT1_2, 0],
+          y: [Math.SQRT1_2, Math.SQRT1_2, 0],
+          z: [0, 0, 1],
+        },
+      },
+    }),
+    'support-axes-not-orthogonal',
+  )
+  expectFailure(
+    restraintsRequest(service, {
+      action: 'create',
+      support: {
+        member: 1,
+        end: 'j',
+        preset: 'pinned',
+        // 交换 y / z：右手变左手（det = −1）。
+        axes: { x: [1, 0, 0], y: [0, 0, 1], z: [0, 1, 0] },
+      },
+    }),
+    'support-axes-left-handed',
+  )
+})
+
+test('支座 update：未知字段 / 空 patch / 不存在的 id 都明确拒绝', () => {
+  const { service, store } = createHarness()
+  const created = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'i', preset: 'fixed' },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok || created.id === undefined) return
+
+  expectFailure(
+    restraintsRequest(service, {
+      action: 'update',
+      id: created.id,
+      patch: { axis: AXES_45 },
+    }),
+    'support-patch-unknown-field',
+  )
+  expectFailure(
+    restraintsRequest(service, { action: 'update', id: created.id, patch: {} }),
+    'support-patch-empty',
+  )
+  expectFailure(
+    restraintsRequest(service, { action: 'update', id: 999, patch: { axes: null } }),
+    'support-not-found',
+  )
+  expectFailure(restraintsRequest(service, { action: 'update', patch: { axes: null } }), 'id-invalid')
+  // 失败不得留下半截写入。
+  assert.deepEqual(store.getSupport(created.id)?.axes, undefined)
+})
+
+test('支座 axes：store 入口守卫与端点同一判据（端点先给出逐分量原因）', () => {
+  const { service, store } = createHarness()
+  // 端点拒绝后 store 里没有写入；这条断言防"端点放过、store 抛原生错误"的回归。
+  const leftHanded = {
+    x: [1, 0, 0],
+    y: [0, 0, 1],
+    z: [0, 1, 0],
+  }
+  const result = restraintsRequest(service, {
+    action: 'create',
+    support: { member: 1, end: 'j', preset: 'pinned', axes: leftHanded },
+  })
+  expectFailure(result, 'support-axes-left-handed')
+  assert.equal(store.supports().length, 0)
+})
+
 /* ───────── 删除构件的引用清单与级联（P52） ───────── */
 
 /** 构件 2（柱）同时被：支座、恒载样式的一条结点荷载、一条时程荷载引用。 */

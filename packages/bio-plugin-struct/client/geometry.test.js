@@ -31,6 +31,9 @@ import {
   plateSolid,
   plateThickness,
   sectionSize,
+  SUPPORT_AXES_COLORS,
+  SUPPORT_AXES_LENGTH,
+  supportAxesTriad,
 } from './geometry.js'
 
 const close = (actual, expected, tolerance = 1e-9) =>
@@ -529,4 +532,78 @@ test('modelBounds：包围盒包含板/墙角点（不只构件）', () => {
   // 空的/坏输入返回 null，而不是 +/-Infinity
   assert.equal(modelBounds({}), null)
   assert.equal(modelBounds(null), null)
+})
+
+/* ───────────────────── 支座局部三轴（ADR-0027） ───────────────────── */
+
+/** 绕全局 Z 转 45° 的右手单位正交基。 */
+const TRIAD_45 = {
+  x: [Math.SQRT1_2, Math.SQRT1_2, 0],
+  y: [-Math.SQRT1_2, Math.SQRT1_2, 0],
+  z: [0, 0, 1],
+}
+
+test('supportAxesTriad：三支方向 = 三行、逐支长度 = 0.25 m、颜色固定', () => {
+  const triad = supportAxesTriad(TRIAD_45, [1, 2, 0])
+  assert.notEqual(triad, null)
+  if (triad === null) return
+  assert.deepEqual(triad.origin, [1, 2, 0])
+  close(triad.length, SUPPORT_AXES_LENGTH)
+  assert.equal(triad.arrows.length, 3)
+  for (const [index, name] of ['x', 'y', 'z'].entries()) {
+    const arrow = triad.arrows[index]
+    assert.equal(arrow.axis, name)
+    closeVec(arrow.dir, TRIAD_45[name])
+    closeVec(arrow.from, [1, 2, 0])
+    // 斜轴不能按投影缩短：到节点距离必须正好是 length。
+    close(Math.hypot(arrow.to[0] - 1, arrow.to[1] - 2, arrow.to[2] - 0), SUPPORT_AXES_LENGTH)
+    assert.equal(arrow.color, SUPPORT_AXES_COLORS[name])
+  }
+})
+
+test('supportAxesTriad：三支两两正交、右手（det = +1），换长度不动方向', () => {
+  const short = supportAxesTriad(TRIAD_45, [0, 0, 0], 0.5)
+  assert.notEqual(short, null)
+  if (short === null) return
+  const dirs = short.arrows.map((arrow) => arrow.dir)
+  for (const [a, b] of [
+    [dirs[0], dirs[1]],
+    [dirs[1], dirs[2]],
+    [dirs[2], dirs[0]],
+  ]) {
+    close(dotOf(a, b), 0, 1e-12)
+  }
+  const det = dotOf(dirs[0], [
+    dirs[1][1] * dirs[2][2] - dirs[1][2] * dirs[2][1],
+    dirs[1][2] * dirs[2][0] - dirs[1][0] * dirs[2][2],
+    dirs[1][0] * dirs[2][1] - dirs[1][1] * dirs[2][0],
+  ])
+  close(det, 1, 1e-12)
+  for (const arrow of short.arrows) {
+    close(normOf(arrow.dir), 1, 1e-12)
+    close(Math.hypot(arrow.to[0] - arrow.from[0], arrow.to[1] - arrow.from[1], arrow.to[2] - arrow.from[2]), 0.5)
+  }
+})
+
+test('supportAxesTriad：坏轴 / 坏节点 / 非法长度不抛异常', () => {
+  // 非单位
+  assert.equal(
+    supportAxesTriad({ x: [2, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, [0, 0, 0]),
+    null,
+  )
+  // 左手
+  assert.equal(
+    supportAxesTriad({ x: [1, 0, 0], y: [0, 0, 1], z: [0, 1, 0] }, [0, 0, 0]),
+    null,
+  )
+  // 缺行 / NaN 坐标
+  assert.equal(supportAxesTriad({ x: [1, 0, 0], y: [0, 1] }, [0, 0, 0]), null)
+  assert.equal(supportAxesTriad(TRIAD_45, [0, Number.NaN, 0]), null)
+  assert.equal(supportAxesTriad(null, [0, 0, 0]), null)
+  // 非法长度退回默认值，而不是画出 0 长 / NaN 箭头。
+  const fallback = supportAxesTriad(TRIAD_45, [0, 0, 0], 0)
+  assert.notEqual(fallback, null)
+  if (fallback === null) return
+  close(fallback.length, SUPPORT_AXES_LENGTH)
+  assert.equal(supportAxesTriad(TRIAD_45, [0, 0, 0], Number.NaN).length, SUPPORT_AXES_LENGTH)
 })

@@ -6,7 +6,7 @@
  * ```
  * POST /api/struct/members     { action:'create'|'update'|'remove', member?, id? }
  * POST /api/struct/nodes       { action:'create'|'remove', point?, index? }
- * POST /api/struct/restraints  { action:'create'|'remove', support?, id? }
+ * POST /api/struct/restraints  { action:'create'|'update'|'remove', support?, id?, patch? }
  * POST /api/struct/links       { action:'create'|'update'|'remove', link?, id?, patch? }
  * ```
  *
@@ -14,8 +14,12 @@
  *
  * ```ts
  * { ok: true,  action, id?, index?, issues, notes? }   // 200
- * { ok: false, issues }                                // 400
+ * { ok: false, issues }                                // 400（支座端点用 422）
  * ```
+ *
+ * 支座端点用 422 而不是 400：请求体语法合法、只是字段内容不可处理（例如局部轴
+ * 三行不是单位正交右手基）。客户端一律读 `issues`，状态码只帮脚本/日志区分
+ * "请求写坏了"与"内容不合法"。
  *
  * `issues` 是**全部**问题（不是第一条）：点画对话框按字段把红框打在对应输入上，
  * 一次列全才能改一次就成功。每条形如
@@ -54,11 +58,13 @@
 import {
   MEMBER_ENDS,
   NODE_SNAP_TOLERANCE,
+  SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
   StructSpecializationRegistry,
   isShellMemberKind,
   nodeKey,
+  supportAxesResiduals,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -72,6 +78,7 @@ import type {
   ProjectDocument,
   SixDof,
   Support,
+  SupportAxes,
   SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
 import { collectMemberReferences } from '@zhuoju36/bio-struct-model'
@@ -1152,8 +1159,359 @@ function isSixDof(value: unknown): value is SixDof {
   )
 }
 
+/** 局部轴的三行名（与 `SupportAxes` 的键、`support-axes-*` 的文案逐字一致）。 */
+const SUPPORT_AXES_ROWS = ['x', 'y', 'z'] as const
+
 /**
- * 处理一次支座编辑（create / 按 id 删除）。
+ * 严格解析一个支座局部轴基：**形状**（x/y/z 各 3 个有限数）与**几何**
+ * （单位、正交、右手）都在这里裁决，一次列全部问题、并指明坏在哪一行/哪个分量。
+ *
+ * 为什么几何也在这里查：store 入口守卫会拒绝非单位/左手基，但错误是整条一句话
+ * （`support-update-failed`），属性面板没法把红框打在具体分量上。这里用与数据层
+ * **同一份**判定（`supportAxesResiduals` + `SUPPORT_AXES_TOLERANCE`）提前给出
+ * 逐行问题；两层容差不同会造出"端点拒绝、store 接受"的分裂结论。
+ */
+function parseSupportAxes(
+  raw: unknown,
+  prefix: string,
+):
+  | { readonly ok: true; readonly axes: SupportAxes }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'support-axes-invalid',
+          `支座局部坐标轴 axes 必须是对象 { x: [3], y: [3], z: [3] }` +
+            `（三行 = 局部 x/y/z 在全局中的方向余弦），实际 ${describeValue(raw)}。`,
+          prefix,
+        ),
+      ],
+    }
+  }
+
+  const issues: StructEditIssue[] = []
+  const unknownKeys = Object.keys(raw).filter(
+    (key) => !(SUPPORT_AXES_ROWS as readonly string[]).includes(key),
+  )
+  if (unknownKeys.length > 0) {
+    issues.push(
+      issue(
+        'support-axes-unknown-field',
+        `axes 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；` +
+          '只允许 x / y / z 三行（每行 3 个方向余弦）。',
+        prefix,
+      ),
+    )
+  }
+
+  const rows = new Map<(typeof SUPPORT_AXES_ROWS)[number], [number, number, number]>()
+  for (const name of SUPPORT_AXES_ROWS) {
+    const row: unknown = raw[name]
+    if (!Array.isArray(row) || row.length !== 3) {
+      issues.push(
+        issue(
+          'support-axes-invalid',
+          `axes.${name} 必须是长度 3 的数值数组（局部 ${name} 轴在全局 X/Y/Z 上的` +
+            `方向余弦），实际 ${describeValue(row)}。`,
+          `${prefix}.${name}`,
+        ),
+      )
+      continue
+    }
+    const badIndex = row.findIndex(
+      (component) => typeof component !== 'number' || !Number.isFinite(component),
+    )
+    if (badIndex >= 0) {
+      issues.push(
+        issue(
+          'support-axes-invalid',
+          `axes.${name}[${badIndex}] 不是有限数值（实际 ${describeValue(row[badIndex])}）：` +
+            '方向余弦的三个分量都必须是有限数，NaN / Infinity 无法确定约束方向。',
+          `${prefix}.${name}[${badIndex}]`,
+        ),
+      )
+      continue
+    }
+    // 上面逐分量查过：这里收集的是 3 个有限数。用显式索引构造，避免
+    // `noUncheckedIndexedAccess` 下把数组元素当成 `number | undefined`。
+    rows.set(name, [row[0] as number, row[1] as number, row[2] as number])
+  }
+  if (issues.length > 0) return { ok: false, issues }
+
+  const x = rows.get('x')
+  const y = rows.get('y')
+  const z = rows.get('z')
+  if (x === undefined || y === undefined || z === undefined) {
+    // 形状检查通过后不可能缺失；保留出口是为了"将来有人删掉上面的检查"时仍然安全。
+    return {
+      ok: false,
+      issues: [
+        issue('support-axes-invalid', 'axes 必须同时给出 x / y / z 三行。', prefix),
+      ],
+    }
+  }
+  const axes: SupportAxes = { x, y, z }
+  const residuals = supportAxesResiduals(axes)
+
+  const nonUnit = SUPPORT_AXES_ROWS.map((name, index) => ({
+    name,
+    // `norms` 恒为三元组；`?? NaN` 只是 `noUncheckedIndexedAccess` 下的显式出口，
+    // 真走到它时比较恒假、不会静默放行。
+    norm: residuals.norms[index] ?? Number.NaN,
+  })).filter((row) => Math.abs(row.norm - 1) > SUPPORT_AXES_TOLERANCE)
+  for (const row of nonUnit) {
+    issues.push(
+      issue(
+        'support-axes-not-unit',
+        `axes.${row.name} 不是单位向量（长度 ${String(row.norm)}；判据 ` +
+          `|‖r‖−1| > ${SUPPORT_AXES_TOLERANCE}）：方向余弦必须归一化，` +
+          '否则约束会按长度比例缩放。',
+        `${prefix}.${row.name}`,
+      ),
+    )
+  }
+
+  // 两两点积：`x·y` / `y·z` / `z·x`，容差与数据层一致。
+  const pairs = [
+    { label: 'x·y', dot: residuals.dots[0], field: 'y' },
+    { label: 'y·z', dot: residuals.dots[1], field: 'z' },
+    { label: 'z·x', dot: residuals.dots[2], field: 'x' },
+  ] as const
+  for (const pair of pairs) {
+    if (Math.abs(pair.dot) > SUPPORT_AXES_TOLERANCE) {
+      issues.push(
+        issue(
+          'support-axes-not-orthogonal',
+          `axes 的 ${pair.label} = ${String(pair.dot)}（判据 ` +
+            `|dot| > ${SUPPORT_AXES_TOLERANCE}）：三行必须两两垂直，` +
+            '否则三个局部自由度会互相耦合。',
+          `${prefix}.${pair.field}`,
+        ),
+      )
+    }
+  }
+
+  if (residuals.determinant <= SUPPORT_AXES_TOLERANCE) {
+    issues.push(
+      issue(
+        'support-axes-left-handed',
+        `axes 不是右手单位基：det = ${String(residuals.determinant)}（判据 ` +
+          `det ≤ ${SUPPORT_AXES_TOLERANCE}；右手基为 +1、左手为 −1）。` +
+          '请交换 y / z 两行或把某一行取反后重新核对。',
+        prefix,
+      ),
+    )
+  }
+
+  if (issues.length > 0) return { ok: false, issues }
+  return { ok: true, axes }
+}
+
+/**
+ * 解析 `update` 的 patch：省略 = 不修改；`null` = 清除该可选字段。
+ *
+ * 可改字段与支座的可编辑内容一致：`preset` / `fixed` / `springs` /
+ * `settlement` / `axes`（锚点 `target` 不可改——挪支座等于删了重画）。
+ * **本身不检查字段之间的耦合**（预设 ↔ 掩码、spring 必须给刚度）：合并后的
+ * 整条定义交给 store 的入口守卫，那里与校验器同一口径，避免两套判定。
+ */
+function parseSupportPatch(
+  raw: unknown,
+):
+  | {
+      readonly ok: true
+      readonly patch: {
+        readonly preset?: SupportPreset
+        readonly fixed?: number | null
+        readonly springs?: SixDof | null
+        readonly settlement?: SixDof | null
+        readonly axes?: SupportAxes | null
+      }
+    }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'support-patch-invalid',
+          `缺少 patch 对象（实际 ${describeValue(raw)}）：更新支座应形如 ` +
+            '{"action":"update","id":8,"patch":{"axes":{"x":[0.7071,0.7071,0],"y":[-0.7071,0.7071,0],"z":[0,0,1]}}}；' +
+            '可改字段只有 preset / fixed / springs / settlement / axes。',
+          'patch',
+        ),
+      ],
+    }
+  }
+
+  const issues: StructEditIssue[] = []
+  const allowed = new Set(['preset', 'fixed', 'springs', 'settlement', 'axes'])
+  const unknownKeys = Object.keys(raw).filter((key) => !allowed.has(key))
+  if (unknownKeys.length > 0) {
+    issues.push(
+      issue(
+        'support-patch-unknown-field',
+        `patch 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；` +
+          '可改字段只有 preset / fixed / springs / settlement / axes。',
+        'patch',
+      ),
+    )
+  }
+
+  const patch: {
+    preset?: SupportPreset
+    fixed?: number | null
+    springs?: SixDof | null
+    settlement?: SixDof | null
+    axes?: SupportAxes | null
+  } = {}
+
+  if (Object.hasOwn(raw, 'preset')) {
+    const preset = raw['preset']
+    if (typeof preset !== 'string' || !(SUPPORT_PRESETS as readonly string[]).includes(preset)) {
+      issues.push(
+        issue(
+          'support-preset-invalid',
+          `支座预设必须是 ${SUPPORT_PRESETS.join(' / ')} 之一，实际 ${describeValue(preset)}。`,
+          'patch.preset',
+        ),
+      )
+    } else {
+      patch.preset = preset as SupportPreset
+    }
+  }
+
+  if (Object.hasOwn(raw, 'fixed')) {
+    const fixed = raw['fixed']
+    if (fixed === null) {
+      patch.fixed = null
+    } else if (
+      typeof fixed !== 'number' ||
+      !Number.isInteger(fixed) ||
+      fixed < 0 ||
+      fixed > 0b111111
+    ) {
+      issues.push(
+        issue(
+          'support-fixed-invalid',
+          `固定掩码 fixed=${describeValue(fixed)} 必须是 0–63 的整数或 null（清除），` +
+            '6 个自由度各一位。',
+          'patch.fixed',
+        ),
+      )
+    } else {
+      patch.fixed = fixed
+    }
+  }
+
+  if (Object.hasOwn(raw, 'springs')) {
+    const springs = raw['springs']
+    if (springs === null) {
+      patch.springs = null
+    } else if (!isSixDof(springs)) {
+      issues.push(
+        issue(
+          'support-springs-invalid',
+          `弹簧刚度必须是 6 个有限数（N/m、N·m/rad）或 null（清除），` +
+            `实际 ${describeValue(springs)}。`,
+          'patch.springs',
+        ),
+      )
+    } else if (springs.some((value) => value < 0)) {
+      issues.push(
+        issue(
+          'support-springs-negative',
+          `弹簧刚度 ${describeValue(springs)} 含负值：负刚度会让结构自激失稳，分量必须 ≥ 0。`,
+          'patch.springs',
+        ),
+      )
+    } else {
+      patch.springs = springs
+    }
+  }
+
+  if (Object.hasOwn(raw, 'settlement')) {
+    const settlement = raw['settlement']
+    if (settlement === null) {
+      patch.settlement = null
+    } else if (!isSixDof(settlement)) {
+      issues.push(
+        issue(
+          'support-settlement-invalid',
+          `支座沉降必须是 6 个有限数（m、rad）或 null（清除），` +
+            `实际 ${describeValue(settlement)}。`,
+          'patch.settlement',
+        ),
+      )
+    } else {
+      patch.settlement = settlement
+    }
+  }
+
+  if (Object.hasOwn(raw, 'axes')) {
+    const axes = raw['axes']
+    if (axes === null) {
+      patch.axes = null
+    } else {
+      const parsed = parseSupportAxes(axes, 'patch.axes')
+      if (!parsed.ok) issues.push(...parsed.issues)
+      else patch.axes = parsed.axes
+    }
+  }
+
+  if (issues.length > 0) return { ok: false, issues }
+  if (Object.keys(patch).length === 0) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'support-patch-empty',
+          'patch 没有任何可改字段（preset / fixed / springs / settlement / axes 至少给一个）：' +
+            '空更新会压一个没有内容的撤销步，也让用户以为改动生效了。',
+          'patch',
+        ),
+      ],
+    }
+  }
+  return { ok: true, patch }
+}
+
+/** 现有支座定义 → 可写回 `updateSupport` 的整条定义（把可选键显式补齐/省略）。 */
+function supportDefinitionOf(support: Support, overrides: {
+  readonly preset?: SupportPreset
+  readonly fixed?: number | null
+  readonly springs?: SixDof | null
+  readonly settlement?: SixDof | null
+  readonly axes?: SupportAxes | null
+}): Omit<Support, 'id'> {
+  const preset = overrides.preset ?? support.preset
+  const fixed = overrides.fixed === undefined ? support.fixed : overrides.fixed
+  const springs = overrides.springs === undefined ? support.springs : overrides.springs
+  const settlement =
+    overrides.settlement === undefined ? support.settlement : overrides.settlement
+  const axes = overrides.axes === undefined ? support.axes : overrides.axes
+  return {
+    target: support.target,
+    preset,
+    ...(fixed === null || fixed === undefined ? {} : { fixed }),
+    ...(springs === null || springs === undefined ? {} : { springs }),
+    ...(settlement === null || settlement === undefined ? {} : { settlement }),
+    ...(axes === null || axes === undefined ? {} : { axes }),
+  }
+}
+
+/**
+ * 处理一次支座编辑（create / update / remove）。
+ *
+ * ## 局部坐标轴（ADR-0027）
+ *
+ * 新建时 `axes` 可省略（= 全局轴）；给了就按 `SupportAxes` 严格校验，坏在哪一行、
+ * 哪个分量在 `field` / `message` 里点名。更新用 **patch 语义**：省略的键不动、
+ * `null` 清除该可选字段；合并后的整条定义交给 store 守卫。这条路径存在的理由
+ * 是属性面板的局部轴编辑器只发 `{axes}` / `{axes:null}`——整体替换的
+ * `updateSupport` 若不先合并，会顺手抹掉 preset / fixed / springs / settlement。
  *
  * ## 预设与六个自由度开关
  *
@@ -1175,11 +1533,11 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
     return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
   }
   const action = payload['action']
-  if (action !== 'create' && action !== 'remove') {
+  if (action !== 'create' && action !== 'update' && action !== 'remove') {
     return fail([
       issue(
         'action-invalid',
-        `action=${describeValue(action)} 不受支持；支座端点只支持 create / remove。`,
+        `action=${describeValue(action)} 不受支持；支座端点只支持 create / update / remove。`,
         'action',
       ),
     ])
@@ -1203,6 +1561,31 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
       })
     } catch (error) {
       return fail([issue('support-remove-failed', messageOf(error), 'id')])
+    }
+    return { ok: true, action, id, issues: documentIssuesAfter(service) }
+  }
+
+  if (action === 'update') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail([issue('id-invalid', `更新支座需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
+    }
+    const existing = document.supports.find((candidate) => candidate.id === id)
+    if (existing === undefined) {
+      return fail([issue('support-not-found', `支座 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
+    }
+    const parsed = parseSupportPatch(payload['patch'])
+    if (!parsed.ok) return fail(parsed.issues)
+    // 合并成整条定义再写：`updateSupport` 是**整体替换**，漏掉的字段会被清掉。
+    // 属性面板只发 `{axes}` 或 `{axes:null}`，preset / fixed / springs / settlement
+    // 必须原样保留——这正是 patch 语义与"整条替换"之间的边界，不能交给调用方自觉。
+    const definition = supportDefinitionOf(existing, parsed.patch)
+    try {
+      service.edit((store) => {
+        store.updateSupport(id, definition)
+      })
+    } catch (error) {
+      return fail([issue('support-update-failed', messageOf(error), 'patch')])
     }
     return { ok: true, action, id, issues: documentIssuesAfter(service) }
   }
@@ -1323,6 +1706,15 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
     )
   }
 
+  // 局部坐标轴（ADR-0027）：形状与几何都严格查；坏分量在错误里点名。
+  const axesField = raw['axes']
+  let axesValue: SupportAxes | undefined
+  if (axesField !== undefined) {
+    const parsed = parseSupportAxes(axesField, 'support.axes')
+    if (!parsed.ok) issues.push(...parsed.issues)
+    else axesValue = parsed.axes
+  }
+
   if (issues.length > 0) return fail(issues)
   if (member === undefined) {
     // 类型收窄出口：member 缺失时上面一定已经 push 了 issue 并返回；
@@ -1374,6 +1766,7 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
     ...(fixedValue === undefined ? {} : { fixed: fixedValue }),
     ...(springsValue === undefined ? {} : { springs: springsValue }),
     ...(settlementValue === undefined ? {} : { settlement: settlementValue }),
+    ...(axesValue === undefined ? {} : { axes: axesValue }),
   }
   try {
     let createdId = 0

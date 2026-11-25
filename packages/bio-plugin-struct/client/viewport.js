@@ -141,6 +141,7 @@ import {
   buildMemberMesh,
   buildNodalArrow,
   buildPlateMesh,
+  buildSupportAxesTriad,
   buildSupportGroup,
   buildWireMembers,
   buildWireNodes,
@@ -1411,6 +1412,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 从 `rebuildModel` 里拆出来，是因为"勾选显示支座"不该重建 10 万构件的
      * 线框——支座只有几十个对象。
      */
+    /**
+     * 有 `axes` 的支座各画三支局部轴箭头。长度固定 0.25 m（工程约定），
+     * 不跟随模型尺度——它在不同模型里是同一个"方向指示物"。
+     *
+     * 跟随 `showSupports`：调用方在开关关闭时已经提前 return。
+     */
+    const addSupportAxesTriads = () => {
+      const geometry = store.geometry
+      if (geometry === null) return
+      for (const restraint of geometry.restraints ?? []) {
+        if (restraint?.axes === undefined || restraint?.axes === null) continue
+        const coords = coordsByNodeId.get(restraint?.node)
+        if (!Array.isArray(coords)) continue
+        const triad = buildSupportAxesTriad(restraint.axes, coords, G.SUPPORT_AXES_LENGTH, palette)
+        if (triad !== null) groups.restraints.add(triad)
+      }
+    }
+
     const rebuildRestraints = () => {
       clearGroup(groups.restraints)
       const geometry = store.geometry
@@ -1424,6 +1443,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           palette.wireSupport,
         )
         if (built !== null) groups.restraints.add(built)
+        addSupportAxesTriads()
         return
       }
       for (const restraint of geometry.restraints ?? []) {
@@ -1431,6 +1451,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (!Array.isArray(coords)) continue
         groups.restraints.add(buildSupportGroup(restraint, coords, unit, palette))
       }
+      addSupportAxesTriads()
     }
 
     /**

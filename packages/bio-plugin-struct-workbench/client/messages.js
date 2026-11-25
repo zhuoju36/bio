@@ -355,6 +355,36 @@ export const workbenchMessages = {
     'workbench.properties.orientation.http-error': '保存被拒绝（HTTP {status}），但服务端没有给出可读原因。',
     'workbench.properties.orientation.unavailable': '构件几何异常，算不出局部系：请先修正端点坐标。',
     'workbench.properties.orientation.reinterpreted': '构件几何或 β 已变化：偏心按当前局部轴重新解释（文档里的全局偏移未变）。',
+    // ── 支座属性 / 局部坐标轴（ADR-0027） ─────────────────────────
+    'workbench.entity-support': '支座 #{id}',
+    'workbench.properties.support-title': '支座 #{id}',
+    'workbench.properties.support-missing': '支座 #{id} 不在当前文档中（可能已被删除），不显示旧值。',
+    'workbench.properties.support.target': '锚点',
+    'workbench.properties.support.preset': '预设',
+    'workbench.properties.support.dofs': '固定自由度',
+    'workbench.properties.support.no-dofs': '无（弹簧支座）',
+    'workbench.properties.support.springs': '弹簧刚度（N/m、N·m/rad）',
+    'workbench.properties.support.settlement': '沉降（m、rad）',
+    'workbench.properties.axes.title': '局部坐标轴',
+    'workbench.properties.axes.global': '跟随全局',
+    'workbench.properties.axes.custom': '自定义（三行数值，4 位小数）',
+    'workbench.properties.axes.invalid': '自定义（文档里的 axes 形状 / 几何非法，无法显示）',
+    'workbench.properties.axes.invalid-stored': '文档里的 axes 不是合法的右手单位正交基：这里不显示方向，也不会在应用时静默沿用它；请用下面的输入重建。',
+    'workbench.properties.axes.direction-label': '局部 X 方向',
+    'workbench.properties.axes.direction-hint': '局部 X 轴方向（全局 X / Y / Z 分量）：归一化后自动生成右手正交的 y / z，z 尽量贴近全局 +Z。',
+    'workbench.properties.axes.alpha-hint': '绕全局 Z 旋转 α（度）——快捷输入，把局部 X 轴放在水平面内 (cosα, sinα, 0)。',
+    'workbench.properties.axes.generated-hint': '生成的局部轴（4 位小数；应用后写入文档）：',
+    'workbench.properties.axes.invalid-direction': '局部 X 轴方向的 {axis} 分量必须是有限数值（空值不会当作 0）。',
+    'workbench.properties.axes.zero-direction': '局部 X 轴方向不能是零向量：请至少填一个非零分量。',
+    'workbench.properties.axes.invalid-alpha': '旋转角 α 必须是有限数值（度）；空值不会当作 0。',
+    'workbench.properties.axes.invalid-draft': '输入里还有非法值：先修正方向 / α，再应用。',
+    'workbench.properties.axes.apply': '应用',
+    'workbench.properties.axes.clear': '清除（跟随全局）',
+    'workbench.properties.axes.unchanged': '与文档当前值相同，没有写入。',
+    'workbench.properties.axes.clear-noop': '当前就是跟随全局，没有需要清除的轴。',
+    'workbench.properties.axes.saved': '已保存局部轴。',
+    'workbench.properties.axes.cleared': '已清除局部轴：约束方向回到全局轴。',
+    'workbench.properties.axes.linear-only': 'v1 仅线性静力：模态 / 屈曲 / 时程 / 非线性等会显式报错。',
     'workbench.behavior': '行为',
     'workbench.coordinates': '坐标',
     'workbench.node-members': '关联构件',
@@ -1467,6 +1497,36 @@ export const workbenchMessages = {
     'workbench.properties.orientation.http-error': 'Save was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
     'workbench.properties.orientation.unavailable': 'Invalid member geometry: the local frame cannot be computed. Fix the endpoint coordinates first.', // needs-review
     'workbench.properties.orientation.reinterpreted': 'Member geometry or β has changed: the offsets are reinterpreted in the current local axes (the global offsets in the document are unchanged).', // needs-review
+    // ── Support properties / local axes (ADR-0027) ──────────────────
+    'workbench.entity-support': 'Support #{id}', // needs-review
+    'workbench.properties.support-title': 'Support #{id}', // needs-review
+    'workbench.properties.support-missing': 'Support #{id} is not in the current document (it may have been deleted); stale values are not shown.', // needs-review
+    'workbench.properties.support.target': 'Anchor', // needs-review
+    'workbench.properties.support.preset': 'Preset', // needs-review
+    'workbench.properties.support.dofs': 'Fixed DOFs', // needs-review
+    'workbench.properties.support.no-dofs': 'None (spring support)', // needs-review
+    'workbench.properties.support.springs': 'Spring stiffness (N/m, N·m/rad)', // needs-review
+    'workbench.properties.support.settlement': 'Settlement (m, rad)', // needs-review
+    'workbench.properties.axes.title': 'Local axes', // needs-review
+    'workbench.properties.axes.global': 'Follow global', // needs-review
+    'workbench.properties.axes.custom': 'Custom (three rows, 4 decimals)', // needs-review
+    'workbench.properties.axes.invalid': 'Custom (the document axes shape / geometry is invalid and cannot be displayed)', // needs-review
+    'workbench.properties.axes.invalid-stored': 'The document axes are not a valid right-handed orthonormal basis: directions are not displayed, and they are never silently reused on apply. Rebuild them with the inputs below.', // needs-review
+    'workbench.properties.axes.direction-label': 'Local X', // needs-review
+    'workbench.properties.axes.direction-hint': 'Local X direction (global X / Y / Z components): y / z are generated as a right-handed orthonormal basis, keeping z as close to global +Z as possible.', // needs-review
+    'workbench.properties.axes.alpha-hint': 'Rotate α (degrees) about global Z — a shortcut that puts local X in the horizontal plane at (cosα, sinα, 0).', // needs-review
+    'workbench.properties.axes.generated-hint': 'Generated local axes (4 decimals; written to the document on apply):', // needs-review
+    'workbench.properties.axes.invalid-direction': 'The {axis} component of the local X direction must be a finite number (an empty value is not treated as 0).', // needs-review
+    'workbench.properties.axes.zero-direction': 'The local X direction cannot be the zero vector: enter at least one non-zero component.', // needs-review
+    'workbench.properties.axes.invalid-alpha': 'The rotation angle α must be a finite number (degrees); an empty value is not treated as 0.', // needs-review
+    'workbench.properties.axes.invalid-draft': 'The inputs still contain invalid values: fix the direction / α before applying.', // needs-review
+    'workbench.properties.axes.apply': 'Apply', // needs-review
+    'workbench.properties.axes.clear': 'Clear (follow global)', // needs-review
+    'workbench.properties.axes.unchanged': 'Same as the current document value; nothing was written.', // needs-review
+    'workbench.properties.axes.clear-noop': 'Already following global axes; there is nothing to clear.', // needs-review
+    'workbench.properties.axes.saved': 'Local axes saved.', // needs-review
+    'workbench.properties.axes.cleared': 'Local axes cleared: constraint directions return to the global axes.', // needs-review
+    'workbench.properties.axes.linear-only': 'v1 is linear static only: modal / buckling / time-history / nonlinear analyses report an explicit error.', // needs-review
     'workbench.behavior': 'Behavior', // needs-review
     'workbench.coordinates': 'Coordinates', // needs-review
     'workbench.node-members': 'Connected members', // needs-review

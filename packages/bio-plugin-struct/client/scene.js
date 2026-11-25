@@ -24,6 +24,7 @@ import {
   memberFrame,
   normalize,
   plateSolid,
+  supportAxesTriad,
 } from './geometry.js'
 import {
   WIRE_NODE_PIXELS,
@@ -95,6 +96,10 @@ export function createPalette() {
       new THREE.MeshStandardMaterial({ color: 0x46515c, metalness: 0.12, roughness: 0.85 }),
     ),
     spring: make(new THREE.MeshStandardMaterial({ color: 0x7c8d9e, metalness: 0.35, roughness: 0.5 })),
+    // 局部三轴：纯色基本材质（不受光照影响），x 红 / y 绿 / z 蓝是工程约定。
+    axisX: make(new THREE.MeshBasicMaterial({ color: 0xff5a5a })),
+    axisY: make(new THREE.MeshBasicMaterial({ color: 0x4dd25a })),
+    axisZ: make(new THREE.MeshBasicMaterial({ color: 0x5a9bff })),
     loadNodal: make(new THREE.MeshStandardMaterial({ color: 0xff8a5c, metalness: 0.1, roughness: 0.6 })),
     loadLine: make(new THREE.MeshStandardMaterial({ color: 0xffc857, metalness: 0.1, roughness: 0.6 })),
     loadSurface: make(new THREE.MeshStandardMaterial({ color: 0x7bd7ff, metalness: 0.1, roughness: 0.6 })),
@@ -538,6 +543,42 @@ export function buildArrowRow(arrows, material, palette) {
     if (built !== null) group.add(built)
   }
   return group
+}
+
+/**
+ * 支座局部三轴：三支箭头（x 红 / y 绿 / z 蓝），从节点出发。
+ *
+ * 复用荷载箭头的 `unitShaft` / `unitHead` 共享几何——三轴长度固定 0.25 m，
+ * 不需要再为它建一套几何；每支一个 `Group`，便于将来做选中高亮。
+ *
+ * @param {{x:number[],y:number[],z:number[]}} axes 单位正交右手基
+ * @param {number[]} node 节点坐标（米）
+ * @param {number} length 箭头长度（米；约 0.25）
+ * @param {ReturnType<typeof createPalette>} palette
+ * @returns {THREE.Group|null} 坏轴 / 坏节点返回 null（视口不因一条坏支座白屏）
+ */
+export function buildSupportAxesTriad(axes, node, length, palette) {
+  const triad = supportAxesTriad(axes, node, length)
+  if (triad === null) return null
+  const materials = { x: palette.axisX, y: palette.axisY, z: palette.axisZ }
+  const group = new THREE.Group()
+  group.userData.supportAxes = true
+  for (const arrow of triad.arrows) {
+    const built = buildArrow(
+      {
+        tip: arrow.to,
+        origin: arrow.from,
+        direction: arrow.dir,
+        length: triad.length,
+      },
+      materials[arrow.axis],
+      palette,
+    )
+    if (built === null) continue
+    built.userData.axis = arrow.axis
+    group.add(built)
+  }
+  return group.children.length === 0 ? null : group
 }
 
 /** 面荷载箭头阵列（便捷包装；`rows/cols` 由调用方按板尺寸定）。 */

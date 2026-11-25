@@ -803,6 +803,68 @@ export function modelBounds(model) {
   return { min, max, center, size, extent, radius: Math.max(radius, extent * 0.5, 1e-3) }
 }
 
+/** 支座局部三轴的颜色（工程约定：x 红、y 绿、z 蓝），不随主题走。 */
+export const SUPPORT_AXES_COLORS = Object.freeze({
+  x: '#ff5a5a',
+  y: '#4dd25a',
+  z: '#5a9bff',
+})
+
+/** 与数据层 `SUPPORT_AXES_TOLERANCE` 同值：画之前必须确认是一个真轴基。 */
+const SUPPORT_AXES_TOLERANCE = 1e-9
+
+/** 三轴箭头默认长度（米）——约定约 0.25 m，不随模型尺度放大。 */
+export const SUPPORT_AXES_LENGTH = 0.25
+
+/**
+ * 支座局部三轴的**纯几何**（不 import three，不碰 DOM）。
+ *
+ * 三支箭头从节点出发，沿 `axes.x/y/z` 各画 `length` 米：
+ *  - 每支的 `to − from` 长度必须**逐支等于** `length`（斜轴不能按投影缩短）；
+ *  - `dir` 直接取文档里的三行（不重新构造轴基）——视口只负责画，轴基的
+ *    单位 / 正交 / 右手判定在数据层与校验器；
+ *  - 坏轴 / 坏节点返回 `null`：一条坏支座不能让整屏白掉，也**不能**把左手基
+ *    当合法方向画出去。
+ *
+ * @param {{x:number[],y:number[],z:number[]}} axes 单位正交右手基（三行）
+ * @param {number[]} node 节点坐标（米）
+ * @param {number} [length] 箭头长度（米）；非正 / 非有限时退回 0.25
+ * @returns {{origin:number[], length:number, arrows: readonly {
+ *   axis:'x'|'y'|'z', dir:number[], from:number[], to:number[], color:string
+ * }[]} | null}
+ */
+export function supportAxesTriad(axes, node, length = SUPPORT_AXES_LENGTH) {
+  if (!isVec3(node)) return null
+  const rows = [axes?.x, axes?.y, axes?.z]
+  if (!rows.every((row) => isVec3(row))) return null
+  const basis = rows.map((row) => [row[0], row[1], row[2]])
+  for (const row of basis) {
+    if (Math.abs(norm(row) - 1) > SUPPORT_AXES_TOLERANCE) return null
+  }
+  for (const [a, b] of [
+    [basis[0], basis[1]],
+    [basis[1], basis[2]],
+    [basis[2], basis[0]],
+  ]) {
+    if (Math.abs(dot(a, b)) > SUPPORT_AXES_TOLERANCE) return null
+  }
+  if (dot(basis[0], cross(basis[1], basis[2])) <= SUPPORT_AXES_TOLERANCE) return null
+
+  const size = Number.isFinite(length) && length > 0 ? length : SUPPORT_AXES_LENGTH
+  const origin = [node[0], node[1], node[2]]
+  const arrows = basis.map((dir, index) => {
+    const axis = ['x', 'y', 'z'][index]
+    return {
+      axis,
+      dir,
+      from: [...origin],
+      to: add(origin, mul(dir, size)),
+      color: SUPPORT_AXES_COLORS[axis],
+    }
+  })
+  return { origin, length: size, arrows }
+}
+
 /**
  * 三维螺旋线（弹簧支座的 `TubeGeometry` 路径）。
  *
