@@ -1208,12 +1208,14 @@ const server = createServer(async (request, response) => {
     //
     //   POST /api/struct/members     { action:'create'|'update'|'remove', member?, id? }
     //   POST /api/struct/nodes       { action:'create'|'remove', point?, index? }
-    //   POST /api/struct/restraints  { action:'create'|'remove', support?, id? }
+    //   POST /api/struct/restraints  { action:'create'|'update'|'remove', support?, id?, patch? }
     //   POST /api/struct/links       { action:'create'|'update'|'remove', link?, id?, patch? }
     //
     // 全部走工作台 `edit()`（可撤销、发 `struct/document-changed`、与求解互斥）；
     // 校验与端点复用写在 `src/struct-edit.ts`（纯函数，可直接测）。HTTP 层只做
-    // 请求体解析与状态码映射：200 成功、400 `{ ok:false, issues }`。
+    // 请求体解析与状态码映射：200 成功、400 `{ ok:false, issues }`；支座端点
+    // 的内容级拒绝（局部轴坏形状 / 非单位 / 左手等）用 **422**——请求语法没错，
+    // 只是内容不可处理，脚本与日志据此区分两类失败。
     //
     // **编辑不自动重算**：求解仍由用户显式触发（见 ADR-0017 §一）。视口通过
     // 重新读 `/api/state` 更新几何，不在这里 cast 一份旧结果。
@@ -1266,7 +1268,8 @@ const server = createServer(async (request, response) => {
               : linksRequest(service, payload)
       // 只有真的写入成功才压撤销点：失败时文档没变，压了会让 Ctrl+Z "撤掉空气"。
       if (result.ok && previous !== undefined) documentSession.captureEdit(previous)
-      json(response, result.ok ? 200 : 400, result)
+      const failureStatus = url.pathname === '/api/struct/restraints' ? 422 : 400
+      json(response, result.ok ? 200 : failureStatus, result)
       return
     }
 
