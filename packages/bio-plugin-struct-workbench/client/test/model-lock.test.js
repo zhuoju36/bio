@@ -16,6 +16,7 @@ import { translate } from '../i18n.js'
 import {
   LOCK_CHANGED_EVENT,
   MODEL_EDIT_ACTIONS,
+  RESULTS_CLEARED_EVENT,
   blockedNotice,
   canEditModel,
   createModelLockCommand,
@@ -26,6 +27,111 @@ import {
 } from '../model-lock.js'
 import { submitMemberOrientation } from '../properties.js'
 import { createWorkbenchStore } from '../store.js'
+import { click, createStubDocument, findByClass } from './dom-stub.js'
+
+/** 一份最小可用的结果（`result.cases` 里有一条已完成工况）。 */
+function makeRun(overrides = {}) {
+  return {
+    solverId: 'fake',
+    inputHash: 'hash-a',
+    dofs: 6,
+    derivedFingerprint: 'test/v1',
+    result: {
+      cases: { 恒载: { kind: 'static', result: { displacements: [0] } } },
+      combinations: {},
+      statuses: { 恒载: 'finished' },
+      problems: {},
+      provenance: {
+        solverId: 'fake',
+        solverVersion: '0.0.0-test',
+        inputHash: 'hash-a',
+        elementTypes: [],
+        timestamp: new Date(0).toISOString(),
+      },
+    },
+    elapsedMs: 1,
+    ranAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+/** 造一个可被 store.connect 的数据源；`run` 可随时替换来模拟"刚算完"。 */
+function createResultSource() {
+  const handlers = new Map()
+  const calls = { reload: 0, clear: 0 }
+  /** 调用次序：清服务端必须早于 reload 与解锁。 */
+  const order = []
+  const source = {
+    current: undefined,
+    clearResponse: { ok: true, cleared: 1 },
+    document: () => ({ guid: 'doc-1', nextId: 1 }),
+    result: () => source.current,
+    stale: false,
+    runChecks: () => [],
+    on(event, handler) {
+      handlers.set(event, handler)
+      return () => handlers.delete(event)
+    },
+    async reload() {
+      calls.reload += 1
+      order.push('reload')
+    },
+    async clearResults() {
+      calls.clear += 1
+      order.push('clear')
+      if (typeof source.clearResponse === 'function') return source.clearResponse()
+      return source.clearResponse
+    },
+    fire(event, payload) {
+      handlers.get(event)?.(payload)
+    },
+    calls,
+    order,
+  }
+  return source
+}
+
+/**
+ * 假的 `api.openDialog`：用 dom-stub 建 body，`close()` 会触发 onClose。
+ *
+ * 返回 `{ api, dialogs }`；`dialogs[0].body` 可断言文案，按钮按 class 找。
+ */
+function createDialogApi() {
+  const dialogs = []
+  const notifications = []
+  const statuses = []
+  let refreshes = 0
+  const document = createStubDocument()
+  const api = {
+    notifications,
+    statuses,
+    get refreshes() {
+      return refreshes
+    },
+    notify: (message, kind) => notifications.push({ message, kind }),
+    setStatus: (text) => statuses.push(text),
+    shell: { ribbon: { refresh: () => (refreshes += 1) } },
+    openDialog(options) {
+      const body = document.createElement('div')
+      const footer = document.createElement('div')
+      let closed = false
+      const handle = {
+        options,
+        body,
+        footer,
+        setTitleSuffix() {},
+        close() {
+          if (closed) return
+          closed = true
+          options.onClose?.()
+        },
+      }
+      dialogs.push(handle)
+      return handle
+    },
+  }
+  return { api, dialogs }
+}
 
 /** 最小 window：add/remove/dispatch + 手动投递 inbound 事件。 */
 function createWindow() {
@@ -357,4 +463,207 @@ test('submitMemberOrientation：锁定时零 fetch，并给出解锁路径', asy
   assert.equal(fetches, 0, '锁定期间属性应用不能发出写请求')
   assert.match(result.error.message, /解锁/)
   assert.match(result.error.message, /应用属性修改/)
+})
+
+/* ─────────────── P73：求解成功自动锁 / 解锁确认后删结果 ─────────────── */
+
+test('自动锁：result-changed 带来新结果 → 锁定一次，状态栏与功能区同步', () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  store.connect(source)
+  assert.equal(store.state.locked, false, '首屏读到旧结果不应自动锁（锁是"这次求解"的结果）')
+
+  const run = makeRun()
+  source.current = run
+  source.fire('struct/result-changed', {})
+  assert.equal(store.state.locked, true)
+  assert.ok(api.notifications.at(-1).message.includes('求解完成'), api.notifications.at(-1).message)
+  assert.ok(api.notifications.at(-1).message.includes('解锁'), '提示必须说明解锁的后果')
+  assert.ok(api.statuses.at(-1).includes('模型已锁定'))
+  assert.equal(win.dispatched.at(-1).type, LOCK_CHANGED_EVENT)
+  assert.equal(win.dispatched.at(-1).detail.locked, true)
+
+  // 幂等：同一份结果再来一次事件（SSE 重连 / 两条通道）不重复提示。
+  const notes = api.notifications.length
+  source.fire('struct/result-changed', {})
+  assert.equal(store.state.locked, true)
+  assert.equal(api.notifications.length, notes)
+})
+
+test('自动锁：求解失败（没有结果事件 / 结果为空）不锁', () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  store.connect(source)
+
+  // 失败路径不发 result-changed；退一步，即便宿主误发一条空载荷也不锁。
+  source.fire('struct/result-changed', {})
+  assert.equal(store.state.locked, false, '没有结果不能锁')
+  source.fire('struct/document-changed', { invalidated: [] })
+  assert.equal(store.state.locked, false)
+  assert.equal(api.notifications.length, 0)
+})
+
+test('自动锁：删一条工况结果（identity 不变）不会把已解锁的模型反锁', () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  store.connect(source)
+
+  const run = makeRun()
+  source.current = run
+  source.fire('struct/result-changed', {})
+  assert.equal(store.state.locked, true)
+
+  // 用户手动解锁（这里不经过命令：命令在有结果时会弹确认；单测只验证事件判定）。
+  store.setLocked(false)
+  // deleteCaseResults 发的也是 result-changed，但 inputHash + ranAt 没变。
+  source.fire('struct/result-changed', {})
+  assert.equal(store.state.locked, false, '删结果不是新求解，不能反锁')
+})
+
+test('解锁：没有可用结果 → 直接解锁，不弹框、不调清结果接口', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api, dialogs } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  store.connect(source)
+  store.setLocked(true)
+
+  const command = createModelLockCommand({ store, api, targetWindow: win })
+  await command.run()
+  assert.equal(store.state.locked, false)
+  assert.equal(dialogs.length, 0, '没有结果不该弹"删除结果"确认框')
+  assert.equal(source.calls.clear, 0)
+  assert.ok(api.notifications.at(-1).message.includes('已解锁'))
+})
+
+test('解锁（有结果）：确认框列出结果；取消 → 仍锁定、结果仍在', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api, dialogs } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  store.connect(source)
+  store.setResult(makeRun())
+  store.setLocked(true)
+
+  const command = createModelLockCommand({ store, api, targetWindow: win })
+  const pending = command.run()
+  assert.equal(dialogs.length, 1, '有结果必须弹确认框')
+  const dialog = dialogs[0]
+  assert.equal(dialog.options.title, '解锁模型')
+  assert.equal(dialog.options.modal, false, '非模态：不挡画布')
+  const text = dialog.body.textContent
+  assert.ok(text.includes('恒载'), `正文要列出删哪条工况：${text}`)
+  assert.ok(text.includes('不可撤销'), `正文必须写明不可撤销：${text}`)
+  const cancel = findByClass(dialog.body, 'bio-unlock-cancel')[0]
+  const confirm = findByClass(dialog.body, 'bio-unlock-confirm')[0]
+  assert.ok(cancel, '必须有取消按钮')
+  assert.ok(confirm, '必须有确认按钮')
+
+  click(cancel)
+  await pending
+  assert.equal(store.state.locked, true, '取消必须保持锁定')
+  assert.equal(source.calls.clear, 0, '取消不能删结果')
+  assert.equal(source.calls.reload, 0)
+  assert.equal(win.dispatched.some((event) => event.type === RESULTS_CLEARED_EVENT), false)
+})
+
+test('解锁（有结果）：确认 → 服务端清结果、重读快照、广播清空、最后解锁', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api, dialogs } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  source.clearResponse = { ok: true, cleared: 1 }
+  store.connect(source)
+  store.setResult(makeRun())
+  store.setLocked(true)
+
+  const command = createModelLockCommand({ store, api, targetWindow: win })
+  const pending = command.run()
+  click(findByClass(dialogs[0].body, 'bio-unlock-confirm')[0])
+  await pending
+
+  assert.equal(source.calls.clear, 1, '确认后必须调清结果接口')
+  assert.equal(source.calls.reload, 1, '清完必须 source.reload() 刷新面板')
+  assert.equal(store.state.locked, false)
+  const cleared = win.dispatched.find((event) => event.type === RESULTS_CLEARED_EVENT)
+  assert.ok(cleared, '必须广播 bio:struct-results-cleared 让视口清图')
+  assert.equal(cleared.detail.cleared, 1)
+  // 顺序：清服务端 → reload → 广播 → 解锁。用记录到的调用次序钉死。
+  assert.deepEqual(source.order, ['clear', 'reload'])
+  assert.ok(api.notifications.at(-1).message.includes('结果已清空'))
+})
+
+test('解锁（有结果）：服务端清失败 → 保持锁定、结果不动、提示原因', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api, dialogs } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  source.clearResponse = {
+    ok: false,
+    error: { code: 'clear-results-failed', message: '正在计算（已 120 ms），请等它结束' },
+  }
+  store.connect(source)
+  store.setResult(makeRun())
+  store.setLocked(true)
+
+  const command = createModelLockCommand({ store, api, targetWindow: win })
+  const pending = command.run()
+  click(findByClass(dialogs[0].body, 'bio-unlock-confirm')[0])
+  await pending
+
+  assert.equal(store.state.locked, true, '结果没删掉，锁必须还在')
+  assert.equal(source.calls.reload, 0)
+  assert.equal(win.dispatched.some((event) => event.type === RESULTS_CLEARED_EVENT), false)
+  assert.equal(api.notifications.at(-1).kind, 'error')
+  assert.ok(api.notifications.at(-1).message.includes('正在计算'))
+})
+
+test('解锁（有结果）：宿主没有确认框 → 不删结果、保持锁定并说明原因', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const notifications = []
+  const api = { notify: (message, kind) => notifications.push({ message, kind }) }
+  const source = createResultSource()
+  store.connect(source)
+  store.setResult(makeRun())
+  store.setLocked(true)
+
+  const command = createModelLockCommand({ store, api, targetWindow: win })
+  await command.run()
+  assert.equal(store.state.locked, true, '没有明确确认就不能删结果')
+  assert.equal(source.calls.clear, 0)
+  assert.equal(notifications.at(-1).kind, 'error')
+  assert.ok(notifications.at(-1).message.includes('确认对话框'))
+})
+
+test('解锁（有结果）：宿主没有清结果接口 → 保持锁定并指出缺哪个端点', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api, dialogs } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  delete source.clearResults
+  store.connect(source)
+  store.setResult(makeRun())
+  store.setLocked(true)
+
+  const command = createModelLockCommand({ store, api, targetWindow: win })
+  const pending = command.run()
+  click(findByClass(dialogs[0].body, 'bio-unlock-confirm')[0])
+  await pending
+  assert.equal(store.state.locked, true)
+  assert.ok(api.notifications.at(-1).message.includes('/api/struct/results/clear'))
 })

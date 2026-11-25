@@ -34,9 +34,20 @@
  */
 
 import { t } from './i18n.js'
+import { viewHasResults } from './result-presence.js'
+import { openUnlockDialog } from './unlock-dialog.js'
 
 /** 锁状态变化事件（工作台 → 视口）。`detail = { locked: boolean }`。 */
 export const LOCK_CHANGED_EVENT = 'bio:struct-lock-changed'
+
+/**
+ * 结果被清空事件（工作台 → 视口，`detail = { cleared: number }`）。
+ *
+ * 解锁成功后才发：服务端已经删完结果，视口据此清空 `solution/modal/buckling`、
+ * 把结果视图切回原始模型并重绘。视口**不重拉** `/api/state`（几何没变），
+ * 也不重新求解——见 `bio-plugin-struct/client/store.js` 的 `applyResultsCleared`。
+ */
+export const RESULTS_CLEARED_EVENT = 'bio:struct-results-cleared'
 
 /** 文档被整份替换（生成 / 撤销 / 打开）后宿主广播的事件，与视口插件的常量同名。 */
 export const DOCUMENT_REPLACED_EVENT = 'bio:document-replaced'
@@ -233,22 +244,88 @@ const UNLOCK_ICON =
 export const MODEL_LOCK_ICONS = Object.freeze({ locked: UNLOCK_ICON, unlocked: LOCK_ICON })
 
 /**
+ * 派发"结果已清空"给视口。
+ *
+ * 没有 window / CustomEvent 时静默跳过（状态已经在工作台；视口下次重开工作区
+ * 自然没有结果）。派发失败不抛——结果已经删掉了，不能因为通知失败再解锁一次。
+ *
+ * @param {{dispatchEvent?: Function}|null|undefined} targetWindow
+ * @param {number} cleared 已删除的已完成工况结果条数
+ * @returns {boolean} 是否真的派发
+ */
+export function dispatchResultsCleared(targetWindow, cleared) {
+  if (
+    targetWindow === null ||
+    targetWindow === undefined ||
+    typeof targetWindow.dispatchEvent !== 'function'
+  ) {
+    return false
+  }
+  try {
+    const detail = { cleared: Number.isInteger(cleared) && cleared >= 0 ? cleared : 0 }
+    const event =
+      typeof CustomEvent === 'function'
+        ? new CustomEvent(RESULTS_CLEARED_EVENT, { detail })
+        : new Event(RESULTS_CLEARED_EVENT)
+    if (typeof CustomEvent !== 'function') event.detail = detail
+    targetWindow.dispatchEvent(event)
+    return true
+  } catch (error) {
+    console.warn('[bio-workbench-client] 广播结果清空事件失败', error)
+    return false
+  }
+}
+
+/**
  * 「模型 → 编辑 → 锁定模型 / 解锁模型」命令。
  *
  * 标题与图标都**现读** store：锁定后标题变「解锁模型」、图标变开锁。图标是
  * 字符串（`bio-ui` 的 `RibbonCommand.icon` 不支持函数），所以由
  * {@link createModelLockRegistrar} 在锁状态变化时重注册。
  *
+ * ## 解锁 = 有结果时先确认、确认后删结果（P73）
+ *
+ * 这是传统结构软件的语义：锁定保护一份算过的结果，解锁意味着要去改模型，而
+ * 旧结果必然失效。所以：
+ *
+ *  - **没有结果** → 直接解锁（与旧行为一致）；
+ *  - **有结果** → 弹非模态确认框，列出将删除的工况/模态/屈曲/时程；取消则
+ *    保持锁定与结果不变；
+ *  - 确认 → 先让**服务端**清结果（`source.clearResults()`，级联与模态/阶段
+ *    槽只有服务端清得干净），成功后 `source.reload()` 刷新面板、广播
+ *    `bio:struct-results-cleared` 让视口清图，最后才解锁。服务端失败 → 保持
+ *    锁定并显示原因：结果还在，锁也必须还在。
+ *
  * 命令**没有 `enabled`**：锁定后它自己必须还能点（否则永远解不开），其它编辑
  * 命令也不禁用——点击时由各自的 {@link guardModelEdit} 解释原因。
  *
- * @param {{store: object, api?: object}} options
+ * @param {{store: object, api?: object, targetWindow?: object}} options
  * @returns {object} `bio-ui` 的 RibbonCommand
  */
-export function createModelLockCommand({ store, api } = {}) {
+export function createModelLockCommand({ store, api, targetWindow } = {}) {
   if (store === null || typeof store !== 'object' || typeof store.setLocked !== 'function') {
     throw new Error('createModelLockCommand 需要工作台 store（含 setLocked）')
   }
+  const windowRef =
+    targetWindow ?? (typeof globalThis === 'object' ? globalThis.window : undefined)
+
+  /** 切换后的提示/状态栏/功能区刷新（三条都是可选宿主能力）。 */
+  const refreshAfterSwitch = (locked) => {
+    try {
+      api?.notify?.(
+        t(locked ? 'workbench.lock.locked-notice' : 'workbench.lock.unlocked-notice'),
+        'info',
+      )
+      api?.setStatus?.(
+        t(locked ? 'workbench.lock.status-locked' : 'workbench.lock.status-unlocked'),
+      )
+      api?.shell?.ribbon?.refresh?.()
+    } catch (error) {
+      // 状态栏/功能区刷新是可选宿主能力：失败不影响锁已经切换。
+      console.warn('[bio-workbench-client] 模型锁切换后的界面刷新失败', error)
+    }
+  }
+
   return {
     id: 'struct.model.toggle-lock',
     title: () =>
@@ -261,20 +338,88 @@ export function createModelLockCommand({ store, api } = {}) {
     // 放在「模型」页末尾：「编辑」组与撤销/重做同组，是最后一条。
     order: 90,
     icon: store.state?.locked === true ? UNLOCK_ICON : LOCK_ICON,
-    run() {
-      const next = store.state?.locked !== true
-      store.setLocked(next)
-      const key = next ? 'workbench.lock.locked-notice' : 'workbench.lock.unlocked-notice'
+    async run() {
+      const locked = store.state?.locked === true
+      if (!locked) {
+        store.setLocked(true)
+        refreshAfterSwitch(true)
+        return
+      }
+      // 没有可用结果：直接解锁。`stale` 的结果不算"可用"，快照里 run 也是
+      // undefined——此时不弹框、也不删（删一份用户看不见的结果同样是静默破坏）。
+      if (!viewHasResults(store.state)) {
+        store.setLocked(false)
+        refreshAfterSwitch(false)
+        return
+      }
+
+      const dialog = await openUnlockDialog(api, store.state?.run)
+      if (!dialog.available) {
+        const reason =
+          dialog.error instanceof Error
+            ? dialog.error.message
+            : dialog.error === undefined
+              ? ''
+              : String(dialog.error)
+        api?.notify?.(
+          reason === ''
+            ? t('workbench.lock.unlock-no-facade')
+            : t('workbench.lock.unlock-dialog-failed', { message: reason }),
+          'error',
+        )
+        return
+      }
+      if (!dialog.confirmed) return
+
+      const source = store.source
+      if (source === null || typeof source !== 'object' || typeof source.clearResults !== 'function') {
+        api?.notify?.(t('workbench.lock.unlock-no-endpoint'), 'error')
+        return
+      }
+
+      let response
       try {
-        api?.notify?.(t(key), 'info')
-        api?.setStatus?.(t(next ? 'workbench.lock.status-locked' : 'workbench.lock.status-unlocked'))
-        api?.shell?.ribbon?.refresh?.()
+        response = await source.clearResults()
       } catch (error) {
-        // 状态栏/功能区刷新是可选宿主能力：失败不影响锁已经切换。
-        console.warn('[bio-workbench-client] 模型锁切换后的界面刷新失败', error)
+        api?.notify?.(
+          t('workbench.lock.unlock-failed', { message: messageOf(error) }),
+          'error',
+        )
+        return
+      }
+      if (response === null || typeof response !== 'object' || response.ok !== true) {
+        const message =
+          typeof response?.error?.message === 'string' && response.error.message !== ''
+            ? response.error.message
+            : t('workbench.lock.unlock-failed-unknown')
+        api?.notify?.(t('workbench.lock.unlock-failed', { message }), 'error')
+        return
+      }
+
+      // 服务端已清：先刷新工作台快照（结果面板/工况树回「尚未求解」），
+      // 再通知视口清图，最后解锁。重读失败不影响"结果已经没了"这个事实——
+      // 不能因为一次快照读取失败就把用户留在"解锁了但说还锁着"的状态。
+      try {
+        await source.reload?.()
+      } catch (error) {
+        console.warn('[bio-workbench-client] 清空结果后重读快照失败', error)
+      }
+      dispatchResultsCleared(windowRef, response.cleared)
+      store.setLocked(false)
+      try {
+        api?.notify?.(t('workbench.lock.results-cleared'), 'info')
+        api?.setStatus?.(t('workbench.lock.status-unlocked'))
+        api?.shell?.ribbon?.refresh?.()
+      } catch {
+        // 同上：提示失败不影响已解锁的事实。
       }
     },
   }
+}
+
+/** 与其它客户端模块同口径的错误→一行文本。 */
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
 }
 
 /**
@@ -297,7 +442,7 @@ export function createModelLockRegistrar({ api, store, targetWindow } = {}) {
     targetWindow ?? (typeof globalThis === 'object' ? globalThis.window : undefined)
 
   const sync = () => {
-    const command = createModelLockCommand({ store, api })
+    const command = createModelLockCommand({ store, api, targetWindow: windowRef })
     const key = `${command.title()}\u0000${command.icon}`
     if (key === registeredKey) return
     try {

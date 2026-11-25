@@ -58,6 +58,26 @@ export const workbenchMessages = {
     'workbench.lock.action.undo': '撤销',
     'workbench.lock.action.redo': '重做',
     'workbench.lock.action.generate': '参数化生成',
+    // P73：求解成功自动锁 + 解锁前确认（有结果时删除全部结果）
+    'workbench.lock.auto-locked-notice': '求解完成，模型已锁定（解锁将删除结果）。',
+    'workbench.lock.unlock-lead': '以下求解结果将被删除：',
+    'workbench.lock.unlock-cases': '{count} 条已完成工况：{names}',
+    'workbench.lock.unlock-cases-more': '{count} 条已完成工况：{names}（另有 {hidden} 条）',
+    'workbench.lock.unlock-modal': '模态分析结果（{count} 阶）',
+    'workbench.lock.unlock-modal-unknown': '模态分析结果',
+    'workbench.lock.unlock-buckling': '屈曲分析结果（{count} 个屈曲因子）',
+    'workbench.lock.unlock-buckling-unknown': '屈曲分析结果',
+    'workbench.lock.unlock-time-history': '时程结果 {count} 条：{names}',
+    'workbench.lock.unlock-warning': '解锁会删除当前全部求解结果，且不可撤销。',
+    'workbench.lock.unlock-confirm': '解锁并删除结果',
+    'workbench.lock.unlock-no-facade':
+      '当前宿主没有提供确认对话框（api.openDialog），无法确认"删除结果"；模型保持锁定、结果未改动。',
+    'workbench.lock.unlock-dialog-failed': '确认对话框打不开：{message}；模型保持锁定。',
+    'workbench.lock.unlock-no-endpoint':
+      '当前宿主没有提供清空结果的接口（POST /api/struct/results/clear）；模型保持锁定、结果未改动。',
+    'workbench.lock.unlock-failed': '删除结果失败，模型保持锁定：{message}',
+    'workbench.lock.unlock-failed-unknown': '服务端没有给出原因。',
+    'workbench.lock.results-cleared': '结果已清空，模型已解锁。',
 
     // ── 文件页（7 条命令） ────────────────────────────────────────────
     'workbench.file.open': '打开…',
@@ -1175,6 +1195,23 @@ export const workbenchMessages = {
     'workbench.lock.action.undo': 'undo', // needs-review
     'workbench.lock.action.redo': 'redo', // needs-review
     'workbench.lock.action.generate': 'generate the model', // needs-review
+    'workbench.lock.auto-locked-notice': 'Solve complete: the model is locked (unlocking will delete results).', // needs-review
+    'workbench.lock.unlock-lead': 'The following analysis results will be deleted:', // needs-review
+    'workbench.lock.unlock-cases': '{count} completed case(s): {names}', // needs-review
+    'workbench.lock.unlock-cases-more': '{count} completed case(s): {names} (and {hidden} more)', // needs-review
+    'workbench.lock.unlock-modal': 'Modal analysis result ({count} mode(s))', // needs-review
+    'workbench.lock.unlock-modal-unknown': 'Modal analysis result', // needs-review
+    'workbench.lock.unlock-buckling': 'Buckling analysis result ({count} buckling factor(s))', // needs-review
+    'workbench.lock.unlock-buckling-unknown': 'Buckling analysis result', // needs-review
+    'workbench.lock.unlock-time-history': '{count} time-history result(s): {names}', // needs-review
+    'workbench.lock.unlock-warning': 'Unlocking deletes all current analysis results. This cannot be undone.', // needs-review
+    'workbench.lock.unlock-confirm': 'Unlock and delete results', // needs-review
+    'workbench.lock.unlock-no-facade': 'This host provides no confirmation dialog (api.openDialog), so "delete results" cannot be confirmed; the model stays locked and results are unchanged.', // needs-review
+    'workbench.lock.unlock-dialog-failed': 'The confirmation dialog could not open: {message}; the model stays locked.', // needs-review
+    'workbench.lock.unlock-no-endpoint': 'This host provides no clear-results endpoint (POST /api/struct/results/clear); the model stays locked and results are unchanged.', // needs-review
+    'workbench.lock.unlock-failed': 'Deleting results failed; the model stays locked: {message}', // needs-review
+    'workbench.lock.unlock-failed-unknown': 'The server gave no reason.', // needs-review
+    'workbench.lock.results-cleared': 'Results cleared; the model is unlocked.', // needs-review
 
     'workbench.file.open': 'Open…', // needs-review
     'workbench.file.save': 'Save', // needs-review
