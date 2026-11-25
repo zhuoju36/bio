@@ -76,6 +76,7 @@
 | 固定自由度掩码 | `fixed: number` | 6 位（`0b111111` = 固接） | ✅ |
 | 弹簧刚度 | `springs: number[6]` | 弹性支座 | ✅ `Support.springs` → IR → femrs `addSpring`；**线性 / 非线性 / 弧长 / 时程 / 模态 / 屈曲 / P-Δ 全部参与**（2026-11 修复：此前 Newton 装配漏弹簧），结果含 `springForces = k·u`、`reactions = −springForces`；`struct.run` 的 `cases[].spring` 摘要给出绝对值最大者（结点 / 分量 / 单位）与参与的弹簧自由度数——**字段缺省 = 求解器没导出 springForces，不是"没有弹簧"**，全 0 才是 `activeCount: 0` |
 | 沉降 | `settlement: number[6]` | 支座沉降工况 | ✅ `Support.settlement` → IR → femrs `setConstraint`（线性/非线性）；时程分析以零初始构形积分，非零沉降**显式拒绝** |
+| 支座局部坐标轴 | `Support.axes: { x, y, z }`（`Vec3 = [number, number, number]`） | 三行 = 局部 x/y/z 轴在**全局**中的方向余弦（右手单位正交基，三行单位 / 两两正交 / det = +1）；给出后该支座的 `fixed` 掩码、`springs`、`settlement` 分量改按**局部系**解释（位序仍是 `[uX,uY,uZ,rX,rY,rZ]`），`settlement` 正方向改为沿局部轴正方向；缺省 = 全局轴（[ADR-0027](adr/0027-node-local-axes.md)） | ✅ 文档字段 + 校验 `support-axes-invalid/-not-unit/-not-orthogonal/-left-handed`（容差 1e-9，与内核同口径）+ 派生原样透传 `Restraint.axes` + store CRUD（设置/替换/清除）+ `inputHash` 覆盖；内核装配与其余分析路径的 fail-closed 由内核分支实现 |
 | 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | 🔶 `DocumentLink` 可表达两端坐标**错开**（≫ 结点容差）的弹簧连接；同坐标的零长度半刚性节点仍表达不了（派生按坐标容差合并结点） |
 | 线性连接（Link） | `DocumentLink: { id, name?, positions: [Point3, Point3], stiffness: SixDof }` | 两结点**全局坐标**对角刚度 `k1..k6`（`0` = 该分量不连接；N/m、N·m/rad） | ✅ 派生 `link` 单元 → 内核 `addLink`；两端坐标按容差与既有结点合并 |
 | 基础 | `type, size, depth, bearingCapacity, pileType` | 地基基础（后续插件） | ➖ |
@@ -279,7 +280,7 @@ interface DerivedValue<T> {
 | 构件 | `StructMember`（`bio-struct-model/src/model.ts`） | 截面/材料引用化、端部释放、偏心 |
 | 截面特性 | `section.ts`（`rectanglePrincipalMoments`） | 模量、剪切面积、塑性系数、多形状 |
 | 材料 | 构件 `props.E` 或 `DerivationRules.materialProps` | 独立 `MaterialDef`（强度、ν、密度、α） |
-| 支座 | IR `Restraint` | 工程层实体 + 预设 + 弹簧 + 沉降 |
+| 支座 | IR `Restraint` | 工程层实体 + 预设 + 弹簧 + 沉降 + 局部轴（`Support.axes`／ADR-0027） |
 | 荷载 | IR `LoadCase`（点荷载 + 自重） | 线荷载、面荷载、取值依据 |
 | 组合 | IR `LoadCombination` | 组合类型、包络、按 id 索引 |
 | 施工阶段（文档） | `ProjectDocument.documentStages`（`bio-struct-analysis/src/document.ts`，`FORMAT_VERSION` 3） | 阶段编辑器 / 阶段模板生成器（桥梁、多高层特化） |
