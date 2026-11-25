@@ -65,7 +65,7 @@ test('英文渲染：面板标题（左栏/右栏/底栏的标签与段下拉）
   }
 })
 
-test('英文渲染：模型树的分组名 / 摘要 / 空态', () => {
+test('英文渲染：模型树的分组名 / 空态', () => {
   inEnglish(() => {
     const document = sampleDocument()
     const tree = buildModelTree({ document })
@@ -83,10 +83,6 @@ test('英文渲染：模型树的分组名 / 摘要 / 空态', () => {
         en('workbench.tree.loads'),
         en('workbench.tree.stages'),
       ],
-    )
-    assert.ok(
-      tree.summary.includes(en('workbench.tree.summary-members', { count: document.members.length })),
-      `摘要应是英文：${tree.summary}`,
     )
     assert.equal(buildModelTree({ document: null }).message, en('workbench.tree.no-document'))
     const emptyMembers = buildModelTree({ document: { ...document, members: [] } })

@@ -212,6 +212,18 @@ test('模型树：选中的构件/节点带 selected 标记', () => {
   assert.equal(groupOf(nodeModel, 'nodes').items.filter((item) => item.selected).length, 1)
 })
 
+test('模型树：标题下没有摘要行（summary 字段已删除，防止加回来）', () => {
+  const view = { document: sampleDocument() }
+  const model = buildModelTree(view)
+  assert.equal('summary' in model, false, '正常树不再有 summary 字段')
+  assert.equal('summary' in buildModelTree({ document: null }), false, '空树分支同样没有 summary')
+
+  // 渲染层：除了分组标签/计数，不应再出现"共 N 根构件 / N 个节点 / N 个支座"。
+  const text = vnodeText(renderModelTree(view))
+  assert.doesNotMatch(text, /共 \d+ 根构件/)
+  assert.doesNotMatch(text, /个节点|个支座|个施工阶段/)
+})
+
 test('模型树：空文档 / 未打开文档不崩，提示可操作', () => {
   const empty = buildModelTree({
     document: { members: [], groups: [], sections: [], materials: [], supports: [] },

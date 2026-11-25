@@ -258,7 +258,6 @@ export function buildModelTree(view) {
     return {
       empty: true,
       message: view?.documentError ?? t('workbench.tree.no-document'),
-      summary: '',
       stage: null,
       stageProblem: null,
       groups: [],
@@ -656,42 +655,12 @@ export function buildModelTree(view) {
     },
   ]
 
-  const summaryParts = [
-    t('workbench.tree.summary-members', { count: members.length }),
-    // 摘要与「节点」组同口径：派生结点 + 孤立节点（否则组徽标 8、摘要 6）。
-    t('workbench.tree.summary-nodes', { count: derivedNodes.length + isolatedNodes.length }),
-    t('workbench.tree.summary-supports', { count: asArray(document.supports).length }),
-  ]
-  if (stages.length > 0) summaryParts.push(t('workbench.tree.summary-stages', { count: stages.length }))
-  if (stage !== null) {
-    summaryParts.push(
-      t('workbench.tree.stage-summary', { index: stage.index + 1, count: stage.activeCount }),
-    )
-  }
-  // 多选规模（视口框选 / Shift 追加后）：树只高亮主选中一行，但"选了多少"
-  // 必须在这里说出来，否则用户会以为框选只选了一根。
-  const selectedMemberCount = Array.isArray(view?.selectionSet?.members)
-    ? view.selectionSet.members.length
-    : 0
-  const selectedNodeCount = Array.isArray(view?.selectionSet?.nodes)
-    ? view.selectionSet.nodes.length
-    : 0
-  if (selectedMemberCount + selectedNodeCount > 1) {
-    summaryParts.push(
-      t('workbench.tree.summary-selection', { members: selectedMemberCount }) +
-        (selectedNodeCount > 0
-          ? t('workbench.tree.summary-selection-nodes', { count: selectedNodeCount })
-          : ''),
-    )
-  }
-
   return {
     empty: false,
     message:
       members.length === 0 && derivedNodes.length === 0 && asArray(document.supports).length === 0
         ? t('workbench.tree.empty-everything')
         : '',
-    summary: summaryParts.join(' · '),
     stage,
     stageProblem,
     groups,
@@ -1245,7 +1214,6 @@ export function renderModelTree(view) {
       style: 'display:flex;flex-direction:column;height:100%;min-height:0;flex:1 1 auto',
     },
     h('h3', { style: HEADING_STYLE }, t('workbench.tree.title')),
-    h('p', { style: NOTE_STYLE }, model.summary),
     model.message === '' ? null : h('p', { style: NOTE_STYLE }, model.message),
     model.stageProblem === null ? null : h('p', { style: NOTE_STYLE }, model.stageProblem),
     model.stage === null
