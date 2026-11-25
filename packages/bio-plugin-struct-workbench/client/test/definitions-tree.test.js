@@ -351,3 +351,23 @@ test('构件表：定义过滤与阶段过滤取交集；表模型带过滤态',
   assert.deepEqual(table.definitionFilter, { kind: 'section', id: 10 })
   assert.equal(table.rows[0].cells[0].text, '#1')
 })
+
+test('定义过滤：畸形输入不抛异常、不写坏状态', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  // 未知 kind / 非法 id：拒绝并保持"不过滤"，不把 NaN 写进状态。
+  assert.deepEqual(store.selectDefinition('beam', 1), { ok: false, count: 0 })
+  assert.deepEqual(store.selectDefinition('section', -1), { ok: false, count: 0 })
+  assert.deepEqual(store.selectDefinition('section', Number.NaN), { ok: false, count: 0 })
+  assert.equal(store.state.definitionFilter, null)
+  // 外部传入的畸形过滤态：构件表按"不过滤"处理（不是 0 行）。
+  assert.equal(definitionFilterOf({ definitionFilter: { kind: 'beam', id: 1 } }), null)
+  assert.equal(definitionFilterOf({ definitionFilter: { kind: 'section', id: Number.NaN } }), null)
+  assert.equal(definitionFilterOf({ definitionFilter: null }), null)
+  const table = buildMemberTable({
+    document: sampleDocument(),
+    definitionFilter: { kind: 'section', id: Number.NaN },
+  })
+  assert.equal(table.rowCount, 4)
+  assert.equal(table.definitionFilter, null)
+})
