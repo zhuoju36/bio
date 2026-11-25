@@ -58,12 +58,83 @@
  * 继续展示过期结论。因此 `stale` 一为真，`checks` 就清空。
  */
 
+import { t } from './i18n.js'
+
 import { inactiveMemberIds, readStages } from './stages.js'
 
 /** 两条结构事件名。与 `bio-plugin-struct-workbench` 的 `STRUCT_EVENTS` 同名。 */
 export const STRUCT_EVENTS = {
   documentChanged: 'struct/document-changed',
   resultChanged: 'struct/result-changed',
+}
+
+/**
+ * 工作台 → 视口：请求在视口里选中一组对象（`detail = { kind, id, members }`）。
+ *
+ * 为什么需要反向通道：视口只从自己的 `store.selection` 读"当前选中"，而树/表
+ * 点击只改工作台 store。补这条事件后，视口落地选择并回播
+ * `bio:struct-selection-changed`，两边读同一份选中。
+ *
+ * `members` 是定义行（截面/材料）需要的**集合**形态：一次选中引用它的 N 根
+ * 构件。并行分支 `fix-delete-gaps` 的事件名与 `{kind,id}` 形态相同，但它的
+ * `applySelectRequest` 只读单个 id；集合形态需要视口侧加一个 `members` 分支
+ * （那条通道在 `bio-plugin-struct`，不属于本工作台的可改范围）。
+ *
+ * 只对**几何选择**派发：材料/截面/工况不是视口能表示的对象，派发只会把画布
+ * 选择误清掉。
+ */
+export const VIEWPORT_SELECT_EVENT = 'bio:struct-select-request'
+
+const VIEWPORT_SELECT_KINDS = new Set(['member', 'node', 'link', 'support', 'isolated-node'])
+
+/** 规范化正整数 id；非法返回 `undefined`（不抛异常，跨包边界不信任输入）。 */
+function positiveId(value) {
+  const id = Number(value)
+  return Number.isInteger(id) && id > 0 ? id : undefined
+}
+
+/**
+ * 派发"请视口选中这些对象"。
+ *
+ * 畸形载荷不发：跨包边界不信任输入，也不回退成"清空"（那会让点一下材料行
+ * 把画布已有选中抹掉）。视口插件没装配时事件无人接收，返回 false——调用方
+ * 不需要为"没装视口"额外分支，工作台自己的 `state.selection` 已经生效。
+ *
+ * @param {{kind?: unknown, id?: unknown, members?: unknown} | null | undefined} selection
+ * @param {Window|undefined|null} targetWindow
+ * @returns {boolean} 是否真的派发
+ */
+export function requestViewportSelection(
+  selection,
+  targetWindow = typeof globalThis === 'object' ? globalThis.window : undefined,
+) {
+  if (selection === null || typeof selection !== 'object') return false
+  const kind = typeof selection.kind === 'string' ? selection.kind : undefined
+  if (kind === undefined || !VIEWPORT_SELECT_KINDS.has(kind)) return false
+  const id = positiveId(selection.id)
+  if (id === undefined) return false
+  // `members` 只在集合形态（定义行）下出现；单对象选择保持旧载荷形状，
+  // 旧视口读到只多一个不认识的字段，不会误判。
+  const members = Array.isArray(selection.members)
+    ? selection.members.map(positiveId).filter((value) => value !== undefined)
+    : undefined
+  if (
+    targetWindow === null ||
+    targetWindow === undefined ||
+    typeof targetWindow.dispatchEvent !== 'function' ||
+    typeof CustomEvent !== 'function'
+  ) {
+    return false
+  }
+  try {
+    const detail = members === undefined ? { kind, id } : { kind, id, members }
+    targetWindow.dispatchEvent(new CustomEvent(VIEWPORT_SELECT_EVENT, { detail }))
+    return true
+  } catch (error) {
+    // 派发失败不影响本地选中：属性/树已经按本 store 更新，最多画布晚一拍。
+    console.warn('[bio-workbench-client] 选择请求派发失败', error)
+    return false
+  }
 }
 
 /**
@@ -281,6 +352,9 @@ export function createWorkbenchStore() {
    * 换文档 / 换阶段 / 编辑阶段定义时才变。100 000 构件的差集不必每秒重算。
    */
   let lastStageInactiveKey = null
+  /** 正在进行中的 usage 请求与"期间又收到刷新"的脏标记（见 scheduleDefinitionUsage）。 */
+  let usageRequest = null
+  let usageDirty = false
 
   const state = {
     connected,
@@ -331,6 +405,23 @@ export function createWorkbenchStore() {
      * 显示哪些构件（前 k 阶段并集，见 `stages.js`）。切换阶段不触发求解。
      */
     currentStageId: null,
+    /**
+     * 截面/材料定义的使用计数快照（`GET /api/struct/definitions` 的 `usage`）。
+     *
+     * `undefined` = **尚未到达 / 读不到**（模型树先显示"未被引用"，数据到达后
+     * 重画）。为什么不按构件现算就当没有：服务端 `definitionUsage()` 是唯一
+     * 口径（与「定义」对话框同源），客户端再算一份必然在"改定义/删构件"时漂移；
+     * 点击时需要的构件 id 仍从文档现取（见 `selectDefinition`），不依赖快照。
+     */
+    definitionsUsage: undefined,
+    /**
+     * 「构件表只显示某个截面/材料引用的构件」的过滤态：
+     * `{ kind: 'section' | 'material', id }`，`null` = 不过滤。
+     *
+     * 与 `selectionSet` 分开：清除过滤不该把"选了哪 N 根"一起清掉（画布仍
+     * 高亮），而选中集合变化（框选/点构件）也不该悄悄改掉用户显式设的过滤。
+     */
+    definitionFilter: null,
     /** 最近一次成功结果；`undefined` = 没有可显示的结果。 */
     run: undefined,
     /** 结果是否过期（`run` 存在但输入哈希对不上，或源自己这么说）。 */
@@ -435,8 +526,14 @@ export function createWorkbenchStore() {
     // 换文档后当前阶段可能已经不存在（阶段 id 全换/文档重开）：回到一次成型，
     // 而不是让"阶段 #7"悄悄过滤掉所有构件。
     reconcileCurrentStage()
+    // 定义被删/换文档时，指向它的"按定义过滤"也要清掉，否则底栏会一直只
+    // 显示一个已经不存在的截面引用的 0 行（看着像"构件都没了"）。
+    reconcileDefinitionFilter()
     // 阶段集合（文档 / 当前阶段）可能变了：把幽灵构件集合推给视口。
     publishStageInactive()
+    // 定义使用计数与文档分开取（`GET /api/struct/definitions` 的 usage 是
+    // 服务端唯一口径）。异步：到达前模型树先画"未被引用"，到了再重画。
+    void scheduleDefinitionUsage()
 
     // 决策字段单独读、单独 fail-closed：它不能从 `documentIssues` 推。
     // 快照是权威来源；刷新页面后靠它恢复"只能编辑"（事件流可能已经断了）。
@@ -474,6 +571,10 @@ export function createWorkbenchStore() {
     }
     source = null
     state.connected = false
+    // 换数据源后旧 usage 不再可信；到达中的请求由 `scheduleDefinitionUsage`
+    // 里的 `source === current` 检查丢弃，不会把旧源的计数画到新源上。
+    state.definitionsUsage = undefined
+    state.definitionFilter = null
   }
 
   /**
@@ -527,6 +628,7 @@ export function createWorkbenchStore() {
     state.document = document ?? null
     state.documentError = null
     reconcileCurrentStage()
+    reconcileDefinitionFilter()
     publishStageInactive()
     emit()
   }
@@ -564,6 +666,13 @@ export function createWorkbenchStore() {
     state.selection = selection ?? null
     // 树/表点击是单选：同步集合，避免还显示上一次框选的规模。
     state.selectionSet = selectionSetOf(state.selection)
+    // 离开"按定义过滤"的上下文：用户点的是某根构件，底栏不该继续只显示
+    // 上一个截面引用的那 N 行（否则会以为点中的构件不在表里）。
+    state.definitionFilter = null
+    // 树里选中的是几何对象时，同步给视口：画布高亮与右键/Delete 删除读的是
+    // 视口那份选择（见 `VIEWPORT_SELECT_EVENT`）。材料/截面不是几何对象，
+    // `requestViewportSelection` 会拒绝，不会误清画布选择。
+    requestViewportSelection(state.selection)
     emit()
   }
 
@@ -590,6 +699,171 @@ export function createWorkbenchStore() {
     else if (primaryNode !== undefined) state.selection = { kind: 'node', id: primaryNode }
     else if (primaryLink !== undefined) state.selection = { kind: 'link', id: primaryLink }
     else state.selection = null
+    emit()
+  }
+
+  /* ─────────────── 定义（材料/截面）使用情况与过滤 ─────────────── */
+
+  /**
+   * 文档里引用某个定义的构件 id（按文档顺序、去重）。
+   *
+   * 为什么现算而不读 `definitionsUsage`：usage 只给**计数**，点击要的是
+   * "选中哪些构件"；从 `members[].sectionId/materialId` 取 id 是文档层的
+   * 引用关系，与派生/求解无关。定义不存在时返回空数组（不抛异常）。
+   */
+  function definitionMembers(kind, id) {
+    const key = kind === 'section' ? 'sectionId' : 'materialId'
+    const wanted = positiveId(id)
+    const members = Array.isArray(state.document?.members) ? state.document.members : []
+    if (wanted === undefined) return []
+    const ids = []
+    const seen = new Set()
+    for (const member of members) {
+      if (positiveId(member?.[key]) !== wanted) continue
+      const memberId = positiveId(member?.id)
+      if (memberId === undefined || seen.has(memberId)) continue
+      seen.add(memberId)
+      ids.push(memberId)
+    }
+    return ids
+  }
+
+  /** 定义被删除/换文档后清掉指向它的过滤态（与 `reconcileCurrentStage` 同理）。 */
+  function reconcileDefinitionFilter() {
+    const filter = state.definitionFilter
+    if (filter === null) return
+    const definitions =
+      filter.kind === 'section' ? state.document?.sections : state.document?.materials
+    const exists =
+      Array.isArray(definitions) &&
+      definitions.some((definition) => positiveId(definition?.id) === filter.id)
+    if (!exists) state.definitionFilter = null
+  }
+
+  /** 只收非负有限计数；键必须是字符串 id（服务端 JSON 的键只能是字符串）。 */
+  function normalizeUsageTable(value) {
+    const table = {}
+    if (value === null || typeof value !== 'object') return table
+    for (const [key, raw] of Object.entries(value)) {
+      if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) continue
+      table[key] = Math.trunc(raw)
+    }
+    return table
+  }
+
+  /** 把 `source.definitions()` 的返回值写成 usage 快照；形状不认识时不写。 */
+  function applyUsageSnapshot(result) {
+    // HTTP 桥返回 `{ ok, definitions }`；手工夹具可能直接给 snapshot。
+    const snapshot = result?.definitions ?? result
+    const usage = snapshot?.usage
+    if (usage === null || typeof usage !== 'object') return false
+    state.definitionsUsage = {
+      materials: normalizeUsageTable(usage.materials),
+      sections: normalizeUsageTable(usage.sections),
+    }
+    return true
+  }
+
+  /**
+   * 拉一次定义使用计数（异步）。
+   *
+   * 为什么串行 + 脏标记：文档事件会连续触发 `refresh()`，并发多个请求只会
+   * 让后到的旧响应覆盖新响应。一次只飞一个；期间的请求合并成"结束后再来
+   * 一次"。失败保留旧快照（`undefined` 表示还没读到，模型树按"未被引用"画）。
+   *
+   * @returns {Promise<boolean>} 是否拿到了可用的 usage
+   */
+  function scheduleDefinitionUsage() {
+    const current = source
+    if (current === null || typeof current.definitions !== 'function') {
+      return Promise.resolve(false)
+    }
+    if (usageRequest !== null) {
+      usageDirty = true
+      return usageRequest
+    }
+    usageDirty = false
+    usageRequest = (async () => {
+      let applied = false
+      try {
+        const result = await current.definitions()
+        // 请求飞行期间换了数据源：这份快照属于旧源，丢弃。
+        if (source === current) {
+          if (result?.ok !== false) applied = applyUsageSnapshot(result)
+        }
+      } catch (error) {
+        // 读不到 usage 不影响树/表：组仍列定义，副标题先按"未被引用"。
+        console.warn('[bio-workbench-client] 读取定义使用计数失败', error)
+      }
+      usageRequest = null
+      emit()
+      if (usageDirty) {
+        usageDirty = false
+        return scheduleDefinitionUsage()
+      }
+      return applied
+    })()
+    return usageRequest
+  }
+
+  /**
+   * 点一条定义行（材料/截面）→ 选中引用它的全部构件 + 构件表过滤。
+   *
+   * 0 引用时**什么都不改**（不清空当前选择、不改过滤），只给一条提示：
+   * "点了一下没反应"会被读成坏了，而清空选择会丢掉用户正在看的东西。
+   *
+   * @param {'section'|'material'} kind
+   * @param {number} id
+   * @returns {{ ok: boolean, count: number }}
+   */
+  function selectDefinition(kind, id) {
+    if (kind !== 'section' && kind !== 'material') return { ok: false, count: 0 }
+    const wanted = positiveId(id)
+    if (wanted === undefined) return { ok: false, count: 0 }
+    const members = definitionMembers(kind, wanted)
+    if (members.length === 0) {
+      api?.notify?.(
+        t(
+          kind === 'section'
+            ? 'workbench.tree.unused-section-notice'
+            : 'workbench.tree.unused-material-notice',
+        ),
+        'info',
+      )
+      return { ok: false, count: 0 }
+    }
+    state.selectionSet = { members, nodes: [] }
+    state.selection = { kind: 'member', id: members[members.length - 1] }
+    state.definitionFilter = { kind, id: wanted }
+    emit()
+    // 一次性选中 N 根：`members` 是集合形态，`id` 是主选中（供只认单对象的
+    // 旧视口降级）。视口侧的 `members` 分支由并行分支 `fix-delete-gaps` 补。
+    requestViewportSelection({
+      kind: 'member',
+      id: members[members.length - 1],
+      members,
+    })
+    return { ok: true, count: members.length }
+  }
+
+  /** 清除"按定义过滤"；选择集合保留（画布仍高亮那 N 根）。 */
+  function clearDefinitionFilter() {
+    if (state.definitionFilter === null) return false
+    state.definitionFilter = null
+    emit()
+    return true
+  }
+
+  /** 测试/宿主直接写 usage 快照；`null` 回到"尚未到达"。 */
+  function setDefinitionsUsage(usage) {
+    if (usage === null || usage === undefined) {
+      state.definitionsUsage = undefined
+    } else if (typeof usage === 'object') {
+      state.definitionsUsage = {
+        materials: normalizeUsageTable(usage.materials),
+        sections: normalizeUsageTable(usage.sections),
+      }
+    }
     emit()
   }
 
@@ -858,6 +1132,12 @@ export function createWorkbenchStore() {
     setSolveError,
     select,
     setViewportSelection,
+    /** 点截面/材料定义行：选中引用它的构件 + 设置构件表过滤（见 selectDefinition）。 */
+    selectDefinition,
+    clearDefinitionFilter,
+    /** 异步重取定义使用计数；返回是否拿到可用快照（测试与宿主可 await）。 */
+    refreshDefinitionUsage: scheduleDefinitionUsage,
+    setDefinitionsUsage,
     selectLoad,
     selectCase,
     setResultCase,
