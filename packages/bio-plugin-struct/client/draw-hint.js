@@ -43,7 +43,7 @@ import { drawPrompt } from './draw.js'
  */
 export function syncDrawPrompt({ state, top = null, bottom, noticeTimer = 0, cancel } = {}) {
   if (bottom === null || typeof bottom !== 'object' || typeof bottom.idle !== 'function') {
-    throw new Error('syncDrawPrompt 需要一个底部提示条实例（idle/command/error）')
+    throw new Error('syncDrawPrompt requires a bottom prompt instance (idle/command/error)')
   }
 
   // 退出点画：无论顶部回执是否还在，底部都必须收起来（见文件头）。

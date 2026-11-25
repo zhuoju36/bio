@@ -155,8 +155,8 @@ test('畸形 state：当成"没有点画"收起底部（不抛、不误写顶部
 })
 
 test('没有底部提示条实例：给出可操作错误（而不是静默把点画提示丢掉）', () => {
-  assert.throws(() => syncDrawPrompt({ state: createDrawState() }), /底部提示条/)
-  assert.throws(() => syncDrawPrompt({ state: createDrawState(), bottom: {} }), /底部提示条/)
+  assert.throws(() => syncDrawPrompt({ state: createDrawState() }), /bottom prompt/)
+  assert.throws(() => syncDrawPrompt({ state: createDrawState(), bottom: {} }), /bottom prompt/)
 })
 
 /* ─────────────── 源码断言：视口真的把两个实例接上了 ─────────────── */
