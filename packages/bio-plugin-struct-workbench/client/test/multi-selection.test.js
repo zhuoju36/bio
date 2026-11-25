@@ -9,9 +9,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { buildModelTree, flattenModelTree } from '../model-tree.js'
+import { buildModelTree, flattenModelTree, renderModelTree } from '../model-tree.js'
 import { buildProperties } from '../properties.js'
 import { buildMemberTable } from '../tables.js'
+import { vnodeText } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
 const document = sampleDocument()
@@ -76,13 +77,17 @@ test('属性：多选里构件已被删除时退化为计数摘要（不抛异�
   assert.equal(valueOf(properties, '共同截面'), undefined, '找不到共同值时不编造')
 })
 
-test('模型树：摘要行显示多选规模，条目仍只高亮主选中', () => {
-  const tree = buildModelTree({
+test('模型树：不再显示多选摘要行，条目仍只高亮主选中', () => {
+  const view = {
     document,
     selection: { kind: 'member', id: 3 },
     selectionSet: { members: [1, 2, 3], nodes: [5, 6] },
-  })
-  assert.match(tree.summary, /已选 3 根构件 \/ 2 个节点/)
+  }
+  const tree = buildModelTree(view)
+  assert.equal('summary' in tree, false, '摘要字段已随摘要行删除')
+  // 摘要行是树头部标题下唯一说明"共 N 根 / 已选 N"的地方；删掉后渲染层不应再有。
+  const text = vnodeText(renderModelTree(view))
+  assert.doesNotMatch(text, /共 \d+ 根构件|已选/)
   const selected = flattenModelTree(tree)
     .filter((row) => row.kind === 'item')
     .map((row) => row.item)
@@ -92,13 +97,14 @@ test('模型树：摘要行显示多选规模，条目仍只高亮主选中', ()
   assert.equal(selected[0].id, 3)
 })
 
-test('模型树：单选（selectionSet 只有 1 项）不追加多选计数', () => {
-  const tree = buildModelTree({
+test('模型树：单选同样没有摘要行（选区数据仍保留）', () => {
+  const view = {
     document,
     selection: { kind: 'member', id: 3 },
     selectionSet: { members: [3], nodes: [] },
-  })
-  assert.doesNotMatch(tree.summary, /已选/)
+  }
+  assert.equal('summary' in buildModelTree(view), false)
+  assert.doesNotMatch(vnodeText(renderModelTree(view)), /已选|共 \d+ 根构件/)
 })
 
 test('构件表：note 说明多选规模，行仍只高亮主选中', () => {

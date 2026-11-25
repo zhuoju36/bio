@@ -238,16 +238,11 @@ export const workbenchMessages = {
     'workbench.tree.stage-activates': '{count} 根新增构件',
     'workbench.tree.stage-count': '{count} 个阶段',
     'workbench.tree.stage-active': '{active} / {total} 激活',
-    'workbench.tree.stage-summary': '阶段 {index} 活动 {count} 根',
     'workbench.tree.rigid-diaphragm': '刚性楼板假定',
     'workbench.tree.load-only-shell': '虚面（只导荷）',
     'workbench.tree.prestress-detail': '预应力样式（当前内核没有索单元，按样式编辑荷载）',
     'workbench.tree.pattern-label': '样式 #{id} · {name}',
     'workbench.tree.entity-label': '{kind} #{id} · {name}',
-    'workbench.tree.summary-members': '共 {count} 根构件',
-    'workbench.tree.summary-nodes': '{count} 个节点',
-    'workbench.tree.summary-supports': '{count} 个支座',
-    'workbench.tree.summary-stages': '{count} 个施工阶段',
     'workbench.tree.summary-selection': '已选 {members} 根构件',
     'workbench.tree.summary-selection-nodes': ' / {count} 个节点',
     'workbench.tree.support-target-missing': '目标缺失',
@@ -1384,16 +1379,11 @@ export const workbenchMessages = {
     'workbench.tree.stage-activates': '{count} newly activated members', // needs-review
     'workbench.tree.stage-count': '{count} stages', // needs-review
     'workbench.tree.stage-active': '{active} / {total} active', // needs-review
-    'workbench.tree.stage-summary': 'Stage {index} active {count}', // needs-review
     'workbench.tree.rigid-diaphragm': 'Rigid diaphragm', // needs-review
     'workbench.tree.load-only-shell': 'Virtual surface (loads only)', // needs-review
     'workbench.tree.prestress-detail': 'Prestress pattern (the kernel has no cable element; edit loads by pattern)', // needs-review
     'workbench.tree.pattern-label': 'Pattern #{id} · {name}', // needs-review
     'workbench.tree.entity-label': '{kind} #{id} · {name}', // needs-review
-    'workbench.tree.summary-members': '{count} members', // needs-review
-    'workbench.tree.summary-nodes': '{count} nodes', // needs-review
-    'workbench.tree.summary-supports': '{count} supports', // needs-review
-    'workbench.tree.summary-stages': '{count} construction stages', // needs-review
     'workbench.tree.summary-selection': '{members} members selected', // needs-review
     'workbench.tree.summary-selection-nodes': ' / {count} nodes', // needs-review
     'workbench.tree.support-target-missing': 'Target missing', // needs-review
