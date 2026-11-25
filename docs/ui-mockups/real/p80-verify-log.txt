@@ -1,0 +1,45 @@
+演示服务 PID=1719608（端口 5165，数据 /tmp/p80-data，工作区 /tmp/p80-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5165
+演示服务已启动：http://127.0.0.1:5165/
+PASS 门式刚架打开（4 构件）且画布就绪
+PASS 基线：B1 只有 1 个单元（segments 缺省 = 1）：单元 2
+PASS 基线：能按坐标找到 B1 j 端节点：4
+PASS 打开工作区不自动求解（零 /api/solve）：POST × 0
+PASS 基线求解 HTTP 200：HTTP 200
+PASS 基线：B1 端位移 / 端力都能按单元 id 取到 6/12 元组
+BASELINE 求解 2140 ms
+PASS 有结果时解锁先弹确认框（删除求解结果）
+PASS 解锁后状态栏恢复「模型已解锁」：模型已解锁 · 编辑恢复
+PASS 写入 segments=4：编辑命令 200：HTTP 200
+PASS /api/state 文档里 B1.segments = 4
+PASS 派生结点数 +3（4 段 → 3 个中间结点）：5 → 8
+PASS 派生单元数 +3（每段一个 frame3d）：4 → 7
+PASS B1 的 memberToElements 一对多：4 个单元：2, 3, 4, 5
+PASS 模型树仍只有一行 B1（不按单元重复显示）：行数 1
+PASS 属性面板「细分段数」输入框回显 4：4
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/member-segments/docs/ui-mockups/real/p80-01-segments-field.png
+PASS segments=4 求解 HTTP 200：HTTP 200
+PASS segments=4：B1 端位移、首段 i 端力、末段 j 端力都能取到
+PASS 4 段与 1 段的 B1 端位移一致（相对误差 < 1e-9）：最大误差 1.623e-18 / 尺度 3.871e-4 = 4.192e-15
+PASS 4 段与 1 段的 B1 构件端力一致（首段 i / 末段 j，相对误差 < 1e-9）：最大误差 1.601e-10 / 尺度 6.590e+4 = 2.429e-15
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/member-segments/docs/ui-mockups/real/p80-02-segmented-model.png
+PASS 求解后内力图命令可用（弯矩 My）：弯矩 M_y
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/member-segments/docs/ui-mockups/real/p80-03-endforces-same.png
+PASS 锁定态点「保存」：零写请求（客户端闸门先拦）：POST /api/struct/members × 0
+PASS 锁定态行内给出可操作原因：模型已锁定：解锁后才能应用属性修改（工具栏「模型」页 → 解锁）。
+PASS 有结果时解锁先弹确认框（删除求解结果）
+PASS 写入 segments=64：编辑命令 200：HTTP 200
+PASS segments=64：B1 派生 64 个单元：单元数 64
+PASS segments=64：派生结点数 +63：5 → 68
+PASS segments=64 求解 HTTP 200：HTTP 200
+PASS 64 段与 1 段的 B1 端位移仍一致（相对误差 < 1e-9）：5.495e-13
+PASS segments=64 求解时间可接受（< 20 s）：求解 3064 ms（结点 68 / 单元 67）
+PERF segments=64 求解 3064 ms；结点 68，单元 67
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/member-segments/docs/ui-mockups/real/p80-04-segments-64.png
+PASS 有结果时解锁先弹确认框（删除求解结果）
+PASS 短构件（0.00001 m）分 64 段 → 422 可读错误 segments-too-small：HTTP 422：{"error":"segments-too-small: 构件 1（frame）长度 0.00001 m，按 segments=64 等分后段长为 1.5625e-7 m，不大于结点合并容差 0.000001 m：相邻结点会被并成同一个，产生零长度单元（刚度矩阵奇异）。请减少 segments，或把构件拆成多根短构件
+PASS 错误消息说明段长 / 结点容差，可直接照做
+PASS 控制台 0 error（短构件 422 是预期失败请求）
+SUMMARY 33 / 33 项通过
+已停止演示服务 PID=1719608
+SERVER_LOG_LINES 10
