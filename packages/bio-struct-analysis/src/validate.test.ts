@@ -717,13 +717,20 @@ test('单元梯形荷载：只把 j 端写成非零也不放过未声明分量',
 
 // ── 端部释放 ────────────────────────────────────────────────────
 
-test('端部释放：i/j 端合法组合通过校验', () => {
+test('端部释放：i/j 端合法组合通过校验（12 个分量）', () => {
   const cases: readonly ElementReleases[] = [
     { i: ['ry', 'rz'] },
     { j: ['ry', 'rz'] },
+    // 两端同时释放弯曲 = 标准两端铰接，允许
     { i: ['ry', 'rz'], j: ['ry', 'rz'] },
-    // rx（扭转）在 IR 层合法——femrs 表达不了是适配层的事，不在这里拦
+    // 单端释放任意分量（含全部 6 个）都合法；另一端不动就没有机构
+    { i: ['ux'] },
+    { i: ['uy'] },
+    { i: ['uz'] },
     { i: ['rx'] },
+    { i: ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] },
+    // 同端内顺序不构成语义
+    { i: ['rz', 'ry'] },
     { i: [] },
   ]
   for (const releases of cases) {
@@ -732,7 +739,7 @@ test('端部释放：i/j 端合法组合通过校验', () => {
   }
 })
 
-test('端部释放：未知转动自由度被拒绝', () => {
+test('端部释放：未知自由度被拒绝（平动/转动共用同一张可用值表）', () => {
   const releases = foreign<ElementReleases>({ i: ['rw'] })
   const report = validateAnalysisModel(withReleases(releases), types())
   assert.equal(report.ok, false)
@@ -745,12 +752,57 @@ test('端部释放：同一端重复释放被拒绝', () => {
   assert.ok(codes(report.issues).includes('element-release-duplicate'))
 })
 
-test('端部释放：模型没有转动自由度时被拒绝', () => {
+test('端部释放：两端同时释放同名平动/扭转 → 机构（element-release-mechanism）', () => {
+  for (const dof of ['ux', 'uy', 'uz', 'rx'] as const) {
+    const report = validateAnalysisModel(withReleases({ i: [dof], j: [dof] }), types())
+    assert.equal(report.ok, false, `${dof} 两端释放必须被拒绝`)
+    const issue = report.issues.find((item) => item.code === 'element-release-mechanism')
+    assert.ok(issue, `${dof}: 错误码不对 ${JSON.stringify(codes(report.issues))}`)
+    // 可操作性：点名分量与原因（机构），并给出改法（只释放一端 / 拆节点）
+    assert.match(issue.message, new RegExp(dof))
+    assert.match(issue.message, /机构/)
+    assert.match(issue.message, /一端|拆结点/)
+  }
+})
+
+test('端部释放：两端同时释放弯曲（ry/rz）允许——不是机构', () => {
+  for (const dof of ['ry', 'rz'] as const) {
+    const report = validateAnalysisModel(withReleases({ i: [dof], j: [dof] }), types())
+    assert.equal(report.ok, true, `${dof} 两端释放应允许: ${JSON.stringify(report.issues)}`)
+  }
+})
+
+test('端部释放：单元类型不是 frame3d 时显式拒绝', () => {
+  const registry = types()
+  registry.register(SHELL4_ELEMENT_TYPE)
+  const base = validModel()
+  const model: AnalysisModel = {
+    ...base,
+    elements: [
+      {
+        id: 9,
+        type: 'shell4',
+        nodes: [1, 2, 4, 3],
+        props: { thickness: 0.2 },
+        releases: { i: ['ry'] },
+      },
+      ...base.elements,
+    ],
+  }
+  const report = validateAnalysisModel(model, registry)
+  assert.equal(report.ok, false)
+  const issue = report.issues.find((item) => item.code === 'element-release-type-unsupported')
+  assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
+  assert.match(issue.message, /frame3d/)
+})
+
+test('端部释放：模型没有转动自由度时被拒绝（消息说明 frame3d 每端 6 个）', () => {
   const report = validateAnalysisModel(withReleases({ i: ['ry'] }, 3), types())
   assert.equal(report.ok, false)
   const issue = report.issues.find((i) => i.code === 'element-release-dof-unavailable')
   assert.ok(issue, `错误码不对: ${JSON.stringify(codes(report.issues))}`)
   assert.match(issue.message, /dofs/)
+  assert.match(issue.message, /frame3d 每端有 6 个/)
 })
 
 // ── 工况类型与参数（IR 层） ──────────────────────────────────

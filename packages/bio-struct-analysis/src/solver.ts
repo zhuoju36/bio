@@ -140,6 +140,41 @@ export interface ElementLocalEndForces {
 }
 
 /**
+ * 逐单元**端部位移**（CSR 式，与 {@link CaseResult.localEndForces} 共用
+ * `elementIds` / `offsets` 的口径）。
+ *
+ * 为什么需要它：端部释放后，被释放的**节点自由度**不进入方程组，
+ * `displacements` 上恒为 0；构件端部的真实转角由单元内部回代
+ * `u_b = K_bb⁻¹(f_b − K_ba·u_a)` 得到，只存在于本表。**画变形图/内力图必须用它**，
+ * 用节点位移会在铰接处得到"转角为零"的错误图形。
+ *
+ * 逐段口径：
+ *  - `bases[i] === 'local'`（`frame3d`）：局部坐标 12 元组
+ *    `[u,v,w,rx,ry,rz] × 2`，释放端是 `u_b` 回代值；
+ *  - `bases[i] === 'global'`（壳 / Link / 桁架）：全局节点分量，
+ *    元组长度 = 该单元的自由度数（壳是 24）。
+ *
+ * **缺省**有两种含义，与 `localEndForces` 同一规矩：
+ *  1. 求解器没有导出端位移（旧产物 / 替身）；
+ *  2. 模型**没有端部释放**时适配层刻意不下发（节点转角就是端位移，
+ *     再传一份 12 倍数据只会放大响应载荷）。
+ *
+ * 因此消费方不能把"缺字段"当成"端位移为零"。
+ */
+export interface ElementEndDisplacements {
+  /** 端位移按单元顺序拼接；第 `i` 段 = `values[offsets[i]..offsets[i+1])`。 */
+  readonly values: Float64Array
+  /** CSR 偏移，长度 = 单元数 + 1，首元素恒为 0、末元素 = `values.length`。 */
+  readonly offsets: Uint32Array
+  /** 第 `i` 段对应的单元 id（与 `localEndForces.elementIds` 同序）。 */
+  readonly elementIds: Uint32Array
+  /** 每段的坐标口径（`'local'` = 构件端部局部坐标；`'global'` = 节点全局分量）。 */
+  readonly bases: readonly ElementEndForceBasis[]
+  /** 每个单元的单元类型；长度 = `elementIds.length`。 */
+  readonly types: readonly string[]
+}
+
+/**
  * 组合端力被**整条**跳过的标记。
  *
  * 它不是"端力为零"：出现它意味着这条组合结果**没有** `localEndForces`，
@@ -218,6 +253,20 @@ export interface CaseResult {
    * 组合结果若因来源缺端力而整条跳过，会同时带 {@link CaseResult.localEndForcesOmission}。
    */
   readonly localEndForces?: ElementLocalEndForces
+  /**
+   * 逐单元**端部位移**（含释放端回代的 `u_b`；CSR 与 `elementIds` 对齐）。
+   *
+   * **只在模型确实有端部释放、且走线性静力路径时下发**：没有释放时节点位移就是
+   * 端位移，适配层刻意省略这一份 12×单元数 的数据以控制响应体积。组合结果目前
+   * 不合成该字段（缺省 = 没有，不是零）。
+   *
+   * 口径：`frame3d` 段是局部 12 元组，被释放分量上是 `u_b` 回代值；
+   * 壳 / Link / 桁架段是全局节点分量。下游必须逐段读 `bases` / `types`。
+   *
+   * 缺省还有一层常见含义：求解器（旧 femrs 产物 / 替身）没有导出端位移。
+   * 两种缺省都**不是**"端位移为零"，画变形图时缺字段应显式退化为节点位移或提示。
+   */
+  readonly elementEndDisplacements?: ElementEndDisplacements
   /**
    * **几何非线性参考工况**的逐单元端力（口径由**逐单元**的 `bases` / `types` 给出：
    * 共旋梁柱/桁架为全局节点分量、集中塑性铰为局部 12 元组，**不是整表一律全局**）。
