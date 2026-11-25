@@ -270,19 +270,7 @@ export const structMessages = {
     'struct.contour.degenerate.component': '振型主方向分量全为 0',
     'struct.contour.degenerate.symmetric': '{symbol} 全为 0',
     'struct.contour.max': '最大 {value}',
-    'struct.viewport.deformation.unavailable': '变形图不可用：{reason}',
     'struct.viewport.deformation.no-values': '变形云图：无法从位移数组取结点{symbol}（自由度或长度不合法），本条只画橙色变形线、不做数值着色',
-    'struct.viewport.deformation.skipped': '{count} 个结点的位移不是有限数（NaN/Infinity），已跳过、不参与色标范围',
-    'struct.viewport.deformation.empty': '变形云图：没有可用的结点位移（全部为 NaN/Infinity），已跳过着色',
-    'struct.viewport.deformation.degenerate': '变形云图：{mode} 全为 0（单一颜色，色标注明）',
-    'struct.viewport.deformation.magnitude': '位移',
-    'struct.viewport.deformation.range.magnitude': '蓝→绿→黄→红，自适应范围',
-    'struct.viewport.deformation.range.component': '负蓝→中性灰→正红，对称范围',
-    'struct.viewport.results.no-result': '{label}：暂无结果（先求解后显示）',
-    'struct.viewport.results.case-missing': '{label}：暂无结果（当前工况「{case}」不在求解结果里；换一个有结果的工况，或重新求解）',
-    'struct.viewport.stress.no-values': '应力/利用率云图不可用：求解响应没有 `memberUtilization`。视口已实现顶点着色与色标映射，数据到位即生效。',
-    'struct.viewport.stress.cloud': '云图：{members} 根构件（{min} – {max}，{range}）',
-    'struct.viewport.stress.range': '蓝→绿→黄→红，超界夹紧',
     'struct.viewport.stress.title': '利用率 / 应力',
     'struct.viewport.mode.legend-title': '振型 φ（主方向分量）',
     'struct.viewport.mode.positive': '正',
@@ -295,7 +283,6 @@ export const structMessages = {
     'struct.viewport.legend.mode': "振型（第 {order} 阶{extra}，按最大幅值归一化）",
     'struct.viewport.legend.frequency': " · f = {hz} Hz",
     'struct.viewport.length-readout': "长度 {length}",
-    'struct.viewport.rebuild-failed': "视口重建失败：{message}（其余面板不受影响，数据变化时会重试）",
     'struct.viewport.rebuild-warning': "视口重建异常：{message}",
   },
   'en-US': {
@@ -516,19 +503,7 @@ export const structMessages = {
     'struct.contour.degenerate.component': 'The mode-shape principal component is all zero', // needs-review
     'struct.contour.degenerate.symmetric': '{symbol} is all zero', // needs-review
     'struct.contour.max': 'Max {value}', // needs-review
-    'struct.viewport.deformation.unavailable': 'Deformation plot unavailable: {reason}', // needs-review
     'struct.viewport.deformation.no-values': 'Deformed contour: cannot read nodal {symbol} from the displacement array (invalid DOFs or length); only the orange deformation lines are drawn, without value colouring', // needs-review
-    'struct.viewport.deformation.skipped': 'The displacement of {count} joints is not finite (NaN/Infinity); they are skipped and excluded from the colour-bar range', // needs-review
-    'struct.viewport.deformation.empty': 'Deformed contour: no usable nodal displacements (all NaN/Infinity), colouring skipped', // needs-review
-    'struct.viewport.deformation.degenerate': 'Deformed contour: {mode} is all zero (single colour, see the colour bar)', // needs-review
-    'struct.viewport.deformation.magnitude': 'displacement', // needs-review
-    'struct.viewport.deformation.range.magnitude': 'blue→green→yellow→red, auto range', // needs-review
-    'struct.viewport.deformation.range.component': 'negative blue→neutral grey→positive red, symmetric range', // needs-review
-    'struct.viewport.results.no-result': '{label}: no results yet (solve first, then display)', // needs-review
-    'struct.viewport.results.case-missing': '{label}: no results yet (the current case "{case}" is not in the solve results; choose another case with results or solve again)', // needs-review
-    'struct.viewport.stress.no-values': 'Stress/utilization contour unavailable: the solve response has no `memberUtilization`. The viewport already implements vertex colouring and colour-bar mapping; it takes effect once the data arrives.', // needs-review
-    'struct.viewport.stress.cloud': 'Contour: {members} members ({min} – {max}, {range})', // needs-review
-    'struct.viewport.stress.range': 'blue→green→yellow→red, clamped out of range', // needs-review
     'struct.viewport.stress.title': 'Utilization / stress', // needs-review
     'struct.viewport.mode.legend-title': 'Mode shape φ (principal component)', // needs-review
     'struct.viewport.mode.positive': 'Positive', // needs-review
@@ -541,7 +516,6 @@ export const structMessages = {
     'struct.viewport.legend.mode': "Mode shape (mode {order}{extra}, normalized to the maximum amplitude)", // needs-review
     'struct.viewport.legend.frequency': " · f = {hz} Hz", // needs-review
     'struct.viewport.length-readout': "Length {length}", // needs-review
-    'struct.viewport.rebuild-failed': "Viewport rebuild failed: {message} (other panels are unaffected; retried when data changes)", // needs-review
     'struct.viewport.rebuild-warning': "Viewport rebuild error: {message}", // needs-review
   },
 }

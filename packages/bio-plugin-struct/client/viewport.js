@@ -118,12 +118,10 @@ import {
 } from './link.js'
 import * as L from './loads.js'
 import {
-  bucklingNote,
   inferDofs,
   modeAvailability,
   modeComponentValues,
   modeFrequency,
-  modePromptText,
   modeShape,
   modeTargetAmplitude,
   normalizeModeDisplacements,
@@ -352,31 +350,6 @@ function setViewportCommands(commands) {
 /** 右下角 gizmo 的像素尺寸与边距（与 CSS 图例错开）。 */
 const GIZMO_SIZE = 92
 const GIZMO_MARGIN = 14
-
-/**
- * 结果视图的显示名（HUD 图例 / 问题清单用）。
- *
- * 内力视图的名称从 `loads.js` 的视图表派生，但文案取 Ribbon 同一批词条
- * （`struct.result.momentY` 等）——切语言后 HUD 里的"暂无结果"也要变。
- */
-const VIEW_LABEL_KEYS = Object.freeze({
-  none: 'struct.viewport.view.none',
-  deformation: 'struct.viewport.view.deformation',
-  stress: 'struct.viewport.view.stress',
-  mode: 'struct.viewport.view.mode',
-  momentY: 'struct.result.momentY',
-  momentZ: 'struct.result.momentZ',
-  shearY: 'struct.result.shearY',
-  shearZ: 'struct.result.shearZ',
-  axial: 'struct.result.axial',
-  torsion: 'struct.result.torsion',
-})
-
-/** 结果视图的显示名；未知视图退回 id（不编造名字）。 */
-function viewLabel(view) {
-  const key = VIEW_LABEL_KEYS[view]
-  return key === undefined ? String(view) : t(key)
-}
 
 const DASH = '—'
 
@@ -880,11 +853,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let plateCornerCache = new Map()
     let loadEntries = []
     /**
-     * 画布左下角的问题清单。`results` 里存的是**渲染函数**（`() => string`），
-     * 不是已经求值的字符串：切语言时只需 `renderNotes()` 重新调用它们，
-     * 不必重建几何/重新求解。`model`/`loads` 里仍是字符串（由重建路径现算）。
+     * 画布左下角的问题清单：只留**真实数据问题**（模型几何、荷载数据）。
+     *
+     * 结果视图的描述/警告按用户要求不再上界面（画布左下角只报数据问题）；
+     * `model`/`loads` 里是重建路径现算的字符串，切语言/重建时统一重渲染。
      */
-    const notes = { model: [], loads: [], results: [] }
+    const notes = { model: [], loads: [] }
 
     /**
      * 同一原因只打一次 warning（去重规则在 `deformation.js` 里，Node 测试可覆盖）。
@@ -2229,8 +2203,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *  - **自适应范围**：`contourRange` 取当前工况实际数据，切换工况/重建
      *    时重算；放大倍数只改位置（`displacedPoint`），不改数值。
      *
-     * 两条前置校验，任一失败就**整张不画**并把原因放进画布左下角的问题清单
-     * （`notes.results`），而不是抛异常：
+     * 两条前置校验，任一失败就**整张不画**并走 `warnOnce`（控制台，只打一次），
+     * 而不是抛异常；结果视图的说明不再进画布左下角（用户要求）：
      *
      *  1. `displacements.length === nodes.length * dofs`：不等说明 `/api/solve`
      *     的位移与 `/api/state` 的结点不是同一份模型，按下标猜会画出别的模型；
@@ -2250,7 +2224,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const nodes = geometry?.nodes ?? []
       const mismatch = displacementMismatch(caseResult.displacements, nodes.length, dofs)
       if (mismatch !== null) {
-        notes.results.push(() => t('struct.viewport.deformation.unavailable', { reason: mismatch }))
         warnOnce(mismatch)
         return
       }
@@ -2266,22 +2239,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           : nodalComponent(caseResult.displacements, dofs, nodes.length, mode)
       let range = null
       if (values === undefined) {
-        const reason = t('struct.viewport.deformation.no-values', { symbol: modeInfo.symbol })
-        notes.results.push(() =>
-          t('struct.viewport.deformation.no-values', { symbol: modeInfo.symbol }),
-        )
-        warnOnce(reason)
+        warnOnce(t('struct.viewport.deformation.no-values', { symbol: modeInfo.symbol }))
       } else {
         range = contourRange(values, { mode })
-        if (range.skipped > 0) {
-          // 先取出数字：后面 `range` 会被置 null，闭包不能捕获可变绑定。
-          const skipped = range.skipped
-          notes.results.push(() => t('struct.viewport.deformation.skipped', { count: skipped }))
-        }
         const finiteCount = nodes.length - range.skipped
         if (finiteCount === 0) {
           // 全是坏数据：没有可映射的值，不显示一个假的 0–0 色标。
-          notes.results.push(() => t('struct.viewport.deformation.empty'))
           range = null
         }
       }
@@ -2296,15 +2259,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       if (range !== null) {
         deformationLegend = { range, nodes: drawn.renderedNodes, mode }
-        if (range.degenerate) {
-          // 数据异常（全为 0）仍然要说：用户需要知道"为什么只有一种颜色"。
-          // 正常情况的描述性长说明已按用户要求移除，右侧色标保留数值范围。
-          notes.results.push(() =>
-            t('struct.viewport.deformation.degenerate', {
-              mode: mode === 'magnitude' ? t('struct.viewport.deformation.magnitude') : modeInfo.symbol,
-            }),
-          )
-        }
       }
       return drawn
     }
@@ -2322,8 +2276,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *  3. **原构形保持中性色**（与变形图一致），不染色的构件仍可作对照。
      *
      * 前置条件全部**显式失败**、不画假图：没有 modal / `modesOmitted` / 阶次
-     * 越界 / 长度不等于 `dofs × 结点数` / 振型全为 0。原因写进画布左下角的
-     * 问题清单（`notes.results`），`warnOnce` 只打一次控制台。
+     * 越界 / 长度不等于 `dofs × 结点数` / 振型全为 0。原因只走 `warnOnce`
+     * （控制台一次），不再写画布左下角的问题清单。
      */
     const rebuildModeShape = () => {
       const geometry = store.geometry
@@ -2333,16 +2287,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       const unavailable = modeAvailability(store.modal)
       if (unavailable !== null) {
-        // 画布提示必须出现「暂无振型数据」：只写原因时用户容易以为视口坏了。
-        notes.results.push(`振型：暂无振型数据——${unavailable}`)
+        // 界面不再显示结果视图提示（用户要求）；控制台留一条可诊断原因。
+        warnOnce(`振型：暂无振型数据——${unavailable}`)
         return
       }
       const shape = modeShape(store.modal, order)
       if (shape.error !== undefined) {
         // 阶次越界（下拉里出现、数据里没有这一阶）也归入「暂无振型数据」。
-        const reason = `振型：暂无第 ${order} 阶振型数据——${shape.error}`
-        notes.results.push(reason)
-        warnOnce(reason)
+        warnOnce(`振型：暂无第 ${order} 阶振型数据——${shape.error}`)
         return
       }
 
@@ -2363,7 +2315,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         { label: `第 ${order} 阶振型` },
       )
       if (normalized.error !== null) {
-        notes.results.push(`振型不可用：${normalized.error}`)
         warnOnce(normalized.error)
         return
       }
@@ -2373,18 +2324,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 已经校验过，这里保留兜底而不是断言。
       const values = modeComponentValues(shape.values, dofs, nodes.length)
       if (values === undefined) {
-        const reason = `振型不可用：第 ${order} 阶振型取主方向分量失败（自由度或长度不合法）`
-        notes.results.push(reason)
-        warnOnce(reason)
+        warnOnce(`振型不可用：第 ${order} 阶振型取主方向分量失败（自由度或长度不合法）`)
         return
       }
 
       const range = contourRange(values, { mode: COMPONENT_CONTOUR_MODE })
-      if (range.skipped > 0) {
-        notes.results.push(
-          `${range.skipped} 个结点的振型分量不是有限数（NaN/Infinity），已跳过、不参与色标范围`,
-        )
-      }
       const drawn = drawDisplacedShape({
         displacements: normalized.displacements,
         // 归一化后的位移数组本身已经是"目标幅度"，这里不再乘任何放大倍数。
@@ -2401,14 +2345,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         nodes: drawn.renderedNodes,
         targetAmplitude,
       }
-      // 提示条/画布提示的原文（验收要求）：频率 + "按最大幅值归一化显示（原始幅值无量纲）"。
-      notes.results.push(modePromptText(store.modal, order))
-      notes.results.push(
-        `振型着色：${drawn.renderedNodes} 个结点按主方向分量（带符号）着色` +
-          '（负蓝→中性灰→正红，对称范围）；' +
-          `最大平动幅值归一化到 ${formatReadout(targetAmplitude, { digits: 2 })} m` +
-          '（与变形放大倍数设置无关）',
-      )
       return drawn
     }
 
@@ -2439,19 +2375,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 各视图相同；分量为 0 的构件画出来是贴着轴线的零线（不报错）。
      */
     const rebuildInternalForces = (caseResult, view) => {
-      notes.results = []
       if (!L.isForceView(view)) {
-        notes.results.push(`内力图不可用：未知结果视图 ${String(view)}。`)
+        warnOnce(`内力图不可用：未知结果视图 ${String(view)}。`)
         return
       }
       const spec = L.RESULT_FORCE_VIEWS[view]
       const localEndForces = caseResult?.localEndForces ?? store.solution?.localEndForces ?? null
       const explicit = Array.isArray(caseResult?.memberForces) ? caseResult.memberForces : null
       const lineLoadMembers = memberIdsWithLineLoads()
-      let rendered = 0
-      let skippedByLoads = 0
-      let zeroMembers = 0
-      let firstError = ''
       const maxOffset = Math.max(0.18, extent * 0.12)
       // 两种显示模式都画填充带：实体模式每构件一个 Group；点线模式把**全部**
       // 构件的旗面压进一个非索引 Mesh（1 个 draw call），曲线仍单独进曲线批次。
@@ -2479,16 +2410,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 换算；两条数据通道不能各有一套符号，否则换数据源图就镜像。
           if (entry !== undefined) stations = L.signedStations(entry.stations, spec.sign)
         } else if (localEndForces !== null && Number.isFinite(member.elementId)) {
-          if (lineLoadMembers.has(member.id)) {
-            skippedByLoads += 1
-            continue
-          }
+          // 跨间线荷载的端力线性插值不成立：不画一条错的直线。
+          if (lineLoadMembers.has(member.id)) continue
           const sampled = L.forceViewFor(localEndForces, member.elementId, view)
-          if (sampled.stations === null) {
-            firstError ||= sampled.error
-          } else {
-            stations = sampled.stations
-          }
+          if (sampled.stations !== null) stations = sampled.stations
         }
         if (stations === null) continue
         const basis = G.memberBasis(member.from, member.to, member.bDir)
@@ -2500,7 +2425,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           maxOffset,
         })
         if (flag === null) continue
-        if (flag.zero) zeroMembers += 1
         if (wire) {
           curves.push(flag.curve)
           // 曲线与填充来自**同一个** flag：颜色/绕向不会各算一套而漂移。
@@ -2510,7 +2434,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         } else {
           groups.internalForces.add(buildForceFlag(flag, palette))
         }
-        rendered += 1
       }
       // 线框模式：曲线摊成线段、填充摊成三角形，一起交给**同一对**可复用对象
       // 上传（不建新几何）。没有可画构件时 wireFrame 为 null，fill 通道随之隐藏，
@@ -2534,38 +2457,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
 
-      if (rendered === 0) {
-        if (localEndForces === null && explicit === null) {
-          const reason =
-            '求解响应不含单元端力：`/api/solve` 只序列化位移/反力。' +
-            '视口已实现"端力→内力采样→三角带旗帜"的渲染路径，数据到位即生效；' +
-            '需要求解响应提供 `cases[].localEndForces` 或 `cases[].memberForces`。'
-          notes.results.push(`${spec.label}不可用：${reason}`)
-        } else if (skippedByLoads > 0) {
-          notes.results.push(
-            `${skippedByLoads} 根构件带跨间线荷载：端力线性插值还原不了二次/三次内力分布，已跳过（不画错的直线）`,
-          )
-        } else if (firstError.length > 0) {
-          notes.results.push(`${spec.label}不可用：${firstError}`)
-        } else {
-          notes.results.push(
-            `${spec.label}不可用：结果里没有与构件 id 对应的单元端力（` +
-              '`geometry.members[].elementId` 或端力表为空）。',
-          )
-        }
-      } else {
-        // 底部说明按视图分别写：弯矩说受拉侧、剪力说正负、扭矩声明不表示受扭侧。
-        const offsetText =
-          zeroMembers === rendered
-            ? '全部为 0：画零线'
-            : `最大偏移 ${formatReadout(maxOffset, { digits: 2 })} m`
-        notes.results.push(
-          `${spec.label}：${rendered} 根构件（${spec.note}，正/负两色填充带，${offsetText}）`,
-        )
-        if (skippedByLoads > 0) {
-          notes.results.push(`${skippedByLoads} 根构件带跨间线荷载，${spec.label}已跳过`)
-        }
-      }
       return { wire: wireFrame }
     }
 
@@ -2594,7 +2485,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       clearGroup(groups.internalForces)
       /** 线框模式本次要上传的结果数据；null = 当前视图没有可画的叠加图元。 */
       let wireFrame = null
-      notes.results = []
       // 色标数据每次结果重建都先清空：当前视图不是变形/振型时不能留下上一份范围。
       deformationLegend = null
       modeLegend = null
@@ -2615,20 +2505,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 用户是主动选择"只看未变形的模型"（SAP2000: Show Undeformed Shape），
         // 模型本身可看，不需要"暂无结果"来解释。原构形由 updateVisibility
         // 保持可见（它只会在变形/振型视图里被隐藏），选择/拾取/树联动走几何，
-        // 与本分支无关。屈曲提示也在下面按 hasResultOverlay 跳过。
+        // 与本分支无关。
         cloudValues = null
       } else if (store.solution === null) {
-        // 无结果也允许切视图（Ribbon 不禁用）：明确说"暂无结果"，不画空场景。
-        const view = store.resultView
-        notes.results.push(() => t('struct.viewport.results.no-result', { label: viewLabel(view) }))
+        // 无结果也允许切视图（Ribbon 不禁用）：不画空场景，也不再显示
+        // 「暂无结果」提示（用户要求结果视图的黄色说明全部移出界面）。
+        cloudValues = null
       } else if (caseResult === null) {
-        // 有结果、但当前工况不在结果里（下拉选了一个未求解的工况，或求解后
-        // 结果被替换）。不报错、不画上一工况的图：明确说"暂无结果"。
-        const view = store.resultView
-        const caseName = store.caseName === null ? '—' : store.caseName
-        notes.results.push(() =>
-          t('struct.viewport.results.case-missing', { label: viewLabel(view), case: caseName }),
-        )
+        // 有结果、但当前工况不在结果里：不画上一工况的图，也不显示提示。
+        cloudValues = null
       } else if (store.resultView === 'deformation') {
         if (caseResult !== null) {
           const drawn = rebuildDeformation(caseResult)
@@ -2639,29 +2524,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         wireFrame = built?.wire ?? null
       } else if (store.resultView === 'stress') {
         cloudValues = readCloudValues()
-        if (cloudValues === null) {
-          notes.results.push(() => t('struct.viewport.stress.no-values'))
-        } else {
-          const members = cloudValues.map.size
-          const min = formatReadout(cloudValues.min)
-          const max = formatReadout(cloudValues.max)
-          notes.results.push(() =>
-            t('struct.viewport.stress.cloud', {
-              members,
-              min,
-              max,
-              range: t('struct.viewport.stress.range'),
-            }),
-          )
-        }
-      }
-
-      // 屈曲：当前契约 `buckling` 只有因子、没有模态向量，不单独做视图；
-      // 只要数据在就说明"为什么没有屈曲模态图"，不静默。原始模型视图下
-      // 整条结果说明都该消失（用户不看结果），所以一并跳过。
-      if (L.hasResultOverlay(store.resultView)) {
-        const bucklingText = bucklingNote(store.buckling)
-        if (bucklingText !== null) notes.results.push(bucklingText)
       }
 
       // 线框模式：所有结果图元写进同一对可复用对象；实体模式仍逐构件建。
@@ -2976,29 +2838,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
-    /**
-     * 取一条提示的当前文本。
-     *
-     * `notes.results` 里是函数（切语言要重新求值），`notes.model/loads` 里是
-     * 重建时算好的字符串。函数抛错不能把整块 HUD 一起打掉：返回空串即可。
-     */
-    const resolveNote = (line) => {
-      if (typeof line !== 'function') return String(line)
-      try {
-        const text = line()
-        return typeof text === 'string' ? text : String(text)
-      } catch {
-        return ''
-      }
-    }
-
     const renderNotes = () => {
       notices.textContent = ''
       const lines = []
       if (store.documentError !== null && store.showLoads) lines.push(`荷载/截面数据：${store.documentError}`)
-      for (const line of notes.model) lines.push(resolveNote(line))
-      for (const line of notes.loads) lines.push(resolveNote(line))
-      for (const line of notes.results) lines.push(resolveNote(line))
+      for (const line of notes.model) lines.push(String(line))
+      for (const line of notes.loads) lines.push(String(line))
       // 最多显示 4 条：多了会盖住模型，完整信息在控制台/报告里。
       for (const line of lines.slice(0, 4)) {
         const item = document.createElement('div')
@@ -5584,7 +5429,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        notes.results.push(t('struct.viewport.rebuild-failed', { message }))
         warnOnce(t('struct.viewport.rebuild-warning', { message }))
       }
       renderLegend()
@@ -5610,8 +5454,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *
      * 不重建几何、不重新求解、不动相机——切语言不该触发一次"重新算图"。
      * `deformationLegend` / `modeLegend` 里的数值范围在重建时已算好，
-     * `renderLegend()` 只是按当前语言重拼文字；`notes.results` 里的函数也在
-     * 这一刻重新求值。
+     * `renderLegend()` 只是按当前语言重拼文字；`renderNotes()` 也在这一刻
+     * 用当前语言重新渲染数据问题清单（字面量文案仍在重建路径里现算）。
      *
      * 订阅必须在 dispose 里退订：面板重挂/切工作区时旧闭包若还挂在 catalog
      * 上，会操作已经摘掉的 DOM（仓库有过 WebGL 上下文泄漏的历史，见文件头）。
