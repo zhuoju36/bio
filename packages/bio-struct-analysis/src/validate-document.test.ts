@@ -3953,8 +3953,12 @@ test('组合缺少规范类别：不报问题（未分类是合法状态）', ()
 
 /* ───────────── 时程荷载的施加点：必须锚在构件端点（target）───────────── */
 
-/** v4 的时程工况：积分参数 + 一条可替换的 `spec.loads`。 */
-function timeHistoryV4(loads: unknown): ProjectDocument {
+/**
+ * v4 的时程工况：积分参数 + 一条可替换的 `spec.loads`（可另给 `groundMotion`）。
+ *
+ * `groundMotion` 是测试故意构造的畸形 / 合法运行时值，所以按 unknown 塞进 spec。
+ */
+function timeHistoryV4(loads: unknown, groundMotion?: unknown): ProjectDocument {
   return imported({
     loadCases: [
       {
@@ -3967,6 +3971,7 @@ function timeHistoryV4(loads: unknown): ProjectDocument {
           dt: 0.01,
           steps: 100,
           loads,
+          ...(groundMotion === undefined ? {} : { groundMotion }),
         },
       },
     ],
@@ -3977,6 +3982,11 @@ function timeHistoryV4(loads: unknown): ProjectDocument {
 /** 只挑时程荷载相关的问题码（夹具里别的 warning 不干扰判定）。 */
 function timeSeriesIssuesOf(doc: ProjectDocument): readonly DocumentIssue[] {
   return issuesOf(doc).filter((issue) => issue.code.startsWith('timeseries-'))
+}
+
+/** 只挑地面运动相关的问题码（不混入 timeseries-* 与夹具里的其它 warning）。 */
+function groundMotionIssuesOf(doc: ProjectDocument): readonly DocumentIssue[] {
+  return issuesOf(doc).filter((issue) => issue.code.startsWith('groundmotion-'))
 }
 
 test('时程荷载：target 锚在构件端点上 → 不报 timeseries 问题（v4 的正确形状）', () => {
@@ -4102,4 +4112,302 @@ test('时程荷载：node 只作为映射备忘时值坏了 → warning（不阻
     (candidate) => candidate.code === 'timeseries-node-invalid',
   )
   assert.equal(issue?.severity, 'warning')
+})
+
+/* ───────────── 表格波形（ADR-0026 §①）与地面运动（§②）───────────── */
+
+const TABLE_LOAD = { target: { member: 1, end: 'j' }, dof: 2, kind: 'table' } as const
+
+test('表格波形：合法的 2 点表格 → 不报 timeseries 问题（a / b / c 不需要）', () => {
+  const doc = timeHistoryV4([
+    {
+      ...TABLE_LOAD,
+      points: [
+        { t: 0, a: 0 },
+        { t: 0.5, a: -1000 },
+      ],
+    },
+  ])
+  assert.deepEqual(timeSeriesIssuesOf(doc), [])
+})
+
+test('表格波形：缺 points → timeseries-points-missing（不是"没有 a"）', () => {
+  const issues = timeSeriesIssuesOf(timeHistoryV4([TABLE_LOAD]))
+  const issue = issues.find((candidate) => candidate.code === 'timeseries-points-missing')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /points/)
+  assert.ok(
+    !issues.some((candidate) => candidate.code === 'timeseries-a-invalid'),
+    '表格波形不应再要求 a（只报 points 缺省）',
+  )
+})
+
+test('表格波形：只剩 1 点 → timeseries-points-too-few', () => {
+  const issue = timeSeriesIssuesOf(
+    timeHistoryV4([{ ...TABLE_LOAD, points: [{ t: 0, a: 1 }] }]),
+  ).find((candidate) => candidate.code === 'timeseries-points-too-few')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /至少需要 2/)
+})
+
+test('表格波形：时间非严格递增 → 报出第一处逆序的相邻两点', () => {
+  const issue = timeSeriesIssuesOf(
+    timeHistoryV4([
+      {
+        ...TABLE_LOAD,
+        points: [
+          { t: 0, a: 1 },
+          { t: 0.5, a: 2 },
+          { t: 0.4, a: 3 },
+          { t: 0.2, a: 4 },
+        ],
+      },
+    ]),
+  ).find((candidate) => candidate.code === 'timeseries-points-order')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /第 3 点 t=0\.4/)
+  assert.match(issue?.message ?? '', /第 2 点 t=0\.5/)
+  assert.match(issue?.message ?? '', /第一处逆序/)
+})
+
+test('表格波形：t 或 a 非有限 → timeseries-points-invalid（NaN 会污染整条历史）', () => {
+  const badT = timeSeriesIssuesOf(
+    timeHistoryV4([
+      { ...TABLE_LOAD, points: [{ t: 0, a: 1 }, { t: Number.NaN, a: 2 }] },
+    ]),
+  )
+  assert.ok(
+    badT.some((issue) => issue.code === 'timeseries-points-invalid'),
+    't=NaN 必须报 timeseries-points-invalid',
+  )
+  const badA = timeSeriesIssuesOf(
+    timeHistoryV4([
+      { ...TABLE_LOAD, points: [{ t: 0, a: 1 }, { t: 1, a: Number.POSITIVE_INFINITY }] },
+    ]),
+  )
+  assert.ok(
+    badA.some((issue) => issue.code === 'timeseries-points-invalid'),
+    'a=Infinity 必须报 timeseries-points-invalid',
+  )
+})
+
+test('表格波形：超过 10000 点 → timeseries-points-too-many，并提示重采样', () => {
+  const points = Array.from({ length: 10_001 }, (_, index) => ({ t: index * 0.01, a: 0 }))
+  const issue = timeSeriesIssuesOf(timeHistoryV4([{ ...TABLE_LOAD, points }])).find(
+    (candidate) => candidate.code === 'timeseries-points-too-many',
+  )
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /10001/)
+  assert.match(issue?.message ?? '', /重采样/)
+})
+
+test('表格波形：与 a / b / c 混填 → timeseries-table-params（明确说"不看 a/b/c"）', () => {
+  const issue = timeSeriesIssuesOf(
+    timeHistoryV4([
+      {
+        ...TABLE_LOAD,
+        a: 100,
+        points: [
+          { t: 0, a: 0 },
+          { t: 1, a: 1 },
+        ],
+      },
+    ]),
+  ).find((candidate) => candidate.code === 'timeseries-table-params')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /不看 a\/b\/c/)
+})
+
+test('非表格波形给了 points → timeseries-points-unexpected（不静默忽略）', () => {
+  const issue = timeSeriesIssuesOf(
+    timeHistoryV4([
+      {
+        target: { member: 1, end: 'j' },
+        dof: 2,
+        kind: 'const',
+        a: 1,
+        points: [{ t: 0, a: 0 }],
+      },
+    ]),
+  ).find((candidate) => candidate.code === 'timeseries-points-unexpected')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /会被忽略/)
+})
+
+test('地面运动：合法的表格地面运动 → 不报 groundmotion 问题，且不影响 timeseries 判定', () => {
+  const doc = timeHistoryV4(
+    [{ target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: -1000 }],
+    {
+      dof: 'UX',
+      kind: 'table',
+      points: [
+        { t: 0, a: 0 },
+        { t: 0.5, a: 1 },
+        { t: 1, a: 0 },
+      ],
+    },
+  )
+  assert.deepEqual(groundMotionIssuesOf(doc), [])
+  assert.deepEqual(timeSeriesIssuesOf(doc), [])
+})
+
+test('地面运动：只有地面运动、没有结点力时程 → 合法（不是 case-loads-empty）', () => {
+  const doc = timeHistoryV4(undefined, {
+    dof: 'UZ',
+    kind: 'const',
+    a: 1,
+  })
+  assert.deepEqual(groundMotionIssuesOf(doc), [])
+  assert.ok(
+    !issuesOf(doc).some((issue) => issue.code === 'case-loads-empty'),
+    '地面运动本身就是激励，不能报成"没有荷载"',
+  )
+})
+
+test('地面运动：dof 非 UX/UY/UZ（含转动）→ groundmotion-dof-invalid，文案列出可用方向', () => {
+  for (const dof of ['RX', 'ux', 0, undefined]) {
+    const issue = groundMotionIssuesOf(
+      timeHistoryV4([{ target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: 1 }], {
+        dof,
+        kind: 'const',
+        a: 1,
+      }),
+    ).find((candidate) => candidate.code === 'groundmotion-dof-invalid')
+    assert.equal(issue?.severity, 'error', `dof=${String(dof)} 必须报 error`)
+    assert.match(issue?.message ?? '', /UX \/ UY \/ UZ/)
+    assert.match(issue?.message ?? '', /转动/)
+  }
+})
+
+test('地面运动：表格点数不足 / 时间逆序 / 非有限 → groundmotion-points-*', () => {
+  const cases: { readonly groundMotion: unknown; readonly code: string }[] = [
+    {
+      groundMotion: { dof: 'UX', kind: 'table', points: [{ t: 0, a: 0 }] },
+      code: 'groundmotion-points-too-few',
+    },
+    {
+      groundMotion: {
+        dof: 'UX',
+        kind: 'table',
+        points: [
+          { t: 0, a: 0 },
+          { t: 1, a: 1 },
+          { t: 0.5, a: 2 },
+        ],
+      },
+      code: 'groundmotion-points-order',
+    },
+    {
+      groundMotion: {
+        dof: 'UX',
+        kind: 'table',
+        points: [
+          { t: 0, a: 0 },
+          { t: 1, a: Number.NaN },
+        ],
+      },
+      code: 'groundmotion-points-invalid',
+    },
+    {
+      groundMotion: { dof: 'UX', kind: 'table' },
+      code: 'groundmotion-points-missing',
+    },
+    {
+      groundMotion: {
+        dof: 'UX',
+        kind: 'table',
+        a: 1,
+        points: [
+          { t: 0, a: 0 },
+          { t: 1, a: 1 },
+        ],
+      },
+      code: 'groundmotion-table-params',
+    },
+  ]
+  for (const item of cases) {
+    const issues = groundMotionIssuesOf(
+      timeHistoryV4([{ target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: 1 }], item.groundMotion),
+    )
+    assert.ok(
+      issues.some((issue) => issue.code === item.code && issue.severity === 'error'),
+      `${item.code} 必须报 error，实际：${issues.map((issue) => issue.code).join('、') || '（无）'}`,
+    )
+  }
+})
+
+test('地面运动：闭式缺参数 → a 缺失 / trig 周期非法各报 error', () => {
+  const missingA = groundMotionIssuesOf(
+    timeHistoryV4([{ target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: 1 }], {
+      dof: 'UX',
+      kind: 'linear',
+    }),
+  )
+  assert.ok(
+    missingA.some((issue) => issue.code === 'groundmotion-a-invalid'),
+    'linear 地面运动缺 a 必须报 groundmotion-a-invalid',
+  )
+  const badPeriod = groundMotionIssuesOf(
+    timeHistoryV4([{ target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: 1 }], {
+      dof: 'UX',
+      kind: 'trig',
+      a: 1,
+      b: 0,
+    }),
+  )
+  assert.ok(
+    badPeriod.some((issue) => issue.code === 'groundmotion-period-invalid'),
+    'trig 地面运动周期 0 必须报 groundmotion-period-invalid',
+  )
+  const closedWithPoints = groundMotionIssuesOf(
+    timeHistoryV4([{ target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: 1 }], {
+      dof: 'UX',
+      kind: 'const',
+      a: 1,
+      points: [{ t: 0, a: 0 }],
+    }),
+  )
+  assert.ok(
+    closedWithPoints.some((issue) => issue.code === 'groundmotion-points-unexpected'),
+    '闭式地面运动给 points 必须报 groundmotion-points-unexpected',
+  )
+})
+
+test('地面运动：kind 未知 / 整个字段不是对象 → groundmotion-kind-invalid / groundmotion-invalid', () => {
+  const badKind = groundMotionIssuesOf(
+    timeHistoryV4([{ target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: 1 }], {
+      dof: 'UX',
+      kind: 'impulse',
+      a: 1,
+    }),
+  )
+  assert.ok(badKind.some((issue) => issue.code === 'groundmotion-kind-invalid'))
+  const notObject = groundMotionIssuesOf(
+    timeHistoryV4([{ target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: 1 }], 42),
+  )
+  assert.ok(notObject.some((issue) => issue.code === 'groundmotion-invalid'))
+})
+
+test('地面运动：静态样式引用与地面运动并存 → case-patterns-in-time-history warning', () => {
+  const doc = imported({
+    loadCases: [
+      {
+        name: '时程',
+        type: 'time-history',
+        loads: [{ pattern: '恒载样式', factor: 1 }],
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 0.01,
+          steps: 100,
+          groundMotion: { dof: 'UX', kind: 'const', a: 1 },
+        },
+      },
+    ],
+    loadCombinations: [],
+  })
+  const issue = issuesOf(doc).find((candidate) => candidate.code === 'case-patterns-in-time-history')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /groundMotion/)
 })
