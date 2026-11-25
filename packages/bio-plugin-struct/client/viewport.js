@@ -59,12 +59,12 @@ import { normalizeBox, selectInBox } from './box-select.js'
 import { createViewportControlsOptions } from './controls.js'
 import { createWarnOnce, displacedPoint, displacementMismatch, hermiteTangents, rotationAt } from './deformation.js'
 import {
-  COMPONENT_CONTOUR_MODE,
   CONTOUR_MODES,
   contourColor,
   contourRange,
   formatContourLegend,
   formatContourValue,
+  formatNormalizedValue,
   gradientVertexColors,
   isContourMode,
   nodalComponent,
@@ -100,6 +100,7 @@ import {
 } from './delete-flow.js'
 import { buildModelDisplay } from './display.js'
 import { formatCoordinate, formatReadout, isNegligible, zeroText } from './display-number.js'
+import { formatDeformationScale } from './deformation-scale.js'
 import {
   createFatLineLayer,
   mergeFatLineSegments,
@@ -127,7 +128,7 @@ import * as L from './loads.js'
 import {
   inferDofs,
   modeAvailability,
-  modeComponentValues,
+  modeContourValues,
   modeFrequency,
   modeShape,
   modeTargetAmplitude,
@@ -2317,7 +2318,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const rebuildDeformation = (caseResult) => {
       const geometry = store.geometry
       const dofs = store.solution?.dofs ?? 6
-      const scale = store.scale
+      // 放大倍数由 store 统一给：自适应按包围盒/最大位移算，用户指定直接用
+      // scale（1 = 真实位移）。视口不自己算，避免下拉标题与画布用两个公式。
+      const scale =
+        typeof store.effectiveDeformationScale === 'function'
+          ? store.effectiveDeformationScale()
+          : store.scale
       const nodes = geometry?.nodes ?? []
       const mismatch = displacementMismatch(caseResult.displacements, nodes.length, dofs)
       if (mismatch !== null) {
@@ -2368,8 +2374,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *  1. **位移向量**取 `modal.modes[k-1]`，按全模型最大平动幅值归一化到
      *     `extent × 0.12`（与内力图同一量级）；不用"变形放大倍数"——振型
      *     放大没有物理意义；
-     *  2. **着色值**取每个结点的**主方向分量（带符号）**，模式 `component`
-     *     走对称发散色阶（负蓝 / 0 中性 / 正红），0 永远在色标中点；
+     *  2. **着色与变形共用 `store.deformationContour`**（P72 用户裁决）：
+     *     `magnitude` 取归一化后的 |u|（顺序色阶），`ux/uy/uz` 取带符号分量
+     *     （对称发散色阶，0 在中点）；
      *  3. **原构形保持中性色**（与变形图一致），不染色的构件仍可作对照。
      *
      * 前置条件全部**显式失败**、不画假图：没有 modal / `modesOmitted` / 阶次
@@ -2416,23 +2423,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
 
-      // 主方向分量只用于着色：带符号、与归一化无关（同一个比例缩放不改变
-      // 各结点的主方向与符号）。`undefined` 说明长度/自由度不合法——上面
-      // 已经校验过，这里保留兜底而不是断言。
-      const values = modeComponentValues(shape.values, dofs, nodes.length)
-      if (values === undefined) {
-        warnOnce(`振型不可用：第 ${order} 阶振型取主方向分量失败（自由度或长度不合法）`)
+      // 着色与变形共用同一个模式（功能区「着色」下拉）。
+      const contour = isContourMode(store.deformationContour)
+        ? store.deformationContour
+        : 'magnitude'
+      // 用**归一化后**的向量取色值：色标数值与画出来的形状同一尺度；同一
+      // 比例缩放不改变各分量之间的相对大小与符号。
+      const contourValues = modeContourValues(
+        normalized.displacements,
+        dofs,
+        nodes.length,
+        contour,
+      )
+      if (contourValues === undefined) {
+        warnOnce(`振型不可用：第 ${order} 阶振型取着色值失败（自由度、长度或着色模式不合法）`)
         return
       }
 
-      const range = contourRange(values, { mode: COMPONENT_CONTOUR_MODE })
+      const range = contourRange(contourValues.values, { mode: contour })
       const drawn = drawDisplacedShape({
         displacements: normalized.displacements,
         // 归一化后的位移数组本身已经是"目标幅度"，这里不再乘任何放大倍数。
         scale: 1,
-        values,
+        values: contourValues.values,
         range,
-        mode: COMPONENT_CONTOUR_MODE,
+        mode: contour,
       })
 
       modeLegend = {
@@ -2441,6 +2456,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         frequency: modeFrequency(store.modal, order),
         nodes: drawn.renderedNodes,
         targetAmplitude,
+        mode: contour,
       }
       return drawn
     }
@@ -2773,7 +2789,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 这里只拼 DOM。刻度从**上到下**传：竖直条是 `linear-gradient(to top, …)`，
      * 顶端对应最大值，所以调用方必须把 `maxText` 放数组首位。
      *
-     * 标题与脚注可以向左伸展（右对齐到块右缘），这样"振型 φ（主方向分量）"
+     * 标题与脚注可以向左伸展（右对齐到块右缘），这样"振型（归一化）· 按 |u| 着色"
      * 不必在 ~82px 的条宽里折成三行；伸展宽度由布局函数夹在画布左缘内。
      *
      * @param {{title: string, ticks: string[], gradient: string, note?: string}} spec
@@ -2818,6 +2834,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       colorbar.style.display = 'block'
     }
 
+    /**
+     * 图例里的放大说明：`放大 ×37.23（自适应）` / `放大 ×1（真实比例）` /
+     * `放大 ×50（用户指定）`。
+     *
+     * 倍数与视口画图同源（`store.effectiveDeformationScale`）；用户指定 1 时
+     * 特意写「真实比例」——1 不是第三种模式，而是"用户指定"的一个取值。
+     */
+    const deformationScaleText = () => {
+      const effective =
+        typeof store.effectiveDeformationScale === 'function'
+          ? store.effectiveDeformationScale()
+          : store.scale
+      if (store.deformationScaleMode === 'custom') {
+        return effective === 1
+          ? t('struct.viewport.legend.scale.real')
+          : t('struct.viewport.legend.scale.custom', {
+              scale: formatDeformationScale(effective),
+            })
+      }
+      return t('struct.viewport.legend.scale.auto', { scale: formatDeformationScale(effective) })
+    }
+
     const renderLegend = () => {
       hud.textContent = ''
       if (store.geometry === null) {
@@ -2844,7 +2882,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const dotRange = deformationLegend?.range ?? { min: 0, max: 1, degenerate: false, mode }
         addDot(
           `linear-gradient(90deg,${contourGradientCss(dotRange)})`,
-          t('struct.viewport.legend.deformation', { scale: store.scale, symbol: modeInfo.symbol }),
+          t('struct.viewport.legend.deformation', {
+            scaleText: deformationScaleText(),
+            symbol: modeInfo.symbol,
+          }),
         )
       }
       if (store.resultView === 'mode' && modeLegend !== null) {
@@ -2857,9 +2898,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             : t('struct.viewport.legend.frequency', {
                 hz: formatReadout(frequency, { digits: 3 }),
               })
+        // 着色模式与变形图同源：图例明说"按哪个符号着色"，切到振型后
+        // 用户能确认颜色含义没有换一套。
+        const modeInfo = contourModeInfo(
+          isContourMode(modeLegend.mode) ? modeLegend.mode : 'magnitude',
+        )
         addDot(
           `linear-gradient(90deg,${contourGradientCss(modeLegend.range)})`,
-          t('struct.viewport.legend.mode', { order: modeLegend.order, extra: hz }),
+          t('struct.viewport.legend.mode', {
+            order: modeLegend.order,
+            extra: hz,
+            symbol: modeInfo.symbol,
+          }),
         )
       }
       // HUD 只留「模型名 + 结果描述（含缩放/着色说明）」：显示模式、结果视图、
@@ -2916,12 +2966,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         })
       } else if (store.resultView === 'mode' && modeLegend !== null) {
         // 振型的数值是**归一化后的无量纲幅值**：色标不写 mm（写 mm 会把
-        // "可视幅度"伪装成物理位移），只标正 / 0 / 负三档（正端在上）。
+        // "可视幅度"伪装成物理位移）。着色模式与变形共用：
+        //  - magnitude：顺序色阶 [0, max]，标 0 / 中值 / 最大；
+        //  - ux/uy/uz：对称发散色阶，色标中点永远是 0（正端在上）。
+        const mode = isContourMode(modeLegend.mode) ? modeLegend.mode : 'magnitude'
+        const modeInfo = contourModeInfo(mode)
+        const symmetric = modeLegend.range?.symmetric === true
+        const low = Number.isFinite(modeLegend.range?.min) ? modeLegend.range.min : 0
+        const high = Number.isFinite(modeLegend.range?.max) ? modeLegend.range.max : 0
+        const ticks = modeLegend.range?.degenerate === true
+          ? [formatNormalizedValue(high)]
+          : symmetric
+            ? [t('struct.viewport.mode.positive'), '0', t('struct.viewport.mode.negative')]
+            : [
+                formatNormalizedValue(high),
+                formatNormalizedValue((low + high) / 2),
+                formatNormalizedValue(low),
+              ]
         const frequency = modeLegend.frequency
         const hz = frequency === undefined ? '—' : `${formatReadout(frequency, { digits: 3 })} Hz`
         paintColorbar({
-          title: t('struct.viewport.mode.legend-title'),
-          ticks: [t('struct.viewport.mode.positive'), '0', t('struct.viewport.mode.negative')],
+          title: t('struct.viewport.mode.legend-title', { symbol: modeInfo.symbol }),
+          ticks,
           gradient: legendGradientCss(modeLegend.range),
           note: t('struct.viewport.mode.note', { order: modeLegend.order, hz }),
         })
@@ -5380,6 +5446,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       solution: undefined,
       caseName: undefined,
       scale: undefined,
+      deformationScaleMode: undefined,
       selectionKey: undefined,
       showUndeformed: undefined,
       showLoads: undefined,
@@ -5421,7 +5488,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const inactiveChanged = inactiveKey !== last.inactive
       const solutionChanged = store.solution !== last.solution
       const caseChanged = store.caseName !== last.caseName
-      const scaleChanged = store.scale !== last.scale
+      // 放大：用户指定倍数或模式（auto ⇄ custom）变了都要重画；自适应模式下
+      // 几何/工况变化本身已由 geometryChanged/caseChanged 触发。
+      const scaleChanged =
+        store.scale !== last.scale || store.deformationScaleMode !== last.deformationScaleMode
       const viewChanged = store.resultView !== last.resultView
       // 变形着色模式只影响变形视图，但切换后必须重算顶点色与色标；
       // 不重建模型（10 万构件的线框与模式无关）。
@@ -5451,6 +5521,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         solution: store.solution,
         caseName: store.caseName,
         scale: store.scale,
+        deformationScaleMode: store.deformationScaleMode,
         selectionKey: selectionKeyOf(),
         showUndeformed: store.showUndeformed,
         showLoads: store.showLoads,

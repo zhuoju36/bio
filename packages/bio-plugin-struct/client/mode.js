@@ -35,17 +35,21 @@
  * 放大倍数"变化——振型放大没有物理意义）。转动分量按**同一比例**缩放：
  * Hermite 切线要用它，单独缩放会让曲线切线错位。
  *
- * ## 正负怎么看出来
+ * ## 着色与变形共用同一套模式（P72）
  *
- * 振型有正负（`Ux` 为负表示反方向运动）。着色取每个结点的**主方向分量**：
- * `|ux| / |uy| / |uz|` 中最大的那个、**保留符号**。这样：
+ * 用户裁决：振型不再单独按"主方向分量"着色，而是和变形图共用功能区「着色」
+ * 下拉的四个模式（`store.deformationContour`）：
  *
- *  - 符号直接来自物理量，不靠"幅值再猜正负"；
- *  - 不会像 `|u|` 那样把反向结点与正向结点染成同色；
- *  - 不用三分量相加：`ux + uy + uz` 会在结点处相消，把大位移染成中性色。
+ * | 模式 | 每结点取值 | 范围 / 色阶 |
+ * |---|---|---|
+ * | `magnitude`（默认） | 归一化后的 `|u|` | `[0, max]` + 顺序色阶 |
+ * | `ux` / `uy` / `uz` | 归一化后的带符号分量 | 对称 `[-r, +r]` + 发散色阶 |
  *
- * 颜色本身复用 `deformation-contour.js` 的对称发散色阶（负蓝 / 0 中性 / 正红），
- * 模式 id 固定为 `component`（见该文件的 `COMPONENT_CONTOUR_MODE`）。
+ * 这样切到振型时用户看到的颜色含义与变形图一致，色标标题也只需换一个符号；
+ * 两套逻辑并存会让"同一位移方向在变形图是红色、在振型图是蓝色"。
+ *
+ * `modeComponentValues`（主方向分量）保留为**纯函数**：它是"振型主导方向"
+ * 这一语义的测试基准，也便于诊断；视口不再用它着色。
  *
  * ## 屈曲
  *
@@ -380,6 +384,50 @@ export function modeComponentValues(vector, dofs, nodeCount) {
     values[index] = dominant
   }
   return values
+}
+
+/**
+ * 振型着色值：与变形图共用同一套模式（`store.deformationContour`）。
+ *
+ * - `magnitude`：每结点归一化后的平动幅值 `|u|`（非负，顺序色阶）；
+ * - `ux` / `uy` / `uz`：归一化后的带符号分量（对称发散色阶，0 在色标中点）。
+ *
+ * 为什么由调用方传**归一化后**的向量：振型原始幅值无量纲且缩放任意，色标
+ * 数值应和画出来的形状同一尺度；调用方（视口）先按最大幅值归一化，再取色值。
+ *
+ * 与 `modeComponentValues` 一样：坏结点写 `NaN`（不补 0，`contourRange` 会
+ * 跳过并计入 `skipped`）；长度/自由度不合法或模式未知返回 `undefined`，
+ * 由调用方显式提示。
+ *
+ * @param {unknown} vector 归一化后的振型（长度 = dofs × 结点数）
+ * @param {number} dofs
+ * @param {number} nodeCount
+ * @param {string} [contour] `'magnitude' | 'ux' | 'uy' | 'uz'`（其他值 → undefined）
+ * @returns {{ values: number[], mode: string } | undefined}
+ */
+export function modeContourValues(vector, dofs, nodeCount, contour = 'magnitude') {
+  const mode = typeof contour === 'string' && contour !== '' ? contour : 'magnitude'
+  /** 分量模式 → 平动分量下标；幅值模式不在其中。 */
+  const componentIndex = mode === 'ux' ? 0 : mode === 'uy' ? 1 : mode === 'uz' ? 2 : -1
+  if (mode !== 'magnitude' && componentIndex === -1) return undefined
+  if (modeShapeMismatch(vector, dofs, nodeCount) !== null) return undefined
+  const values = new Array(nodeCount)
+  for (let index = 0; index < nodeCount; index += 1) {
+    const offset = index * dofs
+    if (mode === 'magnitude') {
+      const ux = vector[offset]
+      const uy = vector[offset + 1]
+      const uz = vector[offset + 2]
+      values[index] =
+        isFiniteNumber(ux) && isFiniteNumber(uy) && isFiniteNumber(uz)
+          ? Math.hypot(ux, uy, uz)
+          : Number.NaN
+      continue
+    }
+    const value = vector[offset + componentIndex]
+    values[index] = isFiniteNumber(value) ? value : Number.NaN
+  }
+  return { values, mode }
 }
 
 /**
