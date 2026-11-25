@@ -4302,8 +4302,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       window.clearTimeout(drawNoticeTimer)
       drawNoticeTimer = window.setTimeout(() => {
         drawNoticeTimer = 0
+        // 点画提示改为画布底部后，**顶部**这条只剩成功回执；到点必须主动收掉。
+        // 以前 node 模式下靠下一次 renderDraw 用 draw 提示覆盖它；现在 renderDraw
+        // 只写底部，若不收，顶部"节点 #N 已创建"会一直挂着。
+        prompt.idle()
         if (drawState.mode !== null) renderDraw()
-        else prompt.idle()
       }, 1800)
     }
 

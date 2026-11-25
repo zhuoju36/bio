@@ -207,4 +207,13 @@ test('viewport.js：底部行 + 独立 .bio-vhint 实例，坐标读数在底部
 
   // 顶部提示条的位置/高度不变（视图页回声与删除反馈还在原地）。
   assert.match(source, /top:48px;height:32px;display:none;/)
+
+  // 点画成功回执仍走顶部 1.8s，但到点必须主动收起：node 模式（单击建节点、
+  // 继续留在绘制态）再也没有"下一次 renderDraw 用点画提示覆盖顶部回执"了。
+  const notice = source.slice(
+    source.indexOf('const notifyDraw'),
+    source.indexOf('let deletingObjects'),
+  )
+  assert.match(notice, /prompt\.idle\(\)/, '回执计时器到点必须收起顶部提示条')
+  assert.match(notice, /if \(drawState\.mode !== null\) renderDraw\(\)/, '仍留在绘制态时继续刷新底部提示')
 })
