@@ -87,6 +87,9 @@ function positiveIds(value) {
 }
 
 function nonNegativeIndex(value) {
+  // `Number(null) === 0`：孤立节点下标 0 是合法值，所以必须先显式排除
+  // null/undefined/空串，否则"没选中"会被读成"选中了下标 0 的节点"。
+  if (value === null || value === undefined || value === '') return null
   const index = Number(value)
   return Number.isInteger(index) && index >= 0 ? index : null
 }

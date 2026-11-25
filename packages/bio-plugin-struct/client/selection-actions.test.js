@@ -73,6 +73,12 @@ test('readSelection：从视口 store 形状读取（含孤立节点下标 0）'
     supportId: null,
     isolatedIndex: null,
   })
+  // `Number(null) === 0`：没选中孤立节点时不能被读成"选中下标 0"。
+  assert.equal(
+    readSelection({ selectedIsolatedNode: null, selectedSupport: null }).isolatedIndex,
+    null,
+  )
+  assert.equal(readSelection({ selectedIsolatedNode: 0 }).isolatedIndex, 0)
 })
 
 test('summarizeSelection：构件按文档 kind 分成板墙 / 杆件', () => {

@@ -295,3 +295,50 @@ test('SELECT_REQUEST_EVENT：浏览器里的监听器把工作台请求落到视
     else globalThis.window = originalWindow
   }
 })
+
+test('applySelectRequest({members:[1,3]})：一次选中多根构件、顺序稳定、非法 id 过滤', () => {
+  reset()
+  const request = { members: [1, 3], handled: false }
+  assert.equal(applySelectRequest(request), true)
+  assert.deepEqual(store.selectedMembers, [1, 3])
+  assert.deepEqual(store.selectionRef, { kind: 'member', id: 3 }, '主选中 = 最后一个')
+  assert.equal(request.handled, true, '视口处理过要回填 handled')
+
+  // 非法 id 被过滤，重复去重（与 selectMany 同一套规范化）。
+  const dirty = { members: [3, Number.NaN, 0, -1, 1.5, 3, 7], handled: false }
+  assert.equal(applySelectRequest(dirty), true)
+  assert.deepEqual(store.selectedMembers, [3, 7])
+  assert.equal(dirty.handled, true)
+
+  // `id` 给了且在集合里 → 主选中是它（排到最后），集合本身不变。
+  const withPrimary = { members: [1, 3, 7], id: 1, handled: false }
+  assert.equal(applySelectRequest(withPrimary), true)
+  assert.deepEqual(store.selectedMembers, [3, 7, 1])
+  assert.equal(store.selection, 1)
+})
+
+test('applySelectRequest({nodes:[...]})：结点集合形态同样落地', () => {
+  reset()
+  const request = { nodes: [5, 6, 0], handled: false }
+  assert.equal(applySelectRequest(request), true)
+  assert.deepEqual(store.selectedNodes, [5, 6])
+  assert.equal(store.selection, 6)
+  assert.equal(request.handled, true)
+})
+
+test('SELECT_REQUEST_EVENT：派发 {members:[1,3]} 时监听器把 handled 置 true', () => {
+  reset()
+  const originalWindow = globalThis.window
+  const target = new EventTarget()
+  globalThis.window = target
+  try {
+    target.addEventListener(SELECT_REQUEST_EVENT, (event) => applySelectRequest(event.detail))
+    const detail = { members: [1, 3], handled: false }
+    target.dispatchEvent(new CustomEvent(SELECT_REQUEST_EVENT, { detail }))
+    assert.deepEqual(store.selectedMembers, [1, 3])
+    assert.equal(detail.handled, true)
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+})

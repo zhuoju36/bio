@@ -481,8 +481,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'z-index:16;'
     wrapper.append(toast)
 
-    /** 右键上下文菜单（占位：只渲染菜单 + "未实现"提示）。 */
+    /**
+     * 右键上下文菜单。
+     *
+     * 菜单项**每次打开按当前选择重建**（见 `buildMenu`），没有固定项；DOM
+     * 节点只建一次，这样定位/样式不用每帧分配。`class`/`data-role` 是给
+     * 验收脚本的稳定入口（不靠 inline style 猜哪个浮层是菜单）。
+     */
     const menu = document.createElement('div')
+    menu.className = 'bio-vcontext-menu'
+    menu.dataset.role = 'context-menu'
     menu.style.cssText =
       'position:absolute;z-index:20;display:none;min-width:158px;padding:4px;' +
       'background:rgba(13,18,24,.97);border:1px solid #33414e;border-radius:5px;' +

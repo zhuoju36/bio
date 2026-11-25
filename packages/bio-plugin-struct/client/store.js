@@ -917,27 +917,48 @@ const VIEWPORT_KINDS = new Set(['member', 'node', 'link', 'support', 'isolated-n
  */
 export function applySelectRequest(detail) {
   if (detail === null || typeof detail !== 'object') return false
+
+  // 集合形态优先（工作台点「截面」要一次选中使用它的全部构件）。
+  // `members`/`nodes` 同时给时按 replace 一次落地；主选中 = `id`（若给且
+  // 在集合里，排到最后）否则 = 最后一个。
+  if (Array.isArray(detail.members) || Array.isArray(detail.nodes)) {
+    const members = normalizeSelectionIds(detail.members)
+    const nodes = normalizeSelectionIds(detail.nodes)
+    const id = Number(detail.id)
+    const ordered =
+      Number.isInteger(id) && members.includes(id)
+        ? [...members.filter((memberId) => memberId !== id), id]
+        : members
+    store.selectMany({ members: ordered, nodes }, { mode: 'replace' })
+    detail.handled = true
+    return true
+  }
+
   const kind = typeof detail.kind === 'string' ? detail.kind : undefined
   if (kind === undefined || !VIEWPORT_KINDS.has(kind)) return false
   const id = Number(detail.id)
   if (kind === 'isolated-node') {
     if (!Number.isInteger(id) || id < 0) return false
     store.selectIsolatedNode(id)
+    detail.handled = true
     return true
   }
   if (!Number.isInteger(id) || id <= 0) return false
   if (kind === 'support') {
     store.selectSupport(id)
+    detail.handled = true
     return true
   }
   if (kind === 'link') {
     store.selectLink(id)
+    detail.handled = true
     return true
   }
   store.selectMany(
     kind === 'node' ? { members: [], nodes: [id] } : { members: [id], nodes: [] },
     { mode: 'replace' },
   )
+  detail.handled = true
   return true
 }
 

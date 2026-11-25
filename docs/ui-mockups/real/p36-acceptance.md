@@ -84,7 +84,7 @@
 | 2 | 同一矩形：窗口**不选**只部分跨越的梁 #3/#4；交叉**会选** | [`p36-02a-window-partial.png`](p36-02a-window-partial.png)：`窗口选择 · 选中 0 个构件 / 1 个节点`；[`p36-02b-crossing-partial.png`](p36-02b-crossing-partial.png)：右→左同一矩形 → `交叉选择 · 选中 2 个构件 / 1 个节点`（梁 #3、#4 被选中，端点节点 #4）。 |
 | 3 | `Shift`+框选累加；`Ctrl`+点击切换单项 | [`p36-03a-shift-add.png`](p36-03a-shift-add.png)：先窗口选梁 #2（1 构件/2 节点），`Shift`+框选左上节点 → HUD「已选 1 个构件 / 3 个节点」；[`p36-03b-ctrl-toggle.png`](p36-03b-ctrl-toggle.png)：`Ctrl`+点击梁 #3 → 「已选 2 个构件 / 3 个节点」；脚本再 `Ctrl`+点一次回到「1 个构件 / 3 个节点」（记录在 verify log）。 |
 | 4 | 右键拖旋转；Shift+右键拖平移；Ctrl+右键拖缩放 | [`p36-04a-rotate-before.png`](p36-04a-rotate-before.png) → [`p36-04b-rotate-after.png`](p36-04b-rotate-after.png)：视角改变且未弹菜单；[`p36-04c-shift-pan.png`](p36-04c-shift-pan.png)（Shift 平移）；[`p36-04d-ctrl-dolly.png`](p36-04d-ctrl-dolly.png)（Ctrl dolly）。三次都用画布像素前后对比断言"确实变了"。 |
-| 5 | 右键点击（不拖）→ 上下文菜单 | [`p36-05-context-menu.png`](p36-05-context-menu.png)：菜单可见，含「加荷载… / 释放约束… / 删除构件」。 |
+| 5 | 右键点击（不拖）→ 上下文菜单 | [`p36-05-context-menu.png`](p36-05-context-menu.png)：菜单可见，含当前选择对应的动作（p50 起按选择动态生成，如「删除构件 / 释放约束…」）。 |
 | 6 | 切到 `sap` → 左键拖恢复旋转、框选关闭 | [`p36-06-sap-drag-rotate.png`](p36-06-sap-drag-rotate.png)：设置下拉切 `sap` 后左键拖画面变化、选择不变（没有产生选择）、框选矩形 `display:none`。 |
 | 7 | 绘制态左键仍是点画（框选不抢事件） | [`p36-07-draw-mode.png`](p36-07-draw-mode.png)：功能区「建模 → 构件」进入绘制态，左键点击后提示条为「点取构件终点（Esc / 右键取消）」（已写入起点），选择未被改动、无框选矩形。 |
 | 8 | 控制台 0 错误 | [`p36-console-errors.txt`](p36-console-errors.txt)：`[]`。 |
