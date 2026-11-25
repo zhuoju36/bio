@@ -200,6 +200,30 @@ export const structMessages = {
     'struct.viewport.delete-shell-dangling': "删除板/墙后，{count} 条连接的端点不再被任何构件/板墙引用（删除已执行，未阻止）：\n{list}",
     'struct.viewport.delete-link-done': "已删除连接 #{id}（Ctrl+Z 撤销）",
     'struct.viewport.delete-isolated-done': "已删除孤立节点 {index}（Ctrl+Z 撤销）",
+
+    // ── 删除（含引用）的确认与明细（P52）──────────────────────────────
+    // 有引用时先弹确认框列出"会一并删掉什么"；确认后用同一条级联命令删除。
+    // 每条引用一行，按「荷载 / 时程荷载 / 支座」的顺序分组。
+    'struct.viewport.delete-ref-pattern-load': "荷载：{pattern} · {kind}{end}",
+    'struct.viewport.delete-ref-time-series': "荷载：时程荷载（工况 {case}，第 {index} 条，自由度 {dof}）",
+    'struct.viewport.delete-ref-support': "支座：构件 #{member} 的 {end} 端",
+    'struct.viewport.delete-ref-end-suffix': "（{end} 端）",
+    'struct.viewport.delete-kind.member': "构件",
+    'struct.viewport.delete-kind.shell': "板/墙",
+    'struct.viewport.delete-confirm-title-one': "删除{kind} {label}，会一并删除 {count} 处引用（单步撤销可全部恢复）：",
+    'struct.viewport.delete-confirm-title-many': "删除 {members} 个{kind}，会一并删除 {count} 处引用（逐根一次撤销，未合并）：",
+    'struct.viewport.delete-confirm-note-unreferenced': "另有 {count} 个无引用的{kind}会直接删除。",
+    'struct.viewport.delete-confirm-confirm': "删除（含引用）",
+    'struct.viewport.delete-cancelled': "已取消删除，文档未改动",
+    'struct.viewport.delete-refs-failed': "无法读取删除前要一并删除的引用清单：\n{list}\n为避免误删，未做任何写入。",
+    'struct.viewport.delete-done-cascade-one': "已删除{kind} #{id}，并一并删除 {references} 处引用（Ctrl+Z 撤销）",
+    'struct.viewport.delete-done-cascade-many': "已删除 {count} 个{kind}，并一并删除 {references} 处引用（逐根一次撤销，未合并）",
+    'struct.viewport.delete-partial-cascade': "已删除 {removed} 个{kind}（并一并删除 {references} 处引用）；失败 {failed} 个：{list}",
+    'struct.load.kind.nodal': "结点荷载",
+    'struct.load.kind.line': "线荷载",
+    'struct.load.kind.surface': "面荷载",
+    'struct.load.kind.temperature': "温度荷载",
+    'struct.load.kind.unknown': "种类为 {kind} 的荷载",
     'struct.viewport.release-none': "该端点没有支座可释放",
     'struct.viewport.release-done': "已释放 {count} 个支座（Ctrl+Z 撤销）",
     'struct.viewport.release-partial': "已释放 {removed} 个支座；失败 {failed} 个：{list}",
@@ -416,6 +440,28 @@ export const structMessages = {
     'struct.viewport.delete-shell-dangling': "After deleting the slab/wall, {count} link endpoints are no longer referenced by any member/slab/wall (deletion was applied, not blocked):\n{list}", // needs-review
     'struct.viewport.delete-link-done': "Deleted link #{id} (Ctrl+Z to undo)", // needs-review
     'struct.viewport.delete-isolated-done': "Deleted isolated node {index} (Ctrl+Z to undo)", // needs-review
+
+    // Delete-with-references confirmation: list what will be removed together, then delete. // needs-review
+    'struct.viewport.delete-ref-pattern-load': "Load: {pattern} · {kind}{end}", // needs-review
+    'struct.viewport.delete-ref-time-series': "Load: time-series load (case {case}, item {index}, DOF {dof})", // needs-review
+    'struct.viewport.delete-ref-support': "Support: member #{member}, {end} end", // needs-review
+    'struct.viewport.delete-ref-end-suffix': " ({end} end)", // needs-review
+    'struct.viewport.delete-kind.member': "member", // needs-review
+    'struct.viewport.delete-kind.shell': "slab/wall", // needs-review
+    'struct.viewport.delete-confirm-title-one': "Deleting {kind} {label} will also delete {count} reference(s) (a single undo restores everything):", // needs-review
+    'struct.viewport.delete-confirm-title-many': "Deleting {members} {kind} will also delete {count} reference(s) (one undo per {kind}, not merged):", // needs-review
+    'struct.viewport.delete-confirm-note-unreferenced': "{count} unreferenced {kind} will be deleted directly as well.", // needs-review
+    'struct.viewport.delete-confirm-confirm': "Delete (with references)", // needs-review
+    'struct.viewport.delete-cancelled': "Deletion cancelled; the document was not changed", // needs-review
+    'struct.viewport.delete-refs-failed': "Cannot read the reference list that would be deleted together:\n{list}\nNothing was written, to avoid deleting the wrong things.", // needs-review
+    'struct.viewport.delete-done-cascade-one': "Deleted {kind} #{id} and {references} reference(s) (Ctrl+Z to undo)", // needs-review
+    'struct.viewport.delete-done-cascade-many': "Deleted {count} {kind} and {references} reference(s) (one undo per {kind}, not merged)", // needs-review
+    'struct.viewport.delete-partial-cascade': "Deleted {removed} {kind} (with {references} reference(s)); {failed} failed: {list}", // needs-review
+    'struct.load.kind.nodal': "Nodal load", // needs-review
+    'struct.load.kind.line': "Line load", // needs-review
+    'struct.load.kind.surface': "Surface load", // needs-review
+    'struct.load.kind.temperature': "Temperature load", // needs-review
+    'struct.load.kind.unknown': "Load of kind {kind}", // needs-review
     'struct.viewport.release-none': "No support on that endpoint to release", // needs-review
     'struct.viewport.release-done': "Released {count} supports (Ctrl+Z to undo)", // needs-review
     'struct.viewport.release-partial': "Released {removed} supports; {failed} failed: {list}", // needs-review

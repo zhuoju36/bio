@@ -74,7 +74,13 @@ import type { ApiResponse } from './src/document-api.ts'
 import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
-import { linksRequest, membersRequest, nodesRequest, restraintsRequest } from './src/struct-edit.ts'
+import {
+  linksRequest,
+  memberReferencesRequest,
+  membersRequest,
+  nodesRequest,
+  restraintsRequest,
+} from './src/struct-edit.ts'
 import { undoRequest } from './src/struct-undo.ts'
 import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
 
@@ -1162,6 +1168,39 @@ const server = createServer(async (request, response) => {
       }
       const attempt = undoRequest(host.ctx.structAnalysis, documentSession)
       json(response, attempt.ok ? 200 : 409, attempt)
+      return
+    }
+
+    // ── 构件引用清单（删除前的只读查询）──
+    //
+    //   GET /api/struct/member-references?id=N
+    //     → 200 { ok:true, member, references:{ supports, patternLoads, timeSeriesLoads, total } }
+    //     → 400 { ok:false, issues }
+    //
+    // 为什么单独一条 GET：界面要在弹"删除确认框"之前拿到"会一并删掉什么"。
+    // 让客户端去 `/api/struct/state` 里自己扫荷载样式与时程工况等于把引用规则
+    // 抄第二份（支座锚 `member-end`、时程锚 `target.member`），迟早与删除守卫漂移。
+    // 复用 `src/struct-edit.ts` 的纯函数 → store 的 `collectMemberReferences`。
+    if (url.pathname === '/api/struct/member-references' && request.method === 'GET') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），读不到构件引用。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      // query 里的一切都是字符串：纯数字串转成 number（"02" 也接受），
+      // 其余原样交给纯函数，让它给出「实际 "abc"」这种可操作错误。
+      const rawId = url.searchParams.get('id')
+      const idParam =
+        rawId === null ? undefined : /^\d+$/.test(rawId) ? Number(rawId) : rawId
+      const result = memberReferencesRequest(host.ctx.structAnalysis, idParam)
+      json(response, result.ok ? 200 : 400, result)
       return
     }
 

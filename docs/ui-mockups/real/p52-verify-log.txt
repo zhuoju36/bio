@@ -1,0 +1,90 @@
+⓪ 打开门式刚架（页面默认工作区）
+PASS 门式刚架 4 根构件：4
+PASS GET member-references：B1 只被恒载样式的结点荷载（j 端）引用：{"ok":true,"member":{"id":2,"kind":"beam","name":"B1"},"memberId":2,"supports":[],"patternLoads":[{"patternId":10,"patternName":"恒载样式","loadIndex":0,"kind":"nodal","end":"j","label":"荷载样式 恒载样式（id 10）的结点荷载（j 端）"}],"timeSeriesLoads":[],"total":1}
+  ✓ B1 引用：{"ok":true,"member":{"id":2,"kind":"beam","name":"B1"},"memberId":2,"supports":[],"patternLoads":[{"patternId":10,"patternName":"恒载样式","loadIndex":0,"kind":"nodal","end":"j","label":"荷载样式 恒载样式（id 10）的结点荷载（j 端）"}],"timeSeriesLoads":[],"total":1}
+
+① 树里选梁 B1（#2）→ Delete → 确认框列 1 处荷载 → 确认 → 构件 4→3、荷载行消失
+PASS 有引用时弹出删除确认框
+  确认框原文：
+    删除构件 #2（B1），会一并删除 1 处引用（单步撤销可全部恢复）：
+    · 荷载：恒载样式 · 结点荷载（j 端）
+    取消
+    删除（含引用）
+PASS 确认框标题写明构件 #2（B1）：删除构件 #2（B1），会一并删除 1 处引用（单步撤销可全部恢复）：
+PASS 确认框写明会一并删除 1 处引用
+PASS 单根删除写明单步撤销
+PASS 明细列出恒载样式 · 结点荷载（j 端）
+PASS 确认按钮是「删除（含引用）」
+SHOT p52-01-confirm-dialog.png
+PASS 构件数 4 → 3：3
+PASS B1 上没有支座，支座数不变（没有被误删）：2 → 2
+PASS 恒载样式里的结点荷载行被一并删除（空样式保留）：{"name":"恒载样式","loads":0,"members":[]}
+PASS 完成提示：已删除构件 #2，并一并删除 1 处引用：已删除构件 #2，并一并删除 1 处引用（Ctrl+Z 撤销）
+SHOT p52-02-cascade-deleted.png
+PASS 一次 Ctrl+Z 恢复构件
+PASS 同一次 Ctrl+Z 也恢复被级联删除的荷载行（单步撤销边界）：{"name":"恒载样式","loads":1,"members":[2]}
+  ✓ 一次 Ctrl+Z：构件与荷载行一起回来
+
+② 选无引用的梁 B2（#3）→ Delete → 不弹确认框、直接删
+PASS B2 没有任何引用：{"ok":true,"member":{"id":3,"kind":"beam","name":"B2"},"memberId":3,"supports":[],"patternLoads":[],"timeSeriesLoads":[],"total":0}
+PASS 无引用时不弹确认框（直接删除）
+PASS 构件数 4 → 3（无确认）：3
+
+③ 选 B1 → Delete → 取消 → /api/struct/state 的 document 前后逐字节一致
+PASS 取消前确认框已出现
+PASS 取消用例同样列出引用清单
+SHOT p52-03-confirm-before-cancel.png
+PASS 取消后确认框关闭
+PASS 取消不做任何写入（document 前后完全一致）
+PASS 取消提示：已取消删除，文档未改动：已取消删除，文档未改动
+SHOT p52-04-cancelled.png
+
+④ 批量选 C1（#1，支座+风载）与 C2（#4，支座）→ 一个汇总确认框 → 两根都删
+PASS 反向选择通道选中 2 根构件：原始构架变形（放大 150×，按 |u| 着色） · 已选 2 个构件
+⚠ 变形云图：5 个结点按 |u| 着色（0.000–1.074 mm，蓝→绿→黄→红，自适应范围，放大倍数不影响颜色）
+X
+—
+Y
+—
+Z
+—
+位移 |u| (mm)
+PASS 批量删除弹出确认框
+  汇总确认框原文：
+    删除 2 个构件，会一并删除 3 处引用（逐根一次撤销，未合并）：
+    · #4（C2）：支座：构件 #4 的 i 端
+    · #1（C1）：荷载：风载样式 · 结点荷载（j 端）
+    · #1（C1）：支座：构件 #1 的 i 端
+    取消
+    删除（含引用）
+PASS 批量确认框标题写明 2 个构件：删除 2 个构件，会一并删除 3 处引用（逐根一次撤销，未合并）：
+PASS 批量确认框写明 3 处引用（C1 两处 + C2 一处）
+PASS 批量确认框如实写明逐根一次撤销
+PASS 汇总框按构件分组列出每根被一并删除的引用
+SHOT p52-05-batch-confirm.png
+PASS 构件数 4 → 2（两根都被删除）：2
+PASS 两根柱端点上的支座被一并删除：0
+PASS 风载样式里的结点荷载行被一并删除（空样式保留）：{"name":"风载样式","loads":0,"members":[]}
+SHOT p52-06-batch-deleted.png
+PASS 批量删除是一根一个撤销步：第一次撤销恢复 1 根：3
+PASS 第二次撤销恢复另一根（撤销未合并）
+PASS 恢复 C1 时风载样式里被级联删掉的荷载行也回来：{"name":"风载样式","loads":1,"members":[1]}
+
+⑤ 打开板工作区（16 块板，全部被面荷载引用）→ 删一块板 → 确认框列面荷载
+PASS 板 #5 被 1 处面荷载引用：{"ok":true,"member":{"id":5,"kind":"slab","name":"板 2-1"},"memberId":5,"supports":[],"patternLoads":[{"patternId":40,"patternName":"面荷载样式","loadIndex":4,"kind":"surface","label":"荷载样式 面荷载样式（id 40）的面荷载"}],"timeSeriesLoads":[],"total":1}
+PASS 引用种类是面荷载（surface）：[{"patternId":40,"patternName":"面荷载样式","loadIndex":4,"kind":"surface","label":"荷载样式 面荷载样式（id 40）的面荷载"}]
+PASS 删除板同样弹出确认框
+  板确认框原文：
+    删除板/墙 #5（板 2-1），会一并删除 1 处引用（单步撤销可全部恢复）：
+    · 荷载：面荷载样式 · 面荷载
+    取消
+    删除（含引用）
+PASS 板/墙用独立量词（删除板/墙）：删除板/墙 #5（板 2-1），会一并删除 1 处引用（单步撤销可全部恢复）：
+PASS 明细列出面荷载样式 · 面荷载
+SHOT p52-07-plate-confirm.png
+PASS 构件数 32 → 31：31
+PASS 面荷载样式从 16 行减到 15 行（只删这块板那一行）：15
+PASS 一次 Ctrl+Z 恢复板与面荷载行：16
+SHOT p52-08-plate-restored.png
+
+⑥ 断言 42 条，失败 0 条；控制台错误 0 条

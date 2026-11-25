@@ -20,8 +20,18 @@ import { CONVENTIONS, FORMAT_VERSION, SUPPORT_PRESET_FIXED } from '@zhuoju36/bio
 import type { Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
-import { membersRequest, nodesRequest, restraintsRequest } from './struct-edit.ts'
-import type { StructEditIssue, StructEditResult, StructEditService } from './struct-edit.ts'
+import {
+  memberReferencesRequest,
+  membersRequest,
+  nodesRequest,
+  restraintsRequest,
+} from './struct-edit.ts'
+import type {
+  MemberReferencesResult,
+  StructEditIssue,
+  StructEditResult,
+  StructEditService,
+} from './struct-edit.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -646,4 +656,173 @@ test('支座 create：弹性预设带 6 个非负刚度才是合法；负刚度�
     support: { member: 1, end: 'j', preset: 'spring', springs: [1e7, 1e7, 1e7, 0, 0, 0] },
   })
   assert.equal(ok.ok, true, ok.ok ? '' : JSON.stringify(ok.issues))
+})
+
+
+/* ───────── 删除构件的引用清单与级联（P52） ───────── */
+
+/** 构件 2（柱）同时被：支座、恒载样式的一条结点荷载、一条时程荷载引用。 */
+function documentWithReferences(): ProjectDocument {
+  const column = {
+    id: 2,
+    kind: 'column' as const,
+    points: [
+      [6, 0, 0],
+      [6, 3, 0],
+    ] as Point3[],
+    sectionId: SECTION.id,
+    materialId: C30.id,
+  }
+  return baseDocument({
+    nextId: 4,
+    members: [...baseDocument().members, column],
+    supports: [{ id: 3, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'pinned' }],
+    patterns: [
+      {
+        id: 2,
+        name: '恒载样式',
+        kind: 'dead',
+        loads: [
+          { kind: 'nodal', member: 1, end: 'i', components: { fz: -1000 } },
+          { kind: 'nodal', member: 2, end: 'i', components: { fz: -2000 } },
+        ],
+      },
+    ],
+    loadCases: [
+      {
+        name: '地震时程',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 0.01,
+          steps: 10,
+          loads: [
+            { target: { member: 2, end: 'j' }, dof: 0, kind: 'const', a: 1000 },
+            // 对照：锚在构件 1 上的时程荷载，级联删构件 2 时不能跟着消失。
+            { target: { member: 1, end: 'i' }, dof: 2, kind: 'const', a: 500 },
+          ],
+        },
+      },
+    ],
+  })
+}
+
+/** 引用查询结果的成功分支（测试里省掉重复的 `if (!ok)` 噪音）。 */
+function expectReferencesOk(result: MemberReferencesResult): Extract<MemberReferencesResult, { ok: true }> {
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) throw new Error('引用查询应当成功')
+  return result
+}
+
+test('member-references：支座 / 荷载行 / 时程荷载三类都返回，total 与之一致', () => {
+  const { service } = createHarness(documentWithReferences())
+
+  const result = expectReferencesOk(memberReferencesRequest(service, 2))
+  assert.deepEqual(result.member, { id: 2, kind: 'column' })
+  assert.equal(result.total, 3)
+  assert.deepEqual(
+    result.supports.map((entry) => [entry.supportId, entry.end]),
+    [[3, 'j']],
+  )
+  assert.deepEqual(
+    result.patternLoads.map((entry) => [entry.patternId, entry.loadIndex, entry.kind]),
+    [[2, 1, 'nodal']],
+  )
+  assert.deepEqual(
+    result.timeSeriesLoads.map((entry) => [entry.caseName, entry.loadIndex, entry.dof]),
+    [['地震时程', 0, 0]],
+  )
+  // 无引用构件返回空清单（不是错误）：界面据此直接删、不弹确认框。
+  const empty = expectReferencesOk(memberReferencesRequest(createHarness().service, 1))
+  assert.equal(empty.total, 0)
+  assert.deepEqual(empty.supports, [])
+  assert.deepEqual(empty.patternLoads, [])
+  assert.deepEqual(empty.timeSeriesLoads, [])
+})
+
+test('member-references：未知构件 / 非法 id 给出明确错误，不返回空清单', () => {
+  const { service } = createHarness(documentWithReferences())
+  const missing = memberReferencesRequest(service, 99)
+  assert.equal(missing.ok, false)
+  if (!missing.ok) assert.equal(missing.issues[0]?.code, 'member-not-found')
+
+  const invalid = memberReferencesRequest(service, '2')
+  assert.equal(invalid.ok, false)
+  if (!invalid.ok) assert.equal(invalid.issues[0]?.code, 'id-invalid')
+})
+
+test('members remove：cascade 缺省仍拒绝并给引用清单（旧语义不动）', () => {
+  const { service, store } = createHarness(documentWithReferences())
+  const sizeBefore = store.commands.size
+
+  const result = membersRequest(service, { action: 'remove', id: 2 })
+  expectFailure(result, 'member-remove-failed')
+  if (!result.ok) {
+    const message = result.issues.map((candidate) => candidate.message).join('\n')
+    assert.match(message, /仍被 3 处引用/)
+    assert.match(message, /删除（含引用）/)
+    assert.match(message, /请先删除这些荷载和支座/)
+  }
+  assert.ok(store.get(2), '拒绝删除后构件必须保留')
+  assert.equal(store.getPattern(2)?.loads.length, 2, '拒绝时一条荷载行都不能少')
+  assert.equal(store.commands.size, sizeBefore, '失败的删除不占撤销步')
+})
+
+test('members remove：cascade 只认字面量 true（"true" / 1 仍走拒绝路径）', () => {
+  for (const cascade of ['true', 1, {}]) {
+    const { service, store } = createHarness(documentWithReferences())
+    const result = membersRequest(service, { action: 'remove', id: 2, cascade })
+    expectFailure(result, 'member-remove-failed')
+    assert.ok(store.get(2), `cascade=${JSON.stringify(cascade)} 不得静默级联`)
+  }
+})
+
+test('members remove：cascade:true 返回 cascaded 明细，删构件 + 支座 + 荷载行 + 时程荷载，一次撤销全恢复', () => {
+  const { service, store } = createHarness(documentWithReferences())
+  const snapshotBefore = store.snapshot()
+  const sizeBefore = store.commands.size
+
+  const result = membersRequest(service, { action: 'remove', id: 2, cascade: true })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.deepEqual(result.cascaded, {
+    supports: [3],
+    patternLoads: [{ patternId: 2, loadIndex: 1 }],
+    timeSeriesLoads: [{ caseName: '地震时程', loadIndex: 0, dof: 0 }],
+  })
+  assert.equal(store.get(2), undefined)
+  assert.equal(store.getSupport(3), undefined)
+  assert.deepEqual(
+    store.getPattern(2)?.loads,
+    [{ kind: 'nodal', member: 1, end: 'i', components: { fz: -1000 } }],
+  )
+  const loadCase = store.getCase('地震时程')
+  assert.ok(loadCase && loadCase.type === 'time-history')
+  if (loadCase?.type === 'time-history') {
+    assert.deepEqual(
+      loadCase.spec.loads?.map((entry) => entry.target),
+      [{ member: 1, end: 'i' }],
+      '只删 target.member = 2 的行',
+    )
+  }
+  assert.equal(store.commands.size, sizeBefore + 1, '级联只占一个撤销步')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.snapshot(), snapshotBefore)
+  assert.ok(store.get(2))
+  assert.ok(store.getSupport(3))
+  assert.equal(store.getPattern(2)?.loads.length, 2)
+})
+
+test('members remove：已删除 / 未知 id 明确报错，cascade 也不写入', () => {
+  const { service, store } = createHarness(documentWithReferences())
+  membersRequest(service, { action: 'remove', id: 2, cascade: true })
+  const missing = membersRequest(service, { action: 'remove', id: 2, cascade: true })
+  expectFailure(missing, 'member-not-found')
+
+  const never = membersRequest(service, { action: 'remove', id: 99, cascade: true })
+  expectFailure(never, 'member-not-found')
+  assert.equal(store.get(2), undefined, '第一次删除仍然生效，第二次失败不复活它')
 })

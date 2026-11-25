@@ -74,7 +74,13 @@ import type {
   Support,
   SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
-import type { MemberDefinitionPatch, StructModelStore } from '@zhuoju36/bio-struct-model'
+import { collectMemberReferences } from '@zhuoju36/bio-struct-model'
+import type {
+  MemberCascadeRemoval,
+  MemberDefinitionPatch,
+  MemberReferenceReport,
+  StructModelStore,
+} from '@zhuoju36/bio-struct-model'
 
 import type { DerivedWarning } from './derived-warnings.ts'
 import { defaultDerivationCache } from './derived-warnings.ts'
@@ -133,7 +139,25 @@ export type StructEditResult =
       readonly warningsError?: string
       /** 对人可见的动作说明（如"端点复用构件 3 的 j 端"）。 */
       readonly notes?: readonly string[]
+      /**
+       * 本次删除**级联**移除了哪些引用（只在 `remove` + `cascade:true` 时给出）。
+       *
+       * 界面据此提示"已一并删除 N 处引用"；缺省（`cascade` 未传 / 无引用）不出现。
+       */
+      readonly cascaded?: MemberCascadeRemoval
     }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
+
+/** 查询构件引用的结果：与编辑端点同一套 `issues` 形状，便于客户端统一展示。 */
+export type MemberReferencesResult =
+  | (MemberReferenceReport & {
+      readonly ok: true
+      readonly member: {
+        readonly id: number
+        readonly kind: string
+        readonly name?: string
+      }
+    })
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
 
 /** 点画允许新建的构件种类（对话框只提供梁/柱；桁架留给后续的只受轴力单元）。 */
@@ -894,14 +918,26 @@ export function membersRequest(service: StructEditService, payload: unknown): St
     if (member === undefined) {
       return fail([issue('member-not-found', `构件 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
     }
+    // `cascade` **只有字面量 true** 才级联：脚本传 "true" / 1 之类真值时不静默
+    // 删掉用户的支座与荷载——旧语义（拒绝并给引用清单）才是安全缺省。
+    const cascade = payload['cascade'] === true
+    let cascaded: MemberCascadeRemoval | undefined
     try {
       service.edit((store) => {
-        store.removeMember(id)
+        cascaded = cascade
+          ? store.removeMember(id, { cascade: true })
+          : store.removeMember(id)
       })
     } catch (error) {
       return fail([issue('member-remove-failed', messageOf(error), 'id')])
     }
-    return { ok: true, action, id, issues: documentIssuesAfter(service) }
+    return {
+      ok: true,
+      action,
+      id,
+      issues: documentIssuesAfter(service),
+      ...(cascaded === undefined ? {} : { cascaded }),
+    }
   }
 
   // ── update：补丁语义（缺键保持原值、null 清空）─────────────────────
@@ -979,6 +1015,58 @@ export function membersRequest(service: StructEditService, payload: unknown): St
     }
   } catch (error) {
     return fail([issue('create-member-failed', messageOf(error), 'member')])
+  }
+}
+
+/**
+ * 只读查询：某构件当前被哪些文档实体引用（支座 / 荷载样式行 / 时程荷载）。
+ *
+ * 界面在删除之前先查这里，把"会一并删掉什么"摆给用户确认；与拒绝消息、级联删除
+ * 共用 store 的 `collectMemberReferences`，三处不会各算一套。
+ *
+ * **不校验文档是否有 error**：这正是"坏文档也要能打开、能修"的一部分——读引用
+ * 清单不改任何东西，用户需要看到自己那份文档里引用关系到底怎样。
+ */
+export function memberReferencesRequest(
+  service: StructEditService,
+  rawId: unknown,
+): MemberReferencesResult {
+  if (!isEntityId(rawId)) {
+    return {
+      ok: false,
+      issues: [
+        issue('id-invalid', `查询构件引用需要正整数 id，实际 ${describeValue(rawId)}。`, 'id'),
+      ],
+    }
+  }
+  const current = currentDocument(service)
+  if (!current.ok) {
+    // `currentDocument` 的返回类型是 `StructEditResult` 联合，这里只取它的失败分支；
+    // 成功分支在 `!ok` 下不可能出现（防御性写空 issues，不 cast）。
+    return { ok: false, issues: current.result.ok ? [] : current.result.issues }
+  }
+  const document = current.document
+  const member = document.members.find((candidate) => candidate.id === rawId)
+  if (member === undefined) {
+    return {
+      ok: false,
+      issues: [
+        issue('member-not-found', `构件 id ${rawId} 不在当前文档中，可能已被删除。`, 'id'),
+      ],
+    }
+  }
+  // 引用清单**平铺**在响应顶层（supports / patternLoads / timeSeriesLoads / total）：
+  // 契约就是"我删这根构件会连带删掉什么"，多套一层 references 只会让每个消费方
+  // 多写一次解包；member 是给人看的标签，不参与引用计数。
+  const report = collectMemberReferences(document, rawId)
+  return {
+    ok: true,
+    member: {
+      id: member.id,
+      kind: member.kind,
+      ...(member.name === undefined ? {} : { name: member.name }),
+    },
+    ...report,
   }
 }
 

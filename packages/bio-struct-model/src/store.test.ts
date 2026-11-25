@@ -2272,3 +2272,176 @@ test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下�
   assert.equal(store.undo(), true, '只有 addPattern 那一步可撤销；失败的编辑没进命令栈')
   assert.equal(store.getPattern(id), undefined)
 })
+
+/* ───────────── 删除构件的引用清单与级联删除（P52） ───────────── */
+
+/**
+ * 一份"真实模型"形状：构件 3 同时被支座、荷载行（结点/线/面/温度）与时程荷载引用，
+ * 另有一条**只引用构件 1** 的同类数据作为"不该被误删"的对照。
+ */
+function cascadeFixture() {
+  const store = createStore()
+  const supportId = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: 3, end: 'j' }, preset: 'pinned' }),
+  )
+  // 对照支座：锚在构件 1 上，级联删 3 时不能跟着消失。
+  const keepSupportId = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }),
+  )
+  const patternId = store.addPattern({
+    name: '恒载样式',
+    kind: 'dead',
+    loads: [
+      { kind: 'nodal', member: 3, end: 'j', components: { fz: -1000 } },
+      { kind: 'line', member: 3, direction: 'local-z', q: -30_000 },
+      { kind: 'surface', member: 3, direction: 'global-Z', q: -5000 },
+      { kind: 'temperature', member: 3, dtUniform: 20 },
+      { kind: 'line', member: 1, direction: 'local-z', q: -1000 },
+    ],
+  })
+  // 只引用构件 3 的样式：删完荷载行后**样式本身必须保留**（空样式是合法状态）。
+  const emptiedPatternId = store.addPattern({
+    name: '风载样式',
+    kind: 'wind',
+    loads: [{ kind: 'line', member: 3, direction: 'global-X', q: 800 }],
+  })
+  store.addCase({
+    name: '地震时程',
+    type: 'time-history',
+    spec: {
+      type: 'time-history',
+      linearity: 'linear',
+      method: 'direct',
+      dt: 0.01,
+      steps: 10,
+      loads: [
+        { target: { member: 3, end: 'j' }, dof: 0, kind: 'const', a: 1000 },
+        { target: { member: 1, end: 'i' }, dof: 2, kind: 'const', a: 500 },
+      ],
+    },
+  })
+  return { store, supportId, keepSupportId, patternId, emptiedPatternId }
+}
+
+test('构件引用清单：支座 / 荷载样式行 / 时程荷载三类都列出，标签可读', () => {
+  const { store, supportId, patternId, emptiedPatternId } = cascadeFixture()
+
+  const report = store.memberReferences(3)
+  assert.equal(report.memberId, 3)
+  assert.equal(report.total, 7, '1 支座 + 5 荷载行 + 1 时程荷载')
+  assert.deepEqual(
+    report.supports.map((entry) => [entry.supportId, entry.end]),
+    [[supportId, 'j']],
+  )
+  assert.equal(report.patternLoads.length, 5)
+  assert.deepEqual(
+    report.patternLoads.map((entry) => [entry.patternId, entry.loadIndex, entry.kind]),
+    [
+      [patternId, 0, 'nodal'],
+      [patternId, 1, 'line'],
+      [patternId, 2, 'surface'],
+      [patternId, 3, 'temperature'],
+      [emptiedPatternId, 0, 'line'],
+    ],
+  )
+  assert.match(report.patternLoads[0]!.label, /荷载样式 恒载样式（id \d+）的结点荷载（j 端）/)
+  assert.equal(report.patternLoads[0]!.end, 'j', '端别只对结点荷载给出')
+  assert.equal(report.patternLoads[1]!.end, undefined, '线荷载没有端别')
+  assert.match(report.timeSeriesLoads[0]!.label, /荷载工况「地震时程」的时程荷载（第 1 条，自由度 0）/)
+  assert.equal(report.timeSeriesLoads[0]!.caseName, '地震时程')
+
+  // 构件 1 也被引用（对照支座 + 一条线荷载 + 一条时程荷载），清单只报它自己的。
+  assert.equal(store.memberReferences(1).total, 3)
+  assert.equal(store.memberReferences(2).total, 0, '没有引用的构件给出空清单，而不是报错')
+})
+
+test('删除构件（级联）：一条命令删构件 + 支座 + 荷载行 + 时程荷载，一次撤销全部恢复', () => {
+  const { store, supportId, keepSupportId, patternId, emptiedPatternId } = cascadeFixture()
+  const before = store.snapshot()
+  const commandsBefore = store.commands.size
+
+  const cascaded = store.removeMember(3, { cascade: true })
+
+  assert.ok(cascaded, '级联删除必须返回实际移除了哪些引用')
+  assert.deepEqual(cascaded.supports, [supportId], '只删锚在构件 3 上的支座')
+  assert.deepEqual(
+    cascaded.patternLoads.map((entry) => entry.patternId),
+    [patternId, patternId, patternId, patternId, emptiedPatternId],
+    '返回的明细按原样式列出被删的行（含空样式里那一条）',
+  )
+  assert.deepEqual(cascaded.timeSeriesLoads, [{ caseName: '地震时程', loadIndex: 0, dof: 0 }])
+
+  assert.equal(store.get(3), undefined)
+  assert.equal(store.members().length, 2)
+  assert.equal(store.getSupport(supportId), undefined)
+  assert.ok(store.getSupport(keepSupportId), '别的构件上的支座不能被级联删掉')
+  const pattern = store.getPattern(patternId)!
+  assert.deepEqual(
+    pattern.loads,
+    [{ kind: 'line', member: 1, direction: 'local-z', q: -1000 }],
+    '只删指向构件 3 的行，其余行与顺序保持不变',
+  )
+  assert.ok(store.getPattern(emptiedPatternId), '荷载样式删空后必须保留（删样式是另一个决定）')
+  assert.deepEqual(store.getPattern(emptiedPatternId)!.loads, [])
+  const loadCase = store.getCase('地震时程')!
+  assert.equal(loadCase.type, 'time-history')
+  if (loadCase.type !== 'time-history') throw new Error('夹具必须是时程工况')
+  assert.deepEqual(
+    loadCase.spec.loads?.map((entry) => entry.target),
+    [{ member: 1, end: 'i' }],
+    '只删 target.member = 3 的时程荷载',
+  )
+  assert.equal(store.snapshot().nextId, before.nextId, '删除实体不得回退 id 高水位')
+  assert.equal(store.commands.size, commandsBefore + 1, '级联只占一个撤销步')
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.snapshot(), before, '一次撤销必须把四个集合逐字段恢复到删除前')
+  assert.equal(store.members().length, 3)
+  assert.equal(store.getSupport(supportId)?.target.member, 3)
+  assert.equal(store.getPattern(patternId)!.loads.length, 5)
+  const restoredCase = store.getCase('地震时程')!
+  if (restoredCase.type !== 'time-history') throw new Error('夹具必须是时程工况')
+  assert.equal(restoredCase.spec.loads?.length, 2)
+
+  assert.equal(store.redo(), true)
+  assert.equal(store.get(3), undefined)
+  assert.deepEqual(store.getPattern(emptiedPatternId)!.loads, [], '重做同样保持空样式')
+})
+
+test('删除构件（级联）：无引用时与旧行为一致（可删、返回空明细）', () => {
+  const store = createStore()
+
+  const cascaded = store.removeMember(3, { cascade: true })
+  assert.deepEqual(cascaded, { supports: [], patternLoads: [], timeSeriesLoads: [] })
+  assert.equal(store.get(3), undefined)
+  assert.equal(store.undo(), true)
+  assert.ok(store.get(3))
+})
+
+test('删除构件：只被荷载引用时的提示不写"删除支座"，并指出「删除（含引用）」', () => {
+  const store = createStore()
+  store.addPattern({
+    name: '恒载样式',
+    kind: 'dead',
+    loads: [{ kind: 'nodal', member: 3, end: 'j', components: { fz: -1000 } }],
+  })
+
+  const message = errorMessage(() => store.removeMember(3))
+  assert.match(message, /仍被 1 处引用：荷载样式 恒载样式（id \d+）的结点荷载（j 端）/)
+  assert.match(message, /请先删除这些荷载，或把荷载改到别的构件/)
+  assert.doesNotMatch(message, /请先删除这些支座/, '引用者是荷载时不能指用户去删支座（旧文案的死胡同）')
+  assert.match(message, /也可以在界面里选择「删除（含引用）」/)
+  assert.ok(store.get(3))
+})
+
+test('删除构件（级联）：未知 id 不写入、不占撤销步；引用查询同样报未知构件', () => {
+  const store = createStore()
+  const before = store.snapshot()
+  const commandsBefore = store.commands.size
+
+  assert.throws(() => store.removeMember(999, { cascade: true }), /未知构件: 999/)
+  assert.throws(() => store.memberReferences(999), /未知构件: 999/)
+  assert.deepEqual(store.snapshot(), before)
+  assert.equal(store.commands.size, commandsBefore)
+})
+

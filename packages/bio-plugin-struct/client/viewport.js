@@ -81,6 +81,14 @@ import {
   snapDrawPoint,
   toggleDrawMode,
 } from './draw.js'
+import {
+  DELETE_FLOW_STATUS,
+  deleteKindLabel,
+  deleteMembersFlow,
+  deletePlanLines,
+  deletePlanNote,
+  deletePlanTitle,
+} from './delete-flow.js'
 import { buildModelDisplay } from './display.js'
 import { formatReadout, isNegligible, zeroText } from './display-number.js'
 import * as G from './geometry.js'
@@ -474,6 +482,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** 顶部临时提示（"未实现"之类）。放在 HUD 下方，不遮结果状态。 */
     const toast = document.createElement('div')
+    // 稳定类名：验收脚本要读提示条，按内联样式猜 DOM 太脆。
+    toast.className = 'bio-vtoast'
     toast.style.cssText =
       'position:absolute;left:50%;top:48px;transform:translateX(-50%);display:none;' +
       'padding:6px 12px;border-radius:4px;background:rgba(37,29,16,.95);' +
@@ -4186,37 +4196,177 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let deletingObjects = false
 
     /**
+     * 删除前的确认框：列出"会一并删掉什么"，返回 `true` 才执行写入。
+     *
+     * 返回 Promise 而不是走回调：调用方 `deleteMembersFlow` 是 async 的，
+     * 确认框关闭之前**不会发出任何写请求**，取消路径天然"零写入"。
+     * 标题/明细的措辞与分组由 `delete-flow.js` 的纯函数给出（Node 里可断言），
+     * 这里只负责 DOM。
+     */
+    const confirmDeleteWithReferences = (plan, { shell = false } = {}) =>
+      new Promise((resolve) => {
+        const dialog = document.createElement('div')
+        dialog.className = 'bio-vdraw-dialog bio-vdelete-confirm'
+        dialog.style.cssText = `${DIALOG_STYLE}display:block;max-width:min(460px,calc(100% - 32px));`
+        const title = document.createElement('div')
+        title.textContent = deletePlanTitle(plan, { shell })
+        title.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
+        const list = document.createElement('div')
+        list.style.cssText = 'max-height:180px;overflow:auto;margin:0;padding:2px 0;'
+        for (const line of deletePlanLines(plan)) {
+          const item = document.createElement('div')
+          item.textContent = `· ${line}`
+          item.style.cssText = 'margin:3px 0;color:#cfe0ee;font-size:12px;line-height:1.5;'
+          list.append(item)
+        }
+        const noteText = deletePlanNote(plan, { shell })
+        const note = document.createElement('div')
+        note.textContent = noteText
+        note.style.cssText = 'margin:6px 0 0;color:#9fb0c0;font-size:11px;'
+        if (noteText === '') note.style.display = 'none'
+        let settled = false
+        const close = (approved) => {
+          if (settled) return
+          settled = true
+          dialog.remove()
+          resolve(approved)
+        }
+        const footer = makeDialogFooter(
+          () => close(false),
+          () => close(true),
+        )
+        footer.confirm.textContent = t('struct.viewport.delete-confirm-confirm')
+        footer.confirm.style.cssText += 'border-color:#7a2f35;background:#241417;color:#ffb4b8;'
+        // Esc = 取消（与其它对话框一致）；取消不写任何东西。
+        dialog.addEventListener('keydown', (event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            close(false)
+          }
+        })
+        dialog.append(title, list, note, footer.row)
+        wrapper.append(dialog)
+        footer.confirm.focus?.()
+      })
+
+    /** 删除成功的提示：有级联引用时明说"一并删除 N 处引用"，否则沿用旧文案。 */
+    const deleteDoneMessage = (removed, cascadedTotal, shell) => {
+      const kind = deleteKindLabel(shell)
+      if (cascadedTotal > 0) {
+        if (removed.length === 1) {
+          return t('struct.viewport.delete-done-cascade-one', {
+            kind,
+            id: removed[0].id,
+            references: cascadedTotal,
+          })
+        }
+        return t('struct.viewport.delete-done-cascade-many', {
+          count: removed.length,
+          kind,
+          references: cascadedTotal,
+        })
+      }
+      const key = shell ? 'struct.viewport.delete-shell-done' : 'struct.viewport.delete-done'
+      return t(key, { count: removed.length })
+    }
+
+    /** 级联明细里的引用条数（服务端返回实际移除了什么，界面不自己猜）。 */
+    const cascadeCountOf = (cascaded) => {
+      if (cascaded === null || typeof cascaded !== 'object') return 0
+      const count = (value) => (Array.isArray(value) ? value.length : 0)
+      return (
+        count(cascaded.supports) + count(cascaded.patternLoads) + count(cascaded.timeSeriesLoads)
+      )
+    }
+
+    /**
      * 删除一组**构件**（板/墙也走这里：它们是 `kind: 'slab'|'wall'` 的
      * `DocumentMember`，不是独立实体）。
      *
-     * 为什么逐根走 `/api/struct/members remove`：服务端编辑端点只接受单个 id
-     * （`membersRequest` 的 remove 分支），客户端没有事务/批量接口。因此
-     * **撤销没有合并**——每根构件是独立的一次编辑、一次撤销点。界面上如实写
-     * "逐根一次撤销"，不假装一次可撤。
+     * ## 先查引用、再确认、最后删
      *
-     * 失败不中断：已经删掉的保留，失败项逐条列在提示里（id + 服务端原因），
-     * 用户能据此重试或先修文档。
+     * 真实模型里几乎每根构件都被荷载或支座引用，旧实现撞上服务端的引用守卫后
+     * 只把用户拦下来，用户必须先去别处删引用再回来——死胡同。现在：
+     *
+     *  1. 逐根 `GET /api/struct/member-references` 查"会一并删掉什么"；
+     *  2. 无引用 → 直接删（不弹框）；有引用 → 弹**一个**确认框（批量时汇总）；
+     *  3. 取消 → 一个写请求都不发；确认 → 逐根 `cascade: true`。
+     *
+     * ## 为什么确认后仍然逐根删
+     *
+     * 服务端编辑端点只有单根删除入口。逐根 = 每根一个撤销步（界面在文案里如实
+     * 写"逐根一次撤销，未合并"，不假装一次可撤）；单根时就是一次撤销。
+     *
+     * 失败不中断：已删掉的保留，失败项逐条列出（id + 原因）。读引用失败则整体
+     * **不做任何写入**——不知道会级联删什么时，宁可让用户重试，也不能猜着删。
      */
     const deleteMembersByIds = async (ids, { shell = false } = {}) => {
-      if (deletingObjects) return
+      if (deletingObjects) return false
       const wanted = Array.isArray(ids) ? [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0) : []
       if (wanted.length === 0) {
         showToast(t(shell ? 'struct.viewport.delete-shell-none' : 'struct.viewport.delete-none'))
-        return
+        return false
       }
       deletingObjects = true
-      const failed = []
-      let removed = 0
       try {
         // 板/墙删除后 Link 端点可能失去唯一的宿主（悬空）：先记下当前清单，
         // 删除后与服务端重算的新清单对比，只提示**这次新出现**的那些。
         const before = new Set(currentDanglingWarnings().map((warning) => `${warning.linkId}:${warning.end ?? ''}`))
-        for (const id of wanted) {
-          const result = await postDraw('/api/struct/members', { action: 'remove', id })
-          if (result.ok) removed += 1
-          else failed.push(`#${id}（${issueTextOf(result.payload)}）`)
+        const outcome = await deleteMembersFlow({
+          ids: wanted,
+          readReferences: async (id) => {
+            let response
+            try {
+              response = await fetch(`/api/struct/member-references?id=${id}`, {
+                headers: { accept: 'application/json' },
+              })
+            } catch (error) {
+              // 网络层失败不能当成"没有引用"：交给流程整体中止。
+              throw new Error(
+                t('struct.viewport.network-failed', {
+                  message: error instanceof Error ? error.message : String(error),
+                }),
+              )
+            }
+            let payload = null
+            try {
+              payload = await response.json()
+            } catch {
+              payload = null
+            }
+            if (!response.ok || payload?.ok !== true) throw new Error(issueTextOf(payload))
+            return payload
+          },
+          confirm: (plan) => confirmDeleteWithReferences(plan, { shell }),
+          remove: async (id, { cascade }) => {
+            const result = await postDraw(
+              '/api/struct/members',
+              cascade ? { action: 'remove', id, cascade: true } : { action: 'remove', id },
+            )
+            return {
+              ok: result.ok,
+              cascaded: result.payload?.cascaded ?? null,
+              message: issueTextOf(result.payload),
+            }
+          },
+        })
+
+        if (outcome.status === DELETE_FLOW_STATUS.cancelled) {
+          showToast(t('struct.viewport.delete-cancelled'))
+          return false
         }
-        if (removed > 0) {
+        if (outcome.status === DELETE_FLOW_STATUS.blocked) {
+          prompt.error(
+            t('struct.viewport.delete-refs-failed', {
+              list: outcome.failed.map((entry) => `#${entry.id}（${entry.message}）`).join('\n'),
+            }),
+          )
+          return false
+        }
+
+        const removed = outcome.removed
+        const cascadedTotal = removed.reduce((sum, entry) => sum + cascadeCountOf(entry.cascaded), 0)
+        if (removed.length > 0) {
           store.select(null)
           await store.refreshGeometry()
           if (shell) {
@@ -4235,21 +4385,40 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             }
           }
         }
-        const suffix = removed > 0 ? t('struct.viewport.delete-suffix') : ''
-        const key = shell ? 'struct.viewport.delete-shell-done' : 'struct.viewport.delete-done'
-        if (failed.length === 0) {
-          flashSelection(t(key, { count: removed }))
-          showToast(t(key, { count: removed }) + suffix)
-        } else {
+
+        if (outcome.failed.length === 0) {
+          const message = deleteDoneMessage(removed, cascadedTotal, shell)
+          // 级联提示自己已经写清撤销语义（单步 / 逐根），不再叠加通用后缀，
+          // 否则会出现「…（Ctrl+Z 撤销）（逐根一次撤销，未合并）」这种自相矛盾的句子。
+          const suffix = cascadedTotal > 0 ? '' : t('struct.viewport.delete-suffix')
+          flashSelection(message)
+          showToast(message + suffix)
+          return true
+        }
+
+        const list = outcome.failed.map((entry) => `#${entry.id}（${entry.message}）`).join('; ')
+        if (cascadedTotal > 0) {
           showToast(
-            t(shell ? 'struct.viewport.delete-shell-partial' : 'struct.viewport.delete-partial', {
-              removed,
-              failed: failed.length,
-              list: failed.join('; '),
-              suffix,
+            t('struct.viewport.delete-partial-cascade', {
+              removed: removed.length,
+              kind: deleteKindLabel(shell),
+              references: cascadedTotal,
+              failed: outcome.failed.length,
+              list,
             }),
           )
+          return true
         }
+        const suffix = removed.length > 0 ? t('struct.viewport.delete-suffix') : ''
+        showToast(
+          t(shell ? 'struct.viewport.delete-shell-partial' : 'struct.viewport.delete-partial', {
+            removed: removed.length,
+            failed: outcome.failed.length,
+            list,
+            suffix,
+          }),
+        )
+        return true
       } finally {
         deletingObjects = false
       }
@@ -4365,9 +4534,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       for (const operation of operations) {
         if (operation.action === SELECTION_ACTIONS.deleteMembers) {
-          await deleteMembersByIds(operation.ids, { shell: false })
+          // 取消 / 读引用失败 = 用户不想删或不知道会连带删什么：同一批里后面的
+          // 板墙操作也不能继续，否则"取消"只取消了其中一半。
+          if (!(await deleteMembersByIds(operation.ids, { shell: false }))) return
         } else if (operation.action === SELECTION_ACTIONS.deleteShells) {
-          await deleteMembersByIds(operation.ids, { shell: true })
+          if (!(await deleteMembersByIds(operation.ids, { shell: true }))) return
         } else if (operation.action === SELECTION_ACTIONS.releaseSupports) {
           await releaseSupportsByIds(operation.ids)
         } else if (operation.action === SELECTION_ACTIONS.deleteLink) {
