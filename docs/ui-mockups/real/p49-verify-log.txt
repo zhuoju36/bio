@@ -1,0 +1,53 @@
+⓪ 打开文档：HTTP 200 {"ok":true,"issues":[],"analysisBlocked":false}
+OK 打开验收文档成功（HTTP 200）
+① 面板（初始）：属性 构件 #1 · 水平梁 B1 截面 梁柱 300×600 #10 材料 C30 #20 β 0°→ 偏心 保存 局部：x 沿轴 · y 横向 · z 竖向 i x y z mm 全局：X 0.000 / Y 0.000 / Z 0.000 m j x y z mm 全局：X 0.000 / Y 0.000 / Z 0.000 m 行为 参与刚度 更多属性…（8 项）
+OK 梁的属性面板出现 β 行
+OK β 初始显示 0°
+OK β 1 个 + 偏心 6 个输入框
+OK 偏心 i-x 初始显示 0（实际 0）
+OK 偏心 i-y 初始显示 0（实际 0）
+OK 偏心 i-z 初始显示 0（实际 0）
+OK 偏心 j-x 初始显示 0（实际 0）
+OK 偏心 j-y 初始显示 0（实际 0）
+OK 偏心 j-z 初始显示 0（实际 0）
+OK 换算后的全局预览初始为 (0.000, 0.000, 0.000) m
+SHOT p49-01-beam-initial.png
+SHOT p49-02-before-save.png
+② 文档：beta=0.5235987755982988 offsets={"i":[0.1,0,0],"j":[0,0,0]}
+OK 文档 beta ≈ 0.5236（30°）：期望 0.5236，实际 0.5235987755982988
+OK 文档 offsets.i[0] ≈ 0.1 m（局部 x=100 mm，水平梁沿 +X）：期望 0.1，实际 0.1
+OK offsets.i[1] = 0：期望 0，实际 0
+OK offsets.i[2] = 0：期望 0，实际 0
+OK offsets.j = (0,0,0)：期望 0，实际 0
+OK 回显为局部值 i x=100 mm（实际 100）
+OK 文档当前值显示 30°
+SHOT p49-03-after-save.png
+③ 只改截面：HTTP 200 {"ok":true,"action":"update","id":1,"issues":[]}
+OK 只改截面的更新成功
+③ 文档（改截面后）：beta=0.5235987755982988 offsets={"i":[0.1,0,0],"j":[0,0,0]}
+OK 改截面后 beta 逐位仍在：期望 0.5235987755982988，实际 0.5235987755982988
+OK 改截面后 offsets 逐位仍在
+SHOT p49-04-section-changed-kept.png
+④ β=90° 文档：beta=1.5707963267948966 offsets={"i":[0,0.1,-6.123233995736766e-18],"j":[0,0,0]}
+OK β=90°：局部 z=−100 mm → 全局 +Y 0.1 m：期望 0.1，实际 0.1
+OK β=90°：全局 X = 0：期望 0，实际 0
+OK β=90°：全局 Z = 0：期望 0，实际 -6.123233995736766e-18
+SHOT p49-05-beta90-local-z.png
+⑤ 墙面板：属性 构件 #3 · 墙 W1 截面 墙 200 #11 材料 C30 #20 行为 参与刚度 更多属性…（8 项）
+OK 墙的属性面板不出现 β 行
+OK 墙的属性面板不出现偏心行
+OK 墙没有任何 β/偏心输入框
+SHOT p49-06-wall-no-rows.png
+⑤ 板面板：属性 构件 #4 · 板 S1 截面 板 150 #12 材料 C30 #20 行为 参与刚度 更多属性…（8 项）
+OK 板的属性面板不出现 β 行
+OK 板的属性面板不出现偏心行
+OK 板没有任何 β/偏心输入框
+⑥ 英文面板：PROPERTIES Member #1 · 水平梁 B1 Section 梁柱 300×600 #10 Material C30 #20 β 30°→ Offset Save Local: x axial · y transverse · z vertical i x y z mm Global: X 0.100 / Y 0.000 / Z 0.000 m j x y z mm Global: X 0.000 / Y 0.000 / Z 0.000 m Behavior Contributes stiffness More properties… (8)
+OK 英文面板出现 Offset 标签
+OK 英文下 β 仍保留
+OK 英文下 mm 仍保留
+OK 英文下 ° 仍保留
+OK 英文下不再出现中文“偏心”
+OK 英文下全局预览为英文
+SHOT p49-07-english.png
+OK 控制台 0 错误（实际 0）
