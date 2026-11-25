@@ -1,8 +1,11 @@
 /**
  * 结构专业插件的客户端模块。
  *
- * 提供 3D 视口与构件/截面**两个面板**，并**自己管理工作区列表**——
+ * 只提供 3D 视口**一个面板**，并**自己管理工作区列表**——
  * 门式刚架 / 悬臂梁是结构算例，不属于应用。
+ *
+ * 旧「构件与截面」面板（`bio-plugin-struct.members`）按用户裁决移除：右栏
+ * 「属性」段只保留工作台属性面板，组内只剩一个面板，段标题下拉自然消失。
  *
  * 旧「平衡与溯源」面板（`bio-plugin-struct.results`）按用户裁决不再注册：
  * 右栏只保留设计稿的「属性 / 分析 / 结果」三段。它独有的“整体平衡校核”
@@ -54,7 +57,6 @@
  * **标题字符串变了**时注销重注册，不会平白重建按钮。
  */
 import { balanceContribution } from './balance-section.js'
-import { membersPanel } from './members.js'
 import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
@@ -68,7 +70,6 @@ export default {
   apply(api) {
     const disposers = [
       api.registerPanel(viewportPanel),
-      api.registerPanel(membersPanel),
       // 平衡校核不单独占右栏标签页：挂到工作台「结果」分区里。
       api.registerRegionContribution(balanceContribution),
     ]

@@ -1,0 +1,42 @@
+P71 真机验收：全部通过
+时间：2026-11-25T09:21:20.595Z
+地址：http://127.0.0.1:5176/
+检查项：26，通过 26，失败 0
+
+右栏 stack=true，段：properties(属性) / analysis(分析) / results(结果) / files(工作区)
+  段 properties：selects=0 selector=none body=属性当前选中实体的只读字段未选中实体：在模型树中点击构件，或选择截面/材料。
+  段 analysis：selects=0 selector=none body=工况树2 条工况 · 1 条组合 · 已完成 2 / 未运行 0 / 无法启动 0 / 未完成 0状态：已完成 / 未运
+  段 results：selects=0 selector=none body=求解器 femrs · 35 ms · 每结点 6 自由度 · 输入哈希 a54cc427工况「恒载」平动最大值1.07
+  段 files：selects=0 selector=none body=.bio-files { display: flex; flex-direction: column; height: 
+PASS 右栏仍是 stack 布局
+PASS 段序为 properties / analysis / results / files：properties,analysis,results,files
+PASS 存在「属性」段
+PASS 「属性」段标题是段名而不是面板名：属性
+PASS 「属性」段直接挂载属性面板
+PASS 「属性」段体是属性内容：属性当前选中实体的只读字段未选中实体：在模型树中点击构件，或选择截面/材料。
+PASS 「属性」段标题下拉元素不存在：0
+PASS 「属性」段 selector 容器 display:none：none
+PASS 存在「分析」段
+PASS 「分析」段标题是段名而不是面板名：分析
+PASS 「分析」段直接挂载工况树面板
+PASS 「分析」段体是工况树内容：工况树2 条工况 · 1 条组合 · 已完成 2 / 未运行 0 / 无法启动 0 / 未完成 0状态：已完成 / 未运行 / 无法启动 / 未完成；右键节点可
+PASS 「分析」段标题下拉元素不存在：0
+PASS 「分析」段 selector 容器 display:none：none
+PASS 「结果」段仍在（不受影响）
+PASS 「结果」段仍挂载结果面板
+PASS 「结果」段本来就只有 1 个面板（无下拉）：0
+PASS 「工作区」段仍在（不受影响）
+PASS 「工作区」段仍挂载文件面板
+PASS 「工作区」段本来就只有 1 个面板（无下拉）：0
+PASS 右栏不存在任何段标题下拉：0
+SHOT p71-01-right-panels.png
+SHOT p71-02-no-dropdown.png
+[?tab=members] 段数=4 toasts=["插件装配失败 bio-plugin-cad：插件已装载但构造失败（fiber 未进入 ACTIVE）。请查看 Host 日志。"]
+PASS ?tab=members 不弹「没有面板」：["插件装配失败 bio-plugin-cad：插件已装载但构造失败（fiber 未进入 ACTIVE）。请查看 Host 日志。"]
+PASS ?tab=members 退回默认布局，右栏 4 段仍在：properties,analysis,results,files
+[?tab=loads] 段数=4 toasts=["插件装配失败 bio-plugin-cad：插件已装载但构造失败（fiber 未进入 ACTIVE）。请查看 Host 日志。"]
+PASS ?tab=loads 不弹「没有面板」：["插件装配失败 bio-plugin-cad：插件已装载但构造失败（fiber 未进入 ACTIVE）。请查看 Host 日志。"]
+PASS ?tab=loads 退回默认布局，右栏 4 段仍在：properties,analysis,results,files
+PASS 控制台 0 错误
+
+控制台错误：0

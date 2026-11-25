@@ -650,14 +650,12 @@ async function assemble() {
 /** 同步 URL 里的演示参数（面板切换、设置定位）。 */
 function applyUrlParams() {
   const TAB_ALIASES = {
-    members: 'bio-plugin-struct.members',
     draft: 'draft-viewport',
     layers: 'draft-layers',
     results: 'struct-workbench.results',
     viewport: 'bio-plugin-struct.viewport',
     tree: 'struct-workbench.model-tree',
     properties: 'struct-workbench.properties',
-    loads: 'struct-workbench.loads',
     tables: 'struct-workbench.tables',
     ai: 'bio-plugin-ai.assistant',
   }
@@ -667,7 +665,10 @@ function applyUrlParams() {
     try {
       shell.openPanel(panelId)
     } catch {
-      shell.notify(`当前 profile 没有面板 ${panelId}`, 'error')
+      // 旧别名 members / loads 指向已移除的面板，删除别名后 `tab` 会原样传给
+      // `openPanel`。这类**不带点的短名**只可能来自旧分享链接，静默退回默认
+      // 布局，不弹「没有面板」；真正的面板 id 带 `<plugin-id>.` 前缀，打错仍要报。
+      if (tab.includes('.')) shell.notify(`当前 profile 没有面板 ${panelId}`, 'error')
     }
   }
   const settingsParam = params.get('settings')

@@ -63,7 +63,7 @@ wasm-bindgen --target nodejs --out-dir pkg-geom --out-name draft_geom \
 |---|---|---|
 | **机制层** | 左栏、槽位、标签页、设置抽屉、状态栏、提示 | `@zhuoju36/bio-ui`（核心机制包） |
 | **共享组件层** | （尚未抽出，见下方"为什么不早抽"） | — |
-| **专业内容层** | 结构视口、构件与截面、平衡校核、设置分区 | 插件 `client/*.js`（面板 + 区域贡献） |
+| **专业内容层** | 结构视口、平衡校核、设置分区 | 插件 `client/*.js`（面板 + 区域贡献） |
 
 **外壳不知道"专业"是什么。** 它不知道梁、结点、求解器——
 3D 视口、结果表、属性编辑器对它而言都只是"面板"。
@@ -104,7 +104,7 @@ shell.registerSettingsSection({
 
 ```bash
 # URL 参数便于分享与截图
-?workspace=cantilever&scale=150&tab=members&settings=1
+?workspace=cantilever&scale=150&tab=viewport&settings=1
 ```
 
 ## 算例验证
@@ -192,13 +192,13 @@ ADR-0009 的结论：**只有一个专业面板时抽共享层必然抽错**，
 | 插件 | 客户端模块 | 贡献 |
 |---|---|---|
 | `bio-plugin-cad` | `client/index.js` | 图纸视口、图纸图层、显示设置 |
-| `bio-plugin-struct` | `client/index.js` | 3D 视口、构件与截面、平衡校核（贡献到结果区）、显示设置、**工作区列表** |
+| `bio-plugin-struct` | `client/index.js` | 3D 视口、平衡校核（贡献到结果区）、显示设置、**工作区列表** |
 
 换 `BIO_PROFILE=cad-only` 之后：
 
 ![cad-only](docs/client-plugins-cad-only.png)
 
-- 结构插件不加载 → 它的两个面板、平衡校核区域、显示设置、**工作区选择**全部消失
+- 结构插件不加载 → 它的视口面板、平衡校核区域、显示设置、**工作区选择**全部消失
 - 状态栏：`profile cad-only · 客户端插件 1 · 能力 cad`
 
 **工作区由插件提供**：门式刚架/悬臂梁（以及用于演示 v1 升级的「悬臂梁（v1 旧版）」）

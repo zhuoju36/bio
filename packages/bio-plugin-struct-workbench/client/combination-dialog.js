@@ -78,7 +78,7 @@ export const COMBINATION_CATEGORY_OPTIONS = Object.freeze([
   { value: 'other', get label() { return t('workbench.combination.category.other') } },
 ])
 
-/** 组合种类显示名（与 `loads.js` 的旧 v3 标签不是一回事：这里只认 v4 数学种类）。 */
+/** 组合种类显示名（与已移除的右栏荷载面板的旧 v3 标签不是一回事：这里只认 v4 数学种类）。 */
 export const COMBINATION_KIND_LABELS = Object.freeze({
   get 'linear-add'() { return t('workbench.combination.kind.linear-add') },
   get envelope() { return t('workbench.combination.kind.envelope') },

@@ -54,9 +54,9 @@ DraftDocument ──extract()──▶ ExtractionResult{ members, used, skipped,
 提取构件，没装也能手工建模（ADR-0011 §四）。提取本身不需要任何 wasm 内核——
 求解内核归 `@zhuoju36/bio-struct-solver-femrs`。
 
-客户端面板（`client/`：视口 / 构件与截面）保留；它们的"重新派生并求解"
-走应用宿主的 `/api/solve`，而该端点已由工作台（`ctx.structAnalysis`）实现，
-不经过本插件的服务面。
+客户端面板（`client/`：视口）保留。原「构件与截面」面板已按用户裁决移除——
+右栏「属性」段只保留工作台属性面板，组内一个面板就不会出现段标题下拉。
+改截面的旧入口随该面板一起消失；截面定义仍可从「定义库」对话框编辑。
 
 原先的「求解结果」面板已移除（工作台的「结果」面板覆盖了展示）。它独有的
 **整体平衡校核**没有丢：改为 `results.sections` 区域贡献（`client/balance-section.js`），

@@ -78,10 +78,10 @@ function registerAll(harness) {
   return dispose
 }
 
-test('外壳契约：注册的六个面板 id 全部是 <plugin-id>.<name>，不依赖 legacy. 兜底', () => {
+test('外壳契约：注册的五个面板 id 全部是 <plugin-id>.<name>，不依赖 legacy. 兜底', () => {
   const harness = createShellHarness()
   const dispose = registerAll(harness)
-  assert.equal(harness.panels.length, 6)
+  assert.equal(harness.panels.length, 5)
   for (const panel of harness.panels) {
     assert.equal(isNamespacedId(panel.id), true, `${panel.id} 需要带点的命名空间`)
     assert.equal(panel.id.startsWith('legacy.'), false)
@@ -91,7 +91,6 @@ test('外壳契约：注册的六个面板 id 全部是 <plugin-id>.<name>，不
     [
       'struct-workbench.model-tree',
       'struct-workbench.properties',
-      'struct-workbench.loads',
       'struct-workbench.results',
       'struct-workbench.tables',
       'struct-workbench.case-tree',
@@ -117,15 +116,43 @@ test('外壳契约：右栏三组（properties/analysis/results）与底栏 tabl
   assert.equal(byId.get('struct-workbench.properties').slot, 'right')
   assert.equal(byId.get('struct-workbench.properties').group, 'properties')
   assert.equal(byId.get('struct-workbench.properties').order, 10)
-  assert.equal(byId.get('struct-workbench.loads').slot, 'right')
-  assert.equal(byId.get('struct-workbench.loads').group, 'analysis')
-  assert.equal(byId.get('struct-workbench.loads').order, 20)
+  assert.equal(byId.get('struct-workbench.case-tree').slot, 'right')
+  assert.equal(byId.get('struct-workbench.case-tree').group, 'analysis')
+  assert.equal(byId.get('struct-workbench.case-tree').order, 21)
   assert.equal(byId.get('struct-workbench.results').slot, 'right')
   assert.equal(byId.get('struct-workbench.results').group, 'results')
   assert.equal(byId.get('struct-workbench.results').order, 30)
   assert.equal(byId.get('struct-workbench.tables').slot, 'bottom')
   assert.equal(byId.get('struct-workbench.tables').group, 'tables')
   assert.equal(byId.get('struct-workbench.tables').order, 10)
+})
+
+test('回归：右栏 properties/analysis 组各只有一个面板（段标题不出现下拉）', () => {
+  const harness = createShellHarness()
+  registerAll(harness)
+
+  const byGroup = new Map()
+  for (const panel of harness.panels.filter((item) => item.slot === 'right')) {
+    const list = byGroup.get(panel.group) ?? []
+    list.push(panel)
+    byGroup.set(panel.group, list)
+  }
+  // stack 布局只在组内面板数 > 1 时创建 `.bio-stack-section-select`；这里钉住
+  // 分组输入，防止再把第二个面板塞回「属性」或「分析」段。
+  assert.equal(byGroup.get('properties')?.length, 1)
+  assert.equal(byGroup.get('analysis')?.length, 1)
+  assert.equal(byGroup.get('results')?.length, 1)
+  assert.deepEqual(byGroup.get('properties')?.map((panel) => panel.id), [
+    'struct-workbench.properties',
+  ])
+  assert.deepEqual(byGroup.get('analysis')?.map((panel) => panel.id), [
+    'struct-workbench.case-tree',
+  ])
+  // 旧「荷载」面板必须从注册表彻底消失，而不是换 id 继续挂着。
+  assert.equal(
+    harness.panels.some((panel) => panel.id === 'struct-workbench.loads'),
+    false,
+  )
 })
 
 test('结果面板：声明两个区域，mount 时两个容器都拿到并挂进自己的 DOM', () => {
