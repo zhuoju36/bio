@@ -72,7 +72,7 @@ test('space-truss：9800 根构件全部派生为 frame3d，2521 个结点', () 
   // 构件族数量：下弦 2520 / 上弦 2380 / 腹杆 4900。
   const members = workspace.document.members
   const countByName = (prefix: string): number =>
-    members.filter((member) => member.name.startsWith(prefix)).length
+    members.filter((member) => (member.name ?? '').startsWith(prefix)).length
   assert.equal(countByName('下弦'), LOWER_MEMBER_COUNT, '下弦杆必须是 2520 根')
   assert.equal(countByName('上弦'), UPPER_MEMBER_COUNT, '上弦杆必须是 2380 根')
   assert.equal(countByName('腹杆'), WEB_MEMBER_COUNT, '腹杆必须是 4900 根')
@@ -157,7 +157,12 @@ test('space-truss：4 个角点铰支座、1225 条屋面恒载 + 1225 条屋面
     document.patterns.every((pattern) => pattern.selfWeightMultiplier === undefined),
     '不建自重：样式不得设置 selfWeightMultiplier',
   )
-  assert.equal(workspace.analysis.gravity, undefined, 'IR 不应有自重')
+  assert.ok(
+    workspace.analysis.cases?.every(
+      (analysisCase) => analysisCase.gravity === undefined && analysisCase.gravityElements === undefined,
+    ),
+    'IR 不应有自重（每工况的 gravity 都缺省）',
+  )
 })
 
 /* ─────────────────────────── 文档校验与大小 ─────────────────────────── */
