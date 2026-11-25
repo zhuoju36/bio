@@ -33,6 +33,8 @@ const EXPECTED_KEYS = ([
   'status.ready',
   'status.solved',
   'status.warnings',
+  // 模型锁定（R3 状态栏）新增
+  'status.modelLocked',
   // 设置 / 外壳控件（R2 接线新增）
   'ai.placeholder',
   'dialog.close',
