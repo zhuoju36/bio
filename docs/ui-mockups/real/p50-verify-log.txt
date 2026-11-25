@@ -12,6 +12,8 @@ SHOT p50-02-member-deleted.png
   ✓ 选中板菜单：删除板/墙 / 释放约束…
 SHOT p50-03-slab-menu.png
   ✓ 构件 5 → 4（板 B-1 已删除）
+  ✓ 删除板后提示连接端点悬空（不阻止删除）
+SHOT p50-03b-slab-dangling-warning.png
 
 ②c 墙删除走同一条「删除板/墙」动作；Ctrl+Z 恢复
   ✓ 构件 5 → 4（墙 W-1 已删除）
@@ -20,6 +22,7 @@ SHOT p50-03-slab-menu.png
   ✓ 选中构件菜单：删除构件 / 释放约束…
 
 ③a 模型树支座行「删除」→ 支座数 −1；Ctrl+Z 恢复
+  ✓ 选中支座菜单：释放约束…
   ✓ 支座 2 → 1
 SHOT p50-04-support-row-delete.png
 
@@ -35,6 +38,9 @@ SHOT p50-05-isolated-node-delete.png
 
 ⑤ 树里选中梁 → 按 Delete → 删除
   ✓ 构件 5 → 4（Delete 键）
+
+⑤a2 Backspace 与 Delete 同义
+  ✓ 构件 5 → 4（Backspace）
 
 ⑤b 无选中时按 Delete 只提示、不改文档
   ✓ 无选中时 Delete 不改文档

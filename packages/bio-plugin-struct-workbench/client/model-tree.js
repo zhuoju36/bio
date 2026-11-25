@@ -493,7 +493,8 @@ export function buildModelTree(view) {
 
   const summaryParts = [
     t('workbench.tree.summary-members', { count: members.length }),
-    t('workbench.tree.summary-nodes', { count: derivedNodes.length }),
+    // 摘要与「节点」组同口径：派生结点 + 孤立节点（否则组徽标 8、摘要 6）。
+    t('workbench.tree.summary-nodes', { count: derivedNodes.length + isolatedNodes.length }),
     t('workbench.tree.summary-supports', { count: asArray(document.supports).length }),
   ]
   if (stages.length > 0) summaryParts.push(t('workbench.tree.summary-stages', { count: stages.length }))

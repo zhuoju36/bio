@@ -128,9 +128,11 @@ function acceptanceDocument() {
       {
         id: 20,
         name: '端部弹簧',
+        // 端点 A 落在**只有这块板**引用的角点上（6,4,3）：删除板后服务端派生
+        // 会给出 link-dangling-endpoint，验收脚本据此检查连通性告警。
         positions: [
-          [0, 0, 3],
-          [0, 0, 0],
+          [6, 4, 3],
+          [6, 4, 0],
         ],
         stiffness: [1e6, 1e6, 0, 0, 0, 0],
       },
@@ -322,6 +324,19 @@ await screenshot('p50-03-slab-menu.png')
 await clickMenuItem('delete-shells')
 const afterSlabDelete = await waitFor((current) => current.members === 4, '删除板 B-1')
 note(`  ✓ 构件 ${initial.members} → ${afterSlabDelete.members}（板 B-1 已删除）`)
+// 连通性告警：这块板是连接端点 (6,4,3) 的唯一宿主，删除后服务端派生会报
+// link-dangling-endpoint；界面把新出现的告警显示出来，但不阻止删除。
+const danglingNote = await page.evaluate(() => {
+  const nodes = [...document.querySelectorAll('.bio-viewport > div')]
+  const hit = nodes.find((node) => node.textContent.includes('不再被任何构件/板墙引用'))
+  return hit === null ? '' : hit.textContent
+})
+assert(
+  danglingNote.includes('不再被任何构件/板墙引用'),
+  `删除板后应提示连接端点悬空（连通性告警），实际「${danglingNote}」`,
+)
+note('  ✓ 删除板后提示连接端点悬空（不阻止删除）')
+await screenshot('p50-03b-slab-dangling-warning.png')
 await undo()
 await waitFor((current) => current.members === 5, 'Ctrl+Z 恢复板 B-1')
 
@@ -357,6 +372,19 @@ note(`  ✓ 选中构件菜单：${beamMenu.map((item) => item.text).join(' / ')
 
 note('\n③a 模型树支座行「删除」→ 支座数 −1；Ctrl+Z 恢复')
 await expandGroup('supports')
+// 选中支座后右键菜单只应有「释放约束…」（不再出现「删除构件」这类错项）。
+await selectTreeRow('support', 10)
+await openMenu()
+const supportMenu = await menuItems()
+assert(
+  supportMenu !== null &&
+    supportMenu.length === 1 &&
+    supportMenu[0].action === 'release-supports',
+  `选中支座时菜单应只有「释放约束…」，实际 ${JSON.stringify(supportMenu)}`,
+)
+note(`  ✓ 选中支座菜单：${supportMenu.map((item) => item.text).join(' / ')}`)
+await page.keyboard.press('Escape')
+await page.waitForTimeout(200)
 await page.locator('.bio-slot-left .bio-tree-row[data-item-kind="support"][data-item-id="10"] [data-action="delete-support"]').click()
 const afterSupportDelete = await waitFor((current) => current.supports === 1, '删除支座 #10')
 note(`  ✓ 支座 ${initial.supports} → ${afterSupportDelete.supports}`)
@@ -411,6 +439,14 @@ await selectTreeRow('member', 1)
 await page.keyboard.press('Delete')
 const afterDeleteKey = await waitFor((current) => current.members === 4, 'Delete 键删除梁')
 note(`  ✓ 构件 ${initial.members} → ${afterDeleteKey.members}（Delete 键）`)
+await undo()
+await waitFor((current) => current.members === 5, 'Ctrl+Z 恢复梁')
+
+note('\n⑤a2 Backspace 与 Delete 同义')
+await selectTreeRow('member', 1)
+await page.keyboard.press('Backspace')
+await waitFor((current) => current.members === 4, 'Backspace 删除梁')
+note(`  ✓ 构件 5 → 4（Backspace）`)
 await undo()
 await waitFor((current) => current.members === 5, 'Ctrl+Z 恢复梁')
 

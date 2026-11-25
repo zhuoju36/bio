@@ -215,7 +215,7 @@ export const structMessages = {
     'struct.viewport.menu.delete-link': "删除连接",
     'struct.viewport.menu.delete-isolated': "删除孤立节点",
     'struct.viewport.menu.none': "未选中对象：先在画布上点选或框选",
-    'struct.viewport.menu.derived-node': "该结点由构件/板派生，不能单独删除；删除相邻构件或板即可",
+    'struct.viewport.menu.derived-node': "该节点由构件/板派生，不能单独删除；删除相邻构件或板即可",
     // ── 变形着色（色标 + 视口 HUD 长说明） ────────────────────────────
     // 这些是"用户会读到"的数值说明，必须随语言切换；色标标题/退化说明在
     // `deformation-contour.js` 里通过 `t()` 求值，HUD 长说明在 `viewport.js`。

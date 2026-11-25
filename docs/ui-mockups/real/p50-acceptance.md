@@ -27,11 +27,14 @@ node docs/ui-mockups/real/p50-acceptance.mjs
 |---|---|---|---|
 | 1 | 树里点「梁 #1」→ 画布右键「删除构件」→ 构件 −1；Ctrl+Z 恢复 | ✅ 5→4→5 | `p50-01-tree-select-member.png`、`p50-02-member-deleted.png` |
 | 2 | 选中板 → 右键「删除板/墙」→ 删除成功；Ctrl+Z 恢复 | ✅ 5→4→5 | `p50-03-slab-menu.png` |
+| 2a | 删除板后连接端点失去唯一宿主 → 连通性告警（不阻止删除） | ✅ | `p50-03b-slab-dangling-warning.png` |
 | 2b | 选中墙 → 同一个「删除板/墙」动作；Ctrl+Z 恢复 | ✅ 5→4→5 | 日志 |
 | 3 | 支座组行「删除」→ 支座 2→1；右键「释放约束」同端点也能删；Ctrl+Z 恢复 | ✅ | `p50-04-support-row-delete.png` |
+| 3b | 选中支座时右键菜单只有「释放约束…」（不再出现「删除构件」） | ✅ | 日志 |
 | 3c | 该端点没有支座时提示「该端点没有支座可释放」 | ✅ | 日志 |
 | 4 | 孤立节点行「删除」→ 2→1；Ctrl+Z 恢复 | ✅ | `p50-05-isolated-node-delete.png` |
 | 5 | 选中构件按 Delete → 删除；Ctrl+Z 恢复 | ✅ 5→4→5 | 日志 |
+| 5a | Backspace 与 Delete 同义 | ✅ 5→4→5 | 日志 |
 | 5b | 无选中按 Delete 只提示、不改文档 | ✅ | 日志 |
 | 6 | 选中板时菜单**没有**「删除构件」；选中构件时**没有**「删除板/墙」 | ✅ | 日志内菜单文本 |
 | 7 | 控制台 0 错误；截图 `p50-*.png` | ✅ | `p50-console-errors.txt` 为空 |
