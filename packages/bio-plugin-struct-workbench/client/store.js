@@ -65,6 +65,7 @@ import {
   DOCUMENT_REPLACED_EVENT,
   LOCK_CHANGED_EVENT,
 } from './model-lock.js'
+import { hasResultEntries } from './result-presence.js'
 import { inactiveMemberIds, readStages } from './stages.js'
 
 /** 两条结构事件名。与 `bio-plugin-struct-workbench` 的 `STRUCT_EVENTS` 同名。 */
@@ -391,6 +392,14 @@ export function createWorkbenchStore(options = {}) {
   /** 正在进行中的 usage 请求与"期间又收到刷新"的脏标记（见 scheduleDefinitionUsage）。 */
   let usageRequest = null
   let usageDirty = false
+  /**
+   * 上一次看到的"结果身份"（`inputHash + ranAt`）。
+   *
+   * 自动锁只认**新结果**：求解成功会换身份（ranAt 变），而删单条工况结果
+   * （`deleteCaseResults`）只改结果表、身份不变。用身份而不是"有没有结果"
+   * 可以避免"用户删一条结果 → 模型被反锁"——那会让问题变成"怎么又锁上了"。
+   */
+  let lastResultIdentity = null
 
   const state = {
     connected,
@@ -603,6 +612,67 @@ export function createWorkbenchStore(options = {}) {
         state.checksError = messageOf(error)
       }
     }
+    // 结果身份在**每次刷新**时对齐：首屏与文档事件不该触发自动锁（见 applyEvent）。
+    lastResultIdentity = resultIdentity(state.run)
+  }
+
+  /** 一次求解的稳定身份；`null` = 没有可用结果。 */
+  function resultIdentity(run) {
+    if (run === null || typeof run !== 'object') return null
+    if (!hasResultEntries(run)) return null
+    const inputHash = typeof run.inputHash === 'string' ? run.inputHash : ''
+    const ranAt = typeof run.ranAt === 'string' ? run.ranAt : ''
+    // 两者都缺算不上身份：宁可不锁，也不要拿一个会撞车的空串把两件事当成同一份。
+    if (inputHash === '' && ranAt === '') return null
+    return `${inputHash}\u0000${ranAt}`
+  }
+
+  /**
+   * 锁上并给一条轻提示（自动锁的公共收尾）。
+   *
+   * 已是锁定状态时返回 false 且**不重复提示**（幂等）。提示/状态栏/功能区都是
+   * 可选宿主能力：失败不影响锁已经生效。
+   *
+   * @returns {boolean} 是否真的锁上了
+   */
+  function lockAfterSolve() {
+    if (state.locked === true) return false
+    if (!setLocked(true)) return false
+    try {
+      api?.notify?.(t('workbench.lock.auto-locked-notice'), 'info')
+      api?.setStatus?.(t('workbench.lock.status-locked'))
+      api?.shell?.ribbon?.refresh?.()
+    } catch (error) {
+      // 提示/刷新是可选宿主能力：锁本身已经生效。
+      console.warn('[bio-workbench-client] 自动锁后的界面刷新失败', error)
+    }
+    return true
+  }
+
+  /**
+   * 求解成功 → 自动锁定（P73，传统结构软件语义）。
+   *
+   * 为什么挂在 `struct/result-changed` 上而不是某一集条命令里：这条事件由
+   * 编排层在**每次成功求解**后发出（分析页 / F5 / 视口 `/api/solve` /
+   * 模态 / 屈曲 / 时程都走 `service.run()`），挂在命令上就只能覆盖点按钮那条路。
+   *
+   * 为什么用"结果身份变化"而不是"现在有结果"：`deleteCaseResults` 也会发
+   * 同一条事件。按"有结果"判断会在用户删一条工况结果时把模型反锁回去。
+   *
+   * 失败不锁：求解失败时编排层**不发** `result-changed`（见 workbench 的
+   * 状态机注释），所以"没有事件"本身就是失败信号；这里再要求
+   * `stale === false` 且结果非空，读快照失败也不会误锁。
+   *
+   * @param {string|null} previousIdentity 事件到达前的结果身份
+   * @returns {boolean} 是否真的锁上了
+   */
+  function maybeAutoLockAfterResultChange(previousIdentity) {
+    const identity = resultIdentity(state.run)
+    if (identity === null || state.stale === true) return false
+    if (identity === previousIdentity) return false
+    // 先记身份再改锁：`setLocked` 会同步派发事件，重复进入时不该再判一次。
+    lastResultIdentity = identity
+    return lockAfterSolve()
   }
 
   function disconnect() {
@@ -1183,6 +1253,8 @@ export function createWorkbenchStore(options = {}) {
     if (event === STRUCT_EVENTS.resultChanged) {
       state.lastEvent = event
       recordEvent(event)
+      // 事件到达前的身份：refresh() 会用快照重算，之后才能判断"这是不是一次新求解"。
+      const previousIdentity = lastResultIdentity
       if (payload?.run !== undefined) {
         state.run = payload.run
         state.stale = false
@@ -1191,6 +1263,8 @@ export function createWorkbenchStore(options = {}) {
         state.checksError = null
       }
       if (source !== null) refresh()
+      // 求解成功 → 自动锁定。放在 refresh 之后：快照才是"此刻有没有结果"的真相。
+      maybeAutoLockAfterResultChange(previousIdentity)
       emit()
       return
     }
@@ -1269,6 +1343,14 @@ export function createWorkbenchStore(options = {}) {
     setCurrentStage,
     /** 切换模型锁（会话级）；返回值表示状态是否真的变了。 */
     setLocked,
+    /**
+     * 求解成功后的自动锁（幂等）。
+     *
+     * 逐阶段求解**没有** `struct/result-changed`（阶段结果是另一个缓存槽，事件
+     * 载荷类型不同，见 workbench 的 `runStaged` 注释），所以那条路径由分析命令
+     * 在成功后显式调这里；一次性求解走 `applyEvent(result-changed)` 自动完成。
+     */
+    lockAfterSolve,
     setGroupMembersResolver,
     applyEvent,
   }
