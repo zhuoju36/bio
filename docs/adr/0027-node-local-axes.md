@@ -92,7 +92,7 @@ u = (+P/k, −P/k, 0)      R = (P, P, 0)
 ## 实现注记（2026-11-25 数据层合并时补）
 
 - **数据层已落地**（合并 `db627d9`）：`Support.axes` → `Restraint.axes` 原样透传，缺省不输出键（旧 JSON/哈希形态不变）；错误码 `support-axes-invalid` / `support-axes-not-unit` / `support-axes-not-orthogonal` / `support-axes-left-handed`；容差 1e-9 与内核同口径；`inputHash` 覆盖 axes。
-- **适配层在接通内核前必须 fail-closed**：`bio-struct-solver-femrs` 的 `applyRestraints` 当前只读 `fixed`/`springs`/`settlement`，会**静默按全局轴求解**。内核 `setNodeAxes` 合入后，适配层第一笔提交先是"检测到 `Restraint.axes` 就显式拒绝"，再由同一任务接通下发。
-- **界面链路尚未接通**：演示服务器 `struct-edit.ts` 的支座新建/编辑与属性面板仍会丢 `axes`（下一波任务），所以合并数据层时界面还造不出带轴模型，静默错解不可达。
-- 主判据 `u` 的符号在内核实测后勘误（见下节）。
+- **适配层已接通**（合并 `feat-adapter-axes`）：`#applyRestraints` 先扫描 `Restraint.axes` → 防守校验（形状/单位/正交/右手，同结点两套轴拒绝）→ 能力检测 `setNodeAxes` → 下发后才写 `fixNode`/`setConstraint`/`addSpring`。老 wasm 产物缺导出时**显式拒绝且零次半施加**（测试用 wrapper 统计 `fixNode` 调用数 = 0）。文档链端到端 45° 判据实测最大相对误差 **2.118e-16**；局部弹簧 `u=(−P/2k,−P/2k,0)` 同量级。
+- **路径边界（如实记录）**：模态/屈曲/时程（直接积分与模态叠加）/反应谱/非线性/弧长/位移控制/影响线/P-Δ/稳态/`solveStaged`（非线性阶段化）一律在调用内核前拒绝；**线性施工阶段**（workbench 逐阶段调用 `solver.solve(阶段子模型)`，每个子模型本身就是线性静力）会被接受——数学上是逐阶段线性叠加、结果正确，但"阶段化 + 局部轴"没有专门的端到端验证，改动阶段化实现时必须重新评估。
+- **界面链路尚未接通**：演示服务器 `struct-edit.ts` 的支座新建/编辑与属性面板仍会丢 `axes`（下一波任务），所以在此之前界面还造不出带轴模型。
 
