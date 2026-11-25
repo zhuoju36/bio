@@ -26,8 +26,8 @@ test('端到端：真实结构平面图 → 结构模型', { skip: SKIP }, async
   const document = await service.open(readFileSync(PLAN))
   const result = extractMembers(document)
 
-  const beams = result.members.filter((m) => m.kind === 'beam')
-  const columns = result.members.filter((m) => m.kind === 'column')
+  const beams = result.members.filter((m) => m.kind === 'frame')
+  const columns = result.members.filter((m) => m.kind === 'frame')
 
   assert.equal(beams.length, 22, '平面上应有 22 根梁')
   assert.equal(columns.length, 15, '平面上应有 15 根柱')
@@ -59,7 +59,7 @@ test('端到端：提取出的构件可被结构模型接受', { skip: SKIP }, a
     name: '来自图纸',
     members: members.map((member) => ({
       ...member,
-      sectionId: member.kind === 'beam' ? 100 : 101,
+      sectionId: member.kind === 'frame' ? 100 : 101,
       materialId: 102,
     })),
     sections: [

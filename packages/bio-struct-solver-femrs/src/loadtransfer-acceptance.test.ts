@@ -135,17 +135,17 @@ function squareFloor(): StructModel {
     members: [
       {
         id: 1,
-        kind: 'slab',
-        behavior: 'load-only',
+        kind: 'surface',
+        surface: { behavior: 'none' },
         sectionId: 8,
         materialId: 6,
         points: [corners[0], corners[2]],
         corners,
       },
-      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[0], corners[1]] },
-      { id: 3, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[1], corners[2]] },
-      { id: 4, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[2], corners[3]] },
-      { id: 5, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[3], corners[0]] },
+      { id: 2, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[0], corners[1]] },
+      { id: 3, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[1], corners[2]] },
+      { id: 4, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[2], corners[3]] },
+      { id: 5, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[3], corners[0]] },
     ],
     supports: [
       { id: 1, target: { kind: 'member-end', member: 2, end: 'i' }, preset: 'pinned' },

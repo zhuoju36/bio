@@ -67,7 +67,7 @@ function baseDocument(): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         name: 'C1',
         sectionId: 4,
         materialId: 6,
@@ -78,7 +78,7 @@ function baseDocument(): ProjectDocument {
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         name: 'C2',
         sectionId: 4,
         materialId: 6,
@@ -89,7 +89,7 @@ function baseDocument(): ProjectDocument {
       },
       {
         id: 3,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 5,
         materialId: 6,
@@ -111,7 +111,7 @@ function baseDocument(): ProjectDocument {
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,
@@ -161,7 +161,7 @@ function newMember(
   overrides: Partial<Omit<DocumentMember, 'id'>> = {},
 ): Omit<DocumentMember, 'id'> {
   return {
-    kind: 'beam',
+    kind: 'frame',
     name: '新梁',
     sectionId: 5,
     materialId: 6,
@@ -270,7 +270,7 @@ test('新建：StructModel 补齐文档默认值，nextId 顶到现有最大 id 
   assert.deepEqual(snapshot.supports, [])
   // v4 的 analysisConfig 只剩与具体分析无关的公共设置（类型随工况走）。
   assert.deepEqual(snapshot.analysisConfig, {
-    discretization: { segmentsPerMember: 1 },
+    discretization: {},
     assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
   })
 })
@@ -735,7 +735,7 @@ test('依赖图：构造时派生失败不留下永久零边，修好后重新�
     sections: [BEAM_SECTION],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 999, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 999, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   })
   assert.throws(() => store.derive(), /不存在的截面 999/)
@@ -1126,7 +1126,7 @@ test('构件：patch 模式显式 undefined 删除可选键（不留值为 undef
   assert.equal(Object.prototype.hasOwnProperty.call(after, 'offsets'), false)
   assert.equal(Object.prototype.hasOwnProperty.call(after, 'name'), false)
   // 其余字段还在。
-  assert.equal(after.kind, 'column')
+  assert.equal(after.kind, 'frame')
   assert.deepEqual(after.points, [
     [0, 0, 0],
     [0, 4, 0],
@@ -1308,7 +1308,7 @@ test('构件：sectionId / materialId 可缺省，派生显式说明缺什么', 
 
   assert.ok(store.get(id), '编辑入口只拦引用悬空，不替派生规则要求必须给出截面/材料')
   assert.equal(store.get(id)?.sectionId, undefined)
-  assert.throws(() => store.derive(), /构件 9（beam）没有 sectionId/)
+  assert.throws(() => store.derive(), /构件 9（frame）没有 sectionId/)
 })
 
 test('构件：删除未被引用的构件成功可撤销，且不回退 nextId', () => {
@@ -1913,7 +1913,7 @@ test('不变式：构件/支座混合编辑后 from(JSON 往返 snapshot) 仍等
   const materialId = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
   const memberId = store.addMember(
     newMember({
-      kind: 'column',
+      kind: 'frame',
       name: 'C3',
       sectionId,
       materialId,
@@ -1958,7 +1958,7 @@ test('不变式：undo 全链回到初始快照，redo 全链回到操作后快�
   const sectionId = store.addSection(newSection('新柱截面'))
   const materialId = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
   const memberId = store.addMember(
-    newMember({ kind: 'column', name: 'C3', sectionId, materialId, points: [[8, 0, 0], [8, 4, 0]] }),
+    newMember({ kind: 'frame', name: 'C3', sectionId, materialId, points: [[8, 0, 0], [8, 4, 0]] }),
   )
   const supportId = store.addSupport(
     newSupport({ target: { kind: 'member-end', member: memberId, end: 'i' } }),
@@ -2179,7 +2179,7 @@ test('open：editable 下增删构件照常可用，不因 analysisBlocked 被�
   const { store } = StructModelStore.open(documentWithMissingSection(), { mode: 'editable' })
 
   const created = store.addMember({
-    kind: 'column',
+    kind: 'frame',
     sectionId: 4,
     materialId: 6,
     points: [

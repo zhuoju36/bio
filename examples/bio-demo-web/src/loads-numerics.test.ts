@@ -101,7 +101,7 @@ function beamChain(length: number, segments: number, firstId: number): DocumentM
   for (let index = 0; index < segments; index += 1) {
     members.push({
       id: firstId + index,
-      kind: 'beam',
+      kind: 'frame',
       name: `B${index + 1}`,
       sectionId: SECTION.id,
       materialId: C30.id,
@@ -139,7 +139,7 @@ function baseDocument(
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -156,7 +156,7 @@ function simplySupportedDocument(loads: readonly Load[]): ProjectDocument {
   const lastMain = main.length
   const braceA: DocumentMember = {
     id: 20,
-    kind: 'beam',
+    kind: 'frame',
     name: 'TA',
     sectionId: SECTION.id,
     materialId: C30.id,
@@ -167,7 +167,7 @@ function simplySupportedDocument(loads: readonly Load[]): ProjectDocument {
   }
   const braceB: DocumentMember = {
     id: 21,
-    kind: 'beam',
+    kind: 'frame',
     name: 'TB',
     sectionId: SECTION.id,
     materialId: C30.id,

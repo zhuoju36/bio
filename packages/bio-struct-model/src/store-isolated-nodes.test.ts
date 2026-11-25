@@ -38,7 +38,7 @@ function baseDocument(): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: SECTION.id,
         materialId: C30.id,
         points: [
@@ -55,7 +55,7 @@ function baseDocument(): ProjectDocument {
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -126,7 +126,7 @@ test('addMember(consumeIsolatedNodes)：新建构件与被端点取代的孤立�
   // 从 (0,3,0) 画一根梁到 (0,3,6)：两端各有一个孤立结点，都该被端点取代。
   const created = store.addMember(
     {
-      kind: 'beam',
+      kind: 'frame',
       sectionId: SECTION.id,
       materialId: C30.id,
       points: [
@@ -159,7 +159,7 @@ test('addMember(consumeIsolatedNodes)：不重合的孤立结点保留；缺省�
   ])
   store.addMember(
     {
-      kind: 'beam',
+      kind: 'frame',
       sectionId: SECTION.id,
       materialId: C30.id,
       points: [
@@ -174,7 +174,7 @@ test('addMember(consumeIsolatedNodes)：不重合的孤立结点保留；缺省�
   // 缺省不消费：轴网生成 / 图纸提取不会因为坐标碰巧重合就改点画数据。
   const other = storeWith([[0, 3, 0]])
   other.addMember({
-    kind: 'column',
+    kind: 'frame',
     sectionId: SECTION.id,
     materialId: C30.id,
     points: [

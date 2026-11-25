@@ -192,7 +192,7 @@ test('端部释放：锁定态保留控件但禁用、显示原因，点击不�
 })
 
 test('端部释放：非 frame 构件（板 / 墙）不出现区块与复选框', () => {
-  for (const kind of ['wall', 'slab', 'foundation']) {
+  for (const kind of ['surface', 'surface', 'solid']) {
     assert.equal(isFrameMemberKind(kind), false)
     const document = sampleDocument()
     document.members[2] = { ...document.members[2], kind }
@@ -201,7 +201,7 @@ test('端部释放：非 frame 构件（板 / 墙）不出现区块与复选框'
     const root = renderDom(renderProperties({ document, selection: { kind: 'member', id: 3 } }), createStubDocument())
     assert.equal(allCheckboxes(root).length, 0, `${kind} 不应渲染复选框`)
   }
-  for (const kind of ['beam', 'column', 'brace', 'truss']) assert.equal(isFrameMemberKind(kind), true)
+  for (const kind of ['frame', 'frame', 'frame', 'frame']) assert.equal(isFrameMemberKind(kind), true)
 })
 
 test('端部释放：多选只显示公共状态，部分选中是 indeterminate，点击应用到全部', async () => {

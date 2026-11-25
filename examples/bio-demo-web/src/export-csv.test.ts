@@ -52,7 +52,7 @@ function emptyDocument(): ProjectDocument {
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -199,8 +199,8 @@ test('modelCsv：结点数/构件数/荷载行与文档一致，截面与材料�
   assert.equal(members, document.members.length)
 
   const memberRows = sections.get('构件')?.slice(1) ?? []
-  assert.deepEqual(memberRows[0], '1,column,截面 400×400,C30,0,4,"0,0,0","0,0,4"')
-  assert.deepEqual(memberRows[1], '2,beam,截面 300×600,C30,0,3,"0,0,4","3,0,4"')
+  assert.deepEqual(memberRows[0], '1,frame,截面 400×400,C30,0,4,"0,0,0","0,0,4"')
+  assert.deepEqual(memberRows[1], '2,frame,截面 300×600,C30,0,3,"0,0,4","3,0,4"')
 
   // 两条结点荷载各拆成一行：分量单独列出来，Excel 才能筛选/求和。
   const loadRows = sections.get('荷载')?.slice(1) ?? []

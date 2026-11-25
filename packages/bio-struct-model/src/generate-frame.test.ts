@@ -52,6 +52,15 @@ function membersOfKind(document: ProjectDocument, kind: DocumentMember['kind']):
   return document.members.filter((member) => member.kind === kind)
 }
 
+/** 竖向框架（原先靠 `kind: 'column'` 区分；现在只能按几何判断，P1 的生成器角色）。 */
+function columnsOf(document: ProjectDocument): readonly DocumentMember[] {
+  return membersOfKind(document, 'frame').filter((member) => {
+    const bottom = pointOf(member, 0)
+    const top = pointOf(member, 1)
+    return bottom[0] === top[0] && bottom[1] === top[1] && top[2] > bottom[2]
+  })
+}
+
 /** 取第 index 个控制点；越界时给出可读断言消息（noUncheckedIndexedAccess 下也安全）。 */
 function pointOf(member: DocumentMember, index: number): Point3 {
   const point = member.points[index]
@@ -117,12 +126,13 @@ test('生成 4×3 轴网 × 3 层：结点/柱/梁/板/支座数量与公式一�
   assert.equal(report.slabs, 18)
   assert.equal(report.supports, 12)
 
-  assert.equal(membersOfKind(document, 'column').length, 36)
-  assert.equal(membersOfKind(document, 'beam').length, 51)
-  assert.equal(membersOfKind(document, 'slab').length, 18)
+  assert.equal(columnsOf(document).length, 36)
+  const frameMembers = membersOfKind(document, 'frame')
+  assert.equal(frameMembers.length - columnsOf(document).length, 51)
+  assert.equal(membersOfKind(document, 'surface').length, 18)
 
   // 梁按轴向拆分：X 向 ny·(nx−1)·层数 = 27，Y 向 nx·(ny−1)·层数 = 24。
-  const beams = membersOfKind(document, 'beam')
+  const beams = membersOfKind(document, 'frame')
   const alongX = beams.filter((beam) => {
     const a = pointOf(beam, 0)
     const b = pointOf(beam, 1)
@@ -137,7 +147,7 @@ test('生成 4×3 轴网 × 3 层：结点/柱/梁/板/支座数量与公式一�
   assert.equal(alongY.length, nx * (ny - 1) * stories)
 
   // 柱是竖直线。
-  for (const column of membersOfKind(document, 'column')) {
+  for (const column of columnsOf(document)) {
     const bottom = pointOf(column, 0)
     const top = pointOf(column, 1)
     assert.equal(bottom[0], top[0], `柱 ${column.id} 不是竖直线（x 不同）`)
@@ -169,7 +179,7 @@ test('柱脚在 baseElevation、顶层在 baseElevation + Σ层高；支座固�
   }
 
   // 首层柱脚：柱 i 端在 baseElevation（梁/板只在楼层顶面，没有 z = baseElevation 的梁）。
-  const columns = membersOfKind(document, 'column')
+  const columns = columnsOf(document)
   const baseColumns = columns.filter((column) => pointOf(column, 0)[2] === 2.5)
   assert.equal(baseColumns.length, 12)
   const topColumns = columns.filter((column) => Math.abs(pointOf(column, 1)[2] - top) < 1e-12)
@@ -181,7 +191,7 @@ test('柱脚在 baseElevation、顶层在 baseElevation + Σ层高；支座固�
     assert.equal(support.preset, 'fixed')
     const anchor = supportAnchor(support, document)
     assert.equal(anchor.end, 'i')
-    assert.equal(anchor.member.kind, 'column')
+    assert.equal(anchor.member.kind, 'frame')
     assert.equal(pointOf(anchor.member, 0)[2], 2.5)
   }
 })
@@ -190,7 +200,7 @@ test('板角点沿周边 1→2→3→4、points 取对角 0→2，法向朝 +Z',
   const store = emptyStore()
   generateFrame(store, baseOptions())
   const document = store.snapshot()
-  const slabs = membersOfKind(document, 'slab')
+  const slabs = membersOfKind(document, 'surface')
   assert.equal(slabs.length, 18)
   for (const slab of slabs) {
     const corners = slab.corners
@@ -267,7 +277,7 @@ test('缺省材料/截面只建一次，再生成时按名复用；楼面恒载�
     assert.equal(load.direction, 'global-Z')
     // floorDead 正值向下 → q = −floorDead（SurfaceLoad 沿 direction 正向为正）。
     assert.equal(load.q, -5000)
-    assert.equal(first.members.find((member) => member.id === load.member)?.kind, 'slab')
+    assert.equal(first.members.find((member) => member.id === load.member)?.kind, 'surface')
   }
 
   const second = generateFrame(store, baseOptions())
@@ -479,7 +489,7 @@ test('自定义定义名必须已存在：复用既有材料/截面，不从名�
   const document = store.snapshot()
   assert.equal(document.materials.length, 1)
   assert.equal(document.sections.length, 3) // 柱 500×500 + 缺省梁 + 缺省板
-  for (const column of membersOfKind(document, 'column')) {
+  for (const column of columnsOf(document)) {
     assert.equal(column.materialId, steel)
     assert.equal(column.sectionId, custom)
   }

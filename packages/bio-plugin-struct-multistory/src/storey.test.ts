@@ -44,7 +44,7 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
     ...overrides,
@@ -89,7 +89,7 @@ test('storey 种类声明：attributes 用 ValueSpec 描述 elevation / height',
 
 test('柱归柱底所在层（不是柱顶、不是重心）', () => {
   const doc = blankDocument({
-    members: [member(1, 'column', [[0, 0, 0], [0, 0, 4]])],
+    members: [member(1, 'frame', [[0, 0, 0], [0, 0, 4]])],
     groups: [storey(10, 0, 4), storey(11, 4, 4)],
   })
 
@@ -99,7 +99,7 @@ test('柱归柱底所在层（不是柱顶、不是重心）', () => {
 
 test('梁归梁面所在层（梁面标高即该层层底）', () => {
   const doc = blankDocument({
-    members: [member(2, 'beam', [[0, 0, 4], [6, 0, 4]])],
+    members: [member(2, 'frame', [[0, 0, 4], [6, 0, 4]])],
     groups: [storey(10, 0, 4), storey(11, 4, 4)],
   })
 
@@ -109,7 +109,7 @@ test('梁归梁面所在层（梁面标高即该层层底）', () => {
 
 test('跨层柱只归柱底那一层，不在两层重复出现', () => {
   const doc = blankDocument({
-    members: [member(3, 'column', [[0, 0, 0], [0, 0, 8]])],
+    members: [member(3, 'frame', [[0, 0, 0], [0, 0, 8]])],
     groups: [storey(10, 0, 4), storey(11, 4, 4)],
   })
 
@@ -119,7 +119,7 @@ test('跨层柱只归柱底那一层，不在两层重复出现', () => {
 
 test('不在任何层间带内的构件不归任何楼层（不强行塞进顶层/底层）', () => {
   const doc = blankDocument({
-    members: [member(4, 'beam', [[0, 0, 6], [6, 0, 6]])],
+    members: [member(4, 'frame', [[0, 0, 6], [6, 0, 6]])],
     groups: [storey(10, 0, 4)],
   })
 
@@ -127,11 +127,11 @@ test('不在任何层间带内的构件不归任何楼层（不强行塞进顶�
 })
 
 test('最低控制点取全部控制点的最小 z；无有效点返回 undefined', () => {
-  assert.equal(lowestControlPointElevation(member(1, 'column', [[0, 0, 8], [0, 0, 0]])), 0)
-  assert.equal(lowestControlPointElevation(member(1, 'beam', [[0, 0, 4]])), 4)
-  assert.equal(lowestControlPointElevation(member(1, 'beam', [])), undefined)
+  assert.equal(lowestControlPointElevation(member(1, 'frame', [[0, 0, 8], [0, 0, 0]])), 0)
+  assert.equal(lowestControlPointElevation(member(1, 'frame', [[0, 0, 4]])), 4)
+  assert.equal(lowestControlPointElevation(member(1, 'frame', [])), undefined)
   // NaN 坐标不参与：畸形点由文档校验器报，不在归层时抛异常。
-  const malformed = member(1, 'column', [[0, 0, Number.NaN], [0, 0, 3]])
+  const malformed = member(1, 'frame', [[0, 0, Number.NaN], [0, 0, 3]])
   assert.equal(lowestControlPointElevation(malformed), 3)
 })
 
@@ -141,7 +141,7 @@ test('±容差边界：楼面附近（tol 内）归上一层，超出 tol 归下
   const tol = STOREY_ELEVATION_TOLERANCE
   const onFloor = blankDocument({
     // 3.999 = 楼面 4 往下 1 mm：按半开区间 [0, 4 - tol) 应归二层。
-    members: [member(20, 'beam', [[0, 0, 4 - tol], [6, 0, 4 - tol]])],
+    members: [member(20, 'frame', [[0, 0, 4 - tol], [6, 0, 4 - tol]])],
     groups: [storey(10, 0, 4), storey(11, 4, 4)],
   })
   assert.deepEqual(storeyMembers(onFloor, groupAt(onFloor, 0)), [])
@@ -149,7 +149,7 @@ test('±容差边界：楼面附近（tol 内）归上一层，超出 tol 归下
 
   const belowFloor = blankDocument({
     // 3.998 = 楼面 4 往下 2 mm：已经落在首层层间带内。
-    members: [member(21, 'beam', [[0, 0, 4 - 2 * tol], [6, 0, 4 - 2 * tol]])],
+    members: [member(21, 'frame', [[0, 0, 4 - 2 * tol], [6, 0, 4 - 2 * tol]])],
     groups: [storey(10, 0, 4), storey(11, 4, 4)],
   })
   assert.deepEqual(storeyMembers(belowFloor, groupAt(belowFloor, 0)), [21])
@@ -160,8 +160,8 @@ test('层底以下 tol 内仍算本层（半开区间的下界是 elevation - to
   const tol = STOREY_ELEVATION_TOLERANCE
   const doc = blankDocument({
     members: [
-      member(30, 'beam', [[0, 0, -tol], [6, 0, -tol]]),
-      member(31, 'beam', [[0, 0, -2 * tol], [6, 0, -2 * tol]]),
+      member(30, 'frame', [[0, 0, -tol], [6, 0, -tol]]),
+      member(31, 'frame', [[0, 0, -2 * tol], [6, 0, -2 * tol]]),
     ],
     groups: [storey(10, 0, 4)],
   })
@@ -173,8 +173,8 @@ test('零高度层按 ±tol 的标高带吸附（否则单层模型整层构件�
   const tol = STOREY_ELEVATION_TOLERANCE
   const doc = blankDocument({
     members: [
-      member(40, 'slab', [[0, 0, tol / 2], [6, 0, tol / 2]]),
-      member(41, 'slab', [[0, 0, 2 * tol], [6, 0, 2 * tol]]),
+      member(40, 'surface', [[0, 0, tol / 2], [6, 0, tol / 2]]),
+      member(41, 'surface', [[0, 0, 2 * tol], [6, 0, 2 * tol]]),
     ],
     groups: [storey(10, 0, 0)],
   })
@@ -194,7 +194,7 @@ test('storeyBandContains 对非法标高/层高返回 false，不抛异常', () 
 
 test('attributes 缺失 / 非数值 / 负数层高：resolve 返回空且不抛', () => {
   const doc = blankDocument({
-    members: [member(1, 'column', [[0, 0, 0], [0, 0, 4]])],
+    members: [member(1, 'frame', [[0, 0, 0], [0, 0, 4]])],
   })
 
   const cases: Group[] = [
@@ -220,8 +220,8 @@ test('空文档 / 空构件表：resolve 与 propose 都返回空，不抛', () 
 test('propose 两层：层底标高升序，顶层高度取上一层层高', () => {
   const doc = blankDocument({
     members: [
-      member(1, 'column', [[0, 0, 0], [0, 0, 4]]),
-      member(2, 'beam', [[0, 0, 4], [6, 0, 4]]),
+      member(1, 'frame', [[0, 0, 0], [0, 0, 4]]),
+      member(2, 'frame', [[0, 0, 4], [6, 0, 4]]),
     ],
   })
 
@@ -246,8 +246,8 @@ test('propose 两层：层底标高升序，顶层高度取上一层层高', () 
 test('propose 三层：中间层层高由下一簇减本簇，顶层沿用上一层层高', () => {
   const doc = blankDocument({
     members: [
-      member(1, 'column', [[0, 0, 0], [0, 0, 4.2]]),
-      member(2, 'column', [[0, 0, 4.2], [0, 0, 7]]),
+      member(1, 'frame', [[0, 0, 0], [0, 0, 4.2]]),
+      member(2, 'frame', [[0, 0, 4.2], [0, 0, 7]]),
     ],
   })
 
@@ -265,7 +265,7 @@ test('propose 三层：中间层层高由下一簇减本簇，顶层沿用上一
 
 test('propose 单层：没有上一层可参照，顶层高度为 0（零高度层）', () => {
   const doc = blankDocument({
-    members: [member(1, 'beam', [[0, 0, 0], [6, 0, 0]])],
+    members: [member(1, 'frame', [[0, 0, 0], [6, 0, 0]])],
   })
 
   assert.deepEqual(
@@ -277,9 +277,9 @@ test('propose 单层：没有上一层可参照，顶层高度为 0（零高度�
 test('propose 乱序端点：楼层表按标高升序，不按构件顺序', () => {
   const doc = blankDocument({
     members: [
-      member(1, 'column', [[0, 0, 8], [0, 0, 12]]),
-      member(2, 'column', [[0, 0, 0], [0, 0, 4]]),
-      member(3, 'column', [[0, 0, 4], [0, 0, 8]]),
+      member(1, 'frame', [[0, 0, 8], [0, 0, 12]]),
+      member(2, 'frame', [[0, 0, 0], [0, 0, 4]]),
+      member(3, 'frame', [[0, 0, 4], [0, 0, 8]]),
     ],
   })
 
@@ -298,9 +298,9 @@ test('propose 聚类容差：容差内合并、容差外新建，且与簇首比
   const tol = STOREY_ELEVATION_TOLERANCE
   const inside = blankDocument({
     members: [
-      member(1, 'column', [[0, 0, 0], [0, 0, 4]]),
-      member(2, 'beam', [[0, 0, 4], [6, 0, 4]]),
-      member(3, 'beam', [[0, 0, 4 + tol / 2], [6, 0, 4 + tol / 2]]),
+      member(1, 'frame', [[0, 0, 0], [0, 0, 4]]),
+      member(2, 'frame', [[0, 0, 4], [6, 0, 4]]),
+      member(3, 'frame', [[0, 0, 4 + tol / 2], [6, 0, 4 + tol / 2]]),
     ],
   })
   assert.deepEqual(
@@ -311,8 +311,8 @@ test('propose 聚类容差：容差内合并、容差外新建，且与簇首比
 
   const outside = blankDocument({
     members: [
-      member(1, 'column', [[0, 0, 0], [0, 0, 4]]),
-      member(2, 'beam', [[0, 0, 4 + 2 * tol], [6, 0, 4 + 2 * tol]]),
+      member(1, 'frame', [[0, 0, 0], [0, 0, 4]]),
+      member(2, 'frame', [[0, 0, 4 + 2 * tol], [6, 0, 4 + 2 * tol]]),
     ],
   })
   assert.deepEqual(
@@ -325,9 +325,9 @@ test('propose 聚类容差：容差内合并、容差外新建，且与簇首比
   // 与簇首比较才得到 [0, 0.0012]。
   const chain = blankDocument({
     members: [
-      member(1, 'beam', [[0, 0, 0], [6, 0, 0]]),
-      member(2, 'beam', [[0, 0, 0.0006], [6, 0, 0.0006]]),
-      member(3, 'beam', [[0, 0, 0.0012], [6, 0, 0.0012]]),
+      member(1, 'frame', [[0, 0, 0], [6, 0, 0]]),
+      member(2, 'frame', [[0, 0, 0.0006], [6, 0, 0.0006]]),
+      member(3, 'frame', [[0, 0, 0.0012], [6, 0, 0.0012]]),
     ],
   })
   assert.deepEqual(
@@ -339,8 +339,8 @@ test('propose 聚类容差：容差内合并、容差外新建，且与簇首比
 test('propose 基础不参与楼层表（基础标高不是楼面）', () => {
   const doc = blankDocument({
     members: [
-      member(1, 'foundation', [[0, 0, -1.5], [3, 0, -1.5]]),
-      member(2, 'column', [[0, 0, 0], [0, 0, 4]]),
+      member(1, 'solid', [[0, 0, -1.5], [3, 0, -1.5]]),
+      member(2, 'frame', [[0, 0, 0], [0, 0, 4]]),
     ],
   })
 
@@ -352,7 +352,7 @@ test('propose 基础不参与楼层表（基础标高不是楼面）', () => {
 
 test('propose 返回的 id 是占位值：调用方必须重新分配', () => {
   const doc = blankDocument({
-    members: [member(1, 'column', [[0, 0, 0], [0, 0, 4]])],
+    members: [member(1, 'frame', [[0, 0, 0], [0, 0, 4]])],
   })
 
   const storeys = proposeStoreys(doc)
@@ -366,8 +366,8 @@ test('propose 返回的 id 是占位值：调用方必须重新分配', () => {
 test('propose 生成的楼层表能被 resolve 反过来解析成员（闭环）', () => {
   const doc = blankDocument({
     members: [
-      member(1, 'column', [[0, 0, 0], [0, 0, 4]]),
-      member(2, 'beam', [[0, 0, 4], [6, 0, 4]]),
+      member(1, 'frame', [[0, 0, 0], [0, 0, 4]]),
+      member(2, 'frame', [[0, 0, 4], [6, 0, 4]]),
     ],
   })
 

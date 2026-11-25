@@ -124,7 +124,7 @@ test('document.json：有文档 → 200 + attachment + 完整 JSON', () => {
   assert.equal(response.body, JSON.stringify(document, null, 2))
   const payload = bodyOf(response)
   assert.equal(payload['name'], '门式刚架')
-  assert.equal(payload['formatVersion'], 4)
+  assert.equal(payload['formatVersion'], 5)
 })
 
 test('document.json：文件名非法字符被替换，空名回落 model', () => {

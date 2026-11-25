@@ -122,8 +122,8 @@ test('面板：模型树挂载后按类型分组显示节点与构件', () => {
 
   const text = container.textContent
   assert.match(text, /节点/)
-  assert.match(text, /构件/)
-  assert.match(text, /板 \/ 墙/)
+  assert.match(text, /框架/)
+  assert.match(text, /面/)
   assert.match(text, /C1/)
   assert.match(text, /B2 悬空/)
   assert.equal(flushes(), 1, '首次挂载闪一下标签页')
@@ -192,7 +192,7 @@ test('事件：struct/document-changed 后模型树重渲染（重新读源）',
       members: [
         {
           id: 9,
-          kind: 'beam',
+          kind: 'frame',
           name: '屋面梁',
           sectionId: 10,
           materialId: 20,

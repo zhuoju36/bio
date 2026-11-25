@@ -64,9 +64,9 @@ function document(): ProjectDocument {
     codes: [],
     nextId: 20,
     members: [
-      { id: 1, kind: 'beam', name: 'B1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [6, 0, 0]] },
-      { id: 2, kind: 'beam', name: 'B2', sectionId: 11, materialId: 2, points: [[0, 3, 0], [6, 3, 0]] },
-      { id: 3, kind: 'column', name: 'C1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [0, 3, 0]] },
+      { id: 1, kind: 'frame', name: 'B1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [6, 0, 0]] },
+      { id: 2, kind: 'frame', name: 'B2', sectionId: 11, materialId: 2, points: [[0, 3, 0], [6, 3, 0]] },
+      { id: 3, kind: 'frame', name: 'C1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [0, 3, 0]] },
     ],
     sections: [SECTION],
     materials: [STEEL],
@@ -77,7 +77,7 @@ function document(): ProjectDocument {
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }

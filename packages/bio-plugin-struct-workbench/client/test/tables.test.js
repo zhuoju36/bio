@@ -74,8 +74,8 @@ test('构件表：编号/类型/截面/材料/β/L/状态来自文档，没有�
     '构件表不应再出现内力列',
   )
   assert.equal(table.rows.length, 4)
-  assert.deepEqual(rowOf(table, 1), ['#1', t('workbench.column'), '300×600', 'C30', '0°', '4 m', '提示 1'])
-  assert.deepEqual(rowOf(table, 3), ['#3', t('workbench.beam'), '300×600', 'C30', '0°', '6 m', 'OK'])
+  assert.deepEqual(rowOf(table, 1), ['#1', t('workbench.frame'), '300×600', 'C30', '0°', '4 m', '提示 1'])
+  assert.deepEqual(rowOf(table, 3), ['#3', t('workbench.frame'), '300×600', 'C30', '0°', '6 m', 'OK'])
 })
 
 test('构件表：校验问题按 member- 前缀与 subject 归到构件（error 红/ warning 黄不混）', () => {
@@ -512,9 +512,9 @@ test('构件表（10 万行）：rowCount/cellAt 按需取行，不为 10 万行
   assert.deepEqual(Object.keys(table.rows), [], '惰性视图不把 10 万个元素物化成键')
 
   assert.equal(table.cellAt(0)[0].text, '#1')
-  assert.equal(table.cellAt(0)[1].text, t('workbench.column'))
+  assert.equal(table.cellAt(0)[1].text, t('workbench.frame'))
   assert.equal(table.cellAt(99999)[0].text, '#100000')
-  assert.equal(table.cellAt(99999)[1].text, t('workbench.beam'))
+  assert.equal(table.cellAt(99999)[1].text, t('workbench.frame'))
   assert.equal(table.cellAt(100000), undefined, '越界不给行（不是抛异常/undefined 行）')
   assert.equal(table.cellAt(-1), undefined)
   assert.equal(table.rowAt(99999).id, 100000)
@@ -593,7 +593,7 @@ test('荷载表：列出所有样式下的所有荷载（样式 / 目标 / 类�
   assert.equal(dead.loadIndex, 0)
   assert.equal(dead.memberId, 3)
   assert.match(dead.cells[0].text, /恒载样式 #40 · 恒载/)
-  assert.equal(dead.cells[1].text, '构件 #3 梁')
+  assert.equal(dead.cells[1].text, '构件 #3 框架')
   assert.equal(dead.cells[2].text, t('workbench.tables.nodal-load'))
   assert.equal(dead.cells[3].text, 'fz')
   assert.equal(dead.cells[4].text, '-60 kN')
@@ -1003,7 +1003,7 @@ test('分量结果表（1000 构件）：DOM 行数 < 60，仍走虚拟列表', 
     const id = index + 1
     members[index] = {
       id,
-      kind: index % 2 === 0 ? 'column' : 'beam',
+      kind: index % 2 === 0 ? 'frame' : 'frame',
       name: `M${id}`,
       sectionId: 10,
       materialId: 20,
@@ -1076,9 +1076,9 @@ test('荷载表：构件反查用一次性 Map（重复 id 取第一条、缺构
   const table = buildLoadTable({
     document: sampleDocument({
       members: [
-        { id: 1, kind: 'column', name: 'C1' },
-        { id: 1, kind: 'beam', name: '重复 id' },
-        { id: 2, kind: 'beam', name: 'B2' },
+        { id: 1, kind: 'frame', name: 'C1' },
+        { id: 1, kind: 'frame', name: '重复 id' },
+        { id: 2, kind: 'frame', name: 'B2' },
       ],
       patterns: [
         {
@@ -1095,7 +1095,7 @@ test('荷载表：构件反查用一次性 Map（重复 id 取第一条、缺构
     }),
   })
   assert.equal(table.rowCount, 3)
-  assert.match(table.rowAt(0).cells[1].text, /构件 #1 柱/, '重复 id 取 find 的第一条（柱，不是梁）')
+  assert.match(table.rowAt(0).cells[1].text, /构件 #1 框架/, '重复 id 取 find 的第一条')
   assert.equal(table.rowAt(1).cells[1].text, '构件 #99（不在文档中）')
   assert.equal(table.rowAt(2).cells[1].text, t('workbench.tables.member-missing', { id: '?' }))
 })

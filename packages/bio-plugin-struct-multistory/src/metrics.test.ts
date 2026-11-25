@@ -64,7 +64,7 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
     ...overrides,
@@ -124,9 +124,9 @@ function twoStoreyDoc(members: readonly DocumentMember[], groups: readonly Group
 
 test('member-count：每层一条 value，指向楼层分组、不填 caseName', () => {
   const doc = twoStoreyDoc([
-    member(1, 'column', [[0, 0, 0], [0, 0, 4]]),
-    member(2, 'column', [[0, 0, 4], [0, 0, 8]]),
-    member(3, 'beam', [[0, 0, 4], [6, 0, 4]]),
+    member(1, 'frame', [[0, 0, 0], [0, 0, 4]]),
+    member(2, 'frame', [[0, 0, 4], [0, 0, 8]]),
+    member(3, 'frame', [[0, 0, 4], [6, 0, 4]]),
   ])
 
   assert.deepEqual(storeyMemberCountMetric.compute(doc, EMPTY_MODEL, EMPTY_RESULT), [
@@ -136,7 +136,7 @@ test('member-count：每层一条 value，指向楼层分组、不填 caseName',
 })
 
 test('member-count：无构件的楼层给 value 0，而不是省略', () => {
-  const doc = twoStoreyDoc([member(1, 'column', [[0, 0, 0], [0, 0, 4]])])
+  const doc = twoStoreyDoc([member(1, 'frame', [[0, 0, 0], [0, 0, 4]])])
 
   assert.deepEqual(
     valuesOf(storeyMemberCountMetric.compute(doc, EMPTY_MODEL, EMPTY_RESULT)).map(
@@ -149,7 +149,7 @@ test('member-count：无构件的楼层给 value 0，而不是省略', () => {
 
 test('member-count：只统计 storey 分组，别的分组种类不混进来', () => {
   const doc = twoStoreyDoc(
-    [member(1, 'column', [[0, 0, 0], [0, 0, 4]])],
+    [member(1, 'frame', [[0, 0, 0], [0, 0, 4]])],
     [storey(11, 0, 4), { id: 99, kind: 'span', name: '跨', attributes: {} }],
   )
 
@@ -161,7 +161,7 @@ test('member-count：只统计 storey 分组，别的分组种类不混进来', 
 
 test('member-count：attributes 非法时给 skipped，不把 0 伪装成"这层没构件"', () => {
   const doc = twoStoreyDoc(
-    [member(1, 'column', [[0, 0, 0], [0, 0, 4]])],
+    [member(1, 'frame', [[0, 0, 0], [0, 0, 4]])],
     [{ ...storey(11, 0, 4), attributes: { height: 4 } }],
   )
 

@@ -99,7 +99,7 @@ test('replace：只保留基准文档的身份，旧构件/定义/荷载全部�
   // 内容从零：旧板 / 旧荷载不存在了，构件数不是 87+87。
   assert.equal(second.document.members.length, 87)
   assert.equal(
-    second.document.members.filter((member) => member.kind === 'slab').length,
+    second.document.members.filter((member) => member.kind === 'surface').length,
     0,
   )
   assert.deepEqual(second.document.patterns, [])

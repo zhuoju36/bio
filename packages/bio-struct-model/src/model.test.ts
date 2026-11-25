@@ -30,7 +30,7 @@ function assertVector(
 
 /** 用控制点构造一个最小构件，避免每个用例重复写字段。 */
 function frameOf(points: readonly (readonly [number, number, number])[]) {
-  return defaultSectionFrame({ id: 1, kind: 'beam', points })
+  return defaultSectionFrame({ id: 1, kind: 'frame', points })
 }
 
 test('截面：用非对称截面钉住主惯性矩公式', () => {

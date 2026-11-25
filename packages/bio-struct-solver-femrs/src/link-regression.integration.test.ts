@@ -45,6 +45,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type { DocumentLink, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
@@ -85,7 +86,7 @@ const MAX_UZ_WITH_LINK = -0.000014760051249398638
  */
 function cantileverWithColumn(links?: readonly DocumentLink[]): ProjectDocument {
   return {
-    formatVersion: 4,
+    formatVersion: FORMAT_VERSION,
     // 断言说明：`Guid` 是带 brand 的 `string`；夹具只需要一个非空标识，
     // 它不进 IR、不参与求解，这里把字面量收窄成品牌类型即可。
     guid: 'linkregression0000000' as ProjectDocument['guid'],
@@ -98,7 +99,7 @@ function cantileverWithColumn(links?: readonly DocumentLink[]): ProjectDocument 
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 2,
         materialId: 3,
@@ -109,7 +110,7 @@ function cantileverWithColumn(links?: readonly DocumentLink[]): ProjectDocument 
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         name: 'C1',
         sectionId: 2,
         materialId: 3,
@@ -145,7 +146,7 @@ function cantileverWithColumn(links?: readonly DocumentLink[]): ProjectDocument 
     ],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }

@@ -37,7 +37,7 @@ function baseDocument(): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 1,
         materialId: 1,
         points: [
@@ -54,7 +54,7 @@ function baseDocument(): ProjectDocument {
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }

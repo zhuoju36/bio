@@ -78,7 +78,7 @@ async function writeProjectMarker(dir: string, name: string): Promise<void> {
 
 /* ─────────────────────────────── 创建 ─────────────────────────────── */
 
-test('创建：返回 fs: id，磁盘上有目录与合法 v4 文档（默认材料 C30 / 截面 400×400）', async () => {
+test('创建：返回 fs: id，磁盘上有目录与合法 v5 文档（默认材料 C30 / 截面 400×400）', async () => {
   const root = await makeRoot()
   try {
     const created = createProjectWorkspace(root, { parent: '', name: '测试项目' })
@@ -88,7 +88,7 @@ test('创建：返回 fs: id，磁盘上有目录与合法 v4 文档（默认材
 
     const raw = await readFile(join(root, '测试项目', 'project.json'), 'utf8')
     const loaded = loadProjectDocument(JSON.parse(raw))
-    assert.equal(loaded.document.formatVersion, 4)
+    assert.equal(loaded.document.formatVersion, 5)
     assert.equal(loaded.document.name, '测试项目')
     assert.equal(loaded.document.units, 'SI')
     assert.match(loaded.document.guid, /^[0-9A-Za-z_$]{22}$/u)
@@ -395,7 +395,7 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
       members: [
         {
           id: 1,
-          kind: 'beam',
+          kind: 'frame',
           sectionId: 1,
           materialId: 2,
           points: [
@@ -414,7 +414,7 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
       readonly formatVersion: number
       readonly members: readonly { readonly releases?: unknown }[]
     }
-    assert.equal(raw.formatVersion, 4, 'releases 是 v4 的可选字段，不升格式版本')
+    assert.equal(raw.formatVersion, 5, 'releases 形状不变，v5 沿用')
     assert.deepEqual(raw.members[0]?.releases, { i: ['ry', 'rz'] }, '写出必须保留 releases')
 
     // 读回同一通道（loadProjectDocument）→ 严格打开 → 派生：释放不能在中途丢掉。

@@ -29,8 +29,8 @@ import {
 import { store } from './store.js'
 
 const MEMBERS = [
-  { id: 1, from: [0, 0, 0], to: [0, 0, 3], kindName: 'column' },
-  { id: 2, from: [0, 0, 3], to: [4, 0, 3], kindName: 'beam' },
+  { id: 1, from: [0, 0, 0], to: [0, 0, 3], kindName: 'frame' },
+  { id: 2, from: [0, 0, 3], to: [4, 0, 3], kindName: 'frame' },
 ]
 const PLATE = {
   kind: 'plate',
@@ -112,8 +112,8 @@ test('buildModelDisplay(wire)：只调线框 builder，实体 builder 调用次�
     {
       mode: 'wire',
       visuals: [
-        { kind: 'member', member: MEMBERS[0], size: { b: 0.4, h: 0.4 }, kindName: 'column' },
-        { kind: 'member', member: MEMBERS[1], size: { b: 0.3, h: 0.6 }, kindName: 'beam' },
+        { kind: 'member', member: MEMBERS[0], size: { b: 0.4, h: 0.4 }, kindName: 'frame' },
+        { kind: 'member', member: MEMBERS[1], size: { b: 0.3, h: 0.6 }, kindName: 'frame' },
         PLATE,
       ],
       nodes: NODES,
@@ -137,8 +137,8 @@ test('buildModelDisplay(wire)：只调线框 builder，实体 builder 调用次�
 
   // 传下去的构件描述符带到端点、柱梁类型与选中态。
   const [first, second] = harness.received.wireMembers.members
-  assert.deepEqual(first, { id: 1, from: [0, 0, 0], to: [0, 0, 3], kind: 'column', inactive: false })
-  assert.deepEqual(second, { id: 2, from: [0, 0, 3], to: [4, 0, 3], kind: 'beam', inactive: false })
+  assert.deepEqual(first, { id: 1, from: [0, 0, 0], to: [0, 0, 3], kind: 'frame', inactive: false })
+  assert.deepEqual(second, { id: 2, from: [0, 0, 3], to: [4, 0, 3], kind: 'frame', inactive: false })
   assert.equal(harness.received.wireMembers.options.selectedId, 2)
   assert.deepEqual(harness.received.wirePlates.plates[0].corners, PLATE.corners)
 })
@@ -147,7 +147,7 @@ test('buildModelDisplay(wire)：1 万构件仍只产生 3 个批次对象（draw
   const visuals = Array.from({ length: 10000 }, (_, index) => ({
     kind: 'member',
     member: { id: index + 1, from: [index, 0, 0], to: [index, 0, 3] },
-    kindName: 'beam',
+    kindName: 'frame',
   }))
   const harness = createCountingBuilders()
   const result = buildModelDisplay({ mode: 'wire', visuals, nodes: NODES }, harness.builders)

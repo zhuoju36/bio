@@ -45,11 +45,11 @@ const sameColor = (actual, expected, tolerance = 1e-6) => {
 const assertColor = (actual, expected, message) =>
   assert.ok(sameColor(actual, expected), `${message ?? '颜色不匹配'}：实际 ${[...actual]}`)
 
-/** 三根构件：一根柱、一根梁、一根斜撑（尺寸无关，线框只取端点）。 */
+/** 三根构件：两根一维（frame）+ 一根二维（surface）；线框只取端点，尺寸无关。 */
 const MEMBERS = [
-  { id: 1, from: [0, 0, 0], to: [0, 0, 3], kind: 'column' },
-  { id: 2, from: [0, 0, 3], to: [4, 0, 3], kind: 'beam' },
-  { id: 3, from: [4, 0, 0], to: [4, 0, 3], kind: 'column' },
+  { id: 1, from: [0, 0, 0], to: [0, 0, 3], kind: 'frame' },
+  { id: 2, from: [0, 0, 3], to: [4, 0, 3], kind: 'surface' },
+  { id: 3, from: [4, 0, 0], to: [4, 0, 3], kind: 'frame' },
 ]
 
 test('wireMemberGeometry：n 根构件 → 顶点数 2n、颜色长度 2n、ids 对齐', () => {
@@ -66,15 +66,15 @@ test('wireMemberGeometry：n 根构件 → 顶点数 2n、颜色长度 2n、ids 
   assert.deepEqual([...built.ids], [1, 2, 3])
 })
 
-test('wireMemberGeometry：柱/梁同色系但明暗不同，颜色数组逐顶点成对', () => {
+test('wireMemberGeometry：按维度分色（frame / surface），颜色数组逐顶点成对', () => {
   const built = wireMemberGeometry(MEMBERS)
   const colorAt = (vertex) => [...built.colors.slice(vertex * 3, vertex * 3 + 3)]
-  // 顶点 0/1 是柱、2/3 是梁：不同色，但同一根构件两端同色。
-  assert.ok(!sameColor(colorAt(0), colorAt(2)), '柱与梁必须不同色')
+  // 顶点 0/1 是 frame、2/3 是 surface：不同色，但同一根构件两端同色。
+  assert.ok(!sameColor(colorAt(0), colorAt(2)), '框架与面必须不同色')
   assertColor(colorAt(0), colorAt(1), '同一根构件两端同色')
   assertColor(colorAt(2), colorAt(3), '同一根构件两端同色')
-  assertColor(colorAt(0), WIRE_STYLE.column, '柱应为柱色')
-  assertColor(colorAt(2), WIRE_STYLE.beam, '梁应为梁色')
+  assertColor(colorAt(0), WIRE_STYLE.frame, 'frame 用框架色')
+  assertColor(colorAt(2), WIRE_STYLE.plate, 'surface 用面轮廓色')
 })
 
 test('wireMemberGeometry：选中构件用青色，与普通构件不同', () => {
@@ -85,26 +85,26 @@ test('wireMemberGeometry：选中构件用青色，与普通构件不同', () =>
   assert.ok(!sameColor(colorAt(0), WIRE_STYLE.selected), '未选中的构件不能变青')
 })
 
-test('wireMemberGeometry：未激活构件压暗；kindOf 可覆盖柱/梁判定', () => {
+test('wireMemberGeometry：未激活构件压暗；kindOf 可覆盖维度判定', () => {
   const inactive = wireMemberGeometry(MEMBERS, { inactiveIds: [1, 3] })
   const colorAt = (built, vertex) => [...built.colors.slice(vertex * 3, vertex * 3 + 3)]
   assertColor(colorAt(inactive, 0), WIRE_STYLE.inactive, '未激活构件应压暗')
-  assertColor(colorAt(inactive, 2), WIRE_STYLE.beam)
+  assertColor(colorAt(inactive, 2), WIRE_STYLE.plate)
 
-  // 没有 kind 字段时默认当梁；kindOf 从文档成员推断时按返回值上色。
+  // 没有 kind 字段时默认按 frame；kindOf 从文档成员推断时按返回值上色。
   const noKind = MEMBERS.map(({ id, from, to }) => ({ id, from, to }))
-  const guessed = wireMemberGeometry(noKind, { kindOf: (member) => (member.id === 1 ? 'column' : 'beam') })
-  assertColor(colorAt(guessed, 0), WIRE_STYLE.column)
-  assertColor(colorAt(guessed, 2), WIRE_STYLE.beam)
+  const guessed = wireMemberGeometry(noKind, { kindOf: (member) => (member.id === 1 ? 'surface' : 'frame') })
+  assertColor(colorAt(guessed, 0), WIRE_STYLE.plate)
+  assertColor(colorAt(guessed, 2), WIRE_STYLE.frame)
 })
 
-test('wireMemberGeometry：云图颜色优先于柱/梁分色（构件级标量）', () => {
+test('wireMemberGeometry：云图颜色优先于维度分色（构件级标量）', () => {
   const cloud = { map: new Map([[1, 0], [2, 1]]), min: 0, max: 1 }
   const built = wireMemberGeometry(MEMBERS, { cloud })
   const colorAt = (vertex) => [...built.colors.slice(vertex * 3, vertex * 3 + 3)]
   assertColor(colorAt(0), colorAt(1), '构件级标量两端同色')
   assert.ok(!sameColor(colorAt(0), colorAt(2)))
-  assert.ok(!sameColor(colorAt(0), WIRE_STYLE.column))
+  assert.ok(!sameColor(colorAt(0), WIRE_STYLE.frame))
 })
 
 test('wireMemberGeometry：两端数值 → 两个顶点不同色（沿长度渐变）', () => {
@@ -136,7 +136,7 @@ test('wireMemberGeometry：1 万构件仍是一个批次的紧凑数组（顶点
     id: index + 1,
     from: [index, 0, 0],
     to: [index, 0, 3],
-    kind: 'column',
+    kind: 'frame',
   }))
   const built = wireMemberGeometry(members)
   assert.equal(built.count, 10000)
@@ -158,7 +158,7 @@ test('writeWireMemberColors：就地改写同一份数组，选中切换不新�
   assertColor([...before.slice(6, 9)], WIRE_STYLE.selected)
   // 取消选中后回到普通色。
   writeWireMemberColors(before, MEMBERS, { selectedId: null })
-  assertColor([...before.slice(6, 9)], WIRE_STYLE.beam)
+  assertColor([...before.slice(6, 9)], WIRE_STYLE.plate)
   // 非法目标不抛。
   assert.equal(writeWireMemberColors(null, MEMBERS), 0)
   assert.equal(writeWireMemberColors([], MEMBERS), 0)
@@ -172,14 +172,14 @@ test('writeWireMemberColors：多选高亮后恢复原色（不串色）', () =>
   const written = writeWireMemberColors(target, MEMBERS, { selectedIds: new Set([1, 3]) })
   assert.equal(written, 3)
   assertColor([...target.slice(0, 3)], WIRE_STYLE.selected, '构件 1 高亮')
-  assertColor([...target.slice(6, 9)], WIRE_STYLE.beam, '构件 2 不串色')
+  assertColor([...target.slice(6, 9)], WIRE_STYLE.plate, '构件 2 不串色')
   assertColor([...target.slice(12, 15)], WIRE_STYLE.selected, '构件 3 高亮')
 
   // 集合换成 {2}：1、3 必须**恢复原色**，不能留着上一次的选中色。
   writeWireMemberColors(target, MEMBERS, { selectedIds: new Set([2]) })
-  assertColor([...target.slice(0, 3)], WIRE_STYLE.column, '构件 1 恢复柱色')
+  assertColor([...target.slice(0, 3)], WIRE_STYLE.frame, '构件 1 恢复框架色')
   assertColor([...target.slice(6, 9)], WIRE_STYLE.selected, '构件 2 高亮')
-  assertColor([...target.slice(12, 15)], WIRE_STYLE.column, '构件 3 恢复柱色')
+  assertColor([...target.slice(12, 15)], WIRE_STYLE.frame, '构件 3 恢复框架色')
 
   // 取消全部选中：与建几何时逐字节一致。
   writeWireMemberColors(target, MEMBERS, { selectedIds: new Set() })
@@ -192,7 +192,7 @@ test('writeWireMemberColors：selectedIds 优先于旧 selectedId（不残留单
   writeWireMemberColors(target, MEMBERS, { selectedId: 1 })
   assertColor([...target.slice(0, 3)], WIRE_STYLE.selected)
   writeWireMemberColors(target, MEMBERS, { selectedId: 1, selectedIds: new Set([3]) })
-  assertColor([...target.slice(0, 3)], WIRE_STYLE.column, '集合优先，旧的 1 必须恢复')
+  assertColor([...target.slice(0, 3)], WIRE_STYLE.frame, '集合优先，旧的 1 必须恢复')
   assertColor([...target.slice(12, 15)], WIRE_STYLE.selected, '新集合里的 3 高亮')
 })
 

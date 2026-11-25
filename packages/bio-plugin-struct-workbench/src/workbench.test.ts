@@ -116,7 +116,7 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 2,
         materialId: 3,
@@ -135,7 +135,7 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,
@@ -469,7 +469,7 @@ test('open 换文档会作废上一份文档的结果', async () => {
       members: [
         {
           id: 1,
-          kind: 'beam',
+          kind: 'frame',
           name: 'B1',
           sectionId: 2,
           materialId: 3,
@@ -777,10 +777,10 @@ test('pick 失败 ambiguous：两个求解器都能算时要求显式指定', as
 test('pick 失败 preferred-unsupported 与 unknown-preferred 显式区分', async () => {
   const { workbench, solvers } = createHarness()
   solvers.register(fakeSolver({ solverId: 'frame', supportedTypes: ['frame3d'] }))
-  solvers.register(fakeSolver({ solverId: 'truss', supportedTypes: ['truss'] }))
+  solvers.register(fakeSolver({ solverId: 'bar', supportedTypes: ['bar'] }))
   workbench.open(beamDocument())
 
-  await assert.rejects(workbench.run({ solverId: 'truss' }), /preferred-unsupported/)
+  await assert.rejects(workbench.run({ solverId: 'bar' }), /preferred-unsupported/)
   await assert.rejects(workbench.run({ solverId: 'nope' }), /unknown-preferred/)
 })
 
@@ -823,7 +823,7 @@ function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): Proj
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 2,
         materialId: 3,
@@ -834,7 +834,7 @@ function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): Proj
       },
       {
         id: 2,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B2',
         sectionId: 2,
         materialId: 3,
@@ -851,7 +851,7 @@ function parallelMembersDocument(overrides: Partial<ProjectDocument> = {}): Proj
 /** 把构件 2 的 j 端从 (6, 0, 1) 挪到 (6, 0, 0)——与构件 1 的 j 端落在同一结点容差内。 */
 function moveSecondMemberEndOntoFirst(editable: StructModelStore): void {
   editable.updateMember(2, {
-    kind: 'beam',
+    kind: 'frame',
     name: 'B2',
     sectionId: 2,
     materialId: 3,
@@ -971,7 +971,7 @@ test('编辑产生的 warning 也在 issues 里，severity 原样保留', () => 
   // 但那是 run() 的事；这里要钉住的是"warning 也随事件发出，且级别不被抹平"）。
   workbench.edit((store) =>
     store.updateMember(1, {
-      kind: 'beam',
+      kind: 'frame',
       name: 'B1',
       sectionId: 2,
       points: [
@@ -1051,7 +1051,7 @@ test('一次编辑同时产生 error 与 warning：两条都在 issues 里', () 
   workbench.edit((store) => {
     store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
     store.updateMember(1, {
-      kind: 'beam',
+      kind: 'frame',
       name: 'B1',
       sectionId: 2,
       points: [
@@ -1718,7 +1718,7 @@ function withLegacyAnalysis(
 
 const MODAL_ANALYSIS_CONFIG = {
   type: 'modal',
-  discretization: { segmentsPerMember: 1 },
+  discretization: {},
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
 }
 
@@ -1813,7 +1813,7 @@ test('run：只解某条工况时，请求的工况必须存在且类型与主�
 /** 反应谱文档的分析设置：谱由用户/规范插件给数据（平台不内置规范谱）。 */
 const RESPONSE_SPECTRUM_ANALYSIS_CONFIG = {
   type: 'response-spectrum',
-  discretization: { segmentsPerMember: 1 },
+  discretization: {},
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
   responseSpectrum: {
     method: 'SRSS',
@@ -2016,7 +2016,7 @@ test('run：buckling 的 caseName 作为参考工况，其余工况被过滤且�
 
 const TIME_HISTORY_ANALYSIS_CONFIG = {
   type: 'time-history',
-  discretization: { segmentsPerMember: 1 },
+  discretization: {},
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
   // 时程分析必须由文档显式给出积分参数（派生不再有代码里的权宜缺省）。
   timeHistory: { dt: 0.01, steps: 100 },
@@ -2138,7 +2138,7 @@ test('run：只支持 linear 的求解器遇到 time-history 模型显式失败�
 
 const NONLINEAR_ANALYSIS_CONFIG = {
   type: 'nonlinear-static',
-  discretization: { segmentsPerMember: 1 },
+  discretization: {},
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
 }
 
@@ -2510,7 +2510,7 @@ test('run：nonlinear-static 但求解器没返回 nonlinear 字段 → 显式�
 
 const ARC_LENGTH_ANALYSIS_CONFIG = {
   type: 'arc-length',
-  discretization: { segmentsPerMember: 1 },
+  discretization: {},
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
 }
 
@@ -2759,7 +2759,7 @@ test('run：arc-length 但求解器没返回 arcLength 字段 → 显式失败�
 
 const PDELTA_ANALYSIS_CONFIG = {
   type: 'p-delta',
-  discretization: { segmentsPerMember: 1 },
+  discretization: {},
   assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
 }
 

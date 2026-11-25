@@ -19,10 +19,10 @@ import {
 
 const DOCUMENT = {
   members: [
-    { id: 1, kind: 'column', points: [[0, 0, 0], [0, 0, 3]] },
-    { id: 2, kind: 'beam', points: [[0, 0, 3], [6, 0, 3]] },
-    { id: 5, kind: 'slab', corners: [[0, 0, 3], [6, 0, 3], [6, 6, 3], [0, 6, 3]] },
-    { id: 6, kind: 'wall', corners: [[0, 0, 0], [6, 0, 0], [6, 0, 3], [0, 0, 3]] },
+    { id: 1, kind: 'frame', points: [[0, 0, 0], [0, 0, 3]] },
+    { id: 2, kind: 'frame', points: [[0, 0, 3], [6, 0, 3]] },
+    { id: 5, kind: 'surface', corners: [[0, 0, 3], [6, 0, 3], [6, 6, 3], [0, 6, 3]] },
+    { id: 6, kind: 'surface', corners: [[0, 0, 0], [6, 0, 0], [6, 0, 3], [0, 0, 3]] },
   ],
   supports: [
     { id: 11, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },

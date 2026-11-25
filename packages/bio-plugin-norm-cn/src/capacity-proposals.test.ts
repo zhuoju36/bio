@@ -55,7 +55,7 @@ const RECT235_MPL = { my: 11250, mz: 2250 } as const
 function beam(overrides: Partial<DocumentMember> = {}): DocumentMember {
   return {
     id: 1,
-    kind: 'beam',
+    kind: 'frame',
     name: 'B1',
     sectionId: 11,
     materialId: 2,
@@ -90,7 +90,7 @@ function documentWith(
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
     ...overrides,
@@ -250,11 +250,11 @@ test('beta ≠ 0：截面主轴与单元局部轴不重合，不给提案', () =
   assert.match(report.notes.join('\n'), /beta=/)
 })
 
-test('非梁 / 柱：静默跳过（既不提案也不产生 notes）', () => {
+test('非框架（面 / 体块）：静默跳过（既不提案也不产生 notes）', () => {
   const report = proposePlasticHinges(
     documentWith([
-      { id: 1, kind: 'brace', name: 'BR1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [3, 0, 0]] },
-      { id: 2, kind: 'slab', name: 'S1', sectionId: 12, materialId: 3, points: [[0, 0, 0], [3, 0, 0], [3, 3, 0]] },
+      { id: 1, kind: 'surface', name: 'S1', sectionId: 12, materialId: 3, points: [[0, 0, 0], [3, 0, 0]], corners: [[0, 0, 0], [3, 0, 0], [3, 3, 0], [0, 3, 0]] },
+      { id: 2, kind: 'solid', name: 'F1', sectionId: 12, materialId: 3, points: [[0, 0, 0], [3, 0, 0]] },
     ]),
     { gradeByMaterial: { 2: 'Q355' } },
   )
@@ -263,11 +263,32 @@ test('非梁 / 柱：静默跳过（既不提案也不产生 notes）', () => {
   assert.deepEqual(report.problems, [])
 })
 
+test('只受轴力框架（两端释放 ry+rz）：不提案，并给可操作 note', () => {
+  const report = proposePlasticHinges(
+    documentWith([
+      {
+        id: 1,
+        kind: 'frame',
+        name: 'BR1',
+        sectionId: 11,
+        materialId: 2,
+        points: [[0, 0, 0], [3, 0, 0]],
+        releases: { i: ['ry', 'rz'], j: ['ry', 'rz'] },
+      },
+    ]),
+    { gradeByMaterial: { 2: 'Q355' } },
+  )
+  assert.deepEqual(report.proposals, [])
+  assert.equal(report.notes.length, 1)
+  assert.match(report.notes[0] ?? '', /只受轴力/)
+  assert.deepEqual(report.problems, [])
+})
+
 test('proposals 顺序 = 文档构件顺序（便于 diff / 按构件 id 回填）', () => {
   const report = proposePlasticHinges(
     documentWith([
       beam({ id: 7 }),
-      { id: 8, kind: 'column', name: 'C1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [0, 0, 3]] },
+      { id: 8, kind: 'frame', name: 'C1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [0, 0, 3]] },
     ]),
     { gradeByMaterial: { 2: 'Q355' } },
   )

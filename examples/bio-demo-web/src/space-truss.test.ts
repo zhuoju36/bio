@@ -80,7 +80,7 @@ test('space-truss：9800 根构件全部派生为 frame3d，2521 个结点', () 
 
   // 所有构件都是 beam（brace/truss 派生会显式失败），因此派生单元都是 frame3d。
   assert.ok(
-    members.every((member) => member.kind === 'beam'),
+    members.every((member) => member.kind === 'frame'),
     '本算例的构件必须是 beam（派生层尚未接通只受轴力的桁架单元）',
   )
   assert.equal(

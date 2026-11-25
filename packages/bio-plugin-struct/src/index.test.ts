@@ -88,14 +88,14 @@ test('插件：提取出的构件引用 definitions 里的 id，没有悬空引�
 
     // 梁与柱各自的规则值要真的落进几何：z 取配置、柱高从 baseZ 起算。
     const [beam, column] = result.members
-    assert.equal(beam?.kind, 'beam')
+    assert.equal(beam?.kind, 'frame')
     assert.equal(beam?.name, 'KL1')
     assert.equal(beam?.sectionId, struct.rules.beamSectionId)
     assert.deepEqual(beam?.points, [
       [0, 0, struct.rules.beamZ],
       [6, 0, struct.rules.beamZ],
     ])
-    assert.equal(column?.kind, 'column')
+    assert.equal(column?.kind, 'frame')
     assert.equal(column?.name, 'KZ1')
     assert.equal(column?.sectionId, struct.rules.columnSectionId)
     assert.deepEqual(column?.points, [
@@ -119,7 +119,8 @@ test('插件：includeGridAsBeams 打开后轴网线才变成梁', async () => {
     await host.use(StructPlugin, { includeGridAsBeams: true })
     const result = host.ctx.struct.extract(await openDraft())
     assert.equal(result.members.length, 3)
-    assert.equal(result.members.filter((member) => member.kind === 'beam').length, 2)
+    // 通用层只有 frame（ADR-0028）：轴网梁与图纸梁的区别在提取规则里，不在 kind 上。
+    assert.equal(result.members.filter((member) => member.kind === 'frame').length, 3)
     assert.deepEqual(result.skipped, [])
   } finally {
     await host.stop()

@@ -77,6 +77,7 @@ test('模型树：材料/截面组放最前（材料先于截面），计数徽�
       'nodes',
       'members',
       'slabs',
+      'solids',
       'supports',
       'constraints',
       'prestress',
@@ -244,7 +245,7 @@ test('模型树：title 列前 5 个引用构件，超出写「等 N 根」', ()
   const base = sampleDocument()
   const members = Array.from({ length: 6 }, (_item, index) => ({
     id: index + 1,
-    kind: 'beam',
+    kind: 'frame',
     name: `B${index + 1}`,
     sectionId: 10,
     materialId: 20,
@@ -356,12 +357,12 @@ test('定义过滤：畸形输入不抛异常、不写坏状态', () => {
   const store = createWorkbenchStore()
   store.setDocument(sampleDocument())
   // 未知 kind / 非法 id：拒绝并保持"不过滤"，不把 NaN 写进状态。
-  assert.deepEqual(store.selectDefinition('beam', 1), { ok: false, count: 0 })
+  assert.deepEqual(store.selectDefinition('frame', 1), { ok: false, count: 0 })
   assert.deepEqual(store.selectDefinition('section', -1), { ok: false, count: 0 })
   assert.deepEqual(store.selectDefinition('section', Number.NaN), { ok: false, count: 0 })
   assert.equal(store.state.definitionFilter, null)
   // 外部传入的畸形过滤态：构件表按"不过滤"处理（不是 0 行）。
-  assert.equal(definitionFilterOf({ definitionFilter: { kind: 'beam', id: 1 } }), null)
+  assert.equal(definitionFilterOf({ definitionFilter: { kind: 'frame', id: 1 } }), null)
   assert.equal(definitionFilterOf({ definitionFilter: { kind: 'section', id: Number.NaN } }), null)
   assert.equal(definitionFilterOf({ definitionFilter: null }), null)
   const table = buildMemberTable({

@@ -28,8 +28,8 @@ import type {
 } from './document.ts'
 
 test('格式版本与约定版本是固定常量', () => {
-  // v3 → v4（工况即分析）是**破坏性**变更：读到旧版本必须显式拒绝，不做迁移。
-  assert.equal(FORMAT_VERSION, 4)
+  // v4 → v5（构件按维度命名，ADR-0028）：读 4 | 5、写 5；v3 及更早仍显式拒绝。
+  assert.equal(FORMAT_VERSION, 5)
   assert.equal(CONVENTIONS, 'bio/v1')
 })
 

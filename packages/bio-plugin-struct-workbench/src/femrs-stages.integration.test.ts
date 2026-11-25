@@ -113,7 +113,7 @@ function baseDocument(args: {
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,
@@ -233,9 +233,9 @@ function cantileverDocument(withStages: boolean): ProjectDocument {
   ]
   const materials: readonly MaterialDef[] = [{ id: 3, name: 'A-钢', kind: 'steel', E }]
   const members: ProjectDocument['members'] = [
-    { id: 1, kind: 'beam', name: 'S1', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 0]] },
-    { id: 2, kind: 'beam', name: 'S2', sectionId: 2, materialId: 3, points: [[3, 0, 0], [6, 0, 0]] },
-    { id: 3, kind: 'beam', name: 'S3', sectionId: 2, materialId: 3, points: [[6, 0, 0], [9, 0, 0]] },
+    { id: 1, kind: 'frame', name: 'S1', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 0]] },
+    { id: 2, kind: 'frame', name: 'S2', sectionId: 2, materialId: 3, points: [[3, 0, 0], [6, 0, 0]] },
+    { id: 3, kind: 'frame', name: 'S3', sectionId: 2, materialId: 3, points: [[6, 0, 0], [9, 0, 0]] },
   ]
   const patterns: readonly LoadPattern[] = [
     linePattern(10, 'w1', 1, -10_000),
@@ -388,12 +388,12 @@ function frameDocument(withStages: boolean): ProjectDocument {
   }
   const materials: readonly MaterialDef[] = [{ id: 4, name: 'B-钢', kind: 'steel', E }]
   const members: ProjectDocument['members'] = [
-    { id: 1, kind: 'column', name: 'C1', sectionId: 2, materialId: 4, points: [[0, 0, 0], [0, 0, 3]] },
-    { id: 2, kind: 'column', name: 'C2', sectionId: 2, materialId: 4, points: [[6, 0, 0], [6, 0, 3]] },
-    { id: 3, kind: 'beam', name: 'B1', sectionId: 3, materialId: 4, points: [[0, 0, 3], [6, 0, 3]] },
-    { id: 4, kind: 'column', name: 'C3', sectionId: 2, materialId: 4, points: [[0, 0, 3], [0, 0, 6]] },
-    { id: 5, kind: 'column', name: 'C4', sectionId: 2, materialId: 4, points: [[6, 0, 3], [6, 0, 6]] },
-    { id: 6, kind: 'beam', name: 'B2', sectionId: 3, materialId: 4, points: [[0, 0, 6], [6, 0, 6]] },
+    { id: 1, kind: 'frame', name: 'C1', sectionId: 2, materialId: 4, points: [[0, 0, 0], [0, 0, 3]] },
+    { id: 2, kind: 'frame', name: 'C2', sectionId: 2, materialId: 4, points: [[6, 0, 0], [6, 0, 3]] },
+    { id: 3, kind: 'frame', name: 'B1', sectionId: 3, materialId: 4, points: [[0, 0, 3], [6, 0, 3]] },
+    { id: 4, kind: 'frame', name: 'C3', sectionId: 2, materialId: 4, points: [[0, 0, 3], [0, 0, 6]] },
+    { id: 5, kind: 'frame', name: 'C4', sectionId: 2, materialId: 4, points: [[6, 0, 3], [6, 0, 6]] },
+    { id: 6, kind: 'frame', name: 'B2', sectionId: 3, materialId: 4, points: [[0, 0, 6], [6, 0, 6]] },
   ]
   const patterns: readonly LoadPattern[] = [
     linePattern(10, '一层 q', 3, -10_000),
@@ -532,8 +532,8 @@ function parallelBarsDocument(withStageTwoLoad: boolean): ProjectDocument {
   // E 使 EA/L = 1e8：E = k·L/A = 3e10。
   const materials: readonly MaterialDef[] = [{ id: 3, name: 'C-钢', kind: 'steel', E: k * 3 / area }]
   const members: ProjectDocument['members'] = [
-    { id: 1, kind: 'beam', name: 'bar-1', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 0]] },
-    { id: 2, kind: 'beam', name: 'bar-2', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 0]] },
+    { id: 1, kind: 'frame', name: 'bar-1', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 0]] },
+    { id: 2, kind: 'frame', name: 'bar-2', sectionId: 2, materialId: 3, points: [[0, 0, 0], [3, 0, 0]] },
   ]
   const thrust = (id: number, name: string): LoadPattern => ({
     id,
@@ -665,15 +665,15 @@ function selfWeightDocument(withStages: boolean): ProjectDocument {
     { id: 5, name: 'D-混凝土', kind: 'concrete', E, nu: 0.2, density: 2500 },
   ]
   const members: ProjectDocument['members'] = [
-    { id: 1, kind: 'column', name: 'C1', sectionId: 2, materialId: 5, points: [[0, 0, 0], [0, 0, 3]] },
-    { id: 2, kind: 'column', name: 'C2', sectionId: 2, materialId: 5, points: [[6, 0, 0], [6, 0, 3]] },
-    { id: 3, kind: 'beam', name: 'B1', sectionId: 3, materialId: 5, points: [[0, 0, 3], [6, 0, 3]] },
-    { id: 4, kind: 'column', name: 'C3', sectionId: 2, materialId: 5, points: [[0, 0, 3], [0, 0, 6]] },
-    { id: 5, kind: 'column', name: 'C4', sectionId: 2, materialId: 5, points: [[6, 0, 3], [6, 0, 6]] },
-    { id: 6, kind: 'beam', name: 'B2', sectionId: 3, materialId: 5, points: [[0, 0, 6], [6, 0, 6]] },
+    { id: 1, kind: 'frame', name: 'C1', sectionId: 2, materialId: 5, points: [[0, 0, 0], [0, 0, 3]] },
+    { id: 2, kind: 'frame', name: 'C2', sectionId: 2, materialId: 5, points: [[6, 0, 0], [6, 0, 3]] },
+    { id: 3, kind: 'frame', name: 'B1', sectionId: 3, materialId: 5, points: [[0, 0, 3], [6, 0, 3]] },
+    { id: 4, kind: 'frame', name: 'C3', sectionId: 2, materialId: 5, points: [[0, 0, 3], [0, 0, 6]] },
+    { id: 5, kind: 'frame', name: 'C4', sectionId: 2, materialId: 5, points: [[6, 0, 3], [6, 0, 6]] },
+    { id: 6, kind: 'frame', name: 'B2', sectionId: 3, materialId: 5, points: [[0, 0, 6], [6, 0, 6]] },
     {
       id: 7,
-      kind: 'wall',
+      kind: 'surface',
       name: 'W1',
       sectionId: 4,
       materialId: 5,

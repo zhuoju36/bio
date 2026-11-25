@@ -61,7 +61,7 @@ function cantilever(): StructModel {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 2,
         materialId: 3,
         points: [
@@ -1628,7 +1628,7 @@ function twoSpanSettlementDocument(delta: number): StructModel {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 2,
         materialId: 3,
         points: [
@@ -1638,7 +1638,7 @@ function twoSpanSettlementDocument(delta: number): StructModel {
       },
       {
         id: 2,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 2,
         materialId: 3,
         points: [
@@ -1991,7 +1991,7 @@ function orientationCantilever(memberPatch: Record<string, unknown> = {}): Struc
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 2,
         materialId: 3,
         points: [
@@ -2173,7 +2173,7 @@ function plasticColumnDocument(
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 2,
         materialId: 3,
         points: [
@@ -2208,7 +2208,7 @@ function plasticColumnDocument(
           },
     ],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -2642,7 +2642,7 @@ function thermalDocument(): StructModel {
       { id: 2, name: '钢', kind: 'steel', E: THERMAL_E, nu: 0.3, alphaT: THERMAL_ALPHA },
     ],
     members: [
-      { id: 1, kind: 'beam', sectionId: 1, materialId: 2, points: [[0, 0, 0], [THERMAL_L, 0, 0]] },
+      { id: 1, kind: 'frame', sectionId: 1, materialId: 2, points: [[0, 0, 0], [THERMAL_L, 0, 0]] },
     ],
     supports: [
       { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
@@ -4487,7 +4487,7 @@ function releasedBeamDocument(): StructModel {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 1,
         materialId: 2,
         points: [
@@ -4498,7 +4498,7 @@ function releasedBeamDocument(): StructModel {
       },
       {
         id: 2,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 1,
         materialId: 2,
         points: [

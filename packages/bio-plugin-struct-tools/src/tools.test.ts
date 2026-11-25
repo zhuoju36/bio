@@ -100,7 +100,7 @@ function beamDocument(groups: readonly Group[] = []): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 2,
         materialId: 3,
@@ -137,7 +137,7 @@ function beamDocument(groups: readonly Group[] = []): ProjectDocument {
     ],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,
@@ -1596,7 +1596,7 @@ test('struct.run：局部基下的桁架端力（非 frame3d 类型）不给 end
   const run = fakeRun(6, {
     恒载: {
       localEndForces: endForceTable([
-        { id: 1, values: [1, 2, 3, 0, 0, 0, 4, 5, 6, 0, 0, 0], type: 'truss' },
+        { id: 1, values: [1, 2, 3, 0, 0, 0, 4, 5, 6, 0, 0, 0], type: 'bar' },
       ]),
     },
   })
@@ -1607,7 +1607,7 @@ test('struct.run：局部基下的桁架端力（非 frame3d 类型）不给 end
   assert.ok(item !== undefined)
 
   assert.equal(item.endForces, undefined)
-  assert.match(item.elementForcesNote ?? '', /truss/)
+  assert.match(item.elementForcesNote ?? '', /bar/)
   assert.match(item.elementForcesNote ?? '', /不是 12 个|该单元类型的分量含义与 frame3d 不同/)
 })
 
@@ -2342,7 +2342,7 @@ function documentWithAnalysisType(type: string): ProjectDocument {
   const base = beamDocument()
   const firstCaseName = base.loadCases[0]?.name ?? '恒载'
   const baseConfig = {
-    discretization: { segmentsPerMember: 1 },
+    discretization: {},
     assumptions: {
       rigidDiaphragm: false,
       planeSection: true,
@@ -2495,7 +2495,7 @@ function nonlinearDocument(): ProjectDocument {
     ],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -3176,8 +3176,8 @@ function steelDocument(): ProjectDocument {
     codes: [],
     nextId: 20,
     members: [
-      { id: 2, kind: 'beam', name: 'B2', sectionId: 11, materialId: 2, points: [[0, 3, 0], [6, 3, 0]] },
-      { id: 1, kind: 'beam', name: 'B1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [6, 0, 0]] },
+      { id: 2, kind: 'frame', name: 'B2', sectionId: 11, materialId: 2, points: [[0, 3, 0], [6, 3, 0]] },
+      { id: 1, kind: 'frame', name: 'B1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [6, 0, 0]] },
     ],
     sections: [CAPACITY_SECTION],
     materials: [CAPACITY_STEEL],
@@ -3187,7 +3187,7 @@ function steelDocument(): ProjectDocument {
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }

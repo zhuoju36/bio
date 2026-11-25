@@ -76,7 +76,7 @@ function frame(extra: Partial<StructModel> = {}): StructModel {
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 4,
         materialId: 6,
         points: [
@@ -86,7 +86,7 @@ function frame(extra: Partial<StructModel> = {}): StructModel {
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 4,
         materialId: 6,
         points: [
@@ -96,7 +96,7 @@ function frame(extra: Partial<StructModel> = {}): StructModel {
       },
       {
         id: 3,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 5,
         materialId: 6,
         points: [
@@ -687,7 +687,7 @@ function plateModel(
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 7,
         materialId: 6,
         points: [corners[0], corners[2]],
@@ -1113,7 +1113,7 @@ function singleBeam(section: SectionDef): StructModel {
     sections: [section],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: section.id, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: section.id, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
 }
@@ -1222,7 +1222,7 @@ test('派生：构件 id 重复时显式失败（锚点不会静默指向后一�
     ...base,
     members: [
       ...base.members,
-      { id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   assert.throws(() => deriveAnalysisModel(duplicate), /member-duplicate[\s\S]*构件 id 1 重复/)
@@ -1390,7 +1390,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 4,
         materialId: 6,
         points: [
@@ -1400,7 +1400,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 4,
         materialId: 6,
         points: [
@@ -1410,7 +1410,7 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
       },
       {
         id: 3,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 5,
         materialId: 6,
         points: [
@@ -1682,7 +1682,7 @@ test('端部释放：板 / 壳等非 frame 构件带释放 → 派生层显式�
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 1,
         materialId: 6,
         points: [

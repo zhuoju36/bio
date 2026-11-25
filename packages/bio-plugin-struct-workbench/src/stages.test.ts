@@ -75,7 +75,7 @@ function twoStageDocument(overrides: {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'S1',
         sectionId: 2,
         materialId: 3,
@@ -86,7 +86,7 @@ function twoStageDocument(overrides: {
       },
       {
         id: 2,
-        kind: 'beam',
+        kind: 'frame',
         name: 'S2',
         sectionId: 2,
         materialId: 3,
@@ -132,7 +132,7 @@ function twoStageDocument(overrides: {
     ],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }

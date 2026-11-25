@@ -89,7 +89,7 @@ test('属性：构件引用的截面/材料缺失时如实显示，不回退到�
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: '孤儿构件',
         sectionId: 999,
         materialId: 888,
@@ -109,7 +109,7 @@ test('属性：构件引用的截面/材料缺失时如实显示，不回退到�
 
 test('属性：未指定截面/材料是显式状态，不是"#undefined"', () => {
   const document = sampleDocument({
-    members: [{ id: 1, kind: 'beam', name: '裸构件', points: [[0, 0, 0]] }],
+    members: [{ id: 1, kind: 'frame', name: '裸构件', points: [[0, 0, 0]] }],
   })
   const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })
   assert.equal(valueOf(properties, t('workbench.section')), t('workbench.unspecified'))
@@ -158,7 +158,7 @@ test('属性：选择 id 非有限、引用 id 非有限时不显示 #NaN / #und
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: '坏引用',
         sectionId: Number.NaN,
         materialId: Number.POSITIVE_INFINITY,
@@ -368,7 +368,7 @@ test('属性：选中杆件时 β / 偏心两行可编辑，回显的是局部�
 })
 
 test('属性：板 / 墙不出现 β / 偏心两行（schema 对它们报错）', () => {
-  for (const kind of ['wall', 'slab']) {
+  for (const kind of ['surface', 'surface']) {
     const document = sampleDocument()
     document.members[2] = { ...document.members[2], kind }
     const properties = buildProperties({ document, selection: { kind: 'member', id: 3 } })

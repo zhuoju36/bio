@@ -107,7 +107,7 @@ function portalFrame(): StructModel {
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 4,
         materialId: 6,
         points: [
@@ -117,7 +117,7 @@ function portalFrame(): StructModel {
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 4,
         materialId: 6,
         points: [
@@ -127,7 +127,7 @@ function portalFrame(): StructModel {
       },
       {
         id: 3,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 5,
         materialId: 6,
         points: [
@@ -190,9 +190,9 @@ test('派生：容差内的坐标视为同一点', () => {
     sections: [COLUMN_SECTION, BEAM_SECTION],
     materials: [C30],
     members: [
-      { id: 1, kind: 'column', sectionId: 4, materialId: 6, points: [[0, 0, 0], [0, 0, 4]] },
-      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
-      { id: 3, kind: 'beam', sectionId: 5, materialId: 6, points: [[1e-9, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 4, materialId: 6, points: [[0, 0, 0], [0, 0, 4]] },
+      { id: 2, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 3, kind: 'frame', sectionId: 5, materialId: 6, points: [[1e-9, 0, 4], [6, 0, 4]] },
     ],
   }
   const result = deriveAnalysisModel(model)
@@ -233,7 +233,7 @@ function singleMemberProps(points: readonly [Point3, Point3]): Readonly<Record<s
     name: '单杆截面方向',
     sections: [BEAM_SECTION],
     materials: [C30],
-    members: [{ id: 1, kind: 'beam', sectionId: 5, materialId: 6, points }],
+    members: [{ id: 1, kind: 'frame', sectionId: 5, materialId: 6, points }],
   }
   return deriveAnalysisModel(model).model.elements[0]!.props ?? {}
 }
@@ -351,7 +351,7 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
     name: '逐位基准',
     sections: [COLUMN_SECTION, BEAM_SECTION],
     materials: [C30],
-    members: [{ id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] }],
+    members: [{ id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] }],
   }
   const horizontalResult = deriveAnalysisModel(horizontal)
   const hp = horizontalResult.model.elements[0]!.props ?? {}
@@ -371,7 +371,7 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
     name: '逐位基准',
     sections: [COLUMN_SECTION, BEAM_SECTION],
     materials: [C30],
-    members: [{ id: 1, kind: 'column', sectionId: 4, materialId: 6, points: [[0, 0, 0], [0, 0, 4]] }],
+    members: [{ id: 1, kind: 'frame', sectionId: 4, materialId: 6, points: [[0, 0, 0], [0, 0, 4]] }],
   }
   const verticalResult = deriveAnalysisModel(vertical)
   const vp = verticalResult.model.elements[0]!.props ?? {}
@@ -415,7 +415,7 @@ test('派生：默认截面基由共享 frameAxes 给出（u = e2、v = e3，−
   ]
   for (const points of cases) {
     const label = `${points[0].map(String).join(',')} → ${points[1].map(String).join(',')}`
-    const member: StructMember = { id: 1, kind: 'beam', sectionId: 5, materialId: 6, points }
+    const member: StructMember = { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points }
     const frame = defaultSectionFrame(member)
     const axes = frameAxes(points[0], points[1])
     assertSameBits(frame.u, axes.e2, `u（${label}）`)
@@ -462,7 +462,7 @@ test('派生：截面直接给 properties 时输出 A/Iu/Iv/J，且不被 params
     sections: [section],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   const element = deriveAnalysisModel(model).model.elements[0]!
@@ -487,7 +487,7 @@ test('派生：properties 与 params 同时给出时 properties 优先，不混�
     sections: [section],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   const element = deriveAnalysisModel(model).model.elements[0]!
@@ -534,7 +534,7 @@ test('派生：properties 给出 WplU/WplV 时原样转写（properties 权威�
     sections: [sectionWith(properties)],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   })
   const base = { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 0.0011 } as const
@@ -572,7 +572,7 @@ test('派生：properties 缺 A/Iu/Iv/J 时显式失败', () => {
     sections: [section],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   assert.throws(() => deriveAnalysisModel(model), /Iu \/ Iv \/ J 缺失或不是正数/)
@@ -585,7 +585,7 @@ test('派生：矩形截面缺 b/h 时显式失败并说明补什么', () => {
     sections: [section],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   // 消息必须点名缺的是"高（h）"，而不是只丢一句 TypeError。
@@ -605,7 +605,7 @@ test('派生：形状未知且没有 properties 时显式失败，并列出可�
     sections: [section],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   assert.throws(
@@ -624,7 +624,7 @@ test('派生：circle 只给 params 也能算（不再要求写死 properties）
     sections: [section],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   const props = deriveAnalysisModel(model).model.elements[0]!.props ?? {}
@@ -639,7 +639,7 @@ test('派生：构件缺 sectionId 时显式失败，不按默认截面处理', 
     sections: [BEAM_SECTION],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   assert.throws(() => deriveAnalysisModel(model), /没有 sectionId/)
@@ -651,7 +651,7 @@ test('派生：sectionId 悬空时显式失败', () => {
     sections: [BEAM_SECTION],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 999, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 999, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   assert.throws(() => deriveAnalysisModel(model), /不存在的截面 999/)
@@ -663,7 +663,7 @@ test('派生：构件缺 materialId 时显式失败，不猜 E', () => {
     sections: [BEAM_SECTION],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 5, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 5, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   assert.throws(() => deriveAnalysisModel(model), /缺少 materialId/)
@@ -675,7 +675,7 @@ test('派生：materialId 悬空时显式失败', () => {
     sections: [BEAM_SECTION],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 5, materialId: 999, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 5, materialId: 999, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   assert.throws(() => deriveAnalysisModel(model), /不存在的材料 999/)
@@ -690,7 +690,7 @@ test('派生：材料缺 E 或 E 非法时显式失败，绝不猜一个值', ()
     sections: [BEAM_SECTION],
     materials: [missingE],
     members: [
-      { id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
   assert.throws(
@@ -738,7 +738,7 @@ function slabModel(patch: Partial<StructModel> = {}): StructModel {
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 7,
         materialId: 6,
         points: [SLAB_CORNERS[0], SLAB_CORNERS[2]],
@@ -780,9 +780,9 @@ test('派生：板 → shell4，4 个结点来自显式 corners，props 为 E / 
   )
   assert.equal(element?.props?.['bDir'], undefined, '壳不写截面方向 bDir/hDir')
 
-  assert.equal(isSupportedByDefaultRules('slab'), true)
-  assert.equal(isSupportedByDefaultRules('wall'), true)
-  assert.equal(isSupportedByDefaultRules('beam'), true)
+  assert.equal(isSupportedByDefaultRules('surface'), true)
+  assert.equal(isSupportedByDefaultRules('surface'), true)
+  assert.equal(isSupportedByDefaultRules('frame'), true)
 })
 
 test('派生：墙 → shell4，材料给了 ν 时用材料值，不被 0.2 覆盖', () => {
@@ -793,7 +793,7 @@ test('派生：墙 → shell4，材料给了 ν 时用材料值，不被 0.2 覆
     members: [
       {
         id: 1,
-        kind: 'wall',
+        kind: 'surface',
         sectionId: 8,
         materialId: 6,
         points: [
@@ -821,7 +821,7 @@ test('派生：板/墙缺 corners 时显式失败，不用 points + 宽度方向
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 7,
         materialId: 6,
         points: [
@@ -842,7 +842,7 @@ test('派生：points 与 corners 不一致时显式失败（壳结点与端点�
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 7,
         materialId: 6,
         // 相邻角点（应为对角 corners[0] / corners[2]）：壳结点与 points 锚点会错位。
@@ -865,7 +865,7 @@ test('派生：corners 相邻点重合 / 共线时显式失败（不退化成零
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 7,
         materialId: 6,
         points: [
@@ -887,7 +887,7 @@ test('派生：corners 相邻点重合 / 共线时显式失败（不退化成零
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 7,
         materialId: 6,
         points: [
@@ -915,7 +915,7 @@ test('派生：板/墙截面缺 params.thickness 时显式失败，不按 b/h �
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 5,
         materialId: 6,
         points: [SLAB_CORNERS[0], SLAB_CORNERS[2]],
@@ -938,7 +938,7 @@ test('派生：板/墙截面厚度非正 / NaN 时显式失败', () => {
       members: [
         {
           id: 1,
-          kind: 'slab',
+          kind: 'surface',
           sectionId: 9,
           materialId: 6,
           points: [SLAB_CORNERS[0], SLAB_CORNERS[2]],
@@ -959,7 +959,7 @@ test('派生：shell4 的 points 必须恰好是两个对角角点（4 个会被
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 7,
         materialId: 6,
         points: SLAB_CORNERS,
@@ -1013,17 +1013,17 @@ function rectangularVirtualModel(width: number, height: number, patch: Partial<S
     members: [
       {
         id: 1,
-        kind: 'slab',
-        behavior: 'load-only',
+        kind: 'surface',
+        surface: { behavior: 'none' },
         sectionId: 8,
         materialId: 6,
         points: [corners[0], corners[2]],
         corners,
       },
-      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[0], corners[1]] },
-      { id: 3, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[1], corners[2]] },
-      { id: 4, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[2], corners[3]] },
-      { id: 5, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[3], corners[0]] },
+      { id: 2, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[0], corners[1]] },
+      { id: 3, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[1], corners[2]] },
+      { id: 4, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[2], corners[3]] },
+      { id: 5, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[3], corners[0]] },
     ],
     ...patch,
   }
@@ -1103,14 +1103,14 @@ test('load-only：只被虚面用到的孤立结点被剔除（不带进刚度�
     members: [
       {
         id: 1,
-        kind: 'slab',
-        behavior: 'load-only',
+        kind: 'surface',
+        surface: { behavior: 'none' },
         sectionId: 8,
         materialId: 6,
         points: [VIRTUAL_CORNERS[0], VIRTUAL_CORNERS[2]],
         corners: VIRTUAL_CORNERS,
       },
-      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[0], VIRTUAL_CORNERS[1]] },
+      { id: 2, kind: 'frame', sectionId: 5, materialId: 6, points: [VIRTUAL_CORNERS[0], VIRTUAL_CORNERS[1]] },
     ],
   }
   const result = deriveAnalysisModel(model)
@@ -1127,23 +1127,39 @@ test('load-only：只被虚面用到的孤立结点被剔除（不带进刚度�
   )
 })
 
-test('load-only：用在杆件上 / behavior 未知时派生层显式失败（不静默按 structural）', () => {
+test('surface.behavior：只导荷面用在框架上 / 旧 behavior 字段 → 派生层显式失败（不静默）', () => {
   const base = virtualSlabModel()
   const loadOnlyBeam: StructModel = {
     ...base,
     members: base.members.map((member) =>
-      member.id === 2 ? { ...member, behavior: 'load-only' } : member,
+      member.id === 2 ? { ...member, surface: { behavior: 'none' } } : member,
     ),
   }
-  assert.throws(() => deriveAnalysisModel(loadOnlyBeam), /member-behavior-not-applicable[\s\S]*只对板 \/ 墙/)
+  assert.throws(
+    () => deriveAnalysisModel(loadOnlyBeam),
+    /member-surface-behavior-not-applicable[\s\S]*只对 kind=surface 有意义/,
+  )
+
+  // v4 的 `behavior` 字段已删除：迁移是唯一入口。运行时仍带它 = 文档没迁移，
+  // 静默丢弃会丢掉"只导荷"的意图。
+  const legacy = {
+    ...base,
+    members: base.members.map((member) =>
+      member.id === 2 ? { ...member, behavior: 'load-only' } : member,
+    ),
+  } as unknown as StructModel
+  assert.throws(() => deriveAnalysisModel(legacy), /member-behavior-removed[\s\S]*migrateProjectDocument/)
 
   const unknown = {
     ...base,
     members: base.members.map((member) =>
-      member.id === 2 ? { ...member, behavior: 'no-stiffness' } : member,
+      member.id === 1 ? { ...member, surface: { behavior: 'no-stiffness' } } : member,
     ),
   } as unknown as StructModel
-  assert.throws(() => deriveAnalysisModel(unknown), /member-behavior-unknown[\s\S]*structural \/ load-only/)
+  assert.throws(
+    () => deriveAnalysisModel(unknown),
+    /surface-behavior-unknown[\s\S]*shell \/ plate \/ membrane \/ none/,
+  )
 })
 
 test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（行为切换语义明确）', () => {
@@ -1151,9 +1167,12 @@ test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（
   const structural: StructModel = {
     ...base,
     sections: [BEAM_SECTION, SLAB_SECTION],
-    members: base.members.map((member) =>
-      member.id === 1 ? { ...member, behavior: 'structural', sectionId: 7 } : member,
-    ),
+    members: base.members.map((member) => {
+      if (member.id !== 1) return member
+      // 切换成 shell：把只导荷的 surface.behavior='none' 去掉，走缺省 shell。
+      const { surface: _surface, ...rest } = member
+      return { ...rest, sectionId: 7 }
+    }),
   }
   const shell = deriveAnalysisModel(structural)
   const virtual = deriveAnalysisModel(base)
@@ -1196,7 +1215,7 @@ test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（
       member.id === 1
         ? {
             id: 1,
-            kind: 'slab',
+            kind: 'surface',
             sectionId: 7,
             materialId: 6,
             points: [SLAB_CORNERS[0], SLAB_CORNERS[2]],
@@ -1480,8 +1499,8 @@ test('导荷：相邻两块虚面共享一根梁时逐条累加（同一梁上�
     members: [
       {
         id: 1,
-        kind: 'slab',
-        behavior: 'load-only',
+        kind: 'surface',
+        surface: { behavior: 'none' },
         sectionId: 8,
         materialId: 6,
         points: [cornersA[0], cornersA[2]],
@@ -1489,21 +1508,21 @@ test('导荷：相邻两块虚面共享一根梁时逐条累加（同一梁上�
       },
       {
         id: 2,
-        kind: 'slab',
-        behavior: 'load-only',
+        kind: 'surface',
+        surface: { behavior: 'none' },
         sectionId: 8,
         materialId: 6,
         points: [cornersB[0], cornersB[2]],
         corners: cornersB,
       },
-      { id: 3, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
-      { id: 4, kind: 'beam', sectionId: 5, materialId: 6, points: [[6, 0, 0], [12, 0, 0]] },
-      { id: 5, kind: 'beam', sectionId: 5, materialId: 6, points: [[12, 0, 0], [12, 4, 0]] },
-      { id: 6, kind: 'beam', sectionId: 5, materialId: 6, points: [[12, 4, 0], [6, 4, 0]] },
-      { id: 7, kind: 'beam', sectionId: 5, materialId: 6, points: [[6, 4, 0], [0, 4, 0]] },
-      { id: 8, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 4, 0], [0, 0, 0]] },
+      { id: 3, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
+      { id: 4, kind: 'frame', sectionId: 5, materialId: 6, points: [[6, 0, 0], [12, 0, 0]] },
+      { id: 5, kind: 'frame', sectionId: 5, materialId: 6, points: [[12, 0, 0], [12, 4, 0]] },
+      { id: 6, kind: 'frame', sectionId: 5, materialId: 6, points: [[12, 4, 0], [6, 4, 0]] },
+      { id: 7, kind: 'frame', sectionId: 5, materialId: 6, points: [[6, 4, 0], [0, 4, 0]] },
+      { id: 8, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 4, 0], [0, 0, 0]] },
       // 共享的中间梁：A 的右边、B 的左边。
-      { id: 9, kind: 'beam', sectionId: 5, materialId: 6, points: [[6, 0, 0], [6, 4, 0]] },
+      { id: 9, kind: 'frame', sectionId: 5, materialId: 6, points: [[6, 0, 0], [6, 4, 0]] },
     ],
     patterns: [
       {
@@ -1596,17 +1615,17 @@ test('导荷（虚墙 local-z）：法向面荷载按边投影到梁/柱，合�
     members: [
       {
         id: 1,
-        kind: 'wall',
-        behavior: 'load-only',
+        kind: 'surface',
+        surface: { behavior: 'none' },
         sectionId: 8,
         materialId: 6,
         points: [corners[0], corners[2]],
         corners,
       },
-      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[0], corners[1]] },
-      { id: 3, kind: 'column', sectionId: 5, materialId: 6, points: [corners[1], corners[2]] },
-      { id: 4, kind: 'beam', sectionId: 5, materialId: 6, points: [corners[2], corners[3]] },
-      { id: 5, kind: 'column', sectionId: 5, materialId: 6, points: [corners[3], corners[0]] },
+      { id: 2, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[0], corners[1]] },
+      { id: 3, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[1], corners[2]] },
+      { id: 4, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[2], corners[3]] },
+      { id: 5, kind: 'frame', sectionId: 5, materialId: 6, points: [corners[3], corners[0]] },
     ],
   }
   const q = -2500
@@ -1684,7 +1703,7 @@ test('导荷（双向板 + 变截面梁）：桩号与导荷折点取并集，�
       member.id === 2
         ? {
             id: 2,
-            kind: 'beam',
+            kind: 'frame',
             materialId: 6,
             points: member.points,
             taper: {
@@ -1723,7 +1742,7 @@ test('导荷：切分结点按 nodeKey 与既有结点合并（柱端落在梁�
     ...base,
     members: [
       ...base.members,
-      { id: 6, kind: 'column', sectionId: 5, materialId: 6, points: [[2, 0, 0], [2, 0, 3]] },
+      { id: 6, kind: 'frame', sectionId: 5, materialId: 6, points: [[2, 0, 0], [2, 0, 3]] },
     ],
   }
   const result = deriveAnalysisModel({ ...model, ...surfaceCase(-10_000) })
@@ -1751,8 +1770,8 @@ test('导荷：单构件切分超过 8 段时显式失败（不静默少切、�
   // 这是"共边虚面数量线性推高段数"的最短构造；派生必须显式失败。
   const wall = (id: number, width: number): StructMember => ({
     id,
-    kind: 'wall',
-    behavior: 'load-only',
+    kind: 'surface',
+    surface: { behavior: 'none' },
     sectionId: 8,
     materialId: 6,
     points: [
@@ -1773,13 +1792,13 @@ test('导荷：单构件切分超过 8 段时显式失败（不静默少切、�
     const to = chain[index + 1]
     if (from === undefined || to === undefined) continue
     // 底边与顶边的梁链（z = 0 / z = 8）。
-    members.push({ id: 100 + index, kind: 'beam', sectionId: 5, materialId: 6, points: [[from, 0, 0], [to, 0, 0]] })
-    members.push({ id: 200 + index, kind: 'beam', sectionId: 5, materialId: 6, points: [[from, 0, 8], [to, 0, 8]] })
+    members.push({ id: 100 + index, kind: 'frame', sectionId: 5, materialId: 6, points: [[from, 0, 0], [to, 0, 0]] })
+    members.push({ id: 200 + index, kind: 'frame', sectionId: 5, materialId: 6, points: [[from, 0, 8], [to, 0, 8]] })
   }
   // 每块墙的两条竖边各一根柱：x = 0（四块共用）、5、6、7、7.5。
   const columnXs = [0, 5, 6, 7, 7.5]
   for (const [index, x] of columnXs.entries()) {
-    members.push({ id: 300 + index, kind: 'column', sectionId: 5, materialId: 6, points: [[x, 0, 0], [x, 0, 8]] })
+    members.push({ id: 300 + index, kind: 'frame', sectionId: 5, materialId: 6, points: [[x, 0, 0], [x, 0, 8]] })
   }
   const model: StructModel = {
     name: '四块虚墙共用一根柱',
@@ -1828,25 +1847,48 @@ test('导荷：非矩形虚面显式失败（矩形公式不能套到斜四边�
   )
 })
 
-test('派生：支撑 / 桁架杆 / 基础仍显式拒绝（不按 frame3d / shell4 偷算）', () => {
-  for (const kind of ['brace', 'truss', 'foundation'] as const) {
-    const model: StructModel = {
-      name: kind,
-      sections: [BEAM_SECTION],
-      materials: [C30],
-      members: [
-        { id: 1, kind, sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
-      ],
-    }
-    assert.throws(() => deriveAnalysisModel(model), /不支持构件类型/, `${kind} 必须被拒绝`)
-    assert.equal(isSupportedByDefaultRules(kind), false)
+test('派生：体块 fail-closed、未知种类显式拒绝；框架按 frame3d 派生（ADR-0028）', () => {
+  // 4 → 5：brace/truss 不再是独立 kind（迁移成 frame + 两端释放），所以这里
+  // 只保留两条仍然成立的边界：solid 在 P1 fail-closed、未知 kind 显式拒绝。
+  const solid: StructModel = {
+    name: 'solid',
+    sections: [BEAM_SECTION],
+    materials: [C30],
+    members: [
+      { id: 1, kind: 'solid', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
+    ],
   }
+  assert.throws(() => deriveAnalysisModel(solid), /solid-not-implemented/, 'solid 必须 fail-closed')
+  assert.equal(isSupportedByDefaultRules('solid'), false)
+
+  const unknown = {
+    name: 'unknown',
+    sections: [BEAM_SECTION],
+    materials: [C30],
+    members: [
+      { id: 1, kind: 'truss', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
+    ],
+  } as unknown as StructModel
+  assert.throws(() => deriveAnalysisModel(unknown), /不支持构件种类/, '未知 kind 必须被拒绝')
+
+  // 同一根一维构件在新 schema 下就是 frame，按 frame3d 派生。
+  const frame: StructModel = {
+    name: 'frame',
+    sections: [BEAM_SECTION],
+    materials: [C30],
+    members: [
+      { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
+    ],
+  }
+  assert.equal(deriveAnalysisModel(frame).model.elements[0]?.type, 'frame3d')
+  assert.equal(isSupportedByDefaultRules('frame'), true)
+  assert.equal(isSupportedByDefaultRules('surface'), true)
 })
 
 test('派生：可自定义规则（例如把板映射到自定义单元类型与属性）', () => {
   const rules: DerivationRules = {
     ...DEFAULT_RULES,
-    elementTypeFor: (member) => (member.kind === 'slab' ? 'shell4' : 'frame3d'),
+    elementTypeFor: (member) => (member.kind === 'surface' ? 'shell4' : 'frame3d'),
     propsFor: (_member, { section }) => ({
       section: section.name,
       b: 0.2,
@@ -1872,7 +1914,7 @@ test('派生：frame3d 要求恰好 2 个控制点，3/4 个不再拖到求解�
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 5,
         materialId: 6,
         points: [
@@ -1892,7 +1934,7 @@ test('派生：坐标必须是有限数值，NaN 不会静默通过', () => {
     sections: [BEAM_SECTION],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 4], [Number.NaN, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [Number.NaN, 0, 4]] },
     ],
   }
   assert.throws(() => deriveAnalysisModel(model), /第 2 个控制点必须是 3 个有限数值/)
@@ -1903,7 +1945,7 @@ test('派生：points 为 null 时抛可操作错误，不是原生 TypeError', 
     name: '坏 points',
     sections: [BEAM_SECTION],
     materials: [C30],
-    members: [{ id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: null }],
+    members: [{ id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: null }],
   } as unknown as StructModel
   assert.throws(() => deriveAnalysisModel(model), /构件 1.*points 必须是数组/)
 })
@@ -1921,7 +1963,7 @@ test('派生：控制点不足时显式失败', () => {
     name: '坏构件',
     sections: [BEAM_SECTION],
     materials: [C30],
-    members: [{ id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 0]] }],
+    members: [{ id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 0]] }],
   }
   assert.throws(() => deriveAnalysisModel(model), /至少需要两个控制点/)
 })
@@ -1931,7 +1973,7 @@ test('派生：两个控制点重合时无法确定截面方向', () => {
     () =>
       defaultSectionFrame({
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         points: [
           [0, 0, 0],
           [0, 0, 0],
@@ -1956,8 +1998,8 @@ test('坐标量化：跨量化边界的两点不合并，即使欧氏距离小�
     sections: [BEAM_SECTION],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0.0000004, 0, 0], [6, 0, 0]] },
-      { id: 2, kind: 'beam', sectionId: 5, materialId: 6, points: [[0.0000006, 0, 0], [6, 1, 0]] },
+      { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0.0000004, 0, 0], [6, 0, 0]] },
+      { id: 2, kind: 'frame', sectionId: 5, materialId: 6, points: [[0.0000006, 0, 0], [6, 1, 0]] },
     ],
   }
   const result = deriveAnalysisModel(model)
@@ -2048,7 +2090,7 @@ function cfstModel(memberMaterialId: number, steelE = CFST_STEEL.E): StructModel
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         sectionId: CFST_SECTION.id,
         materialId: memberMaterialId,
         points: [
@@ -3136,7 +3178,7 @@ test('派生：arc-length + 板/墙 → 派生共旋壳，且不再有"板墙是
     withCaseAnalysis(
       slabModel({
         analysisConfig: {
-          discretization: { segmentsPerMember: 1 },
+          discretization: {},
           assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
         },
       }),
@@ -3249,7 +3291,7 @@ test('派生：板/墙只在 nonlinear-static / arc-length 下换共旋壳，其
   // 但 p-delta 的二阶效应来自线性刚度 + 几何刚度 K_g 迭代，不能换成共旋壳。
   const slab = {
     id: 1,
-    kind: 'slab' as const,
+    kind: 'surface' as const,
     sectionId: 1,
     materialId: 1,
     points: [
@@ -3286,7 +3328,7 @@ test('派生：nonlinear-static 且 3 个控制点 → 与 frame3d 同样显式�
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 5,
         materialId: 6,
         points: [
@@ -3452,7 +3494,7 @@ function taperedCantilever(
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         materialId: 21,
         points: [
           [0, 0, 0],
@@ -3597,7 +3639,7 @@ test('变截面：中间结点走 nodeKey 合并（与其它构件端点重合�
       ...base.members,
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 4,
         materialId: 21,
         points: [
@@ -3691,7 +3733,7 @@ test('变截面：支座与结点荷载仍锚在首段/末段端结点', () => {
 
 test('变截面：不支持的输入显式失败，不静默按常截面算', () => {
   const cases: { label: string; patch: Record<string, unknown>; pattern: RegExp }[] = [
-    { label: '板/墙没有沿杆长', patch: { kind: 'slab' }, pattern: /taper-member-kind-unsupported/ },
+    { label: '板/墙没有沿杆长', patch: { kind: 'surface' }, pattern: /taper-member-kind-unsupported/ },
     { label: 'taperSegments=0', patch: { taperSegments: 0 }, pattern: /taper-segments-invalid/ },
     { label: 'taperSegments=65', patch: { taperSegments: 65 }, pattern: /taper-segments-invalid/ },
     { label: 'taperSegments=2.5', patch: { taperSegments: 2.5 }, pattern: /taper-segments-invalid/ },
@@ -3829,7 +3871,7 @@ function restraintCantilever(support: Support): StructModel {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 2,
         materialId: 3,
         points: [
@@ -4131,7 +4173,7 @@ function timeSeriesDocument(
       } as unknown as DocumentLoadCase,
     ],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -4526,7 +4568,7 @@ test('派生：nonlinear-static 且模型含板/墙 → 板墙派生共旋壳、
     withCaseAnalysis(
       slabModel({
         analysisConfig: {
-          discretization: { segmentsPerMember: 1 },
+          discretization: {},
           assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
         },
       }),
@@ -4550,7 +4592,7 @@ test('派生：linear 下板墙仍是线性壳、两种分析类型都不再产�
   const linear = deriveAnalysisModel(
     slabModel({
       analysisConfig: {
-        discretization: { segmentsPerMember: 1 },
+        discretization: {},
         assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
       },
     }),
@@ -4573,7 +4615,7 @@ test('派生：nonlinear-static 下板/墙带温度荷载 → 显式失败，文
   const document = withCaseAnalysis(
     slabModel({
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
     patterns: [
@@ -4659,7 +4701,7 @@ function orientedCantilever(member: Record<string, unknown> = {}): StructModel {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 31,
         materialId: 32,
         points: [
@@ -4866,7 +4908,7 @@ test('截面朝向：beta 与 principalAngle 相加（非对称角钢，用 sect
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 33,
         materialId: 32,
         points: [
@@ -4971,7 +5013,7 @@ test('截面朝向 / 刚臂：非法 beta、offsets、板墙上的字段在派�
         DEFAULT_RULES.propsFor(
           {
             id: 9,
-            kind: 'slab',
+            kind: 'surface',
             points: [
               [0, 0, 0],
               [1, 0, 0],
@@ -4985,7 +5027,7 @@ test('截面朝向 / 刚臂：非法 beta、offsets、板墙上的字段在派�
             analysisType: 'linear',
           },
         ),
-      /板 \/ 墙/,
+      /面没有/,
     )
   }
 })
@@ -5004,7 +5046,7 @@ test('共旋单元：形状公式给出的斜主轴（angle）在派生期就被
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 41,
         materialId: 32,
         points: [
@@ -5014,7 +5056,7 @@ test('共旋单元：形状公式给出的斜主轴（angle）在派生期就被
       },
     ],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,
@@ -5311,7 +5353,7 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         name: 'C1',
         sectionId: 4,
         materialId: 6,
@@ -5322,7 +5364,7 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         name: 'C2',
         sectionId: 4,
         materialId: 6,
@@ -5333,7 +5375,7 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
       },
       {
         id: 3,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 5,
         materialId: 6,
@@ -5365,7 +5407,7 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
       { name: '基本组合', kind: 'linear-add', factors: { 温度工况: 1 } },
     ],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -5769,7 +5811,7 @@ function lineLoadOnBeam(direction: LoadDirection): StructModel {
     sections: [BEAM_SECTION],
     materials: [C30],
     members: [
-      { id: 1, kind: 'beam', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
+      { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
     patterns: [
       {
@@ -5852,7 +5894,7 @@ function betaAngleProps(options: {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 35,
         materialId: 32,
         points: [
@@ -5958,7 +6000,7 @@ function plateWithCorners(
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 7,
         materialId: 6,
         points: [corners[0], corners[2]],
@@ -5981,7 +6023,7 @@ function wallWithCorners(
     members: [
       {
         id: 1,
-        kind: 'wall',
+        kind: 'surface',
         sectionId: 7,
         materialId: 6,
         points: [corners[0], corners[2]],
@@ -6217,9 +6259,9 @@ function stagedCantilever(): StructModel {
     sections: [STAGE_SECTION],
     materials: [STAGE_MATERIAL],
     members: [
-      { id: 1, kind: 'beam', sectionId: 4, materialId: 6, points: [[0, 0, 0], [3, 0, 0]] },
-      { id: 2, kind: 'beam', sectionId: 4, materialId: 6, points: [[3, 0, 0], [6, 0, 0]] },
-      { id: 3, kind: 'beam', sectionId: 4, materialId: 6, points: [[6, 0, 0], [9, 0, 0]] },
+      { id: 1, kind: 'frame', sectionId: 4, materialId: 6, points: [[0, 0, 0], [3, 0, 0]] },
+      { id: 2, kind: 'frame', sectionId: 4, materialId: 6, points: [[3, 0, 0], [6, 0, 0]] },
+      { id: 3, kind: 'frame', sectionId: 4, materialId: 6, points: [[6, 0, 0], [9, 0, 0]] },
     ],
     supports: [
       { id: 7, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
@@ -6436,7 +6478,7 @@ test('阶段派生：stage-island——第 2 阶段新增构件与已建结构�
       ...stagedCantilever(),
       members: [
         ...stagedCantilever().members,
-        { id: 4, kind: 'beam', sectionId: 4, materialId: 6, points: [[10, 0, 0], [12, 0, 0]] },
+        { id: 4, kind: 'frame', sectionId: 4, materialId: 6, points: [[10, 0, 0], [12, 0, 0]] },
       ],
     },
     [
@@ -6533,7 +6575,7 @@ function portalFrameWithExtraColumnFirst(): StructModel {
     members: [
       {
         id: 4,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 4,
         materialId: 6,
         points: [
@@ -6597,7 +6639,7 @@ test('派生：target 引用不存在的构件 → 显式失败并列出可用�
       const message = error instanceof Error ? error.message : String(error)
       assert.match(message, /timeseries-target-member-missing/)
       assert.match(message, /可用构件/)
-      assert.match(message, /#1 column/)
+      assert.match(message, /#1 frame/)
       return true
     },
   )
