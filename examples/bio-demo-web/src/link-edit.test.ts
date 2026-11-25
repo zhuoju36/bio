@@ -41,7 +41,7 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: SECTION.id,
         materialId: C30.id,
         points: [
@@ -58,7 +58,7 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
     ...overrides,
@@ -361,7 +361,7 @@ test('Link：action / 请求体 / 当前文档有 error 时拒绝写入', () => 
       ...broken.members,
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: SECTION.id,
         materialId: C30.id,
         points: [

@@ -52,7 +52,7 @@ function baseDocument(links?: readonly DocumentLink[]): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: SECTION.id,
         materialId: C30.id,
@@ -71,7 +71,7 @@ function baseDocument(links?: readonly DocumentLink[]): ProjectDocument {
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -368,7 +368,7 @@ test('Link：新建模型可带初始 links，nextId 缺省时把高水位顶到
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: SECTION.id,
         materialId: C30.id,
         points: [

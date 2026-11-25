@@ -29,8 +29,8 @@ import {
   COMBINATION_KINDS,
   isCombinationCategory,
   CONVENTIONS,
+  DEFAULT_SURFACE_BEHAVIOR,
   FORMAT_VERSION,
-  FRAME_MEMBER_KINDS,
   GROUND_MOTION_DOFS,
   NONLINEAR_SOLUTIONS,
   LOAD_CASE_KINDS,
@@ -38,12 +38,12 @@ import {
   MATERIAL_KINDS,
   MAX_MODAL_COUNT,
   MAX_TIME_SERIES_POINTS,
-  MEMBER_BEHAVIORS,
   MEMBER_ENDS,
   MEMBER_KINDS,
   NODE_SNAP_TOLERANCE,
   NOT_IMPLEMENTED_PATTERN_KINDS,
   SHELL_THICKNESS_PARAM,
+  SURFACE_BEHAVIORS,
   SPECTRUM_METHODS,
   SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESETS,
@@ -55,13 +55,15 @@ import {
   TAPER_STATION_MAX,
   TAPER_TOTAL_SEGMENTS_MAX,
   isGroundMotionDof,
-  isFrameMemberKind,
+  isFrameKind,
   isNotImplementedCaseType,
-  isShellMemberKind,
+  isSurfaceBehavior,
+  isSurfaceKind,
   isSupportAxesShape,
   isTimeSeriesKind,
   nodeKey,
   supportAxesResiduals,
+  surfaceBehaviorOf,
 } from './document.ts'
 import type {
   CaseType,
@@ -1443,16 +1445,16 @@ function checkMemberPlasticHinge(
   if (raw === undefined) return false
 
   const label = `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）`
-  const frameMember = member.kind === 'beam' || member.kind === 'column'
+  const frameMember = isFrameKind(member.kind)
   const nonlinear = analysisType === 'nonlinear-static'
 
   if (!frameMember) {
     add(
       'member-plastic-hinge-not-applicable',
-      `${label} 声明了 plasticHinge（集中塑性铰），但塑性铰只对梁 / 柱有意义：` +
-        '板 / 墙派生 shell4，壳单元没有集中塑性铰，支撑 / 桁架杆的默认派生规则也不支持。' +
+      `${label} 声明了 plasticHinge（集中塑性铰），但塑性铰只对框架（kind=frame）有意义：` +
+        '面派生 shell4 或只导荷，体块 P1 fail-closed，都没有集中塑性铰。' +
         '静默忽略会让用户以为那根构件已经设了铰，实际按弹性算。请删除 plasticHinge，' +
-        '或把构件改成梁 / 柱。',
+        '或把构件改成 frame。',
       'error',
       member.id,
     )
@@ -1602,6 +1604,16 @@ function hasNonzeroOffset(offsets: Readonly<Record<string, unknown>>): boolean {
 }
 
 /**
+ * 构件是否是"只导荷的面"（`surface.behavior = 'none'`）：不派生单元、不参与刚度。
+ *
+ * 文档层多处（自重密度、阶段激活、时程目标）都要按它区分；集中一份判定，
+ * 避免各处把 `surface.behavior` 的解释写两遍而漂移。
+ */
+function isLoadOnlyDocumentMember(member: DocumentMember): boolean {
+  return isSurfaceKind(member.kind) && surfaceBehaviorOf(member) === 'none'
+}
+
+/**
  * 校验结构项目文档的自洽性。
  *
  * 检查范围：格式与约定版本、顶层/嵌套形状、id 正整数与分配水位、引用完整性、
@@ -1633,18 +1645,17 @@ export function validateProjectDocument(
     return report()
   }
 
-  // ── 格式版本：支持不了就立即拒绝，不按当前结构猜着读 ────────────────
-  // v3 → v4 是**破坏性**变更（ADR-0024）：工况从"模型级分析类型 + 按 id 引用样式"
-  // 变成"每工况自带类型与专属参数、按名字引用"。**不提供迁移**——把旧文档
-  // 静默解释成"全部 linear-static"会把"我不知道这是什么"伪装成确定的语义，
-  // 那比打不开危险得多。所以旧版本在这里显式拒绝。
+  // ── 格式版本：校验器只接受**当前写入版本**，不猜着读 ──────────────
+  // v4 文档必须先在加载入口过 `migrateProjectDocument`（读 4 | 5、写 5，
+  // ADR-0028）。校验器不自己迁移：迁移只有一个实现，校验保持纯只读；
+  // 否则"校验器认 v4、加载器不迁移"会形成一个能算出结果的中间态。
   if (doc.formatVersion !== FORMAT_VERSION) {
     add(
       'format-version-unsupported',
-      `文档格式版本 ${formatScalar(doc.formatVersion)} 不受支持（本程序支持 v${FORMAT_VERSION}）。` +
-        '请用 v4 文档；本项目不做向后兼容（ADR-0024：v3 → v4"工况即分析"是破坏性重构，' +
-        '不提供迁移——把旧文档静默当成 v4 会伪装出确定的语义，比打不开更危险）。' +
-        '旧文档需要在 v4 里重建：每条工况补上 type 与 spec，样式引用改成样式名。',
+      `文档格式版本 ${formatScalar(doc.formatVersion)} 不受支持（本程序写入 v${FORMAT_VERSION}，` +
+        '迁移入口可读 v4 | v5）。请先调用 migrateProjectDocument 把 v4 文档迁移到 v5' +
+        '（加载入口已自动迁移）；v3 及更早版本是破坏性变更（ADR-0024），需要重建。' +
+        '校验器不做迁移：它只校验"已经是当前版本"的文档，避免迁移出现第二个实现。',
       'error',
       'formatVersion',
     )
@@ -2196,28 +2207,28 @@ export function validateProjectDocument(
     }
   }
 
-  // ── 截面用途：壳（板/墙）还是杆件 ───────────────────────────────
+  // ── 截面用途：面（surface）还是框架（frame）────────────────────
   // 同一个截面被两种用途引用时，参数要求不同：
-  //  - 板/墙（壳）：需要 `params.thickness`（壳厚）；**不需要**形状的 b/h——
-  //    壳只用厚度，不按形状算 A/Iu/Iv/J；
-  //  - 梁/柱等（杆件）：需要形状参数（或 properties）算 A/Iu/Iv/J。
-  // 用途来自构件引用而不是截面自身字段：截面定义里没有"我是板截面"这种话，
+  //  - 面（surface）：需要 `params.thickness`（面厚度）；**不需要**形状的 b/h——
+  //    面只用厚度，不按形状算 A/Iu/Iv/J；
+  //  - 框架（frame）：需要形状参数（或 properties）算 A/Iu/Iv/J。
+  // 用途来自构件引用而不是截面自身字段：截面定义里没有"我是面截面"这种话，
   // 硬造一个字段就等于让用户维护两份真相。
   //
-  // `behavior: 'load-only'` 的虚面不派生壳，所以**不要求**壳厚；但它仍按"板/墙
-  // 截面"对待（不要求形状 b/h）——虚面不参与刚度，截面只是溯源信息。因此这里
-  // 分成两个集合：`shellSectionIds` 用于"形状参数豁免"的口径，
-  // `structuralShellSectionIds` 只装真正要派生 shell4 的板/墙，用于壳厚检查。
-  const shellSectionIds = new Set<number>()
-  const structuralShellSectionIds = new Set<number>()
+  // `surface.behavior = 'none'` 的面不派生单元，所以**不要求**厚度；但它仍按
+  // "面截面"对待（不要求形状 b/h）——它不参与刚度，截面只是溯源信息。因此这里
+  // 分成两个集合：`surfaceSectionIds` 用于"形状参数豁免"的口径，
+  // `structuralSurfaceSectionIds` 只装真正要派生 shell4 的面，用于厚度检查。
+  const surfaceSectionIds = new Set<number>()
+  const structuralSurfaceSectionIds = new Set<number>()
   const frameSectionIds = new Set<number>()
   for (const member of members) {
     if (typeof member.sectionId !== 'number') continue
-    if (isShellMemberKind(member.kind)) {
-      shellSectionIds.add(member.sectionId)
-      // 未知 behavior 会在构件循环里报 error；这里保守地按 structural 要求壳厚，
-      // 免得"坏 behavior 恰好绕过了只有壳才需要的检查"。
-      if (member.behavior !== 'load-only') structuralShellSectionIds.add(member.sectionId)
+    if (isSurfaceKind(member.kind)) {
+      surfaceSectionIds.add(member.sectionId)
+      // 未知 behavior 会在构件循环里报 error；这里保守地按 shell 要求厚度，
+      // 免得"坏 behavior 恰好绕过了只有面才需要的检查"。
+      if (surfaceBehaviorOf(member) !== 'none') structuralSurfaceSectionIds.add(member.sectionId)
     } else {
       frameSectionIds.add(member.sectionId)
     }
@@ -2244,21 +2255,21 @@ export function validateProjectDocument(
     const properties = section.properties
     const shape = section.shape
     const spec = typeof shape === 'string' ? BUILTIN_SECTION_SHAPES.get(shape) : undefined
-    const usesShell = shellSectionIds.has(section.id)
+    const usesSurface = surfaceSectionIds.has(section.id)
     const usesFrame = frameSectionIds.has(section.id)
-    // 只有**参与刚度**的板/墙才派生 shell4、才需要壳厚；load-only 虚面不派生单元，
-    // 壳厚对它没有意义（它只按 corners 定边导荷）。
-    const needsShellThickness = structuralShellSectionIds.has(section.id)
-    // 只被板/墙引用的截面按**壳口径**检查：需要 params.thickness，
-    // 不需要形状的 b/h（壳不按形状算 A/Iu/Iv/J，也不看 properties）。
-    // 被杆件引用、或谁都没引用时，保持原有形状参数检查——那两种情形下
-    // 文档作者仍可能拿它去算杆件截面，不能因为"暂时没人用"放宽。
-    const needsShapeParams = usesFrame || !usesShell
-    const shellOnly = usesShell && !usesFrame
+    // 只有**参与刚度**的面才派生 shell4、才需要厚度；`behavior = none` 的面不派生
+    // 单元，厚度对它没有意义（它只按 corners 定边导荷）。
+    const needsSurfaceThickness = structuralSurfaceSectionIds.has(section.id)
+    // 只被面引用的截面按**面口径**检查：需要 params.thickness，
+    // 不需要形状的 b/h（面不按形状算 A/Iu/Iv/J，也不看 properties）。
+    // 被框架引用、或谁都没引用时，保持原有形状参数检查——那两种情形下
+    // 文档作者仍可能拿它去算框架截面，不能因为"暂时没人用"放宽。
+    const needsShapeParams = usesFrame || !usesSurface
+    const surfaceOnly = usesSurface && !usesFrame
     // 有 properties 时形状只是个标签：派生走显式特性、不看参数。这种文档仍然能算，
     // 所以未知形状只报 warning；没有 properties 时未知形状等于"这条截面算不出来"，
     // 必须是 error，否则用户拿着一个"校验通过"的文档在求解时才炸。
-    // 例外：只被板/墙引用的截面——壳只用 params.thickness，形状名不影响能不能算。
+    // 例外：只被面引用的截面——面只用 params.thickness，形状名不影响能不能算。
     if (spec === undefined) {
       const computable = properties !== undefined && isRecord(properties)
       add(
@@ -2269,11 +2280,11 @@ export function validateProjectDocument(
             .join(' / ')}。` +
           (computable
             ? '该截面给出了 properties，仍可按显式特性计算；但形状名可能来自更新版本的文档，请升级程序或改正该值。'
-            : shellOnly
-              ? '该截面只被板/墙引用，壳派生只用 params.thickness、不按形状算特性，所以仍可计算；' +
+            : surfaceOnly
+              ? '该截面只被面构件引用，面派生只用 params.thickness、不按形状算特性，所以仍可计算；' +
                 '但形状名可能来自更新版本的文档，请升级程序或改正该值。'
               : '没有 properties 时无法按形状计算截面特性（A/Iu/Iv/J），派生会失败；请改正形状或直接给出 properties。'),
-        computable || shellOnly ? 'warning' : 'error',
+        computable || surfaceOnly ? 'warning' : 'error',
         section.id,
       )
     }
@@ -2308,24 +2319,24 @@ export function validateProjectDocument(
       )
     }
 
-    // 板 / 墙截面的壳厚度：与 properties 无关（壳不用 A/Iu/Iv/J），必须显式给出。
+    // 面构件的厚度：与 properties 无关（面不用 A/Iu/Iv/J），必须显式给出。
     // 口径与 `derive.ts` 的 `shellThickness` 一致——缺失就在打开文档时报出来，
     // 而不是等点了"运行分析"才炸。
     //
-    // **只对 behavior !== 'load-only' 的板/墙要求**：虚面不派生壳，按 task 的
-    // 语义它"只做荷载传递"，没有壳厚可言。同一个截面同时被结构板与虚面引用时
-    // （structuralShellSectionIds 命中）仍要求壳厚——那是结构板的真实需求。
-    if (needsShellThickness) {
+    // **只对 behavior !== 'none' 的面要求**：只导荷的面不派生单元，没有厚度可言。
+    // 同一个截面同时被结构面与只导荷面引用时（structuralSurfaceSectionIds 命中）
+    // 仍要求厚度——那是结构面的真实需求。
+    if (needsSurfaceThickness) {
       const params: unknown = section.params
       if (isRecord(params)) {
         const thickness = params[SHELL_THICKNESS_PARAM]
         if (thickness === undefined) {
           add(
             'section-thickness-missing',
-            `${label} 被行为为 structural 的板/墙构件引用（参与刚度、派生 shell4），但 params 缺少 ${SHELL_THICKNESS_PARAM}；` +
-              '壳单元需要显式壳厚度（米）。' +
-              '不要用形状的 b/h 推厚度——那隐含"板/墙必为矩形"的假设，对梯形墙/带洞口板就错了。' +
-              '若该板只做导荷（不参与刚度），请把构件的 behavior 改成 load-only，它就不需要壳厚。',
+            `${label} 被参与刚度的面构件引用（派生 shell4），但 params 缺少 ${SHELL_THICKNESS_PARAM}；` +
+              '面单元需要显式厚度（米）。' +
+              '不要用形状的 b/h 推厚度——那隐含"面必为矩形"的假设，对梯形面/带洞口面就错了。' +
+              '若该面只做导荷（不参与刚度），请把构件的 surface.behavior 改成 none，它就不需要厚度。',
             'error',
             section.id,
           )
@@ -2344,7 +2355,7 @@ export function validateProjectDocument(
         add(
           'section-thickness-missing',
           `${label} 的 params 不是对象（实际 ${describeValue(section.params)}），取不到壳厚度；` +
-            `行为为 structural 的板/墙截面需要 params.${SHELL_THICKNESS_PARAM}（米）。`,
+            `参与刚度的面截面需要 params.${SHELL_THICKNESS_PARAM}（米）。`,
           'error',
           section.id,
         )
@@ -2364,7 +2375,7 @@ export function validateProjectDocument(
           section.id,
         )
       } else {
-        // 只被板/墙引用的截面不要求形状尺寸：壳只用厚度。
+        // 只被面引用的截面不要求形状尺寸：面只用厚度。
         const missing = !needsShapeParams
           ? []
           : Object.entries(spec.params)
@@ -2393,9 +2404,9 @@ export function validateProjectDocument(
           )
         }
         // `thickness` 是壳的附加契约键（见 document.ts 的 SHELL_THICKNESS_PARAM），
-        // 被板/墙引用的截面允许它；其它形状不认识的键仍是"拼错"信号。
+        // 被面引用的截面允许它；其它形状不认识的键仍是"拼错"信号。
         const unknown = Object.keys(params).filter(
-          (key) => !Object.hasOwn(spec.params, key) && !(usesShell && key === SHELL_THICKNESS_PARAM),
+          (key) => !Object.hasOwn(spec.params, key) && !(usesSurface && key === SHELL_THICKNESS_PARAM),
         )
         if (unknown.length > 0) {
           add(
@@ -2566,52 +2577,90 @@ export function validateProjectDocument(
 
   // ── 构件：种类、几何、引用 ──────────────────────────────────────
   for (const member of members) {
-    if (!includesValue(MEMBER_KINDS, member.kind)) {
+    const kindKnown = includesValue(MEMBER_KINDS, member.kind)
+    if (!kindKnown) {
       add(
         'member-kind-unknown',
         `构件 ${formatScalar(member.id)} 的种类 ${describeValue(member.kind)} 不被本程序识别；` +
-          `可用值：${MEMBER_KINDS.join(' / ')}。请升级程序或修正该值。`,
+          `可用值：${MEMBER_KINDS.join(' / ')}。` +
+          '旧版本（v4）的 kind 由 migrateProjectDocument 机械迁移，校验器只认新值；' +
+          '若这是手改的文档，请改成几何维度（框架 / 面 / 体块）。',
         'warning',
         member.id,
       )
     }
 
-    // ── 构件的刚度行为（behavior）─────────────────────────────────
-    // 缺省 = structural；未知值必须是 error：派生会把未知值显式拒绝，
-    // 而"只读打开"时用户需要先看到是哪条字段坏了。
+    // ── 面的刚度行为（surface.behavior）─────────────────────────────
+    // 只有 surface 允许出现 surface 对象；缺省 = shell。未知值必须是 error：
+    // 派生会把未知值显式拒绝，而"只读打开"时用户需要先看到是哪条字段坏了。
     // 注意用 undefined 判定而不是 `??`：运行时可能来自新版本文档。
-    if (member.behavior !== undefined && !includesValue(MEMBER_BEHAVIORS, member.behavior)) {
+    const rawSurface: unknown = member.surface
+    let surfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
+    if (rawSurface !== undefined) {
+      if (!isSurfaceKind(member.kind)) {
+        add(
+          'member-surface-behavior-not-applicable',
+          `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却给出了 surface（面的刚度行为）；` +
+            'surface 只对 kind=surface 有意义。框架 / 体块没有"壳/板/膜/只导荷"这种刚度行为，' +
+            '静默忽略会让用户以为行为已经生效。请删除 surface，或把 kind 改成 surface。',
+          'error',
+          member.id,
+        )
+      } else if (!isRecord(rawSurface)) {
+        add(
+          'member-surface-behavior-invalid',
+          `构件 ${formatScalar(member.id)}（surface）的 surface 必须是对象 ` +
+            '`{ behavior?: \'shell\' | \'plate\' | \'membrane\' | \'none\' }`；' +
+            `实际 ${describeValue(rawSurface)}。省略 = behavior: shell。`,
+          'error',
+          member.id,
+        )
+      } else {
+        const behavior: unknown = rawSurface['behavior']
+        if (behavior === undefined) {
+          surfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
+        } else if (!isSurfaceBehavior(behavior)) {
+          add(
+            'member-surface-behavior-unknown',
+            `构件 ${formatScalar(member.id)}（surface）的 surface.behavior=` +
+              `${describeValue(behavior)} 不被本程序识别；可用值：${SURFACE_BEHAVIORS.join(' / ')}` +
+              '（省略 = shell）。behavior 决定面派生什么单元（或只导荷），未知值不能被静默当成默认值。',
+            'error',
+            member.id,
+          )
+          // 未知值仍按缺省往下走：后面的 corners / 厚度检查不该因为一条枚举错误而静默跳过。
+          surfaceBehavior = DEFAULT_SURFACE_BEHAVIOR
+        } else {
+          surfaceBehavior = behavior
+        }
+      }
+    }
+    // v4 的 `DocumentMember.behavior` 已删除：v5 文档里残留说明没迁移。
+    // 派生会显式失败（`member-behavior-removed`）；打开时也要能看到，不能静默。
+    if (Object.hasOwn(member, 'behavior')) {
+      // 断言说明：`behavior` 已从 `DocumentMember` 删除，类型上不存在；这里读的是
+      // 磁盘 / 手改数据里的运行时字段，只为把它写进可操作的消息。
+      const legacyBehavior = (member as unknown as Readonly<Record<string, unknown>>)['behavior']
       add(
-        'member-behavior-unknown',
-        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 behavior=` +
-          `${describeValue(member.behavior)} 不被本程序识别；可用值：${MEMBER_BEHAVIORS.join(' / ')}` +
-          '（省略 = structural）。behavior 决定构件是否参与刚度，未知值不能被静默当成默认值。',
-        'error',
+        'member-behavior-removed',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）仍带 v4 的 behavior=` +
+          `${describeValue(legacyBehavior)}；` +
+          "v5 删除了该字段（load-only 并入 surface.behavior = 'none'）。" +
+          '请用 migrateProjectDocument 迁移文档；静默丢弃会丢掉"只导荷"的意图。',
+        'warning',
         member.id,
       )
     }
-    // 杆件没有"虚面"概念：静默忽略会让用户以为这块"板"的荷载已经传给周边梁，
-    // 实际它仍会派生为 frame3d，结果看起来正常却少了一整块导荷。
-    if (member.behavior === 'load-only' && !isShellMemberKind(member.kind)) {
-      add(
-        'member-behavior-not-applicable',
-        `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明 behavior='load-only'；` +
-          'load-only（虚面）只对板 / 墙（slab / wall）有意义——杆件没有"面"，' +
-          '静默忽略这个字段会让用户以为它的荷载已经按导荷规则传下去了。' +
-          '请把 kind 改成 slab / wall，或删除 behavior（省略 = structural）。',
-        'error',
-        member.id,
-      )
-    }
-    // 虚面不派生单元：不需要 E / 材料密度 / 壳厚。后面的材料与自重检查要按它区分，
-    // 否则"只做导荷的板"会被要求补一个参与不了任何计算的 materialId。
-    const loadOnly = member.behavior === 'load-only'
+    // 只导荷的面（surface.behavior = 'none'）不派生单元：不需要 E / 材料密度 / 厚度。
+    // 后面的材料与自重检查要按它区分，否则"只做导荷的面"会被要求补一个参与不了
+    // 任何计算的 materialId。
+    const loadOnly = isSurfaceKind(member.kind) && surfaceBehavior === 'none'
 
     // ── 端部释放（releases）──────────────────────────────────────
     // 字段是 v4 的可选字段：缺省 = 两端刚接（老文档不需要任何迁移，见
     // DocumentMemberReleases 的格式兼容说明）。一旦给出就必须能被完整解释：
     //  - 写法（数组 / 分量 / 去重）与 IR 校验共用 `releases.ts` 的同一份规则；
-    //  - 只有 frame 类构件允许（板 / 墙 / 基础没有端部释放入口）；
+    //  - 只有 frame 允许（面 / 体块没有端部释放入口）；
     //  - 两端同名平动 / 扭转 → 机构；
     //  - 非线性 / 施工阶段对释放 fail-closed（IR 与适配层也会拦，但用户
     //    点"运行分析"之前就该在文档报告里看到）。
@@ -2639,21 +2688,21 @@ export function validateProjectDocument(
           releasedByEnd.set(end, parsed.dofs)
           hasAnyRelease = hasAnyRelease || parsed.present
         }
-        if (hasAnyRelease && !isFrameMemberKind(member.kind)) {
+        if (hasAnyRelease && !isFrameKind(member.kind)) {
           add(
             'member-release-type-unsupported',
             `${memberReleaseSubject.subject} 带了端部释放，但该构件种类没有端部释放入口；` +
-              `端部释放只支持杆系构件（${FRAME_MEMBER_KINDS.join(' / ')}——梁 / 柱 / 支撑 / 桁架杆）。` +
-              '板 / 墙派生 shell4，基础派生弹簧或实体单元，都没有"构件端部"这种语义。' +
+              '端部释放只支持框架（kind=frame）——面派生 shell4 或只导荷，体块 P1 fail-closed，' +
+              '都没有"构件端部"这种语义。' +
               '静默忽略会让用户以为铰接已经生效，实际仍按刚接计算、多出本不存在的弯矩。' +
-              '请删除 releases，或把 kind 改为梁 / 柱 / 支撑 / 桁架杆。',
+              '请删除 releases，或把 kind 改为 frame。',
             'error',
             member.id,
           )
         }
-        // 机构只对 frame 类构件判：非 frame 已经报过"类型不支持"，再报一条
+        // 机构只对 frame 判：非 frame 已经报过"类型不支持"，再报一条
         // 机构只会把用户引到错误的方向（与 IR 校验同一取舍）。
-        if (hasAnyRelease && isFrameMemberKind(member.kind)) {
+        if (hasAnyRelease && isFrameKind(member.kind)) {
           for (const issue of releaseMechanismIssues(
             releasedByEnd.get('i') ?? [],
             releasedByEnd.get('j') ?? [],
@@ -2691,16 +2740,16 @@ export function validateProjectDocument(
     // 一律报出来——"变截面没生效、实际按常截面算"是最危险的一类静默降级：
     // 结果看起来正常，却整根构件刚度都不对。
     if (member.taper !== undefined) {
-      // 只有梁 / 柱有"沿杆长变截面"的语义：板 / 墙派生 shell4（面没有杆长），
-      // 支撑 / 桁架杆需要只受轴力的单元（变截面还涉及轴向刚度的阶梯化，本期未接）。
-      if (member.kind !== 'beam' && member.kind !== 'column') {
+      // 只有框架（frame）有"沿杆长变截面"的语义：面派生 shell4 或只导荷
+      // （面没有杆长），体块 P1 fail-closed。
+      if (!isFrameKind(member.kind)) {
         add(
           'member-taper-not-applicable',
           `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明了 taper（变截面）；` +
-            '变截面只对梁 / 柱（beam / column）有意义——板 / 墙派生 shell4，' +
-            '没有"沿杆长变截面"，支撑 / 桁架杆的变截面本期不支持。' +
+            '变截面只对框架（kind=frame）有意义——面派生 shell4，没有"沿杆长变截面"，' +
+            '体块 P1 fail-closed。' +
             '静默忽略这个字段会让用户以为变截面已经生效，实际整根构件仍按常截面算。' +
-            '请把 kind 改成 beam / column，或删除 taper。',
+            '请把 kind 改成 frame，或删除 taper。',
           'error',
           member.id,
         )
@@ -2949,7 +2998,7 @@ export function validateProjectDocument(
 
     // ── 截面朝向（beta）与端部刚臂偏移（offsets）────────────────────
     // 两者都**影响求解结果**（beta 改变强轴方向、offsets 改变传力位置），
-    // 所以运行时值一旦给出就必须能被完整解释；坏值与"用在板/墙上"都是 error。
+    // 所以运行时值一旦给出就必须能被完整解释；坏值与"用在非 frame 构件上"都是 error。
     // 与几何非线性不兼容的原因见字段 JSDoc：共旋单元没有 Iyz 耦合、也没有刚臂。
     // 弧长法同样派生共旋单元，因此边界相同；文案要写清是哪条路径（见 nonlinearLabel）。
     const nonlinearAnalysis =
@@ -2964,12 +3013,12 @@ export function validateProjectDocument(
     // 所以由塑性铰检查给出针对性错误，这里跳过通用错误。
     const plasticHingeActive = checkMemberPlasticHinge(member, analysisType, add)
     if (member.beta !== undefined) {
-      if (isShellMemberKind(member.kind)) {
+      if (!isFrameKind(member.kind)) {
         add(
-          'member-beta-on-shell',
+          'member-beta-not-applicable',
           `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）给出了 beta（绕自身轴转角），` +
-            '但板 / 墙的朝向由四个角点的顺序决定，没有"绕杆轴转"的自由度；' +
-            '静默忽略会让用户以为板已经转过。请改用 corners 的顺序表达朝向，或删除 beta。',
+            '但只有框架有"绕杆轴转"的自由度；面的朝向由四个角点的顺序决定，体块 P1 fail-closed。' +
+            '静默忽略会让用户以为截面已经转过。请改用 corners 的顺序表达朝向，或删除 beta。',
           'error',
           member.id,
         )
@@ -2995,12 +3044,12 @@ export function validateProjectDocument(
     }
     if (member.offsets !== undefined) {
       const offsets: unknown = member.offsets
-      if (isShellMemberKind(member.kind)) {
+      if (!isFrameKind(member.kind)) {
         add(
-          'member-offsets-on-shell',
+          'member-offsets-not-applicable',
           `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）给出了 offsets（端部刚臂偏移），` +
-            '但板 / 墙没有"构件端面相对节点"的刚臂语义；静默忽略会让用户以为偏心已经生效。' +
-            '请删除 offsets（板 / 墙的几何与偏心由 corners 表达）。',
+            '但只有框架有"构件端面相对节点"的刚臂语义；静默忽略会让用户以为偏心已经生效。' +
+            '请删除 offsets（面的几何与偏心由 corners 表达）。',
           'error',
           member.id,
         )
@@ -3101,19 +3150,19 @@ export function validateProjectDocument(
       }
     }
 
-    // ── 板 / 墙的四角点（壳单元 4 个结点 / 虚面导荷的四条边）─────────
-    // 壳需要 4 个结点，而 points 契约只有两个角点；corners 是唯一几何来源
+    // ── 面的四角点（面单元 4 个结点 / 只导荷面的四条边）──────────────
+    // 面需要 4 个结点，而 points 契约只有两个角点；corners 是唯一几何来源
     // （不用"宽度方向"推——那隐含矩形假设）。这里的检查口径与 `derive.ts` 的
     // `shellCorners` 保持一致：文档层先报出来，用户不必等点"运行分析"才看到。
     //
-    // load-only 虚面同样需要 corners：它不派生壳，但导荷要由四个角点定义四条边，
-    // 才能把面荷载换算到周边梁上。所以检查保留，只是文案不同。
-    if (isShellMemberKind(member.kind)) {
+    // surface.behavior = 'none' 的面同样需要 corners：它不派生单元，但导荷要由
+    // 四个角点定义四条边，才能把面荷载换算到周边框架上。所以检查保留，只是文案不同。
+    if (isSurfaceKind(member.kind)) {
       if (Array.isArray(member.points) && member.points.length >= 2 && member.points.length !== 2) {
         add(
           'member-points-invalid',
           `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 points 表示两个**对角角点**，` +
-            `${loadOnly ? '虚面导荷也要求' : '派生为 shell4 时也要求'}恰好 2 个，实际 ${formatScalar(member.points.length)}；` +
+            `${loadOnly ? '只导荷面也要求' : '派生为 shell4 时也要求'}恰好 2 个，实际 ${formatScalar(member.points.length)}；` +
             `四个角点请写在 corners 上（沿周边顺序），不要塞进 points。`,
           'error',
           member.id,
@@ -3125,13 +3174,13 @@ export function validateProjectDocument(
         add(
           'member-corners-missing',
           loadOnly
-            ? `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）声明了 behavior='load-only'（虚面导荷），` +
+            ? `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）声明了 surface.behavior='none'（只导荷面），` +
                 `但缺少 4 个角点 corners（沿周边顺序的 4 个三维点，米；实际 ${describeValue(corners)}）；` +
                 '导荷需要用四个角点定义四条边、把面荷载换算成周边梁的线荷载，' +
                 'points 只有两个对角点推不出另外两个。请显式给出 corners，或把 behavior 改回 structural。'
             : `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）派生为 shell4 需要 4 个角点 corners` +
                 `（沿周边顺序的 4 个三维点，米；实际 ${describeValue(corners)}）；` +
-                'points 只有两个角点，不能靠"宽度方向"推出另外两个——那会隐含板/墙必为矩形的假设。',
+                'points 只有两个角点，不能靠"宽度方向"推出另外两个——那会隐含面必为矩形的假设。',
           'error',
           member.id,
         )
@@ -3214,9 +3263,9 @@ export function validateProjectDocument(
     } else if (member.corners !== undefined) {
       add(
         'member-corners-ignored',
-        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）带了 corners，但它只对板/墙` +
-          '（派生为 shell4）有意义，派生不会使用这组角点；' +
-          '若它其实是块板，请把 kind 改成 slab / wall，否则请删除 corners。',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）带了 corners，但它只对面` +
+          '（派生为 shell4 或只导荷）有意义，派生不会使用这组角点；' +
+          '若它其实是块面，请把 kind 改成 surface，否则请删除 corners。',
         'warning',
         member.id,
       )
@@ -3827,8 +3876,8 @@ export function validateProjectDocument(
       .join('、')
     const checkedMaterials = new Set<number>()
     for (const member of members) {
-      // 虚面不派生单元、不产生自重，不需要 density（它的自重若需要请显式写面荷载）。
-      if (member.behavior === 'load-only') continue
+      // 只导荷的面不派生单元、不产生自重，不需要 density（它的自重若需要请显式写面荷载）。
+      if (isLoadOnlyDocumentMember(member)) continue
       if (member.materialId === undefined || checkedMaterials.has(member.materialId)) continue
       checkedMaterials.add(member.materialId)
       const material = materialById.get(member.materialId)
@@ -4075,23 +4124,15 @@ export function validateProjectDocument(
   // 分析类型、阶数、谱、积分参数都随工况走（见上面的 checkCaseSpec）；
   // 这里只剩离散化与分析假定。
   if (discretization !== undefined) {
-    const segments = discretization['segmentsPerMember']
-    if (!Number.isInteger(segments) || typeof segments !== 'number' || segments < 1) {
+    // v5 已删除模型级 `segmentsPerMember`（构件细分将来是构件级设置）。残留该键
+    // 说明文档由旧版本写出 / 手改：它**不生效**，必须显式说明，不能让它看起来
+    // 在起作用——"有字段但不生效"是比不支持更危险的状态。
+    if (Object.hasOwn(discretization, 'segmentsPerMember')) {
       add(
-        'analysis-segments-invalid',
-        `离散化设置 segmentsPerMember=${describeValue(segments)} 必须是 ≥1 的整数；` +
-          '非法值会让"每构件几段"无法定义（本字段当前尚未参与派生，见下一条 warning）。',
-        'error',
-        'analysisConfig.discretization.segmentsPerMember',
-      )
-    } else if (segments > 1) {
-      // 如实说明：校验器曾经写"它直接进入 inputHash"，但派生层至今仍按每构件
-      // 1 段派生（变截面构件按桩号细分）。让它看起来生效，比不支持更危险。
-      add(
-        'analysis-segments-not-applied',
-        `离散化设置 segmentsPerMember=${String(segments)} 已写入文档，但当前版本派生层` +
-          '仍按每构件 1 段计算（变截面构件按桩号细分）：该设置**不参与派生、不影响结果**，' +
-          '也不会改变 inputHash。需要按分段出结果时，请把构件拆成多根（或等派生层实现细分）。',
+        'analysis-segments-per-member-removed',
+        `离散化设置 segmentsPerMember=${describeValue(discretization['segmentsPerMember'])} ` +
+          '已从 v5 删除：构件细分将是**构件级**设置（后续任务实现），模型级字段既不生效、' +
+          '也不参与派生或 inputHash。请删除该键；旧版文档由 migrateProjectDocument 迁移时自动丢弃。',
         'warning',
         'analysisConfig.discretization.segmentsPerMember',
       )
@@ -5123,11 +5164,11 @@ function checkStagedConstructionCase(
           )
           return false
         }
-        if (field === 'activates' && member.behavior === 'load-only') {
+        if (field === 'activates' && isLoadOnlyDocumentMember(member)) {
           add(
             'stage-member-not-structural',
-            `${label} 激活了 ${String(value)}（${member.kind}），但它的 behavior 是 load-only（虚面）：` +
-              '虚面不派生单元，没有可激活的刚度。请从 activates 里删掉它。',
+            `${label} 激活了 ${String(value)}（${member.kind}），但它的 surface.behavior 是 none（只导荷面）：` +
+              '它不派生单元，没有可激活的刚度。请从 activates 里删掉它。',
             'error',
             subject,
           )
@@ -5664,6 +5705,7 @@ function checkDocumentTimeSeriesEntry(
   } else {
     const member = target['member']
     const end = target['end']
+    const referencedMember = typeof member === 'number' ? memberById.get(member) : undefined
     if (typeof member !== 'number' || !Number.isInteger(member) || member <= 0) {
       add(
         'timeseries-target-member-invalid',
@@ -5689,12 +5731,12 @@ function checkDocumentTimeSeriesEntry(
         'error',
         subject,
       )
-    } else if (memberById.get(member)?.behavior === 'load-only') {
+    } else if (referencedMember !== undefined && isLoadOnlyDocumentMember(referencedMember)) {
       add(
         'timeseries-target-load-only',
-        `${label} 的施加点落在 load-only 虚面（构件 ${formatScalar(member)}）上：` +
-          '虚面不参与刚度、不派生单元，时程荷载没有可作用的结点。' +
-          '请把施加点改到周边梁 / 柱的端点，或把该构件改成 structural。',
+        `${label} 的施加点落在只导荷面（surface.behavior = none，构件 ${formatScalar(member)}）上：` +
+          '它不参与刚度、不派生单元，时程荷载没有可作用的结点。' +
+          '请把施加点改到周边框架的端点，或把该构件的 surface.behavior 改成 shell。',
         'error',
         subject,
       )

@@ -1160,8 +1160,9 @@ const server = createServer(async (request, response) => {
         formatVersion: extracted.formatVersion,
         documentEntities: document.entities().length,
         members: result.members.length,
-        beams: result.members.filter((m) => m.kind === 'beam').length,
-        columns: result.members.filter((m) => m.kind === 'column').length,
+        // 通用层只有几何维度（ADR-0028）：图纸提取产出的都是 frame。
+        // 梁 / 柱是提取规则里的角色，不再体现在 kind 统计上。
+        frames: result.members.filter((m) => m.kind === 'frame').length,
         skipped: result.skipped.length,
         skippedSample: result.skipped.slice(0, 5),
         nodes: derived.model.nodes.length,

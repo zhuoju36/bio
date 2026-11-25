@@ -7,7 +7,7 @@
  *
  * ## 板/墙不是独立实体
  *
- * 本仓库的「板 / 墙」就是 `DocumentMember` 的两个 `kind`（`slab` / `wall`），
+ * 本仓库的「面」就是 `DocumentMember` 的 `kind: 'surface'`（可带 `surface.behavior`），
  * 没有 `DocumentPlate`。所以：
  *  - 删除板/墙与删除构件走**同一条** `POST /api/struct/members {action:'remove'}`；
  *  - 菜单仍分两个动作，因为用户看到的对象不同、确认文案也该不同；服务端不必
@@ -98,13 +98,13 @@ function asArray(value) {
   return Array.isArray(value) ? value : []
 }
 
-/** 文档里的构件按 kind 分成板墙 / 杆件；文档读不到时全部按杆件处理。 */
+/** 文档里的构件按维度分成面 / 框架；文档读不到时全部按框架处理。 */
 function shellKindSet(document) {
   const shells = new Set()
   for (const member of asArray(document?.members)) {
     const id = positiveId(member?.id)
     if (id === null) continue
-    if (member?.kind === 'wall' || member?.kind === 'slab') shells.add(id)
+    if (member?.kind === 'surface') shells.add(id)
   }
   return shells
 }

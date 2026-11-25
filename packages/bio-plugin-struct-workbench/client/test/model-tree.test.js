@@ -64,11 +64,11 @@ test('模型树：默认折叠规则——节点折叠、构件展开、施工�
   assert.equal(groupOf(staged, 'stages').countLabel, '3 个阶段')
 })
 
-test('模型树：十个分组按"材料→截面→实例"顺序出现，都带计数', () => {
+test('模型树：十一个分组按"材料→截面→实例"顺序出现，都带计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
   assert.deepEqual(
     model.groups.map((group) => group.key),
-    ['materials', 'sections', 'nodes', 'members', 'slabs', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['materials', 'sections', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
   )
   assert.deepEqual(
     model.groups.slice(0, 2).map((group) => group.key),
@@ -77,7 +77,7 @@ test('模型树：十个分组按"材料→截面→实例"顺序出现，都带
   )
   assert.deepEqual(
     model.groups.map((group) => group.label),
-    [t('workbench.tree.materials'), t('workbench.tree.sections'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
+    [t('workbench.tree.materials'), t('workbench.tree.sections'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
@@ -117,26 +117,26 @@ test('模型树：带端部释放的构件行显示「铰」标记（只进 deta
   )
 })
 
-test('模型树：构件与板墙分开；构件带截面徽标', () => {
+test('模型树：框架与面分开；框架带截面徽标', () => {
   const model = buildModelTree({ document: sampleDocument() })
   const members = groupOf(model, 'members')
-  assert.equal(members.count, 4, '梁/柱都在"构件"组')
+  assert.equal(members.count, 4, '一维构件都在"框架"组')
   assert.equal(groupOf(model, 'slabs').count, 0)
   assert.deepEqual(labelsOf(model, 'members'), [
-    '柱 #1 · C1',
-    '柱 #2 · C2',
-    '梁 #3 · B1',
-    '梁 #4 · B2 悬空',
+    '框架 #1 · C1',
+    '框架 #2 · C2',
+    '框架 #3 · B1',
+    '框架 #4 · B2 悬空',
   ])
   assert.equal(members.items[0].badge, '300×600')
 })
 
-test('模型树：板 / 墙进独立分组', () => {
+test('模型树：面进独立分组', () => {
   const document = sampleDocument({
     members: [
       {
         id: 9,
-        kind: 'slab',
+        kind: 'surface',
         name: t('workbench.generate.slab'),
         points: [
           [0, 0, 0],
@@ -154,7 +154,7 @@ test('模型树：板 / 墙进独立分组', () => {
   const model = buildModelTree({ document })
   assert.equal(groupOf(model, 'members').count, 0)
   assert.equal(groupOf(model, 'slabs').count, 1)
-  assert.match(labelsOf(model, 'slabs')[0], /板 #9/)
+  assert.match(labelsOf(model, 'slabs')[0], /面 #9/)
 })
 
 test('模型树：荷载组按"样式 → 工况 → 组合"三层计数', () => {
@@ -262,9 +262,9 @@ test('模型树：畸形实体不抛异常（缺 points、NaN id、unknown kind�
   const document = {
     members: [
       null,
-      { id: Number.NaN, kind: 'beam', points: null },
+      { id: Number.NaN, kind: 'frame', points: null },
       { id: 2, kind: '外星构件', points: [[0, 0, Number.NaN]] },
-      { id: 3, kind: 'column', points: [] },
+      { id: 3, kind: 'frame', points: [] },
     ],
     supports: [null, { id: Number.NaN, target: null }],
     links: [null],
@@ -307,14 +307,14 @@ test('面板：分组可折叠（▸/▾），折叠后内容收起、计数仍�
   const { container, unmount } = mountTree(store)
 
   // 构件组默认展开
-  assert.match(container.textContent, /柱 #1/)
+  assert.match(container.textContent, /框架 #1/)
   const header = findElement(container, 'groupHeader', 'members')
   click(header)
-  assert.doesNotMatch(container.textContent, /柱 #1/, '折叠后不再列出构件')
-  assert.match(container.textContent, /构件/, '分组标题与计数始终可见')
+  assert.doesNotMatch(container.textContent, /框架 #1/, '折叠后不再列出构件')
+  assert.match(container.textContent, /框架/, '分组标题与计数始终可见')
 
   click(findElement(container, 'groupHeader', 'members'))
-  assert.match(container.textContent, /柱 #1/, '再点一次展开')
+  assert.match(container.textContent, /框架 #1/, '再点一次展开')
   unmount()
 })
 
@@ -325,8 +325,8 @@ test('面板：节点默认折叠、构件默认展开；折叠的组仍有计�
 
   assert.doesNotMatch(container.textContent, /\(0, 0, 0\)/, '节点组默认折叠')
   assert.match(container.textContent, /节点6/, '折叠时标题仍给计数')
-  assert.match(container.textContent, /柱 #1/, '构件组默认展开')
-  assert.doesNotMatch(container.textContent, /板 \/ 墙 0/, '0 计数不该占徽标位')
+  assert.match(container.textContent, /框架 #1/, '构件组默认展开')
+  assert.doesNotMatch(container.textContent, /面 0/, '0 计数不该占徽标位')
 
   click(findElement(container, 'groupHeader', 'nodes'))
   assert.match(container.textContent, /\(0, 0, 0\)/, '点开节点组后列出节点')
@@ -459,7 +459,7 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
   assert.ok(rows.every((row) => row.kind === 'group-header'))
   assert.deepEqual(
     rows.map((row) => row.groupKey),
-    ['materials', 'sections', 'nodes', 'members', 'slabs', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['materials', 'sections', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
   )
 })
 
@@ -501,7 +501,7 @@ test('模型树（10 万构件）：DOM 行数只受视口约束，不随构件�
   // 480 / 24 = 20 行可见；顶部没有上方缓冲 → 20 + 6 = 26 行。
   assert.equal(rows().length, 20 + 6)
   assert.ok(rows().length < 100, `10 万构件时树行数应为 ~O(视口)，实际 ${rows().length}`)
-  assert.match(container.textContent, /构件/)
+  assert.match(container.textContent, /框架/)
   assert.match(container.textContent, /100000/)
 
   // 滚到第 300 行：窗口平移，行数仍是 20 + 上下各 6。

@@ -125,7 +125,7 @@ export interface SolvedDocument {
    *
    * 界面要据此提示"这份文档已升级"——静默升级等于让用户以为打开的仍是原文件。
    */
-  readonly migratedFrom?: 1
+  readonly migratedFrom?: 4
 }
 
 /** 一次求解的完整响应。 */
@@ -219,7 +219,7 @@ interface ResolvedInput {
    * 把它记成"当前工作区文档"会让 `/api/state` 认错归属。
    */
   readonly fromWorkspace: boolean
-  readonly migratedFrom?: 1
+  readonly migratedFrom?: 4
 }
 
 /**

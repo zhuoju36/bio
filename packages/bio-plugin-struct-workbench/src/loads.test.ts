@@ -81,7 +81,7 @@ function baseDocument(): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         name: 'C1',
         sectionId: 4,
         materialId: 6,
@@ -100,7 +100,7 @@ function baseDocument(): ProjectDocument {
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,

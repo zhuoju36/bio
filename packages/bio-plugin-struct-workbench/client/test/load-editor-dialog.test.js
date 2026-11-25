@@ -163,11 +163,11 @@ test('草稿：界面数值按类型转 SI，非法输入不折成 0', () => {
   assert.match(errors[0]?.message ?? '', /数值必须是有限数/)
 })
 
-test('草稿：面荷载只能落在板 / 墙上（样例文档没有板墙 → 明确报错）', () => {
+test('草稿：面荷载只能落在面上（样例文档没有面 → 明确报错）', () => {
   const document = sampleDocument()
   const draft = draftFromLoad(40, 0, LINE_LOAD)
   const errors = loadDraftErrors({ ...draft, type: 'surface', value: '-2' }, document)
-  assert.match(errors[0]?.message ?? '', /面荷载只能施加在板 \/ 墙构件上/)
+  assert.match(errors[0]?.message ?? '', /面荷载只能施加在面构件（surface）上/)
 })
 
 test('草稿：集中力六个分量全零 / 缺目标也在提交前拦下', () => {

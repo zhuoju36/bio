@@ -40,7 +40,7 @@ function baseDocument(links?: readonly DocumentLink[]): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 4,
         materialId: 5,
@@ -59,7 +59,7 @@ function baseDocument(links?: readonly DocumentLink[]): ProjectDocument {
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }

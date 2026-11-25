@@ -1,11 +1,54 @@
 # ADR-0028：构件按维度统一命名——框架 / 面 / 体块
 
-- **状态**：提议（暂缓实施）
-- **日期**：2026-11-25
-- **裁决记录**：2026-11-25 用户裁决：概念记录在案，实施延后，优先做大型结构前端性能优化。
+- **状态**：**实施中（P1 已完成，2026-11-26）**
+- **日期**：2026-11-25（2026-11-26 修订：用户对 P1 分叉逐条拍板）
+- **裁决记录**：2026-11-25 用户裁决：概念记录在案，实施延后；2026-11-26 用户裁决：P1 立即实施，并对下方"P1 实施修正"逐条拍板。
 - **影响**：`bio-struct-analysis`（文档 schema / 校验 / 格式版本门）、`bio-struct-model`（派生规则与默认映射）、`bio-struct-solver-femrs`（适配层能力）、结构插件与工作台 UI（建模命令 / 模型树 / 构件表 / 属性面板 / 对话框 / i18n）、演示算例、测试夹具、`docs/` 权威文档；多高层特化插件是梁/柱/支撑/墙概念的承接方。
 
-> **实施状态（2026-11-25）**：本文只记录待实施的术语体系、迁移方案与影响面，**不在当前迭代实施**。当前优先事项是大型结构前端性能优化。下文 P1–P6 全部标注为「待启动」；启动任何阶段都需要用户重新裁决。
+> **实施状态（2026-11-26）**：**P1 已完成**（schema + v4→v5 迁移 + 派生 fail-closed + norm-cn 按释放模式切换 + 全量字面量替换）。P2–P6 仍待启动；下文 §八 的 P1 条目保留为当时的计划记录，实际实施与计划的差异见下方「P1 实施修正」。
+
+## P1 实施修正（2026-11-26 用户裁决，覆盖 §三 / §八 P1 的旧方案）
+
+| # | 旧方案 | **实际实施（以此为准）** |
+|---|---|---|
+| 1 | `MEMBER_KINDS` 含 `beam/column/...`，迁移保留旧值 | `MEMBER_KINDS = ['frame', 'surface', 'solid']`；7 个旧 kind **全部移除，不保留别名**；唯一入口是 `migrateProjectDocument` |
+| 2 | 给 `frame` 增加 `frame.behavior: 'frame' \| 'truss'`（开放问题 1） | **不新增**。"只受轴力"用两端释放 `ry` + `rz` 表达（T4 已落地的 releases 链路） |
+| 3 | `SURFACE_BEHAVIORS = ['shell','plate','membrane']`，`load-only` 是独立 `DocumentMember.behavior` | `SURFACE_BEHAVIORS = ['shell','plate','membrane','none']`，缺省 `shell`；`none` 取代旧的 `behavior: 'load-only'`；`DocumentMember.behavior` 字段**删除** |
+| 4 | 角色元数据 `specializations.multistory.role` 同批回填 | **不回填、不保留角色数据**（用户裁决 5）；旧文档迁移后梁/柱/墙/板角色不可恢复 |
+| 5 | brace/truss **拒绝迁移**（等只受轴力表达） | brace/truss **自动迁移**为 `frame` + 两端 `ry`+`rz` 释放（保留只受轴力语义；会改变 IR / `inputHash`，迁移 issue 点名） |
+| 6 | norm-cn 从 kind 切到 role | norm-cn **按释放模式**区分：两端释放 `ry`+`rz` → 只做轴力/稳定类（当前无该条文，显式 `skipped` + 原因）；其余 frame → 抗弯；`surface`/`solid` → 不在本插件范围，显式记录跳过原因 |
+| 7 | 模型级 `analysisConfig.discretization.segmentsPerMember` 保留 | **已从 v5 删除**：构件细分将来是**构件级**设置（后续任务实现）。v4 文档迁移时丢弃并 warning，不复制到所有构件；`shellTargetSize` 保留 |
+| 8 | `foundation` 归类为建议 | `foundation → solid`（P1 fail-closed，`solid-not-implemented`） |
+
+**P1 迁移映射（最终值）**
+
+| 旧 `kind` | 新 `kind` | 附加 | IR / `inputHash` |
+|---|---|---|---|
+| `beam` / `column` | `frame` | — | **不变**（同一 `frame3d` / props / 单元编号） |
+| `brace` / `truss` | `frame` | 两端 `ry`+`rz` 释放 | **改变**：`releases` 进入 IR，旧结果必须重算 |
+| `wall` / `slab` | `surface` | `surface.behavior` 缺省 `shell`；旧 `behavior:'load-only'` → `behavior:'none'` | **不变**（同一 `shell4`；`none` 本来就不派生单元） |
+| `foundation` | `solid` | — | 迁移前后都 fail-closed（`solid-not-implemented`） |
+
+**哈希结论**
+
+- 纯改名（beam/column/wall/slab）的 `hashAnalysisModel` **不变**：仓库里钉住哈希字面量的测试（`2eb7d811` / `497674b6` / `faa7f9ac`）在改名后仍通过——那些值由改名**之前**的代码算出；
+- `brace` / `truss` 是**语义补充**：迁移后 `releases` 进 IR，`inputHash` 必然改变，旧结果按新输入失效（迁移 issue 明说）；
+- `DEFAULT_RULES.fingerprint` 保持 **`default/v28`**（IR 形状没有新增字段，纯改名不升版本）；
+- `formatVersion` 不属于 IR，**不参与** `inputHash`。
+
+**版本与入口**
+
+- `FORMAT_VERSION = 5`；`READABLE_FORMAT_VERSIONS = [4, 5]`；**读 4 | 5、写 5**；
+- 迁移函数在契约包（`bio-struct-analysis/src/migrate-document.ts`）；
+- 两个加载入口同批接：演示 `examples/bio-demo-web/src/document.ts` 的 `loadProjectDocument`，工作台 `StructModelStore.#openWith`（`Workbench.open` 的唯一入口）；
+- 校验器只接受 v5；v4 由加载入口迁移后再校验（迁移只有一个实现）。
+
+**已知遗留**
+
+- `plate` / `membrane` / `solid` 在 P1 fail-closed（错误码分别为 `surface-behavior-plate-not-implemented` / `surface-behavior-membrane-not-implemented` / `solid-not-implemented`）；
+- brace/truss 迁移后的框架在非线性 / 施工阶段仍 fail-closed（释放本身在共旋 / 阶段单元没有入口，沿用 T4 的 `member-release-in-nonlinear`）；
+- 构件级细分设置（原 `segmentsPerMember` 的替代）**留待后续任务**；P1 不新增字段、不实现派生，避免"有字段但不生效"的假功能；
+- P2 UI 重设计、P3 验收脚本/截图迁移未做。
 
 ---
 

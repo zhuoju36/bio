@@ -38,7 +38,7 @@ function sampleDocument(overrides = {}) {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         points: [
           [0, 0, 4],
           [6, 0, 4],

@@ -16,13 +16,32 @@ const ENTITIES: DraftEntity[] = [
   { kind: 'text', rawType: 'TEXT', layer: '标注', points: [3, 2], text: 'KL1' },
 ]
 
+/**
+ * 提取规则里的"梁 / 柱"是**角色**，不再写进 kind（通用层只有 frame）。
+ * 名称前缀（KL / KZ）是提取器保留的角色标记，测试据此分组。
+ */
+interface ExtractedMemberShape {
+  readonly name?: string
+  readonly sectionId?: number
+  readonly materialId?: number
+  readonly points: readonly (readonly [number, number, number])[]
+}
+
+function membersOfRole(
+  members: readonly ExtractedMemberShape[],
+  role: 'beam' | 'column',
+): readonly ExtractedMemberShape[] {
+  const prefix = role === 'beam' ? 'KL' : 'KZ'
+  return members.filter((member) => (member.name ?? '').startsWith(prefix))
+}
+
 async function document() {
   return createDraftService(createMemoryBackend({ entities: ENTITIES })).open(new Uint8Array([1]))
 }
 
 test('提取：梁图层上的线 → 梁构件，且抬到指定标高', async () => {
   const { members } = extractMembers(await document())
-  const beams = members.filter((m) => m.kind === 'beam')
+  const beams = membersOfRole(members, 'beam')
 
   assert.equal(beams.length, 2)
   assert.deepEqual(beams[0]!.points, [
@@ -52,8 +71,8 @@ test('提取：规则给出引用时构件带 sectionId/materialId，notes 不�
     assert.ok(member.sectionId, '每个构件都应有截面引用')
     assert.equal(member.materialId, 22)
   }
-  assert.equal(result.members.find((m) => m.kind === 'beam')?.sectionId, 21)
-  assert.equal(result.members.find((m) => m.kind === 'column')?.sectionId, 23)
+  assert.equal(membersOfRole(result.members, 'beam')[0]?.sectionId, 21)
+  assert.equal(membersOfRole(result.members, 'column')[0]?.sectionId, 23)
   assert.deepEqual(result.notes, [])
 })
 
@@ -74,7 +93,7 @@ test('提取：非法的 firstId 显式失败，不发可能重号的 id', async
 
 test('提取：柱图层的圆 → 从柱底到柱顶的竖向构件', async () => {
   const { members } = extractMembers(await document())
-  const columns = members.filter((m) => m.kind === 'column')
+  const columns = membersOfRole(members, 'column')
 
   assert.equal(columns.length, 2)
   assert.deepEqual(columns[0]!.points, [
@@ -134,13 +153,13 @@ test('提取：规则可替换（专业自己决定图层与截面引用）', as
     columns: { layer: '柱', baseZ: -1, height: 5, sectionId: 33, materialId: 34 },
   })
 
-  const beams = result.members.filter((m) => m.kind === 'beam')
+  const beams = membersOfRole(result.members, 'beam')
   assert.equal(beams.length, 1, '轴网图层上只有一条线')
   assert.equal(beams[0]!.sectionId, 31)
   assert.equal(beams[0]!.materialId, 32)
   assert.equal(beams[0]!.points[0]![2], 3)
 
-  const column = result.members.find((m) => m.kind === 'column')
+  const column = membersOfRole(result.members, 'column')[0]
   assert.equal(column!.sectionId, 33)
   assert.equal(column!.materialId, 34)
   assert.deepEqual(column!.points, [

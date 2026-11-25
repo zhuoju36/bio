@@ -83,7 +83,7 @@ export interface StateDocumentSummary {
   readonly name: string
   readonly guid: string
   /** 出现即"这份文档由 v1 自动升级而来"（ADR-0020 §五）。 */
-  readonly migratedFrom?: 1
+  readonly migratedFrom?: 4
 }
 
 /** `GET /api/state` 的完整响应体。 */

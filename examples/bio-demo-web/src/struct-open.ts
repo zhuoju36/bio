@@ -88,7 +88,7 @@ export interface OpenSuccess {
    * 文件页的「打开」要提示用户"已升级"，所以打开逻辑把版本门的结论带出来；
    * 静默升级等于让用户以为自己打开的还是原文件（ADR-0020 §五）。
    */
-  readonly migratedFrom?: 1
+  readonly migratedFrom?: 4
 }
 
 /** 打开失败：请求不可解释、文件层 error、或 strict 下存在内容层 error。 */
@@ -207,11 +207,15 @@ export function openRequest(
   // 版本门：v1 → v2 自动升级，其它版本显式拒绝。与 `/api/solve` 共用
   // `loadProjectDocument`，不在 HTTP 层另写一套迁移/版本判断。
   let loaded: ProjectDocument
-  let migratedFrom: 1 | undefined
+  let migratedFrom: 4 | undefined
+  let migrationIssues: readonly DocumentIssue[] = []
   try {
     const gate = loadProjectDocument(request.document)
     loaded = gate.document
     migratedFrom = gate.migratedFrom
+    // 迁移汇总（哪些构件被改名 / 补释放 / 模型级细分设置被删）：随打开响应带出，
+    // 让调用方（问题面板 / 验收脚本）能看到"这份文档已经不是磁盘上那份 v4 了"。
+    migrationIssues = serializeDocumentIssues(gate.issues)
   } catch (error) {
     return {
       ok: false,
@@ -230,7 +234,7 @@ export function openRequest(
     return {
       ok: false,
       error: messageOf(error),
-      issues: serializeDocumentIssues(collectDecisionIssues(loaded)),
+      issues: [...migrationIssues, ...serializeDocumentIssues(collectDecisionIssues(loaded))],
     }
   }
 
@@ -258,8 +262,8 @@ export function openRequest(
     ok: true,
     mode,
     analysisBlocked,
-    issues: serializeDocumentIssues(collectDecisionIssues(loaded)),
-    documentIssues: serializeDocumentIssues(service.documentIssues()),
+    issues: [...migrationIssues, ...serializeDocumentIssues(collectDecisionIssues(loaded))],
+    documentIssues: [...migrationIssues, ...serializeDocumentIssues(service.documentIssues())],
     ...(migratedFrom === undefined ? {} : { migratedFrom }),
   }
 }

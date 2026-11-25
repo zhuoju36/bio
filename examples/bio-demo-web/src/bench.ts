@@ -271,10 +271,11 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
 
   const members: DocumentMember[] = []
   let nextMemberId = 1
-  const push = (kind: 'beam' | 'column', name: string, sectionId: number, from: Point3, to: Point3): void => {
+  const push = (role: 'vertical' | 'horizontal', name: string, sectionId: number, from: Point3, to: Point3): void => {
+    // 通用层只有几何维度（ADR-0028）：柱 / 梁是性能夹具的内部角色，只用于命名与统计。
     members.push({
       id: nextMemberId,
-      kind,
+      kind: 'frame',
       name,
       sectionId,
       materialId,
@@ -292,7 +293,7 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
     for (let i = 0; i <= baysX; i += 1) {
       for (let j = 0; j <= baysY; j += 1) {
         push(
-          'column',
+          'vertical',
           `C${label}-${i + 1}-${j + 1}`,
           columnSectionId,
           [xs[i]!, ys[j]!, z0],
@@ -305,7 +306,7 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
     for (let j = 0; j <= baysY; j += 1) {
       for (let i = 0; i < baysX; i += 1) {
         push(
-          'beam',
+          'horizontal',
           `BX${label}-${i + 1}-${j + 1}`,
           beamSectionId,
           [xs[i]!, ys[j]!, z1],
@@ -321,7 +322,7 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
           const from = cleanCoordinate(ys[j]! + (spanY * segment) / (secondaryPerBay + 1))
           const to = cleanCoordinate(ys[j]! + (spanY * (segment + 1)) / (secondaryPerBay + 1))
           push(
-            'beam',
+            'horizontal',
             `BY${label}-${i + 1}-${j + 1}-${segment + 1}`,
             beamSectionId,
             [xs[i]!, from, z1],
@@ -337,7 +338,7 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
         const y = cleanCoordinate(ys[j]! + (spanY * t) / (secondaryPerBay + 1))
         for (let i = 0; i < baysX; i += 1) {
           push(
-            'beam',
+            'horizontal',
             `BS${label}-${i + 1}-${j + 1}-${t}`,
             beamSectionId,
             [xs[i]!, y, z1],
@@ -424,7 +425,7 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
     loadCases,
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -553,11 +554,13 @@ export function benchStats(
   let primaryBeams = 0
   let secondaryBeams = 0
   for (const member of document.members) {
-    if (member.kind === 'column') columns += 1
-    else if (member.kind === 'beam') {
-      if (member.name?.startsWith('BS') === true) secondaryBeams += 1
-      else primaryBeams += 1
-    }
+    // 只有框架构件会进这个性能夹具的统计；角色由名称前缀区分（C = 柱、
+    // BS = 次梁、其余 = 主梁），不再依赖已删除的 kind 角色值。
+    if (member.kind !== 'frame') continue
+    const name = member.name ?? ''
+    if (name.startsWith('C')) columns += 1
+    else if (name.startsWith('BS')) secondaryBeams += 1
+    else primaryBeams += 1
   }
   const loads = document.patterns.reduce((sum, pattern) => sum + pattern.loads.length, 0)
   const levels = [...new Set(nodes.coords.map((point) => point[2]))].sort((a, b) => a - b)
@@ -654,7 +657,7 @@ export function buildBenchGeometry(document: ProjectDocument): BenchGeometry {
     memberPositions[offset + 3] = to[0]
     memberPositions[offset + 4] = to[1]
     memberPositions[offset + 5] = to[2]
-    const color = member.kind === 'column' ? COLUMN_COLOR : BEAM_COLOR
+    const color = member.name?.startsWith('C') === true ? COLUMN_COLOR : BEAM_COLOR
     const r = colorByte(color[0])
     const g = colorByte(color[1])
     const b = colorByte(color[2])

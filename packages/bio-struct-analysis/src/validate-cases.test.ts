@@ -42,7 +42,7 @@ function baseDocument(
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         name: 'C1',
         sectionId: 2,
         materialId: 3,
@@ -76,7 +76,7 @@ function baseDocument(
     loadCases,
     loadCombinations,
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -731,9 +731,9 @@ test('R7 正例：引用存在的样式名；反例：引用不存在的样式�
   assertHasError(report, 'case-pattern-missing', '悬空样式引用')
 })
 
-/* ── 旧版本被显式拒绝（不做向后兼容） ───────────────────────────── */
+/* ── 旧版本被显式拒绝（v3 及更早为破坏性变更） ───────────────────── */
 
-test('旧版本文档：v3 被显式拒绝，错误文案说明"不做向后兼容"', () => {
+test('旧版本文档：v3 被显式拒绝，错误文案说明迁移入口与重建要求', () => {
   const v3 = {
     ...baseDocument([linearCase('恒载工况')]),
     formatVersion: 3,
@@ -741,8 +741,8 @@ test('旧版本文档：v3 被显式拒绝，错误文案说明"不做向后兼�
   const report = validateProjectDocument(v3, REGISTRIES)
   assertHasError(report, 'format-version-unsupported', 'v3 文档')
   const message = report.issues.find((issue) => issue.code === 'format-version-unsupported')?.message ?? ''
-  assert.match(message, /不做向后兼容/)
-  assert.match(message, /v4/)
+  assert.match(message, /migrateProjectDocument/)
+  assert.match(message, /v4 \| v5/)
 })
 
 /* ── 分析级：续算链 / 阶段拆除尚未实现（ADR §5） ─────────────────── */

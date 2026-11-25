@@ -172,11 +172,11 @@ test('包络：梁 + 板混合模型只包络 frame3d，板被跳过并给出原
 test('包络：全部单元都不是"局部 frame3d"时 envelopes 为空、skipped 全列（不抛错）', () => {
   const first = caseWith([
     { id: 5, values: [1, 2, 3], type: 'shell4', basis: 'global' },
-    { id: 6, values: [4, 5], type: 'truss', basis: 'local' },
+    { id: 6, values: [4, 5], type: 'frame', basis: 'local' },
   ])
   const second = caseWith([
     { id: 5, values: [2, 2, 3], type: 'shell4', basis: 'global' },
-    { id: 6, values: [8, 5], type: 'truss', basis: 'local' },
+    { id: 6, values: [8, 5], type: 'frame', basis: 'local' },
   ])
 
   const result = envelopeElementForces({ A: first, B: second })

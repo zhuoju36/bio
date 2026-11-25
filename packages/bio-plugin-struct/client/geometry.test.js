@@ -155,7 +155,7 @@ test('plateThickness：文档 Slab 的截面厚度能送到棱柱（0.15 m，不
   // sectionId=3，截面的 params.thickness=0.15；`/api/state` 的构件行没有
   // sectionId，必须靠 documentMember 接回文档。
   const document = {
-    members: [{ id: 1, kind: 'slab', sectionId: 3 }],
+    members: [{ id: 1, kind: 'surface', sectionId: 3 }],
     sections: [{ id: 3, name: '板 150', shape: 'rect', params: { thickness: 0.15 } }],
   }
   const member = { id: 1, type: 'shell4' }

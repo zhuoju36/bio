@@ -120,23 +120,52 @@ function close(actual: number, expected: number, kind: 'displacement' | 'reactio
 
 /* ─────────────────────────── 版本门（无需 femrs） ─────────────────────────── */
 
-test('版本门：v4 文档直接打开（migratedFrom 恒为 undefined）', () => {
+test('版本门：v5 文档直接打开（migratedFrom 恒为 undefined）', () => {
   const workspace = buildWorkspace('portal-frame')
   const loaded = loadProjectDocument(workspace.document)
 
   assert.equal(loaded.document.formatVersion, FORMAT_VERSION)
-  assert.equal(loaded.migratedFrom, undefined, 'v4 不做迁移，没有"已升级"这回事')
+  assert.equal(loaded.migratedFrom, undefined, '当前版本直接打开，没有"已升级"这回事')
 })
 
-test('版本门：v3 文档显式拒绝，文案说明不做向后兼容', () => {
+test('版本门：v4 文档自动迁移到 v5，migratedFrom=4、迁移 issue 可见、纯改名哈希不变', () => {
+  const current = buildWorkspace('portal-frame')
+  const v4 = {
+    ...current.document,
+    formatVersion: 4,
+    // 真实 v4 文档是旧 kind；这里把一根一维构件改回 beam，验证演示路径真的迁移。
+    members: current.document.members.map((member, index) =>
+      index === 0 ? { ...member, kind: 'beam' as const } : member,
+    ),
+  } as unknown as typeof current.document
+
+  const loaded = loadProjectDocument(v4)
+  assert.equal(loaded.document.formatVersion, FORMAT_VERSION)
+  assert.equal(loaded.migratedFrom, 4, '迁移来源版本要带出（文件页提示"已升级"）')
+  assert.ok(
+    loaded.issues.some((issue) => issue.code === 'document-migrated'),
+    '迁移汇总 issue 必须随加载结果可见',
+  )
+  assert.equal(loaded.document.members[0]?.kind, 'frame')
+
+  // 纯改名：同一几何的派生 IR 与当前版本工作区逐位相同（同一 inputHash）。
+  const migratedModel = StructModelStore.from(loaded.document).derive().model
+  assert.equal(
+    hashAnalysisModel(migratedModel),
+    hashAnalysisModel(current.derived.model),
+    'v4 → v5 纯改名必须保持 inputHash，旧结果继续有效',
+  )
+})
+
+test('版本门：v3 文档显式拒绝，文案说明迁移入口与重建要求', () => {
   assert.throws(
-    // v3 是上一版；v3 → v4 不提供迁移（ADR-0024），必须显式拒绝。
+    // v3 及更早是破坏性变更（ADR-0024），迁移入口只读 v4 | v5。
     () => loadProjectDocument({ ...buildWorkspace('portal-frame').document, formatVersion: 3 }),
     (error: unknown) => {
       assert.ok(error instanceof Error)
       assert.match(error.message, /format-version-unsupported/)
-      assert.match(error.message, /只支持 v4/)
-      assert.match(error.message, /不做向后兼容/)
+      assert.match(error.message, /v4 \| v5/)
+      assert.match(error.message, /不提供迁移/)
       return true
     },
   )
@@ -191,7 +220,7 @@ const BASELINES = [
     // 连 inputHash 都必须相同；响应额外带 migratedFrom=1。
     workspace: 'cantilever-v1',
     inputHash: '0ee938ff',
-    migratedFrom: 1,
+    migratedFrom: 4,
     cases: {
       端部荷载: { maxU: 8.9582222222e-3, sumRz: 20_000, sumRx: 0 },
     },

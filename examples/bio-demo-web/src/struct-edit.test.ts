@@ -50,7 +50,7 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: SECTION.id,
         materialId: C30.id,
         points: [
@@ -67,7 +67,7 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
     ...overrides,
@@ -118,7 +118,7 @@ test('构件 create：写入文档、返回新 id、有效端点被复用，一�
   const result = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'column',
+      kind: 'frame',
       points: [
         [0.0000001, 0, 0],
         [0, 3, 0],
@@ -148,7 +148,7 @@ test('构件 create：共享端点不产生第二个结点（派生结点数正�
   const result = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'column',
+      kind: 'frame',
       points: [
         [0, 0, 0],
         [0, 3, 0],
@@ -178,7 +178,7 @@ test('构件 create：两端点重合 / 长度 0 明确拒绝，且文档不变'
   for (const points of cases) {
     const result = membersRequest(service, {
       action: 'create',
-      member: { kind: 'beam', points, sectionId: SECTION.id, materialId: C30.id },
+      member: { kind: 'frame', points, sectionId: SECTION.id, materialId: C30.id },
     })
     expectFailure(result, 'member-zero-length')
     if (!result.ok) {
@@ -193,7 +193,7 @@ test('构件 create：缺截面 / 缺材料一次列全，不写半成品', () =
   const result = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'beam',
+      kind: 'frame',
       points: [
         [0, 3, 0],
         [3, 3, 0],
@@ -212,7 +212,7 @@ test('构件 create：kind / 坐标形状非法都指到具体字段', () => {
   const result = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'slab',
+      kind: 'surface',
       points: [
         [0, 0],
         [1, 2, Number.NaN],
@@ -237,7 +237,7 @@ test('构件 update / remove：走 store、可撤销；删除被引用时给可�
     action: 'update',
     id: 1,
     member: {
-      kind: 'beam',
+      kind: 'frame',
       points: [
         [0, 0, 0],
         [9, 0, 0],
@@ -281,7 +281,7 @@ function wallDocument(): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: SECTION.id,
         materialId: C30.id,
         points: [
@@ -291,7 +291,7 @@ function wallDocument(): ProjectDocument {
       },
       {
         id: 2,
-        kind: 'wall',
+        kind: 'surface',
         sectionId: WALL_SECTION.id,
         materialId: C30.id,
         points: [corners[0], corners[2]],
@@ -308,7 +308,7 @@ test('构件 create：beta（弧度）与 offsets（米）写进文档', () => {
   const result = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'column',
+      kind: 'frame',
       points: [
         [0, 0, 0],
         [0, 3, 0],
@@ -331,7 +331,7 @@ test('构件 update：只改截面时 beta / offsets 逐位仍在（数据丢失
       members: [
         {
           id: 1,
-          kind: 'beam',
+          kind: 'frame',
           sectionId: SECTION.id,
           materialId: C30.id,
           points: [
@@ -349,7 +349,7 @@ test('构件 update：只改截面时 beta / offsets 逐位仍在（数据丢失
     action: 'update',
     id: 1,
     member: {
-      kind: 'beam',
+      kind: 'frame',
       points: [
         [0, 0, 0],
         [6, 0, 0],
@@ -381,7 +381,7 @@ test('构件 update：可以只给 beta / offsets（其余字段保持原值）'
     [6, 0, 0],
   ])
   assert.equal(member?.sectionId, SECTION.id)
-  assert.equal(member?.kind, 'beam')
+  assert.equal(member?.kind, 'frame')
 })
 
 test('构件 update：显式 null 清空 beta / offsets', () => {
@@ -390,7 +390,7 @@ test('构件 update：显式 null 清空 beta / offsets', () => {
       members: [
         {
           id: 1,
-          kind: 'beam',
+          kind: 'frame',
           sectionId: SECTION.id,
           materialId: C30.id,
           points: [
@@ -418,8 +418,8 @@ test('构件 update：板 / 墙给出 beta 或 offsets → 同一错误码拒绝
   const { service, store } = createHarness(wallDocument())
   const before = store.get(2)!
   for (const [field, code] of [
-    [{ beta: 0.1 }, 'member-beta-on-shell'],
-    [{ offsets: { i: [0.1, 0, 0] } }, 'member-offsets-on-shell'],
+    [{ beta: 0.1 }, 'member-beta-not-applicable'],
+    [{ offsets: { i: [0.1, 0, 0] } }, 'member-offsets-not-applicable'],
   ] as const) {
     const result = membersRequest(service, { action: 'update', id: 2, member: field })
     expectFailure(result, code)
@@ -447,7 +447,7 @@ test('构件 update：非法 beta / offsets 报错且文档不变', () => {
   const create = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'column',
+      kind: 'frame',
       points: [
         [0, 0, 0],
         [0, 3, 0],
@@ -491,7 +491,7 @@ test('构件 update：releases=null / 空数组 / 空对象都删除字段，不
         members: [
           {
             id: 1,
-            kind: 'beam',
+            kind: 'frame',
             sectionId: SECTION.id,
             materialId: C30.id,
             points: [
@@ -573,7 +573,7 @@ test('构件 create：releases 随新构件写入；机构组合在 create 同�
   const created = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'column',
+      kind: 'frame',
       points: [
         [0, 0, 0],
         [0, 3, 0],
@@ -593,7 +593,7 @@ test('构件 create：releases 随新构件写入；机构组合在 create 同�
   const mechanism = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'beam',
+      kind: 'frame',
       points: [
         [0, 4, 0],
         [6, 4, 0],
@@ -612,7 +612,7 @@ test('构件：构建件时被端点取代的孤立节点在同一撤销步里�
   const result = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'column',
+      kind: 'frame',
       points: [
         [6, 0, 0],
         [6, 3, 0],
@@ -641,7 +641,7 @@ test('构件：当前文档已有 error 时拒绝写入并列出 error', () => {
   const result = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'beam',
+      kind: 'frame',
       points: [
         [0, 3, 0],
         [3, 3, 0],
@@ -1049,7 +1049,7 @@ test('支座 axes：store 入口守卫与端点同一判据（端点先给出逐
 function documentWithReferences(): ProjectDocument {
   const column = {
     id: 2,
-    kind: 'column' as const,
+    kind: 'frame' as const,
     points: [
       [6, 0, 0],
       [6, 3, 0],
@@ -1104,7 +1104,7 @@ test('member-references：支座 / 荷载行 / 时程荷载三类都返回，tot
   const { service } = createHarness(documentWithReferences())
 
   const result = expectReferencesOk(memberReferencesRequest(service, 2))
-  assert.deepEqual(result.member, { id: 2, kind: 'column' })
+  assert.deepEqual(result.member, { id: 2, kind: 'frame' })
   assert.equal(result.total, 3)
   assert.deepEqual(
     result.supports.map((entry) => [entry.supportId, entry.end]),

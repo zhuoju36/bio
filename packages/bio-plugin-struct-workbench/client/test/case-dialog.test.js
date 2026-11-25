@@ -566,7 +566,7 @@ test('对话框：时程荷载结构化编辑——构件下拉取自文档，�
     .filter((node) => node.nodeType === 1)
     .map((node) => node.textContent)
   assert.ok(
-    labels.some((label) => label.includes('#1') && label.includes('柱') && label.includes('C1')),
+    labels.some((label) => label.includes('#1') && label.includes('框架') && label.includes('C1')),
     `构件下拉要显示 #id 类型 名称，实际：${labels.join(' / ')}`,
   )
   assert.ok(

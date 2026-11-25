@@ -54,7 +54,7 @@ export function sampleDocument(overrides = {}) {
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         name: 'C1',
         sectionId: 10,
         materialId: 20,
@@ -65,7 +65,7 @@ export function sampleDocument(overrides = {}) {
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         name: 'C2',
         sectionId: 10,
         materialId: 20,
@@ -76,7 +76,7 @@ export function sampleDocument(overrides = {}) {
       },
       {
         id: 3,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 10,
         materialId: 20,
@@ -87,7 +87,7 @@ export function sampleDocument(overrides = {}) {
       },
       {
         id: 4,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B2 悬空',
         sectionId: 11,
         materialId: 20,
@@ -154,7 +154,7 @@ export function sampleDocument(overrides = {}) {
     ],
     analysisConfig: {
       type: 'linear',
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
     ...overrides,
@@ -462,7 +462,7 @@ export function sampleLargeDocument(count = 100000, overrides = {}) {
     const id = index + 1
     members[index] = {
       id,
-      kind: index % 2 === 0 ? 'column' : 'beam',
+      kind: index % 2 === 0 ? 'frame' : 'frame',
       name: `M${id}`,
       sectionId: 10,
       materialId: 20,
@@ -497,7 +497,7 @@ export function v4Document(overrides = {}) {
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         name: 'C1',
         sectionId: 10,
         materialId: 20,
@@ -549,7 +549,7 @@ export function v4Document(overrides = {}) {
       },
     ],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,

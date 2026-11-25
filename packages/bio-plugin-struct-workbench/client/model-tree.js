@@ -42,7 +42,7 @@ import { t } from './i18n.js'
 import {
   materialDefinitionLabel,
   memberLabel,
-  isShellKind,
+  isSurfaceKind,
   labelFor,
   sectionDefinitionLabel,
   sectionLabel,
@@ -306,8 +306,10 @@ export function buildModelTree(view) {
   const visibleMembers = activeIds === null ? members : members.filter(memberVisible)
   const frameMembers = []
   const shellMembers = []
+  const solidMembers = []
   for (const member of visibleMembers) {
-    if (isShellKind(member?.kind)) shellMembers.push(member)
+    if (isSurfaceKind(member?.kind)) shellMembers.push(member)
+    else if (member?.kind === 'solid') solidMembers.push(member)
     else frameMembers.push(member)
   }
 
@@ -360,8 +362,10 @@ export function buildModelTree(view) {
     // 端部释放的"铰"标记：与属性面板同一份规范化（未知分量 / 空数组不算），
     // 只写进已有的 detail 单行，不新增行、不改行高。
     if (hasMemberReleases(member)) detailParts.push(t('workbench.tree.released'))
-    const behavior = member?.behavior
-    if (behavior === 'load-only') detailParts.push(t('workbench.tree.load-only-shell'))
+    // 只导荷的面（surface.behavior = 'none'）：不派生单元，标出来避免误以为它参与刚度。
+    if (member?.kind === 'surface' && member?.surface?.behavior === 'none') {
+      detailParts.push(t('workbench.tree.load-only-shell'))
+    }
     return {
       kind: 'member',
       id: id ?? 0,
@@ -373,6 +377,8 @@ export function buildModelTree(view) {
   }
   const memberItems = createLazyArray(frameMembers.length, (index) => memberItem(frameMembers[index]))
   const shellItems = createLazyArray(shellMembers.length, (index) => memberItem(shellMembers[index]))
+  // 体块 P1 fail-closed：仍然出现在树里（用户能看见、能编辑），只是不能求解。
+  const solidItems = createLazyArray(solidMembers.length, (index) => memberItem(solidMembers[index]))
 
   // ── 截面 / 材料（**只读**定义，回答"这个截面被哪些构件用"） ──────
   //
@@ -619,6 +625,14 @@ export function buildModelTree(view) {
         stage === null
           ? t('workbench.tree.empty-slabs')
           : t('workbench.tree.empty-slabs-stage'),
+      selectable: true,
+    },
+    {
+      key: 'solids',
+      label: t('workbench.tree.solids'),
+      count: solidItems.length,
+      items: solidItems,
+      empty: t('workbench.tree.empty-solids'),
       selectable: true,
     },
     {

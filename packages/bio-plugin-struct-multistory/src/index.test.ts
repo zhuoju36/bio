@@ -41,7 +41,7 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
     ...overrides,
@@ -121,7 +121,7 @@ test('登记进注册表的指标可经 ctx 直接计算（吃到 doc / model / 
   const plugin = await ctx.plugin(MultistoryPlugin)
 
   const doc = blankDocument({
-    members: [member(1, 'column', [[0, 0, 0], [0, 0, 4]])],
+    members: [member(1, 'frame', [[0, 0, 0], [0, 0, 4]])],
     groups: [{ id: 11, kind: 'storey', name: '1层', order: 0, attributes: { elevation: 0, height: 4 } }],
     nextId: 12,
   })

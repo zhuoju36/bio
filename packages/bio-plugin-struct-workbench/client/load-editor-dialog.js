@@ -44,7 +44,7 @@
 
 import { t } from './i18n.js'
 
-import { isShellKind, labelFor, MEMBER_KIND_LABELS, sectionLabel } from './labels.js'
+import { isFrameKind, isSurfaceKind, memberKindLabel, sectionLabel } from './labels.js'
 import {
   toSIForce,
   toSILineLoad,
@@ -124,12 +124,18 @@ export function blankLoadDraft(overrides = {}) {
   }
 }
 
-/** 构件种类是否适合该荷载类型。 */
+/**
+ * 构件种类是否适合该荷载类型。
+ *
+ *  - 面荷载：面（含 `behavior: none` 的只导荷面）；
+ *  - 线荷载：框架；
+ *  - 集中力：框架与面（锚在构件端点 / 面结点，由派生映射）。
+ * 体块在 P1 fail-closed、没有单元，不提供任何荷载入口。
+ */
 export function memberAcceptsLoad(kind, type) {
-  if (type === 'surface') return isShellKind(kind)
-  if (type === 'line') return kind === 'beam' || kind === 'column' || kind === 'brace'
-  // 集中力锚在构件端点，框架构件与壳都可以（壳结点的集中力同样由派生映射）。
-  return true
+  if (type === 'surface') return isSurfaceKind(kind)
+  if (type === 'line') return isFrameKind(kind)
+  return isFrameKind(kind) || isSurfaceKind(kind)
 }
 
 /** 该类型可选的构件（文档顺序）。 */
@@ -160,7 +166,7 @@ export function memberLength(member) {
 export function describeTarget(document, member) {
   if (member === undefined || member === null) return '未选择构件'
   const id = member.id
-  const kind = labelFor(MEMBER_KIND_LABELS, member.kind)
+  const kind = memberKindLabel(member)
   const section = sectionLabel(document, member)
   const length = memberLength(member)
   const lengthText =
@@ -264,8 +270,8 @@ export function loadDraftErrors(draft, document) {
       field: 'load.member',
       message:
         draft.type === 'surface'
-          ? `面荷载只能施加在板 / 墙构件上，构件 #${String(member.id)} 是${labelFor(MEMBER_KIND_LABELS, member.kind)}。`
-          : `线荷载只能施加在梁 / 柱 / 支撑构件上，构件 #${String(member.id)} 是${labelFor(MEMBER_KIND_LABELS, member.kind)}。`,
+          ? `面荷载只能施加在面构件（surface）上，构件 #${String(member.id)} 是${memberKindLabel(member)}。`
+          : `线荷载只能施加在框架构件（frame）上，构件 #${String(member.id)} 是${memberKindLabel(member)}。`,
     })
   }
 

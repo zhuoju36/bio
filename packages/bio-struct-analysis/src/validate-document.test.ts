@@ -9,6 +9,7 @@ import { CONVENTIONS, FORMAT_VERSION, NODE_SNAP_TOLERANCE, allocateEntityId } fr
 import type {
   DocumentLoadCase,
   DocumentLoadCombination,
+  DiscretizationSettings,
   DocumentMember,
   Group,
   LoadPattern,
@@ -44,7 +45,7 @@ function baseDocument(): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         points: [
           [0, 0, 0],
           [6, 0, 0],
@@ -54,7 +55,7 @@ function baseDocument(): ProjectDocument {
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         points: [
           [0, 0, 0],
           [0, 4, 0],
@@ -112,9 +113,10 @@ function baseDocument(): ProjectDocument {
     ],
     analysisConfig: {
       
-      // 派生层当前按每构件 1 段计算（segmentsPerMember 尚未参与派生）：
-      // 基文档用**有效缺省值**，让不相关的用例继续只检查它们自己的判据。
-      discretization: { segmentsPerMember: 1 },
+      // 模型级只保留壳网格目标边长（`segmentsPerMember` 已在 v5 删除，
+      // 构件细分将来是构件级设置）：基文档用空对象，让不相关的用例继续只检查
+      // 它们自己的判据。
+      discretization: {},
       assumptions: { rigidDiaphragm: true, planeSection: true, slabInplaneStiffness: true },
     },
   }
@@ -261,11 +263,11 @@ test('返回 { ok, issues }：warning 不阻止打开，有 error 才 ok=false',
   assert.equal(error.issues[0]?.severity, 'error')
 })
 
-test('旧版本（v1 / v3）文档被显式拒绝，文案说明不做向后兼容', () => {
+test('旧版本（v1 / v3）文档被显式拒绝，文案说明迁移入口与重建要求', () => {
   const doc = imported({
     formatVersion: 1,
     // 若继续解释，下面这条悬空引用会再报一条；早退意味着它不该出现。
-    members: [{ id: 1, kind: 'beam', points: [[0, 0, 0], [1, 0, 0]], sectionId: 99 }],
+    members: [{ id: 1, kind: 'frame', points: [[0, 0, 0], [1, 0, 0]], sectionId: 99 }],
   })
   const issues = validateProjectIssues(doc, baseRegistries())
 
@@ -274,8 +276,8 @@ test('旧版本（v1 / v3）文档被显式拒绝，文案说明不做向后兼�
   assert.equal(issues[0]?.severity, 'error')
   assert.equal(issues[0]?.subject, 'formatVersion')
   assert.match(issues[0]?.message ?? '', /不受支持/)
-  assert.match(issues[0]?.message ?? '', /不做向后兼容/)
-  assert.match(issues[0]?.message ?? '', /v4/)
+  assert.match(issues[0]?.message ?? '', /migrateProjectDocument/)
+  assert.match(issues[0]?.message ?? '', /v4 \| v5/)
 })
 
 test('畸形文档不抛异常：支座缺 target', () => {
@@ -323,7 +325,7 @@ test('畸形文档不抛异常：构件缺 points', () => {
   const issues = validateProjectIssues(
     imported({
       members: [
-        { id: 1, kind: 'beam', sectionId: 1, materialId: 1 },
+        { id: 1, kind: 'frame', sectionId: 1, materialId: 1 },
         ...base.members.slice(1),
       ],
     }),
@@ -522,7 +524,7 @@ test('构件没有 materialId：无自重时 warning，有自重时 error', () =
   const doc = baseDocument()
   const withoutMaterial: DocumentMember = {
     id: 1,
-    kind: 'beam',
+    kind: 'frame',
     points: [
       [0, 0, 0],
       [6, 0, 0],
@@ -2285,49 +2287,39 @@ test('nextId 不是正整数被检出', () => {
   assert.match(issue?.message ?? '', /≥1/)
 })
 
-test('离散化段数非法被检出（当前尚未参与派生，但仍是文档错误）', () => {
-  const doc = baseDocument()
-  const issues = validateProjectIssues(
-    {
-      ...doc,
-      analysisConfig: { ...doc.analysisConfig, discretization: { segmentsPerMember: 0 } },
-    },
-    baseRegistries(),
-  )
-
-  const issue = issues.find((candidate) => candidate.code === 'analysis-segments-invalid')
-  assert.equal(issue?.severity, 'error')
-  assert.equal(issue?.subject, 'analysisConfig.discretization.segmentsPerMember')
-  assert.match(issue?.message ?? '', /尚未参与派生/)
-})
-
-test('离散化段数 > 1：明确告警"当前版本不参与派生、不影响结果"', () => {
+test('v5 删除的模型级 segmentsPerMember：残留时 warning（不静默）', () => {
   const doc = baseDocument()
   const issues = validateProjectIssues(
     {
       ...doc,
       analysisConfig: {
         ...doc.analysisConfig,
-        discretization: { segmentsPerMember: 4 },
+        // 断言说明：这是"v5 文档里残留已删除字段"的运行时输入，类型系统不允许，
+        // 但校验器必须能处理磁盘/手改数据。
+        discretization: { segmentsPerMember: 4 } as unknown as DiscretizationSettings,
       },
     },
     baseRegistries(),
   )
-  const issue = issues.find((candidate) => candidate.code === 'analysis-segments-not-applied')
+
+  const issue = issues.find(
+    (candidate) => candidate.code === 'analysis-segments-per-member-removed',
+  )
   assert.equal(issue?.severity, 'warning')
   assert.equal(issue?.subject, 'analysisConfig.discretization.segmentsPerMember')
-  assert.match(issue?.message ?? '', /不参与派生/)
-  assert.match(issue?.message ?? '', /不影响结果/)
+  assert.match(issue?.message ?? '', /v5 删除/)
+  assert.match(issue?.message ?? '', /构件级/)
+  assert.match(issue?.message ?? '', /不生效/)
 })
 
-test('壳目标尺寸非法被检出', () => {
+test('壳目标尺寸非法被检出（合法时不报）', () => {
   const doc = baseDocument()
   const issues = validateProjectIssues(
     {
       ...doc,
       analysisConfig: {
         ...doc.analysisConfig,
-        discretization: { segmentsPerMember: 1, shellTargetSize: 0 },
+        discretization: { shellTargetSize: 0 },
       },
     },
     baseRegistries(),
@@ -2337,6 +2329,15 @@ test('壳目标尺寸非法被检出', () => {
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 'analysisConfig.discretization.shellTargetSize')
   assert.match(issue?.message ?? '', /正数/)
+
+  const valid = validateProjectIssues(
+    {
+      ...doc,
+      analysisConfig: { ...doc.analysisConfig, discretization: { shellTargetSize: 0.5 } },
+    },
+    baseRegistries(),
+  )
+  assert.deepEqual(valid, [])
 })
 
 test('将来才有的支座目标种类按未知报告，不按 member-end 解释', () => {
@@ -2688,7 +2689,7 @@ function docWithSlab(
       ...base.members,
       {
         id: 3,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 3,
         materialId: 1,
         points: [
@@ -2820,7 +2821,7 @@ test('板/墙：非板/墙构件带 corners 时给 warning（不静默接受歧�
   const issue = issues.find((candidate) => candidate.code === 'member-corners-ignored')
 
   assert.equal(issue?.severity, 'warning')
-  assert.match(issue?.message ?? '', /只对板\/墙/)
+  assert.match(issue?.message ?? '', /只对面/)
 })
 
 test('板/墙：截面缺 params.thickness 时报 section-thickness-missing（error）', () => {
@@ -2845,115 +2846,133 @@ test('板/墙：params.thickness 非正时报 section-thickness-invalid（error�
   assert.match(issue?.message ?? '', /正的有限数/)
 })
 
-/* ─────────────── 构件刚度行为（behavior）：structural / load-only ─────────────── */
+/* ─────────────── 面的刚度行为（surface.behavior）─────────────── */
 
-test('behavior：未知值报 error，不静默当成 structural（派生会拒绝它）', () => {
+test('surface.behavior：未知值报 error，不静默当成 shell', () => {
   // 运行时来自更新版本文档 / 手改 JSON：类型系统之外的值也必须被点到名。
   const doc = imported({
     members: [
-      { ...first(baseDocument().members), behavior: 'no-stiffness' },
+      { ...first(baseDocument().members), surface: { behavior: 'no-stiffness' } },
       ...baseDocument().members.slice(1),
     ],
   })
   const issue = validateProjectIssues(doc, baseRegistries()).find(
-    (candidate) => candidate.code === 'member-behavior-unknown',
+    (candidate) => candidate.code === 'member-surface-behavior-not-applicable',
   )
-
+  // frame 上出现 surface 本来就是 error；这里确认它不会被静默当成缺省。
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /structural \/ load-only/)
-  assert.match(issue?.message ?? '', /no-stiffness/)
 })
 
-test('behavior：null / 数字等畸形值只报问题、不抛异常', () => {
-  for (const behavior of [null, 7, {}, []]) {
-    const doc = imported({
-      members: [
-        { ...first(baseDocument().members), behavior },
-        ...baseDocument().members.slice(1),
-      ],
-    })
+test('surface.behavior：面上给未知值 → member-surface-behavior-unknown', () => {
+  for (const behavior of ['no-stiffness', null, 7, {}, []]) {
+    const doc = docWithSlab({ surface: { behavior } })
     const issues = validateProjectIssues(doc, baseRegistries())
-    assert.ok(codes(issues).includes('member-behavior-unknown'), `behavior=${String(behavior)}`)
+    assert.ok(
+      codes(issues).includes('member-surface-behavior-unknown') ||
+        codes(issues).includes('member-surface-behavior-invalid'),
+      `surface.behavior=${String(behavior)} 必须报问题`,
+    )
   }
 })
 
-test('behavior：load-only 用在杆件上报 error（杆件没有“虚面”概念）', () => {
+test('surface：畸形输入（非对象）只报问题、不抛异常', () => {
+  for (const surface of [null, 7, 'shell', []]) {
+    const doc = docWithSlab({ surface })
+    const issues = validateProjectIssues(doc, baseRegistries())
+    assert.ok(codes(issues).includes('member-surface-behavior-invalid'), `surface=${String(surface)}`)
+  }
+})
+
+test('surface：框架 / 体块上出现 surface → member-surface-behavior-not-applicable（error）', () => {
+  for (const kind of ['frame', 'solid'] as const) {
+    const doc = imported({
+      members: [
+        { ...first(baseDocument().members), kind, surface: { behavior: 'shell' } },
+        ...baseDocument().members.slice(1),
+      ],
+    })
+    const issue = validateProjectIssues(doc, baseRegistries()).find(
+      (candidate) => candidate.code === 'member-surface-behavior-not-applicable',
+    )
+    assert.equal(issue?.severity, 'error')
+    assert.equal(issue?.subject, 1)
+    assert.match(issue?.message ?? '', /只对 kind=surface 有意义/)
+  }
+})
+
+test('v4 的 behavior 字段残留在 v5 文档：warning（派生会显式失败）', () => {
   const doc = imported({
     members: [
       { ...first(baseDocument().members), behavior: 'load-only' },
       ...baseDocument().members.slice(1),
     ],
   })
-  const issue = validateProjectIssues(doc, baseRegistries()).find(
-    (candidate) => candidate.code === 'member-behavior-not-applicable',
-  )
-
-  assert.equal(issue?.severity, 'error')
+  const issues = validateProjectIssues(doc, baseRegistries())
+  const issue = issues.find((candidate) => candidate.code === 'member-behavior-removed')
+  assert.equal(issue?.severity, 'warning')
   assert.equal(issue?.subject, 1)
-  assert.match(issue?.message ?? '', /只对板 \/ 墙/)
-  assert.match(issue?.message ?? '', /slab \/ wall/)
-  assert.match(issue?.message ?? '', /静默忽略/)
+  assert.match(issue?.message ?? '', /migrateProjectDocument/)
+  assert.match(issue?.message ?? '', /surface.behavior/)
 })
 
-test('behavior：load-only 缺 corners 报 member-corners-missing，文案说明导荷需要四角点', () => {
+test('surface.behavior = none：缺 corners 报 member-corners-missing（导荷需要四角点）', () => {
   const issues = validateProjectIssues(
-    docWithSlab({ behavior: 'load-only', corners: undefined }),
+    docWithSlab({ surface: { behavior: 'none' }, corners: undefined }),
     baseRegistries(),
   )
   const issue = issues.find((candidate) => candidate.code === 'member-corners-missing')
 
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 3)
-  assert.match(issue?.message ?? '', /load-only/)
+  assert.match(issue?.message ?? '', /只导荷面/)
   assert.match(issue?.message ?? '', /四条边/)
   assert.match(issue?.message ?? '', /导荷/)
 })
 
-test('behavior：load-only 的截面不要求 params.thickness，结构板仍要求', () => {
-  // 同一个只被板引用的截面：虚面能通过，结构板必须补壳厚。
+test('surface.behavior = none：截面不要求 thickness，shell 面仍要求', () => {
+  // 同一个只被面引用的截面：只导荷面能通过，shell 面必须补厚度。
   const loadOnly = validateProjectDocument(
-    docWithSlab({ behavior: 'load-only' }, { params: {} }),
+    docWithSlab({ surface: { behavior: 'none' } }, { params: {} }),
     baseRegistries(),
   )
   assert.equal(
     codes(loadOnly.issues).includes('section-thickness-missing'),
     false,
-    'load-only 不派生壳，壳厚无意义',
+    'none 不派生单元，厚度无意义',
   )
   assert.equal(
     codes(loadOnly.issues).includes('section-params-missing'),
     false,
-    '只被板/墙引用的截面本来就不要求形状 b/h',
+    '只被面引用的截面本来就不要求形状 b/h',
   )
   assert.equal(loadOnly.ok, true)
 
   const structural = validateProjectDocument(
-    docWithSlab({ behavior: 'structural' }, { params: {} }),
+    docWithSlab({}, { params: {} }),
     baseRegistries(),
   )
   const issue = structural.issues.find(
     (candidate) => candidate.code === 'section-thickness-missing',
   )
-  assert.equal(issue?.severity, 'error', '显式 structural 与省略 behavior 同口径')
-  assert.match(issue?.message ?? '', /load-only/)
+  assert.equal(issue?.severity, 'error', '缺省 shell 必须要求厚度')
+  assert.match(issue?.message ?? '', /surface.behavior 改成 none/)
 })
 
-test('behavior：同一截面同时被结构板与虚面引用时仍要求壳厚（结构板的需求）', () => {
+test('surface.behavior = none：同一截面同时被 shell 面与只导荷面引用时仍要求厚度', () => {
   const base = baseDocument()
   const doc = imported({
     nextId: 5,
     sections: [
       ...base.sections,
-      { id: 3, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } },
-      { id: 4, name: '虚面（同截面）', shape: 'rect', params: {} },
+      { id: 3, name: '面 t=200', shape: 'rect', params: { thickness: 0.2 } },
+      { id: 4, name: '只导荷面（同截面）', shape: 'rect', params: {} },
     ],
     members: [
       ...base.members,
       {
         id: 3,
-        kind: 'slab',
-        behavior: 'structural',
+        kind: 'surface',
         sectionId: 4,
         materialId: 1,
         points: [[0, 0, 0], [6, 4, 0]],
@@ -2961,8 +2980,8 @@ test('behavior：同一截面同时被结构板与虚面引用时仍要求壳厚
       },
       {
         id: 4,
-        kind: 'slab',
-        behavior: 'load-only',
+        kind: 'surface',
+        surface: { behavior: 'none' },
         sectionId: 4,
         materialId: 1,
         points: [[0, 0, 0], [6, 4, 0]],
@@ -2973,20 +2992,20 @@ test('behavior：同一截面同时被结构板与虚面引用时仍要求壳厚
   const issue = validateProjectIssues(doc, baseRegistries()).find(
     (candidate) => candidate.code === 'section-thickness-missing',
   )
-  assert.equal(issue?.severity, 'error', '截面被 structural 板引用，壳厚仍是必需项')
+  assert.equal(issue?.severity, 'error', '截面被 shell 面引用，厚度仍是必需项')
 })
 
-test('behavior：load-only 虚面不要求 materialId（不派生单元、不自重），结构板仍要求', () => {
+test('surface.behavior = none：不要求 materialId（不派生单元、不自重），shell 面仍要求', () => {
   // baseDocument 的恒载样式 selfWeightMultiplier=1，缺 materialId 对结构构件是
-  // error（自重会变成 0）；虚面不产生自重，不应被这条口径误伤。
+  // error（自重会变成 0）；只导荷面不产生自重，不应被这条口径误伤。
   const loadOnly = validateProjectDocument(
-    docWithSlab({ behavior: 'load-only', materialId: undefined }),
+    docWithSlab({ surface: { behavior: 'none' }, materialId: undefined }),
     baseRegistries(),
   )
   assert.equal(
     codes(loadOnly.issues).includes('member-material-missing'),
     false,
-    '虚面没有 E / 密度需求，不该要求 materialId',
+    '只导荷面没有 E / 密度需求，不该要求 materialId',
   )
   assert.equal(loadOnly.ok, true)
 
@@ -2997,8 +3016,9 @@ test('behavior：load-only 虚面不要求 materialId（不派生单元、不自
   const issue = structural.issues.find(
     (candidate) => candidate.code === 'member-material-missing',
   )
-  assert.equal(issue?.severity, 'error', '结构板缺 materialId 仍会取不到 E / 密度')
+  assert.equal(issue?.severity, 'error', 'shell 面缺 materialId 仍会取不到 E / 密度')
 })
+
 
 /* ───────────────────────── 变截面（taper）───────────────────────── */
 
@@ -3458,14 +3478,14 @@ test('截面朝向：beta 非有限数 → error（member-beta-invalid），不�
   }
 })
 
-test('截面朝向：beta 用在板/墙上 → error（member-beta-on-shell），提示改用 corners', () => {
+test('截面朝向：beta 用在面上 → error（member-beta-not-applicable），提示改用 corners', () => {
   for (const beta of [0.2, 0]) {
     const issues = issuesOf(docWithSlab({ beta }))
-    const issue = issues.find((candidate) => candidate.code === 'member-beta-on-shell')
-    assert.equal(issue?.severity, 'error', `beta=${beta} 用在板上必须报 error`)
+    const issue = issues.find((candidate) => candidate.code === 'member-beta-not-applicable')
+    assert.equal(issue?.severity, 'error', `beta=${beta} 用在面上必须报 error`)
     assert.equal(issue?.subject, 3)
     assert.match(issue?.message ?? '', /corners/)
-    assert.match(issue?.message ?? '', /板 \/ 墙/)
+    assert.match(issue?.message ?? '', /只有框架/)
   }
 })
 
@@ -3484,9 +3504,9 @@ test('端部刚臂：offsets 形状/分量非法 → error（member-offsets-inva
   }
 })
 
-test('端部刚臂：offsets 用在板/墙上 → error（member-offsets-on-shell）', () => {
+test('端部刚臂：offsets 用在面上 → error（member-offsets-not-applicable）', () => {
   const issues = issuesOf(docWithSlab({ offsets: { i: [0.1, 0, 0] } }))
-  const issue = issues.find((candidate) => candidate.code === 'member-offsets-on-shell')
+  const issue = issues.find((candidate) => candidate.code === 'member-offsets-not-applicable')
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 3)
   assert.match(issue?.message ?? '', /没有.*刚臂|刚臂/)
@@ -3579,7 +3599,7 @@ test('端部释放：非 frame 构件（板）带释放 → error（member-relea
   assert.equal(issue?.severity, 'error')
   assert.equal(issue?.subject, 3)
   // 可操作性：点名可用构件种类与"删除 releases / 改 kind"两条改法
-  for (const kind of ['beam', 'column', 'brace', 'truss']) {
+  for (const kind of ['frame', 'frame', 'frame', 'frame']) {
     assert.match(issue?.message ?? '', new RegExp(kind))
   }
   assert.match(issue?.message ?? '', /删除 releases/)
@@ -3629,9 +3649,9 @@ test('端部释放：P-Δ（solution: p-delta）走线性 frame3d，不按共旋
   )
 })
 
-test('端部释放：不升 formatVersion，v4 文档写出 → 读回仍是同一份释放', () => {
+test('端部释放：v5 文档写出 → 读回仍是同一份释放', () => {
   const doc = withFirstMember({ releases: { i: ['ry', 'rz'] } })
-  assert.equal(doc.formatVersion, 4, 'releases 是可选字段，不升格式版本')
+  assert.equal(doc.formatVersion, 5, 'releases 形状不变，v5 沿用')
   const roundTripped = JSON.parse(JSON.stringify(doc)) as ProjectDocument
   assert.deepEqual(
     roundTripped.members[0]?.releases,
@@ -3910,13 +3930,8 @@ test('塑性铰：alpha 取 0（理想弹塑）或工程常用值合法，不报
   }
 })
 
-test('塑性铰：用在板 / 墙上 → error（member-plastic-hinge-not-applicable）', () => {
-  for (const patch of [
-    { kind: 'slab' as const },
-    { kind: 'wall' as const },
-    { kind: 'brace' as const },
-    { kind: 'truss' as const },
-  ]) {
+test('塑性铰：用在面 / 体块上 → error（member-plastic-hinge-not-applicable）', () => {
+  for (const patch of [{ kind: 'surface' as const }, { kind: 'solid' as const }]) {
     const doc = docWithPlasticHinge(
       VALID_PLASTIC_HINGE,
       'nonlinear-static',
@@ -3926,7 +3941,7 @@ test('塑性铰：用在板 / 墙上 → error（member-plastic-hinge-not-applic
     const issue = issues.find((candidate) => candidate.code === 'member-plastic-hinge-not-applicable')
     assert.equal(issue?.severity, 'error', `${patch.kind} 上给塑性铰必须报 error`)
     assert.equal(issue?.subject, 1)
-    assert.match(issue?.message ?? '', /梁 \/ 柱/)
+    assert.match(issue?.message ?? '', /只对框架/)
   }
 })
 
@@ -4362,8 +4377,8 @@ test('时程荷载：target.end 不是 i / j → error；member 不是正整数 
   )
 })
 
-test('时程荷载：target 落在 load-only 虚面上 → error（虚面没有可作用的结点）', () => {
-  const base = docWithSlab({ behavior: 'load-only' })
+test('时程荷载：target 落在只导荷面上 → error（没有可作用的结点）', () => {
+  const base = docWithSlab({ surface: { behavior: 'none' } })
   const doc = {
     ...base,
     loadCases: [
@@ -4386,7 +4401,7 @@ test('时程荷载：target 落在 load-only 虚面上 → error（虚面没有�
     (candidate) => candidate.code === 'timeseries-target-load-only',
   )
   assert.equal(issue?.severity, 'error')
-  assert.match(issue?.message ?? '', /虚面/)
+  assert.match(issue?.message ?? '', /只导荷面/)
 })
 
 test('时程荷载：dof 越界 / trig 周期非正 / a 非有限 / kind 未知 → 各自报 error', () => {

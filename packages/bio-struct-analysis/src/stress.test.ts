@@ -1024,7 +1024,7 @@ test(
       members: [
         {
           id: 1,
-          kind: 'beam',
+          kind: 'frame',
           sectionId: 2,
           materialId: 3,
           points: [
@@ -1117,7 +1117,7 @@ test(
       members: [
         {
           id: 1,
-          kind: 'beam',
+          kind: 'frame',
           sectionId: 2,
           materialId: 3,
           points: [
@@ -1127,7 +1127,7 @@ test(
         },
         {
           id: 2,
-          kind: 'beam',
+          kind: 'frame',
           sectionId: 2,
           materialId: 3,
           points: [
@@ -1231,7 +1231,7 @@ test(
       members: [
         {
           id: 1,
-          kind: 'beam',
+          kind: 'frame',
           sectionId: 2,
           materialId: 3,
           beta,

@@ -101,7 +101,7 @@ function drawMember(service: StructAnalysisService, session: DocumentSession) {
   const result = membersRequest(service, {
     action: 'create',
     member: {
-      kind: 'beam',
+      kind: 'frame',
       points: [
         [0, 0, 0],
         [0, 0, 3],

@@ -51,7 +51,7 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 2,
         materialId: 3,
@@ -70,7 +70,7 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,

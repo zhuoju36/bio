@@ -343,7 +343,7 @@ test('契约：生成器只吃 ProjectDocument（不读 store）——用纯文�
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,

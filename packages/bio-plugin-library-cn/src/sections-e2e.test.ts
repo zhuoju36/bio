@@ -60,7 +60,7 @@ function portalFrame(): StructModel {
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 1,
         materialId: 3,
         points: [
@@ -70,7 +70,7 @@ function portalFrame(): StructModel {
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         sectionId: 1,
         materialId: 3,
         points: [
@@ -80,7 +80,7 @@ function portalFrame(): StructModel {
       },
       {
         id: 3,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 2,
         materialId: 3,
         points: [

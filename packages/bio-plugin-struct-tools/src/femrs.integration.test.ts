@@ -139,7 +139,7 @@ function portalFrameDocument(): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         name: 'C1',
         sectionId: 4,
         materialId: 6,
@@ -150,7 +150,7 @@ function portalFrameDocument(): ProjectDocument {
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         name: 'C2',
         sectionId: 4,
         materialId: 6,
@@ -161,7 +161,7 @@ function portalFrameDocument(): ProjectDocument {
       },
       {
         id: 3,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 5,
         materialId: 6,
@@ -182,7 +182,7 @@ function portalFrameDocument(): ProjectDocument {
     ],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,
@@ -647,7 +647,7 @@ function plasticHingeColumnDocument(): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'column',
+        kind: 'frame',
         name: 'C1',
         sectionId: 2,
         materialId: 3,
@@ -695,7 +695,7 @@ function plasticHingeColumnDocument(): ProjectDocument {
     ],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,
@@ -857,7 +857,7 @@ function springCantileverDocument(springs: SixDof): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 2,
         materialId: 3,
@@ -893,7 +893,7 @@ function springCantileverDocument(springs: SixDof): ProjectDocument {
       { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 风载: 1.4 } },
     ],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,
@@ -1190,7 +1190,7 @@ function forceCantileverDocument(): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 2,
         materialId: 3,
@@ -1243,7 +1243,7 @@ function forceCantileverDocument(): ProjectDocument {
     ],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: {
         rigidDiaphragm: false,
         planeSection: true,

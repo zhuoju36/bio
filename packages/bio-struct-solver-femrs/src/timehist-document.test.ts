@@ -120,7 +120,7 @@ function columnDocument(
     ],
     members: Array.from({ length: COLUMN.segments }, (_, index) => ({
       id: index + 1,
-      kind: 'column' as const,
+      kind: 'frame' as const,
       sectionId: 2,
       materialId: 3,
       points: [
@@ -140,7 +140,7 @@ function columnDocument(
 /** 静力文档：恒载样式里一个柱顶结点力（沿全局 −X）。 */
 function staticDocument(): StructModel {
   return columnDocument(
-    { discretization: { segmentsPerMember: 1 }, assumptions: ASSUMPTIONS },
+    { discretization: {}, assumptions: ASSUMPTIONS },
     {
       patterns: [
         {
@@ -186,7 +186,7 @@ function timeHistoryDocument(options: {
     },
   }
   return columnDocument(
-    { discretization: { segmentsPerMember: 1 }, assumptions: ASSUMPTIONS },
+    { discretization: {}, assumptions: ASSUMPTIONS },
     { loadCases: [loadCase] },
   )
 }
@@ -199,7 +199,7 @@ function modalDocument(): StructModel {
     spec: { type: 'modal', numModes: 10, massSource: 'dead', method: 'eigen' },
   }
   return columnDocument(
-    { discretization: { segmentsPerMember: 1 }, assumptions: ASSUMPTIONS },
+    { discretization: {}, assumptions: ASSUMPTIONS },
     { loadCases: [modalCase] },
   )
 }

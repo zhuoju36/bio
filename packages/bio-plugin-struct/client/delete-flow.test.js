@@ -64,7 +64,7 @@ function fakeDeps({ references = {}, confirmAnswer = true, removeResult = () => 
         const report = references[id]
         if (report instanceof Error) throw report
         // 生产响应把引用清单平铺在顶层（`GET /api/struct/member-references`）。
-        return { ok: true, member: { id, kind: 'beam' }, ...(report ?? referencesOf()) }
+        return { ok: true, member: { id, kind: 'frame' }, ...(report ?? referencesOf()) }
       },
       confirm: async (plan) => {
         calls.confirm.push(plan)
@@ -120,7 +120,7 @@ test('referenceTotal：按三类数组重新求和（不信单独的 total 字�
 test('buildDeletePlan：只把有引用的构件放进确认清单，无引用的单独归类', () => {
   const plan = buildDeletePlan([
     { member: { id: 2, name: 'B1' }, references: REFERENCED },
-    { member: { id: 5, kind: 'slab' }, references: referencesOf() },
+    { member: { id: 5, kind: 'surface' }, references: referencesOf() },
   ])
   assert.equal(plan.needed, true)
   assert.equal(plan.totalReferences, 3)
@@ -157,7 +157,7 @@ test('buildDeletePlan：批量标题是汇总（N 个构件 / 总引用数），
 
 test('buildDeletePlan：板/墙用另一套量词与标题', () => {
   const plan = buildDeletePlan([
-    { member: { id: 5, kind: 'slab' }, references: REFERENCED },
+    { member: { id: 5, kind: 'surface' }, references: REFERENCED },
   ])
   assert.equal(deleteKindLabel(true), '板/墙')
   assert.equal(

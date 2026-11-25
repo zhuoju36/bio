@@ -119,9 +119,9 @@ function axesDocument(): ProjectDocument {
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         name: '只提供锚点的虚面',
-        behavior: 'load-only',
+        surface: { behavior: 'none' },
         points: [
           [0, 0, 0],
           [LENGTH, 0, 0],
@@ -175,7 +175,7 @@ function axesDocument(): ProjectDocument {
     ],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }

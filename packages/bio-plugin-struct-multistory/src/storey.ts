@@ -191,7 +191,7 @@ export function storeyMembers(doc: ProjectDocument, group: Group): readonly numb
  *  5. **只有一个标高时高度为 0**：没有上一层可参照，如实给 0（零高度层语义
  *     见 `storeyBandContains`），不凭空造一个层高。
  *
- * **基础（`foundation`）不参与楼层表**：基础底/顶标高不是楼面，把它算进去会在
+ * **体块（`solid`，如基础）不参与楼层表**：体块底/顶标高不是楼面，把它算进去会在
  * 地下凭空多出一层。其余种类（柱、梁、墙、板、支撑…）的端点都参与。
  *
  * 返回的 `Group.id` 是占位值 {@link PROPOSED_STOREY_ID}；调用方必须用
@@ -227,7 +227,7 @@ function proposedHeight(levels: readonly number[], index: number): number {
 function proposedLevels(doc: ProjectDocument): readonly number[] {
   const elevations: number[] = []
   for (const member of doc.members) {
-    if (member.kind === 'foundation') continue
+    if (member.kind === 'solid') continue
     // 同 storeyMembers：畸形 points 退化成"没有控制点"，不抛。
     const points: readonly Point3[] = member.points ?? []
     for (const point of points) {

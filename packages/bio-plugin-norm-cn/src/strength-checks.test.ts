@@ -60,7 +60,7 @@ const ELASTIC_CAPACITY_MZ = 137295.75
 function steelBeam(overrides: Partial<DocumentMember> = {}): DocumentMember {
   return {
     id: 1,
-    kind: 'beam',
+    kind: 'frame',
     sectionId: 11,
     materialId: 2,
     points: [
@@ -94,7 +94,7 @@ function documentWith(
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -323,25 +323,40 @@ test('抗弯：材料名不是表内牌号 → skipped，原因列出可用牌�
   assert.match(result?.skipReason ?? '', /Q235 \/ Q345 \/ Q355/)
 })
 
-test('抗弯：文档没有梁 → 一条整体 skipped（不是空数组）', () => {
-  const column: DocumentMember = {
+test('抗弯：文档没有任何框架 → 一条整体 skipped（不是空数组），面 / 体块显式说明范围 外', () => {
+  const slab: DocumentMember = {
     id: 7,
-    kind: 'column',
+    kind: 'surface',
     sectionId: 11,
     materialId: 2,
     points: [
       [0, 0, 0],
-      [0, 0, 4],
+      [4, 0, 0],
     ],
+    corners: [[0, 0, 0], [4, 0, 0], [4, 4, 0], [0, 4, 0]],
   }
   const results = runChecks(
     [steelBendingStrengthCheck],
-    contextWith(documentWith([column]), resultWith({})),
+    contextWith(documentWith([slab]), resultWith({})),
   )
 
   assert.equal(results.length, 1)
   assert.equal(results[0]?.verdict, 'skipped')
-  assert.match(results[0]?.skipReason ?? '', /没有任何梁构件/)
+  assert.match(results[0]?.skipReason ?? '', /没有任何框架构件/)
+  assert.match(results[0]?.skipReason ?? '', /不在本插件/)
+})
+
+test('抗弯：两端释放 ry+rz 的框架 → skipped + 只受轴力原因（不是"通过"）', () => {
+  const brace = steelBeam({ releases: { i: ['ry', 'rz'], j: ['ry', 'rz'] } })
+  const results = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(documentWith([brace]), resultWith({})),
+  )
+
+  assert.equal(results.length, 1)
+  assert.equal(results[0]?.verdict, 'skipped')
+  assert.match(results[0]?.skipReason ?? '', /只受轴力/)
+  assert.match(results[0]?.skipReason ?? '', /不是"通过"/)
 })
 
 test('抗弯：结果没有任何工况 → skipped，说明没有可验算的端力', () => {
@@ -484,7 +499,7 @@ test('塑性铰：声明了 plasticHinge 但两端都省略 → skipped，说明
 test('塑性铰：非梁柱构件声明 plasticHinge → skipped', () => {
   const slab: DocumentMember = {
     id: 9,
-    kind: 'slab',
+    kind: 'surface',
     sectionId: 11,
     materialId: 2,
     points: [
@@ -498,7 +513,7 @@ test('塑性铰：非梁柱构件声明 plasticHinge → skipped', () => {
     contextWith(documentWith([slab]), resultWith({})),
   )
   assert.equal(result?.verdict, 'skipped')
-  assert.match(result?.skipReason ?? '', /塑性铰只对梁 \/ 柱有意义/)
+  assert.match(result?.skipReason ?? '', /塑性铰只对框架（kind=frame）有意义/)
 })
 
 test('塑性铰：混凝土构件声明 plasticHinge → skipped，说明 Wpl·fy 是钢口径', () => {

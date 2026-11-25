@@ -65,7 +65,7 @@ import {
   setInvalid,
   textInput,
 } from './load-editor-dialog.js'
-import { MEMBER_KIND_LABELS, labelFor } from './labels.js'
+import { memberKindLabel } from './labels.js'
 import { formatNumber } from './units.js'
 import {
   MAX_TIME_SERIES_TABLE_POINTS,
@@ -558,7 +558,7 @@ function memberChoicesOf(document) {
   for (const member of members) {
     if (member === null || typeof member !== 'object') continue
     if (!Number.isInteger(member.id) || member.id <= 0) continue
-    const kindLabel = labelFor(MEMBER_KIND_LABELS, member.kind)
+    const kindLabel = memberKindLabel(member)
     const name = typeof member.name === 'string' && member.name !== '' ? ` · ${member.name}` : ''
     // 端点坐标写成简短文本：用户要能认出"这根是左边那根柱"。
     const points = Array.isArray(member.points) ? member.points : []

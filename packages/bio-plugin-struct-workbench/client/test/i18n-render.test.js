@@ -75,6 +75,7 @@ test('英文渲染：模型树的分组名 / 空态', () => {
         en('workbench.tree.nodes'),
         en('workbench.tree.members'),
         en('workbench.tree.slabs'),
+        en('workbench.tree.solids'),
         en('workbench.tree.supports'),
         en('workbench.tree.constraints'),
         en('workbench.tree.prestress'),
@@ -103,7 +104,6 @@ test('英文渲染：属性面板的字段名与标题', () => {
       'workbench.section',
       'workbench.material',
       'workbench.offset',
-      'workbench.behavior',
       'workbench.elastic-modulus',
       'workbench.density',
     ]) {

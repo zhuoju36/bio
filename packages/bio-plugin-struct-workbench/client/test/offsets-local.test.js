@@ -91,7 +91,7 @@ test('局部系：与 geometry.frameAxes / derive.defaultSectionFrame 逐位一�
   ]
   for (const base of cases) {
     for (const beta of [0, 0.5236, -Math.PI / 2, Math.PI]) {
-      const member = { ...base, beta, kind: 'beam' }
+      const member = { ...base, beta, kind: 'frame' }
       const ours = memberLocalFrame(member)
       assert.ok(ours, `构件 ${base.id} β=${beta}：局部系应可算`)
       const axes = frameAxes(base.points[0], base.points[1])

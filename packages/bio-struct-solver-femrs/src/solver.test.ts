@@ -3205,7 +3205,7 @@ function surfacePlateDocument(options: PlateOptions): StructModel {
       const id = j * n + i + 1
       members.push({
         id,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 1,
         materialId: 2,
         points: [corners[0], corners[2]],
@@ -3601,7 +3601,7 @@ function plateDocumentWithSurfaceLoad(direction: 'global-X' | 'local-x', q: numb
     members: [
       {
         id: 1,
-        kind: 'slab',
+        kind: 'surface',
         sectionId: 1,
         materialId: 2,
         points: [corners[0], corners[2]],
@@ -3762,7 +3762,7 @@ function wallDocumentWithSurfaceLoad(
     members: [
       {
         id: 1,
-        kind: 'wall',
+        kind: 'surface',
         sectionId: 1,
         materialId: 2,
         points: [corners[0], corners[2]],

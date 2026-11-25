@@ -40,10 +40,10 @@
 
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
-| 构件 | `id, kind, points[], sectionId?, materialId?` | `kind`：梁/柱/支撑/墙/板/基础/桁架杆 | ✅ 有 `points`；截面/材料是**定义引用**（`sectionId`/`materialId`，ADR-0017 §六） |
-| 构件种类 | `beam, column, brace, wall, slab, foundation, truss` | 7 种都在文档枚举里；派生层接通梁柱（`frame3d`）与板墙（`shell4`） | 🔶 支撑/桁架/基础**显式失败**（不按 frame3d 猜） |
-| 端部释放 | 文档 `DocumentMember.releases: { i?: ReleaseDof[], j?: ReleaseDof[] }`（每端 6 个：`ux/uy/uz/rx/ry/rz`，共 12；复用 IR 的 `ReleaseDof`）→ IR `AnalysisElement.releases` | 铰接梁、支撑两端铰；释放后该分量端力恒 0；i/j 与 `points[0]/points[last]` 同序 | ✅ 文档字段（**v4 可选字段，不升 `formatVersion`**：老文档缺省 = 两端刚接，写出时只为有释放的构件写键）→ 派生原样映射（同端按 `ux/uy/uz/rx/ry/rz` 固定顺序；变截面 / 虚面导荷分段时 i 端只落第一段、j 端只落最后一段）→ femrs 位掩码 `addFrame3D(..., release_i, release_j)`，线性静力/模态/瞬态支持。文档校验与 IR 校验共用 `releases.ts`：分量合法/去重、非 frame 构件 `member-release-type-unsupported`、两端同名平动/扭转 `member-release-mechanism`；非线性/阶段 `member-release-in-nonlinear` + 适配层 fail-closed。UI 属性面板（T4b）未落 |
-| 塑性铰 | `plasticHinge: { i?: {my,mz}, j?: {my,mz}, alpha? }` | 集中塑性铰容量（N·m）；`alpha` 硬化比 `[0, 0.5)`、缺省 0.02 | ✅ 文档层字段；`nonlinear-static` 下派生 `frame3d-plastic`，其它分析类型忽略并 warning |
+| 构件 | `id, kind, points[], corners?, surface?, sectionId?, materialId?` | `kind`：按几何维度 `frame` / `surface` / `solid`（ADR-0028） | ✅ 有 `points`；面的 `corners` 与 `surface.behavior` 已落；截面/材料是**定义引用**（`sectionId`/`materialId`，ADR-0017 §六） |
+| 构件种类 | `frame, surface, solid` | 3 个几何维度；面再按 `surface.behavior` 分 `shell` / `plate` / `membrane` / `none` | ✅ `frame → frame3d`、`surface(shell) → shell4`、`surface(none)` 只导荷；🔶 `plate` / `membrane` / `solid` **P1 fail-closed**（等内核，P4/P5） |
+| 端部释放 | 文档 `DocumentMember.releases: { i?: ReleaseDof[], j?: ReleaseDof[] }`（每端 6 个：`ux/uy/uz/rx/ry/rz`，共 12；复用 IR 的 `ReleaseDof`）→ IR `AnalysisElement.releases` | 两端铰接 = 释放 `ry`+`rz`（**只受轴力**的通用表达；v4 的 brace/truss 迁移时自动补）；释放后该分量端力恒 0；i/j 与 `points[0]/points[last]` 同序 | ✅ 文档字段（v4 引入，v5 沿用：缺省 = 两端刚接，写出时只为有释放的构件写键）→ 派生原样映射（同端按 `ux/uy/uz/rx/ry/rz` 固定顺序；变截面 / 只导荷面分段时 i 端只落第一段、j 端只落最后一段）→ femrs 位掩码 `addFrame3D(..., release_i, release_j)`，线性静力/模态/瞬态支持。文档校验与 IR 校验共用 `releases.ts`：分量合法/去重、非 frame 构件 `member-release-type-unsupported`、两端同名平动/扭转 `member-release-mechanism`；非线性/阶段 `member-release-in-nonlinear` + 适配层 fail-closed。UI 属性面板（T4b）已落 |
+| 塑性铰 | `plasticHinge: { i?: {my,mz}, j?: {my,mz}, alpha? }` | 集中塑性铰容量（N·m）；`alpha` 硬化比 `[0, 0.5)`、缺省 0.02；只对 `frame` 有意义 | ✅ 文档层字段；`nonlinear-static` 下派生 `frame3d-plastic`，其它分析类型忽略并 warning。两端释放 `ry`+`rz` 的只受轴力构件不做塑铰提案/复核 |
 | 偏心 | `eccentricity: { dx, dy, dz }` | 梁柱偏心、节点偏心 | ❌ |
 | 截面朝向 | `orientation` / `bDir` + `hDir` | 局部轴的摆放 | ✅ 派生时按默认规则算 |
 | 洞口 | `hostMember, position, size` | 板/墙开洞 | ❌ |
@@ -121,7 +121,7 @@
 |---|---|---|---|
 | 分析类型 | `linear / p-delta / modal / response-spectrum / time-history / buckling / pushover` | `linear` / `nonlinear-static` / `p-delta` / `modal` / `buckling` / `time-history` 已接通（文档 → 派生 → 适配层 → 工作台）；`response-spectrum` / `pushover` 只有枚举，校验器显式拒绝（不降级成静力） | ✅ |
 | 温度 × 分析类型 | 仅 `linear` / `p-delta` | 带 `temperatureLoads` 的工况只有这两类有温度求解路径；共旋（`nonlinear-static` / `arc-length`）、模态、屈曲、时程入口没有温度状态量，静默忽略会让"加了温度"与"没加"结果完全一样 | ✅ 校验器 `temperature-analysis-unsupported` **显式拒绝**（不是 warning）：派生照常产出 IR，闸门在 IR 校验 → 求解之前 |
-| 离散化 | `segmentsPerMember, shellTargetSize` | **影响内力结果，必须进哈希** | ❌ |
+| 离散化 | `shellTargetSize` | 壳网格目标边长（模型级合理）；**构件细分将来是构件级设置，P1 不落字段/派生**（模型级 `segmentsPerMember` 已从 v5 删除） | 🔶 字段保留、尚未参与派生；构件级细分在后续任务实现 |
 | 假定 | `rigidDiaphragm, planeSection, slabInplaneStiffness` | 每条可勾选、进计算书 | ❌ |
 | 质量源 | `massSource: 'dead' | 'dead+live'` | 模态/地震用 | ❌ |
 | 阻尼 | `dampingRatio, rayleigh` | 动力分析用 | ❌ |

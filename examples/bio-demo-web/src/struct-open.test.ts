@@ -284,6 +284,25 @@ test('端到端：editable 打开坏文档 → 快照 analysisBlocked=true → s
   )
 })
 
+test('open：v4 文档自动迁移，响应带 migratedFrom=4 与迁移汇总 issue', () => {
+  const current = portalFrame()
+  const v4 = {
+    ...current,
+    formatVersion: 4,
+    members: current.members.map((member, index) =>
+      index === 0 ? { ...member, kind: 'beam' as const } : member,
+    ),
+  } as unknown as ProjectDocument
+
+  const workbench = createWorkbench()
+  const attempt = openRequest(workbench, { document: v4 })
+  const opened = expectOk(attempt)
+  assert.equal(opened.migratedFrom, 4)
+  assert.ok(hasCode(opened.issues, 'document-migrated'), '打开响应必须带迁移汇总')
+  assert.ok(hasCode(opened.documentIssues, 'document-migrated'), '展示口径同样可见')
+  assert.equal(buildStructSnapshot(workbench).document?.formatVersion, 5)
+})
+
 test('端到端：strict 打开好文档 → 快照 analysisBlocked=false（可分析）', async () => {
   const workbench = createWorkbench()
   const opened = expectOk(openRequest(workbench, { document: portalFrame() }))

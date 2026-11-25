@@ -18,6 +18,12 @@
 
 import { t } from './i18n.js'
 import {
+  SURFACE_BEHAVIOR_LABELS,
+  isFrameKind,
+  isSurfaceKind,
+  memberKindLabel,
+} from './labels.js'
+import {
   formatLinkPoint,
   linkStiffnessRows,
   linkTreeLabel,
@@ -67,23 +73,6 @@ export {
 /** 属性面板写构件局部朝向/偏心的 HTTP 端点（与点画同一个编辑端点）。 */
 export const MEMBER_ORIENTATION_ENDPOINT = '/api/struct/members'
 
-/** 板 / 墙没有"绕杆轴转"与"端面刚臂"的自由度：这两行根本不出现。 */
-const SHELL_MEMBER_KINDS = new Set(['wall', 'slab'])
-
-function isShellKind(kind) {
-  return typeof kind === 'string' && SHELL_MEMBER_KINDS.has(kind)
-}
-
-const MEMBER_KIND_LABELS = {
-  beam: 'workbench.beam',
-  column: 'workbench.column',
-  brace: 'workbench.brace',
-  wall: 'workbench.wall',
-  slab: 'workbench.slab',
-  foundation: 'workbench.foundation',
-  truss: 'workbench.truss',
-}
-
 const MATERIAL_KIND_LABELS = {
   concrete: 'workbench.material.concrete',
   steel: 'workbench.material.steel',
@@ -95,12 +84,6 @@ const GROUP_KIND_LABELS = {
   span: 'workbench.group.span',
   panel: 'workbench.group.panel',
   array: 'workbench.group.array',
-}
-
-/** 构件行为（`DocumentMember.behavior`）的可读说明。缺省参与刚度。 */
-const MEMBER_BEHAVIOR_LABELS = {
-  structural: 'workbench.behavior.structural',
-  'load-only': 'workbench.behavior.load-only',
 }
 
 /**
@@ -143,7 +126,7 @@ function buildMultiSelectionProperties(document, selectionSet, view) {
   const members = memberIds.map((id) => findById(document.members, id)).filter(Boolean)
 
   const rows = [
-    row(t('workbench.tree.members'), t('workbench.count-items', { count: memberIds.length })),
+    row(t('workbench.selected-members'), t('workbench.count-items', { count: memberIds.length })),
     row(t('workbench.tree.nodes'), t('workbench.count-items', { count: nodeIds.length })),
   ]
 
@@ -930,7 +913,7 @@ export function buildMemberReleasesEdit(view, members) {
  * @returns {object | undefined} 板 / 墙 / 只读实体没有这个编辑块
  */
 export function buildMemberOrientation(view, member) {
-  if (isShellKind(member?.kind)) return undefined
+  if (!isFrameKind(member?.kind)) return undefined
   const frame = memberLocalFrame(member)
   const local = memberLocalOffsets(member)
   const analysisType = view?.document?.analysisConfig?.type
@@ -1602,7 +1585,7 @@ export function buildProperties(view) {
         t('workbench.name'),
         typeof member.name === 'string' && member.name.length > 0 ? member.name : '—',
       ),
-      row(t('workbench.kind'), labelFor(MEMBER_KIND_LABELS, member.kind)),
+      row(t('workbench.kind'), memberKindLabel(member)),
     ]
 
     // NaN/Infinity 的引用 id 与"没填"同义：显示"未指定"，不显示 #NaN。
@@ -1670,16 +1653,24 @@ export function buildProperties(view) {
         edit: 'offsets',
       })
     }
-    rows.push(
-      row(t('workbench.behavior'), labelFor(MEMBER_BEHAVIOR_LABELS, member.behavior ?? 'structural')),
-    )
+    // 面的刚度行为（P1 最小文案）：只对面显示，缺省 shell 也显式给出，便于
+    // 用户区分"壳"与"只导荷"；P2 再做可编辑的面板行。
+    if (isSurfaceKind(member?.kind)) {
+      const behavior = member.surface?.behavior
+      rows.push(
+        row(
+          t('workbench.surfaceBehavior'),
+          labelFor(SURFACE_BEHAVIOR_LABELS, behavior ?? 'shell'),
+        ),
+      )
+    }
 
     const highLabels = [
       t('workbench.section'),
       t('workbench.material'),
       'β',
       t('workbench.offset'),
-      t('workbench.behavior'),
+      t('workbench.surfaceBehavior'),
     ]
     const highRows = highLabels
       .map((label) => rows.find((item) => item.label === label))
@@ -1739,7 +1730,7 @@ export function buildProperties(view) {
                 .map((member) =>
                   t('workbench.properties.member-item', {
                     id: String(member.id),
-                    kind: labelFor(MEMBER_KIND_LABELS, member.kind),
+                    kind: memberKindLabel(member),
                   }),
                 )
                 .join(t('workbench.list-separator')),

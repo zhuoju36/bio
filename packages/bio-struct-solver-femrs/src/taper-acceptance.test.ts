@@ -185,7 +185,7 @@ function taperedCantilever(options: {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         materialId: 3,
         points: [
           [0, 0, 0],
@@ -221,7 +221,7 @@ function constantSectionCantilever(): StructModel {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         sectionId: 31,
         materialId: 3,
         points: [

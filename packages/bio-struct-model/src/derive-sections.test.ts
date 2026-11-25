@@ -18,7 +18,7 @@ const MATERIAL: MaterialDef = { id: 6, name: 'Q355', kind: 'steel', E: 2.06e11 }
 function modelWith(section: SectionDef): StructModel {
   const member: StructMember = {
     id: 1,
-    kind: 'beam',
+    kind: 'frame',
     sectionId: section.id,
     materialId: MATERIAL.id,
     points: [

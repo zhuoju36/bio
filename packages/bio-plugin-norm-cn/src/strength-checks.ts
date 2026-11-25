@@ -3,7 +3,7 @@
  *
  * ## 一、`gb50017-2017.bending-strength`
  *
- * 逐根**钢梁**（`kind: 'beam'`）× 逐工况/组合：
+ * 逐根**受弯框架**（`kind: 'frame'` 且没有两端释放 ry+rz）× 逐工况/组合：
  *
  * ```text
  *   |M|max / (W·f) ≤ 1
@@ -124,17 +124,42 @@ export const steelBendingStrengthCheck: CheckSpec = {
   codeVersion: GB50017_CODE_VERSION,
   requiresMetrics: [],
   evaluate(ctx: CheckContext): readonly CheckResult[] {
-    const beams = membersOfKind(ctx.document, 'beam')
-    if (beams.length === 0) {
-      return [overallSkipped(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, '文档中没有任何梁构件（members[].kind === "beam"），没有可验算的抗弯对象。')]
+    const frames = membersOfKind(ctx.document, 'frame')
+    const outOfScope = outOfScopeMembers(ctx.document)
+    if (frames.length === 0) {
+      return [
+        overallSkipped(
+          BENDING_STRENGTH_CHECK_ID,
+          BENDING_STRENGTH_CRITERION,
+          '文档中没有任何框架构件（members[].kind === "frame"），没有可验算的抗弯对象。' +
+            outOfScopeNote(outOfScope),
+        ),
+      ]
     }
 
     const coords = nodeCoordinates(ctx.model)
     const cases = caseEntries(ctx.result)
     const results: CheckResult[] = []
 
-    for (const member of beams) {
+    for (const member of frames) {
       const target: MetricTarget = { kind: 'member', id: member.id }
+      // 两端都释放 ry + rz 的框架 = 两端铰接、不传弯矩（v4 的支撑/桁架迁移后就是
+      // 这个形状）：按只受轴力构件处理，不做抗弯验算。本插件当前没有轴力/稳定
+      // 验算，所以给"跳过 + 原因"，而不是把它算成 0 弯矩"通过"。
+      if (isAxialOnlyFrame(member)) {
+        results.push(
+          skippedFor(
+            BENDING_STRENGTH_CHECK_ID,
+            BENDING_STRENGTH_CRITERION,
+            target,
+            undefined,
+            `构件 ${member.id} 两端都释放了 ry + rz（只受轴力构件）：两端不传弯矩，` +
+              '抗弯强度验算对它没有意义，因此跳过（这不是"通过"）。' +
+              '本插件当前尚未实现轴力 / 稳定类验算条文；若该构件实际受弯，请删除一端的弯曲释放。',
+          ),
+        )
+        continue
+      }
       const section = sectionOf(ctx.document, member)
       const material = materialOf(ctx.document, member)
 
@@ -257,9 +282,23 @@ export const steelBendingStrengthCheck: CheckSpec = {
 
     // `runChecks` 拒绝空数组；上面的分支对每根梁至少产出一条，但文档层若给
     // 了畸形 members（非数组）会走到这里。与其抛异常，不如给一条显式跳过。
-    return results.length > 0
-      ? results
-      : [overallSkipped(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, '没有产生任何判据：文档的 members 不是可读数组，或所有梁都无法定位。')]
+    if (results.length === 0) {
+      return [
+        overallSkipped(
+          BENDING_STRENGTH_CHECK_ID,
+          BENDING_STRENGTH_CRITERION,
+          '没有产生任何判据：文档的 members 不是可读数组，或所有框架构件都无法定位。',
+        ),
+      ]
+    }
+    if (outOfScope.total > 0) {
+      // 面 / 体块不在本插件（GB 50017 钢框架抗弯）验算范围：显式记一条跳过，
+      // 不让它们从结果里静默消失。
+      results.push(
+        overallSkipped(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, outOfScopeNote(outOfScope).trim()),
+      )
+    }
+    return results
   },
 }
 
@@ -293,8 +332,12 @@ export const plasticHingeConsistencyCheck: CheckSpec = {
     const results: CheckResult[] = []
     for (const member of hinged) {
       const target: MetricTarget = { kind: 'member', id: member.id }
-      if (member.kind !== 'beam' && member.kind !== 'column') {
-        results.push(skippedFor(PLASTIC_HINGE_CHECK_ID, PLASTIC_HINGE_CRITERION, target, undefined, `构件 ${member.id} 的种类是 ${member.kind}：塑性铰只对梁 / 柱有意义（文档层 plasticHinge 的契约）。`))
+      if (member.kind !== 'frame') {
+        results.push(skippedFor(PLASTIC_HINGE_CHECK_ID, PLASTIC_HINGE_CRITERION, target, undefined, `构件 ${member.id} 的种类是 ${member.kind}：塑性铰只对框架（kind=frame）有意义（文档层 plasticHinge 的契约）。`))
+        continue
+      }
+      if (isAxialOnlyFrame(member)) {
+        results.push(skippedFor(PLASTIC_HINGE_CHECK_ID, PLASTIC_HINGE_CRITERION, target, undefined, `构件 ${member.id} 两端都释放了 ry + rz（只受轴力构件）：端弯矩恒为零，塑性铰不可能屈服。请删除 plasticHinge，或去掉弯曲释放。`))
         continue
       }
 
@@ -486,7 +529,7 @@ function elementOfMember(
       ok: false,
       reason:
         `在分析模型里找不到构件 ${member.id} 对应的 frame3d 单元（端点坐标 + sectionId=${sectionId} 精确匹配）。` +
-        '可能原因：构件被 load-only 虚面跳过、单元由自定义派生规则生成（props 没有 sectionId）、' +
+        '可能原因：构件是只导荷面（surface.behavior=none 不派生单元）、单元由自定义派生规则生成（props 没有 sectionId）、' +
         '或结果对应的是另一份模型。没有端力就无法验算，不会猜一个单元。',
     }
   }
@@ -640,6 +683,54 @@ export function hingeAxesAlignment(member: DocumentMember): AxisAlignment {
     }
   }
   return { ok: true }
+}
+
+/**
+ * 两端都释放 `ry` + `rz` 的框架：两端铰接、不传弯矩 = **只受轴力构件**。
+ *
+ * 这是 v4 的 `brace` / `truss` 迁移到 v5 后的形状（ADR-0028）：通用层不再有
+ * "支撑 / 桁架"这种角色，"什么时候只受轴力"由端的释放表达。释放写法畸形时
+ * 返回 `false`（由文档校验 / 派生显式失败，检查插件不替它猜）。
+ */
+function isAxialOnlyFrame(member: DocumentMember): boolean {
+  const releases: unknown = member.releases
+  if (!isRecord(releases)) return false
+  for (const end of ['i', 'j'] as const) {
+    const dofs: unknown = releases[end]
+    if (!Array.isArray(dofs)) return false
+    if (!dofs.includes('ry') || !dofs.includes('rz')) return false
+  }
+  return true
+}
+
+/** 不在本插件验算范围的构件（面 / 体块）计数。 */
+function outOfScopeMembers(document: ProjectDocument): {
+  readonly surface: number
+  readonly solid: number
+  readonly total: number
+} {
+  const members = document.members
+  if (!Array.isArray(members)) return { surface: 0, solid: 0, total: 0 }
+  let surface = 0
+  let solid = 0
+  for (const member of members) {
+    if (!isRecord(member)) continue
+    if (member['kind'] === 'surface') surface += 1
+    else if (member['kind'] === 'solid') solid += 1
+  }
+  return { surface, solid, total: surface + solid }
+}
+
+/** 面 / 体块跳过的统一说明（一句说清"不在本插件范围"，不静默）。 */
+function outOfScopeNote(counts: { readonly surface: number; readonly solid: number; readonly total: number }): string {
+  if (counts.total === 0) return ''
+  const parts: string[] = []
+  if (counts.surface > 0) parts.push(`${counts.surface} 个面（surface）`)
+  if (counts.solid > 0) parts.push(`${counts.solid} 个体块（solid）`)
+  return (
+    `文档中还有 ${parts.join('、')}：它们不在本插件（GB 50017 钢框架抗弯）的验算范围内，已显式跳过（不是"通过"）。` +
+    '面的弯曲行为应等壳 / 板类验算插件；体块在 P1 只做 fail-closed 占位。'
+  )
 }
 
 function membersOfKind(document: ProjectDocument, kind: string): readonly DocumentMember[] {

@@ -122,8 +122,8 @@ export interface PlasticHingeProposalOptions {
   readonly gradeByMaterial?: Readonly<Record<number, string>>
 }
 
-/** 只有梁 / 柱可以有集中塑性铰（`DocumentPlasticHinge` 的契约）。 */
-const HINGE_MEMBER_KINDS: readonly string[] = ['beam', 'column']
+/** 只有框架（`frame`）可以有集中塑性铰（`DocumentPlasticHinge` 的契约）。 */
+const HINGE_MEMBER_KINDS: readonly string[] = ['frame']
 
 /** 构件端标识（与 `DocumentPlasticHinge` 的键一致）。 */
 const HINGE_ENDS = ['i', 'j'] as const
@@ -136,7 +136,7 @@ const HINGE_ENDS = ['i', 'j'] as const
  *
  * 不产生提案的构件：
  *
- *  - 非梁 / 柱（板、墙、支撑、桁架……）：按契约没有集中塑性铰，静默跳过；
+ *  - 非框架（面、体块）：按契约没有集中塑性铰，跳过；
  *  - 材料 / 截面引用悬空、材料非钢（混凝土的 `M_u` 需要配筋信息）、
  *    材料没有显式牌号、变截面、主轴与单元局部轴不重合：进 `notes`；
  *  - 规范给不出容量（牌号查不到、截面缺 `Wpl`、厚度超表……）：进 `notes`，
@@ -168,6 +168,16 @@ export function proposePlasticHinges(
       continue
     }
     if (!HINGE_MEMBER_KINDS.includes(String(member['kind']))) continue
+    // 两端都释放 ry + rz 的框架 = 两端铰接、不传弯矩（只受轴力构件，v4 的
+    // brace/truss 迁移后就是这个形状）：塑性铰容量对它没有意义，不进提案。
+    if (isAxialOnlyFrame(member)) {
+      notes.push(
+        `${memberLabel(member, integerOf(member['id']) ?? 0)} 两端都释放了 ry + rz（只受轴力构件）：` +
+          '两端不传弯矩，塑性铰不可能屈服，因此不给 M_pl 提案。' +
+          '若该构件实际受弯，请删除一端的弯曲释放。',
+      )
+      continue
+    }
 
     const memberId = integerOf(member['id'])
     if (memberId === undefined) {
@@ -473,6 +483,18 @@ function memberNameOf(member: DocumentMember): string {
 function sectionNameOf(section: SectionDef): string {
   const name = section.name
   return typeof name === 'string' ? name : ''
+}
+
+/** 两端都释放 ry + rz 的框架（只受轴力构件）；写法畸形时返回 false。 */
+function isAxialOnlyFrame(member: Readonly<Record<string, unknown>>): boolean {
+  const releases = member['releases']
+  if (!isRecord(releases)) return false
+  for (const end of ['i', 'j'] as const) {
+    const dofs = releases[end]
+    if (!Array.isArray(dofs)) return false
+    if (!dofs.includes('ry') || !dofs.includes('rz')) return false
+  }
+  return true
 }
 
 function memberLabel(member: Readonly<Record<string, unknown>>, memberId: number): string {

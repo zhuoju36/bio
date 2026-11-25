@@ -155,7 +155,7 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 11,
         materialId: 2,
@@ -183,7 +183,7 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
     loadCombinations: [],
     analysisConfig: {
       
-      discretization: { segmentsPerMember: 1 },
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
