@@ -338,6 +338,8 @@ async function assemble() {
   // 第一条（专为浏览器扩展预留的槽位），不挂全局变量，也不复用服务面方法名。
   // 首屏快照读完再装载面板：否则面板会先画一帧"尚未载入"再闪一下。
   let opener = null
+  /** 结构 profile 下与宿主 open 并行的插件装载 promise；其它 profile 为 null。 */
+  let pluginsLoaded = null
   if (profile.capabilities?.structAnalysis === true) {
     const structWorkbench = createHttpStructWorkbenchSource()
     // facade 的契约是「插件只依赖这些」；structWorkbench 是宿主对它的显式扩展。
@@ -522,6 +524,14 @@ async function assemble() {
         publishStatus()
       },
       showBanner: createWorkbenchBanner(),
+      // 文档已交给工作台（在树快照重读之前）：通知视口重读同一份文档的只读
+      // 快照。宿主不直接 import 插件模块，走窗口事件（与 `bio:struct-solved`
+      // 同一约定）。**只读**，不会触发求解。
+      onWorkbenchOpened: () => {
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('bio:struct-workbench-opened'))
+        }
+      },
     })
     // 状态栏跟着工作台快照走：派生指纹 / 求解耗时 / 提示数 / 只能编辑。
     // 两条事件都覆盖：document-changed 负责"换了/改了文档"，result-changed 负责
@@ -562,27 +572,37 @@ async function assemble() {
       shell.notify(`结构工作台首屏快照读取失败：${error.message}`, 'error')
     }
 
-    // 首屏：**先**由宿主把默认工作区交给工作台，**再**装载客户端插件。
+    // 首屏：宿主打开默认工作区与**装载客户端插件**并行。
     //
-    // 顺序不能反：插件的 openWorkspace 会立刻求解，而工作台 open() 是"换文档"，
-    // 会清掉上一次结果。宿主后开就会把刚算出的数字洗掉，界面退到"尚未求解"。
-    // 默认工作区的解析与插件一致（?workspace= 优先，其次列表第一项）。
+    // 为什么现在可以并行：打开工作区不再自动求解（用户裁决），插件的
+    // `openWorkspace()` 只是只读 `/api/state` 画几何；画布不必再等宿主把文档
+    // 交给工作台、再重读一遍树快照。墙钟上于是是"画布几何先到、树随后"，
+    // 而不是旧的"树先出来、3D 后来、再等一次求解"。
+    //
+    // 仍有一条硬约束不变：**工作区切换的插件处理器**必须落在宿主 open 之后
+    // （见下面的 `onWorkspaceChange` 包装）——切换时工作台 `open()` 是换文档，
+    // 处理器先跑会把新工作区读成旧文档。
     const initialWorkspaceId = await resolveInitialWorkspace()
-    if (initialWorkspaceId !== null) {
-      currentWorkspace.id = initialWorkspaceId
-      await opener.open(initialWorkspaceId)
-      // 打开一份文档不是"未保存修改"：首屏/切换期间产生的 document-changed
-      // （SSE 的打开事件 + 宿主 reload，均已在上面的 await 里落地）在这里统一清掉。
-      markClean()
-    }
+    if (initialWorkspaceId !== null) currentWorkspace.id = initialWorkspaceId
 
-    // 工作区切换也由宿主先开文档：把所有插件的处理器都包在这个打开动作之后。
-    // （插件的 openWorkspace → /api/solve 因此永远落在 open 之后。）
     const registerWorkspaceHandler = api.onWorkspaceChange
+    /**
+     * 首屏正在进行的那次宿主 open（没有初始工作区时为 null）。
+     *
+     * 首屏并行时，插件的首屏 `loadWorkspaces → selectWorkspace` 可能触发
+     * `onWorkspaceChange`（当 `?workspace=` 不是列表第一项）。那时宿主已经
+     * 在为同一个工作区 open：复用同一个 promise，不再发第二次
+     * `/api/state` + `/api/struct/open`。
+     */
+    let initialOpen = null
     api.onWorkspaceChange = (handler) =>
       registerWorkspaceHandler((workspace) => {
         currentWorkspace.id = workspace.id
-        opener.open(workspace.id).then(
+        const opening =
+          initialOpen !== null && workspace.id === initialWorkspaceId
+            ? initialOpen
+            : opener.open(workspace.id)
+        opening.then(
           () => {
             // 切换工作区 = 换文档：旧文档的"未保存"不再适用（旧内容也回不去了）。
             markClean()
@@ -594,13 +614,32 @@ async function assemble() {
           },
           () => {
             markClean()
-            handler(workspace)
+            try {
+              handler(workspace)
+            } catch (error) {
+              console.error('[bio] 工作区切换处理器失败', error)
+            }
           },
         )
       })
+
+    initialOpen = initialWorkspaceId === null ? null : opener.open(initialWorkspaceId)
+    // 与宿主 open 同时开始：插件的首屏 openWorkspace（只读几何）与树的打开
+    // 互不阻塞。`selectWorkspace` 触发的重复打开由 store 的"同一工作区已打开"
+    // 抑制与上面的 initialOpen 复用挡掉。
+    pluginsLoaded = loadClientPlugins(api, profile.clientModules ?? [])
+
+    if (initialOpen !== null) {
+      await initialOpen
+      // 打开一份文档不是"未保存修改"：首屏/切换期间产生的 document-changed
+      // （SSE 的打开事件 + 宿主 reload）在这里统一清掉。
+      markClean()
+    }
   }
 
-  const result = await loadClientPlugins(api, profile.clientModules ?? [])
+  // 结构 profile：插件装载与宿主 open 并行，这里只是在收尾（不额外等待宿主，
+  // 面板自己会从快照刷新）。其它 profile：现在才装载（没有可并行的东西）。
+  const result = await (pluginsLoaded ?? loadClientPlugins(api, profile.clientModules ?? []))
 
   if (opener !== null) {
     // F5 绑在插件装配之后：按钮已经注册出来，`isRunning` 才能读到它的状态。
