@@ -2515,7 +2515,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
         if (stations === null) continue
         // 内力沿杆长线性时，11 个桩号的折线与 2 个端点完全重合；压到最少桩号
-        // 可把每构件的三角形数从 20 降到 2/4（9800 构件 = 196k → 20–40k），
+        // 可把每构件的三角形数从 20 降到 2（同号）/6（跨零翻转）；9800 构件
+        // = 196k → 约 47k，
         // 形状/颜色/翻转位置与逐点绘制等价（见 loads.js 的 compressLinearStations）。
         stations = L.compressLinearStations(stations)
         const basis = G.memberBasis(member.from, member.to, member.bDir)
